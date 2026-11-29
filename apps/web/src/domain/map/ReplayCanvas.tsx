@@ -27,6 +27,9 @@ import { t } from '@lingui/core/macro';
 import { Trans } from '@lingui/react/macro';
 import type { ReactNode } from 'react';
 
+import { cn } from '../../design/primitives';
+import { useGameIcons, type HudIcon } from '../hud/GameIcon';
+
 import {
   EngagementLayer,
   HeatLayer,
@@ -38,7 +41,6 @@ import {
   type MapCanvasStatus,
   type MapCanvasProjection,
   type MapLegendItem,
-  type MapProjection,
   type OverviewTransform,
   type PlayerPath,
 } from '.';
@@ -62,6 +64,15 @@ function pinToWindow(projection: MapCanvasProjection, world: { readonly x: numbe
 
 /** CSS pixels. Marker identity stays readable when the map surface shrinks. */
 const MARKER_SIZE = 24;
+/** The health bar runs down the inside of the left edge, clear of the caret,
+ *  the facing line and a followed window's rim. */
+const HEALTH_INSET = 2;
+const HEALTH_WIDTH = 3;
+
+function healthTone(health: number): string {
+  if (health > 50) return 'fill-ok';
+  return health > 20 ? 'fill-warn' : 'fill-fail';
+}
 
 export interface PlayerLayerProps {
   readonly projection: MapCanvasProjection;
@@ -105,6 +116,12 @@ export function PlayerLayer({
         const dx = facingLength === 0 ? 0 : (facing.x - anchor.x) / facingLength;
         const dy = facingLength === 0 ? 0 : (facing.y - anchor.y) / facingLength;
         const level = reference === undefined ? null : heightLevel(marker.z, reference.z);
+        const health = Math.max(0, Math.min(100, marker.health));
+        const healthHeight = (MARKER_SIZE - 2 * HEALTH_INSET) * scale * health / 100;
+        /* Under the marker, or over it where the canvas ends first. */
+        const healthY = point.y + half + 10 * scale > projection.viewport.height
+          ? point.y - half - 3 * scale
+          : point.y + half + 10 * scale;
         const status = t`${marker.playerName}，剩余 ${marker.health} 点生命，手持 ${marker.weapon}`;
         /* A caret off the top or bottom right corner: higher or lower than the selected player. */
         const tipY = point.y + (level === 'above' ? -half - 4 * scale : half + 4 * scale);
@@ -141,6 +158,29 @@ export function PlayerLayer({
             >
               {marker.initial}
             </text>
+            <rect
+              aria-hidden="true"
+              data-player-health={health}
+              x={point.x - half + HEALTH_INSET * scale}
+              y={point.y + half - HEALTH_INSET * scale - healthHeight}
+              width={HEALTH_WIDTH * scale}
+              height={healthHeight}
+              className={healthTone(health)}
+            />
+            {health === 100 ? null : (
+              <text
+                aria-hidden="true"
+                data-player-health-text=""
+                x={point.x - half}
+                y={healthY}
+                fontSize={10 * scale}
+                strokeWidth={3 * scale}
+                paintOrder="stroke"
+                className="fill-text stroke-bg font-mono tabular-nums"
+              >
+                {health}
+              </text>
+            )}
             {level === null ? null : (
               <polygon
                 aria-hidden="true"
@@ -182,6 +222,8 @@ export interface ReplayCanvasProps {
   readonly markers: readonly PlayerMarker[];
   readonly projectiles: readonly ReplayProjectileRecord[];
   readonly projectileTrails: readonly ProjectileTrail[];
+  /** Replay time of the frame being shown; what the flames flicker by. */
+  readonly seconds: number;
   readonly bomb: ReplayFrameRecord['bomb'];
   /** Fill the canvas with this region instead of the whole map. */
   readonly focusBounds?: MapWorldBounds | null | undefined;
@@ -212,6 +254,7 @@ export function ReplayCanvas({
   markers,
   projectiles,
   projectileTrails,
+  seconds,
   bomb,
   focusBounds,
   paths,
@@ -296,7 +339,7 @@ export function ReplayCanvas({
             selectedEngagementId={selectedEngagementId}
             onSelectEngagement={onSelectEngagement}
           />
-          {layers.utilities ? <ReplayUtilityLayer projection={projection} projectiles={projectiles} trails={projectileTrails} /> : null}
+          {layers.utilities ? <ReplayUtilityLayer projection={projection} projectiles={projectiles} trails={projectileTrails} seconds={seconds} /> : null}
           {shownBomb === null ? null : <ReplayBombMarker projection={projection} bomb={shownBomb} />}
           <PlayerLayer
             projection={projection}
@@ -343,11 +386,89 @@ export function ReplayBombMarker({ projection, bomb }: {
   );
 }
 
-function ReplayUtilityLayer({ projection, projectiles, trails }: {
-  readonly projection: MapProjection;
+/** The game's icon for each kind the parser names. A Molotov is not told apart
+ *  from an incendiary grenade, so both show the Molotov. */
+const UTILITY_ICONS: Readonly<Record<string, string>> = {
+  smoke: 'equipment/smokegrenade',
+  flash: 'equipment/flashbang',
+  he: 'equipment/hegrenade',
+  inferno: 'equipment/molotov',
+  decoy: 'equipment/decoy',
+};
+
+/** A dark disc holding the icon, white as the game draws it. */
+function UtilityBadge({ x, y, size, icon, fire }: {
+  readonly x: number;
+  readonly y: number;
+  readonly size: number;
+  readonly icon: HudIcon;
+  readonly fire: boolean;
+}) {
+  const height = size * 1.4;
+  const width = Math.min(size * 1.7, height * icon.ratio);
+  return (
+    <>
+      <circle cx={x} cy={y} r={size} strokeWidth={1.5} vectorEffect="non-scaling-stroke" className={cn('fill-media', fire ? 'stroke-warn' : 'stroke-accent')} />
+      <image data-utility-icon="" href={icon.url} x={x - width / 2} y={y - height / 2} width={width} height={height} />
+    </>
+  );
+}
+
+const FLAMES = 11;
+/** The angle that spreads points over a disc without lining them up. */
+const GOLDEN_ANGLE = 2.399963;
+
+/**
+ * Flames over the area an inferno is recorded to cover. The demo gives a centre
+ * and a radius, not where each flame stands, so their places are invented. They
+ * move by replay time, so a paused frame holds still.
+ */
+function ReplayFire({ x, y, radius, seconds, seed }: {
+  readonly x: number;
+  readonly y: number;
+  readonly radius: number;
+  readonly seconds: number;
+  readonly seed: number;
+}) {
+  return (
+    <g data-fire="">
+      {Array.from({ length: FLAMES }, (_, index) => {
+        const reach = radius * 0.8 * Math.sqrt((index + 0.5) / FLAMES);
+        const angle = index * GOLDEN_ANGLE + seed;
+        const phase = (seed + index * 0.618) % 1;
+        const flicker = 0.72 + 0.28 * Math.sin(2 * Math.PI * (seconds * (1.4 + (index % 3) * 0.6) + phase));
+        const fx = x + reach * Math.cos(angle);
+        const fy = y + reach * Math.sin(angle);
+        const tall = radius * 0.48 * flicker;
+        const tip = fx + tall * 0.18 * Math.sin(2 * Math.PI * (seconds * 0.9 + phase));
+        return (
+          <path
+            key={index}
+            d={`M${tip} ${fy - tall}C${fx + tall * 0.6} ${fy - tall * 0.3} ${fx + tall * 0.5} ${fy + tall * 0.45} ${fx} ${fy + tall * 0.45}C${fx - tall * 0.5} ${fy + tall * 0.45} ${fx - tall * 0.6} ${fy - tall * 0.3} ${tip} ${fy - tall}Z`}
+            className={index % 3 === 0 ? 'fill-fail' : 'fill-warn'}
+            fillOpacity={0.45 + 0.4 * flicker}
+          />
+        );
+      })}
+    </g>
+  );
+}
+
+/** A number that differs between two fires and never changes for one. */
+function seedOf(id: string): number {
+  let sum = 0;
+  for (const character of id) sum = (sum * 31 + character.charCodeAt(0)) % 1_000;
+  return sum / 1_000 * 2 * Math.PI;
+}
+
+function ReplayUtilityLayer({ projection, projectiles, trails, seconds }: {
+  readonly projection: MapCanvasProjection;
   readonly projectiles: readonly ReplayProjectileRecord[];
   readonly trails: readonly ProjectileTrail[];
+  readonly seconds: number;
 }) {
+  const icons = useGameIcons();
+  const scale = projection.annotationScale;
   return (
     <g role="group" data-layer="utilities" aria-label={t`投掷物与范围示意`} pointerEvents="none">
       {trails.map((trail) => {
@@ -359,12 +480,18 @@ function ReplayUtilityLayer({ projection, projectiles, trails }: {
         const point = projection.toCanvas({ x: projectile.position[0], y: projectile.position[1] });
         const edge = projection.toCanvas({ x: projectile.position[0] + (projectile.radius ?? 0), y: projectile.position[1] });
         const radius = Math.hypot(edge.x - point.x, edge.y - point.y);
-        const fire = projectile.kind.startsWith('inferno');
+        const kind = projectile.kind.replace(/_event$/u, '');
+        const fire = kind === 'inferno';
+        const area = projectile.phase === 'effect' && radius > 0;
+        const icon = icons.get(UTILITY_ICONS[kind] ?? '');
         return (
           <g key={projectile.id} data-projectile={projectile.id} data-projectile-phase={projectile.phase}>
             <title>{projectile.kind}</title>
-            {projectile.phase === 'effect' && radius > 0 ? <circle cx={point.x} cy={point.y} r={radius} strokeWidth={1} className={fire ? 'fill-warn/20 stroke-warn/60' : 'fill-neutral-400/20 stroke-neutral-500/60'} /> : null}
-            <circle cx={point.x} cy={point.y} r={projectile.phase === 'flying' ? 4 : 3} className={fire ? 'fill-warn' : 'fill-accent'} />
+            {area ? <circle cx={point.x} cy={point.y} r={radius} strokeWidth={1} className={fire ? 'fill-warn/20 stroke-warn/60' : 'fill-neutral-400/20 stroke-neutral-500/60'} /> : null}
+            {area && fire ? <ReplayFire x={point.x} y={point.y} radius={radius} seconds={seconds} seed={seedOf(projectile.id)} /> : null}
+            {area && fire ? null : icon === undefined
+              ? <circle cx={point.x} cy={point.y} r={projectile.phase === 'flying' ? 4 : 3} className={fire ? 'fill-warn' : 'fill-accent'} />
+              : <UtilityBadge x={point.x} y={point.y} size={(projectile.phase === 'flying' ? 10 : 9) * scale} icon={icon} fire={fire} />}
           </g>
         );
       })}

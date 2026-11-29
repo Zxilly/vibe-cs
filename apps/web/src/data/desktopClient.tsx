@@ -124,6 +124,7 @@ export type DesktopClient = Pick<
   | 'getAnalysis'
   | 'getHeatmap'
   | 'getRadarOverview'
+  | 'getHudIcons'
   | 'getReplayBinary'
   | 'getAnalysisRunReplayBinary'
   | 'getRoundReviewMetadata'

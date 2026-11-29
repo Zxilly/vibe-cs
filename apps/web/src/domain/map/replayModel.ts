@@ -34,7 +34,8 @@
  * is a shape, not a measurement — but a thinned shape has to say it is thinned.
  */
 
-import type { EvidenceKind } from '../match';
+import type { EvidenceKind, KillMark } from '../match';
+import { killMarks } from '../match/killMarks';
 import type { Engagement, HeatSample, MapSide, PathSample, PlayerPath } from '.';
 import type { MapWorldBounds } from './mapProjection';
 import type {
@@ -543,6 +544,8 @@ export interface ReplayEventRow {
   readonly weapon: string | null;
   readonly headshot: boolean;
   readonly penetrated: boolean;
+  /** How a kill happened, as the game's notice marks it. */
+  readonly marks: readonly KillMark[];
 }
 
 /** The listable events of `rows`, in tick order, already narrowed to `kinds`. */
@@ -566,6 +569,7 @@ export function replayEventRows(
       weapon: event.weapon,
       headshot: event.headshot,
       penetrated: event.penetrated,
+      marks: killMarks(event),
     });
   }
   return out;

@@ -80,9 +80,13 @@ export {
   type RoundStripPlanInput,
 } from './roundTimelineLayout';
 
+export { killMarks } from './killMarks';
+
 export type {
   EvidenceAnnotation,
   EvidenceItem,
+  KillFeed,
+  KillMark,
   HighlightCandidate,
   LoadFailure,
   MatchIdentity,

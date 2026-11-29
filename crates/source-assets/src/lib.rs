@@ -18,6 +18,7 @@ mod cosmetics;
 mod cs2;
 mod error;
 mod geometry_binary;
+mod hud_icons;
 mod kv3;
 mod map_geometry;
 mod map_render;

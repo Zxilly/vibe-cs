@@ -1,5 +1,5 @@
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{BTreeMap, HashMap, VecDeque},
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -239,6 +239,13 @@ impl SourceAssetPort for RuntimeSourceAssetPort {
         })
         .await
         .map_err(|error| DomainError::Internal(format!("map cache cleanup task failed: {error}")))?
+    }
+
+    async fn hud_icons(&self) -> Result<BTreeMap<String, String>, DomainError> {
+        let store = self.asset_store().await?;
+        tokio::task::spawn_blocking(move || store.hud_icons().map_err(map_source_asset_error))
+            .await
+            .map_err(|error| DomainError::Internal(format!("asset task failed: {error}")))?
     }
 
     async fn radar_overview(&self, map_name: String) -> Result<RadarOverviewData, DomainError> {

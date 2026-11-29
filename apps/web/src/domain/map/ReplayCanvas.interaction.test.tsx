@@ -80,7 +80,7 @@ describe('ReplayCanvas match state', () => {
       bomb={{ position: [-700, -780, 0], state: 'defused', carrier_id: null }}
       focusBounds={{ minimum: { x: -900, y: -900 }, maximum: { x: 100, y: 100 } }}
       markers={[MARKER, { ...MARKER, playerId: 'above', z: 300 }, { ...MARKER, playerId: 'below', z: -300 }, { ...MARKER, playerId: 'far', x: 3_000 }]}
-      projectiles={[]} projectileTrails={[]} paths={[]} engagements={[]}
+      projectiles={[]} projectileTrails={[]} seconds={0} paths={[]} engagements={[]}
       distribution={{ bins: [], gridSize: 1, steps: 1, sampleCount: 0, skippedCount: 0, minWeight: 0, maxWeight: 0 }}
       selectedPlayerId="s1mple" onSelectPlayer={() => undefined}
       selectedEngagementId={null} onSelectEngagement={() => undefined}

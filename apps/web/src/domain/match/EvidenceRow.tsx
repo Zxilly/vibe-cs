@@ -28,6 +28,7 @@
  */
 
 import { msg } from '@lingui/core/macro';
+import type { MessageDescriptor } from '@lingui/core';
 import { useLingui } from '@lingui/react';
 import { Trans } from '@lingui/react/macro';
 import { ArrowRight } from 'lucide-react';
@@ -36,9 +37,11 @@ import { formatMillisecondTimecode } from '../../design/timeline';
 
 import { Skeleton } from '../../design/data';
 import { Button, cn, Badge } from '../../design/primitives';
+import { GameIcon, useGameIcons, type HudIcon } from '../hud/GameIcon';
 import { EVIDENCE_KIND, type EvidenceKind } from './matchEnums';
 import { CS2_TICK_RATE, formatTickClock } from './matchTime';
-import type { EvidenceItem } from './types';
+import type { EvidenceItem, KillFeed, KillMark } from './types';
+import { formatWeaponName } from './weaponNames';
 
 export type EvidenceDensity = 'comfortable' | 'default' | 'inline';
 
@@ -95,6 +98,37 @@ const KIND_BADGE_CLASS: Readonly<Record<EvidenceKind, string>> = {
 
 const LOCATE_LABEL = msg`定位`;
 
+/* The game's drawing of each mark, in the order its kill notice lays them out
+   around the weapon. */
+const KILL_MARKS: Readonly<Record<KillMark, { readonly icon: string; readonly label: MessageDescriptor }>> = {
+  blind: { icon: 'deathnotice/blind_kill', label: msg`致盲中击杀` },
+  airborne: { icon: 'deathnotice/inairkill', label: msg`空中击杀` },
+  noscope: { icon: 'deathnotice/noscope', label: msg`未开镜` },
+  smoke: { icon: 'deathnotice/smoke_kill', label: msg`穿烟` },
+  wallbang: { icon: 'deathnotice/penetrate', label: msg`穿墙` },
+  headshot: { icon: 'deathnotice/icon_headshot', label: msg`爆头` },
+};
+const MARK_ORDER = Object.keys(KILL_MARKS) as readonly KillMark[];
+/** The game draws these two before the attacker's weapon, the rest after it. */
+const BEFORE_WEAPON: readonly KillMark[] = ['blind', 'airborne'];
+
+interface DrawnKill {
+  readonly weapon: HudIcon;
+  readonly marks: readonly { readonly mark: KillMark; readonly icon: HudIcon }[];
+}
+
+/** The kill as icons, or null unless every one it needs is at hand: a notice
+ *  with a mark silently missing would misstate the kill. */
+function drawnKill(kill: KillFeed | undefined, icons: ReadonlyMap<string, HudIcon>): DrawnKill | null {
+  const weapon = kill === undefined || kill.weapon === null ? undefined : icons.get(`equipment/${kill.weapon}`);
+  if (kill === undefined || weapon === undefined) return null;
+  const marks = MARK_ORDER.filter((mark) => kill.marks.includes(mark))
+    .map((mark) => ({ mark, icon: icons.get(KILL_MARKS[mark].icon) }));
+  return marks.every((entry): entry is { mark: KillMark; icon: HudIcon } => entry.icon !== undefined)
+    ? { weapon, marks }
+    : null;
+}
+
 export function EvidenceRow({
   evidence,
   density = 'default',
@@ -115,6 +149,16 @@ export function EvidenceRow({
      print only 「第 1 回合」 and leave the reader guessing what it records, so
      the kind's own label steps in as the first line. */
   const headline = hasSubject || evidence.description !== undefined ? null : i18n._(kind.label);
+  const icons = useGameIcons();
+  const kill = drawnKill(evidence.kill, icons);
+  const writtenMarks = kill !== null || evidence.kill === undefined ? []
+    : MARK_ORDER.filter((mark) => evidence.kill!.marks.includes(mark)).map((mark) => i18n._(KILL_MARKS[mark].label));
+  /* A death keeps its own glyph: a notice alone would read like a kill. */
+  const badged = kill === null || evidence.kind === 'death';
+  const badgeIcon = evidence.gameIcon === undefined ? undefined : icons.get(evidence.gameIcon);
+  const markIcons = (before: boolean) => kill?.marks
+    .filter(({ mark }) => BEFORE_WEAPON.includes(mark) === before)
+    .map(({ mark, icon }) => <GameIcon key={mark} icon={icon} height={15} label={i18n._(KILL_MARKS[mark].label)} />);
 
   const body = (
     <>
@@ -128,41 +172,62 @@ export function EvidenceRow({
         </span>
       </span>
 
-      <span
-        aria-hidden="true"
-        className={cn(
-          'grid size-6 flex-none place-items-center rounded-sm',
-          KIND_BADGE_CLASS[evidence.kind],
-        )}
-      >
-        <KindIcon size={13} strokeWidth={1.5} />
-      </span>
+      {/* A drawn kill says what it is by itself and takes its glyph's room. */}
+      {badged ? (
+        <span
+          aria-hidden="true"
+          data-evidence-badge=""
+          className={cn('grid size-6 flex-none place-items-center rounded-sm', KIND_BADGE_CLASS[evidence.kind])}
+        >
+          {badgeIcon === undefined
+            ? <KindIcon size={13} strokeWidth={1.5} />
+            : <GameIcon icon={badgeIcon} height={16} maximumWidth={20} label="" />}
+        </span>
+      ) : null}
       <span className="sr-only">{i18n._(kind.label)}</span>
 
       <span className="flex min-w-0 flex-1 flex-col gap-0.5 text-left">
         <span className="flex min-w-0 flex-wrap items-center gap-1.5">
           {headline === null ? null : <span className="truncate">{headline}</span>}
-          {evidence.actor === undefined ? null : <span className="truncate">{evidence.actor}</span>}
-          {evidence.target === undefined ? null : (
+          {kill === null ? (
             <>
-              <ArrowRight
-                size={11}
-                strokeWidth={1.5}
-                aria-hidden="true"
-                className="flex-none text-neutral-600"
-              />
-              <span className="truncate">{evidence.target}</span>
+              {evidence.actor === undefined ? null : <span className="truncate">{evidence.actor}</span>}
+              {evidence.target === undefined ? null : (
+                <>
+                  <ArrowRight
+                    size={11}
+                    strokeWidth={1.5}
+                    aria-hidden="true"
+                    className="flex-none text-neutral-600"
+                  />
+                  <span className="truncate">{evidence.target}</span>
+                </>
+              )}
             </>
+          ) : (
+            <span data-kill-feed="" className="flex min-w-0 max-w-full flex-wrap items-center gap-x-1.5">
+              {markIcons(true)}
+              {evidence.actor === undefined ? null : <span>{evidence.actor}</span>}
+              <GameIcon icon={kill.weapon} height={15} maximumWidth={44} label={formatWeaponName(evidence.kill!.weapon!)} />
+              {markIcons(false)}
+              {evidence.target === undefined ? null : <span>{evidence.target}</span>}
+            </span>
           )}
-          {evidence.weapon === undefined ? null : (
+          {evidence.weapon === undefined || kill !== null ? null : (
             <span className="text-neutral-700">
               {hasSubject ? '· ' : null}
               {evidence.weapon}
             </span>
           )}
-          {evidence.description === undefined ? null : (
+          {writtenMarks.length === 0 ? null : (
             <span className="text-neutral-700">
               {hasSubject || evidence.weapon !== undefined ? '· ' : null}
+              {writtenMarks.join(' · ')}
+            </span>
+          )}
+          {evidence.description === undefined ? null : (
+            <span className="text-neutral-700">
+              {hasSubject || (evidence.weapon !== undefined && kill === null) ? '· ' : null}
               {evidence.description}
             </span>
           )}

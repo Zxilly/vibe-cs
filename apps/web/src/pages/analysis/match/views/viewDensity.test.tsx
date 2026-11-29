@@ -124,6 +124,7 @@ describe('density · 回放 with a whole match in the stream', () => {
         layers={{ players: true, paths: true, kills: true, heat: true, utilities: true, bomb: true }}
         projectiles={[]}
         projectileTrails={[]}
+        seconds={0}
         bomb={null}
         markers={playerMarkers(frames[frames.length - 1] ?? null)}
         paths={tracks.paths}

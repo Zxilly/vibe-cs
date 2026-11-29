@@ -88,21 +88,6 @@ function MomentLabel({ moment }: { readonly moment: RoundMoment }) {
 }
 
 /**
- * 「爆头」「穿墙」 — the qualifiers `EvidenceRow` prints after the weapon, in the
- * order 「05 证据检索」 draws them.
- */
-function momentQualifiers(moment: RoundMoment): ReactNode {
-  if (!moment.headshot && !moment.penetrated) return undefined;
-  return (
-    <>
-      {moment.penetrated ? <Trans>穿墙</Trans> : null}
-      {moment.penetrated && moment.headshot ? ' · ' : null}
-      {moment.headshot ? <Trans>爆头</Trans> : null}
-    </>
-  );
-}
-
-/**
  * One moment as the row model `domain/match/EvidenceRow` takes.
  *
  * `objectiveLabel` is passed in rather than built here because it is copy, and
@@ -110,7 +95,6 @@ function momentQualifiers(moment: RoundMoment): ReactNode {
  * macro folded into a helper extracts to nothing (§10.4 deviation 3).
  */
 function toEvidenceItem(moment: RoundMoment, objectiveLabel: ReactNode): EvidenceItem {
-  const qualifiers = momentQualifiers(moment);
   return {
     id: moment.id,
     tick: moment.tick,
@@ -119,9 +103,7 @@ function toEvidenceItem(moment: RoundMoment, objectiveLabel: ReactNode): Evidenc
     ...(moment.target === null ? {} : { target: moment.target }),
     ...(moment.weapon === null ? {} : { weapon: formatWeaponName(moment.weapon) }),
     ...(moment.kind === 'kill'
-      ? qualifiers === undefined
-        ? {}
-        : { description: qualifiers }
+      ? { kill: { weapon: moment.weapon, marks: moment.marks } }
       : { description: objectiveLabel }),
     context: `${moment.aliveA} v ${moment.aliveB}`,
   };

@@ -53,10 +53,10 @@ import { EVIDENCE_PAGE_SIZE } from './evidenceSearchParams';
 /* ── one row ─────────────────────────────────────────────────────────────── */
 
 /**
- * The two slots that need authored words: the description after the weapon —
- * what kind of row this is (「购买」, 「回合开始」, 「多杀」) when the kind glyph
- * alone would not say, then the 「穿墙」 / 「爆头」 qualifiers — and the
- * 「地图 · 日期」 second line. Everything else comes from `toEvidenceIdentity`,
+ * The slots that need authored words: what kind of row this is (「购买」,
+ * 「回合开始」, 「多杀」) when the kind glyph alone would not say, the 「穿墙」 /
+ * 「爆头」 marks, and the 「地图 · 日期」 second line. A kill also carries what
+ * the game's own notice needs to draw it. Everything else comes from `toEvidenceIdentity`,
  * which is pure and unit-tested.
  */
 function toEvidenceItem(
@@ -66,20 +66,12 @@ function toEvidenceItem(
 ): EvidenceItem {
   const qualifiers = evidenceQualifiers(row);
   const day = formatMatchMonthDay(row.match_date);
-  const description: ReactNode[] = [];
-  if (eventPhrase !== null) description.push(<span key="event">{eventPhrase}</span>);
-  for (const qualifier of qualifiers) {
-    description.push(
-      <span key={qualifier}>
-        {description.length > 0 ? ' · ' : null}
-        {qualifier === 'penetrated' ? <Trans>穿墙</Trans> : <Trans>爆头</Trans>}
-      </span>,
-    );
-  }
-
   return {
     ...toEvidenceIdentity(row, perspective),
-    ...(description.length === 0 ? {} : { description: <>{description}</> }),
+    ...(eventPhrase === null ? {} : { description: eventPhrase }),
+    ...(row.event_type !== 'kill' ? {} : {
+      kill: { weapon: row.weapon, marks: qualifiers.map((qualifier) => qualifier === 'penetrated' ? 'wallbang' as const : 'headshot' as const) },
+    }),
     context: day === '' ? row.map_name : `${row.map_name} · ${day}`,
   };
 }

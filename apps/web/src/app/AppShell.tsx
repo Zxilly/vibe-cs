@@ -5,7 +5,9 @@ import { Trans } from '@lingui/react/macro';
 import { useEffect, useRef, useState } from 'react';
 import { Outlet, useLocation, useNavigate } from 'react-router-dom';
 
+import { useHudIcons } from '../data/hudIcons';
 import { useTaskFeed } from '../data/tasks';
+import { GameIconsProvider } from '../domain/hud/GameIcon';
 import { ActivityDrawer } from '../domain/task/ActivityDrawer';
 import { Toaster } from '../design/feedback';
 import { useShellCollapsed } from '../design/layout';
@@ -58,6 +60,7 @@ export function AppShell({ collapsed, adapter, badges }: AppShellProps) {
   const [paletteQuery, setPaletteQuery] = useState('');
   const mainRef = useRef<HTMLElement>(null);
   const objectCommands = useObjectCommands(paletteQuery, palette.open);
+  const hudIcons = useHudIcons();
   // Shares the exact React Query cache entry with ActivityDrawer (zero extra requests).
   const activityFeed = useTaskFeed({ page: 1, page_size: 50 });
   const activityActiveCount = activityFeed.data?.summary.active ?? 0;
@@ -96,80 +99,82 @@ export function AppShell({ collapsed, adapter, badges }: AppShellProps) {
   };
 
   return (
-    <div
-      data-app-shell
-      data-shell-folded={String(folded)}
-      className="flex h-full min-h-0 flex-col overflow-hidden bg-bg text-text"
-    >
-      <a
-        href="#main-content"
-        onClick={(event) => {
-          event.preventDefault();
-          mainRef.current?.focus();
-        }}
-        className="sr-only focus:not-sr-only focus:fixed focus:left-3 focus:top-2 focus:z-50 focus:rounded-md focus:bg-bg focus:px-4 focus:py-2 focus:text-accent-700 focus:shadow-[var(--shadow-md)]"
+    <GameIconsProvider value={hudIcons}>
+      <div
+        data-app-shell
+        data-shell-folded={String(folded)}
+        className="flex h-full min-h-0 flex-col overflow-hidden bg-bg text-text"
       >
-        <Trans>跳到主要内容</Trans>
-      </a>
-      <WindowTitleBar
-        mode={mode}
-        onModeChange={switchMode}
-        crumb={<RouteBreadcrumb segments={crumb} />}
-        navCollapsed={folded ? true : focusedProject ? false : navCollapsed}
-        adapter={adapter}
-        onOpenCommandPalette={palette.openPalette}
-        onOpenActivity={() => setActivityOpen(true)}
-        activityUnreadCount={activityUnread}
-        activityActiveCount={activityActiveCount}
-        activityFailedCount={activityFailedCount}
-      />
-
-      <div data-shell-row className="flex min-h-0 flex-1">
-        {focusedProject ? null : <SideNav mode={mode} collapsed={navCollapsed} badges={badges} />}
-
-        <main
-          ref={mainRef}
-          id="main-content"
-          tabIndex={-1}
-          data-shell-main
-          className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
+        <a
+          href="#main-content"
+          onClick={(event) => {
+            event.preventDefault();
+            mainRef.current?.focus();
+          }}
+          className="sr-only focus:not-sr-only focus:fixed focus:left-3 focus:top-2 focus:z-50 focus:rounded-md focus:bg-bg focus:px-4 focus:py-2 focus:text-accent-700 focus:shadow-[var(--shadow-md)]"
         >
-          {/* `location.key` changes on every navigation, so leaving a broken
-              route is itself the recovery — without it the caught error would
-              survive onto the next page. */}
-          <RouteBoundary resetKey={location.key} onGoHome={() => goTo('/')}>
-            <div
-              key={location.pathname}
-              data-route-viewport
-              data-route-path={location.pathname}
-              className="flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
-            >
-              <Outlet />
-            </div>
-          </RouteBoundary>
-        </main>
+          <Trans>跳到主要内容</Trans>
+        </a>
+        <WindowTitleBar
+          mode={mode}
+          onModeChange={switchMode}
+          crumb={<RouteBreadcrumb segments={crumb} />}
+          navCollapsed={folded ? true : focusedProject ? false : navCollapsed}
+          adapter={adapter}
+          onOpenCommandPalette={palette.openPalette}
+          onOpenActivity={() => setActivityOpen(true)}
+          activityUnreadCount={activityUnread}
+          activityActiveCount={activityActiveCount}
+          activityFailedCount={activityFailedCount}
+        />
 
+        <div data-shell-row className="flex min-h-0 flex-1">
+          {focusedProject ? null : <SideNav mode={mode} collapsed={navCollapsed} badges={badges} />}
+
+          <main
+            ref={mainRef}
+            id="main-content"
+            tabIndex={-1}
+            data-shell-main
+            className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
+          >
+            {/* `location.key` changes on every navigation, so leaving a broken
+                route is itself the recovery — without it the caught error would
+                survive onto the next page. */}
+            <RouteBoundary resetKey={location.key} onGoHome={() => goTo('/')}>
+              <div
+                key={location.pathname}
+                data-route-viewport
+                data-route-path={location.pathname}
+                className="flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
+              >
+                <Outlet />
+              </div>
+            </RouteBoundary>
+          </main>
+
+        </div>
+
+        <CommandPalette
+          open={palette.open}
+          onClose={palette.closePalette}
+          navigate={goTo}
+          commands={buildCommandList(objectCommands.commands)}
+          searchState={objectCommands.status}
+          onRetrySearch={objectCommands.retry}
+          onQueryChange={setPaletteQuery}
+        />
+
+        <ActivityDrawer
+          open={activityOpen}
+          onClose={() => setActivityOpen(false)}
+          onUnreadChange={setActivityUnread}
+        />
+
+        {/* Mounted once, at the shell. What belongs in it and what belongs in an
+            `Alert` is settled in `design/feedback/Toast`. */}
+        <Toaster />
       </div>
-
-      <CommandPalette
-        open={palette.open}
-        onClose={palette.closePalette}
-        navigate={goTo}
-        commands={buildCommandList(objectCommands.commands)}
-        searchState={objectCommands.status}
-        onRetrySearch={objectCommands.retry}
-        onQueryChange={setPaletteQuery}
-      />
-
-      <ActivityDrawer
-        open={activityOpen}
-        onClose={() => setActivityOpen(false)}
-        onUnreadChange={setActivityUnread}
-      />
-
-      {/* Mounted once, at the shell. What belongs in it and what belongs in an
-          `Alert` is settled in `design/feedback/Toast`. */}
-      <Toaster />
-    </div>
+    </GameIconsProvider>
   );
 }

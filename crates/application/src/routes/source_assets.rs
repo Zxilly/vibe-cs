@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use axum::{
     Json, Router,
     body::Body,
@@ -20,6 +22,11 @@ pub(crate) fn router() -> Router<AppState> {
             get(map_geometry_cache).delete(clear_map_geometry_cache),
         )
         .route("/api/source-assets/map-scene/{map_name}", get(map_scene))
+        .route("/api/source-assets/hud-icons", get(hud_icons))
+}
+
+async fn hud_icons(State(state): State<AppState>) -> ApiResult<Json<BTreeMap<String, String>>> {
+    Ok(Json(state.source_assets.hud_icons().await?))
 }
 
 async fn map_geometry_cache(
@@ -164,6 +171,12 @@ mod tests {
 
     #[async_trait]
     impl SourceAssetPort for FixtureAssets {
+        async fn hud_icons(&self) -> Result<BTreeMap<String, String>, DomainError> {
+            Ok(BTreeMap::from([(
+                "equipment/ak47".to_owned(),
+                "<svg/>".to_owned(),
+            )]))
+        }
         async fn map_scene(&self, map_name: String) -> Result<Vec<u8>, DomainError> {
             if map_name == "de_absent" {
                 return Err(DomainError::DependencyUnavailable("map scene".to_owned()));
@@ -241,6 +254,28 @@ mod tests {
         assert_eq!(
             to_bytes(response.into_body(), 64).await.expect("body"),
             &b"\x89PNGfixture"[..]
+        );
+    }
+
+    #[tokio::test]
+    async fn hud_icons_are_published_by_name() {
+        use axum::http::Request;
+        use tower::ServiceExt;
+        let (_directory, state) = test_state().await;
+        let response = router()
+            .with_state(state)
+            .oneshot(
+                Request::builder()
+                    .uri("/api/source-assets/hud-icons")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            to_bytes(response.into_body(), 64).await.unwrap(),
+            &br#"{"equipment/ak47":"<svg/>"}"#[..]
         );
     }
 

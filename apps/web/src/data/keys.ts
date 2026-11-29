@@ -322,6 +322,8 @@ export const qk = {
     storage: () => [QUERY_NAMESPACE.config, 'storage'] as const,
     hlae: () => [QUERY_NAMESPACE.config, 'hlae'] as const,
     mapGeometryCache: () => [QUERY_NAMESPACE.config, 'map-geometry-cache'] as const,
+    /** Read from the CS2 installation the configuration names. */
+    hudIcons: () => [QUERY_NAMESPACE.config, 'hud-icons'] as const,
     recovery: () => [QUERY_NAMESPACE.config, 'recovery'] as const,
     runtime: () => [QUERY_NAMESPACE.config, 'runtime'] as const,
   },

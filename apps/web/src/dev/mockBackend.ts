@@ -36,6 +36,7 @@
 
 import { applyMockPatch, mockProject, revertMockChangeGroup } from './mockProjectEdits';
 import { mockReplayBinary } from './mockReplay';
+import { mockHudIcons } from './mockHudIcons';
 import { mockMapScene } from './mockMapScene';
 import { PREVIEW_DELIVERY_GATE } from './projectFixtures';
 import cameraFixture from './fixtures/camera-preview';
@@ -1239,6 +1240,7 @@ type Handler = (context: {
  * accordingly.
  */
 const ROUTES: Array<[string, string, Handler]> = [
+  ['GET', '/source-assets/hud-icons', () => mockHudIcons()],
   ['GET', '/source-assets/map-geometry', () => ({ files: GEOMETRY_CACHE.size, bytes: [...GEOMETRY_CACHE.values()].reduce((sum, bytes) => sum + bytes, 0) })],
   ['DELETE', '/source-assets/map-geometry', () => { GEOMETRY_CACHE.clear(); return undefined; }],
   /* setup and runtime */

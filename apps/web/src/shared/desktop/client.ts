@@ -1006,6 +1006,7 @@ export const commands = {
     request<ReplayCacheCleanup>('/replay-cache', { method: 'DELETE' }),
   getHeatmap: (id: string, signal?: AbortSignal) =>
     request<HeatPointRecord[]>(`/demos/${encodeURIComponent(id)}/heatmap`, { signal }),
+  getHudIcons: (signal?: AbortSignal) => request<Record<string, string>>('/source-assets/hud-icons', { signal }),
   getRadarOverview: (mapName: string, signal?: AbortSignal) =>
     request<RadarOverviewRecord>(
       `/maps/${encodeURIComponent(mapName)}/radar/metadata`,

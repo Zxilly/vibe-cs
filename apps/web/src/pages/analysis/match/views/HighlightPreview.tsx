@@ -125,6 +125,7 @@ export function HighlightPreview({
         markers={markers}
         projectiles={presentation?.projectiles ?? []}
         projectileTrails={utilityTrails}
+        seconds={presentation === null || slice === null ? 0 : presentation.tick / slice.tickRate}
         bomb={presentation?.bomb ?? null}
         paths={paths}
         engagements={[]}

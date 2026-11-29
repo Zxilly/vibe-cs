@@ -561,6 +561,7 @@ function ReplayBody({ demoId, context, updateContext, addToVideo }: MatchViewPro
               markers={markers}
               projectiles={presentation?.projectiles ?? []}
               projectileTrails={utilityTrails}
+              seconds={presentation === null || slice === null ? 0 : presentation.tick / slice.tickRate}
               bomb={presentation?.bomb ?? null}
               focusBounds={focusBounds}
               paths={tracks.paths}
@@ -837,9 +838,7 @@ function ReplayInspector({ demoId, context, updateContext, addToVideo, collapsed
  * an element, which a `unit`-project module cannot hold.
  */
 function toEvidenceItem(row: ReplayEventRow, names: ReadonlyMap<string, string>): EvidenceItem {
-  const qualifiers: string[] = [];
-  if (row.penetrated) qualifiers.push(t`穿墙`);
-  if (row.headshot) qualifiers.push(t`爆头`);
+  const bombIcon = BOMB_ICON[row.wireKind];
 
   return {
     id: row.id,
@@ -849,9 +848,16 @@ function toEvidenceItem(row: ReplayEventRow, names: ReadonlyMap<string, string>)
     ...(row.actor === null ? {} : { actor: <span>{names.get(row.actor) ?? row.actor}</span> }),
     ...(row.target === null ? {} : { target: <span>{names.get(row.target) ?? row.target}</span> }),
     ...(row.weapon === null || row.weapon === '' ? {} : { weapon: formatWeaponName(row.weapon) }),
-    ...(qualifiers.length === 0 ? {} : { description: qualifiers.join(' · ') }),
+    ...(row.wireKind !== 'kill' ? {} : { kill: { weapon: row.weapon, marks: row.marks } }),
+    ...(bombIcon === undefined ? {} : { gameIcon: bombIcon }),
   };
 }
+
+const BOMB_ICON: Partial<Record<ReplayEventRow['wireKind'], string>> = {
+  bomb_plant: 'equipment/c4',
+  bomb_defuse: 'equipment/defuser',
+  bomb_explode: 'equipment/planted_c4',
+};
 
 /* ── small pieces ────────────────────────────────────────────────────────── */
 

@@ -120,6 +120,14 @@ export interface EvidenceAnnotation {
  * list — differ only in density and in which optional fields are present, which
  * is why `EvidenceRow` takes a `density` rather than there being three of it.
  */
+export type KillMark = 'blind' | 'airborne' | 'noscope' | 'smoke' | 'wallbang' | 'headshot';
+
+export interface KillFeed {
+  /** The demo's weapon id, `usp_silencer`: the game names its icons by it. */
+  readonly weapon: string | null;
+  readonly marks: readonly KillMark[];
+}
+
 export interface EvidenceItem {
   readonly id: string;
   /** The identity of the moment. Everything else is derived from it. */
@@ -131,6 +139,13 @@ export interface EvidenceItem {
   readonly target?: ReactNode | undefined;
   /** 「AK-47」 */
   readonly weapon?: ReactNode | undefined;
+  /**
+   * How a kill happened. The row draws it as the game's own notice when it has
+   * the icons, in place of `weapon`, and writes the marks out when it has not.
+   */
+  readonly kill?: KillFeed | undefined;
+  /** A game HUD icon (`group/name`) shown in place of the kind glyph. */
+  readonly gameIcon?: string | undefined;
   /**
    * The one-line description: 「爆头」「A 点连接处 · 距离 12.4m」. The reference
    * puts the qualifier on the first line and the context on the second, so this

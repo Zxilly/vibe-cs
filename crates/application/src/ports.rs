@@ -1,4 +1,4 @@
-use std::{path::PathBuf, sync::Arc};
+use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
 use ts_rs::TS;
 
 use async_trait::async_trait;
@@ -605,6 +605,8 @@ pub trait SourceAssetPort: Send + Sync + std::fmt::Debug {
     /// The textured scene of a map as one `VMSC` artifact. A first call for a
     /// map may take tens of seconds.
     async fn map_scene(&self, map_name: String) -> Result<Vec<u8>, DomainError>;
+    /// The game's own HUD icons as SVG text, keyed `group/name`.
+    async fn hud_icons(&self) -> Result<BTreeMap<String, String>, DomainError>;
     /// Every generated map file, scenes and collision geometry alike.
     async fn map_geometry_cache(&self) -> Result<MapGeometryCacheSummary, DomainError>;
     async fn clear_map_geometry_cache(&self) -> Result<(), DomainError>;
@@ -624,6 +626,12 @@ impl SourceAssetPort for DisabledSourceAssetPort {
     async fn map_scene(&self, _map_name: String) -> Result<Vec<u8>, DomainError> {
         Err(DomainError::DependencyUnavailable(
             "local map scene".to_owned(),
+        ))
+    }
+
+    async fn hud_icons(&self) -> Result<BTreeMap<String, String>, DomainError> {
+        Err(DomainError::DependencyUnavailable(
+            "local game asset store".to_owned(),
         ))
     }
 

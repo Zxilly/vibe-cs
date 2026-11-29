@@ -39,10 +39,12 @@ import type { AnalysisWorkspace, PlayerAnalysis } from '../../../../shared/deskt
 import {
   normaliseRoundEndReason,
   type EvidenceKind,
+  type KillMark,
   type RoundEndReason,
   type RoundWinner,
 } from '../../../../domain/match';
 import { playerDirectory, rosters, teamOfActor } from './matchAggregates';
+import { killMarks } from '../../../../domain/match/killMarks';
 
 /* ── which events the round axis carries ─────────────────────────────────── */
 
@@ -91,6 +93,8 @@ export interface RoundMoment {
   readonly weapon: string | null;
   readonly headshot: boolean;
   readonly penetrated: boolean;
+  /** How a kill happened, as the game's notice marks it. */
+  readonly marks: readonly KillMark[];
   /** Survivors **after** this moment. */
   readonly aliveA: number;
   readonly aliveB: number;
@@ -170,6 +174,7 @@ export function buildRoundDetail(
       weapon: event.weapon === null || event.weapon === '' ? null : event.weapon,
       headshot: event.headshot,
       penetrated: event.penetrated,
+      marks: killMarks(event),
       aliveA,
       aliveB,
       attributed,

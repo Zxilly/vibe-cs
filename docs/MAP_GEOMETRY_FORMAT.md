@@ -99,8 +99,10 @@ The runtime stores both generated files of a map below
 extraction/format revision and the map package's canonical path, byte length and
 nanosecond modification time. A scene key covers the scene revision and the same
 three facts of every package the scene is read from, in search order: the map,
-its official addon, `csgo/pak01_dir.vpk` and `core/pak01_dir.vpk`. A changed,
-added or removed package is rebuilt on the next request. Publication is atomic
+its official addon, `csgo/pak01_dir.vpk` and `core/pak01_dir.vpk`, then the
+loose package of its 3D skybox. The map's own entity lump names that skybox; one
+that a community map keeps inside its addon is covered by the addon's facts. A
+changed, added or removed package is rebuilt on the next request. Publication is atomic
 and re-checks the key first; obsolete files of the same extension for that map
 are retired only after a replacement is complete. Directory capabilities prevent
 reads, writes and cleanup from following cache junctions into unrelated files.
@@ -111,7 +113,7 @@ These are internal application-dispatcher routes, carried through Tauri IPC:
 - `GET /api/source-assets/map-geometry`: generated cache file count and total
   bytes, independent of the current CS2 installation.
 - `GET /api/source-assets/map-scene/<map>`: a verified `VMSC` scene of at most
-  256 MiB, generated when missing or stale; the first generation can take tens of
+  384 MiB, generated when missing or stale; the first generation can take tens of
   seconds. MIME is `application/vnd.vibe-cs.map-scene`; `no-store` prevents a
   browser HTTP cache from hiding package updates. A map whose installed content
   cannot give a scene, or whose scene would exceed the limit, answers 503.

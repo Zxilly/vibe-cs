@@ -1,5 +1,8 @@
-//! The LOD 0 triangle draws of a compiled model, reduced to positions and the
-//! two texture coordinate sets a base colour can be laid out on.
+//! The LOD 0 triangle draws of a compiled model, reduced to positions, the two
+//! texture coordinate sets a material samples, the painted blend weights and
+//! colours, and the lightmap coordinates of draws that have them. Newer models
+//! describe their buffers in KV3, older ones in a binary block
+//! ([`vbib`](super::vbib)).
 //!
 //! Layout follows `ValveResourceFormat` `Model.cs`, `ModelLodInfo.cs`,
 //! `VBIB.cs` and `GltfModelExporter.Mesh.cs`, revision
@@ -7,17 +10,25 @@
 //! See ../../licenses/ValveResourceFormat-MIT.txt.
 use std::collections::HashMap;
 
-use super::{MAX_TRIANGLES, invalid, items, text, too_many_triangles};
+use super::{MAX_TRIANGLES, invalid, items, pose::Rig, text, too_many_triangles, vbib};
 use crate::{
-    Kv3Value, Resource, Result, SourceAssetError, decode_kv3,
+    Kv3Value, Resource, Result,
+    bc6h::half_to_f32,
+    decode_kv3,
     meshopt::{decode_meshopt_index_buffer, decode_meshopt_vertex_buffer},
 };
 
-// DXGI formats observed for these two semantics in the shipped maps.
+// DXGI formats observed for these semantics in the shipped maps.
 const R32G32B32_FLOAT: u64 = 6;
 const R32G32_FLOAT: u64 = 16;
 const R16G16_FLOAT: u64 = 34;
+const R16G16_UNORM: u64 = 35;
 const R16G16_SNORM: u64 = 37;
+const R8G8B8A8_UNORM: u64 = 28;
+// The coordinate set the light baker writes.
+const LIGHTMAP_SET: u64 = 3;
+// Vertex paint for blend weights and water, despite the semantic.
+const PAINT_SET: u64 = 4;
 
 // The largest decoded buffer in the shipped maps is a few MiB.
 const MAX_BUFFER_BYTES: usize = 64 * 1024 * 1024;
@@ -43,16 +54,18 @@ pub(super) struct Model {
     pub(super) meshes: Vec<Mesh>,
     /// Skins by name; the first is what the draw calls themselves name.
     pub(super) material_groups: Vec<(String, Vec<String>)>,
-    /// Set when meshes use buffer encodings that are not read (see
-    /// [`ModelSkip::LegacyBuffers`](super::ModelSkip::LegacyBuffers)); holds the
-    /// LOD 0 triangles thereby missing from one placement.
-    pub(super) unread_triangles: Option<u64>,
+    /// What poses the skinned meshes, when the model has animations of its own.
+    pub(super) rig: Option<Rig>,
 }
 
 #[derive(Debug)]
 pub(super) struct Mesh {
     /// Index that LOD masks and material overrides refer to.
     pub(super) index: usize,
+    /// Its vertices name bones, so an animation of the model moves them.
+    pub(super) skinned: bool,
+    /// Part of the mesh groups that show unless an entity chooses others.
+    pub(super) shown: bool,
     /// Draw calls of all the mesh's scene objects, in the order that aggregate
     /// fragments and material overrides count them.
     pub(super) draws: Vec<Draw>,
@@ -70,6 +83,19 @@ pub(super) struct Draw {
     pub(super) has_uv: bool,
     /// Parallel to `positions`, or empty when the draw binds no second set.
     pub(super) second_uvs: Vec<[f32; 2]>,
+    /// Parallel to `positions` and as stored, unsigned normalised; empty when
+    /// the draw is not lightmapped.
+    pub(super) lightmap_uvs: Vec<[u16; 2]>,
+    /// The draw says it is lightmapped but has no coordinates to show for it.
+    pub(super) unread_lightmap_uvs: bool,
+    /// Parallel to `positions`, or empty when the draw binds none.
+    pub(super) paint: Vec<[u8; 4]>,
+    pub(super) colors: Vec<[u8; 4]>,
+    /// The index value each vertex was read at, which a stream that replaces
+    /// one of the above is addressed by.
+    pub(super) sources: Vec<u32>,
+    /// Vertices the draw call declares, referenced or not.
+    pub(super) vertex_count: usize,
     pub(super) triangles: Vec<[u32; 3]>,
 }
 
@@ -81,7 +107,11 @@ impl Model {
             .unique(*b"CTRL")?
             .map(|block| decode_kv3(block.data))
             .transpose()?;
-        Self::read(&data, control.as_ref(), &resource)
+        let mut model = Self::read(&data, control.as_ref(), &resource)?;
+        if model.meshes.iter().any(|mesh| mesh.skinned) {
+            model.rig = Rig::read(&data, &resource);
+        }
+        Ok(model)
     }
 
     pub(super) fn read(
@@ -94,6 +124,14 @@ impl Model {
             .map(Kv3Value::unsigned)
             .collect::<Result<Vec<_>>>()?;
         let combined = lod_masks.iter().fold(0, |all, mask| all | mask);
+        let group_masks = items(data, "m_refMeshGroupMasks")?
+            .iter()
+            .map(Kv3Value::unsigned)
+            .collect::<Result<Vec<_>>>()?;
+        let default_groups = data
+            .get("m_nDefaultMeshGroupMask")
+            .map(Kv3Value::unsigned)
+            .transpose()?;
         let mut model = Self::default();
         for group in items(data, "m_materialGroups")? {
             let materials = items(group, "m_materials")?
@@ -130,25 +168,40 @@ impl Model {
             for object in mesh_data.field("m_sceneObjects")?.array()? {
                 calls.extend(object.field("m_drawCalls")?.array()?);
             }
-            let triangles = calls.iter().try_fold(0_u64, |sum, call| {
+            for call in &calls {
                 let indices = call.field("m_nIndexCount")?.unsigned()?;
-                Ok::<_, SourceAssetError>(sum.saturating_add(indices / 3))
-            })?;
-            if binary || uses_version_0(mesh, blocks)? {
-                let unread = model.unread_triangles.get_or_insert(0);
-                *unread = unread.saturating_add(triangles);
-                continue;
+                decoded_triangles = decoded_triangles.saturating_add(indices / 3);
             }
-            decoded_triangles = decoded_triangles.saturating_add(triangles);
             if decoded_triangles > MAX_TRIANGLES as u64 {
                 return Err(too_many_triangles(decoded_triangles));
             }
-            let mut buffers = Buffers::new(mesh, blocks)?;
+            let (vertices, indices) = if binary {
+                vbib::read(blocks.bytes(mesh.field("vbib_block")?.index()?)?)?
+            } else {
+                (
+                    described(mesh, "m_vertexBuffers", blocks)?,
+                    described(mesh, "m_indexBuffers", blocks)?,
+                )
+            };
+            let skinned = vertices
+                .iter()
+                .flat_map(|buffer| &buffer.inputs)
+                .any(|input| input.semantic.eq_ignore_ascii_case("BLENDINDICES"));
+            let mut buffers = Buffers::new(vertices, indices);
             let draws = calls
                 .into_iter()
                 .map(|call| buffers.draw(call))
                 .collect::<Result<Vec<_>>>()?;
-            model.meshes.push(Mesh { index, draws });
+            let shown = group_masks
+                .get(index)
+                .zip(default_groups)
+                .is_none_or(|(&mask, default)| mask & default != 0);
+            model.meshes.push(Mesh {
+                index,
+                skinned,
+                shown,
+                draws,
+            });
         }
         Ok(model)
     }
@@ -165,40 +218,108 @@ pub(super) const fn in_lowest_level(mask: u64, combined: u64) -> bool {
     mask & (1 << level) != 0
 }
 
-/// Some older models keep the current layout but hold version 0 meshopt
-/// streams. Any other unexpected stream stays an error when it is decoded.
-fn uses_version_0(mesh: &Kv3Value, blocks: &impl ModelBlocks) -> Result<bool> {
-    for (list, header) in [("m_vertexBuffers", 0xa0), ("m_indexBuffers", 0xe0)] {
-        for record in items(mesh, list)? {
-            if flag(record, "m_bMeshoptCompressed")?
-                && blocks
-                    .bytes(record.field("m_nBlockIndex")?.index()?)?
-                    .first()
-                    == Some(&header)
-            {
-                return Ok(true);
-            }
-        }
-    }
-    Ok(false)
-}
-
 /// A boolean member, false when absent.
 fn flag(record: &Kv3Value, name: &str) -> Result<bool> {
     record.get(name).map_or(Ok(false), Kv3Value::boolean)
 }
 
-struct Buffer<'a> {
-    record: &'a Kv3Value,
+/// The semantic name of an input layout field. Older resources store it as a
+/// fixed array of characters padded with zeros.
+pub(super) fn semantic(field: &Kv3Value) -> Result<&str> {
+    match field.get("m_pSemanticName") {
+        Some(Kv3Value::Blob(bytes)) => {
+            let name = bytes.split(|&byte| byte == 0).next().unwrap_or_default();
+            std::str::from_utf8(name).map_err(|_| invalid("semantic name"))
+        }
+        _ => text(field, "m_pSemanticName"),
+    }
+}
+
+/// One mesh buffer as it is stored.
+#[derive(Debug)]
+pub(super) struct Stored<'a> {
+    pub(super) count: usize,
+    pub(super) stride: usize,
+    /// What each element holds; empty for index buffers.
+    pub(super) inputs: Vec<Input>,
+    pub(super) packing: Packing,
+    pub(super) bytes: &'a [u8],
+}
+
+#[derive(Debug)]
+pub(super) struct Input {
+    pub(super) semantic: String,
+    pub(super) index: u64,
+    pub(super) format: u64,
+    pub(super) offset: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Packing {
+    Raw,
+    Meshopt,
+    /// A wrapping that no shipped map uses, so that it is not guessed at.
+    Unsupported(&'static str),
+}
+
+/// The buffers that a list of KV3 records describes.
+fn described<'a>(
+    mesh: &Kv3Value,
+    list: &str,
+    blocks: &'a impl ModelBlocks,
+) -> Result<Vec<Stored<'a>>> {
+    mesh.field(list)?
+        .array()?
+        .iter()
+        .map(|record| {
+            let mut packing = if flag(record, "m_bMeshoptCompressed")? {
+                Packing::Meshopt
+            } else {
+                Packing::Raw
+            };
+            for unsupported in ["m_bCompressedZSTD", "m_bMeshoptIndexSequence"] {
+                if flag(record, unsupported)? {
+                    packing = Packing::Unsupported(unsupported);
+                }
+            }
+            let inputs = items(record, "m_inputLayoutFields")?
+                .iter()
+                .map(|field| {
+                    Ok(Input {
+                        semantic: semantic(field)?.to_owned(),
+                        index: field.field("m_nSemanticIndex")?.unsigned()?,
+                        format: field.field("m_Format")?.unsigned()?,
+                        offset: field.field("m_nOffset")?.index()?,
+                    })
+                })
+                .collect::<Result<_>>()?;
+            Ok(Stored {
+                count: record.field("m_nElementCount")?.index()?,
+                stride: record.field("m_nElementSizeInBytes")?.index()?,
+                inputs,
+                packing,
+                bytes: blocks.bytes(record.field("m_nBlockIndex")?.index()?)?,
+            })
+        })
+        .collect()
+}
+
+/// A decoded mesh buffer.
+struct Buffer {
     bytes: Vec<u8>,
     count: usize,
     stride: usize,
 }
 
-impl<'a> Buffer<'a> {
-    fn read(record: &'a Kv3Value, blocks: &impl ModelBlocks, vertices: bool) -> Result<Self> {
-        let count = record.field("m_nElementCount")?.index()?;
-        let stride = record.field("m_nElementSizeInBytes")?.index()?;
+impl Buffer {
+    fn read(stored: &Stored<'_>, vertices: bool) -> Result<Self> {
+        let &Stored {
+            count,
+            stride,
+            packing,
+            bytes: block,
+            ..
+        } = stored;
         // The byte length bounds the element count only when elements have one.
         if stride == 0 {
             return Err(invalid("mesh buffer with empty elements"));
@@ -207,30 +328,27 @@ impl<'a> Buffer<'a> {
             .checked_mul(stride)
             .filter(|&length| length <= MAX_BUFFER_BYTES)
             .ok_or_else(|| invalid(format!("mesh buffer of {count} x {stride} bytes")))?;
-        // No shipped map uses either wrapping, so neither is guessed at.
-        for unsupported in ["m_bCompressedZSTD", "m_bMeshoptIndexSequence"] {
-            if flag(record, unsupported)? {
-                return Err(invalid(format!("unsupported mesh buffer: {unsupported}")));
+        let bytes = match packing {
+            Packing::Meshopt => {
+                let decode = if vertices {
+                    decode_meshopt_vertex_buffer
+                } else {
+                    decode_meshopt_index_buffer
+                };
+                decode(block, count, stride)?
             }
-        }
-        let block = blocks.bytes(record.field("m_nBlockIndex")?.index()?)?;
-        let bytes = if flag(record, "m_bMeshoptCompressed")? {
-            let decode = if vertices {
-                decode_meshopt_vertex_buffer
-            } else {
-                decode_meshopt_index_buffer
-            };
-            decode(block, count, stride)?
-        } else if block.len() == length {
-            block.to_vec()
-        } else {
-            return Err(invalid(format!(
-                "raw mesh buffer holds {} bytes, expected {length}",
-                block.len()
-            )));
+            Packing::Raw if block.len() == length => block.to_vec(),
+            Packing::Raw => {
+                return Err(invalid(format!(
+                    "raw mesh buffer holds {} bytes, expected {length}",
+                    block.len()
+                )));
+            }
+            Packing::Unsupported(wrapping) => {
+                return Err(invalid(format!("unsupported mesh buffer: {wrapping}")));
+            }
         };
         Ok(Self {
-            record,
             bytes,
             count,
             stride,
@@ -259,24 +377,35 @@ struct Attributes {
     position: Attribute,
     uv: Option<Attribute>,
     second_uv: Option<Attribute>,
+    lightmap_uv: Option<Attribute>,
+    paint: Option<Attribute>,
+    color: Option<Attribute>,
+}
+
+/// Whether an input layout field is the painted blend weights or the painted
+/// colour, as `(paint, colour)`.
+pub(super) fn painted(semantic: &str, index: u64, format: u64) -> (bool, bool) {
+    let bytes = format == R8G8B8A8_UNORM;
+    (
+        bytes && index == PAINT_SET && semantic.eq_ignore_ascii_case("TEXCOORD"),
+        bytes && index == 0 && semantic.eq_ignore_ascii_case("COLOR"),
+    )
 }
 
 /// The buffers of one embedded mesh, each decoded once and only if drawn from.
-struct Buffers<'a, B> {
-    blocks: &'a B,
-    vertex_records: &'a [Kv3Value],
-    index_records: &'a [Kv3Value],
-    vertex: HashMap<usize, Buffer<'a>>,
-    index: HashMap<usize, Buffer<'a>>,
+struct Buffers<'a> {
+    vertex_records: Vec<Stored<'a>>,
+    index_records: Vec<Stored<'a>>,
+    vertex: HashMap<usize, Buffer>,
+    index: HashMap<usize, Buffer>,
 }
 
-fn load<'map, 'a, B: ModelBlocks>(
-    cache: &'map mut HashMap<usize, Buffer<'a>>,
-    records: &'a [Kv3Value],
-    blocks: &B,
+fn load<'map>(
+    cache: &'map mut HashMap<usize, Buffer>,
+    records: &[Stored<'_>],
     handle: usize,
     vertices: bool,
-) -> Result<&'map Buffer<'a>> {
+) -> Result<&'map Buffer> {
     use std::collections::hash_map::Entry;
     Ok(match cache.entry(handle) {
         Entry::Occupied(entry) => entry.into_mut(),
@@ -284,7 +413,7 @@ fn load<'map, 'a, B: ModelBlocks>(
             let record = records
                 .get(handle)
                 .ok_or_else(|| invalid("draw call names a missing buffer"))?;
-            entry.insert(Buffer::read(record, blocks, vertices)?)
+            entry.insert(Buffer::read(record, vertices)?)
         }
     })
 }
@@ -301,25 +430,18 @@ fn binding(value: &Kv3Value) -> Result<usize> {
     value.field("m_hBuffer")?.index()
 }
 
-impl<'a, B: ModelBlocks> Buffers<'a, B> {
-    fn new(mesh: &'a Kv3Value, blocks: &'a B) -> Result<Self> {
-        Ok(Self {
-            blocks,
-            vertex_records: mesh.field("m_vertexBuffers")?.array()?,
-            index_records: mesh.field("m_indexBuffers")?.array()?,
+impl<'a> Buffers<'a> {
+    fn new(vertex_records: Vec<Stored<'a>>, index_records: Vec<Stored<'a>>) -> Self {
+        Self {
+            vertex_records,
+            index_records,
             vertex: HashMap::new(),
             index: HashMap::new(),
-        })
+        }
     }
 
-    fn vertex(&mut self, handle: usize) -> Result<&Buffer<'a>> {
-        load(
-            &mut self.vertex,
-            self.vertex_records,
-            self.blocks,
-            handle,
-            true,
-        )
+    fn vertex(&mut self, handle: usize) -> Result<&Buffer> {
+        load(&mut self.vertex, &self.vertex_records, handle, true)
     }
 
     /// Position and texture coordinates, wherever in the draw call's streams
@@ -328,25 +450,40 @@ impl<'a, B: ModelBlocks> Buffers<'a, B> {
         let mut position = None;
         let mut uv = None;
         let mut second_uv = None;
+        let mut lightmap_uv = None;
+        let mut paint = None;
+        let mut color = None;
         for stream in call.field("m_vertexBuffers")?.array()? {
             let handle = binding(stream)?;
-            let record = self.vertex(handle)?.record;
-            for field in items(record, "m_inputLayoutFields")? {
-                let semantic = text(field, "m_pSemanticName")?;
-                let index = field.field("m_nSemanticIndex")?.unsigned()?;
-                let slot = if index == 0 && semantic.eq_ignore_ascii_case("POSITION") {
+            // Decoded here, which also checks that the record exists.
+            self.vertex(handle)?;
+            for input in &self.vertex_records[handle].inputs {
+                let &Input {
+                    ref semantic,
+                    index,
+                    format,
+                    offset,
+                } = input;
+                let (is_paint, is_color) = painted(semantic, index, format);
+                let slot = if is_paint {
+                    &mut paint
+                } else if is_color {
+                    &mut color
+                } else if index == 0 && semantic.eq_ignore_ascii_case("POSITION") {
                     &mut position
                 } else if index == 0 && semantic.eq_ignore_ascii_case("TEXCOORD") {
                     &mut uv
                 } else if index == 1 && semantic.eq_ignore_ascii_case("TEXCOORD") {
                     &mut second_uv
+                } else if index == LIGHTMAP_SET && semantic.eq_ignore_ascii_case("TEXCOORD") {
+                    &mut lightmap_uv
                 } else {
                     continue;
                 };
                 slot.get_or_insert(Attribute {
                     buffer: handle,
-                    offset: field.field("m_nOffset")?.index()?,
-                    format: field.field("m_Format")?.unsigned()?,
+                    offset,
+                    format,
                 });
             }
         }
@@ -373,6 +510,9 @@ impl<'a, B: ModelBlocks> Buffers<'a, B> {
             position,
             uv,
             second_uv,
+            lightmap_uv: lightmap_uv.filter(|attribute| attribute.format == R16G16_UNORM),
+            paint,
+            color,
         })
     }
 
@@ -412,6 +552,18 @@ impl<'a, B: ModelBlocks> Buffers<'a, B> {
         Ok(uv.map(|value| if value.is_finite() { value } else { 0.0 }))
     }
 
+    fn bytes4(&mut self, attribute: Attribute, vertex: usize) -> Result<[u8; 4]> {
+        self.vertex(attribute.buffer)?
+            .element(vertex, attribute.offset)
+    }
+
+    fn lightmap_uv(&mut self, attribute: Attribute, vertex: usize) -> Result<[u16; 2]> {
+        let bytes: [u8; 4] = self
+            .vertex(attribute.buffer)?
+            .element(vertex, attribute.offset)?;
+        Ok([[bytes[0], bytes[1]], [bytes[2], bytes[3]]].map(u16::from_le_bytes))
+    }
+
     fn draw(&mut self, call: &Kv3Value) -> Result<Draw> {
         let primitive = text(call, "m_nPrimitiveType")?;
         if primitive != "RENDER_PRIM_TRIANGLES" {
@@ -438,19 +590,19 @@ impl<'a, B: ModelBlocks> Buffers<'a, B> {
             position,
             uv,
             second_uv,
+            lightmap_uv,
+            paint,
+            color,
         } = self.attributes(call)?;
+        // The stream alone does not say whether the baker filled it.
+        let baked = flag(call, "m_bHasBakedLightingFromLightMap")?;
+        let lightmap_uv = lightmap_uv.filter(|_| baked);
         let base = call.field("m_nBaseVertex")?.index()?;
         let vertex_count = call.field("m_nVertexCount")?.index()?;
         let start = call.field("m_nStartIndex")?.index()?;
         let count = call.field("m_nIndexCount")?.index()?;
         let handle = binding(call.field("m_indexBuffer")?)?;
-        let indices = load(
-            &mut self.index,
-            self.index_records,
-            self.blocks,
-            handle,
-            false,
-        )?;
+        let indices = load(&mut self.index, &self.index_records, handle, false)?;
         let width = indices.stride;
         if width != 2 && width != 4 {
             return Err(invalid(format!("{width} byte indices")));
@@ -487,6 +639,12 @@ impl<'a, B: ModelBlocks> Buffers<'a, B> {
             uvs: Vec::new(),
             has_uv: uv.is_some(),
             second_uvs: Vec::new(),
+            lightmap_uvs: Vec::new(),
+            unread_lightmap_uvs: baked && lightmap_uv.is_none(),
+            paint: Vec::new(),
+            colors: Vec::new(),
+            sources: Vec::new(),
+            vertex_count,
             triangles: Vec::with_capacity(count / 3),
         };
         let mut corners = [0; 3];
@@ -503,6 +661,18 @@ impl<'a, B: ModelBlocks> Buffers<'a, B> {
                 if let Some(second_uv) = second_uv {
                     draw.second_uvs.push(self.uv(second_uv, base + index)?);
                 }
+                if let Some(lightmap_uv) = lightmap_uv {
+                    draw.lightmap_uvs
+                        .push(self.lightmap_uv(lightmap_uv, base + index)?);
+                }
+                if let Some(paint) = paint {
+                    draw.paint.push(self.bytes4(paint, base + index)?);
+                }
+                if let Some(color) = color {
+                    draw.colors.push(self.bytes4(color, base + index)?);
+                }
+                draw.sources
+                    .push(u32::try_from(index).map_err(|_| invalid("draw call vertex index"))?);
             }
             corners[corner % 3] = *slot;
             if corner % 3 == 2 {
@@ -521,45 +691,9 @@ fn linear_to_srgb(value: f32) -> f32 {
     }
 }
 
-/// IEEE 754 binary16, which stable Rust has no type for.
-fn half_to_f32(bits: u16) -> f32 {
-    let sign = u32::from(bits & 0x8000) << 16;
-    let exponent = u32::from(bits >> 10) & 0x1f;
-    let mantissa = u32::from(bits) & 0x3ff;
-    let magnitude = match exponent {
-        // Subnormal: mantissa * 2^-24.
-        0 => {
-            #[allow(clippy::cast_precision_loss, reason = "ten bits are exact")]
-            let value = mantissa as f32 * (1.0 / 16_777_216.0);
-            value.to_bits()
-        }
-        0x1f => 0x7f80_0000 | (mantissa << 13),
-        _ => ((exponent + 112) << 23) | (mantissa << 13),
-    };
-    f32::from_bits(sign | magnitude)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    #[allow(clippy::float_cmp, reason = "these halves are exact in f32")]
-    fn widens_half_floats() {
-        for (bits, value) in [
-            (0x0000, 0.0),
-            (0x3c00, 1.0),
-            (0xc000, -2.0),
-            (0x3800, 0.5),
-            (0x7bff, 65504.0),
-            (0x0400, 1.0 / 16384.0),
-            (0x0001, 1.0 / 16_777_216.0),
-            (0x7c00, f32::INFINITY),
-        ] {
-            assert_eq!(half_to_f32(bits), value, "{bits:#06x}");
-        }
-        assert!(half_to_f32(0x7e00).is_nan());
-    }
 
     #[test]
     fn picks_the_most_detailed_populated_level() {

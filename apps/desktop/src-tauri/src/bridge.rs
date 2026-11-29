@@ -14,7 +14,7 @@ use tower::ServiceExt;
 const MAXIMUM_COMMAND_RESPONSE_BYTES: usize = 128 * 1024 * 1024;
 /// A map scene is the largest binary resource: this is its own limit
 /// (`MAP_SCENE_MAX_BYTES`).
-const MAXIMUM_BINARY_RESPONSE_BYTES: usize = 256 * 1024 * 1024;
+const MAXIMUM_BINARY_RESPONSE_BYTES: usize = 384 * 1024 * 1024;
 const MAXIMUM_MEDIA_RESPONSE_BYTES: usize = 256 * 1024 * 1024;
 const COMMAND_NAMESPACE: &str = "/api/";
 const UPLOAD_BOUNDARY: &str = "vibe-cs-tauri-upload";

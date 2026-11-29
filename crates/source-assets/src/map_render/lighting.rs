@@ -1,0 +1,326 @@
+//! The baked lighting of a map: its sun, its tone mapping and its two lightmap
+//! textures. [`probes`](super::probes) lights whatever has no lightmap.
+//!
+//! Follows `ValveResourceFormat` `World.cs`, `WorldLightingInfo.cs`,
+//! `SceneLight.cs`, `ScenePostProcessVolume.cs` and
+//! `post_processing.frag.slang`, revision
+//! de4b5fd2bcd5897e56ac887f71e3ea8333281d86 (MIT).
+//! See ../../licenses/ValveResourceFormat-MIT.txt.
+//!
+//! Not applied: lights that the game evaluates at run time rather than baking,
+//! eye adaptation (the exposure is fixed at the low end of the map's range),
+//! directional lightmaps, reflections, fog and colour grading.
+use std::collections::BTreeMap;
+
+use super::{
+    AssetSource, LightingFallback, LightingReport, entities::Entity, items, probes::Probes,
+};
+use crate::{
+    Kv3Value, Result, SourceAssetError, VtexBlockFormat, VtexBlocks,
+    map_scene::{Encoding, Lighting, Lightmap, LightmapImage, Tonemap},
+    material::srgb_to_linear,
+    read_vtex_lightmap,
+};
+
+/// Larger lightmap levels are not shipped.
+const MAX_LIGHTMAP_EDGE: u32 = 4096;
+/// The only lightmap layout that is read: version, then game version.
+const LIGHTMAP_VERSION: (i64, i64) = (8, 2);
+
+/// A map's lighting and the probes to bake the rest of its light from.
+pub(super) struct MapLight {
+    pub(super) lighting: Lighting<LightmapImage>,
+    pub(super) probes: Probes,
+}
+
+/// Read the lighting of a map. What is missing or unreadable is noted in
+/// `report` and stood in for; only a package fault fails.
+pub(super) fn load(
+    source: &mut impl AssetSource,
+    world: &Kv3Value,
+    entities: &[Entity],
+    report: &mut LightingReport,
+) -> Result<MapLight> {
+    let fallbacks = &mut report.fallbacks;
+    let sun = sun(entities);
+    if sun.is_none() {
+        fallbacks.insert(
+            LightingFallback::Sun,
+            "no usable light_environment".to_owned(),
+        );
+    }
+    let channel = sun.as_ref().and_then(|sun| sun.channel);
+
+    let tonemap = recover(
+        tonemap(source, entities),
+        LightingFallback::Tonemap,
+        fallbacks,
+    )?
+    .unwrap_or_else(|| Tonemap::linear(1.0));
+
+    let lightmap = recover(
+        lightmap(source, world, channel),
+        LightingFallback::Lightmap,
+        fallbacks,
+    )?;
+
+    let probes = Probes::load(source, entities, channel, report)?;
+
+    let mut lighting = Lighting {
+        tonemap,
+        lightmap,
+        ..Lighting::default()
+    };
+    if let Some(sun) = sun {
+        lighting.sun_direction = sun.direction;
+        lighting.sun_color = sun.color;
+    }
+    Ok(MapLight { lighting, probes })
+}
+
+/// `None`, with the reason noted, for anything but a package fault.
+fn recover<T>(
+    result: Result<T>,
+    what: LightingFallback,
+    fallbacks: &mut BTreeMap<LightingFallback, String>,
+) -> Result<Option<T>> {
+    match result {
+        Ok(value) => Ok(Some(value)),
+        Err(error) if error.is_package_fault() => Err(error),
+        Err(error) => {
+            fallbacks.insert(what, error.to_string());
+            Ok(None)
+        }
+    }
+}
+
+pub(super) fn unusable(message: impl Into<String>) -> SourceAssetError {
+    SourceAssetError::InvalidResource {
+        offset: 0,
+        message: message.into(),
+    }
+}
+
+pub(super) fn compiled(source: &mut impl AssetSource, name: &str) -> Result<Vec<u8>> {
+    source
+        .compiled(name)?
+        .ok_or_else(|| SourceAssetError::EntryNotFound(format!("{name}_c")))
+}
+
+/// Rows forward, left and up of a Source angle `(pitch, yaw, roll)` in degrees.
+pub(super) fn basis([pitch, yaw, roll]: [f32; 3]) -> [[f32; 3]; 3] {
+    let (sp, cp) = pitch.to_radians().sin_cos();
+    let (sy, cy) = yaw.to_radians().sin_cos();
+    let (sr, cr) = roll.to_radians().sin_cos();
+    [
+        [cp * cy, cp * sy, -sp],
+        [sr * sp * cy - cr * sy, sr * sp * sy + cr * cy, sr * cp],
+        [cr * sp * cy + sr * sy, cr * sp * sy - sr * cy, cr * cp],
+    ]
+}
+
+#[derive(Debug, PartialEq)]
+struct Sun {
+    /// Unit, toward the sun.
+    direction: [f32; 3],
+    /// Linear with the brightness applied.
+    color: [f32; 3],
+    /// The channel of the shadow textures that holds the sun's shadows.
+    channel: Option<usize>,
+}
+
+fn sun(entities: &[Entity]) -> Option<Sun> {
+    let light = entities
+        .iter()
+        .find(|entity| entity.class() == "light_environment")?;
+    let forward = basis(light.vector("angles")?)[0];
+    #[allow(
+        clippy::cast_possible_truncation,
+        reason = "a light's brightness is authored in single precision"
+    )]
+    let brightness = (light.number("brightness").unwrap_or(1.0)
+        * light.number("brightnessscale").unwrap_or(1.0)) as f32;
+    let color = light
+        .vector::<3>("color")?
+        .map(|byte| srgb_to_linear((byte / 255.0).max(0.0)) * brightness);
+    // Numbers that can each be held can still multiply out of range.
+    if color.iter().any(|channel| !channel.is_finite()) {
+        return None;
+    }
+    let channel = light
+        .number("bakedshadowindex")
+        .or_else(|| light.number("bakelightindex"));
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "checked to be one of four channels"
+    )]
+    let channel = channel
+        .filter(|channel| (0.0..4.0).contains(channel))
+        .map(|channel| channel as usize);
+    Some(Sun {
+        direction: forward.map(|axis| -axis),
+        color,
+        channel,
+    })
+}
+
+/// The curve of the map's master post processing volume, exposed at the low end
+/// of its range.
+fn tonemap(source: &mut impl AssetSource, entities: &[Entity]) -> Result<Tonemap> {
+    let volume = entities
+        .iter()
+        .find(|entity| {
+            entity.class() == "post_processing_volume"
+                && entity.flag("master")
+                && !entity.flag("startdisabled")
+        })
+        .ok_or_else(|| unusable("no master post_processing_volume"))?;
+    // Some maps store the two ends of the range the other way round.
+    let exposure = ["minexposure", "maxexposure"]
+        .into_iter()
+        .filter_map(|key| volume.number(key))
+        .filter(|&exposure| exposure > 0.0)
+        .reduce(f64::min)
+        .unwrap_or(1.0);
+    let name = volume.path("postprocessing");
+    let data = source
+        .data(&name)?
+        .ok_or_else(|| SourceAssetError::EntryNotFound(format!("{name}_c")))?;
+    if !data
+        .get("m_bHasTonemapParams")
+        .map_or(Ok(false), Kv3Value::boolean)?
+    {
+        return Err(unusable(format!("{name} has no tone mapping")));
+    }
+    curve(data.field("m_toneMapParams")?, exposure)
+}
+
+fn curve(params: &Kv3Value, exposure: f64) -> Result<Tonemap> {
+    let number = |name: &str| -> Result<f64> {
+        let value = params.field(name)?.float()?;
+        value
+            .is_finite()
+            .then_some(value)
+            .ok_or_else(|| unusable(format!("{name} is not finite")))
+    };
+    let single = |value: f64| -> Result<f32> {
+        #[allow(
+            clippy::cast_possible_truncation,
+            reason = "the curve is evaluated in single precision"
+        )]
+        let narrowed = value as f32;
+        narrowed
+            .is_finite()
+            .then_some(narrowed)
+            .ok_or_else(|| unusable("tone mapping out of range"))
+    };
+    let stored = |name: &str| number(name).and_then(single);
+    Ok(Tonemap {
+        scale: single(
+            f64::from(Tonemap::PRE_SCALE) * number("m_flExposureBias")?.exp2() * exposure,
+        )?,
+        shoulder: stored("m_flShoulderStrength")?,
+        linear_strength: stored("m_flLinearStrength")?,
+        linear_angle: stored("m_flLinearAngle")?,
+        toe_strength: stored("m_flToeStrength")?,
+        toe_num: stored("m_flToeNum")?,
+        toe_den: stored("m_flToeDenom")?,
+        white: single(number("m_flWhitePoint")?.exp2())?,
+    })
+}
+
+/// The world's irradiance and sun shadow lightmaps, their blocks as stored.
+fn lightmap(
+    source: &mut impl AssetSource,
+    world: &Kv3Value,
+    channel: Option<usize>,
+) -> Result<Lightmap<LightmapImage>> {
+    let info = world.field("m_worldLightingInfo")?;
+    let version = (
+        info.field("m_nLightmapVersionNumber")?.integer()?,
+        info.field("m_nLightmapGameVersionNumber")?.integer()?,
+    );
+    if version != LIGHTMAP_VERSION {
+        return Err(unusable(format!(
+            "lightmap version {}.{} is not read",
+            version.0, version.1
+        )));
+    }
+    let names = items(info, "m_lightMaps")?;
+    let mut read = |file: &str| -> Result<VtexBlocks> {
+        let name = names
+            .iter()
+            .filter_map(|name| name.string().ok())
+            .find(|name| name.rsplit(['/', '\\']).next() == Some(file))
+            .ok_or_else(|| unusable(format!("the world names no {file}")))?;
+        read_vtex_lightmap(
+            &compiled(source, &name.replace('\\', "/"))?,
+            MAX_LIGHTMAP_EDGE,
+        )
+    };
+    let irradiance = read("irradiance.vtex")?;
+    if irradiance.format != VtexBlockFormat::Bc6h {
+        return Err(unusable("irradiance lightmap is not BC6H"));
+    }
+    let (shadow, shadow_mask) = shadows(read("direct_light_shadows.vtex")?, channel)?;
+    let uv_scale = info.field("m_vLightmapUvScale")?.vector::<2>()?;
+    Ok(Lightmap {
+        irradiance: image(Encoding::Bc6h, irradiance),
+        shadow,
+        shadow_mask,
+        // As `World.cs` reads it, a component that is not positive means one.
+        uv_scale: uv_scale.map(|scale| if scale > 0.0 { scale } else { 1.0 }),
+    })
+}
+
+fn image(encoding: Encoding, blocks: VtexBlocks) -> LightmapImage {
+    LightmapImage {
+        encoding,
+        level: crate::VtexMip {
+            width: blocks.width,
+            height: blocks.height,
+            data: blocks.data,
+        },
+    }
+}
+
+/// The shadow texture to ship and the weights that pick the sun's channel of
+/// it, all zero when the sun has no baked shadows. A two-channel texture ships
+/// only the sun's half of each block, which is a one-channel block as it is.
+fn shadows(mut blocks: VtexBlocks, channel: Option<usize>) -> Result<(LightmapImage, [f32; 4])> {
+    let stored = match blocks.format {
+        VtexBlockFormat::Bc4 => 1,
+        VtexBlockFormat::Bc5 => 2,
+        VtexBlockFormat::Bc7 => 4,
+        VtexBlockFormat::Bc6h => return Err(unusable("shadow lightmap holds colour")),
+    };
+    if let Some(channel) = channel.filter(|&channel| channel >= stored) {
+        return Err(unusable(format!(
+            "shadow lightmap lacks the sun's channel {channel}"
+        )));
+    }
+    let (encoding, shipped) = match blocks.format {
+        VtexBlockFormat::Bc7 => (Encoding::Bc7, channel),
+        VtexBlockFormat::Bc5 => {
+            let half = channel.unwrap_or(0) * 8;
+            blocks.data = blocks
+                .data
+                .as_chunks::<16>()
+                .0
+                .iter()
+                .flat_map(|block| block[half..half + 8].iter().copied())
+                .collect();
+            (Encoding::Bc4, channel.map(|_| 0))
+        }
+        _ => (Encoding::Bc4, channel),
+    };
+    let mut mask = [0.0; 4];
+    if let Some(channel) = shipped {
+        mask[channel] = 1.0;
+    }
+    Ok((image(encoding, blocks), mask))
+}
+
+#[cfg(test)]
+pub(super) mod tests;

@@ -6,13 +6,25 @@
 //! See ../licenses/ValveResourceFormat-MIT.txt. Which shaders and parameter
 //! names occur was surveyed over the installed competitive maps.
 //!
-//! Only the first layer's base colour is modelled. Not applied: further blend
-//! layers, detail textures, vertex colours, the colour correction of
-//! environment and foliage shaders, texture coordinate rotation and address
-//! modes, self illumination, the masks of effect sheets, the light a glass pane
-//! lets through, and the slight alpha fade of translucent overlays.
+//! Modelled: the base colour, the further layers of the blend shaders and
+//! their decal textures, water, sprite atlas animation and constant scrolling.
+//! Not applied: detail textures, normal maps, wetness, the edge effects of
+//! environment layers, vertex colours outside environment blends, the colour
+//! correction of single-layer environment and foliage materials, texture
+//! coordinate rotation outside blends, address modes, self illumination, scroll
+//! that a dynamic expression computes, the masks of effect sheets, foliage
+//! sway, the light a glass pane lets through, and the slight alpha fade of
+//! translucent overlays.
 
-use crate::{Kv3Value, Result, SourceAssetError, VpkArchive};
+use crate::{
+    Kv3Value, Result, SourceAssetError, VpkArchive,
+    map_scene::{Animation, Blend, Water},
+};
+
+mod blend;
+mod water;
+
+pub(crate) use blend::ColorAdjust;
 
 /// How a surface combines with what is behind it. The colour texture's alpha
 /// is opacity for every mode but [`AlphaMode::Opaque`], where it holds other
@@ -43,10 +55,12 @@ pub enum SkipReason {
     Sky,
     /// Soft particle-like sheets that only look right faded against depth.
     DepthFeather,
-    /// Water has no base colour; its look is computed by its shader.
-    Water,
-    /// The colour texture is a sheet of animation frames, which is not read.
-    /// Drawing the whole sheet, or a plain colour in its place, would be wrong.
+    /// Effect sheets of the 3D skybox, haze and glow that only look right with
+    /// the masks and fades the game applies.
+    SkyHaze,
+    /// The colour texture is a sheet of animation frames that is stepped in a
+    /// way that is not read. Drawing the whole sheet, or a plain colour in its
+    /// place, would be wrong.
     Animated,
     /// None of the given packages holds the material.
     NotInstalled,
@@ -70,13 +84,18 @@ impl SkipReason {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent material switches"
+)]
 pub(crate) struct SurfaceMaterial {
     /// Shader name without the `.vfx` suffix.
     pub(crate) shader: String,
     /// Source path of the sRGB base colour texture (`_c` not appended). Absent
     /// when the surface is `tint` alone.
     pub(crate) color_texture: Option<String>,
-    /// Linear RGB multiplier of the base colour.
+    /// Linear RGB multiplier of the base colour. A mask blend's layer tints are
+    /// not included: they belong to the blend.
     pub(crate) tint: [f32; 3],
     /// Share of an instance's own tint that applies: multiply by
     /// `mix(1, linear(instance tint), model_tint_amount)`.
@@ -102,6 +121,22 @@ pub(crate) struct SurfaceMaterial {
     /// The colour texture is sampled at `uv * uv_scale + uv_offset`.
     pub(crate) uv_scale: [f32; 2],
     pub(crate) uv_offset: [f32; 2],
+    /// No lighting applies: the surface shows its colour, or acts on pixels
+    /// that are already lit.
+    pub(crate) unlit: bool,
+    /// The coordinates move this far per second.
+    pub(crate) scroll: [f32; 2],
+    pub(crate) animation: Option<Animation>,
+    /// Further layers over the base colour, naming textures by source path.
+    /// Blend materials keep the raw coordinate sets on the mesh and transform
+    /// them per layer.
+    pub(crate) blend: Option<Box<Blend<String>>>,
+    /// One per layer of a height blend. Its colour matrices hold the identity
+    /// until the layer textures, whose average colours they need, are read.
+    pub(crate) color_adjust: Vec<ColorAdjust>,
+    pub(crate) water: Option<Box<Water<String>>>,
+    /// How far the surface is raised above its mesh, as water is.
+    pub(crate) lift: f32,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -143,27 +178,70 @@ fn classify(data: &Kv3Value) -> Result<ResolvedMaterial> {
     if let Some(reason) = skip_reason(shader, &params)? {
         return Ok(ResolvedMaterial::Skip(reason));
     }
+    if shader == "csgo_water_fancy" {
+        return water_surface(shader, &params).map(ResolvedMaterial::Surface);
+    }
+
+    let animation = if params.flag("F_TEXTURE_ANIMATION")? {
+        match animation(&params)? {
+            Some(animation) => Some(animation),
+            None => return Ok(ResolvedMaterial::Skip(SkipReason::Animated)),
+        }
+    } else {
+        None
+    };
+    // An atlas cell cannot be laid out like a blend layer.
+    let (blend, color_adjust) = match animation {
+        None => blend::blend(shader, &params)?.unzip(),
+        Some(_) => (None, None),
+    };
+    // These carry their own complete transforms of the raw coordinate set.
+    let layered = matches!(blend, Some(Blend::Height { .. } | Blend::Mask { .. }));
 
     let alpha = alpha_mode(shader, &params)?;
     let opacity = match alpha {
         AlphaMode::Opaque | AlphaMode::Cutout { .. } => 1.0,
         _ => params.float("g_flOpacityScale")?.unwrap_or(1.0),
     };
-    let color_texture = color_texture(shader, &params)?;
-    let (uv_scale, uv_offset) = uv_transform(shader, &params)?;
+    let color_texture = match &blend {
+        Some(Blend::Height { layers, .. }) => layers.first().map(|layer| layer.texture.clone()),
+        _ => color_texture(shader, &params)?,
+    };
+    let (uv_scale, uv_offset) = if layered {
+        ([1.0; 2], [0.0; 2])
+    } else {
+        uv_transform(shader, &params)?
+    };
     let model_tint_amount = if params.flag("F_NOTINT")? || shader == "csgo_glass" {
         0.0
     } else {
         params.float("g_flModelTintAmount")?.unwrap_or(1.0)
     };
+    let scroll = match shader {
+        "csgo_complex"
+        | "csgo_vertexlitgeneric"
+        | "csgo_static_overlay"
+        | "csgo_unlitgeneric"
+        | "csgo_foliage"
+            if blend.is_none() =>
+        {
+            params.pair("g_vTexCoordScrollSpeed", 0.0)?
+        }
+        _ => [0.0; 2],
+    };
+    let tint_mask = match blend {
+        Some(Blend::Height { .. }) => None,
+        _ => tint_mask(shader, &params)?,
+    };
 
     Ok(ResolvedMaterial::Surface(SurfaceMaterial {
-        tint: tint(shader, &params)?,
+        tint: tint(shader, &params, layered)?,
         shader: shader.to_owned(),
         color_texture,
         model_tint_amount,
-        tint_mask: tint_mask(shader, &params)?,
-        second_uv_set: matches!(shader, "csgo_environment" | "csgo_environment_blend")
+        tint_mask,
+        second_uv_set: blend.is_none()
+            && matches!(shader, "csgo_environment" | "csgo_environment_blend")
             && params.integer("m_intParams", "g_nUVSet1")? == 2,
         alpha,
         opacity,
@@ -174,7 +252,82 @@ fn classify(data: &Kv3Value) -> Result<ResolvedMaterial> {
             || params.flag("F_DEPTHBIAS")?,
         uv_scale,
         uv_offset,
+        // These shaders include no lighting; the other modes act on pixels that
+        // are lit already.
+        unlit: matches!(
+            shader,
+            "csgo_unlitgeneric" | "csgo_effects" | "csgo_black_unlit"
+        ) || matches!(
+            alpha,
+            AlphaMode::Additive | AlphaMode::Multiply | AlphaMode::Mod2x
+        ),
+        scroll,
+        animation,
+        blend: blend.map(Box::new),
+        color_adjust: color_adjust.unwrap_or_default(),
+        water: None,
+        lift: 0.0,
     }))
+}
+
+/// Water has no base colour: its shading computes the colour.
+fn water_surface(shader: &str, params: &Params<'_>) -> Result<SurfaceMaterial> {
+    let (water, lift) = water::water(params)?;
+    Ok(SurfaceMaterial {
+        shader: shader.to_owned(),
+        color_texture: None,
+        tint: [1.0; 3],
+        model_tint_amount: 0.0,
+        tint_mask: None,
+        alpha: AlphaMode::Blend,
+        opacity: 1.0,
+        two_sided: false,
+        overlay: false,
+        second_uv_set: false,
+        uv_scale: [1.0; 2],
+        uv_offset: [0.0; 2],
+        unlit: false,
+        scroll: [0.0; 2],
+        animation: None,
+        blend: None,
+        color_adjust: Vec::new(),
+        water: Some(Box::new(water)),
+        lift,
+    })
+}
+
+/// The atlas a material steps through, `None` when it is stepped in a way that
+/// is not read or its numbers make no sense.
+fn animation(params: &Params<'_>) -> Result<Option<Animation>> {
+    if params.integer("m_intParams", "F_TEXTURE_ANIMATION_MODE")? != 0 {
+        return Ok(None);
+    }
+    let size = params.pair("g_vAnimationGrid", 1.0)?;
+    if !size
+        .iter()
+        .all(|&edge| (1.0..=4096.0).contains(&edge) && edge.fract() == 0.0)
+    {
+        return Ok(None);
+    }
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "checked to be small whole numbers"
+    )]
+    let grid = size.map(|edge| edge as u32);
+    let frames = u32::try_from(params.integer_or("g_nNumAnimationCells", 1)?)
+        .ok()
+        .filter(|&frames| frames >= 1 && frames <= grid[0] * grid[1]);
+    let frame_seconds = params.float("g_flAnimationTimePerFrame")?.unwrap_or(0.1);
+    let offset_seconds = params.float("g_flAnimationTimeOffset")?.unwrap_or(0.0);
+    Ok(frames
+        .filter(|_| frame_seconds > 0.0)
+        .map(|frames| Animation {
+            grid,
+            frames,
+            frame_seconds,
+            offset_seconds,
+        }))
 }
 
 fn skip_reason(shader: &str, params: &Params<'_>) -> Result<Option<SkipReason>> {
@@ -184,10 +337,6 @@ fn skip_reason(shader: &str, params: &Params<'_>) -> Result<Option<SkipReason>> 
         Some(SkipReason::Tool)
     } else if params.flag("F_DEPTH_FEATHER")? {
         Some(SkipReason::DepthFeather)
-    } else if shader == "csgo_water_fancy" || params.attribute("mapbuilder.water")? {
-        Some(SkipReason::Water)
-    } else if params.flag("F_TEXTURE_ANIMATION")? {
-        Some(SkipReason::Animated)
     } else {
         None
     })
@@ -242,7 +391,7 @@ fn color_texture(shader: &str, params: &Params<'_>) -> Result<Option<String>> {
         // The pane itself is the dust layer; its tint texture only colours the
         // light passing through.
         "csgo_glass" => &["g_tGlassDust"],
-        // Blend shaders number their layers; the first one stands for all.
+        // Blend shaders number or letter their layers.
         _ => &["g_tColor", "g_tColor1", "g_tColorA"],
     };
     for name in names {
@@ -264,12 +413,13 @@ fn tint_mask(shader: &str, params: &Params<'_>) -> Result<Option<String>> {
     Ok(params.texture("g_tTintMask")?.map(str::to_owned))
 }
 
-fn tint(shader: &str, params: &Params<'_>) -> Result<[f32; 3]> {
+/// `layered` blends carry their layer tints themselves.
+fn tint(shader: &str, params: &Params<'_>, layered: bool) -> Result<[f32; 3]> {
     let names: &[&str] = match shader {
         "csgo_black_unlit" => return Ok([0.0; 3]),
         // Vertex tint applies to transmitted light, not to the dust.
         "csgo_glass" => &[],
-        "csgo_lightmappedgeneric" => &["g_vColorTint", "g_vLayer1Tint"],
+        "csgo_lightmappedgeneric" if !layered => &["g_vColorTint", "g_vLayer1Tint"],
         _ => &["g_vColorTint"],
     };
     let mut tint = [1.0_f32; 3];
@@ -292,11 +442,7 @@ pub(crate) fn srgb_to_linear(encoded: f32) -> f32 {
 }
 
 fn uv_transform(shader: &str, params: &Params<'_>) -> Result<([f32; 2], [f32; 2])> {
-    let pair = |name: &str, default: f32| -> Result<[f32; 2]> {
-        Ok(params
-            .vector(name)?
-            .map_or([default; 2], |value| [value[0], value[1]]))
-    };
+    let pair = |name: &str, default: f32| params.pair(name, default);
     Ok(match shader {
         "csgo_environment" | "csgo_environment_blend" => (
             pair("g_vTexCoordScale1", 1.0)?,
@@ -348,6 +494,14 @@ impl<'a> Params<'a> {
         }
     }
 
+    /// For integers whose default is not zero.
+    fn integer_or(&self, name: &str, default: i64) -> Result<i64> {
+        match self.find("m_intParams", name, "m_nValue")? {
+            None => Ok(default),
+            Some(_) => self.integer("m_intParams", name),
+        }
+    }
+
     fn flag(&self, name: &str) -> Result<bool> {
         Ok(self.integer("m_intParams", name)? != 0)
     }
@@ -365,6 +519,13 @@ impl<'a> Params<'a> {
             return Ok(None);
         };
         finite(name, [value.float()? as f32]).map(|[value]| Some(value))
+    }
+
+    /// The first two components of a vector.
+    fn pair(&self, name: &str, default: f32) -> Result<[f32; 2]> {
+        Ok(self
+            .vector(name)?
+            .map_or([default; 2], |value| [value[0], value[1]]))
     }
 
     fn vector(&self, name: &str) -> Result<Option<[f32; 4]>> {
@@ -397,6 +558,7 @@ mod tests {
     mod real_map;
 
     use super::*;
+    use crate::map_scene::{Channel, Softness};
 
     fn object(members: Vec<(&str, Kv3Value)>) -> Kv3Value {
         Kv3Value::Object(
@@ -502,6 +664,13 @@ mod tests {
                 second_uv_set: false,
                 uv_scale: [1.0; 2],
                 uv_offset: [0.0; 2],
+                unlit: false,
+                scroll: [0.0; 2],
+                animation: None,
+                blend: None,
+                color_adjust: Vec::new(),
+                water: None,
+                lift: 0.0,
             }
         );
     }
@@ -643,9 +812,9 @@ mod tests {
                 "csgo_effects",
                 SkipReason::DepthFeather,
             ),
-            (Fixture::default(), "csgo_water_fancy", SkipReason::Water),
+            // A mode that does not step through the material's own grid.
             (
-                colored(&[("F_TEXTURE_ANIMATION", 1)]),
+                colored(&[("F_TEXTURE_ANIMATION", 1), ("F_TEXTURE_ANIMATION_MODE", 1)]),
                 "csgo_static_overlay",
                 SkipReason::Animated,
             ),
@@ -667,6 +836,28 @@ mod tests {
                 resolve(name, None).expect("resolve"),
                 ResolvedMaterial::Skip(reason)
             );
+        }
+    }
+
+    #[test]
+    fn unlit_shaders_and_modes_that_act_on_lit_pixels_take_no_light() {
+        for shader in ["csgo_unlitgeneric", "csgo_effects"] {
+            assert!(colored(&[]).surface(shader).unlit, "{shader}");
+        }
+        assert!(Fixture::default().surface("csgo_black_unlit").unlit);
+        assert!(!colored(&[]).surface("csgo_complex").unlit);
+        assert!(
+            !colored(&[("F_TRANSLUCENT", 1)])
+                .surface("csgo_complex")
+                .unlit
+        );
+        for switch in [("F_ADDITIVE_BLEND", 1), ("F_BLEND_MODE", 3)] {
+            let shader = if switch.0 == "F_BLEND_MODE" {
+                "csgo_static_overlay"
+            } else {
+                "csgo_complex"
+            };
+            assert!(colored(&[switch]).surface(shader).unlit, "{switch:?}");
         }
     }
 
@@ -699,6 +890,347 @@ mod tests {
         assert_eq!(mask("csgo_vertexlitgeneric", &[]), None);
         let painted = [("F_TINT_MASK", 1), ("F_PAINT_VERTEX_COLORS", 1)];
         assert_eq!(mask("csgo_static_overlay", &painted), None);
+    }
+
+    fn near<const N: usize>(actual: [f32; N], expected: [f32; N]) {
+        for (a, e) in actual.iter().zip(expected) {
+            assert!((a - e).abs() < 1e-5, "{actual:?} {expected:?}");
+        }
+    }
+
+    #[test]
+    fn water_takes_its_parameters_and_the_shader_defaults() {
+        let water = Fixture {
+            ints: vec![("g_nWaveIterations", 7)],
+            floats: vec![
+                ("g_flWaterFogStrength", 2.0),
+                ("g_flWaterPlaneOffset", 2.5),
+                ("g_flDebrisMin", 0.25),
+            ],
+            vectors: vec![
+                ("g_vWaterFogColor", [0.5, 1.0, 0.0, 1.0]),
+                ("g_vWaterDecayColor", [0.5, 0.25, 1.0, 1.0]),
+                ("g_vWaveScale", [20.0, 15.0, 0.0, 0.0]),
+            ],
+            textures: vec![("g_tWavesNormalHeight", "waves.vtex")],
+            ..Fixture::default()
+        }
+        .surface("csgo_water_fancy");
+        assert_eq!(
+            (water.color_texture.as_deref(), water.alpha, water.unlit),
+            (None, AlphaMode::Blend, false)
+        );
+        assert_eq!((water.two_sided, water.overlay), (false, false));
+        assert_eq!(water.lift.to_bits(), 2.5_f32.to_bits());
+        let water = water.water.expect("water");
+        assert_eq!(
+            (water.waves.as_str(), water.debris.as_deref()),
+            ("waves.vtex", None)
+        );
+        let params = water.params;
+        near(params.fog_color, [srgb_to_linear(0.5), 1.0, 0.0]);
+        // The decay colour is used as stored.
+        near(params.decay_color, [0.5, 0.25, 1.0]);
+        near(params.wave_scale, [20.0, 15.0]);
+        near(params.debris_range, [0.25, 1.0]);
+        near(params.debris_tint, [srgb_to_linear(0.7); 3]);
+        near(
+            [
+                params.fog_strength,
+                params.max_depth,
+                params.decay_strength,
+                params.phase_offset,
+                params.specular_power,
+                params.depth,
+            ],
+            [2.0, 100.0, 8.0, 0.4, 300.0, 0.0],
+        );
+        assert_eq!(params.iterations, 4);
+        // Without a wave texture there is nothing to shade it with.
+        assert!(Fixture::default().classify("csgo_water_fancy").is_err());
+    }
+
+    #[test]
+    fn atlases_step_through_their_own_grid_and_scroll_moves_plain_surfaces() {
+        let atlas = |cells: i64, seconds: f64| {
+            Fixture {
+                ints: vec![("F_TEXTURE_ANIMATION", 1), ("g_nNumAnimationCells", cells)],
+                floats: vec![("g_flAnimationTimePerFrame", seconds)],
+                vectors: vec![("g_vAnimationGrid", [8.0, 4.0, 0.0, 0.0])],
+                textures: vec![("g_tColor", "flame.vtex")],
+                ..Fixture::default()
+            }
+            .classify("csgo_complex")
+            .expect("classify")
+        };
+        let ResolvedMaterial::Surface(surface) = atlas(25, 0.05) else {
+            panic!("skipped");
+        };
+        assert_eq!(
+            surface.animation,
+            Some(Animation {
+                grid: [8, 4],
+                frames: 25,
+                frame_seconds: 0.05,
+                offset_seconds: 0.0,
+            })
+        );
+        for (cells, seconds) in [(0, 0.05), (33, 0.05), (25, 0.0)] {
+            assert_eq!(
+                atlas(cells, seconds),
+                ResolvedMaterial::Skip(SkipReason::Animated),
+                "{cells} {seconds}"
+            );
+        }
+
+        let scrolling = |shader: &str| {
+            Fixture {
+                vectors: vec![("g_vTexCoordScrollSpeed", [0.5, -0.25, 0.0, 0.0])],
+                ..colored(&[])
+            }
+            .surface(shader)
+            .scroll
+        };
+        near(scrolling("csgo_vertexlitgeneric"), [0.5, -0.25]);
+        near(scrolling("csgo_effects"), [0.0; 2]);
+    }
+
+    #[test]
+    fn layered_lightmapped_materials_compose_their_transforms_on_the_first() {
+        let surface = Fixture {
+            ints: vec![
+                ("F_LAYERS", 1),
+                ("F_FANCY_BLENDING", 2),
+                ("F_TEXTURETRANSFORMS", 1),
+            ],
+            floats: vec![("g_flLayerBorderOffset", 0.125)],
+            vectors: vec![
+                ("g_vColorTint", [0.5, 1.0, 1.0, 0.0]),
+                ("g_vLayer1Tint", [1.0, 0.5, 1.0, 0.0]),
+                ("g_vLayer1TexCoordScale", [2.0, 2.0, 0.0, 0.0]),
+                ("g_vLayer2TexCoordScale", [3.0, 1.0, 0.0, 0.0]),
+                ("g_vLayer2TexCoordOffset", [0.25, 0.0, 0.0, 0.0]),
+            ],
+            textures: vec![
+                ("g_tColor", "one.vtex"),
+                ("g_tLayer2Color", "two.vtex"),
+                ("g_tBlendModulation", "mask.vtex"),
+            ],
+            ..Fixture::default()
+        }
+        .surface("csgo_lightmappedgeneric");
+        // The first layer's tint is the blend's, not the surface's.
+        near(surface.tint, [srgb_to_linear(0.5), 1.0, 1.0]);
+        near(surface.uv_scale, [1.0; 2]);
+        near(surface.uv_offset, [0.0; 2]);
+        let Some(Blend::Mask {
+            layer2,
+            layer1_uv,
+            layer2_uv,
+            tint1,
+            tint2,
+            mask: Some(mask),
+        }) = surface.blend.as_deref()
+        else {
+            panic!("{:?}", surface.blend);
+        };
+        assert_eq!(layer2, "two.vtex");
+        near(*tint1, [1.0, srgb_to_linear(0.5), 1.0]);
+        near(*tint2, [1.0; 3]);
+        // Each scales about the centre; the second applies after the first.
+        near(*layer1_uv, [2.0, 0.0, -0.5, 0.0, 2.0, -0.5]);
+        near(*layer2_uv, [6.0, 0.0, -2.25, 0.0, 2.0, -0.5]);
+        near(mask.params.uv, *layer1_uv);
+        assert_eq!(mask.params.channel, Channel::G);
+        assert_eq!(mask.params.softness, Softness::Constant { value: 0.5 });
+        let border = mask.params.border.expect("border");
+        near(
+            [border.offset, border.softness, border.strength],
+            [0.125, 0.5, 0.5],
+        );
+
+        let mode = |fancy: i64| {
+            let surface = Fixture {
+                ints: vec![("F_LAYERS", 1), ("F_FANCY_BLENDING", fancy)],
+                textures: vec![
+                    ("g_tColor", "one.vtex"),
+                    ("g_tLayer2Color", "two.vtex"),
+                    ("g_tBlendModulation", "mask.vtex"),
+                ],
+                ..Fixture::default()
+            }
+            .surface("csgo_lightmappedgeneric");
+            let Some(Blend::Mask { mask, .. }) = surface.blend.as_deref() else {
+                panic!("{:?}", surface.blend);
+            };
+            mask.as_ref().map(|mask| {
+                (
+                    mask.params.channel,
+                    mask.params.softness,
+                    mask.params.border.is_some(),
+                )
+            })
+        };
+        assert_eq!(mode(0), None);
+        assert_eq!(mode(1), Some((Channel::G, Softness::MaskRed, false)));
+        assert_eq!(
+            mode(3),
+            Some((Channel::A, Softness::Constant { value: 0.5 }, true))
+        );
+    }
+
+    #[test]
+    fn two_way_blends_scale_the_second_layer_and_soften_by_paint() {
+        let surface = Fixture {
+            vectors: vec![
+                ("g_vTexCoordScale", [2.0, 2.0, 0.0, 0.0]),
+                ("g_vTexCoordScale2", [0.5, 4.0, 0.0, 0.0]),
+            ],
+            textures: vec![
+                ("g_tColorA", "a.vtex"),
+                ("g_tColorB", "b.vtex"),
+                ("g_tMask", "mask.vtex"),
+            ],
+            ..Fixture::default()
+        }
+        .surface("csgo_simple_2way_blend");
+        assert_eq!(surface.color_texture.as_deref(), Some("a.vtex"));
+        let Some(Blend::Mask {
+            layer1_uv,
+            layer2_uv,
+            mask: Some(mask),
+            ..
+        }) = surface.blend.as_deref()
+        else {
+            panic!("{:?}", surface.blend);
+        };
+        near(*layer1_uv, [2.0, 0.0, 0.0, 0.0, 2.0, 0.0]);
+        near(*layer2_uv, [1.0, 0.0, 0.0, 0.0, 8.0, 0.0]);
+        near(mask.params.uv, *layer2_uv);
+        assert_eq!(
+            (mask.params.channel, mask.params.softness),
+            (Channel::R, Softness::PaintAlpha)
+        );
+    }
+
+    #[test]
+    fn decal_textures_lie_over_an_ordinary_base_on_the_second_set() {
+        let decal = |ints: &[(&'static str, i64)]| {
+            Fixture {
+                ints: ints.to_vec(),
+                vectors: vec![("g_vTexCoordScale", [2.0, 2.0, 0.0, 0.0])],
+                textures: vec![("g_tColor", "a.vtex"), ("g_tDecal", "decal.vtex")],
+                ..Fixture::default()
+            }
+            .surface("csgo_vertexlitgeneric")
+        };
+        let surface = decal(&[("F_DECAL_TEXTURE", 1), ("F_DECAL_BLEND_MODE", 1)]);
+        assert_eq!(
+            surface.blend.as_deref(),
+            Some(&Blend::Decal {
+                texture: "decal.vtex".to_owned(),
+                multiply: true,
+            })
+        );
+        near(surface.uv_scale, [2.0; 2]);
+        assert!(decal(&[]).blend.is_none());
+        let first_set = [("F_DECAL_TEXTURE", 1), ("g_bUseSecondaryUvForDecal", 0)];
+        assert!(decal(&first_set).blend.is_none());
+    }
+
+    #[test]
+    fn environment_blends_read_layers_with_the_shader_defaults() {
+        let surface = Fixture {
+            ints: vec![
+                ("F_ENABLE_LAYER_3", 1),
+                ("F_SHARED_COLOR_OVERLAY", 1),
+                ("F_BLEND_BY_FACING_DIRECTION_3", 2),
+                ("g_nUVSet2", 2),
+                ("g_nUVSet3", 0),
+                ("g_bModelTint2", 0),
+                ("g_nVertexColorMode3", 2),
+                ("g_nColorOverlayMode", 2),
+                ("g_nColorOverlayTintMask", 4),
+            ],
+            floats: vec![
+                ("g_flTexCoordRotation2", 90.0),
+                ("g_flBlendSoftness2", 0.25),
+            ],
+            vectors: vec![
+                ("g_vTexCoordScale1", [2.0, 3.0, 0.0, 0.0]),
+                ("g_vTexCoordOffset1", [0.5, 0.0, 0.0, 0.0]),
+                ("g_vTexCoordScale2", [1.25, 1.25, 0.0, 0.0]),
+                ("g_vTexCoordScale3", [0.5, 0.5, 0.0, 0.0]),
+                ("g_vColorTint", [0.5, 1.0, 1.0, 0.0]),
+            ],
+            textures: vec![
+                ("g_tColor1", "c1.vtex"),
+                ("g_tColor2", "c2.vtex"),
+                ("g_tColor3", "c3.vtex"),
+                ("g_tHeight1", "h1.vtex"),
+                ("g_tHeight2", "h2.vtex"),
+                ("g_tHeight3", "h3.vtex"),
+                ("g_tSharedColorOverlay", "overlay.vtex"),
+                ("g_tTintMask", "mask.vtex"),
+            ],
+            ..Fixture::default()
+        }
+        .surface("csgo_environment_blend");
+        assert_eq!(surface.color_texture.as_deref(), Some("c1.vtex"));
+        assert_eq!(
+            (surface.tint_mask.as_deref(), surface.second_uv_set),
+            (None, false)
+        );
+        near(surface.uv_scale, [1.0; 2]);
+        assert_eq!(surface.color_adjust.len(), 3);
+        let Some(Blend::Height {
+            new_blending,
+            color_tint,
+            model_tint_amount,
+            layers,
+            overlay: Some(overlay),
+        }) = surface.blend.as_deref()
+        else {
+            panic!("{:?}", surface.blend);
+        };
+        assert!(!new_blending);
+        near(*color_tint, [srgb_to_linear(0.5), 1.0, 1.0]);
+        near([*model_tint_amount], [1.0]);
+        let [first, second, third] = layers.as_slice() else {
+            panic!("{layers:?}");
+        };
+        // The layers turn about their centre but scale about the origin.
+        near(first.params.uv, [2.0, 0.0, 0.5, 0.0, 3.0, 0.0]);
+        near(second.params.uv, [0.0, -1.25, 1.0, 1.25, 0.0, 0.0]);
+        // A projected layer only scales.
+        near(third.params.uv, [0.5, 0.0, 0.0, 0.0, 0.5, 0.0]);
+        assert_eq!(
+            [first, second, third].map(|layer| (
+                layer.params.uv_set,
+                layer.params.model_tint,
+                layer.params.vertex_color_mode
+            )),
+            [(1, true, 0), (2, false, 0), (0, true, 2)]
+        );
+        near(
+            [
+                second.params.softness,
+                third.params.softness,
+                second.params.height_scale,
+                second.params.height_zero,
+                second.params.underlying,
+                second.params.color_replace,
+            ],
+            [0.25, 0.01, 1.0, 0.5, 1.0, 1.0],
+        );
+        assert!(second.params.facing.is_none());
+        let facing = third.params.facing.expect("facing");
+        near(facing.direction, [0.0, 0.0, 1.0]);
+        near([facing.spread, facing.softness], [0.5, 0.1]);
+        // The older blend's overlay names one layer and one masked layer.
+        assert_eq!(overlay.params.uv_set, 2);
+        near(overlay.params.layer_strength, [0.0, 1.0, 0.0]);
+        near(overlay.params.mask_strength, [0.0; 3]);
     }
 
     #[test]

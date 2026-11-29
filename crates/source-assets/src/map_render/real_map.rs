@@ -20,8 +20,8 @@ use std::{
 
 use super::*;
 use crate::{
-    Cs2AssetStore, MapGeometry, decode_vtex_mask_chain, decode_vtex_mip_chain,
-    extract_world_geometry,
+    Cs2AssetStore, MapGeometry, decode_vtex_atlas_chain, decode_vtex_mask_chain,
+    decode_vtex_mip_chain, extract_world_geometry,
 };
 
 type Point = [f32; 3];
@@ -35,8 +35,9 @@ fn install() -> PathBuf {
 fn open(map: &str) -> Vec<VpkArchive> {
     Cs2AssetStore::open(install())
         .expect("installation")
-        .map_scene_package_paths(map)
-        .expect("map packages")
+        .map_scene_sources(map)
+        .expect("map sources")
+        .packages
         .iter()
         .map(|path| VpkArchive::open(path).expect("package"))
         .collect()
@@ -582,13 +583,25 @@ fn check_textures(render: &MapRender, packages: &[&VpkArchive]) {
     let mut colors = BTreeSet::new();
     let mut masks = BTreeSet::new();
     for batch in &render.batches {
-        colors.extend(batch.surface.color_texture.as_deref());
+        let atlas = batch.surface.animation.is_some();
+        colors.extend(
+            batch
+                .surface
+                .color_texture
+                .as_deref()
+                .map(|name| (name, atlas)),
+        );
         masks.extend(batch.surface.tint_mask.as_deref());
     }
     let mut failures = Vec::new();
-    for name in &colors {
-        let chain = read_compiled_resource(packages, name)
-            .and_then(|bytes| decode_vtex_mip_chain(&bytes, 512));
+    for &(name, atlas) in &colors {
+        let chain = read_compiled_resource(packages, name).and_then(|bytes| {
+            if atlas {
+                decode_vtex_atlas_chain(&bytes, 512)
+            } else {
+                decode_vtex_mip_chain(&bytes, 512)
+            }
+        });
         if let Err(error) = chain {
             failures.push(format!("{name}: {error}"));
         }
@@ -666,11 +679,13 @@ fn report_clutter(map: &str, packages: &mut Packages<'_>, physics: &Grid<'_>) {
             .unwrap();
         for clutter in items(&node, "m_clutterSceneObjects").unwrap() {
             let mut assembler = Assembler {
+                sky: false,
                 source: &mut *packages,
                 models: HashMap::new(),
                 materials: HashMap::new(),
                 batches: BTreeMap::new(),
                 triangles: 0,
+                lightmapped: false,
                 report: MapRenderReport::default(),
             };
             assembler.clutter(clutter).unwrap();
@@ -888,13 +903,17 @@ struct Measured<'a> {
 impl Measured<'_> {
     fn timed_read(&mut self, name: &str) -> Result<Option<Vec<u8>>> {
         let started = Instant::now();
-        let bytes = self.packages.read(name);
+        let bytes = self.packages.compiled(name);
         self.reading += started.elapsed();
         bytes
     }
 }
 
 impl AssetSource for Measured<'_> {
+    fn compiled(&mut self, name: &str) -> Result<Option<Vec<u8>>> {
+        self.timed_read(name)
+    }
+
     fn data(&mut self, name: &str) -> Result<Option<Kv3Value>> {
         let Some(bytes) = self.timed_read(name)? else {
             return Ok(None);
@@ -1025,8 +1044,8 @@ fn summarize(render: &MapRender) {
     }
     for (name, skip) in &report.skipped_models {
         println!(
-            "  skipped model {:?}: {} placements, {} triangles missing, {name}",
-            skip.reason, skip.placements, skip.triangles
+            "  skipped model {:?}: {} placements, {name}",
+            skip.reason, skip.placements
         );
     }
 }
@@ -1048,7 +1067,17 @@ fn assembles_real_mirage_render_geometry() {
         reading: Duration::ZERO,
         decoding: Duration::ZERO,
     };
-    let render = assemble(&mut source, MAP).expect("render geometry");
+    // Without the skybox's own package its sky is noted as missing.
+    let mut sky = Measured {
+        packages: Packages(&packages),
+        models: 0,
+        model_bytes: 0,
+        largest_model_bytes: 0,
+        largest_resource_bytes: 0,
+        reading: Duration::ZERO,
+        decoding: Duration::ZERO,
+    };
+    let render = assemble(&mut source, &mut sky, MAP).expect("render geometry");
     let elapsed = started.elapsed();
     println!("\n== {MAP}: assembled in {elapsed:.2?}");
     summarize(&render);
@@ -1064,7 +1093,7 @@ fn assembles_real_mirage_render_geometry() {
         source.reading, source.decoding
     );
     // The uninstrumented path gives the same result.
-    let public = assemble_packages(&packages, MAP).expect("render geometry");
+    let public = assemble_packages(&packages, &packages, MAP).expect("render geometry");
     assert_eq!(public.report, render.report);
     assert_eq!(output_bytes(&public), output_bytes(&render));
 
@@ -1140,7 +1169,7 @@ fn assembles_every_installed_map() {
         let started = Instant::now();
         let packages = opened.iter().collect::<Vec<_>>();
         let map = packages[0];
-        match assemble_packages(&packages, &name) {
+        match assemble_packages(&packages, &packages, &name) {
             Ok(render) => {
                 println!("\n== {name}: assembled in {:.2?}", started.elapsed());
                 summarize(&render);
@@ -1188,4 +1217,85 @@ fn assembles_every_installed_map() {
         }
     }
     assert!(failures.is_empty(), "failed: {failures:?}");
+}
+
+/// The collision of a posed model was baked in the posed frame, so its bounds
+/// say which way the spawn animation has to move the mesh.
+#[test]
+#[ignore = "requires VIBE_CS2_INSTALL pointing at a real CS2 installation"]
+fn poses_entity_models_like_their_collision() {
+    let maps = std::env::var("VIBE_CS2_MAPS")
+        .unwrap_or_else(|_| "de_mirage,de_nuke,de_overpass,de_inferno".to_owned());
+    for name in maps.split(',') {
+        let opened = open(name);
+        let packages = opened.iter().collect::<Vec<_>>();
+        let mut source = Packages(&packages);
+        let world = source
+            .data(&format!("maps/{name}/world.vwrld"))
+            .expect("world")
+            .expect("installed");
+        let mut seen = BTreeSet::new();
+        let read = entities::read(&mut source, &world, &mut MapRenderReport::default());
+        for entity in read.expect("entities") {
+            let path = entity.path("model");
+            if path.is_empty() || !seen.insert(path.clone()) {
+                continue;
+            }
+            let Ok(Some(model)) = source.model(&path) else {
+                continue;
+            };
+            let Some(rig) = &model.rig else {
+                continue;
+            };
+            let pose = props::spawn_pose(&entity, rig);
+            let compiled = source.compiled(&path).expect("model").expect("installed");
+            let collision = extract_world_geometry(&compiled)
+                .ok()
+                .map(|geometry| bounds(geometry.vertices.iter().copied()));
+            // How far the bounds of the mesh lie from those of the collision.
+            let mismatch = |moved: Option<&Transform>| {
+                let points = model.meshes.iter().flat_map(|mesh| {
+                    let moved = moved.filter(|_| mesh.skinned);
+                    mesh.draws.iter().flat_map(move |draw| {
+                        draw.positions
+                            .iter()
+                            .map(move |&point| moved.map_or(point, |pose| pose.apply(point)))
+                    })
+                });
+                let drawn = bounds(points);
+                collision.map(|collision| {
+                    drawn
+                        .iter()
+                        .flatten()
+                        .zip(collision.iter().flatten())
+                        .map(|(a, b)| (a - b).abs())
+                        .fold(0.0, f32::max)
+                })
+            };
+            let (state, posed) = match &pose {
+                pose::Pose::Moved(transform) => {
+                    let still = [
+                        [0.0; 3],
+                        [32.0, 0.0, 0.0],
+                        [0.0, 32.0, 0.0],
+                        [0.0, 0.0, 32.0],
+                    ]
+                    .into_iter()
+                    .all(|point: Point| {
+                        let moved = transform.apply(point);
+                        (0..3).all(|axis| (moved[axis] - point[axis]).abs() < 0.25)
+                    });
+                    (if still { "unmoved" } else { "moved" }, Some(transform))
+                }
+                pose::Pose::Missing => ("missing", None),
+                pose::Pose::Unreadable => ("unreadable", None),
+            };
+            println!(
+                "{name} {state:10} PHYS mismatch bind {:?} posed {:?}  {} {path}",
+                mismatch(None),
+                posed.and_then(|posed| mismatch(Some(posed))),
+                entity.class()
+            );
+        }
+    }
 }

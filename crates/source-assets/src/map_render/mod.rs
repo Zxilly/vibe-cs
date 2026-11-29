@@ -1,18 +1,26 @@
 //! A map's static render geometry, in Source coordinates (Z up, game units),
-//! grouped by material.
+//! grouped by material, with its baked light and its skies.
 //!
 //! Placement follows `ValveResourceFormat` `GltfModelExporter.World.cs`,
 //! `GltfModelExporter.Mesh.cs`, `WorldNode.cs` and `WorldNodeLoader.cs`,
 //! revision de4b5fd2bcd5897e56ac887f71e3ea8333281d86 (MIT).
 //! See ../../licenses/ValveResourceFormat-MIT.txt.
 //!
-//! What the world nodes place is assembled: scene objects, aggregate fragments
-//! and clutter. Not assembled, and not counted in [`MapRenderReport`]:
-//! entity-placed props, the 3D skybox map, the projected decals of
-//! `m_infoOverlays`, and the extra vertex streams that paint placed props.
-//! Materials, models and layers that are left out of the three assembled kinds
-//! are counted there. A material that cannot be used is such a case, not a
-//! failure: the caller decides how much may be missing.
+//! Assembled are what the world nodes place (scene objects, aggregate fragments
+//! and clutter, with the vertex paint the nodes bind to single draw calls), the
+//! models of the entities shown at the start of a round ([`props`]), the 3D
+//! skybox as a second world, and the 2D sky ([`sky`]). Not assembled, and not
+//! counted in [`MapRenderReport`]: the projected decals of `m_infoOverlays`,
+//! and the hanging wires of `path_particle_rope_clientside`, which name no model.
+//! Materials, models and layers that are left out are counted there. A material
+//! that cannot be used is such a case, not a failure: the caller decides how
+//! much may be missing.
+//!
+//! Water is raised by its plane offset and given the depth measured under it.
+//!
+//! Every lit vertex gets the map's baked light: draws that are lightmapped keep
+//! their lightmap coordinates, all others are lit from the light probes after
+//! placement.
 use std::{
     collections::{BTreeMap, HashMap},
     rc::Rc,
@@ -20,16 +28,29 @@ use std::{
 
 use crate::{
     Kv3Value, Resource, Result, SkipReason, SourceAssetError, VpkArchive, decode_kv3,
+    map_scene::{Blend, Lighting, LightmapImage, SceneBackdrop},
     material::{self, ResolvedMaterial, SurfaceMaterial, read_compiled_resource},
 };
 
+mod entities;
+mod lighting;
 mod model;
+mod pose;
+mod probes;
+mod props;
 #[cfg(test)]
 mod real_map;
+mod sky;
+mod streams;
 #[cfg(test)]
 mod tests;
+mod vbib;
+mod water_depth;
 
+use entities::Entity;
 use model::{Draw, Model, in_lowest_level};
+pub(crate) use sky::SkyRender;
+use streams::{Override, Painted, Tally};
 
 // Shipped maps differ widely: Mirage draws 1.2 million world triangles and
 // Ancient 9.4 million.
@@ -38,12 +59,20 @@ const MAX_TRIANGLES: usize = 16_000_000;
 const BASE_LAYER: &str = "world_layer_base";
 const OVERLAY_FLAG: u64 = 0x2000;
 const OVERLAY_NAME: &str = "OBJECT_TYPE_OVERLAY";
+/// What a vertex without painted weights reads as.
+const UNPAINTED: [u8; 4] = [0, 0, 0, 255];
 
 #[derive(Debug, Default)]
 pub(crate) struct MapRender {
     /// Sorted by `overlay_order`, then material path, then `overlay`, so that
     /// drawing in sequence layers decals the way the map orders them.
     pub(crate) batches: Vec<MapRenderBatch>,
+    /// What lights the batches.
+    pub(crate) lighting: Lighting<LightmapImage>,
+    /// The 3D skybox, a world of its own; it has no skies.
+    pub(crate) sky: Option<Box<SkyRender>>,
+    /// The 2D sky.
+    pub(crate) backdrop: Option<SceneBackdrop>,
     pub(crate) report: MapRenderReport,
 }
 
@@ -67,8 +96,67 @@ pub(crate) struct MapRenderBatch {
     /// Per-vertex placement tint: sRGB colour, linear alpha. The material's own
     /// colour parameters are not included.
     pub(crate) tints: Vec<[u8; 4]>,
+    /// The second coordinate set, for materials that sample it as well; `uvs`
+    /// then holds the first one. This and
+    /// the two streams below are empty or hold one value per vertex: a draw
+    /// without the stream inside a batch that has it is filled with what an
+    /// absent stream reads as.
+    pub(crate) uvs2: Vec<[f32; 2]>,
+    /// Linear weights whose meaning the material kind gives; absent is
+    /// `(0, 0, 0, 255)`.
+    pub(crate) paint: Vec<[u8; 4]>,
+    /// Painted vertex colour as stored; absent is white.
+    pub(crate) colors: Vec<[u8; 4]>,
+    pub(crate) light: BatchLight,
     /// Counter-clockwise front faces.
     pub(crate) triangles: Vec<[u32; 3]>,
+}
+
+/// The baked light of a batch's vertices: a batch of a lit material has one of
+/// the two, a batch of an unlit material neither.
+#[derive(Debug, Default)]
+pub(crate) enum BatchLight {
+    #[default]
+    None,
+    /// Lightmap coordinates as stored, unsigned normalised.
+    Lightmap(Vec<[u16; 2]>),
+    /// Irradiance as `(rgb / 255)^2 * 4` and the visible share of the sun.
+    Vertex(Vec<[u8; 4]>),
+}
+
+/// How the vertices were lit, and what stood in for missing lighting data.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct LightingReport {
+    pub lightmapped_vertices: u64,
+    pub probe_lit_vertices: u64,
+    pub unlit_vertices: u64,
+    pub probe_volumes: usize,
+    /// Volumes left out because their box or atlas cannot be read.
+    pub unread_probe_volumes: usize,
+    /// Probe lit vertices that no volume contains; the nearest one lit them.
+    pub outside_probe_vertices: u64,
+    /// Lit draws that say they are lightmapped but bind no lightmap coordinates
+    /// that can be read. The probes light them.
+    pub draws_without_lightmap_uv: usize,
+    /// What could not be had from the map, and why.
+    pub fallbacks: BTreeMap<LightingFallback, String>,
+}
+
+/// A part of a map's lighting and what is drawn when it cannot be read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum LightingFallback {
+    /// An entity lump cannot be read, and what it holds is missing: its sun,
+    /// tone mapping volume, light probes, entity models or skies.
+    Entities,
+    /// No sun.
+    Sun,
+    /// A nearly linear tone curve at exposure one.
+    Tonemap,
+    /// Every lit vertex takes its light from the probes.
+    Lightmap,
+    /// Volumes that cannot be read are left out. With none at all, an even
+    /// irradiance of one half and the full sun.
+    Probes,
 }
 
 /// What was assembled, and what was left out and why.
@@ -85,6 +173,34 @@ pub struct MapRenderReport {
     pub draws_without_uv: usize,
     /// Clutter instances placed, such as grass and litter.
     pub clutter_instances: usize,
+    /// Entity models placed, such as doors and other props.
+    pub entity_models: usize,
+    /// Entities left out because their key values, or where they stand, cannot
+    /// be read.
+    pub unreadable_entities: usize,
+    /// Entities that start out unseen: disabled, or drawn with no opacity.
+    pub hidden_entities: usize,
+    /// Entities that name a model but are of a class that is not drawn.
+    pub undrawn_entity_classes: BTreeMap<String, usize>,
+    /// Entity models whose skinned meshes their spawn animation moved.
+    pub posed_entities: usize,
+    /// Entity models whose spawn animation cannot be applied; their meshes
+    /// keep the shape the model stores.
+    pub unposed_entities: usize,
+    /// Why the 3D skybox that the map refers to is not drawn.
+    pub sky_fallback: Option<String>,
+    /// Why the 2D sky that the map names is not drawn.
+    pub backdrop_fallback: Option<String>,
+    /// Vertex streams that world nodes bind to single draw calls of the scene
+    /// objects placed here: used, painted for another vertex count, and bound
+    /// to a draw call that is not read.
+    pub applied_vertex_streams: usize,
+    pub mismatched_vertex_streams: usize,
+    pub unmatched_vertex_streams: usize,
+    /// Triangles of blend materials whose draws bind no blend paint; only the
+    /// first layer shows on them.
+    pub unpainted_blend_triangles: u64,
+    pub lighting: LightingReport,
     /// Scene objects, aggregates and clutter on layers that game logic toggles.
     pub hidden_layer_objects: usize,
     /// Aggregate fragments of coarser levels of detail.
@@ -104,9 +220,8 @@ pub struct SkippedMaterial {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ModelSkip {
     NotInstalled,
-    /// Has meshes in buffer encodings that are not read: the older binary
-    /// `vbib_block` layout, or meshopt codec version 0.
-    LegacyBuffers,
+    /// An entity's model that cannot be read or decoded.
+    Unreadable,
     /// Keeps its meshes in separate resources, which is not read.
     NoEmbeddedMeshes,
 }
@@ -114,19 +229,42 @@ pub enum ModelSkip {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SkippedModel {
     pub reason: ModelSkip,
-    /// Scene objects, aggregate fragments and clutter instances that name the
-    /// model.
+    /// Scene objects, aggregate fragments, clutter instances and entities
+    /// that name the model.
     pub placements: u64,
-    /// Triangles thereby missing: the unread meshes, counted for every scene
-    /// object and clutter instance and once for an aggregate. Zero when the
-    /// model cannot be read at all and so cannot be measured.
-    pub triangles: u64,
 }
 
 /// Assemble `map_name`, taking each resource from the first package that holds
-/// it. Nothing is written or cached.
-pub(crate) fn assemble_packages(packages: &[&VpkArchive], map_name: &str) -> Result<MapRender> {
-    assemble(&mut Packages(packages), map_name)
+/// it. Its skies are read from `sky_packages`: the 3D skybox's own package, if
+/// there is one, then the map's. Nothing is written or cached.
+pub(crate) fn assemble_packages(
+    packages: &[&VpkArchive],
+    sky_packages: &[&VpkArchive],
+    map_name: &str,
+) -> Result<MapRender> {
+    assemble(
+        &mut Packages(packages),
+        &mut Packages(sky_packages),
+        map_name,
+    )
+}
+
+/// The name of the world that the map's 3D skybox is, if it refers to one.
+pub(crate) fn sky_map_name(packages: &[&VpkArchive], map_name: &str) -> Result<Option<String>> {
+    let mut source = Packages(packages);
+    let entities = source
+        .data(&format!("maps/{map_name}/world.vwrld"))
+        .and_then(|world| match world {
+            // What a lump or an entity lacks is reported when the scene is built.
+            Some(world) => entities::read(&mut source, &world, &mut MapRenderReport::default()),
+            None => Ok(Vec::new()),
+        });
+    match entities {
+        Ok(entities) => Ok(sky::reference(&entities).and_then(|reference| reference.map_name)),
+        Err(error) if error.is_package_fault() => Err(error),
+        // Whatever else is wrong, building the scene says so.
+        Err(_) => Ok(None),
+    }
 }
 
 /// The installed resources assembly asks for, by source name.
@@ -134,23 +272,23 @@ trait AssetSource {
     /// The `DATA` tree of a compiled resource, `None` when not installed.
     fn data(&mut self, name: &str) -> Result<Option<Kv3Value>>;
     fn model(&mut self, name: &str) -> Result<Option<Model>>;
+    /// A compiled resource as it is stored, such as a texture.
+    fn compiled(&mut self, name: &str) -> Result<Option<Vec<u8>>>;
 }
 
 struct Packages<'a>(&'a [&'a VpkArchive]);
 
-impl Packages<'_> {
-    fn read(&self, name: &str) -> Result<Option<Vec<u8>>> {
+impl AssetSource for Packages<'_> {
+    fn compiled(&mut self, name: &str) -> Result<Option<Vec<u8>>> {
         match read_compiled_resource(self.0, name) {
             Ok(bytes) => Ok(Some(bytes)),
             Err(SourceAssetError::EntryNotFound(_)) => Ok(None),
             Err(error) => Err(error),
         }
     }
-}
 
-impl AssetSource for Packages<'_> {
     fn data(&mut self, name: &str) -> Result<Option<Kv3Value>> {
-        self.read(name)?
+        self.compiled(name)?
             .map(|bytes| {
                 decode_kv3(Resource::parse(&bytes)?.required(*b"DATA")?.data)
                     .map_err(|error| invalid(format!("{name}: {error}")))
@@ -159,7 +297,7 @@ impl AssetSource for Packages<'_> {
     }
 
     fn model(&mut self, name: &str) -> Result<Option<Model>> {
-        self.read(name)?
+        self.compiled(name)?
             .map(|bytes| Model::parse(&bytes).map_err(|error| invalid(format!("{name}: {error}"))))
             .transpose()
     }
@@ -190,7 +328,24 @@ fn text<'a>(value: &'a Kv3Value, name: &str) -> Result<&'a str> {
     value.get(name).map_or(Ok(""), Kv3Value::string)
 }
 
-fn assemble(source: &mut impl AssetSource, map_name: &str) -> Result<MapRender> {
+fn assemble(
+    source: &mut impl AssetSource,
+    sky_source: &mut impl AssetSource,
+    map_name: &str,
+) -> Result<MapRender> {
+    let (mut render, entities) = world(source, map_name, false)?;
+    let sky_entities = sky::add_world(&mut render, sky_source, &entities)?;
+    sky::add_backdrop(&mut render, sky_source, &sky_entities, &entities)?;
+    Ok(render)
+}
+
+/// One world, without its skies, and its entities. `sky` says that it is a 3D
+/// skybox.
+fn world(
+    source: &mut impl AssetSource,
+    map_name: &str,
+    sky: bool,
+) -> Result<(MapRender, Vec<Entity>)> {
     let mut required = |name: String| {
         source
             .data(&name)?
@@ -207,24 +362,48 @@ fn assemble(source: &mut impl AssetSource, map_name: &str) -> Result<MapRender> 
         })
         .collect::<Result<Vec<_>>>()?;
 
+    let mut report = MapRenderReport {
+        world_nodes: nodes.len(),
+        ..MapRenderReport::default()
+    };
+    let entities = entities::read(source, &world, &mut report)?;
+    let mut light = lighting::load(source, &world, &entities, &mut report.lighting)?;
     let mut assembler = Assembler {
         source,
         models: HashMap::new(),
         materials: HashMap::new(),
         batches: BTreeMap::new(),
         triangles: 0,
-        report: MapRenderReport {
-            world_nodes: nodes.len(),
-            ..MapRenderReport::default()
-        },
+        lightmapped: light.lighting.lightmap.is_some(),
+        sky,
+        report,
     };
     for node in &nodes {
         assembler.node(node)?;
     }
-    Ok(MapRender {
-        batches: assembler.batches.into_values().collect(),
-        report: assembler.report,
-    })
+    assembler.entities(&entities)?;
+    let mut report = assembler.report;
+    let mut batches = assembler.batches.into_values().collect::<Vec<_>>();
+    water_depth::measure(&mut batches);
+    for batch in &mut batches {
+        let outside = light.probes.bake(batch);
+        let vertices = batch.positions.len() as u64;
+        let counts = &mut report.lighting;
+        counts.outside_probe_vertices += outside;
+        match batch.light {
+            BatchLight::None => counts.unlit_vertices += vertices,
+            BatchLight::Lightmap(_) => counts.lightmapped_vertices += vertices,
+            BatchLight::Vertex(_) => counts.probe_lit_vertices += vertices,
+        }
+    }
+    let render = MapRender {
+        batches,
+        lighting: light.lighting,
+        sky: None,
+        backdrop: None,
+        report,
+    };
+    Ok((render, entities))
 }
 
 /// A row-major 3x4 placement applied to column vectors: `p' = R p + t`, with
@@ -305,6 +484,19 @@ impl Transform {
             .map(|row| row[0] * point[0] + row[1] * point[1] + row[2] * point[2] + row[3])
     }
 
+    /// `inner` first, then `self`.
+    fn after(&self, inner: &Self) -> Self {
+        Self(std::array::from_fn(|row| {
+            let own = self.0[row];
+            std::array::from_fn(|column| {
+                let turned = (0..3)
+                    .map(|axis| own[axis] * inner.0[axis][column])
+                    .sum::<f32>();
+                if column == 3 { turned + own[3] } else { turned }
+            })
+        }))
+    }
+
     /// Of the linear part: negative mirrors the model, zero collapses it.
     fn determinant(&self) -> f32 {
         let [a, b, c] = self.0;
@@ -358,8 +550,13 @@ struct Assembler<'s, S> {
     source: &'s mut S,
     models: HashMap<String, Option<Rc<Model>>>,
     materials: HashMap<String, Rc<ResolvedMaterial>>,
-    batches: BTreeMap<(i32, String, bool), MapRenderBatch>,
+    /// The last part of the key says whether the batch is lightmapped.
+    batches: BTreeMap<(i32, String, bool, bool), MapRenderBatch>,
     triangles: usize,
+    /// The scene has a lightmap that lightmapped draws can use.
+    lightmapped: bool,
+    /// This world is a 3D skybox.
+    sky: bool,
     report: MapRenderReport,
 }
 
@@ -380,6 +577,7 @@ impl<S: AssetSource> Assembler<'_, S> {
         };
 
         let object_layers = items(node, "m_sceneObjectLayerIndices")?;
+        let streams = streams::overrides(node)?;
         let mut overrides = HashMap::<u64, Vec<&Kv3Value>>::new();
         for replacement in items(node, "m_materialOverrides")? {
             overrides
@@ -395,7 +593,10 @@ impl<S: AssetSource> Assembler<'_, S> {
             let replacements = overrides
                 .get(&(ordinal as u64))
                 .map_or(&[][..], Vec::as_slice);
-            self.scene_object(object, replacements)?;
+            let painted = streams
+                .get(&(ordinal as u64))
+                .map_or(&[][..], Vec::as_slice);
+            self.scene_object(object, replacements, painted)?;
         }
         for aggregate in items(node, "m_aggregateSceneObjects")? {
             if hidden(aggregate.get("m_nLayer"))? {
@@ -422,7 +623,7 @@ impl<S: AssetSource> Assembler<'_, S> {
         Ok(self.models[name].clone())
     }
 
-    fn skip_model(&mut self, name: &str, reason: ModelSkip, placements: u64, triangles: u64) {
+    fn skip_model(&mut self, name: &str, reason: ModelSkip, placements: u64) {
         let skipped = self
             .report
             .skipped_models
@@ -430,34 +631,40 @@ impl<S: AssetSource> Assembler<'_, S> {
             .or_insert(SkippedModel {
                 reason,
                 placements: 0,
-                triangles: 0,
             });
         skipped.placements = skipped.placements.saturating_add(placements);
-        skipped.triangles = skipped.triangles.saturating_add(triangles);
     }
 
     /// The model of a scene object or of clutter, `None` when it is not
     /// installed. Whatever of it cannot be drawn is counted for `placements`.
     fn placed_model(&mut self, name: &str, placements: u64) -> Result<Option<Rc<Model>>> {
         let Some(model) = self.model(name)? else {
-            self.skip_model(name, ModelSkip::NotInstalled, placements, 0);
+            self.skip_model(name, ModelSkip::NotInstalled, placements);
             return Ok(None);
         };
-        if let Some(triangles) = model.unread_triangles {
-            let missing = triangles.saturating_mul(placements);
-            self.skip_model(name, ModelSkip::LegacyBuffers, placements, missing);
-        } else if model.meshes.is_empty() {
-            self.skip_model(name, ModelSkip::NoEmbeddedMeshes, placements, 0);
+        if model.meshes.is_empty() {
+            self.skip_model(name, ModelSkip::NoEmbeddedMeshes, placements);
         }
         Ok(Some(model))
     }
 
-    fn scene_object(&mut self, object: &Kv3Value, replacements: &[&Kv3Value]) -> Result<()> {
+    fn scene_object(
+        &mut self,
+        object: &Kv3Value,
+        replacements: &[&Kv3Value],
+        streams: &[Override],
+    ) -> Result<()> {
         let name = text(object, "m_renderableModel")?;
         if name.is_empty() {
             return Ok(());
         }
-        let Some(model) = self.placed_model(name, 1)? else {
+        let model = self.placed_model(name, 1)?;
+        let mut tally = Tally::default();
+        streams::tally(streams, model.as_deref(), &mut tally);
+        self.report.applied_vertex_streams += tally.applied;
+        self.report.mismatched_vertex_streams += tally.mismatched;
+        self.report.unmatched_vertex_streams += tally.unmatched;
+        let Some(model) = model else {
             return Ok(());
         };
         let transform = Transform::read(object.field("m_vTransform")?)?;
@@ -484,7 +691,7 @@ impl<S: AssetSource> Assembler<'_, S> {
                 .map_err(|_| invalid("overlay render order"))?,
         };
         let skin = skin(&model, text(object, "m_skin")?);
-        self.place_meshes(&model, &placement, &skin, replacements)
+        self.place_meshes(&model, &placement, &skin, replacements, streams)
     }
 
     /// Every draw call of a model at one placement. Each takes its material from
@@ -495,6 +702,7 @@ impl<S: AssetSource> Assembler<'_, S> {
         placement: &Placement<'_>,
         skin: &HashMap<&str, &str>,
         replacements: &[&Kv3Value],
+        streams: &[Override],
     ) -> Result<()> {
         for mesh in &model.meshes {
             for (ordinal, draw) in mesh.draws.iter().enumerate() {
@@ -511,6 +719,7 @@ impl<S: AssetSource> Assembler<'_, S> {
                         material,
                         ..*placement
                     },
+                    &Painted::replaced(draw, streams, mesh.index, ordinal),
                 )?;
             }
         }
@@ -573,7 +782,7 @@ impl<S: AssetSource> Assembler<'_, S> {
                 overlay,
                 overlay_order: 0,
             };
-            self.place_meshes(&model, &placement, &skin, &[])?;
+            self.place_meshes(&model, &placement, &skin, &[], &[])?;
             self.report.clutter_instances += 1;
         }
         Ok(())
@@ -587,18 +796,14 @@ impl<S: AssetSource> Assembler<'_, S> {
         let fragments = aggregate.field("m_aggregateMeshes")?.array()?;
         let placements = fragments.len() as u64;
         let Some(model) = self.model(name)? else {
-            self.skip_model(name, ModelSkip::NotInstalled, placements, 0);
+            self.skip_model(name, ModelSkip::NotInstalled, placements);
             return Ok(());
         };
         // An aggregate's model is merged for it alone and by far the largest
         // kind, so it is not kept for later placements.
         self.models.remove(name);
-        if let Some(triangles) = model.unread_triangles {
-            self.skip_model(name, ModelSkip::LegacyBuffers, placements, triangles);
-            return Ok(());
-        }
         if model.meshes.is_empty() {
-            self.skip_model(name, ModelSkip::NoEmbeddedMeshes, placements, 0);
+            self.skip_model(name, ModelSkip::NoEmbeddedMeshes, placements);
             return Ok(());
         }
         let [mesh] = model.meshes.as_slice() else {
@@ -662,6 +867,7 @@ impl<S: AssetSource> Assembler<'_, S> {
                     overlay: is_overlay(fragment.get("m_objectFlags"))?,
                     overlay_order: 0,
                 },
+                &Painted::of(draw),
             )?;
         }
         Ok(())
@@ -682,15 +888,31 @@ impl<S: AssetSource> Assembler<'_, S> {
         Ok(resolved)
     }
 
-    fn place(&mut self, draw: &Draw, placement: &Placement<'_>) -> Result<()> {
+    fn place(
+        &mut self,
+        draw: &Draw,
+        placement: &Placement<'_>,
+        painted: &Painted<'_>,
+    ) -> Result<()> {
         let name = placement.material;
         if name.is_empty() || draw.triangles.is_empty() {
             return Ok(());
         }
         let resolved = self.material(name)?;
         let surface = match resolved.as_ref() {
-            ResolvedMaterial::Surface(surface) => surface,
-            &ResolvedMaterial::Skip(reason) => {
+            ResolvedMaterial::Surface(surface)
+                if !(self.sky && surface.shader == "csgo_effects") =>
+            {
+                Ok(surface)
+            }
+            // The sky's effect sheets are haze and glow cards: drawn without
+            // their masks and fades they turn the upper sky grey.
+            ResolvedMaterial::Surface(_) => Err(SkipReason::SkyHaze),
+            &ResolvedMaterial::Skip(reason) => Err(reason),
+        };
+        let surface = match surface {
+            Ok(surface) => surface,
+            Err(reason) => {
                 let skipped = self
                     .report
                     .skipped_materials
@@ -710,9 +932,16 @@ impl<S: AssetSource> Assembler<'_, S> {
         if self.triangles > MAX_TRIANGLES {
             return Err(too_many_triangles(self.triangles as u64));
         }
+        let lightmapped = !surface.unlit && self.lightmapped && !draw.lightmap_uvs.is_empty();
+        let unlit = surface.unlit;
         let batch = self
             .batches
-            .entry((placement.overlay_order, name.to_owned(), placement.overlay))
+            .entry((
+                placement.overlay_order,
+                name.to_owned(),
+                placement.overlay,
+                lightmapped,
+            ))
             .or_insert_with(|| MapRenderBatch {
                 material: name.to_owned(),
                 surface: surface.clone(),
@@ -721,13 +950,30 @@ impl<S: AssetSource> Assembler<'_, S> {
                 positions: Vec::new(),
                 uvs: Vec::new(),
                 tints: Vec::new(),
+                uvs2: Vec::new(),
+                paint: Vec::new(),
+                colors: Vec::new(),
+                light: if unlit {
+                    BatchLight::None
+                } else if lightmapped {
+                    BatchLight::Lightmap(Vec::new())
+                } else {
+                    // Baked once everything is placed.
+                    BatchLight::Vertex(Vec::new())
+                },
                 triangles: Vec::new(),
             });
+        if let BatchLight::Lightmap(coordinates) = &mut batch.light {
+            coordinates.extend_from_slice(&draw.lightmap_uvs);
+        }
+        self.report.lighting.draws_without_lightmap_uv +=
+            usize::from(!unlit && draw.unread_lightmap_uvs);
         let first = u32::try_from(batch.positions.len())
             .map_err(|_| SourceAssetError::ArithmeticOverflow("batch vertex count"))?;
         let transform = placement.transform;
         for &position in &draw.positions {
-            let placed = transform.apply(position);
+            let mut placed = transform.apply(position);
+            placed[2] += surface.lift;
             if placed.iter().any(|value| !value.is_finite()) {
                 return Err(invalid("placed vertex is not finite"));
             }
@@ -737,11 +983,31 @@ impl<S: AssetSource> Assembler<'_, S> {
         batch
             .uvs
             .extend_from_slice(if second { &draw.second_uvs } else { &draw.uvs });
-        let has_uv = if surface.second_uv_set {
+        let mut has_uv = if surface.water.is_some() {
+            true
+        } else if surface.second_uv_set {
             second
         } else {
             draw.has_uv
         };
+        // Streams are only kept for the materials that sample them, and every
+        // draw of such a batch fills them.
+        let vertices = draw.positions.len();
+        let blend = surface.blend.as_deref();
+        if blend.is_some_and(samples_second_set) {
+            has_uv &= !draw.second_uvs.is_empty();
+            extend(&mut batch.uvs2, &draw.second_uvs, [0.0; 2], vertices);
+        }
+        let layered = matches!(blend, Some(Blend::Height { .. } | Blend::Mask { .. }));
+        if layered || surface.water.is_some() {
+            extend(&mut batch.paint, &painted.paint, UNPAINTED, vertices);
+        }
+        if matches!(blend, Some(Blend::Height { .. })) {
+            extend(&mut batch.colors, &painted.colors, [255; 4], vertices);
+        }
+        if layered && painted.paint.is_empty() {
+            self.report.unpainted_blend_triangles += draw.triangles.len() as u64;
+        }
         let tint = std::array::from_fn(|channel| {
             #[allow(
                 clippy::cast_possible_truncation,
@@ -771,6 +1037,29 @@ impl<S: AssetSource> Assembler<'_, S> {
         self.report.mirrored_draws += usize::from(mirrored);
         self.report.draws_without_uv += usize::from(!has_uv);
         Ok(())
+    }
+}
+
+/// Whether a blend reads the second coordinate set besides the first.
+fn samples_second_set(blend: &Blend<String>) -> bool {
+    match blend {
+        Blend::Mask { .. } => false,
+        Blend::Decal { .. } => true,
+        Blend::Height {
+            layers, overlay, ..
+        } => {
+            layers.iter().any(|layer| layer.params.uv_set == 2)
+                || overlay.as_ref().is_some_and(|o| o.params.uv_set == 2)
+        }
+    }
+}
+
+/// Append a draw's values of a stream, or what an absent stream reads as.
+fn extend<T: Copy>(stream: &mut Vec<T>, values: &[T], absent: T, vertices: usize) {
+    if values.is_empty() {
+        stream.extend(std::iter::repeat_n(absent, vertices));
+    } else {
+        stream.extend_from_slice(values);
     }
 }
 

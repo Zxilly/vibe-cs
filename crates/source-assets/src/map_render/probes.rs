@@ -1,0 +1,652 @@
+//! The light probe volumes of a map, sampled once per vertex for every surface
+//! without a lightmap. A lightmap that the scene does not ship, as the 3D
+//! skybox's, is sampled per vertex the same way.
+//!
+//! Follows `ValveResourceFormat` `SceneLightingVolume.cs`, `SceneLightProbe.cs`,
+//! `Scene.cs` and `lighting_lpv.slang`, revision
+//! de4b5fd2bcd5897e56ac887f71e3ea8333281d86 (MIT).
+//! See ../../licenses/ValveResourceFormat-MIT.txt.
+use std::collections::BTreeMap;
+
+use super::{
+    AssetSource, BatchLight, LightingFallback, LightingReport, MapRenderBatch,
+    entities::Entity,
+    lighting::{basis, compiled, unusable},
+};
+use crate::{
+    Result, VtexBlockFormat,
+    bc6h::decode_bc6h_block,
+    map_scene::{Encoding, Lightmap, LightmapImage},
+    read_vtex_volume,
+};
+
+/// What lights a surface when there is no probe volume.
+const UNPROBED_IRRADIANCE: f32 = 0.5;
+/// Probes are sampled this far off the surface, so that a wall does not take
+/// the light from inside itself.
+const PROBE_LIFT: f32 = 2.0;
+/// The stored irradiance byte `b` means `(b / 255)^2` times this.
+const LIGHT_RANGE: f32 = 4.0;
+/// Decoded blocks kept of each probe atlas kind, as a power of two.
+const CACHE_BITS: u32 = 15;
+/// Most bytes of probe atlases a world keeps unpacked. The largest shipped one,
+/// `de_cache`, keeps 157 MiB; a small package can name any number of large ones.
+const ATLAS_BUDGET: usize = 512 * 1024 * 1024;
+
+/// One light probe volume: a box of probes inside an atlas.
+#[derive(Debug)]
+struct Volume {
+    /// World to volume rotation, one axis a row.
+    rows: [[f32; 3]; 3],
+    origin: [f32; 3],
+    scales: [f32; 3],
+    mins: [f32; 3],
+    maxs: [f32; 3],
+    /// Bounds in the world, to pass over most volumes quickly.
+    low: [f32; 3],
+    high: [f32; 3],
+    /// Where the volume's probes start in the atlas, and how many there are.
+    offset: [usize; 3],
+    size: [usize; 3],
+    /// Inner volumes have higher levels and win over outer ones.
+    level: f64,
+    irradiance: usize,
+    shadow: Option<usize>,
+}
+
+impl Volume {
+    fn read(entity: &Entity) -> Option<Self> {
+        let axes = |name: &str| -> Option<[usize; 3]> {
+            let mut values = [0; 3];
+            for (value, axis) in values.iter_mut().zip(['x', 'y', 'z']) {
+                let number = entity.number(&format!("light_probe_{name}_{axis}"))?;
+                #[allow(
+                    clippy::cast_possible_truncation,
+                    clippy::cast_sign_loss,
+                    reason = "checked to be a small whole count"
+                )]
+                let count = (0.0..65_536.0)
+                    .contains(&number)
+                    .then_some(number as usize)?;
+                *value = count;
+            }
+            Some(values)
+        };
+        let origin = entity.vector::<3>("origin")?;
+        let scales = entity.vector::<3>("scales").unwrap_or([1.0; 3]);
+        let mins = entity.vector::<3>("box_mins")?;
+        let maxs = entity.vector::<3>("box_maxs")?;
+        let size = axes("size")?;
+        let rows = basis(entity.vector("angles").unwrap_or([0.0; 3]));
+        if size.contains(&0) || (0..3).any(|i| maxs[i] <= mins[i] || scales[i] == 0.0) {
+            return None;
+        }
+        // The world position of every corner: the rotation's inverse is its
+        // transpose.
+        let mut low = [f32::INFINITY; 3];
+        let mut high = [f32::NEG_INFINITY; 3];
+        for corner in 0..8 {
+            let local: [f32; 3] = std::array::from_fn(|i| {
+                let face = if corner >> i & 1 == 1 { &maxs } else { &mins };
+                face[i] * scales[i]
+            });
+            for i in 0..3 {
+                let world = origin[i]
+                    + local[0] * rows[0][i]
+                    + local[1] * rows[1][i]
+                    + local[2] * rows[2][i];
+                low[i] = low[i].min(world);
+                high[i] = high[i].max(world);
+            }
+        }
+        Some(Self {
+            rows,
+            origin,
+            scales,
+            mins,
+            maxs,
+            low,
+            high,
+            offset: axes("atlas")?,
+            size,
+            level: entity.number("indoor_outdoor_level").unwrap_or(0.0),
+            irradiance: 0,
+            shadow: None,
+        })
+    }
+
+    /// Where `point` lies in the box, each axis from 0 to 1 when inside.
+    fn local(&self, point: [f32; 3]) -> [f32; 3] {
+        let from: [f32; 3] = std::array::from_fn(|i| point[i] - self.origin[i]);
+        std::array::from_fn(|i| {
+            let rotated = dot(self.rows[i], from) / self.scales[i];
+            (rotated - self.mins[i]) / (self.maxs[i] - self.mins[i])
+        })
+    }
+
+    fn contains(&self, point: [f32; 3]) -> bool {
+        (0..3).all(|i| point[i] >= self.low[i] && point[i] <= self.high[i])
+            && self
+                .local(point)
+                .iter()
+                .all(|axis| (0.0..=1.0).contains(axis))
+    }
+
+    /// Squared distance from the box, measured along its own axes.
+    fn distance(&self, point: [f32; 3]) -> f32 {
+        let local = self.local(point);
+        (0..3)
+            .map(|i| {
+                let outside = (-local[i]).max(local[i] - 1.0).max(0.0);
+                (outside * (self.maxs[i] - self.mins[i]) * self.scales[i]).powi(2)
+            })
+            .sum()
+    }
+
+    fn volume(&self) -> f32 {
+        (0..3)
+            .map(|i| (self.maxs[i] - self.mins[i]) * self.scales[i].abs())
+            .product()
+    }
+}
+
+fn dot(a: [f32; 3], b: [f32; 3]) -> f32 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+/// A volume texture of 4x4 blocks, slice after slice.
+#[derive(Debug)]
+struct Atlas {
+    width: usize,
+    height: usize,
+    depth: usize,
+    blocks: Vec<u8>,
+}
+
+impl Atlas {
+    fn read(
+        source: &mut impl AssetSource,
+        name: &str,
+        format: VtexBlockFormat,
+        max_bytes: usize,
+    ) -> Result<Self> {
+        let volume = read_vtex_volume(&compiled(source, name)?, max_bytes)?;
+        if volume.format != format {
+            return Err(unusable(format!("{name} is not {format:?}")));
+        }
+        Ok(Self {
+            width: volume.width as usize,
+            height: volume.height as usize,
+            depth: volume.depth as usize,
+            blocks: volume.data,
+        })
+    }
+
+    /// The block holding a texel, and the texel's place in it.
+    fn address(&self, [x, y, z]: [usize; 3]) -> (usize, usize) {
+        let wide = self.width.div_ceil(4);
+        let block = (z * self.height.div_ceil(4) + y / 4) * wide + x / 4;
+        (block, (y % 4) * 4 + x % 4)
+    }
+
+    fn block(&self, index: usize) -> &[u8; 16] {
+        self.blocks[index * 16..]
+            .first_chunk()
+            .expect("a volume holds all the blocks of its size")
+    }
+}
+
+/// Recently decoded blocks: neighbouring vertices sample the same ones, and a
+/// whole atlas of floats can exceed a gigabyte.
+#[derive(Debug)]
+struct Cache<T> {
+    slots: Vec<Option<(u64, [T; 16])>>,
+}
+
+impl<T: Copy> Cache<T> {
+    fn new() -> Self {
+        Self {
+            slots: vec![None; 1 << CACHE_BITS],
+        }
+    }
+
+    fn texel(
+        &mut self,
+        atlas: usize,
+        (block, texel): (usize, usize),
+        decode: impl FnOnce() -> [T; 16],
+    ) -> T {
+        let key = (atlas as u64) << 40 | block as u64;
+        #[allow(clippy::cast_possible_truncation, reason = "the top bits of the hash")]
+        let slot = &mut self.slots
+            [(key.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> (64 - CACHE_BITS)) as usize];
+        match slot {
+            Some((held, texels)) if *held == key => texels[texel],
+            _ => slot.insert((key, decode())).1[texel],
+        }
+    }
+}
+
+/// Reads a lightmap at the vertices of the draws that would sample it, into
+/// the light they carry instead.
+pub(super) struct LightmapSampler<'a> {
+    lightmap: &'a Lightmap<LightmapImage>,
+    irradiance: Cache<[f32; 3]>,
+    shadow: Cache<[u8; 4]>,
+}
+
+/// The four texels around a point of an image with their bilinear weights,
+/// clamped at its edges.
+fn footprint(image: &LightmapImage, uv: [f32; 2]) -> [([usize; 2], f32); 4] {
+    let edges = [image.level.width as usize, image.level.height as usize];
+    #[allow(clippy::cast_precision_loss, reason = "a texture edge")]
+    let at: [f32; 2] =
+        std::array::from_fn(|i| (uv[i] * edges[i] as f32 - 0.5).clamp(0.0, (edges[i] - 1) as f32));
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "not negative"
+    )]
+    let base = at.map(|value| value as usize);
+    #[allow(clippy::cast_precision_loss, reason = "a texel coordinate")]
+    let blend: [f32; 2] = std::array::from_fn(|i| at[i] - base[i] as f32);
+    std::array::from_fn(|corner| {
+        let step = [corner & 1, corner >> 1];
+        let texel = std::array::from_fn(|i| (base[i] + step[i]).min(edges[i] - 1));
+        let weight = (0..2)
+            .map(|i| {
+                if step[i] == 1 {
+                    blend[i]
+                } else {
+                    1.0 - blend[i]
+                }
+            })
+            .product();
+        (texel, weight)
+    })
+}
+
+/// The block holding a texel of an image, and the texel's place in it.
+fn place(image: &LightmapImage, [x, y]: [usize; 2]) -> (usize, usize) {
+    let wide = (image.level.width as usize).div_ceil(4);
+    ((y / 4) * wide + x / 4, (y % 4) * 4 + x % 4)
+}
+
+impl<'a> LightmapSampler<'a> {
+    pub(super) fn new(lightmap: &'a Lightmap<LightmapImage>) -> Self {
+        Self {
+            lightmap,
+            irradiance: Cache::new(),
+            shadow: Cache::new(),
+        }
+    }
+
+    /// The light at stored lightmap coordinates.
+    pub(super) fn vertex(&mut self, coordinates: [u16; 2]) -> [u8; 4] {
+        let scale = self.lightmap.uv_scale;
+        let uv = std::array::from_fn(|i| f32::from(coordinates[i]) / 65_535.0 * scale[i]);
+        let mut sample = Sample {
+            irradiance: [0.0; 3],
+            sun: 1.0,
+        };
+        let image = &self.lightmap.irradiance;
+        for (texel, weight) in footprint(image, uv) {
+            let address = place(image, texel);
+            let value = self.irradiance.texel(0, address, || {
+                let block = image.level.data[address.0 * 16..].first_chunk();
+                decode_bc6h_block(block.expect("a level holds all the blocks of its size"))
+            });
+            for (sum, value) in sample.irradiance.iter_mut().zip(value) {
+                *sum += weight * value;
+            }
+        }
+        let image = &self.lightmap.shadow;
+        let mask = self.lightmap.shadow_mask;
+        // Bytes of one block.
+        let size = if image.encoding == Encoding::Bc4 {
+            8
+        } else {
+            16
+        };
+        for (texel, weight) in footprint(image, uv) {
+            let address = place(image, texel);
+            let value = self.shadow.texel(0, address, || {
+                let mut words = [0_u32; 16];
+                let block = &image.level.data[address.0 * size..][..size];
+                if size == 8 {
+                    texture2ddecoder::decode_bc4_block(block, &mut words);
+                } else {
+                    texture2ddecoder::decode_bc7_block(block, &mut words);
+                }
+                // The words are BGRA.
+                words.map(|word| {
+                    let [b, g, r, a] = word.to_le_bytes();
+                    [r, g, b, a]
+                })
+            });
+            let shadowed: f32 = value
+                .iter()
+                .zip(mask)
+                .map(|(&byte, part)| f32::from(byte) / 255.0 * part)
+                .sum();
+            sample.sun -= weight * shadowed;
+        }
+        encode(sample)
+    }
+}
+
+/// The light probe volumes of a map, in the order they apply.
+#[derive(Debug)]
+pub(super) struct Probes {
+    volumes: Vec<Volume>,
+    irradiance: Vec<Atlas>,
+    shadows: Vec<Atlas>,
+    channel: Option<usize>,
+    irradiance_blocks: Cache<[f32; 3]>,
+    shadow_blocks: Cache<u8>,
+}
+
+/// Light arriving at a surface.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct Sample {
+    pub(super) irradiance: [f32; 3],
+    /// Share of the sun that is not shadowed.
+    pub(super) sun: f32,
+}
+
+impl Probes {
+    fn new(channel: Option<usize>) -> Self {
+        Self {
+            volumes: Vec::new(),
+            irradiance: Vec::new(),
+            shadows: Vec::new(),
+            channel,
+            irradiance_blocks: Cache::new(),
+            shadow_blocks: Cache::new(),
+        }
+    }
+
+    /// Volumes whose box or irradiance cannot be read, or whose irradiance no
+    /// longer fits [`ATLAS_BUDGET`], are left out and counted.
+    pub(super) fn load(
+        source: &mut impl AssetSource,
+        entities: &[Entity],
+        channel: Option<usize>,
+        report: &mut LightingReport,
+    ) -> Result<Self> {
+        Self::load_within(source, entities, channel, report, ATLAS_BUDGET)
+    }
+
+    /// [`Self::load`] keeping at most `budget` bytes of atlases.
+    fn load_within(
+        source: &mut impl AssetSource,
+        entities: &[Entity],
+        channel: Option<usize>,
+        report: &mut LightingReport,
+        budget: usize,
+    ) -> Result<Self> {
+        let mut probes = Self::new(channel);
+        let mut room = budget;
+        // Atlases by name, so that volumes sharing one read it once.
+        let mut irradiance = BTreeMap::new();
+        let mut shadows = BTreeMap::new();
+        let mut failure = None;
+        for entity in entities {
+            if !matches!(
+                entity.class(),
+                "env_combined_light_probe_volume" | "env_light_probe_volume"
+            ) {
+                continue;
+            }
+            let Some(mut volume) = Volume::read(entity) else {
+                report.unread_probe_volumes += 1;
+                failure = Some("a volume lacks its box or atlas place".to_owned());
+                continue;
+            };
+            let name = entity.path("lightprobetexture");
+            if !irradiance.contains_key(&name) {
+                let atlas =
+                    Atlas::read(source, &name, VtexBlockFormat::Bc6h, room).and_then(|atlas| {
+                        // Six faces of a cube follow each other in depth.
+                        if atlas.depth.is_multiple_of(6) {
+                            Ok(atlas)
+                        } else {
+                            Err(unusable(format!("{name} does not hold six faces")))
+                        }
+                    });
+                let index = match atlas {
+                    Ok(atlas) => {
+                        room -= atlas.blocks.len();
+                        probes.irradiance.push(atlas);
+                        Some(probes.irradiance.len() - 1)
+                    }
+                    Err(error) if error.is_package_fault() => return Err(error),
+                    Err(error) => {
+                        failure = Some(error.to_string());
+                        None
+                    }
+                };
+                irradiance.insert(name.clone(), index);
+            }
+            let Some(index) = irradiance[&name] else {
+                report.unread_probe_volumes += 1;
+                continue;
+            };
+            volume.irradiance = index;
+
+            let atlas = &probes.irradiance[index];
+            let size = [atlas.width, atlas.height, atlas.depth / 6];
+            let name = entity.path("lightprobetexture_dlshd");
+            if !name.is_empty() && !shadows.contains_key(&name) {
+                let atlas = Atlas::read(source, &name, VtexBlockFormat::Bc7, room);
+                let index = match atlas {
+                    Ok(atlas) => {
+                        room -= atlas.blocks.len();
+                        probes.shadows.push(atlas);
+                        Some(probes.shadows.len() - 1)
+                    }
+                    Err(error) if error.is_package_fault() => return Err(error),
+                    Err(error) => {
+                        failure = Some(error.to_string());
+                        None
+                    }
+                };
+                shadows.insert(name.clone(), index);
+            }
+            // Without a shadow atlas of the same layout the sun is unshadowed.
+            volume.shadow = shadows.get(&name).copied().flatten().filter(|&shadow| {
+                let atlas = &probes.shadows[shadow];
+                let fits = [atlas.width, atlas.height, atlas.depth] == size;
+                if !fits {
+                    failure = Some(format!("{name} is not laid out like its irradiance"));
+                }
+                fits
+            });
+            probes.volumes.push(volume);
+        }
+        probes.sort();
+        report.probe_volumes = probes.volumes.len();
+        if probes.volumes.is_empty() {
+            failure.get_or_insert_with(|| "no light probe volumes".to_owned());
+        }
+        if let Some(reason) = failure {
+            report.fallbacks.insert(LightingFallback::Probes, reason);
+        }
+        Ok(probes)
+    }
+
+    /// Inner volumes first, then smaller ones, as the reference picks them.
+    fn sort(&mut self) {
+        self.volumes.sort_by(|a, b| {
+            b.level
+                .total_cmp(&a.level)
+                .then_with(|| a.volume().total_cmp(&b.volume()))
+        });
+    }
+
+    /// The light at `point` on a surface facing `normal`, and whether a volume
+    /// contains the point. Outside all of them the nearest one answers; volumes
+    /// are not blended at their edges.
+    pub(super) fn sample(&mut self, point: [f32; 3], normal: [f32; 3]) -> (Sample, bool) {
+        let found = self.volumes.iter().find(|volume| volume.contains(point));
+        let inside = found.is_some();
+        let Some(volume) = found.or_else(|| {
+            self.volumes
+                .iter()
+                .min_by(|a, b| a.distance(point).total_cmp(&b.distance(point)))
+        }) else {
+            return (
+                Sample {
+                    irradiance: [UNPROBED_IRRADIANCE; 3],
+                    sun: 1.0,
+                },
+                false,
+            );
+        };
+
+        // Atlas texel coordinates, held half a texel inside the volume so that
+        // filtering never reaches a neighbour's probes.
+        let local = volume.local(point);
+        #[allow(clippy::cast_precision_loss, reason = "atlas coordinates are small")]
+        let at: [f32; 3] = std::array::from_fn(|i| {
+            let size = volume.size[i] as f32;
+            (local[i] * size).clamp(0.5, size - 0.5) + volume.offset[i] as f32 - 0.5
+        });
+        #[allow(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "not negative"
+        )]
+        let base = at.map(|value| value as usize);
+        #[allow(clippy::cast_precision_loss, reason = "atlas coordinates are small")]
+        let blend: [f32; 3] = std::array::from_fn(|i| at[i] - base[i] as f32);
+
+        let atlas = &self.irradiance[volume.irradiance];
+        let face_depth = atlas.depth / 6;
+        let mut irradiance = [0.0; 3];
+        let mut shadowed = 0.0;
+        for corner in 0..8 {
+            let step: [usize; 3] = std::array::from_fn(|i| corner >> i & 1);
+            let weight: f32 = (0..3)
+                .map(|i| {
+                    if step[i] == 1 {
+                        blend[i]
+                    } else {
+                        1.0 - blend[i]
+                    }
+                })
+                .product();
+            if weight <= 0.0 {
+                continue;
+            }
+            let texel = [
+                (base[0] + step[0]).min(atlas.width - 1),
+                (base[1] + step[1]).min(atlas.height - 1),
+                (base[2] + step[2]).min(face_depth - 1),
+            ];
+            // An ambient cube: the faces the normal points into, weighted by the
+            // square of each of its components.
+            for (axis, toward) in normal.into_iter().enumerate() {
+                let face = if toward >= 0.0 { axis } else { axis + 3 };
+                let address = atlas.address([texel[0], texel[1], texel[2] + face * face_depth]);
+                let value = self
+                    .irradiance_blocks
+                    .texel(volume.irradiance, address, || {
+                        decode_bc6h_block(atlas.block(address.0))
+                    });
+                let share = weight * toward * toward;
+                for (sum, value) in irradiance.iter_mut().zip(value) {
+                    *sum += share * value;
+                }
+            }
+            if let (Some(shadow), Some(channel)) = (volume.shadow, self.channel) {
+                let atlas = &self.shadows[shadow];
+                let address = atlas.address(texel);
+                let value = self.shadow_blocks.texel(shadow, address, || {
+                    let mut texels = [0_u32; 16];
+                    texture2ddecoder::decode_bc7_block(atlas.block(address.0), &mut texels);
+                    // The words are BGRA.
+                    let byte = [2, 1, 0, 3][channel];
+                    texels.map(|word| word.to_le_bytes()[byte])
+                });
+                shadowed += weight * f32::from(value) / 255.0;
+            }
+        }
+        let sample = Sample {
+            irradiance,
+            sun: 1.0 - shadowed,
+        };
+        (sample, inside)
+    }
+
+    /// Fill the per-vertex light of a batch, and say how many of its vertices
+    /// lie outside every volume.
+    pub(super) fn bake(&mut self, batch: &mut MapRenderBatch) -> u64 {
+        let BatchLight::Vertex(_) = batch.light else {
+            return 0;
+        };
+        let mut outside = 0;
+        let light = normals(&batch.positions, &batch.triangles)
+            .into_iter()
+            .zip(&batch.positions)
+            .map(|(normal, &position)| {
+                let point = std::array::from_fn(|i| position[i] + PROBE_LIFT * normal[i]);
+                let (sample, inside) = self.sample(point, normal);
+                outside += u64::from(!inside && !self.volumes.is_empty());
+                encode(sample)
+            })
+            .collect();
+        batch.light = BatchLight::Vertex(light);
+        outside
+    }
+}
+
+/// The light byte quad of the scene format: `rgb` is the square root of the
+/// irradiance over its range, `a` the share of the sun.
+fn encode(sample: Sample) -> [u8; 4] {
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "clamped to the byte range first"
+    )]
+    let byte = |unit: f32| (unit.clamp(0.0, 1.0) * 255.0).round() as u8;
+    let [r, g, b] = sample
+        .irradiance
+        .map(|value| byte((value.max(0.0) / LIGHT_RANGE).sqrt()));
+    [r, g, b, byte(sample.sun)]
+}
+
+/// One normal per vertex, the faces around it weighted by their area; up where
+/// there is none to speak of.
+fn normals(positions: &[[f32; 3]], triangles: &[[u32; 3]]) -> Vec<[f32; 3]> {
+    let mut normals = vec![[0.0_f32; 3]; positions.len()];
+    for triangle in triangles {
+        let [first, second, third] = triangle.map(|index| positions[index as usize]);
+        let along: [f32; 3] = std::array::from_fn(|i| second[i] - first[i]);
+        let across: [f32; 3] = std::array::from_fn(|i| third[i] - first[i]);
+        let face = [
+            along[1] * across[2] - along[2] * across[1],
+            along[2] * across[0] - along[0] * across[2],
+            along[0] * across[1] - along[1] * across[0],
+        ];
+        for &index in triangle {
+            for (sum, part) in normals[index as usize].iter_mut().zip(face) {
+                *sum += part;
+            }
+        }
+    }
+    for normal in &mut normals {
+        let length = dot(*normal, *normal).sqrt();
+        *normal = if length > 0.0 && length.is_finite() {
+            normal.map(|part| part / length)
+        } else {
+            [0.0, 0.0, 1.0]
+        };
+    }
+    normals
+}
+
+#[cfg(test)]
+mod real_install;
+#[cfg(test)]
+mod tests;

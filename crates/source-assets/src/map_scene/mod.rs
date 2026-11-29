@@ -1,38 +1,48 @@
-//! A map's render geometry, materials and textures as the one `VMSC` artifact
-//! the 3D preview loads. [`format`] describes the container.
+//! A map's render geometry, materials, textures, baked lighting and skies as
+//! the one `VMSC` artifact the 3D preview loads. [`format`] describes the
+//! container.
 //!
-//! A surface whose material or colour texture is missing or cannot be read is
-//! left out and counted, as are tool, sky, water, depth feathered and animated
-//! surfaces. Too large a share of the first kind fails the map: it would not be
-//! the map anymore.
+//! A surface whose material or base texture is missing or cannot be read is
+//! left out and counted, as are tool, sky and depth feathered surfaces and
+//! sprite sheets stepped in a way that is not read. Too large a share of the
+//! first kind fails the map: it would not be the map anymore. A blend that
+//! lacks one of its further textures shows its first layer. A 3D skybox or 2D
+//! sky that cannot be had is left out and noted; the map is drawn without it.
 //!
 //! Texture coordinates are only meaningful up to whole repeats: pieces far from
 //! the origin are moved back to keep their precision.
-use std::collections::BTreeSet;
-
 use crate::{
-    MapRender, MapRenderReport, Result, SkipReason, SkippedMaterial, SourceAssetError, VpkArchive,
-    VtexMip, VtexMipChain, decode_vtex_mask_chain, decode_vtex_mip_chain, map_render,
-    read_compiled_resource,
+    MapRender, MapRenderReport, MapSceneSources, Result, SkyPackage, SourceAssetError, VpkArchive,
+    VtexMip, VtexMipChain, decode_vtex_atlas_chain, decode_vtex_mask_chain, decode_vtex_mip_chain,
+    map_render, read_compiled_resource,
 };
 
+mod check;
 mod encode;
 mod format;
+mod gather;
 #[cfg(test)]
 mod real_install;
+mod rebase;
+mod shading;
 #[cfg(test)]
 mod tests;
 
-use encode::{Textures, encode};
+pub(crate) use encode::{LightmapImage, SceneBackdrop};
+use encode::{SceneInput, SceneSky, encode};
 pub use format::validate_map_scene;
+pub(crate) use format::{Encoding, SkyCamera};
+pub(crate) use shading::{
+    Affine, Animation, Blend, BlendMask, Border, Channel, ColorMatrix, ColorOverlay, Facing,
+    HeightLayer, LayerParams, Lighting, Lightmap, MaskParams, OverlayParams, Softness, Tonemap,
+    Water, WaterParams,
+};
 
 /// Part of the cache key of an artifact. Raise it whenever the same packages
 /// would now give different bytes.
-pub const MAP_SCENE_REVISION: u32 = 1;
+pub const MAP_SCENE_REVISION: u32 = 4;
 /// No artifact is larger; the cache and every consumer use this bound.
-pub const MAP_SCENE_MAX_BYTES: usize = 256 * 1024 * 1024;
-/// Larger texture levels are not shipped.
-const MAX_TEXTURE_EDGE: u32 = 512;
+pub const MAP_SCENE_MAX_BYTES: usize = 384 * 1024 * 1024;
 // Competitive maps lose at most a few hundred triangles to unusable materials.
 // Without their addon package Eldorado lost 26% and Debris 57%, its ground
 // among them. Beyond one triangle in this many the picture is not the map.
@@ -49,6 +59,10 @@ pub struct MapScene {
 pub struct MapSceneReport {
     /// What of the world was assembled and what was left out.
     pub world: MapRenderReport,
+    /// The same for the 3D skybox, when the scene has one.
+    pub sky: Option<MapRenderReport>,
+    /// Whether the scene has a 2D sky.
+    pub backdrop: bool,
     pub batches: usize,
     pub materials: usize,
     pub textures: usize,
@@ -57,18 +71,22 @@ pub struct MapSceneReport {
     pub triangles: u64,
     /// Tint masks that could not be read; their surfaces are tinted all over.
     pub unread_tint_masks: Vec<String>,
+    /// Further textures of blend and water materials that could not be read;
+    /// the blends show their first layer, the water goes without debris.
+    pub unread_layer_textures: Vec<String>,
     /// Furthest a quantised position lies from its source on any axis, in
     /// Source units.
     pub max_position_error: f32,
+    /// The same for the 3D skybox, in its own units.
+    pub max_sky_position_error: f32,
     /// The same for texture coordinates, in texels of the colour texture's
     /// largest shipped level.
     pub max_uv_error_texels: f32,
 }
 
-/// Build the scene of `map_name` from `packages`, in the order of
-/// [`Cs2AssetStore::map_scene_package_paths`](crate::Cs2AssetStore::map_scene_package_paths):
-/// each resource comes from the first package that holds it. Nothing is written
-/// or cached.
+/// Build the scene of a map from its
+/// [`sources`](crate::Cs2AssetStore::map_scene_sources): each resource comes
+/// from the first package that holds it. Nothing is written or cached.
 ///
 /// # Errors
 /// Fails when the world cannot be read, when more than one triangle in twenty
@@ -76,36 +94,88 @@ pub struct MapSceneReport {
 /// be read from disk or an archive of it is damaged, and with
 /// [`SourceAssetError::LimitExceeded`] when the artifact would exceed
 /// [`MAP_SCENE_MAX_BYTES`].
-pub fn build_map_scene(packages: &[&VpkArchive], map_name: &str) -> Result<MapScene> {
-    let render = map_render::assemble_packages(packages, map_name)?;
+pub fn build_map_scene(sources: &MapSceneSources) -> Result<MapScene> {
+    build(sources, MAP_SCENE_MAX_BYTES)
+}
+
+/// [`build_map_scene`] for an artifact of at most `limit` bytes.
+fn build(sources: &MapSceneSources, limit: usize) -> Result<MapScene> {
+    let opened = Opened::new(sources)?;
+    let (packages, sky_packages) = opened.search_orders();
+    let render = map_render::assemble_packages(&packages, &sky_packages, &sources.map_name)?;
     finish(
         render,
-        &mut PackageTextures(packages),
-        map_name,
-        MAP_SCENE_MAX_BYTES,
+        &mut PackageTextures(&opened.texture_order()),
+        &sources.map_name,
+        limit,
     )
+}
+
+/// The archives of a map's sources.
+struct Opened {
+    packages: Vec<VpkArchive>,
+    sky: Option<VpkArchive>,
+}
+
+impl Opened {
+    fn new(sources: &MapSceneSources) -> Result<Self> {
+        let packages = sources
+            .packages
+            .iter()
+            .map(VpkArchive::open)
+            .collect::<Result<Vec<_>>>()?;
+        let sky = match &sources.sky {
+            None => None,
+            Some(SkyPackage::Loose(path)) => Some(VpkArchive::open(path)?),
+            Some(SkyPackage::Nested { package, entry }) => match packages.get(*package) {
+                Some(outer) => outer.open_nested(entry)?,
+                None => None,
+            },
+        };
+        Ok(Self { packages, sky })
+    }
+
+    /// The packages the map is read from, and those its skies are read from,
+    /// the 3D skybox's own one first.
+    fn search_orders(&self) -> (Vec<&VpkArchive>, Vec<&VpkArchive>) {
+        let packages = self.packages.iter().collect::<Vec<_>>();
+        let sky = self.sky.iter().chain(&self.packages).collect();
+        (packages, sky)
+    }
+
+    /// Where textures are read from: the map's packages as for the map itself,
+    /// then the 3D skybox's for what only it holds.
+    fn texture_order(&self) -> Vec<&VpkArchive> {
+        self.packages.iter().chain(&self.sky).collect()
+    }
 }
 
 /// The installed textures a scene asks for, by source name.
 trait TextureSource {
-    fn color(&mut self, name: &str) -> Result<VtexMipChain>;
-    fn mask(&mut self, name: &str) -> Result<Vec<VtexMip>>;
+    /// `atlas` admits a texture that carries a sprite sheet.
+    fn color(&mut self, name: &str, max_edge: u32, atlas: bool) -> Result<VtexMipChain>;
+    fn mask(&mut self, name: &str, max_edge: u32) -> Result<Vec<VtexMip>>;
 }
 
 struct PackageTextures<'a>(&'a [&'a VpkArchive]);
 
 impl TextureSource for PackageTextures<'_> {
-    fn color(&mut self, name: &str) -> Result<VtexMipChain> {
-        decode_vtex_mip_chain(&read_compiled_resource(self.0, name)?, MAX_TEXTURE_EDGE)
+    fn color(&mut self, name: &str, max_edge: u32, atlas: bool) -> Result<VtexMipChain> {
+        let bytes = read_compiled_resource(self.0, name)?;
+        if atlas {
+            decode_vtex_atlas_chain(&bytes, max_edge)
+        } else {
+            decode_vtex_mip_chain(&bytes, max_edge)
+        }
     }
 
-    fn mask(&mut self, name: &str) -> Result<Vec<VtexMip>> {
-        decode_vtex_mask_chain(&read_compiled_resource(self.0, name)?, MAX_TEXTURE_EDGE)
+    fn mask(&mut self, name: &str, max_edge: u32) -> Result<Vec<VtexMip>> {
+        decode_vtex_mask_chain(&read_compiled_resource(self.0, name)?, max_edge)
     }
 }
 
-/// Gather the textures of an assembled world, drop what cannot be drawn, and
-/// encode the rest.
+/// Gather the textures of an assembled map and its 3D skybox, drop what cannot
+/// be drawn, and encode the rest.
 fn finish(
     mut render: MapRender,
     source: &mut impl TextureSource,
@@ -113,9 +183,34 @@ fn finish(
     limit: usize,
 ) -> Result<MapScene> {
     let mut report = MapSceneReport::default();
-    let textures = gather(&mut render, source, &mut report)?;
+    let textures = gather::gather(&mut render, source, &mut report)?;
     require_drawable(map_name, &render)?;
-    let (bytes, stats) = encode(render.batches, textures, limit)?;
+    let mut sky = None;
+    if let Some(assembled) = render.sky.take() {
+        // A skybox with holes in it would be worse than the 2D sky alone.
+        match require_drawable("3D skybox", &assembled.render) {
+            Ok(()) => {
+                let world = assembled.render;
+                report.sky = Some(world.report);
+                sky = Some(SceneSky {
+                    reference: assembled.reference,
+                    camera: assembled.camera,
+                    sun_direction: world.lighting.sun_direction,
+                    sun_color: world.lighting.sun_color,
+                    batches: world.batches,
+                });
+            }
+            Err(error) => render.report.sky_fallback = Some(error.to_string()),
+        }
+    }
+    let scene = SceneInput {
+        batches: render.batches,
+        lighting: render.lighting,
+        sky,
+        backdrop: render.backdrop,
+    };
+    report.backdrop = scene.backdrop.is_some();
+    let (bytes, stats) = encode(scene, textures, limit)?;
     Ok(MapScene {
         bytes,
         report: MapSceneReport {
@@ -127,71 +222,11 @@ fn finish(
             vertices: stats.vertices,
             triangles: stats.triangles,
             max_position_error: stats.max_position_error,
+            max_sky_position_error: stats.max_sky_position_error,
             max_uv_error_texels: stats.max_uv_error_texels,
             ..report
         },
     })
-}
-
-/// Decode every texture once. Batches whose colour texture fails move to the
-/// skipped materials: nothing right could be drawn in its place.
-fn gather(
-    render: &mut MapRender,
-    source: &mut impl TextureSource,
-    report: &mut MapSceneReport,
-) -> Result<Textures> {
-    let mut textures = Textures::default();
-    let mut failed = BTreeSet::new();
-    let colors = render
-        .batches
-        .iter()
-        .filter_map(|batch| batch.surface.color_texture.clone())
-        .collect::<BTreeSet<_>>();
-    for name in colors {
-        match source.color(&name) {
-            Ok(chain) => {
-                textures.colors.insert(name, chain);
-            }
-            Err(error) if error.is_package_fault() => return Err(error),
-            Err(_) => {
-                failed.insert(name);
-            }
-        }
-    }
-    let skipped = &mut render.report.skipped_materials;
-    render.batches.retain(|batch| {
-        let drawable = batch
-            .surface
-            .color_texture
-            .as_ref()
-            .is_none_or(|name| !failed.contains(name));
-        if !drawable {
-            let skip = skipped
-                .entry(batch.material.clone())
-                .or_insert(SkippedMaterial {
-                    reason: SkipReason::Texture,
-                    triangles: 0,
-                });
-            skip.triangles = skip.triangles.saturating_add(batch.triangles.len() as u64);
-        }
-        drawable
-    });
-
-    let masks = render
-        .batches
-        .iter()
-        .filter_map(|batch| batch.surface.tint_mask.clone())
-        .collect::<BTreeSet<_>>();
-    for name in masks {
-        match source.mask(&name) {
-            Ok(mips) => {
-                textures.masks.insert(name, mips);
-            }
-            Err(error) if error.is_package_fault() => return Err(error),
-            Err(_) => report.unread_tint_masks.push(name),
-        }
-    }
-    Ok(textures)
 }
 
 /// Surfaces that belong in the picture but are missing from it may be at most

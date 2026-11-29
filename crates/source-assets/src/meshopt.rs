@@ -3,9 +3,9 @@
 //!
 //! Decoding is delegated to `meshoptimizer-rs` (MIT), a pure-Rust port built
 //! without its default `simd` feature, which removes its only `unsafe` code.
-//! This module adds what that crate leaves to its caller: only codec version 1,
-//! which CS2 ships, is accepted, and the decoded size is bounded before anything
-//! is allocated. A buffer whose metadata says `m_bMeshoptCompressed = false` is
+//! This module adds what that crate leaves to its caller: only codec versions 0
+//! and 1, which CS2 ships, are accepted, and the decoded size is bounded before
+//! anything is allocated. A buffer whose metadata says it is not compressed is
 //! already raw and must not be passed here.
 //!
 //! The upstream test vectors below are covered by
@@ -14,8 +14,10 @@ use meshoptimizer_rs::{Workspace, codec};
 
 use crate::{Result, SourceAssetError};
 
-const VERTEX_HEADER: u8 = 0xa1;
-const INDEX_HEADER: u8 = 0xe1;
+// The first byte of a stream: its kind and, in the low half, its version.
+// Older models keep version 0.
+const VERTEX_HEADERS: [u8; 2] = [0xa0, 0xa1];
+const INDEX_HEADERS: [u8; 2] = [0xe0, 0xe1];
 
 // Zero-filled vertex planes expand far beyond their encoded length, so the
 // stream size alone does not bound the output. The largest buffer in the
@@ -26,10 +28,10 @@ fn invalid(message: String) -> SourceAssetError {
     SourceAssetError::InvalidResource { offset: 0, message }
 }
 
-fn admit(encoded: &[u8], header: u8, count: usize, size: usize) -> Result<()> {
-    if encoded.first() != Some(&header) {
+fn admit(encoded: &[u8], headers: [u8; 2], count: usize, size: usize) -> Result<()> {
+    if !encoded.first().is_some_and(|first| headers.contains(first)) {
         return Err(invalid(format!(
-            "not a version 1 meshopt stream of the expected kind (first byte {:02x?})",
+            "not a version 0 or 1 meshopt stream of the expected kind (first byte {:02x?})",
             encoded.first()
         )));
     }
@@ -56,7 +58,7 @@ pub(crate) fn decode_meshopt_vertex_buffer(
     vertex_count: usize,
     vertex_size: usize,
 ) -> Result<Vec<u8>> {
-    admit(encoded, VERTEX_HEADER, vertex_count, vertex_size)?;
+    admit(encoded, VERTEX_HEADERS, vertex_count, vertex_size)?;
     codec::decode_vertex_buffer(
         vertex_count,
         vertex_size,
@@ -74,7 +76,7 @@ pub(crate) fn decode_meshopt_index_buffer(
     index_count: usize,
     index_size: usize,
 ) -> Result<Vec<u8>> {
-    admit(encoded, INDEX_HEADER, index_count, index_size)?;
+    admit(encoded, INDEX_HEADERS, index_count, index_size)?;
     codec::decode_index_buffer(index_count, index_size, encoded, &mut Workspace::default())
         .map_err(corrupt)
 }
@@ -100,6 +102,34 @@ mod tests {
         0x00, 0x00, 0x00, 0x00, 0x00, 0x0e, 0x00, 0x7d, 0x7d, 0x7d, 0x01, 0x00, 0x00, 0x00, 0x00,
         0x00, 0x00, 0x7d, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
         0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x62,
+    ];
+    const VERTEX_V0: &[u8] = &[
+        0xa0, 0x01, 0x3f, 0x00, 0x00, 0x00, 0x58, 0x57, 0x58, 0x01, 0x26, 0x00, 0x00, 0x00, 0x01,
+        0x0c, 0x00, 0x00, 0x00, 0x58, 0x01, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01,
+        0x3f, 0x00, 0x00, 0x00, 0x17, 0x18, 0x17, 0x01, 0x26, 0x00, 0x00, 0x00, 0x01, 0x0c, 0x00,
+        0x00, 0x00, 0x17, 0x01, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    ];
+    // Sixteen 4-byte vertices each: one with sparse groups, one with all four
+    // group widths.
+    const VERTEX_V0_MORE: &[u8] = &[
+        0xa0, 0x00, 0x01, 0x2a, 0xaa, 0xaa, 0xaa, 0x02, 0x04, 0x44, 0x44, 0x44, 0x44, 0x44, 0x44,
+        0x44, 0x03, 0x00, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10,
+        0x10, 0x10, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00,
+    ];
+    const VERTEX_V0_MODE_2: &[u8] = &[
+        0xa0, 0x02, 0x08, 0x88, 0x88, 0x88, 0x88, 0x88, 0x88, 0x88, 0x02, 0x0a, 0xaa, 0xaa, 0xaa,
+        0xaa, 0xaa, 0xaa, 0xaa, 0x02, 0x0c, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0x02, 0x0e,
+        0xee, 0xee, 0xee, 0xee, 0xee, 0xee, 0xee, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    ];
+    const INDEX_V0: &[u8] = &[
+        0xe0, 0xf0, 0x10, 0xfe, 0xff, 0xf0, 0x0c, 0xff, 0x02, 0x02, 0x02, 0x00, 0x76, 0x87, 0x56,
+        0x67, 0x78, 0xa9, 0x86, 0x65, 0x89, 0x68, 0x98, 0x01, 0x69, 0x00, 0x00,
     ];
     // Three u16 position, two u8 normal, two u16 texture coordinate values.
     const VERTICES: [([u16; 3], [u8; 2], [u16; 2]); 4] = [
@@ -161,6 +191,38 @@ mod tests {
     }
 
     #[test]
+    fn decodes_upstream_version_0_vectors() {
+        let decoded = decode_meshopt_vertex_buffer(VERTEX_V0, 4, 12).unwrap();
+        assert_eq!(
+            decoded,
+            decode_meshopt_vertex_buffer(VERTEX_V1, 4, 12).unwrap()
+        );
+        // Byte `column` of vertex `row` is `row * (column + factor)`.
+        for (stream, expected) in [
+            (VERTEX_V0_MORE, [0, 1, 2, 8]),
+            (VERTEX_V0_MODE_2, [4, 5, 6, 7]),
+        ] {
+            let expected: Vec<u8> = (0..16_u8)
+                .flat_map(|row| expected.map(|step| row * step))
+                .collect();
+            assert_eq!(
+                decode_meshopt_vertex_buffer(stream, 16, 4).unwrap(),
+                expected
+            );
+        }
+        for size in [2, 4] {
+            let expected: Vec<u8> = INDICES_MORE
+                .iter()
+                .flat_map(|index| index.to_le_bytes().into_iter().take(size))
+                .collect();
+            assert_eq!(
+                decode_meshopt_index_buffer(INDEX_V0, 12, size).unwrap(),
+                expected
+            );
+        }
+    }
+
+    #[test]
     fn decodes_upstream_version_1_index_vectors_at_both_widths() {
         for (stream, expected) in [
             (INDEX_V1_TRICKY, INDICES_TRICKY),
@@ -188,15 +250,15 @@ mod tests {
 
     #[test]
     fn rejects_other_versions_and_stream_kinds() {
-        // Version 0 of both codecs, the index sequence codec, and swapped kinds.
-        for header in [0xa0, 0xa2, 0xe1] {
+        // Later versions, the index sequence codec, and swapped kinds.
+        for header in [0xa2, 0xe0, 0xe1] {
             let mut stream = VERTEX_V1.to_vec();
             stream[0] = header;
             assert!(rejected_header(decode_meshopt_vertex_buffer(
                 &stream, 4, 12
             )));
         }
-        for header in [0xe0, 0xe2, 0xd1, 0xa1] {
+        for header in [0xe2, 0xd1, 0xa0, 0xa1] {
             let mut stream = INDEX_V1_TRICKY.to_vec();
             stream[0] = header;
             assert!(rejected_header(decode_meshopt_index_buffer(&stream, 15, 2)));

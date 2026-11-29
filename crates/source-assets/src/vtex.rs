@@ -45,11 +45,28 @@ pub struct DecodedVtexImage {
     pub bytes: Vec<u8>,
 }
 
+/// How the images of a texture are arranged.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Shape {
+    /// One two-dimensional image.
+    Flat,
+    /// A two-dimensional image, possibly stored as an array of one layer.
+    OneLayer,
+    /// Slices of a volume, which halve with each level like the other edges.
+    Volume,
+    /// Six square faces, +X -X +Y -Y +Z -Z.
+    Cube,
+}
+
 #[derive(Debug)]
 struct TextureMetadata {
     flags: u16,
+    /// Linear average colour, as the compiler measured it.
+    reflectivity: [f32; 3],
     width: u16,
     height: u16,
+    /// One unless the texture is a volume.
+    depth: u16,
     actual_width: u16,
     actual_height: u16,
     format: u8,
@@ -83,12 +100,15 @@ pub struct VtexMip {
 }
 
 /// Stored levels of a texture from a chosen size downwards.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct VtexMipChain {
     pub encoding: VtexEncoding,
     /// Largest first, each half the size of the one before. Compiled chains
     /// usually stop at 4x4, so a renderer must not sample beyond the last.
     pub mips: Vec<VtexMip>,
+    /// The linear average colour of the texture, which material colour
+    /// adjustments pivot on.
+    pub reflectivity: [f32; 3],
 }
 
 #[cfg(test)]
@@ -115,8 +135,26 @@ impl VtexMipChain {
 ///
 /// Unlike the radar decoder this keeps the stored size even when the display
 /// rectangle is 1x1, because texture coordinates span the stored texture.
+/// Sprite sheets are refused: drawn whole they would show every frame at once.
 pub fn decode_vtex_mip_chain(bytes: &[u8], max_edge: u32) -> Result<VtexMipChain> {
-    let (texture, base) = open_material_texture(bytes, max_edge, |format| {
+    colour_chain(bytes, max_edge, Sheets::Refused)
+}
+
+/// [`decode_vtex_mip_chain`] for the atlas of a material that steps through it
+/// on its own grid, which may carry a sprite sheet. The sheet is not read.
+pub(crate) fn decode_vtex_atlas_chain(bytes: &[u8], max_edge: u32) -> Result<VtexMipChain> {
+    colour_chain(bytes, max_edge, Sheets::Whole)
+}
+
+/// Whether a texture with a sprite sheet may be read.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Sheets {
+    Refused,
+    Whole,
+}
+
+fn colour_chain(bytes: &[u8], max_edge: u32, sheets: Sheets) -> Result<VtexMipChain> {
+    let (texture, base) = open_material_texture(bytes, max_edge, sheets, |format| {
         matches!(format, 1..=4 | 20 | 22 | 28)
     })?;
 
@@ -149,14 +187,19 @@ pub fn decode_vtex_mip_chain(bytes: &[u8], max_edge: u32) -> Result<VtexMipChain
             })
         })
         .collect::<Result<Vec<_>>>()?;
-    Ok(VtexMipChain { encoding, mips })
+    Ok(VtexMipChain {
+        encoding,
+        mips,
+        reflectivity: texture.reflectivity,
+    })
 }
 
 /// The stored levels of a single-channel mask (`ATI1N`, as shaders' tint masks
 /// are compiled) whose larger edge is at most `max_edge`, one byte per texel.
 /// The values are linear.
 pub fn decode_vtex_mask_chain(bytes: &[u8], max_edge: u32) -> Result<Vec<VtexMip>> {
-    let (texture, base) = open_material_texture(bytes, max_edge, |format| format == 27)?;
+    let (texture, base) =
+        open_material_texture(bytes, max_edge, Sheets::Refused, |format| format == 27)?;
     (base..texture.mip_levels)
         .map(|level| {
             let (width, height) = level_size(&texture, level);
@@ -177,11 +220,174 @@ pub fn decode_vtex_mask_chain(bytes: &[u8], max_edge: u32) -> Result<Vec<VtexMip
         .collect()
 }
 
+/// Block formats of the textures the world's light baker writes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum VtexBlockFormat {
+    /// Unsigned HDR colour, 16 bytes a block.
+    Bc6h,
+    Bc7,
+    /// One channel, 8 bytes a block.
+    Bc4,
+    /// Two channels: a `Bc4` block for each.
+    Bc5,
+}
+
+/// One stored level of a baked light texture, its blocks as they are.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct VtexBlocks {
+    pub(crate) format: VtexBlockFormat,
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+    /// Slices that follow each other in `data`.
+    pub(crate) depth: u32,
+    pub(crate) data: Vec<u8>,
+}
+
+/// The largest stored level of a lightmap whose edges are at most `max_edge`.
+/// Larger levels are not unpacked: shipped lightmaps declare 8192 texels a
+/// side.
+pub(crate) fn read_vtex_lightmap(bytes: &[u8], max_edge: u32) -> Result<VtexBlocks> {
+    read_light_blocks(bytes, Shape::OneLayer, usize::MAX, |texture| {
+        let edge = |level| {
+            let (width, height) = level_size(texture, level);
+            width.max(height)
+        };
+        (0..texture.mip_levels)
+            .find(|&level| edge(level) <= max_edge)
+            .ok_or_else(|| SourceAssetError::LimitExceeded {
+                kind: "smallest stored lightmap edge",
+                actual: u64::from(edge(texture.mip_levels - 1)),
+                limit: u64::from(max_edge),
+            })
+    })
+}
+
+/// The levels of a sky cube, their blocks as stored.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct VtexCube {
+    /// Face edge of the first level.
+    pub(crate) size: u32,
+    /// Largest first; each holds its six unsigned BC6H faces, +X -X +Y -Y +Z
+    /// -Z.
+    pub(crate) levels: Vec<Vec<u8>>,
+}
+
+/// The stored levels of an unsigned BC6H cube whose faces are at most
+/// `max_edge` wide, down to faces of one block.
+pub(crate) fn read_vtex_cube(bytes: &[u8], max_edge: u32) -> Result<VtexCube> {
+    let limits = VtexDecodeLimits::default();
+    enforce_limit(
+        "compiled texture input",
+        bytes.len(),
+        limits.max_resource_size,
+    )?;
+    let data = parse_resource(bytes, limits)?;
+    let texture = parse_texture_metadata(bytes, data, limits, Shape::Cube)?;
+    if texture.format != 19 {
+        return Err(SourceAssetError::UnsupportedCompiledTextureFormat(
+            texture.format,
+        ));
+    }
+    if texture.width != texture.height {
+        return Err(invalid_texture(
+            texture.payload_offset,
+            "cube faces are not square",
+        ));
+    }
+    validate_payload_length(bytes, &texture)?;
+    let edge = |level: u8| level_size(&texture, level).0;
+    let levels = (0..texture.mip_levels)
+        .filter(|&level| edge(level) <= max_edge && edge(level) >= 4)
+        .collect::<Vec<_>>();
+    let Some(&base) = levels.first() else {
+        return Err(SourceAssetError::LimitExceeded {
+            kind: "smallest stored cube face edge",
+            actual: u64::from(edge(texture.mip_levels - 1)),
+            limit: u64::from(max_edge),
+        });
+    };
+    let levels = levels
+        .into_iter()
+        .map(|level| {
+            enforce_limit(
+                "cube texture level",
+                level_bytes(&texture, level)?,
+                limits.max_resource_size,
+            )?;
+            read_mip(bytes, &texture, level)
+        })
+        .collect::<Result<_>>()?;
+    Ok(VtexCube {
+        size: edge(base),
+        levels,
+    })
+}
+
+/// All slices of the largest level of a volume texture, such as a light probe
+/// atlas. One that takes more than `max_bytes` is refused before it is
+/// unpacked.
+pub(crate) fn read_vtex_volume(bytes: &[u8], max_bytes: usize) -> Result<VtexBlocks> {
+    read_light_blocks(bytes, Shape::Volume, max_bytes, |_| Ok(0))
+}
+
+fn read_light_blocks(
+    bytes: &[u8],
+    shape: Shape,
+    max_level_bytes: usize,
+    choose: impl Fn(&TextureMetadata) -> Result<u8>,
+) -> Result<VtexBlocks> {
+    let limits = VtexDecodeLimits::default();
+    enforce_limit(
+        "compiled texture input",
+        bytes.len(),
+        limits.max_resource_size,
+    )?;
+    let data = parse_resource(bytes, limits)?;
+    let texture = parse_texture_metadata(bytes, data, limits, shape)?;
+    let format = match texture.format {
+        19 => VtexBlockFormat::Bc6h,
+        20 => VtexBlockFormat::Bc7,
+        21 => VtexBlockFormat::Bc5,
+        27 => VtexBlockFormat::Bc4,
+        other => return Err(SourceAssetError::UnsupportedCompiledTextureFormat(other)),
+    };
+    let edge = texture.width.max(texture.height);
+    if texture.width == 0 || texture.height == 0 || texture.depth == 0 {
+        return Err(invalid_texture(
+            texture.payload_offset,
+            "texture dimensions must be non-zero",
+        ));
+    }
+    if edge > limits.max_dimension {
+        return Err(SourceAssetError::LimitExceeded {
+            kind: "compiled texture dimension",
+            actual: u64::from(edge),
+            limit: u64::from(limits.max_dimension),
+        });
+    }
+    validate_payload_length(bytes, &texture)?;
+    let level = choose(&texture)?;
+    enforce_limit(
+        "light texture level",
+        level_bytes(&texture, level)?,
+        limits.max_resource_size.min(max_level_bytes),
+    )?;
+    let (width, height) = level_size(&texture, level);
+    Ok(VtexBlocks {
+        format,
+        width,
+        height,
+        depth: level_depth(&texture, level),
+        data: read_mip(bytes, &texture, level)?,
+    })
+}
+
 /// The checked header of a material texture, and the first level within
 /// `max_edge`.
 fn open_material_texture(
     bytes: &[u8],
     max_edge: u32,
+    sheets: Sheets,
     readable: impl Fn(u8) -> bool,
 ) -> Result<(TextureMetadata, u8)> {
     let limits = VtexDecodeLimits::default();
@@ -191,14 +397,14 @@ fn open_material_texture(
         limits.max_resource_size,
     )?;
     let data = parse_resource(bytes, limits)?;
-    let texture = parse_texture_metadata(bytes, data, limits)?;
+    let texture = parse_texture_metadata(bytes, data, limits, Shape::Flat)?;
     validate_texture_shape(&texture, limits)?;
     if !readable(texture.format) {
         return Err(SourceAssetError::UnsupportedCompiledTextureFormat(
             texture.format,
         ));
     }
-    validate_material_texture(bytes, &texture)?;
+    validate_material_texture(bytes, &texture, sheets)?;
 
     let edge = |level: u8| {
         let (width, height) = level_size(&texture, level);
@@ -221,14 +427,54 @@ fn level_size(texture: &TextureMetadata, level: u8) -> (u32, u32) {
     )
 }
 
+/// Images that follow each other in one level: the slices of a volume or the
+/// faces of a cube.
+fn level_depth(texture: &TextureMetadata, level: u8) -> u32 {
+    if texture.flags & FLAG_CUBE_TEXTURE != 0 {
+        return 6;
+    }
+    u32::from((texture.depth >> level).max(1))
+}
+
+/// Unpacked bytes of one level, all its slices together.
+fn level_bytes(texture: &TextureMetadata, level: u8) -> Result<usize> {
+    checked_mul(
+        mip_size(texture.format, texture.width, texture.height, level)?,
+        level_depth(texture, level) as usize,
+        "mip slices",
+    )
+}
+
+/// The payload holds exactly the declared levels, smallest first.
+fn validate_payload_length(bytes: &[u8], texture: &TextureMetadata) -> Result<()> {
+    let mut payload = 0;
+    for level in 0..texture.mip_levels {
+        payload = checked_add(payload, stored_mip_size(texture, level)?, "mip payload")?;
+    }
+    if bytes.len() - texture.payload_offset != payload {
+        return Err(invalid_texture(
+            texture.payload_offset,
+            format!(
+                "payload of {} bytes does not match the {payload} bytes of its mip levels",
+                bytes.len() - texture.payload_offset
+            ),
+        ));
+    }
+    Ok(())
+}
+
 /// Refuses every texture whose stored texels are not what a sampler would read,
 /// so that none is drawn wrongly without notice.
-fn validate_material_texture(bytes: &[u8], texture: &TextureMetadata) -> Result<()> {
+fn validate_material_texture(
+    bytes: &[u8],
+    texture: &TextureMetadata,
+    sheets: Sheets,
+) -> Result<()> {
     let unsupported = |message: String| Err(invalid_texture(texture.payload_offset, message));
     if texture.flags & FLAG_YCOCG_DXT5 != 0 {
         return unsupported("YCoCg encoded colour is not supported".to_owned());
     }
-    if texture.sprite_sheet {
+    if texture.sprite_sheet && sheets == Sheets::Refused {
         return unsupported("sprite sheet textures are not supported".to_owned());
     }
     // A display rectangle of 1x1 marks a constant or leaves the image whole;
@@ -246,18 +492,7 @@ fn validate_material_texture(bytes: &[u8], texture: &TextureMetadata) -> Result<
         return unsupported(format!("compiler step {step:?} is not supported"));
     }
 
-    // The payload holds exactly the declared levels, smallest first.
-    let mut payload = 0;
-    for level in 0..texture.mip_levels {
-        payload = checked_add(payload, stored_mip_size(texture, level)?, "mip payload")?;
-    }
-    if bytes.len() - texture.payload_offset != payload {
-        return unsupported(format!(
-            "payload of {} bytes does not match the {payload} bytes of its mip levels",
-            bytes.len() - texture.payload_offset
-        ));
-    }
-    Ok(())
+    validate_payload_length(bytes, texture)
 }
 
 /// The compiler records encodings that a shader has to undo only in the edit
@@ -311,7 +546,7 @@ pub fn decode_vtex_to_browser_image_with_limits(
         limits.max_resource_size,
     )?;
     let data = parse_resource(bytes, limits)?;
-    let texture = parse_texture_metadata(bytes, data, limits)?;
+    let texture = parse_texture_metadata(bytes, data, limits, Shape::Flat)?;
     validate_texture_shape(&texture, limits)?;
 
     if matches!(texture.format, 15..=18 | 29 | 30) {
@@ -370,6 +605,7 @@ fn parse_texture_metadata(
     bytes: &[u8],
     data: DataBlock,
     limits: VtexDecodeLimits,
+    shape: Shape,
 ) -> Result<TextureMetadata> {
     require_range_with_end(bytes, data.offset, TEXTURE_HEADER_LENGTH, data.end)?;
     if read_u16(bytes, data.offset)? != 1 {
@@ -379,16 +615,35 @@ fn parse_texture_metadata(
         ));
     }
     let flags = read_u16(bytes, data.offset + 2)?;
-    if flags & (FLAG_CUBE_TEXTURE | FLAG_VOLUME_TEXTURE | FLAG_TEXTURE_ARRAY) != 0 {
-        return Err(invalid_texture(
-            data.offset + 2,
+    let mut reflectivity = [0.0; 3];
+    for (channel, value) in reflectivity.iter_mut().enumerate() {
+        let stored = f32::from_bits(read_u32(bytes, data.offset + 4 + channel * 4)?);
+        // Only colour adjustments read it, so a junk value just pivots on black.
+        *value = if stored.is_finite() { stored } else { 0.0 };
+    }
+    let arrangement = flags & (FLAG_CUBE_TEXTURE | FLAG_VOLUME_TEXTURE | FLAG_TEXTURE_ARRAY);
+    let (fits, expected) = match shape {
+        Shape::Flat => (
+            arrangement == 0,
             "only two-dimensional textures are supported",
-        ));
+        ),
+        Shape::OneLayer => (
+            arrangement == 0 || arrangement == FLAG_TEXTURE_ARRAY,
+            "expected a two-dimensional texture or an array",
+        ),
+        Shape::Volume => (
+            arrangement == FLAG_VOLUME_TEXTURE,
+            "expected a volume texture",
+        ),
+        Shape::Cube => (arrangement == FLAG_CUBE_TEXTURE, "expected a cube texture"),
+    };
+    if !fits {
+        return Err(invalid_texture(data.offset + 2, expected));
     }
     let width = read_u16(bytes, data.offset + 20)?;
     let height = read_u16(bytes, data.offset + 22)?;
     let depth = read_u16(bytes, data.offset + 24)?;
-    if depth != 1 {
+    if shape != Shape::Volume && depth != 1 {
         return Err(invalid_texture(
             data.offset + 24,
             format!("expected texture depth 1, got {depth}"),
@@ -506,8 +761,10 @@ fn parse_texture_metadata(
 
     Ok(TextureMetadata {
         flags,
+        reflectivity,
         width,
         height,
+        depth,
         actual_width,
         actual_height,
         format,
@@ -586,7 +843,7 @@ fn decode_embedded_image(
 
 /// Bytes one level occupies in the payload, LZ4 compressed when smaller.
 fn stored_mip_size(texture: &TextureMetadata, level: u8) -> Result<usize> {
-    let raw_size = mip_size(texture.format, texture.width, texture.height, level)?;
+    let raw_size = level_bytes(texture, level)?;
     Ok(texture
         .compressed_mips
         .as_ref()
@@ -604,7 +861,7 @@ fn read_mip(bytes: &[u8], texture: &TextureMetadata, level: u8) -> Result<Vec<u8
         }
     }
 
-    let raw_size = mip_size(texture.format, texture.width, texture.height, level)?;
+    let raw_size = level_bytes(texture, level)?;
     let stored_size = stored_mip_size(texture, level)?;
     let stored = require_range(bytes, cursor, stored_size)?;
     if texture.compressed && stored_size < raw_size {
@@ -855,6 +1112,7 @@ mod tests {
     use std::io::Cursor;
 
     use super::*;
+    use crate::test_support::light_texture;
 
     #[test]
     fn decodes_bgra_texture_and_preserves_rgba_pixels() {
@@ -974,6 +1232,19 @@ mod tests {
     }
 
     #[test]
+    fn reads_the_average_colour_of_the_header() {
+        let mut header = texture_header(4, 4, 1, 1, &[]);
+        for (channel, value) in [0.25_f32, 0.5, f32::NAN].into_iter().enumerate() {
+            header[4 + channel * 4..8 + channel * 4].copy_from_slice(&value.to_le_bytes());
+        }
+        let chain = decode_vtex_mip_chain(&build_resource(&header, &[0; 8]), 512).expect("chain");
+        assert_eq!(
+            chain.reflectivity.map(f32::to_bits),
+            [0.25_f32, 0.5, 0.0].map(f32::to_bits)
+        );
+    }
+
+    #[test]
     fn decompresses_each_lz4_level_of_a_chain() {
         let red = [0x00, 0xf8, 0x00, 0x00, 0, 0, 0, 0];
         let blue = [0x1f, 0x00, 0x00, 0x00, 0, 0, 0, 0];
@@ -1057,6 +1328,119 @@ mod tests {
         ));
     }
 
+    /// `texture_header` arranged by `flags`, with `depth` slices.
+    fn shaped_header(size: [u16; 3], format: u8, mip_levels: u8, flags: u16) -> Vec<u8> {
+        let mut header = texture_header(size[0], size[1], format, mip_levels, &[]);
+        header[2..4].copy_from_slice(&flags.to_le_bytes());
+        header[24..26].copy_from_slice(&size[2].to_le_bytes());
+        header
+    }
+
+    #[test]
+    fn reads_the_largest_lightmap_level_that_fits() {
+        // An 8x8 BC6H array of one layer: four blocks after one, smallest first.
+        let small: Vec<u8> = (100..116).collect();
+        let large: Vec<u8> = (0..64).collect();
+        let payload = [small.as_slice(), &large].concat();
+        let header = shaped_header([8, 8, 1], 19, 2, FLAG_TEXTURE_ARRAY);
+        let resource = build_resource(&header, &payload);
+
+        let level = read_vtex_lightmap(&resource, 4096).expect("whole");
+        assert_eq!(
+            (level.format, level.width, level.height, level.depth),
+            (VtexBlockFormat::Bc6h, 8, 8, 1)
+        );
+        assert_eq!(level.data, large);
+        let lower = read_vtex_lightmap(&resource, 7).expect("smaller");
+        assert_eq!((lower.width, lower.height, lower.data), (4, 4, small));
+        assert!(matches!(
+            read_vtex_lightmap(&resource, 3),
+            Err(SourceAssetError::LimitExceeded { actual: 4, .. })
+        ));
+        // A truncated payload is not read short.
+        assert!(read_vtex_lightmap(&resource[..resource.len() - 1], 4096).is_err());
+        // The material path still refuses an array.
+        assert!(decode_vtex_mip_chain(&resource, 512).is_err());
+
+        for (format, expected, length) in [
+            (27, VtexBlockFormat::Bc4, 8),
+            (20, VtexBlockFormat::Bc7, 16),
+            (21, VtexBlockFormat::Bc5, 16),
+        ] {
+            let header = shaped_header([4, 4, 1], format, 1, 0);
+            let level = read_vtex_lightmap(&build_resource(&header, &vec![7; length]), 4096)
+                .expect("format");
+            assert_eq!((level.format, level.data.len()), (expected, length));
+        }
+        let colour = build_resource(&shaped_header([4, 4, 1], 1, 1, 0), &[0; 8]);
+        assert!(matches!(
+            read_vtex_lightmap(&colour, 4096),
+            Err(SourceAssetError::UnsupportedCompiledTextureFormat(1))
+        ));
+        let cube = shaped_header([4, 4, 1], 19, 1, FLAG_CUBE_TEXTURE);
+        assert!(read_vtex_lightmap(&build_resource(&cube, &[0; 16]), 4096).is_err());
+    }
+
+    #[test]
+    fn reads_the_cube_levels_within_the_edge_limit_down_to_one_block() {
+        // An 8x8 cube with levels of 8, 4, 2 and 1 texels, stored smallest
+        // first, each level six faces of BC6H blocks.
+        let sizes = [1, 2, 4, 8_u32];
+        let payload = sizes
+            .iter()
+            .flat_map(|&edge| {
+                let blocks = edge.div_ceil(4).pow(2) as usize;
+                vec![u8::try_from(edge).unwrap(); 6 * blocks * 16]
+            })
+            .collect::<Vec<_>>();
+        let mut texture = light_texture(19, [8, 8, 1], FLAG_CUBE_TEXTURE, &payload);
+        // The level count follows the format byte in the header.
+        let header = texture.len() - payload.len() - TEXTURE_HEADER_LENGTH;
+        texture[header + 27] = 4;
+        let cube = read_vtex_cube(&texture, 512).expect("cube");
+        assert_eq!(cube.size, 8);
+        assert_eq!(cube.levels, [vec![8; 6 * 64], vec![4; 6 * 16]]);
+        assert_eq!(read_vtex_cube(&texture, 4).expect("cube").size, 4);
+        assert!(read_vtex_cube(&texture, 2).is_err());
+        // Another format, and a texture that is no cube.
+        let other = light_texture(20, [4, 4, 1], FLAG_CUBE_TEXTURE, &[0; 96]);
+        assert!(matches!(
+            read_vtex_cube(&other, 512),
+            Err(SourceAssetError::UnsupportedCompiledTextureFormat(20))
+        ));
+        let flat = light_texture(19, [4, 4, 1], 0, &[0; 16]);
+        assert!(read_vtex_cube(&flat, 512).is_err());
+    }
+
+    #[test]
+    fn reads_every_slice_of_a_volume() {
+        // Three slices of one BC7 block each.
+        let slices = [[1_u8; 16], [2; 16], [3; 16]].concat();
+        let header = shaped_header([4, 4, 3], 20, 1, FLAG_VOLUME_TEXTURE);
+        let volume =
+            read_vtex_volume(&build_resource(&header, &slices), usize::MAX).expect("volume");
+        assert_eq!((volume.width, volume.height, volume.depth), (4, 4, 3));
+        assert_eq!(volume.data, slices);
+
+        // One LZ4 block holds all the slices of a level.
+        let compressed = lz4_flex::block::compress(&slices);
+        assert!(compressed.len() < slices.len());
+        let mut header = texture_header(4, 4, 20, 1, &compressed_mip_extra(compressed.len()));
+        header[2..4].copy_from_slice(&FLAG_VOLUME_TEXTURE.to_le_bytes());
+        header[24..26].copy_from_slice(&3_u16.to_le_bytes());
+        let resource = build_resource(&header, &compressed);
+        assert_eq!(
+            read_vtex_volume(&resource, usize::MAX)
+                .expect("LZ4 volume")
+                .data,
+            slices
+        );
+        assert!(read_vtex_lightmap(&resource, 4096).is_err());
+
+        let flat = build_resource(&shaped_header([4, 4, 1], 20, 1, 0), &[0; 16]);
+        assert!(read_vtex_volume(&flat, usize::MAX).is_err());
+    }
+
     #[test]
     fn keeps_stored_size_for_constant_display_rectangles_and_refuses_padding() {
         let block = [0_u8; 8];
@@ -1090,9 +1474,14 @@ mod tests {
         cube[2..4].copy_from_slice(&FLAG_CUBE_TEXTURE.to_le_bytes());
         let mut sheet = display_rect_extra(4, 4);
         sheet[..4].copy_from_slice(&EXTRA_SPRITE_SHEET.to_le_bytes());
-        for header in [ycocg, cube, texture_header(4, 4, 2, 1, &sheet)] {
-            assert!(decode_vtex_mip_chain(&build_resource(&header, &block), 512).is_err());
+        for header in [&ycocg, &cube, &texture_header(4, 4, 2, 1, &sheet)] {
+            assert!(decode_vtex_mip_chain(&build_resource(header, &block), 512).is_err());
         }
+        // A sheet is read only for a material that steps through it; its other
+        // faults still count.
+        let atlas = build_resource(&texture_header(4, 4, 2, 1, &sheet), &block);
+        assert!(decode_vtex_atlas_chain(&atlas, 512).is_ok());
+        assert!(decode_vtex_atlas_chain(&build_resource(&ycocg, &block), 512).is_err());
         // Two-channel block formats are normal maps, never colour.
         let normal = build_resource(&texture_header(4, 4, 21, 1, &[]), &block);
         assert!(matches!(

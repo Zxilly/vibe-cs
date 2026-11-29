@@ -5,12 +5,21 @@
 use std::{collections::BTreeMap, path::PathBuf};
 
 use super::{
-    encode::split,
-    format::{Alpha, Batch, Encoding, Manifest, container, parse, view},
+    encode::{LightmapImage, SceneBackdrop, SceneSky, split},
+    format::{
+        self, Alpha, Batch, Encoding, Manifest, Mip, PositionGrid, SkyCamera, container, parse,
+        view,
+    },
+    shading::{
+        BlendMask, Border, Channel, ColorOverlay, Facing, HeightLayer, LayerParams, Lighting,
+        Lightmap, MaskParams, OverlayParams, Softness, Tonemap, WaterParams,
+    },
     *,
 };
 use crate::{
-    AlphaMode, MapRenderBatch, SurfaceMaterial, VtexEncoding, VtexMip,
+    AlphaMode, BatchLight, ColorAdjust, MapRenderBatch, SkipReason, SkippedMaterial,
+    SurfaceMaterial, VtexEncoding, VtexMip,
+    map_render::SkyRender,
     test_support::{TestEntry, TestLocation, write_vpk},
 };
 
@@ -34,7 +43,7 @@ impl Decoded {
         view(&self.binary, offset, length).expect("view")
     }
 
-    fn words(&self, offset: usize, count: usize) -> Vec<u16> {
+    pub(super) fn words(&self, offset: usize, count: usize) -> Vec<u16> {
         self.view(offset, count * 2)
             .as_chunks::<2>()
             .0
@@ -44,7 +53,10 @@ impl Decoded {
     }
 
     pub(super) fn positions(&self, batch: &Batch) -> Vec<[f32; 3]> {
-        let grid = self.manifest.position;
+        self.positions_on(self.manifest.position, batch)
+    }
+
+    fn positions_on(&self, grid: PositionGrid, batch: &Batch) -> Vec<[f32; 3]> {
         self.words(batch.positions, batch.vertex_count * 3)
             .as_chunks::<3>()
             .0
@@ -62,6 +74,23 @@ impl Decoded {
                 std::array::from_fn(|i| batch.uv_origin[i] + f32::from(q[i]) * batch.uv_step[i])
             })
             .collect()
+    }
+
+    pub(super) fn uvs2(&self, batch: &Batch) -> Vec<[f32; 2]> {
+        let uvs2 = batch.uvs2.as_ref().expect("a second set");
+        self.words(uvs2.offset, batch.vertex_count * 2)
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|q| std::array::from_fn(|i| uvs2.origin[i] + f32::from(q[i]) * uvs2.step[i]))
+            .collect()
+    }
+
+    fn bytes(&self, offset: Option<usize>, batch: &Batch) -> Vec<[u8; 4]> {
+        self.view(offset.expect("a stream"), batch.vertex_count * 4)
+            .as_chunks::<4>()
+            .0
+            .to_vec()
     }
 
     pub(super) fn tints(&self, batch: &Batch) -> Vec<[u8; 4]> {
@@ -88,14 +117,14 @@ struct Textures {
 }
 
 impl TextureSource for Textures {
-    fn color(&mut self, name: &str) -> Result<VtexMipChain> {
+    fn color(&mut self, name: &str, _: u32, _: bool) -> Result<VtexMipChain> {
         self.colors
             .get(name)
             .cloned()
             .ok_or_else(|| SourceAssetError::EntryNotFound(name.to_owned()))
     }
 
-    fn mask(&mut self, name: &str) -> Result<Vec<VtexMip>> {
+    fn mask(&mut self, name: &str, _: u32) -> Result<Vec<VtexMip>> {
         self.masks
             .get(name)
             .cloned()
@@ -117,6 +146,13 @@ fn surface() -> SurfaceMaterial {
         second_uv_set: false,
         uv_scale: [1.0; 2],
         uv_offset: [0.0; 2],
+        unlit: false,
+        scroll: [0.0; 2],
+        animation: None,
+        blend: None,
+        color_adjust: Vec::new(),
+        water: None,
+        lift: 0.0,
     }
 }
 
@@ -127,6 +163,12 @@ fn batch(
     positions: Vec<[f32; 3]>,
     triangles: Vec<[u32; 3]>,
 ) -> MapRenderBatch {
+    // Assembly gives every vertex of a lit material its light.
+    let light = if surface.unlit {
+        BatchLight::None
+    } else {
+        BatchLight::Vertex(vec![[128, 128, 128, 255]; positions.len()])
+    };
     MapRenderBatch {
         material: material.to_owned(),
         surface,
@@ -134,6 +176,10 @@ fn batch(
         overlay_order: 0,
         uvs: vec![[0.0; 2]; positions.len()],
         tints: vec![[255; 4]; positions.len()],
+        uvs2: Vec::new(),
+        paint: Vec::new(),
+        colors: Vec::new(),
+        light,
         positions,
         triangles,
     }
@@ -179,6 +225,7 @@ fn fixture_textures() -> Textures {
             VtexMipChain {
                 encoding: VtexEncoding::Rgba8,
                 mips: vec![checker(4), checker(2)],
+                reflectivity: [0.0; 3],
             },
         )]
         .into(),
@@ -254,56 +301,499 @@ fn fixture_batches() -> Vec<MapRenderBatch> {
     vec![panel, floor, decal]
 }
 
+/// A level of `width` by `height` texels of one RGBA value.
+fn solid(width: u32, height: u32, texel: [u8; 4]) -> VtexMip {
+    mip(width, height, texel.repeat((width * height) as usize))
+}
+
+/// A BC6H block of one colour: mode 11, both endpoints equal, every index zero.
+/// An endpoint of 495 decodes to 1.0.
+fn bc6h_block(rgb: [u16; 3]) -> [u8; 16] {
+    let mut bits = 0x03_u128;
+    for (i, value) in (0_u32..).zip(rgb.into_iter().chain(rgb)) {
+        bits |= u128::from(value) << (5 + 10 * i);
+    }
+    bits.to_le_bytes()
+}
+
+/// A BC4 block of one value.
+fn bc4_block(value: u8) -> [u8; 8] {
+    [value, value, 0, 0, 0, 0, 0, 0]
+}
+
+const QUAD: [[u32; 3]; 2] = [[0, 1, 2], [0, 2, 3]];
+const CORNER_UVS: [[f32; 2]; 4] = [[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]];
+
+/// A square of side 64 on the floor, its first corner at `x`, `y`.
+fn quad(material: &str, surface: SurfaceMaterial, x: f32, y: f32) -> MapRenderBatch {
+    let mut quad = batch(
+        material,
+        surface,
+        vec![
+            [x, y, 0.0],
+            [x + 64.0, y, 0.0],
+            [x + 64.0, y + 64.0, 0.0],
+            [x, y + 64.0, 0.0],
+        ],
+        QUAD.to_vec(),
+    );
+    quad.uvs = CORNER_UVS.to_vec();
+    quad
+}
+
+/// Vertex light from dark and shadowed to bright and sunlit.
+fn vertex_light(count: usize) -> BatchLight {
+    BatchLight::Vertex(
+        (0..count)
+            .map(|vertex| {
+                let step = u8::try_from(vertex % 5).expect("below five");
+                [80 + step * 20, 90 + step * 20, 110 + step * 20, step * 60]
+            })
+            .collect(),
+    )
+}
+
+const IDENTITY: [f32; 6] = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0];
+const SAME_COLOR: [f32; 12] = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0];
+
+fn layer(texture: &str, uv_set: u8, uv: [f32; 6]) -> HeightLayer<String> {
+    HeightLayer {
+        texture: texture.to_owned(),
+        height: "fixture/height.vtex".to_owned(),
+        params: LayerParams {
+            uv_set,
+            uv,
+            correct: None,
+            tinted: SAME_COLOR,
+            tint_mask: [1.0, 1.0],
+            model_tint: true,
+            vertex_color_mode: 0,
+            height_scale: 1.0,
+            height_zero: 0.5,
+            softness: 0.0625,
+            mask_with_height: 0.0,
+            underlying: 1.0,
+            color_overlay: 0.0,
+            color_replace: 1.0,
+            facing: None,
+        },
+    }
+}
+
+fn height_blend() -> Blend<String> {
+    let mut second = layer("fixture/rock.vtex", 2, [2.0, 0.0, 0.25, 0.0, 2.0, 0.5]);
+    second.params.correct = Some([
+        1.5, 0.0, 0.0, -0.25, 0.0, 1.5, 0.0, -0.25, 0.0, 0.0, 1.5, -0.25,
+    ]);
+    second.params.vertex_color_mode = 1;
+    // Biplanar, and only on what faces up.
+    let mut third = layer("fixture/grate.vtex", 0, [1.25, 0.0, 0.0, 0.0, 1.25, 0.0]);
+    third.params.vertex_color_mode = 2;
+    third.params.facing = Some(Facing {
+        direction: [0.0, 0.0, 1.0],
+        spread: 0.5,
+        softness: 0.25,
+    });
+    Blend::Height {
+        new_blending: true,
+        color_tint: [1.0, 0.5, 0.25],
+        model_tint_amount: 0.75,
+        layers: vec![layer("fixture/ground.vtex", 1, IDENTITY), second, third],
+        overlay: Some(ColorOverlay {
+            texture: "fixture/overlay.vtex".to_owned(),
+            params: OverlayParams {
+                uv_set: 2,
+                uv: IDENTITY,
+                layer_strength: [1.0, 0.5, 0.0],
+                mask_strength: [0.0, 1.0, -1.0],
+                darkness: 0.5,
+                brightness: 0.25,
+            },
+        }),
+    }
+}
+
+fn mask_blend() -> Blend<String> {
+    Blend::Mask {
+        layer2: "fixture/rock.vtex".to_owned(),
+        layer1_uv: IDENTITY,
+        layer2_uv: [0.0, -1.0, 0.5, 1.0, 0.0, 0.0],
+        tint1: [1.0; 3],
+        tint2: [0.5, 0.75, 1.0],
+        mask: Some(BlendMask {
+            texture: "fixture/blend_mask.vtex".to_owned(),
+            params: MaskParams {
+                channel: Channel::R,
+                uv: [2.0, 0.0, 0.0, 0.0, 2.0, 0.0],
+                softness: Softness::PaintAlpha,
+                border: Some(Border {
+                    offset: 0.125,
+                    softness: 0.25,
+                    strength: 0.5,
+                    tint: [0.25, 0.5, 0.25],
+                }),
+            },
+        }),
+    }
+}
+
+fn water() -> Water<String> {
+    Water {
+        waves: "fixture/waves.vtex".to_owned(),
+        debris: Some("fixture/debris.vtex".to_owned()),
+        params: WaterParams {
+            depth: 24.0,
+            max_depth: 1.0,
+            fog_color: [0.5, 0.5, 0.25],
+            fog_strength: 4.0,
+            decay_color: [0.5, 0.875, 0.9375],
+            decay_strength: 2.0,
+            fog_shadow_strength: 0.5,
+            darkening: 0.75,
+            wave_scale: [24.0, 16.0],
+            direction: 1.5,
+            speed: 0.5,
+            iterations: 3,
+            frequency_weights: [0.125, 0.25, 0.25],
+            phase_offset: 0.5,
+            sharpness: 0.5,
+            normal_strength: 1.0,
+            roughness: [0.25, 0.75],
+            debris_range: [0.0, 0.75],
+            debris_scale: 256.0,
+            debris_sharpness: 10.0,
+            debris_reflectance: 0.125,
+            debris_tint: [1.0, 0.75, 0.5],
+            reflectance: 0.125,
+            fresnel_exponent: 5.0,
+            specular_power: 300.0,
+        },
+    }
+}
+
+/// The floor scene with something of everything the format holds: baked
+/// lighting, the three blend kinds, water, an animated scrolling flame, a 3D
+/// skybox and a sky cube.
+fn golden_scene() -> SceneInput {
+    let mut batches = fixture_batches();
+    batches[0].light = vertex_light(5);
+    batches[1].light =
+        BatchLight::Lightmap(vec![[0, 0], [52_428, 0], [52_428, 52_428], [0, 52_428]]);
+    batches[2].light = vertex_light(3);
+
+    let textured = |texture: &str| SurfaceMaterial {
+        color_texture: Some(texture.to_owned()),
+        ..surface()
+    };
+    let mut blended = quad(
+        "fixture/blend.vmat",
+        SurfaceMaterial {
+            blend: Some(Box::new(height_blend())),
+            ..textured("fixture/ground.vtex")
+        },
+        -256.0,
+        64.0,
+    );
+    blended.uvs2 = CORNER_UVS.to_vec();
+    blended.tints = vec![[220, 200, 180, 255]; 4];
+    blended.paint = vec![
+        [0, 0, 0, 255],
+        [255, 0, 0, 255],
+        [255, 255, 0, 64],
+        [0, 255, 0, 255],
+    ];
+    blended.colors = vec![[255; 4], [255; 4], [200, 120, 80, 255], [255; 4]];
+    blended.light = BatchLight::Lightmap(vec![[0, 0], [26_214, 0], [26_214, 26_214], [0, 26_214]]);
+
+    let mut masked = quad(
+        "fixture/layers.vmat",
+        SurfaceMaterial {
+            blend: Some(Box::new(mask_blend())),
+            ..textured("fixture/ground.vtex")
+        },
+        -128.0,
+        64.0,
+    );
+    masked.paint = vec![
+        [0, 0, 0, 32],
+        [255, 0, 0, 32],
+        [255, 0, 0, 255],
+        [0, 0, 0, 255],
+    ];
+    masked.light = vertex_light(4);
+
+    let mut decal = quad(
+        "fixture/crate.vmat",
+        SurfaceMaterial {
+            blend: Some(Box::new(Blend::Decal {
+                texture: "fixture/overlay.vtex".to_owned(),
+                multiply: true,
+            })),
+            ..textured("fixture/ground.vtex")
+        },
+        0.0,
+        64.0,
+    );
+    decal.uvs2 = CORNER_UVS.to_vec();
+    decal.light = vertex_light(4);
+
+    let mut pool = quad(
+        "fixture/water.vmat",
+        SurfaceMaterial {
+            alpha: AlphaMode::Blend,
+            water: Some(Box::new(water())),
+            ..surface()
+        },
+        128.0,
+        64.0,
+    );
+    pool.paint = vec![[0; 4], [255, 0, 0, 0], [255, 0, 255, 0], [0, 0, 255, 0]];
+    pool.light = vertex_light(4);
+
+    let flame = quad(
+        "fixture/flame.vmat",
+        SurfaceMaterial {
+            alpha: AlphaMode::Additive,
+            unlit: true,
+            scroll: [0.5, 0.0],
+            animation: Some(Animation {
+                grid: [2, 2],
+                frames: 3,
+                frame_seconds: 0.05,
+                offset_seconds: 0.0,
+            }),
+            ..textured("fixture/flame.vtex")
+        },
+        192.0,
+        -192.0,
+    );
+    batches.extend([blended, masked, decal, pool, flame]);
+
+    let mut horizon = quad("fixture/floor.vmat", surface(), -512.0, 512.0);
+    horizon.light = vertex_light(4);
+
+    SceneInput {
+        batches,
+        lighting: Lighting {
+            sun_direction: [-0.36, 0.48, 0.8],
+            sun_color: [3.0, 2.25, 1.375],
+            tonemap: Tonemap {
+                scale: 2.25,
+                shoulder: 0.15,
+                linear_strength: 0.5,
+                linear_angle: 0.1,
+                toe_strength: 0.2,
+                toe_num: 0.02,
+                toe_den: 0.3,
+                white: 4.0,
+            },
+            lightmap: Some(Lightmap {
+                irradiance: LightmapImage {
+                    encoding: Encoding::Bc6h,
+                    level: mip(
+                        8,
+                        8,
+                        [400, 430, 460, 495]
+                            .into_iter()
+                            .flat_map(|value| bc6h_block([value, value, value - 20]))
+                            .collect(),
+                    ),
+                },
+                shadow: LightmapImage {
+                    encoding: Encoding::Bc4,
+                    level: mip(
+                        8,
+                        8,
+                        [0, 255, 0, 128].into_iter().flat_map(bc4_block).collect(),
+                    ),
+                },
+                shadow_mask: [1.0, 0.0, 0.0, 0.0],
+                uv_scale: [1.25, 1.25],
+            }),
+        },
+        sky: Some(SceneSky {
+            reference: [0.0, 0.0, 4.0],
+            camera: SkyCamera {
+                origin: [8.0, -8.0, 2.0],
+                scale: 16.0,
+            },
+            sun_direction: [0.0, 0.6, 0.8],
+            sun_color: [2.0, 2.0, 1.5],
+            batches: vec![horizon],
+        }),
+        backdrop: Some(SceneBackdrop {
+            size: 8,
+            // Faces of one colour each, +X -X +Y -Y +Z -Z.
+            levels: [8_u32, 4]
+                .map(|edge| {
+                    [300_u16, 340, 380, 420, 460, 260]
+                        .into_iter()
+                        .flat_map(|value| {
+                            let blocks = (edge / 4).pow(2) as usize;
+                            bc6h_block([value, value, 495]).repeat(blocks)
+                        })
+                        .collect()
+                })
+                .into(),
+            intensity: [1.0, 0.875, 0.75],
+            yaw: 146.25,
+        }),
+    }
+}
+
+/// The textures the golden scene names.
+fn golden_textures() -> encode::Textures {
+    let fixture = fixture_textures();
+    let mut colors = fixture
+        .colors
+        .into_iter()
+        .map(|(name, chain)| (name.to_owned(), chain))
+        .collect::<BTreeMap<_, _>>();
+    for (name, texel) in [
+        ("ground", [178, 160, 124, 255]),
+        ("rock", [110, 104, 96, 255]),
+        // Height in red, tint mask in green.
+        ("height", [128, 255, 0, 0]),
+        ("overlay", [188, 188, 188, 255]),
+        ("waves", [128, 128, 160, 255]),
+        ("debris", [90, 110, 60, 128]),
+        ("flame", [255, 180, 80, 200]),
+    ] {
+        colors.insert(
+            format!("fixture/{name}.vtex"),
+            VtexMipChain {
+                encoding: VtexEncoding::Rgba8,
+                mips: vec![solid(4, 4, texel)],
+                reflectivity: [0.0; 3],
+            },
+        );
+    }
+    let mut masks = fixture
+        .masks
+        .into_iter()
+        .map(|(name, mips)| (name.to_owned(), mips))
+        .collect::<BTreeMap<_, _>>();
+    masks.insert(
+        "fixture/blend_mask.vtex".to_owned(),
+        vec![mip(4, 4, (0..16).map(|texel| texel * 16).collect())],
+    );
+    encode::Textures { colors, masks }
+}
+
+fn golden_bytes() -> Vec<u8> {
+    encode(golden_scene(), golden_textures(), MAP_SCENE_MAX_BYTES)
+        .expect("golden scene")
+        .0
+}
+
 #[test]
 fn reproduces_the_golden_fixture() {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/map_scene.vmsc");
-    let scene = encoded(fixture_batches(), &mut fixture_textures());
+    let bytes = golden_bytes();
     if std::env::var_os("VIBE_WRITE_FIXTURE").is_some() {
-        std::fs::write(&path, &scene.bytes).expect("write fixture");
+        std::fs::write(&path, &bytes).expect("write fixture");
     }
-    assert_eq!(scene.bytes, std::fs::read(&path).expect("fixture"));
+    assert_eq!(bytes, std::fs::read(&path).expect("fixture"));
 
-    let decoded = Decoded::new(&scene.bytes);
+    let decoded = Decoded::new(&bytes);
     let manifest = &decoded.manifest;
     let encodings = manifest
         .textures
         .iter()
         .map(|texture| (texture.encoding, texture.mips.len()))
         .collect::<Vec<_>>();
-    assert_eq!(encodings, [(Encoding::Rgba8, 2), (Encoding::R8, 2)]);
-    let [grate, plain] = manifest.materials.as_slice() else {
-        panic!("two materials: {:?}", manifest.materials);
+    assert_eq!(encodings[..2], [(Encoding::Rgba8, 2), (Encoding::R8, 2)]);
+    // Ground, height, rock, overlay, blend mask, waves, debris, flame, then
+    // the two lightmap textures.
+    assert_eq!(encodings.len(), 12);
+    assert_eq!(encodings[6], (Encoding::R8, 1));
+    assert_eq!(encodings[10..], [(Encoding::Bc6h, 1), (Encoding::Bc4, 1)]);
+    let [grate, plain, .., flame] = manifest.materials.as_slice() else {
+        panic!("materials: {:?}", manifest.materials);
     };
     assert_eq!(
         (grate.texture, grate.tint_mask, grate.alpha),
         (Some(0), Some(1), Alpha::Cutout)
     );
     assert_eq!((plain.texture, plain.tint_mask), (None, None));
+    assert!(flame.unlit && flame.animation.is_some());
+    assert_eq!(manifest.materials.len(), 7);
+
+    // Material, then which of tints, uvs2, paint, colours, lightmap
+    // coordinates and vertex light are present.
     let batches = manifest
         .batches
         .iter()
         .map(|batch| {
-            (
-                batch.material,
-                batch.overlay,
-                batch.order,
+            let streams = [
                 batch.tints.is_some(),
-            )
+                batch.uvs2.is_some(),
+                batch.paint.is_some(),
+                batch.colors.is_some(),
+                batch.lightmap_uvs.is_some(),
+                batch.light.is_some(),
+            ]
+            .map(|present| if present { '1' } else { '0' });
+            (batch.material, String::from_iter(streams))
         })
         .collect::<Vec<_>>();
+    let expected = [
+        (0, "100001"),
+        (1, "000010"),
+        (1, "100001"),
+        (2, "111110"),
+        (3, "001001"),
+        (4, "010001"),
+        (5, "001001"),
+        (6, "000000"),
+    ]
+    .map(|(material, streams)| (material, streams.to_owned()));
+    assert_eq!(batches, expected);
     assert_eq!(
-        batches,
-        [
-            (0, false, 0, true),
-            (1, false, 0, false),
-            (1, true, 2, true),
-        ]
+        (manifest.batches[2].overlay, manifest.batches[2].order),
+        (true, 2)
     );
     assert_eq!(
         decoded.indices(&manifest.batches[0]),
         [0, 1, 2, 0, 2, 3, 0, 3, 4]
     );
     assert_eq!(decoded.tints(&manifest.batches[0])[0], [200, 120, 40, 255]);
+    let blended = &manifest.batches[3];
+    assert_eq!(decoded.tints(blended)[0], [220, 200, 180, 255]);
+    assert_eq!(decoded.bytes(blended.paint, blended)[2], [255, 255, 0, 64]);
+    assert_eq!(
+        decoded.bytes(blended.colors, blended)[2],
+        [200, 120, 80, 255]
+    );
+    assert_eq!(decoded.uvs2(blended)[1], [1.0, 1.0]);
+    // Lightmap coordinates are the file's own, two u16 per vertex.
+    let floor = &manifest.batches[1];
+    assert_eq!(
+        decoded.words(floor.lightmap_uvs.expect("lightmapped"), 8),
+        [0, 0, 52_428, 0, 52_428, 52_428, 0, 52_428]
+    );
+    let lightmap = manifest.lighting.lightmap.as_ref().expect("lightmap");
+    assert_eq!((lightmap.irradiance, lightmap.shadow), (10, 11));
+
+    // The sky has a grid of its own and shares the materials.
+    let sky = manifest.sky.as_ref().expect("sky");
+    assert_eq!(sky.position.origin, [-512.0, 512.0, 0.0]);
+    let [horizon] = sky.batches.as_slice() else {
+        panic!("one sky batch");
+    };
+    assert_eq!(horizon.material, 1);
+    assert!(horizon.light.is_some() && horizon.lightmap_uvs.is_none());
+    assert_eq!(
+        decoded.positions_on(sky.position, horizon)[2],
+        [-448.0, 576.0, 0.0]
+    );
+    let backdrop = manifest.backdrop.as_ref().expect("backdrop");
+    let lengths = backdrop
+        .mips
+        .iter()
+        .map(|mip| mip.length)
+        .collect::<Vec<_>>();
+    assert_eq!((backdrop.size, lengths), (8, vec![384, 96]));
 }
 
 /// xorshift64, so that reruns use the same values.
@@ -532,17 +1022,25 @@ fn moves_far_pieces_back_by_whole_repeats_and_sets_wide_ones_apart() {
         }
     }
 
-    // A fractional scale makes a whole shift visible, so nothing moves.
-    let scaled = SurfaceMaterial {
-        uv_scale: [0.5, 0.5],
-        ..surface()
-    };
-    let mut far = batch("a", scaled, positions[6..].to_vec(), soup(3));
-    far.uvs = uvs[6..].to_vec();
-    let scene = encoded(vec![far], &mut Textures::default());
-    let decoded = Decoded::new(&scene.bytes);
-    let read = decoded.uvs(&decoded.manifest.batches[0]);
-    assert!((read[0][0] - 20_000.25).abs() < 0.01 && (read[0][1] + 9000.75).abs() < 0.01);
+    // Half scale makes only every second whole shift invisible, and a scale
+    // with no such multiple makes every shift visible, so nothing moves.
+    for (scale, expected) in [
+        (0.5, [0.25, 1.25]),
+        (std::f32::consts::FRAC_1_SQRT_2, [20_000.25, -9000.75]),
+    ] {
+        let scaled = SurfaceMaterial {
+            uv_scale: [scale; 2],
+            ..surface()
+        };
+        let mut far = batch("a", scaled, positions[6..].to_vec(), soup(3));
+        far.uvs = uvs[6..].to_vec();
+        let scene = encoded(vec![far], &mut Textures::default());
+        let decoded = Decoded::new(&scene.bytes);
+        let read = decoded.uvs(&decoded.manifest.batches[0]);
+        for i in 0..2 {
+            assert!((read[0][i] - expected[i]).abs() < 0.01, "{scale} {read:?}");
+        }
+    }
 }
 
 #[test]
@@ -704,7 +1202,6 @@ fn counts_every_cause_of_a_hole_but_no_intended_omission() {
         SkipReason::Tool,
         SkipReason::Sky,
         SkipReason::DepthFeather,
-        SkipReason::Water,
         SkipReason::Animated,
     ] {
         assert!(with(reason, 1000).is_ok(), "{reason:?}");
@@ -730,14 +1227,14 @@ fn keeps_a_surface_whose_tint_mask_cannot_be_read() {
 fn does_not_conclude_anything_from_a_disk_failure() {
     struct Failing;
     impl TextureSource for Failing {
-        fn color(&mut self, name: &str) -> Result<VtexMipChain> {
+        fn color(&mut self, name: &str, _: u32, _: bool) -> Result<VtexMipChain> {
             Err(SourceAssetError::io(
                 name,
                 std::io::ErrorKind::TimedOut.into(),
             ))
         }
-        fn mask(&mut self, name: &str) -> Result<Vec<VtexMip>> {
-            self.color(name).map(|chain| chain.mips)
+        fn mask(&mut self, name: &str, edge: u32) -> Result<Vec<VtexMip>> {
+            self.color(name, edge, false).map(|chain| chain.mips)
         }
     }
     assert!(matches!(
@@ -791,7 +1288,7 @@ fn does_not_conclude_anything_from_a_damaged_archive() {
 
 #[test]
 fn rejects_damaged_artifacts() {
-    let bytes = encoded(fixture_batches(), &mut fixture_textures()).bytes;
+    let bytes = golden_bytes();
     validate_map_scene(&bytes).expect("intact");
     let changed = |at: usize, value: u8| {
         let mut bytes = bytes.clone();
@@ -800,7 +1297,8 @@ fn rejects_damaged_artifacts() {
     };
     for damaged in [
         changed(0, b'X'),
-        changed(4, 2),
+        // There is no reader for the previous version.
+        changed(4, 1),
         changed(bytes.len() - 1, bytes[bytes.len() - 1] ^ 1),
         bytes[..bytes.len() - 4].to_vec(),
         bytes[..12].to_vec(),
@@ -817,18 +1315,288 @@ fn rejects_damaged_artifacts() {
         validate_map_scene(&bytes)
     };
     resealed(|_| ()).expect("unchanged");
-    for change in [
-        (|m| m.batches[0].material = 9) as fn(&mut Manifest),
-        |m| m.materials[0].texture = Some(9),
+    let cases: &[fn(&mut Manifest)] = &[
+        |m| m.batches[0].material = 9,
+        |m| m.materials[0].texture = Some(99),
         |m| m.materials[0].texture = Some(1),
         |m| m.materials[0].tint_mask = Some(0),
         |m| m.batches[0].vertex_count = 4,
         |m| m.batches[0].index_count = 8,
         |m| m.batches[0].positions = 2,
         |m| m.textures[0].mips[0].length = 1 << 30,
-    ] {
-        assert!(resealed(change).is_err());
+        // Optional streams.
+        |m| m.batches[3].uvs2.as_mut().expect("uvs2").offset = 1 << 30,
+        |m| m.batches[3].paint = Some(2),
+        |m| m.batches[3].colors = Some(1 << 30),
+        // Lighting.
+        |m| lightmap(m).irradiance = 0,
+        |m| lightmap(m).shadow = 10,
+        |m| lightmap(m).shadow = 99,
+        |m| {
+            let level = &m.textures[10].mips[0];
+            let again = Mip {
+                width: level.width,
+                height: level.height,
+                offset: level.offset,
+                length: level.length,
+            };
+            m.textures[10].mips.push(again);
+        },
+        |m| m.materials[0].texture = Some(10),
+        // A BC7 shadow would pass as a colour, but it does not wrap like one.
+        |m| {
+            m.textures[11].encoding = Encoding::Bc7;
+            m.materials[0].texture = Some(11);
+        },
+        |m| m.lighting.lightmap = None,
+        // An unlit material takes no light.
+        |m| m.materials[0].unlit = true,
+        |m| m.batches[0].light = None,
+        |m| m.batches[1].light = m.batches[0].light,
+        |m| m.batches[1].lightmap_uvs = Some(1 << 30),
+        |m| m.batches[0].light = Some(1 << 30),
+        |m| m.batches[7].light = m.batches[0].light,
+        // Blends.
+        |m| layers(m)[1].texture = 99,
+        |m| layers(m)[0].height = 1,
+        |m| layers(m).truncate(1),
+        |m| layers(m)[0].params.uv_set = 3,
+        |m| layers(m)[0].params.vertex_color_mode = 3,
+        |m| m.materials[2].texture = Some(4),
+        |m| m.materials[2].tint_mask = Some(1),
+        |m| {
+            if let Some(Blend::Mask { layer2, .. }) = &mut m.materials[3].blend {
+                *layer2 = 1;
+            }
+        },
+        |m| {
+            if let Some(Blend::Mask {
+                mask: Some(mask), ..
+            }) = &mut m.materials[3].blend
+            {
+                mask.texture = 10;
+            }
+        },
+        |m| {
+            if let Some(Blend::Decal { texture, .. }) = &mut m.materials[4].blend {
+                *texture = 99;
+            }
+        },
+        // Water and animation.
+        |m| water_of(m).waves = 1,
+        |m| water_of(m).debris = Some(99),
+        |m| water_of(m).params.iterations = 0,
+        |m| water_of(m).params.iterations = 5,
+        |m| m.materials[5].blend = m.materials[4].blend.clone(),
+        |m| animation_of(m).frames = 0,
+        |m| animation_of(m).frames = 5,
+        |m| animation_of(m).grid = [0, 2],
+        |m| animation_of(m).frame_seconds = 0.0,
+        // Sky and backdrop.
+        |m| m.sky.as_mut().expect("sky").camera.scale = 0.0,
+        |m| m.sky.as_mut().expect("sky").batches[0].material = 99,
+        |m| {
+            let lightmapped = m.batches[1].lightmap_uvs;
+            let batch = &mut m.sky.as_mut().expect("sky").batches[0];
+            (batch.light, batch.lightmap_uvs) = (None, lightmapped);
+        },
+        |m| backdrop(m).size = 0,
+        |m| backdrop(m).size = 1024,
+        |m| backdrop(m).mips.clear(),
+        |m| backdrop(m).mips[0].length -= 16,
+        |m| backdrop(m).mips[1].offset = 1 << 30,
+        // Below a single texel there are no further levels.
+        |m| {
+            backdrop(m).size = 1;
+            backdrop(m).mips[0].length = 96;
+        },
+    ];
+    for (index, case) in cases.iter().enumerate() {
+        assert!(resealed(*case).is_err(), "case {index}");
     }
+}
+
+fn lightmap(manifest: &mut Manifest) -> &mut Lightmap<usize> {
+    manifest.lighting.lightmap.as_mut().expect("lightmap")
+}
+
+/// The layers of the golden scene's height blend.
+fn layers(manifest: &mut Manifest) -> &mut Vec<HeightLayer<usize>> {
+    match &mut manifest.materials[2].blend {
+        Some(Blend::Height { layers, .. }) => layers,
+        other => panic!("a height blend: {other:?}"),
+    }
+}
+
+fn water_of(manifest: &mut Manifest) -> &mut Water<usize> {
+    manifest.materials[5].water.as_mut().expect("water")
+}
+
+fn animation_of(manifest: &mut Manifest) -> &mut Animation {
+    manifest.materials[6].animation.as_mut().expect("animation")
+}
+
+fn backdrop(manifest: &mut Manifest) -> &mut format::Backdrop {
+    manifest.backdrop.as_mut().expect("backdrop")
+}
+
+/// Every transform of `matrices` must see `source` and `read` a whole number of
+/// repeats apart.
+fn assert_same_texels(source: &[[f32; 2]], read: &[[f32; 2]], matrices: &[[f32; 4]]) {
+    for (source, read) in source.iter().zip(read) {
+        let moved = [source[0] - read[0], source[1] - read[1]];
+        for [a, b, c, d] in matrices {
+            for shift in [a * moved[0] + b * moved[1], c * moved[0] + d * moved[1]] {
+                assert!(
+                    (shift - shift.round()).abs() < 2.0e-3,
+                    "{source:?} {read:?} {shift}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn moves_pieces_only_by_shifts_that_every_blend_transform_hides() {
+    let far = [[4001.25, -803.5], [4002.25, -803.5], [4001.25, -802.5]];
+    let written = |layer2_uv| {
+        let blended = SurfaceMaterial {
+            color_texture: Some("fixture/grate.vtex".to_owned()),
+            blend: Some(Box::new(Blend::Mask {
+                layer2: "fixture/grate.vtex".to_owned(),
+                layer1_uv: IDENTITY,
+                layer2_uv,
+                tint1: [1.0; 3],
+                tint2: [1.0; 3],
+                mask: None,
+            })),
+            ..surface()
+        };
+        let mut one = batch("a", blended, vec![[0.0; 3]; 3], vec![[0, 1, 2]]);
+        one.uvs = far.to_vec();
+        let scene = encoded(vec![one], &mut fixture_textures());
+        let decoded = Decoded::new(&scene.bytes);
+        decoded.uvs(&decoded.manifest.batches[0])
+    };
+    // A quarter turn with a scale of 1.25: shifts of four repeats are hidden.
+    let turned = written([0.0, -1.25, 0.0, 1.25, 0.0, 0.0]);
+    assert!(
+        turned
+            .iter()
+            .all(|uv| uv[0].abs() < 8.0 && uv[1].abs() < 8.0)
+    );
+    assert_same_texels(
+        &far,
+        &turned,
+        &[[1.0, 0.0, 0.0, 1.0], [0.0, -1.25, 1.25, 0.0]],
+    );
+    // No whole shift hides a turn of 33 degrees.
+    let (sin, cos) = 33.0_f32.to_radians().sin_cos();
+    let skewed = written([cos, -sin, 0.0, sin, cos, 0.0]);
+    for (read, source) in skewed.iter().zip(far) {
+        assert!((read[0] - source[0]).abs() < 0.01 && (read[1] - source[1]).abs() < 0.01);
+    }
+}
+
+#[test]
+fn pieces_that_cannot_move_do_not_coarsen_each_other() {
+    let (sin, cos) = 33.0_f32.to_radians().sin_cos();
+    let blended = SurfaceMaterial {
+        color_texture: Some("fixture/grate.vtex".to_owned()),
+        blend: Some(Box::new(Blend::Mask {
+            layer2: "fixture/grate.vtex".to_owned(),
+            layer1_uv: IDENTITY,
+            layer2_uv: [cos, -sin, 0.0, sin, cos, 0.0],
+            tint1: [1.0; 3],
+            tint2: [1.0; 3],
+            mask: None,
+        })),
+        ..surface()
+    };
+    // Two small pieces thousands of repeats from each other.
+    let piece = |u: f32| [[u + 0.25, 0.5], [u + 1.25, 0.5], [u + 0.25, 1.5]];
+    let mut one = batch("a", blended, vec![[0.0; 3]; 6], vec![[0, 1, 2], [3, 4, 5]]);
+    one.uvs = [piece(500.0), piece(9000.0)].concat();
+    let source = one.uvs.clone();
+    let scene = encoded(vec![one], &mut fixture_textures());
+    let decoded = Decoded::new(&scene.bytes);
+    assert_eq!(decoded.manifest.batches.len(), 2);
+    let read = decoded
+        .manifest
+        .batches
+        .iter()
+        .flat_map(|batch| decoded.uvs(batch))
+        .collect::<Vec<_>>();
+    for (read, source) in read.iter().zip(source) {
+        assert!(
+            (read[0] - source[0]).abs() < 0.001 && (read[1] - source[1]).abs() < 0.001,
+            "{read:?} {source:?}"
+        );
+    }
+}
+
+#[test]
+fn moves_each_coordinate_set_on_its_own_and_never_an_atlas() {
+    let near = [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]];
+    let far = near.map(|[u, v]| [u + 300.25, v - 70.0]);
+    let decal = SurfaceMaterial {
+        color_texture: Some("fixture/grate.vtex".to_owned()),
+        blend: Some(Box::new(Blend::Decal {
+            texture: "fixture/grate.vtex".to_owned(),
+            multiply: false,
+        })),
+        ..surface()
+    };
+    let mut one = batch("a", decal, vec![[0.0; 3]; 3], vec![[0, 1, 2]]);
+    one.uvs = near.to_vec();
+    one.uvs2 = far.to_vec();
+    let animated = SurfaceMaterial {
+        animation: Some(Animation {
+            grid: [2, 2],
+            frames: 4,
+            frame_seconds: 1.0,
+            offset_seconds: 0.0,
+        }),
+        ..surface()
+    };
+    let mut atlas = batch("b", animated, vec![[0.0; 3]; 3], vec![[0, 1, 2]]);
+    atlas.uvs = far.to_vec();
+    let scene = encoded(vec![one, atlas], &mut fixture_textures());
+    let decoded = Decoded::new(&scene.bytes);
+    let [one, atlas] = decoded.manifest.batches.as_slice() else {
+        panic!("two batches");
+    };
+    for (read, want) in [
+        (decoded.uvs(one), near),
+        (decoded.uvs2(one), near.map(|[u, v]| [u + 0.25, v])),
+        (decoded.uvs(atlas), far),
+    ] {
+        for (read, want) in read.iter().zip(want) {
+            assert!(
+                (read[0] - want[0]).abs() < 0.01 && (read[1] - want[1]).abs() < 0.01,
+                "{read:?} {want:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn leaves_out_weights_and_paint_of_chunks_that_have_none() {
+    // Two chunks; only the last triangle is painted.
+    let vertices = 65_538;
+    let mut painted = batch("a", surface(), vec![[0.0; 3]; vertices], soup(vertices));
+    painted.paint = vec![[0, 0, 0, 255]; vertices];
+    painted.colors = vec![[255; 4]; vertices];
+    painted.paint[vertices - 1] = [9, 8, 7, 6];
+    painted.colors[vertices - 2] = [1, 2, 3, 4];
+    let scene = encoded(vec![painted], &mut Textures::default());
+    let decoded = Decoded::new(&scene.bytes);
+    let [plain, last] = decoded.manifest.batches.as_slice() else {
+        panic!("two chunks");
+    };
+    assert_eq!((plain.paint, plain.colors), (None, None));
+    assert_eq!(decoded.bytes(last.paint, last)[2], [9, 8, 7, 6]);
+    assert_eq!(decoded.bytes(last.colors, last)[1], [1, 2, 3, 4]);
 }
 
 #[test]
@@ -851,8 +1619,9 @@ fn searches_the_map_its_addon_and_the_shared_packages_in_order() {
         let store = crate::Cs2AssetStore::open(root.path()).expect("store");
         let game = std::fs::canonicalize(root.path().join("game")).expect("game");
         store
-            .map_scene_package_paths("DE_X")
-            .expect("paths")
+            .map_scene_sources("DE_X")
+            .expect("sources")
+            .packages
             .iter()
             .map(|path| {
                 path.strip_prefix(&game)
@@ -876,6 +1645,308 @@ fn searches_the_map_its_addon_and_the_shared_packages_in_order() {
         ]
     );
     let store = crate::Cs2AssetStore::open(root.path()).expect("store");
-    assert!(store.map_scene_package_paths("de_absent").is_err());
-    assert!(store.map_scene_package_paths("../de_x").is_err());
+    assert!(store.map_scene_sources("de_absent").is_err());
+    assert!(store.map_scene_sources("../de_x").is_err());
+}
+
+/// [`fixture_textures`] with a solid colour texture of each further name.
+fn with_colors(names: &[&'static str]) -> Textures {
+    let mut textures = fixture_textures();
+    for &name in names {
+        textures.colors.insert(
+            name,
+            VtexMipChain {
+                encoding: VtexEncoding::Rgba8,
+                mips: vec![solid(4, 4, [9, 9, 9, 255])],
+                reflectivity: [0.25, 0.5, 0.125],
+            },
+        );
+    }
+    textures
+}
+
+/// A one triangle batch of a height blend whose first layer uses the second
+/// coordinate set.
+fn height_batch() -> MapRenderBatch {
+    let blend = Blend::Height {
+        new_blending: false,
+        color_tint: [1.0; 3],
+        model_tint_amount: 1.0,
+        layers: vec![
+            layer("fixture/ground.vtex", 2, [2.0, 0.0, 0.25, 0.0, 4.0, 0.5]),
+            layer("fixture/rock.vtex", 1, IDENTITY),
+        ],
+        overlay: None,
+    };
+    let adjust = ColorAdjust {
+        contrast: 1.5,
+        saturation: 1.0,
+        brightness: 1.0,
+        tint: [1.0; 3],
+        correct_untinted: true,
+    };
+    let surface = SurfaceMaterial {
+        color_texture: Some("fixture/ground.vtex".to_owned()),
+        tint: [0.5, 1.0, 1.0],
+        blend: Some(Box::new(blend)),
+        color_adjust: vec![adjust; 2],
+        ..surface()
+    };
+    let mut one = batch("blend", surface, vec![[0.0; 3]; 3], vec![[0, 1, 2]]);
+    one.uvs = vec![[0.0; 2]; 3];
+    one.uvs2 = vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]];
+    one.paint = vec![[255, 0, 0, 255]; 3];
+    one.colors = vec![[200, 200, 200, 255]; 3];
+    one.tints = vec![[188, 188, 188, 255]; 3];
+    one
+}
+
+#[test]
+fn makes_colour_matrices_from_the_layer_textures() {
+    let mut textures = with_colors(&[
+        "fixture/ground.vtex",
+        "fixture/rock.vtex",
+        "fixture/height.vtex",
+    ]);
+    let scene = encoded(vec![height_batch()], &mut textures);
+    assert_eq!(scene.report.unread_layer_textures, [] as [String; 0]);
+    let decoded = Decoded::new(&scene.bytes);
+    let material = &decoded.manifest.materials[0];
+    let Some(Blend::Height { layers, .. }) = &material.blend else {
+        panic!("{material:?}");
+    };
+    // Contrast pivots on the average colour of the layer's own texture.
+    let expected = [
+        1.5, 0.0, 0.0, -0.125, 0.0, 1.5, 0.0, -0.25, 0.0, 0.0, 1.5, -0.0625,
+    ];
+    let correct = layers[0].params.correct.expect("a correction");
+    for (actual, expected) in correct.into_iter().zip(expected) {
+        assert!((actual - expected).abs() < 1e-6, "{correct:?}");
+    }
+    assert_eq!(layers[0].params.tinted, correct);
+    // The instance colour stays raw.
+    assert_eq!(
+        decoded.tints(&decoded.manifest.batches[0])[0],
+        [188, 188, 188, 255]
+    );
+}
+
+#[test]
+fn a_blend_lacking_a_further_texture_shows_its_first_layer() {
+    let mut textures = with_colors(&["fixture/ground.vtex", "fixture/rock.vtex"]);
+    let scene = encoded(vec![height_batch()], &mut textures);
+    assert_eq!(scene.report.unread_layer_textures, ["fixture/height.vtex"]);
+    let decoded = Decoded::new(&scene.bytes);
+    let material = &decoded.manifest.materials[0];
+    assert!(material.blend.is_none());
+    assert_eq!(
+        (material.uv_scale, material.uv_offset),
+        ([2.0, 4.0], [0.25, 0.5])
+    );
+    let batch = &decoded.manifest.batches[0];
+    // The first layer's own coordinate set becomes the base one, and the
+    // instance colour is resolved with the material's tint.
+    assert_eq!(decoded.uvs(batch)[1], [1.0, 0.0]);
+    assert!(batch.uvs2.is_none() && batch.paint.is_none() && batch.colors.is_none());
+    let [r, g, b, _] = decoded.tints(batch)[0];
+    assert!(r < g && g == b, "{r} {g} {b}");
+}
+
+#[test]
+fn water_needs_its_waves_but_not_its_debris() {
+    let water_batch = || {
+        let surface = SurfaceMaterial {
+            alpha: AlphaMode::Blend,
+            water: Some(Box::new(water())),
+            ..surface()
+        };
+        batch("water", surface, vec![[0.0; 3]; 3], vec![[0, 1, 2]])
+    };
+    let mut textures = with_colors(&["fixture/waves.vtex"]);
+    let scene = encoded(vec![water_batch()], &mut textures);
+    assert_eq!(scene.report.unread_layer_textures, ["fixture/debris.vtex"]);
+    let decoded = Decoded::new(&scene.bytes);
+    let material = &decoded.manifest.materials[0];
+    let water = material.water.as_ref().expect("water");
+    assert_eq!(
+        (material.texture, water.waves, water.debris),
+        (None, 0, None)
+    );
+
+    let mut batches = fixture_batches();
+    batches.extend([water_batch()]);
+    // Six other triangles are too few to let one go missing.
+    let error = finish(
+        render(batches),
+        &mut fixture_textures(),
+        "test",
+        MAP_SCENE_MAX_BYTES,
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("water (Texture)"), "{error}");
+}
+
+#[test]
+fn reads_a_single_channel_blend_mask_and_admits_sheets_only_for_atlases() {
+    /// Serves a sheet to whoever asks for one, and the mask only as a mask.
+    struct Sheets {
+        inner: Textures,
+        asked: Vec<(String, u32, bool)>,
+    }
+    impl TextureSource for Sheets {
+        fn color(&mut self, name: &str, edge: u32, atlas: bool) -> Result<VtexMipChain> {
+            self.asked.push((name.to_owned(), edge, atlas));
+            if name.ends_with("blend_mask.vtex") {
+                return Err(SourceAssetError::UnsupportedCompiledTextureFormat(27));
+            }
+            self.inner.color(name, edge, atlas)
+        }
+        fn mask(&mut self, name: &str, edge: u32) -> Result<Vec<VtexMip>> {
+            self.asked.push((name.to_owned(), edge, false));
+            self.inner.mask(name, edge)
+        }
+    }
+    let mut inner = with_colors(&["fixture/ground.vtex", "fixture/rock.vtex", "flame"]);
+    inner
+        .masks
+        .insert("fixture/blend_mask.vtex", vec![mip(4, 4, vec![7; 16])]);
+    let mut source = Sheets {
+        inner,
+        asked: Vec::new(),
+    };
+    let blended = SurfaceMaterial {
+        color_texture: Some("fixture/ground.vtex".to_owned()),
+        blend: Some(Box::new(mask_blend())),
+        ..surface()
+    };
+    let animated = SurfaceMaterial {
+        color_texture: Some("flame".to_owned()),
+        animation: Some(Animation {
+            grid: [2, 2],
+            frames: 4,
+            frame_seconds: 1.0,
+            offset_seconds: 0.0,
+        }),
+        ..surface()
+    };
+    let triangle =
+        |material: &str, surface| batch(material, surface, vec![[0.0; 3]; 3], vec![[0, 1, 2]]);
+    let scene = finish(
+        render(vec![
+            triangle("blend", blended),
+            triangle("flame", animated),
+        ]),
+        &mut source,
+        "test",
+        MAP_SCENE_MAX_BYTES,
+    )
+    .expect("scene");
+    assert_eq!(scene.report.unread_layer_textures, [] as [String; 0]);
+    let decoded = Decoded::new(&scene.bytes);
+    let Some(Blend::Mask {
+        mask: Some(mask), ..
+    }) = &decoded.manifest.materials[0].blend
+    else {
+        panic!("{:?}", decoded.manifest.materials[0]);
+    };
+    assert_eq!(
+        decoded.manifest.textures[mask.texture].encoding,
+        Encoding::R8
+    );
+    for expected in [
+        ("flame", 512, true),
+        ("fixture/ground.vtex", 512, false),
+        ("fixture/rock.vtex", 512, false),
+        ("fixture/blend_mask.vtex", 256, false),
+    ] {
+        let found = source
+            .asked
+            .iter()
+            .any(|(name, edge, atlas)| (name.as_str(), *edge, *atlas) == expected);
+        assert!(found, "{expected:?} {:?}", source.asked);
+    }
+}
+
+fn panel(texture: &str) -> SurfaceMaterial {
+    SurfaceMaterial {
+        color_texture: Some(texture.to_owned()),
+        ..surface()
+    }
+}
+
+/// A map with a 3D skybox of these batches, and a 2D sky of one block a face.
+fn with_skies(map: Vec<MapRenderBatch>, sky: Vec<MapRenderBatch>) -> MapRender {
+    MapRender {
+        sky: Some(Box::new(SkyRender {
+            reference: [1.0, 2.0, 3.0],
+            camera: SkyCamera {
+                origin: [4.0, 5.0, 6.0],
+                scale: 16.0,
+            },
+            render: MapRender {
+                lighting: Lighting {
+                    sun_color: [2.0; 3],
+                    ..Lighting::default()
+                },
+                ..render(sky)
+            },
+        })),
+        backdrop: Some(SceneBackdrop {
+            size: 4,
+            levels: vec![vec![7; 96]],
+            intensity: [1.0; 3],
+            yaw: 90.0,
+        }),
+        ..render(map)
+    }
+}
+
+#[test]
+fn ships_the_skybox_on_its_own_grid_with_shared_textures() {
+    let near = quad("a", panel("panel"), 0.0, 0.0);
+    let far = quad("a", panel("panel"), 5000.0, 0.0);
+    let mut textures = with_colors(&["panel"]);
+    let scene = finish(
+        with_skies(vec![near], vec![far]),
+        &mut textures,
+        "test",
+        MAP_SCENE_MAX_BYTES,
+    )
+    .expect("scene");
+    assert!(scene.report.sky.is_some() && scene.report.backdrop);
+    assert_eq!((scene.report.batches, scene.report.textures), (2, 1));
+    let decoded = Decoded::new(&scene.bytes);
+    let manifest = &decoded.manifest;
+    let sky = manifest.sky.as_ref().expect("a sky");
+    assert_eq!(sky.reference, [1.0, 2.0, 3.0]);
+    assert_eq!(sky.sun_color, [2.0; 3]);
+    assert_eq!(manifest.position.origin[0].to_bits(), 0.0_f32.to_bits());
+    assert_eq!(sky.position.origin[0].to_bits(), 5000.0_f32.to_bits());
+    assert_eq!(sky.batches[0].material, manifest.batches[0].material);
+    assert_eq!(manifest.backdrop.as_ref().expect("a backdrop").size, 4);
+}
+
+#[test]
+fn leaves_out_a_skybox_that_would_have_holes() {
+    let near = quad("a", panel("panel"), 0.0, 0.0);
+    // Its only texture is not installed.
+    let far = quad("b", panel("gone"), 0.0, 0.0);
+    let mut textures = with_colors(&["panel"]);
+    let scene = finish(
+        with_skies(vec![near], vec![far]),
+        &mut textures,
+        "test",
+        MAP_SCENE_MAX_BYTES,
+    )
+    .expect("the map is whole");
+    assert!(scene.report.sky.is_none() && scene.report.backdrop);
+    let reason = scene
+        .report
+        .world
+        .sky_fallback
+        .as_deref()
+        .expect("a reason");
+    assert!(reason.contains("3D skybox"), "{reason}");
+    assert!(Decoded::new(&scene.bytes).manifest.sky.is_none());
+    validate_map_scene(&scene.bytes).expect("valid");
 }

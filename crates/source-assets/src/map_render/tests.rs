@@ -1,9 +1,14 @@
 //! Synthetic worlds built in code: no game bytes are involved.
 use std::collections::HashMap;
 
-use super::{model::ModelBlocks, *};
+use super::{
+    model::ModelBlocks,
+    pose::tests::{Segment, rig},
+    *,
+};
+use crate::test_support::light_texture;
 
-fn object<const N: usize>(fields: [(&str, Kv3Value); N]) -> Kv3Value {
+pub(super) fn object<const N: usize>(fields: [(&str, Kv3Value); N]) -> Kv3Value {
     Kv3Value::Object(
         fields
             .into_iter()
@@ -12,19 +17,19 @@ fn object<const N: usize>(fields: [(&str, Kv3Value); N]) -> Kv3Value {
     )
 }
 
-fn list(values: impl IntoIterator<Item = Kv3Value>) -> Kv3Value {
+pub(super) fn list(values: impl IntoIterator<Item = Kv3Value>) -> Kv3Value {
     Kv3Value::Array(values.into_iter().collect())
 }
 
-fn int(value: i64) -> Kv3Value {
+pub(super) fn int(value: i64) -> Kv3Value {
     Kv3Value::Integer(value)
 }
 
-fn string(value: &str) -> Kv3Value {
+pub(super) fn string(value: &str) -> Kv3Value {
     Kv3Value::String(value.to_owned())
 }
 
-fn floats<const N: usize>(values: [f32; N]) -> Kv3Value {
+pub(super) fn floats<const N: usize>(values: [f32; N]) -> Kv3Value {
     list(
         values
             .into_iter()
@@ -33,7 +38,7 @@ fn floats<const N: usize>(values: [f32; N]) -> Kv3Value {
 }
 
 /// Replace one member of an object fixture.
-fn with(mut value: Kv3Value, name: &str, member: Kv3Value) -> Kv3Value {
+pub(super) fn with(mut value: Kv3Value, name: &str, member: Kv3Value) -> Kv3Value {
     let Kv3Value::Object(fields) = &mut value else {
         panic!("object fixture");
     };
@@ -67,8 +72,8 @@ impl ModelBlocks for Blocks {
 }
 
 #[derive(Clone)]
-struct ModelFixture {
-    data: Kv3Value,
+pub(super) struct ModelFixture {
+    pub(super) data: Kv3Value,
     control: Kv3Value,
     blocks: Blocks,
 }
@@ -103,7 +108,7 @@ fn binding(handle: i64) -> Kv3Value {
     object([("m_hBuffer", int(handle)), ("m_nBindOffsetBytes", int(0))])
 }
 
-fn draw_call(material: &str) -> Kv3Value {
+pub(super) fn draw_call(material: &str) -> Kv3Value {
     object([
         ("m_nPrimitiveType", string("RENDER_PRIM_TRIANGLES")),
         ("m_material", string(material)),
@@ -116,12 +121,12 @@ fn draw_call(material: &str) -> Kv3Value {
     ])
 }
 
-const CORNERS: [[f32; 3]; 3] = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
+pub(super) const CORNERS: [[f32; 3]; 3] = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
 
 /// One mesh of one right triangle facing +Z per draw call. The vertices start
 /// at base vertex 2, the indices at element 3, and the coordinates live in their
 /// own stream.
-fn model(calls: Vec<Kv3Value>) -> ModelFixture {
+pub(super) fn model(calls: Vec<Kv3Value>) -> ModelFixture {
     let positions = [[9.0; 3], [9.0; 3]]
         .into_iter()
         .chain(CORNERS)
@@ -173,7 +178,7 @@ fn model(calls: Vec<Kv3Value>) -> ModelFixture {
 }
 
 /// The smallest material that is drawn.
-fn surface() -> Kv3Value {
+pub(super) fn surface() -> Kv3Value {
     object([
         ("m_shaderName", string("csgo_simple.vfx")),
         (
@@ -203,12 +208,20 @@ fn with_buffers(mut fixture: ModelFixture, records: Vec<Kv3Value>) -> ModelFixtu
 }
 
 #[derive(Default)]
-struct Assets {
-    data: HashMap<String, Kv3Value>,
-    models: HashMap<String, ModelFixture>,
+pub(super) struct Assets {
+    pub(super) data: HashMap<String, Kv3Value>,
+    pub(super) models: HashMap<String, ModelFixture>,
+    pub(super) files: HashMap<String, Vec<u8>>,
+    /// By model: its skeleton and its one animation. The first of its meshes
+    /// is skinned.
+    pub(super) rigs: HashMap<String, (Kv3Value, &'static str, Vec<Segment>)>,
 }
 
 impl AssetSource for Assets {
+    fn compiled(&mut self, name: &str) -> Result<Option<Vec<u8>>> {
+        Ok(self.files.get(name).cloned())
+    }
+
     fn data(&mut self, name: &str) -> Result<Option<Kv3Value>> {
         match name {
             "corrupt.vmat" => Err(SourceAssetError::InvalidKv3("corrupt".to_owned())),
@@ -229,12 +242,36 @@ impl AssetSource for Assets {
     }
 
     fn model(&mut self, name: &str) -> Result<Option<Model>> {
-        self.models.get(name).map(ModelFixture::read).transpose()
+        let model = self.models.get(name).map(ModelFixture::read).transpose()?;
+        Ok(model.map(|mut model| {
+            if let Some((skeleton, animation, segments)) = self.rigs.get(name) {
+                model.meshes[0].skinned = true;
+                model.rig = Some(rig(skeleton, animation, segments));
+            }
+            model
+        }))
     }
 }
 
 impl Assets {
-    fn new(node: Kv3Value) -> Self {
+    /// File `entities` as the one entity lump of the world of `map`.
+    pub(super) fn place_entities(&mut self, map: &str, entities: Vec<Kv3Value>) {
+        let lump = format!("maps/{map}/entities/default_ents.vents");
+        let world = format!("maps/{map}/world.vwrld");
+        let named = with(
+            self.data[&world].clone(),
+            "m_entityLumps",
+            list([string(&lump)]),
+        );
+        self.data.insert(world, named);
+        let entries = entities
+            .into_iter()
+            .map(|values| object([("keyValues3Data", object([("values", values)]))]));
+        self.data
+            .insert(lump, object([("m_entityKeyValues", list(entries))]));
+    }
+
+    pub(super) fn new(node: Kv3Value) -> Self {
         let mut assets = Self::default();
         assets.data.insert(
             "maps/de_test/world.vwrld".to_owned(),
@@ -260,14 +297,14 @@ impl Assets {
         assets
     }
 
-    fn assemble(&mut self) -> MapRender {
-        assemble(self, "de_test").unwrap()
+    pub(super) fn assemble(&mut self) -> MapRender {
+        assemble(self, &mut Self::default(), "de_test").unwrap()
     }
 }
 
-const IDENTITY: [[f32; 4]; 3] = Transform::IDENTITY.0;
+pub(super) const IDENTITY: [[f32; 4]; 3] = Transform::IDENTITY.0;
 
-fn scene_object(model: &str, transform: [[f32; 4]; 3]) -> Kv3Value {
+pub(super) fn scene_object(model: &str, transform: [[f32; 4]; 3]) -> Kv3Value {
     object([
         ("m_renderableModel", string(model)),
         ("m_vTransform", list(transform.map(floats))),
@@ -277,7 +314,7 @@ fn scene_object(model: &str, transform: [[f32; 4]; 3]) -> Kv3Value {
     ])
 }
 
-fn node(scene_objects: Vec<Kv3Value>, aggregates: Vec<Kv3Value>) -> Kv3Value {
+pub(super) fn node(scene_objects: Vec<Kv3Value>, aggregates: Vec<Kv3Value>) -> Kv3Value {
     object([
         ("m_sceneObjects", list(scene_objects)),
         ("m_aggregateSceneObjects", list(aggregates)),
@@ -290,7 +327,7 @@ fn facing(batch: &MapRenderBatch, triangle: usize) -> f32 {
     (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
 }
 
-fn near(actual: &[[f32; 3]], expected: [[f32; 3]; 3]) {
+pub(super) fn near(actual: &[[f32; 3]], expected: [[f32; 3]; 3]) {
     assert_eq!(actual.len(), 3);
     for (actual, expected) in actual.iter().zip(expected) {
         for axis in 0..3 {
@@ -408,15 +445,35 @@ fn bounds_the_triangles_that_one_model_may_decode() {
 }
 
 #[test]
-fn keeps_the_most_detailed_meshes_and_measures_binary_ones() {
+fn keeps_the_most_detailed_meshes() {
     let mut fixture = model(vec![draw_call("a.vmat")]);
     fixture.data = object([("m_refLODGroupMasks", list([int(2)]))]);
     assert_eq!(fixture.read().unwrap().meshes.len(), 1);
     // Mesh 0 is only the coarser level once another mesh fills level 0.
     fixture.data = object([("m_refLODGroupMasks", list([int(2), int(1)]))]);
     assert!(fixture.read().unwrap().meshes.is_empty());
+}
 
-    let mut binary = model(vec![draw_call("a.vmat")]);
+#[test]
+fn reads_the_buffers_of_a_binary_block_like_described_ones() {
+    let described = model(vec![draw_call("a.vmat")]);
+    let raw = |index: usize| match &described.blocks.0[index] {
+        Block::Raw(bytes) => bytes.clone(),
+        Block::Tree(_) => panic!("raw block"),
+    };
+    let block = crate::test_support::mbuf(
+        &[
+            (5, 12, &[("POSITION", 0, 6, 0)], &raw(1)),
+            (
+                5,
+                4,
+                &[("texcoord", 3, 35, 0), ("TEXCOORD", 0, 37, 0)],
+                &raw(2),
+            ),
+        ],
+        &[(6, 2, &[], &raw(3))],
+    );
+    let mut binary = described.clone();
     binary.control = object([(
         "embedded_meshes",
         list([object([
@@ -425,44 +482,51 @@ fn keeps_the_most_detailed_meshes_and_measures_binary_ones() {
             ("vbib_block", int(1)),
         ])]),
     )]);
+    binary.blocks.0[1] = Block::Raw(block);
     let read = binary.read().unwrap();
-    assert!(read.meshes.is_empty());
-    assert_eq!(read.unread_triangles, Some(1));
-
-    // Counts that are only reported saturate instead of overflowing.
-    let endless = with(
-        draw_call("a.vmat"),
-        "m_nIndexCount",
-        Kv3Value::Unsigned(u64::MAX),
-    );
-    let mut fixture = model(vec![endless; 4]);
-    fixture.control = binary.control;
-    assert_eq!(fixture.read().unwrap().unread_triangles, Some(u64::MAX));
+    let expected = described.read().unwrap();
+    let draws = |model: &Model| {
+        let draw = &model.meshes[0].draws[0];
+        (
+            draw.positions.clone(),
+            draw.uvs.clone(),
+            draw.triangles.clone(),
+        )
+    };
+    assert_eq!(draws(&read), draws(&expected));
+    assert!(!read.meshes[0].skinned && !expected.meshes[0].skinned);
 }
 
 #[test]
-fn counts_version_0_streams_but_rejects_unknown_ones() {
-    let compressed = |first: u8| {
-        let mut fixture = model(vec![draw_call("a.vmat")]);
-        let meshes = fixture.control.field("embedded_meshes").unwrap();
-        let record = with(
-            buffer(3, 6, 2, Vec::new()),
-            "m_bMeshoptCompressed",
-            Kv3Value::Bool(true),
-        );
-        let mesh = with(
-            meshes.array().unwrap()[0].clone(),
-            "m_indexBuffers",
-            list([record]),
-        );
-        fixture.control = object([("embedded_meshes", list([mesh]))]);
-        fixture.blocks.0[3] = Block::Raw(vec![first; 24]);
-        fixture.read()
-    };
-    let read = compressed(0xe0).unwrap();
-    assert!(read.meshes.is_empty());
-    assert_eq!(read.unread_triangles, Some(1));
-    assert!(compressed(0x42).is_err());
+fn reads_semantic_names_stored_as_padded_characters() {
+    let mut characters = b"POSITION".to_vec();
+    characters.resize(32, 0);
+    let position = with(
+        input("", 0, 6, 0),
+        "m_pSemanticName",
+        Kv3Value::Blob(characters),
+    );
+    let records = vec![
+        buffer(1, 5, 12, vec![position]),
+        buffer(2, 5, 4, vec![input("TEXCOORD", 0, 37, 0)]),
+    ];
+    let read = with_buffers(model(vec![draw_call("a.vmat")]), records)
+        .read()
+        .unwrap();
+    assert_eq!(read.meshes[0].draws[0].positions, CORNERS);
+}
+
+#[test]
+fn marks_meshes_whose_vertices_name_bones() {
+    let mut fixture = model(vec![draw_call("a.vmat")]);
+    fixture = with_buffers(
+        fixture,
+        vec![
+            buffer(1, 5, 12, vec![input("POSITION", 0, 6, 0)]),
+            buffer(2, 5, 4, vec![input("BlendIndices", 0, 30, 0)]),
+        ],
+    );
+    assert!(fixture.read().unwrap().meshes[0].skinned);
 }
 
 #[test]
@@ -641,7 +705,6 @@ fn applies_overrides_before_skins_and_counts_what_it_leaves_out() {
         draw_call("nodraw.vmat"),
         draw_call("shaft.vmat"),
         draw_call("sky.vmat"),
-        draw_call("water.vmat"),
         draw_call("lost.vmat"),
     ];
     // Enough drawn triangles that one missing material is tolerated.
@@ -677,10 +740,6 @@ fn applies_overrides_before_skins_and_counts_what_it_leaves_out() {
             "sky.vmat",
             with(surface(), "m_shaderName", string("sky.vfx")),
         ),
-        (
-            "water.vmat",
-            with(surface(), "m_shaderName", string("csgo_water_fancy.vfx")),
-        ),
     ] {
         assets.data.insert(name.to_owned(), material);
     }
@@ -706,7 +765,6 @@ fn applies_overrides_before_skins_and_counts_what_it_leaves_out() {
             ("nodraw.vmat", SkipReason::Tool, 1),
             ("shaft.vmat", SkipReason::DepthFeather, 1),
             ("sky.vmat", SkipReason::Sky, 1),
-            ("water.vmat", SkipReason::Water, 1),
         ]
     );
     assert_eq!(render.report.hidden_layer_objects, 1);
@@ -715,7 +773,6 @@ fn applies_overrides_before_skins_and_counts_what_it_leaves_out() {
         SkippedModel {
             reason: ModelSkip::NotInstalled,
             placements: 1,
-            triangles: 0
         }
     );
 }
@@ -731,7 +788,7 @@ fn skips_materials_that_cannot_be_used_but_not_package_faults() {
             "odd.vmat".to_owned(),
             object([("m_shaderName", string("csgo_unknown.vfx"))]),
         );
-        assemble(&mut assets, "de_test")
+        assemble(&mut assets, &mut Assets::default(), "de_test")
     };
     let render = assemble_with(&["a.vmat", "gone.vmat", "corrupt.vmat", "odd.vmat"]).unwrap();
     assert_eq!(render.batches.len(), 1);
@@ -899,4 +956,454 @@ fn places_clutter_instances_by_scale_packed_rotation_and_position() {
     }
     assert_eq!(batch.tints[0], [255, 51, 0, 255]);
     assert_eq!(render.report.clutter_instances, 2);
+}
+
+/// Lightmapped, probe lit and unlit draws of one material path each.
+fn lit_scene(with_lightmap: bool) -> MapRender {
+    let flagged = |material: &str| {
+        with(
+            draw_call(material),
+            "m_bHasBakedLightingFromLightMap",
+            Kv3Value::Bool(true),
+        )
+    };
+    let calls = vec![flagged("a.vmat"), draw_call("a.vmat"), flagged("glow.vmat")];
+    let mut assets = Assets::new(node(vec![scene_object("m.vmdl", IDENTITY)], Vec::new()));
+    assets.models.insert("m.vmdl".to_owned(), model(calls));
+    assets.data.insert(
+        "glow.vmat".to_owned(),
+        with(surface(), "m_shaderName", string("csgo_unlitgeneric.vfx")),
+    );
+    if with_lightmap {
+        let names = ["maps/x/irradiance.vtex", "maps/x/direct_light_shadows.vtex"];
+        let world = assets.data["maps/de_test/world.vwrld"].clone();
+        let info = object([
+            ("m_nLightmapVersionNumber", int(8)),
+            ("m_nLightmapGameVersionNumber", int(2)),
+            ("m_vLightmapUvScale", floats([1.0, 1.0])),
+            ("m_lightMaps", list(names.map(string))),
+        ]);
+        assets.data.insert(
+            "maps/de_test/world.vwrld".to_owned(),
+            with(world, "m_worldLightingInfo", info),
+        );
+        for (name, format, length) in [(names[0], 19, 16), (names[1], 27, 8)] {
+            let texture = light_texture(format, [4, 4, 1], 0, &vec![0; length]);
+            assets.files.insert(name.to_owned(), texture);
+        }
+    }
+    assets.assemble()
+}
+
+#[test]
+fn keeps_lightmap_coordinates_and_lights_everything_else_from_the_probes() {
+    let render = lit_scene(true);
+    assert!(render.lighting.lightmap.is_some());
+    let [probed, lightmapped, unlit] = render.batches.as_slice() else {
+        panic!("{:?}", render.batches);
+    };
+    // One material, two kinds of light, two batches.
+    assert_eq!(probed.material, lightmapped.material);
+    // The third coordinate set of vertices 2, 3 and 4, as stored.
+    assert!(
+        matches!(&lightmapped.light, BatchLight::Lightmap(uvs)
+            if *uvs == [[2, 32_769], [3, 32_769], [4, 32_769]]),
+        "{:?}",
+        lightmapped.light
+    );
+    // Without probe volumes: irradiance one half, the sun unshadowed.
+    assert!(
+        matches!(&probed.light, BatchLight::Vertex(light) if *light == [[90, 90, 90, 255]; 3]),
+        "{:?}",
+        probed.light
+    );
+    assert!(matches!(unlit.light, BatchLight::None));
+    let counts = &render.report.lighting;
+    assert_eq!(
+        (
+            counts.lightmapped_vertices,
+            counts.probe_lit_vertices,
+            counts.unlit_vertices,
+            counts.draws_without_lightmap_uv,
+            counts.outside_probe_vertices,
+        ),
+        (3, 3, 3, 0, 0)
+    );
+
+    // Without a lightmap the coordinates are of no use: one probe lit batch.
+    let render = lit_scene(false);
+    assert!(render.lighting.lightmap.is_none());
+    let [probed, _] = render.batches.as_slice() else {
+        panic!("{:?}", render.batches);
+    };
+    assert!(matches!(&probed.light, BatchLight::Vertex(light) if light.len() == 6));
+    assert!(
+        render
+            .report
+            .lighting
+            .fallbacks
+            .contains_key(&LightingFallback::Lightmap)
+    );
+}
+
+#[test]
+fn lights_a_draw_from_the_probes_when_its_lightmap_coordinates_cannot_be_read() {
+    let call = with(
+        draw_call("a.vmat"),
+        "m_bHasBakedLightingFromLightMap",
+        Kv3Value::Bool(true),
+    );
+    let read = model(vec![call.clone()]).read().unwrap();
+    let draw = &read.meshes[0].draws[0];
+    assert_eq!(draw.lightmap_uvs.len(), draw.positions.len());
+    assert!(!draw.unread_lightmap_uvs);
+    // The stream alone does not make a draw lightmapped.
+    let plain = model(vec![draw_call("a.vmat")]).read().unwrap();
+    assert_eq!(plain.meshes[0].draws[0].lightmap_uvs, [] as [[u16; 2]; 0]);
+
+    // Another format, and no stream at all.
+    for inputs in [
+        vec![input("texcoord", 3, 16, 0), input("TEXCOORD", 0, 37, 0)],
+        vec![input("TEXCOORD", 0, 37, 0)],
+    ] {
+        let fixture = with_buffers(
+            model(vec![call.clone()]),
+            vec![
+                buffer(1, 5, 12, vec![input("POSITION", 0, 6, 0)]),
+                buffer(2, 5, 4, inputs),
+            ],
+        );
+        let mut assets = Assets::new(node(vec![scene_object("m.vmdl", IDENTITY)], Vec::new()));
+        assets.models.insert("m.vmdl".to_owned(), fixture);
+        let render = assets.assemble();
+        assert!(matches!(render.batches[0].light, BatchLight::Vertex(_)));
+        assert_eq!(render.report.lighting.draws_without_lightmap_uv, 1);
+    }
+}
+
+/// A material naming `textures`, with integer switches and numbers.
+fn layered_material(
+    shader: &str,
+    textures: &[(&str, &str)],
+    ints: &[(&str, i64)],
+    floats_: &[(&str, f64)],
+) -> Kv3Value {
+    let entry =
+        |name: &str, key: &str, value: Kv3Value| object([("m_name", string(name)), (key, value)]);
+    object([
+        ("m_shaderName", string(shader)),
+        (
+            "m_textureParams",
+            list(
+                textures
+                    .iter()
+                    .map(|&(name, path)| entry(name, "m_pValue", string(path))),
+            ),
+        ),
+        (
+            "m_intParams",
+            list(
+                ints.iter()
+                    .map(|&(name, value)| entry(name, "m_nValue", int(value))),
+            ),
+        ),
+        (
+            "m_floatParams",
+            list(
+                floats_
+                    .iter()
+                    .map(|&(name, value)| entry(name, "m_flValue", Kv3Value::Float(value))),
+            ),
+        ),
+    ])
+}
+
+fn environment_blend() -> Kv3Value {
+    layered_material(
+        "csgo_environment_blend.vfx",
+        &[
+            ("g_tColor1", "c1.vtex"),
+            ("g_tColor2", "c2.vtex"),
+            ("g_tHeight1", "h1.vtex"),
+            ("g_tHeight2", "h2.vtex"),
+        ],
+        &[("g_nUVSet2", 2)],
+        &[],
+    )
+}
+
+/// [`model`] with a third stream of paint and colour: vertex `v` holds paint
+/// `(v, 0, 0, 255)` and colour `(0, v, 0, 255)`.
+fn painted_model(calls: Vec<Kv3Value>) -> ModelFixture {
+    let calls = calls
+        .into_iter()
+        .map(|call| {
+            with(
+                call,
+                "m_vertexBuffers",
+                list([binding(0), binding(1), binding(2)]),
+            )
+        })
+        .collect();
+    let mut fixture = model(calls);
+    let records = vec![
+        buffer(1, 5, 12, vec![input("POSITION", 0, 6, 0)]),
+        buffer(2, 5, 4, vec![input("TEXCOORD", 0, 37, 0)]),
+        buffer(
+            4,
+            5,
+            8,
+            vec![input("TEXCOORD", 4, 28, 0), input("COLOR", 0, 28, 4)],
+        ),
+    ];
+    fixture = with_buffers(fixture, records);
+    let stream = (0_u8..5)
+        .flat_map(|v| [v, 0, 0, 255, 0, v, 0, 255])
+        .collect();
+    fixture.blocks.0.push(Block::Raw(stream));
+    fixture
+}
+
+#[test]
+fn gives_blend_batches_the_streams_their_shader_samples() {
+    let mut assets = Assets::new(node(
+        vec![
+            scene_object("painted.vmdl", IDENTITY),
+            scene_object("plain.vmdl", IDENTITY),
+        ],
+        Vec::new(),
+    ));
+    assets
+        .data
+        .insert("env.vmat".to_owned(), environment_blend());
+    assets.models.insert(
+        "painted.vmdl".to_owned(),
+        painted_model(vec![draw_call("env.vmat"), draw_call("a.vmat")]),
+    );
+    assets
+        .models
+        .insert("plain.vmdl".to_owned(), model(vec![draw_call("env.vmat")]));
+    let render = assets.assemble();
+    let [plain, blended] = render.batches.as_slice() else {
+        panic!("{:?}", render.batches);
+    };
+    // An ordinary material carries none of them, whatever the model binds.
+    assert!(plain.paint.is_empty() && plain.colors.is_empty() && plain.uvs2.is_empty());
+    // The base vertex is two; the draw without streams reads as unpainted.
+    assert_eq!(
+        blended.paint,
+        [
+            [2, 0, 0, 255],
+            [3, 0, 0, 255],
+            [4, 0, 0, 255],
+            [0, 0, 0, 255],
+            [0, 0, 0, 255],
+            [0, 0, 0, 255]
+        ]
+    );
+    assert_eq!(blended.colors[..2], [[0, 2, 0, 255], [0, 3, 0, 255]]);
+    assert_eq!(blended.colors[3], [255; 4]);
+    // Neither model binds a second set, which the second layer samples.
+    assert_eq!(blended.uvs2, [[0.0; 2]; 6]);
+    assert_eq!(render.report.draws_without_uv, 2);
+    assert_eq!(render.report.unpainted_blend_triangles, 1);
+}
+
+/// An extra stream of `count` elements, element `i` painting `(100 + i, ..)`.
+fn extra_stream(count: u8) -> Kv3Value {
+    object([
+        ("m_nElementCount", int(i64::from(count))),
+        ("m_nElementSizeInBytes", int(4)),
+        ("m_inputLayoutFields", list([input("TEXCOORD", 4, 28, 0)])),
+        (
+            "m_pData",
+            list((0..count).flat_map(|i| [100 + i, 0, 0, 255].map(|byte| int(i64::from(byte))))),
+        ),
+    ])
+}
+
+fn stream_override(object_: i64, draw: i64, stream: i64) -> Kv3Value {
+    object([
+        ("m_nSceneObjectIndex", int(object_)),
+        ("m_nSubSceneObject", int(0)),
+        ("m_nDrawCallIndex", int(draw)),
+        (
+            "m_extraBufferBinding",
+            object([("m_hBuffer", int(stream)), ("m_nBindOffsetBytes", int(0))]),
+        ),
+    ])
+}
+
+#[test]
+fn a_node_stream_replaces_the_model_stream_when_the_vertex_count_matches() {
+    let node = node(
+        vec![
+            scene_object("painted.vmdl", IDENTITY),
+            scene_object("painted.vmdl", IDENTITY),
+        ],
+        Vec::new(),
+    );
+    let node = with(
+        node,
+        "m_extraVertexStreams",
+        list([extra_stream(3), extra_stream(4)]),
+    );
+    let node = with(
+        node,
+        "m_extraVertexStreamOverrides",
+        list([
+            stream_override(0, 0, 0),
+            stream_override(1, 0, 1),
+            stream_override(1, 5, 0),
+        ]),
+    );
+    let mut assets = Assets::new(node);
+    assets
+        .data
+        .insert("env.vmat".to_owned(), environment_blend());
+    assets.models.insert(
+        "painted.vmdl".to_owned(),
+        painted_model(vec![draw_call("env.vmat")]),
+    );
+    let render = assets.assemble();
+    let [batch] = render.batches.as_slice() else {
+        panic!("{:?}", render.batches);
+    };
+    let paint = batch.paint.iter().map(|p| p[0]).collect::<Vec<_>>();
+    // Element i belongs to index value i; the second object keeps the model's.
+    assert_eq!(paint, [100, 101, 102, 2, 3, 4]);
+    // Only the semantic the node binds is replaced.
+    assert_eq!(batch.colors[0], [0, 2, 0, 255]);
+    let report = &render.report;
+    assert_eq!(
+        (
+            report.applied_vertex_streams,
+            report.mismatched_vertex_streams,
+            report.unmatched_vertex_streams
+        ),
+        (1, 1, 1)
+    );
+}
+
+#[test]
+fn measures_waters_far_apart_over_a_floor_that_spans_them_all() {
+    // Walking every cell between them would not end.
+    let far = 1.0e9;
+    let placed = |scale: f32, x: f32, z: f32| {
+        [
+            [scale, 0.0, 0.0, x],
+            [0.0, scale, 0.0, x],
+            [0.0, 0.0, 1.0, z],
+        ]
+    };
+    let mut assets = Assets::new(node(
+        vec![
+            scene_object("water.vmdl", placed(100.0, 0.0, 10.0)),
+            scene_object("water.vmdl", placed(1000.0, far, 10.0)),
+            scene_object("floor.vmdl", placed(3.0 * far, -1.0, 0.0)),
+        ],
+        Vec::new(),
+    ));
+    assets.data.insert(
+        "water.vmat".to_owned(),
+        layered_material(
+            "csgo_water_fancy.vfx",
+            &[("g_tWavesNormalHeight", "waves.vtex")],
+            &[],
+            &[],
+        ),
+    );
+    assets.data.insert("a.vmat".to_owned(), surface());
+    for (name, material) in [("water.vmdl", "water.vmat"), ("floor.vmdl", "a.vmat")] {
+        assets
+            .models
+            .insert(name.to_owned(), model(vec![draw_call(material)]));
+    }
+    let render = assets.assemble();
+    let water = render
+        .batches
+        .iter()
+        .find_map(|batch| batch.surface.water.as_ref())
+        .expect("water batch");
+    assert!(
+        (water.params.depth - 10.0).abs() < 1e-3,
+        "{}",
+        water.params.depth
+    );
+}
+
+#[test]
+fn raises_water_and_measures_its_depth_over_the_solid_floor() {
+    // The fixture triangle, a hundred times as large, at height `z`.
+    let at = |z: f32| {
+        [
+            [100.0, 0.0, 0.0, 0.0],
+            [0.0, 100.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0, z],
+        ]
+    };
+    let mut assets = Assets::new(node(
+        vec![
+            scene_object("water.vmdl", at(10.0)),
+            scene_object("floor.vmdl", at(-30.0)),
+            scene_object("floor.vmdl", at(0.0)),
+            // A solid sheet level with the water mesh, below the raised water.
+            scene_object("floor.vmdl", at(10.0)),
+            scene_object("decal.vmdl", at(5.0)),
+        ],
+        Vec::new(),
+    ));
+    assets.data.insert(
+        "water.vmat".to_owned(),
+        layered_material(
+            "csgo_water_fancy.vfx",
+            &[("g_tWavesNormalHeight", "waves.vtex")],
+            &[],
+            &[("g_flWaterPlaneOffset", 2.0)],
+        ),
+    );
+    // Something lying in the water is not its bed.
+    assets.data.insert(
+        "decal.vmat".to_owned(),
+        layered_material(
+            "csgo_complex.vfx",
+            &[("g_tColor", "a.vtex")],
+            &[("F_TRANSLUCENT", 1)],
+            &[],
+        ),
+    );
+    for (name, material) in [
+        ("water.vmdl", "water.vmat"),
+        ("floor.vmdl", "a.vmat"),
+        ("decal.vmdl", "decal.vmat"),
+    ] {
+        assets
+            .models
+            .insert(name.to_owned(), model(vec![draw_call(material)]));
+    }
+    let render = assets.assemble();
+    let water = render
+        .batches
+        .iter()
+        .find(|batch| batch.material == "water.vmat")
+        .expect("water batch");
+    assert!(water.positions.iter().all(|p| (p[2] - 12.0).abs() < 1e-4));
+    // From the mesh at 10 to the floor at 0, not to the one at -30.
+    let depth = water.surface.water.as_ref().expect("water").params.depth;
+    assert!((depth - 10.0).abs() < 1e-3, "{depth}");
+    // Water is unpainted unless its mesh says otherwise.
+    assert_eq!(water.paint, [[0, 0, 0, 255]; 3]);
+
+    // With nothing below, a stated depth stands in.
+    assets.data.insert(
+        "a.vmat".to_owned(),
+        layered_material("sky.vfx", &[], &[], &[]),
+    );
+    let render = assets.assemble();
+    let water = render
+        .batches
+        .iter()
+        .find_map(|batch| batch.surface.water.as_ref())
+        .expect("water batch");
+    assert!((water.params.depth - 200.0).abs() < f32::EPSILON);
 }

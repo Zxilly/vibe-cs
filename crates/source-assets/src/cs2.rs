@@ -6,7 +6,10 @@ use std::{
 
 use same_file::Handle;
 
-use crate::{RadarTransform, Result, SourceAssetError, VpkArchive, VpkLimits, parse_overview_text};
+use crate::{
+    RadarTransform, Result, SourceAssetError, VpkArchive, VpkLimits, map_render,
+    parse_overview_text,
+};
 
 const MAX_MAP_NAME_LENGTH: usize = 128;
 const MAX_RADAR_OVERVIEW_BYTES: u64 = 64 * 1024 * 1024;
@@ -159,6 +162,39 @@ const fn display_priority(kind: RadarResourceKind) -> Option<u8> {
     }
 }
 
+/// Where a map's scene is read from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MapSceneSources {
+    pub map_name: String,
+    /// Search order: each resource comes from the first package that holds it.
+    pub packages: Vec<PathBuf>,
+    /// The package of the world that is the map's 3D skybox, searched before
+    /// `packages` for the skies.
+    pub sky: Option<SkyPackage>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SkyPackage {
+    Loose(PathBuf),
+    /// Stored as the entry `entry` of `packages[package]`.
+    Nested {
+        package: usize,
+        entry: String,
+    },
+}
+
+impl MapSceneSources {
+    /// Every file the scene is read from. Whoever caches a scene fingerprints
+    /// all of them.
+    pub fn files(&self) -> impl Iterator<Item = &Path> {
+        let loose = match &self.sky {
+            Some(SkyPackage::Loose(path)) => Some(path),
+            _ => None,
+        };
+        self.packages.iter().chain(loose).map(PathBuf::as_path)
+    }
+}
+
 #[derive(Debug)]
 pub struct Cs2AssetStore {
     installation_root: PathBuf,
@@ -233,17 +269,25 @@ impl Cs2AssetStore {
         self.package.as_ref()
     }
 
-    /// The packages a map's scene is read from, in search order: each resource
-    /// comes from the first that holds it. The map's own package must exist;
-    /// the others are listed when they do. Whoever caches a scene fingerprints
-    /// every path listed here.
-    ///
-    /// The order follows the search paths of the game's `gameinfo.gi`: the map,
-    /// the official addon of the same name (some maps keep their materials
-    /// there), then the shared game and engine packages.
-    pub fn map_scene_package_paths(&self, map_name: &str) -> Result<Vec<PathBuf>> {
+    /// What a map's scene is read from. The map's own package must exist; the
+    /// others are listed when they do. Opens the map package, whose entities
+    /// name the 3D skybox.
+    pub fn map_scene_sources(&self, map_name: &str) -> Result<MapSceneSources> {
         let map_name = normalize_map_name(map_name)?;
-        let mut paths = vec![self.map_package_path(&map_name)?];
+        let packages = self.map_scene_package_paths(&map_name)?;
+        let sky = self.sky_package(&packages, &map_name)?;
+        Ok(MapSceneSources {
+            map_name,
+            packages,
+            sky,
+        })
+    }
+
+    /// The search order follows the search paths of the game's `gameinfo.gi`:
+    /// the map, the official addon of the same name (some maps keep their
+    /// materials there), then the shared game and engine packages.
+    fn map_scene_package_paths(&self, map_name: &str) -> Result<Vec<PathBuf>> {
+        let mut paths = vec![self.map_package_path(map_name)?];
         // The folder holding `csgo`, unless the installation root is `csgo`
         // itself and its neighbours lie outside what was opened.
         let game = self
@@ -252,7 +296,7 @@ impl Cs2AssetStore {
             .filter(|game| game.starts_with(&self.installation_root));
         let addon = game.map(|game| {
             game.join("csgo_community_addons")
-                .join(&map_name)
+                .join(map_name)
                 .join(format!("{map_name}_dir.vpk"))
         });
         let shared = Some(self.content_root.join("pak01_dir.vpk"));
@@ -266,6 +310,47 @@ impl Cs2AssetStore {
             }
         }
         Ok(paths)
+    }
+
+    /// The 3D skybox is a map of its own: a loose package below the content
+    /// folder for the shipped maps, an entry of the addon package for
+    /// community ones. `None` when the map refers to none or it is not there.
+    fn sky_package(&self, packages: &[PathBuf], map_name: &str) -> Result<Option<SkyPackage>> {
+        let Some(map_package) = packages.first() else {
+            return Ok(None);
+        };
+        let map_package = VpkArchive::open_with_limits(map_package, self.limits)?;
+        let Some(sky) = map_render::sky_map_name(&[&map_package], map_name)? else {
+            return Ok(None);
+        };
+        self.locate_sky(packages, &sky)
+    }
+
+    /// The package of the world filed as `sky`.
+    fn locate_sky(&self, packages: &[PathBuf], sky: &str) -> Result<Option<SkyPackage>> {
+        let entry = format!("maps/{sky}.vpk");
+        let loose = entry
+            .split('/')
+            .fold(self.content_root.clone(), |path, component| {
+                path.join(component)
+            });
+        match fs::canonicalize(&loose) {
+            Ok(path) => {
+                self.ensure_inside_content(&path)?;
+                return Ok(Some(SkyPackage::Loose(path)));
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(SourceAssetError::io(&loose, error)),
+        }
+        for (package, path) in packages.iter().enumerate() {
+            if VpkArchive::open_with_limits(path, self.limits)?
+                .entry(&entry)?
+                .is_some()
+            {
+                return Ok(Some(SkyPackage::Nested { package, entry }));
+            }
+        }
+        Ok(None)
     }
 
     pub fn locate_radar_overview(&self, map_name: &str) -> Result<RadarOverviewLocation> {
@@ -598,6 +683,58 @@ mod tests {
         SourceAssetError,
         test_support::{TestEntry, TestLocation, write_vpk},
     };
+
+    #[test]
+    fn finds_a_skybox_world_loose_or_inside_the_addon() {
+        let root = tempdir().expect("temporary install");
+        let content = root.path().join("game/csgo");
+        fs::create_dir_all(content.join("maps/prefabs/de_x")).expect("directories");
+        fs::create_dir_all(root.path().join("game/addon")).expect("directories");
+        let map = content.join("maps/de_x.vpk");
+        let addon = root.path().join("game/addon/de_x_dir.vpk");
+        write_vpk(&content.join("pak01_dir.vpk"), &[]);
+        fs::write(&map, b"never opened as a package").expect("map");
+        write_vpk(
+            &addon,
+            &[TestEntry::new(
+                "maps/de_x_skybox.vpk",
+                b"",
+                b"sky",
+                TestLocation::Inline,
+            )],
+        );
+        let store = Cs2AssetStore::open(root.path()).expect("store");
+        let packages = [addon];
+        assert_eq!(
+            store.locate_sky(&packages, "de_x_skybox").expect("nested"),
+            Some(SkyPackage::Nested {
+                package: 0,
+                entry: "maps/de_x_skybox.vpk".to_owned(),
+            })
+        );
+        assert_eq!(
+            store
+                .locate_sky(&packages, "prefabs/de_x/sky")
+                .expect("none"),
+            None
+        );
+
+        // A loose package wins over an entry of the same name.
+        let loose = content.join("maps/de_x_skybox.vpk");
+        fs::write(&loose, b"sky").expect("loose");
+        let found = store.locate_sky(&packages, "de_x_skybox").expect("loose");
+        let expected = fs::canonicalize(&loose).expect("canonical");
+        assert_eq!(found, Some(SkyPackage::Loose(expected.clone())));
+        let sources = MapSceneSources {
+            map_name: "de_x".to_owned(),
+            packages: packages.to_vec(),
+            sky: found,
+        };
+        assert_eq!(
+            sources.files().collect::<Vec<_>>(),
+            [packages[0].as_path(), expected.as_path()]
+        );
+    }
 
     #[test]
     fn locates_and_extracts_radar_resources_from_a_cs2_installation() {

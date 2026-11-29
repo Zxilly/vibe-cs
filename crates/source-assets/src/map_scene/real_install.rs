@@ -8,6 +8,9 @@
 //! written as `<map>.vmsc` into `VIBE_SCENE_OUT`. `VIBE_SCENE_SAMPLES=1` also
 //! writes `<map>.samples.json`, source triangles and texture checksums for an
 //! independent reader to look up in the artifact.
+//!
+//! `builds_the_scenes_of_installed_maps` does only what the application does,
+//! so that a run of one map measures the memory and time of a build.
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::PathBuf,
@@ -73,7 +76,7 @@ fn report_coverage(label: &str, world: &MapRenderReport, drawn: u64) {
 fn measures_what_the_addon_and_engine_packages_add() {
     let store = install();
     for map in maps() {
-        let full = store.map_scene_package_paths(&map).expect("packages");
+        let full = store.map_scene_sources(&map).expect("sources").packages;
         let shared = store.content_root().join("pak01_dir.vpk");
         let baseline = [full[0].clone(), shared];
         println!("\n== {map}");
@@ -83,7 +86,8 @@ fn measures_what_the_addon_and_engine_packages_add() {
         ] {
             let opened = open(paths);
             let packages = opened.iter().collect::<Vec<_>>();
-            let render = map_render::assemble_packages(&packages, &map).expect("assembly");
+            let render =
+                map_render::assemble_packages(&packages, &packages, &map).expect("assembly");
             report_coverage(label, &render.report, triangle_count(&render));
         }
     }
@@ -125,7 +129,7 @@ fn write_samples(path: &std::path::Path, render: &MapRender, textures: &mut Pack
     let colors = colors
         .into_iter()
         .filter_map(|name| {
-            let chain = textures.color(&name).ok()?;
+            let chain = textures.color(&name, 512, false).ok()?;
             let levels = chain
                 .mips
                 .iter()
@@ -176,44 +180,225 @@ fn sample(batch: &MapRenderBatch, triangle: [u32; 3]) -> serde_json::Value {
     })
 }
 
+/// The transforms that sample the first and the second set of a material.
+fn transforms(material: &format::Material) -> [Vec<[f32; 6]>; 2] {
+    let [u, v] = material.uv_scale;
+    let own = [u, 0.0, 0.0, 0.0, v, 0.0];
+    match &material.blend {
+        None => [vec![own], Vec::new()],
+        Some(Blend::Decal { .. }) => [vec![own], vec![[1.0, 0.0, 0.0, 0.0, 1.0, 0.0]]],
+        Some(Blend::Mask {
+            layer1_uv,
+            layer2_uv,
+            mask,
+            ..
+        }) => [
+            [*layer1_uv, *layer2_uv]
+                .into_iter()
+                .chain(mask.iter().map(|mask| mask.params.uv))
+                .collect(),
+            Vec::new(),
+        ],
+        Some(Blend::Height {
+            layers, overlay, ..
+        }) => [1, 2].map(|set| {
+            layers
+                .iter()
+                .map(|layer| (layer.params.uv_set, layer.params.uv))
+                .chain(overlay.iter().map(|o| (o.params.uv_set, o.params.uv)))
+                .filter(|&(used, _)| used == set)
+                .map(|(_, uv)| uv)
+                .collect()
+        }),
+    }
+}
+
 /// How far the quantised coordinates of each batch can be off, in texels.
 fn report_coordinate_steps(scene: &Decoded) {
     let manifest = &scene.manifest;
-    let mut bounds = manifest
-        .batches
-        .iter()
-        .filter_map(|batch| {
+    for (set, label) in [(0, "first"), (1, "second")] {
+        let mut bounds = Vec::new();
+        for batch in &manifest.batches {
             let material = &manifest.materials[batch.material];
-            let top = &manifest.textures[material.texture?].mips[0];
+            let Some(texture) = material.texture else {
+                continue;
+            };
+            let top = &manifest.textures[texture].mips[0];
             #[allow(clippy::cast_precision_loss, reason = "a texture edge")]
-            let edges = [top.width as f32, top.height as f32];
-            let read = scene.uvs(batch);
+            let [width, height] = [top.width as f32, top.height as f32];
+            let (read, origin, step) = if set == 0 {
+                (scene.uvs(batch), batch.uv_origin, batch.uv_step)
+            } else {
+                let Some(uvs2) = &batch.uvs2 else {
+                    continue;
+                };
+                (scene.uvs2(batch), uvs2.origin, uvs2.step)
+            };
+            let matrices = &transforms(material)[set];
             let worst = (0..2)
                 // A flat axis is stored exactly, whatever its step says.
-                .filter(|&i| {
-                    read.iter()
-                        .any(|uv| uv[i].to_bits() != batch.uv_origin[i].to_bits())
+                .filter(|&i| read.iter().any(|uv| uv[i].to_bits() != origin[i].to_bits()))
+                .map(|i| {
+                    let stretch = matrices
+                        .iter()
+                        .map(|m| (width * m[i]).hypot(height * m[3 + i]))
+                        .fold(0.0, f32::max);
+                    step[i] / 2.0 * stretch
                 })
-                .map(|i| batch.uv_step[i] / 2.0 * material.uv_scale[i].abs() * edges[i])
                 .fold(0.0_f32, f32::max);
-            Some((worst, batch.index_count / 3))
-        })
-        .collect::<Vec<_>>();
-    bounds.sort_by(|a, b| a.0.total_cmp(&b.0));
-    let total = bounds.iter().map(|b| b.1).sum::<usize>();
-    let over = |limit: f32| {
-        bounds
-            .iter()
-            .filter(|b| b.0 > limit)
-            .map(|b| b.1)
-            .sum::<usize>()
-    };
+            bounds.push((worst, batch.index_count / 3, material.blend.is_some()));
+        }
+        for blended in [false, true] {
+            let chosen = || bounds.iter().filter(|b| b.2 == blended);
+            let total = chosen().map(|b| b.1).sum::<usize>();
+            let over = |limit: f32| chosen().filter(|b| b.0 > limit).map(|b| b.1).sum::<usize>();
+            println!(
+                "{label} set, blend {blended}: textured triangles {total}; in a batch whose half step exceeds 0.25 texel {}, 1 texel {}, 4 texels {}; worst {:.2}",
+                over(0.25),
+                over(1.0),
+                over(4.0),
+                chosen().map(|b| b.0).fold(0.0, f32::max)
+            );
+        }
+    }
+}
+
+/// What blends, water and animated surfaces add to the artifact.
+fn report_layers(scene: &Decoded) {
+    let manifest = &scene.manifest;
+    let mut streams = [0_usize; 3];
+    for batch in &manifest.batches {
+        let present = [
+            batch.paint.is_some(),
+            batch.uvs2.is_some(),
+            batch.colors.is_some(),
+        ];
+        for (total, present) in streams.iter_mut().zip(present) {
+            *total += usize::from(present) * batch.vertex_count * 4;
+        }
+    }
+    // Textures by the slot that first needs them, base colour first.
+    let mut slots = BTreeMap::<usize, &str>::new();
+    for material in &manifest.materials {
+        if let Some(index) = material.texture {
+            slots.insert(index, "base");
+        }
+    }
+    for material in &manifest.materials {
+        let mut further = |index: usize, slot| {
+            slots.entry(index).or_insert(slot);
+        };
+        match &material.blend {
+            Some(Blend::Height {
+                layers, overlay, ..
+            }) => {
+                for layer in layers {
+                    further(layer.texture, "layer colour");
+                    further(layer.height, "height");
+                }
+                if let Some(overlay) = overlay {
+                    further(overlay.texture, "overlay and decal");
+                }
+            }
+            Some(Blend::Mask { layer2, mask, .. }) => {
+                further(*layer2, "layer colour");
+                if let Some(mask) = mask {
+                    further(mask.texture, "blend mask");
+                }
+            }
+            Some(Blend::Decal { texture, .. }) => further(*texture, "overlay and decal"),
+            None => {}
+        }
+        if let Some(water) = &material.water {
+            further(water.waves, "water");
+            if let Some(debris) = water.debris {
+                further(debris, "water");
+            }
+        }
+    }
+    let mut bytes = BTreeMap::<&str, usize>::new();
+    for (index, slot) in slots {
+        if slot != "base" {
+            let length = manifest.textures[index].mips.iter().map(|m| m.length);
+            *bytes.entry(slot).or_default() += length.sum::<usize>();
+        }
+    }
     println!(
-        "textured triangles {total}; in a batch whose half step exceeds 0.25 texel {}, 1 texel {}, 4 texels {}",
-        over(0.25),
-        over(1.0),
-        over(4.0)
+        "layer streams MiB: paint {:.2}, uvs2 {:.2}, colors {:.2}; further textures KiB: {:?}",
+        mib(streams[0]),
+        mib(streams[1]),
+        mib(streams[2]),
+        bytes
+            .into_iter()
+            .map(|(slot, length)| (slot, length / 1024))
+            .collect::<Vec<_>>()
     );
+}
+
+/// The blend, water and animated surfaces of an assembled world.
+fn report_assembled_layers(render: &MapRender) {
+    let mut kinds = BTreeMap::<String, (BTreeSet<&str>, usize)>::new();
+    let mut named = BTreeMap::<(&str, String), usize>::new();
+    for batch in &render.batches {
+        let surface = &batch.surface;
+        let shader = surface.shader.as_str();
+        let kind = surface.blend.as_deref().map(|blend| match blend {
+            Blend::Height {
+                new_blending,
+                layers,
+                ..
+            } => format!(
+                "height {} layers{}",
+                layers.len(),
+                if *new_blending { " new" } else { "" }
+            ),
+            Blend::Mask { mask, .. } => format!(
+                "mask {shader} {:?}",
+                mask.as_ref().map(|m| m.params.channel)
+            ),
+            Blend::Decal { multiply, .. } => format!("decal {shader} multiply {multiply}"),
+        });
+        if let Some(kind) = kind {
+            let entry = kinds.entry(kind).or_default();
+            entry.0.insert(&batch.material);
+            entry.1 += batch.triangles.len();
+        }
+        let detail = if let Some(water) = &surface.water {
+            Some(format!(
+                "water depth {:.1} (lift {}), {} octaves",
+                water.params.depth, surface.lift, water.params.iterations
+            ))
+        } else if let Some(animation) = surface.animation {
+            Some(format!("animated {animation:?}"))
+        } else {
+            (surface.scroll.map(f32::to_bits) != [0; 2])
+                .then(|| format!("scroll {:?}", surface.scroll))
+        };
+        if let Some(detail) = detail {
+            *named.entry((&batch.material, detail)).or_default() += batch.triangles.len();
+        }
+    }
+    let mut total = 0;
+    for (kind, (materials, triangles)) in &kinds {
+        println!(
+            "blend {kind}: {} materials, {triangles} triangles",
+            materials.len()
+        );
+        total += triangles;
+    }
+    let drawn = triangle_count(render);
+    #[allow(clippy::cast_precision_loss, reason = "a percentage")]
+    let share = 100.0 * total as f64 / drawn.max(1) as f64;
+    println!(
+        "blend triangles {total} ({share:.1}% of drawn), {} without blend paint; vertex streams applied {}, mismatched {}, unmatched {}",
+        render.report.unpainted_blend_triangles,
+        render.report.applied_vertex_streams,
+        render.report.mismatched_vertex_streams,
+        render.report.unmatched_vertex_streams
+    );
+    for ((material, detail), triangles) in named {
+        println!("{material}: {triangles} triangles, {detail}");
+    }
 }
 
 fn report_scene(scene: &MapScene) {
@@ -239,6 +424,195 @@ fn report_scene(scene: &MapScene) {
     );
     report_coordinate_steps(&decoded);
     println!("unread tint masks: {:?}", report.unread_tint_masks);
+    println!("unread layer textures: {:?}", report.unread_layer_textures);
+    report_layers(&decoded);
+    report_lighting(&report.world.lighting, &decoded.manifest);
+    report_entities_and_skies(scene);
+}
+
+/// What the entities and the two skies put into the scene.
+fn report_entities_and_skies(scene: &MapScene) {
+    let report = &scene.report;
+    let worlds = [
+        ("map", Some(&report.world)),
+        ("skybox", report.sky.as_ref()),
+    ];
+    for (label, world) in worlds {
+        let Some(world) = world else {
+            continue;
+        };
+        println!(
+            "{label} entities: {} models placed ({} posed, {} unposed), {} hidden, not drawn by class {:?}",
+            world.entity_models,
+            world.posed_entities,
+            world.unposed_entities,
+            world.hidden_entities,
+            world.undrawn_entity_classes
+        );
+        for (name, skip) in &world.skipped_models {
+            println!(
+                "{label} skipped model {:?}, {} placements: {name}",
+                skip.reason, skip.placements
+            );
+        }
+    }
+    // Parsed in place: a copy of the artifact would show in a memory measurement.
+    let (manifest, _) = format::parse(&scene.bytes).expect("valid artifact");
+    match (&manifest.sky, &report.sky) {
+        (Some(sky), Some(world)) => {
+            let triangles = sky.batches.iter().map(|batch| batch.index_count / 3);
+            report_coverage("skybox", world, triangles.clone().map(|n| n as u64).sum());
+            println!(
+                "skybox: reference {:?}, camera {:?} scale {}, {} batches, {} triangles, {} vertices, max position error {:.3} sky units, sun {:?}",
+                sky.reference,
+                sky.camera.origin,
+                sky.camera.scale,
+                sky.batches.len(),
+                triangles.sum::<usize>(),
+                sky.batches
+                    .iter()
+                    .map(|batch| batch.vertex_count)
+                    .sum::<usize>(),
+                report.max_sky_position_error,
+                sky.sun_color
+            );
+            println!("skybox lighting fallbacks: {:?}", world.lighting.fallbacks);
+        }
+        _ => println!("no skybox: {:?}", report.world.sky_fallback),
+    }
+    match &manifest.backdrop {
+        Some(backdrop) => println!(
+            "backdrop: {} texels a face, {} levels, {:.2} MiB, intensity {:?}, yaw {}",
+            backdrop.size,
+            backdrop.mips.len(),
+            mib(backdrop.mips.iter().map(|mip| mip.length).sum()),
+            backdrop.intensity,
+            backdrop.yaw
+        ),
+        None => println!("no backdrop: {:?}", report.world.backdrop_fallback),
+    }
+}
+
+/// Exactly what the application runs, one line of results per map. An artifact
+/// over the limit is built again without one, to say how large it would be.
+#[test]
+#[ignore = "requires VIBE_CS2_INSTALL and VIBE_SCENE_OUT"]
+fn builds_the_scenes_of_installed_maps() {
+    let store = install();
+    let out = PathBuf::from(std::env::var_os("VIBE_SCENE_OUT").expect("VIBE_SCENE_OUT"));
+    std::fs::create_dir_all(&out).expect("output directory");
+    let mut failures = Vec::new();
+    for map in maps() {
+        let started = Instant::now();
+        let built = store
+            .map_scene_sources(&map)
+            .and_then(|sources| build_map_scene(&sources).map(|scene| (sources, scene)));
+        let elapsed = started.elapsed();
+        match built {
+            Ok((sources, scene)) => {
+                std::fs::write(out.join(format!("{map}.vmsc")), &scene.bytes).expect("artifact");
+                validate_map_scene(&scene.bytes).expect("valid artifact");
+                println!(
+                    "RESULT {map}: {:.1} MiB, built in {elapsed:.1?}, {} triangles, {} batches, sky package {:?}, skybox {}, backdrop {}",
+                    mib(scene.bytes.len()),
+                    scene.report.triangles,
+                    scene.report.batches,
+                    sources.sky,
+                    scene.report.sky.is_some(),
+                    scene.report.backdrop
+                );
+                let world = &scene.report.world;
+                println!(
+                    "lighting fallbacks: {:?}; unread layer textures {:?}; unread tint masks {:?}",
+                    world.lighting.fallbacks,
+                    scene.report.unread_layer_textures,
+                    scene.report.unread_tint_masks
+                );
+                report_coverage("map and skybox", world, scene.report.triangles);
+                report_entities_and_skies(&scene);
+            }
+            Err(SourceAssetError::LimitExceeded {
+                kind: "map scene bytes",
+                ..
+            }) => {
+                let sources = store.map_scene_sources(&map).expect("sources");
+                let scene = build(&sources, usize::MAX).expect("an unbounded build");
+                println!(
+                    "RESULT {map}: OVER THE LIMIT at {:.1} MiB",
+                    mib(scene.bytes.len())
+                );
+                failures.push(map);
+            }
+            Err(error) => {
+                println!("RESULT {map}: failed after {elapsed:.1?}: {error}");
+                failures.push(map);
+            }
+        }
+    }
+    assert!(failures.is_empty(), "failed: {failures:?}");
+}
+
+/// What the lighting adds to the artifact, and what stood in for missing data.
+fn report_lighting(report: &crate::LightingReport, manifest: &format::Manifest) {
+    let lightmaps = manifest.lighting.lightmap.as_ref().map_or_else(
+        || "no lightmap".to_owned(),
+        |lightmap| {
+            let describe = |index: usize| {
+                let texture = &manifest.textures[index];
+                let top = &texture.mips[0];
+                format!(
+                    "{:?} {}x{} {:.1} MiB",
+                    texture.encoding,
+                    top.width,
+                    top.height,
+                    mib(top.length)
+                )
+            };
+            format!(
+                "irradiance {}, shadow {}",
+                describe(lightmap.irradiance),
+                describe(lightmap.shadow)
+            )
+        },
+    );
+    let vertices = |light: bool| {
+        manifest
+            .batches
+            .iter()
+            .filter(|batch| {
+                let stream = if light {
+                    batch.light
+                } else {
+                    batch.lightmap_uvs
+                };
+                stream.is_some()
+            })
+            .map(|batch| batch.vertex_count)
+            .sum::<usize>()
+    };
+    println!(
+        "lighting: {lightmaps}; light streams {:.1} MiB (lightmap coordinates of {} vertices, vertex light of {})",
+        mib((vertices(true) + vertices(false)) * 4),
+        vertices(false),
+        vertices(true)
+    );
+    println!(
+        "lit before splitting: {} lightmapped, {} probe lit, {} unlit; {} volumes ({} unread), {} vertices outside all, {} draws without lightmap coordinates",
+        report.lightmapped_vertices,
+        report.probe_lit_vertices,
+        report.unlit_vertices,
+        report.probe_volumes,
+        report.unread_probe_volumes,
+        report.outside_probe_vertices,
+        report.draws_without_lightmap_uv
+    );
+    println!(
+        "sun {:?}, tone scale {}, white {}; fallbacks: {:?}",
+        manifest.lighting.sun_color,
+        manifest.lighting.tonemap.scale,
+        manifest.lighting.tonemap.white,
+        report.fallbacks
+    );
 }
 
 #[test]
@@ -250,18 +624,21 @@ fn writes_the_scenes_of_installed_maps() {
     let mut failures = Vec::new();
     for map in maps() {
         println!("\n== {map}");
-        let paths = store.map_scene_package_paths(&map).expect("packages");
+        let sources = store.map_scene_sources(&map).expect("sources");
         println!(
-            "packages: {:?}",
-            paths
+            "packages: {:?}, sky {:?}",
+            sources
+                .packages
                 .iter()
                 .map(|path| path.strip_prefix(store.installation_root()).unwrap_or(path))
-                .collect::<Vec<_>>()
+                .collect::<Vec<_>>(),
+            sources.sky
         );
         let started = Instant::now();
-        let opened = open(&paths);
-        let packages = opened.iter().collect::<Vec<_>>();
-        let render = map_render::assemble_packages(&packages, &map).expect("assembly");
+        let opened = Opened::new(&sources).expect("packages");
+        let (packages, sky_packages) = opened.search_orders();
+        let render =
+            map_render::assemble_packages(&packages, &sky_packages, &map).expect("assembly");
         let assembled = started.elapsed();
         report_coverage("assembled", &render.report, triangle_count(&render));
         let clipped = render
@@ -271,7 +648,9 @@ fn writes_the_scenes_of_installed_maps() {
             .map(|batch| batch.triangles.len())
             .sum::<usize>();
         println!("triangles whose material tint exceeds 1 and is clipped: {clipped}");
-        let mut textures = PackageTextures(&packages);
+        report_assembled_layers(&render);
+        let texture_order = opened.texture_order();
+        let mut textures = PackageTextures(&texture_order);
         if std::env::var_os("VIBE_SCENE_SAMPLES").is_some() {
             write_samples(
                 &out.join(format!("{map}.samples.json")),

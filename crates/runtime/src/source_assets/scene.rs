@@ -1,12 +1,12 @@
 //! The textured scene of a map: built from every package that holds a part of it
 //! and cached as one `VMSC` file.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use sha2::{Digest, Sha256};
 use vibe_cs_domain::DomainError;
 use vibe_cs_source_assets::{
-    Cs2AssetStore, MAP_SCENE_REVISION, SourceAssetError, VpkArchive, build_map_scene,
+    Cs2AssetStore, MAP_SCENE_REVISION, MapSceneSources, SourceAssetError, build_map_scene,
     validate_map_scene,
 };
 
@@ -18,28 +18,25 @@ use super::{
 #[derive(Debug)]
 pub(super) struct SceneSource<'a> {
     store: &'a Cs2AssetStore,
-    map_name: String,
-    packages: Vec<PathBuf>,
+    sources: MapSceneSources,
     pub entry: CacheEntry,
 }
 
-/// The packages of a map in search order, and the key of the scene they give.
-/// Updating, adding or removing any of them changes the key, as does a change
-/// of the builder.
-fn packages_and_key(
+/// What a map's scene is read from, and the key of the scene that gives.
+/// Updating, adding or removing any of those packages changes the key, as does
+/// a change of the builder.
+fn sources_and_key(
     store: &Cs2AssetStore,
     map_name: &str,
-) -> Result<(Vec<PathBuf>, String), DomainError> {
-    let packages = store
-        .map_scene_package_paths(map_name)
-        .map_err(map_scene_error)?;
+) -> Result<(MapSceneSources, String), DomainError> {
+    let sources = store.map_scene_sources(map_name).map_err(map_scene_error)?;
     let mut hash = Sha256::new();
     hash.update(b"vibe-map-scene\0");
     hash.update(MAP_SCENE_REVISION.to_le_bytes());
-    for package in &packages {
+    for package in sources.files() {
         cache::hash_package(&mut hash, package)?;
     }
-    Ok((packages, hex::encode(hash.finalize())))
+    Ok((sources, hex::encode(hash.finalize())))
 }
 
 impl<'a> SceneSource<'a> {
@@ -48,14 +45,12 @@ impl<'a> SceneSource<'a> {
         root: &Path,
         map_name: &str,
     ) -> Result<Self, DomainError> {
-        let map_name = map_name.to_ascii_lowercase();
-        // Listing the packages validates the name before it names a directory.
-        let (packages, key) = packages_and_key(store, &map_name)?;
-        let entry = CacheEntry::open(root, &map_name, &cache::SCENE, key)?;
+        // Listing the sources validates the name before it names a directory.
+        let (sources, key) = sources_and_key(store, map_name)?;
+        let entry = CacheEntry::open(root, &sources.map_name, &cache::SCENE, key)?;
         Ok(Self {
             store,
-            map_name,
-            packages,
+            sources,
             entry,
         })
     }
@@ -68,14 +63,14 @@ impl<'a> SceneSource<'a> {
 
     fn load_with(
         &self,
-        build: impl FnOnce(&[PathBuf], &str) -> Result<Vec<u8>, DomainError>,
+        build: impl FnOnce(&MapSceneSources) -> Result<Vec<u8>, DomainError>,
     ) -> Result<Vec<u8>, DomainError> {
         if let Some(bytes) = self.entry.read(|bytes| validate_map_scene(bytes).is_ok())? {
             return Ok(bytes);
         }
-        let bytes = build(&self.packages, &self.map_name)?;
-        // The list is read again too: an addon installed meanwhile counts.
-        if packages_and_key(self.store, &self.map_name)?.1 != self.entry.key {
+        let bytes = build(&self.sources)?;
+        // The sources are read again too: an addon installed meanwhile counts.
+        if sources_and_key(self.store, &self.sources.map_name)?.1 != self.entry.key {
             return Err(DomainError::Conflict("CS2 updated this map while its scene was being prepared; retry with the new packages".to_owned()));
         }
         self.entry.publish(&bytes)?;
@@ -83,17 +78,12 @@ impl<'a> SceneSource<'a> {
     }
 }
 
-fn build_scene(packages: &[PathBuf], map_name: &str) -> Result<Vec<u8>, DomainError> {
-    let archives = packages
-        .iter()
-        .map(VpkArchive::open)
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(map_scene_error)?;
-    let scene =
-        build_map_scene(&archives.iter().collect::<Vec<_>>(), map_name).map_err(|error| {
-            tracing::warn!(%error, map_name, "unable to build map scene");
-            map_scene_error(error)
-        })?;
+fn build_scene(sources: &MapSceneSources) -> Result<Vec<u8>, DomainError> {
+    let map_name = sources.map_name.as_str();
+    let scene = build_map_scene(sources).map_err(|error| {
+        tracing::warn!(%error, map_name, "unable to build map scene");
+        map_scene_error(error)
+    })?;
     let report = &scene.report;
     tracing::info!(
         map_name,
@@ -103,6 +93,16 @@ fn build_scene(packages: &[PathBuf], map_name: &str) -> Result<Vec<u8>, DomainEr
         skipped_materials = report.world.skipped_materials.len(),
         skipped_models = report.world.skipped_models.len(),
         unread_tint_masks = report.unread_tint_masks.len(),
+        unread_layer_textures = report.unread_layer_textures.len(),
+        lighting_fallbacks = ?report.world.lighting.fallbacks,
+        entity_models = report.world.entity_models,
+        hidden_entities = report.world.hidden_entities,
+        unreadable_entities = report.world.unreadable_entities,
+        unposed_entities = report.world.unposed_entities,
+        sky_box = report.sky.is_some(),
+        sky_box_fallback = report.world.sky_fallback,
+        backdrop = report.backdrop,
+        backdrop_fallback = report.world.backdrop_fallback,
         "built map scene"
     );
     Ok(scene.bytes)
@@ -171,11 +171,11 @@ mod tests {
 
     // Stands in for the builder, whose signature can fail.
     #[allow(clippy::unnecessary_wraps)]
-    fn built(_: &[PathBuf], _: &str) -> Result<Vec<u8>, DomainError> {
+    fn built(_: &MapSceneSources) -> Result<Vec<u8>, DomainError> {
         Ok(SCENE.to_vec())
     }
 
-    fn not_rebuilt(_: &[PathBuf], _: &str) -> Result<Vec<u8>, DomainError> {
+    fn not_rebuilt(_: &MapSceneSources) -> Result<Vec<u8>, DomainError> {
         panic!("a cache hit must not build")
     }
 
@@ -185,10 +185,10 @@ mod tests {
         let source = SceneSource::open(&store, &root.path().join("cache"), "DE_FIXTURE").unwrap();
         assert_eq!(
             source
-                .load_with(|packages, map_name| {
-                    assert_eq!(map_name, "de_fixture");
-                    assert_eq!(packages.len(), 1);
-                    built(packages, map_name)
+                .load_with(|sources| {
+                    assert_eq!(sources.map_name, "de_fixture");
+                    assert_eq!((sources.packages.len(), &sources.sky), (1, &None));
+                    built(sources)
                 })
                 .unwrap(),
             SCENE
@@ -224,7 +224,7 @@ mod tests {
                 write_package(root.path(), package, b"package");
                 let added = open();
                 assert_ne!(added.entry.key, previous.entry.key, "added {package}");
-                assert_eq!(added.packages.len(), index + 1);
+                assert_eq!(added.sources.packages.len(), index + 1);
                 added.load_with(built).unwrap();
                 assert!(!previous.entry.path.exists(), "retired after publication");
                 previous = added;
@@ -249,9 +249,9 @@ mod tests {
         }];
         for change in changes {
             let source = SceneSource::open(&store, &cache, "de_fixture").unwrap();
-            let result = source.load_with(|packages, map_name| {
+            let result = source.load_with(|sources| {
                 change();
-                built(packages, map_name)
+                built(sources)
             });
             assert!(matches!(result, Err(DomainError::Conflict(_))));
             assert!(!source.entry.path.exists());

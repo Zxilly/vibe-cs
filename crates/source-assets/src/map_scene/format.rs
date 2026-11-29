@@ -1,32 +1,42 @@
-//! The `VMSC` v1 container, little endian: `"VMSC"`, u32 version, u32 JSON
+//! The `VMSC` v2 container, little endian: `"VMSC"`, u32 version, u32 JSON
 //! length, u32 CRC32 of everything from byte 16 on, the JSON manifest padded
 //! with spaces to a multiple of four bytes, then the binary section. Nothing is
 //! compressed, so a browser builds typed arrays straight onto the received
 //! buffer. Manifest offsets count from the start of the binary section and are
-//! multiples of four.
+//! multiples of four. A member that does not apply is written as `null`, never
+//! left out.
 use serde::{Deserialize, Serialize};
 
-use super::MAP_SCENE_MAX_BYTES;
+use super::{
+    MAP_SCENE_MAX_BYTES,
+    check::check,
+    shading::{Animation, Blend, Lighting, Water},
+};
 use crate::{Result, SourceAssetError};
 
 const MAGIC: [u8; 4] = *b"VMSC";
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 const HEADER: usize = 16;
 /// Index 65535 restarts a primitive in WebGL2, so it cannot name a vertex.
 pub(super) const MAX_BATCH_VERTICES: usize = 65_535;
 
 #[derive(Debug, Serialize, Deserialize)]
 pub(super) struct Manifest {
+    /// The grid of `batches`.
     pub(super) position: PositionGrid,
+    /// Shared by the map's and the sky's materials.
     pub(super) textures: Vec<Texture>,
     pub(super) materials: Vec<Material>,
     /// In draw order.
     pub(super) batches: Vec<Batch>,
+    pub(super) lighting: Lighting<usize>,
+    pub(super) sky: Option<Sky>,
+    pub(super) backdrop: Option<Backdrop>,
 }
 
-/// One grid for the whole map, so that surfaces lying on each other in different
-/// batches are quantised identically: `p = origin + q * step`, in Source units
-/// with Z up.
+/// One grid for a whole batch list, so that surfaces lying on each other in
+/// different batches are quantised identically: `p = origin + q * step`, in
+/// Source units with Z up.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 pub(super) struct PositionGrid {
     pub(super) origin: [f32; 3],
@@ -35,13 +45,24 @@ pub(super) struct PositionGrid {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
-pub(super) enum Encoding {
+pub(crate) enum Encoding {
     Bc1,
     Bc3,
     Bc7,
     Rgba8,
     /// One linear byte per texel.
     R8,
+    /// One linear channel in blocks; lightmap shadows only.
+    Bc4,
+    /// Unsigned HDR; lightmap irradiance only.
+    Bc6h,
+}
+
+impl Encoding {
+    /// Whether a material can name a texture of this encoding as a colour.
+    pub(super) const fn is_colour(self) -> bool {
+        matches!(self, Self::Bc1 | Self::Bc3 | Self::Bc7 | Self::Rgba8)
+    }
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -73,7 +94,8 @@ pub(super) enum Alpha {
 #[derive(Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct Material {
-    /// sRGB base colour; absent means white, the colour coming from the tints.
+    /// sRGB base colour, layer 1 of a blend; absent means white, the colour
+    /// coming from the tints.
     pub(super) texture: Option<usize>,
     /// An `r8` texture: where it is zero the tint does not apply.
     pub(super) tint_mask: Option<usize>,
@@ -84,6 +106,13 @@ pub(super) struct Material {
     pub(super) two_sided: bool,
     pub(super) uv_scale: [f32; 2],
     pub(super) uv_offset: [f32; 2],
+    /// No lighting applies, and its batches carry no light.
+    pub(super) unlit: bool,
+    /// Coordinate units per second.
+    pub(super) scroll: [f32; 2],
+    pub(super) animation: Option<Animation>,
+    pub(super) blend: Option<Blend<usize>>,
+    pub(super) water: Option<Water<usize>>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -103,14 +132,75 @@ pub(super) struct Batch {
     pub(super) positions: usize,
     /// Two u16 per vertex.
     pub(super) uvs: usize,
+    /// The second coordinate set; absent reads as zero.
+    pub(super) uvs2: Option<Uvs>,
     /// Four bytes per vertex, sRGB colour and linear alpha; absent when every
     /// vertex is untinted.
     pub(super) tints: Option<usize>,
+    /// Four linear bytes per vertex whose meaning the material kind gives;
+    /// absent is `(0, 0, 0, 255)`.
+    pub(super) paint: Option<usize>,
+    /// Four bytes per vertex of painted colour; absent is white.
+    pub(super) colors: Option<usize>,
+    /// Two u16 per vertex, unsigned normalised lightmap coordinates.
+    pub(super) lightmap_uvs: Option<usize>,
+    /// Four bytes per vertex: irradiance as `(rgb / 255)^2 * 4` and the share of
+    /// the sun that reaches it.
+    pub(super) light: Option<usize>,
     /// u16, counter-clockwise front faces.
     pub(super) indices: usize,
 }
 
-fn invalid(message: impl std::fmt::Display) -> SourceAssetError {
+#[derive(Debug, Serialize, Deserialize)]
+pub(super) struct Uvs {
+    pub(super) origin: [f32; 2],
+    pub(super) step: [f32; 2],
+    /// Two u16 per vertex.
+    pub(super) offset: usize,
+}
+
+/// The 3D skybox: a small world drawn behind the map with a scaled camera.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct Sky {
+    /// Where the map places it, in map space.
+    pub(super) reference: [f32; 3],
+    pub(super) camera: SkyCamera,
+    pub(super) sun_direction: [f32; 3],
+    pub(super) sun_color: [f32; 3],
+    /// The grid of `batches`, in sky space.
+    pub(super) position: PositionGrid,
+    /// In draw order; never lit by the map's lightmap.
+    pub(super) batches: Vec<Batch>,
+}
+
+/// `sky position = (camera position - reference) / scale + origin`.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub(crate) struct SkyCamera {
+    pub(crate) origin: [f32; 3],
+    pub(crate) scale: f32,
+}
+
+/// The 2D sky: a cube of unsigned BC6H levels behind everything.
+#[derive(Debug, Serialize, Deserialize)]
+pub(super) struct Backdrop {
+    /// Face edge of the first level.
+    pub(super) size: u32,
+    /// Level `i` has the edge `size >> i` and holds +X -X +Y -Y +Z -Z.
+    pub(super) mips: Vec<Level>,
+    /// Linear multiplier.
+    pub(super) intensity: [f32; 3],
+    /// Degrees about the vertical axis.
+    pub(super) yaw: f32,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub(super) struct Level {
+    pub(super) offset: usize,
+    pub(super) length: usize,
+}
+
+pub(super) fn invalid(message: impl std::fmt::Display) -> SourceAssetError {
     SourceAssetError::InvalidResource {
         offset: 0,
         message: format!("map scene: {message}"),
@@ -167,7 +257,7 @@ pub(super) fn parse(bytes: &[u8]) -> Result<(Manifest, &[u8])> {
         .ok_or_else(|| invalid("shorter than its header"))?;
     let word = |at: usize| u32::from_le_bytes(std::array::from_fn(|byte| header[at + byte]));
     if header[..4] != MAGIC || word(4) != VERSION {
-        return Err(invalid("not a VMSC version 1 artifact"));
+        return Err(invalid("not a VMSC version 2 artifact"));
     }
     if crc32fast::hash(&bytes[HEADER..]) != word(12) {
         return Err(invalid("checksum mismatch"));
@@ -189,61 +279,4 @@ pub(super) fn view(binary: &[u8], offset: usize, length: usize) -> Result<&[u8]>
         .filter(|_| offset.is_multiple_of(4))
         .and_then(|end| binary.get(offset..end))
         .ok_or_else(|| invalid("view outside the binary section or unaligned"))
-}
-
-fn check(manifest: &Manifest, binary: &[u8]) -> Result<()> {
-    for texture in &manifest.textures {
-        if texture.mips.is_empty() {
-            return Err(invalid("texture without levels"));
-        }
-        for mip in &texture.mips {
-            view(binary, mip.offset, mip.length)?;
-        }
-    }
-    let texture = |index: usize| {
-        manifest
-            .textures
-            .get(index)
-            .ok_or_else(|| invalid("texture reference"))
-    };
-    for material in &manifest.materials {
-        if let Some(index) = material.texture
-            && texture(index)?.encoding == Encoding::R8
-        {
-            return Err(invalid("base colour is a mask"));
-        }
-        if let Some(index) = material.tint_mask
-            && texture(index)?.encoding != Encoding::R8
-        {
-            return Err(invalid("tint mask is not r8"));
-        }
-    }
-    for batch in &manifest.batches {
-        if batch.material >= manifest.materials.len() {
-            return Err(invalid("material reference"));
-        }
-        let vertices = batch.vertex_count;
-        if !(1..=MAX_BATCH_VERTICES).contains(&vertices)
-            || batch.index_count == 0
-            || !batch.index_count.is_multiple_of(3)
-            || batch.index_count > binary.len() / 2
-        {
-            return Err(invalid("batch counts"));
-        }
-        view(binary, batch.positions, vertices * 6)?;
-        view(binary, batch.uvs, vertices * 4)?;
-        if let Some(tints) = batch.tints {
-            view(binary, tints, vertices * 4)?;
-        }
-        let indices = view(binary, batch.indices, batch.index_count * 2)?;
-        if indices
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .any(|&index| usize::from(u16::from_le_bytes(index)) >= vertices)
-        {
-            return Err(invalid("index outside its batch"));
-        }
-    }
-    Ok(())
 }

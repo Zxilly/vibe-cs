@@ -198,8 +198,9 @@ struct TextureTotals {
 fn cover_map(root: &Path, name: &str) {
     let opened = Cs2AssetStore::open(root)
         .expect("installation")
-        .map_scene_package_paths(name)
-        .expect("map packages")
+        .map_scene_sources(name)
+        .expect("map sources")
+        .packages
         .iter()
         .map(|path| VpkArchive::open(path).expect("package"))
         .collect::<Vec<_>>();

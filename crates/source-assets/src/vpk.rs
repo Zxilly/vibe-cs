@@ -115,6 +115,58 @@ impl VpkArchive {
         let requested_path = path.as_ref().to_path_buf();
         let directory_path = fs::canonicalize(&requested_path)
             .map_err(|error| SourceAssetError::io(&requested_path, error))?;
+        let file_length = fs::metadata(&directory_path)
+            .map_err(|error| SourceAssetError::io(&directory_path, error))?
+            .len();
+        Self::read_directory(directory_path, 0, file_length, limits)
+    }
+
+    /// A package stored whole as an entry of this one, as addons hold their 3D
+    /// skybox: `None` without such an entry. All its own entries must be
+    /// inside it.
+    pub fn open_nested(&self, virtual_path: &str) -> Result<Option<Self>> {
+        let Some(entry) = self.entry(virtual_path)? else {
+            return Ok(None);
+        };
+        let (source, start) = self.location(entry)?;
+        let length = fs::metadata(&source)
+            .map_err(|error| SourceAssetError::io(&source, error))?
+            .len();
+        // Preloaded bytes would split the package in two.
+        if !entry.preload.is_empty()
+            || start
+                .checked_add(entry.data_length)
+                .is_none_or(|end| end > length)
+        {
+            return Err(SourceAssetError::EntryOutOfBounds {
+                path: entry.path.clone(),
+            });
+        }
+        // The tree inside has no checksum of its own: damage to it would read
+        // as entries that were never there.
+        verify_body(&source, start, entry)?;
+        let nested = Self::read_directory(source, start, entry.data_length, self.limits)?;
+        if nested
+            .entries
+            .values()
+            .any(|entry| entry.archive != VpkArchiveLocation::Inline)
+        {
+            return Err(SourceAssetError::InvalidDirectoryTree {
+                offset: 0,
+                message: "a nested package names archives of its own".to_owned(),
+            });
+        }
+        Ok(Some(nested))
+    }
+
+    /// The package that occupies `file_length` bytes of `directory_path` from
+    /// `start` on.
+    fn read_directory(
+        directory_path: PathBuf,
+        start: u64,
+        file_length: u64,
+        limits: VpkLimits,
+    ) -> Result<Self> {
         let directory_root = directory_path
             .parent()
             .ok_or_else(|| invalid_input(&directory_path, "VPK path has no parent directory"))?
@@ -123,10 +175,8 @@ impl VpkArchive {
 
         let mut file = File::open(&directory_path)
             .map_err(|error| SourceAssetError::io(&directory_path, error))?;
-        let file_length = file
-            .metadata()
-            .map_err(|error| SourceAssetError::io(&directory_path, error))?
-            .len();
+        file.seek(SeekFrom::Start(start))
+            .map_err(|error| SourceAssetError::io(&directory_path, error))?;
         if file_length < VPK_V2_HEADER_SIZE {
             return Err(SourceAssetError::InvalidVpkLength {
                 path: directory_path,
@@ -198,6 +248,7 @@ impl VpkArchive {
         let entries = parse_directory_tree(&tree, header.file_data_section_size, limits)?;
         let data_section_offset = VPK_V2_HEADER_SIZE
             .checked_add(u64::from(header.tree_size))
+            .and_then(|offset| offset.checked_add(start))
             .ok_or(SourceAssetError::ArithmeticOverflow("inline data offset"))?;
 
         Ok(Self {
@@ -253,18 +304,7 @@ impl VpkArchive {
         data.extend_from_slice(&entry.preload);
 
         if entry.data_length > 0 {
-            let (source_path, source_offset) = match entry.archive {
-                VpkArchiveLocation::Inline => (
-                    self.directory_path.clone(),
-                    self.data_section_offset
-                        .checked_add(entry.offset)
-                        .ok_or(SourceAssetError::ArithmeticOverflow("inline entry offset"))?,
-                ),
-                VpkArchiveLocation::External(index) => (
-                    self.external_archive_path(index, &entry.path)?,
-                    entry.offset,
-                ),
-            };
+            let (source_path, source_offset) = self.location(entry)?;
             let mut source = File::open(&source_path)
                 .map_err(|error| SourceAssetError::io(&source_path, error))?;
             let source_length = source
@@ -307,6 +347,22 @@ impl VpkArchive {
         Ok(data)
     }
 
+    /// The file that holds an entry's bytes, and where they start in it.
+    fn location(&self, entry: &VpkEntry) -> Result<(PathBuf, u64)> {
+        Ok(match entry.archive {
+            VpkArchiveLocation::Inline => (
+                self.directory_path.clone(),
+                self.data_section_offset
+                    .checked_add(entry.offset)
+                    .ok_or(SourceAssetError::ArithmeticOverflow("inline entry offset"))?,
+            ),
+            VpkArchiveLocation::External(index) => (
+                self.external_archive_path(index, &entry.path)?,
+                entry.offset,
+            ),
+        })
+    }
+
     fn external_archive_path(&self, index: u16, entry: &str) -> Result<PathBuf> {
         let candidate = self
             .directory_root
@@ -320,6 +376,32 @@ impl VpkArchive {
         }
         Ok(canonical)
     }
+}
+
+/// Check the CRC of an entry without preload, whose bytes start at `start` of
+/// `path`, without holding them all.
+fn verify_body(path: &Path, start: u64, entry: &VpkEntry) -> Result<()> {
+    let failed = |error| SourceAssetError::io(path, error);
+    let mut file = File::open(path).map_err(failed)?;
+    file.seek(SeekFrom::Start(start)).map_err(failed)?;
+    let mut hash = crc32fast::Hasher::new();
+    let mut chunk = vec![0; 1 << 20];
+    let mut left = entry.data_length;
+    while left > 0 {
+        let length = usize::try_from(left).map_or(chunk.len(), |left| left.min(chunk.len()));
+        file.read_exact(&mut chunk[..length]).map_err(failed)?;
+        hash.update(&chunk[..length]);
+        left -= length as u64;
+    }
+    let actual = hash.finalize();
+    if actual != entry.crc32 {
+        return Err(SourceAssetError::CrcMismatch {
+            path: entry.path.clone(),
+            expected: entry.crc32,
+            actual,
+        });
+    }
+    Ok(())
 }
 
 fn parse_directory_tree(
@@ -714,6 +796,103 @@ mod tests {
                 .expect("read archive entry"),
             b"DDS pixels"
         );
+    }
+
+    #[test]
+    fn opens_a_package_stored_inside_another() {
+        let inner = |location| {
+            build_vpk(&[TestEntry::new(
+                "maps/sky/world.vwrld_c",
+                b"",
+                b"world bytes",
+                location,
+            )])
+            .directory
+        };
+        let whole = inner(TestLocation::Inline);
+        let split = inner(TestLocation::External(0));
+        let directory = tempdir().expect("create temp directory");
+        let path = directory.path().join("de_x_dir.vpk");
+        write_vpk(
+            &path,
+            &[
+                TestEntry::new("maps/sky.vpk", b"", &whole, TestLocation::External(0)),
+                TestEntry::new("maps/near.vpk", b"", &whole, TestLocation::Inline),
+                TestEntry::new("maps/split.vpk", b"", &split, TestLocation::Inline),
+                TestEntry::new(
+                    "maps/front.vpk",
+                    &whole[..4],
+                    &whole[4..],
+                    TestLocation::Inline,
+                ),
+                TestEntry::new("maps/text.vpk", b"", &[b'x'; 64], TestLocation::Inline),
+            ],
+        );
+        let outer = VpkArchive::open(&path).expect("open outer");
+        for name in ["maps/sky.vpk", "maps/near.vpk"] {
+            let nested = outer.open_nested(name).expect("nested").expect("present");
+            assert_eq!(
+                nested.read("maps/sky/world.vwrld_c").expect("entry"),
+                b"world bytes",
+                "{name}"
+            );
+        }
+        assert!(
+            outer
+                .open_nested("maps/none.vpk")
+                .expect("absent")
+                .is_none()
+        );
+        assert!(matches!(
+            outer.open_nested("maps/split.vpk"),
+            Err(SourceAssetError::InvalidDirectoryTree { .. })
+        ));
+        assert!(matches!(
+            outer.open_nested("maps/front.vpk"),
+            Err(SourceAssetError::EntryOutOfBounds { .. })
+        ));
+        assert!(matches!(
+            outer.open_nested("maps/text.vpk"),
+            Err(SourceAssetError::InvalidVpkSignature { .. })
+        ));
+    }
+
+    #[test]
+    fn refuses_a_nested_package_whose_bytes_are_damaged() {
+        // Larger than one read of the check.
+        let body = vec![7; 3 << 20];
+        let mut inner = build_vpk(&[TestEntry::new(
+            "maps/sky/world.vwrld_c",
+            b"",
+            &body,
+            TestLocation::Inline,
+        )])
+        .directory;
+        let directory = tempdir().expect("create temp directory");
+        let path = directory.path().join("de_x_dir.vpk");
+        write_vpk(
+            &path,
+            &[TestEntry::new(
+                "maps/sky.vpk",
+                b"",
+                &inner,
+                TestLocation::External(0),
+            )],
+        );
+        let outer = VpkArchive::open(&path).expect("open outer");
+        assert!(outer.open_nested("maps/sky.vpk").expect("intact").is_some());
+
+        // One byte of the inner tree rots: what it named would read as absent.
+        let at = inner
+            .windows(5)
+            .position(|window| window == b"world")
+            .expect("the entry's name");
+        inner[at] = b'x';
+        fs::write(directory.path().join("de_x_000.vpk"), &inner).expect("damage");
+        assert!(matches!(
+            outer.open_nested("maps/sky.vpk"),
+            Err(SourceAssetError::CrcMismatch { .. })
+        ));
     }
 
     #[test]

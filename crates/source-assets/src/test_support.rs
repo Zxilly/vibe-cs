@@ -155,3 +155,89 @@ fn push_cstring(bytes: &mut Vec<u8>, value: &str) {
     bytes.extend_from_slice(value.as_bytes());
     bytes.push(0);
 }
+
+/// A compiled texture of one level, for the light textures: `flags` say how the
+/// `depth` images are arranged and `payload` holds them as stored.
+pub(crate) fn light_texture(
+    format: u8,
+    [width, height, depth]: [u16; 3],
+    flags: u16,
+    payload: &[u8],
+) -> Vec<u8> {
+    let mut data = Vec::new();
+    data.extend_from_slice(&1_u16.to_le_bytes());
+    data.extend_from_slice(&flags.to_le_bytes());
+    data.extend_from_slice(&[0; 16]);
+    for edge in [width, height, depth] {
+        data.extend_from_slice(&edge.to_le_bytes());
+    }
+    // One level and no extra data.
+    data.extend_from_slice(&[format, 1]);
+    data.extend_from_slice(&[0; 12]);
+
+    let block_offset = 28_u32;
+    let length = u32::try_from(data.len()).expect("test texture header");
+    let mut resource = (block_offset + length).to_le_bytes().to_vec();
+    for half in [12_u16, 1] {
+        resource.extend_from_slice(&half.to_le_bytes());
+    }
+    for word in [8_u32, 1] {
+        resource.extend_from_slice(&word.to_le_bytes());
+    }
+    resource.extend_from_slice(b"DATA");
+    for word in [8, length] {
+        resource.extend_from_slice(&word.to_le_bytes());
+    }
+    resource.extend_from_slice(&data);
+    resource.extend_from_slice(payload);
+    resource
+}
+
+/// One buffer of a binary mesh block: element count, element size with its
+/// flags, `(semantic, index, format, offset)` inputs and the stored bytes.
+pub(crate) type MbufEntry<'a> = (u32, u32, &'a [(&'a str, u32, u32, u32)], &'a [u8]);
+
+/// A binary `MBUF` block holding these vertex and index buffers.
+pub(crate) fn mbuf(vertex: &[MbufEntry<'_>], index: &[MbufEntry<'_>]) -> Vec<u8> {
+    const HEADER: usize = 16;
+    const ENTRY: usize = 24;
+    let length = |value: usize| u32::try_from(value).expect("test block fits u32");
+    let tables = HEADER + (vertex.len() + index.len()) * ENTRY;
+    let mut block = Vec::new();
+    // The index table counts from the second pair of words.
+    for value in [
+        HEADER,
+        vertex.len(),
+        HEADER + vertex.len() * ENTRY - 8,
+        index.len(),
+    ] {
+        block.extend_from_slice(&length(value).to_le_bytes());
+    }
+    let mut tail = Vec::new();
+    for &(count, size, inputs, bytes) in vertex.iter().chain(index) {
+        let entry = block.len();
+        let layout = tables + tail.len();
+        for &(semantic, semantic_index, format, offset) in inputs {
+            let mut name = [0; 32];
+            name[..semantic.len()].copy_from_slice(semantic.as_bytes());
+            tail.extend_from_slice(&name);
+            for value in [semantic_index, format, offset, 0, 0, 0] {
+                tail.extend_from_slice(&value.to_le_bytes());
+            }
+        }
+        let data = tables + tail.len();
+        tail.extend_from_slice(bytes);
+        for value in [
+            count,
+            size,
+            length(layout - (entry + 8)),
+            length(inputs.len()),
+            length(data - (entry + 16)),
+            length(bytes.len()),
+        ] {
+            block.extend_from_slice(&value.to_le_bytes());
+        }
+    }
+    block.extend(tail);
+    block
+}

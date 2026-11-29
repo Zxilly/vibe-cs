@@ -3473,7 +3473,7 @@ msgstr "Maps and recent matches"
 msgid "地图底图不可用，当前仅显示选手之间的相对位置。"
 msgstr "Map image unavailable. Showing relative player positions."
 
-#: src/data/mapSceneBinary.ts:599
+#: src/data/mapSceneBinary.ts:603
 msgid "地图文件无效，请重新生成。"
 msgstr "The map file is invalid. Generate it again."
 

@@ -1,6 +1,8 @@
-//! The light probe volumes of a map, sampled once per vertex for every surface
-//! without a lightmap. A lightmap that the scene does not ship, as the 3D
-//! skybox's, is sampled per vertex the same way.
+//! The light probe volumes of a map, sampled once per vertex of every lit
+//! surface. Surfaces without a lightmap take their light from them; lightmapped
+//! ones fall back on their irradiance where the baker left the lightmap unlit
+//! ([`unbaked`]). A lightmap that the scene does not ship, as the 3D skybox's,
+//! is sampled per vertex the same way.
 //!
 //! Follows `ValveResourceFormat` `SceneLightingVolume.cs`, `SceneLightProbe.cs`,
 //! `Scene.cs` and `lighting_lpv.slang`, revision
@@ -27,6 +29,19 @@ const UNPROBED_IRRADIANCE: f32 = 0.5;
 const PROBE_LIFT: f32 = 2.0;
 /// The stored irradiance byte `b` means `(b / 255)^2` times this.
 const LIGHT_RANGE: f32 = 4.0;
+/// A lightmap texel this many times darker than the probes around it, or
+/// darker still, was left unlit by the baker, which lights only what players
+/// can see: the probes' irradiance lights it instead, while the share of the
+/// sun stays the lightmap's. From [`BAKED_FROM`] on the lightmap is
+/// kept as it is. Measured over the lightmapped surfaces of Mirage, Nuke,
+/// Inferno and Ancient, the lightmap is within a stop of the probes on 75-86%
+/// of the area. Where it is below 2^-10 of them it is near black (irradiance
+/// under 0.002) on 96-100% of that area; from there to 2^-7 the near black
+/// share falls off, and above it are shadows the probes are too coarse to
+/// hold.
+const UNBAKED_BELOW: f32 = 1.0 / 1024.0;
+const BAKED_FROM: f32 = 1.0 / 256.0;
+
 /// Decoded blocks kept of each probe atlas kind, as a power of two.
 const CACHE_BITS: u32 = 15;
 /// Most bytes of probe atlases a world keeps unpacked. The largest shipped one,
@@ -281,8 +296,24 @@ impl<'a> LightmapSampler<'a> {
         }
     }
 
-    /// The light at stored lightmap coordinates.
-    pub(super) fn vertex(&mut self, coordinates: [u16; 2]) -> [u8; 4] {
+    /// The light at stored lightmap coordinates, where the probes give
+    /// `probes`; the scene format's light bytes in and out. The probes stand in
+    /// for the irradiance only: the share of the sun stays the lightmap's, as
+    /// the probes are too coarse to place a shadow.
+    pub(super) fn vertex(&mut self, coordinates: [u16; 2], probes: [u8; 4]) -> [u8; 4] {
+        let baked = self.sample(coordinates);
+        let probes = decode(probes).irradiance;
+        let share = unbaked(largest(baked.irradiance), largest(probes));
+        encode(Sample {
+            irradiance: std::array::from_fn(|i| {
+                baked.irradiance[i] + (probes[i] - baked.irradiance[i]) * share
+            }),
+            sun: baked.sun,
+        })
+    }
+
+    /// The light the lightmap holds at stored coordinates.
+    fn sample(&mut self, coordinates: [u16; 2]) -> Sample {
         let scale = self.lightmap.uv_scale;
         let uv = std::array::from_fn(|i| f32::from(coordinates[i]) / 65_535.0 * scale[i]);
         let mut sample = Sample {
@@ -331,8 +362,24 @@ impl<'a> LightmapSampler<'a> {
                 .sum();
             sample.sun -= weight * shadowed;
         }
-        encode(sample)
+        sample
     }
+}
+
+/// How much of a lightmapped point's irradiance the probes give instead of the lightmap,
+/// from the largest channel of each one's irradiance: 1 where the baker left
+/// the lightmap unlit, exactly 0 where it baked it. The scene's renderer
+/// applies the same rule per pixel.
+fn unbaked(lightmap: f32, probes: f32) -> f32 {
+    if probes <= 0.0 {
+        return 0.0;
+    }
+    let t = ((lightmap / probes - UNBAKED_BELOW) / (BAKED_FROM - UNBAKED_BELOW)).clamp(0.0, 1.0);
+    1.0 - t * t * (3.0 - 2.0 * t)
+}
+
+fn largest(irradiance: [f32; 3]) -> f32 {
+    irradiance.into_iter().fold(0.0, f32::max)
 }
 
 /// The light probe volumes of a map, in the order they apply.
@@ -579,14 +626,20 @@ impl Probes {
         (sample, inside)
     }
 
-    /// Fill the per-vertex light of a batch, and say how many of its vertices
-    /// lie outside every volume.
+    /// Fill the per-vertex light of a lit batch, and say how many of its
+    /// vertices lie outside every volume. Without volumes a lightmapped batch
+    /// gets no probe light, so that its lightmap stands as it is.
     pub(super) fn bake(&mut self, batch: &mut MapRenderBatch) -> u64 {
-        let BatchLight::Vertex(_) = batch.light else {
-            return 0;
+        let light = match &mut batch.light {
+            BatchLight::None => return 0,
+            BatchLight::Lightmap { light, .. } if self.volumes.is_empty() => {
+                *light = vec![[0; 4]; batch.positions.len()];
+                return 0;
+            }
+            BatchLight::Vertex(light) | BatchLight::Lightmap { light, .. } => light,
         };
         let mut outside = 0;
-        let light = normals(&batch.positions, &batch.triangles)
+        *light = normals(&batch.positions, &batch.triangles)
             .into_iter()
             .zip(&batch.positions)
             .map(|(normal, &position)| {
@@ -596,7 +649,6 @@ impl Probes {
                 encode(sample)
             })
             .collect();
-        batch.light = BatchLight::Vertex(light);
         outside
     }
 }
@@ -614,6 +666,15 @@ fn encode(sample: Sample) -> [u8; 4] {
         .irradiance
         .map(|value| byte((value.max(0.0) / LIGHT_RANGE).sqrt()));
     [r, g, b, byte(sample.sun)]
+}
+
+/// What [`encode`] stored.
+fn decode([r, g, b, a]: [u8; 4]) -> Sample {
+    let unit = |byte: u8| f32::from(byte) / 255.0;
+    Sample {
+        irradiance: [r, g, b].map(|byte| unit(byte).powi(2) * LIGHT_RANGE),
+        sun: unit(a),
+    }
 }
 
 /// One normal per vertex, the faces around it weighted by their area; up where

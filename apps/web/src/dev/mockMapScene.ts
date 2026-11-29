@@ -353,7 +353,7 @@ export function mockMapScene(): ArrayBuffer {
       paint: source.weights === undefined ? null : each(source.weights),
       colors: source.colors === undefined ? null : each(source.colors),
       lightmapUvs: !unlit && source.lightmapped ? append(Uint16Array.from(lightmapUvs)) : null,
-      light: !unlit && !source.lightmapped ? append(Uint8Array.from(light)) : null,
+      light: unlit ? null : append(Uint8Array.from(light)),
       indices: append(Uint16Array.from(indices)),
     };
   };

@@ -166,7 +166,7 @@ fn agreement(render: &MapRender, probes: &mut Probes) {
     let mut pairs = [Vec::new(), Vec::new()];
     let (mut agree, mut lit, mut sunlit) = (0, 0, 0);
     for batch in &render.batches {
-        let BatchLight::Lightmap(coordinates) = &batch.light else {
+        let BatchLight::Lightmap { coordinates, .. } = &batch.light else {
             continue;
         };
         if batch.overlay || batch.surface.alpha != crate::AlphaMode::Opaque {

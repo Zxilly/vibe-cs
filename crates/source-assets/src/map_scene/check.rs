@@ -158,8 +158,11 @@ fn check_batch(manifest: &Manifest, batch: &Batch, binary: &[u8], lightmapped: b
     {
         view(binary, stream, vertices * 4)?;
     }
-    let sources = usize::from(batch.lightmap_uvs.is_some()) + usize::from(batch.light.is_some());
-    if sources != usize::from(!material.unlit) || (batch.lightmap_uvs.is_some() && !lightmapped) {
+    // A lit batch has probe light, and lightmap coordinates only when the
+    // scene has a lightmap; an unlit one neither.
+    if batch.light.is_some() == material.unlit
+        || (batch.lightmap_uvs.is_some() && (material.unlit || !lightmapped))
+    {
         return Err(invalid("batch light"));
     }
     let indices = view(binary, batch.indices, batch.index_count * 2)?;

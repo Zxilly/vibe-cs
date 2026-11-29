@@ -341,6 +341,14 @@ fn quad(material: &str, surface: SurfaceMaterial, x: f32, y: f32) -> MapRenderBa
     quad
 }
 
+/// Lightmap coordinates with the probe light beside them.
+fn lightmapped(coordinates: Vec<[u16; 2]>) -> BatchLight {
+    let BatchLight::Vertex(light) = vertex_light(coordinates.len()) else {
+        unreachable!("vertex light")
+    };
+    BatchLight::Lightmap { coordinates, light }
+}
+
 /// Vertex light from dark and shadowed to bright and sunlit.
 fn vertex_light(count: usize) -> BatchLight {
     BatchLight::Vertex(
@@ -477,8 +485,7 @@ fn water() -> Water<String> {
 fn golden_scene() -> SceneInput {
     let mut batches = fixture_batches();
     batches[0].light = vertex_light(5);
-    batches[1].light =
-        BatchLight::Lightmap(vec![[0, 0], [52_428, 0], [52_428, 52_428], [0, 52_428]]);
+    batches[1].light = lightmapped(vec![[0, 0], [52_428, 0], [52_428, 52_428], [0, 52_428]]);
     batches[2].light = vertex_light(3);
 
     let textured = |texture: &str| SurfaceMaterial {
@@ -503,7 +510,7 @@ fn golden_scene() -> SceneInput {
         [0, 255, 0, 255],
     ];
     blended.colors = vec![[255; 4], [255; 4], [200, 120, 80, 255], [255; 4]];
-    blended.light = BatchLight::Lightmap(vec![[0, 0], [26_214, 0], [26_214, 26_214], [0, 26_214]]);
+    blended.light = lightmapped(vec![[0, 0], [26_214, 0], [26_214, 26_214], [0, 26_214]]);
 
     let mut masked = quad(
         "fixture/layers.vmat",
@@ -739,9 +746,9 @@ fn reproduces_the_golden_fixture() {
         .collect::<Vec<_>>();
     let expected = [
         (0, "100001"),
-        (1, "000010"),
+        (1, "000011"),
         (1, "100001"),
-        (2, "111110"),
+        (2, "111111"),
         (3, "001001"),
         (4, "010001"),
         (5, "001001"),
@@ -1352,7 +1359,8 @@ fn rejects_damaged_artifacts() {
         // An unlit material takes no light.
         |m| m.materials[0].unlit = true,
         |m| m.batches[0].light = None,
-        |m| m.batches[1].light = m.batches[0].light,
+        // A lightmapped batch needs the probe light to stand in for it.
+        |m| m.batches[1].light = None,
         |m| m.batches[1].lightmap_uvs = Some(1 << 30),
         |m| m.batches[0].light = Some(1 << 30),
         |m| m.batches[7].light = m.batches[0].light,

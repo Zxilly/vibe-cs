@@ -157,7 +157,16 @@ vec3 mapNormal() {
 /* Irradiance in rgb and the visible share of the sun. */
 vec4 mapLighting() {
   #ifdef MAP_LIGHT_LIGHTMAP
-    return vec4(texture2D(irradianceMap, vLightmapUv).rgb, 1.0 - dot(texture2D(shadowMap, vLightmapUv), shadowMask));
+    vec4 baked = vec4(texture2D(irradianceMap, vLightmapUv).rgb, 1.0 - dot(texture2D(shadowMap, vLightmapUv), shadowMask));
+    // The baker leaves what no player sees unlit. Where the lightmap is 2^-10 of the probe irradiance or darker,
+    // the probes' irradiance lights the surface; from 2^-8 on the lightmap stays as it is. The share of the sun
+    // stays the lightmap's: the probes are too coarse to place a shadow. The extractor lights the 3D skybox's
+    // vertices by the same rule.
+    float probes = max(max(vMapLight.r, vMapLight.g), vMapLight.b);
+    float unbaked = probes > 0.0
+      ? 1.0 - smoothstep(1.0 / 1024.0, 1.0 / 256.0, max(max(baked.r, baked.g), baked.b) / probes)
+      : 0.0;
+    return vec4(mix(baked.rgb, vMapLight.rgb, unbaked), baked.a);
   #elif defined(MAP_LIGHT_VERTEX)
     return vMapLight;
   #else

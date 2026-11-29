@@ -54,6 +54,12 @@ describe.each<[string, () => MapScene]>([['the dev mock', () => decodeMapScene(m
           if ((value as Texture | null)?.isTexture) owned.add(value as Texture);
         }
         if (lightmapUvs === null) return;
+        // The probes' irradiance stands in where the baker left the lightmap unlit, and only there; the share of the
+        // sun stays the lightmap's.
+        expect(material.defines).toMatchObject({ MAP_LIGHT_LIGHTMAP: '', MAP_LIGHT_VERTEX: '' });
+        const { fragmentShader } = compile(material);
+        expect(fragmentShader).toContain('1.0 - smoothstep(1.0 / 1024.0, 1.0 / 256.0, max(max(baked.r, baked.g), baked.b) / probes)');
+        expect(fragmentShader).toContain('return vec4(mix(baked.rgb, vMapLight.rgb, unbaked), baked.a);');
         // One level of an atlas: neighbouring charts must not be pulled in.
         for (const name of ['irradianceMap', 'shadowMap']) {
           const texture = uniforms[name]!.value as Texture;

@@ -615,26 +615,31 @@ impl Writer {
         let tints = self.stream(tints, WHITE, chunk)?;
         let paint = self.stream(&batch.paint, UNPAINTED, chunk)?;
         let colors = self.stream(&batch.colors, WHITE, chunk)?;
-        // Light is never left out: a lit batch needs exactly one of the two.
-        let (lightmap_uvs, light) = match &batch.light {
+        // Light is never left out: every lit batch has its probe light, and a
+        // lightmapped one its lightmap coordinates as well.
+        let (coordinates, light) = match &batch.light {
             BatchLight::None => (None, None),
-            BatchLight::Lightmap(coordinates) => {
-                let offset = self.view(chunk.vertices.iter().flat_map(|&vertex| {
+            BatchLight::Lightmap { coordinates, light } => (Some(coordinates), Some(light)),
+            BatchLight::Vertex(light) => (None, Some(light)),
+        };
+        let lightmap_uvs = coordinates
+            .map(|coordinates| {
+                self.view(chunk.vertices.iter().flat_map(|&vertex| {
                     let [u, v] = coordinates[vertex as usize].map(u16::to_le_bytes);
                     [u[0], u[1], v[0], v[1]]
-                }))?;
-                (Some(offset), None)
-            }
-            BatchLight::Vertex(light) => {
-                let offset = self.view(
+                }))
+            })
+            .transpose()?;
+        let light = light
+            .map(|light| {
+                self.view(
                     chunk
                         .vertices
                         .iter()
                         .flat_map(|&vertex| light[vertex as usize]),
-                )?;
-                (None, Some(offset))
-            }
-        };
+                )
+            })
+            .transpose()?;
         let indices = self.view(chunk.indices.iter().flat_map(|index| index.to_le_bytes()))?;
         self.stats.vertices += chunk.vertices.len() as u64;
         self.stats.triangles += chunk.indices.len() as u64 / 3;

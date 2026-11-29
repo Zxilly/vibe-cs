@@ -224,7 +224,9 @@ fn assembles_the_skybox_with_its_own_light_and_the_sky_behind_it() {
     assert_eq!(sky.render.lighting.sun_color, [1.0; 3]);
     assert!(sky.render.lighting.lightmap.is_none());
 
-    // The lightmapped draw now carries what its lightmap held: black, unshadowed.
+    // The lightmapped draw now carries its light per vertex: what its lightmap
+    // held, black and unshadowed. The probes would stand in for the black,
+    // but this world has no probe volume, so nothing does.
     let [lightmapped, probed] = ["a.vmat", "b.vmat"].map(|material| {
         sky.render
             .batches

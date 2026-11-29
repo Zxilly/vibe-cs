@@ -996,7 +996,7 @@ fn lit_scene(with_lightmap: bool) -> MapRender {
 }
 
 #[test]
-fn keeps_lightmap_coordinates_and_lights_everything_else_from_the_probes() {
+fn keeps_lightmap_coordinates_and_lights_every_lit_vertex_from_the_probes() {
     let render = lit_scene(true);
     assert!(render.lighting.lightmap.is_some());
     let [probed, lightmapped, unlit] = render.batches.as_slice() else {
@@ -1004,10 +1004,12 @@ fn keeps_lightmap_coordinates_and_lights_everything_else_from_the_probes() {
     };
     // One material, two kinds of light, two batches.
     assert_eq!(probed.material, lightmapped.material);
-    // The third coordinate set of vertices 2, 3 and 4, as stored.
+    // The third coordinate set of vertices 2, 3 and 4, as stored. Without
+    // probe volumes no probe light stands in where the lightmap is unlit.
     assert!(
-        matches!(&lightmapped.light, BatchLight::Lightmap(uvs)
-            if *uvs == [[2, 32_769], [3, 32_769], [4, 32_769]]),
+        matches!(&lightmapped.light, BatchLight::Lightmap { coordinates, light }
+            if *coordinates == [[2, 32_769], [3, 32_769], [4, 32_769]]
+                && *light == [[0; 4]; 3]),
         "{:?}",
         lightmapped.light
     );

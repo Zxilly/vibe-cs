@@ -445,10 +445,44 @@ fn bakes_each_vertex_with_the_area_weighted_normal_of_its_faces() {
             .for_each(|point| point[0] += 50.0);
         batch.light = BatchLight::Vertex(Vec::new());
         assert_eq!(probes.bake(&mut batch), 3);
-        // A batch that is not probe lit is left alone.
+        // A lightmapped batch keeps its coordinates and gets the probe light
+        // beside them.
+        batch.light = BatchLight::Lightmap {
+            coordinates: vec![[1, 2]; 3],
+            light: Vec::new(),
+        };
+        assert_eq!(probes.bake(&mut batch), 3);
+        assert!(
+            matches!(&batch.light, BatchLight::Lightmap { coordinates, light }
+                if *coordinates == vec![[1, 2]; 3] && light.len() == 3),
+            "{:?}",
+            batch.light
+        );
+        // A batch that is not lit is left alone.
         batch.light = BatchLight::None;
         assert_eq!(probes.bake(&mut batch), 0);
         assert!(matches!(batch.light, BatchLight::None));
+
+        // Without volumes nothing stands in for a lightmap: no probe light,
+        // where a batch without one is lit by the fallback.
+        let mut none = Probes::new(None);
+        batch.light = BatchLight::Lightmap {
+            coordinates: vec![[1, 2]; 3],
+            light: Vec::new(),
+        };
+        assert_eq!(none.bake(&mut batch), 0);
+        assert!(
+            matches!(&batch.light, BatchLight::Lightmap { light, .. } if *light == vec![[0; 4]; 3]),
+            "{:?}",
+            batch.light
+        );
+        batch.light = BatchLight::Vertex(Vec::new());
+        assert_eq!(none.bake(&mut batch), 0);
+        assert!(
+            matches!(&batch.light, BatchLight::Vertex(light) if *light == vec![[90, 90, 90, 255]; 3]),
+            "{:?}",
+            batch.light
+        );
     }
 }
 
@@ -486,16 +520,72 @@ fn samples_a_lightmap_bilinearly_and_shadows_by_its_mask() {
             sun: 1.0,
         })[0]
     };
-    let left = sampler.vertex([0, 0]);
-    let right = sampler.vertex([u16::MAX, u16::MAX]);
+    // Probes darker than the lightmap leave it as it is.
+    let unlit = [0; 4];
+    let left = sampler.vertex([0, 0], unlit);
+    let right = sampler.vertex([u16::MAX, u16::MAX], unlit);
     assert_eq!(left, [level(dim), level(dim), level(dim), 0]);
     assert_eq!(right, [level(bright), level(bright), level(bright), 255]);
     // Half way between the two columns at the block edge: half of each.
-    let middle = sampler.vertex([32_768, 0]);
+    let middle = sampler.vertex([32_768, 0], unlit);
     assert!(left[0] < middle[0] && middle[0] < right[0], "{middle:?}");
     assert!((i16::from(middle[3]) - 128).abs() <= 1, "{middle:?}");
 
     // Without a channel for the sun nothing is shadowed.
     let open = lightmap([0.0; 4]);
-    assert_eq!(LightmapSampler::new(&open).vertex([0, 0])[3], 255);
+    assert_eq!(LightmapSampler::new(&open).vertex([0, 0], unlit)[3], 255);
+}
+
+#[test]
+fn the_probes_light_only_what_the_baker_left_unlit() {
+    // Exactly the lightmap from BAKED_FROM of the probes up, exactly the
+    // probes from UNBAKED_BELOW down, and a smooth step between.
+    assert_eq!(unbaked(1.0, 1.0), 0.0);
+    assert_eq!(unbaked(BAKED_FROM, 1.0), 0.0);
+    assert_eq!(unbaked(0.002, 0.5), 0.0);
+    assert_eq!(unbaked(UNBAKED_BELOW, 1.0), 1.0);
+    assert_eq!(unbaked(0.0, 0.3), 1.0);
+    let between = unbaked(f32::midpoint(UNBAKED_BELOW, BAKED_FROM), 1.0);
+    assert!((between - 0.5).abs() < 1e-3, "{between}");
+    // Where the probes are as dark as the lightmap, nothing is lifted: a dark
+    // room stays dark.
+    assert_eq!(unbaked(0.0, 0.0), 0.0);
+    assert_eq!(unbaked(1e-5, 2e-3), 0.0);
+
+    // A texel the baker left black and shadowed, under probes that are lit
+    // and see the sun, takes the probes' irradiance but stays shadowed: the
+    // probes are too coarse to say the sun reaches it. A lit one ignores them.
+    let black = [0_u16; 3];
+    let lit = [400_u16; 3];
+    let image = |encoding, data: Vec<u8>| LightmapImage {
+        encoding,
+        level: crate::VtexMip {
+            width: 8,
+            height: 4,
+            data,
+        },
+    };
+    let lightmap = Lightmap {
+        irradiance: image(
+            Encoding::Bc6h,
+            [bc6h_block(black), bc6h_block(lit)].concat(),
+        ),
+        shadow: image(
+            Encoding::Bc4,
+            [[255, 255, 0, 0, 0, 0, 0, 0], [0; 8]].concat(),
+        ),
+        shadow_mask: [1.0, 0.0, 0.0, 0.0],
+        uv_scale: [1.0, 1.0],
+    };
+    let probes = encode(Sample {
+        irradiance: [0.5, 0.4, 0.3],
+        sun: 1.0,
+    });
+    let mut sampler = LightmapSampler::new(&lightmap);
+    assert_eq!(
+        sampler.vertex([0, 0], probes),
+        [probes[0], probes[1], probes[2], 0]
+    );
+    let baked = sampler.vertex([u16::MAX, u16::MAX], [0; 4]);
+    assert_eq!(sampler.vertex([u16::MAX, u16::MAX], probes), baked);
 }

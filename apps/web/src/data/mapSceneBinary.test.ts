@@ -125,8 +125,8 @@ describe('VMSC map scene', () => {
     ['no lighting', (value) => { value.lighting = null; value.batches[0]!['light'] = null; }],
     ['a lit batch without light', (value) => { value.batches[0]!['light'] = null; }],
     ['light on an unlit material', (value) => { value.materials[0]!['unlit'] = true; }],
-    ['lightmap coordinates without a lightmap', (value) => { value.batches[0]!['light'] = null; value.batches[0]!['lightmapUvs'] = 76; }],
-    ['both light sources', (value) => { value.batches[0]!['lightmapUvs'] = 76; }],
+    ['lightmap coordinates without a lightmap', (value) => { value.batches[0]!['lightmapUvs'] = 76; }],
+    ['lightmap coordinates without probe light', (value) => { value.batches[0]!['light'] = null; value.batches[0]!['lightmapUvs'] = 76; }],
     ['a light view past the end', (value) => { value.batches[0]!['light'] = 88; }],
     ['a second set past the end', (value) => { value.batches[0]!['uvs2'] = { origin: [0, 0], step: [1, 1], offset: 88 }; }],
     ['a paint view past the end', (value) => { value.batches[0]!['paint'] = 88; }],
@@ -216,7 +216,7 @@ describe('VMSC map scene', () => {
         .toEqual([['bc6h', 64], ['bc4', 32]]);
       expect(Array.from(map.batches[1]!.lightmapUvs!)).toEqual([0, 0, 52_428, 0, 52_428, 52_428, 0, 52_428]);
       expect(map.batches.map((batch) => [batch.lightmapUvs !== null, batch.light !== null])).toEqual([
-        [false, true], [true, false], [false, true], [true, false], [false, true], [false, true], [false, true], [false, false],
+        [false, true], [true, true], [false, true], [true, true], [false, true], [false, true], [false, true], [false, false],
       ]);
       const sky = map.sky!;
       expect(sky).toMatchObject({ reference: [0, 0, 4], camera: { origin: [8, -8, 2], scale: 16 }, origin: [-512, 512, 0] });
@@ -233,7 +233,8 @@ describe('VMSC map scene', () => {
       ['a shadow that is not BC4 or BC7', (value) => { value.lighting.lightmap.shadow = 10; }],
       ['a lightmap with two levels', (value) => { value.textures[10].mips.push(value.textures[10].mips[0]); }],
       ['a lightmap used as a colour', (value) => { value.textures[11] = { encoding: 'bc7', mips: [{ width: 8, height: 8, offset: 0, length: 64 }] }; value.materials[0].texture = 11; }],
-      ['lightmap coordinates in the sky', (value) => { value.sky.batches[0].light = null; value.sky.batches[0].lightmapUvs = 0; }],
+      ['lightmap coordinates in the sky', (value) => { value.sky.batches[0].lightmapUvs = 0; }],
+      ['a lightmapped batch without probe light', (value) => { value.batches[1].light = null; }],
       ['a layer texture out of range', (value) => { value.materials[2].blend.layers[1].texture = 99; }],
       ['a mask as a height', (value) => { value.materials[2].blend.layers[0].height = 1; }],
       ['a single layer', (value) => { value.materials[2].blend.layers.length = 1; }],

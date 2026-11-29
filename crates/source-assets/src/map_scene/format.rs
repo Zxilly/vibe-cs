@@ -144,8 +144,11 @@ pub(super) struct Batch {
     pub(super) colors: Option<usize>,
     /// Two u16 per vertex, unsigned normalised lightmap coordinates.
     pub(super) lightmap_uvs: Option<usize>,
-    /// Four bytes per vertex: irradiance as `(rgb / 255)^2 * 4` and the share of
-    /// the sun that reaches it.
+    /// Four bytes per vertex: the probes' irradiance as `(rgb / 255)^2 * 4` and
+    /// the share of the sun that reaches it. Present on every lit batch; where
+    /// the batch is lightmapped its irradiance stands in for the lightmap where
+    /// the baker left that unlit, the share of the sun is unused, and it is
+    /// zero when the world has no probe volume.
     pub(super) light: Option<usize>,
     /// u16, counter-clockwise front faces.
     pub(super) indices: usize,

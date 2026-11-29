@@ -162,9 +162,13 @@ export interface MapBatch {
   readonly paint: Uint8Array | null;
   /** Painted vertex colour; null is white. */
   readonly colors: Uint8Array | null;
-  /** Unsigned normalised lightmap coordinates. */
+  /** Unsigned normalised lightmap coordinates; only a lit batch has them, and only in a lightmapped scene. */
   readonly lightmapUvs: Uint16Array | null;
-  /** Irradiance as (rgb / 255)^2 * 4 and the visible share of the sun. */
+  /**
+   * The light probes' irradiance as (rgb / 255)^2 * 4 and the visible share of the sun; every lit batch has it.
+   * Beside lightmap coordinates its irradiance lights what the baker left unlit in the lightmap, and the share of
+   * the sun is unused; it is zero where the world has no probe volume.
+   */
   readonly light: Uint8Array | null;
   readonly indices: Uint16Array;
 }
@@ -186,7 +190,7 @@ export interface MapLighting {
   /** Linear; zero is no sun. */
   readonly sunColor: Triple;
   readonly tonemap: MapTonemap;
-  /** Null when every lit batch carries its light per vertex. */
+  /** Null when no batch is lightmapped: every lit batch is lit by its probe light alone. */
   readonly lightmap: {
     readonly irradiance: number;
     readonly shadow: number;
@@ -528,7 +532,7 @@ function decode(buffer: ArrayBuffer): MapScene {
     const light = stream(source['light']);
     const lightmapUvs = optional(source['lightmapUvs'], (from) => shorts(from, vertices * 2));
     const lit = !materials[material]!.unlit;
-    check(Number(light !== null) + Number(lightmapUvs !== null) === Number(lit) && (lightmapped || lightmapUvs === null));
+    check((light !== null) === lit && (lightmapUvs === null || (lit && lightmapped)));
     const triangles = shorts(source['indices'], indices);
     // A plain loop: a large map has millions of indices.
     let highest = 0;

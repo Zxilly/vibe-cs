@@ -18,9 +18,10 @@
 //!
 //! Water is raised by its plane offset and given the depth measured under it.
 //!
-//! Every lit vertex gets the map's baked light: draws that are lightmapped keep
-//! their lightmap coordinates, all others are lit from the light probes after
-//! placement.
+//! Every lit vertex gets the map's baked light: it is lit from the light probes
+//! after placement, and draws that are lightmapped keep their lightmap
+//! coordinates as well. The probes' irradiance stands in where the baker left
+//! the lightmap unlit, as it does for surfaces no player sees.
 use std::{
     collections::{BTreeMap, HashMap},
     rc::Rc,
@@ -112,14 +113,20 @@ pub(crate) struct MapRenderBatch {
     pub(crate) triangles: Vec<[u32; 3]>,
 }
 
-/// The baked light of a batch's vertices: a batch of a lit material has one of
-/// the two, a batch of an unlit material neither.
+/// The baked light of a batch's vertices. Every vertex of a lit material has
+/// the light of the probes around it, and where the draw is lightmapped its
+/// lightmap coordinates as well; a batch of an unlit material has neither.
 #[derive(Debug, Default)]
 pub(crate) enum BatchLight {
     #[default]
     None,
-    /// Lightmap coordinates as stored, unsigned normalised.
-    Lightmap(Vec<[u16; 2]>),
+    /// Lightmap coordinates as stored, unsigned normalised, and the probe
+    /// light, whose irradiance stands in wherever the baker left the lightmap
+    /// unlit ([`probes::unbaked`]); all zero without probe volumes.
+    Lightmap {
+        coordinates: Vec<[u16; 2]>,
+        light: Vec<[u8; 4]>,
+    },
     /// Irradiance as `(rgb / 255)^2 * 4` and the visible share of the sun.
     Vertex(Vec<[u8; 4]>),
 }
@@ -392,7 +399,7 @@ fn world(
         counts.outside_probe_vertices += outside;
         match batch.light {
             BatchLight::None => counts.unlit_vertices += vertices,
-            BatchLight::Lightmap(_) => counts.lightmapped_vertices += vertices,
+            BatchLight::Lightmap { .. } => counts.lightmapped_vertices += vertices,
             BatchLight::Vertex(_) => counts.probe_lit_vertices += vertices,
         }
     }
@@ -956,14 +963,18 @@ impl<S: AssetSource> Assembler<'_, S> {
                 light: if unlit {
                     BatchLight::None
                 } else if lightmapped {
-                    BatchLight::Lightmap(Vec::new())
+                    // Its light is baked like the vertex light below.
+                    BatchLight::Lightmap {
+                        coordinates: Vec::new(),
+                        light: Vec::new(),
+                    }
                 } else {
                     // Baked once everything is placed.
                     BatchLight::Vertex(Vec::new())
                 },
                 triangles: Vec::new(),
             });
-        if let BatchLight::Lightmap(coordinates) = &mut batch.light {
+        if let BatchLight::Lightmap { coordinates, .. } = &mut batch.light {
             coordinates.extend_from_slice(&draw.lightmap_uvs);
         }
         self.report.lighting.draws_without_lightmap_uv +=

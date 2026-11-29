@@ -119,19 +119,21 @@ fn camera(entities: &[Entity]) -> SkyCamera {
     }
 }
 
-/// The sky has no lightmap in the scene, so its own is sampled once per vertex.
+/// The sky has no lightmap in the scene, so its own is sampled once per vertex,
+/// with the probes standing in where it is unlit.
 fn light_per_vertex(sky: &mut MapRender) {
     let Some(lightmap) = sky.lighting.lightmap.take() else {
         return;
     };
     let mut sampler = probes::LightmapSampler::new(&lightmap);
     for batch in &mut sky.batches {
-        let BatchLight::Lightmap(coordinates) = &batch.light else {
+        let BatchLight::Lightmap { coordinates, light } = &batch.light else {
             continue;
         };
         let light = coordinates
             .iter()
-            .map(|&coordinate| sampler.vertex(coordinate))
+            .zip(light)
+            .map(|(&coordinate, &probes)| sampler.vertex(coordinate, probes))
             .collect();
         batch.light = BatchLight::Vertex(light);
     }

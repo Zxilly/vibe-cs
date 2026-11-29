@@ -31,7 +31,7 @@ const frames: ReplayFrameRecord[] = [{ tick: 100, players: [{
 const pose: CameraSample = { tick: 100, timeSeconds: 0, position: { x: -32, y: 0, z: 64 }, quaternion: [0, 0, 0, 1], fov: 90 };
 const state: Scene3DState = { frames, tick: 100, readTick: null, tickRate: 64, selectedPlayerId: 'target',
   mode: 'camera', cameraSamples: [pose], cameraAspectRatio: 16 / 9, cameraDiagnostics: null,
-  showPlayers: true, showUtilities: true, cutaway: false };
+  showPlayers: true, showUtilities: true, showBomb: true, cutaway: false };
 const controllers: Scene3DRenderer[] = [];
 const callbacks = new Map<number, FrameRequestCallback>();
 let nextFrame = 0;
@@ -63,7 +63,7 @@ afterEach(() => {
 
 function create(presented = vi.fn()) {
   const canvas = document.createElement('canvas');
-  for (const name of ['media', 'on-media', 'neutral-600', 'accent', 'team-b', 'neutral-400', 'warn', 'accent-400', 'fail-text']) {
+  for (const name of ['media', 'on-media', 'neutral-600', 'accent', 'team-b', 'neutral-400', 'warn', 'accent-400', 'fail-text', 'fail', 'ok']) {
     canvas.style.setProperty(`--color-${name}`, '#808080');
   }
   document.body.append(canvas);
@@ -133,4 +133,21 @@ it('holds the last framebuffer across geometry and size changes until it can red
   frame();
   expect(gpu.size).toHaveBeenLastCalledWith(1200, 600, false);
   expect(gpu.render).toHaveBeenCalledTimes(2);
+});
+
+it('marks a recorded C4, and keeps the locator ring out of the camera shot', () => {
+  const controller = create();
+  const planted = [{ ...frames[0]!, bomb: { position: [40, 50, 6] as [number, number, number], state: 'planted', carrier_id: null } }];
+  const bombParts = () => (gpu.render.mock.lastCall![0] as Scene).children
+    .filter((object) => object.position.x === 40 && object.position.z === -50)
+    .map((object) => object.visible);
+  controller.setState({ ...state, frames: planted });
+  frame();
+  expect(bombParts()).toEqual([true, false]);
+  controller.setState({ ...state, frames: planted, mode: 'free' });
+  frame();
+  expect(bombParts()).toEqual([true, true]);
+  controller.setState({ ...state, frames: planted, mode: 'free', showBomb: false });
+  frame();
+  expect(bombParts()).toEqual([false, false]);
 });

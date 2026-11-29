@@ -36,6 +36,7 @@
 
 import type { EvidenceKind } from '../match';
 import type { Engagement, HeatSample, MapSide, PathSample, PlayerPath } from '.';
+import type { MapWorldBounds } from './mapProjection';
 import type {
   HeatPointRecord,
   ReplayFrameRecord,
@@ -304,6 +305,8 @@ export interface PlayerMarker {
   readonly initial: string;
   readonly x: number;
   readonly y: number;
+  /** World height, only ever compared against another player's. */
+  readonly z: number;
   readonly side: MapSide | undefined;
   /** The roster team (`A`/`B`) — the colour the player list and map share. */
   readonly team: 'A' | 'B';
@@ -350,6 +353,7 @@ export function playerMarkers(frame: ReplayFrameRecord | null): readonly PlayerM
       initial: (player.name.trim()[0] ?? '?').toUpperCase(),
       x: point.x,
       y: point.y,
+      z: player.position[2],
       side: normaliseSide(player.team),
       team: player.team === 'A' ? 'A' : 'B',
       health: player.health,
@@ -358,6 +362,38 @@ export function playerMarkers(frame: ReplayFrameRecord | null): readonly PlayerM
     });
   }
   return markers;
+}
+
+/** Half the world width the follow window asks for, in Hammer units. */
+export const FOLLOW_HALF_SPAN = 800;
+
+/**
+ * The region 「跟随所选选手」 fills the canvas with. Dead players are still in
+ * the frame, so the window stays where they fell instead of jumping back to the
+ * whole map. `null` (no such player) is the whole map.
+ */
+export function playerFocusBounds(frame: ReplayFrameRecord | null, playerId: string | null): MapWorldBounds | null {
+  const player = frame?.players.find((entry) => entry.id === playerId);
+  const point = player === undefined ? null : worldPoint(player);
+  return point === null ? null : {
+    minimum: { x: point.x - FOLLOW_HALF_SPAN, y: point.y - FOLLOW_HALF_SPAN },
+    maximum: { x: point.x + FOLLOW_HALF_SPAN, y: point.y + FOLLOW_HALF_SPAN },
+  };
+}
+
+/** More than a jump or a crate apart: another level, not merely uneven ground. */
+export const LEVEL_HEIGHT = 128;
+
+export function heightLevel(z: number, referenceZ: number): 'above' | 'below' | null {
+  if (Math.abs(z - referenceZ) <= LEVEL_HEIGHT) return null;
+  return z > referenceZ ? 'above' : 'below';
+}
+
+export type BombPhase = 'planted' | 'defused' | 'exploded';
+
+/** The parser writes exactly these three; `ReplayBomb.state` is typed as text. */
+export function bombPhase(state: string): BombPhase {
+  return state === 'defused' || state === 'exploded' ? state : 'planted';
 }
 
 /* ── duels ───────────────────────────────────────────────────────────────── */

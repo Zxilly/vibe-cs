@@ -42,8 +42,21 @@ import {
   type OverviewTransform,
   type PlayerPath,
 } from '.';
-import type { PlayerMarker, ProjectileTrail } from './replayModel';
-import type { ReplayProjectileRecord } from '../../shared/desktop/dto';
+import type { MapWorldBounds } from './mapProjection';
+import { bombPhase, heightLevel, type BombPhase, type PlayerMarker, type ProjectileTrail } from './replayModel';
+import type { ReplayFrameRecord, ReplayProjectileRecord } from '../../shared/desktop/dto';
+
+/**
+ * A followed window crops the map. What falls outside it is held on the rim, so
+ * a teammate or the C4 stays findable and no half-drawn glyph pokes in.
+ */
+function pinToWindow(projection: MapCanvasProjection, world: { readonly x: number; readonly y: number }, inset: number) {
+  const point = projection.toCanvas(world);
+  if (projection.focus.size >= 1) return { ...point, pinned: false };
+  const x = Math.min(projection.viewport.width - inset, Math.max(inset, point.x));
+  const y = Math.min(projection.viewport.height - inset, Math.max(inset, point.y));
+  return { x, y, pinned: x !== point.x || y !== point.y };
+}
 
 /* ── the player layer ────────────────────────────────────────────────────── */
 
@@ -73,6 +86,8 @@ export function PlayerLayer({
 
   if (!visible || markers.length === 0) return null;
 
+  const reference = markers.find((marker) => marker.playerId === selectedPlayerId);
+
   return (
     <g
       data-layer="players"
@@ -80,25 +95,33 @@ export function PlayerLayer({
       {...(selection.interactive ? { role: 'listbox' as const, 'aria-label': t`选手位置` } : {})}
     >
       {markers.map((marker, index) => {
-        const point = projection.toCanvas(marker);
         const focused = marker.playerId === selectedPlayerId || marker.playerId === selection.hoveredId;
         const scale = projection.annotationScale;
         const half = MARKER_SIZE / 2 * scale;
+        const point = pinToWindow(projection, marker, half);
+        const anchor = projection.toCanvas(marker);
         const facing = projection.toCanvas({ x: marker.x + Math.cos(marker.yaw * Math.PI / 180), y: marker.y + Math.sin(marker.yaw * Math.PI / 180) });
-        const facingLength = Math.hypot(facing.x - point.x, facing.y - point.y);
-        const dx = facingLength === 0 ? 0 : (facing.x - point.x) / facingLength;
-        const dy = facingLength === 0 ? 0 : (facing.y - point.y) / facingLength;
+        const facingLength = Math.hypot(facing.x - anchor.x, facing.y - anchor.y);
+        const dx = facingLength === 0 ? 0 : (facing.x - anchor.x) / facingLength;
+        const dy = facingLength === 0 ? 0 : (facing.y - anchor.y) / facingLength;
+        const level = reference === undefined ? null : heightLevel(marker.z, reference.z);
+        const status = t`${marker.playerName}，剩余 ${marker.health} 点生命，手持 ${marker.weapon}`;
+        /* A caret off the top or bottom right corner: higher or lower than the selected player. */
+        const tipY = point.y + (level === 'above' ? -half - 4 * scale : half + 4 * scale);
+        const baseY = point.y + (level === 'above' ? -half + 3 * scale : half - 3 * scale);
         return (
           <g
             key={marker.playerId}
             data-player-marker={marker.playerId}
             data-side={marker.side ?? 'unknown'}
             data-selected={marker.playerId === selectedPlayerId}
-            aria-label={t`${marker.playerName}，剩余 ${marker.health} 点生命，手持 ${marker.weapon}`}
+            data-level={level ?? 'same'}
+            data-pinned={point.pinned}
+            aria-label={level === null ? status : level === 'above' ? t`${status}，高于所选选手` : t`${status}，低于所选选手`}
             className="focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
             {...selection.itemProps(marker.playerId, index)}
           >
-            <line aria-hidden="true" data-player-facing="" x1={point.x + dx * (half + 2 * scale)} y1={point.y + dy * (half + 2 * scale)} x2={point.x + dx * (half + 14 * scale)} y2={point.y + dy * (half + 14 * scale)} strokeWidth={2} vectorEffect="non-scaling-stroke" className={marker.team === 'A' ? 'stroke-accent' : 'stroke-team-b'} />
+            {point.pinned ? null : <line aria-hidden="true" data-player-facing="" x1={point.x + dx * (half + 2 * scale)} y1={point.y + dy * (half + 2 * scale)} x2={point.x + dx * (half + 14 * scale)} y2={point.y + dy * (half + 14 * scale)} strokeWidth={2} vectorEffect="non-scaling-stroke" className={marker.team === 'A' ? 'stroke-accent' : 'stroke-team-b'} />}
             <rect
               x={point.x - half}
               y={point.y - half}
@@ -118,6 +141,16 @@ export function PlayerLayer({
             >
               {marker.initial}
             </text>
+            {level === null ? null : (
+              <polygon
+                aria-hidden="true"
+                data-player-level=""
+                points={`${point.x + half},${tipY} ${point.x + half - 5 * scale},${baseY} ${point.x + half + 5 * scale},${baseY}`}
+                className="fill-text stroke-bg"
+                strokeWidth={1}
+                vectorEffect="non-scaling-stroke"
+              />
+            )}
           </g>
         );
       })}
@@ -133,6 +166,7 @@ export interface ReplayLayerVisibility {
   readonly kills: boolean;
   readonly heat: boolean;
   readonly utilities: boolean;
+  readonly bomb: boolean;
 }
 
 export interface ReplayCanvasProps {
@@ -148,6 +182,9 @@ export interface ReplayCanvasProps {
   readonly markers: readonly PlayerMarker[];
   readonly projectiles: readonly ReplayProjectileRecord[];
   readonly projectileTrails: readonly ProjectileTrail[];
+  readonly bomb: ReplayFrameRecord['bomb'];
+  /** Fill the canvas with this region instead of the whole map. */
+  readonly focusBounds?: MapWorldBounds | null | undefined;
   readonly paths: readonly PlayerPath[];
   readonly engagements: readonly Engagement[];
   readonly distribution: HeatDistribution;
@@ -175,6 +212,8 @@ export function ReplayCanvas({
   markers,
   projectiles,
   projectileTrails,
+  bomb,
+  focusBounds,
   paths,
   engagements,
   distribution,
@@ -203,6 +242,11 @@ export function ReplayCanvas({
     legend.push({ id: 'heat', label: <Trans>热力叠加</Trans>, glyph: 'swatch', tone: 'accent' });
   }
   if (layers.utilities) legend.push({ id: 'utilities', label: <Trans>投掷物与范围示意</Trans>, glyph: 'dashed', tone: 'accent' });
+  const shownBomb = layers.bomb ? bomb : null;
+  if (shownBomb !== null) {
+    const phase = bombPhase(shownBomb.state);
+    legend.push({ id: 'bomb', label: bombLabel(phase), glyph: 'swatch', tone: BOMB_TONE[phase] });
+  }
 
   return (
     <MapCanvas
@@ -210,6 +254,7 @@ export function ReplayCanvas({
       mapName={mapName}
       basemap={basemap}
       overviewTransform={overviewTransform}
+      focusBounds={focusBounds}
       label={label}
       status={status}
       className={className}
@@ -252,6 +297,7 @@ export function ReplayCanvas({
             onSelectEngagement={onSelectEngagement}
           />
           {layers.utilities ? <ReplayUtilityLayer projection={projection} projectiles={projectiles} trails={projectileTrails} /> : null}
+          {shownBomb === null ? null : <ReplayBombMarker projection={projection} bomb={shownBomb} />}
           <PlayerLayer
             projection={projection}
             markers={markers}
@@ -262,6 +308,38 @@ export function ReplayCanvas({
         </>
       )}
     </MapCanvas>
+  );
+}
+
+const BOMB_TONE = { planted: 'fail', defused: 'ok', exploded: 'muted' } as const;
+const BOMB_FILL: Record<BombPhase, string> = { planted: 'fill-fail', defused: 'fill-ok', exploded: 'fill-neutral-400' };
+
+function bombLabel(phase: BombPhase): string {
+  if (phase === 'defused') return t`C4 已拆除`;
+  if (phase === 'exploded') return t`C4 已爆炸`;
+  return t`C4 已安放`;
+}
+
+/** A diamond, so the device is never mistaken for one of the square players. */
+export function ReplayBombMarker({ projection, bomb }: {
+  readonly projection: MapCanvasProjection;
+  readonly bomb: NonNullable<ReplayFrameRecord['bomb']>;
+}) {
+  const scale = projection.annotationScale;
+  const half = 14 * scale;
+  const point = pinToWindow(projection, { x: bomb.position[0], y: bomb.position[1] }, half);
+  const phase = bombPhase(bomb.state);
+  return (
+    <g role="img" aria-label={bombLabel(phase)} data-layer="bomb" data-bomb-phase={phase} pointerEvents="none">
+      <title>{bombLabel(phase)}</title>
+      <polygon
+        points={`${point.x},${point.y - half} ${point.x + half},${point.y} ${point.x},${point.y + half} ${point.x - half},${point.y}`}
+        className={`${BOMB_FILL[phase]} stroke-bg`}
+        strokeWidth={1.5}
+        vectorEffect="non-scaling-stroke"
+      />
+      <text x={point.x} y={point.y} textAnchor="middle" dominantBaseline="central" fontSize={11 * scale} className="fill-bg">C4</text>
+    </g>
   );
 }
 

@@ -10,7 +10,12 @@ import { describe, expect, it } from 'vitest';
 
 import type { ReplayFrameRecord, ReplayPayload } from '../../shared/desktop/dto';
 import {
+  FOLLOW_HALF_SPAN,
+  LEVEL_HEIGHT,
   PATH_SAMPLE_LIMIT,
+  bombPhase,
+  heightLevel,
+  playerFocusBounds,
   buildEngagements,
   buildPlayerTracks,
   clampTick,
@@ -304,5 +309,33 @@ describe('normaliseSide', () => {
     // A team letter is not a side: sides swap at the half and the letter does not.
     expect(normaliseSide('A')).toBeUndefined();
     expect(normaliseSide('')).toBeUndefined();
+  });
+});
+
+describe('playerFocusBounds', () => {
+  it('keeps the window where a player fell, and gives the whole map back for a stranger', () => {
+    const frame = REPLAY_FRAMES[7]!;
+    const dead = frame.players.find((player) => !player.alive)!;
+    const [x, y] = dead.position;
+    expect(playerFocusBounds(frame, dead.id)).toEqual({
+      minimum: { x: x - FOLLOW_HALF_SPAN, y: y - FOLLOW_HALF_SPAN },
+      maximum: { x: x + FOLLOW_HALF_SPAN, y: y + FOLLOW_HALF_SPAN },
+    });
+    expect(playerFocusBounds(frame, 'nobody')).toBeNull();
+    expect(playerFocusBounds(null, dead.id)).toBeNull();
+  });
+});
+
+describe('heightLevel', () => {
+  it('ignores uneven ground and names another level', () => {
+    expect(heightLevel(LEVEL_HEIGHT, 0)).toBeNull();
+    expect(heightLevel(LEVEL_HEIGHT + 1, 0)).toBe('above');
+    expect(heightLevel(-LEVEL_HEIGHT - 1, 0)).toBe('below');
+  });
+});
+
+describe('bombPhase', () => {
+  it('names the three states the parser records', () => {
+    expect(['planted', 'defused', 'exploded'].map(bombPhase)).toEqual(['planted', 'defused', 'exploded']);
   });
 });

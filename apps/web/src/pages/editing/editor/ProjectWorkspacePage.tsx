@@ -131,12 +131,13 @@ import type {
   MediaAsset,
   TimelineClip,
   TimelineTrack,
+  ReplayFrameRecord,
 } from '../../../shared/desktop/dto';
 import type { ActivityItem } from '../../../shared/desktop/viewModels';
 import { deliveryDecisionToolCallId } from '../../../shared/desktop/deliveryReview';
 import { RouteLink } from '../../shared/navigation/RouteLink';
 import { RecordingConfirmDialog } from './RecordingConfirmDialog';
-import { PlayerLayer } from '../../../domain/map/ReplayCanvas';
+import { PlayerLayer, ReplayBombMarker } from '../../../domain/map/ReplayCanvas';
 import { buildPlayerTracks, clampTick, frameIndexAtTick, playerMarkers, sliceReplay, type PlayerMarker } from '../../../domain/map/replayModel';
 
 const AgentPanel = lazy(() => import('../../../domain/editing/ProjectAgentPanel').then((module) => ({ default: module.AgentPanel })));
@@ -161,6 +162,7 @@ interface TacticalScene {
   readonly status: 'ready' | 'empty';
   readonly tracks: ReturnType<typeof buildPlayerTracks>['paths'];
   readonly markers: readonly PlayerMarker[];
+  readonly bomb: ReplayFrameRecord['bomb'];
   readonly tick: number;
 }
 
@@ -2108,9 +2110,10 @@ const TacticalPreview = memo(function TacticalPreview({ selected, timelineTimeSe
       status: 'ready',
       tracks,
       markers,
+      bomb: replaySlice?.frames[frameIndex]?.bomb ?? null,
       tick: presentedReplayTick,
     };
-  }, [demo.isPending, intent, mapName, markers, presentedReplayTick, radar.data?.transform, radar.isPending, radarSrc, replay.isPending, selected, tracks]);
+  }, [demo.isPending, intent, mapName, markers, presentedReplayTick, radar.data?.transform, radar.isPending, radarSrc, replay.isPending, replaySlice, frameIndex, selected, tracks]);
   const [displayed, setDisplayed] = useState<TacticalScene | null>(null);
   const [mountedRadarSources, setMountedRadarSources] = useState<readonly string[]>([]);
   const [failedRadarSources, setFailedRadarSources] = useState<readonly string[]>([]);
@@ -2172,6 +2175,7 @@ const TacticalPreview = memo(function TacticalPreview({ selected, timelineTimeSe
   const renderTacticalLayers = useCallback((projection: MapCanvasProjection) => displayed === null ? null : (
     <>
       <PathLayer projection={projection} paths={displayed.tracks} selectedPlayerId={displayed.selectedPlayerId} />
+      {displayed.bomb === null ? null : <ReplayBombMarker projection={projection} bomb={displayed.bomb} />}
       <PlayerLayer projection={projection} markers={displayed.markers} selectedPlayerId={displayed.selectedPlayerId} />
     </>
   ), [displayed]);

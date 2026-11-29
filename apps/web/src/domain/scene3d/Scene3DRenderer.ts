@@ -1,6 +1,6 @@
 /** Loaded only by the mounted 3D viewport. No React or independent playback clock. */
 import {
-  AmbientLight, Box3, BufferAttribute, BufferGeometry, CameraHelper, CapsuleGeometry, CircleGeometry,
+  AmbientLight, Box3, BoxGeometry, BufferAttribute, BufferGeometry, CameraHelper, CapsuleGeometry, CircleGeometry,
   Color, DirectionalLight, DoubleSide, Group, Line, LineBasicMaterial, LineSegments, Mesh,
   MeshBasicMaterial, MeshLambertMaterial, PerspectiveCamera, Plane, Raycaster, Scene,
   Sphere, SphereGeometry, TorusGeometry, Vector2, Vector3, WebGLRenderer,
@@ -9,13 +9,14 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 
 import type { MapGeometry } from '../../data/mapGeometryBinary';
 import type { ReplayFrameRecord, ReplayPlayerRecord } from '../../shared/desktop/dto';
-import { interpolateReplayFrame, projectileTrails } from '../map/replayModel';
+import { bombPhase, interpolateReplayFrame, projectileTrails } from '../map/replayModel';
 import { cameraPathSegments, cameraPoseHasIssue, cameraSampleAtTick, cameraView, cameraViewport, cutawayHeight, playerDirection, sourcePoint, verticalFov } from './sceneMath';
 import type { Scene3DState } from './types';
 
 const MAX_TRAIL_POINTS = 128;
 const BODY_RADIUS = 12;
 const BODY_HEIGHT = 64;
+const BOMB_SIZE = [16, 6, 11] as const;
 
 interface Actor {
   readonly group: Group;
@@ -44,6 +45,7 @@ export class Scene3DRenderer {
   private readonly flying = new MeshBasicMaterial();
   private readonly smoke = new MeshBasicMaterial({ transparent: true, opacity: 0.2, depthWrite: false });
   private readonly fire = new MeshBasicMaterial({ transparent: true, opacity: 0.4, depthWrite: false, side: DoubleSide });
+  private readonly bombMaterials = { planted: new MeshBasicMaterial(), defused: new MeshBasicMaterial(), exploded: new MeshBasicMaterial() };
   private readonly headingMaterial = new LineBasicMaterial({ transparent: true, opacity: 0.8 });
   private readonly trailMaterial = new LineBasicMaterial({ transparent: true, opacity: 0.8 });
   private readonly pathMaterial = new LineBasicMaterial({ vertexColors: true });
@@ -55,6 +57,10 @@ export class Scene3DRenderer {
   private readonly ringGeometry = new TorusGeometry(18, 1.8, 4, 24);
   private readonly sphere = new SphereGeometry(1, 16, 10);
   private readonly disc = new CircleGeometry(1, 32);
+  private readonly box = new BoxGeometry(...BOMB_SIZE);
+  private readonly bombBody = new Mesh(this.box, this.bombMaterials.planted);
+  /** Finds the device from an overview camera; never part of the shot itself. */
+  private readonly bombRing = new Mesh(this.ringGeometry, this.bombMaterials.planted);
   private readonly actors = new Map<string, Actor>();
   private readonly utilities = new Map<string, Utility>();
   private readonly trails = new Map<string, Line<BufferGeometry, LineBasicMaterial>>();
@@ -98,7 +104,10 @@ export class Scene3DRenderer {
     this.renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5));
     this.renderer.localClippingEnabled = true;
     this.light.position.set(0.4, 1, 0.6);
-    this.scene.add(this.ambient, this.light, this.frustum);
+    this.bombRing.rotation.x = Math.PI / 2;
+    this.bombRing.scale.setScalar(2.5);
+    this.bombBody.visible = this.bombRing.visible = false;
+    this.scene.add(this.ambient, this.light, this.frustum, this.bombBody, this.bombRing);
     this.frustum.visible = false;
     this.camera.position.set(800, 1_000, 800);
     this.controls = new OrbitControls(this.camera, canvas);
@@ -138,6 +147,7 @@ export class Scene3DRenderer {
     this.state = state;
     if (previous?.frames !== state.frames || previous.mode !== state.mode || previous.selectedPlayerId !== state.selectedPlayerId
       || previous.cutaway !== state.cutaway || previous.showPlayers !== state.showPlayers || previous.showUtilities !== state.showUtilities
+      || previous.showBomb !== state.showBomb
       || previous.cameraSamples !== state.cameraSamples || previous.cameraAspectRatio !== state.cameraAspectRatio
       || previous.cameraDiagnostics !== state.cameraDiagnostics) this.dirty = true;
     if (previous?.frames !== state.frames) this.framed = false;
@@ -161,7 +171,7 @@ export class Scene3DRenderer {
       this.camera.updateProjectionMatrix();
     }
     if (previous?.frames !== state.frames || previous.showPlayers !== state.showPlayers || previous.showUtilities !== state.showUtilities
-      || previous.cameraSamples !== state.cameraSamples) this.lastTick = NaN;
+      || previous.showBomb !== state.showBomb || previous.cameraSamples !== state.cameraSamples) this.lastTick = NaN;
   }
 
   /** A previously presented pool slot keeps its actual framebuffer unchanged. */
@@ -225,6 +235,9 @@ export class Scene3DRenderer {
     this.bodyB.color.copy(color('--color-team-b'));
     this.marker.color.copy(color('--color-on-media'));
     this.flying.color.copy(color('--color-on-media'));
+    this.bombMaterials.planted.color.copy(color('--color-fail'));
+    this.bombMaterials.defused.color.copy(color('--color-ok'));
+    this.bombMaterials.exploded.color.copy(color('--color-neutral-400'));
     this.smoke.color.copy(color('--color-neutral-400'));
     this.fire.color.copy(color('--color-warn'));
     this.headingMaterial.color.copy(color('--color-on-media'));
@@ -332,6 +345,18 @@ export class Scene3DRenderer {
     for (const [id, line] of this.trails) if (!activeTrails.has(id)) { this.scene.remove(line); line.geometry.dispose(); this.trails.delete(id); }
   }
 
+  private updateBomb(state: Scene3DState): void {
+    const bomb = state.showBomb ? this.frame?.bomb ?? null : null;
+    this.bombBody.visible = bomb !== null;
+    this.bombRing.visible = bomb !== null && state.mode !== 'camera';
+    if (bomb === null) return;
+    const material = this.bombMaterials[bombPhase(bomb.state)];
+    this.bombBody.material = this.bombRing.material = material;
+    this.bombBody.position.fromArray(sourcePoint(bomb.position));
+    this.bombRing.position.copy(this.bombBody.position).y += 2;
+    this.bombBody.position.y += BOMB_SIZE[1] / 2;
+  }
+
   private updateCamera(state: Scene3DState, tick: number): boolean {
     this.controls.enabled = state.mode !== 'camera';
     if (this.path !== null) this.path.visible = state.mode !== 'camera';
@@ -399,6 +424,7 @@ export class Scene3DRenderer {
       this.frame = interpolateReplayFrame(state.frames, tick, state.tickRate);
       this.updateActors(state);
       this.updateUtilities(state, tick);
+      this.updateBomb(state);
     }
     if (!this.framed && (this.frame !== null || this.path !== null || this.mapMesh !== null)) this.resetView();
     if (!this.updateCamera(state, tick)) return;
@@ -465,8 +491,8 @@ export class Scene3DRenderer {
     this.mapMesh?.geometry.dispose(); this.path?.geometry.dispose();
     for (const actor of this.actors.values()) actor.heading.geometry.dispose();
     for (const trail of this.trails.values()) trail.geometry.dispose();
-    for (const geometry of [this.capsule, this.ringGeometry, this.sphere, this.disc]) geometry.dispose();
-    for (const material of [this.solid, this.bodyA, this.bodyB, this.marker, this.flying, this.smoke, this.fire, this.headingMaterial, this.trailMaterial, this.pathMaterial]) material.dispose();
+    for (const geometry of [this.capsule, this.ringGeometry, this.sphere, this.disc, this.box]) geometry.dispose();
+    for (const material of [this.solid, this.bodyA, this.bodyB, this.marker, this.flying, this.smoke, this.fire, this.headingMaterial, this.trailMaterial, this.pathMaterial, ...Object.values(this.bombMaterials)]) material.dispose();
     this.scene.clear(); this.actors.clear(); this.utilities.clear(); this.trails.clear();
     this.renderer.dispose(); this.renderer.forceContextLoss();
   }

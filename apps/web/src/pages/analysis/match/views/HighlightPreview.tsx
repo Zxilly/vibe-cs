@@ -45,7 +45,7 @@ const NO_HEAT: HeatDistribution = {
   maxWeight: 0,
 };
 
-const PREVIEW_LAYERS = { players: true, paths: true, kills: false, heat: false, utilities: true } as const;
+const PREVIEW_LAYERS = { players: true, paths: true, kills: false, heat: false, utilities: true, bomb: true } as const;
 
 export function HighlightPreview({
   demoId,
@@ -125,6 +125,7 @@ export function HighlightPreview({
         markers={markers}
         projectiles={presentation?.projectiles ?? []}
         projectileTrails={utilityTrails}
+        bomb={presentation?.bomb ?? null}
         paths={paths}
         engagements={[]}
         distribution={NO_HEAT}

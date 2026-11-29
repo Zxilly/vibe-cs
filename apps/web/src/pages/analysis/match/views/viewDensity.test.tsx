@@ -121,9 +121,10 @@ describe('density · 回放 with a whole match in the stream', () => {
       <ReplayCanvas
         mapName="de_mirage"
         label="density"
-        layers={{ players: true, paths: true, kills: true, heat: true, utilities: true }}
+        layers={{ players: true, paths: true, kills: true, heat: true, utilities: true, bomb: true }}
         projectiles={[]}
         projectileTrails={[]}
+        bomb={null}
         markers={playerMarkers(frames[frames.length - 1] ?? null)}
         paths={tracks.paths}
         engagements={[]}

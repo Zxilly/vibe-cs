@@ -55,7 +55,7 @@ export async function mockReplayBinary(source: ReplaySource): Promise<ArrayBuffe
     return index;
   };
   source.players.forEach((player) => { intern(player.steam_id); intern(player.name); });
-  intern('awp'); intern('ak47'); intern('smoke');
+  intern('awp'); intern('ak47'); intern('smoke'); intern('planted');
   source.rounds.forEach((round) => { intern(`mock-flight:${round.number}`); intern(`mock-smoke:${round.number}`); });
   const writer = new Writer();
   writer.json({ state: 'generated', key: null, bytes: 0, generated_at: null, repaired: false, reason: null });
@@ -69,6 +69,7 @@ export async function mockReplayBinary(source: ReplaySource): Promise<ArrayBuffe
   writer.u32(ticks.length);
   const playerPositions = source.players.map(() => [0, 0, 0]);
   const projectilePositions = new Map<number, number[]>();
+  const bombPosition = [0, 0, 0];
   for (const tick of ticks) {
     writer.u32(tick); writer.u8(source.players.length);
     source.players.forEach((player, index) => {
@@ -93,7 +94,9 @@ export async function mockReplayBinary(source: ReplaySource): Promise<ArrayBuffe
       writer.position(flying ? [-700 + 300 * fraction, -850 + 250 * fraction, 32 + Math.sin(fraction * Math.PI) * 180] : [-400, -600, 0], previous);
       writer.f32(flying ? Number.NaN : 144); writer.u32(flying ? throwTick : detonateTick); writer.u32(flying ? detonateTick - 1 : expires);
     }
-    writer.u8(0);
+    const planted = round !== undefined && tick >= round.start_tick + Math.round(source.tick_rate * 12);
+    writer.u8(planted ? 1 : 0);
+    if (planted) { writer.position([-700, -780, 0], bombPosition); writer.u16(intern('planted')); writer.u16(0xffff); }
   }
   const payload = writer.finish();
   const stream = new ReadableStream<Uint8Array<ArrayBuffer>>({ start(controller) { controller.enqueue(payload); controller.close(); } });

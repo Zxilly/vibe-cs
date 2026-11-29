@@ -15,5 +15,6 @@ export interface Scene3DState {
   readonly cameraDiagnostics: readonly CameraPoseDiagnostic[] | null;
   readonly showPlayers: boolean;
   readonly showUtilities: boolean;
+  readonly showBomb: boolean;
   readonly cutaway: boolean;
 }

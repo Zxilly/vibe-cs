@@ -34,10 +34,9 @@
  *
  * ── What the artboard asks for and the backend cannot answer ──────────────
  *
- *   · 投掷物与火 / C4 生命周期 are two of its six layer switches. The frames do
- *     carry projectiles and a bomb record, but `domain/map` has no layer for
- *     either and this phase may not add one. Neither switch is drawn — an inert
- *     checkbox is worse than an absent one.
+ *   · C4 生命周期 is one of its six layer switches. The frames record a bomb only
+ *     from the plant on, so the switch is 「C4 位置」 and claims no carrier or
+ *     drop: there is no observation to draw them from.
  *   · 跨比赛 (the third option of its top segment) is a cross-match heat map.
  *     `data/match.ts` is scoped to one demo; the cross-match view already
  *     exists at `/players/:id`.
@@ -87,6 +86,7 @@ import {
   projectileTrails,
   heatFloors,
   heatSamplesOf,
+  playerFocusBounds,
   playerMarkers,
   replayEventRows,
   roundBounds,
@@ -126,6 +126,7 @@ const DEFAULT_LAYERS: ReplayLayerVisibility = {
   kills: false,
   heat: false,
   utilities: true,
+  bomb: true,
 };
 
 /* ── shared In/Out range between ReplayBody and ReplayInspector ──────────── */
@@ -226,6 +227,7 @@ function ReplayBody({ demoId, context, updateContext, addToVideo }: MatchViewPro
   const [playing, setPlaying] = useState(false);
   const [rate, setRate] = useState(1);
   const [show3D, setShow3D] = useState(false);
+  const [followPlayer, setFollowPlayer] = useState(false);
   const [sceneMode, setSceneMode] = useState<Scene3DMode>('free');
   const [sceneCutaway, setSceneCutaway] = useState(false);
   const [sceneResetToken, setSceneResetToken] = useState(0);
@@ -274,6 +276,9 @@ function ReplayBody({ demoId, context, updateContext, addToVideo }: MatchViewPro
         ),
     [duels.engagements, effectivePlayerId],
   );
+
+  const focusBounds = useMemo(() => followPlayer ? playerFocusBounds(presentation, effectivePlayerId) : null,
+    [followPlayer, presentation, effectivePlayerId]);
 
   const calibration = useMemo(
     () => (mapName === null ? null : resolveMapCalibration(mapName, radar.data?.transform)),
@@ -397,6 +402,11 @@ function ReplayBody({ demoId, context, updateContext, addToVideo }: MatchViewPro
           {(analysis.data?.players ?? []).map((player) => <option key={player.id} value={player.id}>{player.name}</option>)}
         </NativeSelect>
         <Button size="sm" variant="ghost" aria-expanded={showLayers} onClick={() => setShowLayers((value) => !value)}><Trans>图层</Trans></Button>
+        {!show3D && (
+          <Checkbox size="sm" checked={followPlayer} disabled={effectivePlayerId === null} onChange={setFollowPlayer}>
+            <Trans>跟随所选选手</Trans>
+          </Checkbox>
+        )}
         {show3D && (
           <div className="ml-auto flex flex-wrap items-center gap-2" data-replay-3d-controls="">
             <span className="hidden text-xs text-neutral-600 lg:inline"><Trans>简化预览</Trans></span>
@@ -474,6 +484,9 @@ function ReplayBody({ demoId, context, updateContext, addToVideo }: MatchViewPro
               <Checkbox size="sm" checked={layers.utilities} onChange={(next) => setLayers((current) => ({ ...current, utilities: next }))}>
                 <Trans>投掷物与范围示意</Trans>
               </Checkbox>
+              <Checkbox size="sm" checked={layers.bomb} onChange={(next) => setLayers((current) => ({ ...current, bomb: next }))}>
+                <Trans>C4 位置</Trans>
+              </Checkbox>
             </div>
           </section>
 
@@ -548,6 +561,8 @@ function ReplayBody({ demoId, context, updateContext, addToVideo }: MatchViewPro
               markers={markers}
               projectiles={presentation?.projectiles ?? []}
               projectileTrails={utilityTrails}
+              bomb={presentation?.bomb ?? null}
+              focusBounds={focusBounds}
               paths={tracks.paths}
               engagements={focusedEngagements}
               distribution={distribution}
@@ -603,6 +618,7 @@ function ReplayBody({ demoId, context, updateContext, addToVideo }: MatchViewPro
                 onSelectPlayer={(playerId) => updateContext({ player: playerId })}
                 showPlayers={layers.players}
                 showUtilities={layers.utilities}
+                showBomb={layers.bomb}
                 showTopBar={false}
                 mode={sceneMode}
                 onModeChange={setSceneMode}

@@ -13,7 +13,7 @@ import type { Scene3DRenderer } from './Scene3DRenderer';
 import type { Scene3DMode, Scene3DState } from './types';
 
 export function Scene3DView({ mapName, frames, tick, tickRate, selectedPlayerId, onSelectPlayer,
-  cameraSamples = null, cameraAspectRatio = null, cameraDiagnostics = null, showPlayers = true, showUtilities = true, className, initialMode = 'free', readTick = null,
+  cameraSamples = null, cameraAspectRatio = null, cameraDiagnostics = null, showPlayers = true, showUtilities = true, showBomb = true, className, initialMode = 'free', readTick = null,
   onFramePresented, showControls = true, showTopBar, mode: controlledMode, onModeChange, cutaway: controlledCutaway, onCutawayChange, resetToken = 0, onRendererReadyChange,
   presented = true, active = true, frameStyle,
 }: {
@@ -29,6 +29,7 @@ export function Scene3DView({ mapName, frames, tick, tickRate, selectedPlayerId,
   readonly cameraDiagnostics?: readonly CameraPoseDiagnostic[] | null;
   readonly showPlayers?: boolean;
   readonly showUtilities?: boolean;
+  readonly showBomb?: boolean;
   readonly className?: string;
   readonly initialMode?: Scene3DMode;
   readonly onFramePresented?: (tick: number) => void;
@@ -57,7 +58,7 @@ export function Scene3DView({ mapName, frames, tick, tickRate, selectedPlayerId,
   const [rendererError, setRendererError] = useState<string | null>(null);
   const [rendererReady, setRendererReady] = useState(false);
   const readyCallback = useRef(onRendererReadyChange);
-  const inputs = useRef<Scene3DState>({ frames, tick, readTick, tickRate, selectedPlayerId, mode, cameraSamples, cameraAspectRatio, cameraDiagnostics, showPlayers, showUtilities, cutaway });
+  const inputs = useRef<Scene3DState>({ frames, tick, readTick, tickRate, selectedPlayerId, mode, cameraSamples, cameraAspectRatio, cameraDiagnostics, showPlayers, showUtilities, showBomb, cutaway });
   const map = useRef<MapGeometry | null>(geometry.isError ? null : geometry.data ?? null);
   const select = useRef(onSelectPlayer);
   const presentedCallback = useRef(onFramePresented);
@@ -74,9 +75,9 @@ export function Scene3DView({ mapName, frames, tick, tickRate, selectedPlayerId,
     presentedCallback.current = onFramePresented;
     readyCallback.current = onRendererReadyChange;
     geometryPending.current = mapName !== null && geometry.isPending;
-    inputs.current = { frames, tick, readTick, tickRate, selectedPlayerId, mode, cameraSamples, cameraAspectRatio, cameraDiagnostics, showPlayers, showUtilities, cutaway };
+    inputs.current = { frames, tick, readTick, tickRate, selectedPlayerId, mode, cameraSamples, cameraAspectRatio, cameraDiagnostics, showPlayers, showUtilities, showBomb, cutaway };
     controller.current?.setState(inputs.current);
-  }, [frames, tick, readTick, tickRate, selectedPlayerId, mode, cameraSamples, cameraAspectRatio, cameraDiagnostics, showPlayers, showUtilities, cutaway, onSelectPlayer, onFramePresented, onRendererReadyChange, mapName, geometry.isPending]);
+  }, [frames, tick, readTick, tickRate, selectedPlayerId, mode, cameraSamples, cameraAspectRatio, cameraDiagnostics, showPlayers, showUtilities, showBomb, cutaway, onSelectPlayer, onFramePresented, onRendererReadyChange, mapName, geometry.isPending]);
   useLayoutEffect(() => {
     map.current = geometry.isError ? null : geometry.data ?? null;
     controller.current?.setGeometry(map.current);

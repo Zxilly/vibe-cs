@@ -66,7 +66,7 @@ export type DesktopClient = Pick<
   | 'storageStatus'
   | 'getHlaeStatus'
   | 'mapGeometryCache'
-  | 'getMapGeometryBinary'
+  | 'getMapSceneBinary'
   | 'clearMapGeometryCache'
   | 'prepareManagedHlae'
   | 'recoveryStatus'

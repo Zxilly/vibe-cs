@@ -10,6 +10,11 @@ describe('canonical query keys', () => {
     expect(isKeyPrefixOf(detail, qk.projects.editLease('project-1'))).toBe(true);
   });
 
+  it('keeps map scenes clear of what a config save invalidates', () => {
+    expect(isKeyPrefixOf(qk.config.all, qk.maps.scene('de_mirage'))).toBe(false);
+    expect(isKeyPrefixOf(qk.maps.scenes(), qk.maps.scene('de_mirage'))).toBe(true);
+  });
+
   it('contains no retired Plan, Montage, or Editor namespace', () => {
     expect(Object.values(QUERY_NAMESPACE)).not.toContain('plans');
     expect(Object.values(QUERY_NAMESPACE)).not.toContain('montage');

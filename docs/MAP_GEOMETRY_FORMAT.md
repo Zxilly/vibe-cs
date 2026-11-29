@@ -1,8 +1,11 @@
 # VMAP map geometry
 
-VMAP is the local cache and browser transport for Vibe CS's simplified Source 2
-world geometry. The implementation is `crates/source-assets/src/geometry_binary.rs`.
-It contains locally extracted collision geometry, never bundled game assets.
+VMAP is the local cache of Vibe CS's simplified Source 2 world geometry, read
+by the Rust camera diagnostics only. The implementation is
+`crates/source-assets/src/geometry_binary.rs`. It contains locally extracted
+collision geometry, never bundled game assets. The 3D preview does not use it:
+it draws the textured `VMSC` map scene
+(`crates/source-assets/src/map_scene/format.rs`).
 
 Coordinates remain Source game units, with Z up. Each component is rounded to
 1/16 unit before welding. Decoding restores `f32` vertices and `u32` triangle
@@ -47,8 +50,7 @@ The decompressed payload consists of canonical unsigned base-128 varints:
    oppositely oriented inner shells that represent cavities.
 
 Both group counts are bounded by the included shape count. The native runtime
-uses this membership for solid-interior queries. The browser validates it,
-then retains only the vertex/index render arrays.
+uses this membership for solid-interior queries.
 
 Zigzag decoding is `(value >> 1) ^ -(value & 1)`. Each varint uses at most five
 bytes; its fifth byte must be at most 15. Overlong encodings are rejected.
@@ -91,39 +93,36 @@ system file caches can still be warm.
 
 ## Application cache and routes
 
-The runtime stores each map below `app-data/map-geometry/<map>/`. The filename
-is a SHA-256 key over the extraction/format revision, canonical installation
-path, VPK byte length and nanosecond modification time. A changed package is
-rebuilt on its next geometry request. Publication is atomic; obsolete files
-for that map are retired only after a replacement is complete. Directory
-capabilities prevent reads, writes and cleanup from following cache junctions
-into unrelated files. Damaged content is checked and regenerated on load.
+The runtime stores both generated files of a map below
+`app-data/map-geometry/<map>/`: `<key>.vmap` for camera diagnostics and
+`<key>.vmsc` for the 3D preview. A VMAP key is a SHA-256 over the
+extraction/format revision and the map package's canonical path, byte length and
+nanosecond modification time. A scene key covers the scene revision and the same
+three facts of every package the scene is read from, in search order: the map,
+its official addon, `csgo/pak01_dir.vpk` and `core/pak01_dir.vpk`. A changed,
+added or removed package is rebuilt on the next request. Publication is atomic
+and re-checks the key first; obsolete files of the same extension for that map
+are retired only after a replacement is complete. Directory capabilities prevent
+reads, writes and cleanup from following cache junctions into unrelated files.
+Damaged content is checked and regenerated on load.
 
 These are internal application-dispatcher routes, carried through Tauri IPC:
 
 - `GET /api/source-assets/map-geometry`: generated cache file count and total
   bytes, independent of the current CS2 installation.
-- `GET /api/source-assets/map-geometry/<map>`: a verified VMAP, generated when
-  missing or stale. MIME is `application/vnd.vibe-cs.map-geometry`; `no-store`
-  prevents a browser HTTP cache from hiding package updates.
+- `GET /api/source-assets/map-scene/<map>`: a verified `VMSC` scene of at most
+  256 MiB, generated when missing or stale; the first generation can take tens of
+  seconds. MIME is `application/vnd.vibe-cs.map-scene`; `no-store` prevents a
+  browser HTTP cache from hiding package updates. A map whose installed content
+  cannot give a scene, or whose scene would exceed the limit, answers 503.
 - `DELETE /api/source-assets/map-geometry`: clear generated disk files and the
   resident camera BVH. Returns 204 when complete. The next consumer regenerates
-  the map automatically.
+  what it needs.
 
 Settings expose only usage and one cleanup action. Cache inspection does not
-extract maps. Cleanup shares the generation lock, including when a requesting
-view closes during extraction; workers cannot publish old data after cleanup.
-Only generated VMAP files are removed, with directory junctions skipped and
-file identities verified. The complete payload, checksum and indices are
-validated before serving cached bytes.
-
-The browser decodes VMAP only in `data/mapGeometryBinary.ts`, yielding a
-`Float32Array` of XYZ positions and a `Uint32Array` of triangle indices.
-`data/mapGeometry.ts` owns query caching and cleanup invalidation. Active views
-retain their presented mesh until it is needed again rather than immediately
-recreating a just-cleared cache. Changes to CS2 configuration invalidate both
-cache usage and geometry queries. Typed arrays
-skip JSON structural sharing and unused map data expires after one minute.
-
-The development map is an original floor/wall/boxes fixture generated through
-the Rust production extractor; see `crates/source-assets/tests/fixtures/README.md`.
+extract maps and does not wait for a generation in progress. VMAP and scene
+generation hold separate locks, so a scene build does not delay camera queries.
+Cleanup takes both, including when a requesting view closes during extraction;
+workers cannot publish old data after cleanup. Only generated `.vmap` and
+`.vmsc` files are removed, with directory junctions skipped and file identities
+verified.

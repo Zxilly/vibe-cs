@@ -11,9 +11,9 @@ describe('map geometry cache settings', () => {
     const clear = vi.fn(() => new Promise<void>((resolve) => { finish = resolve; }));
     const generate = vi.fn();
     renderPage({ element: <MapGeometrySettings />, client: {
-      mapGeometryCache: async () => summary, clearMapGeometryCache: clear, getMapGeometryBinary: generate,
+      mapGeometryCache: async () => summary, clearMapGeometryCache: clear, getMapSceneBinary: generate,
     } });
-    await screen.findByText(/已缓存 2 份地图/);
+    await screen.findByText(/已缓存 2 个地图文件/);
     fireEvent.click(screen.getByRole('button', { name: '清理缓存' }));
     await waitFor(() => expect(clear).toHaveBeenCalledTimes(1));
     expect((screen.getByRole('button', { name: '正在清理…' }) as HTMLButtonElement).disabled).toBe(true);
@@ -39,7 +39,7 @@ describe('map geometry cache settings', () => {
     renderPage({ element: <MapGeometrySettings />, client: {
       mapGeometryCache: async () => ({ files: 1, bytes: 2048 }), clearMapGeometryCache: clear,
     } });
-    await screen.findByText(/已缓存 1 份地图/);
+    await screen.findByText(/已缓存 1 个地图文件/);
     fireEvent.click(screen.getByRole('button', { name: '清理缓存' }));
     await screen.findByText(/缓存未能完全清理/);
     await waitFor(() => expect((screen.getByRole('button', { name: '清理缓存' }) as HTMLButtonElement).disabled).toBe(false));

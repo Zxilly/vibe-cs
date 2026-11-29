@@ -1,5 +1,4 @@
 import type { CameraPoseDiagnostic, CameraSample } from '../../shared/desktop/dto';
-import { MAP_GEOMETRY_QUANTIZATION } from '../../data/mapGeometryBinary';
 
 export type Point3 = readonly [number, number, number];
 
@@ -46,9 +45,12 @@ export function verticalFov(sourceFov: number): number {
   return 2 * Math.atan(Math.tan(sourceFov * Math.PI / 360) * 3 / 4) * 180 / Math.PI;
 }
 
-/** Never bisect a horizontal VMAP surface at exactly its quantized height. */
-export function cutawayHeight(footHeight: number, headHeight: number): number {
-  return (Math.floor((footHeight + headHeight + 8) * MAP_GEOMETRY_QUANTIZATION) - 0.5) / MAP_GEOMETRY_QUANTIZATION;
+/**
+ * Horizontal map surfaces lie exactly on the scene's quantisation levels. Cut
+ * halfway between two levels so that none of them is bisected into noise.
+ */
+export function cutawayHeight(footHeight: number, headHeight: number, gridOrigin: number, gridStep: number): number {
+  return gridOrigin + (Math.floor((footHeight + headHeight + 8 - gridOrigin) / gridStep) - 0.5) * gridStep;
 }
 
 /** Converts a supplied Rust pose. No campath interpolation occurs in the browser. */

@@ -117,6 +117,7 @@ export const QUERY_NAMESPACE = {
   outputs: 'outputs',
   projects: 'projects',
   config: 'config',
+  maps: 'maps',
   sessions: 'sessions',
   recording: 'recording',
   media: 'media',
@@ -321,10 +322,18 @@ export const qk = {
     storage: () => [QUERY_NAMESPACE.config, 'storage'] as const,
     hlae: () => [QUERY_NAMESPACE.config, 'hlae'] as const,
     mapGeometryCache: () => [QUERY_NAMESPACE.config, 'map-geometry-cache'] as const,
-    mapGeometries: () => [QUERY_NAMESPACE.config, 'map-geometry'] as const,
-    mapGeometry: (map: string) => [QUERY_NAMESPACE.config, 'map-geometry', map] as const,
     recovery: () => [QUERY_NAMESPACE.config, 'recovery'] as const,
     runtime: () => [QUERY_NAMESPACE.config, 'runtime'] as const,
+  },
+
+  /**
+   * The textured map scenes of the 3D preview. Not under `config`: one is up to
+   * 256 MiB, and saving the configuration must not move it again. Clearing the
+   * map cache invalidates `scenes()`.
+   */
+  maps: {
+    scenes: () => [QUERY_NAMESPACE.maps, 'scene'] as const,
+    scene: (map: string) => [QUERY_NAMESPACE.maps, 'scene', map] as const,
   },
 
   /** Reserved for phase 3e (§4.5). No hooks yet — the model is not settled. */

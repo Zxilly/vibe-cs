@@ -5,16 +5,17 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { DesktopClientProvider, type DesktopClient } from '../../data/desktopClient';
 import { qk } from '../../data/keys';
 import { createTestQueryClient } from '../../data/test/renderDataHook';
+import { mockMapScene } from '../../dev/mockMapScene';
 import type { ReplayFrameRecord } from '../../shared/desktop/dto';
 import { renderInteractive } from '../../test/render';
 import { Scene3DView } from './Scene3DView';
 
-const renderer = vi.hoisted(() => ({ create: vi.fn(), setState: vi.fn(), setGeometry: vi.fn(), resetView: vi.fn(), dispose: vi.fn() }));
+const renderer = vi.hoisted(() => ({ create: vi.fn(), setState: vi.fn(), setMap: vi.fn(), resetView: vi.fn(), dispose: vi.fn() }));
 vi.mock('./Scene3DRenderer', () => ({ Scene3DRenderer: class {
   constructor(_canvas: HTMLCanvasElement, _select: unknown, _lost: unknown, presented: (tick: number) => void) { renderer.create(presented); }
   setState = renderer.setState;
   setPresentationHeld() {}
-  setGeometry = renderer.setGeometry;
+  setMap = renderer.setMap;
   resetView = renderer.resetView;
   dispose = renderer.dispose;
 } }));
@@ -28,7 +29,7 @@ beforeEach(() => vi.resetAllMocks());
 afterEach(cleanup);
 
 function tree(tick = 100, cameraAspectRatio: number | null = null) {
-  return <DesktopClientProvider client={{ getMapGeometryBinary: vi.fn().mockRejectedValue(new Error('CS2 unavailable')) } as unknown as DesktopClient}>
+  return <DesktopClientProvider client={{ getMapSceneBinary: vi.fn().mockRejectedValue(new Error('CS2 unavailable')) } as unknown as DesktopClient}>
     <Scene3DView mapName="de_mirage" frames={FRAMES} tick={tick} tickRate={64} selectedPlayerId="player" cameraAspectRatio={cameraAspectRatio} />
   </DesktopClientProvider>;
 }
@@ -53,7 +54,7 @@ it('updates the recording aperture without replacing the renderer or resetting i
 
 it('reports a presented frame only from the renderer and ignores callbacks after disposal', async () => {
   const presented = vi.fn();
-  const view = renderInteractive(<DesktopClientProvider client={{ getMapGeometryBinary: vi.fn().mockRejectedValue(new Error('no map')) } as unknown as DesktopClient}>
+  const view = renderInteractive(<DesktopClientProvider client={{ getMapSceneBinary: vi.fn().mockRejectedValue(new Error('no map')) } as unknown as DesktopClient}>
     <Scene3DView mapName="de_mirage" frames={FRAMES} tick={100} tickRate={64} selectedPlayerId="player" onFramePresented={presented} />
   </DesktopClientProvider>);
   await screen.findByText('地图暂不可用，当前仅显示选手与镜头。');
@@ -67,11 +68,42 @@ it('reports a presented frame only from the renderer and ignores callbacks after
   expect(presented).toHaveBeenCalledTimes(1);
 });
 
-it('retains the 3D player scene when map geometry is unavailable', async () => {
+it('does not report frames drawn before the map scene arrived', async () => {
+  let deliver!: (bytes: ArrayBuffer) => void;
+  const getMapSceneBinary = vi.fn(() => new Promise<ArrayBuffer>((resolve) => { deliver = resolve; }));
+  const presented = vi.fn();
+  renderInteractive(<DesktopClientProvider client={{ getMapSceneBinary } as unknown as DesktopClient}>
+    <Scene3DView mapName="de_mirage" frames={FRAMES} tick={100} tickRate={64} selectedPlayerId="player" onFramePresented={presented} />
+  </DesktopClientProvider>);
+  await waitFor(() => expect(renderer.create).toHaveBeenCalledTimes(1));
+  const rendered = renderer.create.mock.calls[0]![0] as (tick: number) => void;
+  // The renderer already draws players; a preview pool slot must not show that.
+  rendered(100);
+  expect(presented).not.toHaveBeenCalled();
+
+  await act(async () => deliver(mockMapScene()));
+  await waitFor(() => expect(renderer.setMap).toHaveBeenLastCalledWith(expect.objectContaining({ batches: expect.any(Array) })));
+  rendered(100);
+  expect(presented).toHaveBeenCalledExactlyOnceWith(100);
+});
+
+it('says that the map is loading where no status bar does, until it arrives', async () => {
+  let deliver!: (bytes: ArrayBuffer) => void;
+  const getMapSceneBinary = vi.fn(() => new Promise<ArrayBuffer>((resolve) => { deliver = resolve; }));
+  // A preview pool slot that is the transport target but has no frame yet.
+  renderInteractive(<DesktopClientProvider client={{ getMapSceneBinary } as unknown as DesktopClient}>
+    <Scene3DView mapName="de_mirage" frames={FRAMES} tick={100} tickRate={64} selectedPlayerId="player" showControls={false} presented={false} active />
+  </DesktopClientProvider>);
+  expect((await screen.findByText('正在加载地图…')).closest('[role="status"]')).toBeTruthy();
+  await act(async () => deliver(mockMapScene()));
+  await waitFor(() => expect(screen.queryByText('正在加载地图…')).toBeNull());
+});
+
+it('retains the 3D player scene when the map is unavailable', async () => {
   renderInteractive(tree());
   expect(await screen.findByText('地图暂不可用，当前仅显示选手与镜头。')).toBeTruthy();
   expect(screen.getByRole('application')).toBeTruthy();
-  expect(renderer.setGeometry).toHaveBeenCalledWith(null);
+  expect(renderer.setMap).toHaveBeenCalledWith(null);
   expect(renderer.setState).toHaveBeenCalledWith(expect.objectContaining({ frames: FRAMES }));
 });
 
@@ -86,14 +118,14 @@ it('retries a failed graphics context with a new canvas rather than reusing the 
   expect(screen.queryByRole('alert')).toBeNull();
 });
 
-it('removes an old cached mesh when refreshing that map fails', async () => {
+it('removes an old cached map when refreshing it fails', async () => {
   const client = createTestQueryClient();
-  const map = { positions: new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0]), indices: new Uint32Array([0, 1, 2]), includedShapes: 1, excludedShapes: 0 };
-  client.setQueryData(qk.config.mapGeometry('de_mirage'), map);
+  const map = { origin: [0, 0, 0], step: [1, 1, 1], textures: [], materials: [], batches: [] };
+  client.setQueryData(qk.maps.scene('de_mirage'), map);
   renderInteractive(<QueryClientProvider client={client}>{tree()}</QueryClientProvider>);
-  await waitFor(() => expect(renderer.setGeometry).toHaveBeenLastCalledWith(map));
-  await act(() => client.invalidateQueries({ queryKey: qk.config.mapGeometry('de_mirage') }));
+  await waitFor(() => expect(renderer.setMap).toHaveBeenLastCalledWith(map));
+  await act(() => client.invalidateQueries({ queryKey: qk.maps.scene('de_mirage') }));
   expect(await screen.findByText('地图暂不可用，当前仅显示选手与镜头。')).toBeTruthy();
-  expect(renderer.setGeometry).toHaveBeenLastCalledWith(null);
+  expect(renderer.setMap).toHaveBeenLastCalledWith(null);
   expect(screen.getByRole('application')).toBeTruthy();
 });

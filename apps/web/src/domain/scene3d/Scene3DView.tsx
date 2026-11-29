@@ -4,8 +4,8 @@ import { LoaderCircle } from 'lucide-react';
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
 
 import { dataErrorMessage } from '../../data/errors';
-import { useMapGeometry } from '../../data/mapGeometry';
-import type { MapGeometry } from '../../data/mapGeometryBinary';
+import { useMapScene } from '../../data/mapScene';
+import type { MapScene } from '../../data/mapSceneBinary';
 import { Button, Checkbox, NativeSelect, cn } from '../../design/primitives';
 import type { CameraPoseDiagnostic, CameraSample, ReplayFrameRecord } from '../../shared/desktop/dto';
 import { frameIndexAtTick } from '../map/replayModel';
@@ -45,7 +45,7 @@ export function Scene3DView({ mapName, frames, tick, tickRate, selectedPlayerId,
   readonly active?: boolean;
   readonly frameStyle?: CSSProperties | undefined;
 }) {
-  const geometry = useMapGeometry(mapName);
+  const mapScene = useMapScene(mapName);
   const canvas = useRef<HTMLCanvasElement>(null);
   const controller = useRef<Scene3DRenderer | null>(null);
   const [internalMode, setInternalMode] = useState<Scene3DMode>(initialMode);
@@ -59,10 +59,10 @@ export function Scene3DView({ mapName, frames, tick, tickRate, selectedPlayerId,
   const [rendererReady, setRendererReady] = useState(false);
   const readyCallback = useRef(onRendererReadyChange);
   const inputs = useRef<Scene3DState>({ frames, tick, readTick, tickRate, selectedPlayerId, mode, cameraSamples, cameraAspectRatio, cameraDiagnostics, showPlayers, showUtilities, showBomb, cutaway });
-  const map = useRef<MapGeometry | null>(geometry.isError ? null : geometry.data ?? null);
+  const map = useRef<MapScene | null>(mapScene.isError ? null : mapScene.data ?? null);
   const select = useRef(onSelectPlayer);
   const presentedCallback = useRef(onFramePresented);
-  const geometryPending = useRef(mapName !== null && geometry.isPending);
+  const mapPending = useRef(mapName !== null && mapScene.isPending);
   const held = useRef(!active && presented);
 
   useLayoutEffect(() => {
@@ -74,14 +74,14 @@ export function Scene3DView({ mapName, frames, tick, tickRate, selectedPlayerId,
     select.current = onSelectPlayer;
     presentedCallback.current = onFramePresented;
     readyCallback.current = onRendererReadyChange;
-    geometryPending.current = mapName !== null && geometry.isPending;
+    mapPending.current = mapName !== null && mapScene.isPending;
     inputs.current = { frames, tick, readTick, tickRate, selectedPlayerId, mode, cameraSamples, cameraAspectRatio, cameraDiagnostics, showPlayers, showUtilities, showBomb, cutaway };
     controller.current?.setState(inputs.current);
-  }, [frames, tick, readTick, tickRate, selectedPlayerId, mode, cameraSamples, cameraAspectRatio, cameraDiagnostics, showPlayers, showUtilities, showBomb, cutaway, onSelectPlayer, onFramePresented, onRendererReadyChange, mapName, geometry.isPending]);
+  }, [frames, tick, readTick, tickRate, selectedPlayerId, mode, cameraSamples, cameraAspectRatio, cameraDiagnostics, showPlayers, showUtilities, showBomb, cutaway, onSelectPlayer, onFramePresented, onRendererReadyChange, mapName, mapScene.isPending]);
   useLayoutEffect(() => {
-    map.current = geometry.isError ? null : geometry.data ?? null;
-    controller.current?.setGeometry(map.current);
-  }, [geometry.data, geometry.isError]);
+    map.current = mapScene.isError ? null : mapScene.data ?? null;
+    controller.current?.setMap(map.current);
+  }, [mapScene.data, mapScene.isError]);
 
   useEffect(() => {
     if (resetToken > 0) controller.current?.resetView();
@@ -104,10 +104,10 @@ export function Scene3DView({ mapName, frames, tick, tickRate, selectedPlayerId,
       instance = new Renderer(element, (playerId) => select.current?.(playerId), () => {
         if (!disposed) setRendererError(t`3D 渲染已中断，请重新加载视图。`);
       }, (presentedTick) => {
-        if (!disposed && !geometryPending.current) presentedCallback.current?.(presentedTick);
+        if (!disposed && !mapPending.current) presentedCallback.current?.(presentedTick);
       });
       instance.setState(inputs.current);
-      instance.setGeometry(map.current);
+      instance.setMap(map.current);
       instance.setPresentationHeld(held.current);
       controller.current = instance;
       setRendererReady(true);
@@ -127,10 +127,14 @@ export function Scene3DView({ mapName, frames, tick, tickRate, selectedPlayerId,
   const hasTarget = frames[frameIndexAtTick(frames, tick)]?.players.some((player) => player.id === selectedPlayerId) === true;
   const hasCamera = cameraSamples !== null && cameraSamples.length > 0;
   const renderTopBar = showTopBar ?? showControls;
+  // Without the status bar below, a first scene build would otherwise be a
+  // silent blank stage for up to a minute or more.
+  const waiting = !rendererReady ? <Trans>正在启动 3D 视图…</Trans>
+    : !showControls && mapName !== null && mapScene.isPending ? <Trans>正在加载地图…</Trans> : null;
   return (
     <section className={cn('flex min-h-0 min-w-0 flex-col text-on-media', presented ? 'bg-media' : 'bg-transparent', className)} aria-label={t`3D 回放`} aria-hidden={!presented && !active}>
       {renderTopBar && <div className="flex flex-wrap items-center gap-2 border-b border-media-divider bg-surface-chrome px-3 py-2 text-text">
-        <span className="mr-auto text-xs text-neutral-600"><Trans>简化预览</Trans></span>
+        <span className="mr-auto text-xs text-neutral-600" title={t`不绘制光照贴图、场景道具和水面等效果，画面与游戏内有差异。`}><Trans>近似画面</Trans></span>
         <NativeSelect size="sm" className="w-auto min-w-0" aria-label={t`3D 视角`} value={mode} onChange={(event) => setMode(event.currentTarget.value as Scene3DMode)}>
           <option value="free"><Trans>自由视角</Trans></option>
           <option value="follow" disabled={!hasTarget}><Trans>跟随选手</Trans></option>
@@ -151,31 +155,31 @@ export function Scene3DView({ mapName, frames, tick, tickRate, selectedPlayerId,
             <p role="alert">{rendererError}</p>
             <Button variant="secondary" onClick={() => setAttempt((value) => value + 1)}><Trans>重新加载 3D</Trans></Button>
           </div>
-        ) : !rendererReady ? (
+        ) : waiting !== null ? (
           <div className="absolute inset-0 grid place-items-center p-4">
             <p role="status" aria-busy="true" className="inline-flex items-center gap-2 rounded-full border border-media-divider bg-media/90 px-3.5 py-2 text-xs text-on-media">
               <LoaderCircle className="size-3.5 animate-spin text-accent" aria-hidden="true" />
-              <Trans>正在启动 3D 视图…</Trans>
+              {waiting}
             </p>
           </div>
         ) : null)}
         {active && rendererReady && mode === 'camera' && !hasTarget && !hasCamera && <p role="status" className="absolute inset-x-3 top-1/2 -translate-y-1/2 rounded bg-media/90 p-4 text-center text-sm"><Trans>当前时刻缺少选手位置，无法预演第一人称画面。</Trans></p>}
-        {presented && !showControls && rendererReady && (geometry.isError || (mapName === null)) && <p className="absolute bottom-2 left-2 right-2 rounded bg-surface-chrome px-2 py-1 text-xs text-text"><Trans>地图暂不可用，当前仅显示选手与镜头。</Trans></p>}
+        {presented && !showControls && rendererReady && (mapScene.isError || (mapName === null)) && <p className="absolute bottom-2 left-2 right-2 rounded bg-surface-chrome px-2 py-1 text-xs text-text"><Trans>地图暂不可用，当前仅显示选手与镜头。</Trans></p>}
       </div>
-      {showControls && (frames.length === 0 || geometry.isFetching || geometry.data === undefined || geometry.isError || (hasCamera && mode !== 'camera')) && <div className="flex flex-col gap-1 border-t border-media-divider px-3 py-2 text-xs leading-5 text-on-media-muted">
+      {showControls && (frames.length === 0 || mapScene.isFetching || mapScene.data === undefined || mapScene.isError || (hasCamera && mode !== 'camera')) && <div className="flex flex-col gap-1 border-t border-media-divider px-3 py-2 text-xs leading-5 text-on-media-muted">
         {frames.length === 0 && <p role="status"><Trans>没有可用的选手位置数据。</Trans></p>}
-        {geometry.isFetching && mapName !== null ? (
+        {mapScene.isFetching && mapName !== null ? (
           <p role="status" aria-busy="true" className="inline-flex items-center gap-1.5">
             <LoaderCircle className="size-3 animate-spin" aria-hidden="true" />
             <Trans>正在加载地图…</Trans>
           </p>
-        ) : geometry.data === undefined || geometry.isError ? (
+        ) : mapScene.data === undefined || mapScene.isError ? (
           <div className="flex items-start gap-2">
             <p className="min-w-0 flex-1"><Trans>地图暂不可用，当前仅显示选手与镜头。</Trans></p>
-            {mapName !== null && <button type="button" className="shrink-0 underline underline-offset-2" onClick={() => void geometry.refetch()}><Trans>重试</Trans></button>}
+            {mapName !== null && <button type="button" className="shrink-0 underline underline-offset-2" onClick={() => void mapScene.refetch()}><Trans>重试</Trans></button>}
           </div>
         ) : null}
-        {geometry.isError && <details><summary className="cursor-pointer"><Trans>查看原因</Trans></summary><p className="break-words">{dataErrorMessage(geometry.error)}</p></details>}
+        {mapScene.isError && <details><summary className="cursor-pointer"><Trans>查看原因</Trans></summary><p className="break-words">{dataErrorMessage(mapScene.error)}</p></details>}
         {hasCamera && mode !== 'camera' && <p><Trans>红色路径标出了需要检查的镜头位置。</Trans></p>}
       </div>}
     </section>

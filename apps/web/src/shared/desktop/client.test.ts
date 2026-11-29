@@ -947,6 +947,33 @@ describe('desktop command client', () => {
     });
   });
 
+  it('allows the map scene its own five minutes and 256 MiB, and no other binary', async () => {
+    const sized = (mebibytes: number) => ({ byteLength: mebibytes * 1024 * 1024 }) as ArrayBuffer;
+    invokeMock.mockResolvedValue(sized(256));
+    await expect(commands.getMapSceneBinary('de/mirage')).resolves.toHaveProperty('byteLength', 256 * 1024 * 1024);
+    expect(invokeMock).toHaveBeenLastCalledWith('desktop_binary', { path: '/source-assets/map-scene/de%2Fmirage' });
+    await expect(commands.getReplayBinary('demo')).rejects.toMatchObject({ code: 'BINARY_TOO_LARGE' });
+    invokeMock.mockResolvedValue(sized(257));
+    await expect(commands.getMapSceneBinary('de_mirage')).rejects.toMatchObject({ code: 'BINARY_TOO_LARGE' });
+
+    vi.useFakeTimers();
+    try {
+      invokeMock.mockReturnValue(new Promise(() => undefined));
+      const scene = vi.fn();
+      const replay = vi.fn();
+      void commands.getMapSceneBinary('de_mirage').catch(scene);
+      void commands.getReplayBinary('demo').catch(replay);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(replay).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(4 * 60_000 - 1);
+      expect(scene).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(scene).toHaveBeenCalledWith(expect.objectContaining({ code: 'REQUEST_ABORTED' }));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('loads dense replay through the exact producer replay route', async () => {
     invokeMock.mockResolvedValue(new Uint8Array([1, 2, 3]).buffer);
 

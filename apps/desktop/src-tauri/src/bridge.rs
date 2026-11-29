@@ -12,6 +12,9 @@ use tokio::sync::OnceCell;
 use tower::ServiceExt;
 
 const MAXIMUM_COMMAND_RESPONSE_BYTES: usize = 128 * 1024 * 1024;
+/// A map scene is the largest binary resource: this is its own limit
+/// (`MAP_SCENE_MAX_BYTES`).
+const MAXIMUM_BINARY_RESPONSE_BYTES: usize = 256 * 1024 * 1024;
 const MAXIMUM_MEDIA_RESPONSE_BYTES: usize = 256 * 1024 * 1024;
 const COMMAND_NAMESPACE: &str = "/api/";
 const UPLOAD_BOUNDARY: &str = "vibe-cs-tauri-upload";
@@ -100,7 +103,7 @@ impl DesktopBridge {
                     .header(header::ORIGIN, "tauri://localhost")
                     .header(
                         header::ACCEPT,
-                        "application/vnd.vibe-cs.replay, application/vnd.vibe-cs.map-geometry",
+                        "application/vnd.vibe-cs.replay, application/vnd.vibe-cs.map-scene",
                     )
                     .body(Body::empty())
                     .map_err(|error| DesktopCommandError::internal(error.to_string()))?,
@@ -108,14 +111,15 @@ impl DesktopBridge {
             .await
             .map_err(|error| DesktopCommandError::internal(error.to_string()))?;
         let status = response.status();
-        let bytes = to_bytes(response.into_body(), MAXIMUM_COMMAND_RESPONSE_BYTES)
+        let bytes = to_bytes(response.into_body(), MAXIMUM_BINARY_RESPONSE_BYTES)
             .await
             .map_err(|error| DesktopCommandError::internal(error.to_string()))?;
         if !status.is_success() {
             let problem = serde_json::from_slice::<Value>(&bytes).unwrap_or(Value::Null);
             return Err(DesktopCommandError::from_problem(status.as_u16(), &problem));
         }
-        Ok(bytes.to_vec())
+        // Takes over the body's buffer where it can instead of copying it.
+        Ok(bytes.into())
     }
 
     async fn dispatch_upload(
@@ -619,6 +623,38 @@ mod tests {
             tail.headers()[header::CONTENT_RANGE],
             format!("bytes {}-{}/{length}", length - 4, length - 1)
         );
+    }
+
+    #[tokio::test]
+    async fn binary_bridge_asks_for_map_scenes_and_carries_one_of_the_largest_size() {
+        use std::sync::Arc;
+
+        use axum::{Router, http::HeaderMap, http::header, routing::get};
+        use tokio::sync::OnceCell;
+
+        let scene = |size: usize| get(move || async move { vec![0_u8; size] });
+        let limit = super::MAXIMUM_BINARY_RESPONSE_BYTES;
+        let router = Router::new()
+            .route(
+                "/api/accept",
+                get(|headers: HeaderMap| async move {
+                    headers[header::ACCEPT].to_str().unwrap().to_owned()
+                }),
+            )
+            .route("/api/largest", scene(limit))
+            .route("/api/oversized", scene(limit + 1));
+        let bridge = DesktopBridge::new(Arc::new(OnceCell::new_with(Some(router))));
+
+        let accept = bridge.dispatch_binary("/accept").await.unwrap();
+        assert_eq!(
+            accept,
+            b"application/vnd.vibe-cs.replay, application/vnd.vibe-cs.map-scene"
+        );
+        assert_eq!(
+            bridge.dispatch_binary("/largest").await.unwrap().len(),
+            limit
+        );
+        assert!(bridge.dispatch_binary("/oversized").await.is_err());
     }
 
     #[test]

@@ -19,10 +19,7 @@ pub(crate) fn router() -> Router<AppState> {
             "/api/source-assets/map-geometry",
             get(map_geometry_cache).delete(clear_map_geometry_cache),
         )
-        .route(
-            "/api/source-assets/map-geometry/{map_name}",
-            get(map_geometry),
-        )
+        .route("/api/source-assets/map-scene/{map_name}", get(map_scene))
 }
 
 async fn map_geometry_cache(
@@ -36,15 +33,15 @@ async fn clear_map_geometry_cache(State(state): State<AppState>) -> ApiResult<St
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn map_geometry(
+async fn map_scene(
     State(state): State<AppState>,
     Path(map_name): Path<String>,
 ) -> ApiResult<Response> {
-    let geometry = state.source_assets.map_geometry(map_name).await?;
-    let mut response = Body::from(geometry).into_response();
+    let scene = state.source_assets.map_scene(map_name).await?;
+    let mut response = Body::from(scene).into_response();
     response.headers_mut().insert(
         header::CONTENT_TYPE,
-        HeaderValue::from_static("application/vnd.vibe-cs.map-geometry"),
+        HeaderValue::from_static("application/vnd.vibe-cs.map-scene"),
     );
     // The source package fingerprint is checked on every request. A browser's
     // day-long cache must not hide a CS2 map update or a cache cleanup.
@@ -167,8 +164,11 @@ mod tests {
 
     #[async_trait]
     impl SourceAssetPort for FixtureAssets {
-        async fn map_geometry(&self, _map_name: String) -> Result<Vec<u8>, DomainError> {
-            Ok(b"VMAPfixture".to_vec())
+        async fn map_scene(&self, map_name: String) -> Result<Vec<u8>, DomainError> {
+            if map_name == "de_absent" {
+                return Err(DomainError::DependencyUnavailable("map scene".to_owned()));
+            }
+            Ok(b"VMSCfixture".to_vec())
         }
         async fn map_geometry_cache(&self) -> Result<MapGeometryCacheSummary, DomainError> {
             Ok(MapGeometryCacheSummary {
@@ -245,7 +245,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn geometry_routes_dispatch_binary_cache_summary_and_cleanup() {
+    async fn map_routes_dispatch_the_scene_cache_summary_and_cleanup() {
         use axum::http::Request;
         use tower::ServiceExt;
         let (_directory, state) = test_state().await;
@@ -254,7 +254,7 @@ mod tests {
             .clone()
             .oneshot(
                 Request::builder()
-                    .uri("/api/source-assets/map-geometry/de_safe")
+                    .uri("/api/source-assets/map-scene/de_safe")
                     .body(Body::empty())
                     .unwrap(),
             )
@@ -263,13 +263,28 @@ mod tests {
         assert_eq!(response.status(), StatusCode::OK);
         assert_eq!(
             response.headers()[header::CONTENT_TYPE],
-            "application/vnd.vibe-cs.map-geometry"
+            "application/vnd.vibe-cs.map-scene"
         );
         assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
         assert_eq!(
-            to_bytes(response.into_body(), 64).await.unwrap(),
-            &b"VMAPfixture"[..]
+            response.headers()[header::X_CONTENT_TYPE_OPTIONS],
+            "nosniff"
         );
+        assert_eq!(
+            to_bytes(response.into_body(), 64).await.unwrap(),
+            &b"VMSCfixture"[..]
+        );
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/source-assets/map-scene/de_absent")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
         let response = app
             .clone()
             .oneshot(

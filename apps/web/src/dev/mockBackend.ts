@@ -36,7 +36,7 @@
 
 import { applyMockPatch, mockProject, revertMockChangeGroup } from './mockProjectEdits';
 import { mockReplayBinary } from './mockReplay';
-import geometryFixtureUrl from './fixtures/scene3d.vmap?url';
+import { mockMapScene } from './mockMapScene';
 import { PREVIEW_DELIVERY_GATE } from './projectFixtures';
 import cameraFixture from './fixtures/camera-preview';
 import type {
@@ -1553,11 +1553,9 @@ export async function handleCommand(command: string, args: unknown): Promise<unk
       return true;
     case 'desktop_binary': {
       const path = (args as { path?: unknown } | undefined)?.path;
-      const map = typeof path === 'string' ? /^\/source-assets\/map-geometry\/([^/]+)$/u.exec(path)?.[1] : undefined;
+      const map = typeof path === 'string' ? /^\/source-assets\/map-scene\/([^/]+)$/u.exec(path)?.[1] : undefined;
       if (map !== undefined) {
-        const response = await fetch(geometryFixtureUrl);
-        if (!response.ok) throw new Error('Development geometry fixture is unavailable');
-        const bytes = await response.arrayBuffer();
+        const bytes = mockMapScene();
         GEOMETRY_CACHE.set(decodeURIComponent(map), bytes.byteLength);
         return bytes;
       }
@@ -1590,6 +1588,5 @@ export async function handleCommand(command: string, args: unknown): Promise<unk
   };
 }
 
-// Original synthetic floor, wall and boxes. Generated through the production
-// Rust VPK -> PHYS -> VMAP path; no game assets are distributed with the mock.
+/** Bytes per map that has been asked for, as the settings cache summary reports. */
 const GEOMETRY_CACHE = new Map<string, number>();

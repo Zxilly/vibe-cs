@@ -12,7 +12,7 @@ export function crc32(bytes: Uint8Array): number {
   return (value ^ 0xffffffff) >>> 0;
 }
 
-/** Shared bounded zlib/CRC envelope for ARPL and VMAP. */
+/** Bounded zlib/CRC envelope of ARPL. */
 export async function inflateVerified(bytes: Uint8Array<ArrayBuffer>, length: number, checksum: number): Promise<Uint8Array<ArrayBuffer>> {
   if (!Number.isSafeInteger(length) || length < 0 || length > MAXIMUM_BINARY_BYTES) throw new Error(t`二进制数据超过大小限制。`);
   const stream = new ReadableStream<Uint8Array<ArrayBuffer>>({ start(controller) { controller.enqueue(bytes); controller.close(); } });

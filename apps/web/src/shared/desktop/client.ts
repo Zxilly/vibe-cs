@@ -217,10 +217,14 @@ export async function request<T>(path: string, options: RequestOptions = {}): Pr
   }
 }
 
-async function requestBinary(path: string, signal?: AbortSignal): Promise<ArrayBuffer> {
+async function requestBinary(
+  path: string,
+  signal?: AbortSignal,
+  { timeoutMs = 60_000, maximumMebibytes = 128 } = {},
+): Promise<ArrayBuffer> {
   if (signal?.aborted) throw new DesktopError(t`请求超时或已取消，请稍后重试。`, 0, 'REQUEST_ABORTED');
   const controller = new AbortController();
-  const timer = globalThis.setTimeout(() => controller.abort(), 60_000);
+  const timer = globalThis.setTimeout(() => controller.abort(), timeoutMs);
   const abortFromCaller = () => controller.abort();
   signal?.addEventListener('abort', abortFromCaller, { once: true });
   try {
@@ -231,7 +235,7 @@ async function requestBinary(path: string, signal?: AbortSignal): Promise<ArrayB
       }, { once: true });
     });
     const buffer = await Promise.race([invocation, cancellation]);
-    if (buffer.byteLength > 128 * 1024 * 1024) throw new DesktopError(t`二进制数据超过 128 MiB 上限。`, 413, 'BINARY_TOO_LARGE');
+    if (buffer.byteLength > maximumMebibytes * 1024 * 1024) throw new DesktopError(t`二进制数据超过 ${maximumMebibytes} MiB 上限。`, 413, 'BINARY_TOO_LARGE');
     return buffer;
   } catch (error) {
     if (error instanceof DesktopError) throw error;
@@ -986,7 +990,10 @@ export const commands = {
   getReplayBinary: (id: string, signal?: AbortSignal) =>
     requestBinary(`/demos/${encodeURIComponent(id)}/replay.bin`, signal),
   mapGeometryCache: (signal?: AbortSignal) => request<MapGeometryCacheSummary>('/source-assets/map-geometry', { signal, timeoutMs: null }),
-  getMapGeometryBinary: (mapName: string, signal?: AbortSignal) => requestBinary(`/source-assets/map-geometry/${encodeURIComponent(mapName)}`, signal),
+  // The first request extracts the map from the game install, which can take
+  // tens of seconds; textured maps are also larger than other binaries.
+  getMapSceneBinary: (mapName: string, signal?: AbortSignal) => requestBinary(`/source-assets/map-scene/${encodeURIComponent(mapName)}`, signal,
+    { timeoutMs: 5 * 60_000, maximumMebibytes: 256 }),
   clearMapGeometryCache: () => request<void>('/source-assets/map-geometry', { method: 'DELETE', timeoutMs: null }),
   getAnalysisRunReplayBinary: (runId: string, signal?: AbortSignal) =>
     requestBinary(

@@ -372,7 +372,11 @@ impl ActivityStateFilter {
     }
 }
 
-fn recording_activity(job: &RecordingJob, retryable: bool, project_id: Option<Uuid>) -> ActivityItem {
+fn recording_activity(
+    job: &RecordingJob,
+    retryable: bool,
+    project_id: Option<Uuid>,
+) -> ActivityItem {
     let message = (!job.message.trim().is_empty()).then(|| job.message.trim().to_owned());
     let completed_units = message.as_deref().and_then(recording_stage_ordinal);
     let error = (job.status == JobStatus::Failed)

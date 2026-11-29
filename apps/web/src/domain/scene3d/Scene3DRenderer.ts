@@ -1,15 +1,16 @@
 /** Loaded only by the mounted 3D viewport. No React or independent playback clock. */
 import {
-  AmbientLight, Box3, BoxGeometry, BufferAttribute, BufferGeometry, CameraHelper, CapsuleGeometry, CircleGeometry,
-  Color, DirectionalLight, DoubleSide, Group, Line, LineBasicMaterial, LineSegments, Mesh,
-  MeshBasicMaterial, MeshLambertMaterial, PerspectiveCamera, Plane, Raycaster, Scene,
-  Sphere, SphereGeometry, TorusGeometry, Vector2, Vector3, WebGLRenderer,
+  BoxGeometry, BufferAttribute, BufferGeometry, CameraHelper, CapsuleGeometry, CircleGeometry,
+  Color, DirectionalLight, DoubleSide, Group, HemisphereLight, Line, LineBasicMaterial, LineSegments, Mesh,
+  MeshBasicMaterial, PerspectiveCamera, Plane, Raycaster, Scene,
+  SphereGeometry, TorusGeometry, Vector2, Vector3, WebGLRenderer,
 } from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 
-import type { MapGeometry } from '../../data/mapGeometryBinary';
+import type { MapScene } from '../../data/mapSceneBinary';
 import type { ReplayFrameRecord, ReplayPlayerRecord } from '../../shared/desktop/dto';
 import { bombPhase, interpolateReplayFrame, projectileTrails } from '../map/replayModel';
+import { createMapSceneObjects, type MapSceneObjects } from './mapSceneObjects';
 import { cameraPathSegments, cameraPoseHasIssue, cameraSampleAtTick, cameraView, cameraViewport, cutawayHeight, playerDirection, sourcePoint, verticalFov } from './sceneMath';
 import type { Scene3DState } from './types';
 
@@ -17,6 +18,8 @@ const MAX_TRAIL_POINTS = 128;
 const BODY_RADIUS = 12;
 const BODY_HEIGHT = 64;
 const BOMB_SIZE = [16, 6, 11] as const;
+/** Above every map. The plane stays attached so toggling never recompiles. */
+const NO_CUTAWAY = 1e7;
 
 interface Actor {
   readonly group: Group;
@@ -38,7 +41,6 @@ export class Scene3DRenderer {
   private readonly plannedCamera = new PerspectiveCamera(55, 1, 2, 192);
   private readonly frustum = new CameraHelper(this.plannedCamera);
   private readonly controls: OrbitControls;
-  private readonly solid = new MeshLambertMaterial({ flatShading: true, side: DoubleSide });
   private readonly bodyA = new MeshBasicMaterial();
   private readonly bodyB = new MeshBasicMaterial();
   private readonly marker = new MeshBasicMaterial();
@@ -51,8 +53,12 @@ export class Scene3DRenderer {
   private readonly pathMaterial = new LineBasicMaterial({ vertexColors: true });
   private readonly pathColor = new Color();
   private readonly issueColor = new Color();
-  private readonly ambient = new AmbientLight(undefined, 1.5);
-  private readonly light = new DirectionalLight(undefined, 2.2);
+  // Together they leave a sunlit floor near its texture colour; no lightmaps.
+  private readonly hemisphere = new HemisphereLight(undefined, undefined, 2);
+  private readonly sun = new DirectionalLight(undefined, 2.2);
+  private readonly mediaColor = new Color();
+  private readonly skyColor = new Color();
+  private readonly background = new Color();
   private readonly capsule = new CapsuleGeometry(BODY_RADIUS, BODY_HEIGHT - BODY_RADIUS * 2, 4, 8);
   private readonly ringGeometry = new TorusGeometry(18, 1.8, 4, 24);
   private readonly sphere = new SphereGeometry(1, 16, 10);
@@ -64,18 +70,20 @@ export class Scene3DRenderer {
   private readonly actors = new Map<string, Actor>();
   private readonly utilities = new Map<string, Utility>();
   private readonly trails = new Map<string, Line<BufferGeometry, LineBasicMaterial>>();
-  private readonly cutPlane = new Plane(new Vector3(0, -1, 0), 0);
+  private readonly cutPlane = new Plane(new Vector3(0, -1, 0), NO_CUTAWAY);
+  private readonly mapClipping = [this.cutPlane];
   private readonly ray = new Raycaster();
   private readonly mouse = new Vector2();
   private readonly position = new Vector3();
   private readonly direction = new Vector3();
   private readonly following = new Vector3();
-  private readonly mapBounds = new Box3();
   private readonly resizeObserver: ResizeObserver;
   private readonly visibilityObserver: IntersectionObserver;
   private readonly themeObserver: MutationObserver;
   private readonly darkMode = matchMedia('(prefers-color-scheme: dark)');
-  private mapMesh: Mesh<BufferGeometry, MeshLambertMaterial> | null = null;
+  private map: MapSceneObjects | null = null;
+  /** Height axis of the current map's position grid. */
+  private heightGrid = { origin: 0, step: 1 };
   private path: LineSegments<BufferGeometry, LineBasicMaterial> | null = null;
   private pathProblems: readonly boolean[] = [];
   private state: Scene3DState | null = null;
@@ -103,11 +111,12 @@ export class Scene3DRenderer {
     this.renderer = new WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
     this.renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5));
     this.renderer.localClippingEnabled = true;
-    this.light.position.set(0.4, 1, 0.6);
+    this.sun.position.set(0.4, 1, 0.6);
+    this.scene.background = this.background;
     this.bombRing.rotation.x = Math.PI / 2;
     this.bombRing.scale.setScalar(2.5);
     this.bombBody.visible = this.bombRing.visible = false;
-    this.scene.add(this.ambient, this.light, this.frustum, this.bombBody, this.bombRing);
+    this.scene.add(this.hemisphere, this.sun, this.frustum, this.bombBody, this.bombRing);
     this.frustum.visible = false;
     this.camera.position.set(800, 1_000, 800);
     this.controls = new OrbitControls(this.camera, canvas);
@@ -181,25 +190,23 @@ export class Scene3DRenderer {
     if (!held) this.dirty = true;
   }
 
-  setGeometry(map: MapGeometry | null): void {
+  /** Geometry and textures arrive together, so the next frame is complete. */
+  setMap(map: MapScene | null): void {
     this.dirty = true;
     this.lastTick = NaN;
-    if (this.mapMesh !== null) { this.scene.remove(this.mapMesh); this.mapMesh.geometry.dispose(); this.mapMesh = null; }
-    this.mapBounds.makeEmpty();
-    if (map === null) return;
-    // Reuse the decoder's arrays. Flat shading derives face normals in the
-    // fragment shader, so the multi-million-vertex maps need no normal buffer.
-    const geometry = new BufferGeometry();
-    geometry.setAttribute('position', new BufferAttribute(map.positions, 3));
-    geometry.setIndex(new BufferAttribute(map.indices, 1));
-    geometry.computeBoundingBox();
-    geometry.boundingSphere = geometry.boundingBox!.getBoundingSphere(new Sphere());
-    const mesh = new Mesh(geometry, this.solid);
-    mesh.rotation.x = -Math.PI / 2;
-    mesh.updateMatrixWorld(true);
-    this.mapBounds.copy(geometry.boundingBox!).applyMatrix4(mesh.matrixWorld);
-    this.mapMesh = mesh;
-    this.scene.add(mesh);
+    this.map?.dispose();
+    this.map = null;
+    if (map !== null) {
+      this.map = createMapSceneObjects(map, this.mapClipping);
+      this.heightGrid = { origin: map.origin[2], step: map.step[2] };
+      this.scene.add(this.map.root);
+    }
+    this.updateBackground();
+  }
+
+  /** Sky behind a map; the dark media surface when only players are shown. */
+  private updateBackground(): void {
+    this.background.copy(this.map === null ? this.mediaColor : this.skyColor);
   }
 
   resetView(): void {
@@ -210,7 +217,7 @@ export class Scene3DRenderer {
       const first = this.state.cameraSamples[0];
       this.controls.target.fromArray(sourcePoint([first.position.x, first.position.y, first.position.z]));
     }
-    else if (!this.mapBounds.isEmpty()) this.mapBounds.getCenter(this.controls.target);
+    else if (this.map !== null) this.map.bounds.getCenter(this.controls.target);
     else this.controls.target.set(0, 0, 0);
     this.camera.position.copy(this.controls.target).add(new Vector3(650, 850, 650));
     this.camera.up.set(0, 1, 0);
@@ -227,10 +234,12 @@ export class Scene3DRenderer {
     this.dirty = true;
     const styles = getComputedStyle(this.canvas);
     const color = (name: string) => new Color(styles.getPropertyValue(name).trim());
-    this.scene.background = color('--color-media');
-    this.ambient.color.copy(color('--color-on-media'));
-    this.light.color.copy(color('--color-on-media'));
-    this.solid.color.copy(color('--color-neutral-600'));
+    this.mediaColor.copy(color('--color-media'));
+    this.skyColor.copy(color('--color-map-sky'));
+    this.updateBackground();
+    this.hemisphere.color.copy(color('--color-map-sky-light'));
+    this.hemisphere.groundColor.copy(color('--color-map-ground-light'));
+    this.sun.color.copy(color('--color-map-sun-light'));
     this.bodyA.color.copy(color('--color-accent'));
     this.bodyB.color.copy(color('--color-team-b'));
     this.marker.color.copy(color('--color-on-media'));
@@ -299,7 +308,7 @@ export class Scene3DRenderer {
 
   private updateUtilities(state: Scene3DState, tick: number): void {
     const live = new Set<string>();
-    const visible = state.showUtilities && this.mapMesh !== null;
+    const visible = state.showUtilities && this.map !== null;
     for (const projectile of visible ? this.frame?.projectiles ?? [] : []) {
       if (!projectile.active) continue;
       live.add(projectile.id);
@@ -407,8 +416,9 @@ export class Scene3DRenderer {
       this.followedPlayer = player.id;
     }
     if (state.mode !== 'camera') this.controls.update();
-    this.cutPlane.constant = cutawayHeight(player?.position[2] ?? 0, player?.input?.crouch === true ? 48 : BODY_HEIGHT);
-    this.solid.clippingPlanes = state.cutaway && state.mode !== 'camera' && player !== undefined ? [this.cutPlane] : null;
+    this.cutPlane.constant = state.cutaway && state.mode !== 'camera' && player !== undefined
+      ? cutawayHeight(player.position[2], player.input?.crouch === true ? 48 : BODY_HEIGHT, this.heightGrid.origin, this.heightGrid.step)
+      : NO_CUTAWAY;
     return true;
   }
 
@@ -426,7 +436,7 @@ export class Scene3DRenderer {
       this.updateUtilities(state, tick);
       this.updateBomb(state);
     }
-    if (!this.framed && (this.frame !== null || this.path !== null || this.mapMesh !== null)) this.resetView();
+    if (!this.framed && (this.frame !== null || this.path !== null || this.map !== null)) this.resetView();
     if (!this.updateCamera(state, tick)) return;
     if (this.dirty) {
       // Resizing clears a canvas. Keep held buffers intact and resize only in
@@ -444,8 +454,9 @@ export class Scene3DRenderer {
       // Clear the entire canvas first so resizing/mode changes cannot leave a
       // previous image in the letterbox. Scissor limits the scene background too.
       this.renderer.setScissorTest(false);
+      // The letterbox is outside the recording aperture, so it stays media.
       if (viewport.width !== this.width || viewport.height !== this.height) {
-        this.renderer.setClearColor(this.scene.background as Color);
+        this.renderer.setClearColor(this.mediaColor);
         this.renderer.clear();
       }
       this.renderer.setViewport(viewport.x, viewport.y, viewport.width, viewport.height);
@@ -488,11 +499,11 @@ export class Scene3DRenderer {
     this.controls.removeEventListener('change', this.invalidate);
     this.controls.dispose();
     this.frustum.dispose();
-    this.mapMesh?.geometry.dispose(); this.path?.geometry.dispose();
+    this.map?.dispose(); this.map = null; this.path?.geometry.dispose();
     for (const actor of this.actors.values()) actor.heading.geometry.dispose();
     for (const trail of this.trails.values()) trail.geometry.dispose();
     for (const geometry of [this.capsule, this.ringGeometry, this.sphere, this.disc, this.box]) geometry.dispose();
-    for (const material of [this.solid, this.bodyA, this.bodyB, this.marker, this.flying, this.smoke, this.fire, this.headingMaterial, this.trailMaterial, this.pathMaterial, ...Object.values(this.bombMaterials)]) material.dispose();
+    for (const material of [this.bodyA, this.bodyB, this.marker, this.flying, this.smoke, this.fire, this.headingMaterial, this.trailMaterial, this.pathMaterial, ...Object.values(this.bombMaterials)]) material.dispose();
     this.scene.clear(); this.actors.clear(); this.utilities.clear(); this.trails.clear();
     this.renderer.dispose(); this.renderer.forceContextLoss();
   }

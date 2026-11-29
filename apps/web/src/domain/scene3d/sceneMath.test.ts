@@ -27,10 +27,12 @@ describe('Source camera to Three coordinates', () => {
     expect(portrait.x).toBe(231.25);
   });
   it('places presentation cutaways between grid levels to avoid coplanar clipping noise', () => {
-    expect(cutawayHeight(-168, 64)).toBe(-96.03125);
-    expect(cutawayHeight(0, 64)).toBe(71.96875);
-    expect(cutawayHeight(0, 48)).toBe(55.96875);
-    expect((cutawayHeight(42.013, 64) * 16) % 1).toBe(0.5);
+    expect(cutawayHeight(-168, 64, 0, 1 / 16)).toBe(-96.03125);
+    expect(cutawayHeight(0, 64, 0, 1 / 16)).toBe(71.96875);
+    expect(cutawayHeight(0, 48, 0, 1 / 16)).toBe(55.96875);
+    // Each map has its own grid; the cut stays half a step off whatever it is.
+    const steps = (cutawayHeight(42.013, 64, -1234.5, 0.153) + 1234.5) / 0.153;
+    expect(Math.abs(steps % 1)).toBeCloseTo(0.5, 6);
   });
   it('preserves handedness, height and the native forward axis', () => {
     expect(sourcePoint([10, 20, 30])).toEqual([10, 30, -20]);

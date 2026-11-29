@@ -602,7 +602,10 @@ pub struct MapGeometryCacheSummary {
 #[async_trait]
 pub trait SourceAssetPort: Send + Sync + std::fmt::Debug {
     async fn radar_overview(&self, map_name: String) -> Result<RadarOverviewData, DomainError>;
-    async fn map_geometry(&self, map_name: String) -> Result<Vec<u8>, DomainError>;
+    /// The textured scene of a map as one `VMSC` artifact. A first call for a
+    /// map may take tens of seconds.
+    async fn map_scene(&self, map_name: String) -> Result<Vec<u8>, DomainError>;
+    /// Every generated map file, scenes and collision geometry alike.
     async fn map_geometry_cache(&self) -> Result<MapGeometryCacheSummary, DomainError>;
     async fn clear_map_geometry_cache(&self) -> Result<(), DomainError>;
 }
@@ -618,9 +621,9 @@ impl SourceAssetPort for DisabledSourceAssetPort {
         ))
     }
 
-    async fn map_geometry(&self, _map_name: String) -> Result<Vec<u8>, DomainError> {
+    async fn map_scene(&self, _map_name: String) -> Result<Vec<u8>, DomainError> {
         Err(DomainError::DependencyUnavailable(
-            "local map geometry".to_owned(),
+            "local map scene".to_owned(),
         ))
     }
 

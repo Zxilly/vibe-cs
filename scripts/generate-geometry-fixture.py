@@ -1,8 +1,8 @@
 """Generate an original floor/wall/boxes VPK fixture; contains no Valve assets.
 
 The deliberately uncompressed KV3 v5 writer is a fixture generator, not a
-product encoder. Regenerate with Python, then use the Rust geometry_export
-example to produce the browser fixture from the real extraction/VMAP path.
+product encoder. The runtime cache tests read the package through the real
+extraction and VMAP path.
 """
 from pathlib import Path
 import struct

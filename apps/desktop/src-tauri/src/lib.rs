@@ -2,9 +2,7 @@ mod agent;
 mod agent_context;
 mod bridge;
 
-#[cfg(any(debug_assertions, test))]
-use std::ffi::OsStr;
-use std::{io, path::PathBuf, sync::Arc};
+use std::{ffi::OsStr, io, path::PathBuf, sync::Arc};
 
 use tauri::Manager;
 use tokio::sync::OnceCell;
@@ -12,27 +10,27 @@ use tracing_subscriber::fmt::writer::MakeWriterExt;
 
 const LOG_RETENTION_DAYS: usize = 14;
 const GSI_RECEIVER_ADDRESS: &str = "127.0.0.1:47831";
-#[cfg(any(debug_assertions, test))]
-const WRY_DEFAULT_BROWSER_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection \
-     --autoplay-policy=no-user-gesture-required";
+/// Passing any argument replaces wry's own, so they are repeated here. The last
+/// one is ours: Chromium blocklists some graphics drivers, virtual machines'
+/// among them, and then draws the 3D preview with the CPU, too slowly to use.
+const BROWSER_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection \
+     --autoplay-policy=no-user-gesture-required --ignore-gpu-blocklist";
 
-#[cfg(any(debug_assertions, test))]
-fn cdp_browser_args(debug_build: bool, value: Option<&OsStr>) -> Option<String> {
-    if !debug_build {
-        return None;
+/// A debug build may open the `WebView2` debugger on a loopback port; a release
+/// build never does.
+fn browser_args(debug_build: bool, cdp_port: Option<&OsStr>) -> String {
+    let port = cdp_port
+        .filter(|_| debug_build)
+        .and_then(OsStr::to_str)
+        .filter(|value| value.bytes().all(|byte| byte.is_ascii_digit()))
+        .and_then(|value| value.parse::<u16>().ok())
+        .filter(|port| *port >= 1024);
+    match port {
+        Some(port) => format!(
+            "{BROWSER_ARGS} --remote-debugging-address=127.0.0.1 --remote-debugging-port={port}"
+        ),
+        None => BROWSER_ARGS.to_owned(),
     }
-    let value = value?.to_str()?;
-    if value.is_empty() || !value.bytes().all(|byte| byte.is_ascii_digit()) {
-        return None;
-    }
-    let port = value.parse::<u16>().ok()?;
-    if port < 1024 {
-        return None;
-    }
-    Some(format!(
-        "{WRY_DEFAULT_BROWSER_ARGS} --remote-debugging-address=127.0.0.1 \
-         --remote-debugging-port={port}"
-    ))
 }
 
 struct LogGuard {
@@ -139,16 +137,11 @@ fn create_main_window(app: &mut tauri::App) -> tauri::Result<()> {
         .cloned()
         .ok_or_else(|| tauri::Error::WindowNotFound)?;
     let builder = tauri::WebviewWindowBuilder::from_config(app, &config)?;
-    #[cfg(all(target_os = "windows", debug_assertions))]
-    let builder = if let Some(args) =
-        cdp_browser_args(true, std::env::var_os("VIBE_CS_CDP_PORT").as_deref())
-    {
-        tracing::info!("Tauri WebView2 CDP is enabled on the configured loopback port");
-        builder.additional_browser_args(&args)
-    } else {
-        tracing::debug!("Tauri WebView2 CDP is disabled");
-        builder
-    };
+    #[cfg(target_os = "windows")]
+    let builder = builder.additional_browser_args(&browser_args(
+        cfg!(debug_assertions),
+        std::env::var_os("VIBE_CS_CDP_PORT").as_deref(),
+    ));
     builder.build()?;
     Ok(())
 }
@@ -234,26 +227,29 @@ mod demo_worker_tests {
 mod desktop_window_tests {
     use std::ffi::OsStr;
 
-    use super::cdp_browser_args;
+    use super::{BROWSER_ARGS, browser_args};
+
+    #[test]
+    fn the_preview_is_never_left_to_the_cpu_by_a_blocklisted_driver() {
+        let args = browser_args(false, None);
+
+        assert!(args.contains("--ignore-gpu-blocklist"));
+        assert!(args.contains("--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection"));
+        assert!(args.contains("--autoplay-policy=no-user-gesture-required"));
+    }
 
     #[test]
     fn release_builds_never_enable_cdp() {
-        assert_eq!(cdp_browser_args(false, Some(OsStr::new("9222"))), None);
+        assert_eq!(browser_args(false, Some(OsStr::new("9222"))), BROWSER_ARGS);
     }
 
     #[test]
-    fn debug_builds_require_an_explicit_port() {
-        assert_eq!(cdp_browser_args(true, None), None);
-    }
+    fn debug_builds_bind_cdp_to_loopback() {
+        let args = browser_args(true, Some(OsStr::new("9222")));
 
-    #[test]
-    fn debug_builds_bind_cdp_to_loopback_and_preserve_wry_defaults() {
-        let args = cdp_browser_args(true, Some(OsStr::new("9222"))).expect("valid debug port");
-
+        assert!(args.starts_with(BROWSER_ARGS));
         assert!(args.contains("--remote-debugging-address=127.0.0.1"));
         assert!(args.contains("--remote-debugging-port=9222"));
-        assert!(args.contains("--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection"));
-        assert!(args.contains("--autoplay-policy=no-user-gesture-required"));
     }
 
     #[test]
@@ -268,8 +264,8 @@ mod desktop_window_tests {
             "9222 --remote-allow-origins=*",
         ] {
             assert_eq!(
-                cdp_browser_args(true, Some(OsStr::new(value))),
-                None,
+                browser_args(true, Some(OsStr::new(value))),
+                BROWSER_ARGS,
                 "unexpectedly accepted {value:?}"
             );
         }

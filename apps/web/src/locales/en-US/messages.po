@@ -638,15 +638,15 @@ msgstr "2D map"
 msgid "32 位十六进制密钥"
 msgstr "32-character hexadecimal key"
 
-#: src/domain/scene3d/Scene3DView.tsx:135
+#: src/domain/scene3d/Scene3DView.tsx:137
 msgid "3D 回放"
 msgstr "3D replay"
 
-#: src/domain/scene3d/Scene3DView.tsx:152
+#: src/domain/scene3d/Scene3DView.tsx:154
 msgid "3D 地图：拖动旋转，右键平移，滚轮缩放；方向键可平移。"
 msgstr "3D map: drag to orbit, right-drag to pan, and scroll to zoom. Arrow keys pan."
 
-#: src/domain/scene3d/Scene3DView.tsx:105
+#: src/domain/scene3d/Scene3DView.tsx:107
 msgid "3D 渲染已中断，请重新加载视图。"
 msgstr "3D rendering was interrupted. Reload the view."
 
@@ -654,7 +654,7 @@ msgstr "3D rendering was interrupted. Reload the view."
 msgid "3D 视图"
 msgstr "3D view"
 
-#: src/domain/scene3d/Scene3DView.tsx:138
+#: src/domain/scene3d/Scene3DView.tsx:140
 #: src/pages/analysis/match/views/ReplayView.tsx:416
 msgid "3D 视角"
 msgstr "3D camera"
@@ -1219,10 +1219,10 @@ msgstr "No earlier than {0}"
 msgid "不晚于 {0}"
 msgstr "No later than {0}"
 
-#: src/domain/scene3d/Scene3DView.tsx:137
+#: src/domain/scene3d/Scene3DView.tsx:139
 #: src/pages/analysis/match/views/ReplayView.tsx:412
-msgid "不绘制光照贴图、场景道具和水面等效果，画面与游戏内有差异。"
-msgstr "Lightmaps, placed props, water and similar effects are not drawn, so this differs from the game."
+msgid "不绘制法线与高光细节、雾和光束等效果，也不绘制部分悬挂电线；道具与植被保持静止，画面与游戏内有差异。"
+msgstr "Normal and specular detail, fog, light shafts and similar effects are not drawn, nor are some hanging wires; props and foliage stay still, so the picture differs from the game."
 
 #: src/domain/task/TaskDuration.tsx:45
 msgid "不足 1 秒"
@@ -3473,7 +3473,7 @@ msgstr "Maps and recent matches"
 msgid "地图底图不可用，当前仅显示选手之间的相对位置。"
 msgstr "Map image unavailable. Showing relative player positions."
 
-#: src/data/mapSceneBinary.ts:189
+#: src/data/mapSceneBinary.ts:599
 msgid "地图文件无效，请重新生成。"
 msgstr "The map file is invalid. Generate it again."
 
@@ -3481,8 +3481,8 @@ msgstr "The map file is invalid. Generate it again."
 msgid "地图暂不可用"
 msgstr "Map unavailable"
 
-#: src/domain/scene3d/Scene3DView.tsx:167
-#: src/domain/scene3d/Scene3DView.tsx:178
+#: src/domain/scene3d/Scene3DView.tsx:169
+#: src/domain/scene3d/Scene3DView.tsx:180
 msgid "地图暂不可用，当前仅显示选手与镜头。"
 msgstr "Map unavailable. Showing players and cameras only."
 
@@ -3533,7 +3533,7 @@ msgstr "Note"
 msgid "备注没有保存。重试会保存到原来的比赛。"
 msgstr "The note was not saved. Retrying will save it to the original match."
 
-#: src/domain/scene3d/Scene3DView.tsx:146
+#: src/domain/scene3d/Scene3DView.tsx:148
 #: src/pages/analysis/match/views/ReplayView.tsx:436
 msgid "复位视角"
 msgstr "Reset view"
@@ -4460,7 +4460,7 @@ msgstr "Only background tasks in this state are shown."
 msgid "当前回放缓存字段无效"
 msgstr "The current replay cache field is invalid"
 
-#: src/domain/scene3d/Scene3DView.tsx:166
+#: src/domain/scene3d/Scene3DView.tsx:168
 msgid "当前时刻缺少选手位置，无法预演第一人称画面。"
 msgstr "Player position is unavailable at this time, so the first-person view cannot be previewed."
 
@@ -5620,7 +5620,7 @@ msgstr "Could not load the heatmap: {0}"
 msgid "无法加载选手目录：{error}"
 msgstr "Could not load the player directory: {error}"
 
-#: src/domain/scene3d/Scene3DView.tsx:118
+#: src/domain/scene3d/Scene3DView.tsx:120
 msgid "无法启动 3D 渲染。请检查显卡驱动或重新加载视图。"
 msgstr "Unable to start 3D rendering. Check your graphics driver or reload the view."
 
@@ -6204,8 +6204,8 @@ msgstr "{0} not downloaded on this page"
 msgid "本页没有可选项目"
 msgstr "No selectable items on this page"
 
-#: src/domain/scene3d/Scene3DView.tsx:141
-#: src/domain/scene3d/Scene3DView.tsx:152
+#: src/domain/scene3d/Scene3DView.tsx:143
+#: src/domain/scene3d/Scene3DView.tsx:154
 msgid "机位视角"
 msgstr "Planned camera"
 
@@ -6290,7 +6290,7 @@ msgid "查看分析进度"
 msgstr "View analysis progress"
 
 #: src/domain/editing/ClipCameraInspection.tsx:45
-#: src/domain/scene3d/Scene3DView.tsx:182
+#: src/domain/scene3d/Scene3DView.tsx:184
 msgid "查看原因"
 msgstr "Show reason"
 
@@ -6584,8 +6584,8 @@ msgstr "Loading projects…"
 msgid "正在加载回放数据"
 msgstr "Loading replay data"
 
-#: src/domain/scene3d/Scene3DView.tsx:133
-#: src/domain/scene3d/Scene3DView.tsx:174
+#: src/domain/scene3d/Scene3DView.tsx:135
+#: src/domain/scene3d/Scene3DView.tsx:176
 msgid "正在加载地图…"
 msgstr "Loading map…"
 
@@ -6614,7 +6614,7 @@ msgstr "This task is being cancelled"
 msgid "正在同步…"
 msgstr "Syncing…"
 
-#: src/domain/scene3d/Scene3DView.tsx:132
+#: src/domain/scene3d/Scene3DView.tsx:134
 msgid "正在启动 3D 视图…"
 msgstr "Starting the 3D view…"
 
@@ -7169,7 +7169,7 @@ msgstr "No unlocked adjacent clips to roll edit"
 msgid "没有可用的对位数据"
 msgstr "No matchup data available"
 
-#: src/domain/scene3d/Scene3DView.tsx:170
+#: src/domain/scene3d/Scene3DView.tsx:172
 msgid "没有可用的选手位置数据。"
 msgstr "No player position data is available."
 
@@ -8353,8 +8353,8 @@ msgstr "Version {version}"
 msgid "第一人称"
 msgstr "First person"
 
-#: src/domain/scene3d/Scene3DView.tsx:141
-#: src/domain/scene3d/Scene3DView.tsx:152
+#: src/domain/scene3d/Scene3DView.tsx:143
+#: src/domain/scene3d/Scene3DView.tsx:154
 #: src/pages/analysis/match/views/ReplayView.tsx:422
 msgid "第一人称视角"
 msgstr "First-person view"
@@ -8401,7 +8401,7 @@ msgstr "Paste transition at selected edit points"
 msgid "系统"
 msgstr "System"
 
-#: src/domain/scene3d/Scene3DView.tsx:183
+#: src/domain/scene3d/Scene3DView.tsx:185
 msgid "红色路径标出了需要检查的镜头位置。"
 msgstr "Red sections mark camera positions that need review."
 
@@ -8638,7 +8638,7 @@ msgstr "Automatic insights"
 msgid "自定义指令"
 msgstr "Custom instructions"
 
-#: src/domain/scene3d/Scene3DView.tsx:139
+#: src/domain/scene3d/Scene3DView.tsx:141
 #: src/pages/analysis/match/views/ReplayView.tsx:420
 msgid "自由视角"
 msgstr "Free view"
@@ -9229,7 +9229,7 @@ msgstr "Follow selected player"
 msgid "跟随系统"
 msgstr "System"
 
-#: src/domain/scene3d/Scene3DView.tsx:140
+#: src/domain/scene3d/Scene3DView.tsx:142
 #: src/pages/analysis/match/views/ReplayView.tsx:421
 msgid "跟随选手"
 msgstr "Follow player"
@@ -9321,7 +9321,7 @@ msgstr "App status"
 msgid "近 {RECENT_WINDOW_DAYS} 天"
 msgstr "Last {RECENT_WINDOW_DAYS} days"
 
-#: src/domain/scene3d/Scene3DView.tsx:137
+#: src/domain/scene3d/Scene3DView.tsx:139
 #: src/pages/analysis/match/views/ReplayView.tsx:412
 msgid "近似画面"
 msgstr "Approximate rendering"
@@ -10201,7 +10201,7 @@ msgstr "Re-analyse"
 msgid "重新加载"
 msgstr "Reload"
 
-#: src/domain/scene3d/Scene3DView.tsx:156
+#: src/domain/scene3d/Scene3DView.tsx:158
 msgid "重新加载 3D"
 msgstr "Reload 3D"
 
@@ -10287,7 +10287,7 @@ msgstr "Reset filters"
 #: src/domain/match/RoundTimeline.tsx:202
 #: src/domain/project/AddToProjectDialog.tsx:122
 #: src/domain/scene3d/CameraPreviewViewport.tsx:43
-#: src/domain/scene3d/Scene3DView.tsx:179
+#: src/domain/scene3d/Scene3DView.tsx:181
 #: src/domain/task/TaskDetail.tsx:176
 #: src/domain/task/useTaskActions.tsx:181
 #: src/pages/analysis/evidence/EvidenceAnnotations.tsx:72
@@ -10480,7 +10480,7 @@ msgstr "Hide other panels"
 msgid "隐藏右侧面板"
 msgstr "Hide panels to the right"
 
-#: src/domain/scene3d/Scene3DView.tsx:144
+#: src/domain/scene3d/Scene3DView.tsx:146
 #: src/pages/analysis/match/views/ReplayView.tsx:426
 msgid "隐藏屋顶"
 msgstr "Hide roofs"

@@ -233,6 +233,41 @@ impl Cs2AssetStore {
         self.package.as_ref()
     }
 
+    /// The packages a map's scene is read from, in search order: each resource
+    /// comes from the first that holds it. The map's own package must exist;
+    /// the others are listed when they do. Whoever caches a scene fingerprints
+    /// every path listed here.
+    ///
+    /// The order follows the search paths of the game's `gameinfo.gi`: the map,
+    /// the official addon of the same name (some maps keep their materials
+    /// there), then the shared game and engine packages.
+    pub fn map_scene_package_paths(&self, map_name: &str) -> Result<Vec<PathBuf>> {
+        let map_name = normalize_map_name(map_name)?;
+        let mut paths = vec![self.map_package_path(&map_name)?];
+        // The folder holding `csgo`, unless the installation root is `csgo`
+        // itself and its neighbours lie outside what was opened.
+        let game = self
+            .content_root
+            .parent()
+            .filter(|game| game.starts_with(&self.installation_root));
+        let addon = game.map(|game| {
+            game.join("csgo_community_addons")
+                .join(&map_name)
+                .join(format!("{map_name}_dir.vpk"))
+        });
+        let shared = Some(self.content_root.join("pak01_dir.vpk"));
+        let engine = game.map(|game| game.join("core").join("pak01_dir.vpk"));
+        for candidate in [addon, shared, engine].into_iter().flatten() {
+            match fs::canonicalize(&candidate) {
+                Ok(path) if path.starts_with(&self.installation_root) => paths.push(path),
+                Ok(path) => return Err(SourceAssetError::ResourceOutsideContent(path)),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(SourceAssetError::io(&candidate, error)),
+            }
+        }
+        Ok(paths)
+    }
+
     pub fn locate_radar_overview(&self, map_name: &str) -> Result<RadarOverviewLocation> {
         let map_name = normalize_map_name(map_name)?;
         let mut resources = Vec::new();

@@ -6,6 +6,10 @@ use thiserror::Error;
 pub enum SourceAssetError {
     #[error("invalid or unsupported physics resource: {0}")]
     InvalidPhysics(String),
+    #[error("compiled resource is invalid at offset {offset}: {message}")]
+    InvalidResource { offset: usize, message: String },
+    #[error("invalid or unsupported KV3 data: {0}")]
+    InvalidKv3(String),
     #[error("I/O operation failed for {path}: {source}")]
     Io {
         path: PathBuf,
@@ -81,6 +85,16 @@ pub enum SourceAssetError {
 }
 
 impl SourceAssetError {
+    /// A package could not hand over a file's bytes: the disk failed, or an
+    /// archive is truncated or altered. A repair need not touch any file a
+    /// cache key covers, so nothing may be concluded about the asset.
+    pub(crate) const fn is_package_fault(&self) -> bool {
+        matches!(
+            self,
+            Self::Io { .. } | Self::EntryOutOfBounds { .. } | Self::CrcMismatch { .. }
+        )
+    }
+
     pub(crate) fn io(path: impl Into<PathBuf>, source: io::Error) -> Self {
         Self::Io {
             path: path.into(),

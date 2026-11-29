@@ -9,14 +9,17 @@ license.workspace = true
 crc32fast = "1.5.3"
 flate2 = "1.1.10"
 lz4_flex.workspace = true
+# Without the default `simd` feature the crate compiles no unsafe code.
+meshoptimizer-rs = { version = "0.2.20", default-features = false, features = ["std"] }
 png.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 same-file.workspace = true
 thiserror.workspace = true
 texture2ddecoder.workspace = true
 zstd = "0.14.3"
 
 [dev-dependencies]
-serde_json.workspace = true
 tempfile.workspace = true
 
 [lints]

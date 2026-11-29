@@ -5,6 +5,8 @@
 //! is validated before bytes are returned to callers. A bounded two-dimensional
 //! compiled-texture subset converts verified radar assets into browser images;
 //! unsupported texture formats are reported instead of guessed.
+//! [`build_map_scene`] turns a map's render geometry and materials into the
+//! artifact the 3D preview loads.
 
 #![allow(
     clippy::missing_errors_doc,
@@ -18,7 +20,12 @@ mod error;
 mod geometry_binary;
 mod kv3;
 mod map_geometry;
+mod map_render;
+mod map_scene;
+mod material;
+mod meshopt;
 mod overview;
+mod resource;
 mod vpk;
 mod vtex;
 
@@ -27,9 +34,19 @@ pub use cosmetics::*;
 pub use cs2::*;
 pub use error::{Result, SourceAssetError};
 pub use geometry_binary::{decode_map_geometry, encode_map_geometry};
+use kv3::decode_kv3;
 pub use kv3::{Kv3Value, decode_physics_kv3};
 pub use map_geometry::*;
+use map_render::{MapRender, MapRenderBatch};
+pub use map_render::{MapRenderReport, ModelSkip, SkippedMaterial, SkippedModel};
+pub use map_scene::{
+    MAP_SCENE_MAX_BYTES, MAP_SCENE_REVISION, MapScene, MapSceneReport, build_map_scene,
+    validate_map_scene,
+};
+pub use material::SkipReason;
+use material::{AlphaMode, SurfaceMaterial, read_compiled_resource};
 pub use overview::*;
+use resource::Resource;
 pub use vpk::*;
 pub use vtex::*;
 

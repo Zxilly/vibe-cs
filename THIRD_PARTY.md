@@ -12,7 +12,11 @@ Local BGM rhythm analysis uses `rustfft` 6.4.1 (MIT OR Apache-2.0) for spectral-
 
 The Windows adapter uses Microsoft's `windows` Rust crate under its MIT OR Apache-2.0 license to call documented Win32 APIs without shell command construction.
 
-Compiled radar textures are decoded with `lz4_flex` (MIT), `png` (MIT OR Apache-2.0), and `texture2ddecoder` (MIT OR Apache-2.0). The bounded resource-container and texture-metadata reader is an independent Rust implementation informed by the publicly documented format behavior in ValveResourceFormat (MIT); no implementation code or game assets are vendored.
+Compiled radar and material textures are decoded with `lz4_flex` (MIT), `png` (MIT OR Apache-2.0), and `texture2ddecoder` (MIT OR Apache-2.0).
+
+The readers for compiled Source 2 resources in `crates/source-assets` (resource container, binary KV3, texture metadata, world and clutter placement, model buffer layout, material parameters, and collision shapes) are written in Rust with ValveResourceFormat (MIT) as the format reference; small routines such as the packed clutter rotation follow it closely. Source files that follow a particular revision name it, and the license is at `crates/source-assets/licenses/ValveResourceFormat-MIT.txt`. No ValveResourceFormat source files and no game assets are vendored.
+
+Compressed model vertex and index buffers are decoded by `meshoptimizer-rs` 0.2.20 (MIT; Copyright (c) 2016-2026 Arseny Kapoulkine, original Rust contributions Copyright (c) 2026 meshoptimizer-rs contributors), a Rust port of meshoptimizer built without its `simd` feature. Test vectors copied from meshoptimizer are covered by `crates/source-assets/licenses/meshoptimizer-MIT.txt`.
 
 Loose radar files and managed playback launch paths are compared by operating-system file identity through `same-file` (MIT OR Unlicense), so a path cannot silently resolve to a different file between validation and use.
 

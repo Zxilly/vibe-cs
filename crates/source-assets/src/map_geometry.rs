@@ -1,6 +1,7 @@
 //! Static world collision geometry, in Source coordinates (Z up, game units).
-//! Physics shape layout follows `ValveResourceFormat` `RubikonPhysics` at the
-//! revision cited by `kv3`; see ../licenses/ValveResourceFormat-MIT.txt.
+//! Physics shape layout follows `ValveResourceFormat` `RubikonPhysics`, revision
+//! b20af3819872f010da71c74c47e79191bb070c97 (MIT).
+//! See ../licenses/ValveResourceFormat-MIT.txt.
 use std::collections::HashMap;
 
 use crate::{Kv3Value, Result, SourceAssetError, closed_triangle_components, decode_physics_kv3};
@@ -30,42 +31,12 @@ fn invalid(message: impl Into<String>) -> SourceAssetError {
     SourceAssetError::InvalidPhysics(message.into())
 }
 
-fn field<'a>(value: &'a Kv3Value, name: &str) -> Result<&'a Kv3Value> {
-    let Kv3Value::Object(object) = value else {
-        return Err(invalid("expected physics object"));
-    };
-    object
-        .get(name)
-        .ok_or_else(|| invalid(format!("missing physics field {name}")))
-}
-
-fn array(value: &Kv3Value) -> Result<&[Kv3Value]> {
-    let Kv3Value::Array(array) = value else {
-        return Err(invalid("expected physics array"));
-    };
-    Ok(array)
-}
-
 fn blob<'a>(value: &'a Kv3Value, name: &str, stride: usize) -> Result<&'a [u8]> {
-    let Kv3Value::Blob(bytes) = field(value, name)? else {
-        return Err(invalid(format!("expected binary physics field {name}")));
-    };
+    let bytes = value.field(name)?.blob()?;
     if bytes.len() % stride != 0 {
         return Err(invalid(format!("misaligned physics field {name}")));
     }
     Ok(bytes)
-}
-
-fn index(value: &Kv3Value) -> Result<usize> {
-    match value {
-        Kv3Value::Integer(value) => {
-            usize::try_from(*value).map_err(|_| invalid("negative physics index"))
-        }
-        Kv3Value::Unsigned(value) => {
-            usize::try_from(*value).map_err(|_| invalid("physics index overflow"))
-        }
-        _ => Err(invalid("expected physics index")),
-    }
 }
 
 #[allow(
@@ -83,7 +54,7 @@ fn scalar(value: &Kv3Value) -> Result<f32> {
 }
 
 fn vector(value: &Kv3Value) -> Result<[f32; 3]> {
-    let values = array(value)?;
+    let values = value.array()?;
     if values.len() != 3 {
         return Err(invalid("expected physics three-vector"));
     }
@@ -100,18 +71,16 @@ fn vector(value: &Kv3Value) -> Result<[f32; 3]> {
 // [blocklight, blocklos, blocksound, solid], which must not be discarded merely
 // because one of its tags is a non-visual tool tag.
 fn is_occluder(attribute: &Kv3Value) -> Result<bool> {
-    let tags = array(field(attribute, "m_InteractAsStrings")?)?;
+    let tags = attribute.field("m_InteractAsStrings")?.array()?;
     if tags.is_empty() {
         return Ok(true);
     }
     let mut blocks_vision = false;
     let mut passes_vision = false;
     for tag in tags {
-        let Kv3Value::String(tag) = tag else {
-            return Err(invalid("non-string collision tag"));
-        };
+        let tag = tag.string()?;
         if !matches!(
-            tag.as_str(),
+            tag,
             "playerclip"
                 | "npcclip"
                 | "csgo_grenadeclip"
@@ -131,8 +100,8 @@ fn is_occluder(attribute: &Kv3Value) -> Result<bool> {
         ) {
             return Err(invalid(format!("unknown world collision tag {tag:?}")));
         }
-        blocks_vision |= matches!(tag.as_str(), "solid" | "CONTENTS_SOLID" | "blocklos");
-        passes_vision |= matches!(tag.as_str(), "window" | "CONTENTS_SOLID_NO_BLOCK_LOS");
+        blocks_vision |= matches!(tag, "solid" | "CONTENTS_SOLID" | "blocklos");
+        passes_vision |= matches!(tag, "window" | "CONTENTS_SOLID_NO_BLOCK_LOS");
     }
     Ok(blocks_vision && !passes_vision)
 }
@@ -146,10 +115,12 @@ pub fn extract_world_geometry(resource: &[u8]) -> Result<MapGeometry> {
 }
 
 fn extract(root: &Kv3Value) -> Result<MapGeometry> {
-    if !array(field(root, "m_bindPose")?)?.is_empty() {
+    if !root.field("m_bindPose")?.array()?.is_empty() {
         return Err(invalid("transformed world physics parts are not supported"));
     }
-    let include = array(field(root, "m_collisionAttributes")?)?
+    let include = root
+        .field("m_collisionAttributes")?
+        .array()?
         .iter()
         .map(is_occluder)
         .collect::<Result<Vec<_>>>()?;
@@ -157,9 +128,11 @@ fn extract(root: &Kv3Value) -> Result<MapGeometry> {
 }
 
 fn extract_selected(root: &Kv3Value, include: &[bool]) -> Result<MapGeometry> {
-    let surfaces = array(field(root, "m_surfacePropertyHashes")?)?
+    let surfaces = root
+        .field("m_surfacePropertyHashes")?
+        .array()?
         .iter()
-        .map(|value| index(value).map(|hash| hash != BLOCK_BULLETS_SURFACE))
+        .map(|value| value.index().map(|hash| hash != BLOCK_BULLETS_SURFACE))
         .collect::<Result<Vec<_>>>()?;
     let keeps_surface = |surface: usize| {
         surfaces
@@ -168,16 +141,16 @@ fn extract_selected(root: &Kv3Value, include: &[bool]) -> Result<MapGeometry> {
             .ok_or_else(|| invalid("surface property outside table"))
     };
     let mut builder = Builder::default();
-    for part in array(field(root, "m_parts")?)? {
-        let shape = field(part, "m_rnShape")?;
+    for part in root.field("m_parts")?.array()? {
+        let shape = part.field("m_rnShape")?;
         for (collection, key) in [
             ("m_meshes", "m_Mesh"),
             ("m_hulls", "m_Hull"),
             ("m_spheres", "m_Sphere"),
             ("m_capsules", "m_Capsule"),
         ] {
-            for descriptor in array(field(shape, collection)?)? {
-                let attribute = index(field(descriptor, "m_nCollisionAttributeIndex")?)?;
+            for descriptor in shape.field(collection)?.array()? {
+                let attribute = descriptor.field("m_nCollisionAttributeIndex")?.index()?;
                 if !*include
                     .get(attribute)
                     .ok_or_else(|| invalid("collision attribute outside table"))?
@@ -185,21 +158,21 @@ fn extract_selected(root: &Kv3Value, include: &[bool]) -> Result<MapGeometry> {
                     builder.geometry.excluded_shapes += 1;
                     continue;
                 }
-                let data = field(descriptor, key)?;
-                let surface = index(field(descriptor, "m_nSurfacePropertyIndex")?)?;
+                let data = descriptor.field(key)?;
+                let surface = descriptor.field("m_nSurfacePropertyIndex")?.index()?;
                 let default_surface = keeps_surface(surface)?;
                 if key != "m_Mesh" && !default_surface {
                     builder.geometry.excluded_shapes += 1;
                     continue;
                 }
                 if matches!(key, "m_Sphere" | "m_Capsule") {
-                    let radius = scalar(field(data, "m_flRadius")?)?;
-                    let centers = field(data, "m_vCenter")?;
+                    let radius = scalar(data.field("m_flRadius")?)?;
+                    let centers = data.field("m_vCenter")?;
                     let (start, end) = if key == "m_Sphere" {
                         let center = vector(centers)?;
                         (center, center)
                     } else {
-                        let centers = array(centers)?;
+                        let centers = centers.array()?;
                         if centers.len() != 2 {
                             return Err(invalid("capsule requires two centers"));
                         }
@@ -209,10 +182,7 @@ fn extract_selected(root: &Kv3Value, include: &[bool]) -> Result<MapGeometry> {
                     builder.geometry.included_shapes += 1;
                     continue;
                 }
-                let Kv3Value::Object(fields) = data else {
-                    return Err(invalid("expected shape object"));
-                };
-                let vertex_name = if fields.contains_key("m_VertexPositions") {
+                let vertex_name = if data.object()?.contains_key("m_VertexPositions") {
                     "m_VertexPositions"
                 } else {
                     "m_Vertices"
@@ -227,7 +197,7 @@ fn extract_selected(root: &Kv3Value, include: &[bool]) -> Result<MapGeometry> {
                 }
                 if key == "m_Mesh" {
                     let bytes = blob(data, "m_Triangles", 12)?;
-                    let materials = array(field(data, "m_Materials")?)?;
+                    let materials = data.field("m_Materials")?.array()?;
                     if !materials.is_empty() && materials.len() != bytes.len() / 12 {
                         return Err(invalid("mesh surface count does not match triangles"));
                     }
@@ -236,7 +206,7 @@ fn extract_selected(root: &Kv3Value, include: &[bool]) -> Result<MapGeometry> {
                         let keep = if materials.is_empty() {
                             default_surface
                         } else {
-                            keeps_surface(index(&materials[triangle])?)?
+                            keeps_surface(materials[triangle].index()?)?
                         };
                         if !keep {
                             continue;
@@ -535,17 +505,20 @@ mod tests {
         let opaque = extract(&root).unwrap();
         // Only this diagnostic includes invisible player support. Rendering and
         // camera LOS continue to use extract(), which excludes playerclip.
-        let support_mask = array(field(&root, "m_collisionAttributes").unwrap())
-            .unwrap()
-            .iter()
-            .map(|attribute| {
-                is_occluder(attribute).unwrap()
-                    || array(field(attribute, "m_InteractAsStrings").unwrap())
+        let support_mask =
+            root.field("m_collisionAttributes")
+                .unwrap()
+                .array()
+                .unwrap()
+                .iter()
+                .map(|attribute| {
+                    is_occluder(attribute).unwrap()
+                    || attribute.field("m_InteractAsStrings").unwrap().array()
                         .unwrap()
                         .iter()
                         .any(|tag| matches!(tag, Kv3Value::String(value) if value == "playerclip"))
-            })
-            .collect::<Vec<_>>();
+                })
+                .collect::<Vec<_>>();
         let support = extract_selected(&root, &support_mask).unwrap();
         let samples = evidence["samples"].as_array().unwrap();
         assert!(samples.len() >= 32);

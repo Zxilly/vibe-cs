@@ -1,14 +1,12 @@
-use crate::{Result, SourceAssetError};
+use crate::{Kv3Value, Resource, Result, SourceAssetError, decode_kv3};
 
-const RESOURCE_HEADER_VERSION: u16 = 12;
-const RESOURCE_HEADER_LENGTH: usize = 16;
-const BLOCK_DIRECTORY_ENTRY_LENGTH: usize = 12;
+const EXTRA_ENTRY_LENGTH: usize = 12;
 const TEXTURE_HEADER_LENGTH: usize = 40;
-const DATA_BLOCK: u32 = u32::from_le_bytes(*b"DATA");
 const FLAG_CUBE_TEXTURE: u16 = 1 << 4;
 const FLAG_VOLUME_TEXTURE: u16 = 1 << 5;
 const FLAG_TEXTURE_ARRAY: u16 = 1 << 6;
 const FLAG_YCOCG_DXT5: u16 = 1 << 8;
+const EXTRA_SPRITE_SHEET: u32 = 2;
 const EXTRA_METADATA: u32 = 3;
 const EXTRA_COMPRESSED_MIP_SIZE: u32 = 4;
 
@@ -58,7 +56,239 @@ struct TextureMetadata {
     mip_levels: u8,
     compressed_mips: Option<Vec<usize>>,
     compressed: bool,
+    sprite_sheet: bool,
     payload_offset: usize,
+}
+
+/// Pixel layout of the levels of a [`VtexMipChain`]. Whether colour is sRGB
+/// encoded is not stored in the texture: it follows from the material
+/// parameter that names it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VtexEncoding {
+    /// 4x4 blocks of 8 bytes, RGB without alpha (`RGB_S3TC_DXT1`).
+    Bc1,
+    /// 4x4 blocks of 16 bytes.
+    Bc3,
+    /// 4x4 blocks of 16 bytes.
+    Bc7,
+    /// Four bytes per pixel, row major.
+    Rgba8,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VtexMip {
+    pub width: u32,
+    pub height: u32,
+    pub data: Vec<u8>,
+}
+
+/// Stored levels of a texture from a chosen size downwards.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VtexMipChain {
+    pub encoding: VtexEncoding,
+    /// Largest first, each half the size of the one before. Compiled chains
+    /// usually stop at 4x4, so a renderer must not sample beyond the last.
+    pub mips: Vec<VtexMip>,
+}
+
+#[cfg(test)]
+impl VtexMipChain {
+    /// Pixels of one level, to inspect what compressed blocks hold.
+    pub(crate) fn rgba8(&self, level: usize) -> Result<Vec<u8>> {
+        let mip = self
+            .mips
+            .get(level)
+            .ok_or_else(|| invalid_texture(0, format!("there is no mip level {level}")))?;
+        let format = match self.encoding {
+            VtexEncoding::Bc1 => 1,
+            VtexEncoding::Bc3 => 2,
+            VtexEncoding::Bc7 => 20,
+            VtexEncoding::Rgba8 => return Ok(mip.data.clone()),
+        };
+        decode_material_pixels(format, mip.width as usize, mip.height as usize, &mip.data)
+    }
+}
+
+/// The stored mips of a material texture whose larger edge is at most
+/// `max_edge`. BC1, BC3 and BC7 blocks are handed through untouched when every
+/// level has a size browsers accept; everything else becomes RGBA.
+///
+/// Unlike the radar decoder this keeps the stored size even when the display
+/// rectangle is 1x1, because texture coordinates span the stored texture.
+pub fn decode_vtex_mip_chain(bytes: &[u8], max_edge: u32) -> Result<VtexMipChain> {
+    let (texture, base) = open_material_texture(bytes, max_edge, |format| {
+        matches!(format, 1..=4 | 20 | 22 | 28)
+    })?;
+
+    // WebGL takes a compressed level only when each edge is a whole number of
+    // blocks, or below a block for a level other than the first.
+    let uploadable = (base..texture.mip_levels).all(|level| {
+        let whole = |edge: u32| edge.is_multiple_of(4) || (level > base && edge < 4);
+        let (width, height) = level_size(&texture, level);
+        whole(width) && whole(height)
+    });
+    let encoding = match texture.format {
+        1 if uploadable => VtexEncoding::Bc1,
+        2 if uploadable => VtexEncoding::Bc3,
+        20 if uploadable => VtexEncoding::Bc7,
+        _ => VtexEncoding::Rgba8,
+    };
+    let mips = (base..texture.mip_levels)
+        .map(|level| {
+            let (width, height) = level_size(&texture, level);
+            let stored = read_mip(bytes, &texture, level)?;
+            let data = if encoding == VtexEncoding::Rgba8 {
+                decode_material_pixels(texture.format, width as usize, height as usize, &stored)?
+            } else {
+                stored
+            };
+            Ok(VtexMip {
+                width,
+                height,
+                data,
+            })
+        })
+        .collect::<Result<Vec<_>>>()?;
+    Ok(VtexMipChain { encoding, mips })
+}
+
+/// The stored levels of a single-channel mask (`ATI1N`, as shaders' tint masks
+/// are compiled) whose larger edge is at most `max_edge`, one byte per texel.
+/// The values are linear.
+pub fn decode_vtex_mask_chain(bytes: &[u8], max_edge: u32) -> Result<Vec<VtexMip>> {
+    let (texture, base) = open_material_texture(bytes, max_edge, |format| format == 27)?;
+    (base..texture.mip_levels)
+        .map(|level| {
+            let (width, height) = level_size(&texture, level);
+            let stored = read_mip(bytes, &texture, level)?;
+            let mut texels = vec![0_u32; width as usize * height as usize];
+            texture2ddecoder::decode_bc4(&stored, width as usize, height as usize, &mut texels)
+                .map_err(|message| SourceAssetError::TextureDecompression(message.to_owned()))?;
+            Ok(VtexMip {
+                width,
+                height,
+                // The decoder writes BGRA words and puts the value in red.
+                data: texels
+                    .into_iter()
+                    .map(|pixel| pixel.to_le_bytes()[2])
+                    .collect(),
+            })
+        })
+        .collect()
+}
+
+/// The checked header of a material texture, and the first level within
+/// `max_edge`.
+fn open_material_texture(
+    bytes: &[u8],
+    max_edge: u32,
+    readable: impl Fn(u8) -> bool,
+) -> Result<(TextureMetadata, u8)> {
+    let limits = VtexDecodeLimits::default();
+    enforce_limit(
+        "compiled texture input",
+        bytes.len(),
+        limits.max_resource_size,
+    )?;
+    let data = parse_resource(bytes, limits)?;
+    let texture = parse_texture_metadata(bytes, data, limits)?;
+    validate_texture_shape(&texture, limits)?;
+    if !readable(texture.format) {
+        return Err(SourceAssetError::UnsupportedCompiledTextureFormat(
+            texture.format,
+        ));
+    }
+    validate_material_texture(bytes, &texture)?;
+
+    let edge = |level: u8| {
+        let (width, height) = level_size(&texture, level);
+        width.max(height)
+    };
+    let base = (0..texture.mip_levels)
+        .find(|level| edge(*level) <= max_edge)
+        .ok_or_else(|| SourceAssetError::LimitExceeded {
+            kind: "smallest stored texture mip edge",
+            actual: u64::from(edge(texture.mip_levels - 1)),
+            limit: u64::from(max_edge),
+        })?;
+    Ok((texture, base))
+}
+
+fn level_size(texture: &TextureMetadata, level: u8) -> (u32, u32) {
+    (
+        u32::from((texture.width >> level).max(1)),
+        u32::from((texture.height >> level).max(1)),
+    )
+}
+
+/// Refuses every texture whose stored texels are not what a sampler would read,
+/// so that none is drawn wrongly without notice.
+fn validate_material_texture(bytes: &[u8], texture: &TextureMetadata) -> Result<()> {
+    let unsupported = |message: String| Err(invalid_texture(texture.payload_offset, message));
+    if texture.flags & FLAG_YCOCG_DXT5 != 0 {
+        return unsupported("YCoCg encoded colour is not supported".to_owned());
+    }
+    if texture.sprite_sheet {
+        return unsupported("sprite sheet textures are not supported".to_owned());
+    }
+    // A display rectangle of 1x1 marks a constant or leaves the image whole;
+    // any other smaller one would mean the stored edges are padding.
+    let display = (texture.actual_width, texture.actual_height);
+    if display != (texture.width, texture.height) && display != (1, 1) {
+        return unsupported(format!(
+            "padded texture with a {}x{} display rectangle is not supported",
+            display.0, display.1
+        ));
+    }
+    if let Some(block) = Resource::parse(bytes)?.unique(*b"RED2")?
+        && let Some(step) = colour_conversion(&decode_kv3(block.data)?)?
+    {
+        return unsupported(format!("compiler step {step:?} is not supported"));
+    }
+
+    // The payload holds exactly the declared levels, smallest first.
+    let mut payload = 0;
+    for level in 0..texture.mip_levels {
+        payload = checked_add(payload, stored_mip_size(texture, level)?, "mip payload")?;
+    }
+    if bytes.len() - texture.payload_offset != payload {
+        return unsupported(format!(
+            "payload of {} bytes does not match the {payload} bytes of its mip levels",
+            bytes.len() - texture.payload_offset
+        ));
+    }
+    Ok(())
+}
+
+/// The compiler records encodings that a shader has to undo only in the edit
+/// information.
+fn colour_conversion(edit_info: &Kv3Value) -> Result<Option<&str>> {
+    let Some(dependencies) = edit_info.get("m_SpecialDependencies") else {
+        return Ok(None);
+    };
+    for dependency in dependencies.array()? {
+        let step = dependency.field("m_String")?.string()?;
+        if step.contains("YCoCg") || step.contains("HemiOct") {
+            return Ok(Some(step));
+        }
+    }
+    Ok(None)
+}
+
+/// BC1 is colour only in these textures, whatever its blocks select.
+fn decode_material_pixels(
+    format: u8,
+    width: usize,
+    height: usize,
+    stored: &[u8],
+) -> Result<Vec<u8>> {
+    let mut rgba = decode_pixels(format, width, height, stored)?;
+    if format == 1 {
+        for alpha in rgba.iter_mut().skip(3).step_by(4) {
+            *alpha = 255;
+        }
+    }
+    Ok(rgba)
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -93,8 +323,13 @@ pub fn decode_vtex_to_browser_image_with_limits(
         ));
     }
 
-    let mip = read_largest_mip(bytes, &texture)?;
-    let rgba = decode_pixels(&mip, &texture)?;
+    let mip = read_mip(bytes, &texture, 0)?;
+    let rgba = decode_pixels(
+        texture.format,
+        usize::from(texture.width),
+        usize::from(texture.height),
+        &mip,
+    )?;
     let rgba = crop_rgba(
         &rgba,
         usize::from(texture.width),
@@ -111,60 +346,17 @@ pub fn decode_vtex_to_browser_image_with_limits(
 }
 
 fn parse_resource(bytes: &[u8], limits: VtexDecodeLimits) -> Result<DataBlock> {
-    require_range(bytes, 0, RESOURCE_HEADER_LENGTH)?;
-    let declared_size = usize_from_u32(read_u32(bytes, 0)?, 0)?;
-    if declared_size < RESOURCE_HEADER_LENGTH || declared_size > bytes.len() {
-        return Err(invalid_texture(
-            0,
-            format!(
-                "declared resource length {declared_size} is outside the {} byte input",
-                bytes.len()
-            ),
-        ));
-    }
-    if read_u16(bytes, 4)? != RESOURCE_HEADER_VERSION {
-        return Err(invalid_texture(4, "unsupported resource header version"));
-    }
-    let block_directory_offset = usize_from_u32(read_u32(bytes, 8)?, 8)?;
-    if block_directory_offset < 8 {
-        return Err(invalid_texture(
-            8,
-            "block directory relative offset is smaller than its base",
-        ));
-    }
-    let block_count = usize_from_u32(read_u32(bytes, 12)?, 12)?;
-    enforce_limit(
-        "compiled texture block count",
-        block_count,
-        limits.max_blocks,
-    )?;
-    let directory_start = checked_add(8, block_directory_offset, "block directory offset")?;
-    let directory_length = checked_mul(
-        block_count,
-        BLOCK_DIRECTORY_ENTRY_LENGTH,
-        "block directory length",
-    )?;
-    require_range_with_end(bytes, directory_start, directory_length, declared_size)?;
-
-    let mut data_block = None;
-    for index in 0..block_count {
-        let entry = checked_add(
-            directory_start,
-            checked_mul(index, BLOCK_DIRECTORY_ENTRY_LENGTH, "block entry offset")?,
-            "block entry offset",
-        )?;
-        let block_type = read_u32(bytes, entry)?;
-        let relative_field = checked_add(entry, 4, "block relative-offset field")?;
-        let relative = usize_from_u32(read_u32(bytes, relative_field)?, relative_field)?;
-        let offset = checked_add(relative_field, relative, "block offset")?;
-        let size = usize_from_u32(read_u32(bytes, entry + 8)?, entry + 8)?;
-        let end = require_range_with_end(bytes, offset, size, declared_size)?;
-        if block_type == DATA_BLOCK && data_block.replace(DataBlock { offset, end }).is_some() {
-            return Err(invalid_texture(entry, "duplicate DATA block"));
-        }
-    }
-
-    let data = data_block.ok_or_else(|| invalid_texture(directory_start, "missing DATA block"))?;
+    // Container faults are reported as texture faults, which callers expect.
+    let resource = Resource::parse_with_block_limit(bytes, limits.max_blocks)
+        .and_then(|resource| Ok((resource.required(*b"DATA")?, resource.declared_size())));
+    let (data, declared_size) = resource.map_err(|error| match error {
+        SourceAssetError::InvalidResource { offset, message } => invalid_texture(offset, message),
+        other => other,
+    })?;
+    let data = DataBlock {
+        offset: data.offset,
+        end: data.offset + data.data.len(),
+    };
     if data.end != declared_size {
         return Err(invalid_texture(
             data.end,
@@ -190,7 +382,7 @@ fn parse_texture_metadata(
     if flags & (FLAG_CUBE_TEXTURE | FLAG_VOLUME_TEXTURE | FLAG_TEXTURE_ARRAY) != 0 {
         return Err(invalid_texture(
             data.offset + 2,
-            "radar decoder accepts only two-dimensional textures",
+            "only two-dimensional textures are supported",
         ));
     }
     let width = read_u16(bytes, data.offset + 20)?;
@@ -222,6 +414,7 @@ fn parse_texture_metadata(
     let mut actual_height = height;
     let mut compressed_mips = None;
     let mut compressed = false;
+    let mut sprite_sheet = false;
 
     if extra_count > 0 {
         if extra_offset < 8 {
@@ -232,21 +425,13 @@ fn parse_texture_metadata(
         }
         let current = checked_add(data.offset, TEXTURE_HEADER_LENGTH, "texture header end")?;
         let table = checked_add(current, extra_offset - 8, "extra-data table offset")?;
-        let table_length = checked_mul(
-            extra_count,
-            BLOCK_DIRECTORY_ENTRY_LENGTH,
-            "extra-data table length",
-        )?;
+        let table_length = checked_mul(extra_count, EXTRA_ENTRY_LENGTH, "extra-data table length")?;
         require_range_with_end(bytes, table, table_length, data.end)?;
 
         for index in 0..extra_count {
             let entry = checked_add(
                 table,
-                checked_mul(
-                    index,
-                    BLOCK_DIRECTORY_ENTRY_LENGTH,
-                    "extra-data entry offset",
-                )?,
+                checked_mul(index, EXTRA_ENTRY_LENGTH, "extra-data entry offset")?,
                 "extra-data entry offset",
             )?;
             let kind = read_u32(bytes, entry)?;
@@ -257,6 +442,7 @@ fn parse_texture_metadata(
             require_range_with_end(bytes, payload, size, data.end)?;
 
             match kind {
+                EXTRA_SPRITE_SHEET => sprite_sheet = true,
                 EXTRA_METADATA if size >= 6 => {
                     let candidate_width = read_u16(bytes, payload + 2)?;
                     let candidate_height = read_u16(bytes, payload + 4)?;
@@ -328,6 +514,7 @@ fn parse_texture_metadata(
         mip_levels,
         compressed_mips,
         compressed,
+        sprite_sheet,
         payload_offset: data.end,
     })
 }
@@ -397,25 +584,28 @@ fn decode_embedded_image(
     })
 }
 
-fn read_largest_mip(bytes: &[u8], texture: &TextureMetadata) -> Result<Vec<u8>> {
+/// Bytes one level occupies in the payload, LZ4 compressed when smaller.
+fn stored_mip_size(texture: &TextureMetadata, level: u8) -> Result<usize> {
+    let raw_size = mip_size(texture.format, texture.width, texture.height, level)?;
+    Ok(texture
+        .compressed_mips
+        .as_ref()
+        .map_or(raw_size, |sizes| raw_size.min(sizes[usize::from(level)])))
+}
+
+/// Unpacks one level. The payload stores the smallest level first.
+fn read_mip(bytes: &[u8], texture: &TextureMetadata, level: u8) -> Result<Vec<u8>> {
     let mut cursor = texture.payload_offset;
-    for mip in (1..texture.mip_levels).rev() {
-        let raw_size = mip_size(texture.format, texture.width, texture.height, mip)?;
-        let stored_size = texture
-            .compressed_mips
-            .as_ref()
-            .map_or(raw_size, |sizes| raw_size.min(sizes[usize::from(mip)]));
+    for smaller in (level + 1..texture.mip_levels).rev() {
+        let stored_size = stored_mip_size(texture, smaller)?;
         cursor = checked_add(cursor, stored_size, "mip payload offset")?;
         if cursor > bytes.len() {
             return Err(invalid_texture(cursor, "mip payload exceeds input"));
         }
     }
 
-    let raw_size = mip_size(texture.format, texture.width, texture.height, 0)?;
-    let stored_size = texture
-        .compressed_mips
-        .as_ref()
-        .map_or(raw_size, |sizes| raw_size.min(sizes[0]));
+    let raw_size = mip_size(texture.format, texture.width, texture.height, level)?;
+    let stored_size = stored_mip_size(texture, level)?;
     let stored = require_range(bytes, cursor, stored_size)?;
     if texture.compressed && stored_size < raw_size {
         let mut output = vec![0_u8; raw_size];
@@ -455,11 +645,9 @@ fn mip_size(format: u8, width: u16, height: u16, level: u8) -> Result<usize> {
     }
 }
 
-fn decode_pixels(bytes: &[u8], texture: &TextureMetadata) -> Result<Vec<u8>> {
-    let width = usize::from(texture.width);
-    let height = usize::from(texture.height);
+fn decode_pixels(format: u8, width: usize, height: usize, bytes: &[u8]) -> Result<Vec<u8>> {
     let pixels = checked_mul(width, height, "decoded pixel count")?;
-    match texture.format {
+    match format {
         3 => Ok(bytes
             .iter()
             .flat_map(|value| [*value, *value, *value, 255])
@@ -479,7 +667,7 @@ fn decode_pixels(bytes: &[u8], texture: &TextureMetadata) -> Result<Vec<u8>> {
             .collect()),
         1 | 2 | 20 => {
             let mut decoded = vec![0_u32; pixels];
-            let result = match texture.format {
+            let result = match format {
                 1 => texture2ddecoder::decode_bc1(bytes, width, height, &mut decoded),
                 2 => texture2ddecoder::decode_bc3(bytes, width, height, &mut decoded),
                 20 => texture2ddecoder::decode_bc7(bytes, width, height, &mut decoded),
@@ -494,9 +682,7 @@ fn decode_pixels(bytes: &[u8], texture: &TextureMetadata) -> Result<Vec<u8>> {
                 })
                 .collect())
         }
-        _ => Err(SourceAssetError::UnsupportedCompiledTextureFormat(
-            texture.format,
-        )),
+        _ => Err(SourceAssetError::UnsupportedCompiledTextureFormat(format)),
     }
 }
 
@@ -748,6 +934,214 @@ mod tests {
         ));
     }
 
+    #[test]
+    fn hands_through_stored_block_levels_within_the_edge_limit() {
+        // 16x4 BC7: 4 blocks, then 2 blocks at 8x2, stored smallest first.
+        let large: Vec<u8> = (0..64).collect();
+        let small = [9_u8; 32];
+        let payload = [small.as_slice(), &large].concat();
+        let resource = build_resource(&texture_header(16, 4, 20, 2, &[]), &payload);
+
+        let chain = decode_vtex_mip_chain(&resource, 16).expect("BC7 chain");
+        assert_eq!(chain.encoding, VtexEncoding::Bc7);
+        assert_eq!(
+            chain.mips,
+            [
+                VtexMip {
+                    width: 16,
+                    height: 4,
+                    data: large,
+                },
+                VtexMip {
+                    width: 8,
+                    height: 2,
+                    data: small.to_vec(),
+                },
+            ]
+        );
+        // Level 1 alone could not be a first level: its height is not whole blocks.
+        let lower = decode_vtex_mip_chain(&resource, 15).expect("lower level");
+        assert_eq!(lower.encoding, VtexEncoding::Rgba8);
+        assert_eq!((lower.mips.len(), lower.mips[0].data.len()), (1, 8 * 2 * 4));
+        assert!(matches!(
+            decode_vtex_mip_chain(&resource, 4),
+            Err(SourceAssetError::LimitExceeded {
+                kind: "smallest stored texture mip edge",
+                actual: 8,
+                limit: 4,
+            })
+        ));
+    }
+
+    #[test]
+    fn decompresses_each_lz4_level_of_a_chain() {
+        let red = [0x00, 0xf8, 0x00, 0x00, 0, 0, 0, 0];
+        let blue = [0x1f, 0x00, 0x00, 0x00, 0, 0, 0, 0];
+        let large = red.repeat(4);
+        let compressed = lz4_flex::block::compress(&large);
+        assert!(compressed.len() < large.len());
+        // The small level is stored as is because compression would not help.
+        let extra = compressed_mips_extra(&[compressed.len(), blue.len()]);
+        let payload = [blue.as_slice(), &compressed].concat();
+        let resource = build_resource(&texture_header(8, 8, 1, 2, &extra), &payload);
+
+        let chain = decode_vtex_mip_chain(&resource, 512).expect("LZ4 chain");
+        assert_eq!(chain.encoding, VtexEncoding::Bc1);
+        assert_eq!(chain.mips[0].data, large);
+        assert_eq!(chain.mips[1].data, blue);
+        assert_eq!(
+            chain.rgba8(0).expect("level 0"),
+            [255, 0, 0, 255].repeat(64)
+        );
+        assert_eq!(
+            chain.rgba8(1).expect("level 1"),
+            [0, 0, 255, 255].repeat(16)
+        );
+        assert!(chain.rgba8(2).is_err());
+
+        let truncated = &resource[..resource.len() - 1];
+        assert!(decode_vtex_mip_chain(truncated, 512).is_err());
+        let padded = [resource.as_slice(), &[0]].concat();
+        assert!(decode_vtex_mip_chain(&padded, 512).is_err());
+    }
+
+    #[test]
+    fn decodes_other_formats_and_sizes_to_opaque_or_true_alpha_rgba() {
+        // A 6x6 BC1 image is not a whole number of blocks; the block selects
+        // the punch-through entry, which stays opaque black here.
+        let punched = [0, 0, 0, 0, 0xff, 0xff, 0xff, 0xff].repeat(4);
+        let resource = build_resource(&texture_header(6, 6, 1, 1, &[]), &punched);
+        let chain = decode_vtex_mip_chain(&resource, 512).expect("NPOT BC1");
+        assert_eq!(chain.encoding, VtexEncoding::Rgba8);
+        assert_eq!(chain.mips[0].data, [0, 0, 0, 255].repeat(36));
+
+        let resource = build_resource(&texture_header(2, 1, 28, 1, &[]), &[1, 2, 3, 4, 5, 6, 7, 8]);
+        let chain = decode_vtex_mip_chain(&resource, 512).expect("BGRA");
+        assert_eq!(chain.encoding, VtexEncoding::Rgba8);
+        assert_eq!(chain.mips[0].data, [3, 2, 1, 4, 7, 6, 5, 8]);
+    }
+
+    #[test]
+    fn decodes_mask_levels_to_one_byte_per_texel() {
+        // Endpoints 200 and 10, with every 3 bit selector 0 or every one 1.
+        let high = [200, 10, 0, 0, 0, 0, 0, 0];
+        let low = [200, 10, 0x49, 0x92, 0x24, 0x49, 0x92, 0x24];
+        // The 4x4 level is stored first, then the four blocks of the 8x8 one.
+        let payload = [low.as_slice(), &high.repeat(4)].concat();
+        let resource = build_resource(&texture_header(8, 8, 27, 2, &[]), &payload);
+
+        let mips = decode_vtex_mask_chain(&resource, 512).expect("mask chain");
+        assert_eq!(
+            mips,
+            [
+                VtexMip {
+                    width: 8,
+                    height: 8,
+                    data: vec![200; 64],
+                },
+                VtexMip {
+                    width: 4,
+                    height: 4,
+                    data: vec![10; 16],
+                },
+            ]
+        );
+        assert!(matches!(
+            decode_vtex_mip_chain(&resource, 512),
+            Err(SourceAssetError::UnsupportedCompiledTextureFormat(27))
+        ));
+        let colour = build_resource(&texture_header(4, 4, 1, 1, &[]), &[0; 8]);
+        assert!(matches!(
+            decode_vtex_mask_chain(&colour, 512),
+            Err(SourceAssetError::UnsupportedCompiledTextureFormat(1))
+        ));
+    }
+
+    #[test]
+    fn keeps_stored_size_for_constant_display_rectangles_and_refuses_padding() {
+        let block = [0_u8; 8];
+        let constant = build_resource(
+            &texture_header(4, 4, 1, 1, &display_rect_extra(1, 1)),
+            &block,
+        );
+        let chain = decode_vtex_mip_chain(&constant, 512).expect("constant");
+        assert_eq!((chain.mips[0].width, chain.mips[0].height), (4, 4));
+
+        // A rectangle larger than the stored size is the source image's.
+        let halved = build_resource(
+            &texture_header(4, 4, 1, 1, &display_rect_extra(8, 8)),
+            &block,
+        );
+        assert!(decode_vtex_mip_chain(&halved, 512).is_ok());
+
+        let padded = build_resource(
+            &texture_header(4, 4, 1, 1, &display_rect_extra(3, 2)),
+            &block,
+        );
+        assert!(decode_vtex_mip_chain(&padded, 512).is_err());
+    }
+
+    #[test]
+    fn refuses_textures_that_are_not_plain_colour() {
+        let block = [0_u8; 16];
+        let mut ycocg = texture_header(4, 4, 2, 1, &[]);
+        ycocg[2..4].copy_from_slice(&FLAG_YCOCG_DXT5.to_le_bytes());
+        let mut cube = texture_header(4, 4, 2, 1, &[]);
+        cube[2..4].copy_from_slice(&FLAG_CUBE_TEXTURE.to_le_bytes());
+        let mut sheet = display_rect_extra(4, 4);
+        sheet[..4].copy_from_slice(&EXTRA_SPRITE_SHEET.to_le_bytes());
+        for header in [ycocg, cube, texture_header(4, 4, 2, 1, &sheet)] {
+            assert!(decode_vtex_mip_chain(&build_resource(&header, &block), 512).is_err());
+        }
+        // Two-channel block formats are normal maps, never colour.
+        let normal = build_resource(&texture_header(4, 4, 21, 1, &[]), &block);
+        assert!(matches!(
+            decode_vtex_mip_chain(&normal, 512),
+            Err(SourceAssetError::UnsupportedCompiledTextureFormat(21))
+        ));
+
+        let edit_info = |step: &str| {
+            Kv3Value::Object(
+                [(
+                    "m_SpecialDependencies".to_owned(),
+                    Kv3Value::Array(vec![Kv3Value::Object(
+                        [("m_String".to_owned(), Kv3Value::String(step.to_owned()))].into(),
+                    )]),
+                )]
+                .into(),
+            )
+        };
+        let converted = edit_info("Texture Compiler Version Image YCoCg Conversion");
+        assert!(colour_conversion(&converted).expect("steps").is_some());
+        let plain = edit_info("Texture Compiler Version Mip Box");
+        assert_eq!(colour_conversion(&plain).expect("steps"), None);
+    }
+
+    fn display_rect_extra(width: u16, height: u16) -> Vec<u8> {
+        let mut extra = Vec::new();
+        for value in [EXTRA_METADATA, 8, 6] {
+            extra.extend_from_slice(&value.to_le_bytes());
+        }
+        for value in [0, width, height] {
+            extra.extend_from_slice(&value.to_le_bytes());
+        }
+        extra
+    }
+
+    /// Stored sizes listed from the largest level down.
+    fn compressed_mips_extra(sizes: &[usize]) -> Vec<u8> {
+        let word = |value: usize| u32::try_from(value).expect("fixture size").to_le_bytes();
+        let mut extra = Vec::new();
+        extra.extend_from_slice(&EXTRA_COMPRESSED_MIP_SIZE.to_le_bytes());
+        for value in [8, 12 + 4 * sizes.len(), 1, 8, sizes.len()] {
+            extra.extend_from_slice(&word(value));
+        }
+        for size in sizes {
+            extra.extend_from_slice(&word(*size));
+        }
+        extra
+    }
+
     fn texture_header(
         width: u16,
         height: u16,
@@ -796,11 +1190,11 @@ mod tests {
                 .expect("fixture resource size")
                 .to_le_bytes(),
         );
-        resource.extend_from_slice(&RESOURCE_HEADER_VERSION.to_le_bytes());
+        resource.extend_from_slice(&12_u16.to_le_bytes());
         resource.extend_from_slice(&1_u16.to_le_bytes());
         resource.extend_from_slice(&8_u32.to_le_bytes());
         resource.extend_from_slice(&1_u32.to_le_bytes());
-        resource.extend_from_slice(&DATA_BLOCK.to_le_bytes());
+        resource.extend_from_slice(b"DATA");
         resource.extend_from_slice(&8_u32.to_le_bytes());
         resource.extend_from_slice(
             &u32::try_from(data.len())

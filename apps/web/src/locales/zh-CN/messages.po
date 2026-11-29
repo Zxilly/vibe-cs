@@ -194,17 +194,17 @@ msgid "{0} 个回合的首杀无法核实，首杀与首死总数暂不可用。
 msgstr "{0} 个回合的首杀无法核实，首杀与首死总数暂不可用。"
 
 #. placeholder {0}: recordableClipIds.length
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:867
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:869
 msgid "{0} 个片段需要录制，录制后再检查素材状态"
 msgstr "{0} 个片段需要录制，录制后再检查素材状态"
 
 #. placeholder {0}: deliveryBlockers.length
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1740
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1742
 msgid "{0} 个素材未就绪"
 msgstr "{0} 个素材未就绪"
 
 #. placeholder {0}: deliveryBlockers.length
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:868
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:870
 msgid "{0} 个素材未就绪，点「定位未就绪片段」在时间线上找到它们"
 msgstr "{0} 个素材未就绪，点「定位未就绪片段」在时间线上找到它们"
 
@@ -220,7 +220,7 @@ msgid "{0} 入点预览"
 msgstr "{0} 入点预览"
 
 #. placeholder {0}: mapDisplayName(mapName) ?? demoId
-#: src/pages/analysis/match/views/ReplayView.tsx:385
+#: src/pages/analysis/match/views/ReplayView.tsx:390
 msgid "{0} 全场回放"
 msgstr "{0} 全场回放"
 
@@ -265,7 +265,7 @@ msgid "{0} 对位 {1} 打出 {2} 比 {3}"
 msgstr "{0} 对位 {1} 打出 {2} 比 {3}"
 
 #. placeholder {0}: selected.name
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:2104
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:2106
 msgid "{0} 战术示意"
 msgstr "{0} 战术示意"
 
@@ -353,7 +353,7 @@ msgstr "{0} 秒"
 
 #. placeholder {0}: mapDisplayName(mapName) ?? demoId
 #. placeholder {1}: context.round
-#: src/pages/analysis/match/views/ReplayView.tsx:386
+#: src/pages/analysis/match/views/ReplayView.tsx:391
 msgid "{0} 第 {1} 回合"
 msgstr "{0} 第 {1} 回合"
 
@@ -392,7 +392,7 @@ msgstr "{0}–{1} 秒"
 #. placeholder {0}: marker.playerName
 #. placeholder {1}: marker.health
 #. placeholder {2}: marker.weapon
-#: src/domain/map/ReplayCanvas.tsx:97
+#: src/domain/map/ReplayCanvas.tsx:108
 msgid "{0}，剩余 {1} 点生命，手持 {2}"
 msgstr "{0}，剩余 {1} 点生命，手持 {2}"
 
@@ -404,12 +404,12 @@ msgstr "{0}% 的头胸视线被遮挡"
 #. placeholder {0}: next.kind === 'recording' ? '录制' : '导出'
 #. placeholder {1}: next.status === 'cancelled' ? '已取消' : '失败'
 #. placeholder {2}: next.error ?? '未提供错误详情'
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:406
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:408
 msgid "{0}任务{1}：{2}。请说明影响和下一步。"
 msgstr "{0}任务{1}：{2}。请说明影响和下一步。"
 
 #. placeholder {0}: next.kind === 'recording' ? '录制' : '导出'
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:405
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:407
 msgid "{0}任务已完成。请重新读取作品和交付状态，然后继续。"
 msgstr "{0}任务已完成。请重新读取作品和交付状态，然后继续。"
 
@@ -510,6 +510,14 @@ msgstr "{side} 购买"
 #: src/domain/media/FilmStrip.tsx:139
 msgid "{stamp} 的画面"
 msgstr "{stamp} 的画面"
+
+#: src/domain/map/ReplayCanvas.tsx:120
+msgid "{status}，低于所选选手"
+msgstr "{status}，低于所选选手"
+
+#: src/domain/map/ReplayCanvas.tsx:120
+msgid "{status}，高于所选选手"
+msgstr "{status}，高于所选选手"
 
 #: src/pages/analysis/players/PlayerHeatmapPanel.tsx:144
 msgid "{subject}"
@@ -621,7 +629,7 @@ msgstr "2D 回放"
 msgid "2D 回放定位"
 msgstr "2D 回放定位"
 
-#: src/pages/analysis/match/views/ReplayView.tsx:392
+#: src/pages/analysis/match/views/ReplayView.tsx:397
 msgid "2D 地图"
 msgstr "2D 地图"
 
@@ -629,24 +637,24 @@ msgstr "2D 地图"
 msgid "32 位十六进制密钥"
 msgstr "32 位十六进制密钥"
 
-#: src/domain/scene3d/Scene3DView.tsx:130
+#: src/domain/scene3d/Scene3DView.tsx:135
 msgid "3D 回放"
 msgstr "3D 回放"
 
-#: src/domain/scene3d/Scene3DView.tsx:147
+#: src/domain/scene3d/Scene3DView.tsx:152
 msgid "3D 地图：拖动旋转，右键平移，滚轮缩放；方向键可平移。"
 msgstr "3D 地图：拖动旋转，右键平移，滚轮缩放；方向键可平移。"
 
-#: src/domain/scene3d/Scene3DView.tsx:104
+#: src/domain/scene3d/Scene3DView.tsx:105
 msgid "3D 渲染已中断，请重新加载视图。"
 msgstr "3D 渲染已中断，请重新加载视图。"
 
-#: src/pages/analysis/match/views/ReplayView.tsx:392
+#: src/pages/analysis/match/views/ReplayView.tsx:397
 msgid "3D 视图"
 msgstr "3D 视图"
 
-#: src/domain/scene3d/Scene3DView.tsx:133
-#: src/pages/analysis/match/views/ReplayView.tsx:406
+#: src/domain/scene3d/Scene3DView.tsx:138
+#: src/pages/analysis/match/views/ReplayView.tsx:416
 msgid "3D 视角"
 msgstr "3D 视角"
 
@@ -670,9 +678,9 @@ msgid "ADR"
 msgstr "ADR"
 
 #: src/domain/editing/ProjectAgentPanel.tsx:178
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1695
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1761
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1766
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1697
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1763
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1768
 msgid "Agent"
 msgstr "Agent"
 
@@ -713,11 +721,11 @@ msgstr "Agent 正在回复"
 msgid "Agent 正在编辑 · 你暂时只能查看"
 msgstr "Agent 正在编辑 · 你暂时只能查看"
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:855
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:857
 msgid "Agent 正在编辑，完成后再导出"
 msgstr "Agent 正在编辑，完成后再导出"
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:844
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:846
 msgid "Agent 正在编辑，完成后再录制"
 msgstr "Agent 正在编辑，完成后再录制"
 
@@ -729,7 +737,7 @@ msgstr "Agent 正在编辑，完成后才能继续对话"
 msgid "Agent 正在编辑，完成后才能调整"
 msgstr "Agent 正在编辑，完成后才能调整"
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1742
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1744
 msgid "Agent 编辑中 · 只读"
 msgstr "Agent 编辑中 · 只读"
 
@@ -758,6 +766,22 @@ msgstr "API 密钥"
 #: src/pages/shared/settings/AiAgentSection.tsx:756
 msgid "API 密钥和私密请求头由上方的连接配置保管。"
 msgstr "API 密钥和私密请求头由上方的连接配置保管。"
+
+#: src/pages/analysis/match/views/ReplayView.tsx:488
+msgid "C4 位置"
+msgstr "C4 位置"
+
+#: src/domain/map/ReplayCanvas.tsx:320
+msgid "C4 已安放"
+msgstr "C4 已安放"
+
+#: src/domain/map/ReplayCanvas.tsx:318
+msgid "C4 已拆除"
+msgstr "C4 已拆除"
+
+#: src/domain/map/ReplayCanvas.tsx:319
+msgid "C4 已爆炸"
+msgstr "C4 已爆炸"
 
 #: src/pages/shared/settings/GameSection.tsx:129
 msgid "CS2 位置"
@@ -933,7 +957,7 @@ msgstr "Steam 设置"
 msgid "Steam 验证码"
 msgstr "Steam 验证码"
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1062
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1064
 msgid "Story（内嵌音频）"
 msgstr "Story（内嵌音频）"
 
@@ -989,7 +1013,7 @@ msgstr "一枪"
 msgid "上一个修改"
 msgstr "上一个修改"
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:891
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:893
 msgid "上一个修改还在保存，稍后再改"
 msgstr "上一个修改还在保存，稍后再改"
 
@@ -1194,6 +1218,11 @@ msgstr "不早于 {0}"
 msgid "不晚于 {0}"
 msgstr "不晚于 {0}"
 
+#: src/domain/scene3d/Scene3DView.tsx:137
+#: src/pages/analysis/match/views/ReplayView.tsx:412
+msgid "不绘制光照贴图、场景道具和水面等效果，画面与游戏内有差异。"
+msgstr "不绘制光照贴图、场景道具和水面等效果，画面与游戏内有差异。"
+
 #: src/domain/task/TaskDuration.tsx:45
 msgid "不足 1 秒"
 msgstr "不足 1 秒"
@@ -1207,7 +1236,7 @@ msgstr "与 {0} 比较"
 msgid "专业"
 msgstr "专业"
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1847
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1849
 msgid "两个选段时长不同"
 msgstr "两个选段时长不同"
 
@@ -1245,7 +1274,7 @@ msgstr "主题"
 #: src/domain/editing/ProjectTimeline.tsx:6446
 #: src/pages/analysis/evidence/EvidenceDetail.tsx:156
 #: src/pages/analysis/match/views/RoundsView.tsx:275
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:2241
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:2245
 msgid "事件"
 msgstr "事件"
 
@@ -1256,7 +1285,7 @@ msgid "事件 {0} {1}"
 msgstr "事件 {0} {1}"
 
 #. placeholder {0}: rows.length
-#: src/pages/analysis/match/views/ReplayView.tsx:760
+#: src/pages/analysis/match/views/ReplayView.tsx:776
 msgid "事件 {0} 条"
 msgstr "事件 {0} 条"
 
@@ -1272,9 +1301,9 @@ msgstr "二进制数据不完整或校验失败，请重试。"
 msgid "二进制数据解压失败，请重试。"
 msgstr "二进制数据解压失败，请重试。"
 
-#: src/shared/desktop/client.ts:234
-msgid "二进制数据超过 128 MiB 上限。"
-msgstr "二进制数据超过 128 MiB 上限。"
+#: src/shared/desktop/client.ts:238
+msgid "二进制数据超过 {maximumMebibytes} MiB 上限。"
+msgstr "二进制数据超过 {maximumMebibytes} MiB 上限。"
 
 #: src/data/compressedBinary.ts:17
 msgid "二进制数据超过大小限制。"
@@ -1284,7 +1313,7 @@ msgstr "二进制数据超过大小限制。"
 msgid "交付"
 msgstr "交付"
 
-#: src/domain/map/ReplayCanvas.tsx:200
+#: src/domain/map/ReplayCanvas.tsx:239
 msgid "交战方向"
 msgstr "交战方向"
 
@@ -1463,7 +1492,7 @@ msgstr "低 {0}"
 msgid "作业编号"
 msgstr "作业编号"
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1725
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1727
 #: src/pages/editing/projects/ProjectsPage.tsx:50
 #: src/terminology.ts:32
 msgid "作品"
@@ -1482,13 +1511,13 @@ msgstr "作品、时间轴、录制与成品"
 msgid "作品：{scopeLabel}"
 msgstr "作品：{scopeLabel}"
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1776
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1990
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1778
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1992
 msgid "作品任务"
 msgstr "作品任务"
 
 #. placeholder {0}: activeExecutions.length
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1754
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1756
 msgid "作品任务 {0}"
 msgstr "作品任务 {0}"
 
@@ -1497,9 +1526,9 @@ msgid "作品可能已被修改，请在作品的修订历史里撤销。"
 msgstr "作品可能已被修改，请在作品的修订历史里撤销。"
 
 #: src/app/routeCrumb.ts:70
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:611
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:632
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:761
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:613
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:634
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:763
 msgid "作品工作区"
 msgstr "作品工作区"
 
@@ -1730,11 +1759,11 @@ msgstr "停止这次录制？"
 msgid "停用代理预览"
 msgstr "停用代理预览"
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1605
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1607
 msgid "允许 Agent 请求的导出操作。"
 msgstr "允许 Agent 请求的导出操作。"
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1593
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1595
 msgid "允许 Agent 请求的录制操作。"
 msgstr "允许 Agent 请求的录制操作。"
 
@@ -1758,8 +1787,8 @@ msgstr "元数据没能导出"
 msgid "先写下要调整什么"
 msgstr "先写下要调整什么"
 
-#: src/pages/analysis/match/views/ReplayView.tsx:377
-#: src/pages/analysis/match/views/ReplayView.tsx:747
+#: src/pages/analysis/match/views/ReplayView.tsx:382
+#: src/pages/analysis/match/views/ReplayView.tsx:763
 msgid "先在回放中设置不同的入点和出点"
 msgstr "先在回放中设置不同的入点和出点"
 
@@ -1787,8 +1816,8 @@ msgstr "先选择一个事件，再添加注释。"
 msgid "先选择一个回合、选手或片段"
 msgstr "先选择一个回合、选手或片段"
 
-#: src/pages/analysis/match/views/ReplayView.tsx:375
-#: src/pages/analysis/match/views/ReplayView.tsx:746
+#: src/pages/analysis/match/views/ReplayView.tsx:380
+#: src/pages/analysis/match/views/ReplayView.tsx:762
 msgid "先选择这个镜头跟随的选手"
 msgstr "先选择这个镜头跟随的选手"
 
@@ -1839,7 +1868,7 @@ msgstr "全选本页"
 
 #: src/pages/analysis/evidence/EvidenceConditions.tsx:25
 #: src/pages/analysis/match/views/HighlightsView.tsx:211
-#: src/pages/analysis/match/views/ReplayView.tsx:513
+#: src/pages/analysis/match/views/ReplayView.tsx:526
 #: src/pages/analysis/players/PlayerHeatmapPanel.tsx:27
 #: src/pages/editing/delivery/OutputsView.tsx:31
 #: src/pages/shared/library/LibraryFilters.tsx:157
@@ -1987,7 +2016,7 @@ msgstr "关键词：{0}"
 
 #: src/app/command/CommandPalette.tsx:271
 #: src/design/layout/Inspector.tsx:268
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:2011
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:2013
 msgid "关闭"
 msgstr "关闭"
 
@@ -1996,7 +2025,7 @@ msgid "关闭 Solo"
 msgstr "关闭 Solo"
 
 #. placeholder {0}: item?.name ?? id
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:2041
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:2043
 msgid "关闭序列 {0}"
 msgstr "关闭序列 {0}"
 
@@ -2207,7 +2236,7 @@ msgstr "击杀与死亡位置"
 msgid "击杀与目标事件 {0} 条 · 本回合共 {1} 条事件"
 msgstr "击杀与目标事件 {0} 条 · 本回合共 {1} 条事件"
 
-#: src/pages/analysis/match/views/ReplayView.tsx:464
+#: src/pages/analysis/match/views/ReplayView.tsx:474
 msgid "击杀事件"
 msgstr "击杀事件"
 
@@ -2258,7 +2287,7 @@ msgid "分析任务已提交，可在后台任务中查看进度。"
 msgstr "分析任务已提交，可在后台任务中查看进度。"
 
 #. placeholder {0}: String(value)
-#: src/shared/desktop/client.ts:360
+#: src/shared/desktop/client.ts:364
 msgid "分析响应包含未知阵营：{0}"
 msgstr "分析响应包含未知阵营：{0}"
 
@@ -2401,7 +2430,7 @@ msgstr "切换轨道静音"
 msgid "切换链接选择"
 msgstr "切换链接选择"
 
-#: src/pages/analysis/match/views/ReplayView.tsx:776
+#: src/pages/analysis/match/views/ReplayView.tsx:792
 msgid "列表只收击杀与目标事件；伤害、购买与投掷物在证据检索里。"
 msgstr "列表只收击杀与目标事件；伤害、购买与投掷物在证据检索里。"
 
@@ -2614,7 +2643,7 @@ msgstr "加入位置"
 #: src/pages/analysis/match/views/HighlightsView.tsx:319
 #: src/pages/analysis/match/views/OverviewView.tsx:247
 #: src/pages/analysis/match/views/PlayersView.tsx:416
-#: src/pages/analysis/match/views/ReplayView.tsx:721
+#: src/pages/analysis/match/views/ReplayView.tsx:737
 msgid "加入作品"
 msgstr "加入作品"
 
@@ -2630,8 +2659,8 @@ msgstr "加入后时长"
 msgid "加入后是未录制片段；录制完成后才能导出。"
 msgstr "加入后是未录制片段；录制完成后才能导出。"
 
-#: src/pages/analysis/match/views/ReplayView.tsx:687
-#: src/pages/analysis/match/views/ReplayView.tsx:734
+#: src/pages/analysis/match/views/ReplayView.tsx:703
+#: src/pages/analysis/match/views/ReplayView.tsx:750
 msgid "加入当前高光"
 msgstr "加入当前高光"
 
@@ -2648,7 +2677,7 @@ msgstr "加入面板分组"
 #: src/design/data/Skeleton.tsx:75
 #: src/design/data/Skeleton.tsx:105
 #: src/domain/editing/ProjectMediaWorkspace.tsx:830
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1560
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1562
 #: src/pages/editing/workspace/RecentDemosPanel.tsx:69
 msgid "加载中"
 msgstr "加载中"
@@ -2771,7 +2800,7 @@ msgstr "去设置"
 msgid "去设置检查 Steam 连接"
 msgstr "去设置检查 Steam 连接"
 
-#: src/pages/analysis/match/views/ReplayView.tsx:780
+#: src/pages/analysis/match/views/ReplayView.tsx:796
 msgid "去证据检索"
 msgstr "去证据检索"
 
@@ -2806,7 +2835,7 @@ msgstr "反恐精英"
 msgid "发布"
 msgstr "发布"
 
-#: src/shared/desktop/client.ts:1262
+#: src/shared/desktop/client.ts:1269
 msgid "发生未知错误，请重试。"
 msgstr "发生未知错误，请重试。"
 
@@ -3266,7 +3295,7 @@ msgstr "回放与热力图"
 msgid "回放中"
 msgstr "回放中"
 
-#: src/pages/analysis/match/views/ReplayView.tsx:436
+#: src/pages/analysis/match/views/ReplayView.tsx:446
 msgid "回放图层与选手"
 msgstr "回放图层与选手"
 
@@ -3278,7 +3307,7 @@ msgstr "回放已过期，无法下载"
 msgid "回放数据无效或超出限制，请重新生成。"
 msgstr "回放数据无效或超出限制，请重新生成。"
 
-#: src/pages/analysis/match/views/ReplayView.tsx:391
+#: src/pages/analysis/match/views/ReplayView.tsx:396
 msgid "回放视图"
 msgstr "回放视图"
 
@@ -3291,8 +3320,8 @@ msgstr "固定"
 msgid "固定机位"
 msgstr "固定机位"
 
-#: src/pages/analysis/match/views/ReplayView.tsx:399
-#: src/pages/analysis/match/views/ReplayView.tsx:441
+#: src/pages/analysis/match/views/ReplayView.tsx:404
+#: src/pages/analysis/match/views/ReplayView.tsx:451
 msgid "图层"
 msgstr "图层"
 
@@ -3439,20 +3468,20 @@ msgstr "地图：{0}"
 msgid "地图与最近比赛"
 msgstr "地图与最近比赛"
 
-#: src/data/mapGeometryBinary.ts:16
-msgid "地图几何文件无效，请重新生成。"
-msgstr "地图几何文件无效，请重新生成。"
-
-#: src/pages/analysis/match/views/ReplayView.tsx:532
+#: src/pages/analysis/match/views/ReplayView.tsx:545
 msgid "地图底图不可用，当前仅显示选手之间的相对位置。"
 msgstr "地图底图不可用，当前仅显示选手之间的相对位置。"
+
+#: src/data/mapSceneBinary.ts:189
+msgid "地图文件无效，请重新生成。"
+msgstr "地图文件无效，请重新生成。"
 
 #: src/domain/map/MapCanvas.tsx:258
 msgid "地图暂不可用"
 msgstr "地图暂不可用"
 
-#: src/domain/scene3d/Scene3DView.tsx:162
-#: src/domain/scene3d/Scene3DView.tsx:173
+#: src/domain/scene3d/Scene3DView.tsx:167
+#: src/domain/scene3d/Scene3DView.tsx:178
 msgid "地图暂不可用，当前仅显示选手与镜头。"
 msgstr "地图暂不可用，当前仅显示选手与镜头。"
 
@@ -3464,7 +3493,7 @@ msgstr "地图统计没能读出来：{mapsError}"
 msgid "地图缓存"
 msgstr "地图缓存"
 
-#: src/pages/analysis/match/views/ReplayView.tsx:870
+#: src/pages/analysis/match/views/ReplayView.tsx:886
 msgid "地面"
 msgstr "地面"
 
@@ -3503,8 +3532,8 @@ msgstr "备注"
 msgid "备注没有保存。重试会保存到原来的比赛。"
 msgstr "备注没有保存。重试会保存到原来的比赛。"
 
-#: src/domain/scene3d/Scene3DView.tsx:141
-#: src/pages/analysis/match/views/ReplayView.tsx:426
+#: src/domain/scene3d/Scene3DView.tsx:146
+#: src/pages/analysis/match/views/ReplayView.tsx:436
 msgid "复位视角"
 msgstr "复位视角"
 
@@ -3616,7 +3645,7 @@ msgstr "完成时间"
 msgid "完整参数 JSON"
 msgstr "完整参数 JSON"
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1977
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1979
 msgid "完整序列"
 msgstr "完整序列"
 
@@ -3636,7 +3665,7 @@ msgid "定位"
 msgstr "定位"
 
 #. placeholder {0}: blockedClips.length
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1802
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1804
 msgid "定位 {0} 个未就绪片段"
 msgstr "定位 {0} 个未就绪片段"
 
@@ -3651,8 +3680,8 @@ msgstr "定位到第 {0} 回合的首杀"
 msgid "定位文件"
 msgstr "定位文件"
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1801
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1807
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1803
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1809
 msgid "定位未就绪片段"
 msgstr "定位未就绪片段"
 
@@ -3660,7 +3689,7 @@ msgstr "定位未就绪片段"
 msgid "定格当前帧"
 msgstr "定格当前帧"
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1748
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1750
 msgid "审阅 Agent 修改"
 msgstr "审阅 Agent 修改"
 
@@ -3754,7 +3783,7 @@ msgstr "导入 Demo"
 msgid "导入 Demo 文件"
 msgstr "导入 Demo 文件"
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1778
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1780
 msgid "导入 OTIO / XML / EDL…"
 msgstr "导入 OTIO / XML / EDL…"
 
@@ -3766,7 +3795,7 @@ msgstr "导入一个 .dem，或添加一个监听目录自动发现"
 msgid "导入文件"
 msgstr "导入文件"
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:921
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:923
 msgid "导入时间轴互换文件"
 msgstr "导入时间轴互换文件"
 
@@ -3788,7 +3817,7 @@ msgid "导入素材"
 msgstr "导入素材"
 
 #: src/domain/editing/ProjectMediaWorkspace.tsx:320
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1177
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1179
 msgid "导入项目素材"
 msgstr "导入项目素材"
 
@@ -3798,15 +3827,15 @@ msgstr "导入项目素材"
 msgid "导出"
 msgstr "导出"
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1781
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1783
 msgid "导出 CMX3600 EDL…"
 msgstr "导出 CMX3600 EDL…"
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1780
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1782
 msgid "导出 Final Cut Pro XML…"
 msgstr "导出 Final Cut Pro XML…"
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1779
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1781
 msgid "导出 OpenTimelineIO…"
 msgstr "导出 OpenTimelineIO…"
 
@@ -3840,7 +3869,7 @@ msgid "导出已取消"
 msgstr "导出已取消"
 
 #: src/pages/editing/delivery/OutputsView.tsx:33
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1823
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1825
 msgid "导出成片"
 msgstr "导出成片"
 
@@ -3852,7 +3881,7 @@ msgstr "导出成片与波形分析用它。"
 msgid "导出成片需要它。录制与分析不受影响，但导不出文件。"
 msgstr "导出成片需要它。录制与分析不受影响，但导不出文件。"
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:909
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:911
 msgid "导出时间轴互换文件"
 msgstr "导出时间轴互换文件"
 
@@ -3860,11 +3889,11 @@ msgstr "导出时间轴互换文件"
 msgid "导出没有完成：{exportError}"
 msgstr "导出没有完成：{exportError}"
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1969
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1971
 msgid "导出源范围"
 msgstr "导出源范围"
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1902
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1904
 msgid "导出设置"
 msgstr "导出设置"
 
@@ -3876,7 +3905,7 @@ msgstr "导出诊断"
 msgid "导出诊断包"
 msgstr "导出诊断包"
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1956
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1958
 msgid "导出质量"
 msgstr "导出质量"
 
@@ -4111,7 +4140,7 @@ msgstr "已拒绝"
 msgid "已接受 Agent 修改"
 msgstr "已接受 Agent 修改"
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1617
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1619
 msgid "已接受这组 Agent 修改。"
 msgstr "已接受这组 Agent 修改。"
 
@@ -4194,8 +4223,8 @@ msgstr "已经有一个同名的视图"
 #. placeholder {0}: cache.data.files
 #. placeholder {1}: formatBytes(cache.data.bytes)
 #: src/pages/shared/settings/MapGeometrySettings.tsx:23
-msgid "已缓存 {0} 份地图 · 占用 {1}"
-msgstr "已缓存 {0} 份地图 · 占用 {1}"
+msgid "已缓存 {0} 个地图文件 · 占用 {1}"
+msgstr "已缓存 {0} 个地图文件 · 占用 {1}"
 
 #: src/domain/editing/ClipCameraInspection.tsx:54
 msgid "已自动调整机位，录制会使用调整后的路径。"
@@ -4221,7 +4250,7 @@ msgstr "已过期"
 msgid "已过期 · Valve 不再保留"
 msgstr "已过期 · Valve 不再保留"
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1623
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1625
 msgid "已退回这组 Agent 修改。修改意见：{feedback}"
 msgstr "已退回这组 Agent 修改。修改意见：{feedback}"
 
@@ -4301,11 +4330,11 @@ msgstr "带坐标证据"
 msgid "平台"
 msgstr "平台"
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1931
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1933
 msgid "序列"
 msgstr "序列"
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1979
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1981
 msgid "序列入点到出点"
 msgstr "序列入点到出点"
 
@@ -4331,7 +4360,7 @@ msgctxt "dialog-confirm"
 msgid "应用"
 msgstr "应用"
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1848
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1850
 msgid "应用四点编辑"
 msgstr "应用四点编辑"
 
@@ -4368,7 +4397,7 @@ msgstr "开始准备回放"
 msgid "开始分析"
 msgstr "开始分析"
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1903
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1905
 msgid "开始导出"
 msgstr "开始导出"
 
@@ -4430,7 +4459,7 @@ msgstr "当前只显示这一状态的后台任务。"
 msgid "当前回放缓存字段无效"
 msgstr "当前回放缓存字段无效"
 
-#: src/domain/scene3d/Scene3DView.tsx:161
+#: src/domain/scene3d/Scene3DView.tsx:166
 msgid "当前时刻缺少选手位置，无法预演第一人称画面。"
 msgstr "当前时刻缺少选手位置，无法预演第一人称画面。"
 
@@ -4460,11 +4489,11 @@ msgid "当前片段只读，请先结束 Agent 编辑或解锁轨道。"
 msgstr "当前片段只读，请先结束 Agent 编辑或解锁轨道。"
 
 #. placeholder {0}: context.round
-#: src/pages/analysis/match/views/ReplayView.tsx:491
+#: src/pages/analysis/match/views/ReplayView.tsx:504
 msgid "当前统计：第 {0} 回合的位置事件。"
 msgstr "当前统计：第 {0} 回合的位置事件。"
 
-#: src/pages/analysis/match/views/ReplayView.tsx:489
+#: src/pages/analysis/match/views/ReplayView.tsx:502
 msgid "当前统计：这场比赛的全部位置事件。"
 msgstr "当前统计：这场比赛的全部位置事件。"
 
@@ -4579,8 +4608,8 @@ msgstr "录制结果"
 msgid "录制结果、导出成片和应用自己的数据都放在这里。"
 msgstr "录制结果、导出成片和应用自己的数据都放在这里。"
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1788
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1795
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1790
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1797
 #: src/pages/editing/editor/RecordingConfirmDialog.tsx:60
 msgid "录制缺失片段"
 msgstr "录制缺失片段"
@@ -4654,11 +4683,11 @@ msgstr "循环"
 msgid "必填"
 msgstr "必填"
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1864
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1866
 msgid "忽略时间线入点"
 msgstr "忽略时间线入点"
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1865
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1867
 msgid "忽略时间线出点"
 msgstr "忽略时间线出点"
 
@@ -4753,11 +4782,11 @@ msgstr "成片画面里保留左上角的小地图。"
 msgid "成片画面里保留游戏的 HUD 界面元素。"
 msgstr "成片画面里保留游戏的 HUD 界面元素。"
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1690
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1692
 msgid "成片预览"
 msgstr "成片预览"
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1631
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1633
 msgid "我已接管这组 Agent 修改，改为手动编辑。"
 msgstr "我已接管这组 Agent 修改，改为手动编辑。"
 
@@ -4772,9 +4801,9 @@ msgstr "我的注释"
 msgid "战术回放缓存元数据无效"
 msgstr "战术回放缓存元数据无效"
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1692
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:2180
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:2182
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1694
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:2184
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:2186
 msgid "战术示意"
 msgstr "战术示意"
 
@@ -4910,7 +4939,7 @@ msgstr "打开比赛历史"
 msgid "打开比赛工作区"
 msgstr "打开比赛工作区"
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:2031
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:2033
 msgid "打开的序列"
 msgstr "打开的序列"
 
@@ -4982,7 +5011,7 @@ msgstr "把数据目录改到这里？"
 msgid "把每个片段前面留 1 秒缓冲"
 msgstr "把每个片段前面留 1 秒缓冲"
 
-#: src/pages/analysis/match/views/ReplayView.tsx:743
+#: src/pages/analysis/match/views/ReplayView.tsx:759
 #: src/pages/analysis/match/views/RoundsView.tsx:689
 msgid "把这个回合加入作品"
 msgstr "把这个回合加入作品"
@@ -4998,7 +5027,7 @@ msgstr "把这名选手加入作品"
 msgid "把这条高光加入作品"
 msgstr "把这条高光加入作品"
 
-#: src/pages/analysis/match/views/ReplayView.tsx:685
+#: src/pages/analysis/match/views/ReplayView.tsx:701
 msgid "把选段加入作品"
 msgstr "把选段加入作品"
 
@@ -5008,9 +5037,9 @@ msgstr "把选段加入作品"
 msgid "投出"
 msgstr "投出"
 
-#: src/domain/map/ReplayCanvas.tsx:205
-#: src/domain/map/ReplayCanvas.tsx:274
-#: src/pages/analysis/match/views/ReplayView.tsx:475
+#: src/domain/map/ReplayCanvas.tsx:244
+#: src/domain/map/ReplayCanvas.tsx:352
+#: src/pages/analysis/match/views/ReplayView.tsx:485
 msgid "投掷物与范围示意"
 msgstr "投掷物与范围示意"
 
@@ -5069,7 +5098,7 @@ msgstr "拆弹成功"
 msgid "拒绝"
 msgstr "拒绝"
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1612
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1614
 msgid "拒绝这次外部执行请求。"
 msgstr "拒绝这次外部执行请求。"
 
@@ -5331,7 +5360,7 @@ msgstr "播放速度（倍）"
 msgid "播放速率"
 msgstr "播放速率"
 
-#: src/pages/analysis/match/views/HighlightPreview.tsx:145
+#: src/pages/analysis/match/views/HighlightPreview.tsx:146
 msgid "播放预览（空格）"
 msgstr "播放预览（空格）"
 
@@ -5348,7 +5377,7 @@ msgstr "操作未完成，查看错误详情"
 msgid "操作未完成，请重新检查后重试。"
 msgstr "操作未完成，请重新检查后重试。"
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:2013
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:2015
 msgid "操作没有完成"
 msgstr "操作没有完成"
 
@@ -5413,7 +5442,7 @@ msgstr "效果"
 msgid "数据目录"
 msgstr "数据目录"
 
-#: src/pages/analysis/match/views/ReplayView.tsx:755
+#: src/pages/analysis/match/views/ReplayView.tsx:771
 msgid "整场 · 事件"
 msgstr "整场 · 事件"
 
@@ -5500,7 +5529,7 @@ msgid "文字颜色"
 msgstr "文字颜色"
 
 #: src/domain/project/createDemoProject.ts:58
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:417
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:419
 #: src/pages/editing/projects/ProjectsPage.tsx:32
 msgid "新作品"
 msgstr "新作品"
@@ -5530,7 +5559,7 @@ msgstr "新建并加入"
 msgid "新建面板分组"
 msgstr "新建面板分组"
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1063
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1065
 msgid "新建音频轨道"
 msgstr "新建音频轨道"
 
@@ -5590,7 +5619,7 @@ msgstr "无法加载热图：{0}"
 msgid "无法加载选手目录：{error}"
 msgstr "无法加载选手目录：{error}"
 
-#: src/domain/scene3d/Scene3DView.tsx:117
+#: src/domain/scene3d/Scene3DView.tsx:118
 msgid "无法启动 3D 渲染。请检查显卡驱动或重新加载视图。"
 msgstr "无法启动 3D 渲染。请检查显卡驱动或重新加载视图。"
 
@@ -5602,7 +5631,7 @@ msgstr "无法安全打开这个链接"
 msgid "无法定位这个文件。"
 msgstr "无法定位这个文件。"
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:766
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:768
 msgid "无法打开作品"
 msgstr "无法打开作品"
 
@@ -5638,11 +5667,11 @@ msgstr "无法检查视频编码器，请重试。"
 msgid "无法访问剪贴板，请选择上方完整路径手动复制。"
 msgstr "无法访问剪贴板，请选择上方完整路径手动复制。"
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:2000
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:2002
 msgid "无法读取作品任务。"
 msgstr "无法读取作品任务。"
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:767
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:769
 msgid "无法读取作品数据，请重新加载。"
 msgstr "无法读取作品数据，请重新加载。"
 
@@ -5666,9 +5695,9 @@ msgstr "无法读取运行状态：{runtimeError}"
 
 #: src/shared/desktop/client.ts:186
 #: src/shared/desktop/client.ts:213
-#: src/shared/desktop/client.ts:239
-#: src/shared/desktop/client.ts:298
-#: src/shared/desktop/client.ts:489
+#: src/shared/desktop/client.ts:243
+#: src/shared/desktop/client.ts:302
+#: src/shared/desktop/client.ts:493
 msgid "无法连接到本地服务，请确认服务正在运行。"
 msgstr "无法连接到本地服务，请确认服务正在运行。"
 
@@ -5744,8 +5773,8 @@ msgstr "时间线上未录制的片段、已录制的片段和导入素材都会
 msgid "时间线仍有未就绪素材；先录制、重录或重新链接后才能允许导出。"
 msgstr "时间线仍有未就绪素材；先录制、重录或重新链接后才能允许导出。"
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:863
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1738
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:865
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1740
 msgid "时间线还没有片段"
 msgstr "时间线还没有片段"
 
@@ -5755,25 +5784,25 @@ msgstr "时间耗尽"
 
 #: src/domain/editing/ProjectTimeline.tsx:1829
 #: src/domain/editing/ProjectTimeline.tsx:2236
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1693
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1695
 msgid "时间轴"
 msgstr "时间轴"
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1778
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1780
 msgid "时间轴互换文件导入失败"
 msgstr "时间轴互换文件导入失败"
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1779
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1780
 #: src/pages/editing/editor/ProjectWorkspacePage.tsx:1781
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1782
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1783
 msgid "时间轴互换文件导出失败"
 msgstr "时间轴互换文件导出失败"
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:942
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:944
 msgid "时间轴互换文件已导入"
 msgstr "时间轴互换文件已导入"
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:914
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:916
 msgid "时间轴互换文件已导出"
 msgstr "时间轴互换文件已导出"
 
@@ -5890,7 +5919,7 @@ msgstr "暂停序列 (Space)"
 msgid "暂停源素材"
 msgstr "暂停源素材"
 
-#: src/pages/analysis/match/views/HighlightPreview.tsx:145
+#: src/pages/analysis/match/views/HighlightPreview.tsx:146
 msgid "暂停预览（空格）"
 msgstr "暂停预览（空格）"
 
@@ -5930,7 +5959,7 @@ msgstr "暂未发现镜头问题。"
 msgid "更多"
 msgstr "更多"
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1770
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1772
 msgid "更多作品操作"
 msgstr "更多作品操作"
 
@@ -5976,7 +6005,7 @@ msgstr "更改仅影响之后的录制。"
 msgid "更改后仅影响新文件，已有文件保持原位。"
 msgstr "更改后仅影响新文件，已有文件保持原位。"
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1861
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1863
 msgid "更改片段速度（Fit to Fill）"
 msgstr "更改片段速度（Fit to Fill）"
 
@@ -6086,7 +6115,7 @@ msgstr "未知原因"
 msgid "未知地图"
 msgstr "未知地图"
 
-#: src/shared/desktop/client.ts:431
+#: src/shared/desktop/client.ts:435
 msgid "未知玩家"
 msgstr "未知玩家"
 
@@ -6119,7 +6148,7 @@ msgstr "未选中比赛"
 msgid "未选中高光"
 msgstr "未选中高光"
 
-#: src/shared/desktop/client.ts:272
+#: src/shared/desktop/client.ts:276
 msgid "本地数据库读写失败"
 msgstr "本地数据库读写失败"
 
@@ -6127,7 +6156,7 @@ msgstr "本地数据库读写失败"
 msgid "本地文件"
 msgstr "本地文件"
 
-#: src/shared/desktop/client.ts:274
+#: src/shared/desktop/client.ts:278
 msgid "本地文件读写失败"
 msgstr "本地文件读写失败"
 
@@ -6170,8 +6199,8 @@ msgstr "本页未下载 {0}"
 msgid "本页没有可选项目"
 msgstr "本页没有可选项目"
 
-#: src/domain/scene3d/Scene3DView.tsx:136
-#: src/domain/scene3d/Scene3DView.tsx:147
+#: src/domain/scene3d/Scene3DView.tsx:141
+#: src/domain/scene3d/Scene3DView.tsx:152
 msgid "机位视角"
 msgstr "机位视角"
 
@@ -6256,7 +6285,7 @@ msgid "查看分析进度"
 msgstr "查看分析进度"
 
 #: src/domain/editing/ClipCameraInspection.tsx:45
-#: src/domain/scene3d/Scene3DView.tsx:177
+#: src/domain/scene3d/Scene3DView.tsx:182
 msgid "查看原因"
 msgstr "查看原因"
 
@@ -6274,7 +6303,7 @@ msgstr "查看工具详情"
 
 #: src/domain/editing/ProjectExecutionCard.tsx:48
 #: src/domain/task/useTaskActions.tsx:218
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1777
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1779
 msgid "查看成品"
 msgstr "查看成品"
 
@@ -6367,7 +6396,7 @@ msgstr "标记源出点"
 msgid "校验输入"
 msgstr "校验输入"
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1929
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1931
 msgid "格式"
 msgstr "格式"
 
@@ -6385,7 +6414,7 @@ msgstr "档案"
 msgid "检查交付状态"
 msgstr "检查交付状态"
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:2010
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:2012
 msgid "检查作品版本、录制环境和交付状态后重试。"
 msgstr "检查作品版本、录制环境和交付状态后重试。"
 
@@ -6399,7 +6428,7 @@ msgstr "检查本机可用的视频编码器。"
 msgid "检查源片段"
 msgstr "检查源片段"
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1732
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1734
 msgid "检查素材"
 msgstr "检查素材"
 
@@ -6424,8 +6453,8 @@ msgstr "检索没能完成：{0}"
 msgid "检索证据"
 msgstr "检索证据"
 
-#: src/pages/analysis/match/views/ReplayView.tsx:504
-#: src/pages/analysis/match/views/ReplayView.tsx:509
+#: src/pages/analysis/match/views/ReplayView.tsx:517
+#: src/pages/analysis/match/views/ReplayView.tsx:522
 msgid "楼层"
 msgstr "楼层"
 
@@ -6515,7 +6544,7 @@ msgstr "正在准备镜头预演…"
 msgid "正在创建…"
 msgstr "正在创建…"
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:630
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:632
 msgid "正在创建作品…"
 msgstr "正在创建作品…"
 
@@ -6540,17 +6569,18 @@ msgid "正在加载…"
 msgstr "正在加载…"
 
 #: src/pages/editing/delivery/OutputsView.tsx:92
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:630
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:632
 #: src/pages/editing/projects/ProjectsPage.tsx:81
 #: src/pages/editing/workspace/ActiveProjectsPanel.tsx:29
 msgid "正在加载作品…"
 msgstr "正在加载作品…"
 
-#: src/pages/analysis/match/views/ReplayView.tsx:369
+#: src/pages/analysis/match/views/ReplayView.tsx:374
 msgid "正在加载回放数据"
 msgstr "正在加载回放数据"
 
-#: src/domain/scene3d/Scene3DView.tsx:169
+#: src/domain/scene3d/Scene3DView.tsx:133
+#: src/domain/scene3d/Scene3DView.tsx:174
 msgid "正在加载地图…"
 msgstr "正在加载地图…"
 
@@ -6579,7 +6609,7 @@ msgstr "正在取消这条任务"
 msgid "正在同步…"
 msgstr "正在同步…"
 
-#: src/domain/scene3d/Scene3DView.tsx:157
+#: src/domain/scene3d/Scene3DView.tsx:132
 msgid "正在启动 3D 视图…"
 msgstr "正在启动 3D 视图…"
 
@@ -6611,11 +6641,11 @@ msgstr "正在定位帧"
 msgid "正在导出"
 msgstr "正在导出"
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:859
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:861
 msgid "正在开始导出"
 msgstr "正在开始导出"
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:848
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:850
 msgid "正在开始录制"
 msgstr "正在开始录制"
 
@@ -6652,7 +6682,7 @@ msgstr "正在新建作品"
 msgid "正在更新作品…"
 msgstr "正在更新作品…"
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:2234
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:2238
 msgid "正在更新战术图"
 msgstr "正在更新战术图"
 
@@ -6682,8 +6712,8 @@ msgstr "正在检查"
 msgid "正在检查主轨道…"
 msgstr "正在检查主轨道…"
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:846
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:857
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:848
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:859
 msgid "正在检查交付状态"
 msgstr "正在检查交付状态"
 
@@ -6751,7 +6781,7 @@ msgstr "正在读取 {0} 的档案"
 msgid "正在读取下载任务"
 msgstr "正在读取下载任务"
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:2001
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:2003
 msgid "正在读取任务…"
 msgstr "正在读取任务…"
 
@@ -6775,7 +6805,7 @@ msgstr "正在读取对话占用"
 msgid "正在读取恢复状态"
 msgstr "正在读取恢复状态"
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:2213
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:2217
 msgid "正在读取战术图"
 msgstr "正在读取战术图"
 
@@ -6832,7 +6862,7 @@ msgstr "正在读取镜头路径与战术上下文…"
 msgid "正在重新分析，完成后这里会自动刷新"
 msgstr "正在重新分析，完成后这里会自动刷新"
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:2001
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:2003
 msgid "此作品尚无录制或导出任务。"
 msgstr "此作品尚无录制或导出任务。"
 
@@ -7054,7 +7084,7 @@ msgid "水平缩放"
 msgstr "水平缩放"
 
 #. placeholder {0}: mapName ?? ''
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:2124
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:2127
 msgid "没有 {0} 的雷达图"
 msgstr "没有 {0} 的雷达图"
 
@@ -7074,7 +7104,7 @@ msgstr "没有具备可编辑相邻片段的未锁定 Story 片段"
 msgid "没有创建任何作品。"
 msgstr "没有创建任何作品。"
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:616
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:618
 msgid "没有创建作品"
 msgstr "没有创建作品"
 
@@ -7134,7 +7164,7 @@ msgstr "没有可滚动编辑的未锁定相邻片段"
 msgid "没有可用的对位数据"
 msgstr "没有可用的对位数据"
 
-#: src/domain/scene3d/Scene3DView.tsx:165
+#: src/domain/scene3d/Scene3DView.tsx:170
 msgid "没有可用的选手位置数据。"
 msgstr "没有可用的选手位置数据。"
 
@@ -7209,7 +7239,7 @@ msgstr "没有进行中的任务"
 msgid "没有选手数据，请重新分析比赛。"
 msgstr "没有选手数据，请重新分析比赛。"
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:852
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:854
 msgid "没有需要录制的片段"
 msgstr "没有需要录制的片段"
 
@@ -7239,8 +7269,8 @@ msgstr "没能打开这个目录"
 msgid "没能撤销加入"
 msgstr "没能撤销加入"
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:850
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:861
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:852
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:863
 msgid "没能检查交付状态"
 msgstr "没能检查交付状态"
 
@@ -7585,12 +7615,12 @@ msgstr "源素材播放头"
 msgid "源素材预览"
 msgstr "源素材预览"
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1967
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1969
 msgid "源范围"
 msgstr "源范围"
 
 #: src/domain/editing/ProjectMediaWorkspace.tsx:488
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1691
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1693
 msgid "源预览"
 msgstr "源预览"
 
@@ -7644,7 +7674,7 @@ msgstr "滚动编辑预览 {0}"
 msgid "炸弹引爆"
 msgstr "炸弹引爆"
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:2240
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:2244
 msgid "炸弹点"
 msgstr "炸弹点"
 
@@ -7679,8 +7709,8 @@ msgctxt "utility-item"
 msgid "烟雾弹"
 msgstr "烟雾弹"
 
-#: src/domain/map/ReplayCanvas.tsx:203
-#: src/pages/analysis/match/views/ReplayView.tsx:471
+#: src/domain/map/ReplayCanvas.tsx:242
+#: src/pages/analysis/match/views/ReplayView.tsx:481
 msgid "热力叠加"
 msgstr "热力叠加"
 
@@ -7700,7 +7730,7 @@ msgstr "热力叠加：{subject}，共 {sampleCount} 个采样点，最密处 {m
 msgid "热力叠加：没有位置数据"
 msgstr "热力叠加：没有位置数据"
 
-#: src/pages/analysis/match/views/ReplayView.tsx:483
+#: src/pages/analysis/match/views/ReplayView.tsx:496
 msgid "热力图图例"
 msgstr "热力图图例"
 
@@ -7722,7 +7752,7 @@ msgstr "燃烧瓶 / 燃烧弹"
 #: src/pages/analysis/evidence/EvidenceDetail.tsx:163
 #: src/pages/analysis/evidence/EvidenceResults.tsx:75
 #: src/pages/analysis/match/views/DuelsView.tsx:346
-#: src/pages/analysis/match/views/ReplayView.tsx:826
+#: src/pages/analysis/match/views/ReplayView.tsx:842
 #: src/pages/analysis/match/views/RoundsView.tsx:100
 #: src/pages/analysis/match/views/RoundsView.tsx:289
 msgid "爆头"
@@ -7765,8 +7795,8 @@ msgstr "片段内"
 msgid "片段名称"
 msgstr "片段名称"
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1658
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1694
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1660
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1696
 msgid "片段属性"
 msgstr "片段属性"
 
@@ -8022,8 +8052,8 @@ msgstr "看回合详情"
 msgid "看对位"
 msgstr "看对位"
 
-#: src/pages/analysis/match/views/ReplayView.tsx:588
-#: src/pages/analysis/match/views/ReplayView.tsx:784
+#: src/pages/analysis/match/views/ReplayView.tsx:603
+#: src/pages/analysis/match/views/ReplayView.tsx:800
 msgid "看整场"
 msgstr "看整场"
 
@@ -8137,8 +8167,8 @@ msgid "移动相邻片段的剪辑点，不改变两个片段的总时长"
 msgstr "移动相邻片段的剪辑点，不改变两个片段的总时长"
 
 #: src/domain/map/PathLayer.tsx:109
-#: src/domain/map/ReplayCanvas.tsx:197
-#: src/pages/analysis/match/views/ReplayView.tsx:457
+#: src/domain/map/ReplayCanvas.tsx:236
+#: src/pages/analysis/match/views/ReplayView.tsx:467
 msgid "移动路线"
 msgstr "移动路线"
 
@@ -8193,7 +8223,7 @@ msgstr "空间证据"
 #: src/pages/analysis/evidence/EvidenceDetail.tsx:162
 #: src/pages/analysis/evidence/EvidenceResults.tsx:75
 #: src/pages/analysis/match/views/DuelsView.tsx:351
-#: src/pages/analysis/match/views/ReplayView.tsx:825
+#: src/pages/analysis/match/views/ReplayView.tsx:841
 #: src/pages/analysis/match/views/RoundsView.tsx:98
 #: src/pages/analysis/match/views/RoundsView.tsx:294
 msgid "穿墙"
@@ -8246,12 +8276,12 @@ msgid "第 {0} 回合 · {1} 条证据"
 msgstr "第 {0} 回合 · {1} 条证据"
 
 #. placeholder {0}: context.round
-#: src/pages/analysis/match/views/ReplayView.tsx:755
+#: src/pages/analysis/match/views/ReplayView.tsx:771
 msgid "第 {0} 回合 · 事件"
 msgstr "第 {0} 回合 · 事件"
 
 #. placeholder {0}: context.round
-#: src/pages/analysis/match/views/ReplayView.tsx:574
+#: src/pages/analysis/match/views/ReplayView.tsx:589
 msgid "第 {0} 回合的位置事件"
 msgstr "第 {0} 回合的位置事件"
 
@@ -8261,7 +8291,7 @@ msgid "第 {0} 回合的击杀与目标事件"
 msgstr "第 {0} 回合的击杀与目标事件"
 
 #. placeholder {0}: context.round
-#: src/pages/analysis/match/views/ReplayView.tsx:582
+#: src/pages/analysis/match/views/ReplayView.tsx:597
 msgid "第 {0} 回合落在回放流的范围之外。"
 msgstr "第 {0} 回合落在回放流的范围之外。"
 
@@ -8277,12 +8307,12 @@ msgstr "第 {0} 回合高光的 2D 回放"
 
 #. placeholder {0}: current.revision
 #. placeholder {0}: project.revision
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1730
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1732
 #: src/pages/editing/projects/ProjectsPage.tsx:178
 msgid "第 {0} 版"
 msgstr "第 {0} 版"
 
-#: src/pages/analysis/match/views/ReplayView.tsx:872
+#: src/pages/analysis/match/views/ReplayView.tsx:888
 msgid "第 {floor} 层"
 msgstr "第 {floor} 层"
 
@@ -8314,9 +8344,9 @@ msgstr "第 {version} 版"
 msgid "第一人称"
 msgstr "第一人称"
 
-#: src/domain/scene3d/Scene3DView.tsx:136
-#: src/domain/scene3d/Scene3DView.tsx:147
-#: src/pages/analysis/match/views/ReplayView.tsx:412
+#: src/domain/scene3d/Scene3DView.tsx:141
+#: src/domain/scene3d/Scene3DView.tsx:152
+#: src/pages/analysis/match/views/ReplayView.tsx:422
 msgid "第一人称视角"
 msgstr "第一人称视角"
 
@@ -8344,11 +8374,6 @@ msgstr "等待超时"
 msgid "筛选素材状态"
 msgstr "筛选素材状态"
 
-#: src/domain/scene3d/Scene3DView.tsx:132
-#: src/pages/analysis/match/views/ReplayView.tsx:402
-msgid "简化预览"
-msgstr "简化预览"
-
 #: src/domain/editing/MarkerEditorFields.tsx:48
 #: src/domain/task/TaskDetailBody.tsx:134
 #: src/pages/analysis/match/views/HighlightsView.tsx:418
@@ -8367,7 +8392,7 @@ msgstr "粘贴转场到所选剪辑点"
 msgid "系统"
 msgstr "系统"
 
-#: src/domain/scene3d/Scene3DView.tsx:178
+#: src/domain/scene3d/Scene3DView.tsx:183
 msgid "红色路径标出了需要检查的镜头位置。"
 msgstr "红色路径标出了需要检查的镜头位置。"
 
@@ -8379,7 +8404,7 @@ msgstr "约 {minutes} 分钟"
 msgid "素材"
 msgstr "素材"
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1736
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1738
 msgid "素材就绪"
 msgstr "素材就绪"
 
@@ -8391,7 +8416,7 @@ msgstr "素材未就绪 · 当前显示可用帧"
 msgid "素材状态待更新"
 msgstr "素材状态待更新"
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1734
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1736
 #: src/pages/editing/projects/ProjectsPage.tsx:192
 msgid "素材状态暂时不可用"
 msgstr "素材状态暂时不可用"
@@ -8401,7 +8426,7 @@ msgstr "素材状态暂时不可用"
 msgid "素材落点 {0}"
 msgstr "素材落点 {0}"
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1858
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1860
 msgid "素材选段与时间线选段长度不同，请选择处理方式。"
 msgstr "素材选段与时间线选段长度不同，请选择处理方式。"
 
@@ -8489,8 +8514,8 @@ msgstr "缓存未能完全清理，请重试。"
 msgid "编码"
 msgstr "编码"
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1935
 #: src/pages/editing/editor/ProjectWorkspacePage.tsx:1937
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1939
 msgid "编码性能"
 msgstr "编码性能"
 
@@ -8573,7 +8598,7 @@ msgstr "胜方"
 msgid "胜方未知"
 msgstr "胜方未知"
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1944
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1946
 msgid "自动（硬件优先，软件回退）"
 msgstr "自动（硬件优先，软件回退）"
 
@@ -8604,8 +8629,8 @@ msgstr "自动洞察"
 msgid "自定义指令"
 msgstr "自定义指令"
 
-#: src/domain/scene3d/Scene3DView.tsx:134
-#: src/pages/analysis/match/views/ReplayView.tsx:410
+#: src/domain/scene3d/Scene3DView.tsx:139
+#: src/pages/analysis/match/views/ReplayView.tsx:420
 msgid "自由视角"
 msgstr "自由视角"
 
@@ -8668,11 +8693,11 @@ msgctxt "duel-column"
 msgid "被击杀"
 msgstr "被击杀"
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1862
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1864
 msgid "裁切片段头部（左侧）"
 msgstr "裁切片段头部（左侧）"
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1863
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1865
 msgid "裁切片段尾部（右侧）"
 msgstr "裁切片段尾部（右侧）"
 
@@ -8692,7 +8717,7 @@ msgstr "装备价值"
 msgid "装备差额"
 msgstr "装备差额"
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1985
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1987
 msgid "要导出部分序列，请先在时间轴上用 I 和 O 设置入点、出点。"
 msgstr "要导出部分序列，请先在时间轴上用 I 和 O 设置入点、出点。"
 
@@ -8747,11 +8772,11 @@ msgstr "记录已移除，磁盘上的文件没有变化。"
 msgid "设为目标轨道 {label}"
 msgstr "设为目标轨道 {label}"
 
-#: src/pages/analysis/match/views/ReplayView.tsx:658
+#: src/pages/analysis/match/views/ReplayView.tsx:674
 msgid "设入点"
 msgstr "设入点"
 
-#: src/pages/analysis/match/views/ReplayView.tsx:667
+#: src/pages/analysis/match/views/ReplayView.tsx:683
 msgid "设出点"
 msgstr "设出点"
 
@@ -8922,8 +8947,8 @@ msgstr "请求录制片段"
 
 #: src/shared/desktop/client.ts:183
 #: src/shared/desktop/client.ts:206
-#: src/shared/desktop/client.ts:221
-#: src/shared/desktop/client.ts:230
+#: src/shared/desktop/client.ts:225
+#: src/shared/desktop/client.ts:234
 msgid "请求超时或已取消，请稍后重试。"
 msgstr "请求超时或已取消，请稍后重试。"
 
@@ -8995,7 +9020,7 @@ msgstr "读不到依赖检查：{checksError}"
 msgid "读不到占用统计"
 msgstr "读不到占用统计"
 
-#: src/pages/analysis/match/views/HighlightPreview.tsx:138
+#: src/pages/analysis/match/views/HighlightPreview.tsx:139
 msgid "读不到回放：{replayError}"
 msgstr "读不到回放：{replayError}"
 
@@ -9021,7 +9046,7 @@ msgstr "读不到状态"
 msgid "读不到环境自检：{error}"
 msgstr "读不到环境自检：{error}"
 
-#: src/pages/analysis/match/views/ReplayView.tsx:577
+#: src/pages/analysis/match/views/ReplayView.tsx:592
 msgid "读不到这场比赛的回放：{replayError}"
 msgstr "读不到这场比赛的回放：{replayError}"
 
@@ -9103,11 +9128,11 @@ msgstr "调整面板尺寸"
 msgid "警告"
 msgstr "警告"
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1949
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1951
 msgid "质量"
 msgstr "质量"
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1986
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1988
 msgid "质量越高，画质越好，文件通常越大。"
 msgstr "质量越高，画质越好，文件通常越大。"
 
@@ -9183,12 +9208,16 @@ msgstr "距离 {metres}m"
 msgid "跟随"
 msgstr "跟随"
 
+#: src/pages/analysis/match/views/ReplayView.tsx:407
+msgid "跟随所选选手"
+msgstr "跟随所选选手"
+
 #: src/pages/shared/settings/AppSection.tsx:131
 msgid "跟随系统"
 msgstr "跟随系统"
 
-#: src/domain/scene3d/Scene3DView.tsx:135
-#: src/pages/analysis/match/views/ReplayView.tsx:411
+#: src/domain/scene3d/Scene3DView.tsx:140
+#: src/pages/analysis/match/views/ReplayView.tsx:421
 msgid "跟随选手"
 msgstr "跟随选手"
 
@@ -9263,7 +9292,7 @@ msgstr "轨道音量 {0}"
 msgid "转场"
 msgstr "转场"
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1945
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1947
 msgid "软件编码"
 msgstr "软件编码"
 
@@ -9279,6 +9308,11 @@ msgstr "运行状态"
 msgid "近 {RECENT_WINDOW_DAYS} 天"
 msgstr "近 {RECENT_WINDOW_DAYS} 天"
 
+#: src/domain/scene3d/Scene3DView.tsx:137
+#: src/pages/analysis/match/views/ReplayView.tsx:412
+msgid "近似画面"
+msgstr "近似画面"
+
 #: src/pages/shared/library/LibraryPage.tsx:118
 #: src/pages/shared/library/LibraryPage.tsx:120
 msgid "返回 Demo 资料库"
@@ -9288,9 +9322,9 @@ msgstr "返回 Demo 资料库"
 msgid "返回「{name}」"
 msgstr "返回「{name}」"
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:621
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:771
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1720
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:623
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:773
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1722
 msgid "返回作品列表"
 msgstr "返回作品列表"
 
@@ -9471,7 +9505,7 @@ msgstr "这一场的高光"
 msgid "这一步未完成，展开详情查看原因。"
 msgstr "这一步未完成，展开详情查看原因。"
 
-#: src/pages/analysis/match/views/ReplayView.tsx:775
+#: src/pages/analysis/match/views/ReplayView.tsx:791
 #: src/pages/analysis/match/views/RoundsView.tsx:608
 msgid "这一段没有可列出的事件"
 msgstr "这一段没有可列出的事件"
@@ -9517,7 +9551,7 @@ msgstr "这个素材还没有可预览的媒体"
 msgid "这个页面没能打开"
 msgstr "这个页面没能打开"
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:852
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:854
 msgid "这些片段不能录制，点「定位未就绪片段」逐个检查素材"
 msgstr "这些片段不能录制，点「定位未就绪片段」逐个检查素材"
 
@@ -9590,7 +9624,7 @@ msgstr "这场比赛没有该选手，请重新选择。"
 msgid "这场比赛的分析结果没能打开"
 msgstr "这场比赛的分析结果没能打开"
 
-#: src/pages/analysis/match/views/ReplayView.tsx:580
+#: src/pages/analysis/match/views/ReplayView.tsx:595
 msgid "这场比赛还没有可用的回放帧。"
 msgstr "这场比赛还没有可用的回放帧。"
 
@@ -9657,7 +9691,7 @@ msgstr "这次检查没有返回任何项。"
 msgid "这次检查里没有编码器项。完整的检查列表在「高级与诊断」。"
 msgstr "这次检查里没有编码器项。完整的检查列表在「高级与诊断」。"
 
-#: src/pages/analysis/match/views/HighlightPreview.tsx:135
+#: src/pages/analysis/match/views/HighlightPreview.tsx:136
 msgid "这段没有可用的回放帧。"
 msgstr "这段没有可用的回放帧。"
 
@@ -9665,12 +9699,12 @@ msgstr "这段没有可用的回放帧。"
 msgid "这段点评没有回引证据。"
 msgstr "这段点评没有回引证据。"
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:2128
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:2131
 msgid "这段素材在 Demo 里没有可用的回放数据"
 msgstr "这段素材在 Demo 里没有可用的回放数据"
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:2122
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:2186
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:2125
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:2190
 msgid "这段素材没有可用的地图上下文"
 msgstr "这段素材没有可用的地图上下文"
 
@@ -9733,7 +9767,7 @@ msgstr "退出修剪模式"
 msgid "退回修改"
 msgstr "退回修改"
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1625
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1627
 msgid "退回修改意见：{feedback}"
 msgstr "退回修改意见：{feedback}"
 
@@ -9800,7 +9834,7 @@ msgstr "选中项详情"
 #: src/pages/analysis/match/views/HighlightsView.tsx:422
 #: src/pages/analysis/match/views/PlayersView.tsx:133
 #: src/pages/analysis/match/views/PlayersView.tsx:134
-#: src/pages/analysis/match/views/ReplayView.tsx:394
+#: src/pages/analysis/match/views/ReplayView.tsx:399
 #: src/pages/analysis/match/views/TeamsView.tsx:128
 #: src/pages/analysis/match/views/UtilityView.tsx:72
 #: src/pages/analysis/match/views/UtilityView.tsx:73
@@ -9829,9 +9863,9 @@ msgstr "选手 {0} 的档案未能读取"
 msgid "选手：{0}"
 msgstr "选手：{0}"
 
-#: src/domain/map/ReplayCanvas.tsx:80
-#: src/domain/map/ReplayCanvas.tsx:194
-#: src/pages/analysis/match/views/ReplayView.tsx:449
+#: src/domain/map/ReplayCanvas.tsx:95
+#: src/domain/map/ReplayCanvas.tsx:233
+#: src/pages/analysis/match/views/ReplayView.tsx:459
 msgid "选手位置"
 msgstr "选手位置"
 
@@ -9933,7 +9967,7 @@ msgstr "选择点击位置及其右侧的片段；按 Shift 跨所有轨道"
 msgid "选择点击位置及其左侧的片段；按 Shift 跨所有轨道"
 msgstr "选择点击位置及其左侧的片段；按 Shift 跨所有轨道"
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:2186
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:2190
 msgid "选择片段后显示路径与事件"
 msgstr "选择片段后显示路径与事件"
 
@@ -9975,7 +10009,7 @@ msgstr "选择要监听的目录"
 msgid "选择这条高光"
 msgstr "选择这条高光"
 
-#: src/pages/analysis/match/views/ReplayView.tsx:396
+#: src/pages/analysis/match/views/ReplayView.tsx:401
 msgid "选择选手"
 msgstr "选择选手"
 
@@ -10003,7 +10037,7 @@ msgstr "选材中"
 msgid "选材目标作品"
 msgstr "选材目标作品"
 
-#: src/pages/analysis/match/views/ReplayView.tsx:646
+#: src/pages/analysis/match/views/ReplayView.tsx:662
 msgid "选段"
 msgstr "选段"
 
@@ -10145,8 +10179,8 @@ msgstr "重新分析"
 #: src/domain/task/TaskActivityList.tsx:56
 #: src/domain/task/TaskDetail.tsx:291
 #: src/pages/editing/delivery/OutputsView.tsx:165
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:770
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:2000
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:772
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:2002
 #: src/pages/editing/projects/ProjectsPage.tsx:69
 #: src/pages/editing/workspace/ActiveProjectsPanel.tsx:22
 #: src/pages/editing/workspace/RecentDemosPanel.tsx:97
@@ -10154,7 +10188,7 @@ msgstr "重新分析"
 msgid "重新加载"
 msgstr "重新加载"
 
-#: src/domain/scene3d/Scene3DView.tsx:151
+#: src/domain/scene3d/Scene3DView.tsx:156
 msgid "重新加载 3D"
 msgstr "重新加载 3D"
 
@@ -10168,7 +10202,7 @@ msgid "重新定位"
 msgstr "重新定位"
 
 #. placeholder {0}: asset.name
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1182
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1184
 msgid "重新定位 {0}"
 msgstr "重新定位 {0}"
 
@@ -10220,7 +10254,7 @@ msgstr "重新检索"
 msgid "重新生成代理 {0}"
 msgstr "重新生成代理 {0}"
 
-#: src/domain/map/ReplayCanvas.tsx:221
+#: src/domain/map/ReplayCanvas.tsx:266
 msgid "重新读取回放"
 msgstr "重新读取回放"
 
@@ -10240,7 +10274,7 @@ msgstr "重置筛选"
 #: src/domain/match/RoundTimeline.tsx:202
 #: src/domain/project/AddToProjectDialog.tsx:122
 #: src/domain/scene3d/CameraPreviewViewport.tsx:43
-#: src/domain/scene3d/Scene3DView.tsx:174
+#: src/domain/scene3d/Scene3DView.tsx:179
 #: src/domain/task/TaskDetail.tsx:176
 #: src/domain/task/useTaskActions.tsx:181
 #: src/pages/analysis/evidence/EvidenceAnnotations.tsx:72
@@ -10263,7 +10297,7 @@ msgstr "重置筛选"
 #: src/pages/analysis/players/PlayerTrend.tsx:107
 #: src/pages/editing/delivery/DeleteOutputDialog.tsx:55
 #: src/pages/editing/delivery/DeliveryPage.tsx:68
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:620
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:622
 #: src/pages/editing/projects/ProjectsPage.tsx:74
 #: src/pages/shared/library/AddWatchDirectoryDialog.tsx:149
 #: src/pages/shared/library/DeleteDemosDialog.tsx:89
@@ -10433,8 +10467,8 @@ msgstr "隐藏其他面板"
 msgid "隐藏右侧面板"
 msgstr "隐藏右侧面板"
 
-#: src/domain/scene3d/Scene3DView.tsx:139
-#: src/pages/analysis/match/views/ReplayView.tsx:416
+#: src/domain/scene3d/Scene3DView.tsx:144
+#: src/pages/analysis/match/views/ReplayView.tsx:426
 msgid "隐藏屋顶"
 msgstr "隐藏屋顶"
 
@@ -10451,7 +10485,7 @@ msgstr "隐藏面板"
 msgid "雷达"
 msgstr "雷达"
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:2126
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:2129
 msgid "雷达图没能加载"
 msgstr "雷达图没能加载"
 
@@ -10513,7 +10547,7 @@ msgstr "面板渲染失败"
 
 #: src/domain/editing/AudioTrackMixer.tsx:43
 #: src/domain/editing/AudioTrackMixer.tsx:44
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1696
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1698
 msgid "音轨混音器"
 msgstr "音轨混音器"
 
@@ -10563,7 +10597,7 @@ msgid "音频自动化"
 msgstr "音频自动化"
 
 #. placeholder {0}: current.document.tracks.filter((candidate) => candidate.kind === 'audio').length + 1
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1129
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1131
 msgid "音频轨道 {0}"
 msgstr "音频轨道 {0}"
 
@@ -10590,7 +10624,7 @@ msgid "页面根节点 #root 不存在，应用无法启动"
 msgstr "页面根节点 #root 不存在，应用无法启动"
 
 #: src/domain/editing/ProjectMediaWorkspace.tsx:300
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1689
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1691
 msgid "项目素材"
 msgstr "项目素材"
 
@@ -10637,7 +10671,7 @@ msgstr "预览"
 msgid "预览 {title}"
 msgstr "预览 {title}"
 
-#: src/pages/analysis/match/views/HighlightPreview.tsx:156
+#: src/pages/analysis/match/views/HighlightPreview.tsx:157
 msgid "预览进度"
 msgstr "预览进度"
 
@@ -10744,7 +10778,7 @@ msgstr "高光类型"
 msgid "高光预览"
 msgstr "高光预览"
 
-#: src/pages/analysis/match/views/ReplayView.tsx:871
+#: src/pages/analysis/match/views/ReplayView.tsx:887
 msgid "高层"
 msgstr "高层"
 

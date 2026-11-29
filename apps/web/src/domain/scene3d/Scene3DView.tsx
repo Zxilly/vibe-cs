@@ -57,6 +57,8 @@ export function Scene3DView({ mapName, frames, tick, tickRate, selectedPlayerId,
   const [attempt, setAttempt] = useState(0);
   const [rendererError, setRendererError] = useState<string | null>(null);
   const [rendererReady, setRendererReady] = useState(false);
+  /** The scene arrived, but this GPU cannot draw it. */
+  const [mapUnsupported, setMapUnsupported] = useState(false);
   const readyCallback = useRef(onRendererReadyChange);
   const inputs = useRef<Scene3DState>({ frames, tick, readTick, tickRate, selectedPlayerId, mode, cameraSamples, cameraAspectRatio, cameraDiagnostics, showPlayers, showUtilities, showBomb, cutaway });
   const map = useRef<MapScene | null>(mapScene.isError ? null : mapScene.data ?? null);
@@ -80,7 +82,7 @@ export function Scene3DView({ mapName, frames, tick, tickRate, selectedPlayerId,
   }, [frames, tick, readTick, tickRate, selectedPlayerId, mode, cameraSamples, cameraAspectRatio, cameraDiagnostics, showPlayers, showUtilities, showBomb, cutaway, onSelectPlayer, onFramePresented, onRendererReadyChange, mapName, mapScene.isPending]);
   useLayoutEffect(() => {
     map.current = mapScene.isError ? null : mapScene.data ?? null;
-    controller.current?.setMap(map.current);
+    setMapUnsupported(controller.current?.setMap(map.current) === false);
   }, [mapScene.data, mapScene.isError]);
 
   useEffect(() => {
@@ -107,7 +109,7 @@ export function Scene3DView({ mapName, frames, tick, tickRate, selectedPlayerId,
         if (!disposed && !mapPending.current) presentedCallback.current?.(presentedTick);
       });
       instance.setState(inputs.current);
-      instance.setMap(map.current);
+      setMapUnsupported(instance.setMap(map.current) === false);
       instance.setPresentationHeld(held.current);
       controller.current = instance;
       setRendererReady(true);
@@ -134,7 +136,7 @@ export function Scene3DView({ mapName, frames, tick, tickRate, selectedPlayerId,
   return (
     <section className={cn('flex min-h-0 min-w-0 flex-col text-on-media', presented ? 'bg-media' : 'bg-transparent', className)} aria-label={t`3D 回放`} aria-hidden={!presented && !active}>
       {renderTopBar && <div className="flex flex-wrap items-center gap-2 border-b border-media-divider bg-surface-chrome px-3 py-2 text-text">
-        <span className="mr-auto text-xs text-neutral-600" title={t`不绘制光照贴图、场景道具和水面等效果，画面与游戏内有差异。`}><Trans>近似画面</Trans></span>
+        <span className="mr-auto text-xs text-neutral-600" title={t`不绘制法线与高光细节、雾和光束等效果，也不绘制部分悬挂电线；道具与植被保持静止，画面与游戏内有差异。`}><Trans>近似画面</Trans></span>
         <NativeSelect size="sm" className="w-auto min-w-0" aria-label={t`3D 视角`} value={mode} onChange={(event) => setMode(event.currentTarget.value as Scene3DMode)}>
           <option value="free"><Trans>自由视角</Trans></option>
           <option value="follow" disabled={!hasTarget}><Trans>跟随选手</Trans></option>
@@ -164,19 +166,19 @@ export function Scene3DView({ mapName, frames, tick, tickRate, selectedPlayerId,
           </div>
         ) : null)}
         {active && rendererReady && mode === 'camera' && !hasTarget && !hasCamera && <p role="status" className="absolute inset-x-3 top-1/2 -translate-y-1/2 rounded bg-media/90 p-4 text-center text-sm"><Trans>当前时刻缺少选手位置，无法预演第一人称画面。</Trans></p>}
-        {presented && !showControls && rendererReady && (mapScene.isError || (mapName === null)) && <p className="absolute bottom-2 left-2 right-2 rounded bg-surface-chrome px-2 py-1 text-xs text-text"><Trans>地图暂不可用，当前仅显示选手与镜头。</Trans></p>}
+        {presented && !showControls && rendererReady && (mapScene.isError || mapUnsupported || mapName === null) && <p className="absolute bottom-2 left-2 right-2 rounded bg-surface-chrome px-2 py-1 text-xs text-text"><Trans>地图暂不可用，当前仅显示选手与镜头。</Trans></p>}
       </div>
-      {showControls && (frames.length === 0 || mapScene.isFetching || mapScene.data === undefined || mapScene.isError || (hasCamera && mode !== 'camera')) && <div className="flex flex-col gap-1 border-t border-media-divider px-3 py-2 text-xs leading-5 text-on-media-muted">
+      {showControls && (frames.length === 0 || mapScene.isFetching || mapScene.data === undefined || mapScene.isError || mapUnsupported || (hasCamera && mode !== 'camera')) && <div className="flex flex-col gap-1 border-t border-media-divider px-3 py-2 text-xs leading-5 text-on-media-muted">
         {frames.length === 0 && <p role="status"><Trans>没有可用的选手位置数据。</Trans></p>}
         {mapScene.isFetching && mapName !== null ? (
           <p role="status" aria-busy="true" className="inline-flex items-center gap-1.5">
             <LoaderCircle className="size-3 animate-spin" aria-hidden="true" />
             <Trans>正在加载地图…</Trans>
           </p>
-        ) : mapScene.data === undefined || mapScene.isError ? (
+        ) : mapScene.data === undefined || mapScene.isError || mapUnsupported ? (
           <div className="flex items-start gap-2">
             <p className="min-w-0 flex-1"><Trans>地图暂不可用，当前仅显示选手与镜头。</Trans></p>
-            {mapName !== null && <button type="button" className="shrink-0 underline underline-offset-2" onClick={() => void mapScene.refetch()}><Trans>重试</Trans></button>}
+            {mapName !== null && !mapUnsupported && <button type="button" className="shrink-0 underline underline-offset-2" onClick={() => void mapScene.refetch()}><Trans>重试</Trans></button>}
           </div>
         ) : null}
         {mapScene.isError && <details><summary className="cursor-pointer"><Trans>查看原因</Trans></summary><p className="break-words">{dataErrorMessage(mapScene.error)}</p></details>}

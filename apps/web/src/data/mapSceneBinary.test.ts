@@ -2,14 +2,28 @@ import { readFileSync } from 'node:fs';
 
 import { describe, expect, it } from 'vitest';
 
-import { decodeMapScene } from './mapSceneBinary';
+import { decodeMapScene, type MapBlend } from './mapSceneBinary';
 
 interface Manifest {
   position: { origin: unknown; step: unknown };
   textures: { encoding: string; mips: { width: number; height: number; offset: number; length: number }[] }[];
   materials: Record<string, unknown>[];
   batches: Record<string, unknown>[];
+  lighting: unknown;
+  sky: unknown;
+  backdrop: unknown;
 }
+
+const MATERIAL = {
+  texture: 0, tintMask: 1, alpha: 'cutout', alphaCutoff: 0.5, opacity: 1, twoSided: true, uvScale: [2, 1], uvOffset: [0.25, 0],
+  unlit: false, scroll: [0, 0], animation: null, blend: null, water: null,
+};
+
+/** Lighting by vertex, which the triangle takes from the tint bytes. */
+const LIGHTING = {
+  sunDirection: [0, 0, 1], sunColor: [3, 2, 1], lightmap: null,
+  tonemap: { scale: 2, shoulder: 0.15, linearStrength: 0.5, linearAngle: 0.1, toeStrength: 0.2, toeNum: 0.02, toeDen: 0.3, white: 4 },
+};
 
 /** One textured triangle; the binary section is laid out by hand. */
 function manifest(): Manifest {
@@ -19,15 +33,18 @@ function manifest(): Manifest {
       { encoding: 'bc1', mips: [{ width: 8, height: 8, offset: 0, length: 32 }, { width: 4, height: 4, offset: 32, length: 8 }] },
       { encoding: 'r8', mips: [{ width: 2, height: 2, offset: 40, length: 4 }] },
     ],
-    materials: [{ texture: 0, tintMask: 1, alpha: 'cutout', alphaCutoff: 0.5, opacity: 1, twoSided: true, uvScale: [2, 1], uvOffset: [0.25, 0] }],
+    materials: [{ ...MATERIAL }],
     batches: [{ material: 0, overlay: true, order: 3, vertexCount: 3, indexCount: 3, uvOrigin: [0, -1], uvStep: [0.001, 0.002],
-      positions: 44, uvs: 64, tints: 76, indices: 88 }],
+      positions: 44, uvs: 64, uvs2: null, tints: 76, paint: null, colors: null, lightmapUvs: null, light: 76, indices: 88 }],
+    lighting: structuredClone(LIGHTING),
+    sky: null,
+    backdrop: null,
   };
 }
 
 const BINARY_BYTES = 96;
 
-function scene(change: (value: Manifest) => void = () => undefined, magic = 'VMSC', version = 1): ArrayBuffer {
+function scene(change: (value: Manifest) => void = () => undefined, magic = 'VMSC', version = 2): ArrayBuffer {
   const value = manifest();
   change(value);
   const text = JSON.stringify(value);
@@ -52,7 +69,8 @@ describe('VMSC map scene', () => {
     const map = decodeMapScene(buffer);
     expect(map.origin).toEqual([-8, -16, 0]);
     expect(map.step).toEqual([0.5, 0.25, 0.125]);
-    expect(map.materials).toEqual([{ texture: 0, tintMask: 1, alpha: 'cutout', alphaCutoff: 0.5, opacity: 1, twoSided: true, uvScale: [2, 1], uvOffset: [0.25, 0] }]);
+    expect(map.materials).toEqual([MATERIAL]);
+    expect([map.sky, map.backdrop]).toEqual([null, null]);
     const batch = map.batches[0]!;
     expect(batch).toMatchObject({ material: 0, overlay: true, order: 3, uvOrigin: [0, -1], uvStep: [0.001, 0.002] });
     expect(Array.from(batch.positions)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 65_535]);
@@ -73,6 +91,16 @@ describe('VMSC map scene', () => {
     expect(map.batches[0]!.tints).toBeNull();
   });
 
+  it('accepts a batch lit by vertex, and none on an unlit material', () => {
+    const map = decodeMapScene(scene());
+    expect(map.lighting).toEqual(LIGHTING);
+    expect(Array.from(map.batches[0]!.light!.slice(0, 4))).toEqual([255, 128, 0, 64]);
+    expect(decodeMapScene(scene((value) => {
+      value.materials[0]!['unlit'] = true;
+      value.batches[0]!['light'] = null;
+    })).batches[0]!.light).toBeNull();
+  });
+
   it.each<[string, (value: Manifest) => void]>([
     ['a view past the end', (value) => { value.batches[0]!['indices'] = 92; }],
     ['an unaligned view', (value) => { value.batches[0]!['positions'] = 46; }],
@@ -89,15 +117,26 @@ describe('VMSC map scene', () => {
     ['no vertices', (value) => { value.batches[0]!['vertexCount'] = 0; }],
     ['the restart index as a vertex', (value) => { value.batches[0]!['vertexCount'] = 65_536; }],
     ['a partial triangle', (value) => { value.batches[0]!['indexCount'] = 2; }],
+    ['no indices', (value) => { value.batches[0]!['indexCount'] = 0; }],
+    ['an index outside its batch', (value) => { value.batches[0]!['vertexCount'] = 2; }],
     ['a flat position grid', (value) => { value.position.step = [0.5, 0, 0.125]; }],
     ['a non-numeric origin', (value) => { value.position.origin = [0, null, 0]; }],
+    ['a left out optional member', (value) => { delete value.batches[0]!['paint']; }],
+    ['no lighting', (value) => { value.lighting = null; value.batches[0]!['light'] = null; }],
+    ['a lit batch without light', (value) => { value.batches[0]!['light'] = null; }],
+    ['light on an unlit material', (value) => { value.materials[0]!['unlit'] = true; }],
+    ['lightmap coordinates without a lightmap', (value) => { value.batches[0]!['light'] = null; value.batches[0]!['lightmapUvs'] = 76; }],
+    ['both light sources', (value) => { value.batches[0]!['lightmapUvs'] = 76; }],
+    ['a light view past the end', (value) => { value.batches[0]!['light'] = 88; }],
+    ['a second set past the end', (value) => { value.batches[0]!['uvs2'] = { origin: [0, 0], step: [1, 1], offset: 88 }; }],
+    ['a paint view past the end', (value) => { value.batches[0]!['paint'] = 88; }],
   ])('rejects %s', (_, change) => {
     expect(() => decodeMapScene(scene(change))).toThrow('地图文件无效');
   });
 
   it('rejects another magic or version and every truncation', () => {
     expect(() => decodeMapScene(scene(undefined, 'VMAP'))).toThrow('地图文件无效');
-    expect(() => decodeMapScene(scene(undefined, 'VMSC', 2))).toThrow('地图文件无效');
+    expect(() => decodeMapScene(scene(undefined, 'VMSC', 1))).toThrow('地图文件无效');
     const whole = scene();
     // The last two bytes are alignment padding that no view covers.
     for (let length = 0; length < whole.byteLength - 2; length += 1) expect(() => decodeMapScene(whole.slice(0, length))).toThrow();
@@ -106,19 +145,123 @@ describe('VMSC map scene', () => {
     expect(() => decodeMapScene(oversized)).toThrow('地图文件无效');
   });
 
-  it('decodes the golden artifact written by the Rust encoder', () => {
+  describe('the golden artifact written by the Rust encoder', () => {
     const path = new URL('../../../../crates/source-assets/tests/fixtures/map_scene.vmsc', import.meta.url);
-    const map = decodeMapScene(Uint8Array.from(readFileSync(path)).buffer);
-    const [cutout, untextured] = map.materials;
-    expect(cutout).toMatchObject({ alpha: 'cutout', alphaCutoff: 0.5, twoSided: true, uvScale: [2, 1], uvOffset: [0.25, 0] });
-    expect(map.textures[cutout!.texture!]).toMatchObject({ encoding: 'rgba8', mips: [{ width: 4, height: 4 }, { width: 2, height: 2 }] });
-    expect(map.textures[cutout!.tintMask!]!.encoding).toBe('r8');
-    expect(untextured).toMatchObject({ texture: null, tintMask: null, alpha: 'opaque' });
-    expect(map.batches.map((batch) => [batch.material, batch.overlay, batch.order, batch.tints !== null])).toEqual([
-      [0, false, 0, true], [1, false, 0, false], [1, true, 2, true],
-    ]);
-    for (const batch of map.batches) {
-      expect(batch.indices.every((index) => index < batch.positions.length / 3)).toBe(true);
+    const golden = () => Uint8Array.from(readFileSync(path)).buffer;
+
+    /** The golden artifact with its manifest edited; the binary section is untouched. */
+    function edited(change: (value: any) => void): ArrayBuffer {
+      const source = new Uint8Array(golden());
+      const length = new DataView(source.buffer).getUint32(8, true);
+      const value = JSON.parse(new TextDecoder().decode(source.subarray(16, 16 + length))) as unknown;
+      change(value);
+      const text = JSON.stringify(value);
+      const json = new TextEncoder().encode(text.padEnd(Math.ceil(text.length / 4) * 4, ' '));
+      const output = new Uint8Array(source.length - length + json.length);
+      output.set(source.subarray(0, 16));
+      output.set(json, 16);
+      output.set(source.subarray(16 + length), 16 + json.length);
+      new DataView(output.buffer).setUint32(8, json.length, true);
+      return output.buffer;
     }
+
+    it('decodes the geometry and materials', () => {
+      const map = decodeMapScene(golden());
+      const [cutout, untextured] = map.materials;
+      expect(cutout).toMatchObject({ alpha: 'cutout', alphaCutoff: 0.5, twoSided: true, uvScale: [2, 1], uvOffset: [0.25, 0], unlit: false });
+      expect(map.textures[cutout!.texture!]).toMatchObject({ encoding: 'rgba8', mips: [{ width: 4, height: 4 }, { width: 2, height: 2 }] });
+      expect(map.textures[cutout!.tintMask!]!.encoding).toBe('r8');
+      expect(untextured).toMatchObject({ texture: null, tintMask: null, alpha: 'opaque', blend: null, water: null, animation: null });
+      expect(map.batches.map((batch) => [batch.material, batch.overlay, batch.order, batch.tints !== null])).toEqual([
+        [0, false, 0, true], [1, false, 0, false], [1, true, 2, true], [2, false, 0, true],
+        [3, false, 0, false], [4, false, 0, false], [5, false, 0, false], [6, false, 0, false],
+      ]);
+      for (const batch of [...map.batches, ...map.sky!.batches]) {
+        expect(batch.indices.every((index) => index < batch.positions.length / 3)).toBe(true);
+      }
+    });
+
+    it('decodes the blends, water and animation', () => {
+      const map = decodeMapScene(golden());
+      const [, , height, mask, decal, water, flame] = map.materials;
+      expect(height!.blend).toMatchObject({ kind: 'height', newBlending: true, colorTint: [1, 0.5, 0.25], modelTintAmount: 0.75 });
+      const blend = height!.blend as Extract<MapBlend, { kind: 'height' }>;
+      expect(blend.layers.map((layer) => [layer.uvSet, layer.vertexColorMode, layer.correct !== null, layer.facing !== null]))
+        .toEqual([[1, 0, false, false], [2, 1, true, false], [0, 2, false, true]]);
+      expect(blend.layers[0]!.texture).toBe(height!.texture);
+      expect(blend.overlay).toMatchObject({ uvSet: 2, layerStrength: [1, 0.5, 0], maskStrength: [0, 1, -1], darkness: 0.5 });
+      expect(mask!.blend).toMatchObject({ kind: 'mask', layer2Uv: [0, -1, 0.5, 1, 0, 0],
+        mask: { channel: 'r', softness: { source: 'paintAlpha' }, border: { offset: 0.125, tint: [0.25, 0.5, 0.25] } } });
+      const maskTexture = (mask!.blend as { mask: { texture: number } }).mask.texture;
+      expect(map.textures[maskTexture]!.encoding).toBe('r8');
+      expect(decal!.blend).toMatchObject({ kind: 'decal', multiply: true });
+      expect(water).toMatchObject({ texture: null, alpha: 'blend', water: { iterations: 3, depth: 24, debrisScale: 256, specularPower: 300 } });
+      expect(flame).toMatchObject({ unlit: true, alpha: 'additive', scroll: [0.5, 0], animation: { grid: [2, 2], frames: 3, offsetSeconds: 0 } });
+
+      const blended = map.batches[3]!;
+      expect(Array.from(blended.uvs2!.data)).toHaveLength(8);
+      expect(blended.uvs2).toMatchObject({ origin: [0, 0] });
+      expect(Array.from(blended.paint!.slice(8, 12))).toEqual([255, 255, 0, 64]);
+      expect(Array.from(blended.colors!.slice(8, 12))).toEqual([200, 120, 80, 255]);
+    });
+
+    it('decodes the lighting, the 3D skybox and the sky cube', () => {
+      const buffer = golden();
+      const map = decodeMapScene(buffer);
+      const lighting = map.lighting;
+      expect(lighting.sunColor).toEqual([3, 2.25, 1.375]);
+      expect(lighting.tonemap.scale).toBe(2.25);
+      expect(lighting.lightmap).toMatchObject({ shadowMask: [1, 0, 0, 0], uvScale: [1.25, 1.25] });
+      expect([lighting.lightmap!.irradiance, lighting.lightmap!.shadow].map((index) => [map.textures[index]!.encoding, map.textures[index]!.mips[0]!.data.length]))
+        .toEqual([['bc6h', 64], ['bc4', 32]]);
+      expect(Array.from(map.batches[1]!.lightmapUvs!)).toEqual([0, 0, 52_428, 0, 52_428, 52_428, 0, 52_428]);
+      expect(map.batches.map((batch) => [batch.lightmapUvs !== null, batch.light !== null])).toEqual([
+        [false, true], [true, false], [false, true], [true, false], [false, true], [false, true], [false, true], [false, false],
+      ]);
+      const sky = map.sky!;
+      expect(sky).toMatchObject({ reference: [0, 0, 4], camera: { origin: [8, -8, 2], scale: 16 }, origin: [-512, 512, 0] });
+      expect(sky.batches.map((batch) => [batch.material, batch.light !== null, batch.lightmapUvs])).toEqual([[1, true, null]]);
+      expect(map.backdrop).toMatchObject({ size: 8, intensity: [1, 0.875, 0.75], yaw: 146.25 });
+      expect(map.backdrop!.mips.map((mip) => mip.length)).toEqual([384, 96]);
+      for (const view of [sky.batches[0]!.light!, map.batches[1]!.lightmapUvs!, map.batches[3]!.uvs2!.data, map.backdrop!.mips[0]!]) {
+        expect(view.buffer).toBe(buffer);
+      }
+    });
+
+    it.each<[string, (value: any) => void]>([
+      ['a lightmap of the wrong encoding', (value) => { value.lighting.lightmap.irradiance = 0; }],
+      ['a shadow that is not BC4 or BC7', (value) => { value.lighting.lightmap.shadow = 10; }],
+      ['a lightmap with two levels', (value) => { value.textures[10].mips.push(value.textures[10].mips[0]); }],
+      ['a lightmap used as a colour', (value) => { value.textures[11] = { encoding: 'bc7', mips: [{ width: 8, height: 8, offset: 0, length: 64 }] }; value.materials[0].texture = 11; }],
+      ['lightmap coordinates in the sky', (value) => { value.sky.batches[0].light = null; value.sky.batches[0].lightmapUvs = 0; }],
+      ['a layer texture out of range', (value) => { value.materials[2].blend.layers[1].texture = 99; }],
+      ['a mask as a height', (value) => { value.materials[2].blend.layers[0].height = 1; }],
+      ['a single layer', (value) => { value.materials[2].blend.layers.length = 1; }],
+      ['an unknown coordinate set', (value) => { value.materials[2].blend.layers[0].uvSet = 3; }],
+      ['an unknown vertex colour mode', (value) => { value.materials[2].blend.layers[0].vertexColorMode = 3; }],
+      ['a short colour matrix', (value) => { value.materials[2].blend.layers[0].tinted.length = 9; }],
+      ['another colour than layer 1', (value) => { value.materials[2].texture = 4; }],
+      ['a tint mask on a height blend', (value) => { value.materials[2].tintMask = 1; }],
+      ['an unknown blend kind', (value) => { value.materials[3].blend.kind = 'screen'; }],
+      ['an unknown softness source', (value) => { value.materials[3].blend.mask.softness = { source: 'noise' }; }],
+      ['a decal texture out of range', (value) => { value.materials[4].blend.texture = 99; }],
+      ['water without waves', (value) => { value.materials[5].water.waves = null; }],
+      ['five wave octaves', (value) => { value.materials[5].water.iterations = 5; }],
+      ['a missing water number', (value) => { delete value.materials[5].water.reflectance; }],
+      ['water that also blends layers', (value) => { value.materials[5].blend = value.materials[4].blend; }],
+      ['more frames than cells', (value) => { value.materials[6].animation.frames = 5; }],
+      ['a fractional grid', (value) => { value.materials[6].animation.grid = [1.5, 2]; }],
+      ['a still frame time', (value) => { value.materials[6].animation.frameSeconds = 0; }],
+      ['a flat sky camera', (value) => { value.sky.camera.scale = 0; }],
+      ['a flat sky grid', (value) => { value.sky.position.step = [1, 0, 1]; }],
+      ['a large sky cube', (value) => { value.backdrop.size = 1024; }],
+      ['a short sky level', (value) => { value.backdrop.mips[0].length = 368; }],
+      ['a sky cube without levels', (value) => { value.backdrop.mips = []; }],
+      ['a level smaller than a texel', (value) => { value.backdrop.size = 1; value.backdrop.mips[0].length = 96; }],
+      ['a left out sky', (value) => { delete value.sky; }],
+    ])('is rejected with %s', (_, change) => {
+      expect(() => decodeMapScene(edited(() => undefined))).not.toThrow();
+      expect(() => decodeMapScene(edited(change))).toThrow('地图文件无效');
+    });
   });
 });

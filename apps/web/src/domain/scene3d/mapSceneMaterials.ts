@@ -1,0 +1,268 @@
+/** One material per batch: which defines its shader takes, and the uniforms behind them. */
+import {
+  AdditiveBlending, CustomBlending, DoubleSide, DstColorFactor, FrontSide, MeshBasicMaterial, OneFactor, SrcColorFactor,
+  Vector3, Vector4, ZeroFactor,
+  type IUniform, type Plane, type Texture,
+} from 'three';
+
+import type { MapBatch, MapBlend, MapMaterial, MapScene, MapWater } from '../../data/mapSceneBinary';
+import { baseUvTransform, waveOctaves, waveOffsets, type Pair } from './mapSceneMath';
+import {
+  FRAGMENT_ALBEDO, FRAGMENT_COMPOSITES, FRAGMENT_OUTPUT, FRAGMENT_TINT, fragmentPars, VERTEX_PARS, VERTEX_PROJECT, VERTEX_UV,
+} from './mapSceneShaders';
+
+export type Uniforms = Record<string, IUniform>;
+
+/** What the surfaces of one pass (the map, or its 3D skybox) are drawn with. */
+export interface SurfacePass {
+  readonly textures: MapScene['textures'];
+  readonly materials: MapScene['materials'];
+  /** This renderer's upload of a scene texture. */
+  texture(index: number, srgb: boolean): Texture;
+  readonly white: Texture;
+  readonly fullMask: Texture;
+  /** Sun, tonemap, lightmap and sky cube uniforms, shared by every material of the pass. */
+  readonly uniforms: Uniforms;
+  readonly reflective: boolean;
+  /** Null for the 3D skybox: the cutaway does not cut the backdrop. */
+  readonly clipping: Plane[] | null;
+  readonly grid: { readonly origin: readonly number[]; readonly step: readonly number[] };
+  /** World units per Source unit: one, but the sky camera's scale in the 3D skybox. */
+  readonly worldScale: number;
+  readonly sky: boolean;
+}
+
+export interface SurfaceMaterial {
+  readonly material: MeshBasicMaterial;
+  /** Present where the surface moves. */
+  readonly setTime: ((seconds: number) => void) | null;
+}
+
+export const isBlended = ({ alpha }: MapMaterial): boolean => alpha !== 'opaque' && alpha !== 'cutout';
+
+const IDENTITY_ROWS = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0];
+
+/** Two vec3 rows per affine transform, four transforms. */
+function affineUniforms(affines: readonly (readonly number[] | undefined)[], sets: readonly number[]): Uniforms {
+  const rowU = new Float32Array(12);
+  const rowV = new Float32Array(12);
+  for (let index = 0; index < 4; index += 1) {
+    const [a, b, tx, c, d, ty] = affines[index] ?? [1, 0, 0, 0, 1, 0];
+    rowU.set([a!, b!, tx!], index * 3);
+    rowV.set([c!, d!, ty!], index * 3);
+  }
+  return {
+    layerRowU: { value: rowU },
+    layerRowV: { value: rowV },
+    // An array: Direct3D emulates a dynamic index into a vector, slowly.
+    layerSet: { value: new Float32Array(Array.from({ length: 4 }, (_, index) => sets[index] ?? 1)) },
+  };
+}
+
+function heightUniforms(blend: Extract<MapBlend, { kind: 'height' }>, pass: SurfacePass): Uniforms {
+  const { layers, overlay } = blend;
+  const perLayer = (values: (layer: (typeof layers)[number], index: number) => readonly number[]) =>
+    new Float32Array(Array.from({ length: 3 }, (_, index) => layers[index] === undefined ? [0, 0, 0, 0] : values(layers[index], index)).flat());
+  const rows = (matrix: (layer: (typeof layers)[number]) => readonly number[]) =>
+    new Float32Array(Array.from({ length: 3 }, (_, index) => layers[index] === undefined ? IDENTITY_ROWS : matrix(layers[index])).flat());
+  const facings = [layers[1]?.facing ?? null, layers[2]?.facing ?? null];
+  return {
+    ...affineUniforms(
+      [layers[0]!.uv, layers[1]!.uv, layers[2]?.uv, overlay?.uv],
+      [layers[0]!.uvSet, layers[1]!.uvSet, layers[2]?.uvSet ?? 1, overlay?.uvSet ?? 1],
+    ),
+    layerColor2: { value: pass.texture(layers[1]!.texture, true) },
+    layerHeight1: { value: pass.texture(layers[0]!.height, false) },
+    layerHeight2: { value: pass.texture(layers[1]!.height, false) },
+    ...(layers[2] === undefined ? {} : {
+      layerColor3: { value: pass.texture(layers[2].texture, true) },
+      layerHeight3: { value: pass.texture(layers[2].height, false) },
+    }),
+    ...(overlay === null ? {} : {
+      overlayMap: { value: pass.texture(overlay.texture, true) },
+      overlayLayerStrength: { value: overlay.layerStrength },
+      overlayMaskStrength: { value: overlay.maskStrength },
+      overlayContrast: { value: [overlay.darkness, overlay.brightness] },
+    }),
+    heightBand: { value: perLayer((layer) => [layer.heightScale, layer.heightZero, layer.softness, layer.maskWithHeight]) },
+    layerMix: { value: perLayer((layer) => [layer.underlying, layer.colorOverlay, layer.colorReplace, layer.modelTint ? 1 : 0]) },
+    layerMask: { value: perLayer((layer) => [layer.tintMask[0], layer.tintMask[1], layer.vertexColorMode, 0]) },
+    correctRows: { value: rows((layer) => layer.correct ?? IDENTITY_ROWS) },
+    tintedRows: { value: rows((layer) => layer.tinted) },
+    // A direction without height gets a little, so that it can be normalised.
+    facing: { value: new Float32Array(facings.flatMap((facing) => {
+      if (facing === null) return [0, 0, 1, 0];
+      const [x, y, z] = facing.direction;
+      return [...new Vector3(x, y, z === 0 ? 0.0001 : z).normalize().toArray(), 1];
+    })) },
+    facingRange: { value: new Float32Array(facings.flatMap((facing) => [facing?.spread ?? 0, facing?.softness ?? 1])) },
+    modelTintAmount: { value: blend.modelTintAmount },
+    colorTint: { value: blend.colorTint },
+    gridOrigin: { value: pass.grid.origin },
+    gridStep: { value: pass.grid.step },
+  };
+}
+
+function maskUniforms(blend: Extract<MapBlend, { kind: 'mask' }>, pass: SurfacePass): Uniforms {
+  const { mask } = blend;
+  return {
+    ...affineUniforms([blend.layer1Uv, blend.layer2Uv, mask?.uv], []),
+    layerColor2: { value: pass.texture(blend.layer2, true) },
+    tint1: { value: blend.tint1 },
+    tint2: { value: blend.tint2 },
+    ...(mask === null ? {} : {
+      blendMask: { value: pass.texture(mask.texture, false) },
+      maskChannel: { value: new Vector4(mask.channel === 'r' ? 1 : 0, mask.channel === 'g' ? 1 : 0, 0, mask.channel === 'a' ? 1 : 0) },
+      maskSoftness: { value: mask.softness.source === 'constant' ? [mask.softness.value, 0, 0]
+        : mask.softness.source === 'maskRed' ? [0, 1, 0] : [0, 0, 1] },
+      border: { value: mask.border === null ? [0, 1, 0] : [mask.border.offset, mask.border.softness, mask.border.strength] },
+      borderTint: { value: mask.border?.tint ?? [1, 1, 1] },
+    }),
+  };
+}
+
+function waterUniforms(water: MapWater, debris: boolean, pass: SurfacePass): Uniforms {
+  const [, , high] = water.frequencyWeights;
+  const [rough, roughest] = water.roughness;
+  return {
+    wavesMap: { value: pass.texture(water.waves, false) },
+    waveOctave: { value: new Float32Array(waveOctaves(water).flat()) },
+    waveOffset: { value: new Float32Array(8) },
+    waveIterations: { value: water.iterations },
+    waveShape: { value: new Vector4(high, water.sharpness, water.phaseOffset, water.normalStrength) },
+    waterColumn: { value: new Vector4(water.depth, water.maxDepth, water.fogStrength, water.decayStrength) },
+    waterBody: { value: [water.fogShadowStrength, water.darkening, pass.worldScale] },
+    // From far away, in the sky, water is at its roughest.
+    waterRoughness: { value: [pass.sky ? roughest : rough, roughest] },
+    fogColor: { value: water.fogColor },
+    decayColor: { value: water.decayColor },
+    waterGlint: { value: new Vector4(water.reflectance, water.fresnelExponent, water.specularPower, water.debrisReflectance) },
+    ...(!debris ? {} : {
+      debrisMap: { value: pass.texture(water.debris!, true) },
+      debrisShape: { value: new Vector4(water.debrisRange[0], water.debrisRange[1], water.debrisScale, water.debrisSharpness) },
+      debrisTint: { value: water.debrisTint },
+    }),
+  };
+}
+
+export function createSurfaceMaterial(batch: MapBatch, pass: SurfacePass, gridDiagonal: number): SurfaceMaterial {
+  const data = pass.materials[batch.material]!;
+  const { alpha, blend, water } = data;
+  const blended = isBlended(data);
+  // Three draws every opaque mesh before the first transparent one, whatever
+  // their renderOrder. All overlays go in the transparent list, so that one
+  // renderOrder sequence layers blended and depth-writing decals alike.
+  const solidOverlay = batch.overlay && !blended;
+
+  // A mod2x texel is a factor around its 0.5 midpoint, not a colour.
+  const colour = data.texture === null ? pass.white : pass.texture(data.texture, alpha !== 'mod2x');
+  const material = new MeshBasicMaterial({
+    map: colour,
+    side: data.twoSided ? DoubleSide : FrontSide,
+    clippingPlanes: pass.clipping,
+    transparent: blended || batch.overlay,
+    // Nothing to sort between the faces of a surface that writes depth.
+    forceSinglePass: solidOverlay,
+    depthWrite: !blended,
+    opacity: blended ? data.opacity : 1,
+    alphaTest: alpha === 'cutout' ? data.alphaCutoff : 0,
+    polygonOffset: batch.overlay,
+    polygonOffsetFactor: -1,
+    polygonOffsetUnits: -4,
+  });
+  if (alpha === 'additive') material.blending = AdditiveBlending;
+  if (alpha === 'multiply' || alpha === 'mod2x' || solidOverlay) {
+    material.blending = CustomBlending;
+    // A depth-writing overlay replaces the colour although it is listed as transparent.
+    material.blendSrc = solidOverlay ? OneFactor : DstColorFactor;
+    material.blendDst = alpha === 'mod2x' ? SrcColorFactor : ZeroFactor;
+    // The canvas has an alpha channel; changing it would show the page behind.
+    material.blendSrcAlpha = ZeroFactor;
+    material.blendDstAlpha = OneFactor;
+  }
+
+  const defines: Record<string, string | number> = {};
+  const define = (name: string, value: string | number = '') => { defines[name] = value; };
+  if (batch.lightmapUvs !== null) define('MAP_LIGHT_LIGHTMAP');
+  if (batch.light !== null) define('MAP_LIGHT_VERTEX');
+  if (alpha === 'multiply' || alpha === 'mod2x') define('MAP_MODULATE', alpha === 'mod2x' ? '0.5' : '1.0');
+  const debris = water !== null && water.debris !== null && !pass.sky;
+  if (blend?.kind === 'height') {
+    define('MAP_BLEND_HEIGHT');
+    define('MAP_LAYERS', blend.layers.length);
+    if (blend.newBlending) define('MAP_NEW_BLENDING');
+    if (blend.overlay !== null) define('MAP_OVERLAY');
+  }
+  if (blend?.kind === 'mask') {
+    define('MAP_BLEND_MASK');
+    if (blend.mask !== null) define('MAP_MASK_TEXTURE');
+  }
+  if (blend?.kind === 'height' || blend?.kind === 'mask') define('MAP_LAYER_UVS');
+  if (blend?.kind === 'decal') define('MAP_DECAL');
+  if (blend?.kind === 'height' || blend?.kind === 'decal') define('MAP_SECOND_UV');
+  if (water !== null) {
+    define('MAP_WATER');
+    if (debris) define('MAP_WATER_DEBRIS');
+    if (pass.reflective) define('MAP_WATER_REFLECTION');
+  }
+  if (water !== null || blend?.kind === 'height' || blend?.kind === 'mask') define('MAP_PAINT');
+
+  // Layer blends transform the raw coordinates themselves.
+  const layered = blend?.kind === 'height' || blend?.kind === 'mask';
+  const base = layered ? { uvScale: [1, 1] as Pair, uvOffset: [0, 0] as Pair, scroll: data.scroll, animation: null } : data;
+  const top = data.texture === null ? undefined : pass.textures[data.texture]!.mips[0]!;
+  const size: Pair = [top?.width ?? 1, top?.height ?? 1];
+  const uvTransform = new Vector4(...baseUvTransform(batch.uvOrigin, batch.uvStep, base, size, 0));
+  const uniforms: Uniforms = {
+    ...pass.uniforms,
+    uvTransform: { value: uvTransform },
+    // Not the default (0, 0, 0, 1), whose last part would move an absent set to (0, 1).
+    uv2Transform: { value: batch.uvs2 === null ? new Vector4(0, 0, 0, 0) : new Vector4(...batch.uvs2.step, ...batch.uvs2.origin) },
+    tintMask: { value: data.tintMask === null ? pass.fullMask : pass.texture(data.tintMask, false) },
+    tintCoverage: { value: blended ? 1 : 0 },
+    // An overlay lies on its surface, but the two are snapped to the position
+    // grid separately and can end up a grid diagonal apart: more than polygon
+    // offset covers face-on. Blended overlays also clear the depth-writing ones.
+    depthLift: { value: batch.overlay ? gridDiagonal * (blended ? 2 : 1) : 0 },
+    ...(blend?.kind === 'height' ? heightUniforms(blend, pass) : {}),
+    ...(blend?.kind === 'mask' ? maskUniforms(blend, pass) : {}),
+    ...(blend?.kind === 'decal' ? {
+      decalMap: { value: pass.texture(blend.texture, true) },
+      decalMultiply: { value: blend.multiply ? 1 : 0 },
+    } : {}),
+    ...(water === null ? {} : waterUniforms(water, debris, pass)),
+  };
+
+  material.defines = defines;
+  material.onBeforeCompile = (shader) => {
+    Object.assign(shader.uniforms, uniforms);
+    shader.vertexShader = VERTEX_PARS + shader.vertexShader
+      .replace('#include <uv_vertex>', VERTEX_UV)
+      .replace('#include <project_vertex>', VERTEX_PROJECT);
+    shader.fragmentShader = fragmentPars(defines) + shader.fragmentShader
+      .replace('#include <clipping_planes_pars_fragment>', FRAGMENT_COMPOSITES)
+      .replace('#include <map_fragment>', FRAGMENT_ALBEDO)
+      .replace('#include <color_fragment>', FRAGMENT_TINT)
+      .replace('#include <opaque_fragment>', FRAGMENT_OUTPUT);
+    // Both factors scale light, but the canvas multiplies encoded values, so the
+    // factor is encoded on output. The mod2x texel is the factor itself (it is
+    // not sRGB decoded); the blend doubles it, which is undone after encoding.
+    if (alpha === 'mod2x') {
+      shader.fragmentShader = shader.fragmentShader.replace('#include <colorspace_fragment>',
+        'gl_FragColor.rgb *= 2.0;\n#include <colorspace_fragment>\ngl_FragColor.rgb *= 0.5;');
+    }
+  };
+  // One source; the defines, which Three keys programs by, select the variant.
+  // Without a stable key Three would identify programs by the closure's text.
+  material.customProgramCacheKey = () => 'map-scene';
+
+  let setTime: SurfaceMaterial['setTime'] = null;
+  if (water !== null) {
+    const offsets = uniforms['waveOffset']!.value as Float32Array;
+    setTime = (seconds) => offsets.set(waveOffsets(water, seconds).flat());
+  } else if (base.animation !== null || base.scroll[0] !== 0 || base.scroll[1] !== 0) {
+    setTime = (seconds) => uvTransform.set(...baseUvTransform(batch.uvOrigin, batch.uvStep, base, size, seconds));
+  }
+  setTime?.(0);
+  return { material, setTime };
+}

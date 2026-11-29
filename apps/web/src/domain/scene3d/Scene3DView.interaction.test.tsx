@@ -68,6 +68,15 @@ it('reports a presented frame only from the renderer and ignores callbacks after
   expect(presented).toHaveBeenCalledTimes(1);
 });
 
+it('says the map is unavailable when the GPU cannot draw it, without offering a retry', async () => {
+  renderer.setMap.mockImplementation((map: unknown) => map === null);
+  renderInteractive(<DesktopClientProvider client={{ getMapSceneBinary: vi.fn().mockResolvedValue(mockMapScene()) } as unknown as DesktopClient}>
+    <Scene3DView mapName="de_mirage" frames={FRAMES} tick={100} tickRate={64} selectedPlayerId="player" />
+  </DesktopClientProvider>);
+  await screen.findByText('地图暂不可用，当前仅显示选手与镜头。');
+  expect(screen.queryByRole('button', { name: '重试' })).toBeNull();
+});
+
 it('does not report frames drawn before the map scene arrived', async () => {
   let deliver!: (bytes: ArrayBuffer) => void;
   const getMapSceneBinary = vi.fn(() => new Promise<ArrayBuffer>((resolve) => { deliver = resolve; }));

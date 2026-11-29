@@ -409,7 +409,7 @@ function ReplayBody({ demoId, context, updateContext, addToVideo }: MatchViewPro
         )}
         {show3D && (
           <div className="ml-auto flex flex-wrap items-center gap-2" data-replay-3d-controls="">
-            <span className="hidden text-xs text-neutral-600 lg:inline" title={t`不绘制光照贴图、场景道具和水面等效果，画面与游戏内有差异。`}><Trans>近似画面</Trans></span>
+            <span className="hidden text-xs text-neutral-600 lg:inline" title={t`不绘制法线与高光细节、雾和光束等效果，也不绘制部分悬挂电线；道具与植被保持静止，画面与游戏内有差异。`}><Trans>近似画面</Trans></span>
             <NativeSelect
               size="sm"
               className="w-auto min-w-0"

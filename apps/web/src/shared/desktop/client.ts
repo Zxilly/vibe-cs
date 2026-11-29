@@ -993,7 +993,7 @@ export const commands = {
   // The first request extracts the map from the game install, which can take
   // tens of seconds; textured maps are also larger than other binaries.
   getMapSceneBinary: (mapName: string, signal?: AbortSignal) => requestBinary(`/source-assets/map-scene/${encodeURIComponent(mapName)}`, signal,
-    { timeoutMs: 5 * 60_000, maximumMebibytes: 256 }),
+    { timeoutMs: 5 * 60_000, maximumMebibytes: 384 }),
   clearMapGeometryCache: () => request<void>('/source-assets/map-geometry', { method: 'DELETE', timeoutMs: null }),
   getAnalysisRunReplayBinary: (runId: string, signal?: AbortSignal) =>
     requestBinary(

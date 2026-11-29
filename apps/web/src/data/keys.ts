@@ -330,7 +330,7 @@ export const qk = {
 
   /**
    * The textured map scenes of the 3D preview. Not under `config`: one is up to
-   * 256 MiB, and saving the configuration must not move it again. Clearing the
+   * 384 MiB, and saving the configuration must not move it again. Clearing the
    * map cache invalidates `scenes()`.
    */
   maps: {

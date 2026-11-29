@@ -501,9 +501,6 @@ export const LIGHT_TOKENS: Readonly<Record<string, string>> = {
   "--color-on-media-muted": "#a5b4c7",
   "--color-media-divider": "#3b4d66",
   "--color-map-sky": "#8ea6bd",
-  "--color-map-sky-light": "#d5e9ff",
-  "--color-map-ground-light": "#99805f",
-  "--color-map-sun-light": "#fff0d7",
   "--color-neutral-50": "#ffffff",
   "--color-neutral-950": "#111827",
   "--color-neutral-900": "#1b2637",
@@ -754,18 +751,6 @@ export const COLOR_TOKENS: Readonly<Record<string, { readonly light: string; rea
   "--color-map-sky": {
     "light": "#8ea6bd",
     "dark": "#8ea6bd"
-  },
-  "--color-map-sky-light": {
-    "light": "#d5e9ff",
-    "dark": "#d5e9ff"
-  },
-  "--color-map-ground-light": {
-    "light": "#99805f",
-    "dark": "#99805f"
-  },
-  "--color-map-sun-light": {
-    "light": "#fff0d7",
-    "dark": "#fff0d7"
   },
   "--color-neutral-50": {
     "light": "#ffffff",

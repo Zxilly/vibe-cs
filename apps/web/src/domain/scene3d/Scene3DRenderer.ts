@@ -1,7 +1,7 @@
 /** Loaded only by the mounted 3D viewport. No React or independent playback clock. */
 import {
   BoxGeometry, BufferAttribute, BufferGeometry, CameraHelper, CapsuleGeometry, CircleGeometry,
-  Color, DirectionalLight, DoubleSide, Group, HemisphereLight, Line, LineBasicMaterial, LineSegments, Mesh,
+  Color, DoubleSide, Group, Line, LineBasicMaterial, LineSegments, Mesh,
   MeshBasicMaterial, PerspectiveCamera, Plane, Raycaster, Scene,
   SphereGeometry, TorusGeometry, Vector2, Vector3, WebGLRenderer,
 } from 'three';
@@ -37,6 +37,8 @@ export class Scene3DRenderer {
   private readonly renderer: WebGLRenderer;
   private readonly scene = new Scene();
   private readonly camera = new PerspectiveCamera(55, 1, 2, 50_000);
+  // The game's own range in skybox units: twice the map's half diagonal.
+  private readonly skyCamera = new PerspectiveCamera(55, 1, 2, 56_756);
   // A short display cone conveys FOV/orientation, not the renderer's far limit.
   private readonly plannedCamera = new PerspectiveCamera(55, 1, 2, 192);
   private readonly frustum = new CameraHelper(this.plannedCamera);
@@ -53,9 +55,6 @@ export class Scene3DRenderer {
   private readonly pathMaterial = new LineBasicMaterial({ vertexColors: true });
   private readonly pathColor = new Color();
   private readonly issueColor = new Color();
-  // Together they leave a sunlit floor near its texture colour; no lightmaps.
-  private readonly hemisphere = new HemisphereLight(undefined, undefined, 2);
-  private readonly sun = new DirectionalLight(undefined, 2.2);
   private readonly mediaColor = new Color();
   private readonly skyColor = new Color();
   private readonly background = new Color();
@@ -111,12 +110,12 @@ export class Scene3DRenderer {
     this.renderer = new WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
     this.renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5));
     this.renderer.localClippingEnabled = true;
-    this.sun.position.set(0.4, 1, 0.6);
-    this.scene.background = this.background;
+    // A frame is several passes over one cleared target.
+    this.renderer.autoClear = false;
     this.bombRing.rotation.x = Math.PI / 2;
     this.bombRing.scale.setScalar(2.5);
     this.bombBody.visible = this.bombRing.visible = false;
-    this.scene.add(this.hemisphere, this.sun, this.frustum, this.bombBody, this.bombRing);
+    this.scene.add(this.frustum, this.bombBody, this.bombRing);
     this.frustum.visible = false;
     this.camera.position.set(800, 1_000, 800);
     this.controls = new OrbitControls(this.camera, canvas);
@@ -190,21 +189,31 @@ export class Scene3DRenderer {
     if (!held) this.dirty = true;
   }
 
-  /** Geometry and textures arrive together, so the next frame is complete. */
-  setMap(map: MapScene | null): void {
+  /**
+   * Geometry and textures arrive together, so the next frame is complete. False
+   * when this GPU cannot sample the map's textures: then it is drawn without one.
+   */
+  setMap(map: MapScene | null): boolean {
     this.dirty = true;
     this.lastTick = NaN;
     this.map?.dispose();
     this.map = null;
+    let drawable = true;
     if (map !== null) {
-      this.map = createMapSceneObjects(map, this.mapClipping);
-      this.heightGrid = { origin: map.origin[2], step: map.step[2] };
-      this.scene.add(this.map.root);
+      // Nothing is uploaded yet, so a scene that cannot be drawn costs nothing.
+      const objects = createMapSceneObjects(map, this.mapClipping);
+      drawable = [...objects.extensions].every((name) => this.renderer.extensions.has(name));
+      if (drawable) {
+        this.map = objects;
+        this.heightGrid = { origin: map.origin[2], step: map.step[2] };
+        this.scene.add(objects.root);
+      } else objects.dispose();
     }
     this.updateBackground();
+    return drawable;
   }
 
-  /** Sky behind a map; the dark media surface when only players are shown. */
+  /** Clear colour behind a map's sky; the dark media surface when only players are shown. */
   private updateBackground(): void {
     this.background.copy(this.map === null ? this.mediaColor : this.skyColor);
   }
@@ -237,9 +246,6 @@ export class Scene3DRenderer {
     this.mediaColor.copy(color('--color-media'));
     this.skyColor.copy(color('--color-map-sky'));
     this.updateBackground();
-    this.hemisphere.color.copy(color('--color-map-sky-light'));
-    this.hemisphere.groundColor.copy(color('--color-map-ground-light'));
-    this.sun.color.copy(color('--color-map-sun-light'));
     this.bodyA.color.copy(color('--color-accent'));
     this.bodyB.color.copy(color('--color-team-b'));
     this.marker.color.copy(color('--color-on-media'));
@@ -435,6 +441,8 @@ export class Scene3DRenderer {
       this.updateActors(state);
       this.updateUtilities(state, tick);
       this.updateBomb(state);
+      // The owner's clock is the only one: a paused replay holds its water.
+      this.map?.setTime(tick / state.tickRate);
     }
     if (!this.framed && (this.frame !== null || this.path !== null || this.map !== null)) this.resetView();
     if (!this.updateCamera(state, tick)) return;
@@ -452,7 +460,7 @@ export class Scene3DRenderer {
         this.camera.updateProjectionMatrix();
       }
       // Clear the entire canvas first so resizing/mode changes cannot leave a
-      // previous image in the letterbox. Scissor limits the scene background too.
+      // previous image in the letterbox. Scissor limits the later clears too.
       this.renderer.setScissorTest(false);
       // The letterbox is outside the recording aperture, so it stays media.
       if (viewport.width !== this.width || viewport.height !== this.height) {
@@ -462,6 +470,15 @@ export class Scene3DRenderer {
       this.renderer.setViewport(viewport.x, viewport.y, viewport.width, viewport.height);
       this.renderer.setScissor(viewport.x, viewport.y, viewport.width, viewport.height);
       this.renderer.setScissorTest(true);
+      this.renderer.setClearColor(this.background);
+      this.renderer.clear();
+      const behind = this.map?.background ?? null;
+      if (behind !== null) {
+        behind.aim(this.camera, this.skyCamera);
+        this.renderer.render(behind.scene, this.skyCamera);
+        // The skybox is scaled down: only depth says it is behind the map.
+        this.renderer.clearDepth();
+      }
       this.renderer.render(this.scene, this.camera);
       this.dirty = false;
       this.onFramePresented(tick);

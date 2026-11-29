@@ -156,7 +156,7 @@ describe('dark theme guards', () => {
 
   it('keeps media dark and its text readable when the UI theme changes', () => {
     for (const token of ['--color-media', '--color-on-media', '--color-on-media-muted', '--color-media-divider',
-      '--color-map-sky', '--color-map-sky-light', '--color-map-ground-light', '--color-map-sun-light']) {
+      '--color-map-sky']) {
       expect(darkAttrTokens.get(token)).toBe(themeTokens.get(token));
     }
     expect(darkAttrTokens.get('--color-bg')).not.toBe(themeTokens.get('--color-bg'));

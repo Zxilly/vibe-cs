@@ -947,13 +947,13 @@ describe('desktop command client', () => {
     });
   });
 
-  it('allows the map scene its own five minutes and 256 MiB, and no other binary', async () => {
+  it('allows the map scene its own five minutes and 384 MiB, and no other binary', async () => {
     const sized = (mebibytes: number) => ({ byteLength: mebibytes * 1024 * 1024 }) as ArrayBuffer;
-    invokeMock.mockResolvedValue(sized(256));
-    await expect(commands.getMapSceneBinary('de/mirage')).resolves.toHaveProperty('byteLength', 256 * 1024 * 1024);
+    invokeMock.mockResolvedValue(sized(384));
+    await expect(commands.getMapSceneBinary('de/mirage')).resolves.toHaveProperty('byteLength', 384 * 1024 * 1024);
     expect(invokeMock).toHaveBeenLastCalledWith('desktop_binary', { path: '/source-assets/map-scene/de%2Fmirage' });
     await expect(commands.getReplayBinary('demo')).rejects.toMatchObject({ code: 'BINARY_TOO_LARGE' });
-    invokeMock.mockResolvedValue(sized(257));
+    invokeMock.mockResolvedValue(sized(385));
     await expect(commands.getMapSceneBinary('de_mirage')).rejects.toMatchObject({ code: 'BINARY_TOO_LARGE' });
 
     vi.useFakeTimers();

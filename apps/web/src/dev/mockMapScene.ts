@@ -1,14 +1,19 @@
 /**
- * Synthetic VMSC v1 for browser development, never production data. Everything
+ * Synthetic VMSC v2 for browser development, never production data. Everything
  * is drawn in code: a flat floor at z = 0 for the mock replay players, a wall
- * and three boxes, a cutout fence, and floor overlays in every blend mode.
+ * and three boxes, a cutout fence, floor overlays in every blend mode, one
+ * surface per layer-blend kind, a pool, an atlas animation, a scrolling panel,
+ * baked lighting, a 3D skybox and a sky cube.
  */
 import { crc32 } from '../data/compressedBinary';
-import type { MapAlphaMode, MapTextureEncoding } from '../data/mapSceneBinary';
+import type { MapAffine, MapAlphaMode, MapTextureEncoding } from '../data/mapSceneBinary';
 
 type Point = readonly [number, number, number];
+type Rgb = readonly [number, number, number];
 type Rgba = readonly [number, number, number, number];
 type Face = readonly [Point, Point, Point, Point];
+/** One value for each corner of a face, in its corner order. */
+type Corners = readonly [Rgba, Rgba, Rgba, Rgba];
 interface Level { readonly width: number; readonly height: number; readonly data: Uint8Array }
 interface Image { readonly encoding: MapTextureEncoding; readonly mips: readonly Level[] }
 
@@ -16,6 +21,11 @@ interface Image { readonly encoding: MapTextureEncoding; readonly mips: readonly
 const ORIGIN: Point = [-2048, -2048, 0];
 const STEP = 1 / 8;
 const UV_STEP = 1 / 1024;
+/** The skybox map is small and has its own grid. */
+const SKY_ORIGIN: Point = [-512, -512, -64];
+const SKY_STEP = 1 / 64;
+/** The stored lightmap coordinates span this much of the atlas. */
+const LIGHTMAP_SCALE = 1.25;
 
 /* ── textures ─────────────────────────────────────────────────────────── */
 
@@ -66,9 +76,36 @@ function blockBricks(): Image {
   return { encoding: 'bc1', mips };
 }
 
+/** The 10-bit endpoint that an unsigned BC6H block decodes to about `linear`. */
+function bc6hEndpoint(linear: number): number {
+  const exponent = Math.floor(Math.log2(linear));
+  const half = ((exponent + 15) << 10) | Math.floor((linear / 2 ** exponent - 1) * 1024);
+  return Math.max(1, Math.min(1022, Math.round((half * 64 / 31 - 32) / 64)));
+}
+
+/** One colour per block: mode 11 with both endpoints equal and every index 0. */
+function bc6hBlock(colour: Rgb): Uint8Array {
+  const [r, g, b] = colour.map((value) => BigInt(bc6hEndpoint(value))) as [bigint, bigint, bigint];
+  let bits = 3n | (r << 5n) | (g << 15n) | (b << 25n) | (r << 35n) | (g << 45n) | (b << 55n);
+  return Uint8Array.from({ length: 16 }, () => {
+    const byte = Number(bits & 255n);
+    bits >>= 8n;
+    return byte;
+  });
+}
+
+/** A single level of `size` texels, one block per call of `block` with the block centre. */
+function blocks(encoding: 'bc4' | 'bc6h', size: number, block: (u: number, v: number) => Uint8Array): Image {
+  const side = size / 4;
+  const data: number[] = [];
+  for (let y = 0; y < side; y += 1) for (let x = 0; x < side; x += 1) data.push(...block((x + 0.5) / side, (y + 0.5) / side));
+  return { encoding, mips: [{ width: size, height: size, data: Uint8Array.from(data) }] };
+}
+
 const edge = (u: number, v: number, width: number) => Math.min(u, v, 1 - u, 1 - v) < width;
 const radius = (u: number, v: number) => Math.hypot(u - 0.5, v - 0.5) * 2;
 const fade = (u: number, v: number) => Math.round(255 * Math.max(0, Math.min(1, (1 - radius(u, v)) * 3)));
+const wave = (turns: number) => Math.sin(turns * Math.PI * 2);
 
 const ground = paint(128, (u, v) => {
   if (edge(u, v, 0.02)) return [128, 114, 90, 255];
@@ -97,13 +134,51 @@ const wear = paint(32, (u, v) => {
   return [value, value, value, fade(u, v)];
 });
 const glow = paint(32, (u, v) => [255, 196, 110, Math.round(fade(u, v) * 0.6)]);
+const moss = paint(32, (u, v) => [86, 112, 62 + Math.round(24 * wave(u * 3) * wave(v * 3)), 255]);
+/* Height in red, tint mask in green. */
+const heights = paint(32, (u, v) => [128 + Math.round(100 * wave(u * 2) * wave(v * 2)), 255, 0, 255]);
+const variation = paint(32, (u, v) => {
+  const value = 188 + Math.round(40 * wave(u) * wave(v));
+  return [value, value, value, 255];
+});
+const blendNoise = maskOf(paint(32, (u, v) => [128 + Math.round(110 * wave(u * 4) * wave(v * 3)), 0, 0, 255]));
+const waves = paint(32, (u, v) => [128 + Math.round(48 * wave(u * 2 + v)), 128 + Math.round(48 * wave(v * 2)), 148 + Math.round(80 * wave(u + v)), 255]);
+const debris = paint(32, (u, v) => [104, 116, 66, Math.round(127 + 120 * wave(u * 3) * wave(v * 3))]);
+/* Four frames in a 2x2 atlas: a flame of growing height. */
+const flame = paint(64, (u, v) => {
+  const frame = Math.floor(v * 2) * 2 + Math.floor(u * 2);
+  const x = (u * 2) % 1 - 0.5;
+  const y = 1 - ((v * 2) % 1);
+  const lit = Math.abs(x) < 0.3 * (1 - y) && y < 0.4 + frame * 0.17;
+  return [255, 150 + frame * 25, 40, lit ? 255 : 0];
+});
+const stencil = paint(32, (u, v) => Math.abs(radius(u, v) - 0.5) < 0.15 ? [60, 60, 70, 255] : [255, 255, 255, 255]);
+const stripes = paint(32, (u) => Math.floor(u * 4) % 2 === 0 ? [70, 150, 190, 255] : [200, 225, 235, 255]);
+/* Warm towards +u, and shadowed in patches; the floor maps u = x and v = -y. */
+const irradiance = blocks('bc6h', 64, (u, v) => bc6hBlock([0.18 + 0.35 * u, 0.22 + 0.2 * u, 0.36 - 0.1 * v]));
+const sunShadow = blocks('bc4', 64, (u, v) => {
+  const shadowed = Math.hypot(u - 0.53, v - 0.48) < 0.07 || (Math.abs(u - 0.5) < 0.14 && Math.abs(v - 0.41) < 0.03);
+  return Uint8Array.of(shadowed ? 255 : 0, shadowed ? 255 : 0, 0, 0, 0, 0, 0, 0);
+});
 
-const TEXTURES = [ground, blockBricks(), crate, panel, panelMask, fence, siteMarker, smudge, wear, glow];
+const TEXTURES = [ground, blockBricks(), crate, panel, panelMask, fence, siteMarker, smudge, wear, glow,
+  moss, heights, variation, blendNoise, waves, debris, flame, stencil, stripes, irradiance, sunShadow];
+
+/* ── materials ────────────────────────────────────────────────────────── */
 
 const material = (texture: number | null, alpha: MapAlphaMode = 'opaque', extra: object = {}) => ({
   texture, tintMask: null, alpha, alphaCutoff: alpha === 'cutout' ? 0.5 : 0, opacity: 1, twoSided: false,
-  uvScale: [1, 1], uvOffset: [0, 0], ...extra,
+  uvScale: [1, 1], uvOffset: [0, 0], unlit: alpha === 'additive' || alpha === 'multiply' || alpha === 'mod2x',
+  scroll: [0, 0], animation: null, blend: null, water: null, ...extra,
 });
+
+const IDENTITY: MapAffine = [1, 0, 0, 0, 1, 0];
+const SAME_COLOUR = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0];
+const layer = (texture: number, uvSet: 0 | 1 | 2, vertexColorMode: 0 | 1 | 2 = 0) => ({
+  texture, height: 11, uvSet, uv: IDENTITY, correct: null, tinted: SAME_COLOUR, tintMask: [1, 1], modelTint: true, vertexColorMode,
+  heightScale: 1, heightZero: 0.5, softness: 0.1, maskWithHeight: 0, underlying: 1, colorOverlay: 0, colorReplace: 1, facing: null,
+});
+
 const MATERIALS = [
   material(0),
   material(1),
@@ -115,7 +190,35 @@ const MATERIALS = [
   material(7, 'multiply'),
   material(8, 'mod2x'),
   material(9, 'additive'),
+  material(0, 'opaque', { blend: {
+    kind: 'height', newBlending: false, colorTint: [1, 1, 1], modelTintAmount: 1,
+    layers: [layer(0, 1, 1), layer(10, 1), layer(1, 0)],
+    overlay: { texture: 12, uvSet: 2, uv: IDENTITY, layerStrength: [1, 1, 1], maskStrength: [0, 0, 0], darkness: 0.5, brightness: 0.5 },
+  } }),
+  material(1, 'opaque', { blend: {
+    kind: 'mask', layer2: 10, layer1Uv: IDENTITY, layer2Uv: [1.5, 0, 0, 0, 1.5, 0], tint1: [1, 1, 1], tint2: [1, 1, 1],
+    mask: { texture: 13, channel: 'r', uv: IDENTITY, softness: { source: 'constant', value: 0.2 },
+      border: { offset: 0.1, softness: 0.2, strength: 0.6, tint: [0.3, 0.4, 0.2] } },
+  } }),
+  material(2, 'opaque', { blend: { kind: 'decal', texture: 17, multiply: true } }),
+  material(null, 'blend', { water: {
+    waves: 14, debris: 15, depth: 40, maxDepth: 1, fogColor: [0.48, 0.45, 0.23], fogStrength: 4, decayColor: [0.44, 0.88, 0.96],
+    decayStrength: 2, fogShadowStrength: 0.5, darkening: 0.8, waveScale: [24, 16], direction: 1.5, speed: 0.8, iterations: 3,
+    frequencyWeights: [0.15, 0.3, 0.2], phaseOffset: 0.4, sharpness: 0.6, normalStrength: 1, roughness: [0.2, 0.8],
+    debrisRange: [0, 0.8], debrisScale: 200, debrisSharpness: 10, debrisReflectance: 0.1, debrisTint: [1, 1, 1],
+    reflectance: 0.1, fresnelExponent: 5, specularPower: 300,
+  } }),
+  material(16, 'additive', { twoSided: true, animation: { grid: [2, 2], frames: 4, frameSeconds: 0.1, offsetSeconds: 0 } }),
+  material(18, 'opaque', { scroll: [0.25, 0] }),
 ];
+
+const LIGHTING = {
+  sunDirection: [-0.372, 0.335, 0.866].map((value, _, all) => value / Math.hypot(...all)),
+  sunColor: [3, 2.21, 1.35],
+  // Nearly linear, as on several shipped maps.
+  tonemap: { scale: 2.24, shoulder: 0, linearStrength: 0.001, linearAngle: 0.001, toeStrength: 1, toeNum: 1, toeDen: 1, white: 2 ** 1.5 },
+  lightmap: { irradiance: 19, shadow: 20, shadowMask: [1, 0, 0, 0], uvScale: [LIGHTMAP_SCALE, LIGHTMAP_SCALE] },
+};
 
 /* ── geometry ─────────────────────────────────────────────────────────── */
 
@@ -130,8 +233,11 @@ function box([x0, y0, z0]: Point, [x1, y1, z1]: Point): Face[] {
   ];
 }
 
-const floorSquare = (x: number, y: number, half: number): Face =>
-  [[x - half, y - half, 0], [x + half, y - half, 0], [x + half, y + half, 0], [x - half, y + half, 0]];
+const floorSquare = (x: number, y: number, half: number, z = 0): Face =>
+  [[x - half, y - half, z], [x + half, y - half, z], [x + half, y + half, z], [x - half, y + half, z]];
+
+/** A wall facing -Y, standing on the floor. */
+const wall = (x0: number, x1: number, y: number, height: number): Face => [[x0, y, 0], [x1, y, 0], [x1, y, height], [x0, y, height]];
 
 interface BatchSource {
   readonly material: number;
@@ -140,19 +246,42 @@ interface BatchSource {
   readonly tile: number | null;
   readonly tint?: Rgba;
   readonly overlay?: number;
+  /** Weights and painted colour of each face's corners. */
+  readonly weights?: Corners;
+  readonly colors?: Corners;
+  /** A second coordinate set stretching once over each face. */
+  readonly second?: boolean;
+  /** Lit by the lightmap, which the whole floor plan maps onto. */
+  readonly lightmapped?: boolean;
 }
 
 const BATCHES: readonly BatchSource[] = [
-  { material: 0, faces: [floorSquare(0, 0, 2048)], tile: 256 },
+  { material: 0, faces: [floorSquare(0, 0, 2048)], tile: 256, lightmapped: true },
   { material: 1, faces: box([-512, 256, 0], [512, 288, 192]), tile: 96 },
   { material: 4, faces: box([-512, 256, 192], [512, 288, 208]), tile: 64, tint: [92, 112, 132, 255] },
   { material: 2, faces: box([-192, -128, 0], [64, 128, 96]), tile: null },
   { material: 3, faces: box([256, -512, 0], [512, -256, 160]), tile: null, tint: [190, 66, 52, 255] },
-  { material: 5, faces: [[[-1300, -1000, 0], [-700, -1000, 0], [-700, -1000, 112], [-1300, -1000, 112]]], tile: 112 },
+  { material: 5, faces: [wall(-1300, -700, -1000, 112)], tile: 112 },
   { material: 6, faces: [floorSquare(-700, -780, 176)], tile: null, overlay: 1 },
   { material: 7, faces: [floorSquare(-200, -760, 200)], tile: null, overlay: 2 },
   { material: 8, faces: [floorSquare(100, -950, 200)], tile: null, overlay: 3 },
   { material: 9, faces: [floorSquare(-1150, -380, 220)], tile: null, overlay: 4 },
+  { material: 10, faces: [wall(700, 1100, 600, 192)], tile: 192, second: true, tint: [255, 236, 214, 255],
+    weights: [[0, 0, 0, 0], [255, 0, 0, 0], [255, 255, 0, 0], [0, 255, 0, 0]],
+    colors: [[255, 255, 255, 255], [255, 255, 255, 255], [180, 140, 110, 255], [255, 255, 255, 255]] },
+  { material: 11, faces: [wall(1150, 1550, 600, 192)], tile: 192,
+    weights: [[0, 0, 0, 255], [255, 0, 0, 255], [255, 0, 0, 255], [0, 0, 0, 255]] },
+  { material: 12, faces: box([-1000, 600, 0], [-840, 760, 160]), tile: null, second: true },
+  { material: 13, faces: [floorSquare(900, -900, 220, 8)], tile: null,
+    weights: [[40, 0, 0, 0], [200, 0, 0, 0], [200, 0, 255, 0], [40, 0, 255, 0]] },
+  { material: 14, faces: [wall(-1300, -1200, 500, 128)], tile: null },
+  { material: 15, faces: [wall(-1150, -950, 500, 96)], tile: 96 },
+];
+
+/** Distant buildings around the sky camera, in sky space. */
+const SKY_BATCHES: readonly BatchSource[] = [
+  { material: 4, tile: 64, tint: [170, 150, 130, 255],
+    faces: [box([200, -60, 0], [240, 20, 70]), box([-260, 40, 0], [-220, 90, 110]), box([-40, 210, 0], [60, 250, 55]), box([30, -270, 0], [80, -230, 90])].flat() },
 ];
 
 /* ── container ────────────────────────────────────────────────────────── */
@@ -175,21 +304,36 @@ export function mockMapScene(): ArrayBuffer {
     mips: mips.map(({ width, height, data }) => ({ width, height, offset: append(data), length: data.length })),
   }));
 
-  const batches = BATCHES.map((source) => {
+  const batch = (source: BatchSource, origin: Point, step: number) => {
     const positions: number[] = [];
     const uvs: number[] = [];
     const indices: number[] = [];
+    const lightmapUvs: number[] = [];
+    const light: number[] = [];
     for (const face of source.faces) {
       const first = positions.length / 3;
       const side = (from: Point, to: Point) => Math.hypot(...from.map((value, axis) => to[axis]! - value));
       const u = source.tile === null ? 1 : side(face[0], face[1]) / source.tile;
       const v = source.tile === null ? 1 : side(face[0], face[3]) / source.tile;
-      face.forEach((point) => positions.push(...point.map((value, axis) => Math.round((value - ORIGIN[axis]!) / STEP))));
+      face.forEach((point) => positions.push(...point.map((value, axis) => Math.round((value - origin[axis]!) / step))));
       // Texture origin is the top left, so the bottom corners take the larger v.
       for (const uv of [[0, v], [u, v], [u, 0], [0, 0]]) uvs.push(...uv.map((value) => Math.round(value / UV_STEP)));
       indices.push(first, first + 1, first + 2, first, first + 2, first + 3);
+      // Flat faces see more of the sky; those turned from the sun miss it.
+      const flat = face.every((point) => point[2] === face[0][2]);
+      const [a, b] = [face[1], face[3]].map((corner) => corner.map((value, axis) => value - face[0][axis]!)) as [number[], number[]];
+      const normal = [a[1]! * b[2]! - a[2]! * b[1]!, a[2]! * b[0]! - a[0]! * b[2]!, a[0]! * b[1]! - a[1]! * b[0]!];
+      const sunlit = normal.reduce((sum, value, axis) => sum + value * LIGHTING.sunDirection[axis]!, 0) > 0;
+      face.forEach(([x, y]) => {
+        lightmapUvs.push(...[(x + 2048) / 4096, (2048 - y) / 4096].map((value) => Math.round(value / LIGHTMAP_SCALE * 65_535)));
+        light.push(...(flat ? [80, 86, 104] : [70, 70, 76]), sunlit ? 255 : 0);
+      });
     }
     const vertexCount = positions.length / 3;
+    const each = (values: Rgba | Corners): number => append(Uint8Array.from(
+      Array.from({ length: vertexCount }, (_, vertex) => typeof values[0] === 'number' ? values as Rgba : (values as Corners)[vertex % 4]!).flat(),
+    ));
+    const unlit = MATERIALS[source.material]!.unlit;
     return {
       material: source.material,
       overlay: source.overlay !== undefined,
@@ -200,13 +344,45 @@ export function mockMapScene(): ArrayBuffer {
       uvStep: [UV_STEP, UV_STEP],
       positions: append(Uint16Array.from(positions)),
       uvs: append(Uint16Array.from(uvs)),
-      tints: source.tint === undefined ? null : append(Uint8Array.from(Array.from({ length: vertexCount }, () => source.tint!).flat())),
+      uvs2: source.second
+        ? { origin: [0, 0], step: [UV_STEP, UV_STEP], offset: append(Uint16Array.from(
+          Array.from({ length: vertexCount / 4 }, () => [0, 1, 1, 1, 1, 0, 0, 0]).flat().map((value) => value / UV_STEP),
+        )) }
+        : null,
+      tints: source.tint === undefined ? null : each(source.tint),
+      paint: source.weights === undefined ? null : each(source.weights),
+      colors: source.colors === undefined ? null : each(source.colors),
+      lightmapUvs: !unlit && source.lightmapped ? append(Uint16Array.from(lightmapUvs)) : null,
+      light: !unlit && !source.lightmapped ? append(Uint8Array.from(light)) : null,
       indices: append(Uint16Array.from(indices)),
     };
-  });
+  };
+
+  const batches = BATCHES.map((source) => batch(source, ORIGIN, STEP));
+  const sky = {
+    reference: [0, 0, 0],
+    camera: { origin: [0, 0, 0], scale: 16 },
+    sunDirection: LIGHTING.sunDirection,
+    sunColor: LIGHTING.sunColor,
+    position: { origin: SKY_ORIGIN, step: [SKY_STEP, SKY_STEP, SKY_STEP] },
+    batches: SKY_BATCHES.map((source) => batch(source, SKY_ORIGIN, SKY_STEP)),
+  };
+  // Faces +X -X +Y -Y +Z -Z of a Z-up cube: blue overhead, brown underfoot, and
+  // each side a little different, so that the orientation can be told.
+  const faces: readonly Rgb[] = [[0.5, 0.55, 0.65], [0.3, 0.4, 0.6], [0.6, 0.6, 0.6], [0.4, 0.5, 0.55], [0.15, 0.25, 0.55], [0.12, 0.09, 0.06]];
+  const backdrop = {
+    size: 16,
+    mips: [16, 8, 4].map((size) => {
+      const data = Uint8Array.from(faces.flatMap((colour) => Array.from({ length: (size / 4) ** 2 }, () => [...bc6hBlock(colour)]).flat()));
+      return { offset: append(data), length: data.length };
+    }),
+    intensity: [1, 1, 1],
+    yaw: 0,
+  };
 
   const encoder = new TextEncoder();
-  let json = JSON.stringify({ position: { origin: ORIGIN, step: [STEP, STEP, STEP] }, textures, materials: MATERIALS, batches });
+  let json = JSON.stringify({ position: { origin: ORIGIN, step: [STEP, STEP, STEP] }, textures, materials: MATERIALS, batches,
+    lighting: LIGHTING, sky, backdrop });
   json += ' '.repeat((4 - (encoder.encode(json).length % 4)) % 4);
   const manifest = encoder.encode(json);
 
@@ -216,7 +392,7 @@ export function mockMapScene(): ArrayBuffer {
   let offset = 16 + manifest.length;
   for (const part of parts) { output.set(part, offset); offset += part.length; }
   const header = new DataView(output.buffer);
-  header.setUint32(4, 1, true);
+  header.setUint32(4, 2, true);
   header.setUint32(8, manifest.length, true);
   header.setUint32(12, crc32(output.subarray(16)), true);
   return output.buffer;

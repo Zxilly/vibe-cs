@@ -61,11 +61,8 @@
   --color-on-media: #f8fafc;
   --color-on-media-muted: #a5b4c7;
   --color-media-divider: #3b4d66;
-  /* The 3D map is media too: its sky and lighting ignore the UI theme. */
+  /* The 3D map is media too: the colour behind its sky ignores the UI theme. */
   --color-map-sky: #8ea6bd;
-  --color-map-sky-light: #d5e9ff;
-  --color-map-ground-light: #99805f;
-  --color-map-sun-light: #fff0d7;
   --color-neutral-50: #ffffff;
   --color-neutral-950: #111827;
   --color-neutral-900: #1b2637;
@@ -195,9 +192,6 @@
     --color-on-media-muted: #a5b4c7;
     --color-media-divider: #3b4d66;
     --color-map-sky: #8ea6bd;
-    --color-map-sky-light: #d5e9ff;
-    --color-map-ground-light: #99805f;
-    --color-map-sun-light: #fff0d7;
     --color-neutral-50: #141e30;
     --color-neutral-950: #e6edf7;
     --color-neutral-900: #e6edf7;
@@ -259,9 +253,6 @@
   --color-on-media-muted: #a5b4c7;
   --color-media-divider: #3b4d66;
   --color-map-sky: #8ea6bd;
-  --color-map-sky-light: #d5e9ff;
-  --color-map-ground-light: #99805f;
-  --color-map-sun-light: #fff0d7;
   --color-neutral-50: #141e30;
   --color-neutral-950: #e6edf7;
   --color-neutral-900: #e6edf7;

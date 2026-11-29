@@ -1,29 +1,34 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import {
-  AdditiveBlending, CustomBlending, DoubleSide, DstColorFactor, FrontSide, LinearFilter, LinearMipmapLinearFilter, NoColorSpace,
-  OneFactor, RedFormat, RepeatWrapping, RGB_S3TC_DXT1_Format, ShaderLib, SRGBColorSpace, SrcColorFactor, ZeroFactor,
-  type Color, type CompressedTexture, type DataTexture, type Mesh, type MeshLambertMaterial, type Object3D,
-  type PerspectiveCamera, type Scene, type WebGLProgramParametersWithUniforms, type WebGLRenderer,
+  AdditiveBlending, CustomBlending, DoubleSide, DstColorFactor, FrontSide, LinearFilter,
+  LinearMipmapLinearFilter, NoColorSpace, OneFactor, RedFormat, RepeatWrapping, RGB_S3TC_DXT1_Format, ShaderLib,
+  SRGBColorSpace, SrcColorFactor, ZeroFactor,
+  type Color, type CompressedTexture, type DataTexture, type Mesh, type MeshBasicMaterial, type Object3D,
+  type PerspectiveCamera, type Scene, type Texture, type Vector4, type WebGLProgramParametersWithUniforms, type WebGLRenderer,
 } from 'three';
 
-import type { MapAlphaMode, MapScene } from '../../data/mapSceneBinary';
+import type { MapAlphaMode, MapScene, MapWater } from '../../data/mapSceneBinary';
 import type { CameraSample, ReplayFrameRecord } from '../../shared/desktop/dto';
 import { Scene3DRenderer } from './Scene3DRenderer';
 import type { Scene3DState } from './types';
 
 // Keep the real scene graph, camera projection and OrbitControls. Only the GPU
 // boundary is replaced; the browser acceptance separately exercises WebGL.
-const gpu = vi.hoisted(() => ({ render: vi.fn(), viewport: vi.fn(), size: vi.fn(), dispose: vi.fn(), lose: vi.fn(), clearColor: vi.fn() }));
+const gpu = vi.hoisted(() => ({ render: vi.fn(), viewport: vi.fn(), size: vi.fn(), dispose: vi.fn(), lose: vi.fn(), clearColor: vi.fn(),
+  clear: vi.fn(), clearDepth: vi.fn(), unsupported: new Set<string>() }));
 vi.mock('three', async (original) => ({
   ...await original<typeof import('three')>(),
   WebGLRenderer: class {
     setPixelRatio() {}
+    extensions = { has: (name: string) => !gpu.unsupported.has(name) };
     setSize = gpu.size;
     setViewport = gpu.viewport;
     setScissor() {}
     setScissorTest() {}
-    setClearColor = gpu.clearColor;
-    clear() {}
+    // The renderer reuses its colour objects, so keep what each call meant.
+    setClearColor = (color: Color) => gpu.clearColor(color.getHexString());
+    clear = gpu.clear;
+    clearDepth = gpu.clearDepth;
     render = gpu.render;
     dispose = gpu.dispose;
     forceContextLoss = gpu.lose;
@@ -45,6 +50,7 @@ let resize: (entries: unknown[]) => void;
 
 beforeEach(() => {
   vi.clearAllMocks();
+  gpu.unsupported.clear();
   callbacks.clear();
   nextFrame = 0;
   vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
@@ -69,7 +75,7 @@ afterEach(() => {
 
 function create(presented = vi.fn()) {
   const canvas = document.createElement('canvas');
-  for (const name of ['on-media', 'accent', 'team-b', 'neutral-400', 'warn', 'accent-400', 'fail-text', 'fail', 'ok', 'map-sky-light', 'map-ground-light', 'map-sun-light']) {
+  for (const name of ['on-media', 'accent', 'team-b', 'neutral-400', 'warn', 'accent-400', 'fail-text', 'fail', 'ok']) {
     canvas.style.setProperty(`--color-${name}`, '#808080');
   }
   canvas.style.setProperty('--color-media', '#000000');
@@ -160,23 +166,32 @@ it('marks a recorded C4, and keeps the locator ring out of the camera shot', () 
   expect(bombParts()).toEqual([false, false]);
 });
 
-/** One triangle per alpha mode: the first two opaque modes are lit, the rest blend. */
+const level = (width: number, bytes: number) => ({ width, height: width, data: new Uint8Array(bytes) });
+const surface = (alpha: MapAlphaMode, extra = {}) => ({ texture: 0, tintMask: null, alpha, alphaCutoff: alpha === 'cutout' ? 0.5 : 0,
+  opacity: 0.5, twoSided: false, uvScale: [2, 4] as const, uvOffset: [0.25, 0.5] as const,
+  unlit: alpha === 'additive' || alpha === 'multiply' || alpha === 'mod2x', scroll: [0, 0] as const,
+  animation: null, blend: null, water: null, ...extra });
+const batch = (index: number, overlay = false, tints: Uint8Array | null = null, light: Uint8Array | null = new Uint8Array(12)) => ({
+  material: index, overlay, order: overlay ? index : 0,
+  uvOrigin: [1, 2] as const, uvStep: [0.1, 0.2] as const, positions: new Uint16Array([0, 0, 0, 100, 0, 0, 0, 200, 10]),
+  uvs: new Uint16Array(6), uvs2: null, tints, paint: null, colors: null, lightmapUvs: null, light,
+  indices: new Uint16Array([0, 1, 2]) });
+
+/** One triangle per alpha mode: the modes that act on lit pixels are unlit, the rest lit by vertex. */
 function mapScene(): MapScene {
-  const level = (width: number, bytes: number) => ({ width, height: width, data: new Uint8Array(bytes) });
-  const material = (alpha: MapAlphaMode, extra = {}) => ({ texture: 0, tintMask: null, alpha, alphaCutoff: alpha === 'cutout' ? 0.5 : 0,
-    opacity: 0.5, twoSided: false, uvScale: [2, 4] as const, uvOffset: [0.25, 0.5] as const, ...extra });
-  const batch = (index: number, overlay = false, tints: Uint8Array | null = null) => ({ material: index, overlay, order: overlay ? index : 0,
-    uvOrigin: [1, 2] as const, uvStep: [0.1, 0.2] as const, positions: new Uint16Array([0, 0, 0, 100, 0, 0, 0, 200, 10]),
-    uvs: new Uint16Array(6), tints, indices: new Uint16Array([0, 1, 2]) });
   return {
     origin: [-50, -100, -10], step: [2, 2, 0.5],
     textures: [
       { encoding: 'bc1', mips: [level(16, 128), level(8, 32), level(4, 8)] },
       { encoding: 'r8', mips: [level(2, 4)] },
     ],
-    materials: [material('opaque', { tintMask: 1 }), material('cutout', { twoSided: true }), material('blend'),
-      material('additive'), material('multiply'), material('mod2x', { texture: 0 })],
-    batches: [batch(0, false, new Uint8Array(12)), batch(1), batch(2, true), batch(3, true), batch(4), batch(5)],
+    materials: [surface('opaque', { tintMask: 1 }), surface('cutout', { twoSided: true }), surface('blend'),
+      surface('additive'), surface('multiply'), surface('mod2x', { texture: 0 })],
+    batches: [batch(0, false, new Uint8Array(12)), batch(1), batch(2, true), batch(3, true, null, null), batch(4, false, null, null),
+      batch(5, false, null, null)],
+    lighting: { sunDirection: [0, 0.6, 0.8], sunColor: [3, 2, 1], lightmap: null,
+      tonemap: { scale: 2, shoulder: 0.15, linearStrength: 0.5, linearAngle: 0.1, toeStrength: 0.2, toeNum: 0.02, toeDen: 0.3, white: 4 } },
+    sky: null, backdrop: null,
   };
 }
 
@@ -187,9 +202,16 @@ function mapMeshes(scene: Scene): Mesh[] {
   });
   return meshes;
 }
-const material = (mesh: Mesh) => mesh.material as MeshLambertMaterial;
+const material = (mesh: Mesh) => mesh.material as MeshBasicMaterial;
 const rendered = () => gpu.render.mock.lastCall![0] as Scene;
 const free: Scene3DState = { ...state, mode: 'free' };
+
+/** The material's shader and uniforms, patched as Three would patch them. */
+function compile(mesh: Mesh) {
+  const shader = { uniforms: {}, vertexShader: ShaderLib.basic.vertexShader, fragmentShader: ShaderLib.basic.fragmentShader } as WebGLProgramParametersWithUniforms;
+  material(mesh).onBeforeCompile(shader, null as unknown as WebGLRenderer);
+  return shader;
+}
 
 it('layers depth-writing and blended overlays by their order', () => {
   const controller = create();
@@ -226,11 +248,14 @@ it('builds textured meshes over the shared arrays with a material per alpha mode
   expect(meshes[0]!.geometry.getAttribute('position').array).toBe(map.batches[0]!.positions);
   // Grid then Source Z up -> Three Y up: q = (100, 200, 10) is Source (150, 300, -5).
   expect(meshes[0]!.localToWorld(meshes[0]!.position.clone().set(100, 200, 10)).toArray().map(Math.round)).toEqual([150, -5, -300]);
+  // Light is map data in the shader; the scene holds no lights.
   expect(meshes.map((mesh) => [mesh.material.constructor.name, material(mesh).transparent, material(mesh).depthWrite])).toEqual([
-    ['MeshLambertMaterial', false, true], ['MeshLambertMaterial', false, true], ['MeshLambertMaterial', true, false],
+    ['MeshBasicMaterial', false, true], ['MeshBasicMaterial', false, true], ['MeshBasicMaterial', true, false],
     ['MeshBasicMaterial', true, false], ['MeshBasicMaterial', true, false], ['MeshBasicMaterial', true, false],
   ]);
-  expect(material(meshes[0]!).flatShading).toBe(true);
+  let lights = 0;
+  rendered().traverse((object) => { if ((object as { isLight?: boolean }).isLight) lights += 1; });
+  expect(lights).toBe(0);
   expect(material(meshes[0]!).side).toBe(FrontSide);
   expect(material(meshes[1]!).side).toBe(DoubleSide);
   expect(material(meshes[1]!).alphaTest).toBe(0.5);
@@ -258,18 +283,13 @@ it('builds textured meshes over the shared arrays with a material per alpha mode
   expect(meshes[0]!.geometry.getAttribute('tint').getX(0)).toBe(0);
 });
 
-it('patches the installed Three shaders for UVs, tint masks and modulation', () => {
+it('patches the installed Three shaders for UVs, light, tint masks and modulation', () => {
   const controller = create();
   controller.setState(free);
   controller.setMap(mapScene());
   frame();
   const meshes = mapMeshes(rendered());
-  const compile = (index: number, library: 'lambert' | 'basic') => {
-    const shader = { uniforms: {}, vertexShader: ShaderLib[library].vertexShader, fragmentShader: ShaderLib[library].fragmentShader } as WebGLProgramParametersWithUniforms;
-    material(meshes[index]!).onBeforeCompile(shader, null as unknown as WebGLRenderer);
-    return shader;
-  };
-  const lit = compile(0, 'lambert');
+  const lit = compile(meshes[0]!);
   expect(lit.vertexShader).toContain('vMapUv = MAP_UV * uvTransform.xy + uvTransform.zw;');
   expect(lit.vertexShader).not.toContain('#include <uv_vertex>');
   expect(lit.fragmentShader).toContain('texture2D(tintMask, vMapUv).r');
@@ -277,15 +297,22 @@ it('patches the installed Three shaders for UVs, tint masks and modulation', () 
   // Overlays are lifted past the grid's quantisation, blended ones twice as far.
   expect(lit.vertexShader).toContain('depthLift / length(mvPosition.xyz)');
   expect(lit.uniforms['depthLift']!.value).toBe(0);
-  expect(compile(2, 'lambert').uniforms['depthLift']!.value).toBeCloseTo(2 * Math.hypot(2, 2, 0.5));
+  expect(compile(meshes[2]!).uniforms['depthLift']!.value).toBeCloseTo(2 * Math.hypot(2, 2, 0.5));
   expect((lit.uniforms['tintMask']!.value as DataTexture).format).toBe(RedFormat);
-  expect(compile(4, 'basic').fragmentShader).toContain('mix(vec3(1.0), outgoingLight, diffuseColor.a)');
-  expect(compile(4, 'basic').fragmentShader).toContain('#include <colorspace_fragment>');
-  const modulated = compile(5, 'basic').fragmentShader;
-  expect(modulated).toContain('mix(vec3(0.5), outgoingLight, diffuseColor.a)');
+  // The sun is turned into world space with the map; the tonemap is the map's.
+  expect(lit.uniforms['sunDirection']!.value.toArray()).toEqual([0, 0.8, -0.6]);
+  expect(lit.uniforms['sunColor']!.value).toEqual([3, 2, 1]);
+  expect(lit.uniforms['toneRange']!.value.y).toBe(2);
+  expect(meshes.map((mesh) => material(mesh).defines)).toEqual([
+    { MAP_LIGHT_VERTEX: '' }, { MAP_LIGHT_VERTEX: '' }, { MAP_LIGHT_VERTEX: '' }, {}, { MAP_MODULATE: '1.0' }, { MAP_MODULATE: '0.5' },
+  ]);
+  expect(meshes[0]!.geometry.getAttribute('mapLight').array).toBeInstanceOf(Uint8Array);
+  expect(meshes[3]!.geometry.getAttribute('mapLight')).toBeUndefined();
+  expect(compile(meshes[4]!).fragmentShader).toContain('mix(vec3(MAP_MODULATE), outgoingLight, diffuseColor.a)');
   // The doubled factor is encoded like any light factor, then halved for the blend.
-  expect(modulated).toContain('gl_FragColor.rgb *= 2.0;\n#include <colorspace_fragment>\ngl_FragColor.rgb *= 0.5;');
-  expect(new Set(meshes.map((mesh) => material(mesh).customProgramCacheKey()))).toEqual(new Set(['map-scene', 'map-scene-multiply', 'map-scene-mod2x']));
+  expect(compile(meshes[5]!).fragmentShader).toContain('gl_FragColor.rgb *= 2.0;\n#include <colorspace_fragment>\ngl_FragColor.rgb *= 0.5;');
+  // One source for all; Three keys the programs by their defines.
+  expect(new Set(meshes.map((mesh) => material(mesh).customProgramCacheKey()))).toEqual(new Set(['map-scene']));
 });
 
 it('cuts every map material with one plane and releases the map it replaces', () => {
@@ -330,16 +357,138 @@ it('shows sky and utilities only with a map, and keeps the letterbox dark', () =
     radius: null, start_tick: 90, end_tick: 200, active: true, masks_vision: false };
   controller.setState({ ...free, frames: [{ ...frames[0]!, projectiles: [projectile] }] });
   const smoke = () => rendered().children.some((object) => object.position.x === 10 && object.position.z === -20);
-  const background = () => (rendered().background as Color).getHexString();
+  const behind = () => gpu.clearColor.mock.lastCall![0] as string;
   frame();
-  expect([background(), smoke()]).toEqual(['000000', false]);
+  expect([behind(), smoke()]).toEqual(['000000', false]);
   controller.setMap(mapScene());
   frame();
-  expect([background(), smoke()]).toEqual(['ffffff', true]);
+  expect([behind(), smoke(), rendered().background]).toEqual(['ffffff', true, null]);
+  gpu.clearColor.mockClear();
   controller.setState(state);
   frame();
-  expect((gpu.clearColor.mock.lastCall![0] as Color).getHexString()).toBe('000000');
+  // First the whole canvas, then the recording aperture inside it.
+  expect(gpu.clearColor.mock.calls.flat()).toEqual(['000000', 'ffffff']);
   controller.setMap(null);
   frame();
-  expect(background()).toBe('000000');
+  expect(behind()).toBe('000000');
+});
+
+const cube = { size: 8, mips: [new Uint8Array(384), new Uint8Array(96)], intensity: [1, 1, 1] as const, yaw: 90 };
+function skyScene(): MapScene {
+  return { ...mapScene(), backdrop: cube, sky: { reference: [100, 0, 0], camera: { origin: [8, 8, 8], scale: 16 },
+    sunDirection: [1, 0, 0], sunColor: [5, 5, 5], origin: [-512, -512, -64], step: [0.5, 0.5, 0.5], batches: [batch(0)] } };
+}
+
+it('takes no map whose textures the GPU cannot sample, and says so', () => {
+  const lightmap = { irradiance: 2, shadow: 3, shadowMask: [1, 0, 0, 0] as const, uvScale: [1, 1] as const };
+  const plain = mapScene();
+  const lit: MapScene = { ...plain, lighting: { ...plain.lighting, lightmap },
+    textures: [...plain.textures, { encoding: 'bc6h', mips: [level(4, 16)] }, { encoding: 'bc4', mips: [level(4, 8)] }] };
+  const controller = create();
+  controller.setState(free);
+  // Each map needs only what its own textures are stored as.
+  for (const [missing, map, drawable] of [
+    ['EXT_texture_compression_rgtc', plain, true],
+    ['EXT_texture_compression_rgtc', lit, false],
+    ['EXT_texture_compression_bptc', lit, false],
+    ['EXT_texture_compression_bptc', { ...plain, backdrop: cube }, false],
+    ['WEBGL_compressed_texture_s3tc_srgb', plain, false],
+    // mod2x reads its texture without decoding it.
+    ['WEBGL_compressed_texture_s3tc', plain, false],
+    ['WEBGL_compressed_texture_astc', lit, true],
+  ] as const) {
+    gpu.unsupported.clear();
+    gpu.unsupported.add(missing);
+    expect([missing, controller.setMap(map)]).toEqual([missing, drawable]);
+    frame();
+    expect(mapMeshes(rendered())).toHaveLength(drawable ? 6 : 0);
+    expect(gpu.clearColor.mock.lastCall![0]).toBe(drawable ? 'ffffff' : '000000');
+  }
+  expect(controller.setMap(null)).toBe(true);
+});
+
+it('reads an absent second coordinate set as zero', () => {
+  const controller = create();
+  controller.setState(free);
+  controller.setMap({ ...mapScene(), materials: [surface('opaque', { blend: { kind: 'decal', texture: 0, multiply: false } })],
+    batches: [batch(0)] });
+  frame();
+  expect((compile(mapMeshes(rendered())[0]!).uniforms['uv2Transform']!.value as Vector4).toArray()).toEqual([0, 0, 0, 0]);
+});
+
+it('draws the sky behind the map in its own pass with a scaled camera', () => {
+  const passes: string[] = [];
+  gpu.clear.mockImplementation(() => passes.push('clear'));
+  gpu.clearDepth.mockImplementation(() => passes.push('depth'));
+  gpu.render.mockImplementation((_: Scene, camera: PerspectiveCamera) => passes.push(camera.far === 56_756 ? 'sky' : 'map'));
+  const controller = create(vi.fn(() => passes.push('presented')));
+  controller.setMap(skyScene());
+  frame();
+  // The leading clear is the letterbox of the 16:9 aperture.
+  expect(passes).toEqual(['clear', 'clear', 'sky', 'depth', 'map', 'presented']);
+  const [[behind, skyCamera], [, camera]] = gpu.render.mock.calls as [[Scene, PerspectiveCamera], [Scene, PerspectiveCamera]];
+  // The pose at Source (-32, 0, 64), from the reference, a sixteenth as far, at the sky camera.
+  expect(skyCamera.position.toArray()).toEqual([-132 / 16 + 8, 64 / 16 + 8, -8]);
+  expect(skyCamera.quaternion.toArray()).toEqual(camera.quaternion.toArray());
+  expect([skyCamera.fov, skyCamera.aspect, skyCamera.near]).toEqual([camera.fov, camera.aspect, 2]);
+  const sky = mapMeshes(behind);
+  expect(sky).toHaveLength(1);
+  // The cutaway does not cut the backdrop, and the skybox has its own sun.
+  expect(material(sky[0]!).clippingPlanes).toBeNull();
+  expect(compile(sky[0]!).uniforms['sunColor']!.value).toEqual([5, 5, 5]);
+  const backdrop = behind.children[0] as Mesh;
+  expect(backdrop.renderOrder).toBeLessThan(-1e9);
+  const uniforms = (backdrop.material as unknown as { uniforms: Record<string, { value: unknown }> }).uniforms;
+  const faces = (uniforms['skyCube']!.value as Texture).image as unknown as { mipmaps: unknown[] }[];
+  expect(faces.map((face) => face.mipmaps.length)).toEqual([2, 2, 2, 2, 2, 2]);
+  expect((uniforms['skyYaw']!.value as number[])[1]).toBe(1);
+});
+
+it('draws a sky cube without a 3D skybox, and one pass without either', () => {
+  const controller = create();
+  controller.setState(free);
+  controller.setMap({ ...skyScene(), sky: null });
+  frame();
+  expect(gpu.render).toHaveBeenCalledTimes(2);
+  expect((gpu.render.mock.calls[0]![1] as PerspectiveCamera).position.toArray()).toEqual([0, 0, 0]);
+  expect(gpu.clearDepth).toHaveBeenCalledTimes(1);
+  controller.setMap(mapScene());
+  frame();
+  expect(gpu.render).toHaveBeenCalledTimes(3);
+  expect(gpu.clearDepth).toHaveBeenCalledTimes(1);
+});
+
+it('moves animated surfaces from the owner\'s tick only, before the frame is drawn', () => {
+  const water = { waves: 0, debris: null, depth: 40, maxDepth: 1, fogColor: [1, 1, 1], fogStrength: 1, decayColor: [1, 1, 1], decayStrength: 1,
+    fogShadowStrength: 0, darkening: 1, waveScale: [24, 16], direction: 1.5, speed: 0.8, iterations: 3, frequencyWeights: [0.1, 0.2, 0.3],
+    phaseOffset: 0.4, sharpness: 0.5, normalStrength: 1, roughness: [0.2, 0.8], debrisRange: [0, 1], debrisScale: 200, debrisSharpness: 10,
+    debrisReflectance: 0, debrisTint: [1, 1, 1], reflectance: 0.1, fresnelExponent: 5, specularPower: 300 } satisfies MapWater;
+  const map = { ...mapScene(), materials: [surface('opaque', { scroll: [0.25, 0] }), surface('blend', { texture: null, water })],
+    batches: [batch(0), batch(1)] };
+  const controller = create();
+  let tick = 0;
+  controller.setState({ ...free, readTick: () => tick });
+  controller.setMap(map);
+  frame();
+  const [scrolled, pool] = mapMeshes(rendered());
+  const offset = compile(scrolled!).uniforms['uvTransform']!.value as Vector4;
+  const waves = compile(pool!).uniforms['waveOffset']!.value as Float32Array;
+  // Over the overlays, under other transparent effects.
+  expect(pool!.renderOrder).toBe(-0.5);
+  expect(material(pool!).depthWrite).toBe(false);
+  expect([offset.z, Array.from(waves)]).toEqual([2.25, [0, 0, 0, 0, 0, 0, 0, 0]]);
+  const drawn: number[] = [];
+  gpu.render.mockImplementation(() => drawn.push(offset.z));
+  // One second at 64 ticks per second.
+  tick = 64;
+  frame();
+  expect(drawn).toEqual([2.5]);
+  const moved = Array.from(waves);
+  expect(moved.some((value) => value !== 0)).toBe(true);
+  // The same tick draws nothing new, and a held slot is left alone.
+  frame();
+  controller.setPresentationHeld(true);
+  tick = 96;
+  frame();
+  expect([drawn.length, offset.z, Array.from(waves)]).toEqual([1, 2.5, moved]);
 });

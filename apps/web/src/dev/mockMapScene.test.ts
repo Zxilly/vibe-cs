@@ -18,3 +18,17 @@ it('serves a decodable synthetic map that exercises every material path', () => 
     expect(Math.abs(map.origin[1] + floor.positions[vertex + 1]! * map.step[1])).toBe(2048);
   }
 });
+
+it('carries baked light, layer blends, water, animation and both skies', () => {
+  const map = decodeMapScene(mockMapScene());
+  expect(new Set(map.materials.flatMap((material) => material.blend === null ? [] : [material.blend.kind]))).toEqual(new Set(['height', 'mask', 'decal']));
+  expect(map.materials.some((material) => material.water !== null)).toBe(true);
+  expect(map.materials.some((material) => material.animation !== null)).toBe(true);
+  expect(map.materials.some((material) => material.scroll[0] !== 0)).toBe(true);
+  expect(map.lighting.lightmap).not.toBeNull();
+  expect(map.batches[0]!.lightmapUvs).not.toBeNull();
+  expect(map.batches.some((batch) => batch.light !== null)).toBe(true);
+  for (const stream of ['uvs2', 'paint', 'colors'] as const) expect(map.batches.some((batch) => batch[stream] !== null)).toBe(true);
+  expect(map.sky!.batches).toHaveLength(1);
+  expect(map.backdrop!.mips.map((mip) => mip.length)).toEqual([1536, 384, 96]);
+});

@@ -155,8 +155,10 @@ const CONTROL_CLASS =
 /** A press that started on a control is that control's, not the drag region's. */
 const NO_DRAG_SELECTOR = 'button, a, input, textarea, select, [data-window-no-drag]';
 
-function startsOnDragRegion(target: EventTarget | null): boolean {
-  return target instanceof Element && target.closest(NO_DRAG_SELECTOR) === null;
+/** React also bubbles events from layers portalled out of the bar (the mode
+ * menu) to it; a drag started there would swallow the release they act on. */
+function startsOnDragRegion({ target, currentTarget }: ReactPointerEvent<HTMLElement>): boolean {
+  return target instanceof Element && currentTarget.contains(target) && target.closest(NO_DRAG_SELECTOR) === null;
 }
 
 export function WindowTitleBar({
@@ -239,12 +241,12 @@ export function WindowTitleBar({
   };
 
   const onPointerDown = (event: ReactPointerEvent<HTMLElement>) => {
-    if (!startsOnDragRegion(event.target)) return;
+    if (!startsOnDragRegion(event)) return;
     void controller.handlePointerDown({ button: event.button, doubleClick: false });
   };
 
   const onDoubleClick = (event: ReactPointerEvent<HTMLElement>) => {
-    if (!startsOnDragRegion(event.target)) return;
+    if (!startsOnDragRegion(event)) return;
     event.preventDefault();
     void toggleWindowMaximize();
   };

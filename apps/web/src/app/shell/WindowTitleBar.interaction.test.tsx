@@ -88,6 +88,22 @@ describe('the drag region', () => {
     expect(adapter.startDragging).not.toHaveBeenCalled();
   });
 
+  /* The menu is portalled out of the bar, but React still bubbles its events to
+     the bar. An OS drag started there swallows the release, so the item would
+     never be chosen. */
+  it('leaves presses inside the mode menu to the menu', () => {
+    const adapter = stubAdapter();
+    const { getByRole } = renderInteractive(<WindowTitleBar adapter={adapter} mode="analysis" />);
+    fireEvent.pointerDown(getByRole('button', { name: /切换工作模式/u }), { button: 0, ctrlKey: false });
+    const item = getByRole('menuitemradio', { name: /^剪辑模式/u });
+
+    fireEvent.pointerDown(item, { button: 0 });
+    fireEvent.doubleClick(item);
+
+    expect(adapter.startDragging).not.toHaveBeenCalled();
+    expect(adapter.toggleMaximize).not.toHaveBeenCalled();
+  });
+
   it('ignores a non-primary button', () => {
     const adapter = stubAdapter();
     const { container } = renderInteractive(<WindowTitleBar adapter={adapter} />);

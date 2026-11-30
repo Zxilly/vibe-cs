@@ -22,12 +22,17 @@
  *
  *   keep   ‹ 资料库, the map plate, the scoreboard, the whole `actions` slot
  *   move   the metadata line and the focus players, into a disclosure that
- *          opens a panel directly under the bar
+ *          opens a `Popover` hung from its button
  *
  * A disclosure rather than an overflow menu because none of what moves is an
  * action — an 「更多 ▾」 menu of facts you cannot click is a menu that lies. The
  * button says how many focus players are inside, so the fold announces what it
  * took rather than swallowing it.
+ *
+ * The panel floats over the workspace. It used to be a block in the flow under
+ * the bar, and opening it pushed the sub-nav tabs, the view toolbar and the
+ * whole view below down by its height — a toggle in the chrome re-laying-out
+ * the page it sits on.
  *
  * ── The 1100 × 700 density review (spec §9 risk 6) ──────────────────────
  *
@@ -75,10 +80,10 @@ import { msg } from '@lingui/core/macro';
 import { useLingui } from '@lingui/react';
 import { Plural, Trans } from '@lingui/react/macro';
 import { ChevronDown, ChevronLeft } from 'lucide-react';
-import { useId, useState, type ReactNode } from 'react';
+import type { ReactNode } from 'react';
 
 import { Skeleton } from '../../design/data';
-import { Alert } from '../../design/feedback';
+import { Alert, Popover } from '../../design/feedback';
 import { CONTEXT_BAR_BREAKPOINT_PX, useCollapsed } from '../../design/layout';
 import { cn, Badge } from '../../design/primitives';
 import { Scoreboard } from './Scoreboard';
@@ -153,8 +158,6 @@ export function MatchContextBar({
 }: MatchContextBarProps) {
   const { i18n } = useLingui();
   const isCollapsed = useCollapsed(collapsed, CONTEXT_BAR_BREAKPOINT_PX);
-  const [detailsOpen, setDetailsOpen] = useState(false);
-  const detailsId = useId();
 
   const players = focusedPlayers ?? [];
   const hasPeriods = periods !== undefined && periods.length > 0;
@@ -174,8 +177,8 @@ export function MatchContextBar({
       className={cn(
         'flex items-center gap-2 text-sm text-neutral-700',
         /* In the bar: one line, clipped if it must be, because the box is
-           `--h-topbar` tall and a second line would leave it. In the panel:
-           wrapped, because the panel has no height to overflow. */
+           `--h-topbar` tall and a second line would leave it. In the popover:
+           wrapped, because the popover has a fixed width and scrolls. */
         wrap ? 'flex-wrap' : 'min-w-0 flex-nowrap overflow-hidden whitespace-nowrap',
       )}
     >
@@ -283,31 +286,56 @@ export function MatchContextBar({
             )}
 
             {showDisclosure ? (
-              <button
-                type="button"
-                data-match-details-toggle=""
-                data-hidden-focus={hiddenFocusCount}
-                aria-expanded={detailsOpen}
-                aria-controls={detailsId}
-                onClick={() => setDetailsOpen((open) => !open)}
-                className="flex h-[var(--h-ctl-sm)] flex-none items-center gap-1.5 rounded-md border border-divider bg-bg px-2 text-sm text-neutral-800 transition-colors hover:bg-action-hover"
+              /* The folded half, in full. Nothing that left the bar is
+                 unreachable: the metadata line when it was folded whole, the
+                 *complete* focus set whenever any of it was held back, and the
+                 period breakdown, which the bar never shows. It floats, so
+                 opening it moves nothing under the bar. The popover lives and
+                 dies with its button: a bar that unfolds or starts loading
+                 takes an open panel with it. */
+              <Popover
+                label={i18n._(MORE_LABEL)}
+                align="end"
+                width="inspector"
+                data-match-details=""
+                className="flex flex-col gap-2.5"
+                trigger={
+                  <button
+                    type="button"
+                    data-match-details-toggle=""
+                    data-hidden-focus={hiddenFocusCount}
+                    className="group flex h-[var(--h-ctl-sm)] flex-none items-center gap-1.5 rounded-md border border-divider bg-bg px-2 text-sm text-neutral-800 transition-colors hover:bg-action-hover data-[state=open]:bg-action-hover"
+                  >
+                    {i18n._(MORE_LABEL)}
+                    {/* The badge counts what is *inside*, not what exists: collapsed
+                        that is every focus player, expanded it is the tail that did
+                        not fit. A count of what is already visible would be a lie. */}
+                    {hiddenFocusCount === 0 ? null : (
+                      <Badge variant="count" size="sm">
+                        <Plural value={hiddenFocusCount} other="聚焦 #" />
+                      </Badge>
+                    )}
+                    <ChevronDown
+                      size={13}
+                      strokeWidth={1.5}
+                      aria-hidden="true"
+                      className="transition-transform group-data-[state=open]:rotate-180"
+                    />
+                  </button>
+                }
               >
-                {i18n._(MORE_LABEL)}
-                {/* The badge counts what is *inside*, not what exists: collapsed
-                    that is every focus player, expanded it is the tail that did
-                    not fit. A count of what is already visible would be a lie. */}
-                {hiddenFocusCount === 0 ? null : (
-                  <Badge variant="count" size="sm">
-                    <Plural value={hiddenFocusCount} other="聚焦 #" />
-                  </Badge>
-                )}
-                <ChevronDown
-                  size={13}
-                  strokeWidth={1.5}
-                  aria-hidden="true"
-                  className={detailsOpen ? 'rotate-180 transition-transform' : 'transition-transform'}
-                />
-              </button>
+                {isCollapsed ? renderMetadata(true) : null}
+                {hiddenFocusCount === 0 ? null : renderFocus(true, players)}
+                {hasPeriods ? (
+                  <Scoreboard
+                    teamA={teamA}
+                    teamB={teamB}
+                    {...(periods === undefined ? {} : { periods })}
+                    {...(sidesSwapped === undefined ? {} : { sidesSwapped })}
+                    size="sm"
+                  />
+                ) : null}
+              </Popover>
             ) : null}
           </>
         )}
@@ -319,30 +347,6 @@ export function MatchContextBar({
           </div>
         )}
       </header>
-
-      {/* The folded half, in full. Nothing that left the bar is unreachable:
-          the metadata line when it was folded whole, the *complete* focus set
-          whenever any of it was held back, and the period breakdown, which the
-          bar never shows. Wrapping is allowed here — the panel grows. */}
-      {showDisclosure && detailsOpen && !loading ? (
-        <div
-          id={detailsId}
-          data-match-details=""
-          className="flex flex-col gap-2 border-b border-divider bg-surface-chrome px-4 py-2.5"
-        >
-          {isCollapsed ? renderMetadata(true) : null}
-          {hiddenFocusCount === 0 ? null : renderFocus(true, players)}
-          {hasPeriods ? (
-            <Scoreboard
-              teamA={teamA}
-              teamB={teamB}
-              {...(periods === undefined ? {} : { periods })}
-              {...(sidesSwapped === undefined ? {} : { sidesSwapped })}
-              size="sm"
-            />
-          ) : null}
-        </div>
-      ) : null}
 
       {failure === undefined ? null : (
         <div className="px-4 py-2.5">

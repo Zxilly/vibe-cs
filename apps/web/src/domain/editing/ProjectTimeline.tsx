@@ -2274,6 +2274,13 @@ export function ProjectTimeline({
             }}
           ><Magnet className="size-3.5" aria-hidden="true" /></button>
         </Tooltip>
+        {/* 高级操作 widens this row in place on purpose rather than opening a
+            floating panel like 比赛信息 or 图层. The row has a fixed height and
+            scrolls sideways, so nothing outside the toolbar moves; it is a
+            sticky "more tools" mode that stays out while the user works the
+            tracks, where a popover would close on every timeline press and
+            make each command three clicks; and what it shows is already four
+            dropdown menus, which do not belong inside another floating panel. */}
         <button
           type="button"
           className="flex h-[var(--h-ctl-sm)] items-center gap-1.5 rounded-sm px-2 text-xs text-neutral-600 hover:bg-neutral-100"

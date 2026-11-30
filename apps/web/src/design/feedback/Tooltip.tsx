@@ -41,14 +41,7 @@ import { Tooltip as TooltipPrimitive } from 'radix-ui';
 import { useState, type ComponentPropsWithoutRef, type ReactNode } from 'react';
 
 import { cn } from '../cn';
-
-/** `--h-titlebar` as a number, read once per tooltip from the live theme. */
-function titleBarHeightPx(): number {
-  if (typeof document === 'undefined') return 0;
-  const raw = getComputedStyle(document.documentElement).getPropertyValue('--h-titlebar');
-  const parsed = Number.parseFloat(raw);
-  return Number.isFinite(parsed) ? parsed : 0;
-}
+import { anchoredCollisionPadding, titleBarHeightPx } from './titleBar';
 
 /**
  * Radix shares one delay timer per provider, which is what makes moving along
@@ -147,7 +140,7 @@ export function Tooltip({
             <TooltipPrimitive.Content
               side={side}
               sideOffset={4}
-              collisionPadding={{ top: titleBar + 8, right: 8, bottom: 8, left: 8 }}
+              collisionPadding={anchoredCollisionPadding(titleBar)}
               className={cn(CONTENT_CLASS, className)}
             >
               {content}

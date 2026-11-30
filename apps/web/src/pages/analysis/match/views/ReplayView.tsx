@@ -54,7 +54,7 @@ import { useMatchAnalysis, useMatchHeatPoints, useMatchReplay, useMapRadarOvervi
 import { dataErrorMessage } from '../../../../data/errors';
 import { useNativeShell } from '../../../../data/nativeShell';
 import { Empty, Skeleton } from '../../../../design/data';
-import { StatusDot } from '../../../../design/feedback';
+import { Popover, StatusDot } from '../../../../design/feedback';
 import { Button, Checkbox, NativeSelect, Seg } from '../../../../design/primitives';
 import {
   DEFAULT_HEAT_GRID_SIZE,
@@ -232,7 +232,6 @@ function ReplayBody({ demoId, context, updateContext, addToVideo }: MatchViewPro
   const [sceneCutaway, setSceneCutaway] = useState(false);
   const [sceneResetToken, setSceneResetToken] = useState(0);
   const [sceneRendererReady, setSceneRendererReady] = useState(false);
-  const [showLayers, setShowLayers] = useState(false);
   const [playhead, setPlayhead] = useState<number | null>(null);
   const { clipInTick, clipOutTick, setClipInTick, setClipOutTick } = useReplayClipRange();
 
@@ -401,55 +400,22 @@ function ReplayBody({ demoId, context, updateContext, addToVideo }: MatchViewPro
           <option value=""><Trans>选择选手</Trans></option>
           {(analysis.data?.players ?? []).map((player) => <option key={player.id} value={player.id}>{player.name}</option>)}
         </NativeSelect>
-        <Button size="sm" variant="ghost" aria-expanded={showLayers} onClick={() => setShowLayers((value) => !value)}><Trans>图层</Trans></Button>
-        {!show3D && (
-          <Checkbox size="sm" checked={followPlayer} disabled={effectivePlayerId === null} onChange={setFollowPlayer}>
-            <Trans>跟随所选选手</Trans>
-          </Checkbox>
-        )}
-        {show3D && (
-          <div className="ml-auto flex flex-wrap items-center gap-2" data-replay-3d-controls="">
-            <span className="hidden text-xs text-neutral-600 lg:inline" title={t`不绘制法线与高光细节、雾和光束等效果，也不绘制部分悬挂电线；道具与植被保持静止，画面与游戏内有差异。`}><Trans>近似画面</Trans></span>
-            <NativeSelect
-              size="sm"
-              className="w-auto min-w-0"
-              aria-label={t`3D 视角`}
-              value={sceneMode}
-              onChange={(event) => setSceneMode(event.currentTarget.value as Scene3DMode)}
-            >
-              <option value="free"><Trans>自由视角</Trans></option>
-              <option value="follow" disabled={!has3DTarget}><Trans>跟随选手</Trans></option>
-              <option value="camera" disabled={!has3DTarget}><Trans>第一人称视角</Trans></option>
-            </NativeSelect>
-            {sceneMode !== 'camera' && (
-              <Checkbox size="sm" checked={sceneCutaway} disabled={!has3DTarget} onChange={setSceneCutaway}>
-                <Trans>隐藏屋顶</Trans>
-              </Checkbox>
-            )}
-            {sceneMode !== 'camera' && (
-              <Button
-                size="sm"
-                variant="ghost"
-                disabled={!sceneRendererReady}
-                onClick={() => setSceneResetToken((value) => value + 1)}
-              >
-                <Trans>复位视角</Trans>
-              </Button>
-            )}
-          </div>
-        )}
-      </div>
-      <div className="flex min-h-0 min-w-0 flex-1">
-        {/* ── the layer rail ─────────────────────────────────────────────── */}
-        {showLayers && <aside
-          data-replay-rail=""
-          aria-label={t`回放图层与选手`}
-          className="flex w-[var(--w-subnav)] flex-none flex-col gap-4 overflow-y-auto overscroll-y-contain border-r border-divider p-3.5"
+        {/* 图层 floats over the map. It used to open a rail in the flow beside the
+            canvas, and opening it took that width from the map and re-scaled it.
+            The panel holds settings only: the switches and 楼层. The heat
+            legend is read while the map is worked, so it is not in here — it
+            sits on the canvas (below) and outlives the panel closing. */}
+        <Popover
+          label={t`回放图层`}
+          width="subnav"
+          data-replay-layers=""
+          className="flex flex-col gap-4"
+          trigger={<Button size="sm" variant="ghost"><Trans>图层</Trans></Button>}
         >
           <section>
-            <RailHeading>
+            <LayerHeading>
               <Trans>图层</Trans>
-            </RailHeading>
+            </LayerHeading>
             <div className="flex flex-col gap-2.5">
               <Checkbox
                 size="sm"
@@ -490,32 +456,14 @@ function ReplayBody({ demoId, context, updateContext, addToVideo }: MatchViewPro
             </div>
           </section>
 
-          {!show3D && layers.heat && distribution.bins.length > 0 ? (
-            <section className="border-t border-divider pt-3.5">
-              <RailHeading>
-                <Trans>热力图图例</Trans>
-              </RailHeading>
-              <HeatLegend
-                distribution={distribution}
-                caption={
-                  context.round === null ? (
-                    <Trans>当前统计：这场比赛的全部位置事件。</Trans>
-                  ) : (
-                    <Trans>当前统计：第 {context.round} 回合的位置事件。</Trans>
-                  )
-                }
-              />
-            </section>
-          ) : null}
-
           {/* 楼层 only exists where there is more than one. §10.3 gap 6 left the
               decision here; a two-option segment on a single-storey map would be
               a control that cannot change anything. */}
           {!show3D && layers.heat && floors.length > 1 ? (
             <section className="border-t border-divider pt-3.5">
-              <RailHeading>
+              <LayerHeading>
                 <Trans>楼层</Trans>
-              </RailHeading>
+              </LayerHeading>
               <NativeSelect
                 name="replay-floor"
                 size="sm"
@@ -528,25 +476,60 @@ function ReplayBody({ demoId, context, updateContext, addToVideo }: MatchViewPro
                   <option key={value} value={String(value)}><FloorLabel floor={value} /></option>
                 ))}
               </NativeSelect>
-
             </section>
           ) : null}
-
-        </aside>}
-
-        {/* ── canvas + transport ─────────────────────────────────────────── */}
-        <div className="@container flex min-h-0 min-w-0 flex-1 flex-col">
-          {!show3D && !radar.isPending && radar.data?.transform === undefined ? (
-            <div
-              role="status"
-              className="m-3.5 mb-0 flex items-start gap-2.5 rounded-md border border-warn-border bg-warn-surface px-3 py-2 text-sm leading-normal text-warn-text"
+        </Popover>
+        {!show3D && (
+          <Checkbox size="sm" checked={followPlayer} disabled={effectivePlayerId === null} onChange={setFollowPlayer}>
+            <Trans>跟随所选选手</Trans>
+          </Checkbox>
+        )}
+        {show3D && (
+          <div className="ml-auto flex flex-wrap items-center gap-2" data-replay-3d-controls="">
+            <span className="hidden text-xs text-neutral-600 lg:inline" title={t`不绘制法线与高光细节、雾和光束等效果，也不绘制部分悬挂电线；道具与植被保持静止，画面与游戏内有差异。`}><Trans>近似画面</Trans></span>
+            <NativeSelect
+              size="sm"
+              className="w-auto min-w-0"
+              aria-label={t`3D 视角`}
+              value={sceneMode}
+              onChange={(event) => setSceneMode(event.currentTarget.value as Scene3DMode)}
             >
-              <StatusDot status="warn" className="mt-1" />
-              <Trans>
-                地图底图不可用，当前仅显示选手之间的相对位置。
-              </Trans>
-            </div>
-          ) : null}
+              <option value="free"><Trans>自由视角</Trans></option>
+              <option value="follow" disabled={!has3DTarget}><Trans>跟随选手</Trans></option>
+              <option value="camera" disabled={!has3DTarget}><Trans>第一人称视角</Trans></option>
+            </NativeSelect>
+            {sceneMode !== 'camera' && (
+              <Checkbox size="sm" checked={sceneCutaway} disabled={!has3DTarget} onChange={setSceneCutaway}>
+                <Trans>隐藏屋顶</Trans>
+              </Checkbox>
+            )}
+            {sceneMode !== 'camera' && (
+              <Button
+                size="sm"
+                variant="ghost"
+                disabled={!sceneRendererReady}
+                onClick={() => setSceneResetToken((value) => value + 1)}
+              >
+                <Trans>复位视角</Trans>
+              </Button>
+            )}
+          </div>
+        )}
+      </div>
+      {/* ── canvas + transport ─────────────────────────────────────────── */}
+      <div className="@container flex min-h-0 min-w-0 flex-1 flex-col">
+        {!show3D && !radar.isPending && radar.data?.transform === undefined ? (
+          <div
+            role="status"
+            className="m-3.5 mb-0 flex items-start gap-2.5 rounded-md border border-warn-border bg-warn-surface px-3 py-2 text-sm leading-normal text-warn-text"
+          >
+            <StatusDot status="warn" className="mt-1" />
+            <Trans>
+              地图底图不可用，当前仅显示选手之间的相对位置。
+            </Trans>
+          </div>
+        ) : null}
+        <div className="relative flex min-h-0 min-w-0 flex-1">
           <div className="flex min-h-0 min-w-0 flex-1 overflow-auto overscroll-contain">
             {!show3D && <ReplayCanvas
               className="flex-1"
@@ -630,79 +613,104 @@ function ReplayBody({ demoId, context, updateContext, addToVideo }: MatchViewPro
               />
             )}
           </div>
+          {/* The heat key rides on the canvas, not in the 图层 panel: it is read
+              while the map is clicked and the replay plays, and the panel closes
+              on the first press outside it. Absolute, so switching heat on does
+              not resize the map; inert to the pointer, so the markers under its
+              corner stay clickable. */}
+          {!show3D && layers.heat && distribution.bins.length > 0 ? (
+            <section
+              data-replay-heat-key=""
+              className="pointer-events-none absolute right-3 top-3 w-[var(--w-subnav)] rounded-md border border-divider bg-bg p-3 shadow-[var(--shadow-md)]"
+            >
+              <LayerHeading>
+                <Trans>热力图图例</Trans>
+              </LayerHeading>
+              <HeatLegend
+                distribution={distribution}
+                caption={
+                  context.round === null ? (
+                    <Trans>当前统计：这场比赛的全部位置事件。</Trans>
+                  ) : (
+                    <Trans>当前统计：第 {context.round} 回合的位置事件。</Trans>
+                  )
+                }
+              />
+            </section>
+          ) : null}
+        </div>
 
-          <div
-            data-replay-transport=""
-            className="flex flex-none flex-col gap-1.5 border-t border-divider px-3 py-1.5 lg:px-4 @[860px]:flex-row @[860px]:flex-wrap @[860px]:items-center @[860px]:justify-between @[860px]:gap-x-4 @[860px]:gap-y-1.5"
-          >
-            <Transport
-              className="flex-wrap gap-2"
-              currentTime={currentSeconds}
-              durationSeconds={durationSeconds}
-              playing={playing}
-              disabled={status !== 'ready'}
+        <div
+          data-replay-transport=""
+          className="flex flex-none flex-col gap-1.5 border-t border-divider px-3 py-1.5 lg:px-4 @[860px]:flex-row @[860px]:flex-wrap @[860px]:items-center @[860px]:justify-between @[860px]:gap-x-4 @[860px]:gap-y-1.5"
+        >
+          <Transport
+            className="flex-wrap gap-2"
+            currentTime={currentSeconds}
+            durationSeconds={durationSeconds}
+            playing={playing}
+            disabled={status !== 'ready'}
+            {...(loadingReason === undefined ? {} : { disabledReason: loadingReason })}
+            {...(clipInSeconds === undefined ? {} : { inPoint: clipInSeconds })}
+            {...(clipOutSeconds === undefined ? {} : { outPoint: clipOutSeconds })}
+            timecode="clock"
+            fps={slice?.tickRate ?? 64}
+            rate={rate}
+            rates={DEFAULT_PLAYBACK_RATES}
+            onTogglePlay={() => {
+              if (playing && liveTick.current !== null) seekTo(liveTick.current);
+              setPlaying((current) => !current);
+            }}
+            onSeek={(seconds) => {
+              setPlaying(false);
+              if (slice !== null) seekTo(slice.startTick + Math.round(seconds * slice.tickRate));
+            }}
+            onRateChange={setRate}
+          />
+          <div className="flex min-w-0 flex-wrap items-center gap-2 border-t border-divider pt-1.5 @[860px]:border-t-0 @[860px]:pt-0" data-replay-clip-range="">
+            <p className="min-w-0 flex-1 whitespace-nowrap font-mono text-xs tabular-nums text-neutral-600 @[860px]:flex-none" data-replay-tick={effectiveTick ?? ''}>
+              <Trans>选段</Trans>{' '}
+              {clipInTick === null ? '—' : formatMillisecondTimecode(clipInTick / (slice?.tickRate ?? 64))}
+              {' – '}
+              {clipOutTick === null ? '—' : formatMillisecondTimecode(clipOutTick / (slice?.tickRate ?? 64))}
+            </p>
+            <Button
+              size="sm"
+              variant="secondary"
+              disabled={status !== 'ready' || effectiveTick === null}
               {...(loadingReason === undefined ? {} : { disabledReason: loadingReason })}
-              {...(clipInSeconds === undefined ? {} : { inPoint: clipInSeconds })}
-              {...(clipOutSeconds === undefined ? {} : { outPoint: clipOutSeconds })}
-              timecode="clock"
-              fps={slice?.tickRate ?? 64}
-              rate={rate}
-              rates={DEFAULT_PLAYBACK_RATES}
-              onTogglePlay={() => {
-                if (playing && liveTick.current !== null) seekTo(liveTick.current);
-                setPlaying((current) => !current);
+              onClick={() => setClipInTick(effectiveTick === null ? null : Math.round(effectiveTick))}
+            >
+              <Trans>设入点</Trans>
+            </Button>
+            <Button
+              size="sm"
+              variant="secondary"
+              disabled={status !== 'ready' || effectiveTick === null}
+              {...(loadingReason === undefined ? {} : { disabledReason: loadingReason })}
+              onClick={() => setClipOutTick(effectiveTick === null ? null : Math.round(effectiveTick))}
+            >
+              <Trans>设出点</Trans>
+            </Button>
+            <Button
+              size="sm"
+              variant="primary"
+              disabled={createClipDisabledReason !== undefined}
+              {...(createClipDisabledReason === undefined ? {} : { disabledReason: createClipDisabledReason })}
+              onClick={() => {
+                if (clipRange === null || effectivePlayerId === null || slice === null) return;
+                addToVideo.onAdd?.(buildMarkedClipSelection({
+                  round: context.round,
+                  playerId: effectivePlayerId,
+                  playerName: effectivePlayer?.name ?? null,
+                  range: clipRange,
+                  tickRate: slice.tickRate,
+                }));
               }}
-              onSeek={(seconds) => {
-                setPlaying(false);
-                if (slice !== null) seekTo(slice.startTick + Math.round(seconds * slice.tickRate));
-              }}
-              onRateChange={setRate}
-            />
-            <div className="flex min-w-0 flex-wrap items-center gap-2 border-t border-divider pt-1.5 @[860px]:border-t-0 @[860px]:pt-0" data-replay-clip-range="">
-              <p className="min-w-0 flex-1 whitespace-nowrap font-mono text-xs tabular-nums text-neutral-600 @[860px]:flex-none" data-replay-tick={effectiveTick ?? ''}>
-                <Trans>选段</Trans>{' '}
-                {clipInTick === null ? '—' : formatMillisecondTimecode(clipInTick / (slice?.tickRate ?? 64))}
-                {' – '}
-                {clipOutTick === null ? '—' : formatMillisecondTimecode(clipOutTick / (slice?.tickRate ?? 64))}
-              </p>
-              <Button
-                size="sm"
-                variant="secondary"
-                disabled={status !== 'ready' || effectiveTick === null}
-                {...(loadingReason === undefined ? {} : { disabledReason: loadingReason })}
-                onClick={() => setClipInTick(effectiveTick === null ? null : Math.round(effectiveTick))}
-              >
-                <Trans>设入点</Trans>
-              </Button>
-              <Button
-                size="sm"
-                variant="secondary"
-                disabled={status !== 'ready' || effectiveTick === null}
-                {...(loadingReason === undefined ? {} : { disabledReason: loadingReason })}
-                onClick={() => setClipOutTick(effectiveTick === null ? null : Math.round(effectiveTick))}
-              >
-                <Trans>设出点</Trans>
-              </Button>
-              <Button
-                size="sm"
-                variant="primary"
-                disabled={createClipDisabledReason !== undefined}
-                {...(createClipDisabledReason === undefined ? {} : { disabledReason: createClipDisabledReason })}
-                onClick={() => {
-                  if (clipRange === null || effectivePlayerId === null || slice === null) return;
-                  addToVideo.onAdd?.(buildMarkedClipSelection({
-                    round: context.round,
-                    playerId: effectivePlayerId,
-                    playerName: effectivePlayer?.name ?? null,
-                    range: clipRange,
-                    tickRate: slice.tickRate,
-                  }));
-                }}
-              >
-                <Trans>把选段加入作品</Trans>
-              </Button>
-              {highlight === null ? null : <Button size="sm" variant="secondary" disabled={addToVideo.disabled} onClick={() => addToVideo.onAdd?.(highlightSelection(highlight))}><Trans>加入当前高光</Trans></Button>}
-            </div>
+            >
+              <Trans>把选段加入作品</Trans>
+            </Button>
+            {highlight === null ? null : <Button size="sm" variant="secondary" disabled={addToVideo.disabled} onClick={() => addToVideo.onAdd?.(highlightSelection(highlight))}><Trans>加入当前高光</Trans></Button>}
           </div>
         </div>
       </div>
@@ -716,7 +724,7 @@ function ReplayInspector({ demoId, context, updateContext, addToVideo, collapsed
   const id = demoId === '' ? null : demoId;
   const analysis = useMatchAnalysis(id);
   /* The same read the body holds — TanStack dedupes it by key — so the panel
-     can resolve the same default focus the rail paints as selected. */
+     can resolve the same default focus the body's 选手 select shows. */
   const replay = useMatchReplay(id, { enabled: true });
   const bounds = useMemo(() => roundBounds(analysis.data, context.round), [analysis.data, context.round]);
   const slice = useMemo(() => sliceReplay(replay.data, bounds), [replay.data, bounds]);
@@ -866,9 +874,10 @@ const BOMB_ICON: Partial<Record<ReplayEventRow['wireKind'], string>> = {
  *
  * That frame is a padded stack of bordered panels, which is what the supplement
  * artboard draws for the other eight views. Artboard 04 draws this one
- * full-bleed — a 190px layer rail, a canvas that takes the rest, and a transport
- * bar pinned to the bottom — so a `p-6` gutter and a panel border would be a
- * second box around a page that is already the box. The two probe attributes
+ * full-bleed — a toolbar, a canvas that takes the rest, and a transport bar
+ * pinned to the bottom (the artboard's layer rail is the 图层 popover here, so
+ * opening it changes no layout) — so a `p-6` gutter and a panel border would be
+ * a second box around a page that is already the box. The two probe attributes
  * are the same, so a test or a bug report can read the state of any of the nine
  * the same way; see the report for the consolidation this leaves open.
  */
@@ -884,7 +893,7 @@ function ViewFrame({ state, children }: { readonly state: string; readonly child
   );
 }
 
-function RailHeading({ children }: { readonly children: ReactNode }) {
+function LayerHeading({ children }: { readonly children: ReactNode }) {
   return <h2 className="mb-2.5 font-heading text-xs tracking-caps text-neutral-600">{children}</h2>;
 }
 

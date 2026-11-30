@@ -214,11 +214,14 @@ describe('the playback loop', () => {
 });
 
 describe('the layer switches', () => {
-  it('paints the heat overlay only once it is switched on', () => {
-    renderView(<ReplayView.Body {...viewProps({ context: { round: 21 } })} />);
+  it('paints the heat overlay only once it is switched on', async () => {
+    const { container } = renderView(<ReplayView.Body {...viewProps({ context: { round: 21 } })} />);
     expect(document.querySelector('[data-layer="heat"]')).toBeNull();
+    expect(container.querySelector('[data-replay-heat-key]')).toBeNull();
 
-    fireEvent.click(screen.getByRole('button', { name: '图层' }));
+    const trigger = screen.getByRole('button', { name: '图层' });
+    trigger.focus();
+    fireEvent.click(trigger);
     fireEvent.click(screen.getByRole('checkbox', { name: '热力叠加' }));
 
     const heat = document.querySelector('[data-layer="heat"]');
@@ -226,8 +229,60 @@ describe('the layer switches', () => {
     // Binned, not scattered: `HeatLayer` takes a distribution and the bin count
     // is what bounds the node count.
     expect(Number(heat?.getAttribute('data-bins'))).toBeGreaterThan(0);
-    // And the legend appears beside the switch that produced it.
+
+    // The legend is on the canvas, not in the 图层 panel, so it is still there
+    // to read once the panel closes and the user goes back to the map.
+    const caption = screen.getByText(/当前统计：第 21 回合的位置事件/u);
+    const key = container.querySelector('[data-replay-heat-key]') as HTMLElement;
+    expect(key.contains(caption)).toBe(true);
+    expect(screen.getByRole('dialog', { name: '回放图层' }).contains(caption)).toBe(false);
+    // Inert to the pointer: the markers under its corner stay clickable.
+    expect(key.className).toContain('pointer-events-none');
+
+    fireEvent.keyDown(screen.getByRole('dialog', { name: '回放图层' }), { key: 'Escape' });
+    expect(screen.queryByRole('dialog', { name: '回放图层' })).toBeNull();
+    await vi.waitFor(() => {
+      expect(document.activeElement).toBe(trigger);
+    });
     expect(screen.getByText(/当前统计：第 21 回合的位置事件/u)).toBeTruthy();
+  });
+
+  /* 图层 used to open a rail in the flow beside the canvas, which took its
+     width from the map. jsdom lays nothing out, so the claim is structural:
+     the panel is portaled out of the view, and neither the view nor the
+     canvas column gains or loses a node when it opens. */
+  it('opens the layers as a floating panel that leaves the map where it is', async () => {
+    const { container } = renderView(<ReplayView.Body {...viewProps()} />);
+    const view = container.querySelector('[data-match-view="replay"]') as HTMLElement;
+    const canvasColumn = (container.querySelector('[data-replay-transport]') as HTMLElement).parentElement as HTMLElement;
+    const viewChildren = [...view.children];
+    const columnChildren = [...canvasColumn.children];
+
+    const trigger = screen.getByRole('button', { name: '图层' });
+    trigger.focus();
+    fireEvent.click(trigger);
+
+    const panel = screen.getByRole('dialog', { name: '回放图层' });
+    expect(trigger.getAttribute('aria-expanded')).toBe('true');
+    expect(container.contains(panel)).toBe(false);
+    expect([...view.children]).toHaveLength(viewChildren.length);
+    viewChildren.forEach((child, index) => expect(view.children[index]).toBe(child));
+    expect([...canvasColumn.children]).toHaveLength(columnChildren.length);
+    columnChildren.forEach((child, index) => expect(canvasColumn.children[index]).toBe(child));
+
+    // Non-modal: a switch flipped in the panel paints on the map underneath
+    // while the panel stays open.
+    fireEvent.click(screen.getByRole('checkbox', { name: '移动路线' }));
+    expect(document.querySelector('[data-layer="paths"]')).not.toBeNull();
+    expect(screen.getByRole('dialog', { name: '回放图层' })).toBe(panel);
+
+    fireEvent.keyDown(panel, { key: 'Escape' });
+    expect(screen.queryByRole('dialog', { name: '回放图层' })).toBeNull();
+    await vi.waitFor(() => {
+      expect(document.activeElement).toBe(trigger);
+    });
+    // Closing the panel keeps the layer it switched on.
+    expect(document.querySelector('[data-layer="paths"]')).not.toBeNull();
   });
 
   it('takes a layer away again', () => {
@@ -266,7 +321,7 @@ describe('selection', () => {
     const Inspector = ReplayView.Inspector!;
     renderView(<Provider><ReplayView.Body {...props} /><Inspector {...props} /></Provider>);
 
-    // No `?player=`: the rail follows Kael by default, yet without a round,
+    // No `?player=`: the view follows Kael by default, yet without a round,
     // highlight, or In/Out range neither CTA may submit a zero-length clip.
     expect((screen.getByRole('combobox', { name: '选手' }) as HTMLSelectElement).value).toBe('kael');
     const createClip = screen.getByRole('button', { name: '把选段加入作品' }) as HTMLButtonElement;

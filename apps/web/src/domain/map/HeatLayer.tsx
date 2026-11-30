@@ -135,7 +135,7 @@ export interface HeatLegendProps {
 }
 
 /**
- * The right-rail legend of 「04」.
+ * The 热力图图例 of 「04」 — the key a reader holds the heat cells against.
  *
  * Drawn as discrete rungs rather than a CSS gradient so that what the reader
  * matches a cell against is the same finite ladder the cells were assigned

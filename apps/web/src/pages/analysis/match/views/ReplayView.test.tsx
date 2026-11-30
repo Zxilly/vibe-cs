@@ -103,7 +103,9 @@ describe('the body', () => {
     expect(html).not.toContain('data-layer="paths"');
     expect(html).not.toContain('data-layer="engagements"');
     expect(html).not.toContain('data-layer="heat"');
-    expect(html).not.toContain('data-replay-rail');
+    // 图层 is a closed popover: its switches are not on the page until asked for.
+    expect(html).not.toContain('data-replay-layers');
+    expect(html).not.toContain('移动路线');
     expect(html).toContain('2D 地图');
     expect(html).toContain('3D 视图');
     expect(html).toMatch(/option value="kael" selected/u);

@@ -1,4 +1,4 @@
-import { act, fireEvent } from '@testing-library/react';
+import { act, fireEvent, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { stubMatchMedia, type MatchMediaStub } from '../../design/layout/collapse.testing';
@@ -81,29 +81,97 @@ describe('MatchContextBar across its own breakpoint', () => {
 
   it('gives everything the fold took a way back, wired to aria-expanded', () => {
     media = stubMatchMedia(true);
-    const { container, getByRole } = renderInteractive(
+    const { getByRole } = renderInteractive(
       <MatchContextBar {...BASE} focusedPlayers={[{ id: 'kael', name: 'Kael' }]} />,
     );
 
     const toggle = getByRole('button', { name: /比赛信息/u });
     expect(toggle.getAttribute('aria-expanded')).toBe('false');
-    expect(container.querySelector('[data-match-details]')).toBeNull();
+    expect(document.querySelector('[data-match-details]')).toBeNull();
 
     fireEvent.click(toggle);
 
     expect(toggle.getAttribute('aria-expanded')).toBe('true');
-    const details = container.querySelector('[data-match-details]');
-    expect(details).not.toBeNull();
-    expect(details?.textContent).toContain('Mirage');
-    expect(details?.textContent).not.toContain('64 tick');
-    expect(details?.textContent).toContain('Kael');
+    const details = getByRole('dialog', { name: '比赛信息' });
+    expect(details.hasAttribute('data-match-details')).toBe(true);
+    expect(details.textContent).toContain('Mirage');
+    expect(details.textContent).not.toContain('64 tick');
+    expect(details.textContent).toContain('Kael');
 
     // The disclosure names the panel it controls, so the two are tied for
     // assistive technology rather than only visually adjacent.
-    expect(toggle.getAttribute('aria-controls')).toBe(details?.id);
+    expect(toggle.getAttribute('aria-controls')).toBe(details.id);
 
     fireEvent.click(toggle);
-    expect(container.querySelector('[data-match-details]')).toBeNull();
+    expect(document.querySelector('[data-match-details]')).toBeNull();
+  });
+
+  /* The reported bug: the panel was a block in the flow under the bar, so the
+     sub-nav tabs and the whole view below it dropped when it opened. jsdom
+     lays nothing out, so the claim is structural: the panel is not inside the
+     bar's box or anything after it — it is portaled out of the page. */
+  it('floats the details over the page instead of pushing what follows the bar', () => {
+    media = stubMatchMedia(true);
+    const { container, getByRole } = renderInteractive(
+      <div data-workspace="">
+        <MatchContextBar {...BASE} focusedPlayers={[{ id: 'kael', name: 'Kael' }]} />
+        <nav aria-label="比赛视图">tabs</nav>
+      </div>,
+    );
+
+    const bar = container.querySelector('[data-match-context-bar]') as HTMLElement;
+    const header = bar.querySelector('header') as HTMLElement;
+    const headerChildren = header.childElementCount;
+    const nav = getByRole('navigation', { name: '比赛视图' });
+
+    fireEvent.click(getByRole('button', { name: /比赛信息/u }));
+
+    const details = getByRole('dialog', { name: '比赛信息' });
+    expect(container.contains(details)).toBe(false);
+    // Nothing was added to the bar, under its header or between it and the
+    // view tabs that follow it.
+    expect(bar.children).toHaveLength(1);
+    expect(header.childElementCount).toBe(headerChildren);
+    expect(bar.nextElementSibling).toBe(nav);
+    // Non-modal: the rest of the workspace stays live under it.
+    expect(document.body.style.pointerEvents).not.toBe('none');
+    expect(nav.closest('[aria-hidden="true"]')).toBeNull();
+  });
+
+  it('closes on Escape and gives focus back to the button', async () => {
+    media = stubMatchMedia(true);
+    const { getByRole, queryByRole } = renderInteractive(
+      <MatchContextBar {...BASE} focusedPlayers={[{ id: 'kael', name: 'Kael' }]} />,
+    );
+
+    const toggle = getByRole('button', { name: /比赛信息/u });
+    toggle.focus();
+    fireEvent.click(toggle);
+    const details = getByRole('dialog', { name: '比赛信息' });
+
+    fireEvent.keyDown(details, { key: 'Escape' });
+
+    expect(queryByRole('dialog', { name: '比赛信息' })).toBeNull();
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    await waitFor(() => {
+      expect(document.activeElement).toBe(toggle);
+    });
+  });
+
+  it('closes when the bar unfolds and the button goes away', () => {
+    media = stubMatchMedia(true);
+    const stub = media;
+    const { getByRole, queryByRole } = renderInteractive(<MatchContextBar {...BASE} />);
+
+    fireEvent.click(getByRole('button', { name: /比赛信息/u }));
+    expect(getByRole('dialog', { name: '比赛信息' })).toBeTruthy();
+
+    act(() => {
+      stub.setMatches(false);
+    });
+
+    expect(queryByRole('button', { name: /比赛信息/u })).toBeNull();
+    expect(queryByRole('dialog', { name: '比赛信息' })).toBeNull();
   });
 
   it('does not open the disclosure over a skeleton', () => {

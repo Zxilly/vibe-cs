@@ -1,6 +1,12 @@
 //! Reading the textures the assembled materials name, and settling what a
 //! surface becomes when one of them cannot be used.
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    convert,
+    sync::atomic::{AtomicUsize, Ordering},
+};
+
+use rayon::prelude::*;
 
 use super::{
     Blend, Channel, MapSceneReport, TextureSource,
@@ -9,7 +15,7 @@ use super::{
 };
 use crate::{
     MapRender, MapRenderBatch, Result, SkipReason, SkippedMaterial, SourceAssetError,
-    SurfaceMaterial,
+    SurfaceMaterial, VtexMip, VtexMipChain,
 };
 
 /// Largest shipped level of textures that are seen as colour.
@@ -88,13 +94,54 @@ fn edges<'a>(batches: impl Iterator<Item = &'a MapRenderBatch>) -> BTreeMap<Stri
     edges
 }
 
+/// What `read` gives for each of `names`, in their order. They are read at
+/// once, so that each one's wait on the disk overlaps the others'. The first
+/// package fault in their order fails them all; once one is met, no read
+/// starts that comes after it.
+fn read_all<T: Sync, R: Send>(
+    names: &[T],
+    read: impl Fn(&T) -> Result<R> + Sync,
+) -> Result<Vec<(&T, Result<R>)>> {
+    // The lowest index of a fault met so far.
+    let fault = AtomicUsize::new(usize::MAX);
+    let reads = names
+        .par_iter()
+        .enumerate()
+        .map(|(index, name)| {
+            if index > fault.load(Ordering::Relaxed) {
+                return None;
+            }
+            let read = read(name);
+            if read.as_ref().is_err_and(SourceAssetError::is_package_fault) {
+                fault.fetch_min(index, Ordering::Relaxed);
+            }
+            Some((name, read))
+        })
+        .collect::<Vec<_>>();
+    // Every name before the first fault was read.
+    reads
+        .into_iter()
+        .map_while(convert::identity)
+        .map(|(name, read)| match read {
+            Err(error) if error.is_package_fault() => Err(error),
+            read => Ok((name, read)),
+        })
+        .collect()
+}
+
+/// A further texture as it was read.
+enum LayerRead {
+    Colour(VtexMipChain),
+    Mask(Vec<VtexMip>),
+}
+
 /// Decode every texture of the map and its 3D skybox once. Batches whose base
 /// texture fails move to the skipped materials of their world: nothing right
 /// could be drawn in its place. A blend that lacks a further texture shows its
 /// first layer, water without debris goes without.
 pub(super) fn gather(
     render: &mut MapRender,
-    source: &mut impl TextureSource,
+    source: &impl TextureSource,
     report: &mut MapSceneReport,
 ) -> Result<Textures> {
     let MapRender {
@@ -117,15 +164,17 @@ pub(super) fn gather(
             *base.entry(name.to_owned()).or_insert(true) &= batch.surface.animation.is_some();
         }
     }
+    let base = base.into_iter().collect::<Vec<_>>();
     let mut failed = BTreeSet::new();
-    for (name, atlas) in base {
-        match source.color(&name, edges[&name], atlas) {
+    for ((name, _), read) in read_all(&base, |(name, atlas)| {
+        source.color(name, edges[name], *atlas)
+    })? {
+        match read {
             Ok(chain) => {
-                textures.colors.insert(name, chain);
+                textures.colors.insert(name.clone(), chain);
             }
-            Err(error) if error.is_package_fault() => return Err(error),
             Err(_) => {
-                failed.insert(name);
+                failed.insert(name.clone());
             }
         }
     }
@@ -157,32 +206,31 @@ pub(super) fn gather(
             }
         }
     }
+    let further = further
+        .into_iter()
+        .filter(|(name, _)| !textures.colors.contains_key(name))
+        .collect::<Vec<_>>();
     let mut unread = BTreeSet::new();
-    for (name, slot) in further {
-        if textures.colors.contains_key(&name) {
-            continue;
-        }
-        let edge = edges[&name];
-        match source.color(&name, edge, false) {
-            Ok(chain) => {
-                textures.colors.insert(name, chain);
-            }
-            Err(error) if error.is_package_fault() => return Err(error),
+    for ((name, _), read) in read_all(&further, |(name, slot)| {
+        let edge = edges[name];
+        match source.color(name, edge, false) {
             Err(SourceAssetError::UnsupportedCompiledTextureFormat(_))
-                if slot == Slot::ColourOrMask =>
+                if *slot == Slot::ColourOrMask =>
             {
-                match source.mask(&name, edge) {
-                    Ok(mips) => {
-                        textures.masks.insert(name, mips);
-                    }
-                    Err(error) if error.is_package_fault() => return Err(error),
-                    Err(_) => {
-                        unread.insert(name);
-                    }
-                }
+                source.mask(name, edge).map(LayerRead::Mask)
+            }
+            read => read.map(LayerRead::Colour),
+        }
+    })? {
+        match read {
+            Ok(LayerRead::Colour(chain)) => {
+                textures.colors.insert(name.clone(), chain);
+            }
+            Ok(LayerRead::Mask(mips)) => {
+                textures.masks.insert(name.clone(), mips);
             }
             Err(_) => {
-                unread.insert(name);
+                unread.insert(name.clone());
             }
         }
     }
@@ -198,17 +246,16 @@ pub(super) fn gather(
         .iter()
         .flat_map(|(batches, _)| batches.iter())
         .filter_map(|batch| batch.surface.tint_mask.clone())
-        .collect::<BTreeSet<_>>();
-    for name in tint_masks {
-        if textures.masks.contains_key(&name) {
-            continue;
-        }
-        match source.mask(&name, edges[&name]) {
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .filter(|name| !textures.masks.contains_key(name))
+        .collect::<Vec<_>>();
+    for (name, read) in read_all(&tint_masks, |name| source.mask(name, edges[name]))? {
+        match read {
             Ok(mips) => {
-                textures.masks.insert(name, mips);
+                textures.masks.insert(name.clone(), mips);
             }
-            Err(error) if error.is_package_fault() => return Err(error),
-            Err(_) => report.unread_tint_masks.push(name),
+            Err(_) => report.unread_tint_masks.push(name.clone()),
         }
     }
 

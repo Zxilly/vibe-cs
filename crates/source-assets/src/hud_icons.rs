@@ -20,7 +20,7 @@ impl Cs2AssetStore {
         let package = self.package().ok_or_else(|| {
             SourceAssetError::Cs2ContentNotFound(self.content_root().join("pak01_dir.vpk"))
         })?;
-        read_hud_icons(package)
+        read_hud_icons(&package)
     }
 }
 

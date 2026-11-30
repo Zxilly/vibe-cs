@@ -147,7 +147,7 @@ fn mixed(parts: &[([u16; 3], f32)]) -> [f32; 3] {
 #[test]
 fn reads_the_faces_of_the_ambient_cube_that_a_normal_points_into() {
     let mut source = source(atlas(1, |_, face| FACES[face]));
-    let mut probes = load(&mut source, &[volume([0.0; 3], [0; 3], [4, 4, 1])], None);
+    let probes = load(&mut source, &[volume([0.0; 3], [0; 3], [4, 4, 1])], None);
     for (face, normal) in [
         [1.0, 0.0, 0.0],
         [0.0, 1.0, 0.0],
@@ -159,14 +159,14 @@ fn reads_the_faces_of_the_ambient_cube_that_a_normal_points_into() {
     .into_iter()
     .enumerate()
     {
-        let (sample, inside) = probes.sample([0.0; 3], normal);
+        let (sample, inside) = probes.sample(&mut Blocks::new(), [0.0; 3], normal);
         assert!(inside);
         assert_close(sample.irradiance, colour(FACES[face]));
         // No shadow atlas and no sun channel: nothing shadows the sun.
         assert!((sample.sun - 1.0).abs() < f32::EPSILON);
     }
     // Between faces each weighs the square of its component.
-    let (sample, _) = probes.sample([0.0; 3], [0.6, 0.0, -0.8]);
+    let (sample, _) = probes.sample(&mut Blocks::new(), [0.0; 3], [0.6, 0.0, -0.8]);
     assert_close(
         sample.irradiance,
         mixed(&[(FACES[0], 0.36), (FACES[5], 0.64)]),
@@ -185,8 +185,8 @@ fn reads_atlases_that_a_map_names_with_backslashes() {
         "lightprobetexture",
         text("maps\\x/lightmaps/atlas.vtex"),
     );
-    let mut probes = load(&mut source, &[named], None);
-    let (sample, _) = probes.sample([0.0; 3], [0.0, 0.0, 1.0]);
+    let probes = load(&mut source, &[named], None);
+    let (sample, _) = probes.sample(&mut Blocks::new(), [0.0; 3], [0.0, 0.0, 1.0]);
     assert_close(sample.irradiance, colour(FACES[2]));
 }
 
@@ -198,19 +198,21 @@ fn filters_within_the_volumes_own_probes_and_turns_with_it() {
     let mut source = source(atlas(3, |x, _| colours[usize::from(x)]));
     // The volume holds the eight probes from atlas x 4: four left, four right.
     let eight = volume([100.0, 0.0, 0.0], [4, 0, 0], [8, 4, 1]);
-    let mut probes = load(&mut source, &[eight], None);
+    let probes = load(&mut source, &[eight], None);
     let up = [0.0, 0.0, 1.0];
-    let at = |probes: &mut Probes, x: f32, y: f32| probes.sample([x, y, 0.0], up).0.irradiance;
-    assert_close(at(&mut probes, 94.0, 0.0), colour(left));
-    assert_close(at(&mut probes, 106.0, 0.0), colour(right));
+    let at = |probes: &Probes, x: f32, y: f32| {
+        probes
+            .sample(&mut Blocks::new(), [x, y, 0.0], up)
+            .0
+            .irradiance
+    };
+    assert_close(at(&probes, 94.0, 0.0), colour(left));
+    assert_close(at(&probes, 106.0, 0.0), colour(right));
     // Halfway between the last left probe and the first right one.
-    assert_close(
-        at(&mut probes, 100.0, 0.0),
-        mixed(&[(left, 0.5), (right, 0.5)]),
-    );
+    assert_close(at(&probes, 100.0, 0.0), mixed(&[(left, 0.5), (right, 0.5)]));
     // At the box's edge the filter stays half a probe inside, clear of the
     // neighbouring volume's probes.
-    assert_close(at(&mut probes, 92.0, 0.0), colour(left));
+    assert_close(at(&probes, 92.0, 0.0), colour(left));
 
     // Turned a quarter about z, the volume's x runs along the world's y.
     let turned = with(
@@ -218,9 +220,9 @@ fn filters_within_the_volumes_own_probes_and_turns_with_it() {
         "angles",
         numbers([0.0, 90.0, 0.0]),
     );
-    let mut probes = load(&mut source, &[turned], None);
-    assert_close(at(&mut probes, 100.0, -6.0), colour(left));
-    assert_close(at(&mut probes, 100.0, 6.0), colour(right));
+    let probes = load(&mut source, &[turned], None);
+    assert_close(at(&probes, 100.0, -6.0), colour(left));
+    assert_close(at(&probes, 100.0, 6.0), colour(right));
 }
 
 #[test]
@@ -242,10 +244,10 @@ fn prefers_inner_and_smaller_volumes_and_falls_back_to_the_nearest() {
         "indoor_outdoor_level",
         Kv3Value::Integer(2),
     );
-    let mut probes = load(&mut source, &[large, small, inner], None);
+    let probes = load(&mut source, &[large, small, inner], None);
     let up = [0.0, 0.0, 1.0];
-    let mut at = |x: f32| {
-        let (sample, inside) = probes.sample([x, 0.0, 0.0], up);
+    let at = |x: f32| {
+        let (sample, inside) = probes.sample(&mut Blocks::new(), [x, 0.0, 0.0], up);
         (sample.irradiance, inside)
     };
     // The smaller of two volumes of one level.
@@ -271,8 +273,8 @@ fn shadows_the_sun_by_its_channel_of_the_shadow_atlas() {
         (Some(0), 1.0 - 1.0 / 255.0),
         (None, 1.0),
     ] {
-        let mut probes = load(&mut source, &[whole()], channel);
-        let (sample, _) = probes.sample([0.0; 3], [0.0, 0.0, 1.0]);
+        let probes = load(&mut source, &[whole()], channel);
+        let (sample, _) = probes.sample(&mut Blocks::new(), [0.0; 3], [0.0, 0.0, 1.0]);
         assert!(
             (sample.sun - expected).abs() < 1e-4,
             "{channel:?} {}",
@@ -284,8 +286,16 @@ fn shadows_the_sun_by_its_channel_of_the_shadow_atlas() {
         SHADOWS.to_owned(),
         light_texture(20, [4, 4, 2], VOLUME, &bc7_block(2, 205).repeat(2)),
     );
-    let mut probes = load(&mut source, &[whole()], Some(2));
-    assert!((probes.sample([0.0; 3], [0.0, 0.0, 1.0]).0.sun - 1.0).abs() < f32::EPSILON);
+    let probes = load(&mut source, &[whole()], Some(2));
+    assert!(
+        (probes
+            .sample(&mut Blocks::new(), [0.0; 3], [0.0, 0.0, 1.0])
+            .0
+            .sun
+            - 1.0)
+            .abs()
+            < f32::EPSILON
+    );
 }
 
 #[test]
@@ -304,11 +314,11 @@ fn counts_volumes_that_cannot_be_read_and_stands_in_for_none() {
         broken("light_probe_size_x", Kv3Value::Integer(0)),
     ];
     let mut report = LightingReport::default();
-    let mut probes =
+    let probes =
         Probes::load(&mut source, &entities(&volumes), Some(0), &mut report).expect("probes");
     assert_eq!((report.probe_volumes, report.unread_probe_volumes), (0, 4));
     assert!(report.fallbacks.contains_key(&LightingFallback::Probes));
-    let (sample, inside) = probes.sample([0.0; 3], [0.0, 0.0, 1.0]);
+    let (sample, inside) = probes.sample(&mut Blocks::new(), [0.0; 3], [0.0, 0.0, 1.0]);
     assert_eq!(
         sample,
         Sample {
@@ -412,7 +422,7 @@ fn bakes_each_vertex_with_the_area_weighted_normal_of_its_faces() {
 
     // Faces up get +Z, faces down -Z; the probes are sampled off the surface.
     let mut source = source(atlas(1, |_, face| FACES[face]));
-    let mut probes = load(&mut source, &[volume([0.0; 3], [0; 3], [4, 4, 1])], None);
+    let probes = load(&mut source, &[volume([0.0; 3], [0; 3], [4, 4, 1])], None);
     for (triangle, face) in [([0, 1, 2], 2), ([0, 2, 1], 5)] {
         let mut batch = MapRenderBatch {
             material: String::new(),
@@ -429,7 +439,7 @@ fn bakes_each_vertex_with_the_area_weighted_normal_of_its_faces() {
             triangles: vec![triangle],
         };
         // All three corners stay inside the box when lifted off the surface.
-        assert_eq!(probes.bake(&mut batch), 0);
+        assert_eq!(probes.bake(&mut Blocks::new(), &mut batch), 0);
         let expected = encode(Sample {
             irradiance: colour(FACES[face]),
             sun: 1.0,
@@ -444,14 +454,14 @@ fn bakes_each_vertex_with_the_area_weighted_normal_of_its_faces() {
             .iter_mut()
             .for_each(|point| point[0] += 50.0);
         batch.light = BatchLight::Vertex(Vec::new());
-        assert_eq!(probes.bake(&mut batch), 3);
+        assert_eq!(probes.bake(&mut Blocks::new(), &mut batch), 3);
         // A lightmapped batch keeps its coordinates and gets the probe light
         // beside them.
         batch.light = BatchLight::Lightmap {
             coordinates: vec![[1, 2]; 3],
             light: Vec::new(),
         };
-        assert_eq!(probes.bake(&mut batch), 3);
+        assert_eq!(probes.bake(&mut Blocks::new(), &mut batch), 3);
         assert!(
             matches!(&batch.light, BatchLight::Lightmap { coordinates, light }
                 if *coordinates == vec![[1, 2]; 3] && light.len() == 3),
@@ -460,24 +470,24 @@ fn bakes_each_vertex_with_the_area_weighted_normal_of_its_faces() {
         );
         // A batch that is not lit is left alone.
         batch.light = BatchLight::None;
-        assert_eq!(probes.bake(&mut batch), 0);
+        assert_eq!(probes.bake(&mut Blocks::new(), &mut batch), 0);
         assert!(matches!(batch.light, BatchLight::None));
 
         // Without volumes nothing stands in for a lightmap: no probe light,
         // where a batch without one is lit by the fallback.
-        let mut none = Probes::new(None);
+        let none = Probes::new(None);
         batch.light = BatchLight::Lightmap {
             coordinates: vec![[1, 2]; 3],
             light: Vec::new(),
         };
-        assert_eq!(none.bake(&mut batch), 0);
+        assert_eq!(none.bake(&mut Blocks::new(), &mut batch), 0);
         assert!(
             matches!(&batch.light, BatchLight::Lightmap { light, .. } if *light == vec![[0; 4]; 3]),
             "{:?}",
             batch.light
         );
         batch.light = BatchLight::Vertex(Vec::new());
-        assert_eq!(none.bake(&mut batch), 0);
+        assert_eq!(none.bake(&mut Blocks::new(), &mut batch), 0);
         assert!(
             matches!(&batch.light, BatchLight::Vertex(light) if *light == vec![[90, 90, 90, 255]; 3]),
             "{:?}",

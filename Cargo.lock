@@ -7408,6 +7408,7 @@ dependencies = [
  "lz4_flex",
  "meshoptimizer-rs",
  "png",
+ "rayon",
  "same-file",
  "serde",
  "serde_json",

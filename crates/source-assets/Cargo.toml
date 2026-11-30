@@ -12,6 +12,7 @@ lz4_flex.workspace = true
 # Without the default `simd` feature the crate compiles no unsafe code.
 meshoptimizer-rs = { version = "0.2.20", default-features = false, features = ["std"] }
 png.workspace = true
+rayon.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 same-file.workspace = true

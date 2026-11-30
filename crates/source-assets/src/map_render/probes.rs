@@ -389,8 +389,23 @@ pub(super) struct Probes {
     irradiance: Vec<Atlas>,
     shadows: Vec<Atlas>,
     channel: Option<usize>,
-    irradiance_blocks: Cache<[f32; 3]>,
-    shadow_blocks: Cache<u8>,
+}
+
+/// The blocks of [`Probes`] that one sampler decoded last. Decoding gives the
+/// same texels whoever does it, so each thread keeps its own.
+#[derive(Debug)]
+pub(super) struct Blocks {
+    irradiance: Cache<[f32; 3]>,
+    shadow: Cache<u8>,
+}
+
+impl Blocks {
+    pub(super) fn new() -> Self {
+        Self {
+            irradiance: Cache::new(),
+            shadow: Cache::new(),
+        }
+    }
 }
 
 /// Light arriving at a surface.
@@ -408,8 +423,6 @@ impl Probes {
             irradiance: Vec::new(),
             shadows: Vec::new(),
             channel,
-            irradiance_blocks: Cache::new(),
-            shadow_blocks: Cache::new(),
         }
     }
 
@@ -534,7 +547,12 @@ impl Probes {
     /// The light at `point` on a surface facing `normal`, and whether a volume
     /// contains the point. Outside all of them the nearest one answers; volumes
     /// are not blended at their edges.
-    pub(super) fn sample(&mut self, point: [f32; 3], normal: [f32; 3]) -> (Sample, bool) {
+    pub(super) fn sample(
+        &self,
+        blocks: &mut Blocks,
+        point: [f32; 3],
+        normal: [f32; 3],
+    ) -> (Sample, bool) {
         let found = self.volumes.iter().find(|volume| volume.contains(point));
         let inside = found.is_some();
         let Some(volume) = found.or_else(|| {
@@ -596,11 +614,9 @@ impl Probes {
             for (axis, toward) in normal.into_iter().enumerate() {
                 let face = if toward >= 0.0 { axis } else { axis + 3 };
                 let address = atlas.address([texel[0], texel[1], texel[2] + face * face_depth]);
-                let value = self
-                    .irradiance_blocks
-                    .texel(volume.irradiance, address, || {
-                        decode_bc6h_block(atlas.block(address.0))
-                    });
+                let value = blocks.irradiance.texel(volume.irradiance, address, || {
+                    decode_bc6h_block(atlas.block(address.0))
+                });
                 let share = weight * toward * toward;
                 for (sum, value) in irradiance.iter_mut().zip(value) {
                     *sum += share * value;
@@ -609,7 +625,7 @@ impl Probes {
             if let (Some(shadow), Some(channel)) = (volume.shadow, self.channel) {
                 let atlas = &self.shadows[shadow];
                 let address = atlas.address(texel);
-                let value = self.shadow_blocks.texel(shadow, address, || {
+                let value = blocks.shadow.texel(shadow, address, || {
                     let mut texels = [0_u32; 16];
                     texture2ddecoder::decode_bc7_block(atlas.block(address.0), &mut texels);
                     // The words are BGRA.
@@ -629,7 +645,7 @@ impl Probes {
     /// Fill the per-vertex light of a lit batch, and say how many of its
     /// vertices lie outside every volume. Without volumes a lightmapped batch
     /// gets no probe light, so that its lightmap stands as it is.
-    pub(super) fn bake(&mut self, batch: &mut MapRenderBatch) -> u64 {
+    pub(super) fn bake(&self, blocks: &mut Blocks, batch: &mut MapRenderBatch) -> u64 {
         let light = match &mut batch.light {
             BatchLight::None => return 0,
             BatchLight::Lightmap { light, .. } if self.volumes.is_empty() => {
@@ -644,7 +660,7 @@ impl Probes {
             .zip(&batch.positions)
             .map(|(normal, &position)| {
                 let point = std::array::from_fn(|i| position[i] + PROBE_LIFT * normal[i]);
-                let (sample, inside) = self.sample(point, normal);
+                let (sample, inside) = self.sample(blocks, point, normal);
                 outside += u64::from(!inside && !self.volumes.is_empty());
                 encode(sample)
             })

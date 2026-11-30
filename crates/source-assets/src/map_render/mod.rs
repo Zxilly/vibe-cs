@@ -27,6 +27,8 @@ use std::{
     rc::Rc,
 };
 
+use rayon::prelude::*;
+
 use crate::{
     Kv3Value, Resource, Result, SkipReason, SourceAssetError, VpkArchive, decode_kv3,
     map_scene::{Blend, Lighting, LightmapImage, SceneBackdrop},
@@ -50,6 +52,7 @@ mod water_depth;
 
 use entities::Entity;
 use model::{Draw, Model, in_lowest_level};
+use probes::Blocks;
 pub(crate) use sky::SkyRender;
 use streams::{Override, Painted, Tally};
 
@@ -374,7 +377,7 @@ fn world(
         ..MapRenderReport::default()
     };
     let entities = entities::read(source, &world, &mut report)?;
-    let mut light = lighting::load(source, &world, &entities, &mut report.lighting)?;
+    let light = lighting::load(source, &world, &entities, &mut report.lighting)?;
     let mut assembler = Assembler {
         source,
         models: HashMap::new(),
@@ -392,8 +395,20 @@ fn world(
     let mut report = assembler.report;
     let mut batches = assembler.batches.into_values().collect::<Vec<_>>();
     water_depth::measure(&mut batches);
-    for batch in &mut batches {
-        let outside = light.probes.bake(batch);
+    // Rayon makes caches for every piece it splits the batches into: a few
+    // pieces a thread are enough to share the work.
+    let piece = batches
+        .len()
+        .div_ceil(4 * rayon::current_num_threads())
+        .max(1);
+    let outside = batches
+        .par_iter_mut()
+        .with_min_len(piece)
+        .map_init(Blocks::new, |blocks, batch| {
+            light.probes.bake(blocks, batch)
+        })
+        .collect::<Vec<_>>();
+    for (batch, outside) in batches.iter().zip(outside) {
         let vertices = batch.positions.len() as u64;
         let counts = &mut report.lighting;
         counts.outside_probe_vertices += outside;

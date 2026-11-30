@@ -199,6 +199,9 @@ impl MapSceneSources {
 pub struct Cs2AssetStore {
     installation_root: PathBuf,
     content_root: PathBuf,
+    /// Never read through: a store lives as long as the app, and the files it
+    /// held would stop the game from updating. Reads go through a copy from
+    /// [`Self::package`].
     package: Option<VpkArchive>,
     limits: VpkLimits,
 }
@@ -265,8 +268,10 @@ impl Cs2AssetStore {
         Ok(canonical)
     }
 
-    pub fn package(&self) -> Option<&VpkArchive> {
-        self.package.as_ref()
+    /// The shared game package, for one piece of work: it holds the files it
+    /// reads until it is dropped.
+    pub fn package(&self) -> Option<VpkArchive> {
+        self.package.clone()
     }
 
     /// What a map's scene is read from. The map's own package must exist; the
@@ -388,6 +393,7 @@ impl Cs2AssetStore {
     pub fn extract_radar_overview(&self, map_name: &str) -> Result<RadarOverview> {
         let location = self.locate_radar_overview(map_name)?;
         enforce_radar_aggregate_size(&location.resources, MAX_RADAR_OVERVIEW_BYTES)?;
+        let package = self.package();
         let mut resources = Vec::with_capacity(location.resources.len());
         let mut extracted_bytes = 0_u64;
         for descriptor in location.resources {
@@ -395,8 +401,7 @@ impl Cs2AssetStore {
                 RadarResourceOrigin::LooseFile { path } => {
                     self.read_loose_file(path, extracted_bytes, MAX_RADAR_OVERVIEW_BYTES)?
                 }
-                RadarResourceOrigin::VpkEntry { virtual_path, .. } => self
-                    .package
+                RadarResourceOrigin::VpkEntry { virtual_path, .. } => package
                     .as_ref()
                     .ok_or_else(|| SourceAssetError::EntryNotFound(virtual_path.clone()))?
                     .read(virtual_path)?,
@@ -818,6 +823,59 @@ mod tests {
                 .bytes,
             b"VTEXcompiled"
         );
+    }
+
+    /// A store lives as long as the app, and a game update must still be able
+    /// to replace the package files it has read: Windows refuses to move a
+    /// file over one that is open. A file nobody else holds opens exclusively.
+    #[cfg(windows)]
+    #[test]
+    fn holds_no_package_file_between_reads() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let installation = tempdir().expect("create installation root");
+        let content_root = installation.path().join("game/csgo");
+        fs::create_dir_all(&content_root).expect("create content root");
+        write_vpk(
+            &content_root.join("pak01_dir.vpk"),
+            &[
+                TestEntry::new(
+                    "resource/overviews/de_safe.txt",
+                    b"",
+                    b"\"pos_x\" \"100\"",
+                    TestLocation::Inline,
+                ),
+                TestEntry::new(
+                    "resource/overviews/de_safe_radar.dds",
+                    b"DDS ",
+                    b"radar",
+                    TestLocation::External(0),
+                ),
+            ],
+        );
+        let files = ["pak01_dir.vpk", "pak01_000.vpk"].map(|name| content_root.join(name));
+        let held = || {
+            files.iter().map(|file| {
+                fs::OpenOptions::new()
+                    .read(true)
+                    .share_mode(0)
+                    .open(file)
+                    .is_err()
+            })
+        };
+        let store = Cs2AssetStore::open(installation.path()).expect("open asset store");
+        let overview = store.extract_radar_overview("de_safe").expect("extract");
+        assert_eq!(overview.resources.len(), 2);
+        assert!(held().all(|held| !held), "the store still holds a file");
+
+        // A package that is still in use does hold them.
+        let package = store.package().expect("package");
+        package
+            .read("resource/overviews/de_safe.txt")
+            .expect("inline");
+        package
+            .read("resource/overviews/de_safe_radar.dds")
+            .expect("external");
+        assert!(held().all(|held| held));
     }
 
     #[test]

@@ -11,6 +11,8 @@
 //!
 //! Texture coordinates are only meaningful up to whole repeats: pieces far from
 //! the origin are moved back to keep their precision.
+use std::{num::NonZeroUsize, sync::OnceLock};
+
 use crate::{
     MapRender, MapRenderReport, MapSceneSources, Result, SkyPackage, SourceAssetError, VpkArchive,
     VtexMip, VtexMipChain, decode_vtex_atlas_chain, decode_vtex_mask_chain, decode_vtex_mip_chain,
@@ -100,15 +102,35 @@ pub fn build_map_scene(sources: &MapSceneSources) -> Result<MapScene> {
 
 /// [`build_map_scene`] for an artifact of at most `limit` bytes.
 fn build(sources: &MapSceneSources, limit: usize) -> Result<MapScene> {
-    let opened = Opened::new(sources)?;
-    let (packages, sky_packages) = opened.search_orders();
-    let render = map_render::assemble_packages(&packages, &sky_packages, &sources.map_name)?;
-    finish(
-        render,
-        &mut PackageTextures(&opened.texture_order()),
-        &sources.map_name,
-        limit,
-    )
+    threads().install(|| {
+        let opened = Opened::new(sources)?;
+        let (packages, sky_packages) = opened.search_orders();
+        let render = map_render::assemble_packages(&packages, &sky_packages, &sources.map_name)?;
+        finish(
+            render,
+            &PackageTextures(&opened.texture_order()),
+            &sources.map_name,
+            limit,
+        )
+    })
+}
+
+/// Most threads that builds read and bake on. Each one holds a texture or a
+/// probe cache at a time, so this bounds what they take on any machine; the
+/// disk limits reading well before.
+const BUILD_THREADS: usize = 8;
+
+/// The threads of every build, so that builds at once share them too.
+fn threads() -> &'static rayon::ThreadPool {
+    static THREADS: OnceLock<rayon::ThreadPool> = OnceLock::new();
+    THREADS.get_or_init(|| {
+        let available = std::thread::available_parallelism().map_or(1, NonZeroUsize::get);
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(available.min(BUILD_THREADS))
+            .thread_name(|index| format!("map scene {index}"))
+            .build()
+            .expect("start the threads of map scene builds")
+    })
 }
 
 /// The archives of a map's sources.
@@ -150,17 +172,18 @@ impl Opened {
     }
 }
 
-/// The installed textures a scene asks for, by source name.
-trait TextureSource {
+/// The installed textures a scene asks for, by source name. Several are asked
+/// for at once.
+trait TextureSource: Sync {
     /// `atlas` admits a texture that carries a sprite sheet.
-    fn color(&mut self, name: &str, max_edge: u32, atlas: bool) -> Result<VtexMipChain>;
-    fn mask(&mut self, name: &str, max_edge: u32) -> Result<Vec<VtexMip>>;
+    fn color(&self, name: &str, max_edge: u32, atlas: bool) -> Result<VtexMipChain>;
+    fn mask(&self, name: &str, max_edge: u32) -> Result<Vec<VtexMip>>;
 }
 
 struct PackageTextures<'a>(&'a [&'a VpkArchive]);
 
 impl TextureSource for PackageTextures<'_> {
-    fn color(&mut self, name: &str, max_edge: u32, atlas: bool) -> Result<VtexMipChain> {
+    fn color(&self, name: &str, max_edge: u32, atlas: bool) -> Result<VtexMipChain> {
         let bytes = read_compiled_resource(self.0, name)?;
         if atlas {
             decode_vtex_atlas_chain(&bytes, max_edge)
@@ -169,7 +192,7 @@ impl TextureSource for PackageTextures<'_> {
         }
     }
 
-    fn mask(&mut self, name: &str, max_edge: u32) -> Result<Vec<VtexMip>> {
+    fn mask(&self, name: &str, max_edge: u32) -> Result<Vec<VtexMip>> {
         decode_vtex_mask_chain(&read_compiled_resource(self.0, name)?, max_edge)
     }
 }
@@ -178,7 +201,7 @@ impl TextureSource for PackageTextures<'_> {
 /// be drawn, and encode the rest.
 fn finish(
     mut render: MapRender,
-    source: &mut impl TextureSource,
+    source: &impl TextureSource,
     map_name: &str,
     limit: usize,
 ) -> Result<MapScene> {

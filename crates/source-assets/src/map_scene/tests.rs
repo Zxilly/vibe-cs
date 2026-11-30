@@ -117,14 +117,14 @@ struct Textures {
 }
 
 impl TextureSource for Textures {
-    fn color(&mut self, name: &str, _: u32, _: bool) -> Result<VtexMipChain> {
+    fn color(&self, name: &str, _: u32, _: bool) -> Result<VtexMipChain> {
         self.colors
             .get(name)
             .cloned()
             .ok_or_else(|| SourceAssetError::EntryNotFound(name.to_owned()))
     }
 
-    fn mask(&mut self, name: &str, _: u32) -> Result<Vec<VtexMip>> {
+    fn mask(&self, name: &str, _: u32) -> Result<Vec<VtexMip>> {
         self.masks
             .get(name)
             .cloned()
@@ -192,7 +192,7 @@ fn render(batches: Vec<MapRenderBatch>) -> MapRender {
     }
 }
 
-fn encoded(batches: Vec<MapRenderBatch>, textures: &mut Textures) -> MapScene {
+fn encoded(batches: Vec<MapRenderBatch>, textures: &Textures) -> MapScene {
     finish(render(batches), textures, "test", MAP_SCENE_MAX_BYTES).expect("scene")
 }
 
@@ -845,7 +845,7 @@ fn quantisation_stays_within_half_a_step() {
         })
         .collect();
     let (positions, uvs) = (noisy.positions.clone(), noisy.uvs.clone());
-    let scene = encoded(vec![noisy], &mut Textures::default());
+    let scene = encoded(vec![noisy], &Textures::default());
     let decoded = Decoded::new(&scene.bytes);
     let [written] = decoded.manifest.batches.as_slice() else {
         panic!("one batch");
@@ -898,7 +898,7 @@ fn coplanar_vertices_of_different_batches_stay_coplanar() {
         ],
         vec![[0, 1, 2], [0, 2, 3]],
     );
-    let scene = encoded(vec![floor, decal], &mut Textures::default());
+    let scene = encoded(vec![floor, decal], &Textures::default());
     let decoded = Decoded::new(&scene.bytes);
     let [first, second] = decoded.manifest.batches.as_slice() else {
         panic!("two batches");
@@ -926,7 +926,7 @@ fn splits_batches_so_that_indices_fit_sixteen_bits() {
     let source = positions.clone();
     let scene = encoded(
         vec![batch("a", surface(), positions, triangles.clone())],
-        &mut Textures::default(),
+        &Textures::default(),
     );
     let decoded = Decoded::new(&scene.bytes);
     let batches = &decoded.manifest.batches;
@@ -991,7 +991,7 @@ fn moves_far_pieces_back_by_whole_repeats_and_sets_wide_ones_apart() {
     ];
     let mut pieces = batch("a", surface(), positions.clone(), soup(9));
     pieces.uvs.clone_from(&uvs);
-    let scene = encoded(vec![pieces], &mut Textures::default());
+    let scene = encoded(vec![pieces], &Textures::default());
     let decoded = Decoded::new(&scene.bytes);
     let [ordinary, wide] = decoded.manifest.batches.as_slice() else {
         panic!("ordinary and wide pieces apart");
@@ -1020,7 +1020,7 @@ fn moves_far_pieces_back_by_whole_repeats_and_sets_wide_ones_apart() {
         [2.0f32.powi(127), 1.0],
         [0.75, f32::INFINITY],
     ];
-    let scene = encoded(vec![junk], &mut Textures::default());
+    let scene = encoded(vec![junk], &Textures::default());
     let decoded = Decoded::new(&scene.bytes);
     let read = decoded.uvs(&decoded.manifest.batches[0]);
     for (read, want) in read.iter().zip([[0.0, 0.5], [0.0, 1.0], [0.75, 0.0]]) {
@@ -1041,7 +1041,7 @@ fn moves_far_pieces_back_by_whole_repeats_and_sets_wide_ones_apart() {
         };
         let mut far = batch("a", scaled, positions[6..].to_vec(), soup(3));
         far.uvs = uvs[6..].to_vec();
-        let scene = encoded(vec![far], &mut Textures::default());
+        let scene = encoded(vec![far], &Textures::default());
         let decoded = Decoded::new(&scene.bytes);
         let read = decoded.uvs(&decoded.manifest.batches[0]);
         for i in 0..2 {
@@ -1052,13 +1052,11 @@ fn moves_far_pieces_back_by_whole_repeats_and_sets_wide_ones_apart() {
 
 #[test]
 fn fails_an_artifact_over_the_limit() {
-    let size = encoded(fixture_batches(), &mut fixture_textures())
-        .bytes
-        .len();
+    let size = encoded(fixture_batches(), &fixture_textures()).bytes.len();
     let limited = |limit| {
         finish(
             render(fixture_batches()),
-            &mut fixture_textures(),
+            &fixture_textures(),
             "test",
             limit,
         )
@@ -1085,7 +1083,7 @@ fn bakes_material_and_instance_tint_into_one_srgb_colour() {
     let triangle = vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
     let mut one = batch("a", tinted, triangle.clone(), vec![[0, 1, 2]]);
     one.tints = vec![[255, 128, 0, 200]; 3];
-    let scene = encoded(vec![one], &mut Textures::default());
+    let scene = encoded(vec![one], &Textures::default());
     let decoded = Decoded::new(&scene.bytes);
     // 0.5 linear, then 1.0 * (0.5 + 0.5 * linear(128/255)), then nothing.
     assert_eq!(
@@ -1100,7 +1098,7 @@ fn bakes_material_and_instance_tint_into_one_srgb_colour() {
     let mut all = batch("a", surface(), corners, soup(768));
     all.tints = (0..=u8::MAX).flat_map(|byte| [[byte; 4]; 3]).collect();
     let expected = all.tints.clone();
-    let scene = encoded(vec![all], &mut Textures::default());
+    let scene = encoded(vec![all], &Textures::default());
     let decoded = Decoded::new(&scene.bytes);
     assert_eq!(decoded.tints(&decoded.manifest.batches[0]), expected);
 }
@@ -1110,7 +1108,7 @@ fn leaves_out_tints_and_masks_of_untinted_surfaces() {
     let mut batches = fixture_batches();
     batches.truncate(1);
     batches[0].tints = vec![[255; 4]; 5];
-    let scene = encoded(batches, &mut fixture_textures());
+    let scene = encoded(batches, &fixture_textures());
     let decoded = Decoded::new(&scene.bytes);
     assert_eq!(decoded.manifest.batches[0].tints, None);
     assert_eq!(decoded.manifest.materials[0].tint_mask, None);
@@ -1133,7 +1131,7 @@ fn shares_one_copy_of_a_texture_and_of_an_equal_material() {
         ("c", textured.clone()),
     ]
     .map(|(name, surface)| batch(name, surface, vec![[0.0; 3]; 3], vec![[0, 1, 2]]));
-    let scene = encoded(batches.into(), &mut fixture_textures());
+    let scene = encoded(batches.into(), &fixture_textures());
     let decoded = Decoded::new(&scene.bytes);
     assert_eq!(decoded.manifest.textures.len(), 1);
     assert_eq!(decoded.manifest.materials.len(), 2);
@@ -1163,7 +1161,7 @@ fn counts_an_unreadable_colour_texture_as_a_missing_surface() {
                 sheet("good", None, drawn),
                 sheet("materials/broken.vmat", Some("gone.vtex"), 1),
             ]),
-            &mut Textures::default(),
+            &Textures::default(),
             "test",
             MAP_SCENE_MAX_BYTES,
         )
@@ -1220,7 +1218,7 @@ fn counts_every_cause_of_a_hole_but_no_intended_omission() {
 fn keeps_a_surface_whose_tint_mask_cannot_be_read() {
     let mut textures = fixture_textures();
     textures.masks.clear();
-    let scene = encoded(fixture_batches(), &mut textures);
+    let scene = encoded(fixture_batches(), &textures);
     assert_eq!(
         scene.report.unread_tint_masks,
         ["fixture/grate_mask.vtex".to_owned()]
@@ -1234,25 +1232,65 @@ fn keeps_a_surface_whose_tint_mask_cannot_be_read() {
 fn does_not_conclude_anything_from_a_disk_failure() {
     struct Failing;
     impl TextureSource for Failing {
-        fn color(&mut self, name: &str, _: u32, _: bool) -> Result<VtexMipChain> {
+        fn color(&self, name: &str, _: u32, _: bool) -> Result<VtexMipChain> {
             Err(SourceAssetError::io(
                 name,
                 std::io::ErrorKind::TimedOut.into(),
             ))
         }
-        fn mask(&mut self, name: &str, edge: u32) -> Result<Vec<VtexMip>> {
+        fn mask(&self, name: &str, edge: u32) -> Result<Vec<VtexMip>> {
             self.color(name, edge, false).map(|chain| chain.mips)
         }
     }
     assert!(matches!(
         finish(
             render(fixture_batches()),
-            &mut Failing,
+            &Failing,
             "test",
             MAP_SCENE_MAX_BYTES
         ),
         Err(SourceAssetError::Io { .. })
     ));
+}
+
+/// Textures are read at once, but the failure reported is the first in their
+/// order, whichever thread met it first.
+#[test]
+fn reports_the_first_package_fault_in_texture_order() {
+    struct Failing;
+    impl TextureSource for Failing {
+        fn color(&self, name: &str, _: u32, _: bool) -> Result<VtexMipChain> {
+            let index = name[1..].parse::<usize>().expect("numbered");
+            Err(match index {
+                // Not a fault of the package: the build goes on past them.
+                ..40 => SourceAssetError::EntryNotFound(name.to_owned()),
+                _ if index % 3 == 0 => SourceAssetError::CrcMismatch {
+                    path: name.to_owned(),
+                    expected: 0,
+                    actual: 1,
+                },
+                _ => SourceAssetError::io(name, std::io::ErrorKind::TimedOut.into()),
+            })
+        }
+        fn mask(&self, name: &str, edge: u32) -> Result<Vec<VtexMip>> {
+            self.color(name, edge, false).map(|chain| chain.mips)
+        }
+    }
+    let batches = || {
+        (0..300)
+            .map(|index| {
+                let texture = format!("t{index:03}");
+                sheet(&format!("m{index:03}"), Some(&texture), 1)
+            })
+            .collect()
+    };
+    for _ in 0..20 {
+        match finish(render(batches()), &Failing, "test", MAP_SCENE_MAX_BYTES) {
+            Err(SourceAssetError::Io { path, .. }) => assert_eq!(path, PathBuf::from("t040")),
+            Err(error) => panic!("not the first fault: {error}"),
+            Ok(_) => panic!("built over package faults"),
+        }
+    }
 }
 
 /// A cached hole would outlive the repair: the key does not cover the numbered
@@ -1278,7 +1316,7 @@ fn does_not_conclude_anything_from_a_damaged_archive() {
                 sheet("good", None, 19),
                 sheet("a", Some("materials/a.vtex"), 1),
             ]),
-            &mut PackageTextures(&[&archive]),
+            &PackageTextures(&[&archive]),
             "test",
             MAP_SCENE_MAX_BYTES,
         )
@@ -1482,7 +1520,7 @@ fn moves_pieces_only_by_shifts_that_every_blend_transform_hides() {
         };
         let mut one = batch("a", blended, vec![[0.0; 3]; 3], vec![[0, 1, 2]]);
         one.uvs = far.to_vec();
-        let scene = encoded(vec![one], &mut fixture_textures());
+        let scene = encoded(vec![one], &fixture_textures());
         let decoded = Decoded::new(&scene.bytes);
         decoded.uvs(&decoded.manifest.batches[0])
     };
@@ -1526,7 +1564,7 @@ fn pieces_that_cannot_move_do_not_coarsen_each_other() {
     let mut one = batch("a", blended, vec![[0.0; 3]; 6], vec![[0, 1, 2], [3, 4, 5]]);
     one.uvs = [piece(500.0), piece(9000.0)].concat();
     let source = one.uvs.clone();
-    let scene = encoded(vec![one], &mut fixture_textures());
+    let scene = encoded(vec![one], &fixture_textures());
     let decoded = Decoded::new(&scene.bytes);
     assert_eq!(decoded.manifest.batches.len(), 2);
     let read = decoded
@@ -1569,7 +1607,7 @@ fn moves_each_coordinate_set_on_its_own_and_never_an_atlas() {
     };
     let mut atlas = batch("b", animated, vec![[0.0; 3]; 3], vec![[0, 1, 2]]);
     atlas.uvs = far.to_vec();
-    let scene = encoded(vec![one, atlas], &mut fixture_textures());
+    let scene = encoded(vec![one, atlas], &fixture_textures());
     let decoded = Decoded::new(&scene.bytes);
     let [one, atlas] = decoded.manifest.batches.as_slice() else {
         panic!("two batches");
@@ -1597,7 +1635,7 @@ fn leaves_out_weights_and_paint_of_chunks_that_have_none() {
     painted.colors = vec![[255; 4]; vertices];
     painted.paint[vertices - 1] = [9, 8, 7, 6];
     painted.colors[vertices - 2] = [1, 2, 3, 4];
-    let scene = encoded(vec![painted], &mut Textures::default());
+    let scene = encoded(vec![painted], &Textures::default());
     let decoded = Decoded::new(&scene.bytes);
     let [plain, last] = decoded.manifest.batches.as_slice() else {
         panic!("two chunks");
@@ -1711,12 +1749,12 @@ fn height_batch() -> MapRenderBatch {
 
 #[test]
 fn makes_colour_matrices_from_the_layer_textures() {
-    let mut textures = with_colors(&[
+    let textures = with_colors(&[
         "fixture/ground.vtex",
         "fixture/rock.vtex",
         "fixture/height.vtex",
     ]);
-    let scene = encoded(vec![height_batch()], &mut textures);
+    let scene = encoded(vec![height_batch()], &textures);
     assert_eq!(scene.report.unread_layer_textures, [] as [String; 0]);
     let decoded = Decoded::new(&scene.bytes);
     let material = &decoded.manifest.materials[0];
@@ -1741,8 +1779,8 @@ fn makes_colour_matrices_from_the_layer_textures() {
 
 #[test]
 fn a_blend_lacking_a_further_texture_shows_its_first_layer() {
-    let mut textures = with_colors(&["fixture/ground.vtex", "fixture/rock.vtex"]);
-    let scene = encoded(vec![height_batch()], &mut textures);
+    let textures = with_colors(&["fixture/ground.vtex", "fixture/rock.vtex"]);
+    let scene = encoded(vec![height_batch()], &textures);
     assert_eq!(scene.report.unread_layer_textures, ["fixture/height.vtex"]);
     let decoded = Decoded::new(&scene.bytes);
     let material = &decoded.manifest.materials[0];
@@ -1770,8 +1808,8 @@ fn water_needs_its_waves_but_not_its_debris() {
         };
         batch("water", surface, vec![[0.0; 3]; 3], vec![[0, 1, 2]])
     };
-    let mut textures = with_colors(&["fixture/waves.vtex"]);
-    let scene = encoded(vec![water_batch()], &mut textures);
+    let textures = with_colors(&["fixture/waves.vtex"]);
+    let scene = encoded(vec![water_batch()], &textures);
     assert_eq!(scene.report.unread_layer_textures, ["fixture/debris.vtex"]);
     let decoded = Decoded::new(&scene.bytes);
     let material = &decoded.manifest.materials[0];
@@ -1786,7 +1824,7 @@ fn water_needs_its_waves_but_not_its_debris() {
     // Six other triangles are too few to let one go missing.
     let error = finish(
         render(batches),
-        &mut fixture_textures(),
+        &fixture_textures(),
         "test",
         MAP_SCENE_MAX_BYTES,
     )
@@ -1799,18 +1837,24 @@ fn reads_a_single_channel_blend_mask_and_admits_sheets_only_for_atlases() {
     /// Serves a sheet to whoever asks for one, and the mask only as a mask.
     struct Sheets {
         inner: Textures,
-        asked: Vec<(String, u32, bool)>,
+        asked: std::sync::Mutex<Vec<(String, u32, bool)>>,
     }
     impl TextureSource for Sheets {
-        fn color(&mut self, name: &str, edge: u32, atlas: bool) -> Result<VtexMipChain> {
-            self.asked.push((name.to_owned(), edge, atlas));
+        fn color(&self, name: &str, edge: u32, atlas: bool) -> Result<VtexMipChain> {
+            self.asked
+                .lock()
+                .unwrap()
+                .push((name.to_owned(), edge, atlas));
             if name.ends_with("blend_mask.vtex") {
                 return Err(SourceAssetError::UnsupportedCompiledTextureFormat(27));
             }
             self.inner.color(name, edge, atlas)
         }
-        fn mask(&mut self, name: &str, edge: u32) -> Result<Vec<VtexMip>> {
-            self.asked.push((name.to_owned(), edge, false));
+        fn mask(&self, name: &str, edge: u32) -> Result<Vec<VtexMip>> {
+            self.asked
+                .lock()
+                .unwrap()
+                .push((name.to_owned(), edge, false));
             self.inner.mask(name, edge)
         }
     }
@@ -1818,9 +1862,9 @@ fn reads_a_single_channel_blend_mask_and_admits_sheets_only_for_atlases() {
     inner
         .masks
         .insert("fixture/blend_mask.vtex", vec![mip(4, 4, vec![7; 16])]);
-    let mut source = Sheets {
+    let source = Sheets {
         inner,
-        asked: Vec::new(),
+        asked: std::sync::Mutex::default(),
     };
     let blended = SurfaceMaterial {
         color_texture: Some("fixture/ground.vtex".to_owned()),
@@ -1844,7 +1888,7 @@ fn reads_a_single_channel_blend_mask_and_admits_sheets_only_for_atlases() {
             triangle("blend", blended),
             triangle("flame", animated),
         ]),
-        &mut source,
+        &source,
         "test",
         MAP_SCENE_MAX_BYTES,
     )
@@ -1867,11 +1911,11 @@ fn reads_a_single_channel_blend_mask_and_admits_sheets_only_for_atlases() {
         ("fixture/rock.vtex", 512, false),
         ("fixture/blend_mask.vtex", 256, false),
     ] {
-        let found = source
-            .asked
+        let asked = source.asked.lock().unwrap();
+        let found = asked
             .iter()
             .any(|(name, edge, atlas)| (name.as_str(), *edge, *atlas) == expected);
-        assert!(found, "{expected:?} {:?}", source.asked);
+        assert!(found, "{expected:?} {asked:?}");
     }
 }
 
@@ -1913,10 +1957,10 @@ fn with_skies(map: Vec<MapRenderBatch>, sky: Vec<MapRenderBatch>) -> MapRender {
 fn ships_the_skybox_on_its_own_grid_with_shared_textures() {
     let near = quad("a", panel("panel"), 0.0, 0.0);
     let far = quad("a", panel("panel"), 5000.0, 0.0);
-    let mut textures = with_colors(&["panel"]);
+    let textures = with_colors(&["panel"]);
     let scene = finish(
         with_skies(vec![near], vec![far]),
-        &mut textures,
+        &textures,
         "test",
         MAP_SCENE_MAX_BYTES,
     )
@@ -1939,10 +1983,10 @@ fn leaves_out_a_skybox_that_would_have_holes() {
     let near = quad("a", panel("panel"), 0.0, 0.0);
     // Its only texture is not installed.
     let far = quad("b", panel("gone"), 0.0, 0.0);
-    let mut textures = with_colors(&["panel"]);
+    let textures = with_colors(&["panel"]);
     let scene = finish(
         with_skies(vec![near], vec![far]),
-        &mut textures,
+        &textures,
         "test",
         MAP_SCENE_MAX_BYTES,
     )

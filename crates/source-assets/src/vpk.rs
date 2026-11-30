@@ -1,8 +1,9 @@
 use std::{
     collections::BTreeMap,
     fs::{self, File},
-    io::{Read, Seek, SeekFrom},
+    io,
     path::{Path, PathBuf},
+    sync::{Arc, Mutex, PoisonError},
 };
 
 use crate::{Result, SourceAssetError};
@@ -95,8 +96,93 @@ impl VpkEntry {
     }
 }
 
+/// A package file held open for positional reads, which several threads may
+/// make at once. On a shared folder each open is a round trip that costs
+/// far more than a read, so an archive opens each of its files once.
 #[derive(Debug)]
-pub struct VpkArchive {
+struct BackingFile {
+    path: PathBuf,
+    file: File,
+    /// As found on opening; a file that shrinks later fails its reads.
+    length: u64,
+}
+
+impl BackingFile {
+    fn open(path: PathBuf) -> Result<Self> {
+        let file = File::open(&path).map_err(|error| SourceAssetError::io(&path, error))?;
+        let length = file
+            .metadata()
+            .map_err(|error| SourceAssetError::io(&path, error))?
+            .len();
+        Ok(Self { path, file, length })
+    }
+
+    /// Fill `buffer` from `offset` on; a file that ends first is
+    /// [`io::ErrorKind::UnexpectedEof`].
+    fn read_exact_at(&self, mut buffer: &mut [u8], mut offset: u64) -> io::Result<()> {
+        while !buffer.is_empty() {
+            match read_at(&self.file, buffer, offset) {
+                Ok(0) => return Err(io::ErrorKind::UnexpectedEof.into()),
+                Ok(read) => {
+                    buffer = &mut buffer[read..];
+                    offset += read as u64;
+                }
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(())
+    }
+
+    /// That the body of `entry`, from `start` on, lies inside the file. Done
+    /// before anything is allocated for it.
+    fn check_body(&self, start: u64, entry: &VpkEntry) -> Result<()> {
+        let end = start
+            .checked_add(entry.data_length)
+            .ok_or(SourceAssetError::ArithmeticOverflow("entry data range"))?;
+        if end > self.length {
+            return Err(SourceAssetError::EntryOutOfBounds {
+                path: entry.path.clone(),
+            });
+        }
+        Ok(())
+    }
+
+    /// Bytes of `entry`'s checked body from `start` on. A file that has shrunk
+    /// since it was opened puts them out of bounds.
+    fn read_entry(&self, buffer: &mut [u8], start: u64, entry: &VpkEntry) -> Result<()> {
+        self.read_exact_at(buffer, start).map_err(|error| {
+            if error.kind() == io::ErrorKind::UnexpectedEof {
+                SourceAssetError::EntryOutOfBounds {
+                    path: entry.path.clone(),
+                }
+            } else {
+                SourceAssetError::io(&self.path, error)
+            }
+        })
+    }
+}
+
+#[cfg(unix)]
+fn read_at(file: &File, buffer: &mut [u8], offset: u64) -> io::Result<usize> {
+    std::os::unix::fs::FileExt::read_at(file, buffer, offset)
+}
+
+/// The handle's cursor moves too, which no read here relies on.
+#[cfg(windows)]
+fn read_at(file: &File, buffer: &mut [u8], offset: u64) -> io::Result<usize> {
+    std::os::windows::fs::FileExt::seek_read(file, buffer, offset)
+}
+
+/// A file of a package, opened when an entry is first read from it and held
+/// until the archive is dropped.
+type FileSlot = Mutex<Option<Arc<BackingFile>>>;
+
+/// What the directory of a package says, which copies of its archive share.
+#[derive(Debug)]
+struct Tree {
+    /// The file holding the tree and the inline data; for a nested package,
+    /// the file of the package it is stored in.
     directory_path: PathBuf,
     directory_root: PathBuf,
     archive_prefix: String,
@@ -104,6 +190,25 @@ pub struct VpkArchive {
     data_section_offset: u64,
     entries: BTreeMap<String, VpkEntry>,
     limits: VpkLimits,
+}
+
+/// A package, which holds every file it has read from until it is dropped:
+/// one that lives long keeps files open that an update of the game must
+/// replace.
+#[derive(Debug)]
+pub struct VpkArchive {
+    tree: Arc<Tree>,
+    directory: FileSlot,
+    /// By archive index, up to the largest that an entry names.
+    archives: Box<[FileSlot]>,
+}
+
+/// The copy shares the parsed directory but opens files of its own, which go
+/// when it does.
+impl Clone for VpkArchive {
+    fn clone(&self) -> Self {
+        Self::holding_nothing(Arc::clone(&self.tree), self.archives.len())
+    }
 }
 
 impl VpkArchive {
@@ -115,10 +220,16 @@ impl VpkArchive {
         let requested_path = path.as_ref().to_path_buf();
         let directory_path = fs::canonicalize(&requested_path)
             .map_err(|error| SourceAssetError::io(&requested_path, error))?;
-        let file_length = fs::metadata(&directory_path)
-            .map_err(|error| SourceAssetError::io(&directory_path, error))?
-            .len();
-        Self::read_directory(directory_path, 0, file_length, limits)
+        let directory = BackingFile::open(directory_path)?;
+        Self::read_directory(&directory, 0, directory.length, limits)
+    }
+
+    fn holding_nothing(tree: Arc<Tree>, archives: usize) -> Self {
+        Self {
+            tree,
+            directory: Mutex::new(None),
+            archives: (0..archives).map(|_| Mutex::new(None)).collect(),
+        }
     }
 
     /// A package stored whole as an entry of this one, as addons hold their 3D
@@ -128,25 +239,20 @@ impl VpkArchive {
         let Some(entry) = self.entry(virtual_path)? else {
             return Ok(None);
         };
-        let (source, start) = self.location(entry)?;
-        let length = fs::metadata(&source)
-            .map_err(|error| SourceAssetError::io(&source, error))?
-            .len();
         // Preloaded bytes would split the package in two.
-        if !entry.preload.is_empty()
-            || start
-                .checked_add(entry.data_length)
-                .is_none_or(|end| end > length)
-        {
+        if !entry.preload.is_empty() {
             return Err(SourceAssetError::EntryOutOfBounds {
                 path: entry.path.clone(),
             });
         }
+        let (source, start) = self.location(entry)?;
+        source.check_body(start, entry)?;
         // The tree inside has no checksum of its own: damage to it would read
         // as entries that were never there.
         verify_body(&source, start, entry)?;
-        let nested = Self::read_directory(source, start, entry.data_length, self.limits)?;
+        let nested = Self::read_directory(&source, start, entry.data_length, self.tree.limits)?;
         if nested
+            .tree
             .entries
             .values()
             .any(|entry| entry.archive != VpkArchiveLocation::Inline)
@@ -159,45 +265,44 @@ impl VpkArchive {
         Ok(Some(nested))
     }
 
-    /// The package that occupies `file_length` bytes of `directory_path` from
-    /// `start` on.
+    /// The package that occupies `file_length` bytes of `directory` from
+    /// `start` on. It holds none of its files yet.
     fn read_directory(
-        directory_path: PathBuf,
+        directory: &BackingFile,
         start: u64,
         file_length: u64,
         limits: VpkLimits,
     ) -> Result<Self> {
+        let directory_path = &directory.path;
         let directory_root = directory_path
             .parent()
-            .ok_or_else(|| invalid_input(&directory_path, "VPK path has no parent directory"))?
+            .ok_or_else(|| invalid_input(directory_path, "VPK path has no parent directory"))?
             .to_path_buf();
-        let archive_prefix = directory_archive_prefix(&directory_path)?;
+        let archive_prefix = directory_archive_prefix(directory_path)?;
+        let failed = |error| SourceAssetError::io(directory_path, error);
 
-        let mut file = File::open(&directory_path)
-            .map_err(|error| SourceAssetError::io(&directory_path, error))?;
-        file.seek(SeekFrom::Start(start))
-            .map_err(|error| SourceAssetError::io(&directory_path, error))?;
         if file_length < VPK_V2_HEADER_SIZE {
             return Err(SourceAssetError::InvalidVpkLength {
-                path: directory_path,
+                path: directory_path.clone(),
                 declared: VPK_V2_HEADER_SIZE,
                 actual: file_length,
             });
         }
 
         let mut raw_header = [0_u8; VPK_V2_HEADER_LENGTH];
-        file.read_exact(&mut raw_header)
-            .map_err(|error| SourceAssetError::io(&directory_path, error))?;
+        directory
+            .read_exact_at(&mut raw_header, start)
+            .map_err(failed)?;
         let signature = read_header_u32(&raw_header, 0);
         if signature != VPK_SIGNATURE {
             return Err(SourceAssetError::InvalidVpkSignature {
-                path: directory_path,
+                path: directory_path.clone(),
             });
         }
         let version = read_header_u32(&raw_header, 4);
         if version != VPK_VERSION_2 {
             return Err(SourceAssetError::UnsupportedVpkVersion {
-                path: directory_path,
+                path: directory_path.clone(),
                 version,
             });
         }
@@ -229,7 +334,7 @@ impl VpkArchive {
         })?;
         if declared_length > file_length {
             return Err(SourceAssetError::InvalidVpkLength {
-                path: directory_path,
+                path: directory_path.clone(),
                 declared: declared_length,
                 actual: file_length,
             });
@@ -243,53 +348,64 @@ impl VpkArchive {
         let tree_length = usize::try_from(header.tree_size)
             .map_err(|_| SourceAssetError::ArithmeticOverflow("directory tree allocation"))?;
         let mut tree = vec![0_u8; tree_length];
-        file.read_exact(&mut tree)
-            .map_err(|error| SourceAssetError::io(&directory_path, error))?;
+        directory
+            .read_exact_at(&mut tree, start + VPK_V2_HEADER_SIZE)
+            .map_err(failed)?;
         let entries = parse_directory_tree(&tree, header.file_data_section_size, limits)?;
         let data_section_offset = VPK_V2_HEADER_SIZE
             .checked_add(u64::from(header.tree_size))
             .and_then(|offset| offset.checked_add(start))
             .ok_or(SourceAssetError::ArithmeticOverflow("inline data offset"))?;
+        let archives = entries
+            .values()
+            .filter_map(|entry| match entry.archive {
+                VpkArchiveLocation::External(index) => Some(usize::from(index) + 1),
+                VpkArchiveLocation::Inline => None,
+            })
+            .max()
+            .unwrap_or(0);
 
-        Ok(Self {
-            directory_path,
+        let tree = Tree {
+            directory_path: directory_path.clone(),
             directory_root,
             archive_prefix,
             header,
             data_section_offset,
             entries,
             limits,
-        })
+        };
+        Ok(Self::holding_nothing(Arc::new(tree), archives))
     }
 
     pub fn directory_path(&self) -> &Path {
-        &self.directory_path
+        &self.tree.directory_path
     }
 
-    pub const fn header(&self) -> VpkHeader {
-        self.header
+    pub fn header(&self) -> VpkHeader {
+        self.tree.header
     }
 
     pub fn len(&self) -> usize {
-        self.entries.len()
+        self.tree.entries.len()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.entries.is_empty()
+        self.tree.entries.is_empty()
     }
 
     pub fn entries(&self) -> impl ExactSizeIterator<Item = &VpkEntry> {
-        self.entries.values()
+        self.tree.entries.values()
     }
 
     pub fn entry(&self, virtual_path: &str) -> Result<Option<&VpkEntry>> {
-        let key = normalize_virtual_path(virtual_path, self.limits.max_path_length)?;
-        Ok(self.entries.get(&key))
+        let key = normalize_virtual_path(virtual_path, self.tree.limits.max_path_length)?;
+        Ok(self.tree.entries.get(&key))
     }
 
     pub fn read(&self, virtual_path: &str) -> Result<Vec<u8>> {
-        let key = normalize_virtual_path(virtual_path, self.limits.max_path_length)?;
+        let key = normalize_virtual_path(virtual_path, self.tree.limits.max_path_length)?;
         let entry = self
+            .tree
             .entries
             .get(&key)
             .ok_or_else(|| SourceAssetError::EntryNotFound(key.clone()))?;
@@ -297,31 +413,19 @@ impl VpkArchive {
     }
 
     fn read_validated_entry(&self, entry: &VpkEntry) -> Result<Vec<u8>> {
-        enforce_limit("VPK entry", entry.total_size(), self.limits.max_entry_size)?;
+        enforce_limit(
+            "VPK entry",
+            entry.total_size(),
+            self.tree.limits.max_entry_size,
+        )?;
         let capacity = usize::try_from(entry.total_size())
             .map_err(|_| SourceAssetError::ArithmeticOverflow("entry allocation"))?;
         let mut data = Vec::with_capacity(capacity);
         data.extend_from_slice(&entry.preload);
 
         if entry.data_length > 0 {
-            let (source_path, source_offset) = self.location(entry)?;
-            let mut source = File::open(&source_path)
-                .map_err(|error| SourceAssetError::io(&source_path, error))?;
-            let source_length = source
-                .metadata()
-                .map_err(|error| SourceAssetError::io(&source_path, error))?
-                .len();
-            let source_end = source_offset
-                .checked_add(entry.data_length)
-                .ok_or(SourceAssetError::ArithmeticOverflow("entry data range"))?;
-            if source_end > source_length {
-                return Err(SourceAssetError::EntryOutOfBounds {
-                    path: entry.path.clone(),
-                });
-            }
-            source
-                .seek(SeekFrom::Start(source_offset))
-                .map_err(|error| SourceAssetError::io(&source_path, error))?;
+            let (source, source_offset) = self.location(entry)?;
+            source.check_body(source_offset, entry)?;
             let body_length = usize::try_from(entry.data_length)
                 .map_err(|_| SourceAssetError::ArithmeticOverflow("entry body allocation"))?;
             let body_start = data.len();
@@ -331,9 +435,7 @@ impl VpkArchive {
                     .ok_or(SourceAssetError::ArithmeticOverflow("entry allocation"))?,
                 0,
             );
-            source
-                .read_exact(&mut data[body_start..])
-                .map_err(|error| SourceAssetError::io(&source_path, error))?;
+            source.read_entry(&mut data[body_start..], source_offset, entry)?;
         }
 
         let actual = crc32fast::hash(&data);
@@ -348,50 +450,59 @@ impl VpkArchive {
     }
 
     /// The file that holds an entry's bytes, and where they start in it.
-    fn location(&self, entry: &VpkEntry) -> Result<(PathBuf, u64)> {
+    fn location(&self, entry: &VpkEntry) -> Result<(Arc<BackingFile>, u64)> {
+        let tree = &*self.tree;
         Ok(match entry.archive {
             VpkArchiveLocation::Inline => (
-                self.directory_path.clone(),
-                self.data_section_offset
+                held(&self.directory, || Ok(tree.directory_path.clone()))?,
+                tree.data_section_offset
                     .checked_add(entry.offset)
                     .ok_or(SourceAssetError::ArithmeticOverflow("inline entry offset"))?,
             ),
-            VpkArchiveLocation::External(index) => (
-                self.external_archive_path(index, &entry.path)?,
-                entry.offset,
-            ),
+            VpkArchiveLocation::External(index) => {
+                let archive = held(&self.archives[usize::from(index)], || {
+                    let candidate = tree
+                        .directory_root
+                        .join(format!("{}_{index:03}.vpk", tree.archive_prefix));
+                    let canonical = fs::canonicalize(&candidate)
+                        .map_err(|error| SourceAssetError::io(&candidate, error))?;
+                    if canonical.parent() != Some(tree.directory_root.as_path()) {
+                        return Err(SourceAssetError::ArchiveOutsideDirectory {
+                            entry: entry.path.clone(),
+                        });
+                    }
+                    Ok(canonical)
+                })?;
+                (archive, entry.offset)
+            }
         })
-    }
-
-    fn external_archive_path(&self, index: u16, entry: &str) -> Result<PathBuf> {
-        let candidate = self
-            .directory_root
-            .join(format!("{}_{index:03}.vpk", self.archive_prefix));
-        let canonical = fs::canonicalize(&candidate)
-            .map_err(|error| SourceAssetError::io(&candidate, error))?;
-        if canonical.parent() != Some(self.directory_root.as_path()) {
-            return Err(SourceAssetError::ArchiveOutsideDirectory {
-                entry: entry.to_owned(),
-            });
-        }
-        Ok(canonical)
     }
 }
 
+/// The file of `slot`, opened at `path` if it is not yet. Only reads of the
+/// same file wait for its opening.
+fn held(slot: &FileSlot, path: impl FnOnce() -> Result<PathBuf>) -> Result<Arc<BackingFile>> {
+    let mut slot = slot.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(file) = &*slot {
+        return Ok(Arc::clone(file));
+    }
+    let file = Arc::new(BackingFile::open(path()?)?);
+    *slot = Some(Arc::clone(&file));
+    Ok(file)
+}
+
 /// Check the CRC of an entry without preload, whose bytes start at `start` of
-/// `path`, without holding them all.
-fn verify_body(path: &Path, start: u64, entry: &VpkEntry) -> Result<()> {
-    let failed = |error| SourceAssetError::io(path, error);
-    let mut file = File::open(path).map_err(failed)?;
-    file.seek(SeekFrom::Start(start)).map_err(failed)?;
+/// `file`, without holding them all.
+fn verify_body(file: &BackingFile, start: u64, entry: &VpkEntry) -> Result<()> {
     let mut hash = crc32fast::Hasher::new();
     let mut chunk = vec![0; 1 << 20];
-    let mut left = entry.data_length;
-    while left > 0 {
+    let mut done = 0;
+    while done < entry.data_length {
+        let left = entry.data_length - done;
         let length = usize::try_from(left).map_or(chunk.len(), |left| left.min(chunk.len()));
-        file.read_exact(&mut chunk[..length]).map_err(failed)?;
+        file.read_entry(&mut chunk[..length], start + done, entry)?;
         hash.update(&chunk[..length]);
-        left -= length as u64;
+        done += length as u64;
     }
     let actual = hash.finalize();
     if actual != entry.crc32 {
@@ -924,6 +1035,104 @@ mod tests {
             .expect("truncate chunk");
         assert!(matches!(
             archive.read("resource/overviews/de_safe.txt"),
+            Err(SourceAssetError::EntryOutOfBounds { .. })
+        ));
+    }
+
+    #[test]
+    fn reads_entries_from_many_threads_through_the_held_files() {
+        let directory = tempdir().expect("create temp directory");
+        let vpk_path = directory.path().join("pak01_dir.vpk");
+        let contents = (0..48_usize)
+            .map(|index| {
+                let body = (0..1_000 + index * 37)
+                    .map(|byte| u8::try_from((byte * 7 + index) % 251).expect("below 251"))
+                    .collect::<Vec<_>>();
+                let location = match index % 3 {
+                    0 => TestLocation::Inline,
+                    1 => TestLocation::External(0),
+                    _ => TestLocation::External(1),
+                };
+                (format!("data/entry_{index}.bin"), body, location)
+            })
+            .collect::<Vec<_>>();
+        let entries = contents
+            .iter()
+            .enumerate()
+            .map(|(index, (path, body, location))| {
+                // Every other entry starts in the tree.
+                let split = if index % 2 == 0 { 0 } else { 16 };
+                TestEntry::new(path, &body[..split], &body[split..], *location)
+            })
+            .collect::<Vec<_>>();
+        write_vpk(&vpk_path, &entries);
+
+        let archive = VpkArchive::open(&vpk_path).expect("open VPK");
+        std::thread::scope(|scope| {
+            for thread in 0..8 {
+                let (archive, contents) = (&archive, &contents);
+                scope.spawn(move || {
+                    // Each thread starts elsewhere, so that first reads of an
+                    // archive meet.
+                    for (path, body, _) in contents.iter().cycle().skip(thread * 5).take(144) {
+                        assert_eq!(&archive.read(path).expect("read entry"), body, "{path}");
+                    }
+                });
+            }
+        });
+    }
+
+    #[test]
+    fn checks_every_read_of_an_archive_it_holds_open() {
+        let directory = tempdir().expect("create temp directory");
+        let vpk_path = directory.path().join("pak01_dir.vpk");
+        write_vpk(
+            &vpk_path,
+            &[
+                TestEntry::new(
+                    "data/inline.txt",
+                    b"",
+                    b"inline bytes",
+                    TestLocation::Inline,
+                ),
+                TestEntry::new(
+                    "data/external.txt",
+                    b"",
+                    b"external bytes",
+                    TestLocation::External(0),
+                ),
+            ],
+        );
+        let archive = VpkArchive::open(&vpk_path).expect("open VPK");
+        assert_eq!(
+            archive.read("data/inline.txt").expect("inline"),
+            b"inline bytes"
+        );
+        assert_eq!(
+            archive.read("data/external.txt").expect("external"),
+            b"external bytes"
+        );
+
+        // Both files are open now; what happens to them on disk still shows.
+        let chunk = directory.path().join("pak01_000.vpk");
+        fs::write(&chunk, b"EXTERNAL BYTES").expect("damage chunk");
+        assert!(matches!(
+            archive.read("data/external.txt"),
+            Err(SourceAssetError::CrcMismatch { .. })
+        ));
+        let shrink = |path: &Path, by: u64| {
+            let file = OpenOptions::new().write(true).open(path).expect("open");
+            let length = file.metadata().expect("metadata").len();
+            file.set_len(length - by).expect("truncate");
+        };
+        shrink(&chunk, 1);
+        assert!(matches!(
+            archive.read("data/external.txt"),
+            Err(SourceAssetError::EntryOutOfBounds { .. })
+        ));
+        shrink(&vpk_path, 1);
+        assert!(matches!(
+            archive.read("data/inline.txt"),
             Err(SourceAssetError::EntryOutOfBounds { .. })
         ));
     }

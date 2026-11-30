@@ -119,7 +119,7 @@ impl Cs2AssetStore {
         let localization_text = decode_catalog_text(&localization_bytes)?;
         let schema = parse_key_values(&items_text)?;
         let localization = parse_key_values(&localization_text)?;
-        build_catalog(package, &schema, &localization)
+        build_catalog(&package, &schema, &localization)
     }
 
     /// Decodes one allow-listed inventory texture selected from a generated catalog.

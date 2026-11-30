@@ -131,12 +131,13 @@ fn compare(pairs: &[(f32, f32)]) -> (f32, f64) {
 }
 
 /// What the probes say about lightmapped spots against what the lightmap says.
-fn agreement(render: &MapRender, probes: &mut Probes) {
+fn agreement(render: &MapRender, probes: &Probes) {
     let Some(lightmap) = &render.lighting.lightmap else {
         println!("no lightmap to compare with");
         return;
     };
     let irradiance = Irradiance::decode(&lightmap.irradiance.level);
+    let mut blocks = Blocks::new();
     let shadows = shadow_channel(
         &lightmap.shadow.level,
         lightmap.shadow.encoding,
@@ -199,7 +200,8 @@ fn agreement(render: &MapRender, probes: &mut Probes) {
             });
             let reference = log_luminance(irradiance.at(uv));
             for (side, sign) in [1.0_f32, -1.0].into_iter().enumerate() {
-                let (sample, inside) = probes.sample(point, normal.map(|part| part * sign));
+                let (sample, inside) =
+                    probes.sample(&mut blocks, point, normal.map(|part| part * sign));
                 if !inside {
                     continue;
                 }
@@ -312,7 +314,7 @@ fn probes_agree_with_the_lightmaps_of_installed_maps() {
             .expect("installed");
         let mut report = MapRenderReport::default();
         let entities = entities::read(&mut source, &world, &mut report).expect("entities");
-        let mut light =
+        let light =
             lighting::load(&mut source, &world, &entities, &mut report.lighting).expect("lighting");
         let atlases = light.probes.irradiance.iter().chain(&light.probes.shadows);
         println!(
@@ -320,6 +322,6 @@ fn probes_agree_with_the_lightmaps_of_installed_maps() {
             atlases.map(|atlas| atlas.blocks.len()).sum::<usize>() >> 20,
             ATLAS_BUDGET >> 20
         );
-        agreement(&render, &mut light.probes);
+        agreement(&render, &light.probes);
     }
 }

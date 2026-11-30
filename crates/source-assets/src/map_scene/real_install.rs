@@ -102,7 +102,7 @@ fn triangle_count(render: &MapRender) -> u64 {
 }
 
 /// Some triangles of the source, with what an artifact must say about them.
-fn write_samples(path: &std::path::Path, render: &MapRender, textures: &mut PackageTextures<'_>) {
+fn write_samples(path: &std::path::Path, render: &MapRender, textures: &PackageTextures<'_>) {
     const SAMPLES: usize = 4000;
     let total = render
         .batches
@@ -650,17 +650,13 @@ fn writes_the_scenes_of_installed_maps() {
         println!("triangles whose material tint exceeds 1 and is clipped: {clipped}");
         report_assembled_layers(&render);
         let texture_order = opened.texture_order();
-        let mut textures = PackageTextures(&texture_order);
+        let textures = PackageTextures(&texture_order);
         if std::env::var_os("VIBE_SCENE_SAMPLES").is_some() {
-            write_samples(
-                &out.join(format!("{map}.samples.json")),
-                &render,
-                &mut textures,
-            );
+            write_samples(&out.join(format!("{map}.samples.json")), &render, &textures);
         }
         // Sampling reads textures of its own and is not part of the time.
         let finishing = Instant::now();
-        match finish(render, &mut textures, &map, MAP_SCENE_MAX_BYTES) {
+        match finish(render, &textures, &map, MAP_SCENE_MAX_BYTES) {
             Ok(scene) => {
                 let finished = finishing.elapsed();
                 println!(

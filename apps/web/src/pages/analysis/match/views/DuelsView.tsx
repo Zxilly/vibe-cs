@@ -38,6 +38,7 @@ import { Trans } from '@lingui/react/macro';
 import { useMemo, useState, type ReactNode } from 'react';
 
 import { useMatchAnalysis } from '../../../../data/match';
+import { cn } from '../../../../design/cn';
 import { DataTable, Empty, type DataTableColumn } from '../../../../design/data';
 import { Button, Seg, Badge } from '../../../../design/primitives';
 import { formatTickTimecode, formatWeaponName } from '../../../../domain/match';
@@ -76,6 +77,17 @@ function PanelHead({ children }: { readonly children: ReactNode }) {
 }
 
 /* ── the matrix ──────────────────────────────────────────────────────────── */
+
+/**
+ * A player's name, set alike on both axes: the matrix is the same ten people
+ * read two ways, so a column head steps out of the header type (small, upper
+ * case, mono for a numeric column), which would also lose the case a name
+ * like 「m0NESY」 carries.
+ */
+const PLAYER_NAME_CLASS = 'font-body text-base font-normal normal-case tracking-normal text-text';
+
+/** Every opponent column is as wide, so the grid reads as a grid. */
+const OPPONENT_COLUMN_WIDTH = '112px';
 
 export interface DuelMatrixTableProps {
   readonly matrix: DuelMatrix;
@@ -119,14 +131,15 @@ export function DuelMatrixTable({
       headerLabel: t`行方与列方`,
       hideable: false,
       truncate: true,
-      cell: (row) => <span className="truncate">{row.player.name}</span>,
+      cell: (row) => <span className={cn('truncate', PLAYER_NAME_CLASS)}>{row.player.name}</span>,
     };
 
     const cells = matrix.columns.map(
       (opponent): DataTableColumn<DuelMatrixRow> => ({
         id: opponent.id,
-        header: opponent.name,
+        header: <span className={cn('block text-center', PLAYER_NAME_CLASS)}>{opponent.name}</span>,
         headerLabel: opponent.name,
+        width: OPPONENT_COLUMN_WIDTH,
         /* `TableCellAlign` is start / end only — the design layer has no centre
            because no artboard column is centred except this matrix, and the
            cell button spans the column anyway. */
@@ -195,7 +208,7 @@ function MatrixCell({
      but there is no evidence list behind it, so it is text rather than a
      control that would open an empty panel. */
   if (kills <= 0) {
-    return <span className="text-neutral-500">{formatFixed(kills, 0)}</span>;
+    return <span className="block px-2 py-1 text-center text-neutral-500">{formatFixed(kills, 0)}</span>;
   }
 
   const wash = cellWashPercent(kills, maxKills);

@@ -72,7 +72,7 @@ msgid "{0, plural, other {# 个目录}}"
 msgstr "{0, plural, other {# 个目录}}"
 
 #. placeholder {0}: match.roundCount
-#: src/domain/match/MatchContextBar.tsx:193
+#: src/domain/match/MatchContextBar.tsx:196
 msgid "{0, plural, other {# 回合}}"
 msgstr "{0, plural, other {# 回合}}"
 
@@ -172,7 +172,7 @@ msgstr "{0} {label}"
 
 #. placeholder {0}: duels.length
 #. placeholder {1}: opening.unattributed
-#: src/pages/analysis/match/views/DuelsView.tsx:545
+#: src/pages/analysis/match/views/DuelsView.tsx:558
 msgid "{0} 个回合有可归属的首杀 · {1} 个回合无法核实"
 msgstr "{0} 个回合有可归属的首杀 · {1} 个回合无法核实"
 
@@ -210,7 +210,7 @@ msgstr "{0} 个素材未就绪，点「定位未就绪片段」在时间线上�
 
 #. placeholder {0}: pixelsPerSecond.toFixed(1)
 #. placeholder {1}: pixelsPerFrame.toFixed(2)
-#: src/domain/editing/ProjectTimeline.tsx:3398
+#: src/domain/editing/ProjectTimeline.tsx:3405
 msgid "{0} 像素/秒，{1} 像素/帧"
 msgstr "{0} 像素/秒，{1} 像素/帧"
 
@@ -220,7 +220,7 @@ msgid "{0} 入点预览"
 msgstr "{0} 入点预览"
 
 #. placeholder {0}: mapDisplayName(mapName) ?? demoId
-#: src/pages/analysis/match/views/ReplayView.tsx:390
+#: src/pages/analysis/match/views/ReplayView.tsx:389
 msgid "{0} 全场回放"
 msgstr "{0} 全场回放"
 
@@ -294,8 +294,8 @@ msgstr "{0} 插值"
 
 #. placeholder {0}: matchup.kills
 #. placeholder {1}: matchup.deaths
-#: src/pages/analysis/match/views/DuelsView.tsx:455
-#: src/pages/analysis/match/views/DuelsView.tsx:701
+#: src/pages/analysis/match/views/DuelsView.tsx:468
+#: src/pages/analysis/match/views/DuelsView.tsx:714
 msgid "{0} 杀 / {1} 死"
 msgstr "{0} 杀 / {1} 死"
 
@@ -353,7 +353,7 @@ msgstr "{0} 秒"
 
 #. placeholder {0}: mapDisplayName(mapName) ?? demoId
 #. placeholder {1}: context.round
-#: src/pages/analysis/match/views/ReplayView.tsx:391
+#: src/pages/analysis/match/views/ReplayView.tsx:390
 msgid "{0} 第 {1} 回合"
 msgstr "{0} 第 {1} 回合"
 
@@ -373,13 +373,13 @@ msgstr "{0} 趋势，共 {1} 场，从 {2} 到 {3}，均值 {4}"
 
 #. placeholder {0}: property === 'volume' ? 'Volume' : 'Pan'
 #. placeholder {1}: formatMillisecondTimecode(keyframe.time)
-#: src/domain/editing/ProjectTimeline.tsx:5976
+#: src/domain/editing/ProjectTimeline.tsx:5983
 msgid "{0} 轨道关键帧 {1}"
 msgstr "{0} 轨道关键帧 {1}"
 
 #. placeholder {0}: row.track.name
-#: src/domain/editing/ProjectTimeline.tsx:3483
-#: src/domain/editing/ProjectTimeline.tsx:3484
+#: src/domain/editing/ProjectTimeline.tsx:3490
+#: src/domain/editing/ProjectTimeline.tsx:3491
 msgid "{0} 音频"
 msgstr "{0} 音频"
 
@@ -429,20 +429,20 @@ msgstr "{customCount} 项自定义"
 msgid "{hidden, plural, other {还有 # 条 · 继续输入以缩小范围}}"
 msgstr "{hidden, plural, other {还有 # 条 · 继续输入以缩小范围}}"
 
-#: src/domain/match/MatchContextBar.tsx:301
+#: src/domain/match/MatchContextBar.tsx:315
 msgid "{hiddenFocusCount, plural, other {聚焦 #}}"
 msgstr "{hiddenFocusCount, plural, other {聚焦 #}}"
 
 #. placeholder {0}: kills.length
-#: src/pages/analysis/match/views/DuelsView.tsx:385
+#: src/pages/analysis/match/views/DuelsView.tsx:398
 msgid "{killerName} → {victimName} 的 {0} 次交手"
 msgstr "{killerName} → {victimName} 的 {0} 次交手"
 
-#: src/pages/analysis/match/views/DuelsView.tsx:207
+#: src/pages/analysis/match/views/DuelsView.tsx:220
 msgid "{killerName} 击杀 {victimName} {kills} 次"
 msgstr "{killerName} 击杀 {victimName} {kills} 次"
 
-#: src/pages/analysis/match/views/DuelsView.tsx:634
+#: src/pages/analysis/match/views/DuelsView.tsx:647
 msgid "{killerName} 的对位"
 msgstr "{killerName} 的对位"
 
@@ -482,7 +482,7 @@ msgstr "{reserved} 由应用管理，请移除该项"
 msgid "{rest} 秒"
 msgstr "{rest} 秒"
 
-#: src/domain/editing/ProjectTimeline.tsx:2529
+#: src/domain/editing/ProjectTimeline.tsx:2536
 msgid "{reviewChangeCount} 处修改"
 msgstr "{reviewChangeCount} 处修改"
 
@@ -599,7 +599,7 @@ msgstr "「{scopeLabel}」还没有成品文件"
 msgid "「读取」模式只回放自动化；切到「关」或「写入」后才能手动调整"
 msgstr "「读取」模式只回放自动化；切到「关」或「写入」后才能手动调整"
 
-#: src/domain/editing/ProjectTimeline.tsx:2290
+#: src/domain/editing/ProjectTimeline.tsx:2297
 msgid "←/→ 调整 1 帧；Shift 调整 5 帧；Ctrl/Shift 点击剪辑点切换多选；Space 或 J/K/L 循环预览"
 msgstr "←/→ 调整 1 帧；Shift 调整 5 帧；Ctrl/Shift 点击剪辑点切换多选；Space 或 J/K/L 循环预览"
 
@@ -615,11 +615,11 @@ msgstr "↵ 打开"
 msgid "＋ 新建作品"
 msgstr "＋ 新建作品"
 
-#: src/domain/match/MatchContextBar.tsx:235
+#: src/domain/match/MatchContextBar.tsx:238
 msgid "＋ 添加选手"
 msgstr "＋ 添加选手"
 
-#: src/pages/analysis/match/views/DuelsView.tsx:770
+#: src/pages/analysis/match/views/DuelsView.tsx:783
 #: src/pages/analysis/match/views/PlayersView.tsx:547
 #: src/pages/analysis/match/views/RoundsView.tsx:681
 msgid "2D 回放"
@@ -629,7 +629,7 @@ msgstr "2D 回放"
 msgid "2D 回放定位"
 msgstr "2D 回放定位"
 
-#: src/pages/analysis/match/views/ReplayView.tsx:397
+#: src/pages/analysis/match/views/ReplayView.tsx:396
 msgid "2D 地图"
 msgstr "2D 地图"
 
@@ -649,12 +649,12 @@ msgstr "3D 地图：拖动旋转，右键平移，滚轮缩放；方向键可平
 msgid "3D 渲染已中断，请重新加载视图。"
 msgstr "3D 渲染已中断，请重新加载视图。"
 
-#: src/pages/analysis/match/views/ReplayView.tsx:397
+#: src/pages/analysis/match/views/ReplayView.tsx:396
 msgid "3D 视图"
 msgstr "3D 视图"
 
 #: src/domain/scene3d/Scene3DView.tsx:140
-#: src/pages/analysis/match/views/ReplayView.tsx:416
+#: src/pages/analysis/match/views/ReplayView.tsx:493
 msgid "3D 视角"
 msgstr "3D 视角"
 
@@ -709,7 +709,7 @@ msgid "Agent 操作期间项目素材为只读"
 msgstr "Agent 操作期间项目素材为只读"
 
 #. placeholder {0}: formatSeconds(current.placement.duration)
-#: src/domain/editing/ProjectTimeline.tsx:5811
+#: src/domain/editing/ProjectTimeline.tsx:5818
 msgid "Agent 新增片段 · {0}"
 msgstr "Agent 新增片段 · {0}"
 
@@ -767,7 +767,7 @@ msgstr "API 密钥"
 msgid "API 密钥和私密请求头由上方的连接配置保管。"
 msgstr "API 密钥和私密请求头由上方的连接配置保管。"
 
-#: src/pages/analysis/match/views/ReplayView.tsx:488
+#: src/pages/analysis/match/views/ReplayView.tsx:454
 msgid "C4 位置"
 msgstr "C4 位置"
 
@@ -892,7 +892,7 @@ msgstr "OpenAI 兼容接口，填写到 /v1。"
 #. placeholder {0}: highlight.round
 #. placeholder {0}: kill.round
 #: src/domain/match/HighlightRow.tsx:123
-#: src/pages/analysis/match/views/DuelsView.tsx:401
+#: src/pages/analysis/match/views/DuelsView.tsx:414
 msgid "R{0}"
 msgstr "R{0}"
 
@@ -915,7 +915,7 @@ msgstr "R{0} · {1} → {2}"
 msgid "Review 分区"
 msgstr "Review 分区"
 
-#: src/domain/editing/ProjectTimeline.tsx:6160
+#: src/domain/editing/ProjectTimeline.tsx:6167
 msgid "Solo：只监听所有已 Solo 的音频轨"
 msgstr "Solo：只监听所有已 Solo 的音频轨"
 
@@ -992,11 +992,11 @@ msgid "Temperature 和 Top P 通常只需设置一个。"
 msgstr "Temperature 和 Top P 通常只需设置一个。"
 
 #. placeholder {0}: formatMillisecondTimecode(cut)
-#: src/domain/editing/ProjectTimeline.tsx:3823
+#: src/domain/editing/ProjectTimeline.tsx:3830
 msgid "Through Edit {0}"
 msgstr "Through Edit {0}"
 
-#: src/domain/editing/ProjectTimeline.tsx:2471
+#: src/domain/editing/ProjectTimeline.tsx:2478
 msgid "Through Edit 标记"
 msgstr "Through Edit 标记"
 
@@ -1009,7 +1009,7 @@ msgctxt "evidence-event"
 msgid "一枪"
 msgstr "一枪"
 
-#: src/domain/editing/ProjectTimeline.tsx:2531
+#: src/domain/editing/ProjectTimeline.tsx:2538
 msgid "上一个修改"
 msgstr "上一个修改"
 
@@ -1021,16 +1021,16 @@ msgstr "上一个修改还在保存，稍后再改"
 msgid "上一个关键帧"
 msgstr "上一个关键帧"
 
-#: src/domain/editing/ProjectTimeline.tsx:2336
-#: src/domain/editing/ProjectTimeline.tsx:2340
+#: src/domain/editing/ProjectTimeline.tsx:2343
+#: src/domain/editing/ProjectTimeline.tsx:2347
 msgid "上一个字幕"
 msgstr "上一个字幕"
 
-#: src/domain/editing/ProjectTimeline.tsx:2432
+#: src/domain/editing/ProjectTimeline.tsx:2439
 msgid "上一个标记"
 msgstr "上一个标记"
 
-#: src/domain/editing/ProjectTimeline.tsx:2370
+#: src/domain/editing/ProjectTimeline.tsx:2377
 msgid "上一个目标轨编辑点"
 msgstr "上一个目标轨编辑点"
 
@@ -1073,11 +1073,11 @@ msgstr "上次检查 {0}"
 msgid "上移效果 {0}"
 msgstr "上移效果 {0}"
 
-#: src/domain/editing/ProjectTimeline.tsx:6188
+#: src/domain/editing/ProjectTimeline.tsx:6195
 msgid "上移轨道"
 msgstr "上移轨道"
 
-#: src/domain/editing/ProjectTimeline.tsx:2532
+#: src/domain/editing/ProjectTimeline.tsx:2539
 msgid "下一个修改"
 msgstr "下一个修改"
 
@@ -1085,16 +1085,16 @@ msgstr "下一个修改"
 msgid "下一个关键帧"
 msgstr "下一个关键帧"
 
-#: src/domain/editing/ProjectTimeline.tsx:2345
-#: src/domain/editing/ProjectTimeline.tsx:2349
+#: src/domain/editing/ProjectTimeline.tsx:2352
+#: src/domain/editing/ProjectTimeline.tsx:2356
 msgid "下一个字幕"
 msgstr "下一个字幕"
 
-#: src/domain/editing/ProjectTimeline.tsx:2433
+#: src/domain/editing/ProjectTimeline.tsx:2440
 msgid "下一个标记"
 msgstr "下一个标记"
 
-#: src/domain/editing/ProjectTimeline.tsx:2371
+#: src/domain/editing/ProjectTimeline.tsx:2378
 msgid "下一个目标轨编辑点"
 msgstr "下一个目标轨编辑点"
 
@@ -1133,7 +1133,7 @@ msgstr "下次启动应用时生效。"
 msgid "下移效果 {0}"
 msgstr "下移效果 {0}"
 
-#: src/domain/editing/ProjectTimeline.tsx:6189
+#: src/domain/editing/ProjectTimeline.tsx:6196
 msgid "下移轨道"
 msgstr "下移轨道"
 
@@ -1219,7 +1219,7 @@ msgid "不晚于 {0}"
 msgstr "不晚于 {0}"
 
 #: src/domain/scene3d/Scene3DView.tsx:139
-#: src/pages/analysis/match/views/ReplayView.tsx:412
+#: src/pages/analysis/match/views/ReplayView.tsx:489
 msgid "不绘制法线与高光细节、雾和光束等效果，也不绘制部分悬挂电线；道具与植被保持静止，画面与游戏内有差异。"
 msgstr "不绘制法线与高光细节、雾和光束等效果，也不绘制部分悬挂电线；道具与植被保持静止，画面与游戏内有差异。"
 
@@ -1270,8 +1270,8 @@ msgstr "主轨道已替换。"
 msgid "主题"
 msgstr "主题"
 
-#: src/domain/editing/ProjectTimeline.tsx:6445
-#: src/domain/editing/ProjectTimeline.tsx:6446
+#: src/domain/editing/ProjectTimeline.tsx:6452
+#: src/domain/editing/ProjectTimeline.tsx:6453
 #: src/pages/analysis/evidence/EvidenceDetail.tsx:156
 #: src/pages/analysis/match/views/RoundsView.tsx:257
 #: src/pages/editing/editor/ProjectWorkspacePage.tsx:2245
@@ -1280,12 +1280,12 @@ msgstr "事件"
 
 #. placeholder {0}: clip.name
 #. placeholder {1}: formatMillisecondTimecode(clip.placement.start)
-#: src/domain/editing/ProjectTimeline.tsx:6458
+#: src/domain/editing/ProjectTimeline.tsx:6465
 msgid "事件 {0} {1}"
 msgstr "事件 {0} {1}"
 
 #. placeholder {0}: rows.length
-#: src/pages/analysis/match/views/ReplayView.tsx:777
+#: src/pages/analysis/match/views/ReplayView.tsx:785
 msgid "事件 {0} 条"
 msgstr "事件 {0} 条"
 
@@ -1359,7 +1359,7 @@ msgstr "从 Demo 创建剪辑"
 msgid "从 Steam 下载"
 msgstr "从 Steam 下载"
 
-#: src/domain/editing/ProjectTimeline.tsx:2304
+#: src/domain/editing/ProjectTimeline.tsx:2311
 msgid "从剪辑点开始"
 msgstr "从剪辑点开始"
 
@@ -1371,7 +1371,7 @@ msgstr "从导入 Demo 开始"
 msgid "从录制结果里挑几段，它们会按这里的顺序拼成视频。"
 msgstr "从录制结果里挑几段，它们会按这里的顺序拼成视频。"
 
-#: src/domain/editing/ProjectTimeline.tsx:2388
+#: src/domain/editing/ProjectTimeline.tsx:2395
 msgid "从所选片段创建嵌套序列…"
 msgstr "从所选片段创建嵌套序列…"
 
@@ -1380,12 +1380,12 @@ msgid "从时间轴选择一个片段"
 msgstr "从时间轴选择一个片段"
 
 #. placeholder {0}: clip.name
-#: src/domain/editing/ProjectTimeline.tsx:5083
+#: src/domain/editing/ProjectTimeline.tsx:5090
 msgid "从终点比率伸缩 {0}"
 msgstr "从终点比率伸缩 {0}"
 
 #. placeholder {0}: clip.name
-#: src/domain/editing/ProjectTimeline.tsx:5065
+#: src/domain/editing/ProjectTimeline.tsx:5072
 msgid "从起点比率伸缩 {0}"
 msgstr "从起点比率伸缩 {0}"
 
@@ -1415,7 +1415,7 @@ msgstr "代理已就绪；重新生成会替换现有代理文件"
 msgid "代理生成中"
 msgstr "代理生成中"
 
-#: src/domain/editing/ProjectTimeline.tsx:2303
+#: src/domain/editing/ProjectTimeline.tsx:2310
 msgid "以剪辑点为中心"
 msgstr "以剪辑点为中心"
 
@@ -1463,7 +1463,7 @@ msgctxt "evidence-event"
 msgid "伤害"
 msgstr "伤害"
 
-#: src/pages/analysis/match/views/DuelsView.tsx:680
+#: src/pages/analysis/match/views/DuelsView.tsx:693
 msgid "伤害 出 / 入"
 msgstr "伤害 出 / 入"
 
@@ -1622,7 +1622,7 @@ msgstr "保存布局"
 msgid "保存当前的搜索、筛选、排序和列配置"
 msgstr "保存当前的搜索、筛选、排序和列配置"
 
-#: src/domain/editing/ProjectTimeline.tsx:3179
+#: src/domain/editing/ProjectTimeline.tsx:3186
 msgid "保存标记"
 msgstr "保存标记"
 
@@ -1671,8 +1671,8 @@ msgstr "保留所选片段的时间位置、时长、效果和关键帧，只替
 msgid "保留策略没有应用成功"
 msgstr "保留策略没有应用成功"
 
-#: src/domain/editing/ProjectTimeline.tsx:2291
-#: src/domain/editing/ProjectTimeline.tsx:2292
+#: src/domain/editing/ProjectTimeline.tsx:2298
+#: src/domain/editing/ProjectTimeline.tsx:2299
 msgid "修剪模式"
 msgstr "修剪模式"
 
@@ -1692,11 +1692,11 @@ msgstr "修改已写入时间线。"
 msgid "修改时间线"
 msgstr "修改时间线"
 
-#: src/domain/editing/ProjectTimeline.tsx:5628
+#: src/domain/editing/ProjectTimeline.tsx:5635
 msgid "修改注释"
 msgstr "修改注释"
 
-#: src/domain/editing/ProjectTimeline.tsx:2536
+#: src/domain/editing/ProjectTimeline.tsx:2543
 msgid "修改筛选"
 msgstr "修改筛选"
 
@@ -1787,8 +1787,8 @@ msgstr "元数据没能导出"
 msgid "先写下要调整什么"
 msgstr "先写下要调整什么"
 
-#: src/pages/analysis/match/views/ReplayView.tsx:382
-#: src/pages/analysis/match/views/ReplayView.tsx:764
+#: src/pages/analysis/match/views/ReplayView.tsx:381
+#: src/pages/analysis/match/views/ReplayView.tsx:772
 msgid "先在回放中设置不同的入点和出点"
 msgstr "先在回放中设置不同的入点和出点"
 
@@ -1816,8 +1816,8 @@ msgstr "先选择一个事件，再添加注释。"
 msgid "先选择一个回合、选手或片段"
 msgstr "先选择一个回合、选手或片段"
 
-#: src/pages/analysis/match/views/ReplayView.tsx:380
-#: src/pages/analysis/match/views/ReplayView.tsx:763
+#: src/pages/analysis/match/views/ReplayView.tsx:379
+#: src/pages/analysis/match/views/ReplayView.tsx:771
 msgid "先选择这个镜头跟随的选手"
 msgstr "先选择这个镜头跟随的选手"
 
@@ -1828,7 +1828,7 @@ msgstr "先配置 Agent 模型"
 
 #. placeholder {0}: formatMillisecondTimecode(rangeStart)
 #. placeholder {1}: formatMillisecondTimecode(rangeEnd)
-#: src/domain/editing/ProjectTimeline.tsx:3090
+#: src/domain/editing/ProjectTimeline.tsx:3097
 msgid "入出点范围 {0} 到 {1}"
 msgstr "入出点范围 {0} 到 {1}"
 
@@ -1850,7 +1850,7 @@ msgstr "入点"
 msgid "入点 {0} · 出点 {1}"
 msgstr "入点 {0} · 出点 {1}"
 
-#: src/domain/editing/ProjectTimeline.tsx:2515
+#: src/domain/editing/ProjectTimeline.tsx:2522
 msgid "入点已设置"
 msgstr "入点已设置"
 
@@ -1868,7 +1868,7 @@ msgstr "全选本页"
 
 #: src/pages/analysis/evidence/EvidenceConditions.tsx:25
 #: src/pages/analysis/match/views/HighlightsView.tsx:211
-#: src/pages/analysis/match/views/ReplayView.tsx:526
+#: src/pages/analysis/match/views/ReplayView.tsx:474
 #: src/pages/analysis/players/PlayerHeatmapPanel.tsx:27
 #: src/pages/editing/delivery/OutputsView.tsx:31
 #: src/pages/shared/library/LibraryFilters.tsx:157
@@ -1895,7 +1895,7 @@ msgstr "全部作品"
 msgid "全部保留"
 msgstr "全部保留"
 
-#: src/domain/editing/ProjectTimeline.tsx:2541
+#: src/domain/editing/ProjectTimeline.tsx:2548
 msgid "全部修改"
 msgstr "全部修改"
 
@@ -1912,7 +1912,7 @@ msgid "全部静音"
 msgstr "全部静音"
 
 #. placeholder {0}: duels.length
-#: src/pages/analysis/match/views/DuelsView.tsx:547
+#: src/pages/analysis/match/views/DuelsView.tsx:560
 msgid "共 {0} 个回合有可归属的首杀"
 msgstr "共 {0} 个回合有可归属的首杀"
 
@@ -1980,13 +1980,13 @@ msgstr "关 · Off"
 msgid "关键回合"
 msgstr "关键回合"
 
-#: src/domain/editing/ProjectTimeline.tsx:2469
-#: src/domain/editing/ProjectTimeline.tsx:2959
+#: src/domain/editing/ProjectTimeline.tsx:2476
+#: src/domain/editing/ProjectTimeline.tsx:2966
 msgid "关键帧"
 msgstr "关键帧"
 
 #. placeholder {0}: formatMillisecondTimecode(time)
-#: src/domain/editing/ProjectTimeline.tsx:4961
+#: src/domain/editing/ProjectTimeline.tsx:4968
 msgid "关键帧 {0} {count} 个属性"
 msgstr "关键帧 {0} {count} 个属性"
 
@@ -2020,7 +2020,7 @@ msgstr "关键词：{0}"
 msgid "关闭"
 msgstr "关闭"
 
-#: src/domain/editing/ProjectTimeline.tsx:6160
+#: src/domain/editing/ProjectTimeline.tsx:6167
 msgid "关闭 Solo"
 msgstr "关闭 Solo"
 
@@ -2029,8 +2029,8 @@ msgstr "关闭 Solo"
 msgid "关闭序列 {0}"
 msgstr "关闭序列 {0}"
 
-#: src/domain/editing/ProjectTimeline.tsx:2521
-#: src/domain/editing/ProjectTimeline.tsx:2522
+#: src/domain/editing/ProjectTimeline.tsx:2528
+#: src/domain/editing/ProjectTimeline.tsx:2529
 msgid "关闭循环播放"
 msgstr "关闭循环播放"
 
@@ -2043,7 +2043,7 @@ msgstr "关闭抽屉"
 msgid "关闭提示"
 msgstr "关闭提示"
 
-#: src/domain/editing/ProjectTimeline.tsx:2412
+#: src/domain/editing/ProjectTimeline.tsx:2419
 msgid "关闭目标轨全部间隙"
 msgstr "关闭目标轨全部间隙"
 
@@ -2198,7 +2198,7 @@ msgstr "出切线"
 msgid "出点"
 msgstr "出点"
 
-#: src/domain/editing/ProjectTimeline.tsx:2515
+#: src/domain/editing/ProjectTimeline.tsx:2522
 msgid "出点已设置"
 msgstr "出点已设置"
 
@@ -2236,7 +2236,7 @@ msgstr "击杀与死亡位置"
 msgid "击杀与目标事件 {0} 条 · 本回合共 {1} 条事件"
 msgstr "击杀与目标事件 {0} 条 · 本回合共 {1} 条事件"
 
-#: src/pages/analysis/match/views/ReplayView.tsx:474
+#: src/pages/analysis/match/views/ReplayView.tsx:440
 msgid "击杀事件"
 msgstr "击杀事件"
 
@@ -2342,7 +2342,7 @@ msgid "分析这名选手的比赛之后，每张地图的场次与命中会在�
 msgstr "分析这名选手的比赛之后，每张地图的场次与命中会在这里累积。"
 
 #: src/domain/editing/MarkerEditorFields.tsx:56
-#: src/domain/editing/ProjectTimeline.tsx:6432
+#: src/domain/editing/ProjectTimeline.tsx:6439
 msgid "分段"
 msgstr "分段"
 
@@ -2364,15 +2364,15 @@ msgid "切换"
 msgstr "切换"
 
 #. placeholder {0}: track.name
-#: src/domain/editing/ProjectTimeline.tsx:6164
+#: src/domain/editing/ProjectTimeline.tsx:6171
 msgid "切换 Solo {0}"
 msgstr "切换 Solo {0}"
 
-#: src/domain/editing/ProjectTimeline.tsx:3232
+#: src/domain/editing/ProjectTimeline.tsx:3239
 msgid "切换为 HH:MM:SS:FF 时间码"
 msgstr "切换为 HH:MM:SS:FF 时间码"
 
-#: src/domain/editing/ProjectTimeline.tsx:3232
+#: src/domain/editing/ProjectTimeline.tsx:3239
 msgid "切换为总帧计数"
 msgstr "切换为总帧计数"
 
@@ -2380,7 +2380,7 @@ msgstr "切换为总帧计数"
 msgid "切换到摄像机 {angle} {name}"
 msgstr "切换到摄像机 {angle} {name}"
 
-#: src/domain/editing/ProjectTimeline.tsx:6134
+#: src/domain/editing/ProjectTimeline.tsx:6141
 msgid "切换同步锁定 {label}"
 msgstr "切换同步锁定 {label}"
 
@@ -2392,11 +2392,11 @@ msgstr "切换后立即生效，跟随系统会自动适配操作系统深浅色
 msgid "切换工作模式，当前：{currentModeLabel}"
 msgstr "切换工作模式，当前：{currentModeLabel}"
 
-#: src/domain/editing/ProjectTimeline.tsx:2425
+#: src/domain/editing/ProjectTimeline.tsx:2432
 msgid "切换循环播放"
 msgstr "切换循环播放"
 
-#: src/domain/editing/ProjectTimeline.tsx:3236
+#: src/domain/editing/ProjectTimeline.tsx:3243
 msgid "切换时间显示模式"
 msgstr "切换时间显示模式"
 
@@ -2408,29 +2408,29 @@ msgstr "切换时间轴吸附"
 msgid "切换视图"
 msgstr "切换视图"
 
-#: src/domain/editing/ProjectTimeline.tsx:6149
+#: src/domain/editing/ProjectTimeline.tsx:6156
 msgid "切换视频轨道显示"
 msgstr "切换视频轨道显示"
 
 #. placeholder {0}: property === 'volume' ? 'Volume' : 'Pan'
-#: src/domain/editing/ProjectTimeline.tsx:5883
+#: src/domain/editing/ProjectTimeline.tsx:5890
 msgid "切换轨道自动化属性，当前 {0}"
 msgstr "切换轨道自动化属性，当前 {0}"
 
-#: src/domain/editing/ProjectTimeline.tsx:6174
+#: src/domain/editing/ProjectTimeline.tsx:6181
 msgid "切换轨道锁定"
 msgstr "切换轨道锁定"
 
-#: src/domain/editing/ProjectTimeline.tsx:6149
+#: src/domain/editing/ProjectTimeline.tsx:6156
 msgid "切换轨道静音"
 msgstr "切换轨道静音"
 
-#: src/domain/editing/ProjectTimeline.tsx:2372
-#: src/domain/editing/ProjectTimeline.tsx:2509
+#: src/domain/editing/ProjectTimeline.tsx:2379
+#: src/domain/editing/ProjectTimeline.tsx:2516
 msgid "切换链接选择"
 msgstr "切换链接选择"
 
-#: src/pages/analysis/match/views/ReplayView.tsx:793
+#: src/pages/analysis/match/views/ReplayView.tsx:801
 msgid "列表只收击杀与目标事件；伤害、购买与投掷物在证据检索里。"
 msgstr "列表只收击杀与目标事件；伤害、购买与投掷物在证据检索里。"
 
@@ -2451,7 +2451,7 @@ msgstr "创建作品失败。"
 msgid "创建后，同步好的多机位轨道会替换当前时间轴。整个操作可以一次撤销。"
 msgstr "创建后，同步好的多机位轨道会替换当前时间轴。整个操作可以一次撤销。"
 
-#: src/domain/editing/ProjectTimeline.tsx:3144
+#: src/domain/editing/ProjectTimeline.tsx:3151
 msgid "创建后双击时间轴中的文字片段，可调整字体、颜色、位置和关键帧。"
 msgstr "创建后双击时间轴中的文字片段，可调整字体、颜色、位置和关键帧。"
 
@@ -2463,11 +2463,11 @@ msgstr "创建多机位序列"
 msgid "创建多机位源序列"
 msgstr "创建多机位源序列"
 
-#: src/domain/editing/ProjectTimeline.tsx:2921
+#: src/domain/editing/ProjectTimeline.tsx:2928
 msgid "创建嵌套序列"
 msgstr "创建嵌套序列"
 
-#: src/domain/editing/ProjectTimeline.tsx:2922
+#: src/domain/editing/ProjectTimeline.tsx:2929
 msgid "创建并打开"
 msgstr "创建并打开"
 
@@ -2493,11 +2493,11 @@ msgstr "删除布局"
 msgid "删除录制或导出中断后留在暂存目录中的未完成文件。"
 msgstr "删除录制或导出中断后留在暂存目录中的未完成文件。"
 
-#: src/domain/editing/ProjectTimeline.tsx:2435
+#: src/domain/editing/ProjectTimeline.tsx:2442
 msgid "删除所选标记"
 msgstr "删除所选标记"
 
-#: src/domain/editing/ProjectTimeline.tsx:2410
+#: src/domain/editing/ProjectTimeline.tsx:2417
 msgid "删除所选片段并闭合间隙"
 msgstr "删除所选片段并闭合间隙"
 
@@ -2506,7 +2506,7 @@ msgstr "删除所选片段并闭合间隙"
 msgid "删除播放头的 {label} 关键帧"
 msgstr "删除播放头的 {label} 关键帧"
 
-#: src/domain/editing/ProjectTimeline.tsx:5894
+#: src/domain/editing/ProjectTimeline.tsx:5901
 msgid "删除播放头的轨道关键帧"
 msgstr "删除播放头的轨道关键帧"
 
@@ -2520,7 +2520,7 @@ msgstr "删除效果 {0}"
 msgid "删除文件"
 msgstr "删除文件"
 
-#: src/domain/editing/ProjectTimeline.tsx:3166
+#: src/domain/editing/ProjectTimeline.tsx:3173
 msgid "删除标记"
 msgstr "删除标记"
 
@@ -2536,11 +2536,11 @@ msgstr "删除片段标记"
 msgid "删除记录"
 msgstr "删除记录"
 
-#: src/domain/editing/ProjectTimeline.tsx:6190
+#: src/domain/editing/ProjectTimeline.tsx:6197
 msgid "删除轨道"
 msgstr "删除轨道"
 
-#: src/domain/editing/ProjectTimeline.tsx:5898
+#: src/domain/editing/ProjectTimeline.tsx:5905
 msgid "删除轨道关键帧"
 msgstr "删除轨道关键帧"
 
@@ -2552,11 +2552,11 @@ msgstr "删除这个已保存布局？"
 msgid "删除这个成品文件？"
 msgstr "删除这个成品文件？"
 
-#: src/domain/editing/ProjectTimeline.tsx:2496
+#: src/domain/editing/ProjectTimeline.tsx:2503
 msgid "删除预览文件"
 msgstr "删除预览文件"
 
-#: src/domain/editing/ProjectTimeline.tsx:2302
+#: src/domain/editing/ProjectTimeline.tsx:2309
 msgid "到剪辑点结束"
 msgstr "到剪辑点结束"
 
@@ -2568,7 +2568,7 @@ msgstr "制作"
 msgid "刷新"
 msgstr "刷新"
 
-#: src/domain/editing/ProjectTimeline.tsx:2397
+#: src/domain/editing/ProjectTimeline.tsx:2404
 msgid "刷新所选嵌套序列"
 msgstr "刷新所选嵌套序列"
 
@@ -2588,12 +2588,12 @@ msgstr "前留白"
 msgid "前留白（秒）"
 msgstr "前留白（秒）"
 
-#: src/domain/editing/ProjectTimeline.tsx:2405
+#: src/domain/editing/ProjectTimeline.tsx:2412
 msgid "剪切所选片段"
 msgstr "剪切所选片段"
 
 #: src/app/shell/WorkspaceModeIntro.tsx:36
-#: src/domain/editing/ProjectTimeline.tsx:2366
+#: src/domain/editing/ProjectTimeline.tsx:2373
 #: src/domain/editing/ProjectWorkspaceManager.tsx:151
 #: src/domain/editing/ProjectWorkspaceManager.tsx:156
 #: src/domain/task/taskVocabulary.tsx:29
@@ -2608,7 +2608,7 @@ msgstr "剪辑中"
 msgid "剪辑单"
 msgstr "剪辑单"
 
-#: src/domain/editing/ProjectTimeline.tsx:2365
+#: src/domain/editing/ProjectTimeline.tsx:2372
 msgid "剪辑操作"
 msgstr "剪辑操作"
 
@@ -2643,7 +2643,7 @@ msgstr "加入位置"
 #: src/pages/analysis/match/views/HighlightsView.tsx:319
 #: src/pages/analysis/match/views/OverviewView.tsx:247
 #: src/pages/analysis/match/views/PlayersView.tsx:416
-#: src/pages/analysis/match/views/ReplayView.tsx:738
+#: src/pages/analysis/match/views/ReplayView.tsx:746
 msgid "加入作品"
 msgstr "加入作品"
 
@@ -2659,8 +2659,8 @@ msgstr "加入后时长"
 msgid "加入后是未录制片段；录制完成后才能导出。"
 msgstr "加入后是未录制片段；录制完成后才能导出。"
 
-#: src/pages/analysis/match/views/ReplayView.tsx:704
-#: src/pages/analysis/match/views/ReplayView.tsx:751
+#: src/pages/analysis/match/views/ReplayView.tsx:713
+#: src/pages/analysis/match/views/ReplayView.tsx:759
 msgid "加入当前高光"
 msgstr "加入当前高光"
 
@@ -2721,13 +2721,13 @@ msgstr "包含源视频"
 msgid "包含源音频"
 msgstr "包含源音频"
 
-#: src/domain/editing/ProjectTimeline.tsx:2382
+#: src/domain/editing/ProjectTimeline.tsx:2389
 msgid "匹配播放头源帧"
 msgstr "匹配播放头源帧"
 
 #. placeholder {0}: index + 1
 #. placeholder {1}: (segment.speed * 100).toFixed(1)
-#: src/domain/editing/ProjectTimeline.tsx:5191
+#: src/domain/editing/ProjectTimeline.tsx:5198
 msgid "区间 {0} {1}%"
 msgstr "区间 {0} {1}%"
 
@@ -2754,11 +2754,11 @@ msgstr "半径"
 msgid "半起"
 msgstr "半起"
 
-#: src/pages/analysis/match/views/DuelsView.tsx:543
+#: src/pages/analysis/match/views/DuelsView.tsx:556
 msgid "单元格＝行方对列方的击杀数，点开进入这一对的交手"
 msgstr "单元格＝行方对列方的击杀数，点开进入这一对的交手"
 
-#: src/pages/analysis/match/views/DuelsView.tsx:773
+#: src/pages/analysis/match/views/DuelsView.tsx:786
 msgid "单场记分板"
 msgstr "单场记分板"
 
@@ -2770,20 +2770,20 @@ msgstr "占用"
 msgid "卡片"
 msgstr "卡片"
 
-#: src/domain/editing/ProjectTimeline.tsx:5724
+#: src/domain/editing/ProjectTimeline.tsx:5731
 msgid "原位置"
 msgstr "原位置"
 
 #. placeholder {0}: previous.name
-#: src/domain/editing/ProjectTimeline.tsx:5722
+#: src/domain/editing/ProjectTimeline.tsx:5729
 msgid "原位置 {0}"
 msgstr "原位置 {0}"
 
-#: src/domain/editing/ProjectTimeline.tsx:5777
+#: src/domain/editing/ProjectTimeline.tsx:5784
 msgid "原出点"
 msgstr "原出点"
 
-#: src/domain/editing/ProjectTimeline.tsx:2993
+#: src/domain/editing/ProjectTimeline.tsx:3000
 msgid "原序列"
 msgstr "原序列"
 
@@ -2800,7 +2800,7 @@ msgstr "去设置"
 msgid "去设置检查 Steam 连接"
 msgstr "去设置检查 Steam 连接"
 
-#: src/pages/analysis/match/views/ReplayView.tsx:797
+#: src/pages/analysis/match/views/ReplayView.tsx:805
 msgid "去证据检索"
 msgstr "去证据检索"
 
@@ -2818,7 +2818,7 @@ msgstr "去资料库分析一场"
 msgid "参数不可读取"
 msgstr "参数不可读取"
 
-#: src/domain/editing/ProjectTimeline.tsx:6106
+#: src/domain/editing/ProjectTimeline.tsx:6113
 msgid "双击、Enter 或 F2 重命名轨道"
 msgstr "双击、Enter 或 F2 重命名轨道"
 
@@ -2850,7 +2850,7 @@ msgstr "发送给 Agent"
 #: src/design/feedback/Dialog.tsx:135
 #: src/domain/editing/ProjectAgentPanel.tsx:292
 #: src/domain/editing/ProjectExecutionCard.tsx:47
-#: src/domain/editing/ProjectTimeline.tsx:3102
+#: src/domain/editing/ProjectTimeline.tsx:3109
 #: src/domain/editing/ProjectWorkspaceManager.tsx:213
 #: src/domain/task/TaskCancelButton.tsx:93
 #: src/pages/shared/library/history/MatchHistoryTable.tsx:163
@@ -2873,7 +2873,7 @@ msgstr "取消导出任务"
 msgid "取消录制任务"
 msgstr "取消录制任务"
 
-#: src/domain/editing/ProjectTimeline.tsx:2385
+#: src/domain/editing/ProjectTimeline.tsx:2392
 msgid "取消组合所选片段"
 msgstr "取消组合所选片段"
 
@@ -2882,7 +2882,7 @@ msgstr "取消组合所选片段"
 msgid "取消选择"
 msgstr "取消选择"
 
-#: src/domain/editing/ProjectTimeline.tsx:2373
+#: src/domain/editing/ProjectTimeline.tsx:2380
 msgid "取消链接所选片段"
 msgstr "取消链接所选片段"
 
@@ -2899,7 +2899,7 @@ msgid "受管文件"
 msgstr "受管文件"
 
 #: src/domain/editing/ClipInspector.tsx:547
-#: src/domain/editing/ProjectTimeline.tsx:2957
+#: src/domain/editing/ProjectTimeline.tsx:2964
 msgid "变换"
 msgstr "变换"
 
@@ -2992,8 +2992,8 @@ msgstr "可重新发起"
 msgid "右对齐"
 msgstr "右对齐"
 
-#: src/pages/analysis/match/views/DuelsView.tsx:153
-#: src/pages/analysis/match/views/DuelsView.tsx:154
+#: src/pages/analysis/match/views/DuelsView.tsx:166
+#: src/pages/analysis/match/views/DuelsView.tsx:167
 msgid "合计"
 msgstr "合计"
 
@@ -3017,7 +3017,7 @@ msgstr "同步并创建"
 msgid "同步点"
 msgstr "同步点"
 
-#: src/domain/editing/ProjectTimeline.tsx:6125
+#: src/domain/editing/ProjectTimeline.tsx:6132
 msgid "同步锁定：Story 插入、波纹删除、提取和波纹裁切时一起移动；Shift 点击切换同类轨道"
 msgstr "同步锁定：Story 插入、波纹删除、提取和波纹裁切时一起移动；Shift 点击切换同类轨道"
 
@@ -3073,12 +3073,12 @@ msgid "后留白（秒）"
 msgstr "后留白（秒）"
 
 #. placeholder {0}: formatSignedSeconds(change.startDelta)
-#: src/domain/editing/ProjectTimeline.tsx:5745
+#: src/domain/editing/ProjectTimeline.tsx:5752
 msgid "后续片段 {0}"
 msgstr "后续片段 {0}"
 
 #. placeholder {0}: formatSignedSeconds(change.startDelta)
-#: src/domain/editing/ProjectTimeline.tsx:5742
+#: src/domain/editing/ProjectTimeline.tsx:5749
 msgid "后续片段移动 {0}"
 msgstr "后续片段移动 {0}"
 
@@ -3086,7 +3086,7 @@ msgstr "后续片段移动 {0}"
 msgid "向前选择轨道工具 (A)"
 msgstr "向前选择轨道工具 (A)"
 
-#: src/domain/editing/ProjectTimeline.tsx:5891
+#: src/domain/editing/ProjectTimeline.tsx:5898
 msgid "向右调整声像"
 msgstr "向右调整声像"
 
@@ -3094,11 +3094,11 @@ msgstr "向右调整声像"
 msgid "向后选择轨道工具 (Shift+A)"
 msgstr "向后选择轨道工具 (Shift+A)"
 
-#: src/domain/editing/ProjectTimeline.tsx:5887
+#: src/domain/editing/ProjectTimeline.tsx:5894
 msgid "向左调整声像"
 msgstr "向左调整声像"
 
-#: src/domain/editing/ProjectTimeline.tsx:2377
+#: src/domain/editing/ProjectTimeline.tsx:2384
 msgid "向所选切口应用默认转场"
 msgstr "向所选切口应用默认转场"
 
@@ -3123,7 +3123,7 @@ msgstr "启用代理预览"
 msgid "启用后可在播放头添加速度关键帧，并分别调整片段各区间的速度。"
 msgstr "启用后可在播放头添加速度关键帧，并分别调整片段各区间的速度。"
 
-#: src/domain/editing/ProjectTimeline.tsx:2383
+#: src/domain/editing/ProjectTimeline.tsx:2390
 msgid "启用所选片段"
 msgstr "启用所选片段"
 
@@ -3141,7 +3141,7 @@ msgid "启用片段"
 msgstr "启用片段"
 
 #. placeholder {0}: formatMillisecondTimecode(snapGuideTime)
-#: src/domain/editing/ProjectTimeline.tsx:3080
+#: src/domain/editing/ProjectTimeline.tsx:3087
 msgid "吸附到 {0}"
 msgstr "吸附到 {0}"
 
@@ -3204,8 +3204,8 @@ msgstr "回到证据视图"
 msgid "回到资料库"
 msgstr "回到资料库"
 
-#: src/pages/analysis/match/views/DuelsView.tsx:247
-#: src/pages/analysis/match/views/DuelsView.tsx:248
+#: src/pages/analysis/match/views/DuelsView.tsx:260
+#: src/pages/analysis/match/views/DuelsView.tsx:261
 #: src/pages/analysis/match/views/EquipmentChart.tsx:56
 #: src/pages/analysis/match/views/OverviewView.tsx:355
 #: src/pages/analysis/match/views/TeamsView.tsx:254
@@ -3295,9 +3295,9 @@ msgstr "回放与热力图"
 msgid "回放中"
 msgstr "回放中"
 
-#: src/pages/analysis/match/views/ReplayView.tsx:446
-msgid "回放图层与选手"
-msgstr "回放图层与选手"
+#: src/pages/analysis/match/views/ReplayView.tsx:409
+msgid "回放图层"
+msgstr "回放图层"
 
 #: src/pages/shared/library/history/MatchHistoryTable.tsx:195
 msgid "回放已过期，无法下载"
@@ -3307,7 +3307,7 @@ msgstr "回放已过期，无法下载"
 msgid "回放数据无效或超出限制，请重新生成。"
 msgstr "回放数据无效或超出限制，请重新生成。"
 
-#: src/pages/analysis/match/views/ReplayView.tsx:396
+#: src/pages/analysis/match/views/ReplayView.tsx:395
 msgid "回放视图"
 msgstr "回放视图"
 
@@ -3320,8 +3320,8 @@ msgstr "固定"
 msgid "固定机位"
 msgstr "固定机位"
 
-#: src/pages/analysis/match/views/ReplayView.tsx:404
-#: src/pages/analysis/match/views/ReplayView.tsx:451
+#: src/pages/analysis/match/views/ReplayView.tsx:413
+#: src/pages/analysis/match/views/ReplayView.tsx:417
 msgid "图层"
 msgstr "图层"
 
@@ -3362,7 +3362,7 @@ msgstr "在左侧选一场比赛，这里会显示它的文件、状态与下一
 msgid "在播放头分割 (Ctrl/Cmd+K)"
 msgstr "在播放头分割 (Ctrl/Cmd+K)"
 
-#: src/domain/editing/ProjectTimeline.tsx:2403
+#: src/domain/editing/ProjectTimeline.tsx:2410
 msgid "在播放头复制所选片段"
 msgstr "在播放头复制所选片段"
 
@@ -3371,15 +3371,15 @@ msgstr "在播放头复制所选片段"
 msgid "在播放头插入 {0}"
 msgstr "在播放头插入 {0}"
 
-#: src/domain/editing/ProjectTimeline.tsx:2407
+#: src/domain/editing/ProjectTimeline.tsx:2414
 msgid "在播放头插入粘贴"
 msgstr "在播放头插入粘贴"
 
-#: src/domain/editing/ProjectTimeline.tsx:2423
+#: src/domain/editing/ProjectTimeline.tsx:2430
 msgid "在播放头标记入点"
 msgstr "在播放头标记入点"
 
-#: src/domain/editing/ProjectTimeline.tsx:2424
+#: src/domain/editing/ProjectTimeline.tsx:2431
 msgid "在播放头标记出点"
 msgstr "在播放头标记出点"
 
@@ -3388,23 +3388,23 @@ msgstr "在播放头标记出点"
 msgid "在播放头添加 {label} 关键帧"
 msgstr "在播放头添加 {label} 关键帧"
 
-#: src/domain/editing/ProjectTimeline.tsx:2374
+#: src/domain/editing/ProjectTimeline.tsx:2381
 msgid "在播放头添加剪辑点"
 msgstr "在播放头添加剪辑点"
 
-#: src/domain/editing/ProjectTimeline.tsx:2332
+#: src/domain/editing/ProjectTimeline.tsx:2339
 msgid "在播放头添加字幕"
 msgstr "在播放头添加字幕"
 
-#: src/domain/editing/ProjectTimeline.tsx:2331
+#: src/domain/editing/ProjectTimeline.tsx:2338
 msgid "在播放头添加文字"
 msgstr "在播放头添加文字"
 
-#: src/domain/editing/ProjectTimeline.tsx:2431
+#: src/domain/editing/ProjectTimeline.tsx:2438
 msgid "在播放头添加标记"
 msgstr "在播放头添加标记"
 
-#: src/domain/editing/ProjectTimeline.tsx:5894
+#: src/domain/editing/ProjectTimeline.tsx:5901
 msgid "在播放头添加轨道关键帧"
 msgstr "在播放头添加轨道关键帧"
 
@@ -3412,7 +3412,7 @@ msgstr "在播放头添加轨道关键帧"
 msgid "在播放头添加速度关键帧"
 msgstr "在播放头添加速度关键帧"
 
-#: src/domain/editing/ProjectTimeline.tsx:2406
+#: src/domain/editing/ProjectTimeline.tsx:2413
 msgid "在播放头粘贴覆盖"
 msgstr "在播放头粘贴覆盖"
 
@@ -3468,7 +3468,7 @@ msgstr "地图：{0}"
 msgid "地图与最近比赛"
 msgstr "地图与最近比赛"
 
-#: src/pages/analysis/match/views/ReplayView.tsx:545
+#: src/pages/analysis/match/views/ReplayView.tsx:527
 msgid "地图底图不可用，当前仅显示选手之间的相对位置。"
 msgstr "地图底图不可用，当前仅显示选手之间的相对位置。"
 
@@ -3493,7 +3493,7 @@ msgstr "地图统计没能读出来：{mapsError}"
 msgid "地图缓存"
 msgstr "地图缓存"
 
-#: src/pages/analysis/match/views/ReplayView.tsx:892
+#: src/pages/analysis/match/views/ReplayView.tsx:901
 msgid "地面"
 msgstr "地面"
 
@@ -3533,7 +3533,7 @@ msgid "备注没有保存。重试会保存到原来的比赛。"
 msgstr "备注没有保存。重试会保存到原来的比赛。"
 
 #: src/domain/scene3d/Scene3DView.tsx:148
-#: src/pages/analysis/match/views/ReplayView.tsx:436
+#: src/pages/analysis/match/views/ReplayView.tsx:513
 msgid "复位视角"
 msgstr "复位视角"
 
@@ -3541,11 +3541,11 @@ msgstr "复位视角"
 msgid "复制完整路径"
 msgstr "复制完整路径"
 
-#: src/domain/editing/ProjectTimeline.tsx:2402
+#: src/domain/editing/ProjectTimeline.tsx:2409
 msgid "复制所选片段"
 msgstr "复制所选片段"
 
-#: src/domain/editing/ProjectTimeline.tsx:2404
+#: src/domain/editing/ProjectTimeline.tsx:2411
 msgid "复制所选转场"
 msgstr "复制所选转场"
 
@@ -3620,11 +3620,11 @@ msgstr "字号"
 msgid "字幕"
 msgstr "字幕"
 
-#: src/domain/editing/ProjectTimeline.tsx:3143
+#: src/domain/editing/ProjectTimeline.tsx:3150
 msgid "字幕会显示在独立字幕轨中，可前后导航、编辑样式并导出为 SRT。"
 msgstr "字幕会显示在独立字幕轨中，可前后导航、编辑样式并导出为 SRT。"
 
-#: src/domain/editing/ProjectTimeline.tsx:3117
+#: src/domain/editing/ProjectTimeline.tsx:3124
 msgid "字幕内容"
 msgstr "字幕内容"
 
@@ -3655,9 +3655,9 @@ msgstr "完整路径"
 
 #: src/domain/match/EvidenceRow.tsx:99
 #: src/pages/analysis/evidence/EvidenceAnnotations.tsx:155
-#: src/pages/analysis/match/views/DuelsView.tsx:303
-#: src/pages/analysis/match/views/DuelsView.tsx:310
-#: src/pages/analysis/match/views/DuelsView.tsx:411
+#: src/pages/analysis/match/views/DuelsView.tsx:316
+#: src/pages/analysis/match/views/DuelsView.tsx:323
+#: src/pages/analysis/match/views/DuelsView.tsx:424
 #: src/pages/analysis/match/views/HighlightsView.tsx:267
 #: src/pages/analysis/match/views/RoundsView.tsx:315
 #: src/pages/analysis/match/views/RoundsView.tsx:423
@@ -3705,7 +3705,7 @@ msgstr "密度色阶，从 {minWeight} 次到 {maxWeight} 次"
 msgid "密度色阶：每个格子都是 {maxWeight} 次"
 msgstr "密度色阶：每个格子都是 {maxWeight} 次"
 
-#: src/pages/analysis/match/views/DuelsView.tsx:540
+#: src/pages/analysis/match/views/DuelsView.tsx:553
 #: src/pages/analysis/match/views/TeamsView.tsx:582
 msgid "对位"
 msgstr "对位"
@@ -3715,23 +3715,23 @@ msgctxt "match-view"
 msgid "对位"
 msgstr "对位"
 
-#: src/pages/analysis/match/views/DuelsView.tsx:677
+#: src/pages/analysis/match/views/DuelsView.tsx:690
 msgid "对位击杀"
 msgstr "对位击杀"
 
-#: src/pages/analysis/match/views/DuelsView.tsx:678
+#: src/pages/analysis/match/views/DuelsView.tsx:691
 msgid "对位死亡"
 msgstr "对位死亡"
 
-#: src/pages/analysis/match/views/DuelsView.tsx:557
+#: src/pages/analysis/match/views/DuelsView.tsx:570
 msgid "对位矩阵"
 msgstr "对位矩阵"
 
-#: src/pages/analysis/match/views/DuelsView.tsx:168
+#: src/pages/analysis/match/views/DuelsView.tsx:181
 msgid "对位矩阵：行方对列方的击杀数"
 msgstr "对位矩阵：行方对列方的击杀数"
 
-#: src/pages/analysis/match/views/DuelsView.tsx:555
+#: src/pages/analysis/match/views/DuelsView.tsx:568
 msgid "对位视图"
 msgstr "对位视图"
 
@@ -3839,8 +3839,8 @@ msgstr "导出 Final Cut Pro XML…"
 msgid "导出 OpenTimelineIO…"
 msgstr "导出 OpenTimelineIO…"
 
-#: src/domain/editing/ProjectTimeline.tsx:2354
-#: src/domain/editing/ProjectTimeline.tsx:2358
+#: src/domain/editing/ProjectTimeline.tsx:2361
+#: src/domain/editing/ProjectTimeline.tsx:2365
 msgid "导出 SRT 字幕"
 msgstr "导出 SRT 字幕"
 
@@ -3930,7 +3930,7 @@ msgstr "将启动 CS2 和采集组件，本次录制 {count} 个片段。"
 msgid "将当前布局另存为…"
 msgstr "将当前布局另存为…"
 
-#: src/domain/editing/ProjectTimeline.tsx:2943
+#: src/domain/editing/ProjectTimeline.tsx:2950
 msgid "将所选片段合并为嵌套片段，双击可继续编辑。"
 msgstr "将所选片段合并为嵌套片段，双击可继续编辑。"
 
@@ -3970,7 +3970,7 @@ msgstr "展开侧栏"
 msgid "展开或折叠面板分组"
 msgstr "展开或折叠面板分组"
 
-#: src/domain/editing/ProjectTimeline.tsx:6054
+#: src/domain/editing/ProjectTimeline.tsx:6061
 msgid "展开轨道 {label}"
 msgstr "展开轨道 {label}"
 
@@ -3992,12 +3992,12 @@ msgstr "峰值 {0} {1}%"
 msgid "嵌入源时间码"
 msgstr "嵌入源时间码"
 
-#: src/domain/editing/ProjectTimeline.tsx:4858
+#: src/domain/editing/ProjectTimeline.tsx:4865
 msgid "嵌套序列"
 msgstr "嵌套序列"
 
 #. placeholder {0}: document.tracks.filter((track) => track.clips.some((clip) => clip.material.kind === 'sequence')).length + 1
-#: src/domain/editing/ProjectTimeline.tsx:2391
+#: src/domain/editing/ProjectTimeline.tsx:2398
 msgid "嵌套序列 {0}"
 msgstr "嵌套序列 {0}"
 
@@ -4063,7 +4063,7 @@ msgstr "已加入「{name}」"
 msgid "已取消"
 msgstr "已取消"
 
-#: src/domain/editing/ProjectTimeline.tsx:4928
+#: src/domain/editing/ProjectTimeline.tsx:4935
 msgid "已启用 {enabledEffectCount} 个效果"
 msgstr "已启用 {enabledEffectCount} 个效果"
 
@@ -4105,21 +4105,21 @@ msgstr "已导入"
 msgid "已就绪"
 msgstr "已就绪"
 
-#: src/domain/editing/ProjectTimeline.tsx:5821
+#: src/domain/editing/ProjectTimeline.tsx:5828
 msgid "已应用到时间线"
 msgstr "已应用到时间线"
 
 #: src/domain/editing/ProjectMediaWorkspace.tsx:424
 #: src/domain/editing/ProjectMediaWorkspace.tsx:446
 #: src/domain/editing/ProjectMediaWorkspace.tsx:1512
-#: src/domain/editing/ProjectTimeline.tsx:4813
-#: src/domain/editing/ProjectTimeline.tsx:4819
+#: src/domain/editing/ProjectTimeline.tsx:4820
+#: src/domain/editing/ProjectTimeline.tsx:4826
 #: src/domain/editing/TimelineProgramMonitor.tsx:974
 #: src/domain/editing/TimelineProgramMonitor.tsx:1757
 msgid "已录制"
 msgstr "已录制"
 
-#: src/domain/editing/ProjectTimeline.tsx:2983
+#: src/domain/editing/ProjectTimeline.tsx:2990
 msgid "已录制 {recordedCount}"
 msgstr "已录制 {recordedCount}"
 
@@ -4190,7 +4190,7 @@ msgstr "已渲染时间轴预览"
 msgid "已渲染预览"
 msgstr "已渲染预览"
 
-#: src/domain/editing/ProjectTimeline.tsx:4813
+#: src/domain/editing/ProjectTimeline.tsx:4820
 msgid "已生成"
 msgstr "已生成"
 
@@ -4255,7 +4255,7 @@ msgid "已退回这组 Agent 修改。修改意见：{feedback}"
 msgstr "已退回这组 Agent 修改。修改意见：{feedback}"
 
 #. placeholder {0}: selectedClips.length
-#: src/domain/editing/ProjectTimeline.tsx:2990
+#: src/domain/editing/ProjectTimeline.tsx:2997
 msgid "已选 {0} 个"
 msgstr "已选 {0} 个"
 
@@ -4338,12 +4338,12 @@ msgstr "序列"
 msgid "序列入点到出点"
 msgstr "序列入点到出点"
 
-#: src/domain/editing/ProjectTimeline.tsx:2933
+#: src/domain/editing/ProjectTimeline.tsx:2940
 msgid "序列名称"
 msgstr "序列名称"
 
-#: src/domain/editing/ProjectTimeline.tsx:2982
-#: src/domain/editing/ProjectTimeline.tsx:2991
+#: src/domain/editing/ProjectTimeline.tsx:2989
+#: src/domain/editing/ProjectTimeline.tsx:2998
 msgid "序列时长："
 msgstr "序列时长："
 
@@ -4364,7 +4364,7 @@ msgstr "应用"
 msgid "应用四点编辑"
 msgstr "应用四点编辑"
 
-#: src/domain/editing/ProjectTimeline.tsx:2375
+#: src/domain/editing/ProjectTimeline.tsx:2382
 msgid "应用默认视频转场"
 msgstr "应用默认视频转场"
 
@@ -4372,11 +4372,11 @@ msgstr "应用默认视频转场"
 msgid "应用默认视频转场（重叠 0.5 秒）"
 msgstr "应用默认视频转场（重叠 0.5 秒）"
 
-#: src/domain/editing/ProjectTimeline.tsx:2376
+#: src/domain/editing/ProjectTimeline.tsx:2383
 msgid "应用默认音频转场"
 msgstr "应用默认音频转场"
 
-#: src/domain/editing/ProjectTimeline.tsx:2401
+#: src/domain/editing/ProjectTimeline.tsx:2408
 msgid "延伸所选剪辑点到播放头"
 msgstr "延伸所选剪辑点到播放头"
 
@@ -4489,15 +4489,15 @@ msgid "当前片段只读，请先结束 Agent 编辑或解锁轨道。"
 msgstr "当前片段只读，请先结束 Agent 编辑或解锁轨道。"
 
 #. placeholder {0}: context.round
-#: src/pages/analysis/match/views/ReplayView.tsx:504
+#: src/pages/analysis/match/views/ReplayView.tsx:635
 msgid "当前统计：第 {0} 回合的位置事件。"
 msgstr "当前统计：第 {0} 回合的位置事件。"
 
-#: src/pages/analysis/match/views/ReplayView.tsx:502
+#: src/pages/analysis/match/views/ReplayView.tsx:633
 msgid "当前统计：这场比赛的全部位置事件。"
 msgstr "当前统计：这场比赛的全部位置事件。"
 
-#: src/domain/editing/ProjectTimeline.tsx:5890
+#: src/domain/editing/ProjectTimeline.tsx:5897
 msgid "当前轨道自动化值 {label}"
 msgstr "当前轨道自动化值 {label}"
 
@@ -4675,7 +4675,7 @@ msgstr "待范围有效后计算"
 msgid "待解析"
 msgstr "待解析"
 
-#: src/domain/editing/ProjectTimeline.tsx:2523
+#: src/domain/editing/ProjectTimeline.tsx:2530
 msgid "循环"
 msgstr "循环"
 
@@ -4716,7 +4716,7 @@ msgstr "恢复中心"
 
 #. placeholder {0}: clip.name
 #. placeholder {1}: outOfSyncFrames > 0 ? '+' : ''
-#: src/domain/editing/ProjectTimeline.tsx:4886
+#: src/domain/editing/ProjectTimeline.tsx:4893
 msgid "恢复同步 {0} {1}{outOfSyncFrames} 帧"
 msgstr "恢复同步 {0} {1}{outOfSyncFrames} 帧"
 
@@ -4819,11 +4819,11 @@ msgstr "所选 In"
 msgid "所选 Out"
 msgstr "所选 Out"
 
-#: src/domain/editing/ProjectTimeline.tsx:2542
+#: src/domain/editing/ProjectTimeline.tsx:2549
 msgid "所选修改"
 msgstr "所选修改"
 
-#: src/domain/editing/ProjectTimeline.tsx:2987
+#: src/domain/editing/ProjectTimeline.tsx:2994
 msgid "所选片段信息"
 msgstr "所选片段信息"
 
@@ -5011,12 +5011,12 @@ msgstr "把数据目录改到这里？"
 msgid "把每个片段前面留 1 秒缓冲"
 msgstr "把每个片段前面留 1 秒缓冲"
 
-#: src/pages/analysis/match/views/ReplayView.tsx:760
+#: src/pages/analysis/match/views/ReplayView.tsx:768
 #: src/pages/analysis/match/views/RoundsView.tsx:671
 msgid "把这个回合加入作品"
 msgstr "把这个回合加入作品"
 
-#: src/pages/analysis/match/views/DuelsView.tsx:764
+#: src/pages/analysis/match/views/DuelsView.tsx:777
 #: src/pages/analysis/match/views/PlayersView.tsx:538
 #: src/pages/analysis/match/views/TeamsView.tsx:573
 msgid "把这名选手加入作品"
@@ -5027,7 +5027,7 @@ msgstr "把这名选手加入作品"
 msgid "把这条高光加入作品"
 msgstr "把这条高光加入作品"
 
-#: src/pages/analysis/match/views/ReplayView.tsx:702
+#: src/pages/analysis/match/views/ReplayView.tsx:711
 msgid "把选段加入作品"
 msgstr "把选段加入作品"
 
@@ -5039,7 +5039,7 @@ msgstr "投出"
 
 #: src/domain/map/ReplayCanvas.tsx:287
 #: src/domain/map/ReplayCanvas.tsx:473
-#: src/pages/analysis/match/views/ReplayView.tsx:485
+#: src/pages/analysis/match/views/ReplayView.tsx:451
 msgid "投掷物与范围示意"
 msgstr "投掷物与范围示意"
 
@@ -5054,7 +5054,7 @@ msgctxt "evidence-event"
 msgid "投掷道具"
 msgstr "投掷道具"
 
-#: src/domain/editing/ProjectTimeline.tsx:6054
+#: src/domain/editing/ProjectTimeline.tsx:6061
 msgid "折叠轨道 {label}"
 msgstr "折叠轨道 {label}"
 
@@ -5102,7 +5102,7 @@ msgstr "拒绝"
 msgid "拒绝这次外部执行请求。"
 msgstr "拒绝这次外部执行请求。"
 
-#: src/domain/editing/ProjectTimeline.tsx:3269
+#: src/domain/editing/ProjectTimeline.tsx:3276
 msgid "拖动播放头时间码"
 msgstr "拖动播放头时间码"
 
@@ -5129,8 +5129,8 @@ msgstr "持平"
 #. placeholder {0}: formatMillisecondTimecode(marker.duration)
 #. placeholder {0}: formatSourceTime(marker.duration)
 #: src/domain/editing/ProjectMediaWorkspace.tsx:1378
-#: src/domain/editing/ProjectTimeline.tsx:4994
-#: src/domain/editing/ProjectTimeline.tsx:6337
+#: src/domain/editing/ProjectTimeline.tsx:5001
+#: src/domain/editing/ProjectTimeline.tsx:6344
 msgid "持续 {0}"
 msgstr "持续 {0}"
 
@@ -5140,7 +5140,7 @@ msgid "持续时间"
 msgstr "持续时间"
 
 #: src/domain/editing/ClipInspector.tsx:744
-#: src/domain/editing/ProjectTimeline.tsx:3128
+#: src/domain/editing/ProjectTimeline.tsx:3135
 msgid "持续时间（秒）"
 msgstr "持续时间（秒）"
 
@@ -5227,11 +5227,11 @@ msgstr "提供方"
 msgid "提供方默认值"
 msgstr "提供方默认值"
 
-#: src/domain/editing/ProjectTimeline.tsx:2378
+#: src/domain/editing/ProjectTimeline.tsx:2385
 msgid "提升入出点范围"
 msgstr "提升入出点范围"
 
-#: src/domain/editing/ProjectTimeline.tsx:2379
+#: src/domain/editing/ProjectTimeline.tsx:2386
 msgid "提取入出点范围"
 msgstr "提取入出点范围"
 
@@ -5240,12 +5240,12 @@ msgstr "提取入出点范围"
 msgid "提示"
 msgstr "提示"
 
-#: src/domain/editing/ProjectTimeline.tsx:5891
+#: src/domain/editing/ProjectTimeline.tsx:5898
 msgid "提高轨道音量"
 msgstr "提高轨道音量"
 
 #: src/domain/editing/ProjectMediaWorkspace.tsx:621
-#: src/domain/editing/ProjectTimeline.tsx:3782
+#: src/domain/editing/ProjectTimeline.tsx:3789
 msgid "插入"
 msgstr "插入"
 
@@ -5302,11 +5302,11 @@ msgstr "撤销"
 
 #: src/domain/editing/ProjectTimeline.tsx:2256
 #: src/domain/editing/ProjectTimeline.tsx:2260
-#: src/domain/editing/ProjectTimeline.tsx:2413
+#: src/domain/editing/ProjectTimeline.tsx:2420
 msgid "撤销上一次剪辑"
 msgstr "撤销上一次剪辑"
 
-#: src/domain/editing/ProjectTimeline.tsx:5822
+#: src/domain/editing/ProjectTimeline.tsx:5829
 msgid "撤销这组修改"
 msgstr "撤销这组修改"
 
@@ -5315,15 +5315,15 @@ msgstr "撤销这组修改"
 msgid "播放"
 msgstr "播放"
 
-#: src/domain/editing/ProjectTimeline.tsx:2479
+#: src/domain/editing/ProjectTimeline.tsx:2486
 msgid "播放头居中连续滚动"
 msgstr "播放头居中连续滚动"
 
-#: src/domain/editing/ProjectTimeline.tsx:3242
+#: src/domain/editing/ProjectTimeline.tsx:3249
 msgid "播放头帧计数"
 msgstr "播放头帧计数"
 
-#: src/domain/editing/ProjectTimeline.tsx:3242
+#: src/domain/editing/ProjectTimeline.tsx:3249
 msgid "播放头时间码"
 msgstr "播放头时间码"
 
@@ -5347,7 +5347,7 @@ msgstr "播放时间轴"
 msgid "播放源素材"
 msgstr "播放源素材"
 
-#: src/domain/editing/ProjectTimeline.tsx:2515
+#: src/domain/editing/ProjectTimeline.tsx:2522
 msgid "播放范围已设置"
 msgstr "播放范围已设置"
 
@@ -5399,11 +5399,11 @@ msgstr "收起侧栏"
 msgid "改为这个目录"
 msgstr "改为这个目录"
 
-#: src/pages/analysis/match/views/DuelsView.tsx:601
+#: src/pages/analysis/match/views/DuelsView.tsx:614
 msgid "改看对位矩阵"
 msgstr "改看对位矩阵"
 
-#: src/pages/analysis/match/views/DuelsView.tsx:572
+#: src/pages/analysis/match/views/DuelsView.tsx:585
 msgid "改看首杀对决"
 msgstr "改看首杀对决"
 
@@ -5415,7 +5415,7 @@ msgstr "攻守已交换"
 msgid "放在 Story 末尾，录制后才能导出。"
 msgstr "放在 Story 末尾，录制后才能导出。"
 
-#: src/domain/editing/ProjectTimeline.tsx:3411
+#: src/domain/editing/ProjectTimeline.tsx:3418
 msgid "放大时间轴"
 msgstr "放大时间轴"
 
@@ -5433,7 +5433,7 @@ msgstr "故障"
 
 #: src/domain/editing/ClipInspector.tsx:612
 #: src/domain/editing/ClipInspector.tsx:614
-#: src/domain/editing/ProjectTimeline.tsx:2958
+#: src/domain/editing/ProjectTimeline.tsx:2965
 msgid "效果"
 msgstr "效果"
 
@@ -5442,7 +5442,7 @@ msgstr "效果"
 msgid "数据目录"
 msgstr "数据目录"
 
-#: src/pages/analysis/match/views/ReplayView.tsx:772
+#: src/pages/analysis/match/views/ReplayView.tsx:780
 msgid "整场 · 事件"
 msgstr "整场 · 事件"
 
@@ -5514,7 +5514,7 @@ msgstr "文字"
 
 #: src/domain/editing/ClipInspector.tsx:357
 #: src/domain/editing/ClipInspector.tsx:361
-#: src/domain/editing/ProjectTimeline.tsx:3117
+#: src/domain/editing/ProjectTimeline.tsx:3124
 msgid "文字内容"
 msgstr "文字内容"
 
@@ -5756,8 +5756,8 @@ msgstr "时间"
 msgid "时间相对录制开始。"
 msgstr "时间相对录制开始。"
 
-#: src/pages/analysis/match/views/DuelsView.tsx:296
-#: src/pages/analysis/match/views/DuelsView.tsx:297
+#: src/pages/analysis/match/views/DuelsView.tsx:309
+#: src/pages/analysis/match/views/DuelsView.tsx:310
 msgid "时间码"
 msgstr "时间码"
 
@@ -5807,15 +5807,15 @@ msgid "时间轴互换文件已导出"
 msgstr "时间轴互换文件已导出"
 
 #. placeholder {0}: change.number
-#: src/domain/editing/ProjectTimeline.tsx:5804
+#: src/domain/editing/ProjectTimeline.tsx:5811
 msgid "时间轴修改 {0}"
 msgstr "时间轴修改 {0}"
 
-#: src/domain/editing/ProjectTimeline.tsx:2650
+#: src/domain/editing/ProjectTimeline.tsx:2657
 msgid "时间轴内容"
 msgstr "时间轴内容"
 
-#: src/domain/editing/ProjectTimeline.tsx:3421
+#: src/domain/editing/ProjectTimeline.tsx:3428
 msgid "时间轴可视范围"
 msgstr "时间轴可视范围"
 
@@ -5829,7 +5829,7 @@ msgstr "时间轴工具"
 msgid "时间轴当前只读"
 msgstr "时间轴当前只读"
 
-#: src/domain/editing/ProjectTimeline.tsx:3034
+#: src/domain/editing/ProjectTimeline.tsx:3041
 msgid "时间轴播放头"
 msgstr "时间轴播放头"
 
@@ -5837,19 +5837,19 @@ msgstr "时间轴播放头"
 msgid "时间轴时长"
 msgstr "时间轴时长"
 
-#: src/domain/editing/ProjectTimeline.tsx:2449
+#: src/domain/editing/ProjectTimeline.tsx:2456
 msgid "时间轴显示设置"
 msgstr "时间轴显示设置"
 
-#: src/domain/editing/ProjectTimeline.tsx:2585
+#: src/domain/editing/ProjectTimeline.tsx:2592
 msgid "时间轴标尺"
 msgstr "时间轴标尺"
 
-#: src/domain/editing/ProjectTimeline.tsx:3397
+#: src/domain/editing/ProjectTimeline.tsx:3404
 msgid "时间轴缩放"
 msgstr "时间轴缩放"
 
-#: src/domain/editing/ProjectTimeline.tsx:2665
+#: src/domain/editing/ProjectTimeline.tsx:2672
 msgid "时间轴轨道网格"
 msgstr "时间轴轨道网格"
 
@@ -5859,11 +5859,11 @@ msgid "时间重映射"
 msgstr "时间重映射"
 
 #. placeholder {0}: displayed.speed_segments.length
-#: src/domain/editing/ProjectTimeline.tsx:5176
+#: src/domain/editing/ProjectTimeline.tsx:5183
 msgid "时间重映射 {0} 个区间"
 msgstr "时间重映射 {0} 个区间"
 
-#: src/domain/editing/ProjectTimeline.tsx:2450
+#: src/domain/editing/ProjectTimeline.tsx:2457
 #: src/domain/editing/ProjectWorkspaceManager.tsx:196
 msgid "显示"
 msgstr "显示"
@@ -5878,11 +5878,11 @@ msgstr "显示 {0}"
 msgid "显示 Agent 读取了哪些证据"
 msgstr "显示 Agent 读取了哪些证据"
 
-#: src/domain/editing/ProjectTimeline.tsx:5879
+#: src/domain/editing/ProjectTimeline.tsx:5886
 msgid "显示 Pan 轨道自动化"
 msgstr "显示 Pan 轨道自动化"
 
-#: src/domain/editing/ProjectTimeline.tsx:5879
+#: src/domain/editing/ProjectTimeline.tsx:5886
 msgid "显示 Volume 轨道自动化"
 msgstr "显示 Volume 轨道自动化"
 
@@ -6057,7 +6057,7 @@ msgstr "未启用源声道"
 msgid "未完成的暂存成品文件"
 msgstr "未完成的暂存成品文件"
 
-#: src/domain/editing/ProjectTimeline.tsx:5476
+#: src/domain/editing/ProjectTimeline.tsx:5483
 msgid "未应用"
 msgstr "未应用"
 
@@ -6087,15 +6087,15 @@ msgstr "未归队"
 #: src/domain/editing/ProjectMediaWorkspace.tsx:433
 #: src/domain/editing/ProjectMediaWorkspace.tsx:1317
 #: src/domain/editing/ProjectMediaWorkspace.tsx:1510
-#: src/domain/editing/ProjectTimeline.tsx:4813
-#: src/domain/editing/ProjectTimeline.tsx:4819
-#: src/domain/editing/ProjectTimeline.tsx:4861
+#: src/domain/editing/ProjectTimeline.tsx:4820
+#: src/domain/editing/ProjectTimeline.tsx:4826
+#: src/domain/editing/ProjectTimeline.tsx:4868
 #: src/domain/editing/TimelineProgramMonitor.tsx:1754
 #: src/domain/editing/TimelineProgramMonitor.tsx:1757
 msgid "未录制"
 msgstr "未录制"
 
-#: src/domain/editing/ProjectTimeline.tsx:2984
+#: src/domain/editing/ProjectTimeline.tsx:2991
 msgid "未录制 {plannedCount}"
 msgstr "未录制 {plannedCount}"
 
@@ -6135,7 +6135,7 @@ msgstr "未能检查地图遮挡。可在设置中准备地图后重试。"
 msgid "未选中任何回合"
 msgstr "未选中任何回合"
 
-#: src/pages/analysis/match/views/DuelsView.tsx:740
+#: src/pages/analysis/match/views/DuelsView.tsx:753
 msgid "未选中任何对位"
 msgstr "未选中任何对位"
 
@@ -6252,7 +6252,7 @@ msgid "查看作品"
 msgstr "查看作品"
 
 #. placeholder {0}: change.number
-#: src/domain/editing/ProjectTimeline.tsx:5666
+#: src/domain/editing/ProjectTimeline.tsx:5673
 msgid "查看修改 {0}"
 msgstr "查看修改 {0}"
 
@@ -6312,12 +6312,12 @@ msgid "查看成品"
 msgstr "查看成品"
 
 #. placeholder {0}: group.items.length
-#: src/domain/editing/ProjectTimeline.tsx:5652
+#: src/domain/editing/ProjectTimeline.tsx:5659
 msgid "查看此处 {0} 项修改"
 msgstr "查看此处 {0} 项修改"
 
 #. placeholder {0}: selectedClip.name
-#: src/domain/editing/ProjectTimeline.tsx:2996
+#: src/domain/editing/ProjectTimeline.tsx:3003
 msgid "查看片段详情 {0}"
 msgstr "查看片段详情 {0}"
 
@@ -6356,17 +6356,17 @@ msgstr "标签"
 msgid "标签没有添加。重试会使用原来选择的比赛和标签。"
 msgstr "标签没有添加。重试会使用原来选择的比赛和标签。"
 
-#: src/domain/editing/ProjectTimeline.tsx:2419
-#: src/domain/editing/ProjectTimeline.tsx:6233
-#: src/domain/editing/ProjectTimeline.tsx:6234
-#: src/pages/analysis/match/views/DuelsView.tsx:290
-#: src/pages/analysis/match/views/DuelsView.tsx:291
+#: src/domain/editing/ProjectTimeline.tsx:2426
+#: src/domain/editing/ProjectTimeline.tsx:6240
+#: src/domain/editing/ProjectTimeline.tsx:6241
+#: src/pages/analysis/match/views/DuelsView.tsx:303
+#: src/pages/analysis/match/views/DuelsView.tsx:304
 msgid "标记"
 msgstr "标记"
 
 #. placeholder {0}: marker.label
 #. placeholder {1}: formatMillisecondTimecode(visualTime)
-#: src/domain/editing/ProjectTimeline.tsx:6349
+#: src/domain/editing/ProjectTimeline.tsx:6356
 msgid "标记 {0} {1}"
 msgstr "标记 {0} {1}"
 
@@ -6384,7 +6384,7 @@ msgstr "标记名称"
 msgid "标记已处理"
 msgstr "标记已处理"
 
-#: src/domain/editing/ProjectTimeline.tsx:2418
+#: src/domain/editing/ProjectTimeline.tsx:2425
 msgid "标记操作"
 msgstr "标记操作"
 
@@ -6404,7 +6404,7 @@ msgstr "校验输入"
 msgid "格式"
 msgstr "格式"
 
-#: src/domain/editing/ProjectTimeline.tsx:2913
+#: src/domain/editing/ProjectTimeline.tsx:2920
 msgid "框选范围"
 msgstr "框选范围"
 
@@ -6457,8 +6457,8 @@ msgstr "检索没能完成：{0}"
 msgid "检索证据"
 msgstr "检索证据"
 
-#: src/pages/analysis/match/views/ReplayView.tsx:517
-#: src/pages/analysis/match/views/ReplayView.tsx:522
+#: src/pages/analysis/match/views/ReplayView.tsx:465
+#: src/pages/analysis/match/views/ReplayView.tsx:470
 msgid "楼层"
 msgstr "楼层"
 
@@ -6560,7 +6560,7 @@ msgstr "正在创建对话"
 msgid "正在刷新"
 msgstr "正在刷新"
 
-#: src/domain/editing/ProjectTimeline.tsx:2397
+#: src/domain/editing/ProjectTimeline.tsx:2404
 msgid "正在刷新嵌套序列…"
 msgstr "正在刷新嵌套序列…"
 
@@ -6579,7 +6579,7 @@ msgstr "正在加载…"
 msgid "正在加载作品…"
 msgstr "正在加载作品…"
 
-#: src/pages/analysis/match/views/ReplayView.tsx:374
+#: src/pages/analysis/match/views/ReplayView.tsx:373
 msgid "正在加载回放数据"
 msgstr "正在加载回放数据"
 
@@ -6752,7 +6752,7 @@ msgstr "正在测试"
 msgid "正在清理…"
 msgstr "正在清理…"
 
-#: src/domain/editing/ProjectTimeline.tsx:2484
+#: src/domain/editing/ProjectTimeline.tsx:2491
 msgid "正在渲染预览…"
 msgstr "正在渲染预览…"
 
@@ -6877,8 +6877,8 @@ msgstr "此设备暂时无法保存布局，当前调整仍可使用。"
 #: src/pages/analysis/evidence/EvidenceConditions.tsx:51
 #: src/pages/analysis/evidence/EvidenceConditions.tsx:62
 #: src/pages/analysis/evidence/EvidenceDetail.tsx:157
-#: src/pages/analysis/match/views/DuelsView.tsx:283
-#: src/pages/analysis/match/views/DuelsView.tsx:284
+#: src/pages/analysis/match/views/DuelsView.tsx:296
+#: src/pages/analysis/match/views/DuelsView.tsx:297
 #: src/pages/analysis/match/views/PlayersView.tsx:358
 msgid "武器"
 msgstr "武器"
@@ -6932,7 +6932,7 @@ msgstr "残局候选"
 msgid "每个回合的购买记录"
 msgstr "每个回合的购买记录"
 
-#: src/pages/analysis/match/views/DuelsView.tsx:323
+#: src/pages/analysis/match/views/DuelsView.tsx:336
 msgid "每个回合的首杀对决"
 msgstr "每个回合的首杀对决"
 
@@ -6977,7 +6977,7 @@ msgid "比分 {score}"
 msgstr "比分 {score}"
 
 #. placeholder {0}: (visualClip.placement.speed * 100).toFixed(1)
-#: src/domain/editing/ProjectTimeline.tsx:4938
+#: src/domain/editing/ProjectTimeline.tsx:4945
 msgid "比率伸缩 {0}%"
 msgstr "比率伸缩 {0}%"
 
@@ -7004,7 +7004,7 @@ msgstr "比赛"
 msgid "比赛、选手、证据与回放"
 msgstr "比赛、选手、证据与回放"
 
-#: src/domain/match/MatchContextBar.tsx:125
+#: src/domain/match/MatchContextBar.tsx:130
 msgid "比赛信息"
 msgstr "比赛信息"
 
@@ -7079,7 +7079,7 @@ msgstr "比较"
 msgid "比较 {0} 与 {1}"
 msgstr "比较 {0} 与 {1}"
 
-#: src/domain/editing/ProjectTimeline.tsx:3264
+#: src/domain/editing/ProjectTimeline.tsx:3271
 msgid "水平拖动预览；方向键调整 1 帧，Shift 调整 5 帧"
 msgstr "水平拖动预览；方向键调整 1 帧，Shift 调整 5 帧"
 
@@ -7144,7 +7144,7 @@ msgstr "没有匹配的选手"
 msgid "没有可分割的未锁定片段"
 msgstr "没有可分割的未锁定片段"
 
-#: src/pages/analysis/match/views/DuelsView.tsx:591
+#: src/pages/analysis/match/views/DuelsView.tsx:604
 msgid "没有可归属的首杀"
 msgstr "没有可归属的首杀"
 
@@ -7164,7 +7164,7 @@ msgstr "没有可滑移的未锁定媒体片段"
 msgid "没有可滚动编辑的未锁定相邻片段"
 msgstr "没有可滚动编辑的未锁定相邻片段"
 
-#: src/pages/analysis/match/views/DuelsView.tsx:569
+#: src/pages/analysis/match/views/DuelsView.tsx:582
 msgid "没有可用的对位数据"
 msgstr "没有可用的对位数据"
 
@@ -7279,15 +7279,15 @@ msgid "没能检查交付状态"
 msgstr "没能检查交付状态"
 
 #. placeholder {0}: formatSignedSeconds(change.durationDelta)
-#: src/domain/editing/ProjectTimeline.tsx:5817
+#: src/domain/editing/ProjectTimeline.tsx:5824
 msgid "波纹 {0}"
 msgstr "波纹 {0}"
 
-#: src/domain/editing/ProjectTimeline.tsx:2411
+#: src/domain/editing/ProjectTimeline.tsx:2418
 msgid "波纹删除所选间隙"
 msgstr "波纹删除所选间隙"
 
-#: src/domain/editing/ProjectTimeline.tsx:2439
+#: src/domain/editing/ProjectTimeline.tsx:2446
 msgid "波纹移动序列标记"
 msgstr "波纹移动序列标记"
 
@@ -7295,11 +7295,11 @@ msgstr "波纹移动序列标记"
 msgid "波纹编辑工具 (B)"
 msgstr "波纹编辑工具 (B)"
 
-#: src/domain/editing/ProjectTimeline.tsx:2381
+#: src/domain/editing/ProjectTimeline.tsx:2388
 msgid "波纹裁切播放头到片段终点"
 msgstr "波纹裁切播放头到片段终点"
 
-#: src/domain/editing/ProjectTimeline.tsx:2380
+#: src/domain/editing/ProjectTimeline.tsx:2387
 msgid "波纹裁切片段起点到播放头"
 msgstr "波纹裁切片段起点到播放头"
 
@@ -7384,16 +7384,16 @@ msgstr "深色"
 msgid "混音轨 {0}"
 msgstr "混音轨 {0}"
 
-#: src/domain/editing/ProjectTimeline.tsx:2322
+#: src/domain/editing/ProjectTimeline.tsx:2329
 msgid "添加到时间轴"
 msgstr "添加到时间轴"
 
-#: src/domain/editing/ProjectTimeline.tsx:3096
-#: src/domain/editing/ProjectTimeline.tsx:3109
+#: src/domain/editing/ProjectTimeline.tsx:3103
+#: src/domain/editing/ProjectTimeline.tsx:3116
 msgid "添加字幕"
 msgstr "添加字幕"
 
-#: src/domain/editing/ProjectTimeline.tsx:2330
+#: src/domain/editing/ProjectTimeline.tsx:2337
 msgid "添加字幕轨道"
 msgstr "添加字幕轨道"
 
@@ -7405,12 +7405,12 @@ msgstr "添加效果"
 msgid "添加效果类型"
 msgstr "添加效果类型"
 
-#: src/domain/editing/ProjectTimeline.tsx:3096
-#: src/domain/editing/ProjectTimeline.tsx:3109
+#: src/domain/editing/ProjectTimeline.tsx:3103
+#: src/domain/editing/ProjectTimeline.tsx:3116
 msgid "添加文字"
 msgstr "添加文字"
 
-#: src/domain/editing/ProjectTimeline.tsx:2329
+#: src/domain/editing/ProjectTimeline.tsx:2336
 msgid "添加文字轨道"
 msgstr "添加文字轨道"
 
@@ -7439,15 +7439,15 @@ msgstr "添加监听目录"
 msgid "添加目录"
 msgstr "添加目录"
 
-#: src/domain/editing/ProjectTimeline.tsx:2327
+#: src/domain/editing/ProjectTimeline.tsx:2334
 msgid "添加视频轨道"
 msgstr "添加视频轨道"
 
-#: src/domain/editing/ProjectTimeline.tsx:5898
+#: src/domain/editing/ProjectTimeline.tsx:5905
 msgid "添加轨道关键帧"
 msgstr "添加轨道关键帧"
 
-#: src/domain/editing/ProjectTimeline.tsx:2328
+#: src/domain/editing/ProjectTimeline.tsx:2335
 msgid "添加音频轨道"
 msgstr "添加音频轨道"
 
@@ -7534,20 +7534,20 @@ msgstr "清空选择"
 msgid "清除作品筛选：{scopeLabel}"
 msgstr "清除作品筛选：{scopeLabel}"
 
-#: src/domain/editing/ProjectTimeline.tsx:2430
-#: src/domain/editing/ProjectTimeline.tsx:2514
+#: src/domain/editing/ProjectTimeline.tsx:2437
+#: src/domain/editing/ProjectTimeline.tsx:2521
 msgid "清除入出点"
 msgstr "清除入出点"
 
-#: src/domain/editing/ProjectTimeline.tsx:2428
+#: src/domain/editing/ProjectTimeline.tsx:2435
 msgid "清除入点"
 msgstr "清除入点"
 
-#: src/domain/editing/ProjectTimeline.tsx:2436
+#: src/domain/editing/ProjectTimeline.tsx:2443
 msgid "清除全部标记"
 msgstr "清除全部标记"
 
-#: src/domain/editing/ProjectTimeline.tsx:2429
+#: src/domain/editing/ProjectTimeline.tsx:2436
 msgid "清除出点"
 msgstr "清除出点"
 
@@ -7555,7 +7555,7 @@ msgstr "清除出点"
 msgid "清除源入出点"
 msgstr "清除源入出点"
 
-#: src/domain/editing/ProjectTimeline.tsx:2484
+#: src/domain/editing/ProjectTimeline.tsx:2491
 msgid "渲染入点到出点"
 msgstr "渲染入点到出点"
 
@@ -7575,7 +7575,7 @@ msgstr "游戏内回放"
 msgid "源 {sourceIn}–{sourceOut}"
 msgstr "源 {sourceIn}–{sourceOut}"
 
-#: src/domain/editing/ProjectTimeline.tsx:2954
+#: src/domain/editing/ProjectTimeline.tsx:2961
 msgid "源："
 msgstr "源："
 
@@ -7633,7 +7633,7 @@ msgid "滑动"
 msgstr "滑动"
 
 #. placeholder {0}: formatSignedTimelineDelta(slideDelta)
-#: src/domain/editing/ProjectTimeline.tsx:4943
+#: src/domain/editing/ProjectTimeline.tsx:4950
 msgid "滑动 {0}"
 msgstr "滑动 {0}"
 
@@ -7646,7 +7646,7 @@ msgid "滑动编辑预览"
 msgstr "滑动编辑预览"
 
 #. placeholder {0}: formatSignedTimelineDelta(slipDelta)
-#: src/domain/editing/ProjectTimeline.tsx:4931
+#: src/domain/editing/ProjectTimeline.tsx:4938
 msgid "滑移 {0}"
 msgstr "滑移 {0}"
 
@@ -7656,7 +7656,7 @@ msgstr "滑移工具 (Y)"
 
 #. placeholder {0}: left.name
 #. placeholder {1}: right.name
-#: src/domain/editing/ProjectTimeline.tsx:4229
+#: src/domain/editing/ProjectTimeline.tsx:4236
 msgid "滚动编辑 {0} / {1}"
 msgstr "滚动编辑 {0} / {1}"
 
@@ -7669,7 +7669,7 @@ msgid "滚动编辑预览"
 msgstr "滚动编辑预览"
 
 #. placeholder {0}: formatSignedTimelineDelta(draft.delta)
-#: src/domain/editing/ProjectTimeline.tsx:4313
+#: src/domain/editing/ProjectTimeline.tsx:4320
 msgid "滚动编辑预览 {0}"
 msgstr "滚动编辑预览 {0}"
 
@@ -7687,7 +7687,7 @@ msgctxt "evidence-event"
 msgid "炸弹爆炸"
 msgstr "炸弹爆炸"
 
-#: src/pages/analysis/match/views/DuelsView.tsx:631
+#: src/pages/analysis/match/views/DuelsView.tsx:644
 msgid "点一个单元格看这一对的每一次交手，点行首看这名选手的全部对位。"
 msgstr "点一个单元格看这一对的每一次交手，点行首看这名选手的全部对位。"
 
@@ -7714,7 +7714,7 @@ msgid "烟雾弹"
 msgstr "烟雾弹"
 
 #: src/domain/map/ReplayCanvas.tsx:285
-#: src/pages/analysis/match/views/ReplayView.tsx:481
+#: src/pages/analysis/match/views/ReplayView.tsx:447
 msgid "热力叠加"
 msgstr "热力叠加"
 
@@ -7734,7 +7734,7 @@ msgstr "热力叠加：{subject}，共 {sampleCount} 个采样点，最密处 {m
 msgid "热力叠加：没有位置数据"
 msgstr "热力叠加：没有位置数据"
 
-#: src/pages/analysis/match/views/ReplayView.tsx:496
+#: src/pages/analysis/match/views/ReplayView.tsx:627
 msgid "热力图图例"
 msgstr "热力图图例"
 
@@ -7755,12 +7755,12 @@ msgstr "燃烧瓶 / 燃烧弹"
 #: src/domain/match/EvidenceRow.tsx:109
 #: src/domain/match/matchEnums.ts:224
 #: src/pages/analysis/evidence/EvidenceDetail.tsx:163
-#: src/pages/analysis/match/views/DuelsView.tsx:346
+#: src/pages/analysis/match/views/DuelsView.tsx:359
 #: src/pages/analysis/match/views/RoundsView.tsx:271
 msgid "爆头"
 msgstr "爆头"
 
-#: src/pages/analysis/match/views/DuelsView.tsx:679
+#: src/pages/analysis/match/views/DuelsView.tsx:692
 msgid "爆头击杀"
 msgstr "爆头击杀"
 
@@ -7793,7 +7793,7 @@ msgstr "片段"
 msgid "片段内"
 msgstr "片段内"
 
-#: src/domain/editing/ProjectTimeline.tsx:2467
+#: src/domain/editing/ProjectTimeline.tsx:2474
 msgid "片段名称"
 msgstr "片段名称"
 
@@ -7811,11 +7811,11 @@ msgstr "片段标记 {0}"
 #. placeholder {1}: formatMillisecondTimecode(marker.time)
 #. placeholder {1}: formatSourceTime(marker.time)
 #: src/domain/editing/ProjectMediaWorkspace.tsx:1374
-#: src/domain/editing/ProjectTimeline.tsx:4990
+#: src/domain/editing/ProjectTimeline.tsx:4997
 msgid "片段标记 {0} {1}"
 msgstr "片段标记 {0} {1}"
 
-#: src/domain/editing/ProjectTimeline.tsx:2996
+#: src/domain/editing/ProjectTimeline.tsx:3003
 msgid "片段详情"
 msgstr "片段详情"
 
@@ -7845,7 +7845,7 @@ msgstr "状态"
 msgid "独奏 {0}"
 msgstr "独奏 {0}"
 
-#: src/domain/editing/ProjectTimeline.tsx:2509
+#: src/domain/editing/ProjectTimeline.tsx:2516
 msgid "独立选择"
 msgstr "独立选择"
 
@@ -8003,7 +8003,7 @@ msgstr "目录太大，这次只统计了一部分，实际占用比上面多。
 msgid "目录很大，只扫描了一部分"
 msgstr "目录很大，只扫描了一部分"
 
-#: src/domain/editing/ProjectTimeline.tsx:2505
+#: src/domain/editing/ProjectTimeline.tsx:2512
 msgid "目标："
 msgstr "目标："
 
@@ -8025,7 +8025,7 @@ msgstr "目标事件"
 msgid "目标作品"
 msgstr "目标作品"
 
-#: src/domain/editing/ProjectTimeline.tsx:2954
+#: src/domain/editing/ProjectTimeline.tsx:2961
 msgid "目标片段："
 msgstr "目标片段："
 
@@ -8054,8 +8054,8 @@ msgstr "看回合详情"
 msgid "看对位"
 msgstr "看对位"
 
-#: src/pages/analysis/match/views/ReplayView.tsx:604
-#: src/pages/analysis/match/views/ReplayView.tsx:801
+#: src/pages/analysis/match/views/ReplayView.tsx:587
+#: src/pages/analysis/match/views/ReplayView.tsx:809
 msgid "看整场"
 msgstr "看整场"
 
@@ -8087,17 +8087,17 @@ msgid "视图"
 msgstr "视图"
 
 #: src/domain/editing/ProjectTimeline.tsx:1338
-#: src/domain/editing/ProjectTimeline.tsx:3782
+#: src/domain/editing/ProjectTimeline.tsx:3789
 msgid "视频"
 msgstr "视频"
 
 #: src/domain/editing/ClipInspector.tsx:690
-#: src/domain/editing/ProjectTimeline.tsx:5464
+#: src/domain/editing/ProjectTimeline.tsx:5471
 msgid "视频入场转场"
 msgstr "视频入场转场"
 
 #: src/domain/editing/ClipInspector.tsx:691
-#: src/domain/editing/ProjectTimeline.tsx:5464
+#: src/domain/editing/ProjectTimeline.tsx:5471
 msgid "视频出场转场"
 msgstr "视频出场转场"
 
@@ -8105,23 +8105,23 @@ msgstr "视频出场转场"
 msgid "视频编码器"
 msgstr "视频编码器"
 
-#: src/domain/editing/ProjectTimeline.tsx:2460
+#: src/domain/editing/ProjectTimeline.tsx:2467
 msgid "视频缩略图：不显示"
 msgstr "视频缩略图：不显示"
 
-#: src/domain/editing/ProjectTimeline.tsx:2457
+#: src/domain/editing/ProjectTimeline.tsx:2464
 msgid "视频缩略图：仅片头"
 msgstr "视频缩略图：仅片头"
 
-#: src/domain/editing/ProjectTimeline.tsx:2458
+#: src/domain/editing/ProjectTimeline.tsx:2465
 msgid "视频缩略图：片头和片尾"
 msgstr "视频缩略图：片头和片尾"
 
-#: src/domain/editing/ProjectTimeline.tsx:2459
+#: src/domain/editing/ProjectTimeline.tsx:2466
 msgid "视频缩略图：连续帧"
 msgstr "视频缩略图：连续帧"
 
-#: src/domain/editing/ProjectTimeline.tsx:2300
+#: src/domain/editing/ProjectTimeline.tsx:2307
 msgid "视频转场"
 msgstr "视频转场"
 
@@ -8130,7 +8130,7 @@ msgstr "视频转场"
 msgid "视频预览"
 msgstr "视频预览"
 
-#: src/domain/editing/ProjectTimeline.tsx:2383
+#: src/domain/editing/ProjectTimeline.tsx:2390
 msgid "禁用所选片段"
 msgstr "禁用所选片段"
 
@@ -8170,7 +8170,7 @@ msgstr "移动相邻片段的剪辑点，不改变两个片段的总时长"
 
 #: src/domain/map/PathLayer.tsx:109
 #: src/domain/map/ReplayCanvas.tsx:279
-#: src/pages/analysis/match/views/ReplayView.tsx:467
+#: src/pages/analysis/match/views/ReplayView.tsx:433
 msgid "移动路线"
 msgstr "移动路线"
 
@@ -8228,7 +8228,7 @@ msgstr "空间证据"
 #: src/domain/match/EvidenceRow.tsx:108
 #: src/domain/match/matchEnums.ts:223
 #: src/pages/analysis/evidence/EvidenceDetail.tsx:162
-#: src/pages/analysis/match/views/DuelsView.tsx:351
+#: src/pages/analysis/match/views/DuelsView.tsx:364
 #: src/pages/analysis/match/views/RoundsView.tsx:276
 msgid "穿墙"
 msgstr "穿墙"
@@ -8284,12 +8284,12 @@ msgid "第 {0} 回合 · {1} 条证据"
 msgstr "第 {0} 回合 · {1} 条证据"
 
 #. placeholder {0}: context.round
-#: src/pages/analysis/match/views/ReplayView.tsx:772
+#: src/pages/analysis/match/views/ReplayView.tsx:780
 msgid "第 {0} 回合 · 事件"
 msgstr "第 {0} 回合 · 事件"
 
 #. placeholder {0}: context.round
-#: src/pages/analysis/match/views/ReplayView.tsx:590
+#: src/pages/analysis/match/views/ReplayView.tsx:573
 msgid "第 {0} 回合的位置事件"
 msgstr "第 {0} 回合的位置事件"
 
@@ -8299,7 +8299,7 @@ msgid "第 {0} 回合的击杀与目标事件"
 msgstr "第 {0} 回合的击杀与目标事件"
 
 #. placeholder {0}: context.round
-#: src/pages/analysis/match/views/ReplayView.tsx:598
+#: src/pages/analysis/match/views/ReplayView.tsx:581
 msgid "第 {0} 回合落在回放流的范围之外。"
 msgstr "第 {0} 回合落在回放流的范围之外。"
 
@@ -8320,7 +8320,7 @@ msgstr "第 {0} 回合高光的 2D 回放"
 msgid "第 {0} 版"
 msgstr "第 {0} 版"
 
-#: src/pages/analysis/match/views/ReplayView.tsx:894
+#: src/pages/analysis/match/views/ReplayView.tsx:903
 msgid "第 {floor} 层"
 msgstr "第 {floor} 层"
 
@@ -8354,7 +8354,7 @@ msgstr "第一人称"
 
 #: src/domain/scene3d/Scene3DView.tsx:143
 #: src/domain/scene3d/Scene3DView.tsx:154
-#: src/pages/analysis/match/views/ReplayView.tsx:422
+#: src/pages/analysis/match/views/ReplayView.tsx:499
 msgid "第一人称视角"
 msgstr "第一人称视角"
 
@@ -8388,11 +8388,11 @@ msgstr "筛选素材状态"
 msgid "类型"
 msgstr "类型"
 
-#: src/domain/editing/ProjectTimeline.tsx:2949
+#: src/domain/editing/ProjectTimeline.tsx:2956
 msgid "粘贴属性"
 msgstr "粘贴属性"
 
-#: src/domain/editing/ProjectTimeline.tsx:2408
+#: src/domain/editing/ProjectTimeline.tsx:2415
 msgid "粘贴转场到所选剪辑点"
 msgstr "粘贴转场到所选剪辑点"
 
@@ -8430,7 +8430,7 @@ msgid "素材状态暂时不可用"
 msgstr "素材状态暂时不可用"
 
 #. placeholder {0}: track.label
-#: src/domain/editing/ProjectTimeline.tsx:3779
+#: src/domain/editing/ProjectTimeline.tsx:3786
 msgid "素材落点 {0}"
 msgstr "素材落点 {0}"
 
@@ -8456,7 +8456,7 @@ msgstr "线性"
 msgid "线性淡化"
 msgstr "线性淡化"
 
-#: src/domain/editing/ProjectTimeline.tsx:2384
+#: src/domain/editing/ProjectTimeline.tsx:2391
 msgid "组合所选片段"
 msgstr "组合所选片段"
 
@@ -8527,11 +8527,11 @@ msgstr "编码"
 msgid "编码性能"
 msgstr "编码性能"
 
-#: src/domain/editing/ProjectTimeline.tsx:2434
+#: src/domain/editing/ProjectTimeline.tsx:2441
 msgid "编辑所选标记"
 msgstr "编辑所选标记"
 
-#: src/domain/editing/ProjectTimeline.tsx:3151
+#: src/domain/editing/ProjectTimeline.tsx:3158
 msgid "编辑标记"
 msgstr "编辑标记"
 
@@ -8539,7 +8539,7 @@ msgstr "编辑标记"
 msgid "编辑片段标记"
 msgstr "编辑片段标记"
 
-#: src/domain/editing/ProjectTimeline.tsx:3390
+#: src/domain/editing/ProjectTimeline.tsx:3397
 msgid "缩小时间轴"
 msgstr "缩小时间轴"
 
@@ -8555,12 +8555,12 @@ msgstr "缩放动画与旋转动画不能同时启用。"
 msgid "缩放工具 (Z)"
 msgstr "缩放工具 (Z)"
 
-#: src/domain/editing/ProjectTimeline.tsx:3004
+#: src/domain/editing/ProjectTimeline.tsx:3011
 msgid "缩放所选"
 msgstr "缩放所选"
 
-#: src/domain/editing/ProjectTimeline.tsx:2454
-#: src/domain/editing/ProjectTimeline.tsx:3000
+#: src/domain/editing/ProjectTimeline.tsx:2461
+#: src/domain/editing/ProjectTimeline.tsx:3007
 msgid "缩放至所选片段"
 msgstr "缩放至所选片段"
 
@@ -8586,7 +8586,7 @@ msgstr "缺失片段已排好录制任务。确认后才会启动 CS2 和采集�
 msgid "缺少目标位置，无法检查"
 msgstr "缺少目标位置，无法检查"
 
-#: src/domain/match/MatchContextBar.tsx:126
+#: src/domain/match/MatchContextBar.tsx:131
 msgid "聚焦选手"
 msgstr "聚焦选手"
 
@@ -8638,7 +8638,7 @@ msgid "自定义指令"
 msgstr "自定义指令"
 
 #: src/domain/scene3d/Scene3DView.tsx:141
-#: src/pages/analysis/match/views/ReplayView.tsx:420
+#: src/pages/analysis/match/views/ReplayView.tsx:497
 msgid "自由视角"
 msgstr "自由视角"
 
@@ -8684,11 +8684,11 @@ msgstr "若作品已创建，可从作品列表打开并继续添加素材。"
 msgid "行操作"
 msgstr "行操作"
 
-#: src/pages/analysis/match/views/DuelsView.tsx:113
+#: src/pages/analysis/match/views/DuelsView.tsx:125
 msgid "行方 ＼ 列方"
 msgstr "行方 ＼ 列方"
 
-#: src/pages/analysis/match/views/DuelsView.tsx:119
+#: src/pages/analysis/match/views/DuelsView.tsx:131
 msgid "行方与列方"
 msgstr "行方与列方"
 
@@ -8696,11 +8696,11 @@ msgstr "行方与列方"
 msgid "表格"
 msgstr "表格"
 
-#: src/pages/analysis/match/views/DuelsView.tsx:277
+#: src/pages/analysis/match/views/DuelsView.tsx:290
 msgid "被击杀"
 msgstr "被击杀"
 
-#: src/pages/analysis/match/views/DuelsView.tsx:276
+#: src/pages/analysis/match/views/DuelsView.tsx:289
 msgctxt "duel-column"
 msgid "被击杀"
 msgstr "被击杀"
@@ -8713,11 +8713,11 @@ msgstr "裁切片段头部（左侧）"
 msgid "裁切片段尾部（右侧）"
 msgstr "裁切片段尾部（右侧）"
 
-#: src/domain/editing/ProjectTimeline.tsx:5047
+#: src/domain/editing/ProjectTimeline.tsx:5054
 msgid "裁切片段终点"
 msgstr "裁切片段终点"
 
-#: src/domain/editing/ProjectTimeline.tsx:5034
+#: src/domain/editing/ProjectTimeline.tsx:5041
 msgid "裁切片段起点"
 msgstr "裁切片段起点"
 
@@ -8734,7 +8734,7 @@ msgid "要导出部分序列，请先在时间轴上用 I 和 O 设置入点、�
 msgstr "要导出部分序列，请先在时间轴上用 I 和 O 设置入点、出点。"
 
 #: src/domain/editing/ProjectMediaWorkspace.tsx:632
-#: src/domain/editing/ProjectTimeline.tsx:3782
+#: src/domain/editing/ProjectTimeline.tsx:3789
 msgid "覆盖"
 msgstr "覆盖"
 
@@ -8780,15 +8780,15 @@ msgstr "记录已移除，文件还留在暂存目录里。到恢复中心清理
 msgid "记录已移除，磁盘上的文件没有变化。"
 msgstr "记录已移除，磁盘上的文件没有变化。"
 
-#: src/domain/editing/ProjectTimeline.tsx:6070
+#: src/domain/editing/ProjectTimeline.tsx:6077
 msgid "设为目标轨道 {label}"
 msgstr "设为目标轨道 {label}"
 
-#: src/pages/analysis/match/views/ReplayView.tsx:675
+#: src/pages/analysis/match/views/ReplayView.tsx:684
 msgid "设入点"
 msgstr "设入点"
 
-#: src/pages/analysis/match/views/ReplayView.tsx:684
+#: src/pages/analysis/match/views/ReplayView.tsx:693
 msgid "设出点"
 msgstr "设出点"
 
@@ -8855,7 +8855,7 @@ msgid "证据还在整理中"
 msgstr "证据还在整理中"
 
 #: src/domain/editing/MarkerEditorFields.tsx:54
-#: src/domain/editing/ProjectTimeline.tsx:6433
+#: src/domain/editing/ProjectTimeline.tsx:6440
 msgid "评论"
 msgstr "评论"
 
@@ -8897,7 +8897,7 @@ msgstr "诱饵弹"
 msgid "说明"
 msgstr "说明"
 
-#: src/pages/analysis/match/views/DuelsView.tsx:622
+#: src/pages/analysis/match/views/DuelsView.tsx:635
 msgid "说明：{unavailableReason}"
 msgstr "说明：{unavailableReason}"
 
@@ -8985,7 +8985,7 @@ msgstr "请输入数字"
 msgid "请输入有效的 JSON 对象"
 msgstr "请输入有效的 JSON 对象"
 
-#: src/domain/editing/ProjectTimeline.tsx:2388
+#: src/domain/editing/ProjectTimeline.tsx:2395
 msgid "请选择连续、启用且未锁定的 Story 片段"
 msgstr "请选择连续、启用且未锁定的 Story 片段"
 
@@ -9058,7 +9058,7 @@ msgstr "读不到状态"
 msgid "读不到环境自检：{error}"
 msgstr "读不到环境自检：{error}"
 
-#: src/pages/analysis/match/views/ReplayView.tsx:593
+#: src/pages/analysis/match/views/ReplayView.tsx:576
 msgid "读不到这场比赛的回放：{replayError}"
 msgstr "读不到这场比赛的回放：{replayError}"
 
@@ -9106,16 +9106,16 @@ msgstr "读取阶段日志失败。"
 msgid "调整搜索词或素材状态筛选。"
 msgstr "调整搜索词或素材状态筛选。"
 
-#: src/domain/editing/ProjectTimeline.tsx:3469
+#: src/domain/editing/ProjectTimeline.tsx:3476
 msgid "调整时间轴可视范围终点"
 msgstr "调整时间轴可视范围终点"
 
-#: src/domain/editing/ProjectTimeline.tsx:3463
+#: src/domain/editing/ProjectTimeline.tsx:3470
 msgid "调整时间轴可视范围起点"
 msgstr "调整时间轴可视范围起点"
 
 #. placeholder {0}: clip.name
-#: src/domain/editing/ProjectTimeline.tsx:5281
+#: src/domain/editing/ProjectTimeline.tsx:5288
 msgid "调整片段增益 {0}"
 msgstr "调整片段增益 {0}"
 
@@ -9124,7 +9124,7 @@ msgid "调整范围"
 msgstr "调整范围"
 
 #. placeholder {0}: track.label
-#: src/domain/editing/ProjectTimeline.tsx:4060
+#: src/domain/editing/ProjectTimeline.tsx:4067
 msgid "调整轨道高度 {0}"
 msgstr "调整轨道高度 {0}"
 
@@ -9220,7 +9220,7 @@ msgstr "距离 {metres}m"
 msgid "跟随"
 msgstr "跟随"
 
-#: src/pages/analysis/match/views/ReplayView.tsx:407
+#: src/pages/analysis/match/views/ReplayView.tsx:484
 msgid "跟随所选选手"
 msgstr "跟随所选选手"
 
@@ -9229,7 +9229,7 @@ msgid "跟随系统"
 msgstr "跟随系统"
 
 #: src/domain/scene3d/Scene3DView.tsx:142
-#: src/pages/analysis/match/views/ReplayView.tsx:421
+#: src/pages/analysis/match/views/ReplayView.tsx:498
 msgid "跟随选手"
 msgstr "跟随选手"
 
@@ -9269,15 +9269,15 @@ msgstr "跳转"
 msgid "跳转、搜索比赛或作品"
 msgstr "跳转、搜索比赛或作品"
 
-#: src/domain/editing/ProjectTimeline.tsx:2426
+#: src/domain/editing/ProjectTimeline.tsx:2433
 msgid "跳转到入点"
 msgstr "跳转到入点"
 
-#: src/domain/editing/ProjectTimeline.tsx:2427
+#: src/domain/editing/ProjectTimeline.tsx:2434
 msgid "跳转到出点"
 msgstr "跳转到出点"
 
-#: src/domain/editing/ProjectTimeline.tsx:6093
+#: src/domain/editing/ProjectTimeline.tsx:6100
 msgid "轨道名称"
 msgstr "轨道名称"
 
@@ -9286,12 +9286,12 @@ msgstr "轨道名称"
 msgid "轨道声像 {0}"
 msgstr "轨道声像 {0}"
 
-#: src/domain/editing/ProjectTimeline.tsx:6106
+#: src/domain/editing/ProjectTimeline.tsx:6113
 msgid "轨道当前只读"
 msgstr "轨道当前只读"
 
 #. placeholder {0}: track.name
-#: src/domain/editing/ProjectTimeline.tsx:6183
+#: src/domain/editing/ProjectTimeline.tsx:6190
 msgid "轨道操作 {0}"
 msgstr "轨道操作 {0}"
 
@@ -9300,7 +9300,7 @@ msgstr "轨道操作 {0}"
 msgid "轨道音量 {0}"
 msgstr "轨道音量 {0}"
 
-#: src/domain/editing/ProjectTimeline.tsx:2960
+#: src/domain/editing/ProjectTimeline.tsx:2967
 msgid "转场"
 msgstr "转场"
 
@@ -9321,7 +9321,7 @@ msgid "近 {RECENT_WINDOW_DAYS} 天"
 msgstr "近 {RECENT_WINDOW_DAYS} 天"
 
 #: src/domain/scene3d/Scene3DView.tsx:139
-#: src/pages/analysis/match/views/ReplayView.tsx:412
+#: src/pages/analysis/match/views/ReplayView.tsx:489
 msgid "近似画面"
 msgstr "近似画面"
 
@@ -9517,7 +9517,7 @@ msgstr "这一场的高光"
 msgid "这一步未完成，展开详情查看原因。"
 msgstr "这一步未完成，展开详情查看原因。"
 
-#: src/pages/analysis/match/views/ReplayView.tsx:792
+#: src/pages/analysis/match/views/ReplayView.tsx:800
 #: src/pages/analysis/match/views/RoundsView.tsx:590
 msgid "这一段没有可列出的事件"
 msgstr "这一段没有可列出的事件"
@@ -9567,11 +9567,11 @@ msgstr "这个页面没能打开"
 msgid "这些片段不能录制，点「定位未就绪片段」逐个检查素材"
 msgstr "这些片段不能录制，点「定位未就绪片段」逐个检查素材"
 
-#: src/pages/analysis/match/views/DuelsView.tsx:688
+#: src/pages/analysis/match/views/DuelsView.tsx:701
 msgid "这份分析没有这名选手的对位记录。"
 msgstr "这份分析没有这名选手的对位记录。"
 
-#: src/pages/analysis/match/views/DuelsView.tsx:391
+#: src/pages/analysis/match/views/DuelsView.tsx:404
 msgid "这份分析没有逐条击杀事件，所以列不出这一对的交手。"
 msgstr "这份分析没有逐条击杀事件，所以列不出这一对的交手。"
 
@@ -9579,7 +9579,7 @@ msgstr "这份分析没有逐条击杀事件，所以列不出这一对的交手
 msgid "这份分析没有逐条击杀事件，武器分布无法统计。"
 msgstr "这份分析没有逐条击杀事件，武器分布无法统计。"
 
-#: src/pages/analysis/match/views/DuelsView.tsx:596
+#: src/pages/analysis/match/views/DuelsView.tsx:609
 msgid "这份分析没有逐条击杀事件，首杀要靠事件流才能推出来。"
 msgstr "这份分析没有逐条击杀事件，首杀要靠事件流才能推出来。"
 
@@ -9636,7 +9636,7 @@ msgstr "这场比赛没有该选手，请重新选择。"
 msgid "这场比赛的分析结果没能打开"
 msgstr "这场比赛的分析结果没能打开"
 
-#: src/pages/analysis/match/views/ReplayView.tsx:596
+#: src/pages/analysis/match/views/ReplayView.tsx:579
 msgid "这场比赛还没有可用的回放帧。"
 msgstr "这场比赛还没有可用的回放帧。"
 
@@ -9771,7 +9771,7 @@ msgstr "连接正常：{testResult}，支持 Agent 工具调用。"
 msgid "连续放置"
 msgstr "连续放置"
 
-#: src/domain/editing/ProjectTimeline.tsx:2294
+#: src/domain/editing/ProjectTimeline.tsx:2301
 msgid "退出修剪模式"
 msgstr "退出修剪模式"
 
@@ -9783,11 +9783,11 @@ msgstr "退回修改"
 msgid "退回修改意见：{feedback}"
 msgstr "退回修改意见：{feedback}"
 
-#: src/domain/editing/ProjectTimeline.tsx:3475
+#: src/domain/editing/ProjectTimeline.tsx:3482
 msgid "适应"
 msgstr "适应"
 
-#: src/domain/editing/ProjectTimeline.tsx:2455
+#: src/domain/editing/ProjectTimeline.tsx:2462
 msgid "适应整个序列"
 msgstr "适应整个序列"
 
@@ -9803,7 +9803,7 @@ msgstr "选中 {subject} · 第 {0} 回合"
 
 #. placeholder {0}: player.name
 #. placeholder {0}: row.name
-#: src/pages/analysis/match/views/DuelsView.tsx:755
+#: src/pages/analysis/match/views/DuelsView.tsx:768
 #: src/pages/analysis/match/views/PlayersView.tsx:535
 #: src/pages/analysis/match/views/TeamsView.tsx:570
 msgid "选中：{0}"
@@ -9811,7 +9811,7 @@ msgstr "选中：{0}"
 
 #. placeholder {0}: player.name
 #. placeholder {1}: defaultOpponent.name
-#: src/pages/analysis/match/views/DuelsView.tsx:756
+#: src/pages/analysis/match/views/DuelsView.tsx:769
 msgid "选中：{0} → {1}"
 msgstr "选中：{0} → {1}"
 
@@ -9829,7 +9829,7 @@ msgstr "选中：第 {0} 回合"
 msgid "选中：第 {0} 回合的高光"
 msgstr "选中：第 {0} 回合的高光"
 
-#: src/pages/analysis/match/views/DuelsView.tsx:739
+#: src/pages/analysis/match/views/DuelsView.tsx:752
 #: src/pages/analysis/match/views/OverviewView.tsx:298
 #: src/pages/analysis/match/views/PlayersView.tsx:517
 #: src/pages/analysis/match/views/RoundsView.tsx:654
@@ -9846,7 +9846,7 @@ msgstr "选中项详情"
 #: src/pages/analysis/match/views/HighlightsView.tsx:422
 #: src/pages/analysis/match/views/PlayersView.tsx:133
 #: src/pages/analysis/match/views/PlayersView.tsx:134
-#: src/pages/analysis/match/views/ReplayView.tsx:399
+#: src/pages/analysis/match/views/ReplayView.tsx:398
 #: src/pages/analysis/match/views/TeamsView.tsx:128
 #: src/pages/analysis/match/views/UtilityView.tsx:72
 #: src/pages/analysis/match/views/UtilityView.tsx:73
@@ -9877,7 +9877,7 @@ msgstr "选手：{0}"
 
 #: src/domain/map/ReplayCanvas.tsx:106
 #: src/domain/map/ReplayCanvas.tsx:276
-#: src/pages/analysis/match/views/ReplayView.tsx:459
+#: src/pages/analysis/match/views/ReplayView.tsx:425
 msgid "选手位置"
 msgstr "选手位置"
 
@@ -9929,7 +9929,7 @@ msgstr "选择、移动和裁切时间轴片段"
 msgid "选择一条片段后再加入作品。"
 msgstr "选择一条片段后再加入作品。"
 
-#: src/pages/analysis/match/views/DuelsView.tsx:745
+#: src/pages/analysis/match/views/DuelsView.tsx:758
 msgid "选择一组对位查看交手记录。"
 msgstr "选择一组对位查看交手记录。"
 
@@ -9957,8 +9957,8 @@ msgstr "选择工作模式"
 msgid "选择工具 (V)"
 msgstr "选择工具 (V)"
 
-#: src/domain/editing/ProjectTimeline.tsx:2409
-#: src/domain/editing/ProjectTimeline.tsx:2948
+#: src/domain/editing/ProjectTimeline.tsx:2416
+#: src/domain/editing/ProjectTimeline.tsx:2955
 msgid "选择性粘贴属性"
 msgstr "选择性粘贴属性"
 
@@ -10021,7 +10021,7 @@ msgstr "选择要监听的目录"
 msgid "选择这条高光"
 msgstr "选择这条高光"
 
-#: src/pages/analysis/match/views/ReplayView.tsx:401
+#: src/pages/analysis/match/views/ReplayView.tsx:400
 msgid "选择选手"
 msgstr "选择选手"
 
@@ -10049,7 +10049,7 @@ msgstr "选材中"
 msgid "选材目标作品"
 msgstr "选材目标作品"
 
-#: src/pages/analysis/match/views/ReplayView.tsx:663
+#: src/pages/analysis/match/views/ReplayView.tsx:672
 msgid "选段"
 msgstr "选段"
 
@@ -10058,7 +10058,7 @@ msgstr "选段"
 msgid "透明度"
 msgstr "透明度"
 
-#: src/pages/analysis/match/views/DuelsView.tsx:684
+#: src/pages/analysis/match/views/DuelsView.tsx:697
 msgid "逐个对手"
 msgstr "逐个对手"
 
@@ -10143,7 +10143,7 @@ msgstr "采集组件未能安装，请重试。"
 msgid "采集组件没能启动。打开任务详情查看原因。"
 msgstr "采集组件没能启动。打开任务详情查看原因。"
 
-#: src/domain/editing/ProjectTimeline.tsx:2414
+#: src/domain/editing/ProjectTimeline.tsx:2421
 msgid "重做上一次剪辑"
 msgstr "重做上一次剪辑"
 
@@ -10156,7 +10156,7 @@ msgid "重命名布局…"
 msgstr "重命名布局…"
 
 #. placeholder {0}: track.name
-#: src/domain/editing/ProjectTimeline.tsx:6110
+#: src/domain/editing/ProjectTimeline.tsx:6117
 msgid "重命名轨道 {0}"
 msgstr "重命名轨道 {0}"
 
@@ -10165,11 +10165,11 @@ msgid "重命名面板分组"
 msgstr "重命名面板分组"
 
 #. placeholder {0}: clip.name
-#: src/domain/editing/ProjectTimeline.tsx:5014
+#: src/domain/editing/ProjectTimeline.tsx:5021
 msgid "重复帧 {0}"
 msgstr "重复帧 {0}"
 
-#: src/domain/editing/ProjectTimeline.tsx:2470
+#: src/domain/editing/ProjectTimeline.tsx:2477
 msgid "重复帧标记"
 msgstr "重复帧标记"
 
@@ -10282,7 +10282,7 @@ msgstr "重置筛选"
 #: src/app/boundary/RouteBoundary.tsx:140
 #: src/domain/editing/PooledCameraPreview.tsx:80
 #: src/domain/editing/ProjectWorkspaceDock.tsx:133
-#: src/domain/match/MatchContextBar.tsx:351
+#: src/domain/match/MatchContextBar.tsx:355
 #: src/domain/match/RoundTimeline.tsx:202
 #: src/domain/project/AddToProjectDialog.tsx:122
 #: src/domain/scene3d/CameraPreviewViewport.tsx:43
@@ -10363,11 +10363,11 @@ msgstr "重试操作"
 msgid "重试添加标签"
 msgstr "重试添加标签"
 
-#: src/domain/editing/ProjectTimeline.tsx:2373
+#: src/domain/editing/ProjectTimeline.tsx:2380
 msgid "链接所选片段"
 msgstr "链接所选片段"
 
-#: src/domain/editing/ProjectTimeline.tsx:2508
+#: src/domain/editing/ProjectTimeline.tsx:2515
 msgid "链接片段当前可独立选择"
 msgstr "链接片段当前可独立选择"
 
@@ -10409,14 +10409,14 @@ msgstr "闪盲开火"
 msgid "闭锁 · Latch"
 msgstr "闭锁 · Latch"
 
-#: src/domain/editing/ProjectTimeline.tsx:3816
+#: src/domain/editing/ProjectTimeline.tsx:3823
 msgid "间隙"
 msgstr "间隙"
 
 #. placeholder {0}: track.label
 #. placeholder {1}: formatMillisecondTimecode(gap.start)
 #. placeholder {2}: formatMillisecondTimecode(gap.end)
-#: src/domain/editing/ProjectTimeline.tsx:3805
+#: src/domain/editing/ProjectTimeline.tsx:3812
 msgid "间隙 {0} {1} 到 {2}"
 msgstr "间隙 {0} {1} 到 {2}"
 
@@ -10462,7 +10462,7 @@ msgstr "阶段 {index}/{count} {label}"
 msgid "阶段日志"
 msgstr "阶段日志"
 
-#: src/domain/editing/ProjectTimeline.tsx:5887
+#: src/domain/editing/ProjectTimeline.tsx:5894
 msgid "降低轨道音量"
 msgstr "降低轨道音量"
 
@@ -10480,7 +10480,7 @@ msgid "隐藏右侧面板"
 msgstr "隐藏右侧面板"
 
 #: src/domain/scene3d/Scene3DView.tsx:146
-#: src/pages/analysis/match/views/ReplayView.tsx:426
+#: src/pages/analysis/match/views/ReplayView.tsx:503
 msgid "隐藏屋顶"
 msgstr "隐藏屋顶"
 
@@ -10509,7 +10509,7 @@ msgstr "需要你的确认"
 msgid "需要先选择兼容片段，并确保源入点之后有足够素材"
 msgstr "需要先选择兼容片段，并确保源入点之后有足够素材"
 
-#: src/domain/editing/ProjectTimeline.tsx:2354
+#: src/domain/editing/ProjectTimeline.tsx:2361
 msgid "需要桌面应用才能导出 SRT"
 msgstr "需要桌面应用才能导出 SRT"
 
@@ -10524,8 +10524,8 @@ msgid "需要配置"
 msgstr "需要配置"
 
 #: src/domain/editing/ProjectMediaWorkspace.tsx:1511
-#: src/domain/editing/ProjectTimeline.tsx:4813
-#: src/domain/editing/ProjectTimeline.tsx:4819
+#: src/domain/editing/ProjectTimeline.tsx:4820
+#: src/domain/editing/ProjectTimeline.tsx:4826
 #: src/domain/editing/TimelineProgramMonitor.tsx:971
 #: src/domain/editing/TimelineProgramMonitor.tsx:1753
 #: src/domain/editing/TimelineProgramMonitor.tsx:1756
@@ -10567,12 +10567,12 @@ msgstr "音轨混音器"
 msgid "音量"
 msgstr "音量"
 
-#: src/domain/editing/ProjectTimeline.tsx:2961
+#: src/domain/editing/ProjectTimeline.tsx:2968
 msgid "音量与声像"
 msgstr "音量与声像"
 
 #: src/domain/editing/ProjectTimeline.tsx:1340
-#: src/domain/editing/ProjectTimeline.tsx:3782
+#: src/domain/editing/ProjectTimeline.tsx:3789
 msgid "音频"
 msgstr "音频"
 
@@ -10582,17 +10582,17 @@ msgid "音频 {0}"
 msgstr "音频 {0}"
 
 #: src/domain/editing/ClipInspector.tsx:692
-#: src/domain/editing/ProjectTimeline.tsx:5465
+#: src/domain/editing/ProjectTimeline.tsx:5472
 msgid "音频入场转场"
 msgstr "音频入场转场"
 
 #: src/domain/editing/ClipInspector.tsx:693
-#: src/domain/editing/ProjectTimeline.tsx:5465
+#: src/domain/editing/ProjectTimeline.tsx:5472
 msgid "音频出场转场"
 msgstr "音频出场转场"
 
 #: src/domain/editing/ProjectMediaWorkspace.tsx:783
-#: src/domain/editing/ProjectTimeline.tsx:2468
+#: src/domain/editing/ProjectTimeline.tsx:2475
 msgid "音频波形"
 msgstr "音频波形"
 
@@ -10613,7 +10613,7 @@ msgstr "音频自动化"
 msgid "音频轨道 {0}"
 msgstr "音频轨道 {0}"
 
-#: src/domain/editing/ProjectTimeline.tsx:2300
+#: src/domain/editing/ProjectTimeline.tsx:2307
 msgid "音频转场"
 msgstr "音频转场"
 
@@ -10622,7 +10622,7 @@ msgid "音频随摄像机切换；关闭时固定使用角度 1 音频"
 msgstr "音频随摄像机切换；关闭时固定使用角度 1 音频"
 
 #: src/domain/editing/MarkerEditorFields.tsx:55
-#: src/domain/editing/ProjectTimeline.tsx:6431
+#: src/domain/editing/ProjectTimeline.tsx:6438
 msgid "章节"
 msgstr "章节"
 
@@ -10713,11 +10713,11 @@ msgid "饱和度"
 msgstr "饱和度"
 
 #: src/domain/match/matchEnums.ts:226
-#: src/pages/analysis/match/views/DuelsView.tsx:270
+#: src/pages/analysis/match/views/DuelsView.tsx:283
 msgid "首杀"
 msgstr "首杀"
 
-#: src/pages/analysis/match/views/DuelsView.tsx:269
+#: src/pages/analysis/match/views/DuelsView.tsx:282
 msgctxt "duel-column"
 msgid "首杀"
 msgstr "首杀"
@@ -10731,7 +10731,7 @@ msgstr "首杀 / 首死"
 msgid "首杀与首死"
 msgstr "首杀与首死"
 
-#: src/pages/analysis/match/views/DuelsView.tsx:594
+#: src/pages/analysis/match/views/DuelsView.tsx:607
 msgid "首杀事件缺少选手信息，无法显示对位。"
 msgstr "首杀事件缺少选手信息，无法显示对位。"
 
@@ -10739,7 +10739,7 @@ msgstr "首杀事件缺少选手信息，无法显示对位。"
 msgid "首杀取每个回合最早的一次击杀事件。"
 msgstr "首杀取每个回合最早的一次击杀事件。"
 
-#: src/pages/analysis/match/views/DuelsView.tsx:558
+#: src/pages/analysis/match/views/DuelsView.tsx:571
 msgid "首杀对决"
 msgstr "首杀对决"
 
@@ -10790,7 +10790,7 @@ msgstr "高光类型"
 msgid "高光预览"
 msgstr "高光预览"
 
-#: src/pages/analysis/match/views/ReplayView.tsx:893
+#: src/pages/analysis/match/views/ReplayView.tsx:902
 msgid "高层"
 msgstr "高层"
 
@@ -10802,12 +10802,12 @@ msgstr "高级与诊断"
 msgid "高级工具"
 msgstr "高级工具"
 
-#: src/domain/editing/ProjectTimeline.tsx:2286
+#: src/domain/editing/ProjectTimeline.tsx:2293
 msgid "高级操作"
 msgstr "高级操作"
 
-#: src/domain/editing/ProjectTimeline.tsx:2280
-#: src/domain/editing/ProjectTimeline.tsx:2320
+#: src/domain/editing/ProjectTimeline.tsx:2287
+#: src/domain/editing/ProjectTimeline.tsx:2327
 msgid "高级时间轴操作"
 msgstr "高级时间轴操作"
 

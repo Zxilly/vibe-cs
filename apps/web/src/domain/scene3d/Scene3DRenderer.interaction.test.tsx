@@ -1,14 +1,17 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import {
-  AdditiveBlending, CustomBlending, DoubleSide, DstColorFactor, FrontSide, LinearFilter,
+  AdditiveBlending, Box3, CustomBlending, DoubleSide, DstColorFactor, FrontSide, LinearFilter,
   LinearMipmapLinearFilter, NoColorSpace, OneFactor, RedFormat, RepeatWrapping, RGB_S3TC_DXT1_Format, ShaderLib,
-  SRGBColorSpace, SrcColorFactor, ZeroFactor,
-  type Color, type CompressedTexture, type DataTexture, type Mesh, type MeshBasicMaterial, type Object3D,
+  SRGBColorSpace, SrcColorFactor, Vector3, ZeroFactor,
+  type Color, type CompressedTexture, type DataTexture, type Mesh, type MeshBasicMaterial, type Object3D, type SkinnedMesh, type TorusGeometry,
   type PerspectiveCamera, type Scene, type Texture, type Vector4, type WebGLProgramParametersWithUniforms, type WebGLRenderer,
 } from 'three';
 
 import type { MapAlphaMode, MapScene, MapWater } from '../../data/mapSceneBinary';
-import type { CameraSample, ReplayFrameRecord } from '../../shared/desktop/dto';
+import { readPlayerKit, readSkinnedModel } from '../../data/playerAssetBinary';
+import { mockAgentModel, mockPlayerKit, mockWeaponModel } from '../../dev/mockPlayerAssets';
+import type { CameraSample, ReplayFrameRecord, ReplayPlayerRecord } from '../../shared/desktop/dto';
+import type { PlayerModels } from './playerFigures';
 import { Scene3DRenderer } from './Scene3DRenderer';
 import type { Scene3DState } from './types';
 
@@ -37,7 +40,7 @@ vi.mock('three', async (original) => ({
 
 const frames: ReplayFrameRecord[] = [{ tick: 100, players: [{
   id: 'target', name: 'Target', team: 'A', position: [0, 0, 0], yaw: 0, pitch: 0,
-  health: 100, armor: 100, alive: true, weapon: '', input: null,
+  health: 100, armor: 100, alive: true, weapon: '', input: null, side: null, character: null, duck: 0, weapon_item: null, weapon_paint: null,
 }], projectiles: [], bomb: null }];
 const pose: CameraSample = { tick: 100, timeSeconds: 0, position: { x: -32, y: 0, z: 64 }, quaternion: [0, 0, 0, 1], fov: 90 };
 const state: Scene3DState = { frames, tick: 100, readTick: null, tickRate: 64, selectedPlayerId: 'target',
@@ -73,7 +76,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-function create(presented = vi.fn()) {
+function create(presented = vi.fn(), select = vi.fn()) {
   const canvas = document.createElement('canvas');
   for (const name of ['on-media', 'accent', 'team-b', 'neutral-400', 'warn', 'accent-400', 'fail-text', 'fail', 'ok']) {
     canvas.style.setProperty(`--color-${name}`, '#808080');
@@ -81,7 +84,7 @@ function create(presented = vi.fn()) {
   canvas.style.setProperty('--color-media', '#000000');
   canvas.style.setProperty('--color-map-sky', '#ffffff');
   document.body.append(canvas);
-  const controller = new Scene3DRenderer(canvas, vi.fn(), vi.fn(), presented);
+  const controller = new Scene3DRenderer(canvas, select, vi.fn(), presented);
   controllers.push(controller);
   controller.setState(state);
   return controller;
@@ -354,9 +357,9 @@ it('cuts every map material with one plane and releases the map it replaces', ()
 it('shows sky and utilities only with a map, and keeps the letterbox dark', () => {
   const controller = create();
   const projectile = { id: 'smoke', kind: 'smoke', owner_id: 'target', phase: 'flying' as const, position: [10, 20, 30] as [number, number, number],
-    radius: null, start_tick: 90, end_tick: 200, active: true, masks_vision: false };
+    radius: null, start_tick: 90, end_tick: 200, active: true, masks_vision: false, flames: [] };
   controller.setState({ ...free, frames: [{ ...frames[0]!, projectiles: [projectile] }] });
-  const smoke = () => rendered().children.some((object) => object.position.x === 10 && object.position.z === -20);
+  const smoke = () => rendered().getObjectsByProperty('visible', true).some((object) => object.position.x === 10 && object.position.z === -20);
   const behind = () => gpu.clearColor.mock.lastCall![0] as string;
   frame();
   expect([behind(), smoke()]).toEqual(['000000', false]);
@@ -491,4 +494,191 @@ it('moves animated surfaces from the owner\'s tick only, before the frame is dra
   tick = 96;
   frame();
   expect([drawn.length, offset.z, Array.from(waves)]).toEqual([1, 2.5, moved]);
+});
+
+/* ── players ────────────────────────────────────────────────────────────── */
+
+function playerModels(): PlayerModels {
+  return {
+    kit: readPlayerKit(mockPlayerKit()),
+    agents: new Map([5036, 5037].map((character) => [character, readSkinnedModel(mockAgentModel(character), 'agent')])),
+    weapons: new Map([['7', readSkinnedModel(mockWeaponModel(), 'weapon')], ['9', null]]),
+  };
+}
+const someone = (changes: Partial<ReplayPlayerRecord>): ReplayPlayerRecord => ({ ...frames[0]!.players[0]!, side: 'T', weapon_item: 7, ...changes });
+const skinned = () => {
+  const meshes: SkinnedMesh[] = [];
+  rendered().traverseVisible((object) => { if ((object as SkinnedMesh).isSkinnedMesh) meshes.push(object as SkinnedMesh); });
+  return meshes;
+};
+
+it('draws each player as its agent, posed, turned to its yaw and holding its weapon', () => {
+  const controller = create();
+  controller.setState({ ...free, frames: [{ ...frames[0]!, players: [
+    someone({ yaw: 90, duck: 1 }), someone({ id: 'other', team: 'B', side: 'CT', position: [100, 0, 0], weapon_item: 9 }),
+  ] }] });
+  controller.setPlayerModels(playerModels());
+  frame();
+  const [crouched, standing] = skinned();
+  expect([crouched, standing].map((mesh) => mesh!.frustumCulled)).toEqual([false, false]);
+  // The figure turns about the scene's vertical; its model stands in Source axes inside.
+  expect(crouched!.parent!.parent!.rotation.y).toBeCloseTo(Math.PI / 2);
+  expect(crouched!.parent!.rotation.x).toBeCloseTo(-Math.PI / 2);
+  // Skinning matrices are world x inverse bind: the mock pelvis crouches from 38 to 24 units.
+  const pelvis = crouched!.skeleton.bones[1]!.matrixWorld.elements;
+  expect(pelvis[14]).toBeCloseTo(-14);
+  expect(standing!.skeleton.bones[1]!.matrixWorld.elements[14]).toBeCloseTo(0);
+  // The AK is in the hands, above the hips; the AWP failed to load and draws nothing.
+  const weapons = crouched!.parent!.children.filter((object) => object !== crouched && object.visible);
+  expect(weapons).toHaveLength(1);
+  expect(weapons[0]!.matrix.elements[14]).toBeGreaterThan(24);
+  expect(standing!.parent!.children.filter((object) => object !== standing && object.visible)).toHaveLength(0);
+});
+
+it('changes the agent of a player with its side, and draws only rings and headings without models', () => {
+  const controller = create();
+  let tick = 100;
+  controller.setState({ ...free, readTick: () => tick, frames: [
+    { ...frames[0]!, players: [someone({})] },
+    { ...frames[0]!, tick: 116, players: [someone({ side: 'CT' })] },
+  ] });
+  controller.setPlayerModels(playerModels());
+  frame();
+  const terrorist = skinned()[0]!.geometry;
+  tick = 116;
+  frame();
+  expect(skinned()).toHaveLength(1);
+  expect(skinned()[0]!.geometry).not.toBe(terrorist);
+  controller.setPlayerModels(null);
+  frame();
+  expect(skinned()).toHaveLength(0);
+  const group = rendered().children.find((object) => object.children.some((child) => child.userData['playerId'] === 'target'))!;
+  expect(group.visible).toBe(true);
+  expect(group.children.filter((child) => child.visible).map((child) => child.type)).toEqual(['Line', 'Mesh']);
+});
+
+it('flies grenades and lays the C4 down as their weapons, and as a sphere and a box without them', () => {
+  const controller = create();
+  const smoke = { id: 'smoke', kind: 'smoke', owner_id: 'target', phase: 'flying' as const, position: [10, 20, 30] as [number, number, number],
+    radius: null, start_tick: 90, end_tick: 200, active: true, masks_vision: false, flames: [] };
+  const bomb = { position: [40, 50, 6] as [number, number, number], state: 'planted', carrier_id: null };
+  controller.setState({ ...free, frames: [{ ...frames[0]!, projectiles: [smoke], bomb }] });
+  controller.setMap(mapScene());
+  const grenadeModel = readSkinnedModel(mockWeaponModel(), 'weapon');
+  const c4Model = readSkinnedModel(mockWeaponModel(), 'weapon');
+  // Each is drawn by the visible object at its place besides the bomb's locator ring.
+  const drawn = (x: number, z: number) => rendered().getObjectsByProperty('visible', true)
+    .filter((object) => object.position.x === x && object.position.z === z && (object as Mesh).geometry?.type !== 'TorusGeometry');
+  const look = (x: number, z: number) => {
+    const [object, ...others] = drawn(x, z);
+    expect(others).toHaveLength(0);
+    if ((object as Mesh).isMesh) return (object as Mesh).geometry.type;
+    const meshes = object!.getObjectsByProperty('isMesh', true) as Mesh[];
+    return meshes.map((mesh) => mesh.geometry.getAttribute('position').array === grenadeModel.positions ? 'grenade'
+      : mesh.geometry.getAttribute('position').array === c4Model.positions ? 'c4' : 'other');
+  };
+  frame();
+  expect([look(10, -20), look(40, -50)]).toEqual(['SphereGeometry', 'BoxGeometry']);
+
+  controller.setPlayerModels({ ...playerModels(), weapons: new Map([['45', grenadeModel], ['49', c4Model]]) });
+  frame();
+  expect([look(10, -20), look(40, -50)]).toEqual([['grenade'], ['c4']]);
+  rendered().updateMatrixWorld(true);
+  // The grenade spins about the middle of its model; the C4 lies on the ground in its model's orientation, Z up.
+  const grenadeBounds = new Box3().setFromObject(drawn(10, -20)[0]!);
+  expect(grenadeBounds.getCenter(new Vector3()).toArray().map((value) => Math.round(value * 1e3) / 1e3)).toEqual([10, 30, -20]);
+  const c4Bounds = new Box3().setFromObject(drawn(40, -50)[0]!);
+  expect([c4Bounds.min.y, ...c4Bounds.getSize(new Vector3()).toArray(), c4Bounds.getCenter(new Vector3()).x, c4Bounds.getCenter(new Vector3()).z]
+    .map((value) => Math.round(value * 1e3) / 1e3)).toEqual([6, 26, 8, 2, 40, -50]);
+  // The locator ring still marks it from above.
+  const ring = rendered().children.find((object) => object.visible && object.position.x === 40 && object.position.z === -50
+    && (object as Mesh).geometry?.type === 'TorusGeometry') as Mesh<TorusGeometry, MeshBasicMaterial>;
+  expect(ring.position.y).toBe(8);
+
+  controller.setPlayerModels(null);
+  frame();
+  expect([look(10, -20), look(40, -50)]).toEqual(['SphereGeometry', 'BoxGeometry']);
+});
+
+it('rings every player in its team colour and the selected one wider', () => {
+  const controller = create();
+  controller.setState({ ...free, frames: [{ ...frames[0]!, players: [someone({}), someone({ id: 'other', team: 'B', position: [100, 0, 0] })] }] });
+  frame();
+  const rings = rendered().children.flatMap((object) => object.children)
+    .filter((child): child is Mesh<TorusGeometry, MeshBasicMaterial> => (child as Mesh).geometry?.type === 'TorusGeometry' && child.parent!.visible);
+  expect(rings.map((ring) => ring.visible)).toEqual([true, true]);
+  const [selected, other] = rings;
+  expect(selected!.geometry.parameters.tube).toBeGreaterThan(other!.geometry.parameters.tube);
+  expect(selected!.material).not.toBe(other!.material);
+});
+
+it('selects a player by clicking its invisible hit proxy', () => {
+  const select = vi.fn();
+  const controller = create(vi.fn(), select);
+  controller.setState(free);
+  controller.setPlayerModels(playerModels());
+  frame();
+  frame();
+  const camera = gpu.render.mock.lastCall![1] as PerspectiveCamera;
+  rendered().updateMatrixWorld(true);
+  camera.updateMatrixWorld(true);
+  const canvas = document.querySelector('canvas')!;
+  canvas.getBoundingClientRect = () => ({ left: 0, top: 0, width: 800, height: 600 }) as DOMRect;
+  let proxy: Object3D | undefined;
+  rendered().traverse((object) => { if (object.userData['playerId'] === 'target') proxy = object; });
+  expect(proxy?.visible).toBe(false);
+  canvas.dispatchEvent(new MouseEvent('pointerdown', { clientX: 400, clientY: 300, button: 0 }));
+  canvas.dispatchEvent(new MouseEvent('pointerup', { clientX: 400, clientY: 300, button: 0 }));
+  expect(select).toHaveBeenCalledExactlyOnceWith('target');
+  canvas.dispatchEvent(new MouseEvent('pointerdown', { clientX: 20, clientY: 20, button: 0 }));
+  canvas.dispatchEvent(new MouseEvent('pointerup', { clientX: 20, clientY: 20, button: 0 }));
+  expect(select).toHaveBeenCalledTimes(1);
+});
+
+it('draws agent materials by their alpha, sides and metalness, lit by the map\'s sun and curve', () => {
+  const agent = readSkinnedModel(mockAgentModel(5036), 'agent');
+  const quarter = agent.indices.length / 4;
+  const materials = [
+    { texture: 0, tint: [1, 0.5, 0.25], alpha: 'test', alphaCutoff: 0.4, additive: false, twoSided: false, metal: 'none' },
+    { texture: 0, tint: [1, 1, 1], alpha: 'blend', alphaCutoff: 0, additive: true, twoSided: false, metal: 'none' },
+    { texture: null, tint: [1, 1, 1], alpha: 'opaque', alphaCutoff: 0, additive: false, twoSided: true, metal: 'none' },
+    { texture: 0, tint: [1, 1, 1], alpha: 'opaque', alphaCutoff: 0, additive: false, twoSided: false, metal: 'alpha' },
+  ] as const;
+  const model = { ...agent, materials, draws: materials.map((_, index) => ({ first: index * quarter, count: quarter, material: index })) };
+  const controller = create();
+  controller.setState({ ...free, frames: [{ ...frames[0]!, players: [someone({})] }] });
+  controller.setPlayerModels({ ...playerModels(), agents: new Map([[5036, model]]) });
+  frame();
+  const [mesh] = skinned();
+  const drawn = mesh!.material as MeshBasicMaterial[];
+  expect(mesh!.geometry.groups.map((group) => group.materialIndex)).toEqual([0, 1, 2, 3]);
+  expect([drawn[0]!.alphaTest, drawn[0]!.color.toArray()]).toEqual([0.4, [1, 0.5, 0.25]]);
+  expect([drawn[1]!.transparent, drawn[1]!.depthWrite, drawn[1]!.blending]).toEqual([true, false, AdditiveBlending]);
+  expect([drawn[2]!.side, drawn[2]!.map]).toEqual([DoubleSide, null]);
+  expect([drawn[3]!.defines?.['PLAYER_METAL'], drawn[3]!.transparent, drawn[0]!.defines?.['PLAYER_METAL']]).toEqual(['', false, undefined]);
+  const shader = { uniforms: {}, vertexShader: ShaderLib.basic.vertexShader, fragmentShader: ShaderLib.basic.fragmentShader } as WebGLProgramParametersWithUniforms;
+  drawn[3]!.onBeforeCompile(shader, null as unknown as WebGLRenderer);
+  expect(shader.vertexShader).toContain('vPlayerNormal = mat3(modelMatrix)');
+  expect(shader.fragmentShader).toContain('float playerMetal = diffuseColor.a');
+  expect(shader.fragmentShader).toContain('outgoingLight = mapTonemap(outgoingLight);');
+  // The renderer's sun and curve: the same objects follow the map, and fall back without one.
+  const sun = shader.uniforms['sunDirection']!.value as Vector3;
+  const range = shader.uniforms['toneRange']!.value as Vector4;
+  expect([sun.y, range.z]).toEqual([expect.closeTo(0.82 / Math.hypot(0.45, 0.35, 0.82)), 1e6]);
+  controller.setMap(mapScene());
+  expect([sun.x, sun.y, sun.z].map((value) => Number(value.toFixed(3)))).toEqual([0, 0.8, -0.6]);
+  expect(shader.uniforms['sunColor']!.value.toArray()).toEqual([3, 2, 1]);
+  controller.setMap(null);
+  expect(sun.y).toBeCloseTo(0.82 / Math.hypot(0.45, 0.35, 0.82));
+});
+
+it('draws no agent whose textures the GPU cannot sample', () => {
+  gpu.unsupported.add('EXT_texture_compression_bptc');
+  const agent = readSkinnedModel(mockAgentModel(5036), 'agent');
+  const compressed = { ...agent, textures: [{ encoding: 'bc7' as const, mips: [{ width: 4, height: 4, data: new Uint8Array(16) }] }] };
+  const controller = create();
+  controller.setState({ ...free, frames: [{ ...frames[0]!, players: [someone({}), someone({ id: 'other', side: 'CT' })] }] });
+  controller.setPlayerModels({ ...playerModels(), agents: new Map([[5036, compressed], [5037, agent]]) });
+  frame();
+  expect(skinned().map((mesh) => mesh.geometry.getAttribute('position').array)).toEqual([agent.positions]);
 });

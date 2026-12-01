@@ -1,0 +1,183 @@
+/**
+ * GLSL of the utility effects: camera-facing instanced quads. Puffs (smoke,
+ * explosion smoke, scorch) blend over the scene and are lit like the map;
+ * glows (flames, fireballs, flash, sparks, fire light on the ground) add light.
+ * Colours are scene contents, written as linear GLSL constants.
+ */
+import { TONEMAP } from './mapSceneShaders';
+
+/** Camera right, up and back in world space, from the rows of the view matrix. */
+const CAMERA_AXES = `
+vec3 cameraRight() { return vec3(viewMatrix[0][0], viewMatrix[1][0], viewMatrix[2][0]); }
+vec3 cameraUp() { return vec3(viewMatrix[0][1], viewMatrix[1][1], viewMatrix[2][1]); }
+vec3 cameraBack() { return vec3(viewMatrix[0][2], viewMatrix[1][2], viewMatrix[2][2]); }
+`;
+
+/* ── puffs ────────────────────────────────────────────────────────────── */
+
+export const PUFF_VERTEX = `
+${CAMERA_AXES}
+attribute vec3 puffCentre;
+/* size (half width), alpha, shade (albedo), kind: 0 billboard, 1 ground disc */
+attribute vec4 puffShape;
+/* seed, spin, thinning, ground height (world Y) */
+attribute vec4 puffMotion;
+varying vec2 vCorner;
+varying vec3 vWorld;
+varying vec4 vShape;
+varying vec4 vMotion;
+varying float vDepth;
+void main() {
+  vec3 centre = (modelMatrix * vec4(puffCentre, 1.0)).xyz;
+  vec2 corner = position.xy * 2.0;
+  vec3 offset = puffShape.w < 0.5
+    ? (cameraRight() * corner.x + cameraUp() * corner.y) * puffShape.x
+    : vec3(corner.x, 0.0, -corner.y) * puffShape.x;
+  vWorld = centre + offset;
+  vCorner = corner;
+  vShape = puffShape;
+  vMotion = puffMotion;
+  vec4 view = viewMatrix * vec4(vWorld, 1.0);
+  vDepth = -view.z;
+  gl_Position = projectionMatrix * view;
+}
+`;
+
+export const PUFF_FRAGMENT = `
+${TONEMAP}${CAMERA_AXES}
+uniform sampler2D noiseMap;
+uniform vec3 sunDirection;
+uniform vec3 sunColor;
+uniform vec3 ambientColor;
+varying vec2 vCorner;
+varying vec3 vWorld;
+varying vec4 vShape;
+varying vec4 vMotion;
+varying float vDepth;
+void main() {
+  float r2 = dot(vCorner, vCorner);
+  if (r2 >= 1.0) discard;
+  float spin = vMotion.y;
+  vec2 turned = mat2(cos(spin), sin(spin), -sin(spin), cos(spin)) * vCorner;
+  vec2 uv = turned * 0.3 + vMotion.x * vec2(17.0, 31.0);
+  float coarse = texture2D(noiseMap, uv).r;
+  float fine = texture2D(noiseMap, uv * 2.2 + vec2(0.37, 0.61)).g;
+  float noise = coarse * 0.75 + fine * 0.25;
+  // A soft ball whose rim the noise eats into; thinning opens holes from the rim in.
+  float density = (1.0 - r2) * (0.5 + 1.0 * noise) - vMotion.z * (0.25 + 0.75 * noise);
+  float alpha = smoothstep(0.0, 0.5, density) * vShape.y;
+  // No depth texture: the analytic ground plane softens the contact with the floor,
+  // and a quad right at the camera fades instead of filling the screen.
+  alpha *= smoothstep(vMotion.w, vMotion.w + 14.0, vWorld.y);
+  alpha *= smoothstep(12.0, 72.0, vDepth);
+  if (alpha < 0.004) discard;
+  vec3 colour;
+  if (vShape.w < 0.5) {
+    // The puff as a lumpy sphere: its normal lit by the map's sun and a sky-like ambient.
+    vec2 bump = (vec2(coarse, fine) - 0.5) * 0.7;
+    vec3 normal = normalize(cameraRight() * (vCorner.x + bump.x) + cameraUp() * (vCorner.y + bump.y)
+      + cameraBack() * sqrt(1.0 - r2));
+    float sun = clamp((dot(normal, sunDirection) + 0.35) / 1.35, 0.0, 1.0);
+    float sky = 0.8 + 0.2 * normal.y;
+    vec3 light = ambientColor * sky + sunColor * sun * 0.32;
+    colour = mapTonemap(vec3(vShape.z) * light * (0.88 + 0.24 * noise));
+  } else {
+    colour = vec3(vShape.z);
+  }
+  gl_FragColor = vec4(colour, alpha);
+  #include <colorspace_fragment>
+}
+`;
+
+/* ── glows ────────────────────────────────────────────────────────────── */
+
+/** The most a sprite moves towards the camera, in world units. */
+export const SPRITE_PULL = 40;
+
+export const GLOW_VERTEX = `
+${CAMERA_AXES}
+attribute vec3 glowCentre;
+/* width (half), height, kind: 0 flame tongue, 1 sprite, 2 ground light; intensity */
+attribute vec4 glowShape;
+/* seed, time (seconds), cover: 0 adds light only, 1 also hides what is behind */
+attribute vec3 glowMotion;
+attribute vec3 glowColor;
+varying vec2 vCorner;
+varying vec4 vShape;
+varying vec3 vMotion;
+varying vec3 vColor;
+void main() {
+  vec3 centre = (modelMatrix * vec4(glowCentre, 1.0)).xyz;
+  vec2 corner = position.xy * 2.0;
+  vec3 offset;
+  if (glowShape.z < 0.5) {
+    // Standing on its base; seen from above it leans into the view plane, and
+    // moves towards the camera along its own sight line so the floor does not cut it.
+    vec3 toCamera = normalize(cameraPosition - centre);
+    float steep = smoothstep(0.55, 0.95, abs(toCamera.y));
+    vec3 up = normalize(mix(vec3(0.0, 1.0, 0.0), cameraUp(), steep));
+    centre += toCamera * glowShape.y * 0.6 * steep;
+    offset = cameraRight() * corner.x * glowShape.x + up * (corner.y * 0.5 + 0.5) * glowShape.y;
+  } else if (glowShape.z < 1.5) {
+    // A little towards the camera, so a burst at the floor is not cut along it;
+    // never far enough to come through a wall between it and the camera.
+    centre += normalize(cameraPosition - centre) * min(glowShape.x, ${SPRITE_PULL.toFixed(1)});
+    offset = (cameraRight() * corner.x + cameraUp() * corner.y) * glowShape.x;
+  } else {
+    offset = vec3(corner.x, 0.0, -corner.y) * glowShape.x;
+  }
+  vCorner = corner;
+  vShape = glowShape;
+  vMotion = glowMotion;
+  vColor = glowColor;
+  gl_Position = projectionMatrix * viewMatrix * vec4(centre + offset, 1.0);
+}
+`;
+
+export const GLOW_FRAGMENT = `
+uniform sampler2D noiseMap;
+varying vec2 vCorner;
+varying vec4 vShape;
+varying vec3 vMotion;
+varying vec3 vColor;
+/* Dull red through orange to a pale yellow core, in linear light. */
+vec3 flameRamp(float heat) {
+  return vec3(0.9, 0.2, 0.03) * smoothstep(0.0, 0.45, heat)
+    + vec3(0.1, 0.36, 0.07) * smoothstep(0.4, 0.95, heat)
+    + vec3(0.0, 0.2, 0.3) * smoothstep(1.0, 1.3, heat);
+}
+void main() {
+  float kind = vShape.z;
+  vec3 colour;
+  float strength;
+  if (kind < 0.5) {
+    float height = vCorner.y * 0.5 + 0.5;
+    float time = vMotion.y;
+    vec2 uv = vec2(vCorner.x * 0.25 + vMotion.x * 7.0, height * 0.5 - time * 1.3);
+    float coarse = texture2D(noiseMap, uv).r;
+    float fine = texture2D(noiseMap, uv * 2.4 + vec2(0.31, -time * 0.7)).g;
+    // Wide at the base, licking upwards: the noise rises through it, sways the
+    // upper part and tears the tip into separate wisps.
+    float x = vCorner.x + (coarse - 0.5) * 1.2 * height;
+    float width = 0.95 * sqrt(max(1.0 - height, 0.0)) * smoothstep(-0.1, 0.12, height);
+    float body = 1.0 - abs(x) / max(width, 1e-3);
+    float heat = clamp(body * 1.3 - height * 0.6 + (fine - 0.5) * (0.4 + 0.9 * height), 0.0, 1.3);
+    colour = flameRamp(heat);
+    strength = smoothstep(0.02, 0.3, heat) * smoothstep(0.0, 0.12, height);
+  } else if (kind < 1.5) {
+    float r2 = dot(vCorner, vCorner);
+    float core = exp(-r2 * 10.0);
+    strength = (core + exp(-r2 * 3.2) * 0.55) * (1.0 - smoothstep(0.8, 1.0, r2));
+    colour = mix(vColor, vec3(1.0), core * 0.45);
+  } else {
+    float r = length(vCorner);
+    float noise = texture2D(noiseMap, vCorner * 0.3 + vMotion.x * 5.0 + vec2(vMotion.y * 0.05)).r;
+    strength = pow(max(1.0 - r, 0.0), 2.0) * (0.7 + 0.6 * noise);
+    colour = vColor;
+  }
+  // Premultiplied: light added, plus a share of cover so the colour holds over bright floors.
+  gl_FragColor = vec4(colour, 1.0);
+  #include <colorspace_fragment>
+  gl_FragColor = vec4(gl_FragColor.rgb * strength * vShape.w, clamp(strength * vShape.w * vMotion.z, 0.0, 1.0));
+}
+`;

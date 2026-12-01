@@ -1,0 +1,172 @@
+import { describe, expect, it } from 'vitest';
+import { type InstancedBufferGeometry, type Mesh, Object3D, PerspectiveCamera } from 'three';
+
+import type { ReplayProjectileRecord } from '../../shared/desktop/dto';
+import {
+  effectParts, firePuffs, fireGlows, flamePositions, grenadeSpin, seedOf, smokeEnvelope, smokeLayout, smokePuffs,
+  UtilityEffects, utilityLook,
+} from './utilityEffects';
+
+const RATE = 64;
+const record = (overrides: Partial<ReplayProjectileRecord>): ReplayProjectileRecord => ({
+  id: 'effect:smoke:7', kind: 'smoke', owner_id: null, phase: 'effect', start_tick: 1_000, end_tick: 1_000 + 18 * RATE,
+  position: [100, 200, 30], active: true, radius: 144, masks_vision: true, flames: [], ...overrides,
+});
+const at = (seconds: number) => 1_000 + seconds * RATE;
+
+describe('utility looks', () => {
+  it('names every kind the parser sends, events included', () => {
+    expect(['smoke', 'smoke_event', 'inferno', 'inferno_event', 'molotov', 'he', 'he_event', 'flash_event', 'decoy', 'grenade'].map(utilityLook))
+      .toEqual(['smoke', 'smoke', 'fire', 'fire', 'fire', 'he', 'he', 'flash', 'decoy', null]);
+  });
+});
+
+describe('smoke', () => {
+  it('lays out the same puffs for the same id and different ones for another', () => {
+    expect(smokeLayout(seedOf('a'))).toEqual(smokeLayout(seedOf('a')));
+    expect(smokeLayout(seedOf('a'))).not.toEqual(smokeLayout(seedOf('b')));
+    expect(smokePuffs(record({}), at(4.25), RATE)).toEqual(smokePuffs(record({}), at(4.25), RATE));
+  });
+
+  it('grows over the first second and thins over the last two', () => {
+    expect(smokeEnvelope(0, 18).growth).toBe(0);
+    expect(smokeEnvelope(0.5, 18).growth).toBeCloseTo(0.875);
+    expect(smokeEnvelope(1, 18)).toEqual({ growth: 1, density: 1 });
+    expect(smokeEnvelope(16, 18).density).toBe(1);
+    expect(smokeEnvelope(17, 18).density).toBeCloseTo(0.5);
+    expect(smokeEnvelope(18, 18).density).toBe(0);
+    const extent = (seconds: number) => Math.max(...smokePuffs(record({}), at(seconds), RATE).map((puff) => Math.hypot(puff.position[0] - 100, puff.position[1] - 200) + puff.size));
+    expect(extent(0.1)).toBeLessThan(extent(0.5));
+    expect(extent(0.5)).toBeLessThan(extent(1));
+    // Roughly the recorded radius across once grown.
+    expect(extent(5)).toBeGreaterThan(144);
+    expect(extent(5)).toBeLessThan(144 * 1.5);
+    const alpha = (seconds: number) => Math.max(...smokePuffs(record({}), at(seconds), RATE).map((puff) => puff.alpha));
+    expect(alpha(16.9)).toBeLessThan(alpha(15));
+    expect(smokePuffs(record({}), at(18), RATE)).toEqual([]);
+  });
+
+  it('sits on the floor under the detonation point', () => {
+    const puffs = smokePuffs(record({}), at(5), RATE);
+    expect(puffs.every((puff) => puff.ground === 30 && puff.position[2] >= 30)).toBe(true);
+    expect(Math.min(...puffs.map((puff) => puff.position[2] - puff.size))).toBeLessThan(30);
+  });
+});
+
+describe('fire', () => {
+  it('burns at each recorded flame', () => {
+    const flames: [number, number, number][] = [[0, 0, 10], [60, 0, 10], [0, 60, 12]];
+    const fire = record({ id: 'effect:inferno:1', kind: 'inferno', flames, radius: 150 });
+    expect(flamePositions(fire)).toBe(flames);
+    const tongues = fireGlows(fire, at(2), RATE).filter((glow) => glow.kind === 'tongue');
+    expect(tongues).toHaveLength(12);
+    for (const flame of flames) expect(tongues.filter((tongue) => Math.hypot(tongue.position[0] - flame[0], tongue.position[1] - flame[1]) <= 26)).toHaveLength(4);
+  });
+
+  it('keeps a flame the same while another one dies', () => {
+    const all: [number, number, number][] = [[0, 0, 0], [60, 0, 0], [0, 60, 0]];
+    const tonguesAt = (flames: [number, number, number][]) => fireGlows(record({ kind: 'inferno', flames }), at(3), RATE).filter((glow) => glow.kind === 'tongue');
+    expect(tonguesAt(all).slice(4)).toEqual(tonguesAt(all.slice(1)));
+  });
+
+  it('spreads eleven flames within 0.8 of the radius when only the event is known', () => {
+    const fire = record({ id: 'effect:inferno_event:3', kind: 'inferno_event', radius: 150, position: [500, -500, 64] });
+    const flames = flamePositions(fire);
+    expect(flames).toHaveLength(11);
+    expect(flames).toEqual(flamePositions(fire));
+    expect(flames.every(([x, y, z]) => Math.hypot(x - 500, y + 500) <= 120 + 1e-9 && z === 64)).toBe(true);
+    expect(new Set(flames.map(([x, y]) => `${Math.round(x)},${Math.round(y)}`)).size).toBe(11);
+    expect(firePuffs(fire, at(1), RATE)[0]!.disc).toBe(true);
+  });
+});
+
+describe('bursts', () => {
+  it('flash and HE fade out over their short lives', () => {
+    const flash = record({ id: 'effect:flash:1', kind: 'flash_event', end_tick: 1_000 + 29 });
+    const brightness = (tick: number) => Math.max(...effectParts(flash, tick, RATE).glows.map((glow) => glow.intensity));
+    expect(brightness(1_002)).toBeGreaterThan(brightness(1_015));
+    expect(brightness(1_015)).toBeGreaterThan(brightness(1_029));
+    const he = record({ id: 'effect:he:1', kind: 'he', radius: null, end_tick: 1_000 + 22 });
+    const early = effectParts(he, 1_001, RATE);
+    const late = effectParts(he, 1_018, RATE);
+    expect(Math.max(...late.glows.map((glow) => glow.intensity))).toBeLessThan(Math.max(...early.glows.map((glow) => glow.intensity)));
+    expect(Math.max(...late.puffs.map((puff) => puff.size))).toBeGreaterThan(Math.max(...early.puffs.map((puff) => puff.size)));
+  });
+
+  it('pops a decoy at seeded moments only', () => {
+    const decoy = record({ id: 'effect:decoy:1', kind: 'decoy', end_tick: 1_000 + 13 * RATE });
+    const popping = Array.from({ length: 13 * RATE }, (_, offset) => effectParts(decoy, 1_000 + offset, RATE).glows.length > 0);
+    expect(popping.some(Boolean)).toBe(true);
+    expect(popping.filter(Boolean).length).toBeLessThan(popping.length / 2);
+    expect(effectParts(decoy, 1_300, RATE)).toEqual(effectParts(decoy, 1_300, RATE));
+  });
+
+  it('spins a flying grenade by its age alone', () => {
+    const flying = record({ phase: 'flying', start_tick: 500 });
+    expect(grenadeSpin(flying, 532, RATE)).toEqual(grenadeSpin(flying, 532, RATE));
+    expect(grenadeSpin(flying, 500, RATE).angle).toBe(0);
+  });
+});
+
+describe('effect objects', () => {
+  const meshes = (effects: UtilityEffects) => effects.root.getObjectsByProperty('type', 'Mesh') as Mesh<InstancedBufferGeometry>[];
+
+  it('draws each effect as instanced quads and removes what has ended', () => {
+    const effects = new UtilityEffects(() => new Object3D());
+    const smoke = record({});
+    effects.update([smoke], at(3), RATE);
+    const [puffs, glows] = meshes(effects);
+    expect(puffs!.geometry.instanceCount).toBe(smokePuffs(smoke, at(3), RATE).length);
+    expect(glows!.visible).toBe(false);
+    expect(puffs!.parent!.position.toArray()).toEqual([100, 30, -200]);
+    effects.update([], at(20), RATE);
+    expect(meshes(effects)).toEqual([]);
+    effects.dispose();
+  });
+
+  it('orders the puffs of a cloud far to near from the camera about to draw', () => {
+    const effects = new UtilityEffects(() => new Object3D());
+    effects.update([record({})], at(5), RATE);
+    const distances = (camera: PerspectiveCamera) => {
+      effects.prepare(camera);
+      const [puffs] = meshes(effects);
+      const centres = puffs!.geometry.getAttribute('puffCentre');
+      return Array.from({ length: puffs!.geometry.instanceCount }, (_, index) =>
+        Math.hypot(centres.getX(index) + 100 - camera.position.x, centres.getY(index) + 30 - camera.position.y, centres.getZ(index) - 200 - camera.position.z));
+    };
+    for (const position of [[100, 200, 800], [-900, 100, -200]]) {
+      const camera = new PerspectiveCamera();
+      camera.position.fromArray(position);
+      const away = distances(camera);
+      expect(away).toEqual([...away].sort((a, b) => b - a));
+    }
+    effects.dispose();
+  });
+
+  it('places flying grenades from the factory, which the module never rebuilds', () => {
+    const made: Object3D[] = [];
+    const effects = new UtilityEffects(() => { const object = new Object3D(); made.push(object); return object; });
+    const flying = record({ phase: 'flying', position: [10, 20, 30] });
+    effects.update([flying], 1_010, RATE);
+    effects.update([{ ...flying, position: [11, 20, 30] }], 1_011, RATE);
+    expect(made).toHaveLength(1);
+    expect(made[0]!.position.toArray()).toEqual([11, 30, -20]);
+    effects.update([], 1_012, RATE);
+    expect(made[0]!.parent).toBeNull();
+    effects.dispose();
+  });
+
+  it('makes grenades in flight again when told the factory draws them otherwise', () => {
+    const made: Object3D[] = [];
+    const effects = new UtilityEffects(() => { const object = new Object3D(); made.push(object); return object; });
+    const flying = record({ phase: 'flying', position: [10, 20, 30] });
+    effects.update([flying], 1_010, RATE);
+    effects.remakeGrenades();
+    expect(made[0]!.parent).toBeNull();
+    effects.update([flying], 1_010, RATE);
+    expect(made).toHaveLength(2);
+    expect([made[1]!.parent, made[1]!.position.toArray(), made[1]!.quaternion.toArray()])
+      .toEqual([effects.root, [10, 30, -20], made[0]!.quaternion.toArray()]);
+    effects.dispose();
+  });
+});

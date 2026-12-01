@@ -1,8 +1,8 @@
 /** Loaded only by the mounted 3D viewport. No React or independent playback clock. */
 import {
-  BoxGeometry, BufferAttribute, BufferGeometry, CameraHelper, CapsuleGeometry, CircleGeometry,
-  Color, DoubleSide, Group, Line, LineBasicMaterial, LineSegments, Mesh,
-  MeshBasicMaterial, PerspectiveCamera, Plane, Raycaster, Scene,
+  BoxGeometry, BufferAttribute, BufferGeometry, CameraHelper, CapsuleGeometry,
+  Color, Group, Line, LineBasicMaterial, LineSegments, Mesh,
+  MeshBasicMaterial, type Object3D, PerspectiveCamera, Plane, Raycaster, Scene,
   SphereGeometry, TorusGeometry, Vector2, Vector3, WebGLRenderer,
 } from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
@@ -11,26 +11,30 @@ import type { MapScene } from '../../data/mapSceneBinary';
 import type { ReplayFrameRecord, ReplayPlayerRecord } from '../../shared/desktop/dto';
 import { bombPhase, interpolateReplayFrame, projectileTrails } from '../map/replayModel';
 import { createMapSceneObjects, type MapSceneObjects } from './mapSceneObjects';
+import { PlayerFigures, type PlayerFigure, type PlayerModels } from './playerFigures';
+import { C4_ITEM, grenadeItem } from './playerLooks';
+import { UtilityEffects } from './utilityEffects';
 import { cameraPathSegments, cameraPoseHasIssue, cameraSampleAtTick, cameraView, cameraViewport, cutawayHeight, playerDirection, sourcePoint, verticalFov } from './sceneMath';
 import type { Scene3DState } from './types';
 
 const MAX_TRAIL_POINTS = 128;
-const BODY_RADIUS = 12;
-const BODY_HEIGHT = 64;
+/** The player hull: 72 units standing, 54 crouched; the eyes 64 and 46. */
+const BODY_RADIUS = 16;
+const BODY_HEIGHT = 72;
+const hullHeight = (duck: number) => BODY_HEIGHT - 18 * duck;
+const eyeHeight = (duck: number) => 64 - 18 * duck;
+/** The C4 without its model. */
 const BOMB_SIZE = [16, 6, 11] as const;
 /** Above every map. The plane stays attached so toggling never recompiles. */
 const NO_CUTAWAY = 1e7;
 
 interface Actor {
   readonly group: Group;
-  readonly body: Mesh<CapsuleGeometry, MeshBasicMaterial>;
+  /** Never drawn: what a click on the player hits. */
+  readonly proxy: Mesh<CapsuleGeometry, MeshBasicMaterial>;
+  readonly figure: PlayerFigure;
   readonly heading: Line<BufferGeometry, LineBasicMaterial>;
   readonly ring: Mesh<TorusGeometry, MeshBasicMaterial>;
-}
-
-interface Utility {
-  readonly mesh: Mesh<SphereGeometry | CircleGeometry, MeshBasicMaterial>;
-  readonly phase: string;
 }
 
 export class Scene3DRenderer {
@@ -43,12 +47,13 @@ export class Scene3DRenderer {
   private readonly plannedCamera = new PerspectiveCamera(55, 1, 2, 192);
   private readonly frustum = new CameraHelper(this.plannedCamera);
   private readonly controls: OrbitControls;
+  /** Team colours of the ground rings. */
   private readonly bodyA = new MeshBasicMaterial();
   private readonly bodyB = new MeshBasicMaterial();
+  private readonly selectedA = new MeshBasicMaterial();
+  private readonly selectedB = new MeshBasicMaterial();
   private readonly marker = new MeshBasicMaterial();
   private readonly flying = new MeshBasicMaterial();
-  private readonly smoke = new MeshBasicMaterial({ transparent: true, opacity: 0.2, depthWrite: false });
-  private readonly fire = new MeshBasicMaterial({ transparent: true, opacity: 0.4, depthWrite: false, side: DoubleSide });
   private readonly bombMaterials = { planted: new MeshBasicMaterial(), defused: new MeshBasicMaterial(), exploded: new MeshBasicMaterial() };
   private readonly headingMaterial = new LineBasicMaterial({ transparent: true, opacity: 0.8 });
   private readonly trailMaterial = new LineBasicMaterial({ transparent: true, opacity: 0.8 });
@@ -58,16 +63,26 @@ export class Scene3DRenderer {
   private readonly mediaColor = new Color();
   private readonly skyColor = new Color();
   private readonly background = new Color();
+  private readonly selectedRingGeometry = new TorusGeometry(21, 3.2, 4, 32);
   private readonly capsule = new CapsuleGeometry(BODY_RADIUS, BODY_HEIGHT - BODY_RADIUS * 2, 4, 8);
   private readonly ringGeometry = new TorusGeometry(18, 1.8, 4, 24);
   private readonly sphere = new SphereGeometry(1, 16, 10);
-  private readonly disc = new CircleGeometry(1, 32);
   private readonly box = new BoxGeometry(...BOMB_SIZE);
   private readonly bombBody = new Mesh(this.box, this.bombMaterials.planted);
+  /** The C4's model lying on the ground; null when it is unavailable, which draws `bombBody`. */
+  private bombModel: Object3D | null = null;
   /** Finds the device from an overview camera; never part of the shot itself. */
   private readonly bombRing = new Mesh(this.ringGeometry, this.bombMaterials.planted);
+  private readonly figures = new PlayerFigures((extension) => this.renderer.extensions.has(extension));
   private readonly actors = new Map<string, Actor>();
-  private readonly utilities = new Map<string, Utility>();
+  /** Grenades in flight are drawn by this factory, as their weapon or a small sphere without one; their effects by the module. */
+  private readonly effects = new UtilityEffects((projectile) => {
+    const model = this.figures.prop(grenadeItem(projectile), 'centre');
+    if (model !== null) return model;
+    const grenade = new Mesh(this.sphere, this.flying);
+    grenade.scale.setScalar(4);
+    return grenade;
+  });
   private readonly trails = new Map<string, Line<BufferGeometry, LineBasicMaterial>>();
   private readonly cutPlane = new Plane(new Vector3(0, -1, 0), NO_CUTAWAY);
   private readonly mapClipping = [this.cutPlane];
@@ -115,7 +130,7 @@ export class Scene3DRenderer {
     this.bombRing.rotation.x = Math.PI / 2;
     this.bombRing.scale.setScalar(2.5);
     this.bombBody.visible = this.bombRing.visible = false;
-    this.scene.add(this.frustum, this.bombBody, this.bombRing);
+    this.scene.add(this.frustum, this.bombBody, this.bombRing, this.effects.root);
     this.frustum.visible = false;
     this.camera.position.set(800, 1_000, 800);
     this.controls = new OrbitControls(this.camera, canvas);
@@ -189,6 +204,18 @@ export class Scene3DRenderer {
     if (!held) this.dirty = true;
   }
 
+  /** The agents and weapons to draw players with; null when they are unavailable, which draws none. */
+  setPlayerModels(models: PlayerModels | null): void {
+    this.figures.setModels(models);
+    // Props over the previous models: made again from the new ones.
+    this.effects.remakeGrenades();
+    this.bombModel?.removeFromParent();
+    this.bombModel = this.figures.prop(C4_ITEM, 'base');
+    if (this.bombModel !== null) this.scene.add(this.bombModel);
+    this.dirty = true;
+    this.lastTick = NaN;
+  }
+
   /**
    * Geometry and textures arrive together, so the next frame is complete. False
    * when this GPU cannot sample the map's textures: then it is drawn without one.
@@ -209,6 +236,9 @@ export class Scene3DRenderer {
         this.scene.add(objects.root);
       } else objects.dispose();
     }
+    const lighting = this.map === null ? null : map!.lighting;
+    this.figures.setLighting(lighting);
+    this.effects.setLighting(lighting);
     this.updateBackground();
     return drawable;
   }
@@ -248,13 +278,13 @@ export class Scene3DRenderer {
     this.updateBackground();
     this.bodyA.color.copy(color('--color-accent'));
     this.bodyB.color.copy(color('--color-team-b'));
+    this.selectedA.color.copy(this.bodyA.color).lerp(color('--color-on-media'), 0.35);
+    this.selectedB.color.copy(this.bodyB.color).lerp(color('--color-on-media'), 0.35);
     this.marker.color.copy(color('--color-on-media'));
     this.flying.color.copy(color('--color-on-media'));
     this.bombMaterials.planted.color.copy(color('--color-fail'));
     this.bombMaterials.defused.color.copy(color('--color-ok'));
     this.bombMaterials.exploded.color.copy(color('--color-neutral-400'));
-    this.smoke.color.copy(color('--color-neutral-400'));
-    this.fire.color.copy(color('--color-warn'));
     this.headingMaterial.color.copy(color('--color-on-media'));
     this.trailMaterial.color.copy(color('--color-warn'));
     this.pathColor.copy(color('--color-accent-400'));
@@ -277,16 +307,17 @@ export class Scene3DRenderer {
     const existing = this.actors.get(id);
     if (existing !== undefined) return existing;
     const group = new Group();
-    const body = new Mesh(this.capsule, this.bodyA);
-    body.position.y = BODY_HEIGHT / 2;
-    body.userData['playerId'] = id;
+    const proxy = new Mesh(this.capsule, this.marker);
+    proxy.visible = false;
+    proxy.userData['playerId'] = id;
+    const figure = this.figures.createFigure();
     const heading = new Line(new BufferGeometry().setAttribute('position', new BufferAttribute(new Float32Array(6), 3)), this.headingMaterial);
-    const ring = new Mesh(this.ringGeometry, this.marker);
+    const ring = new Mesh(this.ringGeometry, this.bodyA);
     ring.rotation.x = Math.PI / 2;
     ring.position.y = 2;
-    group.add(body, heading, ring);
+    group.add(proxy, figure.root, heading, ring);
     this.scene.add(group);
-    const actor = { group, body, heading, ring };
+    const actor = { group, proxy, figure, heading, ring };
     this.actors.set(id, actor);
     return actor;
   }
@@ -297,46 +328,29 @@ export class Scene3DRenderer {
       const actor = this.actor(player.id);
       actor.group.visible = state.showPlayers && player.alive
         && !(state.mode === 'camera' && state.cameraSamples === null && player.id === state.selectedPlayerId);
+      if (!actor.group.visible) continue;
       actor.group.position.fromArray(sourcePoint(player.position));
-      actor.body.material = player.team === 'B' || player.team === 'T' ? this.bodyB : this.bodyA;
-      const height = player.input?.crouch === true ? 48 : BODY_HEIGHT;
-      actor.body.scale.y = height / BODY_HEIGHT;
-      actor.body.position.y = height / 2;
-      actor.ring.visible = player.id === state.selectedPlayerId;
+      const height = hullHeight(player.duck);
+      actor.proxy.scale.y = height / BODY_HEIGHT;
+      actor.proxy.position.y = height / 2;
+      this.figures.update(actor.figure, player, state.frames, state.tickRate, this.lastTick);
+      const teamB = player.team === 'B';
+      const selected = player.id === state.selectedPlayerId;
+      actor.ring.geometry = selected ? this.selectedRingGeometry : this.ringGeometry;
+      actor.ring.material = selected ? teamB ? this.selectedB : this.selectedA : teamB ? this.bodyB : this.bodyA;
+      const eye = eyeHeight(player.duck);
       const direction = playerDirection(player.yaw, player.pitch);
       const points = actor.heading.geometry.getAttribute('position') as BufferAttribute;
-      points.setXYZ(0, 0, height, 0);
-      points.setXYZ(1, direction[0] * 96, height + direction[1] * 96, direction[2] * 96);
+      points.setXYZ(0, 0, eye, 0);
+      points.setXYZ(1, direction[0] * 96, eye + direction[1] * 96, direction[2] * 96);
       points.needsUpdate = true;
       actor.heading.geometry.computeBoundingSphere();
     }
   }
 
   private updateUtilities(state: Scene3DState, tick: number): void {
-    const live = new Set<string>();
     const visible = state.showUtilities && this.map !== null;
-    for (const projectile of visible ? this.frame?.projectiles ?? [] : []) {
-      if (!projectile.active) continue;
-      live.add(projectile.id);
-      let utility = this.utilities.get(projectile.id);
-      if (utility !== undefined && utility.phase !== projectile.phase) {
-        this.scene.remove(utility.mesh); this.utilities.delete(projectile.id); utility = undefined;
-      }
-      const burning = projectile.kind === 'molotov' || projectile.kind === 'incendiary' || projectile.kind.startsWith('inferno');
-      if (utility === undefined) {
-        const effect = projectile.phase !== 'flying';
-        const mesh = new Mesh(effect && burning ? this.disc : this.sphere, effect ? burning ? this.fire : this.smoke : this.flying);
-        if (effect && burning) mesh.rotation.x = -Math.PI / 2;
-        utility = { mesh, phase: projectile.phase };
-        this.utilities.set(projectile.id, utility);
-        this.scene.add(mesh);
-      }
-      utility.mesh.position.fromArray(sourcePoint(projectile.position));
-      const radius = projectile.phase === 'flying' ? 4 : projectile.radius ?? 144;
-      utility.mesh.scale.setScalar(radius);
-      if (projectile.phase !== 'flying') utility.mesh.position.y += burning ? 2 : radius * 0.4;
-    }
-    for (const [id, utility] of this.utilities) if (!live.has(id)) { this.scene.remove(utility.mesh); this.utilities.delete(id); }
+    this.effects.update(visible ? this.frame?.projectiles ?? [] : [], tick, state.tickRate);
     const activeTrails = new Set<string>();
     for (const trail of visible ? projectileTrails(state.frames, tick, state.tickRate) : []) {
       if (trail.points.length < 2) continue;
@@ -360,16 +374,19 @@ export class Scene3DRenderer {
     for (const [id, line] of this.trails) if (!activeTrails.has(id)) { this.scene.remove(line); line.geometry.dispose(); this.trails.delete(id); }
   }
 
+  /** Every recorded bomb lies on the ground (planted, defused or exploded): its model lies flat there. */
   private updateBomb(state: Scene3DState): void {
     const bomb = state.showBomb ? this.frame?.bomb ?? null : null;
-    this.bombBody.visible = bomb !== null;
+    const body = this.bombModel ?? this.bombBody;
+    this.bombBody.visible = false;
+    body.visible = bomb !== null;
     this.bombRing.visible = bomb !== null && state.mode !== 'camera';
     if (bomb === null) return;
     const material = this.bombMaterials[bombPhase(bomb.state)];
     this.bombBody.material = this.bombRing.material = material;
-    this.bombBody.position.fromArray(sourcePoint(bomb.position));
-    this.bombRing.position.copy(this.bombBody.position).y += 2;
-    this.bombBody.position.y += BOMB_SIZE[1] / 2;
+    body.position.fromArray(sourcePoint(bomb.position));
+    this.bombRing.position.copy(body.position).y += 2;
+    if (body === this.bombBody) this.bombBody.position.y += BOMB_SIZE[1] / 2;
   }
 
   private updateCamera(state: Scene3DState, tick: number): boolean {
@@ -381,7 +398,7 @@ export class Scene3DRenderer {
     if (this.frustum.visible && this.dirty) {
       const view = sample === null ? null : cameraView(sample);
       this.plannedCamera.position.fromArray(view?.position ?? sourcePoint(player!.position));
-      if (view === null) this.plannedCamera.position.y += player!.input?.crouch === true ? 46 : 64;
+      if (view === null) this.plannedCamera.position.y += eyeHeight(player!.duck);
       this.plannedCamera.up.fromArray(view?.up ?? [0, 1, 0]);
       this.direction.fromArray(view?.forward ?? playerDirection(player!.yaw, player!.pitch));
       this.plannedCamera.lookAt(this.position.copy(this.plannedCamera.position).add(this.direction));
@@ -403,7 +420,7 @@ export class Scene3DRenderer {
         this.camera.fov = view.fov;
       } else if (player !== undefined) {
         this.camera.position.fromArray(sourcePoint(player.position));
-        this.camera.position.y += player.input?.crouch === true ? 46 : 64;
+        this.camera.position.y += eyeHeight(player.duck);
         this.camera.up.set(0, 1, 0);
         this.direction.fromArray(playerDirection(player.yaw, player.pitch));
         this.camera.fov = verticalFov(90);
@@ -423,7 +440,7 @@ export class Scene3DRenderer {
     }
     if (state.mode !== 'camera') this.controls.update();
     this.cutPlane.constant = state.cutaway && state.mode !== 'camera' && player !== undefined
-      ? cutawayHeight(player.position[2], player.input?.crouch === true ? 48 : BODY_HEIGHT, this.heightGrid.origin, this.heightGrid.step)
+      ? cutawayHeight(player.position[2], 64 - 16 * player.duck, this.heightGrid.origin, this.heightGrid.step)
       : NO_CUTAWAY;
     return true;
   }
@@ -479,6 +496,7 @@ export class Scene3DRenderer {
         // The skybox is scaled down: only depth says it is behind the map.
         this.renderer.clearDepth();
       }
+      this.effects.prepare(this.camera);
       this.renderer.render(this.scene, this.camera);
       this.dirty = false;
       this.onFramePresented(tick);
@@ -499,8 +517,9 @@ export class Scene3DRenderer {
     if (x < 0 || y < 0 || x > viewport.width || y > viewport.height) return;
     this.mouse.set(x / viewport.width * 2 - 1, -y / viewport.height * 2 + 1);
     this.ray.setFromCamera(this.mouse, this.camera);
-    const bodies = [...this.actors.values()].filter((actor) => actor.group.visible).map((actor) => actor.body);
-    const hit = this.ray.intersectObjects(bodies, false)[0];
+    // The proxies are invisible, which the ray does not test.
+    const proxies = [...this.actors.values()].filter((actor) => actor.group.visible).map((actor) => actor.proxy);
+    const hit = this.ray.intersectObjects(proxies, false)[0];
     if (hit !== undefined) this.onSelect(String(hit.object.userData['playerId']));
   };
 
@@ -517,11 +536,13 @@ export class Scene3DRenderer {
     this.controls.dispose();
     this.frustum.dispose();
     this.map?.dispose(); this.map = null; this.path?.geometry.dispose();
+    this.figures.dispose(); this.selectedRingGeometry.dispose(); this.selectedA.dispose(); this.selectedB.dispose();
     for (const actor of this.actors.values()) actor.heading.geometry.dispose();
     for (const trail of this.trails.values()) trail.geometry.dispose();
-    for (const geometry of [this.capsule, this.ringGeometry, this.sphere, this.disc, this.box]) geometry.dispose();
-    for (const material of [this.bodyA, this.bodyB, this.marker, this.flying, this.smoke, this.fire, this.headingMaterial, this.trailMaterial, this.pathMaterial, ...Object.values(this.bombMaterials)]) material.dispose();
-    this.scene.clear(); this.actors.clear(); this.utilities.clear(); this.trails.clear();
+    this.effects.dispose();
+    for (const geometry of [this.capsule, this.ringGeometry, this.sphere, this.box]) geometry.dispose();
+    for (const material of [this.bodyA, this.bodyB, this.marker, this.flying, this.headingMaterial, this.trailMaterial, this.pathMaterial, ...Object.values(this.bombMaterials)]) material.dispose();
+    this.scene.clear(); this.actors.clear(); this.trails.clear();
     this.renderer.dispose(); this.renderer.forceContextLoss();
   }
 }

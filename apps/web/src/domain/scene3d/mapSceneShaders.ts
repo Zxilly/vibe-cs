@@ -8,7 +8,7 @@
  */
 
 /** `c` is linear light; every surface and the sky cube end here, except modulation. */
-const TONEMAP = `
+export const TONEMAP = `
 uniform vec4 toneCurve;
 uniform vec4 toneRange;
 vec3 mapTonemap(vec3 c) {

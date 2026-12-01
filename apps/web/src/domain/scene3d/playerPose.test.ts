@@ -1,0 +1,238 @@
+import { describe, expect, it } from 'vitest';
+
+import {
+  readPlayerKit, readSkinnedModel, type PlayerClip, type PlayerDirection, type PlayerKit, type PlayerPose, type SkinnedModel,
+} from '../../data/playerAssetBinary';
+import { mockAgentModel, mockPlayerKit, mockWeaponModel } from '../../dev/mockPlayerAssets';
+import type { ReplayFrameRecord, ReplayPlayerRecord } from '../../shared/desktop/dto';
+import {
+  createPoseRig, motionAt, playerMotion, PoseBuffers, posePlayer, poseTarget, skinMatrices, weaponMatrix, type PlayerMotion, type PoseInput,
+  type PoseRig,
+} from './playerPose';
+
+type Point = readonly [number, number, number];
+type Quaternion = readonly [number, number, number, number];
+interface Transform { readonly t?: Point; readonly q?: Quaternion; readonly s?: number }
+
+const IDENTITY: Quaternion = [0, 0, 0, 1];
+const about = (axis: Point, angle: number): Quaternion => {
+  const sine = Math.sin(angle / 2);
+  return [axis[0] * sine, axis[1] * sine, axis[2] * sine, Math.cos(angle / 2)];
+};
+const multiply = (a: Quaternion, b: Quaternion): Quaternion => [
+  a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1],
+  a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0],
+  a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3],
+  a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2],
+];
+
+function pose(frames: readonly (readonly Transform[])[]): PlayerPose {
+  const all = frames.flat();
+  return {
+    frames: frames.length,
+    translations: Float32Array.from(all.flatMap(({ t = [0, 0, 0] }) => t)),
+    rotations: Float32Array.from(all.flatMap(({ q = IDENTITY }) => q)),
+    scales: Float32Array.from(all.map(({ s = 1 }) => s)),
+  };
+}
+
+const DIRECTIONS: readonly PlayerDirection[] = ['n', 'ne', 'e', 'se', 's', 'sw', 'w', 'nw'];
+
+/**
+ * Bones `root_motion`, `pelvis`, `spine_0`, `wpn`. Idle pelvis at z 40, crouched at 20; each run direction marks
+ * the pelvis x with its index; the `test` delta lifts the pelvis and turns the spine, differently when crouched.
+ */
+function syntheticKit(): PlayerKit {
+  const bones = ['root_motion', 'pelvis', 'spine_0', 'wpn'];
+  const still = (pelvis: Transform, spine: Transform = {}): Transform[] => [{}, pelvis, { t: [0, 0, 10], ...spine }, { t: [5, -3, 12] }];
+  const base = about([0, 0, 1], 0.7);
+  const clip = (name: string, motion: PlayerClip['motion'], direction: PlayerDirection | null, frames: Transform[][]): PlayerClip => ({
+    name, poseClass: 'rifle', motion, direction, duration: direction === null ? 0 : 1, fps: direction === null ? 0 : frames.length - 1,
+    speed: direction === null ? null : 200, pose: pose(frames),
+  });
+  const clips = [
+    clip('idle_rifle', 'idle', null, [still({ t: [0, 0, 40] }, { q: base })]),
+    clip('idle_crouch_rifle', 'idleCrouch', null, [still({ t: [0, 0, 20] }, { q: base })]),
+    ...DIRECTIONS.map((direction, index) => clip(`run_${direction}_rifle`, 'run', direction,
+      [still({ t: [index, 0, 40] }), still({ t: [index, 0, 40] })])),
+  ];
+  const zero = (changes: Transform[]): Transform[] => changes.map(({ t = [0, 0, 0], q = IDENTITY, s = 0 }) => ({ t, q, s }));
+  const delta = {
+    name: 'test',
+    stand: pose([zero([{}, { t: [0, 0, 1] }, { q: about([1, 0, 0], 0.4) }, {}])]),
+    crouch: pose([zero([{}, { t: [0, 0, 3] }, { q: about([0, 1, 0], 0.3) }, {}])]),
+  };
+  return {
+    skeleton: { bones, parents: [-1, 0, 1, 2], bind: pose([still({ t: [0, 0, 40] })]) },
+    clips,
+    deltas: new Map([['test', delta]]),
+    weapons: new Map([[7, { item: 7, name: 'weapon_ak47', poseClass: 'rifle', delta: 'test', model: 'x' }],
+      [9, { item: 9, name: 'weapon_awp', poseClass: 'rifle', delta: null, model: 'y' }]]),
+  };
+}
+
+const input = (changes: Partial<PoseInput> = {}): PoseInput => ({ item: 9, duck: 0, yaw: 0, motion: { vx: 0, vy: 0, cycles: 0 }, ...changes });
+
+function posed(rig: PoseRig, value: PoseInput): PoseBuffers {
+  const buffers = new PoseBuffers(rig);
+  posePlayer(buffers, value);
+  return buffers;
+}
+
+describe('player pose', () => {
+  const rig = createPoseRig(syntheticKit());
+
+  it('blends standing and crouched idles by duck, exactly at either end', () => {
+    expect(posed(rig, input()).t[1 * 3 + 2]).toBeCloseTo(40, 6);
+    expect(posed(rig, input({ duck: 1 })).t[1 * 3 + 2]).toBeCloseTo(20, 6);
+    expect(posed(rig, input({ duck: 0.25 })).t[1 * 3 + 2]).toBeCloseTo(35, 6);
+  });
+
+  it('picks the gait direction relative to where the player faces: Source +Y is left', () => {
+    const pelvisX = (yaw: number, vx: number, vy: number) => posed(rig, input({ yaw, motion: { vx, vy, cycles: 0 } })).t[3]!;
+    expect(pelvisX(0, 250, 0)).toBeCloseTo(0, 5); // n
+    expect(pelvisX(0, 0, -250)).toBeCloseTo(2, 5); // e: to the right
+    expect(pelvisX(0, 0, 250)).toBeCloseTo(6, 5); // w
+    expect(pelvisX(90, 250, 0)).toBeCloseTo(2, 5); // facing +Y, moving +X is to the right
+    expect(pelvisX(0, -250, 0)).toBeCloseTo(4, 5); // s
+    // Half way between n and ne.
+    expect(pelvisX(0, 250 * Math.cos(Math.PI / 8), -250 * Math.sin(Math.PI / 8))).toBeCloseTo(0.5, 5);
+  });
+
+  it('adds a weapon delta after the class pose, on every bone while standing and only on the upper body while moving', () => {
+    const base = about([0, 0, 1], 0.7);
+    const expected = multiply(base, about([1, 0, 0], 0.4));
+    const standing = posed(rig, input({ item: 7 }));
+    expected.forEach((value, index) => expect(standing.q[8 + index]).toBeCloseTo(value, 6));
+    expect(standing.t[5]).toBeCloseTo(41, 6);
+    // Crouched: the crouch delta over the crouched idle.
+    const crouched = posed(rig, input({ item: 7, duck: 1 }));
+    multiply(base, about([0, 1, 0], 0.3)).forEach((value, index) => expect(crouched.q[8 + index]).toBeCloseTo(value, 6));
+    expect(crouched.t[5]).toBeCloseTo(23, 6);
+    const moving = posed(rig, input({ item: 7, motion: { vx: 250, vy: 0, cycles: 0 } }));
+    // The pelvis is below spine_0 and keeps the gait; the spine still turns.
+    expect(moving.t[5]).toBeCloseTo(40, 6);
+    expect(Math.abs(moving.q[8]!)).toBeGreaterThan(0.1);
+  });
+
+  it('places matched model bones in the animation pose and keeps the others at bind relative to their parent', () => {
+    const turn = about([0, 1, 0], 0.5);
+    const model = {
+      skeleton: {
+        bones: ['PELVIS', 'twist', 'twist_child'],
+        parents: [-1, 0, 1],
+        bind: pose([[{ t: [0, 0, 40] }, { t: [0, 2, 3], q: turn, s: 2 }, { t: [1, 0, 0] }]]),
+      },
+      inverseBinds: new Float32Array(48).fill(0).map((_, index) => (index % 16) % 5 === 0 ? 1 : 0),
+    } as unknown as SkinnedModel;
+    const buffers = posed(rig, input({ duck: 1 }));
+    const out = new Float32Array(48);
+    skinMatrices(buffers, poseTarget(rig, model), out);
+    // Matched case-insensitively: the crouched pelvis.
+    expect([...out.subarray(12, 15)]).toEqual([0, 0, 20]);
+    // The twist bone hangs off the crouched pelvis at its bind offset.
+    expect([...out.subarray(16 + 12, 16 + 15)].map((value) => Number(value.toFixed(5)))).toEqual([0, 2, 23]);
+    // Its child: one unit along the twist's turned and doubled x axis.
+    const child = [...out.subarray(32 + 12, 32 + 15)];
+    expect(child[0]).toBeCloseTo(2 * Math.cos(0.5), 5);
+    expect(child[1]).toBeCloseTo(2, 5);
+    expect(child[2]).toBeCloseTo(23 - 2 * Math.sin(0.5), 5);
+  });
+
+  it('places a weapon at world(wpn) x attach', () => {
+    const buffers = posed(rig, input());
+    // Attach moves the weapon root 2 units down its own z before the bone's transform.
+    const attach = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, -2, 1];
+    const out = new Float32Array(16);
+    expect(weaponMatrix(buffers, attach, out)).toBe(true);
+    // wpn at pelvis 40 + spine 10 + 12, x 5, y -3; the spine is turned 0.7 about z.
+    const x = 5 * Math.cos(0.7) + 3 * Math.sin(0.7);
+    const y = 5 * Math.sin(0.7) - 3 * Math.cos(0.7);
+    expect(out[12]).toBeCloseTo(x, 4);
+    expect(out[13]).toBeCloseTo(y, 4);
+    expect(out[14]).toBeCloseTo(60, 4);
+  });
+});
+
+/* ── over replay frames ─────────────────────────────────────────────────── */
+
+const TICK_RATE = 64;
+
+function player(id: string, position: Point, changes: Partial<ReplayPlayerRecord> = {}): ReplayPlayerRecord {
+  return { id, name: id, team: 'A', position: [...position], yaw: 0, pitch: 0, health: 100, armor: 100, alive: true, weapon: 'ak47', input: null,
+    side: 'T', character: null, duck: 0, weapon_item: 7, weapon_paint: null, ...changes };
+}
+
+/** A runner along +X at `speed` units per second and a crouching stander, a frame every 16 ticks. */
+function replay(speed: number, seconds: number): ReplayFrameRecord[] {
+  return Array.from({ length: Math.round((seconds * TICK_RATE) / 16) + 1 }, (_, index) => {
+    const tick = index * 16;
+    return { tick, projectiles: [], bomb: null, players: [
+      player('runner', [(speed * tick) / TICK_RATE, 0, 0]),
+      player('crouch', [300, 300, 0], { duck: Math.min(1, index / 8), yaw: 30 }),
+    ] };
+  });
+}
+
+describe('player motion on the mock kit', () => {
+  const kit = readPlayerKit(mockPlayerKit());
+  const rig = createPoseRig(kit);
+  const agent = readSkinnedModel(mockAgentModel(5036), 'agent');
+  const weapon = readSkinnedModel(mockWeaponModel(), 'weapon');
+  const target = poseTarget(rig, agent);
+  const frames = replay(220, 4);
+  const motion: PlayerMotion = playerMotion(rig, frames, TICK_RATE);
+
+  function matrices(buffers: PoseBuffers, id: string, tick: number) {
+    const self = frames[Math.floor(tick / 16)]!.players.find((entry) => entry.id === id)!;
+    posePlayer(buffers, { item: self.weapon_item, duck: self.duck, yaw: self.yaw, motion: motionAt(motion, frames, id, tick) });
+    const skin = new Float32Array(agent.skeleton.bones.length * 16);
+    skinMatrices(buffers, target, skin);
+    const held = new Float32Array(16);
+    weaponMatrix(buffers, weapon.attach!, held);
+    return [...skin, ...held];
+  }
+
+  it('gives the same matrices for a tick however it was reached', () => {
+    const buffers = new PoseBuffers(rig);
+    const first = matrices(buffers, 'runner', 101.5);
+    const crouchFirst = matrices(buffers, 'crouch', 40);
+    for (const tick of [3, 200, 17.25, 101, 0]) { matrices(buffers, 'runner', tick); matrices(buffers, 'crouch', tick); }
+    expect(matrices(buffers, 'runner', 101.5)).toEqual(first);
+    expect(matrices(new PoseBuffers(rig), 'crouch', 40)).toEqual(crouchFirst);
+    expect(first.every(Number.isFinite)).toBe(true);
+  });
+
+  it('keeps a planted foot close to the ground under a runner', () => {
+    const buffers = new PoseBuffers(rig);
+    const foot = rig.index.get('ball_l')!;
+    const samples: { world: number; body: number; z: number }[] = [];
+    for (let tick = 64; tick < 192; tick += 1) {
+      posePlayer(buffers, { item: 7, duck: 0, yaw: 0, motion: motionAt(motion, frames, 'runner', tick) });
+      const body = buffers.wt[foot * 3]!;
+      samples.push({ world: (220 * tick) / TICK_RATE + body, body, z: buffers.wt[foot * 3 + 2]! });
+    }
+    const lowest = Math.min(...samples.map(({ z }) => z));
+    // On the ground and swept backwards under the body: the stance, not the swing passing through.
+    const planted: number[] = [];
+    for (let index = 1; index < samples.length; index += 1) {
+      const [before, now] = [samples[index - 1]!, samples[index]!];
+      if (now.z < lowest + 1 && now.body < before.body) planted.push(Math.abs(now.world - before.world) * TICK_RATE);
+    }
+    expect(planted.length).toBeGreaterThan(4);
+    const mean = planted.reduce((sum, value) => sum + value, 0) / planted.length;
+    // The ground moves at 220 units per second under the body; a foot played at the wrong rate slides at a good part of it.
+    expect(mean).toBeLessThan(220 * 0.2);
+  });
+
+  it('counts gait cycles along the path and nothing across a teleport or a death', () => {
+    const jumpy: ReplayFrameRecord[] = [0, 16, 32, 48].map((tick, index) => ({ tick, projectiles: [], bomb: null, players: [
+      player('p', [index < 2 ? index * 50 : 2_000 + index * 50, 0, 0], { alive: index !== 3 }),
+    ] }));
+    const track = playerMotion(rig, jumpy, TICK_RATE).get('p')!;
+    expect(track.cycles[1]).toBeGreaterThan(0);
+    expect(track.cycles[2]).toBe(track.cycles[1]);
+    expect(track.cycles[3]).toBe(track.cycles[2]);
+    expect(motionAt(playerMotion(rig, jumpy, TICK_RATE), jumpy, 'p', 40)).toEqual({ vx: 0, vy: 0, cycles: track.cycles[2] });
+  });
+});

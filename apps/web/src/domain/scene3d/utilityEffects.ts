@@ -1,0 +1,629 @@
+/**
+ * Utility in the 3D replay: grenades in flight and the effects they leave.
+ * Every picture is a pure function of the projectile record and the tick, so
+ * scrubbing to a tick twice draws the same frame and a paused replay holds
+ * still. Layouts are in Source units (Z up); the effect objects convert.
+ *
+ * Smoke and explosion smoke are lit, alpha-blended puffs; flames, fireballs,
+ * the flash and decoy sparks are additive glows. Both are instanced quads that
+ * face the camera in their vertex shader, so orbiting a paused replay needs no
+ * update here. There is no depth texture: puffs soften against the ground
+ * plane under them, not against walls.
+ */
+import {
+  CustomBlending, DataTexture, DoubleSide, Group, InstancedBufferAttribute, InstancedBufferGeometry,
+  type Camera, LinearMipmapLinearFilter, Mesh, type Object3D, OneFactor, OneMinusSrcAlphaFactor, PlaneGeometry, RepeatWrapping, ShaderMaterial, Sphere, Vector3, Vector4,
+} from 'three';
+
+import type { MapLighting } from '../../data/mapSceneBinary';
+import type { ReplayProjectileRecord } from '../../shared/desktop/dto';
+import { tonemapCurve } from './mapSceneMath';
+import { GLOW_FRAGMENT, GLOW_VERTEX, PUFF_FRAGMENT, PUFF_VERTEX, SPRITE_PULL } from './utilityEffectShaders';
+import { type Point3, sourcePoint } from './sceneMath';
+
+/* ── shared numbers ───────────────────────────────────────────────────── */
+
+export type UtilityLook = 'smoke' | 'fire' | 'he' | 'flash' | 'decoy';
+
+/** What an effect record looks like; `*_event` kinds are the same effect from events. */
+export function utilityLook(kind: string): UtilityLook | null {
+  const base = kind.replace(/_event$/u, '');
+  if (base === 'inferno' || base === 'molotov' || base === 'incendiary') return 'fire';
+  return base === 'smoke' || base === 'he' || base === 'flash' || base === 'decoy' ? base : null;
+}
+
+/** A number in [0, 1) that differs between two ids and never changes for one. */
+export function seedOf(text: string): number {
+  let hash = 2_166_136_261;
+  for (let index = 0; index < text.length; index += 1) hash = Math.imul(hash ^ text.charCodeAt(index), 16_777_619);
+  return (hash >>> 0) / 2 ** 32;
+}
+
+/** Mulberry32 over a seed: the same sequence for the same seed. */
+function generator(seed: number): () => number {
+  let state = Math.floor(seed * 2 ** 32) >>> 0;
+  return () => {
+    state = (state + 0x6d2b79f5) >>> 0;
+    let value = state;
+    value = Math.imul(value ^ (value >>> 15), value | 1);
+    value ^= value + Math.imul(value ^ (value >>> 7), value | 61);
+    return ((value ^ (value >>> 14)) >>> 0) / 2 ** 32;
+  };
+}
+
+const clamp01 = (value: number) => Math.min(1, Math.max(0, value));
+const smoothstep = (from: number, to: number, value: number) => { const t = clamp01((value - from) / (to - from)); return t * t * (3 - 2 * t); };
+const easeOut = (value: number) => 1 - (1 - clamp01(value)) ** 3;
+/** The angle that spreads points over a disc without lining them up. */
+const GOLDEN_ANGLE = 2.399963;
+const TAU = Math.PI * 2;
+
+/** Seconds since the record began, and its whole length. */
+function ageOf(record: ReplayProjectileRecord, tick: number, tickRate: number) {
+  return { age: Math.max(0, (tick - record.start_tick) / tickRate), life: Math.max(1 / tickRate, (record.end_tick - record.start_tick) / tickRate) };
+}
+
+/* ── puffs ────────────────────────────────────────────────────────────── */
+
+export interface Puff {
+  readonly position: Point3;
+  /** Half the quad's width. */
+  readonly size: number;
+  readonly alpha: number;
+  /** Albedo, grey. */
+  readonly shade: number;
+  readonly seed: number;
+  /** Turn of the noise inside the quad, radians. */
+  readonly spin: number;
+  /** 0 dense to 1 eaten away. */
+  readonly thin: number;
+  /** Source Z of the floor the puff softens against; -Infinity for none. */
+  readonly ground: number;
+  readonly disc: boolean;
+}
+
+export const SMOKE_GROW_SECONDS = 1;
+export const SMOKE_FADE_SECONDS = 2;
+const SMOKE_PUFFS = 30;
+/** Light grey; the map's light and tonemap make the final colour. */
+const SMOKE_ALBEDO = 0.6;
+
+/** Growth 0 → 1 over the first second (fast, then settling); density 1 → 0 over the last two. */
+export function smokeEnvelope(age: number, life: number): { readonly growth: number; readonly density: number } {
+  return { growth: easeOut(age / SMOKE_GROW_SECONDS), density: smoothstep(0, SMOKE_FADE_SECONDS, life - age) };
+}
+
+interface PuffSlot { readonly x: number; readonly y: number; readonly z: number; readonly size: number; readonly core: boolean; readonly phase: readonly [number, number, number, number] }
+
+/**
+ * Where the puffs of one cloud sit, in units of its radius around its centre:
+ * an even, jittered shell over the top and sides with a few puffs inside.
+ */
+export function smokeLayout(seed: number): readonly PuffSlot[] {
+  const random = generator(seed);
+  return Array.from({ length: SMOKE_PUFFS }, (_, index) => {
+    const core = index % 5 === 4;
+    const height = 1 - (index + random() * 0.6) / SMOKE_PUFFS * 1.3;
+    const ring = Math.sqrt(Math.max(0, 1 - height * height));
+    const angle = index * GOLDEN_ANGLE + random() * 0.7;
+    const reach = core ? 0.2 + 0.25 * random() : 0.66 + 0.12 * random();
+    return {
+      x: Math.cos(angle) * ring * reach, y: Math.sin(angle) * ring * reach, z: height * reach,
+      size: core ? 0.6 + 0.12 * random() : 0.4 + 0.16 * random(), core,
+      phase: [random() * TAU, random() * TAU, random() * TAU, random() * TAU],
+    };
+  });
+}
+
+/** A smoke cloud ~radius wide, sitting on the floor under its detonation point. */
+export function smokePuffs(record: ReplayProjectileRecord, tick: number, tickRate: number): readonly Puff[] {
+  const radius = record.radius ?? 144;
+  const { age, life } = ageOf(record, tick, tickRate);
+  const { growth, density } = smokeEnvelope(age, life);
+  if (density <= 0) return [];
+  const seed = seedOf(record.id);
+  const spread = (0.3 + 0.7 * growth) * (1 + 0.15 * (1 - density));
+  const grown = (0.35 + 0.65 * growth) * (1 + 0.2 * (1 - density));
+  const [x, y, ground] = record.position;
+  const centre = ground + radius * 0.4 * (0.4 + 0.6 * growth);
+  return smokeLayout(seed).map((slot, index) => {
+    const drift = radius * 0.035;
+    const size = radius * slot.size * grown * (1 + 0.06 * Math.sin(age * 0.3 + slot.phase[3]));
+    const z = centre + radius * 0.62 * slot.z * spread + drift * Math.sin(age * 0.37 + slot.phase[2]);
+    return {
+      position: [
+        x + radius * slot.x * spread + drift * Math.sin(age * 0.41 + slot.phase[0]),
+        y + radius * slot.y * spread + drift * Math.sin(age * 0.33 + slot.phase[1]),
+        Math.max(z, ground + size * 0.3),
+      ],
+      size,
+      alpha: (slot.core ? 0.95 : 0.88) * density ** 0.6,
+      shade: SMOKE_ALBEDO * (0.84 + 0.16 * clamp01(slot.z + 0.5)),
+      seed: (seed + index * 0.618_034) % 1,
+      spin: slot.phase[0] + age * 0.06 * (index % 2 === 0 ? 1 : -1),
+      thin: 1 - density,
+      ground,
+      disc: false,
+    };
+  });
+}
+
+/* ── glows ────────────────────────────────────────────────────────────── */
+
+/** A flame tongue standing on its base, a camera-facing burst, or light lying on the floor. */
+export type GlowKind = 'tongue' | 'sprite' | 'ground';
+/** The shader's number for each kind. */
+const GLOW_KIND: Readonly<Record<GlowKind, number>> = { tongue: 0, sprite: 1, ground: 2 };
+
+export interface Glow {
+  /** The base of a tongue, the centre of anything else. */
+  readonly position: Point3;
+  readonly width: number;
+  readonly height: number;
+  readonly kind: GlowKind;
+  readonly intensity: number;
+  readonly seed: number;
+  /** Seconds the shader scrolls its noise by. */
+  readonly time: number;
+  /** 0 only adds light; towards 1 it also covers what is behind. */
+  readonly cover: number;
+  /** Linear light. */
+  readonly color: Point3;
+}
+
+const FALLBACK_FLAMES = 11;
+/** Billboards per burning flame: one tall in the middle, the rest around it. */
+const TONGUES = 4;
+const FIRE_GLOW: Point3 = [1, 0.42, 0.12];
+const FIREBALL: Point3 = [1, 0.45, 0.12];
+const FLASH: Point3 = [0.78, 0.88, 1];
+const SPARK: Point3 = [1, 0.82, 0.5];
+const NO_COLOR: Point3 = [0, 0, 0];
+
+/** The 2D view's turn of an event-only fire, so both views place its flames alike. */
+function fallbackTurn(id: string): number {
+  let sum = 0;
+  for (const character of id) sum = (sum * 31 + character.charCodeAt(0)) % 1_000;
+  return sum / 1_000 * TAU;
+}
+
+/**
+ * Where flames burn: the recorded ones, or, for an event-only fire, the 2D
+ * view's golden-angle spread within 0.8 of the radius. Entity-backed fires
+ * always carry flames (none empty over the three reference demos).
+ */
+export function flamePositions(record: ReplayProjectileRecord): readonly Point3[] {
+  if (record.flames.length > 0) return record.flames;
+  const radius = record.radius ?? 150;
+  const seed = fallbackTurn(record.id);
+  const [x, y, z] = record.position;
+  return Array.from({ length: FALLBACK_FLAMES }, (_, index) => {
+    const reach = radius * 0.8 * Math.sqrt((index + 0.5) / FALLBACK_FLAMES);
+    const angle = index * GOLDEN_ANGLE + seed;
+    return [x + reach * Math.cos(angle), y + reach * Math.sin(angle), z];
+  });
+}
+
+/** A flame keeps its look while others appear and die: it is seeded by where it stands. */
+const flameSeed = (flame: Point3) => seedOf(flame.map((value) => Math.round(value)).join(','));
+
+const centroid = (points: readonly Point3[]): Point3 => {
+  const sum = points.reduce<[number, number, number]>((total, point) => [total[0] + point[0], total[1] + point[1], Math.min(total[2], point[2])], [0, 0, Infinity]);
+  return [sum[0] / points.length, sum[1] / points.length, sum[2]];
+};
+
+/** Several swaying tongues per flame, and the fire's light on the floor. */
+export function fireGlows(record: ReplayProjectileRecord, tick: number, tickRate: number): readonly Glow[] {
+  const flames = flamePositions(record);
+  const { age } = ageOf(record, tick, tickRate);
+  const kindle = 0.35 + 0.65 * easeOut(age / 0.4);
+  const glows: Glow[] = [];
+  for (const flame of flames) {
+    const seed = flameSeed(flame);
+    const random = generator(seed);
+    for (let tongue = 0; tongue < TONGUES; tongue += 1) {
+      const angle = random() * TAU;
+      const reach = tongue === 0 ? 0 : 10 + 16 * random();
+      const phase = random();
+      const rate = 1.3 + random() * 1.2;
+      const flicker = 0.78 + 0.22 * Math.sin(TAU * (age * rate + phase));
+      glows.push({
+        position: [flame[0] + Math.cos(angle) * reach, flame[1] + Math.sin(angle) * reach, flame[2] + 2],
+        width: (tongue === 0 ? 30 : 18 + 8 * random()) * kindle,
+        height: (tongue === 0 ? 85 : 45 + 30 * random()) * kindle * flicker,
+        kind: 'tongue', intensity: 0.8 + 0.2 * flicker, seed: (seed + tongue * 0.37) % 1,
+        time: age + phase * 10, cover: 0.6, color: NO_COLOR,
+      });
+    }
+  }
+  const middle = centroid(flames);
+  const reach = Math.max(...flames.map((flame) => Math.hypot(flame[0] - middle[0], flame[1] - middle[1])));
+  const pulse = 0.85 + 0.15 * Math.sin(TAU * age * 1.7);
+  glows.push({ position: [middle[0], middle[1], middle[2] + 1.5], width: (reach + 80) * kindle, height: 0, kind: 'ground',
+    intensity: 0.55 * pulse * Math.min(1, 0.4 + flames.length / 10), seed: seedOf(record.id), time: age, cover: 0, color: FIRE_GLOW });
+  return glows;
+}
+
+/** Scorch under the fire and its dark smoke rising off the top. */
+export function firePuffs(record: ReplayProjectileRecord, tick: number, tickRate: number): readonly Puff[] {
+  const flames = flamePositions(record);
+  const { age } = ageOf(record, tick, tickRate);
+  const middle = centroid(flames);
+  const reach = Math.max(...flames.map((flame) => Math.hypot(flame[0] - middle[0], flame[1] - middle[1])));
+  const seed = seedOf(record.id);
+  const puffs: Puff[] = [{
+    position: [middle[0], middle[1], middle[2] + 1], size: reach + 50, alpha: 0.6 * smoothstep(0, 2, age),
+    shade: 0.02, seed, spin: seed * TAU, thin: 0, ground: -Infinity, disc: true,
+  }];
+  const random = generator(seed);
+  const strength = Math.min(1, flames.length / 6);
+  for (let index = 0; index < 6; index += 1) {
+    const life = (age / 2.6 + index / 6) % 1;
+    const angle = random() * TAU;
+    const offset = random() * reach * 0.6;
+    puffs.push({
+      position: [middle[0] + Math.cos(angle) * offset, middle[1] + Math.sin(angle) * offset, middle[2] + 40 + life * 240],
+      size: 30 + 70 * life, alpha: 0.35 * Math.sin(Math.PI * life) * strength, shade: 0.12, seed: (seed + index * 0.3) % 1,
+      spin: angle + age * 0.2, thin: 0.25 * life, ground: -Infinity, disc: false,
+    });
+  }
+  return puffs;
+}
+
+/** HE: a fireball that swells and fades, then the dark smoke it leaves. */
+export function explosionGlows(record: ReplayProjectileRecord, tick: number, tickRate: number): readonly Glow[] {
+  const { age, life } = ageOf(record, tick, tickRate);
+  const t = clamp01(age / life);
+  const radius = record.radius ?? 120;
+  const seed = seedOf(record.id);
+  const fade = 1 - smoothstep(0.12, 0.8, t);
+  const ball = radius * (0.35 + 0.75 * easeOut(t / 0.35));
+  const core = radius * (0.25 + 0.3 * easeOut(t / 0.2));
+  // Swells upwards from where it went off, so a grenade on the floor is not cut in half.
+  const [x, y, z] = record.position;
+  return [
+    { position: [x, y, z + ball * 0.4], width: ball, height: 0, kind: 'sprite', intensity: 1.1 * fade, seed, time: age, cover: 0.35, color: FIREBALL },
+    { position: [x, y, z + core * 0.4], width: core, height: 0, kind: 'sprite',
+      intensity: 0.8 * (1 - smoothstep(0, 0.35, t)), seed, time: age, cover: 0.2, color: FIREBALL },
+  ];
+}
+
+export function explosionPuffs(record: ReplayProjectileRecord, tick: number, tickRate: number): readonly Puff[] {
+  const { age, life } = ageOf(record, tick, tickRate);
+  const t = clamp01(age / life);
+  const radius = record.radius ?? 120;
+  const seed = seedOf(record.id);
+  const random = generator(seed);
+  const [x, y, z] = record.position;
+  return Array.from({ length: 8 }, (_, index) => {
+    const angle = index * GOLDEN_ANGLE + random();
+    const lift = random() - 0.3;
+    const out = radius * (0.15 + 0.55 * easeOut(t / 0.6)) * (0.6 + 0.4 * random());
+    return {
+      position: [x + Math.cos(angle) * out, y + Math.sin(angle) * out, z + 10 + lift * out],
+      size: radius * (0.2 + 0.45 * easeOut(t)) * (0.8 + 0.4 * random()),
+      alpha: 0.85 * smoothstep(0.08, 0.3, t) * (1 - smoothstep(0.55, 1, t)),
+      // Usually thrown to the floor: soften against a floor a little under it.
+      shade: 0.16, seed: (seed + index * 0.618_034) % 1, spin: angle, thin: smoothstep(0.5, 1, t) * 0.6, ground: z - 20, disc: false,
+    };
+  });
+}
+
+/** Flash: a white-blue burst that is gone in a fraction of a second. */
+export function flashGlows(record: ReplayProjectileRecord, tick: number, tickRate: number): readonly Glow[] {
+  const { age, life } = ageOf(record, tick, tickRate);
+  const t = clamp01(age / life);
+  const seed = seedOf(record.id);
+  const strength = Math.exp(-t * 5) * smoothstep(0, 0.03, t + 0.01);
+  return [
+    { position: record.position, width: 120 + 160 * easeOut(t / 0.3), height: 0, kind: 'sprite', intensity: 1.6 * strength, seed, time: age, cover: 0, color: FLASH },
+    { position: record.position, width: 40 + 30 * t, height: 0, kind: 'sprite', intensity: 3 * strength, seed, time: age, cover: 0, color: FLASH },
+  ];
+}
+
+const DECOY_SLOT_SECONDS = 0.45;
+const DECOY_POP_SECONDS = 0.16;
+
+/** Decoy: a pop of sparks at irregular, seeded moments, like the gunfire it fakes. */
+export function decoyGlows(record: ReplayProjectileRecord, tick: number, tickRate: number): readonly Glow[] {
+  const { age } = ageOf(record, tick, tickRate);
+  const seed = seedOf(record.id);
+  const slot = Math.floor(age / DECOY_SLOT_SECONDS);
+  const glows: Glow[] = [];
+  for (const index of [slot - 1, slot]) {
+    if (index < 0) continue;
+    const random = generator((seed + index * 0.754_877) % 1);
+    if (random() > 0.6) continue;
+    const since = age - (index * DECOY_SLOT_SECONDS + random() * (DECOY_SLOT_SECONDS - DECOY_POP_SECONDS));
+    if (since < 0 || since > DECOY_POP_SECONDS) continue;
+    const t = since / DECOY_POP_SECONDS;
+    const [x, y, z] = record.position;
+    glows.push({ position: [x, y, z + 6], width: 22 * (1 - t * 0.5), height: 0, kind: 'sprite', intensity: 1.4 * (1 - t), seed, time: age, cover: 0.2, color: SPARK });
+    for (let spark = 0; spark < 5; spark += 1) {
+      const angle = random() * TAU;
+      const rise = random();
+      const travel = 18 + 26 * random();
+      glows.push({
+        position: [x + Math.cos(angle) * travel * t, y + Math.sin(angle) * travel * t, z + 6 + (rise * 30 - 40 * t) * t],
+        width: 5 + 4 * (1 - t), height: 0, kind: 'sprite', intensity: 1.2 * (1 - t), seed, time: age, cover: 0.3, color: SPARK,
+      });
+    }
+  }
+  return glows;
+}
+
+/** The pictures of one effect record at a tick. */
+export function effectParts(record: ReplayProjectileRecord, tick: number, tickRate: number): { readonly puffs: readonly Puff[]; readonly glows: readonly Glow[] } {
+  switch (utilityLook(record.kind)) {
+    case 'smoke': return { puffs: smokePuffs(record, tick, tickRate), glows: [] };
+    case 'fire': return { puffs: firePuffs(record, tick, tickRate), glows: fireGlows(record, tick, tickRate) };
+    case 'he': return { puffs: explosionPuffs(record, tick, tickRate), glows: explosionGlows(record, tick, tickRate) };
+    case 'flash': return { puffs: [], glows: flashGlows(record, tick, tickRate) };
+    case 'decoy': return { puffs: [], glows: decoyGlows(record, tick, tickRate) };
+    case null: return { puffs: [], glows: [] };
+  }
+}
+
+/** A flying grenade turns about a seeded axis at a fixed rate from its throw. */
+export function grenadeSpin(record: ReplayProjectileRecord, tick: number, tickRate: number): { readonly axis: Point3; readonly angle: number } {
+  const random = generator(seedOf(record.id));
+  const theta = random() * TAU;
+  const lean = random() * 0.6 - 0.3;
+  const flat = Math.sqrt(1 - lean * lean);
+  return { axis: [Math.cos(theta) * flat, Math.sin(theta) * flat, lean], angle: ((tick - record.start_tick) / tickRate) * TAU * 1.6 };
+}
+
+/* ── GPU objects ──────────────────────────────────────────────────────── */
+
+/**
+ * The object drawn for a grenade in flight, centred on its origin. The module places and turns it, and calls the
+ * factory once per grenade until `remakeGrenades`.
+ */
+export type GrenadeFactory = (projectile: ReplayProjectileRecord) => Object3D;
+
+/** A tileable 2-octave value noise in R and a finer one in G. */
+function noiseTexture(): DataTexture {
+  const size = 256;
+  const lattice = (cells: number, seed: number) => {
+    const random = generator(seed);
+    const values = Float32Array.from({ length: cells * cells }, () => random());
+    return (u: number, v: number) => {
+      const x = u * cells; const y = v * cells;
+      const x0 = Math.floor(x); const y0 = Math.floor(y);
+      const fx = x - x0; const fy = y - y0;
+      const sx = fx * fx * (3 - 2 * fx); const sy = fy * fy * (3 - 2 * fy);
+      const at = (i: number, j: number) => values[((j % cells + cells) % cells) * cells + ((i % cells + cells) % cells)]!;
+      const top = at(x0, y0) + (at(x0 + 1, y0) - at(x0, y0)) * sx;
+      const bottom = at(x0, y0 + 1) + (at(x0 + 1, y0 + 1) - at(x0, y0 + 1)) * sx;
+      return top + (bottom - top) * sy;
+    };
+  };
+  const octaves = [lattice(4, 0.11), lattice(8, 0.23), lattice(16, 0.37), lattice(32, 0.41)];
+  const data = new Uint8Array(size * size * 4);
+  for (let y = 0; y < size; y += 1) {
+    for (let x = 0; x < size; x += 1) {
+      const u = x / size; const v = y / size;
+      const [a, b, c, d] = octaves.map((octave) => octave(u, v)) as [number, number, number, number];
+      const at = (y * size + x) * 4;
+      data[at] = Math.round(255 * (a * 0.6 + b * 0.3 + c * 0.1));
+      data[at + 1] = Math.round(255 * (b * 0.5 + c * 0.3 + d * 0.2));
+      data[at + 3] = 255;
+    }
+  }
+  const texture = new DataTexture(data, size, size);
+  texture.wrapS = texture.wrapT = RepeatWrapping;
+  texture.minFilter = LinearMipmapLinearFilter;
+  texture.generateMipmaps = true;
+  texture.needsUpdate = true;
+  return texture;
+}
+
+/** One instanced quad mesh whose instances are rewritten on every tick. */
+class InstanceLayer<T> {
+  readonly mesh: Mesh<InstancedBufferGeometry, ShaderMaterial>;
+  private arrays: Float32Array[] = [];
+  private capacity = 0;
+
+  constructor(
+    material: ShaderMaterial,
+    private readonly attributes: readonly (readonly [string, number])[],
+    private readonly write: (item: T, arrays: readonly Float32Array[], index: number, centre: Point3) => number,
+  ) {
+    this.mesh = new Mesh(new InstancedBufferGeometry(), material);
+  }
+
+  /** Instances around `centre`, the Source point at the mesh's origin. */
+  set(items: readonly T[], centre: Point3): void {
+    this.mesh.visible = items.length > 0;
+    if (items.length === 0) return;
+    if (items.length > this.capacity) {
+      this.capacity = Math.max(8, 2 ** Math.ceil(Math.log2(items.length)));
+      const geometry = new InstancedBufferGeometry();
+      geometry.setIndex(QUAD.index!.clone());
+      geometry.setAttribute('position', QUAD.getAttribute('position').clone());
+      this.arrays = this.attributes.map(([name, size]) => {
+        const array = new Float32Array(this.capacity * size);
+        geometry.setAttribute(name, new InstancedBufferAttribute(array, size));
+        return array;
+      });
+      geometry.boundingSphere = new Sphere();
+      this.mesh.geometry.dispose();
+      this.mesh.geometry = geometry;
+    }
+    let reach = 0;
+    items.forEach((item, index) => { reach = Math.max(reach, this.write(item, this.arrays, index, centre)); });
+    const geometry = this.mesh.geometry;
+    for (const [name] of this.attributes) geometry.getAttribute(name).needsUpdate = true;
+    geometry.instanceCount = items.length;
+    geometry.boundingSphere!.set(ORIGIN, reach);
+  }
+
+  dispose(): void { this.mesh.geometry.dispose(); }
+}
+
+const QUAD = new PlaneGeometry(1, 1);
+const ORIGIN = new Vector3();
+
+/** One effect record on screen: puffs and glows around its position. */
+interface EffectVisual {
+  readonly group: Group;
+  readonly puffs: InstanceLayer<Puff>;
+  readonly glows: InstanceLayer<Glow>;
+  /** This tick's puffs and the record position they are written around. */
+  shown: { readonly puffs: readonly Puff[]; readonly centre: Point3 };
+}
+
+interface FlyingVisual { readonly object: Object3D }
+
+/** Puffs ordered by distance from a world (Three) point, farthest first. */
+function farToNear(puffs: readonly Puff[], eye: Vector3): readonly Puff[] {
+  const distance = ({ position: [x, y, z] }: Puff) => (x - eye.x) ** 2 + (z - eye.y) ** 2 + (-y - eye.z) ** 2;
+  return puffs.map((puff) => ({ puff, away: distance(puff) })).sort((a, b) => b.away - a.away).map(({ puff }) => puff);
+}
+
+/** World offset of a Source point from the effect's centre, Three axes. */
+function relative(point: Point3, centre: Point3, out: Float32Array, at: number): number {
+  const [x, y, z] = sourcePoint([point[0] - centre[0], point[1] - centre[1], point[2] - centre[2]]);
+  out[at] = x; out[at + 1] = y; out[at + 2] = z;
+  return Math.hypot(x, y, z);
+}
+
+/** Ambient light of the puffs, linear; tuned against the maps' sun and tonemap. */
+const AMBIENT: Point3 = [0.6, 0.61, 0.64];
+/** Without a map: a neutral sun and an identity tonemap, x (0 x + 1) / (x (0 x + 0) + 1). */
+const NO_MAP_TONE = { curve: new Vector4(0, 1, 0, 0), range: new Vector4(1, 1, 16, 1) };
+
+export class UtilityEffects {
+  readonly root = new Group();
+  private readonly noise = noiseTexture();
+  private readonly lighting = {
+    toneCurve: { value: NO_MAP_TONE.curve.clone() },
+    toneRange: { value: NO_MAP_TONE.range.clone() },
+    sunDirection: { value: new Vector3(0, 1, 0) },
+    sunColor: { value: new Vector3(1, 1, 1) },
+    ambientColor: { value: new Vector3(...AMBIENT) },
+    noiseMap: { value: this.noise },
+  };
+  private readonly puffMaterial = new ShaderMaterial({
+    uniforms: this.lighting, vertexShader: PUFF_VERTEX, fragmentShader: PUFF_FRAGMENT,
+    transparent: true, depthWrite: false, side: DoubleSide,
+  });
+  private readonly glowMaterial = new ShaderMaterial({
+    uniforms: { noiseMap: this.lighting.noiseMap }, vertexShader: GLOW_VERTEX, fragmentShader: GLOW_FRAGMENT,
+    // Premultiplied: light adds, cover darkens what is behind first.
+    transparent: true, depthWrite: false, side: DoubleSide,
+    blending: CustomBlending, blendSrc: OneFactor, blendDst: OneMinusSrcAlphaFactor,
+  });
+  private readonly effects = new Map<string, EffectVisual>();
+  private readonly flying = new Map<string, FlyingVisual>();
+  private readonly axis = new Vector3();
+  /** Where the puffs were last ordered from. */
+  private readonly eye = new Vector3();
+
+  constructor(private readonly grenade: GrenadeFactory) {}
+
+  /** The map's sun and tonemap light the smoke like the surfaces around it. */
+  setLighting(lighting: MapLighting | null): void {
+    if (lighting === null) {
+      this.lighting.toneCurve.value.copy(NO_MAP_TONE.curve);
+      this.lighting.toneRange.value.copy(NO_MAP_TONE.range);
+      this.lighting.sunDirection.value.set(0, 1, 0);
+      this.lighting.sunColor.value.set(1, 1, 1);
+      return;
+    }
+    const curve = tonemapCurve(lighting.tonemap);
+    this.lighting.toneCurve.value.set(curve.p, curve.q, curve.r, curve.s);
+    this.lighting.toneRange.value.set(curve.u, curve.scale, curve.white, curve.gain);
+    this.lighting.sunDirection.value.fromArray(sourcePoint(lighting.sunDirection));
+    this.lighting.sunColor.value.fromArray(lighting.sunColor);
+  }
+
+  /** Active projectiles of the interpolated frame at `tick`; anything else is removed. */
+  update(projectiles: readonly ReplayProjectileRecord[], tick: number, tickRate: number): void {
+    const liveEffects = new Set<string>();
+    const liveFlying = new Set<string>();
+    for (const projectile of projectiles) {
+      if (!projectile.active) continue;
+      if (projectile.phase === 'flying') {
+        liveFlying.add(projectile.id);
+        this.updateFlying(projectile, tick, tickRate);
+      } else {
+        liveEffects.add(projectile.id);
+        this.updateEffect(projectile, tick, tickRate);
+      }
+    }
+    for (const [id, visual] of this.flying) if (!liveFlying.has(id)) { visual.object.removeFromParent(); this.flying.delete(id); }
+    for (const [id, visual] of this.effects) if (!liveEffects.has(id)) { this.removeEffect(visual); this.effects.delete(id); }
+  }
+
+  /** What the factory draws has changed: grenades in flight are made again at the next update. */
+  remakeGrenades(): void {
+    for (const visual of this.flying.values()) visual.object.removeFromParent();
+    this.flying.clear();
+  }
+
+  private updateFlying(projectile: ReplayProjectileRecord, tick: number, tickRate: number): void {
+    let visual = this.flying.get(projectile.id);
+    if (visual === undefined) {
+      visual = { object: this.grenade(projectile) };
+      this.flying.set(projectile.id, visual);
+      this.root.add(visual.object);
+    }
+    const spin = grenadeSpin(projectile, tick, tickRate);
+    visual.object.position.fromArray(sourcePoint(projectile.position));
+    visual.object.quaternion.setFromAxisAngle(this.axis.fromArray(sourcePoint(spin.axis)), spin.angle);
+  }
+
+  private updateEffect(projectile: ReplayProjectileRecord, tick: number, tickRate: number): void {
+    let visual = this.effects.get(projectile.id);
+    if (visual === undefined) {
+      const puffs = new InstanceLayer<Puff>(this.puffMaterial, [['puffCentre', 3], ['puffShape', 4], ['puffMotion', 4]], (puff, [at, shape, motion], index, centre) => {
+        const reach = relative(puff.position, centre, at!, index * 3);
+        shape!.set([puff.size, puff.alpha, puff.shade, puff.disc ? 1 : 0], index * 4);
+        // The shader compares world heights: Source Z is world Y.
+        motion!.set([puff.seed, puff.spin, puff.thin, puff.ground === -Infinity ? -1e6 : puff.ground], index * 4);
+        return reach + puff.size;
+      });
+      const glows = new InstanceLayer<Glow>(this.glowMaterial, [['glowCentre', 3], ['glowShape', 4], ['glowMotion', 3], ['glowColor', 3]], (glow, [at, shape, motion, color], index, centre) => {
+        const reach = relative(glow.position, centre, at!, index * 3);
+        shape!.set([glow.width, glow.height, GLOW_KIND[glow.kind], glow.intensity], index * 4);
+        motion!.set([glow.seed, glow.time, glow.cover], index * 3);
+        color!.set(glow.color, index * 3);
+        return reach + glow.width + glow.height + SPRITE_PULL;
+      });
+      const group = new Group();
+      group.add(puffs.mesh, glows.mesh);
+      visual = { group, puffs, glows, shown: { puffs: [], centre: projectile.position } };
+      this.effects.set(projectile.id, visual);
+      this.root.add(group);
+    }
+    visual.group.position.fromArray(sourcePoint(projectile.position));
+    const { puffs, glows } = effectParts(projectile, tick, tickRate);
+    visual.shown = { puffs, centre: projectile.position };
+    visual.puffs.set(farToNear(puffs, this.eye), projectile.position);
+    visual.glows.set(glows, projectile.position);
+  }
+
+  /**
+   * Blended puffs draw far to near from the camera about to render. Glows add
+   * light and need no order. Only a moved camera rewrites the puffs.
+   */
+  prepare(camera: Camera): void {
+    if (this.eye.equals(camera.position)) return;
+    this.eye.copy(camera.position);
+    for (const visual of this.effects.values()) visual.puffs.set(farToNear(visual.shown.puffs, this.eye), visual.shown.centre);
+  }
+
+  private removeEffect(visual: EffectVisual): void {
+    visual.group.removeFromParent();
+    visual.puffs.dispose();
+    visual.glows.dispose();
+  }
+
+  dispose(): void {
+    for (const visual of this.effects.values()) this.removeEffect(visual);
+    this.remakeGrenades();
+    this.effects.clear();
+    this.puffMaterial.dispose(); this.glowMaterial.dispose(); this.noise.dispose();
+  }
+}

@@ -6,23 +6,25 @@ import { DesktopClientProvider, type DesktopClient } from '../../data/desktopCli
 import { qk } from '../../data/keys';
 import { createTestQueryClient } from '../../data/test/renderDataHook';
 import { mockMapScene } from '../../dev/mockMapScene';
+import { mockAgentModel, mockPlayerKit, mockWeaponModel } from '../../dev/mockPlayerAssets';
 import type { ReplayFrameRecord } from '../../shared/desktop/dto';
 import { renderInteractive } from '../../test/render';
 import { Scene3DView } from './Scene3DView';
 
-const renderer = vi.hoisted(() => ({ create: vi.fn(), setState: vi.fn(), setMap: vi.fn(), resetView: vi.fn(), dispose: vi.fn() }));
+const renderer = vi.hoisted(() => ({ create: vi.fn(), setState: vi.fn(), setMap: vi.fn(), setPlayerModels: vi.fn(), resetView: vi.fn(), dispose: vi.fn() }));
 vi.mock('./Scene3DRenderer', () => ({ Scene3DRenderer: class {
   constructor(_canvas: HTMLCanvasElement, _select: unknown, _lost: unknown, presented: (tick: number) => void) { renderer.create(presented); }
   setState = renderer.setState;
   setPresentationHeld() {}
   setMap = renderer.setMap;
+  setPlayerModels = renderer.setPlayerModels;
   resetView = renderer.resetView;
   dispose = renderer.dispose;
 } }));
 
 const FRAMES: ReplayFrameRecord[] = [{ tick: 100, projectiles: [], bomb: null, players: [{
   id: 'player', name: 'Player', team: 'A', position: [0, 0, 0], yaw: 0, pitch: 0,
-  health: 100, armor: 100, alive: true, weapon: 'ak47', input: null,
+  health: 100, armor: 100, alive: true, weapon: 'ak47', input: null, side: null, character: null, duck: 0, weapon_item: null, weapon_paint: null,
 }] }];
 
 beforeEach(() => vi.resetAllMocks());
@@ -137,4 +139,108 @@ it('removes an old cached map when refreshing it fails', async () => {
   expect(await screen.findByText('地图暂不可用，当前仅显示选手与镜头。')).toBeTruthy();
   expect(renderer.setMap).toHaveBeenLastCalledWith(null);
   expect(screen.getByRole('application')).toBeTruthy();
+});
+
+/* ── player models ──────────────────────────────────────────────────────── */
+
+const LOOKS: ReplayFrameRecord[] = [{ ...FRAMES[0]!, players: [
+  { ...FRAMES[0]!.players[0]!, side: 'T', weapon_item: 7, weapon_paint: { kit: 724, seed: 512, wear: 0.123 } },
+  { ...FRAMES[0]!.players[0]!, id: 'other', side: 'CT', character: 5100, weapon_item: null },
+] }, { ...FRAMES[0]!, tick: 116, players: [{ ...FRAMES[0]!.players[0]!, side: 'CT', weapon_item: 9 }] }];
+
+function deferred() {
+  let resolve!: (bytes: ArrayBuffer) => void;
+  let reject!: (error: Error) => void;
+  const promise = new Promise<ArrayBuffer>((ok, fail) => { resolve = ok; reject = fail; });
+  return { promise, resolve, reject };
+}
+
+it('loads every agent and weapon of the replay before presenting a frame', async () => {
+  const kit = deferred();
+  const client = {
+    getMapSceneBinary: vi.fn().mockRejectedValue(new Error('no map')),
+    getPlayerKitBinary: vi.fn(() => kit.promise),
+    getAgentModelBinary: vi.fn((character: number) => Promise.resolve(mockAgentModel(character))),
+    getWeaponModelBinary: vi.fn((_item: number, _paint: unknown) => Promise.resolve(mockWeaponModel())),
+  };
+  const presented = vi.fn();
+  renderInteractive(<DesktopClientProvider client={client as unknown as DesktopClient}>
+    <Scene3DView mapName="de_mirage" frames={LOOKS} tick={100} tickRate={64} selectedPlayerId="player" onFramePresented={presented} />
+  </DesktopClientProvider>);
+  await waitFor(() => expect(renderer.create).toHaveBeenCalledTimes(1));
+  // The side's default agents, the named one, and each weapon with the paint the server builds.
+  await waitFor(() => expect(client.getAgentModelBinary.mock.calls.map(([character]) => character).sort()).toEqual([5036, 5037, 5100]));
+  expect(client.getWeaponModelBinary.mock.calls.map(([item, paint]) => [item, paint])).toEqual([
+    [7, { kit: 724, seed: 512, wear: 0.12 }], [9, null],
+  ]);
+  const rendered = renderer.create.mock.calls[0]![0] as (tick: number) => void;
+  rendered(100);
+  expect(presented).not.toHaveBeenCalled();
+  // The renderer starts without models, and gets none until all have settled.
+  expect(renderer.setPlayerModels.mock.calls).toEqual([[null]]);
+  expect(screen.getByText('正在加载选手模型…').closest('[aria-busy="true"]')).toBeTruthy();
+
+  await act(async () => kit.resolve(mockPlayerKit()));
+  await waitFor(() => expect(renderer.setPlayerModels).toHaveBeenLastCalledWith(expect.objectContaining({ kit: expect.anything() })));
+  const models = renderer.setPlayerModels.mock.lastCall![0] as { agents: Map<number, unknown>; weapons: Map<string, unknown> };
+  expect([...models.agents.keys()]).toEqual([5036, 5037, 5100]);
+  expect([...models.weapons.keys()]).toEqual(['7:724:512:0.12', '9']);
+  rendered(100);
+  expect(presented).toHaveBeenCalledExactlyOnceWith(100);
+  expect(screen.queryByText('选手模型不可用，当前仅显示位置与朝向。')).toBeNull();
+  expect(screen.queryByText('正在加载选手模型…')).toBeNull();
+});
+
+it('keeps the models it has while the next ones load, and says when an agent failed', async () => {
+  const weapon = deferred();
+  const client = {
+    getMapSceneBinary: vi.fn().mockRejectedValue(new Error('no map')),
+    getPlayerKitBinary: vi.fn(() => Promise.resolve(mockPlayerKit())),
+    getAgentModelBinary: vi.fn((character: number) => character === 5100 ? Promise.reject(new Error('bad agent')) : Promise.resolve(mockAgentModel(character))),
+    getWeaponModelBinary: vi.fn((item: number) => (item === 7 ? Promise.resolve(mockWeaponModel()) : weapon.promise)),
+  };
+  const view = (frames: ReplayFrameRecord[]) => <DesktopClientProvider client={client as unknown as DesktopClient}>
+    <Scene3DView mapName="de_mirage" frames={frames} tick={100} tickRate={64} selectedPlayerId="player" />
+  </DesktopClientProvider>;
+  const first = [{ ...LOOKS[0]!, players: [LOOKS[0]!.players[0]!] }];
+  const page = renderInteractive(view(first));
+  await waitFor(() => expect(renderer.setPlayerModels).toHaveBeenLastCalledWith(expect.objectContaining({ kit: expect.anything() })));
+  const calls = renderer.setPlayerModels.mock.calls.length;
+  page.rerender(view(LOOKS));
+  expect(await screen.findByText('正在加载选手模型…')).toBeTruthy();
+  expect(renderer.setPlayerModels).toHaveBeenCalledTimes(calls);
+  await act(async () => weapon.resolve(mockWeaponModel()));
+  await waitFor(() => expect(renderer.setPlayerModels).toHaveBeenCalledTimes(calls + 1));
+  expect([...(renderer.setPlayerModels.mock.lastCall![0] as { agents: Map<number, unknown> }).agents.values()].map((agent) => agent === null))
+    .toEqual([false, false, true]);
+  // The kit loaded, so the others are drawn; the agent that failed is not, and the page says so.
+  expect(await screen.findByText('选手模型不可用，当前仅显示位置与朝向。')).toBeTruthy();
+});
+
+it('says that player models are unavailable when the kit fails, and still presents', async () => {
+  const presented = vi.fn();
+  renderInteractive(<DesktopClientProvider client={{
+    getMapSceneBinary: vi.fn().mockRejectedValue(new Error('no map')),
+    getPlayerKitBinary: vi.fn().mockRejectedValue(new Error('CS2 unavailable')),
+    getAgentModelBinary: vi.fn().mockRejectedValue(new Error('CS2 unavailable')),
+    getWeaponModelBinary: vi.fn().mockRejectedValue(new Error('CS2 unavailable')),
+  } as unknown as DesktopClient}>
+    <Scene3DView mapName="de_mirage" frames={LOOKS} tick={100} tickRate={64} selectedPlayerId="player" onFramePresented={presented} />
+  </DesktopClientProvider>);
+  expect(await screen.findByText('选手模型不可用，当前仅显示位置与朝向。')).toBeTruthy();
+  await waitFor(() => expect(renderer.create).toHaveBeenCalledTimes(1));
+  expect(renderer.setPlayerModels).toHaveBeenLastCalledWith(null);
+  (renderer.create.mock.calls[0]![0] as (tick: number) => void)(100);
+  expect(presented).toHaveBeenCalledExactlyOnceWith(100);
+});
+
+it('says so over a preview without a status bar too', async () => {
+  renderInteractive(<DesktopClientProvider client={{
+    getMapSceneBinary: vi.fn().mockResolvedValue(mockMapScene()),
+    getPlayerKitBinary: vi.fn().mockRejectedValue(new Error('CS2 unavailable')),
+  } as unknown as DesktopClient}>
+    <Scene3DView mapName="de_mirage" frames={FRAMES} tick={100} tickRate={64} selectedPlayerId="player" showControls={false} />
+  </DesktopClientProvider>);
+  expect(await screen.findByText('选手模型不可用，当前仅显示位置与朝向。')).toBeTruthy();
+  expect(screen.queryByText('地图暂不可用，当前仅显示选手与镜头。')).toBeNull();
 });

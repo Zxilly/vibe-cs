@@ -588,9 +588,18 @@ function compose(parents: readonly number[], bones: number, t: ArrayLike<number>
   for (let bone = 0; bone < bones; bone += 1) {
     const matched = source === null ? -1 : source.bones[bone]!;
     if (matched >= 0) {
-      wt.set(source!.wt.subarray(matched * 3, matched * 3 + 3), bone * 3);
-      wq.set(source!.wq.subarray(matched * 4, matched * 4 + 4), bone * 4);
-      ws[bone] = source!.ws[matched]!;
+      // Copy into the reused buffers without allocating a typed view per bone.
+      const { wt: sourceT, wq: sourceQ, ws: sourceS } = source!;
+      const fromT = matched * 3, toT = bone * 3;
+      const fromQ = matched * 4, toQ = bone * 4;
+      wt[toT] = sourceT[fromT]!;
+      wt[toT + 1] = sourceT[fromT + 1]!;
+      wt[toT + 2] = sourceT[fromT + 2]!;
+      wq[toQ] = sourceQ[fromQ]!;
+      wq[toQ + 1] = sourceQ[fromQ + 1]!;
+      wq[toQ + 2] = sourceQ[fromQ + 2]!;
+      wq[toQ + 3] = sourceQ[fromQ + 3]!;
+      ws[bone] = sourceS[matched]!;
       continue;
     }
     const parent = parents[bone]!;
@@ -627,11 +636,13 @@ function transformMatrix(t: Float64Array, q: Float64Array, s: Float64Array, bone
 
 /** `out[at..at+16] = a x b[from..from+16]`, column major. */
 function multiplyMatrix(a: Float64Array, b: ArrayLike<number>, from: number, out: Float32Array, at: number): void {
-  for (let column = 0; column < 4; column += 1) {
-    for (let row = 0; row < 4; row += 1) {
-      out[at + column * 4 + row] = a[row]! * b[from + column * 4]! + a[4 + row]! * b[from + column * 4 + 1]!
-        + a[8 + row]! * b[from + column * 4 + 2]! + a[12 + row]! * b[from + column * 4 + 3]!;
-    }
+  for (let column = 0; column < 16; column += 4) {
+    const x = b[from + column]!, y = b[from + column + 1]!, z = b[from + column + 2]!, w = b[from + column + 3]!;
+    const dest = at + column;
+    out[dest] = a[0]! * x + a[4]! * y + a[8]! * z + a[12]! * w;
+    out[dest + 1] = a[1]! * x + a[5]! * y + a[9]! * z + a[13]! * w;
+    out[dest + 2] = a[2]! * x + a[6]! * y + a[10]! * z + a[14]! * w;
+    out[dest + 3] = a[3]! * x + a[7]! * y + a[11]! * z + a[15]! * w;
   }
 }
 

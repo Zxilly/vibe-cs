@@ -1,19 +1,23 @@
 //! Integrity verification and one request/response exchange with the Demo Worker.
 use std::{
-    io::{self, BufReader, BufWriter, Read as _, Write as _},
+    io::{self, BufReader, BufWriter, PipeReader, PipeWriter, Read as _, Write as _},
     path::{Path, PathBuf},
-    process::Stdio,
+    process::ExitStatus,
     sync::Arc,
     time::Duration,
 };
 
 use sha2::{Digest as _, Sha256};
+#[cfg(not(windows))]
+use tokio::process::Child as WorkerProcess;
 use vibe_cs_application::{AnalysisCancellation, AnalysisProgressReporter};
 use vibe_cs_demo::worker_protocol::{
     BUFFER_BYTES, REQUEST_BYTES, RESPONSE_BYTES, WorkerFailure, WorkerFailureCode, WorkerRequest,
     WorkerResponse, read_message, write_message,
 };
 use vibe_cs_domain::DomainError;
+#[cfg(windows)]
+use vibe_cs_platform_windows::{PipedProcessTree as WorkerProcess, ProcessTreeSpec};
 
 const MAXIMUM_DEMO_WORKER_BYTES: u64 = 128 * 1024 * 1024;
 
@@ -21,6 +25,8 @@ const MAXIMUM_DEMO_WORKER_BYTES: u64 = 128 * 1024 * 1024;
 pub struct DemoWorkerSidecar {
     path: PathBuf,
     expected_sha256: String,
+    #[cfg(all(test, windows))]
+    script: Option<PathBuf>,
 }
 
 impl DemoWorkerSidecar {
@@ -40,7 +46,19 @@ impl DemoWorkerSidecar {
         Ok(Self {
             path,
             expected_sha256: expected_sha256.to_ascii_lowercase(),
+            #[cfg(all(test, windows))]
+            script: None,
         })
+    }
+
+    #[cfg(all(test, windows))]
+    pub(super) fn for_script(script: &Path) -> Self {
+        let system = PathBuf::from(std::env::var_os("SystemRoot").expect("Windows root"));
+        let program = system.join("System32/cmd.exe");
+        let digest = Sha256::digest(std::fs::read(&program).expect("system command interpreter"));
+        let mut worker = Self::new(program, hex::encode(digest)).expect("worker descriptor");
+        worker.script = Some(script.to_path_buf());
+        worker
     }
 
     /// Revalidates the configured worker without launching it.
@@ -78,15 +96,7 @@ impl DemoWorkerSidecar {
             |error| DomainError::Internal(format!("unable to create worker pipe: {error}"));
         let (worker_input, input) = io::pipe().map_err(pipe_error)?;
         let (output, worker_output) = io::pipe().map_err(pipe_error)?;
-        let mut child = tokio::process::Command::new(&self.path)
-            .stdin(Stdio::from(worker_input))
-            .stdout(Stdio::from(worker_output))
-            .stderr(Stdio::null())
-            .kill_on_drop(true)
-            .spawn()
-            .map_err(|error| {
-                DomainError::Internal(format!("unable to start demo worker: {error}"))
-            })?;
+        let mut child = self.spawn(worker_input, worker_output)?;
         let mut transfer = None;
         let result = tokio::select! {
             result = async {
@@ -104,9 +114,7 @@ impl DemoWorkerSidecar {
                 }));
                 let ((), message) = tokio::try_join!(
                     async {
-                        let status = child.wait().await.map_err(|error| {
-                            DomainError::Internal(format!("unable to wait for demo worker: {error}"))
-                        })?;
+                        let status = worker_exit(&mut child).await?;
                         if !status.success() {
                             return Err(DomainError::Internal(format!(
                                 "demo worker exited unsuccessfully with {status}"
@@ -142,6 +150,40 @@ impl DemoWorkerSidecar {
             Ok(WorkerResponse::Failure(error)) => Err(map_worker_failure(error)),
         }
     }
+
+    #[cfg(windows)]
+    fn spawn(&self, input: PipeReader, output: PipeWriter) -> Result<WorkerProcess, DomainError> {
+        let spec = || -> vibe_cs_platform_windows::PlatformResult<WorkerProcess> {
+            let mut spec = ProcessTreeSpec::new(&self.path)?;
+            if let Some(backend) = std::env::var_os("VIBE_CS_DEMO_BACKEND") {
+                spec = spec.environment_override("VIBE_CS_DEMO_BACKEND", backend)?;
+            }
+            #[cfg(test)]
+            if let Some(script) = &self.script {
+                spec = spec
+                    .current_dir(script.parent().expect("script directory"))?
+                    .arg("/D")?
+                    .arg("/C")?
+                    .arg(script.file_name().expect("script name"))?;
+            }
+            WorkerProcess::spawn(&spec, input, output)
+        };
+        spec()
+            .map_err(|error| DomainError::Internal(format!("unable to start demo worker: {error}")))
+    }
+
+    #[cfg(not(windows))]
+    fn spawn(&self, input: PipeReader, output: PipeWriter) -> Result<WorkerProcess, DomainError> {
+        use std::process::Stdio;
+
+        tokio::process::Command::new(&self.path)
+            .stdin(Stdio::from(input))
+            .stdout(Stdio::from(output))
+            .stderr(Stdio::null())
+            .kill_on_drop(true)
+            .spawn()
+            .map_err(|error| DomainError::Internal(format!("unable to start demo worker: {error}")))
+    }
 }
 
 #[derive(Debug)]
@@ -150,7 +192,34 @@ struct VerifiedDemoWorker {
     _parent: std::fs::File,
 }
 
-async fn stop_worker(child: &mut tokio::process::Child) -> Result<(), DomainError> {
+async fn worker_exit(child: &mut WorkerProcess) -> Result<ExitStatus, DomainError> {
+    let status = child.wait().await.map_err(|error| {
+        DomainError::Internal(format!("unable to wait for demo worker: {error}"))
+    })?;
+    #[cfg(windows)]
+    close_worker_job(child)?;
+    Ok(status)
+}
+
+#[cfg(windows)]
+fn close_worker_job(child: &mut WorkerProcess) -> Result<(), DomainError> {
+    child.terminate().map_err(|error| {
+        DomainError::CleanupFailed(format!(
+            "demo worker process tree could not be terminated: {error}"
+        ))
+    })
+}
+
+#[cfg(windows)]
+async fn stop_worker(child: &mut WorkerProcess) -> Result<(), DomainError> {
+    close_worker_job(child)?;
+    child.wait().await.map(|_| ()).map_err(|error| {
+        DomainError::CleanupFailed(format!("demo worker could not be reaped: {error}"))
+    })
+}
+
+#[cfg(not(windows))]
+async fn stop_worker(child: &mut WorkerProcess) -> Result<(), DomainError> {
     let kill_error = child.kill().await.err();
     match child.wait().await {
         Ok(_) => Ok(()),

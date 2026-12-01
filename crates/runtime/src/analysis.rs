@@ -696,13 +696,12 @@ mod tests {
     async fn timed_out_worker_is_terminated_without_waiting_for_a_response() {
         let directory = tempfile::tempdir().expect("temporary directory");
         let worker_path = directory.path().join("slow-worker.cmd");
-        std::fs::write(&worker_path, "@echo off\r\nping -n 30 127.0.0.1 > nul\r\n")
-            .expect("slow worker fixture");
-        let worker = DemoWorkerSidecar::new(
-            worker_path.clone(),
-            hex::encode(Sha256::digest(std::fs::read(&worker_path).unwrap())),
+        std::fs::write(
+            &worker_path,
+            "@echo off\r\n\"%SystemRoot%\\System32\\ping.exe\" -n 30 127.0.0.1 > nul\r\n",
         )
-        .expect("worker descriptor");
+        .expect("slow worker fixture");
+        let worker = DemoWorkerSidecar::for_script(&worker_path);
         let task_dir = directory.path().join("worker-tasks");
         let storage = vibe_cs_storage::Storage::open_in_memory().await.unwrap();
         let port = RuntimeAnalysisPort::new_with_worker(
@@ -765,16 +764,12 @@ mod tests {
         std::fs::write(
             &worker_path,
             format!(
-                "@echo off\r\nping -n 30 127.0.0.1 > nul\r\necho completed > \"{}\"\r\n",
+                "@echo off\r\n\"%SystemRoot%\\System32\\ping.exe\" -n 30 127.0.0.1 > nul\r\necho completed > \"{}\"\r\n",
                 completed_marker.display()
             ),
         )
         .expect("slow worker fixture");
-        let worker = DemoWorkerSidecar::new(
-            worker_path.clone(),
-            hex::encode(Sha256::digest(std::fs::read(&worker_path).unwrap())),
-        )
-        .expect("worker descriptor");
+        let worker = DemoWorkerSidecar::for_script(&worker_path);
         let task_dir = directory.path().join("worker-tasks");
         let storage = vibe_cs_storage::Storage::open_in_memory().await.unwrap();
         let port = RuntimeAnalysisPort::new_with_worker(

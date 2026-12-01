@@ -64,8 +64,8 @@ const MANAGED_TERMINATION_EXIT_CODE: u32 = 1_223;
 use windows::{
     Win32::{
         Foundation::{
-            CloseHandle, DUPLICATE_SAME_ACCESS, DuplicateHandle, ERROR_NO_MORE_FILES, HANDLE,
-            WAIT_OBJECT_0, WAIT_TIMEOUT,
+            CloseHandle, DUPLICATE_SAME_ACCESS, DuplicateHandle, ERROR_INSUFFICIENT_BUFFER,
+            ERROR_NO_MORE_FILES, HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT,
         },
         System::{
             Diagnostics::ToolHelp::{
@@ -79,11 +79,14 @@ use windows::{
                 QueryInformationJobObject, SetInformationJobObject, TerminateJobObject,
             },
             Threading::{
-                CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, CreateProcessW, GetCurrentProcess,
-                GetExitCodeProcess, OpenProcess, PROCESS_INFORMATION, PROCESS_NAME_FORMAT,
-                PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
-                QueryFullProcessImageNameW, ResumeThread, STARTUPINFOW, TerminateProcess,
-                WaitForSingleObject,
+                CREATE_NO_WINDOW, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, CreateProcessW,
+                DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT, GetCurrentProcess,
+                GetExitCodeProcess, InitializeProcThreadAttributeList,
+                LPPROC_THREAD_ATTRIBUTE_LIST, OpenProcess, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+                PROCESS_INFORMATION, PROCESS_NAME_FORMAT, PROCESS_QUERY_LIMITED_INFORMATION,
+                PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, QueryFullProcessImageNameW, ResumeThread,
+                STARTF_USESTDHANDLES, STARTUPINFOEXW, STARTUPINFOW, TerminateProcess,
+                UpdateProcThreadAttribute, WaitForSingleObject,
             },
         },
     },
@@ -379,7 +382,7 @@ impl ManagedProcessTree {
         let job = create_kill_on_close_job()?;
         let primary_starts_suspended = !spec.track_direct_child;
         let (primary_process, primary_thread, primary_process_id) =
-            create_process(spec, primary_starts_suspended)?;
+            create_process(spec, primary_starts_suspended, None)?;
         let launch_result = if primary_starts_suspended {
             assign_and_resume(&job, &primary_process, &primary_thread)
         } else {
@@ -679,6 +682,145 @@ impl Drop for ManagedProcessTree {
     }
 }
 
+/// An executable with connected standard streams and job-owned descendants.
+#[cfg(windows)]
+#[derive(Debug)]
+pub struct PipedProcessTree {
+    job: Option<OwnedWin32Handle>,
+    process: OwnedWin32Handle,
+}
+
+#[cfg(windows)]
+impl PipedProcessTree {
+    /// Starts the executable in a job before it can run or inherit handles to children.
+    ///
+    /// # Errors
+    /// Returns an error if the pipes, job, or executable cannot be prepared or started.
+    pub fn spawn(
+        spec: &ProcessTreeSpec,
+        stdin: std::io::PipeReader,
+        stdout: std::io::PipeWriter,
+    ) -> PlatformResult<Self> {
+        let job = create_kill_on_close_job()?;
+        let inherited = InheritedStdio::new(&stdin, &stdout)?;
+        drop((stdin, stdout));
+        let (process, thread, _) = create_process(spec, true, Some(&inherited))?;
+        drop(inherited);
+        if let Err(error) = assign_and_resume(&job, &process, &thread) {
+            let _ = terminate_process_if_running(&process);
+            return Err(error);
+        }
+        Ok(Self {
+            job: Some(job),
+            process,
+        })
+    }
+
+    /// Waits for the executable to exit. The job remains owned until terminated or dropped.
+    ///
+    /// # Errors
+    /// Returns an error if the primary process cannot be waited on.
+    pub async fn wait(&self) -> PlatformResult<std::process::ExitStatus> {
+        use std::os::windows::process::ExitStatusExt as _;
+
+        while matches!(wait_for_handle(&self.process, 0)?, HandleWait::TimedOut) {
+            tokio::time::sleep(PROCESS_POLL_INTERVAL).await;
+        }
+        process_exit_code(&self.process).map(std::process::ExitStatus::from_raw)
+    }
+
+    /// Terminates the job and releases its handle, including any descendants retaining a pipe.
+    ///
+    /// # Errors
+    /// Returns an error if the explicit job termination fails.
+    pub fn terminate(&mut self) -> PlatformResult<()> {
+        self.job.take().map_or(Ok(()), |job| terminate_job(&job))
+    }
+}
+
+#[cfg(windows)]
+struct InheritedStdio {
+    _handles: [OwnedWin32Handle; 3],
+    handles: Box<[HANDLE; 3]>,
+    attributes: Box<[usize]>,
+}
+
+#[cfg(windows)]
+impl InheritedStdio {
+    fn new(stdin: &std::io::PipeReader, stdout: &std::io::PipeWriter) -> PlatformResult<Self> {
+        use std::os::windows::io::AsRawHandle as _;
+
+        let null = std::fs::OpenOptions::new()
+            .write(true)
+            .open(r"\\.\NUL")
+            .map_err(|error| {
+                PlatformError::Windows(format!("opening null process stderr failed: {error}"))
+            })?;
+        let owned = [
+            stdin.as_raw_handle(),
+            stdout.as_raw_handle(),
+            null.as_raw_handle(),
+        ]
+        .map(|handle| duplicate_raw_handle(HANDLE(handle), true));
+        let [stdin, stdout, stderr] = owned;
+        let owned = [stdin?, stdout?, stderr?];
+        let handles = Box::new(std::array::from_fn(|i| owned[i].raw()));
+        let mut size = 0;
+        // SAFETY: the null first argument requests the allocation size only.
+        match unsafe { InitializeProcThreadAttributeList(None, 1, None, &raw mut size) } {
+            Err(error) if error.code() == HRESULT::from_win32(ERROR_INSUFFICIENT_BUFFER.0) => {}
+            Err(error) => return Err(win32_error("sizing process handle attributes", &error)),
+            Ok(()) => {
+                return Err(PlatformError::Windows(
+                    "missing process attribute allocation size".to_owned(),
+                ));
+            }
+        }
+        let mut attributes = vec![0_usize; size.div_ceil(size_of::<usize>())].into_boxed_slice();
+        // SAFETY: `attributes` provides aligned storage for at least the requested byte count.
+        unsafe {
+            InitializeProcThreadAttributeList(
+                Some(LPPROC_THREAD_ATTRIBUTE_LIST(attributes.as_mut_ptr().cast())),
+                1,
+                None,
+                &raw mut size,
+            )
+        }
+        .map_err(|error| win32_error("initializing process handle attributes", &error))?;
+        let inherited = Self {
+            _handles: owned,
+            handles,
+            attributes,
+        };
+        // SAFETY: the attribute list is initialized and the handle array stays live through launch.
+        unsafe {
+            UpdateProcThreadAttribute(
+                inherited.attribute_list(),
+                0,
+                PROC_THREAD_ATTRIBUTE_HANDLE_LIST as usize,
+                Some(inherited.handles.as_ptr().cast()),
+                size_of_val(&*inherited.handles),
+                None,
+                None,
+            )
+        }
+        .map_err(|error| win32_error("restricting inherited process handles", &error))?;
+        Ok(inherited)
+    }
+
+    fn attribute_list(&self) -> LPPROC_THREAD_ATTRIBUTE_LIST {
+        LPPROC_THREAD_ATTRIBUTE_LIST(self.attributes.as_ptr().cast_mut().cast())
+    }
+}
+
+#[cfg(windows)]
+impl Drop for InheritedStdio {
+    fn drop(&mut self) {
+        // SAFETY: this instance owns the initialized list and its backing storage.
+        unsafe { DeleteProcThreadAttributeList(self.attribute_list()) };
+    }
+}
+
 #[cfg(windows)]
 #[derive(Debug)]
 struct OwnedWin32Handle(isize);
@@ -735,6 +877,7 @@ fn create_kill_on_close_job() -> PlatformResult<OwnedWin32Handle> {
 fn create_process(
     spec: &ProcessTreeSpec,
     suspended: bool,
+    inherited: Option<&InheritedStdio>,
 ) -> PlatformResult<(OwnedWin32Handle, OwnedWin32Handle, u32)> {
     let mut command_line = quote_windows_argument(spec.program.as_os_str());
     for argument in &spec.args {
@@ -761,19 +904,38 @@ fn create_process(
     if suspended {
         creation_flags |= CREATE_SUSPENDED;
     }
+    let mut extended_startup;
+    let startup_ptr = if let Some(streams) = inherited {
+        creation_flags |= EXTENDED_STARTUPINFO_PRESENT | CREATE_NO_WINDOW;
+        let [stdin, stdout, stderr] = *streams.handles;
+        extended_startup = STARTUPINFOEXW {
+            StartupInfo: STARTUPINFOW {
+                cb: u32::try_from(size_of::<STARTUPINFOEXW>()).expect("startup info is bounded"),
+                dwFlags: STARTF_USESTDHANDLES,
+                hStdInput: stdin,
+                hStdOutput: stdout,
+                hStdError: stderr,
+                ..startup
+            },
+            lpAttributeList: streams.attribute_list(),
+        };
+        &raw mut extended_startup.StartupInfo
+    } else {
+        &raw mut startup
+    };
     // SAFETY: all pointers reference live, NUL-terminated mutable buffers and output structs;
-    // handle inheritance is disabled and no security pointers are supplied.
+    // the extended startup info permits inheritance of its three explicit handles only.
     unsafe {
         CreateProcessW(
             PCWSTR(application_name.as_ptr()),
             Some(PWSTR(command_line.as_mut_ptr())),
             None,
             None,
-            false,
+            inherited.is_some(),
             creation_flags,
             Some(environment.as_ptr().cast()),
             PCWSTR(current_directory.as_ptr()),
-            &raw mut startup,
+            startup_ptr,
             &raw mut process,
         )
     }
@@ -852,22 +1014,27 @@ fn wide_nul(value: &OsStr) -> Vec<u16> {
 
 #[cfg(windows)]
 fn duplicate_handle(source: &OwnedWin32Handle) -> PlatformResult<OwnedWin32Handle> {
+    duplicate_raw_handle(source.raw(), false)
+}
+
+#[cfg(windows)]
+fn duplicate_raw_handle(source: HANDLE, inherit: bool) -> PlatformResult<OwnedWin32Handle> {
     let mut duplicate = HANDLE::default();
     let current = unsafe { GetCurrentProcess() };
     // SAFETY: source is live; destination points to a valid HANDLE output slot.
     unsafe {
         DuplicateHandle(
             current,
-            source.raw(),
+            source,
             current,
             &raw mut duplicate,
             0,
-            false,
+            inherit,
             DUPLICATE_SAME_ACCESS,
         )
     }
-    .map_err(|error| win32_error("duplicating managed job handle", &error))?;
-    OwnedWin32Handle::new(duplicate, "duplicating managed job handle")
+    .map_err(|error| win32_error("duplicating managed process handle", &error))?;
+    OwnedWin32Handle::new(duplicate, "duplicating managed process handle")
 }
 
 #[cfg(windows)]

@@ -31,6 +31,8 @@ export interface MapSceneObjects {
   readonly extensions: ReadonlySet<string>;
   /** Moves animated surfaces to a time of the owner's clock. */
   setTime(seconds: number): void;
+  /** Whether elapsed replay time can change the map depth. */
+  readonly depthIsStatic: boolean;
   /** Cull the same static ranges for the depth and colour passes. */
   setView(camera: PerspectiveCamera): void;
   /** Render the same map geometry and cutout silhouettes for smoke occlusion. */
@@ -104,6 +106,7 @@ export function createMapSceneObjects(map: MapScene, clipping: Plane[]): MapScen
     root.add(grid);
     const gridDiagonal = Math.hypot(...pass.grid.step);
     const cullable: { mesh: Mesh; sections: readonly MapBatchSection[] }[] = [];
+    let depthIsStatic = true;
     const meshes = batches.map((batch) => {
       const data = map.materials[batch.material]!;
       const geometry = own(new BufferGeometry());
@@ -126,7 +129,10 @@ export function createMapSceneObjects(map: MapScene, clipping: Plane[]): MapScen
       const surface = createSurfaceMaterial(batch, pass, gridDiagonal);
       own(surface.material);
       if (!pass.sky && !surface.material.depthWrite) colourOnly.push(surface.material);
-      if (surface.setTime !== null) timed.push(surface.setTime);
+      if (surface.setTime !== null) {
+        timed.push(surface.setTime);
+        if (surface.material.depthWrite && surface.material.alphaTest > 0) depthIsStatic = false;
+      }
       if (batch.sections.length > 0) geometry.addGroup(0, batch.indices.length, 0);
       const mesh = new Mesh(geometry, batch.sections.length > 0 ? [surface.material] : surface.material);
       if (!batch.overlay && !isBlended(data) && data.water === null) {
@@ -151,7 +157,7 @@ export function createMapSceneObjects(map: MapScene, clipping: Plane[]): MapScen
       .sort((a, b) => a.order - b.order || Number(a.blended) - Number(b.blended));
     overlays.forEach(({ index }, rank) => { meshes[index]!.renderOrder = rank - overlays.length; });
     root.updateMatrixWorld(true);
-    return { root, meshes, setView: mapVisibility(cullable, pass.clipping) };
+    return { root, meshes, depthIsStatic, setView: mapVisibility(cullable, pass.clipping) };
   };
 
   const shared = { textures: map.textures, materials: map.materials, texture, white, fullMask, reflective: cube !== null };
@@ -206,6 +212,7 @@ export function createMapSceneObjects(map: MapScene, clipping: Plane[]): MapScen
     bounds,
     background,
     extensions,
+    depthIsStatic: main.depthIsStatic,
     setTime: (seconds) => { for (const move of timed) move(seconds); },
     setView: main.setView,
     setDepthPass: (active) => {

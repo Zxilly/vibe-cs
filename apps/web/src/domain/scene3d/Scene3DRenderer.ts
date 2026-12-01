@@ -1,9 +1,9 @@
 /** Loaded only by the mounted 3D viewport. No React or independent playback clock. */
 import {
   BoxGeometry, BufferAttribute, BufferGeometry, CameraHelper, CapsuleGeometry,
-  Color, DepthTexture, Group, Line, LineBasicMaterial, LineSegments, Mesh,
-  MeshBasicMaterial, type Object3D, PerspectiveCamera, Plane, Raycaster, RedFormat, Scene,
-  SphereGeometry, TorusGeometry, UnsignedIntType, Vector2, Vector3, WebGLRenderer, WebGLRenderTarget,
+  Color, Group, Line, LineBasicMaterial, LineSegments, Mesh,
+  MeshBasicMaterial, type Object3D, PerspectiveCamera, Plane, Raycaster, Scene,
+  SphereGeometry, TorusGeometry, Vector2, Vector3, WebGLRenderer,
 } from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 
@@ -13,6 +13,7 @@ import { bombPhase, interpolateReplayFrame, projectileTrails } from '../map/repl
 import { createMapSceneObjects, type MapSceneObjects } from './mapSceneObjects';
 import { PlayerFigures, type PlayerFigure, type PlayerModels } from './playerFigures';
 import { C4_ITEM, grenadeItem } from './playerLooks';
+import { UtilityDepthPass } from './utilityDepthPass';
 import { UtilityEffects } from './utilityEffects';
 import { cameraPathSegments, cameraPoseHasIssue, cameraSampleAtTick, cameraView, cameraViewport, cutawayHeight, playerDirection, sourcePoint, verticalFov } from './sceneMath';
 import type { Scene3DState } from './types';
@@ -41,7 +42,7 @@ interface Actor {
 export class Scene3DRenderer {
   private readonly renderer: WebGLRenderer;
   private readonly pixelRatio = Math.min(devicePixelRatio, 1.5);
-  private depthTarget: WebGLRenderTarget | null = null;
+  private readonly utilityDepth: UtilityDepthPass;
   private readonly scene = new Scene();
   private readonly camera = new PerspectiveCamera(55, 1, 2, 50_000);
   // The game's own range in skybox units: twice the map's half diagonal.
@@ -130,6 +131,7 @@ export class Scene3DRenderer {
     this.renderer.localClippingEnabled = true;
     // A frame is several passes over one cleared target.
     this.renderer.autoClear = false;
+    this.utilityDepth = new UtilityDepthPass(this.renderer, this.scene);
     this.bombRing.rotation.x = Math.PI / 2;
     this.bombRing.scale.setScalar(2.5);
     this.bombBody.visible = this.bombRing.visible = false;
@@ -226,6 +228,7 @@ export class Scene3DRenderer {
   setMap(map: MapScene | null): boolean {
     this.dirty = true;
     this.lastTick = NaN;
+    this.utilityDepth.resetMap();
     this.map?.dispose();
     this.map = null;
     let drawable = true;
@@ -401,28 +404,10 @@ export class Scene3DRenderer {
   }
 
   private prepareUtilityDepth(width: number, height: number): void {
-    if (!this.effects.needsSceneDepth(this.camera)) return;
-    const w = Math.ceil(width * this.pixelRatio);
-    const h = Math.ceil(height * this.pixelRatio);
-    this.depthTarget ??= new WebGLRenderTarget(w, h, {
-      // The effects sample only the depth texture, so one color channel is enough.
-      format: RedFormat,
-      depthTexture: new DepthTexture(w, h, UnsignedIntType),
-    });
-    const target = this.depthTarget;
-    target.setSize(w, h);
-    this.effects.root.visible = false;
-    this.renderer.setRenderTarget(target);
-    this.map?.setDepthPass(true);
-    try {
-      this.renderer.clear();
-      this.renderer.render(this.scene, this.camera);
-    } finally {
-      this.renderer.setRenderTarget(null);
-      this.effects.root.visible = true;
-      this.map?.setDepthPass(false);
-    }
-    this.effects.setSceneDepth(target.depthTexture, this.camera.near, this.camera.far);
+    this.utilityDepth.render(
+      this.camera, this.effects, this.map,
+      Math.ceil(width * this.pixelRatio), Math.ceil(height * this.pixelRatio), this.cutPlane.constant,
+    );
   }
 
   private updateCamera(state: Scene3DState, tick: number): boolean {
@@ -579,7 +564,7 @@ export class Scene3DRenderer {
     for (const actor of this.actors.values()) actor.heading.geometry.dispose();
     for (const trail of this.trails.values()) trail.geometry.dispose();
     this.effects.dispose();
-    this.depthTarget?.dispose();
+    this.utilityDepth.dispose();
     for (const geometry of [this.capsule, this.ringGeometry, this.sphere, this.box]) geometry.dispose();
     for (const material of [this.bodyA, this.bodyB, this.marker, this.flying, this.headingMaterial, this.trailMaterial, this.pathMaterial, ...Object.values(this.bombMaterials)]) material.dispose();
     this.scene.clear(); this.actors.clear(); this.trails.clear();

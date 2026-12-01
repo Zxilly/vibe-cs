@@ -18,7 +18,7 @@ import type { Scene3DState } from './types';
 // Keep the real scene graph, camera projection and OrbitControls. Only the GPU
 // boundary is replaced; the browser acceptance separately exercises WebGL.
 const gpu = vi.hoisted(() => ({ render: vi.fn(), viewport: vi.fn(), size: vi.fn(), dispose: vi.fn(), lose: vi.fn(), clearColor: vi.fn(),
-  clear: vi.fn(), clearDepth: vi.fn(), renderTarget: vi.fn<(target: WebGLRenderTarget | null) => void>(), unsupported: new Set<string>() }));
+  clear: vi.fn(), clearDepth: vi.fn(), copyDepth: vi.fn(), renderTarget: vi.fn<(target: WebGLRenderTarget | null) => void>(), unsupported: new Set<string>() }));
 vi.mock('three', async (original) => ({
   ...await original<typeof import('three')>(),
   WebGLRenderer: class {
@@ -33,6 +33,7 @@ vi.mock('three', async (original) => ({
     setClearColor = (color: Color) => gpu.clearColor(color.getHexString());
     clear = gpu.clear;
     clearDepth = gpu.clearDepth;
+    copyTextureToTexture = gpu.copyDepth;
     render = gpu.render;
     dispose = gpu.dispose;
     forceContextLoss = gpu.lose;
@@ -54,6 +55,7 @@ let resize: (entries: unknown[]) => void;
 
 beforeEach(() => {
   vi.clearAllMocks();
+  gpu.render.mockReset();
   gpu.unsupported.clear();
   callbacks.clear();
   nextFrame = 0;
@@ -382,22 +384,75 @@ it('shows sky and utilities only with a map, and keeps the letterbox dark', () =
   expect(behind()).toBe('000000');
 });
 
+const smokeFrames: ReplayFrameRecord[] = [{ ...frames[0]!, projectiles: [{
+  id: 'smoke', kind: 'smoke', owner_id: 'target', phase: 'effect', position: [96, 0, 64],
+  radius: null, start_tick: 0, end_tick: 500, active: true, masks_vision: true, flames: [],
+  smoke_voxels: [[16 + 16 * 32 + 16 * 32 * 32, 1]],
+}] }];
+
 it('renders smoke occlusion with a single-channel color attachment and a depth texture', () => {
   const controller = create();
   controller.setMap(mapScene());
-  controller.setState({
-    ...state,
-    frames: [{ ...frames[0]!, projectiles: [{
-      id: 'smoke', kind: 'smoke', owner_id: 'target', phase: 'effect', position: [96, 0, 64],
-      radius: null, start_tick: 0, end_tick: 500, active: true, masks_vision: true, flames: [],
-      smoke_voxels: [[16 + 16 * 32 + 16 * 32 * 32, 1]],
-    }] }],
-  });
+  controller.setState({ ...state, frames: smokeFrames });
   frame();
   const target = gpu.renderTarget.mock.calls[0]?.[0];
   expect(target?.texture.format).toBe(RedFormat);
   expect(target?.depthTexture?.isDepthTexture).toBe(true);
   expect(gpu.renderTarget).toHaveBeenLastCalledWith(null);
+});
+
+it('reuses stationary map depth and draws moving occluders into a fresh copy', () => {
+  const controller = create();
+  controller.setMap(mapScene());
+  let tick = 100;
+  controller.setState({ ...state, frames: smokeFrames, readTick: () => tick });
+  frame();
+  const mapRoot = mapMeshes(rendered())[0]!.parent!.parent!;
+  let actor: Object3D | undefined;
+  rendered().traverse((object) => { if (object.userData['playerId'] === 'target') actor = object.parent!; });
+  const states: boolean[][] = [];
+  gpu.render.mockImplementation(() => { states.push([mapRoot.visible, actor!.visible]); });
+  for (let index = 0; index < 2; index += 1) { tick += 1; frame(); }
+
+  expect(states).toEqual([
+    [true, true], [true, true], // Second full depth/color frame.
+    [true, false], [false, true], [true, true], // Map depth, moving depth, color.
+  ]);
+  const destination = gpu.renderTarget.mock.calls[0]![0]!.depthTexture;
+  expect(gpu.copyDepth).toHaveBeenCalledTimes(1);
+  const [source, target] = gpu.copyDepth.mock.calls[0]!;
+  expect(source).not.toBe(destination);
+  expect(target).toBe(destination);
+  states.length = 0;
+  tick += 1;
+  frame();
+  expect(states).toEqual([[false, true], [true, true]]);
+  expect(gpu.copyDepth).toHaveBeenCalledTimes(2);
+
+  resize([{ contentRect: { width: 960, height: 540 } }]);
+  tick += 1;
+  frame();
+  const moved = { ...pose, position: { ...pose.position, x: -40 } };
+  controller.setState({ ...state, frames: smokeFrames, tick, cameraSamples: [moved] });
+  frame();
+  controller.setMap(mapScene());
+  frame();
+  expect(gpu.copyDepth).toHaveBeenCalledTimes(2);
+  expect(mapMeshes(rendered())[0]!.parent!.parent!.visible).toBe(true);
+});
+
+it('keeps rendering the full depth pass for maps with animated cutouts', () => {
+  const controller = create();
+  controller.setMap({
+    ...mapScene(),
+    materials: [surface('cutout', { scroll: [1, 0] })],
+    batches: [batch(0)],
+  });
+  let tick = 100;
+  controller.setState({ ...state, frames: smokeFrames, readTick: () => tick });
+  for (let index = 0; index < 4; index += 1) { tick += 1; frame(); }
+  expect(gpu.copyDepth).not.toHaveBeenCalled();
+  expect(gpu.render).toHaveBeenCalledTimes(8);
 });
 
 const cube = { size: 8, mips: [new Uint8Array(384), new Uint8Array(96)], intensity: [1, 1, 1] as const, yaw: 90 };

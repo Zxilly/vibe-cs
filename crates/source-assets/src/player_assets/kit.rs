@@ -143,7 +143,7 @@ pub(super) fn build(source: &Source) -> Result<Vec<u8>> {
     let skeleton = nm::Skeleton::read(&source.read(SKELETON)?)?;
     let bones = skeleton.names.len();
     let delta_clips = package_deltas(source.package);
-    let weapons = weapon_table(&source.schema()?, &delta_clips);
+    let weapons = weapon_table(&*source.schema()?, &delta_clips);
     let deltas = delta_clips
         .iter()
         .map(|(name, clips)| {

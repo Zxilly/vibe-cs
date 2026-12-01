@@ -58,7 +58,7 @@ impl Source<'_> {
         read_compiled_resource(&[self.package], name)
     }
 
-    fn schema(&self) -> Result<crate::cosmetics::ItemSchema> {
+    fn schema(&self) -> Result<std::sync::Arc<crate::cosmetics::ItemSchema>> {
         self.store.item_schema()
     }
 }

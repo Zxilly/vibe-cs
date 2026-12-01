@@ -2,6 +2,7 @@ use std::{
     fs::{self, File, OpenOptions},
     io::Read,
     path::{Path, PathBuf},
+    sync::{Arc, OnceLock},
 };
 
 use same_file::Handle;
@@ -204,6 +205,8 @@ pub struct Cs2AssetStore {
     /// [`Self::package`].
     package: Option<VpkArchive>,
     limits: VpkLimits,
+    /// Read once: every player asset build looks items up in it.
+    pub(crate) item_schema: OnceLock<Arc<crate::cosmetics::ItemSchema>>,
 }
 
 impl Cs2AssetStore {
@@ -242,6 +245,7 @@ impl Cs2AssetStore {
             content_root,
             package,
             limits,
+            item_schema: OnceLock::new(),
         })
     }
 

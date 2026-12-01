@@ -5,7 +5,7 @@ use std::{
 };
 
 use async_trait::async_trait;
-use tokio::sync::{Mutex, RwLock};
+use tokio::sync::{Mutex, RwLock, Semaphore};
 use vibe_cs_application::{
     MapGeometryCacheSummary, PlayerAssetRequest, RadarImageData, RadarOverviewData,
     RadarTransformData, SourceAssetPort,
@@ -39,6 +39,9 @@ struct AssetStoreCache {
     radar_bytes: usize,
 }
 
+/// Player asset builds that run at once.
+const PLAYER_BUILDS: usize = 4;
+
 #[derive(Debug, Clone)]
 pub struct RuntimeSourceAssetPort {
     storage: vibe_cs_storage::Storage,
@@ -47,10 +50,15 @@ pub struct RuntimeSourceAssetPort {
     /// Holds the `.vmap` and `.vmsc` files of every map and the player assets.
     map_cache_root: PathBuf,
     geometry_generation: Arc<Mutex<()>>,
-    /// Scene and player asset builds, one at a time. Apart from the geometry
-    /// lock: a first scene build takes tens of seconds, which camera queries
-    /// must not wait out.
-    build_generation: Arc<Mutex<()>>,
+    /// Held shared by every scene and player asset build, and exclusively by a
+    /// cache clear. Apart from the geometry lock: a first scene build takes
+    /// tens of seconds, which camera queries must not wait out.
+    build_generation: Arc<RwLock<()>>,
+    /// Scene builds run one at a time: one can use several hundred MiB.
+    scene_builds: Arc<Mutex<()>>,
+    /// Player asset builds are small and many (a replay names dozens of
+    /// weapons), so a few run side by side.
+    player_builds: Arc<Semaphore>,
     camera_geometry: Arc<Mutex<Option<CachedCameraGeometry>>>,
 }
 
@@ -63,7 +71,9 @@ impl RuntimeSourceAssetPort {
             radar_generation: Arc::new(Mutex::new(())),
             map_cache_root,
             geometry_generation: Arc::new(Mutex::new(())),
-            build_generation: Arc::new(Mutex::new(())),
+            build_generation: Arc::new(RwLock::new(())),
+            scene_builds: Arc::new(Mutex::new(())),
+            player_builds: Arc::new(Semaphore::new(PLAYER_BUILDS)),
             camera_geometry: Arc::new(Mutex::new(None)),
         }
     }
@@ -207,13 +217,13 @@ impl RuntimeSourceAssetPort {
 #[async_trait]
 impl SourceAssetPort for RuntimeSourceAssetPort {
     async fn map_scene(&self, map_name: String) -> Result<Vec<u8>, DomainError> {
-        // Builds queue: one can use several hundred MiB.
-        let generation = Arc::clone(&self.build_generation).lock_owned().await;
+        let queue = Arc::clone(&self.scene_builds).lock_owned().await;
+        let generation = Arc::clone(&self.build_generation).read_owned().await;
         let store = self.asset_store().await?;
         let root = self.map_cache_root.clone();
         tokio::task::spawn_blocking(move || {
-            // A closing view must not release the lock while extraction still writes.
-            let _generation = generation;
+            // A closing view must not release the locks while extraction still writes.
+            let _locks = (queue, generation);
             scene::SceneSource::open(&store, &root, &map_name)?.load()
         })
         .await
@@ -221,12 +231,17 @@ impl SourceAssetPort for RuntimeSourceAssetPort {
     }
 
     async fn player_asset(&self, request: PlayerAssetRequest) -> Result<Vec<u8>, DomainError> {
-        // Behind the scene builds: both read the same package at full tilt.
-        let generation = Arc::clone(&self.build_generation).lock_owned().await;
+        let permit = Arc::clone(&self.player_builds)
+            .acquire_owned()
+            .await
+            .map_err(|error| {
+                DomainError::Internal(format!("player asset queue closed: {error}"))
+            })?;
+        let generation = Arc::clone(&self.build_generation).read_owned().await;
         let store = self.asset_store().await?;
         let root = self.map_cache_root.clone();
         tokio::task::spawn_blocking(move || {
-            let _generation = generation;
+            let _locks = (permit, generation);
             players::PlayerSource::open(&store, &root, request)?.load()
         })
         .await
@@ -245,7 +260,7 @@ impl SourceAssetPort for RuntimeSourceAssetPort {
     async fn clear_map_geometry_cache(&self) -> Result<(), DomainError> {
         // Builds first: waiting out a scene build while holding the geometry lock
         // would stall camera queries just as long.
-        let scene = Arc::clone(&self.build_generation).lock_owned().await;
+        let scene = Arc::clone(&self.build_generation).write_owned().await;
         let geometry = Arc::clone(&self.geometry_generation).lock_owned().await;
         *self.camera_geometry.lock().await = None;
         let root = self.map_cache_root.clone();
@@ -520,7 +535,7 @@ mod tests {
 
         let (_root, _, port) = map_port().await;
         // Stands for a build in progress.
-        let building = Arc::clone(&port.build_generation).lock_owned().await;
+        let building = Arc::clone(&port.build_generation).read_owned().await;
         let clearing = tokio::spawn({
             let port = Arc::clone(&port);
             async move { port.clear_map_geometry_cache().await }
@@ -548,7 +563,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn player_assets_queue_behind_builds_and_are_counted_and_cleared() {
+    async fn player_assets_wait_out_a_cache_clear_and_are_counted_and_cleared() {
         use std::time::Duration;
         use tokio::time::timeout;
 
@@ -568,7 +583,21 @@ mod tests {
             .publish(KIT)
             .unwrap();
 
-        let building = Arc::clone(&port.build_generation).lock_owned().await;
+        // Another build does not hold a player asset back.
+        let building = Arc::clone(&port.build_generation).read_owned().await;
+        assert_eq!(
+            timeout(
+                Duration::from_secs(30),
+                port.player_asset(PlayerAssetRequest::Kit)
+            )
+            .await
+            .expect("a player asset waited out another build")
+            .unwrap(),
+            KIT
+        );
+        drop(building);
+        // Stands for a cache clear in progress.
+        let clearing = Arc::clone(&port.build_generation).write_owned().await;
         assert!(
             timeout(
                 Duration::from_millis(200),
@@ -576,9 +605,9 @@ mod tests {
             )
             .await
             .is_err(),
-            "a player asset was served beside a build"
+            "a player asset was served while the cache was cleared"
         );
-        drop(building);
+        drop(clearing);
         assert_eq!(
             port.player_asset(PlayerAssetRequest::Kit).await.unwrap(),
             KIT

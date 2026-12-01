@@ -112,8 +112,12 @@ pub(crate) struct SchemaPaintKit {
 }
 
 impl Cs2AssetStore {
-    /// The item definitions and paint kits of the installed game's item schema.
-    pub(crate) fn item_schema(&self) -> Result<ItemSchema> {
+    /// The item definitions and paint kits of the installed game's item schema,
+    /// parsed on first use.
+    pub(crate) fn item_schema(&self) -> Result<std::sync::Arc<ItemSchema>> {
+        if let Some(schema) = self.item_schema.get() {
+            return Ok(std::sync::Arc::clone(schema));
+        }
         let package = self
             .package()
             .ok_or_else(|| SourceAssetError::EntryNotFound(ITEMS_GAME_PATH.to_owned()))?;
@@ -123,7 +127,12 @@ impl Cs2AssetStore {
             bytes.len(),
             MAXIMUM_ITEMS_GAME_BYTES,
         )?;
-        item_schema(&parse_key_values(&decode_catalog_text(&bytes)?)?)
+        let schema = std::sync::Arc::new(item_schema(&parse_key_values(&decode_catalog_text(
+            &bytes,
+        )?)?)?);
+        Ok(std::sync::Arc::clone(
+            self.item_schema.get_or_init(|| schema),
+        ))
     }
 
     /// Builds a bounded catalog from the locally installed game's public item schema.

@@ -155,7 +155,7 @@ function deferred() {
   return { promise, resolve, reject };
 }
 
-it('loads every agent and weapon of the replay before presenting a frame', async () => {
+it('loads every agent of the replay before presenting a frame, and asks for every weapon', async () => {
   const kit = deferred();
   const client = {
     getMapSceneBinary: vi.fn().mockRejectedValue(new Error('no map')),
@@ -176,7 +176,7 @@ it('loads every agent and weapon of the replay before presenting a frame', async
   const rendered = renderer.create.mock.calls[0]![0] as (tick: number) => void;
   rendered(100);
   expect(presented).not.toHaveBeenCalled();
-  // The renderer starts without models, and gets none until all have settled.
+  // The renderer starts without models, and gets none until the kit and every agent have settled.
   expect(renderer.setPlayerModels.mock.calls).toEqual([[null]]);
   expect(screen.getByText('正在加载选手模型…').closest('[aria-busy="true"]')).toBeTruthy();
 
@@ -191,12 +191,13 @@ it('loads every agent and weapon of the replay before presenting a frame', async
   expect(screen.queryByText('正在加载选手模型…')).toBeNull();
 });
 
-it('keeps the models it has while the next ones load, and says when an agent failed', async () => {
+it('keeps the models it has while the next agents load, adds weapons as they arrive, and says when an agent failed', async () => {
   const weapon = deferred();
+  const agent = deferred();
   const client = {
     getMapSceneBinary: vi.fn().mockRejectedValue(new Error('no map')),
     getPlayerKitBinary: vi.fn(() => Promise.resolve(mockPlayerKit())),
-    getAgentModelBinary: vi.fn((character: number) => character === 5100 ? Promise.reject(new Error('bad agent')) : Promise.resolve(mockAgentModel(character))),
+    getAgentModelBinary: vi.fn((character: number) => character === 5100 ? agent.promise : Promise.resolve(mockAgentModel(character))),
     getWeaponModelBinary: vi.fn((item: number) => (item === 7 ? Promise.resolve(mockWeaponModel()) : weapon.promise)),
   };
   const view = (frames: ReplayFrameRecord[]) => <DesktopClientProvider client={client as unknown as DesktopClient}>
@@ -204,15 +205,21 @@ it('keeps the models it has while the next ones load, and says when an agent fai
   </DesktopClientProvider>;
   const first = [{ ...LOOKS[0]!, players: [LOOKS[0]!.players[0]!] }];
   const page = renderInteractive(view(first));
-  await waitFor(() => expect(renderer.setPlayerModels).toHaveBeenLastCalledWith(expect.objectContaining({ kit: expect.anything() })));
-  const calls = renderer.setPlayerModels.mock.calls.length;
+  type Models = { agents: Map<number, unknown>; weapons: Map<string, unknown> } | null;
+  const last = () => renderer.setPlayerModels.mock.lastCall?.[0] as Models | undefined;
+  // The first player's agent, then its weapon.
+  await waitFor(() => expect(last()?.weapons.size).toBe(1));
+  const drawn = last();
   page.rerender(view(LOOKS));
   expect(await screen.findByText('正在加载选手模型…')).toBeTruthy();
-  expect(renderer.setPlayerModels).toHaveBeenCalledTimes(calls);
+  // The players keep the models they have while an agent is still loading.
+  expect(last()).toBe(drawn);
+  await act(async () => agent.reject(new Error('bad agent')));
+  // Every agent settled: the players are drawn while a weapon is still being built.
+  await waitFor(() => expect([...last()!.agents.values()].map((agent) => agent === null)).toEqual([false, false, true]));
+  const before = last()!.weapons.size;
   await act(async () => weapon.resolve(mockWeaponModel()));
-  await waitFor(() => expect(renderer.setPlayerModels).toHaveBeenCalledTimes(calls + 1));
-  expect([...(renderer.setPlayerModels.mock.lastCall![0] as { agents: Map<number, unknown> }).agents.values()].map((agent) => agent === null))
-    .toEqual([false, false, true]);
+  await waitFor(() => expect(last()!.weapons.size).toBe(before + 1));
   // The kit loaded, so the others are drawn; the agent that failed is not, and the page says so.
   expect(await screen.findByText('选手模型不可用，当前仅显示位置与朝向。')).toBeTruthy();
 });

@@ -25,7 +25,10 @@ export interface PlayerAssetNeeds {
 }
 
 export interface PlayerAssets {
-  /** The kit and every asset asked for is loaded or failed: what will be drawn is known. */
+  /**
+   * The kit and every agent asked for is loaded or failed: every player can be drawn. Weapons keep arriving after
+   * this, each one built from the installation on first use.
+   */
   readonly settled: boolean;
   /**
    * Settled without a kit, which no player model can be posed without: no installation, or one the models cannot
@@ -35,7 +38,7 @@ export interface PlayerAssets {
   readonly kit: PlayerKit | null;
   /** By character, once settled; null where that agent failed. */
   readonly agents: ReadonlyMap<number, SkinnedModel | null>;
-  /** By `weaponAssetKey`, once settled; null where that weapon failed. */
+  /** By `weaponAssetKey`, each once it loaded (null where it failed); one still building is absent. */
   readonly weapons: ReadonlyMap<string, SkinnedModel | null>;
 }
 
@@ -61,9 +64,10 @@ interface Requests {
 const ARTIFACT = { structuralSharing: false, gcTime: 60_000, staleTime: Number.POSITIVE_INFINITY } as const;
 
 /**
- * The kit and every asset `needs` names, as one result that is `settled` once all of them loaded or failed, so the
- * renderer presents its first frame with every player it will draw. Each asset is its own query, shared by every view
- * that asks for it. `needs` null asks for nothing and never settles.
+ * The kit and every asset `needs` names, as one result that is `settled` once the kit and every agent loaded or
+ * failed, so the renderer presents its first frame with every player it will draw. A first replay of a demo can name
+ * dozens of painted weapons, each built on first use, so weapons join as they arrive instead of holding that frame.
+ * Each asset is its own query, shared by every view that asks for it. `needs` null asks for nothing and never settles.
  */
 export function usePlayerAssets(needs: PlayerAssetNeeds | null): PlayerAssets {
   const client = useDesktopClient();
@@ -72,17 +76,22 @@ export function usePlayerAssets(needs: PlayerAssetNeeds | null): PlayerAssets {
   const enabled = requests !== null;
 
   const combine = useCallback((results: UseQueryResult<PlayerKit | SkinnedModel>[]): PlayerAssets => {
-    const settled = enabled && results.every((result) => !result.isPending);
     const [kit, ...models] = results;
     const outcome = (result: UseQueryResult<PlayerKit | SkinnedModel> | undefined) => (result?.data ?? null) as SkinnedModel | null;
     const characters = requests?.characters ?? [];
     const weapons = requests?.weapons ?? [];
+    const settled = enabled && [kit, ...models.slice(0, characters.length)].every((result) => !result!.isPending);
     return {
       settled,
       unavailable: settled && kit!.data === undefined,
       kit: (kit?.data ?? null) as PlayerKit | null,
       agents: new Map(settled ? characters.map((character, index) => [character, outcome(models[index])]) : []),
-      weapons: new Map(settled ? weapons.map(({ key }, index) => [key, outcome(models[characters.length + index])]) : []),
+      weapons: new Map(settled
+        ? weapons.flatMap(({ key }, index) => {
+          const result = models[characters.length + index];
+          return result === undefined || result.isPending ? [] : [[key, outcome(result)] as const];
+        })
+        : []),
     };
   }, [enabled, requests]);
 

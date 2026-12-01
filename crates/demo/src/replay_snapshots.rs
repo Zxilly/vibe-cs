@@ -13,14 +13,16 @@ use demoparser::{
         variants::{PropColumn, VarVec},
     },
 };
-use vibe_cs_domain::{ReplayInputState, ReplayPaint, ReplaySide};
+use vibe_cs_domain::{
+    ReplayInputState, ReplayInventory, ReplayInventoryItem, ReplayMotion, ReplayPaint, ReplaySide,
+};
 
 use crate::{
     DemoError, DemoResult, ParseCancellation,
     demoparser_backend::{parser_decode_error, parser_resource_policy_error},
 };
 
-const PROPERTIES: [&str; 21] = [
+const PROPERTIES: [&str; 26] = [
     "X",
     "Y",
     "Z",
@@ -42,6 +44,11 @@ const PROPERTIES: [&str; 21] = [
     "weapon_skin_id",
     "weapon_paint_seed",
     "weapon_float",
+    "is_airborne",
+    "is_defusing",
+    "flash_duration",
+    "replay_planting",
+    "replay_equipment",
 ];
 
 #[derive(Debug)]
@@ -65,6 +72,8 @@ pub(crate) struct PlayerSnapshot {
     pub duck: f32,
     pub weapon_item: Option<u16>,
     pub weapon_paint: Option<ReplayPaint>,
+    pub motion: ReplayMotion,
+    pub inventory: Option<ReplayInventory>,
 }
 
 pub(crate) fn select_snapshot_ticks(bytes: &[u8], requested: &[u64]) -> DemoResult<Vec<u64>> {
@@ -171,6 +180,9 @@ pub(crate) fn read_player_snapshots(
         else {
             return Err(DemoError::Parse("replay tick column is absent".to_owned()));
         };
+        let selected: [Option<&PropColumn>; PROPERTIES.len()] =
+            std::array::from_fn(|index| columns.get(&ids[index]));
+        let column = |property: usize| selected[property];
         for (index, tick) in observed_ticks.iter().enumerate() {
             let Some(tick) = tick.and_then(|tick| u64::try_from(tick).ok()) else {
                 continue;
@@ -178,7 +190,6 @@ pub(crate) fn read_player_snapshots(
             if !requested.contains(&tick) {
                 continue;
             }
-            let column = |property: usize| columns.get(&ids[property]);
             let Some(side) = integer_at(column(8), index).and_then(ReplaySide::from_team_num)
             else {
                 continue;
@@ -223,6 +234,12 @@ pub(crate) fn read_player_snapshots(
             {
                 return Err(DemoError::Parse("invalid replay weapon name".to_owned()));
             }
+            let inventory = equipment_at(column(25), index);
+            let weapon_paint = inventory
+                .as_ref()
+                .and_then(|equipment| equipment.weapons.iter().find(|weapon| weapon.active))
+                .and_then(ReplayInventoryItem::paint)
+                .or_else(|| paint_at(column(18), column(19), column(20), index));
             snapshots.push(PlayerSnapshot {
                 steam_id: *steam_id,
                 tick,
@@ -249,7 +266,16 @@ pub(crate) fn read_player_snapshots(
                 })?,
                 weapon_item: unsigned_at(column(17), index)
                     .and_then(|item| u16::try_from(item).ok()),
-                weapon_paint: paint_at(column(18), column(19), column(20), index),
+                weapon_paint,
+                motion: ReplayMotion {
+                    airborne: bool_at(column(21), index).ok(),
+                    defusing: bool_at(column(22), index).unwrap_or(false),
+                    flash_remaining: float_at(column(23), index)
+                        .filter(|value| (0.0..=60.0).contains(value))
+                        .unwrap_or_default(),
+                    planting: bool_at(column(24), index).unwrap_or(false),
+                },
+                inventory,
             });
         }
     }
@@ -263,6 +289,93 @@ pub(crate) fn read_player_snapshots(
         ));
     }
     Ok(snapshots)
+}
+
+fn equipment_at(column: Option<&PropColumn>, index: usize) -> Option<ReplayInventory> {
+    let VarVec::U32Vec(values) = column?.data.as_ref()? else {
+        return None;
+    };
+    let (header, mut words) = values.get(index)?.split_first_chunk::<3>()?;
+    let mesh_group_mask = (header[0] == 1)
+        .then(|| format!("{:x}", (u64::from(header[2]) << 32) | u64::from(header[1])));
+    let mut equipment = ReplayInventory {
+        weapons: Vec::new(),
+        glove: None,
+        mesh_group_mask,
+    };
+    while !words.is_empty() {
+        let (&[item, flags, attribute_count, name_len], rest) = words.split_first_chunk::<4>()?;
+        let (raw_attrs, rest) = rest.split_at_checked(attribute_count as usize * 2)?;
+        let (raw_name, rest) = rest.split_at_checked(name_len as usize)?;
+        words = rest;
+        let attributes = raw_attrs.as_chunks::<2>().0.to_vec();
+        let name = (!raw_name.is_empty()).then(|| {
+            String::from_utf8_lossy(
+                &raw_name
+                    .iter()
+                    .map(|word| word.to_le_bytes()[0])
+                    .collect::<Vec<_>>(),
+            )
+            .into_owned()
+        });
+        let appearance = ReplayInventoryItem {
+            item: u16::try_from(item).ok()?,
+            active: flags == 1,
+            attributes,
+            name,
+        };
+        if flags == 2 {
+            equipment.glove = Some(appearance);
+        } else {
+            equipment.weapons.push(appearance);
+        }
+    }
+    Some(equipment)
+}
+
+#[cfg(test)]
+mod equipment_tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "requires VIBE_CS_REAL_DEMO_DIR and the Cologne final Mirage demo"]
+    fn mirage_equipment_keeps_definition_ids_from_live_entities() {
+        let directory =
+            std::path::PathBuf::from(std::env::var_os("VIBE_CS_REAL_DEMO_DIR").unwrap());
+        let bytes = std::fs::read(directory.join("furia-vs-falcons-m1-mirage.dem")).unwrap();
+        let ticks = select_snapshot_ticks(&bytes, &[1733, 7500]).unwrap();
+        let samples =
+            read_player_snapshots(&bytes, &ticks, &[], &ParseCancellation::default(), 1024)
+                .unwrap();
+        let equipment = samples
+            .iter()
+            .filter_map(|sample| sample.inventory.as_ref())
+            .collect::<Vec<_>>();
+        let attributes = equipment
+            .iter()
+            .flat_map(|look| &look.weapons)
+            .flat_map(|weapon| &weapon.attributes);
+        assert!(attributes.clone().any(|&pair| pair == [113, 5342]));
+        assert!(attributes.clone().any(|&pair| pair == [299, 24]));
+        assert!(attributes.clone().any(|&pair| pair == [80, 10_343]));
+        assert!(equipment.iter().any(|look| {
+            look.weapons
+                .iter()
+                .any(|weapon| !weapon.active && weapon.paint().is_some())
+        }));
+        assert!(
+            equipment
+                .iter()
+                .any(|look| look.mesh_group_mask.as_deref() == Some("2"))
+        );
+        assert!(
+            equipment.iter().any(|look| look
+                .glove
+                .as_ref()
+                .is_some_and(|glove| glove.item == 5034
+                    && glove.attributes.contains(&[6, 1440.0_f32.to_bits()])))
+        );
+    }
 }
 
 fn float_at(column: Option<&PropColumn>, index: usize) -> Option<f32> {

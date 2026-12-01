@@ -386,13 +386,14 @@ export function ReplayBombMarker({ projection, bomb }: {
   );
 }
 
-/** The game's icon for each kind the parser names. A Molotov is not told apart
- *  from an incendiary grenade, so both show the Molotov. */
+/** The game's icon for each recorded utility kind. */
 const UTILITY_ICONS: Readonly<Record<string, string>> = {
   smoke: 'equipment/smokegrenade',
   flash: 'equipment/flashbang',
   he: 'equipment/hegrenade',
   inferno: 'equipment/molotov',
+  molotov: 'equipment/molotov',
+  incendiary: 'equipment/incgrenade',
   decoy: 'equipment/decoy',
 };
 

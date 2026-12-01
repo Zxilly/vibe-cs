@@ -123,7 +123,7 @@ fn cache_key(request: &RoundReplayRequest) -> Result<String, DomainError> {
         DomainError::Internal(format!("unable to encode round replay key: {error}"))
     })?;
     let mut digest = Sha256::new();
-    digest.update(b"round-replay-contract-v3\0");
+    digest.update(b"round-replay-contract-v4\0");
     digest.update(bytes);
     Ok(hex::encode(digest.finalize()))
 }
@@ -175,7 +175,7 @@ fn validate_artifact(
         || metadata.end_tick != request.end_tick
         || metadata.sampling_contract_version
             != vibe_cs_demo::ROUND_REPLAY_SAMPLING_CONTRACT_VERSION
-        || metadata.sample_interval_ticks != 16
+        || metadata.sample_interval_ticks != vibe_cs_demo::ROUND_REPLAY_SAMPLE_INTERVAL_TICKS
         || metadata.players_per_frame != 10
         || metadata
             .freeze_end_tick
@@ -371,8 +371,8 @@ mod tests {
                 start_tick: request.start_tick,
                 end_tick: request.end_tick,
                 tick_rate: request.tick_rate,
-                sampling_contract_version: 3,
-                sample_interval_ticks: 16,
+                sampling_contract_version: vibe_cs_demo::ROUND_REPLAY_SAMPLING_CONTRACT_VERSION,
+                sample_interval_ticks: vibe_cs_demo::ROUND_REPLAY_SAMPLE_INTERVAL_TICKS,
                 requested_tick_count: 2,
                 accepted_tick_count: 2,
                 event_tick_count: 0,

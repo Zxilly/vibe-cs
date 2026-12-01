@@ -5,6 +5,7 @@ mod analysis;
 mod analysis_run;
 mod audio_intelligence;
 mod capture_bounds;
+pub mod compact_replay_frames;
 mod config;
 mod cosmetics;
 mod demo;

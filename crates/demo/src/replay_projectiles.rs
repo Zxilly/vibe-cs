@@ -5,8 +5,8 @@ use demoparser::{
     first_pass::{
         parser_settings::ParserInputs,
         prop_controller::{
-            ENTITY_ID_ID, GRENADE_SERIAL_ID, GRENADE_TYPE_ID, GRENADE_X, GRENADE_Y, GRENADE_Z,
-            STEAMID_ID, TICK_ID,
+            ENTITY_ID_ID, GRENADE_INCENDIARY, GRENADE_SERIAL_ID, GRENADE_TYPE_ID, GRENADE_X,
+            GRENADE_Y, GRENADE_Z, SMOKE_DETONATION_POS, SMOKE_VOXEL_JOURNAL, STEAMID_ID, TICK_ID,
         },
     },
     parse_demo::{Parser, ParserResourceOptions, ParsingMode},
@@ -21,6 +21,7 @@ use crate::{
     DemoError, DemoResult, ParseCancellation,
     demoparser_backend::{parser_decode_error, parser_resource_policy_error},
     replay_snapshots::{finite_at, string_at, unsigned_at},
+    smoke_voxels::latest_smoke_frame,
 };
 
 #[derive(Debug)]
@@ -132,11 +133,43 @@ struct Sample {
 /// Burning `CInferno` flame positions keyed by (tick, inferno entity index).
 pub(crate) type InfernoFlames = HashMap<(u64, u64), Vec<[f64; 3]>>;
 
+#[derive(Debug)]
+pub(crate) struct SmokeVolume {
+    pub origin: [f64; 3],
+    pub occupied: Vec<[u16; 2]>,
+    pub serial: u64,
+    pub owner: Option<String>,
+    pub observed_until: u64,
+}
+
+pub(crate) type SmokeVolumes = HashMap<u64, BTreeMap<u64, SmokeVolume>>;
+
+fn occupied_runs(cells: Vec<[u8; 3]>) -> Vec<[u16; 2]> {
+    let mut indices = cells
+        .into_iter()
+        .map(|[x, y, z]| u16::from(x) | (u16::from(y) << 5) | (u16::from(z) << 10))
+        .collect::<Vec<_>>();
+    indices.sort_unstable();
+    indices.dedup();
+    let mut runs: Vec<[u16; 2]> = Vec::new();
+    for index in indices {
+        if let Some([start, len]) = runs.last_mut()
+            && start.checked_add(*len) == Some(index)
+        {
+            *len += 1;
+        } else {
+            runs.push([index, 1]);
+        }
+    }
+    runs
+}
+
 /// Everything the one projectile pass observes at the selected ticks.
 #[derive(Debug)]
 pub(crate) struct ProjectileEvidence {
     pub flights: BTreeMap<u64, Vec<ReplayProjectile>>,
     pub flames: InfernoFlames,
+    pub smoke: SmokeVolumes,
 }
 
 pub(crate) fn read_projectiles(
@@ -145,10 +178,12 @@ pub(crate) fn read_projectiles(
     events: &[TimelineEvent],
     cancellation: &ParseCancellation,
 ) -> DemoResult<ProjectileEvidence> {
-    let (samples, flames) = collect_samples(bytes, ticks, cancellation, REPLAY_MAX_EFFECT_RECORDS)?;
+    let (samples, flames, smoke) =
+        collect_samples(bytes, ticks, cancellation, REPLAY_MAX_EFFECT_RECORDS)?;
     Ok(ProjectileEvidence {
         flights: materialize(samples, events)?,
         flames,
+        smoke,
     })
 }
 
@@ -157,7 +192,7 @@ fn collect_samples(
     ticks: &[u64],
     cancellation: &ParseCancellation,
     maximum_rows: usize,
-) -> DemoResult<(Vec<Sample>, InfernoFlames)> {
+) -> DemoResult<(Vec<Sample>, InfernoFlames, SmokeVolumes)> {
     cancellation.check()?;
     let huffman = create_huffman_lookup_table();
     let inputs = ParserInputs {
@@ -202,11 +237,34 @@ fn collect_samples(
         .get(&TICK_ID)
         .and_then(|column| column.data.as_ref())
     else {
-        return Ok((Vec::new(), InfernoFlames::new()));
+        return Ok((Vec::new(), InfernoFlames::new(), SmokeVolumes::new()));
     };
     let requested = ticks.iter().copied().collect::<HashSet<_>>();
     let mut samples = Vec::new();
     let mut flames = InfernoFlames::new();
+    let mut smoke = SmokeVolumes::new();
+    let journal = output
+        .df
+        .get(&SMOKE_VOXEL_JOURNAL)
+        .and_then(|column| match &column.data {
+            Some(VarVec::U32Vec(values)) => Some(values),
+            _ => None,
+        });
+    let origins = output
+        .df
+        .get(&SMOKE_DETONATION_POS)
+        .and_then(|column| match &column.data {
+            Some(VarVec::XYZVec(values)) => Some(values),
+            _ => None,
+        });
+    let incendiaries = output
+        .df
+        .get(&GRENADE_INCENDIARY)
+        .and_then(|column| match &column.data {
+            Some(VarVec::Bool(values)) => Some(values),
+            _ => None,
+        });
+    let mut smoke_sequences = HashMap::new();
     for index in 0..observed_ticks.len() {
         let Some(tick) =
             unsigned_at(output.df.get(&TICK_ID), index).filter(|tick| requested.contains(tick))
@@ -245,28 +303,75 @@ fn collect_samples(
         let owner = unsigned_at(output.df.get(&STEAMID_ID), index)
             .filter(|id| *id != 0)
             .map(|id| id.to_string());
+        if class == "CSmokeGrenadeProjectile"
+            && let Some(bytes) = journal
+                .and_then(|values| values.get(index))
+                .filter(|bytes| !bytes.is_empty())
+            && let Some(origin) = origins
+                .and_then(|values| values.get(index))
+                .copied()
+                .flatten()
+            && origin
+                .iter()
+                .all(|value| value.is_finite() && value.abs() <= 1_000_000.0)
+            && let Ok(Some(update)) = latest_smoke_frame(
+                &bytes
+                    .iter()
+                    .map(|value| value.to_le_bytes()[0])
+                    .collect::<Vec<_>>(),
+                smoke_sequences.get(&(entity, serial)).copied(),
+            )
+        {
+            smoke_sequences.insert((entity, serial), update.sequence);
+            smoke.entry(entity).or_default().insert(
+                tick,
+                SmokeVolume {
+                    origin: origin.map(f64::from),
+                    occupied: occupied_runs(update.occupied),
+                    serial,
+                    owner: owner.clone(),
+                    observed_until: tick,
+                },
+            );
+        }
+        if class == "CSmokeGrenadeProjectile"
+            && let Some(mut latest) = smoke.get_mut(&entity).and_then(BTreeMap::last_entry)
+            && latest.get().serial == serial
+        {
+            latest.get_mut().observed_until = tick;
+            continue;
+        }
         samples.push(Sample {
             tick,
             entity,
             serial,
             owner,
-            kind: projectile_kind(class).to_owned(),
+            kind: projectile_kind(
+                class,
+                incendiaries
+                    .and_then(|values| values.get(index))
+                    .copied()
+                    .flatten(),
+            )
+            .to_owned(),
             position,
         });
     }
     samples.sort_unstable_by_key(|sample| (sample.entity, sample.serial, sample.tick));
-    Ok((samples, flames))
+    Ok((samples, flames, smoke))
 }
 
-fn projectile_kind(class: &str) -> &'static str {
+fn projectile_kind(class: &str, incendiary: Option<bool>) -> &'static str {
     if class.contains("Smoke") {
         "smoke"
     } else if class.contains("Flash") {
         "flash"
     } else if class.contains("HEGrenade") {
         "he"
-    } else if class.contains("Molotov") || class.contains("Incendiary") {
-        "inferno"
+    } else if class.contains("Incendiary") || incendiary == Some(true) {
+        "incendiary"
+    } else if class.contains("Molotov") {
+        "molotov"
     } else if class.contains("Decoy") {
         "decoy"
     } else {
@@ -335,6 +440,7 @@ fn materialize(
                 radius: None,
                 masks_vision: false,
                 flames: Vec::new(),
+                smoke_voxels: None,
             });
     }
     Ok(frames)

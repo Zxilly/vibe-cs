@@ -12,6 +12,7 @@ mod replay;
 mod replay_projectiles;
 mod replay_snapshots;
 mod round_replay;
+mod smoke_voxels;
 mod validation;
 
 pub use dense_replay::*;

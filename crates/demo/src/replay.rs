@@ -5,7 +5,7 @@ use vibe_cs_domain::{
 };
 
 use crate::entity_replay::{embedded_entity_replay, entity_replay_unavailable_reason};
-use crate::replay_projectiles::InfernoFlames;
+use crate::replay_projectiles::{InfernoFlames, SmokeVolumes};
 use crate::{DemoError, DemoResult};
 
 const MAXIMUM_REPLAY_EFFECTS_PER_FRAME: usize = 512;
@@ -56,9 +56,10 @@ pub(crate) fn apply_replay_state(
     frames: &mut [ReplayFrame],
     events: &[TimelineEvent],
     inferno_flames: &InfernoFlames,
+    smoke_volumes: &SmokeVolumes,
 ) -> DemoResult<()> {
     frames.sort_by_key(|frame| frame.tick);
-    apply_projectile_lifecycles(frames, events, inferno_flames)?;
+    apply_projectile_lifecycles(frames, events, inferno_flames, smoke_volumes)?;
     apply_bomb_state(frames, events);
     Ok(())
 }
@@ -67,8 +68,10 @@ fn apply_projectile_lifecycles(
     frames: &mut [ReplayFrame],
     events: &[TimelineEvent],
     inferno_flames: &InfernoFlames,
+    smoke_volumes: &SmokeVolumes,
 ) -> DemoResult<()> {
     let mut intervals = effect_intervals(events);
+    retain_network_smoke(&mut intervals, smoke_volumes);
     intervals.sort_by_key(|effect| effect.start_tick);
     let mut next = 0;
     let mut active = Vec::<EffectInterval>::new();
@@ -94,6 +97,12 @@ fn apply_projectile_lifecycles(
         )?;
         let tick = frame.tick;
         frame.projectiles.extend(active.iter().map(|effect| {
+            let smoke = effect
+                .entity
+                .filter(|_| effect.kind == "smoke")
+                .and_then(|entity| smoke_volumes.get(&entity))
+                .and_then(|volumes| volumes.range(effect.start_tick..=tick).next_back())
+                .map(|(_, volume)| volume);
             ReplayProjectile {
                 id: effect.id.clone(),
                 owner_id: effect.owner_id.clone(),
@@ -101,7 +110,7 @@ fn apply_projectile_lifecycles(
                 start_tick: effect.start_tick,
                 end_tick: effect.end_tick,
                 kind: effect.kind.clone(),
-                position: effect.position,
+                position: smoke.map_or(effect.position, |volume| volume.origin),
                 active: true,
                 radius: effect.radius.or(match effect.kind.as_str() {
                     "smoke" => Some(144.0),
@@ -116,6 +125,7 @@ fn apply_projectile_lifecycles(
                         .unwrap_or_default(),
                     _ => Vec::new(),
                 },
+                smoke_voxels: smoke.map(|volume| volume.occupied.clone()),
             }
         }));
         frame.projectiles.sort_by(|left, right| {
@@ -126,6 +136,59 @@ fn apply_projectile_lifecycles(
         });
     }
     Ok(())
+}
+
+/// Round ranges and interrupted demos can omit the expiry event. A live
+/// projectile with decoded occupancy is enough evidence for those samples.
+fn retain_network_smoke(intervals: &mut Vec<EffectInterval>, volumes: &SmokeVolumes) {
+    for (&entity, samples) in volumes {
+        let mut groups: Vec<(&u64, &crate::replay_projectiles::SmokeVolume, u64)> = Vec::new();
+        for (tick, volume) in samples {
+            if let Some((_, first, end)) = groups.last_mut()
+                && first.serial == volume.serial
+            {
+                *end = volume.observed_until;
+            } else {
+                groups.push((tick, volume, volume.observed_until));
+            }
+        }
+        for (&tick, volume, end_tick) in groups {
+            if intervals.iter().any(|effect| {
+                effect.kind == "smoke"
+                    && effect.entity == Some(entity)
+                    && effect.start_tick <= tick
+                    && tick <= effect.end_tick
+            }) {
+                continue;
+            }
+            if let Some(effect) = intervals
+                .iter_mut()
+                .filter(|effect| {
+                    effect.kind == "smoke_event"
+                        && effect.entity == Some(entity)
+                        && (effect.start_tick..=effect.start_tick.saturating_add(128))
+                            .contains(&tick)
+                })
+                .max_by_key(|effect| effect.start_tick)
+            {
+                "smoke".clone_into(&mut effect.kind);
+                effect.end_tick = end_tick;
+                effect.masks_vision = true;
+            } else {
+                intervals.push(EffectInterval {
+                    id: format!("smoke-volume:{entity}:{}", volume.serial),
+                    owner_id: volume.owner.clone(),
+                    kind: "smoke".to_owned(),
+                    position: volume.origin,
+                    start_tick: tick,
+                    end_tick,
+                    radius: Some(144.0),
+                    masks_vision: true,
+                    entity: Some(entity),
+                });
+            }
+        }
+    }
 }
 
 fn effect_intervals(events: &[TimelineEvent]) -> Vec<EffectInterval> {
@@ -794,7 +857,7 @@ mod tests {
                 bomb: None,
             })
             .collect::<Vec<_>>();
-        apply_replay_state(&mut frames, events, inferno_flames)?;
+        apply_replay_state(&mut frames, events, inferno_flames, &SmokeVolumes::new())?;
         Ok(frames)
     }
 
@@ -1098,6 +1161,8 @@ mod tests {
                     duck: 0.0,
                     weapon_item: Some(7),
                     weapon_paint: None,
+                    motion: None,
+                    inventory: None,
                 }],
                 projectiles: Vec::new(),
                 bomb: None,

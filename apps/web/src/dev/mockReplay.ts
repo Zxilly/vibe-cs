@@ -1,4 +1,4 @@
-/** Synthetic ARPL v3 fixture for browser development, never production data.
+/** Synthetic ARPL v4 fixture for browser development, never production data.
  * Looks use the item definitions the real demos carry: T agent 5036, CT agent
  * 5037, AK-47 7 and AWP 9 with paints. Each round throws a smoke, a molotov,
  * an HE grenade, a flashbang and a decoy, apart enough to look at each. */
@@ -158,6 +158,7 @@ export async function mockReplayBinary(source: ReplaySource): Promise<ArrayBuffe
   looks.forEach((look) => {
     writer.u8(look.side); writer.u16(look.character); writer.u16(look.item); writer.u8(look.paint === null ? 0 : 1);
     if (look.paint !== null) { writer.u32(look.paint[0]); writer.u32(look.paint[1]); writer.f32(look.paint[2]); }
+    writer.json(null);
   });
   writer.u32(ticks.length);
   const playerPositions = source.players.map(() => [0, 0, 0]);
@@ -175,6 +176,7 @@ export async function mockReplayBinary(source: ReplaySource): Promise<ArrayBuffe
       // Crouch in bursts: 0 most of the time, ramps through partial amounts to 1.
       const duck = Math.max(0, Math.min(1, Math.sin(seconds * 0.8 + phase) * 2.5 - 1.5));
       writer.u16(lookIndex.get(lookKey(lookOf(player.team, round?.number ?? 0, index)))!); writer.u8(Math.round(duck * 255));
+      writer.u8(0);
     });
     const live = round === undefined || source.players.length === 0 ? [] : utilityAt(round, tick, source.tick_rate);
     writer.u16(live.length);
@@ -187,6 +189,7 @@ export async function mockReplayBinary(source: ReplaySource): Promise<ArrayBuffe
       writer.u8(projectile.flames.length);
       const chain = [...previous];
       projectile.flames.forEach((flame) => writer.position(flame, chain));
+      writer.u16(0xffff);
     }
     const planted = round !== undefined && tick >= round.start_tick + Math.round(source.tick_rate * 12);
     writer.u8(planted ? 1 : 0);
@@ -197,6 +200,6 @@ export async function mockReplayBinary(source: ReplaySource): Promise<ArrayBuffe
   const compressed = new Uint8Array(await new Response(stream.pipeThrough(new CompressionStream('deflate'))).arrayBuffer());
   const output = new Uint8Array(16 + compressed.length);
   output.set(encoder.encode('ARPL')); const header = new DataView(output.buffer);
-  header.setUint16(4, 3, true); header.setUint16(6, 1, true); header.setUint32(8, payload.length, true); header.setUint32(12, crc32(payload), true);
+  header.setUint16(4, 4, true); header.setUint16(6, 1, true); header.setUint32(8, payload.length, true); header.setUint32(12, crc32(payload), true);
   output.set(compressed, 16); return output.buffer;
 }

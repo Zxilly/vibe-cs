@@ -69,7 +69,26 @@ pub fn validate_demo(
     limits: ValidationLimits,
     cancellation: &ParseCancellation,
 ) -> DemoResult<ValidatedDemo> {
-    let path = path.as_ref();
+    validate_contents(path.as_ref(), limits, cancellation, None)
+}
+
+/// Returns the same bounded, validated bytes whose hash the caller receives.
+pub(crate) fn read_validated_demo(
+    path: impl AsRef<Path>,
+    limits: ValidationLimits,
+    cancellation: &ParseCancellation,
+) -> DemoResult<(ValidatedDemo, Vec<u8>)> {
+    let mut bytes = Vec::new();
+    let validated = validate_contents(path.as_ref(), limits, cancellation, Some(&mut bytes))?;
+    Ok((validated, bytes))
+}
+
+fn validate_contents(
+    path: &Path,
+    limits: ValidationLimits,
+    cancellation: &ParseCancellation,
+    mut retained: Option<&mut Vec<u8>>,
+) -> DemoResult<ValidatedDemo> {
     cancellation.check()?;
     if path
         .extension()
@@ -113,6 +132,14 @@ pub fn validate_demo(
         return Err(DemoError::InvalidMagic);
     }
 
+    if let Some(bytes) = retained.as_deref_mut() {
+        let capacity = usize::try_from(initial_size)
+            .map_err(|_| DemoError::MetadataUnavailable("demo length exceeds address space"))?;
+        bytes
+            .try_reserve_exact(capacity)
+            .map_err(|error| io_error(path, std::io::Error::other(error)))?;
+        bytes.extend_from_slice(&magic);
+    }
     let mut hasher = Sha256::new();
     hasher.update(magic);
     let mut buffer = vec![0_u8; 64 * 1024];
@@ -143,7 +170,11 @@ pub fn validate_demo(
                 maximum: limits.maximum_bytes,
             });
         }
-        hasher.update(&buffer[..count]);
+        let chunk = &buffer[..count];
+        hasher.update(chunk);
+        if let Some(bytes) = retained.as_deref_mut() {
+            bytes.extend_from_slice(chunk);
+        }
     }
     cancellation.check()?;
     let final_metadata = reader
@@ -186,6 +217,23 @@ mod tests {
         .unwrap();
         assert_eq!(result.size, 16);
         assert_eq!(result.sha256.len(), 64);
+    }
+
+    #[test]
+    fn retains_the_bytes_covered_by_streaming_validation() {
+        let mut file = tempfile::Builder::new().suffix(".dem").tempfile().unwrap();
+        let mut source = SOURCE2_DEMO_MAGIC.to_vec();
+        source.extend(std::iter::repeat_n(42, 100_000));
+        file.write_all(&source).unwrap();
+        let limits = ValidationLimits::default();
+        let cancellation = ParseCancellation::default();
+        let (validated, snapshot) =
+            read_validated_demo(file.path(), limits, &cancellation).unwrap();
+        assert_eq!(snapshot, source);
+        assert_eq!(
+            validated,
+            validate_demo(file.path(), limits, &cancellation).unwrap()
+        );
     }
 
     #[test]

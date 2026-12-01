@@ -3,7 +3,6 @@ use std::{
     path::Path,
 };
 
-use sha2::{Digest, Sha256};
 use source2_demo::prelude::Parser as MetadataParser;
 use vibe_cs_domain::{
     RoundReplayArtifact, RoundReplayFieldAvailability, RoundReplayFields, RoundReplayFrame,
@@ -12,11 +11,11 @@ use vibe_cs_domain::{
 
 use crate::{
     DemoError, DemoResult, ParseCancellation, ValidationLimits, engine::verified_replay_metadata,
-    validate_demo,
+    validation::read_validated_demo,
 };
 
-pub const ROUND_REPLAY_SAMPLING_CONTRACT_VERSION: u32 = 3;
-pub const ROUND_REPLAY_SAMPLE_INTERVAL_TICKS: u32 = 16;
+pub const ROUND_REPLAY_SAMPLING_CONTRACT_VERSION: u32 = 4;
+pub const ROUND_REPLAY_SAMPLE_INTERVAL_TICKS: u32 = 8;
 pub const MAXIMUM_ROUND_REPLAY_FRAMES: usize = 2_048;
 
 /// Extracts exact selected-tick player state for one producer-bound round.
@@ -32,23 +31,12 @@ pub fn extract_round_replay(
 ) -> DemoResult<RoundReplayArtifact> {
     validate_request(request)?;
     let requested_ticks = requested_ticks(request)?;
-    let path = path.as_ref();
-    let validated = validate_demo(path, ValidationLimits::default(), cancellation)?;
+    let (validated, bytes) = read_validated_demo(path, ValidationLimits::default(), cancellation)?;
     if validated.sha256 != request.input_sha256 || validated.size != request.input_size {
         return Err(DemoError::Unavailable {
             capability: "selected-round replay",
             reason: "the current Demo source does not match the producer run fingerprint"
                 .to_owned(),
-        });
-    }
-    cancellation.check()?;
-    let bytes = std::fs::read(path).map_err(|error| crate::io_error(path, error))?;
-    let observed_size = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
-    let observed_sha256 = hex::encode(Sha256::digest(&bytes));
-    if observed_size != request.input_size || observed_sha256 != request.input_sha256 {
-        return Err(DemoError::Unavailable {
-            capability: "selected-round replay",
-            reason: "the Demo source changed while selected-round replay was opening it".to_owned(),
         });
     }
     cancellation.check()?;
@@ -101,7 +89,12 @@ pub fn extract_round_replay(
             bomb: None,
         })
         .collect::<Vec<_>>();
-    crate::replay::apply_replay_state(&mut utility_frames, &utility.events, &evidence.flames)?;
+    crate::replay::apply_replay_state(
+        &mut utility_frames,
+        &utility.events,
+        &evidence.flames,
+        &evidence.smoke,
+    )?;
     for (frame, utility) in frames.iter_mut().zip(utility_frames) {
         frame.projectiles = utility.projectiles;
         frame.bomb = utility.bomb;
@@ -479,8 +472,8 @@ mod tests {
         )
         .expect("selected-round replay");
 
-        assert_eq!(artifact.metadata.requested_tick_count, 319);
-        assert_eq!(artifact.metadata.accepted_tick_count, 319);
+        assert_eq!(artifact.metadata.requested_tick_count, 636);
+        assert_eq!(artifact.metadata.accepted_tick_count, 636);
         assert!(artifact.metadata.freeze_end_tick.is_some());
         assert!(
             artifact
@@ -494,7 +487,7 @@ mod tests {
                 .iter()
                 .any(|frame| !frame.projectiles.is_empty())
         );
-        assert_eq!(artifact.frames.len(), 319);
+        assert_eq!(artifact.frames.len(), 636);
         assert!(
             artifact
                 .frames

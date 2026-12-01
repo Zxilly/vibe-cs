@@ -4,10 +4,14 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use source2_demo::prelude::{Context, Entity, EntityField, FieldValue};
 use vibe_cs_domain::{
-    ReplayFrame, ReplayInputState, ReplayPlayer, ReplaySide, RoundSummary, TimelineEvent,
+    ReplayFrame, ReplayInputState, ReplayInventory, ReplayInventoryItem, ReplayMotion,
+    ReplayPlayer, ReplaySide, RoundSummary, TimelineEvent,
 };
 
 const CELL_WIDTH: f64 = 512.0;
+// The packed skeleton origin uses even cell indices in current CS2 demos:
+// e.g. 30 * 512 - 16384 + 856.03125 = -167.96875 in Mirage.
+const MAX_CELL_OFFSET: f64 = 1024.0;
 const MAX_COORDINATE: f64 = 16_384.0;
 const REPLAY_DETAIL_KEY: &str = "_entity_replay";
 const REPLAY_UNAVAILABLE_DETAIL_KEY: &str = "_entity_replay_unavailable";
@@ -253,15 +257,58 @@ fn snapshot_player(
         clippy::cast_possible_truncation,
         reason = "the duck amount is a networked f32 bounded to 0..=1"
     )]
-    let duck = field(&pawn_fields, &[], &[".m_flDuckAmount"])
-        .and_then(float)
-        .filter(|duck| (0.0..=1.0).contains(duck))
-        .map_or(0.0, |duck| duck as f32);
+    let duck = field(
+        &pawn_fields,
+        &["m_pMovementServices.m_flDuckAmount"],
+        &[".m_flDuckAmount"],
+    )
+    .and_then(float)
+    .filter(|duck| (0.0..=1.0).contains(duck))
+    .map_or(0.0, |duck| duck as f32);
     let weapon_item = weapon_fields
         .as_deref()
         .and_then(|fields| field(fields, &[], &[".m_iItemDefinitionIndex"]))
         .and_then(unsigned)
         .and_then(|item| u16::try_from(item).ok());
+    let equipment = ReplayInventory {
+        weapons: weapon_fields
+            .as_deref()
+            .and_then(|fields| {
+                equipment_item(fields, "m_AttributeManager.m_Item", weapon_item?, true)
+            })
+            .into_iter()
+            .collect(),
+        glove: field(&pawn_fields, &["m_EconGloves.m_iItemDefinitionIndex"], &[])
+            .and_then(unsigned)
+            .and_then(|item| u16::try_from(item).ok())
+            .and_then(|item| equipment_item(&pawn_fields, "m_EconGloves", item, false)),
+        mesh_group_mask: field(&pawn_fields, &[], &[".m_MeshGroupMask"])
+            .and_then(unsigned)
+            .map(|mask| format!("{mask:x}")),
+    };
+    let weapon_paint = equipment
+        .weapons
+        .first()
+        .and_then(ReplayInventoryItem::paint);
+    let flags = field(&pawn_fields, &["m_fFlags"], &[".m_fFlags"]).and_then(unsigned);
+    let motion = ReplayMotion {
+        airborne: flags.map(|flags| flags & 1 == 0),
+        planting: weapon_fields
+            .as_deref()
+            .and_then(|fields| field(fields, &["m_bStartedArming"], &[]))
+            .and_then(boolean)
+            .unwrap_or(false),
+        defusing: field(&pawn_fields, &["m_bIsDefusing"], &[])
+            .and_then(boolean)
+            .unwrap_or(false),
+        flash_remaining: field(&pawn_fields, &["m_flFlashDuration"], &[])
+            .and_then(|value| match value {
+                FieldValue::Float(value) => Some(*value),
+                _ => None,
+            })
+            .filter(|value| (0.0..=60.0).contains(value))
+            .unwrap_or_default(),
+    };
 
     Some(ReplayPlayer {
         id,
@@ -279,8 +326,65 @@ fn snapshot_player(
         character,
         duck,
         weapon_item,
-        // The heat map, the only reader of embedded frames, needs no paint.
-        weapon_paint: None,
+        weapon_paint,
+        motion: Some(motion),
+        inventory: Some(equipment),
+    })
+}
+
+fn equipment_item(
+    fields: &[EntityField<'_>],
+    prefix: &str,
+    item: u16,
+    active: bool,
+) -> Option<ReplayInventoryItem> {
+    if item == 0 || item == u16::MAX {
+        return None;
+    }
+    let attribute_prefix = format!("{prefix}.m_NetworkedDynamicAttributes.m_Attributes.");
+    let mut slots = BTreeMap::<u32, (Option<u32>, Option<u32>)>::new();
+    for entry in fields {
+        let Some((slot, name)) = entry
+            .name
+            .strip_prefix(&attribute_prefix)
+            .and_then(|suffix| suffix.split_once('.'))
+        else {
+            continue;
+        };
+        let Ok(slot) = slot.parse::<u32>() else {
+            continue;
+        };
+        if slot >= 64 {
+            continue;
+        }
+        let Some(value) = entry.value else {
+            continue;
+        };
+        let pair = slots.entry(slot).or_default();
+        match (name, value) {
+            ("m_iAttributeDefinitionIndex", value) => {
+                pair.0 = unsigned(value).and_then(|value| u32::try_from(value).ok());
+            }
+            ("m_iRawValue32", FieldValue::Float(value)) => pair.1 = Some(value.to_bits()),
+            ("m_iRawValue32", value) => {
+                pair.1 = unsigned(value).and_then(|value| u32::try_from(value).ok());
+            }
+            _ => {}
+        }
+    }
+    let attributes = slots
+        .into_values()
+        .filter_map(|(id, raw)| Some([id?, raw?]))
+        .collect();
+    let name = field(fields, &[&format!("{prefix}.m_szCustomName")], &[])
+        .and_then(string)
+        .filter(|name| !name.is_empty() && name.len() <= 128)
+        .map(str::to_owned);
+    Some(ReplayInventoryItem {
+        item,
+        active,
+        attributes,
+        name,
     })
 }
 
@@ -364,7 +468,7 @@ fn reconstruct_cell_position(cells: [u64; 3], offsets: [f64; 3]) -> Option<[f64;
     for index in 0..3 {
         if cells[index] > 63
             || !offsets[index].is_finite()
-            || !(0.0..=CELL_WIDTH).contains(&offsets[index])
+            || !(0.0..=MAX_CELL_OFFSET).contains(&offsets[index])
         {
             return None;
         }
@@ -641,6 +745,8 @@ mod tests {
                 duck: 0.0,
                 weapon_item: Some(7),
                 weapon_paint: None,
+                motion: None,
+                inventory: None,
             }],
             projectiles: Vec::new(),
             bomb: None,
@@ -652,6 +758,17 @@ mod tests {
         assert_eq!(
             reconstruct_cell_position([32, 31, 32], [10.0, 500.0, 64.0]),
             Some([10.0, -12.0, 64.0])
+        );
+        assert_eq!(
+            reconstruct_cell_position(
+                [30, 26, 30],
+                [48.338_073_730_468_75, 493.810_302_734_375, 856.03125]
+            ),
+            Some([-975.661_926_269_531_3, -2_578.189_697_265_625, -167.96875])
+        );
+        assert_eq!(
+            reconstruct_cell_position([32, 31, 32], [10.0, 1025.0, 64.0]),
+            None
         );
         assert_eq!(
             reconstruct_cell_position([64, 31, 32], [10.0, 500.0, 64.0]),
@@ -691,6 +808,77 @@ mod tests {
 
         assert_eq!(pawn_position(&fixture), Some([10.0, -12.0, 64.0]));
         assert_eq!(pawn_position(&fixture[..5]), None);
+    }
+
+    #[test]
+    #[ignore = "requires VIBE_CS_REAL_DEMO_DIR with the Cologne final Mirage demo"]
+    fn cooperative_mirage_embeds_recorded_crouch_and_active_weapon_paint() {
+        use source2_demo::prelude::*;
+        struct Capture(EntityReplayCapture);
+        impl Observer for Capture {
+            fn interests(&self) -> Interests {
+                Interests::ENTITY_STATE | Interests::TICK_END
+            }
+
+            fn on_tick_end(&mut self, context: &Context) -> ObserverResult {
+                self.0.capture_tick(context);
+                Ok(())
+            }
+        }
+
+        let directory = std::path::PathBuf::from(
+            std::env::var_os("VIBE_CS_REAL_DEMO_DIR").expect("VIBE_CS_REAL_DEMO_DIR"),
+        );
+        let bytes = std::fs::read(directory.join("furia-vs-falcons-m1-mirage.dem"))
+            .expect("read Cologne Mirage demo");
+        let mut parser = Parser::new(&bytes).expect("read Mirage demo");
+        let observer = parser.add_observer(Capture(EntityReplayCapture::new(
+            EntityReplayLimits::default(),
+        )));
+        parser.run_to_tick(8_000).expect("parse bounded section");
+        let (frames, unavailable) = std::mem::take(&mut observer.borrow_mut().0).into_parts();
+        assert!(unavailable.is_none(), "{unavailable:?}");
+
+        let mut round = round();
+        round.start_tick = 0;
+        round.end_tick = 8_000;
+        attach_entity_replay(
+            std::slice::from_mut(&mut round),
+            &frames,
+            unavailable.as_deref(),
+        );
+        let frames = embedded_entity_replay(&round.events).expect("decode persisted frames");
+        let mut live = 0;
+        let mut crouched = 0;
+        let mut painted = 0;
+        let mut kits = BTreeSet::new();
+        for player in frames
+            .iter()
+            .flat_map(|frame| &frame.players)
+            .filter(|entry| entry.alive)
+        {
+            live += 1;
+            crouched += usize::from(player.duck > 0.0);
+            if let Some(paint) = player.weapon_paint {
+                assert!(paint.kit > 0);
+                let active = player
+                    .inventory
+                    .as_ref()
+                    .and_then(|inventory| inventory.weapons.iter().find(|item| item.active))
+                    .expect("painted snapshot has its active weapon");
+                assert_eq!(player.weapon_item, Some(active.item));
+                assert_eq!(active.paint(), Some(paint));
+                painted += 1;
+                kits.insert(paint.kit);
+            }
+        }
+        println!(
+            "{} frames, {live} living snapshots, {crouched} crouched, {painted} painted active weapons over {} kits",
+            frames.len(),
+            kits.len()
+        );
+        assert!(crouched > 0, "the embedded replay lost the duck amount");
+        assert!(painted > 0, "the embedded replay lost active weapon paint");
     }
 
     #[test]

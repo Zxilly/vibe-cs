@@ -1,5 +1,6 @@
-/** ARPL v3. Old envelopes are rejected, never upgraded or read compatibly. */
+/** ARPL v4. Old envelopes are rejected, never upgraded or read compatibly. */
 import { t } from '@lingui/core/macro';
+import type { ReplayInventory } from '../shared/desktop/generated/ReplayInventory';
 
 import { inflateVerified, MAXIMUM_BINARY_BYTES } from './compressedBinary';
 import type { ReplayCacheMetadata, ReplayFidelityMetadata, ReplayFrameRecord, ReplayInputState, ReplayPaint, ReplayPayload, ReplaySide } from '../shared/desktop/dto';
@@ -17,6 +18,7 @@ interface ReplayLook {
   readonly character: number | null;
   readonly weapon_item: number | null;
   readonly weapon_paint: ReplayPaint | null;
+  readonly inventory?: ReplayInventory;
 }
 
 function invalid(): never { throw new Error(t`回放数据无效或超出限制，请重新生成。`); }
@@ -95,10 +97,29 @@ function fidelityMetadata(value: unknown): ReplayFidelityMetadata {
 
 
 
+function readInventory(value: unknown): ReplayInventory | undefined {
+  if (value === null) return undefined;
+  if (typeof value !== 'object') invalid();
+  const { weapons, glove, mesh_group_mask } = value as Partial<ReplayInventory>;
+  const item = (candidate: unknown): boolean => {
+    if (typeof candidate !== 'object' || candidate === null) return false;
+    const { item, active, attributes, name } = candidate as ReplayInventory['weapons'][number];
+    return Number.isInteger(item) && item > 0 && item < 65_535 && typeof active === 'boolean'
+      && (name === null || (typeof name === 'string' && name.length <= 128))
+      && Array.isArray(attributes) && attributes.length <= 64
+      && attributes.every((pair) => Array.isArray(pair) && pair.length === 2
+        && pair.every((digit) => Number.isInteger(digit) && digit >= 0 && digit <= 0xffff_ffff));
+  };
+  if (!Array.isArray(weapons) || weapons.length > 24 || !weapons.every(item)
+    || glove === undefined || (glove !== null && !item(glove))
+    || (mesh_group_mask !== null && (typeof mesh_group_mask !== 'string' || !/^[a-f0-9]{1,16}$/.test(mesh_group_mask)))) invalid();
+  return { weapons, glove, mesh_group_mask };
+}
+
 export async function decodeReplayBinary(buffer: ArrayBuffer): Promise<ReplayPayload> {
   if (buffer.byteLength < 16 || buffer.byteLength > MAXIMUM_BINARY_BYTES) invalid();
   const header = new DataView(buffer);
-  if (header.getUint32(0, true) !== 0x4c505241 || header.getUint16(4, true) !== 3 || header.getUint16(6, true) !== 1) throw new Error(t`不支持的二进制回放格式`);
+  if (header.getUint32(0, true) !== 0x4c505241 || header.getUint16(4, true) !== 4 || header.getUint16(6, true) !== 1) throw new Error(t`不支持的二进制回放格式`);
   const reader = new Reader(await inflateVerified(new Uint8Array(buffer, 16), header.getUint32(8, true), header.getUint32(12, true)));
   const cache = cacheMetadata(reader.json());
   const fidelity = fidelityMetadata(reader.json());
@@ -128,13 +149,16 @@ export async function decodeReplayBinary(buffer: ArrayBuffer): Promise<ReplayPay
       if (kit === 0 || !(wear >= 0 && wear <= 1)) invalid();
       paint = Object.freeze({ kit, seed, wear });
     }
-    return { side, character: character === 0xffff ? null : character, weapon_item: weaponItem === 0xffff ? null : weaponItem, weapon_paint: paint };
+    const inventory = readInventory(reader.json());
+    return { side, character: character === 0xffff ? null : character, weapon_item: weaponItem === 0xffff ? null : weaponItem,
+      weapon_paint: paint, ...(inventory === undefined ? {} : { inventory }) };
   });
   const frameCount = reader.u32();
   if (frameCount > maximumFrames || frameCount !== fidelity.frame_count) invalid();
   if (frameCount === 0 && (fidelity.start_tick !== 0 || fidelity.end_tick !== 0)) invalid();
   const playerPositions = identities.map(() => [0, 0, 0]);
   const projectilePositions = new Map<number, number[]>();
+  const smokeShapes = new Map<number, [number, number][]>();
   const bombPosition = [0, 0, 0];
   const frames: ReplayFrameRecord[] = [];
   // A dense match has hundreds of thousands of player records, but only 1,024
@@ -172,7 +196,17 @@ export async function decodeReplayBinary(buffer: ArrayBuffer): Promise<ReplayPay
         });
         inputs.set(mask, input);
       }
-      players.push({ ...identity, position, yaw, pitch, health, armor, alive: alive === 1, weapon, input, ...look, duck });
+      const flags = reader.u8();
+      const player = { ...identity, position, yaw, pitch, health, armor, alive: alive === 1, weapon, input, ...look, duck };
+      if (flags === 0) {
+        players.push(player);
+      } else {
+        const airborne = flags & 3;
+        const flash_remaining = reader.f32();
+        if (flags < 16 || flags > 31 || airborne === 3 || !(flash_remaining >= 0 && flash_remaining <= 60)) invalid();
+        players.push({ ...player, motion: { airborne: airborne === 0 ? null : airborne === 2, planting: Boolean(flags & 4),
+          defusing: Boolean(flags & 8), flash_remaining } });
+      }
     }
     const effectCount = reader.u16(); effectRecords += effectCount;
     if (effectCount > 512 || effectRecords > maximumEffectRecords) invalid();
@@ -195,7 +229,30 @@ export async function decodeReplayBinary(buffer: ArrayBuffer): Promise<ReplayPay
       if (flameCount > maximumFlames) invalid();
       const flame = [...previous];
       const flames = Array.from({ length: flameCount }, () => reader.position(flame));
-      projectiles.push({ id, kind, owner_id, phase: (flags & 4) === 0 ? 'flying' : 'effect', start_tick, end_tick, position, active: Boolean(flags & 1), masks_vision: Boolean(flags & 2), radius, flames });
+      const length = reader.u16();
+      const projectile = { id, kind, owner_id, phase: (flags & 4) === 0 ? 'flying' as const : 'effect' as const,
+        start_tick, end_tick, position, active: Boolean(flags & 1), masks_vision: Boolean(flags & 2), radius, flames };
+      if (length === 0xffff) {
+        smokeShapes.delete(idIndex);
+        projectiles.push(projectile);
+      } else {
+        let smoke = smokeShapes.get(idIndex);
+        if (kind !== 'smoke' || projectile.phase !== 'effect') invalid();
+        if (length !== 0xfffe) {
+          if (length > 16_384) invalid();
+          smoke = [];
+          let end = 0;
+          for (let run = 0; run < length; run += 1) {
+            const start = reader.u16(); const count = reader.u16();
+            if (start < end || count === 0 || start + count > 32_768) invalid();
+            end = start + count;
+            smoke.push([start, count]);
+          }
+          smokeShapes.set(idIndex, smoke);
+        }
+        if (smoke === undefined) invalid();
+        projectiles.push({ ...projectile, smoke_voxels: smoke });
+      }
     }
     const hasBomb = reader.u8();
     if (hasBomb > 1) invalid();

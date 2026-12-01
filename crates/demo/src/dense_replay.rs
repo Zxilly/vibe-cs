@@ -1,9 +1,8 @@
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap},
+    collections::{BTreeSet, HashMap},
     path::Path,
 };
 
-use sha2::{Digest, Sha256};
 use source2_demo::prelude::Parser as MetadataParser;
 use vibe_cs_domain::{
     REPLAY_MAX_FRAMES, REPLAY_MAX_PLAYER_RECORDS, ReplayArtifact, ReplayFidelityMetadata,
@@ -13,11 +12,11 @@ use vibe_cs_domain::{
 use crate::{
     DemoError, DemoResult, ParseCancellation, ValidationLimits, engine::verified_replay_metadata,
     replay::apply_replay_state, replay_projectiles::read_projectiles,
-    replay_snapshots::read_player_snapshots, validate_demo,
+    replay_snapshots::read_player_snapshots, validation::read_validated_demo,
 };
 
-pub const REPLAY_SAMPLE_INTERVAL_TICKS: u32 = 16;
-pub const HIGHLIGHT_SAMPLE_INTERVAL_TICKS: u32 = 8;
+pub const REPLAY_SAMPLE_INTERVAL_TICKS: u32 = 8;
+pub const HIGHLIGHT_SAMPLE_INTERVAL_TICKS: u32 = 4;
 
 /// Extract a complete selected-tick replay directly from the immutable Demo.
 /// Statistics events contribute utility lifetimes and bomb state, never substitute
@@ -63,23 +62,13 @@ pub fn extract_replay(
             actual: ticks.len().saturating_mul(identities.len()),
         });
     }
-    let validated = validate_demo(path, ValidationLimits::default(), cancellation)?;
+    let (validated, bytes) = read_validated_demo(path, ValidationLimits::default(), cancellation)?;
     if validated.size != fingerprint.size
         || !validated.sha256.eq_ignore_ascii_case(&fingerprint.sha256)
     {
         return Err(DemoError::Unavailable {
             capability: "replay",
             reason: "the Demo no longer matches its analyzed source fingerprint".to_owned(),
-        });
-    }
-    let bytes =
-        std::fs::read(&validated.path).map_err(|error| crate::io_error(&validated.path, error))?;
-    if bytes.len() as u64 != fingerprint.size
-        || !hex::encode(Sha256::digest(&bytes)).eq_ignore_ascii_case(&fingerprint.sha256)
-    {
-        return Err(DemoError::Unavailable {
-            capability: "replay",
-            reason: "the Demo changed while replay was opening it".to_owned(),
         });
     }
     let metadata =
@@ -102,27 +91,13 @@ pub fn extract_replay(
         cancellation,
         REPLAY_MAX_PLAYER_RECORDS,
     )?;
-    let mut frames = ticks
-        .iter()
-        .map(|tick| {
-            (
-                *tick,
-                ReplayFrame {
-                    tick: *tick,
-                    players: Vec::new(),
-                    projectiles: Vec::new(),
-                    bomb: None,
-                },
-            )
-        })
-        .collect::<BTreeMap<_, _>>();
-    for snapshot in snapshots {
-        let player = identities[&snapshot.steam_id];
-        frames
-            .get_mut(&snapshot.tick)
-            .expect("selected snapshot tick")
-            .players
-            .push(ReplayPlayer {
+    let mut snapshots = snapshots.into_iter().peekable();
+    let mut frames = Vec::with_capacity(ticks.len());
+    for &tick in &ticks {
+        let mut players = Vec::with_capacity(identities.len());
+        while let Some(snapshot) = snapshots.next_if(|snapshot| snapshot.tick == tick) {
+            let player = identities[&snapshot.steam_id];
+            players.push(ReplayPlayer {
                 id: player.id.clone(),
                 name: player.name.clone(),
                 team: player.team.clone(),
@@ -139,15 +114,21 @@ pub fn extract_replay(
                 duck: snapshot.duck,
                 weapon_item: snapshot.weapon_item,
                 weapon_paint: snapshot.weapon_paint,
+                motion: Some(snapshot.motion),
+                inventory: snapshot.inventory,
             });
-    }
-    if let Some(frame) = frames.values().find(|frame| frame.players.is_empty()) {
-        return Err(DemoError::Unavailable {
-            capability: "replay",
-            reason: format!(
-                "no competitive player snapshots were captured at tick {}",
-                frame.tick
-            ),
+        }
+        if players.is_empty() {
+            return Err(DemoError::Unavailable {
+                capability: "replay",
+                reason: format!("no competitive player snapshots were captured at tick {tick}"),
+            });
+        }
+        frames.push(ReplayFrame {
+            tick,
+            players,
+            projectiles: Vec::new(),
+            bomb: None,
         });
     }
     let mut events = request.utility_events.clone();
@@ -155,11 +136,10 @@ pub fn extract_replay(
         events.push(crate::replay::round_boundary(*start, tick_rate)?);
     }
     let mut evidence = read_projectiles(&bytes, &ticks, &events, cancellation)?;
-    for frame in frames.values_mut() {
+    for frame in &mut frames {
         frame.projectiles = evidence.flights.remove(&frame.tick).unwrap_or_default();
     }
-    let mut frames = frames.into_values().collect::<Vec<_>>();
-    apply_replay_state(&mut frames, &events, &evidence.flames)?;
+    apply_replay_state(&mut frames, &events, &evidence.flames, &evidence.smoke)?;
     cancellation.check()?;
     Ok(ReplayArtifact {
         fidelity: ReplayFidelityMetadata {
@@ -244,7 +224,7 @@ mod tests {
     fn sampling_merges_base_highlight_and_exact_event_ticks_without_duplicates() {
         assert_eq!(
             replay_ticks(&request()).unwrap(),
-            [0, 16, 19, 24, 32, 48, 64]
+            [0, 8, 16, 19, 20, 24, 28, 32, 40, 48, 56, 64]
         );
         let mut invalid = request();
         invalid.highlights = vec![[32, 65]];

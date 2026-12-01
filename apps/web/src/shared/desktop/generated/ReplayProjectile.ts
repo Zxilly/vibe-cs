@@ -28,4 +28,8 @@ export type ReplayProjectile = {
    * frame's tick; empty for every other projectile.
    */
   flames: Array<[number, number, number]>;
+  /**
+   * Occupied runs (first cell index, length) in the networked 32³ smoke grid.
+   */
+  smoke_voxels?: Array<[number, number]>;
 };

@@ -3160,6 +3160,8 @@ mod tests {
                     duck: 0.0,
                     weapon_item: None,
                     weapon_paint: None,
+                    motion: None,
+                    inventory: None,
                 }],
                 projectiles: Vec::new(),
                 bomb: None,

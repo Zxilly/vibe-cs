@@ -50,7 +50,9 @@ impl<T> RequiredNullable<T> {
     }
 }
 
-fn deserialize_required_nullable<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+pub(crate) fn deserialize_required_nullable<'de, D, T>(
+    deserializer: D,
+) -> Result<Option<T>, D::Error>
 where
     D: serde::Deserializer<'de>,
     T: Deserialize<'de>,
@@ -539,6 +541,7 @@ pub struct ReplayFidelityMetadata {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct ReplayArtifact {
+    #[serde(with = "crate::compact_replay_frames")]
     pub frames: Vec<ReplayFrame>,
     pub fidelity: ReplayFidelityMetadata,
 }
@@ -575,6 +578,72 @@ pub struct ReplayPlayer {
     /// Paint of the active weapon; null when it carries no paint kit.
     #[serde(deserialize_with = "deserialize_required_nullable")]
     pub weapon_paint: Option<ReplayPaint>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub motion: Option<ReplayMotion>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub inventory: Option<ReplayInventory>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, TS)]
+#[serde(deny_unknown_fields)]
+#[ts(export)]
+pub struct ReplayMotion {
+    pub airborne: Option<bool>,
+    pub planting: bool,
+    pub defusing: bool,
+    pub flash_remaining: f32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Hash, TS)]
+#[serde(deny_unknown_fields)]
+#[ts(export)]
+pub struct ReplayInventory {
+    pub weapons: Vec<ReplayInventoryItem>,
+    pub glove: Option<ReplayInventoryItem>,
+    /// A Source 2 mask has 64 bits and is sent to JavaScript as hexadecimal.
+    pub mesh_group_mask: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Hash, TS)]
+#[serde(deny_unknown_fields)]
+#[ts(export)]
+pub struct ReplayInventoryItem {
+    pub item: u16,
+    pub active: bool,
+    /// Definition index paired with its original 32-bit attribute payload.
+    pub attributes: Vec<[u32; 2]>,
+    pub name: Option<String>,
+}
+
+impl ReplayInventoryItem {
+    /// The three econ paint attributes use numeric floats inside their raw payload.
+    #[must_use]
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    pub fn paint(&self) -> Option<ReplayPaint> {
+        let read = |id| {
+            self.attributes
+                .iter()
+                .find(|pair| pair[0] == id)
+                .map(|pair| f32::from_bits(pair[1]))
+        };
+        let kit = read(6)?;
+        let seed = read(7).unwrap_or_default();
+        let wear = read(8)?;
+        if !(1.0..=65_535.0).contains(&kit)
+            || kit.fract() != 0.0
+            || !(0.0..=u16::MAX.into()).contains(&seed)
+            || !(0.0..=1.0).contains(&wear)
+        {
+            return None;
+        }
+        Some(ReplayPaint {
+            kit: kit as u32,
+            seed: seed as u32,
+            wear,
+        })
+    }
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash, TS)]
@@ -658,6 +727,10 @@ pub struct ReplayProjectile {
     /// World positions of the burning flames of an `inferno` effect at this
     /// frame's tick; empty for every other projectile.
     pub flames: Vec<[f64; 3]>,
+    /// Occupied runs (first cell index, length) in the networked 32³ smoke grid.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub smoke_voxels: Option<Vec<[u16; 2]>>,
 }
 
 /// `CInferno` networks at most 64 flames.
@@ -964,6 +1037,8 @@ mod tests {
                         seed: 512,
                         wear: 0.25,
                     }),
+                    motion: None,
+                    inventory: None,
                 }],
                 projectiles: vec![ReplayProjectile {
                     id: "fixture-projectile".to_owned(),
@@ -977,6 +1052,7 @@ mod tests {
                     radius: None,
                     masks_vision: true,
                     flames: vec![[1.0, 2.0, 3.0]],
+                    smoke_voxels: None,
                 }],
                 bomb: Some(ReplayBomb {
                     position: [7.0, 8.0, 9.0],
@@ -999,19 +1075,19 @@ mod tests {
     fn replay_player_looks_use_game_side_labels_and_require_every_nullable_field() {
         let current =
             serde_json::to_value(current_replay_artifact()).expect("current replay artifact");
-        let player = &current["frames"][0]["players"][0];
+        let player = &current["frames"]["samples"][0]["players"][0];
         assert_eq!(player["side"], json!("CT"));
         assert_eq!(
             player["weapon_paint"],
             json!({"kit": 724, "seed": 512, "wear": 0.25})
         );
         assert_eq!(
-            current["frames"][0]["projectiles"][0]["flames"],
+            current["frames"]["samples"][0]["projectiles"][0]["flames"],
             json!([[1.0, 2.0, 3.0]])
         );
         for field in ["side", "character", "duck", "weapon_item", "weapon_paint"] {
             let mut missing = current.clone();
-            missing["frames"][0]["players"][0]
+            missing["frames"]["samples"][0]["players"][0]
                 .as_object_mut()
                 .expect("player object")
                 .remove(field);
@@ -1030,10 +1106,10 @@ mod tests {
             serde_json::to_value(current_replay_artifact()).expect("current replay artifact");
 
         for path in [
-            &["frames", "0"][..],
-            &["frames", "0", "players", "0"][..],
-            &["frames", "0", "projectiles", "0"][..],
-            &["frames", "0", "bomb"][..],
+            &["frames", "samples", "0"][..],
+            &["frames", "samples", "0", "players", "0"][..],
+            &["frames", "samples", "0", "projectiles", "0"][..],
+            &["frames", "samples", "0", "bomb"][..],
         ] {
             let mut retired = current.clone();
             let mut node = &mut retired;
@@ -1058,10 +1134,10 @@ mod tests {
             serde_json::to_value(current_replay_artifact()).expect("current replay artifact");
 
         for path in [
-            &["frames", "0", "bomb"][..],
-            &["frames", "0", "players", "0", "input"][..],
-            &["frames", "0", "projectiles", "0", "radius"][..],
-            &["frames", "0", "bomb", "carrier_id"][..],
+            &["frames", "samples", "0", "bomb"][..],
+            &["frames", "samples", "0", "players", "0", "input"][..],
+            &["frames", "samples", "0", "projectiles", "0", "radius"][..],
+            &["frames", "samples", "0", "bomb", "carrier_id"][..],
         ] {
             let mut missing = current.clone();
             let (parent, field) = path.split_at(path.len() - 1);
@@ -1081,6 +1157,131 @@ mod tests {
                 "missing nullable field at {path:?} must be rejected"
             );
         }
+    }
+
+    #[test]
+    fn whole_replay_interns_equal_shapes_without_losing_empty_and_missing_smoke() {
+        let mut replay = current_replay_artifact();
+        for (offset, shape) in [
+            (1, Some(vec![])),
+            (2, Some(vec![[7, 9]])),
+            (3, Some(vec![[7, 9]])),
+        ] {
+            let mut frame = replay.frames[0].clone();
+            frame.tick += offset;
+            frame.projectiles[0].smoke_voxels = shape;
+            replay.frames.push(frame);
+        }
+        let artifact = serde_json::to_value(&replay).unwrap();
+        assert_eq!(artifact["frames"]["smoke_shapes"], json!([[], [[7, 9]]]));
+        let samples = artifact["frames"]["samples"].as_array().unwrap();
+        assert!(samples[0]["projectiles"][0].get("smoke_voxels").is_none());
+        for (sample, expected) in samples[1..].iter().zip([0, 1, 1]) {
+            assert_eq!(sample["projectiles"][0]["smoke_voxels"], json!(expected));
+        }
+        assert_eq!(
+            serde_json::from_value::<ReplayArtifact>(artifact).unwrap(),
+            replay
+        );
+        let individual_frame = serde_json::to_value(&replay.frames[2]).unwrap();
+        assert_eq!(
+            individual_frame["projectiles"][0]["smoke_voxels"],
+            json!([[7, 9]])
+        );
+    }
+
+    #[test]
+    fn whole_replay_rejects_invalid_smoke_references_and_runs() {
+        let mut replay = current_replay_artifact();
+        replay.frames[0].projectiles[0].smoke_voxels = Some(vec![[7, 9]]);
+        let good = serde_json::to_value(&replay).unwrap();
+        for invalid in [json!(1), json!(null), json!([[7, 9]])] {
+            let mut broken = good.clone();
+            broken["frames"]["samples"][0]["projectiles"][0]["smoke_voxels"] = invalid;
+            assert!(serde_json::from_value::<ReplayArtifact>(broken).is_err());
+        }
+        for invalid in [
+            json!([[7, 0]]),
+            json!([[32767, 2]]),
+            json!([[7, 9], [15, 1]]),
+        ] {
+            let mut broken = good.clone();
+            broken["frames"]["smoke_shapes"][0] = invalid;
+            assert!(serde_json::from_value::<ReplayArtifact>(broken).is_err());
+        }
+        let mut wrong_effect = good;
+        wrong_effect["frames"]["samples"][0]["projectiles"][0]["kind"] = json!("flash");
+        assert!(serde_json::from_value::<ReplayArtifact>(wrong_effect).is_err());
+    }
+
+    #[test]
+    fn whole_replay_caps_nested_lists_during_decode() {
+        let good = serde_json::to_value(current_replay_artifact()).unwrap();
+        for (list, limit) in [
+            ("players", 64),
+            ("projectiles", 512),
+            ("flames", REPLAY_MAX_FLAMES),
+        ] {
+            let mut payload = good.clone();
+            let sample = &mut payload["frames"]["samples"][0];
+            let entries = if list == "flames" {
+                &mut sample["projectiles"][0][list]
+            } else {
+                &mut sample[list]
+            };
+            *entries = json!(vec![entries[0].clone(); limit + 1]);
+            let error = serde_json::from_value::<ReplayArtifact>(payload).unwrap_err();
+            assert!(error.to_string().contains(&format!("at most {limit}")));
+        }
+    }
+
+    #[test]
+    fn whole_replay_interns_inventory_and_keeps_unobserved_equipment_distinct() {
+        let mut replay = current_replay_artifact();
+        let empty = ReplayInventory {
+            weapons: vec![],
+            glove: None,
+            mesh_group_mask: None,
+        };
+        let equipped = ReplayInventory {
+            weapons: vec![ReplayInventoryItem {
+                item: 7,
+                active: true,
+                attributes: vec![[113, 500]],
+                name: Some("名前".into()),
+            }],
+            glove: None,
+            mesh_group_mask: Some("2".into()),
+        };
+        for (offset, inventory) in [(1, &empty), (2, &equipped), (3, &equipped)] {
+            let mut frame = replay.frames[0].clone();
+            frame.tick += offset;
+            frame.players[0].inventory = Some(inventory.clone());
+            replay.frames.push(frame);
+        }
+        let encoded = serde_json::to_value(&replay).unwrap();
+        assert_eq!(encoded["frames"]["inventories"], json!([empty, equipped]));
+        let samples = encoded["frames"]["samples"].as_array().unwrap();
+        assert!(samples[0]["players"][0].get("inventory").is_none());
+        for (sample, index) in samples[1..].iter().zip([0, 1, 1]) {
+            assert_eq!(sample["players"][0]["inventory"], json!(index));
+        }
+        assert_eq!(
+            serde_json::from_value::<ReplayArtifact>(encoded.clone()).unwrap(),
+            replay
+        );
+        assert_eq!(
+            serde_json::to_value(&replay.frames[2]).unwrap()["players"][0]["inventory"],
+            json!(equipped)
+        );
+        for reference in [json!(2), json!(null), json!(empty)] {
+            let mut broken = encoded.clone();
+            broken["frames"]["samples"][0]["players"][0]["inventory"] = reference;
+            assert!(serde_json::from_value::<ReplayArtifact>(broken).is_err());
+        }
+        let mut invalid = encoded;
+        invalid["frames"]["inventories"][1]["weapons"][0]["item"] = json!(0);
+        assert!(serde_json::from_value::<ReplayArtifact>(invalid).is_err());
     }
 
     #[test]

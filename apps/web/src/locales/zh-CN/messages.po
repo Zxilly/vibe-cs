@@ -1202,7 +1202,7 @@ msgstr "不可用的统计（{0}）"
 msgid "不接受符号链接根目录"
 msgstr "不接受符号链接根目录"
 
-#: src/data/replayBinary.ts:101
+#: src/data/replayBinary.ts:122
 msgid "不支持的二进制回放格式"
 msgstr "不支持的二进制回放格式"
 
@@ -3303,7 +3303,7 @@ msgstr "回放图层"
 msgid "回放已过期，无法下载"
 msgstr "回放已过期，无法下载"
 
-#: src/data/replayBinary.ts:22
+#: src/data/replayBinary.ts:24
 msgid "回放数据无效或超出限制，请重新生成。"
 msgstr "回放数据无效或超出限制，请重新生成。"
 
@@ -3472,7 +3472,7 @@ msgstr "地图与最近比赛"
 msgid "地图底图不可用，当前仅显示选手之间的相对位置。"
 msgstr "地图底图不可用，当前仅显示选手之间的相对位置。"
 
-#: src/data/mapSceneBinary.ts:511
+#: src/data/mapSceneBinary.ts:555
 msgid "地图文件无效，请重新生成。"
 msgstr "地图文件无效，请重新生成。"
 
@@ -4454,8 +4454,8 @@ msgstr "当前占用 {conversation}"
 msgid "当前只显示这一状态的后台任务。"
 msgstr "当前只显示这一状态的后台任务。"
 
-#: src/data/replayBinary.ts:70
-#: src/data/replayBinary.ts:77
+#: src/data/replayBinary.ts:72
+#: src/data/replayBinary.ts:79
 msgid "当前回放缓存字段无效"
 msgstr "当前回放缓存字段无效"
 
@@ -4795,9 +4795,9 @@ msgstr "我已接管这组 Agent 修改，改为手动编辑。"
 msgid "我的注释"
 msgstr "我的注释"
 
-#: src/data/replayBinary.ts:67
-#: src/data/replayBinary.ts:82
-#: src/data/replayBinary.ts:91
+#: src/data/replayBinary.ts:69
+#: src/data/replayBinary.ts:84
+#: src/data/replayBinary.ts:93
 msgid "战术回放缓存元数据无效"
 msgstr "战术回放缓存元数据无效"
 
@@ -5038,7 +5038,7 @@ msgid "投出"
 msgstr "投出"
 
 #: src/domain/map/ReplayCanvas.tsx:287
-#: src/domain/map/ReplayCanvas.tsx:473
+#: src/domain/map/ReplayCanvas.tsx:474
 #: src/pages/analysis/match/views/ReplayView.tsx:451
 msgid "投掷物与范围示意"
 msgstr "投掷物与范围示意"
@@ -7862,7 +7862,7 @@ msgctxt "match-view"
 msgid "玩家"
 msgstr "玩家"
 
-#: src/data/playerAssetBinary.ts:298
+#: src/data/playerAssetBinary.ts:307
 msgid "玩家模型文件无效，请重新生成。"
 msgstr "玩家模型文件无效，请重新生成。"
 

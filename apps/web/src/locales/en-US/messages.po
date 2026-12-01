@@ -1203,7 +1203,7 @@ msgstr "Unavailable statistics ({0})"
 msgid "不接受符号链接根目录"
 msgstr "A symlinked root folder is not accepted"
 
-#: src/data/replayBinary.ts:101
+#: src/data/replayBinary.ts:122
 msgid "不支持的二进制回放格式"
 msgstr "Unsupported binary replay format"
 
@@ -3304,7 +3304,7 @@ msgstr "Replay layers"
 msgid "回放已过期，无法下载"
 msgstr "This replay has expired and cannot be downloaded"
 
-#: src/data/replayBinary.ts:22
+#: src/data/replayBinary.ts:24
 msgid "回放数据无效或超出限制，请重新生成。"
 msgstr "Replay data is invalid or exceeds the limits. Please regenerate it."
 
@@ -3473,7 +3473,7 @@ msgstr "Maps and recent matches"
 msgid "地图底图不可用，当前仅显示选手之间的相对位置。"
 msgstr "Map image unavailable. Showing relative player positions."
 
-#: src/data/mapSceneBinary.ts:511
+#: src/data/mapSceneBinary.ts:555
 msgid "地图文件无效，请重新生成。"
 msgstr "The map file is invalid. Generate it again."
 
@@ -4455,8 +4455,8 @@ msgstr "Currently using {conversation}"
 msgid "当前只显示这一状态的后台任务。"
 msgstr "Only background tasks in this state are shown."
 
-#: src/data/replayBinary.ts:70
-#: src/data/replayBinary.ts:77
+#: src/data/replayBinary.ts:72
+#: src/data/replayBinary.ts:79
 msgid "当前回放缓存字段无效"
 msgstr "The current replay cache field is invalid"
 
@@ -4796,9 +4796,9 @@ msgstr "I've taken over this set of Agent changes and switched to manual editing
 msgid "我的注释"
 msgstr "My notes"
 
-#: src/data/replayBinary.ts:67
-#: src/data/replayBinary.ts:82
-#: src/data/replayBinary.ts:91
+#: src/data/replayBinary.ts:69
+#: src/data/replayBinary.ts:84
+#: src/data/replayBinary.ts:93
 msgid "战术回放缓存元数据无效"
 msgstr "The tactical replay cache metadata is invalid"
 
@@ -5039,7 +5039,7 @@ msgid "投出"
 msgstr "Thrown"
 
 #: src/domain/map/ReplayCanvas.tsx:287
-#: src/domain/map/ReplayCanvas.tsx:473
+#: src/domain/map/ReplayCanvas.tsx:474
 #: src/pages/analysis/match/views/ReplayView.tsx:451
 msgid "投掷物与范围示意"
 msgstr "Grenades and approximate effect areas"
@@ -7863,7 +7863,7 @@ msgctxt "match-view"
 msgid "玩家"
 msgstr "Players"
 
-#: src/data/playerAssetBinary.ts:298
+#: src/data/playerAssetBinary.ts:307
 msgid "玩家模型文件无效，请重新生成。"
 msgstr "The player model file is invalid. Generate it again."
 

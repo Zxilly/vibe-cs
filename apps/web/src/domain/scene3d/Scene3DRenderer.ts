@@ -2,7 +2,7 @@
 import {
   BoxGeometry, BufferAttribute, BufferGeometry, CameraHelper, CapsuleGeometry,
   Color, DepthTexture, Group, Line, LineBasicMaterial, LineSegments, Mesh,
-  MeshBasicMaterial, type Object3D, PerspectiveCamera, Plane, Raycaster, Scene,
+  MeshBasicMaterial, type Object3D, PerspectiveCamera, Plane, Raycaster, RedFormat, Scene,
   SphereGeometry, TorusGeometry, UnsignedIntType, Vector2, Vector3, WebGLRenderer, WebGLRenderTarget,
 } from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
@@ -405,6 +405,8 @@ export class Scene3DRenderer {
     const w = Math.ceil(width * this.pixelRatio);
     const h = Math.ceil(height * this.pixelRatio);
     this.depthTarget ??= new WebGLRenderTarget(w, h, {
+      // The effects sample only the depth texture, so one color channel is enough.
+      format: RedFormat,
       depthTexture: new DepthTexture(w, h, UnsignedIntType),
     });
     const target = this.depthTarget;

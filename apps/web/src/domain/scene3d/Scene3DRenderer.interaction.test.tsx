@@ -4,7 +4,7 @@ import {
   LinearMipmapLinearFilter, NoColorSpace, OneFactor, RedFormat, RepeatWrapping, RGB_S3TC_DXT1_Format, ShaderLib,
   SRGBColorSpace, SrcColorFactor, Vector3, ZeroFactor,
   type Color, type CompressedTexture, type DataTexture, type Mesh, type MeshBasicMaterial, type Object3D, type SkinnedMesh, type TorusGeometry,
-  type PerspectiveCamera, type Scene, type Texture, type Vector4, type WebGLProgramParametersWithUniforms, type WebGLRenderer,
+  type PerspectiveCamera, type Scene, type Texture, type Vector4, type WebGLProgramParametersWithUniforms, type WebGLRenderer, type WebGLRenderTarget,
 } from 'three';
 
 import type { MapAlphaMode, MapScene, MapWater } from '../../data/mapSceneBinary';
@@ -18,14 +18,14 @@ import type { Scene3DState } from './types';
 // Keep the real scene graph, camera projection and OrbitControls. Only the GPU
 // boundary is replaced; the browser acceptance separately exercises WebGL.
 const gpu = vi.hoisted(() => ({ render: vi.fn(), viewport: vi.fn(), size: vi.fn(), dispose: vi.fn(), lose: vi.fn(), clearColor: vi.fn(),
-  clear: vi.fn(), clearDepth: vi.fn(), unsupported: new Set<string>() }));
+  clear: vi.fn(), clearDepth: vi.fn(), renderTarget: vi.fn<(target: WebGLRenderTarget | null) => void>(), unsupported: new Set<string>() }));
 vi.mock('three', async (original) => ({
   ...await original<typeof import('three')>(),
   WebGLRenderer: class {
     setPixelRatio() {}
     extensions = { has: (name: string) => !gpu.unsupported.has(name) };
     setSize = gpu.size;
-    setRenderTarget() {}
+    setRenderTarget = gpu.renderTarget;
     setViewport = gpu.viewport;
     setScissor() {}
     setScissorTest() {}
@@ -380,6 +380,24 @@ it('shows sky and utilities only with a map, and keeps the letterbox dark', () =
   controller.setMap(null);
   frame();
   expect(behind()).toBe('000000');
+});
+
+it('renders smoke occlusion with a single-channel color attachment and a depth texture', () => {
+  const controller = create();
+  controller.setMap(mapScene());
+  controller.setState({
+    ...state,
+    frames: [{ ...frames[0]!, projectiles: [{
+      id: 'smoke', kind: 'smoke', owner_id: 'target', phase: 'effect', position: [96, 0, 64],
+      radius: null, start_tick: 0, end_tick: 500, active: true, masks_vision: true, flames: [],
+      smoke_voxels: [[16 + 16 * 32 + 16 * 32 * 32, 1]],
+    }] }],
+  });
+  frame();
+  const target = gpu.renderTarget.mock.calls[0]?.[0];
+  expect(target?.texture.format).toBe(RedFormat);
+  expect(target?.depthTexture?.isDepthTexture).toBe(true);
+  expect(gpu.renderTarget).toHaveBeenLastCalledWith(null);
 });
 
 const cube = { size: 8, mips: [new Uint8Array(384), new Uint8Array(96)], intensity: [1, 1, 1] as const, yaw: 90 };

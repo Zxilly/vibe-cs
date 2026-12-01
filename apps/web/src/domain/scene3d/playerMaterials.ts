@@ -1,9 +1,10 @@
 import {
   AdditiveBlending, Color, DoubleSide, FrontSide, MeshBasicMaterial, NormalBlending, Vector3, Vector4,
-  type Data3DTexture, type IUniform, type Texture,
+  type IUniform, type Texture,
 } from 'three';
 
 import type { SkinnedMaterial } from '../../data/playerAssetBinary';
+import { MAP_ACTOR_PROBES, mapActorProbeUniforms } from './mapActorProbes';
 import { TONEMAP } from './mapSceneShaders';
 
 /** The ambient fill used by static map surfaces without probe data. */
@@ -16,11 +17,7 @@ export function playerLightingUniforms() {
     toneRange: { value: new Vector4() },
     sunDirection: { value: new Vector3() },
     sunColor: { value: new Vector3() },
-    actorProbes: { value: null as Data3DTexture | null },
-    probeOrigin: { value: new Vector3() },
-    probeInvSize: { value: new Vector3() },
-    probeHalfTexel: { value: new Vector3() },
-    hasActorProbes: { value: false },
+    ...mapActorProbeUniforms(),
   };
 }
 export type PlayerLightingUniforms = ReturnType<typeof playerLightingUniforms>;
@@ -35,14 +32,9 @@ const VERTEX_NORMAL = `
 #endif
 vActorPosition = (modelMatrix * vec4(transformed, 1.0)).xyz;
 `;
-const FRAGMENT_PARS = `${TONEMAP}
+const FRAGMENT_PARS = `${TONEMAP}${MAP_ACTOR_PROBES}
 uniform vec3 sunDirection;
 uniform vec3 sunColor;
-uniform highp sampler3D actorProbes;
-uniform vec3 probeOrigin;
-uniform vec3 probeInvSize;
-uniform vec3 probeHalfTexel;
-uniform bool hasActorProbes;
 #ifdef PLAYER_NAME_TAG
 uniform sampler2D nameTagText;
 uniform bool hasNameTagText;
@@ -86,10 +78,8 @@ vec3 playerNormal = normalize(vPlayerNormal);
 #ifdef DOUBLE_SIDED
   playerNormal *= gl_FrontFacing ? 1.0 : -1.0;
 #endif
-vec3 actorInSource = vec3(vActorPosition.x, -vActorPosition.z, vActorPosition.y);
-vec3 probeUV = (actorInSource - probeOrigin) * probeInvSize + probeHalfTexel;
-vec4 probe = hasActorProbes ? texture(actorProbes, probeUV) : vec4(vec3(sqrt(${UNPROBED_AMBIENT} / 4.0)), 1.0);
-vec3 irradiance = probe.rgb * probe.rgb * 4.0;
+vec4 probe = hasActorProbes ? sampleActorProbe(vActorPosition) : vec4(vec3(sqrt(${UNPROBED_AMBIENT} / 4.0)), 1.0);
+vec3 irradiance = actorProbeIrradiance(probe);
 // The game probe contains diffuse ambient, not a specular cube. Use that
 // average for the metallic environment and keep the diffuse sun off bare metal.
 outgoingLight *= irradiance + (1.0 - playerMetal) * probe.a * sunColor * max(dot(playerNormal, sunDirection), 0.0);

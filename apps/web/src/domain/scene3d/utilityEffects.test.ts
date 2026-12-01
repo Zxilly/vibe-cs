@@ -3,6 +3,7 @@ import { type InstancedBufferGeometry, type Mesh, Object3D, PerspectiveCamera, t
 
 import type { MapActorLighting } from '../../data/mapSceneBinary';
 import type { ReplayProjectileRecord } from '../../shared/desktop/dto';
+import { PlayerFigures } from './playerFigures';
 import {
   effectParts, fireGlows, flamePositions, grenadeSpin, seedOf, smokeEnvelope, smokeLayout, smokePuffs,
   UtilityEffects, utilityLook,
@@ -154,8 +155,9 @@ describe('effect objects', () => {
     effects.dispose();
   });
 
-  it('lights a voxel smoke with the map probe at its Source position and resets without a grid', () => {
-    const effects = new UtilityEffects(() => new Object3D());
+  it('shares one map probe texture with live smoke and falls back when the map is removed', () => {
+    const figures = new PlayerFigures(() => true);
+    const effects = new UtilityEffects(() => new Object3D(), figures.uniforms);
     const probes: MapActorLighting = {
       origin: [96, -32, 16],
       step: 96,
@@ -163,26 +165,32 @@ describe('effect objects', () => {
       data: new Uint8Array([64, 96, 128, 0, 128, 192, 254, 255]),
     };
     const smoke = record({ position: [144, -32, 16], smoke_voxels: [[16 + 16 * 32 + 16 * 1_024, 2]] });
-    effects.update([smoke], at(4), RATE);
-    const mesh = effects.root.children[0] as Mesh<InstancedBufferGeometry, ShaderMaterial>;
-    const { smokeProbe, smokeTint, voxels, opacity } = mesh.material.uniforms;
+    const anotherSmoke = { ...smoke, id: 'effect:smoke:8' };
+    effects.update([smoke, anotherSmoke], at(4), RATE);
+    const [first, second] = effects.root.children as Mesh<InstancedBufferGeometry, ShaderMaterial>[];
+    const { actorProbes, hasActorProbes, probeOrigin, probeInvSize, probeHalfTexel, smokeTint, voxels, opacity } = first!.material.uniforms;
     const textureVersion = voxels!.value.version;
-    expect(smokeProbe!.value.toArray()).toEqual([0, 0, 0, -1]);
+    expect(actorProbes!.value).toBeNull();
+    expect(hasActorProbes!.value).toBe(false);
 
-    effects.setLighting(null, probes);
-    effects.update([smoke], at(4), RATE);
-    const decode = (encoded: number) => (encoded / 255) ** 2 * 4;
-    expect(smokeProbe!.value.toArray()).toEqual([decode(96), decode(144), decode(191), 0.5]);
-    effects.update([{ ...smoke, position: [500, 300, -40] }], at(4), RATE);
-    expect(smokeProbe!.value.toArray()).toEqual([decode(128), decode(192), decode(254), 1]);
+    figures.setLighting(null, probes);
+    const texture = figures.uniforms.actorProbes.value!;
+    expect(actorProbes!.value).toBe(texture);
+    expect(second!.material.uniforms.actorProbes).toBe(actorProbes);
+    expect(hasActorProbes!.value).toBe(true);
+    expect(texture.image.data).toBe(probes.data);
+    expect(probeOrigin!.value.toArray()).toEqual(probes.origin);
+    expect(probeInvSize!.value.toArray()).toEqual([1 / 192, 1 / 96, 1 / 96]);
+    expect(probeHalfTexel!.value.toArray()).toEqual([0.25, 0.5, 0.5]);
 
-    effects.setLighting(null);
-    effects.update([smoke], at(4), RATE);
-    expect(smokeProbe!.value.toArray()).toEqual([0, 0, 0, -1]);
+    figures.setLighting(null);
+    expect(actorProbes!.value).toBeNull();
+    expect(hasActorProbes!.value).toBe(false);
     expect(smokeTint!.value.toArray()).toEqual([0.79, 0.75, 0.68]);
     expect(voxels!.value.version).toBe(textureVersion);
     expect(opacity!.value).toBe(1);
     effects.dispose();
+    figures.dispose();
   });
 
   it('colors puff fallback from recorded smoke and leaves absent colors neutral', () => {

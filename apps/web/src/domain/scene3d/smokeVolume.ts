@@ -1,9 +1,9 @@
 import {
   BackSide, BoxGeometry, Data3DTexture, GLSL3, LinearFilter, Mesh, RedFormat,
-  ShaderMaterial, Sphere, UnsignedByteType, Vector2, Vector3, Vector4, type DepthTexture, type IUniform,
+  ShaderMaterial, Sphere, UnsignedByteType, Vector2, Vector3, type DepthTexture, type IUniform,
 } from 'three';
 
-import type { MapActorLighting } from '../../data/mapSceneBinary';
+import { MAP_ACTOR_PROBES, type MapActorProbeUniforms } from './mapActorProbes';
 import { TONEMAP } from './mapSceneShaders';
 import type { Point3 } from './sceneMath';
 
@@ -36,30 +36,6 @@ export function smokeTint(color: Point3 | undefined): Point3 {
 
 type SceneLightUniforms = Record<'toneCurve' | 'toneRange' | 'sunDirection' | 'sunColor', IUniform>;
 
-/** Interpolate the map's encoded probe texels, as the actor shader's sampler does. */
-function probeAt(grid: MapActorLighting, position: Point3, light: Vector4): void {
-  const [width, height, depth] = grid.dimensions;
-  const coordinate = [width, height, depth].map((size, axis) =>
-    Math.max(0, Math.min(size - 1, (position[axis]! - grid.origin[axis]!) / grid.step)));
-  const lower = coordinate.map(Math.floor);
-  const upper = lower.map((edge, axis) => Math.min(edge + 1, grid.dimensions[axis]! - 1));
-  const fraction = coordinate.map((value, axis) => value - lower[axis]!);
-  const offset = (x: number, y: number, z: number) => 4 * (x + width * (y + height * z));
-  const sample = [0, 0, 0, 0];
-  for (let z = 0; z < 2; z += 1) {
-    for (let y = 0; y < 2; y += 1) {
-      for (let x = 0; x < 2; x += 1) {
-        const at = offset((x === 0 ? lower : upper)[0]!, (y === 0 ? lower : upper)[1]!, (z === 0 ? lower : upper)[2]!);
-        const weight = (x === 0 ? 1 - fraction[0]! : fraction[0]!)
-          * (y === 0 ? 1 - fraction[1]! : fraction[1]!) * (z === 0 ? 1 - fraction[2]! : fraction[2]!);
-        for (let channel = 0; channel < 4; channel += 1) sample[channel] = sample[channel]! + weight * grid.data[at + channel]!;
-      }
-    }
-  }
-  const irradiance = (value: number) => (value / 255) ** 2 * 4;
-  light.set(irradiance(sample[0]!), irradiance(sample[1]!), irradiance(sample[2]!), sample[3]! / 255);
-}
-
 const vertexShader = `
 uniform vec3 occupiedMin;
 uniform vec3 occupiedMax;
@@ -77,7 +53,7 @@ void main() {
 const fragmentShader = `
 precision highp sampler3D;
 #include <packing>
-${TONEMAP}
+${TONEMAP}${MAP_ACTOR_PROBES}
 uniform sampler3D voxels;
 uniform sampler2D sceneDepth;
 uniform bool hasSceneDepth;
@@ -85,7 +61,6 @@ uniform vec2 depthRange;
 uniform float opacity;
 uniform vec3 smokeTint;
 uniform vec3 smokeDye;
-uniform vec4 smokeProbe;
 uniform vec3 sunDirection;
 uniform vec3 sunColor;
 uniform vec3 occupiedMin;
@@ -126,7 +101,6 @@ void main() {
   float alpha = 0.0;
   float brightness = 0.0;
   float visibleDistance = 0.0;
-  bool hasProbe = smokeProbe.a >= 0.0;
   for (int step = 0; step < 112; ++step) {
     float distanceAlongRay = first + (float(step) + skip + 0.5) * stepSize;
     if (distanceAlongRay >= stop || alpha > 0.985) break;
@@ -138,16 +112,17 @@ void main() {
     float contribution = (1.0 - alpha) * cell * rim * 0.29 * opacity;
     alpha += contribution;
     brightness += contribution * (0.31 + uvw.z * 0.29);
-    if (hasProbe) visibleDistance += contribution * distanceAlongRay;
+    if (hasActorProbes) visibleDistance += contribution * distanceAlongRay;
   }
   if (alpha < 0.004) discard;
   vec3 colour = (brightness / alpha) * smokeTint;
-  if (hasProbe) {
-    // Approximate the native per-sample highlight at the absorption-weighted
-    // position. Ambient and sun visibility come from the map probe at the cloud.
+  if (hasActorProbes) {
+    // The native smoke lighting atlas varies through the cloud. One map
+    // probe lookup at this ray's absorption-weighted point approximates it.
     vec3 radial = origin + ray * (visibleDistance / alpha);
+    vec4 probe = sampleActorProbe(centre + radial);
     float facing = clamp(dot(radial / max(length(radial), 1e-6), sunDirection) * 0.8 + 0.2, 0.0, 1.0);
-    vec3 light = (0.5 * smokeProbe.rgb + clamp(sunColor, 0.0, 1.0) * (facing * facing * smokeProbe.a))
+    vec3 light = (0.5 * actorProbeIrradiance(probe) + clamp(sunColor, 0.0, 1.0) * (facing * facing * probe.a))
       * (brightness / alpha);
     const vec3 luma = vec3(${LUMA.join(', ')});
     vec3 dyed = light * smokeDye;
@@ -170,7 +145,6 @@ export class SmokeVolume {
     opacity: { value: 1 },
     smokeTint: { value: new Vector3(...DEFAULT_VOLUME_TINT) },
     smokeDye: { value: new Vector3(...DEFAULT_VOLUME_TINT) },
-    smokeProbe: { value: new Vector4(0, 0, 0, -1) },
     occupiedMin: { value: new Vector3() },
     occupiedMax: { value: new Vector3() },
   };
@@ -179,12 +153,14 @@ export class SmokeVolume {
   readonly mesh: Mesh<BoxGeometry, ShaderMaterial>;
   private previous: readonly (readonly [number, number])[] | null = null;
   private previousColor: Point3 | undefined;
-  private probeGrid: MapActorLighting | null = null;
-  private readonly probePosition = new Vector3();
 
-  constructor({ toneCurve, toneRange, sunDirection, sunColor }: SceneLightUniforms) {
+  constructor(
+    { toneCurve, toneRange, sunDirection, sunColor }: SceneLightUniforms,
+    { actorProbes, probeOrigin, probeInvSize, probeHalfTexel, hasActorProbes }: MapActorProbeUniforms,
+  ) {
     this.material = new ShaderMaterial({ vertexShader, fragmentShader,
-      uniforms: { toneCurve, toneRange, sunDirection, sunColor, ...this.uniform },
+      uniforms: { toneCurve, toneRange, sunDirection, sunColor, actorProbes, probeOrigin, probeInvSize,
+        probeHalfTexel, hasActorProbes, ...this.uniform },
       glslVersion: GLSL3, side: BackSide, transparent: true, depthWrite: false, depthTest: false });
     this.mesh = new Mesh(this.geometry, this.material);
     this.texture.format = RedFormat;
@@ -193,15 +169,6 @@ export class SmokeVolume {
     this.texture.minFilter = LinearFilter;
     this.geometry.boundingSphere = new Sphere();
     this.mesh.renderOrder = 31;
-  }
-
-  setMapLight(grid: MapActorLighting | null, position: Point3): void {
-    const { x, y, z } = this.probePosition;
-    if (grid === this.probeGrid && (grid === null || (x === position[0] && y === position[1] && z === position[2]))) return;
-    this.probeGrid = grid;
-    this.probePosition.fromArray(position);
-    if (grid === null) this.uniform.smokeProbe.value.set(0, 0, 0, -1);
-    else probeAt(grid, position, this.uniform.smokeProbe.value);
   }
 
   set(runs: readonly (readonly [number, number])[], opacity: number, color?: Point3): void {

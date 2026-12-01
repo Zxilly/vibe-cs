@@ -86,7 +86,7 @@ export class Scene3DRenderer {
     const grenade = new Mesh(this.sphere, this.flying);
     grenade.scale.setScalar(4);
     return grenade;
-  });
+  }, this.figures.uniforms);
   private readonly trails = new Map<string, Line<BufferGeometry, LineBasicMaterial>>();
   private readonly cutPlane = new Plane(new Vector3(0, -1, 0), NO_CUTAWAY);
   private readonly mapClipping = [this.cutPlane];
@@ -245,7 +245,7 @@ export class Scene3DRenderer {
     const lighting = this.map === null ? null : map!.lighting;
     const probes = this.map === null ? null : map!.actorLighting;
     this.figures.setLighting(lighting, probes);
-    this.effects.setLighting(lighting, probes);
+    this.effects.setLighting(lighting);
     this.updateBackground();
     return drawable;
   }

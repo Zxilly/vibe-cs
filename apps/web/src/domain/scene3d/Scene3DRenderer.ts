@@ -336,6 +336,8 @@ export class Scene3DRenderer {
       this.figures.update(actor.figure, player, state.frames, state.tickRate, this.lastTick);
       const teamB = player.team === 'B';
       const selected = player.id === state.selectedPlayerId;
+      // Markers are for finding players; a camera shot shows what footage would.
+      actor.ring.visible = actor.heading.visible = state.mode !== 'camera';
       actor.ring.geometry = selected ? this.selectedRingGeometry : this.ringGeometry;
       actor.ring.material = selected ? teamB ? this.selectedB : this.selectedA : teamB ? this.bodyB : this.bodyA;
       const eye = eyeHeight(player.duck);

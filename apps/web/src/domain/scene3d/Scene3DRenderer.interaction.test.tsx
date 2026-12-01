@@ -600,7 +600,7 @@ it('flies grenades and lays the C4 down as their weapons, and as a sphere and a 
   expect([look(10, -20), look(40, -50)]).toEqual(['SphereGeometry', 'BoxGeometry']);
 });
 
-it('rings every player in its team colour and the selected one wider', () => {
+it('rings every player in its team colour and the selected one wider, and leaves markers out of camera shots', () => {
   const controller = create();
   controller.setState({ ...free, frames: [{ ...frames[0]!, players: [someone({}), someone({ id: 'other', team: 'B', position: [100, 0, 0] })] }] });
   frame();
@@ -610,6 +610,14 @@ it('rings every player in its team colour and the selected one wider', () => {
   const [selected, other] = rings;
   expect(selected!.geometry.parameters.tube).toBeGreaterThan(other!.geometry.parameters.tube);
   expect(selected!.material).not.toBe(other!.material);
+
+  // A camera shot draws what footage would: no rings and no heading lines.
+  controller.setState({ ...state, selectedPlayerId: 'other', frames: [{ ...frames[0]!, players: [someone({}), someone({ id: 'other', team: 'B', position: [100, 0, 0] })] }] });
+  frame();
+  const markers = rendered().children.flatMap((object) => object.children)
+    .filter((child) => child.parent!.visible && ((child as Mesh).geometry?.type === 'TorusGeometry' || child.type === 'Line'));
+  expect(markers.length).toBeGreaterThan(0);
+  expect(markers.every((marker) => !marker.visible)).toBe(true);
 });
 
 it('selects a player by clicking its invisible hit proxy', () => {

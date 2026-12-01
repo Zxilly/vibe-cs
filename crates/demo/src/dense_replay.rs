@@ -134,6 +134,11 @@ pub fn extract_replay(
                 alive: snapshot.life_state == 0 && snapshot.health > 0,
                 weapon: snapshot.active_weapon_name.unwrap_or_default(),
                 input: snapshot.input,
+                side: Some(snapshot.side),
+                character: snapshot.character,
+                duck: snapshot.duck,
+                weapon_item: snapshot.weapon_item,
+                weapon_paint: snapshot.weapon_paint,
             });
     }
     if let Some(frame) = frames.values().find(|frame| frame.players.is_empty()) {
@@ -149,12 +154,12 @@ pub fn extract_replay(
     for [start, _] in &request.rounds {
         events.push(crate::replay::round_boundary(*start, tick_rate)?);
     }
-    let mut flights = read_projectiles(&bytes, &ticks, &events, cancellation)?;
+    let mut evidence = read_projectiles(&bytes, &ticks, &events, cancellation)?;
     for frame in frames.values_mut() {
-        frame.projectiles = flights.remove(&frame.tick).unwrap_or_default();
+        frame.projectiles = evidence.flights.remove(&frame.tick).unwrap_or_default();
     }
     let mut frames = frames.into_values().collect::<Vec<_>>();
-    apply_replay_state(&mut frames, &events)?;
+    apply_replay_state(&mut frames, &events, &evidence.flames)?;
     cancellation.check()?;
     Ok(ReplayArtifact {
         fidelity: ReplayFidelityMetadata {

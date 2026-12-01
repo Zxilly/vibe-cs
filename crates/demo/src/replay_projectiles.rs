@@ -13,7 +13,8 @@ use demoparser::{
     second_pass::{parser_settings::create_huffman_lookup_table, variants::VarVec},
 };
 use vibe_cs_domain::{
-    EventKind, REPLAY_MAX_EFFECT_RECORDS, ReplayProjectile, ReplayProjectilePhase, TimelineEvent,
+    EventKind, REPLAY_MAX_EFFECT_RECORDS, REPLAY_MAX_FLAMES, ReplayProjectile,
+    ReplayProjectilePhase, TimelineEvent,
 };
 
 use crate::{
@@ -128,14 +129,27 @@ struct Sample {
     position: [f64; 3],
 }
 
+/// Burning `CInferno` flame positions keyed by (tick, inferno entity index).
+pub(crate) type InfernoFlames = HashMap<(u64, u64), Vec<[f64; 3]>>;
+
+/// Everything the one projectile pass observes at the selected ticks.
+#[derive(Debug)]
+pub(crate) struct ProjectileEvidence {
+    pub flights: BTreeMap<u64, Vec<ReplayProjectile>>,
+    pub flames: InfernoFlames,
+}
+
 pub(crate) fn read_projectiles(
     bytes: &[u8],
     ticks: &[u64],
     events: &[TimelineEvent],
     cancellation: &ParseCancellation,
-) -> DemoResult<BTreeMap<u64, Vec<ReplayProjectile>>> {
-    let samples = collect_samples(bytes, ticks, cancellation, REPLAY_MAX_EFFECT_RECORDS)?;
-    materialize(samples, events)
+) -> DemoResult<ProjectileEvidence> {
+    let (samples, flames) = collect_samples(bytes, ticks, cancellation, REPLAY_MAX_EFFECT_RECORDS)?;
+    Ok(ProjectileEvidence {
+        flights: materialize(samples, events)?,
+        flames,
+    })
 }
 
 fn collect_samples(
@@ -143,7 +157,7 @@ fn collect_samples(
     ticks: &[u64],
     cancellation: &ParseCancellation,
     maximum_rows: usize,
-) -> DemoResult<Vec<Sample>> {
+) -> DemoResult<(Vec<Sample>, InfernoFlames)> {
     cancellation.check()?;
     let huffman = create_huffman_lookup_table();
     let inputs = ParserInputs {
@@ -188,10 +202,11 @@ fn collect_samples(
         .get(&TICK_ID)
         .and_then(|column| column.data.as_ref())
     else {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), InfernoFlames::new()));
     };
     let requested = ticks.iter().copied().collect::<HashSet<_>>();
     let mut samples = Vec::new();
+    let mut flames = InfernoFlames::new();
     for index in 0..observed_ticks.len() {
         let Some(tick) =
             unsigned_at(output.df.get(&TICK_ID), index).filter(|tick| requested.contains(tick))
@@ -199,14 +214,12 @@ fn collect_samples(
             continue;
         };
         let Some(class) = string_at(output.df.get(&GRENADE_TYPE_ID), index)
-            .filter(|class| class.contains("Projectile"))
+            .filter(|class| class.contains("Projectile") || *class == "CInferno")
         else {
             continue;
         };
         let entity = unsigned_at(output.df.get(&ENTITY_ID_ID), index)
             .ok_or_else(|| DemoError::Parse("projectile entity id is absent".to_owned()))?;
-        let serial = unsigned_at(output.df.get(&GRENADE_SERIAL_ID), index)
-            .ok_or_else(|| DemoError::Parse("projectile entity serial is absent".to_owned()))?;
         let position = [
             finite_at(output.df.get(&GRENADE_X), index)?,
             finite_at(output.df.get(&GRENADE_Y), index)?,
@@ -217,6 +230,18 @@ fn collect_samples(
                 "projectile coordinate is outside world bounds".to_owned(),
             ));
         }
+        if class == "CInferno" {
+            let burning = flames.entry((tick, entity)).or_default();
+            if burning.len() == REPLAY_MAX_FLAMES {
+                return Err(DemoError::Parse(
+                    "inferno exceeds its networked flame count".to_owned(),
+                ));
+            }
+            burning.push(position);
+            continue;
+        }
+        let serial = unsigned_at(output.df.get(&GRENADE_SERIAL_ID), index)
+            .ok_or_else(|| DemoError::Parse("projectile entity serial is absent".to_owned()))?;
         let owner = unsigned_at(output.df.get(&STEAMID_ID), index)
             .filter(|id| *id != 0)
             .map(|id| id.to_string());
@@ -230,7 +255,7 @@ fn collect_samples(
         });
     }
     samples.sort_unstable_by_key(|sample| (sample.entity, sample.serial, sample.tick));
-    Ok(samples)
+    Ok((samples, flames))
 }
 
 fn projectile_kind(class: &str) -> &'static str {
@@ -309,6 +334,7 @@ fn materialize(
                 active: true,
                 radius: None,
                 masks_vision: false,
+                flames: Vec::new(),
             });
     }
     Ok(frames)

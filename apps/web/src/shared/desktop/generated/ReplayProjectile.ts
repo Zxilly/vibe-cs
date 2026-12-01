@@ -23,4 +23,9 @@ export type ReplayProjectile = {
    * mask. This never implies reconstructed volumetric geometry.
    */
   masks_vision: boolean;
+  /**
+   * World positions of the burning flames of an `inferno` effect at this
+   * frame's tick; empty for every other projectile.
+   */
+  flames: Array<[number, number, number]>;
 };

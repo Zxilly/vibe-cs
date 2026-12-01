@@ -16,7 +16,7 @@ const marker = (playerId: string, health: number, x: number): PlayerMarker => ({
 });
 
 const utility = (id: string, kind: string, phase: 'flying' | 'effect', radius: number | null): ReplayProjectileRecord => ({
-  id, owner_id: null, kind, phase, start_tick: 0, end_tick: 640, position: [0, 0, 0], active: true, radius, masks_vision: false,
+  id, owner_id: null, kind, phase, start_tick: 0, end_tick: 640, position: [0, 0, 0], active: true, radius, masks_vision: false, flames: [],
 });
 
 const canvas = (seconds: number, icons: ReadonlyMap<string, HudIcon> = ICONS) => (

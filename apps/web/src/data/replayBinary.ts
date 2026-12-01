@@ -1,12 +1,23 @@
-/** ARPL v2. Old envelopes are rejected, never upgraded or read compatibly. */
+/** ARPL v3. Old envelopes are rejected, never upgraded or read compatibly. */
 import { t } from '@lingui/core/macro';
 
 import { inflateVerified, MAXIMUM_BINARY_BYTES } from './compressedBinary';
-import type { ReplayCacheMetadata, ReplayFidelityMetadata, ReplayFrameRecord, ReplayInputState, ReplayPayload } from '../shared/desktop/dto';
+import type { ReplayCacheMetadata, ReplayFidelityMetadata, ReplayFrameRecord, ReplayInputState, ReplayPaint, ReplayPayload, ReplaySide } from '../shared/desktop/dto';
 
 const maximumPlayerRecords = 1_000_000;
 const maximumEffectRecords = 1_000_000;
 const maximumFrames = 100_000;
+const maximumLooks = 16_384;
+const maximumFlames = 64;
+const sides: readonly (ReplaySide | null)[] = [null, 'T', 'CT'];
+
+/** One palette entry: the per-sample appearance shared by many player records. */
+interface ReplayLook {
+  readonly side: ReplaySide | null;
+  readonly character: number | null;
+  readonly weapon_item: number | null;
+  readonly weapon_paint: ReplayPaint | null;
+}
 
 function invalid(): never { throw new Error(t`回放数据无效或超出限制，请重新生成。`); }
 
@@ -87,7 +98,7 @@ function fidelityMetadata(value: unknown): ReplayFidelityMetadata {
 export async function decodeReplayBinary(buffer: ArrayBuffer): Promise<ReplayPayload> {
   if (buffer.byteLength < 16 || buffer.byteLength > MAXIMUM_BINARY_BYTES) invalid();
   const header = new DataView(buffer);
-  if (header.getUint32(0, true) !== 0x4c505241 || header.getUint16(4, true) !== 2 || header.getUint16(6, true) !== 1) throw new Error(t`不支持的二进制回放格式`);
+  if (header.getUint32(0, true) !== 0x4c505241 || header.getUint16(4, true) !== 3 || header.getUint16(6, true) !== 1) throw new Error(t`不支持的二进制回放格式`);
   const reader = new Reader(await inflateVerified(new Uint8Array(buffer, 16), header.getUint32(8, true), header.getUint32(12, true)));
   const cache = cacheMetadata(reader.json());
   const fidelity = fidelityMetadata(reader.json());
@@ -105,6 +116,20 @@ export async function decodeReplayBinary(buffer: ArrayBuffer): Promise<ReplayPay
     return { id, name, team: side === 0 ? 'A' as const : 'B' as const };
   });
   if (new Set(identities.map((identity) => identity.id)).size !== identities.length) invalid();
+  const lookCount = reader.u16();
+  if (lookCount > maximumLooks) invalid();
+  // Paints are frozen and shared by every record that wears them, like inputs.
+  const looks = Array.from({ length: lookCount }, (): ReplayLook => {
+    const side = sides[reader.u8()]; const character = reader.u16(); const weaponItem = reader.u16(); const painted = reader.u8();
+    if (side === undefined || painted > 1) invalid();
+    let paint: ReplayPaint | null = null;
+    if (painted === 1) {
+      const kit = reader.u32(); const seed = reader.u32(); const wear = reader.f32();
+      if (kit === 0 || !(wear >= 0 && wear <= 1)) invalid();
+      paint = Object.freeze({ kit, seed, wear });
+    }
+    return { side, character: character === 0xffff ? null : character, weapon_item: weaponItem === 0xffff ? null : weaponItem, weapon_paint: paint };
+  });
   const frameCount = reader.u32();
   if (frameCount > maximumFrames || frameCount !== fidelity.frame_count) invalid();
   if (frameCount === 0 && (fidelity.start_tick !== 0 || fidelity.end_tick !== 0)) invalid();
@@ -136,7 +161,8 @@ export async function decodeReplayBinary(buffer: ArrayBuffer): Promise<ReplayPay
       if (Math.abs(yaw) > 180 || Math.abs(pitch) > 180) invalid();
       const health = reader.u8(); const armor = reader.u8(); const alive = reader.u8();
       const weapon = string(reader.u16()); const mask = reader.u16();
-      if (alive > 1 || (mask !== 0xffff && (mask & ~1023) !== 0)) invalid();
+      const look = looks[reader.u16()]; const duck = reader.u8() / 255;
+      if (alive > 1 || (mask !== 0xffff && (mask & ~1023) !== 0) || look === undefined) invalid();
       let input = mask === 0xffff ? null : inputs.get(mask);
       if (input === undefined) {
         input = Object.freeze({
@@ -146,7 +172,7 @@ export async function decodeReplayBinary(buffer: ArrayBuffer): Promise<ReplayPay
         });
         inputs.set(mask, input);
       }
-      players.push({ ...identity, position, yaw, pitch, health, armor, alive: alive === 1, weapon, input });
+      players.push({ ...identity, position, yaw, pitch, health, armor, alive: alive === 1, weapon, input, ...look, duck });
     }
     const effectCount = reader.u16(); effectRecords += effectCount;
     if (effectCount > 512 || effectRecords > maximumEffectRecords) invalid();
@@ -165,7 +191,11 @@ export async function decodeReplayBinary(buffer: ArrayBuffer): Promise<ReplayPay
       if (radius !== null && (!Number.isFinite(radius) || radius < 0 || radius > 4096)) invalid();
       const start_tick = reader.u32(); const end_tick = reader.u32();
       if (start_tick > end_tick) invalid();
-      projectiles.push({ id, kind, owner_id, phase: (flags & 4) === 0 ? 'flying' : 'effect', start_tick, end_tick, position, active: Boolean(flags & 1), masks_vision: Boolean(flags & 2), radius });
+      const flameCount = reader.u8();
+      if (flameCount > maximumFlames) invalid();
+      const flame = [...previous];
+      const flames = Array.from({ length: flameCount }, () => reader.position(flame));
+      projectiles.push({ id, kind, owner_id, phase: (flags & 4) === 0 ? 'flying' : 'effect', start_tick, end_tick, position, active: Boolean(flags & 1), masks_vision: Boolean(flags & 2), radius, flames });
     }
     const hasBomb = reader.u8();
     if (hasBomb > 1) invalid();

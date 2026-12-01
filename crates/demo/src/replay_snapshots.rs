@@ -13,14 +13,14 @@ use demoparser::{
         variants::{PropColumn, VarVec},
     },
 };
-use vibe_cs_domain::ReplayInputState;
+use vibe_cs_domain::{ReplayInputState, ReplayPaint, ReplaySide};
 
 use crate::{
     DemoError, DemoResult, ParseCancellation,
     demoparser_backend::{parser_decode_error, parser_resource_policy_error},
 };
 
-const PROPERTIES: [&str; 15] = [
+const PROPERTIES: [&str; 21] = [
     "X",
     "Y",
     "Z",
@@ -36,13 +36,19 @@ const PROPERTIES: [&str; 15] = [
     "has_helmet",
     "active_weapon_name",
     "buttons",
+    "CCSPlayerController.m_nPawnCharacterDefIndex",
+    "duck_amount",
+    "item_def_idx",
+    "weapon_skin_id",
+    "weapon_paint_seed",
+    "weapon_float",
 ];
 
 #[derive(Debug)]
 pub(crate) struct PlayerSnapshot {
     pub steam_id: u64,
     pub tick: u64,
-    pub side: &'static str,
+    pub side: ReplaySide,
     pub position: [f64; 3],
     pub yaw: f64,
     pub pitch: f64,
@@ -55,6 +61,10 @@ pub(crate) struct PlayerSnapshot {
     pub has_helmet: bool,
     pub active_weapon_name: Option<String>,
     pub input: Option<ReplayInputState>,
+    pub character: Option<u16>,
+    pub duck: f32,
+    pub weapon_item: Option<u16>,
+    pub weapon_paint: Option<ReplayPaint>,
 }
 
 pub(crate) fn select_snapshot_ticks(bytes: &[u8], requested: &[u64]) -> DemoResult<Vec<u64>> {
@@ -169,10 +179,9 @@ pub(crate) fn read_player_snapshots(
                 continue;
             }
             let column = |property: usize| columns.get(&ids[property]);
-            let side = match integer_at(column(8), index) {
-                Some(2) => "T",
-                Some(3) => "CT",
-                _ => continue,
+            let Some(side) = integer_at(column(8), index).and_then(ReplaySide::from_team_num)
+            else {
+                continue;
             };
             let number = |property: usize| {
                 finite_at(column(property), index).map_err(|_| {
@@ -230,6 +239,17 @@ pub(crate) fn read_player_snapshots(
                 has_helmet: bool_at(column(12), index)?,
                 active_weapon_name,
                 input: unsigned_at(column(14), index).map(input_from_mask),
+                character: unsigned_at(column(15), index)
+                    .filter(|character| !matches!(character, 0 | 65_535))
+                    .and_then(|character| u16::try_from(character).ok()),
+                duck: duck_at(column(16), index).ok_or_else(|| {
+                    DemoError::Parse(format!(
+                        "duck amount is absent or outside 0..=1 for {steam_id} at tick {tick}"
+                    ))
+                })?,
+                weapon_item: unsigned_at(column(17), index)
+                    .and_then(|item| u16::try_from(item).ok()),
+                weapon_paint: paint_at(column(18), column(19), column(20), index),
             });
         }
     }
@@ -243,6 +263,33 @@ pub(crate) fn read_player_snapshots(
         ));
     }
     Ok(snapshots)
+}
+
+fn float_at(column: Option<&PropColumn>, index: usize) -> Option<f32> {
+    match column.and_then(|column| column.data.as_ref()) {
+        Some(VarVec::F32(values)) => values.get(index).copied().flatten(),
+        _ => None,
+    }
+}
+
+fn duck_at(column: Option<&PropColumn>, index: usize) -> Option<f32> {
+    float_at(column, index).filter(|duck| (0.0..=1.0).contains(duck))
+}
+
+/// A paint needs a non-zero kit and a finite wear; the seed attribute is
+/// already floored to an integer by the parser (0 when absent).
+fn paint_at(
+    kit: Option<&PropColumn>,
+    seed: Option<&PropColumn>,
+    wear: Option<&PropColumn>,
+    index: usize,
+) -> Option<ReplayPaint> {
+    let kit = unsigned_at(kit, index)
+        .filter(|kit| *kit != 0)
+        .and_then(|kit| u32::try_from(kit).ok())?;
+    let wear = float_at(wear, index).filter(|wear| (0.0..=1.0).contains(wear))?;
+    let seed = unsigned_at(seed, index).and_then(|seed| u32::try_from(seed).ok())?;
+    Some(ReplayPaint { kit, seed, wear })
 }
 
 pub(crate) fn input_from_mask(mask: u64) -> ReplayInputState {

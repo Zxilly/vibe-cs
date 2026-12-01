@@ -86,7 +86,7 @@ pub fn extract_round_replay(
         tick_rate,
     )?);
     let mut frames = parse_selected_ticks(&bytes, request, &requested_ticks, cancellation)?;
-    let mut flights = crate::replay_projectiles::read_projectiles(
+    let mut evidence = crate::replay_projectiles::read_projectiles(
         &bytes,
         &requested_ticks,
         &utility.events,
@@ -97,11 +97,11 @@ pub fn extract_round_replay(
         .map(|tick| vibe_cs_domain::ReplayFrame {
             tick: *tick,
             players: Vec::new(),
-            projectiles: flights.remove(tick).unwrap_or_default(),
+            projectiles: evidence.flights.remove(tick).unwrap_or_default(),
             bomb: None,
         })
         .collect::<Vec<_>>();
-    crate::replay::apply_replay_state(&mut utility_frames, &utility.events)?;
+    crate::replay::apply_replay_state(&mut utility_frames, &utility.events, &evidence.flames)?;
     for (frame, utility) in frames.iter_mut().zip(utility_frames) {
         frame.projectiles = utility.projectiles;
         frame.bomb = utility.bomb;
@@ -196,7 +196,7 @@ fn materialize_frames(
                 "selected-round replay contains an extra competitive player".to_owned(),
             ));
         };
-        if snapshot.side != player.side {
+        if snapshot.side.as_str() != player.side {
             return Err(DemoError::Parse(format!(
                 "selected-round replay side conflicts for {} at tick {}",
                 player.steam_id, snapshot.tick

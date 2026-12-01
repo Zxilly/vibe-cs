@@ -63,6 +63,11 @@ function player(
     alive,
     weapon: 'ak47',
     input: null,
+    side: team === 'CT' ? 'CT' : 'T',
+    character: team === 'CT' ? 5037 : 5036,
+    duck: 0,
+    weapon_item: 7,
+    weapon_paint: null,
   };
 }
 

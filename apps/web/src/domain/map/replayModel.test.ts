@@ -123,7 +123,7 @@ describe('frameIndexAtTick', () => {
 
 describe('replay presentation interpolation', () => {
   const player = { ...REPLAY_FRAMES[0]!.players[0]!, id: 'focus', position: [0, 0, 0] as [number, number, number], yaw: 179, pitch: 10, health: 100 };
-  const projectile = { id: 'projectile:1:2', owner_id: 'focus', kind: 'smoke', phase: 'flying' as const, start_tick: 0, end_tick: 15, position: [0, 0, 32] as [number, number, number], active: true, radius: null, masks_vision: false };
+  const projectile = { id: 'projectile:1:2', owner_id: 'focus', kind: 'smoke', phase: 'flying' as const, start_tick: 0, end_tick: 15, position: [0, 0, 32] as [number, number, number], active: true, radius: null, masks_vision: false, flames: [] };
   const frames: ReplayFrameRecord[] = [
     { tick: 0, players: [player], projectiles: [projectile], bomb: null },
     { tick: 16, players: [{ ...player, position: [16, 32, 48], yaw: -179, pitch: 30, health: 40 }], projectiles: [{ ...projectile, position: [16, 0, 48], active: false }], bomb: null },
@@ -146,6 +146,19 @@ describe('replay presentation interpolation', () => {
     expect(interpolateReplayFrame(changed, 8, 64)?.players).toBe(changed[0]?.players);
     expect(interpolateReplayFrame(changed, 32, 64)?.projectiles).toEqual([]);
     expect(interpolateReplayFrame(frames, 16, 64)?.projectiles).toEqual([]);
+  });
+  it('lerps the crouch amount but keeps the look and inferno flames of the earlier sample', () => {
+    const inferno = { ...projectile, id: 'effect:inferno:id:9:0', kind: 'inferno', phase: 'effect' as const, end_tick: 400, flames: [[1, 2, 3]] as [number, number, number][] };
+    const crouching: ReplayFrameRecord[] = [
+      { tick: 0, players: [{ ...player, duck: 0, weapon_item: 7, weapon_paint: { kit: 724, seed: 3, wear: 0.1 } }], projectiles: [inferno], bomb: null },
+      { tick: 16, players: [{ ...player, duck: 1, weapon_item: 9, weapon_paint: null }], projectiles: [{ ...inferno, flames: [[1, 2, 3], [4, 5, 6]] }], bomb: null },
+    ];
+    const frame = interpolateReplayFrame(crouching, 4, 64)!;
+    expect(frame.players[0]).toMatchObject({ duck: 0.25, weapon_item: 7, weapon_paint: { kit: 724, seed: 3, wear: 0.1 } });
+    expect(frame.projectiles[0]?.flames).toEqual([[1, 2, 3]]);
+    expect(interpolateReplayFrame(crouching, 16, 64)?.players[0]?.duck).toBe(1);
+    const dead = structuredClone(crouching); dead[1]!.players[0]!.alive = false;
+    expect(interpolateReplayFrame(dead, 8, 64)?.players[0]?.duck).toBe(0);
   });
   it('builds projectile trails from their own identities rather than their owners', () => {
     const trails = projectileTrails(frames, 16, 64);

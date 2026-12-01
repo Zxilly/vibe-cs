@@ -488,6 +488,10 @@ fn frames_are_valid(frames: &[ReplayFrame]) -> bool {
                 || player.weapon.len() > MAXIMUM_TEXT_BYTES
                 || !player.yaw.is_finite()
                 || !player.pitch.is_finite()
+                || !(0.0..=1.0).contains(&player.duck)
+                || player
+                    .weapon_paint
+                    .is_some_and(|paint| paint.kit == 0 || !(0.0..=1.0).contains(&paint.wear))
         }) || frame.projectiles.iter().any(|effect| {
             !valid_coordinates(effect.position)
                 || effect.kind.len() > MAXIMUM_TEXT_BYTES
@@ -500,6 +504,8 @@ fn frames_are_valid(frames: &[ReplayFrame]) -> bool {
                 || effect
                     .radius
                     .is_some_and(|radius| !radius.is_finite() || !(0.0..=4096.0).contains(&radius))
+                || effect.flames.len() > vibe_cs_domain::REPLAY_MAX_FLAMES
+                || !effect.flames.iter().copied().all(valid_coordinates)
         }) || frame.bomb.as_ref().is_some_and(|bomb| {
             !valid_coordinates(bomb.position)
                 || bomb.state.len() > MAXIMUM_TEXT_BYTES
@@ -525,7 +531,7 @@ fn normalized_sha256(value: Option<&str>) -> Option<String> {
 }
 
 fn cache_key(content_sha256: &str, analysis_sha256: &str) -> String {
-    hex_digest(format!("replay-cache-v3\0{content_sha256}\0{analysis_sha256}").as_bytes())
+    hex_digest(format!("replay-cache-v4\0{content_sha256}\0{analysis_sha256}").as_bytes())
 }
 
 fn analysis_digest(analysis: &MatchAnalysis) -> Result<String, DomainError> {
@@ -666,6 +672,11 @@ mod tests {
                 alive: true,
                 weapon: "ak47".to_owned(),
                 input: None,
+                side: Some(vibe_cs_domain::ReplaySide::T),
+                character: None,
+                duck: 0.0,
+                weapon_item: None,
+                weapon_paint: None,
             }],
             projectiles: Vec::new(),
             bomb: None,
@@ -744,6 +755,7 @@ mod tests {
             active: true,
             radius: Some(144.0),
             masks_vision: true,
+            flames: Vec::new(),
         };
         let mut remaining = MAXIMUM_EFFECT_RECORDS + 1;
         let mut replay_frames = Vec::new();

@@ -4,7 +4,7 @@ import { decodeReplayBinary } from '../data/replayBinary';
 import { mockReplayBinary } from './mockReplay';
 
 describe('browser replay fixture', () => {
-  it('uses the production v2 reader, base 16-tick and highlight 8-tick samples', async () => {
+  it('uses the production v3 reader, base 16-tick and highlight 8-tick samples', async () => {
     const replay = await decodeReplayBinary(await mockReplayBinary({
       tick_rate: 64,
       rounds: [{ number: 1, start_tick: 0, end_tick: 1024 }],
@@ -17,5 +17,17 @@ describe('browser replay fixture', () => {
     expect(replay.frames.every((frame) => frame.players.length === 10 && frame.players.every((player) => Number.isFinite(player.pitch)))).toBe(true);
     expect(replay.frames.some((frame) => frame.projectiles.some((projectile) => projectile.phase === 'flying'))).toBe(true);
     expect(replay.frames.some((frame) => frame.projectiles.some((projectile) => projectile.phase === 'effect'))).toBe(true);
+    const players = replay.frames.flatMap((frame) => frame.players);
+    expect(new Set(players.map((player) => `${player.side}/${player.character}`))).toEqual(new Set(['T/5036', 'CT/5037']));
+    expect(players.every((player) => player.weapon_paint !== null && [7, 9].includes(player.weapon_item!))).toBe(true);
+    expect(players.some((player) => player.duck > 0 && player.duck < 1)).toBe(true);
+    const flames = replay.frames.flatMap((frame) => frame.projectiles.filter((projectile) => projectile.kind === 'inferno').map((projectile) => projectile.flames.length));
+    expect(Math.min(...flames)).toBeGreaterThan(0);
+    expect(Math.max(...flames)).toBeGreaterThan(1);
+    const kinds = new Set(replay.frames.flatMap((frame) => frame.projectiles.filter((projectile) => projectile.phase === 'effect').map((projectile) => projectile.kind)));
+    expect(kinds).toEqual(new Set(['smoke', 'inferno', 'he', 'flash', 'decoy']));
+    // A frame at the detonation samples a burst shorter than the 16-tick cadence.
+    const he = replay.frames.find((frame) => frame.projectiles.some((projectile) => projectile.kind === 'he'));
+    expect(he?.tick).toBe(he?.projectiles.find((projectile) => projectile.kind === 'he')?.start_tick);
   });
 });

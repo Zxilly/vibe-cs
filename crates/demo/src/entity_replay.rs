@@ -3,7 +3,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use source2_demo::prelude::{Context, Entity, EntityField, FieldValue};
-use vibe_cs_domain::{ReplayFrame, ReplayInputState, ReplayPlayer, RoundSummary, TimelineEvent};
+use vibe_cs_domain::{
+    ReplayFrame, ReplayInputState, ReplayPlayer, ReplaySide, RoundSummary, TimelineEvent,
+};
 
 const CELL_WIDTH: f64 = 512.0;
 const MAX_COORDINATE: f64 = 16_384.0;
@@ -222,9 +224,9 @@ fn snapshot_player(
     let pawn_team = field(&pawn_fields, &["m_iTeamNum"], &[".m_iTeamNum"])
         .and_then(unsigned)
         .and_then(team_side);
-    let team = match (controller_team, pawn_team) {
+    let side = match (controller_team, pawn_team) {
         (Some(controller), Some(pawn)) if controller != pawn => return None,
-        (Some(team), _) | (_, Some(team)) => team.to_owned(),
+        (Some(side), _) | (_, Some(side)) => side,
         (None, None) => return None,
     };
     let id = steam_id.to_string();
@@ -239,10 +241,32 @@ fn snapshot_player(
     .unwrap_or(&id)
     .to_owned();
 
+    let character = field(
+        &controller_fields,
+        &["m_nPawnCharacterDefIndex"],
+        &[".m_nPawnCharacterDefIndex"],
+    )
+    .and_then(unsigned)
+    .filter(|character| !matches!(character, 0 | 65_535))
+    .and_then(|character| u16::try_from(character).ok());
+    #[allow(
+        clippy::cast_possible_truncation,
+        reason = "the duck amount is a networked f32 bounded to 0..=1"
+    )]
+    let duck = field(&pawn_fields, &[], &[".m_flDuckAmount"])
+        .and_then(float)
+        .filter(|duck| (0.0..=1.0).contains(duck))
+        .map_or(0.0, |duck| duck as f32);
+    let weapon_item = weapon_fields
+        .as_deref()
+        .and_then(|fields| field(fields, &[], &[".m_iItemDefinitionIndex"]))
+        .and_then(unsigned)
+        .and_then(|item| u16::try_from(item).ok());
+
     Some(ReplayPlayer {
         id,
         name,
-        team,
+        team: side.as_str().to_owned(),
         position,
         yaw,
         pitch,
@@ -251,6 +275,12 @@ fn snapshot_player(
         alive,
         weapon: weapon.unwrap_or_default(),
         input: pawn_input(&pawn_fields, weapon_fields.as_deref()),
+        side: Some(side),
+        character,
+        duck,
+        weapon_item,
+        // The heat map, the only reader of embedded frames, needs no paint.
+        weapon_paint: None,
     })
 }
 
@@ -440,12 +470,10 @@ fn string(value: &FieldValue) -> Option<&str> {
     }
 }
 
-fn team_side(value: u64) -> Option<&'static str> {
-    match value {
-        2 => Some("T"),
-        3 => Some("CT"),
-        _ => None,
-    }
+fn team_side(value: u64) -> Option<ReplaySide> {
+    i64::try_from(value)
+        .ok()
+        .and_then(ReplaySide::from_team_num)
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -608,6 +636,11 @@ mod tests {
                 alive: true,
                 weapon: "CWeaponAK47".to_owned(),
                 input: None,
+                side: Some(vibe_cs_domain::ReplaySide::T),
+                character: Some(5036),
+                duck: 0.0,
+                weapon_item: Some(7),
+                weapon_paint: None,
             }],
             projectiles: Vec::new(),
             bomb: None,

@@ -6,7 +6,7 @@ import { describe, expect, it } from 'vitest';
 import { crc32 } from './compressedBinary';
 import { decodeReplayBinary } from './replayBinary';
 
-const fixture = (): ArrayBuffer => Uint8Array.from(readFileSync(new URL('./test/fixtures/replay-v2.bin', import.meta.url))).buffer;
+const fixture = (): ArrayBuffer => Uint8Array.from(readFileSync(new URL('./test/fixtures/replay-v3.bin', import.meta.url))).buffer;
 
 function rewrite(mutate: (payload: Uint8Array) => void): ArrayBuffer {
   const bytes = new Uint8Array(fixture());
@@ -26,7 +26,19 @@ function stringTableOffset(payload: Uint8Array): number {
   return fidelity + 4 + view.getUint32(fidelity, true);
 }
 
-describe('ARPL v2 replay', () => {
+function u16At(payload: Uint8Array, offset: number): number {
+  return new DataView(payload.buffer, payload.byteOffset, payload.byteLength).getUint16(offset, true);
+}
+
+/** Offset of the look palette: after the string table and the roster. */
+function lookPaletteOffset(payload: Uint8Array): number {
+  let offset = stringTableOffset(payload);
+  const strings = u16At(payload, offset); offset += 2;
+  for (let index = 0; index < strings; index += 1) offset += 2 + u16At(payload, offset);
+  return offset + 2 + u16At(payload, offset) * 5;
+}
+
+describe('ARPL v3 replay', () => {
   it('shares immutable input combinations without sharing mutable player poses', async () => {
     const replay = await decodeReplayBinary(fixture());
     const first = replay.frames[0]!.players[0]!;
@@ -49,6 +61,40 @@ describe('ARPL v2 replay', () => {
     expect(replay.frames[2]?.bomb).toEqual({ position: [4, 5, 0], state: 'planted', carrier_id: null });
   });
 
+  it('decodes per-sample side, agent, crouch, active weapon and paint through the shared look palette', async () => {
+    const replay = await decodeReplayBinary(fixture());
+    const [first, second, third] = replay.frames.map((frame) => frame.players);
+    expect(first?.[0]).toMatchObject({ side: 'T', character: 5036, duck: 0, weapon_item: 7, weapon_paint: { kit: 724, seed: 512, wear: 0.125 } });
+    expect(first?.[1]).toMatchObject({ id: '76561198000000002', team: 'B', side: 'CT', character: 5037, duck: 1, weapon_item: 43, weapon_paint: null });
+    expect(second?.[0]?.duck).toBeCloseTo(0.5, 2);
+    expect(second?.[1]).toMatchObject({ side: 'CT', character: null });
+    expect(third?.[0]?.duck).toBe(1);
+    expect(third?.[1]).toMatchObject({ alive: false, side: null, weapon_item: null, weapon_paint: null });
+    expect(first?.[0]?.weapon_paint).toBe(third?.[0]?.weapon_paint);
+    expect(Object.isFrozen(first?.[0]?.weapon_paint)).toBe(true);
+  });
+
+  it('decodes inferno flames at their recorded positions and leaves other projectiles without flames', async () => {
+    const replay = await decodeReplayBinary(fixture());
+    expect(replay.frames[0]?.projectiles.every((projectile) => projectile.flames.length === 0)).toBe(true);
+    const inferno = (frame: number) => replay.frames[frame]?.projectiles.find((projectile) => projectile.kind === 'inferno');
+    expect(inferno(1)).toMatchObject({ id: 'effect:inferno:id:109:16', phase: 'effect', position: [-200, 300, -40], radius: 150, flames: [[-210, 290.5, -40], [-180.25, 310, -38]] });
+    expect(inferno(2)?.flames).toEqual([[-210, 290.5, -40], [-180.25, 310, -38], [-195, 330, -39.5]]);
+    expect(replay.frames[1]?.projectiles.find((projectile) => projectile.kind === 'smoke')?.flames).toEqual([]);
+  });
+
+  it('rejects a look palette entry with an unknown side, a zero paint kit or an out-of-range wear', async () => {
+    const side = rewrite((payload) => { payload[lookPaletteOffset(payload) + 2] = 3; });
+    await expect(decodeReplayBinary(side)).rejects.toThrow();
+    // The first look is the painted AK: side u8, character u16, item u16, painted u8, kit u32, seed u32, wear f32.
+    const kit = rewrite((payload) => new DataView(payload.buffer).setUint32(lookPaletteOffset(payload) + 2 + 6, 0, true));
+    await expect(decodeReplayBinary(kit)).rejects.toThrow();
+    const wear = rewrite((payload) => new DataView(payload.buffer).setFloat32(lookPaletteOffset(payload) + 2 + 14, 1.5, true));
+    await expect(decodeReplayBinary(wear)).rejects.toThrow();
+    const count = rewrite((payload) => new DataView(payload.buffer).setUint16(lookPaletteOffset(payload), 0, true));
+    await expect(decodeReplayBinary(count)).rejects.toThrow();
+  });
+
   it('rejects old versions and every truncated prefix instead of returning a partial replay', async () => {
     const bytes = fixture();
     for (let length = 0; length < bytes.byteLength; length += 1) await expect(decodeReplayBinary(bytes.slice(0, length))).rejects.toThrow();
@@ -67,8 +113,8 @@ describe('ARPL v2 replay', () => {
     await expect(decodeReplayBinary(badTable)).rejects.toThrow();
   });
 
-  it.runIf(process.env.VIBE_REPLAY_V2_BIN !== undefined)('decodes the real dense demo and keeps all measured records', async () => {
-    const bytes = Uint8Array.from(readFileSync(process.env.VIBE_REPLAY_V2_BIN!));
+  it.runIf(process.env.VIBE_REPLAY_V3_BIN !== undefined)('decodes the real dense demo and keeps all measured records', async () => {
+    const bytes = Uint8Array.from(readFileSync(process.env.VIBE_REPLAY_V3_BIN!));
     const replay = await decodeReplayBinary(bytes.buffer);
     expect(replay.frames.length).toBeGreaterThan(10_000);
     expect(replay.frames.reduce((total, frame) => total + frame.players.length, 0)).toBeGreaterThan(100_000);
@@ -81,5 +127,13 @@ describe('ARPL v2 replay', () => {
     expect(replay.frames.some((frame) => frame.players.some((player) => Math.abs(player.pitch) > 1))).toBe(true);
     expect(replay.frames.some((frame) => frame.projectiles.some((projectile) => projectile.phase === 'flying'))).toBe(true);
     expect(replay.frames.some((frame) => frame.projectiles.some((projectile) => projectile.phase === 'effect' && projectile.kind === 'smoke' && projectile.radius !== null))).toBe(true);
+    expect(replay.frames.some((frame) => frame.projectiles.some((projectile) => projectile.kind === 'inferno' && projectile.flames.length > 0))).toBe(true);
+    const players = replay.frames.flatMap((frame) => frame.players);
+    const looks = new Set(players.map((player) => `${player.side}/${player.character}`));
+    expect(looks.has('T/5036') && looks.has('CT/5037')).toBe(true);
+    expect(players.some((player) => player.duck > 0 && player.duck < 1)).toBe(true);
+    const paints = new Set(players.flatMap((player) => player.weapon_paint === null ? [] : [`${player.weapon_item}:${player.weapon_paint.kit}`]));
+    console.info(`Real replay looks: ${[...looks].join(' ')}; distinct (item, kit): ${paints.size}`);
+    expect(paints.size).toBeGreaterThan(0);
   });
 });

@@ -5,6 +5,7 @@ use vibe_cs_domain::{
 };
 
 use crate::entity_replay::{embedded_entity_replay, entity_replay_unavailable_reason};
+use crate::replay_projectiles::InfernoFlames;
 use crate::{DemoError, DemoResult};
 
 const MAXIMUM_REPLAY_EFFECTS_PER_FRAME: usize = 512;
@@ -38,6 +39,8 @@ struct EffectInterval {
     end_tick: u64,
     radius: Option<f64>,
     masks_vision: bool,
+    /// Entity index of the effect's networked entity (`CInferno` for fire).
+    entity: Option<u64>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -52,9 +55,10 @@ enum EffectSignal {
 pub(crate) fn apply_replay_state(
     frames: &mut [ReplayFrame],
     events: &[TimelineEvent],
+    inferno_flames: &InfernoFlames,
 ) -> DemoResult<()> {
     frames.sort_by_key(|frame| frame.tick);
-    apply_projectile_lifecycles(frames, events)?;
+    apply_projectile_lifecycles(frames, events, inferno_flames)?;
     apply_bomb_state(frames, events);
     Ok(())
 }
@@ -62,6 +66,7 @@ pub(crate) fn apply_replay_state(
 fn apply_projectile_lifecycles(
     frames: &mut [ReplayFrame],
     events: &[TimelineEvent],
+    inferno_flames: &InfernoFlames,
 ) -> DemoResult<()> {
     let mut intervals = effect_intervals(events);
     intervals.sort_by_key(|effect| effect.start_tick);
@@ -87,9 +92,9 @@ fn apply_projectile_lifecycles(
             "replay_effect_records",
             MAXIMUM_REPLAY_EFFECT_RECORDS,
         )?;
-        frame
-            .projectiles
-            .extend(active.iter().map(|effect| ReplayProjectile {
+        let tick = frame.tick;
+        frame.projectiles.extend(active.iter().map(|effect| {
+            ReplayProjectile {
                 id: effect.id.clone(),
                 owner_id: effect.owner_id.clone(),
                 phase: vibe_cs_domain::ReplayProjectilePhase::Effect,
@@ -104,7 +109,15 @@ fn apply_projectile_lifecycles(
                     _ => None,
                 }),
                 masks_vision: effect.masks_vision,
-            }));
+                flames: match (effect.kind.as_str(), effect.entity) {
+                    ("inferno", Some(entity)) => inferno_flames
+                        .get(&(tick, entity))
+                        .cloned()
+                        .unwrap_or_default(),
+                    _ => Vec::new(),
+                },
+            }
+        }));
         frame.projectiles.sort_by(|left, right| {
             left.kind
                 .cmp(&right.kind)
@@ -159,6 +172,7 @@ fn effect_intervals(events: &[TimelineEvent]) -> Vec<EffectInterval> {
                         end_tick: event.tick.saturating_sub(1).max(start.tick),
                         radius: effect_radius(start),
                         masks_vision: kind == "smoke",
+                        entity: detail_entity(start),
                     });
                 }
                 if starts.is_empty() {
@@ -181,6 +195,7 @@ fn effect_intervals(events: &[TimelineEvent]) -> Vec<EffectInterval> {
                         end_tick: event.tick.saturating_add(window_ticks),
                         radius: effect_radius(event),
                         masks_vision: false,
+                        entity: detail_entity(event),
                     });
                 }
             }
@@ -195,6 +210,7 @@ fn effect_intervals(events: &[TimelineEvent]) -> Vec<EffectInterval> {
                         end_tick: event.tick,
                         radius: effect_radius(event),
                         masks_vision: false,
+                        entity: detail_entity(event),
                     });
                 }
             }
@@ -222,10 +238,18 @@ fn drain_pending_effects(
                     end_tick: start.tick,
                     radius: effect_radius(start),
                     masks_vision: false,
+                    entity: detail_entity(start),
                 });
             }
         }
     }
+}
+
+fn detail_entity(event: &TimelineEvent) -> Option<u64> {
+    let value = event.detail.get("entityid")?;
+    value
+        .as_u64()
+        .or_else(|| value.as_str().and_then(|value| value.parse().ok()))
 }
 
 fn effect_radius(event: &TimelineEvent) -> Option<f64> {
@@ -750,6 +774,13 @@ mod tests {
     use crate::entity_replay::attach_entity_replay;
 
     fn utility_frames(events: &[TimelineEvent]) -> DemoResult<Vec<ReplayFrame>> {
+        utility_frames_with_flames(events, &InfernoFlames::new())
+    }
+
+    fn utility_frames_with_flames(
+        events: &[TimelineEvent],
+        inferno_flames: &InfernoFlames,
+    ) -> DemoResult<Vec<ReplayFrame>> {
         let ticks = events
             .iter()
             .map(|event| event.tick)
@@ -763,7 +794,7 @@ mod tests {
                 bomb: None,
             })
             .collect::<Vec<_>>();
-        apply_replay_state(&mut frames, events)?;
+        apply_replay_state(&mut frames, events, inferno_flames)?;
         Ok(frames)
     }
 
@@ -1062,6 +1093,11 @@ mod tests {
                     alive: true,
                     weapon: "CWeaponAK47".to_owned(),
                     input: None,
+                    side: Some(vibe_cs_domain::ReplaySide::T),
+                    character: Some(5036),
+                    duck: 0.0,
+                    weapon_item: Some(7),
+                    weapon_paint: None,
                 }],
                 projectiles: Vec::new(),
                 bomb: None,
@@ -1119,6 +1155,42 @@ mod tests {
         assert_eq!(
             frames[3].projectiles,
             [] as [vibe_cs_domain::ReplayProjectile; 0]
+        );
+    }
+
+    #[test]
+    fn inferno_effects_carry_the_burning_flames_of_their_entity_at_each_frame_tick() {
+        let position = [4.0, 5.0, 6.0];
+        let mut start = named_grenade("inferno_startburn", 10, position);
+        start.detail = json!({"entityid": 109});
+        let mut expire = named_grenade("inferno_expire", 30, position);
+        expire.detail = json!({"entityid": 109});
+        let mut smoke = named_grenade("smokegrenade_detonate", 20, position);
+        smoke.detail = json!({"entityid": 109});
+        let burning = InfernoFlames::from([
+            ((10, 109), vec![[1.0, 2.0, 3.0]]),
+            ((20, 109), vec![[1.0, 2.0, 3.0], [9.0, 8.0, 7.0]]),
+            ((20, 110), vec![[0.0; 3]]),
+        ]);
+        let frames = utility_frames_with_flames(&[start, smoke, expire], &burning).unwrap();
+        let inferno = |frame: &ReplayFrame| {
+            frame
+                .projectiles
+                .iter()
+                .find(|effect| effect.kind == "inferno")
+                .map(|effect| effect.flames.clone())
+        };
+        assert_eq!(inferno(&frames[0]), Some(vec![[1.0, 2.0, 3.0]]));
+        assert_eq!(
+            inferno(&frames[1]),
+            Some(vec![[1.0, 2.0, 3.0], [9.0, 8.0, 7.0]])
+        );
+        assert!(
+            frames[1]
+                .projectiles
+                .iter()
+                .filter(|effect| effect.kind != "inferno")
+                .all(|effect| effect.flames.is_empty())
         );
     }
 

@@ -225,6 +225,8 @@ export type { LlmReviewResult } from './generated/LlmReviewResult';
 /* ── replay, heat points, radar ───────────────────────────────────────────── */
 
 export type { ReplayInputState } from './generated/ReplayInputState';
+export type { ReplayPaint } from './generated/ReplayPaint';
+export type { ReplaySide } from './generated/ReplaySide';
 export type { ReplayPlayer as ReplayPlayerRecord } from './generated/ReplayPlayer';
 export type { ReplayProjectile as ReplayProjectileRecord } from './generated/ReplayProjectile';
 export type { ReplayBomb as ReplayBombRecord } from './generated/ReplayBomb';

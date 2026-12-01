@@ -156,8 +156,9 @@ export function frameAtTick(
   return index < 0 ? null : (frames[index] ?? null);
 }
 
-/** Presentation-only interpolation; discrete health/life/input remain at the
- * preceding observed sample. Do not interpolate respawns or teleport gaps. */
+/** Presentation-only interpolation of position, view angles and crouch amount;
+ * discrete health/life/input/look and inferno flames remain at the preceding
+ * observed sample. Do not interpolate respawns or teleport gaps. */
 export function interpolateReplayFrame(frames: readonly ReplayFrameRecord[], tick: number, tickRate: number): ReplayFrameRecord | null {
   const index = frameIndexAtTick(frames, tick);
   const current = frames[index];
@@ -180,7 +181,13 @@ export function interpolateReplayFrame(frames: readonly ReplayFrameRecord[], tic
       const following = nextPlayers.get(player.id);
       if (following === undefined || following.alive !== player.alive || !player.alive
         || Math.hypot(...player.position.map((value, axis) => following.position[axis]! - value)) > 512) return player;
-      return { ...player, position: point(player.position, following.position), yaw: angle(player.yaw, following.yaw), pitch: angle(player.pitch, following.pitch) };
+      return {
+        ...player,
+        position: point(player.position, following.position),
+        yaw: angle(player.yaw, following.yaw),
+        pitch: angle(player.pitch, following.pitch),
+        duck: player.duck + (following.duck - player.duck) * amount,
+      };
     }),
     projectiles: projectiles.map((projectile) => {
       const following = nextProjectiles.get(projectile.id);

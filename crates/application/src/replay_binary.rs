@@ -1,5 +1,8 @@
-//! ARPL v2, the only whole-replay wire: shared identities/strings and a bounded
-//! zlib payload. Coordinates use 1/16-unit deltas; angles use 1/128 degree.
+//! ARPL v3, the only whole-replay wire: shared identities/strings, a palette of
+//! player looks (side, character, active weapon item and paint) and a bounded
+//! zlib payload. Coordinates use 1/16-unit deltas; angles use 1/128 degree;
+//! the crouch amount uses 1/255 steps. Inferno flames are deltas chained from
+//! their effect position.
 use std::{
     collections::{HashMap, HashSet},
     io::Write,
@@ -8,8 +11,8 @@ use std::{
 use axum::http::StatusCode;
 use flate2::{Compression, write::ZlibEncoder};
 use vibe_cs_domain::{
-    REPLAY_MAX_EFFECT_RECORDS, REPLAY_MAX_FRAMES, REPLAY_MAX_PLAYER_RECORDS, ReplayInputState,
-    ReplayPlayer, ReplayProjectilePhase,
+    REPLAY_MAX_EFFECT_RECORDS, REPLAY_MAX_FLAMES, REPLAY_MAX_FRAMES, REPLAY_MAX_PLAYER_RECORDS,
+    ReplayInputState, ReplayPaint, ReplayPlayer, ReplayProjectilePhase, ReplaySide,
 };
 
 use crate::{ApiError, ApiResult, ReplayPayload};
@@ -17,6 +20,7 @@ use crate::{ApiError, ApiResult, ReplayPayload};
 const MAX_BYTES: usize = 128 * 1024 * 1024;
 const MAX_TEXT: usize = 512;
 const MAX_STRINGS: usize = 16_384;
+const MAX_LOOKS: usize = 16_384;
 
 fn invalid(message: &str) -> ApiError {
     ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "invalid_replay", message)
@@ -137,6 +141,64 @@ impl<'a> Strings<'a> {
     }
 }
 
+/// Per-sample player appearance that repeats across most records.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct Look {
+    side: Option<ReplaySide>,
+    character: Option<u16>,
+    weapon_item: Option<u16>,
+    paint: Option<(u32, u32, u32)>,
+}
+
+impl Look {
+    fn of(player: &ReplayPlayer) -> ApiResult<Self> {
+        if !(0.0..=1.0).contains(&player.duck) {
+            return Err(invalid("replay crouch amount is outside 0..=1"));
+        }
+        let paint = player
+            .weapon_paint
+            .map(|ReplayPaint { kit, seed, wear }| {
+                if kit == 0 || !(0.0..=1.0).contains(&wear) {
+                    return Err(invalid("replay weapon paint is invalid"));
+                }
+                Ok((kit, seed, wear.to_bits()))
+            })
+            .transpose()?;
+        Ok(Self {
+            side: player.side,
+            character: player.character,
+            weapon_item: player.weapon_item,
+            paint,
+        })
+    }
+
+    fn write(self, writer: &mut Writer) -> ApiResult<()> {
+        writer.u8(match self.side {
+            None => 0,
+            Some(ReplaySide::T) => 1,
+            Some(ReplaySide::Ct) => 2,
+        })?;
+        writer.u16(self.character.unwrap_or(u16::MAX))?;
+        writer.u16(self.weapon_item.unwrap_or(u16::MAX))?;
+        writer.u8(u8::from(self.paint.is_some()))?;
+        if let Some((kit, seed, wear)) = self.paint {
+            writer.push(&kit.to_le_bytes())?;
+            writer.push(&seed.to_le_bytes())?;
+            writer.push(&wear.to_le_bytes())?;
+        }
+        Ok(())
+    }
+}
+
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "the crouch amount is validated to 0..=1 before 1/255 quantization"
+)]
+fn duck_step(duck: f32) -> u8 {
+    (duck * 255.0).round() as u8
+}
+
 fn input_mask(input: Option<ReplayInputState>) -> u16 {
     input.map_or(u16::MAX, |input| {
         u16::from(input.forward)
@@ -166,6 +228,8 @@ pub(crate) fn encode_binary_replay(payload: &ReplayPayload) -> ApiResult<Vec<u8>
     let mut roster = Vec::<&ReplayPlayer>::new();
     let mut identities = HashMap::<&str, usize>::new();
     let mut strings = Strings::new();
+    let mut looks = Vec::<Look>::new();
+    let mut look_indices = HashMap::<Look, u16>::new();
     let (mut players, mut effects, mut last_tick) = (0, 0, None);
     for frame in &payload.frames {
         if last_tick.is_some_and(|tick| frame.tick <= tick)
@@ -199,10 +263,23 @@ pub(crate) fn encode_binary_replay(payload: &ReplayPayload) -> ApiResult<Vec<u8>
                 roster.push(player);
             }
             strings.add(&player.weapon)?;
+            let look = Look::of(player)?;
+            if let std::collections::hash_map::Entry::Vacant(entry) = look_indices.entry(look) {
+                if looks.len() == MAX_LOOKS {
+                    return Err(invalid("replay look palette exceeds its bound"));
+                }
+                entry.insert(
+                    u16::try_from(looks.len()).map_err(|_| invalid("look index overflow"))?,
+                );
+                looks.push(look);
+            }
         }
         let mut unique = HashSet::new();
         for effect in &frame.projectiles {
-            if !unique.insert(&effect.id) || effect.start_tick > effect.end_tick {
+            if !unique.insert(&effect.id)
+                || effect.start_tick > effect.end_tick
+                || effect.flames.len() > REPLAY_MAX_FLAMES
+            {
                 return Err(invalid(
                     "replay projectile identities or lifetime are invalid",
                 ));
@@ -234,6 +311,10 @@ pub(crate) fn encode_binary_replay(payload: &ReplayPayload) -> ApiResult<Vec<u8>
         writer.u16(strings.index(&player.name))?;
         writer.u8(u8::from(player.team == "B"))?;
     }
+    writer.u16(u16::try_from(looks.len()).map_err(|_| invalid("look palette overflow"))?)?;
+    for look in &looks {
+        look.write(&mut writer)?;
+    }
     writer.count(payload.frames.len())?;
     let mut player_positions = vec![[0; 3]; roster.len()];
     let mut projectile_positions = HashMap::<u16, [i32; 3]>::new();
@@ -255,6 +336,8 @@ pub(crate) fn encode_binary_replay(payload: &ReplayPayload) -> ApiResult<Vec<u8>
             writer.u8(u8::from(player.alive))?;
             writer.u16(strings.index(&player.weapon))?;
             writer.u16(input_mask(player.input))?;
+            writer.u16(look_indices[&Look::of(player)?])?;
+            writer.u8(duck_step(player.duck))?;
         }
         writer.u16(
             u16::try_from(frame.projectiles.len())
@@ -286,6 +369,12 @@ pub(crate) fn encode_binary_replay(payload: &ReplayPayload) -> ApiResult<Vec<u8>
             writer.push(&radius.to_le_bytes())?;
             writer.tick(projectile.start_tick)?;
             writer.tick(projectile.end_tick)?;
+            writer.u8(u8::try_from(projectile.flames.len())
+                .map_err(|_| invalid("flame count overflow"))?)?;
+            let mut flame = projectile_positions[&id];
+            for position in &projectile.flames {
+                writer.position(*position, &mut flame)?;
+            }
         }
         writer.u8(u8::from(frame.bomb.is_some()))?;
         if let Some(bomb) = &frame.bomb {
@@ -294,7 +383,7 @@ pub(crate) fn encode_binary_replay(payload: &ReplayPayload) -> ApiResult<Vec<u8>
             writer.u16(strings.optional_index(bomb.carrier_id.as_deref()))?;
         }
     }
-    let mut header = b"ARPL\x02\0\x01\0".to_vec();
+    let mut header = b"ARPL\x03\0\x01\0".to_vec();
     header.extend_from_slice(
         &u32::try_from(writer.bytes.len())
             .map_err(|_| invalid("replay payload overflow"))?
@@ -350,6 +439,33 @@ mod tests {
                 fire: true,
                 ..ReplayInputState::default()
             }),
+            side: Some(ReplaySide::T),
+            character: Some(5036),
+            duck: 0.0,
+            weapon_item: Some(7),
+            weapon_paint: Some(ReplayPaint {
+                kit: 724,
+                seed: 512,
+                wear: 0.125,
+            }),
+        };
+        let mut other = ReplayPlayer {
+            id: "76561198000000002".to_owned(),
+            name: "Other".to_owned(),
+            team: "B".to_owned(),
+            position: [500.0, -250.0, 0.0],
+            yaw: 0.0,
+            pitch: 0.0,
+            health: 100,
+            armor: 0,
+            alive: true,
+            weapon: "flashbang".to_owned(),
+            input: None,
+            side: Some(ReplaySide::Ct),
+            character: Some(5037),
+            duck: 1.0,
+            weapon_item: Some(43),
+            weapon_paint: None,
         };
         let flight = ReplayProjectile {
             id: "projectile:42:3".to_owned(),
@@ -362,6 +478,7 @@ mod tests {
             active: true,
             radius: None,
             masks_vision: false,
+            flames: Vec::new(),
         };
         let effect = ReplayProjectile {
             id: "effect:smoke:id:42:16".to_owned(),
@@ -373,15 +490,28 @@ mod tests {
             masks_vision: true,
             ..flight.clone()
         };
+        let mut inferno = ReplayProjectile {
+            id: "effect:inferno:id:109:16".to_owned(),
+            kind: "inferno".to_owned(),
+            phase: ReplayProjectilePhase::Effect,
+            start_tick: 16,
+            end_tick: 400,
+            position: [-200.0, 300.0, -40.0],
+            radius: Some(150.0),
+            flames: vec![[-210.0, 290.5, -40.0], [-180.25, 310.0, -38.0]],
+            ..flight.clone()
+        };
         let mut frames = vec![ReplayFrame {
             tick: 8,
-            players: vec![player.clone()],
+            players: vec![player.clone(), other.clone()],
             projectiles: vec![flight],
             bomb: None,
         }];
         player.position = [-999.9375, 65.0, 31.9375];
         player.yaw = -179.0;
         player.pitch = 45.0;
+        player.duck = 0.5;
+        other.character = None;
         let bomb = ReplayBomb {
             position: [4.0, 5.0, 0.0],
             state: "planted".to_owned(),
@@ -389,14 +519,19 @@ mod tests {
         };
         frames.push(ReplayFrame {
             tick: 16,
-            players: vec![player.clone()],
-            projectiles: vec![effect.clone()],
+            players: vec![player.clone(), other.clone()],
+            projectiles: vec![effect.clone(), inferno.clone()],
             bomb: Some(bomb.clone()),
         });
+        player.duck = 1.0;
+        other.alive = false;
+        other.side = None;
+        other.weapon_item = None;
+        inferno.flames.push([-195.0, 330.0, -39.5]);
         frames.push(ReplayFrame {
             tick: 24,
-            players: vec![player],
-            projectiles: vec![effect],
+            players: vec![player, other],
+            projectiles: vec![effect, inferno],
             bomb: Some(bomb),
         });
         payload(ReplayArtifact {
@@ -413,9 +548,9 @@ mod tests {
     }
 
     #[test]
-    fn v2_contains_one_versioned_compressed_envelope() {
+    fn v3_contains_one_versioned_compressed_envelope() {
         let bytes = encode_binary_replay(&fixture()).unwrap();
-        assert_eq!(&bytes[..8], b"ARPL\x02\0\x01\0");
+        assert_eq!(&bytes[..8], b"ARPL\x03\0\x01\0");
         let expected = u32::from_le_bytes(bytes[8..12].try_into().unwrap()) as usize;
         let payload = {
             let mut out = Vec::with_capacity(expected + 1);
@@ -460,8 +595,31 @@ mod tests {
     }
 
     #[test]
+    fn rejects_out_of_range_crouch_paint_and_flames() {
+        let mut replay = fixture();
+        replay.frames[1].players[0].duck = 1.5;
+        assert!(encode_binary_replay(&replay).is_err());
+        let mut replay = fixture();
+        replay.frames[1].players[0].duck = f32::NAN;
+        assert!(encode_binary_replay(&replay).is_err());
+        let mut replay = fixture();
+        replay.frames[1].players[0].weapon_paint = Some(ReplayPaint {
+            kit: 724,
+            seed: 1,
+            wear: f32::NAN,
+        });
+        assert!(encode_binary_replay(&replay).is_err());
+        let mut replay = fixture();
+        replay.frames[1].projectiles[1].flames = vec![[0.0; 3]; REPLAY_MAX_FLAMES + 1];
+        assert!(encode_binary_replay(&replay).is_err());
+        let mut replay = fixture();
+        replay.frames[1].projectiles[1].flames[0][2] = f64::INFINITY;
+        assert!(encode_binary_replay(&replay).is_err());
+    }
+
+    #[test]
     #[ignore = "explicit cross-language fixture regeneration"]
-    fn export_v2_browser_fixture() {
+    fn export_v3_browser_fixture() {
         std::fs::write(
             std::env::var("VIBE_ARPL_FIXTURE").unwrap(),
             encode_binary_replay(&fixture()).unwrap(),
@@ -471,7 +629,7 @@ mod tests {
 
     #[test]
     #[ignore = "requires the real dense replay and pre-replacement baseline artifacts"]
-    fn real_dense_v2_is_smaller_than_the_recorded_sparse_v1_baseline() {
+    fn real_dense_v3_is_smaller_than_the_recorded_sparse_v1_baseline() {
         let replay: ReplayArtifact = serde_json::from_slice(
             &std::fs::read(std::env::var("VIBE_DENSE_REPLAY_JSON").unwrap()).unwrap(),
         )
@@ -481,7 +639,7 @@ mod tests {
             .unwrap()
             .len();
         eprintln!(
-            "real replay: ARPL v2={} bytes, prior sparse v1={baseline} bytes",
+            "real replay: ARPL v3={} bytes, prior sparse v1={baseline} bytes",
             bytes.len()
         );
         assert!((bytes.len() as u64) < baseline);

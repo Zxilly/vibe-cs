@@ -560,6 +560,61 @@ pub struct ReplayPlayer {
     /// Evidence-backed player input sampled from the pawn button mask.
     #[serde(deserialize_with = "deserialize_required_nullable")]
     pub input: Option<ReplayInputState>,
+    /// Game side at this sample (`team_num` 2/3); `team` stays the stable A/B identity.
+    #[serde(deserialize_with = "deserialize_required_nullable")]
+    pub side: Option<ReplaySide>,
+    /// Agent item definition index (`m_nPawnCharacterDefIndex`); null when the
+    /// controller reports none (0 or 65535).
+    #[serde(deserialize_with = "deserialize_required_nullable")]
+    pub character: Option<u16>,
+    /// Crouch amount `0..=1` (`m_flDuckAmount`).
+    pub duck: f32,
+    /// Item definition index of the active weapon.
+    #[serde(deserialize_with = "deserialize_required_nullable")]
+    pub weapon_item: Option<u16>,
+    /// Paint of the active weapon; null when it carries no paint kit.
+    #[serde(deserialize_with = "deserialize_required_nullable")]
+    pub weapon_paint: Option<ReplayPaint>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash, TS)]
+#[ts(export)]
+pub enum ReplaySide {
+    #[serde(rename = "CT")]
+    Ct,
+    #[serde(rename = "T")]
+    T,
+}
+
+impl ReplaySide {
+    /// Source `team_num`: 2 is T, 3 is CT, anything else has no side.
+    #[must_use]
+    pub const fn from_team_num(team_num: i64) -> Option<Self> {
+        match team_num {
+            2 => Some(Self::T),
+            3 => Some(Self::Ct),
+            _ => None,
+        }
+    }
+
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Ct => "CT",
+            Self::T => "T",
+        }
+    }
+}
+
+/// Econ paint of a weapon: kit id, integer pattern seed (floor of the float
+/// attribute) and wear `0..=1`.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, TS)]
+#[serde(deny_unknown_fields)]
+#[ts(export)]
+pub struct ReplayPaint {
+    pub kit: u32,
+    pub seed: u32,
+    pub wear: f32,
 }
 
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq, TS)]
@@ -600,7 +655,13 @@ pub struct ReplayProjectile {
     /// Whether this effect participates in the tactical utility visibility
     /// mask. This never implies reconstructed volumetric geometry.
     pub masks_vision: bool,
+    /// World positions of the burning flames of an `inferno` effect at this
+    /// frame's tick; empty for every other projectile.
+    pub flames: Vec<[f64; 3]>,
 }
+
+/// `CInferno` networks at most 64 flames.
+pub const REPLAY_MAX_FLAMES: usize = 64;
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, TS)]
 #[serde(rename_all = "snake_case")]
@@ -894,6 +955,15 @@ mod tests {
                     alive: true,
                     weapon: "ak47".to_owned(),
                     input: None,
+                    side: Some(ReplaySide::Ct),
+                    character: Some(5037),
+                    duck: 0.5,
+                    weapon_item: Some(7),
+                    weapon_paint: Some(ReplayPaint {
+                        kit: 724,
+                        seed: 512,
+                        wear: 0.25,
+                    }),
                 }],
                 projectiles: vec![ReplayProjectile {
                     id: "fixture-projectile".to_owned(),
@@ -906,6 +976,7 @@ mod tests {
                     active: true,
                     radius: None,
                     masks_vision: true,
+                    flames: vec![[1.0, 2.0, 3.0]],
                 }],
                 bomb: Some(ReplayBomb {
                     position: [7.0, 8.0, 9.0],
@@ -922,6 +993,35 @@ mod tests {
                 end_tick: 100,
             },
         }
+    }
+
+    #[test]
+    fn replay_player_looks_use_game_side_labels_and_require_every_nullable_field() {
+        let current =
+            serde_json::to_value(current_replay_artifact()).expect("current replay artifact");
+        let player = &current["frames"][0]["players"][0];
+        assert_eq!(player["side"], json!("CT"));
+        assert_eq!(
+            player["weapon_paint"],
+            json!({"kit": 724, "seed": 512, "wear": 0.25})
+        );
+        assert_eq!(
+            current["frames"][0]["projectiles"][0]["flames"],
+            json!([[1.0, 2.0, 3.0]])
+        );
+        for field in ["side", "character", "duck", "weapon_item", "weapon_paint"] {
+            let mut missing = current.clone();
+            missing["frames"][0]["players"][0]
+                .as_object_mut()
+                .expect("player object")
+                .remove(field);
+            assert!(
+                serde_json::from_value::<ReplayArtifact>(missing).is_err(),
+                "{field} must be present"
+            );
+        }
+        assert_eq!(ReplaySide::from_team_num(2), Some(ReplaySide::T));
+        assert_eq!(ReplaySide::from_team_num(1), None);
     }
 
     #[test]

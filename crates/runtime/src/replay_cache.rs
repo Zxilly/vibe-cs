@@ -1,13 +1,13 @@
 use std::{
     ffi::{OsStr, OsString},
     future::Future,
-    io::{ErrorKind, Read, Seek, SeekFrom},
+    io::{BufReader, BufWriter, ErrorKind, Write as _},
     path::{Path, PathBuf},
     sync::Arc,
     time::SystemTime,
 };
 
-use cap_std::fs::{Dir, File as CapabilityFile};
+use cap_std::fs::Dir;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -15,6 +15,7 @@ use tokio::sync::Mutex;
 use vibe_cs_application::{
     ReplayCacheCleanup, ReplayCacheMetadata, ReplayCacheState, ReplayCacheStatus, ReplayPayload,
 };
+use vibe_cs_demo::worker_protocol::{read_message, write_message};
 use vibe_cs_domain::{
     DemoRecord, DomainError, MatchAnalysis, ReplayArtifact, ReplayFidelityMetadata, ReplayFrame,
 };
@@ -35,6 +36,8 @@ const MAXIMUM_EFFECTS_PER_FRAME: usize = 512;
 const MAXIMUM_PLAYER_RECORDS: usize = vibe_cs_domain::REPLAY_MAX_PLAYER_RECORDS;
 const MAXIMUM_EFFECT_RECORDS: usize = vibe_cs_domain::REPLAY_MAX_EFFECT_RECORDS;
 const MAXIMUM_TEXT_BYTES: usize = 512;
+const CACHE_BUFFER_BYTES: usize = 256 * 1024;
+const CACHE_FILE_EXTENSION: &str = "mpk";
 
 #[derive(Debug, Clone)]
 pub(crate) struct ReplayCache {
@@ -52,6 +55,7 @@ struct CacheDocument {
     generated_at: DateTime<Utc>,
     frame_count: usize,
     fidelity: ReplayFidelityMetadata,
+    #[serde(with = "vibe_cs_domain::compact_replay_frames")]
     frames: Vec<ReplayFrame>,
 }
 
@@ -74,11 +78,6 @@ struct BoundedHashWriter {
     written: u64,
 }
 
-#[derive(Debug, Default)]
-struct BoundedBytesWriter {
-    bytes: Vec<u8>,
-}
-
 impl std::io::Write for BoundedHashWriter {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
         let byte_count = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
@@ -89,30 +88,6 @@ impl std::io::Write for BoundedHashWriter {
         }
         self.hasher.update(bytes);
         self.written = self.written.saturating_add(byte_count);
-        Ok(bytes.len())
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
-impl std::io::Write for BoundedBytesWriter {
-    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        let next_length = self
-            .bytes
-            .len()
-            .checked_add(bytes.len())
-            .ok_or_else(|| std::io::Error::other("replay cache size overflow"))?;
-        if u64::try_from(next_length).unwrap_or(u64::MAX) > MAXIMUM_CACHE_FILE_BYTES {
-            return Err(std::io::Error::other(
-                "generated replay exceeds the per-file cache limit",
-            ));
-        }
-        self.bytes
-            .try_reserve(bytes.len())
-            .map_err(|error| std::io::Error::other(error.to_string()))?;
-        self.bytes.extend_from_slice(bytes);
         Ok(bytes.len())
     }
 
@@ -171,7 +146,7 @@ impl ReplayCache {
         };
         let analysis_sha256 = analysis_digest(analysis)?;
         let key = cache_key(&content_sha256, &analysis_sha256);
-        let name = format!("{key}.json");
+        let name = format!("{key}.{CACHE_FILE_EXTENSION}");
 
         let _guard = self.gate.lock().await;
         let directory = self.directory()?;
@@ -205,21 +180,16 @@ impl ReplayCache {
             fidelity: artifact.fidelity,
             frames: artifact.frames,
         };
-        let mut cache_writer = BoundedBytesWriter::default();
-        serde_json::to_writer(&mut cache_writer, &document).map_err(|error| {
-            if error.is_io() {
-                DomainError::InvalidInput(
-                    "generated replay exceeds the per-file cache limit".to_owned(),
-                )
-            } else {
-                DomainError::Internal(format!("unable to encode replay cache: {error}"))
-            }
+        let byte_count = write_atomic(directory, &name, &key, |file| {
+            let mut writer = BufWriter::with_capacity(CACHE_BUFFER_BYTES, file);
+            write_message(&mut writer, MAXIMUM_CACHE_FILE_BYTES, &document)
+                .map_err(|error| cache_io_error("encode entry", &error))?;
+            writer
+                .flush()
+                .map_err(|error| cache_io_error("write entry", &error))
         })?;
-        let bytes = cache_writer.bytes;
-        write_atomic(directory, &name, &key, &bytes)?;
         Self::prune(directory, OsStr::new(&name))?;
         ensure_cache_directory_mapping(directory, &self.root)?;
-        let byte_count = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
         Ok(ReplayPayload {
             frames: document.frames,
             fidelity: document.fidelity,
@@ -305,19 +275,20 @@ impl ReplayCache {
         content_sha256: &str,
         analysis_sha256: &str,
     ) -> Result<(Option<CachedDocument>, bool), DomainError> {
-        let (mut file, metadata) = match open_verified_plain_file(directory, name) {
+        let (file, metadata) = match open_verified_plain_file(directory, name) {
             Ok(value) => value,
             Err(error) if error.kind() == ErrorKind::NotFound => return Ok((None, false)),
             Err(error) => return Err(cache_io_error("open entry", &error)),
         };
-        let bytes = (metadata.len() <= MAXIMUM_CACHE_FILE_BYTES)
-            .then(|| read_bounded(&mut file))
-            .transpose()
-            .ok()
+        let document = (metadata.len() <= MAXIMUM_CACHE_FILE_BYTES)
+            .then(|| {
+                read_message::<CacheDocument>(
+                    BufReader::with_capacity(CACHE_BUFFER_BYTES, &file),
+                    MAXIMUM_CACHE_FILE_BYTES,
+                )
+                .ok()
+            })
             .flatten();
-        let document = bytes
-            .as_deref()
-            .and_then(|bytes| serde_json::from_slice::<CacheDocument>(bytes).ok());
         if let Some(document) = document.filter(|document| {
             document.key == key
                 && document.content_sha256 == content_sha256
@@ -405,21 +376,6 @@ impl ReplayCache {
         }
         Ok((entries, directory_entries.next().is_none()))
     }
-}
-
-fn read_bounded(file: &mut CapabilityFile) -> Result<Vec<u8>, DomainError> {
-    file.seek(SeekFrom::Start(0))
-        .map_err(|error| cache_io_error("rewind entry", &error))?;
-    let mut bytes = Vec::new();
-    file.take(MAXIMUM_CACHE_FILE_BYTES + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|error| cache_io_error("read entry", &error))?;
-    if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > MAXIMUM_CACHE_FILE_BYTES {
-        return Err(DomainError::InvalidInput(
-            "replay cache entry exceeds its size limit".to_owned(),
-        ));
-    }
-    Ok(bytes)
 }
 
 fn validate_generated_artifact(artifact: &ReplayArtifact) -> Result<(), DomainError> {
@@ -531,7 +487,7 @@ fn normalized_sha256(value: Option<&str>) -> Option<String> {
 }
 
 fn cache_key(content_sha256: &str, analysis_sha256: &str) -> String {
-    hex_digest(format!("replay-cache-v6\0{content_sha256}\0{analysis_sha256}").as_bytes())
+    hex_digest(format!("replay-cache-v7\0{content_sha256}\0{analysis_sha256}").as_bytes())
 }
 
 fn analysis_digest(analysis: &MatchAnalysis) -> Result<String, DomainError> {
@@ -565,11 +521,13 @@ fn digest_to_hex(digest: impl AsRef<[u8]>) -> String {
 }
 
 fn is_managed_cache_name(name: &str) -> bool {
-    name.len() == 69
-        && Path::new(name)
-            .extension()
-            .is_some_and(|extension| extension.eq_ignore_ascii_case("json"))
-        && name[..64].bytes().all(|byte| byte.is_ascii_hexdigit())
+    name.rsplit_once('.').is_some_and(|(key, extension)| {
+        // Obsolete generated entries still count toward pruning and clearing.
+        (extension.eq_ignore_ascii_case(CACHE_FILE_EXTENSION)
+            || extension.eq_ignore_ascii_case("json"))
+            && key.len() == 64
+            && key.bytes().all(|byte| byte.is_ascii_hexdigit())
+    })
 }
 
 fn is_managed_temporary_name(name: &str) -> bool {
@@ -609,12 +567,15 @@ mod tests {
             fidelity: artifact().fidelity,
             frames: frames(),
         };
-        let current = serde_json::to_value(&document).expect("serialize current cache document");
-        assert!(serde_json::from_value::<CacheDocument>(current.clone()).is_ok());
+        let mut bytes = Vec::new();
+        write_message(&mut bytes, MAXIMUM_CACHE_FILE_BYTES, &document).unwrap();
+        assert!(read_message::<CacheDocument>(bytes.as_slice(), MAXIMUM_CACHE_FILE_BYTES).is_ok());
 
-        let mut invalid = current;
+        let mut invalid = serde_json::to_value(&document).unwrap();
         invalid["unexpected"] = serde_json::json!(true);
-        assert!(serde_json::from_value::<CacheDocument>(invalid).is_err());
+        bytes.clear();
+        write_message(&mut bytes, MAXIMUM_CACHE_FILE_BYTES, &invalid).unwrap();
+        assert!(read_message::<CacheDocument>(bytes.as_slice(), MAXIMUM_CACHE_FILE_BYTES).is_err());
     }
 
     fn demo() -> DemoRecord {
@@ -828,9 +789,12 @@ mod tests {
             .await
             .expect("generate");
         let key = first.cache.key.expect("cache key");
-        tokio::fs::write(cache.root.join(format!("{key}.json")), b"not-json")
-            .await
-            .expect("corrupt fixture");
+        tokio::fs::write(
+            cache.root.join(format!("{key}.{CACHE_FILE_EXTENSION}")),
+            b"invalid cache",
+        )
+        .await
+        .expect("corrupt fixture");
 
         let repaired = cache
             .resolve(&demo, &analysis, || async { Ok(artifact()) })
@@ -851,10 +815,14 @@ mod tests {
             .await
             .expect("generate");
         let key = first.cache.key.expect("cache key");
-        let path = cache.root.join(format!("{key}.json"));
-        let bytes = fs::read_to_string(&path).expect("cache document");
-        fs::write(&path, bytes.replace(r#""team":"A""#, r#""team":"T""#))
-            .expect("tamper cache team");
+        let path = cache.root.join(format!("{key}.{CACHE_FILE_EXTENSION}"));
+        let bytes = fs::read(&path).expect("cache document");
+        let mut document: CacheDocument =
+            read_message(bytes.as_slice(), MAXIMUM_CACHE_FILE_BYTES).unwrap();
+        document.frames[0].players[0].team = "T".to_owned();
+        let mut invalid = Vec::new();
+        write_message(&mut invalid, MAXIMUM_CACHE_FILE_BYTES, &document).unwrap();
+        fs::write(&path, invalid).expect("tamper cache team");
 
         let repaired = cache
             .resolve(&demo, &analysis, || async { Ok(artifact()) })
@@ -929,7 +897,7 @@ mod tests {
     async fn clear_rejects_invalid_managed_entries_without_recursive_deletion() {
         let temporary = TempDir::new().expect("temp dir");
         let cache = ReplayCache::new(temporary.path().join("replay-cache"));
-        let invalid_name = format!("{}.json", "b".repeat(64));
+        let invalid_name = format!("{}.{CACHE_FILE_EXTENSION}", "b".repeat(64));
         let invalid = cache.root.join(&invalid_name);
         fs::create_dir(&invalid).expect("invalid directory fixture");
         fs::write(invalid.join("sentinel.txt"), b"outside managed files")
@@ -979,7 +947,9 @@ mod tests {
         let cache = ReplayCache::new(temporary.path().join("replay-cache"));
         let sentinel = temporary.path().join("external-sentinel.txt");
         fs::write(&sentinel, b"external").expect("sentinel fixture");
-        let link = cache.root.join(format!("{}.json", "c".repeat(64)));
+        let link = cache
+            .root
+            .join(format!("{}.{CACHE_FILE_EXTENSION}", "c".repeat(64)));
         symlink(&sentinel, &link).expect("symlink fixture");
 
         let cleanup = cache.clear().await.expect("bounded clear");
@@ -999,7 +969,9 @@ mod tests {
         fs::create_dir(&external).expect("external directory");
         let sentinel = external.join("sentinel.txt");
         fs::write(&sentinel, b"external").expect("sentinel fixture");
-        let junction = cache.root.join(format!("{}.json", "c".repeat(64)));
+        let junction = cache
+            .root
+            .join(format!("{}.{CACHE_FILE_EXTENSION}", "c".repeat(64)));
         let status = std::process::Command::new("cmd")
             .args([
                 "/d",

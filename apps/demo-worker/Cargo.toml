@@ -9,8 +9,10 @@ license.workspace = true
 vibe-cs-demo = { path = "../../crates/demo" }
 vibe-cs-domain = { path = "../../crates/domain" }
 serde.workspace = true
-serde_json.workspace = true
 tokio.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
 uuid.workspace = true
 
 [lints]

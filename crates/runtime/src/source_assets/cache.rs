@@ -6,7 +6,7 @@
 use std::{
     ffi::OsStr,
     fs,
-    io::{ErrorKind, Read},
+    io::{ErrorKind, Read, Write as _},
     path::{Path, PathBuf},
     time::UNIX_EPOCH,
 };
@@ -170,7 +170,10 @@ impl CacheEntry {
             &self.directory,
             &format!("{}.{}", self.key, self.kind.extension),
             &self.key,
-            bytes,
+            |file| {
+                file.write_all(bytes)
+                    .map_err(|error| io_error("write map cache", error))
+            },
         )?;
         if !self.kind.one_per_subject {
             return Ok(());

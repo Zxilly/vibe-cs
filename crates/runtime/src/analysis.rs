@@ -1,23 +1,18 @@
 use std::{
     future::Future,
-    io::Read as _,
     path::{Path, PathBuf},
-    process::Stdio,
     sync::Arc,
     time::Duration,
 };
 
 use async_trait::async_trait;
-use serde::{Deserialize, Serialize};
-use serde_json::Value;
-use sha2::{Digest as _, Sha256};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use uuid::Uuid;
 use vibe_cs_application::{
     AnalysisCancellation, AnalysisPort, AnalysisProgressReporter, ReplayCacheCleanup,
     ReplayCacheStatus, ReplayPayload,
 };
+use vibe_cs_demo::worker_protocol::WorkerRequest;
 use vibe_cs_demo::{
     DemoEngine, DemoError, ParseCancellation, ValidationLimits,
     create_terminal_tail_repair_copy_cancellable, extract_replay, extract_round_replay,
@@ -31,59 +26,13 @@ use vibe_cs_domain::{
 use crate::replay_cache::ReplayCache;
 use crate::round_replay_cache::RoundReplayCache;
 
+mod worker;
+
+pub use worker::DemoWorkerSidecar;
+
 const ANALYSIS_TIMEOUT: Duration = Duration::from_mins(12);
-const MAXIMUM_WORKER_RESPONSE_BYTES: u64 = 512 * 1024 * 1024;
-const MAXIMUM_DEMO_WORKER_BYTES: u64 = 128 * 1024 * 1024;
-const WORKER_TASK_CLEANUP_ATTEMPTS: usize = 6;
-const WORKER_TASK_CLEANUP_RETRY_DELAY: Duration = Duration::from_millis(25);
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DemoWorkerSidecar {
-    path: PathBuf,
-    expected_sha256: String,
-}
-
-impl DemoWorkerSidecar {
-    /// Creates an integrity-pinned demo worker descriptor.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when the expected digest is not a lowercase or uppercase SHA-256 hex
-    /// digest. File existence and identity are checked immediately before every launch.
-    pub fn new(path: PathBuf, expected_sha256: impl Into<String>) -> Result<Self, String> {
-        let expected_sha256 = expected_sha256.into();
-        if expected_sha256.len() != 64
-            || !expected_sha256.bytes().all(|byte| byte.is_ascii_hexdigit())
-        {
-            return Err("demo worker SHA-256 digest is invalid".to_owned());
-        }
-        Ok(Self {
-            path,
-            expected_sha256: expected_sha256.to_ascii_lowercase(),
-        })
-    }
-
-    /// Revalidates the configured worker without launching it.
-    ///
-    /// The launch path performs the same check again and keeps the verified handles locked across
-    /// process creation. This method exists for startup diagnostics and release-equivalent tests.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when the worker is missing, linked, replaced, oversized, or does not match
-    /// the pinned SHA-256 digest.
-    pub async fn verify_integrity(&self) -> Result<(), DomainError> {
-        let guard = verify_demo_worker(self).await?;
-        drop(guard);
-        Ok(())
-    }
-}
-
-#[derive(Debug)]
-struct VerifiedDemoWorker {
-    _file: std::fs::File,
-    _parent: std::fs::File,
-}
+const REPAIR_CLEANUP_ATTEMPTS: usize = 6;
+const REPAIR_CLEANUP_RETRY_DELAY: Duration = Duration::from_millis(25);
 
 #[derive(Debug)]
 struct RepairCopyCleanup {
@@ -165,8 +114,8 @@ impl RuntimeAnalysisPort {
                         .replay_with_worker::<ReplayArtifact>(
                             worker,
                             WorkerRequest::Replay {
-                                demo_path: &demo.path,
-                                request: &request,
+                                demo_path: demo.path.clone(),
+                                request: Box::new(request),
                             },
                             "replay",
                         )
@@ -241,7 +190,7 @@ impl RuntimeAnalysisPort {
         .await;
         if cancellation.is_cancelled() {
             if let Ok(Some(copy)) = &repair
-                && let Err(error) = remove_worker_task_file(&copy.path).await
+                && let Err(error) = remove_repair_copy(&copy.path).await
             {
                 return Err(DomainError::CleanupFailed(format!(
                     "terminal-tail repair copy {} could not be removed after cancellation: {error}",
@@ -271,7 +220,7 @@ impl RuntimeAnalysisPort {
         let result = self
             .analyze_direct(&repaired_demo, None, cancellation)
             .await;
-        match remove_worker_task_file(&cleanup.path).await {
+        match remove_repair_copy(&cleanup.path).await {
             Ok(()) => {
                 cleanup.armed = false;
                 result
@@ -342,122 +291,18 @@ impl RuntimeAnalysisPort {
         progress: Option<Arc<dyn AnalysisProgressReporter>>,
         cancellation: AnalysisCancellation,
     ) -> Result<MatchAnalysis, DomainError> {
-        if cancellation.is_cancelled() {
-            return Err(DomainError::Conflict(
-                "analysis_cancelled_by_user".to_owned(),
-            ));
-        }
-        let _verified_worker = verify_demo_worker(worker).await?;
-        if cancellation.is_cancelled() {
-            return Err(DomainError::Conflict(
-                "analysis_cancelled_by_user".to_owned(),
-            ));
-        }
-        tokio::fs::create_dir_all(&self.task_dir)
+        worker
+            .exchange(
+                self.timeout,
+                WorkerRequest::Analyze {
+                    demo_path: demo.path.clone(),
+                    demo_id: demo.id,
+                },
+                "analysis",
+                progress,
+                cancellation,
+            )
             .await
-            .map_err(|error| DomainError::Internal(error.to_string()))?;
-        if cancellation.is_cancelled() {
-            return Err(DomainError::Conflict(
-                "analysis_cancelled_by_user".to_owned(),
-            ));
-        }
-        let task_id = Uuid::new_v4();
-        let request_path = self.task_dir.join(format!("{task_id}.request.json"));
-        let response_path = self.task_dir.join(format!("{task_id}.response.json"));
-        let request = WorkerRequest::Analyze {
-            demo_path: &demo.path,
-            demo_id: demo.id,
-        };
-        let request_bytes = serde_json::to_vec(&request)
-            .map_err(|error| DomainError::Internal(error.to_string()))?;
-        write_new(&request_path, &request_bytes).await?;
-        if cancellation.is_cancelled() {
-            return finish_worker_task_files(
-                Err(DomainError::Conflict(
-                    "analysis_cancelled_by_user".to_owned(),
-                )),
-                &request_path,
-                &response_path,
-            )
-            .await;
-        }
-
-        let child = tokio::process::Command::new(&worker.path)
-            .arg("--input")
-            .arg(&request_path)
-            .arg("--output")
-            .arg(&response_path)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .kill_on_drop(true)
-            .spawn();
-        let mut child = match child {
-            Ok(child) => child,
-            Err(error) => {
-                let primary =
-                    DomainError::Internal(format!("unable to start demo worker: {error}"));
-                return finish_worker_task_files(Err(primary), &request_path, &response_path).await;
-            }
-        };
-        if cancellation.is_cancelled() {
-            stop_worker(&mut child).await?;
-            return finish_worker_task_files(
-                Err(DomainError::Conflict(
-                    "analysis_cancelled_by_user".to_owned(),
-                )),
-                &request_path,
-                &response_path,
-            )
-            .await;
-        }
-        if let Some(progress) = progress
-            && let Err(error) = progress.parser_started().await
-        {
-            stop_worker(&mut child).await?;
-            return finish_worker_task_files(Err(error), &request_path, &response_path).await;
-        }
-        let deadline = tokio::time::sleep(self.timeout);
-        tokio::pin!(deadline);
-        let result = tokio::select! {
-            status = child.wait() => match status {
-            Ok(status) => {
-                if !status.success() && !response_path.is_file() {
-                    Err(DomainError::Internal(format!(
-                        "demo worker exited unsuccessfully with {status}"
-                    )))
-                } else {
-                    read_worker_analysis(&response_path).await
-                }
-            }
-            Err(error) => {
-                match stop_worker(&mut child).await {
-                    Ok(()) => Err(DomainError::Internal(format!(
-                        "unable to wait for demo worker: {error}"
-                    ))),
-                    Err(stop) => return Err(stop),
-                }
-            }
-        },
-            () = cancellation.cancelled() => {
-                match stop_worker(&mut child).await {
-                    Ok(()) => Err(DomainError::Conflict(
-                        "analysis_cancelled_by_user".to_owned(),
-                    )),
-                    Err(error) => return Err(error),
-                }
-            }
-            () = &mut deadline => {
-                match stop_worker(&mut child).await {
-                    Ok(()) => Err(DomainError::Conflict(format!(
-                        "demo worker exceeded {} seconds and was terminated",
-                        self.timeout.as_secs()
-                    ))),
-                    Err(error) => return Err(error),
-                }
-            }
-        };
-        finish_worker_task_files(result, &request_path, &response_path).await
     }
 
     async fn stored_analysis(&self, demo_id: Uuid) -> Result<MatchAnalysis, DomainError> {
@@ -468,127 +313,34 @@ impl RuntimeAnalysisPort {
             .ok_or_else(|| DomainError::NotFound("demo analysis".to_owned()))
     }
 
-    async fn replay_with_worker<T: serde::de::DeserializeOwned>(
+    async fn replay_with_worker<T: serde::de::DeserializeOwned + Send + 'static>(
         &self,
         worker: &DemoWorkerSidecar,
-        request: WorkerRequest<'_>,
+        request: WorkerRequest,
         label: &str,
     ) -> Result<T, DomainError> {
-        let _verified_worker = verify_demo_worker(worker).await?;
-        tokio::fs::create_dir_all(&self.task_dir)
+        worker
+            .exchange(
+                self.timeout,
+                request,
+                label,
+                None,
+                AnalysisCancellation::default(),
+            )
             .await
-            .map_err(|error| DomainError::Internal(error.to_string()))?;
-        let task_id = Uuid::new_v4();
-        let request_path = self.task_dir.join(format!("{task_id}.request.json"));
-        let response_path = self.task_dir.join(format!("{task_id}.response.json"));
-        let request_bytes = serde_json::to_vec(&request)
-            .map_err(|error| DomainError::Internal(error.to_string()))?;
-        write_new(&request_path, &request_bytes).await?;
-        let child = tokio::process::Command::new(&worker.path)
-            .arg("--input")
-            .arg(&request_path)
-            .arg("--output")
-            .arg(&response_path)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .kill_on_drop(true)
-            .spawn();
-        let mut child = match child {
-            Ok(child) => child,
-            Err(error) => {
-                return finish_worker_task_files(
-                    Err(DomainError::Internal(format!(
-                        "unable to start demo worker: {error}"
-                    ))),
-                    &request_path,
-                    &response_path,
-                )
-                .await;
-            }
-        };
-        let result = match tokio::time::timeout(self.timeout, child.wait()).await {
-            Ok(Ok(status)) if status.success() || response_path.is_file() => {
-                read_worker_result::<T>(&response_path, label).await
-            }
-            Ok(Ok(status)) => Err(DomainError::Internal(format!(
-                "demo worker exited unsuccessfully with {status}"
-            ))),
-            Ok(Err(error)) => Err(DomainError::Internal(format!(
-                "unable to wait for demo worker: {error}"
-            ))),
-            Err(_) => match stop_worker(&mut child).await {
-                Ok(()) => Err(DomainError::Conflict(format!(
-                    "demo worker exceeded {} seconds and was terminated",
-                    self.timeout.as_secs()
-                ))),
-                Err(error) => return Err(error),
-            },
-        };
-        finish_worker_task_files(result, &request_path, &response_path).await
     }
 }
 
-async fn stop_worker(child: &mut tokio::process::Child) -> Result<(), DomainError> {
-    let kill_error = child.kill().await.err();
-    match child.wait().await {
-        Ok(_) => Ok(()),
-        Err(wait_error) => Err(DomainError::CleanupFailed(match kill_error {
-            Some(kill_error) => {
-                format!("demo worker could not be killed ({kill_error}) or reaped ({wait_error})")
-            }
-            None => format!("demo worker could not be reaped: {wait_error}"),
-        })),
-    }
-}
-
-async fn finish_worker_task_files<T>(
-    result: Result<T, DomainError>,
-    request_path: &Path,
-    response_path: &Path,
-) -> Result<T, DomainError> {
-    match cleanup_worker_task_files(request_path, response_path).await {
-        Ok(()) => result,
-        Err(cleanup) => {
-            let primary = result.err().map(|error| error.to_string());
-            Err(DomainError::CleanupFailed(match primary {
-                Some(primary) => format!("{primary}; {cleanup}"),
-                None => cleanup,
-            }))
-        }
-    }
-}
-
-async fn cleanup_worker_task_files(
-    request_path: &Path,
-    response_path: &Path,
-) -> Result<(), String> {
-    let mut failures = Vec::new();
-    for path in [request_path, response_path] {
-        if let Err(error) = remove_worker_task_file(path).await {
-            failures.push(format!("{}: {error}", path.display()));
-        }
-    }
-    if failures.is_empty() {
-        Ok(())
-    } else {
-        Err(format!(
-            "demo worker task-file cleanup remained incomplete after {WORKER_TASK_CLEANUP_ATTEMPTS} attempts: {}",
-            failures.join("; ")
-        ))
-    }
-}
-
-async fn remove_worker_task_file(path: &Path) -> std::io::Result<()> {
-    for attempt in 0..WORKER_TASK_CLEANUP_ATTEMPTS {
+async fn remove_repair_copy(path: &Path) -> std::io::Result<()> {
+    for attempt in 0..REPAIR_CLEANUP_ATTEMPTS {
         match tokio::fs::remove_file(path).await {
             Ok(()) => return Ok(()),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-            Err(error) if attempt + 1 == WORKER_TASK_CLEANUP_ATTEMPTS => return Err(error),
-            Err(_) => tokio::time::sleep(WORKER_TASK_CLEANUP_RETRY_DELAY).await,
+            Err(error) if attempt + 1 == REPAIR_CLEANUP_ATTEMPTS => return Err(error),
+            Err(_) => tokio::time::sleep(REPAIR_CLEANUP_RETRY_DELAY).await,
         }
     }
-    unreachable!("worker task cleanup attempts are non-zero")
+    unreachable!("repair cleanup attempts are non-zero")
 }
 
 async fn run_cancellable_demo_task<T, F>(
@@ -648,14 +400,14 @@ where
         },
     };
     if result.is_err()
-        && let Err(error) = remove_worker_task_file(&repair_path).await
+        && let Err(error) = remove_repair_copy(&repair_path).await
     {
         let primary = result
             .err()
             .map(|error| error.to_string())
             .unwrap_or_default();
         return Err(DomainError::CleanupFailed(format!(
-            "{primary}; terminal-tail repair copy {} could not be removed after {WORKER_TASK_CLEANUP_ATTEMPTS} attempts: {error}",
+            "{primary}; terminal-tail repair copy {} could not be removed after {REPAIR_CLEANUP_ATTEMPTS} attempts: {error}",
             repair_path.display()
         )));
     }
@@ -764,7 +516,7 @@ impl AnalysisPort for RuntimeAnalysisPort {
             .resolve(&request, || async {
                 if let Some(worker) = &self.worker {
                     return self
-                        .replay_with_worker(worker, WorkerRequest::ReplayRound { demo_path: &source.demo.path, request: &request }, "round replay")
+                        .replay_with_worker(worker, WorkerRequest::ReplayRound { demo_path: source.demo.path.clone(), request: Box::new(request.clone()) }, "round replay")
                         .await;
                 }
                 tracing::warn!(
@@ -809,233 +561,6 @@ fn storage_error(error: vibe_cs_storage::StorageError) -> DomainError {
     }
 }
 
-#[derive(Debug, Serialize)]
-#[serde(tag = "operation", rename_all = "snake_case")]
-enum WorkerRequest<'a> {
-    Replay {
-        demo_path: &'a str,
-        request: &'a ReplayRequest,
-    },
-    Analyze {
-        demo_path: &'a str,
-        demo_id: Uuid,
-    },
-    ReplayRound {
-        demo_path: &'a str,
-        request: &'a RoundReplayRequest,
-    },
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(tag = "status", rename_all = "snake_case", deny_unknown_fields)]
-enum WorkerResponse {
-    Success { result: Value },
-    Failure { error: WorkerFailure },
-}
-
-#[derive(Debug, Deserialize)]
-struct WorkerFailure {
-    code: String,
-    message: String,
-}
-
-async fn write_new(path: &Path, bytes: &[u8]) -> Result<(), DomainError> {
-    let mut file = tokio::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(path)
-        .await
-        .map_err(|error| DomainError::Internal(error.to_string()))?;
-    let result = async {
-        file.write_all(bytes)
-            .await
-            .map_err(|error| DomainError::Internal(error.to_string()))?;
-        file.flush()
-            .await
-            .map_err(|error| DomainError::Internal(error.to_string()))?;
-        file.sync_all()
-            .await
-            .map_err(|error| DomainError::Internal(error.to_string()))
-    }
-    .await;
-    let Err(primary) = result else {
-        return Ok(());
-    };
-    drop(file);
-    match remove_worker_task_file(path).await {
-        Ok(()) => Err(primary),
-        Err(cleanup) => Err(DomainError::CleanupFailed(format!(
-            "{primary}; partial worker request {} could not be removed after {WORKER_TASK_CLEANUP_ATTEMPTS} attempts: {cleanup}",
-            path.display()
-        ))),
-    }
-}
-
-async fn read_worker_analysis(path: &Path) -> Result<MatchAnalysis, DomainError> {
-    read_worker_result(path, "analysis").await
-}
-
-async fn read_worker_result<T>(path: &Path, label: &str) -> Result<T, DomainError>
-where
-    T: serde::de::DeserializeOwned,
-{
-    let metadata = tokio::fs::metadata(path)
-        .await
-        .map_err(|error| DomainError::Internal(format!("worker result is missing: {error}")))?;
-    if !metadata.is_file() || metadata.len() > MAXIMUM_WORKER_RESPONSE_BYTES {
-        return Err(DomainError::Internal(
-            "demo worker result is invalid or exceeds the size limit".to_owned(),
-        ));
-    }
-    let file = tokio::fs::File::open(path)
-        .await
-        .map_err(|error| DomainError::Internal(error.to_string()))?;
-    let mut bytes = Vec::with_capacity(
-        usize::try_from(metadata.len().min(MAXIMUM_WORKER_RESPONSE_BYTES)).unwrap_or(0),
-    );
-    file.take(MAXIMUM_WORKER_RESPONSE_BYTES + 1)
-        .read_to_end(&mut bytes)
-        .await
-        .map_err(|error| DomainError::Internal(error.to_string()))?;
-    if bytes.len() > usize::try_from(MAXIMUM_WORKER_RESPONSE_BYTES).unwrap_or(usize::MAX) {
-        return Err(DomainError::Internal(
-            "demo worker result exceeds the size limit".to_owned(),
-        ));
-    }
-    let response: WorkerResponse = serde_json::from_slice(&bytes)
-        .map_err(|error| DomainError::Internal(format!("invalid worker response: {error}")))?;
-    match response {
-        WorkerResponse::Success { result } => serde_json::from_value(result)
-            .map_err(|error| DomainError::Internal(format!("invalid {label} result: {error}"))),
-        WorkerResponse::Failure { error } => Err(map_worker_failure(error)),
-    }
-}
-
-fn map_worker_failure(failure: WorkerFailure) -> DomainError {
-    match failure.code.as_str() {
-        "not_found" => DomainError::NotFound(failure.message),
-        "invalid_input" | "parse_error" | "resource_limit" => {
-            DomainError::InvalidInput(failure.message)
-        }
-        "cancelled" | "timeout" => DomainError::Conflict(failure.message),
-        "dependency_unavailable" => DomainError::DependencyUnavailable(failure.message),
-        _ => DomainError::Internal(failure.message),
-    }
-}
-
-async fn verify_demo_worker(worker: &DemoWorkerSidecar) -> Result<VerifiedDemoWorker, DomainError> {
-    let worker = worker.clone();
-    tokio::task::spawn_blocking(move || verify_demo_worker_sync(&worker))
-        .await
-        .map_err(|error| {
-            DomainError::Internal(format!("demo worker integrity task failed: {error}"))
-        })?
-}
-
-fn verify_demo_worker_sync(worker: &DemoWorkerSidecar) -> Result<VerifiedDemoWorker, DomainError> {
-    let (mut file, parent) = open_locked_demo_worker(&worker.path).map_err(|error| {
-        DomainError::DependencyUnavailable(format!("unable to lock demo worker: {error}"))
-    })?;
-    let metadata = file.metadata().map_err(|error| {
-        DomainError::DependencyUnavailable(format!("unable to inspect demo worker: {error}"))
-    })?;
-    if !metadata.is_file() || metadata.len() == 0 || metadata.len() > MAXIMUM_DEMO_WORKER_BYTES {
-        return Err(DomainError::DependencyUnavailable(
-            "demo worker is not a bounded regular file".to_owned(),
-        ));
-    }
-    if linked_or_reparse(&worker.path)? {
-        return Err(DomainError::DependencyUnavailable(
-            "demo worker must not be a link or reparse point".to_owned(),
-        ));
-    }
-
-    let mut hash = Sha256::new();
-    let mut buffer = vec![0_u8; 64 * 1024].into_boxed_slice();
-    let mut read_bytes = 0_u64;
-    loop {
-        let read = file.read(&mut buffer).map_err(|error| {
-            DomainError::DependencyUnavailable(format!("unable to verify demo worker: {error}"))
-        })?;
-        if read == 0 {
-            break;
-        }
-        read_bytes = read_bytes
-            .checked_add(read as u64)
-            .ok_or_else(|| DomainError::Internal("demo worker size overflow".to_owned()))?;
-        if read_bytes > MAXIMUM_DEMO_WORKER_BYTES {
-            return Err(DomainError::DependencyUnavailable(
-                "demo worker exceeds its integrity size limit".to_owned(),
-            ));
-        }
-        hash.update(&buffer[..read]);
-    }
-    if read_bytes != metadata.len()
-        || !hex::encode(hash.finalize()).eq_ignore_ascii_case(&worker.expected_sha256)
-    {
-        return Err(DomainError::DependencyUnavailable(
-            "demo worker failed its integrity check".to_owned(),
-        ));
-    }
-    let open_handle = same_file::Handle::from_file(file.try_clone().map_err(|error| {
-        DomainError::DependencyUnavailable(format!("unable to clone demo worker handle: {error}"))
-    })?)
-    .map_err(|error| {
-        DomainError::DependencyUnavailable(format!("unable to identify demo worker: {error}"))
-    })?;
-    let named_handle = same_file::Handle::from_path(&worker.path).map_err(|error| {
-        DomainError::DependencyUnavailable(format!("unable to re-open demo worker: {error}"))
-    })?;
-    if open_handle != named_handle || linked_or_reparse(&worker.path)? {
-        return Err(DomainError::DependencyUnavailable(
-            "demo worker changed during integrity verification".to_owned(),
-        ));
-    }
-    Ok(VerifiedDemoWorker {
-        _file: file,
-        _parent: parent,
-    })
-}
-
-fn open_locked_demo_worker(path: &Path) -> std::io::Result<(std::fs::File, std::fs::File)> {
-    let parent = path
-        .parent()
-        .ok_or_else(|| std::io::Error::other("demo worker has no parent"))?;
-    let mut file_options = std::fs::OpenOptions::new();
-    file_options.read(true);
-    let mut parent_options = std::fs::OpenOptions::new();
-    parent_options.read(true);
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::OpenOptionsExt as _;
-        const FILE_SHARE_READ: u32 = 0x0000_0001;
-        const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
-        file_options.share_mode(FILE_SHARE_READ);
-        parent_options
-            .share_mode(FILE_SHARE_READ)
-            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS);
-    }
-    Ok((file_options.open(path)?, parent_options.open(parent)?))
-}
-
-fn linked_or_reparse(path: &Path) -> Result<bool, DomainError> {
-    let metadata = std::fs::symlink_metadata(path).map_err(|error| {
-        DomainError::DependencyUnavailable(format!("unable to inspect demo worker path: {error}"))
-    })?;
-    if metadata.file_type().is_symlink() {
-        return Ok(true);
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt as _;
-        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0000_0400;
-        if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-            return Ok(true);
-        }
-    }
-    Ok(false)
-}
-
 pub(crate) fn map_demo_error(error: DemoError) -> DomainError {
     match error {
         error @ DemoError::NotFound(_) => DomainError::NotFound(error.to_string()),
@@ -1078,6 +603,7 @@ mod tests {
 
     use chrono::Utc;
     use serde_json::json;
+    use sha2::{Digest as _, Sha256};
     use tempfile::TempDir;
     use vibe_cs_application::{
         AnalysisCancellation, AnalysisProgressReporter, ReplayCacheState, ReplayFidelityMode,
@@ -1093,6 +619,18 @@ mod tests {
     impl AnalysisProgressReporter for IgnoredAnalysisProgress {
         async fn parser_started(&self) -> Result<(), DomainError> {
             Ok(())
+        }
+    }
+
+    #[cfg(windows)]
+    #[derive(Debug)]
+    struct StalledAnalysisProgress;
+
+    #[cfg(windows)]
+    #[async_trait]
+    impl AnalysisProgressReporter for StalledAnalysisProgress {
+        async fn parser_started(&self) -> Result<(), DomainError> {
+            std::future::pending().await
         }
     }
 
@@ -1155,7 +693,7 @@ mod tests {
 
     #[cfg(windows)]
     #[tokio::test]
-    async fn timed_out_worker_is_terminated_before_task_files_are_cleaned() {
+    async fn timed_out_worker_is_terminated_without_waiting_for_a_response() {
         let directory = tempfile::tempdir().expect("temporary directory");
         let worker_path = directory.path().join("slow-worker.cmd");
         std::fs::write(&worker_path, "@echo off\r\nping -n 30 127.0.0.1 > nul\r\n")
@@ -1197,30 +735,30 @@ mod tests {
             updated_at: Utc::now(),
         };
 
-        let error = port
-            .analyze_with_worker(
-                &worker,
-                &demo,
-                Some(Arc::new(IgnoredAnalysisProgress)),
-                AnalysisCancellation::default(),
+        for progress in [
+            Arc::new(IgnoredAnalysisProgress) as Arc<dyn AnalysisProgressReporter>,
+            Arc::new(StalledAnalysisProgress),
+        ] {
+            let error = tokio::time::timeout(
+                Duration::from_secs(5),
+                port.analyze_with_worker(
+                    &worker,
+                    &demo,
+                    Some(progress),
+                    AnalysisCancellation::default(),
+                ),
             )
             .await
+            .expect("deadline includes the progress reporter")
             .expect_err("slow worker must time out");
-
-        assert!(error.to_string().contains("terminated"));
-        assert!(task_dir.is_dir());
-        assert_eq!(
-            std::fs::read_dir(task_dir)
-                .expect("read task directory")
-                .count(),
-            0,
-            "request and response files must be removed after the child exits"
-        );
+            assert!(error.to_string().contains("terminated"));
+        }
+        assert!(!task_dir.exists());
     }
 
     #[cfg(windows)]
     #[tokio::test]
-    async fn cancelled_worker_is_killed_and_reaped_before_exact_task_cleanup() {
+    async fn cancelled_worker_is_killed_and_reaped_during_transfer() {
         let directory = tempfile::tempdir().expect("temporary directory");
         let worker_path = directory.path().join("cancel-worker.cmd");
         let completed_marker = directory.path().join("worker-completed.marker");
@@ -1289,13 +827,7 @@ mod tests {
             .expect_err("worker must be cancelled");
 
         assert!(error.to_string().contains("cancelled"));
-        assert_eq!(
-            std::fs::read_dir(&task_dir)
-                .expect("read task directory")
-                .count(),
-            0,
-            "request and response files must be removed only after child exit"
-        );
+        assert!(!task_dir.exists());
         tokio::time::sleep(Duration::from_millis(100)).await;
         assert!(
             !completed_marker.exists(),
@@ -1305,93 +837,7 @@ mod tests {
 
     #[cfg(windows)]
     #[tokio::test]
-    async fn cancelled_worker_reports_cleanup_failure_instead_of_claiming_cancelled() {
-        use std::os::windows::fs::OpenOptionsExt as _;
-
-        const FILE_SHARE_READ: u32 = 0x0000_0001;
-        const FILE_SHARE_WRITE: u32 = 0x0000_0002;
-
-        let directory = tempfile::tempdir().expect("temporary directory");
-        let worker_path = directory.path().join("cleanup-worker.cmd");
-        std::fs::write(&worker_path, "@echo off\r\nping -n 30 127.0.0.1 > nul\r\n")
-            .expect("slow worker fixture");
-        let worker = DemoWorkerSidecar::new(
-            worker_path.clone(),
-            hex::encode(Sha256::digest(std::fs::read(&worker_path).unwrap())),
-        )
-        .expect("worker descriptor");
-        let task_dir = directory.path().join("worker-tasks");
-        let storage = vibe_cs_storage::Storage::open_in_memory().await.unwrap();
-        let port = RuntimeAnalysisPort::new_with_worker(
-            storage,
-            task_dir.clone(),
-            directory.path().join("cache"),
-            Some(worker.clone()),
-        );
-        let demo = DemoRecord {
-            id: Uuid::new_v4(),
-            path: "C:/unused/current.dem".to_owned(),
-            file_name: "current.dem".to_owned(),
-            display_name: "Current".to_owned(),
-            source: "test".to_owned(),
-            status: DemoStatus::Analyzing,
-            map_name: None,
-            match_date: None,
-            duration_seconds: None,
-            total_rounds: None,
-            team_a_name: None,
-            team_b_name: None,
-            team_a_score: None,
-            team_b_score: None,
-            player_names: Vec::new(),
-            remark: String::new(),
-            content_sha256: Some("a".repeat(64)),
-            file_size: 512,
-            created_at: Utc::now(),
-            updated_at: Utc::now(),
-        };
-        let progress = Arc::new(NotifyingAnalysisProgress::default());
-        let (source, cancellation) = AnalysisCancellation::channel();
-        let task_port = port.clone();
-        let task_progress = Arc::clone(&progress);
-        let task = tokio::spawn(async move {
-            task_port
-                .analyze_with_worker(&worker, &demo, Some(task_progress), cancellation)
-                .await
-        });
-        tokio::time::timeout(Duration::from_secs(2), progress.entered.notified())
-            .await
-            .expect("worker started");
-        let request_path = std::fs::read_dir(&task_dir)
-            .expect("read task dir")
-            .map(|entry| entry.expect("task entry").path())
-            .find(|path| path.to_string_lossy().ends_with(".request.json"))
-            .expect("exact request file");
-        let deletion_blocker = std::fs::OpenOptions::new()
-            .read(true)
-            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
-            .open(&request_path)
-            .expect("lock request file against deletion");
-
-        source.cancel();
-        let error = tokio::time::timeout(Duration::from_secs(2), task)
-            .await
-            .expect("bounded cleanup failure")
-            .expect("worker task")
-            .expect_err("incomplete cleanup must not look cancelled");
-
-        assert!(matches!(error, DomainError::CleanupFailed(_)));
-        assert!(
-            request_path.exists(),
-            "locked task file remains explicit debt"
-        );
-        drop(deletion_blocker);
-        std::fs::remove_file(request_path).expect("test cleanup");
-    }
-
-    #[cfg(windows)]
-    #[tokio::test]
-    async fn worker_spawn_failure_removes_the_exact_request_file() {
+    async fn worker_spawn_failure_creates_no_task_directory() {
         let directory = tempfile::tempdir().expect("temporary directory");
         let worker_path = directory.path().join("invalid-worker.exe");
         std::fs::write(&worker_path, b"not a Windows executable").expect("worker fixture");
@@ -1435,42 +881,7 @@ mod tests {
             .await
             .expect_err("invalid executable must not spawn");
 
-        assert_eq!(
-            std::fs::read_dir(task_dir)
-                .expect("read task directory")
-                .count(),
-            0,
-            "spawn failure must remove its exact request file"
-        );
-    }
-
-    #[test]
-    fn demo_worker_descriptor_requires_a_sha256_digest() {
-        assert!(DemoWorkerSidecar::new(PathBuf::from("worker.exe"), "not-a-digest").is_err());
-        assert!(DemoWorkerSidecar::new(PathBuf::from("worker.exe"), "a".repeat(64)).is_ok());
-    }
-
-    #[test]
-    fn demo_worker_integrity_is_bound_to_the_locked_file() {
-        let directory = tempfile::tempdir().expect("temporary directory");
-        let path = directory.path().join("vibe-cs-demo-worker.exe");
-        std::fs::write(&path, b"integrity checked worker").expect("worker fixture");
-        let digest = hex::encode(Sha256::digest(b"integrity checked worker"));
-        let worker = DemoWorkerSidecar::new(path.clone(), digest).expect("worker descriptor");
-        let guard = verify_demo_worker_sync(&worker).expect("verified worker");
-
-        #[cfg(windows)]
-        assert!(
-            std::fs::OpenOptions::new()
-                .write(true)
-                .truncate(true)
-                .open(&path)
-                .is_err(),
-            "the verified executable must remain immutable through process launch"
-        );
-        drop(guard);
-        std::fs::write(&path, b"tampered worker").expect("replace fixture after unlock");
-        assert!(verify_demo_worker_sync(&worker).is_err());
+        assert!(!task_dir.exists());
     }
 
     #[test]
@@ -1491,13 +902,6 @@ mod tests {
             }),
             DomainError::InvalidInput(message)
                 if message.starts_with("demo parser resource limit exceeded")
-        ));
-        assert!(matches!(
-            map_worker_failure(WorkerFailure {
-                code: "resource_limit".to_owned(),
-                message: "bounded worker limit reached".to_owned(),
-            }),
-            DomainError::InvalidInput(message) if message == "bounded worker limit reached"
         ));
         assert!(matches!(
             map_demo_error(DemoError::Unavailable {
@@ -2079,7 +1483,7 @@ mod tests {
                 let scene = to_bytes(response.into_body(), 16 * 1024 * 1024)
                     .await
                     .unwrap();
-                assert_eq!(&scene[..8], b"ARPL\x03\0\x01\0");
+                assert_eq!(&scene[..8], b"ARPL\x04\0\x01\0");
                 if let Ok(output) = std::env::var("VIBE_CAMERA_SCENE_OUTPUT") {
                     std::fs::write(output, &scene).unwrap();
                 }
@@ -2223,13 +1627,39 @@ mod tests {
         assert_eq!(cached.cache.state, ReplayCacheState::Hit);
         assert_eq!(generated.fidelity.mode, ReplayFidelityMode::Hybrid);
         assert!((generated.fidelity.tick_rate - analysis.tick_rate).abs() < f64::EPSILON);
-        assert_eq!(cached.frames, generated.frames);
-        assert_eq!(std::fs::read_dir(&task_dir).unwrap().count(), 0);
+        assert_eq!(cached.frames.len(), generated.frames.len());
+        for (cached, generated) in cached.frames.iter().zip(&generated.frames) {
+            assert!(
+                cached == generated,
+                "cached replay differs at tick {}",
+                generated.tick
+            );
+        }
+        assert_eq!(cached.fidelity, generated.fidelity);
+        assert!(!task_dir.exists());
         assert_ne!(round_frames, [] as [&vibe_cs_domain::ReplayFrame; 0]);
         assert!(players.contains("FalleN"));
         assert!(players.contains("m0NESY"));
         assert!(positioned_events > 0);
         assert!(round_frames.len() > positioned_events);
+        assert!(generated.frames.iter().any(|frame| {
+            frame.projectiles.iter().any(|effect| {
+                effect
+                    .smoke_voxels
+                    .as_ref()
+                    .is_some_and(|runs| !runs.is_empty())
+            })
+        }));
+        assert!(generated.frames.iter().any(|frame| {
+            frame.players.iter().any(|player| {
+                player.inventory.as_ref().is_some_and(|inventory| {
+                    inventory
+                        .weapons
+                        .iter()
+                        .any(|weapon| !weapon.active && weapon.paint().is_some())
+                })
+            })
+        }));
         assert!(
             generated
                 .frames

@@ -170,8 +170,8 @@ pub(crate) fn write_atomic(
     directory: &Dir,
     destination: &str,
     key: &str,
-    bytes: &[u8],
-) -> Result<(), DomainError> {
+    write: impl FnOnce(&mut CapabilityFile) -> Result<(), DomainError>,
+) -> Result<u64, DomainError> {
     let temporary = format!(".{key}.{}.tmp", Uuid::new_v4());
     let mut options = CapabilityOpenOptions::new();
     options.read(true).write(true).create_new(true);
@@ -179,8 +179,7 @@ pub(crate) fn write_atomic(
         .open_with(&temporary, &options)
         .map_err(|error| cache_io_error("create staging entry", &error))?;
     let result = (|| {
-        file.write_all(bytes)
-            .map_err(|error| cache_io_error("write staging entry", &error))?;
+        write(&mut file)?;
         file.flush()
             .map_err(|error| cache_io_error("flush staging entry", &error))?;
         file.sync_all()
@@ -192,10 +191,15 @@ pub(crate) fn write_atomic(
                 "managed cache staging entry changed before publication".to_owned(),
             ));
         }
+        let bytes = file
+            .metadata()
+            .map_err(|error| cache_io_error("measure staging entry", &error))?
+            .len();
         drop(file);
         directory
             .rename(&temporary, directory, destination)
-            .map_err(|error| cache_io_error("publish staging entry", &error))
+            .map_err(|error| cache_io_error("publish staging entry", &error))?;
+        Ok(bytes)
     })();
     if result.is_err() {
         let _ = directory.remove_file(&temporary);

@@ -1,39 +1,31 @@
 use std::{
-    ffi::OsString,
-    path::{Path, PathBuf},
+    io::{self, BufReader, BufWriter, Write as _},
     process::ExitCode,
 };
 
-use serde::{Deserialize, Serialize};
-use serde_json::Value;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use uuid::Uuid;
+use serde::Serialize;
 use vibe_cs_demo::{
     DemoEngine, DemoEngineConfig, DemoError, DemoParserBackend, ParseCancellation, extract_replay,
     extract_round_replay, heatmap_from_events,
+    worker_protocol::{
+        BUFFER_BYTES, REQUEST_BYTES, RESPONSE_BYTES, WorkerFailure, WorkerFailureCode,
+        WorkerRequest, WorkerResponse, read_message, write_message,
+    },
 };
-use vibe_cs_domain::{MatchAnalysis, ReplayRequest, RoundReplayRequest, TimelineEvent};
-
-const MAXIMUM_REQUEST_BYTES: u64 = 8 * 1024 * 1024;
-const MAXIMUM_RESPONSE_BYTES: usize = 512 * 1024 * 1024;
+use vibe_cs_domain::{
+    HeatPoint, MatchAnalysis, ReplayArtifact, RoundReplayArtifact, TimelineEvent,
+};
 
 #[tokio::main]
 async fn main() -> ExitCode {
-    let arguments = match Arguments::parse(std::env::args_os().skip(1)) {
-        Ok(arguments) => arguments,
-        Err(message) => {
-            eprintln!("{message}");
-            return ExitCode::from(2);
-        }
-    };
-    let response = match read_request(&arguments.input).await {
+    let response = match read_message(BufReader::new(io::stdin().lock()), REQUEST_BYTES) {
         Ok(request) => {
             let task = tokio::spawn(execute(request));
             match task.await {
-                Ok(Ok(result)) => WorkerResponse::success(result),
-                Ok(Err(error)) => WorkerResponse::failure(error),
-                Err(error) => WorkerResponse::failure(WorkerFailure {
-                    code: "internal_error".to_owned(),
+                Ok(Ok(result)) => WorkerResponse::Success(result),
+                Ok(Err(error)) => WorkerResponse::Failure(error),
+                Err(error) => WorkerResponse::Failure(WorkerFailure {
+                    code: WorkerFailureCode::InternalError,
                     message: if error.is_panic() {
                         "worker operation panicked".to_owned()
                     } else {
@@ -42,9 +34,10 @@ async fn main() -> ExitCode {
                 }),
             }
         }
-        Err(error) => WorkerResponse::failure(error),
+        Err(error) => WorkerResponse::Failure(invalid(format!("invalid worker request: {error}"))),
     };
-    match write_response(&arguments.output, &response).await {
+    let mut output = BufWriter::with_capacity(BUFFER_BYTES, io::stdout().lock());
+    match write_message(&mut output, RESPONSE_BYTES, &response).and_then(|()| output.flush()) {
         Ok(()) => ExitCode::SUCCESS,
         Err(message) => {
             eprintln!("{message}");
@@ -53,113 +46,16 @@ async fn main() -> ExitCode {
     }
 }
 
-#[derive(Debug, PartialEq, Eq)]
-struct Arguments {
-    input: PathBuf,
-    output: PathBuf,
+#[derive(Serialize)]
+#[serde(untagged)]
+enum WorkerOutput {
+    Analysis(Box<MatchAnalysis>),
+    Replay(ReplayArtifact),
+    ReplayRound(RoundReplayArtifact),
+    Heatmap(Vec<HeatPoint>),
 }
 
-impl Arguments {
-    fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Self, String> {
-        let values = arguments.into_iter().collect::<Vec<_>>();
-        let mut input = None;
-        let mut output = None;
-        let mut index = 0;
-        while index < values.len() {
-            match values[index].to_string_lossy().as_ref() {
-                "--input" => {
-                    index += 1;
-                    input = Some(PathBuf::from(
-                        values.get(index).ok_or("--input requires a path")?,
-                    ));
-                }
-                "--output" => {
-                    index += 1;
-                    output = Some(PathBuf::from(
-                        values.get(index).ok_or("--output requires a path")?,
-                    ));
-                }
-                unknown => return Err(format!("unknown argument: {unknown}")),
-            }
-            index += 1;
-        }
-        let input = input.ok_or("--input is required")?;
-        let output = output.ok_or("--output is required")?;
-        if input == output {
-            return Err("input and output paths must differ".to_owned());
-        }
-        Ok(Self { input, output })
-    }
-}
-
-#[derive(Debug, Clone, Deserialize)]
-#[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
-enum WorkerRequest {
-    Analyze {
-        demo_path: String,
-        demo_id: Uuid,
-    },
-    ReplayRound {
-        demo_path: String,
-        request: RoundReplayRequest,
-    },
-    Replay {
-        demo_path: String,
-        request: ReplayRequest,
-    },
-    Heatmap {
-        analysis: MatchAnalysis,
-    },
-}
-
-#[derive(Debug, Serialize)]
-#[serde(tag = "status", rename_all = "snake_case")]
-enum WorkerResponse {
-    Success { result: Value },
-    Failure { error: WorkerFailure },
-}
-
-impl WorkerResponse {
-    fn success(result: Value) -> Self {
-        Self::Success { result }
-    }
-
-    fn failure(error: WorkerFailure) -> Self {
-        Self::Failure { error }
-    }
-}
-
-#[derive(Debug, Clone, Serialize)]
-struct WorkerFailure {
-    code: String,
-    message: String,
-}
-
-async fn read_request(path: &Path) -> Result<WorkerRequest, WorkerFailure> {
-    let metadata = tokio::fs::metadata(path)
-        .await
-        .map_err(|error| invalid(format!("unable to read request metadata: {error}")))?;
-    if !metadata.is_file() || metadata.len() > MAXIMUM_REQUEST_BYTES {
-        return Err(invalid("worker request is not a bounded regular file"));
-    }
-    let file = tokio::fs::File::open(path)
-        .await
-        .map_err(|error| invalid(format!("unable to open request: {error}")))?;
-    let mut bytes =
-        Vec::with_capacity(usize::try_from(metadata.len().min(MAXIMUM_REQUEST_BYTES)).unwrap_or(0));
-    file.take(MAXIMUM_REQUEST_BYTES + 1)
-        .read_to_end(&mut bytes)
-        .await
-        .map_err(|error| invalid(format!("unable to read request: {error}")))?;
-    if bytes.len() > usize::try_from(MAXIMUM_REQUEST_BYTES).unwrap_or(usize::MAX) {
-        return Err(invalid("worker request exceeds the size limit"));
-    }
-    let request: WorkerRequest = serde_json::from_slice(&bytes)
-        .map_err(|error| invalid(format!("invalid request JSON: {error}")))?;
-    Ok(request)
-}
-
-async fn execute(request: WorkerRequest) -> Result<Value, WorkerFailure> {
+async fn execute(request: WorkerRequest) -> Result<WorkerOutput, WorkerFailure> {
     match request {
         WorkerRequest::Analyze { demo_path, demo_id } => {
             if demo_path.trim().is_empty() {
@@ -173,7 +69,7 @@ async fn execute(request: WorkerRequest) -> Result<Value, WorkerFailure> {
             .analyze(demo_path, demo_id, ParseCancellation::default())
             .await
             .map_err(|error| demo_failure(&error))?;
-            serde_json::to_value(analysis).map_err(|error| internal(&error))
+            Ok(WorkerOutput::Analysis(Box::new(analysis)))
         }
         WorkerRequest::Replay { demo_path, request } => {
             if demo_path.trim().is_empty() {
@@ -181,7 +77,7 @@ async fn execute(request: WorkerRequest) -> Result<Value, WorkerFailure> {
             }
             let replay = extract_replay(demo_path, &request, &ParseCancellation::default())
                 .map_err(|error| demo_failure(&error))?;
-            serde_json::to_value(replay).map_err(|error| internal(&error))
+            Ok(WorkerOutput::Replay(replay))
         }
         WorkerRequest::ReplayRound { demo_path, request } => {
             if demo_path.trim().is_empty() {
@@ -189,12 +85,12 @@ async fn execute(request: WorkerRequest) -> Result<Value, WorkerFailure> {
             }
             let replay = extract_round_replay(demo_path, &request, &ParseCancellation::default())
                 .map_err(|error| demo_failure(&error))?;
-            serde_json::to_value(replay).map_err(|error| internal(&error))
+            Ok(WorkerOutput::ReplayRound(replay))
         }
         WorkerRequest::Heatmap { analysis } => {
-            let events = analysis_events(analysis);
+            let events = analysis_events(*analysis);
             let heatmap = heatmap_from_events(&events).map_err(|error| demo_failure(&error))?;
-            serde_json::to_value(heatmap).map_err(|error| internal(&error))
+            Ok(WorkerOutput::Heatmap(heatmap))
         }
     }
 }
@@ -211,80 +107,28 @@ fn analysis_events(analysis: MatchAnalysis) -> Vec<TimelineEvent> {
         .collect()
 }
 
-async fn write_response(path: &Path, response: &WorkerResponse) -> Result<(), String> {
-    if path.exists() {
-        return Err("refusing to replace an existing worker result".to_owned());
-    }
-    let parent = path
-        .parent()
-        .filter(|parent| parent.is_dir())
-        .ok_or("worker result parent directory does not exist")?;
-    let bytes = serde_json::to_vec(response).map_err(|error| error.to_string())?;
-    if bytes.len() > MAXIMUM_RESPONSE_BYTES {
-        return Err("worker result exceeds the size limit".to_owned());
-    }
-    let file_name = path
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or("result.json");
-    let temporary = parent.join(format!(
-        ".{file_name}.partial.{}.{}",
-        std::process::id(),
-        Uuid::new_v4()
-    ));
-    let result = async {
-        let mut file = tokio::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temporary)
-            .await
-            .map_err(|error| error.to_string())?;
-        file.write_all(&bytes)
-            .await
-            .map_err(|error| error.to_string())?;
-        file.flush().await.map_err(|error| error.to_string())?;
-        file.sync_all().await.map_err(|error| error.to_string())?;
-        if path.exists() {
-            return Err("worker result appeared before publication".to_owned());
-        }
-        tokio::fs::rename(&temporary, path)
-            .await
-            .map_err(|error| error.to_string())
-    }
-    .await;
-    if result.is_err() {
-        let _ = tokio::fs::remove_file(&temporary).await;
-    }
-    result
-}
-
 fn invalid(message: impl Into<String>) -> WorkerFailure {
     WorkerFailure {
-        code: "invalid_input".to_owned(),
+        code: WorkerFailureCode::InvalidInput,
         message: message.into(),
-    }
-}
-
-fn internal(error: &serde_json::Error) -> WorkerFailure {
-    WorkerFailure {
-        code: "internal_error".to_owned(),
-        message: error.to_string(),
     }
 }
 
 fn demo_failure(error: &DemoError) -> WorkerFailure {
     let code = match error {
-        DemoError::NotFound(_) => "not_found",
-        DemoError::Unavailable { .. } => "dependency_unavailable",
-        DemoError::Cancelled => "cancelled",
+        DemoError::NotFound(_) => WorkerFailureCode::NotFound,
+        DemoError::Unavailable { .. } => WorkerFailureCode::DependencyUnavailable,
+        DemoError::Cancelled => WorkerFailureCode::Cancelled,
         DemoError::EventLimitExceeded { .. } | DemoError::ParserResourceLimit { .. } => {
-            "resource_limit"
+            WorkerFailureCode::ResourceLimit
         }
-        DemoError::ParserPanicked | DemoError::Join(_) | DemoError::Io { .. } => "internal_error",
-        _ => "parse_error",
+        DemoError::ParserPanicked | DemoError::Join(_) | DemoError::Io { .. } => {
+            WorkerFailureCode::InternalError
+        }
+        _ => WorkerFailureCode::ParseError,
     };
     WorkerFailure {
-        code: code.to_owned(),
+        code,
         message: error.to_string(),
     }
 }
@@ -292,42 +136,25 @@ fn demo_failure(error: &DemoError) -> WorkerFailure {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
+    use uuid::Uuid;
+
+    fn decode_request(value: &serde_json::Value) -> std::io::Result<WorkerRequest> {
+        let mut bytes = Vec::new();
+        write_message(&mut bytes, REQUEST_BYTES, value)?;
+        read_message(bytes.as_slice(), REQUEST_BYTES)
+    }
 
     #[test]
     fn request_shape_requires_exact_operation_payloads() {
         assert!(
-            serde_json::from_value::<WorkerRequest>(serde_json::json!({
-                "operation": "analyze",
-                "demo_id": Uuid::new_v4()
-            }))
-            .is_err()
+            decode_request(&serde_json::json!({"analyze": {"demo_id": Uuid::new_v4()}})).is_err()
         );
+        assert!(decode_request(&serde_json::json!({"replay": {}})).is_err());
         assert!(
-            serde_json::from_value::<WorkerRequest>(serde_json::json!({
-                "operation": "replay"
-            }))
-            .is_err()
+            decode_request(&serde_json::json!({"heatmap": {"analysis": null,"unexpected": true}}))
+                .is_err()
         );
-        assert!(
-            serde_json::from_value::<WorkerRequest>(serde_json::json!({
-                "operation": "heatmap",
-                "analysis": null,
-                "unexpected": true
-            }))
-            .is_err()
-        );
-    }
-
-    #[test]
-    fn argument_parser_rejects_in_place_output() {
-        let error = Arguments::parse([
-            OsString::from("--input"),
-            OsString::from("same.json"),
-            OsString::from("--output"),
-            OsString::from("same.json"),
-        ])
-        .expect_err("same path must fail");
-        assert!(error.contains("differ"));
     }
 
     #[test]
@@ -338,7 +165,11 @@ mod tests {
             actual: 11,
         });
 
-        assert_eq!(failure.code, "resource_limit");
+        assert_eq!(failure.code, WorkerFailureCode::ResourceLimit);
+        assert_eq!(
+            serde_json::to_value(failure.code).unwrap(),
+            "resource_limit"
+        );
         assert!(
             failure
                 .message
@@ -376,10 +207,7 @@ mod tests {
             .as_object_mut()
             .expect("analysis is an object")
             .remove("verified_total_ticks");
-        let request = serde_json::from_value::<WorkerRequest>(serde_json::json!({
-            "operation": "heatmap",
-            "analysis": analysis
-        }));
+        let request = decode_request(&serde_json::json!({ "heatmap": { "analysis": analysis } }));
         assert!(request.is_err());
     }
 
@@ -409,15 +237,60 @@ mod tests {
             rounds: Vec::new(),
             highlights: Vec::new(),
         };
-        let request: WorkerRequest = serde_json::from_value(serde_json::json!({
-            "operation": "heatmap",
-            "analysis": analysis
-        }))
-        .expect("worker request with spectator slot");
+        let request = decode_request(&serde_json::json!({ "heatmap": { "analysis": analysis } }))
+            .expect("worker request with spectator slot");
 
         let WorkerRequest::Heatmap { analysis } = request else {
             panic!("expected heatmap request");
         };
         assert_eq!(analysis.players[0].spectator_slot, Some(8));
+    }
+
+    #[test]
+    #[ignore = "set VIBE_WORKER_BENCH_REPLAY to a compact whole-replay JSON capture"]
+    fn compare_real_replay_worker_encodings() {
+        use std::time::Instant;
+
+        let path = std::env::var_os("VIBE_WORKER_BENCH_REPLAY").expect("replay artifact");
+        let source = fs::read(path).expect("read compact replay");
+        let replay: ReplayArtifact = serde_json::from_slice(&source).expect("parse compact replay");
+        drop(source);
+        let count = replay.frames.len();
+        let message = WorkerResponse::Success(replay);
+
+        let start = Instant::now();
+        let json = serde_json::to_vec(&message).unwrap();
+        let json_write = start.elapsed();
+        let start = Instant::now();
+        let parsed: WorkerResponse<ReplayArtifact> = serde_json::from_slice(&json).unwrap();
+        let json_read = start.elapsed();
+        let WorkerResponse::Success(json_replay) = parsed else {
+            panic!("expected replay");
+        };
+        assert_eq!(json_replay.frames.len(), count);
+        drop(json_replay);
+        let json_size = json.len();
+        drop(json);
+
+        let start = Instant::now();
+        let mut msgpack = Vec::new();
+        write_message(&mut msgpack, RESPONSE_BYTES, &message).unwrap();
+        let msgpack_write = start.elapsed();
+        let start = Instant::now();
+        let parsed: WorkerResponse<ReplayArtifact> =
+            read_message(msgpack.as_slice(), RESPONSE_BYTES).unwrap();
+        let msgpack_read = start.elapsed();
+        let (WorkerResponse::Success(source), WorkerResponse::Success(parsed)) = (message, parsed)
+        else {
+            panic!("expected replay");
+        };
+        assert!(
+            source == parsed,
+            "all replay evidence round-trips through the new protocol"
+        );
+        eprintln!(
+            "{count} frames, JSON: {json_size} bytes, {json_write:?} encode, {json_read:?} decode. MessagePack: {} bytes, {msgpack_write:?} encode, {msgpack_read:?} decode",
+            msgpack.len()
+        );
     }
 }

@@ -14,6 +14,7 @@ mod replay_snapshots;
 mod round_replay;
 mod smoke_voxels;
 mod validation;
+pub mod worker_protocol;
 
 pub use dense_replay::*;
 pub use discovery::*;

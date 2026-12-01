@@ -815,6 +815,7 @@ mod tests {
     async fn real_player_assets_build_once_and_then_come_from_the_cache() {
         use std::time::Instant;
 
+        use vibe_cs_application::{AgentAppearance, WeaponDecorations};
         use vibe_cs_source_assets::{validate_agent, validate_player_kit, validate_weapon};
 
         let executable = std::env::var("VIBE_CS2_INSTALL").expect("VIBE_CS2_INSTALL");
@@ -831,16 +832,26 @@ mod tests {
         port.asset_store().await.unwrap();
         let requests = [
             ("kit", PlayerAssetRequest::Kit),
-            ("SAS 5037", PlayerAssetRequest::Agent { character: 5037 }),
+            (
+                "SAS 5037",
+                PlayerAssetRequest::Agent {
+                    character: 5037,
+                    appearance: AgentAppearance::default(),
+                },
+            ),
             (
                 "Phoenix 5036",
-                PlayerAssetRequest::Agent { character: 5036 },
+                PlayerAssetRequest::Agent {
+                    character: 5036,
+                    appearance: AgentAppearance::default(),
+                },
             ),
             (
                 "AK-47 7",
                 PlayerAssetRequest::Weapon {
                     item: 7,
                     paint: None,
+                    decorations: WeaponDecorations::default(),
                 },
             ),
         ];

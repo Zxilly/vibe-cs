@@ -1001,11 +1001,11 @@ export const commands = {
   // at a time and behind any map scene build, so they get the scene's timeout.
   // The limit is `PLAYER_ASSET_MAX_BYTES`.
   getPlayerKitBinary: (signal?: AbortSignal) => requestBinary('/source-assets/player-kit', signal, PLAYER_ASSET_LIMITS),
-  getAgentModelBinary: (character: number, signal?: AbortSignal) =>
-    requestBinary(`/source-assets/agents/${character}`, signal, PLAYER_ASSET_LIMITS),
+  getAgentModelBinary: (character: number, signal?: AbortSignal, appearance?: { mesh_group_mask?: string; glove?: number; kit?: number; seed?: number; wear?: number }) =>
+    requestBinary(`/source-assets/agents/${character}${appearance === undefined ? '' : queryString(appearance)}`, signal, PLAYER_ASSET_LIMITS),
   /** `paint` null asks for the weapon unskinned. */
-  getWeaponModelBinary: (item: number, paint: { kit: number; seed: number; wear: number } | null, signal?: AbortSignal) =>
-    requestBinary(`/source-assets/weapons/${item}${paint === null ? '' : queryString(paint)}`, signal, PLAYER_ASSET_LIMITS),
+  getWeaponModelBinary: (item: number, paint: { kit: number; seed: number; wear: number } | null, signal?: AbortSignal, decorations?: string) =>
+    requestBinary(`/source-assets/weapons/${item}${queryString({ ...paint, decorations })}`, signal, PLAYER_ASSET_LIMITS),
   getAnalysisRunReplayBinary: (runId: string, signal?: AbortSignal) =>
     requestBinary(
       `/analysis-runs/${encodeURIComponent(runId)}/replay.bin`,

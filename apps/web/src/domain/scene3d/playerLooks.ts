@@ -2,29 +2,125 @@
  * What each replayed player wears and holds, and the weapons drawn for grenades in flight and the C4 on the ground.
  * No Three imports: the view collects these before the renderer loads.
  */
-import { weaponAssetKey, type PlayerAssetNeeds, type WeaponNeed } from '../../data/playerAssets';
-import type { ReplayFrameRecord, ReplayPlayerRecord, ReplayProjectileRecord } from '../../shared/desktop/dto';
+import { agentAssetKey, weaponAssetKey, type AgentAssetKey, type AgentNeed, type PlayerAssetNeeds, type WeaponDecorations, type WeaponNeed } from '../../data/playerAssets';
+import type { ReplayInventoryItem } from '../../shared/desktop/generated/ReplayInventoryItem';
+import type { ReplayPaint, ReplayFrameRecord, ReplayPlayerRecord, ReplayProjectileRecord } from '../../shared/desktop/dto';
 
 /** The default agents of each side, which the game draws when a controller reports none. */
 const SIDE_AGENT = { T: 5036, CT: 5037 } as const;
+type Inventory = NonNullable<ReplayPlayerRecord['inventory']>;
+type Paint = ReplayPlayerRecord['weapon_paint'];
+
+// ARPL shares immutable inventories and paints across the samples of a look.
+const agentKeys = new WeakMap<Inventory, Map<number, AgentAssetKey>>();
+const activeKeys = new WeakMap<Inventory, Map<number, Map<Paint, string>>>();
+const mountedKeys = new WeakMap<ReplayInventoryItem, string>();
 
 /** The agent's item definition index; null when neither the player nor its side names one. */
 export function playerCharacter(player: ReplayPlayerRecord): number | null {
   return player.character ?? (player.side === null ? null : SIDE_AGENT[player.side]);
 }
 
+function playerAgent(character: number, inventory: Inventory): AgentNeed {
+  const item = inventory.glove;
+  const meshGroupMask = inventory.mesh_group_mask;
+  return { character, meshGroupMask, glove: item === null ? null : { item: item.item, paint: inventoryItemPaint(item) } };
+}
+
+export function playerAgentKey(player: ReplayPlayerRecord): AgentAssetKey | null {
+  const character = playerCharacter(player);
+  const { inventory } = player;
+  if (character === null || inventory === undefined) return character;
+  let keys = agentKeys.get(inventory);
+  if (keys === undefined) {
+    keys = new Map();
+    agentKeys.set(inventory, keys);
+  }
+  let key = keys.get(character);
+  if (key === undefined) {
+    key = agentAssetKey(playerAgent(character, inventory));
+    keys.set(character, key);
+  }
+  return key;
+}
+
 /** The weapon artifact a player holds, by `weaponAssetKey`; null for empty hands. */
 export function playerWeaponKey(player: ReplayPlayerRecord): string | null {
-  return player.weapon_item === null ? null : weaponAssetKey(player.weapon_item, player.weapon_paint);
+  const { weapon_item: item, weapon_paint: paint, inventory } = player;
+  if (item === null) return null;
+  if (inventory === undefined) return weaponAssetKey(item, paint);
+  let items = activeKeys.get(inventory);
+  if (items === undefined) {
+    items = new Map();
+    activeKeys.set(inventory, items);
+  }
+  let paints = items.get(item);
+  if (paints === undefined) {
+    paints = new Map();
+    items.set(item, paints);
+  }
+  let key = paints.get(paint);
+  if (key === undefined) {
+    key = weaponAssetKey(item, paint, itemDecorations(inventory.weapons.find((entry) => entry.active)));
+    paints.set(paint, key);
+  }
+  return key;
+}
+
+const attributeBuffer = new DataView(new ArrayBuffer(4));
+
+export const STAT_TRAK_COUNT_ATTRIBUTE = 80;
+
+export function inventoryItemPaint(item: ReplayInventoryItem): ReplayPaint | null {
+  const read = (id: number) => {
+    const raw = item.attributes.find(([definition]) => definition === id)?.[1];
+    if (raw === undefined) return null;
+    attributeBuffer.setUint32(0, raw, true);
+    return attributeBuffer.getFloat32(0, true);
+  };
+  const kit = read(6);
+  const seed = read(7) ?? 0;
+  const wear = read(8);
+  if (kit === null || !Number.isInteger(kit) || kit <= 0 || !Number.isFinite(seed)
+    || wear === null || !(wear >= 0 && wear <= 1)) return null;
+  return { kit, seed: Math.max(0, Math.floor(seed)), wear };
+}
+
+/** Definitions are assigned by items_game. Integer attributes retain their bit pattern. */
+function itemDecorations(item: ReplayInventoryItem | undefined): WeaponDecorations | undefined {
+  if (item === undefined) return undefined;
+  const raw = new Map(item.attributes);
+  const stickers = Array.from({ length: 5 }, (_, slot): WeaponDecorations['stickers'][number] => {
+    const definition = 113 + slot * 4;
+    const id = raw.get(definition);
+    if (!id) return null;
+    return [id, raw.get(290 + slot) ?? 0, raw.get(278 + slot * 2) ?? 0,
+      raw.get(279 + slot * 2) ?? 0, raw.get(definition + 2) ?? 0,
+      raw.get(definition + 3) ?? 0, raw.get(definition + 1) ?? 0];
+  });
+  const id = raw.get(299);
+  const charm = id ? [id, raw.get(300) ?? 0, raw.get(301) ?? 0, raw.get(302) ?? 0] as const : null;
+  const stattrak = raw.has(STAT_TRAK_COUNT_ATTRIBUTE);
+  const name_tag = item.name !== null;
+  return !stattrak && !name_tag && charm === null && stickers.every((sticker) => sticker === null)
+    ? undefined : { stickers, charm, stattrak, name_tag };
+}
+
+export function inventoryWeaponKey(item: ReplayInventoryItem): string {
+  let key = mountedKeys.get(item);
+  if (key === undefined) {
+    key = weaponAssetKey(item.item, inventoryItemPaint(item), itemDecorations(item));
+    mountedKeys.set(item, key);
+  }
+  return key;
 }
 
 /** `weapon_hegrenade`: the projectile classes the parser does not name. */
 const HE_GRENADE = 44;
 /**
- * The item a flying projectile is drawn as, by its kind. `inferno` is a molotov or an incendiary grenade, which the
- * flight record does not tell apart; both fly as the molotov.
+ * The item a flying projectile is drawn as, by its recorded kind.
  */
-const GRENADE_ITEMS: Readonly<Record<string, number>> = { smoke: 45, flash: 43, he: HE_GRENADE, inferno: 46, decoy: 47 };
+const GRENADE_ITEMS: Readonly<Record<string, number>> = { smoke: 45, flash: 43, he: HE_GRENADE, molotov: 46, incendiary: 48, decoy: 47 };
 
 /** The weapon item a grenade in flight is drawn as, unskinned. */
 export function grenadeItem(projectile: ReplayProjectileRecord): number {
@@ -34,25 +130,54 @@ export function grenadeItem(projectile: ReplayProjectileRecord): number {
 /** `weapon_c4`, drawn where the bomb lies. */
 export const C4_ITEM = 49;
 
-/**
- * Every agent and weapon any frame shows, so that all of them are loaded before the first frame is presented: what
- * players hold, the grenades in flight and the C4 when the replay has a bomb.
- */
+/** Every drawable agent, held or mounted weapon, flying grenade and planted bomb in the replay. */
 export function playerAssetNeeds(frames: readonly ReplayFrameRecord[]): PlayerAssetNeeds {
   const characters = new Set<number>();
+  const appearances = new Map<AgentAssetKey, AgentNeed>();
   const weapons = new Map<string, WeaponNeed>();
-  const need = (item: number, paint: WeaponNeed['paint']) => {
-    const key = weaponAssetKey(item, paint);
-    if (!weapons.has(key)) weapons.set(key, { item, paint });
+  const inventories = new Map<Inventory | undefined, { characters: Set<number>; held: Map<number, Set<Paint>> }>();
+  const need = (item: number, paint: WeaponNeed['paint'], decorations?: WeaponDecorations) => {
+    const key = weaponAssetKey(item, paint, decorations);
+    if (!weapons.has(key)) weapons.set(key, { item, paint, ...(decorations === undefined ? {} : { decorations }) });
   };
   for (const frame of frames) {
     for (const player of frame.players) {
+      const inventory = player.inventory;
+      let seen = inventories.get(inventory);
+      const first = seen === undefined;
+      if (seen === undefined) {
+        seen = { characters: new Set(), held: new Map() };
+        inventories.set(inventory, seen);
+      }
       const character = playerCharacter(player);
-      if (character !== null) characters.add(character);
-      if (player.weapon_item !== null) need(player.weapon_item, player.weapon_paint);
+      if (character !== null && !seen.characters.has(character)) {
+        seen.characters.add(character);
+        if (inventory === undefined) characters.add(character);
+        else {
+          const agent = playerAgent(character, inventory);
+          const key = agentAssetKey(agent);
+          if (typeof key === 'number') characters.add(key);
+          else if (!appearances.has(key)) appearances.set(key, agent);
+        }
+      }
+      const { weapon_item: item, weapon_paint: paint } = player;
+      if (item !== null) {
+        let paints = seen.held.get(item);
+        if (paints === undefined) {
+          paints = new Set();
+          seen.held.set(item, paints);
+        }
+        if (!paints.has(paint)) {
+          paints.add(paint);
+          need(item, paint, itemDecorations(inventory?.weapons.find((entry) => entry.active)));
+        }
+      }
+      if (first && inventory !== undefined) {
+        for (const entry of inventory.weapons) if (!entry.active) need(entry.item, inventoryItemPaint(entry), itemDecorations(entry));
+      }
     }
     for (const projectile of frame.projectiles) if (projectile.phase === 'flying') need(grenadeItem(projectile), null);
     if (frame.bomb !== null) need(C4_ITEM, null);
   }
-  return { characters, weapons: [...weapons.values()] };
+  return { characters, appearances: [...appearances.values()], weapons: [...weapons.values()] };
 }

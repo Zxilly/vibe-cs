@@ -11,7 +11,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { DesktopError } from '../shared/desktop/client';
 import { qk } from './keys';
-import { usePlayerAssets, weaponAssetKey, type PlayerAssetNeeds } from './playerAssets';
+import { agentAssetKey, usePlayerAssets, weaponAssetKey, type PlayerAssetNeeds } from './playerAssets';
 import { renderDataHook } from './test/renderDataHook';
 
 /* jsdom's `import.meta.url` is no file URL: the fixtures are found from the web app, where vitest runs. */
@@ -68,6 +68,26 @@ describe('usePlayerAssets', () => {
     const settled = result.current;
     rerender();
     expect(result.current).toBe(settled);
+  });
+
+  it('uses the same appearance and decoration keys for lookup and IPC', async () => {
+    const stubs = client();
+    const paint = { kit: 44, seed: 661, wear: 0.1549 };
+    const appearance = { character: 5037, meshGroupMask: '9', glove: { item: 5030, paint } };
+    const decorations = { stickers: [null, null, null, null, null], charm: null, stattrak: true, name_tag: false };
+    const weapon = { item: 7, paint, decorations };
+    const key = weaponAssetKey(weapon.item, paint, decorations);
+    const needs = { characters: [], appearances: [appearance, appearance], weapons: [weapon, weapon] };
+    const { result } = renderDataHook(() => usePlayerAssets(needs), { client: stubs });
+
+    await waitFor(() => expect(result.current.weapons.get(key)).toBeTruthy());
+    expect(result.current.agents.get(agentAssetKey(appearance))).toBeTruthy();
+    expect(stubs.getAgentModelBinary).toHaveBeenCalledExactlyOnceWith(5037, expect.any(AbortSignal), {
+      mesh_group_mask: '9', glove: 5030, kit: 44, seed: 661, wear: 0.15,
+    });
+    expect(stubs.getWeaponModelBinary).toHaveBeenCalledExactlyOnceWith(
+      7, { kit: 44, seed: 661, wear: 0.15 }, expect.any(AbortSignal), JSON.stringify(decorations),
+    );
   });
 
   it('is unavailable without a kit, and asks for nothing without needs', async () => {

@@ -29,10 +29,22 @@ pub(super) fn clip_name(class: PoseClass, motion: Stance, direction: Option<Dire
             let gait = match gait {
                 Stance::Run => "run",
                 Stance::Walk => "walk",
-                _ => "crouch",
+                Stance::Crouch => "crouch",
+                _ => unreachable!("only gaits have directions"),
             };
             format!("{gait}_{}_{class}", direction.name())
         }
+        (Stance::Jump, None) => format!("jump_stand_{class}"),
+        (Stance::JumpCrouch, None) => format!("jump_crouch_stand_{class}"),
+        (Stance::TurnLeft, None) => format!("turn_left_loop_90_{class}"),
+        (Stance::TurnRight, None) => format!("turn_right_loop_90_{class}"),
+        (Stance::Plant, None) => "planting".to_owned(),
+        (Stance::PlantCrouch, None) => "planting_crouch".to_owned(),
+        (Stance::Defuse, None) => format!("defuse_loop_{class}"),
+        (Stance::DefuseCrouch, None) => "defuse_crouch_loop".to_owned(),
+        (Stance::Flashed, None) => "flashed".to_owned(),
+        (Stance::FlashedCrouch, None) => "flashed_crouch".to_owned(),
+        (Stance::Death, None) => "death_chest_a".to_owned(),
         (_, None) => unreachable!("a gait has a direction"),
     }
 }
@@ -108,6 +120,24 @@ pub(super) struct ClassClip {
     pub(super) clip: nm::Clip,
 }
 
+/// The shared action clips apply to all weapon classes. Source class action
+/// clips take precedence when present.
+fn action_path(class: PoseClass, motion: Stance, name: &str) -> Option<String> {
+    let path = match motion {
+        Stance::Plant | Stance::PlantCrouch if class == PoseClass::Knife => "equipment/c4",
+        Stance::Defuse => "shared/defuse",
+        Stance::DefuseCrouch if class == PoseClass::Knife => "shared/defuse",
+        Stance::Flashed | Stance::FlashedCrouch | Stance::Death if class == PoseClass::Knife => {
+            "shared"
+        }
+        Stance::Jump | Stance::JumpCrouch | Stance::TurnLeft | Stance::TurnRight => {
+            return Some(clip_path(class, name));
+        }
+        _ => return None,
+    };
+    Some(format!("{WORLD}{path}/{name}.vnmclip"))
+}
+
 /// Every class clip the kit holds, in kit order.
 pub(super) fn class_clips(source: &Source) -> Result<Vec<ClassClip>> {
     let mut clips = Vec::new();
@@ -123,6 +153,36 @@ pub(super) fn class_clips(source: &Source) -> Result<Vec<ClassClip>> {
                 motion,
                 direction,
                 clip: nm::Clip::read(&source.read(&clip_path(class, &name))?)?,
+            });
+        }
+        for motion in [
+            Stance::Jump,
+            Stance::JumpCrouch,
+            Stance::TurnLeft,
+            Stance::TurnRight,
+            Stance::Plant,
+            Stance::PlantCrouch,
+            Stance::Defuse,
+            Stance::DefuseCrouch,
+            Stance::Flashed,
+            Stance::FlashedCrouch,
+            Stance::Death,
+        ] {
+            let name = clip_name(class, motion, None);
+            let Some(path) = action_path(class, motion, &name) else {
+                continue;
+            };
+            let clip = nm::Clip::read(&source.read(&path)?)?;
+            let clip = if clip.additive {
+                nm::Clip::read(&source.read(&format!("{path}+non_additive.vnmclip"))?)?
+            } else {
+                clip
+            };
+            clips.push(ClassClip {
+                class,
+                motion,
+                direction: None,
+                clip,
             });
         }
     }

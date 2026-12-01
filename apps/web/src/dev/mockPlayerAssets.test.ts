@@ -8,7 +8,7 @@ it('serves a kit with every stance and gait of every class and the weapons of th
   const kit = readPlayerKit(mockPlayerKit());
   for (const poseClass of ['rifle', 'pistol', 'knife'] as const) {
     expect(kit.clips.filter((clip) => clip.poseClass === poseClass && clip.direction === null).map((clip) => clip.motion))
-      .toEqual(['idle', 'idleCrouch']);
+      .toEqual(['idle', 'idleCrouch', 'jump', 'jumpCrouch', 'turnLeft', 'turnRight', 'plant', 'defuse', 'flashed', 'death']);
     for (const motion of ['run', 'walk', 'crouch'] as const) {
       const gaits = kit.clips.filter((clip) => clip.poseClass === poseClass && clip.motion === motion);
       expect(gaits.map((clip) => clip.direction)).toEqual(['n', 'ne', 'e', 'se', 's', 'sw', 'w', 'nw']);

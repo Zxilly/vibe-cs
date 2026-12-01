@@ -5,7 +5,9 @@ use std::collections::HashMap;
 
 use super::{
     Source,
-    format::{Alpha, Draw, Indices, MAX_SHORT_VERTICES, MODEL, Material, Metal, SkinnedModel},
+    format::{
+        Alpha, Draw, Indices, Label, MAX_SHORT_VERTICES, MODEL, Material, Metal, SkinnedModel,
+    },
     kit::write_skeleton,
     skins::PaintBake,
 };
@@ -186,6 +188,17 @@ pub(super) fn assemble(
     edge: u32,
     colour: &impl Colour,
 ) -> Result<Assembled> {
+    assemble_parts(source, model, &[(model, meshes)], rigid, edge, colour)
+}
+
+pub(super) fn assemble_parts(
+    source: &Source,
+    model: &Model,
+    parts: &[(&Model, &[&Mesh])],
+    rigid: bool,
+    edge: u32,
+    colour: &impl Colour,
+) -> Result<Assembled> {
     let bones = model.skeleton.clone();
     if bones.is_empty() {
         return Err(MODEL.invalid("model without a skeleton"));
@@ -202,17 +215,32 @@ pub(super) fn assemble(
     };
     let mut materials = HashMap::<&str, usize>::new();
     let mut textures = HashMap::<String, usize>::new();
-    for mesh in meshes {
+    for (part, mesh) in parts
+        .iter()
+        .flat_map(|(part, meshes)| meshes.iter().map(move |mesh| (*part, *mesh)))
+    {
+        let joint_model = |bone: usize| {
+            if std::ptr::eq(part, model) {
+                return Ok(bone);
+            }
+            let name = &part.skeleton[bone].name;
+            assembled
+                .bones
+                .iter()
+                .position(|bone| bone.name.eq_ignore_ascii_case(name))
+                .ok_or_else(|| MODEL.invalid(format!("attachment joint {name} missing from agent")))
+        };
         let joint = |joint: u8| -> Result<u8> {
             let bone = mesh.bones.get(usize::from(joint)).ok_or_else(|| {
                 MODEL.invalid(format!("joint {joint} outside mesh {}", mesh.name))
             })?;
-            u8::try_from(bone.model).map_err(|_| MODEL.invalid("more bones than a byte names"))
+            u8::try_from(joint_model(bone.model)?)
+                .map_err(|_| MODEL.invalid("more bones than a byte names"))
         };
         if !rigid {
             for bone in &mesh.bones {
                 let slot = inverse_binds
-                    .get_mut(bone.model)
+                    .get_mut(joint_model(bone.model)?)
                     .ok_or_else(|| MODEL.invalid("joint outside the model's skeleton"))?;
                 *slot = bone.inverse_bind;
             }
@@ -331,6 +359,16 @@ fn material_of(
         additive: surface.alpha == AlphaMode::Additive,
         two_sided: surface.two_sided,
         metal: Metal::None,
+        label: match name {
+            "weapons/models/shared/stattrak/materials/stattrak_module_display.vmat" => {
+                Some(Label::StatTrak)
+            }
+            "weapons/models/shared/stattrak/materials/stattrak_module_display_knife.vmat" => {
+                Some(Label::StatTrakKnife)
+            }
+            "weapons/models/shared/nametag/materials/nametag_default.vmat" => Some(Label::NameTag),
+            _ => None,
+        },
     };
     if let Some(bake) = colour.bake(name)? {
         textures.push((Encoding::Rgba8, baked_levels(bake)));

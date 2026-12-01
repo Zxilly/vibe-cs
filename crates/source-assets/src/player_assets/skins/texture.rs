@@ -104,16 +104,20 @@ impl Image {
     }
 
     /// The texel at `(x, y)`, each channel in 0..1 (floats as stored).
-    fn texel(&self, x: u32, y: u32) -> [f32; 4] {
+    fn texel<const SRGB: bool>(&self, x: u32, y: u32) -> [f32; 4] {
         let at = y as usize * self.width as usize + x as usize;
         match &self.texels {
-            Texels::Rgba8(texels) => unorm(&texels[at * 4..at * 4 + 4]),
+            Texels::Rgba8(texels) => unorm::<SRGB>(&texels[at * 4..at * 4 + 4]),
             Texels::Rgba16f(texels) => {
                 let half = |channel: usize| {
                     let offset = at * 8 + channel * 2;
                     half_to_f32(u16::from_le_bytes([texels[offset], texels[offset + 1]]))
                 };
-                [half(0), half(1), half(2), half(3)]
+                let colour = |channel| {
+                    let value = half(channel);
+                    if SRGB { srgb_to_linear(value) } else { value }
+                };
+                [colour(0), colour(1), colour(2), half(3)]
             }
             Texels::Blocks {
                 decode,
@@ -135,7 +139,7 @@ impl Image {
                 };
                 let [blue, green, red, opacity] =
                     texels[((y % 4) * 4 + x % 4) as usize].to_le_bytes();
-                unorm(&[red, green, blue, if *alpha { opacity } else { 255 }])
+                unorm::<SRGB>(&[red, green, blue, if *alpha { opacity } else { 255 }])
             }
         }
     }
@@ -148,13 +152,22 @@ impl Image {
 
     /// Bilinear sample that clamps the coordinates `clamp` names to the
     /// image's edge texels and wraps the others.
+    pub(super) fn sample_clamped(&self, u: f32, v: f32, clamp: [bool; 2]) -> [f32; 4] {
+        self.sample_with::<false>(u, v, clamp)
+    }
+
+    /// Samples an sRGB view, decoding the colour channels before filtering.
+    pub(super) fn sample_srgb(&self, u: f32, v: f32, clamp: [bool; 2]) -> [f32; 4] {
+        self.sample_with::<true>(u, v, clamp)
+    }
+
     #[allow(
         clippy::cast_possible_truncation,
         clippy::cast_sign_loss,
         clippy::cast_precision_loss,
         reason = "texel coordinates are brought into the image before conversion"
     )]
-    pub(super) fn sample_clamped(&self, u: f32, v: f32, clamp: [bool; 2]) -> [f32; 4] {
+    fn sample_with<const SRGB: bool>(&self, u: f32, v: f32, clamp: [bool; 2]) -> [f32; 4] {
         let place = |coordinate: f32, clamped: bool, size: u32| {
             let coordinate = if clamped {
                 coordinate.clamp(0.0, 1.0)
@@ -182,8 +195,9 @@ impl Image {
             index(y0, clamp[1], self.height),
             index(y0 + 1.0, clamp[1], self.height),
         );
-        let top = mix(self.texel(xa, ya), self.texel(xb, ya), fx);
-        let bottom = mix(self.texel(xa, yb), self.texel(xb, yb), fx);
+        let sample = |x, y| self.texel::<SRGB>(x, y);
+        let top = mix(sample(xa, ya), sample(xb, ya), fx);
+        let bottom = mix(sample(xa, yb), sample(xb, yb), fx);
         mix(top, bottom, fy)
     }
 
@@ -199,12 +213,43 @@ impl Image {
     pub(super) fn nearest(&self, u: f32, v: f32) -> [f32; 4] {
         let x = (u.rem_euclid(1.0) * self.width as f32) as u32;
         let y = (v.rem_euclid(1.0) * self.height as f32) as u32;
-        self.texel(x.min(self.width - 1), y.min(self.height - 1))
+        self.texel::<false>(x.min(self.width - 1), y.min(self.height - 1))
     }
 }
 
-fn unorm(texel: &[u8]) -> [f32; 4] {
-    [0, 1, 2, 3].map(|channel| f32::from(texel[channel]) / 255.0)
+static SRGB_TABLE: OnceLock<[f32; 256]> = OnceLock::new();
+
+pub(super) fn srgb_to_linear(value: f32) -> f32 {
+    if value <= 0.04045 {
+        value / 12.92
+    } else {
+        ((value + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+pub(super) fn linear_to_srgb(value: f32) -> f32 {
+    if value <= 0.003_130_8 {
+        value * 12.92
+    } else {
+        1.055 * value.powf(1.0 / 2.4) - 0.055
+    }
+}
+
+fn unorm<const SRGB: bool>(texel: &[u8]) -> [f32; 4] {
+    if SRGB {
+        let table = SRGB_TABLE.get_or_init(|| {
+            #[allow(clippy::cast_precision_loss, reason = "only 256 table indices")]
+            std::array::from_fn(|index| srgb_to_linear(index as f32 / 255.0))
+        });
+        [
+            table[usize::from(texel[0])],
+            table[usize::from(texel[1])],
+            table[usize::from(texel[2])],
+            f32::from(texel[3]) / 255.0,
+        ]
+    } else {
+        [0, 1, 2, 3].map(|channel| f32::from(texel[channel]) / 255.0)
+    }
 }
 
 pub(super) fn mix<const N: usize>(from: [f32; N], to: [f32; N], amount: f32) -> [f32; N] {
@@ -260,23 +305,26 @@ mod tests {
             data,
         })
         .unwrap();
-        assert_eq!(image.texel(1, 1), [1.0, 0.0, 0.0, 1.0]);
+        assert_eq!(image.texel::<false>(1, 1), [1.0, 0.0, 0.0, 1.0]);
         let Texels::Blocks { words, .. } = &image.texels else {
             panic!("block texels");
         };
         let words = words.as_ref().expect("a small level is cached");
         assert!(words[0].get().is_some() && words[1].get().is_none());
-        assert_eq!(image.texel(5, 2)[0], 0.0);
+        assert_eq!(image.texel::<false>(5, 2)[0], 0.0);
     }
 
     #[test]
     fn nearest_samples_take_the_texel_under_the_point() {
         let image = Image::rgba8(2, 2, (0..16).collect());
-        assert_eq!(image.nearest(0.75, 0.25), unorm(&[4, 5, 6, 7]));
-        assert_eq!(image.nearest(0.25, 0.75), unorm(&[8, 9, 10, 11]));
+        assert_eq!(image.nearest(0.75, 0.25), unorm::<false>(&[4, 5, 6, 7]));
+        assert_eq!(image.nearest(0.25, 0.75), unorm::<false>(&[8, 9, 10, 11]));
         // Wrapped, and the far edge stays inside.
-        assert_eq!(image.nearest(-0.25, 1.0), unorm(&[4, 5, 6, 7]));
-        assert_eq!(image.nearest(0.999_999_9, 0.0), unorm(&[4, 5, 6, 7]));
+        assert_eq!(image.nearest(-0.25, 1.0), unorm::<false>(&[4, 5, 6, 7]));
+        assert_eq!(
+            image.nearest(0.999_999_9, 0.0),
+            unorm::<false>(&[4, 5, 6, 7])
+        );
     }
 
     #[test]

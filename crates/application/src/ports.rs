@@ -605,12 +605,37 @@ pub enum PlayerAssetRequest {
     /// The `VPKT` skeleton, clips and weapon table, one per installation.
     Kit,
     /// The `VSKM` agent of a character item definition.
-    Agent { character: u16 },
+    Agent {
+        character: u16,
+        appearance: AgentAppearance,
+    },
     /// The `VSKM` weapon of an item definition, unskinned without a paint.
     Weapon {
         item: u16,
         paint: Option<WeaponPaint>,
+        decorations: WeaponDecorations,
     },
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub struct AgentAppearance {
+    pub mesh_group_mask: Option<u64>,
+    pub glove: Option<GloveAppearance>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct GloveAppearance {
+    pub item: u16,
+    pub paint: Option<WeaponPaint>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WeaponDecorations {
+    pub stickers: [Option<[u32; 7]>; 5],
+    pub charm: Option<[u32; 4]>,
+    pub stattrak: bool,
+    pub name_tag: bool,
 }
 
 /// A weapon skin: paint kit, pattern seed and wear in hundredths, the precision

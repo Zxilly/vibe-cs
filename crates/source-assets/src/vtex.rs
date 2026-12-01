@@ -1,4 +1,4 @@
-use crate::{Kv3Value, Resource, Result, SourceAssetError, decode_kv3};
+use crate::{Kv3Value, Resource, Result, SourceAssetError, VpkArchive, decode_kv3};
 
 const EXTRA_ENTRY_LENGTH: usize = 12;
 const TEXTURE_HEADER_LENGTH: usize = 40;
@@ -294,7 +294,7 @@ pub(crate) fn read_vtex_cube(bytes: &[u8], max_edge: u32) -> Result<VtexCube> {
             "cube faces are not square",
         ));
     }
-    validate_payload_length(bytes, &texture)?;
+    validate_payload_length(bytes.len(), &texture)?;
     let edge = |level: u8| level_size(&texture, level).0;
     let levels = (0..texture.mip_levels)
         .filter(|&level| edge(level) <= max_edge && edge(level) >= 4)
@@ -365,7 +365,7 @@ fn read_light_blocks(
             limit: u64::from(limits.max_dimension),
         });
     }
-    validate_payload_length(bytes, &texture)?;
+    validate_payload_length(bytes.len(), &texture)?;
     let level = choose(&texture)?;
     enforce_limit(
         "light texture level",
@@ -395,17 +395,72 @@ pub(crate) struct VtexLevel {
 /// The smallest stored level of a two-dimensional texture whose larger edge is
 /// at least `min_edge`, or the largest level when none is. Its texels are left
 /// as stored, so that a reader that samples few of them decodes only those.
-pub(crate) fn read_vtex_level(bytes: &[u8], min_edge: u32) -> Result<VtexLevel> {
+pub(crate) fn read_vtex_archive_level(
+    archive: &VpkArchive,
+    path: &str,
+    min_edge: u32,
+) -> Result<VtexLevel> {
+    let entry = archive
+        .entry(path)?
+        .ok_or_else(|| SourceAssetError::EntryNotFound(path.to_owned()))?;
+    let length = usize::try_from(entry.total_size())
+        .map_err(|_| SourceAssetError::ArithmeticOverflow("compiled texture input"))?;
     let limits = VtexDecodeLimits::default();
-    enforce_limit(
-        "compiled texture input",
-        bytes.len(),
-        limits.max_resource_size,
+    enforce_limit("compiled texture input", length, limits.max_resource_size)?;
+    // Most headers and tiny mip levels share the first filesystem page.
+    let mut prefix = archive.read_range(entry, 0..length.min(4096))?;
+    let metadata_end = usize_from_u32(read_u32(&prefix, 0)?, 0)?;
+    if metadata_end > prefix.len() {
+        prefix.extend(archive.read_range(entry, prefix.len()..metadata_end)?);
+    }
+    read_flat_level(&prefix, length, min_edge, |range| {
+        match prefix.get(range.clone()) {
+            Some(bytes) => Ok(bytes.to_vec()),
+            None => archive.read_range(entry, range),
+        }
+    })
+}
+
+pub(crate) fn read_vtex_archive_rgba_level(
+    archive: &VpkArchive,
+    name: &str,
+    min_edge: u32,
+) -> Result<VtexLevel> {
+    let path = if name.ends_with("_c") {
+        name.to_owned()
+    } else {
+        format!("{name}_c")
+    };
+    let mut level = read_vtex_archive_level(archive, &path, min_edge)?;
+    level.data = decode_pixels(
+        level.format,
+        level.width as usize,
+        level.height as usize,
+        &level.data,
     )?;
+    level.format = 4;
+    Ok(level)
+}
+
+#[cfg(test)]
+pub(crate) fn read_vtex_level(bytes: &[u8], min_edge: u32) -> Result<VtexLevel> {
+    read_flat_level(bytes, bytes.len(), min_edge, |range| {
+        Ok(require_range(bytes, range.start, range.len())?.to_vec())
+    })
+}
+
+fn read_flat_level(
+    bytes: &[u8],
+    length: usize,
+    min_edge: u32,
+    read: impl FnOnce(std::ops::Range<usize>) -> Result<Vec<u8>>,
+) -> Result<VtexLevel> {
+    let limits = VtexDecodeLimits::default();
+    enforce_limit("compiled texture input", length, limits.max_resource_size)?;
     let data = parse_resource(bytes, limits)?;
     let texture = parse_texture_metadata(bytes, data, limits, Shape::Flat)?;
     validate_texture_shape(&texture, limits)?;
-    validate_payload_length(bytes, &texture)?;
+    validate_payload_length(length, &texture)?;
     let level = (0..texture.mip_levels)
         .rev()
         .find(|&level| {
@@ -414,11 +469,13 @@ pub(crate) fn read_vtex_level(bytes: &[u8], min_edge: u32) -> Result<VtexLevel> 
         })
         .unwrap_or(0);
     let (width, height) = level_size(&texture, level);
+    let range = mip_range(&texture, level)?;
+    let stored = read(range.clone())?;
     Ok(VtexLevel {
         format: texture.format,
         width,
         height,
-        data: read_mip(bytes, &texture, level)?,
+        data: unpack_mip(&stored, &texture, level, range.start)?,
     })
 }
 
@@ -486,17 +543,19 @@ fn level_bytes(texture: &TextureMetadata, level: u8) -> Result<usize> {
 }
 
 /// The payload holds exactly the declared levels, smallest first.
-fn validate_payload_length(bytes: &[u8], texture: &TextureMetadata) -> Result<()> {
+fn validate_payload_length(length: usize, texture: &TextureMetadata) -> Result<()> {
     let mut payload = 0;
     for level in 0..texture.mip_levels {
         payload = checked_add(payload, stored_mip_size(texture, level)?, "mip payload")?;
     }
-    if bytes.len() - texture.payload_offset != payload {
+    let actual = length
+        .checked_sub(texture.payload_offset)
+        .ok_or_else(|| invalid_texture(texture.payload_offset, "texture payload exceeds input"))?;
+    if actual != payload {
         return Err(invalid_texture(
             texture.payload_offset,
             format!(
-                "payload of {} bytes does not match the {payload} bytes of its mip levels",
-                bytes.len() - texture.payload_offset
+                "payload of {actual} bytes does not match the {payload} bytes of its mip levels"
             ),
         ));
     }
@@ -532,7 +591,7 @@ fn validate_material_texture(
         return unsupported(format!("compiler step {step:?} is not supported"));
     }
 
-    validate_payload_length(bytes, texture)
+    validate_payload_length(bytes.len(), texture)
 }
 
 /// The compiler records encodings that a shader has to undo only in the edit
@@ -892,18 +951,29 @@ fn stored_mip_size(texture: &TextureMetadata, level: u8) -> Result<usize> {
 
 /// Unpacks one level. The payload stores the smallest level first.
 fn read_mip(bytes: &[u8], texture: &TextureMetadata, level: u8) -> Result<Vec<u8>> {
+    let range = mip_range(texture, level)?;
+    let stored = require_range(bytes, range.start, range.len())?;
+    unpack_mip(stored, texture, level, range.start)
+}
+
+fn mip_range(texture: &TextureMetadata, level: u8) -> Result<std::ops::Range<usize>> {
     let mut cursor = texture.payload_offset;
     for smaller in (level + 1..texture.mip_levels).rev() {
         let stored_size = stored_mip_size(texture, smaller)?;
         cursor = checked_add(cursor, stored_size, "mip payload offset")?;
-        if cursor > bytes.len() {
-            return Err(invalid_texture(cursor, "mip payload exceeds input"));
-        }
     }
+    let end = checked_add(cursor, stored_mip_size(texture, level)?, "mip payload end")?;
+    Ok(cursor..end)
+}
 
+fn unpack_mip(
+    stored: &[u8],
+    texture: &TextureMetadata,
+    level: u8,
+    cursor: usize,
+) -> Result<Vec<u8>> {
     let raw_size = level_bytes(texture, level)?;
-    let stored_size = stored_mip_size(texture, level)?;
-    let stored = require_range(bytes, cursor, stored_size)?;
+    let stored_size = stored.len();
     if texture.compressed && stored_size < raw_size {
         let mut output = vec![0_u8; raw_size];
         let written = lz4_flex::block::decompress_into(stored, &mut output)
@@ -1154,6 +1224,46 @@ mod tests {
     use std::io::Cursor;
 
     use super::*;
+
+    #[test]
+    #[ignore = "requires VIBE_CS2_INSTALL"]
+    fn real_ak_colour_reads_only_its_requested_mip() {
+        let install = std::env::var_os("VIBE_CS2_INSTALL").expect("set VIBE_CS2_INSTALL");
+        let store = crate::Cs2AssetStore::open(install).expect("CS2 install");
+        let archive = store.package().expect("game package");
+        let path = "weapons/models/ak47/materials/ak47_default_color_psd_5b66a23b.vtex_c";
+        let full = archive.read(path).unwrap();
+        let old = read_vtex_level(&full, 256).unwrap();
+        let selected = read_vtex_archive_level(&archive, path, 256).unwrap();
+        assert_eq!(
+            (selected.format, selected.width, selected.height),
+            (old.format, old.width, old.height)
+        );
+        assert_eq!(selected.data.len(), old.data.len());
+        assert!(
+            selected
+                .data
+                .iter()
+                .zip(&old.data)
+                .all(|(prefix, full)| prefix == full)
+        );
+        let limits = VtexDecodeLimits::default();
+        let texture = parse_texture_metadata(
+            &full,
+            parse_resource(&full, limits).unwrap(),
+            limits,
+            Shape::Flat,
+        )
+        .unwrap();
+        let low_mip = texture.width.ilog2() - selected.width.ilog2();
+        let range = mip_range(&texture, u8::try_from(low_mip).unwrap()).unwrap();
+        let read = texture.payload_offset.max(4096) + range.len();
+        eprintln!(
+            "AK HD colour: {} full-entry bytes, {read} upper bound for metadata and 256px mip",
+            full.len()
+        );
+        assert!(read * 30 < full.len());
+    }
     use crate::test_support::light_texture;
 
     #[test]

@@ -35,6 +35,33 @@ fn install() -> Cs2AssetStore {
     Cs2AssetStore::open(PathBuf::from(root)).expect("installation")
 }
 
+#[test]
+#[ignore = "requires VIBE_CS2_INSTALL pointing at a real CS2 installation"]
+fn third_person_agent_replaces_default_hands_with_painted_gloves() {
+    let store = install();
+    for character in [PHOENIX, SAS] {
+        let default = build_agent_appearance(&store, character, None, None).expect("default agent");
+        let bare = build_agent_appearance(&store, character, Some(2), None).expect("masked agent");
+        let painted =
+            build_agent_appearance(&store, character, Some(2), Some((5030, 10018, 21, 0.15)))
+                .expect("third-person Sport Gloves with Superconductor");
+        let (default, _) = parse_model(&default, false).expect("default model");
+        let (bare, _) = parse_model(&bare, false).expect("masked model");
+        let (painted, _) = parse_model(&painted, false).expect("painted model");
+        assert!(bare.vertex_count < default.vertex_count);
+        assert!(painted.vertex_count > bare.vertex_count);
+        assert_eq!(painted.skeleton.bones, default.skeleton.bones);
+        assert_eq!(
+            painted
+                .materials
+                .iter()
+                .filter(|material| matches!(material.metal, format::Metal::Alpha))
+                .count(),
+            2
+        );
+    }
+}
+
 fn write(name: &str, bytes: &[u8]) {
     if let Some(directory) = std::env::var_os("VIBE_PLAYER_OUT") {
         std::fs::write(PathBuf::from(directory).join(name), bytes).expect("write artifact");
@@ -218,7 +245,9 @@ fn agents_bind_and_pose_as_the_research_decoder_does() {
     let store = install();
     let kit = KitView::new(&build_player_kit(&store).expect("kit"));
     for (character, name) in [(SAS, "ctm_sas"), (PHOENIX, "tm_phoenix")] {
-        let bytes = timed(name, || build_agent(&store, character).expect("agent"));
+        let bytes = timed(name, || {
+            build_agent_appearance(&store, character, None, None).expect("agent")
+        });
         let view = ModelView::new(&bytes, false);
         let model = &view.model;
         let texture_bytes = model
@@ -240,7 +269,10 @@ fn agents_bind_and_pose_as_the_research_decoder_does() {
         write(&format!("{name}.vskm"), &bytes);
     }
 
-    let sas = ModelView::new(&build_agent(&store, SAS).expect("SAS"), false);
+    let sas = ModelView::new(
+        &build_agent_appearance(&store, SAS, None, None).expect("SAS"),
+        false,
+    );
     let idle = kit.frame(kit.clip("idle_rifle").pose, 0);
     let posed = sas.retarget(&kit.kit.skeleton.bones, &kit.world(&idle));
     for (bone, translation, rotation) in ORACLE {
@@ -278,8 +310,8 @@ fn agents_bind_and_pose_as_the_research_decoder_does() {
     let mut worst = 0.0_f32;
     let mut largest = (0, String::new());
     for (model, character) in &models {
-        let bytes =
-            build_agent(&store, *character).unwrap_or_else(|error| panic!("{model}: {error}"));
+        let bytes = build_agent_appearance(&store, *character, None, None)
+            .unwrap_or_else(|error| panic!("{model}: {error}"));
         largest = largest.max((bytes.len(), model.clone()));
         let view = ModelView::new(&bytes, false);
         tally(&view, &mut counts);
@@ -323,6 +355,26 @@ fn builds_the_weapons_the_demos_show_and_holds_the_ak() {
             view.model.materials.len()
         );
     }
+    let dual = build_weapon(&store, 2, None).expect("Dual Berettas");
+    let (model, binary) = super::format::parse_model(&dual, true).expect("valid Dual Berettas");
+    let joints = &binary[model.joints..model.joints + model.vertex_count * 4];
+    let weights = &binary[model.weights..model.weights + model.vertex_count * 4];
+    for name in ["weapon_l", "weapon_r"] {
+        let bone = model
+            .skeleton
+            .bones
+            .iter()
+            .position(|entry| entry == name)
+            .expect(name);
+        assert!(
+            joints
+                .iter()
+                .zip(weights)
+                .any(|(&joint, &weight)| usize::from(joint) == bone && weight > 0),
+            "{name} has no influenced vertices"
+        );
+    }
+    write("weapon_elite.vskm", &dual);
     // Every weapon of the table builds with either body, and its root bone is
     // bone 0, so that the attachment and the first inverse bind agree.
     let started = Instant::now();

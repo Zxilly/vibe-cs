@@ -30,10 +30,32 @@ it('collects the weapons of grenades in flight and the C4 only when the replay h
     phase, start_tick: 0, end_tick: 16, position: [0, 0, 0], active: true, radius: null, masks_vision: false, flames: [] });
   expect([...playerAssetNeeds([{ ...frame(0, []), projectiles: [grenade('smoke', 'effect')] }]).weapons]).toEqual([]);
   const needs = playerAssetNeeds([
-    { ...frame(0, [{ weapon_item: 44 }]), projectiles: [grenade('smoke'), grenade('inferno'), grenade('decoy', 'effect')] },
+    { ...frame(0, [{ weapon_item: 44 }]), projectiles: [grenade('smoke'), grenade('molotov'), grenade('incendiary'), grenade('decoy', 'effect')] },
     { ...frame(16, []), projectiles: [grenade('flash'), grenade('he'), grenade('grenade'), grenade('decoy')],
       bomb: { position: [0, 0, 0], state: 'planted', carrier_id: null } },
   ]);
   // A held HE grenade and one in flight are one artifact; an unnamed projectile flies as an HE grenade.
-  expect([...needs.weapons]).toEqual([44, 45, 46, 43, 47, 49].map((item) => ({ item, paint: null })));
+  expect([...needs.weapons]).toEqual([44, 45, 46, 48, 43, 47, 49].map((item) => ({ item, paint: null })));
+});
+
+it('keeps model appearance needs reusable when the viewport renders again', () => {
+  const needs = playerAssetNeeds([frame(0, [{ side: 'CT', inventory: {
+    weapons: [], glove: { item: 5030, active: false, attributes: [], name: null }, mesh_group_mask: '2',
+  } }])]);
+  const first = [...needs.appearances!];
+  expect(first).toEqual([{ character: 5037, meshGroupMask: '2', glove: { item: 5030, paint: null } }]);
+  expect([...needs.appearances!]).toEqual(first);
+});
+
+it('reuses a shared inventory without merging different active paints or agents', () => {
+  const inventory = { weapons: [{ item: 42, active: false, attributes: [], name: null }], glove: null, mesh_group_mask: '2' };
+  const first = { kit: 100, seed: 4, wear: 0.1 };
+  const second = { kit: 101, seed: 4, wear: 0.1 };
+  const needs = playerAssetNeeds([
+    frame(0, [{ side: 'T', inventory, weapon_item: 7, weapon_paint: first }]),
+    frame(4, [{ side: 'CT', inventory, weapon_item: 7, weapon_paint: second }]),
+    frame(8, [{ side: 'T', inventory, weapon_item: 7, weapon_paint: first }]),
+  ]);
+  expect([...needs.appearances!].map(({ character }) => character)).toEqual([5036, 5037]);
+  expect(needs.weapons).toEqual([{ item: 7, paint: first }, { item: 42, paint: null }, { item: 7, paint: second }]);
 });

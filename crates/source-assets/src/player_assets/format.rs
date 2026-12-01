@@ -21,7 +21,7 @@
 //! three views: translations (3 floats each), rotations (4) and scales (1),
 //! frame after frame.
 //!
-//! **`VSKM` v2, a skinned model**: an agent, or a weapon. One vertex list,
+//! **`VSKM` v3, a skinned model**: an agent, or a weapon. One vertex list,
 //! one index list, and draws over ranges of it.
 //! - `skeleton`: the model's own bones, its bind pose as a one-frame pose, and
 //!   `inverseBinds`, one column major 4x4 matrix per bone from model space at
@@ -59,7 +59,7 @@ pub(super) const KIT: Format = Format {
 
 pub(super) const MODEL: Format = Format {
     magic: *b"VSKM",
-    version: 2,
+    version: 3,
     limit: PLAYER_ASSET_MAX_BYTES,
     label: "player model",
     bytes_label: "player model bytes",
@@ -113,6 +113,17 @@ pub(super) enum Motion {
     Run,
     Walk,
     Crouch,
+    Jump,
+    JumpCrouch,
+    TurnLeft,
+    TurnRight,
+    Plant,
+    PlantCrouch,
+    Defuse,
+    DefuseCrouch,
+    Flashed,
+    FlashedCrouch,
+    Death,
 }
 
 impl Motion {
@@ -164,7 +175,7 @@ pub(super) struct Clip {
     pub(super) name: String,
     pub(super) class: PoseClass,
     pub(super) motion: Motion,
-    /// `null` for the two stances.
+    /// Non-null for gaits.
     pub(super) direction: Option<Direction>,
     pub(super) frames: usize,
     /// Seconds from the first frame to the last.
@@ -172,7 +183,7 @@ pub(super) struct Clip {
     /// `(frames - 1) / duration`, zero for a single frame.
     pub(super) fps: f32,
     /// Units per second a planted foot moves along the ground; `null` for the
-    /// stances.
+    /// other clips.
     pub(super) speed: Option<f32>,
     pub(super) pose: Pose,
 }
@@ -223,6 +234,14 @@ pub(super) enum Metal {
     Alpha,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) enum Label {
+    StatTrak,
+    StatTrakKnife,
+    NameTag,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct Material {
@@ -236,6 +255,7 @@ pub(super) struct Material {
     pub(super) additive: bool,
     pub(super) two_sided: bool,
     pub(super) metal: Metal,
+    pub(super) label: Option<Label>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -303,7 +323,7 @@ pub(super) fn parse_kit(bytes: &[u8]) -> Result<(Kit, &[u8])> {
     check_skeleton(binary, &KIT, &kit.skeleton)?;
     let bones = kit.skeleton.bones.len();
     for clip in &kit.clips {
-        let stance = matches!(clip.motion, Motion::Idle | Motion::IdleCrouch);
+        let stance = !Motion::GAITS.contains(&clip.motion);
         let numbers = [clip.duration, clip.fps, clip.speed.unwrap_or(0.0)];
         if clip.frames == 0
             || numbers
@@ -419,6 +439,9 @@ pub(super) fn parse_model(bytes: &[u8], weapon: bool) -> Result<(SkinnedModel, &
                     .ok_or_else(|| invalid("texture reference"))
             })
             .transpose()?;
+        if material.label.is_some() && material.texture.is_none() {
+            return Err(MODEL.invalid("label material has no colour texture"));
+        }
         if material.metal == Metal::Alpha
             && texture.is_none_or(|texture| texture.encoding != Encoding::Rgba8)
         {

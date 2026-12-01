@@ -20,16 +20,17 @@ pub use camera::*;
 pub use error::{ApiError, ApiResult};
 pub use player::*;
 pub use ports::{
-    AnalysisCancellation, AnalysisCancellationSource, AnalysisPort, AnalysisProgressReporter,
-    CosmeticCatalogDto, CosmeticCatalogItemDto, CosmeticImageOutput, CosmeticPaintKitDto,
-    CosmeticRewriteOutput, CosmeticsPort, DemoWatchPort, DemoWatchRootStatus, DemoWatchStatus,
-    DisabledAnalysisPort, DisabledCosmeticsPort, DisabledDemoWatchPort, DisabledExportPort,
-    DisabledIntegrationPort, DisabledMediaPort, DisabledRecordingPort, DisabledReviewPort,
-    DisabledSourceAssetPort, ExportPort, IntegrationPort, LlmReviewRequest, LlmReviewResult,
-    MapGeometryCacheSummary, MediaPort, MediaProxyRequest, PlayerAssetRequest, ProbedMediaMetadata,
-    RadarImageData, RadarOverviewData, RadarTransformData, RecordingPort, ReplayCacheCleanup,
-    ReplayCacheMetadata, ReplayCacheState, ReplayCacheStatus, ReplayPayload, ReviewPort,
-    ReviewScope, ReviewTone, SourceAssetPort, WeaponPaint,
+    AgentAppearance, AnalysisCancellation, AnalysisCancellationSource, AnalysisPort,
+    AnalysisProgressReporter, CosmeticCatalogDto, CosmeticCatalogItemDto, CosmeticImageOutput,
+    CosmeticPaintKitDto, CosmeticRewriteOutput, CosmeticsPort, DemoWatchPort, DemoWatchRootStatus,
+    DemoWatchStatus, DisabledAnalysisPort, DisabledCosmeticsPort, DisabledDemoWatchPort,
+    DisabledExportPort, DisabledIntegrationPort, DisabledMediaPort, DisabledRecordingPort,
+    DisabledReviewPort, DisabledSourceAssetPort, ExportPort, GloveAppearance, IntegrationPort,
+    LlmReviewRequest, LlmReviewResult, MapGeometryCacheSummary, MediaPort, MediaProxyRequest,
+    PlayerAssetRequest, ProbedMediaMetadata, RadarImageData, RadarOverviewData, RadarTransformData,
+    RecordingPort, ReplayCacheCleanup, ReplayCacheMetadata, ReplayCacheState, ReplayCacheStatus,
+    ReplayPayload, ReviewPort, ReviewScope, ReviewTone, SourceAssetPort, WeaponDecorations,
+    WeaponPaint,
 };
 pub use project_delivery::{
     PreparedProjectRender, ProjectDelivery, ProjectRenderOptions, ProjectRenderSource,

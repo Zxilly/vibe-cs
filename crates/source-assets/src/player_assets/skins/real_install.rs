@@ -18,6 +18,7 @@ use crate::Cs2AssetStore;
 use crate::cosmetics::{
     ITEMS_GAME_PATH, KvValue, decode_catalog_text, parse_key_values, resolve_field,
 };
+use crate::vtex::read_vtex_level;
 
 fn install() -> Cs2AssetStore {
     let root = std::env::var_os("VIBE_CS2_INSTALL").expect("VIBE_CS2_INSTALL");
@@ -210,8 +211,8 @@ const WEAPONS: &[(&str, u16, &str, &str, Option<&str>)] = &[
 ];
 
 /// `(weapon, kit)` pairs seen in the demos, then kits that check a style or
-/// rule the demos do not show: the Karambit Fade, an anodized AUG, a
-/// hydrographic AK, and AK custom paints whose icons keep the wood.
+/// rule the demos do not show: the Karambit Fade, patina, case hardening,
+/// an anodized AUG, hydrographic finishes, and custom paints that keep the wood.
 const DEMO_KITS: &[(&str, u32)] = &[
     ("ak47", 724),
     ("ak47", 180),
@@ -229,8 +230,13 @@ const DEMO_KITS: &[(&str, u32)] = &[
     ("knife_karambit", 59),
     ("knife_butterfly", 568),
     ("knife_karambit", 38),
+    ("knife_karambit", 1481),
     ("aug", 33),
+    ("deagle", 1054),
+    ("ak47", 14),
     ("ak47", 795),
+    ("m4a1", 16),
+    ("awp", 251),
     ("ak47", 316),
     ("ak47", 1018),
     ("ak47", 836),
@@ -251,7 +257,15 @@ fn bakes_the_kits_seen_in_the_demos() {
     let catalog = store.cosmetic_catalog().expect("catalog");
     let edge = 256;
     let mut rows = Vec::new();
+    let selected = std::env::var("VIBE_SKIN_KITS").ok().map(|ids| {
+        ids.split(',')
+            .map(|id| id.parse::<u32>().expect("paint kit id"))
+            .collect::<Vec<_>>()
+    });
     for &(weapon, kit_id) in DEMO_KITS {
+        if selected.as_ref().is_some_and(|ids| !ids.contains(&kit_id)) {
+            continue;
+        }
         let &(_, item, model, legacy, hd) = WEAPONS
             .iter()
             .find(|entry| entry.0 == weapon)
@@ -267,6 +281,10 @@ fn bakes_the_kits_seen_in_the_demos() {
             // held package.
             let baked =
                 bake_paint(&package, material, &kit.paint_kit(), 0, wear, edge).expect("bake");
+            assert!(
+                baked.is_some(),
+                "{weapon} {kit_id} did not produce a finish"
+            );
             let total = (0..5)
                 .map(|_| {
                     let start = Instant::now();
@@ -464,9 +482,11 @@ fn bakes_every_weapon_kit() {
     for kit in &bare {
         println!("  equal to the body: {kit}");
     }
-    for error in errors.iter().take(20) {
-        println!("  {error}");
-    }
+    assert!(errors.is_empty(), "{}", errors.join("\n"));
+    assert!(
+        table.values().all(|&[_, none, _, _]| none == 0),
+        "paired weapon finishes must produce a bake: {table:?}"
+    );
 }
 
 /// Whether a bake is the body's own colour to within a few levels on

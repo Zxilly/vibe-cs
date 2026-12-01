@@ -7,7 +7,7 @@ import {
 
 /*
  * The two player asset kinds of `crates/source-assets/src/player_assets/format.rs`: the kit (`VPKT` v1) and a skinned
- * model (`VSKM` v2), an agent or a weapon. Every array is a typed view straight on the received buffer.
+ * model (`VSKM` v3), an agent or a weapon. Every array is a typed view straight on the received buffer.
  *
  * Positions are Source units with Z up; a model stands with its feet at the origin and faces +X. A quaternion is
  * `x, y, z, w`; a matrix is a column major 4x4.
@@ -16,7 +16,9 @@ import {
  */
 
 export type PoseClass = 'rifle' | 'pistol' | 'knife';
-export type PlayerMotion = 'idle' | 'idleCrouch' | 'run' | 'walk' | 'crouch';
+export type PlayerMotion = 'idle' | 'idleCrouch' | 'run' | 'walk' | 'crouch'
+  | 'jump' | 'jumpCrouch' | 'turnLeft' | 'turnRight'
+  | 'plant' | 'plantCrouch' | 'defuse' | 'defuseCrouch' | 'flashed' | 'flashedCrouch' | 'death';
 /** Where a gait moves relative to where the player faces: `n` forward, `e` to the right. */
 export type PlayerDirection = 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w' | 'nw';
 export type PlayerTextureEncoding = 'bc1' | 'bc3' | 'bc7' | 'rgba8';
@@ -91,6 +93,8 @@ export interface PlayerKit {
   readonly weapons: ReadonlyMap<number, PlayerWeapon>;
 }
 
+export type ModelLabel = 'statTrak' | 'statTrakKnife' | 'nameTag';
+
 export interface SkinnedMaterial {
   /** sRGB colour; null is white. */
   readonly texture: number | null;
@@ -104,6 +108,7 @@ export interface SkinnedMaterial {
   readonly twoSided: boolean;
   /** `alpha`: the texture is RGBA8 and its alpha is metalness. */
   readonly metal: 'none' | 'alpha';
+  readonly label: ModelLabel | null;
 }
 
 export interface SkinnedDraw {
@@ -146,14 +151,17 @@ export interface SkinnedModel {
 }
 
 const KIT_VERSION = 1;
-const MODEL_VERSION = 2;
+const MODEL_VERSION = 3;
 /** Joints are bytes. */
 const MAX_BONES = 256;
 /** Index 65535 restarts a primitive in WebGL2. */
 const MAX_SHORT_VERTICES = 65_535;
 const ENCODINGS: readonly PlayerTextureEncoding[] = ['bc1', 'bc3', 'bc7', 'rgba8'];
 const CLASSES: readonly PoseClass[] = ['rifle', 'pistol', 'knife'];
-const MOTIONS: readonly PlayerMotion[] = ['idle', 'idleCrouch', 'run', 'walk', 'crouch'];
+const MOTIONS: readonly PlayerMotion[] = [
+  'idle', 'idleCrouch', 'run', 'walk', 'crouch', 'jump', 'jumpCrouch', 'turnLeft', 'turnRight',
+  'plant', 'plantCrouch', 'defuse', 'defuseCrouch', 'flashed', 'flashedCrouch', 'death',
+];
 const DIRECTIONS: readonly PlayerDirection[] = ['n', 'ne', 'e', 'se', 's', 'sw', 'w', 'nw'];
 
 function pose(container: AssetContainer, value: unknown, frames: number, bones: number): PlayerPose {
@@ -193,7 +201,7 @@ function decodeKit(buffer: ArrayBuffer): PlayerKit {
   const clips = list(manifest['clips']).map((value): PlayerClip => {
     const source = object(value);
     const motion = member(MOTIONS, source['motion']);
-    const stance = motion === 'idle' || motion === 'idleCrouch';
+    const stance = motion !== 'run' && motion !== 'walk' && motion !== 'crouch';
     const direction = optional(source['direction'], (entry) => member(DIRECTIONS, entry));
     const speed = optional(source['speed'], nonNegative);
     check(stance === (direction === null) && stance === (speed === null));
@@ -260,12 +268,13 @@ function decodeModel(buffer: ArrayBuffer, kind: 'agent' | 'weapon'): SkinnedMode
     const alpha = member(['opaque', 'test', 'blend'] as const, source['alpha']);
     const additive = flag(source['additive']);
     const metal = member(['none', 'alpha'] as const, source['metal']);
+    const label = optional(source['label'], (label) => member(['statTrak', 'statTrakKnife', 'nameTag'] as const, label));
     const tint = numbers(source['tint'], 3) as unknown as Triple;
     const alphaCutoff = finite(source['alphaCutoff']);
-    check(texture === null || texture < textures.length);
+    check(texture === null ? label === null : texture < textures.length);
     check(metal === 'none' || (texture !== null && textures[texture]!.encoding === 'rgba8'));
     check(tint.every((value) => value >= 0) && alphaCutoff >= 0 && alphaCutoff <= 1 && (!additive || alpha === 'blend'));
-    return { texture, tint, alpha, alphaCutoff, additive, twoSided: flag(source['twoSided']), metal };
+    return { texture, tint, alpha, alphaCutoff, additive, twoSided: flag(source['twoSided']), metal, label };
   });
   const draws = list(manifest['draws']).map((value): SkinnedDraw => {
     const source = object(value);

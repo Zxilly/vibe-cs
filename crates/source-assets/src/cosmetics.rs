@@ -86,6 +86,8 @@ impl CosmeticCatalog {
 pub(crate) struct ItemSchema {
     pub(crate) items: BTreeMap<u16, SchemaItem>,
     pub(crate) paint_kits: BTreeMap<u32, SchemaPaintKit>,
+    pub(crate) stickers: BTreeMap<u32, String>,
+    pub(crate) charms: BTreeMap<u32, String>,
 }
 
 /// One item definition, its prefabs resolved.
@@ -654,7 +656,26 @@ fn item_schema(schema: &KvValue) -> Result<ItemSchema> {
             },
         );
     }
-    Ok(ItemSchema { items, paint_kits })
+    let names = |section_name, path_key| {
+        schema
+            .child("items_game")
+            .and_then(|root| root.child(section_name))
+            .and_then(KvValue::object)
+            .into_iter()
+            .flatten()
+            .filter_map(|(key, value)| {
+                Some((key.parse().ok()?, value.child(path_key)?.text()?.to_owned()))
+            })
+            .collect()
+    };
+    let stickers = names("sticker_kits", "sticker_material");
+    let charms = names("keychain_definitions", "pedestal_display_model");
+    Ok(ItemSchema {
+        items,
+        paint_kits,
+        stickers,
+        charms,
+    })
 }
 
 fn localization_tokens(root: &KvValue) -> BTreeMap<String, String> {

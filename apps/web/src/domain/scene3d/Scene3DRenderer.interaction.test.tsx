@@ -653,10 +653,10 @@ it('draws agent materials by their alpha, sides and metalness, lit by the map\'s
   const agent = readSkinnedModel(mockAgentModel(5036), 'agent');
   const quarter = agent.indices.length / 4;
   const materials = [
-    { texture: 0, tint: [1, 0.5, 0.25], alpha: 'test', alphaCutoff: 0.4, additive: false, twoSided: false, metal: 'none' },
-    { texture: 0, tint: [1, 1, 1], alpha: 'blend', alphaCutoff: 0, additive: true, twoSided: false, metal: 'none' },
-    { texture: null, tint: [1, 1, 1], alpha: 'opaque', alphaCutoff: 0, additive: false, twoSided: true, metal: 'none' },
-    { texture: 0, tint: [1, 1, 1], alpha: 'opaque', alphaCutoff: 0, additive: false, twoSided: false, metal: 'alpha' },
+    { texture: 0, tint: [1, 0.5, 0.25], alpha: 'test', alphaCutoff: 0.4, additive: false, twoSided: false, metal: 'none', label: null },
+    { texture: 0, tint: [1, 1, 1], alpha: 'blend', alphaCutoff: 0, additive: true, twoSided: false, metal: 'none', label: null },
+    { texture: null, tint: [1, 1, 1], alpha: 'opaque', alphaCutoff: 0, additive: false, twoSided: true, metal: 'none', label: null },
+    { texture: 0, tint: [1, 1, 1], alpha: 'opaque', alphaCutoff: 0, additive: false, twoSided: false, metal: 'alpha', label: null },
   ] as const;
   const model = { ...agent, materials, draws: materials.map((_, index) => ({ first: index * quarter, count: quarter, material: index })) };
   const controller = create();

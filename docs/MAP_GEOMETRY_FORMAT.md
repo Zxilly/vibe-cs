@@ -153,8 +153,9 @@ and file identities verified.
 
 The 3D preview's players come from the same cache root, in
 `app-data/map-geometry/player-assets/`: one player kit `<key>.vpkt` (skeleton,
-clips and weapon table) and one `<key>.vskm` per agent and per weapon skin. The
-formats are documented in `crates/source-assets/src/player_assets/format.rs`. A
+clips and weapon table) and one `<key>.vskm` per agent and per weapon appearance.
+Weapon meshes carry display material labels for the replayed StatTrak count
+and custom name. The formats are documented in `crates/source-assets/src/player_assets/format.rs`. A
 key is a SHA-256 over the kind and its revision (`PLAYER_KIT_REVISION`,
 `AGENT_REVISION`, `WEAPON_REVISION`), the request (character; or item, paint
 kit, seed and wear in hundredths) and the path, length and modification time of

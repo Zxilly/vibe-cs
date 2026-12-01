@@ -16,9 +16,10 @@
  *
  * Retargeting follows the research prototype (`pose.py` `Model.retarget`): a model bone named like an animation bone
  * (ignoring case) takes that bone's world transform; any other keeps its bind transform relative to its parent.
- * Skinning matrices are `world x inverseBind`; a weapon is placed at `world(wpn) x attach`.
+ * Skinning matrices are `world x inverseBind`; the held weapon tracks the aim pivot, or each hand for the
+ * Dual Berettas. The replay state selects the installed action clips and speeds up body yaw when turning.
  */
-import type { PlayerClip, PlayerDelta, PlayerKit, PlayerPose, PoseClass, SkinnedModel } from '../../data/playerAssetBinary';
+import type { PlayerClip, PlayerDelta, PlayerKit, PlayerMotion as ClipMotion, PlayerPose, PoseClass, SkinnedModel } from '../../data/playerAssetBinary';
 import type { ReplayFrameRecord } from '../../shared/desktop/dto';
 import { frameIndexAtTick } from '../map/replayModel';
 
@@ -48,19 +49,25 @@ export interface PoseRig {
   readonly index: ReadonlyMap<string, number>;
   /** 1 where a weapon's additive frame still applies while moving. */
   readonly upper: Float32Array;
+  readonly detachedWeaponBones: readonly number[];
   /** The bone a weapon is merged on; -1 when the skeleton has none. */
   readonly wpn: number;
   readonly classes: ReadonlyMap<PoseClass, ClassClips>;
+  readonly actions: ReadonlyMap<string, PlayerClip>;
 }
 
 export function createPoseRig(kit: PlayerKit): PoseRig {
   const { bones: names, parents } = kit.skeleton;
   const index = new Map(names.map((name, bone) => [name.toLowerCase(), bone]));
   const upper = new Float32Array(names.length);
+  const detachedWeaponBones: number[] = [];
+  const inSpine = new Uint8Array(names.length);
   names.forEach((name, bone) => {
     const lower = name.toLowerCase();
     const parent = parents[bone]!;
-    upper[bone] = lower === 'spine_0' || lower.startsWith('wpn') || (parent >= 0 && upper[parent] === 1) ? 1 : 0;
+    inSpine[bone] = lower === 'spine_0' || inSpine[parent] === 1 ? 1 : 0;
+    upper[bone] = inSpine[bone] === 1 || lower.startsWith('wpn') || upper[parent] === 1 ? 1 : 0;
+    if (upper[bone] === 1 && inSpine[bone] === 0) detachedWeaponBones.push(bone);
   });
   const classes = new Map<PoseClass, ClassClips>();
   for (const poseClass of new Set(kit.clips.map((clip) => clip.poseClass))) {
@@ -76,21 +83,27 @@ export function createPoseRig(kit: PlayerKit): PoseRig {
     };
     classes.set(poseClass, { idle, idleCrouch, gaits: { walk: gait('walk'), run: gait('run'), crouch: gait('crouch') } });
   }
-  return { kit, bones: names.length, parents, index, upper, wpn: index.get('wpn') ?? -1, classes };
+  const actions = new Map(kit.clips.filter((clip) => clip.direction === null).map((clip) => [actionKey(clip.poseClass, clip.motion), clip]));
+  return { kit, bones: names.length, parents, index, upper, detachedWeaponBones, wpn: index.get('wpn') ?? -1, classes, actions };
 }
 
 interface Held {
   readonly clips: ClassClips;
   readonly delta: PlayerDelta | null;
+  readonly poseClass: PoseClass;
 }
 
 function held(rig: PoseRig, item: number | null): Held {
   const weapon = item === null ? undefined : rig.kit.weapons.get(item);
-  const clips = rig.classes.get(weapon?.poseClass ?? EMPTY_HANDED) ?? rig.classes.values().next().value!;
+  const poseClass = weapon?.poseClass ?? EMPTY_HANDED;
+  const clips = rig.classes.get(poseClass) ?? rig.classes.values().next().value!;
   // The kit's reader checks that every named delta exists.
   const delta = weapon?.delta ?? null;
-  return { clips, delta: delta === null ? null : rig.kit.deltas.get(delta)! };
+  return { clips, delta: delta === null ? null : rig.kit.deltas.get(delta)!, poseClass };
 }
+
+const actionKey = (poseClass: PoseClass, motion: ClipMotion) => `${poseClass}/${motion}`;
+const angleDelta = (from: number, to: number) => (((to - from + 180) % 360 + 360) % 360 - 180);
 
 const clamp01 = (value: number) => Math.min(1, Math.max(0, value));
 const smoothstep = (low: number, high: number, value: number) => {
@@ -135,6 +148,10 @@ export interface PlayerTrack {
   readonly vy: Float32Array;
   /** 1 where the player moves from this frame to the next, as the frames are interpolated. */
   readonly moving: Uint8Array;
+  readonly bodyYaw: Float32Array;
+  readonly actions: Uint8Array;
+  readonly actionStart: Float64Array;
+  readonly corpseFrame: Int32Array;
 }
 
 export type PlayerMotion = ReadonlyMap<string, PlayerTrack>;
@@ -147,51 +164,65 @@ export interface MotionSample {
 
 const STILL: MotionSample = { vx: 0, vy: 0, cycles: 0 };
 
+const ACTIONS = ['turnLeft', 'turnRight', 'jump', 'plant', 'defuse', 'flashed', 'death'] as const;
+type Action = typeof ACTIONS[number];
+interface ActionSample { readonly kind: Action; readonly age: number }
+export interface FigureMotion {
+  readonly bodyYaw: number;
+  readonly action: ActionSample | null;
+  /** Player origin from the first observed dead frame, if the death was observed. */
+  readonly corpsePosition: readonly number[] | null;
+}
+
+function actionOf(player: ReplayFrameRecord['players'][number], turn: number, rise: number): Action | null {
+  if (!player.alive) return 'death';
+  const motion = player.motion;
+  if (motion?.defusing) return 'defuse';
+  if (motion?.planting) return 'plant';
+  if ((motion?.flash_remaining ?? 0) > 0.1) return 'flashed';
+  // New replays carry the grounded flag. When the packet omitted it use only
+  // a fast rise, so ordinary steps and slopes do not become jump poses.
+  if (motion?.airborne ?? rise > 140) return 'jump';
+  return turn === 0 ? null : turn > 0 ? 'turnLeft' : 'turnRight';
+}
+
 /** Every player's gait phase and velocity over the frames; computed once when the frames or the kit change. */
 export function playerMotion(rig: PoseRig, frames: readonly ReplayFrameRecord[], tickRate: number): PlayerMotion {
   const count = frames.length;
-  interface Samples { readonly x: Float64Array; readonly y: Float64Array; readonly z: Float64Array; readonly duck: Float32Array;
-    readonly item: Int32Array; readonly alive: Uint8Array }
-  const samples = new Map<string, Samples>();
+  const samples = new Map<string, Array<ReplayFrameRecord['players'][number] | undefined>>();
   frames.forEach((frame, index) => {
     for (const player of frame.players) {
       let own = samples.get(player.id);
-      if (own === undefined) {
-        own = { x: new Float64Array(count).fill(Number.NaN), y: new Float64Array(count), z: new Float64Array(count),
-          duck: new Float32Array(count), item: new Int32Array(count).fill(-1), alive: new Uint8Array(count) };
-        samples.set(player.id, own);
-      }
-      [own.x[index], own.y[index], own.z[index]] = player.position;
-      own.duck[index] = player.duck;
-      own.item[index] = player.weapon_item ?? -1;
-      own.alive[index] = player.alive ? 1 : 0;
+      if (own === undefined) { own = new Array(count); samples.set(player.id, own); }
+      own[index] = player;
     }
   });
   const motion = new Map<string, PlayerTrack>();
-  for (const [id, { x, y, z, duck, item, alive }] of samples) {
+  const secondsBetween = new Float64Array(count);
+  for (let i = 1; i < count; i += 1) secondsBetween[i] = (frames[i]!.tick - frames[i - 1]!.tick) / tickRate;
+  const segmentX = new Float64Array(count);
+  const segmentY = new Float64Array(count);
+  for (const [id, players] of samples) {
     const cycles = new Float64Array(count);
     const vx = new Float32Array(count);
     const vy = new Float32Array(count);
     const moving = new Uint8Array(count);
-    const segmentX = new Float64Array(count);
-    const segmentY = new Float64Array(count);
     for (let index = 0; index + 1 < count; index += 1) {
-      const seconds = (frames[index + 1]!.tick - frames[index]!.tick) / tickRate;
-      const dx = x[index + 1]! - x[index]!;
-      const dy = y[index + 1]! - y[index]!;
-      const step = Math.hypot(dx, dy, z[index + 1]! - z[index]!);
-      // NaN marks a frame without the player and fails every comparison.
-      const moves = alive[index] === 1 && alive[index + 1] === 1 && seconds > 0 && seconds <= 1 && step <= MAX_STEP;
-      let travelled = 0;
-      if (moves) {
-        moving[index] = 1;
-        segmentX[index] = dx / seconds;
-        segmentY[index] = dy / seconds;
-        const distance = Math.hypot(dx, dy);
-        const length = gaitStride(rig, item[index]! < 0 ? null : item[index]!, distance / seconds, (duck[index]! + duck[index + 1]!) / 2);
-        if (length > 0) travelled = distance / length;
-      }
-      cycles[index + 1] = cycles[index]! + travelled;
+      cycles[index + 1] = cycles[index]!;
+      const seconds = secondsBetween[index + 1]!;
+      const player = players[index], next = players[index + 1];
+      if (!player?.alive || !next?.alive || !(seconds > 0 && seconds <= 1)) continue;
+      const dx = next.position[0] - player.position[0];
+      const dy = next.position[1] - player.position[1];
+      const dz = next.position[2] - player.position[2];
+      if (!(Math.hypot(dx, dy, dz) <= MAX_STEP)) continue;
+      moving[index] = 1;
+      segmentX[index] = dx / seconds;
+      segmentY[index] = dy / seconds;
+      const distance = Math.hypot(dx, dy);
+      const duck = (Math.fround(player.duck) + Math.fround(next.duck)) / 2;
+      const length = gaitStride(rig, player.weapon_item, distance / seconds, duck);
+      if (length > 0) cycles[index + 1] = cycles[index]! + distance / length;
     }
     for (let index = 0; index < count; index += 1) {
       const before = index > 0 && moving[index - 1] === 1;
@@ -201,7 +232,50 @@ export function playerMotion(rig: PoseRig, frames: readonly ReplayFrameRecord[],
       vx[index] = ((before ? segmentX[index - 1]! : 0) + (after ? segmentX[index]! : 0)) / share;
       vy[index] = ((before ? segmentY[index - 1]! : 0) + (after ? segmentY[index]! : 0)) / share;
     }
-    motion.set(id, { cycles, vx, vy, moving });
+    const bodyYaw = new Float32Array(count);
+    const actions = new Uint8Array(count);
+    const actionStart = new Float64Array(count);
+    const corpseFrame = new Int32Array(count).fill(-1);
+    let turn = 0;
+    for (let index = 0; index < count; index += 1) {
+      const player = players[index];
+      if (player === undefined) { turn = 0; continue; }
+      const previous = players[index - 1];
+      const tick = frames[index]!.tick;
+      const dt = previous === undefined ? 0 : secondsBetween[index]!;
+      const continuous = dt > 0 && dt <= 1;
+      const standing = Math.hypot(vx[index]!, vy[index]!) < MOVE_START;
+      if (!continuous || player.alive !== previous!.alive) {
+        bodyYaw[index] = player.yaw;
+        turn = 0;
+      } else if (!player.alive) {
+        bodyYaw[index] = bodyYaw[index - 1]!;
+      } else {
+        const last = bodyYaw[index - 1]!;
+        const delta = angleDelta(last, player.yaw);
+        if (standing) {
+          turn = Math.abs(delta) < 2 ? 0 : Math.abs(delta) > 32 || turn !== 0 ? Math.sign(delta) : 0;
+        } else {
+          turn = 0;
+        }
+        const follow = standing ? (turn === 0 ? 0 : 220) : 480;
+        const maxStep = follow * dt;
+        bodyYaw[index] = player.yaw - Math.max(-55, Math.min(55, delta - Math.max(-maxStep, Math.min(maxStep, delta))));
+      }
+      const rise = continuous && moving[index - 1] === 1 ? (player.position[2] - previous!.position[2]) / dt : 0;
+      const action = actionOf(player, turn, rise);
+      const code = action === null ? 0 : ACTIONS.indexOf(action) + 1;
+      actions[index] = code;
+      actionStart[index] = continuous && actions[index - 1] === code ? actionStart[index - 1]! : tick;
+      if (action === 'death' && continuous) {
+        if (previous!.alive) {
+          const distance = Math.hypot(player.position[0] - previous!.position[0], player.position[1] - previous!.position[1],
+            player.position[2] - previous!.position[2]);
+          corpseFrame[index] = distance <= 128 ? index : index - 1;
+        } else corpseFrame[index] = corpseFrame[index - 1]!;
+      }
+    }
+    motion.set(id, { cycles, vx, vy, moving, bodyYaw, actions, actionStart, corpseFrame });
   }
   return motion;
 }
@@ -218,6 +292,24 @@ export function motionAt(motion: PlayerMotion, frames: readonly ReplayFrameRecor
   return { vx: lerp(track.vx), vy: lerp(track.vy), cycles: lerp(track.cycles) };
 }
 
+/** Body direction and action start stay identical when playback jumps straight to this tick. */
+export function figureMotionAt(motion: PlayerMotion, frames: readonly ReplayFrameRecord[], playerId: string, tick: number, tickRate: number, yaw: number): FigureMotion {
+  const track = motion.get(playerId);
+  const index = frameIndexAtTick(frames, tick);
+  if (track === undefined || index < 0) return { bodyYaw: yaw, action: null, corpsePosition: null };
+  const code = track.actions[index]!;
+  const action = code === 0 ? null : { kind: ACTIONS[code - 1]!, age: (tick - track.actionStart[index]!) / tickRate };
+  let bodyYaw = track.bodyYaw[index]!;
+  if (track.moving[index] === 1) {
+    const start = frames[index]!.tick;
+    const amount = clamp01((tick - start) / (frames[index + 1]!.tick - start));
+    bodyYaw += angleDelta(bodyYaw, track.bodyYaw[index + 1]!) * amount;
+  }
+  const death = track.corpseFrame[index]!;
+  const corpse = death < 0 ? undefined : frames[death]!.players.find((player) => player.id === playerId);
+  return { bodyYaw, action, corpsePosition: corpse?.position ?? null };
+}
+
 /* ── one pose ───────────────────────────────────────────────────────────── */
 
 export interface PoseInput {
@@ -227,6 +319,9 @@ export interface PoseInput {
   readonly duck: number;
   /** Degrees, Source convention: counter-clockwise from +X seen from above. */
   readonly yaw: number;
+  readonly aimPitch?: number;
+  readonly aimYaw?: number;
+  readonly action?: ActionSample | null;
   readonly motion: MotionSample;
 }
 
@@ -332,13 +427,15 @@ function addDelta(buffers: PoseBuffers, delta: PlayerDelta, duck: number, moving
  */
 export function posePlayer(buffers: PoseBuffers, input: PoseInput): void {
   const { rig, t, q, s } = buffers;
-  const { clips, delta } = held(rig, input.item);
+  const { clips, delta, poseClass } = held(rig, input.item);
   t.fill(0); q.fill(0); s.fill(0);
   const duck = clamp01(input.duck);
   const { vx, vy, cycles } = input.motion;
   const speed = Math.hypot(vx, vy);
   const moving = smoothstep(MOVE_START, MOVE_FULL, speed);
   const weights = gaitWeights(clips, speed, duck);
+  const actionCover = useAction(buffers, input.action ?? null, poseClass, duck);
+  const base = 1 - actionCover;
   let standing = (1 - duck) * (1 - moving);
   let crouching = duck * (1 - moving);
   // Clockwise from where the player faces, in eighths of a turn: 0 forward, 2 to the right.
@@ -357,18 +454,89 @@ export function posePlayer(buffers: PoseBuffers, input: PoseInput): void {
     }
     for (const [direction, share] of [[first, 1 - toward], [second, toward]] as const) {
       const clip = gaitClips[direction]!;
-      accumulate(buffers, clip.pose, phase * (clip.pose.frames - 1), weight * share);
+      accumulate(buffers, clip.pose, phase * (clip.pose.frames - 1), base * weight * share);
     }
   }
-  accumulate(buffers, clips.idle.pose, 0, standing);
-  accumulate(buffers, clips.idleCrouch.pose, 0, crouching);
+  accumulate(buffers, clips.idle.pose, 0, base * standing);
+  accumulate(buffers, clips.idleCrouch.pose, 0, base * crouching);
   for (let bone = 0; bone < rig.bones; bone += 1) {
     const at = bone * 4;
     const length = Math.hypot(q[at]!, q[at + 1]!, q[at + 2]!, q[at + 3]!);
     q[at] = q[at]! / length; q[at + 1] = q[at + 1]! / length; q[at + 2] = q[at + 2]! / length; q[at + 3] = q[at + 3]! / length;
   }
-  if (delta !== null) addDelta(buffers, delta, duck, moving);
+  if (delta !== null && actionCover === 0) addDelta(buffers, delta, duck, moving);
   compose(rig.parents, rig.bones, t, q, s, buffers.wt, buffers.wq, buffers.ws, null);
+  if (input.action?.kind !== 'death') aim(buffers, input.aimPitch ?? 0, angleDelta(input.yaw, input.aimYaw ?? input.yaw));
+}
+
+const CROUCHED_ACTIONS = {
+  jump: 'jumpCrouch', plant: 'plantCrouch', defuse: 'defuseCrouch', flashed: 'flashedCrouch',
+} as const;
+
+function useAction(buffers: PoseBuffers, action: ActionSample | null, poseClass: PoseClass, duck: number): number {
+  if (action === null) return 0;
+  const { kind, age } = action;
+  const find = (motion: ClipMotion) => buffers.rig.actions.get(actionKey(poseClass, motion)) ?? buffers.rig.actions.get(actionKey('knife', motion));
+  const standing = find(kind);
+  const crouching = kind in CROUCHED_ACTIONS ? find(CROUCHED_ACTIONS[kind as keyof typeof CROUCHED_ACTIONS]) : undefined;
+  if (standing === undefined && crouching === undefined) return 0;
+  const enter = smoothstep(kind === 'death' ? -0.06 : -0.04, kind === 'death' ? 0.08 : 0.12, age);
+  // Loop the defuse hold, and keep the airborne pose until the flag clears.
+  const apply = (clip: PlayerClip, amount: number) => {
+    const phase = clip.duration > 0 ? age / clip.duration : 0;
+    const time = kind === 'defuse' ? phase % 1 : Math.min(phase, kind === 'jump' ? 0.82 : 1);
+    accumulate(buffers, clip.pose, time * (clip.pose.frames - 1), amount * enter);
+  };
+  const share = standing === undefined ? 1 : crouching === undefined ? 0 : duck;
+  if (standing !== undefined) apply(standing, 1 - share);
+  if (crouching !== undefined) apply(crouching, share);
+  return enter;
+}
+
+/** Rotate in model space, converting to the bone's parent coordinates before applying. */
+function aim(buffers: PoseBuffers, pitch: number, yaw: number): void {
+  const { rig, q, t, s, wq, wt, ws } = buffers;
+  const spine = rig.index.get('spine_0');
+  if (spine === undefined || (pitch === 0 && yaw === 0)) return;
+  const parent = rig.parents[spine]!;
+  const axis = (x: number, y: number, z: number, angle: number) => {
+    const sin = Math.sin(angle / 2);
+    let dx = x * sin; let dy = y * sin; let dz = z * sin;
+    if (parent >= 0) {
+      // Rotate the model axis by the inverse of the parent's model-space orientation.
+      const px = -wq[parent * 4]!; const py = -wq[parent * 4 + 1]!; const pz = -wq[parent * 4 + 2]!;
+      const pw = wq[parent * 4 + 3]!;
+      const cx = 2 * (py * dz - pz * dy); const cy = 2 * (pz * dx - px * dz); const cz = 2 * (px * dy - py * dx);
+      dx += pw * cx + py * cz - pz * cy;
+      dy += pw * cy + pz * cx - px * cz;
+      dz += pw * cz + px * cy - py * cx;
+    }
+    const at = spine * 4;
+    multiplyQuaternion(dx, dy, dz, Math.cos(angle / 2), q[at]!, q[at + 1]!, q[at + 2]!, q[at + 3]!, q, at);
+  };
+  const radians = Math.PI / 180;
+  // Positive game pitch points toward the ground; the body's forward axis is +X.
+  const down = Math.max(-70, Math.min(70, pitch)) * radians * 0.82;
+  const turn = yaw * radians;
+  axis(0, 1, 0, down);
+  axis(0, 0, 1, turn);
+  compose(rig.parents, rig.bones, t, q, s, wt, wq, ws, null);
+  // The CS2 weapon transform branches off at the pelvis. Follow the same
+  // aim rotation about the torso even when the rig does not parent it there.
+  const sx = wt[spine * 3]!; const sy = wt[spine * 3 + 1]!; const sz = wt[spine * 3 + 2]!;
+  const cd = Math.cos(down); const sd = Math.sin(down);
+  const ct = Math.cos(turn); const st = Math.sin(turn);
+  const dp = Math.sin(down / 2); const dw = Math.cos(down / 2);
+  const tp = Math.sin(turn / 2); const tw = Math.cos(turn / 2);
+  for (const bone of rig.detachedWeaponBones) {
+    const p = bone * 3; const at = bone * 4;
+    const x = wt[p]! - sx; const y = wt[p + 1]! - sy; const z = wt[p + 2]! - sz;
+    const leaned = x * cd + z * sd;
+    wt[p] = sx + leaned * ct - y * st;
+    wt[p + 1] = sy + leaned * st + y * ct;
+    wt[p + 2] = sz - x * sd + z * cd;
+    multiplyQuaternion(-tp * dp, tw * dp, tp * dw, tw * dw, wq[at]!, wq[at + 1]!, wq[at + 2]!, wq[at + 3]!, wq, at);
+  }
 }
 
 /**
@@ -452,10 +620,19 @@ export function skinMatrices(buffers: PoseBuffers, target: PoseTarget, out: Floa
   }
 }
 
-/** A weapon's placement in the player's model space, `world(wpn) x attach`, into `out`; false without a `wpn` bone. */
-export function weaponMatrix(buffers: PoseBuffers, attach: readonly number[], out: Float32Array): boolean {
-  if (buffers.rig.wpn < 0) return false;
-  transformMatrix(buffers.wt, buffers.wq, buffers.ws, buffers.rig.wpn, buffers.matrix);
+/** A prop's placement in the player's model space, `world(bone) x attach`. */
+export function weaponMatrix(buffers: PoseBuffers, attach: ArrayLike<number>, out: Float32Array, bone = buffers.rig.wpn): boolean {
+  if (bone < 0) return false;
+  transformMatrix(buffers.wt, buffers.wq, buffers.ws, bone, buffers.matrix);
   multiplyMatrix(buffers.matrix, attach, 0, out, 0);
   return true;
+}
+
+/** An attachment's center in the posed figure's own Source coordinates. */
+export function bonePosition(buffers: PoseBuffers, name: string, model: SkinnedModel, modelBone?: string): [number, number, number] {
+  const posedModelBone = modelBone === undefined ? -1 : model.skeleton.bones.indexOf(modelBone);
+  const [transforms, index] = posedModelBone >= 0
+    ? [buffers.mt, posedModelBone]
+    : [buffers.wt, buffers.rig.index.get(name) ?? 0];
+  return [transforms[index * 3]!, transforms[index * 3 + 1]!, transforms[index * 3 + 2]!];
 }

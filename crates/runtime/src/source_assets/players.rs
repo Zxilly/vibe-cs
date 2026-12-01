@@ -11,8 +11,8 @@ use vibe_cs_application::{PlayerAssetRequest, WeaponPaint};
 use vibe_cs_domain::DomainError;
 use vibe_cs_source_assets::{
     AGENT_REVISION, Cs2AssetStore, PLAYER_KIT_REVISION, SourceAssetError, WEAPON_REVISION,
-    build_agent, build_player_kit, build_weapon, player_asset_packages, validate_agent,
-    validate_player_kit, validate_weapon,
+    build_agent_appearance, build_player_kit, build_weapon_appearance, player_asset_packages,
+    validate_agent, validate_player_kit, validate_weapon,
 };
 
 use super::{
@@ -50,12 +50,32 @@ fn key(store: &Cs2AssetStore, request: PlayerAssetRequest) -> Result<String, Dom
             hash.update(b"kit\0");
             hash.update(PLAYER_KIT_REVISION.to_le_bytes());
         }
-        PlayerAssetRequest::Agent { character } => {
+        PlayerAssetRequest::Agent {
+            character,
+            appearance,
+        } => {
             hash.update(b"agent\0");
             hash.update(AGENT_REVISION.to_le_bytes());
             hash.update(character.to_le_bytes());
+            if let Some(mask) = appearance.mesh_group_mask {
+                hash.update(b"mask\0");
+                hash.update(mask.to_le_bytes());
+            }
+            if let Some(glove) = appearance.glove {
+                hash.update(b"glove\0");
+                hash.update(glove.item.to_le_bytes());
+                if let Some(paint) = glove.paint {
+                    hash.update(paint.kit.get().to_le_bytes());
+                    hash.update(paint.seed.to_le_bytes());
+                    hash.update([paint.wear_hundredths()]);
+                }
+            }
         }
-        PlayerAssetRequest::Weapon { item, paint } => {
+        PlayerAssetRequest::Weapon {
+            item,
+            paint,
+            decorations,
+        } => {
             hash.update(b"weapon\0");
             hash.update(WEAPON_REVISION.to_le_bytes());
             hash.update(item.to_le_bytes());
@@ -64,6 +84,21 @@ fn key(store: &Cs2AssetStore, request: PlayerAssetRequest) -> Result<String, Dom
                 hash.update(paint.seed.to_le_bytes());
                 hash.update([paint.wear_hundredths()]);
             }
+            for sticker in decorations.stickers {
+                hash.update([u8::from(sticker.is_some())]);
+                if let Some(values) = sticker {
+                    for value in values {
+                        hash.update(value.to_le_bytes());
+                    }
+                }
+            }
+            for value in decorations.charm.unwrap_or_default() {
+                hash.update(value.to_le_bytes());
+            }
+            hash.update([
+                u8::from(decorations.stattrak),
+                u8::from(decorations.name_tag),
+            ]);
         }
     }
     for package in player_asset_packages(store) {
@@ -124,11 +159,38 @@ fn validate(request: PlayerAssetRequest, bytes: &[u8]) -> bool {
 fn build(store: &Cs2AssetStore, request: PlayerAssetRequest) -> Result<Vec<u8>, DomainError> {
     let built = match request {
         PlayerAssetRequest::Kit => build_player_kit(store),
-        PlayerAssetRequest::Agent { character } => build_agent(store, character),
-        PlayerAssetRequest::Weapon { item, paint } => build_weapon(
+        PlayerAssetRequest::Agent {
+            character,
+            appearance,
+        } => {
+            let glove = appearance.glove.map(|glove| {
+                let (kit, seed, wear) = glove.paint.map_or((0, 0, 0.0), |paint| {
+                    (paint.kit.get(), paint.seed, paint.wear())
+                });
+                (glove.item, kit, seed, wear)
+            });
+            build_agent_appearance(store, character, appearance.mesh_group_mask, glove)
+        }
+        PlayerAssetRequest::Weapon {
+            item,
+            paint,
+            decorations,
+        } => build_weapon_appearance(
             store,
             item,
             paint.map(|paint: WeaponPaint| (paint.kit.get(), paint.seed, paint.wear())),
+            decorations.stickers,
+            decorations.stattrak,
+            decorations.name_tag,
+            decorations.charm.map(|[id, x, y, z]| {
+                let offset = [x, y, z].map(f32::from_bits);
+                (
+                    id,
+                    ([x, y, z] != [0; 3]
+                        && offset.iter().all(|value| (-128.0..=128.0).contains(value)))
+                    .then_some(offset),
+                )
+            }),
         ),
     };
     let bytes = built.map_err(|error| {
@@ -159,7 +221,7 @@ mod tests {
         time::{Duration, SystemTime},
     };
 
-    use vibe_cs_application::MapGeometryCacheSummary;
+    use vibe_cs_application::{AgentAppearance, MapGeometryCacheSummary, WeaponDecorations};
 
     use super::{super::cache::cache_contents, *};
 
@@ -170,12 +232,16 @@ mod tests {
     const PACKAGE: &str = "game/csgo/pak01_dir.vpk";
 
     fn agent(character: u16) -> PlayerAssetRequest {
-        PlayerAssetRequest::Agent { character }
+        PlayerAssetRequest::Agent {
+            character,
+            appearance: AgentAppearance::default(),
+        }
     }
 
     fn weapon(item: u16, paint: Option<(u32, u32, f32)>) -> PlayerAssetRequest {
         PlayerAssetRequest::Weapon {
             item,
+            decorations: WeaponDecorations::default(),
             paint: paint.map(|(kit, seed, wear)| {
                 WeaponPaint::new(NonZeroU32::new(kit).unwrap(), seed, wear).unwrap()
             }),

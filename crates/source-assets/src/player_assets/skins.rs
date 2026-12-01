@@ -9,19 +9,11 @@
 //! module follows that chain over the installed package and bakes one RGBA8
 //! texture, colour in RGB and metalness in A, with its mips.
 //!
-//! What is exact and what is not:
-//! - custom paint and gunsmith patterns are authored in the body's texture
-//!   space, so their placement is exact;
-//! - hydrographic, spray, solid and the three anodized styles (plain,
-//!   multicolour, airbrushed) are approximations: the compositing shader is
-//!   not shipped, so the per-style maths in [`composite`] is inferred, and the
-//!   game's seed generator is unknown, so a seed rolls placement within the
-//!   authored ranges by a hash of its own rather than the game's;
-//! - patina, case hardening and halftone spray are not reproduced and bake to
-//!   `None`.
-//!
-//! The paint's wear is the item's float, held inside the kit's range.
+//! The CPU bake follows the installed paint inputs and shader behavior for
+//! patterns, substrate, wear and patina. Its material output is limited to
+//! color and metalness. The paint's wear is held inside the item's kit range.
 mod composite;
+mod gloves;
 mod recipe;
 mod texture;
 
@@ -32,14 +24,15 @@ mod tests;
 
 use std::collections::BTreeMap;
 
-use composite::{Inputs, Recipe, Style, mip_chain};
+use composite::{Inputs, Recipe};
+pub(super) use gloves::bake_glove_paint;
 use rayon::prelude::*;
-use recipe::{Composite, applies, attribute_names, material_params, string_attribute};
+use recipe::{Composite, attribute_names, material_params, string_attribute};
 use texture::Image;
 
 use crate::{
     Kv3Value, Resource, Result, SourceAssetError, VpkArchive, decode_kv3,
-    material::read_compiled_resource, vtex::read_vtex_level,
+    vtex::read_vtex_archive_level,
 };
 
 /// The parts of an `items_game` paint kit a bake reads.
@@ -57,6 +50,15 @@ pub(crate) struct PaintKit<'a> {
 pub(crate) struct PaintBake {
     pub edge: u32,
     pub mips: Vec<Vec<u8>>,
+}
+
+impl PaintBake {
+    pub(super) fn with_mips(edge: u32, base: Vec<u8>) -> Self {
+        Self {
+            edge,
+            mips: composite::mip_chain(base, edge),
+        }
+    }
 }
 
 /// Bakes `kit` with `seed` and `wear` over the texture space of the weapon
@@ -119,8 +121,11 @@ impl Source for Package<'_> {
     }
 
     fn texture(&self, name: &str, min_edge: u32) -> Result<Image> {
-        let bytes = read_compiled_resource(&[self.0], name)?;
-        Image::from_level(read_vtex_level(&bytes, min_edge)?)
+        Image::from_level(read_vtex_archive_level(
+            self.0,
+            &format!("{name}_c"),
+            min_edge,
+        )?)
     }
 }
 
@@ -158,9 +163,6 @@ fn procedures(source: &impl Source, path: &str, found: &mut Vec<Kv3Value>) -> Re
     Ok(true)
 }
 
-/// Where every knife's model and materials live.
-const KNIFE_MODELS: &str = "weapons/models/knife/";
-
 fn bake(
     source: &impl Source,
     material_path: &str,
@@ -175,19 +177,10 @@ fn bake(
     let Some(recipe) = Recipe::read(&params)? else {
         return Ok(None);
     };
-    // The airbrushed projection matches the guns' icons but runs along the
-    // wrong axis on knives (a Karambit Fade comes out gold and blue): a plain
-    // knife is better than a wrong fade.
-    if recipe.style == Style::AnodizedAirbrushed && material_path.starts_with(KNIFE_MODELS) {
-        return Ok(None);
-    }
     let inputs = load(source, &recipe, edge)?;
     let wear = wear.max(kit.wear_remap_min).min(kit.wear_remap_max);
     let top = recipe.composite(&inputs, wear, edge);
-    Ok(Some(PaintBake {
-        edge,
-        mips: mip_chain(top, edge),
-    }))
+    Ok(Some(PaintBake::with_mips(edge, top)))
 }
 
 /// The parameters the kit's colour texture is generated with on this body,
@@ -212,13 +205,7 @@ fn colour_params(
         return Ok(None);
     }
     let attributes = attribute_names(&target)?;
-    let mut applying = Vec::new();
-    for procedure in &found {
-        if applies(procedure, material_path, &attributes)? {
-            applying.push(procedure);
-        }
-    }
-    let composite = Composite::merge(&applying)?;
+    let composite = Composite::for_target(&found, material_path, &attributes)?;
     let Some(paint_path) = composite.paint_material() else {
         return Ok(None);
     };
@@ -234,9 +221,7 @@ fn colour_params(
     composite.colour_params(&materials, seed)
 }
 
-/// Reads the textures of a recipe, in parallel: whole compiled files are
-/// read to reach one level, and the body's colour and metalness alone are
-/// 30 MB on the high-detail bodies.
+/// Reads the needed mip of each recipe texture in parallel.
 fn load(source: &impl Source, recipe: &Recipe, edge: u32) -> Result<Inputs> {
     // A pattern repeated `scale` times needs that many more texels.
     #[allow(
@@ -252,6 +237,27 @@ fn load(source: &impl Source, recipe: &Recipe, edge: u32) -> Result<Inputs> {
         (recipe.masks.as_ref(), edge),
         (recipe.position.as_ref(), edge),
         (recipe.pattern.as_ref(), pattern_edge),
+        (recipe.ambient_occlusion.as_ref(), edge),
+        (recipe.surface.as_ref(), edge),
+        (recipe.case_hardening.as_ref().map(|case| &case.ramp), 256),
+        (
+            recipe
+                .case_hardening
+                .as_ref()
+                .and_then(|case| case.normal.as_ref()),
+            edge,
+        ),
+        (
+            recipe.overlay.as_ref().map(|overlay| &overlay.texture),
+            edge,
+        ),
+        (
+            recipe
+                .overlay
+                .as_ref()
+                .and_then(|overlay| overlay.mask.as_ref()),
+            edge,
+        ),
     ];
     let ((base, wear), (grunge, optional)) = rayon::join(
         || {
@@ -275,17 +281,19 @@ fn load(source: &impl Source, recipe: &Recipe, edge: u32) -> Result<Inputs> {
         },
     );
     let mut optional = optional?.into_iter();
-    let base_metalness = optional.next().flatten();
-    let masks = optional.next().flatten();
-    let position = optional.next().flatten();
-    let pattern = optional.next().flatten();
     Ok(Inputs {
         base: base?,
         wear: wear?,
         grunge: grunge?,
-        base_metalness,
-        masks,
-        position,
-        pattern,
+        base_metalness: optional.next().flatten(),
+        masks: optional.next().flatten(),
+        position: optional.next().flatten(),
+        pattern: optional.next().flatten(),
+        ambient_occlusion: optional.next().flatten(),
+        surface: optional.next().flatten(),
+        case_ramp: optional.next().flatten(),
+        case_normal: optional.next().flatten(),
+        overlay: optional.next().flatten(),
+        overlay_mask: optional.next().flatten(),
     })
 }

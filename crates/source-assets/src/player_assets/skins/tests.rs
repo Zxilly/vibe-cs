@@ -346,7 +346,7 @@ fn solid(texel: [u8; 4]) -> (u32, Vec<u8>) {
 /// Sixteen different texels, row major.
 fn pattern_texels() -> Vec<u8> {
     (0..16_u8)
-        .flat_map(|index| [index * 16, 255 - index * 16, index * 8, 255 - index])
+        .flat_map(|index| [index * 16, 255 - index * 16, index * 8, 255])
         .collect()
 }
 
@@ -415,7 +415,7 @@ fn fixture(paint_ints: &[(&str, i64)], exposed: Vec<Kv3Value>) -> Fixture {
         ("paint_masks", solid([255, 0, 0, 255])),
         ("position", solid([0, 0, 0, 255])),
         ("pattern", (4, pattern_texels())),
-        ("wear", solid([255, 255, 255, 255])),
+        ("wear", solid([0, 0, 0, 255])),
         ("grunge", solid([255, 255, 255, 255])),
     ] {
         fixture.images.insert(name.to_owned(), image);
@@ -473,16 +473,30 @@ fn custom_paint_is_its_pattern_in_texture_space() {
 }
 
 #[test]
-fn gunsmith_paint_takes_its_metalness_from_the_pattern_alpha() {
-    let fixture = fixture(
+fn gunsmith_patinate_only_where_the_body_mask_is_set() {
+    let mut fixture = fixture(
         &[("F_PAINT_STYLE", 8), ("g_bIgnoreWeaponSizeScale", 1)],
         vec![],
     );
-    let bake = baked(&fixture, &KIT, 0, 0.0, 4);
-    let pattern = pattern_texels();
-    for texel in 0..16 {
-        assert_eq!(bake.mips[0][texel * 4 + 3], pattern[texel * 4 + 3]);
-    }
+    let paint = baked(&fixture, &KIT, 0, 0.0, 4);
+    assert!(
+        paint.mips[0]
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .all(|texel| texel[3] == 102)
+    );
+    fixture
+        .images
+        .insert("masks".to_owned(), solid([255, 0, 0, 255]));
+    let patina = baked(&fixture, &KIT, 0, 0.0, 4);
+    assert!(
+        patina.mips[0]
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .all(|texel| texel[3] == 255)
+    );
 }
 
 #[test]
@@ -493,20 +507,152 @@ fn worn_paint_shows_the_base_and_grunge_darkens_by_the_kit_s_wear() {
     );
     fixture
         .images
-        .insert("wear".to_owned(), solid([0, 0, 0, 255]));
+        .insert("wear".to_owned(), solid([255, 255, 255, 255]));
     fixture
         .images
         .insert("grunge".to_owned(), solid([0, 0, 0, 255]));
     let worn = baked(&fixture, &KIT, 0, 0.0, 2);
     // The base colour and the base metalness (second channel, 255).
     assert_eq!(worn.mips[0][..4], [100, 100, 100, 255]);
-    // Wear 1 is held to the kit's maximum of 0.5: grunge takes 30 %.
+    fixture
+        .images
+        .insert("wear".to_owned(), solid([0, 0, 0, 255]));
+    fixture
+        .images
+        .insert("pattern".to_owned(), solid([100, 100, 100, 255]));
+    // Wear 1 is held to the kit's maximum of 0.5. In linear colour the
+    // grunge takes 37.5%, before the shader's worn albedo curve.
     let kit = PaintKit {
         wear_remap_max: 0.5,
         ..KIT
     };
     let dirty = baked(&fixture, &kit, 0, 1.0, 2);
-    assert_eq!(dirty.mips[0][..3], [70, 70, 70]);
+    assert_eq!(dirty.mips[0][..3], [83, 83, 83]);
+}
+
+#[test]
+fn custom_paint_keeps_the_substrate_under_masked_pattern_areas() {
+    let mut fixture = fixture(&[("F_PAINT_STYLE", 6)], vec![]);
+    fixture
+        .images
+        .insert("pattern".to_owned(), solid([0, 0, 0, 191]));
+    assert_eq!(
+        baked(&fixture, &KIT, 0, 0.06, 1).mips[0],
+        [100, 100, 100, 255]
+    );
+    fixture
+        .images
+        .insert("pattern".to_owned(), solid([0, 0, 0, 0]));
+    assert_eq!(baked(&fixture, &KIT, 0, 0.06, 1).mips[0], [0, 0, 0, 102]);
+}
+
+#[test]
+fn case_hardening_replaces_the_authored_solid_colour_slot() {
+    let mut fixture = fixture(
+        &[("F_PAINT_STYLE", 0), ("F_CASE_HARDENING", 1)],
+        vec![
+            colour("g_vColor0", [60, 40, 20]),
+            loose(
+                "g_tCaseHardeningColorRamp",
+                "RESOURCE_TEXTURE",
+                vec![("m_strTextureRuntimeResourcePath", string("oxide"))],
+            ),
+        ],
+    );
+    fixture
+        .images
+        .insert("oxide".to_owned(), solid([15, 90, 240, 255]));
+    assert_eq!(baked(&fixture, &KIT, 0, 0.0, 1).mips[0][..3], [60, 40, 20]);
+    fixture
+        .images
+        .insert("masks".to_owned(), solid([255, 0, 0, 255]));
+    assert_eq!(baked(&fixture, &KIT, 0, 0.0, 1).mips[0][..3], [15, 90, 240]);
+}
+
+#[test]
+fn overlays_follow_the_authored_body_colour_mask() {
+    let mut fixture = fixture(
+        &[
+            ("F_PAINT_STYLE", 0),
+            ("F_OVERLAY_TEXTURE", 1),
+            ("F_OVERLAY_MASK", 2),
+        ],
+        vec![
+            colour("g_vColor0", [0, 64, 200]),
+            loose(
+                "g_tOverlay",
+                "RESOURCE_TEXTURE",
+                vec![("m_strTextureRuntimeResourcePath", string("gold"))],
+            ),
+        ],
+    );
+    fixture
+        .images
+        .insert("gold".to_owned(), solid([220, 170, 20, 255]));
+    assert_eq!(baked(&fixture, &KIT, 0, 0.0, 1).mips[0][..3], [0, 64, 200]);
+    fixture
+        .images
+        .insert("masks".to_owned(), solid([255, 0, 0, 255]));
+    assert_eq!(
+        baked(&fixture, &KIT, 0, 0.0, 1).mips[0][..3],
+        [220, 170, 20]
+    );
+}
+
+#[test]
+fn solid_paint_and_overlay_use_authored_resistance_to_wear() {
+    let fixture = |durability| {
+        let mut fixture = fixture(
+            &[
+                ("F_PAINT_STYLE", 0),
+                ("F_OVERLAY_TEXTURE", 1),
+                ("F_OVERLAY_MASK", 2),
+            ],
+            vec![
+                loose(
+                    "g_vPaintDurability",
+                    "FLOAT4",
+                    vec![("m_flValueFloatY", float(durability))],
+                ),
+                ranged("g_fOverlayDurability", 0.0, 0.0, 1.0),
+                loose(
+                    "g_tOverlay",
+                    "RESOURCE_TEXTURE",
+                    vec![("m_strTextureRuntimeResourcePath", string("overlay"))],
+                ),
+            ],
+        );
+        fixture
+            .images
+            .insert("overlay".to_owned(), solid([0, 0, 200, 255]));
+        fixture
+            .images
+            .insert("masks".to_owned(), solid([255, 0, 0, 255]));
+        fixture
+            .images
+            .insert("wear".to_owned(), solid([77, 0, 0, 255]));
+        fixture
+    };
+    let normal = fixture(0.0);
+    let resistant = fixture(1.0);
+    assert_eq!(baked(&normal, &KIT, 0, 0.0, 1).mips[0][..3], [0, 0, 200]);
+    assert_eq!(
+        baked(&normal, &KIT, 0, 0.8, 1).mips[0][..3],
+        [100, 100, 100]
+    );
+    assert!(baked(&resistant, &KIT, 0, 0.8, 1).mips[0][2] > 140);
+}
+
+#[test]
+fn spray_with_the_all_masks_feature_also_paints_unmasked_parts() {
+    let mut fixture = fixture(
+        &[("F_PAINT_STYLE", 2), ("F_USE_ALL_MASKS", 1)],
+        vec![colour("g_vColor0", [230, 44, 10])],
+    );
+    fixture
+        .images
+        .insert("pattern".to_owned(), solid([0, 0, 0, 255]));
+    assert_eq!(baked(&fixture, &KIT, 0, 0.0, 1).mips[0][..3], [230, 44, 10]);
 }
 
 #[test]
@@ -661,9 +807,9 @@ fn patterns_scale_by_the_body_and_spray_projects_through_its_position_map() {
     );
     let bake = baked(&fixture, &KIT, 0, 0.0, 4);
     let reds = |bake: &PaintBake| (0..4).map(|x| bake.mips[0][x * 4]).collect::<Vec<_>>();
-    // u = 1/8, 3/8, 5/8, 7/8 land at pattern u = -1/4, 1/4, 3/4, 5/4, the
-    // centres of the right, left, right and left columns.
-    assert_eq!(reds(&bake), [255, 0, 255, 0]);
+    // u = 1/8, 3/8, 5/8, 7/8 maps to 1/4, 3/4, 5/4, 7/4, the centres
+    // of the left and right columns twice.
+    assert_eq!(reds(&bake), [0, 255, 0, 255]);
     assert!(
         fixture
             .reads
@@ -707,8 +853,7 @@ fn anodized_paint_colours_the_metal_where_the_red_mask_is_set() {
     fixture
         .images
         .insert("masks".to_owned(), solid([255, 0, 0, 255]));
-    // The colour the pattern picks; marbles are baked as paint, not metal.
-    assert_eq!(baked(&fixture, &KIT, 0, 0.0, 1).mips[0], [255, 128, 0, 0]);
+    assert_eq!(baked(&fixture, &KIT, 0, 0.0, 1).mips[0], [255, 128, 0, 102]);
     fixture
         .images
         .insert("masks".to_owned(), solid([0, 0, 0, 255]));
@@ -719,20 +864,7 @@ fn anodized_paint_colours_the_metal_where_the_red_mask_is_set() {
 }
 
 #[test]
-fn styles_that_are_not_reproduced_and_bodies_without_inputs_bake_nothing() {
-    for ints in [
-        &[("F_PAINT_STYLE", 7)][..],
-        &[("F_PAINT_STYLE", 8), ("F_CASE_HARDENING", 1)],
-        &[("F_PAINT_STYLE", 2), ("F_SPRAYPAINT_HALFTONE", 1)],
-    ] {
-        let fixture = fixture(ints, vec![]);
-        assert_eq!(
-            bake(&fixture, BODY, &KIT, 0, 0.0, 4).unwrap(),
-            None,
-            "{ints:?}"
-        );
-    }
-
+fn bodies_without_composite_inputs_and_unrelated_kits_bake_nothing() {
     let mut fixture = fixture(&[("F_PAINT_STYLE", 6)], vec![]);
     // Sticker gaps carry `composite_inputs` as a vector, not a material.
     let gaps = object([
@@ -900,7 +1032,7 @@ fn airbrushed_paint_runs_along_the_weapon_and_clamps_where_asked() {
     let exposed = vec![
         colour("g_vColor0", [0, 0, 0]),
         colour("g_vColor1", [255, 255, 255]),
-        // Ignored for airbrushed paint.
+        // Authored horizontal placement is applied to the position field.
         loose(
             "g_vPatternTexCoordOffset",
             "FLOAT2",

@@ -136,11 +136,19 @@ impl<'a> Resource<'a> {
             .ok_or_else(|| invalid(0, format!("block index {index} is outside the directory")))
     }
 
+    /// Blocks of one kind in resource order.
+    pub(crate) fn matching(&self, kind: [u8; 4]) -> impl Iterator<Item = ResourceBlock<'a>> + '_ {
+        self.blocks
+            .iter()
+            .copied()
+            .filter(move |block| block.kind == kind)
+    }
+
     /// The only block of `kind`, if any. Repeated kinds such as `MVTX` must be
     /// addressed by index instead.
     pub(crate) fn unique(&self, kind: [u8; 4]) -> Result<Option<ResourceBlock<'a>>> {
-        let mut matching = self.blocks.iter().filter(|block| block.kind == kind);
-        let first = matching.next().copied();
+        let mut matching = self.matching(kind);
+        let first = matching.next();
         if let Some(second) = matching.next() {
             return Err(invalid(
                 second.offset,

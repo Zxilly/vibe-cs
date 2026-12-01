@@ -13,14 +13,36 @@ export interface WeaponPaint {
   readonly wear: number;
 }
 
+export interface AgentNeed {
+  readonly character: number;
+  readonly meshGroupMask: string | null;
+  readonly glove: WeaponNeed | null;
+}
+
+export type AgentAssetKey = number | string;
+
+export function agentAssetKey({ character, meshGroupMask, glove }: AgentNeed): AgentAssetKey {
+  if (meshGroupMask === null && glove === null) return character;
+  return `${character}/${meshGroupMask ?? ''}/${glove === null ? '' : weaponAssetKey(glove.item, glove.paint)}`;
+}
+
+export interface WeaponDecorations {
+  readonly stickers: readonly (readonly [number, number, number, number, number, number, number] | null)[];
+  readonly charm: readonly [number, number, number, number] | null;
+  readonly stattrak: boolean;
+  readonly name_tag: boolean;
+}
+
 export interface WeaponNeed {
   readonly item: number;
   readonly paint: WeaponPaint | null;
+  readonly decorations?: WeaponDecorations;
 }
 
 /** Every agent and weapon a replay mentions; repeats are fine. */
 export interface PlayerAssetNeeds {
   readonly characters: Iterable<number>;
+  readonly appearances?: Iterable<AgentNeed>;
   readonly weapons: Iterable<WeaponNeed>;
 }
 
@@ -36,8 +58,8 @@ export interface PlayerAssets {
    */
   readonly unavailable: boolean;
   readonly kit: PlayerKit | null;
-  /** By character, once settled; null where that agent failed. */
-  readonly agents: ReadonlyMap<number, SkinnedModel | null>;
+  /** By `agentAssetKey`, once settled; null where that agent failed. */
+  readonly agents: ReadonlyMap<AgentAssetKey, SkinnedModel | null>;
   /** By `weaponAssetKey`, each once it loaded (null where it failed); one still building is absent. */
   readonly weapons: ReadonlyMap<string, SkinnedModel | null>;
 }
@@ -49,14 +71,23 @@ function builtPaint(paint: WeaponPaint | null): WeaponPaint | null {
 }
 
 /** Which weapon artifact a weapon is drawn with: equal for every paint the server would draw alike. */
-export function weaponAssetKey(item: number, paint: WeaponPaint | null): string {
-  const built = builtPaint(paint);
-  return built === null ? `${item}` : `${item}:${built.kit}:${built.seed}:${built.wear}`;
+export function weaponAssetKey(item: number, paint: WeaponPaint | null, decorations?: WeaponDecorations): string {
+  return builtWeaponKey(item, builtPaint(paint), decorations === undefined ? undefined : JSON.stringify(decorations));
+}
+
+function builtWeaponKey(item: number, paint: WeaponPaint | null, decorations: string | undefined): string {
+  const key = paint === null ? `${item}` : `${item}:${paint.kit}:${paint.seed}:${paint.wear}`;
+  return decorations === undefined ? key : `${key}/${decorations}`;
 }
 
 interface Requests {
-  readonly characters: readonly number[];
-  readonly weapons: readonly { readonly key: string; readonly item: number; readonly paint: WeaponPaint | null }[];
+  readonly agents: readonly (AgentNeed & { readonly key: AgentAssetKey })[];
+  readonly weapons: readonly {
+    readonly key: string;
+    readonly item: number;
+    readonly paint: WeaponPaint | null;
+    readonly decorations?: string;
+  }[];
 }
 
 /* Typed-array views over one buffer each, not a JSON tree. Clearing the map cache invalidates the keys explicitly,
@@ -71,24 +102,25 @@ const ARTIFACT = { structuralSharing: false, gcTime: 60_000, staleTime: Number.P
  */
 export function usePlayerAssets(needs: PlayerAssetNeeds | null): PlayerAssets {
   const client = useDesktopClient();
-  const signature = needs === null ? null : JSON.stringify(collect(needs));
+  const signature = useMemo(() => needs === null ? null : JSON.stringify(collect(needs)), [needs]);
+  // Keep the request list stable across equivalent needs from separate renders.
   const requests = useMemo((): Requests | null => (signature === null ? null : JSON.parse(signature) as Requests), [signature]);
   const enabled = requests !== null;
 
   const combine = useCallback((results: UseQueryResult<PlayerKit | SkinnedModel>[]): PlayerAssets => {
     const [kit, ...models] = results;
     const outcome = (result: UseQueryResult<PlayerKit | SkinnedModel> | undefined) => (result?.data ?? null) as SkinnedModel | null;
-    const characters = requests?.characters ?? [];
+    const agents = requests?.agents ?? [];
     const weapons = requests?.weapons ?? [];
-    const settled = enabled && [kit, ...models.slice(0, characters.length)].every((result) => !result!.isPending);
+    const settled = enabled && [kit, ...models.slice(0, agents.length)].every((result) => !result!.isPending);
     return {
       settled,
       unavailable: settled && kit!.data === undefined,
       kit: (kit?.data ?? null) as PlayerKit | null,
-      agents: new Map(settled ? characters.map((character, index) => [character, outcome(models[index])]) : []),
+      agents: new Map(settled ? agents.map(({ key }, index) => [key, outcome(models[index])]) : []),
       weapons: new Map(settled
         ? weapons.flatMap(({ key }, index) => {
-          const result = models[characters.length + index];
+          const result = models[agents.length + index];
           return result === undefined || result.isPending ? [] : [[key, outcome(result)] as const];
         })
         : []),
@@ -107,19 +139,24 @@ export function usePlayerAssets(needs: PlayerAssetNeeds | null): PlayerAssets {
         enabled,
         ...ARTIFACT,
       },
-      ...(requests?.characters ?? []).map((character) => ({
-        queryKey: qk.maps.agent(character),
+      ...(requests?.agents ?? []).map(({ key, character, meshGroupMask, glove }) => ({
+        queryKey: qk.maps.agent(key),
         queryFn: async ({ signal }: { signal: AbortSignal }) => {
-          const bytes = await client.getAgentModelBinary(character, signal);
+          const bytes = meshGroupMask === null && glove === null ? await client.getAgentModelBinary(character, signal)
+            : await client.getAgentModelBinary(character, signal, {
+              ...(meshGroupMask === null ? {} : { mesh_group_mask: meshGroupMask }),
+              ...(glove === null ? {} : { glove: glove.item, ...glove.paint }),
+            });
           signal.throwIfAborted();
           return readSkinnedModel(bytes, 'agent');
         },
         ...ARTIFACT,
       })),
-      ...(requests?.weapons ?? []).map(({ key, item, paint }) => ({
+      ...(requests?.weapons ?? []).map(({ key, item, paint, decorations }) => ({
         queryKey: qk.maps.weapon(key),
         queryFn: async ({ signal }: { signal: AbortSignal }) => {
-          const bytes = await client.getWeaponModelBinary(item, paint, signal);
+          const bytes = decorations === undefined ? await client.getWeaponModelBinary(item, paint, signal)
+            : await client.getWeaponModelBinary(item, paint, signal, decorations);
           signal.throwIfAborted();
           return readSkinnedModel(bytes, 'weapon');
         },
@@ -132,11 +169,24 @@ export function usePlayerAssets(needs: PlayerAssetNeeds | null): PlayerAssets {
 
 /** Each asset once, in a stable order. */
 function collect(needs: PlayerAssetNeeds): Requests {
-  const characters = [...new Set(needs.characters)].sort((a, b) => a - b);
-  const weapons = new Map<string, Requests['weapons'][number]>();
-  for (const { item, paint } of needs.weapons) {
-    const key = weaponAssetKey(item, paint);
-    if (!weapons.has(key)) weapons.set(key, { key, item, paint: builtPaint(paint) });
+  const agents = new Map<AgentAssetKey, Requests['agents'][number]>();
+  for (const character of needs.characters) {
+    agents.set(character, { key: character, character, meshGroupMask: null, glove: null });
   }
-  return { characters, weapons: [...weapons.values()].sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0)) };
+  for (const need of needs.appearances ?? []) {
+    const key = agentAssetKey(need);
+    const glove = need.glove === null ? null : { item: need.glove.item, paint: builtPaint(need.glove.paint) };
+    agents.set(key, { ...need, key, glove });
+  }
+  const weapons = new Map<string, Requests['weapons'][number]>();
+  for (const need of needs.weapons) {
+    const paint = builtPaint(need.paint);
+    const decorations = need.decorations === undefined ? undefined : JSON.stringify(need.decorations);
+    const key = builtWeaponKey(need.item, paint, decorations);
+    if (!weapons.has(key)) weapons.set(key, { key, item: need.item, paint, ...(decorations === undefined ? {} : { decorations }) });
+  }
+  return {
+    agents: [...agents.values()].sort((a, b) => a.character - b.character || String(a.key).localeCompare(String(b.key))),
+    weapons: [...weapons.values()].sort((a, b) => a.key < b.key ? -1 : a.key > b.key ? 1 : 0),
+  };
 }

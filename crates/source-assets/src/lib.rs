@@ -56,9 +56,9 @@ pub use material::SkipReason;
 use material::{AlphaMode, SurfaceMaterial, read_compiled_resource};
 pub use overview::*;
 pub use player_assets::{
-    AGENT_REVISION, PLAYER_ASSET_MAX_BYTES, PLAYER_KIT_REVISION, WEAPON_REVISION, build_agent,
-    build_player_kit, build_weapon, player_asset_packages, validate_agent, validate_player_kit,
-    validate_weapon,
+    AGENT_REVISION, PLAYER_ASSET_MAX_BYTES, PLAYER_KIT_REVISION, WEAPON_REVISION,
+    build_agent_appearance, build_player_kit, build_weapon_appearance, player_asset_packages,
+    validate_agent, validate_player_kit, validate_weapon,
 };
 use resource::Resource;
 pub use vpk::*;

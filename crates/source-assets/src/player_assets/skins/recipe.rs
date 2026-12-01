@@ -133,7 +133,7 @@ pub(super) fn string_attribute<'a>(material: &'a Kv3Value, name: &str) -> Result
 }
 
 /// Whether the match filters of a procedure let it act on the named material.
-pub(super) fn applies(procedure: &Kv3Value, material: &str, attributes: &[&str]) -> Result<bool> {
+fn applies(procedure: &Kv3Value, material: &str, attributes: &[&str]) -> Result<bool> {
     for filter in list(procedure, "m_vecMatchFilters")? {
         let subject = filter.field("m_strMatchFilter")?.string()?;
         let matched = match filter
@@ -227,20 +227,26 @@ struct Container {
 #[derive(Debug, Default)]
 pub(super) struct Composite {
     containers: BTreeMap<String, Container>,
-    /// `alias.variable.components` entries of every random roll.
-    rolls: Vec<String>,
+    /// Each random-roll command starts a stream and lists its draws in order.
+    rolls: Vec<Vec<String>>,
     /// The instructions of the `g_tColor` generation, and the container it
     /// starts from.
     colour: Option<(String, Vec<Kv3Value>)>,
 }
 
 impl Composite {
-    /// Merges procedures in order, includes before their includer: a later
-    /// container of an alias replaces the material and the variables it
-    /// names.
-    pub(super) fn merge(procedures: &[&Kv3Value]) -> Result<Self> {
+    /// Merges applicable procedures in include order. A later container of
+    /// an alias replaces the material and the variables it names.
+    pub(super) fn for_target(
+        procedures: &[Kv3Value],
+        material: &str,
+        attributes: &[&str],
+    ) -> Result<Self> {
         let mut composite = Self::default();
         for procedure in procedures {
+            if !applies(procedure, material, attributes)? {
+                continue;
+            }
             for source in list(procedure, "m_vecCompositeInputContainers")? {
                 let alias = source.field("m_strAlias")?.string()?;
                 let container = composite.containers.entry(alias.to_owned()).or_default();
@@ -263,9 +269,12 @@ impl Composite {
         for mutator in mutators {
             match mutator.field("m_nMutatorCommandType")?.string()? {
                 "COMP_MAT_PROPERTY_MUTATOR_RANDOM_ROLL_INPUT_VARIABLES" => {
-                    for name in list(mutator, "m_vecRandomRollInputVars_InputVarsToRoll")? {
-                        self.rolls.push(name.string()?.to_owned());
-                    }
+                    self.rolls.push(
+                        list(mutator, "m_vecRandomRollInputVars_InputVarsToRoll")?
+                            .iter()
+                            .map(|name| name.string().map(str::to_owned))
+                            .collect::<Result<_>>()?,
+                    );
                 }
                 "COMP_MAT_PROPERTY_MUTATOR_CONDITIONAL_MUTATORS" => {
                     self.read_mutators(list(mutator, "m_vecConditionalMutators")?)?;
@@ -312,9 +321,10 @@ impl Composite {
             .collect();
         for (alias, container) in &self.containers {
             if container.material.is_none() && !materials.contains_key(alias.as_str()) {
-                containers.insert(alias, self.rolled(alias, &container.variables, seed));
+                containers.insert(alias, container.variables.clone());
             }
         }
+        self.roll(&mut containers, seed);
         let mut params = containers
             .get(initial.as_str())
             .cloned()
@@ -369,28 +379,33 @@ impl Composite {
         Ok(Some(params))
     }
 
-    /// The variables of a loose container with the listed ones rolled.
-    fn rolled(&self, alias: &str, variables: &Params, seed: u32) -> Params {
-        let mut variables = variables.clone();
-        for roll in &self.rolls {
-            let mut parts = roll.splitn(3, '.');
-            let (Some(container), Some(name)) = (parts.next(), parts.next()) else {
-                continue;
-            };
-            if container != alias {
-                continue;
-            }
-            let components = parts.next().unwrap_or("x");
-            if let Some(Value::Ranged { value, min, max }) = variables.get_mut(name) {
+    fn roll(&self, containers: &mut BTreeMap<&str, Params>, seed: u32) {
+        for rolls in &self.rolls {
+            let mut random = PaintRandom::new(seed);
+            for roll in rolls {
+                let mut parts = roll.splitn(3, '.');
+                let (Some(alias), Some(name)) = (parts.next(), parts.next()) else {
+                    continue;
+                };
+                let components = parts.next().unwrap_or("x");
+                let variable = containers
+                    .get_mut(alias)
+                    .and_then(|vars| vars.get_mut(name));
+                let mut variable = variable;
                 for (index, component) in ['x', 'y', 'z', 'w'].into_iter().enumerate() {
-                    if index < value.len() && components.contains(component) {
-                        let draw = unit(seed, &format!("{alias}.{name}.{component}"));
-                        value[index] = min[index] + (max[index] - min[index]) * draw;
+                    if components.contains(component) {
+                        // Fixed or absent bounds still occupy their slot.
+                        // For instance, knife Fade often defines only rotation.
+                        let draw = random.draw();
+                        if let Some(Value::Ranged { value, min, max }) = variable.as_deref_mut()
+                            && index < value.len()
+                        {
+                            value[index] = min[index] + (max[index] - min[index]) * draw;
+                        }
                     }
                 }
             }
         }
-        variables
     }
 }
 
@@ -429,21 +444,62 @@ fn conditions_hold(mutator: &Kv3Value, containers: &BTreeMap<&str, Params>) -> R
     Ok(true)
 }
 
-/// A uniform draw in 0..1 for one rolled component.
-///
-/// The game's roll is not reproduced: its generator is not in the shipped
-/// data. This hashes the seed with the variable's name (`SplitMix64` over
-/// FNV-1a), so a given seed always gives the same placement and different
-/// seeds spread over each variable's range independently.
-#[allow(clippy::cast_precision_loss, reason = "24 random bits convert exactly")]
-fn unit(seed: u32, key: &str) -> f32 {
-    let mut hash = key.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
-        (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
-    });
-    hash ^= u64::from(seed);
-    hash = hash.wrapping_add(0x9e37_79b9_7f4a_7c15);
-    hash = (hash ^ (hash >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-    hash = (hash ^ (hash >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-    hash ^= hash >> 31;
-    (hash >> 40) as f32 / (1_u64 << 24) as f32
+/// Shuffled Park–Miller stream used by the CS Fade seed calculator, with the
+/// draw order supplied by the installed composite material.
+struct PaintRandom {
+    state: u32,
+    previous: u32,
+    table: [u32; 32],
+}
+
+impl PaintRandom {
+    const MODULUS: u32 = 2_147_483_647;
+
+    fn new(seed: u32) -> Self {
+        let mut state = (seed % Self::MODULUS).max(1);
+        for _ in 0..8 {
+            state = Self::advance(state);
+        }
+        let mut table = [0; 32];
+        for value in table.iter_mut().rev() {
+            state = Self::advance(state);
+            *value = state;
+        }
+        Self {
+            state,
+            previous: table[0],
+            table,
+        }
+    }
+
+    fn advance(state: u32) -> u32 {
+        u32::try_from((16_807 * u64::from(state)) % u64::from(Self::MODULUS))
+            .expect("the remainder fits in u32")
+    }
+
+    #[allow(
+        clippy::cast_possible_truncation,
+        reason = "the paint parameter is f32"
+    )]
+    fn draw(&mut self) -> f32 {
+        self.state = Self::advance(self.state);
+        let index = (self.previous / (1 + (Self::MODULUS - 1) / 32)) as usize;
+        self.previous = std::mem::replace(&mut self.table[index], self.state);
+        (f64::from(self.previous) / f64::from(Self::MODULUS)).min(1.0 - 1.2e-7) as f32
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::PaintRandom;
+
+    #[test]
+    fn paint_stream_matches_reference_draws_and_aliases_seed_zero_to_one() {
+        let mut zero = PaintRandom::new(0);
+        let mut one = PaintRandom::new(1);
+        for expected in [0.415_999_35_f32, 0.091_964_89, 0.756_410_5, 0.529_700_2] {
+            assert_eq!(zero.draw().to_bits(), expected.to_bits());
+            assert_eq!(one.draw().to_bits(), expected.to_bits());
+        }
+    }
 }

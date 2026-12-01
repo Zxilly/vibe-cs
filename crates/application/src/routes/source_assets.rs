@@ -12,8 +12,8 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 use crate::{
-    ApiError, ApiResult, AppState, MapGeometryCacheSummary, PlayerAssetRequest, RadarOverviewData,
-    WeaponPaint, extract::ApiQuery,
+    AgentAppearance, ApiError, ApiResult, AppState, GloveAppearance, MapGeometryCacheSummary,
+    PlayerAssetRequest, RadarOverviewData, WeaponDecorations, WeaponPaint, extract::ApiQuery,
 };
 
 const PLAYER_ASSET: &str = "application/vnd.vibe-cs.player-asset";
@@ -60,12 +60,42 @@ async fn player_kit(State(state): State<AppState>) -> ApiResult<Response> {
     player_asset(&state, PlayerAssetRequest::Kit).await
 }
 
+#[derive(Debug, Deserialize)]
+struct AgentQuery {
+    mesh_group_mask: Option<String>,
+    glove: Option<u16>,
+    kit: Option<u32>,
+    seed: Option<u32>,
+    wear: Option<f32>,
+}
+
 async fn agent(
     State(state): State<AppState>,
     Path(character): Path<String>,
+    ApiQuery(query): ApiQuery<AgentQuery>,
 ) -> ApiResult<Response> {
     let character = item_definition(&character)?;
-    player_asset(&state, PlayerAssetRequest::Agent { character }).await
+    let mesh_group_mask = query
+        .mesh_group_mask
+        .as_deref()
+        .map(|mask| {
+            u64::from_str_radix(mask, 16)
+                .map_err(|_| ApiError::invalid("mesh group mask must be hexadecimal"))
+        })
+        .transpose()?;
+    let paint = optional_paint(query.kit, query.seed, query.wear)?;
+    let glove = query.glove.map(|item| GloveAppearance { item, paint });
+    player_asset(
+        &state,
+        PlayerAssetRequest::Agent {
+            character,
+            appearance: AgentAppearance {
+                mesh_group_mask,
+                glove,
+            },
+        },
+    )
+    .await
 }
 
 /// `kit` omitted or 0 asks for the weapon unskinned, whatever `seed` and
@@ -75,6 +105,7 @@ struct WeaponQuery {
     kit: Option<u32>,
     seed: Option<u32>,
     wear: Option<f32>,
+    decorations: Option<String>,
 }
 
 async fn weapon(
@@ -83,10 +114,39 @@ async fn weapon(
     ApiQuery(query): ApiQuery<WeaponQuery>,
 ) -> ApiResult<Response> {
     let item = item_definition(&item)?;
-    let paint = match query.kit.and_then(std::num::NonZeroU32::new) {
+    let paint = optional_paint(query.kit, query.seed, query.wear)?;
+    let decorations = query
+        .decorations
+        .as_deref()
+        .map(|encoded| {
+            if encoded.len() > 1024 {
+                return Err(ApiError::invalid("weapon decorations exceed their bound"));
+            }
+            serde_json::from_str::<WeaponDecorations>(encoded)
+                .map_err(|_| ApiError::invalid("invalid weapon decorations"))
+        })
+        .transpose()?
+        .unwrap_or_default();
+    player_asset(
+        &state,
+        PlayerAssetRequest::Weapon {
+            item,
+            paint,
+            decorations,
+        },
+    )
+    .await
+}
+
+fn optional_paint(
+    kit: Option<u32>,
+    seed: Option<u32>,
+    wear: Option<f32>,
+) -> ApiResult<Option<WeaponPaint>> {
+    Ok(match kit.and_then(std::num::NonZeroU32::new) {
         None => None,
         Some(kit) => {
-            let (Some(seed), Some(wear)) = (query.seed, query.wear) else {
+            let (Some(seed), Some(wear)) = (seed, wear) else {
                 return Err(ApiError::invalid("a paint kit needs a seed and a wear"));
             };
             Some(
@@ -94,8 +154,7 @@ async fn weapon(
                     .ok_or_else(|| ApiError::invalid("wear must lie between 0 and 1"))?,
             )
         }
-    };
-    player_asset(&state, PlayerAssetRequest::Weapon { item, paint }).await
+    })
 }
 
 fn item_definition(value: &str) -> ApiResult<u16> {
@@ -247,7 +306,12 @@ mod tests {
         }
         /// Echoes the request, or stands for an installation without that agent.
         async fn player_asset(&self, request: PlayerAssetRequest) -> Result<Vec<u8>, DomainError> {
-            if request == (PlayerAssetRequest::Agent { character: 1 }) {
+            if request
+                == (PlayerAssetRequest::Agent {
+                    character: 1,
+                    appearance: AgentAppearance::default(),
+                })
+            {
                 return Err(DomainError::DependencyUnavailable("agent".to_owned()));
             }
             Ok(format!("{request:?}").into_bytes())
@@ -440,14 +504,22 @@ mod tests {
         let painted = |kit, seed, wear| PlayerAssetRequest::Weapon {
             item: 7,
             paint: Some(WeaponPaint::new(NonZeroU32::new(kit).unwrap(), seed, wear).unwrap()),
+            decorations: WeaponDecorations::default(),
         };
         let unskinned = PlayerAssetRequest::Weapon {
             item: 7,
             paint: None,
+            decorations: WeaponDecorations::default(),
         };
         for (uri, request) in [
             ("player-kit", PlayerAssetRequest::Kit),
-            ("agents/5037", PlayerAssetRequest::Agent { character: 5037 }),
+            (
+                "agents/5037",
+                PlayerAssetRequest::Agent {
+                    character: 5037,
+                    appearance: AgentAppearance::default(),
+                },
+            ),
             ("weapons/7", unskinned),
             ("weapons/7?kit=0&seed=3&wear=0.5", unskinned),
             (

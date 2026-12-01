@@ -35,6 +35,7 @@ interface Actor {
   readonly figure: PlayerFigure;
   readonly heading: Line<BufferGeometry, LineBasicMaterial>;
   readonly ring: Mesh<TorusGeometry, MeshBasicMaterial>;
+  selectable: boolean;
 }
 
 export class Scene3DRenderer {
@@ -239,7 +240,7 @@ export class Scene3DRenderer {
       } else objects.dispose();
     }
     const lighting = this.map === null ? null : map!.lighting;
-    this.figures.setLighting(lighting);
+    this.figures.setLighting(lighting, this.map === null ? null : map!.actorLighting);
     this.effects.setLighting(lighting);
     this.updateBackground();
     return drawable;
@@ -319,16 +320,19 @@ export class Scene3DRenderer {
     ring.position.y = 2;
     group.add(proxy, figure.root, heading, ring);
     this.scene.add(group);
-    const actor = { group, proxy, figure, heading, ring };
+    const actor = { group, proxy, figure, heading, ring, selectable: false };
     this.actors.set(id, actor);
     return actor;
   }
 
   private updateActors(state: Scene3DState): void {
-    for (const actor of this.actors.values()) actor.group.visible = false;
+    for (const actor of this.actors.values()) {
+      actor.group.visible = false;
+      actor.selectable = false;
+    }
     for (const player of this.frame?.players ?? []) {
       const actor = this.actor(player.id);
-      actor.group.visible = state.showPlayers && player.alive
+      actor.group.visible = state.showPlayers
         && !(state.mode === 'camera' && state.cameraSamples === null && player.id === state.selectedPlayerId);
       if (!actor.group.visible) continue;
       actor.group.position.fromArray(sourcePoint(player.position));
@@ -336,10 +340,13 @@ export class Scene3DRenderer {
       actor.proxy.scale.y = height / BODY_HEIGHT;
       actor.proxy.position.y = height / 2;
       this.figures.update(actor.figure, player, state.frames, state.tickRate, this.lastTick);
+      actor.group.visible = player.alive || actor.figure.root.visible;
+      actor.selectable = player.alive;
       const teamB = player.team === 'B';
       const selected = player.id === state.selectedPlayerId;
       // Markers are for finding players; a camera shot shows what footage would.
-      actor.ring.visible = actor.heading.visible = state.mode !== 'camera';
+      actor.ring.visible = actor.heading.visible = player.alive && state.mode !== 'camera';
+      if (!actor.heading.visible) continue;
       actor.ring.geometry = selected ? this.selectedRingGeometry : this.ringGeometry;
       actor.ring.material = selected ? teamB ? this.selectedB : this.selectedA : teamB ? this.bodyB : this.bodyA;
       const eye = eyeHeight(player.duck);
@@ -548,7 +555,7 @@ export class Scene3DRenderer {
     this.mouse.set(x / viewport.width * 2 - 1, -y / viewport.height * 2 + 1);
     this.ray.setFromCamera(this.mouse, this.camera);
     // The proxies are invisible, which the ray does not test.
-    const proxies = [...this.actors.values()].filter((actor) => actor.group.visible).map((actor) => actor.proxy);
+    const proxies = [...this.actors.values()].filter((actor) => actor.selectable).map((actor) => actor.proxy);
     const hit = this.ray.intersectObjects(proxies, false)[0];
     if (hit !== undefined) this.onSelect(String(hit.object.userData['playerId']));
   };

@@ -69,6 +69,8 @@ pub(crate) struct Model {
     pub(crate) meshes: Vec<Mesh>,
     /// Skins by name; the first is what the draw calls themselves name.
     pub(crate) material_groups: Vec<(String, Vec<String>)>,
+    /// Mesh group names, in the order of the bits in the entity mask.
+    pub(crate) mesh_groups: Vec<String>,
     /// What poses the skinned meshes, when the model has animations of its own.
     pub(super) rig: Option<Rig>,
     /// The model's own skeleton, read only with [`Skinning::Read`].
@@ -85,6 +87,8 @@ pub(crate) struct Mesh {
     pub(crate) skinned: bool,
     /// Part of the mesh groups that show unless an entity chooses others.
     pub(crate) shown: bool,
+    /// Which mesh groups include this mesh.
+    pub(crate) groups: Option<u64>,
     /// What the joints of its vertices name, by joint; read only with
     /// [`Skinning::Read`], and empty when the mesh does not say.
     pub(crate) bones: Vec<MeshBone>,
@@ -173,7 +177,13 @@ impl Model {
             .get("m_nDefaultMeshGroupMask")
             .map(Kv3Value::unsigned)
             .transpose()?;
-        let mut model = Self::default();
+        let mut model = Self {
+            mesh_groups: items(data, "m_meshGroups")?
+                .iter()
+                .map(|group| group.string().map(str::to_owned))
+                .collect::<Result<_>>()?,
+            ..Self::default()
+        };
         for group in items(data, "m_materialGroups")? {
             let materials = items(group, "m_materials")?
                 .iter()
@@ -246,6 +256,7 @@ impl Model {
                 name: text(mesh, if binary { "name" } else { "m_Name" })?.to_owned(),
                 skinned,
                 shown,
+                groups: group_masks.get(index).copied(),
                 bones,
                 draws,
             });

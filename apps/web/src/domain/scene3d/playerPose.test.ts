@@ -1,12 +1,15 @@
-import { describe, expect, it } from 'vitest';
+import { MeshBasicMaterial, ShaderLib, SkinnedMesh, type WebGLProgramParametersWithUniforms, type WebGLRenderer } from 'three';
+import { describe, expect, it, vi } from 'vitest';
 
 import {
   readPlayerKit, readSkinnedModel, type PlayerClip, type PlayerDirection, type PlayerKit, type PlayerPose, type SkinnedModel,
 } from '../../data/playerAssetBinary';
 import { mockAgentModel, mockPlayerKit, mockWeaponModel } from '../../dev/mockPlayerAssets';
 import type { ReplayFrameRecord, ReplayPlayerRecord } from '../../shared/desktop/dto';
+import { PlayerFigures } from './playerFigures';
+import { inventoryWeaponKey } from './playerLooks';
 import {
-  createPoseRig, motionAt, playerMotion, PoseBuffers, posePlayer, poseTarget, skinMatrices, weaponMatrix, type PlayerMotion, type PoseInput,
+  createPoseRig, figureMotionAt, motionAt, playerMotion, PoseBuffers, posePlayer, poseTarget, skinMatrices, weaponMatrix, type PlayerMotion, type PoseInput,
   type PoseRig,
 } from './playerPose';
 
@@ -113,6 +116,15 @@ describe('player pose', () => {
     // The pelvis is below spine_0 and keeps the gait; the spine still turns.
     expect(moving.t[5]).toBeCloseTo(40, 6);
     expect(Math.abs(moving.q[8]!)).toBeGreaterThan(0.1);
+  });
+
+  it('aims the spine and held gun up and down without moving the planted pelvis', () => {
+    const down = posed(rig, input({ aimPitch: 60 }));
+    const level = posed(rig, input());
+    const up = posed(rig, input({ aimPitch: -60 }));
+    expect([...down.wt.subarray(3, 6)]).toEqual([...level.wt.subarray(3, 6)]);
+    expect(down.wt[11]).toBeLessThan(level.wt[11]!);
+    expect(up.wt[11]).toBeGreaterThan(level.wt[11]!);
   });
 
   it('places matched model bones in the animation pose and keeps the others at bind relative to their parent', () => {
@@ -225,6 +237,33 @@ describe('player motion on the mock kit', () => {
     expect(mean).toBeLessThan(220 * 0.2);
   });
 
+  it('starts a stationary turn after the view gets ahead, then catches up at a deterministic rate', () => {
+    const turning: ReplayFrameRecord[] = [0, 8, 16, 24, 32].map((tick, index) => ({
+      tick, projectiles: [], bomb: null, players: [player('p', [0, 0, 0], { yaw: index === 0 ? 0 : 60 })],
+    }));
+    const table = playerMotion(rig, turning, TICK_RATE);
+    const sample = (tick: number) => figureMotionAt(table, turning, 'p', tick, TICK_RATE, 60);
+    expect(sample(8)).toMatchObject({ bodyYaw: 27.5, action: { kind: 'turnLeft', age: 0 } });
+    expect(sample(12).bodyYaw).toBeCloseTo(41.25);
+    expect(sample(32)).toMatchObject({ bodyYaw: 60, action: null });
+  });
+
+  it('uses recorded motion, and keeps the corpse anchored when later dead frames go out of world', () => {
+    const replayFrames: ReplayFrameRecord[] = Array.from({ length: 6 }, (_, index) => ({
+      tick: index * 8, projectiles: [], bomb: null,
+      players: [player('p', index < 4 ? [100, 20, index === 0 ? 15 : 10] : [0, 0, -2000], {
+        alive: index < 3, motion: { airborne: index === 0, defusing: index === 1, planting: false, flash_remaining: index === 2 ? 1 : 0 },
+      })],
+    }));
+    const table = playerMotion(rig, replayFrames, TICK_RATE);
+    const sample = (tick: number) => figureMotionAt(table, replayFrames, 'p', tick, TICK_RATE, 0);
+    expect([0, 8, 16, 24].map((tick) => sample(tick).action?.kind)).toEqual(['jump', 'defuse', 'flashed', 'death']);
+    expect(sample(40)).toEqual({ bodyYaw: 0, action: { kind: 'death', age: 0.25 }, corpsePosition: [100, 20, 10] });
+    const dead = posed(rig, input({ action: sample(40).action }));
+    const alive = posed(rig, input());
+    expect(dead.wt[5]).toBeLessThan(alive.wt[5]!);
+  });
+
   it('counts gait cycles along the path and nothing across a teleport or a death', () => {
     const jumpy: ReplayFrameRecord[] = [0, 16, 32, 48].map((tick, index) => ({ tick, projectiles: [], bomb: null, players: [
       player('p', [index < 2 ? index * 50 : 2_000 + index * 50, 0, 0], { alive: index !== 3 }),
@@ -235,4 +274,81 @@ describe('player motion on the mock kit', () => {
     expect(track.cycles[3]).toBe(track.cycles[2]);
     expect(motionAt(playerMotion(rig, jumpy, TICK_RATE), jumpy, 'p', 40)).toEqual({ vx: 0, vy: 0, cycles: track.cycles[2] });
   });
+});
+
+it('poses the two pistols independently and moves a holstered weapon in and out with the active item', () => {
+  const figures = new PlayerFigures(() => true);
+  figures.setModels({
+    kit: readPlayerKit(mockPlayerKit()),
+    agents: new Map([[5036, readSkinnedModel(mockAgentModel(5036), 'agent')]]),
+    weapons: new Map([
+      ['2', readSkinnedModel(mockWeaponModel(2), 'weapon')],
+      ['7', readSkinnedModel(mockWeaponModel(), 'weapon')],
+    ]),
+  });
+  const figure = figures.createFigure();
+  const withInventory = (active: number) => player('p', [0, 0, 0], { weapon_item: active,
+    inventory: { weapons: [2, 7].map((item) => ({ item, active: item === active, attributes: [], name: null })),
+      glove: null, mesh_group_mask: null } });
+  const frames: ReplayFrameRecord[] = [2, 7].map((item, index) =>
+    ({ tick: index * 8, projectiles: [], bomb: null, players: [withInventory(item)] }));
+  figures.update(figure, frames[0]!.players[0]!, frames, TICK_RATE, 0);
+  const dual = figure.weapon!.mesh;
+  expect(dual).toBeInstanceOf(SkinnedMesh);
+  const [, left, right] = (dual as SkinnedMesh).skeleton.bones;
+  expect(left!.matrixWorld.elements[13]).toBeGreaterThan(right!.matrixWorld.elements[13]!);
+  expect(figure.mounted.has('primary')).toBe(true);
+  figures.update(figure, frames[1]!.players[0]!, frames, TICK_RATE, 8);
+  expect(figure.mounted.has('primary')).toBe(false);
+  expect(figure.mounted.has('pistol')).toBe(true);
+  expect(figure.weapon!.mesh).not.toBeInstanceOf(SkinnedMesh);
+  figures.dispose();
+});
+
+it('puts recorded count and text on the mounted display materials and updates the count independently', () => {
+  const figures = new PlayerFigures(() => true);
+  const makeItem = (kills: number) => ({ item: 7, active: true, attributes: [[80, kills] as [number, number]], name: 'REPLAY' });
+  const item = makeItem(413);
+  const weapon = readSkinnedModel(mockWeaponModel(), 'weapon');
+  const surface = weapon.materials[0]!;
+  const decorated = { ...weapon, materials: [
+    { ...surface, metal: 'none' as const, label: 'statTrak' as const },
+    { ...surface, metal: 'none' as const, label: 'nameTag' as const },
+  ] };
+  figures.setModels({
+    kit: readPlayerKit(mockPlayerKit()),
+    agents: new Map([[5036, readSkinnedModel(mockAgentModel(5036), 'agent')]]),
+    weapons: new Map([[inventoryWeaponKey(item), decorated]]),
+  });
+  const paintText = vi.fn();
+  const canvas = { getContext: () => ({ fillText: paintText }) };
+  vi.stubGlobal('document', { createElement: () => canvas });
+  try {
+    const figure = figures.createFigure();
+    const frames = [413, 492].map((kills, index): ReplayFrameRecord => ({ tick: index * 8, bomb: null, projectiles: [],
+      players: [player('painted', [0, 0, 0], { inventory: { weapons: [makeItem(kills)], glove: null, mesh_group_mask: null } })],
+    }));
+    figures.update(figure, frames[0]!.players[0]!, frames, TICK_RATE, 0);
+    const display = figure.weapon!.mesh.material as MeshBasicMaterial[];
+    const uniforms = (slot: number) => {
+      const shader = { ...ShaderLib.basic, uniforms: {} } as WebGLProgramParametersWithUniforms;
+      display[slot]!.onBeforeCompile(shader, null as unknown as WebGLRenderer);
+      return shader;
+    };
+    const counter = uniforms(0);
+    const plaque = uniforms(1);
+    expect(display[0]!.defines?.['PLAYER_STAT_TRAK']).toBe('');
+    expect(display[1]!.defines?.['PLAYER_NAME_TAG']).toBe('');
+    expect(counter.uniforms['statTrakCount']!.value).toBe(413);
+    expect(counter.fragmentShader).toContain('diffuseColor *= texture2D(map, digitUV)');
+    expect(plaque.uniforms['hasNameTagText']!.value).toBe(true);
+    expect(plaque.uniforms['nameTagText']!.value.image).toBe(canvas);
+    expect(paintText).toHaveBeenCalledWith('REPLAY', 256, 43, 448);
+    figures.update(figure, frames[1]!.players[0]!, frames, TICK_RATE, 8);
+    expect(counter.uniforms['statTrakCount']!.value).toBe(492);
+    expect(paintText).toHaveBeenCalledTimes(1);
+  } finally {
+    figures.dispose();
+    vi.unstubAllGlobals();
+  }
 });

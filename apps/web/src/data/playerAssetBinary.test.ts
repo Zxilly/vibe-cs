@@ -109,8 +109,8 @@ describe('a skinned model', () => {
     expect(agent.indices).toHaveLength(12);
     expect(agent.draws).toEqual([{ first: 0, count: 6, material: 0 }, { first: 6, count: 6, material: 1 }]);
     expect(agent.materials).toEqual([
-      { texture: 0, tint: [1, 0.5, 0.25], alpha: 'test', alphaCutoff: 0.25, additive: false, twoSided: true, metal: 'none' },
-      { texture: 1, tint: [1, 1, 1], alpha: 'opaque', alphaCutoff: 0.5, additive: false, twoSided: false, metal: 'alpha' },
+      { texture: 0, tint: [1, 0.5, 0.25], alpha: 'test', alphaCutoff: 0.25, additive: false, twoSided: true, metal: 'none', label: null },
+      { texture: 1, tint: [1, 1, 1], alpha: 'opaque', alphaCutoff: 0.5, additive: false, twoSided: false, metal: 'alpha', label: null },
     ]);
     expect(agent.textures.map((texture) => [texture.encoding, texture.mips.map((mip) => mip.width)])).toEqual([['bc1', [4]], ['rgba8', [4, 2, 1]]]);
     expect(agent.attach).toBeNull();

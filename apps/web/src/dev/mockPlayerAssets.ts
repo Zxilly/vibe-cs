@@ -23,6 +23,8 @@ const BONES: readonly (readonly [string, number, Point])[] = [
   ['ball_L', 6, [3, 0, -36]],
   ['ball_R', 7, [3, 0, -36]],
   ['wpn', 5, [2, 3, -18]],
+  ['wpnHand_L', 10, [5, 13, 1]],
+  ['wpnHand_R', 10, [0, -5, 0]],
 ];
 const BONE = Object.fromEntries(BONES.map(([name], index) => [name, index])) as Record<string, number>;
 const IDENTITY: Quaternion = [0, 0, 0, 1];
@@ -75,6 +77,20 @@ function clips(): ClipSource[] {
     result.push({ name: `idle_${poseClass}`, class: poseClass, motion: 'idle', direction: null, duration: 0, speed: null, frames: [posed(arms)] });
     result.push({ name: `idle_crouch_${poseClass}`, class: poseClass, motion: 'idleCrouch', direction: null, duration: 0, speed: null,
       frames: [crouched(arms)] });
+    const actions: [PlayerMotion, number, Transform[]][] = [
+      ['jump', 0.65, posed({ ...arms, leg_upper_L: { q: pitch(-0.9) }, leg_upper_R: { q: pitch(-0.65) } })],
+      ['jumpCrouch', 0.65, crouched(arms)],
+      ['turnLeft', 0.4, posed({ ...arms, leg_upper_L: { q: pitch(0.48) } })],
+      ['turnRight', 0.4, posed({ ...arms, leg_upper_R: { q: pitch(0.48) } })],
+      ['plant', 1, crouched(arms)],
+      ['defuse', 1, crouched(arms)],
+      ['flashed', 0.25, posed({ ...arms, arm_upper_L: { q: pitch(-2.35) } })],
+      ['death', 0.75, posed({ pelvis: { t: [0, 0, 5], q: pitch(Math.PI / 2) } })],
+    ];
+    for (const [motion, duration, to] of actions) {
+      result.push({ name: `${motion}_${poseClass}`, class: poseClass, motion, direction: null, duration, speed: null,
+        frames: [posed(arms), to] });
+    }
     for (const { motion, duration, speed, swing } of GAITS) {
       for (const direction of DIRECTIONS) {
         const frames = Array.from({ length: GAIT_FRAMES }, (_, frame) => {
@@ -95,6 +111,7 @@ function clips(): ClipSource[] {
 /** Item definition, name, class and delta of the weapons the mock replays carry. */
 const WEAPONS: readonly (readonly [number, string, PoseClass, string | null])[] = [
   [1, 'weapon_deagle', 'pistol', null],
+  [2, 'weapon_elite', 'pistol', null],
   [4, 'weapon_glock', 'pistol', null],
   [7, 'weapon_ak47', 'rifle', 'ak'],
   [9, 'weapon_awp', 'rifle', null],
@@ -243,13 +260,13 @@ function boxModel(bones: readonly (readonly [string, number, Point])[], boxes: r
     encoding: 'rgba8',
     mips: solid(colour, metal ? 160 : 255).map(({ width, height, data }) => ({ width, height, offset: section.append(data), length: data.length })),
   };
-  return section.container('VSKM', 2, {
+  return section.container('VSKM', 3, {
     skeleton,
     inverseBinds,
     vertexCount,
     ...members,
     draws: [{ first: 0, count: indices.length, material: 0 }],
-    materials: [{ texture: 0, tint: [1, 1, 1], alpha: 'opaque', alphaCutoff: 0.5, additive: false, twoSided: false, metal: metal ? 'alpha' : 'none' }],
+    materials: [{ texture: 0, tint: [1, 1, 1], alpha: 'opaque', alphaCutoff: 0.5, additive: false, twoSided: false, metal: metal ? 'alpha' : 'none', label: null }],
     textures: [texture],
     attach,
   });
@@ -271,8 +288,13 @@ export function mockAgentModel(character: number): ArrayBuffer {
 }
 
 /** One box gun for every item, along +X from its root bone `weapon` at the origin. */
-export function mockWeaponModel(): ArrayBuffer {
+export function mockWeaponModel(item = 7): ArrayBuffer {
   const identity = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
+  if (item === 2) return boxModel(
+    [['weapon', -1, [0, 0, 0]], ['weapon_hand_l', 0, [0, 4, 0]], ['weapon_hand_r', 0, [0, -4, 0]]],
+    [[1, [4, 4, 0], [10, 2, 3]], [2, [4, -4, 0], [10, 2, 3]]],
+    [60, 60, 64], true, identity,
+  );
   return boxModel([['weapon', -1, [0, 0, 0]]], [[0, [10, 0, 0], [26, 2, 4]], [0, [2, 0, -3], [3, 2, 6]]], [60, 60, 64], true, identity);
 }
 

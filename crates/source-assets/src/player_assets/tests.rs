@@ -399,6 +399,7 @@ fn synthetic_model(weapon: bool) -> Vec<u8> {
                 additive: false,
                 two_sided: true,
                 metal: Metal::None,
+                label: None,
             },
             Material {
                 texture: Some(1),
@@ -408,6 +409,7 @@ fn synthetic_model(weapon: bool) -> Vec<u8> {
                 additive: false,
                 two_sided: false,
                 metal: Metal::Alpha,
+                label: None,
             },
         ],
         textures: vec![
@@ -614,6 +616,7 @@ fn smooths_normals_across_split_vertices() {
             additive: false,
             two_sided: false,
             metal: Metal::None,
+            label: None,
         }],
         positions,
         ..Assembled::default()

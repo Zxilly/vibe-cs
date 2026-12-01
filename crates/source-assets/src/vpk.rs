@@ -412,6 +412,47 @@ impl VpkArchive {
         self.read_validated_entry(entry)
     }
 
+    /// Read a slice of an indexed entry, counting the preload bytes first.
+    /// A complete read checks the CRC. A partial read checks file and entry
+    /// bounds but cannot authenticate bytes outside the requested interval.
+    pub(crate) fn read_range(
+        &self,
+        entry: &VpkEntry,
+        range: std::ops::Range<usize>,
+    ) -> Result<Vec<u8>> {
+        enforce_limit(
+            "VPK entry",
+            entry.total_size(),
+            self.tree.limits.max_entry_size,
+        )?;
+        if range.start > range.end || range.end as u64 > entry.total_size() {
+            return Err(SourceAssetError::EntryOutOfBounds {
+                path: entry.path.clone(),
+            });
+        }
+        if range.start == 0 && range.end as u64 == entry.total_size() {
+            return self.read_validated_entry(entry);
+        }
+
+        let preload_end = entry.preload.len();
+        let mut data = Vec::with_capacity(range.len());
+        if range.start < preload_end {
+            data.extend_from_slice(&entry.preload[range.start..range.end.min(preload_end)]);
+        }
+        if data.len() < range.len() {
+            let (source, source_offset) = self.location(entry)?;
+            source.check_body(source_offset, entry)?;
+            let skip = range.start.saturating_sub(preload_end) as u64;
+            let start = source_offset
+                .checked_add(skip)
+                .ok_or(SourceAssetError::ArithmeticOverflow("entry range offset"))?;
+            let copied = data.len();
+            data.resize(range.len(), 0);
+            source.read_entry(&mut data[copied..], start, entry)?;
+        }
+        Ok(data)
+    }
+
     fn read_validated_entry(&self, entry: &VpkEntry) -> Result<Vec<u8>> {
         enforce_limit(
             "VPK entry",
@@ -907,6 +948,16 @@ mod tests {
                 .expect("read archive entry"),
             b"DDS pixels"
         );
+        let external = archive
+            .entry("resource/overviews/de_safe_radar.dds")
+            .unwrap()
+            .unwrap();
+        assert_eq!(archive.read_range(external, 2..7).unwrap(), b"S pix");
+        assert_eq!(archive.read_range(external, 4..10).unwrap(), b"pixels");
+        assert!(matches!(
+            archive.read_range(external, 6..11),
+            Err(SourceAssetError::EntryOutOfBounds { .. })
+        ));
     }
 
     #[test]

@@ -637,15 +637,15 @@ msgstr "2D 地图"
 msgid "32 位十六进制密钥"
 msgstr "32 位十六进制密钥"
 
-#: src/domain/scene3d/Scene3DView.tsx:137
+#: src/domain/scene3d/Scene3DView.tsx:160
 msgid "3D 回放"
 msgstr "3D 回放"
 
-#: src/domain/scene3d/Scene3DView.tsx:154
+#: src/domain/scene3d/Scene3DView.tsx:177
 msgid "3D 地图：拖动旋转，右键平移，滚轮缩放；方向键可平移。"
 msgstr "3D 地图：拖动旋转，右键平移，滚轮缩放；方向键可平移。"
 
-#: src/domain/scene3d/Scene3DView.tsx:107
+#: src/domain/scene3d/Scene3DView.tsx:126
 msgid "3D 渲染已中断，请重新加载视图。"
 msgstr "3D 渲染已中断，请重新加载视图。"
 
@@ -653,7 +653,7 @@ msgstr "3D 渲染已中断，请重新加载视图。"
 msgid "3D 视图"
 msgstr "3D 视图"
 
-#: src/domain/scene3d/Scene3DView.tsx:140
+#: src/domain/scene3d/Scene3DView.tsx:163
 #: src/pages/analysis/match/views/ReplayView.tsx:493
 msgid "3D 视角"
 msgstr "3D 视角"
@@ -1202,7 +1202,7 @@ msgstr "不可用的统计（{0}）"
 msgid "不接受符号链接根目录"
 msgstr "不接受符号链接根目录"
 
-#: src/data/replayBinary.ts:90
+#: src/data/replayBinary.ts:101
 msgid "不支持的二进制回放格式"
 msgstr "不支持的二进制回放格式"
 
@@ -1218,7 +1218,7 @@ msgstr "不早于 {0}"
 msgid "不晚于 {0}"
 msgstr "不晚于 {0}"
 
-#: src/domain/scene3d/Scene3DView.tsx:139
+#: src/domain/scene3d/Scene3DView.tsx:162
 #: src/pages/analysis/match/views/ReplayView.tsx:489
 msgid "不绘制法线与高光细节、雾和光束等效果，也不绘制部分悬挂电线；道具与植被保持静止，画面与游戏内有差异。"
 msgstr "不绘制法线与高光细节、雾和光束等效果，也不绘制部分悬挂电线；道具与植被保持静止，画面与游戏内有差异。"
@@ -1301,7 +1301,7 @@ msgstr "二进制数据不完整或校验失败，请重试。"
 msgid "二进制数据解压失败，请重试。"
 msgstr "二进制数据解压失败，请重试。"
 
-#: src/shared/desktop/client.ts:238
+#: src/shared/desktop/client.ts:240
 msgid "二进制数据超过 {maximumMebibytes} MiB 上限。"
 msgstr "二进制数据超过 {maximumMebibytes} MiB 上限。"
 
@@ -2287,7 +2287,7 @@ msgid "分析任务已提交，可在后台任务中查看进度。"
 msgstr "分析任务已提交，可在后台任务中查看进度。"
 
 #. placeholder {0}: String(value)
-#: src/shared/desktop/client.ts:364
+#: src/shared/desktop/client.ts:366
 msgid "分析响应包含未知阵营：{0}"
 msgstr "分析响应包含未知阵营：{0}"
 
@@ -2835,7 +2835,7 @@ msgstr "反恐精英"
 msgid "发布"
 msgstr "发布"
 
-#: src/shared/desktop/client.ts:1270
+#: src/shared/desktop/client.ts:1281
 msgid "发生未知错误，请重试。"
 msgstr "发生未知错误，请重试。"
 
@@ -3303,7 +3303,7 @@ msgstr "回放图层"
 msgid "回放已过期，无法下载"
 msgstr "回放已过期，无法下载"
 
-#: src/data/replayBinary.ts:11
+#: src/data/replayBinary.ts:22
 msgid "回放数据无效或超出限制，请重新生成。"
 msgstr "回放数据无效或超出限制，请重新生成。"
 
@@ -3472,7 +3472,7 @@ msgstr "地图与最近比赛"
 msgid "地图底图不可用，当前仅显示选手之间的相对位置。"
 msgstr "地图底图不可用，当前仅显示选手之间的相对位置。"
 
-#: src/data/mapSceneBinary.ts:603
+#: src/data/mapSceneBinary.ts:511
 msgid "地图文件无效，请重新生成。"
 msgstr "地图文件无效，请重新生成。"
 
@@ -3480,8 +3480,8 @@ msgstr "地图文件无效，请重新生成。"
 msgid "地图暂不可用"
 msgstr "地图暂不可用"
 
-#: src/domain/scene3d/Scene3DView.tsx:169
-#: src/domain/scene3d/Scene3DView.tsx:180
+#: src/domain/scene3d/Scene3DView.tsx:194
+#: src/domain/scene3d/Scene3DView.tsx:208
 msgid "地图暂不可用，当前仅显示选手与镜头。"
 msgstr "地图暂不可用，当前仅显示选手与镜头。"
 
@@ -3532,7 +3532,7 @@ msgstr "备注"
 msgid "备注没有保存。重试会保存到原来的比赛。"
 msgstr "备注没有保存。重试会保存到原来的比赛。"
 
-#: src/domain/scene3d/Scene3DView.tsx:148
+#: src/domain/scene3d/Scene3DView.tsx:171
 #: src/pages/analysis/match/views/ReplayView.tsx:513
 msgid "复位视角"
 msgstr "复位视角"
@@ -4454,12 +4454,12 @@ msgstr "当前占用 {conversation}"
 msgid "当前只显示这一状态的后台任务。"
 msgstr "当前只显示这一状态的后台任务。"
 
-#: src/data/replayBinary.ts:59
-#: src/data/replayBinary.ts:66
+#: src/data/replayBinary.ts:70
+#: src/data/replayBinary.ts:77
 msgid "当前回放缓存字段无效"
 msgstr "当前回放缓存字段无效"
 
-#: src/domain/scene3d/Scene3DView.tsx:168
+#: src/domain/scene3d/Scene3DView.tsx:191
 msgid "当前时刻缺少选手位置，无法预演第一人称画面。"
 msgstr "当前时刻缺少选手位置，无法预演第一人称画面。"
 
@@ -4795,9 +4795,9 @@ msgstr "我已接管这组 Agent 修改，改为手动编辑。"
 msgid "我的注释"
 msgstr "我的注释"
 
-#: src/data/replayBinary.ts:56
-#: src/data/replayBinary.ts:71
-#: src/data/replayBinary.ts:80
+#: src/data/replayBinary.ts:67
+#: src/data/replayBinary.ts:82
+#: src/data/replayBinary.ts:91
 msgid "战术回放缓存元数据无效"
 msgstr "战术回放缓存元数据无效"
 
@@ -5619,7 +5619,7 @@ msgstr "无法加载热图：{0}"
 msgid "无法加载选手目录：{error}"
 msgstr "无法加载选手目录：{error}"
 
-#: src/domain/scene3d/Scene3DView.tsx:120
+#: src/domain/scene3d/Scene3DView.tsx:140
 msgid "无法启动 3D 渲染。请检查显卡驱动或重新加载视图。"
 msgstr "无法启动 3D 渲染。请检查显卡驱动或重新加载视图。"
 
@@ -5695,9 +5695,9 @@ msgstr "无法读取运行状态：{runtimeError}"
 
 #: src/shared/desktop/client.ts:186
 #: src/shared/desktop/client.ts:213
-#: src/shared/desktop/client.ts:243
-#: src/shared/desktop/client.ts:302
-#: src/shared/desktop/client.ts:493
+#: src/shared/desktop/client.ts:245
+#: src/shared/desktop/client.ts:304
+#: src/shared/desktop/client.ts:495
 msgid "无法连接到本地服务，请确认服务正在运行。"
 msgstr "无法连接到本地服务，请确认服务正在运行。"
 
@@ -6119,7 +6119,7 @@ msgstr "未知原因"
 msgid "未知地图"
 msgstr "未知地图"
 
-#: src/shared/desktop/client.ts:435
+#: src/shared/desktop/client.ts:437
 msgid "未知玩家"
 msgstr "未知玩家"
 
@@ -6152,7 +6152,7 @@ msgstr "未选中比赛"
 msgid "未选中高光"
 msgstr "未选中高光"
 
-#: src/shared/desktop/client.ts:276
+#: src/shared/desktop/client.ts:278
 msgid "本地数据库读写失败"
 msgstr "本地数据库读写失败"
 
@@ -6160,7 +6160,7 @@ msgstr "本地数据库读写失败"
 msgid "本地文件"
 msgstr "本地文件"
 
-#: src/shared/desktop/client.ts:278
+#: src/shared/desktop/client.ts:280
 msgid "本地文件读写失败"
 msgstr "本地文件读写失败"
 
@@ -6203,8 +6203,8 @@ msgstr "本页未下载 {0}"
 msgid "本页没有可选项目"
 msgstr "本页没有可选项目"
 
-#: src/domain/scene3d/Scene3DView.tsx:143
-#: src/domain/scene3d/Scene3DView.tsx:154
+#: src/domain/scene3d/Scene3DView.tsx:166
+#: src/domain/scene3d/Scene3DView.tsx:177
 msgid "机位视角"
 msgstr "机位视角"
 
@@ -6289,7 +6289,7 @@ msgid "查看分析进度"
 msgstr "查看分析进度"
 
 #: src/domain/editing/ClipCameraInspection.tsx:45
-#: src/domain/scene3d/Scene3DView.tsx:184
+#: src/domain/scene3d/Scene3DView.tsx:212
 msgid "查看原因"
 msgstr "查看原因"
 
@@ -6583,14 +6583,18 @@ msgstr "正在加载作品…"
 msgid "正在加载回放数据"
 msgstr "正在加载回放数据"
 
-#: src/domain/scene3d/Scene3DView.tsx:135
-#: src/domain/scene3d/Scene3DView.tsx:176
+#: src/domain/scene3d/Scene3DView.tsx:157
+#: src/domain/scene3d/Scene3DView.tsx:204
 msgid "正在加载地图…"
 msgstr "正在加载地图…"
 
 #: src/pages/editing/delivery/OutputsView.tsx:173
 msgid "正在加载成品文件…"
 msgstr "正在加载成品文件…"
+
+#: src/domain/scene3d/Scene3DView.tsx:153
+msgid "正在加载选手模型…"
+msgstr "正在加载选手模型…"
 
 #: src/domain/editing/PooledCameraPreview.tsx:86
 #: src/domain/scene3d/CameraPreviewViewport.tsx:49
@@ -6613,7 +6617,7 @@ msgstr "正在取消这条任务"
 msgid "正在同步…"
 msgstr "正在同步…"
 
-#: src/domain/scene3d/Scene3DView.tsx:134
+#: src/domain/scene3d/Scene3DView.tsx:156
 msgid "正在启动 3D 视图…"
 msgstr "正在启动 3D 视图…"
 
@@ -7168,7 +7172,7 @@ msgstr "没有可滚动编辑的未锁定相邻片段"
 msgid "没有可用的对位数据"
 msgstr "没有可用的对位数据"
 
-#: src/domain/scene3d/Scene3DView.tsx:172
+#: src/domain/scene3d/Scene3DView.tsx:200
 msgid "没有可用的选手位置数据。"
 msgstr "没有可用的选手位置数据。"
 
@@ -7858,6 +7862,10 @@ msgctxt "match-view"
 msgid "玩家"
 msgstr "玩家"
 
+#: src/data/playerAssetBinary.ts:298
+msgid "玩家模型文件无效，请重新生成。"
+msgstr "玩家模型文件无效，请重新生成。"
+
 #: src/pages/analysis/match/views/TeamsView.tsx:579
 msgid "玩家视图"
 msgstr "玩家视图"
@@ -8352,8 +8360,8 @@ msgstr "第 {version} 版"
 msgid "第一人称"
 msgstr "第一人称"
 
-#: src/domain/scene3d/Scene3DView.tsx:143
-#: src/domain/scene3d/Scene3DView.tsx:154
+#: src/domain/scene3d/Scene3DView.tsx:166
+#: src/domain/scene3d/Scene3DView.tsx:177
 #: src/pages/analysis/match/views/ReplayView.tsx:499
 msgid "第一人称视角"
 msgstr "第一人称视角"
@@ -8400,7 +8408,7 @@ msgstr "粘贴转场到所选剪辑点"
 msgid "系统"
 msgstr "系统"
 
-#: src/domain/scene3d/Scene3DView.tsx:185
+#: src/domain/scene3d/Scene3DView.tsx:220
 msgid "红色路径标出了需要检查的镜头位置。"
 msgstr "红色路径标出了需要检查的镜头位置。"
 
@@ -8637,7 +8645,7 @@ msgstr "自动洞察"
 msgid "自定义指令"
 msgstr "自定义指令"
 
-#: src/domain/scene3d/Scene3DView.tsx:141
+#: src/domain/scene3d/Scene3DView.tsx:164
 #: src/pages/analysis/match/views/ReplayView.tsx:497
 msgid "自由视角"
 msgstr "自由视角"
@@ -8959,8 +8967,8 @@ msgstr "请求录制片段"
 
 #: src/shared/desktop/client.ts:183
 #: src/shared/desktop/client.ts:206
-#: src/shared/desktop/client.ts:225
-#: src/shared/desktop/client.ts:234
+#: src/shared/desktop/client.ts:227
+#: src/shared/desktop/client.ts:236
 msgid "请求超时或已取消，请稍后重试。"
 msgstr "请求超时或已取消，请稍后重试。"
 
@@ -9228,7 +9236,7 @@ msgstr "跟随所选选手"
 msgid "跟随系统"
 msgstr "跟随系统"
 
-#: src/domain/scene3d/Scene3DView.tsx:142
+#: src/domain/scene3d/Scene3DView.tsx:165
 #: src/pages/analysis/match/views/ReplayView.tsx:498
 msgid "跟随选手"
 msgstr "跟随选手"
@@ -9320,7 +9328,7 @@ msgstr "运行状态"
 msgid "近 {RECENT_WINDOW_DAYS} 天"
 msgstr "近 {RECENT_WINDOW_DAYS} 天"
 
-#: src/domain/scene3d/Scene3DView.tsx:139
+#: src/domain/scene3d/Scene3DView.tsx:162
 #: src/pages/analysis/match/views/ReplayView.tsx:489
 msgid "近似画面"
 msgstr "近似画面"
@@ -9897,6 +9905,10 @@ msgctxt "palette-hint"
 msgid "选手档案"
 msgstr "选手档案"
 
+#: src/domain/scene3d/Scene3DView.tsx:152
+msgid "选手模型不可用，当前仅显示位置与朝向。"
+msgstr "选手模型不可用，当前仅显示位置与朝向。"
+
 #: src/app/command/commandRegistry.ts:185
 #: src/app/shell/navigation.tsx:84
 #: src/pages/analysis/players/PlayersPage.tsx:264
@@ -10200,7 +10212,7 @@ msgstr "重新分析"
 msgid "重新加载"
 msgstr "重新加载"
 
-#: src/domain/scene3d/Scene3DView.tsx:158
+#: src/domain/scene3d/Scene3DView.tsx:181
 msgid "重新加载 3D"
 msgstr "重新加载 3D"
 
@@ -10286,7 +10298,7 @@ msgstr "重置筛选"
 #: src/domain/match/RoundTimeline.tsx:202
 #: src/domain/project/AddToProjectDialog.tsx:122
 #: src/domain/scene3d/CameraPreviewViewport.tsx:43
-#: src/domain/scene3d/Scene3DView.tsx:181
+#: src/domain/scene3d/Scene3DView.tsx:209
 #: src/domain/task/TaskDetail.tsx:176
 #: src/domain/task/useTaskActions.tsx:181
 #: src/pages/analysis/evidence/EvidenceAnnotations.tsx:72
@@ -10479,7 +10491,7 @@ msgstr "隐藏其他面板"
 msgid "隐藏右侧面板"
 msgstr "隐藏右侧面板"
 
-#: src/domain/scene3d/Scene3DView.tsx:146
+#: src/domain/scene3d/Scene3DView.tsx:169
 #: src/pages/analysis/match/views/ReplayView.tsx:503
 msgid "隐藏屋顶"
 msgstr "隐藏屋顶"

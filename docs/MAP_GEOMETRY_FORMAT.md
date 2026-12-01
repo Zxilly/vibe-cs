@@ -3,9 +3,13 @@
 VMAP is the local cache of Vibe CS's simplified Source 2 world geometry, read
 by the Rust camera diagnostics only. The implementation is
 `crates/source-assets/src/geometry_binary.rs`. It contains locally extracted
-collision geometry, never bundled game assets. The 3D preview does not use it:
-it draws the textured `VMSC` map scene
-(`crates/source-assets/src/map_scene/format.rs`).
+collision geometry, never bundled game assets. The 3D preview draws the textured
+`VMSC` v4 map scene (`crates/source-assets/src/map_scene/format.rs`). The optional
+actor lighting grid samples the installed map's ambient probes and direct-sun visibility in
+Source coordinates. Player and weapon shaders sample this grid separately
+from the static world's lightmaps. Its four-byte cells store three irradiance
+channels as `(byte / 255)^2 * 4` and a linear sun-visibility channel, with X
+varying fastest.
 
 Coordinates remain Source game units, with Z up. Each component is rounded to
 1/16 unit before welding. Decoding restores `f32` vertices and `u32` triangle
@@ -90,6 +94,22 @@ The example prints counts, file size and the VPK-read-to-write time. It then
 reads the file back and compares all quantized vertices, indices and shape
 counts. Timing is measured with no Vibe CS geometry-cache lookup; operating
 system file caches can still be warm.
+
+## VMSC draw sections
+
+Each batch manifest has a `sections` array. An empty array leaves the batch as
+one draw. For large opaque or cutout world batches, the encoder can write two to
+four sections. Each section stores `indexCount` and three-component `min` and
+`max` bounds in the batch's unsigned 16-bit position grid. Its starting index
+is the sum of the preceding section counts. Counts are positive multiples of
+three and sum to the batch index count. The Rust validator checks that every
+indexed position lies inside its section's bounds before serving the scene.
+
+The renderer transforms the bounds to world space once and uses the same
+visibility result for colour rendering and the utility depth prepass. Adjacent
+visible sections are submitted together, so an entirely visible batch is still
+one draw. Sectioning preserves the original vertex and index streams, material
+and triangle order. The scene cache revision is `7`.
 
 ## Application cache and routes
 

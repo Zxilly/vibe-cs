@@ -27,6 +27,7 @@ varying vec3 vWorld;
 varying vec4 vShape;
 varying vec4 vMotion;
 varying float vDepth;
+varying vec4 vClip;
 void main() {
   vec3 centre = (modelMatrix * vec4(puffCentre, 1.0)).xyz;
   vec2 corner = position.xy * 2.0;
@@ -40,12 +41,17 @@ void main() {
   vec4 view = viewMatrix * vec4(vWorld, 1.0);
   vDepth = -view.z;
   gl_Position = projectionMatrix * view;
+  vClip = gl_Position;
 }
 `;
 
 export const PUFF_FRAGMENT = `
 ${TONEMAP}${CAMERA_AXES}
+#include <packing>
 uniform sampler2D noiseMap;
+uniform sampler2D sceneDepth;
+uniform bool hasSceneDepth;
+uniform vec2 depthRange;
 uniform vec3 sunDirection;
 uniform vec3 sunColor;
 uniform vec3 ambientColor;
@@ -54,6 +60,7 @@ varying vec3 vWorld;
 varying vec4 vShape;
 varying vec4 vMotion;
 varying float vDepth;
+varying vec4 vClip;
 void main() {
   float r2 = dot(vCorner, vCorner);
   if (r2 >= 1.0) discard;
@@ -66,9 +73,14 @@ void main() {
   // A soft ball whose rim the noise eats into; thinning opens holes from the rim in.
   float density = (1.0 - r2) * (0.5 + 1.0 * noise) - vMotion.z * (0.25 + 0.75 * noise);
   float alpha = smoothstep(0.0, 0.5, density) * vShape.y;
-  // No depth texture: the analytic ground plane softens the contact with the floor,
-  // and a quad right at the camera fades instead of filling the screen.
-  alpha *= smoothstep(vMotion.w, vMotion.w + 14.0, vWorld.y);
+  if (hasSceneDepth) {
+    vec2 uvDepth = vClip.xy / vClip.w * 0.5 + 0.5;
+    float surface = texture2D(sceneDepth, uvDepth).r;
+    float distanceToSurface = -perspectiveDepthToViewZ(surface, depthRange.x, depthRange.y) - vDepth;
+    alpha *= smoothstep(0.0, 22.0, distanceToSurface);
+  } else {
+    alpha *= smoothstep(vMotion.w, vMotion.w + 14.0, vWorld.y);
+  }
   alpha *= smoothstep(12.0, 72.0, vDepth);
   if (alpha < 0.004) discard;
   vec3 colour;

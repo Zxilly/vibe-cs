@@ -2,10 +2,12 @@
 //! it, every reference in range and of a kind its slot takes, and each batch lit
 //! in exactly the way its material and the scene's lighting call for.
 use super::{
+    cluster::MAX_SECTIONS,
     format::{
-        Backdrop, Batch, Encoding, MAX_BATCH_VERTICES, Manifest, Material, Texture, invalid, view,
+        Alpha, Backdrop, Batch, Encoding, MAX_BATCH_VERTICES, Manifest, Material, Texture, invalid,
+        view,
     },
-    shading::{Blend, Slot},
+    shading::{ACTOR_GRID_MAX_CELLS, ACTOR_GRID_MAX_EDGE, Blend, Slot},
 };
 use crate::Result;
 
@@ -21,20 +23,40 @@ pub(super) fn check(manifest: &Manifest, binary: &[u8]) -> Result<()> {
             view(binary, mip.offset, mip.length)?;
         }
     }
+    if let Some(probes) = &manifest.actor_lighting {
+        let cells = probes
+            .dimensions
+            .into_iter()
+            .try_fold(1_u32, u32::checked_mul);
+        let Some(cells) = cells.filter(|cells| (1..=ACTOR_GRID_MAX_CELLS).contains(cells)) else {
+            return Err(invalid("actor light grid size"));
+        };
+        if probes
+            .dimensions
+            .into_iter()
+            .any(|size| size > ACTOR_GRID_MAX_EDGE)
+            || !probes.step.is_finite()
+            || probes.step <= 0.0
+            || probes.origin.iter().any(|value| !value.is_finite())
+        {
+            return Err(invalid("actor light grid coordinates"));
+        }
+        view(binary, probes.data, cells as usize * 4)?;
+    }
     let lightmaps = lightmaps(manifest)?;
     for material in &manifest.materials {
         check_material(material, &manifest.textures, &lightmaps)?;
     }
     let lightmapped = !lightmaps.is_empty();
     for batch in &manifest.batches {
-        check_batch(manifest, batch, binary, lightmapped)?;
+        check_batch(manifest, batch, binary, lightmapped, true)?;
     }
     if let Some(sky) = &manifest.sky {
         if sky.camera.scale <= 0.0 {
             return Err(invalid("sky camera scale"));
         }
         for batch in &sky.batches {
-            check_batch(manifest, batch, binary, false)?;
+            check_batch(manifest, batch, binary, false, false)?;
         }
     }
     if let Some(backdrop) = &manifest.backdrop {
@@ -128,7 +150,13 @@ fn check_material(material: &Material, textures: &[Texture], lightmaps: &[usize]
     Ok(())
 }
 
-fn check_batch(manifest: &Manifest, batch: &Batch, binary: &[u8], lightmapped: bool) -> Result<()> {
+fn check_batch(
+    manifest: &Manifest,
+    batch: &Batch,
+    binary: &[u8],
+    lightmapped: bool,
+    world: bool,
+) -> Result<()> {
     let material = manifest
         .materials
         .get(batch.material)
@@ -141,7 +169,9 @@ fn check_batch(manifest: &Manifest, batch: &Batch, binary: &[u8], lightmapped: b
     {
         return Err(invalid("batch counts"));
     }
-    view(binary, batch.positions, vertices * 6)?;
+    let positions = view(binary, batch.positions, vertices * 6)?
+        .as_chunks::<6>()
+        .0;
     view(binary, batch.uvs, vertices * 4)?;
     if let Some(uvs2) = &batch.uvs2 {
         view(binary, uvs2.offset, vertices * 4)?;
@@ -165,14 +195,56 @@ fn check_batch(manifest: &Manifest, batch: &Batch, binary: &[u8], lightmapped: b
     {
         return Err(invalid("batch light"));
     }
-    let indices = view(binary, batch.indices, batch.index_count * 2)?;
-    if indices
+    let indices = view(binary, batch.indices, batch.index_count * 2)?
         .as_chunks::<2>()
-        .0
-        .iter()
-        .any(|&index| usize::from(u16::from_le_bytes(index)) >= vertices)
+        .0;
+    if batch.sections.is_empty() {
+        if indices
+            .iter()
+            .any(|&index| usize::from(u16::from_le_bytes(index)) >= vertices)
+        {
+            return Err(invalid("index outside its batch"));
+        }
+        return Ok(());
+    }
+    if !world
+        || batch.overlay
+        || material.water.is_some()
+        || !matches!(material.alpha, Alpha::Opaque | Alpha::Cutout)
+        || !(2..=MAX_SECTIONS).contains(&batch.sections.len())
     {
-        return Err(invalid("index outside its batch"));
+        return Err(invalid("batch sections"));
+    }
+    check_sections(batch, positions, indices)
+}
+
+fn check_sections(batch: &Batch, positions: &[[u8; 6]], mut indices: &[[u8; 2]]) -> Result<()> {
+    for section in &batch.sections {
+        if section.index_count == 0
+            || !section.index_count.is_multiple_of(3)
+            || (0..3).any(|axis| section.min[axis] > section.max[axis])
+        {
+            return Err(invalid("section range or bounds"));
+        }
+        let Some((section_indices, rest)) = indices.split_at_checked(section.index_count) else {
+            return Err(invalid("section coverage"));
+        };
+        indices = rest;
+        for &index in section_indices {
+            let Some(bytes) = positions.get(usize::from(u16::from_le_bytes(index))) else {
+                return Err(invalid("index outside its batch"));
+            };
+            let outside = (0..3).any(|axis| {
+                let value = u16::from_le_bytes([bytes[axis * 2], bytes[axis * 2 + 1]]);
+                value < section.min[axis] || value > section.max[axis]
+            });
+            if outside {
+                return Err(invalid("section bounds do not contain indexed vertices"));
+            }
+        }
+    }
+    if !indices.is_empty() {
+        return Err(invalid("section coverage"));
     }
     Ok(())
 }

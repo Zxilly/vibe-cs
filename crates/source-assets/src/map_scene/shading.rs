@@ -298,6 +298,19 @@ pub(crate) struct Animation {
     pub(crate) offset_seconds: f32,
 }
 
+/// A world-space grid of irradiance and direct-sun visibility for moving
+/// actors. X varies fastest. Irradiance is (byte / 255)^2 * 4 and sun is linear.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub(crate) struct ActorLighting<T> {
+    pub(crate) origin: [f32; 3],
+    pub(crate) step: f32,
+    pub(crate) dimensions: [u32; 3],
+    pub(crate) data: T,
+}
+
+pub(crate) const ACTOR_GRID_MAX_EDGE: u32 = 128;
+pub(crate) const ACTOR_GRID_MAX_CELLS: u32 = 262_144;
+
 /// The baked lighting of a map.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

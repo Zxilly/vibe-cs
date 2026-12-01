@@ -1,9 +1,9 @@
 /** Loaded only by the mounted 3D viewport. No React or independent playback clock. */
 import {
   BoxGeometry, BufferAttribute, BufferGeometry, CameraHelper, CapsuleGeometry,
-  Color, Group, Line, LineBasicMaterial, LineSegments, Mesh,
+  Color, DepthTexture, Group, Line, LineBasicMaterial, LineSegments, Mesh,
   MeshBasicMaterial, type Object3D, PerspectiveCamera, Plane, Raycaster, Scene,
-  SphereGeometry, TorusGeometry, Vector2, Vector3, WebGLRenderer,
+  SphereGeometry, TorusGeometry, UnsignedIntType, Vector2, Vector3, WebGLRenderer, WebGLRenderTarget,
 } from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 
@@ -39,6 +39,8 @@ interface Actor {
 
 export class Scene3DRenderer {
   private readonly renderer: WebGLRenderer;
+  private readonly pixelRatio = Math.min(devicePixelRatio, 1.5);
+  private depthTarget: WebGLRenderTarget | null = null;
   private readonly scene = new Scene();
   private readonly camera = new PerspectiveCamera(55, 1, 2, 50_000);
   // The game's own range in skybox units: twice the map's half diagonal.
@@ -123,7 +125,7 @@ export class Scene3DRenderer {
     private readonly onFramePresented: (tick: number) => void,
   ) {
     this.renderer = new WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
-    this.renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5));
+    this.renderer.setPixelRatio(this.pixelRatio);
     this.renderer.localClippingEnabled = true;
     // A frame is several passes over one cleared target.
     this.renderer.autoClear = false;
@@ -376,12 +378,12 @@ export class Scene3DRenderer {
     for (const [id, line] of this.trails) if (!activeTrails.has(id)) { this.scene.remove(line); line.geometry.dispose(); this.trails.delete(id); }
   }
 
-  /** Every recorded bomb lies on the ground (planted, defused or exploded): its model lies flat there. */
+  /** A planted device lies flat. Terminal states keep their overview locator. */
   private updateBomb(state: Scene3DState): void {
     const bomb = state.showBomb ? this.frame?.bomb ?? null : null;
     const body = this.bombModel ?? this.bombBody;
     this.bombBody.visible = false;
-    body.visible = bomb !== null;
+    body.visible = bomb !== null && bombPhase(bomb.state) === 'planted';
     this.bombRing.visible = bomb !== null && state.mode !== 'camera';
     if (bomb === null) return;
     const material = this.bombMaterials[bombPhase(bomb.state)];
@@ -389,6 +391,29 @@ export class Scene3DRenderer {
     body.position.fromArray(sourcePoint(bomb.position));
     this.bombRing.position.copy(body.position).y += 2;
     if (body === this.bombBody) this.bombBody.position.y += BOMB_SIZE[1] / 2;
+  }
+
+  private prepareUtilityDepth(width: number, height: number): void {
+    if (!this.effects.needsSceneDepth(this.camera)) return;
+    const w = Math.ceil(width * this.pixelRatio);
+    const h = Math.ceil(height * this.pixelRatio);
+    this.depthTarget ??= new WebGLRenderTarget(w, h, {
+      depthTexture: new DepthTexture(w, h, UnsignedIntType),
+    });
+    const target = this.depthTarget;
+    target.setSize(w, h);
+    this.effects.root.visible = false;
+    this.renderer.setRenderTarget(target);
+    this.map?.setDepthPass(true);
+    try {
+      this.renderer.clear();
+      this.renderer.render(this.scene, this.camera);
+    } finally {
+      this.renderer.setRenderTarget(null);
+      this.effects.root.visible = true;
+      this.map?.setDepthPass(false);
+    }
+    this.effects.setSceneDepth(target.depthTexture, this.camera.near, this.camera.far);
   }
 
   private updateCamera(state: Scene3DState, tick: number): boolean {
@@ -464,6 +489,7 @@ export class Scene3DRenderer {
       this.map?.setTime(tick / state.tickRate);
     }
     if (!this.framed && (this.frame !== null || this.path !== null || this.map !== null)) this.resetView();
+    if (!this.dirty && state.mode === 'camera') return;
     if (!this.updateCamera(state, tick)) return;
     if (this.dirty) {
       // Resizing clears a canvas. Keep held buffers intact and resize only in
@@ -478,6 +504,8 @@ export class Scene3DRenderer {
         this.camera.aspect = aspect;
         this.camera.updateProjectionMatrix();
       }
+      this.map?.setView(this.camera);
+      this.prepareUtilityDepth(viewport.width, viewport.height);
       // Clear the entire canvas first so resizing/mode changes cannot leave a
       // previous image in the letterbox. Scissor limits the later clears too.
       this.renderer.setScissorTest(false);
@@ -498,7 +526,7 @@ export class Scene3DRenderer {
         // The skybox is scaled down: only depth says it is behind the map.
         this.renderer.clearDepth();
       }
-      this.effects.prepare(this.camera);
+      this.effects.prepare(this.camera, state.mode !== 'camera');
       this.renderer.render(this.scene, this.camera);
       this.dirty = false;
       this.onFramePresented(tick);
@@ -542,6 +570,7 @@ export class Scene3DRenderer {
     for (const actor of this.actors.values()) actor.heading.geometry.dispose();
     for (const trail of this.trails.values()) trail.geometry.dispose();
     this.effects.dispose();
+    this.depthTarget?.dispose();
     for (const geometry of [this.capsule, this.ringGeometry, this.sphere, this.box]) geometry.dispose();
     for (const material of [this.bodyA, this.bodyB, this.marker, this.flying, this.headingMaterial, this.trailMaterial, this.pathMaterial, ...Object.values(this.bombMaterials)]) material.dispose();
     this.scene.clear(); this.actors.clear(); this.trails.clear();

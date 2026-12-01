@@ -4,12 +4,13 @@
 use std::collections::{BTreeMap, HashMap};
 
 use super::{
+    cluster,
     format::{
         Alpha, Backdrop, Batch, Encoding, FORMAT, Level, MAX_BATCH_VERTICES, Manifest, Material,
-        Mip, PositionGrid, Sky, SkyCamera, Texture, Uvs, container,
+        Mip, PositionGrid, Section as BatchSection, Sky, SkyCamera, Texture, Uvs, container,
     },
     rebase::{Rebased, rebase, sampled},
-    shading::{Blend, Lighting, Lightmap, Slot},
+    shading::{ActorLighting, Blend, Lighting, Lightmap, Slot},
 };
 use crate::{
     AlphaMode, BatchLight, MapRenderBatch, Result, SourceAssetError, SurfaceMaterial, VtexMip,
@@ -27,6 +28,7 @@ pub(crate) struct SceneInput {
     /// The map, in draw order.
     pub(crate) batches: Vec<MapRenderBatch>,
     pub(crate) lighting: Lighting<LightmapImage>,
+    pub(crate) actor_lighting: Option<ActorLighting<Vec<[u8; 4]>>>,
     pub(crate) sky: Option<SceneSky>,
     pub(crate) backdrop: Option<SceneBackdrop>,
 }
@@ -107,15 +109,24 @@ pub(super) fn encode(
             materials: Vec::new(),
             batches: Vec::new(),
             lighting: Lighting::default(),
+            actor_lighting: None,
             sky: None,
             backdrop: None,
         },
         stats: Stats::default(),
     };
-    let (batches, error) = writer.batches(scene.batches, grid)?;
+    let (batches, error) = writer.batches(scene.batches, grid, true)?;
     writer.manifest.batches = batches;
     writer.stats.max_position_error = error;
     writer.lighting(scene.lighting)?;
+    if let Some(probes) = scene.actor_lighting {
+        writer.manifest.actor_lighting = Some(ActorLighting {
+            origin: probes.origin,
+            step: probes.step,
+            dimensions: probes.dimensions,
+            data: writer.binary.view(probes.data.into_iter().flatten())?,
+        });
+    }
     if let Some(sky) = scene.sky {
         writer.sky(sky)?;
     }
@@ -181,7 +192,9 @@ fn axis(low: f32, high: f32) -> (f32, f32) {
     (low, if step > 0.0 { step } else { 1.0 })
 }
 
-fn bounds<const N: usize>(values: impl Iterator<Item = [f32; N]>) -> ([f32; N], [f32; N]) {
+pub(crate) fn bounds<const N: usize>(
+    values: impl Iterator<Item = [f32; N]>,
+) -> ([f32; N], [f32; N]) {
     values.fold(
         ([f32::INFINITY; N], [f32::NEG_INFINITY; N]),
         |(low, high), value| {
@@ -322,11 +335,12 @@ pub(super) fn split(
 /// What the chunks of one source batch share.
 struct Source<'a> {
     batch: &'a MapRenderBatch,
-    rebased: &'a Rebased,
+    rebased: &'a Rebased<'a>,
     /// The tint of each vertex as stored.
     tints: &'a [[u8; 4]],
     material: usize,
     grid: PositionGrid,
+    partition: bool,
     /// Texels per coordinate unit of each set, to express its error in.
     texels: [[f32; 2]; 2],
 }
@@ -469,10 +483,11 @@ impl Writer {
         &mut self,
         batches: Vec<MapRenderBatch>,
         grid: PositionGrid,
+        world: bool,
     ) -> Result<(Vec<Batch>, f32)> {
         let mut written = Written::default();
         for batch in batches {
-            self.batch(&batch, grid, &mut written)?;
+            self.batch(&batch, grid, world, &mut written)?;
         }
         Ok((written.batches, written.max_position_error))
     }
@@ -481,11 +496,20 @@ impl Writer {
         &mut self,
         batch: &MapRenderBatch,
         grid: PositionGrid,
+        world: bool,
         written: &mut Written,
     ) -> Result<()> {
         let tints = tints(batch);
         let tinted = tints.iter().any(|&tint| tint != WHITE);
         let material = self.material(&batch.surface, tinted)?;
+        let partition = world
+            && !batch.overlay
+            && !batch.surface.overlay
+            && batch.surface.water.is_none()
+            && matches!(
+                batch.surface.alpha,
+                AlphaMode::Opaque | AlphaMode::Cutout { .. }
+            );
         let transforms = sampled(&batch.surface);
         let top = self.manifest.materials[material]
             .texture
@@ -506,6 +530,7 @@ impl Writer {
             tints: &tints,
             material,
             grid,
+            partition,
             texels,
         };
         for triangles in &rebased.groups {
@@ -578,6 +603,7 @@ impl Writer {
             tints,
             material,
             grid,
+            partition,
             texels,
         } = source;
         let mut positions = Vec::with_capacity(chunk.vertices.len() * 6);
@@ -627,6 +653,23 @@ impl Writer {
             })
             .transpose()?;
         let indices = self.view(chunk.indices.iter().flat_map(|index| index.to_le_bytes()))?;
+        let sections = if partition {
+            let quantize = |point: [f32; 3]| {
+                std::array::from_fn(|axis| {
+                    quantise(point[axis], grid.origin[axis], grid.step[axis])
+                })
+            };
+            cluster::sections(&batch.positions, &chunk.vertices, &chunk.indices)
+                .into_iter()
+                .map(|section| BatchSection {
+                    index_count: section.index_count,
+                    min: quantize(section.min),
+                    max: quantize(section.max),
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
         self.stats.vertices += chunk.vertices.len() as u64;
         self.stats.triangles += chunk.indices.len() as u64 / 3;
         written.batches.push(Batch {
@@ -646,6 +689,7 @@ impl Writer {
             lightmap_uvs,
             light,
             indices,
+            sections,
         });
         Ok(())
     }
@@ -675,7 +719,7 @@ impl Writer {
 
     fn sky(&mut self, sky: SceneSky) -> Result<()> {
         let position = position_grid(&sky.batches);
-        let (batches, error) = self.batches(sky.batches, position)?;
+        let (batches, error) = self.batches(sky.batches, position, false)?;
         self.stats.max_sky_position_error = error;
         self.manifest.sky = Some(Sky {
             reference: sky.reference,

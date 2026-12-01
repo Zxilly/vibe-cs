@@ -1,7 +1,7 @@
 //! Preparing texture coordinates for 16-bit quantisation. Coordinates matter
 //! only up to whole repeats of every transform that samples them, which leaves
 //! room to move far away pieces back toward the origin.
-use std::collections::BTreeMap;
+use std::{borrow::Cow, collections::BTreeMap};
 
 use crate::{
     Result, SourceAssetError, SurfaceMaterial,
@@ -70,15 +70,15 @@ pub(super) fn sampled(surface: &SurfaceMaterial) -> [Vec<Matrix>; 2] {
 }
 
 /// What the chunks of one batch are cut from.
-pub(super) struct Rebased {
+pub(super) struct Rebased<'a> {
     /// The coordinates to quantise, one per vertex.
-    pub(super) uvs: Vec<[f32; 2]>,
+    pub(super) uvs: Cow<'a, [[f32; 2]]>,
     /// The same for the second set; empty when the batch has none.
-    pub(super) uvs2: Vec<[f32; 2]>,
+    pub(super) uvs2: Cow<'a, [[f32; 2]]>,
     /// The triangles of ordinary pieces, then those of pieces that would
     /// coarsen them, grouped so that those do not coarsen each other either.
     /// Each group keeps source order and gets chunks of its own.
-    pub(super) groups: Vec<Vec<[u32; 3]>>,
+    pub(super) groups: Vec<Cow<'a, [[u32; 3]]>>,
 }
 
 /// The root of a vertex's connected piece, halving the path on the way.
@@ -95,12 +95,23 @@ fn root(parent: &mut [u32], mut vertex: u32) -> u32 {
 ///
 /// A piece is the triangles that share vertices. An atlas cell is not invariant
 /// under whole repeats, so an animated material's pieces stay where they are.
-pub(super) fn rebase(
+pub(super) fn rebase<'a>(
     surface: &SurfaceMaterial,
-    uvs: &[[f32; 2]],
-    uvs2: &[[f32; 2]],
-    triangles: &[[u32; 3]],
-) -> Result<Rebased> {
+    uvs: &'a [[f32; 2]],
+    uvs2: &'a [[f32; 2]],
+    triangles: &'a [[u32; 3]],
+) -> Result<Rebased<'a>> {
+    let [first, second] = sampled(surface);
+    let [first_stretch, second_stretch] = [stretch(&first), stretch(&second)];
+    // If the whole batch is near the origin and narrow enough, so is each
+    // connected piece. The original streams and triangle order are usable.
+    if ordinary(uvs, first_stretch) && ordinary(uvs2, second_stretch) {
+        return Ok(Rebased {
+            uvs: Cow::Borrowed(uvs),
+            uvs2: Cow::Borrowed(uvs2),
+            groups: vec![Cow::Borrowed(triangles)],
+        });
+    }
     let count = u32::try_from(uvs.len())
         .map_err(|_| SourceAssetError::ArithmeticOverflow("batch vertex count"))?;
     let mut parent = (0..count).collect::<Vec<_>>();
@@ -116,16 +127,36 @@ pub(super) fn rebase(
         .collect::<Vec<_>>();
 
     let movable = surface.animation.is_none();
-    let [first, second] = sampled(surface);
     // Indexed by the root of each piece.
     let mut apart = vec![false; uvs.len()];
-    let uvs = move_back(uvs, &roots, &first, movable, &mut apart);
+    let uvs = Cow::Owned(move_back(
+        uvs,
+        &roots,
+        &first,
+        first_stretch,
+        movable,
+        &mut apart,
+    ));
     let uvs2 = if uvs2.is_empty() {
-        Vec::new()
+        Cow::Borrowed(uvs2)
     } else {
-        move_back(uvs2, &roots, &second, movable, &mut apart)
+        Cow::Owned(move_back(
+            uvs2,
+            &roots,
+            &second,
+            second_stretch,
+            movable,
+            &mut apart,
+        ))
     };
     let places = places(&roots, [&uvs, &uvs2], &apart);
+    if places.is_empty() {
+        return Ok(Rebased {
+            uvs,
+            uvs2,
+            groups: vec![Cow::Borrowed(triangles)],
+        });
+    }
     let mut ordinary = Vec::new();
     let mut others = BTreeMap::<Place, Vec<[u32; 3]>>::new();
     for &triangle in triangles {
@@ -136,8 +167,27 @@ pub(super) fn rebase(
     }
     let groups = std::iter::once(ordinary)
         .chain(others.into_values())
+        .map(Cow::Owned)
         .collect();
     Ok(Rebased { uvs, uvs2, groups })
+}
+
+fn ordinary(uvs: &[[f32; 2]], stretch: [f32; 2]) -> bool {
+    if uvs.is_empty() {
+        return true;
+    }
+    let (mut low, mut high) = ([f32::INFINITY; 2], [f32::NEG_INFINITY; 2]);
+    for uv in uvs {
+        for axis in 0..2 {
+            let value = uv[axis];
+            if !(1.0 - FAR_REPEATS..FAR_REPEATS).contains(&value) {
+                return false;
+            }
+            low[axis] = low[axis].min(value);
+            high[axis] = high[axis].max(value);
+        }
+    }
+    (0..2).all(|axis| (high[axis] - low[axis]) * stretch[axis] <= WIDE_REPEATS)
 }
 
 /// Where a piece starts and about how wide it is, for each set.
@@ -205,6 +255,16 @@ fn shift_multiple(transforms: &[Matrix], axis: usize) -> Option<f32> {
         .map(f32::from)
 }
 
+/// How many sampled repeats one unit along each axis covers.
+fn stretch(transforms: &[Matrix]) -> [f32; 2] {
+    std::array::from_fn(|axis| {
+        transforms
+            .iter()
+            .map(|rows| rows[0][axis].hypot(rows[1][axis]))
+            .fold(0.0, f32::max)
+    })
+}
+
 /// One coordinate set with far pieces moved back, marking in `apart` the pieces
 /// that are very wide or far out and cannot move. A coordinate that is junk or
 /// not a number would ruin the grid of its neighbours and becomes zero.
@@ -212,6 +272,7 @@ fn move_back(
     uvs: &[[f32; 2]],
     roots: &[u32],
     transforms: &[Matrix],
+    stretch: [f32; 2],
     movable: bool,
     apart: &mut [bool],
 ) -> Vec<[f32; 2]> {
@@ -237,13 +298,6 @@ fn move_back(
     }
     let multiples: [Option<f32>; 2] =
         std::array::from_fn(|axis| movable.then(|| shift_multiple(transforms, axis)).flatten());
-    // How many sampled repeats one unit along each axis covers.
-    let stretch: [f32; 2] = std::array::from_fn(|axis| {
-        transforms
-            .iter()
-            .map(|rows| rows[0][axis].hypot(rows[1][axis]))
-            .fold(0.0, f32::max)
-    });
     for (&piece, uv) in roots.iter().zip(&mut uvs) {
         let (low, high) = extents[piece as usize];
         for i in 0..2 {

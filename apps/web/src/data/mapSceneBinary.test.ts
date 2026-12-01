@@ -10,6 +10,7 @@ interface Manifest {
   materials: Record<string, unknown>[];
   batches: Record<string, unknown>[];
   lighting: unknown;
+  actor_lighting: unknown;
   sky: unknown;
   backdrop: unknown;
 }
@@ -34,9 +35,10 @@ function manifest(): Manifest {
       { encoding: 'r8', mips: [{ width: 2, height: 2, offset: 40, length: 4 }] },
     ],
     materials: [{ ...MATERIAL }],
-    batches: [{ material: 0, overlay: true, order: 3, vertexCount: 3, indexCount: 3, uvOrigin: [0, -1], uvStep: [0.001, 0.002],
+    batches: [{ material: 0, overlay: true, order: 3, vertexCount: 3, indexCount: 3, sections: [], uvOrigin: [0, -1], uvStep: [0.001, 0.002],
       positions: 44, uvs: 64, uvs2: null, tints: 76, paint: null, colors: null, lightmapUvs: null, light: 76, indices: 88 }],
     lighting: structuredClone(LIGHTING),
+    actor_lighting: null,
     sky: null,
     backdrop: null,
   };
@@ -44,12 +46,14 @@ function manifest(): Manifest {
 
 const BINARY_BYTES = 96;
 
-function scene(change: (value: Manifest) => void = () => undefined, magic = 'VMSC', version = 2): ArrayBuffer {
+function scene(change: (value: Manifest) => void = () => undefined, magic = 'VMSC', version = 4): ArrayBuffer {
   const value = manifest();
   change(value);
   const text = JSON.stringify(value);
   const json = new TextEncoder().encode(text.padEnd(Math.ceil(text.length / 4) * 4, ' '));
-  const output = new Uint8Array(16 + json.length + BINARY_BYTES);
+  const indices = value.batches[0]?.['indexCount'] === 6 ? [0, 1, 2, 0, 1, 2] : [0, 1, 2];
+  const binaryBytes = indices.length === 6 ? 100 : BINARY_BYTES;
+  const output = new Uint8Array(16 + json.length + binaryBytes);
   output.set(new TextEncoder().encode(magic));
   output.set(json, 16);
   const header = new DataView(output.buffer);
@@ -59,11 +63,27 @@ function scene(change: (value: Manifest) => void = () => undefined, magic = 'VMS
   [1, 2, 3, 4, 5, 6, 7, 8, 65_535].forEach((q, index) => binary.setUint16(44 + index * 2, q, true));
   [0, 1, 2, 3, 4, 5].forEach((q, index) => binary.setUint16(64 + index * 2, q, true));
   [255, 128, 0, 64].forEach((byte, index) => binary.setUint8(76 + index, byte));
-  [0, 1, 2].forEach((vertex, index) => binary.setUint16(88 + index * 2, vertex, true));
+  indices.forEach((vertex, index) => binary.setUint16(88 + index * 2, vertex, true));
   return output.buffer;
 }
 
 describe('VMSC map scene', () => {
+  it('decodes contiguous opaque sections and rejects gaps, overlays, or invalid bounds', () => {
+    const part = { indexCount: 3, min: [1, 2, 3], max: [7, 8, 65_535] };
+    const split = (batch: Record<string, unknown>) => Object.assign(batch, {
+      overlay: false, indexCount: 6, sections: [part, part],
+    });
+    expect(decodeMapScene(scene((value) => { split(value.batches[0]!); })).batches[0]!.sections).toEqual([part, part]);
+    for (const broken of [
+      { sections: [part, { ...part, indexCount: 4 }] },
+      { indexCount: 3 },
+      { overlay: true },
+      { sections: [part, { ...part, max: [0, 0, 0] }] },
+    ]) {
+      expect(() => decodeMapScene(scene((value) => { Object.assign(split(value.batches[0]!), broken); }))).toThrow('地图文件无效');
+    }
+  });
+
   it('builds every array as a view onto the received buffer', () => {
     const buffer = scene();
     const map = decodeMapScene(buffer);
@@ -209,6 +229,10 @@ describe('VMSC map scene', () => {
       const buffer = golden();
       const map = decodeMapScene(buffer);
       const lighting = map.lighting;
+      expect(map.actorLighting).toEqual({
+        origin: [0, 0, 0], step: 96, dimensions: [2, 1, 1],
+        data: new Uint8Array([128, 128, 128, 64, 255, 192, 64, 255]),
+      });
       expect(lighting.sunColor).toEqual([3, 2.25, 1.375]);
       expect(lighting.tonemap.scale).toBe(2.25);
       expect(lighting.lightmap).toMatchObject({ shadowMask: [1, 0, 0, 0], uvScale: [1.25, 1.25] });

@@ -74,6 +74,7 @@ pub(crate) struct MapRender {
     pub(crate) batches: Vec<MapRenderBatch>,
     /// What lights the batches.
     pub(crate) lighting: Lighting<LightmapImage>,
+    pub(crate) actor_lighting: Option<crate::map_scene::ActorLighting<Vec<[u8; 4]>>>,
     /// The 3D skybox, a world of its own; it has no skies.
     pub(crate) sky: Option<Box<SkyRender>>,
     /// The 2D sky.
@@ -422,9 +423,15 @@ fn world(
             BatchLight::Vertex(_) => counts.probe_lit_vertices += vertices,
         }
     }
+    let actor_lighting = if sky {
+        None
+    } else {
+        light.probes.actor_lighting(&batches)
+    };
     let render = MapRender {
         batches,
         lighting: light.lighting,
+        actor_lighting,
         sky: None,
         backdrop: None,
         report,

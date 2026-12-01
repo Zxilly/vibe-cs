@@ -391,14 +391,14 @@ fn described<'a>(
 }
 
 /// A decoded mesh buffer.
-struct Buffer {
-    bytes: Vec<u8>,
+struct Buffer<'a> {
+    bytes: std::borrow::Cow<'a, [u8]>,
     count: usize,
     stride: usize,
 }
 
-impl Buffer {
-    fn read(stored: &Stored<'_>, vertices: bool) -> Result<Self> {
+impl<'a> Buffer<'a> {
+    fn read(stored: &Stored<'a>, vertices: bool) -> Result<Self> {
         let &Stored {
             count,
             stride,
@@ -421,9 +421,9 @@ impl Buffer {
                 } else {
                     decode_meshopt_index_buffer
                 };
-                decode(block, count, stride)?
+                std::borrow::Cow::Owned(decode(block, count, stride)?)
             }
-            Packing::Raw if block.len() == length => block.to_vec(),
+            Packing::Raw if block.len() == length => std::borrow::Cow::Borrowed(block),
             Packing::Raw => {
                 return Err(invalid(format!(
                     "raw mesh buffer holds {} bytes, expected {length}",
@@ -459,6 +459,57 @@ struct Attribute {
     format: u64,
 }
 
+#[derive(Clone, Copy)]
+struct AttributeReader<'a, 'data> {
+    buffer: &'a Buffer<'data>,
+    offset: usize,
+    format: u64,
+}
+
+impl AttributeReader<'_, '_> {
+    fn position(self, vertex: usize) -> Result<[f32; 3]> {
+        let bytes: [u8; 12] = self.buffer.element(vertex, self.offset)?;
+        let point = std::array::from_fn(|axis| {
+            f32::from_le_bytes(bytes[axis * 4..][..4].try_into().expect("four bytes"))
+        });
+        if point.iter().any(|value: &f32| !value.is_finite()) {
+            return Err(invalid("non-finite vertex position"));
+        }
+        Ok(point)
+    }
+
+    fn uv(self, vertex: usize) -> Result<[f32; 2]> {
+        let uv = match self.format {
+            R32G32_FLOAT => {
+                let bytes: [u8; 8] = self.buffer.element(vertex, self.offset)?;
+                [0, 4].map(|at| f32::from_le_bytes(bytes[at..][..4].try_into().expect("four")))
+            }
+            R16G16_FLOAT | R16G16_SNORM => {
+                let bytes: [u8; 4] = self.buffer.element(vertex, self.offset)?;
+                [[bytes[0], bytes[1]], [bytes[2], bytes[3]]].map(|pair| {
+                    if self.format == R16G16_FLOAT {
+                        half_to_f32(u16::from_le_bytes(pair))
+                    } else {
+                        f32::from(i16::from_le_bytes(pair)) / 32767.0
+                    }
+                })
+            }
+            format => return Err(invalid(format!("TEXCOORD format {format}"))),
+        };
+        // A stray non-finite coordinate only smears one triangle's texture.
+        Ok(uv.map(|value| if value.is_finite() { value } else { 0.0 }))
+    }
+
+    fn bytes4(self, vertex: usize) -> Result<[u8; 4]> {
+        self.buffer.element(vertex, self.offset)
+    }
+
+    fn lightmap_uv(self, vertex: usize) -> Result<[u16; 2]> {
+        let bytes = self.bytes4(vertex)?;
+        Ok([[bytes[0], bytes[1]], [bytes[2], bytes[3]]].map(u16::from_le_bytes))
+    }
+}
+
 struct Attributes {
     position: Attribute,
     uv: Option<Attribute>,
@@ -484,16 +535,16 @@ pub(super) fn painted(semantic: &str, index: u64, format: u64) -> (bool, bool) {
 struct Buffers<'a> {
     vertex_records: Vec<Stored<'a>>,
     index_records: Vec<Stored<'a>>,
-    vertex: HashMap<usize, Buffer>,
-    index: HashMap<usize, Buffer>,
+    vertex: HashMap<usize, Buffer<'a>>,
+    index: HashMap<usize, Buffer<'a>>,
 }
 
-fn load<'map>(
-    cache: &'map mut HashMap<usize, Buffer>,
-    records: &[Stored<'_>],
+fn load<'map, 'data>(
+    cache: &'map mut HashMap<usize, Buffer<'data>>,
+    records: &[Stored<'data>],
     handle: usize,
     vertices: bool,
-) -> Result<&'map Buffer> {
+) -> Result<&'map Buffer<'data>> {
     use std::collections::hash_map::Entry;
     Ok(match cache.entry(handle) {
         Entry::Occupied(entry) => entry.into_mut(),
@@ -528,7 +579,7 @@ impl<'a> Buffers<'a> {
         }
     }
 
-    fn vertex(&mut self, handle: usize) -> Result<&Buffer> {
+    fn vertex(&mut self, handle: usize) -> Result<&Buffer<'a>> {
         load(&mut self.vertex, &self.vertex_records, handle, true)
     }
 
@@ -612,54 +663,6 @@ impl<'a> Buffers<'a> {
         })
     }
 
-    fn position(&mut self, attribute: Attribute, vertex: usize) -> Result<[f32; 3]> {
-        let bytes: [u8; 12] = self
-            .vertex(attribute.buffer)?
-            .element(vertex, attribute.offset)?;
-        let point = std::array::from_fn(|axis| {
-            f32::from_le_bytes(bytes[axis * 4..][..4].try_into().expect("four bytes"))
-        });
-        if point.iter().any(|value: &f32| !value.is_finite()) {
-            return Err(invalid("non-finite vertex position"));
-        }
-        Ok(point)
-    }
-
-    fn uv(&mut self, attribute: Attribute, vertex: usize) -> Result<[f32; 2]> {
-        let buffer = self.vertex(attribute.buffer)?;
-        let uv = match attribute.format {
-            R32G32_FLOAT => {
-                let bytes: [u8; 8] = buffer.element(vertex, attribute.offset)?;
-                [0, 4].map(|at| f32::from_le_bytes(bytes[at..][..4].try_into().expect("four")))
-            }
-            R16G16_FLOAT | R16G16_SNORM => {
-                let bytes: [u8; 4] = buffer.element(vertex, attribute.offset)?;
-                [[bytes[0], bytes[1]], [bytes[2], bytes[3]]].map(|pair| {
-                    if attribute.format == R16G16_FLOAT {
-                        half_to_f32(u16::from_le_bytes(pair))
-                    } else {
-                        f32::from(i16::from_le_bytes(pair)) / 32767.0
-                    }
-                })
-            }
-            format => return Err(invalid(format!("TEXCOORD format {format}"))),
-        };
-        // A stray non-finite coordinate only smears one triangle's texture.
-        Ok(uv.map(|value| if value.is_finite() { value } else { 0.0 }))
-    }
-
-    fn bytes4(&mut self, attribute: Attribute, vertex: usize) -> Result<[u8; 4]> {
-        self.vertex(attribute.buffer)?
-            .element(vertex, attribute.offset)
-    }
-
-    fn lightmap_uv(&mut self, attribute: Attribute, vertex: usize) -> Result<[u16; 2]> {
-        let bytes: [u8; 4] = self
-            .vertex(attribute.buffer)?
-            .element(vertex, attribute.offset)?;
-        Ok([[bytes[0], bytes[1]], [bytes[2], bytes[3]]].map(u16::from_le_bytes))
-    }
-
     fn draw(&mut self, call: &Kv3Value, skinning: Skinning) -> Result<Draw> {
         let primitive = text(call, "m_nPrimitiveType")?;
         if primitive != "RENDER_PRIM_TRIANGLES" {
@@ -724,19 +727,28 @@ impl<'a> Buffers<'a> {
             .filter(|&end| end <= indices.count && count % 3 == 0)
             .map(|end| start * width..end * width)
             .ok_or_else(|| invalid("draw call index range"))?;
-        let indices = indices.bytes[range]
-            .chunks_exact(width)
-            .map(|bytes| {
-                let mut wide = [0; 4];
-                wide[..width].copy_from_slice(bytes);
-                u32::from_le_bytes(wide) as usize
-            })
-            .collect::<Vec<_>>();
+        let indices = indices.bytes[range].chunks_exact(width).map(|bytes| {
+            bytes.first_chunk().map_or_else(
+                || u32::from(u16::from_le_bytes([bytes[0], bytes[1]])),
+                |wide| u32::from_le_bytes(*wide),
+            )
+        });
+
+        // `attributes` already loaded and checked every named buffer.
+        let reader = |attribute: Attribute| AttributeReader {
+            buffer: &self.vertex[&attribute.buffer],
+            offset: attribute.offset,
+            format: attribute.format,
+        };
+        let position = reader(position);
+        let [uv, second_uv, lightmap_uv, paint, color, joints, weights] =
+            [uv, second_uv, lightmap_uv, paint, color, joints, weights]
+                .map(|attr| attr.map(reader));
 
         // Declared vertex ranges of different draws overlap heavily, so only
         // the referenced vertices are copied out. The range itself must lie
         // inside the position buffer, which also bounds the remap table.
-        let available = self.vertex(position.buffer)?.count;
+        let available = position.buffer.count;
         if base
             .checked_add(vertex_count)
             .is_none_or(|end| end > available)
@@ -762,37 +774,36 @@ impl<'a> Buffers<'a> {
             triangles: Vec::with_capacity(count / 3),
         };
         let mut corners = [0; 3];
-        for (corner, &index) in indices.iter().enumerate() {
+        for (corner, index) in indices.enumerate() {
             let slot = remap
-                .get_mut(index)
+                .get_mut(index as usize)
                 .ok_or_else(|| invalid("index outside the draw call's vertices"))?;
             if *slot == u32::MAX {
                 *slot = u32::try_from(draw.positions.len())
                     .map_err(|_| invalid("draw call vertex count"))?;
-                draw.positions.push(self.position(position, base + index)?);
-                let coordinate = uv.map(|uv| self.uv(uv, base + index)).transpose()?;
+                let vertex = base + index as usize;
+                draw.positions.push(position.position(vertex)?);
+                let coordinate = uv.map(|uv| uv.uv(vertex)).transpose()?;
                 draw.uvs.push(coordinate.unwrap_or_default());
                 if let Some(second_uv) = second_uv {
-                    draw.second_uvs.push(self.uv(second_uv, base + index)?);
+                    draw.second_uvs.push(second_uv.uv(vertex)?);
                 }
                 if let Some(lightmap_uv) = lightmap_uv {
-                    draw.lightmap_uvs
-                        .push(self.lightmap_uv(lightmap_uv, base + index)?);
+                    draw.lightmap_uvs.push(lightmap_uv.lightmap_uv(vertex)?);
                 }
                 if let Some(paint) = paint {
-                    draw.paint.push(self.bytes4(paint, base + index)?);
+                    draw.paint.push(paint.bytes4(vertex)?);
                 }
                 if let Some(color) = color {
-                    draw.colors.push(self.bytes4(color, base + index)?);
+                    draw.colors.push(color.bytes4(vertex)?);
                 }
                 if let Some(joints) = joints {
-                    draw.joints.push(self.bytes4(joints, base + index)?);
+                    draw.joints.push(joints.bytes4(vertex)?);
                 }
                 if let Some(weights) = weights {
-                    draw.weights.push(self.bytes4(weights, base + index)?);
+                    draw.weights.push(weights.bytes4(vertex)?);
                 }
-                draw.sources
-                    .push(u32::try_from(index).map_err(|_| invalid("draw call vertex index"))?);
+                draw.sources.push(index);
             }
             corners[corner % 3] = *slot;
             if corner % 3 == 2 {

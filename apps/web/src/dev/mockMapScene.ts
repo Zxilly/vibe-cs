@@ -1,5 +1,5 @@
 /**
- * Synthetic VMSC v2 for browser development, never production data. Everything
+ * Synthetic VMSC v4 for browser development, never production data. Everything
  * is drawn in code: a flat floor at z = 0 for the mock replay players, a wall
  * and three boxes, a cutout fence, floor overlays in every blend mode, one
  * surface per layer-blend kind, a pool, an atlas animation, a scrolling panel,
@@ -340,6 +340,7 @@ export function mockMapScene(): ArrayBuffer {
       order: source.overlay ?? 0,
       vertexCount,
       indexCount: indices.length,
+      sections: [],
       uvOrigin: [0, 0],
       uvStep: [UV_STEP, UV_STEP],
       positions: append(Uint16Array.from(positions)),
@@ -380,9 +381,16 @@ export function mockMapScene(): ArrayBuffer {
     yaw: 0,
   };
 
+  const actorLighting = {
+    origin: [-1500, -1500, -256], step: 3000, dimensions: [2, 2, 2],
+    data: append(Uint8Array.from([
+      96, 105, 114, 120, 107, 110, 117, 220, 96, 105, 114, 120, 107, 110, 117, 220,
+      96, 105, 114, 120, 107, 110, 117, 220, 96, 105, 114, 120, 107, 110, 117, 220,
+    ])),
+  };
   const encoder = new TextEncoder();
   let json = JSON.stringify({ position: { origin: ORIGIN, step: [STEP, STEP, STEP] }, textures, materials: MATERIALS, batches,
-    lighting: LIGHTING, sky, backdrop });
+    lighting: LIGHTING, actor_lighting: actorLighting, sky, backdrop });
   json += ' '.repeat((4 - (encoder.encode(json).length % 4)) % 4);
   const manifest = encoder.encode(json);
 
@@ -392,7 +400,7 @@ export function mockMapScene(): ArrayBuffer {
   let offset = 16 + manifest.length;
   for (const part of parts) { output.set(part, offset); offset += part.length; }
   const header = new DataView(output.buffer);
-  header.setUint32(4, 2, true);
+  header.setUint32(4, 4, true);
   header.setUint32(8, manifest.length, true);
   header.setUint32(12, crc32(output.subarray(16)), true);
   return output.buffer;

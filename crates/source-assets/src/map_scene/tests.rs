@@ -581,6 +581,12 @@ fn golden_scene() -> SceneInput {
 
     SceneInput {
         batches,
+        actor_lighting: Some(super::ActorLighting {
+            origin: [0.0; 3],
+            step: 96.0,
+            dimensions: [2, 1, 1],
+            data: vec![[128, 128, 128, 64], [255, 192, 64, 255]],
+        }),
         lighting: Lighting {
             sun_direction: [-0.36, 0.48, 0.8],
             sun_color: [3.0, 2.25, 1.375],
@@ -910,6 +916,75 @@ fn coplanar_vertices_of_different_batches_stay_coplanar() {
         assert_eq!(point[2].to_bits(), height);
     }
     assert_eq!(first[0].map(f32::to_bits), second[0].map(f32::to_bits));
+}
+
+#[test]
+fn spatial_sections_keep_the_original_index_stream_and_vertex_attributes() {
+    let positions = vec![
+        [0.0, 0.0, 0.0],
+        [16.0, 0.0, 0.0],
+        [0.0, 16.0, 0.0],
+        [4096.0, 0.0, 0.0],
+        [4112.0, 0.0, 0.0],
+        [4096.0, 16.0, 0.0],
+    ];
+    let triangles = std::iter::repeat_n([0, 1, 2], 3072)
+        .chain(std::iter::repeat_n([3, 4, 5], 3072))
+        .collect::<Vec<_>>();
+    let make = |overlay| {
+        let mut draw = batch("world", surface(), positions.clone(), triangles.clone());
+        draw.overlay = overlay;
+        draw.uvs = vec![
+            [0.0, 0.0],
+            [1.0, 0.0],
+            [0.0, 1.0],
+            [1.0, 2.0],
+            [2.0, 2.0],
+            [1.0, 3.0],
+        ];
+        draw
+    };
+    let scene = encoded(vec![make(false), make(true)], &Textures::default());
+    let mut decoded = Decoded::new(&scene.bytes);
+    let [world, overlay] = decoded.manifest.batches.as_slice() else {
+        panic!("two original draws");
+    };
+    assert!(overlay.sections.is_empty());
+    let [left, right] = world.sections.as_slice() else {
+        panic!("two culling sections in the world draw");
+    };
+    assert_eq!(left.index_count, 3072 * 3);
+    assert_eq!(right.index_count, 3072 * 3);
+    assert!(left.max[0] < right.min[0]);
+    assert_eq!(decoded.indices(world), decoded.indices(overlay));
+    assert_eq!(
+        decoded.words(world.positions, 18),
+        decoded.words(overlay.positions, 18)
+    );
+    assert_eq!(decoded.words(world.uvs, 12), decoded.words(overlay.uvs, 12));
+    assert_eq!(
+        world.uv_origin.map(f32::to_bits),
+        overlay.uv_origin.map(f32::to_bits)
+    );
+    assert_eq!(
+        world.uv_step.map(f32::to_bits),
+        overlay.uv_step.map(f32::to_bits)
+    );
+
+    let rejected = |decoded: &Decoded| {
+        let bad = container(
+            &decoded.manifest,
+            decoded.binary.clone(),
+            MAP_SCENE_MAX_BYTES,
+        )
+        .expect("container");
+        assert!(validate_map_scene(&bad).is_err());
+    };
+    decoded.manifest.batches[0].sections[0].index_count -= 3;
+    rejected(&decoded);
+    decoded.manifest.batches[0].sections[0].index_count += 3;
+    decoded.manifest.batches[0].sections[0].max[0] = 0;
+    rejected(&decoded);
 }
 
 #[test]

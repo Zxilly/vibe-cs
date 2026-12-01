@@ -7,12 +7,11 @@
  * Smoke and explosion smoke are lit, alpha-blended puffs; flames, fireballs,
  * the flash and decoy sparks are additive glows. Both are instanced quads that
  * face the camera in their vertex shader, so orbiting a paused replay needs no
- * update here. There is no depth texture: puffs soften against the ground
- * plane under them, not against walls.
+ * update here. Puffs soften against the opaque scene depth.
  */
 import {
-  CustomBlending, DataTexture, DoubleSide, Group, InstancedBufferAttribute, InstancedBufferGeometry,
-  type Camera, LinearMipmapLinearFilter, Mesh, type Object3D, OneFactor, OneMinusSrcAlphaFactor, PlaneGeometry, RepeatWrapping, ShaderMaterial, Sphere, Vector3, Vector4,
+  CustomBlending, DataTexture, DoubleSide, Frustum, Group, InstancedBufferAttribute, InstancedBufferGeometry,
+  type Camera, type DepthTexture, LinearMipmapLinearFilter, Matrix4, Mesh, type Object3D, OneFactor, OneMinusSrcAlphaFactor, PlaneGeometry, RepeatWrapping, ShaderMaterial, Sphere, Vector2, Vector3, Vector4,
 } from 'three';
 
 import type { MapLighting } from '../../data/mapSceneBinary';
@@ -20,6 +19,7 @@ import type { ReplayProjectileRecord } from '../../shared/desktop/dto';
 import { tonemapCurve } from './mapSceneMath';
 import { GLOW_FRAGMENT, GLOW_VERTEX, PUFF_FRAGMENT, PUFF_VERTEX, SPRITE_PULL } from './utilityEffectShaders';
 import { type Point3, sourcePoint } from './sceneMath';
+import { SmokeVolume } from './smokeVolume';
 
 /* ── shared numbers ───────────────────────────────────────────────────── */
 
@@ -244,32 +244,6 @@ export function fireGlows(record: ReplayProjectileRecord, tick: number, tickRate
   return glows;
 }
 
-/** Scorch under the fire and its dark smoke rising off the top. */
-export function firePuffs(record: ReplayProjectileRecord, tick: number, tickRate: number): readonly Puff[] {
-  const flames = flamePositions(record);
-  const { age } = ageOf(record, tick, tickRate);
-  const middle = centroid(flames);
-  const reach = Math.max(...flames.map((flame) => Math.hypot(flame[0] - middle[0], flame[1] - middle[1])));
-  const seed = seedOf(record.id);
-  const puffs: Puff[] = [{
-    position: [middle[0], middle[1], middle[2] + 1], size: reach + 50, alpha: 0.6 * smoothstep(0, 2, age),
-    shade: 0.02, seed, spin: seed * TAU, thin: 0, ground: -Infinity, disc: true,
-  }];
-  const random = generator(seed);
-  const strength = Math.min(1, flames.length / 6);
-  for (let index = 0; index < 6; index += 1) {
-    const life = (age / 2.6 + index / 6) % 1;
-    const angle = random() * TAU;
-    const offset = random() * reach * 0.6;
-    puffs.push({
-      position: [middle[0] + Math.cos(angle) * offset, middle[1] + Math.sin(angle) * offset, middle[2] + 40 + life * 240],
-      size: 30 + 70 * life, alpha: 0.35 * Math.sin(Math.PI * life) * strength, shade: 0.12, seed: (seed + index * 0.3) % 1,
-      spin: angle + age * 0.2, thin: 0.25 * life, ground: -Infinity, disc: false,
-    });
-  }
-  return puffs;
-}
-
 /** HE: a fireball that swells and fades, then the dark smoke it leaves. */
 export function explosionGlows(record: ReplayProjectileRecord, tick: number, tickRate: number): readonly Glow[] {
   const { age, life } = ageOf(record, tick, tickRate);
@@ -355,8 +329,8 @@ export function decoyGlows(record: ReplayProjectileRecord, tick: number, tickRat
 /** The pictures of one effect record at a tick. */
 export function effectParts(record: ReplayProjectileRecord, tick: number, tickRate: number): { readonly puffs: readonly Puff[]; readonly glows: readonly Glow[] } {
   switch (utilityLook(record.kind)) {
-    case 'smoke': return { puffs: smokePuffs(record, tick, tickRate), glows: [] };
-    case 'fire': return { puffs: firePuffs(record, tick, tickRate), glows: fireGlows(record, tick, tickRate) };
+    case 'smoke': return { puffs: record.smoke_voxels === undefined ? smokePuffs(record, tick, tickRate) : [], glows: [] };
+    case 'fire': return { puffs: [], glows: fireGlows(record, tick, tickRate) };
     case 'he': return { puffs: explosionPuffs(record, tick, tickRate), glows: explosionGlows(record, tick, tickRate) };
     case 'flash': return { puffs: [], glows: flashGlows(record, tick, tickRate) };
     case 'decoy': return { puffs: [], glows: decoyGlows(record, tick, tickRate) };
@@ -473,7 +447,7 @@ interface EffectVisual {
   shown: { readonly puffs: readonly Puff[]; readonly centre: Point3 };
 }
 
-interface FlyingVisual { readonly object: Object3D }
+interface FlyingVisual { readonly object: Object3D; readonly scale: Vector3 }
 
 /** Puffs ordered by distance from a world (Three) point, farthest first. */
 function farToNear(puffs: readonly Puff[], eye: Vector3): readonly Puff[] {
@@ -503,6 +477,9 @@ export class UtilityEffects {
     sunColor: { value: new Vector3(1, 1, 1) },
     ambientColor: { value: new Vector3(...AMBIENT) },
     noiseMap: { value: this.noise },
+    sceneDepth: { value: null as DepthTexture | null },
+    hasSceneDepth: { value: false },
+    depthRange: { value: new Vector2() },
   };
   private readonly puffMaterial = new ShaderMaterial({
     uniforms: this.lighting, vertexShader: PUFF_VERTEX, fragmentShader: PUFF_FRAGMENT,
@@ -516,11 +493,35 @@ export class UtilityEffects {
   });
   private readonly effects = new Map<string, EffectVisual>();
   private readonly flying = new Map<string, FlyingVisual>();
+  private readonly volumes = new Map<string, SmokeVolume>();
+  private readonly view = new Frustum();
+  private readonly viewProjection = new Matrix4();
   private readonly axis = new Vector3();
   /** Where the puffs were last ordered from. */
   private readonly eye = new Vector3();
 
   constructor(private readonly grenade: GrenadeFactory) {}
+
+  needsSceneDepth(camera: Camera): boolean {
+    if (this.volumes.size === 0 && this.effects.size === 0) return false;
+    camera.updateMatrixWorld();
+    this.root.updateWorldMatrix(true, true);
+    this.view.setFromProjectionMatrix(this.viewProjection.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
+    for (const { puffs } of this.effects.values()) {
+      if (puffs.mesh.visible && this.view.intersectsObject(puffs.mesh)) return true;
+    }
+    for (const { mesh } of this.volumes.values()) {
+      if (mesh.visible && this.view.intersectsObject(mesh)) return true;
+    }
+    return false;
+  }
+
+  setSceneDepth(texture: DepthTexture | null, near: number, far: number): void {
+    this.lighting.sceneDepth.value = texture;
+    this.lighting.hasSceneDepth.value = texture !== null;
+    this.lighting.depthRange.value.set(near, far);
+    for (const smoke of this.volumes.values()) smoke.setSceneDepth(texture, near, far);
+  }
 
   /** The map's sun and tonemap light the smoke like the surfaces around it. */
   setLighting(lighting: MapLighting | null): void {
@@ -542,16 +543,29 @@ export class UtilityEffects {
   update(projectiles: readonly ReplayProjectileRecord[], tick: number, tickRate: number): void {
     const liveEffects = new Set<string>();
     const liveFlying = new Set<string>();
+    const liveVolumes = new Set<string>();
     for (const projectile of projectiles) {
       if (!projectile.active) continue;
       if (projectile.phase === 'flying') {
         liveFlying.add(projectile.id);
         this.updateFlying(projectile, tick, tickRate);
+      } else if (projectile.smoke_voxels !== undefined) {
+        liveVolumes.add(projectile.id);
+        let volume = this.volumes.get(projectile.id);
+        if (volume === undefined) {
+          volume = new SmokeVolume();
+          this.volumes.set(projectile.id, volume);
+          this.root.add(volume.mesh);
+        }
+        const { age, life } = ageOf(projectile, tick, tickRate);
+        volume.mesh.position.fromArray(sourcePoint(projectile.position));
+        volume.set(projectile.smoke_voxels, 1 - smoothstep(Math.max(0, life - 2), life, age));
       } else {
         liveEffects.add(projectile.id);
         this.updateEffect(projectile, tick, tickRate);
       }
     }
+    for (const [id, volume] of this.volumes) if (!liveVolumes.has(id)) { volume.dispose(); this.volumes.delete(id); }
     for (const [id, visual] of this.flying) if (!liveFlying.has(id)) { visual.object.removeFromParent(); this.flying.delete(id); }
     for (const [id, visual] of this.effects) if (!liveEffects.has(id)) { this.removeEffect(visual); this.effects.delete(id); }
   }
@@ -565,7 +579,8 @@ export class UtilityEffects {
   private updateFlying(projectile: ReplayProjectileRecord, tick: number, tickRate: number): void {
     let visual = this.flying.get(projectile.id);
     if (visual === undefined) {
-      visual = { object: this.grenade(projectile) };
+      const object = this.grenade(projectile);
+      visual = { object, scale: object.scale.clone() };
       this.flying.set(projectile.id, visual);
       this.root.add(visual.object);
     }
@@ -608,7 +623,11 @@ export class UtilityEffects {
    * Blended puffs draw far to near from the camera about to render. Glows add
    * light and need no order. Only a moved camera rewrites the puffs.
    */
-  prepare(camera: Camera): void {
+  prepare(camera: Camera, overview = false): void {
+    for (const { object, scale } of this.flying.values()) {
+      const size = overview ? Math.max(1, Math.min(5, object.position.distanceTo(camera.position) / 250)) : 1;
+      object.scale.copy(scale).multiplyScalar(size);
+    }
     if (this.eye.equals(camera.position)) return;
     this.eye.copy(camera.position);
     for (const visual of this.effects.values()) visual.puffs.set(farToNear(visual.shown.puffs, this.eye), visual.shown.centre);
@@ -624,6 +643,8 @@ export class UtilityEffects {
     for (const visual of this.effects.values()) this.removeEffect(visual);
     this.remakeGrenades();
     this.effects.clear();
+    for (const volume of this.volumes.values()) volume.dispose();
+    this.volumes.clear();
     this.puffMaterial.dispose(); this.glowMaterial.dispose(); this.noise.dispose();
   }
 }

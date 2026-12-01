@@ -25,6 +25,7 @@ vi.mock('three', async (original) => ({
     setPixelRatio() {}
     extensions = { has: (name: string) => !gpu.unsupported.has(name) };
     setSize = gpu.size;
+    setRenderTarget() {}
     setViewport = gpu.viewport;
     setScissor() {}
     setScissorTest() {}
@@ -167,6 +168,11 @@ it('marks a recorded C4, and keeps the locator ring out of the camera shot', () 
   controller.setState({ ...state, frames: planted, mode: 'free', showBomb: false });
   frame();
   expect(bombParts()).toEqual([false, false]);
+  for (const phase of ['defused', 'exploded']) {
+    controller.setState({ ...state, frames: [{ ...planted[0]!, bomb: { ...planted[0]!.bomb, state: phase } }] });
+    frame();
+    expect(bombParts()).toEqual([false, false]);
+  }
 });
 
 const level = (width: number, bytes: number) => ({ width, height: width, data: new Uint8Array(bytes) });
@@ -178,7 +184,7 @@ const batch = (index: number, overlay = false, tints: Uint8Array | null = null, 
   material: index, overlay, order: overlay ? index : 0,
   uvOrigin: [1, 2] as const, uvStep: [0.1, 0.2] as const, positions: new Uint16Array([0, 0, 0, 100, 0, 0, 0, 200, 10]),
   uvs: new Uint16Array(6), uvs2: null, tints, paint: null, colors: null, lightmapUvs: null, light,
-  indices: new Uint16Array([0, 1, 2]) });
+  indices: new Uint16Array([0, 1, 2]), sections: [] });
 
 /** One triangle per alpha mode: the modes that act on lit pixels are unlit, the rest lit by vertex. */
 function mapScene(): MapScene {
@@ -194,7 +200,7 @@ function mapScene(): MapScene {
       batch(5, false, null, null)],
     lighting: { sunDirection: [0, 0.6, 0.8], sunColor: [3, 2, 1], lightmap: null,
       tonemap: { scale: 2, shoulder: 0.15, linearStrength: 0.5, linearAngle: 0.1, toeStrength: 0.2, toeNum: 0.02, toeDen: 0.3, white: 4 } },
-    sky: null, backdrop: null,
+    sky: null, backdrop: null, actorLighting: null,
   };
 }
 

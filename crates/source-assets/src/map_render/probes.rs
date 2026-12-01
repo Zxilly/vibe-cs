@@ -18,7 +18,10 @@ use super::{
 use crate::{
     Result, VtexBlockFormat,
     bc6h::decode_bc6h_block,
-    map_scene::{Encoding, Lightmap, LightmapImage},
+    map_scene::{
+        ACTOR_GRID_MAX_CELLS, ACTOR_GRID_MAX_EDGE, ActorLighting, Encoding, Lightmap,
+        LightmapImage, bounds,
+    },
     read_vtex_volume,
 };
 
@@ -27,6 +30,8 @@ const UNPROBED_IRRADIANCE: f32 = 0.5;
 /// Probes are sampled this far off the surface, so that a wall does not take
 /// the light from inside itself.
 const PROBE_LIFT: f32 = 2.0;
+const ACTOR_GRID_STEP: f32 = 96.0;
+const DIAGONAL: f32 = 0.577_350_26;
 /// The stored irradiance byte `b` means `(b / 255)^2` times this.
 const LIGHT_RANGE: f32 = 4.0;
 /// A lightmap texel this many times darker than the probes around it, or
@@ -542,6 +547,84 @@ impl Probes {
                 .total_cmp(&a.level)
                 .then_with(|| a.volume().total_cmp(&b.volume()))
         });
+    }
+
+    /// Average the six faces of the local ambient cube for moving actors. Use
+    /// a coarser grid if the map bounds would otherwise make the artifact huge.
+    pub(super) fn actor_lighting(
+        &self,
+        batches: &[MapRenderBatch],
+    ) -> Option<ActorLighting<Vec<[u8; 4]>>> {
+        if self.volumes.is_empty() {
+            return None;
+        }
+        // Outdoor volumes can span several times the bounds of playable
+        // geometry. Allocate probes only around the world the player inhabits.
+        let (low, high) = bounds(
+            batches
+                .iter()
+                .flat_map(|batch| batch.positions.iter().copied()),
+        );
+        let ranges: [[f32; 2]; 3] =
+            std::array::from_fn(|axis| [low[axis] - ACTOR_GRID_STEP, high[axis] + ACTOR_GRID_STEP]);
+        if ranges.iter().flatten().any(|value| !value.is_finite()) {
+            return None;
+        }
+        let origin = ranges.map(|[low, _]| low);
+        let mut step = f64::from(ACTOR_GRID_STEP);
+        let dimensions = loop {
+            let cells =
+                ranges.map(|[low, high]| ((f64::from(high) - f64::from(low)) / step).ceil() + 1.0);
+            if cells
+                .iter()
+                .all(|&count| count <= f64::from(ACTOR_GRID_MAX_EDGE))
+                && cells.iter().product::<f64>() <= f64::from(ACTOR_GRID_MAX_CELLS)
+            {
+                #[allow(
+                    clippy::cast_possible_truncation,
+                    clippy::cast_sign_loss,
+                    reason = "bounded whole cell counts"
+                )]
+                break cells.map(|count| count as u32);
+            }
+            step *= 2.0;
+        };
+        #[allow(
+            clippy::cast_possible_truncation,
+            reason = "step covers finite Source map coordinates"
+        )]
+        let step = step as f32;
+        if !step.is_finite() {
+            return None;
+        }
+        let mut blocks = Blocks::new();
+        let mut data = Vec::with_capacity(dimensions.iter().product::<u32>() as usize);
+        for z in 0..dimensions[2] {
+            for y in 0..dimensions[1] {
+                for x in 0..dimensions[0] {
+                    #[allow(
+                        clippy::cast_precision_loss,
+                        reason = "the grid has at most 262144 cells"
+                    )]
+                    let point =
+                        std::array::from_fn(|axis| origin[axis] + [x, y, z][axis] as f32 * step);
+                    let (a, _) = self.sample(&mut blocks, point, [DIAGONAL; 3]);
+                    let (b, _) = self.sample(&mut blocks, point, [-DIAGONAL; 3]);
+                    data.push(encode(Sample {
+                        irradiance: std::array::from_fn(|i| {
+                            f32::midpoint(a.irradiance[i], b.irradiance[i])
+                        }),
+                        sun: a.sun,
+                    }));
+                }
+            }
+        }
+        Some(ActorLighting {
+            origin,
+            step,
+            dimensions,
+            data,
+        })
     }
 
     /// The light at `point` on a surface facing `normal`, and whether a volume

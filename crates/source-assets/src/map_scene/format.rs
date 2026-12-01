@@ -1,18 +1,18 @@
-//! The `VMSC` v2 [container](crate::container). Manifest offsets count from
+//! The `VMSC` v4 [container](crate::container). Manifest offsets count from
 //! the start of the binary section.
 use serde::{Deserialize, Serialize};
 
 use super::{
     MAP_SCENE_MAX_BYTES,
     check::check,
-    shading::{Animation, Blend, Lighting, Water},
+    shading::{ActorLighting, Animation, Blend, Lighting, Water},
 };
 pub(crate) use crate::container::{Encoding, Mip, Texture};
 use crate::{Result, SourceAssetError, container::Format};
 
 pub(super) const FORMAT: Format = Format {
     magic: *b"VMSC",
-    version: 2,
+    version: 4,
     limit: MAP_SCENE_MAX_BYTES,
     label: "map scene",
     bytes_label: "map scene bytes",
@@ -30,6 +30,7 @@ pub(super) struct Manifest {
     /// In draw order.
     pub(super) batches: Vec<Batch>,
     pub(super) lighting: Lighting<usize>,
+    pub(super) actor_lighting: Option<ActorLighting<usize>>,
     pub(super) sky: Option<Sky>,
     pub(super) backdrop: Option<Backdrop>,
 }
@@ -115,6 +116,18 @@ pub(super) struct Batch {
     pub(super) light: Option<usize>,
     /// u16, counter-clockwise front faces.
     pub(super) indices: usize,
+    /// Tighter culling bounds for consecutive ranges of the original indices.
+    /// Empty when the whole draw is one range.
+    pub(super) sections: Vec<Section>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct Section {
+    pub(super) index_count: usize,
+    /// Conservative bounds in quantized position units.
+    pub(super) min: [u16; 3],
+    pub(super) max: [u16; 3],
 }
 
 #[derive(Debug, Serialize, Deserialize)]

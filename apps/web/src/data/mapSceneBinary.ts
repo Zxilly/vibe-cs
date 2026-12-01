@@ -172,6 +172,14 @@ export interface MapBatch {
    */
   readonly light: Uint8Array | null;
   readonly indices: Uint16Array;
+  /** Contiguous draw ranges with conservative bounds in the map's position grid. */
+  readonly sections: readonly MapBatchSection[];
+}
+
+export interface MapBatchSection {
+  readonly indexCount: number;
+  readonly min: Triple;
+  readonly max: Triple;
 }
 
 export interface MapTonemap {
@@ -224,6 +232,14 @@ export interface MapBackdrop {
   readonly yaw: number;
 }
 
+/** RGB irradiance in the map's linear units (as squared bytes times 4) and direct-sun visibility. */
+export interface MapActorLighting {
+  readonly origin: Triple;
+  readonly step: number;
+  readonly dimensions: Triple;
+  readonly data: Uint8Array;
+}
+
 /** Source coordinates (Z up). Batches are listed in draw order. */
 export interface MapScene {
   readonly origin: Triple;
@@ -232,11 +248,12 @@ export interface MapScene {
   readonly materials: readonly MapMaterial[];
   readonly batches: readonly MapBatch[];
   readonly lighting: MapLighting;
+  readonly actorLighting: MapActorLighting | null;
   readonly sky: MapSky | null;
   readonly backdrop: MapBackdrop | null;
 }
 
-const VERSION = 2;
+const VERSION = 4;
 const MAX_BACKDROP_EDGE = 512;
 const ENCODINGS: readonly MapTextureEncoding[] = ['bc1', 'bc3', 'bc7', 'rgba8', 'r8', 'bc4', 'bc6h'];
 const ALPHA_MODES: readonly MapAlphaMode[] = ['opaque', 'cutout', 'blend', 'additive', 'multiply', 'mod2x'];
@@ -291,6 +308,15 @@ function decode(buffer: ArrayBuffer): MapScene {
       }),
     };
   })(manifest['lighting']);
+  const actorLighting = optional(manifest['actor_lighting'], (value): MapActorLighting => {
+    const source = object(value);
+    const dimensions = numbers(source['dimensions'], 3).map((size) => within(size, 1, 128)) as unknown as Triple;
+    const cells = dimensions[0] * dimensions[1] * dimensions[2];
+    check(cells <= 262_144);
+    const step = finite(source['step']);
+    check(step > 0);
+    return { origin: triple(source['origin']), step, dimensions, data: bytes(source['data'], cells * 4) };
+  });
 
   const reference = (value: unknown, accepts: Slot): number => {
     const index = count(value);
@@ -428,7 +454,7 @@ function decode(buffer: ArrayBuffer): MapScene {
     return decoded;
   });
 
-  const batch = (value: unknown, lightmapped: boolean): MapBatch => {
+  const batch = (value: unknown, lightmapped: boolean, sky: boolean): MapBatch => {
     const source = object(value);
     const material = count(source['material']);
     // Index 65535 restarts a primitive in WebGL2, so it cannot name a vertex.
@@ -439,16 +465,33 @@ function decode(buffer: ArrayBuffer): MapScene {
     const stream = (offset: unknown) => optional(offset, (from) => bytes(from, vertices * 4));
     const light = stream(source['light']);
     const lightmapUvs = optional(source['lightmapUvs'], (from) => shorts(from, vertices * 2));
-    const lit = !materials[material]!.unlit;
+    const surface = materials[material]!;
+    const lit = !surface.unlit;
     check((light !== null) === lit && (lightmapUvs === null || (lit && lightmapped)));
     const triangles = shorts(source['indices'], indices);
     // A plain loop: a large map has millions of indices.
     let highest = 0;
     for (let at = 0; at < triangles.length; at += 1) if (triangles[at]! > highest) highest = triangles[at]!;
     check(highest < vertices);
+    const overlay = flag(source['overlay']);
+    const ranges = list(source['sections']);
+    check(ranges.length === 0 || (ranges.length >= 2 && ranges.length <= 4 && !sky && !overlay
+      && surface.water === null && (surface.alpha === 'opaque' || surface.alpha === 'cutout')));
+    let covered = 0;
+    const sections = ranges.map((value): MapBatchSection => {
+      const section = object(value);
+      const indexCount = within(section['indexCount'], 3, indices);
+      const min = triple(section['min']);
+      const max = triple(section['max']);
+      check(indexCount % 3 === 0 && min.every((low, axis) => Number.isInteger(low) && low >= 0
+        && Number.isInteger(max[axis]!) && max[axis]! <= 65_535 && low <= max[axis]!));
+      covered += indexCount;
+      return { indexCount, min, max };
+    });
+    check(sections.length === 0 || covered === indices);
     return {
       material,
-      overlay: flag(source['overlay']),
+      overlay,
       order: source['order'] as number,
       uvOrigin: pair(source['uvOrigin']),
       uvStep: pair(source['uvStep']),
@@ -464,11 +507,12 @@ function decode(buffer: ArrayBuffer): MapScene {
       lightmapUvs,
       light,
       indices: triangles,
+      sections,
     };
   };
 
   const map = grid(manifest['position']);
-  const batches = list(manifest['batches']).map((value) => batch(value, lighting.lightmap !== null));
+  const batches = list(manifest['batches']).map((value) => batch(value, lighting.lightmap !== null, false));
 
   const sky = optional(manifest['sky'], (value): MapSky => {
     const source = object(value);
@@ -481,7 +525,7 @@ function decode(buffer: ArrayBuffer): MapScene {
       sunDirection: triple(source['sunDirection']),
       sunColor: triple(source['sunColor']),
       ...grid(source['position']),
-      batches: list(source['batches']).map((entry) => batch(entry, false)),
+      batches: list(source['batches']).map((entry) => batch(entry, false, true)),
     };
   });
 
@@ -500,10 +544,10 @@ function decode(buffer: ArrayBuffer): MapScene {
     return { size, mips, intensity: triple(source['intensity']), yaw: finite(source['yaw']) };
   });
 
-  return { ...map, textures, materials, batches, lighting, sky, backdrop };
+  return { ...map, textures, materials, batches, lighting, actorLighting, sky, backdrop };
 }
 
-/** VMSC v2, written by source-assets. Every array is a view onto the received buffer. */
+/** VMSC v4, written by source-assets. Vertex and index arrays are views onto the received buffer. */
 export function decodeMapScene(buffer: ArrayBuffer): MapScene {
   try {
     return decode(buffer);

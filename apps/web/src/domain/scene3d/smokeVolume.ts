@@ -1,0 +1,159 @@
+import {
+  BackSide, BoxGeometry, Data3DTexture, GLSL3, LinearFilter, Mesh, RedFormat,
+  ShaderMaterial, Sphere, UnsignedByteType, Vector2, Vector3, type DepthTexture,
+} from 'three';
+
+const EDGE = 32;
+const CELL = 12;
+const HALF = EDGE * CELL / 2;
+
+const vertexShader = `
+uniform vec3 occupiedMin;
+uniform vec3 occupiedMax;
+out vec3 point;
+out vec3 centre;
+out vec4 clipPosition;
+void main() {
+  centre = modelMatrix[3].xyz;
+  point = (modelMatrix * vec4(mix(occupiedMin, occupiedMax, position + 0.5), 1.0)).xyz;
+  gl_Position = projectionMatrix * viewMatrix * vec4(point, 1.0);
+  clipPosition = gl_Position;
+}
+`;
+
+const fragmentShader = `
+precision highp sampler3D;
+#include <packing>
+uniform sampler3D voxels;
+uniform sampler2D sceneDepth;
+uniform bool hasSceneDepth;
+uniform vec2 depthRange;
+uniform float opacity;
+uniform vec3 occupiedMin;
+uniform vec3 occupiedMax;
+in vec3 point;
+in vec3 centre;
+in vec4 clipPosition;
+out vec4 outputColor;
+#define gl_FragColor outputColor
+
+void main() {
+  vec3 origin = cameraPosition - centre;
+  vec3 ray = normalize(point - cameraPosition);
+  vec3 inverse = sign(ray + 1e-8) / max(abs(ray), vec3(1e-8));
+  vec3 a = (-${HALF.toFixed(1)} - origin) * inverse;
+  vec3 b = ( ${HALF.toFixed(1)} - origin) * inverse;
+  vec3 front = min(a, b);
+  vec3 back = max(a, b);
+  float alongZ = -(viewMatrix * vec4(ray, 0.0)).z;
+  float first = max(max(max(front.x, front.y), front.z), depthRange.x / alongZ);
+  float last = min(min(back.x, back.y), back.z);
+  if (hasSceneDepth) {
+    vec2 screen = clipPosition.xy / clipPosition.w * 0.5 + 0.5;
+    float depth = texture(sceneDepth, screen).r;
+    last = min(last, -perspectiveDepthToViewZ(depth, depthRange.x, depthRange.y) / alongZ);
+  }
+  if (last <= first) discard;
+  float stepSize = ${String(CELL / 2)}.0;
+  vec3 occupiedA = (occupiedMin - origin) * inverse;
+  vec3 occupiedB = (occupiedMax - origin) * inverse;
+  vec3 occupiedFront = min(occupiedA, occupiedB);
+  vec3 occupiedBack = max(occupiedA, occupiedB);
+  float occupiedFirst = max(max(occupiedFront.x, occupiedFront.y), occupiedFront.z);
+  float occupiedLast = min(min(occupiedBack.x, occupiedBack.y), occupiedBack.z);
+  float stop = min(last, occupiedLast);
+  // Skip empty texels without shifting the original sample lattice or scene-depth fade.
+  float skip = max(0.0, ceil((occupiedFirst - first) / stepSize - 0.5));
+  float alpha = 0.0;
+  float brightness = 0.0;
+  for (int step = 0; step < 112; ++step) {
+    float distanceAlongRay = first + (float(step) + skip + 0.5) * stepSize;
+    if (distanceAlongRay >= stop || alpha > 0.985) break;
+    vec3 p = origin + ray * distanceAlongRay;
+    // The network grid is Source XYZ. Three uses X, Z, -Y.
+    vec3 uvw = vec3(p.x, -p.z, p.y) / ${String(EDGE * CELL)}.0 + 0.5;
+    float cell = texture(voxels, uvw).r;
+    float rim = smoothstep(0.0, 16.0, last - distanceAlongRay);
+    float contribution = (1.0 - alpha) * cell * rim * 0.29 * opacity;
+    alpha += contribution;
+    brightness += contribution * (0.31 + uvw.z * 0.29);
+  }
+  if (alpha < 0.004) discard;
+  gl_FragColor = vec4(vec3(brightness / alpha) * vec3(0.79, 0.75, 0.68), alpha);
+  #include <colorspace_fragment>
+}
+`;
+
+/** A replayed network volume, with one texel per occupied Source cell. */
+export class SmokeVolume {
+  private readonly cells = new Uint8Array(EDGE ** 3);
+  private readonly texture = new Data3DTexture(this.cells, EDGE, EDGE, EDGE);
+  private readonly uniform = {
+    voxels: { value: this.texture },
+    sceneDepth: { value: null as DepthTexture | null },
+    hasSceneDepth: { value: false },
+    depthRange: { value: new Vector2(2, 50_000) },
+    opacity: { value: 1 },
+    occupiedMin: { value: new Vector3() },
+    occupiedMax: { value: new Vector3() },
+  };
+  private readonly geometry = new BoxGeometry(1, 1, 1);
+  private readonly material = new ShaderMaterial({ vertexShader, fragmentShader, uniforms: this.uniform,
+    glslVersion: GLSL3, side: BackSide, transparent: true, depthWrite: false, depthTest: false });
+  readonly mesh = new Mesh(this.geometry, this.material);
+  private previous: readonly (readonly [number, number])[] | null = null;
+
+  constructor() {
+    this.texture.format = RedFormat;
+    this.texture.type = UnsignedByteType;
+    this.texture.magFilter = LinearFilter;
+    this.texture.minFilter = LinearFilter;
+    this.geometry.boundingSphere = new Sphere();
+    this.mesh.renderOrder = 31;
+  }
+
+  set(runs: readonly (readonly [number, number])[], opacity: number): void {
+    this.uniform.opacity.value = opacity;
+    this.mesh.visible = runs.length > 0 && opacity > 0;
+    if (runs === this.previous) return;
+    this.previous = runs;
+    if (runs.length === 0) return;
+    this.cells.fill(0);
+    let minX = EDGE, minY = EDGE, minZ = EDGE;
+    let maxX = 0, maxY = 0, maxZ = 0;
+    for (const [start, length] of runs) {
+      const end = start + length - 1;
+      this.cells.fill(255, start, end + 1);
+      const firstRow = Math.floor(start / EDGE), lastRow = Math.floor(end / EDGE);
+      const firstZ = Math.floor(firstRow / EDGE), lastZ = Math.floor(lastRow / EDGE);
+      minX = Math.min(minX, firstRow === lastRow ? start % EDGE : 0);
+      maxX = Math.max(maxX, firstRow === lastRow ? end % EDGE : EDGE - 1);
+      minY = Math.min(minY, firstZ === lastZ ? firstRow % EDGE : 0);
+      maxY = Math.max(maxY, firstZ === lastZ ? lastRow % EDGE : EDGE - 1);
+      minZ = Math.min(minZ, firstZ);
+      maxZ = Math.max(maxZ, lastZ);
+    }
+    // Linear filtering extends a cell's support half a cell past each face.
+    const lower = (cell: number) => Math.max(-HALF, (cell - 0.5) * CELL - HALF);
+    const upper = (cell: number) => Math.min(HALF, (cell + 1.5) * CELL - HALF);
+    const low = this.uniform.occupiedMin.value.set(lower(minX), lower(minZ), -upper(maxY));
+    const high = this.uniform.occupiedMax.value.set(upper(maxX), upper(maxZ), -lower(minY));
+    const bounds = this.geometry.boundingSphere!;
+    bounds.center.copy(low).lerp(high, 0.5);
+    bounds.radius = high.distanceTo(low) * 0.5;
+    this.texture.needsUpdate = true;
+  }
+
+  setSceneDepth(texture: DepthTexture | null, near: number, far: number): void {
+    this.uniform.sceneDepth.value = texture;
+    this.uniform.hasSceneDepth.value = texture !== null;
+    this.uniform.depthRange.value.set(near, far);
+  }
+
+  dispose(): void {
+    this.mesh.removeFromParent();
+    this.geometry.dispose();
+    this.material.dispose();
+    this.texture.dispose();
+  }
+}

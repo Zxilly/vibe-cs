@@ -6,14 +6,15 @@
 import {
   BackSide, Box3, BoxGeometry, BufferAttribute, BufferGeometry, Group, Mesh, PerspectiveCamera, Scene, ShaderMaterial, Sphere,
   Vector3, Vector4,
-  type Plane, type Texture,
+  type Material, type Plane, type Texture,
 } from 'three';
 
-import type { MapBatch, MapScene } from '../../data/mapSceneBinary';
+import type { MapBatch, MapBatchSection, MapScene } from '../../data/mapSceneBinary';
 import { tonemapCurve } from './mapSceneMath';
 import { createSurfaceMaterial, isBlended, type SurfacePass, type Uniforms } from './mapSceneMaterials';
 import { BACKDROP_FRAGMENT, BACKDROP_VERTEX } from './mapSceneShaders';
 import { createCubeTexture, createTexture, CUBE_EXTENSION, textureExtension } from './mapSceneTextures';
+import { mapVisibility } from './mapSceneVisibility';
 import { sourcePoint } from './sceneMath';
 
 export interface MapSceneObjects {
@@ -30,6 +31,10 @@ export interface MapSceneObjects {
   readonly extensions: ReadonlySet<string>;
   /** Moves animated surfaces to a time of the owner's clock. */
   setTime(seconds: number): void;
+  /** Cull the same static ranges for the depth and colour passes. */
+  setView(camera: PerspectiveCamera): void;
+  /** Render the same map geometry and cutout silhouettes for smoke occlusion. */
+  setDepthPass(active: boolean): void;
   dispose(): void;
 }
 
@@ -65,7 +70,9 @@ export function createMapSceneObjects(map: MapScene, clipping: Plane[]): MapScen
   if (cube !== null) extensions.add(CUBE_EXTENSION);
   const yaw = (backdrop?.yaw ?? 0) * Math.PI / 180;
   // Tonemap, lightmaps and sky cube: one set of uniform objects for everything drawn.
+  const depthPass = { value: false };
   const common: Uniforms = {
+    mapDepthOnly: depthPass,
     toneCurve: { value: new Vector4(curve.p, curve.q, curve.r, curve.s) },
     toneRange: { value: new Vector4(curve.u, curve.scale, curve.white, curve.gain) },
     ...(lighting.lightmap === null ? {} : {
@@ -87,6 +94,7 @@ export function createMapSceneObjects(map: MapScene, clipping: Plane[]): MapScen
 
   /** Meshes of one batch list under its own position grid, Source Z up -> Three Y up. */
   const timed: ((seconds: number) => void)[] = [];
+  const colourOnly: Material[] = [];
   const surfaces = (batches: readonly MapBatch[], pass: SurfacePass) => {
     const root = new Group();
     root.rotation.x = -Math.PI / 2;
@@ -95,6 +103,7 @@ export function createMapSceneObjects(map: MapScene, clipping: Plane[]): MapScen
     grid.scale.fromArray(pass.grid.step as number[]);
     root.add(grid);
     const gridDiagonal = Math.hypot(...pass.grid.step);
+    const cullable: { mesh: Mesh; sections: readonly MapBatchSection[] }[] = [];
     const meshes = batches.map((batch) => {
       const data = map.materials[batch.material]!;
       const geometry = own(new BufferGeometry());
@@ -116,8 +125,16 @@ export function createMapSceneObjects(map: MapScene, clipping: Plane[]): MapScen
       geometry.boundingSphere = geometry.boundingBox!.getBoundingSphere(new Sphere());
       const surface = createSurfaceMaterial(batch, pass, gridDiagonal);
       own(surface.material);
+      if (!pass.sky && !surface.material.depthWrite) colourOnly.push(surface.material);
       if (surface.setTime !== null) timed.push(surface.setTime);
-      const mesh = new Mesh(geometry, surface.material);
+      if (batch.sections.length > 0) geometry.addGroup(0, batch.indices.length, 0);
+      const mesh = new Mesh(geometry, batch.sections.length > 0 ? [surface.material] : surface.material);
+      if (!batch.overlay && !isBlended(data) && data.water === null) {
+        // Three's transformed sphere grows by the largest scale axis, even
+        // when the geometry is narrow on that axis. Test the actual box.
+        mesh.frustumCulled = false;
+        cullable.push({ mesh, sections: batch.sections });
+      }
       // Over the overlays (a pool floor's caustics), under smoke and fire,
       // whatever the distance sort of map-sized sheets would say.
       if (kind === 'water') mesh.renderOrder = -0.5;
@@ -133,7 +150,8 @@ export function createMapSceneObjects(map: MapScene, clipping: Plane[]): MapScen
       .filter((batch) => batch.overlay)
       .sort((a, b) => a.order - b.order || Number(a.blended) - Number(b.blended));
     overlays.forEach(({ index }, rank) => { meshes[index]!.renderOrder = rank - overlays.length; });
-    return { root, meshes };
+    root.updateMatrixWorld(true);
+    return { root, meshes, setView: mapVisibility(cullable, pass.clipping) };
   };
 
   const shared = { textures: map.textures, materials: map.materials, texture, white, fullMask, reflective: cube !== null };
@@ -141,7 +159,6 @@ export function createMapSceneObjects(map: MapScene, clipping: Plane[]): MapScen
     ...shared, uniforms: { ...common, ...sun(lighting.sunDirection, lighting.sunColor) }, clipping,
     grid: { origin: map.origin, step: map.step }, worldScale: 1, sky: false,
   });
-  main.root.updateMatrixWorld(true);
   const bounds = new Box3();
   const box = new Box3();
   for (const mesh of main.meshes) bounds.union(box.copy(mesh.geometry.boundingBox!).applyMatrix4(mesh.matrixWorld));
@@ -161,13 +178,12 @@ export function createMapSceneObjects(map: MapScene, clipping: Plane[]): MapScen
       mesh.renderOrder = -Number.MAX_SAFE_INTEGER;
       scene.add(mesh);
     }
-    if (sky !== null) {
-      // A backdrop: the cutaway does not cut it.
-      scene.add(surfaces(sky.batches, {
-        ...shared, uniforms: { ...common, ...sun(sky.sunDirection, sky.sunColor) }, clipping: null,
-        grid: { origin: sky.origin, step: sky.step }, worldScale: sky.camera.scale, sky: true,
-      }).root);
-    }
+    // A backdrop: the cutaway does not cut it.
+    const skyObjects = sky === null ? null : surfaces(sky.batches, {
+      ...shared, uniforms: { ...common, ...sun(sky.sunDirection, sky.sunColor) }, clipping: null,
+      grid: { origin: sky.origin, step: sky.step }, worldScale: sky.camera.scale, sky: true,
+    });
+    if (skyObjects !== null) scene.add(skyObjects.root);
     const reference = sky === null ? null : new Vector3(...sourcePoint(sky.reference));
     const origin = sky === null ? null : new Vector3(...sourcePoint(sky.camera.origin));
     background = {
@@ -180,6 +196,7 @@ export function createMapSceneObjects(map: MapScene, clipping: Plane[]): MapScen
         if (sky === null) target.position.set(0, 0, 0);
         else target.position.copy(camera.position).sub(reference!).divideScalar(sky.camera.scale).add(origin!);
         target.updateProjectionMatrix();
+        skyObjects?.setView(target);
       },
     };
   }
@@ -190,6 +207,11 @@ export function createMapSceneObjects(map: MapScene, clipping: Plane[]): MapScen
     background,
     extensions,
     setTime: (seconds) => { for (const move of timed) move(seconds); },
+    setView: main.setView,
+    setDepthPass: (active) => {
+      depthPass.value = active;
+      for (const material of colourOnly) material.visible = !active;
+    },
     dispose: () => {
       main.root.removeFromParent();
       background?.scene.clear();

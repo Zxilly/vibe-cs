@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 
 import {
-  ClampToEdgeWrapping, LinearFilter, NoColorSpace, Plane, ShaderLib,
+  ClampToEdgeWrapping, LinearFilter, NoColorSpace, PerspectiveCamera, Plane, ShaderLib, Vector3,
   type Material, type Mesh, type Object3D, type Texture, type WebGLProgramParametersWithUniforms, type WebGLRenderer,
 } from 'three';
 import { describe, expect, it } from 'vitest';
@@ -72,3 +72,46 @@ describe.each<[string, () => MapScene]>([['the dev mock', () => decodeMapScene(m
       expect(released.size).toBe(owned.size);
     });
   });
+
+it('culls spatial sections and coalesces adjacent visible ranges without changing their indices', () => {
+  const scene = decodeMapScene(mockMapScene());
+  const starts = [0, 4, 96, 8];
+  const map: MapScene = {
+    ...scene, origin: [0, 0, 0], step: [1, 1, 1], sky: null,
+    materials: [{ ...scene.materials[0]!, alpha: 'opaque', blend: null, water: null }],
+    batches: [{
+      ...scene.batches[0]!, material: 0, overlay: false, light: null, lightmapUvs: null,
+      positions: Uint16Array.from(starts.flatMap((x) => [x, 0, 0, x + 2, 0, 0, x, 0, 2])),
+      uvs: new Uint16Array(starts.length * 6), tints: null,
+      indices: Uint16Array.from({ length: starts.length * 3 }, (_, i) => i),
+      sections: starts.map((x) => ({ indexCount: 3, min: [x, 0, 0] as const, max: [x + 2, 0, 2] as const })),
+    }],
+  };
+  const cutaway = new Plane(new Vector3(0, -1, 0), 10);
+  const objects = createMapSceneObjects(map, [cutaway]);
+  const mesh = surfaces(objects.root)[0]!;
+  const camera = new PerspectiveCamera(24, 1, 1, 1000);
+  camera.position.z = 80;
+  objects.setView(camera);
+  expect(mesh.visible).toBe(true);
+  expect(mesh.frustumCulled).toBe(false);
+  expect(mesh.geometry.groups).toEqual([
+    { start: 0, count: 6, materialIndex: 0 },
+    { start: 9, count: 3, materialIndex: 0 },
+  ]);
+  expect(mesh.geometry.getIndex()!.array).toBe(map.batches[0]!.indices);
+
+  camera.position.z = 600;
+  objects.setView(camera);
+  expect(mesh.geometry.groups).toEqual([{ start: 0, count: 12, materialIndex: 0 }]);
+  cutaway.constant = -1;
+  objects.setView(camera);
+  expect(mesh.visible).toBe(false);
+  cutaway.constant = 10;
+  objects.setView(camera);
+  expect(mesh.visible).toBe(true);
+  camera.rotation.y = Math.PI;
+  objects.setView(camera);
+  expect(mesh.visible).toBe(false);
+  objects.dispose();
+});

@@ -239,9 +239,17 @@ export function createSurfaceMaterial(batch: MapBatch, pass: SurfacePass, gridDi
     shader.vertexShader = VERTEX_PARS + shader.vertexShader
       .replace('#include <uv_vertex>', VERTEX_UV)
       .replace('#include <project_vertex>', VERTEX_PROJECT);
-    shader.fragmentShader = fragmentPars(defines) + shader.fragmentShader
+    shader.fragmentShader = `uniform bool mapDepthOnly;\n${fragmentPars(defines)}` + shader.fragmentShader
       .replace('#include <clipping_planes_pars_fragment>', FRAGMENT_COMPOSITES)
-      .replace('#include <map_fragment>', FRAGMENT_ALBEDO)
+      .replace('#include <map_fragment>', `
+#ifndef USE_ALPHATEST
+  if (mapDepthOnly) { gl_FragColor = vec4(0.0); return; }
+#endif
+${FRAGMENT_ALBEDO}`)
+      .replace('#include <alphatest_fragment>', `#include <alphatest_fragment>
+#ifdef USE_ALPHATEST
+  if (mapDepthOnly) { gl_FragColor = vec4(0.0); return; }
+#endif`)
       .replace('#include <color_fragment>', FRAGMENT_TINT)
       .replace('#include <opaque_fragment>', FRAGMENT_OUTPUT);
     // Both factors scale light, but the canvas multiplies encoded values, so the

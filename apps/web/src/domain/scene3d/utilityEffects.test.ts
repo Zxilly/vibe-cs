@@ -3,7 +3,7 @@ import { type InstancedBufferGeometry, type Mesh, Object3D, PerspectiveCamera } 
 
 import type { ReplayProjectileRecord } from '../../shared/desktop/dto';
 import {
-  effectParts, firePuffs, fireGlows, flamePositions, grenadeSpin, seedOf, smokeEnvelope, smokeLayout, smokePuffs,
+  effectParts, fireGlows, flamePositions, grenadeSpin, seedOf, smokeEnvelope, smokeLayout, smokePuffs,
   UtilityEffects, utilityLook,
 } from './utilityEffects';
 
@@ -76,7 +76,7 @@ describe('fire', () => {
     expect(flames).toEqual(flamePositions(fire));
     expect(flames.every(([x, y, z]) => Math.hypot(x - 500, y + 500) <= 120 + 1e-9 && z === 64)).toBe(true);
     expect(new Set(flames.map(([x, y]) => `${Math.round(x)},${Math.round(y)}`)).size).toBe(11);
-    expect(firePuffs(fire, at(1), RATE)[0]!.disc).toBe(true);
+    expect(effectParts(fire, at(1), RATE).puffs).toEqual([]);
   });
 });
 
@@ -110,6 +110,20 @@ describe('bursts', () => {
 
 describe('effect objects', () => {
   const meshes = (effects: UtilityEffects) => effects.root.getObjectsByProperty('type', 'Mesh') as Mesh<InstancedBufferGeometry>[];
+
+  it('requests scene depth for smoke in the frustum and skips it after the camera turns away', () => {
+    const effects = new UtilityEffects(() => new Object3D());
+    const camera = new PerspectiveCamera(65, 1, 2, 2_000);
+    const smoke = record({ position: [0, 250, 0], smoke_voxels: [[16 + 16 * 32 + 16 * 1_024, 2]] });
+    effects.update([smoke], at(4), RATE);
+    expect(effects.needsSceneDepth(camera)).toBe(true);
+    camera.rotation.y = Math.PI;
+    expect(effects.needsSceneDepth(camera)).toBe(false);
+    camera.rotation.y = 0;
+    effects.update([{ ...smoke, smoke_voxels: [] }], at(5), RATE);
+    expect(effects.needsSceneDepth(camera)).toBe(false);
+    effects.dispose();
+  });
 
   it('draws each effect as instanced quads and removes what has ended', () => {
     const effects = new UtilityEffects(() => new Object3D());

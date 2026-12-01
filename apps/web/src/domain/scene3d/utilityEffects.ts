@@ -19,7 +19,7 @@ import type { ReplayProjectileRecord } from '../../shared/desktop/dto';
 import { tonemapCurve } from './mapSceneMath';
 import { GLOW_FRAGMENT, GLOW_VERTEX, PUFF_FRAGMENT, PUFF_VERTEX, SPRITE_PULL } from './utilityEffectShaders';
 import { type Point3, sourcePoint } from './sceneMath';
-import { SmokeVolume } from './smokeVolume';
+import { SmokeVolume, smokeTint } from './smokeVolume';
 
 /* ── shared numbers ───────────────────────────────────────────────────── */
 
@@ -72,6 +72,8 @@ export interface Puff {
   readonly alpha: number;
   /** Albedo, grey. */
   readonly shade: number;
+  /** Linear tint with unit luminance. */
+  readonly tint?: Point3;
   readonly seed: number;
   /** Turn of the noise inside the quad, radians. */
   readonly spin: number;
@@ -126,6 +128,7 @@ export function smokePuffs(record: ReplayProjectileRecord, tick: number, tickRat
   const grown = (0.35 + 0.65 * growth) * (1 + 0.2 * (1 - density));
   const [x, y, ground] = record.position;
   const centre = ground + radius * 0.4 * (0.4 + 0.6 * growth);
+  const tint = smokeTint(record.smoke_color);
   return smokeLayout(seed).map((slot, index) => {
     const drift = radius * 0.035;
     const size = radius * slot.size * grown * (1 + 0.06 * Math.sin(age * 0.3 + slot.phase[3]));
@@ -139,6 +142,7 @@ export function smokePuffs(record: ReplayProjectileRecord, tick: number, tickRat
       size,
       alpha: (slot.core ? 0.95 : 0.88) * density ** 0.6,
       shade: SMOKE_ALBEDO * (0.84 + 0.16 * clamp01(slot.z + 0.5)),
+      tint,
       seed: (seed + index * 0.618_034) % 1,
       spin: slot.phase[0] + age * 0.06 * (index % 2 === 0 ? 1 : -1),
       thin: 1 - density,
@@ -179,6 +183,7 @@ const FIREBALL: Point3 = [1, 0.45, 0.12];
 const FLASH: Point3 = [0.78, 0.88, 1];
 const SPARK: Point3 = [1, 0.82, 0.5];
 const NO_COLOR: Point3 = [0, 0, 0];
+const WHITE_TINT = smokeTint(undefined);
 
 /** The 2D view's turn of an event-only fire, so both views place its flames alike. */
 function fallbackTurn(id: string): number {
@@ -559,7 +564,7 @@ export class UtilityEffects {
         }
         const { age, life } = ageOf(projectile, tick, tickRate);
         volume.mesh.position.fromArray(sourcePoint(projectile.position));
-        volume.set(projectile.smoke_voxels, 1 - smoothstep(Math.max(0, life - 2), life, age));
+        volume.set(projectile.smoke_voxels, 1 - smoothstep(Math.max(0, life - 2), life, age), projectile.smoke_color);
       } else {
         liveEffects.add(projectile.id);
         this.updateEffect(projectile, tick, tickRate);
@@ -592,9 +597,10 @@ export class UtilityEffects {
   private updateEffect(projectile: ReplayProjectileRecord, tick: number, tickRate: number): void {
     let visual = this.effects.get(projectile.id);
     if (visual === undefined) {
-      const puffs = new InstanceLayer<Puff>(this.puffMaterial, [['puffCentre', 3], ['puffShape', 4], ['puffMotion', 4]], (puff, [at, shape, motion], index, centre) => {
+      const puffs = new InstanceLayer<Puff>(this.puffMaterial, [['puffCentre', 3], ['puffShape', 4], ['puffMotion', 4], ['puffTint', 3]], (puff, [at, shape, motion, tint], index, centre) => {
         const reach = relative(puff.position, centre, at!, index * 3);
         shape!.set([puff.size, puff.alpha, puff.shade, puff.disc ? 1 : 0], index * 4);
+        tint!.set(puff.tint ?? WHITE_TINT, index * 3);
         // The shader compares world heights: Source Z is world Y.
         motion!.set([puff.seed, puff.spin, puff.thin, puff.ground === -Infinity ? -1e6 : puff.ground], index * 4);
         return reach + puff.size;

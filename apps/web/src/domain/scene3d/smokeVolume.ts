@@ -3,9 +3,33 @@ import {
   ShaderMaterial, Sphere, UnsignedByteType, Vector2, Vector3, type DepthTexture,
 } from 'three';
 
+import type { Point3 } from './sceneMath';
+
 const EDGE = 32;
 const CELL = 12;
 const HALF = EDGE * CELL / 2;
+
+const DEFAULT_VOLUME_TINT: Point3 = [0.79, 0.75, 0.68];
+const NO_TINT: Point3 = [1, 1, 1];
+
+const luminance = ([red, green, blue]: Point3) => red * 0.2125 + green * 0.7154 + blue * 0.0721;
+const VOLUME_BRIGHTNESS = luminance(DEFAULT_VOLUME_TINT);
+
+/**
+ * The installed smoke shader blends luminance-matched tint into the scattered
+ * light at a base weight of one half. The demo carries the RGB, and the preview
+ * applies its chroma to the preview's light and opacity model.
+ */
+export function smokeTint(color: Point3 | undefined): Point3 {
+  if (color === undefined) return NO_TINT;
+  const light = luminance(color);
+  if (light === 0) return NO_TINT;
+  return [
+    0.5 + color[0] / (2 * light),
+    0.5 + color[1] / (2 * light),
+    0.5 + color[2] / (2 * light),
+  ];
+}
 
 const vertexShader = `
 uniform vec3 occupiedMin;
@@ -29,6 +53,7 @@ uniform sampler2D sceneDepth;
 uniform bool hasSceneDepth;
 uniform vec2 depthRange;
 uniform float opacity;
+uniform vec3 smokeTint;
 uniform vec3 occupiedMin;
 uniform vec3 occupiedMax;
 in vec3 point;
@@ -79,7 +104,7 @@ void main() {
     brightness += contribution * (0.31 + uvw.z * 0.29);
   }
   if (alpha < 0.004) discard;
-  gl_FragColor = vec4(vec3(brightness / alpha) * vec3(0.79, 0.75, 0.68), alpha);
+  gl_FragColor = vec4((brightness / alpha) * smokeTint, alpha);
   #include <colorspace_fragment>
 }
 `;
@@ -94,6 +119,7 @@ export class SmokeVolume {
     hasSceneDepth: { value: false },
     depthRange: { value: new Vector2(2, 50_000) },
     opacity: { value: 1 },
+    smokeTint: { value: new Vector3(...DEFAULT_VOLUME_TINT) },
     occupiedMin: { value: new Vector3() },
     occupiedMax: { value: new Vector3() },
   };
@@ -102,6 +128,7 @@ export class SmokeVolume {
     glslVersion: GLSL3, side: BackSide, transparent: true, depthWrite: false, depthTest: false });
   readonly mesh = new Mesh(this.geometry, this.material);
   private previous: readonly (readonly [number, number])[] | null = null;
+  private previousColor: Point3 | undefined;
 
   constructor() {
     this.texture.format = RedFormat;
@@ -112,8 +139,13 @@ export class SmokeVolume {
     this.mesh.renderOrder = 31;
   }
 
-  set(runs: readonly (readonly [number, number])[], opacity: number): void {
+  set(runs: readonly (readonly [number, number])[], opacity: number, color?: Point3): void {
     this.uniform.opacity.value = opacity;
+    if (color !== this.previousColor) {
+      this.previousColor = color;
+      this.uniform.smokeTint.value.fromArray(color === undefined ? DEFAULT_VOLUME_TINT : smokeTint(color));
+      if (color !== undefined) this.uniform.smokeTint.value.multiplyScalar(VOLUME_BRIGHTNESS);
+    }
     this.mesh.visible = runs.length > 0 && opacity > 0;
     if (runs === this.previous) return;
     this.previous = runs;

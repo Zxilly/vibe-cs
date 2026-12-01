@@ -333,10 +333,15 @@ impl<'a> SecondPassParser<'a> {
                     }
                 }
             }
+            let smoke_color = match self.get_prop_from_ent(&SMOKE_EFFECT_TICK_BEGIN, projectile_entid) {
+                Ok(Variant::I32(tick)) if tick > 0 => self.get_prop_from_ent(&SMOKE_COLOR, projectile_entid).ok(),
+                _ => None,
+            };
             let pairs = vec![
                 (GRENADE_INCENDIARY, incendiary),
                 (SMOKE_VOXEL_JOURNAL, journal),
                 (SMOKE_DETONATION_POS, self.get_prop_from_ent(&SMOKE_DETONATION_POS, projectile_entid).ok()),
+                (SMOKE_COLOR, smoke_color),
                 (GRENADE_TYPE_ID, Some(Variant::String(grenade_type))),
                 (STEAMID_ID, Some(Variant::U64(steamid))),
                 (NAME_ID, Some(Variant::String(name))),
@@ -362,6 +367,7 @@ impl<'a> SecondPassParser<'a> {
                     || prop_info.id == GRENADE_INCENDIARY
                     || prop_info.id == SMOKE_VOXEL_JOURNAL
                     || prop_info.id == SMOKE_DETONATION_POS
+                    || prop_info.id == SMOKE_COLOR
                     || prop_info.id == GRENADE_X
                     || prop_info.id == GRENADE_Y
                     || prop_info.id == GRENADE_Z

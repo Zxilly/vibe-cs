@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { type InstancedBufferGeometry, type Mesh, Object3D, PerspectiveCamera } from 'three';
+import { type InstancedBufferGeometry, type Mesh, Object3D, PerspectiveCamera, type ShaderMaterial } from 'three';
 
 import type { ReplayProjectileRecord } from '../../shared/desktop/dto';
 import {
@@ -122,6 +122,44 @@ describe('effect objects', () => {
     camera.rotation.y = 0;
     effects.update([{ ...smoke, smoke_voxels: [] }], at(5), RATE);
     expect(effects.needsSceneDepth(camera)).toBe(false);
+    effects.dispose();
+  });
+
+  it('reuses the voxel upload while smoke takes its recorded tint or resets to the fallback', () => {
+    const effects = new UtilityEffects(() => new Object3D());
+    const smoke = record({ smoke_voxels: [[16 + 16 * 32 + 16 * 1_024, 2]] });
+    const warm: [number, number, number] = [180, 129, 50];
+    const cool: [number, number, number] = [75, 127, 155];
+    effects.update([{ ...smoke, smoke_color: warm }], at(4), RATE);
+    const mesh = effects.root.children[0] as Mesh<InstancedBufferGeometry, ShaderMaterial>;
+    const { smokeTint, voxels, opacity } = mesh.material.uniforms;
+    const textureVersion = voxels!.value.version;
+    const luma = ([red, green, blue]: [number, number, number]) => red * 0.2125 + green * 0.7154 + blue * 0.0721;
+    const warmTint = smokeTint!.value.toArray() as [number, number, number];
+    expect(warmTint[0]).toBeGreaterThan(warmTint[2]);
+
+    effects.update([{ ...smoke, smoke_color: cool }], at(4), RATE);
+    const coolTint = smokeTint!.value.toArray() as [number, number, number];
+    expect(coolTint[2]).toBeGreaterThan(coolTint[0]);
+    expect(luma(coolTint)).toBeCloseTo(luma(warmTint), 12);
+    expect(voxels!.value.version).toBe(textureVersion);
+    expect(opacity!.value).toBe(1);
+
+    effects.update([smoke], at(4), RATE);
+    const fallback = smokeTint!.value.toArray() as [number, number, number];
+    expect(fallback).toEqual([0.79, 0.75, 0.68]);
+    expect(luma(fallback)).toBeCloseTo(luma(warmTint), 12);
+    expect(warmTint[0] - warmTint[2]).toBeCloseTo(luma(fallback) * (warm[0] - warm[2]) / (2 * luma(warm)), 12);
+    effects.dispose();
+  });
+
+  it('colors puff fallback from recorded smoke and leaves absent colors neutral', () => {
+    const effects = new UtilityEffects(() => new Object3D());
+    effects.update([record({ smoke_color: [75, 127, 155] })], at(4), RATE);
+    const tint = meshes(effects)[0]!.geometry.getAttribute('puffTint');
+    expect(tint.getZ(0)).toBeGreaterThan(tint.getX(0));
+    effects.update([record({})], at(4), RATE);
+    expect([tint.getX(0), tint.getY(0), tint.getZ(0)]).toEqual([1, 1, 1]);
     effects.dispose();
   });
 

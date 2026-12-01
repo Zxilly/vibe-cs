@@ -109,6 +109,8 @@ struct Projectile<'a> {
         deserialize_with = "read_index"
     )]
     smoke_voxels: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    smoke_color: Option<[u8; 3]>,
 }
 
 fn read_index<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<u32>, D::Error> {
@@ -248,6 +250,7 @@ impl<'a> Projectile<'a> {
             masks_vision: value.masks_vision,
             flames: Cow::Borrowed(&value.flames),
             smoke_voxels,
+            smoke_color: value.smoke_color,
         }
     }
 
@@ -265,6 +268,7 @@ impl<'a> Projectile<'a> {
             masks_vision: self.masks_vision,
             flames: self.flames.into_owned(),
             smoke_voxels,
+            smoke_color: self.smoke_color,
         }
     }
 }

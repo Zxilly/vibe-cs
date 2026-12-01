@@ -461,6 +461,9 @@ fn frames_are_valid(frames: &[ReplayFrame]) -> bool {
                     .radius
                     .is_some_and(|radius| !radius.is_finite() || !(0.0..=4096.0).contains(&radius))
                 || effect.flames.len() > vibe_cs_domain::REPLAY_MAX_FLAMES
+                || (effect.smoke_color.is_some()
+                    && (effect.kind != "smoke"
+                        || effect.phase != vibe_cs_domain::ReplayProjectilePhase::Effect))
                 || !effect.flames.iter().copied().all(valid_coordinates)
         }) || frame.bomb.as_ref().is_some_and(|bomb| {
             !valid_coordinates(bomb.position)
@@ -487,7 +490,7 @@ fn normalized_sha256(value: Option<&str>) -> Option<String> {
 }
 
 fn cache_key(content_sha256: &str, analysis_sha256: &str) -> String {
-    hex_digest(format!("replay-cache-v7\0{content_sha256}\0{analysis_sha256}").as_bytes())
+    hex_digest(format!("replay-cache-v8\0{content_sha256}\0{analysis_sha256}").as_bytes())
 }
 
 fn analysis_digest(analysis: &MatchAnalysis) -> Result<String, DomainError> {
@@ -705,9 +708,8 @@ mod tests {
         assert!(error.to_string().contains("cache limits"));
     }
 
-    #[test]
-    fn generated_artifact_rejects_more_than_one_hundred_thousand_effect_records() {
-        let effect = ReplayProjectile {
+    fn smoke_effect() -> ReplayProjectile {
+        ReplayProjectile {
             id: "fixture-projectile".to_owned(),
             owner_id: None,
             phase: vibe_cs_domain::ReplayProjectilePhase::Effect,
@@ -720,7 +722,13 @@ mod tests {
             masks_vision: true,
             flames: Vec::new(),
             smoke_voxels: None,
-        };
+            smoke_color: Some([180, 129, 50]),
+        }
+    }
+
+    #[test]
+    fn generated_artifact_rejects_more_than_one_hundred_thousand_effect_records() {
+        let effect = smoke_effect();
         let mut remaining = MAXIMUM_EFFECT_RECORDS + 1;
         let mut replay_frames = Vec::new();
         while remaining > 0 {
@@ -758,10 +766,12 @@ mod tests {
         let demo = demo();
         let analysis = analysis(demo.id);
         let count = AtomicUsize::new(0);
+        let mut colored = artifact();
+        colored.frames[0].projectiles.push(smoke_effect());
         let first = cache
             .resolve(&demo, &analysis, || async {
                 count.fetch_add(1, Ordering::SeqCst);
-                Ok(artifact())
+                Ok(colored)
             })
             .await
             .expect("generate");
@@ -775,6 +785,10 @@ mod tests {
 
         assert_eq!(first.cache.state, ReplayCacheState::Generated);
         assert_eq!(second.cache.state, ReplayCacheState::Hit);
+        assert_eq!(
+            second.frames[0].projectiles[0].smoke_color,
+            Some([180, 129, 50])
+        );
         assert_eq!(count.load(Ordering::SeqCst), 1);
     }
 

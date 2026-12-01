@@ -1,4 +1,4 @@
-/** Synthetic ARPL v4 fixture for browser development, never production data.
+/** Synthetic ARPL v5 fixture for browser development, never production data.
  * Looks use the item definitions the real demos carry: T agent 5036, CT agent
  * 5037, AK-47 7 and AWP 9 with paints. Each round throws a smoke, a molotov,
  * an HE grenade, a flashbang and a decoy, apart enough to look at each. */
@@ -24,6 +24,7 @@ const UTILITY_KINDS = ['smoke', 'inferno', 'he', 'flash', 'decoy'] as const;
 const FLYING = 1;
 const EFFECT = 5;
 const VISION_EFFECT = 7;
+const HAS_SMOKE_COLOR = 8;
 
 interface MockRound { readonly number: number; readonly start_tick: number; readonly end_tick: number }
 interface MockProjectile {
@@ -35,6 +36,7 @@ interface MockProjectile {
   readonly start: number;
   readonly end: number;
   readonly flames: readonly (readonly number[])[];
+  readonly smokeColor?: readonly [number, number, number];
 }
 
 /** When each throw of a round happens, from its start. */
@@ -59,7 +61,8 @@ function utilityAt(round: MockRound, tick: number, tickRate: number): readonly M
       position: [-700 + 300 * fraction, -850 + 250 * fraction, 32 + Math.sin(fraction * Math.PI) * 180] });
   }
   if (within(smoke.detonates, smoke.expires)) {
-    live.push({ id: `mock-smoke:${round.number}`, kind: 'smoke', flags: VISION_EFFECT, position: [-400, -600, 0], radius: 144, start: smoke.detonates, end: smoke.expires, flames: [] });
+    live.push({ id: `mock-smoke:${round.number}`, kind: 'smoke', flags: VISION_EFFECT, position: [-400, -600, 0], radius: 144, start: smoke.detonates, end: smoke.expires,
+      flames: [], smokeColor: round.number % 2 === 1 ? [180, 129, 50] : [75, 127, 155] });
   }
   if (within(fire.start, fire.end)) {
     // Flames spread over ~1.3 s and the oldest ones die out in the last second.
@@ -183,7 +186,9 @@ export async function mockReplayBinary(source: ReplaySource): Promise<ArrayBuffe
     for (const projectile of live) {
       const id = intern(projectile.id);
       const previous = projectilePositions.get(id) ?? [0, 0, 0]; projectilePositions.set(id, previous);
-      writer.u16(id); writer.u16(intern(projectile.kind)); writer.u16(intern(source.players[0]!.steam_id)); writer.u8(projectile.flags);
+      writer.u16(id); writer.u16(intern(projectile.kind)); writer.u16(intern(source.players[0]!.steam_id));
+      writer.u8(projectile.flags | (projectile.smokeColor === undefined ? 0 : HAS_SMOKE_COLOR));
+      projectile.smokeColor?.forEach((channel) => writer.u8(channel));
       writer.position(projectile.position, previous);
       writer.f32(projectile.radius); writer.u32(projectile.start); writer.u32(projectile.end);
       writer.u8(projectile.flames.length);
@@ -200,6 +205,6 @@ export async function mockReplayBinary(source: ReplaySource): Promise<ArrayBuffe
   const compressed = new Uint8Array(await new Response(stream.pipeThrough(new CompressionStream('deflate'))).arrayBuffer());
   const output = new Uint8Array(16 + compressed.length);
   output.set(encoder.encode('ARPL')); const header = new DataView(output.buffer);
-  header.setUint16(4, 4, true); header.setUint16(6, 1, true); header.setUint32(8, payload.length, true); header.setUint32(12, crc32(payload), true);
+  header.setUint16(4, 5, true); header.setUint16(6, 1, true); header.setUint32(8, payload.length, true); header.setUint32(12, crc32(payload), true);
   output.set(compressed, 16); return output.buffer;
 }

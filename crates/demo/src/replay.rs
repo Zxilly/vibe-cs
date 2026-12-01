@@ -5,7 +5,7 @@ use vibe_cs_domain::{
 };
 
 use crate::entity_replay::{embedded_entity_replay, entity_replay_unavailable_reason};
-use crate::replay_projectiles::{InfernoFlames, SmokeVolumes};
+use crate::replay_projectiles::{InfernoFlames, SmokeEvidence, SmokeVolumes};
 use crate::{DemoError, DemoResult};
 
 const MAXIMUM_REPLAY_EFFECTS_PER_FRAME: usize = 512;
@@ -56,10 +56,10 @@ pub(crate) fn apply_replay_state(
     frames: &mut [ReplayFrame],
     events: &[TimelineEvent],
     inferno_flames: &InfernoFlames,
-    smoke_volumes: &SmokeVolumes,
+    smoke_evidence: &SmokeEvidence,
 ) -> DemoResult<()> {
     frames.sort_by_key(|frame| frame.tick);
-    apply_projectile_lifecycles(frames, events, inferno_flames, smoke_volumes)?;
+    apply_projectile_lifecycles(frames, events, inferno_flames, smoke_evidence)?;
     apply_bomb_state(frames, events);
     Ok(())
 }
@@ -68,10 +68,10 @@ fn apply_projectile_lifecycles(
     frames: &mut [ReplayFrame],
     events: &[TimelineEvent],
     inferno_flames: &InfernoFlames,
-    smoke_volumes: &SmokeVolumes,
+    smoke_evidence: &SmokeEvidence,
 ) -> DemoResult<()> {
     let mut intervals = effect_intervals(events);
-    retain_network_smoke(&mut intervals, smoke_volumes);
+    retain_network_smoke(&mut intervals, &smoke_evidence.volumes);
     intervals.sort_by_key(|effect| effect.start_tick);
     let mut next = 0;
     let mut active = Vec::<EffectInterval>::new();
@@ -97,10 +97,9 @@ fn apply_projectile_lifecycles(
         )?;
         let tick = frame.tick;
         frame.projectiles.extend(active.iter().map(|effect| {
-            let smoke = effect
-                .entity
-                .filter(|_| effect.kind == "smoke")
-                .and_then(|entity| smoke_volumes.get(&entity))
+            let smoke_entity = effect.entity.filter(|_| effect.kind == "smoke");
+            let smoke = smoke_entity
+                .and_then(|entity| smoke_evidence.volumes.get(&entity))
                 .and_then(|volumes| volumes.range(effect.start_tick..=tick).next_back())
                 .map(|(_, volume)| volume);
             ReplayProjectile {
@@ -126,6 +125,9 @@ fn apply_projectile_lifecycles(
                     _ => Vec::new(),
                 },
                 smoke_voxels: smoke.map(|volume| volume.occupied.clone()),
+                smoke_color: smoke_entity
+                    .and_then(|entity| smoke_evidence.colors.get(&(tick, entity)))
+                    .copied(),
             }
         }));
         frame.projectiles.sort_by(|left, right| {
@@ -857,7 +859,12 @@ mod tests {
                 bomb: None,
             })
             .collect::<Vec<_>>();
-        apply_replay_state(&mut frames, events, inferno_flames, &SmokeVolumes::new())?;
+        apply_replay_state(
+            &mut frames,
+            events,
+            inferno_flames,
+            &SmokeEvidence::default(),
+        )?;
         Ok(frames)
     }
 
@@ -882,6 +889,28 @@ mod tests {
         event.id = format!("{name}-{tick}-1");
         event.weapon = None;
         event
+    }
+
+    #[test]
+    fn smoke_color_is_retained_independently_of_voxel_evidence() {
+        let mut start = named_grenade("smokegrenade_detonate", 16, [0.0; 3]);
+        let mut end = named_grenade("smokegrenade_expired", 32, [0.0; 3]);
+        start.detail = json!({"entityid": 42});
+        end.detail = start.detail.clone();
+        let mut frames = [16, 24].map(|tick| ReplayFrame {
+            tick,
+            players: Vec::new(),
+            projectiles: Vec::new(),
+            bomb: None,
+        });
+        let smoke = SmokeEvidence {
+            colors: HashMap::from([((16, 42), [180, 129, 50]), ((24, 55), [75, 127, 155])]),
+            ..SmokeEvidence::default()
+        };
+        apply_replay_state(&mut frames, &[start, end], &InfernoFlames::new(), &smoke).unwrap();
+        assert_eq!(frames[0].projectiles[0].smoke_color, Some([180, 129, 50]));
+        assert!(frames[0].projectiles[0].smoke_voxels.is_none());
+        assert!(frames[1].projectiles[0].smoke_color.is_none());
     }
 
     #[test]

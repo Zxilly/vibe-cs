@@ -731,6 +731,10 @@ pub struct ReplayProjectile {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub smoke_voxels: Option<Vec<[u16; 2]>>,
+    /// Native RGB from the active smoke entity's m_vSmokeColor, in byte space.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub smoke_color: Option<[u8; 3]>,
 }
 
 /// `CInferno` networks at most 64 flames.
@@ -1053,6 +1057,7 @@ mod tests {
                     masks_vision: true,
                     flames: vec![[1.0, 2.0, 3.0]],
                     smoke_voxels: None,
+                    smoke_color: None,
                 }],
                 bomb: Some(ReplayBomb {
                     position: [7.0, 8.0, 9.0],
@@ -1170,14 +1175,20 @@ mod tests {
             let mut frame = replay.frames[0].clone();
             frame.tick += offset;
             frame.projectiles[0].smoke_voxels = shape;
+            frame.projectiles[0].smoke_color = Some([180, 129, 50]);
             replay.frames.push(frame);
         }
         let artifact = serde_json::to_value(&replay).unwrap();
         assert_eq!(artifact["frames"]["smoke_shapes"], json!([[], [[7, 9]]]));
         let samples = artifact["frames"]["samples"].as_array().unwrap();
         assert!(samples[0]["projectiles"][0].get("smoke_voxels").is_none());
+        assert!(samples[0]["projectiles"][0].get("smoke_color").is_none());
         for (sample, expected) in samples[1..].iter().zip([0, 1, 1]) {
             assert_eq!(sample["projectiles"][0]["smoke_voxels"], json!(expected));
+            assert_eq!(
+                sample["projectiles"][0]["smoke_color"],
+                json!([180, 129, 50])
+            );
         }
         assert_eq!(
             serde_json::from_value::<ReplayArtifact>(artifact).unwrap(),

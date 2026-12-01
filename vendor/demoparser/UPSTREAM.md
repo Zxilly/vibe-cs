@@ -154,6 +154,9 @@ The following narrow changes are permitted in this snapshot:
     original columns when all rows already match. Sparse outputs still
     filter in encounter order, and selected projectile journals avoid a second
     copy when collection has already filtered every row.
+24. Projectile rows expose the active smoke entity's `m_vSmokeColor` RGB
+    vector once `m_nSmokeEffectTickBegin` is positive. Color evidence is
+    independent of voxel journal availability.
 
 
 These parser hardening and resource-control changes are intentionally local and

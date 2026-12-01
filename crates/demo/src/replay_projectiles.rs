@@ -6,7 +6,8 @@ use demoparser::{
         parser_settings::ParserInputs,
         prop_controller::{
             ENTITY_ID_ID, GRENADE_INCENDIARY, GRENADE_SERIAL_ID, GRENADE_TYPE_ID, GRENADE_X,
-            GRENADE_Y, GRENADE_Z, SMOKE_DETONATION_POS, SMOKE_VOXEL_JOURNAL, STEAMID_ID, TICK_ID,
+            GRENADE_Y, GRENADE_Z, SMOKE_COLOR, SMOKE_DETONATION_POS, SMOKE_VOXEL_JOURNAL,
+            STEAMID_ID, TICK_ID,
         },
     },
     parse_demo::{Parser, ParserResourceOptions, ParsingMode},
@@ -144,6 +145,25 @@ pub(crate) struct SmokeVolume {
 
 pub(crate) type SmokeVolumes = HashMap<u64, BTreeMap<u64, SmokeVolume>>;
 
+#[derive(Debug, Default)]
+pub(crate) struct SmokeEvidence {
+    pub volumes: SmokeVolumes,
+    /// Native colors keyed by (sample tick, active smoke entity index).
+    pub colors: HashMap<(u64, u64), [u8; 3]>,
+}
+
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "channels are rounded and validated to the unsigned byte range"
+)]
+fn smoke_rgb(color: [f32; 3]) -> Option<[u8; 3]> {
+    color
+        .iter()
+        .all(|channel| (0.0..=255.0).contains(channel))
+        .then(|| color.map(|channel| channel.round() as u8))
+}
+
 fn occupied_runs(cells: Vec<[u8; 3]>) -> Vec<[u16; 2]> {
     let mut indices = cells
         .into_iter()
@@ -169,7 +189,7 @@ fn occupied_runs(cells: Vec<[u8; 3]>) -> Vec<[u16; 2]> {
 pub(crate) struct ProjectileEvidence {
     pub flights: BTreeMap<u64, Vec<ReplayProjectile>>,
     pub flames: InfernoFlames,
-    pub smoke: SmokeVolumes,
+    pub smoke: SmokeEvidence,
 }
 
 pub(crate) fn read_projectiles(
@@ -192,7 +212,7 @@ fn collect_samples(
     ticks: &[u64],
     cancellation: &ParseCancellation,
     maximum_rows: usize,
-) -> DemoResult<(Vec<Sample>, InfernoFlames, SmokeVolumes)> {
+) -> DemoResult<(Vec<Sample>, InfernoFlames, SmokeEvidence)> {
     cancellation.check()?;
     let huffman = create_huffman_lookup_table();
     let inputs = ParserInputs {
@@ -237,12 +257,12 @@ fn collect_samples(
         .get(&TICK_ID)
         .and_then(|column| column.data.as_ref())
     else {
-        return Ok((Vec::new(), InfernoFlames::new(), SmokeVolumes::new()));
+        return Ok((Vec::new(), InfernoFlames::new(), SmokeEvidence::default()));
     };
     let requested = ticks.iter().copied().collect::<HashSet<_>>();
     let mut samples = Vec::new();
     let mut flames = InfernoFlames::new();
-    let mut smoke = SmokeVolumes::new();
+    let mut smoke = SmokeEvidence::default();
     let journal = output
         .df
         .get(&SMOKE_VOXEL_JOURNAL)
@@ -253,6 +273,13 @@ fn collect_samples(
     let origins = output
         .df
         .get(&SMOKE_DETONATION_POS)
+        .and_then(|column| match &column.data {
+            Some(VarVec::XYZVec(values)) => Some(values),
+            _ => None,
+        });
+    let colors = output
+        .df
+        .get(&SMOKE_COLOR)
         .and_then(|column| match &column.data {
             Some(VarVec::XYZVec(values)) => Some(values),
             _ => None,
@@ -303,6 +330,14 @@ fn collect_samples(
         let owner = unsigned_at(output.df.get(&STEAMID_ID), index)
             .filter(|id| *id != 0)
             .map(|id| id.to_string());
+        if let Some(color) = colors
+            .and_then(|values| values.get(index))
+            .copied()
+            .flatten()
+            .and_then(smoke_rgb)
+        {
+            smoke.colors.insert((tick, entity), color);
+        }
         if class == "CSmokeGrenadeProjectile"
             && let Some(bytes) = journal
                 .and_then(|values| values.get(index))
@@ -323,7 +358,7 @@ fn collect_samples(
             )
         {
             smoke_sequences.insert((entity, serial), update.sequence);
-            smoke.entry(entity).or_default().insert(
+            smoke.volumes.entry(entity).or_default().insert(
                 tick,
                 SmokeVolume {
                     origin: origin.map(f64::from),
@@ -335,7 +370,10 @@ fn collect_samples(
             );
         }
         if class == "CSmokeGrenadeProjectile"
-            && let Some(mut latest) = smoke.get_mut(&entity).and_then(BTreeMap::last_entry)
+            && let Some(mut latest) = smoke
+                .volumes
+                .get_mut(&entity)
+                .and_then(BTreeMap::last_entry)
             && latest.get().serial == serial
         {
             latest.get_mut().observed_until = tick;
@@ -441,6 +479,7 @@ fn materialize(
                 masks_vision: false,
                 flames: Vec::new(),
                 smoke_voxels: None,
+                smoke_color: None,
             });
     }
     Ok(frames)

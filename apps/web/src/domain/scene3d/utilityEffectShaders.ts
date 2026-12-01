@@ -22,10 +22,12 @@ attribute vec3 puffCentre;
 attribute vec4 puffShape;
 /* seed, spin, thinning, ground height (world Y) */
 attribute vec4 puffMotion;
+attribute vec3 puffTint;
 varying vec2 vCorner;
 varying vec3 vWorld;
 varying vec4 vShape;
 varying vec4 vMotion;
+varying vec3 vTint;
 varying float vDepth;
 varying vec4 vClip;
 void main() {
@@ -38,6 +40,7 @@ void main() {
   vCorner = corner;
   vShape = puffShape;
   vMotion = puffMotion;
+  vTint = puffTint;
   vec4 view = viewMatrix * vec4(vWorld, 1.0);
   vDepth = -view.z;
   gl_Position = projectionMatrix * view;
@@ -59,6 +62,7 @@ varying vec2 vCorner;
 varying vec3 vWorld;
 varying vec4 vShape;
 varying vec4 vMotion;
+varying vec3 vTint;
 varying float vDepth;
 varying vec4 vClip;
 void main() {
@@ -92,7 +96,7 @@ void main() {
     float sun = clamp((dot(normal, sunDirection) + 0.35) / 1.35, 0.0, 1.0);
     float sky = 0.8 + 0.2 * normal.y;
     vec3 light = ambientColor * sky + sunColor * sun * 0.32;
-    colour = mapTonemap(vec3(vShape.z) * light * (0.88 + 0.24 * noise));
+    colour = mapTonemap(vTint * vShape.z * light * (0.88 + 0.24 * noise));
   } else {
     colour = vec3(vShape.z);
   }

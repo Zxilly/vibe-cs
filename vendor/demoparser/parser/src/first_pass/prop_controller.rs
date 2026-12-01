@@ -109,6 +109,8 @@ pub const GRENADE_INCENDIARY: u32 = 100100028;
 pub const SMOKE_VOXEL_JOURNAL: u32 = 700000201;
 pub const SMOKE_VOXEL_VALID_SIZE: u32 = 700000202;
 pub const SMOKE_DETONATION_POS: u32 = 700000203;
+pub const SMOKE_COLOR: u32 = 700000204;
+pub const SMOKE_EFFECT_TICK_BEGIN: u32 = 700000205;
 /// `CInferno` flame arrays are flattened per element: id = base + element index.
 pub const INFERNO_FIRE_POSITIONS: u32 = 700000000;
 pub const INFERNO_FIRE_BURNING: u32 = 700000100;
@@ -314,6 +316,7 @@ impl PropController {
                 (GRENADE_INCENDIARY, "grenade_incendiary"),
                 (SMOKE_VOXEL_JOURNAL, "smoke_voxel_journal"),
                 (SMOKE_DETONATION_POS, "smoke_detonation_position"),
+                (SMOKE_COLOR, "smoke_color"),
             ] {
                 self.prop_infos.push(PropInfo {
                     id,
@@ -547,6 +550,8 @@ impl PropController {
             "CSmokeGrenadeProjectile.m_VoxelFrameData" => f.prop_id = SMOKE_VOXEL_JOURNAL,
             "CSmokeGrenadeProjectile.m_nVoxelFrameDataSize" => f.prop_id = SMOKE_VOXEL_VALID_SIZE,
             "CSmokeGrenadeProjectile.m_vSmokeDetonationPos" => f.prop_id = SMOKE_DETONATION_POS,
+            "CSmokeGrenadeProjectile.m_vSmokeColor" => f.prop_id = SMOKE_COLOR,
+            "CSmokeGrenadeProjectile.m_nSmokeEffectTickBegin" => f.prop_id = SMOKE_EFFECT_TICK_BEGIN,
             _ => {}
         }
         self.id += 1;

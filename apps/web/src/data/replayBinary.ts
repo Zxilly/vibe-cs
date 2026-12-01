@@ -1,9 +1,9 @@
-/** ARPL v4. Old envelopes are rejected, never upgraded or read compatibly. */
+/** ARPL v5. Old envelopes are rejected, never upgraded or read compatibly. */
 import { t } from '@lingui/core/macro';
 import type { ReplayInventory } from '../shared/desktop/generated/ReplayInventory';
 
 import { inflateVerified, MAXIMUM_BINARY_BYTES } from './compressedBinary';
-import type { ReplayCacheMetadata, ReplayFidelityMetadata, ReplayFrameRecord, ReplayInputState, ReplayPaint, ReplayPayload, ReplaySide } from '../shared/desktop/dto';
+import type { ReplayCacheMetadata, ReplayFidelityMetadata, ReplayFrameRecord, ReplayInputState, ReplayPaint, ReplayPayload, ReplayProjectileRecord, ReplaySide } from '../shared/desktop/dto';
 
 const maximumPlayerRecords = 1_000_000;
 const maximumEffectRecords = 1_000_000;
@@ -119,7 +119,7 @@ function readInventory(value: unknown): ReplayInventory | undefined {
 export async function decodeReplayBinary(buffer: ArrayBuffer): Promise<ReplayPayload> {
   if (buffer.byteLength < 16 || buffer.byteLength > MAXIMUM_BINARY_BYTES) invalid();
   const header = new DataView(buffer);
-  if (header.getUint32(0, true) !== 0x4c505241 || header.getUint16(4, true) !== 4 || header.getUint16(6, true) !== 1) throw new Error(t`不支持的二进制回放格式`);
+  if (header.getUint32(0, true) !== 0x4c505241 || header.getUint16(4, true) !== 5 || header.getUint16(6, true) !== 1) throw new Error(t`不支持的二进制回放格式`);
   const reader = new Reader(await inflateVerified(new Uint8Array(buffer, 16), header.getUint32(8, true), header.getUint32(12, true)));
   const cache = cacheMetadata(reader.json());
   const fidelity = fidelityMetadata(reader.json());
@@ -159,6 +159,7 @@ export async function decodeReplayBinary(buffer: ArrayBuffer): Promise<ReplayPay
   const playerPositions = identities.map(() => [0, 0, 0]);
   const projectilePositions = new Map<number, number[]>();
   const smokeShapes = new Map<number, [number, number][]>();
+  const smokeColors = new Map<number, [number, number, number]>();
   const bombPosition = [0, 0, 0];
   const frames: ReplayFrameRecord[] = [];
   // A dense match has hundreds of thousands of player records, but only 1,024
@@ -215,7 +216,20 @@ export async function decodeReplayBinary(buffer: ArrayBuffer): Promise<ReplayPay
     for (let index = 0; index < effectCount; index += 1) {
       const idIndex = reader.u16(); const id = string(idIndex); const kind = string(reader.u16());
       const owner_id = optionalString(reader.u16()); const flags = reader.u8();
-      if (flags > 7 || seenProjectiles.has(idIndex)) invalid();
+      if (flags > 15 || seenProjectiles.has(idIndex)) invalid();
+      const phase = (flags & 4) === 0 ? 'flying' : 'effect';
+      let smokeColor: [number, number, number] | undefined;
+      if ((flags & 8) !== 0) {
+        if (kind !== 'smoke' || phase !== 'effect') invalid();
+        const red = reader.u8(); const green = reader.u8(); const blue = reader.u8();
+        const previousColor = smokeColors.get(idIndex);
+        if (previousColor?.[0] === red && previousColor[1] === green && previousColor[2] === blue) {
+          smokeColor = previousColor;
+        } else {
+          smokeColor = [red, green, blue];
+          smokeColors.set(idIndex, smokeColor);
+        }
+      }
       seenProjectiles.add(idIndex);
       let previous = projectilePositions.get(idIndex);
       if (previous === undefined) { previous = [0, 0, 0]; projectilePositions.set(idIndex, previous); }
@@ -230,8 +244,9 @@ export async function decodeReplayBinary(buffer: ArrayBuffer): Promise<ReplayPay
       const flame = [...previous];
       const flames = Array.from({ length: flameCount }, () => reader.position(flame));
       const length = reader.u16();
-      const projectile = { id, kind, owner_id, phase: (flags & 4) === 0 ? 'flying' as const : 'effect' as const,
-        start_tick, end_tick, position, active: Boolean(flags & 1), masks_vision: Boolean(flags & 2), radius, flames };
+      const projectile: ReplayProjectileRecord = { id, kind, owner_id, phase,
+        start_tick, end_tick, position, active: Boolean(flags & 1), masks_vision: Boolean(flags & 2), radius, flames,
+        ...(smokeColor === undefined ? {} : { smoke_color: smokeColor }) };
       if (length === 0xffff) {
         smokeShapes.delete(idIndex);
         projectiles.push(projectile);

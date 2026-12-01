@@ -6,7 +6,7 @@ import { describe, expect, it } from 'vitest';
 import { crc32 } from './compressedBinary';
 import { decodeReplayBinary } from './replayBinary';
 
-const fixture = (): ArrayBuffer => Uint8Array.from(readFileSync(new URL('./test/fixtures/replay-v4.bin', import.meta.url))).buffer;
+const fixture = (): ArrayBuffer => Uint8Array.from(readFileSync(new URL('./test/fixtures/replay-v5.bin', import.meta.url))).buffer;
 
 function rewrite(mutate: (payload: Uint8Array) => void): ArrayBuffer {
   const bytes = new Uint8Array(fixture());
@@ -38,7 +38,7 @@ function lookPaletteOffset(payload: Uint8Array): number {
   return offset + 2 + u16At(payload, offset) * 5;
 }
 
-describe('ARPL v4 replay', () => {
+describe('ARPL v5 replay', () => {
   it('shares immutable input combinations without sharing mutable player poses', async () => {
     const replay = await decodeReplayBinary(fixture());
     const first = replay.frames[0]!.players[0]!;
@@ -94,6 +94,25 @@ describe('ARPL v4 replay', () => {
     expect(frames[2]!.projectiles[0]!.smoke_voxels).toBe(shape);
   });
 
+  it('carries native RGB only on smoke effects and validates the presence flag', async () => {
+    const { frames } = await decodeReplayBinary(fixture());
+    expect(frames[0]!.projectiles[0]!.smoke_color).toBeUndefined();
+    expect(frames[1]!.projectiles[0]!.smoke_color).toEqual([180, 129, 50]);
+    expect(frames[2]!.projectiles[0]!.smoke_color).toEqual([75, 127, 155]);
+    expect(frames[1]!.projectiles.find((projectile) => projectile.kind === 'inferno')?.smoke_color).toBeUndefined();
+
+    for (const invalidFlag of [11, 31]) {
+      const wrongFlags = rewrite((payload) => {
+        const offset = payload.findIndex((flag, index) => flag === 15
+          && payload[index + 1] === 180 && payload[index + 2] === 129 && payload[index + 3] === 50);
+        expect(offset).toBeGreaterThanOrEqual(0);
+        // Clear effect phase, then set an unknown reserved bit.
+        payload[offset] = invalidFlag;
+      });
+      await expect(decodeReplayBinary(wrongFlags)).rejects.toThrow();
+    }
+  });
+
   it('rejects a look palette entry with an unknown side, a zero paint kit or an out-of-range wear', async () => {
     const side = rewrite((payload) => { payload[lookPaletteOffset(payload) + 2] = 3; });
     await expect(decodeReplayBinary(side)).rejects.toThrow();
@@ -109,7 +128,7 @@ describe('ARPL v4 replay', () => {
   it('rejects old versions and every truncated prefix instead of returning a partial replay', async () => {
     const bytes = fixture();
     for (let length = 0; length < bytes.byteLength; length += 1) await expect(decodeReplayBinary(bytes.slice(0, length))).rejects.toThrow();
-    const old = fixture(); new DataView(old).setUint16(4, 1, true);
+    const old = fixture(); new DataView(old).setUint16(4, 4, true);
     await expect(decodeReplayBinary(old)).rejects.toThrow();
     const extra = new Uint8Array(bytes.byteLength + 1); extra.set(new Uint8Array(bytes));
     await expect(decodeReplayBinary(extra.buffer)).rejects.toThrow();
@@ -124,8 +143,8 @@ describe('ARPL v4 replay', () => {
     await expect(decodeReplayBinary(badTable)).rejects.toThrow();
   });
 
-  it.runIf(process.env.VIBE_REPLAY_V4_BIN !== undefined)('decodes the real dense demo and keeps all measured records', async () => {
-    const bytes = Uint8Array.from(readFileSync(process.env.VIBE_REPLAY_V4_BIN!));
+  it.runIf(process.env.VIBE_REPLAY_V5_BIN !== undefined)('decodes the real dense demo and keeps all measured records', async () => {
+    const bytes = Uint8Array.from(readFileSync(process.env.VIBE_REPLAY_V5_BIN!));
     const replay = await decodeReplayBinary(bytes.buffer);
     expect(replay.frames.length).toBeGreaterThan(10_000);
     expect(replay.frames.reduce((total, frame) => total + frame.players.length, 0)).toBeGreaterThan(100_000);
@@ -139,6 +158,10 @@ describe('ARPL v4 replay', () => {
     expect(replay.frames.some((frame) => frame.projectiles.some((projectile) => projectile.phase === 'flying'))).toBe(true);
     expect(replay.frames.some((frame) => frame.projectiles.some((projectile) => projectile.phase === 'effect' && projectile.kind === 'smoke' && projectile.radius !== null))).toBe(true);
     expect(replay.frames.some((frame) => frame.projectiles.some((projectile) => (projectile.smoke_voxels?.length ?? 0) > 0))).toBe(true);
+    const smokeColors = new Set(replay.frames.flatMap((frame) => frame.projectiles.flatMap((projectile) =>
+      projectile.smoke_color === undefined ? [] : [projectile.smoke_color.join(',')])));
+    expect(smokeColors.has('180,129,50')).toBe(true);
+    expect(smokeColors.has('75,127,155')).toBe(true);
     expect(replay.frames.some((frame) => frame.projectiles.some((projectile) => projectile.kind === 'incendiary'))).toBe(true);
     expect(replay.frames.some((frame) => frame.projectiles.some((projectile) => projectile.kind === 'inferno' && projectile.flames.length > 0))).toBe(true);
     const players = replay.frames.flatMap((frame) => frame.players);

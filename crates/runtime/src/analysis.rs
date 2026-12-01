@@ -1478,7 +1478,7 @@ mod tests {
                 let scene = to_bytes(response.into_body(), 16 * 1024 * 1024)
                     .await
                     .unwrap();
-                assert_eq!(&scene[..8], b"ARPL\x04\0\x01\0");
+                assert_eq!(&scene[..8], b"ARPL\x05\0\x01\0");
                 if let Ok(output) = std::env::var("VIBE_CAMERA_SCENE_OUTPUT") {
                     std::fs::write(output, &scene).unwrap();
                 }

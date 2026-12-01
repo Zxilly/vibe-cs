@@ -1,8 +1,8 @@
-# ARPL v4 · dense replay
+# ARPL v5 · dense replay
 
-ARPL v4 is the only whole-match replay wire format. The application writer is
+ARPL v5 is the only whole-match replay wire format. The application writer is
 `crates/application/src/replay_binary.rs`; the browser reader is
-`apps/web/src/data/replayBinary.ts`. Readers accept version 4.
+`apps/web/src/data/replayBinary.ts`. Readers accept version 5.
 `GET /api/demos/{id}/replay.bin` reads the current Demo projection;
 `GET /api/analysis-runs/{id}/replay.bin` reads the exact completed producer used
 by camera planning and preview. Both use the same extraction/cache and ARPL
@@ -23,8 +23,8 @@ ties choose the earlier packet and duplicates collapse. Larger holes fail explic
 Round sampling extends through the same capturable tail used by recording:
 the next RoundStart minus one tick, or the verified Demo end for the final round.
 The statistical RoundEnd often occurs at the winning kill and must not truncate
-preview handles or post-kill footage. The cache key generation is `replay-cache-v7`
-for the denser samples, detailed equipment, motion state and decoded smoke.
+preview handles or post-kill footage. The cache key generation is `replay-cache-v8`
+for the denser samples, detailed equipment, motion state and recorded smoke.
 
 Whole-match and selected-round extraction share the player snapshot reader,
 including pitch. A separate bounded grenade pass is necessary because the vendored
@@ -32,7 +32,9 @@ parser's projectile collection does not also collect player rows. Flying identit
 contains both entity slot and wire serial, so slot reuse cannot join two flights.
 Effect events provide smoke/fire lifetimes and bomb state. The projectile pass
 also records the detonation origin and reconstructs the networked 32³ smoke
-grid from its journal. The observed lifetime is sufficient when the expiry
+grid from its journal. A matched entity in the active effect phase supplies
+optional raw RGB from `m_vSmokeColor`, independently of voxel occupancy. The
+observed lifetime is sufficient when the expiry
 event falls outside the replay range. Flights use the projectile's recorded
 incendiary flag.
 
@@ -54,7 +56,7 @@ All fixed-width numbers are little endian. The 16-byte header contains:
 | Offset | Type | Value |
 |---|---|---|
 | 0 | 4 bytes | `ARPL` |
-| 4 | u16 | version 4 |
+| 4 | u16 | version 5 |
 | 6 | u16 | flags 1: zlib |
 | 8 | u32 | exact inflated payload length |
 | 12 | u32 | CRC32 of inflated payload |
@@ -93,7 +95,8 @@ are accepted across a stream.
   defusing. An f32 flash duration in seconds follows a nonzero motion byte.
 - u16 projectile count (at most 512 in one frame).
 - For each projectile: u16 id index; u16 kind index; optional u16 owner index;
-  u8 flags; XYZ deltas; f32 radius; u32 start tick; u32 end tick; u8 flame count
+  u8 flags; three RGB bytes when bit 3 is set; XYZ deltas; f32 radius; u32
+  start tick; u32 end tick; u8 flame count
   (at most 64, non-zero only for `inferno` effects), then each flame's XYZ deltas
   chained from the effect's quantized position. A u16 smoke run count follows.
   `0xffff` indicates unavailable occupancy and `0xfffe` reuses the last
@@ -104,8 +107,9 @@ are accepted across a stream.
   optional u16 carrier index.
 
 Player indices and projectile identities cannot repeat within one frame. Boolean
-fields accept only 0 or 1. Projectile flags are active=1, masks-vision=2, effect=4;
-without effect the phase is flying. Radius NaN means null; finite radii are 0–4096.
+fields accept only 0 or 1. Projectile flag bits 0–3 mean active, masks vision,
+effect phase, and smoke RGB. Without bit 2 the phase is flying. Only smoke
+effects may have bit 3 set. Radius NaN means null; finite radii are 0–4096.
 
 Coordinates are rounded to 1/16 Source unit, then encoded as zigzag unsigned
 varints of the difference from the previous quantized coordinate. Each roster
@@ -130,7 +134,7 @@ For an isolated JSON and MessagePack comparison on the same replay artifact,
 run `cargo test --release -p vibe-cs-demo-worker compare_real_replay_worker_encodings -- --ignored --nocapture`
 with `VIBE_WORKER_BENCH_REPLAY` set to the output of `replay_probe`.
 
-The runtime cache key includes the `replay-cache-v7` salt and source/analysis identity.
+The runtime cache key includes the `replay-cache-v8` salt and source/analysis identity.
 The disk cache streams bounded MessagePack and retains the 512 MiB total eviction budget.
 The worker and disk cache share the same typed `frames` representation. It has
 `smoke_shapes` and `inventories` tables plus a `samples` array. Smoke effects
@@ -140,7 +144,7 @@ empty grid. An absent reference represents unavailable data.
 
 Replay and highlight preview share one presentation interpolation function:
 linear XYZ and crouch amount, shortest-path angles, preceding-sample discrete state
-(including looks, motion flags, inferno flames and smoke occupancy), no interpolation
+(including looks, motion flags, inferno flames, smoke occupancy and smoke color), no interpolation
 across respawns, death, teleports or large sample gaps. Effects expire at their
 recorded lifetime even when the next frame is unavailable. A shared elapsed-time
 clock retains fractional ticks and requests presentation updates about every 32 ms;
@@ -148,16 +152,16 @@ published URL positions and editing boundaries remain integer ticks.
 
 ## Verification
 
-The committed synthetic `apps/web/src/data/test/fixtures/replay-v4.bin` is written
-by the production Rust encoder (`export_v4_browser_fixture` with `VIBE_ARPL_FIXTURE`).
+The committed synthetic `apps/web/src/data/test/fixtures/replay-v5.bin` is written
+by the production Rust encoder (`export_v5_browser_fixture` with `VIBE_ARPL_FIXTURE`).
 It covers negative/delta coordinates, pitch, wraparound yaw, input masks, both
 sides, a null agent and side, painted and unpainted weapons, partial crouch,
-flights, effects, inferno flames and planted bomb state. Browser tests
+flights, effects, smoke RGB and occupancy, inferno flames and planted bomb state. Browser tests
 read it and reject every truncated prefix, old versions, corruption and bad bounds.
 
 Real files stay under ignored `artifacts/simple-3d/`. Opt-in tests use
-`VIBE_REPLAY_V4_BIN` for browser decoding and `VIBE_DENSE_REPLAY_JSON`,
-`VIBE_DENSE_REPLAY_BINARY` for `export_real_v4_for_browser`.
+`VIBE_REPLAY_V5_BIN` for browser decoding and `VIBE_DENSE_REPLAY_JSON`,
+`VIBE_DENSE_REPLAY_BINARY` for `export_real_v5_for_browser`.
 `crates/demo/examples/replay_probe.rs` runs production extraction from a Demo and
 normalized analysis JSON (created when absent) and prints side/agent per half,
 active (item, kit) pairs, a sampled crouch transition and one inferno's flames. Runtime's `real_major_m1_whole_replay_is_dense_and_reuses_its_cache`

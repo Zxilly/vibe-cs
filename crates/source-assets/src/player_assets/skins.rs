@@ -32,7 +32,7 @@ mod tests;
 
 use std::collections::BTreeMap;
 
-use composite::{Inputs, Recipe, mip_chain};
+use composite::{Inputs, Recipe, Style, mip_chain};
 use rayon::prelude::*;
 use recipe::{Composite, applies, attribute_names, material_params, string_attribute};
 use texture::Image;
@@ -158,6 +158,9 @@ fn procedures(source: &impl Source, path: &str, found: &mut Vec<Kv3Value>) -> Re
     Ok(true)
 }
 
+/// Where every knife's model and materials live.
+const KNIFE_MODELS: &str = "weapons/models/knife/";
+
 fn bake(
     source: &impl Source,
     material_path: &str,
@@ -172,6 +175,12 @@ fn bake(
     let Some(recipe) = Recipe::read(&params)? else {
         return Ok(None);
     };
+    // The airbrushed projection matches the guns' icons but runs along the
+    // wrong axis on knives (a Karambit Fade comes out gold and blue): a plain
+    // knife is better than a wrong fade.
+    if recipe.style == Style::AnodizedAirbrushed && material_path.starts_with(KNIFE_MODELS) {
+        return Ok(None);
+    }
     let inputs = load(source, &recipe, edge)?;
     let wear = wear.max(kit.wear_remap_min).min(kit.wear_remap_max);
     let top = recipe.composite(&inputs, wear, edge);

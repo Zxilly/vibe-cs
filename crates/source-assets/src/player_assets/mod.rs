@@ -34,7 +34,7 @@ use skins::{PaintBake, PaintKit, bake_paint};
 /// different bytes of that kind.
 pub const PLAYER_KIT_REVISION: u32 = 1;
 pub const AGENT_REVISION: u32 = 2;
-pub const WEAPON_REVISION: u32 = 3;
+pub const WEAPON_REVISION: u32 = 4;
 /// No player asset is larger.
 pub const PLAYER_ASSET_MAX_BYTES: usize = 64 * 1024 * 1024;
 

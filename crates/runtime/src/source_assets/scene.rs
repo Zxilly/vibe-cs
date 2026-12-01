@@ -276,7 +276,7 @@ mod tests {
         assert!(scene.entry.path.exists(), "a VMAP publication retired it");
 
         // Publishing a scene again retires older scenes only.
-        let obsolete = scene.entry.map_dir.join(format!("{}.vmsc", "a".repeat(64)));
+        let obsolete = scene.entry.dir.join(format!("{}.vmsc", "a".repeat(64)));
         fs::write(&obsolete, b"old scene").unwrap();
         fs::remove_file(&scene.entry.path).unwrap();
         scene.load_with(built).unwrap();
@@ -286,7 +286,7 @@ mod tests {
             "a scene publication retired it"
         );
 
-        let unrelated = scene.entry.map_dir.join("user-note.txt");
+        let unrelated = scene.entry.dir.join("user-note.txt");
         fs::write(&unrelated, b"keep").unwrap();
         assert_eq!(
             cache_contents(&cache, false).unwrap(),
@@ -312,10 +312,7 @@ mod tests {
         let source = SceneSource::open(&store, &cache, "de_fixture").unwrap();
         source.load_with(built).unwrap();
         // Stands in for a file that a publication beside the summary is retiring.
-        let blocked = source
-            .entry
-            .map_dir
-            .join(format!("{}.vmsc", "b".repeat(64)));
+        let blocked = source.entry.dir.join(format!("{}.vmsc", "b".repeat(64)));
         fs::create_dir(&blocked).unwrap();
 
         assert_eq!(cache_contents(&cache, false).unwrap().files, 1);

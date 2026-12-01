@@ -329,13 +329,19 @@ export const qk = {
   },
 
   /**
-   * The textured map scenes of the 3D preview. Not under `config`: one is up to
-   * 384 MiB, and saving the configuration must not move it again. Clearing the
-   * map cache invalidates `scenes()`.
+   * The textured map scenes and the player assets of the 3D preview. Not under
+   * `config`: a scene is up to 384 MiB, and saving the configuration must not
+   * move it again. Clearing the map cache invalidates `scenes()` and
+   * `playerAssets()`.
    */
   maps: {
     scenes: () => [QUERY_NAMESPACE.maps, 'scene'] as const,
     scene: (map: string) => [QUERY_NAMESPACE.maps, 'scene', map] as const,
+    playerAssets: () => [QUERY_NAMESPACE.maps, 'player-asset'] as const,
+    playerKit: () => [QUERY_NAMESPACE.maps, 'player-asset', 'kit'] as const,
+    agent: (character: number) => [QUERY_NAMESPACE.maps, 'player-asset', 'agent', character] as const,
+    /** `weapon` is `weaponAssetKey` of `data/playerAssets`. */
+    weapon: (weapon: string) => [QUERY_NAMESPACE.maps, 'player-asset', 'weapon', weapon] as const,
   },
 
   /** Reserved for phase 3e (§4.5). No hooks yet — the model is not settled. */

@@ -7,7 +7,8 @@ use std::{
 use async_trait::async_trait;
 use tokio::sync::{Mutex, RwLock};
 use vibe_cs_application::{
-    MapGeometryCacheSummary, RadarImageData, RadarOverviewData, RadarTransformData, SourceAssetPort,
+    MapGeometryCacheSummary, PlayerAssetRequest, RadarImageData, RadarOverviewData,
+    RadarTransformData, SourceAssetPort,
 };
 use vibe_cs_domain::DomainError;
 use vibe_cs_integrations::discover_paths;
@@ -26,6 +27,7 @@ struct CachedCameraGeometry {
 
 mod cache;
 mod geometry;
+mod players;
 mod scene;
 
 #[derive(Debug, Default)]
@@ -42,12 +44,13 @@ pub struct RuntimeSourceAssetPort {
     storage: vibe_cs_storage::Storage,
     cache: Arc<RwLock<AssetStoreCache>>,
     radar_generation: Arc<Mutex<()>>,
-    /// Holds the `.vmap` and `.vmsc` files of every map.
+    /// Holds the `.vmap` and `.vmsc` files of every map and the player assets.
     map_cache_root: PathBuf,
     geometry_generation: Arc<Mutex<()>>,
-    /// Apart from the geometry lock: a first scene build takes tens of seconds,
-    /// which camera queries must not wait out.
-    scene_generation: Arc<Mutex<()>>,
+    /// Scene and player asset builds, one at a time. Apart from the geometry
+    /// lock: a first scene build takes tens of seconds, which camera queries
+    /// must not wait out.
+    build_generation: Arc<Mutex<()>>,
     camera_geometry: Arc<Mutex<Option<CachedCameraGeometry>>>,
 }
 
@@ -60,7 +63,7 @@ impl RuntimeSourceAssetPort {
             radar_generation: Arc::new(Mutex::new(())),
             map_cache_root,
             geometry_generation: Arc::new(Mutex::new(())),
-            scene_generation: Arc::new(Mutex::new(())),
+            build_generation: Arc::new(Mutex::new(())),
             camera_geometry: Arc::new(Mutex::new(None)),
         }
     }
@@ -205,7 +208,7 @@ impl RuntimeSourceAssetPort {
 impl SourceAssetPort for RuntimeSourceAssetPort {
     async fn map_scene(&self, map_name: String) -> Result<Vec<u8>, DomainError> {
         // Builds queue: one can use several hundred MiB.
-        let generation = Arc::clone(&self.scene_generation).lock_owned().await;
+        let generation = Arc::clone(&self.build_generation).lock_owned().await;
         let store = self.asset_store().await?;
         let root = self.map_cache_root.clone();
         tokio::task::spawn_blocking(move || {
@@ -215,6 +218,19 @@ impl SourceAssetPort for RuntimeSourceAssetPort {
         })
         .await
         .map_err(|error| DomainError::Internal(format!("map scene task failed: {error}")))?
+    }
+
+    async fn player_asset(&self, request: PlayerAssetRequest) -> Result<Vec<u8>, DomainError> {
+        // Behind the scene builds: both read the same package at full tilt.
+        let generation = Arc::clone(&self.build_generation).lock_owned().await;
+        let store = self.asset_store().await?;
+        let root = self.map_cache_root.clone();
+        tokio::task::spawn_blocking(move || {
+            let _generation = generation;
+            players::PlayerSource::open(&store, &root, request)?.load()
+        })
+        .await
+        .map_err(|error| DomainError::Internal(format!("player asset task failed: {error}")))?
     }
 
     async fn map_geometry_cache(&self) -> Result<MapGeometryCacheSummary, DomainError> {
@@ -227,9 +243,9 @@ impl SourceAssetPort for RuntimeSourceAssetPort {
     }
 
     async fn clear_map_geometry_cache(&self) -> Result<(), DomainError> {
-        // Scene first: waiting out a scene build while holding the geometry lock
+        // Builds first: waiting out a scene build while holding the geometry lock
         // would stall camera queries just as long.
-        let scene = Arc::clone(&self.scene_generation).lock_owned().await;
+        let scene = Arc::clone(&self.build_generation).lock_owned().await;
         let geometry = Arc::clone(&self.geometry_generation).lock_owned().await;
         *self.camera_geometry.lock().await = None;
         let root = self.map_cache_root.clone();
@@ -504,7 +520,7 @@ mod tests {
 
         let (_root, _, port) = map_port().await;
         // Stands for a build in progress.
-        let building = Arc::clone(&port.scene_generation).lock_owned().await;
+        let building = Arc::clone(&port.build_generation).lock_owned().await;
         let clearing = tokio::spawn({
             let port = Arc::clone(&port);
             async move { port.clear_map_geometry_cache().await }
@@ -525,6 +541,56 @@ mod tests {
 
         drop(building);
         clearing.await.unwrap().unwrap();
+        assert_eq!(
+            port.map_geometry_cache().await.unwrap(),
+            MapGeometryCacheSummary::default()
+        );
+    }
+
+    #[tokio::test]
+    async fn player_assets_queue_behind_builds_and_are_counted_and_cleared() {
+        use std::time::Duration;
+        use tokio::time::timeout;
+
+        const KIT: &[u8] = include_bytes!("../../source-assets/tests/fixtures/player_kit.vpkt");
+        let (root, _, port) = map_port().await;
+        // The fixture installation has no game package.
+        assert!(matches!(
+            port.player_asset(PlayerAssetRequest::Kit).await,
+            Err(DomainError::DependencyUnavailable(_))
+        ));
+        fs::write(root.path().join("game/csgo/pak01_dir.vpk"), b"package").unwrap();
+        let store = port.asset_store().await.unwrap();
+        let cache = root.path().join("cache");
+        players::PlayerSource::open(&store, &cache, PlayerAssetRequest::Kit)
+            .unwrap()
+            .entry
+            .publish(KIT)
+            .unwrap();
+
+        let building = Arc::clone(&port.build_generation).lock_owned().await;
+        assert!(
+            timeout(
+                Duration::from_millis(200),
+                port.player_asset(PlayerAssetRequest::Kit)
+            )
+            .await
+            .is_err(),
+            "a player asset was served beside a build"
+        );
+        drop(building);
+        assert_eq!(
+            port.player_asset(PlayerAssetRequest::Kit).await.unwrap(),
+            KIT
+        );
+        assert_eq!(
+            port.map_geometry_cache().await.unwrap(),
+            MapGeometryCacheSummary {
+                files: 1,
+                bytes: KIT.len() as u64
+            }
+        );
+        port.clear_map_geometry_cache().await.unwrap();
         assert_eq!(
             port.map_geometry_cache().await.unwrap(),
             MapGeometryCacheSummary::default()
@@ -712,5 +778,63 @@ mod tests {
              {camera_ready:?} (scene still building: {scene_still_building}), cache hit {cache_hit:?}",
             bytes.len()
         );
+    }
+
+    /// Set `VIBE_CS2_INSTALL` to a real `cs2.exe`.
+    #[tokio::test]
+    #[ignore = "requires VIBE_CS2_INSTALL naming the cs2.exe of a real installation"]
+    async fn real_player_assets_build_once_and_then_come_from_the_cache() {
+        use std::time::Instant;
+
+        use vibe_cs_source_assets::{validate_agent, validate_player_kit, validate_weapon};
+
+        let executable = std::env::var("VIBE_CS2_INSTALL").expect("VIBE_CS2_INSTALL");
+        let root = tempdir().unwrap();
+        let storage = vibe_cs_storage::Storage::open_in_memory().await.unwrap();
+        storage
+            .put_config(AppConfig {
+                cs2_path: executable,
+                ..AppConfig::default()
+            })
+            .await
+            .unwrap();
+        let port = RuntimeSourceAssetPort::new(storage, root.path().join("map-geometry"));
+        port.asset_store().await.unwrap();
+        let requests = [
+            ("kit", PlayerAssetRequest::Kit),
+            ("SAS 5037", PlayerAssetRequest::Agent { character: 5037 }),
+            (
+                "Phoenix 5036",
+                PlayerAssetRequest::Agent { character: 5036 },
+            ),
+            (
+                "AK-47 7",
+                PlayerAssetRequest::Weapon {
+                    item: 7,
+                    paint: None,
+                },
+            ),
+        ];
+        for (name, request) in requests {
+            let started = Instant::now();
+            let cold = port.player_asset(request).await.unwrap();
+            let cold_time = started.elapsed();
+            let started = Instant::now();
+            let cached = port.player_asset(request).await.unwrap();
+            let cached_time = started.elapsed();
+            assert!(cold == cached, "{name}: the cache hit differs");
+            match request {
+                PlayerAssetRequest::Kit => validate_player_kit(&cold),
+                PlayerAssetRequest::Agent { .. } => validate_agent(&cold),
+                PlayerAssetRequest::Weapon { .. } => validate_weapon(&cold),
+            }
+            .unwrap();
+            eprintln!(
+                "real {name}: {} bytes, cold {cold_time:?}, cached {cached_time:?}",
+                cold.len()
+            );
+        }
+        let summary = port.map_geometry_cache().await.unwrap();
+        eprintln!("cache: {} files, {} bytes", summary.files, summary.bytes);
     }
 }

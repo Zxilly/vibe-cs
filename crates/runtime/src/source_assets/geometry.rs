@@ -175,12 +175,9 @@ mod tests {
         );
         let source = GeometrySource::open(&store, &cache, "de_fixture").unwrap();
         let bytes = source.load().unwrap();
-        let unrelated = source.entry.map_dir.join("user-note.txt");
+        let unrelated = source.entry.dir.join("user-note.txt");
         fs::write(&unrelated, b"keep").unwrap();
-        let obsolete = source
-            .entry
-            .map_dir
-            .join(format!("{}.vmap", "a".repeat(64)));
+        let obsolete = source.entry.dir.join(format!("{}.vmap", "a".repeat(64)));
         fs::write(&obsolete, b"old cache").unwrap();
         assert_eq!(
             cache_contents(&cache, false).unwrap(),

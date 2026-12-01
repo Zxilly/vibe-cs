@@ -8,10 +8,15 @@ use axum::{
     response::{IntoResponse, Response},
     routing::get,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-use crate::{ApiError, ApiResult, AppState, MapGeometryCacheSummary, RadarOverviewData};
+use crate::{
+    ApiError, ApiResult, AppState, MapGeometryCacheSummary, PlayerAssetRequest, RadarOverviewData,
+    WeaponPaint, extract::ApiQuery,
+};
+
+const PLAYER_ASSET: &str = "application/vnd.vibe-cs.player-asset";
 
 pub(crate) fn router() -> Router<AppState> {
     Router::new()
@@ -22,6 +27,9 @@ pub(crate) fn router() -> Router<AppState> {
             get(map_geometry_cache).delete(clear_map_geometry_cache),
         )
         .route("/api/source-assets/map-scene/{map_name}", get(map_scene))
+        .route("/api/source-assets/player-kit", get(player_kit))
+        .route("/api/source-assets/agents/{character}", get(agent))
+        .route("/api/source-assets/weapons/{item}", get(weapon))
         .route("/api/source-assets/hud-icons", get(hud_icons))
 }
 
@@ -45,21 +53,75 @@ async fn map_scene(
     Path(map_name): Path<String>,
 ) -> ApiResult<Response> {
     let scene = state.source_assets.map_scene(map_name).await?;
-    let mut response = Body::from(scene).into_response();
-    response.headers_mut().insert(
-        header::CONTENT_TYPE,
-        HeaderValue::from_static("application/vnd.vibe-cs.map-scene"),
-    );
+    Ok(artifact(scene, "application/vnd.vibe-cs.map-scene"))
+}
+
+async fn player_kit(State(state): State<AppState>) -> ApiResult<Response> {
+    player_asset(&state, PlayerAssetRequest::Kit).await
+}
+
+async fn agent(
+    State(state): State<AppState>,
+    Path(character): Path<String>,
+) -> ApiResult<Response> {
+    let character = item_definition(&character)?;
+    player_asset(&state, PlayerAssetRequest::Agent { character }).await
+}
+
+/// `kit` omitted or 0 asks for the weapon unskinned, whatever `seed` and
+/// `wear` say; any other kit needs both.
+#[derive(Debug, Deserialize)]
+struct WeaponQuery {
+    kit: Option<u32>,
+    seed: Option<u32>,
+    wear: Option<f32>,
+}
+
+async fn weapon(
+    State(state): State<AppState>,
+    Path(item): Path<String>,
+    ApiQuery(query): ApiQuery<WeaponQuery>,
+) -> ApiResult<Response> {
+    let item = item_definition(&item)?;
+    let paint = match query.kit.and_then(std::num::NonZeroU32::new) {
+        None => None,
+        Some(kit) => {
+            let (Some(seed), Some(wear)) = (query.seed, query.wear) else {
+                return Err(ApiError::invalid("a paint kit needs a seed and a wear"));
+            };
+            Some(
+                WeaponPaint::new(kit, seed, wear)
+                    .ok_or_else(|| ApiError::invalid("wear must lie between 0 and 1"))?,
+            )
+        }
+    };
+    player_asset(&state, PlayerAssetRequest::Weapon { item, paint }).await
+}
+
+fn item_definition(value: &str) -> ApiResult<u16> {
+    value
+        .parse()
+        .map_err(|_| ApiError::invalid("an item definition index is a number below 65536"))
+}
+
+async fn player_asset(state: &AppState, request: PlayerAssetRequest) -> ApiResult<Response> {
+    let bytes = state.source_assets.player_asset(request).await?;
+    Ok(artifact(bytes, PLAYER_ASSET))
+}
+
+/// A generated binary artifact.
+fn artifact(bytes: Vec<u8>, content_type: &'static str) -> Response {
+    let mut response = Body::from(bytes).into_response();
+    let headers = response.headers_mut();
+    headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
     // The source package fingerprint is checked on every request. A browser's
-    // day-long cache must not hide a CS2 map update or a cache cleanup.
-    response
-        .headers_mut()
-        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    response.headers_mut().insert(
+    // day-long cache must not hide a CS2 update or a cache cleanup.
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    headers.insert(
         header::X_CONTENT_TYPE_OPTIONS,
         HeaderValue::from_static("nosniff"),
     );
-    Ok(response)
+    response
 }
 
 /// The radar overview transform published by `/api/maps/{map}/radar/metadata`.
@@ -182,6 +244,13 @@ mod tests {
                 return Err(DomainError::DependencyUnavailable("map scene".to_owned()));
             }
             Ok(b"VMSCfixture".to_vec())
+        }
+        /// Echoes the request, or stands for an installation without that agent.
+        async fn player_asset(&self, request: PlayerAssetRequest) -> Result<Vec<u8>, DomainError> {
+            if request == (PlayerAssetRequest::Agent { character: 1 }) {
+                return Err(DomainError::DependencyUnavailable("agent".to_owned()));
+            }
+            Ok(format!("{request:?}").into_bytes())
         }
         async fn map_geometry_cache(&self) -> Result<MapGeometryCacheSummary, DomainError> {
             Ok(MapGeometryCacheSummary {
@@ -350,5 +419,73 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    }
+
+    #[tokio::test]
+    async fn player_routes_validate_their_parameters_and_carry_the_artifact() {
+        use std::num::NonZeroU32;
+
+        use axum::http::Request;
+        use tower::ServiceExt;
+        let (_directory, state) = test_state().await;
+        let app = router().with_state(state);
+        let get = |uri: &str| {
+            app.clone().oneshot(
+                Request::builder()
+                    .uri(format!("/api/source-assets/{uri}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+        };
+        let painted = |kit, seed, wear| PlayerAssetRequest::Weapon {
+            item: 7,
+            paint: Some(WeaponPaint::new(NonZeroU32::new(kit).unwrap(), seed, wear).unwrap()),
+        };
+        let unskinned = PlayerAssetRequest::Weapon {
+            item: 7,
+            paint: None,
+        };
+        for (uri, request) in [
+            ("player-kit", PlayerAssetRequest::Kit),
+            ("agents/5037", PlayerAssetRequest::Agent { character: 5037 }),
+            ("weapons/7", unskinned),
+            ("weapons/7?kit=0&seed=3&wear=0.5", unskinned),
+            (
+                "weapons/7?kit=44&seed=661&wear=0.1549",
+                painted(44, 661, 0.15),
+            ),
+            ("weapons/7?kit=44&seed=0&wear=1", painted(44, 0, 1.0)),
+        ] {
+            let response = get(uri).await.unwrap();
+            assert_eq!(response.status(), StatusCode::OK, "{uri}");
+            assert_eq!(response.headers()[header::CONTENT_TYPE], PLAYER_ASSET);
+            assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+            assert_eq!(
+                response.headers()[header::X_CONTENT_TYPE_OPTIONS],
+                "nosniff"
+            );
+            assert_eq!(
+                to_bytes(response.into_body(), 256).await.unwrap(),
+                format!("{request:?}").as_bytes(),
+                "{uri}"
+            );
+        }
+        for uri in [
+            "agents/x",
+            "agents/65536",
+            "agents/-1",
+            "weapons/7?kit=44",
+            "weapons/7?kit=44&seed=1",
+            "weapons/7?kit=44&seed=1&wear=1.01",
+            "weapons/7?kit=44&seed=1&wear=-0.1",
+            "weapons/7?kit=44&seed=1&wear=NaN",
+            "weapons/7?kit=44&seed=1&wear=inf",
+            "weapons/7?kit=-1",
+        ] {
+            let response = get(uri).await.unwrap();
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{uri}");
+        }
+        let response = get("agents/1").await.unwrap();
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
     }
 }

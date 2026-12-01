@@ -599,15 +599,66 @@ pub struct MapGeometryCacheSummary {
     pub bytes: u64,
 }
 
+/// One player artifact of the 3D preview, built from the installed game.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PlayerAssetRequest {
+    /// The `VPKT` skeleton, clips and weapon table, one per installation.
+    Kit,
+    /// The `VSKM` agent of a character item definition.
+    Agent { character: u16 },
+    /// The `VSKM` weapon of an item definition, unskinned without a paint.
+    Weapon {
+        item: u16,
+        paint: Option<WeaponPaint>,
+    },
+}
+
+/// A weapon skin: paint kit, pattern seed and wear in hundredths, the precision
+/// the skin is drawn at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct WeaponPaint {
+    pub kit: std::num::NonZeroU32,
+    pub seed: u32,
+    wear_hundredths: u8,
+}
+
+impl WeaponPaint {
+    /// `None` unless `wear` lies in `0..=1`.
+    #[must_use]
+    pub fn new(kit: std::num::NonZeroU32, seed: u32, wear: f32) -> Option<Self> {
+        (0.0..=1.0).contains(&wear).then(|| Self {
+            kit,
+            seed,
+            // In range: at most 100.
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            wear_hundredths: (wear * 100.0).round() as u8,
+        })
+    }
+
+    /// `0..=100`.
+    #[must_use]
+    pub const fn wear_hundredths(self) -> u8 {
+        self.wear_hundredths
+    }
+
+    #[must_use]
+    pub fn wear(self) -> f32 {
+        f32::from(self.wear_hundredths) / 100.0
+    }
+}
+
 #[async_trait]
 pub trait SourceAssetPort: Send + Sync + std::fmt::Debug {
     async fn radar_overview(&self, map_name: String) -> Result<RadarOverviewData, DomainError>;
     /// The textured scene of a map as one `VMSC` artifact. A first call for a
     /// map may take tens of seconds.
     async fn map_scene(&self, map_name: String) -> Result<Vec<u8>, DomainError>;
+    /// One validated player artifact. A first call may take seconds, and waits
+    /// out a map scene build in progress.
+    async fn player_asset(&self, request: PlayerAssetRequest) -> Result<Vec<u8>, DomainError>;
     /// The game's own HUD icons as SVG text, keyed `group/name`.
     async fn hud_icons(&self) -> Result<BTreeMap<String, String>, DomainError>;
-    /// Every generated map file, scenes and collision geometry alike.
+    /// Every generated file: scenes, collision geometry and player assets.
     async fn map_geometry_cache(&self) -> Result<MapGeometryCacheSummary, DomainError>;
     async fn clear_map_geometry_cache(&self) -> Result<(), DomainError>;
 }
@@ -626,6 +677,12 @@ impl SourceAssetPort for DisabledSourceAssetPort {
     async fn map_scene(&self, _map_name: String) -> Result<Vec<u8>, DomainError> {
         Err(DomainError::DependencyUnavailable(
             "local map scene".to_owned(),
+        ))
+    }
+
+    async fn player_asset(&self, _request: PlayerAssetRequest) -> Result<Vec<u8>, DomainError> {
+        Err(DomainError::DependencyUnavailable(
+            "local player assets".to_owned(),
         ))
     }
 

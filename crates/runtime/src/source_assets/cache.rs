@@ -1,6 +1,7 @@
-//! The generated files of a map, `<cache root>/<map>/<sha256 key>.<extension>`.
-//! Every kind is read, published and retired the same way; each one only touches
-//! its own extension.
+//! The generated files of the 3D preview, `<cache root>/<subject>/<sha256
+//! key>.<extension>`, where the subject is a map or the
+//! [player assets](super::players). Every kind is read, published and retired the
+//! same way; each one only touches its own extension.
 
 use std::{
     ffi::OsStr,
@@ -25,21 +26,40 @@ pub(super) struct ArtifactKind {
     pub extension: &'static str,
     /// Larger files are not this application's output and are regenerated.
     pub max_bytes: u64,
+    /// A subject holds one artifact of this kind, so publishing one retires the
+    /// others. Otherwise each key is its own artifact and stays until cleared.
+    pub one_per_subject: bool,
 }
 
 /// Collision geometry for camera diagnostics.
 pub(super) const GEOMETRY: ArtifactKind = ArtifactKind {
     extension: "vmap",
     max_bytes: 128 * 1024 * 1024,
+    one_per_subject: true,
 };
 
 /// The textured scene the 3D preview draws.
 pub(super) const SCENE: ArtifactKind = ArtifactKind {
     extension: "vmsc",
     max_bytes: vibe_cs_source_assets::MAP_SCENE_MAX_BYTES as u64,
+    one_per_subject: true,
 };
 
-const KINDS: [&ArtifactKind; 2] = [&GEOMETRY, &SCENE];
+/// Skeleton, clips and weapon table, one per installation.
+pub(super) const PLAYER_KIT: ArtifactKind = ArtifactKind {
+    extension: "vpkt",
+    max_bytes: vibe_cs_source_assets::PLAYER_ASSET_MAX_BYTES as u64,
+    one_per_subject: true,
+};
+
+/// Agents and weapons, one per request.
+pub(super) const PLAYER_MODEL: ArtifactKind = ArtifactKind {
+    extension: "vskm",
+    max_bytes: vibe_cs_source_assets::PLAYER_ASSET_MAX_BYTES as u64,
+    one_per_subject: false,
+};
+
+const KINDS: [&ArtifactKind; 4] = [&GEOMETRY, &SCENE, &PLAYER_KIT, &PLAYER_MODEL];
 
 fn io_error(context: &str, error: impl std::fmt::Display) -> DomainError {
     DomainError::DependencyUnavailable(format!("{context}: {error}"))
@@ -65,33 +85,33 @@ pub(super) fn hash_package(hash: &mut Sha256, path: &Path) -> Result<(), DomainE
     Ok(())
 }
 
-/// Where the artifact of one kind, map and source fingerprint lives.
+/// Where the artifact of one kind, subject and source fingerprint lives.
 #[derive(Debug)]
 pub(super) struct CacheEntry {
     kind: &'static ArtifactKind,
     pub key: String,
-    pub map_dir: PathBuf,
+    pub dir: PathBuf,
     pub path: PathBuf,
     directory: Dir,
 }
 
 impl CacheEntry {
-    /// `map_name` must already be validated as a package name: it becomes a
-    /// directory below `root`.
+    /// `subject` must already be validated, as a map's package name or a fixed
+    /// name: it becomes a directory below `root`.
     pub(super) fn open(
         root: &Path,
-        map_name: &str,
+        subject: &str,
         kind: &'static ArtifactKind,
         key: String,
     ) -> Result<Self, DomainError> {
         let (root, root_directory) = initialize_cache_directory(root)?;
-        match root_directory.create_dir(map_name) {
+        match root_directory.create_dir(subject) {
             Ok(()) => {}
             Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
             Err(error) => return Err(io_error("create map cache directory", error)),
         }
         let metadata = root_directory
-            .symlink_metadata(map_name)
+            .symlink_metadata(subject)
             .map_err(|error| io_error("inspect map cache directory", error))?;
         if !metadata.is_dir() || metadata.is_symlink() || capability_metadata_is_reparse(&metadata)
         {
@@ -100,15 +120,15 @@ impl CacheEntry {
             ));
         }
         let directory = root_directory
-            .open_dir(map_name)
+            .open_dir(subject)
             .map_err(|error| io_error("open map cache directory", error))?;
-        let map_dir = root.join(map_name);
-        ensure_cache_directory_mapping(&directory, &map_dir)?;
-        let path = map_dir.join(format!("{key}.{}", kind.extension));
+        let dir = root.join(subject);
+        ensure_cache_directory_mapping(&directory, &dir)?;
+        let path = dir.join(format!("{key}.{}", kind.extension));
         Ok(Self {
             kind,
             key,
-            map_dir,
+            dir,
             path,
             directory,
         })
@@ -119,7 +139,7 @@ impl CacheEntry {
         &self,
         valid: impl FnOnce(&[u8]) -> bool,
     ) -> Result<Option<Vec<u8>>, DomainError> {
-        ensure_cache_directory_mapping(&self.directory, &self.map_dir)?;
+        ensure_cache_directory_mapping(&self.directory, &self.dir)?;
         let (mut file, metadata) = match open_verified_plain_file(&self.directory, self.name()) {
             Ok(opened) => opened,
             Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
@@ -141,16 +161,20 @@ impl CacheEntry {
         Ok(Some(bytes))
     }
 
-    /// Publish atomically, then retire this map's older artifacts of the same
-    /// kind. The last good one survives until its replacement is in place.
+    /// Publish atomically, then retire the subject's older artifacts of the
+    /// same kind when it has [one](ArtifactKind::one_per_subject). The last good
+    /// one survives until its replacement is in place.
     pub(super) fn publish(&self, bytes: &[u8]) -> Result<(), DomainError> {
-        ensure_cache_directory_mapping(&self.directory, &self.map_dir)?;
+        ensure_cache_directory_mapping(&self.directory, &self.dir)?;
         write_atomic(
             &self.directory,
             &format!("{}.{}", self.key, self.kind.extension),
             &self.key,
             bytes,
         )?;
+        if !self.kind.one_per_subject {
+            return Ok(());
+        }
         if let Ok(entries) = self.directory.entries() {
             for entry in entries.take(256).flatten() {
                 let name = entry.file_name();
@@ -204,11 +228,11 @@ pub(super) fn cache_contents(
         {
             continue;
         }
-        let map_dir = directory
+        let dir = directory
             .open_dir(&name)
             .map_err(|error| io_error("open map cache directory", error))?;
-        ensure_cache_directory_mapping(&map_dir, &root.join(&name))?;
-        for file in map_dir
+        ensure_cache_directory_mapping(&dir, &root.join(&name))?;
+        for file in dir
             .entries()
             .map_err(|error| io_error("list map cache", error))?
         {
@@ -218,7 +242,7 @@ pub(super) fn cache_contents(
             if !KINDS.iter().any(|kind| managed_name(&name, kind)) {
                 continue;
             }
-            let (file, metadata) = match open_verified_plain_file(&map_dir, &name) {
+            let (file, metadata) = match open_verified_plain_file(&dir, &name) {
                 Ok(opened) => opened,
                 // A file being retired or replaced is not only "not found": Windows
                 // also denies access to it, or it is seen changing under the open.
@@ -226,7 +250,7 @@ pub(super) fn cache_contents(
                 Err(error) => return Err(io_error("inspect generated map cache", error)),
             };
             if clear {
-                remove_verified_file(&map_dir, &name, &file)
+                remove_verified_file(&dir, &name, &file)
                     .map_err(|error| io_error("clear generated map cache", error))?;
             } else {
                 summary.files += 1;

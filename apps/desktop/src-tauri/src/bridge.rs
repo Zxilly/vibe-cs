@@ -103,7 +103,7 @@ impl DesktopBridge {
                     .header(header::ORIGIN, "tauri://localhost")
                     .header(
                         header::ACCEPT,
-                        "application/vnd.vibe-cs.replay, application/vnd.vibe-cs.map-scene",
+                        "application/vnd.vibe-cs.replay, application/vnd.vibe-cs.map-scene, application/vnd.vibe-cs.player-asset",
                     )
                     .body(Body::empty())
                     .map_err(|error| DesktopCommandError::internal(error.to_string()))?,
@@ -626,7 +626,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn binary_bridge_asks_for_map_scenes_and_carries_one_of_the_largest_size() {
+    async fn binary_bridge_asks_for_scenes_and_players_and_carries_one_of_the_largest_size() {
         use std::sync::Arc;
 
         use axum::{Router, http::HeaderMap, http::header, routing::get};
@@ -648,7 +648,7 @@ mod tests {
         let accept = bridge.dispatch_binary("/accept").await.unwrap();
         assert_eq!(
             accept,
-            b"application/vnd.vibe-cs.replay, application/vnd.vibe-cs.map-scene"
+            b"application/vnd.vibe-cs.replay, application/vnd.vibe-cs.map-scene, application/vnd.vibe-cs.player-asset"
         );
         assert_eq!(
             bridge.dispatch_binary("/largest").await.unwrap().len(),

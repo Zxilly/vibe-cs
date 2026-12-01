@@ -15,6 +15,14 @@ describe('canonical query keys', () => {
     expect(isKeyPrefixOf(qk.maps.scenes(), qk.maps.scene('de_mirage'))).toBe(true);
   });
 
+  it('keeps every player asset below one prefix, apart from the scenes and the config', () => {
+    for (const key of [qk.maps.playerKit(), qk.maps.agent(5037), qk.maps.weapon('7')]) {
+      expect(isKeyPrefixOf(qk.maps.playerAssets(), key)).toBe(true);
+      expect(isKeyPrefixOf(qk.maps.scenes(), key)).toBe(false);
+      expect(isKeyPrefixOf(qk.config.all, key)).toBe(false);
+    }
+  });
+
   it('contains no retired Plan, Montage, or Editor namespace', () => {
     expect(Object.values(QUERY_NAMESPACE)).not.toContain('plans');
     expect(Object.values(QUERY_NAMESPACE)).not.toContain('montage');

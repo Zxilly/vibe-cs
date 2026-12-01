@@ -38,6 +38,7 @@ import { applyMockPatch, mockProject, revertMockChangeGroup } from './mockProjec
 import { mockReplayBinary } from './mockReplay';
 import { mockHudIcons } from './mockHudIcons';
 import { mockMapScene } from './mockMapScene';
+import { mockAgentModel, mockPlayerKit, mockWeaponModel } from './mockPlayerAssets';
 import { PREVIEW_DELIVERY_GATE } from './projectFixtures';
 import cameraFixture from './fixtures/camera-preview';
 import type {
@@ -1546,6 +1547,14 @@ export async function handleRoute(method: string, target: string, body: unknown)
   throw { status: missing.status, code: missing.code, message: missing.message };
 }
 
+/** The same box man for every agent and one box gun for every weapon, whatever the skin. */
+function mockPlayerAsset(path: string): ArrayBuffer | undefined {
+  if (path === '/source-assets/player-kit') return mockPlayerKit();
+  const agent = /^\/source-assets\/agents\/(\d+)$/u.exec(path)?.[1];
+  if (agent !== undefined) return mockAgentModel(Number(agent));
+  return /^\/source-assets\/weapons\/\d+(\?.*)?$/u.test(path) ? mockWeaponModel() : undefined;
+}
+
 /** The handful of Tauri commands that are not `desktop_call`. */
 export async function handleCommand(command: string, args: unknown): Promise<unknown> {
   switch (command) {
@@ -1560,6 +1569,11 @@ export async function handleCommand(command: string, args: unknown): Promise<unk
         const bytes = mockMapScene();
         GEOMETRY_CACHE.set(decodeURIComponent(map), bytes.byteLength);
         return bytes;
+      }
+      const player = typeof path === 'string' ? mockPlayerAsset(path) : undefined;
+      if (player !== undefined) {
+        GEOMETRY_CACHE.set(String(path), player.byteLength);
+        return player;
       }
       if (typeof path === 'string' && path === `/analysis-runs/${cameraFixture.preview.replay.producerRunId}/replay.bin`) {
         const preview = cameraFixture.preview;

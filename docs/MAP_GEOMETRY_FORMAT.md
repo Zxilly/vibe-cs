@@ -125,6 +125,38 @@ Settings expose only usage and one cleanup action. Cache inspection does not
 extract maps and does not wait for a generation in progress. VMAP and scene
 generation hold separate locks, so a scene build does not delay camera queries.
 Cleanup takes both, including when a requesting view closes during extraction;
-workers cannot publish old data after cleanup. Only generated `.vmap` and
-`.vmsc` files are removed, with directory junctions skipped and file identities
-verified.
+workers cannot publish old data after cleanup. Only generated `.vmap`,
+`.vmsc`, `.vpkt` and `.vskm` files are removed, with directory junctions skipped
+and file identities verified.
+
+## Player assets
+
+The 3D preview's players come from the same cache root, in
+`app-data/map-geometry/player-assets/`: one player kit `<key>.vpkt` (skeleton,
+clips and weapon table) and one `<key>.vskm` per agent and per weapon skin. The
+formats are documented in `crates/source-assets/src/player_assets/format.rs`. A
+key is a SHA-256 over the kind and its revision (`PLAYER_KIT_REVISION`,
+`AGENT_REVISION`, `WEAPON_REVISION`), the request (character; or item, paint
+kit, seed and wear in hundredths) and the path, length and modification time of
+`csgo/pak01_dir.vpk`, which every player asset and the item schema are read
+from. Publishing a kit retires older kits found beside it, as a scene does;
+agents and weapons each have keys of their own, so one never retires another,
+and those of an older game package stay on disk until the cache is cleared. Builds are serialized
+with scene builds under the same lock, so a request may wait out a scene build;
+a cold kit, agent or weapon takes about a second, a cached one tens of
+milliseconds.
+
+- `GET /api/source-assets/player-kit`
+- `GET /api/source-assets/agents/<character>`: a character item definition, as
+  in `m_nPawnCharacterDefIndex`.
+- `GET /api/source-assets/weapons/<item>?kit=&seed=&wear=`: `kit` omitted or 0
+  is the weapon unskinned, whatever `seed` and `wear` say; any other kit needs
+  both, with `wear` between 0 and 1. It is drawn at two decimals.
+
+Each answers a verified artifact of at most 64 MiB
+(`PLAYER_ASSET_MAX_BYTES`) as `application/vnd.vibe-cs.player-asset`, with
+`no-store` and `nosniff`. A malformed parameter answers 400. Without an
+installation, or when the installed content cannot give that asset, including
+an item that is no agent or weapon, it answers 503 `dependency_unavailable`.
+The web's `usePlayerAssets` treats a missing kit as "player models
+unavailable": no player can be posed without it.

@@ -1,6 +1,6 @@
 # Original fixtures
 
-Neither file contains any game resource. Both are intentionally small and can be
+No file here contains any game resource. All are intentionally small and can be
 committed; locally exported game maps must remain outside Git.
 
 ## `de_fixture.vpk`
@@ -30,5 +30,23 @@ Rewrite it after a deliberate change of the format:
 ```powershell
 $env:VIBE_WRITE_FIXTURE = '1'
 cargo test --locked -p vibe-cs-source-assets golden_fixture
+Remove-Item Env:VIBE_WRITE_FIXTURE
+```
+
+## `player_kit.vpkt`, `player_weapon.vskm`, `player_agent.vskm`
+
+Synthetic player assets in the `VPKT` version 1 and `VSKM` version 2 formats
+(`src/player_assets/format.rs`): a five-bone kit with the six class stances,
+one run clip, one weapon delta and two weapon entries; and a two-bone model of
+two quads, one with a BC1 texture, a tint, two sides and an alpha test at one
+quarter, one with a baked RGBA skin whose alpha is metalness, once as a weapon (with `attach`) and once as an agent.
+A Rust test asserts that the encoders reproduce them byte for byte; the web
+readers' tests read them.
+
+Rewrite them after a deliberate change of the formats:
+
+```powershell
+$env:VIBE_WRITE_FIXTURE = '1'
+cargo test --locked -p vibe-cs-source-assets player_fixtures
 Remove-Item Env:VIBE_WRITE_FIXTURE
 ```

@@ -433,6 +433,20 @@ fn tint(shader: &str, params: &Params<'_>, layered: bool) -> Result<[f32; 3]> {
     Ok(tint)
 }
 
+/// The linear multiplier of a model material's colour on an instance that is
+/// not tinted itself: `g_vColorTint`, unless `F_NOTINT` turns tinting off
+/// altogether. With an untinted (white) instance `g_flModelTintAmount` changes
+/// nothing (`mix(1, instance, amount) = 1`). Follows VRF `GetTintColorLinear`
+/// of `surface_base_vs.slang`.
+pub(crate) fn model_tint(data: &Kv3Value) -> Result<[f32; 3]> {
+    let params = Params(data);
+    if params.flag("F_NOTINT")? {
+        return Ok([1.0; 3]);
+    }
+    let name = data.field("m_shaderName")?.string()?;
+    tint(name.strip_suffix(".vfx").unwrap_or(name), &params, false)
+}
+
 pub(crate) fn srgb_to_linear(encoded: f32) -> f32 {
     if encoded <= 0.040_45 {
         encoded / 12.92

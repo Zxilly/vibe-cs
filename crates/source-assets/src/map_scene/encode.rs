@@ -5,15 +5,15 @@ use std::collections::{BTreeMap, HashMap};
 
 use super::{
     format::{
-        Alpha, Backdrop, Batch, Encoding, Level, MAX_BATCH_VERTICES, Manifest, Material, Mip,
-        PositionGrid, Sky, SkyCamera, Texture, Uvs, container, too_large,
+        Alpha, Backdrop, Batch, Encoding, FORMAT, Level, MAX_BATCH_VERTICES, Manifest, Material,
+        Mip, PositionGrid, Sky, SkyCamera, Texture, Uvs, container,
     },
     rebase::{Rebased, rebase, sampled},
     shading::{Blend, Lighting, Lightmap, Slot},
 };
 use crate::{
-    AlphaMode, BatchLight, MapRenderBatch, Result, SourceAssetError, SurfaceMaterial, VtexEncoding,
-    VtexMip, VtexMipChain, material::srgb_to_linear,
+    AlphaMode, BatchLight, MapRenderBatch, Result, SourceAssetError, SurfaceMaterial, VtexMip,
+    VtexMipChain, container::Section, material::srgb_to_linear,
 };
 
 const STEPS: f64 = 65_535.0;
@@ -97,8 +97,7 @@ pub(super) fn encode(
 ) -> Result<(Vec<u8>, Stats)> {
     let grid = position_grid(&scene.batches);
     let mut writer = Writer {
-        binary: Vec::with_capacity(estimate(&scene, &textures).min(limit)),
-        limit,
+        binary: Section::new(FORMAT, estimate(&scene, &textures), limit),
         source: textures,
         color_indices: HashMap::new(),
         mask_indices: HashMap::new(),
@@ -133,7 +132,7 @@ pub(super) fn encode(
         manifest.batches.len() + manifest.sky.as_ref().map_or(0, |sky| sky.batches.len());
     stats.materials = manifest.materials.len();
     stats.textures = manifest.textures.len();
-    Ok((container(&manifest, binary, limit)?, stats))
+    Ok((container(&manifest, binary.bytes, limit)?, stats))
 }
 
 /// Roughly the binary size, to allocate it once.
@@ -340,8 +339,7 @@ struct Written {
 }
 
 struct Writer {
-    binary: Vec<u8>,
-    limit: usize,
+    binary: Section,
     source: Textures,
     /// Shared textures are stored once. A name may be read both ways.
     color_indices: HashMap<String, usize>,
@@ -353,13 +351,7 @@ struct Writer {
 impl Writer {
     /// Append one view, keeping the next one aligned.
     fn view(&mut self, bytes: impl IntoIterator<Item = u8>) -> Result<usize> {
-        let offset = self.binary.len();
-        self.binary.extend(bytes);
-        self.binary.resize(self.binary.len().next_multiple_of(4), 0);
-        if self.binary.len() > self.limit {
-            return Err(too_large(self.binary.len(), self.limit));
-        }
-        Ok(offset)
+        self.binary.view(bytes)
     }
 
     fn texture(&mut self, encoding: Encoding, mips: Vec<VtexMip>) -> Result<usize> {
@@ -389,13 +381,7 @@ impl Writer {
             .colors
             .remove(name)
             .ok_or_else(|| SourceAssetError::EntryNotFound(name.to_owned()))?;
-        let encoding = match chain.encoding {
-            VtexEncoding::Bc1 => Encoding::Bc1,
-            VtexEncoding::Bc3 => Encoding::Bc3,
-            VtexEncoding::Bc7 => Encoding::Bc7,
-            VtexEncoding::Rgba8 => Encoding::Rgba8,
-        };
-        let index = self.texture(encoding, chain.mips)?;
+        let index = self.texture(Encoding::of_colour(chain.encoding), chain.mips)?;
         self.color_indices.insert(name.to_owned(), index);
         Ok(index)
     }

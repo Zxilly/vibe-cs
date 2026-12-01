@@ -31,21 +31,23 @@ pub(super) struct Rig {
     key: Kv3Value,
 }
 
-#[derive(Debug)]
-struct Bone {
-    name: String,
+/// One bone of a skeleton.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Bone {
+    pub(crate) name: String,
     /// An earlier bone.
-    parent: Option<usize>,
-    bind: Motion,
+    pub(crate) parent: Option<usize>,
+    /// Relative to the parent.
+    pub(crate) bind: Motion,
 }
 
 /// A rotation (`x, y, z, w`), a uniform scale and a translation, applied in the
 /// order scale, rotation, translation.
-#[derive(Debug, Clone, Copy)]
-struct Motion {
-    rotation: [f32; 4],
-    translation: [f32; 3],
-    scale: f32,
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Motion {
+    pub(crate) rotation: [f32; 4],
+    pub(crate) translation: [f32; 3],
+    pub(crate) scale: f32,
 }
 
 /// What an animation does to the skinned vertices of a model.
@@ -73,39 +75,8 @@ impl Rig {
     }
 
     pub(super) fn new(data: &Kv3Value, animations: Kv3Value, key: Kv3Value) -> Result<Self> {
-        let skeleton = data.field("m_modelSkeleton")?;
-        let names = skeleton.field("m_boneName")?.array()?;
-        let column = |name: &str| -> Result<&[Kv3Value]> {
-            let values = skeleton.field(name)?.array()?;
-            (values.len() == names.len())
-                .then_some(values)
-                .ok_or_else(|| invalid("skeleton columns of different lengths"))
-        };
-        let parents = column("m_nParent")?;
-        let positions = column("m_bonePosParent")?;
-        let rotations = column("m_boneRotParent")?;
-        let scales = column("m_boneScaleParent")?;
-        let bones = (0..names.len())
-            .map(|bone| {
-                let parent = usize::try_from(parents[bone].integer()?).ok();
-                if parent.is_some_and(|parent| parent >= bone) {
-                    return Err(invalid("bone before its parent"));
-                }
-                #[allow(clippy::cast_possible_truncation, reason = "a bone scale")]
-                let scale = scales[bone].float()? as f32;
-                Ok(Bone {
-                    name: names[bone].string()?.to_owned(),
-                    parent,
-                    bind: Motion {
-                        rotation: rotations[bone].vector::<4>()?,
-                        translation: positions[bone].vector::<3>()?,
-                        scale,
-                    },
-                })
-            })
-            .collect::<Result<_>>()?;
         Ok(Self {
-            bones,
+            bones: model_bones(data)?,
             animations,
             key,
         })
@@ -262,14 +233,57 @@ impl Rig {
 
     /// Places relative to the parents to places in the model.
     fn global(&self, local: &[Motion]) -> Vec<Motion> {
-        let mut global = local.to_vec();
-        for (bone, own) in self.bones.iter().zip(0..) {
-            if let Some(parent) = bone.parent {
-                global[own] = global[parent].after(local[own]);
-            }
-        }
-        global
+        world(self.bones.iter().map(|bone| bone.parent), local)
     }
+}
+
+/// A model's own skeleton (`m_modelSkeleton` of its `DATA`), parents first.
+pub(crate) fn model_bones(data: &Kv3Value) -> Result<Vec<Bone>> {
+    let skeleton = data.field("m_modelSkeleton")?;
+    let names = skeleton.field("m_boneName")?.array()?;
+    let column = |name: &str| -> Result<&[Kv3Value]> {
+        let values = skeleton.field(name)?.array()?;
+        (values.len() == names.len())
+            .then_some(values)
+            .ok_or_else(|| invalid("skeleton columns of different lengths"))
+    };
+    let parents = column("m_nParent")?;
+    let positions = column("m_bonePosParent")?;
+    let rotations = column("m_boneRotParent")?;
+    let scales = column("m_boneScaleParent")?;
+    (0..names.len())
+        .map(|bone| {
+            let parent = usize::try_from(parents[bone].integer()?).ok();
+            if parent.is_some_and(|parent| parent >= bone) {
+                return Err(invalid("bone before its parent"));
+            }
+            #[allow(clippy::cast_possible_truncation, reason = "a bone scale")]
+            let scale = scales[bone].float()? as f32;
+            Ok(Bone {
+                name: names[bone].string()?.to_owned(),
+                parent,
+                bind: Motion {
+                    rotation: rotations[bone].vector::<4>()?,
+                    translation: positions[bone].vector::<3>()?,
+                    scale,
+                },
+            })
+        })
+        .collect()
+}
+
+/// Each bone's place in the model from its place relative to its parent.
+pub(crate) fn world(
+    parents: impl IntoIterator<Item = Option<usize>>,
+    local: &[Motion],
+) -> Vec<Motion> {
+    let mut global = local.to_vec();
+    for (own, parent) in parents.into_iter().enumerate() {
+        if let Some(parent) = parent {
+            global[own] = global[parent].after(local[own]);
+        }
+    }
+    global
 }
 
 /// A segment's bytes, stored as a blob or as a list of numbers.
@@ -336,7 +350,8 @@ fn quaternion(bytes: [u8; 6]) -> [f32; 4] {
     }
 }
 
-fn product([ax, ay, az, aw]: [f32; 4], [bx, by, bz, bw]: [f32; 4]) -> [f32; 4] {
+/// The rotation `a` after `b`.
+pub(crate) fn product([ax, ay, az, aw]: [f32; 4], [bx, by, bz, bw]: [f32; 4]) -> [f32; 4] {
     [
         aw * bx + ax * bw + ay * bz - az * by,
         aw * by - ax * bz + ay * bw + az * bx,
@@ -353,13 +368,20 @@ fn rotate(rotation: [f32; 4], [x, y, z]: [f32; 3]) -> [f32; 3] {
 }
 
 impl Motion {
-    fn apply(self, point: [f32; 3]) -> [f32; 3] {
+    #[cfg(test)]
+    pub(crate) const IDENTITY: Self = Self {
+        rotation: [0.0, 0.0, 0.0, 1.0],
+        translation: [0.0; 3],
+        scale: 1.0,
+    };
+
+    pub(crate) fn apply(self, point: [f32; 3]) -> [f32; 3] {
         let turned = rotate(self.rotation, point.map(|value| value * self.scale));
         std::array::from_fn(|axis| turned[axis] + self.translation[axis])
     }
 
     /// `inner` first, then `self`.
-    fn after(self, inner: Self) -> Self {
+    pub(crate) fn after(self, inner: Self) -> Self {
         Self {
             rotation: product(self.rotation, inner.rotation),
             translation: self.apply(inner.translation),
@@ -367,7 +389,7 @@ impl Motion {
         }
     }
 
-    fn inverse(self) -> Self {
+    pub(crate) fn inverse(self) -> Self {
         let [x, y, z, w] = self.rotation;
         let rotation = [-x, -y, -z, w];
         let translation = rotate(rotation, self.translation).map(|value| -value / self.scale);
@@ -379,17 +401,21 @@ impl Motion {
     }
 
     fn matrix(self) -> Result<Transform> {
+        Transform(self.rows()).finite()
+    }
+
+    /// Three rows of a matrix that applies it to a column vector.
+    pub(crate) fn rows(self) -> [[f32; 4]; 3] {
         let columns = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]
             .map(|axis| rotate(self.rotation, axis).map(|value| value * self.scale));
-        Transform(std::array::from_fn(|row| {
+        std::array::from_fn(|row| {
             [
                 columns[0][row],
                 columns[1][row],
                 columns[2][row],
                 self.translation[row],
             ]
-        }))
-        .finite()
+        })
     }
 }
 

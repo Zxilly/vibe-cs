@@ -1,0 +1,647 @@
+//! Synthetic artifacts built in code: no game bytes are involved.
+//!
+//! `VIBE_WRITE_FIXTURE=1 cargo test -p vibe-cs-source-assets player_fixtures`
+//! rewrites the shared fixtures after a deliberate change of the format.
+use std::path::PathBuf;
+
+use super::{
+    format::{
+        Alpha, Direction, KIT, Kit, MODEL, Material, Metal, Motion as Stance, Pose, PoseClass,
+        SkinnedModel, Weapon, parse_kit, parse_model,
+    },
+    kit::{self, ClassClip, KitInput},
+    nm,
+    skinned::{self, Assembled, baked_levels, column_major},
+    skins::PaintBake,
+    *,
+};
+use crate::{
+    VtexMip,
+    container::Encoding,
+    map_render::pose::{Bone, Motion, product, world},
+};
+
+/// A kit read the way a consumer reads it.
+pub(super) struct KitView {
+    pub(super) kit: Kit,
+    binary: Vec<u8>,
+}
+
+/// A skinned model read the way a consumer reads it.
+pub(super) struct ModelView {
+    pub(super) model: SkinnedModel,
+    binary: Vec<u8>,
+}
+
+fn floats(binary: &[u8], offset: usize, count: usize) -> Vec<f32> {
+    binary[offset..offset + count * 4]
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|bytes| f32::from_le_bytes(*bytes))
+        .collect()
+}
+
+fn pose_frame(binary: &[u8], pose: Pose, frame: usize, bones: usize) -> Vec<Motion> {
+    let translations = floats(binary, pose.translations + frame * bones * 12, bones * 3);
+    let rotations = floats(binary, pose.rotations + frame * bones * 16, bones * 4);
+    let scales = floats(binary, pose.scales + frame * bones * 4, bones);
+    (0..bones)
+        .map(|bone| Motion {
+            translation: std::array::from_fn(|axis| translations[bone * 3 + axis]),
+            rotation: std::array::from_fn(|axis| rotations[bone * 4 + axis]),
+            scale: scales[bone],
+        })
+        .collect()
+}
+
+fn parents(parents: &[i32]) -> Vec<Option<usize>> {
+    parents
+        .iter()
+        .map(|&parent| usize::try_from(parent).ok())
+        .collect()
+}
+
+impl KitView {
+    pub(super) fn new(bytes: &[u8]) -> Self {
+        let (kit, binary) = parse_kit(bytes).expect("valid kit");
+        Self {
+            kit,
+            binary: binary.to_vec(),
+        }
+    }
+
+    pub(super) fn parents(&self) -> Vec<Option<usize>> {
+        parents(&self.kit.skeleton.parents)
+    }
+
+    pub(super) fn bone(&self, name: &str) -> usize {
+        self.kit
+            .skeleton
+            .bones
+            .iter()
+            .position(|own| own == name)
+            .expect(name)
+    }
+
+    pub(super) fn frame(&self, pose: Pose, frame: usize) -> Vec<Motion> {
+        pose_frame(&self.binary, pose, frame, self.kit.skeleton.bones.len())
+    }
+
+    pub(super) fn clip(&self, name: &str) -> &super::format::Clip {
+        self.kit
+            .clips
+            .iter()
+            .find(|clip| clip.name == name)
+            .expect(name)
+    }
+
+    pub(super) fn delta(&self, name: &str) -> &super::format::Delta {
+        self.kit
+            .deltas
+            .iter()
+            .find(|delta| delta.name == name)
+            .expect(name)
+    }
+
+    /// Model-space transforms of the animation skeleton.
+    pub(super) fn world(&self, local: &[Motion]) -> Vec<Motion> {
+        world(self.parents(), local)
+    }
+}
+
+impl ModelView {
+    pub(super) fn new(bytes: &[u8], weapon: bool) -> Self {
+        let (model, binary) = parse_model(bytes, weapon).expect("valid model");
+        Self {
+            model,
+            binary: binary.to_vec(),
+        }
+    }
+
+    pub(super) fn bones(&self) -> usize {
+        self.model.skeleton.bones.len()
+    }
+
+    pub(super) fn floats(&self, offset: usize, count: usize) -> Vec<f32> {
+        floats(&self.binary, offset, count)
+    }
+
+    pub(super) fn bytes(&self, offset: usize, count: usize) -> &[u8] {
+        &self.binary[offset..offset + count]
+    }
+
+    pub(super) fn bind(&self) -> Vec<Motion> {
+        pose_frame(&self.binary, self.model.skeleton.bind, 0, self.bones())
+    }
+
+    pub(super) fn bind_world(&self) -> Vec<Motion> {
+        world(parents(&self.model.skeleton.parents), &self.bind())
+    }
+
+    pub(super) fn inverse_binds(&self) -> Vec<[f32; 16]> {
+        self.floats(self.model.inverse_binds, self.bones() * 16)
+            .as_chunks::<16>()
+            .0
+            .to_vec()
+    }
+
+    /// Model bones posed by an animation skeleton's model-space transforms:
+    /// by name, else following the parent at bind.
+    pub(super) fn retarget(&self, names: &[String], source: &[Motion]) -> Vec<Motion> {
+        let bind = self.bind();
+        let parents = parents(&self.model.skeleton.parents);
+        let mut out: Vec<Motion> = Vec::with_capacity(bind.len());
+        for (bone, name) in self.model.skeleton.bones.iter().enumerate() {
+            let placed = match names.iter().position(|own| own.eq_ignore_ascii_case(name)) {
+                Some(at) => source[at],
+                None => match parents[bone] {
+                    Some(parent) => out[parent].after(bind[bone]),
+                    None => bind[bone],
+                },
+            };
+            out.push(placed);
+        }
+        out
+    }
+}
+
+pub(super) fn matrix(motion: Motion) -> [f32; 16] {
+    column_major(motion.rows())
+}
+
+pub(super) fn multiply(a: &[f32; 16], b: &[f32; 16]) -> [f32; 16] {
+    std::array::from_fn(|at| {
+        let (column, row) = (at / 4, at % 4);
+        (0..4).map(|k| a[k * 4 + row] * b[column * 4 + k]).sum()
+    })
+}
+
+pub(super) fn transform(m: &[f32; 16], [x, y, z]: [f32; 3]) -> [f32; 3] {
+    std::array::from_fn(|row| m[row] * x + m[4 + row] * y + m[8 + row] * z + m[12 + row])
+}
+
+/// Furthest an entry lies from the identity matrix.
+pub(super) fn off_identity(m: &[f32; 16]) -> f32 {
+    m.iter()
+        .enumerate()
+        .map(|(at, value)| (value - if at % 5 == 0 { 1.0 } else { 0.0 }).abs())
+        .fold(0.0, f32::max)
+}
+
+/// Degrees between two rotations, from the chord between them, which unlike
+/// their dot product stays precise for small angles.
+pub(super) fn angle(a: [f32; 4], b: [f32; 4]) -> f32 {
+    let chord = |sign: f32| {
+        a.iter()
+            .zip(&b)
+            .map(|(x, y)| (x - sign * y).powi(2))
+            .sum::<f32>()
+            .sqrt()
+    };
+    let chord = chord(1.0).min(chord(-1.0)).min(2.0);
+    4.0 * (chord / 2.0).asin().to_degrees()
+}
+
+pub(super) fn distance(a: [f32; 3], b: [f32; 3]) -> f32 {
+    a.iter()
+        .zip(&b)
+        .map(|(x, y)| (x - y).powi(2))
+        .sum::<f32>()
+        .sqrt()
+}
+
+// --- synthetic artifacts -----------------------------------------------------
+
+const TURN: [f32; 4] = [
+    0.0,
+    0.0,
+    std::f32::consts::FRAC_1_SQRT_2,
+    std::f32::consts::FRAC_1_SQRT_2,
+];
+
+fn motion(translation: [f32; 3], rotation: [f32; 4]) -> Motion {
+    Motion {
+        rotation,
+        translation,
+        scale: 1.0,
+    }
+}
+
+fn synthetic_skeleton() -> nm::Skeleton {
+    nm::Skeleton {
+        names: ["root_motion", "pelvis", "ball_L", "ball_R", "wpn"]
+            .map(str::to_owned)
+            .to_vec(),
+        parents: vec![None, Some(0), Some(1), Some(1), Some(1)],
+        bind: vec![
+            Motion::IDENTITY,
+            motion([0.0, 0.0, 40.0], [0.0, 0.0, 0.0, 1.0]),
+            motion([0.0, 4.0, -40.0], [0.0, 0.0, 0.0, 1.0]),
+            motion([0.0, -4.0, -40.0], [0.0, 0.0, 0.0, 1.0]),
+            motion([10.0, 0.0, 15.0], TURN),
+        ],
+    }
+}
+
+/// A clip whose feet slide back 2 units a frame at 30 frames per second.
+fn synthetic_clip(skeleton: &nm::Skeleton, frames: usize, crouch: f32) -> nm::Clip {
+    nm::Clip {
+        skeleton: kit::SKELETON.to_owned(),
+        #[allow(clippy::cast_precision_loss, reason = "a frame count")]
+        duration: (frames - 1) as f32 / 30.0,
+        additive: false,
+        frames: (0..frames)
+            .map(|frame| {
+                let mut pose = skeleton.bind.clone();
+                pose[1].translation[2] -= crouch;
+                pose[2].translation[2] += crouch;
+                pose[3].translation[2] += crouch;
+                #[allow(clippy::cast_precision_loss, reason = "a frame index")]
+                let back = -2.0 * frame as f32;
+                pose[2].translation[0] = back;
+                pose[3].translation[0] = back;
+                pose
+            })
+            .collect(),
+    }
+}
+
+fn synthetic_kit() -> Vec<u8> {
+    let skeleton = synthetic_skeleton();
+    let mut clips = Vec::new();
+    for class in PoseClass::ALL {
+        clips.push(ClassClip {
+            class,
+            motion: Stance::Idle,
+            direction: None,
+            clip: synthetic_clip(&skeleton, 1, 0.0),
+        });
+        clips.push(ClassClip {
+            class,
+            motion: Stance::IdleCrouch,
+            direction: None,
+            clip: synthetic_clip(&skeleton, 1, 12.0),
+        });
+    }
+    clips.push(ClassClip {
+        class: PoseClass::Rifle,
+        motion: Stance::Run,
+        direction: Some(Direction::N),
+        clip: synthetic_clip(&skeleton, 4, 0.0),
+    });
+    let mut stand = vec![
+        Motion {
+            scale: 0.0,
+            ..Motion::IDENTITY
+        };
+        5
+    ];
+    stand[4].translation = [1.0, 0.0, 0.5];
+    let mut crouch = stand.clone();
+    crouch[4].rotation = TURN;
+    kit::encode(KitInput {
+        skeleton,
+        clips,
+        deltas: vec![("ak".to_owned(), [stand, crouch])],
+        weapons: vec![
+            Weapon {
+                item: 7,
+                name: "weapon_ak47".to_owned(),
+                pose_class: PoseClass::Rifle,
+                delta: Some("ak".to_owned()),
+                model: "weapons/models/ak47/weapon_rif_ak47.vmdl".to_owned(),
+            },
+            Weapon {
+                item: 1,
+                name: "weapon_deagle".to_owned(),
+                pose_class: PoseClass::Pistol,
+                delta: None,
+                model: "weapons/models/deagle/weapon_pist_deagle.vmdl".to_owned(),
+            },
+        ],
+    })
+    .expect("kit")
+}
+
+/// Two bones and a quad on each: one textured with a BC1 level, one with a
+/// baked skin.
+fn synthetic_model(weapon: bool) -> Vec<u8> {
+    let bones = vec![
+        Bone {
+            name: "weapon".to_owned(),
+            parent: None,
+            bind: motion([0.0, 0.0, 1.0], [0.0, 0.0, 0.0, 1.0]),
+        },
+        Bone {
+            name: "weapon_offset".to_owned(),
+            parent: Some(0),
+            bind: motion([2.0, 0.0, 0.0], TURN),
+        },
+    ];
+    let attach = weapon.then(|| skinned::inverse_bind_world(&bones, 0));
+    let bind = bones.iter().map(|bone| bone.bind).collect::<Vec<_>>();
+    let inverse_binds = world(bones.iter().map(|bone| bone.parent), &bind)
+        .iter()
+        .map(|placed| placed.inverse().rows())
+        .collect();
+    let quad = |x: f32| {
+        [
+            [x, 0.0, 0.0],
+            [x + 1.0, 0.0, 0.0],
+            [x + 1.0, 1.0, 0.0],
+            [x, 1.0, 0.0],
+        ]
+    };
+    let bake = PaintBake {
+        edge: 4,
+        mips: vec![vec![200; 64], vec![100; 16], vec![50; 4]],
+    };
+    skinned::encode(Assembled {
+        bones,
+        inverse_binds,
+        positions: [quad(0.0), quad(2.0)].concat(),
+        uvs: [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]].repeat(2),
+        joints: [
+            [[0, 0, 0, 0]; 4],
+            [[1, 0, 0, 0], [1, 0, 0, 0], [0, 1, 0, 0], [0, 1, 0, 0]],
+        ]
+        .concat(),
+        weights: [
+            [[255, 0, 0, 0]; 4],
+            [
+                [255, 0, 0, 0],
+                [255, 0, 0, 0],
+                [128, 127, 0, 0],
+                [128, 127, 0, 0],
+            ],
+        ]
+        .concat(),
+        triangles: vec![[0, 1, 2], [0, 2, 3], [4, 5, 6], [4, 6, 7]],
+        draws: vec![
+            super::format::Draw {
+                first: 0,
+                count: 6,
+                material: 0,
+            },
+            super::format::Draw {
+                first: 6,
+                count: 6,
+                material: 1,
+            },
+        ],
+        materials: vec![
+            Material {
+                texture: Some(0),
+                tint: [1.0, 0.5, 0.25],
+                alpha: Alpha::Test,
+                alpha_cutoff: 0.25,
+                additive: false,
+                two_sided: true,
+                metal: Metal::None,
+            },
+            Material {
+                texture: Some(1),
+                tint: [1.0; 3],
+                alpha: Alpha::Opaque,
+                alpha_cutoff: 0.5,
+                additive: false,
+                two_sided: false,
+                metal: Metal::Alpha,
+            },
+        ],
+        textures: vec![
+            (
+                Encoding::Bc1,
+                vec![VtexMip {
+                    width: 4,
+                    height: 4,
+                    data: vec![0x1f, 0, 0xe0, 0x07, 0, 0, 0, 0],
+                }],
+            ),
+            (Encoding::Rgba8, baked_levels(bake)),
+        ],
+        attach,
+    })
+    .expect("model")
+}
+
+// --- tests --------------------------------------------------------------------
+
+/// Re-seal an edited manifest over the same binary section.
+fn resealed<T: serde::Serialize>(
+    format: crate::container::Format,
+    manifest: &T,
+    binary: &[u8],
+) -> Vec<u8> {
+    format
+        .seal(manifest, binary.to_vec(), format.limit)
+        .expect("seal")
+}
+
+#[test]
+fn encodes_and_reads_a_kit() {
+    let bytes = synthetic_kit();
+    validate_player_kit(&bytes).expect("valid");
+    let view = KitView::new(&bytes);
+    let kit = &view.kit;
+    assert_eq!(kit.skeleton.parents, [-1, 0, 1, 1, 1]);
+    assert_eq!(kit.clips.len(), 7);
+    let run = view.clip("run_n_rifle");
+    assert_eq!(
+        (run.frames, run.direction, run.motion),
+        (4, Some(Direction::N), Stance::Run)
+    );
+    assert!((run.fps - 30.0).abs() < 1e-3, "{}", run.fps);
+    // Two units a frame at thirty frames a second.
+    assert!((run.speed.expect("speed") - 60.0).abs() < 1e-3);
+    let idle = view.clip("idle_crouch_knife");
+    assert_eq!((idle.speed, idle.direction, idle.fps), (None, None, 0.0));
+    assert_eq!(view.frame(idle.pose, 0)[1].translation, [0.0, 0.0, 28.0]);
+    let last = view.frame(run.pose, 3);
+    assert_eq!(last[2].translation, [-6.0, 4.0, -40.0]);
+
+    // The delta adds to the class idle.
+    let delta = view.delta("ak");
+    let base = view.frame(view.clip("idle_rifle").pose, 0);
+    let posed = nm::add(&base, &view.frame(delta.crouch, 0));
+    assert_eq!(posed[4].translation, [11.0, 0.0, 15.5]);
+    assert_eq!(posed[4].rotation, product(TURN, TURN));
+    assert_eq!(kit.weapons[1].delta, None);
+}
+
+#[test]
+fn refuses_a_kit_whose_references_do_not_hold() {
+    let bytes = synthetic_kit();
+    let (kit, binary) = parse_kit(&bytes).expect("kit");
+    let reseal = |edit: &dyn Fn(&mut Kit)| {
+        let mut edited: Kit =
+            serde_json::from_value(serde_json::to_value(&kit).expect("json")).expect("kit");
+        edit(&mut edited);
+        resealed(KIT, &edited, binary)
+    };
+    assert!(validate_player_kit(&reseal(&|_| {})).is_ok());
+    let cases: [&dyn Fn(&mut Kit); 6] = [
+        &|kit| kit.weapons[0].delta = Some("m4".to_owned()),
+        &|kit| kit.clips[0].direction = Some(Direction::N),
+        &|kit| kit.clips[6].speed = None,
+        &|kit| kit.clips[6].frames = 400,
+        &|kit| kit.skeleton.parents[1] = 3,
+        &|kit| kit.clips.retain(|clip| clip.motion != Stance::IdleCrouch),
+    ];
+    for (case, edit) in cases.iter().enumerate() {
+        assert!(validate_player_kit(&reseal(edit)).is_err(), "case {case}");
+    }
+    let mut damaged = bytes;
+    *damaged.last_mut().expect("bytes") ^= 1;
+    assert!(validate_player_kit(&damaged).is_err());
+}
+
+#[test]
+fn encodes_and_reads_a_model() {
+    let weapon = synthetic_model(true);
+    validate_weapon(&weapon).expect("weapon");
+    assert!(validate_agent(&weapon).is_err());
+    let agent = synthetic_model(false);
+    validate_agent(&agent).expect("agent");
+    assert!(validate_weapon(&agent).is_err());
+
+    let view = ModelView::new(&weapon, true);
+    let model = &view.model;
+    assert_eq!(
+        (model.vertex_count, model.indices.width, model.indices.count),
+        (8, 2, 12)
+    );
+    // Flat quads face up.
+    let normals = view.floats(model.normals, 24);
+    assert!(normals.chunks(3).all(|normal| normal == [0.0, 0.0, 1.0]));
+    for (placed, inverse) in view.bind_world().into_iter().zip(view.inverse_binds()) {
+        assert!(off_identity(&multiply(&matrix(placed), &inverse)) < 1e-5);
+    }
+    let attach = model.attach.expect("attach");
+    assert_eq!(transform(&attach, [0.0, 0.0, 1.0]), [0.0, 0.0, 0.0]);
+    let [plain, painted] = model.materials[..] else {
+        panic!("two materials");
+    };
+    assert_eq!(
+        (plain.alpha, plain.metal, painted.metal),
+        (Alpha::Test, Metal::None, Metal::Alpha)
+    );
+    assert_eq!(
+        (plain.tint, plain.alpha_cutoff, plain.two_sided),
+        ([1.0, 0.5, 0.25], 0.25, true)
+    );
+    let baked = &model.textures[1];
+    assert_eq!(baked.encoding, Encoding::Rgba8);
+    let sizes = baked
+        .mips
+        .iter()
+        .map(|mip| (mip.width, mip.length))
+        .collect::<Vec<_>>();
+    assert_eq!(sizes, [(4, 64), (2, 16), (1, 4)]);
+    assert_eq!(view.bytes(baked.mips[2].offset, 4), [50; 4]);
+    assert_eq!(view.bytes(model.joints + 24, 8), [0, 1, 0, 0, 0, 1, 0, 0]);
+}
+
+#[test]
+fn refuses_a_model_whose_references_do_not_hold() {
+    let bytes = synthetic_model(true);
+    let (model, binary) = parse_model(&bytes, true).expect("model");
+    let reseal = |edit: &dyn Fn(&mut SkinnedModel)| {
+        let mut edited: SkinnedModel =
+            serde_json::from_value(serde_json::to_value(&model).expect("json")).expect("model");
+        edit(&mut edited);
+        resealed(MODEL, &edited, binary)
+    };
+    assert!(validate_weapon(&reseal(&|_| {})).is_ok());
+    let cases: [&dyn Fn(&mut SkinnedModel); 11] = [
+        &|model| model.skeleton.bones.truncate(1),
+        &|model| model.vertex_count = 2,
+        &|model| model.indices.width = 3,
+        &|model| model.draws[1].count = 9,
+        &|model| model.draws[0].material = 2,
+        &|model| model.materials[1].texture = Some(0),
+        &|model| model.textures[0].mips[0].length = 16,
+        &|model| model.attach = None,
+        &|model| model.materials[0].tint[1] = -1.0,
+        &|model| model.materials[0].alpha_cutoff = 2.0,
+        &|model| model.materials[0].additive = true,
+    ];
+    for (case, edit) in cases.iter().enumerate() {
+        assert!(validate_weapon(&reseal(edit)).is_err(), "case {case}");
+    }
+    // A joint the skeleton does not have.
+    let mut binary = binary.to_vec();
+    binary[model.joints] = 2;
+    assert!(validate_weapon(&resealed(MODEL, &model, &binary)).is_err());
+}
+
+#[test]
+fn smooths_normals_across_split_vertices() {
+    // A roof of two faces whose ridge vertices are split, as a seam splits them.
+    let positions = vec![
+        [0.0, -1.0, 0.0],
+        [0.0, 0.0, 1.0],
+        [1.0, 0.0, 1.0],
+        [1.0, -1.0, 0.0],
+        [0.0, 0.0, 1.0],
+        [0.0, 1.0, 0.0],
+        [1.0, 1.0, 0.0],
+        [1.0, 0.0, 1.0],
+    ];
+    let model = Assembled {
+        bones: vec![Bone {
+            name: "root".to_owned(),
+            parent: None,
+            bind: Motion::IDENTITY,
+        }],
+        inverse_binds: vec![Motion::IDENTITY.rows()],
+        uvs: vec![[0.0; 2]; 8],
+        joints: vec![[0; 4]; 8],
+        weights: vec![[255, 0, 0, 0]; 8],
+        // Mirrored, so that each ridge vertex has as much face on either side.
+        triangles: vec![[0, 2, 1], [0, 3, 2], [4, 7, 5], [7, 6, 5]],
+        draws: vec![super::format::Draw {
+            first: 0,
+            count: 12,
+            material: 0,
+        }],
+        materials: vec![Material {
+            texture: None,
+            tint: [1.0; 3],
+            alpha: Alpha::Opaque,
+            alpha_cutoff: 0.5,
+            additive: false,
+            two_sided: false,
+            metal: Metal::None,
+        }],
+        positions,
+        ..Assembled::default()
+    };
+    let view = ModelView::new(&skinned::encode(model).expect("model"), false);
+    let normals = view.floats(view.model.normals, 24);
+    // The ridge, met from both faces, points straight up.
+    for ridge in [1, 2, 4, 7] {
+        let normal = &normals[ridge * 3..ridge * 3 + 3];
+        assert!(
+            normal[0].abs() < 1e-6 && normal[1].abs() < 1e-6 && (normal[2] - 1.0).abs() < 1e-6,
+            "{normal:?}"
+        );
+    }
+}
+
+#[test]
+fn reproduces_the_player_fixtures() {
+    let directory = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    for (name, bytes) in [
+        ("player_kit.vpkt", synthetic_kit()),
+        ("player_weapon.vskm", synthetic_model(true)),
+        ("player_agent.vskm", synthetic_model(false)),
+    ] {
+        let path = directory.join(name);
+        if std::env::var_os("VIBE_WRITE_FIXTURE").is_some() {
+            std::fs::write(&path, &bytes).expect("write fixture");
+        }
+        assert_eq!(bytes, std::fs::read(&path).expect("fixture"), "{name}");
+    }
+}

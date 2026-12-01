@@ -2,15 +2,21 @@
 //! texture coordinate sets a material samples, the painted blend weights and
 //! colours, and the lightmap coordinates of draws that have them. Newer models
 //! describe their buffers in KV3, older ones in a binary block
-//! ([`vbib`](super::vbib)).
+//! ([`vbib`](super::vbib)). Asked to, it also reads what skins a mesh: each
+//! vertex's joints and weights, and each joint's model bone and inverse bind
+//! pose. Map props and player models are read here alike.
 //!
 //! Layout follows `ValveResourceFormat` `Model.cs`, `ModelLodInfo.cs`,
-//! `VBIB.cs` and `GltfModelExporter.Mesh.cs`, revision
+//! `VBIB.cs`, `BoneRemapTable.cs` and `GltfModelExporter.Mesh.cs`, revision
 //! de4b5fd2bcd5897e56ac887f71e3ea8333281d86 (MIT).
 //! See ../../licenses/ValveResourceFormat-MIT.txt.
 use std::collections::HashMap;
 
-use super::{MAX_TRIANGLES, invalid, items, pose::Rig, text, too_many_triangles, vbib};
+use super::{
+    MAX_TRIANGLES, invalid, items,
+    pose::{Bone, Rig, model_bones},
+    text, too_many_triangles, vbib,
+};
 use crate::{
     Kv3Value, Resource, Result,
     bc6h::half_to_f32,
@@ -25,6 +31,7 @@ const R16G16_FLOAT: u64 = 34;
 const R16G16_UNORM: u64 = 35;
 const R16G16_SNORM: u64 = 37;
 const R8G8B8A8_UNORM: u64 = 28;
+const R8G8B8A8_UINT: u64 = 30;
 // The coordinate set the light baker writes.
 const LIGHTMAP_SET: u64 = 3;
 // Vertex paint for blend weights and water, despite the semantic.
@@ -33,8 +40,16 @@ const PAINT_SET: u64 = 4;
 // The largest decoded buffer in the shipped maps is a few MiB.
 const MAX_BUFFER_BYTES: usize = 64 * 1024 * 1024;
 
+/// Whether to read what skins the meshes. Maps leave it: their animated props
+/// move all of a mesh alike.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Skinning {
+    Ignored,
+    Read,
+}
+
 /// Where a model's blocks come from: a parsed resource, or a test fixture.
-pub(super) trait ModelBlocks {
+pub(crate) trait ModelBlocks {
     fn bytes(&self, index: usize) -> Result<&[u8]>;
 
     fn kv3(&self, index: usize) -> Result<Kv3Value> {
@@ -49,65 +64,90 @@ impl ModelBlocks for Resource<'_> {
 }
 
 #[derive(Debug, Default)]
-pub(super) struct Model {
+pub(crate) struct Model {
     /// Meshes of the most detailed level the model populates.
-    pub(super) meshes: Vec<Mesh>,
+    pub(crate) meshes: Vec<Mesh>,
     /// Skins by name; the first is what the draw calls themselves name.
-    pub(super) material_groups: Vec<(String, Vec<String>)>,
+    pub(crate) material_groups: Vec<(String, Vec<String>)>,
     /// What poses the skinned meshes, when the model has animations of its own.
     pub(super) rig: Option<Rig>,
+    /// The model's own skeleton, read only with [`Skinning::Read`].
+    pub(crate) skeleton: Vec<Bone>,
 }
 
 #[derive(Debug)]
-pub(super) struct Mesh {
+pub(crate) struct Mesh {
     /// Index that LOD masks and material overrides refer to.
-    pub(super) index: usize,
+    pub(crate) index: usize,
+    /// Such as `body_hd`; empty when the model does not say.
+    pub(crate) name: String,
     /// Its vertices name bones, so an animation of the model moves them.
-    pub(super) skinned: bool,
+    pub(crate) skinned: bool,
     /// Part of the mesh groups that show unless an entity chooses others.
-    pub(super) shown: bool,
+    pub(crate) shown: bool,
+    /// What the joints of its vertices name, by joint; read only with
+    /// [`Skinning::Read`], and empty when the mesh does not say.
+    pub(crate) bones: Vec<MeshBone>,
     /// Draw calls of all the mesh's scene objects, in the order that aggregate
     /// fragments and material overrides count them.
-    pub(super) draws: Vec<Draw>,
+    pub(crate) draws: Vec<Draw>,
+}
+
+/// One joint of a mesh.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct MeshBone {
+    /// Index into the model's skeleton.
+    pub(crate) model: usize,
+    /// Row major, from model space at bind into the bone's space.
+    pub(crate) inverse_bind: [[f32; 4]; 3],
 }
 
 #[derive(Debug)]
-pub(super) struct Draw {
-    pub(super) material: String,
+pub(crate) struct Draw {
+    pub(crate) material: String,
     /// sRGB colour and linear alpha.
-    pub(super) tint: [f32; 4],
+    pub(crate) tint: [f32; 4],
     /// Only the vertices the indices reach, in model space.
-    pub(super) positions: Vec<[f32; 3]>,
+    pub(crate) positions: Vec<[f32; 3]>,
     /// Parallel to `positions`; zero when the draw binds no base coordinate.
-    pub(super) uvs: Vec<[f32; 2]>,
-    pub(super) has_uv: bool,
+    pub(crate) uvs: Vec<[f32; 2]>,
+    pub(crate) has_uv: bool,
     /// Parallel to `positions`, or empty when the draw binds no second set.
-    pub(super) second_uvs: Vec<[f32; 2]>,
+    pub(crate) second_uvs: Vec<[f32; 2]>,
     /// Parallel to `positions` and as stored, unsigned normalised; empty when
     /// the draw is not lightmapped.
-    pub(super) lightmap_uvs: Vec<[u16; 2]>,
+    pub(crate) lightmap_uvs: Vec<[u16; 2]>,
     /// The draw says it is lightmapped but has no coordinates to show for it.
-    pub(super) unread_lightmap_uvs: bool,
+    pub(crate) unread_lightmap_uvs: bool,
     /// Parallel to `positions`, or empty when the draw binds none.
-    pub(super) paint: Vec<[u8; 4]>,
-    pub(super) colors: Vec<[u8; 4]>,
+    pub(crate) paint: Vec<[u8; 4]>,
+    pub(crate) colors: Vec<[u8; 4]>,
+    /// Parallel to `positions`: four joints of the mesh per vertex, empty when
+    /// the vertices name none or skinning was not read.
+    pub(crate) joints: Vec<[u8; 4]>,
+    /// Parallel to `joints`, unsigned normalised; empty when the vertices give
+    /// no weights, so that each follows its first joint alone.
+    pub(crate) weights: Vec<[u8; 4]>,
     /// The index value each vertex was read at, which a stream that replaces
     /// one of the above is addressed by.
-    pub(super) sources: Vec<u32>,
+    pub(crate) sources: Vec<u32>,
     /// Vertices the draw call declares, referenced or not.
-    pub(super) vertex_count: usize,
-    pub(super) triangles: Vec<[u32; 3]>,
+    pub(crate) vertex_count: usize,
+    pub(crate) triangles: Vec<[u32; 3]>,
 }
 
 impl Model {
-    pub(super) fn parse(bytes: &[u8]) -> Result<Self> {
+    pub(crate) fn parse(bytes: &[u8], skinning: Skinning) -> Result<Self> {
         let resource = Resource::parse(bytes)?;
         let data = decode_kv3(resource.required(*b"DATA")?.data)?;
         let control = resource
             .unique(*b"CTRL")?
             .map(|block| decode_kv3(block.data))
             .transpose()?;
-        let mut model = Self::read(&data, control.as_ref(), &resource)?;
+        let mut model = Self::read(&data, control.as_ref(), &resource, skinning)?;
+        if skinning == Skinning::Read {
+            model.skeleton = model_bones(&data)?;
+        }
         if model.meshes.iter().any(|mesh| mesh.skinned) {
             model.rig = Rig::read(&data, &resource);
         }
@@ -118,6 +158,7 @@ impl Model {
         data: &Kv3Value,
         control: Option<&Kv3Value>,
         blocks: &impl ModelBlocks,
+        skinning: Skinning,
     ) -> Result<Self> {
         let lod_masks = items(data, "m_refLODGroupMasks")?
             .iter()
@@ -190,21 +231,66 @@ impl Model {
             let mut buffers = Buffers::new(vertices, indices);
             let draws = calls
                 .into_iter()
-                .map(|call| buffers.draw(call))
+                .map(|call| buffers.draw(call, skinning))
                 .collect::<Result<Vec<_>>>()?;
             let shown = group_masks
                 .get(index)
                 .zip(default_groups)
                 .is_none_or(|(&mask, default)| mask & default != 0);
+            let bones = match skinning {
+                Skinning::Read => mesh_bones(data, &mesh_data, index)?,
+                Skinning::Ignored => Vec::new(),
+            };
             model.meshes.push(Mesh {
                 index,
+                name: text(mesh, if binary { "name" } else { "m_Name" })?.to_owned(),
                 skinned,
                 shown,
+                bones,
                 draws,
             });
         }
         Ok(model)
     }
+}
+
+/// The joints of a mesh: `m_remappingTable[m_remappingTableStarts[mesh] +
+/// joint]` names the model bone, the mesh's own skeleton the inverse bind pose.
+fn mesh_bones(data: &Kv3Value, mesh_data: &Kv3Value, mesh: usize) -> Result<Vec<MeshBone>> {
+    let Some(skeleton) = mesh_data.get("m_skeleton") else {
+        return Ok(Vec::new());
+    };
+    let joints = items(skeleton, "m_bones")?;
+    if joints.is_empty() {
+        return Ok(Vec::new());
+    }
+    let start = items(data, "m_remappingTableStarts")?
+        .get(mesh)
+        .ok_or_else(|| invalid("mesh without a remapping table start"))?
+        .index()?;
+    let table = items(data, "m_remappingTable")?;
+    joints
+        .iter()
+        .enumerate()
+        .map(|(joint, record)| {
+            let model = table
+                .get(start + joint)
+                .ok_or_else(|| invalid("joint outside the remapping table"))?
+                .index()?;
+            let m = record.field("m_invBindPose")?.vector::<12>()?;
+            if m.iter().any(|value| !value.is_finite()) {
+                return Err(invalid("non-finite inverse bind pose"));
+            }
+            Ok(MeshBone {
+                model,
+                inverse_bind: [
+                    [m[0], m[1], m[2], m[3]],
+                    [m[4], m[5], m[6], m[7]],
+                    [m[8], m[9], m[10], m[11]],
+                ],
+            })
+        })
+        .collect()
 }
 
 /// Whether a LOD group mask includes the most detailed level that the combined
@@ -380,6 +466,8 @@ struct Attributes {
     lightmap_uv: Option<Attribute>,
     paint: Option<Attribute>,
     color: Option<Attribute>,
+    joints: Option<Attribute>,
+    weights: Option<Attribute>,
 }
 
 /// Whether an input layout field is the painted blend weights or the painted
@@ -453,6 +541,8 @@ impl<'a> Buffers<'a> {
         let mut lightmap_uv = None;
         let mut paint = None;
         let mut color = None;
+        let mut joints = None;
+        let mut weights = None;
         for stream in call.field("m_vertexBuffers")?.array()? {
             let handle = binding(stream)?;
             // Decoded here, which also checks that the record exists.
@@ -477,6 +567,10 @@ impl<'a> Buffers<'a> {
                     &mut second_uv
                 } else if index == LIGHTMAP_SET && semantic.eq_ignore_ascii_case("TEXCOORD") {
                     &mut lightmap_uv
+                } else if index == 0 && semantic.eq_ignore_ascii_case("BLENDINDICES") {
+                    &mut joints
+                } else if index == 0 && semantic.eq_ignore_ascii_case("BLENDWEIGHT") {
+                    &mut weights
                 } else {
                     continue;
                 };
@@ -513,6 +607,8 @@ impl<'a> Buffers<'a> {
             lightmap_uv: lightmap_uv.filter(|attribute| attribute.format == R16G16_UNORM),
             paint,
             color,
+            joints,
+            weights,
         })
     }
 
@@ -564,7 +660,7 @@ impl<'a> Buffers<'a> {
         Ok([[bytes[0], bytes[1]], [bytes[2], bytes[3]]].map(u16::from_le_bytes))
     }
 
-    fn draw(&mut self, call: &Kv3Value) -> Result<Draw> {
+    fn draw(&mut self, call: &Kv3Value, skinning: Skinning) -> Result<Draw> {
         let primitive = text(call, "m_nPrimitiveType")?;
         if primitive != "RENDER_PRIM_TRIANGLES" {
             return Err(invalid(format!("primitive type {primitive:?}")));
@@ -593,7 +689,23 @@ impl<'a> Buffers<'a> {
             lightmap_uv,
             paint,
             color,
+            joints,
+            weights,
         } = self.attributes(call)?;
+        let (joints, weights) = match skinning {
+            Skinning::Read => {
+                // Skinned in another layout, a mesh would silently go rigid.
+                for (attribute, expected) in [(joints, R8G8B8A8_UINT), (weights, R8G8B8A8_UNORM)] {
+                    if let Some(attribute) =
+                        attribute.filter(|attribute| attribute.format != expected)
+                    {
+                        return Err(invalid(format!("skinning format {}", attribute.format)));
+                    }
+                }
+                (joints, joints.and(weights))
+            }
+            Skinning::Ignored => (None, None),
+        };
         // The stream alone does not say whether the baker filled it.
         let baked = flag(call, "m_bHasBakedLightingFromLightMap")?;
         let lightmap_uv = lightmap_uv.filter(|_| baked);
@@ -643,6 +755,8 @@ impl<'a> Buffers<'a> {
             unread_lightmap_uvs: baked && lightmap_uv.is_none(),
             paint: Vec::new(),
             colors: Vec::new(),
+            joints: Vec::new(),
+            weights: Vec::new(),
             sources: Vec::new(),
             vertex_count,
             triangles: Vec::with_capacity(count / 3),
@@ -670,6 +784,12 @@ impl<'a> Buffers<'a> {
                 }
                 if let Some(color) = color {
                     draw.colors.push(self.bytes4(color, base + index)?);
+                }
+                if let Some(joints) = joints {
+                    draw.joints.push(self.bytes4(joints, base + index)?);
+                }
+                if let Some(weights) = weights {
+                    draw.weights.push(self.bytes4(weights, base + index)?);
                 }
                 draw.sources
                     .push(u32::try_from(index).map_err(|_| invalid("draw call vertex index"))?);

@@ -695,7 +695,7 @@ fn decode([r, g, b, a]: [u8; 4]) -> Sample {
 
 /// One normal per vertex, the faces around it weighted by their area; up where
 /// there is none to speak of.
-fn normals(positions: &[[f32; 3]], triangles: &[[u32; 3]]) -> Vec<[f32; 3]> {
+pub(crate) fn normals(positions: &[[f32; 3]], triangles: &[[u32; 3]]) -> Vec<[f32; 3]> {
     let mut normals = vec![[0.0_f32; 3]; positions.len()];
     for triangle in triangles {
         let [first, second, third] = triangle.map(|index| positions[index as usize]);

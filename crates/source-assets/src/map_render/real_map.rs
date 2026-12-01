@@ -930,7 +930,7 @@ impl AssetSource for Measured<'_> {
         };
         self.largest_resource_bytes = self.largest_resource_bytes.max(bytes.len());
         let started = Instant::now();
-        let model = Some(Model::parse(&bytes)?);
+        let model = Some(Model::parse(&bytes, super::model::Skinning::Ignored)?);
         self.decoding += started.elapsed();
         if let Some(model) = &model {
             let bytes = model

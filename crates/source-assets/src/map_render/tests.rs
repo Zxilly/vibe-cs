@@ -80,7 +80,12 @@ pub(super) struct ModelFixture {
 
 impl ModelFixture {
     fn read(&self) -> Result<Model> {
-        Model::read(&self.data, Some(&self.control), &self.blocks)
+        Model::read(
+            &self.data,
+            Some(&self.control),
+            &self.blocks,
+            model::Skinning::Ignored,
+        )
     }
 }
 

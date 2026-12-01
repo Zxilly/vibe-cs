@@ -6,7 +6,8 @@
 //! compiled-texture subset converts verified radar assets into browser images;
 //! unsupported texture formats are reported instead of guessed.
 //! [`build_map_scene`] turns a map's render geometry, entity props, materials,
-//! baked lighting and skies into the artifact the 3D preview loads.
+//! baked lighting and skies into the artifact the 3D preview loads;
+//! [`build_player_kit`], [`build_agent`] and [`build_weapon`] build its players.
 
 #![allow(
     clippy::missing_errors_doc,
@@ -15,6 +16,7 @@
 
 mod bc6h;
 mod closed_mesh;
+mod container;
 mod cosmetics;
 mod cs2;
 mod error;
@@ -27,6 +29,7 @@ mod map_scene;
 mod material;
 mod meshopt;
 mod overview;
+mod player_assets;
 mod resource;
 mod vpk;
 mod vtex;
@@ -52,6 +55,11 @@ use material::ColorAdjust;
 pub use material::SkipReason;
 use material::{AlphaMode, SurfaceMaterial, read_compiled_resource};
 pub use overview::*;
+pub use player_assets::{
+    AGENT_REVISION, PLAYER_ASSET_MAX_BYTES, PLAYER_KIT_REVISION, WEAPON_REVISION, build_agent,
+    build_player_kit, build_weapon, player_asset_packages, validate_agent, validate_player_kit,
+    validate_weapon,
+};
 use resource::Resource;
 pub use vpk::*;
 pub use vtex::*;

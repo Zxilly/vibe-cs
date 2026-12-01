@@ -37,8 +37,8 @@ use crate::{
 
 mod entities;
 mod lighting;
-mod model;
-mod pose;
+pub(crate) mod model;
+pub(crate) mod pose;
 mod probes;
 mod props;
 #[cfg(test)]
@@ -51,8 +51,9 @@ mod vbib;
 mod water_depth;
 
 use entities::Entity;
-use model::{Draw, Model, in_lowest_level};
+use model::{Draw, Model, Skinning, in_lowest_level};
 use probes::Blocks;
+pub(crate) use probes::normals;
 pub(crate) use sky::SkyRender;
 use streams::{Override, Painted, Tally};
 
@@ -308,7 +309,10 @@ impl AssetSource for Packages<'_> {
 
     fn model(&mut self, name: &str) -> Result<Option<Model>> {
         self.compiled(name)?
-            .map(|bytes| Model::parse(&bytes).map_err(|error| invalid(format!("{name}: {error}"))))
+            .map(|bytes| {
+                Model::parse(&bytes, Skinning::Ignored)
+                    .map_err(|error| invalid(format!("{name}: {error}")))
+            })
             .transpose()
     }
 }

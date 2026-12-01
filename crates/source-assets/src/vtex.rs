@@ -382,6 +382,46 @@ fn read_light_blocks(
     })
 }
 
+/// One stored level of a two-dimensional texture, its texels as stored.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct VtexLevel {
+    /// The compiled format code, such as 20 for BC7 or 10 for RGBA16F.
+    pub(crate) format: u8,
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+    pub(crate) data: Vec<u8>,
+}
+
+/// The smallest stored level of a two-dimensional texture whose larger edge is
+/// at least `min_edge`, or the largest level when none is. Its texels are left
+/// as stored, so that a reader that samples few of them decodes only those.
+pub(crate) fn read_vtex_level(bytes: &[u8], min_edge: u32) -> Result<VtexLevel> {
+    let limits = VtexDecodeLimits::default();
+    enforce_limit(
+        "compiled texture input",
+        bytes.len(),
+        limits.max_resource_size,
+    )?;
+    let data = parse_resource(bytes, limits)?;
+    let texture = parse_texture_metadata(bytes, data, limits, Shape::Flat)?;
+    validate_texture_shape(&texture, limits)?;
+    validate_payload_length(bytes, &texture)?;
+    let level = (0..texture.mip_levels)
+        .rev()
+        .find(|&level| {
+            let (width, height) = level_size(&texture, level);
+            width.max(height) >= min_edge
+        })
+        .unwrap_or(0);
+    let (width, height) = level_size(&texture, level);
+    Ok(VtexLevel {
+        format: texture.format,
+        width,
+        height,
+        data: read_mip(bytes, &texture, level)?,
+    })
+}
+
 /// The checked header of a material texture, and the first level within
 /// `max_edge`.
 fn open_material_texture(
@@ -896,6 +936,8 @@ fn mip_size(format: u8, width: u16, height: u16, level: u8) -> Result<usize> {
         3 => checked_mul(width, height, "I8 mip size"),
         4 | 28 => checked_mul(width, height, "RGBA mip pixels")
             .and_then(|pixels| checked_mul(pixels, 4, "RGBA mip size")),
+        10 => checked_mul(width, height, "RGBA16F mip pixels")
+            .and_then(|pixels| checked_mul(pixels, 8, "RGBA16F mip size")),
         22 => checked_mul(width, height, "IA88 mip pixels")
             .and_then(|pixels| checked_mul(pixels, 2, "IA88 mip size")),
         _ => Err(SourceAssetError::UnsupportedCompiledTextureFormat(format)),

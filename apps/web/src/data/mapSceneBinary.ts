@@ -1,8 +1,13 @@
 import { t } from '@lingui/core/macro';
 
+import {
+  type AssetTexture, type TextureEncoding, check, count, finite, finites, flag, list, member, numbers, object, openAssetContainer,
+  optional, within,
+} from './assetContainer';
+
 /* No Three imports: this module is loaded with the page, the renderer is not. */
 
-export type MapTextureEncoding = 'bc1' | 'bc3' | 'bc7' | 'rgba8' | 'r8' | 'bc4' | 'bc6h';
+export type MapTextureEncoding = TextureEncoding;
 export type MapAlphaMode = 'opaque' | 'cutout' | 'blend' | 'additive' | 'multiply' | 'mod2x';
 type Pair = readonly [number, number];
 type Triple = readonly [number, number, number];
@@ -14,11 +19,7 @@ export type MapColorMatrix = readonly number[];
 /** 0 biplanar, 1 the first coordinate set, 2 the second. */
 export type MapUvSet = 0 | 1 | 2;
 
-export interface MapTexture {
-  readonly encoding: MapTextureEncoding;
-  /** Largest first; the chain usually stops at 4x4 and is uploaded exactly as listed. */
-  readonly mips: readonly { readonly width: number; readonly height: number; readonly data: Uint8Array }[];
-}
+export type MapTexture = AssetTexture;
 
 export interface MapLayer {
   readonly texture: number;
@@ -235,7 +236,6 @@ export interface MapScene {
   readonly backdrop: MapBackdrop | null;
 }
 
-const HEADER_BYTES = 16;
 const VERSION = 2;
 const MAX_BACKDROP_EDGE = 512;
 const ENCODINGS: readonly MapTextureEncoding[] = ['bc1', 'bc3', 'bc7', 'rgba8', 'r8', 'bc4', 'bc6h'];
@@ -246,64 +246,6 @@ type Slot = (encoding: MapTextureEncoding) => boolean;
 const colour: Slot = (encoding) => encoding === 'bc1' || encoding === 'bc3' || encoding === 'bc7' || encoding === 'rgba8';
 const mask: Slot = (encoding) => encoding === 'r8';
 const colourOrMask: Slot = (encoding) => colour(encoding) || mask(encoding);
-
-/** The JSON as received: every member still has to be checked. */
-type Raw = Record<string, unknown>;
-
-function check(condition: boolean): asserts condition {
-  if (!condition) throw new Error('Invalid VMSC');
-}
-
-function object(value: unknown): Raw {
-  check(typeof value === 'object' && value !== null && !Array.isArray(value));
-  return value as Raw;
-}
-
-/** A member that may be null but not left out. */
-function optional<T>(value: unknown, decode: (value: unknown) => T): T | null {
-  return value === null ? null : decode(value);
-}
-
-function finite(value: unknown): number {
-  check(typeof value === 'number' && Number.isFinite(value));
-  return value;
-}
-
-function finites<K extends string>(source: Raw, ...keys: K[]): Record<K, number> {
-  return Object.fromEntries(keys.map((key) => [key, finite(source[key])])) as Record<K, number>;
-}
-
-function count(value: unknown): number {
-  check(typeof value === 'number' && Number.isSafeInteger(value) && value >= 0);
-  return value;
-}
-
-function within(value: unknown, low: number, high: number): number {
-  const number = count(value);
-  check(number >= low && number <= high);
-  return number;
-}
-
-function flag(value: unknown): boolean {
-  check(typeof value === 'boolean');
-  return value;
-}
-
-function member<T extends string>(values: readonly T[], value: unknown): T {
-  check(values.includes(value as T));
-  return value as T;
-}
-
-function list(value: unknown): readonly unknown[] {
-  check(Array.isArray(value));
-  return value;
-}
-
-function numbers(value: unknown, length: number): number[] {
-  const items = list(value);
-  check(items.length === length);
-  return items.map(finite);
-}
 
 const pair = (value: unknown) => numbers(value, 2) as unknown as Pair;
 const triple = (value: unknown) => numbers(value, 3) as unknown as Triple;
@@ -318,43 +260,9 @@ function grid(value: unknown): { readonly origin: Triple; readonly step: Triple 
   return { origin: triple(source['origin']), step };
 }
 
-/** A short or long mip would only surface as a GL error and a black surface. */
-function mipBytes(encoding: MapTextureEncoding, width: number, height: number): number {
-  if (encoding === 'r8') return width * height;
-  if (encoding === 'rgba8') return width * height * 4;
-  return Math.ceil(width / 4) * Math.ceil(height / 4) * (encoding === 'bc1' || encoding === 'bc4' ? 8 : 16);
-}
-
 function decode(buffer: ArrayBuffer): MapScene {
-  const header = new DataView(buffer);
-  // "VMSC". The CRC at offset 12 guards the Rust disk cache only.
-  check(header.getUint32(0, true) === 0x43534d56 && header.getUint32(4, true) === VERSION);
-  const jsonLength = header.getUint32(8, true);
-  const base = HEADER_BYTES + jsonLength;
-  check(jsonLength % 4 === 0 && base <= buffer.byteLength);
-  const manifest = object(JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(new Uint8Array(buffer, HEADER_BYTES, jsonLength))));
-  const at = (offset: unknown, length: number): number => {
-    const relative = count(offset);
-    check(relative % 4 === 0 && base + relative + length <= buffer.byteLength);
-    return base + relative;
-  };
-  const bytes = (offset: unknown, length: number) => new Uint8Array(buffer, at(offset, length), length);
-  const shorts = (offset: unknown, length: number) => new Uint16Array(buffer, at(offset, length * 2), length);
-
-  const textures = list(manifest['textures']).map((value): MapTexture => {
-    const texture = object(value);
-    const encoding = member(ENCODINGS, texture['encoding']);
-    const mips = list(texture['mips']).map((entry) => {
-      const mip = object(entry);
-      const width = count(mip['width']);
-      const height = count(mip['height']);
-      const length = count(mip['length']);
-      check(width > 0 && height > 0 && length === mipBytes(encoding, width, height));
-      return { width, height, data: bytes(mip['offset'], length) };
-    });
-    check(mips.length > 0);
-    return { encoding, mips };
-  });
+  const { manifest, bytes, uint16s: shorts, texture } = openAssetContainer(buffer, 'VMSC', VERSION);
+  const textures = list(manifest['textures']).map((value): MapTexture => texture(value, ENCODINGS));
 
   /* The lightmap textures clamp where every material texture repeats, so no material may share them. */
   const lightmaps = new Set<number>();

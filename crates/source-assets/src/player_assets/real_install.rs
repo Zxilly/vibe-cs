@@ -1,0 +1,395 @@
+//! Player assets of a real installation, measured and checked against the
+//! research decoder.
+//!
+//! `VIBE_CS2_INSTALL=<install root> cargo test --release -p
+//! vibe-cs-source-assets player_assets::real_install -- --ignored --nocapture`
+//!
+//! `VIBE_PLAYER_OUT=<directory>` also writes the kit, the SAS and Phoenix
+//! agents and the AK-47 there.
+use std::{collections::BTreeSet, path::PathBuf, time::Instant};
+
+use super::{
+    items::package_deltas,
+    kit::clip_name,
+    nm,
+    tests::{KitView, ModelView, angle, distance, matrix, multiply, off_identity, transform},
+    *,
+};
+use crate::{
+    Cs2AssetStore,
+    map_render::pose::Motion,
+    player_assets::format::{Motion as Stance, PoseClass},
+};
+
+/// Every weapon item the three IEM Cologne 2026 final demos show held.
+const DEMO_WEAPONS: [u16; 31] = [
+    1, 2, 3, 4, 7, 8, 9, 10, 13, 16, 17, 23, 30, 31, 33, 34, 36, 43, 44, 45, 46, 47, 48, 49, 60,
+    61, 507, 508, 515, 42, 59,
+];
+const SAS: u16 = 5037;
+const PHOENIX: u16 = 5036;
+const AK: u16 = 7;
+
+fn install() -> Cs2AssetStore {
+    let root = std::env::var_os("VIBE_CS2_INSTALL").expect("VIBE_CS2_INSTALL");
+    Cs2AssetStore::open(PathBuf::from(root)).expect("installation")
+}
+
+fn write(name: &str, bytes: &[u8]) {
+    if let Some(directory) = std::env::var_os("VIBE_PLAYER_OUT") {
+        std::fs::write(PathBuf::from(directory).join(name), bytes).expect("write artifact");
+    }
+}
+
+#[allow(clippy::cast_precision_loss, reason = "sizes for printing")]
+fn kib(bytes: usize) -> f64 {
+    bytes as f64 / 1024.0
+}
+
+fn timed<T>(label: &str, build: impl FnOnce() -> T) -> T {
+    let started = Instant::now();
+    let output = build();
+    println!(
+        "{label}: {:.0} ms",
+        started.elapsed().as_secs_f64() * 1000.0
+    );
+    output
+}
+
+/// Materials that tint, are two-sided, test alpha at another reference than
+/// one half, and add their colour.
+fn tally(view: &ModelView, counts: &mut [usize; 4]) {
+    for material in &view.model.materials {
+        let flags = [
+            material.tint.iter().any(|value| (value - 1.0).abs() > 1e-6),
+            material.two_sided,
+            (material.alpha_cutoff - 0.5).abs() > 1e-6,
+            material.additive,
+        ];
+        for (count, flag) in counts.iter_mut().zip(flags) {
+            *count += usize::from(flag);
+        }
+    }
+}
+
+/// The worst translation and angle between two poses.
+fn apart(a: &[Motion], b: &[Motion]) -> (f32, f32) {
+    a.iter().zip(b).fold((0.0, 0.0), |(far, turned), (a, b)| {
+        (
+            far.max(distance(a.translation, b.translation)),
+            turned.max(angle(a.rotation, b.rotation)),
+        )
+    })
+}
+
+#[test]
+#[ignore = "requires VIBE_CS2_INSTALL pointing at a real CS2 installation"]
+fn builds_the_kit_and_every_delta_adds_up_to_its_twin() {
+    let store = install();
+    timed("item schema", || store.item_schema().expect("schema"));
+    let bytes = timed("player kit", || build_player_kit(&store).expect("kit"));
+    println!("player kit: {:.0} KiB", kib(bytes.len()));
+    write("player_kit.vpkt", &bytes);
+    let view = KitView::new(&bytes);
+    let kit = &view.kit;
+    let frames = kit.clips.iter().map(|clip| clip.frames).sum::<usize>();
+    println!(
+        "{} bones, {} clips of {frames} frames, {} deltas, {} weapons",
+        kit.skeleton.bones.len(),
+        kit.clips.len(),
+        kit.deltas.len(),
+        kit.weapons.len()
+    );
+    for clip in &kit.clips {
+        // How far the last frame lies from the first: zero when a gait's
+        // last frame repeats its first.
+        let (far, turned) = apart(
+            &view.frame(clip.pose, 0),
+            &view.frame(clip.pose, clip.frames - 1),
+        );
+        println!(
+            "  {:24} {:3} frames {:.3} s {:5.1} fps speed {:6.1} last-to-first {far:.2} units {turned:.1} degrees",
+            clip.name,
+            clip.frames,
+            clip.duration,
+            clip.fps,
+            clip.speed.unwrap_or_default(),
+        );
+    }
+    // The research measured the `n` gaits' planted feet at 210, 113 and 88.
+    for (gait, expected) in [("run", 210.0), ("walk", 113.0), ("crouch", 88.0)] {
+        let speed = view.clip(&format!("{gait}_n_rifle")).speed.expect("speed");
+        assert!((speed - expected).abs() < expected * 0.1, "{gait}: {speed}");
+    }
+
+    let items = kit
+        .weapons
+        .iter()
+        .map(|weapon| weapon.item)
+        .collect::<BTreeSet<_>>();
+    for item in DEMO_WEAPONS {
+        assert!(items.contains(&item), "item {item} has no pose");
+    }
+    for weapon in &kit.weapons {
+        println!(
+            "  {:5} {:32} {:7} {:12} {}",
+            weapon.item,
+            weapon.name,
+            weapon.pose_class.name(),
+            weapon.delta.as_deref().unwrap_or("-"),
+            weapon.model
+        );
+    }
+
+    // Class idle plus delta is the shipped non-additive twin, for every delta.
+    let package = store.package().expect("package");
+    let read = |name: &str| {
+        nm::Clip::read(&crate::read_compiled_resource(&[&package], name).expect(name)).expect(name)
+    };
+    let mut worst = (0.0_f32, 0.0_f32);
+    for (name, clips) in package_deltas(&package) {
+        let delta = view.delta(&name);
+        let [stand_twin, crouch_twin] = clips.twins().map(|twin| read(&twin));
+        for (stance, own, twin) in [
+            (Stance::Idle, delta.stand, stand_twin),
+            (Stance::IdleCrouch, delta.crouch, crouch_twin),
+        ] {
+            let base = view.frame(view.clip(&clip_name(clips.class, stance, None)).pose, 0);
+            let posed = nm::add(&base, &view.frame(own, 0));
+            let (far, turned) = apart(&posed, &twin.frames[0]);
+            assert!(
+                far < 0.01 && turned < 0.1,
+                "{name} {stance:?}: {far} units, {turned} degrees"
+            );
+            worst = (worst.0.max(far), worst.1.max(turned));
+        }
+    }
+    println!(
+        "deltas against their twins: at most {:.4} units, {:.3} degrees",
+        worst.0, worst.1
+    );
+}
+
+/// Model-space SAS bones posed by frame 0 of `idle_rifle`, from the research
+/// decoder (`research/player-assets/scripts/oracle.py` over `pose.py`):
+/// translation and rotation.
+const ORACLE: [(&str, [f32; 3], [f32; 4]); 7] = [
+    (
+        "pelvis",
+        [-3.7203, 5.3759, 38.6464],
+        [0.606_696, 0.338_312, 0.653_099, -0.301_541],
+    ),
+    (
+        "head_0",
+        [4.4673, -0.4967, 63.9743],
+        [0.553_037, 0.251_647, 0.551_022, -0.572_013],
+    ),
+    (
+        "hand_R",
+        [8.0069, -5.3274, 55.8318],
+        [-0.064_12, -0.032_104, -0.997_045, 0.027_567],
+    ),
+    (
+        "ankle_L",
+        [10.7087, 10.0742, 4.3634],
+        [-0.678_729, -0.114_607, 0.250_607, -0.680_726],
+    ),
+    (
+        "wpn",
+        [15.1433, -3.9552, 60.3153],
+        [-0.006_193, -0.004_868, -0.003_077, -0.999_964],
+    ),
+    // Not animated: they follow their parents at bind.
+    (
+        "jiggle_primary",
+        [-11.0998, 4.3011, 51.7827],
+        [-0.5404, -0.544_725, 0.542_117, -0.342_567],
+    ),
+    (
+        "eyeball_l",
+        [8.2229, -0.6652, 64.7852],
+        [-0.159_175, -0.161_191, 0.140_199, -0.963_86],
+    ),
+];
+
+#[test]
+#[ignore = "requires VIBE_CS2_INSTALL pointing at a real CS2 installation"]
+fn agents_bind_and_pose_as_the_research_decoder_does() {
+    let store = install();
+    let kit = KitView::new(&build_player_kit(&store).expect("kit"));
+    for (character, name) in [(SAS, "ctm_sas"), (PHOENIX, "tm_phoenix")] {
+        let bytes = timed(name, || build_agent(&store, character).expect("agent"));
+        let view = ModelView::new(&bytes, false);
+        let model = &view.model;
+        let texture_bytes = model
+            .textures
+            .iter()
+            .flat_map(|texture| &texture.mips)
+            .map(|mip| mip.length)
+            .sum::<usize>();
+        println!(
+            "{name}: {:.0} KiB ({:.0} KiB textures), {} vertices, {} triangles, {} bones, {} draws, {} materials",
+            kib(bytes.len()),
+            kib(texture_bytes),
+            model.vertex_count,
+            model.indices.count / 3,
+            view.bones(),
+            model.draws.len(),
+            model.materials.len()
+        );
+        write(&format!("{name}.vskm"), &bytes);
+    }
+
+    let sas = ModelView::new(&build_agent(&store, SAS).expect("SAS"), false);
+    let idle = kit.frame(kit.clip("idle_rifle").pose, 0);
+    let posed = sas.retarget(&kit.kit.skeleton.bones, &kit.world(&idle));
+    for (bone, translation, rotation) in ORACLE {
+        let at = sas
+            .model
+            .skeleton
+            .bones
+            .iter()
+            .position(|own| own == bone)
+            .expect(bone);
+        let (far, turned) = (
+            distance(posed[at].translation, translation),
+            angle(posed[at].rotation, rotation),
+        );
+        assert!(
+            far < 0.01 && turned < 0.1,
+            "{bone}: {far} units, {turned} degrees"
+        );
+    }
+
+    // Every agent's inverse binds undo its bind pose.
+    let schema = store.item_schema().expect("schema");
+    let models = schema
+        .items
+        .iter()
+        .filter(|(_, item)| {
+            item.model_player
+                .as_deref()
+                .is_some_and(|model| model.starts_with("agents/models/"))
+        })
+        .map(|(&id, item)| (item.model_player.clone().expect("model"), id))
+        .collect::<std::collections::BTreeMap<_, _>>();
+    let started = Instant::now();
+    let mut counts = [0; 4];
+    let mut worst = 0.0_f32;
+    let mut largest = (0, String::new());
+    for (model, character) in &models {
+        let bytes =
+            build_agent(&store, *character).unwrap_or_else(|error| panic!("{model}: {error}"));
+        largest = largest.max((bytes.len(), model.clone()));
+        let view = ModelView::new(&bytes, false);
+        tally(&view, &mut counts);
+        for (placed, inverse) in view.bind_world().into_iter().zip(view.inverse_binds()) {
+            let off = off_identity(&multiply(&matrix(placed), &inverse));
+            assert!(off < 0.01, "{model}: {off}");
+            worst = worst.max(off);
+        }
+    }
+    println!("agent materials tinted, two-sided, other cutoff, additive: {counts:?}");
+    println!(
+        "{} agents in {:.1} s, world x inverse bind at most {worst:.5} off the identity, largest {} at {:.0} KiB",
+        models.len(),
+        started.elapsed().as_secs_f64(),
+        largest.1,
+        kib(largest.0)
+    );
+}
+
+#[test]
+#[ignore = "requires VIBE_CS2_INSTALL pointing at a real CS2 installation"]
+fn builds_the_weapons_the_demos_show_and_holds_the_ak() {
+    let store = install();
+    let kit = KitView::new(&build_player_kit(&store).expect("kit"));
+    for item in DEMO_WEAPONS {
+        let weapon = kit
+            .kit
+            .weapons
+            .iter()
+            .find(|weapon| weapon.item == item)
+            .expect("weapon");
+        let bytes = timed(&format!("weapon {item} {}", weapon.name), || {
+            build_weapon(&store, item, None).expect("weapon")
+        });
+        let view = ModelView::new(&bytes, true);
+        println!(
+            "  {:.0} KiB, {} vertices, {} triangles, {} materials",
+            kib(bytes.len()),
+            view.model.vertex_count,
+            view.model.indices.count / 3,
+            view.model.materials.len()
+        );
+    }
+    // Every weapon of the table builds with either body, and its root bone is
+    // bone 0, so that the attachment and the first inverse bind agree.
+    let started = Instant::now();
+    let mut counts = [0; 4];
+    for weapon in &kit.kit.weapons {
+        // Kit 1171 asks for the HD body.
+        for paint in [None, Some((1171, 0, 0.0))] {
+            let bytes = build_weapon(&store, weapon.item, paint)
+                .unwrap_or_else(|error| panic!("{} {paint:?}: {error}", weapon.name));
+            let view = ModelView::new(&bytes, true);
+            tally(&view, &mut counts);
+            assert_eq!(
+                view.model.attach,
+                Some(view.inverse_binds()[0]),
+                "{}",
+                weapon.name
+            );
+            assert_eq!(view.model.skeleton.bones[0], "weapon");
+        }
+    }
+    println!("weapon materials tinted, two-sided, other cutoff, additive: {counts:?}");
+    println!(
+        "{} weapons with both bodies in {:.1} s",
+        kit.kit.weapons.len(),
+        started.elapsed().as_secs_f64()
+    );
+    let fire_serpent = timed("AK-47 Fire Serpent (legacy body, bake placeholder)", || {
+        build_weapon(&store, AK, Some((180, 572, 0.1172))).expect("painted")
+    });
+    let inheritance = timed("AK-47 Inheritance (HD body, bake placeholder)", || {
+        build_weapon(&store, AK, Some((1171, 134, 0.069))).expect("painted")
+    });
+    let unskinned = build_weapon(&store, AK, None).expect("AK");
+    write("weapon_ak47.vskm", &unskinned);
+    // Unskinned and a legacy kit draw the same body; the HD kit another.
+    let [legacy, serpent, hd] = [&unskinned, &fire_serpent, &inheritance]
+        .map(|bytes| ModelView::new(bytes, true).model.indices.count / 3);
+    println!("AK-47 legacy {legacy} triangles, HD {hd}");
+    assert!(serpent == legacy && hd > legacy);
+
+    // Held at the `wpn` bone of `idle_rifle` with the AK delta.
+    let ak = ModelView::new(&unskinned, true);
+    let base = kit.frame(
+        kit.clip(&clip_name(PoseClass::Rifle, Stance::Idle, None))
+            .pose,
+        0,
+    );
+    let local = nm::add(&base, &kit.frame(kit.delta("ak").stand, 0));
+    let world = kit.world(&local);
+    let wpn = world[kit.bone("wpn")];
+    let weapon_to_player = multiply(&matrix(wpn), &ak.model.attach.expect("attach"));
+    let root = ak.bind_world()[0].translation;
+    assert!(distance(transform(&weapon_to_player, root), wpn.translation) < 1e-3);
+    let positions = ak.floats(ak.model.positions, ak.model.vertex_count * 3);
+    let held = positions
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .map(|&point| transform(&weapon_to_player, point))
+        .collect::<Vec<_>>();
+    for (finger, within) in [("finger_index_1_R", 2.0), ("finger_middle_0_L", 3.0)] {
+        let at = world[kit.bone(finger)].translation;
+        let gap = held
+            .iter()
+            .map(|&point| distance(point, at))
+            .fold(f32::INFINITY, f32::min);
+        println!("{finger} lies {gap:.2} units from the AK");
+        assert!(gap < within, "{finger}: {gap}");
+    }
+}

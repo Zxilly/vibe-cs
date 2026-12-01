@@ -570,6 +570,31 @@ fn case_hardening_replaces_the_authored_solid_colour_slot() {
 }
 
 #[test]
+fn worn_case_hardening_scales_the_oxide_ramps_metalness() {
+    let mut fixture = fixture(
+        &[("F_PAINT_STYLE", 7), ("F_CASE_HARDENING", 1)],
+        vec![loose(
+            "g_tCaseHardeningColorRamp",
+            "RESOURCE_TEXTURE",
+            vec![("m_strTextureRuntimeResourcePath", string("oxide"))],
+        )],
+    );
+    for (name, texel) in [
+        ("oxide", [15, 90, 240, 128]),
+        ("masks", [255, 0, 0, 255]),
+        ("grunge", [0, 0, 0, 255]),
+    ] {
+        fixture.images.insert(name.to_owned(), solid(texel));
+    }
+
+    // With full AO/cavity and no scratches, the shader multiplies ramp
+    // metalness by mix(1, sqrt(1 - 0.75 * wear), wear).
+    for (wear, metalness) in [(0.0, 128), (0.5, 115), (1.0, 64)] {
+        assert_eq!(baked(&fixture, &KIT, 0, wear, 1).mips[0][3], metalness);
+    }
+}
+
+#[test]
 fn overlays_follow_the_authored_body_colour_mask() {
     let mut fixture = fixture(
         &[

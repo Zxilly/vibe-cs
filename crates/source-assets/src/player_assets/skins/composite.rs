@@ -638,19 +638,19 @@ impl Recipe {
             clean,
         );
         let bare = base_metal.map(|channel| channel * luminance(colour));
-        let metal = lerp(
-            lerp(
-                if self.case_hardening.is_some() {
-                    pattern[3]
-                } else {
-                    1.0
-                },
-                (clean * grunge[3] * luminance(rgb(grunge))).sqrt(),
-                wear,
-            ),
+        let ramp_metal = if self.case_hardening.is_some() {
+            pattern[3]
+        } else {
+            1.0
+        };
+        let wear_metal = lerp(
             1.0,
-            scratch,
+            (clean * grunge[3] * luminance(rgb(grunge))).sqrt(),
+            wear,
         );
+        // The native roughness pass darkens the oxide ramp's metalness
+        // before bright metal is exposed by scratches.
+        let metal = lerp(ramp_metal * wear_metal, 1.0, scratch);
         (mix(tint, bare, scratch), metal, multiply(fresh, colour))
     }
 

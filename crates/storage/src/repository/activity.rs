@@ -1320,7 +1320,9 @@ mod tests {
             .expect("unbound job");
 
         let owner_of = |source: &ActivitySource| match source {
-            ActivitySource::Recording { job, project_id, .. } => Some((job.id, *project_id)),
+            ActivitySource::Recording {
+                job, project_id, ..
+            } => Some((job.id, *project_id)),
             _ => None,
         };
         let page = storage
@@ -1352,7 +1354,12 @@ mod tests {
             })
             .await
             .expect("cross-kind feed");
-        assert!(all.items.iter().filter_map(owner_of).any(|owner| owner == (owned_id, Some(project_id))));
+        assert!(
+            all.items
+                .iter()
+                .filter_map(owner_of)
+                .any(|owner| owner == (owned_id, Some(project_id)))
+        );
 
         let owned = storage
             .get_activity(ActivityKind::Recording, owned_id)

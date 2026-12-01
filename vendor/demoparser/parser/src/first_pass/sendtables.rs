@@ -4,6 +4,9 @@ use crate::first_pass::parser_settings::needs_velocity;
 use crate::first_pass::parser_settings::FirstPassParser;
 use crate::first_pass::prop_controller::FLASHBANG_AMMO_ID;
 use crate::first_pass::prop_controller::GRENADE_AMMO_ID;
+use crate::first_pass::prop_controller::INFERNO_FIRE_BURNING;
+use crate::first_pass::prop_controller::INFERNO_FIRE_POSITIONS;
+use crate::first_pass::prop_controller::INFERNO_MAX_FIRES;
 use crate::first_pass::prop_controller::PropController;
 use crate::first_pass::prop_controller::FLATTENED_VEC_MAX_LEN;
 use crate::first_pass::prop_controller::GLOVE_PAINT_ID;
@@ -499,6 +502,12 @@ pub fn get_propinfo(field: &Field, path: &FieldPath) -> Option<FieldInfo> {
     if fi.prop_id == GLOVE_PAINT_ID {
         fi.prop_id = GLOVE_PAINT_ID + path.path[1] as u32;
     }
+    if (fi.prop_id == INFERNO_FIRE_POSITIONS || fi.prop_id == INFERNO_FIRE_BURNING) && path.last == 1 {
+        if path.path[1] < 0 || path.path[1] as u32 >= INFERNO_MAX_FIRES {
+            return None;
+        }
+        fi.prop_id += path.path[1] as u32;
+    }
     // index 14 seems to be for flashbang ammo...
     if fi.prop_id == GRENADE_AMMO_ID && path.path[2] == 14{
         fi.prop_id = FLASHBANG_AMMO_ID;
@@ -788,4 +797,37 @@ pub struct FieldType {
     pub pointer: bool,
     pub count: Option<i32>,
     pub element_type: Option<Box<FieldType>>,
+}
+
+#[cfg(test)]
+mod inferno_tests {
+    use super::*;
+    use crate::first_pass::prop_controller::INFERNO_FIRE_COUNT;
+    use crate::second_pass::decoder::Decoder;
+
+    fn element(prop_id: u32) -> Field {
+        Field::Value(ValueField {
+            decoder: Decoder::VectorNoscaleDecoder,
+            name: "m_firePositions".to_owned(),
+            should_parse: true,
+            prop_id,
+            full_name: "CInferno.m_firePositions".to_owned(),
+        })
+    }
+
+    fn path(index: i32) -> FieldPath {
+        FieldPath { path: [7, index, 0, 0, 0, 0, 0], last: 1 }
+    }
+
+    #[test]
+    fn inferno_flame_arrays_flatten_to_one_prop_per_element() {
+        for base in [INFERNO_FIRE_POSITIONS, INFERNO_FIRE_BURNING] {
+            assert_eq!(get_propinfo(&element(base), &path(0)).unwrap().prop_id, base);
+            assert_eq!(get_propinfo(&element(base), &path(15)).unwrap().prop_id, base + 15);
+            assert_eq!(get_propinfo(&element(base), &path(63)).unwrap().prop_id, base + 63);
+            assert!(get_propinfo(&element(base), &path(64)).is_none());
+        }
+        let count = FieldPath { path: [9, 0, 0, 0, 0, 0, 0], last: 0 };
+        assert_eq!(get_propinfo(&element(INFERNO_FIRE_COUNT), &count).unwrap().prop_id, INFERNO_FIRE_COUNT);
+    }
 }

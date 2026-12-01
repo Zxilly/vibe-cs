@@ -135,6 +135,14 @@ The following narrow changes are permitted in this snapshot:
 19. Velocity history retains only the identities sampled in the current player
     set. Replaced and disconnected identities are retired, so filtered event
     passes cannot accumulate a new cache entry for every historical SteamID.
+20. `CInferno` flame arrays are flattened like the econ attribute arrays:
+    `m_firePositions[i]` and `m_bFireIsBurning[i]` (i < 64) get one prop id per
+    element and `m_fireCount` a fixed id, instead of every element overwriting
+    one shared prop. Live `CInferno` entities are tracked by slot (a reused slot
+    forgets them), and projectile mode emits one `grenade_type = "CInferno"` row
+    per burning flame (`i < m_fireCount`) with the entity id, serial, tick and
+    world `x/y/z`, each claiming the shared row budget. Replay attaches these
+    rows to the matching `inferno_startburn` effect.
 
 These parser hardening and resource-control changes are intentionally local and
 covered by focused tests plus the ignored real-demo benchmark report. Future

@@ -43,6 +43,7 @@ pub enum EntityType {
     Team,
     Normal,
     C4,
+    Inferno,
 }
 enum EntityCmd {
     Delete,
@@ -84,6 +85,7 @@ impl<'a> SecondPassParser<'a> {
                 EntityCmd::Delete => {
                     self.projectiles.remove(&entity_id);
                     self.projectile_serials.remove(&entity_id);
+                    self.infernos.remove(&entity_id);
                     if let Some(entry) = self.entities.get_mut(entity_id as usize) {
                         *entry = None;
                     }
@@ -344,10 +346,15 @@ impl<'a> SecondPassParser<'a> {
         let serial = bitreader.read_nbits(NSERIALBITS)?;
         let _unknown = bitreader.read_varint();
         let entity_type = self.check_entity_type(&cls_id)?;
+        // A reused slot must not keep reporting a previous inferno's flames.
+        self.infernos.remove(entity_id);
         match entity_type {
             EntityType::Projectile => {
                 self.projectiles.insert(*entity_id);
                 self.projectile_serials.insert(*entity_id, serial);
+            }
+            EntityType::Inferno => {
+                self.infernos.insert(*entity_id, serial);
             }
             EntityType::Rules => self.rules_entity_id = Some(*entity_id),
             EntityType::C4 => self.c4_entity_id = Some(*entity_id),
@@ -391,6 +398,7 @@ impl<'a> SecondPassParser<'a> {
             "CCSGameRulesProxy" => return Ok(EntityType::Rules),
             "CCSTeam" => return Ok(EntityType::Team),
             "CC4" => return Ok(EntityType::C4),
+            "CInferno" => return Ok(EntityType::Inferno),
             _ => {}
         }
         let is_projectile_prop =

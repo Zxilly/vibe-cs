@@ -98,6 +98,11 @@ pub const GRENADE_Y: u32 = 100100024;
 pub const GRENADE_Z: u32 = 100100025;
 pub const INVENTORY_AS_IDS_BITMASK: u32 = 100100026;
 pub const GRENADE_SERIAL_ID: u32 = 100100027;
+/// `CInferno` flame arrays are flattened per element: id = base + element index.
+pub const INFERNO_FIRE_POSITIONS: u32 = 700000000;
+pub const INFERNO_FIRE_BURNING: u32 = 700000100;
+pub const INFERNO_FIRE_COUNT: u32 = 700000200;
+pub const INFERNO_MAX_FIRES: u32 = 64;
 
 #[derive(Clone, Debug)]
 pub struct PropController {
@@ -500,6 +505,12 @@ impl PropController {
         }
         if full_name == "CCSPlayerPawn.CCSPlayer_WeaponServices.m_iAmmo"{
             f.prop_id = GRENADE_AMMO_ID;
+        }
+        match full_name {
+            "CInferno.m_firePositions" => f.prop_id = INFERNO_FIRE_POSITIONS,
+            "CInferno.m_bFireIsBurning" => f.prop_id = INFERNO_FIRE_BURNING,
+            "CInferno.m_fireCount" => f.prop_id = INFERNO_FIRE_COUNT,
+            _ => {}
         }
         self.id += 1;
     }

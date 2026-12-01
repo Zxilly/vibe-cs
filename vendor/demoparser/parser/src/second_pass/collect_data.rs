@@ -355,6 +355,47 @@ impl<'a> SecondPassParser<'a> {
                 }
             }
         }
+        self.collect_inferno_flames()
+    }
+
+    /// One `CInferno` row per burning flame (`m_bFireIsBurning[i]`, `i < m_fireCount`) at its world
+    /// position. Only the identity, tick and position columns are filled; owner columns stay empty.
+    fn collect_inferno_flames(&mut self) -> Result<(), DemoParserError> {
+        let infernos: Vec<(i32, u32)> = self.infernos.iter().map(|(id, serial)| (*id, *serial)).collect();
+        for (entity_id, serial) in infernos {
+            let count = match self.get_prop_from_ent(&INFERNO_FIRE_COUNT, &entity_id) {
+                Ok(Variant::I32(count)) => count.clamp(0, INFERNO_MAX_FIRES as i32) as u32,
+                Ok(Variant::U32(count)) => count.min(INFERNO_MAX_FIRES),
+                _ => continue,
+            };
+            for index in 0..count {
+                if !matches!(self.get_prop_from_ent(&(INFERNO_FIRE_BURNING + index), &entity_id), Ok(Variant::Bool(true))) {
+                    continue;
+                }
+                let Ok(Variant::VecXYZ([x, y, z])) = self.get_prop_from_ent(&(INFERNO_FIRE_POSITIONS + index), &entity_id) else {
+                    continue;
+                };
+                self.collected_row_budget.claim()?;
+                let row = [
+                    (GRENADE_TYPE_ID, Some(Variant::String("CInferno".to_owned()))),
+                    (TICK_ID, Some(Variant::I32(self.tick))),
+                    (ENTITY_ID_ID, Some(Variant::I32(entity_id))),
+                    (GRENADE_SERIAL_ID, Some(Variant::U32(serial))),
+                    (GRENADE_X, Some(Variant::F32(x))),
+                    (GRENADE_Y, Some(Variant::F32(y))),
+                    (GRENADE_Z, Some(Variant::F32(z))),
+                ];
+                let filled = row.iter().map(|(id, _)| *id).collect::<Vec<_>>();
+                for (id, value) in row {
+                    self.output.entry(id).or_insert_with(PropColumn::new).push(value);
+                }
+                for prop_info in &self.prop_controller.prop_infos {
+                    if !filled.contains(&prop_info.id) {
+                        self.output.entry(prop_info.id).or_insert_with(PropColumn::new).push(None);
+                    }
+                }
+            }
+        }
         Ok(())
     }
 

@@ -38,6 +38,9 @@ interface ClassClips {
   readonly idleCrouch: PlayerClip;
   /** Eight per gait in `DIRECTIONS` order; null where the kit has none of that gait for the class. */
   readonly gaits: Readonly<Record<Gait, readonly PlayerClip[] | null>>;
+  readonly walkSpeed: number | null;
+  readonly runSpeed: number | null;
+  readonly strides: Readonly<Record<Gait, number | null>>;
 }
 
 /** A kit prepared for posing; one per kit. */
@@ -81,7 +84,15 @@ export function createPoseRig(kit: PlayerKit): PoseRig {
       const forward = clips.find((clip) => clip.direction === 'n') ?? clips[0]!;
       return DIRECTIONS.map((direction) => clips.find((clip) => clip.direction === direction) ?? forward);
     };
-    classes.set(poseClass, { idle, idleCrouch, gaits: { walk: gait('walk'), run: gait('run'), crouch: gait('crouch') } });
+    const walk = gait('walk'), run = gait('run'), crouch = gait('crouch');
+    classes.set(poseClass, {
+      idle,
+      idleCrouch,
+      gaits: { walk, run, crouch },
+      walkSpeed: walk === null ? null : walk[0]!.speed ?? 0,
+      runSpeed: run === null ? null : run[0]!.speed ?? 0,
+      strides: { walk: stride(walk), run: stride(run), crouch: stride(crouch) },
+    });
   }
   const actions = new Map(kit.clips.filter((clip) => clip.direction === null).map((clip) => [actionKey(clip.poseClass, clip.motion), clip]));
   return { kit, bones: names.length, parents, index, upper, detachedWeaponBones, wpn: index.get('wpn') ?? -1, classes, actions };
@@ -96,11 +107,14 @@ interface Held {
 function held(rig: PoseRig, item: number | null): Held {
   const weapon = item === null ? undefined : rig.kit.weapons.get(item);
   const poseClass = weapon?.poseClass ?? EMPTY_HANDED;
-  const clips = rig.classes.get(poseClass) ?? rig.classes.values().next().value!;
+  const clips = clipsForClass(rig, poseClass);
   // The kit's reader checks that every named delta exists.
   const delta = weapon?.delta ?? null;
   return { clips, delta: delta === null ? null : rig.kit.deltas.get(delta)!, poseClass };
 }
+
+const clipsForClass = (rig: PoseRig, poseClass: PoseClass): ClassClips =>
+  rig.classes.get(poseClass) ?? rig.classes.values().next().value!;
 
 const actionKey = (poseClass: PoseClass, motion: ClipMotion) => `${poseClass}/${motion}`;
 const angleDelta = (from: number, to: number) => (((to - from + 180) % 360 + 360) % 360 - 180);
@@ -111,28 +125,38 @@ const smoothstep = (low: number, high: number, value: number) => {
   return x * x * (3 - 2 * x);
 };
 /** Units travelled per cycle of a gait: its forward clip's planted foot speed over its duration. */
-const stride = (clips: readonly PlayerClip[]) => clips[0]!.speed! * clips[0]!.duration;
+const stride = (clips: readonly PlayerClip[] | null) => clips === null ? null : clips[0]!.speed! * clips[0]!.duration;
+
+function runningWeight({ walkSpeed, runSpeed }: ClassClips, speed: number): number {
+  return walkSpeed === null ? 1 :
+    runSpeed === null || runSpeed <= walkSpeed ? 0 : clamp01((speed - walkSpeed) / (runSpeed - walkSpeed));
+}
 
 /** How much each gait shows at a speed and crouch; the share a gait the class lacks would have goes to standing. */
 function gaitWeights(clips: ClassClips, speed: number, duck: number): Record<Gait, number> {
-  const { walk, run } = clips.gaits;
-  const walkSpeed = walk?.[0]!.speed ?? 0;
-  const runSpeed = run?.[0]!.speed ?? 0;
-  const running = walk === null ? 1 : run === null || runSpeed <= walkSpeed ? 0 : clamp01((speed - walkSpeed) / (runSpeed - walkSpeed));
+  const running = runningWeight(clips, speed);
   return { walk: (1 - duck) * (1 - running), run: (1 - duck) * running, crouch: duck };
 }
 
 /** Units per gait cycle at a speed and crouch; zero when the class has no gait. */
-export function gaitStride(rig: PoseRig, item: number | null, speed: number, duck: number): number {
-  const { clips } = held(rig, item);
-  const weights = gaitWeights(clips, speed, duck);
+function gaitStride(clips: ClassClips, speed: number, duck: number): number {
+  const running = runningWeight(clips, speed);
+  const walk = (1 - duck) * (1 - running);
+  const run = (1 - duck) * running;
+  const strides = clips.strides;
   let total = 0;
   let weight = 0;
-  for (const gait of ['walk', 'run', 'crouch'] as const) {
-    const gaitClips = clips.gaits[gait];
-    if (gaitClips === null || weights[gait] === 0) continue;
-    total += weights[gait] * stride(gaitClips);
-    weight += weights[gait];
+  if (strides.walk !== null && walk !== 0) {
+    total += walk * strides.walk;
+    weight += walk;
+  }
+  if (strides.run !== null && run !== 0) {
+    total += run * strides.run;
+    weight += run;
+  }
+  if (strides.crouch !== null && duck !== 0) {
+    total += duck * strides.crouch;
+    weight += duck;
   }
   return weight === 0 ? 0 : total / weight;
 }
@@ -186,6 +210,13 @@ function actionOf(player: ReplayFrameRecord['players'][number], turn: number, ri
   return turn === 0 ? null : turn > 0 ? 'turnLeft' : 'turnRight';
 }
 
+function withinStep(dx: number, dy: number, dz: number): boolean {
+  // A displacement within half the radius on every axis is inside the sphere.
+  const half = MAX_STEP / 2;
+  return (Math.abs(dx) <= half && Math.abs(dy) <= half && Math.abs(dz) <= half) ||
+    Math.hypot(dx, dy, dz) <= MAX_STEP;
+}
+
 /** Every player's gait phase and velocity over the frames; computed once when the frames or the kit change. */
 export function playerMotion(rig: PoseRig, frames: readonly ReplayFrameRecord[], tickRate: number): PlayerMotion {
   const count = frames.length;
@@ -202,11 +233,14 @@ export function playerMotion(rig: PoseRig, frames: readonly ReplayFrameRecord[],
   for (let i = 1; i < count; i += 1) secondsBetween[i] = (frames[i]!.tick - frames[i - 1]!.tick) / tickRate;
   const segmentX = new Float64Array(count);
   const segmentY = new Float64Array(count);
+  const emptyClips = clipsForClass(rig, EMPTY_HANDED);
   for (const [id, players] of samples) {
     const cycles = new Float64Array(count);
     const vx = new Float32Array(count);
     const vy = new Float32Array(count);
     const moving = new Uint8Array(count);
+    let item: number | null = null;
+    let clips = emptyClips;
     for (let index = 0; index + 1 < count; index += 1) {
       cycles[index + 1] = cycles[index]!;
       const seconds = secondsBetween[index + 1]!;
@@ -215,13 +249,18 @@ export function playerMotion(rig: PoseRig, frames: readonly ReplayFrameRecord[],
       const dx = next.position[0] - player.position[0];
       const dy = next.position[1] - player.position[1];
       const dz = next.position[2] - player.position[2];
-      if (!(Math.hypot(dx, dy, dz) <= MAX_STEP)) continue;
+      if (!withinStep(dx, dy, dz)) continue;
       moving[index] = 1;
       segmentX[index] = dx / seconds;
       segmentY[index] = dy / seconds;
+      if (dx === 0 && dy === 0) continue;
+      if (item !== player.weapon_item) {
+        item = player.weapon_item;
+        clips = item === null ? emptyClips : clipsForClass(rig, rig.kit.weapons.get(item)?.poseClass ?? EMPTY_HANDED);
+      }
       const distance = Math.hypot(dx, dy);
       const duck = (Math.fround(player.duck) + Math.fround(next.duck)) / 2;
-      const length = gaitStride(rig, player.weapon_item, distance / seconds, duck);
+      const length = gaitStride(clips, distance / seconds, duck);
       if (length > 0) cycles[index + 1] = cycles[index]! + distance / length;
     }
     for (let index = 0; index < count; index += 1) {
@@ -244,7 +283,6 @@ export function playerMotion(rig: PoseRig, frames: readonly ReplayFrameRecord[],
       const tick = frames[index]!.tick;
       const dt = previous === undefined ? 0 : secondsBetween[index]!;
       const continuous = dt > 0 && dt <= 1;
-      const standing = Math.hypot(vx[index]!, vy[index]!) < MOVE_START;
       if (!continuous || player.alive !== previous!.alive) {
         bodyYaw[index] = player.yaw;
         turn = 0;
@@ -253,6 +291,7 @@ export function playerMotion(rig: PoseRig, frames: readonly ReplayFrameRecord[],
       } else {
         const last = bodyYaw[index - 1]!;
         const delta = angleDelta(last, player.yaw);
+        const standing = Math.hypot(vx[index]!, vy[index]!) < MOVE_START;
         if (standing) {
           turn = Math.abs(delta) < 2 ? 0 : Math.abs(delta) > 32 || turn !== 0 ? Math.sign(delta) : 0;
         } else {

@@ -274,6 +274,43 @@ describe('player motion on the mock kit', () => {
     expect(track.cycles[3]).toBe(track.cycles[2]);
     expect(motionAt(playerMotion(rig, jumpy, TICK_RATE), jumpy, 'p', 40)).toEqual({ vx: 0, vy: 0, cycles: track.cycles[2] });
   });
+
+  it('uses the active weapon class for each moving segment, including switches while stationary', () => {
+    const kit = syntheticKit();
+    const pistolClips = kit.clips.map((clip): PlayerClip => ({ ...clip, poseClass: 'pistol', speed: clip.speed === null ? null : 100 }));
+    const knifeClips = kit.clips.map((clip): PlayerClip => ({ ...clip, poseClass: 'knife', speed: clip.speed === null ? null : 50 }));
+    const rifle = kit.weapons.get(7)!;
+    const switched = createPoseRig({
+      ...kit,
+      clips: [...kit.clips, ...pistolClips, ...knifeClips],
+      weapons: new Map([...kit.weapons, [2, { ...rifle, item: 2, poseClass: 'pistol' }]]),
+    });
+    const samples: [Point, number | null][] = [
+      [[0, 0, 0], 7],
+      [[100, 0, 0], 2],
+      [[100, 0, 20], null],
+      [[200, 0, 20], 9999],
+      [[300, 0, 20], 2],
+      [[400, 0, 20], 2],
+    ];
+    const replayFrames = samples.map(([position, weapon_item], index): ReplayFrameRecord => ({
+      tick: index * 16, projectiles: [], bomb: null, players: [player('p', position, { weapon_item })],
+    }));
+    const track = playerMotion(switched, replayFrames, TICK_RATE).get('p')!;
+    expect([...track.cycles]).toEqual([0, 0.5, 0.5, 2.5, 4.5, 5.5]);
+    expect([...track.moving]).toEqual([1, 1, 1, 1, 1, 0]);
+  });
+
+  it('keeps interpolation at the teleport radius and rejects diagonally distant samples', () => {
+    const positions: Point[] = [[0, 0, 0], [256, 256, 256], [768, 256, 256], [1068, 556, 556]];
+    const replayFrames = positions.map((position, index): ReplayFrameRecord => ({
+      tick: index * 16, projectiles: [], bomb: null, players: [player('p', position)],
+    }));
+    const track = playerMotion(rig, replayFrames, TICK_RATE).get('p')!;
+    expect([...track.moving]).toEqual([1, 1, 0, 0]);
+    expect(track.cycles[2]).toBeGreaterThan(track.cycles[1]!);
+    expect(track.cycles[3]).toBe(track.cycles[2]);
+  });
 });
 
 it('poses the two pistols independently and moves a holstered weapon in and out with the active item', () => {

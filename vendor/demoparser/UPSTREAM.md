@@ -143,6 +143,18 @@ The following narrow changes are permitted in this snapshot:
     per burning flame (`i < m_fireCount`) with the entity id, serial, tick and
     world `x/y/z`, each claiming the shared row budget. Replay attaches these
     rows to the matching `inferno_startburn` effect.
+21. Replay equipment snapshots pair each economy definition index with its raw
+    value in the same array slot. Weapon handles select equipped item entities.
+    Snapshots include the active handle, glove definition, and 64-bit mesh
+    group mask. The active C4's arming field supplies the planting state.
+22. The projectile collector emits `m_bIsIncGrenade` and the smoke detonation
+    origin. It accumulates sparse `m_VoxelFrameData` byte updates on the entity
+    and returns the bounded journal when its valid length changes.
+23. The final selected-tick filter uses hashed membership and keeps the
+    original columns when all rows already match. Sparse outputs still
+    filter in encounter order, and selected projectile journals avoid a second
+    copy when collection has already filtered every row.
+
 
 These parser hardening and resource-control changes are intentionally local and
 covered by focused tests plus the ignored real-demo benchmark report. Future

@@ -218,6 +218,7 @@ pub struct SecondPassParser<'a> {
     pub baselines: AHashMap<u32, Vec<u8>, RandomState>,
     pub projectiles: BTreeSet<i32>,
     pub projectile_serials: AHashMap<i32, u32>,
+    pub smoke_journal_emitted: AHashMap<i32, (u32, usize)>,
     /// Live `CInferno` entities and their wire serials (projectile mode emits their burning flames).
     pub infernos: BTreeMap<i32, u32>,
     pub fullpackets_parsed: u32,
@@ -437,6 +438,7 @@ impl<'a> SecondPassParser<'a> {
             parse_entities: first_pass_output.settings.parse_ents,
             projectiles: BTreeSet::default(),
             projectile_serials: AHashMap::default(),
+            smoke_journal_emitted: AHashMap::default(),
             infernos: BTreeMap::default(),
             baseline_seed: Arc::clone(&first_pass_output.baselines),
             baselines: AHashMap::default(),

@@ -312,7 +312,31 @@ impl<'a> SecondPassParser<'a> {
             // Projectile rows use the same parser-wide bound as player rows.
             self.collected_row_budget.claim()?;
             // Insert these always
+            let incendiary = self
+                .prop_controller
+                .special_ids
+                .is_incendiary_grenade
+                .and_then(|id| self.get_prop_from_ent(&id, projectile_entid).ok());
+            let mut journal = None;
+            if let Some(Some(entity)) = self.entities.get(*projectile_entid as usize) {
+                if let (Some(Variant::I32(size)), Some(Variant::U32Vec(bytes)), Some(&serial)) = (
+                    entity.props.get(&SMOKE_VOXEL_VALID_SIZE),
+                    entity.props.get(&SMOKE_VOXEL_JOURNAL),
+                    self.projectile_serials.get(projectile_entid),
+                ) {
+                    let size = *size as usize;
+                    if size != 0 && self.smoke_journal_emitted.get(projectile_entid) != Some(&(serial, size)) {
+                        if let Some(valid) = bytes.get(..size) {
+                            journal = Some(Variant::U32Vec(valid.to_vec()));
+                            self.smoke_journal_emitted.insert(*projectile_entid, (serial, size));
+                        }
+                    }
+                }
+            }
             let pairs = vec![
+                (GRENADE_INCENDIARY, incendiary),
+                (SMOKE_VOXEL_JOURNAL, journal),
+                (SMOKE_DETONATION_POS, self.get_prop_from_ent(&SMOKE_DETONATION_POS, projectile_entid).ok()),
                 (GRENADE_TYPE_ID, Some(Variant::String(grenade_type))),
                 (STEAMID_ID, Some(Variant::U64(steamid))),
                 (NAME_ID, Some(Variant::String(name))),
@@ -335,6 +359,9 @@ impl<'a> SecondPassParser<'a> {
                     || prop_info.id == GRENADE_TYPE_ID
                     || prop_info.id == ENTITY_ID_ID
                     || prop_info.id == GRENADE_SERIAL_ID
+                    || prop_info.id == GRENADE_INCENDIARY
+                    || prop_info.id == SMOKE_VOXEL_JOURNAL
+                    || prop_info.id == SMOKE_DETONATION_POS
                     || prop_info.id == GRENADE_X
                     || prop_info.id == GRENADE_Y
                     || prop_info.id == GRENADE_Z
@@ -540,6 +567,13 @@ impl<'a> SecondPassParser<'a> {
             IS_ALIVE_ID => self.find_is_alive(entity_id),
             USERID_ID => self.get_userid(player),
             IS_AIRBORNE_ID => self.find_is_airborne(player),
+            REPLAY_EQUIPMENT_ID => Ok(self.replay_equipment(entity_id)),
+            REPLAY_PLANTING_ID => {
+                let prop = self.prop_controller.name_to_id.get("m_bStartedArming");
+                Ok(Variant::Bool(
+                    prop.is_some_and(|prop| matches!(self.find_weapon_prop(prop, entity_id), Ok(Variant::Bool(true)))),
+                ))
+            }
             AGENT_SKIN_ID => self.find_agent_skin(player),
             USERCMD_INPUT_HISTORY_BASEID => self.get_prop_from_ent(&USERCMD_INPUT_HISTORY_BASEID, entity_id),
             USERCMD_SUBTICK_MOVES_BASEID => self.get_prop_from_ent(&USERCMD_SUBTICK_MOVES_BASEID, entity_id),
@@ -808,6 +842,83 @@ impl<'a> SecondPassParser<'a> {
         }
         Ok(Variant::StringVec(names))
     }
+    /// The actor's economy snapshot, in direct attribute-definition order.
+    /// Column entries carry a mask header, then item, flags, lengths, attribute
+    /// pairs and UTF-8 name bytes. Keeping this one column avoids joining weapon
+    /// entities against player rows after those entity slots have been reused.
+    fn replay_equipment(&self, pawn: &i32) -> Variant {
+        let mut words = match self.get_prop_from_ent(&ECON_MESH_GROUP_MASK, pawn) {
+            Ok(Variant::U64(mask)) => vec![1, mask as u32, (mask >> 32) as u32],
+            Ok(Variant::U32(mask)) => vec![1, mask, 0],
+            _ => vec![0, 0, 0],
+        };
+        let ids = &self.prop_controller.special_ids;
+        if let Ok(Variant::U32(item)) = self.get_prop_from_ent(&ECON_GLOVE_ITEM, pawn) {
+            self.write_econ_item(&mut words, pawn, item, 2);
+        }
+        let Some(item_prop) = ids.item_def else {
+            return Variant::U32Vec(words);
+        };
+        let active = ids.active_weapon.and_then(|prop| match self.get_prop_from_ent(&prop, pawn) {
+            Ok(Variant::U32(handle)) => Some(handle),
+            _ => None,
+        });
+        let count = match self.get_prop_from_ent(&MY_WEAPONS_OFFSET, pawn) {
+            Ok(Variant::U32(count)) => count.min(24),
+            _ => 0,
+        };
+        let mut seen = Vec::new();
+        for index in 1..=count {
+            let Ok(Variant::U32(handle)) = self.get_prop_from_ent(&(MY_WEAPONS_OFFSET + index), pawn) else {
+                continue;
+            };
+            if seen.contains(&handle) {
+                continue;
+            }
+            seen.push(handle);
+            let entity = entity_handle_index(handle);
+            if let Ok(Variant::U32(item)) = self.get_prop_from_ent(&item_prop, &entity) {
+                self.write_econ_item(&mut words, &entity, item, u32::from(active == Some(handle)));
+            }
+        }
+        Variant::U32Vec(words)
+    }
+
+    fn write_econ_item(&self, words: &mut Vec<u32>, entity: &i32, item: u32, flags: u32) {
+        if item == 0 || item >= u32::from(u16::MAX) {
+            return;
+        }
+        let gloves = flags == 2;
+        let definition = if gloves { ECON_GLOVE_DEFINITION } else { ECON_WEAPON_DEFINITION };
+        let raw = if gloves { GLOVE_PAINT_ID } else { WEAPON_SKIN_ID };
+        let name = (!gloves)
+            .then_some(self.prop_controller.special_ids.custom_name)
+            .flatten()
+            .and_then(|prop| self.get_prop_from_ent(&prop, entity).ok())
+            .and_then(|value| match value {
+                Variant::String(name) if name.len() <= 128 => Some(name),
+                _ => None,
+            })
+            .unwrap_or_default();
+        let start = words.len();
+        words.extend([item, flags, 0, name.len() as u32]);
+        for slot in 0..ECON_ATTRIBUTE_SLOTS {
+            let Ok(Variant::U32(definition)) = self.get_prop_from_ent(&(definition + slot), entity) else {
+                continue;
+            };
+            let value = match self.get_prop_from_ent(&(raw + slot), entity) {
+                Ok(Variant::F32(value)) => value.to_bits(),
+                Ok(Variant::U32(value)) => value,
+                _ => continue,
+            };
+            if definition != 0 {
+                words.extend([definition, value]);
+            }
+        }
+        words[start + 2] = ((words.len() - start - 4) / 2) as u32;
+        words.extend(name.bytes().map(u32::from));
+    }
+
     pub fn find_my_inventory_as_ids(&self, entity_id: &i32) -> Result<Variant, PropCollectionError> {
         let mut names = vec![];
         let mut unique_eids = vec![];

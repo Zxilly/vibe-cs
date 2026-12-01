@@ -269,7 +269,7 @@ impl<'a> Parser<'a> {
             };
         }
         let mut outputs = self.combine_outputs(&mut ok, first_pass_output)?;
-        if let Some(new_df) = self.rm_unwanted_ticks(&mut outputs.df) {
+        if let Some(new_df) = self.rm_unwanted_ticks(&outputs.df) {
             outputs.df = new_df;
         }
         Parser::remove_duplicate_player_connects(&mut outputs.game_events);
@@ -314,7 +314,7 @@ impl<'a> Parser<'a> {
         parser.start(outer_bytes)?;
         let second_pass_output = parser.create_output();
         let mut outputs = self.combine_outputs(&mut vec![second_pass_output], first_pass_output)?;
-        if let Some(new_df) = self.rm_unwanted_ticks(&mut outputs.df) {
+        if let Some(new_df) = self.rm_unwanted_ticks(&outputs.df) {
             outputs.df = new_df;
         }
         Parser::add_item_purchase_sell_column(&mut outputs.game_events);
@@ -380,30 +380,25 @@ impl<'a> Parser<'a> {
             })
             .collect()
     }
-    fn rm_unwanted_ticks(&self, hm: &mut AHashMap<u32, PropColumn>) -> Option<AHashMap<u32, PropColumn>> {
-        // Used for removing ticks when velocity is needed
+    fn rm_unwanted_ticks(&self, columns: &AHashMap<u32, PropColumn>) -> Option<AHashMap<u32, PropColumn>> {
         if self.input.wanted_ticks.is_empty() {
             return None;
         }
-        let mut wanted_indicies = vec![];
-        if let Some(ticks) = hm.get(&TICK_ID) {
-            if let Some(VarVec::I32(t)) = &ticks.data {
-                for (idx, val) in t.iter().enumerate() {
-                    if let Some(tick) = val {
-                        if self.input.wanted_ticks.contains(tick) {
-                            wanted_indicies.push(idx);
-                        }
-                    }
-                }
+        let mut selected = Vec::new();
+        if let Some(VarVec::I32(ticks)) = columns.get(&TICK_ID).and_then(|column| column.data.as_ref()) {
+            let wanted = AHashSet::from_iter(self.input.wanted_ticks.iter().copied());
+            selected.extend(ticks.iter().enumerate().filter_map(|(index, tick)| {
+                tick.filter(|tick| wanted.contains(tick)).map(|_| index)
+            }));
+            // Collection normally filters ticks before appending rows. Keep
+            // the original columns in this case, including large per-row blobs.
+            if selected.len() == ticks.len() && columns.values().all(|column| column.len() == ticks.len()) {
+                return None;
             }
         }
-        let mut new_df = AHashMap::default();
-        for (k, v) in hm {
-            if let Some(new) = v.slice_to_new(&wanted_indicies) {
-                new_df.insert(*k, new);
-            }
-        }
-        Some(new_df)
+        Some(columns.iter().filter_map(|(id, column)| {
+            column.slice_to_new(&selected).map(|filtered| (*id, filtered))
+        }).collect())
     }
 
     fn combine_outputs(&self, second_pass_outputs: &mut Vec<SecondPassOutput>, first_pass_output: FirstPassOutput) -> Result<DemoOutput, DemoParserError> {
@@ -699,6 +694,38 @@ mod resource_tests {
                 actual: HUFFMAN_LOOKUP_TABLE_LEN - 1,
             })
         );
+    }
+
+    #[test]
+    fn selected_ticks_reuse_a_complete_dataframe_and_keep_sparse_rows_in_order() {
+        let table = vec![(0, 0); HUFFMAN_LOOKUP_TABLE_LEN];
+        let parser = Parser::new(ParserInputs {
+            wanted_ticks: vec![4, 2, 4],
+            real_name_to_og_name: AHashMap::default(),
+            wanted_player_props: vec![],
+            wanted_players: vec![],
+            wanted_other_props: vec![],
+            wanted_prop_states: AHashMap::default(),
+            wanted_events: vec![],
+            parse_ents: true,
+            parse_projectiles: false,
+            parse_grenades: false,
+            only_header: true,
+            only_convars: false,
+            huffman_lookup_table: &table,
+            order_by_steamid: false,
+            list_props: false,
+            fallback_bytes: None,
+        }, ParsingMode::ForceSingleThreaded);
+        let mut columns = AHashMap::from_iter([
+            (TICK_ID, PropColumn { data: Some(VarVec::I32(vec![Some(2), Some(4), Some(2)])), num_nones: 0 }),
+            (123, PropColumn { data: Some(VarVec::U32Vec(vec![vec![1], vec![2], vec![3]])), num_nones: 0 }),
+        ]);
+        assert_eq!(parser.rm_unwanted_ticks(&columns), None);
+        columns.get_mut(&TICK_ID).unwrap().data = Some(VarVec::I32(vec![Some(3), Some(2), None]));
+        let filtered = parser.rm_unwanted_ticks(&columns).expect("unselected rows were present");
+        assert_eq!(filtered[&TICK_ID].data, Some(VarVec::I32(vec![Some(2)])));
+        assert_eq!(filtered[&123].data, Some(VarVec::U32Vec(vec![vec![2]])));
     }
 
     #[test]

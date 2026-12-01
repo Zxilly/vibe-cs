@@ -2,14 +2,13 @@ use super::read_bits::Bitreader;
 use super::read_bits::DemoParserError;
 use crate::first_pass::parser_settings::needs_velocity;
 use crate::first_pass::parser_settings::FirstPassParser;
-use crate::first_pass::prop_controller::FLASHBANG_AMMO_ID;
+use crate::first_pass::prop_controller::PropController;
+use crate::first_pass::prop_controller::FLATTENED_VEC_MAX_LEN;
+use crate::first_pass::prop_controller::GLOVE_PAINT_ID;
 use crate::first_pass::prop_controller::GRENADE_AMMO_ID;
 use crate::first_pass::prop_controller::INFERNO_FIRE_BURNING;
 use crate::first_pass::prop_controller::INFERNO_FIRE_POSITIONS;
 use crate::first_pass::prop_controller::INFERNO_MAX_FIRES;
-use crate::first_pass::prop_controller::PropController;
-use crate::first_pass::prop_controller::FLATTENED_VEC_MAX_LEN;
-use crate::first_pass::prop_controller::GLOVE_PAINT_ID;
 use crate::first_pass::prop_controller::ITEM_PURCHASE_COST;
 use crate::first_pass::prop_controller::ITEM_PURCHASE_COUNT;
 use crate::first_pass::prop_controller::ITEM_PURCHASE_DEF_IDX;
@@ -17,6 +16,7 @@ use crate::first_pass::prop_controller::ITEM_PURCHASE_HANDLE;
 use crate::first_pass::prop_controller::ITEM_PURCHASE_NEW_DEF_IDX;
 use crate::first_pass::prop_controller::MY_WEAPONS_OFFSET;
 use crate::first_pass::prop_controller::WEAPON_SKIN_ID;
+use crate::first_pass::prop_controller::{ECON_ATTRIBUTE_SLOTS, ECON_GLOVE_DEFINITION, ECON_WEAPON_DEFINITION, FLASHBANG_AMMO_ID};
 use crate::maps::BASETYPE_DECODERS;
 use crate::second_pass::decoder::Decoder;
 use crate::second_pass::decoder::Decoder::*;
@@ -496,6 +496,13 @@ pub fn get_propinfo(field: &Field, path: &FieldPath) -> Option<FieldInfo> {
             fi.prop_id = MY_WEAPONS_OFFSET + path.path[2] as u32 + 1;
         }
     }
+    if fi.prop_id == ECON_WEAPON_DEFINITION || fi.prop_id == ECON_GLOVE_DEFINITION {
+        let index = u32::try_from(path.path[1]).ok()?;
+        if index >= ECON_ATTRIBUTE_SLOTS {
+            return None;
+        }
+        fi.prop_id += index;
+    }
     if fi.prop_id == WEAPON_SKIN_ID {
         fi.prop_id = WEAPON_SKIN_ID + path.path[1] as u32;
     }
@@ -509,7 +516,7 @@ pub fn get_propinfo(field: &Field, path: &FieldPath) -> Option<FieldInfo> {
         fi.prop_id += path.path[1] as u32;
     }
     // index 14 seems to be for flashbang ammo...
-    if fi.prop_id == GRENADE_AMMO_ID && path.path[2] == 14{
+    if fi.prop_id == GRENADE_AMMO_ID && path.path[2] == 14 {
         fi.prop_id = FLASHBANG_AMMO_ID;
     }
 
@@ -816,7 +823,10 @@ mod inferno_tests {
     }
 
     fn path(index: i32) -> FieldPath {
-        FieldPath { path: [7, index, 0, 0, 0, 0, 0], last: 1 }
+        FieldPath {
+            path: [7, index, 0, 0, 0, 0, 0],
+            last: 1,
+        }
     }
 
     #[test]
@@ -827,7 +837,10 @@ mod inferno_tests {
             assert_eq!(get_propinfo(&element(base), &path(63)).unwrap().prop_id, base + 63);
             assert!(get_propinfo(&element(base), &path(64)).is_none());
         }
-        let count = FieldPath { path: [9, 0, 0, 0, 0, 0, 0], last: 0 };
+        let count = FieldPath {
+            path: [9, 0, 0, 0, 0, 0, 0],
+            last: 0,
+        };
         assert_eq!(get_propinfo(&element(INFERNO_FIRE_COUNT), &count).unwrap().prop_id, INFERNO_FIRE_COUNT);
     }
 }

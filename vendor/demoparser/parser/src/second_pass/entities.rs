@@ -250,6 +250,13 @@ impl<'a> SecondPassParser<'a> {
             let decoder = get_decoder_from_field(field)?;
             let result = bitreader.decode(&decoder, self.qf_mapper)?;
 
+            if field_info.is_some_and(|info| info.prop_id == crate::first_pass::prop_controller::SMOKE_VOXEL_JOURNAL) {
+                if self.parse_projectiles {
+                    apply_smoke_vector_update(entity, path, result)?;
+                }
+                continue;
+            }
+
             // listen_to_props()
             if self.list_props {
                 if let Field::Value(_v) = field {
@@ -408,6 +415,26 @@ impl<'a> SecondPassParser<'a> {
         }
         return Ok(EntityType::Normal);
     }
+}
+
+/// Vector length and element paths share one send-table field. Retain their
+/// distinct meanings so sparse packet updates do not overwrite the journal.
+fn apply_smoke_vector_update(entity: &mut Entity, path: &FieldPath, value: Variant) -> Result<(), DemoParserError> {
+    use crate::first_pass::prop_controller::SMOKE_VOXEL_JOURNAL;
+    let bytes = entity.props.entry(SMOKE_VOXEL_JOURNAL).or_insert_with(|| Variant::U32Vec(Vec::new()));
+    let (Variant::U32Vec(bytes), Variant::U32(value)) = (bytes, value) else {
+        return Err(DemoParserError::MalformedMessage);
+    };
+    match path.last {
+        0 if value <= u16::MAX as u32 + 1 => bytes.resize(value as usize, 0),
+        1 if value <= u8::MAX.into() => {
+            let index = usize::try_from(path.path[1]).map_err(|_| DemoParserError::MalformedMessage)?;
+            let byte = bytes.get_mut(index).ok_or(DemoParserError::MalformedMessage)?;
+            *byte = value;
+        }
+        _ => return Err(DemoParserError::MalformedMessage),
+    }
+    Ok(())
 }
 
 fn should_emit_prop_to_listen(prop_name: &str) -> bool {

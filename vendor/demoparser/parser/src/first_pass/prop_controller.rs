@@ -92,12 +92,23 @@ pub const INPUT_HISTORY_PLAYER_TICK_FRACTION_OFFSET: u32 = 6;
 
 pub const INVENTORY_AS_IDS_ID: u32 = 100100020;
 pub const IS_AIRBORNE_ID: u32 = 100100021;
+pub const REPLAY_PLANTING_ID: u32 = 100100038;
+pub const REPLAY_EQUIPMENT_ID: u32 = 100100039;
+pub const ECON_WEAPON_DEFINITION: u32 = 710000000;
+pub const ECON_GLOVE_DEFINITION: u32 = 710000128;
+pub const ECON_GLOVE_ITEM: u32 = 710000256;
+pub const ECON_MESH_GROUP_MASK: u32 = 710000257;
+pub const ECON_ATTRIBUTE_SLOTS: u32 = 64;
 pub const GRENADE_TYPE_ID: u32 = 100100022;
 pub const GRENADE_X: u32 = 100100023;
 pub const GRENADE_Y: u32 = 100100024;
 pub const GRENADE_Z: u32 = 100100025;
 pub const INVENTORY_AS_IDS_BITMASK: u32 = 100100026;
 pub const GRENADE_SERIAL_ID: u32 = 100100027;
+pub const GRENADE_INCENDIARY: u32 = 100100028;
+pub const SMOKE_VOXEL_JOURNAL: u32 = 700000201;
+pub const SMOKE_VOXEL_VALID_SIZE: u32 = 700000202;
+pub const SMOKE_DETONATION_POS: u32 = 700000203;
 /// `CInferno` flame arrays are flattened per element: id = base + element index.
 pub const INFERNO_FIRE_POSITIONS: u32 = 700000000;
 pub const INFERNO_FIRE_BURNING: u32 = 700000100;
@@ -299,6 +310,19 @@ impl PropController {
         }
         // Parse grenades specific
         if self.parse_projectiles {
+            for (id, name) in [
+                (GRENADE_INCENDIARY, "grenade_incendiary"),
+                (SMOKE_VOXEL_JOURNAL, "smoke_voxel_journal"),
+                (SMOKE_DETONATION_POS, "smoke_detonation_position"),
+            ] {
+                self.prop_infos.push(PropInfo {
+                    id,
+                    prop_type: PropType::Custom,
+                    prop_name: name.to_owned(),
+                    prop_friendly_name: name.to_owned(),
+                    is_player_prop: true,
+                });
+            }
             self.prop_infos.push(PropInfo {
                 id: GRENADE_SERIAL_ID,
                 prop_type: PropType::Custom,
@@ -503,13 +527,26 @@ impl PropController {
         if full_name.starts_with("CCSPlayerPawn") && prop_name.contains("CEconItemAttribute.m_iRawValue32") {
             f.prop_id = GLOVE_PAINT_ID as u32;
         }
-        if full_name == "CCSPlayerPawn.CCSPlayer_WeaponServices.m_iAmmo"{
+        if full_name.starts_with("CCSPlayerPawn") && full_name.ends_with(".m_iItemDefinitionIndex") {
+            f.prop_id = ECON_GLOVE_ITEM;
+        }
+        if full_name.starts_with("CCSPlayerPawn") && full_name.ends_with(".m_MeshGroupMask") {
+            f.prop_id = ECON_MESH_GROUP_MASK;
+        }
+        let gloves = full_name.starts_with("CCSPlayerPawn");
+        if prop_name.ends_with("CEconItemAttribute.m_iAttributeDefinitionIndex") {
+            f.prop_id = if gloves { ECON_GLOVE_DEFINITION } else { ECON_WEAPON_DEFINITION };
+        }
+        if full_name == "CCSPlayerPawn.CCSPlayer_WeaponServices.m_iAmmo" {
             f.prop_id = GRENADE_AMMO_ID;
         }
         match full_name {
             "CInferno.m_firePositions" => f.prop_id = INFERNO_FIRE_POSITIONS,
             "CInferno.m_bFireIsBurning" => f.prop_id = INFERNO_FIRE_BURNING,
             "CInferno.m_fireCount" => f.prop_id = INFERNO_FIRE_COUNT,
+            "CSmokeGrenadeProjectile.m_VoxelFrameData" => f.prop_id = SMOKE_VOXEL_JOURNAL,
+            "CSmokeGrenadeProjectile.m_nVoxelFrameDataSize" => f.prop_id = SMOKE_VOXEL_VALID_SIZE,
+            "CSmokeGrenadeProjectile.m_vSmokeDetonationPos" => f.prop_id = SMOKE_DETONATION_POS,
             _ => {}
         }
         self.id += 1;

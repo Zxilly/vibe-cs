@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { type InstancedBufferGeometry, type Mesh, Object3D, PerspectiveCamera, type ShaderMaterial } from 'three';
 
+import type { MapActorLighting } from '../../data/mapSceneBinary';
 import type { ReplayProjectileRecord } from '../../shared/desktop/dto';
 import {
   effectParts, fireGlows, flamePositions, grenadeSpin, seedOf, smokeEnvelope, smokeLayout, smokePuffs,
@@ -150,6 +151,37 @@ describe('effect objects', () => {
     expect(fallback).toEqual([0.79, 0.75, 0.68]);
     expect(luma(fallback)).toBeCloseTo(luma(warmTint), 12);
     expect(warmTint[0] - warmTint[2]).toBeCloseTo(luma(fallback) * (warm[0] - warm[2]) / (2 * luma(warm)), 12);
+    effects.dispose();
+  });
+
+  it('lights a voxel smoke with the map probe at its Source position and resets without a grid', () => {
+    const effects = new UtilityEffects(() => new Object3D());
+    const probes: MapActorLighting = {
+      origin: [96, -32, 16],
+      step: 96,
+      dimensions: [2, 1, 1],
+      data: new Uint8Array([64, 96, 128, 0, 128, 192, 254, 255]),
+    };
+    const smoke = record({ position: [144, -32, 16], smoke_voxels: [[16 + 16 * 32 + 16 * 1_024, 2]] });
+    effects.update([smoke], at(4), RATE);
+    const mesh = effects.root.children[0] as Mesh<InstancedBufferGeometry, ShaderMaterial>;
+    const { smokeProbe, smokeTint, voxels, opacity } = mesh.material.uniforms;
+    const textureVersion = voxels!.value.version;
+    expect(smokeProbe!.value.toArray()).toEqual([0, 0, 0, -1]);
+
+    effects.setLighting(null, probes);
+    effects.update([smoke], at(4), RATE);
+    const decode = (encoded: number) => (encoded / 255) ** 2 * 4;
+    expect(smokeProbe!.value.toArray()).toEqual([decode(96), decode(144), decode(191), 0.5]);
+    effects.update([{ ...smoke, position: [500, 300, -40] }], at(4), RATE);
+    expect(smokeProbe!.value.toArray()).toEqual([decode(128), decode(192), decode(254), 1]);
+
+    effects.setLighting(null);
+    effects.update([smoke], at(4), RATE);
+    expect(smokeProbe!.value.toArray()).toEqual([0, 0, 0, -1]);
+    expect(smokeTint!.value.toArray()).toEqual([0.79, 0.75, 0.68]);
+    expect(voxels!.value.version).toBe(textureVersion);
+    expect(opacity!.value).toBe(1);
     effects.dispose();
   });
 

@@ -243,8 +243,9 @@ export class Scene3DRenderer {
       } else objects.dispose();
     }
     const lighting = this.map === null ? null : map!.lighting;
-    this.figures.setLighting(lighting, this.map === null ? null : map!.actorLighting);
-    this.effects.setLighting(lighting);
+    const probes = this.map === null ? null : map!.actorLighting;
+    this.figures.setLighting(lighting, probes);
+    this.effects.setLighting(lighting, probes);
     this.updateBackground();
     return drawable;
   }

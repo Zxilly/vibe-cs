@@ -14,7 +14,7 @@ import {
   type Camera, type DepthTexture, LinearMipmapLinearFilter, Matrix4, Mesh, type Object3D, OneFactor, OneMinusSrcAlphaFactor, PlaneGeometry, RepeatWrapping, ShaderMaterial, Sphere, Vector2, Vector3, Vector4,
 } from 'three';
 
-import type { MapLighting } from '../../data/mapSceneBinary';
+import type { MapActorLighting, MapLighting } from '../../data/mapSceneBinary';
 import type { ReplayProjectileRecord } from '../../shared/desktop/dto';
 import { tonemapCurve } from './mapSceneMath';
 import { GLOW_FRAGMENT, GLOW_VERTEX, PUFF_FRAGMENT, PUFF_VERTEX, SPRITE_PULL } from './utilityEffectShaders';
@@ -499,6 +499,7 @@ export class UtilityEffects {
   private readonly effects = new Map<string, EffectVisual>();
   private readonly flying = new Map<string, FlyingVisual>();
   private readonly volumes = new Map<string, SmokeVolume>();
+  private smokeProbes: MapActorLighting | null = null;
   private readonly view = new Frustum();
   private readonly viewProjection = new Matrix4();
   private readonly axis = new Vector3();
@@ -529,7 +530,8 @@ export class UtilityEffects {
   }
 
   /** The map's sun and tonemap light the smoke like the surfaces around it. */
-  setLighting(lighting: MapLighting | null): void {
+  setLighting(lighting: MapLighting | null, probes: MapActorLighting | null = null): void {
+    this.smokeProbes = probes;
     if (lighting === null) {
       this.lighting.toneCurve.value.copy(NO_MAP_TONE.curve);
       this.lighting.toneRange.value.copy(NO_MAP_TONE.range);
@@ -558,12 +560,13 @@ export class UtilityEffects {
         liveVolumes.add(projectile.id);
         let volume = this.volumes.get(projectile.id);
         if (volume === undefined) {
-          volume = new SmokeVolume();
+          volume = new SmokeVolume(this.lighting);
           this.volumes.set(projectile.id, volume);
           this.root.add(volume.mesh);
         }
         const { age, life } = ageOf(projectile, tick, tickRate);
         volume.mesh.position.fromArray(sourcePoint(projectile.position));
+        volume.setMapLight(this.smokeProbes, projectile.position);
         volume.set(projectile.smoke_voxels, 1 - smoothstep(Math.max(0, life - 2), life, age), projectile.smoke_color);
       } else {
         liveEffects.add(projectile.id);

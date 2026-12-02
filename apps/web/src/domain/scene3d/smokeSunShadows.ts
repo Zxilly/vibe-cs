@@ -12,8 +12,9 @@ const MAX_CASTERS = 16;
 const CORNER_EDGE = SMOKE_EDGE + 1;
 const CORNER_PLANE = CORNER_EDGE ** 2;
 const TARGET_STEP = 8 / SMOKE_CELL;
-const SHADOW_EDGE_PATH = 17 / (SMOKE_CELL * SMOKE_EDGE);
-const SHADOW_EXTINCTION = 45;
+const SHADOW_COVERAGE_START = 0.012;
+const SHADOW_COVERAGE_FULL = 0.03;
+const SHADOW_COVERAGE_LIMIT = 0.95;
 
 interface ShadowProjection {
   readonly minimum: Point3;
@@ -335,7 +336,7 @@ float smokeSunTransmission() {
   vec3 source = vec3(world.x, -world.z, world.y);
   vec2 projected = vec2(dot(source, smokeShadowU), dot(source, smokeShadowV));
   float depth = dot(source, smokeShadowSun);
-  float opticalDepth = 0.0;
+  float coverage = 0.0;
   for (int i = 0; i < ${MAX_CASTERS}; ++i) {
     if (i >= smokeShadowCount) break;
     vec4 rect = smokeShadowRects[i];
@@ -349,9 +350,12 @@ float smokeSunTransmission() {
     vec2 fromTo = column.gb / column.r;
     float ahead = clamp((fromTo.y - receiver) / max(fromTo.y - fromTo.x, 0.02), 0.0, 1.0);
     float path = column.r * ahead;
-    // Fade thin columns without subtracting occupied smoke from thicker ones.
-    opticalDepth += path * smoothstep(0.0, ${SHADOW_EDGE_PATH.toFixed(6)}, path) * interval.z;
+    // CS2 writes blocker depth with stochastic coverage. Approximate its
+    // filtered coverage from the portion of each tile column ahead of the receiver.
+    float blocked = clamp((path - ${SHADOW_COVERAGE_START}) / (${SHADOW_COVERAGE_FULL} - ${SHADOW_COVERAGE_START}), 0.0, 1.0);
+    coverage += blocked * interval.z;
   }
-  return exp2(-${SHADOW_EXTINCTION.toFixed(1)} * opticalDepth);
+  // Calibrate the maximum blocked share to the archived ground receiver.
+  return 1.0 - min(${SHADOW_COVERAGE_LIMIT}, coverage);
 }
 `;

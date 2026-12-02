@@ -1,3 +1,5 @@
+import type { Point3 } from './sceneMath';
+
 export const SMOKE_EDGE = 32;
 export const SMOKE_CELL = 20;
 const BRICK_EDGE = 4;
@@ -7,6 +9,25 @@ export const SMOKE_BRICKS_PER_AXIS = SMOKE_EDGE / BRICK_EDGE;
 export const SMOKE_BRICK_MASK_WORDS = SMOKE_BRICKS_PER_AXIS ** 3 / 32;
 
 export type SmokeVoxelRuns = readonly (readonly [start: number, length: number, density: number])[];
+
+/** Recorded density of the cell containing a Source position, in [0, 1]. */
+export function smokeVoxelDensity(runs: SmokeVoxelRuns, origin: Point3, position: Point3): number {
+  const x = Math.floor((position[0] - origin[0]) / SMOKE_CELL + SMOKE_EDGE / 2);
+  const y = Math.floor((position[1] - origin[1]) / SMOKE_CELL + SMOKE_EDGE / 2);
+  const z = Math.floor((position[2] - origin[2]) / SMOKE_CELL + SMOKE_EDGE / 2);
+  if (x < 0 || x >= SMOKE_EDGE || y < 0 || y >= SMOKE_EDGE || z < 0 || z >= SMOKE_EDGE) return 0;
+  const index = x + SMOKE_EDGE * (y + SMOKE_EDGE * z);
+  let low = 0;
+  let high = runs.length;
+  while (low < high) {
+    const middle = (low + high) >>> 1;
+    const [start, count, density] = runs[middle]!;
+    if (index < start) high = middle;
+    else if (index >= start + count) low = middle + 1;
+    else return density / 255;
+  }
+  return 0;
+}
 
 /** Apply the same plane densities to the volume and its sunlight projection. */
 function weightSmokePlanes(runs: SmokeVoxelRuns, weights: readonly number[]): SmokeVoxelRuns {

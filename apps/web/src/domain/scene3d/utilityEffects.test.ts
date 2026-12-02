@@ -17,6 +17,7 @@ const record = (overrides: Partial<ReplayProjectileRecord>): ReplayProjectileRec
   position: [100, 200, 30], active: true, radius: 144, masks_vision: true, flames: [], ...overrides,
 });
 const at = (seconds: number) => 1_000 + seconds * RATE;
+const meshes = (effects: UtilityEffects) => effects.root.getObjectsByProperty('type', 'Mesh') as Mesh<InstancedBufferGeometry>[];
 
 describe('utility looks', () => {
   it('names every kind the parser sends, events included', () => {
@@ -113,6 +114,29 @@ describe('bursts', () => {
     expect(Math.max(...late.puffs.map((puff) => puff.size))).toBeGreaterThan(Math.max(...early.puffs.map((puff) => puff.size)));
   });
 
+  it('narrows the HE fireball only when the blast is inside recorded smoke', () => {
+    const effects = new UtilityEffects(() => new Object3D());
+    const cell = 16 * (1 + SMOKE_EDGE + SMOKE_EDGE ** 2);
+    const cloud = record({ smoke_voxels: [[cell, 1, 255]] });
+    const he = record({
+      id: 'effect:he:1', kind: 'he', position: [110, 210, 40],
+      start_tick: at(4), end_tick: at(4) + 22, radius: null,
+    });
+    const tick = at(4) + 10;
+    const width = () => meshes(effects).find((mesh) => mesh.geometry.hasAttribute('glowShape'))!
+      .geometry.getAttribute('glowShape').getX(0);
+
+    effects.update([he], tick, RATE);
+    const uncovered = width();
+    expect(uncovered).toBeCloseTo(effectParts(he, tick, RATE).glows[0]!.width);
+    effects.update([cloud, he], tick, RATE);
+    expect(width()).toBeCloseTo(effectParts(he, tick, RATE, 1).glows[0]!.width);
+    expect(width()).toBeLessThan(uncovered);
+    effects.update([{ ...cloud, position: [-900, 0, 0] }, he], tick, RATE);
+    expect(width()).toBe(uncovered);
+    effects.dispose();
+  });
+
   it('pops a decoy at seeded moments only', () => {
     const decoy = record({ id: 'effect:decoy:1', kind: 'decoy', end_tick: 1_000 + 13 * RATE });
     const popping = Array.from({ length: 13 * RATE }, (_, offset) => effectParts(decoy, 1_000 + offset, RATE).glows.length > 0);
@@ -129,8 +153,6 @@ describe('bursts', () => {
 });
 
 describe('effect objects', () => {
-  const meshes = (effects: UtilityEffects) => effects.root.getObjectsByProperty('type', 'Mesh') as Mesh<InstancedBufferGeometry>[];
-
   it('requests scene depth for smoke in the frustum and skips it after the camera turns away', () => {
     const effects = new UtilityEffects(() => new Object3D());
     const camera = new PerspectiveCamera(65, 1, 2, 2_000);

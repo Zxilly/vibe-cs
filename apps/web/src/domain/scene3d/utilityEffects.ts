@@ -11,7 +11,7 @@
  */
 import {
   Box3, CustomBlending, type Data3DTexture, DataTexture, DoubleSide, Frustum, Group, InstancedBufferAttribute, InstancedBufferGeometry,
-  type Camera, type DepthTexture, LinearMipmapLinearFilter, Matrix4, Mesh, type Object3D, OneFactor, OneMinusSrcAlphaFactor, PlaneGeometry, RepeatWrapping, ShaderMaterial, Sphere, Vector2, Vector3, Vector4,
+  type Camera, type DepthTexture, LinearMipmapLinearFilter, MathUtils, Matrix4, Mesh, type Object3D, OneFactor, OneMinusSrcAlphaFactor, PlaneGeometry, RepeatWrapping, ShaderMaterial, Sphere, Vector2, Vector3, Vector4,
 } from 'three';
 
 import type { MapLighting, MapScene } from '../../data/mapSceneBinary';
@@ -21,7 +21,7 @@ import { tonemapCurve } from './mapSceneMath';
 import { GLOW_FRAGMENT, GLOW_VERTEX, PUFF_FRAGMENT, PUFF_VERTEX, SPRITE_PULL } from './utilityEffectShaders';
 import { type Point3, sourcePoint } from './sceneMath';
 import { SmokeBlastField, type SmokeBlast } from './smokeBlast';
-import { SMOKE_CELL, SMOKE_EDGE, SmokeRiseCache } from './smokeGrid';
+import { SMOKE_CELL, SMOKE_EDGE, SmokeRiseCache, smokeVoxelDensity } from './smokeGrid';
 import { SmokeSunShadows } from './smokeSunShadows';
 import { SmokeVolume, createSmokeNoise, smokeTint } from './smokeVolume';
 
@@ -58,6 +58,7 @@ function generator(seed: number): () => number {
 const clamp01 = (value: number) => Math.min(1, Math.max(0, value));
 const smoothstep = (from: number, to: number, value: number) => { const t = clamp01((value - from) / (to - from)); return t * t * (3 - 2 * t); };
 const easeOut = (value: number) => 1 - (1 - clamp01(value)) ** 3;
+const { lerp } = MathUtils;
 /** The angle that spreads points over a disc without lining them up. */
 const GOLDEN_ANGLE = 2.399963;
 const TAU = Math.PI * 2;
@@ -285,24 +286,30 @@ export function fireGlows(record: ReplayProjectileRecord, tick: number, tickRate
   return glows;
 }
 
-/** HE: a compact initial fireball, followed by the dust and debris below. */
-export function explosionGlows(record: ReplayProjectileRecord, tick: number, tickRate: number): readonly Glow[] {
+/** The visible fireball is shorter and more compact when the blast starts inside smoke. */
+export function explosionGlows(
+  record: ReplayProjectileRecord, tick: number, tickRate: number, smokeCover = 0,
+): readonly Glow[] {
   const { age, life } = ageOf(record, tick, tickRate);
   const t = clamp01(age / life);
   const radius = record.radius ?? 120;
   const seed = seedOf(record.id);
-  const fade = 1 - smoothstep(0.08, 0.42, t);
-  const ball = radius * (0.26 + 0.34 * easeOut(t / 0.35));
-  const core = radius * (0.18 + 0.16 * easeOut(t / 0.2));
+  const fade = 1 - smoothstep(lerp(0.12, 0.08, smokeCover), lerp(0.8, 0.42, smokeCover), t);
+  const ball = radius * (lerp(0.35, 0.26, smokeCover) + lerp(0.75, 0.34, smokeCover) * easeOut(t / 0.35));
+  const core = radius * (lerp(0.25, 0.18, smokeCover) + lerp(0.3, 0.16, smokeCover) * easeOut(t / 0.2));
+  const cover = lerp(1, fade, smokeCover);
   const [x, y, z] = record.position;
   return [
-    { position: [x, y, z + ball * 0.23], width: ball, height: 0, kind: 'sprite', intensity: 1.1 * fade, seed, time: age, cover: 0.35 * fade, color: FIREBALL },
-    { position: [x, y, z + core * 0.25], width: core, height: 0, kind: 'sprite',
-      intensity: 0.8 * (1 - smoothstep(0, 0.27, t)), seed, time: age, cover: 0.2 * fade, color: FIREBALL },
+    { position: [x, y, z + ball * lerp(0.4, 0.23, smokeCover)], width: ball, height: 0, kind: 'sprite',
+      intensity: 1.1 * fade, seed, time: age, cover: 0.35 * cover, color: FIREBALL },
+    { position: [x, y, z + core * lerp(0.4, 0.25, smokeCover)], width: core, height: 0, kind: 'sprite',
+      intensity: 0.8 * (1 - smoothstep(0, lerp(0.35, 0.27, smokeCover), t)), seed, time: age, cover: 0.2 * cover, color: FIREBALL },
   ];
 }
 
-export function explosionPuffs(record: ReplayProjectileRecord, tick: number, tickRate: number): readonly Puff[] {
+export function explosionPuffs(
+  record: ReplayProjectileRecord, tick: number, tickRate: number, smokeCover = 0,
+): readonly Puff[] {
   const { age, life } = ageOf(record, tick, tickRate);
   const t = clamp01(age / life);
   const radius = record.radius ?? 120;
@@ -311,11 +318,11 @@ export function explosionPuffs(record: ReplayProjectileRecord, tick: number, tic
   const [x, y, z] = record.position;
   return Array.from({ length: 8 }, (_, index) => {
     const angle = index * GOLDEN_ANGLE + random();
-    const lift = random() * 0.68 - 0.28;
-    const out = radius * (0.13 + 0.43 * easeOut(t / 0.6)) * (0.6 + 0.4 * random());
+    const lift = random() * lerp(1, 0.68, smokeCover) - lerp(0.3, 0.28, smokeCover);
+    const out = radius * (lerp(0.15, 0.13, smokeCover) + lerp(0.55, 0.43, smokeCover) * easeOut(t / 0.6)) * (0.6 + 0.4 * random());
     return {
       position: [x + Math.cos(angle) * out, y + Math.sin(angle) * out, z + 10 + lift * out],
-      size: radius * (0.16 + 0.29 * easeOut(t)) * (0.8 + 0.4 * random()),
+      size: radius * (lerp(0.2, 0.16, smokeCover) + lerp(0.45, 0.29, smokeCover) * easeOut(t)) * (0.8 + 0.4 * random()),
       alpha: 0.85 * smoothstep(0.08, 0.3, t) * (1 - smoothstep(0.55, 1, t)),
       // Usually thrown to the floor: soften against a floor a little under it.
       shade: 0.16, seed: (seed + index * 0.618_034) % 1, spin: angle, thin: smoothstep(0.5, 1, t) * 0.6, ground: z - 20, disc: false,
@@ -367,15 +374,34 @@ export function decoyGlows(record: ReplayProjectileRecord, tick: number, tickRat
 }
 
 /** The pictures of one effect record at a tick. */
-export function effectParts(record: ReplayProjectileRecord, tick: number, tickRate: number): { readonly puffs: readonly Puff[]; readonly glows: readonly Glow[] } {
+export function effectParts(
+  record: ReplayProjectileRecord, tick: number, tickRate: number, smokeCover = 0,
+): { readonly puffs: readonly Puff[]; readonly glows: readonly Glow[] } {
   switch (utilityLook(record.kind)) {
     case 'smoke': return { puffs: record.smoke_voxels === undefined ? smokePuffs(record, tick, tickRate) : [], glows: [] };
     case 'fire': return { puffs: [], glows: fireGlows(record, tick, tickRate) };
-    case 'he': return { puffs: explosionPuffs(record, tick, tickRate), glows: explosionGlows(record, tick, tickRate) };
+    case 'he': return { puffs: explosionPuffs(record, tick, tickRate, smokeCover), glows: explosionGlows(record, tick, tickRate, smokeCover) };
     case 'flash': return { puffs: [], glows: flashGlows(record, tick, tickRate) };
     case 'decoy': return { puffs: [], glows: decoyGlows(record, tick, tickRate) };
     case null: return { puffs: [], glows: [] };
   }
+}
+
+function blastSmokeCover(
+  blast: ReplayProjectileRecord, projectiles: readonly ReplayProjectileRecord[], tickRate: number,
+): number {
+  let cover = 0;
+  for (const smoke of projectiles) {
+    if (!smoke.active || smoke.smoke_voxels === undefined
+      || smoke.start_tick > blast.start_tick || smoke.end_tick < blast.start_tick) continue;
+    const { age, life } = ageOf(smoke, blast.start_tick, tickRate);
+    const growth = smoothstep(SMOKE_VOLUME_ONSET_SECONDS, SMOKE_GROW_SECONDS, age);
+    const density = smokeEnvelope(age, life).density;
+    const covered = smokeVoxelDensity(smoke.smoke_voxels, smoke.position, blast.position) * growth * density;
+    cover = Math.max(cover, covered);
+    if (cover === 1) break;
+  }
+  return cover;
 }
 
 /** A flying grenade turns about a seeded axis at a fixed rate from its throw. */
@@ -654,7 +680,9 @@ export class UtilityEffects {
         volume.set(runs, opacity * density, age, projectile.smoke_color);
       } else {
         liveEffects.add(projectile.id);
-        this.updateEffect(projectile, tick, tickRate);
+        const cover = projectile.kind === 'he' || projectile.kind === 'he_event'
+          ? blastSmokeCover(projectile, projectiles, tickRate) : 0;
+        this.updateEffect(projectile, tick, tickRate, cover);
       }
     }
     for (const [id, volume] of this.volumes) if (!liveVolumes.has(id)) { volume.dispose(); this.volumes.delete(id); }
@@ -682,7 +710,7 @@ export class UtilityEffects {
     visual.object.quaternion.setFromAxisAngle(this.axis.fromArray(sourcePoint(spin.axis)), spin.angle);
   }
 
-  private updateEffect(projectile: ReplayProjectileRecord, tick: number, tickRate: number): void {
+  private updateEffect(projectile: ReplayProjectileRecord, tick: number, tickRate: number, smokeCover: number): void {
     let visual = this.effects.get(projectile.id);
     if (visual === undefined) {
       const puffs = new InstanceLayer<Puff>(this.puffMaterial, [['puffCentre', 3], ['puffShape', 4], ['puffMotion', 4], ['puffTint', 3]], (puff, [at, shape, motion, tint], index, centre) => {
@@ -707,7 +735,7 @@ export class UtilityEffects {
       this.root.add(group);
     }
     visual.group.position.fromArray(sourcePoint(projectile.position));
-    const { puffs, glows } = effectParts(projectile, tick, tickRate);
+    const { puffs, glows } = effectParts(projectile, tick, tickRate, smokeCover);
     visual.shown = { puffs, centre: projectile.position };
     visual.puffs.set(farToNear(puffs, this.eye), projectile.position);
     visual.glows.set(glows, projectile.position);

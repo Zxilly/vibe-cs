@@ -162,17 +162,27 @@ export function frameAtTick(
 
 const REPLAY_SAMPLE_INTERVAL_TICKS = 8;
 
+function lastRecordWithId<T extends { readonly id: string }>(records: readonly T[], id: string): T | undefined {
+  for (let index = records.length - 1; index >= 0; index -= 1) {
+    const record = records[index]!;
+    if (record.id === id) return record;
+  }
+  return undefined;
+}
+
 function detonationPosition(
-  flight: ReplayProjectileRecord, currentTick: number, nextTick: number, next: ReadonlyMap<string, ReplayProjectileRecord>,
+  flight: ReplayProjectileRecord, currentTick: number, next: ReplayFrameRecord,
 ): ReplayProjectileRecord['position'] | undefined {
   if (flight.owner_id === null) return undefined;
+  const nextTick = next.tick;
   if (flight.kind === 'he') {
     if (flight.end_tick + 1 !== nextTick) return undefined;
   } else if (flight.kind !== 'flash' || !flight.active || flight.end_tick < currentTick
     || flight.end_tick >= nextTick || nextTick - currentTick > REPLAY_SAMPLE_INTERVAL_TICKS) return undefined;
   const entity = /^projectile:(\d+):\d+$/.exec(flight.id)?.[1];
   if (entity === undefined) return undefined;
-  const effect = next.get(`effect:${flight.kind}:id:${entity}:${nextTick}`);
+  const effectId = `effect:${flight.kind}:id:${entity}:${nextTick}`;
+  const effect = lastRecordWithId(next.projectiles, effectId);
   if (effect?.phase === 'effect' && effect.kind === flight.kind && effect.active
     && effect.start_tick === nextTick && effect.owner_id === flight.owner_id) return effect.position;
   return undefined;
@@ -196,19 +206,17 @@ export function interpolateReplayFrame(frames: readonly ReplayFrameRecord[], tic
     left[2]! + (right[2]! - left[2]!) * amount,
   ];
   const angle = (left: number, right: number) => left + (((right - left + 180) % 360 + 360) % 360 - 180) * amount;
-  const nextPlayers = new Map(next.players.map((player) => [player.id, player]));
-  const nextProjectiles = new Map(next.projectiles.map((projectile) => [projectile.id, projectile]));
   const projectiles: ReplayProjectileRecord[] = [];
   for (const projectile of current.projectiles) {
     const observed = tick < projectile.end_tick + 1;
     let destination: ReplayProjectileRecord['position'] | undefined;
     if (projectile.phase === 'flying') {
-      const following = nextProjectiles.get(projectile.id);
+      const following = lastRecordWithId(next.projectiles, projectile.id);
       if (following?.phase === 'flying') {
         if (observed) destination = following.position;
       } else {
         // An exact adjacent detonation can bridge a flash flight's last sampled tick.
-        destination = detonationPosition(projectile, current.tick, next.tick, nextProjectiles);
+        destination = detonationPosition(projectile, current.tick, next);
       }
     }
     if (destination !== undefined) projectiles.push({ ...projectile, position: point(projectile.position, destination) });
@@ -217,9 +225,11 @@ export function interpolateReplayFrame(frames: readonly ReplayFrameRecord[], tic
   return {
     ...current, tick,
     players: current.players.map((player) => {
-      const following = nextPlayers.get(player.id);
-      if (following === undefined || following.alive !== player.alive || !player.alive
-        || Math.hypot(...player.position.map((value, axis) => following.position[axis]! - value)) > 512) return player;
+      const following = lastRecordWithId(next.players, player.id);
+      if (following === undefined || !following.alive || !player.alive) return player;
+      const [x, y, z] = player.position;
+      const [nextX, nextY, nextZ] = following.position;
+      if (Math.hypot(nextX - x, nextY - y, nextZ - z) > 512) return player;
       return {
         ...player,
         position: point(player.position, following.position),

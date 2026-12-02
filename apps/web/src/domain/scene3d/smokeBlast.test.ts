@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { SMOKE_BLAST_SECONDS, type SmokeBlast, SmokeBlastField } from './smokeBlast';
+import { SMOKE_BLAST_LIGHT_SECONDS, SMOKE_BLAST_SECONDS, type SmokeBlast, SmokeBlastField } from './smokeBlast';
 import { SMOKE_CELL, SMOKE_EDGE, type SmokeVoxelRuns } from './smokeGrid';
 import type { Point3 } from './sceneMath';
 
@@ -51,13 +51,50 @@ describe('HE smoke attenuation', () => {
     const source: SmokeVoxelRuns = [[centre, 3, 255]];
     const active = field.runs('cloud', source, origin, 0, [burst], 80, RATE);
     expect(field.runs('cloud', source, origin, 0, [{ ...burst }], 80, RATE)).toBe(active);
-    expect(field.runs('cloud', source, origin, 0, [burst], 81, RATE)).toBe(active);
+    expect(field.runs('cloud', source, origin, 0, [burst], 80.0001, RATE)).toBe(active);
     expect(field.runs('cloud', source, [960, 0, 0], 0, [burst], 80, RATE)).toBe(source);
     expect(field.runs('cloud', source, origin, 0, [{ tick: 110, position: burst.position }], 80, RATE)).toBe(source);
 
     const afterReset = new SmokeBlastField().runs('cloud', source, origin, 0, [burst], 80, RATE);
     expect(afterReset).toEqual(active);
     expect(afterReset).not.toBe(active);
+  });
+
+  it('reuses the rounded shape of each journal endpoint when the other endpoint is sampled', () => {
+    const field = new SmokeBlastField();
+    const first: SmokeVoxelRuns = [[centre, 3, 255]];
+    const second: SmokeVoxelRuns = [[centre, 3, 175]];
+    const sample = (runs: SmokeVoxelRuns, tick: number) => field.runs('cloud', runs, origin, 0, [burst], tick, RATE);
+    const a = sample(first, 80);
+    const b = sample(second, 80);
+    expect(a).not.toEqual(b);
+    expect(sample(first, 80.0001)).toBe(a);
+    expect(sample(second, 80.0001)).toBe(b);
+    expect(first).toEqual([[centre, 3, 255]]);
+    expect(second).toEqual([[centre, 3, 175]]);
+  });
+
+  it('holds the early exterior edge across neighbouring server ticks', () => {
+    const field = new SmokeBlastField();
+    const source: SmokeVoxelRuns = [[centre - SMOKE_EDGE ** 2, 3, 255]];
+    const sample = (offset: number) => field.runs('cloud', source, origin, 0, [burst], burst.tick + offset, RATE);
+    const opening = sample(10);
+    expect(opening).not.toBe(source);
+    expect(sample(14)).toBe(opening);
+    expect(sample(16)).not.toEqual(opening);
+  });
+
+  it('keeps the optical tail local after refilled density has returned to its source', () => {
+    const field = new SmokeBlastField();
+    const source: SmokeVoxelRuns = [[centre, 3, 255]];
+    const sample = (age: number) => field.light(origin, 0, [burst], burst.tick + age * RATE, RATE);
+    expect(sample(0)).toBeNull();
+    expect(sample(0.25)).toMatchObject({ position: burst.position, strength: 0.95 });
+    expect(field.runs('cloud', source, origin, 0, [burst], burst.tick + 4 * RATE, RATE)).toBe(source);
+    expect(sample(4)!.strength).toBeGreaterThan(0);
+    expect(sample(SMOKE_BLAST_LIGHT_SECONDS)).toBeNull();
+    expect(field.light([960, 0, 0], 0, [burst], burst.tick + RATE, RATE)).toBeNull();
+    expect(sample(0)).toBeNull();
   });
 
   it('reuses identical rewound shapes after the same cloud has changed', () => {
@@ -83,6 +120,7 @@ describe('HE smoke attenuation', () => {
     const large = sample(split);
     expect(large.length).toBeGreaterThan(8_192);
     sample([[0, 1, 32], ...split]);
+    sample([[1, 1, 32], ...split]);
     expect(sample(split)).not.toBe(large);
 
     const whole: SmokeVoxelRuns = Array.from({ length: RANGE }, (_, index) => [index, 1, index % 2 === 0 ? 255 : 32]);

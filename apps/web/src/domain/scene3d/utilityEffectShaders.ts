@@ -114,6 +114,27 @@ export const SPRITE_PULL = 40;
 
 export const GLOW_VERTEX = `
 ${CAMERA_AXES}
+#ifdef HE_FLARE
+#include <packing>
+uniform sampler2D sceneDepth;
+uniform bool hasSceneDepth;
+uniform vec2 depthRange;
+#ifndef EFFECTS_BLOOM
+attribute vec4 heHeatRect;
+attribute vec4 heFlameRect;
+attribute vec4 heSmokeRect;
+attribute vec4 heSmokeCrop;
+varying vec2 vHeHeatUv;
+varying vec2 vHeFlameUv;
+varying vec2 vHeSmokeUv;
+varying vec4 vHeSmokeCrop;
+#endif
+float lensVisibility(vec2 uv, float depth) {
+  if (any(lessThan(uv, vec2(0.))) || any(greaterThan(uv, vec2(1.)))) return 0.;
+  float surface = -perspectiveDepthToViewZ(texture2D(sceneDepth, uv).r, depthRange.x, depthRange.y);
+  return smoothstep(-8., 8., surface - depth);
+}
+#endif
 attribute vec3 glowCentre;
 #ifdef EFFECTS_BLOOM
 varying vec3 vBloomPosition;
@@ -156,7 +177,7 @@ void main() {
   #ifdef EFFECTS_BLOOM
   // Only authored sprites have a second draw in the effects bloom target.
   #ifdef HE_FLARE
-  bool authored = glowShape.z > 2.5;
+  bool authored = glowShape.z > 2.5 && glowShape.z < 4.5;
   #else
   bool authored = glowShape.z >= -2.5 && glowShape.z <= 0.5;
   #endif
@@ -233,6 +254,10 @@ void main() {
     // never far enough to come through a wall between it and the camera.
     centre += normalize(cameraPosition - centre) * min(glowShape.x, ${SPRITE_PULL.toFixed(1)});
     offset = (cameraRight() * corner.x + cameraUp() * corner.y) * glowShape.x;
+  } else if (glowShape.z == 4.) {
+    // The sheet's nonzero alpha occupies 16 of the 256 rows.
+    corner.y *= 0.07;
+    offset = cameraRight() * corner.x * glowShape.x + cameraUp() * corner.y * glowShape.y;
   } else if (glowShape.z > 2.5) {
     float angle = glowMotion.x;
     vec2 rotated = mat2(cos(angle), sin(angle), -sin(angle), cos(angle)) * corner;
@@ -244,6 +269,36 @@ void main() {
   vShape = glowShape;
   vMotion = glowMotion;
   vColor = glowColor;
+  #ifdef HE_FLARE
+  #ifndef EFFECTS_BLOOM
+  vec2 sheetUv = vec2(corner.x, -corner.y) * 0.5 + 0.5;
+  vHeHeatUv = mix(heHeatRect.xy, heHeatRect.zw, sheetUv);
+  vHeFlameUv = mix(heFlameRect.xy, heFlameRect.zw, sheetUv);
+  vHeSmokeUv = mix(heSmokeRect.xy, heSmokeRect.zw, sheetUv);
+  vHeSmokeCrop = heSmokeCrop;
+  #endif
+  if (glowShape.z == 4. && hasSceneDepth) {
+    vec4 clip = projectionMatrix * viewMatrix * vec4(centre, 1.);
+    if (clip.w <= depthRange.x) {
+      gl_Position = vec4(2., 2., 2., 1.);
+      return;
+    }
+    vec2 uv = clip.xy / clip.w * 0.5 + 0.5;
+    vec2 proxy = vec2(projectionMatrix[0][0], projectionMatrix[1][1]) * 16. / clip.w;
+    // A visible part of the 32-unit proxy can emit a screen-space halo.
+    // A solid surface covering the whole proxy blocks the entire card.
+    float visible = lensVisibility(uv, clip.w) * 2.
+      + lensVisibility(uv + vec2(proxy.x, 0.), clip.w)
+      + lensVisibility(uv - vec2(proxy.x, 0.), clip.w)
+      + lensVisibility(uv + vec2(0., proxy.y), clip.w)
+      + lensVisibility(uv - vec2(0., proxy.y), clip.w);
+    if (visible == 0.) {
+      gl_Position = vec4(2., 2., 2., 1.);
+      return;
+    }
+    vShape.w *= visible / 6.;
+  }
+  #endif
   #ifdef FIRE_ATLAS
   // The main and center RenderSprites passes fade tint and alpha by the
   // particle radius relative to eye distance (Source 2 Viewer, FadeCard).
@@ -314,6 +369,16 @@ float spriteDepthFade(float width) {
 #endif
 #ifdef HE_FLARE
 uniform sampler2D heFlare;
+uniform sampler2D heLens;
+#ifndef EFFECTS_BLOOM
+uniform sampler2D heHeat;
+uniform sampler2D heFlame;
+uniform sampler2D heSmoke;
+varying vec2 vHeHeatUv;
+varying vec2 vHeFlameUv;
+varying vec2 vHeSmokeUv;
+varying vec4 vHeSmokeCrop;
+#endif
 #endif
 varying vec2 vCorner;
 varying vec3 vMotion;
@@ -331,6 +396,18 @@ vec4 sampleHeFlare() {
   vec4 flare = texture2D(heFlare, vec2(vCorner.x, -vCorner.y) * 0.5 + 0.5);
   return vec4(flare.rgb * vColor, flare.a * spriteDepthFade(40.0));
 }
+vec4 sampleHeLens() {
+  vec4 lens = texture2D(heLens, vec2(vCorner.x, -vCorner.y) * 0.5 + 0.5);
+  return vec4(lens.rgb * vColor, lens.a);
+}
+#ifndef EFFECTS_BLOOM
+vec3 heHeatRamp(float heat) {
+  // VPCF tint stops at 0, .95 and 1, converted from authored sRGB to linear.
+  const vec3 orange = vec3(1., 0.066626, 0.008023);
+  const vec3 hot = vec3(1., 0.171441, 0.051269);
+  return mix(orange * min(heat / 0.95, 1.), hot, smoothstep(0.95, 1., heat));
+}
+#endif
 #endif
 /* Dull red through orange to a pale yellow core, in linear light. */
 vec3 flameRamp(float heat) {
@@ -347,8 +424,8 @@ void main() {
   // fragments against the same depth used to feather the direct pass.
   if (!hasSceneDepth) discard;
   #ifdef HE_FLARE
-  vec4 flare = sampleHeFlare();
-  colour = 16.0 * flare.rgb;
+  vec4 flare = kind > 3.5 ? sampleHeLens() : sampleHeFlare();
+  colour = (kind > 3.5 ? 2.0 : 16.0) * flare.rgb;
   strength = flare.a;
   #else
   shadeGroundFire(kind, vColor, colour, strength);
@@ -358,7 +435,12 @@ void main() {
   alpha = clamp(alpha, 0., 1.);
   #endif
   if (alpha <= 0.) discard;
-  alpha *= fireBloomTransmission();
+  float transmission = fireBloomTransmission();
+  #ifdef HE_FLARE
+  // The exposed halo can scatter around dense smoke briefly, still gated by the opaque proxy.
+  if (kind > 3.5) transmission = mix(0.04 * (1. - smoothstep(0.012, 0.0625, vMotion.y)), 1., transmission);
+  #endif
+  alpha *= transmission;
   #ifdef HE_FLARE
   float cover = vMotion.z;
   #elif defined(INCENDIARY_FIRE)
@@ -368,6 +450,34 @@ void main() {
   float cover = 0.;
   #endif
   gl_FragColor = vec4(colour * alpha, clamp(alpha * cover, 0., 1.));
+  #else
+  #ifdef HE_FLARE
+  if (kind > 4.5) {
+    float cardEdge = 1. - smoothstep(0.65, 1., length(vCorner));
+    if (cardEdge <= 0.) discard;
+    float envelope = vShape.w * spriteDepthFade(18.0) * cardEdge;
+    if (envelope <= 0.) discard;
+    float heat = cardEdge * texture2D(heHeat, vHeHeatUv).r;
+    float flame = vMotion.z > 0.5 ? cardEdge * texture2D(heFlame, vHeFlameUv).r : 0.;
+    bool insideSmoke = all(greaterThanEqual(vHeSmokeUv, vHeSmokeCrop.xy)) && all(lessThanEqual(vHeSmokeUv, vHeSmokeCrop.zw));
+    vec4 smoke = insideSmoke ? texture2D(heSmoke, vHeSmokeUv) : vec4(0.);
+    if (smoke.a + heat + flame <= 0.) discard;
+    float ignition = 1. - smoothstep(0.04, 0.24, vMotion.y);
+    vec3 emissive = mix(0.40, 2.2, ignition) * heHeatRamp(heat)
+      + mix(0.16, 4., ignition) * heHeatRamp(flame);
+    float relief = clamp(0.85 + (smoke.r - 0.34) * 5., 0.28, 2.0);
+    vec3 smoky = smoke.rgb * relief * mix(vec3(0.92, 0.22, 0.065), vec3(0.43, 0.26, 0.13), ignition);
+    float cover = smoke.a;
+    gl_FragColor = vec4(cover * smoky + emissive, 1.0);
+    #include <colorspace_fragment>
+    gl_FragColor = vec4(gl_FragColor.rgb * envelope, cover * envelope);
+    return;
+  }
+  vec4 flare = kind > 3.5 ? sampleHeLens() : sampleHeFlare();
+  gl_FragColor = vec4((kind > 3.5 ? 1. : 4.) * flare.rgb, 1.);
+  #include <colorspace_fragment>
+  float alpha = flare.a * vShape.w;
+  gl_FragColor = vec4(gl_FragColor.rgb * alpha, alpha * vMotion.z);
   #else
   if (kind < -2.5) {
     // On devices without the sheet format, draw the same trails with a noisy
@@ -419,12 +529,6 @@ void main() {
     float core = exp(-r2 * 10.0);
     strength = (core + exp(-r2 * 3.2) * 0.55) * (1.0 - smoothstep(0.8, 1.0, r2));
     colour = mix(vColor, vec3(1.0), core * 0.45);
-  #ifdef HE_FLARE
-  } else if (kind > 2.5) {
-    vec4 flare = sampleHeFlare();
-    colour = 4.0 * flare.rgb;
-    strength = flare.a;
-  #endif
   #if defined(FIRE_ATLAS) && !defined(INCENDIARY_FIRE)
   } else if (kind == 2.25) {
     vec2 tile = vCorner * 0.5 + 0.5;
@@ -450,6 +554,7 @@ void main() {
   float cover = vMotion.z;
   #endif
   gl_FragColor = vec4(gl_FragColor.rgb * strength * vShape.w, clamp(strength * vShape.w * cover, 0.0, 1.0));
+  #endif
   #endif
   #endif
 }

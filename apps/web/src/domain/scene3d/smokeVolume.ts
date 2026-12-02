@@ -17,6 +17,7 @@ import {
 } from './smokeGrid';
 import type { SmokeFieldSample } from './smokeField';
 import type { Point3 } from './sceneMath';
+import type { SmokeBlastLight } from './smokeBlast';
 
 const HALF = EDGE * CELL / 2;
 const TARGET_STEP = 6;
@@ -86,6 +87,7 @@ uniform vec3 smokeTint;
 uniform vec3 smokeDye;
 uniform vec3 sunDirection;
 uniform vec3 sunColor;
+uniform vec4 blastLight;
 uniform vec3 occupiedMin;
 uniform vec3 occupiedMax;
 in vec3 point;
@@ -214,7 +216,14 @@ void main() {
       float stepDensity = max(2. * density + turbulence - 1., 0.);
       ambient *= (1. - min(stepDensity, 0.25)) * clamp(1. - 0.5 * (2.4 * density - stepDensity), 0., 1.);
       ambient *= turbulence * (0.75 + 0.25 * facing) * (1. + 0.5 * lightNormal.z);
-      vec3 light = 0.6 * ambient + 0.175 * facing * (1. - hole) * sunColor;
+      float directGain = 1.;
+      if (blastLight.w > 0.) {
+        vec3 d = p - blastLight.xyz;
+        float radial = 1. - smoothstep(185. * 185., 260. * 260., dot(d.xz, d.xz));
+        float lower = smoothstep(-82., -18., d.y) * (1. - smoothstep(66., 104., d.y));
+        directGain -= blastLight.w * radial * lower;
+      }
+      vec3 light = 0.6 * ambient + directGain * 0.175 * facing * (1. - hole) * sunColor;
       vec3 dyed = light * smokeDye;
       const vec3 luma = vec3(${LUMA.join(', ')});
       float dyeMix = 0.5 * (1. - smoothstep(4., 18., smokeAge));
@@ -281,6 +290,7 @@ export class SmokeVolume {
     smokeClock: { value: 0 },
     smokeViewport: { value: new Vector4() },
     smokeTint: { value: new Vector3(...DEFAULT_VOLUME_TINT) },
+    blastLight: { value: new Vector4() },
     smokeDye: { value: new Vector3(...DEFAULT_VOLUME_TINT) },
     occupiedMin: { value: new Vector3() },
     occupiedMax: { value: new Vector3() },
@@ -336,6 +346,24 @@ export class SmokeVolume {
   }
 
   get fieldMix(): number { return this.uniform.fieldMix.value; }
+
+  setBlastLight(blast: SmokeBlastLight | null): void {
+    const light = this.uniform.blastLight.value;
+    light.w = 0;
+    if (blast !== null && this.uniform.hasSmokeLightGrid.value) {
+      const centre = this.mesh.position;
+      const x = blast.position[0] - centre.x;
+      const y = blast.position[2] - centre.y;
+      const z = -blast.position[1] - centre.z;
+      const low = this.uniform.occupiedMin.value;
+      const high = this.uniform.occupiedMax.value;
+      const dx = Math.max(low.x - x, x - high.x, 0);
+      const dz = Math.max(low.z - z, z - high.z, 0);
+      if (dx * dx + dz * dz < 260 ** 2 && low.y < y + 104 && high.y > y - 82) {
+        light.set(x, y, z, blast.strength);
+      }
+    }
+  }
   get voxelRuns(): SmokeVoxelRuns | null { return this.previous; }
   get densityTexture(): Data3DTexture { return this.texture; }
   setBulletTraces(traces: readonly ReplayBulletTrace[], tick: number, tickRate: number, born: number): void {

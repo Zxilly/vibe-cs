@@ -227,7 +227,9 @@ describe('installed utility sprites', () => {
 
   it('uses a separate HE texture, one seeded root flash, and the shorter brief fade inside smoke', () => {
     const he = record({ kind: 'he' });
-    const find = (seconds: number, cover: number) => explosionGlows(he, at(seconds), RATE, cover, true).find(({ kind }) => kind === 'heFlare');
+    const sample = (seconds: number, cover = 0) => explosionGlows(he, at(seconds), RATE, cover, atlas);
+    const find = (seconds: number, cover: number) => sample(seconds, cover).find(({ kind }) => kind === 'heFlare');
+    const coreCount = (seconds: number, cover = 0) => sample(seconds, cover).filter(glow => glow.heFrames?.flame !== undefined).length;
     const open = find(0, 0)!;
     expect(open.position).toEqual(he.position);
     expect(open.width).toBeGreaterThanOrEqual(120);
@@ -238,6 +240,10 @@ describe('installed utility sprites', () => {
     expect(find(0.1875, 0)!.intensity).toBeCloseTo(0.5);
     expect(find(0.25, 0)).toBeUndefined();
     expect(find(0, 0)).toEqual(open);
+    expect(sample(0).find(({ kind }) => kind === 'heLens')).toMatchObject({ position: [100, 200, 40], cover: 0 });
+    expect(sample(0.099).some(({ kind }) => kind === 'heLens')).toBe(true);
+    expect(sample(0.101).some(({ kind }) => kind === 'heLens')).toBe(false);
+    expect([coreCount(0), coreCount(0.0625), coreCount(0.125), coreCount(0.125, 1)]).toEqual([1, 2, 3, 1]);
 
     const effects = new UtilityEffects(() => new Object3D());
     effects.setUtilitySprites(atlas);
@@ -249,21 +255,46 @@ describe('installed utility sprites', () => {
     const bloom = effects.bloomScene.children[0] as Mesh<InstancedBufferGeometry, ShaderMaterial>;
     expect(bloom.material.defines).toMatchObject({ HE_FLARE: '', EFFECTS_BLOOM: '' });
     expect(bloom.material.uniforms.heFlare).toBe(material.uniforms.heFlare);
+    expect(bloom.material.uniforms.heLens).toBe(material.uniforms.heLens);
     expect(bloom.material.uniforms.sceneDepth).toBe(material.uniforms.sceneDepth);
     expect(bloom.geometry).toBe(mesh.geometry);
     expect(bloom.visible).toBe(true);
     const flare = material.uniforms['heFlare']!.value;
     expect(flare.mipmaps[0].data).toBe(atlas.heFlare.mips[0]!.data);
     const dispose = vi.spyOn(flare, 'dispose');
-    expect(mesh.geometry.getAttribute('glowShape').getZ(1)).toBe(3);
+    const shapes = () => Array.from({ length: mesh.geometry.instanceCount }, (_, index) => mesh.geometry.getAttribute('glowShape').getZ(index));
+    const initialShapes = shapes();
+    expect(initialShapes.sort()).toEqual([3, 4, 5, 5, 5, 5, 5]);
+    expect(mesh.geometry.hasAttribute('heSmokeCrop')).toBe(true);
+    for (const [uniform, sheet] of [['heHeat', atlas.heFireballHeat], ['heFlame', atlas.heFireballFlame], ['heSmoke', atlas.heFireballSmoke]] as const) {
+      expect(material.uniforms[uniform]!.value.mipmaps[0].data).toBe(sheet.texture.mips[0]!.data);
+    }
     effects.update([he], at(0.25), RATE);
-    expect(mesh.geometry.instanceCount).toBe(1);
+    expect(shapes()).toEqual([5, 5, 5, 5, 5, 5]);
     expect(bloom.visible).toBe(false);
     effects.update([he], at(0.0625), RATE);
-    expect(mesh.geometry.instanceCount).toBe(2);
+    expect(shapes().sort()).toEqual(initialShapes);
     expect(bloom.visible).toBe(true);
     effects.dispose();
     expect(dispose).toHaveBeenCalledExactlyOnceWith();
+  });
+
+  it('selects the brief HE emitters only inside the recorded core density', () => {
+    const effects = new UtilityEffects(() => new Object3D());
+    effects.setUtilitySprites(atlas);
+    const cell = 16 * (1 + SMOKE_EDGE + SMOKE_EDGE ** 2);
+    const cloud = record({ smoke_field: fixedSmoke([[cell, 1, 255]]) });
+    const he = record({ id: 'effect:he:1', kind: 'he', position: [110, 210, 40], start_tick: at(4), end_tick: at(4) + 22 });
+    const tick = at(4) + 16;
+    const render = (records: readonly ReplayProjectileRecord[]) => {
+      effects.update([...records, he], tick, RATE);
+      return meshes(effects).find((mesh) => mesh.geometry.hasAttribute('heHeatRect'))!.geometry.instanceCount;
+    };
+    expect(render([])).toBe(6);
+    expect(render([cloud])).toBe(4);
+    expect(render([{ ...cloud, position: [-900, 0, 0] }])).toBe(6);
+    expect(render([{ ...cloud, smoke_field: fixedSmoke([[0x8000 | cell, 1, 255]]) }])).toBe(6);
+    effects.dispose();
   });
 
   it('keeps atlas frames anchored at each burning elevation and rewinds the same instance layer', () => {
@@ -403,41 +434,11 @@ describe('fire', () => {
 });
 
 describe('bursts', () => {
-  it('flash and HE fade out over their short lives', () => {
+  it('fades out a flashbang over its short life', () => {
     const flash = record({ id: 'effect:flash:1', kind: 'flash_event', end_tick: 1_000 + 29 });
     const brightness = (tick: number) => Math.max(...effectParts(flash, tick, RATE).glows.map((glow) => glow.intensity));
     expect(brightness(1_002)).toBeGreaterThan(brightness(1_015));
     expect(brightness(1_015)).toBeGreaterThan(brightness(1_029));
-    const he = record({ id: 'effect:he:1', kind: 'he', radius: null, end_tick: 1_000 + 22 });
-    const early = effectParts(he, 1_001, RATE);
-    const late = effectParts(he, 1_018, RATE);
-    expect(Math.max(...late.glows.map((glow) => glow.intensity))).toBeLessThan(Math.max(...early.glows.map((glow) => glow.intensity)));
-    expect(Math.max(...late.puffs.map((puff) => puff.size))).toBeGreaterThan(Math.max(...early.puffs.map((puff) => puff.size)));
-  });
-
-  it('narrows the HE fireball only when the blast is inside recorded smoke', () => {
-    const effects = new UtilityEffects(() => new Object3D());
-    const cell = 16 * (1 + SMOKE_EDGE + SMOKE_EDGE ** 2);
-    const cloud = record({ smoke_field: fixedSmoke([[cell, 1, 255]]) });
-    const he = record({
-      id: 'effect:he:1', kind: 'he', position: [110, 210, 40],
-      start_tick: at(4), end_tick: at(4) + 22, radius: null,
-    });
-    const tick = at(4) + 10;
-    const width = () => meshes(effects).find((mesh) => mesh.geometry.hasAttribute('glowShape'))!
-      .geometry.getAttribute('glowShape').getX(0);
-
-    effects.update([he], tick, RATE);
-    const uncovered = width();
-    expect(uncovered).toBeCloseTo(effectParts(he, tick, RATE).glows[0]!.width);
-    effects.update([cloud, he], tick, RATE);
-    expect(width()).toBeCloseTo(effectParts(he, tick, RATE, 1).glows[0]!.width);
-    expect(width()).toBeLessThan(uncovered);
-    effects.update([{ ...cloud, position: [-900, 0, 0] }, he], tick, RATE);
-    expect(width()).toBe(uncovered);
-    effects.update([{ ...cloud, smoke_field: fixedSmoke([[0x8000 | cell, 1, 255]]) }, he], tick, RATE);
-    expect(width()).toBe(uncovered);
-    effects.dispose();
   });
 
   it('pops a decoy at seeded moments only', () => {
@@ -816,14 +817,14 @@ describe('effect objects', () => {
     expect(denseShadow.some((byte) => byte > 0)).toBe(true);
 
     effects.update([smoke], at(4) + 12, RATE, blasts);
-    expect([cells[4 * (lower) + 3], cells[4 * (upper) + 3]]).toEqual([255, 5]);
+    expect([cells[4 * (lower) + 3], cells[4 * (upper) + 3]]).toEqual([255, 15]);
     expect(occlusion).not.toEqual(denseShadow);
 
     effects.update([smoke], at(8), RATE, blasts);
     expect([cells[4 * (lower) + 3], cells[4 * (upper) + 3]]).toEqual([255, 255]);
     expect(occlusion).toEqual(denseShadow);
     effects.update([smoke], at(4) + 12, RATE, blasts);
-    expect([cells[4 * (lower) + 3], cells[4 * (upper) + 3]]).toEqual([255, 5]);
+    expect([cells[4 * (lower) + 3], cells[4 * (upper) + 3]]).toEqual([255, 15]);
     effects.dispose();
   });
 

@@ -4,8 +4,8 @@
  * scrubbing to a tick twice draws the same frame and a paused replay holds
  * still. Layouts are in Source units (Z up); the effect objects convert.
  *
- * Smoke and explosion smoke are lit, alpha-blended puffs; flames, fireballs,
- * the flash and decoy sparks are additive glows. Both are instanced quads that
+ * Legacy unjournaled smoke uses lit puffs. Fire, explosion cards, flashes and
+ * sparks use premultiplied glows. Both are instanced quads that
  * face the camera in their vertex shader, so orbiting a paused replay needs no
  * update here. Puffs soften against the opaque scene depth.
  */
@@ -18,6 +18,7 @@ import type { MapLightProbe, MapLighting, MapScene } from '../../data/mapSceneBi
 import type { UtilitySpriteAtlas } from '../../data/utilitySpriteBinary';
 import type { ReplayBulletTrace, ReplayFrameRecord, ReplayProjectileRecord } from '../../shared/desktop/dto';
 import { FireBloomSmoke } from './fireBloomSmoke';
+import { fireFrameAt } from './fireSheetAnimation';
 import { molotovSiteBirths } from './groundFireLayout';
 import { GroundFireSurface } from './groundFireSurface';
 import { fireGlows, type FireSheets, groundFireSheets } from './groundFireSprites';
@@ -149,16 +150,25 @@ export function smokePuffs(record: ReplayProjectileRecord, tick: number, tickRat
 const GLOW_KIND: Readonly<Record<GlowKind, number>> = {
   proceduralOutline: -3, outline: -2, center: -1, incendiaryFill: -0.75, incendiaryFlame: -0.5,
   molotovWarm: -0.25, tongue: 0, incendiaryGas: 0.25, ctIgnitionBurst: 0.375,
-  sprite: 1, ground: 2, groundContact: 2.25, heFlare: 3,
+  sprite: 1, ground: 2, groundContact: 2.25, heFlare: 3, heLens: 4, heFireball: 5,
 };
 
-const FIREBALL: Point3 = [1, 0.45, 0.12];
 const FLASH: Point3 = [0.78, 0.88, 1];
 const SPARK: Point3 = [1, 0.82, 0.5];
 const WHITE_TINT = smokeTint(undefined);
 
 // Ordinary and smoke-brief HE roots each emit one particle_flare_001 at the detonation.
 const HE_FLARE_TINT: Point3 = [0.991102, 0.341914, 0.111932]; // [254,158,94] sRGB
+const HE_LENS_TINT: Point3 = [1, 0.502886, 0.323143]; // [255,188,154] sRGB
+
+function heLens(record: ReplayProjectileRecord, age: number): Glow | null {
+  if (age >= 0.1) return null;
+  const [x, y, z] = record.position;
+  return {
+    position: [x, y, z + 10], width: 800, height: 480, kind: 'heLens',
+    intensity: 0.75 * (1 - smoothstep(0.075, 0.1, age)), seed: 0, time: age, cover: 0, color: HE_LENS_TINT,
+  };
+}
 
 function heFlare(record: ReplayProjectileRecord, age: number, smokeCover: number): Glow | null {
   const duration = lerp(0.25, 0.1875, smokeCover);
@@ -170,7 +180,7 @@ function heFlare(record: ReplayProjectileRecord, age: number, smokeCover: number
   const biased = t / ((1 / 0.55 - 2) * (1 - t) + 1);
   const fadeStart = lerp(0.5, 0, smokeCover);
   return {
-    position: record.position, width: radius * lerp(10, 15, biased) * 6, height: 0,
+    position: record.position, width: radius * lerp(10, 15, biased) * (6 - 3 * smoothstep(0.02, 0.15, age)), height: 0,
     kind: 'heFlare', intensity: 1 - clamp01((t - fadeStart) / (1 - fadeStart)), seed: angle, time: age,
     cover: 1, color: HE_FLARE_TINT,
   };
@@ -178,52 +188,53 @@ function heFlare(record: ReplayProjectileRecord, age: number, smokeCover: number
 
 /** The visible fireball is shorter and more compact when the blast starts inside smoke. */
 export function explosionGlows(
-  record: ReplayProjectileRecord, tick: number, tickRate: number, smokeCover = 0, nativeFlare = false,
+  record: ReplayProjectileRecord, tick: number, tickRate: number, smokeCover = 0, atlas?: UtilitySpriteAtlas,
 ): readonly Glow[] {
+  if (atlas === undefined || tick < record.start_tick || tick >= record.end_tick) return [];
   const { age, life } = ageOf(record, tick, tickRate);
-  const t = clamp01(age / life);
-  const radius = record.radius ?? 120;
-  const seed = seedOf(record.id);
-  const fade = 1 - smoothstep(lerp(0.12, 0.08, smokeCover), lerp(0.8, 0.42, smokeCover), t);
-  const ball = radius * (lerp(0.35, 0.26, smokeCover) + lerp(0.75, 0.34, smokeCover) * easeOut(t / 0.35));
-  const core = radius * (lerp(0.25, 0.18, smokeCover) + lerp(0.3, 0.16, smokeCover) * easeOut(t / 0.2));
-  const cover = lerp(1, fade, smokeCover);
-  const [x, y, z] = record.position;
-  const glows: Glow[] = [
-    { position: [x, y, z + ball * lerp(0.4, 0.23, smokeCover)], width: ball, height: 0, kind: 'sprite',
-      intensity: 1.1 * fade, seed, time: age, cover: 0.35 * cover, color: FIREBALL },
-  ];
-  if (nativeFlare) {
-    const flash = heFlare(record, age, smokeCover);
-    if (flash !== null) glows.push(flash);
-  } else {
-    glows.push({ position: [x, y, z + core * lerp(0.4, 0.25, smokeCover)], width: core, height: 0, kind: 'sprite',
-      intensity: 0.8 * (1 - smoothstep(0, lerp(0.35, 0.27, smokeCover), t)), seed, time: age, cover: 0.2 * cover, color: FIREBALL });
-  }
+  const fade = 1 - smoothstep(Math.min(0.27, life * 0.8), life, age);
+  const glows = heFireball(record, age, smokeCover, fade, atlas);
+  const flash = heFlare(record, age, smokeCover);
+  if (flash !== null) glows.push(flash);
+  const lens = heLens(record, age);
+  if (lens !== null) glows.push(lens);
   return glows;
 }
 
-export function explosionPuffs(
-  record: ReplayProjectileRecord, tick: number, tickRate: number, smokeCover = 0,
-): readonly Puff[] {
-  const { age, life } = ageOf(record, tick, tickRate);
-  const t = clamp01(age / life);
-  const radius = record.radius ?? 120;
-  const seed = seedOf(record.id);
-  const random = generator(seed);
+const CORE_BIRTHS = [0, 0.05, 0.1] as const;
+
+function heFireball(record: ReplayProjectileRecord, age: number, cover: number, fade: number, atlas: UtilitySpriteAtlas): Glow[] {
+  const glows: Glow[] = [];
+  const random = generator(seedOf(record.id + ':fireball'));
   const [x, y, z] = record.position;
-  return Array.from({ length: 8 }, (_, index) => {
-    const angle = index * GOLDEN_ANGLE + random();
-    const lift = random() * lerp(1, 0.68, smokeCover) - lerp(0.3, 0.28, smokeCover);
-    const out = radius * (lerp(0.15, 0.13, smokeCover) + lerp(0.55, 0.43, smokeCover) * easeOut(t / 0.6)) * (0.6 + 0.4 * random());
-    return {
-      position: [x + Math.cos(angle) * out, y + Math.sin(angle) * out, z + 10 + lift * out],
-      size: radius * (lerp(0.2, 0.16, smokeCover) + lerp(0.45, 0.29, smokeCover) * easeOut(t)) * (0.8 + 0.4 * random()),
-      alpha: 0.85 * smoothstep(0.08, 0.3, t) * (1 - smoothstep(0.55, 1, t)),
-      // Usually thrown to the floor: soften against a floor a little under it.
-      shade: 0.16, seed: (seed + index * 0.618_034) % 1, spin: angle, thin: smoothstep(0.5, 1, t) * 0.6, ground: z - 20, disc: false,
-    };
-  });
+  const ringStart = random() * TAU;
+  for (let index = 0; index < CORE_BIRTHS.length + 3; index += 1) {
+    const ground = index >= CORE_BIRTHS.length;
+    const delay = ground ? 0 : CORE_BIRTHS[index]!;
+    const elapsed = age - delay;
+    const life = lerp(1, 0.5, cover) * (ground ? lerp(1.5, 6, random()) : lerp(1, 2, random()));
+    const radius = ground ? lerp(75, 125, random()) * lerp(1, 0.8, cover) : lerp(90, 180, random());
+    const spin = TAU * random();
+    const direction = ground ? ringStart + (index - CORE_BIRTHS.length) * TAU / 3 : TAU * random();
+    const speed = ground ? lerp(25, 200, random()) : 20;
+    const sequence = random();
+    if (elapsed < 0 || elapsed >= life || (delay > 0 && cover >= 0.5)) continue;
+    const u = elapsed / life;
+    const size = 0.333 + 0.667 * u / (0.23 + 0.77 * u);
+    const travel = ground ? 20 + speed * elapsed : speed * elapsed;
+    const frame = (sheet: UtilitySpriteAtlas['heFireballHeat'], rate = 1) =>
+      fireFrameAt(sheet.sequences[Math.floor(sequence * sheet.sequences.length)]!, clamp01(u * rate));
+    glows.push({
+      kind: 'heFireball', position: [x + Math.cos(direction) * travel, y + Math.sin(direction) * travel,
+        z + (ground ? 8 : 18 + 25 * elapsed)],
+      width: radius * size * (ground ? 1.45 : 1), height: 0, color: [1, 1, 1], seed: spin + 3 * elapsed, time: age,
+      intensity: fade * (ground ? 0.84 * (1 - smoothstep(0.75, 1, u)) : 1 - smoothstep(0.5, 0.75, u)),
+      cover: 0,
+      heFrames: { heat: frame(atlas.heFireballHeat), smoke: frame(atlas.heFireballSmoke),
+        ...(ground ? {} : { flame: frame(atlas.heFireballFlame, 2) }) },
+    });
+  }
+  return glows;
 }
 
 /** Flash: a white-blue burst that is gone in a fraction of a second. */
@@ -271,13 +282,13 @@ export function decoyGlows(record: ReplayProjectileRecord, tick: number, tickRat
 
 /** The pictures of one effect record at a tick. */
 export function effectParts(
-  record: ReplayProjectileRecord, tick: number, tickRate: number, smokeCover = 0, fireSheets?: FireSheets, nativeHe = false,
+  record: ReplayProjectileRecord, tick: number, tickRate: number, smokeCover = 0, fireSheets?: FireSheets, heAtlas?: UtilitySpriteAtlas,
   siteBirths?: ReadonlyMap<string, number>, ignitionHeading?: number,
 ): { readonly puffs: readonly Puff[]; readonly glows: readonly Glow[] } {
   switch (utilityLook(record.kind)) {
     case 'smoke': return { puffs: record.smoke_field === undefined ? smokePuffs(record, tick, tickRate) : [], glows: [] };
     case 'fire': return { puffs: [], glows: fireGlows(record, tick, tickRate, fireSheets, siteBirths, ignitionHeading) };
-    case 'he': return { puffs: explosionPuffs(record, tick, tickRate, smokeCover), glows: explosionGlows(record, tick, tickRate, smokeCover, nativeHe) };
+    case 'he': return { puffs: [], glows: explosionGlows(record, tick, tickRate, smokeCover, heAtlas) };
     case 'flash': return { puffs: [], glows: flashGlows(record, tick, tickRate) };
     case 'decoy': return { puffs: [], glows: decoyGlows(record, tick, tickRate) };
     case null: return { puffs: [], glows: [] };
@@ -443,6 +454,7 @@ interface EffectVisual {
   readonly smoke: boolean;
   bloom?: Mesh<InstancedBufferGeometry, ShaderMaterial>;
   incendiary?: Glow[];
+  he?: Glow[];
   /** This tick's puffs and the record position they are written around. */
   shown: { readonly puffs: readonly Puff[]; readonly centre: Point3 };
 }
@@ -465,6 +477,15 @@ function sortIncendiary(glows: Glow[], forward: Vector3): Glow[] {
   });
 }
 
+function sortHe(glows: Glow[], forward: Vector3): Glow[] {
+  return glows.sort((a, b) => {
+    const layer = Number(b.kind === 'heFireball') - Number(a.kind === 'heFireball');
+    if (layer) return layer;
+    const [ax, ay, az] = a.position, [bx, by, bz] = b.position;
+    return (bx - ax) * forward.x + (bz - az) * forward.y - (by - ay) * forward.z;
+  });
+}
+
 /** World offset of a Source point from the effect's centre, Three axes. */
 function relative(point: Point3, centre: Point3, out: Float32Array, at: number): number {
   const [x, y, z] = sourcePoint([point[0] - centre[0], point[1] - centre[1], point[2] - centre[2]]);
@@ -482,7 +503,8 @@ function glowMaterial(uniforms: Record<string, IUniform>, defines: Record<string
     uniforms, defines, vertexShader: GLOW_VERTEX, fragmentShader: GLOW_FRAGMENT,
     // Premultiplied colour lets an emissive sprite add light or cover the scene with its authored alpha.
     transparent: true, depthWrite: false, side: DoubleSide,
-    forceSinglePass: 'INCENDIARY_FIRE' in defines,
+    depthTest: !('HE_FLARE' in defines),
+    forceSinglePass: 'INCENDIARY_FIRE' in defines || 'HE_FLARE' in defines,
     blending: CustomBlending, blendSrc: OneFactor, blendDst: OneMinusSrcAlphaFactor,
   });
 }
@@ -522,6 +544,10 @@ export class UtilityEffects {
   private readonly ignitionBurst = { value: null as Texture | null };
   private readonly fireSampler = { value: null as Texture | null };
   private readonly heSampler = { value: null as Texture | null };
+  private readonly heLensSampler = { value: null as Texture | null };
+  private readonly heHeatSampler = { value: null as Texture | null };
+  private readonly heFlameSampler = { value: null as Texture | null };
+  private readonly heSmokeSampler = { value: null as Texture | null };
   private readonly nativeFireMaterial = glowMaterial({ ...this.lighting, fireAtlas: this.fireSampler, centerAtlas: this.molotovCenter, outlineAtlas: this.molotovOutline }, { FIRE_ATLAS: '' });
   private readonly nativeIncendiaryMaterial = glowMaterial({
     ...this.lighting, fireAtlas: this.incendiaryGas, centerAtlas: this.incendiaryOutline,
@@ -533,7 +559,8 @@ export class UtilityEffects {
   private readonly incendiaryBloomMaterial = glowMaterial(
     { ...this.nativeIncendiaryMaterial.uniforms, ...this.bloomSmoke.uniforms }, { ...this.nativeIncendiaryMaterial.defines, EFFECTS_BLOOM: '' },
   );
-  private readonly nativeHeMaterial = glowMaterial({ ...this.lighting, heFlare: this.heSampler }, { HE_FLARE: '' });
+  private readonly nativeHeMaterial = glowMaterial({ ...this.lighting, heFlare: this.heSampler, heLens: this.heLensSampler,
+    heHeat: this.heHeatSampler, heFlame: this.heFlameSampler, heSmoke: this.heSmokeSampler }, { HE_FLARE: '' });
   private readonly heBloomMaterial = glowMaterial(
     { ...this.nativeHeMaterial.uniforms, ...this.bloomSmoke.uniforms }, { ...this.nativeHeMaterial.defines, EFFECTS_BLOOM: '' },
   );
@@ -562,8 +589,16 @@ export class UtilityEffects {
     this.incendiaryOutline.value = atlas !== null && supportsHdr ? createTexture(atlas.incendiaryOutline.texture, false, 'clamp') : null;
     this.fireSampler.value?.dispose();
     this.heSampler.value?.dispose();
+    this.heLensSampler.value?.dispose();
+    this.heHeatSampler.value?.dispose();
+    this.heFlameSampler.value?.dispose();
+    this.heSmokeSampler.value?.dispose();
     this.fireSampler.value = atlas !== null && this.fireSheets !== undefined ? createTexture(atlas.texture, true, 'clamp') : null;
     this.heSampler.value = atlas === null ? null : createTexture(atlas.heFlare, true, 'clamp');
+    this.heLensSampler.value = atlas === null ? null : createTexture(atlas.heLens, true, 'clamp');
+    this.heHeatSampler.value = atlas === null ? null : createTexture(atlas.heFireballHeat.texture, false, 'clamp');
+    this.heFlameSampler.value = atlas === null ? null : createTexture(atlas.heFireballFlame.texture, false, 'clamp');
+    this.heSmokeSampler.value = atlas === null ? null : createTexture(atlas.heFireballSmoke.texture, true, 'clamp');
   }
 
   private readonly effects = new Map<string, EffectVisual>();
@@ -705,11 +740,11 @@ export class UtilityEffects {
         const progress = (age - SMOKE_VOLUME_ONSET_SECONDS) / (SMOKE_GROW_SECONDS - SMOKE_VOLUME_ONSET_SECONDS);
         const weights = growth > 0 && progress < 1 ? smokeRiseWeights[Math.floor(progress * SMOKE_RISE_PHASES)] : undefined;
         const opacity = weights === undefined ? growth : Math.min(1, growth * SMOKE_RISE_OPACITY_GAIN);
+        const blastField = blasts.length === 0 ? undefined : (this.smokeBlast ??= new SmokeBlastField(this.map));
         let sample = sampleSmokeField(projectile.smoke_field, tick, tickRate);
-        if (weights !== undefined || blasts.length > 0) {
+        if (weights !== undefined || blastField !== undefined) {
           const transform = (runs: SmokeVoxelRuns): SmokeVoxelRuns => {
-            const disturbed = blasts.length === 0 ? runs : (this.smokeBlast ??= new SmokeBlastField(this.map))
-              .runs(projectile.id, runs, projectile.position, projectile.start_tick, blasts, tick, tickRate);
+            const disturbed = blastField?.runs(projectile.id, runs, projectile.position, projectile.start_tick, blasts, tick, tickRate) ?? runs;
             return weights === undefined ? disturbed : (this.smokeRise ??= new SmokeRiseCache()).runs(disturbed, weights);
           };
           sample = transformSmokeField(sample, transform);
@@ -718,6 +753,7 @@ export class UtilityEffects {
         // pair stays on the GPU without rebuilding the sunlight atlas every frame.
         const optical = sample.blend < 0.5 ? sample.previous.core : sample.current.core;
         volume.set(sample, opacity * density, age, projectile.smoke_color, optical);
+        volume.setBlastLight(blastField?.light(projectile.position, projectile.start_tick, blasts, tick, tickRate) ?? null);
         volume.setBulletTraces(bulletTraces, tick, tickRate, projectile.start_tick);
       } else {
         liveEffects.add(projectile.id);
@@ -770,17 +806,25 @@ export class UtilityEffects {
       });
       const fields: [string, number][] = [['glowCentre', 3], ['glowShape', 4], ['glowMotion', 3], ['glowColor', 3]];
       if (utilityLook(projectile.kind) === 'fire') fields.push(['fireCropped', 4], ['fireUncropped', 4]);
-      const glows = new InstanceLayer<Glow>(this.glowMaterial, fields, (glow, [at, shape, motion, color, cropped, uncropped], index, centre) => {
+      if (utilityLook(projectile.kind) === 'he') fields.push(['heHeatRect', 4], ['heFlameRect', 4], ['heSmokeRect', 4], ['heSmokeCrop', 4]);
+      const glows = new InstanceLayer<Glow>(this.glowMaterial, fields, (glow, [at, shape, motion, color, cropped, uncropped, smokeRect, smokeCrop], index, centre) => {
         if (glow.fireFrame !== undefined) {
           cropped!.set(glow.fireFrame.cropped, index * 4);
           uncropped!.set(glow.fireFrame.uncropped, index * 4);
+        }
+        if (glow.heFrames !== undefined) {
+          cropped!.set(glow.heFrames.heat.uncropped, index * 4);
+          if (glow.heFrames.flame) uncropped!.set(glow.heFrames.flame.uncropped, index * 4);
+          smokeRect!.set(glow.heFrames.smoke.uncropped, index * 4);
+          smokeCrop!.set(glow.heFrames.smoke.cropped, index * 4);
         }
         const reach = relative(glow.position, centre, at!, index * 3);
         const weights = glow.receiverWeights;
         shape!.set([glow.width, weights?.[3] ?? glow.height, GLOW_KIND[glow.kind], glow.intensity], index * 4);
         motion!.set(weights
           ? [weights[0], weights[1], weights[2]]
-          : [glow.seed, glow.trailLift ?? glow.time, glow.trailViolet ?? glow.cover], index * 3);
+          : [glow.seed, glow.trailLift ?? glow.time,
+            glow.heFrames ? Number(glow.heFrames.flame !== undefined) : glow.trailViolet ?? glow.cover], index * 3);
         color!.set(glow.color, index * 3);
         return reach + glow.width + glow.height + SPRITE_PULL;
       });
@@ -810,18 +854,22 @@ export class UtilityEffects {
         this.incendiaryHeadings.set(projectile.id, heading);
       }
     }
-    const { puffs, glows } = effectParts(projectile, tick, tickRate, smokeCover, this.fireSheets, nativeHe, birthTicks, heading);
-    const showFlare = nativeHe && glows.some(({ kind }) => kind === 'heFlare');
+    const { puffs, glows } = effectParts(projectile, tick, tickRate, smokeCover, this.fireSheets, this.spriteAtlas ?? undefined, birthTicks, heading);
+    const showFlare = nativeHe && glows.some(({ kind }) => kind === 'heFlare' || kind === 'heLens');
     visual.glows.mesh.material = nativeFire
       ? (projectile.kind === 'incendiary' ? this.nativeIncendiaryMaterial : this.nativeFireMaterial)
-      : showFlare ? this.nativeHeMaterial : this.glowMaterial;
+      : nativeHe ? this.nativeHeMaterial : this.glowMaterial;
     visual.shown = { puffs, centre: projectile.position };
     visual.puffs.set(farToNear(puffs, this.eye), projectile.position);
     if (nativeFire && projectile.kind === 'incendiary') {
       visual.incendiary = sortIncendiary([...glows], this.fireForward);
       visual.glows.set(visual.incendiary, projectile.position);
+    } else if (nativeHe) {
+      visual.he = sortHe([...glows], this.fireForward);
+      visual.glows.set(visual.he, projectile.position);
     } else {
       delete visual.incendiary;
+      delete visual.he;
       visual.glows.set(glows, projectile.position);
     }
     const bloomMaterial = showFlare ? this.heBloomMaterial : nativeFire
@@ -848,8 +896,9 @@ export class UtilityEffects {
     camera.getWorldDirection(this.nextFireForward);
     if (!this.fireForward.equals(this.nextFireForward)) {
       this.fireForward.copy(this.nextFireForward);
-      for (const { incendiary, glows, shown } of this.effects.values()) {
+      for (const { incendiary, he, glows, shown } of this.effects.values()) {
         if (incendiary) glows.set(sortIncendiary(incendiary, this.fireForward), shown.centre);
+        if (he) glows.set(sortHe(he, this.fireForward), shown.centre);
       }
     }
     if (this.eye.equals(camera.position)) return;

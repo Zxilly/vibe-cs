@@ -20,7 +20,7 @@ use crate::{
     bc6h::decode_bc6h_block,
     map_scene::{
         ACTOR_GRID_MAX_CELLS, ACTOR_GRID_MAX_EDGE, ActorLighting, Encoding, Lightmap,
-        LightmapImage, bounds,
+        LightmapImage, SUN_PROBE_MAX_BYTES, SUN_PROBE_MAX_VOLUMES, SunProbe, bounds,
     },
     read_vtex_volume,
 };
@@ -501,6 +501,11 @@ impl Probes {
 
             let atlas = &probes.irradiance[index];
             let size = [atlas.width, atlas.height, atlas.depth / 6];
+            if (0..3).any(|axis| volume.offset[axis] + volume.size[axis] > size[axis]) {
+                report.unread_probe_volumes += 1;
+                failure = Some("a probe rectangle exceeds its atlas".to_owned());
+                continue;
+            }
             let name = entity.path("lightprobetexture_dlshd");
             if !name.is_empty() && !shadows.contains_key(&name) {
                 let atlas = Atlas::read(source, &name, VtexBlockFormat::Bc7, room);
@@ -547,6 +552,91 @@ impl Probes {
                 .total_cmp(&a.level)
                 .then_with(|| a.volume().total_cmp(&b.volume()))
         });
+    }
+
+    fn shadow_texel(
+        &self,
+        cache: &mut Cache<u8>,
+        shadow: usize,
+        channel: usize,
+        texel: [usize; 3],
+    ) -> u8 {
+        let atlas = &self.shadows[shadow];
+        let address = atlas.address(texel);
+        cache.texel(shadow, address, || {
+            let mut texels = [0_u32; 16];
+            texture2ddecoder::decode_bc7_block(atlas.block(address.0), &mut texels);
+            // The decoder returns BGRA words; the light names an RGBA channel.
+            let byte = [2, 1, 0, 3][channel];
+            texels.map(|word| word.to_le_bytes()[byte])
+        })
+    }
+
+    /// Keep the original resolution at sunlight boundaries. Smoke samples this
+    /// field at its own moving 20-unit cell centers, between the actor probes.
+    pub(super) fn sun_probes(&self) -> Result<Vec<SunProbe<Vec<u8>>>> {
+        let Some(channel) = self.channel else {
+            return Ok(Vec::new());
+        };
+        if self.volumes.iter().all(|volume| volume.shadow.is_none()) {
+            return Ok(Vec::new());
+        }
+        if self.volumes.len() > SUN_PROBE_MAX_VOLUMES {
+            return Err(unusable("too many directional probe volumes"));
+        }
+        let mut cache = Cache::new();
+        let mut remaining = SUN_PROBE_MAX_BYTES;
+        self.volumes
+            .iter()
+            .map(|volume| {
+                let mut dimensions = [1; 3];
+                let data = if let Some(shadow) = volume.shadow {
+                    let cells = volume
+                        .size
+                        .into_iter()
+                        .try_fold(1_usize, usize::checked_mul)
+                        .filter(|&count| count <= SUN_PROBE_MAX_BYTES)
+                        .ok_or_else(|| unusable("directional probe volume exceeds budget"))?;
+                    let mut data = Vec::with_capacity(cells);
+                    for z in 0..volume.size[2] {
+                        for y in 0..volume.size[1] {
+                            for x in 0..volume.size[0] {
+                                let texel = [
+                                    x + volume.offset[0],
+                                    y + volume.offset[1],
+                                    z + volume.offset[2],
+                                ];
+                                data.push(
+                                    255 - self.shadow_texel(&mut cache, shadow, channel, texel),
+                                );
+                            }
+                        }
+                    }
+                    if data.iter().all(|&value| value == data[0]) {
+                        vec![data[0]]
+                    } else {
+                        dimensions = volume
+                            .size
+                            .map(|edge| u32::try_from(edge).expect("u16 entity dimensions"));
+                        data
+                    }
+                } else {
+                    vec![255]
+                };
+                remaining = remaining
+                    .checked_sub(data.len())
+                    .ok_or_else(|| unusable("directional probes exceed budget"))?;
+                Ok(SunProbe {
+                    origin: volume.origin,
+                    rows: volume.rows,
+                    scales: volume.scales,
+                    mins: volume.mins,
+                    maxs: volume.maxs,
+                    dimensions,
+                    data,
+                })
+            })
+            .collect()
     }
 
     /// Average the six faces of the local ambient cube for moving actors. Use
@@ -706,15 +796,7 @@ impl Probes {
                 }
             }
             if let (Some(shadow), Some(channel)) = (volume.shadow, self.channel) {
-                let atlas = &self.shadows[shadow];
-                let address = atlas.address(texel);
-                let value = blocks.shadow.texel(shadow, address, || {
-                    let mut texels = [0_u32; 16];
-                    texture2ddecoder::decode_bc7_block(atlas.block(address.0), &mut texels);
-                    // The words are BGRA.
-                    let byte = [2, 1, 0, 3][channel];
-                    texels.map(|word| word.to_le_bytes()[byte])
-                });
+                let value = self.shadow_texel(&mut blocks.shadow, shadow, channel, texel);
                 shadowed += weight * f32::from(value) / 255.0;
             }
         }

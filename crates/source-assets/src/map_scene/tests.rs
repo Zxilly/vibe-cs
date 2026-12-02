@@ -591,6 +591,15 @@ fn golden_scene() -> SceneInput {
 
     SceneInput {
         batches,
+        sun_probes: vec![super::SunProbe {
+            origin: [16.0, -32.0, 8.0],
+            rows: [[0.0, 1.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 0.0, 1.0]],
+            scales: [2.0, 1.0, 0.5],
+            mins: [-4.0; 3],
+            maxs: [4.0; 3],
+            dimensions: [2, 2, 2],
+            data: vec![0, 32, 64, 96, 128, 160, 192, 255],
+        }],
         actor_lighting: Some(super::ActorLighting {
             origin: [0.0; 3],
             step: 96.0,
@@ -1451,6 +1460,17 @@ fn does_not_conclude_anything_from_a_damaged_archive() {
 }
 
 #[test]
+fn validates_native_sun_axis_limits_even_when_the_texels_fit() {
+    let mut decoded = Decoded::new(&golden_bytes());
+    decoded.binary.resize(65_536, 0);
+    decoded.manifest.sun_probes[0].data = 0;
+    decoded.manifest.sun_probes[0].dimensions = [65_535, 1, 1];
+    super::check::check(&decoded.manifest, &decoded.binary).expect("last valid edge");
+    decoded.manifest.sun_probes[0].dimensions[0] += 1;
+    assert!(super::check::check(&decoded.manifest, &decoded.binary).is_err());
+}
+
+#[test]
 fn rejects_damaged_artifacts() {
     let bytes = golden_bytes();
     validate_map_scene(&bytes).expect("intact");
@@ -1493,6 +1513,12 @@ fn rejects_damaged_artifacts() {
         |m| m.batches[3].paint = Some(2),
         |m| m.batches[3].colors = Some(1 << 30),
         // Lighting.
+        |m| m.sun_probes[0].scales[2] = 0.0,
+        |m| m.sun_probes[0].maxs[1] = m.sun_probes[0].mins[1],
+        |m| m.sun_probes[0].dimensions = [u32::MAX; 3],
+        |m| m.sun_probes[0].dimensions = [65_536, 1, 1],
+        |m| m.sun_probes[0].dimensions = [0; 3],
+        |m| m.sun_probes[0].data = usize::MAX,
         |m| lightmap(m).irradiance = 0,
         |m| lightmap(m).shadow = 11,
         |m| lightmap(m).shadow = 99,

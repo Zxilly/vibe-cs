@@ -299,6 +299,34 @@ fn shadows_the_sun_by_its_channel_of_the_shadow_atlas() {
 }
 
 #[test]
+fn crops_the_selected_native_sun_channel_and_collapses_uniform_volumes() {
+    let mut source = source(atlas(3, |_, face| FACES[face]));
+    let blocks: Vec<_> = [51, 205, 13]
+        .into_iter()
+        .flat_map(|v| bc7_block(2, v))
+        .collect();
+    source.files.insert(
+        SHADOWS.to_owned(),
+        light_texture(20, [12, 4, 1], VOLUME, &blocks),
+    );
+    let mixed = volume([0.0; 3], [3, 2, 0], [3, 2, 1]);
+    let uniform = volume([32.0, 0.0, 0.0], [8, 0, 0], [4, 4, 1]);
+    let unshadowed = with(
+        volume([64.0, 0.0, 0.0], [0; 3], [4, 4, 1]),
+        "lightprobetexture_dlshd",
+        text(""),
+    );
+    let volumes = [mixed, uniform, unshadowed];
+    assert_eq!(load(&mut source, &volumes, None).sun_probes().unwrap(), []);
+    let probes = load(&mut source, &volumes, Some(2)).sun_probes().unwrap();
+    assert_eq!(probes[0].dimensions, [3, 2, 1]);
+    assert_eq!(probes[0].data, [204, 50, 50, 204, 50, 50]);
+    assert_eq!(probes[1].dimensions, [1; 3]);
+    assert_eq!(probes[1].data, [242]);
+    assert_eq!(probes[2].data, [255]);
+}
+
+#[test]
 fn counts_volumes_that_cannot_be_read_and_stands_in_for_none() {
     let mut source = source(atlas(1, |_, face| FACES[face]));
     // Five slices cannot be six faces.
@@ -312,11 +340,13 @@ fn counts_volumes_that_cannot_be_read_and_stands_in_for_none() {
         broken("lightprobetexture", text("five.vtex")),
         broken("box_maxs", numbers([-8.0; 3])),
         broken("light_probe_size_x", Kv3Value::Integer(0)),
+        broken("light_probe_atlas_x", Kv3Value::Integer(1)),
+        broken("light_probe_atlas_Z", Kv3Value::Integer(1)),
     ];
     let mut report = LightingReport::default();
     let probes =
         Probes::load(&mut source, &entities(&volumes), Some(0), &mut report).expect("probes");
-    assert_eq!((report.probe_volumes, report.unread_probe_volumes), (0, 4));
+    assert_eq!((report.probe_volumes, report.unread_probe_volumes), (0, 6));
     assert!(report.fallbacks.contains_key(&LightingFallback::Probes));
     let (sample, inside) = probes.sample(&mut Blocks::new(), [0.0; 3], [0.0, 0.0, 1.0]);
     assert_eq!(

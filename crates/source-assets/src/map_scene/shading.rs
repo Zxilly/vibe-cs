@@ -343,6 +343,23 @@ pub(crate) struct ActorLighting<T> {
     pub(crate) data: T,
 }
 
+/// A cropped directional shadow atlas in the map's native probe coordinates.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub(crate) struct SunProbe<T> {
+    pub(crate) origin: [f32; 3],
+    /// World-to-volume rotation, one local axis per row.
+    pub(crate) rows: [[f32; 3]; 3],
+    pub(crate) scales: [f32; 3],
+    pub(crate) mins: [f32; 3],
+    pub(crate) maxs: [f32; 3],
+    pub(crate) dimensions: [u32; 3],
+    /// Linear sun visibility, X fastest. A uniform volume needs just one texel.
+    pub(crate) data: T,
+}
+
+pub(crate) const SUN_PROBE_MAX_BYTES: usize = 64 * 1024 * 1024;
+pub(crate) const SUN_PROBE_MAX_VOLUMES: usize = 65_535;
+
 pub(crate) const ACTOR_GRID_MAX_EDGE: u32 = 128;
 pub(crate) const ACTOR_GRID_MAX_CELLS: u32 = 262_144;
 

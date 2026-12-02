@@ -394,7 +394,7 @@ impl<'a> SecondPassParser<'a> {
     }
 
     /// One `CInferno` row per burning flame (`m_bFireIsBurning[i]`, `i < m_fireCount`) at its world
-    /// position. Only the identity, tick and position columns are filled; owner columns stay empty.
+    /// position. The inferno type identifies the ground effect; owner columns stay empty.
     fn collect_inferno_flames(&mut self) -> Result<(), DemoParserError> {
         let infernos: Vec<(i32, u32)> = self.infernos.iter().map(|(id, serial)| (*id, *serial)).collect();
         for (entity_id, serial) in infernos {
@@ -402,6 +402,11 @@ impl<'a> SecondPassParser<'a> {
                 Ok(Variant::I32(count)) => count.clamp(0, INFERNO_MAX_FIRES as i32) as u32,
                 Ok(Variant::U32(count)) => count.min(INFERNO_MAX_FIRES),
                 _ => continue,
+            };
+            let incendiary = match self.get_prop_from_ent(&INFERNO_TYPE, &entity_id) {
+                Ok(Variant::I32(0) | Variant::U32(0)) => Some(Variant::Bool(false)),
+                Ok(Variant::I32(1) | Variant::U32(1)) => Some(Variant::Bool(true)),
+                _ => None,
             };
             for index in 0..count {
                 if !matches!(self.get_prop_from_ent(&(INFERNO_FIRE_BURNING + index), &entity_id), Ok(Variant::Bool(true))) {
@@ -412,6 +417,7 @@ impl<'a> SecondPassParser<'a> {
                 };
                 self.collected_row_budget.claim()?;
                 let row = [
+                    (GRENADE_INCENDIARY, incendiary.clone()),
                     (GRENADE_TYPE_ID, Some(Variant::String("CInferno".to_owned()))),
                     (TICK_ID, Some(Variant::I32(self.tick))),
                     (ENTITY_ID_ID, Some(Variant::I32(entity_id))),

@@ -141,6 +141,7 @@ struct Sample {
 
 #[derive(Debug)]
 pub(crate) struct InfernoSample {
+    pub incendiary: Option<bool>,
     pub serial: u64,
     pub start_tick: Option<u64>,
     pub positions: Vec<[f64; 3]>,
@@ -325,11 +326,16 @@ fn collect_samples(
         }
         let serial = unsigned_at(output.df.get(&GRENADE_SERIAL_ID), index)
             .ok_or_else(|| DemoError::Parse("projectile entity serial is absent".to_owned()))?;
+        let incendiary = incendiaries
+            .and_then(|values| values.get(index))
+            .copied()
+            .flatten();
         if class == "CInferno" {
             let burning = flames
                 .entry((tick, entity))
                 .or_insert_with(|| InfernoSample {
                     serial,
+                    incendiary,
                     start_tick: None,
                     positions: Vec::new(),
                 });
@@ -384,14 +390,7 @@ fn collect_samples(
             entity,
             serial,
             owner,
-            kind: projectile_kind(
-                class,
-                incendiaries
-                    .and_then(|values| values.get(index))
-                    .copied()
-                    .flatten(),
-            )
-            .to_owned(),
+            kind: projectile_kind(class, incendiary).to_owned(),
             position,
         });
     }
@@ -657,6 +656,7 @@ mod tests {
                 key,
                 InfernoSample {
                     serial: 42,
+                    incendiary: None,
                     start_tick: None,
                     positions: vec![[0.0; 3]],
                 },
@@ -697,6 +697,22 @@ mod tests {
             (24, 32)
         );
         assert!(materialize(vec![sample(8, 1), sample(8, 1)], &[]).is_err());
+    }
+
+    #[test]
+    #[ignore = "requires VIBE_CS_REAL_DEMO_DIR"]
+    fn real_mirage_samples_preserve_ground_fire_identity() {
+        let root = std::path::PathBuf::from(std::env::var_os("VIBE_CS_REAL_DEMO_DIR").unwrap());
+        let bytes = std::fs::read(root.join("furia-vs-falcons-m1-mirage.dem")).unwrap();
+        let ticks = [82_400, 82_712, 82_755];
+        let (_, flames, _) =
+            collect_samples(&bytes, &ticks, &ParseCancellation::default(), 100_000).unwrap();
+        // The corresponding grenade_thrown events identify TeSeS's incendiary at 82063
+        // and FalleN's Molotov at 82238. Both ground effects coexist at tick 82400.
+        assert_eq!(flames[&(82_400, 333)].incendiary, Some(true));
+        for tick in ticks {
+            assert_eq!(flames[&(tick, 201)].incendiary, Some(false));
+        }
     }
 
     #[test]

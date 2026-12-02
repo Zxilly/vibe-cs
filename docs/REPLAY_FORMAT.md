@@ -60,7 +60,9 @@ agent item definition (`m_nPawnCharacterDefIndex`, null for 0/65535), the crouch
 amount (`m_flDuckAmount`, required, 0–1), the active weapon's item definition and
 its paint (kit, integer seed = floor of the float attribute, wear; null without a
 kit). The same grenade pass emits one row per burning `CInferno` flame (vendored
-parser patch 20); each `inferno` effect carries the flames of its `inferno_startburn`
+parser patch 20). A ground-fire effect uses kind `molotov` or `incendiary` when
+the networked `m_nInfernoType` identifies the weapon, or `inferno` when unknown.
+Each ground-fire effect carries the flames of its `inferno_startburn`
 entity at that frame's tick. Flame lists match source2-demo exactly on the m1/m2
 real demos. The snapshot also carries inventory item IDs and definition-indexed
 econ attributes, the glove item, the mesh-group mask as hexadecimal, airborne,
@@ -116,7 +118,7 @@ are accepted across a stream.
 - For each projectile: u16 id index; u16 kind index; optional u16 owner index;
   u8 flags; three RGB bytes when bit 3 is set; XYZ deltas; f32 radius; u32
   start tick; u32 end tick; u8 flame count
-  (at most 64, non-zero only for `inferno` effects), then each flame's XYZ deltas
+  (at most 64, non-zero only for ground-fire effects), then each flame's XYZ deltas
   chained from the effect's quantized position. A u16 smoke run count follows.
   `0xffff` indicates unavailable density and `0xfffe` reuses the last
   density field for this projectile ID. Otherwise each run contains

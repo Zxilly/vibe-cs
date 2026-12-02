@@ -115,6 +115,7 @@ pub const SMOKE_EFFECT_TICK_BEGIN: u32 = 700000205;
 pub const INFERNO_FIRE_POSITIONS: u32 = 700000000;
 pub const INFERNO_FIRE_BURNING: u32 = 700000100;
 pub const INFERNO_FIRE_COUNT: u32 = 700000200;
+pub const INFERNO_TYPE: u32 = 700000206;
 pub const INFERNO_MAX_FIRES: u32 = 64;
 
 #[derive(Clone, Debug)]
@@ -546,6 +547,7 @@ impl PropController {
         match full_name {
             "CInferno.m_firePositions" => f.prop_id = INFERNO_FIRE_POSITIONS,
             "CInferno.m_bFireIsBurning" => f.prop_id = INFERNO_FIRE_BURNING,
+            "CInferno.m_nInfernoType" => f.prop_id = INFERNO_TYPE,
             "CInferno.m_fireCount" => f.prop_id = INFERNO_FIRE_COUNT,
             "CSmokeGrenadeProjectile.m_VoxelFrameData" => f.prop_id = SMOKE_VOXEL_JOURNAL,
             "CSmokeGrenadeProjectile.m_nVoxelFrameDataSize" => f.prop_id = SMOKE_VOXEL_VALID_SIZE,

@@ -124,7 +124,11 @@ fn apply_projectile_lifecycles(
                 phase: vibe_cs_domain::ReplayProjectilePhase::Effect,
                 start_tick: effect.start_tick,
                 end_tick: effect.end_tick,
-                kind: effect.kind.clone(),
+                kind: match inferno.and_then(|sample| sample.incendiary) {
+                    Some(false) => "molotov".to_owned(),
+                    Some(true) => "incendiary".to_owned(),
+                    None => effect.kind.clone(),
+                },
                 position: smoke.map_or(effect.position, |volume| volume.origin),
                 active: true,
                 radius: effect.radius.or(match effect.kind.as_str() {
@@ -1474,6 +1478,7 @@ mod tests {
 
     fn inferno_sample(serial: u64, start_tick: u64, positions: Vec<[f64; 3]>) -> InfernoSample {
         InfernoSample {
+            incendiary: None,
             serial,
             start_tick: Some(start_tick),
             positions,
@@ -1578,6 +1583,28 @@ mod tests {
         assert_eq!(frames[0].projectiles[0].id, "effect:inferno:id:352:10");
         assert_eq!(frames[1].projectiles[0].end_tick, 23);
         assert!(frames[2..].iter().all(|frame| frame.projectiles.is_empty()));
+    }
+
+    #[test]
+    fn inferno_effects_project_the_networked_weapon_and_keep_unknown_types_generic() {
+        let mut burning = InfernoFlames::new();
+        for (entity, incendiary) in [(41, Some(false)), (42, Some(true)), (43, None)] {
+            burning.insert(
+                (10, entity),
+                InfernoSample {
+                    incendiary,
+                    ..inferno_sample(1, 10, vec![[0.0; 3]])
+                },
+            );
+        }
+        let mut frames = frames_at(&[10]);
+        apply_replay_state(&mut frames, &[], &burning, &SmokeEvidence::default()).unwrap();
+        let kinds = frames[0]
+            .projectiles
+            .iter()
+            .map(|item| item.kind.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(kinds, ["incendiary", "inferno", "molotov"]);
     }
 
     #[test]

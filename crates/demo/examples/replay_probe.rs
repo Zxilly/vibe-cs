@@ -178,7 +178,9 @@ fn report(replay: &ReplayArtifact, rounds: &[(u64, u32)]) {
     let (mut records, mut empty) = (0, 0);
     for frame in &replay.frames {
         for effect in &frame.projectiles {
-            if effect.kind == "inferno" && effect.phase == ReplayProjectilePhase::Effect {
+            if matches!(effect.kind.as_str(), "inferno" | "molotov" | "incendiary")
+                && effect.phase == ReplayProjectilePhase::Effect
+            {
                 records += 1;
                 empty += usize::from(effect.flames.is_empty());
                 fires

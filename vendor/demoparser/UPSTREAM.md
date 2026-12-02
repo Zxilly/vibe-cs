@@ -142,7 +142,9 @@ The following narrow changes are permitted in this snapshot:
     forgets them), and projectile mode emits one `grenade_type = "CInferno"` row
     per burning flame (`i < m_fireCount`) with the entity id, serial, tick and
     world `x/y/z`, each claiming the shared row budget. Replay attaches these
-    rows to the matching `inferno_startburn` effect.
+    rows to the matching `inferno_startburn` effect. Ground-fire rows populate the
+    existing incendiary column from `CInferno.m_nInfernoType` (0 for Molotov,
+    1 for incendiary). Missing and unrecognized values leave the column empty.
 21. Replay equipment snapshots pair each economy definition index with its raw
     value in the same array slot. Weapon handles select equipped item entities.
     Snapshots include the active handle, glove definition, and 64-bit mesh

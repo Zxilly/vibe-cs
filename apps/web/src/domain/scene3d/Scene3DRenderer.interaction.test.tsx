@@ -387,7 +387,7 @@ it('shows sky and utilities only with a map, and keeps the letterbox dark', () =
 const smokeFrames: ReplayFrameRecord[] = [{ ...frames[0]!, projectiles: [{
   id: 'smoke', kind: 'smoke', owner_id: 'target', phase: 'effect', position: [96, 0, 64],
   radius: null, start_tick: 0, end_tick: 500, active: true, masks_vision: true, flames: [],
-  smoke_voxels: [[16 + 16 * 32 + 16 * 32 * 32, 1]],
+  smoke_voxels: [[16 + 16 * 32 + 16 * 32 * 32, 1, 255]],
 }] }];
 
 it('renders smoke occlusion with a single-channel color attachment and a depth texture', () => {

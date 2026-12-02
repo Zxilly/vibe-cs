@@ -6,12 +6,12 @@ import { describe, expect, it } from 'vitest';
 import { crc32 } from './compressedBinary';
 import { decodeReplayBinary } from './replayBinary';
 
-const fixture = (): ArrayBuffer => Uint8Array.from(readFileSync(new URL('./test/fixtures/replay-v7.bin', import.meta.url))).buffer;
+const fixture = (): ArrayBuffer => Uint8Array.from(readFileSync(new URL('./test/fixtures/replay-v8.bin', import.meta.url))).buffer;
 
-function rewrite(mutate: (payload: Uint8Array) => void): ArrayBuffer {
+function rewrite(mutate: (payload: Uint8Array) => Uint8Array | void): ArrayBuffer {
   const bytes = new Uint8Array(fixture());
-  const payload = Uint8Array.from(inflateSync(bytes.subarray(16)));
-  mutate(payload);
+  const original = Uint8Array.from(inflateSync(bytes.subarray(16)));
+  const payload = mutate(original) ?? original;
   const compressed = deflateSync(payload);
   const out = new Uint8Array(16 + compressed.length);
   out.set(bytes.subarray(0, 16)); out.set(compressed, 16);
@@ -38,7 +38,14 @@ function lookPaletteOffset(payload: Uint8Array): number {
   return offset + 2 + u16At(payload, offset) * 5;
 }
 
-describe('ARPL v7 replay', () => {
+function smokeRunsOffset(payload: Uint8Array): number {
+  // The Rust fixture has two runs, starting with cell 512, run length 7, and density 255.
+  const runCountOffset = Buffer.from(payload).indexOf(Buffer.from([2, 0, 0, 2, 7, 0, 255]));
+  expect(runCountOffset).toBeGreaterThanOrEqual(0);
+  return runCountOffset + 2;
+}
+
+describe('ARPL v8 replay', () => {
   it('shares immutable input combinations without sharing mutable player poses', async () => {
     const replay = await decodeReplayBinary(fixture());
     const first = replay.frames[0]!.players[0]!;
@@ -83,15 +90,56 @@ describe('ARPL v7 replay', () => {
     expect(replay.frames[1]?.projectiles.find((projectile) => projectile.kind === 'smoke')?.flames).toEqual([]);
   });
 
-  it('shares the inventory palette and preserves occupied smoke cells across frames', async () => {
+  it('shares the inventory palette and preserves weighted smoke runs across frames', async () => {
     const { frames } = await decodeReplayBinary(fixture());
     const player = frames[0]!.players[0]!;
     expect(player.motion).toEqual({ airborne: true, planting: false, defusing: false, flash_remaining: 1.25, reloading: false });
     expect(player.inventory?.weapons[0]).toMatchObject({ item: 7, active: true, attributes: [[113, 5342]], name: 'Test AK' });
     expect(player.inventory).toBe(frames[1]!.players[0]!.inventory);
     const shape = frames[1]!.projectiles[0]!.smoke_voxels;
-    expect(shape).toEqual([[512, 7], [1582, 19]]);
+    expect(shape).toEqual([[512, 7, 255], [1582, 19, 32]]);
     expect(frames[2]!.projectiles[0]!.smoke_voxels).toBe(shape);
+  });
+
+  it('keeps one weighted run per cell when adjacent densities differ', async () => {
+    const cellCount = 32 ** 3;
+    const binary = rewrite((payload) => {
+      const offset = smokeRunsOffset(payload);
+      const originalRunBytes = 2 * 5;
+      const expanded = new Uint8Array(payload.length + cellCount * 5 - originalRunBytes);
+      expanded.set(payload.subarray(0, offset));
+      expanded.set(payload.subarray(offset + originalRunBytes), offset + cellCount * 5);
+      const view = new DataView(expanded.buffer);
+      view.setUint16(offset - 2, cellCount, true);
+      for (let cell = 0; cell < cellCount; cell += 1) {
+        const run = offset + cell * 5;
+        view.setUint16(run, cell, true);
+        view.setUint16(run + 2, 1, true);
+        view.setUint8(run + 4, cell % 2 === 0 ? 32 : 255);
+      }
+      return expanded;
+    });
+    const { frames } = await decodeReplayBinary(binary);
+    const shape = frames[1]!.projectiles[0]!.smoke_voxels;
+    expect(shape).toHaveLength(cellCount);
+    expect(shape?.[0]).toEqual([0, 1, 32]);
+    expect(shape?.at(-1)).toEqual([cellCount - 1, 1, 255]);
+    expect(frames[2]!.projectiles[0]!.smoke_voxels).toBe(shape);
+  });
+
+  it.each([
+    ['zero density', 4, 0],
+    ['zero length', 2, 0],
+    ['overlapping cells', 5, 518],
+    ['cells past the grid', 5, 32_760],
+  ] as const)('rejects a smoke run with %s', async (_kind, offset, value) => {
+    const invalid = rewrite((payload) => {
+      const runs = smokeRunsOffset(payload);
+      const view = new DataView(payload.buffer, payload.byteOffset, payload.byteLength);
+      if (offset === 4) view.setUint8(runs + offset, value);
+      else view.setUint16(runs + offset, value, true);
+    });
+    await expect(decodeReplayBinary(invalid)).rejects.toThrow();
   });
 
   it('carries native RGB only on smoke effects and validates the presence flag', async () => {
@@ -148,7 +196,7 @@ describe('ARPL v7 replay', () => {
   it('rejects old versions and every truncated prefix instead of returning a partial replay', async () => {
     const bytes = fixture();
     for (let length = 0; length < bytes.byteLength; length += 1) await expect(decodeReplayBinary(bytes.slice(0, length))).rejects.toThrow();
-    const old = fixture(); new DataView(old).setUint16(4, 6, true);
+    const old = fixture(); new DataView(old).setUint16(4, 7, true);
     await expect(decodeReplayBinary(old)).rejects.toThrow();
     const extra = new Uint8Array(bytes.byteLength + 1); extra.set(new Uint8Array(bytes));
     await expect(decodeReplayBinary(extra.buffer)).rejects.toThrow();
@@ -163,8 +211,8 @@ describe('ARPL v7 replay', () => {
     await expect(decodeReplayBinary(badTable)).rejects.toThrow();
   });
 
-  it.runIf(process.env.VIBE_REPLAY_V7_BIN !== undefined)('decodes the real dense demo and keeps all measured records', async () => {
-    const bytes = Uint8Array.from(readFileSync(process.env.VIBE_REPLAY_V7_BIN!));
+  it.runIf(process.env.VIBE_REPLAY_V8_BIN !== undefined)('decodes the real dense demo and keeps all measured records', async () => {
+    const bytes = Uint8Array.from(readFileSync(process.env.VIBE_REPLAY_V8_BIN!));
     const replay = await decodeReplayBinary(bytes.buffer);
     expect(replay.frames.length).toBeGreaterThan(10_000);
     expect(replay.frames.some((frame, index) => frame.weapon_fires?.some((fire) =>
@@ -180,7 +228,8 @@ describe('ARPL v7 replay', () => {
     expect(replay.frames.some((frame) => frame.players.some((player) => Math.abs(player.pitch) > 1))).toBe(true);
     expect(replay.frames.some((frame) => frame.projectiles.some((projectile) => projectile.phase === 'flying'))).toBe(true);
     expect(replay.frames.some((frame) => frame.projectiles.some((projectile) => projectile.phase === 'effect' && projectile.kind === 'smoke' && projectile.radius !== null))).toBe(true);
-    expect(replay.frames.some((frame) => frame.projectiles.some((projectile) => (projectile.smoke_voxels?.length ?? 0) > 0))).toBe(true);
+    expect(replay.frames.some((frame) => frame.projectiles.some((projectile) =>
+      projectile.smoke_voxels?.some(([, , density]) => density > 0 && density < 255)))).toBe(true);
     const smokeColors = new Set(replay.frames.flatMap((frame) => frame.projectiles.flatMap((projectile) =>
       projectile.smoke_color === undefined ? [] : [projectile.smoke_color.join(',')])));
     expect(smokeColors.has('180,129,50')).toBe(true);

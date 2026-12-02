@@ -719,6 +719,9 @@ pub struct ReplayInputState {
     pub secondary_fire: bool,
 }
 
+/// Linear start cell, consecutive cell count, and nonzero 8-bit smoke density.
+pub type ReplaySmokeRun = (u16, u16, u8);
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, TS)]
 #[serde(deny_unknown_fields)]
 #[ts(export)]
@@ -743,10 +746,10 @@ pub struct ReplayProjectile {
     /// World positions of the burning flames of an `inferno` effect at this
     /// frame's tick; empty for every other projectile.
     pub flames: Vec<[f64; 3]>,
-    /// Occupied runs (first cell index, length) in the networked 32³ smoke grid.
+    /// Weighted runs (first cell index, length, density) in the reconstructed 32³ smoke grid.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
-    pub smoke_voxels: Option<Vec<[u16; 2]>>,
+    pub smoke_voxels: Option<Vec<ReplaySmokeRun>>,
     /// Native RGB from the active smoke entity's `m_vSmokeColor`, in byte space.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -1188,8 +1191,9 @@ mod tests {
         let mut replay = current_replay_artifact();
         for (offset, shape) in [
             (1, Some(vec![])),
-            (2, Some(vec![[7, 9]])),
-            (3, Some(vec![[7, 9]])),
+            (2, Some(vec![(7, 9, 255)])),
+            (3, Some(vec![(7, 9, 255)])),
+            (4, Some(vec![(7, 9, 32)])),
         ] {
             let mut frame = replay.frames[0].clone();
             frame.tick += offset;
@@ -1198,11 +1202,14 @@ mod tests {
             replay.frames.push(frame);
         }
         let artifact = serde_json::to_value(&replay).unwrap();
-        assert_eq!(artifact["frames"]["smoke_shapes"], json!([[], [[7, 9]]]));
+        assert_eq!(
+            artifact["frames"]["smoke_shapes"],
+            json!([[], [[7, 9, 255]], [[7, 9, 32]]])
+        );
         let samples = artifact["frames"]["samples"].as_array().unwrap();
         assert!(samples[0]["projectiles"][0].get("smoke_voxels").is_none());
         assert!(samples[0]["projectiles"][0].get("smoke_color").is_none());
-        for (sample, expected) in samples[1..].iter().zip([0, 1, 1]) {
+        for (sample, expected) in samples[1..].iter().zip([0, 1, 1, 2]) {
             assert_eq!(sample["projectiles"][0]["smoke_voxels"], json!(expected));
             assert_eq!(
                 sample["projectiles"][0]["smoke_color"],
@@ -1216,24 +1223,27 @@ mod tests {
         let individual_frame = serde_json::to_value(&replay.frames[2]).unwrap();
         assert_eq!(
             individual_frame["projectiles"][0]["smoke_voxels"],
-            json!([[7, 9]])
+            json!([[7, 9, 255]])
         );
     }
 
     #[test]
     fn whole_replay_rejects_invalid_smoke_references_and_runs() {
         let mut replay = current_replay_artifact();
-        replay.frames[0].projectiles[0].smoke_voxels = Some(vec![[7, 9]]);
+        replay.frames[0].projectiles[0].smoke_voxels = Some(vec![(7, 9, 255)]);
         let good = serde_json::to_value(&replay).unwrap();
-        for invalid in [json!(1), json!(null), json!([[7, 9]])] {
+        for invalid in [json!(1), json!(null), json!([[7, 9, 255]])] {
             let mut broken = good.clone();
             broken["frames"]["samples"][0]["projectiles"][0]["smoke_voxels"] = invalid;
             assert!(serde_json::from_value::<ReplayArtifact>(broken).is_err());
         }
         for invalid in [
-            json!([[7, 0]]),
-            json!([[32767, 2]]),
-            json!([[7, 9], [15, 1]]),
+            json!([[7, 9]]),
+            json!([[7, 9, 0]]),
+            json!([[7, 9, 256]]),
+            json!([[7, 0, 255]]),
+            json!([[32767, 2, 32]]),
+            json!([[7, 9, 32], [15, 1, 255]]),
         ] {
             let mut broken = good.clone();
             broken["frames"]["smoke_shapes"][0] = invalid;
@@ -1293,7 +1303,7 @@ mod tests {
         assert_eq!(encoded["frames"]["inventories"], json!([empty, equipped]));
         let samples = encoded["frames"]["samples"].as_array().unwrap();
         assert!(samples[0]["players"][0].get("inventory").is_none());
-        for (sample, index) in samples[1..].iter().zip([0, 1, 1]) {
+        for (sample, index) in samples[1..].iter().zip([0, 1, 1, 2]) {
             assert_eq!(sample["players"][0]["inventory"], json!(index));
         }
         assert_eq!(

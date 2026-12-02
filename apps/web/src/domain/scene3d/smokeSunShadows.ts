@@ -113,15 +113,16 @@ function projectVoxels(
       let boundY = stepY === 0 ? Infinity : (iy + Number(stepY > 0) - originY) * inverseY;
       let boundZ = stepZ === 0 ? Infinity : (iz + Number(stepZ > 0) - originZ) * inverseZ;
       let at = ix + strideY * iy + strideZ * iz;
-      let depth = entry, occupied = 0, first = 0, last = 0;
-      // Integrate the distance inside each occupied cell along the sun ray.
+      let depth = entry, opticalLength = 0, first = 0, last = 0;
+      // Integrate the density over the distance inside each cell along the sun ray.
       while (depth < exit) {
         const boundary = Math.min(boundX, boundY, boundZ, exit);
         const distance = boundary - depth;
-        if (distance > CELL_BOUNDARY_EPSILON && grid[at] !== 0) {
-          if (occupied === 0) first = depth;
+        const density = grid[at]!;
+        if (distance > CELL_BOUNDARY_EPSILON && density !== 0) {
+          if (opticalLength === 0) first = depth;
           last = boundary;
-          occupied += distance;
+          opticalLength += distance * (density / 255);
         }
         if (boundary >= exit - CELL_BOUNDARY_EPSILON) break;
         if (boundX === boundary) { boundX += jumpX; at += stepX; }
@@ -130,7 +131,7 @@ function projectVoxels(
         depth = boundary;
       }
       const pixel = planeStart + 4 * (x + TILE_EDGE * y);
-      const thickness = Math.min(1, occupied / SMOKE_EDGE);
+      const thickness = Math.min(1, opticalLength / SMOKE_EDGE);
       pixels[pixel] = toByte(thickness);
       // Weight endpoints so filtered empty pixels do not pull depth forwards.
       pixels[pixel + 1] = toByte(thickness * (first - startDepth) / depthSpan);

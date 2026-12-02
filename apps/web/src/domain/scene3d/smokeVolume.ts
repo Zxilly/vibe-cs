@@ -97,7 +97,7 @@ export function smokeTint(color: Point3 | undefined): Point3 {
   ];
 }
 
-export type SmokeVoxelRuns = readonly (readonly [number, number])[];
+export type SmokeVoxelRuns = readonly (readonly [start: number, length: number, density: number])[];
 
 type SceneLightUniforms = Record<'toneCurve' | 'toneRange' | 'sunDirection' | 'sunColor', IUniform>;
 
@@ -220,7 +220,7 @@ void main() {
 }
 `;
 
-/** A replayed network volume, with one texel per occupied Source cell. */
+/** Replayed smoke density in the Source voxel grid. */
 export class SmokeVolume {
   private readonly cells = new Uint8Array(EDGE ** 3);
   private readonly texture = new Data3DTexture(this.cells, EDGE, EDGE, EDGE);
@@ -283,9 +283,9 @@ export class SmokeVolume {
     this.cells.fill(0);
     let minX = EDGE, minY = EDGE, minZ = EDGE;
     let maxX = 0, maxY = 0, maxZ = 0;
-    for (const [start, length] of runs) {
+    for (const [start, length, density] of runs) {
       const end = start + length - 1;
-      this.cells.fill(255, start, end + 1);
+      this.cells.fill(density, start, end + 1);
       const firstRow = Math.floor(start / EDGE), lastRow = Math.floor(end / EDGE);
       const firstZ = Math.floor(firstRow / EDGE), lastZ = Math.floor(lastRow / EDGE);
       minX = Math.min(minX, firstRow === lastRow ? start % EDGE : 0);

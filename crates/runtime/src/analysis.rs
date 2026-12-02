@@ -1642,7 +1642,7 @@ mod tests {
                 effect
                     .smoke_voxels
                     .as_ref()
-                    .is_some_and(|runs| !runs.is_empty())
+                    .is_some_and(|runs| runs.iter().any(|&(_, _, density)| density == 32))
             })
         }));
         assert!(generated.frames.iter().any(|frame| {

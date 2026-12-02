@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use uuid::Uuid;
 use vibe_cs_domain::{MatchAnalysis, ReplayRequest, RoundReplayRequest};
 
-const HEADER: &[u8; 5] = b"VCMP\x01";
+const HEADER: &[u8; 5] = b"VCMP\x02";
 pub const REQUEST_BYTES: u64 = 8 * 1024 * 1024;
 pub const RESPONSE_BYTES: u64 = 512 * 1024 * 1024;
 pub const BUFFER_BYTES: usize = 256 * 1024;

@@ -1,4 +1,4 @@
-/** ARPL v7. Old envelopes are rejected, never upgraded or read compatibly. */
+/** ARPL v8. Old envelopes are rejected, never upgraded or read compatibly. */
 import { t } from '@lingui/core/macro';
 import type { ReplayInventory } from '../shared/desktop/generated/ReplayInventory';
 
@@ -10,6 +10,7 @@ const maximumEffectRecords = 1_000_000;
 const maximumFrames = 100_000;
 const maximumLooks = 16_384;
 const maximumFlames = 64;
+const maximumSmokeCells = 32 ** 3;
 const maximumWeaponFires = 100_000;
 const maximumWeaponFiresPerFrame = 512;
 const sides: readonly (ReplaySide | null)[] = [null, 'T', 'CT'];
@@ -121,7 +122,7 @@ function readInventory(value: unknown): ReplayInventory | undefined {
 export async function decodeReplayBinary(buffer: ArrayBuffer): Promise<ReplayPayload> {
   if (buffer.byteLength < 16 || buffer.byteLength > MAXIMUM_BINARY_BYTES) invalid();
   const header = new DataView(buffer);
-  if (header.getUint32(0, true) !== 0x4c505241 || header.getUint16(4, true) !== 7 || header.getUint16(6, true) !== 1) throw new Error(t`不支持的二进制回放格式`);
+  if (header.getUint32(0, true) !== 0x4c505241 || header.getUint16(4, true) !== 8 || header.getUint16(6, true) !== 1) throw new Error(t`不支持的二进制回放格式`);
   const reader = new Reader(await inflateVerified(new Uint8Array(buffer, 16), header.getUint32(8, true), header.getUint32(12, true)));
   const cache = cacheMetadata(reader.json());
   const fidelity = fidelityMetadata(reader.json());
@@ -160,7 +161,7 @@ export async function decodeReplayBinary(buffer: ArrayBuffer): Promise<ReplayPay
   if (frameCount === 0 && (fidelity.start_tick !== 0 || fidelity.end_tick !== 0)) invalid();
   const playerPositions = identities.map(() => [0, 0, 0]);
   const projectilePositions = new Map<number, number[]>();
-  const smokeShapes = new Map<number, [number, number][]>();
+  const smokeShapes = new Map<number, NonNullable<ReplayProjectileRecord['smoke_voxels']>>();
   const smokeColors = new Map<number, [number, number, number]>();
   const bombPosition = [0, 0, 0];
   const frames: ReplayFrameRecord[] = [];
@@ -257,14 +258,16 @@ export async function decodeReplayBinary(buffer: ArrayBuffer): Promise<ReplayPay
         let smoke = smokeShapes.get(idIndex);
         if (kind !== 'smoke' || projectile.phase !== 'effect') invalid();
         if (length !== 0xfffe) {
-          if (length > 16_384) invalid();
+          if (length > maximumSmokeCells) invalid();
           smoke = [];
           let end = 0;
           for (let run = 0; run < length; run += 1) {
-            const start = reader.u16(); const count = reader.u16();
-            if (start < end || count === 0 || start + count > 32_768) invalid();
+            const start = reader.u16();
+            const count = reader.u16();
+            const density = reader.u8();
+            if (start < end || count === 0 || density === 0 || start + count > maximumSmokeCells) invalid();
             end = start + count;
-            smoke.push([start, count]);
+            smoke.push([start, count, density]);
           }
           smokeShapes.set(idIndex, smoke);
         }

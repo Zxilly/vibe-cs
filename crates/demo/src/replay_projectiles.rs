@@ -15,7 +15,7 @@ use demoparser::{
 };
 use vibe_cs_domain::{
     EventKind, REPLAY_MAX_EFFECT_RECORDS, REPLAY_MAX_FLAMES, ReplayProjectile,
-    ReplayProjectilePhase, TimelineEvent,
+    ReplayProjectilePhase, ReplaySmokeRun, TimelineEvent,
 };
 
 use crate::{
@@ -137,7 +137,7 @@ pub(crate) type InfernoFlames = HashMap<(u64, u64), Vec<[f64; 3]>>;
 #[derive(Debug)]
 pub(crate) struct SmokeVolume {
     pub origin: [f64; 3],
-    pub occupied: Vec<[u16; 2]>,
+    pub occupied: Vec<ReplaySmokeRun>,
     pub serial: u64,
     pub owner: Option<String>,
     pub observed_until: u64,
@@ -162,26 +162,6 @@ fn smoke_rgb(color: [f32; 3]) -> Option<[u8; 3]> {
         .iter()
         .all(|channel| (0.0..=255.0).contains(channel))
         .then(|| color.map(|channel| channel.round() as u8))
-}
-
-fn occupied_runs(cells: Vec<[u8; 3]>) -> Vec<[u16; 2]> {
-    let mut indices = cells
-        .into_iter()
-        .map(|[x, y, z]| u16::from(x) | (u16::from(y) << 5) | (u16::from(z) << 10))
-        .collect::<Vec<_>>();
-    indices.sort_unstable();
-    indices.dedup();
-    let mut runs: Vec<[u16; 2]> = Vec::new();
-    for index in indices {
-        if let Some([start, len]) = runs.last_mut()
-            && start.checked_add(*len) == Some(index)
-        {
-            *len += 1;
-        } else {
-            runs.push([index, 1]);
-        }
-    }
-    runs
 }
 
 /// Everything the one projectile pass observes at the selected ticks.
@@ -362,7 +342,7 @@ fn collect_samples(
                 tick,
                 SmokeVolume {
                     origin: origin.map(f64::from),
-                    occupied: occupied_runs(update.occupied),
+                    occupied: update.occupied,
                     serial,
                     owner: owner.clone(),
                     observed_until: tick,

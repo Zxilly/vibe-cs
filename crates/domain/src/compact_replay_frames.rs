@@ -16,7 +16,8 @@ use crate::{
     REPLAY_MAX_EFFECT_RECORDS, REPLAY_MAX_FLAMES, REPLAY_MAX_FRAMES, REPLAY_MAX_PLAYER_RECORDS,
     REPLAY_MAX_WEAPON_FIRES, REPLAY_MAX_WEAPON_FIRES_PER_FRAME, ReplayBomb, ReplayFrame,
     ReplayInputState, ReplayInventory, ReplayMotion, ReplayPaint, ReplayPlayer, ReplayProjectile,
-    ReplayProjectilePhase, ReplaySide, ReplayWeaponFire, analysis::deserialize_required_nullable,
+    ReplayProjectilePhase, ReplaySide, ReplaySmokeRun, ReplayWeaponFire,
+    analysis::deserialize_required_nullable,
 };
 
 const SMOKE_CELLS: usize = 32 * 32 * 32;
@@ -25,8 +26,6 @@ const MAX_PLAYERS_PER_SAMPLE: usize = 64;
 // Bound the allocations made by expanding a compact artifact independently
 // from the file-size bound imposed by its worker and cache readers.
 const MAX_EXPANDED_BYTES: usize = 512 * 1024 * 1024;
-
-type Run = [u16; 2];
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -141,7 +140,7 @@ fn read_flames<'a, 'de, D: Deserializer<'de>>(
 
 #[derive(Serialize)]
 struct Encoded<'a> {
-    smoke_shapes: Vec<&'a [Run]>,
+    smoke_shapes: Vec<&'a [ReplaySmokeRun]>,
     inventories: Vec<&'a ReplayInventory>,
     samples: Vec<Sample<'a>>,
 }
@@ -149,7 +148,7 @@ struct Encoded<'a> {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Decoded<'a> {
-    smoke_shapes: BoundedList<BoundedList<Run, SMOKE_CELLS>, REPLAY_MAX_EFFECT_RECORDS>,
+    smoke_shapes: BoundedList<BoundedList<ReplaySmokeRun, SMOKE_CELLS>, REPLAY_MAX_EFFECT_RECORDS>,
     inventories: BoundedList<ReplayInventory, REPLAY_MAX_PLAYER_RECORDS>,
     #[serde(borrow)]
     samples: BoundedList<Sample<'a>, REPLAY_MAX_FRAMES>,
@@ -270,7 +269,7 @@ impl<'a> Projectile<'a> {
         }
     }
 
-    fn into_frame(self, smoke_voxels: Option<Vec<Run>>) -> ReplayProjectile {
+    fn into_frame(self, smoke_voxels: Option<Vec<ReplaySmokeRun>>) -> ReplayProjectile {
         ReplayProjectile {
             id: self.id.into_owned(),
             owner_id: self.owner_id.map(Cow::into_owned),
@@ -349,12 +348,12 @@ impl Budget {
     }
 }
 
-fn shape_size(shape: &[Run]) -> Result<usize, &'static str> {
+fn shape_size(shape: &[ReplaySmokeRun]) -> Result<usize, &'static str> {
     let mut previous = 0;
-    for &[start, count] in shape {
+    for &(start, count, density) in shape {
         let start = usize::from(start);
         let end = start + usize::from(count);
-        if count == 0 || start < previous || end > SMOKE_CELLS {
+        if count == 0 || density == 0 || start < previous || end > SMOKE_CELLS {
             return Err("invalid smoke shape run");
         }
         previous = end;
@@ -435,7 +434,7 @@ pub fn serialize<S: Serializer>(frames: &[ReplayFrame], serializer: S) -> Result
         return Err(ser::Error::custom("too many replay frames"));
     }
     let mut budget = Budget::default();
-    let mut shapes = Dictionary::<[Run]>::new();
+    let mut shapes = Dictionary::<[ReplaySmokeRun]>::new();
     let mut inventories = Dictionary::<ReplayInventory>::new();
     let mut samples = Vec::with_capacity(frames.len());
     for frame in frames {

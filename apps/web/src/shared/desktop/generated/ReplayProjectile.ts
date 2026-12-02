@@ -31,7 +31,7 @@ export type ReplayProjectile = {
   /**
    * Occupied runs (first cell index, length) in the networked 32³ smoke grid.
    */
-  smoke_voxels?: Array<[number, number]>;
+  smoke_voxels?: Array<[number, number, number]>;
   /**
    * Native RGB from the active smoke entity's `m_vSmokeColor`, in byte space.
    */

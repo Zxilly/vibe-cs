@@ -116,7 +116,7 @@ describe('effect objects', () => {
   it('requests scene depth for smoke in the frustum and skips it after the camera turns away', () => {
     const effects = new UtilityEffects(() => new Object3D());
     const camera = new PerspectiveCamera(65, 1, 2, 2_000);
-    const smoke = record({ position: [0, 250, 0], smoke_voxels: [[16 + 16 * 32 + 16 * 1_024, 2]] });
+    const smoke = record({ position: [0, 250, 0], smoke_voxels: [[16 + 16 * 32 + 16 * 1_024, 2, 255]] });
     effects.update([smoke], at(4), RATE);
     expect(effects.needsSceneDepth(camera)).toBe(true);
     camera.rotation.y = Math.PI;
@@ -129,7 +129,7 @@ describe('effect objects', () => {
 
   it('reuses the voxel upload through tint changes, growth, and dissipation', () => {
     const effects = new UtilityEffects(() => new Object3D());
-    const smoke = record({ smoke_voxels: [[16 + 16 * 32 + 16 * 1_024, 2]] });
+    const smoke = record({ smoke_voxels: [[16 + 16 * 32 + 16 * 1_024, 2, 255]] });
     const warm: [number, number, number] = [180, 129, 50];
     const cool: [number, number, number] = [75, 127, 155];
     effects.update([{ ...smoke, smoke_color: warm }], at(4), RATE);
@@ -170,7 +170,7 @@ describe('effect objects', () => {
       dimensions: [2, 1, 1],
       data: new Uint8Array([64, 96, 128, 0, 128, 192, 254, 255]),
     };
-    const smoke = record({ position: [144, -32, 16], smoke_voxels: [[16 + 16 * 32 + 16 * 1_024, 2]] });
+    const smoke = record({ position: [144, -32, 16], smoke_voxels: [[16 + 16 * 32 + 16 * 1_024, 2, 255]] });
     const anotherSmoke = { ...smoke, id: 'effect:smoke:8' };
     effects.update([smoke, anotherSmoke], at(4), RATE);
     const [first, second] = effects.root.children as Mesh<InstancedBufferGeometry, ShaderMaterial>[];
@@ -208,7 +208,7 @@ describe('effect objects', () => {
   it('reuses a sun projection until a smoke shape changes and keeps surviving atlas layers stable', () => {
     const effects = new UtilityEffects(() => new Object3D());
     const centre = 16 + 16 * 32 + 16 * 1_024;
-    const smoke = record({ smoke_voxels: [[centre, 1], [centre + 1_024, 1]] });
+    const smoke = record({ smoke_voxels: [[centre, 1, 255], [centre + 1_024, 1, 255]] });
     const other: ReplayProjectileRecord = { ...smoke, id: 'effect:smoke:8', position: [120, 200, 30] };
     const { smokeShadowAtlas, smokeShadowCount, smokeShadowRects, smokeShadowDepths } = effects.smokeShadows;
 
@@ -236,7 +236,7 @@ describe('effect objects', () => {
     expect(smokeShadowDepths.value[3]).toBe(1);
     expect(atlas.version).toBe(version);
 
-    effects.update([{ ...later, smoke_voxels: [[centre, 1]] }], at(6), RATE);
+    effects.update([{ ...later, smoke_voxels: [[centre, 1, 255]] }], at(6), RATE);
     expect(atlas.version).toBe(version + 1);
     effects.setLighting(null);
     effects.update([later], at(6), RATE);
@@ -249,7 +249,7 @@ describe('effect objects', () => {
     const effects = new UtilityEffects(() => new Object3D());
     effects.setLighting({ ...lighting, sunDirection: [1, 0, 1] });
     const centre = 16 + 16 * 32 + 16 * 1_024;
-    effects.update([record({ smoke_voxels: [[centre, 1]] })], at(4), RATE);
+    effects.update([record({ smoke_voxels: [[centre, 1, 255]] })], at(4), RATE);
     const { data, width } = effects.smokeShadows.smokeShadowAtlas.value!.image;
     const pixel = 4 * (width / 2 + width * (width / 4));
     // At a quarter of the projected height, the ray traverses half the diagonal.
@@ -258,11 +258,28 @@ describe('effect objects', () => {
     effects.dispose();
   });
 
+  it('uses the same smoke densities for the visible volume and its sunlight projection', () => {
+    const effects = new UtilityEffects(() => new Object3D());
+    effects.setLighting(lighting);
+    const centre = 16 + 16 * 32 + 16 * 1_024;
+    effects.update([record({ smoke_voxels: [[centre, 1, 255], [centre + 1_024, 1, 32]] })], at(4), RATE);
+    const [cloud] = effects.root.children as Mesh<InstancedBufferGeometry, ShaderMaterial>[];
+    const cells = cloud!.material.uniforms.voxels!.value.image.data as Uint8Array;
+    expect([cells[centre], cells[centre + 1_024]]).toEqual([255, 32]);
+
+    const { data, width } = effects.smokeShadows.smokeShadowAtlas.value!.image;
+    const middle = Math.floor(width / 2);
+    const pixel = 4 * (middle + middle * width);
+    // Full density over one cell plus 32/255 over the next.
+    expect([...(data as Uint8Array).slice(pixel, pixel + 3)]).toEqual([9, 0, 9]);
+    effects.dispose();
+  });
+
   it('projects a run that crosses a voxel plane the same as its separate rows', () => {
     const effects = new UtilityEffects(() => new Object3D());
     effects.setLighting({ ...lighting, sunDirection: [-1, 1, 2] });
     const lastInPlane = 16 * 1_024 - 1;
-    const smoke = record({ smoke_voxels: [[lastInPlane, 3]] });
+    const smoke = record({ smoke_voxels: [[lastInPlane, 3, 255]] });
     effects.update([smoke], at(4), RATE);
     const { smokeShadowAtlas, smokeShadowRects, smokeShadowDepths } = effects.smokeShadows;
     const pixels = smokeShadowAtlas.value!.image.data as Uint8Array;
@@ -271,7 +288,7 @@ describe('effect objects', () => {
     const originalDepths = smokeShadowDepths.value.slice();
     expect(originalPixels.some((value) => value > 0)).toBe(true);
 
-    effects.update([{ ...smoke, smoke_voxels: [[lastInPlane, 1], [lastInPlane + 1, 2]] }], at(4), RATE);
+    effects.update([{ ...smoke, smoke_voxels: [[lastInPlane, 1, 255], [lastInPlane + 1, 2, 255]] }], at(4), RATE);
     expect(pixels).toEqual(originalPixels);
     expect(smokeShadowRects.value).toEqual(originalRects);
     expect(smokeShadowDepths.value).toEqual(originalDepths);
@@ -282,9 +299,9 @@ describe('effect objects', () => {
     const effects = new UtilityEffects(() => new Object3D());
     effects.setLighting(lighting);
     const centre = 16 + 16 * 32 + 16 * 1_024;
-    const first = record({ start_tick: at(4), smoke_voxels: [[centre, 1]] });
+    const first = record({ start_tick: at(4), smoke_voxels: [[centre, 1, 255]] });
     const active = Array.from({ length: 16 }, (_, index) =>
-      record({ id: 'effect:smoke:cas' + index, smoke_voxels: [[centre, 1]] }));
+      record({ id: 'effect:smoke:cas' + index, smoke_voxels: [[centre, 1, 255]] }));
     const { smokeShadowAtlas, smokeShadowCount, smokeShadowDepths } = effects.smokeShadows;
     effects.update([first, ...active], at(4), RATE);
     const version = smokeShadowAtlas.value!.version;
@@ -299,7 +316,7 @@ describe('effect objects', () => {
 
   it('places 20-unit smoke cells around the detonation and shares the advected noise', () => {
     const effects = new UtilityEffects(() => new Object3D());
-    const smoke = record({ position: [100.125, 200.25, 30.0625], smoke_voxels: [[16 + 16 * 32 + 16 * 1_024, 2]] });
+    const smoke = record({ position: [100.125, 200.25, 30.0625], smoke_voxels: [[16 + 16 * 32 + 16 * 1_024, 2, 255]] });
     const other = { ...smoke, id: 'effect:smoke:8' };
     effects.update([smoke, other], at(4), RATE);
     const [first, second] = effects.root.children as Mesh<InstancedBufferGeometry, ShaderMaterial>[];

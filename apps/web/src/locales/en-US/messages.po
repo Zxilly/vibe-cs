@@ -1219,11 +1219,6 @@ msgstr "No earlier than {0}"
 msgid "不晚于 {0}"
 msgstr "No later than {0}"
 
-#: src/domain/scene3d/Scene3DView.tsx:171
-#: src/pages/analysis/match/views/ReplayView.tsx:489
-msgid "不绘制法线与高光细节、雾和光束等效果，也不绘制部分悬挂电线；道具与植被保持静止，画面与游戏内有差异。"
-msgstr "Normal and specular detail, fog, light shafts and similar effects are not drawn, nor are some hanging wires; props and foliage stay still, so the picture differs from the game."
-
 #: src/domain/task/TaskDuration.tsx:45
 msgid "不足 1 秒"
 msgstr "Under 1s"
@@ -7712,6 +7707,11 @@ msgstr "Click to zoom in, Alt-click to zoom out; zooms around the click point"
 #: src/pages/shared/settings/AiAgentSection.tsx:347
 msgid "点评语气"
 msgstr "Commentary tone"
+
+#: src/domain/scene3d/Scene3DView.tsx:182
+#: src/pages/analysis/match/views/ReplayView.tsx:492
+msgid "烟雾与火焰根据回放和地图光照重建。雾、光束、部分悬挂电线和植被动画仍与游戏画面有差异。"
+msgstr "Smoke and fire use replay data and map lighting. Fog, light shafts, some hanging wires and foliage animation still differ from the game."
 
 #: src/pages/analysis/match/views/utilityModel.ts:42
 msgctxt "utility-item"

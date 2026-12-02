@@ -14,7 +14,7 @@ import {
   type Camera, type DepthTexture, type IUniform, type Texture, LinearMipmapLinearFilter, MathUtils, Matrix4, Mesh, type Object3D, OneFactor, OneMinusSrcAlphaFactor, PlaneGeometry, RepeatWrapping, Scene, ShaderMaterial, Sphere, Vector2, Vector3, Vector4,
 } from 'three';
 
-import type { MapLighting, MapScene } from '../../data/mapSceneBinary';
+import type { MapLightProbe, MapLighting, MapScene } from '../../data/mapSceneBinary';
 import type { UtilitySpriteAtlas } from '../../data/utilitySpriteBinary';
 import type { ReplayBulletTrace, ReplayProjectileRecord } from '../../shared/desktop/dto';
 import { FireBloomSmoke } from './fireBloomSmoke';
@@ -629,7 +629,18 @@ export class UtilityEffects {
     this.lighting.sunColor.value.fromArray(lighting.sunColor);
   }
 
+  private lightProbes: readonly MapLightProbe[] | null = null;
+
+  setLightProbes(probes: readonly MapLightProbe[] | null): void {
+    this.lightProbes = probes;
+    for (const volume of this.volumes.values()) {
+      const { x, y, z } = volume.mesh.position;
+      volume.setLightProbes(probes, [x, -z, y]);
+    }
+  }
+
   setMap(map: MapScene | null): void {
+    this.setLightProbes(null);
     this.fireSurface = map === null ? undefined : new GroundFireSurface(map);
     this.fireSheets?.layout.setSurface(this.fireSurface);
     this.map = map;
@@ -661,7 +672,7 @@ export class UtilityEffects {
         }
         const { age, life } = ageOf(projectile, tick, tickRate);
         volume.mesh.position.fromArray(sourcePoint(projectile.position));
-        volume.setSunProbes(this.map?.sunProbes, projectile.position);
+        volume.setLightProbes(this.lightProbes, projectile.position);
         const { density } = smokeEnvelope(age, life);
         const growth = smoothstep(SMOKE_VOLUME_ONSET_SECONDS, SMOKE_GROW_SECONDS, age);
         const progress = (age - SMOKE_VOLUME_ONSET_SECONDS) / (SMOKE_GROW_SECONDS - SMOKE_VOLUME_ONSET_SECONDS);

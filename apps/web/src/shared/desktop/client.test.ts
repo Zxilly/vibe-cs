@@ -953,6 +953,11 @@ describe('desktop command client', () => {
     await expect(commands.getMapSceneBinary('de/mirage')).resolves.toHaveProperty('byteLength', 384 * 1024 * 1024);
     expect(invokeMock).toHaveBeenLastCalledWith('desktop_binary', { path: '/source-assets/map-scene/de%2Fmirage' });
     await expect(commands.getReplayBinary('demo')).rejects.toMatchObject({ code: 'BINARY_TOO_LARGE' });
+    invokeMock.mockResolvedValue(sized(128));
+    await expect(commands.getMapLightProbesBinary('de/mirage')).resolves.toHaveProperty('byteLength', 128 * 1024 * 1024);
+    expect(invokeMock).toHaveBeenLastCalledWith('desktop_binary', { path: '/source-assets/map-light-probes/de%2Fmirage' });
+    invokeMock.mockResolvedValue(sized(129));
+    await expect(commands.getMapLightProbesBinary('de_mirage')).rejects.toMatchObject({ code: 'BINARY_TOO_LARGE' });
     invokeMock.mockResolvedValue(sized(385));
     await expect(commands.getMapSceneBinary('de_mirage')).rejects.toMatchObject({ code: 'BINARY_TOO_LARGE' });
 

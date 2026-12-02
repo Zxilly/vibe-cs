@@ -18,7 +18,7 @@ python scripts/generate-geometry-fixture.py
 
 ## `map_scene.vmsc`
 
-A synthetic map scene in the `VMSC` version 7 format the 3D preview loads, with
+A synthetic map scene in the `VMSC` version 8 format the 3D preview loads, with
 something of every section: a floor, a tinted cutout panel with a tint mask, a
 red overlay, a decal with a linear normal/roughness texture and a separate AO mask, one surface per layer-blend kind, water, an animated scrolling
 surface, baked lighting by lightmap and by vertex, a 3D skybox and a sky cube.
@@ -32,6 +32,13 @@ $env:VIBE_WRITE_FIXTURE = '1'
 cargo test --locked -p vibe-cs-source-assets golden_fixture
 Remove-Item Env:VIBE_WRITE_FIXTURE
 ```
+
+## `map_light_probes.vlpv`
+
+The `VLPV` version 1 fixture contains a rotated 2¡Á2¡Á2 probe box. Each cell
+stores six little-endian RGB9_E5 irradiance values and one sun visibility byte.
+The Rust and web readers share this fixture. The same golden fixture command
+above recreates both the scene and its probe file.
 
 ## `player_kit.vpkt`, `player_weapon.vskm`, `player_agent.vskm`
 

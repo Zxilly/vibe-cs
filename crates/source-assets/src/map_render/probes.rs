@@ -8,6 +8,9 @@
 //! `Scene.cs` and `lighting_lpv.slang`, revision
 //! de4b5fd2bcd5897e56ac887f71e3ea8333281d86 (MIT).
 //! See ../../licenses/ValveResourceFormat-MIT.txt.
+mod artifact;
+pub(crate) use artifact::artifact_bytes;
+
 use std::collections::BTreeMap;
 
 use super::{
@@ -20,7 +23,7 @@ use crate::{
     bc6h::decode_bc6h_block,
     map_scene::{
         ACTOR_GRID_MAX_CELLS, ACTOR_GRID_MAX_EDGE, ActorLighting, Encoding, Lightmap,
-        LightmapImage, SUN_PROBE_MAX_BYTES, SUN_PROBE_MAX_VOLUMES, SunProbe, bounds,
+        LightmapImage, bounds,
     },
     read_vtex_volume,
 };
@@ -572,71 +575,8 @@ impl Probes {
         })
     }
 
-    /// Keep the original resolution at sunlight boundaries. Smoke samples this
-    /// field at its own moving 20-unit cell centers, between the actor probes.
-    pub(super) fn sun_probes(&self) -> Result<Vec<SunProbe<Vec<u8>>>> {
-        let Some(channel) = self.channel else {
-            return Ok(Vec::new());
-        };
-        if self.volumes.iter().all(|volume| volume.shadow.is_none()) {
-            return Ok(Vec::new());
-        }
-        if self.volumes.len() > SUN_PROBE_MAX_VOLUMES {
-            return Err(unusable("too many directional probe volumes"));
-        }
-        let mut cache = Cache::new();
-        let mut remaining = SUN_PROBE_MAX_BYTES;
-        self.volumes
-            .iter()
-            .map(|volume| {
-                let mut dimensions = [1; 3];
-                let data = if let Some(shadow) = volume.shadow {
-                    let cells = volume
-                        .size
-                        .into_iter()
-                        .try_fold(1_usize, usize::checked_mul)
-                        .filter(|&count| count <= SUN_PROBE_MAX_BYTES)
-                        .ok_or_else(|| unusable("directional probe volume exceeds budget"))?;
-                    let mut data = Vec::with_capacity(cells);
-                    for z in 0..volume.size[2] {
-                        for y in 0..volume.size[1] {
-                            for x in 0..volume.size[0] {
-                                let texel = [
-                                    x + volume.offset[0],
-                                    y + volume.offset[1],
-                                    z + volume.offset[2],
-                                ];
-                                data.push(
-                                    255 - self.shadow_texel(&mut cache, shadow, channel, texel),
-                                );
-                            }
-                        }
-                    }
-                    if data.iter().all(|&value| value == data[0]) {
-                        vec![data[0]]
-                    } else {
-                        dimensions = volume
-                            .size
-                            .map(|edge| u32::try_from(edge).expect("u16 entity dimensions"));
-                        data
-                    }
-                } else {
-                    vec![255]
-                };
-                remaining = remaining
-                    .checked_sub(data.len())
-                    .ok_or_else(|| unusable("directional probes exceed budget"))?;
-                Ok(SunProbe {
-                    origin: volume.origin,
-                    rows: volume.rows,
-                    scales: volume.scales,
-                    mins: volume.mins,
-                    maxs: volume.maxs,
-                    dimensions,
-                    data,
-                })
-            })
-            .collect()
+    pub(super) fn available(&self) -> bool {
+        !self.volumes.is_empty()
     }
 
     /// Average the six faces of the local ambient cube for moving actors. Use

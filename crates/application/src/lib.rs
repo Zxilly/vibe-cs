@@ -26,7 +26,7 @@ pub use ports::{
     DemoWatchStatus, DisabledAnalysisPort, DisabledCosmeticsPort, DisabledDemoWatchPort,
     DisabledExportPort, DisabledIntegrationPort, DisabledMediaPort, DisabledRecordingPort,
     DisabledReviewPort, DisabledSourceAssetPort, ExportPort, GloveAppearance,
-    InstalledAssetRequest, IntegrationPort, LlmReviewRequest, LlmReviewResult,
+    InstalledAssetRequest, IntegrationPort, LlmReviewRequest, LlmReviewResult, MapAssetRequest,
     MapGeometryCacheSummary, MediaPort, MediaProxyRequest, ProbedMediaMetadata, RadarImageData,
     RadarOverviewData, RadarTransformData, RecordingPort, ReplayCacheCleanup, ReplayCacheMetadata,
     ReplayCacheState, ReplayCacheStatus, ReplayPayload, ReviewPort, ReviewScope, ReviewTone,

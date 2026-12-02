@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { act, cleanup, fireEvent, screen, waitFor } from '@testing-library/react';
 import { QueryClientProvider } from '@tanstack/react-query';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -8,15 +10,17 @@ import { createTestQueryClient } from '../../data/test/renderDataHook';
 import { mockMapScene } from '../../dev/mockMapScene';
 import { mockAgentModel, mockPlayerKit, mockUtilitySprites, mockWeaponModel } from '../../dev/mockPlayerAssets';
 import type { ReplayFrameRecord } from '../../shared/desktop/dto';
+import { fixedSmoke } from '../../test/fixtures/smokeField';
 import { renderInteractive } from '../../test/render';
 import { Scene3DView } from './Scene3DView';
 
-const renderer = vi.hoisted(() => ({ create: vi.fn(), setState: vi.fn(), setMap: vi.fn(), setPlayerModels: vi.fn(), setUtilitySprites: vi.fn(), resetView: vi.fn(), dispose: vi.fn() }));
+const renderer = vi.hoisted(() => ({ create: vi.fn(), setState: vi.fn(), setMap: vi.fn(), setLightProbes: vi.fn(), setPlayerModels: vi.fn(), setUtilitySprites: vi.fn(), resetView: vi.fn(), dispose: vi.fn() }));
 vi.mock('./Scene3DRenderer', () => ({ Scene3DRenderer: class {
   constructor(_canvas: HTMLCanvasElement, _select: unknown, _lost: unknown, presented: (tick: number) => void) { renderer.create(presented); }
   setState = renderer.setState;
   setPresentationHeld() {}
   setMap = renderer.setMap;
+  setLightProbes = renderer.setLightProbes;
   setPlayerModels = renderer.setPlayerModels;
   setUtilitySprites = renderer.setUtilitySprites;
   resetView = renderer.resetView;
@@ -109,6 +113,40 @@ it('says that the map is loading where no status bar does, until it arrives', as
   expect((await screen.findByText('正在加载地图…')).closest('[role="status"]')).toBeTruthy();
   await act(async () => deliver(mockMapScene()));
   await waitFor(() => expect(screen.queryByText('正在加载地图…')).toBeNull());
+});
+
+it('requests directional lighting only for volumetric smoke and presents the lit frame without rebuilding the map', async () => {
+  const fixture = (file: string) => Uint8Array.from(readFileSync(resolve('../../crates/source-assets/tests/fixtures', file))).buffer;
+  let deliver!: (bytes: ArrayBuffer) => void;
+  const getMapLightProbesBinary = vi.fn(() => new Promise<ArrayBuffer>((done) => { deliver = done; }));
+  const client = {
+    getMapSceneBinary: vi.fn().mockResolvedValue(fixture('map_scene.vmsc')),
+    getMapLightProbesBinary,
+    getUtilitySpritesBinary: vi.fn().mockResolvedValue(mockUtilitySprites()),
+  } as unknown as DesktopClient;
+  const smokeFrames: ReplayFrameRecord[] = [{ tick: 100, bomb: null, players: [], projectiles: [{
+    id: 'smoke', kind: 'smoke', owner_id: null, phase: 'effect', start_tick: 64, end_tick: 128,
+    position: [0, 0, 0], active: true, radius: null, masks_vision: true, flames: [], smoke_field: fixedSmoke([[1, 1, 255]]),
+  }] }];
+  const presented = vi.fn();
+  const viewFor = (showUtilities: boolean) => <DesktopClientProvider client={client}>
+    <Scene3DView heDetonations={[]} bulletTraces={[]} mapName="de_mirage" frames={smokeFrames} tick={100} tickRate={64}
+      selectedPlayerId={null} showUtilities={showUtilities} onFramePresented={presented} />
+  </DesktopClientProvider>;
+  const view = renderInteractive(viewFor(false));
+  await waitFor(() => expect(renderer.setMap).toHaveBeenCalledWith(expect.objectContaining({ hasLightProbes: true })));
+  expect(getMapLightProbesBinary).not.toHaveBeenCalled();
+  view.rerender(viewFor(true));
+  await waitFor(() => expect(getMapLightProbesBinary).toHaveBeenCalledTimes(1));
+  const mapUpdates = renderer.setMap.mock.calls.length;
+  const rendered = renderer.create.mock.calls[0]![0] as (tick: number) => void;
+  rendered(100);
+  expect(presented).not.toHaveBeenCalled();
+  await act(async () => deliver(fixture('map_light_probes.vlpv')));
+  await waitFor(() => expect(renderer.setLightProbes).toHaveBeenCalledWith(expect.arrayContaining([expect.objectContaining({ dimensions: expect.any(Array) })])));
+  expect(renderer.setMap.mock.calls).toHaveLength(mapUpdates);
+  rendered(100);
+  expect(presented).toHaveBeenCalledWith(100);
 });
 
 it('retains the 3D player scene when the map is unavailable', async () => {

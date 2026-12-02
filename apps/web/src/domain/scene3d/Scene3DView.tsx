@@ -4,7 +4,7 @@ import { LoaderCircle } from 'lucide-react';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 
 import { dataErrorMessage } from '../../data/errors';
-import { useMapScene } from '../../data/mapScene';
+import { useMapLightProbes, useMapScene } from '../../data/mapScene';
 import type { MapScene } from '../../data/mapSceneBinary';
 import { usePlayerAssets } from '../../data/playerAssets';
 import { useUtilitySprites } from '../../data/utilitySprites';
@@ -55,6 +55,10 @@ export function Scene3DView({ mapName, frames, heDetonations, bulletTraces, tick
   // Every agent and weapon of the whole replay, so that nothing pops in during playback.
   const playerNeeds = useMemo(() => playerAssetNeeds(frames), [frames]);
   const playerAssets = usePlayerAssets(playerNeeds);
+  const lightMapName = showUtilities && playerNeeds.smokeLighting && mapScene.data?.hasLightProbes ? mapName : null;
+  const probeQuery = useMapLightProbes(lightMapName);
+  const lightProbes = probeQuery.data ?? null;
+  const mapAssetsPending = (mapName !== null && mapScene.isPending) || (lightMapName !== null && probeQuery.isPending);
   const utilitySprites = useUtilitySprites(showUtilities && (playerNeeds.utilitySprites || heDetonations.length > 0)).data ?? null;
   const { settled: playersSettled, kit, agents, weapons } = playerAssets;
   // Undefined while loading: the renderer keeps drawing with what it has, such as the previous round's models.
@@ -79,9 +83,10 @@ export function Scene3DView({ mapName, frames, heDetonations, bulletTraces, tick
   const map = useRef<MapScene | null>(mapScene.isError ? null : mapScene.data ?? null);
   const select = useRef(onSelectPlayer);
   const presentedCallback = useRef(onFramePresented);
-  const mapPending = useRef(mapName !== null && mapScene.isPending);
+  const mapPending = useRef(mapAssetsPending);
   const models = useRef(playerModels ?? null);
   const sprites = useRef(utilitySprites);
+  const probes = useRef(lightProbes);
   const playersPending = useRef(!playersSettled);
   const held = useRef(!active && presented);
 
@@ -94,11 +99,11 @@ export function Scene3DView({ mapName, frames, heDetonations, bulletTraces, tick
     select.current = onSelectPlayer;
     presentedCallback.current = onFramePresented;
     readyCallback.current = onRendererReadyChange;
-    mapPending.current = mapName !== null && mapScene.isPending;
+    mapPending.current = mapAssetsPending;
     playersPending.current = !playersSettled;
     inputs.current = { frames, heDetonations, bulletTraces, tick, readTick, tickRate, selectedPlayerId, mode, cameraSamples, cameraAspectRatio, cameraDiagnostics, showPlayers, showUtilities, showBomb, cutaway };
     controller.current?.setState(inputs.current);
-  }, [frames, heDetonations, bulletTraces, tick, readTick, tickRate, selectedPlayerId, mode, cameraSamples, cameraAspectRatio, cameraDiagnostics, showPlayers, showUtilities, showBomb, cutaway, onSelectPlayer, onFramePresented, onRendererReadyChange, mapName, mapScene.isPending, playersSettled]);
+  }, [frames, heDetonations, bulletTraces, tick, readTick, tickRate, selectedPlayerId, mode, cameraSamples, cameraAspectRatio, cameraDiagnostics, showPlayers, showUtilities, showBomb, cutaway, onSelectPlayer, onFramePresented, onRendererReadyChange, mapAssetsPending, playersSettled]);
   useLayoutEffect(() => {
     if (playerModels === undefined) return;
     models.current = playerModels;
@@ -112,6 +117,10 @@ export function Scene3DView({ mapName, frames, heDetonations, bulletTraces, tick
     map.current = mapScene.isError ? null : mapScene.data ?? null;
     setMapUnsupported(controller.current?.setMap(map.current) === false);
   }, [mapScene.data, mapScene.isError]);
+  useLayoutEffect(() => {
+    probes.current = lightProbes;
+    controller.current?.setLightProbes(lightProbes);
+  }, [lightProbes, mapScene.data, mapScene.isError]);
 
   useEffect(() => {
     if (resetToken > 0) controller.current?.resetView();
@@ -140,6 +149,7 @@ export function Scene3DView({ mapName, frames, heDetonations, bulletTraces, tick
       instance.setPlayerModels(models.current);
       instance.setUtilitySprites(sprites.current);
       setMapUnsupported(instance.setMap(map.current) === false);
+      instance.setLightProbes(probes.current);
       instance.setPresentationHeld(held.current);
       controller.current = instance;
       setRendererReady(true);
@@ -169,7 +179,7 @@ export function Scene3DView({ mapName, frames, heDetonations, bulletTraces, tick
   return (
     <section className={cn('flex min-h-0 min-w-0 flex-col text-on-media', presented ? 'bg-media' : 'bg-transparent', className)} aria-label={t`3D 回放`} aria-hidden={!presented && !active}>
       {renderTopBar && <div className="flex flex-wrap items-center gap-2 border-b border-media-divider bg-surface-chrome px-3 py-2 text-text">
-        <span className="mr-auto text-xs text-neutral-600" title={t`不绘制法线与高光细节、雾和光束等效果，也不绘制部分悬挂电线；道具与植被保持静止，画面与游戏内有差异。`}><Trans>近似画面</Trans></span>
+        <span className="mr-auto text-xs text-neutral-600" title={t`烟雾与火焰根据回放和地图光照重建。雾、光束、部分悬挂电线和植被动画仍与游戏画面有差异。`}><Trans>近似画面</Trans></span>
         <NativeSelect size="sm" className="w-auto min-w-0" aria-label={t`3D 视角`} value={mode} onChange={(event) => setMode(event.currentTarget.value as Scene3DMode)}>
           <option value="free"><Trans>自由视角</Trans></option>
           <option value="follow" disabled={!hasTarget}><Trans>跟随选手</Trans></option>

@@ -132,8 +132,9 @@ export function grenadeItem(projectile: ReplayProjectileRecord): number {
 export const C4_ITEM = 49;
 
 /** Every drawable agent, held or mounted weapon, flying grenade and planted bomb in the replay. */
-export function playerAssetNeeds(frames: readonly ReplayFrameRecord[]): PlayerAssetNeeds & { readonly utilitySprites: boolean } {
+export function playerAssetNeeds(frames: readonly ReplayFrameRecord[]): PlayerAssetNeeds & { readonly utilitySprites: boolean; readonly smokeLighting: boolean } {
   let utilitySprites = false;
+  let smokeLighting = false;
   const characters = new Set<number>();
   const appearances = new Map<AgentAssetKey, AgentNeed>();
   const weapons = new Map<string, WeaponNeed>();
@@ -180,12 +181,13 @@ export function playerAssetNeeds(frames: readonly ReplayFrameRecord[]): PlayerAs
     }
     for (const projectile of frame.projectiles) {
       if (projectile.phase === 'flying') need(grenadeItem(projectile), null);
-      else if (!utilitySprites) {
+      else if (!smokeLighting) {
         const effect = utilityLook(projectile.kind);
-        utilitySprites = effect === 'fire' || effect === 'he' || (effect === 'smoke' && projectile.smoke_field !== undefined);
+        smokeLighting = effect === 'smoke' && projectile.smoke_field !== undefined;
+        utilitySprites ||= smokeLighting || effect === 'fire' || effect === 'he';
       }
     }
     if (frame.bomb !== null) need(C4_ITEM, null);
   }
-  return { characters, appearances: [...appearances.values()], weapons: [...weapons.values()], utilitySprites };
+  return { characters, appearances: [...appearances.values()], weapons: [...weapons.values()], utilitySprites, smokeLighting };
 }

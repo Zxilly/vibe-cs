@@ -335,8 +335,9 @@ export const qk = {
    * `playerAssets()`.
    */
   maps: {
-    scenes: () => [QUERY_NAMESPACE.maps, 'scene-v4'] as const,
-    scene: (map: string) => [QUERY_NAMESPACE.maps, 'scene-v4', map] as const,
+    scenes: () => [QUERY_NAMESPACE.maps, 'scene-v8'] as const,
+    scene: (map: string) => [QUERY_NAMESPACE.maps, 'scene-v8', map] as const,
+    lightProbes: (map: string) => [QUERY_NAMESPACE.maps, 'scene-v8', map, 'light-probes'] as const,
     playerAssets: () => [QUERY_NAMESPACE.maps, 'player-asset'] as const,
     playerKit: () => [QUERY_NAMESPACE.maps, 'player-asset', 'kit'] as const,
     utilitySprites: () => [QUERY_NAMESPACE.maps, 'utility-sprites'] as const,

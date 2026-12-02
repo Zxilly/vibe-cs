@@ -4,14 +4,14 @@ VMAP is the local cache of Vibe CS's simplified Source 2 world geometry, read
 by the Rust camera diagnostics only. The implementation is
 `crates/source-assets/src/geometry_binary.rs`. It contains locally extracted
 collision geometry, never bundled game assets. The 3D preview draws the textured
-`VMSC` v7 map scene (`crates/source-assets/src/map_scene/format.rs`). The optional
+`VMSC` v8 map scene (`crates/source-assets/src/map_scene/format.rs`). The optional
 actor lighting grid samples the installed map's ambient probes and direct-sun visibility in
 Source coordinates. Player and weapon shaders sample this grid separately
 from the static world's lightmaps. Its four-byte cells store three irradiance
 channels as `(byte / 255)^2 * 4` and a linear sun-visibility channel, with X
 varying fastest.
 
-Smoke samples direct sunlight from the map’s separate `sun_probes` array. Each volume preserves the installed map’s bounds, transform, probe dimensions and one X-major R8 visibility channel. A uniform volume stores a single byte. An empty array supplies full sun visibility. The renderer samples the original volumes at smoke voxel centers and filters that field along each view ray.
+VMSC declares whether the map has volumetric lighting in `has_light_probes`. The preview requests a separate `VLPV` v1 file for replays with volumetric smoke. Its ordered volumes retain the installed map’s bounds, rotation, scale and probe resolution. Each X-major cell stores six little-endian RGB9_E5 words in +X, +Y, +Z, −X, −Y, −Z order. Each volume also stores its sun visibility as R8, with a single byte for a constant field. The preview samples these volumes at the smoke grid’s 32³ cell centers and uploads the resulting RGBA16F field.
 
 Coordinates remain Source game units, with Z up. Each component is rounded to
 1/16 unit before welding. Decoding restores `f32` vertices and `u32` triangle
@@ -156,6 +156,8 @@ These are internal application-dispatcher routes, carried through Tauri IPC:
   seconds. MIME is `application/vnd.vibe-cs.map-scene`; `no-store` prevents a
   browser HTTP cache from hiding package updates. A map whose installed content
   cannot give a scene, or whose scene would exceed the limit, answers 503.
+- `GET /api/source-assets/map-light-probes/<map>` returns the installed map’s `VLPV` artifact, limited to 128 MiB, with MIME `application/vnd.vibe-cs.map-light-probes`. The map packages and the extraction revision identify its cache entry. Clearing the map cache removes both geometry and probe files.
+
 - `DELETE /api/source-assets/map-geometry`: clear generated disk files and the
   resident camera BVH. Returns 204 when complete. The next consumer regenerates
   what it needs.

@@ -277,14 +277,16 @@ export interface MapActorLighting {
 }
 
 /** An oriented Source light-probe box, ordered by selection priority. */
-export interface MapSunProbe {
+export interface MapLightProbe {
   readonly origin: Triple;
   readonly rows: readonly [Triple, Triple, Triple];
   readonly scales: Triple;
   readonly mins: Triple;
   readonly maxs: Triple;
   readonly dimensions: Triple;
-  readonly data: Uint8Array;
+  readonly irradiance: Uint32Array;
+  readonly sunDimensions: Triple;
+  readonly sun: Uint8Array;
 }
 
 /** Source coordinates (Z up). Batches are listed in draw order. */
@@ -296,12 +298,12 @@ export interface MapScene {
   readonly batches: readonly MapBatch[];
   readonly lighting: MapLighting;
   readonly actorLighting: MapActorLighting | null;
-  readonly sunProbes: readonly MapSunProbe[];
+  readonly hasLightProbes: boolean;
   readonly sky: MapSky | null;
   readonly backdrop: MapBackdrop | null;
 }
 
-const VERSION = 7;
+const VERSION = 8;
 const MAX_BACKDROP_EDGE = 512;
 const ENCODINGS: readonly MapTextureEncoding[] = ['bc1', 'bc3', 'bc7', 'rgba8', 'r8', 'bc4', 'bc6h'];
 const ALPHA_MODES: readonly MapAlphaMode[] = ['opaque', 'cutout', 'blend', 'additive', 'multiply', 'mod2x'];
@@ -380,23 +382,7 @@ function decode(buffer: ArrayBuffer): MapScene {
     return { origin: triple(source['origin']), step, dimensions, data: bytes(source['data'], cells * 4) };
   });
 
-  const rawProbes = list(manifest['sun_probes']);
-  check(rawProbes.length <= 65_535);
-  let sunProbeBytes = 0;
-  const sunProbes = rawProbes.map((value): MapSunProbe => {
-    const source = object(value);
-    const rows = list(source['rows']);
-    check(rows.length === 3);
-    const scales = triple(source['scales']), mins = triple(source['mins']), maxs = triple(source['maxs']);
-    check(scales.every((v, i) => v !== 0 && maxs[i]! > mins[i]!));
-    const dimensions = triple(source['dimensions']);
-    check(dimensions.every((v) => Number.isInteger(v) && v > 0 && v <= 65_535));
-    const cells = dimensions[0] * dimensions[1] * dimensions[2];
-    sunProbeBytes += cells;
-    check(sunProbeBytes <= 64 * 1024 * 1024);
-    return { origin: triple(source['origin']), rows: [triple(rows[0]), triple(rows[1]), triple(rows[2])],
-      scales, mins, maxs, dimensions, data: bytes(source['data'], cells) };
-  });
+  const hasLightProbes = flag(manifest['has_light_probes']);
 
   const reference = (value: unknown, accepts: Slot): number => {
     const index = count(value);
@@ -644,14 +630,43 @@ function decode(buffer: ArrayBuffer): MapScene {
     return { size, mips, intensity: triple(source['intensity']), yaw: finite(source['yaw']) };
   });
 
-  return { ...map, textures, materials, batches, lighting, actorLighting, sunProbes, sky, backdrop };
+  return { ...map, textures, materials, batches, lighting, actorLighting, hasLightProbes, sky, backdrop };
 }
 
-/** VMSC v7, written by source-assets. Vertex and index arrays are views onto the received buffer. */
+/** VMSC v8, written by source-assets. Vertex and index arrays are views onto the received buffer. */
 export function decodeMapScene(buffer: ArrayBuffer): MapScene {
   try {
     return decode(buffer);
   } catch {
     throw new Error(t`地图文件无效，请重新生成。`);
   }
+}
+
+export function decodeMapLightProbes(buffer: ArrayBuffer): readonly MapLightProbe[] {
+  check(buffer.byteLength <= 128 * 1024 * 1024);
+  const { manifest, bytes, uint32s, at } = openAssetContainer(buffer, 'VLPV', 1);
+  let offset = 0;
+  const rawProbes = list(manifest['volumes']);
+  check(rawProbes.length <= 65_535);
+  const probes = rawProbes.map((value): MapLightProbe => {
+    const source = object(value);
+    const rows = list(source['rows']);
+    check(rows.length === 3);
+    const scales = triple(source['scales']), mins = triple(source['mins']), maxs = triple(source['maxs']);
+    check(scales.every((v, i) => v !== 0 && maxs[i]! > mins[i]!));
+    const dimensions = triple(source['dimensions']);
+    check(dimensions.every((v) => Number.isInteger(v) && v > 0 && v <= 65_535));
+    const cells = dimensions[0] * dimensions[1] * dimensions[2];
+    const sunDimensions = triple(source['sunDimensions']);
+    check(sunDimensions.every((n) => n === 1) || sunDimensions.every((n, axis) => n === dimensions[axis]));
+    const irradianceSize = cells * 24;
+    const sunSize = sunDimensions[0] * sunDimensions[1] * sunDimensions[2];
+    check(source['irradiance'] === offset && source['sun'] === offset + irradianceSize);
+    offset = Math.ceil((offset + irradianceSize + sunSize) / 4) * 4;
+    return { origin: triple(source['origin']), rows: [triple(rows[0]), triple(rows[1]), triple(rows[2])],
+      scales, mins, maxs, dimensions, irradiance: uint32s(source['irradiance'], cells * 6),
+      sunDimensions, sun: bytes(source['sun'], sunSize) };
+  });
+  check(at(offset, 0) === buffer.byteLength);
+  return probes;
 }

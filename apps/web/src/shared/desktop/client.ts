@@ -996,6 +996,8 @@ export const commands = {
   // tens of seconds; textured maps are also larger than other binaries.
   getMapSceneBinary: (mapName: string, signal?: AbortSignal) => requestBinary(`/source-assets/map-scene/${encodeURIComponent(mapName)}`, signal,
     { timeoutMs: 5 * 60_000, maximumMebibytes: 384 }),
+  getMapLightProbesBinary: (mapName: string, signal?: AbortSignal) => requestBinary(`/source-assets/map-light-probes/${encodeURIComponent(mapName)}`, signal,
+    { timeoutMs: 5 * 60_000, maximumMebibytes: 128 }),
   clearMapGeometryCache: () => request<void>('/source-assets/map-geometry', { method: 'DELETE', timeoutMs: null }),
   // Player assets are built from the game install on their first request, one
   // at a time and behind any map scene build, so they get the scene's timeout.

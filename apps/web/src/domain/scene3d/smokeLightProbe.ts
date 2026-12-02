@@ -1,6 +1,6 @@
 import { DataUtils } from 'three';
 
-import type { MapSunProbe } from '../../data/mapSceneBinary';
+import type { MapLightProbe } from '../../data/mapSceneBinary';
 import type { Point3 } from './sceneMath';
 import { SMOKE_CELL, SMOKE_EDGE } from './smokeGrid';
 
@@ -14,38 +14,83 @@ function boxDistance(a: number, b: number, c: number, axes: readonly Axis[]): nu
 }
 
 interface ProjectedBox {
-  probe: MapSunProbe;
+  probe: MapLightProbe;
   axes: readonly Axis[];
-  constant: number | null;
 }
 
-function sunlight(box: ProjectedBox, u: number, v: number, w: number): number {
-  if (box.constant !== null) return box.constant;
-  const { data, dimensions: [nx, ny, nz] } = box.probe;
+// Smoke cell directions are fixed in Source XYZ for every 32-cubed volume.
+const halfEdge = (SMOKE_EDGE - 1) * 0.5;
+const directions = new Float32Array(SMOKE_EDGE ** 3 * 3);
+const faces = new Uint8Array(directions.length);
+for (let cell = 0; cell < SMOKE_EDGE ** 3; cell++) {
+  const x = (cell % SMOKE_EDGE) - halfEdge;
+  const y = (Math.floor(cell / SMOKE_EDGE) % SMOKE_EDGE) - halfEdge;
+  const z = Math.floor(cell / (SMOKE_EDGE ** 2)) - halfEdge;
+  const lengthSquared = x * x + y * y + z * z;
+  const offset = 3 * cell;
+  directions[offset] = x * x / lengthSquared;
+  directions[offset + 1] = y * y / lengthSquared;
+  directions[offset + 2] = z * z / lengthSquared;
+  faces[offset] = x < 0 ? 3 : 0;
+  faces[offset + 1] = y < 0 ? 4 : 1;
+  faces[offset + 2] = z < 0 ? 5 : 2;
+}
+
+const sharedExponent = Float64Array.from({ length: 32 }, (_, i) => 2 ** (i - 24));
+
+function sampleLight(box: ProjectedBox, u: number, v: number, w: number, cell: number, target: Uint16Array): void {
+  const { irradiance, sun, dimensions: [nx, ny, nz] } = box.probe;
   const tx = Math.max(0, Math.min(nx - 1, u * nx - 0.5));
   const ty = Math.max(0, Math.min(ny - 1, v * ny - 0.5));
   const tz = Math.max(0, Math.min(nz - 1, w * nz - 0.5));
-  const x0 = Math.floor(tx), y0 = Math.floor(ty), z0 = Math.floor(tz);
-  const lo = x0 + nx * (y0 + ny * z0);
-  const sx = Math.min(x0 + 1, nx - 1) - x0;
-  const sy = (Math.min(y0 + 1, ny - 1) - y0) * nx;
-  const sz = (Math.min(z0 + 1, nz - 1) - z0) * nx * ny;
-  const fx = tx - x0, fy = ty - y0, fz = tz - z0;
-  const lowerFront = data[lo]! * (1 - fx) + data[lo + sx]! * fx;
-  const lowerBack = data[lo + sy]! * (1 - fx) + data[lo + sy + sx]! * fx;
-  const upperFront = data[lo + sz]! * (1 - fx) + data[lo + sz + sx]! * fx;
-  const upperBack = data[lo + sz + sy]! * (1 - fx) + data[lo + sz + sy + sx]! * fx;
-  const lower = lowerFront * (1 - fy) + lowerBack * fy;
-  const upper = upperFront * (1 - fy) + upperBack * fy;
-  return DataUtils.toHalfFloat((lower * (1 - fz) + upper * fz) / 255);
+  const x0 = Math.floor(tx);
+  const y0 = Math.floor(ty);
+  const z0 = Math.floor(tz);
+  const base = x0 + nx * (y0 + ny * z0);
+  const dx = Math.min(x0 + 1, nx - 1) - x0;
+  const dy = (Math.min(y0 + 1, ny - 1) - y0) * nx;
+  const dz = (Math.min(z0 + 1, nz - 1) - z0) * nx * ny;
+  const fx = tx - x0;
+  const fy = ty - y0;
+  const fz = tz - z0;
+  let r = 0;
+  let g = 0;
+  let b = 0;
+  let visibility = 0;
+  const direction = cell * 3;
+  const faceX = faces[direction]!;
+  const faceY = faces[direction + 1]!;
+  const faceZ = faces[direction + 2]!;
+  const weightX = directions[direction]!;
+  const weightY = directions[direction + 1]!;
+  const weightZ = directions[direction + 2]!;
+  for (let corner = 0; corner < 8; corner++) {
+    const weight = (corner & 1 ? fx : 1 - fx) * (corner & 2 ? fy : 1 - fy) * (corner & 4 ? fz : 1 - fz);
+    if (weight === 0) continue;
+    const index = base + (corner & 1 ? dx : 0) + (corner & 2 ? dy : 0) + (corner & 4 ? dz : 0);
+    if (sun.length > 1) visibility += weight * sun[index]!;
+    const baseWord = index * 6;
+    const wx = irradiance[baseWord + faceX]!;
+    const wy = irradiance[baseWord + faceY]!;
+    const wz = irradiance[baseWord + faceZ]!;
+    const kx = sharedExponent[wx >>> 27]! * weightX * weight;
+    const ky = sharedExponent[wy >>> 27]! * weightY * weight;
+    const kz = sharedExponent[wz >>> 27]! * weightZ * weight;
+    r += (wx & 511) * kx + (wy & 511) * ky + (wz & 511) * kz;
+    g += ((wx >>> 9) & 511) * kx + ((wy >>> 9) & 511) * ky + ((wz >>> 9) & 511) * kz;
+    b += ((wx >>> 18) & 511) * kx + ((wy >>> 18) & 511) * ky + ((wz >>> 18) & 511) * kz;
+  }
+  target[4 * cell] = DataUtils.toHalfFloat(r);
+  target[4 * cell + 1] = DataUtils.toHalfFloat(g);
+  target[4 * cell + 2] = DataUtils.toHalfFloat(b);
+  target[4 * cell + 3] = DataUtils.toHalfFloat((sun.length === 1 ? sun[0]! : visibility) / 255);
 }
 
 /** The installed smoke lighting compute samples each 20-unit cell at its center. */
-export function bakeSmokeSun(probes: readonly MapSunProbe[], center: Point3, target: Uint16Array): void {
+export function bakeSmokeLight(probes: readonly MapLightProbe[], center: Point3, target: Uint16Array): void {
   const half = (SMOKE_EDGE - 1) * 0.5;
   const boxes: ProjectedBox[] = probes.map((probe) => ({
     probe,
-    constant: probe.data.length === 1 ? DataUtils.toHalfFloat(probe.data[0]! / 255) : null,
     axes: probe.rows.map((row, i) => {
       const extent = (probe.maxs[i]! - probe.mins[i]!) * probe.scales[i]!;
       const mid = (row[0] * (center[0] - probe.origin[0]) + row[1] * (center[1] - probe.origin[1])
@@ -92,17 +137,13 @@ export function bakeSmokeSun(probes: readonly MapSunProbe[], center: Point3, tar
         for (let iz = z; iz < z + tile; iz++) {
           for (let iy = y; iy < y + tile; iy++) {
             const row = SMOKE_EDGE * (iy + SMOKE_EDGE * iz);
-            if (single?.constant != null) {
-              target.fill(single.constant, row + x, row + x + tile);
-              continue;
-            }
             if (single) {
               const a = single.axes[0]!, b = single.axes[1]!, c = single.axes[2]!;
               let u = a.origin + x * a.dx + iy * a.dy + iz * a.dz;
               let v = b.origin + x * b.dx + iy * b.dy + iz * b.dz;
               let w = c.origin + x * c.dx + iy * c.dy + iz * c.dz;
               for (let ix = x; ix < x + tile; ix++, u += a.dx, v += b.dx, w += c.dx) {
-                target[row + ix] = sunlight(single, u, v, w);
+                sampleLight(single, u, v, w, row + ix, target);
               }
               continue;
             }
@@ -124,7 +165,7 @@ export function bakeSmokeSun(probes: readonly MapSunProbe[], center: Point3, tar
                 selectedW = w;
                 if (distance === 0) break;
               }
-              target[row + ix] = sunlight(selected, selectedU, selectedV, selectedW);
+              sampleLight(selected, selectedU, selectedV, selectedW, row + ix, target);
             }
           }
         }
@@ -134,10 +175,10 @@ export function bakeSmokeSun(probes: readonly MapSunProbe[], center: Point3, tar
 }
 
 // A replay seek can recreate a volume at a previously visited detonation center.
-// Keep at most 64 CPU fields (4 MiB) per map. Volumes own their GPU textures.
-const mapFields = new WeakMap<readonly MapSunProbe[], Map<string, Uint16Array<ArrayBuffer>>>();
+// Keep at most 32 CPU fields (8 MiB) per map. Volumes own their GPU textures.
+const mapFields = new WeakMap<readonly MapLightProbe[], Map<string, Uint16Array<ArrayBuffer>>>();
 
-export function smokeSunField(probes: readonly MapSunProbe[], center: Point3): Uint16Array<ArrayBuffer> {
+export function smokeLightField(probes: readonly MapLightProbe[], center: Point3): Uint16Array<ArrayBuffer> {
   let fields = mapFields.get(probes);
   if (!fields) {
     fields = new Map();
@@ -147,9 +188,9 @@ export function smokeSunField(probes: readonly MapSunProbe[], center: Point3): U
   let data = fields.get(key);
   if (data) fields.delete(key);
   else {
-    data = new Uint16Array(SMOKE_EDGE ** 3);
-    bakeSmokeSun(probes, center, data);
-    if (fields.size === 64) fields.delete(fields.keys().next().value!);
+    data = new Uint16Array(SMOKE_EDGE ** 3 * 4);
+    bakeSmokeLight(probes, center, data);
+    if (fields.size === 32) fields.delete(fields.keys().next().value!);
   }
   fields.set(key, data);
   return data;

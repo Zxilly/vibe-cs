@@ -45,6 +45,13 @@ pub(super) const SCENE: ArtifactKind = ArtifactKind {
     one_per_subject: true,
 };
 
+/// Per-map lighting requested by a replay with volumetric smoke.
+pub(super) const LIGHT_PROBES: ArtifactKind = ArtifactKind {
+    extension: "vlpv",
+    max_bytes: vibe_cs_source_assets::MAP_LIGHT_PROBES_MAX_BYTES as u64,
+    one_per_subject: true,
+};
+
 /// Skeleton, clips and weapon table, one per installation.
 pub(super) const PLAYER_KIT: ArtifactKind = ArtifactKind {
     extension: "vpkt",
@@ -65,9 +72,10 @@ pub(super) const UTILITY_SPRITES: ArtifactKind = ArtifactKind {
     one_per_subject: true,
 };
 
-const KINDS: [&ArtifactKind; 5] = [
+const KINDS: [&ArtifactKind; 6] = [
     &GEOMETRY,
     &SCENE,
+    &LIGHT_PROBES,
     &PLAYER_KIT,
     &PLAYER_MODEL,
     &UTILITY_SPRITES,

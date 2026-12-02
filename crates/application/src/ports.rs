@@ -601,6 +601,13 @@ pub struct MapGeometryCacheSummary {
     pub bytes: u64,
 }
 
+/// Artifacts built from a single installed map and its content packages.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MapAssetRequest {
+    Scene,
+    LightProbes,
+}
+
 /// One map-independent preview artifact built from the installed game.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum InstalledAssetRequest {
@@ -679,9 +686,12 @@ impl WeaponPaint {
 #[async_trait]
 pub trait SourceAssetPort: Send + Sync + std::fmt::Debug {
     async fn radar_overview(&self, map_name: String) -> Result<RadarOverviewData, DomainError>;
-    /// The textured scene of a map as one `VMSC` artifact. A first call for a
-    /// map may take tens of seconds.
-    async fn map_scene(&self, map_name: String) -> Result<Vec<u8>, DomainError>;
+    /// A checked binary map resource. First-use extraction runs on the blocking pool.
+    async fn map_asset(
+        &self,
+        map_name: String,
+        request: MapAssetRequest,
+    ) -> Result<Vec<u8>, DomainError>;
     /// One validated installation artifact. A first call may take seconds, and waits
     /// out a map scene build in progress.
     async fn installed_asset(&self, request: InstalledAssetRequest)
@@ -704,9 +714,13 @@ impl SourceAssetPort for DisabledSourceAssetPort {
         ))
     }
 
-    async fn map_scene(&self, _map_name: String) -> Result<Vec<u8>, DomainError> {
+    async fn map_asset(
+        &self,
+        _map_name: String,
+        _request: MapAssetRequest,
+    ) -> Result<Vec<u8>, DomainError> {
         Err(DomainError::DependencyUnavailable(
-            "local map scene".to_owned(),
+            "local map assets".to_owned(),
         ))
     }
 

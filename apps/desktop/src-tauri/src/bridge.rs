@@ -103,7 +103,7 @@ impl DesktopBridge {
                     .header(header::ORIGIN, "tauri://localhost")
                     .header(
                         header::ACCEPT,
-                        "application/vnd.vibe-cs.replay, application/vnd.vibe-cs.map-scene, application/vnd.vibe-cs.player-asset, application/octet-stream",
+                        "application/vnd.vibe-cs.replay, application/vnd.vibe-cs.map-scene, application/vnd.vibe-cs.map-light-probes, application/vnd.vibe-cs.player-asset, application/octet-stream",
                     )
                     .body(Body::empty())
                     .map_err(|error| DesktopCommandError::internal(error.to_string()))?,
@@ -648,7 +648,7 @@ mod tests {
         let accept = bridge.dispatch_binary("/accept").await.unwrap();
         assert_eq!(
             accept,
-            b"application/vnd.vibe-cs.replay, application/vnd.vibe-cs.map-scene, application/vnd.vibe-cs.player-asset, application/octet-stream"
+            b"application/vnd.vibe-cs.replay, application/vnd.vibe-cs.map-scene, application/vnd.vibe-cs.map-light-probes, application/vnd.vibe-cs.player-asset, application/octet-stream"
         );
         assert_eq!(
             bridge.dispatch_binary("/largest").await.unwrap().len(),

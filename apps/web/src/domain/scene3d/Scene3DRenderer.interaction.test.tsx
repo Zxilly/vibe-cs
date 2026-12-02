@@ -207,7 +207,7 @@ function mapScene(): MapScene {
       batch(5, false, null, null)],
     lighting: { sunDirection: [0, 0.6, 0.8], sunColor: [3, 2, 1], lightmap: null, bloom: null, colorCorrection: null,
       tonemap: { scale: 2, shoulder: 0.15, linearStrength: 0.5, linearAngle: 0.1, toeStrength: 0.2, toeNum: 0.02, toeDen: 0.3, white: 4 } },
-    sky: null, backdrop: null, actorLighting: null, sunProbes: [],
+    sky: null, backdrop: null, actorLighting: null, hasLightProbes: false,
   };
 }
 

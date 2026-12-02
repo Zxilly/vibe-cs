@@ -1,5 +1,5 @@
 /**
- * Synthetic VMSC v7 for browser development, never production data. Everything
+ * Synthetic VMSC v8 for browser development, never production data. Everything
  * is drawn in code: a flat floor at z = 0 for the mock replay players, a wall
  * and three boxes, a cutout fence, floor overlays in every blend mode, one
  * surface per layer-blend kind, a pool, an atlas animation, a scrolling panel,
@@ -402,7 +402,7 @@ export function mockMapScene(): ArrayBuffer {
   };
   const encoder = new TextEncoder();
   let json = JSON.stringify({ position: { origin: ORIGIN, step: [STEP, STEP, STEP] }, textures, materials: MATERIALS, batches,
-    lighting: LIGHTING, actor_lighting: actorLighting, sun_probes: [], sky, backdrop });
+    lighting: LIGHTING, actor_lighting: actorLighting, has_light_probes: false, sky, backdrop });
   json += ' '.repeat((4 - (encoder.encode(json).length % 4)) % 4);
   const manifest = encoder.encode(json);
 
@@ -412,7 +412,7 @@ export function mockMapScene(): ArrayBuffer {
   let offset = 16 + manifest.length;
   for (const part of parts) { output.set(part, offset); offset += part.length; }
   const header = new DataView(output.buffer);
-  header.setUint32(4, 7, true);
+  header.setUint32(4, 8, true);
   header.setUint32(8, manifest.length, true);
   header.setUint32(12, crc32(output.subarray(16)), true);
   return output.buffer;

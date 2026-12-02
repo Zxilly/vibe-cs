@@ -1,12 +1,13 @@
-//! The textured scene of a map: built from every package that holds a part of it
-//! and cached as one `VMSC` file.
+//! Map scenes and on-demand volumetric light probes share package discovery and cache invalidation.
 
 use std::path::Path;
 
 use sha2::{Digest, Sha256};
+use vibe_cs_application::MapAssetRequest;
 use vibe_cs_domain::DomainError;
 use vibe_cs_source_assets::{
-    Cs2AssetStore, MAP_SCENE_REVISION, MapSceneSources, SourceAssetError, build_map_scene,
+    Cs2AssetStore, MAP_LIGHT_PROBES_REVISION, MAP_SCENE_REVISION, MapSceneSources,
+    SourceAssetError, build_map_light_probes, build_map_scene, validate_map_light_probes,
     validate_map_scene,
 };
 
@@ -19,6 +20,7 @@ use super::{
 pub(super) struct SceneSource<'a> {
     store: &'a Cs2AssetStore,
     sources: MapSceneSources,
+    request: MapAssetRequest,
     pub entry: CacheEntry,
 }
 
@@ -28,11 +30,18 @@ pub(super) struct SceneSource<'a> {
 fn sources_and_key(
     store: &Cs2AssetStore,
     map_name: &str,
+    request: MapAssetRequest,
 ) -> Result<(MapSceneSources, String), DomainError> {
     let sources = store.map_scene_sources(map_name).map_err(map_scene_error)?;
     let mut hash = Sha256::new();
     hash.update(b"vibe-map-scene\0");
-    hash.update(MAP_SCENE_REVISION.to_le_bytes());
+    match request {
+        MapAssetRequest::Scene => hash.update(MAP_SCENE_REVISION.to_le_bytes()),
+        MapAssetRequest::LightProbes => {
+            hash.update(b"light-probes");
+            hash.update(MAP_LIGHT_PROBES_REVISION.to_le_bytes());
+        }
+    }
     for package in sources.files() {
         cache::hash_package(&mut hash, package)?;
     }
@@ -44,13 +53,19 @@ impl<'a> SceneSource<'a> {
         store: &'a Cs2AssetStore,
         root: &Path,
         map_name: &str,
+        request: MapAssetRequest,
     ) -> Result<Self, DomainError> {
         // Listing the sources validates the name before it names a directory.
-        let (sources, key) = sources_and_key(store, map_name)?;
-        let entry = CacheEntry::open(root, &sources.map_name, &cache::SCENE, key)?;
+        let (sources, key) = sources_and_key(store, map_name, request)?;
+        let kind = match request {
+            MapAssetRequest::Scene => &cache::SCENE,
+            MapAssetRequest::LightProbes => &cache::LIGHT_PROBES,
+        };
+        let entry = CacheEntry::open(root, &sources.map_name, kind, key)?;
         Ok(Self {
             store,
             sources,
+            request,
             entry,
         })
     }
@@ -58,19 +73,28 @@ impl<'a> SceneSource<'a> {
     /// The cached scene, or a newly built one. Building takes tens of seconds
     /// and several hundred MiB.
     pub(super) fn load(&self) -> Result<Vec<u8>, DomainError> {
-        self.load_with(build_scene)
+        match self.request {
+            MapAssetRequest::Scene => self.load_with(build_scene),
+            MapAssetRequest::LightProbes => {
+                self.load_with(|sources| build_map_light_probes(sources).map_err(map_scene_error))
+            }
+        }
     }
 
     fn load_with(
         &self,
         build: impl FnOnce(&MapSceneSources) -> Result<Vec<u8>, DomainError>,
     ) -> Result<Vec<u8>, DomainError> {
-        if let Some(bytes) = self.entry.read(|bytes| validate_map_scene(bytes).is_ok())? {
+        let validate = match self.request {
+            MapAssetRequest::Scene => validate_map_scene,
+            MapAssetRequest::LightProbes => validate_map_light_probes,
+        };
+        if let Some(bytes) = self.entry.read(|bytes| validate(bytes).is_ok())? {
             return Ok(bytes);
         }
         let bytes = build(&self.sources)?;
         // The sources are read again too: an addon installed meanwhile counts.
-        if sources_and_key(self.store, &self.sources.map_name)?.1 != self.entry.key {
+        if sources_and_key(self.store, &self.sources.map_name, self.request)?.1 != self.entry.key {
             return Err(DomainError::Conflict("CS2 updated this map while its scene was being prepared; retry with the new packages".to_owned()));
         }
         self.entry.publish(&bytes)?;
@@ -182,7 +206,13 @@ mod tests {
     #[test]
     fn caches_a_scene_and_rebuilds_a_damaged_or_oversized_one() {
         let (root, store) = fixture();
-        let source = SceneSource::open(&store, &root.path().join("cache"), "DE_FIXTURE").unwrap();
+        let source = SceneSource::open(
+            &store,
+            &root.path().join("cache"),
+            "DE_FIXTURE",
+            MapAssetRequest::Scene,
+        )
+        .unwrap();
         assert_eq!(
             source
                 .load_with(|sources| {
@@ -216,7 +246,8 @@ mod tests {
     fn every_package_of_the_search_path_is_part_of_the_key() {
         let (root, store) = fixture();
         let cache = root.path().join("cache");
-        let open = || SceneSource::open(&store, &cache, "de_fixture").unwrap();
+        let open =
+            || SceneSource::open(&store, &cache, "de_fixture", MapAssetRequest::Scene).unwrap();
         let mut previous = open();
         previous.load_with(built).unwrap();
         for (index, package) in PACKAGES.into_iter().enumerate() {
@@ -248,7 +279,8 @@ mod tests {
             write_package(root.path(), PACKAGES[1], b"installed meanwhile");
         }];
         for change in changes {
-            let source = SceneSource::open(&store, &cache, "de_fixture").unwrap();
+            let source =
+                SceneSource::open(&store, &cache, "de_fixture", MapAssetRequest::Scene).unwrap();
             let result = source.load_with(|sources| {
                 change();
                 built(sources)
@@ -258,7 +290,7 @@ mod tests {
         }
         for name in ["../de_fixture", "de_fixture/other", "C:fixture", ""] {
             assert!(matches!(
-                SceneSource::open(&store, &cache, name),
+                SceneSource::open(&store, &cache, name, MapAssetRequest::Scene),
                 Err(DomainError::InvalidInput(_))
             ));
         }
@@ -266,10 +298,36 @@ mod tests {
     }
 
     #[test]
+    fn light_probes_are_cached_beside_the_scene_and_invalidated_by_package_changes() {
+        let (root, store) = fixture();
+        let cache = root.path().join("cache");
+        let light = || {
+            SceneSource::open(&store, &cache, "de_fixture", MapAssetRequest::LightProbes).unwrap()
+        };
+        let probes = include_bytes!("../../../source-assets/tests/fixtures/map_light_probes.vlpv");
+        let scene =
+            SceneSource::open(&store, &cache, "de_fixture", MapAssetRequest::Scene).unwrap();
+        scene.load_with(built).unwrap();
+        let first = light();
+        assert_eq!(first.load_with(|_| Ok(probes.to_vec())).unwrap(), probes);
+        assert_eq!(first.load_with(not_rebuilt).unwrap(), probes);
+        touch(root.path(), PACKAGES[0], 5);
+        let updated = light();
+        assert_ne!(first.entry.key, updated.entry.key);
+        updated.load_with(|_| Ok(probes.to_vec())).unwrap();
+        assert!(!first.entry.path.exists());
+        assert!(scene.entry.path.exists());
+        assert_eq!(cache_contents(&cache, false).unwrap().files, 2);
+        cache_contents(&cache, true).unwrap();
+        assert!(!updated.entry.path.exists());
+    }
+
+    #[test]
     fn geometry_and_scene_keep_each_other_and_are_counted_and_cleared_together() {
         let (root, store) = fixture();
         let cache = root.path().join("cache");
-        let scene = SceneSource::open(&store, &cache, "de_fixture").unwrap();
+        let scene =
+            SceneSource::open(&store, &cache, "de_fixture", MapAssetRequest::Scene).unwrap();
         scene.load_with(built).unwrap();
         let geometry = GeometrySource::open(&store, &cache, "de_fixture").unwrap();
         let vmap = geometry.load().unwrap();
@@ -309,7 +367,8 @@ mod tests {
     fn the_summary_passes_over_what_it_cannot_open_but_clearing_does_not() {
         let (root, store) = fixture();
         let cache = root.path().join("cache");
-        let source = SceneSource::open(&store, &cache, "de_fixture").unwrap();
+        let source =
+            SceneSource::open(&store, &cache, "de_fixture", MapAssetRequest::Scene).unwrap();
         source.load_with(built).unwrap();
         // Stands in for a file that a publication beside the summary is retiring.
         let blocked = source.entry.dir.join(format!("{}.vmsc", "b".repeat(64)));
@@ -324,7 +383,8 @@ mod tests {
         let (root, store) = fixture();
         let cache = root.path().join("cache");
         // The fixture package holds collision only: there is no world to draw.
-        let source = SceneSource::open(&store, &cache, "de_fixture").unwrap();
+        let source =
+            SceneSource::open(&store, &cache, "de_fixture", MapAssetRequest::Scene).unwrap();
         assert!(matches!(
             source.load(),
             Err(DomainError::DependencyUnavailable(_))

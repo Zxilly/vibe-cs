@@ -29,7 +29,7 @@ pub(crate) struct SceneInput {
     pub(crate) batches: Vec<MapRenderBatch>,
     pub(crate) lighting: Lighting<LightmapImage, Vec<u8>>,
     pub(crate) actor_lighting: Option<ActorLighting<Vec<[u8; 4]>>>,
-    pub(crate) sun_probes: Vec<super::SunProbe<Vec<u8>>>,
+    pub(crate) has_light_probes: bool,
     pub(crate) sky: Option<SceneSky>,
     pub(crate) backdrop: Option<SceneBackdrop>,
 }
@@ -111,7 +111,7 @@ pub(super) fn encode(
             batches: Vec::new(),
             lighting: Lighting::default(),
             actor_lighting: None,
-            sun_probes: Vec::new(),
+            has_light_probes: scene.has_light_probes,
             sky: None,
             backdrop: None,
         },
@@ -127,17 +127,6 @@ pub(super) fn encode(
             step: probes.step,
             dimensions: probes.dimensions,
             data: writer.binary.view(probes.data.into_iter().flatten())?,
-        });
-    }
-    for probe in scene.sun_probes {
-        writer.manifest.sun_probes.push(super::SunProbe {
-            data: writer.binary.view(probe.data)?,
-            origin: probe.origin,
-            rows: probe.rows,
-            scales: probe.scales,
-            mins: probe.mins,
-            maxs: probe.maxs,
-            dimensions: probe.dimensions,
         });
     }
     if let Some(sky) = scene.sky {

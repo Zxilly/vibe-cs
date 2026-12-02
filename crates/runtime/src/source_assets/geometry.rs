@@ -250,7 +250,15 @@ mod tests {
             String::from_utf8_lossy(&result.stderr)
         );
         assert!(GeometrySource::open(&store, &cache, "de_fixture").is_err());
-        assert!(SceneSource::open(&store, &cache, "de_fixture").is_err());
+        assert!(
+            SceneSource::open(
+                &store,
+                &cache,
+                "de_fixture",
+                vibe_cs_application::MapAssetRequest::Scene
+            )
+            .is_err()
+        );
         assert_eq!(cache_contents(&cache, true).unwrap().files, 0);
         for sentinel in &sentinels {
             assert_eq!(fs::read(sentinel).unwrap(), b"external user file");

@@ -24,6 +24,7 @@ mod geometry_binary;
 mod hud_icons;
 mod kv3;
 mod map_geometry;
+mod map_light_probes;
 mod map_render;
 mod map_scene;
 mod material;
@@ -43,6 +44,10 @@ pub use geometry_binary::{decode_map_geometry, encode_map_geometry};
 use kv3::decode_kv3;
 pub use kv3::{Kv3Value, decode_physics_kv3};
 pub use map_geometry::*;
+pub use map_light_probes::{
+    MAP_LIGHT_PROBES_MAX_BYTES, MAP_LIGHT_PROBES_REVISION, build_map_light_probes,
+    validate_map_light_probes,
+};
 use map_render::{BatchLight, MapRender, MapRenderBatch};
 pub use map_render::{
     LightingFallback, LightingReport, MapRenderReport, ModelSkip, SkippedMaterial, SkippedModel,

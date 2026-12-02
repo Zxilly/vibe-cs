@@ -67,6 +67,7 @@ export type DesktopClient = Pick<
   | 'getHlaeStatus'
   | 'mapGeometryCache'
   | 'getMapSceneBinary'
+  | 'getMapLightProbesBinary'
   | 'getPlayerKitBinary'
   | 'getUtilitySpritesBinary'
   | 'getAgentModelBinary'

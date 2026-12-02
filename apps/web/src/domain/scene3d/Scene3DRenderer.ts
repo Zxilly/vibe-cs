@@ -7,7 +7,7 @@ import {
 } from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 
-import type { MapLighting, MapScene } from '../../data/mapSceneBinary';
+import type { MapLightProbe, MapLighting, MapScene } from '../../data/mapSceneBinary';
 import type { UtilitySpriteAtlas } from '../../data/utilitySpriteBinary';
 import type { ReplayFrameRecord, ReplayPlayerRecord } from '../../shared/desktop/dto';
 import { bombPhase, frameIndexAtTick, interpolateReplayFrame, type ProjectileTrail, projectileTrails } from '../map/replayModel';
@@ -237,6 +237,11 @@ export class Scene3DRenderer {
     const sprites = atlas !== null && extensions.has('WEBGL_compressed_texture_s3tc_srgb') ? atlas : null;
     this.effects.setUtilitySprites(sprites, sprites !== null && extensions.has('EXT_texture_compression_bptc'));
     this.lastTick = NaN;
+    this.dirty = true;
+  }
+
+  setLightProbes(probes: readonly MapLightProbe[] | null): void {
+    this.effects.setLightProbes(this.map ? probes : null);
     this.dirty = true;
   }
 

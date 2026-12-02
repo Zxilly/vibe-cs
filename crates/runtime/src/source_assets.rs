@@ -7,8 +7,8 @@ use std::{
 use async_trait::async_trait;
 use tokio::sync::{Mutex, RwLock, Semaphore};
 use vibe_cs_application::{
-    InstalledAssetRequest, MapGeometryCacheSummary, RadarImageData, RadarOverviewData,
-    RadarTransformData, SourceAssetPort,
+    InstalledAssetRequest, MapAssetRequest, MapGeometryCacheSummary, RadarImageData,
+    RadarOverviewData, RadarTransformData, SourceAssetPort,
 };
 use vibe_cs_domain::DomainError;
 use vibe_cs_integrations::discover_paths;
@@ -216,7 +216,11 @@ impl RuntimeSourceAssetPort {
 
 #[async_trait]
 impl SourceAssetPort for RuntimeSourceAssetPort {
-    async fn map_scene(&self, map_name: String) -> Result<Vec<u8>, DomainError> {
+    async fn map_asset(
+        &self,
+        map_name: String,
+        request: MapAssetRequest,
+    ) -> Result<Vec<u8>, DomainError> {
         let queue = Arc::clone(&self.scene_builds).lock_owned().await;
         let generation = Arc::clone(&self.build_generation).read_owned().await;
         let store = self.asset_store().await?;
@@ -224,10 +228,10 @@ impl SourceAssetPort for RuntimeSourceAssetPort {
         tokio::task::spawn_blocking(move || {
             // A closing view must not release the locks while extraction still writes.
             let _locks = (queue, generation);
-            scene::SceneSource::open(&store, &root, &map_name)?.load()
+            scene::SceneSource::open(&store, &root, &map_name, request)?.load()
         })
         .await
-        .map_err(|error| DomainError::Internal(format!("map scene task failed: {error}")))?
+        .map_err(|error| DomainError::Internal(format!("map asset task failed: {error}")))?
     }
 
     async fn installed_asset(
@@ -464,8 +468,13 @@ mod tests {
     /// fixture has no world to build it from.
     fn publish_scene(installation: &Path) -> PathBuf {
         let store = Cs2AssetStore::open(installation).unwrap();
-        let source =
-            scene::SceneSource::open(&store, &installation.join("cache"), "de_fixture").unwrap();
+        let source = scene::SceneSource::open(
+            &store,
+            &installation.join("cache"),
+            "de_fixture",
+            MapAssetRequest::Scene,
+        )
+        .unwrap();
         source.entry.publish(SCENE).unwrap();
         source.entry.path.clone()
     }
@@ -497,7 +506,9 @@ mod tests {
 
         publish_scene(root.path());
         assert_eq!(
-            port.map_scene("de_fixture".to_owned()).await.unwrap(),
+            port.map_asset("de_fixture".to_owned(), MapAssetRequest::Scene)
+                .await
+                .unwrap(),
             SCENE
         );
         assert_eq!(
@@ -526,7 +537,8 @@ mod tests {
         let path = publish_scene(root.path());
         fs::write(&path, &SCENE[..SCENE.len() - 4]).unwrap();
         assert!(matches!(
-            port.map_scene("de_fixture".to_owned()).await,
+            port.map_asset("de_fixture".to_owned(), MapAssetRequest::Scene)
+                .await,
             Err(DomainError::DependencyUnavailable(_))
         ));
     }
@@ -724,7 +736,10 @@ mod tests {
         };
         use std::time::Instant;
         use tower::ServiceExt;
-        use vibe_cs_source_assets::{MAP_SCENE_MAX_BYTES, validate_map_scene};
+        use vibe_cs_source_assets::{
+            MAP_LIGHT_PROBES_MAX_BYTES, MAP_SCENE_MAX_BYTES, validate_map_light_probes,
+            validate_map_scene,
+        };
 
         let executable = std::env::var("VIBE_CS2_INSTALL").expect("VIBE_CS2_INSTALL");
         let map_name = std::env::var("VIBE_CS2_MAP").unwrap_or_else(|_| "de_mirage".to_owned());
@@ -780,13 +795,35 @@ mod tests {
         validate_map_scene(&bytes).unwrap();
 
         let started = Instant::now();
-        let cached = port.map_scene(map_name.clone()).await.unwrap();
+        let cached = port
+            .map_asset(map_name.clone(), MapAssetRequest::Scene)
+            .await
+            .unwrap();
         let cache_hit = started.elapsed();
         assert!(cached == bytes, "the cache hit differs");
         drop(cached);
         let summary = port.map_geometry_cache().await.unwrap();
         assert_eq!(summary.files, 2);
         assert!(summary.bytes > bytes.len() as u64);
+
+        let route = format!("/api/source-assets/map-light-probes/{map_name}");
+        let response = app.clone().oneshot(request("GET", &route)).await.unwrap();
+        assert!(response.status().is_success());
+        assert_eq!(
+            response.headers()[header::CONTENT_TYPE],
+            "application/vnd.vibe-cs.map-light-probes"
+        );
+        let probes = to_bytes(response.into_body(), MAP_LIGHT_PROBES_MAX_BYTES)
+            .await
+            .unwrap();
+        validate_map_light_probes(&probes).unwrap();
+        let cached = port
+            .map_asset(map_name.clone(), MapAssetRequest::LightProbes)
+            .await
+            .unwrap();
+        assert_eq!(cached.as_slice(), probes.as_ref());
+        assert_eq!(port.map_geometry_cache().await.unwrap().files, 3);
+        drop((cached, probes));
 
         let response = app
             .clone()
@@ -798,7 +835,10 @@ mod tests {
             port.map_geometry_cache().await.unwrap(),
             MapGeometryCacheSummary::default()
         );
-        let rebuilt = port.map_scene(map_name.clone()).await.unwrap();
+        let rebuilt = port
+            .map_asset(map_name.clone(), MapAssetRequest::Scene)
+            .await
+            .unwrap();
         assert!(rebuilt == bytes, "a rebuild from the same packages differs");
         assert!(!Arc::ptr_eq(
             &bvh,

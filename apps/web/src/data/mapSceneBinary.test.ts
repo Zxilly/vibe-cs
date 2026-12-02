@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 
 import { describe, expect, it } from 'vitest';
 
-import { decodeMapScene, type MapBlend } from './mapSceneBinary';
+import { decodeMapLightProbes, decodeMapScene, type MapBlend } from './mapSceneBinary';
 
 interface Manifest {
   position: { origin: unknown; step: unknown };
@@ -11,7 +11,7 @@ interface Manifest {
   batches: Record<string, unknown>[];
   lighting: unknown;
   actor_lighting: unknown;
-  sun_probes: unknown;
+  has_light_probes: boolean;
   sky: unknown;
   backdrop: unknown;
 }
@@ -40,7 +40,7 @@ function manifest(): Manifest {
       positions: 44, uvs: 64, uvs2: null, tints: 76, paint: null, colors: null, lightmapUvs: null, light: 76, indices: 88 }],
     lighting: structuredClone(LIGHTING),
     actor_lighting: null,
-    sun_probes: [],
+    has_light_probes: false,
     sky: null,
     backdrop: null,
   };
@@ -48,7 +48,7 @@ function manifest(): Manifest {
 
 const BINARY_BYTES = 96;
 
-function scene(change: (value: Manifest) => void = () => undefined, magic = 'VMSC', version = 7): ArrayBuffer {
+function scene(change: (value: Manifest) => void = () => undefined, magic = 'VMSC', version = 8): ArrayBuffer {
   const value = manifest();
   change(value);
   const text = JSON.stringify(value);
@@ -70,17 +70,25 @@ function scene(change: (value: Manifest) => void = () => undefined, magic = 'VMS
 }
 
 describe('VMSC map scene', () => {
-  it('reads bounded sun-probe texels directly from the map and rejects invalid boxes', () => {
-    const probe = { origin: [0, 0, 0], rows: [[1, 0, 0], [0, 1, 0], [0, 0, 1]], scales: [1, 1, 1],
-      mins: [0, 0, 0], maxs: [4, 4, 4], dimensions: [2, 1, 1], data: 76 };
-    const buffer = scene((m) => { m.sun_probes = [probe]; });
-    const decoded = decodeMapScene(buffer).sunProbes[0]!;
-    expect([...decoded.data]).toEqual([255, 128]);
-    expect(decoded.data.buffer).toBe(buffer);
-    for (const invalid of [{ dimensions: [0, 1, 1] }, { dimensions: [65535, 65535, 1] },
-      { scales: [0, 1, 1] }, { maxs: [0, 4, 4] }, { rows: [] }, { data: 96 }]) {
-      expect(() => decodeMapScene(scene((m) => { m.sun_probes = [{ ...probe, ...invalid }]; }))).toThrow();
-    }
+  it('reads the irradiance cube faces and sunlight directly from the Rust sidecar', () => {
+    const path = new URL('../../../../crates/source-assets/tests/fixtures/map_light_probes.vlpv', import.meta.url);
+    const buffer = Uint8Array.from(readFileSync(path)).buffer;
+    const [volume] = decodeMapLightProbes(buffer);
+    const aliased = buffer.slice(0);
+    const jsonSize = new DataView(aliased).getUint32(8, true);
+    const manifest = new Uint8Array(aliased, 16, jsonSize);
+    const text = new TextDecoder().decode(manifest);
+    const changed = text.replace(/"sun":(\d+)/, (_, offset: string) => '"sun":' + '0'.padEnd(offset.length));
+    expect(changed).not.toBe(text);
+    manifest.set(new TextEncoder().encode(changed));
+    expect(() => decodeMapLightProbes(aliased)).toThrow();
+    const extended = new Uint8Array(buffer.byteLength + 4);
+    extended.set(new Uint8Array(buffer));
+    expect(() => decodeMapLightProbes(extended.buffer)).toThrow();
+    expect(volume!.sun.buffer).toBe(buffer);
+    expect(volume!.irradiance.buffer).toBe(buffer);
+    expect(volume!.irradiance.length).toBe(6 * volume!.dimensions.reduce((a, b) => a * b, 1));
+    expect(() => decodeMapLightProbes(buffer.slice(0, buffer.byteLength - 8))).toThrow();
   });
 
   it('keeps the normal and AO coordinates independent and validates their channels', () => {
@@ -279,10 +287,7 @@ describe('VMSC map scene', () => {
       const buffer = golden();
       const map = decodeMapScene(buffer);
       const lighting = map.lighting;
-      expect(map.sunProbes).toEqual([{ origin: [16, -32, 8], rows: [[0, 1, 0], [-1, 0, 0], [0, 0, 1]],
-        scales: [2, 1, 0.5], mins: [-4, -4, -4], maxs: [4, 4, 4], dimensions: [2, 2, 2],
-        data: Uint8Array.of(0, 32, 64, 96, 128, 160, 192, 255) }]);
-      expect(map.sunProbes[0]!.data.buffer).toBe(buffer);
+      expect(map.hasLightProbes).toBe(true);
       expect(map.actorLighting).toEqual({
         origin: [0, 0, 0], step: 96, dimensions: [2, 1, 1],
         data: new Uint8Array([128, 128, 128, 64, 255, 192, 64, 255]),

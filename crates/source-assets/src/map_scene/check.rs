@@ -60,7 +60,6 @@ pub(super) fn check(manifest: &Manifest, binary: &[u8]) -> Result<()> {
         }
         view(binary, probes.data, cells as usize * 4)?;
     }
-    check_sun_probes(&manifest.sun_probes, binary)?;
     let lightmaps = lightmaps(manifest)?;
     for material in &manifest.materials {
         check_material(material, &manifest.textures, &lightmaps)?;
@@ -79,43 +78,6 @@ pub(super) fn check(manifest: &Manifest, binary: &[u8]) -> Result<()> {
     }
     if let Some(backdrop) = &manifest.backdrop {
         check_backdrop(backdrop, binary)?;
-    }
-    Ok(())
-}
-
-fn check_sun_probes(probes: &[super::SunProbe<usize>], binary: &[u8]) -> Result<()> {
-    if probes.len() > super::SUN_PROBE_MAX_VOLUMES {
-        return Err(invalid("sun probe count"));
-    }
-    let mut remaining = super::SUN_PROBE_MAX_BYTES;
-    for probe in probes {
-        if probe
-            .origin
-            .iter()
-            .chain(probe.rows.iter().flatten())
-            .chain(&probe.mins)
-            .chain(&probe.maxs)
-            .chain(&probe.scales)
-            .any(|v| !v.is_finite())
-            || (0..3).any(|i| probe.scales[i] == 0.0 || probe.maxs[i] <= probe.mins[i])
-        {
-            return Err(invalid("sun probe coordinates"));
-        }
-        if probe
-            .dimensions
-            .into_iter()
-            .any(|axis| axis == 0 || axis > u32::from(u16::MAX))
-        {
-            return Err(invalid("sun probe dimensions"));
-        }
-        let cells = probe
-            .dimensions
-            .into_iter()
-            .try_fold(1_usize, |n, d| n.checked_mul(d as usize))
-            .filter(|n| *n <= remaining)
-            .ok_or_else(|| invalid("sun probe dimensions"))?;
-        view(binary, probe.data, cells)?;
-        remaining -= cells;
     }
     Ok(())
 }

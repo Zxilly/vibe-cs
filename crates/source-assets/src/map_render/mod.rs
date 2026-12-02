@@ -53,7 +53,7 @@ mod water_depth;
 use entities::Entity;
 use model::{Draw, Model, Skinning, in_lowest_level};
 use probes::Blocks;
-pub(crate) use probes::normals;
+pub(crate) use probes::{artifact_bytes, normals};
 pub(crate) use sky::SkyRender;
 use streams::{Override, Painted, Tally};
 
@@ -75,7 +75,7 @@ pub(crate) struct MapRender {
     /// What lights the batches.
     pub(crate) lighting: Lighting<LightmapImage, Vec<u8>>,
     pub(crate) actor_lighting: Option<crate::map_scene::ActorLighting<Vec<[u8; 4]>>>,
-    pub(crate) sun_probes: Vec<crate::map_scene::SunProbe<Vec<u8>>>,
+    pub(crate) has_light_probes: bool,
     /// The 3D skybox, a world of its own; it has no skies.
     pub(crate) sky: Option<Box<SkyRender>>,
     /// The 2D sky.
@@ -428,19 +428,17 @@ fn world(
             BatchLight::Vertex(_) => counts.probe_lit_vertices += vertices,
         }
     }
-    let (actor_lighting, sun_probes) = if sky {
-        (None, Vec::new())
+    let actor_lighting = if sky {
+        None
     } else {
-        (
-            light.probes.actor_lighting(&batches),
-            light.probes.sun_probes()?,
-        )
+        light.probes.actor_lighting(&batches)
     };
+    let has_light_probes = !sky && light.probes.available();
     let render = MapRender {
         batches,
         lighting: light.lighting,
         actor_lighting,
-        sun_probes,
+        has_light_probes,
         sky: None,
         backdrop: None,
         report,

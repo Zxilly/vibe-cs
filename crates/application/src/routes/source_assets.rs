@@ -13,7 +13,8 @@ use ts_rs::TS;
 
 use crate::{
     AgentAppearance, ApiError, ApiResult, AppState, GloveAppearance, InstalledAssetRequest,
-    MapGeometryCacheSummary, RadarOverviewData, WeaponDecorations, WeaponPaint, extract::ApiQuery,
+    MapAssetRequest, MapGeometryCacheSummary, RadarOverviewData, WeaponDecorations, WeaponPaint,
+    extract::ApiQuery,
 };
 
 const PLAYER_ASSET: &str = "application/vnd.vibe-cs.player-asset";
@@ -27,6 +28,10 @@ pub(crate) fn router() -> Router<AppState> {
             get(map_geometry_cache).delete(clear_map_geometry_cache),
         )
         .route("/api/source-assets/map-scene/{map_name}", get(map_scene))
+        .route(
+            "/api/source-assets/map-light-probes/{map_name}",
+            get(map_light_probes),
+        )
         .route("/api/source-assets/player-kit", get(player_kit))
         .route("/api/source-assets/utility-sprites", get(utility_sprites))
         .route("/api/source-assets/agents/{character}", get(agent))
@@ -53,8 +58,22 @@ async fn map_scene(
     State(state): State<AppState>,
     Path(map_name): Path<String>,
 ) -> ApiResult<Response> {
-    let scene = state.source_assets.map_scene(map_name).await?;
+    let scene = state
+        .source_assets
+        .map_asset(map_name, MapAssetRequest::Scene)
+        .await?;
     Ok(artifact(scene, "application/vnd.vibe-cs.map-scene"))
+}
+
+async fn map_light_probes(
+    State(state): State<AppState>,
+    Path(map_name): Path<String>,
+) -> ApiResult<Response> {
+    let probes = state
+        .source_assets
+        .map_asset(map_name, MapAssetRequest::LightProbes)
+        .await?;
+    Ok(artifact(probes, "application/vnd.vibe-cs.map-light-probes"))
 }
 
 async fn player_kit(State(state): State<AppState>) -> ApiResult<Response> {
@@ -307,11 +326,18 @@ mod tests {
                 "<svg/>".to_owned(),
             )]))
         }
-        async fn map_scene(&self, map_name: String) -> Result<Vec<u8>, DomainError> {
+        async fn map_asset(
+            &self,
+            map_name: String,
+            request: MapAssetRequest,
+        ) -> Result<Vec<u8>, DomainError> {
             if map_name == "de_absent" {
                 return Err(DomainError::DependencyUnavailable("map scene".to_owned()));
             }
-            Ok(b"VMSCfixture".to_vec())
+            Ok(match request {
+                MapAssetRequest::Scene => b"VMSCfixture".to_vec(),
+                MapAssetRequest::LightProbes => b"VLPVfixture".to_vec(),
+            })
         }
         /// Echoes the request, or stands for an installation without that agent.
         async fn installed_asset(
@@ -453,6 +479,25 @@ mod tests {
         assert_eq!(
             to_bytes(response.into_body(), 64).await.unwrap(),
             &b"VMSCfixture"[..]
+        );
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/source-assets/map-light-probes/de_safe")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response.headers()[header::CONTENT_TYPE],
+            "application/vnd.vibe-cs.map-light-probes"
+        );
+        assert_eq!(
+            to_bytes(response.into_body(), 64).await.unwrap(),
+            &b"VLPVfixture"[..]
         );
         let response = app
             .clone()

@@ -148,6 +148,10 @@ struct Sun {
     channel: Option<usize>,
 }
 
+pub(super) fn probe_sun_channel(entities: &[Entity]) -> Option<usize> {
+    sun(entities).and_then(|sun| sun.channel)
+}
+
 fn sun(entities: &[Entity]) -> Option<Sun> {
     let light = entities
         .iter()

@@ -428,6 +428,27 @@ describe('effect objects', () => {
     effects.dispose();
   });
 
+  it('updates paused smoke when a light sidecar arrives and releases the previous map binding', () => {
+    const effects = new UtilityEffects(() => new Object3D());
+    const smoke = record({ position: [0, 0, 0],
+      smoke_field: fixedSmoke([[16 + 16 * 32 + 16 * 1024, 1, 255]]) });
+    effects.update([smoke], at(4), RATE);
+    const mesh = effects.root.children[0] as Mesh<InstancedBufferGeometry, ShaderMaterial>;
+    const uniform = mesh.material.uniforms;
+    expect(uniform.hasSmokeLightGrid!.value).toBe(false);
+    const probes = [{ origin: [0, 0, 0], rows: [[1, 0, 0], [0, 1, 0], [0, 0, 1]], scales: [1, 1, 1],
+      mins: [-10, -10, -10], maxs: [10, 10, 10], dimensions: [1, 1, 1], sunDimensions: [1, 1, 1],
+      irradiance: new Uint32Array(6), sun: Uint8Array.of(255) }] as const;
+    effects.setLightProbes(probes);
+    expect(uniform.hasSmokeLightGrid!.value).toBe(true);
+    const version = uniform.smokeLightGrid!.value.version;
+    effects.setLightProbes(probes);
+    expect(uniform.smokeLightGrid!.value.version).toBe(version);
+    effects.setMap(null);
+    expect(uniform.hasSmokeLightGrid!.value).toBe(false);
+    effects.dispose();
+  });
+
   it('shares one map probe texture with live smoke and falls back when the map is removed', () => {
     const figures = new PlayerFigures(() => true);
     const effects = new UtilityEffects(() => new Object3D(), figures.uniforms);

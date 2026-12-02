@@ -1218,11 +1218,6 @@ msgstr "不早于 {0}"
 msgid "不晚于 {0}"
 msgstr "不晚于 {0}"
 
-#: src/domain/scene3d/Scene3DView.tsx:171
-#: src/pages/analysis/match/views/ReplayView.tsx:489
-msgid "不绘制法线与高光细节、雾和光束等效果，也不绘制部分悬挂电线；道具与植被保持静止，画面与游戏内有差异。"
-msgstr "不绘制法线与高光细节、雾和光束等效果，也不绘制部分悬挂电线；道具与植被保持静止，画面与游戏内有差异。"
-
 #: src/domain/task/TaskDuration.tsx:45
 msgid "不足 1 秒"
 msgstr "不足 1 秒"
@@ -7711,6 +7706,11 @@ msgstr "点击放大，Alt 点击缩小；以点击位置为锚点"
 #: src/pages/shared/settings/AiAgentSection.tsx:347
 msgid "点评语气"
 msgstr "点评语气"
+
+#: src/domain/scene3d/Scene3DView.tsx:182
+#: src/pages/analysis/match/views/ReplayView.tsx:492
+msgid "烟雾与火焰根据回放和地图光照重建。雾、光束、部分悬挂电线和植被动画仍与游戏画面有差异。"
+msgstr "烟雾与火焰根据回放和地图光照重建。雾、光束、部分悬挂电线和植被动画仍与游戏画面有差异。"
 
 #: src/pages/analysis/match/views/utilityModel.ts:42
 msgctxt "utility-item"

@@ -199,9 +199,13 @@ void main() {
     // probe lookup at this ray's absorption-weighted point approximates it.
     vec3 radial = origin + ray * (visibleDistance / alpha);
     vec4 probe = sampleActorProbe(centre + radial);
-    float facing = clamp(dot(radial / max(length(radial), 1e-6), sunDirection) * 0.8 + 0.2, 0.0, 1.0);
-    vec3 light = (0.5 * actorProbeIrradiance(probe) + clamp(sunColor, 0.0, 1.0) * (facing * facing * probe.a))
-      * (brightness / alpha);
+    float sunDot = dot(radial / max(length(radial), 1e-6), sunDirection);
+    float broad = clamp(0.8 * sunDot + 0.2, 0., 1.);
+    float narrow = clamp(1.4 * sunDot - 0.5, 0., 1.);
+    // The smoke material weights direct radiance by 0.5 * 0.35. Local scattering
+    // modulates the probe term independently of the map's linear HDR sun.
+    vec3 direct = 0.175 * sunColor * probe.a * (pow(broad, 1.5) + narrow * narrow * narrow);
+    vec3 light = 0.5 * actorProbeIrradiance(probe) * (brightness / alpha) + direct;
     const vec3 luma = vec3(${LUMA.join(', ')});
     vec3 dyed = light * smokeDye;
     colour = mapTonemap(mix(light, dyed * (dot(light, luma) / dot(dyed + 0.001, luma)), ${SMOKE_DYE_MIX}));

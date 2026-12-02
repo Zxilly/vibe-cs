@@ -730,7 +730,13 @@ describe('effect objects', () => {
     expect(occupiedMax!.value.toArray()).toEqual([50, 30, 10]);
     expect(smokeAge!.value).toBe(4);
     expect(smokeNoise!.value).toBe(second!.material.uniforms.smokeNoise!.value);
-    expect(smokeNoise!.value.image.data.length).toBe(32 ** 3);
+    const data = smokeNoise!.value.image.data as Uint8Array;
+    expect(data.length).toBe(4 * 32 ** 3);
+    // At the tile seam the derivative still sees the sample on the opposite face.
+    for (const [channel, stride] of [1, 32, 1024].entries()) {
+      const difference = (data[4 * stride]! - data[4 * 31 * stride]!) / 255;
+      expect(Math.abs(data[1 + channel]! - (128 + 127 * difference))).toBeLessThan(1.1);
+    }
 
     const voxelVersion = voxels!.value.version;
     const noiseVersion = smokeNoise!.value.version;

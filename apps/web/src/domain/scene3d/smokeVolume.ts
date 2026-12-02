@@ -1,5 +1,5 @@
 import {
-  BackSide, BoxGeometry, Data3DTexture, GLSL3, LinearFilter, Mesh, RedFormat, RepeatWrapping,
+  BackSide, BoxGeometry, Data3DTexture, GLSL3, LinearFilter, Mesh, RedFormat, RGBAFormat, RepeatWrapping,
   ShaderMaterial, Sphere, UnsignedByteType, Vector2, Vector3, type Box3, type DepthTexture, type IUniform,
 } from 'three';
 
@@ -68,13 +68,30 @@ function cellularNoise(): Uint8Array<ArrayBuffer> {
       }
     }
   }
-  return Uint8Array.from(nearest, (value) => Math.round(value * 255));
+  // Each axis stores the signed difference between the two neighbouring noise texels.
+  // Pack it beside density so the marcher filters both with the same two texture reads.
+  const packed = new Uint8Array(nearest.length * 4);
+  const mask = NOISE_EDGE - 1;
+  const sample = (x: number, y: number, z: number) => nearest[(x & mask) + NOISE_EDGE * ((y & mask) + NOISE_EDGE * (z & mask))]!;
+  const encode = (difference: number) => 128 + Math.round(127 * difference);
+  for (let z = 0; z < NOISE_EDGE; z++) {
+    for (let y = 0; y < NOISE_EDGE; y++) {
+      for (let x = 0; x < NOISE_EDGE; x++) {
+        const at = x + NOISE_EDGE * (y + NOISE_EDGE * z);
+        packed[4 * at] = Math.round(255 * nearest[at]!);
+        packed[4 * at + 1] = encode(sample(x + 1, y, z) - sample(x - 1, y, z));
+        packed[4 * at + 2] = encode(sample(x, y + 1, z) - sample(x, y - 1, z));
+        packed[4 * at + 3] = encode(sample(x, y, z + 1) - sample(x, y, z - 1));
+      }
+    }
+  }
+  return packed;
 }
 
 /** One texture per renderer, backed by shared immutable samples. */
 export function createSmokeNoise(): Data3DTexture {
   const noise = new Data3DTexture(noiseTable ??= cellularNoise(), NOISE_EDGE, NOISE_EDGE, NOISE_EDGE);
-  noise.format = RedFormat;
+  noise.format = RGBAFormat;
   noise.type = UnsignedByteType;
   noise.magFilter = noise.minFilter = LinearFilter;
   noise.wrapS = noise.wrapT = noise.wrapR = RepeatWrapping;
@@ -155,12 +172,17 @@ bool brickIsEmpty(ivec3 brick) {
 }
 
 // The installed smoke shader mixes coarse and fine advected cellular noise.
-float turbulenceAt(vec3 world) {
+vec2 turbulenceAt(vec3 world, vec3 lightDirection) {
   vec3 coarse = world * 0.023 - vec3(0.0, 0.0, smokeAge * 0.115);
   vec3 fine = world * 0.06 - vec3(0.0, 0.0, smokeAge * 0.48);
-  float low = texture(smokeNoise, coarse / ${NOISE_CELLS.toFixed(1)}).r;
-  float high = texture(smokeNoise, fine / ${NOISE_CELLS.toFixed(1)}).r;
-  return 1.0 - (0.60 * low + 0.28 * high);
+  vec4 low = texture(smokeNoise, coarse / ${NOISE_CELLS.toFixed(1)});
+  vec4 high = texture(smokeNoise, fine / ${NOISE_CELLS.toFixed(1)});
+  // The stored differences span two lattice samples. Convert their gradients
+  // to optical-density change along the light direction in Source coordinates.
+  vec3 gradient = (0.60 * 0.023 * (low.gba * 255.0 - 128.0)
+                 + 0.28 * 0.060 * (high.gba * 255.0 - 128.0)) * (${(NOISE_EDGE / (2 * NOISE_CELLS)).toFixed(1)} / 127.0);
+  return vec2(1.0 - dot(vec2(0.60, 0.28), vec2(low.r, high.r)), dot(gradient, lightDirection));
+
 }
 
 void main() {
@@ -190,6 +212,7 @@ void main() {
   float visibleDistance = 0.0;
   for (int step = 0; step < ${MAX_STEPS}; ++step) {
     if (float(step) >= steps) break;
+  vec3 sourceSun = vec3(sunDirection.x, -sunDirection.z, sunDirection.y) * step(1e-6, dot(sunColor, sunColor));
     float distanceAlongRay = first + (float(step) + 0.5) * stepSize;
     vec3 p = origin + ray * distanceAlongRay;
     // The network grid is Source XYZ. Three uses X, Z, -Y.
@@ -209,7 +232,8 @@ void main() {
     float cell = texture(voxels, uvw).r;
     if (cell <= 0.0) continue;
     vec3 world = centre + p;
-    float turbulence = turbulenceAt(vec3(world.x, -world.z, world.y));
+    vec2 sampleNoise = turbulenceAt(vec3(world.x, -world.z, world.y), sourceSun);
+    float turbulence = sampleNoise.x;
     float wave = max(0.5, (abs(sin(uvw.x * 18.84 + smokeAge * 0.7))
       + abs(cos(uvw.y * 31.4 + smokeAge * 0.5))) * 0.5);
     float density = cell * ${CORE_DENSITY} * wave;
@@ -222,7 +246,10 @@ void main() {
     float opticalDepth = stepOpticalScale * (0.15 * fringe + 0.22 * core);
     float contribution = (1.0 - alpha) * (1.0 - exp2(-opticalDepth));
     alpha += contribution;
-    brightness += contribution * (0.34 + 0.94 * turbulence);
+    // Estimate the change towards the sun over 2.5 smoke cells. Fill light
+    // limits the dark side, and the lit side stays near the map probe's radiance.
+    float illumination = clamp(1.0 + sampleNoise.y * ${(2.5 * CELL).toFixed(1)}, 0.42, 1.30);
+    brightness += contribution * (0.34 + 0.94 * turbulence) * illumination;
     if (hasActorProbes) visibleDistance += contribution * distanceAlongRay;
     if (alpha > 0.991) {
       alpha = 1.0;

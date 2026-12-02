@@ -1,5 +1,10 @@
-//! Decode CS2 smoke journals. Wire-format reference:
-//! <https://github.com/DrEAmSs59/CS2-insight-agent/blob/main/backend/app/features/demo_analysis/smoke_voxel_decode.py>
+//! Decode the blocked cells and seeds in CS2 smoke journals. The four-step
+//! reconstruction follows the shape measured by PureSkill's CSDS telemetry:
+//! <https://docs.pureskill.gg/datascience/adx/cs2/csds/spec/#smoke_voxel---telemetry>
+
+const EDGE: usize = 32;
+const PLANE: usize = EDGE * EDGE;
+const FILL_STEPS: usize = 4;
 
 #[derive(Debug)]
 pub(crate) struct SmokeVoxelFrame {
@@ -30,75 +35,62 @@ fn position(morton: usize) -> [u8; 3] {
     })
 }
 
-fn filled(seeds: &[[u8; 3]], tiles: &[u64; 512]) -> Vec<[u8; 3]> {
-    // Each word stores a column along X. Flood the empty exterior from a
-    // padded, open border. The complement contains the shell and its interior.
-    const INNER: u64 = 0x0001_ffff_fffe;
-    const COLUMN: usize = 34;
-    let mut available = [[INNER; COLUMN]; COLUMN];
-    let mut mark = |[x, y, z]: [u8; 3]| {
-        available[usize::from(z) + 1][usize::from(y) + 1] &= !(1 << (x + 1));
-    };
+fn linear([x, y, z]: [u8; 3]) -> usize {
+    usize::from(x) + usize::from(y) * EDGE + usize::from(z) * PLANE
+}
+
+fn seed_fill(seeds: &[[u8; 3]], tiles: &[Option<u64>; 512]) -> Vec<[u8; 3]> {
+    let mut open = [false; EDGE * PLANE];
+    let within_tile: [usize; 64] = std::array::from_fn(|bit| linear(position(bit)));
+    for (tile, mask) in tiles.iter().enumerate() {
+        let Some(mask) = mask else { continue };
+        let base = linear(position(tile << 6));
+        let mut clear = !mask;
+        while clear != 0 {
+            open[base + within_tile[clear.trailing_zeros() as usize]] = true;
+            clear &= clear - 1;
+        }
+    }
+
+    // Only the observed unblocked cells can be visited. Mark on insertion so
+    // each cell is reached once, at its shortest distance from any dense seed.
+    let mut occupied = Vec::new();
     for seed in seeds {
-        mark(*seed);
-    }
-    for (tile, &mask) in tiles.iter().enumerate() {
-        let mut bits = mask;
-        while bits != 0 {
-            mark(position((tile << 6) | bits.trailing_zeros() as usize));
-            bits &= bits - 1;
+        let cell = linear(*seed);
+        if std::mem::take(&mut open[cell]) {
+            occupied.push(cell);
         }
     }
-    let mut outside = [[0u64; COLUMN]; COLUMN];
-    let mut pending = Vec::new();
-    for z in 1..=32 {
-        for y in 1..=32 {
-            let border = if y == 1 || y == 32 || z == 1 || z == 32 {
-                INNER
-            } else {
-                (1 << 32) | 2
-            };
-            let initial = available[z][y] & border;
-            if initial != 0 {
-                outside[z][y] = initial;
-                pending.push((z, y));
+    let mut frontier = 0;
+    for _ in 0..FILL_STEPS {
+        let end = occupied.len();
+        for index in frontier..end {
+            let cell = occupied[index];
+            let (x, y, z) = (cell % EDGE, (cell / EDGE) % EDGE, cell / PLANE);
+            let neighbors = [
+                (x > 0).then(|| cell - 1),
+                (x + 1 < EDGE).then(|| cell + 1),
+                (y > 0).then(|| cell - EDGE),
+                (y + 1 < EDGE).then(|| cell + EDGE),
+                (z > 0).then(|| cell - PLANE),
+                (z + 1 < EDGE).then(|| cell + PLANE),
+            ];
+            for neighbor in neighbors.into_iter().flatten() {
+                if std::mem::take(&mut open[neighbor]) {
+                    occupied.push(neighbor);
+                }
             }
         }
+        frontier = end;
     }
-    while let Some((z, y)) = pending.pop() {
-        let mut reachable = outside[z][y];
-        loop {
-            let expanded = (reachable | reachable << 1 | reachable >> 1) & available[z][y];
-            if reachable == expanded {
-                break;
-            }
-            reachable = expanded;
-        }
-        outside[z][y] = reachable;
-        for (nz, ny) in [(z - 1, y), (z + 1, y), (z, y - 1), (z, y + 1)] {
-            if !(1..=32).contains(&nz) || !(1..=32).contains(&ny) {
-                continue;
-            }
-            let added = reachable & available[nz][ny] & !outside[nz][ny];
-            if added != 0 {
-                outside[nz][ny] |= added;
-                pending.push((nz, ny));
-            }
-        }
-    }
-    let mut output = Vec::new();
-    for (z, plane) in (0..32).zip(&outside[1..33]) {
-        for (y, &column) in (0..32).zip(&plane[1..33]) {
-            let mut bits = (INNER & !column) >> 1;
-            while bits != 0 {
-                let x = u8::try_from(bits.trailing_zeros())
-                    .expect("occupied voxel lies within the grid");
-                output.push([x, y, z]);
-                bits &= bits - 1;
-            }
-        }
-    }
-    output
+    occupied
+        .into_iter()
+        .map(|cell| {
+            std::array::from_fn(|axis| {
+                u8::try_from((cell >> (5 * axis)) & (EDGE - 1)).expect("voxel index is in the grid")
+            })
+        })
+        .collect()
 }
 
 pub(crate) fn latest_smoke_frame(
@@ -106,7 +98,7 @@ pub(crate) fn latest_smoke_frame(
     previous_sequence: Option<u16>,
 ) -> Result<Option<SmokeVoxelFrame>, &'static str> {
     let mut latest = None;
-    let mut tiles = [0; 512];
+    let mut tiles = [None; 512];
     let mut seeds = Vec::new();
     while !bytes.is_empty() {
         let sequence = word(&mut bytes)?;
@@ -117,7 +109,7 @@ pub(crate) fn latest_smoke_frame(
             0 if payload == [0] => continue,
             2 if latest.is_some() => {}
             3 => {
-                tiles.fill(0);
+                tiles.fill(None);
                 seeds.clear();
                 let count = take(&mut payload, 1)?[0];
                 for seed in take(&mut payload, usize::from(count) * 8)?
@@ -139,7 +131,7 @@ pub(crate) fn latest_smoke_frame(
         for _ in 0..count {
             let tile = usize::from(word(&mut payload)?);
             let mask = take(&mut payload, 8)?.try_into().unwrap();
-            *tiles.get_mut(tile).ok_or("smoke tile outside grid")? = u64::from_le_bytes(mask);
+            *tiles.get_mut(tile).ok_or("smoke tile outside grid")? = Some(u64::from_le_bytes(mask));
         }
         if payload != [0] {
             return Err("unexpected trailing smoke bytes");
@@ -152,7 +144,7 @@ pub(crate) fn latest_smoke_frame(
         .filter(|&sequence| Some(sequence) != previous_sequence)
         .map(|sequence| SmokeVoxelFrame {
             sequence,
-            occupied: filled(&seeds, &tiles),
+            occupied: seed_fill(&seeds, &tiles),
         }))
 }
 
@@ -163,12 +155,15 @@ mod tests {
     #[test]
     fn replaces_morton_tiles_and_skips_heartbeat() {
         let key = [
-            0, 0, 16, 0, 1, 3, 0, 1, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 128, 0,
+            0, 0, 24, 0, 0, 3, 1, 4, 0, 0, 5, 0, 0, 0, 0, 1, 0, 1, 0, 254, 255, 255, 255, 255, 255,
+            255, 255, 0,
         ];
         let heartbeat = [1, 0, 3, 0, 0, 0, 0];
-        let delta = [2, 0, 15, 0, 5, 2, 1, 0, 1, 0, 4, 0, 0, 0, 0, 0, 0, 0, 0];
+        let delta = [
+            2, 0, 15, 0, 5, 2, 1, 0, 1, 0, 252, 255, 255, 255, 255, 255, 255, 255, 0,
+        ];
         let first = latest_smoke_frame(&key, None).unwrap().unwrap();
-        assert_eq!(first.occupied, [[7, 3, 3]]);
+        assert_eq!(first.occupied, [[4, 0, 0]]);
         assert!(
             latest_smoke_frame(&[&key[..], &heartbeat].concat(), Some(first.sequence))
                 .unwrap()
@@ -180,10 +175,27 @@ mod tests {
         )
         .unwrap()
         .unwrap();
-        assert_eq!(last.occupied, [[4, 1, 0]]);
+        assert_eq!(last.occupied, [[4, 0, 0], [5, 0, 0]]);
         assert_eq!(last.sequence, 2);
         assert!(latest_smoke_frame(&delta, None).is_err());
         assert!(latest_smoke_frame(&key[..key.len() - 1], None).is_err());
+    }
+
+    #[test]
+    fn seeds_fill_four_face_steps_through_known_clear_cells() {
+        let mut tiles = [None; 512];
+        // Clear local x=0..3 at y=z=0. Their Morton bits are 0, 1, 8, 9.
+        let corridor = !0x303_u64;
+        tiles[0] = Some(corridor);
+        assert_eq!(seed_fill(&[[0, 0, 0]], &tiles).len(), 4);
+        tiles[1] = Some(corridor);
+        assert_eq!(
+            seed_fill(&[[0, 0, 0]], &tiles),
+            [[0, 0, 0], [1, 0, 0], [2, 0, 0], [3, 0, 0], [4, 0, 0]]
+        );
+        tiles[0] = Some(corridor | (1 << 8));
+        assert_eq!(seed_fill(&[[0, 0, 0]], &tiles), [[0, 0, 0], [1, 0, 0]]);
+        assert!(seed_fill(&[[2, 0, 0], [8, 0, 0]], &tiles).is_empty());
     }
 
     /// Independent source2-demo 0.5.10 capture of the Cologne Mirage final at tick
@@ -199,6 +211,8 @@ mod tests {
         use demoparser::second_pass::{
             parser_settings::create_huffman_lookup_table, variants::VarVec,
         };
+        use sha2::{Digest, Sha256};
+
         let directory =
             std::path::PathBuf::from(std::env::var_os("VIBE_CS_REAL_DEMO_DIR").unwrap());
         let demo = std::fs::read(directory.join("furia-vs-falcons-m1-mirage.dem")).unwrap();
@@ -233,29 +247,48 @@ mod tests {
         };
         let journal = journals.iter().find(|bytes| bytes.len() == 1806).unwrap();
         let bytes: Vec<_> = journal.iter().map(|&b| u8::try_from(b).unwrap()).collect();
+        assert_eq!(
+            hex::encode(Sha256::digest(&bytes)),
+            "029499ff6bcb022caa8534e72de199f9300728a06a34452926318e4f17c07dce"
+        );
+        let verify = |frame: SmokeVoxelFrame, sequence, count, expected| {
+            assert_eq!((frame.sequence, frame.occupied.len()), (sequence, count));
+            let mut cells: Vec<_> = frame
+                .occupied
+                .into_iter()
+                .map(|cell| u16::try_from(linear(cell)).unwrap())
+                .collect();
+            cells.sort_unstable();
+            let encoded: Vec<_> = cells.into_iter().flat_map(u16::to_le_bytes).collect();
+            assert_eq!(hex::encode(Sha256::digest(encoded)), expected);
+        };
         let keyframe_end = 4 + usize::from(u16::from_le_bytes([bytes[2], bytes[3]]));
         let first = latest_smoke_frame(&bytes[..keyframe_end], None)
             .unwrap()
             .unwrap();
-        assert_eq!((first.sequence, first.occupied.len()), (0, 616));
-        let latest = latest_smoke_frame(&bytes, Some(first.sequence))
-            .unwrap()
-            .unwrap();
-        assert_eq!((latest.sequence, latest.occupied.len()), (65, 1191));
+        verify(
+            first,
+            0,
+            724,
+            "17aaf1dcee16c33dd98d9c381b18a3f24e1bce56e76e8026152fd36e16437fbe",
+        );
+        let latest = latest_smoke_frame(&bytes, Some(0)).unwrap().unwrap();
+        verify(
+            latest,
+            65,
+            747,
+            "5817b79223ead8a85654c44fc04ee4304f3504cf8b7d4b450db1db6f2b08200a",
+        );
     }
 
     #[test]
-    fn closes_only_enclosed_volume() {
-        let mut shell = vec![
-            [15, 16, 16],
-            [17, 16, 16],
-            [16, 15, 16],
-            [16, 17, 16],
-            [16, 16, 15],
-            [16, 16, 17],
+    fn a_zero_density_seed_preserves_known_empty_geometry() {
+        let key = [
+            0, 0, 24, 0, 0, 3, 1, 4, 0, 0, 0, 0, 0, 0, 0, 1, 0, 1, 0, 254, 255, 255, 255, 255, 255,
+            255, 255, 0,
         ];
-        assert_eq!(filled(&shell, &[0; 512]).len(), 7);
-        shell.pop();
-        assert_eq!(filled(&shell, &[0; 512]).len(), 5);
+        let frame = latest_smoke_frame(&key, None).unwrap().unwrap();
+        assert_eq!(frame.sequence, 0);
+        assert!(frame.occupied.is_empty());
     }
 }

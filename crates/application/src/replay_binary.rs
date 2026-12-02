@@ -1,4 +1,4 @@
-//! ARPL v5, the only whole-replay wire: shared identities/strings, a palette of
+//! ARPL v6, the only whole-replay wire: shared identities/strings, a palette of
 //! player looks (side, character, active weapon item and paint) and a bounded
 //! zlib payload. Coordinates use 1/16-unit deltas; angles use 1/128 degree;
 //! the crouch amount uses 1/255 steps. Inferno flames are deltas chained from
@@ -432,7 +432,7 @@ pub(crate) fn encode_binary_replay(payload: &ReplayPayload) -> ApiResult<Vec<u8>
             writer.u16(strings.optional_index(bomb.carrier_id.as_deref()))?;
         }
     }
-    let mut header = b"ARPL\x05\0\x01\0".to_vec();
+    let mut header = b"ARPL\x06\0\x01\0".to_vec();
     header.extend_from_slice(
         &u32::try_from(writer.bytes.len())
             .map_err(|_| invalid("replay payload overflow"))?
@@ -626,9 +626,9 @@ mod tests {
     }
 
     #[test]
-    fn v5_contains_one_versioned_compressed_envelope() {
+    fn v6_contains_one_versioned_compressed_envelope() {
         let bytes = encode_binary_replay(&fixture()).unwrap();
-        assert_eq!(&bytes[..8], b"ARPL\x05\0\x01\0");
+        assert_eq!(&bytes[..8], b"ARPL\x06\0\x01\0");
         let expected = u32::from_le_bytes(bytes[8..12].try_into().unwrap()) as usize;
         let payload = {
             let mut out = Vec::with_capacity(expected + 1);
@@ -709,7 +709,7 @@ mod tests {
 
     #[test]
     #[ignore = "explicit cross-language fixture regeneration"]
-    fn export_v5_browser_fixture() {
+    fn export_v6_browser_fixture() {
         std::fs::write(
             std::env::var("VIBE_ARPL_FIXTURE").unwrap(),
             encode_binary_replay(&fixture()).unwrap(),
@@ -719,7 +719,7 @@ mod tests {
 
     #[test]
     #[ignore = "requires a real dense replay JSON and an output location"]
-    fn export_real_v5_for_browser() {
+    fn export_real_v6_for_browser() {
         let replay: ReplayArtifact = serde_json::from_slice(
             &std::fs::read(std::env::var("VIBE_DENSE_REPLAY_JSON").unwrap()).unwrap(),
         )
@@ -737,7 +737,7 @@ mod tests {
                 })
         );
         let bytes = encode_binary_replay(&payload(replay)).unwrap();
-        eprintln!("real replay: ARPL v5={} bytes", bytes.len());
+        eprintln!("real replay: ARPL v6={} bytes", bytes.len());
         std::fs::write(std::env::var("VIBE_DENSE_REPLAY_BINARY").unwrap(), bytes).unwrap();
     }
 }

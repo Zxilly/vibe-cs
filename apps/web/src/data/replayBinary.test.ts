@@ -6,7 +6,7 @@ import { describe, expect, it } from 'vitest';
 import { crc32 } from './compressedBinary';
 import { decodeReplayBinary } from './replayBinary';
 
-const fixture = (): ArrayBuffer => Uint8Array.from(readFileSync(new URL('./test/fixtures/replay-v5.bin', import.meta.url))).buffer;
+const fixture = (): ArrayBuffer => Uint8Array.from(readFileSync(new URL('./test/fixtures/replay-v6.bin', import.meta.url))).buffer;
 
 function rewrite(mutate: (payload: Uint8Array) => void): ArrayBuffer {
   const bytes = new Uint8Array(fixture());
@@ -38,7 +38,7 @@ function lookPaletteOffset(payload: Uint8Array): number {
   return offset + 2 + u16At(payload, offset) * 5;
 }
 
-describe('ARPL v5 replay', () => {
+describe('ARPL v6 replay', () => {
   it('shares immutable input combinations without sharing mutable player poses', async () => {
     const replay = await decodeReplayBinary(fixture());
     const first = replay.frames[0]!.players[0]!;
@@ -128,7 +128,7 @@ describe('ARPL v5 replay', () => {
   it('rejects old versions and every truncated prefix instead of returning a partial replay', async () => {
     const bytes = fixture();
     for (let length = 0; length < bytes.byteLength; length += 1) await expect(decodeReplayBinary(bytes.slice(0, length))).rejects.toThrow();
-    const old = fixture(); new DataView(old).setUint16(4, 4, true);
+    const old = fixture(); new DataView(old).setUint16(4, 5, true);
     await expect(decodeReplayBinary(old)).rejects.toThrow();
     const extra = new Uint8Array(bytes.byteLength + 1); extra.set(new Uint8Array(bytes));
     await expect(decodeReplayBinary(extra.buffer)).rejects.toThrow();
@@ -143,8 +143,8 @@ describe('ARPL v5 replay', () => {
     await expect(decodeReplayBinary(badTable)).rejects.toThrow();
   });
 
-  it.runIf(process.env.VIBE_REPLAY_V5_BIN !== undefined)('decodes the real dense demo and keeps all measured records', async () => {
-    const bytes = Uint8Array.from(readFileSync(process.env.VIBE_REPLAY_V5_BIN!));
+  it.runIf(process.env.VIBE_REPLAY_V6_BIN !== undefined)('decodes the real dense demo and keeps all measured records', async () => {
+    const bytes = Uint8Array.from(readFileSync(process.env.VIBE_REPLAY_V6_BIN!));
     const replay = await decodeReplayBinary(bytes.buffer);
     expect(replay.frames.length).toBeGreaterThan(10_000);
     expect(replay.frames.reduce((total, frame) => total + frame.players.length, 0)).toBeGreaterThan(100_000);

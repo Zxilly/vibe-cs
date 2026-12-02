@@ -1,5 +1,5 @@
 import {
-  BackSide, BoxGeometry, Data3DTexture, GLSL3, LinearFilter, Mesh, RedFormat,
+  BackSide, BoxGeometry, Data3DTexture, GLSL3, LinearFilter, Mesh, RedFormat, RepeatWrapping,
   ShaderMaterial, Sphere, UnsignedByteType, Vector2, Vector3, type DepthTexture, type IUniform,
 } from 'three';
 
@@ -8,8 +8,73 @@ import { TONEMAP } from './mapSceneShaders';
 import type { Point3 } from './sceneMath';
 
 const EDGE = 32;
-const CELL = 12;
+const CELL = 20;
 const HALF = EDGE * CELL / 2;
+const TARGET_STEP = 6;
+const MAX_STEPS = Math.ceil(Math.sqrt(3) * EDGE * CELL / TARGET_STEP) + 1;
+const NOISE_CELLS = 8;
+const NOISE_EDGE = 32;
+// The demo supplies occupancy. These scales fit the reconstructed density
+// and probe lighting to the reference cloud across the Mirage archway.
+const DENSITY_SCALE = 0.35;
+const SCATTERING_SCALE = 1.18;
+
+let noiseTable: Uint8Array<ArrayBuffer> | undefined;
+
+/** A periodic table of squared distances to the nearest jittered cell site. */
+function cellularNoise(): Uint8Array<ArrayBuffer> {
+  const wrap = (index: number) => index & (NOISE_CELLS - 1);
+  const fraction = (value: number) => value - Math.floor(value);
+  const sites = Array.from({ length: NOISE_CELLS ** 3 }, (_, index): Point3 => {
+    let x = fraction((index % NOISE_CELLS) * 0.1031);
+    let y = fraction((Math.floor(index / NOISE_CELLS) % NOISE_CELLS) * 0.11369);
+    let z = fraction(Math.floor(index / (NOISE_CELLS ** 2)) * 0.13787);
+    const offset = x * (y + 19.19) + y * (x + 19.19) + z * (z + 19.19);
+    x += offset;
+    y += offset;
+    z += offset;
+    return [fraction((x + y) * z), fraction((x + z) * y), fraction((y + z) * x)];
+  });
+  const data = new Uint8Array(NOISE_EDGE ** 3);
+  const centre = (index: number) => (index + 0.5) * NOISE_CELLS / NOISE_EDGE;
+  for (let z = 0; z < NOISE_EDGE; z += 1) {
+    const pz = centre(z);
+    const bz = Math.floor(pz);
+    for (let y = 0; y < NOISE_EDGE; y += 1) {
+      const py = centre(y);
+      const by = Math.floor(py);
+      for (let x = 0; x < NOISE_EDGE; x += 1) {
+        const px = centre(x);
+        const bx = Math.floor(px);
+        let nearest = 1;
+        for (let nz = bz - 1; nz <= bz + 1; nz += 1) {
+          for (let ny = by - 1; ny <= by + 1; ny += 1) {
+            for (let nx = bx - 1; nx <= bx + 1; nx += 1) {
+              const [sx, sy, sz] = sites[wrap(nx) + NOISE_CELLS * (wrap(ny) + NOISE_CELLS * wrap(nz))]!;
+              const dx = nx + sx - px;
+              const dy = ny + sy - py;
+              const dz = nz + sz - pz;
+              nearest = Math.min(nearest, dx * dx + dy * dy + dz * dz);
+            }
+          }
+        }
+        data[x + NOISE_EDGE * (y + NOISE_EDGE * z)] = Math.round(nearest * 255);
+      }
+    }
+  }
+  return data;
+}
+
+/** One table per renderer, shared by every cloud it draws. */
+export function createSmokeNoise(): Data3DTexture {
+  const noise = new Data3DTexture(noiseTable ??= cellularNoise(), NOISE_EDGE, NOISE_EDGE, NOISE_EDGE);
+  noise.format = RedFormat;
+  noise.type = UnsignedByteType;
+  noise.magFilter = noise.minFilter = LinearFilter;
+  noise.wrapS = noise.wrapT = noise.wrapR = RepeatWrapping;
+  noise.needsUpdate = true;
+  return noise;
+}
 
 const DEFAULT_VOLUME_TINT: Point3 = [0.79, 0.75, 0.68];
 const NO_TINT: Point3 = [1, 1, 1];
@@ -55,10 +120,12 @@ precision highp sampler3D;
 #include <packing>
 ${TONEMAP}${MAP_ACTOR_PROBES}
 uniform sampler3D voxels;
+uniform sampler3D smokeNoise;
 uniform sampler2D sceneDepth;
 uniform bool hasSceneDepth;
 uniform vec2 depthRange;
 uniform float opacity;
+uniform float smokeAge;
 uniform vec3 smokeTint;
 uniform vec3 smokeDye;
 uniform vec3 sunDirection;
@@ -71,50 +138,64 @@ in vec4 clipPosition;
 out vec4 outputColor;
 #define gl_FragColor outputColor
 
+// The installed smoke shader mixes coarse and fine advected cellular noise.
+float turbulenceAt(vec3 world) {
+  vec3 coarse = world * 0.023 - vec3(0.0, 0.0, smokeAge * 0.115);
+  vec3 fine = world * 0.06 - vec3(0.0, 0.0, smokeAge * 0.48);
+  float low = texture(smokeNoise, coarse / ${NOISE_CELLS.toFixed(1)}).r;
+  float high = texture(smokeNoise, fine / ${NOISE_CELLS.toFixed(1)}).r;
+  return 1.0 - (0.60 * low + 0.28 * high);
+}
+
 void main() {
   vec3 origin = cameraPosition - centre;
   vec3 ray = normalize(point - cameraPosition);
   vec3 inverse = sign(ray + 1e-8) / max(abs(ray), vec3(1e-8));
-  vec3 a = (-${HALF.toFixed(1)} - origin) * inverse;
-  vec3 b = ( ${HALF.toFixed(1)} - origin) * inverse;
+  vec3 a = (occupiedMin - origin) * inverse;
+  vec3 b = (occupiedMax - origin) * inverse;
   vec3 front = min(a, b);
   vec3 back = max(a, b);
   float alongZ = -(viewMatrix * vec4(ray, 0.0)).z;
-  float first = max(max(max(front.x, front.y), front.z), depthRange.x / alongZ);
+  float first = max(max(max(max(front.x, front.y), front.z), 0.0) + 6.0, depthRange.x / alongZ);
   float last = min(min(back.x, back.y), back.z);
   if (hasSceneDepth) {
     vec2 screen = clipPosition.xy / clipPosition.w * 0.5 + 0.5;
     float depth = texture(sceneDepth, screen).r;
-    last = min(last, -perspectiveDepthToViewZ(depth, depthRange.x, depthRange.y) / alongZ);
+    last = min(last, -perspectiveDepthToViewZ(depth, depthRange.x, depthRange.y) / alongZ - 2.0);
   }
   if (last <= first) discard;
-  float stepSize = ${String(CELL / 2)}.0;
-  vec3 occupiedA = (occupiedMin - origin) * inverse;
-  vec3 occupiedB = (occupiedMax - origin) * inverse;
-  vec3 occupiedFront = min(occupiedA, occupiedB);
-  vec3 occupiedBack = max(occupiedA, occupiedB);
-  float occupiedFirst = max(max(occupiedFront.x, occupiedFront.y), occupiedFront.z);
-  float occupiedLast = min(min(occupiedBack.x, occupiedBack.y), occupiedBack.z);
-  float stop = min(last, occupiedLast);
-  // Skip empty texels without shifting the original sample lattice or scene-depth fade.
-  float skip = max(0.0, ceil((occupiedFirst - first) / stepSize - 0.5));
+  float steps = ceil((last - first) / ${TARGET_STEP.toFixed(1)});
+  float stepSize = (last - first) / steps;
   float alpha = 0.0;
   float brightness = 0.0;
   float visibleDistance = 0.0;
-  for (int step = 0; step < 112; ++step) {
-    float distanceAlongRay = first + (float(step) + skip + 0.5) * stepSize;
-    if (distanceAlongRay >= stop || alpha > 0.985) break;
+  for (int step = 0; step < ${MAX_STEPS}; ++step) {
+    if (float(step) >= steps) break;
+    float distanceAlongRay = first + (float(step) + 0.5) * stepSize;
     vec3 p = origin + ray * distanceAlongRay;
     // The network grid is Source XYZ. Three uses X, Z, -Y.
     vec3 uvw = vec3(p.x, -p.z, p.y) / ${String(EDGE * CELL)}.0 + 0.5;
     float cell = texture(voxels, uvw).r;
-    float rim = smoothstep(0.0, 16.0, last - distanceAlongRay);
-    float contribution = (1.0 - alpha) * cell * rim * 0.29 * opacity;
+    if (cell <= 0.0) continue;
+    vec3 world = centre + p;
+    float turbulence = turbulenceAt(vec3(world.x, -world.z, world.y));
+    float wave = max(0.5, (abs(sin(uvw.x * 18.84 + smokeAge * 0.7))
+      + abs(cos(uvw.y * 31.4 + smokeAge * 0.5))) * 0.5);
+    float density = cell * ${DENSITY_SCALE} * wave;
+    density = clamp(density * (2.0 - clamp(distanceAlongRay * 0.1, 0.0, 1.0)), 0.0, 1.0);
+    float coverage = smoothstep(0.0, 0.2, clamp(2.0 * density - 1.0 + turbulence, 0.0, 1.0));
+    // Normalize the transmittance to the native four-unit integration step.
+    float extinction = 1.0 - pow(1.0 - coverage, stepSize * 0.25);
+    float contribution = (1.0 - alpha) * extinction * opacity;
     alpha += contribution;
-    brightness += contribution * (0.31 + uvw.z * 0.29);
+    brightness += contribution * turbulence * ${SCATTERING_SCALE};
     if (hasActorProbes) visibleDistance += contribution * distanceAlongRay;
+    if (alpha > 0.991) {
+      alpha = 1.0;
+      break;
+    }
   }
-  if (alpha < 0.004) discard;
+  if (alpha < 0.00001) discard;
   vec3 colour = (brightness / alpha) * smokeTint;
   if (hasActorProbes) {
     // The native smoke lighting atlas varies through the cloud. One map
@@ -143,6 +224,7 @@ export class SmokeVolume {
     hasSceneDepth: { value: false },
     depthRange: { value: new Vector2(2, 50_000) },
     opacity: { value: 1 },
+    smokeAge: { value: 0 },
     smokeTint: { value: new Vector3(...DEFAULT_VOLUME_TINT) },
     smokeDye: { value: new Vector3(...DEFAULT_VOLUME_TINT) },
     occupiedMin: { value: new Vector3() },
@@ -157,10 +239,11 @@ export class SmokeVolume {
   constructor(
     { toneCurve, toneRange, sunDirection, sunColor }: SceneLightUniforms,
     { actorProbes, probeOrigin, probeInvSize, probeHalfTexel, hasActorProbes }: MapActorProbeUniforms,
+    noise: Data3DTexture,
   ) {
     this.material = new ShaderMaterial({ vertexShader, fragmentShader,
       uniforms: { toneCurve, toneRange, sunDirection, sunColor, actorProbes, probeOrigin, probeInvSize,
-        probeHalfTexel, hasActorProbes, ...this.uniform },
+        probeHalfTexel, hasActorProbes, smokeNoise: { value: noise }, ...this.uniform },
       glslVersion: GLSL3, side: BackSide, transparent: true, depthWrite: false, depthTest: false });
     this.mesh = new Mesh(this.geometry, this.material);
     this.texture.format = RedFormat;
@@ -171,8 +254,9 @@ export class SmokeVolume {
     this.mesh.renderOrder = 31;
   }
 
-  set(runs: readonly (readonly [number, number])[], opacity: number, color?: Point3): void {
+  set(runs: readonly (readonly [number, number])[], opacity: number, age: number, color?: Point3): void {
     this.uniform.opacity.value = opacity;
+    this.uniform.smokeAge.value = age;
     if (color !== this.previousColor) {
       this.previousColor = color;
       this.uniform.smokeTint.value.fromArray(color === undefined ? DEFAULT_VOLUME_TINT : smokeTint(color));

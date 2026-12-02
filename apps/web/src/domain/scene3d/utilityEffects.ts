@@ -10,7 +10,7 @@
  * update here. Puffs soften against the opaque scene depth.
  */
 import {
-  CustomBlending, DataTexture, DoubleSide, Frustum, Group, InstancedBufferAttribute, InstancedBufferGeometry,
+  CustomBlending, type Data3DTexture, DataTexture, DoubleSide, Frustum, Group, InstancedBufferAttribute, InstancedBufferGeometry,
   type Camera, type DepthTexture, LinearMipmapLinearFilter, Matrix4, Mesh, type Object3D, OneFactor, OneMinusSrcAlphaFactor, PlaneGeometry, RepeatWrapping, ShaderMaterial, Sphere, Vector2, Vector3, Vector4,
 } from 'three';
 
@@ -20,7 +20,7 @@ import { mapActorProbeUniforms } from './mapActorProbes';
 import { tonemapCurve } from './mapSceneMath';
 import { GLOW_FRAGMENT, GLOW_VERTEX, PUFF_FRAGMENT, PUFF_VERTEX, SPRITE_PULL } from './utilityEffectShaders';
 import { type Point3, sourcePoint } from './sceneMath';
-import { SmokeVolume, smokeTint } from './smokeVolume';
+import { SmokeVolume, createSmokeNoise, smokeTint } from './smokeVolume';
 
 /* ── shared numbers ───────────────────────────────────────────────────── */
 
@@ -500,6 +500,7 @@ export class UtilityEffects {
   private readonly effects = new Map<string, EffectVisual>();
   private readonly flying = new Map<string, FlyingVisual>();
   private readonly volumes = new Map<string, SmokeVolume>();
+  private smokeNoise: Data3DTexture | undefined;
   private readonly view = new Frustum();
   private readonly viewProjection = new Matrix4();
   private readonly axis = new Vector3();
@@ -562,13 +563,14 @@ export class UtilityEffects {
         liveVolumes.add(projectile.id);
         let volume = this.volumes.get(projectile.id);
         if (volume === undefined) {
-          volume = new SmokeVolume(this.lighting, this.smokeProbes);
+          const noise = this.smokeNoise ??= createSmokeNoise();
+          volume = new SmokeVolume(this.lighting, this.smokeProbes, noise);
           this.volumes.set(projectile.id, volume);
           this.root.add(volume.mesh);
         }
         const { age, life } = ageOf(projectile, tick, tickRate);
         volume.mesh.position.fromArray(sourcePoint(projectile.position));
-        volume.set(projectile.smoke_voxels, 1 - smoothstep(Math.max(0, life - 2), life, age), projectile.smoke_color);
+        volume.set(projectile.smoke_voxels, 1 - smoothstep(Math.max(0, life - 2), life, age), age, projectile.smoke_color);
       } else {
         liveEffects.add(projectile.id);
         this.updateEffect(projectile, tick, tickRate);
@@ -655,6 +657,7 @@ export class UtilityEffects {
     this.effects.clear();
     for (const volume of this.volumes.values()) volume.dispose();
     this.volumes.clear();
+    this.smokeNoise?.dispose();
     this.puffMaterial.dispose(); this.glowMaterial.dispose(); this.noise.dispose();
   }
 }

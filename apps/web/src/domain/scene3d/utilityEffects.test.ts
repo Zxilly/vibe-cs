@@ -193,6 +193,31 @@ describe('effect objects', () => {
     figures.dispose();
   });
 
+  it('places 20-unit smoke cells around the detonation and shares the advected noise', () => {
+    const effects = new UtilityEffects(() => new Object3D());
+    const smoke = record({ position: [100.125, 200.25, 30.0625], smoke_voxels: [[16 + 16 * 32 + 16 * 1_024, 2]] });
+    const other = { ...smoke, id: 'effect:smoke:8' };
+    effects.update([smoke, other], at(4), RATE);
+    const [first, second] = effects.root.children as Mesh<InstancedBufferGeometry, ShaderMaterial>[];
+    const { occupiedMin, occupiedMax, smokeAge, smokeNoise, voxels } = first!.material.uniforms;
+    expect(first!.position.toArray()).toEqual([100.125, 30.0625, -200.25]);
+    // Cells (16, 16, 16) and (17, 16, 16) are centered at Source offsets
+    // (10, 10, 10) and (30, 10, 10). Include half a voxel for filtering.
+    expect(occupiedMin!.value.toArray()).toEqual([-10, -10, -30]);
+    expect(occupiedMax!.value.toArray()).toEqual([50, 30, 10]);
+    expect(smokeAge!.value).toBe(4);
+    expect(smokeNoise!.value).toBe(second!.material.uniforms.smokeNoise!.value);
+    expect(smokeNoise!.value.image.data.length).toBe(32 ** 3);
+
+    const voxelVersion = voxels!.value.version;
+    const noiseVersion = smokeNoise!.value.version;
+    effects.update([smoke, other], at(5), RATE);
+    expect(smokeAge!.value).toBe(5);
+    expect(voxels!.value.version).toBe(voxelVersion);
+    expect(smokeNoise!.value.version).toBe(noiseVersion);
+    effects.dispose();
+  });
+
   it('colors puff fallback from recorded smoke and leaves absent colors neutral', () => {
     const effects = new UtilityEffects(() => new Object3D());
     effects.update([record({ smoke_color: [75, 127, 155] })], at(4), RATE);

@@ -8,6 +8,7 @@ import { readUtilitySprites, type UtilitySpriteAtlas } from '../../data/utilityS
 import type { ReplayProjectileRecord } from '../../shared/desktop/dto';
 import { molotovSiteBirths } from './groundFireLayout';
 import { fireGlows, flamePositions, groundFireSheets } from './groundFireSprites';
+import { incendiaryHeading } from './incendiaryFlames';
 import { flameSeed, generator, seedOf } from './utilityParticles';
 import { PlayerFigures } from './playerFigures';
 import { SMOKE_EDGE, SmokeRiseCache } from './smokeGrid';
@@ -36,14 +37,21 @@ describe('utility looks', () => {
 
 describe('installed utility sprites', () => {
   const snapshot = { count: 1, positions: Float32Array.of(0, 0, 0), normals: Float32Array.of(1, 0, 0), radii: Float32Array.of(1) };
+  const spriteTexture = { encoding: 'bc3', mips: [{ width: 4, height: 4, data: new Uint8Array(16) }] } as const;
+  const spriteSheet = { texture: spriteTexture,
+    sequences: [{ id: 0, clamp: false, totalTime: 1, frames: [{ duration: 1, cropped: [0, 0, 1, 1], uncropped: [0, 0, 1, 1] }] }] } as const;
   const atlas: UtilitySpriteAtlas = {
     smokeDither: null,
     smokeNoise: { edge: 1, data: Uint8Array.of(19, 38) },
-    incendiaryGas: { texture: { encoding: 'bc3', mips: [{ width: 4, height: 4, data: new Uint8Array(16) }] },
-      sequences: [{ id: 0, clamp: false, totalTime: 1, frames: [{ duration: 1, cropped: [0, 0, 1, 1], uncropped: [0, 0, 1, 1] }] }] },
+    incendiaryGas: spriteSheet,
+    ctIgnitionBurst: spriteSheet,
     fireEdge: snapshot, fireFiller: { ...snapshot, opacity: Float32Array.of(1), scratch: Float32Array.of(10) },
     texture: { encoding: 'bc3', mips: [{ width: 4, height: 4, data: new Uint8Array(16) }] },
     heFlare: { encoding: 'bc3', mips: [{ width: 4, height: 4, data: new Uint8Array(16) }] },
+    heLens: spriteTexture,
+    heFireballSmoke: spriteSheet,
+    heFireballHeat: spriteSheet,
+    heFireballFlame: spriteSheet,
     molotovCenter: { texture: { encoding: 'bc3', mips: [{ width: 4, height: 4, data: new Uint8Array(16) }] },
       sequences: [{ id: 0, clamp: false, totalTime: 1, frames: [{ duration: 1, cropped: [0, 0, 1, 1], uncropped: [0, 0, 1, 1] }] }] },
     molotovOutline: { texture: { encoding: 'bc3', mips: [{ width: 4, height: 4, data: new Uint8Array(16) }] },
@@ -57,6 +65,48 @@ describe('installed utility sprites', () => {
       })),
     })),
   };
+
+  it('emits six incendiary ignition cards from the start tick and shares their atlas with effects bloom', () => {
+    const effects = new UtilityEffects(() => new Object3D());
+    effects.setUtilitySprites(atlas);
+    const fire = record({ kind: 'incendiary', start_tick: 82_187, end_tick: 82_635 });
+    const sheets = groundFireSheets(atlas, true);
+    const burst = (tick: number) => fireGlows(fire, tick, RATE, sheets).filter(({ kind }) => kind === 'ctIgnitionBurst');
+    expect(burst(82_186)).toEqual([]);
+    const start = burst(82_187);
+    expect(start).toHaveLength(6);
+    const early = burst(82_230);
+    expect(early).toHaveLength(6);
+    expect(early.every(({ position, width }, i) => position[2] > fire.position[2] && width > start[i]!.width)).toBe(true);
+    const fading = burst(82_270);
+    expect(fading).toHaveLength(6);
+    expect(fading.every(({ intensity }) => intensity > 0 && intensity < early[0]!.intensity)).toBe(true);
+    expect(burst(82_293)).toEqual([]);
+    expect(burst(82_300)).toEqual([]);
+    expect(burst(82_460)).toEqual([]);
+    expect(burst(82_230)).toEqual(early);
+    expect(fireGlows({ ...fire, kind: 'molotov' }, 82_230, RATE, sheets).some(({ kind }) => kind === 'ctIgnitionBurst')).toBe(false);
+
+    effects.update([fire], 82_230, RATE);
+    const mesh = meshes(effects).find((item) => item.geometry.hasAttribute('fireCropped'))!;
+    const material = mesh.material as ShaderMaterial;
+    const bloom = effects.bloomScene.children[0] as Mesh<InstancedBufferGeometry, ShaderMaterial>;
+    expect(bloom.geometry).toBe(mesh.geometry);
+    expect(bloom.material.uniforms.ignitionAtlas).toBe(material.uniforms.ignitionAtlas);
+    expect(material.uniforms.ignitionAtlas!.value.mipmaps[0].data).toBe(atlas.ctIgnitionBurst.texture.mips[0]!.data);
+    const shape = mesh.geometry.getAttribute('glowShape');
+    expect(Array.from({ length: mesh.geometry.instanceCount }, (_, index) => shape.getZ(index)).filter((kind) => kind === 0.375)).toHaveLength(6);
+    effects.dispose();
+  });
+
+  it('uses the same thrower’s last flight sample for the incendiary heading', () => {
+    const fire = record({ kind: 'incendiary', owner_id: 'thrower', position: [252, -1490, -174] });
+    const flight = { ...fire, phase: 'flying' as const, position: [206, -1455, -150] as [number, number, number] };
+    const wrongOwner = { ...flight, owner_id: 'other', position: fire.position };
+    const prior = { tick: fire.start_tick - 8, projectiles: [wrongOwner, flight], players: [], bomb: null };
+    expect(incendiaryHeading([prior], fire, RATE)).toBeCloseTo(Math.atan2(-35, 46));
+    expect(incendiaryHeading([{ ...prior, tick: fire.start_tick - RATE }], fire, RATE)).toBe(0);
+  });
 
   it.each(['molotov', 'incendiary'] as const)('draws both %s sheets and restores the same trails on seek', (kind) => {
     const effects = new UtilityEffects(() => new Object3D());

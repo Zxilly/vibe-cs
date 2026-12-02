@@ -18,11 +18,11 @@ use crate::{
     vtex::read_vtex_archive_sprite,
 };
 
-pub const UTILITY_SPRITES_REVISION: u32 = 6;
-pub const UTILITY_SPRITES_MAX_BYTES: usize = 16 * 1024 * 1024;
+pub const UTILITY_SPRITES_REVISION: u32 = 7;
+pub const UTILITY_SPRITES_MAX_BYTES: usize = 24 * 1024 * 1024;
 const FORMAT: Format = Format {
     magic: *b"VSPR",
-    version: 5,
+    version: 6,
     limit: UTILITY_SPRITES_MAX_BYTES,
     label: "utility sprites",
     bytes_label: "utility sprite bytes",
@@ -34,6 +34,14 @@ const MOLOTOV_OUTLINE_TEXTURE: &str =
 const INCENDIARY_OUTLINE_TEXTURE: &str =
     "materials/particle/fire_small_sim/fire_small_sim_a_v02.vtex_c";
 const INCENDIARY_GAS_TEXTURE: &str = "materials/particle/fire_gas/fire_gas_batch_a_v2.vtex_c";
+const CT_IGNITION_BURST: &str = "materials/particle/fire_gas/fire_gas_batch_b_top_v2.vtex_c";
+const HE_LENS: &str = "materials/particle/particle_anamorphic_lens.vtex_c";
+const HE_FIREBALL_SMOKE: &str =
+    "materials/particle/explosion_fireballs/smoke/explosion_fireball_01_smoke.vtex_c";
+const HE_FIREBALL_HEAT: &str =
+    "materials/particle/explosion_fireballs/heat/explosion_fireball_01_heat.vtex_c";
+const HE_FIREBALL_FLAME: &str =
+    "materials/particle/explosion_fireballs/flame/explosion_fireball_01_flame.vtex_c";
 const SMOKE_NOISE: &str = "materials/dev/noise/worley_perlin_z0000_tga_37c9ebc1.vtex_c";
 const SMOKE_NOISE_EDGE: u16 = 128;
 const SMOKE_DITHER: &str = "textures/dev/blue_noise_256.vtex_c";
@@ -59,6 +67,11 @@ struct Manifest {
     fire_filler: Snapshot,
     smoke_noise: NoiseImage,
     incendiary_gas: SpriteSheet,
+    ct_ignition_burst: SpriteSheet,
+    he_lens: Texture,
+    he_fireball_smoke: SpriteSheet,
+    he_fireball_heat: SpriteSheet,
+    he_fireball_flame: SpriteSheet,
     #[serde(deserialize_with = "Option::deserialize")]
     smoke_dither: Option<NoiseImage>,
 }
@@ -140,6 +153,18 @@ pub fn build_utility_sprites(store: &Cs2AssetStore) -> Result<Vec<u8>> {
             .flat_map(|texel| [texel[0], texel[1]]),
     );
     let incendiary_gas = read_sheet(&package, INCENDIARY_GAS_TEXTURE, ATLAS_EDGE, &mut pixels)?;
+    let ct_ignition_burst =
+        read_sheet(&package, CT_IGNITION_BURST, SQUARE_ATLAS_EDGE, &mut pixels)?;
+    let lens = crate::vtex::decode_vtex_atlas_chain(&package.read(HE_LENS)?, FLARE_EDGE)?;
+    let he_lens = append_sprite(
+        &mut pixels,
+        Encoding::of_vtex(lens.encoding),
+        lens.mips.into_iter().take(1),
+    );
+    let he_fireball_smoke =
+        read_sheet(&package, HE_FIREBALL_SMOKE, SQUARE_ATLAS_EDGE, &mut pixels)?;
+    let he_fireball_heat = read_sheet(&package, HE_FIREBALL_HEAT, FLARE_EDGE, &mut pixels)?;
+    let he_fireball_flame = read_sheet(&package, HE_FIREBALL_FLAME, FLARE_EDGE, &mut pixels)?;
     let smoke_dither = read_smoke_dither(store, &mut pixels)?;
     let manifest = Manifest {
         fire,
@@ -151,6 +176,11 @@ pub fn build_utility_sprites(store: &Cs2AssetStore) -> Result<Vec<u8>> {
         fire_filler,
         smoke_noise,
         incendiary_gas,
+        ct_ignition_burst,
+        he_lens,
+        he_fireball_smoke,
+        he_fireball_heat,
+        he_fireball_flame,
         smoke_dither,
     };
     manifest.check(&pixels)?;
@@ -189,6 +219,7 @@ fn read_sheet(
     let (sheet, mip) = read_vtex_archive_sprite(package, path, max_edge)?;
     let encoding = match mip.format {
         2 => Encoding::Bc3,
+        4 => Encoding::Rgba8,
         19 => Encoding::Bc6h,
         other => return Err(SourceAssetError::UnsupportedCompiledTextureFormat(other)),
     };
@@ -261,6 +292,32 @@ impl Manifest {
         let end = self
             .incendiary_gas
             .check(pixels, end, ATLAS_EDGE, Encoding::Bc3)?;
+        let end = self
+            .ct_ignition_burst
+            .check(pixels, end, SQUARE_ATLAS_EDGE, Encoding::Bc3)?;
+        if !matches!(self.he_lens.encoding, Encoding::Bc3 | Encoding::Rgba8)
+            || self.he_lens.mips.len() != 1
+        {
+            return Err(FORMAT.invalid("expected a single-level BC3 or RGBA8 HE lens"));
+        }
+        let mut end = check_texture(
+            &self.he_lens,
+            pixels,
+            end,
+            FLARE_EDGE,
+            self.he_lens.encoding,
+        )?;
+        for (sheet, max_edge) in [
+            (&self.he_fireball_smoke, SQUARE_ATLAS_EDGE),
+            (&self.he_fireball_heat, FLARE_EDGE),
+            (&self.he_fireball_flame, FLARE_EDGE),
+        ] {
+            let encoding = sheet.texture.encoding;
+            if !matches!(encoding, Encoding::Bc3 | Encoding::Rgba8) {
+                return Err(FORMAT.invalid("expected a BC3 or RGBA8 HE fireball sheet"));
+            }
+            end = sheet.check(pixels, end, max_edge, encoding)?;
+        }
         let end = if let Some(image) = &self.smoke_dither {
             if image.offset != end
                 || !image.edge.is_power_of_two()
@@ -349,7 +406,9 @@ fn check_texture(
     for (i, mip) in mips.iter().enumerate() {
         if !(1..=max_edge).contains(&mip.width)
             || !(1..=max_edge).contains(&mip.height)
-            || (i == 0 && !(mip.width.is_multiple_of(4) && mip.height.is_multiple_of(4)))
+            || (i == 0
+                && *encoding != Encoding::Rgba8
+                && !(mip.width.is_multiple_of(4) && mip.height.is_multiple_of(4)))
             || mip.offset != end
             || mip.length != encoding.level_bytes(mip.width, mip.height)
         {
@@ -527,9 +586,14 @@ mod tests {
                 offset: 144,
             },
             incendiary_gas: sprite(160, Encoding::Bc3),
+            ct_ignition_burst: sprite(176, Encoding::Bc3),
+            he_lens: texture(192, Encoding::Bc3),
+            he_fireball_smoke: sprite(208, Encoding::Bc3),
+            he_fireball_heat: sprite(224, Encoding::Bc3),
+            he_fireball_flame: sprite(240, Encoding::Bc3),
             smoke_dither: Some(NoiseImage {
                 edge: 2,
-                offset: 176,
+                offset: 256,
             }),
             fire: sprite(0, Encoding::Bc3),
             he_flare: texture(16, Encoding::Bc3),
@@ -564,7 +628,7 @@ mod tests {
                 .flat_map(f32::to_le_bytes),
             );
             data.extend(0..16);
-            data.extend([0; 16]);
+            data.extend([0; 96]);
             if m.smoke_dither.is_some() {
                 data.extend([0, 85, 170, 255]);
             }
@@ -619,6 +683,31 @@ mod tests {
         }
         assert_eq!(manifest.smoke_noise.edge, 128);
         assert_eq!(manifest.incendiary_gas.texture.mips[0].width, 2048);
+        assert_eq!(manifest.ct_ignition_burst.texture.mips.len(), 1);
+        assert_eq!(manifest.ct_ignition_burst.texture.mips[0].width, 1024);
+        assert_eq!(manifest.ct_ignition_burst.texture.mips[0].height, 1024);
+        assert!((0..8).all(|id| {
+            manifest
+                .ct_ignition_burst
+                .sequences
+                .iter()
+                .any(|s| s.id == id)
+        }));
+        let lens = &manifest.he_lens;
+        assert_eq!(lens.encoding, Encoding::Bc3);
+        assert_eq!((lens.mips[0].width, lens.mips[0].height), (256, 256));
+        for (sheet, width, height, frames) in [
+            (&manifest.he_fireball_smoke, 1024, 1024, 32),
+            (&manifest.he_fireball_heat, 512, 256, 16),
+            (&manifest.he_fireball_flame, 512, 256, 16),
+        ] {
+            assert_eq!(sheet.texture.encoding, Encoding::Rgba8);
+            assert_eq!(sheet.texture.mips.len(), 1);
+            let mip = &sheet.texture.mips[0];
+            assert_eq!((mip.width, mip.height), (width, height));
+            assert_eq!(sheet.sequences.len(), 5);
+            assert!(sheet.sequences.iter().all(|s| s.frames.len() == frames));
+        }
         assert!((0..8).all(|id| manifest.incendiary_gas.sequences.iter().any(|s| s.id == id)));
         assert_eq!(manifest.fire.texture.mips[0].width, 2048);
         assert_eq!(manifest.fire.texture.mips[0].height, 1024);

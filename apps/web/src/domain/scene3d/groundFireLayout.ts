@@ -29,6 +29,13 @@ interface Layout {
   filler: Anchor[];
 }
 
+interface IgnitionContact {
+  readonly stepStart: number;
+  readonly time: number;
+  readonly from: Point3;
+  readonly point: Point3;
+}
+
 interface TemplatePoint {
   x: number;
   y: number;
@@ -72,6 +79,7 @@ export class GroundFireLayout {
   private readonly patch: Patch;
   private readonly sites = new Map<string, Layout>();
   private readonly contacts = new Map<string, number | null>();
+  private readonly ignitionContacts = new Map<string, IgnitionContact | null>();
   private readonly receiverSites = new Map<string, ReceiverTile[]>();
   private readonly receiverFrames = new Map<string, readonly ReceiverTile[]>();
   private frames = new WeakMap<readonly Point3[], Layout>();
@@ -123,6 +131,7 @@ export class GroundFireLayout {
   setSurface(surface: GroundFireSurface | undefined): void {
     this.sites.clear();
     this.contacts.clear();
+    this.ignitionContacts.clear();
     this.receiverSites.clear();
     this.receiverFrames.clear();
     this.frames = new WeakMap();
@@ -138,6 +147,38 @@ export class GroundFireLayout {
     if (this.contacts.size >= 512) this.contacts.delete(this.contacts.keys().next().value!);
     this.contacts.set(key, floor);
     return floor;
+  }
+
+  ignitionPosition(key: string, duration: number, age: number, positionAt: (seconds: number) => Point3): Point3 {
+    if (!this.surface) return positionAt(age);
+    let contact = this.ignitionContacts.get(key);
+    if (contact === undefined) {
+      contact = null;
+      let from = positionAt(0);
+      // Sample the curved path once per card. Retain the exact traced contact
+      // point so the analytic motion curve cannot round through a wall.
+      const step = 1 / 8;
+      for (let elapsed = 0; elapsed < duration; elapsed += step) {
+        const end = Math.min(duration, elapsed + step);
+        const to = positionAt(end);
+        const fraction = this.surface.trace(from, to);
+        if (fraction !== null) {
+          contact = { stepStart: elapsed, time: elapsed + (end - elapsed) * fraction, from,
+            point: [from[0] + (to[0] - from[0]) * fraction, from[1] + (to[1] - from[1]) * fraction,
+              from[2] + (to[2] - from[2]) * fraction] };
+          break;
+        }
+        from = to;
+      }
+      if (this.ignitionContacts.size >= 384) this.ignitionContacts.delete(this.ignitionContacts.keys().next().value!);
+      this.ignitionContacts.set(key, contact);
+    }
+    if (!contact || age < contact.stepStart) return positionAt(age);
+    if (age >= contact.time) return contact.point;
+    const { from, point } = contact;
+    const t = (age - contact.stepStart) / (contact.time - contact.stepStart);
+    return [from[0] + (point[0] - from[0]) * t, from[1] + (point[1] - from[1]) * t,
+      from[2] + (point[2] - from[2]) * t];
   }
 
   at(flames: readonly Point3[]): Layout {

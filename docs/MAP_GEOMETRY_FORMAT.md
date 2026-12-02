@@ -164,7 +164,11 @@ These are internal application-dispatcher routes, carried through Tauri IPC:
 - `GET /api/source-assets/utility-sprites` returns the installed main fire, Molotov center and
   both grenade outline animation atlases, the HE flare texture and the two fire
   particle snapshots, the CT gas flame sequences, and the sampled RG channels of the 128³ smoke noise.
-  VSPR v5 also stores the red channel of the engine’s 256² screen-space blue noise in `smokeDither`.
+  VSPR v6 also stores the red channel of the engine’s 256² screen-space blue noise in `smokeDither`.
+  Its utility manifest includes the cropped BC3 `ctIgnitionBurst` sheet and single-level `heLens` texture.
+  `heFireballSmoke`, `heFireballHeat`, and `heFireballFlame` retain their normalized frame rectangles.
+  The extractor decodes the installed BC7 smoke and BC1 heat and flame to bounded RGBA8 levels.
+  The container cap is 24 MiB.
   Opening only the CS2 content folder leaves this field null. The response is limited to 16 MiB.
   `fireEdge` and `fireFiller` have a particle count and offsets to packed
   float32 arrays for positions, normals and radii in Source coordinates.

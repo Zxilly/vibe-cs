@@ -21,6 +21,7 @@ import { FireBloomSmoke } from './fireBloomSmoke';
 import { molotovSiteBirths } from './groundFireLayout';
 import { GroundFireSurface } from './groundFireSurface';
 import { fireGlows, type FireSheets, groundFireSheets } from './groundFireSprites';
+import { incendiaryHeading } from './incendiaryFlames';
 import { mapActorProbeUniforms } from './mapActorProbes';
 import { tonemapCurve } from './mapSceneMath';
 import { createTexture } from './mapSceneTextures';
@@ -147,7 +148,7 @@ export function smokePuffs(record: ReplayProjectileRecord, tick: number, tickRat
 /** The shader's number for each kind. */
 const GLOW_KIND: Readonly<Record<GlowKind, number>> = {
   proceduralOutline: -3, outline: -2, center: -1, incendiaryFill: -0.75, incendiaryFlame: -0.5,
-  molotovWarm: -0.25, tongue: 0, incendiaryGas: 0.25,
+  molotovWarm: -0.25, tongue: 0, incendiaryGas: 0.25, ctIgnitionBurst: 0.375,
   sprite: 1, ground: 2, groundContact: 2.25, heFlare: 3,
 };
 
@@ -271,11 +272,11 @@ export function decoyGlows(record: ReplayProjectileRecord, tick: number, tickRat
 /** The pictures of one effect record at a tick. */
 export function effectParts(
   record: ReplayProjectileRecord, tick: number, tickRate: number, smokeCover = 0, fireSheets?: FireSheets, nativeHe = false,
-  siteBirths?: ReadonlyMap<string, number>,
+  siteBirths?: ReadonlyMap<string, number>, ignitionHeading?: number,
 ): { readonly puffs: readonly Puff[]; readonly glows: readonly Glow[] } {
   switch (utilityLook(record.kind)) {
     case 'smoke': return { puffs: record.smoke_field === undefined ? smokePuffs(record, tick, tickRate) : [], glows: [] };
-    case 'fire': return { puffs: [], glows: fireGlows(record, tick, tickRate, fireSheets, siteBirths) };
+    case 'fire': return { puffs: [], glows: fireGlows(record, tick, tickRate, fireSheets, siteBirths, ignitionHeading) };
     case 'he': return { puffs: explosionPuffs(record, tick, tickRate, smokeCover), glows: explosionGlows(record, tick, tickRate, smokeCover, nativeHe) };
     case 'flash': return { puffs: [], glows: flashGlows(record, tick, tickRate) };
     case 'decoy': return { puffs: [], glows: decoyGlows(record, tick, tickRate) };
@@ -513,14 +514,19 @@ export class UtilityEffects {
   private fireSheets: FireSheets | undefined;
   private replayFrames: readonly ReplayFrameRecord[] = [];
   private readonly molotovBirths = new Map<string, ReadonlyMap<string, number>>();
+  private readonly incendiaryHeadings = new Map<string, number>();
   private readonly molotovCenter = { value: null as Texture | null };
   private readonly molotovOutline = { value: null as Texture | null };
   private readonly incendiaryOutline = { value: null as Texture | null };
   private readonly incendiaryGas = { value: null as Texture | null };
+  private readonly ignitionBurst = { value: null as Texture | null };
   private readonly fireSampler = { value: null as Texture | null };
   private readonly heSampler = { value: null as Texture | null };
   private readonly nativeFireMaterial = glowMaterial({ ...this.lighting, fireAtlas: this.fireSampler, centerAtlas: this.molotovCenter, outlineAtlas: this.molotovOutline }, { FIRE_ATLAS: '' });
-  private readonly nativeIncendiaryMaterial = glowMaterial({ ...this.lighting, fireAtlas: this.incendiaryGas, centerAtlas: this.incendiaryOutline, outlineAtlas: this.incendiaryOutline }, { FIRE_ATLAS: '', INCENDIARY_FIRE: '' });
+  private readonly nativeIncendiaryMaterial = glowMaterial({
+    ...this.lighting, fireAtlas: this.incendiaryGas, centerAtlas: this.incendiaryOutline,
+    outlineAtlas: this.incendiaryOutline, ignitionAtlas: this.ignitionBurst,
+  }, { FIRE_ATLAS: '', INCENDIARY_FIRE: '' });
   private readonly fireBloomMaterial = glowMaterial(
     { ...this.nativeFireMaterial.uniforms, ...this.bloomSmoke.uniforms }, { ...this.nativeFireMaterial.defines, EFFECTS_BLOOM: '' },
   );
@@ -549,7 +555,9 @@ export class UtilityEffects {
     this.molotovOutline.value?.dispose();
     this.incendiaryOutline.value?.dispose();
     this.incendiaryGas.value?.dispose();
+    this.ignitionBurst.value?.dispose();
     this.incendiaryGas.value = atlas === null ? null : createTexture(atlas.incendiaryGas.texture, true, 'clamp');
+    this.ignitionBurst.value = atlas === null ? null : createTexture(atlas.ctIgnitionBurst.texture, true, 'clamp');
     this.molotovOutline.value = atlas === null ? null : createTexture(atlas.molotovOutline.texture, true, 'clamp');
     this.incendiaryOutline.value = atlas !== null && supportsHdr ? createTexture(atlas.incendiaryOutline.texture, false, 'clamp') : null;
     this.fireSampler.value?.dispose();
@@ -746,6 +754,7 @@ export class UtilityEffects {
   setReplayFrames(frames: readonly ReplayFrameRecord[]): void {
     this.replayFrames = frames;
     this.molotovBirths.clear();
+    this.incendiaryHeadings.clear();
   }
 
   private updateEffect(projectile: ReplayProjectileRecord, tick: number, tickRate: number, smokeCover: number): void {
@@ -793,7 +802,15 @@ export class UtilityEffects {
         this.molotovBirths.set(projectile.id, birthTicks);
       }
     }
-    const { puffs, glows } = effectParts(projectile, tick, tickRate, smokeCover, this.fireSheets, nativeHe, birthTicks);
+    let heading: number | undefined;
+    if (nativeFire && projectile.kind === 'incendiary') {
+      heading = this.incendiaryHeadings.get(projectile.id);
+      if (heading === undefined) {
+        heading = incendiaryHeading(this.replayFrames, projectile, tickRate);
+        this.incendiaryHeadings.set(projectile.id, heading);
+      }
+    }
+    const { puffs, glows } = effectParts(projectile, tick, tickRate, smokeCover, this.fireSheets, nativeHe, birthTicks, heading);
     const showFlare = nativeHe && glows.some(({ kind }) => kind === 'heFlare');
     visual.glows.mesh.material = nativeFire
       ? (projectile.kind === 'incendiary' ? this.nativeIncendiaryMaterial : this.nativeFireMaterial)

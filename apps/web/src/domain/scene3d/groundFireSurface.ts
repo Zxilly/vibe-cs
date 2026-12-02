@@ -53,6 +53,31 @@ export class GroundFireSurface {
     return floor;
   }
 
+  /** First intersection along a particle step in Source coordinates. */
+  trace(from: Point3, to: Point3): number | null {
+    const [x, y, z] = from;
+    this.ray.origin.set(x, y, z);
+    this.ray.direction.set(to[0] - x, to[1] - y, to[2] - z);
+    const length = this.ray.direction.length();
+    if (length === 0) return null;
+    this.ray.direction.divideScalar(length);
+    let nearest = Infinity;
+    for (let level = Math.floor(Math.min(z, to[2]) / HEIGHT + 0.5); level <= Math.floor(Math.max(z, to[2]) / HEIGHT + 0.5); level++) {
+      for (let ty = Math.floor(Math.min(y, to[1]) / CELL); ty <= Math.floor(Math.max(y, to[1]) / CELL); ty++) {
+        for (let tx = Math.floor(Math.min(x, to[0]) / CELL); tx <= Math.floor(Math.max(x, to[0]) / CELL); tx++) {
+          const { floors, walls } = this.tile(tx * CELL, ty * CELL, level);
+          for (const faces of [floors, walls]) for (const { a, b, c } of faces) {
+            if (this.ray.intersectTriangle(a, b, c, false, this.target)) {
+              const distance = this.target.distanceTo(this.ray.origin);
+              if (distance > 0 && distance <= length && distance < nearest) nearest = distance;
+            }
+          }
+        }
+      }
+    }
+    return nearest === Infinity ? null : nearest / length;
+  }
+
   private tile(x: number, y: number, level: number): SurfaceTile {
     const tx = Math.floor(x / CELL), ty = Math.floor(y / CELL);
     const key = `${tx},${ty},${level}`;

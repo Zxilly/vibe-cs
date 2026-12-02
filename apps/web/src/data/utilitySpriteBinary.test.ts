@@ -2,9 +2,10 @@ import { readFileSync } from 'node:fs';
 import { expect, it } from 'vitest';
 import { readUtilitySprites } from './utilitySpriteBinary';
 
-it('reads HE and the four cropped fire animations from the Rust sprite fixture', () => {
+it('reads the v6 utility sprites and cropped animations from the Rust fixture', () => {
   const buffer = Uint8Array.from(readFileSync(new URL('../../../../crates/source-assets/tests/fixtures/utility_sprites.vspr', import.meta.url))).buffer;
-  const { texture, incendiaryGas, smokeNoise, smokeDither, heFlare, sequences, molotovOutline, incendiaryOutline, molotovCenter, fireEdge, fireFiller } = readUtilitySprites(buffer);
+  const { texture, incendiaryGas, ctIgnitionBurst, smokeNoise, smokeDither, heFlare, heLens, heFireballSmoke,
+    heFireballHeat, heFireballFlame, sequences, molotovOutline, incendiaryOutline, molotovCenter, fireEdge, fireFiller } = readUtilitySprites(buffer);
   expect(incendiaryGas.sequences).toEqual(sequences);
   expect(incendiaryGas.texture.mips[0]!.data.buffer).toBe(buffer);
   expect(smokeNoise.edge).toBe(2);
@@ -17,8 +18,14 @@ it('reads HE and the four cropped fire animations from the Rust sprite fixture',
   expect(incendiaryOutline.texture.encoding).toBe('bc6h');
   expect(molotovCenter.texture.encoding).toBe('bc3');
   expect(molotovCenter.sequences).toEqual(sequences);
-  const levels = [texture, heFlare, molotovOutline.texture, incendiaryOutline.texture, molotovCenter.texture].map((source) => source.mips[0]!.data);
-  expect(new Set(levels.map((view) => view.byteOffset)).size).toBe(5);
+  const extraSheets = [ctIgnitionBurst, heFireballSmoke, heFireballHeat, heFireballFlame];
+  for (const sheet of extraSheets) {
+    expect(sheet.texture.encoding).toBe('bc3');
+    expect(sheet.sequences).toEqual(sequences);
+  }
+  const levels = [texture, heFlare, molotovOutline.texture, incendiaryOutline.texture, molotovCenter.texture,
+    incendiaryGas.texture, heLens, ...extraSheets.map((sheet) => sheet.texture)].map((source) => source.mips[0]!.data);
+  expect(new Set(levels.map((view) => view.byteOffset)).size).toBe(11);
   expect(levels.every((view) => view.buffer === buffer)).toBe(true);
   expect(molotovOutline.sequences).toEqual(sequences);
   expect(incendiaryOutline.sequences[0]!.frames[0]).toEqual({ duration: 1, cropped: [0.5, 0.5, 0.5, 0.5], uncropped: [0, 0, 1, 1] });
@@ -37,5 +44,8 @@ it('reads HE and the four cropped fire animations from the Rust sprite fixture',
   const corrupt = buffer.slice(0);
   new DataView(corrupt).setFloat32(fireFiller.opacity.byteOffset, Number.NaN, true);
   expect(() => readUtilitySprites(corrupt)).toThrow();
+  const old = buffer.slice(0);
+  new DataView(old).setUint32(4, 5, true);
+  expect(() => readUtilitySprites(old)).toThrow();
   expect(() => readUtilitySprites(buffer.slice(0, -1))).toThrow();
 });

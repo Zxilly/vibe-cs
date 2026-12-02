@@ -2,7 +2,7 @@ import { type AssetContainer, type AssetTexture, check, finite, flag, list, numb
 
 type Rect = readonly [number, number, number, number];
 
-export interface FireSpriteSheet<E extends 'bc3' | 'bc6h'> {
+export interface FireSpriteSheet<E extends 'bc3' | 'bc6h' | 'rgba8'> {
   readonly texture: AssetTexture<E>;
   readonly sequences: readonly {
     readonly id: number;
@@ -32,11 +32,16 @@ interface PackedNoise {
 
 export interface UtilitySpriteAtlas extends FireSpriteSheet<'bc3'> {
   readonly incendiaryGas: FireSpriteSheet<'bc3'>;
+  readonly ctIgnitionBurst: FireSpriteSheet<'bc3'>;
   readonly smokeNoise: PackedNoise;
   readonly smokeDither: PackedNoise | null;
   readonly fireEdge: FireSnapshot;
   readonly fireFiller: FireFillerSnapshot;
   readonly heFlare: AssetTexture<'bc3'>;
+  readonly heLens: AssetTexture<'bc3' | 'rgba8'>;
+  readonly heFireballSmoke: FireSpriteSheet<'bc3' | 'rgba8'>;
+  readonly heFireballHeat: FireSpriteSheet<'bc3' | 'rgba8'>;
+  readonly heFireballFlame: FireSpriteSheet<'bc3' | 'rgba8'>;
   readonly molotovCenter: FireSpriteSheet<'bc3'>;
   readonly molotovOutline: FireSpriteSheet<'bc3'>;
   readonly incendiaryOutline: FireSpriteSheet<'bc6h'>;
@@ -48,13 +53,14 @@ function positive(value: unknown): number {
   return n;
 }
 
-function readSheet<E extends 'bc3' | 'bc6h'>(
-  container: AssetContainer, value: unknown, encoding: E, maxEdge: number,
+function readSheet<E extends 'bc3' | 'bc6h' | 'rgba8'>(
+  container: AssetContainer, value: unknown, encodings: readonly E[], maxEdge: number,
 ): FireSpriteSheet<E> {
   const manifest = object(value);
-  const texture = container.texture(manifest['texture'], [encoding]);
+  const texture = container.texture(manifest['texture'], encodings);
   const top = texture.mips[0]!;
-  check(top.width <= maxEdge && top.height <= maxEdge && top.width % 4 === 0 && top.height % 4 === 0 && texture.mips.length <= 12);
+  check(top.width <= maxEdge && top.height <= maxEdge && texture.mips.length <= 12
+    && (texture.encoding === 'rgba8' || (top.width % 4 === 0 && top.height % 4 === 0)));
   for (const [level, mip] of texture.mips.entries()) {
     check(mip.width === Math.max(1, top.width >> level) && mip.height === Math.max(1, top.height >> level));
   }
@@ -110,16 +116,16 @@ function readNoise(container: AssetContainer, buffer: ArrayBuffer, value: unknow
 }
 
 export function readUtilitySprites(buffer: ArrayBuffer): UtilitySpriteAtlas {
-  check(buffer.byteLength <= 16 * 1024 * 1024);
-  const container = openAssetContainer(buffer, 'VSPR', 5);
+  check(buffer.byteLength <= 24 * 1024 * 1024);
+  const container = openAssetContainer(buffer, 'VSPR', 6);
   const { manifest } = container;
-  const fire = readSheet(container, manifest, 'bc3', 2048);
+  const fire = readSheet(container, manifest, ['bc3'], 2048);
   const heFlare = container.texture(manifest['heFlare'], ['bc3'] as const);
   const flareTop = heFlare.mips[0]!;
   check(heFlare.mips.length === 1 && flareTop.width === flareTop.height && flareTop.width <= 512 && flareTop.width % 4 === 0);
-  const molotovOutline = readSheet(container, manifest['molotovOutline'], 'bc3', 2048);
-  const incendiaryOutline = readSheet(container, manifest['incendiaryOutline'], 'bc6h', 1024);
-  const molotovCenter = readSheet(container, manifest['molotovCenter'], 'bc3', 1024);
+  const molotovOutline = readSheet(container, manifest['molotovOutline'], ['bc3'], 2048);
+  const incendiaryOutline = readSheet(container, manifest['incendiaryOutline'], ['bc6h'], 1024);
+  const molotovCenter = readSheet(container, manifest['molotovCenter'], ['bc3'], 1024);
   const edge = object(manifest['fireEdge']);
   const filler = object(manifest['fireFiller']);
   check(edge['opacity'] === null && edge['scratch'] === null);
@@ -130,17 +136,32 @@ export function readUtilitySprites(buffer: ArrayBuffer): UtilitySpriteAtlas {
   check(opacity.every((alpha) => alpha >= 0 && alpha <= 1) && scratch.every(Number.isFinite));
   const smokeNoise = readNoise(container, buffer, manifest['smokeNoise'], 3);
   const smokeDither = manifest['smokeDither'] === null ? null : readNoise(container, buffer, manifest['smokeDither'], 2);
-  const incendiaryGas = readSheet(container, manifest['incendiaryGas'], 'bc3', 2048);
-  const gas = incendiaryGas.texture.mips;
-  const lastGas = gas.at(-1)!.data;
-  const lastMip = molotovCenter.texture.mips.at(-1)!.data;
-  check(lastMip.byteOffset + lastMip.byteLength === fireEdge.positions.byteOffset
-    && fireEdge.radii.byteOffset + fireEdge.radii.byteLength === core.positions.byteOffset
-    && core.radii.byteOffset + core.radii.byteLength === opacity.byteOffset
-    && opacity.byteOffset + opacity.byteLength === scratch.byteOffset
-    && scratch.byteOffset + scratch.byteLength === smokeNoise.data.byteOffset
-    && smokeNoise.data.byteOffset + smokeNoise.data.byteLength === gas[0]!.data.byteOffset
-    && lastGas.byteOffset + lastGas.byteLength === (smokeDither?.data.byteOffset ?? buffer.byteLength)
-    && (smokeDither === null || smokeDither.data.byteOffset + smokeDither.data.byteLength === buffer.byteLength));
-  return { ...fire, incendiaryGas, smokeNoise, smokeDither, heFlare, molotovOutline, incendiaryOutline, molotovCenter, fireEdge, fireFiller: { ...core, opacity, scratch } };
+  const incendiaryGas = readSheet(container, manifest['incendiaryGas'], ['bc3'], 2048);
+  const ctIgnitionBurst = readSheet(container, manifest['ctIgnitionBurst'], ['bc3'], 1024);
+  const heLens = container.texture(manifest['heLens'], ['bc3', 'rgba8'] as const);
+  const lensTop = heLens.mips[0]!;
+  check(heLens.mips.length === 1 && lensTop.width <= 512 && lensTop.height <= 512
+    && (heLens.encoding === 'rgba8' || (lensTop.width % 4 === 0 && lensTop.height % 4 === 0)));
+  const heFireballSmoke = readSheet(container, manifest['heFireballSmoke'], ['bc3', 'rgba8'], 1024);
+  const heFireballHeat = readSheet(container, manifest['heFireballHeat'], ['bc3', 'rgba8'], 512);
+  const heFireballFlame = readSheet(container, manifest['heFireballFlame'], ['bc3', 'rgba8'], 512);
+
+  const levels = (texture: AssetTexture) => texture.mips.map(({ data }) => data);
+  let offset = container.at(0, 0);
+  for (const view of [
+    ...levels(fire.texture), ...levels(heFlare), ...levels(molotovOutline.texture),
+    ...levels(incendiaryOutline.texture), ...levels(molotovCenter.texture),
+    fireEdge.positions, fireEdge.normals, fireEdge.radii, core.positions, core.normals, core.radii, opacity, scratch,
+    smokeNoise.data, ...levels(incendiaryGas.texture), ...levels(ctIgnitionBurst.texture),
+    ...levels(heLens), ...levels(heFireballSmoke.texture), ...levels(heFireballHeat.texture), ...levels(heFireballFlame.texture),
+    ...(smokeDither ? [smokeDither.data] : []),
+  ]) {
+    check(view.byteOffset === offset);
+    offset += view.byteLength;
+  }
+  check(offset === buffer.byteLength);
+  return {
+    ...fire, incendiaryGas, ctIgnitionBurst, smokeNoise, smokeDither, heFlare, heLens, heFireballSmoke, heFireballHeat,
+    heFireballFlame, molotovOutline, incendiaryOutline, molotovCenter, fireEdge, fireFiller: { ...core, opacity, scratch },
+  };
 }

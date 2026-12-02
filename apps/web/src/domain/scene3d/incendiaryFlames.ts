@@ -1,6 +1,7 @@
 import { MathUtils } from 'three';
 
-import type { ReplayProjectileRecord } from '../../shared/desktop/dto';
+import type { ReplayFrameRecord, ReplayProjectileRecord } from '../../shared/desktop/dto';
+import { frameIndexAtTick } from '../map/replayModel';
 import { FIRE_MOTION_STEP as motionStep, fireCurve, fireFrameAt, fireMovement as movement, type FireCurveKey, type FireSequence } from './fireSheetAnimation';
 import type { GroundFireLayout } from './groundFireLayout';
 import type { groundFireOutline } from './groundFireOutline';
@@ -17,6 +18,80 @@ const linearColor = (value: number) => MathUtils.clamp(((value / 255 + 0.055) / 
 const originDamping = 0.8 ** (motionStep * 30);
 const fillDamping = 0.95 ** (motionStep * 30);
 const trailDamping = 0.99 ** (motionStep * 30);
+const ignitionFrames: readonly FireCurveKey[] = [[0, 0, 1.224773], [0.27708, 0.33936, 1.072186], [1, 1, 0.687732]];
+const ignitionTint: Point3 = [1, 1.35, 1.5];
+const bias = (u: number, midpoint: number) => u / (1 + (1 / midpoint - 2) * (1 - u));
+
+/** Estimate CP0's yaw from the same thrower's final flight sample. */
+export function incendiaryHeading(frames: readonly ReplayFrameRecord[], record: ReplayProjectileRecord, tickRate: number): number {
+  const prior = frames[frameIndexAtTick(frames, record.start_tick - 1)];
+  if (!prior || record.start_tick - prior.tick > tickRate / 4 || record.owner_id === null) return 0;
+  let distance = 128 ** 2;
+  let heading = 0;
+  for (const flight of prior.projectiles) {
+    if (flight.phase !== 'flying' || flight.kind !== 'incendiary' || flight.owner_id !== record.owner_id) continue;
+    const dx = record.position[0] - flight.position[0], dy = record.position[1] - flight.position[1];
+    const dz = record.position[2] - flight.position[2];
+    const squared = dx * dx + dy * dy + dz * dz;
+    if (squared < distance) {
+      distance = squared;
+      heading = Math.atan2(dy, dx);
+    }
+  }
+  return heading;
+}
+
+/** Instantaneous emitter in incendiary_explosion → molotov_explosion_child_fireball2. */
+export function incendiaryIgnitionBurst(glows: Glow[], record: ReplayProjectileRecord, age: number, sheets: FireSheets, heading: number): void {
+  const sequences = sheets.ctIgnitionBurst;
+  // The native core is visible at +43 ticks and has cleared by +113 ticks.
+  // Fade the visible burst independently of the authored sheet clock.
+  const visibleUntil = 1.65;
+  if (!sequences.length || age >= visibleUntil) return;
+  const visibility = 1 - smoothstep(0.72, visibleUntil, age);
+  const [x, y, z] = record.position;
+  // The final flight sample gives the approach yaw. Apply the calibrated
+  // deflection from that basis and keep CP0 at the recorded contact.
+  const yaw = heading - 2.05;
+  const forwardX = Math.cos(yaw), forwardY = Math.sin(yaw);
+  const spread = 0.65;
+  for (let ordinal = 0; ordinal < 6; ordinal++) {
+    const key = `${record.id}:${ordinal}`;
+    const random = generator(seedOf(key));
+    const sequence = sequences[Math.floor(random() * sequences.length)]!;
+    // The standard radius bias -0.19 maps to midpoint 0.405. The lifetime's
+    // exponential bias -0.105263 maps to an exponent of approximately two.
+    const radiusAtBirth = lerp(0.5, 1.5, bias(random(), 0.405));
+    const lifetime = lerp(2, 4, random() ** 2);
+    if (age >= lifetime) continue;
+    const fade = clamp01((lifetime - age) / lerp(0.3, 0.4, random()));
+    const rollSign = random() < 0.5 ? -1 : 1;
+    const azimuth = TAU * random();
+    const vertical = 2 * random() - 1;
+    const reach = 0.5 * Math.cbrt(random());
+    const horizontal = reach * Math.sqrt(1 - vertical * vertical);
+    const birth: Point3 = [x + horizontal * Math.cos(azimuth), y + horizontal * Math.sin(azimuth), z + reach * vertical];
+    // The sphere initializer produces CP-local velocity. Replay lacks the
+    // engine noise phase, so sample the authored noise bounds once per card.
+    const speed = lerp(50, 250, random());
+    const vx = 1.15 * lerp(150 * forwardX + 50, forwardX * speed + lerp(20, 80, random()), spread);
+    const vy = 1.15 * lerp(150 * forwardY, forwardY * speed + lerp(-100, 100, random()), spread);
+    const vz = 0.55 * lerp(80, lerp(0, 60, random()) + lerp(0, 100, random()), spread);
+    const positionAt = (seconds: number): Point3 => [
+      birth[0] + movement(seconds, vx, 0, fillDamping),
+      birth[1] + movement(seconds, vy, 0, fillDamping),
+      birth[2] + movement(seconds, vz, 15, fillDamping),
+    ];
+    const position = sheets.layout.ignitionPosition(`${key}:${x},${y},${z}:${heading}`, visibleUntil, age, positionAt);
+    const u = age / lifetime;
+    const size = 4.05 * lerp(1, radiusAtBirth, 0.65) * lerp(1, 21, bias(u, 0.8));
+    glows.push({
+      position, width: size, height: 0, kind: 'ctIgnitionBurst',
+      intensity: 3 * fade * visibility, seed: rollSign, time: age, cover: 0.15, color: ignitionTint,
+      fireFrame: fireFrameAt(sequence, fireCurve(ignitionFrames, u)),
+    });
+  }
+}
 
 // Both continuous emitters start at CP0 at 10/s and reach 5/s after ten
 // seconds. The gas ramps up for its first second and fades between 8 and 9.

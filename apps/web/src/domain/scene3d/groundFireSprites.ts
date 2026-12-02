@@ -5,7 +5,7 @@ import type { ReplayProjectileRecord } from '../../shared/desktop/dto';
 import { FIRE_MOTION_STEP, fireCurve, fireFrameAt, fireMovement, type FireCurveKey, type FireSequence } from './fireSheetAnimation';
 import { FIRE_RECEIVER_TILE, GroundFireLayout } from './groundFireLayout';
 import { groundFireOutline } from './groundFireOutline';
-import { incendiaryCenterGlows, incendiaryFillGlow, incendiaryFlames, incendiaryTrails } from './incendiaryFlames';
+import { incendiaryCenterGlows, incendiaryFillGlow, incendiaryFlames, incendiaryIgnitionBurst, incendiaryTrails } from './incendiaryFlames';
 import type { Point3 } from './sceneMath';
 import { ageOf, clamp01, easeOut, flameSeed, generator, type Glow, GOLDEN_ANGLE, seedOf, smoothstep, TAU } from './utilityParticles';
 
@@ -21,6 +21,7 @@ export interface FireSheets {
   readonly incendiaryCenter: readonly FireSequence[];
   readonly incendiaryFire: readonly FireSequence[];
   readonly incendiaryGas: readonly FireSequence[];
+  readonly ctIgnitionBurst: readonly FireSequence[];
 }
 
 export function groundFireSheets(atlas: UtilitySpriteAtlas | null, supportsHdr: boolean): FireSheets | undefined {
@@ -34,6 +35,7 @@ export function groundFireSheets(atlas: UtilitySpriteAtlas | null, supportsHdr: 
     incendiaryCenter: supportsHdr ? atlas.incendiaryOutline.sequences.filter(({ id }) => id <= 5) : [],
     incendiaryFire: supportsHdr ? atlas.incendiaryOutline.sequences : [],
     incendiaryGas: atlas.incendiaryGas.sequences,
+    ctIgnitionBurst: atlas.ctIgnitionBurst.sequences.filter(({ id }) => id <= 7),
   } : undefined;
 }
 
@@ -291,6 +293,7 @@ function proceduralTongues(glows: Glow[], flame: Point3, seed: number, age: numb
 /** Several swaying tongues per flame, and the fire's light on the floor. */
 export function fireGlows(
   record: ReplayProjectileRecord, tick: number, tickRate: number, sheets?: FireSheets, siteBirths?: ReadonlyMap<string, number>,
+  ignitionHeading = 0,
 ): readonly Glow[] {
   const flames = flamePositions(record);
   const { age, life } = ageOf(record, tick, tickRate);
@@ -304,7 +307,10 @@ export function fireGlows(
     const anchors = layout?.filler ?? flames.map((position) => ({ position, site: position.join(','), seed: flameSeed(position), radius: 30 }));
     // Only the Molotov filler spawns main_fancy. The incendiary's warm sheets
     // are siblings under incendiary_fire01 and emit from its origin.
-    if (record.kind === 'incendiary') incendiaryFlames(glows, record, age, life, sheets);
+    if (record.kind === 'incendiary') {
+      if (tick >= record.start_tick) incendiaryIgnitionBurst(glows, record, age, sheets, ignitionHeading);
+      incendiaryFlames(glows, record, age, life, sheets);
+    }
     if (record.kind === 'molotov') molotovOriginGlows(glows, record, age, life, sheets);
     for (const { position, site, seed, radius } of anchors) {
       if (record.kind === 'incendiary') {

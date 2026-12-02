@@ -35,6 +35,15 @@ describe('ground fire contact', () => {
     expect(surface.land([120, 40, 10], 145, 70)).toBeNull();
     expect(surface.land([145, 70, 10], 120, 40)).toBeNull();
   });
+
+  it('traces the first opaque face of a burst path across tiles', () => {
+    const wall: Point3[] = [[128, 0, 0], [128, 100, 0], [128, 100, 90], [128, 0, 90]];
+    const surface = new GroundFireSurface(mapWith([plane(95, 165, 10), wall]));
+    expect(surface.trace([120, 40, 20], [152, 40, 20])).toBeCloseTo(0.25);
+    expect(surface.trace([120, 40, 20], [128, 40, 20])).toBe(1);
+    expect(surface.trace([120, 40, 20], [120, 40, 0])).toBeCloseTo(0.5);
+    expect(surface.trace([120, 40, 20], [120, 40, 25])).toBeNull();
+  });
 });
 
 describe('ground fire snapshot layout', () => {

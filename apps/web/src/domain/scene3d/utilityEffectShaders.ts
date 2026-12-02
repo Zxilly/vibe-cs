@@ -216,6 +216,7 @@ void main() {
       float roll = glowMotion.x;
       vec2 card = mat2(cos(roll), sin(roll), -sin(roll), cos(roll)) * corner;
       #ifdef INCENDIARY_FIRE
+      if (glowShape.z == 0.375) card = corner * vec2(glowMotion.x, 1.);
       if (glowShape.z == -0.75) offset = vec3(card.x, 0., -card.y) * glowShape.x;
       else
       #endif
@@ -250,8 +251,10 @@ void main() {
     float distanceToEye = max(length(cameraPosition - centre), 0.0001);
     vec2 bounds = vec2(0.45, 0.575);
     #ifdef INCENDIARY_FIRE
+    // The contact burst retains coverage closer to the camera than the sustained flame cards.
+    if (glowShape.z == 0.375) bounds = vec2(0.8, 0.925);
     // The gas renderer relaxes its close-camera fade as the fire grows.
-    if (glowShape.z > 0.) bounds = mix(bounds, vec2(95., 2.), clamp(glowMotion.y - 0.5, 0., 1.));
+    if (glowShape.z == 0.25) bounds = mix(bounds, vec2(95., 2.), clamp(glowMotion.y - 0.5, 0., 1.));
     #endif
     float ratio = glowShape.x / distanceToEye;
     #ifdef INCENDIARY_FIRE
@@ -268,7 +271,7 @@ void main() {
   }
   #endif
   #ifdef INCENDIARY_FIRE
-  if (glowShape.z > 0. && glowShape.z < 0.5) vMotion.y = gasAlphaReference(glowMotion.y);
+  if (glowShape.z == 0.25) vMotion.y = gasAlphaReference(glowMotion.y);
   #endif
   #ifdef EFFECTS_BLOOM
   #ifdef INCENDIARY_FIRE

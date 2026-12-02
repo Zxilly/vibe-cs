@@ -282,13 +282,9 @@ pub fn decode_vtex_mask_chain(bytes: &[u8], max_edge: u32) -> Result<Vec<VtexMip
 /// preview chain from the smallest authored mip, averaging encoded channels
 /// just as sampling the linear normal/roughness and mask textures does.
 fn filtered_levels<const CHANNELS: usize>(source: &VtexMip, max_edge: u32) -> Vec<VtexMip> {
-    let mut width = source.width;
-    let mut height = source.height;
-    while width.max(height) > max_edge {
-        width = (width / 2).max(1);
-        height = (height / 2).max(1);
-    }
-    let mut levels = vec![box_filter::<CHANNELS>(source, width, height)];
+    let top = bounded_level::<CHANNELS>(source, max_edge);
+    let (mut width, mut height) = (top.width, top.height);
+    let mut levels = vec![top];
     while width > 1 || height > 1 {
         width = (width / 2).max(1);
         height = (height / 2).max(1);
@@ -296,6 +292,16 @@ fn filtered_levels<const CHANNELS: usize>(source: &VtexMip, max_edge: u32) -> Ve
         levels.push(box_filter::<CHANNELS>(previous, width, height));
     }
     levels
+}
+
+fn bounded_level<const CHANNELS: usize>(source: &VtexMip, max_edge: u32) -> VtexMip {
+    let mut width = source.width;
+    let mut height = source.height;
+    while width.max(height) > max_edge {
+        width = (width / 2).max(1);
+        height = (height / 2).max(1);
+    }
+    box_filter::<CHANNELS>(source, width, height)
 }
 
 fn box_filter<const CHANNELS: usize>(source: &VtexMip, width: u32, height: u32) -> VtexMip {
@@ -578,15 +584,38 @@ pub(crate) fn read_vtex_archive_sprite(
             let (width, height) = level_size(&texture, level);
             width.max(height) <= max_edge
         })
-        .ok_or_else(|| invalid_texture(data.offset, "no sprite mip within the atlas size limit"))?;
+        .unwrap_or(texture.mip_levels - 1);
     let (width, height) = level_size(&texture, level);
     let range = mip_range(&texture, level)?;
     let stored = archive.read_range(entry, range.clone())?;
-    let mip = VtexLevel {
-        format: texture.format,
-        width,
-        height,
-        data: unpack_mip(&stored, &texture, level, range.start)?,
+    let pixels = unpack_mip(&stored, &texture, level, range.start)?;
+    let mip = match texture.format {
+        format @ (2 | 19) if width.max(height) <= max_edge => VtexLevel {
+            format,
+            width,
+            height,
+            data: pixels,
+        },
+        // HE fireballs ship as single-level BC1 and BC7 atlases. Resize the
+        // complete image so the authored normalized frame rectangles still apply.
+        format @ (1 | 2 | 4 | 20) => {
+            let data = decode_material_pixels(format, width as usize, height as usize, &pixels)?;
+            let mip = bounded_level::<4>(
+                &VtexMip {
+                    width,
+                    height,
+                    data,
+                },
+                max_edge,
+            );
+            VtexLevel {
+                format: 4,
+                width: mip.width,
+                height: mip.height,
+                data: mip.data,
+            }
+        }
+        format => return Err(SourceAssetError::UnsupportedCompiledTextureFormat(format)),
     };
     Ok((prefix[sheet.clone()].to_vec(), mip))
 }

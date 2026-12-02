@@ -4,6 +4,9 @@ export const GROUND_FIRE_SHADER = `
 uniform sampler2D fireAtlas;
 uniform sampler2D outlineAtlas;
 uniform sampler2D centerAtlas;
+#ifdef INCENDIARY_FIRE
+uniform sampler2D ignitionAtlas;
+#endif
 varying vec2 vFireUv;
 // Colour lookup from the primary molotov_groundfire_main_fancy sprite renderer.
 vec3 fireGradient(float x, bool incendiaryFlame) {
@@ -50,6 +53,23 @@ vec3 incendiaryChroma(vec3 colour, vec3 tint, float amount) {
 
 void shadeGroundFire(float kind, vec3 particleTint, out vec3 colour, out float strength) {
   const vec3 luma = vec3(0.2125, 0.7154, 0.0721);
+  #ifdef INCENDIARY_FIRE
+  if (kind == 0.375) {
+    vec4 texel = texture2D(ignitionAtlas, vFireUv);
+    #ifdef EFFECTS_BLOOM
+    vec3 tint = sRGBTransferEOTF(vec4(vec3(248., 135., 109.) / 255., 1.)).rgb;
+    colour = 16. * texel.rgb * tint * particleTint;
+    float alpha = dot(texel.rgb, vec3(0.299, 0.587, 0.114));
+    #else
+    colour = 2. * texel.rgb * particleTint;
+    float alpha = texel.a;
+    #endif
+    if (alpha <= 0.) discard;
+    strength = alpha * spriteDepthFade(22.);
+    if (strength <= 0.) discard;
+    return;
+  }
+  #endif
   #ifndef INCENDIARY_FIRE
   if (kind == -0.25) {
     vec4 texel = texture2D(fireAtlas, vFireUv);
@@ -98,7 +118,7 @@ void shadeGroundFire(float kind, vec3 particleTint, out vec3 colour, out float s
     #endif
   } else {
     #ifdef INCENDIARY_FIRE
-    if (kind > 0.) {
+    if (kind == 0.25) {
       vec4 gas = texture2D(fireAtlas, vFireUv);
       vec3 hot = gas.rgb * particleTint;
       #ifdef EFFECTS_BLOOM

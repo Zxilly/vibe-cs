@@ -340,6 +340,10 @@ mod tests {
         assert_eq!(sources[3].load_with(built).unwrap(), WEAPON);
         fs::write(&sources[5].entry.path, KIT).unwrap();
         assert_eq!(sources[5].load_with(built).unwrap(), SPRITES);
+        let mut obsolete_sprites = SPRITES.to_vec();
+        obsolete_sprites[4..8].copy_from_slice(&5_u32.to_le_bytes());
+        fs::write(&sources[5].entry.path, obsolete_sprites).unwrap();
+        assert_eq!(sources[5].load_with(built).unwrap(), SPRITES);
         fs::File::options()
             .write(true)
             .open(&sources[0].entry.path)

@@ -586,9 +586,10 @@ vec4 shadeWater() {
   #endif
   colour = mix(colour, reflected, mirror);
 
-  // The canvas blends encoded values: an encoded transmission is keep^(1/2.2).
-  float keep = behind * (1.0 - mirror);
-  return vec4(mapTonemap(colour / max(1.0 - keep, 1e-3)), 1.0 - pow(max(keep, 0.0), 1.0 / 2.2));
+  // The HDR target blends radiance. The direct canvas blends display-encoded values.
+  float keep = clamp(behind * (1.0 - mirror), 0.0, 1.0);
+  float transmission = mapOutputLinear ? keep : pow(keep, 1.0 / 2.2);
+  return vec4(mapTonemap(colour / max(1.0 - keep, 1e-3)), 1.0 - transmission);
 }
 `;
 

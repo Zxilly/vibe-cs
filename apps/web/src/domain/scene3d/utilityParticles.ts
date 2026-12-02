@@ -3,7 +3,7 @@ import type { ReplayProjectileRecord } from '../../shared/desktop/dto';
 import type { Point3 } from './sceneMath';
 
 /** A flame tongue standing on its base, a camera-facing burst, or light lying on the floor. */
-export type GlowKind = 'proceduralOutline' | 'outline' | 'center' | 'tongue' | 'sprite' | 'ground' | 'heFlare';
+export type GlowKind = 'proceduralOutline' | 'outline' | 'center' | 'tongue' | 'incendiaryFlame' | 'incendiaryGas' | 'sprite' | 'ground' | 'heFlare';
 
 type FireFrame = UtilitySpriteAtlas['sequences'][number]['frames'][number];
 

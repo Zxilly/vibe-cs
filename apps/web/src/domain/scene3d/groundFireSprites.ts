@@ -2,13 +2,13 @@ import { MathUtils } from 'three';
 
 import type { UtilitySpriteAtlas } from '../../data/utilitySpriteBinary';
 import type { ReplayProjectileRecord } from '../../shared/desktop/dto';
+import { fireCurve, fireFrameAt, type FireCurveKey, type FireSequence } from './fireSheetAnimation';
 import { GroundFireLayout } from './groundFireLayout';
 import { groundFireOutline } from './groundFireOutline';
+import { incendiaryFlames } from './incendiaryFlames';
 import type { Point3 } from './sceneMath';
 import { ageOf, clamp01, easeOut, flameSeed, generator, type Glow, GOLDEN_ANGLE, seedOf, smoothstep, TAU } from './utilityParticles';
 
-type FireSequence = UtilitySpriteAtlas['sequences'][number];
-type FireFrame = FireSequence['frames'][number];
 const { lerp } = MathUtils;
 
 export interface FireSheets {
@@ -17,6 +17,8 @@ export interface FireSheets {
   readonly molotovCenter: readonly FireSequence[];
   readonly molotov: readonly FireSequence[];
   readonly incendiary: readonly FireSequence[];
+  readonly incendiaryFire: readonly FireSequence[];
+  readonly incendiaryGas: readonly FireSequence[];
 }
 
 export function groundFireSheets(atlas: UtilitySpriteAtlas | null, supportsHdr: boolean): FireSheets | undefined {
@@ -26,6 +28,8 @@ export function groundFireSheets(atlas: UtilitySpriteAtlas | null, supportsHdr: 
     main: sequences, molotovCenter: atlas.molotovCenter.sequences.filter(({ id }) => id <= 3),
     molotov: atlas.molotovOutline.sequences.filter(({ id }) => id <= 3),
     incendiary: supportsHdr ? atlas.incendiaryOutline.sequences.filter(({ id }) => id <= 3) : [],
+    incendiaryFire: supportsHdr ? atlas.incendiaryOutline.sequences : [],
+    incendiaryGas: atlas.incendiaryGas.sequences,
   } : undefined;
 }
 
@@ -69,37 +73,11 @@ const centroid = (points: readonly Point3[]): Point3 => {
   return [sum[0] / points.length, sum[1] / points.length, sum[2]];
 };
 
-type FireCurveKey = readonly [time: number, value: number, slope: number];
 // Both groundfire_main_fancy effects author these Hermite curves for sheet playback and radius.
 const FIRE_ANIMATION: readonly FireCurveKey[] = [[0, 0, 1.239467], [0.99957, 1, 0.582248]];
 const FIRE_RADIUS_END: readonly FireCurveKey[] = [
   [6, 1, -0.195962], [6.420981, 0.917504, -0.545001], [7.10021, 0.400384, -0.454399], [8, 0.2, -0.222701],
 ];
-
-function fireCurve(keys: readonly FireCurveKey[], age: number): number {
-  let left = keys[0]!;
-  if (age <= left[0]) return left[1];
-  for (let i = 1; i < keys.length; i++) {
-    const right = keys[i]!;
-    if (age <= right[0]) {
-      const duration = right[0] - left[0];
-      const t = (age - left[0]) / duration;
-      return lerp(left[1], right[1], t * t * (3 - 2 * t))
-        + duration * t * (1 - t) * (left[2] * (1 - t) - right[2] * t);
-    }
-    left = right;
-  }
-  return left[1];
-}
-
-function fireFrameAt(sequence: FireSequence, progress: number): FireFrame {
-  let time = progress * sequence.totalTime;
-  for (const frame of sequence.frames) {
-    if (time < frame.duration) return frame;
-    time -= frame.duration;
-  }
-  return sequence.frames[sequence.frames.length - 1]!;
-}
 
 // main_fancy and main_center both author a birth roll of -60 to 90 degrees.
 const fireRoll = (sample: number) => MathUtils.degToRad(lerp(-60, 90, sample));
@@ -227,8 +205,11 @@ export function fireGlows(record: ReplayProjectileRecord, tick: number, tickRate
   const layout = center !== undefined && record.flames.length > 0 ? sheets?.layout.at(flames) : undefined;
   if (sheets) {
     const anchors = layout?.filler ?? flames.map((position) => ({ position, seed: flameSeed(position), radius: 30 }));
+    // Only the Molotov filler spawns main_fancy. The incendiary's warm sheets
+    // are siblings under incendiary_fire01 and emit from its origin.
+    if (record.kind === 'incendiary') incendiaryFlames(glows, record, age, life, sheets);
     for (const { position, seed, radius } of anchors) {
-      mainGlows(glows, position, seed, age, spriteRadius, sheets.main);
+      if (record.kind !== 'incendiary') mainGlows(glows, position, seed, age, spriteRadius, sheets.main);
       if (center?.length) centerGlows(glows, position, record.position, seed, age, center, radius);
     }
   } else {

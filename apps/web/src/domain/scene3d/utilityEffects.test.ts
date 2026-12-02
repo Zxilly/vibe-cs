@@ -6,7 +6,7 @@ import { fixedSmoke } from '../../test/fixtures/smokeField';
 import type { MapActorLighting, MapLighting } from '../../data/mapSceneBinary';
 import { readUtilitySprites, type UtilitySpriteAtlas } from '../../data/utilitySpriteBinary';
 import type { ReplayProjectileRecord } from '../../shared/desktop/dto';
-import { fireGlows, flamePositions } from './groundFireSprites';
+import { fireGlows, flamePositions, groundFireSheets } from './groundFireSprites';
 import { seedOf } from './utilityParticles';
 import { PlayerFigures } from './playerFigures';
 import { SMOKE_EDGE, SmokeRiseCache } from './smokeGrid';
@@ -70,6 +70,12 @@ describe('installed utility sprites', () => {
     const source = kind === 'molotov' ? atlas.molotovOutline : atlas.incendiaryOutline;
     expect(first.material.uniforms['outlineAtlas']!.value.mipmaps[0].data).toBe(source.texture.mips[0]!.data);
     expect(first.kinds).toContain(-2);
+    expect(first.kinds.includes(0)).toBe(kind === 'molotov');
+    if (kind === 'incendiary') {
+      expect(first.material.uniforms['fireAtlas']!.value.mipmaps[0].data).toBe(atlas.incendiaryGas.texture.mips[0]!.data);
+      expect(first.kinds).toContain(0.25);
+      expect(first.kinds).toContain(-0.5);
+    }
     expect(Array.from({ length: 20 }, (_, i) => sample(5.8 + i / 32).kinds).flat()).toContain(-1);
     expect(sample(3).kinds).toEqual(first.kinds);
 
@@ -78,10 +84,24 @@ describe('installed utility sprites', () => {
     effects.setUtilitySprites(atlas, false);
     const limited = sample(3);
     expect(limited.kinds).toContain(kind === 'incendiary' ? -3 : -2);
-    expect(limited.kinds).toContain(0);
+    expect(limited.kinds).toContain(kind === 'incendiary' ? 0.25 : 0);
     effects.setUtilitySprites(atlas, true);
     expect(sample(3).kinds).toEqual(first.kinds);
     effects.dispose();
+  });
+
+  it('emits the incendiary warm sheets from the fire origin independently of the filler count', () => {
+    const fire = record({ kind: 'incendiary', end_tick: at(5), flames: [[100, 200, 30]] });
+    const sheets = groundFireSheets(atlas, true);
+    const warm = (projectile: ReplayProjectileRecord, seconds: number) => fireGlows(projectile, at(seconds), RATE, sheets)
+      .filter(({ kind }) => kind === 'incendiaryFlame' || kind === 'incendiaryGas');
+    expect(warm(fire, 0)).toEqual([]);
+    expect(warm(fire, 0.25).map(({ kind }) => kind)).toEqual(['incendiaryFlame', 'incendiaryFlame']);
+    const mature = warm(fire, 2);
+    expect(mature.some(({ kind }) => kind === 'incendiaryGas')).toBe(true);
+    expect(warm({ ...fire, flames: [...fire.flames, [250, 100, 65]] }, 2)).toEqual(mature);
+    expect(warm(fire, 7)).toEqual([]);
+    expect(warm(fire, 2)).toEqual(mature);
   });
 
   it.each(['molotov', 'incendiary'] as const)('shares the %s atlas and resized instance buffer with the isolated bloom scene', (kind) => {

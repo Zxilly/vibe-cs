@@ -6,15 +6,18 @@ uniform sampler2D outlineAtlas;
 uniform sampler2D centerAtlas;
 varying vec2 vFireUv;
 // Colour lookup from the primary molotov_groundfire_main_fancy sprite renderer.
-vec3 fireGradient(float x) {
+vec3 fireGradient(float x, bool incendiaryFlame) {
   vec3 color = vec3(0.0);
-  color = mix(color, vec3(128., 10., 10.), clamp(x / 0.064599, 0., 1.));
-  color = mix(color, vec3(167., 55., 46.), clamp((x - 0.064599) / (0.170543 - 0.064599), 0., 1.));
-  color = mix(color, vec3(210., 92., 29.), clamp((x - 0.170543) / (0.258398 - 0.170543), 0., 1.));
-  color = mix(color, vec3(210., 146., 97.), clamp((x - 0.258398) / (0.839793 - 0.258398), 0., 1.));
+  vec3 stops = incendiaryFlame ? vec3(0.330749, 0.509044, 0.669251) : vec3(0.064599, 0.170543, 0.258398);
+  color = mix(color, vec3(128., 10., 10.), clamp(x / stops.x, 0., 1.));
+  color = mix(color, vec3(167., 55., 46.), clamp((x - stops.x) / (stops.y - stops.x), 0., 1.));
+  color = mix(color, vec3(210., 92., 29.), clamp((x - stops.y) / (stops.z - stops.y), 0., 1.));
+  color = mix(color, vec3(210., 146., 97.), clamp((x - stops.z) / (0.839793 - stops.z), 0., 1.));
   color = mix(color, vec3(255., 235., 201.), clamp((x - 0.839793) / (0.945736 - 0.839793), 0., 1.));
   color = mix(color, vec3(255., 241., 218.), clamp((x - 0.945736) / (0.953488 - 0.945736), 0., 1.));
-  color = mix(color, vec3(255.), clamp((x - 0.953488) / (1. - 0.953488), 0., 1.));
+  float white = incendiaryFlame ? 0.97416 : 1.;
+  color = mix(color, vec3(255.), clamp((x - 0.953488) / (white - 0.953488), 0., 1.));
+  if (incendiaryFlame) color = mix(color, vec3(9., 0., 0.), clamp((x - 0.97416) / (1. - 0.97416), 0., 1.));
   return sRGBTransferEOTF(vec4(color / 255., 1.)).rgb;
 }
 // Groundfire outlines use a separate luminance ramp on each weapon's trail sheet.
@@ -64,11 +67,38 @@ void shadeGroundFire(float kind, vec3 particleTint, out vec3 colour, out float s
     #endif
     #endif
   } else {
+    #ifdef INCENDIARY_FIRE
+    if (kind > 0.) {
+      vec4 gas = texture2D(fireAtlas, vFireUv);
+      vec3 tint = sRGBTransferEOTF(vec4(1., 238./255., 199./255., 1.)).rgb;
+      vec3 hot = gas.rgb * tint * particleTint;
+      #ifdef EFFECTS_BLOOM
+      colour = 4. * mix(hot, vec3(dot(hot, luma)), 0.15);
+      #else
+      colour = 9. * mix(hot, vec3(dot(hot, luma)), 0.15);
+      #endif
+      strength = gas.a * spriteDepthFade(20.);
+      return;
+    }
+    if (kind == -0.5) {
+      vec3 texel = texture2D(centerAtlas, vFireUv).rgb;
+      float alpha = clamp(dot(texel, vec3(0.299, 0.587, 0.114)), 0., 1.);
+      float ramp = dot(sRGBTransferOETF(vec4(texel * alpha, 1.)).rgb, luma);
+      vec3 hot = texel * particleTint * mix(vec3(1.), fireGradient(ramp, true), 0.5);
+      #ifdef EFFECTS_BLOOM
+      colour = 4. * mix(hot, vec3(dot(hot, luma)), 0.2);
+      #else
+      colour = 6. * mix(hot, vec3(dot(hot, luma)), 0.3);
+      #endif
+      strength = alpha * mix(1., alpha, 0.5) * spriteDepthFade(30.);
+      return;
+    }
+    #endif
     bool center = kind < -0.5;
     vec4 texel = center ? texture2D(centerAtlas, vFireUv) : texture2D(fireAtlas, vFireUv);
     // The default RGBA lookup reads gamma-space premultiplied luminance.
     float luminance = dot(sRGBTransferOETF(vec4(texel.rgb * texel.a, 1.0)).rgb, luma);
-    vec3 tint = fireGradient(luminance);
+    vec3 tint = fireGradient(luminance, false);
     #ifdef INCENDIARY_FIRE
     if (center) {
       vec3 ramp = mix(vec3(0.), vec3(32., 203., 183.), clamp(luminance / 0.400517, 0., 1.));

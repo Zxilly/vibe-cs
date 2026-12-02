@@ -144,7 +144,10 @@ export function smokePuffs(record: ReplayProjectileRecord, tick: number, tickRat
 /* ── glows ────────────────────────────────────────────────────────────── */
 
 /** The shader's number for each kind. */
-const GLOW_KIND: Readonly<Record<GlowKind, number>> = { proceduralOutline: -3, outline: -2, center: -1, tongue: 0, sprite: 1, ground: 2, heFlare: 3 };
+const GLOW_KIND: Readonly<Record<GlowKind, number>> = {
+  proceduralOutline: -3, outline: -2, center: -1, incendiaryFlame: -0.5, tongue: 0, incendiaryGas: 0.25,
+  sprite: 1, ground: 2, heFlare: 3,
+};
 
 const FIREBALL: Point3 = [1, 0.45, 0.12];
 const FLASH: Point3 = [0.78, 0.88, 1];
@@ -496,10 +499,11 @@ export class UtilityEffects {
   private readonly molotovCenter = { value: null as Texture | null };
   private readonly molotovOutline = { value: null as Texture | null };
   private readonly incendiaryOutline = { value: null as Texture | null };
+  private readonly incendiaryGas = { value: null as Texture | null };
   private readonly fireSampler = { value: null as Texture | null };
   private readonly heSampler = { value: null as Texture | null };
   private readonly nativeFireMaterial = glowMaterial({ ...this.lighting, fireAtlas: this.fireSampler, centerAtlas: this.molotovCenter, outlineAtlas: this.molotovOutline }, { FIRE_ATLAS: '' });
-  private readonly nativeIncendiaryMaterial = glowMaterial({ ...this.lighting, fireAtlas: this.fireSampler, centerAtlas: this.incendiaryOutline, outlineAtlas: this.incendiaryOutline }, { FIRE_ATLAS: '', INCENDIARY_FIRE: '' });
+  private readonly nativeIncendiaryMaterial = glowMaterial({ ...this.lighting, fireAtlas: this.incendiaryGas, centerAtlas: this.incendiaryOutline, outlineAtlas: this.incendiaryOutline }, { FIRE_ATLAS: '', INCENDIARY_FIRE: '' });
   private readonly fireBloomMaterial = glowMaterial(
     { ...this.nativeFireMaterial.uniforms, ...this.bloomSmoke.uniforms }, { ...this.nativeFireMaterial.defines, EFFECTS_BLOOM: '' },
   );
@@ -524,6 +528,8 @@ export class UtilityEffects {
     this.molotovCenter.value = atlas === null ? null : createTexture(atlas.molotovCenter.texture, true, 'clamp');
     this.molotovOutline.value?.dispose();
     this.incendiaryOutline.value?.dispose();
+    this.incendiaryGas.value?.dispose();
+    this.incendiaryGas.value = atlas === null ? null : createTexture(atlas.incendiaryGas.texture, true, 'clamp');
     this.molotovOutline.value = atlas === null ? null : createTexture(atlas.molotovOutline.texture, true, 'clamp');
     this.incendiaryOutline.value = atlas !== null && supportsHdr ? createTexture(atlas.incendiaryOutline.texture, false, 'clamp') : null;
     this.fireSampler.value?.dispose();

@@ -196,6 +196,26 @@ void main() {
   vShape = glowShape;
   vMotion = glowMotion;
   vColor = glowColor;
+  #ifdef FIRE_ATLAS
+  // The main and center RenderSprites passes fade tint and alpha by the
+  // particle radius relative to eye distance (Source 2 Viewer, FadeCard).
+  if (glowShape.z >= -1.0 && glowShape.z < 0.5) {
+    float distanceToEye = max(length(cameraPosition - centre), 0.0001);
+    vec2 bounds = vec2(0.45, 0.575);
+    #ifdef INCENDIARY_FIRE
+    // The gas renderer relaxes its close-camera fade as the fire grows.
+    if (glowShape.z > 0.) bounds = mix(bounds, vec2(95., 2.), clamp(glowMotion.y - 0.5, 0., 1.));
+    #endif
+    float ratio = glowShape.x / distanceToEye;
+    float fade = ratio <= bounds.x ? 1. : ratio >= bounds.y ? 0. : (bounds.y - ratio) / (bounds.y - bounds.x);
+    vColor *= fade;
+    vShape.w *= fade;
+    if (vShape.w < 1.0 / 255.0) {
+      gl_Position = vec4(2., 2., 2., 1.);
+      return;
+    }
+  }
+  #endif
   #ifdef EFFECTS_BLOOM
   vBloomPosition = centre + offset;
   #endif
@@ -256,7 +276,7 @@ void main() {
   if (alpha <= 0.) discard;
   alpha *= fireBloomTransmission();
   #ifdef INCENDIARY_FIRE
-  float cover = kind < -1.5 ? 0.5 : 0.; // HALF_BLEND_ADD for the CT trail.
+  float cover = kind > 0. ? 1. : (kind < -1.5 || kind == -0.5) ? 0.5 : 0.;
   #else
   float cover = 0.;
   #endif

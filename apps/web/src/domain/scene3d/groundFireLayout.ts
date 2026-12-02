@@ -37,6 +37,7 @@ interface Patch {
 export class GroundFireLayout {
   private readonly patch: Patch;
   private readonly sites = new Map<string, Layout>();
+  private readonly contacts = new Map<string, number | null>();
   private frames = new WeakMap<readonly Point3[], Layout>();
   private surface: GroundFireSurface | undefined;
 
@@ -85,8 +86,20 @@ export class GroundFireLayout {
 
   setSurface(surface: GroundFireSurface | undefined): void {
     this.sites.clear();
+    this.contacts.clear();
     this.frames = new WeakMap();
     this.surface = surface;
+  }
+
+  groundAt(origin: Point3, x: number, y: number): number | null {
+    if (!this.surface) return origin[2];
+    const key = `${origin},${x},${y}`;
+    const cached = this.contacts.get(key);
+    if (cached !== undefined) return cached;
+    const floor = this.surface.land(origin, x, y);
+    if (this.contacts.size >= 512) this.contacts.delete(this.contacts.keys().next().value!);
+    this.contacts.set(key, floor);
+    return floor;
   }
 
   at(flames: readonly Point3[]): Layout {

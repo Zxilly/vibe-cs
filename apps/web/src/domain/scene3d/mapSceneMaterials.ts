@@ -10,6 +10,7 @@ import { baseUvTransform, waveOctaves, waveOffsets, type Pair } from './mapScene
 import {
   FRAGMENT_ALBEDO, FRAGMENT_COMPOSITES, FRAGMENT_OUTPUT, FRAGMENT_TINT, fragmentPars, VERTEX_PARS, VERTEX_PROJECT, VERTEX_UV,
 } from './mapSceneShaders';
+import { bindSurfaceMaps, surfaceResponseShader } from './mapSurfaceResponse';
 
 export type Uniforms = Record<string, IUniform>;
 
@@ -21,6 +22,7 @@ export interface SurfacePass {
   texture(index: number, srgb: boolean): Texture;
   readonly white: Texture;
   readonly fullMask: Texture;
+  readonly whiteOcclusion: ReadonlySet<number>;
   /** Sun, tonemap, lightmap and sky cube uniforms, shared by every material of the pass. */
   readonly uniforms: Uniforms;
   readonly reflective: boolean;
@@ -98,8 +100,6 @@ function heightUniforms(blend: Extract<MapBlend, { kind: 'height' }>, pass: Surf
     facingRange: { value: new Float32Array(facings.flatMap((facing) => [facing?.spread ?? 0, facing?.softness ?? 1])) },
     modelTintAmount: { value: blend.modelTintAmount },
     colorTint: { value: blend.colorTint },
-    gridOrigin: { value: pass.grid.origin },
-    gridStep: { value: pass.grid.step },
   };
 }
 
@@ -215,8 +215,17 @@ export function createSurfaceMaterial(batch: MapBatch, pass: SurfacePass, gridDi
   const top = data.texture === null ? undefined : pass.textures[data.texture]!.mips[0]!;
   const size: Pair = [top?.width ?? 1, top?.height ?? 1];
   const uvTransform = new Vector4(...baseUvTransform(batch.uvOrigin, batch.uvStep, base, size, 0));
+  const surfaceUniforms = bindSurfaceMaps(data, batch, pass.texture, pass.whiteOcclusion, defines);
+  const moving = base.animation !== null || base.scroll[0] !== 0 || base.scroll[1] !== 0;
+  const surfaceMotion = moving && !layered && 'MAP_SURFACE_LAYERS' in defines ? new Vector4() : null;
+  if (surfaceMotion !== null) define('MAP_SURFACE_MOTION');
   const uniforms: Uniforms = {
     ...pass.uniforms,
+    ...surfaceUniforms,
+    ...(surfaceMotion === null ? {} : { surfaceMotion: { value: surfaceMotion } }),
+    ...(blend?.kind === 'height' || 'MAP_SURFACE_PROJECTED' in defines ? {
+      gridOrigin: { value: pass.grid.origin }, gridStep: { value: pass.grid.step },
+    } : {}),
     uvTransform: { value: uvTransform },
     // Not the default (0, 0, 0, 1), whose last part would move an absent set to (0, 1).
     uv2Transform: { value: batch.uvs2 === null ? new Vector4(0, 0, 0, 0) : new Vector4(...batch.uvs2.step, ...batch.uvs2.origin) },
@@ -242,7 +251,7 @@ export function createSurfaceMaterial(batch: MapBatch, pass: SurfacePass, gridDi
       .replace('#include <uv_vertex>', VERTEX_UV)
       .replace('#include <project_vertex>', VERTEX_PROJECT);
     shader.fragmentShader = `uniform bool mapDepthOnly;\n${fragmentPars(defines)}` + shader.fragmentShader
-      .replace('#include <clipping_planes_pars_fragment>', FRAGMENT_COMPOSITES)
+      .replace('#include <clipping_planes_pars_fragment>', FRAGMENT_COMPOSITES + surfaceResponseShader(defines))
       .replace('#include <map_fragment>', `
 #ifndef USE_ALPHATEST
   if (mapDepthOnly) { gl_FragColor = vec4(0.0); return; }
@@ -270,8 +279,12 @@ ${FRAGMENT_ALBEDO}`)
   if (water !== null) {
     const offsets = uniforms['waveOffset']!.value as Float32Array;
     setTime = (seconds) => offsets.set(waveOffsets(water, seconds).flat());
-  } else if (base.animation !== null || base.scroll[0] !== 0 || base.scroll[1] !== 0) {
-    setTime = (seconds) => uvTransform.set(...baseUvTransform(batch.uvOrigin, batch.uvStep, base, size, seconds));
+  } else if (moving) {
+    const motion = { uvScale: [1, 1] as Pair, uvOffset: [0, 0] as Pair, scroll: base.scroll, animation: base.animation };
+    setTime = (seconds) => {
+      uvTransform.set(...baseUvTransform(batch.uvOrigin, batch.uvStep, base, size, seconds));
+      surfaceMotion?.set(...baseUvTransform([0, 0], [1, 1], motion, size, seconds));
+    };
   }
   setTime?.(0);
   return { material, setTime };

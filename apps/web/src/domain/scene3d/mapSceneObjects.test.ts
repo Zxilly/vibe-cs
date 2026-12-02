@@ -44,7 +44,9 @@ describe.each<[string, () => MapScene]>([['the dev mock', () => decodeMapScene(m
         const attributes = mesh.geometry.attributes;
         expect([attributes['mapLight'] !== undefined, attributes['mapLightmapUv'] !== undefined]).toEqual([light !== null, lightmapUvs !== null]);
         expect(attributes['mapPaint'] !== undefined).toBe(water !== null || blend?.kind === 'height' || blend?.kind === 'mask');
-        expect(attributes['mapUv2'] !== undefined).toBe(blend?.kind === 'height' || blend?.kind === 'decal');
+        const needsSurfaceUv2 = map.materials[data]!.surfaceLayers.some((layer) =>
+          (layer.normalRoughness !== null && layer.normalUvSet === 2) || (layer.occlusion !== null && layer.occlusionUvSet === 2));
+        expect(attributes['mapUv2'] !== undefined).toBe(blend?.kind === 'height' || blend?.kind === 'decal' || (light !== null && needsSurfaceUv2));
         expect(attributes['mapColor'] !== undefined).toBe(blend?.kind === 'height');
         const material = mesh.material as Material;
         owned.add(mesh.geometry).add(material);
@@ -72,6 +74,63 @@ describe.each<[string, () => MapScene]>([['the dev mock', () => decodeMapScene(m
       expect(released.size).toBe(owned.size);
     });
   });
+
+it('uses the authored coordinate set and shares packed occlusion with the existing layer sampler', () => {
+  const map = decodeMapScene(mockMapScene());
+  const height = map.materials.find((material) => material.blend?.kind === 'height')!;
+  if (height.blend?.kind !== 'height') throw new Error('height blend fixture');
+  const surface = map.materials[0]!.surfaceLayers[0]!;
+  const material = { ...height, surfaceLayers: height.blend.layers.map((layer, index) => ({
+    ...surface,
+    normalUvSet: 2 as const,
+    normalUv: [0, -1, 1, 1, 0, 0] as const,
+    occlusion: index === 0 ? layer.texture : layer.height,
+    occlusionChannel: index === 0 ? 'a' as const : 'b' as const,
+  })) };
+  const objects = createMapSceneObjects({ ...map, sky: null, materials: [material], batches: [{ ...map.batches[0]!, material: 0 }] }, []);
+  const mesh = surfaces(objects.root)[0]!;
+  const targets = mesh.material as Material;
+  const { uniforms, fragmentShader } = compile(targets);
+  expect(targets.defines).toMatchObject({ SURFACE_AO_MAP_0: 'map', SURFACE_AO_MAP_1: 'layerHeight2', SURFACE_AO_MAP_2: 'layerHeight3' });
+  expect(uniforms).not.toHaveProperty('occlusionMap0');
+  expect(uniforms['normalRoughness0']!.value).toBe(uniforms['normalRoughness1']!.value);
+  expect((uniforms['normalRoughness0']!.value as Texture).colorSpace).toBe(NoColorSpace);
+  expect(Array.from(uniforms['normalRows0']!.value as Float32Array)).toEqual([0, -1, 1, 1, 0, 0]);
+  expect(fragmentShader).toContain('surfaceCoord(vSurfaceUv.zw, normalRows0)');
+  expect(mesh.geometry.getAttribute('mapUv2')).toBeDefined();
+  objects.dispose();
+});
+
+it('omits constant white R8 occlusion and its second UV while preserving authored normal and roughness', () => {
+  const map = decodeMapScene(mockMapScene());
+  const source = map.materials[0]!;
+  const neutral = map.textures.length;
+  const tile = (lowerMip: number) => ({ encoding: 'r8' as const, mips: [
+    { width: 4, height: 4, data: new Uint8Array(16).fill(255) },
+    { width: 2, height: 2, data: Uint8Array.of(255, lowerMip, 255, 255) },
+  ] });
+  const base = { ...source.surfaceLayers[0]!, occlusionUvSet: 2 as const };
+  const layers = [
+    { ...base, normalRoughness: null, occlusion: neutral },
+    { ...base, occlusion: neutral },
+    { ...base, normalRoughness: null, occlusion: neutral + 1 },
+  ];
+  const objects = createMapSceneObjects({
+    ...map, sky: null, textures: [...map.textures, tile(255), tile(254)],
+    materials: layers.map((layer) => ({ ...source, surfaceLayers: [layer] })),
+    batches: layers.map((_, material) => ({ ...map.batches[0]!, material })),
+  }, []);
+  const [whiteOnly, withNormal, variable] = surfaces(objects.root);
+  const white = whiteOnly!.material as Material;
+  expect(white.defines).not.toHaveProperty('MAP_SURFACE_LAYERS');
+  const mapped = withNormal!.material as Material;
+  expect(mapped.defines).toHaveProperty('SURFACE_NORMAL_0');
+  expect(mapped.defines).not.toHaveProperty('SURFACE_AO_0');
+  expect(withNormal!.geometry.getAttribute('mapUv2')).toBeUndefined();
+  expect((variable!.material as Material).defines).toHaveProperty('SURFACE_AO_0', 2);
+  expect(variable!.geometry.getAttribute('mapUv2')).toBeDefined();
+  objects.dispose();
+});
 
 it('preserves packed bounds and updates world transforms after the map root is reparented', () => {
   const map = golden();

@@ -5,8 +5,8 @@ import { SMOKE_SUN_SHADOWS } from './smokeSunShadows';
  * Three makes part of the program key), patched into MeshBasicMaterial so that
  * clipping, alpha testing and blending stay Three's.
  *
- * Layer blends and water follow ValveResourceFormat's shaders (MIT, see
- * public/licenses), without normal, roughness or occlusion maps.
+ * Layer blends, water and surface lighting follow ValveResourceFormat's shaders
+ * (MIT, see public/licenses).
  */
 
 /** `c` is linear light; every surface and the sky cube end here, except modulation. */
@@ -59,6 +59,10 @@ varying vec3 vMapView;
   attribute vec2 mapUv2;
   uniform vec4 uv2Transform;
 #endif
+#ifdef MAP_SURFACE_LAYERS
+  varying vec4 vSurfaceUv;
+  uniform vec4 surfaceUvGrid;
+#endif
 #ifdef MAP_LAYER_UVS
   // Affine rows of layers 1 to 3 and the overlay, or of the two layers and their mask.
   uniform vec3 layerRowU[4];
@@ -70,9 +74,11 @@ varying vec3 vMapView;
 #ifdef MAP_BLEND_HEIGHT
   attribute vec4 mapColor;
   uniform vec3 colorTint;
+  varying vec3 vVertexPaint;
+#endif
+#if defined(MAP_BLEND_HEIGHT) || defined(MAP_SURFACE_PROJECTED)
   uniform vec3 gridOrigin;
   uniform vec3 gridStep;
-  varying vec3 vVertexPaint;
   varying vec3 vSourcePosition;
 #endif
 #ifdef MAP_DECAL
@@ -104,6 +110,19 @@ vTint = vec4(mix(
 #ifdef MAP_SECOND_UV
   vec2 secondUv = mapUv2 * uv2Transform.xy + uv2Transform.zw;
 #endif
+#ifdef MAP_SURFACE_LAYERS
+  #ifdef MAP_LAYER_UVS
+    // Layer transforms apply on top of the scrolling primary UV.
+    vSurfaceUv.xy = vMapUv;
+  #else
+    vSurfaceUv.xy = MAP_UV * surfaceUvGrid.xy + surfaceUvGrid.zw;
+  #endif
+  #ifdef MAP_SECOND_UV
+    vSurfaceUv.zw = secondUv;
+  #else
+    vSurfaceUv.zw = vec2(0.0);
+  #endif
+#endif
 #ifdef MAP_DECAL
   vDecalUv = secondUv;
 #endif
@@ -123,6 +142,8 @@ vTint = vec4(mix(
 #ifdef MAP_BLEND_HEIGHT
   // The painted colour is stored as it is used, not sRGB encoded.
   vVertexPaint = colorTint * mix(vec3(1.0), mapColor.rgb, mapColor.a);
+#endif
+#if defined(MAP_BLEND_HEIGHT) || defined(MAP_SURFACE_PROJECTED)
   vSourcePosition = position * gridStep + gridOrigin;
 #endif
 `;
@@ -203,7 +224,6 @@ uniform vec4 facing[2];       // direction of layers 2 and 3, and whether it app
 uniform vec2 facingRange[2];  // spread and softness
 uniform float modelTintAmount;
 varying vec3 vVertexPaint;
-varying vec3 vSourcePosition;
 
 const vec3 LUMA = vec3(0.2125, 0.7154, 0.0721);
 
@@ -381,6 +401,18 @@ vec4 blendHeightLayers() {
   #endif
   float share2 = weight2 * (1.0 - weight3);
   float share1 = clamp(1.0 - share2 - weight3, 0.0, 1.0);
+  #ifdef MAP_SURFACE_LAYERS
+    surfaceWeights = vec3(share1, share2, weight3);
+  #endif
+  #ifdef SURFACE_CAPTURE_AO_0
+    surfacePackedAo.x = SURFACE_CAPTURE_AO_0;
+  #endif
+  #ifdef SURFACE_CAPTURE_AO_1
+    surfacePackedAo.y = SURFACE_CAPTURE_AO_1;
+  #endif
+  #ifdef SURFACE_CAPTURE_AO_2
+    surfacePackedAo.z = SURFACE_CAPTURE_AO_2;
+  #endif
 
   #ifdef MAP_OVERLAY
     float amount = overlayAmount(tintMask1, overlayMaskStrength.x, overlayLayerStrength.x, share1)
@@ -433,8 +465,15 @@ float modulate(float paint, float mask, float softness) {
 
 vec4 blendMaskedLayers() {
   vec4 color1 = texture2D(map, vLayerUv01.xy);
+  vec4 color2 = texture2D(layerColor2, vLayerUv01.zw);
   vec3 first = color1.rgb * tint1;
-  vec3 second = texture2D(layerColor2, vLayerUv01.zw).rgb * tint2;
+  vec3 second = color2.rgb * tint2;
+  #ifdef SURFACE_CAPTURE_AO_0
+    surfacePackedAo.x = SURFACE_CAPTURE_AO_0;
+  #endif
+  #ifdef SURFACE_CAPTURE_AO_1
+    surfacePackedAo.y = SURFACE_CAPTURE_AO_1;
+  #endif
   float factor = vPaint.x;
   #ifdef MAP_MASK_TEXTURE
     vec4 texel = texture2D(blendMask, vLayerUv23.xy);
@@ -444,6 +483,9 @@ vec4 blendMaskedLayers() {
     // A tinted rim on layer 1 along the seam.
     float edge = modulate(clamp(vPaint.x + border.x, 0.0, 1.0), mask, max(border.y, 1e-4));
     first *= mix(vec3(1.0), borderTint, (1.0 - abs(2.0 * edge - 1.0)) * border.z);
+  #endif
+  #ifdef MAP_SURFACE_LAYERS
+    surfaceWeights = vec3(1.0 - factor, factor, 0.0);
   #endif
   return vec4(mix(first, second, factor), color1.a);
 }
@@ -555,6 +597,13 @@ uniform sampler2D tintMask;
 uniform float tintCoverage;
 varying vec4 vTint;
 varying vec3 vMapView;
+#ifdef MAP_SURFACE_LAYERS
+  vec3 surfaceWeights = vec3(1.0, 0.0, 0.0);
+  vec3 surfacePackedAo;
+#endif
+#if defined(MAP_BLEND_HEIGHT) || defined(MAP_SURFACE_PROJECTED)
+  varying vec3 vSourcePosition;
+#endif
 #ifdef MAP_PAINT
   varying vec4 vPaint;
 #endif
@@ -594,6 +643,9 @@ export const FRAGMENT_ALBEDO = `
   diffuseColor *= blendMaskedLayers();
 #else
   #include <map_fragment>
+  #ifdef SURFACE_CAPTURE_AO_0
+    surfacePackedAo.x = SURFACE_CAPTURE_AO_0;
+  #endif
 #endif
 `;
 
@@ -623,12 +675,17 @@ export const FRAGMENT_OUTPUT = `
   #else
     #if defined(MAP_LIGHT_LIGHTMAP) || defined(MAP_LIGHT_VERTEX)
       vec4 light = mapLighting();
-      float lambert = max(dot(mapNormal(), sunDirection), 0.0);
-      float sunVisibility = light.a;
-      #ifdef MAP_SMOKE_SHADOWS
-        if (smokeShadowCount > 0 && lambert > 0.0 && sunVisibility > 0.001) sunVisibility *= smokeSunTransmission();
+      vec3 normal = mapNormal();
+      #ifdef MAP_SURFACE_LAYERS
+        outgoingLight = shadeMappedSurface(outgoingLight, normal, light);
+      #else
+        float lambert = max(dot(normal, sunDirection), 0.0);
+        float sunVisibility = light.a;
+        #ifdef MAP_SMOKE_SHADOWS
+          if (smokeShadowCount > 0 && lambert > 0.0 && sunVisibility > 0.001) sunVisibility *= smokeSunTransmission();
+        #endif
+        outgoingLight *= light.rgb + sunColor * lambert * sunVisibility;
       #endif
-      outgoingLight *= light.rgb + sunColor * lambert * sunVisibility;
     #endif
     outgoingLight = mapTonemap(outgoingLight);
   #endif

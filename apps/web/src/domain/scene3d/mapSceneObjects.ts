@@ -71,6 +71,13 @@ export function createMapSceneObjects(
   const zeroUvs = new BufferAttribute(new Uint16Array(65_535 * 2), 2);
 
   const { lighting, backdrop, sky } = map;
+  // Source materials commonly share a 4×4 white AO asset. Check every shipped
+  // mip once so these placeholders never need a sampler or secondary UV stream.
+  const whiteOcclusion = new Set<number>();
+  map.textures.forEach(({ encoding, mips }, index) => {
+    if (encoding === 'r8' && mips[0]!.width <= 4 && mips[0]!.height <= 4
+      && mips.every((mip) => mip.data.every((texel) => texel === 255))) whiteOcclusion.add(index);
+  });
   const curve = tonemapCurve(lighting.tonemap);
   const cube = backdrop === null ? null : own(createCubeTexture(backdrop));
   if (cube !== null) extensions.add(CUBE_EXTENSION);
@@ -134,17 +141,17 @@ export function createMapSceneObjects(
       if (batch.lightmapUvs !== null) geometry.setAttribute('mapLightmapUv', new BufferAttribute(batch.lightmapUvs, 2, true));
       if (batch.light !== null) geometry.setAttribute('mapLight', new BufferAttribute(batch.light, 4, true));
       const kind = data.water !== null ? 'water' : data.blend?.kind;
+      const surface = createSurfaceMaterial(batch, pass, gridDiagonal);
       if (kind === 'water' || kind === 'height' || kind === 'mask') {
         geometry.setAttribute('mapPaint', batch.paint === null ? unpainted : new BufferAttribute(batch.paint, 4, true));
       }
-      if (kind === 'height' || kind === 'decal') {
+      if ('MAP_SECOND_UV' in surface.material.defines!) {
         geometry.setAttribute('mapUv2', batch.uvs2 === null ? zeroUvs : new BufferAttribute(batch.uvs2.data, 2));
       }
       if (kind === 'height') geometry.setAttribute('mapColor', batch.colors === null ? whiteVertices : new BufferAttribute(batch.colors, 4, true));
       geometry.setIndex(new BufferAttribute(batch.indices, 1));
       geometry.boundingBox = mapBatchBounds(batch.positions).clone();
       geometry.boundingSphere = geometry.boundingBox!.getBoundingSphere(new Sphere());
-      const surface = createSurfaceMaterial(batch, pass, gridDiagonal);
       own(surface.material);
       if (!pass.sky && !surface.material.depthWrite) colourOnly.push(surface.material);
       if (surface.setTime !== null) {
@@ -185,7 +192,7 @@ export function createMapSceneObjects(
     return { root, meshes, depthIsStatic, setView: mapVisibility(cullable, pass.clipping) };
   };
 
-  const shared = { textures: map.textures, materials: map.materials, texture, white, fullMask, reflective: cube !== null };
+  const shared = { textures: map.textures, materials: map.materials, texture, white, fullMask, whiteOcclusion, reflective: cube !== null };
   const main = surfaces(map.batches, {
     ...shared, uniforms: { ...common, ...sun(lighting.sunDirection, lighting.sunColor), ...smokeShadows }, clipping,
     grid: { origin: map.origin, step: map.step }, worldScale: 1, sky: false,

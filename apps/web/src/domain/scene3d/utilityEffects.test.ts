@@ -6,8 +6,9 @@ import { fixedSmoke } from '../../test/fixtures/smokeField';
 import type { MapActorLighting, MapLighting } from '../../data/mapSceneBinary';
 import { readUtilitySprites, type UtilitySpriteAtlas } from '../../data/utilitySpriteBinary';
 import type { ReplayProjectileRecord } from '../../shared/desktop/dto';
+import { molotovSiteBirths } from './groundFireLayout';
 import { fireGlows, flamePositions, groundFireSheets } from './groundFireSprites';
-import { seedOf } from './utilityParticles';
+import { flameSeed, generator, seedOf } from './utilityParticles';
 import { PlayerFigures } from './playerFigures';
 import { SMOKE_EDGE, SmokeRiseCache } from './smokeGrid';
 import { sampleSmokeField } from './smokeField';
@@ -233,7 +234,9 @@ describe('installed utility sprites', () => {
       return { frames, mesh, material: mesh.material as ShaderMaterial };
     };
     const first = snapshot(2);
-    expect(new Set(first.frames.map(({ y }) => y))).toEqual(new Set([1.5, 59.5]));
+    expect(first.frames).toHaveLength(2);
+    expect(first.frames[0]!.y).toBeCloseTo(6.30228, 4);
+    expect(first.frames[1]!.y).toBeCloseTo(72.17266, 4);
     expect(first.frames.every(({ u, v, untrimmedU, untrimmedV }) => u > untrimmedU && v > untrimmedV && u < 0.75)).toBe(true);
     expect(first.material.defines).toHaveProperty('FIRE_ATLAS');
     expect(first.material.depthTest).toBe(true);
@@ -250,6 +253,27 @@ describe('installed utility sprites', () => {
     expect(dispose).toHaveBeenCalledExactlyOnceWith();
     expect(snapshot(2).material.defines).not.toHaveProperty('FIRE_ATLAS');
     effects.dispose();
+  });
+
+  it('seeks Molotov births from each site and keeps both live primary cards in the overlap', () => {
+    const lower: ReplayProjectileRecord['position'] = [101, 200, 30];
+    const upper: ReplayProjectileRecord['position'] = [170, 200, 88];
+    const initial = record({ kind: 'molotov', flames: [lower] });
+    const spread = { ...initial, flames: [lower, upper] };
+    const sheets = groundFireSheets(atlas, true);
+    const starts = molotovSiteBirths([
+      { tick: at(0), projectiles: [initial], players: [], bomb: null },
+      { tick: at(2), projectiles: [spread], players: [], bomb: null },
+    ], spread);
+    const primaryAt = (seconds: number) => fireGlows(spread, at(seconds), RATE, sheets, starts)
+      .filter(({ kind }) => kind === 'tongue');
+    const overlap = 2 - generator(flameSeed(lower))() + 0.01;
+    const living = primaryAt(overlap);
+    expect(living).toHaveLength(2);
+    expect(living.every(({ position, time }) => position[2] < 58 && time >= 0 && time < 1)).toBe(true);
+    expect(primaryAt(0)).toEqual([]);
+    expect(primaryAt(3.2).some(({ position }) => position[2] > 58)).toBe(true);
+    expect(primaryAt(overlap)).toEqual(living);
   });
 });
 

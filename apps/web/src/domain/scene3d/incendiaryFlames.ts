@@ -1,7 +1,7 @@
 import { MathUtils } from 'three';
 
 import type { ReplayProjectileRecord } from '../../shared/desktop/dto';
-import { fireCurve, fireFrameAt, type FireCurveKey, type FireSequence } from './fireSheetAnimation';
+import { FIRE_MOTION_STEP as motionStep, fireCurve, fireFrameAt, fireMovement as movement, type FireCurveKey, type FireSequence } from './fireSheetAnimation';
 import type { GroundFireLayout } from './groundFireLayout';
 import type { groundFireOutline } from './groundFireOutline';
 import type { FireSheets } from './groundFireSprites';
@@ -14,22 +14,9 @@ const gasFrames: readonly FireCurveKey[] = [[0, 0, 1.583555], [0.321454, 0.50904
 const forceCurve = (start: number): readonly FireCurveKey[] => [[start, 1, -4.5091], [0.492225, 0.28864, -0.577116], [0.903327, 0, 0.03677]];
 const flameForce = forceCurve(0.199674), gasForce = forceCurve(0.193858);
 const linearColor = (value: number) => MathUtils.clamp(((value / 255 + 0.055) / 1.055) ** 2.4, 0, 1);
-const motionStep = 1 / 64;
 const originDamping = 0.8 ** (motionStep * 30);
 const fillDamping = 0.95 ** (motionStep * 30);
 const trailDamping = 0.99 ** (motionStep * 30);
-
-// BasicMovement advances the previous displacement with exponential drag,
-// then adds acceleration * dt². Sum the recurrence so seeks need no history.
-function movement(elapsed: number, velocity: number, acceleration: number, damping: number): number {
-  const steps = Math.floor(elapsed / motionStep);
-  const decay = damping ** steps;
-  const sum = (1 - decay) / (1 - damping);
-  const terminalStep = acceleration * motionStep ** 2 / (1 - damping);
-  const initialStep = velocity * motionStep - terminalStep;
-  const partial = elapsed / motionStep - steps;
-  return terminalStep * (steps + partial) + initialStep * damping * (sum + decay * partial);
-}
 
 // Both continuous emitters start at CP0 at 10/s and reach 5/s after ten
 // seconds. The gas ramps up for its first second and fades between 8 and 9.

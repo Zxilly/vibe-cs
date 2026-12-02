@@ -1,13 +1,24 @@
 import type { FireFillerSnapshot, FireSnapshot } from '../../data/utilitySpriteBinary';
+import type { ReplayFrameRecord, ReplayProjectileRecord } from '../../shared/desktop/dto';
+import { frameIndexAtTick } from '../map/replayModel';
 import type { GroundFireSurface } from './groundFireSurface';
 import type { Point3 } from './sceneMath';
 import { flameSeed, TAU } from './utilityParticles';
 
 const RIM_SECTORS = 7;
 const FILL_GRID_RADIUS = 2;
+export const FIRE_RECEIVER_TILE = 12;
+const RECEIVER_REACH = 36;
+
+export type ReceiverWeights = readonly [number, number, number, number];
+interface ReceiverTile {
+  position: Point3;
+  weights: [number, number, number, number];
+}
 
 interface Anchor {
   position: Point3;
+  site: string;
   seed: number;
   heading: number;
   radius: number;
@@ -31,6 +42,29 @@ interface Patch {
   filler: TemplatePoint[];
 }
 
+/** The first recorded presence of each burning site, independent of seek order. */
+export function molotovSiteBirths(frames: readonly ReplayFrameRecord[], record: ReplayProjectileRecord): ReadonlyMap<string, number> {
+  const starts = new Map<string, number>();
+  const first = Math.max(0, frameIndexAtTick(frames, record.start_tick));
+  let active = false;
+  for (let i = first; i < frames.length; i++) {
+    const { tick, projectiles } = frames[i]!;
+    const fire = projectiles.find((entry) => entry.id === record.id && entry.active);
+    if (!fire) {
+      if (active || tick >= record.end_tick) break;
+      continue;
+    }
+    // Edited replay windows can start with a fire that is already burning.
+    const birth = i === 0 ? record.start_tick : tick;
+    for (const site of fire.flames) {
+      const key = site.join(',');
+      if (!starts.has(key)) starts.set(key, birth);
+    }
+    active = true;
+  }
+  return starts;
+}
+
 /** Source supplies one editor-space template for an entire fire. Remap samples
  * into the union of the recorded footprints, keeping separate floors and tracing
  * each parent onto the map. The live client control-point snapshots are absent. */
@@ -38,6 +72,8 @@ export class GroundFireLayout {
   private readonly patch: Patch;
   private readonly sites = new Map<string, Layout>();
   private readonly contacts = new Map<string, number | null>();
+  private readonly receiverSites = new Map<string, ReceiverTile[]>();
+  private readonly receiverFrames = new Map<string, readonly ReceiverTile[]>();
   private frames = new WeakMap<readonly Point3[], Layout>();
   private surface: GroundFireSurface | undefined;
 
@@ -87,6 +123,8 @@ export class GroundFireLayout {
   setSurface(surface: GroundFireSurface | undefined): void {
     this.sites.clear();
     this.contacts.clear();
+    this.receiverSites.clear();
+    this.receiverFrames.clear();
     this.frames = new WeakMap();
     this.surface = surface;
   }
@@ -127,6 +165,70 @@ export class GroundFireLayout {
     return result;
   }
 
+  receiversAt(flames: readonly Point3[]): readonly ReceiverTile[] {
+    // Decoded frames can carry different arrays for the same footprint.
+    const footprint = flames.join(';');
+    const cached = this.receiverFrames.get(footprint);
+    if (cached) return cached;
+    const tiles = new Map<string, ReceiverTile>();
+    for (const flame of flames) {
+      for (const tile of this.receiverSite(flame)) {
+        const key = tile.position.join(',');
+        const previous = tiles.get(key);
+        if (previous) {
+          for (let i = 0; i < 4; i++) {
+            previous.weights[i] = 1 - (1 - previous.weights[i]!) * (1 - tile.weights[i]!);
+          }
+        } else {
+          tiles.set(key, { position: tile.position, weights: [...tile.weights] });
+        }
+      }
+    }
+    const result = Array.from(tiles.values());
+    if (this.receiverFrames.size >= 128) this.receiverFrames.delete(this.receiverFrames.keys().next().value!);
+    this.receiverFrames.set(footprint, result);
+    return result;
+  }
+
+  private receiverSite(origin: Point3): readonly ReceiverTile[] {
+    const key = origin.join(',');
+    const cached = this.receiverSites.get(key);
+    if (cached) return cached;
+    const tiles: ReceiverTile[] = [];
+    const floor = this.surface ? this.surface.land(origin, origin[0], origin[1]) : origin[2];
+    if (floor !== null) {
+      const [x, y] = origin;
+      const contact: Point3 = [x, y, floor];
+      const accepts = (sx: number, sy: number) => {
+        const z = this.surface ? this.surface.land(contact, sx, sy) : floor;
+        return z !== null && Math.abs(z - floor) < 1;
+      };
+      const weights = new Map<string, number>();
+      const atCorner = (sx: number, sy: number) => {
+        const key = `${sx},${sy}`;
+        const cached = weights.get(key);
+        if (cached !== undefined) return cached;
+        const distance = Math.hypot(sx - x, sy - y);
+        const weight = distance < RECEIVER_REACH && accepts(sx, sy) ? (1 - distance / RECEIVER_REACH) ** 2 : 0;
+        weights.set(key, weight);
+        return weight;
+      };
+      const size = FIRE_RECEIVER_TILE;
+      for (let sx = Math.floor((x - RECEIVER_REACH) / size) * size; sx < x + RECEIVER_REACH; sx += size) {
+        for (let sy = Math.floor((y - RECEIVER_REACH) / size) * size; sy < y + RECEIVER_REACH; sy += size) {
+          const values = [atCorner(sx, sy), atCorner(sx + size, sy),
+            atCorner(sx, sy + size), atCorner(sx + size, sy + size)] satisfies ReceiverTile['weights'];
+          if (values.some((weight) => weight > 0) && accepts(sx + size / 2, sy + size / 2)) {
+            tiles.push({ position: [sx + size / 2, sy + size / 2, Math.round(floor) + 1.5], weights: values });
+          }
+        }
+      }
+    }
+    if (this.receiverSites.size >= 512) this.receiverSites.delete(this.receiverSites.keys().next().value!);
+    this.receiverSites.set(key, tiles);
+    return tiles;
+  }
+
   private site(origin: Point3): Layout {
     const key = origin.join(',');
     const cached = this.sites.get(key);
@@ -139,7 +241,7 @@ export class GroundFireLayout {
         const floor = this.surface ? this.surface.land(origin, x, y) : origin[2];
         if (floor === null) continue;
         const position: Point3 = [x, y, floor + Math.max(0, p.z)];
-        anchors.push({ position, seed: flameSeed(position), heading: p.heading + angle, radius: p.radius });
+        anchors.push({ position, site: key, seed: flameSeed(position), heading: p.heading + angle, radius: p.radius });
       }
       return anchors;
     };

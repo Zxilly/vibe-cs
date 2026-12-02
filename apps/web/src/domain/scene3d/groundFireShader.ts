@@ -50,6 +50,18 @@ vec3 incendiaryChroma(vec3 colour, vec3 tint, float amount) {
 
 void shadeGroundFire(float kind, vec3 particleTint, out vec3 colour, out float strength) {
   const vec3 luma = vec3(0.2125, 0.7154, 0.0721);
+  #ifndef INCENDIARY_FIRE
+  if (kind == -0.25) {
+    vec4 texel = texture2D(fireAtlas, vFireUv);
+    #ifdef EFFECTS_BLOOM
+    colour = 4. * texel.rgb * particleTint;
+    #else
+    colour = 6. * texel.rgb * particleTint;
+    #endif
+    strength = texel.a * spriteDepthFade(30.);
+    return;
+  }
+  #endif
   if (kind < -1.5) {
     vec4 texel = texture2D(outlineAtlas, vFireUv);
     #ifdef INCENDIARY_FIRE
@@ -69,7 +81,13 @@ void shadeGroundFire(float kind, vec3 particleTint, out vec3 colour, out float s
     #endif
     strength = texel.a * spriteDepthFade(3.);
     #else
+    // Keep bright trail cores warm. In the low-coverage part of the BC3
+    // lookup, mix toward the violet stops at constant linear luminance.
     vec3 mapped = texel.rgb * outlineGradient(ramp) * particleTint;
+    vec3 cool = outlineGradient(clamp(ramp, 0.32, 0.49));
+    float support = smoothstep(0.08, 0.23, ramp) * (1. - smoothstep(0.52, 0.77, ramp));
+    cool *= dot(mapped, luma) / max(0.0001, dot(cool, luma));
+    mapped = mix(mapped, cool, 0.4 * support * vMotion.z * particleTint.b);
     #ifdef EFFECTS_BLOOM
     colour = 4. * mapped;
     strength = texel.a * spriteDepthFade(3.);
@@ -122,7 +140,8 @@ void shadeGroundFire(float kind, vec3 particleTint, out vec3 colour, out float s
     #ifdef INCENDIARY_FIRE
     float emission = 3.0;
     #else
-    float emission = center ? 8.0 : 4.0;
+    // Apply a calibrated scale to each emitter's authored direct/bloom pair.
+    float emission = center ? 3.4 : 0.6;
     #endif
     float desaturation = 0.1;
     #ifdef EFFECTS_BLOOM
@@ -130,7 +149,7 @@ void shadeGroundFire(float kind, vec3 particleTint, out vec3 colour, out float s
       emission = 3.0;
       desaturation = center ? 0.15 : 0.1;
       #else
-      emission = center ? 10.0 : 4.0;
+      emission = center ? 4.25 : 0.6;
       #endif
     #endif
     colour = emission * mix(fire, vec3(dot(fire, luma)), desaturation);

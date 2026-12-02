@@ -16,8 +16,9 @@ import {
 
 import type { MapLightProbe, MapLighting, MapScene } from '../../data/mapSceneBinary';
 import type { UtilitySpriteAtlas } from '../../data/utilitySpriteBinary';
-import type { ReplayBulletTrace, ReplayProjectileRecord } from '../../shared/desktop/dto';
+import type { ReplayBulletTrace, ReplayFrameRecord, ReplayProjectileRecord } from '../../shared/desktop/dto';
 import { FireBloomSmoke } from './fireBloomSmoke';
+import { molotovSiteBirths } from './groundFireLayout';
 import { GroundFireSurface } from './groundFireSurface';
 import { fireGlows, type FireSheets, groundFireSheets } from './groundFireSprites';
 import { mapActorProbeUniforms } from './mapActorProbes';
@@ -145,8 +146,9 @@ export function smokePuffs(record: ReplayProjectileRecord, tick: number, tickRat
 
 /** The shader's number for each kind. */
 const GLOW_KIND: Readonly<Record<GlowKind, number>> = {
-  proceduralOutline: -3, outline: -2, center: -1, incendiaryFill: -0.75, incendiaryFlame: -0.5, tongue: 0, incendiaryGas: 0.25,
-  sprite: 1, ground: 2, heFlare: 3,
+  proceduralOutline: -3, outline: -2, center: -1, incendiaryFill: -0.75, incendiaryFlame: -0.5,
+  molotovWarm: -0.25, tongue: 0, incendiaryGas: 0.25,
+  sprite: 1, ground: 2, groundContact: 2.25, heFlare: 3,
 };
 
 const FIREBALL: Point3 = [1, 0.45, 0.12];
@@ -269,10 +271,11 @@ export function decoyGlows(record: ReplayProjectileRecord, tick: number, tickRat
 /** The pictures of one effect record at a tick. */
 export function effectParts(
   record: ReplayProjectileRecord, tick: number, tickRate: number, smokeCover = 0, fireSheets?: FireSheets, nativeHe = false,
+  siteBirths?: ReadonlyMap<string, number>,
 ): { readonly puffs: readonly Puff[]; readonly glows: readonly Glow[] } {
   switch (utilityLook(record.kind)) {
     case 'smoke': return { puffs: record.smoke_field === undefined ? smokePuffs(record, tick, tickRate) : [], glows: [] };
-    case 'fire': return { puffs: [], glows: fireGlows(record, tick, tickRate, fireSheets) };
+    case 'fire': return { puffs: [], glows: fireGlows(record, tick, tickRate, fireSheets, siteBirths) };
     case 'he': return { puffs: explosionPuffs(record, tick, tickRate, smokeCover), glows: explosionGlows(record, tick, tickRate, smokeCover, nativeHe) };
     case 'flash': return { puffs: [], glows: flashGlows(record, tick, tickRate) };
     case 'decoy': return { puffs: [], glows: decoyGlows(record, tick, tickRate) };
@@ -508,6 +511,8 @@ export class UtilityEffects {
   private readonly glowMaterial = glowMaterial({ noiseMap: this.lighting.noiseMap });
   private spriteAtlas: UtilitySpriteAtlas | null = null;
   private fireSheets: FireSheets | undefined;
+  private replayFrames: readonly ReplayFrameRecord[] = [];
+  private readonly molotovBirths = new Map<string, ReadonlyMap<string, number>>();
   private readonly molotovCenter = { value: null as Texture | null };
   private readonly molotovOutline = { value: null as Texture | null };
   private readonly incendiaryOutline = { value: null as Texture | null };
@@ -738,6 +743,11 @@ export class UtilityEffects {
     visual.object.quaternion.setFromAxisAngle(this.axis.fromArray(sourcePoint(spin.axis)), spin.angle);
   }
 
+  setReplayFrames(frames: readonly ReplayFrameRecord[]): void {
+    this.replayFrames = frames;
+    this.molotovBirths.clear();
+  }
+
   private updateEffect(projectile: ReplayProjectileRecord, tick: number, tickRate: number, smokeCover: number): void {
     let visual = this.effects.get(projectile.id);
     if (visual === undefined) {
@@ -757,8 +767,11 @@ export class UtilityEffects {
           uncropped!.set(glow.fireFrame.uncropped, index * 4);
         }
         const reach = relative(glow.position, centre, at!, index * 3);
-        shape!.set([glow.width, glow.height, GLOW_KIND[glow.kind], glow.intensity], index * 4);
-        motion!.set([glow.seed, glow.trailLift ?? glow.time, glow.cover], index * 3);
+        const weights = glow.receiverWeights;
+        shape!.set([glow.width, weights?.[3] ?? glow.height, GLOW_KIND[glow.kind], glow.intensity], index * 4);
+        motion!.set(weights
+          ? [weights[0], weights[1], weights[2]]
+          : [glow.seed, glow.trailLift ?? glow.time, glow.trailViolet ?? glow.cover], index * 3);
         color!.set(glow.color, index * 3);
         return reach + glow.width + glow.height + SPRITE_PULL;
       });
@@ -772,7 +785,15 @@ export class UtilityEffects {
     const look = utilityLook(projectile.kind);
     const nativeFire = this.fireSheets !== undefined && look === 'fire';
     const nativeHe = this.spriteAtlas !== null && look === 'he';
-    const { puffs, glows } = effectParts(projectile, tick, tickRate, smokeCover, this.fireSheets, nativeHe);
+    let birthTicks: ReadonlyMap<string, number> | undefined;
+    if (nativeFire && projectile.kind === 'molotov') {
+      birthTicks = this.molotovBirths.get(projectile.id);
+      if (!birthTicks) {
+        birthTicks = molotovSiteBirths(this.replayFrames, projectile);
+        this.molotovBirths.set(projectile.id, birthTicks);
+      }
+    }
+    const { puffs, glows } = effectParts(projectile, tick, tickRate, smokeCover, this.fireSheets, nativeHe, birthTicks);
     const showFlare = nativeHe && glows.some(({ kind }) => kind === 'heFlare');
     visual.glows.mesh.material = nativeFire
       ? (projectile.kind === 'incendiary' ? this.nativeIncendiaryMaterial : this.nativeFireMaterial)

@@ -129,7 +129,7 @@ varying float vSpriteDepth;
 #endif
 /* Half-width, height, kind (negative fire layers, 0 tongue, 1 sprite, 2 floor, 3 flare), intensity. */
 attribute vec4 glowShape;
-/* seed, time or native trail axis Y, cover (0 additive, 1 over) */
+/* Seed, time or trail lift, cover or Molotov trail violet. Receiver tiles pack corner weights. */
 attribute vec3 glowMotion;
 attribute vec3 glowColor;
 varying vec2 vCorner;
@@ -190,6 +190,16 @@ void main() {
         across = length(across) > 0.001 ? normalize(across) : cameraRight();
         float along = corner.y * 0.5 + 0.5;
         offset = across * corner.x * glowShape.x * mix(0.25, 1., along) + axis * (0.8 - along) * glowShape.y;
+      } else
+      #elif defined(FIRE_ATLAS)
+      if (glowShape.z == -2.) {
+        float lift = glowMotion.y;
+        float horizontal = sqrt(max(0., 1. - lift * lift));
+        vec3 axis = vec3(-cos(glowMotion.x) * horizontal, lift, sin(glowMotion.x) * horizontal);
+        vec3 across = cross(axis, toCamera);
+        across = length(across) > 0.001 ? normalize(across) : cameraRight();
+        float along = corner.y * 0.5 + 0.5;
+        offset = across * corner.x * glowShape.x * mix(1., 0.25, along) + axis * along * glowShape.y;
       } else
       #endif
       {
@@ -412,6 +422,12 @@ void main() {
     colour = 4.0 * flare.rgb;
     strength = flare.a;
   #endif
+  #if defined(FIRE_ATLAS) && !defined(INCENDIARY_FIRE)
+  } else if (kind == 2.25) {
+    vec2 tile = vCorner * 0.5 + 0.5;
+    strength = mix(mix(vMotion.x, vMotion.y, tile.x), mix(vMotion.z, vShape.y, tile.x), tile.y);
+    colour = vColor;
+  #endif
   } else {
     float r = length(vCorner);
     float noise = texture2D(noiseMap, vCorner * 0.3 + vMotion.x * 5.0 + vec2(vMotion.y * 0.05)).r;
@@ -425,7 +441,12 @@ void main() {
   float alpha = clamp(strength * vShape.w, 0., 1.);
   gl_FragColor = vec4(gl_FragColor.rgb * alpha, alpha * vMotion.z);
   #else
-  gl_FragColor = vec4(gl_FragColor.rgb * strength * vShape.w, clamp(strength * vShape.w * vMotion.z, 0.0, 1.0));
+  #if defined(FIRE_ATLAS)
+  float cover = kind == -2. ? 0.45 : kind == 2.25 ? 0. : vMotion.z;
+  #else
+  float cover = vMotion.z;
+  #endif
+  gl_FragColor = vec4(gl_FragColor.rgb * strength * vShape.w, clamp(strength * vShape.w * cover, 0.0, 1.0));
   #endif
   #endif
 }

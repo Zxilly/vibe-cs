@@ -2,8 +2,8 @@ import { MathUtils } from 'three';
 
 import type { UtilitySpriteAtlas } from '../../data/utilitySpriteBinary';
 import type { ReplayProjectileRecord } from '../../shared/desktop/dto';
-import { fireCurve, fireFrameAt, type FireCurveKey, type FireSequence } from './fireSheetAnimation';
-import { GroundFireLayout } from './groundFireLayout';
+import { FIRE_MOTION_STEP, fireCurve, fireFrameAt, fireMovement, type FireCurveKey, type FireSequence } from './fireSheetAnimation';
+import { FIRE_RECEIVER_TILE, GroundFireLayout } from './groundFireLayout';
 import { groundFireOutline } from './groundFireOutline';
 import { incendiaryCenterGlows, incendiaryFillGlow, incendiaryFlames, incendiaryTrails } from './incendiaryFlames';
 import type { Point3 } from './sceneMath';
@@ -14,6 +14,7 @@ const { lerp } = MathUtils;
 export interface FireSheets {
   readonly layout: GroundFireLayout;
   readonly main: readonly FireSequence[];
+  readonly molotovWarm: readonly FireSequence[];
   readonly molotovCenter: readonly FireSequence[];
   readonly molotov: readonly FireSequence[];
   readonly incendiaryOutline: readonly FireSequence[];
@@ -26,7 +27,8 @@ export function groundFireSheets(atlas: UtilitySpriteAtlas | null, supportsHdr: 
   const sequences = atlas?.sequences.filter(({ id }) => id <= 2);
   return atlas !== null && sequences?.length ? {
     layout: new GroundFireLayout(atlas.fireEdge, atlas.fireFiller),
-    main: sequences, molotovCenter: atlas.molotovCenter.sequences.filter(({ id }) => id <= 3),
+    main: sequences, molotovWarm: atlas.sequences.filter(({ id }) => id <= 7),
+    molotovCenter: atlas.molotovCenter.sequences.filter(({ id }) => id <= 3),
     molotov: atlas.molotovOutline.sequences.filter(({ id }) => id <= 3),
     incendiaryOutline: supportsHdr ? atlas.incendiaryOutline.sequences.filter(({ id }) => id <= 3) : [],
     incendiaryCenter: supportsHdr ? atlas.incendiaryOutline.sequences.filter(({ id }) => id <= 5) : [],
@@ -83,20 +85,35 @@ const FIRE_RADIUS_END: readonly FireCurveKey[] = [
 
 // main_fancy and main_center both author a birth roll of -60 to 90 degrees.
 const fireRoll = (sample: number) => MathUtils.degToRad(lerp(-60, 90, sample));
+const mainDamping = 0.95 ** (30 * FIRE_MOTION_STEP);
+const centerDamping = 0.925 ** (30 * FIRE_MOTION_STEP);
+const trailDamping = 0.99 ** (30 * FIRE_MOTION_STEP);
+
+// Seek directly to the living births of a continuous emitter with a one-second rate taper.
+function emissionCount(age: number, rate: number, taper: number): number {
+  const q = clamp01(age - taper);
+  return rate * (Math.min(age, taper) + q * (1 - 0.5 * q));
+}
+
+function emissionTime(cycle: number, phase: number, rate: number, taper: number): number {
+  const count = (cycle - phase) / rate;
+  return count < taper ? count : taper + 1 - Math.sqrt(Math.max(0, 1 - 2 * (count - taper)));
+}
 
 function mainGlows(glows: Glow[], flame: Point3, seed: number, age: number, radiusScale: number, sequences: readonly FireSequence[]): void {
-  const random = generator(seed);
-  // A networked fire point stands in for the parent emitter. The authored rate is 1/s,
-  // fading linearly from seconds five to six. Invert its integral to seek straight to the last emission.
-  const phase = random();
-  const fadeTime = clamp01(age - 5);
-  const emitted = Math.min(age, 5) + fadeTime * (1 - 0.5 * fadeTime);
-  const cycle = Math.floor(emitted + phase);
-  const birthCount = cycle - phase;
-  const born = birthCount < 5 ? birthCount : 6 - Math.sqrt(Math.max(0, 1 - 2 * (birthCount - 5)));
+  const phase = generator(seed)();
+  const latest = Math.floor(emissionCount(age, 1, 5) + phase);
+  for (let cycle = latest; cycle >= 0; cycle--) {
+    const born = emissionTime(cycle, phase, 1, 5);
+    if (born < 0 || age - born >= 1.1) break;
+    mainGlow(glows, flame, seed, cycle, age - born, radiusScale, sequences);
+  }
+}
+
+function mainGlow(glows: Glow[], flame: Point3, seed: number, cycle: number, elapsed: number, radiusScale: number, sequences: readonly FireSequence[]): void {
   const particle = generator((seed + cycle * 0.61803398875) % 1);
   const lifespan = 1 + particle() * 0.1;
-  const time = (age - born) / lifespan;
+  const time = elapsed / lifespan;
   if (time >= 1) return;
   const sequence = sequences[Math.floor(particle() * sequences.length)]!;
   const radius = 20 + 45 * particle();
@@ -112,9 +129,11 @@ function mainGlows(glows: Glow[], flame: Point3, seed: number, age: number, radi
     const value = lerp(1, end / 255, tint) * fade;
     return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
   };
+  const roll = fireRoll(particle());
+  const birthZ = flame[2] - 10 * particle() + radius * lerp(0.01, 0.1, particle());
   glows.push({
-    position: [flame[0] + jitterX, flame[1] + jitterY, flame[2] + 1.5],
-    width: size / 2, height: size, kind: 'tongue', intensity: alpha, seed: fireRoll(particle()), time, cover: 0,
+    position: [flame[0] + jitterX, flame[1] + jitterY, birthZ + fireMovement(elapsed, 0, 75, mainDamping)],
+    width: size / 2, height: size, kind: 'tongue', intensity: alpha, seed: roll, time, cover: 0,
     color: [channel(117), channel(118), channel(112)], fireFrame: fireFrameAt(sequence, fireCurve(FIRE_ANIMATION, time)),
   });
 }
@@ -124,16 +143,13 @@ function mainGlows(glows: Glow[], flame: Point3, seed: number, age: number, radi
 function centerGlows(glows: Glow[], point: Point3, origin: Point3, pointSeed: number, age: number, sequences: readonly FireSequence[], parentRadius: number): void {
   const seed = (pointSeed + 0.382) % 1;
   const phase = generator(seed)();
-  const fading = clamp01(age - 6);
-  const count = 0.7 * (Math.min(age, 6) + fading * (1 - 0.5 * fading));
-  const latest = Math.floor(count + phase);
-  for (let cycle = latest; cycle >= Math.max(0, latest - 1); cycle--) {
-    const emission = (cycle - phase) / 0.7;
-    const born = emission < 6 ? emission : 7 - Math.sqrt(Math.max(0, 1 - 2 * (emission - 6)));
-    if (born < 0) continue;
+  const latest = Math.floor(emissionCount(age, 0.7, 6) + phase);
+  const distance = Math.hypot(point[0] - origin[0], point[1] - origin[1], point[2] - origin[2]);
+  const spread = clamp01((distance - 25) / 225);
+  for (let cycle = latest; cycle >= 0; cycle--) {
+    const born = emissionTime(cycle, phase, 0.7, 6);
+    if (born < 0 || age - born >= 2) break;
     const random = generator((seed + cycle * 0.61803398875) % 1);
-    const distance = Math.hypot(point[0] - origin[0], point[1] - origin[1], point[2] - origin[2]);
-    const spread = clamp01((distance - 25) / 225);
     const lifetime = (1 + random()) * lerp(0.75, 1, spread);
     const t = (age - born) / lifetime;
     if (t >= 1) continue;
@@ -142,15 +158,57 @@ function centerGlows(glows: Glow[], point: Point3, origin: Point3, pointSeed: nu
     const z = point[2] - 5 + 7 * random();
     const intensity = lerp(0.392, 0.588, random()) * smoothstep(0, 0.125, t) * (1 - smoothstep(0.5, 1, t));
     glows.push({
-      position: [point[0], point[1], z], kind: 'center', width: radius, height: radius * 2,
+      position: [point[0], point[1], z + fireMovement(age - born, 0, 35, centerDamping)], kind: 'center', width: radius, height: radius * 2,
       seed: fireRoll(random()), time: t, intensity, cover: 0, color: [1, 0.86, 0.62], fireFrame: fireFrameAt(sequence, t),
+    });
+  }
+}
+
+const molotovOriginDamping = 0.8 ** (30 * FIRE_MOTION_STEP);
+const molotovOriginFrames: readonly FireCurveKey[] = [[0, 0, 0.88832], [0.291066, 0.25856, 1.085867], [1, 1, 0.245378]];
+const linearTint = (channel: number) => ((channel / 255 + 0.055) / 1.055) ** 2.4;
+
+/** The warm molotov_fire01 child emits independently of the footprint. */
+function molotovOriginGlows(
+  glows: Glow[], record: ReplayProjectileRecord, age: number, life: number, sheets: FireSheets,
+): void {
+  const seed = seedOf(record.id);
+  const end = Math.min(age, life, 10);
+  const latest = Math.floor(end * (10 - 0.25 * end));
+  const sequences = sheets.molotovWarm;
+  const [ox, oy] = record.position;
+  for (let cycle = latest; cycle > 0; cycle--) {
+    const born = 2 * cycle / (10 + Math.sqrt(100 - cycle));
+    const elapsed = age - born;
+    if (elapsed >= 1.2) break;
+    const random = generator((seed + cycle * 0.61803398875) % 1);
+    const t = elapsed / lerp(0.65, 1.2, random());
+    if (t >= 1) continue;
+    const sequence = sequences[Math.floor(random() * sequences.length)]!;
+    const birthRadius = lerp(28, 45, random());
+    const progress = t / (1 + (1 / 0.8 - 2) * (1 - t));
+    const radius = birthRadius * lerp(1.5, 0.75, progress);
+    const angle = random() * TAU;
+    const distance = 8 * Math.sqrt(random());
+    const x = ox + distance * Math.cos(angle), y = oy + distance * Math.sin(angle);
+    const floor = sheets.layout.groundAt(record.position, x, y);
+    if (floor === null) continue;
+    const roll = MathUtils.degToRad(lerp(-24, 24, random()));
+    const tint = random();
+    const alpha = 1.6 * lerp(0.471, 0.588, random());
+    glows.push({
+      position: [x, y, floor + birthRadius * 0.1 + fireMovement(elapsed, 0, 150, molotovOriginDamping)],
+      kind: 'molotovWarm', width: radius, height: radius * 2,
+      seed: roll, time: t, intensity: alpha * smoothstep(0, 0.08, t) * (1 - smoothstep(0.5, 1, t)), cover: 0,
+      color: [linearTint(lerp(244, 235, tint)), linearTint(lerp(237, 172, tint)), linearTint(lerp(208, 95, tint))],
+      fireFrame: fireFrameAt(sequence, fireCurve(molotovOriginFrames, t)),
     });
   }
 }
 
 /** The outline renderer emits two short trails per second per parent. Sample the
  * overlapping live emissions directly so seeking needs no particle history. */
-function outlineGlows(glows: Glow[], outline: ReturnType<typeof groundFireOutline>, age: number, life: number, sequences: readonly FireSequence[] | undefined, molotov: boolean): void {
+function proceduralTrails(glows: Glow[], outline: ReturnType<typeof groundFireOutline>, age: number, life: number, molotov: boolean): void {
   const stop = life * 0.9;
   const opacity = molotov ? 0.75 * smoothstep(0, 0.7, life - age) : 1;
   for (const { position, heading, seed } of outline) {
@@ -162,17 +220,51 @@ function outlineGlows(glows: Glow[], outline: ReturnType<typeof groundFireOutlin
       const lifetime = 0.5 + random();
       const t = (age - born) / lifetime;
       if (t >= 1) continue;
-      const pick = random();
-      const sequence = sequences?.[Math.floor(pick * sequences.length)];
+      random(); // Preserve the established procedural radius and heading samples.
       const radius = (20 + 10 * random()) * lerp(0.5, 1, t);
       const angle = heading + (random() - 0.5) * 0.6;
       const alpha = smoothstep(0, 0.075, t) * (1 - smoothstep(0.15, 1, t));
-      const warming = molotov ? smoothstep(0.6, 1, t) : 0;
       glows.push({
-        position, kind: sequence ? 'outline' : 'proceduralOutline', width: radius * 0.84, height: radius * 2,
+        position, kind: 'proceduralOutline', width: radius * 0.84, height: radius * 2,
         seed: angle, time: t, intensity: alpha * opacity, cover: molotov ? 0.45 : 1,
-        color: sequence ? [1, 1 - 0.74 * warming, 1 - warming] : molotov ? [0.27, 0.045, 0.86] : [0.04, 0.78, 0.73],
-        ...(sequence ? { fireFrame: fireFrameAt(sequence, t) } : {}),
+        color: molotov ? [0.27, 0.045, 0.86] : [0.04, 0.78, 0.73],
+      });
+    }
+  }
+}
+
+function molotovTrails(
+  glows: Glow[], outline: ReturnType<typeof groundFireOutline>, age: number, life: number,
+  sequences: readonly FireSequence[], layout: GroundFireLayout,
+): void {
+  const opacity = 0.75 * smoothstep(0, 0.7, life - age);
+  const violet = smoothstep(0.38, 1.03, life - age);
+  for (const { position, heading, seed } of outline) {
+    const latest = Math.floor(Math.min(age, life * 0.9) * 2 + seed);
+    if (latest < 1) continue;
+    const reach = 60;
+    const floor = layout.groundAt(position, position[0] - reach * Math.cos(heading), position[1] - reach * Math.sin(heading));
+    for (let cycle = latest; cycle >= Math.max(1, latest - 2); cycle--) {
+      const elapsed = age - (cycle - seed) / 2;
+      const random = generator((seed + cycle * 0.61803398875) % 1);
+      const t = elapsed / lerp(0.5, 1.5, random());
+      if (t >= 1) continue;
+      const sequence = sequences[Math.floor(random() * sequences.length)]!;
+      const radius = lerp(20, 30, random()) * lerp(0.5, 1, t / (1 + (1 / 0.85 - 2) * (1 - t)));
+      const drift = floor === null ? 0 : Math.min(reach, fireMovement(elapsed, 50, 0, trailDamping));
+      const rise = fireMovement(elapsed, 0, 20, trailDamping) + ((floor ?? position[2]) - position[2]) * drift / reach;
+      // RenderTrails' previous point follows the contact normal. Its distance
+      // includes the seeded offset even when horizontal motion is blocked.
+      const horizontal = 5 + drift + 0.1 * elapsed / FIRE_MOTION_STEP;
+      const distance = Math.hypot(horizontal, rise);
+      const length = Math.min(80, 1.18 * distance * lerp(0.75, 1.2, random()));
+      const alpha = smoothstep(0, lerp(0.05, 0.10, random()), t) * (1 - smoothstep(1 - lerp(0.80, 0.90, random()), 1, t));
+      const warming = smoothstep(0.6, 1, t);
+      glows.push({
+        position: [position[0], position[1], position[2] + 5],
+        kind: 'outline', width: Math.min(1.18 * radius, length * 0.5), height: length,
+        seed: heading, trailLift: rise / distance, trailViolet: violet, time: t, intensity: alpha * opacity, cover: 0.45,
+        color: [1, 1 - 0.74 * warming, 1 - warming], fireFrame: fireFrameAt(sequence, t),
       });
     }
   }
@@ -197,7 +289,9 @@ function proceduralTongues(glows: Glow[], flame: Point3, seed: number, age: numb
 }
 
 /** Several swaying tongues per flame, and the fire's light on the floor. */
-export function fireGlows(record: ReplayProjectileRecord, tick: number, tickRate: number, sheets?: FireSheets): readonly Glow[] {
+export function fireGlows(
+  record: ReplayProjectileRecord, tick: number, tickRate: number, sheets?: FireSheets, siteBirths?: ReadonlyMap<string, number>,
+): readonly Glow[] {
   const flames = flamePositions(record);
   const { age, life } = ageOf(record, tick, tickRate);
   const kindle = 0.35 + 0.65 * easeOut(age / 0.4);
@@ -207,47 +301,58 @@ export function fireGlows(record: ReplayProjectileRecord, tick: number, tickRate
   const layout = (record.kind === 'incendiary' || record.kind === 'molotov') && record.flames.length > 0
     ? sheets?.layout.at(flames) : undefined;
   if (sheets) {
-    const anchors = layout?.filler ?? flames.map((position) => ({ position, seed: flameSeed(position), radius: 30 }));
+    const anchors = layout?.filler ?? flames.map((position) => ({ position, site: position.join(','), seed: flameSeed(position), radius: 30 }));
     // Only the Molotov filler spawns main_fancy. The incendiary's warm sheets
     // are siblings under incendiary_fire01 and emit from its origin.
     if (record.kind === 'incendiary') incendiaryFlames(glows, record, age, life, sheets);
-    for (const { position, seed, radius } of anchors) {
+    if (record.kind === 'molotov') molotovOriginGlows(glows, record, age, life, sheets);
+    for (const { position, site, seed, radius } of anchors) {
       if (record.kind === 'incendiary') {
         if (sheets.incendiaryCenter.length) {
           incendiaryCenterGlows(glows, position, seed, age, life, radius, sheets.incendiaryCenter);
           incendiaryFillGlow(glows, position, seed, age, life, radius, sheets.incendiaryOutline);
         }
       } else {
-        mainGlows(glows, position, seed, age, spriteRadius, sheets.main);
-        if (molotovCenter?.length) centerGlows(glows, position, record.position, seed, age, molotovCenter, radius);
+        const siteAge = Math.max(0, (tick - (siteBirths?.get(site) ?? record.start_tick)) / tickRate);
+        mainGlows(glows, position, seed, siteAge, spriteRadius, sheets.main);
+        if (molotovCenter?.length) centerGlows(glows, position, record.position, seed, siteAge, molotovCenter, radius);
       }
     }
   } else {
     for (const flame of flames) proceduralTongues(glows, flame, flameSeed(flame), age, kindle);
   }
-  // Each ground glow is horizontal. The lowest floor can be behind the
-  // map when the same inferno also burns on a stair or raised landing.
-  const floors: Point3[][] = [];
-  for (const flame of [...flames].sort((a, b) => a[2] - b[2])) {
-    const floor = floors.at(-1);
-    if (floor && flame[2] - floor[0]![2] <= FIRE_FLOOR_TOLERANCE) floor.push(flame);
-    else floors.push([flame]);
-  }
   const pulse = 0.85 + 0.15 * Math.sin(TAU * age * 1.7);
-  for (const floor of floors.length === 1 ? [flames] : floors) {
-    const middle = centroid(floor);
-    const reach = Math.max(...floor.map((flame) => Math.hypot(flame[0] - middle[0], flame[1] - middle[1])));
-    glows.push({ position: [middle[0], middle[1], middle[2] + 1.5], width: (reach + 80) * kindle, height: 0, kind: 'ground',
-      intensity: FIRE_FLOOR_INTENSITY * pulse * Math.min(1, 0.4 + floor.length / 10),
-      seed: seedOf(floors.length === 1 ? record.id : `${record.id}:${middle[2]}`), time: age, cover: 0, color: FIRE_GLOW });
+  if (record.kind === 'molotov' && sheets && layout) {
+    for (const { position, weights } of sheets.layout.receiversAt(flames)) {
+      glows.push({
+        position, width: FIRE_RECEIVER_TILE / 2, height: 0, kind: 'groundContact',
+        intensity: FIRE_FLOOR_INTENSITY * 1.75 * pulse, seed: 0, time: age, cover: 0, color: FIRE_GLOW, receiverWeights: weights,
+      });
+    }
+  } else {
+    const floors: Point3[][] = [];
+    for (const flame of [...flames].sort((a, b) => a[2] - b[2])) {
+      const floor = floors.at(-1);
+      if (floor && flame[2] - floor[0]![2] <= FIRE_FLOOR_TOLERANCE) floor.push(flame);
+      else floors.push([flame]);
+    }
+    for (const floor of floors.length === 1 ? [flames] : floors) {
+      const middle = centroid(floor);
+      const reach = Math.max(...floor.map((flame) => Math.hypot(flame[0] - middle[0], flame[1] - middle[1])));
+      glows.push({ position: [middle[0], middle[1], middle[2] + 1.5], width: (reach + 80) * kindle, height: 0, kind: 'ground',
+        intensity: FIRE_FLOOR_INTENSITY * pulse * Math.min(1, 0.4 + floor.length / 10),
+        seed: seedOf(floors.length === 1 ? record.id : `${record.id}:${middle[2]}`), time: age, cover: 0, color: FIRE_GLOW });
+    }
   }
   // Draw the alpha-blended fringe over the core and its additive pool of light.
   if (record.kind === 'molotov' || record.kind === 'incendiary') {
     const outline = layout?.edge ?? groundFireOutline(flames);
     if (record.kind === 'incendiary' && sheets?.incendiaryOutline.length) {
       incendiaryTrails(glows, outline, age, life, sheets.incendiaryOutline, sheets.layout);
+    } else if (record.kind === 'molotov' && sheets?.molotov.length) {
+      molotovTrails(glows, outline, age, life, sheets.molotov, sheets.layout);
     } else {
-      outlineGlows(glows, outline, age, life, record.kind === 'molotov' ? sheets?.molotov : undefined, record.kind === 'molotov');
+      proceduralTrails(glows, outline, age, life, record.kind === 'molotov');
     }
   }
   return glows;

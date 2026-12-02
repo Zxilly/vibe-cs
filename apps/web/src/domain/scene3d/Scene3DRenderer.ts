@@ -187,7 +187,10 @@ export class Scene3DRenderer {
       || previous.showBomb !== state.showBomb
       || previous.cameraSamples !== state.cameraSamples || previous.cameraAspectRatio !== state.cameraAspectRatio
       || previous.cameraDiagnostics !== state.cameraDiagnostics) this.dirty = true;
-    if (previous?.frames !== state.frames) this.framed = false;
+    if (previous?.frames !== state.frames) {
+      this.effects.setReplayFrames(state.frames);
+      this.framed = false;
+    }
     if (previous?.cameraSamples !== state.cameraSamples || previous.cameraDiagnostics !== state.cameraDiagnostics) {
       if (this.path !== null) { this.scene.remove(this.path); this.path.geometry.dispose(); this.path = null; }
       if (state.cameraSamples !== null && state.cameraSamples.length > 1) {

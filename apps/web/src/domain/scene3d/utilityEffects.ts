@@ -86,12 +86,13 @@ export interface Puff {
 }
 
 export const SMOKE_GROW_SECONDS = 1;
-export const SMOKE_FADE_SECONDS = 2;
+// The Mirage network journals enter their terminal phase about three seconds before expiry.
+export const SMOKE_FADE_SECONDS = 3;
 const SMOKE_PUFFS = 30;
 /** Light grey; the map's light and tonemap make the final colour. */
 const SMOKE_ALBEDO = 0.6;
 
-/** Growth 0 → 1 over the first second (fast, then settling); density 1 → 0 over the last two. */
+/** Growth 0 → 1 over the first second (fast, then settling); density 1 → 0 over the last three. */
 export function smokeEnvelope(age: number, life: number): { readonly growth: number; readonly density: number } {
   return { growth: easeOut(age / SMOKE_GROW_SECONDS), density: smoothstep(0, SMOKE_FADE_SECONDS, life - age) };
 }
@@ -570,7 +571,8 @@ export class UtilityEffects {
         }
         const { age, life } = ageOf(projectile, tick, tickRate);
         volume.mesh.position.fromArray(sourcePoint(projectile.position));
-        volume.set(projectile.smoke_voxels, 1 - smoothstep(Math.max(0, life - 2), life, age), age, projectile.smoke_color);
+        const envelope = smokeEnvelope(age, life);
+        volume.set(projectile.smoke_voxels, envelope.growth * envelope.density, age, projectile.smoke_color);
       } else {
         liveEffects.add(projectile.id);
         this.updateEffect(projectile, tick, tickRate);

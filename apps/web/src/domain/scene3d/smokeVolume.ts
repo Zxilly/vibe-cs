@@ -14,10 +14,9 @@ const TARGET_STEP = 6;
 const MAX_STEPS = Math.ceil(Math.sqrt(3) * EDGE * CELL / TARGET_STEP) + 1;
 const NOISE_CELLS = 8;
 const NOISE_EDGE = 32;
-// The demo supplies occupancy. These scales fit the reconstructed density
-// and probe lighting to the reference cloud across the Mirage archway.
-const DENSITY_SCALE = 0.35;
-const SCATTERING_SCALE = 1.18;
+// Fit the binary occupancy transfer to the native Mirage comparison.
+const CORE_DENSITY = 0.35;
+const SMOKE_DYE_MIX = 0.4;
 
 let noiseTable: Uint8Array<ArrayBuffer> | undefined;
 
@@ -86,16 +85,16 @@ const VOLUME_BRIGHTNESS = luminance(DEFAULT_VOLUME_TINT);
 /**
  * The installed smoke shader blends luminance-matched tint into the scattered
  * light at a base weight of one half. The demo carries the RGB, and the preview
- * applies its chroma to the preview's light and opacity model.
+ * uses a slightly weaker tint to fit the reconstructed light.
  */
 export function smokeTint(color: Point3 | undefined): Point3 {
   if (color === undefined) return NO_TINT;
   const light = luminance(color);
   if (light === 0) return NO_TINT;
   return [
-    0.5 + color[0] / (2 * light),
-    0.5 + color[1] / (2 * light),
-    0.5 + color[2] / (2 * light),
+    1 - SMOKE_DYE_MIX + SMOKE_DYE_MIX * color[0] / light,
+    1 - SMOKE_DYE_MIX + SMOKE_DYE_MIX * color[1] / light,
+    1 - SMOKE_DYE_MIX + SMOKE_DYE_MIX * color[2] / light,
   ];
 }
 
@@ -166,6 +165,9 @@ void main() {
   if (last <= first) discard;
   float steps = ceil((last - first) / ${TARGET_STEP.toFixed(1)});
   float stepSize = (last - first) / steps;
+  // Taper the optical depth so even a ray through the whole cloud clears
+  // gradually in the final part of the lifetime.
+  float stepOpticalScale = stepSize * opacity * opacity;
   float alpha = 0.0;
   float brightness = 0.0;
   float visibleDistance = 0.0;
@@ -181,14 +183,17 @@ void main() {
     float turbulence = turbulenceAt(vec3(world.x, -world.z, world.y));
     float wave = max(0.5, (abs(sin(uvw.x * 18.84 + smokeAge * 0.7))
       + abs(cos(uvw.y * 31.4 + smokeAge * 0.5))) * 0.5);
-    float density = cell * ${DENSITY_SCALE} * wave;
+    float density = cell * ${CORE_DENSITY} * wave;
     density = clamp(density * (2.0 - clamp(distanceAlongRay * 0.1, 0.0, 1.0)), 0.0, 1.0);
-    float coverage = smoothstep(0.0, 0.2, clamp(2.0 * density - 1.0 + turbulence, 0.0, 1.0));
-    // Normalize the transmittance to the native four-unit integration step.
-    float extinction = 1.0 - pow(1.0 - coverage, stepSize * 0.25);
-    float contribution = (1.0 - alpha) * extinction * opacity;
+    float core = smoothstep(0.0, 0.2, 2.0 * density - 1.0 + turbulence);
+    // Keep low-density fringes visible where the sharper core transfer drops
+    // to zero. Integrate extinction over the actual distance and fade density
+    // before integration so long sight lines can dissolve smoothly.
+    float fringe = smoothstep(0.0, 0.56, cell) * mix(0.45, 1.35, turbulence);
+    float opticalDepth = stepOpticalScale * (0.15 * fringe + 0.22 * core);
+    float contribution = (1.0 - alpha) * (1.0 - exp2(-opticalDepth));
     alpha += contribution;
-    brightness += contribution * turbulence * ${SCATTERING_SCALE};
+    brightness += contribution * (0.34 + 0.94 * turbulence);
     if (hasActorProbes) visibleDistance += contribution * distanceAlongRay;
     if (alpha > 0.991) {
       alpha = 1.0;
@@ -207,7 +212,7 @@ void main() {
       * (brightness / alpha);
     const vec3 luma = vec3(${LUMA.join(', ')});
     vec3 dyed = light * smokeDye;
-    colour = mapTonemap(mix(light, dyed * (dot(light, luma) / dot(dyed + 0.001, luma)), 0.5));
+    colour = mapTonemap(mix(light, dyed * (dot(light, luma) / dot(dyed + 0.001, luma)), ${SMOKE_DYE_MIX}));
   }
   gl_FragColor = vec4(colour, alpha);
   #include <colorspace_fragment>

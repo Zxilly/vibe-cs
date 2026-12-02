@@ -30,12 +30,12 @@ describe('smoke', () => {
     expect(smokePuffs(record({}), at(4.25), RATE)).toEqual(smokePuffs(record({}), at(4.25), RATE));
   });
 
-  it('grows over the first second and thins over the last two', () => {
+  it('grows over the first second and thins over the last three', () => {
     expect(smokeEnvelope(0, 18).growth).toBe(0);
     expect(smokeEnvelope(0.5, 18).growth).toBeCloseTo(0.875);
     expect(smokeEnvelope(1, 18)).toEqual({ growth: 1, density: 1 });
-    expect(smokeEnvelope(16, 18).density).toBe(1);
-    expect(smokeEnvelope(17, 18).density).toBeCloseTo(0.5);
+    expect(smokeEnvelope(15, 18).density).toBe(1);
+    expect(smokeEnvelope(16.5, 18).density).toBeCloseTo(0.5);
     expect(smokeEnvelope(18, 18).density).toBe(0);
     const extent = (seconds: number) => Math.max(...smokePuffs(record({}), at(seconds), RATE).map((puff) => Math.hypot(puff.position[0] - 100, puff.position[1] - 200) + puff.size));
     expect(extent(0.1)).toBeLessThan(extent(0.5));
@@ -127,7 +127,7 @@ describe('effect objects', () => {
     effects.dispose();
   });
 
-  it('reuses the voxel upload while smoke takes its recorded tint or resets to the fallback', () => {
+  it('reuses the voxel upload through tint changes, growth, and dissipation', () => {
     const effects = new UtilityEffects(() => new Object3D());
     const smoke = record({ smoke_voxels: [[16 + 16 * 32 + 16 * 1_024, 2]] });
     const warm: [number, number, number] = [180, 129, 50];
@@ -140,18 +140,24 @@ describe('effect objects', () => {
     const warmTint = smokeTint!.value.toArray() as [number, number, number];
     expect(warmTint[0]).toBeGreaterThan(warmTint[2]);
 
-    effects.update([{ ...smoke, smoke_color: cool }], at(4), RATE);
+    const coolSmoke = { ...smoke, smoke_color: cool };
+    effects.update([coolSmoke], at(4), RATE);
     const coolTint = smokeTint!.value.toArray() as [number, number, number];
     expect(coolTint[2]).toBeGreaterThan(coolTint[0]);
     expect(luma(coolTint)).toBeCloseTo(luma(warmTint), 12);
     expect(voxels!.value.version).toBe(textureVersion);
     expect(opacity!.value).toBe(1);
+    effects.update([coolSmoke], at(16.5), RATE);
+    expect(opacity!.value).toBeCloseTo(0.5);
+    expect(voxels!.value.version).toBe(textureVersion);
+    effects.update([coolSmoke], at(0.5), RATE);
+    expect(opacity!.value).toBeCloseTo(0.875);
 
     effects.update([smoke], at(4), RATE);
     const fallback = smokeTint!.value.toArray() as [number, number, number];
     expect(fallback).toEqual([0.79, 0.75, 0.68]);
     expect(luma(fallback)).toBeCloseTo(luma(warmTint), 12);
-    expect(warmTint[0] - warmTint[2]).toBeCloseTo(luma(fallback) * (warm[0] - warm[2]) / (2 * luma(warm)), 12);
+    expect(warmTint[0] - warmTint[2]).toBeCloseTo(luma(fallback) * (warm[0] - warm[2]) * 0.4 / luma(warm), 12);
     effects.dispose();
   });
 

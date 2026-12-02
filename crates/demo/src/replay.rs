@@ -502,7 +502,10 @@ fn canonical_weapon_kind(event: &TimelineEvent) -> String {
     }
 }
 
-#[allow(clippy::float_cmp, reason = "duplicate observations require exact finite coordinates")]
+#[allow(
+    clippy::float_cmp,
+    reason = "duplicate observations require exact finite coordinates"
+)]
 pub(crate) fn he_detonations(
     events: &[TimelineEvent],
     start: u64,

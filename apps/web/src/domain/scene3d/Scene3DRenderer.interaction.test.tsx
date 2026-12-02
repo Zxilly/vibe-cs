@@ -3,7 +3,7 @@ import {
   AdditiveBlending, Box3, CustomBlending, DoubleSide, DstColorFactor, FrontSide, LinearFilter,
   LinearMipmapLinearFilter, NoColorSpace, OneFactor, RedFormat, RepeatWrapping, RGB_S3TC_DXT1_Format, ShaderLib,
   SRGBColorSpace, SrcColorFactor, Vector3, ZeroFactor,
-  type Color, type CompressedTexture, type DataTexture, type Mesh, type MeshBasicMaterial, type Object3D, type SkinnedMesh, type TorusGeometry,
+  type BufferAttribute, type Color, type CompressedTexture, type DataTexture, type Line, type Mesh, type MeshBasicMaterial, type Object3D, type SkinnedMesh, type TorusGeometry,
   type PerspectiveCamera, type Scene, type Texture, type Vector4, type WebGLProgramParametersWithUniforms, type WebGLRenderer, type WebGLRenderTarget,
 } from 'three';
 
@@ -397,6 +397,45 @@ it('shows sky and utilities only with a map, and keeps the letterbox dark', () =
   controller.setMap(null);
   frame();
   expect(behind()).toBe('000000');
+});
+
+it('updates the grenade trail buffer when the observed sample window changes', () => {
+  const controller = create();
+  controller.setMap(mapScene());
+  let tick = 100;
+  const flight = [96, 100, 108].map((sampleTick): ReplayFrameRecord => ({
+    ...frames[0]!, tick: sampleTick, projectiles: [{
+      id: 'projectile:10:96', kind: 'smoke', owner_id: 'target', phase: 'flying',
+      position: [sampleTick, 0, 30], radius: null, start_tick: 96, end_tick: 200,
+      active: true, masks_vision: false, flames: [],
+    }],
+  }));
+  const flightState = { ...state, frames: flight, readTick: () => tick };
+  const trail = () => (rendered().getObjectsByProperty('type', 'Line') as Line[])
+    .find((line) => line.geometry.getAttribute('position').count === 128);
+  controller.setState(flightState);
+  frame();
+  const line = trail()!;
+  expect(line.geometry.drawRange.count).toBe(2);
+  const buffer = line.geometry.getAttribute('position') as BufferAttribute;
+  const version = buffer.version;
+
+  tick = 100.5;
+  frame();
+  expect(buffer.version).toBe(version);
+  tick = 108;
+  frame();
+  expect(line.geometry.drawRange.count).toBe(3);
+  expect(buffer.version).toBe(version + 1);
+  tick = 100;
+  frame();
+  expect(line.geometry.drawRange.count).toBe(2);
+  controller.setState({ ...flightState, showUtilities: false });
+  frame();
+  expect(trail()).toBeUndefined();
+  controller.setState(flightState);
+  frame();
+  expect(trail()?.geometry.drawRange.count).toBe(2);
 });
 
 const smokeFrames: ReplayFrameRecord[] = [{ ...frames[0]!, projectiles: [{

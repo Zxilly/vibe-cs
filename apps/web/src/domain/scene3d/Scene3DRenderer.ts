@@ -9,7 +9,7 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 
 import type { MapScene } from '../../data/mapSceneBinary';
 import type { ReplayFrameRecord, ReplayPlayerRecord } from '../../shared/desktop/dto';
-import { bombPhase, frameIndexAtTick, interpolateReplayFrame, projectileTrails } from '../map/replayModel';
+import { bombPhase, frameIndexAtTick, interpolateReplayFrame, type ProjectileTrail, projectileTrails } from '../map/replayModel';
 import { createMapSceneObjects, type MapSceneObjects } from './mapSceneObjects';
 import { PlayerFigures, type PlayerFigure, type PlayerModels } from './playerFigures';
 import { C4_ITEM, grenadeItem } from './playerLooks';
@@ -90,6 +90,7 @@ export class Scene3DRenderer {
     return grenade;
   }, this.figures.uniforms);
   private readonly trails = new Map<string, Line<BufferGeometry, LineBasicMaterial>>();
+  private renderedTrails: readonly ProjectileTrail[] | null = null;
   private readonly cutPlane = new Plane(new Vector3(0, -1, 0), NO_CUTAWAY);
   private readonly mapClipping = [this.cutPlane];
   private readonly ray = new Raycaster();
@@ -377,8 +378,11 @@ export class Scene3DRenderer {
       if (start < end) blasts = state.heDetonations.slice(start, end);
     }
     this.effects.update(projectiles, tick, state.tickRate, blasts);
+    const trails = visible ? projectileTrails(state.frames, tick, state.tickRate) : null;
+    if (trails === this.renderedTrails) return;
+    this.renderedTrails = trails;
     const activeTrails = new Set<string>();
-    for (const trail of visible ? projectileTrails(state.frames, tick, state.tickRate) : []) {
+    for (const trail of trails ?? []) {
       if (trail.points.length < 2) continue;
       activeTrails.add(trail.id);
       let line = this.trails.get(trail.id);

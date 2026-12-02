@@ -238,10 +238,19 @@ export interface ProjectileTrail {
   readonly points: readonly { readonly x: number; readonly y: number; readonly z: number }[];
 }
 
+const EMPTY_PROJECTILE_TRAILS: readonly ProjectileTrail[] = [];
+const trailWindows = new WeakMap<readonly ReplayFrameRecord[], {
+  readonly start: number;
+  readonly end: number;
+  readonly trails: readonly ProjectileTrail[];
+}>();
+
 /** Short, bounded tails over actual observations; reused by replay and preview. */
 export function projectileTrails(frames: readonly ReplayFrameRecord[], tick: number, tickRate: number): readonly ProjectileTrail[] {
   const end = frameIndexAtTick(frames, tick);
   const start = Math.max(0, frameIndexAtTick(frames, tick - tickRate * 2));
+  const cached = trailWindows.get(frames);
+  if (cached?.start === start && cached.end === end) return cached.trails;
   const trails = new Map<string, { id: string; kind: string; points: { x: number; y: number; z: number }[] }>();
   for (let index = start; index <= end; index += 1) {
     for (const projectile of frames[index]?.projectiles ?? []) {
@@ -251,7 +260,9 @@ export function projectileTrails(frames: readonly ReplayFrameRecord[], tick: num
       trails.set(projectile.id, trail);
     }
   }
-  return [...trails.values()];
+  const paths = trails.size === 0 ? EMPTY_PROJECTILE_TRAILS : [...trails.values()];
+  trailWindows.set(frames, { start, end, trails: paths });
+  return paths;
 }
 
 /* ── tracks ──────────────────────────────────────────────────────────────── */

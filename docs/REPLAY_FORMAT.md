@@ -23,8 +23,8 @@ ties choose the earlier packet and duplicates collapse. Larger holes fail explic
 Round sampling extends through the same capturable tail used by recording:
 the next RoundStart minus one tick, or the verified Demo end for the final round.
 The statistical RoundEnd often occurs at the winning kill and must not truncate
-preview handles or post-kill footage. The cache key generation is `replay-cache-v13`
-for the denser samples, detailed equipment, motion state and recorded smoke.
+preview handles or post-kill footage. The cache key generation is `replay-cache-v14`
+for the denser samples, detailed equipment, motion state and recorded utility effects.
 
 Whole-match and selected-round extraction share the player snapshot reader,
 including pitch. A separate bounded grenade pass is necessary because the vendored
@@ -33,7 +33,7 @@ contains both entity slot and wire serial, so slot reuse cannot join two flights
 Effect events provide smoke/fire lifetimes and bomb state. The projectile pass
 also records the detonation origin and reconstructs the networked 32³ smoke
 grid from its journal. The solver applies every sequence, including heartbeats
-and stop-seeding updates, in order. Round sampling contract 10 and whole-match
+and stop-seeding updates, in order. Round sampling contract 11 and whole-match
 sampling publish densities on the same journal sequence boundaries. They update
 on seed and collision-mask changes, on the transition to decay, and at fixed
 sequence intervals between those events. The replay stores quantized positive
@@ -46,6 +46,11 @@ A matched entity in the active effect phase supplies optional raw RGB from
 `m_vSmokeColor`, independently of voxel density. The observed lifetime is
 sufficient when the expiry event falls outside the replay range. Flights use
 the projectile's recorded incendiary flag.
+
+The projectile pass also reads native Inferno ignition and expiry events and
+the burning positions for each observed entity serial. When the analysis
+omits the event pair, a native ignition anchors the first consecutive run
+of positive samples. Expiry and entity reuse bound these observations.
 
 The density solver is adapted from the pinned MPL-2.0 cs2parser implementation.
 The desktop bundle includes the MPL notice. [Solver source and attribution](../crates/demo/src/smoke_density.rs) · [MPL-2.0 text](../crates/demo/licenses/MPL-2.0.txt)
@@ -155,7 +160,7 @@ For an isolated JSON and MessagePack comparison on the same replay artifact,
 run `cargo test --release -p vibe-cs-demo-worker compare_real_replay_worker_encodings -- --ignored --nocapture`
 with `VIBE_WORKER_BENCH_REPLAY` set to the output of `replay_probe`.
 
-The runtime cache key includes the `replay-cache-v13` salt and source/analysis identity.
+The runtime cache key includes the `replay-cache-v14` salt and source/analysis identity.
 The disk cache streams bounded MessagePack and retains the 512 MiB total eviction budget.
 The worker and disk cache share the same typed `frames` representation. It has
 `smoke_shapes` and `inventories` tables plus a `samples` array. Smoke effects

@@ -140,8 +140,8 @@ These are internal application-dispatcher routes, carried through Tauri IPC:
 - `DELETE /api/source-assets/map-geometry`: clear generated disk files and the
   resident camera BVH. Returns 204 when complete. The next consumer regenerates
   what it needs.
-- `GET /api/source-assets/utility-sprites` returns the installed main fire, Molotov outline and
-  incendiary outline animation atlases plus the HE flare texture as a validated
+- `GET /api/source-assets/utility-sprites` returns the installed main fire, Molotov center and
+  both grenade outline animation atlases plus the HE flare texture as a validated
   `VSPR` v2 binary of at most 8 MiB. The response uses
   `application/octet-stream`, `no-store` and `nosniff`. Its cache key includes
   the sprite format revision and game package fingerprint. Updating the package

@@ -1,4 +1,4 @@
-//! The animated main and outline ground-fire atlases and the HE main flash sprite. The compiled SHEET layout
+//! The animated main, center and outline ground-fire atlases and the HE main flash sprite. The compiled SHEET layout
 //! follows Source 2 Viewer v21.1, Texture.GetSpriteSheetData (see ../licenses/ValveResourceFormat-MIT.txt).
 //! Frame durations are relative display times. UVs are normalized, with V growing down.
 //! The unclipped rectangle positions the frame on its particle. Only its cropped region has image data.
@@ -14,7 +14,7 @@ use crate::{
     vtex::read_vtex_archive_sprite,
 };
 
-pub const UTILITY_SPRITES_REVISION: u32 = 2;
+pub const UTILITY_SPRITES_REVISION: u32 = 3;
 pub const UTILITY_SPRITES_MAX_BYTES: usize = 8 * 1024 * 1024;
 const FORMAT: Format = Format {
     magic: *b"VSPR",
@@ -24,11 +24,12 @@ const FORMAT: Format = Format {
     bytes_label: "utility sprite bytes",
 };
 const FIRE_TEXTURE: &str = "materials/particle/fire_small_sim/fire_small_sim_b.vtex_c";
+const MOLOTOV_CENTER_TEXTURE: &str = "materials/particle/fire_small_sim/fire_small_sim_a.vtex_c";
 const MOLOTOV_OUTLINE_TEXTURE: &str =
     "materials/particle/fire_small_sim/fire_small_sim_b_desat.vtex_c";
 const INCENDIARY_OUTLINE_TEXTURE: &str =
     "materials/particle/fire_small_sim/fire_small_sim_a_v02.vtex_c";
-const INCENDIARY_ATLAS_EDGE: u32 = 1024;
+const SQUARE_ATLAS_EDGE: u32 = 1024;
 const HE_FLARE_TEXTURE: &str = "materials/particle/particle_flares/particle_flare_001.vtex_c";
 const FLARE_EDGE: u32 = 512;
 const ATLAS_EDGE: u32 = 2048;
@@ -44,6 +45,7 @@ struct Manifest {
     he_flare: Texture,
     molotov_outline: SpriteSheet,
     incendiary_outline: SpriteSheet,
+    molotov_center: SpriteSheet,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -84,7 +86,13 @@ pub fn build_utility_sprites(store: &Cs2AssetStore) -> Result<Vec<u8>> {
     let incendiary_outline = read_sheet(
         &package,
         INCENDIARY_OUTLINE_TEXTURE,
-        INCENDIARY_ATLAS_EDGE,
+        SQUARE_ATLAS_EDGE,
+        &mut pixels,
+    )?;
+    let molotov_center = read_sheet(
+        &package,
+        MOLOTOV_CENTER_TEXTURE,
+        SQUARE_ATLAS_EDGE,
         &mut pixels,
     )?;
     let manifest = Manifest {
@@ -92,6 +100,7 @@ pub fn build_utility_sprites(store: &Cs2AssetStore) -> Result<Vec<u8>> {
         he_flare,
         molotov_outline,
         incendiary_outline,
+        molotov_center,
     };
     manifest.check(&pixels)?;
     FORMAT.seal(&manifest, pixels, FORMAT.limit)
@@ -162,9 +171,12 @@ impl Manifest {
         let end = self
             .molotov_outline
             .check(pixels, end, ATLAS_EDGE, Encoding::Bc3)?;
-        let end =
-            self.incendiary_outline
-                .check(pixels, end, INCENDIARY_ATLAS_EDGE, Encoding::Bc6h)?;
+        let end = self
+            .incendiary_outline
+            .check(pixels, end, SQUARE_ATLAS_EDGE, Encoding::Bc6h)?;
+        let end = self
+            .molotov_center
+            .check(pixels, end, SQUARE_ATLAS_EDGE, Encoding::Bc3)?;
         if end != pixels.len() {
             return Err(FORMAT.invalid("unexpected trailing sprite data"));
         }
@@ -414,8 +426,9 @@ mod tests {
             he_flare: texture(16, Encoding::Bc3),
             molotov_outline: sprite(32, Encoding::Bc3),
             incendiary_outline: sprite(48, Encoding::Bc6h),
+            molotov_center: sprite(64, Encoding::Bc3),
         };
-        let wrap = |m: &Manifest| FORMAT.seal(m, vec![0; 64], FORMAT.limit).unwrap();
+        let wrap = |m: &Manifest| FORMAT.seal(m, vec![0; 80], FORMAT.limit).unwrap();
         manifest.incendiary_outline.sequences[0].frames[0].cropped = [0.5; 4];
         let fixture = wrap(&manifest);
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -461,6 +474,19 @@ mod tests {
         assert_eq!(manifest.molotov_outline.sequences.len(), 4);
         assert_eq!(manifest.incendiary_outline.texture.mips[0].width, 1024);
         assert_eq!(manifest.incendiary_outline.sequences.len(), 7);
+        let center = &manifest.molotov_center;
+        assert_eq!(
+            (center.texture.mips[0].width, center.texture.mips[0].height),
+            (1024, 1024)
+        );
+        assert_eq!(
+            center
+                .sequences
+                .iter()
+                .map(|s| s.total_time)
+                .collect::<Vec<_>>(),
+            [17.0, 19.0, 19.0, 18.0]
+        );
         if let Some(out) = std::env::var_os("VIBE_UTILITY_SPRITES_OUT") {
             std::fs::write(out, &bytes).unwrap();
         }

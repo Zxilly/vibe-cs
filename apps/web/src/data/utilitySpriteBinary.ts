@@ -14,6 +14,7 @@ export interface FireSpriteSheet<E extends 'bc3' | 'bc6h'> {
 
 export interface UtilitySpriteAtlas extends FireSpriteSheet<'bc3'> {
   readonly heFlare: AssetTexture<'bc3'>;
+  readonly molotovCenter: FireSpriteSheet<'bc3'>;
   readonly molotovOutline: FireSpriteSheet<'bc3'>;
   readonly incendiaryOutline: FireSpriteSheet<'bc6h'>;
 }
@@ -76,5 +77,6 @@ export function readUtilitySprites(buffer: ArrayBuffer): UtilitySpriteAtlas {
   check(heFlare.mips.length === 1 && flareTop.width === flareTop.height && flareTop.width <= 512 && flareTop.width % 4 === 0);
   const molotovOutline = readSheet(container, manifest['molotovOutline'], 'bc3', 2048);
   const incendiaryOutline = readSheet(container, manifest['incendiaryOutline'], 'bc6h', 1024);
-  return { ...fire, heFlare, molotovOutline, incendiaryOutline };
+  const molotovCenter = readSheet(container, manifest['molotovCenter'], 'bc3', 1024);
+  return { ...fire, heFlare, molotovOutline, incendiaryOutline, molotovCenter };
 }

@@ -17,6 +17,7 @@ import {
 import type { MapLighting, MapScene } from '../../data/mapSceneBinary';
 import type { UtilitySpriteAtlas } from '../../data/utilitySpriteBinary';
 import type { ReplayProjectileRecord } from '../../shared/desktop/dto';
+import { GroundFireSurface } from './groundFireSurface';
 import { fireGlows, type FireSheets, groundFireSheets } from './groundFireSprites';
 import { mapActorProbeUniforms } from './mapActorProbes';
 import { tonemapCurve } from './mapSceneMath';
@@ -483,6 +484,7 @@ export class UtilityEffects {
     this.spriteAtlas = atlas;
     // The installed main emitter selects sequence IDs zero through two.
     this.fireSheets = groundFireSheets(atlas, supportsHdr);
+    this.fireSheets?.layout.setSurface(this.fireSurface);
     this.molotovCenter.value?.dispose();
     this.molotovCenter.value = atlas === null ? null : createTexture(atlas.molotovCenter.texture, true, 'clamp');
     this.molotovOutline.value?.dispose();
@@ -499,7 +501,8 @@ export class UtilityEffects {
   private readonly flying = new Map<string, FlyingVisual>();
   private readonly volumes = new Map<string, SmokeVolume>();
   private smokeRise: SmokeRiseCache | undefined;
-  private smokeMap: MapScene | null = null;
+  private map: MapScene | null = null;
+  private fireSurface: GroundFireSurface | undefined;
   private smokeBlast: SmokeBlastField | undefined;
   private readonly shadows = new SmokeSunShadows();
   get smokeShadows() { return this.shadows.uniforms; }
@@ -557,8 +560,10 @@ export class UtilityEffects {
     this.lighting.sunColor.value.fromArray(lighting.sunColor);
   }
 
-  setSmokeMap(map: MapScene | null): void {
-    this.smokeMap = map;
+  setMap(map: MapScene | null): void {
+    this.fireSurface = map === null ? undefined : new GroundFireSurface(map);
+    this.fireSheets?.layout.setSurface(this.fireSurface);
+    this.map = map;
     this.smokeBlast = undefined;
   }
 
@@ -592,7 +597,7 @@ export class UtilityEffects {
         const weights = growth > 0 && progress < 1 ? smokeRiseWeights[Math.floor(progress * SMOKE_RISE_PHASES)] : undefined;
         const opacity = weights === undefined ? growth : Math.min(1, growth * SMOKE_RISE_OPACITY_GAIN);
         const source = projectile.smoke_voxels;
-        const disturbed = blasts.length === 0 ? source : (this.smokeBlast ??= new SmokeBlastField(this.smokeMap))
+        const disturbed = blasts.length === 0 ? source : (this.smokeBlast ??= new SmokeBlastField(this.map))
           .runs(projectile.id, source, projectile.position, projectile.start_tick, blasts, tick, tickRate);
         const runs = weights === undefined ? disturbed
           : (this.smokeRise ??= new SmokeRiseCache()).runs(disturbed, weights);
@@ -700,7 +705,7 @@ export class UtilityEffects {
     for (const volume of this.volumes.values()) volume.dispose();
     this.volumes.clear();
     this.smokeRise = undefined;
-    this.setSmokeMap(null);
+    this.setMap(null);
     this.smokeNoise?.dispose();
     this.shadows.dispose();
     this.setUtilitySprites(null);

@@ -259,7 +259,7 @@ export class Scene3DRenderer {
     const probes = this.map === null ? null : map!.actorLighting;
     this.figures.setLighting(lighting, probes);
     this.effects.setLighting(lighting);
-    this.effects.setSmokeMap(this.map === null ? null : map);
+    this.effects.setMap(this.map === null ? null : map);
     this.updateBackground();
     return drawable;
   }

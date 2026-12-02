@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { type InstancedBufferGeometry, type Mesh, Object3D, PerspectiveCamera, type ShaderMaterial } from 'three';
+import { Frustum, type InstancedBufferGeometry, Matrix4, type Mesh, Object3D, PerspectiveCamera, type ShaderMaterial } from 'three';
 
 import type { MapActorLighting, MapLighting } from '../../data/mapSceneBinary';
 import type { ReplayProjectileRecord } from '../../shared/desktop/dto';
@@ -124,6 +124,26 @@ describe('effect objects', () => {
     camera.rotation.y = 0;
     effects.update([{ ...smoke, smoke_voxels: [] }], at(5), RATE);
     expect(effects.needsSceneDepth(camera)).toBe(false);
+    effects.dispose();
+  });
+
+  it('skips the depth pass when only the smoke sphere reaches the frustum', () => {
+    const effects = new UtilityEffects(() => new Object3D());
+    const verticalRun = Array.from({ length: 12 }, (_, layer): [number, number, number] =>
+      [16 + 16 * 32 + (10 + layer) * 1_024, 1, 255]);
+    const smoke = record({ position: [150, 200, 30], smoke_voxels: verticalRun });
+    effects.update([smoke], at(4), RATE);
+    const camera = new PerspectiveCamera(45, 1, 2, 50_000);
+    camera.position.set(0, 30, 0);
+    const volume = effects.root.children[0]!;
+
+    expect(effects.needsSceneDepth(camera)).toBe(false);
+    const projection = new Matrix4().multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+    expect(new Frustum().setFromProjectionMatrix(projection).intersectsObject(volume)).toBe(true);
+    expect(volume.visible).toBe(true);
+
+    camera.position.x = 150;
+    expect(effects.needsSceneDepth(camera)).toBe(true);
     effects.dispose();
   });
 

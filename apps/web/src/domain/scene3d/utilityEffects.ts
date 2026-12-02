@@ -10,7 +10,7 @@
  * update here. Puffs soften against the opaque scene depth.
  */
 import {
-  CustomBlending, type Data3DTexture, DataTexture, DoubleSide, Frustum, Group, InstancedBufferAttribute, InstancedBufferGeometry,
+  Box3, CustomBlending, type Data3DTexture, DataTexture, DoubleSide, Frustum, Group, InstancedBufferAttribute, InstancedBufferGeometry,
   type Camera, type DepthTexture, LinearMipmapLinearFilter, Matrix4, Mesh, type Object3D, OneFactor, OneMinusSrcAlphaFactor, PlaneGeometry, RepeatWrapping, ShaderMaterial, Sphere, Vector2, Vector3, Vector4,
 } from 'three';
 
@@ -529,6 +529,7 @@ export class UtilityEffects {
   private smokeNoise: Data3DTexture | undefined;
   private readonly view = new Frustum();
   private readonly viewProjection = new Matrix4();
+  private readonly depthVolumeBounds = new Box3();
   private readonly axis = new Vector3();
   /** Where the puffs were last ordered from. */
   private readonly eye = new Vector3();
@@ -546,8 +547,10 @@ export class UtilityEffects {
     for (const { puffs } of this.effects.values()) {
       if (puffs.mesh.visible && this.view.intersectsObject(puffs.mesh)) return true;
     }
-    for (const { mesh } of this.volumes.values()) {
-      if (mesh.visible && this.view.intersectsObject(mesh)) return true;
+    for (const volume of this.volumes.values()) {
+      const { mesh } = volume;
+      if (mesh.visible && this.view.intersectsObject(mesh)
+        && this.view.intersectsBox(volume.depthBounds(this.depthVolumeBounds))) return true;
     }
     return false;
   }

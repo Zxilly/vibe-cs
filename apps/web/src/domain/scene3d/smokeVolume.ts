@@ -1,6 +1,6 @@
 import {
   BackSide, BoxGeometry, Data3DTexture, GLSL3, LinearFilter, Mesh, RedFormat, RepeatWrapping,
-  ShaderMaterial, Sphere, UnsignedByteType, Vector2, Vector3, type DepthTexture, type IUniform,
+  ShaderMaterial, Sphere, UnsignedByteType, Vector2, Vector3, type Box3, type DepthTexture, type IUniform,
 } from 'three';
 
 import { MAP_ACTOR_PROBES, type MapActorProbeUniforms } from './mapActorProbes';
@@ -334,6 +334,13 @@ export class SmokeVolume {
     bounds.center.copy(low).lerp(high, 0.5);
     bounds.radius = high.distanceTo(low) * 0.5;
     this.texture.needsUpdate = true;
+  }
+
+  /** World bounds of the proxy drawn by the volume vertex shader. */
+  depthBounds(target: Box3): Box3 {
+    target.set(this.uniform.occupiedMin.value, this.uniform.occupiedMax.value).applyMatrix4(this.mesh.matrixWorld);
+    // Match the slack used for static map bounds around float32 vertex transforms.
+    return target.expandByScalar(0.01 + Math.max(target.min.length(), target.max.length()) * 1e-6);
   }
 
   setSceneDepth(texture: DepthTexture | null, near: number, far: number): void {

@@ -13,7 +13,7 @@ import { flameSeed, generator, seedOf } from './utilityParticles';
 import { PlayerFigures } from './playerFigures';
 import { SMOKE_EDGE, SmokeRiseCache } from './smokeGrid';
 import { sampleSmokeField } from './smokeField';
-import { SmokeVolume } from './smokeVolume';
+import type { SmokeVolume } from './smokeVolume';
 import { MixedResolutionSmoke } from './mixedResolutionSmoke';
 import {
   effectParts, explosionGlows, grenadeSpin, smokeEnvelope, smokeLayout, smokePuffs,
@@ -626,25 +626,21 @@ describe('effect objects', () => {
     const effects = new UtilityEffects(() => new Object3D());
     const centre = 16 + 16 * 32 + 16 * 1_024;
     const smoke = record({ smoke_field: fixedSmoke([[centre, 2, 255], [centre + 5 * 1_024, 1, 255]]) });
-    const set = vi.spyOn(SmokeVolume.prototype, 'set');
-    try {
-      effects.update([smoke], at(0.625), RATE);
-      const firstRuns = set.mock.lastCall![4];
-      expect(firstRuns).toEqual([[centre, 2, 255]]);
-      const original = set.mock.instances[0];
+    effects.update([smoke], at(0.625), RATE);
+    const [original] = clouds(effects);
+    const firstRuns = original!.shadowField!.core;
+    expect(firstRuns).toEqual([[centre, 2, 255]]);
 
-      effects.update([smoke], at(1), RATE);
-      expect(set.mock.lastCall![4]).toBe(sampleSmokeField(smoke.smoke_field!, at(4), RATE).current.core);
-      effects.update([], at(-1), RATE);
-      expect(effects.root.children).toHaveLength(0);
+    effects.update([smoke], at(1), RATE);
+    expect(original!.shadowField!.core).toBe(sampleSmokeField(smoke.smoke_field!, at(4), RATE).current.core);
+    effects.update([], at(-1), RATE);
+    expect(effects.root.children).toHaveLength(0);
 
-      effects.update([smoke], at(0.625), RATE);
-      expect(set.mock.instances.at(-1)).not.toBe(original);
-      expect(set.mock.lastCall![4]).toBe(firstRuns);
-    } finally {
-      set.mockRestore();
-      effects.dispose();
-    }
+    effects.update([smoke], at(0.625), RATE);
+    const [rewound] = clouds(effects);
+    expect(rewound).not.toBe(original);
+    expect(rewound!.shadowField!.core).toBe(firstRuns);
+    effects.dispose();
   });
 
   it('bounds the number and total size of retained smoke rise shapes', () => {
@@ -680,12 +676,13 @@ describe('effect objects', () => {
     const pixels = atlas.image.data as Uint8Array;
     const edge = atlas.image.width;
     const middle = Math.floor(edge / 2);
-    const centrePixel = 4 * (middle + middle * edge);
+    const centrePixel = 2 * (middle + middle * edge);
     const version = atlas.version;
     expect(smokeShadowCount.value).toBe(2);
     expect(pixels[0]).toBe(0);
-    // Interpolation extends the two-cell column into its low-density edges.
-    expect([...pixels.slice(centrePixel, centrePixel + 3)]).toEqual([18, 0, 18]);
+    const [coverage, blocker] = pixels.slice(centrePixel, centrePixel + 2);
+    expect(coverage).toBeGreaterThan(0);
+    expect(blocker).toBeGreaterThan(coverage! / 2);
 
     const oldRect = smokeShadowRects.value[5]!;
     const later: ReplayProjectileRecord = { ...other, position: [140, 200, 30] };
@@ -715,7 +712,7 @@ describe('effect objects', () => {
     const { smokeShadowAtlas, smokeShadowRects, smokeShadowDepths } = effects.smokeShadows;
     effects.update([other, initial], at(4), RATE);
     const atlas = smokeShadowAtlas.value!;
-    const stride = atlas.image.width * atlas.image.height * 4;
+    const stride = atlas.image.width * atlas.image.height * 2;
     const layer = (index: number) => (atlas.image.data as Uint8Array).slice(index * stride, (index + 1) * stride);
     const firstPixels = layer(1);
     const firstRect = smokeShadowRects.value.slice(4, 8);
@@ -739,15 +736,17 @@ describe('effect objects', () => {
     effects.dispose();
   });
 
-  it('integrates filtered density at an oblique sun angle', () => {
+  it('packs a filtered blocker at an oblique sun angle', () => {
     const effects = new UtilityEffects(() => new Object3D());
     effects.setLighting({ ...lighting, sunDirection: [1, 0, 1] });
     const centre = 16 + 16 * 32 + 16 * 1_024;
     effects.update([record({ smoke_field: fixedSmoke([[centre, 1, 255]]) })], at(4), RATE);
     const { data, width } = effects.smokeShadows.smokeShadowAtlas.value!.image;
-    const pixel = 4 * (width / 2 + width * (width / 4));
-    // The off-centre ray crosses a smaller optical depth inside the filtered bounds.
-    expect([...(data as Uint8Array).slice(pixel, pixel + 3)]).toEqual([5, 1, 3]);
+    const pixel = 2 * (width / 2 + width * (width / 4));
+    const [coverage, blocker] = (data as Uint8Array).slice(pixel, pixel + 2);
+    expect(coverage).toBeGreaterThan(0);
+    expect(blocker).toBeGreaterThan(0);
+    expect(blocker).toBeLessThanOrEqual(coverage!);
     effects.dispose();
   });
 
@@ -758,16 +757,18 @@ describe('effect objects', () => {
     effects.update([smoke], at(4), RATE);
     const { data, width } = effects.smokeShadows.smokeShadowAtlas.value!.image;
     const middle = width / 2;
-    const pixel = 4 * (middle + middle * width);
-    const column = () => [...(data as Uint8Array).slice(pixel, pixel + 3)];
+    const pixel = 2 * (middle + middle * width);
+    const column = () => (data as Uint8Array).slice(pixel, pixel + 2);
 
-    expect(column()).toEqual([9, 2, 9]);
-    effects.update([{ ...smoke, smoke_field: fixedSmoke([[32 ** 3 - 1, 1, 5]]) }], at(4), RATE);
-    expect(column()).toEqual([3, 0, 2]);
+    expect(column()[0]).toBeGreaterThan(0);
+    expect(column()[1]).toBeGreaterThan(0);
+    effects.update([{ ...smoke, smoke_field: fixedSmoke([[32 ** 3 - 1, 1, 255]]) }], at(4), RATE);
+    expect(column()[0]).toBeGreaterThan(0);
+    expect(column()[1]).toBeGreaterThan(0);
     effects.dispose();
   });
 
-  it('projects light-path extinction from the native core density', () => {
+  it('ignores a sunward cell below the core hit threshold', () => {
     const effects = new UtilityEffects(() => new Object3D());
     effects.setLighting(lighting);
     const centre = 16 + 16 * 32 + 16 * 1_024;
@@ -778,9 +779,37 @@ describe('effect objects', () => {
 
     const { data, width } = effects.smokeShadows.smokeShadowAtlas.value!.image;
     const middle = Math.floor(width / 2);
-    const pixel = 4 * (middle + middle * width);
-    // Five native byte levels represent about 31/255 in the shadow extinction field.
-    expect([...(data as Uint8Array).slice(pixel, pixel + 3)]).toEqual([13, 0, 13]);
+    const pixel = 2 * (middle + middle * width);
+    const [coverage, blocker] = (data as Uint8Array).slice(pixel, pixel + 2);
+    const { smokeShadowDepths } = effects.smokeShadows;
+    const [start, inverseSpan] = smokeShadowDepths.value;
+    const depth = start! + blocker! / (coverage! * inverseSpan!);
+    expect(coverage).toBeGreaterThan(0);
+    expect(depth).toBeCloseTo(cloud!.object.position.y + 25, 0);
+    effects.dispose();
+  });
+
+  it('compares receiver depth to the first blocker from the sun', () => {
+    const effects = new UtilityEffects(() => new Object3D());
+    effects.setLighting(lighting);
+    const lower = 16 + 16 * 32 + 16 * 1_024;
+    const upper = lower + 4 * 1_024;
+    const smoke = record({ smoke_field: fixedSmoke([[lower, 1, 255], [upper, 1, 255]]) });
+    effects.update([smoke], at(4), RATE);
+
+    const { smokeShadowAtlas, smokeShadowDepths } = effects.smokeShadows;
+    const { data, width } = smokeShadowAtlas.value!.image;
+    const pixel = 2 * (width / 2 + width * (width / 2));
+    const [coverage, weightedBlocker] = (data as Uint8Array).slice(pixel, pixel + 2);
+    const [start, inverseSpan] = smokeShadowDepths.value;
+    const receiverDepth = (z: number) => (z - start!) * inverseSpan!;
+    const height = smoke.position[2];
+
+    expect(coverage).toBeGreaterThan(0);
+    expect(weightedBlocker! / coverage!).toBeCloseTo(receiverDepth(height + 105), 2);
+    // The empty gap is behind the upper blocker. A sunward receiver is lit.
+    expect(weightedBlocker).toBeGreaterThan(coverage! * receiverDepth(height + 65));
+    expect(weightedBlocker).toBeLessThan(coverage! * receiverDepth(height + 110));
     effects.dispose();
   });
 

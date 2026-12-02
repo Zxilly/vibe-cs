@@ -6,11 +6,8 @@ import type { ReplayBulletTrace } from '../../shared/desktop/dto';
 import type { MapLightProbe } from '../../data/mapSceneBinary';
 import { smokeLightField } from './smokeLightProbe';
 import { SmokeBulletChannels, SMOKE_BULLET_LIMIT } from './smokeBulletChannels';
-import {
-  SMOKE_BRICK_MASK_WORDS, SMOKE_CELL as CELL, SMOKE_EDGE as EDGE,
-  writeSmokeBrickMask, type SmokeVoxelRuns,
-} from './smokeGrid';
-import type { SmokeFieldSample } from './smokeField';
+import { SMOKE_BRICK_MASK_WORDS, SMOKE_CELL as CELL, SMOKE_EDGE as EDGE, writeSmokeBrickMask } from './smokeGrid';
+import type { SmokeFieldFrame, SmokeFieldSample } from './smokeField';
 import type { Point3 } from './sceneMath';
 import type { SmokeBlastLight } from './smokeBlast';
 
@@ -48,7 +45,6 @@ export class SmokeVolume {
   private lightProbes: readonly MapLightProbe[] | null = null;
   private readonly lightCenter = new Vector3(NaN, NaN, NaN);
   private readonly bullets = new SmokeBulletChannels();
-  private readonly cells = new Uint8Array(EDGE ** 3);
   private readonly history = new Uint8Array(4 * EDGE ** 3);
   private readonly texture = new Data3DTexture(this.history, EDGE, EDGE, EDGE);
   private readonly uniform = {
@@ -66,7 +62,6 @@ export class SmokeVolume {
     occupiedMax: { value: new Vector3() },
   };
   readonly object = new Object3D();
-  private previous: SmokeVoxelRuns | null = null;
   private sample: SmokeFieldSample | null = null;
   private previousColor: Point3 | undefined;
 
@@ -96,6 +91,11 @@ export class SmokeVolume {
   }
 
   get fieldMix(): number { return this.uniform.fieldMix.value; }
+  get shadowField(): SmokeFieldFrame | undefined {
+    // The shadow atlas uses a journal endpoint. The visible field can still
+    // interpolate on the GPU without a new shadow projection every frame.
+    return this.fieldMix < 0.5 ? this.sample?.previous : this.sample?.current;
+  }
 
   setBlastLight(blast: SmokeBlastLight | null): void {
     const light = this.uniform.blastLight.value;
@@ -116,15 +116,13 @@ export class SmokeVolume {
       }
     }
   }
-  get voxelRuns(): SmokeVoxelRuns | null { return this.previous; }
   get densityTexture(): Data3DTexture { return this.texture; }
   setBulletTraces(traces: readonly ReplayBulletTrace[], tick: number, tickRate: number, born: number): void {
     this.bullets.set(traces, tick, tickRate, born, this.object.position, this.uniform.occupiedMin.value, this.uniform.occupiedMax.value);
   }
-  get voxelCells(): Readonly<Uint8Array> { return this.cells; }
   get opacity(): number { return this.uniform.opacity.value; }
 
-  set(sample: SmokeFieldSample, opacity: number, age: number, color: Point3 | undefined, opticalRuns: SmokeVoxelRuns): void {
+  set(sample: SmokeFieldSample, opacity: number, age: number, color: Point3 | undefined): void {
     this.uniform.opacity.value = opacity;
     this.uniform.smokeAge.value = age;
     this.uniform.smokeClock.value = sample.serverSeconds;
@@ -138,11 +136,6 @@ export class SmokeVolume {
       else dye.fromArray(color).multiplyScalar(1 / 255);
     }
     this.uniform.fieldMix.value = sample.blend;
-    if (opticalRuns !== this.previous) {
-      this.previous = opticalRuns;
-      this.cells.fill(0);
-      for (const [start, length, value] of opticalRuns) this.cells.fill(value, start, start + length);
-    }
     const previous = sample.previous, current = sample.current;
     this.object.visible = opacity > 0 && ((sample.blend < 1 && previous.expanded.length > 0) || current.expanded.length > 0);
     if (this.sample?.previous.core === previous.core && this.sample.previous.expanded === previous.expanded

@@ -763,10 +763,7 @@ export class UtilityEffects {
           };
           sample = transformSmokeField(sample, transform);
         }
-        // Project the nearer journal endpoint. Subtick interpolation of the visible
-        // pair stays on the GPU without rebuilding the sunlight atlas every frame.
-        const optical = sample.blend < 0.5 ? sample.previous.core : sample.current.core;
-        volume.set(sample, opacity * density, age, projectile.smoke_color, optical);
+        volume.set(sample, opacity * density, age, projectile.smoke_color);
         volume.setBlastLight(blastField?.light(projectile.position, projectile.start_tick, blasts, tick, tickRate) ?? null);
         volume.setBulletTraces(bulletTraces, tick, tickRate, projectile.start_tick);
       } else {

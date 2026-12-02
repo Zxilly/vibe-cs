@@ -17,6 +17,7 @@ import {
 import type { MapLighting, MapScene } from '../../data/mapSceneBinary';
 import type { UtilitySpriteAtlas } from '../../data/utilitySpriteBinary';
 import type { ReplayProjectileRecord } from '../../shared/desktop/dto';
+import { fireGlows, type FireSheets, groundFireSheets } from './groundFireSprites';
 import { mapActorProbeUniforms } from './mapActorProbes';
 import { tonemapCurve } from './mapSceneMath';
 import { createTexture } from './mapSceneTextures';
@@ -27,40 +28,9 @@ import { SMOKE_CELL, SMOKE_EDGE, SmokeRiseCache, smokeVoxelDensity } from './smo
 import { SmokeSunShadows } from './smokeSunShadows';
 import { SmokeVolume, createSmokeNoise, smokeTint } from './smokeVolume';
 import { utilityLook } from './utilityLook';
+import { ageOf, clamp01, easeOut, generator, type Glow, type GlowKind, GOLDEN_ANGLE, seedOf, smoothstep, TAU } from './utilityParticles';
 
-/* ── shared numbers ───────────────────────────────────────────────────── */
-
-/** A number in [0, 1) that differs between two ids and never changes for one. */
-export function seedOf(text: string): number {
-  let hash = 2_166_136_261;
-  for (let index = 0; index < text.length; index += 1) hash = Math.imul(hash ^ text.charCodeAt(index), 16_777_619);
-  return (hash >>> 0) / 2 ** 32;
-}
-
-/** Mulberry32 over a seed: the same sequence for the same seed. */
-function generator(seed: number): () => number {
-  let state = Math.floor(seed * 2 ** 32) >>> 0;
-  return () => {
-    state = (state + 0x6d2b79f5) >>> 0;
-    let value = state;
-    value = Math.imul(value ^ (value >>> 15), value | 1);
-    value ^= value + Math.imul(value ^ (value >>> 7), value | 61);
-    return ((value ^ (value >>> 14)) >>> 0) / 2 ** 32;
-  };
-}
-
-const clamp01 = (value: number) => Math.min(1, Math.max(0, value));
-const smoothstep = (from: number, to: number, value: number) => { const t = clamp01((value - from) / (to - from)); return t * t * (3 - 2 * t); };
-const easeOut = (value: number) => 1 - (1 - clamp01(value)) ** 3;
 const { lerp } = MathUtils;
-/** The angle that spreads points over a disc without lining them up. */
-const GOLDEN_ANGLE = 2.399963;
-const TAU = Math.PI * 2;
-
-/** Seconds since the record began, and its whole length. */
-function ageOf(record: ReplayProjectileRecord, tick: number, tickRate: number) {
-  return { age: Math.max(0, (tick - record.start_tick) / tickRate), life: Math.max(1 / tickRate, (record.end_tick - record.start_tick) / tickRate) };
-}
 
 /* ── puffs ────────────────────────────────────────────────────────────── */
 
@@ -169,193 +139,13 @@ export function smokePuffs(record: ReplayProjectileRecord, tick: number, tickRat
 
 /* ── glows ────────────────────────────────────────────────────────────── */
 
-/** A flame tongue standing on its base, a camera-facing burst, or light lying on the floor. */
-export type GlowKind = 'tongue' | 'sprite' | 'ground' | 'heFlare';
 /** The shader's number for each kind. */
-const GLOW_KIND: Readonly<Record<GlowKind, number>> = { tongue: 0, sprite: 1, ground: 2, heFlare: 3 };
+const GLOW_KIND: Readonly<Record<GlowKind, number>> = { proceduralOutline: -3, outline: -2, center: -1, tongue: 0, sprite: 1, ground: 2, heFlare: 3 };
 
-type FireSequence = UtilitySpriteAtlas['sequences'][number];
-type FireFrame = FireSequence['frames'][number];
-
-export interface Glow {
-  readonly fireFrame?: FireFrame;
-  /** The base of a tongue, the centre of anything else. */
-  readonly position: Point3;
-  readonly width: number;
-  readonly height: number;
-  readonly kind: GlowKind;
-  readonly intensity: number;
-  readonly seed: number;
-  /** Seconds the shader scrolls its noise by. */
-  readonly time: number;
-  /** 0 only adds light; towards 1 it also covers what is behind. */
-  readonly cover: number;
-  /** Linear light. */
-  readonly color: Point3;
-}
-
-const FALLBACK_FLAMES = 11;
-/** Billboards per burning flame: one tall in the middle, the rest around it. */
-const TONGUES = 4;
-const FIRE_FLOOR_TOLERANCE = 1;
-const FIRE_TONGUE_HEIGHT = 0.5;
-const FIRE_TONGUE_WIDTH = 1.12;
-const FIRE_TONGUE_INTENSITY = 0.81;
-const FIRE_FLOOR_INTENSITY = 0.4125;
-const FIRE_GLOW: Point3 = [1, 0.42, 0.12];
 const FIREBALL: Point3 = [1, 0.45, 0.12];
 const FLASH: Point3 = [0.78, 0.88, 1];
 const SPARK: Point3 = [1, 0.82, 0.5];
-const NO_COLOR: Point3 = [0, 0, 0];
 const WHITE_TINT = smokeTint(undefined);
-
-/** The 2D view's turn of an event-only fire, so both views place its flames alike. */
-function fallbackTurn(id: string): number {
-  let sum = 0;
-  for (const character of id) sum = (sum * 31 + character.charCodeAt(0)) % 1_000;
-  return sum / 1_000 * TAU;
-}
-
-/**
- * Where flames burn: the recorded ones, or, for an event-only fire, the 2D
- * view's golden-angle spread within 0.8 of the radius. Entity-backed fires
- * always carry flames (none empty over the three reference demos).
- */
-export function flamePositions(record: ReplayProjectileRecord): readonly Point3[] {
-  if (record.flames.length > 0) return record.flames;
-  const radius = record.radius ?? 150;
-  const seed = fallbackTurn(record.id);
-  const [x, y, z] = record.position;
-  return Array.from({ length: FALLBACK_FLAMES }, (_, index) => {
-    const reach = radius * 0.8 * Math.sqrt((index + 0.5) / FALLBACK_FLAMES);
-    const angle = index * GOLDEN_ANGLE + seed;
-    return [x + reach * Math.cos(angle), y + reach * Math.sin(angle), z];
-  });
-}
-
-/** A flame keeps its look while others appear and die: it is seeded by where it stands. */
-const flameSeed = (flame: Point3) => seedOf(flame.map((value) => Math.round(value)).join(','));
-
-const centroid = (points: readonly Point3[]): Point3 => {
-  const sum = points.reduce<[number, number, number]>((total, point) => [total[0] + point[0], total[1] + point[1], Math.min(total[2], point[2])], [0, 0, Infinity]);
-  return [sum[0] / points.length, sum[1] / points.length, sum[2]];
-};
-
-type FireCurveKey = readonly [time: number, value: number, slope: number];
-// Both groundfire_main_fancy effects author these Hermite curves for sheet playback and radius.
-const FIRE_ANIMATION: readonly FireCurveKey[] = [[0, 0, 1.239467], [0.99957, 1, 0.582248]];
-const FIRE_RADIUS_END: readonly FireCurveKey[] = [
-  [6, 1, -0.195962], [6.420981, 0.917504, -0.545001], [7.10021, 0.400384, -0.454399], [8, 0.2, -0.222701],
-];
-
-function fireCurve(keys: readonly FireCurveKey[], age: number): number {
-  let left = keys[0]!;
-  if (age <= left[0]) return left[1];
-  for (let i = 1; i < keys.length; i++) {
-    const right = keys[i]!;
-    if (age <= right[0]) {
-      const duration = right[0] - left[0];
-      const t = (age - left[0]) / duration;
-      return lerp(left[1], right[1], t * t * (3 - 2 * t))
-        + duration * t * (1 - t) * (left[2] * (1 - t) - right[2] * t);
-    }
-    left = right;
-  }
-  return left[1];
-}
-
-function fireFrameAt(sequence: FireSequence, age: number): FireFrame {
-  let time = fireCurve(FIRE_ANIMATION, age) * sequence.totalTime;
-  for (const frame of sequence.frames) {
-    if (time < frame.duration) return frame;
-    time -= frame.duration;
-  }
-  return sequence.frames[sequence.frames.length - 1]!;
-}
-
-function fireSprites(glows: Glow[], flame: Point3, age: number, radiusScale: number, sequences: readonly FireSequence[]): void {
-  const seed = flameSeed(flame);
-  const random = generator(seed);
-  // A networked fire point stands in for the parent emitter. The authored rate is 1/s,
-  // fading linearly from seconds five to six. Invert its integral to seek straight to the last emission.
-  const phase = random();
-  const fadeTime = clamp01(age - 5);
-  const emitted = Math.min(age, 5) + fadeTime * (1 - 0.5 * fadeTime);
-  const cycle = Math.floor(emitted + phase);
-  const birthCount = cycle - phase;
-  const born = birthCount < 5 ? birthCount : 6 - Math.sqrt(Math.max(0, 1 - 2 * (birthCount - 5)));
-  const particle = generator((seed + cycle * 0.61803398875) % 1);
-  const lifespan = 1 + particle() * 0.1;
-  const time = (age - born) / lifespan;
-  if (time >= 1) return;
-  const sequence = sequences[Math.floor(particle() * sequences.length)]!;
-  const radius = 20 + 45 * particle();
-  const growth = time / ((1 / 0.75 - 2) * (1 - time) + 1);
-  const size = 2 * radius * radiusScale * lerp(0.5, 1, growth);
-  const jitterX = (particle() - 0.5) * 10;
-  const jitterY = (particle() - 0.5) * 10;
-  const fade = 1 - smoothstep(0.85, 1, time);
-  const alpha = smoothstep(0, 0.1, time) * fade;
-  // ColorInterpolate fades the authored sRGB tint to black separately from alpha.
-  const tint = particle();
-  const channel = (end: number) => {
-    const value = lerp(1, end / 255, tint) * fade;
-    return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
-  };
-  glows.push({
-    position: [flame[0] + jitterX, flame[1] + jitterY, flame[2] + 1.5],
-    width: size / 2, height: size, kind: 'tongue', intensity: alpha, seed, time, cover: 0,
-    color: [channel(117), channel(118), channel(112)], fireFrame: fireFrameAt(sequence, time),
-  });
-}
-
-/** Several swaying tongues per flame, and the fire's light on the floor. */
-export function fireGlows(record: ReplayProjectileRecord, tick: number, tickRate: number, sequences?: readonly FireSequence[]): readonly Glow[] {
-  const flames = flamePositions(record);
-  const { age } = ageOf(record, tick, tickRate);
-  const kindle = 0.35 + 0.65 * easeOut(age / 0.4);
-  const spriteRadius = sequences === undefined ? 0 : kindle * fireCurve(FIRE_RADIUS_END, age);
-  const glows: Glow[] = [];
-  for (const flame of flames) {
-    if (sequences !== undefined) {
-      fireSprites(glows, flame, age, spriteRadius, sequences);
-      continue;
-    }
-    const seed = flameSeed(flame);
-    const random = generator(seed);
-    for (let tongue = 0; tongue < TONGUES; tongue += 1) {
-      const angle = random() * TAU;
-      const reach = tongue === 0 ? 0 : 10 + 16 * random();
-      const phase = random();
-      const rate = 1.3 + random() * 1.2;
-      const flicker = 0.78 + 0.22 * Math.sin(TAU * (age * rate + phase));
-      glows.push({
-        position: [flame[0] + Math.cos(angle) * reach, flame[1] + Math.sin(angle) * reach, flame[2] + 2],
-        width: (tongue === 0 ? 30 : 18 + 8 * random()) * kindle * FIRE_TONGUE_WIDTH,
-        height: (tongue === 0 ? 85 : 45 + 30 * random()) * kindle * flicker * FIRE_TONGUE_HEIGHT,
-        kind: 'tongue', intensity: (0.8 + 0.2 * flicker) * FIRE_TONGUE_INTENSITY, seed: (seed + tongue * 0.37) % 1,
-        time: age + phase * 10, cover: 0.6, color: NO_COLOR,
-      });
-    }
-  }
-  // Each ground glow is horizontal. The lowest floor can be behind the
-  // map when the same inferno also burns on a stair or raised landing.
-  const floors: Point3[][] = [];
-  for (const flame of [...flames].sort((a, b) => a[2] - b[2])) {
-    const floor = floors.at(-1);
-    if (floor && flame[2] - floor[0]![2] <= FIRE_FLOOR_TOLERANCE) floor.push(flame);
-    else floors.push([flame]);
-  }
-  const pulse = 0.85 + 0.15 * Math.sin(TAU * age * 1.7);
-  for (const floor of floors.length === 1 ? [flames] : floors) {
-    const middle = centroid(floor);
-    const reach = Math.max(...floor.map((flame) => Math.hypot(flame[0] - middle[0], flame[1] - middle[1])));
-    glows.push({ position: [middle[0], middle[1], middle[2] + 1.5], width: (reach + 80) * kindle, height: 0, kind: 'ground',
-      intensity: FIRE_FLOOR_INTENSITY * pulse * Math.min(1, 0.4 + floor.length / 10),
-      seed: seedOf(floors.length === 1 ? record.id : `${record.id}:${middle[2]}`), time: age, cover: 0, color: FIRE_GLOW });
-  }
-  return glows;
-}
 
 // Ordinary and smoke-brief HE roots each emit one particle_flare_001 at the detonation.
 const HE_FLARE_TINT: Point3 = [0.991102, 0.341914, 0.111932]; // [254,158,94] sRGB
@@ -471,11 +261,11 @@ export function decoyGlows(record: ReplayProjectileRecord, tick: number, tickRat
 
 /** The pictures of one effect record at a tick. */
 export function effectParts(
-  record: ReplayProjectileRecord, tick: number, tickRate: number, smokeCover = 0, fireSequences?: readonly FireSequence[], nativeHe = false,
+  record: ReplayProjectileRecord, tick: number, tickRate: number, smokeCover = 0, fireSheets?: FireSheets, nativeHe = false,
 ): { readonly puffs: readonly Puff[]; readonly glows: readonly Glow[] } {
   switch (utilityLook(record.kind)) {
     case 'smoke': return { puffs: record.smoke_voxels === undefined ? smokePuffs(record, tick, tickRate) : [], glows: [] };
-    case 'fire': return { puffs: [], glows: fireGlows(record, tick, tickRate, fireSequences) };
+    case 'fire': return { puffs: [], glows: fireGlows(record, tick, tickRate, fireSheets) };
     case 'he': return { puffs: explosionPuffs(record, tick, tickRate, smokeCover), glows: explosionGlows(record, tick, tickRate, smokeCover, nativeHe) };
     case 'flash': return { puffs: [], glows: flashGlows(record, tick, tickRate) };
     case 'decoy': return { puffs: [], glows: decoyGlows(record, tick, tickRate) };
@@ -678,21 +468,30 @@ export class UtilityEffects {
   });
   private readonly glowMaterial = glowMaterial({ noiseMap: this.lighting.noiseMap });
   private spriteAtlas: UtilitySpriteAtlas | null = null;
-  private fireSequences: readonly FireSequence[] | undefined;
+  private fireSheets: FireSheets | undefined;
+  private readonly molotovCenter = { value: null as Texture | null };
+  private readonly molotovOutline = { value: null as Texture | null };
+  private readonly incendiaryOutline = { value: null as Texture | null };
   private readonly fireSampler = { value: null as Texture | null };
   private readonly heSampler = { value: null as Texture | null };
-  private readonly nativeFireMaterial = glowMaterial({ ...this.lighting, fireAtlas: this.fireSampler }, { FIRE_ATLAS: '' });
+  private readonly nativeFireMaterial = glowMaterial({ ...this.lighting, fireAtlas: this.fireSampler, centerAtlas: this.molotovCenter, outlineAtlas: this.molotovOutline }, { FIRE_ATLAS: '' });
+  private readonly nativeIncendiaryMaterial = glowMaterial({ ...this.lighting, fireAtlas: this.fireSampler, centerAtlas: this.incendiaryOutline, outlineAtlas: this.incendiaryOutline }, { FIRE_ATLAS: '', INCENDIARY_FIRE: '' });
   private readonly nativeHeMaterial = glowMaterial({ ...this.lighting, heFlare: this.heSampler }, { HE_FLARE: '' });
 
-  setUtilitySprites(atlas: UtilitySpriteAtlas | null): void {
-    if (atlas === this.spriteAtlas) return;
+  setUtilitySprites(atlas: UtilitySpriteAtlas | null, supportsHdr = true): void {
+    if (atlas === this.spriteAtlas && (atlas === null || supportsHdr === (this.incendiaryOutline.value !== null))) return;
     this.spriteAtlas = atlas;
     // The installed main emitter selects sequence IDs zero through two.
-    const sequences = atlas?.sequences.filter(({ id }) => id <= 2);
-    this.fireSequences = sequences?.length ? sequences : undefined;
+    this.fireSheets = groundFireSheets(atlas, supportsHdr);
+    this.molotovCenter.value?.dispose();
+    this.molotovCenter.value = atlas === null ? null : createTexture(atlas.molotovCenter.texture, true, 'clamp');
+    this.molotovOutline.value?.dispose();
+    this.incendiaryOutline.value?.dispose();
+    this.molotovOutline.value = atlas === null ? null : createTexture(atlas.molotovOutline.texture, true, 'clamp');
+    this.incendiaryOutline.value = atlas !== null && supportsHdr ? createTexture(atlas.incendiaryOutline.texture, false, 'clamp') : null;
     this.fireSampler.value?.dispose();
     this.heSampler.value?.dispose();
-    this.fireSampler.value = atlas !== null && this.fireSequences !== undefined ? createTexture(atlas.texture, true, 'clamp') : null;
+    this.fireSampler.value = atlas !== null && this.fireSheets !== undefined ? createTexture(atlas.texture, true, 'clamp') : null;
     this.heSampler.value = atlas === null ? null : createTexture(atlas.heFlare, true, 'clamp');
   }
 
@@ -723,7 +522,7 @@ export class UtilityEffects {
     this.root.updateWorldMatrix(true, true);
     this.view.setFromProjectionMatrix(this.viewProjection.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
     for (const { puffs, glows } of this.effects.values()) {
-      if ((glows.mesh.material === this.nativeFireMaterial || glows.mesh.material === this.nativeHeMaterial) && glows.mesh.visible && this.view.intersectsObject(glows.mesh)) return true;
+      if (glows.mesh.material !== this.glowMaterial && glows.mesh.visible && this.view.intersectsObject(glows.mesh)) return true;
       if (puffs.mesh.visible && this.view.intersectsObject(puffs.mesh)) return true;
     }
     for (const volume of this.volumes.values()) {
@@ -862,11 +661,13 @@ export class UtilityEffects {
     }
     visual.group.position.fromArray(sourcePoint(projectile.position));
     const look = utilityLook(projectile.kind);
-    const nativeFire = this.fireSequences !== undefined && look === 'fire';
+    const nativeFire = this.fireSheets !== undefined && look === 'fire';
     const nativeHe = this.spriteAtlas !== null && look === 'he';
-    const { puffs, glows } = effectParts(projectile, tick, tickRate, smokeCover, this.fireSequences, nativeHe);
+    const { puffs, glows } = effectParts(projectile, tick, tickRate, smokeCover, this.fireSheets, nativeHe);
     const showFlare = nativeHe && glows.some(({ kind }) => kind === 'heFlare');
-    visual.glows.mesh.material = nativeFire ? this.nativeFireMaterial : showFlare ? this.nativeHeMaterial : this.glowMaterial;
+    visual.glows.mesh.material = nativeFire
+      ? (projectile.kind === 'incendiary' ? this.nativeIncendiaryMaterial : this.nativeFireMaterial)
+      : showFlare ? this.nativeHeMaterial : this.glowMaterial;
     visual.shown = { puffs, centre: projectile.position };
     visual.puffs.set(farToNear(puffs, this.eye), projectile.position);
     visual.glows.set(glows, projectile.position);
@@ -904,6 +705,7 @@ export class UtilityEffects {
     this.shadows.dispose();
     this.setUtilitySprites(null);
     this.nativeHeMaterial.dispose();
+    this.nativeIncendiaryMaterial.dispose();
     this.nativeFireMaterial.dispose();
     this.puffMaterial.dispose(); this.glowMaterial.dispose(); this.noise.dispose();
   }

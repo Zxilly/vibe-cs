@@ -4,6 +4,7 @@
  * glows (flames, fireballs, flash, sparks, fire light on the ground) add light.
  * Colours are scene contents, written as linear GLSL constants.
  */
+import { GROUND_FIRE_SHADER } from './groundFireShader';
 import { TONEMAP } from './mapSceneShaders';
 
 /** Camera right, up and back in world space, from the rows of the view matrix. */
@@ -117,12 +118,13 @@ attribute vec3 glowCentre;
 attribute vec4 fireCropped;
 attribute vec4 fireUncropped;
 varying vec2 vFireUv;
+varying vec4 vFireBounds;
 #endif
 #if defined(FIRE_ATLAS) || defined(HE_FLARE)
 varying vec4 vSpriteClip;
 varying float vSpriteDepth;
 #endif
-/* width (half), height, kind: 0 flame tongue, 1 sprite, 2 ground light; intensity */
+/* Half-width, height, kind (negative fire layers, 0 tongue, 1 sprite, 2 floor, 3 flare), intensity. */
 attribute vec4 glowShape;
 /* seed, time (seconds), cover: 0 adds light only, 1 also hides what is behind */
 attribute vec3 glowMotion;
@@ -137,11 +139,15 @@ void main() {
   vec3 offset;
   if (glowShape.z < 0.5) {
     #ifdef FIRE_ATLAS
-      // Clip the quad itself to its packed rectangle while retaining its place in the untrimmed frame.
-      // The Source sheet is top-down; the world billboard grows up from the recorded floor.
-      vFireUv = mix(fireCropped.xy, fireCropped.zw, vec2(corner.x, -corner.y) * 0.5 + 0.5);
-      vec2 local = (vFireUv - fireUncropped.xy) / (fireUncropped.zw - fireUncropped.xy);
-      corner = vec2(local.x, 1.0 - local.y) * 2.0 - 1.0;
+      if (glowShape.z > -2.5) {
+        // Clip the quad itself to its packed rectangle while retaining its place in the untrimmed frame.
+        // The Source sheet is top-down; the world billboard grows up from the recorded floor.
+        // A blank atlas frame collapses to a point, producing no fragments.
+        vFireBounds = fireCropped;
+        vFireUv = mix(fireCropped.xy, fireCropped.zw, vec2(corner.x, -corner.y) * 0.5 + 0.5);
+        vec2 local = (vFireUv - fireUncropped.xy) / (fireUncropped.zw - fireUncropped.xy);
+        corner = vec2(local.x, 1.0 - local.y) * 2.0 - 1.0;
+      }
     #endif
     // Standing on its base; seen from above it leans into the view plane, and
     // moves towards the camera along its own sight line so the floor does not cut it.
@@ -149,9 +155,17 @@ void main() {
     float steep = smoothstep(0.55, 0.95, abs(toCamera.y));
     vec3 up = normalize(mix(vec3(0.0, 1.0, 0.0), cameraUp(), steep));
     #ifndef FIRE_ATLAS
-      centre += toCamera * glowShape.y * 0.6 * steep;
+      if (glowShape.z > -1.5) centre += toCamera * glowShape.y * 0.6 * steep;
     #endif
-    offset = cameraRight() * corner.x * glowShape.x + up * (corner.y * 0.5 + 0.5) * glowShape.y;
+    if (glowShape.z < -1.5) {
+      // Follow the exposed arc on the floor, with a short lift towards the tip.
+      vec3 trail = normalize(vec3(-cos(glowMotion.x), 0.68, sin(glowMotion.x)));
+      vec3 across = cross(trail, toCamera);
+      across = length(across) > 0.001 ? normalize(across) : cameraRight();
+      offset = across * corner.x * glowShape.x + trail * (corner.y * 0.5 + 0.5) * glowShape.y;
+    } else {
+      offset = cameraRight() * corner.x * glowShape.x + up * (corner.y * 0.5 + 0.5) * glowShape.y;
+    }
   } else if (glowShape.z < 1.5) {
     // A little towards the camera, so a burst at the floor is not cut along it;
     // never far enough to come through a wall between it and the camera.
@@ -196,20 +210,7 @@ float spriteDepthFade(float width) {
 uniform sampler2D heFlare;
 #endif
 #ifdef FIRE_ATLAS
-uniform sampler2D fireAtlas;
-varying vec2 vFireUv;
-// Colour lookup from the primary molotov_groundfire_main_fancy sprite renderer.
-vec3 fireGradient(float x) {
-  vec3 color = vec3(0.0);
-  color = mix(color, vec3(128., 10., 10.), clamp(x / 0.064599, 0., 1.));
-  color = mix(color, vec3(167., 55., 46.), clamp((x - 0.064599) / (0.170543 - 0.064599), 0., 1.));
-  color = mix(color, vec3(210., 92., 29.), clamp((x - 0.170543) / (0.258398 - 0.170543), 0., 1.));
-  color = mix(color, vec3(210., 146., 97.), clamp((x - 0.258398) / (0.839793 - 0.258398), 0., 1.));
-  color = mix(color, vec3(255., 235., 201.), clamp((x - 0.839793) / (0.945736 - 0.839793), 0., 1.));
-  color = mix(color, vec3(255., 241., 218.), clamp((x - 0.945736) / (0.953488 - 0.945736), 0., 1.));
-  color = mix(color, vec3(255.), clamp((x - 0.953488) / (1. - 0.953488), 0., 1.));
-  return sRGBTransferEOTF(vec4(color / 255., 1.)).rgb;
-}
+${GROUND_FIRE_SHADER}
 #endif
 uniform sampler2D noiseMap;
 varying vec2 vCorner;
@@ -226,17 +227,27 @@ void main() {
   float kind = vShape.z;
   vec3 colour;
   float strength;
-  if (kind < 0.5) {
+  if (kind < -2.5) {
+    // On devices without the sheet format, draw the same trails with a noisy
+    // taper and the weapon's fringe colour.
+    float t = vCorner.y * 0.5 + 0.5;
+    vec2 uv = vec2(vCorner.x * 0.28 + vMotion.x, 0.65 * t - vMotion.y);
+    float noise = texture2D(noiseMap, uv).g;
+    float detail = texture2D(noiseMap, uv * 3.7 + vec2(0.17, t * 0.3)).r;
+    float x = abs(vCorner.x + (noise - 0.5) * t);
+    // The blue-violet ramp stays cool deeper into the flame than the cyan ramp.
+    float violet = smoothstep(0.25, 0.7, vColor.b - vColor.g);
+    float width = (0.23 + 0.39 * noise) * (1.0 + 0.22 * violet) * (1.0 - 0.8 * t);
+    float body = 1.0 - smoothstep(0., width, x);
+    float flicker = smoothstep(0.23 - 0.1 * violet, 0.65, 0.35 * noise + 0.65 * detail);
+    strength = body * flicker * smoothstep(0., 0.2, t) * (1.0 - smoothstep(0.45, 0.95, t));
+    colour = mix(vColor, vec3(0.98, 0.72, 0.4), mix(0.5, 0.08, violet) * body * flicker);
     #ifdef FIRE_ATLAS
-    vec4 texel = texture2D(fireAtlas, vFireUv);
-    // The default RGBA lookup layer reads gamma-space premultiplied luminance,
-    // then modulates all four base channels at its authored half strength.
-    const vec3 luma = vec3(0.2125, 0.7154, 0.0721);
-    float luminance = dot(sRGBTransferOETF(vec4(texel.rgb * texel.a, 1.0)).rgb, luma);
-    vec3 fire = vColor * texel.rgb * mix(vec3(1.0), fireGradient(luminance), 0.5);
-    // The primary pass combines overbright 2 with add-self 1 (+100%).
-    colour = 4.0 * mix(fire, vec3(dot(fire, luma)), 0.1);
-    strength = texel.a * mix(1.0, texel.a, 0.5) * spriteDepthFade(10.0);
+    strength *= spriteDepthFade(3.0);
+    #endif
+  } else if (kind < 0.5) {
+    #ifdef FIRE_ATLAS
+    shadeGroundFire(kind, vColor, colour, strength);
     #else
     float height = vCorner.y * 0.5 + 0.5;
     float time = vMotion.y;

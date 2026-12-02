@@ -482,7 +482,7 @@ function ReplayUtilityLayer({ projection, projectiles, trails, seconds }: {
         const edge = projection.toCanvas({ x: projectile.position[0] + (projectile.radius ?? 0), y: projectile.position[1] });
         const radius = Math.hypot(edge.x - point.x, edge.y - point.y);
         const kind = projectile.kind.replace(/_event$/u, '');
-        const fire = kind === 'inferno';
+        const fire = projectile.phase === 'effect' && (kind === 'inferno' || kind === 'molotov' || kind === 'incendiary');
         const area = projectile.phase === 'effect' && radius > 0;
         const icon = icons.get(UTILITY_ICONS[kind] ?? '');
         return (

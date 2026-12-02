@@ -4,11 +4,13 @@ import { Frustum, type InstancedBufferGeometry, Matrix4, type Mesh, Object3D, Pe
 import type { MapActorLighting, MapLighting } from '../../data/mapSceneBinary';
 import type { UtilitySpriteAtlas } from '../../data/utilitySpriteBinary';
 import type { ReplayProjectileRecord } from '../../shared/desktop/dto';
+import { fireGlows, flamePositions } from './groundFireSprites';
+import { seedOf } from './utilityParticles';
 import { PlayerFigures } from './playerFigures';
 import { SMOKE_EDGE, SmokeRiseCache } from './smokeGrid';
 import { SmokeVolume } from './smokeVolume';
 import {
-  effectParts, explosionGlows, fireGlows, flamePositions, grenadeSpin, seedOf, smokeEnvelope, smokeLayout, smokePuffs,
+  effectParts, explosionGlows, grenadeSpin, smokeEnvelope, smokeLayout, smokePuffs,
   UtilityEffects,
 } from './utilityEffects';
 import { utilityLook } from './utilityLook';
@@ -45,6 +47,34 @@ describe('installed utility sprites', () => {
       })),
     })),
   };
+
+  it.each(['molotov', 'incendiary'] as const)('draws both %s sheets and restores the same trails on seek', (kind) => {
+    const effects = new UtilityEffects(() => new Object3D());
+    const fire = record({ kind, end_tick: at(7), flames: [[60, 40, -168], [80, 20, -223]] });
+    const sample = (seconds: number) => {
+      effects.update([fire], at(seconds), RATE);
+      const mesh = meshes(effects).find((item) => item.geometry.hasAttribute('glowShape'))!;
+      const shape = mesh.geometry.getAttribute('glowShape');
+      return { material: mesh.material as ShaderMaterial, kinds: Array.from({ length: mesh.geometry.instanceCount }, (_, i) => shape.getZ(i)) };
+    };
+    effects.setUtilitySprites(atlas);
+    const first = sample(3);
+    const source = kind === 'molotov' ? atlas.molotovOutline : atlas.incendiaryOutline;
+    expect(first.material.uniforms['outlineAtlas']!.value.mipmaps[0].data).toBe(source.texture.mips[0]!.data);
+    expect(first.kinds).toContain(-2);
+    expect(Array.from({ length: 20 }, (_, i) => sample(5.8 + i / 32).kinds).flat()).toContain(-1);
+    expect(sample(3).kinds).toEqual(first.kinds);
+
+    effects.setUtilitySprites(null);
+    expect(sample(3).kinds).toContain(-3);
+    effects.setUtilitySprites(atlas, false);
+    const limited = sample(3);
+    expect(limited.kinds).toContain(kind === 'incendiary' ? -3 : -2);
+    expect(limited.kinds).toContain(0);
+    effects.setUtilitySprites(atlas, true);
+    expect(sample(3).kinds).toEqual(first.kinds);
+    effects.dispose();
+  });
 
   it('uses a separate HE texture, one seeded root flash, and the shorter brief fade inside smoke', () => {
     const he = record({ kind: 'he' });

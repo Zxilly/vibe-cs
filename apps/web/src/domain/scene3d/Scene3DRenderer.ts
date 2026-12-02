@@ -227,7 +227,9 @@ export class Scene3DRenderer {
   }
 
   setUtilitySprites(atlas: UtilitySpriteAtlas | null): void {
-    this.effects.setUtilitySprites(atlas !== null && this.renderer.extensions.has('WEBGL_compressed_texture_s3tc_srgb') ? atlas : null);
+    const { extensions } = this.renderer;
+    const sprites = atlas !== null && extensions.has('WEBGL_compressed_texture_s3tc_srgb') ? atlas : null;
+    this.effects.setUtilitySprites(sprites, sprites !== null && extensions.has('EXT_texture_compression_bptc'));
     this.lastTick = NaN;
     this.dirty = true;
   }

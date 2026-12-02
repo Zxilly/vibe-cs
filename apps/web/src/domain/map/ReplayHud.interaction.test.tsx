@@ -25,7 +25,7 @@ const canvas = (seconds: number, icons: ReadonlyMap<string, HudIcon> = ICONS) =>
       mapName="de_mirage" label="radar"
       layers={{ players: true, paths: false, kills: false, heat: false, utilities: true, bomb: false }}
       markers={[marker('full', 100, -200), marker('hurt', 37, 200)]}
-      projectiles={[utility('fire', 'inferno', 'effect', 150), utility('smoke', 'smoke', 'flying', null), utility('he', 'he_event', 'effect', 0), utility('thrown', 'inferno', 'flying', null)]}
+      projectiles={[utility('fire', 'molotov', 'effect', 150), utility('ct-fire', 'incendiary', 'effect', 150), utility('smoke', 'smoke', 'flying', null), utility('he', 'he_event', 'effect', 0), utility('thrown', 'inferno', 'flying', null)]}
       projectileTrails={[]} seconds={seconds} bomb={null} paths={[]} engagements={[]}
       distribution={{ bins: [], gridSize: 1, steps: 1, sampleCount: 0, skippedCount: 0, minWeight: 0, maxWeight: 0 }}
       selectedPlayerId={null} onSelectPlayer={() => undefined}
@@ -57,6 +57,7 @@ describe('utility on the radar', () => {
     /* A burning area is drawn as flames, which a badge would cover. */
     expect(shape('fire').querySelector('[data-fire]')).not.toBeNull();
     expect(shape('fire').querySelector('[data-utility-icon]')).toBeNull();
+    expect(shape('ct-fire').querySelector('[data-fire]')).not.toBeNull();
     expect(shape('smoke').querySelector('[data-utility-icon]')?.getAttribute('href')).toBe('blob:equipment/smokegrenade');
     expect(shape('he').querySelector('[data-utility-icon]')).toBeNull();
     expect(shape('he').querySelector('circle')).not.toBeNull();

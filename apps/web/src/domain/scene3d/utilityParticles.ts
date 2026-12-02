@@ -1,0 +1,65 @@
+import type { UtilitySpriteAtlas } from '../../data/utilitySpriteBinary';
+import type { ReplayProjectileRecord } from '../../shared/desktop/dto';
+import type { Point3 } from './sceneMath';
+
+/** A flame tongue standing on its base, a camera-facing burst, or light lying on the floor. */
+export type GlowKind = 'proceduralOutline' | 'outline' | 'center' | 'tongue' | 'sprite' | 'ground' | 'heFlare';
+
+type FireFrame = UtilitySpriteAtlas['sequences'][number]['frames'][number];
+
+export interface Glow {
+  readonly fireFrame?: FireFrame;
+  /** The base of a tongue, the centre of anything else. */
+  readonly position: Point3;
+  readonly width: number;
+  readonly height: number;
+  readonly kind: GlowKind;
+  readonly intensity: number;
+  readonly seed: number;
+  /** Seconds the shader scrolls its noise by. */
+  readonly time: number;
+  /** 0 only adds light; towards 1 it also covers what is behind. */
+  readonly cover: number;
+  /** Linear light. */
+  readonly color: Point3;
+}
+
+/** A number in [0, 1) that differs between two ids and never changes for one. */
+export function seedOf(text: string): number {
+  let hash = 2_166_136_261;
+  for (let index = 0; index < text.length; index += 1) hash = Math.imul(hash ^ text.charCodeAt(index), 16_777_619);
+  return (hash >>> 0) / 2 ** 32;
+}
+
+/** A flame keeps its look while others appear and die: it is seeded by where it stands. */
+export const flameSeed = (flame: Point3) => seedOf(flame.map((value) => Math.round(value)).join(','));
+
+/** Mulberry32 over a seed: the same sequence for the same seed. */
+export function generator(seed: number): () => number {
+  let state = Math.floor(seed * 2 ** 32) >>> 0;
+  return () => {
+    state = (state + 0x6d2b79f5) >>> 0;
+    let value = state;
+    value = Math.imul(value ^ (value >>> 15), value | 1);
+    value ^= value + Math.imul(value ^ (value >>> 7), value | 61);
+    return ((value ^ (value >>> 14)) >>> 0) / 2 ** 32;
+  };
+}
+
+export const clamp01 = (value: number) => Math.min(1, Math.max(0, value));
+
+export function smoothstep(from: number, to: number, value: number): number {
+  const t = clamp01((value - from) / (to - from));
+  return t * t * (3 - 2 * t);
+}
+
+export const easeOut = (value: number) => 1 - (1 - clamp01(value)) ** 3;
+
+/** The angle that spreads points over a disc without lining them up. */
+export const GOLDEN_ANGLE = 2.399963;
+export const TAU = Math.PI * 2;
+
+/** Seconds since the record began, and its whole length. */
+export function ageOf(record: ReplayProjectileRecord, tick: number, tickRate: number) {
+  return { age: Math.max(0, (tick - record.start_tick) / tickRate), life: Math.max(1 / tickRate, (record.end_tick - record.start_tick) / tickRate) };
+}

@@ -243,7 +243,10 @@ void main() {
     vec3 dyed = light * smokeDye;
     colour = mapTonemap(mix(light, dyed * (dot(light, luma) / dot(dyed + 0.001, luma)), ${SMOKE_DYE_MIX}));
   }
-  gl_FragColor = vec4(colour, alpha);
+  // Soften partially covered rays once the cloud has expanded. The existing
+  // growth and fade still control coverage at the ends of the lifetime.
+  float mature = smoothstep(1.0, 1.5, smokeAge) * smoothstep(0.88, 0.99, opacity);
+  gl_FragColor = vec4(colour, mix(alpha, alpha * alpha, mature));
   #include <colorspace_fragment>
 }
 `;

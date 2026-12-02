@@ -1,4 +1,4 @@
-import { MeshBasicMaterial, ShaderLib, SkinnedMesh, type WebGLProgramParametersWithUniforms, type WebGLRenderer } from 'three';
+import { MeshBasicMaterial, ShaderLib, SkinnedMesh, Vector3, type WebGLProgramParametersWithUniforms, type WebGLRenderer } from 'three';
 import { describe, expect, it, vi } from 'vitest';
 
 import {
@@ -330,10 +330,15 @@ it('poses the two pistols independently and moves a holstered weapon in and out 
   const frames: ReplayFrameRecord[] = [2, 7].map((item, index) =>
     ({ tick: index * 8, projectiles: [], bomb: null, players: [withInventory(item)] }));
   figures.update(figure, frames[0]!.players[0]!, frames, TICK_RATE, 0);
-  const dual = figure.weapon!.mesh;
+  const dual = figure.weapon!.mesh as SkinnedMesh;
   expect(dual).toBeInstanceOf(SkinnedMesh);
-  const [, left, right] = (dual as SkinnedMesh).skeleton.bones;
+  const [, left, right] = dual.skeleton.bones;
   expect(left!.matrixWorld.elements[13]).toBeGreaterThan(right!.matrixWorld.elements[13]!);
+  expect(dual.frustumCulled).toBe(true);
+  const posedVertex = new Vector3();
+  for (let vertex = 0; vertex < dual.geometry.getAttribute('position').count; vertex += 1) {
+    expect(dual.boundingSphere!.containsPoint(dual.getVertexPosition(vertex, posedVertex))).toBe(true);
+  }
   expect(figure.mounted.has('primary')).toBe(true);
   figures.update(figure, frames[1]!.players[0]!, frames, TICK_RATE, 8);
   expect(figure.mounted.has('primary')).toBe(false);

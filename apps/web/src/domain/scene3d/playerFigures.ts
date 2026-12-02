@@ -5,7 +5,7 @@
  * are shared with other renderers.
  */
 import {
-  Bone, BufferAttribute, BufferGeometry, Data3DTexture, DetachedBindMode, Group, LinearFilter, Matrix4, Mesh, Skeleton, SkinnedMesh, Vector3,
+  Bone, BufferAttribute, BufferGeometry, Data3DTexture, DetachedBindMode, Group, LinearFilter, Matrix4, Mesh, Skeleton, SkinnedMesh, Sphere, Vector3,
   type MeshBasicMaterial, type Object3D, type Texture,
 } from 'three';
 
@@ -22,6 +22,7 @@ import {
   type PoseTarget,
 } from './playerPose';
 import { sourcePoint } from './sceneMath';
+import { skinBounds, updateSkinSphere, type SkinBounds } from './skinBounds';
 import { attachWeaponDisplay, disposeWeaponDisplay, updateWeaponDisplay, type WeaponDisplay } from './weaponDisplay';
 
 /** Without a map: a sun from above and behind the default view, no tone curve. */
@@ -40,6 +41,7 @@ interface ModelResources {
   readonly geometry: BufferGeometry;
   readonly materials: MeshBasicMaterial[];
   readonly textures: readonly Texture[];
+  bounds: SkinBounds | null;
 }
 
 /** Source axes (Z up) to the scene's (Y up), for a model placed inside. */
@@ -55,7 +57,8 @@ function skinned(resources: ModelResources, model: SkinnedModel): SkinnedMesh {
   const mesh = new SkinnedMesh(resources.geometry, resources.materials);
   mesh.bindMode = DetachedBindMode;
   mesh.bind(skeleton, new Matrix4());
-  // A posed model can extend beyond its bind-pose bounds.
+  // Culling starts when the first pose supplies the dynamic bound.
+  mesh.boundingSphere = new Sphere();
   mesh.frustumCulled = false;
   return mesh;
 }
@@ -67,11 +70,17 @@ interface AttachedFigure {
 }
 
 type HeldFigure = AttachedFigure & {
-  readonly dual: { readonly left: number; readonly right: number; readonly sides: readonly number[] } | null;
+  readonly dual: {
+    readonly left: number;
+    readonly right: number;
+    readonly sides: readonly number[];
+    readonly skin: Float32Array;
+    readonly bounds: SkinBounds;
+  } | null;
 };
 
 /** World models of Dual Berettas have separate joints for each pistol and magazine. */
-function dualGrip(model: SkinnedModel): HeldFigure['dual'] {
+function dualGrip(model: SkinnedModel, resources: ModelResources): HeldFigure['dual'] {
   const names = model.skeleton.bones.map((name) => name.toLowerCase());
   const left = names.indexOf('weapon_hand_l');
   const right = names.indexOf('weapon_hand_r');
@@ -82,7 +91,10 @@ function dualGrip(model: SkinnedModel): HeldFigure['dual'] {
     const name = names[bone]!;
     sides[bone] = name.endsWith('_l') ? -1 : name.endsWith('_r') ? 1 : sides[parent] ?? 0;
   }
-  return { left, right, sides };
+  return {
+    left, right, sides, skin: new Float32Array(names.length * 16),
+    bounds: resources.bounds ??= skinBounds(model),
+  };
 }
 
 interface Mount {
@@ -108,7 +120,13 @@ export class PlayerFigure {
   /** Turned about the vertical by the player's yaw. */
   readonly root = new Group();
   private readonly frame = sourceFrame();
-  agent: { readonly model: SkinnedModel; readonly mesh: SkinnedMesh; readonly target: PoseTarget; readonly skin: Float32Array } | null = null;
+  agent: {
+    readonly model: SkinnedModel;
+    readonly mesh: SkinnedMesh;
+    readonly target: PoseTarget;
+    readonly skin: Float32Array;
+    readonly bounds: SkinBounds;
+  } | null = null;
   weapon: HeldFigure | null = null;
   readonly mounted = new Map<MountSlot, AttachedFigure>();
 
@@ -121,7 +139,10 @@ export class PlayerFigure {
     this.undress();
     const mesh = skinned(resources, model);
     this.frame.add(mesh);
-    this.agent = { model, mesh, target: poseTarget(rig, model), skin: new Float32Array(model.skeleton.bones.length * 16) };
+    this.agent = {
+      model, mesh, target: poseTarget(rig, model), skin: new Float32Array(model.skeleton.bones.length * 16),
+      bounds: resources.bounds ??= skinBounds(model),
+    };
     return this.agent;
   }
 
@@ -134,7 +155,7 @@ export class PlayerFigure {
     }
     if (model === null || resources === null) return null;
     if (this.weapon === null) {
-      const dual = dualGrip(model);
+      const dual = dualGrip(model, resources);
       const mesh = dual === null ? new Mesh(resources.geometry, resources.materials) : skinned(resources, model);
       mesh.matrixAutoUpdate = false;
       this.frame.add(mesh);
@@ -267,6 +288,7 @@ export class PlayerFigures {
     const dressed = figure.wear(agent, agentResources, this.rig);
     skinMatrices(this.buffers, dressed.target, dressed.skin);
     dressed.mesh.skeleton.bones.forEach((bone, index) => bone.matrixWorld.fromArray(dressed.skin, index * 16));
+    dressed.mesh.frustumCulled = updateSkinSphere(dressed.mesh.boundingSphere!, dressed.bounds, dressed.skin);
 
     const key = player.alive ? playerWeaponKey(player) : null;
     const weapon = key === null ? null : this.models?.weapons.get(key) ?? null;
@@ -348,7 +370,12 @@ export class PlayerFigures {
     };
     placeHand(dual.left, 'wpnhand_l', this.gripAdjustment[0], left);
     placeHand(dual.right, 'wpnhand_r', this.gripAdjustment[1], right);
-    mesh.skeleton.bones.forEach((bone, index) => bone.matrixWorld.copy(this.sideTransform[dual.sides[index]! + 1]!));
+    mesh.skeleton.bones.forEach((bone, index) => {
+      const matrix = this.sideTransform[dual.sides[index]! + 1]!;
+      bone.matrixWorld.copy(matrix);
+      dual.skin.set(matrix.elements, index * 16);
+    });
+    mesh.frustumCulled = updateSkinSphere(mesh.boundingSphere!, dual.bounds, dual.skin);
   }
 
   private updateMounts(figure: PlayerFigure, player: ReplayPlayerRecord): void {
@@ -426,7 +453,7 @@ export class PlayerFigures {
       for (const draw of model.draws) geometry.addGroup(draw.first, draw.count, draw.material);
       const textures = model.textures.map((texture) => createTexture(texture, true));
       const materials = model.materials.map((material) => createPlayerMaterial(material, material.texture === null ? null : textures[material.texture]!, this.uniforms));
-      resources = { geometry, materials, textures };
+      resources = { geometry, materials, textures, bounds: null };
     }
     this.resources.set(model, resources);
     return resources;

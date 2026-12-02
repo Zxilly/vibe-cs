@@ -599,7 +599,14 @@ it('draws each player as its agent, posed, turned to its yaw and holding its wea
   controller.setPlayerModels(playerModels());
   frame();
   const [crouched, standing] = skinned();
-  expect([crouched, standing].map((mesh) => mesh!.frustumCulled)).toEqual([false, false]);
+  const posedVertex = new Vector3();
+  for (const mesh of [crouched!, standing!]) {
+    expect(mesh.frustumCulled).toBe(true);
+    const positions = mesh.geometry.getAttribute('position');
+    for (let vertex = 0; vertex < positions.count; vertex += 1) {
+      expect(mesh.boundingSphere!.containsPoint(mesh.getVertexPosition(vertex, posedVertex))).toBe(true);
+    }
+  }
   // The figure turns about the scene's vertical; its model stands in Source axes inside.
   expect(crouched!.parent!.parent!.rotation.y).toBeCloseTo(Math.PI / 2);
   expect(crouched!.parent!.rotation.x).toBeCloseTo(-Math.PI / 2);

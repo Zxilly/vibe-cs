@@ -4,7 +4,11 @@
  * One native 10 Hz smoke simulation step, at its observed demo tick.
  */
 export type ReplaySmokeKeyframe = {
-  tick: number; server_tick: number;
+  tick: number;
+  /**
+   * Server clock from the packet's `CNETMsg_Tick`, used by the noise material.
+   */
+  server_tick: number;
   /**
    * Ordered spans: tagged u16 start, u16 count, then one nonzero byte per cell.
    * Start bit 15 denotes smoke extended into a collision cell for filtering.

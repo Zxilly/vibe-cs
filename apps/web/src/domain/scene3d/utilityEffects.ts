@@ -147,8 +147,8 @@ export function smokePuffs(record: ReplayProjectileRecord, tick: number, tickRat
 
 /** The shader's number for each kind. */
 const GLOW_KIND: Readonly<Record<GlowKind, number>> = {
-  proceduralOutline: -3, outline: -2, center: -1, incendiaryFill: -0.75, incendiaryFlame: -0.5,
-  molotovWarm: -0.25, tongue: 0, incendiaryGas: 0.25, molotovGas: 0.25, ctIgnitionBurst: 0.375,
+  proceduralOutline: -3, outline: -2, incendiaryClimb: -1.75, center: -1, incendiaryFill: -0.75, incendiaryFlame: -0.5,
+  molotovWarm: -0.25, tongue: 0, incendiaryGas: 0.25, molotovGas: 0.25, ctIgnitionBurst: 0.375, ctIgnitionSpray: 0.4375,
   sprite: 1, ground: 2, groundContact: 2.25, heFlare: 3, heLens: 4, heFireball: 5,
 };
 

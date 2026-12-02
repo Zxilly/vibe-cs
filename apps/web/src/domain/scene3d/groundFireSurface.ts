@@ -10,10 +10,16 @@ const STEP = 18;
 const GROUP = 4;
 const HEIGHT = 128;
 const DOWN = new Vector3(0, 0, -1);
+const CLIMB_OFFSET = 5 + 0.35 * 10; // PlaceOnGround plus its radius contribution.
 
 interface SurfaceTile {
   floors: Triangle[];
   walls: Triangle[];
+}
+
+export interface FireClimbContact {
+  readonly position: Point3;
+  readonly normal: Point3;
 }
 
 /** The replay has floor contacts but no client particle traces. Trace nearby
@@ -55,6 +61,27 @@ export class GroundFireSurface {
 
   /** First intersection along a particle step in Source coordinates. */
   trace(from: Point3, to: Point3): number | null {
+    return this.segment(from, to, false)?.fraction ?? null;
+  }
+
+  /** Find the exposed face at the foot of a wall or stair riser. */
+  climbContact(from: Point3, x: number, y: number): FireClimbContact | null {
+    const probeZ = from[2] + 3;
+    const hit = this.segment([from[0], from[1], probeZ], [x, y, probeZ], true);
+    if (!hit) return null;
+    const wallX = from[0] + (x - from[0]) * hit.fraction;
+    const wallY = from[1] + (y - from[1]) * hit.fraction;
+    const { x: nx, y: ny } = hit.face.getNormal(this.target);
+    const sign = nx * (x - from[0]) + ny * (y - from[1]) > 0 ? -1 : 1;
+    const length = Math.hypot(nx, ny);
+    const normal: Point3 = [sign * nx / length, sign * ny / length, 0];
+    const px = wallX + CLIMB_OFFSET * normal[0], py = wallY + CLIMB_OFFSET * normal[1];
+    const floor = this.land(from, px, py);
+    if (floor === null || Math.abs(floor - from[2]) > 8) return null;
+    return { position: [px, py, floor + 3], normal };
+  }
+
+  private segment(from: Point3, to: Point3, wallsOnly: boolean): { fraction: number; face: Triangle } | null {
     const [x, y, z] = from;
     this.ray.origin.set(x, y, z);
     this.ray.direction.set(to[0] - x, to[1] - y, to[2] - z);
@@ -62,20 +89,25 @@ export class GroundFireSurface {
     if (length === 0) return null;
     this.ray.direction.divideScalar(length);
     let nearest = Infinity;
+    let face: Triangle | undefined;
     for (let level = Math.floor(Math.min(z, to[2]) / HEIGHT + 0.5); level <= Math.floor(Math.max(z, to[2]) / HEIGHT + 0.5); level++) {
       for (let ty = Math.floor(Math.min(y, to[1]) / CELL); ty <= Math.floor(Math.max(y, to[1]) / CELL); ty++) {
         for (let tx = Math.floor(Math.min(x, to[0]) / CELL); tx <= Math.floor(Math.max(x, to[0]) / CELL); tx++) {
           const { floors, walls } = this.tile(tx * CELL, ty * CELL, level);
-          for (const faces of [floors, walls]) for (const { a, b, c } of faces) {
+          for (const faces of wallsOnly ? [walls] : [floors, walls]) for (const triangle of faces) {
+            const { a, b, c } = triangle;
             if (this.ray.intersectTriangle(a, b, c, false, this.target)) {
               const distance = this.target.distanceTo(this.ray.origin);
-              if (distance > 0 && distance <= length && distance < nearest) nearest = distance;
+              if (distance > 0 && distance <= length && distance < nearest) {
+                nearest = distance;
+                face = triangle;
+              }
             }
           }
         }
       }
     }
-    return nearest === Infinity ? null : nearest / length;
+    return face ? { fraction: nearest / length, face } : null;
   }
 
   private tile(x: number, y: number, level: number): SurfaceTile {

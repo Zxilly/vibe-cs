@@ -5,7 +5,8 @@ import type { ReplayProjectileRecord } from '../../shared/desktop/dto';
 import { FIRE_MOTION_STEP, fireCurve, fireFrameAt, fireMovement, type FireCurveKey, type FireSequence } from './fireSheetAnimation';
 import { FIRE_RECEIVER_TILE, GroundFireLayout } from './groundFireLayout';
 import { groundFireOutline } from './groundFireOutline';
-import { incendiaryCenterGlows, incendiaryFillGlow, incendiaryFlames, incendiaryIgnitionBurst, incendiaryTrails } from './incendiaryFlames';
+import { incendiaryCenterGlows, incendiaryClimbingTrails, incendiaryFillGlow, incendiaryFlames, incendiaryIgnitionBurst,
+  incendiaryIgnitionSpray, incendiaryTrails } from './incendiaryFlames';
 import type { Point3 } from './sceneMath';
 import { ageOf, clamp01, easeOut, flameSeed, generator, type Glow, GOLDEN_ANGLE, seedOf, smoothstep, TAU } from './utilityParticles';
 
@@ -350,13 +351,16 @@ export function fireGlows(
   const warmup = molotov ? 0.24 * (1 - smoothstep(2.8, 4.4, age)) : 0;
   const glows: Glow[] = [];
   const layout = (record.kind === 'incendiary' || molotov) && record.flames.length > 0
-    ? sheets?.layout.at(flames, molotov ? 'replay' : 'surface') : undefined;
+    ? sheets?.layout.at(flames, molotov ? 'replay' : 'incendiary') : undefined;
   if (sheets) {
     const anchors = layout?.filler ?? flames.map((position) => ({ position, site: position.join(','), seed: flameSeed(position), radius: 30 }));
     // Only the Molotov filler spawns main_fancy. The incendiary's warm sheets
     // are siblings under incendiary_fire01 and emit from its origin.
     if (record.kind === 'incendiary') {
-      if (tick >= record.start_tick) incendiaryIgnitionBurst(glows, record, age, sheets, ignitionHeading);
+      if (tick >= record.start_tick) {
+        incendiaryIgnitionBurst(glows, record, age, sheets, ignitionHeading);
+        incendiaryIgnitionSpray(glows, record, age, sheets, ignitionHeading);
+      }
       incendiaryFlames(glows, record, age, life, sheets);
     }
     if (molotov) {
@@ -366,7 +370,8 @@ export function fireGlows(
     for (const { position, site, seed, radius } of anchors) {
       if (record.kind === 'incendiary') {
         if (sheets.incendiaryCenter.length) {
-          incendiaryCenterGlows(glows, position, seed, age, life, radius, sheets.incendiaryCenter);
+          const center = sheets.layout.incendiaryCenterAt(position, record.position);
+          incendiaryCenterGlows(glows, center, record.position, seed, age, life, radius, sheets.incendiaryCenter);
           incendiaryFillGlow(glows, position, seed, age, life, radius, sheets.incendiaryOutline);
         }
       } else {
@@ -408,6 +413,7 @@ export function fireGlows(
     const outline = layout?.edge ?? groundFireOutline(flames);
     if (record.kind === 'incendiary' && sheets?.incendiaryOutline.length) {
       incendiaryTrails(glows, outline, age, life, sheets.incendiaryOutline, sheets.layout);
+      if (layout) incendiaryClimbingTrails(glows, sheets.layout.climbingAt(flames), age, life, sheets.incendiaryOutline);
     } else if (record.kind === 'molotov' && sheets?.molotov.length) {
       molotovTrails(glows, outline, age, life, sheets.molotov, sheets.layout);
     } else {

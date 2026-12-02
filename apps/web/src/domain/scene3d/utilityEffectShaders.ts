@@ -205,14 +205,15 @@ void main() {
     vec3 toCamera = normalize(cameraPosition - centre);
     if (glowShape.z < -1.5) {
       #ifdef INCENDIARY_FIRE
-      if (glowShape.z == -2.) {
+      if (glowShape.z >= -2.) {
         float lift = glowMotion.y;
         float horizontal = sqrt(max(0., 1. - lift * lift));
         vec3 axis = vec3(cos(glowMotion.x) * horizontal, -lift, -sin(glowMotion.x) * horizontal);
         vec3 across = cross(axis, toCamera);
         across = length(across) > 0.001 ? normalize(across) : cameraRight();
         float along = corner.y * 0.5 + 0.5;
-        offset = across * corner.x * glowShape.x * mix(0.25, 1., along) + axis * (0.8 - along) * glowShape.y;
+        float head = glowShape.z == -1.75 ? 0.2 : 0.8;
+        offset = across * corner.x * glowShape.x * mix(0.25, 1., along) + axis * (head - along) * glowShape.y;
       } else
       #elif defined(FIRE_ATLAS)
       if (glowShape.z == -2.) {
@@ -240,6 +241,15 @@ void main() {
       vec2 card = mat2(cos(roll), sin(roll), -sin(roll), cos(roll)) * corner;
       #ifdef INCENDIARY_FIRE
       if (glowShape.z == 0.375) card = corner * vec2(glowMotion.x, 1.);
+      if (glowShape.z == 0.4375) {
+        float lift = glowMotion.y;
+        float horizontal = sqrt(max(0., 1. - lift * lift));
+        vec3 axis = vec3(cos(roll) * horizontal, lift, -sin(roll) * horizontal);
+        vec3 along = axis - dot(axis, toCamera) * toCamera;
+        along = length(along) > 0.001 ? normalize(along) : cameraUp();
+        vec3 across = normalize(cross(along, toCamera));
+        offset = across * corner.x * glowShape.x + along * corner.y * glowShape.y;
+      } else
       if (glowShape.z == -0.75) offset = vec3(card.x, 0., -card.y) * glowShape.x;
       else
       #endif

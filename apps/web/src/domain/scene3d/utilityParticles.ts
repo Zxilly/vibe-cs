@@ -4,7 +4,9 @@ import type { ReceiverWeights } from './groundFireLayout';
 import type { Point3 } from './sceneMath';
 
 /** A flame tongue standing on its base, a camera-facing burst, or light lying on the floor. */
-export type GlowKind = 'proceduralOutline' | 'outline' | 'center' | 'tongue' | 'incendiaryFill' | 'incendiaryFlame' | 'incendiaryGas' | 'ctIgnitionBurst' | 'molotovWarm' | 'molotovGas' | 'sprite' | 'ground' | 'groundContact' | 'heFlare' | 'heLens' | 'heFireball';
+export type GlowKind = 'proceduralOutline' | 'outline' | 'incendiaryClimb' | 'center' | 'tongue' | 'incendiaryFill'
+  | 'incendiaryFlame' | 'incendiaryGas' | 'ctIgnitionBurst' | 'ctIgnitionSpray' | 'molotovWarm' | 'molotovGas'
+  | 'sprite' | 'ground' | 'groundContact' | 'heFlare' | 'heLens' | 'heFireball';
 
 type FireFrame = UtilitySpriteAtlas['sequences'][number]['frames'][number];
 

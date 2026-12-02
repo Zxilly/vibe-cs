@@ -71,6 +71,12 @@ void shadeGroundFire(float kind, vec3 particleTint, out vec3 colour, out float s
     if (strength <= 0.) discard;
     return;
   }
+  if (kind == 0.4375) {
+    vec4 spray = texture2D(fireAtlas, vFireUv);
+    colour = 8. * spray.rgb * particleTint;
+    strength = spray.a * spriteDepthFade(15.);
+    return;
+  }
   #endif
   #ifndef INCENDIARY_FIRE
   if (kind == 0.25) {
@@ -106,13 +112,14 @@ void shadeGroundFire(float kind, vec3 particleTint, out vec3 colour, out float s
     vec3 mapped = outlineGradient(ramp);
     // Only the low-density edge of the exposed trail keeps the cyan lookup.
     float rim = smoothstep(0.4, 0.65, abs(vCorner.x)) * (1. - smoothstep(0.36, 0.54, texel.a));
-    mapped = incendiaryChroma(mapped, vec3(1., 0.58, 0.24), 1. - rim);
+    mapped = incendiaryChroma(mapped, vec3(1., 0.58, 0.24), 0.7 * (1. - rim));
     #ifdef EFFECTS_BLOOM
     colour = mix(mapped, vec3(dot(mapped, luma)), 0.15);
     #else
     colour = 1.25 * mix(mapped, vec3(dot(mapped, luma)), 0.15);
     #endif
-    strength = texel.a * spriteDepthFade(3.);
+    float tail = kind == -1.75 ? mix(0.5, 1., vCorner.y * 0.5 + 0.5) : 1.;
+    strength = tail * texel.a * spriteDepthFade(3.);
     #else
     // Keep bright trail cores warm. In the low-coverage part of the BC3
     // lookup, mix toward the violet stops at constant linear luminance.
@@ -190,7 +197,7 @@ void shadeGroundFire(float kind, vec3 particleTint, out vec3 colour, out float s
     #endif
     colour = emission * mix(fire, vec3(dot(fire, luma)), desaturation);
     #ifdef INCENDIARY_FIRE
-    colour = incendiaryChroma(colour, vec3(1., 0.58, 0.28), 1.);
+    colour = incendiaryChroma(colour, vec3(1., 0.58, 0.28), kind == -1. ? 0.3 : 1.);
     strength = clamp(dot(texel.rgb, vec3(0.299, 0.587, 0.114)), 0., 1.) * spriteDepthFade(10.);
     #else
     strength = texel.a * mix(1.0, texel.a, 0.5) * spriteDepthFade(10.0);

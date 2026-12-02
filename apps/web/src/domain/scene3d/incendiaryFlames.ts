@@ -4,10 +4,11 @@ import type { ReplayFrameRecord, ReplayProjectileRecord } from '../../shared/des
 import { frameIndexAtTick } from '../map/replayModel';
 import { FIRE_MOTION_STEP as motionStep, fireCurve, fireFrameAt, fireMovement as movement, type FireCurveKey, type FireSequence } from './fireSheetAnimation';
 import type { GroundFireLayout } from './groundFireLayout';
+import type { FireClimbContact } from './groundFireSurface';
 import type { groundFireOutline } from './groundFireOutline';
 import type { FireSheets } from './groundFireSprites';
 import type { Point3 } from './sceneMath';
-import { clamp01, generator, type Glow, seedOf, smoothstep, TAU } from './utilityParticles';
+import { clamp01, flameSeed, generator, type Glow, seedOf, smoothstep, TAU } from './utilityParticles';
 
 const { lerp } = MathUtils;
 const flameFrames: readonly FireCurveKey[] = [[0, 0, 0.88832], [0.291066, 0.25856, 1.085867], [1, 1, 0.245378]];
@@ -18,11 +19,20 @@ const linearColor = (value: number) => MathUtils.clamp(((value / 255 + 0.055) / 
 const originDamping = 0.8 ** (motionStep * 30);
 const fillDamping = 0.95 ** (motionStep * 30);
 const trailDamping = 0.99 ** (motionStep * 30);
+const sprayDamping = 0.9 ** (motionStep * 30);
 const ignitionFrames: readonly FireCurveKey[] = [[0, 0, 1.224773], [0.27708, 0.33936, 1.072186], [1, 1, 0.687732]];
-const ignitionTint: Point3 = [1, 1.35, 1.5];
-// The captured direct pass has a materially smaller alpha than the authored
-// birth range once contact, aging and client particle weights are applied.
-const centerCoverage = 0.65;
+const ignitionTint: Point3 = [1, 1.1, 0.95];
+const sprayTint: Point3 = [linearColor(251), linearColor(202), linearColor(159)];
+const sprayFrames: readonly FireCurveKey[] = [[0, 0, 2.210431], [0.185194, 0.40936, 1.346163], [0.996572, 0.97184, 0.385362]];
+const climbFrames: readonly FireCurveKey[] = [[0, 0, 7.235429], [0.029035, 0.21008, 1.76], [0.402341, 0.61408, 0.798875], [1, 0.98576, 0.344945]];
+const climbAlpha: readonly FireCurveKey[] = [
+  [0, 0, 2.793104], [0.072321, 0.202, 5.438571], [0.139654, 0.75952, 3.199901],
+  [0.321704, 1, 0.135], [0.498765, 0.808, -2.018985], [0.640914, 0.35552, -2.487857],
+  [0.778074, 0.11312, -1.096615], [0.965111, 0, -0.50949], [1, 0, 0],
+];
+// Calibrate the reconstructed center cells to the visible direct and bloom
+// coverage. The replay samples overlap differently from the live client cells.
+const centerCoverage = 0.26;
 const fillCoverage = 0.04375;
 const bias = (u: number, midpoint: number) => u / (1 + (1 / midpoint - 2) * (1 - u));
 
@@ -97,6 +107,45 @@ export function incendiaryIgnitionBurst(glows: Glow[], record: ReplayProjectileR
   }
 }
 
+/** The secondary spray starts behind CP0 and uses the desaturated warm sheet. */
+export function incendiaryIgnitionSpray(glows: Glow[], record: ReplayProjectileRecord, age: number, sheets: FireSheets, heading: number): void {
+  const sequences = sheets.incendiaryGas;
+  if (age >= 1 || !sequences.length) return;
+  const [x, y, z] = record.position;
+  // Reconstruct CP0 from the thrower's approach. The spray's local axes are
+  // tangential to the impact, with the long branch along the cross-throw axis.
+  const c = Math.sin(heading), s = -Math.cos(heading);
+  for (let i = 0; i < 5; i++) {
+    const key = `${record.id}:spray:${i}`;
+    const random = generator(seedOf(key));
+    const localX = lerp(-500, -200, random()), localY = lerp(-250, 250, random());
+    const vx = 0.55 * (c * localX - s * localY), vy = 0.55 * (s * localX + c * localY);
+    const vz = lerp(0, 450, random()) + lerp(100, 150, random());
+    const accel = -550 + lerp(-250, 250, random());
+    const birth: Point3 = [x + lerp(-10, 10, random()), y + lerp(-10, 10, random()), z + lerp(2, 5, random())];
+    const t = age + 0.25 * random();
+    if (t >= 1) continue;
+    const positionAt = (seconds: number): Point3 => [
+      birth[0] + movement(seconds, vx, 0, sprayDamping),
+      birth[1] + movement(seconds, vy, 0, sprayDamping),
+      birth[2] + movement(seconds, vz, accel, sprayDamping),
+    ];
+    const contactKey = `${key}:${record.position}:${heading}`;
+    const position = sheets.layout.ignitionPosition(contactKey, 1, age, positionAt);
+    const previous = sheets.layout.ignitionPosition(contactKey, 1, Math.max(0, age - 0.125), positionAt);
+    const dx = position[0] - previous[0], dy = position[1] - previous[1], dz = position[2] - previous[2];
+    const travel = Math.hypot(dx, dy, dz);
+    const radius = 8 * lerp(1, 3, t);
+    const sequence = sequences[Math.floor(random() * sequences.length)]!;
+    glows.push({
+      position, kind: 'ctIgnitionSpray', width: radius, height: radius + travel,
+      intensity: 0.45 * smoothstep(0, 0.15, t) * (1 - smoothstep(0.5, 1, t)),
+      seed: Math.atan2(dy, dx), trailLift: travel === 0 ? 0 : dz / travel, time: t, cover: 0, color: sprayTint,
+      fireFrame: fireFrameAt(sequence, fireCurve(sprayFrames, t)),
+    });
+  }
+}
+
 // Both continuous emitters start at CP0 at 10/s and reach 5/s after ten
 // seconds. The gas ramps up for its first second and fades between 8 and 9.
 // Integrate once; any replay tick can then select just its living particles.
@@ -116,10 +165,13 @@ const flameBirths = emissionTimes(false), gasBirths = emissionTimes(true);
  * Start with the contact-plane pose and integrate the remaining buoyancy.
  * The replay does not carry the parent's live displacement or velocity. */
 export function incendiaryCenterGlows(
-  glows: Glow[], point: Point3, pointSeed: number, age: number, life: number,
+  glows: Glow[], point: Point3, origin: Point3, pointSeed: number, age: number, life: number,
   parentRadius: number, sequences: readonly FireSequence[],
 ): void {
   const seed = (pointSeed + 0.382) % 1;
+  const dx = origin[0] - point[0], dy = origin[1] - point[1];
+  const distance = Math.hypot(dx, dy);
+  const distanceScale = lerp(1.5, 0.85, clamp01((distance - 60) / 90));
   const phase = generator(seed)();
   const stop = Math.min(age, life);
   const taper = clamp01(stop - 6);
@@ -132,14 +184,19 @@ export function incendiaryCenterGlows(
     const t = elapsed / lerp(0.75, 1.5, random());
     if (t >= 1) continue;
     const sequence = sequences[Math.floor(random() * sequences.length)]!;
-    const radius = 1.1 * MathUtils.clamp(parentRadius * 0.75 * lerp(0.6, 1, smoothstep(0, 1, t)), 10, 55);
+    const radius = 1.1 * MathUtils.clamp(parentRadius * 0.75 * distanceScale * lerp(0.6, 1, smoothstep(0, 1, t)), 10, 55);
     const z = point[2] + lerp(-5, 2, random());
     const intensity = centerCoverage * lerp(0.392157, 0.588235, random()) * smoothstep(0, lerp(0.1, 0.15, random()), t)
       * (1 - smoothstep(0.5, 1, t));
     const roll = MathUtils.degToRad(lerp(-60, 90, random()));
-    const rise = movement(elapsed, 0, 15, fillDamping);
+    // The filltest parent is traced four units above the receiving surface.
+    // Its child inherits that contact and accelerates toward the origin CP.
+    const rise = 4 + movement(elapsed, 0, 15, fillDamping);
+    const pull = Math.min(1, movement(elapsed, 0, 30, fillDamping) / Math.max(1, distance));
+    const x = point[0] + dx * pull + lerp(-5, 5, random());
+    const y = point[1] + dy * pull + lerp(-5, 5, random());
     glows.push({
-      position: [point[0], point[1], z + rise], kind: 'center', width: radius, height: radius * 2,
+      position: [x, y, z + rise], kind: 'center', width: radius, height: radius * 2,
       seed: roll, time: t, intensity, cover: 0, color: [1, 0.86, 0.62], fireFrame: fireFrameAt(sequence, t),
     });
   }
@@ -178,12 +235,12 @@ export function incendiaryTrails(
   glows: Glow[], outline: ReturnType<typeof groundFireOutline>, age: number, life: number,
   sequences: readonly FireSequence[], layout: GroundFireLayout,
 ): void {
-  for (const { position, heading, seed } of outline) {
+  for (const anchor of outline) {
+    const { position, heading, seed } = anchor;
     const latest = Math.floor(Math.min(age, life * 0.9) * 2 + seed);
     if (latest < 1) continue;
     const x = Math.cos(heading), y = Math.sin(heading);
-    const reach = 60;
-    const landing = layout.groundAt(position, position[0] - reach * x, position[1] - reach * y);
+    const { reach, floor: landing } = layout.incendiaryRibbonPath(anchor);
     for (let cycle = latest; cycle >= Math.max(1, latest - 2); cycle--) {
       const elapsed = age - (cycle - seed) / 2;
       const random = generator((seed + cycle * 0.61803398875) % 1);
@@ -192,10 +249,11 @@ export function incendiaryTrails(
       const sequence = sequences[Math.floor(random() * sequences.length)]!;
       const growth = t / (1 + (1 / 0.85 - 2) * (1 - t));
       const radius = lerp(20, 30, random()) * lerp(0.5, 1, growth);
-      const drift = landing === null ? 0 : Math.min(reach, movement(elapsed, 60, 0, trailDamping));
-      const floor = MathUtils.lerp(position[2], landing ?? position[2], drift / reach);
+      const drift = Math.min(reach, movement(elapsed, 60, 0, trailDamping));
+      const floor = lerp(position[2], landing, reach === 0 ? 0 : drift / reach);
       const tip: Point3 = [position[0] - drift * x, position[1] - drift * y, floor + movement(elapsed, 0, 20, trailDamping)];
-      const lengthXY = 5 + drift + 0.1 * elapsed / motionStep;
+      // Scratch 17 drifts outward as the visible particle moves inward.
+      const lengthXY = 5 + drift + 0.25 * elapsed / motionStep;
       const rise = tip[2] - position[2];
       const distance = Math.hypot(lengthXY, rise);
       const length = Math.min(80, distance * lerp(0.75, 1.2, random()));
@@ -206,6 +264,39 @@ export function incendiaryTrails(
         cover: 1, color: [1, 1, 1], fireFrame: fireFrameAt(sequence, t),
       });
     }
+  }
+}
+
+export function incendiaryClimbingTrails(
+  glows: Glow[], contacts: readonly FireClimbContact[], age: number, life: number,
+  sequences: readonly FireSequence[],
+): void {
+  const stop = Math.min(age, life * 0.9, 7);
+  const fade = 1 - smoothstep(5.97, 7.4, age);
+  for (const { position, normal } of contacts) {
+    const seed = flameSeed(position);
+    const cycle = Math.floor(stop + seed);
+    if (cycle < 1) continue;
+    const elapsed = age - (cycle - seed);
+    const random = generator((seed + cycle * 0.61803398875) % 1);
+    const t = elapsed / lerp(0.45, 1, random());
+    if (t >= 1) continue;
+    const sequence = sequences[Math.floor(random() * Math.min(3, sequences.length))]!;
+    const speed = Math.min(100, lerp(40, 120, random()));
+    const rise = Math.min(100 * elapsed, movement(elapsed, speed, 200, trailDamping));
+    const outward = movement(elapsed, lerp(5, 15, random()), 0, trailDamping);
+    const lift = Math.max(0, rise - 0.1 * elapsed / motionStep);
+    const distance = Math.hypot(outward, lift);
+    if (distance === 0) continue;
+    const length = Math.min(80, distance);
+    const radius = lerp(5, 15, random()) * lerp(0.5, 1.5, bias(t, 0.85));
+    glows.push({
+      position: [position[0] + normal[0] * outward, position[1] + normal[1] * outward, position[2] + rise],
+      kind: 'incendiaryClimb', width: Math.min(radius, length * 0.5), height: length,
+      seed: Math.atan2(normal[1], normal[0]), trailLift: -lift / distance, time: t, cover: 0,
+      intensity: 0.18 * fade * fireCurve(climbAlpha, t), color: [1, 1, 1],
+      fireFrame: fireFrameAt(sequence, fireCurve(climbFrames, t)),
+    });
   }
 }
 
@@ -244,7 +335,7 @@ export function incendiaryFlames(glows: Glow[], record: ReplayProjectileRecord, 
       if (floor === null) continue;
       // The gas draw sits lower over the reconstructed render-mesh contact
       // than a literal placement offset over the native collision trace.
-      const birthZ = floor + (gas ? 10 : 5) + base * 0.1;
+      const birthZ = floor + (gas ? 10 + Math.max(0, base - 30) * 0.15 : 5) + base * 0.1;
       const initialVelocity = random() * 20;
       // The initializer stores the CP curve in scratch 27 at birth. The force
       // operator uses that stored value throughout this particle's lifetime.
@@ -257,7 +348,7 @@ export function incendiaryFlames(glows: Glow[], record: ReplayProjectileRecord, 
         : birthAlpha * (1 - smoothstep(gas ? 0.5 : 0.75, 1, t));
       glows.push({
         position: [x, y, birthZ + rise],
-        kind: gas ? 'incendiaryGas' : 'incendiaryFlame', width: gas ? 0.75 * radius : radius, height: 2 * radius,
+        kind: gas ? 'incendiaryGas' : 'incendiaryFlame', width: gas ? 0.7 * radius : radius, height: 2 * radius,
         intensity: clamp01(alpha),
         seed: MathUtils.degToRad(lerp(-24, 24, clamp01(born))), time: age, cover: gas ? 1 : 0.5,
         color: [linearColor(lerp(244, gas ? 231 : 235, tint)), linearColor(lerp(237, gas ? 215 : 172, tint)),

@@ -44,6 +44,22 @@ describe('ground fire contact', () => {
     expect(surface.trace([120, 40, 20], [120, 40, 0])).toBeCloseTo(0.5);
     expect(surface.trace([120, 40, 20], [120, 40, 25])).toBeNull();
   });
+
+  it('finds the exposed side of a riser across a tile boundary', () => {
+    const riser: Point3[] = [[128, 0, 10], [128, 100, 10], [128, 100, 18], [128, 0, 18]];
+    const surface = new GroundFireSurface(mapWith([plane(95, 128, 10), plane(128, 165, 18), riser]));
+    const contact = surface.climbContact([120, 40, 10], 145, 40);
+    expect(contact?.position).toEqual([119.5, 40, 13]);
+    expect(contact?.normal).toEqual([-1, expect.closeTo(0), 0]);
+    expect(surface.climbContact([145, 40, 18], 120, 40)).toBeNull();
+    expect(surface.climbContact([120, 40, 10], 110, 40)).toBeNull();
+  });
+
+  it('drops a climbing contact with no supporting floor on the fire side', () => {
+    const ledge: Point3[] = [[128, 0, 0], [128, 100, 0], [128, 100, 90], [128, 0, 90]];
+    const surface = new GroundFireSurface(mapWith([plane(95, 117, 10), ledge]));
+    expect(surface.climbContact([115, 40, 10], 145, 40)).toBeNull();
+  });
 });
 
 describe('ground fire snapshot layout', () => {
@@ -75,5 +91,17 @@ describe('ground fire snapshot layout', () => {
     expect(layout.at(sites)).toEqual({ edge: [], filler: [] });
     layout.setSurface(undefined);
     expect(layout.at(sites).filler.every((p) => p.position[2] === 5)).toBe(true);
+  });
+
+  it('keeps the supported part of a ribbon path that ends at a wall', () => {
+    const layout = new GroundFireLayout(snapshot, filler);
+    const wall: Point3[] = [[35, 0, 0], [35, 100, 0], [35, 100, 90], [35, 0, 90]];
+    layout.setSurface(new GroundFireSurface(mapWith([plane(0, 100, 10), wall])));
+    const anchor = { position: [65, 50, 10] as Point3, heading: 0 };
+    const path = layout.incendiaryRibbonPath(anchor);
+    expect(path).toEqual({ reach: 30, floor: 10 });
+    expect(layout.incendiaryRibbonPath(anchor)).toBe(path);
+    layout.setSurface(new GroundFireSurface(mapWith([plane(0, 100, 10)])));
+    expect(layout.incendiaryRibbonPath(anchor)).toEqual({ reach: 60, floor: 10 });
   });
 });

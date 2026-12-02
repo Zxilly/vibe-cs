@@ -1,4 +1,4 @@
-//! The animated ground fire atlas and the HE main flash sprite. The compiled SHEET layout
+//! The animated main and outline ground-fire atlases and the HE main flash sprite. The compiled SHEET layout
 //! follows Source 2 Viewer v21.1, Texture.GetSpriteSheetData (see ../licenses/ValveResourceFormat-MIT.txt).
 //! Frame durations are relative display times. UVs are normalized, with V growing down.
 //! The unclipped rectangle positions the frame on its particle. Only its cropped region has image data.
@@ -8,22 +8,27 @@ use std::collections::HashSet;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Cs2AssetStore, Result, SourceAssetError, VtexEncoding, VtexMipChain,
+    Cs2AssetStore, Result, SourceAssetError, VpkArchive, VtexEncoding, VtexMip,
     container::{Encoding, Format, Mip, Texture},
     decode_vtex_mip_chain,
-    vtex::{decode_vtex_atlas_chain, vtex_sprite_sheet},
+    vtex::read_vtex_archive_sprite,
 };
 
-pub const UTILITY_SPRITES_REVISION: u32 = 1;
+pub const UTILITY_SPRITES_REVISION: u32 = 2;
 pub const UTILITY_SPRITES_MAX_BYTES: usize = 8 * 1024 * 1024;
 const FORMAT: Format = Format {
     magic: *b"VSPR",
-    version: 1,
+    version: 2,
     limit: UTILITY_SPRITES_MAX_BYTES,
     label: "utility sprites",
     bytes_label: "utility sprite bytes",
 };
 const FIRE_TEXTURE: &str = "materials/particle/fire_small_sim/fire_small_sim_b.vtex_c";
+const MOLOTOV_OUTLINE_TEXTURE: &str =
+    "materials/particle/fire_small_sim/fire_small_sim_b_desat.vtex_c";
+const INCENDIARY_OUTLINE_TEXTURE: &str =
+    "materials/particle/fire_small_sim/fire_small_sim_a_v02.vtex_c";
+const INCENDIARY_ATLAS_EDGE: u32 = 1024;
 const HE_FLARE_TEXTURE: &str = "materials/particle/particle_flares/particle_flare_001.vtex_c";
 const FLARE_EDGE: u32 = 512;
 const ATLAS_EDGE: u32 = 2048;
@@ -34,8 +39,16 @@ const MAX_FRAMES: usize = 4096;
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Manifest {
-    texture: Texture,
+    #[serde(flatten)]
+    fire: SpriteSheet,
     he_flare: Texture,
+    molotov_outline: SpriteSheet,
+    incendiary_outline: SpriteSheet,
+}
+
+#[derive(Serialize, Deserialize)]
+struct SpriteSheet {
+    texture: Texture,
     sequences: Vec<Sequence>,
 }
 
@@ -60,39 +73,76 @@ pub fn build_utility_sprites(store: &Cs2AssetStore) -> Result<Vec<u8>> {
     let package = store
         .package()
         .ok_or_else(|| SourceAssetError::EntryNotFound("pak01_dir.vpk".into()))?;
-    let source = package.read(FIRE_TEXTURE)?;
-    let sequences = read_sequences(vtex_sprite_sheet(&source)?)?;
     let mut pixels = Vec::new();
-    let texture = append_sprite(&mut pixels, decode_vtex_atlas_chain(&source, ATLAS_EDGE)?)?;
-    let flare = package.read(HE_FLARE_TEXTURE)?;
-    let he_flare = append_sprite(&mut pixels, decode_vtex_mip_chain(&flare, FLARE_EDGE)?)?;
+    let fire = read_sheet(&package, FIRE_TEXTURE, ATLAS_EDGE, &mut pixels)?;
+    let flare = decode_vtex_mip_chain(&package.read(HE_FLARE_TEXTURE)?, FLARE_EDGE)?;
+    if flare.encoding != VtexEncoding::Bc3 {
+        return Err(FORMAT.invalid("expected a BC3 flare texture"));
+    }
+    let he_flare = append_sprite(&mut pixels, Encoding::Bc3, flare.mips);
+    let molotov_outline = read_sheet(&package, MOLOTOV_OUTLINE_TEXTURE, ATLAS_EDGE, &mut pixels)?;
+    let incendiary_outline = read_sheet(
+        &package,
+        INCENDIARY_OUTLINE_TEXTURE,
+        INCENDIARY_ATLAS_EDGE,
+        &mut pixels,
+    )?;
     let manifest = Manifest {
-        texture,
+        fire,
         he_flare,
-        sequences,
+        molotov_outline,
+        incendiary_outline,
     };
     manifest.check(&pixels)?;
     FORMAT.seal(&manifest, pixels, FORMAT.limit)
 }
 
-fn append_sprite(pixels: &mut Vec<u8>, chain: VtexMipChain) -> Result<Texture> {
-    if chain.encoding != VtexEncoding::Bc3 {
-        return Err(FORMAT.invalid("expected a BC3 sprite texture"));
-    }
-    let mut mips = Vec::with_capacity(chain.mips.len());
-    for level in chain.mips {
-        mips.push(Mip {
-            offset: pixels.len(),
-            length: level.data.len(),
-            width: level.width,
-            height: level.height,
-        });
-        pixels.extend(level.data);
-    }
-    Ok(Texture {
-        encoding: Encoding::Bc3,
-        mips,
+fn read_sheet(
+    package: &VpkArchive,
+    path: &str,
+    max_edge: u32,
+    pixels: &mut Vec<u8>,
+) -> Result<SpriteSheet> {
+    let (sheet, mip) = read_vtex_archive_sprite(package, path, max_edge)?;
+    let encoding = match mip.format {
+        2 => Encoding::Bc3,
+        19 => Encoding::Bc6h,
+        other => return Err(SourceAssetError::UnsupportedCompiledTextureFormat(other)),
+    };
+    let texture = append_sprite(
+        pixels,
+        encoding,
+        [VtexMip {
+            width: mip.width,
+            height: mip.height,
+            data: mip.data,
+        }],
+    );
+    Ok(SpriteSheet {
+        texture,
+        sequences: read_sequences(&sheet)?,
     })
+}
+
+fn append_sprite(
+    pixels: &mut Vec<u8>,
+    encoding: Encoding,
+    levels: impl IntoIterator<Item = VtexMip>,
+) -> Texture {
+    let mips = levels
+        .into_iter()
+        .map(|level| {
+            let mip = Mip {
+                offset: pixels.len(),
+                length: level.data.len(),
+                width: level.width,
+                height: level.height,
+            };
+            pixels.extend(level.data);
+            mip
+        })
+        .collect();
+    Texture { encoding, mips }
 }
 
 pub fn validate_utility_sprites(bytes: &[u8]) -> Result<()> {
@@ -102,14 +152,36 @@ pub fn validate_utility_sprites(bytes: &[u8]) -> Result<()> {
 
 impl Manifest {
     fn check(&self, pixels: &[u8]) -> Result<()> {
-        let end = check_texture(&self.texture, pixels, 0, ATLAS_EDGE)?;
-        let end = check_texture(&self.he_flare, pixels, end, FLARE_EDGE)?;
+        let end = self.fire.check(pixels, 0, ATLAS_EDGE, Encoding::Bc3)?;
+        let end = check_texture(&self.he_flare, pixels, end, FLARE_EDGE, Encoding::Bc3)?;
         if self.he_flare.mips.len() != 1
             || self.he_flare.mips[0].width != self.he_flare.mips[0].height
         {
             return Err(FORMAT.invalid("expected a square single-level HE flare"));
         }
-        if end != pixels.len() || !(1..=MAX_SEQUENCES).contains(&self.sequences.len()) {
+        let end = self
+            .molotov_outline
+            .check(pixels, end, ATLAS_EDGE, Encoding::Bc3)?;
+        let end =
+            self.incendiary_outline
+                .check(pixels, end, INCENDIARY_ATLAS_EDGE, Encoding::Bc6h)?;
+        if end != pixels.len() {
+            return Err(FORMAT.invalid("unexpected trailing sprite data"));
+        }
+        Ok(())
+    }
+}
+
+impl SpriteSheet {
+    fn check(
+        &self,
+        pixels: &[u8],
+        offset: usize,
+        max_edge: u32,
+        encoding: Encoding,
+    ) -> Result<usize> {
+        let end = check_texture(&self.texture, pixels, offset, max_edge, encoding)?;
+        if !(1..=MAX_SEQUENCES).contains(&self.sequences.len()) {
             return Err(FORMAT.invalid("unexpected fire atlas data"));
         }
         let mut ids = HashSet::new();
@@ -123,14 +195,25 @@ impl Manifest {
             {
                 return Err(FORMAT.invalid("invalid sprite sequence"));
             }
+            if !seq.frames.iter().any(|frame| positive(frame.duration)) {
+                return Err(FORMAT.invalid("sprite sequence has no timed frames"));
+            }
             for frame in &seq.frames {
                 let [x, y, right, bottom] = frame.cropped;
                 let [u, v, max_u, max_v] = frame.uncropped;
-                if !(positive(frame.duration)
+                // A point crop is a timed, fully transparent sprite frame.
+                #[expect(
+                    clippy::float_cmp,
+                    reason = "coincident UV corners encode an empty frame"
+                )]
+                let empty = x == right && y == bottom;
+                if !(frame.duration.is_finite()
+                    && frame.duration >= 0.0
                     && frame.cropped.iter().all(|n| (0.0..=1.0).contains(n))
                     && frame.uncropped.iter().all(|n| n.is_finite())
-                    && x < right
-                    && y < bottom
+                    && ((x < right && y < bottom) || empty)
+                    && u < max_u
+                    && v < max_v
                     && u <= x
                     && v <= y
                     && max_u >= right
@@ -140,13 +223,19 @@ impl Manifest {
                 }
             }
         }
-        Ok(())
+        Ok(end)
     }
 }
 
-fn check_texture(texture: &Texture, pixels: &[u8], mut end: usize, max_edge: u32) -> Result<usize> {
+fn check_texture(
+    texture: &Texture,
+    pixels: &[u8],
+    mut end: usize,
+    max_edge: u32,
+    expected: Encoding,
+) -> Result<usize> {
     let Texture { encoding, mips } = texture;
-    if *encoding != Encoding::Bc3 || !(1..=12).contains(&mips.len()) {
+    if *encoding != expected || !(1..=12).contains(&mips.len()) {
         return Err(FORMAT.invalid("invalid fire texture"));
     }
 
@@ -307,28 +396,27 @@ mod tests {
 
     #[test]
     fn rejects_an_invalid_crop_even_when_the_checksum_is_valid() {
-        let mut manifest = Manifest {
-            sequences: read_sequences(&sheet()).unwrap(),
-            he_flare: Texture {
-                encoding: Encoding::Bc3,
-                mips: vec![Mip {
-                    width: 4,
-                    height: 4,
-                    offset: 16,
-                    length: 16,
-                }],
-            },
-            texture: Texture {
-                encoding: Encoding::Bc3,
-                mips: vec![Mip {
-                    width: 4,
-                    height: 4,
-                    offset: 0,
-                    length: 16,
-                }],
-            },
+        let texture = |offset, encoding| Texture {
+            encoding,
+            mips: vec![Mip {
+                width: 4,
+                height: 4,
+                offset,
+                length: 16,
+            }],
         };
-        let wrap = |m: &Manifest| FORMAT.seal(m, vec![0; 32], FORMAT.limit).unwrap();
+        let sprite = |offset, encoding| SpriteSheet {
+            texture: texture(offset, encoding),
+            sequences: read_sequences(&sheet()).unwrap(),
+        };
+        let mut manifest = Manifest {
+            fire: sprite(0, Encoding::Bc3),
+            he_flare: texture(16, Encoding::Bc3),
+            molotov_outline: sprite(32, Encoding::Bc3),
+            incendiary_outline: sprite(48, Encoding::Bc6h),
+        };
+        let wrap = |m: &Manifest| FORMAT.seal(m, vec![0; 64], FORMAT.limit).unwrap();
+        manifest.incendiary_outline.sequences[0].frames[0].cropped = [0.5; 4];
         let fixture = wrap(&manifest);
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("tests/fixtures/utility_sprites.vspr");
@@ -337,7 +425,10 @@ mod tests {
         }
         assert_eq!(fixture, std::fs::read(path).unwrap());
         validate_utility_sprites(&fixture).unwrap();
-        manifest.sequences[0].frames[0].uncropped[2] = 0.4;
+        manifest.incendiary_outline.texture.encoding = Encoding::Bc3;
+        assert!(validate_utility_sprites(&wrap(&manifest)).is_err());
+        manifest.incendiary_outline.texture.encoding = Encoding::Bc6h;
+        manifest.molotov_outline.sequences[0].frames[0].uncropped[2] = 0.4;
         assert!(validate_utility_sprites(&wrap(&manifest)).is_err());
     }
 
@@ -348,8 +439,8 @@ mod tests {
         let bytes = build_utility_sprites(&store).unwrap();
         validate_utility_sprites(&bytes).unwrap();
         let (manifest, _) = FORMAT.open::<Manifest>(&bytes).unwrap();
-        assert_eq!(manifest.texture.mips[0].width, 2048);
-        assert_eq!(manifest.texture.mips[0].height, 1024);
+        assert_eq!(manifest.fire.texture.mips[0].width, 2048);
+        assert_eq!(manifest.fire.texture.mips[0].height, 1024);
         assert_eq!(
             (
                 manifest.he_flare.mips[0].width,
@@ -359,12 +450,17 @@ mod tests {
         );
         assert_eq!(
             manifest
+                .fire
                 .sequences
                 .iter()
                 .map(|s| s.frames.len())
                 .collect::<Vec<_>>(),
             [32, 33, 33, 33]
         );
+        assert_eq!(manifest.molotov_outline.texture.mips[0].width, 2048);
+        assert_eq!(manifest.molotov_outline.sequences.len(), 4);
+        assert_eq!(manifest.incendiary_outline.texture.mips[0].width, 1024);
+        assert_eq!(manifest.incendiary_outline.sequences.len(), 7);
         if let Some(out) = std::env::var_os("VIBE_UTILITY_SPRITES_OUT") {
             std::fs::write(out, &bytes).unwrap();
         }

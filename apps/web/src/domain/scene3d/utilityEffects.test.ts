@@ -32,6 +32,10 @@ describe('installed utility sprites', () => {
   const atlas: UtilitySpriteAtlas = {
     texture: { encoding: 'bc3', mips: [{ width: 4, height: 4, data: new Uint8Array(16) }] },
     heFlare: { encoding: 'bc3', mips: [{ width: 4, height: 4, data: new Uint8Array(16) }] },
+    molotovOutline: { texture: { encoding: 'bc3', mips: [{ width: 4, height: 4, data: new Uint8Array(16) }] },
+      sequences: [{ id: 0, clamp: false, totalTime: 1, frames: [{ duration: 1, cropped: [0, 0, 1, 1], uncropped: [0, 0, 1, 1] }] }] },
+    incendiaryOutline: { texture: { encoding: 'bc6h', mips: [{ width: 4, height: 4, data: new Uint8Array(16) }] },
+      sequences: [{ id: 0, clamp: false, totalTime: 1, frames: [{ duration: 1, cropped: [0, 0, 1, 1], uncropped: [0, 0, 1, 1] }] }] },
     sequences: Array.from({ length: 4 }, (_, id) => ({
       id, clamp: true, totalTime: 3, frames: [0, 1].map((frame) => ({
         duration: frame + 1, cropped: [id / 4 + 0.01, frame / 2 + 0.1, (id + 1) / 4 - 0.01, (frame + 1) / 2 - 0.05] as const,

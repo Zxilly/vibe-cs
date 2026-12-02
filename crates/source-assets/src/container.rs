@@ -161,7 +161,7 @@ pub(crate) enum Encoding {
     Bc4,
     /// Two linear channels in blocks, used by VSKM materials.
     Bc5,
-    /// Unsigned HDR; lightmap irradiance only.
+    /// Unsigned HDR, used by lightmap irradiance and particle sprites.
     Bc6h,
 }
 

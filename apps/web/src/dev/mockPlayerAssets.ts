@@ -180,7 +180,7 @@ function skeletonMember(section: Section, bones: readonly (readonly [string, num
   };
 }
 
-/** Synthetic BC3 sprites for the development bridge. The alpha selectors shape the flame and flare. */
+/** Synthetic sprites for the development bridge. The alpha selectors shape the flame and flare. */
 export function mockUtilitySprites(): ArrayBuffer {
   const section = new Section();
   const sprite = (alpha: readonly number[], color: number) => {
@@ -196,8 +196,13 @@ export function mockUtilitySprites(): ArrayBuffer {
   const texture = sprite([1, 7, 1, 1, 1, 4, 6, 1, 7, 2, 3, 7, 7, 0, 0, 7], 0xff96);
   const heFlare = sprite([1, 7, 7, 1, 7, 0, 0, 7, 7, 0, 0, 7, 1, 7, 7, 1], 0xffff);
   const bounds = [0, 0, 1, 1];
-  return section.container('VSPR', 1, { texture, heFlare,
-    sequences: [{ id: 0, clamp: false, totalTime: 1, frames: [{ duration: 1, cropped: bounds, uncropped: bounds }] }] });
+  const sequences = [{ id: 0, clamp: false, totalTime: 1, frames: [{ duration: 1, cropped: bounds, uncropped: bounds }] }];
+  const molotovOutline = { texture: sprite([1, 7, 1, 1, 7, 7, 7, 1, 7, 7, 3, 7, 7, 0, 0, 7], 0x8410), sequences };
+  // One mode-3 BC6H block with grayscale endpoints and a flame-shaped index mask.
+  const hdr = new Uint8Array([3, 0, 0, 0, 0x50, 0x4f, 0x3d, 0xf5, 0x30, 0, 0x60, 4, 0xc1, 7, 0xf0, 0x1c]);
+  const incendiaryOutline = { texture: { encoding: 'bc6h',
+    mips: [{ width: 4, height: 4, offset: section.append(hdr), length: hdr.length }] }, sequences };
+  return section.container('VSPR', 2, { texture, heFlare, sequences, molotovOutline, incendiaryOutline });
 }
 
 export function mockPlayerKit(): ArrayBuffer {

@@ -149,17 +149,6 @@ pub(crate) fn decode_vtex_atlas_chain(bytes: &[u8], max_edge: u32) -> Result<Vte
     material_chain(bytes, max_edge, TextureUse::Atlas, false)
 }
 
-/// The `VTEX_EXTRA_DATA_SHEET` block carries the frame rectangles, separate from the pixels.
-pub(crate) fn vtex_sprite_sheet(bytes: &[u8]) -> Result<&[u8]> {
-    let limits = VtexDecodeLimits::default();
-    let data = parse_resource(bytes, limits)?;
-    let metadata = parse_texture_metadata(bytes, data, limits, Shape::Flat)?;
-    let range = metadata
-        .sprite_sheet
-        .ok_or_else(|| invalid_texture(data.offset, "missing sprite sheet"))?;
-    Ok(&bytes[range])
-}
-
 /// Keep the authored RG hemi-octahedral normal and its linear B roughness, so
 /// the GPU filters the encoded channels before decoding the tangent normal.
 pub(crate) fn decode_vtex_normal_roughness(bytes: &[u8], max_edge: u32) -> Result<VtexMipChain> {
@@ -518,6 +507,19 @@ pub(crate) fn read_vtex_archive_level(
     path: &str,
     min_edge: u32,
 ) -> Result<VtexLevel> {
+    let (entry, prefix, length) = archive_texture_header(archive, path)?;
+    read_flat_level(&prefix, length, min_edge, |range| {
+        match prefix.get(range.clone()) {
+            Some(bytes) => Ok(bytes.to_vec()),
+            None => archive.read_range(entry, range),
+        }
+    })
+}
+
+fn archive_texture_header<'a>(
+    archive: &'a VpkArchive,
+    path: &str,
+) -> Result<(&'a crate::VpkEntry, Vec<u8>, usize)> {
     let entry = archive
         .entry(path)?
         .ok_or_else(|| SourceAssetError::EntryNotFound(path.to_owned()))?;
@@ -531,12 +533,42 @@ pub(crate) fn read_vtex_archive_level(
     if metadata_end > prefix.len() {
         prefix.extend(archive.read_range(entry, prefix.len()..metadata_end)?);
     }
-    read_flat_level(&prefix, length, min_edge, |range| {
-        match prefix.get(range.clone()) {
-            Some(bytes) => Ok(bytes.to_vec()),
-            None => archive.read_range(entry, range),
-        }
-    })
+    Ok((entry, prefix, length))
+}
+
+/// Read the frame table and one GPU-ready level. Large particle atlases ship only a
+/// few mips, and copying their full-resolution payload would dominate cold extraction.
+pub(crate) fn read_vtex_archive_sprite(
+    archive: &VpkArchive,
+    path: &str,
+    max_edge: u32,
+) -> Result<(Vec<u8>, VtexLevel)> {
+    let (entry, prefix, length) = archive_texture_header(archive, path)?;
+    let limits = VtexDecodeLimits::default();
+    let data = parse_resource(&prefix, limits)?;
+    let texture = parse_texture_metadata(&prefix, data, limits, Shape::Flat)?;
+    validate_texture_shape(&texture, limits)?;
+    validate_material_texture(&prefix, &texture, TextureUse::Atlas, length)?;
+    let sheet = texture
+        .sprite_sheet
+        .as_ref()
+        .ok_or_else(|| invalid_texture(data.offset, "missing sprite sheet"))?;
+    let level = (0..texture.mip_levels)
+        .find(|&level| {
+            let (width, height) = level_size(&texture, level);
+            width.max(height) <= max_edge
+        })
+        .ok_or_else(|| invalid_texture(data.offset, "no sprite mip within the atlas size limit"))?;
+    let (width, height) = level_size(&texture, level);
+    let range = mip_range(&texture, level)?;
+    let stored = archive.read_range(entry, range.clone())?;
+    let mip = VtexLevel {
+        format: texture.format,
+        width,
+        height,
+        data: unpack_mip(&stored, &texture, level, range.start)?,
+    };
+    Ok((prefix[sheet.clone()].to_vec(), mip))
 }
 
 pub(crate) fn read_vtex_archive_rgba_level(
@@ -619,7 +651,7 @@ fn open_material_texture(
             texture.format,
         ));
     }
-    validate_material_texture(bytes, &texture, usage)?;
+    validate_material_texture(bytes, &texture, usage, bytes.len())?;
 
     let edge = |level: u8| {
         let (width, height) = level_size(&texture, level);
@@ -690,6 +722,7 @@ fn validate_material_texture(
     bytes: &[u8],
     texture: &TextureMetadata,
     usage: TextureUse,
+    payload_length: usize,
 ) -> Result<()> {
     let unsupported = |message: String| Err(invalid_texture(texture.payload_offset, message));
     if texture.flags & FLAG_YCOCG_DXT5 != 0 {
@@ -713,7 +746,7 @@ fn validate_material_texture(
         return unsupported(format!("compiler step {step:?} is not supported"));
     }
 
-    validate_payload_length(bytes.len(), texture)
+    validate_payload_length(payload_length, texture)
 }
 
 /// The compiler records encodings that a shader has to undo only in the edit

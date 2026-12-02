@@ -9,7 +9,7 @@
 //!
 //! Not applied: lights that the game evaluates at run time rather than baking,
 //! eye adaptation (the exposure is fixed at the low end of the map's range),
-//! directional lightmaps, reflections, fog and colour grading.
+//! directional lightmaps, reflections and fog.
 use std::collections::BTreeMap;
 
 use super::{
@@ -17,7 +17,7 @@ use super::{
 };
 use crate::{
     Kv3Value, Result, SourceAssetError, VtexBlockFormat, VtexBlocks,
-    map_scene::{Encoding, Lighting, Lightmap, LightmapImage, Tonemap},
+    map_scene::{Bloom, ColorCorrection, Encoding, Lighting, Lightmap, LightmapImage, Tonemap},
     material::srgb_to_linear,
     read_vtex_lightmap,
 };
@@ -29,7 +29,7 @@ const LIGHTMAP_VERSION: (i64, i64) = (8, 2);
 
 /// A map's lighting and the probes to bake the rest of its light from.
 pub(super) struct MapLight {
-    pub(super) lighting: Lighting<LightmapImage>,
+    pub(super) lighting: Lighting<LightmapImage, Vec<u8>>,
     pub(super) probes: Probes,
 }
 
@@ -51,12 +51,29 @@ pub(super) fn load(
     }
     let channel = sun.as_ref().and_then(|sun| sun.channel);
 
-    let tonemap = recover(
-        tonemap(source, entities),
+    let (tonemap, bloom, color_correction) = if let Some((data, exposure)) = recover(
+        master_post(source, entities),
         LightingFallback::Tonemap,
         fallbacks,
-    )?
-    .unwrap_or_else(|| Tonemap::linear(1.0));
+    )? {
+        let (tonemap, bias_scale) = recover(
+            tonemap(&data, exposure),
+            LightingFallback::Tonemap,
+            fallbacks,
+        )?
+        .unwrap_or_else(|| (Tonemap::linear(1.0), 1.0));
+        let bloom =
+            recover(bloom(&data, bias_scale), LightingFallback::Bloom, fallbacks)?.flatten();
+        let color_correction = recover(
+            color_correction(&data),
+            LightingFallback::ColorCorrection,
+            fallbacks,
+        )?
+        .flatten();
+        (tonemap, bloom, color_correction)
+    } else {
+        (Tonemap::linear(1.0), None, None)
+    };
 
     let lightmap = recover(
         lightmap(source, world, channel),
@@ -68,6 +85,8 @@ pub(super) fn load(
 
     let mut lighting = Lighting {
         tonemap,
+        bloom,
+        color_correction,
         lightmap,
         ..Lighting::default()
     };
@@ -167,7 +186,7 @@ fn sun(entities: &[Entity]) -> Option<Sun> {
 
 /// The curve of the map's master post processing volume, exposed at the low end
 /// of its range.
-fn tonemap(source: &mut impl AssetSource, entities: &[Entity]) -> Result<Tonemap> {
+fn master_post(source: &mut impl AssetSource, entities: &[Entity]) -> Result<(Kv3Value, f64)> {
     let volume = entities
         .iter()
         .find(|entity| {
@@ -187,16 +206,20 @@ fn tonemap(source: &mut impl AssetSource, entities: &[Entity]) -> Result<Tonemap
     let data = source
         .data(&name)?
         .ok_or_else(|| SourceAssetError::EntryNotFound(format!("{name}_c")))?;
+    Ok((data, exposure))
+}
+
+fn tonemap(data: &Kv3Value, exposure: f64) -> Result<(Tonemap, f32)> {
     if !data
         .get("m_bHasTonemapParams")
         .map_or(Ok(false), Kv3Value::boolean)?
     {
-        return Err(unusable(format!("{name} has no tone mapping")));
+        return Err(unusable("master VPOST has no tone mapping"));
     }
     curve(data.field("m_toneMapParams")?, exposure)
 }
 
-fn curve(params: &Kv3Value, exposure: f64) -> Result<Tonemap> {
+fn curve(params: &Kv3Value, exposure: f64) -> Result<(Tonemap, f32)> {
     let number = |name: &str| -> Result<f64> {
         let value = params.field(name)?.float()?;
         value
@@ -216,18 +239,88 @@ fn curve(params: &Kv3Value, exposure: f64) -> Result<Tonemap> {
             .ok_or_else(|| unusable("tone mapping out of range"))
     };
     let stored = |name: &str| number(name).and_then(single);
-    Ok(Tonemap {
-        scale: single(
-            f64::from(Tonemap::PRE_SCALE) * number("m_flExposureBias")?.exp2() * exposure,
-        )?,
-        shoulder: stored("m_flShoulderStrength")?,
-        linear_strength: stored("m_flLinearStrength")?,
-        linear_angle: stored("m_flLinearAngle")?,
-        toe_strength: stored("m_flToeStrength")?,
-        toe_num: stored("m_flToeNum")?,
-        toe_den: stored("m_flToeDenom")?,
-        white: single(number("m_flWhitePoint")?.exp2())?,
-    })
+    let bias = number("m_flExposureBias")?.exp2();
+    Ok((
+        Tonemap {
+            scale: single(f64::from(Tonemap::PRE_SCALE) * bias * exposure)?,
+            shoulder: stored("m_flShoulderStrength")?,
+            linear_strength: stored("m_flLinearStrength")?,
+            linear_angle: stored("m_flLinearAngle")?,
+            toe_strength: stored("m_flToeStrength")?,
+            toe_num: stored("m_flToeNum")?,
+            toe_den: stored("m_flToeDenom")?,
+            white: single(number("m_flWhitePoint")?.exp2())?,
+        },
+        single(bias)?,
+    ))
+}
+
+// PostProcessing.GetColorCorrectionLUT and ScenePostProcessVolume use the
+// compiled RGBA8888 bytes directly. The decompiler's .raw export strips alpha.
+fn color_correction(data: &Kv3Value) -> Result<Option<ColorCorrection<Vec<u8>>>> {
+    if !data
+        .get("m_bHasColorCorrection")
+        .map_or(Ok(true), Kv3Value::boolean)?
+    {
+        return Ok(None);
+    }
+    let size = usize::try_from(data.field("m_nColorCorrectionVolumeDim")?.integer()?)
+        .map_err(|_| unusable("invalid VPOST color correction dimension"))?;
+    let expected = crate::map_scene::lut_bytes(size)
+        .filter(|&len| len <= crate::map_scene::MAP_SCENE_MAX_BYTES)
+        .ok_or_else(|| unusable("oversized VPOST color correction volume"))?;
+    let values = data.field("m_colorCorrectionVolumeData")?;
+    let bytes = match values {
+        Kv3Value::Blob(bytes) if bytes.len() == expected => bytes.clone(),
+        Kv3Value::Array(values) if values.len() == expected => values
+            .iter()
+            .map(|value| {
+                u8::try_from(value.integer()?)
+                    .map_err(|_| unusable("invalid VPOST color correction byte"))
+            })
+            .collect::<Result<Vec<_>>>()?,
+        _ => return Err(unusable("invalid VPOST color correction byte length")),
+    };
+    Ok((size != 0).then_some(ColorCorrection { size, data: bytes }))
+}
+
+// Ported from ScenePostProcessVolume.cs, BloomSettings.ParseFromKVObject,
+// ValveResourceFormat eae48c065659747a133cb01eab331981c9f29894 (MIT).
+fn bloom(data: &Kv3Value, exposure_bias_scale: f32) -> Result<Option<Bloom>> {
+    if !data
+        .get("m_bHasBloomParams")
+        .map_or(Ok(false), Kv3Value::boolean)?
+    {
+        return Ok(None);
+    }
+    let params = data.field("m_bloomParams")?;
+    #[allow(
+        clippy::cast_possible_truncation,
+        reason = "GPU uniforms use f32; checked below"
+    )]
+    let scalar = |key: &str| -> Result<f32> { Ok(params.field(key)?.float()? as f32) };
+    let colors = params.field("m_vBlurTint")?.array()?;
+    let mut tints = [[0.0; 3]; 5];
+    if colors.len() != tints.len() {
+        return Err(unusable("expected five VPOST bloom tints"));
+    }
+    for (tint, value) in tints.iter_mut().zip(colors) {
+        *tint = value.vector()?;
+    }
+    let bloom = Bloom {
+        exposure_bias_scale,
+        add_strength: scalar("m_flBloomStrength")?,
+        screen_strength: scalar("m_flScreenBloomStrength")?,
+        blur_strength: scalar("m_flBlurBloomStrength")?,
+        threshold: scalar("m_flBloomThreshold")?,
+        threshold_width: scalar("m_flBloomThresholdWidth")?,
+        weights: params.field("m_flBlurWeight")?.vector()?,
+        tints,
+    };
+    if !bloom.valid() {
+        return Err(unusable("invalid VPOST bloom parameters"));
+    }
+    Ok(Some(bloom))
 }
 
 /// The world's irradiance and sun shadow lightmaps, their blocks as stored.

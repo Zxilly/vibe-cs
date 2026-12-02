@@ -349,24 +349,28 @@ pub(crate) const ACTOR_GRID_MAX_CELLS: u32 = 262_144;
 /// The baked lighting of a map.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct Lighting<T> {
+pub(crate) struct Lighting<T, LutData> {
     /// Source space, unit length, toward the sun.
     pub(crate) sun_direction: [f32; 3],
     /// Linear with the brightness applied; zero is no sun.
     pub(crate) sun_color: [f32; 3],
     pub(crate) tonemap: Tonemap,
+    pub(crate) bloom: Option<Bloom>,
+    pub(crate) color_correction: Option<ColorCorrection<LutData>>,
     /// Absent when every lit batch carries its light per vertex.
     pub(crate) lightmap: Option<Lightmap<T>>,
 }
 
 /// What stands in for a map without lighting data: no sun, a nearly linear
 /// curve and no lightmap.
-impl<T> Default for Lighting<T> {
+impl<T, LutData> Default for Lighting<T, LutData> {
     fn default() -> Self {
         Self {
             sun_direction: [0.0, 0.0, 1.0],
             sun_color: [0.0; 3],
             tonemap: Tonemap::linear(1.0),
+            bloom: None,
+            color_correction: None,
             lightmap: None,
         }
     }
@@ -385,6 +389,49 @@ pub(crate) struct Tonemap {
     pub(crate) toe_den: f32,
     /// Linear white point.
     pub(crate) white: f32,
+}
+
+/// A tightly packed RGBA8888 3D LUT. X (red) varies fastest, then Y (green) and Z (blue).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub(crate) struct ColorCorrection<T> {
+    pub(crate) size: usize,
+    pub(crate) data: T,
+}
+
+pub(crate) fn lut_bytes(size: usize) -> Option<usize> {
+    size.checked_pow(3)?.checked_mul(4)
+}
+
+/// The master VPOST's CS2 scene bloom; the five contributions run from fine to coarse.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Bloom {
+    pub(crate) exposure_bias_scale: f32,
+    pub(crate) add_strength: f32,
+    pub(crate) screen_strength: f32,
+    pub(crate) blur_strength: f32,
+    pub(crate) threshold: f32,
+    pub(crate) threshold_width: f32,
+    pub(crate) weights: [f32; 5],
+    pub(crate) tints: [[f32; 3]; 5],
+}
+
+impl Bloom {
+    pub(crate) fn valid(&self) -> bool {
+        self.exposure_bias_scale > 0.0
+            && [
+                self.exposure_bias_scale,
+                self.add_strength,
+                self.screen_strength,
+                self.blur_strength,
+                self.threshold,
+                self.threshold_width,
+            ]
+            .iter()
+            .chain(&self.weights)
+            .chain(self.tints.iter().flatten())
+            .all(|v| v.is_finite())
+    }
 }
 
 impl Tonemap {

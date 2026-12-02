@@ -1,5 +1,5 @@
 /**
- * Synthetic VMSC v5 for browser development, never production data. Everything
+ * Synthetic VMSC v6 for browser development, never production data. Everything
  * is drawn in code: a flat floor at z = 0 for the mock replay players, a wall
  * and three boxes, a cutout fence, floor overlays in every blend mode, one
  * surface per layer-blend kind, a pool, an atlas animation, a scrolling panel,
@@ -223,6 +223,10 @@ const MATERIALS = [
 const LIGHTING = {
   sunDirection: [-0.372, 0.335, 0.866].map((value, _, all) => value / Math.hypot(...all)),
   sunColor: [3, 2.21, 1.35],
+  colorCorrection: null,
+  bloom: { exposureBiasScale: 1, addStrength: 0, screenStrength: 0.1261, blurStrength: 0,
+    threshold: 1.055, thresholdWidth: 1.661, weights: [0.151085, 0.151085, 0.151085, 0.151085, 0.395662],
+    tints: Array.from({ length: 5 }, () => [1, 1, 1]) },
   // Nearly linear, as on several shipped maps.
   tonemap: { scale: 2.24, shoulder: 0, linearStrength: 0.001, linearAngle: 0.001, toeStrength: 1, toeNum: 1, toeDen: 1, white: 2 ** 1.5 },
   lightmap: { irradiance: 19, shadow: 20, shadowMask: [1, 0, 0, 0], uvScale: [LIGHTMAP_SCALE, LIGHTMAP_SCALE] },
@@ -408,7 +412,7 @@ export function mockMapScene(): ArrayBuffer {
   let offset = 16 + manifest.length;
   for (const part of parts) { output.set(part, offset); offset += part.length; }
   const header = new DataView(output.buffer);
-  header.setUint32(4, 5, true);
+  header.setUint32(4, 6, true);
   header.setUint32(8, manifest.length, true);
   header.setUint32(12, crc32(output.subarray(16)), true);
   return output.buffer;

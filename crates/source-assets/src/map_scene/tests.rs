@@ -600,6 +600,26 @@ fn golden_scene() -> SceneInput {
         lighting: Lighting {
             sun_direction: [-0.36, 0.48, 0.8],
             sun_color: [3.0, 2.25, 1.375],
+            color_correction: Some(super::ColorCorrection {
+                size: 2,
+                data: (0..32).collect(),
+            }),
+            bloom: Some(super::Bloom {
+                exposure_bias_scale: 2.0,
+                add_strength: 0.25,
+                screen_strength: 0.5,
+                blur_strength: 0.125,
+                threshold: 1.0,
+                threshold_width: 1.5,
+                weights: [0.1, 0.2, 0.3, 0.15, 0.25],
+                tints: [
+                    [1.0, 0.75, 0.5],
+                    [0.5, 0.75, 1.0],
+                    [1.0; 3],
+                    [1.0; 3],
+                    [1.0; 3],
+                ],
+            }),
             tonemap: Tonemap {
                 scale: 2.25,
                 shoulder: 0.15,

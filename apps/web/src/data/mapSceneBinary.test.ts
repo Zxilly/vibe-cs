@@ -22,7 +22,7 @@ const MATERIAL = {
 
 /** Lighting by vertex, which the triangle takes from the tint bytes. */
 const LIGHTING = {
-  sunDirection: [0, 0, 1], sunColor: [3, 2, 1], lightmap: null,
+  sunDirection: [0, 0, 1], sunColor: [3, 2, 1], lightmap: null, bloom: null, colorCorrection: null,
   tonemap: { scale: 2, shoulder: 0.15, linearStrength: 0.5, linearAngle: 0.1, toeStrength: 0.2, toeNum: 0.02, toeDen: 0.3, white: 4 },
 };
 
@@ -46,7 +46,7 @@ function manifest(): Manifest {
 
 const BINARY_BYTES = 96;
 
-function scene(change: (value: Manifest) => void = () => undefined, magic = 'VMSC', version = 5): ArrayBuffer {
+function scene(change: (value: Manifest) => void = () => undefined, magic = 'VMSC', version = 6): ArrayBuffer {
   const value = manifest();
   change(value);
   const text = JSON.stringify(value);
@@ -79,6 +79,24 @@ describe('VMSC map scene', () => {
       [{ ...layer, occlusionChannel: 'a' }], [{ ...layer, normalRoughness: 1 }], [{ ...layer, normalUvSet: 3 }],
       [{ ...layer, occlusionUv: [1, 1] }], [layer, layer],
     ]) expect(() => decodeMapScene(withLayers(layers))).toThrow('地图文件无效');
+  });
+
+  it('requires the five weights, linear RGB tints and positive exposure scale of authored bloom', () => {
+    const params = { exposureBiasScale: 2, addStrength: 0, screenStrength: 0.125, blurStrength: 0,
+      threshold: 1, thresholdWidth: 0, weights: [0.1, 0.1, 0.2, 0.2, 0.4], tints: Array(5).fill([1, 1, 1]) };
+    const read = (bloom: unknown) => decodeMapScene(scene((value) => { value.lighting = { ...LIGHTING, bloom }; })).lighting.bloom;
+    expect(read(null)).toBeNull();
+    expect(read(params)).toEqual(params);
+    for (const change of [{ weights: [1, 1, 1, 1] }, { tints: [[1, 1, 1]] }, { tints: Array(5).fill([1, 1]) },
+      { threshold: null }, { exposureBiasScale: 0 }]) expect(() => read({ ...params, ...change })).toThrow();
+  });
+
+  it('rejects color correction dimensions or offsets outside the binary section', () => {
+    const read = (size: number, data: number) => decodeMapScene(scene((value) => {
+      value.lighting = { ...LIGHTING, colorCorrection: { size, data } };
+    }));
+    for (const [size, offset] of [[0, 0], [2.5, 0], [32, 0], [1, 1], [1, 256]] as const)
+      expect(() => read(size, offset)).toThrow();
   });
 
   it('decodes contiguous opaque sections and rejects gaps, overlays, or invalid bounds', () => {
@@ -252,6 +270,12 @@ describe('VMSC map scene', () => {
       });
       expect(lighting.sunColor).toEqual([3, 2.25, 1.375]);
       expect(lighting.tonemap.scale).toBe(2.25);
+      expect(lighting.colorCorrection?.size).toBe(2);
+      expect(lighting.colorCorrection?.data).toEqual(Uint8Array.from({ length: 32 }, (_, i) => i));
+      expect(lighting.colorCorrection?.data.buffer).toBe(buffer);
+      expect(lighting.bloom).toEqual({ exposureBiasScale: 2, addStrength: 0.25, screenStrength: 0.5, blurStrength: 0.125,
+        threshold: 1, thresholdWidth: 1.5, weights: [0.1, 0.2, 0.3, 0.15, 0.25],
+        tints: [[1, 0.75, 0.5], [0.5, 0.75, 1], [1, 1, 1], [1, 1, 1], [1, 1, 1]] });
       expect(lighting.lightmap).toMatchObject({ shadowMask: [1, 0, 0, 0], uvScale: [1.25, 1.25] });
       expect([lighting.lightmap!.irradiance, lighting.lightmap!.shadow].map((index) => [map.textures[index]!.encoding, map.textures[index]!.mips[0]!.data.length]))
         .toEqual([['bc6h', 64], ['bc4', 32]]);

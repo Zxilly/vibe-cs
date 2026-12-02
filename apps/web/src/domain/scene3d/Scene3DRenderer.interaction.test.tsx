@@ -201,7 +201,7 @@ function mapScene(): MapScene {
       surface('additive'), surface('multiply'), surface('mod2x', { texture: 0 })],
     batches: [batch(0, false, new Uint8Array(12)), batch(1), batch(2, true), batch(3, true, null, null), batch(4, false, null, null),
       batch(5, false, null, null)],
-    lighting: { sunDirection: [0, 0.6, 0.8], sunColor: [3, 2, 1], lightmap: null,
+    lighting: { sunDirection: [0, 0.6, 0.8], sunColor: [3, 2, 1], lightmap: null, bloom: null, colorCorrection: null,
       tonemap: { scale: 2, shoulder: 0.15, linearStrength: 0.5, linearAngle: 0.1, toeStrength: 0.2, toeNum: 0.02, toeDen: 0.3, white: 4 } },
     sky: null, backdrop: null, actorLighting: null,
   };

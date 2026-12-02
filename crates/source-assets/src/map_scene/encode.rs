@@ -27,7 +27,7 @@ const UNPAINTED: [u8; 4] = [0, 0, 0, 255];
 pub(crate) struct SceneInput {
     /// The map, in draw order.
     pub(crate) batches: Vec<MapRenderBatch>,
-    pub(crate) lighting: Lighting<LightmapImage>,
+    pub(crate) lighting: Lighting<LightmapImage, Vec<u8>>,
     pub(crate) actor_lighting: Option<ActorLighting<Vec<[u8; 4]>>>,
     pub(crate) sky: Option<SceneSky>,
     pub(crate) backdrop: Option<SceneBackdrop>,
@@ -732,7 +732,7 @@ impl Writer {
         Ok(())
     }
 
-    fn lighting(&mut self, lighting: Lighting<LightmapImage>) -> Result<()> {
+    fn lighting(&mut self, lighting: Lighting<LightmapImage, Vec<u8>>) -> Result<()> {
         let lightmap = lighting
             .lightmap
             .map(|lightmap| -> Result<_> {
@@ -746,10 +746,21 @@ impl Writer {
                 })
             })
             .transpose()?;
+        let color_correction = lighting
+            .color_correction
+            .map(|lut| -> Result<_> {
+                Ok(super::ColorCorrection {
+                    size: lut.size,
+                    data: self.view(lut.data)?,
+                })
+            })
+            .transpose()?;
         self.manifest.lighting = Lighting {
             sun_direction: lighting.sun_direction,
             sun_color: lighting.sun_color,
             tonemap: lighting.tonemap,
+            bloom: lighting.bloom,
+            color_correction,
             lightmap,
         };
         Ok(())

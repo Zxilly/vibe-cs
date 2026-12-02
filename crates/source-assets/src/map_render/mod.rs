@@ -73,7 +73,7 @@ pub(crate) struct MapRender {
     /// drawing in sequence layers decals the way the map orders them.
     pub(crate) batches: Vec<MapRenderBatch>,
     /// What lights the batches.
-    pub(crate) lighting: Lighting<LightmapImage>,
+    pub(crate) lighting: Lighting<LightmapImage, Vec<u8>>,
     pub(crate) actor_lighting: Option<crate::map_scene::ActorLighting<Vec<[u8; 4]>>>,
     /// The 3D skybox, a world of its own; it has no skies.
     pub(crate) sky: Option<Box<SkyRender>>,
@@ -164,6 +164,10 @@ pub enum LightingFallback {
     Sun,
     /// A nearly linear tone curve at exposure one.
     Tonemap,
+    /// Invalid bloom parameters disable scene bloom.
+    Bloom,
+    /// Unusable color correction leaves the scene ungraded.
+    ColorCorrection,
     /// Every lit vertex takes its light from the probes.
     Lightmap,
     /// Volumes that cannot be read are left out. With none at all, an even

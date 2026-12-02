@@ -297,6 +297,90 @@ fn vpost(has_tonemap: bool) -> Kv3Value {
     ])
 }
 
+#[test]
+fn reads_the_enabled_bloom_layer_independently_of_the_tonemap_layer() {
+    let weights = [0.15, 0.1, 0.25, 0.1, 0.4];
+    let tints = [[1.0, 0.5, 0.75], [0.4; 3], [0.2; 3], [0.6; 3], [1.5; 3]];
+    let params = object([
+        ("m_flBloomStrength", number(0.125)),
+        ("m_flScreenBloomStrength", number(0.375)),
+        ("m_flBlurBloomStrength", number(0.25)),
+        ("m_flBloomThreshold", number(1.0)),
+        ("m_flBloomThresholdWidth", number(1.5)),
+        ("m_flBlurWeight", numbers(weights)),
+        (
+            "m_vBlurTint",
+            Kv3Value::Array(tints.into_iter().map(numbers).collect()),
+        ),
+    ]);
+    let vpost = |enabled, params| {
+        object([
+            ("m_bHasTonemapParams", Kv3Value::Bool(false)),
+            ("m_bHasBloomParams", Kv3Value::Bool(enabled)),
+            ("m_bloomParams", params),
+        ])
+    };
+    let active = bloom(&vpost(true, params.clone()), 2.0).unwrap().unwrap();
+    assert_eq!(
+        active,
+        Bloom {
+            exposure_bias_scale: 2.0,
+            add_strength: 0.125,
+            screen_strength: 0.375,
+            blur_strength: 0.25,
+            threshold: 1.0,
+            threshold_width: 1.5,
+            weights,
+            tints,
+        }
+    );
+    assert_eq!(bloom(&vpost(false, Kv3Value::Null), 1.0).unwrap(), None);
+    assert_eq!(bloom(&object([]), 1.0).unwrap(), None);
+    for (key, value) in [
+        ("m_flBlurWeight", numbers([1.0; 4])),
+        ("m_vBlurTint", Kv3Value::Array(vec![])),
+        ("m_flBloomThreshold", number(1e39)),
+    ] {
+        assert!(bloom(&vpost(true, with(params.clone(), key, value)), 1.0).is_err());
+    }
+}
+
+#[test]
+fn reads_compiled_color_correction_without_swizzling_or_dropping_alpha() {
+    let lut = |size, bytes| {
+        object([
+            ("m_nColorCorrectionVolumeDim", Kv3Value::Integer(size)),
+            ("m_colorCorrectionVolumeData", bytes),
+        ])
+    };
+    let bytes: Vec<u8> = (0..32).collect();
+    let values = Kv3Value::Array(
+        bytes
+            .iter()
+            .map(|&channel| Kv3Value::Integer(channel.into()))
+            .collect(),
+    );
+    for stored in [Kv3Value::Blob(bytes.clone()), values] {
+        assert_eq!(
+            color_correction(&lut(2, stored)).unwrap(),
+            Some(ColorCorrection {
+                size: 2,
+                data: bytes.clone()
+            })
+        );
+    }
+    assert_eq!(
+        color_correction(&object([("m_bHasColorCorrection", Kv3Value::Bool(false))])).unwrap(),
+        None
+    );
+    assert_eq!(
+        color_correction(&lut(0, Kv3Value::Blob(vec![]))).unwrap(),
+        None
+    );
+    assert!(color_correction(&lut(2, Kv3Value::Blob(vec![0; 31]))).is_err());
+    assert!(color_correction(&lut(1, numbers([0., 256., 0., 0.]))).is_err());
+}
+
 fn volume(master: bool, disabled: bool, min: f64, max: f64, file: &str) -> Entity {
     entity(
         "post_processing_volume",
@@ -321,7 +405,9 @@ fn exposes_the_master_volumes_curve_at_the_low_end_of_its_range() {
         // The range is stored the wrong way round, as on one shipped map.
         volume(true, false, 1.0, 0.75, "post.vpost"),
     ];
-    let curve = tonemap(&mut source, &entities).expect("curve");
+    let (data, exposure) = master_post(&mut source, &entities).expect("master");
+    let (curve, bias) = tonemap(&data, exposure).expect("curve");
+    assert_eq!(bias, 2.0);
     assert_eq!(
         curve,
         Tonemap {
@@ -340,7 +426,11 @@ fn exposes_the_master_volumes_curve_at_the_low_end_of_its_range() {
         &[volume(true, false, 1.0, 1.0, "bare.vpost")],
         &[volume(true, false, 1.0, 1.0, "absent.vpost")],
     ] {
-        assert!(tonemap(&mut source, unusable).is_err());
+        assert!(
+            master_post(&mut source, unusable)
+                .and_then(|(data, exposure)| tonemap(&data, exposure))
+                .is_err()
+        );
     }
 }
 

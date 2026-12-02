@@ -15,6 +15,20 @@ use crate::Result;
 const MAX_BACKDROP_EDGE: u32 = 512;
 
 pub(super) fn check(manifest: &Manifest, binary: &[u8]) -> Result<()> {
+    if manifest
+        .lighting
+        .bloom
+        .as_ref()
+        .is_some_and(|bloom| !bloom.valid())
+    {
+        return Err(invalid("invalid lighting bloom"));
+    }
+    if let Some(lut) = &manifest.lighting.color_correction {
+        let length = super::lut_bytes(lut.size)
+            .filter(|&length| length > 0)
+            .ok_or_else(|| invalid("invalid color correction volume size"))?;
+        view(binary, lut.data, length)?;
+    }
     for texture in &manifest.textures {
         if texture.encoding == Encoding::Bc5 {
             return Err(invalid("unsupported map texture encoding"));

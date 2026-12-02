@@ -207,12 +207,34 @@ export interface MapTonemap {
   readonly white: number;
 }
 
+type Five<T> = readonly [T, T, T, T, T];
+
+/** Master post-processing volume. Each weight and linear RGB tint controls one bloom scale. */
+export interface MapBloom {
+  readonly exposureBiasScale: number;
+  readonly addStrength: number;
+  readonly screenStrength: number;
+  readonly blurStrength: number;
+  readonly threshold: number;
+  readonly thresholdWidth: number;
+  readonly weights: Five<number>;
+  readonly tints: Five<Triple>;
+}
+
+/** Compiled RGBA8888 LUT, with red varying along X, green along Y and blue along Z. */
+export interface MapColorCorrection {
+  readonly size: number;
+  readonly data: Uint8Array;
+}
+
 export interface MapLighting {
   /** Source space, unit length, toward the sun. */
   readonly sunDirection: Triple;
   /** Linear; zero is no sun. */
   readonly sunColor: Triple;
   readonly tonemap: MapTonemap;
+  readonly bloom: MapBloom | null;
+  readonly colorCorrection: MapColorCorrection | null;
   /** Null when no batch is lightmapped: every lit batch is lit by its probe light alone. */
   readonly lightmap: {
     readonly irradiance: number;
@@ -267,7 +289,7 @@ export interface MapScene {
   readonly backdrop: MapBackdrop | null;
 }
 
-const VERSION = 5;
+const VERSION = 6;
 const MAX_BACKDROP_EDGE = 512;
 const ENCODINGS: readonly MapTextureEncoding[] = ['bc1', 'bc3', 'bc7', 'rgba8', 'r8', 'bc4', 'bc6h'];
 const ALPHA_MODES: readonly MapAlphaMode[] = ['opaque', 'cutout', 'blend', 'additive', 'multiply', 'mod2x'];
@@ -311,6 +333,20 @@ function decode(buffer: ArrayBuffer): MapScene {
       sunDirection: triple(source['sunDirection']),
       sunColor: triple(source['sunColor']),
       tonemap,
+      colorCorrection: optional(source['colorCorrection'], (value) => {
+        const lut = object(value);
+        const size = count(lut['size']);
+        check(size > 0 && Number.isSafeInteger(4 * size ** 3));
+        return { size, data: bytes(lut['data'], 4 * size ** 3) };
+      }),
+      bloom: optional(source['bloom'], (value) => {
+        const bloom = object(value);
+        const params = finites(bloom, 'exposureBiasScale', 'addStrength', 'screenStrength', 'blurStrength', 'threshold', 'thresholdWidth');
+        const tints = list(bloom['tints']);
+        check(tints.length === 5 && params.exposureBiasScale > 0);
+        return { ...params, weights: numbers(bloom['weights'], 5) as unknown as Five<number>,
+          tints: [triple(tints[0]), triple(tints[1]), triple(tints[2]), triple(tints[3]), triple(tints[4])] as const };
+      }),
       lightmap: optional(source['lightmap'], (entry) => {
         const lightmap = object(entry);
         return {
@@ -581,7 +617,7 @@ function decode(buffer: ArrayBuffer): MapScene {
   return { ...map, textures, materials, batches, lighting, actorLighting, sky, backdrop };
 }
 
-/** VMSC v5, written by source-assets. Vertex and index arrays are views onto the received buffer. */
+/** VMSC v6, written by source-assets. Vertex and index arrays are views onto the received buffer. */
 export function decodeMapScene(buffer: ArrayBuffer): MapScene {
   try {
     return decode(buffer);

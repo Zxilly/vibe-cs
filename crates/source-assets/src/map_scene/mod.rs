@@ -35,16 +35,17 @@ pub(crate) use encode::{LightmapImage, SceneBackdrop, bounds};
 use encode::{SceneInput, SceneSky, encode};
 pub use format::validate_map_scene;
 pub(crate) use format::{Encoding, SkyCamera};
+pub(crate) use shading::lut_bytes;
 pub(crate) use shading::{
     ACTOR_GRID_MAX_CELLS, ACTOR_GRID_MAX_EDGE, ActorLighting, Affine, Animation, Blend, BlendMask,
-    Border, Channel, ColorMatrix, ColorOverlay, Facing, HeightLayer, LayerParams, Lighting,
-    Lightmap, MaskParams, OcclusionChannel, OverlayParams, Softness, SurfaceLayer, Tonemap, Water,
-    WaterParams,
+    Bloom, Border, Channel, ColorCorrection, ColorMatrix, ColorOverlay, Facing, HeightLayer,
+    LayerParams, Lighting, Lightmap, MaskParams, OcclusionChannel, OverlayParams, Softness,
+    SurfaceLayer, Tonemap, Water, WaterParams,
 };
 
 /// Part of the cache key of an artifact. Raise it whenever the same packages
 /// would now give different bytes.
-pub const MAP_SCENE_REVISION: u32 = 8;
+pub const MAP_SCENE_REVISION: u32 = 9;
 /// No artifact is larger; the cache and every consumer use this bound.
 pub const MAP_SCENE_MAX_BYTES: usize = 384 * 1024 * 1024;
 // Competitive maps lose at most a few hundred triangles to unusable materials.

@@ -8,6 +8,7 @@ use std::{
     fmt,
     hash::Hash,
     marker::PhantomData,
+    sync::Arc,
 };
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de, ser};
@@ -178,7 +179,7 @@ impl<'a> Player<'a> {
         }
     }
 
-    fn into_frame(self, inventory: Option<ReplayInventory>) -> ReplayPlayer {
+    fn into_frame(self, inventory: Option<Arc<ReplayInventory>>) -> ReplayPlayer {
         ReplayPlayer {
             id: self.id.into_owned(),
             name: self.name.into_owned(),
@@ -269,7 +270,7 @@ impl<'a> Projectile<'a> {
         }
     }
 
-    fn into_frame(self, smoke_voxels: Option<Vec<ReplaySmokeRun>>) -> ReplayProjectile {
+    fn into_frame(self, smoke_voxels: Option<Arc<[ReplaySmokeRun]>>) -> ReplayProjectile {
         ReplayProjectile {
             id: self.id.into_owned(),
             owner_id: self.owner_id.map(Cow::into_owned),
@@ -395,6 +396,7 @@ fn inventory_size(inventory: &ReplayInventory) -> Result<usize, &'static str> {
 
 struct Dictionary<'a, T: ?Sized> {
     indices: HashMap<&'a T, (u32, usize)>,
+    allocations: HashMap<*const T, (u32, usize)>,
     entries: Vec<&'a T>,
 }
 
@@ -402,6 +404,7 @@ impl<'a, T: Hash + Eq + ?Sized> Dictionary<'a, T> {
     fn new() -> Self {
         Self {
             indices: HashMap::new(),
+            allocations: HashMap::new(),
             entries: Vec::new(),
         }
     }
@@ -411,16 +414,23 @@ impl<'a, T: Hash + Eq + ?Sized> Dictionary<'a, T> {
         value: &'a T,
         size: impl FnOnce(&T) -> Result<usize, &'static str>,
     ) -> Result<(u32, usize), &'static str> {
-        match self.indices.entry(value) {
-            Entry::Occupied(entry) => Ok(*entry.get()),
+        // Frames retain every borrowed allocation throughout serialization.
+        let allocation = match self.allocations.entry(std::ptr::from_ref(value)) {
+            Entry::Occupied(entry) => return Ok(*entry.get()),
+            Entry::Vacant(entry) => entry,
+        };
+        let result = match self.indices.entry(value) {
+            Entry::Occupied(entry) => *entry.get(),
             Entry::Vacant(entry) => {
                 let bytes = size(value)?;
                 let index =
                     u32::try_from(self.entries.len()).map_err(|_| "too many replay attachments")?;
                 self.entries.push(value);
-                Ok(*entry.insert((index, bytes)))
+                *entry.insert((index, bytes))
             }
-        }
+        };
+        allocation.insert(result);
+        Ok(result)
     }
 }
 
@@ -504,14 +514,19 @@ pub fn deserialize<'de, D: Deserializer<'de>>(
         inventories: BoundedList(inventories),
         samples: BoundedList(samples),
     } = Decoded::deserialize(deserializer)?;
-    for BoundedList(shape) in &smoke_shapes {
-        shape_size(shape).map_err(de::Error::custom)?;
-    }
+    let smoke_shapes = smoke_shapes
+        .into_iter()
+        .map(|BoundedList(shape)| {
+            shape_size(&shape).map_err(de::Error::custom)?;
+            Ok(Arc::<[ReplaySmokeRun]>::from(shape))
+        })
+        .collect::<Result<Vec<_>, D::Error>>()?;
     let inventory_sizes = inventories
         .iter()
         .map(inventory_size)
         .collect::<Result<Vec<_>, _>>()
         .map_err(de::Error::custom)?;
+    let inventories: Vec<_> = inventories.into_iter().map(Arc::new).collect();
     let mut budget = Budget::default();
     samples
         .into_iter()
@@ -549,13 +564,12 @@ pub fn deserialize<'de, D: Deserializer<'de>>(
                     let shape = projectile
                         .smoke_voxels
                         .map(|index| {
-                            let BoundedList(shape) =
-                                smoke_shapes.get(index as usize).ok_or_else(|| {
-                                    de::Error::custom("invalid replay smoke shape reference")
-                                })?;
+                            let shape = smoke_shapes.get(index as usize).ok_or_else(|| {
+                                de::Error::custom("invalid replay smoke shape reference")
+                            })?;
                             budget
                                 .smoke(
-                                    size_of_val(shape.as_slice()),
+                                    size_of_val(shape.as_ref()),
                                     &projectile.kind,
                                     projectile.phase,
                                 )

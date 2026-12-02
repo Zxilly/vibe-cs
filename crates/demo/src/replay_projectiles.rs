@@ -1,4 +1,7 @@
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::{
+    collections::{BTreeMap, HashMap, HashSet},
+    sync::Arc,
+};
 
 use ahash::AHashMap;
 use demoparser::{
@@ -137,7 +140,7 @@ pub(crate) type InfernoFlames = HashMap<(u64, u64), Vec<[f64; 3]>>;
 #[derive(Debug)]
 pub(crate) struct SmokeVolume {
     pub origin: [f64; 3],
-    pub occupied: Vec<ReplaySmokeRun>,
+    pub occupied: Arc<[ReplaySmokeRun]>,
     pub serial: u64,
     pub owner: Option<String>,
     pub observed_until: u64,
@@ -342,7 +345,7 @@ fn collect_samples(
                 tick,
                 SmokeVolume {
                     origin: origin.map(f64::from),
-                    occupied: update.occupied,
+                    occupied: update.occupied.into(),
                     serial,
                     owner: owner.clone(),
                     observed_until: tick,

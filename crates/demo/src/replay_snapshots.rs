@@ -1,5 +1,5 @@
 //! One selected-tick player snapshot reader for whole-match and round replay.
-use std::collections::HashSet;
+use std::{collections::HashSet, sync::Arc};
 
 use ahash::AHashMap;
 use demoparser::{
@@ -74,7 +74,7 @@ pub(crate) struct PlayerSnapshot {
     pub weapon_item: Option<u16>,
     pub weapon_paint: Option<ReplayPaint>,
     pub motion: ReplayMotion,
-    pub inventory: Option<ReplayInventory>,
+    pub inventory: Option<Arc<ReplayInventory>>,
 }
 
 pub(crate) fn select_snapshot_ticks(bytes: &[u8], requested: &[u64]) -> DemoResult<Vec<u64>> {
@@ -184,6 +184,11 @@ pub(crate) fn read_player_snapshots(
         let selected: [Option<&PropColumn>; PROPERTIES.len()] =
             std::array::from_fn(|index| columns.get(&ids[index]));
         let column = |property: usize| selected[property];
+        let equipment_rows = column(25).and_then(|column| match column.data.as_ref()? {
+            VarVec::U32Vec(values) => Some(values),
+            _ => None,
+        });
+        let mut previous_equipment = None;
         for (index, tick) in observed_ticks.iter().enumerate() {
             let Some(tick) = tick.and_then(|tick| u64::try_from(tick).ok()) else {
                 continue;
@@ -235,7 +240,18 @@ pub(crate) fn read_player_snapshots(
             {
                 return Err(DemoError::Parse("invalid replay weapon name".to_owned()));
             }
-            let inventory = equipment_at(column(25), index);
+            let inventory = equipment_rows
+                .and_then(|rows| rows.get(index))
+                .and_then(|words| {
+                    if let Some((previous, inventory)) = &previous_equipment
+                        && previous == &words.as_slice()
+                    {
+                        return Option::clone(inventory);
+                    }
+                    let inventory = decode_equipment(words).map(Arc::new);
+                    previous_equipment = Some((words.as_slice(), inventory.clone()));
+                    inventory
+                });
             let weapon_paint = inventory
                 .as_ref()
                 .and_then(|equipment| equipment.weapons.iter().find(|weapon| weapon.active))
@@ -294,11 +310,8 @@ pub(crate) fn read_player_snapshots(
     Ok((snapshots, fires))
 }
 
-fn equipment_at(column: Option<&PropColumn>, index: usize) -> Option<ReplayInventory> {
-    let VarVec::U32Vec(values) = column?.data.as_ref()? else {
-        return None;
-    };
-    let (header, mut words) = values.get(index)?.split_first_chunk::<3>()?;
+fn decode_equipment(words: &[u32]) -> Option<ReplayInventory> {
+    let (header, mut words) = words.split_first_chunk::<3>()?;
     let mesh_group_mask = (header[0] == 1)
         .then(|| format!("{:x}", (u64::from(header[2]) << 32) | u64::from(header[1])));
     let mut equipment = ReplayInventory {

@@ -333,7 +333,7 @@ fn snapshot_player(
         weapon_item,
         weapon_paint,
         motion: Some(motion),
-        inventory: Some(equipment),
+        inventory: Some(equipment.into()),
     })
 }
 

@@ -1,4 +1,7 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 use serde::{Deserialize, Serialize, Serializer};
 use sha2::{Digest, Sha256};
@@ -595,7 +598,7 @@ pub struct ReplayPlayer {
     pub motion: Option<ReplayMotion>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
-    pub inventory: Option<ReplayInventory>,
+    pub inventory: Option<Arc<ReplayInventory>>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, TS)]
@@ -749,7 +752,7 @@ pub struct ReplayProjectile {
     /// Weighted runs (first cell index, length, density) in the reconstructed 32³ smoke grid.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
-    pub smoke_voxels: Option<Vec<ReplaySmokeRun>>,
+    pub smoke_voxels: Option<Arc<[ReplaySmokeRun]>>,
     /// Native RGB from the active smoke entity's `m_vSmokeColor`, in byte space.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -1197,7 +1200,7 @@ mod tests {
         ] {
             let mut frame = replay.frames[0].clone();
             frame.tick += offset;
-            frame.projectiles[0].smoke_voxels = shape;
+            frame.projectiles[0].smoke_voxels = shape.map(Arc::from);
             frame.projectiles[0].smoke_color = Some([180, 129, 50]);
             replay.frames.push(frame);
         }
@@ -1216,9 +1219,31 @@ mod tests {
                 json!([180, 129, 50])
             );
         }
+        let decoded: ReplayArtifact = serde_json::from_value(artifact).unwrap();
+        assert_eq!(decoded, replay);
+        assert!(!Arc::ptr_eq(
+            replay.frames[2].projectiles[0]
+                .smoke_voxels
+                .as_ref()
+                .unwrap(),
+            replay.frames[3].projectiles[0]
+                .smoke_voxels
+                .as_ref()
+                .unwrap(),
+        ));
+        assert!(Arc::ptr_eq(
+            decoded.frames[2].projectiles[0]
+                .smoke_voxels
+                .as_ref()
+                .unwrap(),
+            decoded.frames[3].projectiles[0]
+                .smoke_voxels
+                .as_ref()
+                .unwrap(),
+        ));
         assert_eq!(
-            serde_json::from_value::<ReplayArtifact>(artifact).unwrap(),
-            replay
+            serde_json::to_vec(&decoded).unwrap(),
+            serde_json::to_vec(&replay).unwrap()
         );
         let individual_frame = serde_json::to_value(&replay.frames[2]).unwrap();
         assert_eq!(
@@ -1230,7 +1255,7 @@ mod tests {
     #[test]
     fn whole_replay_rejects_invalid_smoke_references_and_runs() {
         let mut replay = current_replay_artifact();
-        replay.frames[0].projectiles[0].smoke_voxels = Some(vec![(7, 9, 255)]);
+        replay.frames[0].projectiles[0].smoke_voxels = Some(Arc::from([(7, 9, 255)]));
         let good = serde_json::to_value(&replay).unwrap();
         for invalid in [json!(1), json!(null), json!([[7, 9, 255]])] {
             let mut broken = good.clone();
@@ -1296,7 +1321,7 @@ mod tests {
         for (offset, inventory) in [(1, &empty), (2, &equipped), (3, &equipped)] {
             let mut frame = replay.frames[0].clone();
             frame.tick += offset;
-            frame.players[0].inventory = Some(inventory.clone());
+            frame.players[0].inventory = Some(Arc::new(inventory.clone()));
             replay.frames.push(frame);
         }
         let encoded = serde_json::to_value(&replay).unwrap();
@@ -1306,9 +1331,19 @@ mod tests {
         for (sample, index) in samples[1..].iter().zip([0, 1, 1, 2]) {
             assert_eq!(sample["players"][0]["inventory"], json!(index));
         }
+        let decoded: ReplayArtifact = serde_json::from_value(encoded.clone()).unwrap();
+        assert_eq!(decoded, replay);
+        assert!(!Arc::ptr_eq(
+            replay.frames[2].players[0].inventory.as_ref().unwrap(),
+            replay.frames[3].players[0].inventory.as_ref().unwrap(),
+        ));
+        assert!(Arc::ptr_eq(
+            decoded.frames[2].players[0].inventory.as_ref().unwrap(),
+            decoded.frames[3].players[0].inventory.as_ref().unwrap(),
+        ));
         assert_eq!(
-            serde_json::from_value::<ReplayArtifact>(encoded.clone()).unwrap(),
-            replay
+            serde_json::to_vec(&decoded).unwrap(),
+            serde_json::to_vec(&replay).unwrap()
         );
         assert_eq!(
             serde_json::to_value(&replay.frames[2]).unwrap()["players"][0]["inventory"],

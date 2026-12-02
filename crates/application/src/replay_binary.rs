@@ -171,7 +171,7 @@ impl<'a> Look<'a> {
             character: player.character,
             weapon_item: player.weapon_item,
             paint,
-            inventory: player.inventory.as_ref(),
+            inventory: player.inventory.as_deref(),
         })
     }
 
@@ -418,9 +418,9 @@ pub(crate) fn encode_binary_replay(payload: &ReplayPayload) -> ApiResult<Vec<u8>
             for position in &projectile.flames {
                 writer.position(*position, &mut flame)?;
             }
-            if let Some(runs) = &projectile.smoke_voxels {
+            if let Some(runs) = projectile.smoke_voxels.as_deref() {
                 let previous = previous_smoke.insert(id, runs);
-                if previous == Some(runs.as_slice()) {
+                if previous.is_some_and(|old| std::ptr::eq(old, runs) || old == runs) {
                     writer.u16(u16::MAX - 1)?;
                 } else {
                     writer.u16(
@@ -534,21 +534,24 @@ mod tests {
                 flash_remaining: 1.25,
                 reloading: Some(false),
             }),
-            inventory: Some(ReplayInventory {
-                weapons: vec![ReplayInventoryItem {
-                    item: 7,
-                    active: true,
-                    attributes: vec![[113, 5_342]],
-                    name: Some("Test AK".to_owned()),
-                }],
-                glove: Some(ReplayInventoryItem {
-                    item: 5_030,
-                    active: false,
-                    attributes: vec![],
-                    name: None,
-                }),
-                mesh_group_mask: Some("2".to_owned()),
-            }),
+            inventory: Some(
+                ReplayInventory {
+                    weapons: vec![ReplayInventoryItem {
+                        item: 7,
+                        active: true,
+                        attributes: vec![[113, 5_342]],
+                        name: Some("Test AK".to_owned()),
+                    }],
+                    glove: Some(ReplayInventoryItem {
+                        item: 5_030,
+                        active: false,
+                        attributes: vec![],
+                        name: None,
+                    }),
+                    mesh_group_mask: Some("2".to_owned()),
+                }
+                .into(),
+            ),
         };
         let mut other = ReplayPlayer {
             id: "76561198000000002".to_owned(),
@@ -593,7 +596,7 @@ mod tests {
             position: [4.0, 5.0, 0.0],
             radius: Some(144.0),
             masks_vision: true,
-            smoke_voxels: Some(vec![(512, 7, 255), (1582, 19, 32)]),
+            smoke_voxels: Some([(512, 7, 255), (1582, 19, 32)].into()),
             smoke_color: Some([180, 129, 50]),
             ..flight.clone()
         };
@@ -769,7 +772,7 @@ mod tests {
             .collect();
         replay.frames[1].projectiles[0].smoke_voxels = Some(runs);
         assert!(encode_binary_replay(&replay).is_ok());
-        replay.frames[1].projectiles[0].smoke_voxels = Some(vec![(0, 1, 0)]);
+        replay.frames[1].projectiles[0].smoke_voxels = Some([(0, 1, 0)].into());
         assert!(encode_binary_replay(&replay).is_err());
     }
 

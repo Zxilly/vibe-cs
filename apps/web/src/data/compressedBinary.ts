@@ -8,7 +8,9 @@ const checksumTable = Uint32Array.from({ length: 256 }, (_, value) => {
 
 export function crc32(bytes: Uint8Array): number {
   let value = 0xffffffff;
-  for (const byte of bytes) value = (value >>> 8) ^ checksumTable[(value ^ byte) & 255]!;
+  for (let index = 0; index < bytes.length; index += 1) {
+    value = (value >>> 8) ^ checksumTable[(value ^ bytes[index]!) & 255]!;
+  }
   return (value ^ 0xffffffff) >>> 0;
 }
 

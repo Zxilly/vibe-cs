@@ -3,7 +3,7 @@
 //! little endian `f32` unless a member says otherwise. Positions are Source
 //! units with Z up; a quaternion is `x, y, z, w`.
 //!
-//! **`VPKT` v1, the player kit.** One per installation.
+//! **`VPKT` v2, the player kit.** One per installation.
 //! - `skeleton`: the animation skeleton (`worldmodel.vnmskel`).
 //! - `clips`: per pose class (`rifle`, `pistol`, `knife`) the `idle` and
 //!   `idleCrouch` stances and the `run`, `walk` and `crouch` gaits in eight
@@ -14,8 +14,11 @@
 //! - `deltas`: per weapon animation folder, one additive frame to add to the
 //!   class's standing and one to its crouched pose:
 //!   `t = base.t + delta.t`, `q = base.q * delta.q`, `s = base.s + delta.s`.
-//! - `weapons`: per item definition index, the pose class, the delta (`null`
-//!   when the weapon has none) and the model the weapon artifact is built from.
+//! - `actionClips`: native additive firing poses and full reload poses, with
+//!   the clip duration and frame rate.
+//! - `weapons`: per item definition index, the pose class, the optional
+//!   delta and action clip names, and the model the weapon artifact is built
+//!   from.
 //!
 //! A pose holds `frames x bones` transforms relative to the parent bone as
 //! three views: translations (3 floats each), rotations (4) and scales (1),
@@ -51,7 +54,7 @@ use crate::{
 
 pub(super) const KIT: Format = Format {
     magic: *b"VPKT",
-    version: 1,
+    version: 2,
     limit: PLAYER_ASSET_MAX_BYTES,
     label: "player kit",
     bytes_label: "player kit bytes",
@@ -197,6 +200,22 @@ pub(super) struct Delta {
     pub(super) crouch: Pose,
 }
 
+#[derive(Debug, Serialize, Deserialize)]
+pub(super) struct ActionClip {
+    pub(super) name: String,
+    pub(super) frames: usize,
+    pub(super) duration: f32,
+    pub(super) fps: f32,
+    pub(super) additive: bool,
+    pub(super) pose: Pose,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Reload {
+    pub(super) stand: String,
+    pub(super) crouch: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Weapon {
@@ -205,15 +224,19 @@ pub(crate) struct Weapon {
     pub(crate) name: String,
     pub(crate) pose_class: PoseClass,
     pub(crate) delta: Option<String>,
+    pub(super) fire: Option<String>,
+    pub(super) reload: Option<Reload>,
     /// The model, whose `body_hd` and `body_legacy` mesh groups are the bodies.
     pub(crate) model: String,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub(super) struct Kit {
     pub(super) skeleton: Skeleton,
     pub(super) clips: Vec<Clip>,
     pub(super) deltas: Vec<Delta>,
+    pub(super) action_clips: Vec<ActionClip>,
     pub(super) weapons: Vec<Weapon>,
 }
 
@@ -298,9 +321,16 @@ pub(super) const MAX_SHORT_VERTICES: usize = 65_535;
 const MAX_BONES: usize = 256;
 
 fn check_pose(binary: &[u8], format: &Format, pose: Pose, transforms: usize) -> Result<()> {
-    format.view(binary, pose.translations, transforms * 12)?;
-    format.view(binary, pose.rotations, transforms * 16)?;
-    format.view(binary, pose.scales, transforms * 4)?;
+    for (offset, width) in [
+        (pose.translations, 12),
+        (pose.rotations, 16),
+        (pose.scales, 4),
+    ] {
+        let size = transforms
+            .checked_mul(width)
+            .ok_or_else(|| format.invalid("pose size"))?;
+        format.view(binary, offset, size)?;
+    }
     Ok(())
 }
 
@@ -334,7 +364,11 @@ pub(super) fn parse_kit(bytes: &[u8]) -> Result<(Kit, &[u8])> {
         {
             return Err(KIT.invalid(format!("clip {}", clip.name)));
         }
-        check_pose(binary, &KIT, clip.pose, clip.frames * bones)?;
+        let transforms = clip
+            .frames
+            .checked_mul(bones)
+            .ok_or_else(|| KIT.invalid(format!("clip {}", clip.name)))?;
+        check_pose(binary, &KIT, clip.pose, transforms)?;
     }
     for (index, delta) in kit.deltas.iter().enumerate() {
         if kit.deltas[..index]
@@ -346,6 +380,23 @@ pub(super) fn parse_kit(bytes: &[u8]) -> Result<(Kit, &[u8])> {
         check_pose(binary, &KIT, delta.stand, bones)?;
         check_pose(binary, &KIT, delta.crouch, bones)?;
     }
+    let mut actions = std::collections::BTreeMap::new();
+    for clip in &kit.action_clips {
+        let invalid = || KIT.invalid(format!("action clip {}", clip.name));
+        if clip.name.is_empty()
+            || clip.frames < 2
+            || !clip.duration.is_finite()
+            || clip.duration <= 0.0
+            || !clip.fps.is_finite()
+            || clip.fps <= 0.0
+            || actions.insert(clip.name.as_str(), clip.additive).is_some()
+        {
+            return Err(invalid());
+        }
+        let transforms = clip.frames.checked_mul(bones).ok_or_else(invalid)?;
+        check_pose(binary, &KIT, clip.pose, transforms)?;
+    }
+    let action_is = |name: &str, additive: bool| actions.get(name) == Some(&additive);
     let posed = |class: PoseClass, motion: Motion| {
         kit.clips
             .iter()
@@ -356,7 +407,16 @@ pub(super) fn parse_kit(bytes: &[u8]) -> Result<(Kit, &[u8])> {
             .delta
             .as_ref()
             .is_none_or(|name| kit.deltas.iter().any(|delta| &delta.name == name));
+        let fire_known = weapon
+            .fire
+            .as_deref()
+            .is_none_or(|name| action_is(name, true));
+        let reload_known = weapon.reload.as_ref().is_none_or(|reload| {
+            action_is(&reload.stand, false) && action_is(&reload.crouch, false)
+        });
         if !delta_known
+            || !fire_known
+            || !reload_known
             || !posed(weapon.pose_class, Motion::Idle)
             || !posed(weapon.pose_class, Motion::IdleCrouch)
         {

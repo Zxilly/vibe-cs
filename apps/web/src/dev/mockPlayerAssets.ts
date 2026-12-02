@@ -196,8 +196,8 @@ export function mockPlayerKit(): ArrayBuffer {
     stand: section.pose([still.map((_, index) => ({ t: [0, 0, 0] as Point, q: index === BONE['wpn'] ? pitch(-0.2) : IDENTITY, s: 0 }))]),
     crouch: section.pose([still.map(() => ({ t: [0, 0, 0] as Point, q: IDENTITY, s: 0 }))]),
   }));
-  const weapons = WEAPONS.map(([item, name, poseClass, delta]) => ({ item, name, poseClass, delta, model: `mock/${name}.vmdl` }));
-  return section.container('VPKT', 1, { skeleton, clips: clipMembers, deltas, weapons });
+  const weapons = WEAPONS.map(([item, name, poseClass, delta]) => ({ item, name, poseClass, delta, fire: null, reload: null, model: `mock/${name}.vmdl` }));
+  return section.container('VPKT', 2, { skeleton, clips: clipMembers, actionClips: [], deltas, weapons });
 }
 
 /** One rigid box per entry: bone, centre in model space at bind and size. */

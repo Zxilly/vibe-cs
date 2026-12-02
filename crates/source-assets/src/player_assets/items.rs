@@ -139,6 +139,8 @@ pub(super) fn weapon_table(
                 name: entry.name.clone(),
                 pose_class: clips.class,
                 delta: Some(name),
+                fire: None,
+                reload: None,
                 model: model.to_owned(),
             })
         })

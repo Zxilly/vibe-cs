@@ -9,7 +9,7 @@ import type { ReplayFrameRecord, ReplayPlayerRecord } from '../../shared/desktop
 import { PlayerFigures } from './playerFigures';
 import { inventoryWeaponKey } from './playerLooks';
 import {
-  createPoseRig, figureMotionAt, motionAt, playerMotion, PoseBuffers, posePlayer, poseTarget, skinMatrices, weaponMatrix, type PlayerMotion, type PoseInput,
+  createPoseRig, figureMotionAt, motionAt, playerMotion, PoseBuffers, posePlayer, poseTarget, skinMatrices, weaponMatrix, weaponMotionAt, type PlayerMotion, type PoseInput,
   type PoseRig,
 } from './playerPose';
 
@@ -68,9 +68,29 @@ function syntheticKit(): PlayerKit {
   return {
     skeleton: { bones, parents: [-1, 0, 1, 2], bind: pose([still({ t: [0, 0, 40] })]) },
     clips,
+    actionClips: [],
     deltas: new Map([['test', delta]]),
-    weapons: new Map([[7, { item: 7, name: 'weapon_ak47', poseClass: 'rifle', delta: 'test', model: 'x' }],
-      [9, { item: 9, name: 'weapon_awp', poseClass: 'rifle', delta: null, model: 'y' }]]),
+    weapons: new Map([[7, { item: 7, name: 'weapon_ak47', poseClass: 'rifle', delta: 'test', fire: null, reload: null, model: 'x' }],
+      [9, { item: 9, name: 'weapon_awp', poseClass: 'rifle', delta: null, fire: null, reload: null, model: 'y' }]]),
+  };
+}
+
+function weaponActionKit(): PlayerKit {
+  const kit = syntheticKit();
+  const fire = [0, -4, 0].map((x) => [
+    { s: 0 }, { t: [50, 0, 0], s: 0 }, { t: [x, 0, 0], q: about([0, 1, 0], x / 4), s: 0 }, { t: [x, 0, 0], s: 0 },
+  ] satisfies Transform[]);
+  const reload = (x: number) => pose([0, 1, 2].map(() => [
+    {}, { t: [50, 0, 0] }, { t: [x, 0, 10] }, { t: [x, -3, 12] },
+  ]));
+  return {
+    ...kit,
+    actionClips: [
+      { name: 'fire', frames: 3, duration: 0.5, fps: 4, additive: true, pose: pose(fire) },
+      { name: 'reload', frames: 3, duration: 0.5, fps: 4, additive: false, pose: reload(10) },
+      { name: 'reloadCrouch', frames: 3, duration: 0.5, fps: 4, additive: false, pose: reload(30) },
+    ],
+    weapons: new Map(kit.weapons).set(9, { ...kit.weapons.get(9)!, fire: 'fire', reload: { stand: 'reload', crouch: 'reloadCrouch' } }),
   };
 }
 
@@ -185,6 +205,94 @@ function replay(speed: number, seconds: number): ReplayFrameRecord[] {
     ] };
   });
 }
+
+describe('third-person weapon poses', () => {
+  const rig = createPoseRig(weaponActionKit());
+
+  function actionFrame(tick: number, reloading: boolean, shot?: number, item = 9): ReplayFrameRecord {
+    return {
+      tick, projectiles: [], bomb: null,
+      players: [player('p', [tick, 0, 0], { weapon_item: item, motion: { airborne: false, defusing: false, planting: false, flash_remaining: 0, reloading } })],
+      weapon_fires: shot === undefined ? [] : [{ player_id: 'p', tick: shot, weapon_item: item }],
+    };
+  }
+
+  it('starts and retriggers at the exact shot tick between retained snapshots and expires on a weapon switch', () => {
+    const frames = [actionFrame(100, false), actionFrame(108, false, 106), actionFrame(116, false, 114),
+      actionFrame(124, false, undefined, 7), actionFrame(132, false)];
+    const motion = playerMotion(rig, frames, TICK_RATE);
+    const at = (tick: number, item = 9) => weaponMotionAt(rig, motion, 'p', tick, TICK_RATE, item);
+    expect(at(105.9)).toBeNull();
+    expect(at(106)).toEqual({ kind: 'fire', age: 0 });
+    expect(at(113.5)).toEqual({ kind: 'fire', age: 7.5 / TICK_RATE });
+    expect(at(114)).toEqual({ kind: 'fire', age: 0 });
+    expect(weaponMotionAt(rig, motion, 'other', 114, TICK_RATE, 9)).toBeNull();
+    expect(at(124, 7)).toBeNull();
+    expect(at(132)).toBeNull();
+    const noSwitch = playerMotion(rig, [...frames.slice(0, 3), actionFrame(150, false)], TICK_RATE);
+    expect(weaponMotionAt(rig, noSwitch, 'p', 147, TICK_RATE, 9)).toBeNull();
+  });
+
+  it('uses observed reload onset and duration, including cancellation by an exact shot', () => {
+    const frames = [actionFrame(100, false, 100), actionFrame(108, true), actionFrame(116, true), actionFrame(124, false)];
+    const remaining = playerMotion(rig, frames, TICK_RATE);
+    const at = (tick: number, motion = remaining) => weaponMotionAt(rig, motion, 'p', tick, TICK_RATE, 9);
+    expect(at(107.5)).toMatchObject({ kind: 'fire' });
+    expect(at(108)).toEqual({ kind: 'reload', age: 0, remaining: 16 / TICK_RATE });
+    expect(at(120)).toEqual({ kind: 'reload', age: 12 / TICK_RATE, remaining: 4 / TICK_RATE });
+    expect(at(124)).toBeNull();
+    const interrupted = playerMotion(rig, [frames[0]!, frames[1]!, actionFrame(116, true, 113), frames[3]!], TICK_RATE);
+    expect(at(112.5, interrupted)).toEqual({ kind: 'reload', age: 4.5 / TICK_RATE, remaining: 0.5 / TICK_RATE });
+    expect(at(113, interrupted)).toEqual({ kind: 'fire', age: 0 });
+    expect(at(124, interrupted)).toEqual({ kind: 'fire', age: 11 / TICK_RATE });
+  });
+
+  it('leaves the firearm idle when both buttons are held without recorded actions', () => {
+    const held = { forward: false, left: false, backward: false, right: false, jump: false, crouch: false, walk: false,
+      reload: true, fire: true, secondary_fire: false };
+    const frames = [100, 108].map((tick) => ({ ...actionFrame(tick, false), players: [player('p', [tick, 0, 0], { weapon_item: 9, input: held })] }));
+    const motion = playerMotion(rig, frames, TICK_RATE);
+    expect(weaponMotionAt(rig, motion, 'p', 108, TICK_RATE, 9)).toBeNull();
+  });
+
+  it('layers native additive fire and the held-weapon transform over moving legs, independently of seek order', () => {
+    const base = input({ motion: { vx: 0, vy: 250, cycles: 0.37 } });
+    const buffers = posed(rig, base);
+    const idle = [...buffers.t];
+    const idleRotation: Quaternion = [buffers.q[8]!, buffers.q[9]!, buffers.q[10]!, buffers.q[11]!];
+    const transforms = new Float32Array(16);
+    const bind = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
+    weaponMatrix(buffers, bind, transforms);
+    const heldBase = [...transforms];
+    const firing = { ...base, weaponAction: { kind: 'fire', age: 0.25 } } satisfies PoseInput;
+    posePlayer(buffers, firing);
+    expect([...buffers.t.slice(0, 6)]).toEqual(idle.slice(0, 6));
+    expect(buffers.t[6]).toBeCloseTo(idle[6]! - 4);
+    multiply(idleRotation, about([0, 1, 0], -1)).forEach((value, index) => expect(buffers.q[8 + index]).toBeCloseTo(value));
+    weaponMatrix(buffers, bind, transforms);
+    expect([...transforms]).not.toEqual(heldBase);
+    const fired = [...buffers.wt, ...buffers.wq, ...transforms];
+    posePlayer(buffers, { ...firing, weaponAction: { kind: 'fire', age: 0.6 } });
+    expect([...buffers.t]).toEqual(idle);
+    posePlayer(buffers, firing);
+    weaponMatrix(buffers, bind, transforms);
+    expect([...buffers.wt, ...buffers.wq, ...transforms]).toEqual(fired);
+  });
+
+  it('blends crouched and standing reloads, leaving the gait and higher-priority actions intact', () => {
+    const base = input({ duck: 0.25, motion: { vx: 250, vy: 0, cycles: 0.4 } });
+    const gait = posed(rig, base);
+    const reloading = { ...base, weaponAction: { kind: 'reload', age: 0.25, remaining: 0.25 } } satisfies PoseInput;
+    const overlay = posed(rig, reloading);
+    expect([...overlay.t.slice(0, 6)]).toEqual([...gait.t.slice(0, 6)]);
+    expect(overlay.t[6]).toBeCloseTo(15);
+    expect(overlay.t[9]).toBeCloseTo(15);
+    const cancelling = posed(rig, { ...reloading, weaponAction: { kind: 'reload', age: 0.25, remaining: 0.125 } });
+    expect(cancelling.t[6]).toBeCloseTo((15 + gait.t[6]!) / 2);
+    const death = { kind: 'death', age: 0.25 } as const;
+    expect(posed(rig, { ...reloading, action: death }).wt).toEqual(posed(rig, { ...base, action: death }).wt);
+  });
+});
 
 describe('player motion on the mock kit', () => {
   const kit = readPlayerKit(mockPlayerKit());

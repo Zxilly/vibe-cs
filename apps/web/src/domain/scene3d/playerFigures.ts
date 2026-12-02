@@ -18,8 +18,8 @@ import { createTexture, textureExtension } from './mapSceneTextures';
 import { inventoryWeaponKey, playerAgentKey, playerWeaponKey } from './playerLooks';
 import { createPlayerMaterial, playerLightingUniforms, type PlayerLightingUniforms } from './playerMaterials';
 import {
-  bonePosition, createPoseRig, figureMotionAt, motionAt, playerMotion, PoseBuffers, posePlayer, poseTarget, skinMatrices, weaponMatrix, type PlayerMotion, type PoseRig,
-  type PoseTarget,
+  bonePosition, createPoseRig, figureMotionAt, motionAt, playerMotion, PoseBuffers, posePlayer, poseTarget, skinMatrices,
+  weaponMatrix, weaponMotionAt, type PlayerMotion, type PoseRig, type PoseTarget,
 } from './playerPose';
 import { sourcePoint } from './sceneMath';
 import { skinBounds, updateSkinSphere, type SkinBounds } from './skinBounds';
@@ -283,7 +283,8 @@ export class PlayerFigures {
     }
     figure.root.rotation.y = (motion.bodyYaw * Math.PI) / 180;
     posePlayer(this.buffers, { item: player.weapon_item, duck: player.duck, yaw: motion.bodyYaw,
-      aimPitch: player.pitch, aimYaw: player.yaw, action: motion.action, motion: motionAt(this.motion.table, frames, player.id, tick) });
+      aimPitch: player.pitch, aimYaw: player.yaw, action: motion.action, motion: motionAt(this.motion.table, frames, player.id, tick),
+      weaponAction: weaponMotionAt(this.rig, this.motion.table, player.id, tick, tickRate, player.weapon_item) });
 
     const dressed = figure.wear(agent, agentResources, this.rig);
     skinMatrices(this.buffers, dressed.target, dressed.skin);

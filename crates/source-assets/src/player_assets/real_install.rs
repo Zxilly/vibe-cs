@@ -121,11 +121,12 @@ fn builds_the_kit_and_every_delta_adds_up_to_its_twin() {
     let kit = &view.kit;
     let frames = kit.clips.iter().map(|clip| clip.frames).sum::<usize>();
     println!(
-        "{} bones, {} clips of {frames} frames, {} deltas, {} weapons",
+        "{} bones, {} clips of {frames} frames, {} deltas, {} weapons, {} weapon actions",
         kit.skeleton.bones.len(),
         kit.clips.len(),
         kit.deltas.len(),
-        kit.weapons.len()
+        kit.weapons.len(),
+        kit.action_clips.len()
     );
     for clip in &kit.clips {
         // How far the last frame lies from the first: zero when a gait's
@@ -173,8 +174,59 @@ fn builds_the_kit_and_every_delta_adds_up_to_its_twin() {
     let read = |name: &str| {
         nm::Clip::read(&crate::read_compiled_resource(&[&package], name).expect(name)).expect(name)
     };
+    let deltas = package_deltas(&package);
+    let mut checked = BTreeSet::new();
+    let mut fire_count = 0;
+    let mut reload_count = 0;
+    for weapon in &kit.weapons {
+        let source_folder = weapon
+            .delta
+            .as_ref()
+            .map(|name| deltas[name].stand.rsplit_once('/').unwrap().0);
+        let fire = weapon.fire.iter();
+        let reload = weapon
+            .reload
+            .iter()
+            .flat_map(|pose| [&pose.stand, &pose.crouch]);
+        fire_count += usize::from(weapon.fire.is_some());
+        reload_count += usize::from(weapon.reload.is_some());
+        for name in fire.chain(reload).filter(|name| checked.insert(*name)) {
+            let clip = kit
+                .action_clips
+                .iter()
+                .find(|clip| &clip.name == name)
+                .unwrap();
+            let path = format!("{}/{name}.vnmclip", source_folder.unwrap());
+            let original = read(&path);
+            assert_eq!(clip.frames, original.frames.len(), "{path}");
+            assert_eq!(
+                clip.duration.to_bits(),
+                original.duration.to_bits(),
+                "{path}"
+            );
+            assert_eq!(clip.additive, original.additive, "{path}");
+            assert_ne!(
+                original.frames[0],
+                original.frames[original.frames.len() - 2],
+                "{path}"
+            );
+            for (index, pose) in original.frames.iter().enumerate() {
+                assert_eq!(&view.frame(clip.pose, index), pose, "{path} frame {index}");
+            }
+        }
+    }
+    assert_eq!(checked.len(), kit.action_clips.len());
+    assert!(
+        fire_count >= 35 && reload_count >= 34,
+        "{fire_count} fires / {reload_count} reloads"
+    );
+    println!(
+        "{fire_count} weapons fire, {reload_count} reload, {} clips match installed frames",
+        checked.len()
+    );
+
     let mut worst = (0.0_f32, 0.0_f32);
-    for (name, clips) in package_deltas(&package) {
+    for (name, clips) in deltas {
         let delta = view.delta(&name);
         let [stand_twin, crouch_twin] = clips.twins().map(|twin| read(&twin));
         for (stance, own, twin) in [

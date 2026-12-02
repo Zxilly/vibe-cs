@@ -6,7 +6,7 @@ import {
 } from './assetContainer';
 
 /*
- * The two player asset kinds of `crates/source-assets/src/player_assets/format.rs`: the kit (`VPKT` v1) and a skinned
+ * The two player asset kinds of `crates/source-assets/src/player_assets/format.rs`: the kit (`VPKT` v2) and a skinned
  * model (`VSKM` v3), an agent or a weapon. Every array is a typed view straight on the received buffer.
  *
  * Positions are Source units with Z up; a model stands with its feet at the origin and faces +X. A quaternion is
@@ -72,6 +72,16 @@ export interface PlayerDelta {
   readonly crouch: PlayerPose;
 }
 
+/** Native one-shot weapon motion on the world-model skeleton. */
+export interface WeaponActionClip {
+  readonly name: string;
+  readonly frames: number;
+  readonly duration: number;
+  readonly fps: number;
+  readonly additive: boolean;
+  readonly pose: PlayerPose;
+}
+
 export interface PlayerWeapon {
   readonly item: number;
   /** Such as `weapon_ak47`. */
@@ -79,6 +89,8 @@ export interface PlayerWeapon {
   readonly poseClass: PoseClass;
   /** A key of `PlayerKit.deltas`. */
   readonly delta: string | null;
+  readonly fire: string | null;
+  readonly reload: { readonly stand: string; readonly crouch: string } | null;
   /** The model the weapon artifact is built from. */
   readonly model: string;
 }
@@ -88,6 +100,7 @@ export interface PlayerKit {
   readonly skeleton: PlayerSkeleton;
   /** Each class has at least `idle` and `idleCrouch`. */
   readonly clips: readonly PlayerClip[];
+  readonly actionClips: readonly WeaponActionClip[];
   readonly deltas: ReadonlyMap<string, PlayerDelta>;
   /** By item definition index. */
   readonly weapons: ReadonlyMap<number, PlayerWeapon>;
@@ -150,7 +163,7 @@ export interface SkinnedModel {
   readonly attach: readonly number[] | null;
 }
 
-const KIT_VERSION = 1;
+const KIT_VERSION = 2;
 const MODEL_VERSION = 3;
 /** Joints are bytes. */
 const MAX_BONES = 256;
@@ -219,6 +232,18 @@ function decodeKit(buffer: ArrayBuffer): PlayerKit {
     };
   });
 
+  const actionClips = list(manifest['actionClips']).map((value): WeaponActionClip => {
+    const source = object(value);
+    const frames = count(source['frames']);
+    const duration = nonNegative(source['duration']);
+    const fps = nonNegative(source['fps']);
+    check(frames > 1 && duration > 0 && fps > 0);
+    return { name: text(source['name']), frames, duration, fps, additive: flag(source['additive']),
+      pose: pose(container, source['pose'], frames, bones) };
+  });
+  const actions = new Map(actionClips.map((clip) => [clip.name, clip]));
+  check(actions.size === actionClips.length);
+
   const deltas = new Map<string, PlayerDelta>();
   for (const value of list(manifest['deltas'])) {
     const source = object(value);
@@ -236,12 +261,21 @@ function decodeKit(buffer: ArrayBuffer): PlayerKit {
       name: text(source['name']),
       poseClass: member(CLASSES, source['poseClass']),
       delta: optional(source['delta'], text),
+      fire: optional(source['fire'], text),
+      reload: optional(source['reload'], (value) => {
+        const reload = object(value);
+        return { stand: text(reload['stand']), crouch: text(reload['crouch']) };
+      }),
       model: text(source['model']),
     };
     check((weapon.delta === null || deltas.has(weapon.delta)) && posed(weapon.poseClass, 'idle') && posed(weapon.poseClass, 'idleCrouch'));
+    check((weapon.fire === null || actions.get(weapon.fire)?.additive === true)
+      && (weapon.reload === null || (
+        actions.get(weapon.reload.stand)?.additive === false && actions.get(weapon.reload.crouch)?.additive === false
+      )));
     weapons.set(weapon.item, weapon);
   }
-  return { skeleton: kitSkeleton, clips, deltas, weapons };
+  return { skeleton: kitSkeleton, clips, actionClips, deltas, weapons };
 }
 
 function decodeModel(buffer: ArrayBuffer, kind: 'agent' | 'weapon'): SkinnedModel {

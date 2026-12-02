@@ -58,7 +58,11 @@ describe('the player kit', () => {
     expect([...kit.deltas.keys()]).toEqual(['ak']);
     expect(kit.deltas.get('ak')!.crouch.translations).toHaveLength(15);
     expect(kit.weapons.get(7)).toEqual({ item: 7, name: 'weapon_ak47', poseClass: 'rifle', delta: 'ak',
+      fire: 'shoot_ak', reload: { stand: 'reload_ak', crouch: 'reload_crouch_ak' },
       model: 'weapons/models/ak47/weapon_rif_ak47.vmdl' });
+    const fire = kit.actionClips.find((clip) => clip.name === 'shoot_ak')!;
+    expect(fire).toMatchObject({ frames: 2, duration: 0.25, fps: 4, additive: true });
+    expect(fire.pose.rotations.buffer).toBe(buffer);
     expect(kit.weapons.get(1)).toMatchObject({ poseClass: 'pistol', delta: null });
   });
 
@@ -70,6 +74,9 @@ describe('the player kit', () => {
     ['a negative duration', (kit) => { kit.clips[6].duration = -1; }],
     ['an unknown class', (kit) => { kit.clips[0].class = 'smg'; }],
     ['a delta twice', (kit) => { kit.deltas.push(kit.deltas[0]); }],
+    ['an unknown action clip', (kit) => { kit.weapons[0].fire = 'missing'; }],
+    ['a full pose referenced as recoil', (kit) => { kit.weapons[0].fire = 'reload_ak'; }],
+    ['an additive pose referenced as a reload', (kit) => { kit.weapons[0].reload.stand = 'shoot_ak'; }],
     ['an unknown delta', (kit) => { kit.weapons[0].delta = 'm4'; }],
     ['an item past u16', (kit) => { kit.weapons[0].item = 65_536; }],
     ['a parent after its bone', (kit) => { kit.skeleton.parents[1] = 3; }],
@@ -90,7 +97,7 @@ describe('the player kit', () => {
     for (let length = 0; length < whole.byteLength; length += 97) expect(() => readPlayerKit(whole.slice(0, length))).toThrow();
     expect(() => readPlayerKit(agentBytes())).toThrow();
     const newer = whole.slice(0);
-    new DataView(newer).setUint32(4, 2, true);
+    new DataView(newer).setUint32(4, 3, true);
     expect(() => readPlayerKit(newer)).toThrow();
   });
 });

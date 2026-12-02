@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use super::{
     format::{
         Alpha, Direction, KIT, Kit, MODEL, Material, Metal, Motion as Stance, Pose, PoseClass,
-        SkinnedModel, Weapon, parse_kit, parse_model,
+        Reload, SkinnedModel, Weapon, parse_kit, parse_model,
     },
     kit::{self, ClassClip, KitInput},
     nm,
@@ -300,16 +300,47 @@ fn synthetic_kit() -> Vec<u8> {
     stand[4].translation = [1.0, 0.0, 0.5];
     let mut crouch = stand.clone();
     crouch[4].rotation = TURN;
+    let fire = nm::Clip {
+        skeleton: kit::SKELETON.to_owned(),
+        duration: 0.25,
+        additive: true,
+        frames: vec![
+            vec![
+                Motion {
+                    scale: 0.0,
+                    ..Motion::IDENTITY
+                };
+                5
+            ],
+            stand.clone(),
+        ],
+    };
+    let actions = [
+        ("shoot_ak".to_owned(), fire),
+        ("reload_ak".to_owned(), synthetic_clip(&skeleton, 4, 0.0)),
+        (
+            "reload_crouch_ak".to_owned(),
+            synthetic_clip(&skeleton, 4, 12.0),
+        ),
+    ]
+    .into_iter()
+    .collect();
     kit::encode(KitInput {
         skeleton,
         clips,
         deltas: vec![("ak".to_owned(), [stand, crouch])],
+        actions,
         weapons: vec![
             Weapon {
                 item: 7,
                 name: "weapon_ak47".to_owned(),
                 pose_class: PoseClass::Rifle,
                 delta: Some("ak".to_owned()),
+                fire: Some("shoot_ak".to_owned()),
+                reload: Some(Reload {
+                    stand: "reload_ak".to_owned(),
+                    crouch: "reload_crouch_ak".to_owned(),
+                }),
                 model: "weapons/models/ak47/weapon_rif_ak47.vmdl".to_owned(),
             },
             Weapon {
@@ -317,6 +348,8 @@ fn synthetic_kit() -> Vec<u8> {
                 name: "weapon_deagle".to_owned(),
                 pose_class: PoseClass::Pistol,
                 delta: None,
+                fire: None,
+                reload: None,
                 model: "weapons/models/deagle/weapon_pist_deagle.vmdl".to_owned(),
             },
         ],
@@ -647,4 +680,22 @@ fn reproduces_the_player_fixtures() {
         }
         assert_eq!(bytes, std::fs::read(&path).expect("fixture"), "{name}");
     }
+}
+
+#[test]
+fn rejects_invalid_action_clip_references_and_views() {
+    let bytes = synthetic_kit();
+    let (mut kit, binary) = parse_kit(&bytes).expect("valid kit");
+    let seal = |kit: &Kit| KIT.seal(kit, binary.to_vec(), KIT.limit).expect("kit");
+    let fire = kit.weapons[0].fire.clone();
+    kit.weapons[0].fire = Some("missing".to_owned());
+    assert!(parse_kit(&seal(&kit)).is_err());
+    kit.weapons[0].fire = fire;
+    let reload = kit.weapons[0].reload.as_mut().unwrap();
+    let stand = reload.stand.clone();
+    reload.stand = "shoot_ak".to_owned();
+    assert!(parse_kit(&seal(&kit)).is_err());
+    kit.weapons[0].reload.as_mut().unwrap().stand = stand;
+    kit.action_clips[0].frames = usize::MAX;
+    assert!(parse_kit(&seal(&kit)).is_err());
 }

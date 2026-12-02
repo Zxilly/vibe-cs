@@ -1,11 +1,14 @@
 //! The player kit: the animation skeleton, the class clips, the weapon deltas
 //! and the weapon table, encoded as [`format::KIT`](super::format::KIT).
+use std::collections::{BTreeMap, btree_map::Entry};
+
 use super::{
     Source,
     format::{
-        Clip, Delta, Direction, KIT, Kit, Motion as Stance, Pose, PoseClass, Skeleton, Weapon,
+        ActionClip, Clip, Delta, Direction, KIT, Kit, Motion as Stance, Pose, PoseClass, Reload,
+        Skeleton, Weapon,
     },
-    items::{WORLD, package_deltas, weapon_table},
+    items::{DeltaClips, WORLD, package_deltas, weapon_table},
     nm,
 };
 use crate::{
@@ -189,12 +192,72 @@ pub(super) fn class_clips(source: &Source) -> Result<Vec<ClassClip>> {
     Ok(clips)
 }
 
+/// Read the standard character actions from the same folders as weapon grips.
+/// The worldmodel graph references the fire names, and its gun variants and
+/// CZ75 subgraph reference the stand and crouch reload names.
+fn weapon_actions(
+    source: &Source,
+    weapons: &mut [Weapon],
+    deltas: &BTreeMap<String, DeltaClips>,
+) -> Result<BTreeMap<String, nm::Clip>> {
+    let mut actions = BTreeMap::new();
+    let mut read = |folder: &str, name: String, additive: bool| -> Result<Option<String>> {
+        let path = format!("{folder}/{name}.vnmclip");
+        if source.package.entry(&format!("{path}_c"))?.is_none() {
+            return Ok(None);
+        }
+        if let Entry::Vacant(entry) = actions.entry(name.clone()) {
+            let clip = nm::Clip::read(&source.read(&path)?)
+                .map_err(|error| KIT.invalid(format!("{path}: {error}")))?;
+            if clip.additive != additive {
+                return Err(KIT.invalid(format!("{path}: unexpected animation type")));
+            }
+            entry.insert(clip);
+        }
+        Ok(Some(name))
+    };
+
+    for weapon in weapons {
+        let Some(name) = weapon.delta.as_deref() else {
+            continue;
+        };
+        let Some((folder, _)) = deltas[name].stand.rsplit_once('/') else {
+            continue;
+        };
+        if !folder.starts_with("animation/anims/world/rifle/")
+            && !folder.starts_with("animation/anims/world/pistol/")
+        {
+            continue;
+        }
+        let fire = match name {
+            "cz75a" => "shoot_cz75".to_owned(),
+            "elite" => "shoot_right1_elite".to_owned(),
+            _ => format!("shoot_{name}"),
+        };
+        weapon.fire = read(folder, fire, true)?;
+
+        let crouch = if name == "mac10" {
+            "reload__crouch_mac10".to_owned()
+        } else {
+            format!("reload_crouch_{name}")
+        };
+        let stand = read(folder, format!("reload_{name}"), false)?;
+        weapon.reload = match (stand, read(folder, crouch, false)?) {
+            (Some(stand), Some(crouch)) => Some(Reload { stand, crouch }),
+            (None, None) => None,
+            _ => return Err(KIT.invalid(format!("{folder}: incomplete reload pair"))),
+        };
+    }
+    Ok(actions)
+}
+
 /// What a kit holds, decoded.
 pub(super) struct KitInput {
     pub(super) skeleton: nm::Skeleton,
     pub(super) clips: Vec<ClassClip>,
     /// Name, then the standing and the crouched frame.
     pub(super) deltas: Vec<(String, [Vec<Motion>; 2])>,
+    pub(super) actions: BTreeMap<String, nm::Clip>,
     pub(super) weapons: Vec<Weapon>,
 }
 
@@ -203,7 +266,8 @@ pub(super) fn build(source: &Source) -> Result<Vec<u8>> {
     let skeleton = nm::Skeleton::read(&source.read(SKELETON)?)?;
     let bones = skeleton.names.len();
     let delta_clips = package_deltas(source.package);
-    let weapons = weapon_table(&*source.schema()?, &delta_clips);
+    let mut weapons = weapon_table(&*source.schema()?, &delta_clips);
+    let actions = weapon_actions(source, &mut weapons, &delta_clips)?;
     let deltas = delta_clips
         .iter()
         .map(|(name, clips)| {
@@ -222,6 +286,7 @@ pub(super) fn build(source: &Source) -> Result<Vec<u8>> {
         clips: class_clips(source)?,
         skeleton,
         deltas,
+        actions,
         weapons,
     })
 }
@@ -231,6 +296,7 @@ pub(super) fn encode(input: KitInput) -> Result<Vec<u8>> {
         skeleton,
         clips: class_clips,
         deltas: delta_frames,
+        actions,
         weapons,
     } = input;
     let bones = skeleton.names.len();
@@ -287,10 +353,35 @@ pub(super) fn encode(input: KitInput) -> Result<Vec<u8>> {
             crouch: write_pose(&mut section, &[crouch])?,
         });
     }
+    let action_clips = actions
+        .into_iter()
+        .map(|(name, clip)| {
+            let frames = clip.frames.len();
+            if clip.skeleton != SKELETON
+                || frames < 2
+                || !clip.duration.is_finite()
+                || clip.duration <= 0.0
+                || clip.frames.iter().any(|frame| frame.len() != bones)
+            {
+                return Err(KIT.invalid(format!("{name} does not animate the world skeleton")));
+            }
+            #[allow(clippy::cast_precision_loss, reason = "a frame count")]
+            let fps = (frames - 1) as f32 / clip.duration;
+            Ok(ActionClip {
+                name,
+                frames,
+                duration: clip.duration,
+                fps,
+                additive: clip.additive,
+                pose: write_pose(&mut section, &clip.frames)?,
+            })
+        })
+        .collect::<Result<_>>()?;
     let manifest = Kit {
         skeleton: manifest_skeleton,
         clips,
         deltas,
+        action_clips,
         weapons,
     };
     KIT.seal(&manifest, section.bytes, KIT.limit)

@@ -160,6 +160,44 @@ describe('replay presentation interpolation', () => {
     const dead = structuredClone(crouching); dead[1]!.players[0]!.alive = false;
     expect(interpolateReplayFrame(dead, 8, 64)?.players[0]?.duck).toBe(0);
   });
+  const he = { ...projectile, kind: 'he', id: 'projectile:278:721', end_tick: 12171, position: [253.65625, -367.28125, -137.6875] as [number, number, number] };
+  const blast = { ...he, id: 'effect:he:id:278:12172', phase: 'effect' as const, start_tick: 12172, end_tick: 12194,
+    position: [340.00567626953125, -351.5397644042969, -164.43661499023438] as [number, number, number] };
+  const heFrames = (effect = blast): ReplayFrameRecord[] => [
+    { tick: 12165, players: [], projectiles: [he], bomb: null },
+    { tick: 12172, players: [], projectiles: [effect], bomb: null },
+  ];
+
+  it('moves an HE flight toward the recorded detonation while switching phase exactly at impact', () => {
+    const replay = heFrames();
+    expect(interpolateReplayFrame(replay, 12165, 64)?.projectiles).toEqual([he]);
+    const midpoint = interpolateReplayFrame(replay, 12168.5, 64)?.projectiles[0];
+    expect(midpoint?.id).toBe(he.id);
+    expect(midpoint?.phase).toBe('flying');
+    expect(midpoint?.position).toEqual(he.position.map((value, index) => (value + blast.position[index]!) / 2));
+    expect(interpolateReplayFrame(replay, 12172, 64)?.projectiles).toEqual([blast]);
+    expect(interpolateReplayFrame(replay, 12195, 64)?.projectiles).toEqual([]);
+    expect(interpolateReplayFrame(replay, 12168.5, 64)?.projectiles[0]).toEqual(midpoint);
+  });
+
+  it('requires a matching HE detonation and keeps other observed projectile positions intact', () => {
+    for (const effect of [
+      { ...blast, id: 'effect:he:id:279:12172' },
+      { ...blast, kind: 'flash' },
+      { ...blast, owner_id: 'other' },
+      { ...blast, start_tick: 12171 },
+      { ...blast, active: false },
+    ]) {
+      expect(interpolateReplayFrame(heFrames(effect), 12168.5, 64)?.projectiles).toEqual([he]);
+    }
+    const reused = heFrames();
+    reused[1]!.projectiles = [{ ...he, id: 'projectile:278:722', start_tick: 12172, end_tick: 12200 }];
+    expect(interpolateReplayFrame(reused, 12168.5, 64)?.projectiles).toEqual([he]);
+    const loneFlight = heFrames().slice(0, 1);
+    expect(interpolateReplayFrame(loneFlight, 12168.5, 64)?.projectiles).toEqual([he]);
+    expect(interpolateReplayFrame(loneFlight, 12172, 64)?.projectiles).toEqual([]);
+  });
+
   it('builds projectile trails from their own identities rather than their owners', () => {
     const trails = projectileTrails(frames, 16, 64);
     expect(trails).toEqual([{ id: 'projectile:1:2', kind: 'smoke', points: [{ x: 0, y: 0, z: 32 }, { x: 16, y: 0, z: 48 }] }]);

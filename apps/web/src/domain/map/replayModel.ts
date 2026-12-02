@@ -43,6 +43,7 @@ import type {
   ReplayFrameRecord,
   ReplayPayload,
   ReplayPlayerRecord,
+  ReplayProjectileRecord,
   TimelineEvent,
 } from '../../shared/desktop/dto';
 import type { AnalysisWorkspace } from '../../shared/desktop/viewModels';
@@ -156,6 +157,19 @@ export function frameAtTick(
   return index < 0 ? null : (frames[index] ?? null);
 }
 
+/** The HE flight closes one tick before the recorded detonation of that entity. */
+function heDetonationPosition(
+  flight: ReplayProjectileRecord, nextTick: number, next: ReadonlyMap<string, ReplayProjectileRecord>,
+): ReplayProjectileRecord['position'] | undefined {
+  if (flight.kind !== 'he' || flight.end_tick + 1 !== nextTick || flight.owner_id === null) return undefined;
+  const entity = /^projectile:(\d+):\d+$/.exec(flight.id)?.[1];
+  if (entity === undefined) return undefined;
+  const effect = next.get(`effect:he:id:${entity}:${nextTick}`);
+  if (effect?.phase === 'effect' && effect.kind === 'he' && effect.active
+    && effect.start_tick === nextTick && effect.owner_id === flight.owner_id) return effect.position;
+  return undefined;
+}
+
 /** Presentation-only interpolation of position, view angles and crouch amount;
  * discrete health/life/input/look and inferno flames remain at the preceding
  * observed sample. Do not interpolate respawns or teleport gaps. */
@@ -190,9 +204,11 @@ export function interpolateReplayFrame(frames: readonly ReplayFrameRecord[], tic
       };
     }),
     projectiles: projectiles.map((projectile) => {
+      if (projectile.phase !== 'flying') return projectile;
       const following = nextProjectiles.get(projectile.id);
-      return following !== undefined && projectile.phase === 'flying'
-        ? { ...projectile, position: point(projectile.position, following.position) } : projectile;
+      const destination = following?.phase === 'flying' ? following.position
+        : heDetonationPosition(projectile, next.tick, nextProjectiles);
+      return destination === undefined ? projectile : { ...projectile, position: point(projectile.position, destination) };
     }),
   };
 }

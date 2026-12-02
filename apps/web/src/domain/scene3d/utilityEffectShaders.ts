@@ -179,6 +179,15 @@ void main() {
     float body = 1.0 - abs(x) / max(width, 1e-3);
     float heat = clamp(body * 1.3 - height * 0.6 + (fine - 0.5) * (0.4 + 0.9 * height), 0.0, 1.3);
     colour = flameRamp(heat);
+    // Cool the broken fringe at the base while preserving its linear luminance.
+    float coolHeat = smoothstep(0.045, 0.14, heat) * (1.0 - smoothstep(0.26, 0.54, heat));
+    float coolHeight = 1.0 - smoothstep(0.16, 0.45, height);
+    float coolSide = smoothstep(0.28, 0.62, abs(x));
+    float mottling = smoothstep(0.22, 0.50, 0.65 * fine + 0.35 * coarse);
+    vec3 violet = mix(vec3(0.035, 0.009, 0.32), vec3(0.35, 0.022, 0.25), smoothstep(0.085, 0.30, heat));
+    const vec3 lumaWeights = vec3(0.2126, 0.7152, 0.0722);
+    violet *= dot(lumaWeights, colour) / dot(lumaWeights, violet);
+    colour = mix(colour, violet, 0.65 * coolHeat * coolHeight * coolSide * mottling);
     strength = smoothstep(0.02, 0.3, heat) * smoothstep(0.0, 0.12, height);
   } else if (kind < 1.5) {
     float r2 = dot(vCorner, vCorner);

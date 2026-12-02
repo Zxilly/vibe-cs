@@ -13,6 +13,7 @@ mod replay_projectiles;
 mod replay_snapshots;
 mod replay_weapon_fire;
 mod round_replay;
+mod smoke_density;
 mod smoke_voxels;
 mod validation;
 pub mod worker_protocol;

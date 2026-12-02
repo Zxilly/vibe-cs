@@ -224,8 +224,8 @@ describe('effect objects', () => {
     const version = atlas.version;
     expect(smokeShadowCount.value).toBe(2);
     expect(pixels[0]).toBe(0);
-    // Two stacked 20-unit voxels give a column of 40/640 of the source grid.
-    expect([...pixels.slice(centrePixel, centrePixel + 3)]).toEqual([16, 0, 16]);
+    // Interpolation extends the two-cell column into its low-density edges.
+    expect([...pixels.slice(centrePixel, centrePixel + 3)]).toEqual([18, 0, 18]);
 
     const oldRect = smokeShadowRects.value[5]!;
     const later: ReplayProjectileRecord = { ...other, position: [140, 200, 30] };
@@ -245,16 +245,15 @@ describe('effect objects', () => {
     expect(smokeShadowAtlas.value).toBeNull();
   });
 
-  it('integrates the fractional distance through a voxel at an oblique sun angle', () => {
+  it('integrates filtered density at an oblique sun angle', () => {
     const effects = new UtilityEffects(() => new Object3D());
     effects.setLighting({ ...lighting, sunDirection: [1, 0, 1] });
     const centre = 16 + 16 * 32 + 16 * 1_024;
     effects.update([record({ smoke_voxels: [[centre, 1, 255]] })], at(4), RATE);
     const { data, width } = effects.smokeShadows.smokeShadowAtlas.value!.image;
     const pixel = 4 * (width / 2 + width * (width / 4));
-    // At a quarter of the projected height, the ray traverses half the diagonal.
-    // The entry and exit are one quarter and three quarters of the depth span.
-    expect([...(data as Uint8Array).slice(pixel, pixel + 3)]).toEqual([6, 1, 4]);
+    // The off-centre ray crosses a smaller optical depth inside the filtered bounds.
+    expect([...(data as Uint8Array).slice(pixel, pixel + 3)]).toEqual([5, 1, 3]);
     effects.dispose();
   });
 
@@ -270,8 +269,8 @@ describe('effect objects', () => {
     const { data, width } = effects.smokeShadows.smokeShadowAtlas.value!.image;
     const middle = Math.floor(width / 2);
     const pixel = 4 * (middle + middle * width);
-    // Full density over one cell plus 32/255 over the next.
-    expect([...(data as Uint8Array).slice(pixel, pixel + 3)]).toEqual([9, 0, 9]);
+    // The low-density voxel contributes through the same optical filter.
+    expect([...(data as Uint8Array).slice(pixel, pixel + 3)]).toEqual([13, 0, 13]);
     effects.dispose();
   });
 

@@ -124,7 +124,7 @@ fn apply_projectile_lifecycles(
                         .unwrap_or_default(),
                     _ => Vec::new(),
                 },
-                smoke_voxels: smoke.map(|volume| volume.occupied.clone()),
+                smoke_voxels: smoke.and_then(|volume| volume.occupied.clone()),
                 smoke_color: smoke_entity
                     .and_then(|entity| smoke_evidence.colors.get(&(tick, entity)))
                     .copied(),
@@ -141,7 +141,7 @@ fn apply_projectile_lifecycles(
 }
 
 /// Round ranges and interrupted demos can omit the expiry event. A live
-/// projectile with decoded occupancy is enough evidence for those samples.
+/// projectile with recorded smoke journal data identifies those samples.
 fn retain_network_smoke(intervals: &mut Vec<EffectInterval>, volumes: &SmokeVolumes) {
     for (&entity, samples) in volumes {
         let mut groups: Vec<(&u64, &crate::replay_projectiles::SmokeVolume, u64)> = Vec::new();
@@ -913,6 +913,49 @@ mod tests {
         assert_eq!(frames[0].projectiles[0].smoke_color, Some([180, 129, 50]));
         assert!(frames[0].projectiles[0].smoke_voxels.is_none());
         assert!(frames[1].projectiles[0].smoke_color.is_none());
+    }
+
+    #[test]
+    fn unavailable_smoke_does_not_reuse_the_previous_density() {
+        use crate::replay_projectiles::SmokeVolume;
+
+        let mut start = named_grenade("smokegrenade_detonate", 16, [0.0; 3]);
+        let mut end = named_grenade("smokegrenade_expired", 32, [0.0; 3]);
+        start.detail = json!({"entityid": 42});
+        end.detail = start.detail.clone();
+        let mut frames = [16, 20, 24, 28].map(|tick| ReplayFrame {
+            weapon_fires: Vec::new(),
+            tick,
+            players: Vec::new(),
+            projectiles: Vec::new(),
+            bomb: None,
+        });
+        let observed = |tick, occupied| SmokeVolume {
+            origin: [0.0; 3],
+            occupied,
+            serial: 4,
+            owner: None,
+            observed_until: tick,
+        };
+        let smoke = SmokeEvidence {
+            volumes: HashMap::from([(
+                42,
+                [
+                    (16, observed(16, Some([(1, 2, 255)].into()))),
+                    (20, observed(20, None)),
+                    (24, observed(28, Some([].into()))),
+                ]
+                .into_iter()
+                .collect(),
+            )]),
+            ..SmokeEvidence::default()
+        };
+        apply_replay_state(&mut frames, &[start, end], &InfernoFlames::new(), &smoke).unwrap();
+        let densities = frames.map(|frame| frame.projectiles[0].smoke_voxels.clone());
+        assert_eq!(densities[0].as_deref(), Some([(1, 2, 255)].as_slice()));
+        assert!(densities[1].is_none());
+        assert_eq!(densities[2].as_deref(), Some([].as_slice()));
+        assert_eq!(densities[2], densities[3]);
     }
 
     #[test]

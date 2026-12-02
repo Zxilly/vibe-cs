@@ -23,7 +23,7 @@ ties choose the earlier packet and duplicates collapse. Larger holes fail explic
 Round sampling extends through the same capturable tail used by recording:
 the next RoundStart minus one tick, or the verified Demo end for the final round.
 The statistical RoundEnd often occurs at the winning kill and must not truncate
-preview handles or post-kill footage. The cache key generation is `replay-cache-v12`
+preview handles or post-kill footage. The cache key generation is `replay-cache-v13`
 for the denser samples, detailed equipment, motion state and recorded smoke.
 
 Whole-match and selected-round extraction share the player snapshot reader,
@@ -32,13 +32,23 @@ parser's projectile collection does not also collect player rows. Flying identit
 contains both entity slot and wire serial, so slot reuse cannot join two flights.
 Effect events provide smoke/fire lifetimes and bomb state. The projectile pass
 also records the detonation origin and reconstructs the networked 32³ smoke
-grid from its journal. The seeds and the next six layers carry full density.
-The seventh layer has density 32 out of 255 where the journal records an open
-cell reachable from a seed. A matched entity in the active effect phase supplies
-optional raw RGB from `m_vSmokeColor`, independently of voxel occupancy. The
-observed lifetime is sufficient when the expiry
-event falls outside the replay range. Flights use the projectile's recorded
-incendiary flag.
+grid from its journal. The solver applies every sequence, including heartbeats
+and stop-seeding updates, in order. Round sampling contract 10 and whole-match
+sampling publish densities on the same journal sequence boundaries. They update
+on seed and collision-mask changes, on the transition to decay, and at fixed
+sequence intervals between those events. The replay stores quantized positive
+densities so small residual cells retain their spatial support. The renderer
+uses the same density grid for camera extinction and sun projection. Shadow
+baking integrates the square root of trilinearly filtered density along the
+light direction.
+
+A matched entity in the active effect phase supplies optional raw RGB from
+`m_vSmokeColor`, independently of voxel density. The observed lifetime is
+sufficient when the expiry event falls outside the replay range. Flights use
+the projectile's recorded incendiary flag.
+
+The density solver is adapted from the pinned MPL-2.0 cs2parser implementation.
+The desktop bundle includes the MPL notice. [Solver source and attribution](../crates/demo/src/smoke_density.rs) · [MPL-2.0 text](../crates/demo/licenses/MPL-2.0.txt)
 
 The snapshot reader also records, per sample, the game side (`team_num` 2/3), the
 agent item definition (`m_nPawnCharacterDefIndex`, null for 0/65535), the crouch
@@ -145,13 +155,15 @@ For an isolated JSON and MessagePack comparison on the same replay artifact,
 run `cargo test --release -p vibe-cs-demo-worker compare_real_replay_worker_encodings -- --ignored --nocapture`
 with `VIBE_WORKER_BENCH_REPLAY` set to the output of `replay_probe`.
 
-The runtime cache key includes the `replay-cache-v12` salt and source/analysis identity.
+The runtime cache key includes the `replay-cache-v13` salt and source/analysis identity.
 The disk cache streams bounded MessagePack and retains the 512 MiB total eviction budget.
 The worker and disk cache share the same typed `frames` representation. It has
 `smoke_shapes` and `inventories` tables plus a `samples` array. Smoke effects
 and players reference the corresponding zero-based table entries when that
 information is available. An empty density table entry preserves a known
-empty grid. An absent reference represents unavailable data.
+empty grid. An absent reference represents unavailable data. An invalid or
+unsupported journal leaves the density unavailable until a complete valid
+snapshot reconstructs it from sequence zero.
 
 Replay and highlight preview share one presentation interpolation function:
 linear XYZ and crouch amount, shortest-path angles, preceding-sample discrete state

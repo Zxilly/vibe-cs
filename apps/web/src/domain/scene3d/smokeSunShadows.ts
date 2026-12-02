@@ -6,7 +6,8 @@ import type { SmokeVolume } from './smokeVolume';
 
 const TILE_EDGE = 48;
 const MAX_CASTERS = 16;
-const CELL_BOUNDARY_EPSILON = 1e-8;
+const PADDED_EDGE = SMOKE_EDGE + 2;
+const TARGET_STEP = 8 / SMOKE_CELL;
 const SHADOW_EDGE_PATH = 17 / (SMOKE_CELL * SMOKE_EDGE);
 const SHADOW_EXTINCTION = 45;
 
@@ -17,8 +18,39 @@ interface ShadowTile {
   readonly inverseSpan: Point3;
 }
 
-const clampCell = (coordinate: number) => Math.max(0, Math.min(SMOKE_EDGE - 1, Math.floor(coordinate)));
 const toByte = (value: number) => Math.round(Math.min(1, Math.max(0, value)) * 255);
+const mix = (a: number, b: number, weight: number) => a + (b - a) * weight;
+
+/** Pad the grid once per rebuild to match the GPU texture's edge clamping. */
+function writePaddedGrid(source: Readonly<Uint8Array>, padded: Uint8Array): void {
+  const clampEdge = (cell: number) => Math.max(0, Math.min(SMOKE_EDGE - 1, cell - 1));
+  for (let z = 0; z < PADDED_EDGE; z += 1) {
+    const sourceSlice = clampEdge(z) * SMOKE_EDGE ** 2;
+    for (let y = 0; y < PADDED_EDGE; y += 1) {
+      const sourceRow = sourceSlice + clampEdge(y) * SMOKE_EDGE;
+      const paddedRow = PADDED_EDGE * (y + PADDED_EDGE * z);
+      padded[paddedRow] = source[sourceRow]!;
+      for (let x = 0; x < SMOKE_EDGE; x += 1) padded[paddedRow + x + 1] = source[sourceRow + x]!;
+      padded[paddedRow + PADDED_EDGE - 1] = source[sourceRow + SMOKE_EDGE - 1]!;
+    }
+  }
+}
+
+function sampleDensity(grid: Readonly<Uint8Array>, x: number, y: number, z: number): number {
+  const sx = x + 0.5, sy = y + 0.5, sz = z + 0.5;
+  const ix = Math.floor(sx), iy = Math.floor(sy), iz = Math.floor(sz);
+  const fx = sx - ix, fy = sy - iy, fz = sz - iz;
+  const at = ix + PADDED_EDGE * (iy + PADDED_EDGE * iz);
+  const above = at + PADDED_EDGE ** 2;
+  const a = grid[at]!, b = grid[at + 1]!;
+  const c = grid[at + PADDED_EDGE]!, d = grid[at + PADDED_EDGE + 1]!;
+  const e = grid[above]!, f = grid[above + 1]!;
+  const g = grid[above + PADDED_EDGE]!, h = grid[above + PADDED_EDGE + 1]!;
+  if ((a | b | c | d | e | f | g | h) === 0) return 0;
+  const lower = mix(mix(a, b, fx), mix(c, d, fx), fy);
+  const upper = mix(mix(e, f, fx), mix(g, h, fx), fy);
+  return mix(lower, upper, fz) / 255;
+}
 
 function fitShadowBounds(runs: SmokeVoxelRuns, basis: readonly [Vector3, Vector3, Vector3]) {
   const minimum: [number, number, number] = [Infinity, Infinity, Infinity];
@@ -54,11 +86,15 @@ function fitShadowBounds(runs: SmokeVoxelRuns, basis: readonly [Vector3, Vector3
     }
   }
   basis.forEach(({ x, y, z }, i) => {
-    const reach = 0.5 * (Math.abs(x) + Math.abs(y) + Math.abs(z));
+    // Trilinear filtering reaches a full cell from each occupied texel centre.
+    const reach = Math.abs(x) + Math.abs(y) + Math.abs(z);
     minimum[i] = minimum[i]! - reach;
     maximum[i] = maximum[i]! + reach;
   });
-  return { minimum, maximum, minX, minY, minZ, maxX, maxY, maxZ };
+  return { minimum, maximum,
+    minX: Math.max(0, minX - 0.5), minY: Math.max(0, minY - 0.5), minZ: Math.max(0, minZ - 0.5),
+    maxX: Math.min(SMOKE_EDGE, maxX + 0.5), maxY: Math.min(SMOKE_EDGE, maxY + 0.5), maxZ: Math.min(SMOKE_EDGE, maxZ + 0.5),
+  };
 }
 
 function projectVoxels(
@@ -75,15 +111,10 @@ function projectVoxels(
   minimum[1] = minimum[1] - dv;
   const half = SMOKE_EDGE / 2;
   const depthEnd = startDepth + depthSpan;
-  const strideY = SMOKE_EDGE;
-  const strideZ = SMOKE_EDGE ** 2;
   const stepX = Math.sign(sun.x), stepY = Math.sign(sun.y), stepZ = Math.sign(sun.z);
   const inverseX = stepX === 0 ? 0 : 1 / sun.x;
   const inverseY = stepY === 0 ? 0 : 1 / sun.y;
   const inverseZ = stepZ === 0 ? 0 : 1 / sun.z;
-  const jumpX = stepX === 0 ? Infinity : Math.abs(inverseX);
-  const jumpY = stepY === 0 ? Infinity : Math.abs(inverseY);
-  const jumpZ = stepZ === 0 ? Infinity : Math.abs(inverseZ);
   const planeStart = layer * TILE_EDGE ** 2 * 4;
   pixels.fill(0, planeStart, planeStart + TILE_EDGE ** 2 * 4);
   for (let y = 1; y < TILE_EDGE - 1; y += 1) {
@@ -93,9 +124,9 @@ function projectVoxels(
       const originX = u.x * s + v.x * t + half;
       const originY = u.y * s + v.y * t + half;
       const originZ = u.z * s + v.z * t + half;
-      if ((stepX === 0 && (originX < minX || originX >= maxX))
-        || (stepY === 0 && (originY < minY || originY >= maxY))
-        || (stepZ === 0 && (originZ < minZ || originZ >= maxZ))) continue;
+      if ((stepX === 0 && (originX < minX || originX > maxX))
+        || (stepY === 0 && (originY < minY || originY > maxY))
+        || (stepZ === 0 && (originZ < minZ || originZ > maxZ))) continue;
       const entry = Math.max(startDepth,
         stepX === 0 ? -Infinity : ((stepX > 0 ? minX : maxX) - originX) * inverseX,
         stepY === 0 ? -Infinity : ((stepY > 0 ? minY : maxY) - originY) * inverseY,
@@ -105,33 +136,20 @@ function projectVoxels(
         stepY === 0 ? Infinity : ((stepY > 0 ? maxY : minY) - originY) * inverseY,
         stepZ === 0 ? Infinity : ((stepZ > 0 ? maxZ : minZ) - originZ) * inverseZ);
       if (exit <= entry) continue;
-      // Enter the first cell on the far side of the boundary.
-      const ix = clampCell(originX + sun.x * (entry + CELL_BOUNDARY_EPSILON));
-      const iy = clampCell(originY + sun.y * (entry + CELL_BOUNDARY_EPSILON));
-      const iz = clampCell(originZ + sun.z * (entry + CELL_BOUNDARY_EPSILON));
-      let boundX = stepX === 0 ? Infinity : (ix + Number(stepX > 0) - originX) * inverseX;
-      let boundY = stepY === 0 ? Infinity : (iy + Number(stepY > 0) - originY) * inverseY;
-      let boundZ = stepZ === 0 ? Infinity : (iz + Number(stepZ > 0) - originZ) * inverseZ;
-      let at = ix + strideY * iy + strideZ * iz;
-      let depth = entry, opticalLength = 0, first = 0, last = 0;
-      // Integrate the density over the distance inside each cell along the sun ray.
-      while (depth < exit) {
-        const boundary = Math.min(boundX, boundY, boundZ, exit);
-        const distance = boundary - depth;
-        const density = grid[at]!;
-        if (distance > CELL_BOUNDARY_EPSILON && density !== 0) {
-          if (opticalLength === 0) first = depth;
-          last = boundary;
-          opticalLength += distance * (density / 255);
-        }
-        if (boundary >= exit - CELL_BOUNDARY_EPSILON) break;
-        if (boundX === boundary) { boundX += jumpX; at += stepX; }
-        if (boundY === boundary) { boundY += jumpY; at += stepY * strideY; }
-        if (boundZ === boundary) { boundZ += jumpZ; at += stepZ * strideZ; }
-        depth = boundary;
+      const steps = Math.ceil((exit - entry) / TARGET_STEP);
+      const step = (exit - entry) / steps;
+      let densitySum = 0, first = 0, last = 0;
+      for (let sample = 0; sample < steps; sample += 1) {
+        const depth = entry + (sample + 0.5) * step;
+        const density = sampleDensity(grid, originX + sun.x * depth, originY + sun.y * depth, originZ + sun.z * depth);
+        if (density <= 0) continue;
+        if (densitySum === 0) first = depth - step / 2;
+        last = depth + step / 2;
+        // Keep thin, filtered columns visible without expanding the volume's support.
+        densitySum += Math.sqrt(density);
       }
       const pixel = planeStart + 4 * (x + TILE_EDGE * y);
-      const thickness = Math.min(1, opticalLength / SMOKE_EDGE);
+      const thickness = Math.min(1, densitySum * step / SMOKE_EDGE);
       pixels[pixel] = toByte(thickness);
       // Weight endpoints so filtered empty pixels do not pull depth forwards.
       pixels[pixel + 1] = toByte(thickness * (first - startDepth) / depthSpan);
@@ -147,6 +165,7 @@ function projectVoxels(
 
 /** Fits small light-space tiles to active clouds and reprojects only changed shapes. */
 export class SmokeSunShadows {
+  private readonly paddedGrid = new Uint8Array(PADDED_EDGE ** 3);
   private readonly tiles = Array<ShadowTile | null>(MAX_CASTERS).fill(null);
   private readonly u = new Vector3();
   private readonly v = new Vector3();
@@ -196,7 +215,8 @@ export class SmokeSunShadows {
       const atlas = uniforms.smokeShadowAtlas.value ??= this.createAtlas();
       let tile = this.tiles[layer];
       if (tile?.runs !== runs) {
-        tile = projectVoxels(id, runs, volume.voxelCells, this.basis, atlas.image.data as Uint8Array, layer);
+        writePaddedGrid(volume.voxelCells, this.paddedGrid);
+        tile = projectVoxels(id, runs, this.paddedGrid, this.basis, atlas.image.data as Uint8Array, layer);
         this.tiles[layer] = tile;
         atlas.addLayerUpdate(layer);
         changed = true;

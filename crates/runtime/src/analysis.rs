@@ -1637,14 +1637,17 @@ mod tests {
         assert!(players.contains("m0NESY"));
         assert!(positioned_events > 0);
         assert!(round_frames.len() > positioned_events);
-        assert!(generated.frames.iter().any(|frame| {
-            frame.projectiles.iter().any(|effect| {
-                effect
-                    .smoke_voxels
-                    .as_ref()
-                    .is_some_and(|runs| runs.iter().any(|&(_, _, density)| density == 32))
-            })
-        }));
+        let smoke_densities: std::collections::BTreeSet<_> = generated
+            .frames
+            .iter()
+            .flat_map(|frame| &frame.projectiles)
+            .filter_map(|effect| effect.smoke_voxels.as_deref())
+            .flatten()
+            .map(|&(_, _, density)| density)
+            .collect();
+        assert!(smoke_densities.len() >= 8);
+        assert!(smoke_densities.contains(&1));
+        assert!(smoke_densities.contains(&255));
         assert!(generated.frames.iter().any(|frame| {
             frame.players.iter().any(|player| {
                 player.inventory.as_ref().is_some_and(|inventory| {

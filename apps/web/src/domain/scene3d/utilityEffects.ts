@@ -161,16 +161,28 @@ const WHITE_TINT = smokeTint(undefined);
 const HE_FLARE_TINT: Point3 = [0.991102, 0.341914, 0.111932]; // [254,158,94] sRGB
 const HE_LENS_TINT: Point3 = [1, 0.502886, 0.323143]; // [255,188,154] sRGB
 
-function heLens(record: ReplayProjectileRecord, age: number): Glow | null {
-  if (age >= 0.1) return null;
+function heLens(record: ReplayProjectileRecord, age: number, exposed: number): Glow | null {
+  const brief = (1 - exposed) * 1.15 * (1 - smoothstep(0.075, 0.1, age));
+  const flash = exposed * 2 * (1 - smoothstep(0.032, 0.067, age));
+  const ignition = smoothstep(0.038, 0.076, age);
+  const glow = exposed * 0.25 * ignition * (1 - smoothstep(0.16, 0.22, age));
+  if (brief + flash + glow <= 0) return null;
   const [x, y, z] = record.position;
+  const white = brief + flash;
+  const scatter = 0.04 * smoothstep(0.085, 0.145, age);
+  const earlyGlow = 1 - smoothstep(0.083, 0.122, age);
+  const spread = 0.25 * ignition * (1 - smoothstep(0.085, 0.13, age));
+  const width = 800 * lerp(1, 2.45, exposed);
+  const height = 480 * lerp(2.3, 1.68 + spread, exposed);
   return {
-    position: [x, y, z + 10], width: 800, height: 480, kind: 'heLens',
-    intensity: 0.75 * (1 - smoothstep(0.075, 0.1, age)), seed: 0, time: age, cover: 0, color: HE_LENS_TINT,
+    position: [x, y, z + 10], width, height, kind: 'heLens',
+    intensity: 0.75, seed: exposed, time: age, cover: 0,
+    color: [white + glow, HE_LENS_TINT[1] * white + (0.18 + scatter - 0.025 * earlyGlow) * glow,
+      HE_LENS_TINT[2] * white + (0.014 + scatter - 0.005 * earlyGlow) * glow],
   };
 }
 
-function heFlare(record: ReplayProjectileRecord, age: number, smokeCover: number): Glow | null {
+function heFlare(record: ReplayProjectileRecord, age: number, smokeCover: number, exposed: number): Glow | null {
   const duration = lerp(0.25, 0.1875, smokeCover);
   if (age >= duration) return null;
   const t = age / duration;
@@ -179,10 +191,13 @@ function heFlare(record: ReplayProjectileRecord, age: number, smokeCover: number
   const radius = 2 + random();
   const biased = t / ((1 / 0.55 - 2) * (1 - t) + 1);
   const fadeStart = lerp(0.5, 0, smokeCover);
+  const flash = 1 - 0.95 * exposed * smoothstep(0.034, 0.085, age);
+  const afterglow = 0.24 * exposed * smoothstep(0.09, 0.14, age);
+  const flashGain = 1 + 0.15 * exposed * (1 - smoothstep(0.035, 0.08, age));
   return {
     position: record.position, width: radius * lerp(10, 15, biased) * (6 - 3 * smoothstep(0.02, 0.15, age)), height: 0,
-    kind: 'heFlare', intensity: 1 - clamp01((t - fadeStart) / (1 - fadeStart)), seed: angle, time: age,
-    cover: 1, color: HE_FLARE_TINT,
+    kind: 'heFlare', intensity: (flash + afterglow) * (1 - clamp01((t - fadeStart) / (1 - fadeStart))), seed: angle, time: age,
+    cover: 1, color: [HE_FLARE_TINT[0] * flashGain, HE_FLARE_TINT[1] * flashGain, HE_FLARE_TINT[2] * flashGain],
   };
 }
 
@@ -193,24 +208,27 @@ export function explosionGlows(
   if (atlas === undefined || tick < record.start_tick || tick >= record.end_tick) return [];
   const { age, life } = ageOf(record, tick, tickRate);
   const fade = 1 - smoothstep(Math.min(0.27, life * 0.8), life, age);
-  const glows = heFireball(record, age, smokeCover, fade, atlas);
-  const flash = heFlare(record, age, smokeCover);
+  const exposed = 1 - smoothstep(0.1, 0.7, smokeCover);
+  const glows = heFireball(record, age, smokeCover, exposed, fade, atlas);
+  const flash = heFlare(record, age, smokeCover, exposed);
   if (flash !== null) glows.push(flash);
-  const lens = heLens(record, age);
+  const lens = heLens(record, age, exposed);
   if (lens !== null) glows.push(lens);
   return glows;
 }
 
 const CORE_BIRTHS = [0, 0.05, 0.1] as const;
 
-function heFireball(record: ReplayProjectileRecord, age: number, cover: number, fade: number, atlas: UtilitySpriteAtlas): Glow[] {
+function heFireball(record: ReplayProjectileRecord, age: number, cover: number, exposed: number, fade: number, atlas: UtilitySpriteAtlas): Glow[] {
   const glows: Glow[] = [];
   const random = generator(seedOf(record.id + ':fireball'));
   const [x, y, z] = record.position;
   const ringStart = random() * TAU;
+  const rise = exposed * smoothstep(0.16, 0.245, age);
+  const sheetRate = 1 + 0.5 * exposed + 1.3 * rise;
   for (let index = 0; index < CORE_BIRTHS.length + 3; index += 1) {
     const ground = index >= CORE_BIRTHS.length;
-    const delay = ground ? 0 : CORE_BIRTHS[index]!;
+    const delay = ground ? 0 : CORE_BIRTHS[index]! * (1 - 0.28 * exposed);
     const elapsed = age - delay;
     const life = lerp(1, 0.5, cover) * (ground ? lerp(1.5, 6, random()) : lerp(1, 2, random()));
     const radius = ground ? lerp(75, 125, random()) * lerp(1, 0.8, cover) : lerp(90, 180, random());
@@ -220,17 +238,18 @@ function heFireball(record: ReplayProjectileRecord, age: number, cover: number, 
     const sequence = random();
     if (elapsed < 0 || elapsed >= life || (delay > 0 && cover >= 0.5)) continue;
     const u = elapsed / life;
-    const size = 0.333 + 0.667 * u / (0.23 + 0.77 * u);
+    const expansion = 1 + 0.08 * exposed * (1 - smoothstep(0.12, 0.24, age));
+    const size = expansion * (0.333 + 0.667 * u / (0.23 + 0.77 * u));
     const travel = ground ? 20 + speed * elapsed : speed * elapsed;
     const frame = (sheet: UtilitySpriteAtlas['heFireballHeat'], rate = 1) =>
-      fireFrameAt(sheet.sequences[Math.floor(sequence * sheet.sequences.length)]!, clamp01(u * rate));
+      fireFrameAt(sheet.sequences[Math.floor(sequence * sheet.sequences.length)]!, clamp01(u * rate * sheetRate));
     glows.push({
       kind: 'heFireball', position: [x + Math.cos(direction) * travel, y + Math.sin(direction) * travel,
-        z + (ground ? 8 : 18 + 25 * elapsed)],
+        z + (ground ? 8 : 18 - 8 * exposed + 17 * rise + 25 * elapsed)],
       width: radius * size * (ground ? 1.45 : 1), height: 0, color: [1, 1, 1], seed: spin + 3 * elapsed, time: age,
-      intensity: fade * (ground ? 0.84 * (1 - smoothstep(0.75, 1, u)) : 1 - smoothstep(0.5, 0.75, u)),
+      intensity: (1 - 0.1 * exposed) * fade * (ground ? 0.84 * (1 - smoothstep(0.75, 1, u)) : 1 - smoothstep(0.5, 0.75, u)),
       cover: 0,
-      heFrames: { heat: frame(atlas.heFireballHeat), smoke: frame(atlas.heFireballSmoke),
+      heFrames: { exposed, heat: frame(atlas.heFireballHeat), smoke: frame(atlas.heFireballSmoke),
         ...(ground ? {} : { flame: frame(atlas.heFireballFlame, 2) }) },
     });
   }
@@ -820,7 +839,7 @@ export class UtilityEffects {
         }
         const reach = relative(glow.position, centre, at!, index * 3);
         const weights = glow.receiverWeights;
-        shape!.set([glow.width, weights?.[3] ?? glow.height, GLOW_KIND[glow.kind], glow.intensity], index * 4);
+        shape!.set([glow.width, weights?.[3] ?? glow.heFrames?.exposed ?? glow.height, GLOW_KIND[glow.kind], glow.intensity], index * 4);
         motion!.set(weights
           ? [weights[0], weights[1], weights[2]]
           : [glow.seed, glow.trailLift ?? glow.time,

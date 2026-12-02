@@ -8,6 +8,8 @@ import { GROUND_FIRE_SHADER } from './groundFireShader';
 import { FIRE_BLOOM_SMOKE } from './fireBloomSmoke';
 import { TONEMAP } from './mapSceneShaders';
 
+const HE_LENS_DIRECT_SECONDS = 0.04;
+
 /** Camera right, up and back in world space, from the rows of the view matrix. */
 const CAMERA_AXES = `
 vec3 cameraRight() { return vec3(viewMatrix[0][0], viewMatrix[1][0], viewMatrix[2][0]); }
@@ -271,6 +273,11 @@ void main() {
   vColor = glowColor;
   #ifdef HE_FLARE
   #ifndef EFFECTS_BLOOM
+  // The exposed lens and the brief lens's tail only need quarter-resolution bloom.
+  if (glowShape.z == 4. && (glowMotion.x == 1. || glowMotion.y >= ${HE_LENS_DIRECT_SECONDS})) {
+    gl_Position = vec4(2., 2., 2., 1.);
+    return;
+  }
   vec2 sheetUv = vec2(corner.x, -corner.y) * 0.5 + 0.5;
   vHeHeatUv = mix(heHeatRect.xy, heHeatRect.zw, sheetUv);
   vHeFlameUv = mix(heFlameRect.xy, heFlameRect.zw, sheetUv);
@@ -425,7 +432,8 @@ void main() {
   if (!hasSceneDepth) discard;
   #ifdef HE_FLARE
   vec4 flare = kind > 3.5 ? sampleHeLens() : sampleHeFlare();
-  colour = (kind > 3.5 ? 2.0 : 16.0) * flare.rgb;
+  float lensGain = vMotion.y < ${HE_LENS_DIRECT_SECONDS} ? (vMotion.x == 1. ? 2.35 : 2.0) : 2.25;
+  colour = (kind > 3.5 ? lensGain : 16.0) * flare.rgb;
   strength = flare.a;
   #else
   shadeGroundFire(kind, vColor, colour, strength);
@@ -435,12 +443,7 @@ void main() {
   alpha = clamp(alpha, 0., 1.);
   #endif
   if (alpha <= 0.) discard;
-  float transmission = fireBloomTransmission();
-  #ifdef HE_FLARE
-  // The exposed halo can scatter around dense smoke briefly, still gated by the opaque proxy.
-  if (kind > 3.5) transmission = mix(0.04 * (1. - smoothstep(0.012, 0.0625, vMotion.y)), 1., transmission);
-  #endif
-  alpha *= transmission;
+  alpha *= fireBloomTransmission();
   #ifdef HE_FLARE
   float cover = vMotion.z;
   #elif defined(INCENDIARY_FIRE)
@@ -463,10 +466,13 @@ void main() {
     vec4 smoke = insideSmoke ? texture2D(heSmoke, vHeSmokeUv) : vec4(0.);
     if (smoke.a + heat + flame <= 0.) discard;
     float ignition = 1. - smoothstep(0.04, 0.24, vMotion.y);
-    vec3 emissive = mix(0.40, 2.2, ignition) * heHeatRamp(heat)
-      + mix(0.16, 4., ignition) * heHeatRamp(flame);
+    float exposed = vShape.y;
+    // Hot exposed lobes emit more light independently of the soot's coverage.
+    vec3 emissive = mix(0.40, 2.2, ignition) * (1. + 0.7 * exposed) * heHeatRamp(heat * (1. - 0.233 * exposed))
+      + mix(0.16, 4., ignition) * (1. + 1.8 * exposed) * heHeatRamp(flame * (1. - 0.402 * exposed));
     float relief = clamp(0.85 + (smoke.r - 0.34) * 5., 0.28, 2.0);
-    vec3 smoky = smoke.rgb * relief * mix(vec3(0.92, 0.22, 0.065), vec3(0.43, 0.26, 0.13), ignition);
+    vec3 smoky = smoke.rgb * relief * (1. + 1.25 * exposed)
+      * mix(vec3(0.92, 0.22, 0.065), vec3(0.43, 0.26, 0.13), ignition);
     float cover = smoke.a;
     gl_FragColor = vec4(cover * smoky + emissive, 1.0);
     #include <colorspace_fragment>

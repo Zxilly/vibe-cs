@@ -234,15 +234,20 @@ describe('installed utility sprites', () => {
     expect(open.position).toEqual(he.position);
     expect(open.width).toBeGreaterThanOrEqual(120);
     expect(open.width).toBeLessThan(180);
-    expect(find(0.125, 0)!.intensity).toBe(1);
+    expect(find(0.125, 0)!.intensity).toBeCloseTo(0.23816);
     expect(find(0.125, 1)!.intensity).toBeCloseTo(1 / 3);
     expect(find(0.1875, 1)).toBeUndefined();
-    expect(find(0.1875, 0)!.intensity).toBeCloseTo(0.5);
+    expect(find(0.1875, 0)!.intensity).toBeCloseTo(0.145);
     expect(find(0.25, 0)).toBeUndefined();
     expect(find(0, 0)).toEqual(open);
     expect(sample(0).find(({ kind }) => kind === 'heLens')).toMatchObject({ position: [100, 200, 40], cover: 0 });
-    expect(sample(0.099).some(({ kind }) => kind === 'heLens')).toBe(true);
-    expect(sample(0.101).some(({ kind }) => kind === 'heLens')).toBe(false);
+    const lens = (seconds: number, cover = 0) => sample(seconds, cover).find(({ kind }) => kind === 'heLens');
+    expect(lens(2 / RATE)!.width).toBeGreaterThan(lens(2 / RATE, 1)!.width);
+    expect(lens(5 / RATE)!.color[2]).toBeLessThan(lens(2 / RATE)!.color[2]);
+    expect(lens(0.218)).toBeDefined();
+    expect(lens(0.221)).toBeUndefined();
+    expect(lens(0.099, 1)).toBeDefined();
+    expect(lens(0.101, 1)).toBeUndefined();
     expect([coreCount(0), coreCount(0.0625), coreCount(0.125), coreCount(0.125, 1)]).toEqual([1, 2, 3, 1]);
 
     const effects = new UtilityEffects(() => new Object3D());
@@ -818,14 +823,14 @@ describe('effect objects', () => {
     expect(denseShadow.some((byte) => byte > 0)).toBe(true);
 
     effects.update([smoke], at(4) + 12, RATE, blasts);
-    expect([cells[4 * (lower) + 3], cells[4 * (upper) + 3]]).toEqual([255, 15]);
+    expect([cells[4 * (lower) + 3], cells[4 * (upper) + 3]]).toEqual([168, 0]);
     expect(occlusion).not.toEqual(denseShadow);
 
     effects.update([smoke], at(8), RATE, blasts);
     expect([cells[4 * (lower) + 3], cells[4 * (upper) + 3]]).toEqual([255, 255]);
     expect(occlusion).toEqual(denseShadow);
     effects.update([smoke], at(4) + 12, RATE, blasts);
-    expect([cells[4 * (lower) + 3], cells[4 * (upper) + 3]]).toEqual([255, 15]);
+    expect([cells[4 * (lower) + 3], cells[4 * (upper) + 3]]).toEqual([168, 0]);
     effects.dispose();
   });
 

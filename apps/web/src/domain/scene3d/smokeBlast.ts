@@ -3,12 +3,14 @@ import { roofClearance } from './mapRoof';
 import { SMOKE_CELL, SMOKE_EDGE, type SmokeVoxelRuns } from './smokeGrid';
 import type { Point3 } from './sceneMath';
 
-export const SMOKE_BLAST_SECONDS = 3.55;
-export const SMOKE_BLAST_LIGHT_SECONDS = 4.45;
+export const SMOKE_BLAST_SECONDS = 3.85;
+export const SMOKE_BLAST_LIGHT_SECONDS = 5.6;
 const MIN_SMOKE_AGE = 0.4;
+const DIRECT_LIGHT_END = 4.45;
 const OPENING_START = 0.082;
 const OPENING_END = 0.145;
-const OPEN_AIR_REFILL_START = 2.05;
+const OPEN_AIR_REFILL_START = 2.65;
+const APERTURE_RIM_END = 3.55;
 const COVERED_REFILL_START = 1.05;
 const COVERED_REFILL_END = 1.94;
 const OPEN_AIR_RADIUS = 179;
@@ -46,7 +48,9 @@ interface ActiveBlast {
 
 export interface SmokeBlastLight {
   readonly position: Point3;
-  readonly strength: number;
+  readonly direct: number;
+  readonly ambient: number;
+  readonly cover: number;
 }
 
 interface CachedBlast {
@@ -250,17 +254,30 @@ export class SmokeBlastField {
 
   constructor(private readonly map: MapScene | null = null) {}
 
-  /** The exterior lower layer stays optically disturbed after its aperture refills. */
+  /** Lower smoke can remain optically disturbed after its aperture refills. */
   light(origin: Point3, smokeStartTick: number, blasts: readonly SmokeBlast[], tick: number, tickRate: number): SmokeBlastLight | null {
     let result: SmokeBlastLight | null = null;
+    let strongest = 0;
     for (const blast of blasts) {
       const age = (tick - blast.tick) / tickRate;
       if (age <= 0.02 || age >= SMOKE_BLAST_LIGHT_SECONDS || blast.tick - smokeStartTick < MIN_SMOKE_AGE * tickRate) continue;
       const [x, y, z] = blast.position;
       if (Math.hypot(origin[0] - x, origin[1] - y, origin[2] - z) > SIDE_REACH + OCCUPIED_REACH) continue;
-      const strength = 0.95 * (1 - this.roofCover(blast)) * smoothstep(0.02, 0.09, age)
-        * (1 - smoothstep(3.15, SMOKE_BLAST_LIGHT_SECONDS, age));
-      if (strength > (result?.strength ?? 0)) result = { position: blast.position, strength };
+      const cover = this.roofCover(blast);
+      const exposed = 1 - cover;
+      const directTail = 1 - smoothstep(3.15, DIRECT_LIGHT_END, age);
+      const direct = 0.95 * exposed * smoothstep(0.02, 0.09, age) * directTail;
+      // The covered cavity returns to its unperturbed probe light before the exterior tail.
+      const interior = 0.57 * smoothstep(0.075, 0.15, age) * (1 - smoothstep(2.8, 3.95, age));
+      const ambientTail = 1 - smoothstep(5.0, SMOKE_BLAST_LIGHT_SECONDS, age);
+      const exterior = smoothstep(0.065, 0.145, age) * ambientTail
+        * (0.38 - 0.29 * smoothstep(1.95, 2.85, age) + 0.07 * smoothstep(3.15, 3.9, age));
+      const ambient = cover * interior + exposed * exterior;
+      const strength = Math.max(direct, ambient);
+      if (strength > strongest) {
+        result = { position: blast.position, direct, ambient, cover };
+        strongest = strength;
+      }
     }
     return result;
   }
@@ -315,15 +332,19 @@ export class SmokeBlastField {
       const cover = this.roofCover(blast);
       const refillStart = OPEN_AIR_REFILL_START + (COVERED_REFILL_START - OPEN_AIR_REFILL_START) * cover;
       const refillEnd = SMOKE_BLAST_SECONDS + (COVERED_REFILL_END - SMOKE_BLAST_SECONDS) * cover;
-      const strength = 0.98 * smoothstep(OPENING_START, OPENING_END, age) * (1 - smoothstep(refillStart, refillEnd, age));
+      // A fully open exterior core has no residual cells to shade along the ray.
+      const strength = (1 - 0.02 * cover) * smoothstep(OPENING_START, OPENING_END, age) * (1 - smoothstep(refillStart, refillEnd, age));
       const openAir = 1 - cover;
-      const height = 18 * (1 - smoothstep(0.16, 0.85, age)) - 15 * smoothstep(0.12, 0.96, age);
+      // The exterior aperture first drops into the lower layer, then rejoins the
+      // sustained opening while the outer rim catches up.
+      const earlyDrop = 50 * (1 - smoothstep(0.35, 0.75, age));
+      const height = 18 * (1 - smoothstep(0.16, 0.85, age)) - 15 * smoothstep(0.12, 0.96, age) - earlyDrop;
       // Three-unit bands preserve both authored endpoints and keep adjacent
       // server ticks from uploading slightly different byte grids and shadows.
       const exteriorLift = openAir * (18 - 3 * Math.round((18 - height) / 3));
-      const exteriorRim = 0.96 * openAir * smoothstep(0.62, 1.95, age) * (1 - smoothstep(3, SMOKE_BLAST_SECONDS, age));
+      const exteriorRim = 0.96 * openAir * smoothstep(0.62, 1.95, age) * (1 - smoothstep(3, APERTURE_RIM_END, age));
       const coveredLift = 0.98 * cover * smoothstep(0.22, 0.50, age) * (1 - smoothstep(1, 1.3, age));
-      const coveredRim = 0.60 * cover * smoothstep(1.05, 2.3, age) * (1 - smoothstep(2.7, SMOKE_BLAST_SECONDS, age));
+      const coveredRim = 0.60 * cover * smoothstep(1.05, 2.3, age) * (1 - smoothstep(2.7, APERTURE_RIM_END, age));
       if (Math.max(strength, exteriorRim, coveredRim) <= MIN_BYTE_REMOVAL) continue;
       active.push({ blast, strength, cover, exteriorLift, exteriorRim, coveredLift, coveredRim });
     }

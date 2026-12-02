@@ -88,6 +88,7 @@ uniform vec3 smokeDye;
 uniform vec3 sunDirection;
 uniform vec3 sunColor;
 uniform vec4 blastLight;
+uniform vec4 blastOptics;
 uniform vec3 occupiedMin;
 uniform vec3 occupiedMax;
 in vec3 point;
@@ -144,16 +145,25 @@ void main() {
   }
   if (last <= first) discard;
   uint channelMask = smokeBulletCount > 0 ? smokeBulletRayMask(origin, ray) : 0u;
-  // The selected CS2 smoke draw advances by a fixed six units and shades the clipped endpoint.
-  const float stepSize = ${TARGET_STEP.toFixed(1)};
+  // The native six-unit step shades the clipped endpoint. The fully opened
+  // exterior aperture can use a wider step while its lower density persists.
+  float stepSize = ${TARGET_STEP.toFixed(1)};
+  if (blastLight.w > 0.) {
+    float opening = smoothstep(0.85, 0.94, blastOptics.x) * smoothstep(0.30, 0.37, blastOptics.y);
+    stepSize += 2. * opening;
+  }
   float fullSteps = ceil((last - first) / stepSize);
   float steps = fullSteps + 1.;
   float opacityScale = opacity * opacity;
   float alpha = 0.0;
   float brightness = 0.0;
   vec3 radiance = vec3(0.);
+  const vec3 luma = vec3(${LUMA.join(', ')});
+  float dyeMix = 0.5 * (1. - smoothstep(4., 18., smokeAge));
   vec3 sourceSun = vec3(sunDirection.x, -sunDirection.z, sunDirection.y) * step(1e-6, dot(sunColor, sunColor));
   float visibleDistance = 0.0;
+  float directWeight = 0.0;
+  float directDyedWeight = 0.0;
   for (int step = 0; step < ${MAX_STEPS}; ++step) {
     if (float(step) >= steps) break;
     float distanceAlongRay = min(last, first + float(step) * stepSize);
@@ -216,18 +226,20 @@ void main() {
       float stepDensity = max(2. * density + turbulence - 1., 0.);
       ambient *= (1. - min(stepDensity, 0.25)) * clamp(1. - 0.5 * (2.4 * density - stepDensity), 0., 1.);
       ambient *= turbulence * (0.75 + 0.25 * facing) * (1. + 0.5 * lightNormal.z);
-      float directGain = 1.;
-      if (blastLight.w > 0.) {
-        vec3 d = p - blastLight.xyz;
-        float radial = 1. - smoothstep(185. * 185., 260. * 260., dot(d.xz, d.xz));
-        float lower = smoothstep(-82., -18., d.y) * (1. - smoothstep(66., 104., d.y));
-        directGain -= blastLight.w * radial * lower;
-      }
-      vec3 light = 0.6 * ambient + directGain * 0.175 * facing * (1. - hole) * sunColor;
+      float sunScatter = 0.175 * facing * (1. - hole);
+      vec3 light = 0.6 * ambient + sunScatter * sunColor;
       vec3 dyed = light * smokeDye;
-      const vec3 luma = vec3(${LUMA.join(', ')});
-      float dyeMix = 0.5 * (1. - smoothstep(4., 18., smokeAge));
-      radiance += contribution * mix(light, dyed * dot(light, luma) / dot(dyed + 0.001, luma), dyeMix);
+      float lightLuma = dot(light, luma);
+      float dyedLuma = dot(dyed + 0.001, luma);
+      radiance += contribution * mix(light, dyed * lightLuma / dyedLuma, dyeMix);
+      if (blastLight.w > 0.) {
+        visibleDistance += contribution * distanceAlongRay;
+        if (blastOptics.x > 0.) {
+          float direct = contribution * sunScatter;
+          directWeight += direct;
+          directDyedWeight += direct * lightLuma / dyedLuma;
+        }
+      }
     }
     if (!hasSmokeLightGrid) {
       float illumination = clamp(1.0 + sampleNoise.y, 0.42, 1.30);
@@ -242,6 +254,16 @@ void main() {
   if (alpha < 0.00001) discard;
   vec3 colour = (brightness / alpha) * smokeTint;
   if (hasSmokeLightGrid) {
+    if (blastLight.w > 0.) {
+      // Sample the broad blast envelope at the ray's absorption-weighted point.
+      // The accumulated sun term uses the same per-sample dye transfer as the total.
+      vec3 d = origin + ray * (visibleDistance / alpha) - blastLight.xyz;
+      float radial = 1. - smoothstep(185. * 185., 260. * 260., dot(d.xz, d.xz));
+      float local = radial * (1. - smoothstep(blastOptics.z, blastOptics.w, d.y));
+      vec3 direct = sunColor * mix(vec3(directWeight), smokeDye * directDyedWeight, dyeMix);
+      float directCut = blastOptics.x * smoothstep(-82., -18., d.y);
+      radiance -= local * (blastOptics.y * (radiance - direct) + directCut * direct);
+    }
     colour = mapTonemap(radiance / alpha);
   } else if (hasActorProbes) {
     // The native smoke lighting atlas varies through the cloud. One map
@@ -255,7 +277,6 @@ void main() {
     // modulates the probe term independently of the map's linear HDR sun.
     vec3 direct = 0.175 * sunColor * (pow(broad, 1.5) + narrow * narrow * narrow);
     vec3 light = 0.5 * actorProbeIrradiance(probe) * (brightness / alpha) + direct;
-    const vec3 luma = vec3(${LUMA.join(', ')});
     vec3 dyed = light * smokeDye;
     colour = mapTonemap(mix(light, dyed * (dot(light, luma) / dot(dyed + 0.001, luma)), ${SMOKE_DYE_MIX}));
   }
@@ -291,6 +312,7 @@ export class SmokeVolume {
     smokeViewport: { value: new Vector4() },
     smokeTint: { value: new Vector3(...DEFAULT_VOLUME_TINT) },
     blastLight: { value: new Vector4() },
+    blastOptics: { value: new Vector4() },
     smokeDye: { value: new Vector3(...DEFAULT_VOLUME_TINT) },
     occupiedMin: { value: new Vector3() },
     occupiedMax: { value: new Vector3() },
@@ -359,8 +381,10 @@ export class SmokeVolume {
       const high = this.uniform.occupiedMax.value;
       const dx = Math.max(low.x - x, x - high.x, 0);
       const dz = Math.max(low.z - z, z - high.z, 0);
-      if (dx * dx + dz * dz < 260 ** 2 && low.y < y + 104 && high.y > y - 82) {
-        light.set(x, y, z, blast.strength);
+      const ceiling = 104 - 4 * blast.cover;
+      if (dx * dx + dz * dz < 260 ** 2 && low.y < y + ceiling) {
+        light.set(x, y, z, 1);
+        this.uniform.blastOptics.value.set(blast.direct, blast.ambient, 66 - 11 * blast.cover, ceiling);
       }
     }
   }

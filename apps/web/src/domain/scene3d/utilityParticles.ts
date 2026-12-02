@@ -10,7 +10,7 @@ type FireFrame = UtilitySpriteAtlas['sequences'][number]['frames'][number];
 
 export interface Glow {
   readonly fireFrame?: FireFrame;
-  readonly heFrames?: { readonly heat: FireFrame; readonly flame?: FireFrame; readonly smoke: FireFrame };
+  readonly heFrames?: { readonly heat: FireFrame; readonly flame?: FireFrame; readonly smoke: FireFrame; readonly exposed: number };
   /** Vertical component of the authored trail axis. */
   readonly trailLift?: number;
   /** End-cap envelope for the Molotov trail's violet lookup. */
@@ -22,6 +22,7 @@ export interface Glow {
   readonly height: number;
   readonly kind: GlowKind;
   readonly intensity: number;
+  /** Seed for the card, or exposed fraction for the unrotated HE lens. */
   readonly seed: number;
   /** Seconds the shader scrolls its noise by. */
   readonly time: number;

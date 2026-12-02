@@ -23,7 +23,7 @@ ties choose the earlier packet and duplicates collapse. Larger holes fail explic
 Round sampling extends through the same capturable tail used by recording:
 the next RoundStart minus one tick, or the verified Demo end for the final round.
 The statistical RoundEnd often occurs at the winning kill and must not truncate
-preview handles or post-kill footage. The cache key generation is `replay-cache-v10`
+preview handles or post-kill footage. The cache key generation is `replay-cache-v11`
 for the denser samples, detailed equipment, motion state and recorded smoke.
 
 Whole-match and selected-round extraction share the player snapshot reader,
@@ -142,7 +142,7 @@ For an isolated JSON and MessagePack comparison on the same replay artifact,
 run `cargo test --release -p vibe-cs-demo-worker compare_real_replay_worker_encodings -- --ignored --nocapture`
 with `VIBE_WORKER_BENCH_REPLAY` set to the output of `replay_probe`.
 
-The runtime cache key includes the `replay-cache-v10` salt and source/analysis identity.
+The runtime cache key includes the `replay-cache-v11` salt and source/analysis identity.
 The disk cache streams bounded MessagePack and retains the 512 MiB total eviction budget.
 The worker and disk cache share the same typed `frames` representation. It has
 `smoke_shapes` and `inventories` tables plus a `samples` array. Smoke effects

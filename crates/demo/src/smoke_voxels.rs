@@ -1,10 +1,11 @@
-//! Decode the blocked cells and seeds in CS2 smoke journals. The four-step
-//! reconstruction follows the shape measured by the `PureSkill` CSDS telemetry:
+//! Decode the blocked cells and seeds in CS2 smoke journals. The seeded
+//! reconstruction uses the obstacle masks documented by `PureSkill` CSDS telemetry:
 //! <https://docs.pureskill.gg/datascience/adx/cs2/csds/spec/#smoke_voxel---telemetry>
 
 const EDGE: usize = 32;
 const PLANE: usize = EDGE * EDGE;
-const FILL_STEPS: usize = 4;
+// Six face steps fit the mature cloud in the Mirage native-camera comparison.
+const FILL_STEPS: usize = 6;
 
 #[derive(Debug)]
 pub(crate) struct SmokeVoxelFrame {
@@ -186,21 +187,30 @@ mod tests {
     }
 
     #[test]
-    fn seeds_fill_four_face_steps_through_known_clear_cells() {
+    fn seeds_fill_six_face_steps_through_known_clear_cells() {
         let mut tiles = [None; 512];
         // Clear local x=0..3 at y=z=0. Their Morton bits are 0, 1, 8, 9.
         let corridor = !0x303_u64;
         tiles[0] = Some(corridor);
         assert_eq!(seed_fill(&[[0, 0, 0]], &tiles).len(), 4);
         tiles[1] = Some(corridor);
+        tiles[8] = Some(corridor);
         assert_eq!(
             seed_fill(&[[0, 0, 0]], &tiles),
-            [[0, 0, 0], [1, 0, 0], [2, 0, 0], [3, 0, 0], [4, 0, 0]]
+            [
+                [0, 0, 0],
+                [1, 0, 0],
+                [2, 0, 0],
+                [3, 0, 0],
+                [4, 0, 0],
+                [5, 0, 0],
+                [6, 0, 0],
+            ]
         );
         tiles[0] = Some(corridor | (1 << 8));
         assert_eq!(seed_fill(&[[0, 0, 0]], &tiles), [[0, 0, 0], [1, 0, 0]]);
         assert_eq!(
-            seed_fill(&[[2, 0, 0], [8, 0, 0]], &tiles),
+            seed_fill(&[[2, 0, 0], [12, 0, 0]], &tiles),
             Vec::<[u8; 3]>::new()
         );
     }
@@ -276,15 +286,15 @@ mod tests {
         verify(
             first,
             0,
-            724,
-            "17aaf1dcee16c33dd98d9c381b18a3f24e1bce56e76e8026152fd36e16437fbe",
+            929,
+            "ff156a736b8d342565178bc69b9271622cfdfa5870438fbb0caed29bb874c6ef",
         );
         let latest = latest_smoke_frame(&bytes, Some(0)).unwrap().unwrap();
         verify(
             latest,
             65,
-            747,
-            "5817b79223ead8a85654c44fc04ee4304f3504cf8b7d4b450db1db6f2b08200a",
+            1168,
+            "af23ded16567b7d16ca1ae0812aad6697a9cb32ffe0ab519fb470a60a45234da",
         );
     }
 

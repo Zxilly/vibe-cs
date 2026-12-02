@@ -87,6 +87,8 @@ export interface Puff {
 }
 
 export const SMOKE_GROW_SECONDS = 1;
+// The recorded occupied grid appears before the visible smoke begins expanding.
+const SMOKE_VOLUME_ONSET_SECONDS = 0.5;
 // The Mirage network journals enter their terminal phase about three seconds before expiry.
 export const SMOKE_FADE_SECONDS = 3;
 const SMOKE_PUFFS = 30;
@@ -595,8 +597,9 @@ export class UtilityEffects {
         }
         const { age, life } = ageOf(projectile, tick, tickRate);
         volume.mesh.position.fromArray(sourcePoint(projectile.position));
-        const envelope = smokeEnvelope(age, life);
-        volume.set(projectile.smoke_voxels, envelope.growth * envelope.density, age, projectile.smoke_color);
+        const { density } = smokeEnvelope(age, life);
+        const growth = smoothstep(SMOKE_VOLUME_ONSET_SECONDS, SMOKE_GROW_SECONDS, age);
+        volume.set(projectile.smoke_voxels, growth * density, age, projectile.smoke_color);
       } else {
         liveEffects.add(projectile.id);
         this.updateEffect(projectile, tick, tickRate);

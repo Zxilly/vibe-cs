@@ -150,8 +150,9 @@ describe('effect objects', () => {
     effects.update([coolSmoke], at(16.5), RATE);
     expect(opacity!.value).toBeCloseTo(0.5);
     expect(voxels!.value.version).toBe(textureVersion);
-    effects.update([coolSmoke], at(0.5), RATE);
-    expect(opacity!.value).toBeCloseTo(0.875);
+    effects.update([coolSmoke], at(0.75), RATE);
+    expect(opacity!.value).toBeCloseTo(0.5);
+    expect(voxels!.value.version).toBe(textureVersion);
 
     effects.update([smoke], at(4), RATE);
     const fallback = smokeTint!.value.toArray() as [number, number, number];
@@ -204,6 +205,28 @@ describe('effect objects', () => {
     tonemap: { scale: 1, shoulder: 0.15, linearStrength: 0.5, linearAngle: 0.1,
       toeStrength: 0.2, toeNum: 0.02, toeDen: 0.3, white: 4 },
   };
+
+  it('delays voxel smoke and its sunlight projection during the initial expansion', () => {
+    const effects = new UtilityEffects(() => new Object3D());
+    effects.setLighting(lighting);
+    const centre = 16 + 16 * 32 + 16 * 1_024;
+    const smoke = record({ smoke_voxels: [[centre, 2, 255]] });
+    const { smokeShadowCount, smokeShadowDepths } = effects.smokeShadows;
+
+    effects.update([smoke], at(0.375), RATE);
+    const [cloud] = effects.root.children;
+    expect(cloud!.visible).toBe(false);
+    expect(smokeShadowCount.value).toBe(0);
+
+    effects.update([smoke], at(0.75), RATE);
+    expect(cloud!.visible).toBe(true);
+    expect(smokeShadowCount.value).toBe(1);
+    expect(smokeShadowDepths.value[2]).toBeCloseTo(0.25);
+
+    effects.update([smoke], at(1), RATE);
+    expect(smokeShadowDepths.value[2]).toBe(1);
+    effects.dispose();
+  });
 
   it('reuses a sun projection until a smoke shape changes and keeps surviving atlas layers stable', () => {
     const effects = new UtilityEffects(() => new Object3D());

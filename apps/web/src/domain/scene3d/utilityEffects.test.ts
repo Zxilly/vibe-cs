@@ -67,6 +67,22 @@ describe('fire', () => {
     for (const flame of flames) expect(tongues.filter((tongue) => Math.hypot(tongue.position[0] - flame[0], tongue.position[1] - flame[1]) <= 26)).toHaveLength(4);
   });
 
+  it('lights each recorded elevation and merges nearby positions on the same floor', () => {
+    const fire = record({ kind: 'inferno', flames: [[60, 40, -168], [80, 20, -223.001], [0, 40, -264], [40, 20, -224]] });
+    const glows = fireGlows(fire, at(2), RATE).filter((glow) => glow.kind === 'ground');
+    expect(glows.map(({ position, width }) => ({ position, width }))).toEqual([
+      { position: [0, 40, -262.5], width: 80 },
+      { position: [60, 20, -222.5], width: 100 },
+      { position: [60, 40, -166.5], width: 80 },
+    ]);
+  });
+
+  it('keeps one ground glow over a flat fire patch', () => {
+    const fire = record({ id: 'effect:inferno:id:10:50', kind: 'inferno', flames: [[0, 0, 12], [60, 0, 12]] });
+    const glows = fireGlows(fire, at(2), RATE).filter((glow) => glow.kind === 'ground');
+    expect(glows).toEqual([expect.objectContaining({ position: [30, 0, 13.5], width: 110, seed: seedOf(fire.id) })]);
+  });
+
   it('keeps a flame the same while another one dies', () => {
     const all: [number, number, number][] = [[0, 0, 0], [60, 0, 0], [0, 60, 0]];
     const tonguesAt = (flames: [number, number, number][]) => fireGlows(record({ kind: 'inferno', flames }), at(3), RATE).filter((glow) => glow.kind === 'tongue');

@@ -197,6 +197,11 @@ export interface Glow {
 const FALLBACK_FLAMES = 11;
 /** Billboards per burning flame: one tall in the middle, the rest around it. */
 const TONGUES = 4;
+const FIRE_FLOOR_TOLERANCE = 1;
+const FIRE_TONGUE_HEIGHT = 0.5;
+const FIRE_TONGUE_WIDTH = 1.12;
+const FIRE_TONGUE_INTENSITY = 0.81;
+const FIRE_FLOOR_INTENSITY = 0.4125;
 const FIRE_GLOW: Point3 = [1, 0.42, 0.12];
 const FIREBALL: Point3 = [1, 0.45, 0.12];
 const FLASH: Point3 = [0.78, 0.88, 1];
@@ -253,18 +258,29 @@ export function fireGlows(record: ReplayProjectileRecord, tick: number, tickRate
       const flicker = 0.78 + 0.22 * Math.sin(TAU * (age * rate + phase));
       glows.push({
         position: [flame[0] + Math.cos(angle) * reach, flame[1] + Math.sin(angle) * reach, flame[2] + 2],
-        width: (tongue === 0 ? 30 : 18 + 8 * random()) * kindle,
-        height: (tongue === 0 ? 85 : 45 + 30 * random()) * kindle * flicker,
-        kind: 'tongue', intensity: 0.8 + 0.2 * flicker, seed: (seed + tongue * 0.37) % 1,
+        width: (tongue === 0 ? 30 : 18 + 8 * random()) * kindle * FIRE_TONGUE_WIDTH,
+        height: (tongue === 0 ? 85 : 45 + 30 * random()) * kindle * flicker * FIRE_TONGUE_HEIGHT,
+        kind: 'tongue', intensity: (0.8 + 0.2 * flicker) * FIRE_TONGUE_INTENSITY, seed: (seed + tongue * 0.37) % 1,
         time: age + phase * 10, cover: 0.6, color: NO_COLOR,
       });
     }
   }
-  const middle = centroid(flames);
-  const reach = Math.max(...flames.map((flame) => Math.hypot(flame[0] - middle[0], flame[1] - middle[1])));
+  // Each ground glow is horizontal. The lowest floor can be behind the
+  // map when the same inferno also burns on a stair or raised landing.
+  const floors: Point3[][] = [];
+  for (const flame of [...flames].sort((a, b) => a[2] - b[2])) {
+    const floor = floors.at(-1);
+    if (floor && flame[2] - floor[0]![2] <= FIRE_FLOOR_TOLERANCE) floor.push(flame);
+    else floors.push([flame]);
+  }
   const pulse = 0.85 + 0.15 * Math.sin(TAU * age * 1.7);
-  glows.push({ position: [middle[0], middle[1], middle[2] + 1.5], width: (reach + 80) * kindle, height: 0, kind: 'ground',
-    intensity: 0.55 * pulse * Math.min(1, 0.4 + flames.length / 10), seed: seedOf(record.id), time: age, cover: 0, color: FIRE_GLOW });
+  for (const floor of floors.length === 1 ? [flames] : floors) {
+    const middle = centroid(floor);
+    const reach = Math.max(...floor.map((flame) => Math.hypot(flame[0] - middle[0], flame[1] - middle[1])));
+    glows.push({ position: [middle[0], middle[1], middle[2] + 1.5], width: (reach + 80) * kindle, height: 0, kind: 'ground',
+      intensity: FIRE_FLOOR_INTENSITY * pulse * Math.min(1, 0.4 + floor.length / 10),
+      seed: seedOf(floors.length === 1 ? record.id : `${record.id}:${middle[2]}`), time: age, cover: 0, color: FIRE_GLOW });
+  }
   return glows;
 }
 

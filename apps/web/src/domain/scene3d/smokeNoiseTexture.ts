@@ -1,18 +1,32 @@
-import { Data3DTexture, LinearFilter, RepeatWrapping, RGFormat, UnsignedByteType } from 'three';
+import { Data3DTexture, DataTexture, LinearFilter, RedFormat, RepeatWrapping, RGFormat, UnsignedByteType } from 'three';
 
 import type { UtilitySpriteAtlas } from '../../data/utilitySpriteBinary';
 
-// While the local particle assets load, use the mean R/G of the installed volume.
-const meanTexel = Uint8Array.of(19, 38);
+// Mean R/G while the installed 3D noise is loading.
+const meanVolume = { edge: 1, data: Uint8Array.of(19, 38) };
+const meanDither = { edge: 1, data: Uint8Array.of(128) };
 
-export function createSmokeNoise(atlas: UtilitySpriteAtlas | null): Data3DTexture {
-  const { data, edge } = atlas?.smokeNoise ?? { data: meanTexel, edge: 1 };
-  const texture = new Data3DTexture(data, edge, edge, edge);
-  texture.format = RGFormat;
-  texture.type = UnsignedByteType;
-  texture.unpackAlignment = 1;
-  texture.magFilter = texture.minFilter = LinearFilter;
-  texture.wrapS = texture.wrapT = texture.wrapR = RepeatWrapping;
-  texture.needsUpdate = true;
-  return texture;
+export class SmokeNoiseTextures {
+  readonly volume: Data3DTexture;
+  readonly dither: DataTexture;
+
+  constructor(atlas: UtilitySpriteAtlas | null) {
+    const volume = atlas?.smokeNoise ?? meanVolume;
+    this.volume = new Data3DTexture(volume.data, volume.edge, volume.edge, volume.edge);
+    this.volume.format = RGFormat;
+    this.volume.type = UnsignedByteType;
+    this.volume.unpackAlignment = 1;
+    this.volume.magFilter = this.volume.minFilter = LinearFilter;
+    this.volume.wrapS = this.volume.wrapT = this.volume.wrapR = RepeatWrapping;
+    this.volume.needsUpdate = true;
+
+    const dither = atlas?.smokeDither ?? meanDither;
+    this.dither = new DataTexture(dither.data, dither.edge, dither.edge, RedFormat);
+    this.dither.needsUpdate = true;
+  }
+
+  dispose(): void {
+    this.volume.dispose();
+    this.dither.dispose();
+  }
 }

@@ -10,7 +10,7 @@
  * update here. Puffs soften against the opaque scene depth.
  */
 import {
-  Box3, CustomBlending, type Data3DTexture, DataTexture, DoubleSide, Frustum, Group, InstancedBufferAttribute, InstancedBufferGeometry,
+  Box3, CustomBlending, DataTexture, DoubleSide, Frustum, Group, InstancedBufferAttribute, InstancedBufferGeometry,
   type Camera, type DepthTexture, type IUniform, type Texture, LinearMipmapLinearFilter, MathUtils, Matrix4, Mesh, type Object3D, OneFactor, OneMinusSrcAlphaFactor, PlaneGeometry, RepeatWrapping, Scene, ShaderMaterial, Sphere, Vector2, Vector3, Vector4,
 } from 'three';
 
@@ -30,7 +30,7 @@ import { opticalSmokeDensity, sampleSmokeField, type SmokeFieldFrame, type Smoke
 import { SMOKE_CELL, SMOKE_EDGE, SmokeRiseCache, smokeVoxelDensity, type SmokeVoxelRuns } from './smokeGrid';
 import { SmokeSunShadows } from './smokeSunShadows';
 import { SmokeVolume, smokeTint } from './smokeVolume';
-import { createSmokeNoise } from './smokeNoiseTexture';
+import { SmokeNoiseTextures } from './smokeNoiseTexture';
 import { utilityLook } from './utilityLook';
 import { ageOf, clamp01, easeOut, generator, type Glow, type GlowKind, GOLDEN_ANGLE, seedOf, smoothstep, TAU } from './utilityParticles';
 
@@ -519,7 +519,7 @@ export class UtilityEffects {
     if (atlas === this.spriteAtlas && (atlas === null || supportsHdr === (this.incendiaryOutline.value !== null))) return;
     if (atlas !== this.spriteAtlas && this.smokeNoise) {
       const previous = this.smokeNoise;
-      this.smokeNoise = createSmokeNoise(atlas);
+      this.smokeNoise = new SmokeNoiseTextures(atlas);
       for (const volume of this.volumes.values()) volume.setNoise(this.smokeNoise);
       previous.dispose();
     }
@@ -551,7 +551,7 @@ export class UtilityEffects {
   private readonly shadows = new SmokeSunShadows();
   get linearOutput() { return this.lighting.mapOutputLinear; }
   get smokeShadows() { return this.shadows.uniforms; }
-  private smokeNoise: Data3DTexture | undefined;
+  private smokeNoise: SmokeNoiseTextures | undefined;
   private readonly view = new Frustum();
   private readonly viewProjection = new Matrix4();
   private readonly depthVolumeBounds = new Box3();
@@ -654,13 +654,14 @@ export class UtilityEffects {
         liveVolumes.add(projectile.id);
         let volume = this.volumes.get(projectile.id);
         if (volume === undefined) {
-          const noise = this.smokeNoise ??= createSmokeNoise(this.spriteAtlas);
+          const noise = this.smokeNoise ??= new SmokeNoiseTextures(this.spriteAtlas);
           volume = new SmokeVolume(this.lighting, this.smokeProbes, noise);
           this.volumes.set(projectile.id, volume);
           this.root.add(volume.mesh);
         }
         const { age, life } = ageOf(projectile, tick, tickRate);
         volume.mesh.position.fromArray(sourcePoint(projectile.position));
+        volume.setSunProbes(this.map?.sunProbes, projectile.position);
         const { density } = smokeEnvelope(age, life);
         const growth = smoothstep(SMOKE_VOLUME_ONSET_SECONDS, SMOKE_GROW_SECONDS, age);
         const progress = (age - SMOKE_VOLUME_ONSET_SECONDS) / (SMOKE_GROW_SECONDS - SMOKE_VOLUME_ONSET_SECONDS);

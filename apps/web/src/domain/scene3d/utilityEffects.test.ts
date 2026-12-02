@@ -773,7 +773,7 @@ describe('effect objects', () => {
     const other = { ...smoke, id: 'effect:smoke:8' };
     effects.update([smoke, other], at(4), RATE);
     const [first, second] = effects.root.children as Mesh<InstancedBufferGeometry, ShaderMaterial>[];
-    const { occupiedMin, occupiedMax, smokeAge, smokeNoise, voxels } = first!.material.uniforms;
+    const { occupiedMin, occupiedMax, smokeAge, smokeNoise, smokeDither, voxels } = first!.material.uniforms;
     expect(first!.position.toArray()).toEqual([100.125, 30.0625, -200.25]);
     // Cells (16, 16, 16) and (17, 16, 16) are centered at Source offsets
     // (10, 10, 10) and (30, 10, 10). Include half a voxel for filtering.
@@ -786,6 +786,8 @@ describe('effect objects', () => {
     const atlas = readUtilitySprites(Uint8Array.from(readFileSync(new URL('../../../../../crates/source-assets/tests/fixtures/utility_sprites.vspr', import.meta.url))).buffer);
     effects.setUtilitySprites(atlas);
     expect(smokeNoise!.value.image.data).toBe(atlas.smokeNoise.data);
+    expect(smokeDither!.value.image.data).toBe(atlas.smokeDither!.data);
+    expect(smokeDither!.value).toBe(second!.material.uniforms.smokeDither!.value);
     expect(smokeNoise!.value).toBe(second!.material.uniforms.smokeNoise!.value);
     expect(smokeNoise!.value).not.toBe(initialNoise);
 

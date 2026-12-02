@@ -1,10 +1,13 @@
 import {
-  BackSide, BoxGeometry, Data3DTexture, GLSL3, LinearFilter, Mesh, RGBAFormat,
-  ShaderMaterial, Sphere, UnsignedByteType, Vector2, Vector3, type Box3, type DepthTexture, type IUniform,
+  BackSide, BoxGeometry, Data3DTexture, HalfFloatType, RedFormat, GLSL3, LinearFilter, Mesh, RGBAFormat,
+  ShaderMaterial, Sphere, UnsignedByteType, Vector2, Vector3, Vector4, type Box3, type DepthTexture, type IUniform,
 } from 'three';
 
 import type { ReplayBulletTrace } from '../../shared/desktop/dto';
 import { MAP_ACTOR_PROBES, type MapActorProbeUniforms } from './mapActorProbes';
+import type { MapSunProbe } from '../../data/mapSceneBinary';
+import { smokeSunField } from './smokeSunProbe';
+import type { SmokeNoiseTextures } from './smokeNoiseTexture';
 import { SOURCE_SMOKE_NOISE } from './smokeNoiseShader';
 import { TONEMAP } from './mapSceneShaders';
 import { SmokeBulletChannels, SMOKE_BULLET_SHADER } from './smokeBulletChannels';
@@ -66,9 +69,13 @@ precision highp sampler3D;
 ${TONEMAP}${MAP_ACTOR_PROBES}
 ${SMOKE_BULLET_SHADER}
 uniform sampler3D voxels;
+uniform sampler3D smokeSunGrid;
+uniform bool hasSmokeSunGrid;
 uniform float fieldMix;
 uniform highp uvec4 occupiedBricks[${SMOKE_BRICK_MASK_WORDS / 4}];
 uniform sampler3D smokeNoise;
+uniform sampler2D smokeDither;
+uniform vec4 smokeViewport;
 uniform sampler2D sceneDepth;
 uniform bool hasSceneDepth;
 uniform vec2 depthRange;
@@ -105,6 +112,15 @@ float smokeHistoryDensity(vec3 uvw, float edgeWeight) {
   return mix(core, max(expanded, core), edgeWeight);
 }
 
+float entryDither() {
+  ivec2 mask = textureSize(smokeDither, 0) - 1;
+  if (mask.x == 0) return 0.5;
+  // SV_Position uses a top-left origin within the rendered view.
+  ivec2 pixel = ivec2(gl_FragCoord.x - smokeViewport.x, smokeViewport.y + smokeViewport.w - gl_FragCoord.y);
+  float blueNoise = texelFetch(smokeDither, pixel & mask, 0).r;
+  return fract(blueNoise + smokeClock * 0.618034);
+}
+
 void main() {
   vec3 origin = cameraPosition - centre;
   vec3 ray = normalize(point - cameraPosition);
@@ -115,8 +131,7 @@ void main() {
   vec3 back = max(a, b);
   float alongZ = -(viewMatrix * vec4(ray, 0.0)).z;
   float entry = max(max(front.x, front.y), front.z);
-  // Use the mean phase of the native screen-space dither until its lookup is available.
-  float jitter = 0.5 * 0.8 * ${TARGET_STEP.toFixed(1)} * (0.1 + 0.7 * clamp((entry + 150.) * 0.05, 0., 1.));
+  float jitter = entryDither() * 0.8 * ${TARGET_STEP.toFixed(1)} * (0.1 + 0.7 * clamp((entry + 150.) * 0.05, 0., 1.));
   float first = max(max(entry, 4.) + jitter, depthRange.x / alongZ);
   float last = min(min(back.x, back.y), back.z);
   if (hasSceneDepth) {
@@ -134,6 +149,7 @@ void main() {
   float opacityScale = opacity * opacity;
   float alpha = 0.0;
   float brightness = 0.0;
+  float sunVisibility = 0.;
   vec3 sourceSun = vec3(sunDirection.x, -sunDirection.z, sunDirection.y) * step(1e-6, dot(sunColor, sunColor));
   float visibleDistance = 0.0;
   for (int step = 0; step < ${MAX_STEPS}; ++step) {
@@ -171,7 +187,8 @@ void main() {
     float upDensity = smokeHistoryDensity(uvw - 0.03 * cameraUp, edgeWeight);
     float rightDensity = smokeHistoryDensity(uvw + 0.03 * cameraRight, edgeWeight);
     vec3 normal = normalize(vec3(cell - rightDensity, upDensity - cell, 0.06));
-    vec2 sampleNoise = turbulenceAt(uvw, distanceAlongRay, alongZ, normal, sourceSun);
+    vec3 lightUv;
+    vec2 sampleNoise = turbulenceAt(uvw, distanceAlongRay, alongZ, normal, sourceSun, lightUv);
     float turbulence = sampleNoise.x;
     float density = (cell - 0.01) / 0.99;
     density = clamp(density * (2.0 - clamp(distanceAlongRay * 0.1, 0.0, 1.0)), 0.0, 1.0);
@@ -183,6 +200,7 @@ void main() {
     float opticalDepth = sampleLength * opacityScale * (0.15 * fringe + 0.22 * core);
     float contribution = (1.0 - alpha) * (1.0 - exp2(-opticalDepth));
     alpha += contribution;
+    if (hasSmokeSunGrid) sunVisibility += contribution * texture(smokeSunGrid, lightUv).r;
     // Local probe lighting uses the t16 slopes until a scene smoke LPV is available.
     float illumination = clamp(1.0 + sampleNoise.y, 0.42, 1.30);
     brightness += contribution * (0.34 + 0.94 * turbulence) * illumination;
@@ -204,7 +222,7 @@ void main() {
     float narrow = clamp(1.4 * sunDot - 0.5, 0., 1.);
     // The smoke material weights direct radiance by 0.5 * 0.35. Local scattering
     // modulates the probe term independently of the map's linear HDR sun.
-    vec3 direct = 0.175 * sunColor * probe.a * (pow(broad, 1.5) + narrow * narrow * narrow);
+    vec3 direct = 0.175 * sunColor * (hasSmokeSunGrid ? sunVisibility / alpha : 1.) * (pow(broad, 1.5) + narrow * narrow * narrow);
     vec3 light = 0.5 * actorProbeIrradiance(probe) * (brightness / alpha) + direct;
     const vec3 luma = vec3(${LUMA.join(', ')});
     vec3 dyed = light * smokeDye;
@@ -220,12 +238,17 @@ void main() {
 
 /** Replayed smoke density in the Source voxel grid. */
 export class SmokeVolume {
+  private sunGrid: Data3DTexture | null = null;
+  private sunProbes: readonly MapSunProbe[] | undefined;
+  private readonly sunCenter = new Vector3(NaN, NaN, NaN);
   private readonly bullets = new SmokeBulletChannels();
   private readonly cells = new Uint8Array(EDGE ** 3);
   private readonly history = new Uint8Array(4 * EDGE ** 3);
   private readonly texture = new Data3DTexture(this.history, EDGE, EDGE, EDGE);
   private readonly uniform = {
     voxels: { value: this.texture },
+    smokeSunGrid: { value: null as Data3DTexture | null },
+    hasSmokeSunGrid: { value: false },
     fieldMix: { value: 0 },
     occupiedBricks: { value: new Uint32Array(SMOKE_BRICK_MASK_WORDS) },
     sceneDepth: { value: null as DepthTexture | null },
@@ -234,6 +257,7 @@ export class SmokeVolume {
     opacity: { value: 1 },
     smokeAge: { value: 0 },
     smokeClock: { value: 0 },
+    smokeViewport: { value: new Vector4() },
     smokeTint: { value: new Vector3(...DEFAULT_VOLUME_TINT) },
     smokeDye: { value: new Vector3(...DEFAULT_VOLUME_TINT) },
     occupiedMin: { value: new Vector3() },
@@ -249,13 +273,14 @@ export class SmokeVolume {
   constructor(
     { mapOutputLinear, toneCurve, toneRange, sunDirection, sunColor }: SceneLightUniforms,
     { actorProbes, probeOrigin, probeInvSize, probeHalfTexel, hasActorProbes }: MapActorProbeUniforms,
-    noise: Data3DTexture,
+    noise: SmokeNoiseTextures,
   ) {
     this.material = new ShaderMaterial({ vertexShader, fragmentShader,
       uniforms: { mapOutputLinear, toneCurve, toneRange, sunDirection, sunColor, actorProbes, probeOrigin, probeInvSize,
-        probeHalfTexel, hasActorProbes, smokeNoise: { value: noise }, ...this.uniform, ...this.bullets.uniforms },
+        probeHalfTexel, hasActorProbes, smokeNoise: { value: noise.volume }, smokeDither: { value: noise.dither }, ...this.uniform, ...this.bullets.uniforms },
       glslVersion: GLSL3, side: BackSide, transparent: true, depthWrite: false, depthTest: false });
     this.mesh = new Mesh(this.geometry, this.material);
+    this.mesh.onBeforeRender = (renderer) => { renderer.getCurrentViewport(this.uniform.smokeViewport.value); };
     this.texture.format = RGBAFormat;
     this.texture.type = UnsignedByteType;
     this.texture.magFilter = LinearFilter;
@@ -264,8 +289,28 @@ export class SmokeVolume {
     this.mesh.renderOrder = 31;
   }
 
-  setNoise(texture: Data3DTexture): void {
-    this.material.uniforms['smokeNoise']!.value = texture;
+  setSunProbes(probes: readonly MapSunProbe[] | undefined, center: Point3): void {
+    const position = this.sunCenter;
+    if (this.sunProbes === probes && position.x === center[0] && position.y === center[1] && position.z === center[2]) return;
+    this.sunProbes = probes;
+    position.fromArray(center);
+    this.uniform.hasSmokeSunGrid.value = Boolean(probes?.length);
+    if (!probes?.length) return;
+    const data = smokeSunField(probes, center);
+    if (this.sunGrid === null) {
+      this.sunGrid = new Data3DTexture(data, EDGE, EDGE, EDGE);
+      this.sunGrid.type = HalfFloatType;
+      this.sunGrid.format = RedFormat;
+      this.sunGrid.magFilter = this.sunGrid.minFilter = LinearFilter;
+      this.uniform.smokeSunGrid.value = this.sunGrid;
+    }
+    this.sunGrid.image.data = data;
+    this.sunGrid.needsUpdate = true;
+  }
+
+  setNoise(noise: SmokeNoiseTextures): void {
+    this.material.uniforms['smokeNoise']!.value = noise.volume;
+    this.material.uniforms['smokeDither']!.value = noise.dither;
   }
 
   get fieldMix(): number { return this.uniform.fieldMix.value; }
@@ -353,5 +398,6 @@ export class SmokeVolume {
     this.geometry.dispose();
     this.material.dispose();
     this.texture.dispose();
+    this.sunGrid?.dispose();
   }
 }

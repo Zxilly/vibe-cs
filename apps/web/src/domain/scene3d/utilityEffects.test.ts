@@ -257,6 +257,22 @@ describe('effect objects', () => {
     effects.dispose();
   });
 
+  it('clamps shadow interpolation at both corners of the smoke grid', () => {
+    const effects = new UtilityEffects(() => new Object3D());
+    effects.setLighting(lighting);
+    const smoke = record({ smoke_voxels: [[0, 1, 255]] });
+    effects.update([smoke], at(4), RATE);
+    const { data, width } = effects.smokeShadows.smokeShadowAtlas.value!.image;
+    const middle = width / 2;
+    const pixel = 4 * (middle + middle * width);
+    const column = () => [...(data as Uint8Array).slice(pixel, pixel + 3)];
+
+    expect(column()).toEqual([9, 2, 9]);
+    effects.update([{ ...smoke, smoke_voxels: [[32 ** 3 - 1, 1, 32]] }], at(4), RATE);
+    expect(column()).toEqual([3, 0, 2]);
+    effects.dispose();
+  });
+
   it('uses the same smoke densities for the visible volume and its sunlight projection', () => {
     const effects = new UtilityEffects(() => new Object3D());
     effects.setLighting(lighting);

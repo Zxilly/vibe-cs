@@ -6,7 +6,8 @@ import type { SmokeVolume } from './smokeVolume';
 
 const TILE_EDGE = 48;
 const MAX_CASTERS = 16;
-const PADDED_EDGE = SMOKE_EDGE + 2;
+const CORNER_EDGE = SMOKE_EDGE + 1;
+const CORNER_PLANE = CORNER_EDGE ** 2;
 const TARGET_STEP = 8 / SMOKE_CELL;
 const SHADOW_EDGE_PATH = 17 / (SMOKE_CELL * SMOKE_EDGE);
 const SHADOW_EXTINCTION = 45;
@@ -21,35 +22,40 @@ interface ShadowTile {
 const toByte = (value: number) => Math.round(Math.min(1, Math.max(0, value)) * 255);
 const mix = (a: number, b: number, weight: number) => a + (b - a) * weight;
 
-/** Pad the grid once per rebuild to match the GPU texture's edge clamping. */
-function writePaddedGrid(source: Readonly<Uint8Array>, padded: Uint8Array): void {
-  const clampEdge = (cell: number) => Math.max(0, Math.min(SMOKE_EDGE - 1, cell - 1));
-  for (let z = 0; z < PADDED_EDGE; z += 1) {
-    const sourceSlice = clampEdge(z) * SMOKE_EDGE ** 2;
-    for (let y = 0; y < PADDED_EDGE; y += 1) {
-      const sourceRow = sourceSlice + clampEdge(y) * SMOKE_EDGE;
-      const paddedRow = PADDED_EDGE * (y + PADDED_EDGE * z);
-      padded[paddedRow] = source[sourceRow]!;
-      for (let x = 0; x < SMOKE_EDGE; x += 1) padded[paddedRow + x + 1] = source[sourceRow + x]!;
-      padded[paddedRow + PADDED_EDGE - 1] = source[sourceRow + SMOKE_EDGE - 1]!;
+/** Pack the four XY corners at each Z plane and replicate boundary texels for edge clamping. */
+function writeCornerGrid(source: Readonly<Uint8Array>, grid: Uint32Array): void {
+  for (let z = 1; z <= SMOKE_EDGE; z += 1) {
+    const sourceSlice = (z - 1) * SMOKE_EDGE ** 2;
+    for (let y = 0; y < CORNER_EDGE; y += 1) {
+      const nearRow = sourceSlice + Math.max(0, y - 1) * SMOKE_EDGE;
+      const farRow = sourceSlice + Math.min(SMOKE_EDGE - 1, y) * SMOKE_EDGE;
+      const row = y * CORNER_EDGE + z * CORNER_PLANE;
+      let near = source[nearRow]!, far = source[farRow]!;
+      grid[row] = near | (near << 8) | (far << 16) | (far << 24);
+      for (let x = 1; x < SMOKE_EDGE; x += 1) {
+        const nearNext = source[nearRow + x]!, farNext = source[farRow + x]!;
+        grid[row + x] = near | (nearNext << 8) | (far << 16) | (farNext << 24);
+        near = nearNext;
+        far = farNext;
+      }
+      grid[row + SMOKE_EDGE] = near | (near << 8) | (far << 16) | (far << 24);
     }
   }
+  grid.copyWithin(0, CORNER_PLANE, 2 * CORNER_PLANE);
+  grid.copyWithin((SMOKE_EDGE + 1) * CORNER_PLANE, SMOKE_EDGE * CORNER_PLANE, (SMOKE_EDGE + 1) * CORNER_PLANE);
 }
 
-function sampleDensity(grid: Readonly<Uint8Array>, x: number, y: number, z: number): number {
+function sampleDensity(grid: Readonly<Uint32Array>, x: number, y: number, z: number): number {
   const sx = x + 0.5, sy = y + 0.5, sz = z + 0.5;
-  const ix = Math.floor(sx), iy = Math.floor(sy), iz = Math.floor(sz);
+  // The clipped midpoint lies inside the grid, so truncation equals floor here.
+  const ix = sx | 0, iy = sy | 0, iz = sz | 0;
   const fx = sx - ix, fy = sy - iy, fz = sz - iz;
-  const at = ix + PADDED_EDGE * (iy + PADDED_EDGE * iz);
-  const above = at + PADDED_EDGE ** 2;
-  const a = grid[at]!, b = grid[at + 1]!;
-  const c = grid[at + PADDED_EDGE]!, d = grid[at + PADDED_EDGE + 1]!;
-  const e = grid[above]!, f = grid[above + 1]!;
-  const g = grid[above + PADDED_EDGE]!, h = grid[above + PADDED_EDGE + 1]!;
-  if ((a | b | c | d | e | f | g | h) === 0) return 0;
-  const lower = mix(mix(a, b, fx), mix(c, d, fx), fy);
-  const upper = mix(mix(e, f, fx), mix(g, h, fx), fy);
-  return mix(lower, upper, fz) / 255;
+  const at = ix + CORNER_EDGE * iy + CORNER_PLANE * iz;
+  const lower = grid[at]!, upper = grid[at + CORNER_PLANE]!;
+  if ((lower | upper) === 0) return 0;
+  const front = mix(mix(lower & 255, (lower >>> 8) & 255, fx), mix((lower >>> 16) & 255, lower >>> 24, fx), fy);
+  const back = mix(mix(upper & 255, (upper >>> 8) & 255, fx), mix((upper >>> 16) & 255, upper >>> 24, fx), fy);
+  return mix(front, back, fz) / 255;
 }
 
 function fitShadowBounds(runs: SmokeVoxelRuns, basis: readonly [Vector3, Vector3, Vector3]) {
@@ -98,9 +104,10 @@ function fitShadowBounds(runs: SmokeVoxelRuns, basis: readonly [Vector3, Vector3
 }
 
 function projectVoxels(
-  id: string, runs: SmokeVoxelRuns, grid: Readonly<Uint8Array>, basis: readonly [Vector3, Vector3, Vector3], pixels: Uint8Array, layer: number,
+  id: string, runs: SmokeVoxelRuns, grid: Readonly<Uint32Array>, basis: readonly [Vector3, Vector3, Vector3], pixels: Uint8Array, layer: number,
 ): ShadowTile {
   const [u, v, sun] = basis;
+  const { x: sunX, y: sunY, z: sunZ } = sun;
   const { minimum, maximum, minX, minY, minZ, maxX, maxY, maxZ } = fitShadowBounds(runs, basis);
   // Keep a transparent border around each tile for bilinear filtering.
   const du = (maximum[0]! - minimum[0]) / (TILE_EDGE - 2);
@@ -111,10 +118,10 @@ function projectVoxels(
   minimum[1] = minimum[1] - dv;
   const half = SMOKE_EDGE / 2;
   const depthEnd = startDepth + depthSpan;
-  const stepX = Math.sign(sun.x), stepY = Math.sign(sun.y), stepZ = Math.sign(sun.z);
-  const inverseX = stepX === 0 ? 0 : 1 / sun.x;
-  const inverseY = stepY === 0 ? 0 : 1 / sun.y;
-  const inverseZ = stepZ === 0 ? 0 : 1 / sun.z;
+  const stepX = Math.sign(sunX), stepY = Math.sign(sunY), stepZ = Math.sign(sunZ);
+  const inverseX = stepX === 0 ? 0 : 1 / sunX;
+  const inverseY = stepY === 0 ? 0 : 1 / sunY;
+  const inverseZ = stepZ === 0 ? 0 : 1 / sunZ;
   const planeStart = layer * TILE_EDGE ** 2 * 4;
   pixels.fill(0, planeStart, planeStart + TILE_EDGE ** 2 * 4);
   for (let y = 1; y < TILE_EDGE - 1; y += 1) {
@@ -141,13 +148,14 @@ function projectVoxels(
       let densitySum = 0, first = 0, last = 0;
       for (let sample = 0; sample < steps; sample += 1) {
         const depth = entry + (sample + 0.5) * step;
-        const density = sampleDensity(grid, originX + sun.x * depth, originY + sun.y * depth, originZ + sun.z * depth);
+        const density = sampleDensity(grid, originX + sunX * depth, originY + sunY * depth, originZ + sunZ * depth);
         if (density <= 0) continue;
         if (densitySum === 0) first = depth - step / 2;
         last = depth + step / 2;
         // Keep thin, filtered columns visible without expanding the volume's support.
         densitySum += Math.sqrt(density);
       }
+      if (densitySum === 0) continue;
       const pixel = planeStart + 4 * (x + TILE_EDGE * y);
       const thickness = Math.min(1, densitySum * step / SMOKE_EDGE);
       pixels[pixel] = toByte(thickness);
@@ -165,7 +173,7 @@ function projectVoxels(
 
 /** Fits small light-space tiles to active clouds and reprojects only changed shapes. */
 export class SmokeSunShadows {
-  private readonly paddedGrid = new Uint8Array(PADDED_EDGE ** 3);
+  private readonly cornerGrid = new Uint32Array(CORNER_PLANE * (SMOKE_EDGE + 2));
   private readonly tiles = Array<ShadowTile | null>(MAX_CASTERS).fill(null);
   private readonly u = new Vector3();
   private readonly v = new Vector3();
@@ -215,8 +223,8 @@ export class SmokeSunShadows {
       const atlas = uniforms.smokeShadowAtlas.value ??= this.createAtlas();
       let tile = this.tiles[layer];
       if (tile?.runs !== runs) {
-        writePaddedGrid(volume.voxelCells, this.paddedGrid);
-        tile = projectVoxels(id, runs, this.paddedGrid, this.basis, atlas.image.data as Uint8Array, layer);
+        writeCornerGrid(volume.voxelCells, this.cornerGrid);
+        tile = projectVoxels(id, runs, this.cornerGrid, this.basis, atlas.image.data as Uint8Array, layer);
         this.tiles[layer] = tile;
         atlas.addLayerUpdate(layer);
         changed = true;

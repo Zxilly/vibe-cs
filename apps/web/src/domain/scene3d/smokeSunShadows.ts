@@ -7,8 +7,8 @@ import type { SmokeVolume, SmokeVoxelRuns } from './smokeVolume';
 const TILE_EDGE = 32;
 const MAX_CASTERS = 16;
 const RAY_STEP = 0.5;
-const MIN_SHADOW_PATH = 20 / (SMOKE_CELL * SMOKE_EDGE);
-const SHADOW_EXTINCTION = 40;
+const SHADOW_EDGE_PATH = 17 / (SMOKE_CELL * SMOKE_EDGE);
+const SHADOW_EXTINCTION = 45;
 
 interface ShadowTile {
   readonly id: string;
@@ -205,10 +205,12 @@ float smokeSunTransmission() {
     float receiver = (depth - interval.x) * interval.y;
     if (receiver >= 1.0) continue;
     vec3 column = texture(smokeShadowAtlas, vec3(uv, interval.w)).rgb;
-    if (column.r <= ${MIN_SHADOW_PATH.toFixed(6)}) continue;
+    if (column.r <= 0.0) continue;
     vec2 fromTo = column.gb / column.r;
     float ahead = clamp((fromTo.y - receiver) / max(fromTo.y - fromTo.x, 0.02), 0.0, 1.0);
-    opticalDepth += max(column.r * ahead - ${MIN_SHADOW_PATH.toFixed(6)}, 0.0) * interval.z;
+    float path = column.r * ahead;
+    // Fade thin columns without subtracting occupied smoke from thicker ones.
+    opticalDepth += path * smoothstep(0.0, ${SHADOW_EDGE_PATH.toFixed(6)}, path) * interval.z;
   }
   return exp2(-${SHADOW_EXTINCTION.toFixed(1)} * opticalDepth);
 }

@@ -16,7 +16,7 @@ import {
 
 import type { MapLighting, MapScene } from '../../data/mapSceneBinary';
 import type { UtilitySpriteAtlas } from '../../data/utilitySpriteBinary';
-import type { ReplayProjectileRecord } from '../../shared/desktop/dto';
+import type { ReplayBulletTrace, ReplayProjectileRecord } from '../../shared/desktop/dto';
 import { FireBloomSmoke } from './fireBloomSmoke';
 import { GroundFireSurface } from './groundFireSurface';
 import { fireGlows, type FireSheets, groundFireSheets } from './groundFireSprites';
@@ -609,6 +609,7 @@ export class UtilityEffects {
   update(
     projectiles: readonly ReplayProjectileRecord[], tick: number, tickRate: number,
     blasts: readonly SmokeBlast[] = [],
+    bulletTraces: readonly ReplayBulletTrace[] = [],
   ): void {
     const liveEffects = new Set<string>();
     const liveFlying = new Set<string>();
@@ -640,6 +641,7 @@ export class UtilityEffects {
         const runs = weights === undefined ? disturbed
           : (this.smokeRise ??= new SmokeRiseCache()).runs(disturbed, weights);
         volume.set(runs, opacity * density, age, projectile.smoke_color);
+        volume.setBulletTraces(bulletTraces, tick, tickRate, projectile.start_tick);
       } else {
         liveEffects.add(projectile.id);
         const cover = projectile.kind === 'he' || projectile.kind === 'he_event'

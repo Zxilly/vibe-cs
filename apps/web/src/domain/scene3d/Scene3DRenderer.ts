@@ -15,6 +15,7 @@ import { createMapSceneObjects, type MapSceneObjects } from './mapSceneObjects';
 import { PlayerFigures, type PlayerFigure, type PlayerModels } from './playerFigures';
 import { C4_ITEM, grenadeItem } from './playerLooks';
 import { SMOKE_BLAST_SECONDS } from './smokeBlast';
+import { SMOKE_BULLET_SECONDS } from './smokeBulletChannels';
 import { ScenePostProcess } from './scenePostProcess';
 import { UtilityDepthPass } from './utilityDepthPass';
 import { UtilityEffects } from './utilityEffects';
@@ -23,6 +24,7 @@ import type { Scene3DState } from './types';
 
 const MAX_TRAIL_POINTS = 128;
 const NO_HE_DETONATIONS: Scene3DState['heDetonations'] = [];
+const NO_BULLET_TRACES: Scene3DState['bulletTraces'] = [];
 /** The player hull: 72 units standing, 54 crouched; the eyes 64 and 46. */
 const BODY_RADIUS = 16;
 const BODY_HEIGHT = 72;
@@ -207,7 +209,8 @@ export class Scene3DRenderer {
     }
     if (previous?.frames !== state.frames || previous.showPlayers !== state.showPlayers || previous.showUtilities !== state.showUtilities
       || previous.showBomb !== state.showBomb || previous.cameraSamples !== state.cameraSamples
-      || previous.heDetonations !== state.heDetonations || previous.tickRate !== state.tickRate) this.lastTick = NaN;
+      || previous.heDetonations !== state.heDetonations || previous.bulletTraces !== state.bulletTraces
+      || previous.tickRate !== state.tickRate) this.lastTick = NaN;
   }
 
   /** A previously presented pool slot keeps its actual framebuffer unchanged. */
@@ -387,12 +390,19 @@ export class Scene3DRenderer {
     const visible = state.showUtilities && this.map !== null;
     const projectiles = visible ? this.frame?.projectiles ?? [] : [];
     let blasts = NO_HE_DETONATIONS;
-    if (state.heDetonations.length > 0 && projectiles.some((projectile) => projectile.smoke_voxels !== undefined)) {
+    let traces = NO_BULLET_TRACES;
+    const hasSmoke = projectiles.some((projectile) => projectile.smoke_voxels !== undefined);
+    if (hasSmoke && state.heDetonations.length > 0) {
       const end = frameIndexAtTick(state.heDetonations, tick) + 1;
       const start = frameIndexAtTick(state.heDetonations, tick - SMOKE_BLAST_SECONDS * state.tickRate) + 1;
       if (start < end) blasts = state.heDetonations.slice(start, end);
     }
-    this.effects.update(projectiles, tick, state.tickRate, blasts);
+    if (hasSmoke && state.bulletTraces.length > 0) {
+      const end = frameIndexAtTick(state.bulletTraces, tick) + 1;
+      const start = frameIndexAtTick(state.bulletTraces, tick - SMOKE_BULLET_SECONDS * state.tickRate) + 1;
+      if (start < end) traces = state.bulletTraces.slice(start, end);
+    }
+    this.effects.update(projectiles, tick, state.tickRate, blasts, traces);
     const trails = visible && state.mode !== 'camera' ? projectileTrails(state.frames, tick, state.tickRate) : null;
     if (trails === this.renderedTrails) return;
     this.renderedTrails = trails;

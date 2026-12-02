@@ -3,8 +3,10 @@ import {
   ShaderMaterial, Sphere, UnsignedByteType, Vector2, Vector3, type Box3, type DepthTexture, type IUniform,
 } from 'three';
 
+import type { ReplayBulletTrace } from '../../shared/desktop/dto';
 import { MAP_ACTOR_PROBES, type MapActorProbeUniforms } from './mapActorProbes';
 import { TONEMAP } from './mapSceneShaders';
+import { SmokeBulletChannels, SMOKE_BULLET_SHADER } from './smokeBulletChannels';
 import {
   SMOKE_BRICK_MASK_WORDS, SMOKE_BRICKS_PER_AXIS, SMOKE_CELL as CELL, SMOKE_EDGE as EDGE,
   writeSmokeBrickMask, type SmokeVoxelRuns,
@@ -142,6 +144,7 @@ const fragmentShader = `
 precision highp sampler3D;
 #include <packing>
 ${TONEMAP}${MAP_ACTOR_PROBES}
+${SMOKE_BULLET_SHADER}
 uniform sampler3D voxels;
 uniform highp uvec4 occupiedBricks[${SMOKE_BRICK_MASK_WORDS / 4}];
 uniform sampler3D smokeNoise;
@@ -202,6 +205,7 @@ void main() {
     last = min(last, -perspectiveDepthToViewZ(depth, depthRange.x, depthRange.y) / alongZ - 2.0);
   }
   if (last <= first) discard;
+  uint channelMask = smokeBulletCount > 0 ? smokeBulletRayMask(origin, ray) : 0u;
   float steps = ceil((last - first) / ${TARGET_STEP.toFixed(1)});
   float stepSize = (last - first) / steps;
   // Taper the optical depth so even a ray through the whole cloud clears
@@ -209,10 +213,10 @@ void main() {
   float stepOpticalScale = stepSize * opacity * opacity;
   float alpha = 0.0;
   float brightness = 0.0;
+  vec3 sourceSun = vec3(sunDirection.x, -sunDirection.z, sunDirection.y) * step(1e-6, dot(sunColor, sunColor));
   float visibleDistance = 0.0;
   for (int step = 0; step < ${MAX_STEPS}; ++step) {
     if (float(step) >= steps) break;
-  vec3 sourceSun = vec3(sunDirection.x, -sunDirection.z, sunDirection.y) * step(1e-6, dot(sunColor, sunColor));
     float distanceAlongRay = first + (float(step) + 0.5) * stepSize;
     vec3 p = origin + ray * distanceAlongRay;
     // The network grid is Source XYZ. Three uses X, Z, -Y.
@@ -229,7 +233,13 @@ void main() {
         continue;
       }
     }
-    float cell = texture(voxels, uvw).r;
+    float hole = 0.;
+    if (channelMask != 0u) {
+      vec4 channel = smokeBulletInfluence(p, channelMask);
+      uvw += vec3(channel.x, -channel.z, channel.y) / ${String(EDGE * CELL)}.0;
+      hole = channel.w;
+    }
+    float cell = max(0., mix(texture(voxels, uvw).r, -0.05, hole));
     if (cell <= 0.0) continue;
     vec3 world = centre + p;
     vec2 sampleNoise = turbulenceAt(vec3(world.x, -world.z, world.y), sourceSun);
@@ -280,6 +290,7 @@ void main() {
 
 /** Replayed smoke density in the Source voxel grid. */
 export class SmokeVolume {
+  private readonly bullets = new SmokeBulletChannels();
   private readonly cells = new Uint8Array(EDGE ** 3);
   private readonly texture = new Data3DTexture(this.cells, EDGE, EDGE, EDGE);
   private readonly uniform = {
@@ -308,7 +319,7 @@ export class SmokeVolume {
   ) {
     this.material = new ShaderMaterial({ vertexShader, fragmentShader,
       uniforms: { mapOutputLinear, toneCurve, toneRange, sunDirection, sunColor, actorProbes, probeOrigin, probeInvSize,
-        probeHalfTexel, hasActorProbes, smokeNoise: { value: noise }, ...this.uniform },
+        probeHalfTexel, hasActorProbes, smokeNoise: { value: noise }, ...this.uniform, ...this.bullets.uniforms },
       glslVersion: GLSL3, side: BackSide, transparent: true, depthWrite: false, depthTest: false });
     this.mesh = new Mesh(this.geometry, this.material);
     this.texture.format = RedFormat;
@@ -321,6 +332,9 @@ export class SmokeVolume {
 
   get voxelRuns(): SmokeVoxelRuns | null { return this.previous; }
   get densityTexture(): Data3DTexture { return this.texture; }
+  setBulletTraces(traces: readonly ReplayBulletTrace[], tick: number, tickRate: number, born: number): void {
+    this.bullets.set(traces, tick, tickRate, born, this.mesh.position, this.uniform.occupiedMin.value, this.uniform.occupiedMax.value);
+  }
   get voxelCells(): Readonly<Uint8Array> { return this.cells; }
   get opacity(): number { return this.uniform.opacity.value; }
 

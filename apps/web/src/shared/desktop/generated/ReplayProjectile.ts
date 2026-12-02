@@ -29,7 +29,7 @@ export type ReplayProjectile = {
    */
   flames: Array<[number, number, number]>;
   /**
-   * Occupied runs (first cell index, length) in the networked 32³ smoke grid.
+   * Weighted runs (first cell index, length, density) in the reconstructed 32³ smoke grid.
    */
   smoke_voxels?: Array<[number, number, number]>;
   /**

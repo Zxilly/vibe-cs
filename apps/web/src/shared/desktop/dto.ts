@@ -236,6 +236,7 @@ export type { ReplayCacheMetadata } from './generated/ReplayCacheMetadata';
 export type { ReplayFidelityMode } from './generated/ReplayFidelityMode';
 export type { ReplayFidelityMetadata } from './generated/ReplayFidelityMetadata';
 export type { ReplayPayload } from './generated/ReplayPayload';
+export type { ReplayBulletTrace } from './generated/ReplayBulletTrace';
 export type { ReplayHeDetonation } from './generated/ReplayHeDetonation';
 export type { ReplayCacheStatus } from './generated/ReplayCacheStatus';
 export type { ReplayCacheCleanup } from './generated/ReplayCacheCleanup';

@@ -1478,7 +1478,7 @@ mod tests {
                 let scene = to_bytes(response.into_body(), 16 * 1024 * 1024)
                     .await
                     .unwrap();
-                assert_eq!(&scene[..8], b"ARPL\x07\0\x01\0");
+                assert_eq!(&scene[..8], b"ARPL\x0a\0\x01\0");
                 if let Ok(output) = std::env::var("VIBE_CAMERA_SCENE_OUTPUT") {
                     std::fs::write(output, &scene).unwrap();
                 }
@@ -1631,6 +1631,8 @@ mod tests {
             );
         }
         assert_eq!(cached.fidelity, generated.fidelity);
+        assert_eq!(generated.bullet_traces.len(), 349);
+        assert_eq!(cached.bullet_traces, generated.bullet_traces);
         assert!(!task_dir.exists());
         assert_ne!(round_frames, [] as [&vibe_cs_domain::ReplayFrame; 0]);
         assert!(players.contains("FalleN"));

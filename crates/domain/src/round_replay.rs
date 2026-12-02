@@ -242,6 +242,7 @@ pub struct RoundReplayFrame {
 #[serde(deny_unknown_fields)]
 pub struct RoundReplayArtifact {
     pub he_detonations: Vec<crate::ReplayHeDetonation>,
+    pub bullet_traces: Vec<crate::ReplayBulletTrace>,
     pub metadata: RoundReplayMetadata,
     pub frames: Vec<RoundReplayFrame>,
 }

@@ -1057,7 +1057,7 @@ mod tests {
                 .collect::<Vec<_>>(),
             [(100, 148), (100, 149)]
         );
-        assert!(he_detonations(&events, 421, 431, 64.).unwrap().is_empty());
+        assert_eq!(he_detonations(&events, 421, 431, 64.).unwrap(), Vec::new());
         let mut conflict = e.clone();
         conflict.position = Some([0.; 3]);
         assert!(he_detonations(&[e, conflict], 100, 100, 64.).is_err());

@@ -33,7 +33,7 @@ afterEach(cleanup);
 
 function tree(tick = 100, cameraAspectRatio: number | null = null) {
   return <DesktopClientProvider client={{ getMapSceneBinary: vi.fn().mockRejectedValue(new Error('CS2 unavailable')) } as unknown as DesktopClient}>
-    <Scene3DView heDetonations={[]} mapName="de_mirage" frames={FRAMES} tick={tick} tickRate={64} selectedPlayerId="player" cameraAspectRatio={cameraAspectRatio} />
+    <Scene3DView heDetonations={[]} bulletTraces={[]} mapName="de_mirage" frames={FRAMES} tick={tick} tickRate={64} selectedPlayerId="player" cameraAspectRatio={cameraAspectRatio} />
   </DesktopClientProvider>;
 }
 
@@ -58,7 +58,7 @@ it('updates the recording aperture without replacing the renderer or resetting i
 it('reports a presented frame only from the renderer and ignores callbacks after disposal', async () => {
   const presented = vi.fn();
   const view = renderInteractive(<DesktopClientProvider client={{ getMapSceneBinary: vi.fn().mockRejectedValue(new Error('no map')) } as unknown as DesktopClient}>
-    <Scene3DView heDetonations={[]} mapName="de_mirage" frames={FRAMES} tick={100} tickRate={64} selectedPlayerId="player" onFramePresented={presented} />
+    <Scene3DView heDetonations={[]} bulletTraces={[]} mapName="de_mirage" frames={FRAMES} tick={100} tickRate={64} selectedPlayerId="player" onFramePresented={presented} />
   </DesktopClientProvider>);
   await screen.findByText('地图暂不可用，当前仅显示选手与镜头。');
   await waitFor(() => expect(renderer.create).toHaveBeenCalledTimes(1));
@@ -74,7 +74,7 @@ it('reports a presented frame only from the renderer and ignores callbacks after
 it('says the map is unavailable when the GPU cannot draw it, without offering a retry', async () => {
   renderer.setMap.mockImplementation((map: unknown) => map === null);
   renderInteractive(<DesktopClientProvider client={{ getMapSceneBinary: vi.fn().mockResolvedValue(mockMapScene()) } as unknown as DesktopClient}>
-    <Scene3DView heDetonations={[]} mapName="de_mirage" frames={FRAMES} tick={100} tickRate={64} selectedPlayerId="player" />
+    <Scene3DView heDetonations={[]} bulletTraces={[]} mapName="de_mirage" frames={FRAMES} tick={100} tickRate={64} selectedPlayerId="player" />
   </DesktopClientProvider>);
   await screen.findByText('地图暂不可用，当前仅显示选手与镜头。');
   expect(screen.queryByRole('button', { name: '重试' })).toBeNull();
@@ -85,7 +85,7 @@ it('does not report frames drawn before the map scene arrived', async () => {
   const getMapSceneBinary = vi.fn(() => new Promise<ArrayBuffer>((resolve) => { deliver = resolve; }));
   const presented = vi.fn();
   renderInteractive(<DesktopClientProvider client={{ getMapSceneBinary } as unknown as DesktopClient}>
-    <Scene3DView heDetonations={[]} mapName="de_mirage" frames={FRAMES} tick={100} tickRate={64} selectedPlayerId="player" onFramePresented={presented} />
+    <Scene3DView heDetonations={[]} bulletTraces={[]} mapName="de_mirage" frames={FRAMES} tick={100} tickRate={64} selectedPlayerId="player" onFramePresented={presented} />
   </DesktopClientProvider>);
   await waitFor(() => expect(renderer.create).toHaveBeenCalledTimes(1));
   const rendered = renderer.create.mock.calls[0]![0] as (tick: number) => void;
@@ -104,7 +104,7 @@ it('says that the map is loading where no status bar does, until it arrives', as
   const getMapSceneBinary = vi.fn(() => new Promise<ArrayBuffer>((resolve) => { deliver = resolve; }));
   // A preview pool slot that is the transport target but has no frame yet.
   renderInteractive(<DesktopClientProvider client={{ getMapSceneBinary } as unknown as DesktopClient}>
-    <Scene3DView heDetonations={[]} mapName="de_mirage" frames={FRAMES} tick={100} tickRate={64} selectedPlayerId="player" showControls={false} presented={false} active />
+    <Scene3DView heDetonations={[]} bulletTraces={[]} mapName="de_mirage" frames={FRAMES} tick={100} tickRate={64} selectedPlayerId="player" showControls={false} presented={false} active />
   </DesktopClientProvider>);
   expect((await screen.findByText('正在加载地图…')).closest('[role="status"]')).toBeTruthy();
   await act(async () => deliver(mockMapScene()));
@@ -163,7 +163,7 @@ it('loads the shared particle textures when a visible replay needs them and deli
     position: [0, 0, 0] as [number, number, number], owner_id: null, active: true, radius: 18, masks_vision: false, flames: [] };
   const frames = [{ ...FRAMES[0]!, players: [], projectiles: [fire] }];
   const treeWithFire = (showUtilities: boolean) => <DesktopClientProvider client={client}>
-    <Scene3DView mapName={null} frames={frames} heDetonations={[]} tick={100} tickRate={64} selectedPlayerId={null} showUtilities={showUtilities} />
+    <Scene3DView mapName={null} frames={frames} heDetonations={[]} bulletTraces={[]} tick={100} tickRate={64} selectedPlayerId={null} showUtilities={showUtilities} />
   </DesktopClientProvider>;
   const view = renderInteractive(treeWithFire(false));
   await waitFor(() => expect(renderer.create).toHaveBeenCalled());
@@ -183,7 +183,7 @@ it('loads every agent of the replay before presenting a frame, and asks for ever
   };
   const presented = vi.fn();
   renderInteractive(<DesktopClientProvider client={client as unknown as DesktopClient}>
-    <Scene3DView heDetonations={[]} mapName="de_mirage" frames={LOOKS} tick={100} tickRate={64} selectedPlayerId="player" onFramePresented={presented} />
+    <Scene3DView heDetonations={[]} bulletTraces={[]} mapName="de_mirage" frames={LOOKS} tick={100} tickRate={64} selectedPlayerId="player" onFramePresented={presented} />
   </DesktopClientProvider>);
   await waitFor(() => expect(renderer.create).toHaveBeenCalledTimes(1));
   // The side's default agents, the named one, and each weapon with the paint the server builds.
@@ -219,7 +219,7 @@ it('keeps the models it has while the next agents load, adds weapons as they arr
     getWeaponModelBinary: vi.fn((item: number) => (item === 7 ? Promise.resolve(mockWeaponModel()) : weapon.promise)),
   };
   const view = (frames: ReplayFrameRecord[]) => <DesktopClientProvider client={client as unknown as DesktopClient}>
-    <Scene3DView heDetonations={[]} mapName="de_mirage" frames={frames} tick={100} tickRate={64} selectedPlayerId="player" />
+    <Scene3DView heDetonations={[]} bulletTraces={[]} mapName="de_mirage" frames={frames} tick={100} tickRate={64} selectedPlayerId="player" />
   </DesktopClientProvider>;
   const first = [{ ...LOOKS[0]!, players: [LOOKS[0]!.players[0]!] }];
   const page = renderInteractive(view(first));
@@ -250,7 +250,7 @@ it('says that player models are unavailable when the kit fails, and still presen
     getAgentModelBinary: vi.fn().mockRejectedValue(new Error('CS2 unavailable')),
     getWeaponModelBinary: vi.fn().mockRejectedValue(new Error('CS2 unavailable')),
   } as unknown as DesktopClient}>
-    <Scene3DView heDetonations={[]} mapName="de_mirage" frames={LOOKS} tick={100} tickRate={64} selectedPlayerId="player" onFramePresented={presented} />
+    <Scene3DView heDetonations={[]} bulletTraces={[]} mapName="de_mirage" frames={LOOKS} tick={100} tickRate={64} selectedPlayerId="player" onFramePresented={presented} />
   </DesktopClientProvider>);
   expect(await screen.findByText('选手模型不可用，当前仅显示位置与朝向。')).toBeTruthy();
   await waitFor(() => expect(renderer.create).toHaveBeenCalledTimes(1));
@@ -264,7 +264,7 @@ it('says so over a preview without a status bar too', async () => {
     getMapSceneBinary: vi.fn().mockResolvedValue(mockMapScene()),
     getPlayerKitBinary: vi.fn().mockRejectedValue(new Error('CS2 unavailable')),
   } as unknown as DesktopClient}>
-    <Scene3DView heDetonations={[]} mapName="de_mirage" frames={FRAMES} tick={100} tickRate={64} selectedPlayerId="player" showControls={false} />
+    <Scene3DView heDetonations={[]} bulletTraces={[]} mapName="de_mirage" frames={FRAMES} tick={100} tickRate={64} selectedPlayerId="player" showControls={false} />
   </DesktopClientProvider>);
   expect(await screen.findByText('选手模型不可用，当前仅显示位置与朝向。')).toBeTruthy();
   expect(screen.queryByText('地图暂不可用，当前仅显示选手与镜头。')).toBeNull();

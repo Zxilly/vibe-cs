@@ -109,7 +109,7 @@ import { formatMillisecondTimecode } from '../../../../design/timeline';
  */
 export const TICK_URL_THROTTLE_MS = 1_000;
 
-const EMPTY_SCENE_REPLAY = { frames: [], heDetonations: [] } as const;
+const EMPTY_SCENE_REPLAY = { frames: [], heDetonations: [], bulletTraces: [] } as const;
 
 const EMPTY_DISTRIBUTION: HeatDistribution = {
   bins: [],
@@ -599,6 +599,7 @@ function ReplayBody({ demoId, context, updateContext, addToVideo }: MatchViewPro
                 mapName={mapName}
                 frames={sceneReplay.frames}
                 heDetonations={sceneReplay.heDetonations}
+                bulletTraces={sceneReplay.bulletTraces}
                 tick={effectiveTick ?? 0}
                 readTick={readLiveTick}
                 tickRate={slice?.tickRate ?? 64}

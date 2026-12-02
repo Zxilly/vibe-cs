@@ -519,6 +519,51 @@ pub struct ReplayFrame {
     pub bomb: Option<ReplayBomb>,
 }
 
+/// A finite segment recorded by a Demo bullet impact effect and matched to its weapon discharge.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, TS)]
+#[serde(deny_unknown_fields)]
+#[ts(export)]
+pub struct ReplayBulletTrace {
+    pub tick: u64,
+    pub start: [f32; 3],
+    pub end: [f32; 3],
+}
+
+/// Bound the event table independently of the number of spatial samples.
+pub const REPLAY_MAX_BULLET_TRACES: usize = 1_000_000;
+pub const REPLAY_BULLET_TRACE_LOOKBACK_SECONDS: f64 = 1.0;
+
+#[must_use]
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+pub fn first_bullet_trace_tick(start: u64, tick_rate: f64) -> u64 {
+    start.saturating_sub((REPLAY_BULLET_TRACE_LOOKBACK_SECONDS * tick_rate).ceil() as u64)
+}
+
+#[must_use]
+#[allow(
+    clippy::float_cmp,
+    reason = "identical endpoints describe a zero-length source segment"
+)]
+pub fn valid_bullet_traces(
+    rows: &[ReplayBulletTrace],
+    start: u64,
+    end: u64,
+    tick_rate: f64,
+) -> bool {
+    let first = first_bullet_trace_tick(start, tick_rate);
+    rows.len() <= REPLAY_MAX_BULLET_TRACES
+        && rows.windows(2).all(|pair| pair[0].tick <= pair[1].tick)
+        && rows.iter().all(|trace| {
+            (first..=end).contains(&trace.tick)
+                && trace
+                    .start
+                    .iter()
+                    .chain(&trace.end)
+                    .all(|coord| coord.is_finite())
+                && trace.start != trace.end
+        })
+}
+
 /// A positioned HE detonation identified by its original demo tick and entity index.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, TS)]
 #[serde(deny_unknown_fields)]
@@ -589,6 +634,7 @@ pub struct ReplayFidelityMetadata {
 #[serde(deny_unknown_fields)]
 pub struct ReplayArtifact {
     pub he_detonations: Vec<ReplayHeDetonation>,
+    pub bullet_traces: Vec<ReplayBulletTrace>,
     #[serde(with = "crate::compact_replay_frames")]
     pub frames: Vec<ReplayFrame>,
     pub fidelity: ReplayFidelityMetadata,
@@ -1076,6 +1122,7 @@ mod tests {
     fn current_replay_artifact() -> ReplayArtifact {
         ReplayArtifact {
             he_detonations: Vec::new(),
+            bullet_traces: Vec::new(),
             frames: vec![ReplayFrame {
                 tick: 100,
                 players: vec![ReplayPlayer {

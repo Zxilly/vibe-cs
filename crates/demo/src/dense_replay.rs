@@ -84,14 +84,15 @@ pub fn extract_replay(
     }
     let players = identities.keys().copied().collect::<Vec<_>>();
     let ticks = crate::replay_snapshots::select_snapshot_ticks(&bytes, &ticks)?;
-    let (snapshots, fires) = read_player_snapshots(
+    let sample = read_player_snapshots(
         &bytes,
         &ticks,
         &players,
         cancellation,
         REPLAY_MAX_PLAYER_RECORDS,
+        tick_rate,
     )?;
-    let mut snapshots = snapshots.into_iter().peekable();
+    let mut snapshots = sample.players.into_iter().peekable();
     let mut frames = Vec::with_capacity(ticks.len());
     for &tick in &ticks {
         let mut players = Vec::with_capacity(identities.len());
@@ -132,9 +133,15 @@ pub fn extract_replay(
             bomb: None,
         });
     }
-    crate::replay_weapon_fire::bucket(fires, &request.rounds, &players, &ticks, |index, fire| {
-        frames[index].weapon_fires.push(fire);
-    })?;
+    crate::replay_weapon_fire::bucket(
+        sample.fires,
+        &request.rounds,
+        &players,
+        &ticks,
+        |index, fire| {
+            frames[index].weapon_fires.push(fire);
+        },
+    )?;
     let mut events = request.utility_events.clone();
     for [start, _] in &request.rounds {
         events.push(crate::replay::round_boundary(*start, tick_rate)?);
@@ -146,6 +153,7 @@ pub fn extract_replay(
     apply_replay_state(&mut frames, &events, &evidence.flames, &evidence.smoke)?;
     cancellation.check()?;
     Ok(ReplayArtifact {
+        bullet_traces: sample.traces,
         he_detonations: crate::replay::he_detonations(
             &events,
             frames.first().map_or(0, |f| f.tick),

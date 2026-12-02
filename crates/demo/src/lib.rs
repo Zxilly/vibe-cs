@@ -9,6 +9,7 @@ mod error;
 mod highlight;
 mod recovery;
 mod replay;
+mod replay_bullet_traces;
 mod replay_projectiles;
 mod replay_snapshots;
 mod replay_weapon_fire;

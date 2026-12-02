@@ -172,6 +172,11 @@ fn validate_artifact(
         artifact.frames.first().map_or(0, |frame| frame.tick),
         artifact.frames.last().map_or(0, |frame| frame.tick),
         metadata.tick_rate,
+    ) || !vibe_cs_domain::valid_bullet_traces(
+        &artifact.bullet_traces,
+        artifact.frames.first().map_or(0, |frame| frame.tick),
+        artifact.frames.last().map_or(0, |frame| frame.tick),
+        metadata.tick_rate,
     ) || metadata.producer_run_id != request.producer_run_id
         || metadata.demo_id != request.demo_id
         || metadata.input_sha256 != request.input_sha256
@@ -370,6 +375,7 @@ mod tests {
             .collect::<Vec<_>>();
         RoundReplayArtifact {
             he_detonations: Vec::new(),
+            bullet_traces: Vec::new(),
             metadata: RoundReplayMetadata {
                 producer_run_id: request.producer_run_id,
                 demo_id: request.demo_id,

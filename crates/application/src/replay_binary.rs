@@ -1,4 +1,4 @@
-//! ARPL v9, the only whole-replay wire: shared identities/strings, a palette of
+//! ARPL v10, the only whole-replay wire: shared identities/strings, a palette of
 //! player looks (side, character, active weapon item and paint) and a bounded
 //! zlib payload. Coordinates use 1/16-unit deltas; angles use 1/128 degree;
 //! the crouch amount uses 1/255 steps. Inferno flames are deltas chained from
@@ -218,7 +218,8 @@ fn input_mask(input: Option<ReplayInputState>) -> u16 {
 }
 
 pub(crate) fn encode_binary_replay(payload: &ReplayPayload) -> ApiResult<Vec<u8>> {
-    if (payload.frames.is_empty() && !payload.he_detonations.is_empty())
+    if (payload.frames.is_empty()
+        && (!payload.he_detonations.is_empty() || !payload.bullet_traces.is_empty()))
         || payload.frames.len() > REPLAY_MAX_FRAMES
         || payload.fidelity.frame_count != payload.frames.len() as u64
         || !payload.fidelity.tick_rate.is_finite()
@@ -481,7 +482,22 @@ pub(crate) fn encode_binary_replay(payload: &ReplayPayload) -> ApiResult<Vec<u8>
             writer.push(&coordinate.to_le_bytes())?;
         }
     }
-    let mut header = b"ARPL\x09\0\x01\0".to_vec();
+    if !vibe_cs_domain::valid_bullet_traces(
+        &payload.bullet_traces,
+        payload.fidelity.start_tick,
+        payload.fidelity.end_tick,
+        payload.fidelity.tick_rate,
+    ) {
+        return Err(invalid("invalid bullet trace table"));
+    }
+    writer.count(payload.bullet_traces.len())?;
+    for trace in &payload.bullet_traces {
+        writer.tick(trace.tick)?;
+        for coordinate in trace.start.into_iter().chain(trace.end) {
+            writer.push(&coordinate.to_le_bytes())?;
+        }
+    }
+    let mut header = b"ARPL\x0a\0\x01\0".to_vec();
     header.extend_from_slice(
         &u32::try_from(writer.bytes.len())
             .map_err(|_| invalid("replay payload overflow"))?
@@ -508,6 +524,7 @@ mod tests {
     fn payload(artifact: ReplayArtifact) -> ReplayPayload {
         ReplayPayload {
             he_detonations: artifact.he_detonations,
+            bullet_traces: artifact.bullet_traces,
             frames: artifact.frames,
             fidelity: artifact.fidelity,
             cache: crate::ReplayCacheMetadata {
@@ -688,6 +705,23 @@ mod tests {
             bomb: Some(bomb),
         });
         payload(ReplayArtifact {
+            bullet_traces: vec![
+                vibe_cs_domain::ReplayBulletTrace {
+                    tick: 4,
+                    start: [1.5, 2., 3.],
+                    end: [4., 5., -6.25],
+                },
+                vibe_cs_domain::ReplayBulletTrace {
+                    tick: 11,
+                    start: [7., 8., 9.],
+                    end: [10., 11., 12.],
+                },
+                vibe_cs_domain::ReplayBulletTrace {
+                    tick: 11,
+                    start: [7., 8., 9.],
+                    end: [-13., 14., 15.],
+                },
+            ],
             he_detonations: vec![
                 vibe_cs_domain::ReplayHeDetonation {
                     tick: 4,
@@ -710,6 +744,21 @@ mod tests {
             },
             frames,
         })
+    }
+
+    #[test]
+    fn rejects_invalid_bullet_trace_tables() {
+        let mut p = fixture();
+        p.bullet_traces.swap(0, 1);
+        assert!(encode_binary_replay(&p).is_err());
+        p.bullet_traces.swap(0, 1);
+        p.bullet_traces[0].end = p.bullet_traces[0].start;
+        assert!(encode_binary_replay(&p).is_err());
+        p.bullet_traces[0].end[0] = f32::NAN;
+        assert!(encode_binary_replay(&p).is_err());
+        p.bullet_traces[0].end[0] = 1.0;
+        p.bullet_traces.last_mut().unwrap().tick = p.fidelity.end_tick + 1;
+        assert!(encode_binary_replay(&p).is_err());
     }
 
     #[test]
@@ -744,9 +793,9 @@ mod tests {
     }
 
     #[test]
-    fn v9_contains_one_versioned_compressed_envelope() {
+    fn v10_contains_one_versioned_compressed_envelope() {
         let bytes = encode_binary_replay(&fixture()).unwrap();
-        assert_eq!(&bytes[..8], b"ARPL\x09\0\x01\0");
+        assert_eq!(&bytes[..8], b"ARPL\x0a\0\x01\0");
         let expected = u32::from_le_bytes(bytes[8..12].try_into().unwrap()) as usize;
         let payload = {
             let mut out = Vec::with_capacity(expected + 1);
@@ -839,7 +888,7 @@ mod tests {
 
     #[test]
     #[ignore = "explicit cross-language fixture regeneration"]
-    fn export_v9_browser_fixture() {
+    fn export_v10_browser_fixture() {
         std::fs::write(
             std::env::var("VIBE_ARPL_FIXTURE").unwrap(),
             encode_binary_replay(&fixture()).unwrap(),
@@ -849,7 +898,7 @@ mod tests {
 
     #[test]
     #[ignore = "requires a real dense replay JSON and an output location"]
-    fn export_real_v9_for_browser() {
+    fn export_real_v10_for_browser() {
         let replay: ReplayArtifact = serde_json::from_slice(
             &std::fs::read(std::env::var("VIBE_DENSE_REPLAY_JSON").unwrap()).unwrap(),
         )
@@ -867,7 +916,7 @@ mod tests {
                 })
         );
         let bytes = encode_binary_replay(&payload(replay)).unwrap();
-        eprintln!("real replay: ARPL v9={} bytes", bytes.len());
+        eprintln!("real replay: ARPL v10={} bytes", bytes.len());
         std::fs::write(std::env::var("VIBE_DENSE_REPLAY_BINARY").unwrap(), bytes).unwrap();
     }
 }

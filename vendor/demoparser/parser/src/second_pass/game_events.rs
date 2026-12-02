@@ -138,7 +138,53 @@ fn decode_game_event(bytes: &[u8]) -> Result<CsvcMsgGameEvent, DemoParserError> 
     }
 }
 
+fn finite_point(vector: Option<&csgoproto::CMsgVector>) -> Option<[f32; 3]> {
+    let vector = vector?;
+    let point = [vector.x?, vector.y?, vector.z?];
+    point.iter().all(|v| v.is_finite()).then_some(point)
+}
+
 impl<'a> SecondPassParser<'a> {
+    // Subset of te.proto used to recover finite bullet segments from GOTV packets.
+    pub fn parse_bullet_effect(&mut self, bytes: &[u8]) -> Result<(), DemoParserError> {
+        if !self.wanted_events.iter().any(|name| name == "bullet_trace") {
+            return Ok(());
+        }
+        #[derive(prost::Message)]
+        struct EffectDispatch {
+            #[prost(message, optional, tag = "1")]
+            data: Option<EffectData>,
+        }
+        #[derive(prost::Message)]
+        struct EffectData {
+            #[prost(message, optional, tag = "1")]
+            origin: Option<csgoproto::CMsgVector>,
+            #[prost(message, optional, tag = "2")]
+            start: Option<csgoproto::CMsgVector>,
+            #[prost(uint32, tag = "12")]
+            damage_type: u32,
+        }
+        let Some(effect) = EffectDispatch::decode(bytes).map_err(|_| DemoParserError::MalformedMessage)?.data else {
+            return Ok(());
+        };
+        const DMG_BULLET: u32 = 1 << 1;
+        if effect.damage_type & DMG_BULLET == 0 {
+            return Ok(());
+        }
+        if let (Some(start), Some(end)) = (finite_point(effect.start.as_ref()), finite_point(effect.origin.as_ref())) {
+            if start != end {
+                self.push_game_event(GameEvent {
+                    name: "bullet_trace".to_owned(), tick: self.tick,
+                    fields: vec![
+                        EventField { name: "start".into(), data: Some(Variant::VecXYZ(start)) },
+                        EventField { name: "end".into(), data: Some(Variant::VecXYZ(end)) },
+                    ],
+                })?;
+            }
+        }
+        Ok(())
+    }
+
     fn push_game_event(&mut self, event: GameEvent) -> Result<(), DemoParserError> {
         self.event_budget.claim()?;
         self.game_events.push(event);
@@ -1277,9 +1323,10 @@ impl<'a> SecondPassParser<'a> {
         self.game_events_counter
             .insert("fire_bullets".to_string());
 
-        if !self.wanted_events.contains(&"fire_bullets".to_string())
-            && self.wanted_events.first() != Some(&"all".to_string())
-        {
+        let full_event = self.wanted_events.iter().any(|name| name == "fire_bullets")
+            || self.wanted_events.first().map(String::as_str) == Some("all");
+        let want_origin = self.wanted_events.iter().any(|name| name == "bullet_trace_origin");
+        if !full_event && !want_origin {
             return Ok(());
         }
 
@@ -1287,6 +1334,18 @@ impl<'a> SecondPassParser<'a> {
             Ok(msg) => msg,
             Err(_) => return Err(DemoParserError::MalformedMessage),
         };
+
+        if want_origin {
+            if let Some(start) = finite_point(msg.origin.as_ref()) {
+                self.push_game_event(GameEvent {
+                    name: "bullet_trace_origin".into(), tick: self.tick,
+                    fields: vec![EventField { name: "start".into(), data: Some(Variant::VecXYZ(start)) }],
+                })?;
+            }
+        }
+        if !full_event {
+            return Ok(());
+        }
 
         let mut fields = vec![];
 

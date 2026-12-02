@@ -6,7 +6,7 @@ import { describe, expect, it } from 'vitest';
 import { crc32 } from './compressedBinary';
 import { decodeReplayBinary } from './replayBinary';
 
-const fixture = (): ArrayBuffer => Uint8Array.from(readFileSync(new URL('./test/fixtures/replay-v9.bin', import.meta.url))).buffer;
+const fixture = (): ArrayBuffer => Uint8Array.from(readFileSync(new URL('./test/fixtures/replay-v10.bin', import.meta.url))).buffer;
 
 function rewrite(mutate: (payload: Uint8Array) => Uint8Array | void): ArrayBuffer {
   const bytes = new Uint8Array(fixture());
@@ -75,11 +75,11 @@ function smokeRunsOffset(payload: Uint8Array): number {
 }
 
 function detonationTableOffset(payload: Uint8Array): number {
-  // The independent Rust fixture ends with a count and two 20-byte HE records.
-  return payload.length - 4 - 2 * 20;
+  // Three 28-byte bullet traces follow the two 20-byte HE records.
+  return payload.length - 4 - 3 * 28 - 4 - 2 * 20;
 }
 
-describe('ARPL v9 replay', () => {
+describe('ARPL v10 replay', () => {
   it('shares immutable input combinations without sharing mutable player poses', async () => {
     const replay = await decodeReplayBinary(fixture());
     const first = replay.frames[0]!.players[0]!;
@@ -282,10 +282,26 @@ describe('ARPL v9 replay', () => {
     ]) await expect(decodeReplayBinary(invalid)).rejects.toThrow();
   });
 
+  it('restores exact finite Demo rays, including a pre-window hit and multiple rays on one tick', async () => {
+    expect((await decodeReplayBinary(fixture())).bullet_traces).toEqual([
+      { tick: 4, start: [1.5, 2, 3], end: [4, 5, -6.25] },
+      { tick: 11, start: [7, 8, 9], end: [10, 11, 12] },
+      { tick: 11, start: [7, 8, 9], end: [-13, 14, 15] },
+    ]);
+    const table = (bytes: Uint8Array) => new DataView(bytes.buffer, bytes.byteOffset + bytes.length - 88, 88);
+    for (const mutate of [
+      (data: DataView) => data.setUint32(0, 1_000_001, true),
+      (data: DataView) => data.setUint32(4, 25, true),
+      (data: DataView) => data.setUint32(32, 3, true),
+      (data: DataView) => data.setFloat32(20, NaN, true),
+      (data: DataView) => { for (const at of [8, 12, 16]) data.setFloat32(at + 12, data.getFloat32(at, true), true); },
+    ]) await expect(decodeReplayBinary(rewrite((bytes) => { mutate(table(bytes)); }))).rejects.toThrow();
+  });
+
   it('rejects old versions and every truncated prefix instead of returning a partial replay', async () => {
     const bytes = fixture();
     for (let length = 0; length < bytes.byteLength; length += 1) await expect(decodeReplayBinary(bytes.slice(0, length))).rejects.toThrow();
-    const old = fixture(); new DataView(old).setUint16(4, 8, true);
+    const old = fixture(); new DataView(old).setUint16(4, 9, true);
     await expect(decodeReplayBinary(old)).rejects.toThrow();
     const extra = new Uint8Array(bytes.byteLength + 1); extra.set(new Uint8Array(bytes));
     await expect(decodeReplayBinary(extra.buffer)).rejects.toThrow();
@@ -300,10 +316,11 @@ describe('ARPL v9 replay', () => {
     await expect(decodeReplayBinary(badTable)).rejects.toThrow();
   });
 
-  it.runIf(process.env.VIBE_REPLAY_V9_BIN !== undefined)('decodes the real dense demo and keeps all measured records', async () => {
-    const bytes = Uint8Array.from(readFileSync(process.env.VIBE_REPLAY_V9_BIN!));
+  it.runIf(process.env.VIBE_REPLAY_V10_BIN !== undefined)('decodes the real dense demo and keeps all measured records', async () => {
+    const bytes = Uint8Array.from(readFileSync(process.env.VIBE_REPLAY_V10_BIN!));
     const replay = await decodeReplayBinary(bytes.buffer);
     expect(replay.frames.length).toBeGreaterThan(10_000);
+    expect(replay.bullet_traces.length).toBeGreaterThan(0);
     expect(replay.he_detonations.length).toBeGreaterThan(0);
     expect(replay.frames.some((frame, index) => frame.weapon_fires?.some((fire) =>
       fire.tick !== frame.tick && fire.tick > (replay.frames[index - 1]?.tick ?? -1)))).toBe(true);
@@ -325,7 +342,10 @@ describe('ARPL v9 replay', () => {
     expect(smokeColors.has('180,129,50')).toBe(true);
     expect(smokeColors.has('75,127,155')).toBe(true);
     expect(replay.frames.some((frame) => frame.projectiles.some((projectile) => projectile.kind === 'incendiary'))).toBe(true);
-    expect(replay.frames.some((frame) => frame.projectiles.some((projectile) => projectile.kind === 'inferno' && projectile.flames.length > 0))).toBe(true);
+    const groundFireKinds = new Set(replay.frames.flatMap((frame) => frame.projectiles
+      .filter((projectile) => projectile.phase === 'effect' && projectile.flames.length > 0)
+      .map((projectile) => projectile.kind)));
+    expect(groundFireKinds.has('molotov') && groundFireKinds.has('incendiary')).toBe(true);
     const players = replay.frames.flatMap((frame) => frame.players);
     const looks = new Set(players.map((player) => `${player.side}/${player.character}`));
     expect(looks.has('T/5036') && looks.has('CT/5037')).toBe(true);

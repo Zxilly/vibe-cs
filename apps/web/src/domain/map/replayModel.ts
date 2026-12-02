@@ -42,6 +42,7 @@ import type {
   HeatPointRecord,
   ReplayFrameRecord,
   ReplayHeDetonation,
+  ReplayBulletTrace,
   ReplayPayload,
   ReplayPlayerRecord,
   ReplayProjectileRecord,
@@ -76,6 +77,7 @@ export function roundBounds(
 
 export interface ReplaySlice extends TickRange {
   readonly frames: readonly ReplayFrameRecord[];
+  readonly bulletTraces: readonly ReplayBulletTrace[];
   readonly heDetonations: readonly ReplayHeDetonation[];
   /** Ticks per second, from the stream itself rather than from the analysis. */
   readonly tickRate: number;
@@ -116,6 +118,7 @@ export function sliceReplay(
     endTick,
     frames: frames.filter((frame) => frame.tick >= startTick && frame.tick <= endTick),
     heDetonations: payload.he_detonations,
+    bulletTraces: payload.bullet_traces,
     tickRate: fidelity.tick_rate > 0 ? fidelity.tick_rate : 64,
     totalFrames: frames.length,
   };

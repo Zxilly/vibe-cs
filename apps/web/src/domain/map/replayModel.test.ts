@@ -78,9 +78,11 @@ describe('sliceReplay', () => {
     expect(slice?.endTick).toBe(149_512);
   });
 
-  it('keeps detonation history when frames are scoped to one round', () => {
+  it('keeps impact and detonation history when frames are scoped to one round', () => {
     const heDetonations: ReplayPayload['he_detonations'] = [{ tick: 148_980, entity_id: 148, position: [1, 2, 3] }];
-    const slice = sliceReplay({ ...REPLAY, he_detonations: heDetonations }, ROUND_21);
+    const bulletTraces: ReplayPayload['bullet_traces'] = [{ tick: 148_980, start: [1, 2, 3], end: [10, 20, 30] }];
+    const slice = sliceReplay({ ...REPLAY, he_detonations: heDetonations, bullet_traces: bulletTraces }, ROUND_21);
+    expect(slice?.bulletTraces).toBe(bulletTraces);
     expect(slice?.startTick).toBeGreaterThan(heDetonations[0]!.tick);
     expect(slice?.heDetonations).toBe(heDetonations);
   });

@@ -262,6 +262,7 @@ impl<'a> SecondPassParser<'a> {
                 GE_Source1LegacyGameEvent => self.parse_game_event(msg_bytes, &mut wrong_order_events),
                 svc_UserCmds => self.parse_user_cmd(msg_bytes),
                 GE_FireBulletsId => self.create_custom_event_fire_bullets(msg_bytes),
+                TE_EffectDispatchId => self.parse_bullet_effect(msg_bytes),
                 GE_PlayerBulletHitId => self.create_custom_event_player_bullet_hit(msg_bytes),
                 _ => Ok(()),
             };

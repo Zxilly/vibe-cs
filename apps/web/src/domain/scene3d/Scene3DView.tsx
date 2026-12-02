@@ -9,20 +9,21 @@ import type { MapScene } from '../../data/mapSceneBinary';
 import { usePlayerAssets } from '../../data/playerAssets';
 import { useUtilitySprites } from '../../data/utilitySprites';
 import { Button, Checkbox, NativeSelect, cn } from '../../design/primitives';
-import type { CameraPoseDiagnostic, CameraSample, ReplayFrameRecord, ReplayHeDetonation } from '../../shared/desktop/dto';
+import type { CameraPoseDiagnostic, CameraSample, ReplayBulletTrace, ReplayFrameRecord, ReplayHeDetonation } from '../../shared/desktop/dto';
 import { frameIndexAtTick } from '../map/replayModel';
 import type { PlayerModels } from './playerFigures';
 import { playerAssetNeeds } from './playerLooks';
 import type { Scene3DRenderer } from './Scene3DRenderer';
 import type { Scene3DMode, Scene3DState } from './types';
 
-export function Scene3DView({ mapName, frames, heDetonations, tick, tickRate, selectedPlayerId, onSelectPlayer,
+export function Scene3DView({ mapName, frames, heDetonations, bulletTraces, tick, tickRate, selectedPlayerId, onSelectPlayer,
   cameraSamples = null, cameraAspectRatio = null, cameraDiagnostics = null, showPlayers = true, showUtilities = true, showBomb = true, className, initialMode = 'free', readTick = null,
   onFramePresented, showControls = true, showTopBar, mode: controlledMode, onModeChange, cutaway: controlledCutaway, onCutawayChange, resetToken = 0, onRendererReadyChange,
   presented = true, active = true, frameStyle,
 }: {
   readonly mapName: string | null;
   readonly frames: readonly ReplayFrameRecord[];
+  readonly bulletTraces: readonly ReplayBulletTrace[];
   readonly heDetonations: readonly ReplayHeDetonation[];
   readonly tick: number;
   readonly readTick?: (() => number) | null;
@@ -74,7 +75,7 @@ export function Scene3DView({ mapName, frames, heDetonations, tick, tickRate, se
   /** The scene arrived, but this GPU cannot draw it. */
   const [mapUnsupported, setMapUnsupported] = useState(false);
   const readyCallback = useRef(onRendererReadyChange);
-  const inputs = useRef<Scene3DState>({ frames, heDetonations, tick, readTick, tickRate, selectedPlayerId, mode, cameraSamples, cameraAspectRatio, cameraDiagnostics, showPlayers, showUtilities, showBomb, cutaway });
+  const inputs = useRef<Scene3DState>({ frames, heDetonations, bulletTraces, tick, readTick, tickRate, selectedPlayerId, mode, cameraSamples, cameraAspectRatio, cameraDiagnostics, showPlayers, showUtilities, showBomb, cutaway });
   const map = useRef<MapScene | null>(mapScene.isError ? null : mapScene.data ?? null);
   const select = useRef(onSelectPlayer);
   const presentedCallback = useRef(onFramePresented);
@@ -95,9 +96,9 @@ export function Scene3DView({ mapName, frames, heDetonations, tick, tickRate, se
     readyCallback.current = onRendererReadyChange;
     mapPending.current = mapName !== null && mapScene.isPending;
     playersPending.current = !playersSettled;
-    inputs.current = { frames, heDetonations, tick, readTick, tickRate, selectedPlayerId, mode, cameraSamples, cameraAspectRatio, cameraDiagnostics, showPlayers, showUtilities, showBomb, cutaway };
+    inputs.current = { frames, heDetonations, bulletTraces, tick, readTick, tickRate, selectedPlayerId, mode, cameraSamples, cameraAspectRatio, cameraDiagnostics, showPlayers, showUtilities, showBomb, cutaway };
     controller.current?.setState(inputs.current);
-  }, [frames, heDetonations, tick, readTick, tickRate, selectedPlayerId, mode, cameraSamples, cameraAspectRatio, cameraDiagnostics, showPlayers, showUtilities, showBomb, cutaway, onSelectPlayer, onFramePresented, onRendererReadyChange, mapName, mapScene.isPending, playersSettled]);
+  }, [frames, heDetonations, bulletTraces, tick, readTick, tickRate, selectedPlayerId, mode, cameraSamples, cameraAspectRatio, cameraDiagnostics, showPlayers, showUtilities, showBomb, cutaway, onSelectPlayer, onFramePresented, onRendererReadyChange, mapName, mapScene.isPending, playersSettled]);
   useLayoutEffect(() => {
     if (playerModels === undefined) return;
     models.current = playerModels;

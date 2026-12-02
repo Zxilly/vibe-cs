@@ -48,7 +48,7 @@ const frames: ReplayFrameRecord[] = [{ tick: 100, players: [{
   health: 100, armor: 100, alive: true, weapon: '', input: null, side: null, character: null, duck: 0, weapon_item: null, weapon_paint: null,
 }], projectiles: [], bomb: null }];
 const pose: CameraSample = { tick: 100, timeSeconds: 0, position: { x: -32, y: 0, z: 64 }, quaternion: [0, 0, 0, 1], fov: 90 };
-const state: Scene3DState = { frames, heDetonations: [], tick: 100, readTick: null, tickRate: 64, selectedPlayerId: 'target',
+const state: Scene3DState = { frames, heDetonations: [], bulletTraces: [], tick: 100, readTick: null, tickRate: 64, selectedPlayerId: 'target',
   mode: 'camera', cameraSamples: [pose], cameraAspectRatio: 16 / 9, cameraDiagnostics: null,
   showPlayers: true, showUtilities: true, showBomb: true, cutaway: false };
 const controllers: Scene3DRenderer[] = [];

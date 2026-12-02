@@ -109,13 +109,20 @@ pub(crate) fn select_snapshot_ticks(bytes: &[u8], requested: &[u64]) -> DemoResu
     Ok(selected.into_iter().collect())
 }
 
+pub(crate) struct ReplaySnapshots {
+    pub players: Vec<PlayerSnapshot>,
+    pub fires: Vec<vibe_cs_domain::ReplayWeaponFire>,
+    pub traces: Vec<vibe_cs_domain::ReplayBulletTrace>,
+}
+
 pub(crate) fn read_player_snapshots(
     bytes: &[u8],
     ticks: &[u64],
     players: &[u64],
     cancellation: &ParseCancellation,
     maximum_rows: usize,
-) -> DemoResult<(Vec<PlayerSnapshot>, Vec<vibe_cs_domain::ReplayWeaponFire>)> {
+    tick_rate: f64,
+) -> DemoResult<ReplaySnapshots> {
     cancellation.check()?;
     let friendly = PROPERTIES.map(str::to_owned).to_vec();
     let properties = rm_user_friendly_names(&friendly)
@@ -134,7 +141,11 @@ pub(crate) fn read_player_snapshots(
             .collect::<DemoResult<_>>()?,
         wanted_other_props: Vec::new(),
         wanted_prop_states: AHashMap::default(),
-        wanted_events: vec!["weapon_fire".into()],
+        wanted_events: vec![
+            "weapon_fire".into(),
+            "bullet_trace_origin".into(),
+            "bullet_trace".into(),
+        ],
         parse_ents: true,
         parse_projectiles: false,
         parse_grenades: false,
@@ -307,7 +318,17 @@ pub(crate) fn read_player_snapshots(
         ));
     }
     let fires = crate::replay_weapon_fire::collect(&output.game_events);
-    Ok((snapshots, fires))
+    let traces = match (ticks.first(), ticks.last()) {
+        (Some(&first), Some(&last)) => {
+            crate::replay_bullet_traces::collect(&output.game_events, first, last, tick_rate)
+        }
+        _ => Vec::new(),
+    };
+    Ok(ReplaySnapshots {
+        players: snapshots,
+        fires,
+        traces,
+    })
 }
 
 fn decode_equipment(words: &[u32]) -> Option<ReplayInventory> {
@@ -360,9 +381,21 @@ mod equipment_tests {
             std::path::PathBuf::from(std::env::var_os("VIBE_CS_REAL_DEMO_DIR").unwrap());
         let bytes = std::fs::read(directory.join("furia-vs-falcons-m1-mirage.dem")).unwrap();
         let ticks = select_snapshot_ticks(&bytes, &[1733, 7500]).unwrap();
-        let (samples, _) =
-            read_player_snapshots(&bytes, &ticks, &[], &ParseCancellation::default(), 1024)
-                .unwrap();
+        let sample = read_player_snapshots(
+            &bytes,
+            &ticks,
+            &[],
+            &ParseCancellation::default(),
+            1024,
+            64.,
+        )
+        .unwrap();
+        assert!(sample.traces.iter().any(|trace| trace.tick == 2598
+            && trace.start.map(f32::to_bits)
+                == [-715.70154, -2114.8218, -133.29039].map(f32::to_bits)
+            && trace.end.map(f32::to_bits)
+                == [-606.5158, -352.62085, -104.38927].map(f32::to_bits)));
+        let samples = sample.players;
         let equipment = samples
             .iter()
             .filter_map(|sample| sample.inventory.as_ref())

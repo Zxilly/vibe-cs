@@ -8,7 +8,6 @@
 //! See ../../licenses/ValveResourceFormat-MIT.txt.
 //!
 //! Not applied: lights that the game evaluates at run time rather than baking,
-//! eye adaptation (the exposure is fixed at the low end of the map's range),
 //! directional lightmaps, reflections and fog.
 use std::collections::BTreeMap;
 
@@ -17,7 +16,9 @@ use super::{
 };
 use crate::{
     Kv3Value, Result, SourceAssetError, VtexBlockFormat, VtexBlocks,
-    map_scene::{Bloom, ColorCorrection, Encoding, Lighting, Lightmap, LightmapImage, Tonemap},
+    map_scene::{
+        Bloom, ColorCorrection, Encoding, Exposure, Lighting, Lightmap, LightmapImage, Tonemap,
+    },
     material::srgb_to_linear,
     read_vtex_lightmap,
 };
@@ -51,28 +52,28 @@ pub(super) fn load(
     }
     let channel = sun.as_ref().and_then(|sun| sun.channel);
 
-    let (tonemap, bloom, color_correction) = if let Some((data, exposure)) = recover(
+    let (tonemap, exposure, bloom, color_correction) = if let Some((data, mut exposure)) = recover(
         master_post(source, entities),
         LightingFallback::Tonemap,
         fallbacks,
     )? {
         let (tonemap, bias_scale) = recover(
-            tonemap(&data, exposure),
+            tonemap(&data, f64::from(exposure.min)),
             LightingFallback::Tonemap,
             fallbacks,
         )?
-        .unwrap_or_else(|| (Tonemap::linear(1.0), 1.0));
-        let bloom =
-            recover(bloom(&data, bias_scale), LightingFallback::Bloom, fallbacks)?.flatten();
+        .unwrap_or_else(|| (Tonemap::linear(exposure.min), 1.0));
+        exposure.bias_scale = bias_scale;
+        let bloom = recover(bloom(&data), LightingFallback::Bloom, fallbacks)?.flatten();
         let color_correction = recover(
             color_correction(&data),
             LightingFallback::ColorCorrection,
             fallbacks,
         )?
         .flatten();
-        (tonemap, bloom, color_correction)
+        (tonemap, exposure, bloom, color_correction)
     } else {
-        (Tonemap::linear(1.0), None, None)
+        (Tonemap::linear(1.0), Exposure::default(), None, None)
     };
 
     let lightmap = recover(
@@ -85,6 +86,7 @@ pub(super) fn load(
 
     let mut lighting = Lighting {
         tonemap,
+        exposure,
         bloom,
         color_correction,
         lightmap,
@@ -188,9 +190,8 @@ fn sun(entities: &[Entity]) -> Option<Sun> {
     })
 }
 
-/// The curve of the map's master post processing volume, exposed at the low end
-/// of its range.
-fn master_post(source: &mut impl AssetSource, entities: &[Entity]) -> Result<(Kv3Value, f64)> {
+/// The curve and adaptation settings of the enabled master post volume.
+fn master_post(source: &mut impl AssetSource, entities: &[Entity]) -> Result<(Kv3Value, Exposure)> {
     let volume = entities
         .iter()
         .find(|entity| {
@@ -199,18 +200,44 @@ fn master_post(source: &mut impl AssetSource, entities: &[Entity]) -> Result<(Kv
                 && !entity.flag("startdisabled")
         })
         .ok_or_else(|| unusable("no master post_processing_volume"))?;
-    // Some maps store the two ends of the range the other way round.
-    let exposure = ["minexposure", "maxexposure"]
-        .into_iter()
-        .filter_map(|key| volume.number(key))
-        .filter(|&exposure| exposure > 0.0)
-        .reduce(f64::min)
-        .unwrap_or(1.0);
     let name = volume.path("postprocessing");
     let data = source
         .data(&name)?
         .ok_or_else(|| SourceAssetError::EntryNotFound(format!("{name}_c")))?;
-    Ok((data, exposure))
+    Ok((data, exposure(volume)))
+}
+
+#[allow(
+    clippy::cast_possible_truncation,
+    reason = "entity exposure values are authored as f32"
+)]
+fn exposure(volume: &Entity) -> Exposure {
+    let enabled = volume.flag("enableexposure");
+    let bound = |linear, log| {
+        volume
+            .number(linear)
+            .or_else(|| volume.number(log).map(f64::exp2))
+            .map(|value| value as f32)
+            .filter(|value| value.is_finite() && *value > 0.0)
+    };
+    let low = bound("minexposure", "minlogexposure");
+    let high = bound("maxexposure", "maxlogexposure");
+    let min = low.or(high).unwrap_or(if enabled { 0.25 } else { 1.0 });
+    let max = high.or(low).unwrap_or(if enabled { 8.0 } else { 1.0 });
+    let rate = |key, default| {
+        volume
+            .number(key)
+            .filter(|&value| value >= 0.0)
+            .map_or(default, |value| value as f32)
+    };
+    Exposure {
+        enabled,
+        min: min.min(max),
+        max: min.max(max),
+        speed_up: rate("exposurespeedup", 1.0),
+        speed_down: rate("exposurespeeddown", 2.0),
+        bias_scale: 1.0,
+    }
 }
 
 fn tonemap(data: &Kv3Value, exposure: f64) -> Result<(Tonemap, f32)> {
@@ -244,9 +271,14 @@ fn curve(params: &Kv3Value, exposure: f64) -> Result<(Tonemap, f32)> {
     };
     let stored = |name: &str| number(name).and_then(single);
     let bias = number("m_flExposureBias")?.exp2();
+    let bias_scale = single(bias)?;
+    let scale = single(f64::from(Tonemap::PRE_SCALE) * bias * exposure)?;
+    if bias_scale <= 0.0 || scale <= 0.0 {
+        return Err(unusable("tone mapping exposure out of range"));
+    }
     Ok((
         Tonemap {
-            scale: single(f64::from(Tonemap::PRE_SCALE) * bias * exposure)?,
+            scale,
             shoulder: stored("m_flShoulderStrength")?,
             linear_strength: stored("m_flLinearStrength")?,
             linear_angle: stored("m_flLinearAngle")?,
@@ -255,7 +287,7 @@ fn curve(params: &Kv3Value, exposure: f64) -> Result<(Tonemap, f32)> {
             toe_den: stored("m_flToeDenom")?,
             white: single(number("m_flWhitePoint")?.exp2())?,
         },
-        single(bias)?,
+        bias_scale,
     ))
 }
 
@@ -290,7 +322,7 @@ fn color_correction(data: &Kv3Value) -> Result<Option<ColorCorrection<Vec<u8>>>>
 
 // Ported from ScenePostProcessVolume.cs, BloomSettings.ParseFromKVObject,
 // ValveResourceFormat eae48c065659747a133cb01eab331981c9f29894 (MIT).
-fn bloom(data: &Kv3Value, exposure_bias_scale: f32) -> Result<Option<Bloom>> {
+fn bloom(data: &Kv3Value) -> Result<Option<Bloom>> {
     if !data
         .get("m_bHasBloomParams")
         .map_or(Ok(false), Kv3Value::boolean)?
@@ -312,7 +344,6 @@ fn bloom(data: &Kv3Value, exposure_bias_scale: f32) -> Result<Option<Bloom>> {
         *tint = value.vector()?;
     }
     let bloom = Bloom {
-        exposure_bias_scale,
         add_strength: scalar("m_flBloomStrength")?,
         screen_strength: scalar("m_flScreenBloomStrength")?,
         blur_strength: scalar("m_flBlurBloomStrength")?,

@@ -355,6 +355,7 @@ pub(crate) struct Lighting<T, LutData> {
     /// Linear with the brightness applied; zero is no sun.
     pub(crate) sun_color: [f32; 3],
     pub(crate) tonemap: Tonemap,
+    pub(crate) exposure: Exposure,
     pub(crate) bloom: Option<Bloom>,
     pub(crate) color_correction: Option<ColorCorrection<LutData>>,
     /// Absent when every lit batch carries its light per vertex.
@@ -369,10 +370,55 @@ impl<T, LutData> Default for Lighting<T, LutData> {
             sun_direction: [0.0, 0.0, 1.0],
             sun_color: [0.0; 3],
             tonemap: Tonemap::linear(1.0),
+            exposure: Exposure::default(),
             bloom: None,
             color_correction: None,
             lightmap: None,
         }
+    }
+}
+
+/// Master post volume's adaptation limits and VPOST bias scale.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Exposure {
+    pub(crate) enabled: bool,
+    pub(crate) min: f32,
+    pub(crate) max: f32,
+    pub(crate) speed_up: f32,
+    pub(crate) speed_down: f32,
+    pub(crate) bias_scale: f32,
+}
+
+impl Default for Exposure {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            min: 1.0,
+            max: 1.0,
+            speed_up: 1.0,
+            speed_down: 2.0,
+            bias_scale: 1.0,
+        }
+    }
+}
+
+impl Exposure {
+    pub(crate) fn valid(self) -> bool {
+        self.min > 0.0
+            && self.max >= self.min
+            && self.speed_up >= 0.0
+            && self.speed_down >= 0.0
+            && self.bias_scale > 0.0
+            && [
+                self.min,
+                self.max,
+                self.speed_up,
+                self.speed_down,
+                self.bias_scale,
+            ]
+            .into_iter()
+            .all(f32::is_finite)
     }
 }
 
@@ -406,7 +452,6 @@ pub(crate) fn lut_bytes(size: usize) -> Option<usize> {
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Bloom {
-    pub(crate) exposure_bias_scale: f32,
     pub(crate) add_strength: f32,
     pub(crate) screen_strength: f32,
     pub(crate) blur_strength: f32,
@@ -418,19 +463,17 @@ pub(crate) struct Bloom {
 
 impl Bloom {
     pub(crate) fn valid(&self) -> bool {
-        self.exposure_bias_scale > 0.0
-            && [
-                self.exposure_bias_scale,
-                self.add_strength,
-                self.screen_strength,
-                self.blur_strength,
-                self.threshold,
-                self.threshold_width,
-            ]
-            .iter()
-            .chain(&self.weights)
-            .chain(self.tints.iter().flatten())
-            .all(|v| v.is_finite())
+        [
+            self.add_strength,
+            self.screen_strength,
+            self.blur_strength,
+            self.threshold,
+            self.threshold_width,
+        ]
+        .iter()
+        .chain(&self.weights)
+        .chain(self.tints.iter().flatten())
+        .all(|v| v.is_finite())
     }
 }
 

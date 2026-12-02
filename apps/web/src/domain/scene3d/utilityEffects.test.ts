@@ -584,6 +584,7 @@ describe('effect objects', () => {
 
   const lighting: MapLighting = {
     sunDirection: [0, 0, 1], sunColor: [1, 1, 1], lightmap: null, bloom: null, colorCorrection: null,
+    exposure: { enabled: false, min: 1, max: 1, speedUp: 1, speedDown: 2, biasScale: 1 },
     tonemap: { scale: 1, shoulder: 0.15, linearStrength: 0.5, linearAngle: 0.1,
       toeStrength: 0.2, toeNum: 0.02, toeDen: 0.3, white: 4 },
   };

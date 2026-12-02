@@ -8,12 +8,13 @@ import {
 } from 'three';
 import type { MapBloom } from '../../data/mapSceneBinary';
 import { bloomFilterShader, bloomThresholdShader } from './sourceBloomShader';
+import { exposureVertex } from './sourceExposure';
 
 export type SourceBloomSettings = MapBloom;
 
 const white = [1, 1, 1] as const;
 export const sourceEffectsOnlyBloom: SourceBloomSettings = {
-  addStrength: 1, screenStrength: 0, blurStrength: 0, exposureBiasScale: 1,
+  addStrength: 1, screenStrength: 0, blurStrength: 0,
   threshold: 1.05, thresholdWidth: 1.661, weights: [0.2, 0.2, 0.2, 0.2, 0.2],
   tints: [white, white, white, white, white],
 };
@@ -21,7 +22,16 @@ export const sourceEffectsOnlyBloom: SourceBloomSettings = {
 const vertexShader = `
 precision highp float;
 in vec3 position;
-void main() { gl_Position = vec4(position, 1.0); }
+#ifdef BLOOM_THRESHOLD
+${exposureVertex}
+flat out float exposure;
+#endif
+void main() {
+  #ifdef BLOOM_THRESHOLD
+  exposure = sceneExposure();
+  #endif
+  gl_Position = vec4(position, 1.0);
+}
 `;
 
 function target() {
@@ -34,7 +44,8 @@ function target() {
 function material(fragment: string, defines = {}) {
   const uniforms = {
     inputTexture: { value: null as Texture | null }, effects: { value: null as Texture | null },
-    hasEffects: { value: false }, exposure: { value: 1 }, biasScale: { value: 1 },
+    hasEffects: { value: false }, fixedExposure: { value: 1 }, biasScale: { value: 1 },
+    exposureTexture: { value: null as Texture | null }, hasAutoExposure: { value: false },
     sceneStrength: { value: 1 }, threshold: { value: 1 }, thresholdWidth: { value: 1 },
     source: { value: null as Texture | null }, current: { value: null as Texture | null },
     axis: { value: new Vector2() }, outputSize: { value: new Vector2() },
@@ -48,7 +59,7 @@ function material(fragment: string, defines = {}) {
 
 export class SourceBloom {
   private readonly mips = Array.from({ length: 4 }, () => ({ image: target(), scratch: target() }));
-  private readonly threshold = material(bloomThresholdShader);
+  private readonly threshold = material(bloomThresholdShader, { BLOOM_THRESHOLD: '' });
   private readonly downsample = material(bloomFilterShader, { BLOOM_PASS: 0 });
   private readonly blur = material(bloomFilterShader, { BLOOM_PASS: 1 });
   private readonly tent = material(bloomFilterShader, { BLOOM_PASS: 2 });
@@ -69,7 +80,7 @@ export class SourceBloom {
   // linear particle colors. The accumulated texture is consumed by the final VRF composite.
   render(renderer: WebGLRenderer, sceneColor: Texture, effectsBloom: Texture | null,
     width: number, height: number, exposure: number, mapBloom: SourceBloomSettings | null,
-    exposureBiasScale = mapBloom?.exposureBiasScale ?? 1): Texture {
+    biasScale: number, exposureTexture: Texture | null): Texture {
     const settings = mapBloom ?? sourceEffectsOnlyBloom;
     const previous = renderer.getRenderTarget();
     const autoClear = renderer.autoClear;
@@ -100,8 +111,10 @@ export class SourceBloom {
       u.inputTexture.value = sceneColor;
       u.effects.value = effectsBloom;
       u.hasEffects.value = effectsBloom !== null;
-      u.exposure.value = exposure;
-      u.biasScale.value = exposureBiasScale;
+      u.fixedExposure.value = exposure;
+      u.exposureTexture.value = exposureTexture;
+      u.hasAutoExposure.value = exposureTexture !== null;
+      u.biasScale.value = biasScale;
       u.sceneStrength.value = mapBloom ? Math.max(settings.addStrength, settings.screenStrength, settings.blurStrength) : 0;
       u.threshold.value = settings.threshold;
       u.thresholdWidth.value = Math.max(0.0001, settings.thresholdWidth);

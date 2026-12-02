@@ -135,7 +135,7 @@ async function prepare() {
           if (index === sequence.length) resolve();
         } catch (error) { reject(error); }
       };
-      scene.setState({ ...state, tick: sequence[0], cameraSamples: [...views[view]], readTick: () => {
+      scene.setState({ ...state, playing: true, tick: sequence[0], cameraSamples: [...views[view]], readTick: () => {
         if (index < sequence.length) {
           try { hooks.start(index); } catch (error) { reject(error); }
         }

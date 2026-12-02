@@ -6,7 +6,7 @@ export const bloomThresholdShader = `
 uniform sampler2D inputTexture;
 uniform sampler2D effects;
 uniform bool hasEffects;
-uniform float exposure;
+flat in float exposure;
 uniform float biasScale;
 uniform float sceneStrength;
 uniform float threshold;

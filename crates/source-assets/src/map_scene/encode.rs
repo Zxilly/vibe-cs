@@ -761,6 +761,7 @@ impl Writer {
             sun_direction: lighting.sun_direction,
             sun_color: lighting.sun_color,
             tonemap: lighting.tonemap,
+            exposure: lighting.exposure,
             bloom: lighting.bloom,
             color_correction,
             lightmap,

@@ -8,11 +8,15 @@ import { Button } from '../../design/primitives';
 import type { CameraIssueInterval, HlaeCameraStyle } from '../../shared/desktop/dto';
 import { CameraPreviewViewport } from '../scene3d/CameraPreviewViewport';
 
-export function ClipCameraInspection({ projectId, clipId, revision, sourceTimeSeconds, onSourceTimeChange, sourceRange }: {
+export function ClipCameraInspection({ projectId, clipId, revision, sourceTimeSeconds, onSourceTimeChange, sourceRange,
+  playing = false, seekRevision = 0,
+}: {
   readonly projectId: string;
   readonly clipId: string;
   readonly revision: number;
   readonly sourceTimeSeconds: number;
+  readonly playing?: boolean;
+  readonly seekRevision?: number;
   readonly onSourceTimeChange: (seconds: number) => void;
   readonly sourceRange?: { readonly start: number; readonly end: number };
 }) {
@@ -28,6 +32,7 @@ export function ClipCameraInspection({ projectId, clipId, revision, sourceTimeSe
       </div>
       {!query.isError && query.data !== undefined && (
         <CameraPreviewViewport preview={query.data.preview} sourceTimeSeconds={sourceTimeSeconds} sourceRange={sourceRange}
+          playing={playing} seekRevision={seekRevision}
           onSourceTimeChange={onSourceTimeChange} className="mt-2 h-80 rounded border border-divider" />
       )}
       {query.isFetching && (

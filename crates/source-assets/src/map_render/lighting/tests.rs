@@ -320,11 +320,10 @@ fn reads_the_enabled_bloom_layer_independently_of_the_tonemap_layer() {
             ("m_bloomParams", params),
         ])
     };
-    let active = bloom(&vpost(true, params.clone()), 2.0).unwrap().unwrap();
+    let active = bloom(&vpost(true, params.clone())).unwrap().unwrap();
     assert_eq!(
         active,
         Bloom {
-            exposure_bias_scale: 2.0,
             add_strength: 0.125,
             screen_strength: 0.375,
             blur_strength: 0.25,
@@ -334,14 +333,14 @@ fn reads_the_enabled_bloom_layer_independently_of_the_tonemap_layer() {
             tints,
         }
     );
-    assert_eq!(bloom(&vpost(false, Kv3Value::Null), 1.0).unwrap(), None);
-    assert_eq!(bloom(&object([]), 1.0).unwrap(), None);
+    assert_eq!(bloom(&vpost(false, Kv3Value::Null)).unwrap(), None);
+    assert_eq!(bloom(&object([])).unwrap(), None);
     for (key, value) in [
         ("m_flBlurWeight", numbers([1.0; 4])),
         ("m_vBlurTint", Kv3Value::Array(vec![])),
         ("m_flBloomThreshold", number(1e39)),
     ] {
-        assert!(bloom(&vpost(true, with(params.clone(), key, value)), 1.0).is_err());
+        assert!(bloom(&vpost(true, with(params.clone(), key, value))).is_err());
     }
 }
 
@@ -406,7 +405,11 @@ fn exposes_the_master_volumes_curve_at_the_low_end_of_its_range() {
         volume(true, false, 1.0, 0.75, "post.vpost"),
     ];
     let (data, exposure) = master_post(&mut source, &entities).expect("master");
-    let (curve, bias) = tonemap(&data, exposure).expect("curve");
+    assert_eq!(
+        (exposure.enabled, exposure.min, exposure.max),
+        (false, 0.75, 1.0)
+    );
+    let (curve, bias) = tonemap(&data, f64::from(exposure.min)).expect("curve");
     assert_eq!(bias, 2.0);
     assert_eq!(
         curve,
@@ -428,10 +431,35 @@ fn exposes_the_master_volumes_curve_at_the_low_end_of_its_range() {
     ] {
         assert!(
             master_post(&mut source, unusable)
-                .and_then(|(data, exposure)| tonemap(&data, exposure))
+                .and_then(|(data, exposure)| tonemap(&data, f64::from(exposure.min)))
                 .is_err()
         );
     }
+}
+
+#[test]
+fn reads_enabled_exposure_and_asymmetric_rates_from_the_volume() {
+    let volume = entity(
+        "post_processing_volume",
+        &[
+            ("enableexposure", Kv3Value::Bool(true)),
+            ("minlogexposure", number(-1.0)),
+            ("maxexposure", number(1.75)),
+            ("exposurespeedup", number(1.25)),
+            ("exposurespeeddown", number(0.5)),
+        ],
+    );
+    assert_eq!(
+        exposure(&volume),
+        Exposure {
+            enabled: true,
+            min: 0.5,
+            max: 1.75,
+            speed_up: 1.25,
+            speed_down: 0.5,
+            bias_scale: 1.0,
+        }
+    );
 }
 
 /// A world with version 8.2 lightmaps of these names.

@@ -227,6 +227,7 @@ function ReplayBody({ demoId, context, updateContext, addToVideo }: MatchViewPro
   const [layers, setLayers] = useState<ReplayLayerVisibility>(DEFAULT_LAYERS);
   const [floor, setFloor] = useState<number | null>(null);
   const [playing, setPlaying] = useState(false);
+  const [seekRevision, setSeekRevision] = useState(0);
   const [rate, setRate] = useState(1);
   const [show3D, setShow3D] = useState(false);
   const [followPlayer, setFollowPlayer] = useState(false);
@@ -298,6 +299,7 @@ function ReplayBody({ demoId, context, updateContext, addToVideo }: MatchViewPro
   useEffect(() => {
     if (context.tick !== null && context.tick !== written.current) {
       liveTick.current = slice === null ? context.tick : clampTick(context.tick, slice);
+      setSeekRevision((revision) => revision + 1);
       setPlayhead(context.tick);
     }
   }, [context.tick]);
@@ -326,6 +328,7 @@ function ReplayBody({ demoId, context, updateContext, addToVideo }: MatchViewPro
     if (slice === null) return;
     const next = clampTick(tick, slice);
     liveTick.current = next;
+    setSeekRevision((revision) => revision + 1);
     setPlayhead(next);
     publishTick(next, true);
   };
@@ -602,6 +605,7 @@ function ReplayBody({ demoId, context, updateContext, addToVideo }: MatchViewPro
                 bulletTraces={sceneReplay.bulletTraces}
                 tick={effectiveTick ?? 0}
                 readTick={readLiveTick}
+                playing={playing} seekRevision={seekRevision}
                 tickRate={slice?.tickRate ?? 64}
                 selectedPlayerId={effectivePlayerId}
                 onSelectPlayer={(playerId) => updateContext({ player: playerId })}
@@ -663,7 +667,10 @@ function ReplayBody({ demoId, context, updateContext, addToVideo }: MatchViewPro
             rate={rate}
             rates={DEFAULT_PLAYBACK_RATES}
             onTogglePlay={() => {
-              if (playing && liveTick.current !== null) seekTo(liveTick.current);
+              if (playing && liveTick.current !== null) {
+                setPlayhead(liveTick.current);
+                publishTick(liveTick.current, true);
+              }
               setPlaying((current) => !current);
             }}
             onSeek={(seconds) => {

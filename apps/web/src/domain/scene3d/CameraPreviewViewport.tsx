@@ -12,10 +12,13 @@ import { Scene3DView } from './Scene3DView';
 /** The caller owns transport. This viewport only projects its source time. */
 export function CameraPreviewViewport({ preview, sourceTimeSeconds, readSourceTime, onSourceTimeChange,
   onFramePresented, showControls = true, className, sourceRange, presented = true, active = true, frameStyle,
+  playing = false, seekRevision = 0,
 }: {
   readonly preview: CameraPreview;
   readonly sourceTimeSeconds: number;
   readonly readSourceTime?: () => number;
+  readonly playing?: boolean;
+  readonly seekRevision?: number;
   readonly onSourceTimeChange?: (seconds: number) => void;
   readonly onFramePresented?: (seconds: number) => void;
   readonly showControls?: boolean;
@@ -53,6 +56,7 @@ export function CameraPreviewViewport({ preview, sourceTimeSeconds, readSourceTi
         <Scene3DView mapName={preview.mapName} frames={replay.data.frames} heDetonations={replay.data.he_detonations} bulletTraces={replay.data.bullet_traces}
           tick={preview.startTick + time * preview.tickRate}
           readTick={readTick} tickRate={preview.tickRate} selectedPlayerId={preview.playerId}
+          playing={active && playing} seekRevision={active ? seekRevision : -1}
           cameraSamples={preview.plan?.samples ?? null} cameraAspectRatio={preview.aspectRatio}
           cameraDiagnostics={preview.plan?.diagnostics ?? null}
           initialMode="camera" showControls={showControls} onFramePresented={reportPresented} presented={presented} active={active} frameStyle={frameStyle} className="min-h-0 flex-1" />

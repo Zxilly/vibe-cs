@@ -2,7 +2,7 @@
 import {
   BoxGeometry, BufferAttribute, BufferGeometry, CameraHelper, CapsuleGeometry,
   Color, Group, Line, LineBasicMaterial, LineSegments, Mesh,
-  MeshBasicMaterial, type Object3D, PerspectiveCamera, Plane, Raycaster, Scene,
+  MeshBasicMaterial, type Object3D, PerspectiveCamera, Plane, Quaternion, Raycaster, Scene,
   SphereGeometry, TorusGeometry, Vector2, Vector3, WebGLRenderer,
 } from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
@@ -116,6 +116,10 @@ export class Scene3DRenderer {
   private state: Scene3DState | null = null;
   private frame: ReplayFrameRecord | null = null;
   private lastTick = NaN;
+  private exposureTick = NaN;
+  private readonly exposurePosition = new Vector3();
+  private readonly exposureRotation = new Quaternion();
+  private exposureFov = 0;
   private followedPlayer: string | null = null;
   private framed = false;
   private width = 0;
@@ -183,6 +187,12 @@ export class Scene3DRenderer {
     const previous = this.state;
     this.state = state;
     if (previous?.frames !== state.frames || previous.mode !== state.mode || previous.selectedPlayerId !== state.selectedPlayerId
+      || previous.cameraSamples !== state.cameraSamples || previous.cameraAspectRatio !== state.cameraAspectRatio
+      || previous.cutaway !== state.cutaway || previous.tickRate !== state.tickRate || previous.seekRevision !== state.seekRevision) {
+      this.exposureTick = NaN;
+      this.dirty = true;
+    }
+    if (previous?.frames !== state.frames || previous.mode !== state.mode || previous.selectedPlayerId !== state.selectedPlayerId
       || previous.cutaway !== state.cutaway || previous.showPlayers !== state.showPlayers || previous.showUtilities !== state.showUtilities
       || previous.showBomb !== state.showBomb
       || previous.cameraSamples !== state.cameraSamples || previous.cameraAspectRatio !== state.cameraAspectRatio
@@ -220,7 +230,10 @@ export class Scene3DRenderer {
   setPresentationHeld(held: boolean): void {
     if (this.presentationHeld === held) return;
     this.presentationHeld = held;
-    if (!held) this.dirty = true;
+    if (!held) {
+      this.exposureTick = NaN;
+      this.dirty = true;
+    }
   }
 
   /** The agents and weapons to draw players with; null when they are unavailable, which draws none. */
@@ -255,6 +268,7 @@ export class Scene3DRenderer {
   setMap(map: MapScene | null): boolean {
     this.dirty = true;
     this.lastTick = NaN;
+    this.exposureTick = NaN;
     this.utilityDepth.resetMap();
     this.post?.dispose();
     this.post = null;
@@ -287,6 +301,7 @@ export class Scene3DRenderer {
   }
 
   resetView(): void {
+    this.exposureTick = NaN;
     this.dirty = true;
     const player = this.selectedPlayer();
     if (player !== undefined) this.controls.target.fromArray(sourcePoint(player.position)).add(new Vector3(0, 32, 0));
@@ -515,6 +530,22 @@ export class Scene3DRenderer {
     return true;
   }
 
+  private exposureStep(state: Scene3DState, tick: number): number | null {
+    const { position, quaternion, fov } = this.camera;
+    const distance = position.distanceToSquared(this.exposurePosition);
+    const rotation = Math.abs(quaternion.dot(this.exposureRotation));
+    const fovChange = Math.abs(fov - this.exposureFov);
+    const seconds = (tick - this.exposureTick) / state.tickRate;
+    this.exposureTick = tick;
+    this.exposurePosition.copy(position);
+    this.exposureRotation.copy(quaternion);
+    this.exposureFov = fov;
+    if (seconds === 0) return distance > 1e-8 || rotation < 1 - 1e-8 || fovChange > 1e-6 ? null : 0;
+    // A discontinuity in either the owner clock or the sampled view starts a new shot.
+    return state.playing && seconds > 0 && seconds <= 0.25 && distance <= 128 ** 2
+      && rotation >= Math.cos(Math.PI / 8) && fovChange <= 15 ? seconds : null;
+  }
+
   private readonly draw = (): void => {
     if (this.stopped) return;
     this.raf = requestAnimationFrame(this.draw);
@@ -563,7 +594,7 @@ export class Scene3DRenderer {
       this.effects.prepare(this.camera, state.mode !== 'camera');
       const lighting = this.postLighting;
       const effectsBloom = lighting !== null && this.effects.hasVisibleBloom(this.camera);
-      const usePost = lighting !== null && (lighting.bloom !== null || Boolean(lighting.colorCorrection) || effectsBloom);
+      const usePost = lighting !== null && (lighting.exposure.enabled || lighting.bloom !== null || Boolean(lighting.colorCorrection) || effectsBloom);
       this.effects.linearOutput.value = this.figures.uniforms.mapOutputLinear.value = usePost;
       if (usePost) {
         this.post ??= new ScenePostProcess(lighting, this.renderer);
@@ -579,7 +610,7 @@ export class Scene3DRenderer {
         this.renderer.clearDepth();
       }
       this.renderer.render(this.scene, this.camera);
-      if (usePost) this.post!.present(this.renderer, effectsBloom ? this.effects.bloomScene : null, this.camera);
+      if (usePost) this.post!.present(this.renderer, effectsBloom ? this.effects.bloomScene : null, this.camera, this.exposureStep(state, tick));
       this.dirty = false;
       this.onFramePresented(tick);
     }

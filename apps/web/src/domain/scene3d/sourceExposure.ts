@@ -1,0 +1,150 @@
+import {
+  BufferGeometry, Float32BufferAttribute, FloatType, GLSL3, Mesh, NearestFilter, NoBlending,
+  OrthographicCamera, RawShaderMaterial, RedFormat, Scene, Vector2,
+  WebGLRenderTarget, type Texture, type WebGLRenderer,
+} from 'three';
+
+import type { MapExposure } from '../../data/mapSceneBinary';
+
+const tilesX = 16;
+const tilesY = 9;
+const tileSize = 8;
+
+// VRF luminance_histogram.slang (MIT, see public/licenses). The histogram's
+// weighted sum is equivalent to averaging the quantized bin of each sample.
+const meter = `
+uniform highp sampler2D sceneColor;
+out float meanBin;
+void main() {
+  ivec2 base = ivec2(gl_FragCoord.xy) * ${tileSize};
+  vec2 stepSize = vec2(textureSize(sceneColor, 0)) / vec2(${tilesX * tileSize}, ${tilesY * tileSize});
+  float sum = 0.0;
+  for (int y = 0; y < ${tileSize}; ++y) {
+    for (int x = 0; x < ${tileSize}; ++x) {
+      ivec2 pixel = ivec2((vec2(base + ivec2(x, y)) + 0.5) * stepSize);
+      vec3 rgb = texelFetch(sceneColor, pixel, 0).rgb;
+      float luminance = dot(rgb, vec3(0.2126, 0.7152, 0.0722));
+      sum += floor(255.0 * clamp((log2(max(luminance, 0.005)) + 8.0) / 13.0, 0.0, 1.0));
+    }
+  }
+  meanBin = sum / ${tileSize ** 2}.0;
+}
+`;
+
+const adapt = `
+uniform highp sampler2D tiles;
+uniform highp sampler2D previous;
+uniform vec2 bounds;
+uniform vec2 rates;
+uniform float seconds;
+uniform bool reset;
+out float exposure;
+void main() {
+  float sum = 0.0;
+  for (int y = 0; y < ${tilesY}; ++y) {
+    for (int x = 0; x < ${tilesX}; ++x) {
+      sum += texelFetch(tiles, ivec2(x, y), 0).r;
+    }
+  }
+  float luminance = exp2(sum * (13.0 / ${tilesX * tilesY * 255}.0) - 8.0);
+  float target = clamp(0.18 / luminance, bounds.x, bounds.y);
+  exposure = target;
+  if (!reset && rates.x > 0.0) {
+    float current = texelFetch(previous, ivec2(0), 0).r;
+    float currentEv = log2(current);
+    float delta = log2(target) - currentEv;
+    float stepSize = (delta > 0.0 ? rates.x : rates.y) * seconds;
+    if (abs(delta) > stepSize) exposure = exp2(currentEv + sign(delta) * stepSize);
+  }
+}
+`;
+
+// Sample the shared exposure once per triangle vertex. It is constant over
+// the viewport, including the highest-resolution composite pass.
+export const exposureVertex = `
+uniform highp sampler2D exposureTexture;
+uniform bool hasAutoExposure;
+uniform float fixedExposure;
+float sceneExposure() {
+  return hasAutoExposure ? texelFetch(exposureTexture, ivec2(0), 0).r : fixedExposure;
+}
+`;
+
+function target(width: number, height: number) {
+  // Float32 preserves small EV steps even at high frame rates.
+  return new WebGLRenderTarget(width, height, {
+    format: RedFormat, type: FloatType, minFilter: NearestFilter, magFilter: NearestFilter,
+    depthBuffer: false, generateMipmaps: false,
+  });
+}
+
+function material<U extends Record<string, { value: unknown }>>(fragment: string, uniforms: U) {
+  return Object.assign(new RawShaderMaterial({
+    glslVersion: GLSL3, uniforms, blending: NoBlending, depthTest: false, depthWrite: false,
+    vertexShader: 'precision highp float; in vec3 position; void main() { gl_Position = vec4(position, 1.0); }',
+    fragmentShader: 'precision highp float;\nprecision highp int;\n' + fragment,
+  }), { uniforms });
+}
+
+export class SourceExposure {
+  private readonly tiles = target(tilesX, tilesY);
+  private readonly history = [target(1, 1), target(1, 1)] as const;
+  private readonly meter = material(meter, { sceneColor: { value: null as Texture | null } });
+  private readonly adapt;
+  private readonly geometry = new BufferGeometry().setAttribute('position',
+    new Float32BufferAttribute([-1, -1, 0, 3, -1, 0, -1, 3, 0], 3));
+  private readonly triangle = new Mesh<BufferGeometry, RawShaderMaterial>(this.geometry, this.meter);
+  private readonly scene = new Scene();
+  private readonly camera = new OrthographicCamera();
+  private index: 0 | 1 = 0;
+  private initialized = false;
+
+  constructor(settings: MapExposure) {
+    this.adapt = material(adapt, {
+      tiles: { value: this.tiles.texture }, previous: { value: null as Texture | null },
+      bounds: { value: new Vector2(settings.min, settings.max) },
+      rates: { value: new Vector2(settings.speedUp, settings.speedDown) },
+      seconds: { value: 0 }, reset: { value: true },
+    });
+    this.triangle.frustumCulled = false;
+    this.scene.add(this.triangle);
+  }
+
+  /** Null time starts a shot. Repeated paused draws keep the same texture. */
+  render(renderer: WebGLRenderer, sceneColor: Texture, seconds: number | null): Texture {
+    const current = this.history[this.index];
+    if (this.initialized && seconds === 0) return current.texture;
+    const destination = this.history[this.index === 0 ? 1 : 0];
+    const previousTarget = renderer.getRenderTarget();
+    const autoClear = renderer.autoClear;
+    renderer.autoClear = false;
+    try {
+      this.meter.uniforms.sceneColor.value = sceneColor;
+      this.triangle.material = this.meter;
+      renderer.setRenderTarget(this.tiles);
+      renderer.render(this.scene, this.camera);
+
+      const uniforms = this.adapt.uniforms;
+      uniforms.previous.value = this.initialized ? current.texture : null;
+      uniforms.reset.value = !this.initialized || seconds === null;
+      uniforms.seconds.value = seconds ?? 0;
+      this.triangle.material = this.adapt;
+      renderer.setRenderTarget(destination);
+      renderer.render(this.scene, this.camera);
+    } finally {
+      renderer.setRenderTarget(previousTarget);
+      renderer.autoClear = autoClear;
+    }
+    this.index = this.index === 0 ? 1 : 0;
+    this.initialized = true;
+    return destination.texture;
+  }
+
+  dispose(): void {
+    this.tiles.dispose();
+    for (const target of this.history) target.dispose();
+    this.geometry.dispose();
+    this.meter.dispose();
+    this.adapt.dispose();
+  }
+}

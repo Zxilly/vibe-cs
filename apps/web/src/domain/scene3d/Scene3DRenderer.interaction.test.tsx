@@ -15,6 +15,7 @@ import type { CameraSample, ReplayFrameRecord, ReplayPlayerRecord } from '../../
 import { roofClearance } from './mapRoof';
 import type { PlayerModels } from './playerFigures';
 import { Scene3DRenderer } from './Scene3DRenderer';
+import { SourceExposure } from './sourceExposure';
 import type { Scene3DState } from './types';
 
 // Keep the real scene graph, camera projection and OrbitControls. Only the GPU
@@ -206,10 +207,37 @@ function mapScene(): MapScene {
     batches: [batch(0, false, new Uint8Array(12)), batch(1), batch(2, true), batch(3, true, null, null), batch(4, false, null, null),
       batch(5, false, null, null)],
     lighting: { sunDirection: [0, 0.6, 0.8], sunColor: [3, 2, 1], lightmap: null, bloom: null, colorCorrection: null,
+      exposure: { enabled: false, min: 1, max: 1, speedUp: 1, speedDown: 2, biasScale: 1 },
       tonemap: { scale: 2, shoulder: 0.15, linearStrength: 0.5, linearAngle: 0.1, toeStrength: 0.2, toeNum: 0.02, toeDen: 0.3, white: 4 } },
     sky: null, backdrop: null, actorLighting: null, hasLightProbes: false,
   };
 }
+
+it('rates exposure from presented ticks, snaps on a camera cut or seek, and holds paused redraws', () => {
+  const render = vi.spyOn(SourceExposure.prototype, 'render');
+  try {
+    const controller = create();
+    const map = mapScene();
+    controller.setMap({ ...map, lighting: { ...map.lighting, exposure: { ...map.lighting.exposure, enabled: true, min: 0.8 } } });
+    const cameraSamples = [pose, { ...pose, tick: 103, position: { x: 300, y: 0, z: 64 } }];
+    const playing = { ...state, cameraSamples, playing: true, seekRevision: 0 };
+    controller.setState(playing);
+    frame();
+    controller.setState({ ...playing, tick: 101 });
+    frame();
+    controller.setState({ ...playing, tick: 102 });
+    frame();
+    controller.setState({ ...playing, tick: 102, seekRevision: 1 });
+    frame();
+    controller.setState({ ...playing, tick: 102, seekRevision: 1, playing: false, showBomb: false });
+    frame();
+    resize([{ contentRect: { width: 900, height: 600 } }]);
+    frame();
+    expect(render.mock.calls.map((call) => call[2])).toEqual([null, 1 / 64, null, null, 0, null]);
+  } finally {
+    render.mockRestore();
+  }
+});
 
 it('finds the first opaque roof at a Source point inside its covered triangle', () => {
   const scene = mapScene();

@@ -8,6 +8,7 @@ import type { MapLighting } from '../../data/mapSceneBinary';
 import { tonemapCurve } from './mapSceneMath';
 import { TONEMAP } from './mapSceneShaders';
 import { SourceBloom, sourceEffectsOnlyBloom } from './sourceBloom';
+import { exposureVertex, SourceExposure } from './sourceExposure';
 
 // Port of ValveResourceFormat's post_processing.frag.slang (MIT, see public/licenses).
 // Screen bloom is composed in display space, while add and blur precede the filmic curve.
@@ -21,15 +22,15 @@ uniform bool hasBloom;
 #endif
 uniform vec3 normalizedBloom;
 uniform float blurStrength;
-uniform float exposure;
 varying vec2 vUv;
+varying float vExposure;
 ${TONEMAP}
 void main() {
-  vec3 scene = texture2D(sceneColor, vUv).rgb * exposure;
+  vec3 scene = texture2D(sceneColor, vUv).rgb * vExposure;
   vec3 bloom = hasBloom ? texture2D(bloomColor, vUv).rgb : vec3(0.0);
   vec3 exposed = scene * (1.0 - blurStrength) + bloom * (normalizedBloom.z + normalizedBloom.x);
   vec3 display = linearToOutputTexel(vec4(mapTonemap(exposed), 1.0)).rgb;
-  vec3 screen = bloom * exposure;
+  vec3 screen = bloom * vExposure;
   screen = clamp(1.035 * screen / (screen + 0.187), 0.0, 1.0) * normalizedBloom.y;
   display += screen * (1.0 - display);
   #ifdef COLOR_CORRECTION
@@ -50,6 +51,7 @@ export class ScenePostProcess {
     magFilter: LinearFilter, generateMipmaps: false,
   });
   private readonly bloom = new SourceBloom();
+  private readonly autoExposure: SourceExposure | null;
   private readonly black = new Color(0);
   private readonly geometry = new BufferGeometry().setAttribute('position',
     new Float32BufferAttribute([-1, -1, 0, 3, -1, 0, -1, 3, 0], 3));
@@ -61,6 +63,8 @@ export class ScenePostProcess {
   private readonly colorCorrection: Data3DTexture | null;
   private readonly hasBloom = { value: false };
   private readonly bloomColor = { value: null as Texture | null };
+  private readonly exposureTexture = { value: null as Texture | null };
+  private resized = true;
 
   constructor(private readonly lighting: MapLighting, renderer: WebGLRenderer) {
     // MAX_SAMPLES includes cheaper formats. Some GPUs can render RGBA16F
@@ -72,8 +76,9 @@ export class ScenePostProcess {
     const curve = tonemapCurve(lighting.tonemap);
     const settings = lighting.bloom ?? sourceEffectsOnlyBloom;
     // VMSC's scale includes the engine's 2.8 factor and the VPOST exposure bias.
-    const exposure = curve.scale / 2.8;
-    this.scalar = exposure / settings.exposureBiasScale;
+    const exposure = lighting.exposure;
+    this.scalar = curve.scale / (2.8 * exposure.biasScale);
+    this.autoExposure = exposure.enabled && exposure.max > exposure.min ? new SourceExposure(exposure) : null;
     const { addStrength, screenStrength, blurStrength } = settings;
     const strongest = Math.max(addStrength, screenStrength, blurStrength);
     this.hasSceneBloom = lighting.bloom !== null && strongest > 0;
@@ -93,12 +98,20 @@ export class ScenePostProcess {
         sceneColor: { value: this.sceneColor.texture }, bloomColor: this.bloomColor,
         colorCorrection: { value: this.colorCorrection }, correctionSize: { value: correction?.size ?? 1 },
         hasBloom: this.hasBloom, normalizedBloom: { value: normalized }, blurStrength: { value: blurStrength },
-        exposure: { value: exposure }, mapOutputLinear: { value: false },
+        exposureTexture: this.exposureTexture, hasAutoExposure: { value: this.autoExposure !== null },
+        fixedExposure: { value: this.scalar }, biasScale: { value: exposure.biasScale }, mapOutputLinear: { value: false },
         toneCurve: { value: new Vector4(curve.p, curve.q, curve.r, curve.s) },
         toneRange: { value: new Vector4(curve.u, 2.8, curve.white, curve.gain) },
       },
-      vertexShader: `varying vec2 vUv;
-        void main() { vUv = position.xy * 0.5 + 0.5; gl_Position = vec4(position, 1.0); }`,
+      vertexShader: `${exposureVertex}
+        uniform float biasScale;
+        varying vec2 vUv;
+        varying float vExposure;
+        void main() {
+          vUv = position.xy * 0.5 + 0.5;
+          vExposure = sceneExposure() * biasScale;
+          gl_Position = vec4(position, 1.0);
+        }`,
       fragmentShader: composite, blending: NoBlending, depthWrite: false, depthTest: false,
     });
     const triangle = new Mesh(this.geometry, this.material);
@@ -107,11 +120,12 @@ export class ScenePostProcess {
   }
 
   begin(renderer: WebGLRenderer, width: number, height: number): void {
+    this.resized = this.sceneColor.width !== width || this.sceneColor.height !== height;
     this.sceneColor.setSize(width, height);
     renderer.setRenderTarget(this.sceneColor);
   }
 
-  present(renderer: WebGLRenderer, effects: Scene | null, camera: Camera): void {
+  present(renderer: WebGLRenderer, effects: Scene | null, camera: Camera, seconds: number | null): void {
     const { width, height } = this.sceneColor;
     if (effects !== null) {
       // CS2 resolves the authored particle bloom into a quarter-resolution target.
@@ -123,10 +137,12 @@ export class ScenePostProcess {
     }
     // Switching off the multisample target resolves the linear scene for sampling.
     renderer.setRenderTarget(null);
+    this.exposureTexture.value = this.autoExposure?.render(renderer, this.sceneColor.texture, this.resized ? null : seconds) ?? null;
     this.hasBloom.value = this.hasSceneBloom || effects !== null;
     if (this.hasBloom.value) {
       this.bloomColor.value = this.bloom.render(renderer, this.sceneColor.texture,
-        effects === null ? null : this.effectColor.texture, width, height, this.scalar, this.lighting.bloom);
+        effects === null ? null : this.effectColor.texture, width, height, this.scalar, this.lighting.bloom,
+        this.lighting.exposure.biasScale, this.exposureTexture.value);
     }
     renderer.render(this.scene, this.camera);
   }
@@ -134,6 +150,7 @@ export class ScenePostProcess {
   dispose(): void {
     this.sceneColor.dispose();
     this.effectColor.dispose();
+    this.autoExposure?.dispose();
     this.bloom.dispose();
     this.colorCorrection?.dispose();
     this.geometry.dispose();

@@ -270,6 +270,7 @@ export function ProjectWorkspacePage() {
   }>>({ video: null, audio: null });
   const [linkedSelectionEnabled, setLinkedSelectionEnabled] = useState(true);
   const [timelineTimeSeconds, setTimelineTimeSeconds] = useState(0);
+  const [seekRevision, setSeekRevision] = useState(0);
   const [rangeInSeconds, setRangeInSeconds] = useState<number | null>(null);
   const [rangeOutSeconds, setRangeOutSeconds] = useState<number | null>(null);
   const [playing, setPlaying] = useState(false);
@@ -968,7 +969,8 @@ export function ProjectWorkspacePage() {
       ],
     );
   };
-  const seekTimeline = (seconds: number) => {
+  const seekTimeline = (seconds: number, source?: 'playback') => {
+    if (source !== 'playback') setSeekRevision((revision) => revision + 1);
     setTimelineTimeSeconds(Math.min(
       current.document.duration_seconds,
       Math.max(0, seconds),
@@ -1320,6 +1322,7 @@ export function ProjectWorkspacePage() {
       renderPreviews={renderPreviews.data ?? []}
       nestedSequenceMediaByClipId={nestedSequenceMediaByClipId}
       timelineTimeSeconds={transportTimeSeconds}
+      seekRevision={seekRevision}
       timeDisplayMode={timeDisplayMode}
       selectedClipId={selectedClipId}
       readOnly={readOnly || apply.isPending || selected?.track.locked === true}
@@ -1662,6 +1665,7 @@ export function ProjectWorkspacePage() {
           cameraPreview={selected?.clip.capture_intent != null
             ? <ClipCameraInspection projectId={current.id} revision={current.revision} clipId={selected.clip.id}
                 sourceTimeSeconds={clipSourceTimeAtLocalTime(selected.clip, transportTimeSeconds - selected.clip.placement.start)}
+                playing={playing} seekRevision={seekRevision}
                 sourceRange={{ start: selected.clip.placement.source_in, end: selected.clip.placement.source_out }}
                 onSourceTimeChange={(seconds) => seekTimeline(selected.clip.placement.start + clipLocalTimeAtSourceTime(selected.clip, seconds))} />
             : null}

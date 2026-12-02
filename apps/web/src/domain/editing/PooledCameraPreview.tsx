@@ -18,13 +18,15 @@ export interface CameraPreviewEntry {
 }
 
 /** One immutable Head/Clip slot. Time comes only from the existing transport. */
-export function PooledCameraPreview({ projectId, entry, target, presented, timelineTimeSeconds, readTimelineTime, onReady, projectWidth, projectHeight }: {
+export function PooledCameraPreview({ projectId, entry, target, presented, timelineTimeSeconds, readTimelineTime, playing, seekRevision, onReady, projectWidth, projectHeight }: {
   readonly projectId: string;
   readonly entry: CameraPreviewEntry;
   readonly target: boolean;
   readonly presented: boolean;
   readonly timelineTimeSeconds: number;
   readonly readTimelineTime: () => number;
+  readonly playing: boolean;
+  readonly seekRevision: number;
   readonly onReady: () => void;
   readonly projectWidth: number;
   readonly projectHeight: number;
@@ -66,6 +68,7 @@ export function PooledCameraPreview({ projectId, entry, target, presented, timel
       data-camera-presented={presented} aria-hidden={!target && !presented}>
       {preview !== undefined ? (
         <CameraPreviewViewport preview={preview} sourceTimeSeconds={time} readSourceTime={readSourceTime}
+          playing={playing} seekRevision={seekRevision}
           frameStyle={{
             opacity: transform.opacity * transition.opacityFactor,
             transform: `translate3d(${transform.x / Math.max(1, projectWidth) * 100}%, ${transform.y / Math.max(1, projectHeight) * 100}%, 0) rotate(${transform.rotation + transition.rotation}deg) scale(${transform.scaleX * transition.scale}, ${transform.scaleY * transition.scale})`,

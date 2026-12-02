@@ -75,6 +75,7 @@ export interface TimelineProgramMonitorProps {
   readonly renderPreviews?: readonly ExportJobRecord[];
   readonly nestedSequenceMediaByClipId?: ReadonlyMap<string, NestedSequenceMedia>;
   readonly timelineTimeSeconds: number;
+  readonly seekRevision?: number;
   /** The Timeline footer's TC / frames choice; the transport readout prints the same form. */
   readonly timeDisplayMode: TimelineTimeDisplayMode;
   readonly selectedClipId: string | null;
@@ -87,7 +88,7 @@ export interface TimelineProgramMonitorProps {
   readonly onTogglePlayback: () => void;
   readonly onShuttle: (direction: -1 | 0 | 1) => void;
   readonly onStepFrame: (direction: -1 | 1) => void;
-  readonly onTimelineTimeChange: (seconds: number) => void;
+  readonly onTimelineTimeChange: (seconds: number, source?: 'playback') => void;
   readonly onPlaybackEnd: () => void;
   readonly onReplaceClip: (clip: TimelineClip) => void;
   readonly multicamSwitchPending?: boolean;
@@ -123,6 +124,7 @@ export function TimelineProgramMonitor({
   onShuttle,
   onStepFrame,
   onTimelineTimeChange,
+  seekRevision = 0,
   onPlaybackEnd,
   onReplaceClip,
   multicamSwitchPending = false,
@@ -383,7 +385,7 @@ export function TimelineProgramMonitor({
         transportStart,
       );
       timelineTimeRef.current = next;
-      onTimelineTimeChangeRef.current(next);
+      onTimelineTimeChangeRef.current(next, 'playback');
       if (transportReachedBoundary(next, playbackRate, transportEnd, transportStart)) {
         if (playbackRange !== null) {
           const restart = playbackRate < 0 ? transportEnd : transportStart;
@@ -546,11 +548,11 @@ export function TimelineProgramMonitor({
                       onTimelineTimeChange(Math.min(
                         clip.placement.start + clip.placement.duration,
                         Math.max(clip.placement.start, timelineSeconds),
-                      ));
+                      ), 'playback');
                     }}
                     onEnded={() => {
                       const end = clip.placement.start + clip.placement.duration;
-                      onTimelineTimeChange(end);
+                      onTimelineTimeChange(end, 'playback');
                       if (end >= project.document.duration_seconds - 1 / project.document.fps) onPlaybackEnd();
                     }}
                     onReady={() => {
@@ -583,6 +585,7 @@ export function TimelineProgramMonitor({
                 target={entry.key === targetCameraKey && !renderPreviewPresented && !rollingActive && !slideActive}
                 presented={storyOutputEnabled && !renderPreviewPresented && entry.key === presentedCamera?.key}
                 timelineTimeSeconds={targetTimelineTime} readTimelineTime={readTimelineTime}
+                playing={playing} seekRevision={seekRevision}
                 projectWidth={project.document.width} projectHeight={project.document.height}
                 onReady={() => {
                   if (targetCameraKeyRef.current !== entry.key) return;
@@ -669,7 +672,7 @@ export function TimelineProgramMonitor({
                   playbackRate={playbackRate}
                   presented={renderPreviewPresented}
                   onReady={() => setPresentedRenderPreviewId(activeRenderPreview.job.id)}
-                  onTimelineTimeChange={onTimelineTimeChange}
+                  onTimelineTimeChange={(seconds) => onTimelineTimeChange(seconds, 'playback')}
                 />
               )}
               {multicamMedia.length < 2 ? null : (

@@ -9,6 +9,10 @@ export interface Scene3DState {
   readonly heDetonations: readonly ReplayHeDetonation[];
   readonly tick: number;
   readonly readTick: (() => number) | null;
+  /** True while the owner's clock advances continuously. */
+  readonly playing?: boolean;
+  /** Changes for an explicit seek, including one within a playback frame. */
+  readonly seekRevision?: number;
   readonly tickRate: number;
   readonly selectedPlayerId: string | null;
   readonly mode: Scene3DMode;

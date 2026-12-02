@@ -601,12 +601,19 @@ fn golden_scene() -> SceneInput {
         lighting: Lighting {
             sun_direction: [-0.36, 0.48, 0.8],
             sun_color: [3.0, 2.25, 1.375],
+            exposure: super::Exposure {
+                enabled: true,
+                min: 0.5,
+                max: 1.8,
+                speed_up: 1.25,
+                speed_down: 2.0,
+                bias_scale: 2.0,
+            },
             color_correction: Some(super::ColorCorrection {
                 size: 2,
                 data: (0..32).collect(),
             }),
             bloom: Some(super::Bloom {
-                exposure_bias_scale: 2.0,
                 add_strength: 0.25,
                 screen_strength: 0.5,
                 blur_strength: 0.125,

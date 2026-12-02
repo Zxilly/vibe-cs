@@ -211,7 +211,6 @@ type Five<T> = readonly [T, T, T, T, T];
 
 /** Master post-processing volume. Each weight and linear RGB tint controls one bloom scale. */
 export interface MapBloom {
-  readonly exposureBiasScale: number;
   readonly addStrength: number;
   readonly screenStrength: number;
   readonly blurStrength: number;
@@ -227,12 +226,22 @@ export interface MapColorCorrection {
   readonly data: Uint8Array;
 }
 
+export interface MapExposure {
+  readonly enabled: boolean;
+  readonly min: number;
+  readonly max: number;
+  readonly speedUp: number;
+  readonly speedDown: number;
+  readonly biasScale: number;
+}
+
 export interface MapLighting {
   /** Source space, unit length, toward the sun. */
   readonly sunDirection: Triple;
   /** Linear; zero is no sun. */
   readonly sunColor: Triple;
   readonly tonemap: MapTonemap;
+  readonly exposure: MapExposure;
   readonly bloom: MapBloom | null;
   readonly colorCorrection: MapColorCorrection | null;
   /** Null when no batch is lightmapped: every lit batch is lit by its probe light alone. */
@@ -303,7 +312,7 @@ export interface MapScene {
   readonly backdrop: MapBackdrop | null;
 }
 
-const VERSION = 8;
+const VERSION = 9;
 const MAX_BACKDROP_EDGE = 512;
 const ENCODINGS: readonly MapTextureEncoding[] = ['bc1', 'bc3', 'bc7', 'rgba8', 'r8', 'bc4', 'bc6h'];
 const ALPHA_MODES: readonly MapAlphaMode[] = ['opaque', 'cutout', 'blend', 'additive', 'multiply', 'mod2x'];
@@ -343,10 +352,16 @@ function decode(buffer: ArrayBuffer): MapScene {
     const source = object(value);
     const tonemap = finites(object(source['tonemap']),
       'scale', 'shoulder', 'linearStrength', 'linearAngle', 'toeStrength', 'toeNum', 'toeDen', 'white');
+    const exposure = object(source['exposure']);
+    const enabled = exposure['enabled'];
+    const range = finites(exposure, 'min', 'max', 'speedUp', 'speedDown', 'biasScale');
+    check(typeof enabled === 'boolean' && range.min > 0 && range.max >= range.min
+      && range.speedUp >= 0 && range.speedDown >= 0 && range.biasScale > 0);
     return {
       sunDirection: triple(source['sunDirection']),
       sunColor: triple(source['sunColor']),
       tonemap,
+      exposure: { enabled, ...range },
       colorCorrection: optional(source['colorCorrection'], (value) => {
         const lut = object(value);
         const size = count(lut['size']);
@@ -355,9 +370,9 @@ function decode(buffer: ArrayBuffer): MapScene {
       }),
       bloom: optional(source['bloom'], (value) => {
         const bloom = object(value);
-        const params = finites(bloom, 'exposureBiasScale', 'addStrength', 'screenStrength', 'blurStrength', 'threshold', 'thresholdWidth');
+        const params = finites(bloom, 'addStrength', 'screenStrength', 'blurStrength', 'threshold', 'thresholdWidth');
         const tints = list(bloom['tints']);
-        check(tints.length === 5 && params.exposureBiasScale > 0);
+        check(tints.length === 5);
         return { ...params, weights: numbers(bloom['weights'], 5) as unknown as Five<number>,
           tints: [triple(tints[0]), triple(tints[1]), triple(tints[2]), triple(tints[3]), triple(tints[4])] as const };
       }),
@@ -633,7 +648,7 @@ function decode(buffer: ArrayBuffer): MapScene {
   return { ...map, textures, materials, batches, lighting, actorLighting, hasLightProbes, sky, backdrop };
 }
 
-/** VMSC v8, written by source-assets. Vertex and index arrays are views onto the received buffer. */
+/** VMSC v9, written by source-assets. Vertex and index arrays are views onto the received buffer. */
 export function decodeMapScene(buffer: ArrayBuffer): MapScene {
   try {
     return decode(buffer);

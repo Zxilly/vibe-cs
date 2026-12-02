@@ -4,7 +4,7 @@ VMAP is the local cache of Vibe CS's simplified Source 2 world geometry, read
 by the Rust camera diagnostics only. The implementation is
 `crates/source-assets/src/geometry_binary.rs`. It contains locally extracted
 collision geometry, never bundled game assets. The 3D preview draws the textured
-`VMSC` v8 map scene (`crates/source-assets/src/map_scene/format.rs`). The optional
+`VMSC` v9 map scene (`crates/source-assets/src/map_scene/format.rs`). The optional
 actor lighting grid samples the installed map's ambient probes and direct-sun visibility in
 Source coordinates. Player and weapon shaders sample this grid separately
 from the static world's lightmaps. Its four-byte cells store three irradiance
@@ -111,16 +111,21 @@ The renderer transforms the bounds to world space once and uses the same
 visibility result for colour rendering and the utility depth prepass. Adjacent
 visible sections are submitted together, so an entirely visible batch is still
 one draw. Sectioning preserves the original vertex and index streams, material
-and triangle order. The scene cache revision is `9`.
+and triangle order. The scene cache revision is `12`.
 
 The lighting manifest includes the enabled master post-processing volume's
 `bloom`, or null when the volume has no usable bloom parameters. It stores the
 additive, screen and blur strengths, threshold and soft threshold width, five
-weights and five linear RGB tints in fine-to-coarse order. `exposureBiasScale`
-is the base-two exponential of the authored bias. Dividing `tonemap.scale` by
-2.8 and this bias recovers the fixed scene exposure used by the CS2 bloom
-threshold. The source is the compiled VPOST in the installed map's search path.
+weights and five linear RGB tints in fine-to-coarse order. The source is the
+compiled VPOST in the installed map's search path.
 [VRF bloom parameters](https://github.com/ValveResourceFormat/ValveResourceFormat/blob/eae48c065659747a133cb01eab331981c9f29894/Renderer/Renderer/SceneEnvironment/ScenePostProcessVolume.cs#L346-L377)
+
+`lighting.exposure` stores the master volume's enable flag, ordered linear
+bounds, adaptation rates in EV per second, and `biasScale` from the VPOST's
+base-two exposure bias. `tonemap.scale` includes the lower bound, the bias and
+the game curve's fixed 2.8 multiplier for direct rendering when HDR
+postprocessing is unavailable. In the HDR path, GPU passes meter the scene
+and share the adapted exposure between bloom and the final composite.
 
 A master volume with color correction also supplies `lighting.colorCorrection`.
 Its `size` is the LUT dimension. Its `data` offset addresses `4 × size³` bytes

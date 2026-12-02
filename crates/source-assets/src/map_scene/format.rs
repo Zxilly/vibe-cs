@@ -1,4 +1,4 @@
-//! The `VMSC` v8 [container](crate::container). Manifest offsets count from
+//! The `VMSC` v9 [container](crate::container). Manifest offsets count from
 //! the start of the binary section.
 use serde::{Deserialize, Serialize};
 
@@ -12,7 +12,7 @@ use crate::{Result, SourceAssetError, container::Format};
 
 pub(super) const FORMAT: Format = Format {
     magic: *b"VMSC",
-    version: 8,
+    version: 9,
     limit: MAP_SCENE_MAX_BYTES,
     label: "map scene",
     bytes_label: "map scene bytes",

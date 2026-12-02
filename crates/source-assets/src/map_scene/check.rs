@@ -15,6 +15,9 @@ use crate::Result;
 const MAX_BACKDROP_EDGE: u32 = 512;
 
 pub(super) fn check(manifest: &Manifest, binary: &[u8]) -> Result<()> {
+    if !manifest.lighting.exposure.valid() {
+        return Err(invalid("invalid lighting exposure"));
+    }
     if manifest
         .lighting
         .bloom

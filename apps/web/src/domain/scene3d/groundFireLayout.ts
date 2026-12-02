@@ -29,6 +29,8 @@ interface Layout {
   filler: Anchor[];
 }
 
+type AnchorElevation = 'surface' | 'replay';
+
 interface IgnitionContact {
   readonly stepStart: number;
   readonly time: number;
@@ -82,7 +84,7 @@ export class GroundFireLayout {
   private readonly ignitionContacts = new Map<string, IgnitionContact | null>();
   private readonly receiverSites = new Map<string, ReceiverTile[]>();
   private readonly receiverFrames = new Map<string, readonly ReceiverTile[]>();
-  private frames = new WeakMap<readonly Point3[], Layout>();
+  private frames = new WeakMap<readonly Point3[], { layout: Layout; elevation: AnchorElevation }>();
   private surface: GroundFireSurface | undefined;
 
   constructor(edge: FireSnapshot, filler: FireFillerSnapshot) {
@@ -181,13 +183,13 @@ export class GroundFireLayout {
       from[2] + (point[2] - from[2]) * t];
   }
 
-  at(flames: readonly Point3[]): Layout {
+  at(flames: readonly Point3[], elevation: AnchorElevation = 'surface'): Layout {
     const cached = this.frames.get(flames);
-    if (cached) return cached;
+    if (cached?.elevation === elevation) return cached.layout;
     const result: Layout = { edge: [], filler: [] };
     for (let i = 0; i < flames.length; i++) {
       const origin = flames[i]!;
-      const anchors = this.site(origin);
+      const anchors = this.site(origin, elevation);
       for (const kind of ['edge', 'filler'] as const) {
         for (const anchor of anchors[kind]) {
           const [x, y, z] = anchor.position;
@@ -202,7 +204,7 @@ export class GroundFireLayout {
         }
       }
     }
-    this.frames.set(flames, result);
+    this.frames.set(flames, { layout: result, elevation });
     return result;
   }
 
@@ -270,9 +272,10 @@ export class GroundFireLayout {
     return tiles;
   }
 
-  private site(origin: Point3): Layout {
+  private site(origin: Point3, elevation: AnchorElevation): Layout {
     const key = origin.join(',');
-    const cached = this.sites.get(key);
+    const cacheKey = `${elevation}:${key}`;
+    const cached = this.sites.get(cacheKey);
     if (cached) return cached;
     const angle = flameSeed(origin) * TAU, c = Math.cos(angle), s = Math.sin(angle);
     const project = (points: readonly TemplatePoint[]) => {
@@ -281,14 +284,17 @@ export class GroundFireLayout {
         const x = origin[0] + c * p.x - s * p.y, y = origin[1] + s * p.x + c * p.y;
         const floor = this.surface ? this.surface.land(origin, x, y) : origin[2];
         if (floor === null) continue;
-        const position: Point3 = [x, y, floor + Math.max(0, p.z)];
+        // Keep the recorded Source contact as the lower bound of Molotov
+        // particle placement after tracing the offset against the render mesh.
+        const base = elevation === 'replay' ? Math.max(floor, origin[2]) : floor;
+        const position: Point3 = [x, y, base + Math.max(0, p.z)];
         anchors.push({ position, site: key, seed: flameSeed(position), heading: p.heading + angle, radius: p.radius });
       }
       return anchors;
     };
     const layout = { edge: project(this.patch.edge), filler: project(this.patch.filler) };
     if (this.sites.size >= 512) this.sites.delete(this.sites.keys().next().value!);
-    this.sites.set(key, layout);
+    this.sites.set(cacheKey, layout);
     return layout;
   }
 }

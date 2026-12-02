@@ -168,12 +168,55 @@ function centerGlows(glows: Glow[], point: Point3, origin: Point3, pointSeed: nu
 
 const molotovOriginDamping = 0.8 ** (30 * FIRE_MOTION_STEP);
 const molotovOriginFrames: readonly FireCurveKey[] = [[0, 0, 0.88832], [0.291066, 0.25856, 1.085867], [1, 1, 0.245378]];
+const molotovGasFrames: readonly FireCurveKey[] = [[0, 0, 1.583555], [0.321454, 0.50904, 1.085867], [1, 1, 1.394114]];
 const linearTint = (channel: number) => ((channel / 255 + 0.055) / 1.055) ** 2.4;
+
+/** The gas child shares the incendiary's BC3 sheet with its own birth and playback curves. */
+function molotovGasGlows(
+  glows: Glow[], record: ReplayProjectileRecord, age: number, life: number, sheets: FireSheets,
+): void {
+  const fade = 1 - smoothstep(4.4, 5.5, age);
+  const sequences = sheets.incendiaryGas;
+  if (fade <= 0 || !sequences.length) return;
+  const end = Math.min(age, 0.9 * life);
+  // Integrate the 10-to-2/s emitter over its ten-second rate curve.
+  const latest = Math.floor(end * (10 - 0.4 * end));
+  const ignitionSpread = lerp(2, 1, smoothstep(0.4, 1.2, age));
+  const seed = seedOf(record.id);
+  const [ox, oy] = record.position;
+  for (let cycle = latest; cycle > 0; cycle--) {
+    const born = 2 * cycle / (10 + Math.sqrt(100 - 1.6 * cycle));
+    const elapsed = age - born;
+    if (elapsed >= 1.5) break;
+    const t = elapsed / lerp(0.75, 1.5, born % 1);
+    if (t >= 1) continue;
+    const random = generator((seed + (cycle + 0.5) * 0.61803398875) % 1);
+    const angle = TAU * random();
+    const reach = Math.cbrt(random()) * lerp(5, 50, clamp01((born - 2) / 6));
+    const x = ox + reach * Math.cos(angle), y = oy + reach * Math.sin(angle);
+    const floor = sheets.layout.groundAt(record.position, x, y);
+    if (floor === null) continue;
+    const base = lerp(24, 55, (born % 0.65) / 0.65);
+    const radius = base * lerp(0.8, 1.2, t) * ignitionSpread;
+    const rise = fireMovement(elapsed, 20 * random(), 250, molotovOriginDamping);
+    const sequence = sequences[Math.floor(random() * sequences.length)]!;
+    const tint = random();
+    glows.push({
+      position: [x, y, floor + 16 + 0.1 * base + rise], kind: 'molotovGas', width: radius, height: 2 * radius,
+      seed: MathUtils.degToRad(lerp(-45, 45, born % 1)), time: t,
+      intensity: fade * lerp(0.784, 0.98, random()) * smoothstep(0, 0.15, t) * (1 - smoothstep(0.5, 1, t)),
+      cover: 0, color: [linearTint(lerp(244, 231, tint)), linearTint(lerp(237, 215, tint)), linearTint(lerp(162, 160, tint))],
+      fireFrame: fireFrameAt(sequence, fireCurve(molotovGasFrames, t)),
+    });
+  }
+}
 
 /** The warm molotov_fire01 child emits independently of the footprint. */
 function molotovOriginGlows(
   glows: Glow[], record: ReplayProjectileRecord, age: number, life: number, sheets: FireSheets,
 ): void {
+  const fade = 1 - smoothstep(4.8, 5.7, age);
+  if (fade <= 0) return;
   const seed = seedOf(record.id);
   const end = Math.min(age, life, 10);
   const latest = Math.floor(end * (10 - 0.25 * end));
@@ -197,7 +240,7 @@ function molotovOriginGlows(
     if (floor === null) continue;
     const roll = MathUtils.degToRad(lerp(-24, 24, random()));
     const tint = random();
-    const alpha = 1.6 * lerp(0.471, 0.588, random());
+    const alpha = 1.6 * lerp(0.471, 0.588, random()) * fade;
     glows.push({
       position: [x, y, floor + birthRadius * 0.1 + fireMovement(elapsed, 0, 150, molotovOriginDamping)],
       kind: 'molotovWarm', width: radius, height: radius * 2,
@@ -298,11 +341,16 @@ export function fireGlows(
   const flames = flamePositions(record);
   const { age, life } = ageOf(record, tick, tickRate);
   const kindle = 0.35 + 0.65 * easeOut(age / 0.4);
-  const spriteRadius = sheets === undefined ? 0 : kindle * fireCurve(FIRE_RADIUS_END, age);
-  const molotovCenter = record.kind === 'molotov' ? sheets?.molotovCenter : undefined;
+  const molotov = record.kind === 'molotov';
+  const endCap = molotov ? smoothstep(5, 6, age) : 0;
+  const spriteRadius = sheets === undefined ? 0 : kindle * fireCurve(FIRE_RADIUS_END, age) * (1 - 0.5 * endCap);
+  const molotovCenter = molotov ? sheets?.molotovCenter : undefined;
+  // Ground cards become visible shortly after contact. Ramp their phase in
+  // without moving the recorded birth or shifting the established burn.
+  const warmup = molotov ? 0.24 * (1 - smoothstep(2.8, 4.4, age)) : 0;
   const glows: Glow[] = [];
-  const layout = (record.kind === 'incendiary' || record.kind === 'molotov') && record.flames.length > 0
-    ? sheets?.layout.at(flames) : undefined;
+  const layout = (record.kind === 'incendiary' || molotov) && record.flames.length > 0
+    ? sheets?.layout.at(flames, molotov ? 'replay' : 'surface') : undefined;
   if (sheets) {
     const anchors = layout?.filler ?? flames.map((position) => ({ position, site: position.join(','), seed: flameSeed(position), radius: 30 }));
     // Only the Molotov filler spawns main_fancy. The incendiary's warm sheets
@@ -311,7 +359,10 @@ export function fireGlows(
       if (tick >= record.start_tick) incendiaryIgnitionBurst(glows, record, age, sheets, ignitionHeading);
       incendiaryFlames(glows, record, age, life, sheets);
     }
-    if (record.kind === 'molotov') molotovOriginGlows(glows, record, age, life, sheets);
+    if (molotov) {
+      molotovOriginGlows(glows, record, age, life, sheets);
+      molotovGasGlows(glows, record, age, life, sheets);
+    }
     for (const { position, site, seed, radius } of anchors) {
       if (record.kind === 'incendiary') {
         if (sheets.incendiaryCenter.length) {
@@ -320,19 +371,21 @@ export function fireGlows(
         }
       } else {
         const siteAge = Math.max(0, (tick - (siteBirths?.get(site) ?? record.start_tick)) / tickRate);
-        mainGlows(glows, position, seed, siteAge, spriteRadius, sheets.main);
-        if (molotovCenter?.length) centerGlows(glows, position, record.position, seed, siteAge, molotovCenter, radius);
+        const emitterAge = warmup > 0 ? siteAge + (1 - Math.exp(-5 * siteAge)) * warmup : siteAge;
+        mainGlows(glows, position, seed, emitterAge, spriteRadius, sheets.main);
+        if (molotovCenter?.length) centerGlows(glows, position, record.position, seed, emitterAge, molotovCenter, radius);
       }
     }
   } else {
     for (const flame of flames) proceduralTongues(glows, flame, flameSeed(flame), age, kindle);
   }
   const pulse = 0.85 + 0.15 * Math.sin(TAU * age * 1.7);
-  if (record.kind === 'molotov' && sheets && layout) {
+  if (molotov && sheets && layout) {
     for (const { position, weights } of sheets.layout.receiversAt(flames)) {
       glows.push({
         position, width: FIRE_RECEIVER_TILE / 2, height: 0, kind: 'groundContact',
-        intensity: FIRE_FLOOR_INTENSITY * 1.75 * pulse, seed: 0, time: age, cover: 0, color: FIRE_GLOW, receiverWeights: weights,
+        intensity: FIRE_FLOOR_INTENSITY * pulse * lerp(1.75, 0.5, endCap),
+        seed: 0, time: age, cover: 0, color: FIRE_GLOW, receiverWeights: weights,
       });
     }
   } else {

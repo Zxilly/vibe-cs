@@ -148,7 +148,7 @@ export function smokePuffs(record: ReplayProjectileRecord, tick: number, tickRat
 /** The shader's number for each kind. */
 const GLOW_KIND: Readonly<Record<GlowKind, number>> = {
   proceduralOutline: -3, outline: -2, center: -1, incendiaryFill: -0.75, incendiaryFlame: -0.5,
-  molotovWarm: -0.25, tongue: 0, incendiaryGas: 0.25, ctIgnitionBurst: 0.375,
+  molotovWarm: -0.25, tongue: 0, incendiaryGas: 0.25, molotovGas: 0.25, ctIgnitionBurst: 0.375,
   sprite: 1, ground: 2, groundContact: 2.25, heFlare: 3, heLens: 4, heFireball: 5,
 };
 
@@ -566,7 +566,10 @@ export class UtilityEffects {
   private readonly heHeatSampler = { value: null as Texture | null };
   private readonly heFlameSampler = { value: null as Texture | null };
   private readonly heSmokeSampler = { value: null as Texture | null };
-  private readonly nativeFireMaterial = glowMaterial({ ...this.lighting, fireAtlas: this.fireSampler, centerAtlas: this.molotovCenter, outlineAtlas: this.molotovOutline }, { FIRE_ATLAS: '' });
+  private readonly nativeFireMaterial = glowMaterial({
+    ...this.lighting, fireAtlas: this.fireSampler, centerAtlas: this.molotovCenter,
+    outlineAtlas: this.molotovOutline, gasAtlas: this.incendiaryGas,
+  }, { FIRE_ATLAS: '' });
   private readonly nativeIncendiaryMaterial = glowMaterial({
     ...this.lighting, fireAtlas: this.incendiaryGas, centerAtlas: this.incendiaryOutline,
     outlineAtlas: this.incendiaryOutline, ignitionAtlas: this.ignitionBurst,

@@ -9,7 +9,7 @@ import type { ReplayProjectileRecord } from '../../shared/desktop/dto';
 import { molotovSiteBirths } from './groundFireLayout';
 import { fireGlows, flamePositions, groundFireSheets } from './groundFireSprites';
 import { incendiaryHeading } from './incendiaryFlames';
-import { flameSeed, generator, seedOf } from './utilityParticles';
+import { seedOf } from './utilityParticles';
 import { PlayerFigures } from './playerFigures';
 import { SMOKE_EDGE, SmokeRiseCache } from './smokeGrid';
 import { sampleSmokeField } from './smokeField';
@@ -361,7 +361,9 @@ describe('installed utility sprites', () => {
     ], spread);
     const primaryAt = (seconds: number) => fireGlows(spread, at(seconds), RATE, sheets, starts)
       .filter(({ kind }) => kind === 'tongue');
-    const overlap = 2 - generator(flameSeed(lower))() + 0.01;
+    // Sample the lower site's overlap after its early playback ramp and
+    // before the replay first reports the upper site.
+    const overlap = 1.18;
     const living = primaryAt(overlap);
     expect(living).toHaveLength(2);
     expect(living.every(({ position, time }) => position[2] < 58 && time >= 0 && time < 1)).toBe(true);

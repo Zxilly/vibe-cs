@@ -20,6 +20,10 @@ const fillDamping = 0.95 ** (motionStep * 30);
 const trailDamping = 0.99 ** (motionStep * 30);
 const ignitionFrames: readonly FireCurveKey[] = [[0, 0, 1.224773], [0.27708, 0.33936, 1.072186], [1, 1, 0.687732]];
 const ignitionTint: Point3 = [1, 1.35, 1.5];
+// The captured direct pass has a materially smaller alpha than the authored
+// birth range once contact, aging and client particle weights are applied.
+const centerCoverage = 0.65;
+const fillCoverage = 0.04375;
 const bias = (u: number, midpoint: number) => u / (1 + (1 / midpoint - 2) * (1 - u));
 
 /** Estimate CP0's yaw from the same thrower's final flight sample. */
@@ -108,8 +112,9 @@ function emissionTimes(gas: boolean): number[] {
 }
 const flameBirths = emissionTimes(false), gasBirths = emissionTimes(true);
 
-/** One center emitter per accepted filltest contact. The parent launches off the
- * contact normal at 100 units/s, then main_center subtracts 75–100 units/s. */
+/** Filltest launches along the contact normal and main_center counters it.
+ * Start with the contact-plane pose and integrate the remaining buoyancy.
+ * The replay does not carry the parent's live displacement or velocity. */
 export function incendiaryCenterGlows(
   glows: Glow[], point: Point3, pointSeed: number, age: number, life: number,
   parentRadius: number, sequences: readonly FireSequence[],
@@ -129,10 +134,10 @@ export function incendiaryCenterGlows(
     const sequence = sequences[Math.floor(random() * sequences.length)]!;
     const radius = 1.1 * MathUtils.clamp(parentRadius * 0.75 * lerp(0.6, 1, smoothstep(0, 1, t)), 10, 55);
     const z = point[2] + lerp(-5, 2, random());
-    const intensity = lerp(0.392157, 0.588235, random()) * smoothstep(0, lerp(0.1, 0.15, random()), t)
+    const intensity = centerCoverage * lerp(0.392157, 0.588235, random()) * smoothstep(0, lerp(0.1, 0.15, random()), t)
       * (1 - smoothstep(0.5, 1, t));
     const roll = MathUtils.degToRad(lerp(-60, 90, random()));
-    const rise = movement(elapsed, 25 * random(), 15, fillDamping);
+    const rise = movement(elapsed, 0, 15, fillDamping);
     glows.push({
       position: [point[0], point[1], z + rise], kind: 'center', width: radius, height: radius * 2,
       seed: roll, time: t, intensity, cover: 0, color: [1, 0.86, 0.62], fireFrame: fireFrameAt(sequence, t),
@@ -163,7 +168,7 @@ export function incendiaryFillGlow(
     position: [point[0], point[1], point[2] + altitude], kind: 'incendiaryFill',
     // Spread the merged implicit surface's energy over one floor card.
     width: 2.5 * radius, height: 0, seed: TAU * random(), time: t, cover: 0, color: [1, 0.62, 0.26],
-    intensity: 0.0625 * smoothstep(0, 0.15, t) * (1 - smoothstep(0.9, 1, t)), fireFrame: fireFrameAt(sequence, t),
+    intensity: fillCoverage * smoothstep(0, 0.15, t) * (1 - smoothstep(0.9, 1, t)), fireFrame: fireFrameAt(sequence, t),
   });
 }
 
@@ -237,14 +242,16 @@ export function incendiaryFlames(glows: Glow[], record: ReplayProjectileRecord, 
       const x = record.position[0] + reach * Math.cos(azimuth), y = record.position[1] + reach * Math.sin(azimuth);
       const floor = sheets.layout.groundAt(record.position, x, y);
       if (floor === null) continue;
-      const birthZ = floor + (gas ? 16 : 5) + base * 0.1;
+      // The gas draw sits lower over the reconstructed render-mesh contact
+      // than a literal placement offset over the native collision trace.
+      const birthZ = floor + (gas ? 10 : 5) + base * 0.1;
       const initialVelocity = random() * 20;
       // The initializer stores the CP curve in scratch 27 at birth. The force
       // operator uses that stored value throughout this particle's lifetime.
       const rise = movement(elapsed, initialVelocity, 200 * scale, originDamping);
       const sequence = sequences[Math.floor(random() * sequences.length)]!;
       const tint = random();
-      const birthAlpha = 2 * (gas ? lerp(0.784314, 0.980392, random()) : lerp(0.470588, 0.588235, random()));
+      const birthAlpha = gas ? 2 * lerp(0.784314, 0.980392, random()) : lerp(0.470588, 0.588235, random());
       const alpha = gas && t < 0.5
         ? lerp(1, birthAlpha, smoothstep(0, 0.5, t))
         : birthAlpha * (1 - smoothstep(gas ? 0.5 : 0.75, 1, t));
@@ -253,7 +260,8 @@ export function incendiaryFlames(glows: Glow[], record: ReplayProjectileRecord, 
         kind: gas ? 'incendiaryGas' : 'incendiaryFlame', width: gas ? 0.75 * radius : radius, height: 2 * radius,
         intensity: clamp01(alpha),
         seed: MathUtils.degToRad(lerp(-24, 24, clamp01(born))), time: age, cover: gas ? 1 : 0.5,
-        color: [linearColor(lerp(244, gas ? 231 : 235, tint)), linearColor(lerp(237, gas ? 215 : 172, tint)), linearColor(lerp(208, gas ? 202 : 95, tint))],
+        color: [linearColor(lerp(244, gas ? 231 : 235, tint)), linearColor(lerp(237, gas ? 215 : 172, tint)),
+          linearColor(lerp(gas ? 162 : 208, gas ? 160 : 95, tint))],
         fireFrame: fireFrameAt(sequence, fireCurve(gas ? gasFrames : flameFrames, t)),
       });
     }

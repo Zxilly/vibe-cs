@@ -1,18 +1,18 @@
-//! The `VMSC` v4 [container](crate::container). Manifest offsets count from
+//! The `VMSC` v5 [container](crate::container). Manifest offsets count from
 //! the start of the binary section.
 use serde::{Deserialize, Serialize};
 
 use super::{
     MAP_SCENE_MAX_BYTES,
     check::check,
-    shading::{ActorLighting, Animation, Blend, Lighting, Water},
+    shading::{ActorLighting, Animation, Blend, Lighting, SurfaceLayer, Water},
 };
 pub(crate) use crate::container::{Encoding, Mip, Texture};
 use crate::{Result, SourceAssetError, container::Format};
 
 pub(super) const FORMAT: Format = Format {
     magic: *b"VMSC",
-    version: 4,
+    version: 5,
     limit: MAP_SCENE_MAX_BYTES,
     label: "map scene",
     bytes_label: "map scene bytes",
@@ -63,6 +63,7 @@ pub(super) struct Material {
     pub(super) texture: Option<usize>,
     /// An `r8` texture: where it is zero the tint does not apply.
     pub(super) tint_mask: Option<usize>,
+    pub(super) surface_layers: Vec<SurfaceLayer<usize>>,
     pub(super) alpha: Alpha,
     /// Zero unless `alpha` is `cutout`.
     pub(super) alpha_cutoff: f32,

@@ -182,7 +182,7 @@ const level = (width: number, bytes: number) => ({ width, height: width, data: n
 const surface = (alpha: MapAlphaMode, extra = {}) => ({ texture: 0, tintMask: null, alpha, alphaCutoff: alpha === 'cutout' ? 0.5 : 0,
   opacity: 0.5, twoSided: false, uvScale: [2, 4] as const, uvOffset: [0.25, 0.5] as const,
   unlit: alpha === 'additive' || alpha === 'multiply' || alpha === 'mod2x', scroll: [0, 0] as const,
-  animation: null, blend: null, water: null, ...extra });
+  animation: null, blend: null, water: null, surfaceLayers: [], ...extra });
 const batch = (index: number, overlay = false, tints: Uint8Array | null = null, light: Uint8Array | null = new Uint8Array(12)) => ({
   material: index, overlay, order: overlay ? index : 0,
   uvOrigin: [1, 2] as const, uvStep: [0.1, 0.2] as const, positions: new Uint16Array([0, 0, 0, 100, 0, 0, 0, 200, 10]),

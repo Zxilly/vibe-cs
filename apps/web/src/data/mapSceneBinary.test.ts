@@ -17,7 +17,7 @@ interface Manifest {
 
 const MATERIAL = {
   texture: 0, tintMask: 1, alpha: 'cutout', alphaCutoff: 0.5, opacity: 1, twoSided: true, uvScale: [2, 1], uvOffset: [0.25, 0],
-  unlit: false, scroll: [0, 0], animation: null, blend: null, water: null,
+  unlit: false, scroll: [0, 0], animation: null, blend: null, water: null, surfaceLayers: [],
 };
 
 /** Lighting by vertex, which the triangle takes from the tint bytes. */
@@ -46,7 +46,7 @@ function manifest(): Manifest {
 
 const BINARY_BYTES = 96;
 
-function scene(change: (value: Manifest) => void = () => undefined, magic = 'VMSC', version = 4): ArrayBuffer {
+function scene(change: (value: Manifest) => void = () => undefined, magic = 'VMSC', version = 5): ArrayBuffer {
   const value = manifest();
   change(value);
   const text = JSON.stringify(value);
@@ -68,6 +68,19 @@ function scene(change: (value: Manifest) => void = () => undefined, magic = 'VMS
 }
 
 describe('VMSC map scene', () => {
+  it('keeps the normal and AO coordinates independent and validates their channels', () => {
+    const layer = {
+      normalRoughness: 0, normalUv: [2, 0, 0, 0, 2, 0], normalUvSet: 1,
+      occlusion: 1, occlusionChannel: 'r', occlusionUv: [1, 0, 0.25, 0, 1, 0], occlusionUvSet: 2,
+    };
+    const withLayers = (layers: unknown[]) => scene((value) => { value.materials[0]!['surfaceLayers'] = layers; });
+    expect(decodeMapScene(withLayers([layer])).materials[0]!.surfaceLayers).toEqual([layer]);
+    for (const layers of [
+      [{ ...layer, occlusionChannel: 'a' }], [{ ...layer, normalRoughness: 1 }], [{ ...layer, normalUvSet: 3 }],
+      [{ ...layer, occlusionUv: [1, 1] }], [layer, layer],
+    ]) expect(() => decodeMapScene(withLayers(layers))).toThrow('地图文件无效');
+  });
+
   it('decodes contiguous opaque sections and rejects gaps, overlays, or invalid bounds', () => {
     const part = { indexCount: 3, min: [1, 2, 3], max: [7, 8, 65_535] };
     const split = (batch: Record<string, unknown>) => Object.assign(batch, {
@@ -215,6 +228,10 @@ describe('VMSC map scene', () => {
       const maskTexture = (mask!.blend as { mask: { texture: number } }).mask.texture;
       expect(map.textures[maskTexture]!.encoding).toBe('r8');
       expect(decal!.blend).toMatchObject({ kind: 'decal', multiply: true });
+      const [surface] = decal!.surfaceLayers;
+      expect(map.textures[surface!.normalRoughness!]!.encoding).toBe('rgba8');
+      expect(map.textures[surface!.occlusion!]!.encoding).toBe('r8');
+      expect(surface!.occlusionChannel).toBe('r');
       expect(water).toMatchObject({ texture: null, alpha: 'blend', water: { iterations: 3, depth: 24, debrisScale: 256, specularPower: 300 } });
       expect(flame).toMatchObject({ unlit: true, alpha: 'additive', scroll: [0.5, 0], animation: { grid: [2, 2], frames: 3, offsetSeconds: 0 } });
 
@@ -254,9 +271,16 @@ describe('VMSC map scene', () => {
 
     it.each<[string, (value: any) => void]>([
       ['a lightmap of the wrong encoding', (value) => { value.lighting.lightmap.irradiance = 0; }],
-      ['a shadow that is not BC4 or BC7', (value) => { value.lighting.lightmap.shadow = 10; }],
-      ['a lightmap with two levels', (value) => { value.textures[10].mips.push(value.textures[10].mips[0]); }],
-      ['a lightmap used as a colour', (value) => { value.textures[11] = { encoding: 'bc7', mips: [{ width: 8, height: 8, offset: 0, length: 64 }] }; value.materials[0].texture = 11; }],
+      ['a shadow that is not BC4 or BC7', (value) => { value.lighting.lightmap.shadow = value.lighting.lightmap.irradiance; }],
+      ['a lightmap with two levels', (value) => {
+        const mips = value.textures[value.lighting.lightmap.irradiance].mips;
+        mips.push(mips[0]);
+      }],
+      ['a lightmap used as a colour', (value) => {
+        const index = value.lighting.lightmap.shadow;
+        value.textures[index] = { encoding: 'bc7', mips: [{ width: 8, height: 8, offset: 0, length: 64 }] };
+        value.materials[0].texture = index;
+      }],
       ['lightmap coordinates in the sky', (value) => { value.sky.batches[0].lightmapUvs = 0; }],
       ['a lightmapped batch without probe light', (value) => { value.batches[1].light = null; }],
       ['a layer texture out of range', (value) => { value.materials[2].blend.layers[1].texture = 99; }],

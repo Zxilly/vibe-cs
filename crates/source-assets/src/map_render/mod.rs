@@ -31,7 +31,7 @@ use rayon::prelude::*;
 
 use crate::{
     Kv3Value, Resource, Result, SkipReason, SourceAssetError, VpkArchive, decode_kv3,
-    map_scene::{Blend, Lighting, LightmapImage, SceneBackdrop},
+    map_scene::{Blend, Lighting, LightmapImage, SceneBackdrop, SurfaceLayer},
     material::{self, ResolvedMaterial, SurfaceMaterial, read_compiled_resource},
 };
 
@@ -936,7 +936,7 @@ impl<S: AssetSource> Assembler<'_, S> {
             ResolvedMaterial::Surface(surface)
                 if !(self.sky && surface.shader == "csgo_effects") =>
             {
-                Ok(surface)
+                Ok(surface.as_ref())
             }
             // The sky's effect sheets are haze and glow cards: drawn without
             // their masks and fades they turn the upper sky grey.
@@ -1031,8 +1031,15 @@ impl<S: AssetSource> Assembler<'_, S> {
         // draw of such a batch fills them.
         let vertices = draw.positions.len();
         let blend = surface.blend.as_deref();
-        if blend.is_some_and(samples_second_set) {
-            has_uv &= !draw.second_uvs.is_empty();
+        let blend_uv2 = blend.is_some_and(samples_second_set);
+        if blend_uv2
+            || surface
+                .surface_layers
+                .iter()
+                .flat_map(SurfaceLayer::coordinates)
+                .any(|(set, _)| set == 2)
+        {
+            has_uv &= !blend_uv2 || !draw.second_uvs.is_empty();
             extend(&mut batch.uvs2, &draw.second_uvs, [0.0; 2], vertices);
         }
         let layered = matches!(blend, Some(Blend::Height { .. } | Blend::Mask { .. }));

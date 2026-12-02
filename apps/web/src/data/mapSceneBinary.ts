@@ -127,6 +127,18 @@ export interface MapAnimation {
   readonly offsetSeconds: number;
 }
 
+/** Linear material data, sampled in the layer's own coordinate system. */
+export interface MapSurfaceLayer {
+  /** Encoded tangent normal in RG and roughness in B. */
+  readonly normalRoughness: number | null;
+  readonly normalUv: MapAffine;
+  readonly normalUvSet: MapUvSet;
+  readonly occlusion: number | null;
+  readonly occlusionChannel: 'r' | 'b' | 'a';
+  readonly occlusionUv: MapAffine;
+  readonly occlusionUvSet: MapUvSet;
+}
+
 export interface MapMaterial {
   /** sRGB base colour; null is white, so the colour comes from the tints. */
   readonly texture: number | null;
@@ -144,6 +156,8 @@ export interface MapMaterial {
   readonly animation: MapAnimation | null;
   readonly blend: MapBlend | null;
   readonly water: MapWater | null;
+  /** In blend order, including empty layers. Empty when no layer has surface data. */
+  readonly surfaceLayers: readonly MapSurfaceLayer[];
 }
 
 export interface MapBatch {
@@ -253,7 +267,7 @@ export interface MapScene {
   readonly backdrop: MapBackdrop | null;
 }
 
-const VERSION = 4;
+const VERSION = 5;
 const MAX_BACKDROP_EDGE = 512;
 const ENCODINGS: readonly MapTextureEncoding[] = ['bc1', 'bc3', 'bc7', 'rgba8', 'r8', 'bc4', 'bc6h'];
 const ALPHA_MODES: readonly MapAlphaMode[] = ['opaque', 'cutout', 'blend', 'additive', 'multiply', 'mod2x'];
@@ -324,6 +338,20 @@ function decode(buffer: ArrayBuffer): MapScene {
     return index;
   };
   const uvSet = (value: unknown) => within(value, 0, 2) as MapUvSet;
+
+  const surfaceLayer = (value: unknown): MapSurfaceLayer => {
+    const source = object(value);
+    const occlusionChannel = member(['r', 'b', 'a'] as const, source['occlusionChannel']);
+    return {
+      normalRoughness: optional(source['normalRoughness'], (index) => reference(index, colour)),
+      normalUv: affine(source['normalUv']),
+      normalUvSet: uvSet(source['normalUvSet']),
+      occlusion: optional(source['occlusion'], (index) => reference(index, occlusionChannel === 'r' ? colourOrMask : colour)),
+      occlusionChannel,
+      occlusionUv: affine(source['occlusionUv']),
+      occlusionUvSet: uvSet(source['occlusionUvSet']),
+    };
+  };
 
   const layer = (value: unknown): MapLayer => {
     const source = object(value);
@@ -447,10 +475,16 @@ function decode(buffer: ArrayBuffer): MapScene {
       animation: optional(material['animation'], animation),
       blend: optional(material['blend'], blend),
       water: optional(material['water'], water),
+      surfaceLayers: list(material['surfaceLayers']).map(surfaceLayer),
     };
     // Layer 1 of a height blend is the material's own colour, tinted per layer.
     if (decoded.blend?.kind === 'height') check(decoded.texture === decoded.blend.layers[0]!.texture && decoded.tintMask === null);
     check(decoded.water === null || decoded.blend === null);
+    if (decoded.surfaceLayers.length > 0) {
+      const layerCount = decoded.blend?.kind === 'height' ? decoded.blend.layers.length : decoded.blend?.kind === 'mask' ? 2 : 1;
+      check(!decoded.unlit && decoded.water === null && decoded.surfaceLayers.length === layerCount);
+      check(decoded.surfaceLayers.some((entry) => entry.normalRoughness !== null || entry.occlusion !== null));
+    }
     return decoded;
   });
 
@@ -547,7 +581,7 @@ function decode(buffer: ArrayBuffer): MapScene {
   return { ...map, textures, materials, batches, lighting, actorLighting, sky, backdrop };
 }
 
-/** VMSC v4, written by source-assets. Vertex and index arrays are views onto the received buffer. */
+/** VMSC v5, written by source-assets. Vertex and index arrays are views onto the received buffer. */
 export function decodeMapScene(buffer: ArrayBuffer): MapScene {
   try {
     return decode(buffer);

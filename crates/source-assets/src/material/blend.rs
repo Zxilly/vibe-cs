@@ -120,7 +120,7 @@ fn then(first: ColorMatrix, second: ColorMatrix) -> ColorMatrix {
 
 /// The affine that applies `first`, then `second`.
 #[allow(clippy::many_single_char_names, reason = "matrix terms")]
-fn compose(first: Affine, second: Affine) -> Affine {
+pub(super) fn compose(first: Affine, second: Affine) -> Affine {
     let [a, b, tx, c, d, ty] = first;
     let [e, f, ux, g, h, uy] = second;
     [
@@ -135,13 +135,27 @@ fn compose(first: Affine, second: Affine) -> Affine {
 
 /// Which of the two coordinate transforms of the shaders a parameter set feeds.
 #[derive(Clone, Copy)]
-enum Pivot {
+pub(super) enum Pivot {
     /// Scale about the origin, rotate about the centre (`TexCoordXform`).
     Primary,
     /// Scale and rotate about the centre (`SecondaryTexCoordXform`). The v
     /// row of the game's generic shaders adds the turned centre x where a true
     /// rotation about the centre would subtract it.
     Secondary,
+}
+
+/// A named VTEX coordinate parameter group (e.g. `Layer1NormalTexCoord`).
+pub(super) fn named_transform(params: &Params<'_>, group: &str, pivot: Pivot) -> Result<Affine> {
+    transform(
+        params,
+        &TransformNames {
+            rotation: &format!("g_fl{group}Rotation"),
+            scale: &format!("g_v{group}Scale"),
+            center: &format!("g_v{group}Center"),
+            offset: &format!("g_v{group}Offset"),
+        },
+        pivot,
+    )
 }
 
 /// The parameter names of one texture coordinate transform.
@@ -248,16 +262,7 @@ fn height(params: &Params<'_>) -> Result<Option<(Blend<String>, Vec<ColorAdjust>
             Ok(params.float(&format!("{name}{k}"))?.unwrap_or(default))
         };
         let uv_set = uv_set(params.integer_or(&format!("g_nUVSet{k}"), 1)?);
-        let uv = layer_transform(
-            params,
-            uv_set,
-            &TransformNames {
-                rotation: &format!("g_flTexCoordRotation{k}"),
-                scale: &format!("g_vTexCoordScale{k}"),
-                center: &format!("g_vTexCoordCenter{k}"),
-                offset: &format!("g_vTexCoordOffset{k}"),
-            },
-        )?;
+        let uv = environment_transform(params, k, uv_set)?;
         adjust.push(ColorAdjust {
             contrast: number("g_fTextureColorContrast", 1.0)?,
             saturation: number("g_fTextureColorSaturation", 1.0)?,
@@ -342,6 +347,19 @@ fn uv_set(value: i64) -> u8 {
 }
 
 /// The transform of a height layer's set. A projected layer only scales.
+pub(super) fn environment_transform(params: &Params<'_>, k: usize, uv_set: u8) -> Result<Affine> {
+    layer_transform(
+        params,
+        uv_set,
+        &TransformNames {
+            rotation: &format!("g_flTexCoordRotation{k}"),
+            scale: &format!("g_vTexCoordScale{k}"),
+            center: &format!("g_vTexCoordCenter{k}"),
+            offset: &format!("g_vTexCoordOffset{k}"),
+        },
+    )
+}
+
 fn layer_transform(params: &Params<'_>, set: u8, names: &TransformNames<'_>) -> Result<Affine> {
     if set == 0 {
         let [u, v] = params.pair(names.scale, 1.0)?;

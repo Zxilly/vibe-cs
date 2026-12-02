@@ -11,7 +11,7 @@ use rayon::prelude::*;
 use super::{
     Blend, Channel, MapSceneReport, TextureSource,
     encode::Textures,
-    shading::{Affine, Slot},
+    shading::{Affine, Slot, SurfaceLayer},
 };
 use crate::{
     MapRender, MapRenderBatch, Result, SkipReason, SkippedMaterial, SourceAssetError,
@@ -130,7 +130,7 @@ fn read_all<T: Sync, R: Send>(
 }
 
 /// A further texture as it was read.
-enum LayerRead {
+pub(super) enum LayerRead {
     Colour(VtexMipChain),
     Mask(Vec<VtexMip>),
 }
@@ -213,13 +213,10 @@ pub(super) fn gather(
     let mut unread = BTreeSet::new();
     for ((name, _), read) in read_all(&further, |(name, slot)| {
         let edge = edges[name];
-        match source.color(name, edge, false) {
-            Err(SourceAssetError::UnsupportedCompiledTextureFormat(_))
-                if *slot == Slot::ColourOrMask =>
-            {
-                source.mask(name, edge).map(LayerRead::Mask)
-            }
-            read => read.map(LayerRead::Colour),
+        if *slot == Slot::ColourOrMask {
+            source.colour_or_mask(name, edge)
+        } else {
+            source.color(name, edge, false).map(LayerRead::Colour)
         }
     })? {
         match read {
@@ -241,6 +238,43 @@ pub(super) fn gather(
         drop_unread(batch, &unread);
     }
     report.unread_layer_textures = unread.into_iter().collect();
+
+    // The base colour alpha or a height channel often supplies AO. Those
+    // mips are already present. Read only the remaining linear maps once.
+    let mut surface_maps = BTreeMap::<String, bool>::new();
+    for batch in worlds.iter().flat_map(|(batches, _)| batches.iter()) {
+        for layer in &batch.surface.surface_layers {
+            for (name, normal) in layer
+                .normal_roughness
+                .iter()
+                .map(|n| (n, true))
+                .chain(layer.occlusion.iter().map(|n| (n, false)))
+            {
+                if !textures.colors.contains_key(name) && !textures.masks.contains_key(name) {
+                    *surface_maps.entry(name.clone()).or_default() |= normal;
+                }
+            }
+        }
+    }
+    let surface_maps = surface_maps.into_iter().collect::<Vec<_>>();
+    for ((name, _), read) in read_all(&surface_maps, |(name, normal)| {
+        let edge = edges.get(name).copied().unwrap_or(DATA_EDGE);
+        if *normal {
+            source.normal_roughness(name, edge).map(LayerRead::Colour)
+        } else {
+            source.colour_or_mask(name, edge)
+        }
+    })? {
+        match read {
+            Ok(LayerRead::Colour(chain)) => {
+                textures.colors.insert(name.clone(), chain);
+            }
+            Ok(LayerRead::Mask(mips)) => {
+                textures.masks.insert(name.clone(), mips);
+            }
+            Err(_) => report.unread_layer_textures.push(name.clone()),
+        }
+    }
 
     let tint_masks = worlds
         .iter()
@@ -302,6 +336,7 @@ fn flatten(batch: &mut MapRenderBatch) {
         surface.uv_scale = [u, v];
         surface.uv_offset = [tu, tv];
     };
+    surface.surface_layers.truncate(1);
     match surface.blend.take().map(|blend| *blend) {
         Some(Blend::Mask {
             layer1_uv, tint1, ..
@@ -316,6 +351,10 @@ fn flatten(batch: &mut MapRenderBatch) {
                 own(surface, first.params.uv);
                 if first.params.uv_set == 2 && !batch.uvs2.is_empty() {
                     batch.uvs = std::mem::take(&mut batch.uvs2);
+                    if let Some(layer) = surface.surface_layers.first_mut() {
+                        layer.normal_uv_set = 1;
+                        layer.occlusion_uv_set = 1;
+                    }
                 }
             }
         }
@@ -323,7 +362,14 @@ fn flatten(batch: &mut MapRenderBatch) {
         Some(Blend::Decal { .. }) | None => {}
     }
     surface.color_adjust.clear();
-    batch.uvs2.clear();
+    if !surface
+        .surface_layers
+        .iter()
+        .flat_map(SurfaceLayer::coordinates)
+        .any(|(set, _)| set == 2)
+    {
+        batch.uvs2.clear();
+    }
     batch.paint.clear();
     batch.colors.clear();
 }

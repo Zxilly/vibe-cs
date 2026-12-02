@@ -390,6 +390,7 @@ fn surface() -> SurfaceMaterial {
         two_sided: false,
         overlay: false,
         second_uv_set: false,
+        surface_layers: Vec::new(),
         uv_scale: [1.0; 2],
         uv_offset: [0.0; 2],
         unlit: false,

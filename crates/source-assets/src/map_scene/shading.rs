@@ -11,6 +11,41 @@ pub(crate) type Affine = [f32; 6];
 /// Three rows of four: `out.r = m0*r + m1*g + m2*b + m3`, and so on.
 pub(crate) type ColorMatrix = [f32; 12];
 
+/// Linear shading inputs, ordered with the authored blend. Normal RG is a
+/// hemi-octahedral tangent normal; B is the roughness of the same sample.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct SurfaceLayer<T> {
+    pub(crate) normal_roughness: Option<T>,
+    pub(crate) normal_uv: Affine,
+    pub(crate) normal_uv_set: u8,
+    pub(crate) occlusion: Option<T>,
+    pub(crate) occlusion_channel: OcclusionChannel,
+    pub(crate) occlusion_uv: Affine,
+    pub(crate) occlusion_uv_set: u8,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum OcclusionChannel {
+    R,
+    B,
+    A,
+}
+
+impl<T> SurfaceLayer<T> {
+    pub(crate) fn coordinates(&self) -> impl Iterator<Item = (u8, Affine)> {
+        self.normal_roughness
+            .iter()
+            .map(|_| (self.normal_uv_set, self.normal_uv))
+            .chain(
+                self.occlusion
+                    .iter()
+                    .map(|_| (self.occlusion_uv_set, self.occlusion_uv)),
+            )
+    }
+}
+
 /// What a texture of a blend or water material may be.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Slot {

@@ -12,6 +12,9 @@ it('serves a decodable synthetic map that exercises every material path', () => 
   expect(map.batches.some((batch) => batch.overlay)).toBe(true);
   // The floor is first and lies exactly at z = 0, where the mock players stand.
   const floor = map.batches[0]!;
+  const [relief] = map.materials[floor.material]!.surfaceLayers;
+  expect(map.textures[relief!.normalRoughness!]!.encoding).toBe('rgba8');
+  expect(map.textures[relief!.occlusion!]!.encoding).toBe('r8');
   for (let vertex = 0; vertex < floor.positions.length; vertex += 3) {
     expect(map.origin[2] + floor.positions[vertex + 2]! * map.step[2]).toBe(0);
     expect(Math.abs(map.origin[0] + floor.positions[vertex]! * map.step[0])).toBe(2048);

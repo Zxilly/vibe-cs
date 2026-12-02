@@ -38,12 +38,13 @@ pub(crate) use format::{Encoding, SkyCamera};
 pub(crate) use shading::{
     ACTOR_GRID_MAX_CELLS, ACTOR_GRID_MAX_EDGE, ActorLighting, Affine, Animation, Blend, BlendMask,
     Border, Channel, ColorMatrix, ColorOverlay, Facing, HeightLayer, LayerParams, Lighting,
-    Lightmap, MaskParams, OverlayParams, Softness, Tonemap, Water, WaterParams,
+    Lightmap, MaskParams, OcclusionChannel, OverlayParams, Softness, SurfaceLayer, Tonemap, Water,
+    WaterParams,
 };
 
 /// Part of the cache key of an artifact. Raise it whenever the same packages
 /// would now give different bytes.
-pub const MAP_SCENE_REVISION: u32 = 7;
+pub const MAP_SCENE_REVISION: u32 = 8;
 /// No artifact is larger; the cache and every consumer use this bound.
 pub const MAP_SCENE_MAX_BYTES: usize = 384 * 1024 * 1024;
 // Competitive maps lose at most a few hundred triangles to unusable materials.
@@ -179,6 +180,17 @@ trait TextureSource: Sync {
     /// `atlas` admits a texture that carries a sprite sheet.
     fn color(&self, name: &str, max_edge: u32, atlas: bool) -> Result<VtexMipChain>;
     fn mask(&self, name: &str, max_edge: u32) -> Result<Vec<VtexMip>>;
+    fn normal_roughness(&self, name: &str, max_edge: u32) -> Result<VtexMipChain> {
+        self.color(name, max_edge, false)
+    }
+    fn colour_or_mask(&self, name: &str, max_edge: u32) -> Result<gather::LayerRead> {
+        match self.color(name, max_edge, false) {
+            Err(SourceAssetError::UnsupportedCompiledTextureFormat(_)) => {
+                self.mask(name, max_edge).map(gather::LayerRead::Mask)
+            }
+            result => result.map(gather::LayerRead::Colour),
+        }
+    }
 }
 
 struct PackageTextures<'a>(&'a [&'a VpkArchive]);
@@ -191,6 +203,20 @@ impl TextureSource for PackageTextures<'_> {
         } else {
             decode_vtex_mip_chain(&bytes, max_edge)
         }
+    }
+
+    fn colour_or_mask(&self, name: &str, max_edge: u32) -> Result<gather::LayerRead> {
+        let bytes = read_compiled_resource(self.0, name)?;
+        match crate::vtex::decode_vtex_linear_chain(&bytes, max_edge) {
+            Err(SourceAssetError::UnsupportedCompiledTextureFormat(_)) => {
+                decode_vtex_mask_chain(&bytes, max_edge).map(gather::LayerRead::Mask)
+            }
+            result => result.map(gather::LayerRead::Colour),
+        }
+    }
+
+    fn normal_roughness(&self, name: &str, max_edge: u32) -> Result<VtexMipChain> {
+        crate::vtex::decode_vtex_normal_roughness(&read_compiled_resource(self.0, name)?, max_edge)
     }
 
     fn mask(&self, name: &str, max_edge: u32) -> Result<Vec<VtexMip>> {

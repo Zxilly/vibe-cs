@@ -3472,7 +3472,7 @@ msgstr "地图与最近比赛"
 msgid "地图底图不可用，当前仅显示选手之间的相对位置。"
 msgstr "地图底图不可用，当前仅显示选手之间的相对位置。"
 
-#: src/data/mapSceneBinary.ts:555
+#: src/data/mapSceneBinary.ts:589
 msgid "地图文件无效，请重新生成。"
 msgstr "地图文件无效，请重新生成。"
 

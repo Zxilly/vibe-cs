@@ -1,5 +1,5 @@
 /**
- * Synthetic VMSC v4 for browser development, never production data. Everything
+ * Synthetic VMSC v5 for browser development, never production data. Everything
  * is drawn in code: a flat floor at z = 0 for the mock replay players, a wall
  * and three boxes, a cutout fence, floor overlays in every blend mode, one
  * surface per layer-blend kind, a pool, an atlas animation, a scrolling panel,
@@ -112,6 +112,11 @@ const ground = paint(128, (u, v) => {
   const grain = ((Math.floor(u * 16) * 7 + Math.floor(v * 16) * 13) % 5) * 5;
   return [178 + grain, 160 + grain, 124 + grain, 255];
 });
+/* Shallow tile relief. Smooth faces and rough grout use the same normal/roughness map. */
+const tileRelief = paint(64, (u, v) => [
+  128 + Math.round(12 * wave(u)), 128 + Math.round(12 * wave(v)), edge(u, v, 0.08) ? 225 : 110, 255,
+]);
+const tileOcclusion = maskOf(paint(64, (u, v) => [edge(u, v, 0.08) ? 150 : 255, 0, 0, 255]));
 const crate = paint(64, (u, v) => edge(u, v, 0.1) || Math.abs(u - v) < 0.06
   ? [98, 68, 40, 255]
   : Math.floor(v * 4) % 2 === 0 ? [164, 120, 70, 255] : [146, 104, 60, 255]);
@@ -162,14 +167,14 @@ const sunShadow = blocks('bc4', 64, (u, v) => {
 });
 
 const TEXTURES = [ground, blockBricks(), crate, panel, panelMask, fence, siteMarker, smudge, wear, glow,
-  moss, heights, variation, blendNoise, waves, debris, flame, stencil, stripes, irradiance, sunShadow];
+  moss, heights, variation, blendNoise, waves, debris, flame, stencil, stripes, irradiance, sunShadow, tileRelief, tileOcclusion];
 
 /* ── materials ────────────────────────────────────────────────────────── */
 
 const material = (texture: number | null, alpha: MapAlphaMode = 'opaque', extra: object = {}) => ({
   texture, tintMask: null, alpha, alphaCutoff: alpha === 'cutout' ? 0.5 : 0, opacity: 1, twoSided: false,
   uvScale: [1, 1], uvOffset: [0, 0], unlit: alpha === 'additive' || alpha === 'multiply' || alpha === 'mod2x',
-  scroll: [0, 0], animation: null, blend: null, water: null, ...extra,
+  scroll: [0, 0], animation: null, blend: null, water: null, surfaceLayers: [], ...extra,
 });
 
 const IDENTITY: MapAffine = [1, 0, 0, 0, 1, 0];
@@ -180,7 +185,10 @@ const layer = (texture: number, uvSet: 0 | 1 | 2, vertexColorMode: 0 | 1 | 2 = 0
 });
 
 const MATERIALS = [
-  material(0),
+  material(0, 'opaque', { surfaceLayers: [{
+    normalRoughness: 21, normalUv: IDENTITY, normalUvSet: 1,
+    occlusion: 22, occlusionChannel: 'r', occlusionUv: IDENTITY, occlusionUvSet: 1,
+  }] }),
   material(1),
   material(2),
   material(3, 'opaque', { tintMask: 4 }),
@@ -400,7 +408,7 @@ export function mockMapScene(): ArrayBuffer {
   let offset = 16 + manifest.length;
   for (const part of parts) { output.set(part, offset); offset += part.length; }
   const header = new DataView(output.buffer);
-  header.setUint32(4, 4, true);
+  header.setUint32(4, 5, true);
   header.setUint32(8, manifest.length, true);
   header.setUint32(12, crc32(output.subarray(16)), true);
   return output.buffer;

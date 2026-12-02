@@ -5,7 +5,7 @@ use std::{borrow::Cow, collections::BTreeMap};
 
 use crate::{
     Result, SourceAssetError, SurfaceMaterial,
-    map_scene::shading::{Affine, Blend},
+    map_scene::shading::{Affine, Blend, SurfaceLayer},
 };
 
 // Coordinates are quantised over the range a batch spans, so range costs
@@ -35,7 +35,7 @@ fn linear([a, b, _, c, d, _]: Affine) -> Matrix {
 pub(super) fn sampled(surface: &SurfaceMaterial) -> [Vec<Matrix>; 2] {
     let [u, v] = surface.uv_scale;
     let own = [[u, 0.0], [0.0, v]];
-    match surface.blend.as_deref() {
+    let mut sets = match surface.blend.as_deref() {
         None => [vec![own], Vec::new()],
         Some(Blend::Decal { .. }) => [vec![own], vec![[[1.0, 0.0], [0.0, 1.0]]]],
         Some(Blend::Mask {
@@ -66,7 +66,21 @@ pub(super) fn sampled(surface: &SurfaceMaterial) -> [Vec<Matrix>; 2] {
                 .map(|(_, uv)| linear(uv))
                 .collect()
         }),
+    };
+    for (set, uv) in surface
+        .surface_layers
+        .iter()
+        .flat_map(SurfaceLayer::coordinates)
+    {
+        if set > 0 {
+            let sampled = &mut sets[usize::from(set - 1)];
+            let transform = linear(uv);
+            if !sampled.contains(&transform) {
+                sampled.push(transform);
+            }
+        }
     }
+    sets
 }
 
 /// What the chunks of one batch are cut from.

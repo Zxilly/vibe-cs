@@ -144,6 +144,7 @@ fn surface() -> SurfaceMaterial {
         two_sided: false,
         overlay: false,
         second_uv_set: false,
+        surface_layers: Vec::new(),
         uv_scale: [1.0; 2],
         uv_offset: [0.0; 2],
         unlit: false,
@@ -536,6 +537,15 @@ fn golden_scene() -> SceneInput {
                 texture: "fixture/overlay.vtex".to_owned(),
                 multiply: true,
             })),
+            surface_layers: vec![SurfaceLayer {
+                normal_roughness: Some("fixture/panel_normal.vtex".to_owned()),
+                normal_uv: [2.0, 0.0, 0.125, 0.0, 1.0, 0.0],
+                normal_uv_set: 1,
+                occlusion: Some("fixture/grate_mask.vtex".to_owned()),
+                occlusion_channel: OcclusionChannel::R,
+                occlusion_uv: IDENTITY,
+                occlusion_uv_set: 2,
+            }],
             ..textured("fixture/ground.vtex")
         },
         0.0,
@@ -681,6 +691,20 @@ fn golden_textures() -> encode::Textures {
             },
         );
     }
+    colors.insert(
+        "fixture/panel_normal.vtex".to_owned(),
+        VtexMipChain {
+            encoding: VtexEncoding::Rgba8,
+            mips: vec![mip(
+                4,
+                4,
+                (0..16)
+                    .flat_map(|i| [96 + (i % 4) * 20, 128, 24 + i * 12, 255])
+                    .collect(),
+            )],
+            reflectivity: [0.0; 3],
+        },
+    );
     let mut masks = fixture
         .masks
         .into_iter()
@@ -716,11 +740,11 @@ fn reproduces_the_golden_fixture() {
         .map(|texture| (texture.encoding, texture.mips.len()))
         .collect::<Vec<_>>();
     assert_eq!(encodings[..2], [(Encoding::Rgba8, 2), (Encoding::R8, 2)]);
-    // Ground, height, rock, overlay, blend mask, waves, debris, flame, then
+    // Ground, height, rock, overlay, blend mask, panel normal/roughness, waves, debris, flame, then
     // the two lightmap textures.
-    assert_eq!(encodings.len(), 12);
+    assert_eq!(encodings.len(), 13);
     assert_eq!(encodings[6], (Encoding::R8, 1));
-    assert_eq!(encodings[10..], [(Encoding::Bc6h, 1), (Encoding::Bc4, 1)]);
+    assert_eq!(encodings[11..], [(Encoding::Bc6h, 1), (Encoding::Bc4, 1)]);
     let [grate, plain, .., flame] = manifest.materials.as_slice() else {
         panic!("materials: {:?}", manifest.materials);
     };
@@ -786,7 +810,7 @@ fn reproduces_the_golden_fixture() {
         [0, 0, 52_428, 0, 52_428, 52_428, 0, 52_428]
     );
     let lightmap = manifest.lighting.lightmap.as_ref().expect("lightmap");
-    assert_eq!((lightmap.irradiance, lightmap.shadow), (10, 11));
+    assert_eq!((lightmap.irradiance, lightmap.shadow), (11, 12));
 
     // The sky has a grid of its own and shares the materials.
     let sky = manifest.sky.as_ref().expect("sky");
@@ -1450,23 +1474,23 @@ fn rejects_damaged_artifacts() {
         |m| m.batches[3].colors = Some(1 << 30),
         // Lighting.
         |m| lightmap(m).irradiance = 0,
-        |m| lightmap(m).shadow = 10,
+        |m| lightmap(m).shadow = 11,
         |m| lightmap(m).shadow = 99,
         |m| {
-            let level = &m.textures[10].mips[0];
+            let level = &m.textures[11].mips[0];
             let again = Mip {
                 width: level.width,
                 height: level.height,
                 offset: level.offset,
                 length: level.length,
             };
-            m.textures[10].mips.push(again);
+            m.textures[11].mips.push(again);
         },
-        |m| m.materials[0].texture = Some(10),
+        |m| m.materials[0].texture = Some(11),
         // A BC7 shadow would pass as a colour, but it does not wrap like one.
         |m| {
-            m.textures[11].encoding = Encoding::Bc7;
-            m.materials[0].texture = Some(11);
+            m.textures[12].encoding = Encoding::Bc7;
+            m.materials[0].texture = Some(12);
         },
         |m| m.lighting.lightmap = None,
         // An unlit material takes no light.
@@ -1477,6 +1501,16 @@ fn rejects_damaged_artifacts() {
         |m| m.batches[1].lightmap_uvs = Some(1 << 30),
         |m| m.batches[0].light = Some(1 << 30),
         |m| m.batches[7].light = m.batches[0].light,
+        // Per-layer normals cannot alias single-channel AO or a lightmap.
+        |m| m.materials[4].surface_layers[0].normal_roughness = Some(1),
+        |m| m.materials[4].surface_layers[0].normal_roughness = Some(11),
+        |m| m.materials[4].surface_layers[0].normal_uv_set = 3,
+        |m| m.materials[4].surface_layers[0].occlusion_channel = OcclusionChannel::A,
+        |m| {
+            let layer = &mut m.materials[4].surface_layers[0];
+            layer.occlusion = None;
+            layer.normal_roughness = None;
+        },
         // Blends.
         |m| layers(m)[1].texture = 99,
         |m| layers(m)[0].height = 1,
@@ -1495,7 +1529,7 @@ fn rejects_damaged_artifacts() {
                 mask: Some(mask), ..
             }) = &mut m.materials[3].blend
             {
-                mask.texture = 10;
+                mask.texture = 11;
             }
         },
         |m| {

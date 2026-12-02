@@ -137,26 +137,60 @@ impl VtexMipChain {
 /// rectangle is 1x1, because texture coordinates span the stored texture.
 /// Sprite sheets are refused: drawn whole they would show every frame at once.
 pub fn decode_vtex_mip_chain(bytes: &[u8], max_edge: u32) -> Result<VtexMipChain> {
-    colour_chain(bytes, max_edge, Sheets::Refused)
+    material_chain(bytes, max_edge, TextureUse::Colour)
 }
 
 /// [`decode_vtex_mip_chain`] for the atlas of a material that steps through it
 /// on its own grid, which may carry a sprite sheet. The sheet is not read.
 pub(crate) fn decode_vtex_atlas_chain(bytes: &[u8], max_edge: u32) -> Result<VtexMipChain> {
-    colour_chain(bytes, max_edge, Sheets::Whole)
+    material_chain(bytes, max_edge, TextureUse::Atlas)
 }
 
-/// Whether a texture with a sprite sheet may be read.
+/// Keep the authored RG hemi-octahedral normal and its linear B roughness, so
+/// the GPU filters the encoded channels before decoding the tangent normal.
+pub(crate) fn decode_vtex_normal_roughness(bytes: &[u8], max_edge: u32) -> Result<VtexMipChain> {
+    material_chain(bytes, max_edge, TextureUse::NormalRoughness)
+}
+
+/// A mask or packed set of linear material channels. Unlike base colour,
+/// authored mips too large for the preview can be box-filtered in byte space.
+pub(crate) fn decode_vtex_linear_chain(bytes: &[u8], max_edge: u32) -> Result<VtexMipChain> {
+    material_chain(bytes, max_edge, TextureUse::LinearData)
+}
+
+/// The sampler semantics determine which compiler conversions are meaningful.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Sheets {
-    Refused,
-    Whole,
+enum TextureUse {
+    Colour,
+    Atlas,
+    NormalRoughness,
+    LinearData,
 }
 
-fn colour_chain(bytes: &[u8], max_edge: u32, sheets: Sheets) -> Result<VtexMipChain> {
-    let (texture, base) = open_material_texture(bytes, max_edge, sheets, |format| {
+fn material_chain(bytes: &[u8], max_edge: u32, usage: TextureUse) -> Result<VtexMipChain> {
+    let (texture, base) = open_material_texture(bytes, max_edge, usage, |format| {
         matches!(format, 1..=4 | 20 | 22 | 28)
+            || (format == 21 && usage == TextureUse::NormalRoughness)
     })?;
+
+    let (width, height) = level_size(&texture, base);
+    if width.max(height) > max_edge {
+        let stored = read_mip(bytes, &texture, base)?;
+        let data =
+            decode_material_pixels(texture.format, width as usize, height as usize, &stored)?;
+        return Ok(VtexMipChain {
+            encoding: VtexEncoding::Rgba8,
+            mips: filtered_levels::<4>(
+                &VtexMip {
+                    width,
+                    height,
+                    data,
+                },
+                max_edge,
+            ),
+            reflectivity: texture.reflectivity,
+        });
+    }
 
     // WebGL takes a compressed level only when each edge is a whole number of
     // blocks, or below a block for a level other than the first.
@@ -199,25 +233,79 @@ fn colour_chain(bytes: &[u8], max_edge: u32, sheets: Sheets) -> Result<VtexMipCh
 /// The values are linear.
 pub fn decode_vtex_mask_chain(bytes: &[u8], max_edge: u32) -> Result<Vec<VtexMip>> {
     let (texture, base) =
-        open_material_texture(bytes, max_edge, Sheets::Refused, |format| format == 27)?;
-    (base..texture.mip_levels)
-        .map(|level| {
-            let (width, height) = level_size(&texture, level);
-            let stored = read_mip(bytes, &texture, level)?;
-            let mut texels = vec![0_u32; width as usize * height as usize];
-            texture2ddecoder::decode_bc4(&stored, width as usize, height as usize, &mut texels)
-                .map_err(|message| SourceAssetError::TextureDecompression(message.to_owned()))?;
-            Ok(VtexMip {
-                width,
-                height,
-                // The decoder writes BGRA words and puts the value in red.
-                data: texels
-                    .into_iter()
-                    .map(|pixel| pixel.to_le_bytes()[2])
-                    .collect(),
-            })
+        open_material_texture(bytes, max_edge, TextureUse::LinearData, |format| {
+            format == 27
+        })?;
+    let read = |level| {
+        let (width, height) = level_size(&texture, level);
+        let stored = read_mip(bytes, &texture, level)?;
+        let mut texels = vec![0_u32; width as usize * height as usize];
+        texture2ddecoder::decode_bc4(&stored, width as usize, height as usize, &mut texels)
+            .map_err(|message| SourceAssetError::TextureDecompression(message.to_owned()))?;
+        Ok(VtexMip {
+            width,
+            height,
+            // The decoder writes BGRA words and puts the value in red.
+            data: texels
+                .into_iter()
+                .map(|pixel| pixel.to_le_bytes()[2])
+                .collect(),
         })
-        .collect()
+    };
+    let (width, height) = level_size(&texture, base);
+    if width.max(height) > max_edge {
+        return Ok(filtered_levels::<1>(&read(base)?, max_edge));
+    }
+    (base..texture.mip_levels).map(read).collect()
+}
+
+/// Some CS2 maps ship only a large mip of a linear texture. Build the
+/// preview chain from the smallest authored mip, averaging encoded channels
+/// just as sampling the linear normal/roughness and mask textures does.
+fn filtered_levels<const CHANNELS: usize>(source: &VtexMip, max_edge: u32) -> Vec<VtexMip> {
+    let mut width = source.width;
+    let mut height = source.height;
+    while width.max(height) > max_edge {
+        width = (width / 2).max(1);
+        height = (height / 2).max(1);
+    }
+    let mut levels = vec![box_filter::<CHANNELS>(source, width, height)];
+    while width > 1 || height > 1 {
+        width = (width / 2).max(1);
+        height = (height / 2).max(1);
+        let previous = &levels[levels.len() - 1];
+        levels.push(box_filter::<CHANNELS>(previous, width, height));
+    }
+    levels
+}
+
+fn box_filter<const CHANNELS: usize>(source: &VtexMip, width: u32, height: u32) -> VtexMip {
+    let mut data = Vec::with_capacity(width as usize * height as usize * CHANNELS);
+    for y in 0..height {
+        let top = y * source.height / height;
+        let bottom = (y + 1) * source.height / height;
+        for x in 0..width {
+            let left = x * source.width / width;
+            let right = (x + 1) * source.width / width;
+            let count = (right - left) * (bottom - top);
+            let mut sums = [0u32; CHANNELS];
+            for row in top..bottom {
+                let start = ((row * source.width + left) as usize) * CHANNELS;
+                let end = ((row * source.width + right) as usize) * CHANNELS;
+                for pixel in source.data[start..end].as_chunks::<CHANNELS>().0 {
+                    for (sum, &value) in sums.iter_mut().zip(pixel) {
+                        *sum += u32::from(value);
+                    }
+                }
+            }
+            data.extend(sums.map(|sum| u8::try_from((sum + count / 2) / count).unwrap()));
+        }
+    }
+    VtexMip {
+        width,
+        height,
+        data,
+    }
 }
 
 /// Block formats of the textures the world's light baker writes.
@@ -479,12 +567,12 @@ fn read_flat_level(
     })
 }
 
-/// The checked header of a material texture, and the first level within
-/// `max_edge`.
+/// The checked header and the first level within the budget, or the smallest
+/// authored mip for linear formats that we can filter accurately.
 fn open_material_texture(
     bytes: &[u8],
     max_edge: u32,
-    sheets: Sheets,
+    usage: TextureUse,
     readable: impl Fn(u8) -> bool,
 ) -> Result<(TextureMetadata, u8)> {
     let limits = VtexDecodeLimits::default();
@@ -501,7 +589,7 @@ fn open_material_texture(
             texture.format,
         ));
     }
-    validate_material_texture(bytes, &texture, sheets)?;
+    validate_material_texture(bytes, &texture, usage)?;
 
     let edge = |level: u8| {
         let (width, height) = level_size(&texture, level);
@@ -509,6 +597,10 @@ fn open_material_texture(
     };
     let base = (0..texture.mip_levels)
         .find(|level| edge(*level) <= max_edge)
+        .or_else(|| {
+            (max_edge > 0 && matches!(usage, TextureUse::NormalRoughness | TextureUse::LinearData))
+                .then_some(texture.mip_levels - 1)
+        })
         .ok_or_else(|| SourceAssetError::LimitExceeded {
             kind: "smallest stored texture mip edge",
             actual: u64::from(edge(texture.mip_levels - 1)),
@@ -567,13 +659,13 @@ fn validate_payload_length(length: usize, texture: &TextureMetadata) -> Result<(
 fn validate_material_texture(
     bytes: &[u8],
     texture: &TextureMetadata,
-    sheets: Sheets,
+    usage: TextureUse,
 ) -> Result<()> {
     let unsupported = |message: String| Err(invalid_texture(texture.payload_offset, message));
     if texture.flags & FLAG_YCOCG_DXT5 != 0 {
         return unsupported("YCoCg encoded colour is not supported".to_owned());
     }
-    if texture.sprite_sheet && sheets == Sheets::Refused {
+    if texture.sprite_sheet && usage != TextureUse::Atlas {
         return unsupported("sprite sheet textures are not supported".to_owned());
     }
     // A display rectangle of 1x1 marks a constant or leaves the image whole;
@@ -586,7 +678,7 @@ fn validate_material_texture(
         ));
     }
     if let Some(block) = Resource::parse(bytes)?.unique(*b"RED2")?
-        && let Some(step) = colour_conversion(&decode_kv3(block.data)?)?
+        && let Some(step) = colour_conversion(&decode_kv3(block.data)?, usage)?
     {
         return unsupported(format!("compiler step {step:?} is not supported"));
     }
@@ -596,13 +688,15 @@ fn validate_material_texture(
 
 /// The compiler records encodings that a shader has to undo only in the edit
 /// information.
-fn colour_conversion(edit_info: &Kv3Value) -> Result<Option<&str>> {
+fn colour_conversion(edit_info: &Kv3Value, usage: TextureUse) -> Result<Option<&str>> {
     let Some(dependencies) = edit_info.get("m_SpecialDependencies") else {
         return Ok(None);
     };
     for dependency in dependencies.array()? {
         let step = dependency.field("m_String")?.string()?;
-        if step.contains("YCoCg") || step.contains("HemiOct") {
+        if step.contains("YCoCg")
+            || (step.contains("HemiOct") && usage != TextureUse::NormalRoughness)
+        {
             return Ok(Some(step));
         }
     }
@@ -1034,12 +1128,13 @@ fn decode_pixels(format: u8, width: usize, height: usize, bytes: &[u8]) -> Resul
             .iter()
             .flat_map(|pixel| [pixel[2], pixel[1], pixel[0], pixel[3]])
             .collect()),
-        1 | 2 | 20 => {
+        1 | 2 | 20 | 21 => {
             let mut decoded = vec![0_u32; pixels];
             let result = match format {
                 1 => texture2ddecoder::decode_bc1(bytes, width, height, &mut decoded),
                 2 => texture2ddecoder::decode_bc3(bytes, width, height, &mut decoded),
                 20 => texture2ddecoder::decode_bc7(bytes, width, height, &mut decoded),
+                21 => texture2ddecoder::decode_bc5(bytes, width, height, &mut decoded),
                 _ => unreachable!(),
             };
             result.map_err(|message| SourceAssetError::TextureDecompression(message.to_owned()))?;
@@ -1594,6 +1689,31 @@ mod tests {
     }
 
     #[test]
+    fn filters_oversized_linear_textures_with_no_authored_preview_mip() {
+        let mut blocks = [0u8; 16];
+        blocks[0] = 40;
+        blocks[8] = 160;
+        let mask = build_resource(&texture_header(8, 4, 27, 1, &[]), &blocks);
+        let levels = decode_vtex_mask_chain(&mask, 2).expect("BC4 without a small mip");
+        assert_eq!(
+            levels[0],
+            VtexMip {
+                width: 2,
+                height: 1,
+                data: vec![40, 160]
+            }
+        );
+        assert_eq!(levels[1].data, [100]);
+
+        let pixels: Vec<u8> = [[16, 128, 80, 255], [144, 96, 40, 255], [80, 64, 0, 255]].concat();
+        let normal = build_resource(&texture_header(3, 1, 4, 1, &[]), &pixels);
+        let chain = decode_vtex_normal_roughness(&normal, 1).expect("non-power-of-two normal");
+        assert_eq!(chain.encoding, VtexEncoding::Rgba8);
+        assert_eq!(chain.mips[0].data, [80, 96, 40, 255]);
+        assert!(decode_vtex_normal_roughness(&normal, 0).is_err());
+    }
+
+    #[test]
     fn keeps_stored_size_for_constant_display_rectangles_and_refuses_padding() {
         let block = [0_u8; 8];
         let constant = build_resource(
@@ -1653,9 +1773,35 @@ mod tests {
             )
         };
         let converted = edit_info("Texture Compiler Version Image YCoCg Conversion");
-        assert!(colour_conversion(&converted).expect("steps").is_some());
+        assert!(
+            colour_conversion(&converted, TextureUse::Colour)
+                .expect("steps")
+                .is_some()
+        );
+        let hemi = edit_info("Texture Compiler Version HemiOctIsoRoughness");
+        assert!(
+            colour_conversion(&hemi, TextureUse::Colour)
+                .expect("steps")
+                .is_some()
+        );
+        assert!(
+            colour_conversion(&hemi, TextureUse::NormalRoughness)
+                .expect("steps")
+                .is_none()
+        );
+        assert!(
+            colour_conversion(&converted, TextureUse::NormalRoughness)
+                .expect("steps")
+                .is_some()
+        );
+        let mapped = decode_vtex_normal_roughness(&normal, 512).expect("raw BC5 channels");
+        assert_eq!(mapped.encoding, VtexEncoding::Rgba8);
+        assert_eq!(mapped.mips[0].data.len(), 4 * 4 * 4);
         let plain = edit_info("Texture Compiler Version Mip Box");
-        assert_eq!(colour_conversion(&plain).expect("steps"), None);
+        assert_eq!(
+            colour_conversion(&plain, TextureUse::Colour).expect("steps"),
+            None
+        );
     }
 
     fn display_rect_extra(width: u16, height: u16) -> Vec<u8> {

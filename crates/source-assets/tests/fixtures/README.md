@@ -18,9 +18,9 @@ python scripts/generate-geometry-fixture.py
 
 ## `map_scene.vmsc`
 
-A synthetic map scene in the `VMSC` version 4 format the 3D preview loads, with
+A synthetic map scene in the `VMSC` version 5 format the 3D preview loads, with
 something of every section: a floor, a tinted cutout panel with a tint mask, a
-red overlay, one surface per layer-blend kind, water, an animated scrolling
+red overlay, a decal with a linear normal/roughness texture and a separate AO mask, one surface per layer-blend kind, water, an animated scrolling
 surface, baked lighting by lightmap and by vertex, a 3D skybox and a sky cube.
 A Rust test asserts that the encoder reproduces it byte for byte, and the web
 decoder test reads it.

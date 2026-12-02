@@ -8,7 +8,7 @@
 //!
 //! Modelled: the base colour, the further layers of the blend shaders and
 //! their decal textures, water, sprite atlas animation and constant scrolling.
-//! Not applied: detail textures, normal maps, wetness, the edge effects of
+//! Not applied: detail textures, wetness, the edge effects of
 //! environment layers, vertex colours outside environment blends, the colour
 //! correction of single-layer environment and foliage materials, texture
 //! coordinate rotation outside blends, address modes, self illumination, scroll
@@ -18,10 +18,11 @@
 
 use crate::{
     Kv3Value, Result, SourceAssetError, VpkArchive,
-    map_scene::{Animation, Blend, Water},
+    map_scene::{Animation, Blend, SurfaceLayer, Water},
 };
 
 mod blend;
+mod surface;
 mod water;
 
 pub(crate) use blend::ColorAdjust;
@@ -109,6 +110,7 @@ pub(crate) struct SurfaceMaterial {
     /// it. Sampled with the base coordinates; materials that move the mask to
     /// the second set are not told apart.
     pub(crate) tint_mask: Option<String>,
+    pub(crate) surface_layers: Vec<SurfaceLayer<String>>,
     pub(crate) alpha: AlphaMode,
     /// Multiplier of the texture alpha in the blending modes.
     pub(crate) opacity: f32,
@@ -141,7 +143,7 @@ pub(crate) struct SurfaceMaterial {
 
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum ResolvedMaterial {
-    Surface(SurfaceMaterial),
+    Surface(Box<SurfaceMaterial>),
     Skip(SkipReason),
 }
 
@@ -179,7 +181,9 @@ fn classify(data: &Kv3Value) -> Result<ResolvedMaterial> {
         return Ok(ResolvedMaterial::Skip(reason));
     }
     if shader == "csgo_water_fancy" {
-        return water_surface(shader, &params).map(ResolvedMaterial::Surface);
+        return water_surface(shader, &params)
+            .map(Box::new)
+            .map(ResolvedMaterial::Surface);
     }
 
     let animation = if params.flag("F_TEXTURE_ANIMATION")? {
@@ -234,7 +238,20 @@ fn classify(data: &Kv3Value) -> Result<ResolvedMaterial> {
         _ => tint_mask(shader, &params)?,
     };
 
-    Ok(ResolvedMaterial::Surface(SurfaceMaterial {
+    let unlit = matches!(
+        shader,
+        "csgo_unlitgeneric" | "csgo_effects" | "csgo_black_unlit"
+    ) || matches!(
+        alpha,
+        AlphaMode::Additive | AlphaMode::Multiply | AlphaMode::Mod2x
+    );
+    let surface_layers = if unlit {
+        Vec::new()
+    } else {
+        surface::layers(shader, &params, blend.as_ref(), uv_scale, uv_offset)?
+    };
+    Ok(ResolvedMaterial::Surface(Box::new(SurfaceMaterial {
+        surface_layers,
         tint: tint(shader, &params, layered)?,
         shader: shader.to_owned(),
         color_texture,
@@ -254,20 +271,14 @@ fn classify(data: &Kv3Value) -> Result<ResolvedMaterial> {
         uv_offset,
         // These shaders include no lighting; the other modes act on pixels that
         // are lit already.
-        unlit: matches!(
-            shader,
-            "csgo_unlitgeneric" | "csgo_effects" | "csgo_black_unlit"
-        ) || matches!(
-            alpha,
-            AlphaMode::Additive | AlphaMode::Multiply | AlphaMode::Mod2x
-        ),
+        unlit,
         scroll,
         animation,
         blend: blend.map(Box::new),
         color_adjust: color_adjust.unwrap_or_default(),
         water: None,
         lift: 0.0,
-    }))
+    })))
 }
 
 /// Water has no base colour: its shading computes the colour.
@@ -276,6 +287,7 @@ fn water_surface(shader: &str, params: &Params<'_>) -> Result<SurfaceMaterial> {
     Ok(SurfaceMaterial {
         shader: shader.to_owned(),
         color_texture: None,
+        surface_layers: Vec::new(),
         tint: [1.0; 3],
         model_tint_amount: 0.0,
         tint_mask: None,
@@ -642,7 +654,7 @@ mod tests {
 
         fn surface(self, shader: &str) -> SurfaceMaterial {
             match self.classify(shader).expect("classify") {
-                ResolvedMaterial::Surface(surface) => surface,
+                ResolvedMaterial::Surface(surface) => *surface,
                 ResolvedMaterial::Skip(reason) => panic!("skipped: {reason:?}"),
             }
         }
@@ -653,6 +665,54 @@ mod tests {
             ints: ints.to_vec(),
             textures: vec![("g_tColor", "materials/a.vtex")],
             ..Fixture::default()
+        }
+    }
+
+    #[test]
+    fn normal_roughness_and_material_ao_follow_the_shader_inputs() {
+        let coords = Fixture {
+            ints: vec![("F_TEXTURETRANSFORMS", 1)],
+            vectors: vec![
+                ("g_vLayer1TexCoordScale", [2.0, 3.0, 0.0, 0.0]),
+                ("g_vLayer1NormalTexCoordScale", [4.0, 5.0, 0.0, 0.0]),
+            ],
+            textures: vec![
+                ("g_tColor", "c"),
+                ("g_tLayer1NormalRoughness", "n"),
+                ("g_tLayer1AmbientOcclusion", "a"),
+            ],
+            ..Fixture::default()
+        }
+        .surface("csgo_lightmappedgeneric");
+        let [input] = coords.surface_layers.as_slice() else {
+            panic!("one surface layer")
+        };
+        assert_eq!(input.normal_roughness.as_deref(), Some("n"));
+        assert_eq!(input.occlusion.as_deref(), Some("a"));
+        assert_eq!(input.normal_uv, [8.0, 0.0, -3.5, 0.0, 15.0, -7.0]);
+        assert_eq!(input.occlusion_uv, [2.0, 0.0, -0.5, 0.0, 3.0, -1.0]);
+
+        for (alpha, expected, channel) in [
+            (0, "c", super::super::map_scene::OcclusionChannel::A),
+            (1, "h", super::super::map_scene::OcclusionChannel::B),
+        ] {
+            let env = Fixture {
+                ints: vec![("F_ALPHA_TEST", alpha)],
+                textures: vec![("g_tColor1", "c"), ("g_tHeight1", "h"), ("g_tNormal1", "n")],
+                ..Fixture::default()
+            }
+            .surface("csgo_environment");
+            assert_eq!(env.surface_layers[0].occlusion.as_deref(), Some(expected));
+            assert_eq!(env.surface_layers[0].occlusion_channel, channel);
+        }
+        for (forced, expected_set) in [(0, 1), (1, 2)] {
+            let prop = Fixture {
+                ints: vec![("F_FORCE_UV2", forced)],
+                textures: vec![("g_tColor", "c"), ("g_tAmbientOcclusion", "ao")],
+                ..Fixture::default()
+            }
+            .surface("csgo_vertexlitgeneric");
+            assert_eq!(prop.surface_layers[0].occlusion_uv_set, expected_set);
         }
     }
 
@@ -676,6 +736,7 @@ mod tests {
                 two_sided: false,
                 overlay: false,
                 second_uv_set: false,
+                surface_layers: Vec::new(),
                 uv_scale: [1.0; 2],
                 uv_offset: [0.0; 2],
                 unlit: false,

@@ -239,7 +239,7 @@ fn cover_map(root: &Path, name: &str) {
                         traits.add(name);
                     }
                 }
-                surfaces.insert(material.clone(), surface);
+                surfaces.insert(material.clone(), *surface);
             }
             Err(error) => {
                 outcomes.add("failed");

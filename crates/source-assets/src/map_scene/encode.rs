@@ -10,7 +10,7 @@ use super::{
         Mip, PositionGrid, Section as BatchSection, Sky, SkyCamera, Texture, Uvs, container,
     },
     rebase::{Rebased, rebase, sampled},
-    shading::{ActorLighting, Blend, Lighting, Lightmap, Slot},
+    shading::{ActorLighting, Blend, Lighting, Lightmap, OcclusionChannel, Slot, SurfaceLayer},
 };
 use crate::{
     AlphaMode, BatchLight, MapRenderBatch, Result, SourceAssetError, SurfaceMaterial, VtexMip,
@@ -454,7 +454,45 @@ impl Writer {
             AlphaMode::Multiply => (Alpha::Multiply, 0.0),
             AlphaMode::Mod2x => (Alpha::Mod2x, 0.0),
         };
+        let mut surface_layers = Vec::with_capacity(surface.surface_layers.len());
+        for layer in &surface.surface_layers {
+            let normal_roughness = layer
+                .normal_roughness
+                .as_deref()
+                .filter(|name| {
+                    self.source.colors.contains_key(*name) || self.color_indices.contains_key(*name)
+                })
+                .map(|name| self.color(name))
+                .transpose()?;
+            let occlusion = if let Some(name) = &layer.occlusion {
+                if self.source.colors.contains_key(name) || self.color_indices.contains_key(name) {
+                    Some(self.color(name)?)
+                } else if layer.occlusion_channel == OcclusionChannel::R {
+                    self.mask(name)?
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            surface_layers.push(SurfaceLayer {
+                normal_roughness,
+                occlusion,
+                normal_uv: layer.normal_uv,
+                normal_uv_set: layer.normal_uv_set,
+                occlusion_channel: layer.occlusion_channel,
+                occlusion_uv: layer.occlusion_uv,
+                occlusion_uv_set: layer.occlusion_uv_set,
+            });
+        }
+        if !surface_layers
+            .iter()
+            .any(|layer| layer.normal_roughness.is_some() || layer.occlusion.is_some())
+        {
+            surface_layers.clear();
+        }
         let material = Material {
+            surface_layers,
             texture,
             tint_mask,
             alpha,

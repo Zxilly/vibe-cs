@@ -132,6 +132,48 @@ fn check_material(material: &Material, textures: &[Texture], lightmaps: &[usize]
             }
         }
     }
+    if !material.surface_layers.is_empty() {
+        let count = match &material.blend {
+            Some(Blend::Height { layers, .. }) => layers.len(),
+            Some(Blend::Mask { .. }) => 2,
+            _ => 1,
+        };
+        if material.unlit
+            || material.water.is_some()
+            || material.surface_layers.len() != count
+            || !material
+                .surface_layers
+                .iter()
+                .any(|layer| layer.normal_roughness.is_some() || layer.occlusion.is_some())
+        {
+            return Err(invalid("surface material layers"));
+        }
+        for layer in &material.surface_layers {
+            if layer.normal_uv_set > 2
+                || layer.occlusion_uv_set > 2
+                || !layer
+                    .normal_uv
+                    .iter()
+                    .chain(&layer.occlusion_uv)
+                    .all(|x| x.is_finite())
+            {
+                return Err(invalid("surface material texture coordinates"));
+            }
+            if let Some(index) = layer.normal_roughness {
+                reference(index, Encoding::is_colour)?;
+            }
+            if let Some(index) = layer.occlusion {
+                reference(index, |encoding| {
+                    encoding.is_colour() || encoding == Encoding::R8
+                })?;
+                if textures[index].encoding == Encoding::R8
+                    && layer.occlusion_channel != super::OcclusionChannel::R
+                {
+                    return Err(invalid("single channel material occlusion"));
+                }
+            }
+        }
+    }
     if let Some(water) = &material.water {
         water.try_map(slot)?;
         if !(1..=4).contains(&water.params.iterations) || material.blend.is_some() {

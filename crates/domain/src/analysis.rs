@@ -801,9 +801,6 @@ pub struct ReplayInputState {
     pub secondary_fire: bool,
 }
 
-/// Linear start cell, consecutive cell count, and nonzero 8-bit smoke density.
-pub type ReplaySmokeRun = (u16, u16, u8);
-
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, TS)]
 #[serde(deny_unknown_fields)]
 #[ts(export)]
@@ -828,10 +825,10 @@ pub struct ReplayProjectile {
     /// World positions of the burning flames of an `inferno` effect at this
     /// frame's tick; empty for every other projectile.
     pub flames: Vec<[f64; 3]>,
-    /// Weighted runs (first cell index, length, density) in the reconstructed 32³ smoke grid.
+    /// Shared native simulation keyframes for this smoke lifetime.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
-    pub smoke_voxels: Option<Arc<[ReplaySmokeRun]>>,
+    pub smoke_field: Option<Arc<[crate::ReplaySmokeKeyframe]>>,
     /// Native RGB from the active smoke entity's `m_vSmokeColor`, in byte space.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -1161,7 +1158,7 @@ mod tests {
                     radius: None,
                     masks_vision: true,
                     flames: vec![[1.0, 2.0, 3.0]],
-                    smoke_voxels: None,
+                    smoke_field: None,
                     smoke_color: None,
                 }],
                 weapon_fires: Vec::new(),
@@ -1273,28 +1270,35 @@ mod tests {
     #[test]
     fn whole_replay_interns_equal_shapes_without_losing_empty_and_missing_smoke() {
         let mut replay = current_replay_artifact();
+        let field = |density: u8| {
+            vec![crate::ReplaySmokeKeyframe {
+                tick: 2,
+                server_tick: 13,
+                cells: vec![7, 0, 1, 0, density],
+            }]
+        };
         for (offset, shape) in [
             (1, Some(vec![])),
-            (2, Some(vec![(7, 9, 255)])),
-            (3, Some(vec![(7, 9, 255)])),
-            (4, Some(vec![(7, 9, 32)])),
+            (2, Some(field(255))),
+            (3, Some(field(255))),
+            (4, Some(field(32))),
         ] {
             let mut frame = replay.frames[0].clone();
             frame.tick += offset;
-            frame.projectiles[0].smoke_voxels = shape.map(Arc::from);
+            frame.projectiles[0].smoke_field = shape.map(Arc::from);
             frame.projectiles[0].smoke_color = Some([180, 129, 50]);
             replay.frames.push(frame);
         }
         let artifact = serde_json::to_value(&replay).unwrap();
         assert_eq!(
-            artifact["frames"]["smoke_shapes"],
-            json!([[], [[7, 9, 255]], [[7, 9, 32]]])
+            artifact["frames"]["smoke_fields"],
+            json!([[], field(255), field(32)])
         );
         let samples = artifact["frames"]["samples"].as_array().unwrap();
-        assert!(samples[0]["projectiles"][0].get("smoke_voxels").is_none());
+        assert!(samples[0]["projectiles"][0].get("smoke_field").is_none());
         assert!(samples[0]["projectiles"][0].get("smoke_color").is_none());
         for (sample, expected) in samples[1..].iter().zip([0, 1, 1, 2]) {
-            assert_eq!(sample["projectiles"][0]["smoke_voxels"], json!(expected));
+            assert_eq!(sample["projectiles"][0]["smoke_field"], json!(expected));
             assert_eq!(
                 sample["projectiles"][0]["smoke_color"],
                 json!([180, 129, 50])
@@ -1304,21 +1308,21 @@ mod tests {
         assert_eq!(decoded, replay);
         assert!(!Arc::ptr_eq(
             replay.frames[2].projectiles[0]
-                .smoke_voxels
+                .smoke_field
                 .as_ref()
                 .unwrap(),
             replay.frames[3].projectiles[0]
-                .smoke_voxels
+                .smoke_field
                 .as_ref()
                 .unwrap(),
         ));
         assert!(Arc::ptr_eq(
             decoded.frames[2].projectiles[0]
-                .smoke_voxels
+                .smoke_field
                 .as_ref()
                 .unwrap(),
             decoded.frames[3].projectiles[0]
-                .smoke_voxels
+                .smoke_field
                 .as_ref()
                 .unwrap(),
         ));
@@ -1328,31 +1332,36 @@ mod tests {
         );
         let individual_frame = serde_json::to_value(&replay.frames[2]).unwrap();
         assert_eq!(
-            individual_frame["projectiles"][0]["smoke_voxels"],
-            json!([[7, 9, 255]])
+            individual_frame["projectiles"][0]["smoke_field"],
+            json!(field(255))
         );
     }
 
     #[test]
     fn whole_replay_rejects_invalid_smoke_references_and_runs() {
         let mut replay = current_replay_artifact();
-        replay.frames[0].projectiles[0].smoke_voxels = Some(Arc::from([(7, 9, 255)]));
+        replay.frames[0].projectiles[0].smoke_field =
+            Some(Arc::from([crate::ReplaySmokeKeyframe {
+                tick: 2,
+                server_tick: 13,
+                cells: vec![7, 0, 1, 0, 255],
+            }]));
         let good = serde_json::to_value(&replay).unwrap();
         for invalid in [json!(1), json!(null), json!([[7, 9, 255]])] {
             let mut broken = good.clone();
-            broken["frames"]["samples"][0]["projectiles"][0]["smoke_voxels"] = invalid;
+            broken["frames"]["samples"][0]["projectiles"][0]["smoke_field"] = invalid;
             assert!(serde_json::from_value::<ReplayArtifact>(broken).is_err());
         }
         for invalid in [
-            json!([[7, 9]]),
-            json!([[7, 9, 0]]),
-            json!([[7, 9, 256]]),
-            json!([[7, 0, 255]]),
-            json!([[32767, 2, 32]]),
-            json!([[7, 9, 32], [15, 1, 255]]),
+            json!([{ "tick": 2, "server_tick": 13, "cells": [7, 0] }]),
+            json!([{ "tick": 2, "server_tick": 13, "cells": [7, 0, 1, 0, 0] }]),
+            json!([{ "tick": 2, "server_tick": 13, "cells": [7, 0, 0, 0] }]),
+            json!([{ "tick": 2, "server_tick": 13, "cells": [255, 127, 2, 0, 32, 32] }]),
+            json!([{ "tick": 2, "server_tick": 13, "cells": [7, 0, 1, 0, 32, 7, 0, 1, 0, 255] }]),
+            json!([{ "tick": 2, "server_tick": 13, "cells": [] }, { "tick": 2, "server_tick": 13, "cells": [] }]),
         ] {
             let mut broken = good.clone();
-            broken["frames"]["smoke_shapes"][0] = invalid;
+            broken["frames"]["smoke_fields"][0] = invalid;
             assert!(serde_json::from_value::<ReplayArtifact>(broken).is_err());
         }
         let mut wrong_effect = good;

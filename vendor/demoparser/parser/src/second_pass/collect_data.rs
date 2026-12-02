@@ -57,6 +57,9 @@ pub enum CoordinateAxis {
 
 impl<'a> SecondPassParser<'a> {
     pub fn collect_entities(&mut self) -> Result<(), DemoParserError> {
+        if self.parse_projectiles && self.parse_grenades {
+            self.collect_smoke_updates()?;
+        }
         // Tick filtering used to be switched off whenever velocity was requested
         // together with events, because `collect_velocity` read the two previous
         // rows back out of `output` and they had to be adjacent ticks. The two
@@ -281,6 +284,34 @@ impl<'a> SecondPassParser<'a> {
         None
     }
 
+    // The simulation advances independently of the requested player/projectile samples.
+    // Emit only the newly received bytes and retain their original Demo tick.
+    fn collect_smoke_updates(&mut self) -> Result<(), DemoParserError> {
+        for id in &self.projectiles {
+            let Some(Some(entity)) = self.entities.get(*id as usize) else { continue };
+            let (Some(Variant::I32(size)), Some(Variant::U32Vec(bytes)), Some(Variant::VecXYZ(origin)), Some(&serial)) = (
+                entity.props.get(&SMOKE_VOXEL_VALID_SIZE),
+                entity.props.get(&SMOKE_VOXEL_JOURNAL),
+                entity.props.get(&SMOKE_DETONATION_POS),
+                self.projectile_serials.get(id),
+            ) else { continue };
+            let Ok(size) = usize::try_from(*size) else { continue };
+            let origin_bits = origin.map(f32::to_bits);
+            let offset = self.smoke_journal_emitted.get(id)
+                .filter(|&&(previous, point, end)| previous == serial && point == origin_bits && end <= size)
+                .map_or(0, |&(_, _, end)| end);
+            if size == offset { continue; }
+            let Some(delta) = bytes.get(offset..size) else { continue };
+            self.collected_row_budget.claim()?;
+            self.smoke_updates.push(crate::parse_demo::SmokeJournalUpdate {
+                tick: self.tick, server_tick: self.net_tick, entity: *id, serial, origin: *origin, offset,
+                bytes: delta.iter().map(|&byte| byte as u8).collect(),
+            });
+            self.smoke_journal_emitted.insert(*id, (serial, origin_bits, size));
+        }
+        Ok(())
+    }
+
     pub fn collect_projectiles(&mut self) -> Result<(), DemoParserError> {
         for projectile_entid in &self.projectiles {
             let grenade_type = match self.find_grenade_type(projectile_entid) {
@@ -319,29 +350,12 @@ impl<'a> SecondPassParser<'a> {
                 .special_ids
                 .is_incendiary_grenade
                 .and_then(|id| self.get_prop_from_ent(&id, projectile_entid).ok());
-            let mut journal = None;
-            if let Some(Some(entity)) = self.entities.get(*projectile_entid as usize) {
-                if let (Some(Variant::I32(size)), Some(Variant::U32Vec(bytes)), Some(&serial)) = (
-                    entity.props.get(&SMOKE_VOXEL_VALID_SIZE),
-                    entity.props.get(&SMOKE_VOXEL_JOURNAL),
-                    self.projectile_serials.get(projectile_entid),
-                ) {
-                    let size = *size as usize;
-                    if size != 0 && self.smoke_journal_emitted.get(projectile_entid) != Some(&(serial, size)) {
-                        if let Some(valid) = bytes.get(..size) {
-                            journal = Some(Variant::U32Vec(valid.to_vec()));
-                            self.smoke_journal_emitted.insert(*projectile_entid, (serial, size));
-                        }
-                    }
-                }
-            }
             let smoke_color = match self.get_prop_from_ent(&SMOKE_EFFECT_TICK_BEGIN, projectile_entid) {
                 Ok(Variant::I32(tick)) if tick > 0 => self.get_prop_from_ent(&SMOKE_COLOR, projectile_entid).ok(),
                 _ => None,
             };
             let pairs = vec![
                 (GRENADE_INCENDIARY, incendiary),
-                (SMOKE_VOXEL_JOURNAL, journal),
                 (SMOKE_DETONATION_POS, self.get_prop_from_ent(&SMOKE_DETONATION_POS, projectile_entid).ok()),
                 (SMOKE_COLOR, smoke_color),
                 (GRENADE_TYPE_ID, Some(Variant::String(grenade_type))),

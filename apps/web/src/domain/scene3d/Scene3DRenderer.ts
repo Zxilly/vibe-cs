@@ -391,7 +391,7 @@ export class Scene3DRenderer {
     const projectiles = visible ? this.frame?.projectiles ?? [] : [];
     let blasts = NO_HE_DETONATIONS;
     let traces = NO_BULLET_TRACES;
-    const hasSmoke = projectiles.some((projectile) => projectile.smoke_voxels !== undefined);
+    const hasSmoke = projectiles.some((projectile) => projectile.smoke_field !== undefined);
     if (hasSmoke && state.heDetonations.length > 0) {
       const end = frameIndexAtTick(state.heDetonations, tick) + 1;
       const start = frameIndexAtTick(state.heDetonations, tick - SMOKE_BLAST_SECONDS * state.tickRate) + 1;

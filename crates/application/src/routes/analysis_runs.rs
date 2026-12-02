@@ -491,7 +491,7 @@ async fn get_analysis_run_round_replay(
         ));
     }
     let artifact = state.analysis.replay_round(run_id, round).await?;
-    let payload = serde_json::to_vec(&artifact).map_err(|error| {
+    let payload = rmp_serde::to_vec_named(&artifact).map_err(|error| {
         ApiError::new(
             StatusCode::INTERNAL_SERVER_ERROR,
             "round_replay_serialization_failed",
@@ -514,7 +514,7 @@ async fn get_analysis_run_round_replay(
     })?;
     let mut body = Vec::with_capacity(12 + payload.len());
     body.extend_from_slice(b"RRPL");
-    body.extend_from_slice(&1_u16.to_le_bytes());
+    body.extend_from_slice(&2_u16.to_le_bytes());
     body.extend_from_slice(&0_u16.to_le_bytes());
     body.extend_from_slice(&payload_len.to_le_bytes());
     body.extend_from_slice(&payload);
@@ -821,12 +821,12 @@ mod tests {
         );
         let bytes = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
         assert_eq!(&bytes[..4], b"RRPL");
-        assert_eq!(u16::from_le_bytes(bytes[4..6].try_into().unwrap()), 1);
+        assert_eq!(u16::from_le_bytes(bytes[4..6].try_into().unwrap()), 2);
         assert_eq!(u16::from_le_bytes(bytes[6..8].try_into().unwrap()), 0);
         let length = u32::from_le_bytes(bytes[8..12].try_into().unwrap()) as usize;
         assert_eq!(length, bytes.len() - 12);
         let artifact: vibe_cs_domain::RoundReplayArtifact =
-            serde_json::from_slice(&bytes[12..]).unwrap();
+            rmp_serde::from_slice(&bytes[12..]).unwrap();
         assert_eq!(artifact.metadata.producer_run_id, run_id);
         assert_eq!(artifact.metadata.round, 20);
     }
@@ -855,7 +855,7 @@ mod tests {
             "application/vnd.vibe-cs.replay"
         );
         let bytes = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
-        assert_eq!(&bytes[..8], b"ARPL\x0a\0\x01\0");
+        assert_eq!(&bytes[..8], b"ARPL\x0b\0\x01\0");
         let mut decoded = Vec::new();
         std::io::Read::read_to_end(
             &mut flate2::read::ZlibDecoder::new(&bytes[16..]),

@@ -1,13 +1,13 @@
-# ARPL v10 · dense replay
+# ARPL v11 · dense replay
 
-ARPL v10 is the only whole-match replay wire format. The application writer is
+ARPL v11 is the only whole-match replay wire format. The application writer is
 `crates/application/src/replay_binary.rs`; the browser reader is
-`apps/web/src/data/replayBinary.ts`. Readers accept version 10.
+`apps/web/src/data/replayBinary.ts`. Readers accept version 11.
 `GET /api/demos/{id}/replay.bin` reads the current Demo projection;
 `GET /api/analysis-runs/{id}/replay.bin` reads the exact completed producer used
 by camera planning and preview. Both use the same extraction/cache and ARPL
 writer/reader. The separate RRPL contract retains rich per-round Agent evidence
-including economy and equipment. Its sampling contract is version 14.
+including economy and equipment. RRPL v2 stores a shared field dictionary and uses named MessagePack fields. Its sampling contract is version 15.
 
 ## Source and sampling
 
@@ -23,7 +23,7 @@ ties choose the earlier packet and duplicates collapse. Larger holes fail explic
 Round sampling extends through the same capturable tail used by recording:
 the next RoundStart minus one tick, or the verified Demo end for the final round.
 The statistical RoundEnd often occurs at the winning kill and must not truncate
-preview handles or post-kill footage. The cache key generation is `replay-cache-v17`
+preview handles or post-kill footage. The cache key generation is `replay-cache-v18`
 for dense samples, detailed equipment, motion state, recorded utility effects and confirmed bullet traces.
 
 Whole-match and selected-round extraction share the player snapshot reader,
@@ -33,12 +33,13 @@ contains both entity slot and wire serial, so slot reuse cannot join two flights
 Effect events provide smoke/fire lifetimes and bomb state. The projectile pass
 also records the detonation origin and reconstructs the networked 32³ smoke
 grid from its journal. The solver applies every sequence, including heartbeats
-and stop-seeding updates, in order. Round sampling contract 11 and whole-match
-sampling publish densities on the same journal sequence boundaries. They update
-on seed and collision-mask changes, on the transition to decay, and at fixed
-sequence intervals between those events. The replay stores quantized positive
-densities so small residual cells retain their spatial support. The renderer
-uses the same density grid for camera extinction and sun projection. Shadow
+and stop-seeding updates, in order. Each journal simulation step carries its absolute Demo tick and the quantized
+density of every occupied cell, shared across the effect's sampled poses.
+Density is truncated to byte space at 255 per 50 simulation units. The server tick anchors the native shader animation clock. The
+renderer interpolates consecutive fields at the native 10 Hz rate. Solid cells
+may carry an expanded-only value copied from an activated, unblocked face
+neighbor. It contributes to trilinear filtering away from opaque surfaces.
+The core density drives sunlight projection. Shadow
 baking integrates the square root of trilinearly filtered density along the
 light direction.
 
@@ -75,7 +76,7 @@ All fixed-width numbers are little endian. The 16-byte header contains:
 | Offset | Type | Value |
 |---|---|---|
 | 0 | 4 bytes | `ARPL` |
-| 4 | u16 | version 10 |
+| 4 | u16 | version 11 |
 | 6 | u16 | flags 1: zlib |
 | 8 | u32 | exact inflated payload length |
 | 12 | u32 | CRC32 of inflated payload |
@@ -119,11 +120,15 @@ are accepted across a stream.
   u8 flags; three RGB bytes when bit 3 is set; XYZ deltas; f32 radius; u32
   start tick; u32 end tick; u8 flame count
   (at most 64, non-zero only for ground-fire effects), then each flame's XYZ deltas
-  chained from the effect's quantized position. A u16 smoke run count follows.
-  `0xffff` indicates unavailable density and `0xfffe` reuses the last
-  density field for this projectile ID. Otherwise each run contains
-  `u16 start`, `u16 length`, and a nonzero `u8 density` over
-  `x + 32*y + 1024*z`. Runs are sorted and disjoint. A cell is 20 Source units per side,
+  chained from the effect's quantized position. A u16 smoke keyframe count follows.
+  `0xffff` marks unavailable density and clears the reference for the projectile ID.
+  `0xfffe` reuses the last field for that ID. Each explicit keyframe has an
+  absolute u32 Demo tick, its corresponding u32 server tick, a u32 packed byte length and that many bytes. Ticks
+  increase strictly. A span contains a little-endian u16 tagged start, u16
+  nonzero count and one nonzero density byte per cell. The low 15 bits of the
+  start index encode `x + 32*y + 1024*z`. Bit 15 marks expanded-only density
+  for a blocked cell. Other spans supply both core and expanded density.
+  Spans are sorted and disjoint within the 32³ grid. A cell is 20 Source units per side,
   with its centre offset by `(cell - 15.5) * 20` from the detonation origin.
 - u8 bomb-present flag. When present: XYZ deltas; u16 state index;
   optional u16 carrier index.
@@ -179,10 +184,10 @@ For an isolated JSON and MessagePack comparison on the same replay artifact,
 run `cargo test --release -p vibe-cs-demo-worker compare_real_replay_worker_encodings -- --ignored --nocapture`
 with `VIBE_WORKER_BENCH_REPLAY` set to the output of `replay_probe`.
 
-The runtime cache key includes the `replay-cache-v17` salt and source/analysis identity.
+The runtime cache key includes the `replay-cache-v18` salt and source/analysis identity.
 The disk cache streams bounded MessagePack and retains the 512 MiB total eviction budget.
 The worker and disk cache share the same typed `frames` representation. It has
-`smoke_shapes` and `inventories` tables plus a `samples` array. Smoke effects
+`smoke_fields` and `inventories` tables plus a `samples` array. Smoke effects
 and players reference the corresponding zero-based table entries when that
 information is available. An empty density table entry preserves a known
 empty grid. An absent reference represents unavailable data. An invalid or
@@ -191,24 +196,24 @@ snapshot reconstructs it from sequence zero.
 
 Replay and highlight preview share one presentation interpolation function:
 linear XYZ and crouch amount, shortest-path angles, preceding-sample discrete state
-(including looks, motion flags, inferno flames, smoke density and smoke color), no interpolation
-across respawns, death, teleports or large sample gaps. Effects expire at their
+(including looks, motion flags, inferno flames and smoke color), no interpolation
+across respawns, death, teleports or large sample gaps. Smoke density uses its independent journal clock. Effects expire at their
 recorded lifetime even when the next frame is unavailable. A shared elapsed-time
 clock retains fractional ticks and requests presentation updates about every 32 ms;
 published URL positions and editing boundaries remain integer ticks.
 
 ## Verification
 
-The committed synthetic `apps/web/src/data/test/fixtures/replay-v10.bin` is written
-by the production Rust encoder (`export_v10_browser_fixture` with `VIBE_ARPL_FIXTURE`).
+The committed synthetic `apps/web/src/data/test/fixtures/replay-v11.bin` is written
+by the production Rust encoder (`export_v11_browser_fixture` with `VIBE_ARPL_FIXTURE`).
 It covers negative/delta coordinates, pitch, wraparound yaw, input masks, both
 sides, a null agent and side, painted and unpainted weapons, partial crouch,
 flights, effects, smoke RGB and density, inferno flames, planted bomb state and fixed-tick bullet traces. Browser tests
 read it and reject every truncated prefix, old versions, corruption and bad bounds.
 
 Real files stay under ignored `artifacts/`. Opt-in tests use
-`VIBE_REPLAY_V10_BIN` for browser decoding and `VIBE_DENSE_REPLAY_JSON`,
-`VIBE_DENSE_REPLAY_BINARY` for `export_real_v10_for_browser`.
+`VIBE_REPLAY_V11_BIN` for browser decoding and `VIBE_DENSE_REPLAY_JSON`,
+`VIBE_DENSE_REPLAY_BINARY` for `export_real_v11_for_browser`.
 `crates/demo/examples/replay_probe.rs` runs production extraction from a Demo and
 normalized analysis JSON (created when absent) and prints side/agent per half,
 active (item, kit) pairs, a sampled crouch transition and one inferno's flames. Runtime's `real_major_m1_whole_replay_is_dense_and_reuses_its_cache`

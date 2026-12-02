@@ -23,10 +23,23 @@ use std::sync::Arc;
 
 pub const HEADER_ENDS_AT_BYTE: usize = 16;
 
+/// A change in the networked smoke journal, stamped at the packet that supplied it.
+#[derive(Debug)]
+pub struct SmokeJournalUpdate {
+    pub tick: i32,
+    pub server_tick: u32,
+    pub entity: i32,
+    pub serial: u32,
+    pub origin: [f32; 3],
+    pub offset: usize,
+    pub bytes: Vec<u8>,
+}
+
 #[derive(Debug)]
 pub struct DemoOutput {
     pub df: AHashMap<u32, PropColumn>,
     pub game_events: Vec<GameEvent>,
+    pub smoke_updates: Vec<SmokeJournalUpdate>,
     pub skins: Vec<EconItem>,
     pub item_drops: Vec<EconItem>,
     pub chat_messages: Vec<ChatMessageRecord>,
@@ -457,6 +470,7 @@ impl<'a> Parser<'a> {
                 roster,
                 player_userids: first_pass_output.player_userids.as_ref().clone(),
                 game_events: output.game_events,
+                smoke_updates: output.smoke_updates,
                 skins: output.skins,
                 convars: output.convars,
                 df: output.df,
@@ -478,6 +492,7 @@ impl<'a> Parser<'a> {
         let mut player_md = Vec::new();
         let mut roster_by_sid: std::collections::BTreeMap<u64, PlayerEndMetaData> = std::collections::BTreeMap::new();
         let mut game_events = Vec::new();
+        let mut smoke_updates = Vec::new();
         let mut skins = Vec::new();
         let mut convars = AHashMap::default();
         let mut projectiles = Vec::new();
@@ -518,6 +533,7 @@ impl<'a> Parser<'a> {
                 });
             }
             game_events.extend(output.game_events);
+            smoke_updates.extend(output.smoke_updates);
             skins.extend(output.skins);
             convars.extend(output.convars);
             projectiles.extend(output.projectiles);
@@ -549,6 +565,7 @@ impl<'a> Parser<'a> {
             roster: roster_by_sid.into_values().collect(),
             player_userids: first_pass_output.player_userids.as_ref().clone(),
             game_events,
+            smoke_updates,
             skins,
             convars,
             df: all_dfs_combined,

@@ -244,5 +244,6 @@ pub struct RoundReplayArtifact {
     pub he_detonations: Vec<crate::ReplayHeDetonation>,
     pub bullet_traces: Vec<crate::ReplayBulletTrace>,
     pub metadata: RoundReplayMetadata,
+    #[serde(with = "crate::compact_replay_frames::round")]
     pub frames: Vec<RoundReplayFrame>,
 }

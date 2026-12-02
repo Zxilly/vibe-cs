@@ -1,5 +1,6 @@
 import { Box3, type Data3DTexture, type Frustum, Vector3, Vector4 } from 'three';
 
+import { SMOKE_OPTICAL_GAIN } from './smokeField';
 import { SMOKE_CELL, SMOKE_EDGE } from './smokeGrid';
 import type { SmokeVolume } from './smokeVolume';
 
@@ -14,6 +15,7 @@ export class FireBloomSmoke {
   readonly uniforms = {
     bloomSmokeCount: { value: 0 },
     bloomSmokeGrid: { value: Array<Data3DTexture | null>(MAX_SMOKE).fill(null) },
+    bloomSmokeFieldMix: { value: new Float32Array(MAX_SMOKE) },
     bloomSmokeOrigin: { value: Array.from({ length: MAX_SMOKE }, () => new Vector4()) },
     bloomSmokeMin: { value: Array.from({ length: MAX_SMOKE }, () => new Vector3()) },
     bloomSmokeMax: { value: Array.from({ length: MAX_SMOKE }, () => new Vector3()) },
@@ -30,6 +32,7 @@ export class FireBloomSmoke {
       if (!volume.mesh.visible || !view.intersectsBox(volume.depthBounds(this.bounds))) continue;
       if (count === MAX_SMOKE) return false;
       bloomSmokeGrid.value[count] = volume.densityTexture;
+      this.uniforms.bloomSmokeFieldMix.value[count] = volume.fieldMix;
       bloomSmokeOrigin.value[count]!.fromArray(volume.mesh.matrixWorld.elements, 12);
       bloomSmokeOrigin.value[count]!.w = volume.opacity;
       bloomSmokeMin.value[count]!.copy(this.bounds.min);
@@ -53,12 +56,13 @@ export const FIRE_BLOOM_SMOKE = `
 precision highp sampler3D;
 uniform int bloomSmokeCount;
 uniform sampler3D bloomSmokeGrid[${MAX_SMOKE}];
+uniform float bloomSmokeFieldMix[${MAX_SMOKE}];
 uniform vec4 bloomSmokeOrigin[${MAX_SMOKE}];
 uniform vec3 bloomSmokeMin[${MAX_SMOKE}];
 uniform vec3 bloomSmokeMax[${MAX_SMOKE}];
 varying vec3 vBloomPosition;
 
-float fireTransmission(sampler3D grid, vec4 origin, vec3 lo, vec3 hi, vec3 ray, vec3 inverse, float reach) {
+float fireTransmission(sampler3D grid, float phase, vec4 origin, vec3 lo, vec3 hi, vec3 ray, vec3 inverse, float reach) {
   vec3 a = (lo - cameraPosition) * inverse;
   vec3 b = (hi - cameraPosition) * inverse;
   vec3 enter = min(a, b), leave = max(a, b);
@@ -72,7 +76,10 @@ float fireTransmission(sampler3D grid, vec4 origin, vec3 lo, vec3 hi, vec3 ray, 
   for (int i = 0; i < ${Math.ceil(Math.sqrt(3) * span / (SMOKE_CELL / 2)) + 2}; i++) {
     if (float(i) >= steps) break;
     vec3 p = cameraPosition - origin.xyz + (first + (float(i) + 0.5) * stepLength) * ray;
-    float density = texture(grid, vec3(p.x, -p.z, p.y) / ${span.toFixed(1)} + 0.5).r;
+    vec4 history = texture(grid, vec3(p.x, -p.z, p.y) / ${span.toFixed(1)} + 0.5);
+    float core = mix(history.b, history.a, phase), expanded = mix(history.r, history.g, phase);
+    float contact = smoothstep(10., 40., last - first - (float(i) + 0.5) * stepLength);
+    float density = min(1., mix(core, max(core, expanded), contact) * ${SMOKE_OPTICAL_GAIN.toFixed(2)});
     opticalDepth += density * stepLength * 0.22 * origin.w * origin.w;
     if (opticalDepth >= 8.) return 0.;
   }
@@ -88,7 +95,7 @@ float fireBloomTransmission() {
   float pass = 1.;
   // WebGL requires literal sampler-array indices.
   ${Array.from({ length: MAX_SMOKE }, (_, i) =>
-    `if (bloomSmokeCount > ${i} && pass > 0.) pass *= fireTransmission(bloomSmokeGrid[${i}], bloomSmokeOrigin[${i}], bloomSmokeMin[${i}], bloomSmokeMax[${i}], ray, inverse, reach);`).join('\n  ')}
+    `if (bloomSmokeCount > ${i} && pass > 0.) pass *= fireTransmission(bloomSmokeGrid[${i}], bloomSmokeFieldMix[${i}], bloomSmokeOrigin[${i}], bloomSmokeMin[${i}], bloomSmokeMax[${i}], ray, inverse, reach);`).join('\n  ')}
   return pass;
 }
 `;

@@ -50,6 +50,7 @@ fn button_state_masks(state1: u64, state2: u64, state3: u64) -> (u64, u64, u64) 
 pub struct SecondPassOutput {
     pub df: AHashMap<u32, PropColumn>,
     pub game_events: Vec<GameEvent>,
+    pub smoke_updates: Vec<crate::parse_demo::SmokeJournalUpdate>,
     pub skins: Vec<EconItem>,
     pub item_drops: Vec<EconItem>,
     pub chat_messages: Vec<ChatMessageRecord>,

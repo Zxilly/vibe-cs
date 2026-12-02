@@ -182,7 +182,7 @@ export function playerAssetNeeds(frames: readonly ReplayFrameRecord[]): PlayerAs
       if (projectile.phase === 'flying') need(grenadeItem(projectile), null);
       else if (!utilitySprites) {
         const effect = utilityLook(projectile.kind);
-        utilitySprites = effect === 'fire' || effect === 'he';
+        utilitySprites = effect === 'fire' || effect === 'he' || (effect === 'smoke' && projectile.smoke_field !== undefined);
       }
     }
     if (frame.bomb !== null) need(C4_ITEM, null);

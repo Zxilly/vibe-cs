@@ -22,6 +22,7 @@ pub(crate) struct Seed {
 struct Grid {
     position: Vec<[u8; 3]>,
     neighbours: Vec<[usize; 6]>,
+    #[cfg(test)]
     row_to_morton: Vec<usize>,
 }
 
@@ -39,6 +40,7 @@ fn grid() -> &'static Grid {
     static GRID: OnceLock<Grid> = OnceLock::new();
     GRID.get_or_init(|| {
         let mut position = vec![[0; 3]; CELLS];
+        #[cfg(test)]
         let mut row_to_morton = Vec::with_capacity(CELLS);
         for z in 0..32 {
             for y in 0..32 {
@@ -46,6 +48,7 @@ fn grid() -> &'static Grid {
                     let xyz = [x, y, z];
                     let index = morton(xyz);
                     position[index] = xyz;
+                    #[cfg(test)]
                     row_to_morton.push(index);
                 }
             }
@@ -70,6 +73,7 @@ fn grid() -> &'static Grid {
         Grid {
             position,
             neighbours,
+            #[cfg(test)]
             row_to_morton,
         }
     })
@@ -170,6 +174,60 @@ impl SmokeDensity {
         Ok(())
     }
 
+    /// The native upload puts collision-constrained density in BA and extends RG
+    /// one face into solid geometry. The lowest active Morton neighbour owns a
+    /// solid cell even when that neighbour currently has zero density.
+    pub(crate) fn encode_cells(&self) -> Vec<u8> {
+        let grid = grid();
+        let mut values = vec![0u16; CELLS];
+        let mut filled = [0u64; CELLS / 64];
+        let mut written = [0u64; CELLS / 64];
+        for (word, &bits) in self.active.iter().enumerate() {
+            for index in members(word, bits & !self.blocked[word]) {
+                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                let value = (self.current[index].density * (255.0 / 50.0)) as u8;
+                let store = |i: usize, expanded: bool, values: &mut [u16], written: &mut Mask| {
+                    let [x, y, z] = grid.position[i].map(usize::from);
+                    let row = x + EDGE * (y + EDGE * z);
+                    if value != 0 {
+                        values[row] = u16::from(value) | (u16::from(expanded) << 8);
+                        mark(written, row);
+                    }
+                };
+                store(index, false, &mut values, &mut written);
+                for &j in &grid.neighbours[index] {
+                    if j != CELLS && is_marked(&self.blocked, j) && !is_marked(&filled, j) {
+                        mark(&mut filled, j);
+                        store(j, true, &mut values, &mut written);
+                    }
+                }
+            }
+        }
+        let mut cells = Vec::new();
+        let mut previous = None;
+        let mut span = 0;
+        let mut length = 0u16;
+        for (word, &bits) in written.iter().enumerate() {
+            for row in members(word, bits) {
+                let [density, expanded] = values[row].to_le_bytes();
+                if previous != Some((row, expanded)) || row % EDGE == 0 {
+                    let start = u16::try_from(row).expect("32 cubed grid fits 15 bits")
+                        | (u16::from(expanded) << 15);
+                    cells.extend_from_slice(&start.to_le_bytes());
+                    span = cells.len();
+                    cells.extend_from_slice(&0u16.to_le_bytes());
+                    length = 0;
+                }
+                length += 1;
+                cells[span..span + 2].copy_from_slice(&length.to_le_bytes());
+                cells.push(density);
+                previous = Some((row + 1, expanded));
+            }
+        }
+        cells
+    }
+
+    #[cfg(test)]
     pub(crate) fn iter_active_row_major(&self) -> impl Iterator<Item = (usize, f32)> + '_ {
         let grid = grid();
         // Propagation uses Morton order. Publication only needs cells that
@@ -342,6 +400,38 @@ mod tests {
 
     // First two native-client density SHA256s in the pinned upstream "boundary"
     // fixture. The digest uses little-endian float32 values in Morton order.
+    #[test]
+    fn native_wall_density_uses_the_first_active_morton_neighbour() {
+        let mut fluid = SmokeDensity::new([0.; 3]);
+        let wall = morton([16, 16, 16]);
+        mark(&mut fluid.blocked, wall);
+        let mut neighbours = grid().neighbours[wall];
+        neighbours.sort_unstable();
+        let [first, second, ..] = neighbours;
+        for i in [first, second] {
+            mark(&mut fluid.active, i);
+        }
+        fluid.current[second].density = 50.;
+        let expanded_at_wall = |fluid: &SmokeDensity| {
+            let encoded = fluid.encode_cells();
+            let mut bytes = encoded.as_slice();
+            let target = 16 + 32 * (16 + 32 * 16);
+            while !bytes.is_empty() {
+                let header = u16::from_le_bytes([bytes[0], bytes[1]]);
+                let count = usize::from(u16::from_le_bytes([bytes[2], bytes[3]]));
+                let start = usize::from(header & 0x7fff);
+                if header & 0x8000 != 0 && (start..start + count).contains(&target) {
+                    return bytes[4 + target - start];
+                }
+                bytes = &bytes[4 + count..];
+            }
+            0
+        };
+        assert_eq!(expanded_at_wall(&fluid), 0);
+        fluid.current[first].density = 8.;
+        assert_eq!(expanded_at_wall(&fluid), 40);
+    }
+
     #[test]
     fn native_boundary_densities_advance_on_heartbeat() {
         let mut sim = SmokeDensity::new([0.0; 3]);

@@ -22,6 +22,7 @@ mod replay_request;
 mod review_metadata;
 mod round_equipment;
 mod round_replay;
+mod smoke_field;
 
 pub use agent_session::*;
 pub use analysis::*;
@@ -44,6 +45,7 @@ pub use replay_request::*;
 pub use review_metadata::*;
 pub use round_equipment::*;
 pub use round_replay::*;
+pub use smoke_field::*;
 
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;

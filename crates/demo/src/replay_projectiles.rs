@@ -9,11 +9,10 @@ use demoparser::{
         parser_settings::ParserInputs,
         prop_controller::{
             ENTITY_ID_ID, GRENADE_INCENDIARY, GRENADE_SERIAL_ID, GRENADE_TYPE_ID, GRENADE_X,
-            GRENADE_Y, GRENADE_Z, SMOKE_COLOR, SMOKE_DETONATION_POS, SMOKE_VOXEL_JOURNAL,
-            STEAMID_ID, TICK_ID,
+            GRENADE_Y, GRENADE_Z, SMOKE_COLOR, STEAMID_ID, TICK_ID,
         },
     },
-    parse_demo::{Parser, ParserResourceOptions, ParsingMode},
+    parse_demo::{Parser, ParserResourceOptions, ParsingMode, SmokeJournalUpdate},
     second_pass::{
         game_events::GameEvent,
         parser_settings::create_huffman_lookup_table,
@@ -23,7 +22,7 @@ use demoparser::{
 use rayon::iter::{IntoParallelIterator, ParallelIterator};
 use vibe_cs_domain::{
     EventKind, REPLAY_MAX_EFFECT_RECORDS, REPLAY_MAX_FLAMES, ReplayProjectile,
-    ReplayProjectilePhase, ReplaySmokeRun, TimelineEvent,
+    ReplayProjectilePhase, ReplaySmokeKeyframe, TimelineEvent,
 };
 
 use crate::{
@@ -153,18 +152,13 @@ pub(crate) type InfernoFlames = BTreeMap<(u64, u64), InfernoSample>;
 #[derive(Debug)]
 pub(crate) struct SmokeVolume {
     pub origin: [f64; 3],
-    pub occupied: Option<Arc<[ReplaySmokeRun]>>,
+    pub field: Option<Arc<[ReplaySmokeKeyframe]>>,
     pub serial: u64,
     pub owner: Option<String>,
     pub observed_until: u64,
 }
 
 pub(crate) type SmokeVolumes = HashMap<u64, BTreeMap<u64, SmokeVolume>>;
-
-struct SmokeObservation<'a> {
-    sample_index: usize,
-    journal: Option<(&'a [u32], [f32; 3])>,
-}
 
 #[derive(Default)]
 struct DecodedSmoke {
@@ -272,20 +266,15 @@ fn collect_samples(
     let mut samples = Vec::new();
     let mut flames = InfernoFlames::new();
     let mut smoke = SmokeEvidence::default();
-    let journal = output
-        .df
-        .get(&SMOKE_VOXEL_JOURNAL)
-        .and_then(|column| match &column.data {
-            Some(VarVec::U32Vec(values)) => Some(values),
-            _ => None,
-        });
-    let origins = output
-        .df
-        .get(&SMOKE_DETONATION_POS)
-        .and_then(|column| match &column.data {
-            Some(VarVec::XYZVec(values)) => Some(values),
-            _ => None,
-        });
+    let mut journals = HashMap::<(u64, u64), Vec<SmokeJournalUpdate>>::new();
+    for update in output.smoke_updates {
+        if let Ok(id) = u64::try_from(update.entity) {
+            journals
+                .entry((id, u64::from(update.serial)))
+                .or_default()
+                .push(update);
+        }
+    }
     let colors = output
         .df
         .get(&SMOKE_COLOR)
@@ -300,7 +289,7 @@ fn collect_samples(
             Some(VarVec::Bool(values)) => Some(values),
             _ => None,
         });
-    let mut smoke_rows = BTreeMap::<(u64, u64), Vec<SmokeObservation<'_>>>::new();
+    let mut smoke_rows = BTreeMap::<(u64, u64), Vec<usize>>::new();
     for index in 0..observed_ticks.len() {
         let Some(tick) =
             unsigned_at(output.df.get(&TICK_ID), index).filter(|tick| requested.contains(tick))
@@ -364,26 +353,10 @@ fn collect_samples(
             smoke.colors.insert((tick, entity), color);
         }
         if class == "CSmokeGrenadeProjectile" {
-            let bytes = journal
-                .and_then(|values| values.get(index))
-                .map(Vec::as_slice)
-                .filter(|bytes| !bytes.is_empty());
-            let origin = origins
-                .and_then(|values| values.get(index))
-                .copied()
-                .flatten()
-                .filter(|origin| {
-                    origin
-                        .iter()
-                        .all(|value| value.is_finite() && value.abs() <= 1_000_000.0)
-                });
             smoke_rows
                 .entry((entity, serial))
                 .or_default()
-                .push(SmokeObservation {
-                    sample_index: samples.len(),
-                    journal: bytes.zip(origin),
-                });
+                .push(samples.len());
         }
         samples.push(Sample {
             tick,
@@ -396,13 +369,21 @@ fn collect_samples(
     }
     // Each lifetime has an ordered journal and independent state. Reuse the
     // parser's pool so only one solver per worker can be live at a time.
-    let smoke_rows: Vec<_> = smoke_rows.into_iter().collect();
+    let smoke_rows: Vec<_> = smoke_rows
+        .into_iter()
+        .filter_map(|(key, indices)| {
+            journals
+                .remove(&key)
+                .map(|updates| (key.0, indices, updates))
+        })
+        .collect();
     apply_native_inferno_boundaries(&mut flames, &output.game_events);
     let decoded = parser.run_on_pool(|| {
         smoke_rows
             .into_par_iter()
-            .map(|((entity, _), rows)| {
-                decode_smoke_lifetime(rows, &samples, cancellation).map(|smoke| (entity, smoke))
+            .map(|(entity, rows, updates)| {
+                decode_smoke_lifetime(rows, updates, &samples, cancellation)
+                    .map(|smoke| (entity, smoke))
             })
             .collect::<DemoResult<Vec<_>>>()
     })?;
@@ -479,53 +460,100 @@ fn apply_native_inferno_boundaries(samples: &mut InfernoFlames, events: &[GameEv
 }
 
 fn decode_smoke_lifetime(
-    mut rows: Vec<SmokeObservation<'_>>,
+    mut rows: Vec<usize>,
+    mut updates: Vec<SmokeJournalUpdate>,
     samples: &[Sample],
     cancellation: &ParseCancellation,
 ) -> DemoResult<DecodedSmoke> {
     cancellation.check()?;
-    rows.sort_by_key(|row| samples[row.sample_index].tick);
+    rows.sort_unstable_by_key(|&i| samples[i].tick);
+    updates.sort_by_key(|update| update.tick);
+    let first = &samples[rows[0]];
+    let last_tick = samples[*rows.last().unwrap()].tick;
     let mut lifetime = DecodedSmoke::default();
-    let mut decoder = SmokeJournal::default();
-    for row in rows {
-        let sample = &samples[row.sample_index];
-        let tick = sample.tick;
-        if let Some((bytes, origin)) = row.journal {
-            let update = if let Ok(update) = decoder.update(bytes, origin) {
-                update.map(Some)
-            } else {
-                // A failed snapshot marks this interval unavailable. The
-                // next valid journal rebuilds from sequence zero.
-                decoder = SmokeJournal::default();
-                Some(None)
-            };
-            if let Some(occupied) = update {
-                let origin = origin.map(f64::from);
-                let same = lifetime
-                    .volumes
-                    .last_key_value()
-                    .is_some_and(|(_, previous)| {
-                        previous.origin.map(f64::to_bits) == origin.map(f64::to_bits)
-                            && previous.occupied.as_deref() == occupied.as_deref()
-                    });
-                if !same {
-                    lifetime.volumes.insert(
-                        tick,
-                        SmokeVolume {
-                            origin,
-                            occupied: occupied.map(Arc::from),
-                            serial: sample.serial,
-                            owner: sample.owner.clone(),
-                            observed_until: tick,
-                        },
-                    );
+    let mut decoder = None;
+    let mut segments: Vec<(u64, [f32; 3], Option<Vec<ReplaySmokeKeyframe>>)> = Vec::new();
+    for update in updates {
+        let Ok(tick) = u64::try_from(update.tick) else {
+            continue;
+        };
+        if tick > last_tick {
+            break;
+        }
+        let origin = update.origin;
+        if !origin
+            .iter()
+            .all(|c| c.is_finite() && c.abs() <= 1_000_000.0)
+        {
+            continue;
+        }
+        let same_origin = segments
+            .last()
+            .is_some_and(|(_, prev, _)| prev.map(f32::to_bits) == origin.map(f32::to_bits));
+        if !same_origin {
+            decoder = None;
+        }
+        if decoder.is_none() && update.offset == 0 {
+            decoder = Some(SmokeJournal::new(origin));
+        }
+        let mut result = decoder
+            .as_mut()
+            .map(|journal| journal.update(update.offset, &update.bytes));
+        // A complete checkpoint may replace an earlier history at the same
+        // origin. Keep the new history independent when seeking across it.
+        let replacement = update.offset == 0 && matches!(result, Some(Err(_)));
+        if replacement {
+            let mut fresh = SmokeJournal::new(origin);
+            result = Some(fresh.update(0, &update.bytes));
+            decoder = Some(fresh);
+        }
+        match result {
+            Some(Ok(Some(cells))) => {
+                let key = ReplaySmokeKeyframe {
+                    tick,
+                    server_tick: update.server_tick,
+                    cells,
+                };
+                if same_origin
+                    && !replacement
+                    && let Some((_, _, Some(keys))) = segments.last_mut()
+                {
+                    if keys.last().is_some_and(|k| k.tick == tick) {
+                        keys.pop();
+                    }
+                    keys.push(key);
+                } else {
+                    segments.push((tick, origin, Some(vec![key])));
+                }
+            }
+            Some(Ok(None)) => {}
+            _ => {
+                decoder = None;
+                if !same_origin || segments.last().is_some_and(|s| s.2.is_some()) {
+                    segments.push((tick, origin, None));
                 }
             }
         }
-        if let Some(mut latest) = lifetime.volumes.last_entry() {
-            latest.get_mut().observed_until = tick;
-            lifetime.effects.push(row.sample_index);
-        }
+    }
+    if let Some((first_smoke, _, _)) = segments.first() {
+        lifetime.effects.extend(
+            rows.into_iter()
+                .filter(|&i| samples[i].tick >= *first_smoke),
+        );
+    }
+    let mut end = last_tick;
+    for (start, origin, keys) in segments.into_iter().rev() {
+        lifetime
+            .volumes
+            .entry(start)
+            .or_insert_with(|| SmokeVolume {
+                origin: origin.map(f64::from),
+                field: keys.map(Arc::from),
+                serial: first.serial,
+                owner: first.owner.clone(),
+                observed_until: end,
+            });
+        end = start.saturating_sub(1);
     }
     Ok(lifetime)
 }
@@ -609,7 +637,7 @@ fn materialize(
                 radius: None,
                 masks_vision: false,
                 flames: Vec::new(),
-                smoke_voxels: None,
+                smoke_field: None,
                 smoke_color: None,
             });
     }

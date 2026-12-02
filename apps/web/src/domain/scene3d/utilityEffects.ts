@@ -26,9 +26,11 @@ import { createTexture } from './mapSceneTextures';
 import { GLOW_FRAGMENT, GLOW_VERTEX, PUFF_FRAGMENT, PUFF_VERTEX, SPRITE_PULL } from './utilityEffectShaders';
 import { type Point3, sourcePoint } from './sceneMath';
 import { SmokeBlastField, type SmokeBlast } from './smokeBlast';
-import { SMOKE_CELL, SMOKE_EDGE, SmokeRiseCache, smokeVoxelDensity } from './smokeGrid';
+import { opticalSmokeDensity, sampleSmokeField, type SmokeFieldFrame, type SmokeFieldSample } from './smokeField';
+import { SMOKE_CELL, SMOKE_EDGE, SmokeRiseCache, smokeVoxelDensity, type SmokeVoxelRuns } from './smokeGrid';
 import { SmokeSunShadows } from './smokeSunShadows';
-import { SmokeVolume, createSmokeNoise, smokeTint } from './smokeVolume';
+import { SmokeVolume, smokeTint } from './smokeVolume';
+import { createSmokeNoise } from './smokeNoiseTexture';
 import { utilityLook } from './utilityLook';
 import { ageOf, clamp01, easeOut, generator, type Glow, type GlowKind, GOLDEN_ANGLE, seedOf, smoothstep, TAU } from './utilityParticles';
 
@@ -266,7 +268,7 @@ export function effectParts(
   record: ReplayProjectileRecord, tick: number, tickRate: number, smokeCover = 0, fireSheets?: FireSheets, nativeHe = false,
 ): { readonly puffs: readonly Puff[]; readonly glows: readonly Glow[] } {
   switch (utilityLook(record.kind)) {
-    case 'smoke': return { puffs: record.smoke_voxels === undefined ? smokePuffs(record, tick, tickRate) : [], glows: [] };
+    case 'smoke': return { puffs: record.smoke_field === undefined ? smokePuffs(record, tick, tickRate) : [], glows: [] };
     case 'fire': return { puffs: [], glows: fireGlows(record, tick, tickRate, fireSheets) };
     case 'he': return { puffs: explosionPuffs(record, tick, tickRate, smokeCover), glows: explosionGlows(record, tick, tickRate, smokeCover, nativeHe) };
     case 'flash': return { puffs: [], glows: flashGlows(record, tick, tickRate) };
@@ -275,17 +277,31 @@ export function effectParts(
   }
 }
 
+function transformSmokeField(sample: SmokeFieldSample, transform: (runs: SmokeVoxelRuns) => SmokeVoxelRuns): SmokeFieldSample {
+  const apply = (frame: SmokeFieldFrame): SmokeFieldFrame => {
+    const core = transform(frame.core);
+    const expanded = frame.expanded === frame.core ? core : transform(frame.expanded);
+    return core === frame.core && expanded === frame.expanded ? frame : { core, expanded };
+  };
+  const previous = apply(sample.previous);
+  const current = sample.current === sample.previous ? previous : apply(sample.current);
+  return { ...sample, previous, current };
+}
+
 function blastSmokeCover(
   blast: ReplayProjectileRecord, projectiles: readonly ReplayProjectileRecord[], tickRate: number,
 ): number {
   let cover = 0;
   for (const smoke of projectiles) {
-    if (!smoke.active || smoke.smoke_voxels === undefined
+    if (!smoke.active || smoke.smoke_field === undefined
       || smoke.start_tick > blast.start_tick || smoke.end_tick < blast.start_tick) continue;
     const { age, life } = ageOf(smoke, blast.start_tick, tickRate);
     const growth = smoothstep(SMOKE_VOLUME_ONSET_SECONDS, SMOKE_GROW_SECONDS, age);
     const density = smokeEnvelope(age, life).density;
-    const covered = smokeVoxelDensity(smoke.smoke_voxels, smoke.position, blast.position) * growth * density;
+    const field = sampleSmokeField(smoke.smoke_field, blast.start_tick, tickRate);
+    const start = smokeVoxelDensity(field.previous.core, smoke.position, blast.position);
+    const end = smokeVoxelDensity(field.current.core, smoke.position, blast.position);
+    const covered = opticalSmokeDensity(lerp(start, end, field.blend)) * growth * density;
     cover = Math.max(cover, covered);
     if (cover === 1) break;
   }
@@ -494,6 +510,12 @@ export class UtilityEffects {
 
   setUtilitySprites(atlas: UtilitySpriteAtlas | null, supportsHdr = true): void {
     if (atlas === this.spriteAtlas && (atlas === null || supportsHdr === (this.incendiaryOutline.value !== null))) return;
+    if (atlas !== this.spriteAtlas && this.smokeNoise) {
+      const previous = this.smokeNoise;
+      this.smokeNoise = createSmokeNoise(atlas);
+      for (const volume of this.volumes.values()) volume.setNoise(this.smokeNoise);
+      previous.dispose();
+    }
     this.spriteAtlas = atlas;
     // The installed main emitter selects sequence IDs zero through two.
     this.fireSheets = groundFireSheets(atlas, supportsHdr);
@@ -619,11 +641,11 @@ export class UtilityEffects {
       if (projectile.phase === 'flying') {
         liveFlying.add(projectile.id);
         this.updateFlying(projectile, tick, tickRate);
-      } else if (projectile.smoke_voxels !== undefined) {
+      } else if (projectile.smoke_field !== undefined) {
         liveVolumes.add(projectile.id);
         let volume = this.volumes.get(projectile.id);
         if (volume === undefined) {
-          const noise = this.smokeNoise ??= createSmokeNoise();
+          const noise = this.smokeNoise ??= createSmokeNoise(this.spriteAtlas);
           volume = new SmokeVolume(this.lighting, this.smokeProbes, noise);
           this.volumes.set(projectile.id, volume);
           this.root.add(volume.mesh);
@@ -635,12 +657,19 @@ export class UtilityEffects {
         const progress = (age - SMOKE_VOLUME_ONSET_SECONDS) / (SMOKE_GROW_SECONDS - SMOKE_VOLUME_ONSET_SECONDS);
         const weights = growth > 0 && progress < 1 ? smokeRiseWeights[Math.floor(progress * SMOKE_RISE_PHASES)] : undefined;
         const opacity = weights === undefined ? growth : Math.min(1, growth * SMOKE_RISE_OPACITY_GAIN);
-        const source = projectile.smoke_voxels;
-        const disturbed = blasts.length === 0 ? source : (this.smokeBlast ??= new SmokeBlastField(this.map))
-          .runs(projectile.id, source, projectile.position, projectile.start_tick, blasts, tick, tickRate);
-        const runs = weights === undefined ? disturbed
-          : (this.smokeRise ??= new SmokeRiseCache()).runs(disturbed, weights);
-        volume.set(runs, opacity * density, age, projectile.smoke_color);
+        let sample = sampleSmokeField(projectile.smoke_field, tick, tickRate);
+        if (weights !== undefined || blasts.length > 0) {
+          const transform = (runs: SmokeVoxelRuns): SmokeVoxelRuns => {
+            const disturbed = blasts.length === 0 ? runs : (this.smokeBlast ??= new SmokeBlastField(this.map))
+              .runs(projectile.id, runs, projectile.position, projectile.start_tick, blasts, tick, tickRate);
+            return weights === undefined ? disturbed : (this.smokeRise ??= new SmokeRiseCache()).runs(disturbed, weights);
+          };
+          sample = transformSmokeField(sample, transform);
+        }
+        // Project the nearer journal endpoint. Subtick interpolation of the visible
+        // pair stays on the GPU without rebuilding the sunlight atlas every frame.
+        const optical = sample.blend < 0.5 ? sample.previous.core : sample.current.core;
+        volume.set(sample, opacity * density, age, projectile.smoke_color, optical);
         volume.setBulletTraces(bulletTraces, tick, tickRate, projectile.start_tick);
       } else {
         liveEffects.add(projectile.id);

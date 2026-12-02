@@ -138,7 +138,7 @@ fn apply_projectile_lifecycles(
                 }),
                 masks_vision: effect.masks_vision,
                 flames: inferno.map_or_else(Vec::new, |sample| sample.positions.clone()),
-                smoke_voxels: smoke.and_then(|volume| volume.occupied.clone()),
+                smoke_field: smoke.and_then(|volume| volume.field.clone()),
                 smoke_color: smoke_entity
                     .and_then(|entity| smoke_evidence.colors.get(&(tick, entity)))
                     .copied(),
@@ -1089,7 +1089,7 @@ mod tests {
         };
         apply_replay_state(&mut frames, &[start, end], &InfernoFlames::new(), &smoke).unwrap();
         assert_eq!(frames[0].projectiles[0].smoke_color, Some([180, 129, 50]));
-        assert!(frames[0].projectiles[0].smoke_voxels.is_none());
+        assert!(frames[0].projectiles[0].smoke_field.is_none());
         assert!(frames[1].projectiles[0].smoke_color.is_none());
     }
 
@@ -1108,9 +1108,19 @@ mod tests {
             projectiles: Vec::new(),
             bomb: None,
         });
-        let observed = |tick, occupied| SmokeVolume {
+        let key = vibe_cs_domain::ReplaySmokeKeyframe {
+            tick: 16,
+            server_tick: 116,
+            cells: vec![1, 0, 2, 0, 255, 255],
+        };
+        let empty_key = vibe_cs_domain::ReplaySmokeKeyframe {
+            tick: 24,
+            server_tick: 124,
+            cells: Vec::new(),
+        };
+        let observed = |tick, field| SmokeVolume {
             origin: [0.0; 3],
-            occupied,
+            field,
             serial: 4,
             owner: None,
             observed_until: tick,
@@ -1119,9 +1129,9 @@ mod tests {
             volumes: HashMap::from([(
                 42,
                 [
-                    (16, observed(16, Some([(1, 2, 255)].into()))),
+                    (16, observed(16, Some([key.clone()].into()))),
                     (20, observed(20, None)),
-                    (24, observed(28, Some([].into()))),
+                    (24, observed(28, Some([empty_key.clone()].into()))),
                 ]
                 .into_iter()
                 .collect(),
@@ -1129,10 +1139,10 @@ mod tests {
             ..SmokeEvidence::default()
         };
         apply_replay_state(&mut frames, &[start, end], &InfernoFlames::new(), &smoke).unwrap();
-        let densities = frames.map(|frame| frame.projectiles[0].smoke_voxels.clone());
-        assert_eq!(densities[0].as_deref(), Some([(1, 2, 255)].as_slice()));
+        let densities = frames.map(|frame| frame.projectiles[0].smoke_field.clone());
+        assert_eq!(densities[0].as_deref(), Some([key].as_slice()));
         assert!(densities[1].is_none());
-        assert_eq!(densities[2].as_deref(), Some([].as_slice()));
+        assert_eq!(densities[2].as_deref(), Some([empty_key].as_slice()));
         assert_eq!(densities[2], densities[3]);
     }
 

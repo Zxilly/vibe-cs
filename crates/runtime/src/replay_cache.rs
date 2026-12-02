@@ -523,7 +523,7 @@ fn normalized_sha256(value: Option<&str>) -> Option<String> {
 }
 
 fn cache_key(content_sha256: &str, analysis_sha256: &str) -> String {
-    hex_digest(format!("replay-cache-v17\0{content_sha256}\0{analysis_sha256}").as_bytes())
+    hex_digest(format!("replay-cache-v18\0{content_sha256}\0{analysis_sha256}").as_bytes())
 }
 
 fn analysis_digest(analysis: &MatchAnalysis) -> Result<String, DomainError> {
@@ -762,7 +762,7 @@ mod tests {
             radius: Some(144.0),
             masks_vision: true,
             flames: Vec::new(),
-            smoke_voxels: None,
+            smoke_field: None,
             smoke_color: Some([180, 129, 50]),
         }
     }

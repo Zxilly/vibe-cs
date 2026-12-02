@@ -25,6 +25,7 @@ tauri-plugin-single-instance = "2.5.4"
 tokio.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+rmp-serde.workspace = true
 chrono.workspace = true
 ts-rs.workspace = true
 uuid.workspace = true

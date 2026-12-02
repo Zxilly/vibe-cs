@@ -7,6 +7,7 @@ import {
   type PerspectiveCamera, type Scene, type Texture, type Vector4, type WebGLProgramParametersWithUniforms, type WebGLRenderer, type WebGLRenderTarget,
 } from 'three';
 
+import { fixedSmoke } from '../../test/fixtures/smokeField';
 import type { MapAlphaMode, MapScene, MapWater } from '../../data/mapSceneBinary';
 import { readPlayerKit, readSkinnedModel } from '../../data/playerAssetBinary';
 import { mockAgentModel, mockPlayerKit, mockWeaponModel } from '../../dev/mockPlayerAssets';
@@ -479,7 +480,7 @@ it('updates the grenade trail buffer when the observed sample window changes', (
 const smokeFrames: ReplayFrameRecord[] = [{ ...frames[0]!, projectiles: [{
   id: 'smoke', kind: 'smoke', owner_id: 'target', phase: 'effect', position: [96, 0, 64],
   radius: null, start_tick: 0, end_tick: 500, active: true, masks_vision: true, flames: [],
-  smoke_voxels: [[16 + 16 * 32 + 16 * 32 * 32, 1, 255]],
+  smoke_field: fixedSmoke([[16 + 16 * 32 + 16 * 32 * 32, 1, 255]]),
 }] }];
 
 it('renders smoke occlusion with a single-channel color attachment and a depth texture', () => {

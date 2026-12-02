@@ -814,10 +814,10 @@ fn decode_round_replay_envelope(bytes: &[u8]) -> Result<RoundReplayArtifact, Str
     let version = u16::from_le_bytes([bytes[4], bytes[5]]);
     let flags = u16::from_le_bytes([bytes[6], bytes[7]]);
     let payload_length = u32::from_le_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]) as usize;
-    if version != 1 || flags != 0 || payload_length != bytes.len() - ROUND_REPLAY_ENVELOPE_BYTES {
+    if version != 2 || flags != 0 || payload_length != bytes.len() - ROUND_REPLAY_ENVELOPE_BYTES {
         return Err("selected-round replay has an unsupported envelope".to_owned());
     }
-    serde_json::from_slice(&bytes[ROUND_REPLAY_ENVELOPE_BYTES..])
+    rmp_serde::from_slice(&bytes[ROUND_REPLAY_ENVELOPE_BYTES..])
         .map_err(|error| format!("invalid selected-round replay payload: {error}"))
 }
 

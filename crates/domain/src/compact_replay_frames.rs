@@ -1,5 +1,5 @@
-//! Internal serialization for whole-match worker and cache artifacts.
-//! A smoke shape or inventory is stored once. Samples name their zero-based
+//! Internal serialization for replay worker and cache artifacts.
+//! A smoke field or inventory is stored once. Samples name their zero-based
 //! table indices.
 
 use std::{
@@ -17,11 +17,13 @@ use crate::{
     REPLAY_MAX_EFFECT_RECORDS, REPLAY_MAX_FLAMES, REPLAY_MAX_FRAMES, REPLAY_MAX_PLAYER_RECORDS,
     REPLAY_MAX_WEAPON_FIRES, REPLAY_MAX_WEAPON_FIRES_PER_FRAME, ReplayBomb, ReplayFrame,
     ReplayInputState, ReplayInventory, ReplayMotion, ReplayPaint, ReplayPlayer, ReplayProjectile,
-    ReplayProjectilePhase, ReplaySide, ReplaySmokeRun, ReplayWeaponFire,
+    ReplayProjectilePhase, ReplaySide, ReplaySmokeKeyframe, ReplayWeaponFire,
     analysis::deserialize_required_nullable,
 };
 
-const SMOKE_CELLS: usize = 32 * 32 * 32;
+use crate::{REPLAY_MAX_SMOKE_KEYFRAMES, smoke_field_size};
+
+pub(crate) mod round;
 const MAX_PROJECTILES_PER_SAMPLE: usize = 512;
 const MAX_PLAYERS_PER_SAMPLE: usize = 64;
 // Bound the allocations made by expanding a compact artifact independently
@@ -114,7 +116,7 @@ struct Projectile<'a> {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "read_index"
     )]
-    smoke_voxels: Option<u32>,
+    smoke_field: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     smoke_color: Option<[u8; 3]>,
 }
@@ -141,7 +143,7 @@ fn read_flames<'a, 'de, D: Deserializer<'de>>(
 
 #[derive(Serialize)]
 struct Encoded<'a> {
-    smoke_shapes: Vec<&'a [ReplaySmokeRun]>,
+    smoke_fields: Vec<&'a [ReplaySmokeKeyframe]>,
     inventories: Vec<&'a ReplayInventory>,
     samples: Vec<Sample<'a>>,
 }
@@ -149,7 +151,7 @@ struct Encoded<'a> {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Decoded<'a> {
-    smoke_shapes: BoundedList<BoundedList<ReplaySmokeRun, SMOKE_CELLS>, REPLAY_MAX_EFFECT_RECORDS>,
+    smoke_fields: FieldTable,
     inventories: BoundedList<ReplayInventory, REPLAY_MAX_PLAYER_RECORDS>,
     #[serde(borrow)]
     samples: BoundedList<Sample<'a>, REPLAY_MAX_FRAMES>,
@@ -252,7 +254,7 @@ impl<'de, T: Deserialize<'de>, const LIMIT: usize> Deserialize<'de> for BoundedL
 }
 
 impl<'a> Projectile<'a> {
-    fn from_frame(value: &'a ReplayProjectile, smoke_voxels: Option<u32>) -> Self {
+    fn from_frame(value: &'a ReplayProjectile, smoke_field: Option<u32>) -> Self {
         Self {
             id: Cow::Borrowed(&value.id),
             owner_id: value.owner_id.as_deref().map(Cow::Borrowed),
@@ -265,12 +267,12 @@ impl<'a> Projectile<'a> {
             radius: value.radius,
             masks_vision: value.masks_vision,
             flames: Cow::Borrowed(&value.flames),
-            smoke_voxels,
+            smoke_field,
             smoke_color: value.smoke_color,
         }
     }
 
-    fn into_frame(self, smoke_voxels: Option<Arc<[ReplaySmokeRun]>>) -> ReplayProjectile {
+    fn into_frame(self, smoke_field: Option<Arc<[ReplaySmokeKeyframe]>>) -> ReplayProjectile {
         ReplayProjectile {
             id: self.id.into_owned(),
             owner_id: self.owner_id.map(Cow::into_owned),
@@ -283,7 +285,7 @@ impl<'a> Projectile<'a> {
             radius: self.radius,
             masks_vision: self.masks_vision,
             flames: self.flames.into_owned(),
-            smoke_voxels,
+            smoke_field,
             smoke_color: self.smoke_color,
         }
     }
@@ -328,16 +330,11 @@ impl Budget {
         Ok(())
     }
 
-    fn smoke(
-        &mut self,
-        bytes: usize,
-        kind: &str,
-        phase: ReplayProjectilePhase,
-    ) -> Result<(), &'static str> {
+    fn smoke(kind: &str, phase: ReplayProjectilePhase) -> Result<(), &'static str> {
         if kind != "smoke" || phase != ReplayProjectilePhase::Effect {
-            return Err("only a smoke effect can have a smoke shape");
+            return Err("only a smoke effect can have a smoke field");
         }
-        self.expanded(bytes)
+        Ok(())
     }
 
     fn expanded(&mut self, bytes: usize) -> Result<(), &'static str> {
@@ -347,19 +344,6 @@ impl Budget {
         }
         Ok(())
     }
-}
-
-fn shape_size(shape: &[ReplaySmokeRun]) -> Result<usize, &'static str> {
-    let mut previous = 0;
-    for &(start, count, density) in shape {
-        let start = usize::from(start);
-        let end = start + usize::from(count);
-        if count == 0 || density == 0 || start < previous || end > SMOKE_CELLS {
-            return Err("invalid smoke shape run");
-        }
-        previous = end;
-    }
-    Ok(size_of_val(shape))
 }
 
 fn inventory_size(inventory: &ReplayInventory) -> Result<usize, &'static str> {
@@ -434,7 +418,78 @@ impl<'a, T: Hash + Eq + ?Sized> Dictionary<'a, T> {
     }
 }
 
-/// Serializes dense frames using dictionaries for smoke shapes and inventory.
+type FieldTable = BoundedList<
+    BoundedList<ReplaySmokeKeyframe, REPLAY_MAX_SMOKE_KEYFRAMES>,
+    REPLAY_MAX_EFFECT_RECORDS,
+>;
+type SharedField = Arc<[ReplaySmokeKeyframe]>;
+
+fn restore_fields(
+    fields: Vec<BoundedList<ReplaySmokeKeyframe, REPLAY_MAX_SMOKE_KEYFRAMES>>,
+    budget: &mut Budget,
+) -> Result<Vec<SharedField>, &'static str> {
+    fields
+        .into_iter()
+        .map(|BoundedList(shape)| {
+            let size = smoke_field_size(&shape)?;
+            budget.expanded(size)?;
+            Ok(Arc::<[ReplaySmokeKeyframe]>::from(shape))
+        })
+        .collect()
+}
+
+fn encode_projectiles<'a>(
+    records: &'a [ReplayProjectile],
+    fields: &mut Dictionary<'a, [ReplaySmokeKeyframe]>,
+    budget: &mut Budget,
+) -> Result<Vec<Projectile<'a>>, &'static str> {
+    records
+        .iter()
+        .map(|record| {
+            if record.flames.len() > REPLAY_MAX_FLAMES {
+                return Err("too many replay flames");
+            }
+            let index = record
+                .smoke_field
+                .as_deref()
+                .map(|field| {
+                    Budget::smoke(&record.kind, record.phase)?;
+                    let before = fields.entries.len();
+                    let (index, bytes) = fields.index(field, smoke_field_size)?;
+                    if fields.entries.len() > before {
+                        budget.expanded(bytes)?;
+                    }
+                    Ok::<_, &'static str>(index)
+                })
+                .transpose()?;
+            Ok(Projectile::from_frame(record, index))
+        })
+        .collect()
+}
+
+fn restore_projectiles(
+    records: Vec<Projectile<'_>>,
+    fields: &[SharedField],
+) -> Result<Vec<ReplayProjectile>, &'static str> {
+    records
+        .into_iter()
+        .map(|record| {
+            let field = record
+                .smoke_field
+                .map(|index| {
+                    Budget::smoke(&record.kind, record.phase)?;
+                    fields
+                        .get(index as usize)
+                        .cloned()
+                        .ok_or("invalid replay smoke field reference")
+                })
+                .transpose()?;
+            Ok(record.into_frame(field))
+        })
+        .collect()
+}
+
+/// Serializes dense frames using dictionaries for smoke fields and inventory.
 ///
 /// # Errors
 /// Returns an error if the frames exceed the replay bounds or contain an
@@ -444,7 +499,7 @@ pub fn serialize<S: Serializer>(frames: &[ReplayFrame], serializer: S) -> Result
         return Err(ser::Error::custom("too many replay frames"));
     }
     let mut budget = Budget::default();
-    let mut shapes = Dictionary::<[ReplaySmokeRun]>::new();
+    let mut shapes = Dictionary::<[ReplaySmokeKeyframe]>::new();
     let mut inventories = Dictionary::<ReplayInventory>::new();
     let mut samples = Vec::with_capacity(frames.len());
     for frame in frames {
@@ -468,23 +523,8 @@ pub fn serialize<S: Serializer>(frames: &[ReplayFrame], serializer: S) -> Result
                 .map_err(ser::Error::custom)?;
             players.push(Player::from_frame(player, inventory));
         }
-        let mut projectiles = Vec::with_capacity(frame.projectiles.len());
-        for call in &frame.projectiles {
-            if call.flames.len() > REPLAY_MAX_FLAMES {
-                return Err(ser::Error::custom("too many replay flames"));
-            }
-            let smoke = call
-                .smoke_voxels
-                .as_deref()
-                .map(|shape| {
-                    let (index, bytes) = shapes.index(shape, shape_size)?;
-                    budget.smoke(bytes, &call.kind, call.phase)?;
-                    Ok::<_, &'static str>(index)
-                })
-                .transpose()
-                .map_err(ser::Error::custom)?;
-            projectiles.push(Projectile::from_frame(call, smoke));
-        }
+        let projectiles = encode_projectiles(&frame.projectiles, &mut shapes, &mut budget)
+            .map_err(ser::Error::custom)?;
         samples.push(Sample {
             tick: frame.tick,
             players,
@@ -494,7 +534,7 @@ pub fn serialize<S: Serializer>(frames: &[ReplayFrame], serializer: S) -> Result
         });
     }
     Encoded {
-        smoke_shapes: shapes.entries,
+        smoke_fields: shapes.entries,
         inventories: inventories.entries,
         samples,
     }
@@ -510,24 +550,19 @@ pub fn deserialize<'de, D: Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Vec<ReplayFrame>, D::Error> {
     let Decoded {
-        smoke_shapes: BoundedList(smoke_shapes),
+        smoke_fields: BoundedList(smoke_fields),
         inventories: BoundedList(inventories),
         samples: BoundedList(samples),
     } = Decoded::deserialize(deserializer)?;
-    let smoke_shapes = smoke_shapes
-        .into_iter()
-        .map(|BoundedList(shape)| {
-            shape_size(&shape).map_err(de::Error::custom)?;
-            Ok(Arc::<[ReplaySmokeRun]>::from(shape))
-        })
-        .collect::<Result<Vec<_>, D::Error>>()?;
+    let mut budget = Budget::default();
+    let smoke_fields = restore_fields(smoke_fields, &mut budget).map_err(de::Error::custom)?;
     let inventory_sizes = inventories
         .iter()
         .map(inventory_size)
         .collect::<Result<Vec<_>, _>>()
         .map_err(de::Error::custom)?;
     let inventories: Vec<_> = inventories.into_iter().map(Arc::new).collect();
-    let mut budget = Budget::default();
+
     samples
         .into_iter()
         .map(|sample| {
@@ -557,29 +592,8 @@ pub fn deserialize<'de, D: Deserializer<'de>>(
                     Ok(player.into_frame(inventory))
                 })
                 .collect::<Result<_, D::Error>>()?;
-            let projectiles = sample
-                .projectiles
-                .into_iter()
-                .map(|projectile| {
-                    let shape = projectile
-                        .smoke_voxels
-                        .map(|index| {
-                            let shape = smoke_shapes.get(index as usize).ok_or_else(|| {
-                                de::Error::custom("invalid replay smoke shape reference")
-                            })?;
-                            budget
-                                .smoke(
-                                    size_of_val(shape.as_ref()),
-                                    &projectile.kind,
-                                    projectile.phase,
-                                )
-                                .map_err(de::Error::custom)?;
-                            Ok(shape.clone())
-                        })
-                        .transpose()?;
-                    Ok(projectile.into_frame(shape))
-                })
-                .collect::<Result<_, D::Error>>()?;
+            let projectiles = restore_projectiles(sample.projectiles, &smoke_fields)
+                .map_err(de::Error::custom)?;
             Ok(ReplayFrame {
                 tick: sample.tick,
                 players,

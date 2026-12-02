@@ -49,7 +49,7 @@ impl RoundReplayCache {
                 DomainError::Internal(format!("unable to create round replay cache: {error}"))
             })?;
         let key = cache_key(request)?;
-        let path = self.root.join(format!("{key}.round.json"));
+        let path = self.root.join(format!("{key}.round.mpk"));
         let mut repaired = false;
         if path.is_file() {
             if let Ok(artifact) = read_document(&path, &key, request).await {
@@ -69,14 +69,11 @@ impl RoundReplayCache {
             generated_at: Utc::now(),
             artifact,
         };
-        let bytes = serde_json::to_vec(&document).map_err(|error| {
-            DomainError::Internal(format!("unable to encode round replay cache: {error}"))
-        })?;
-        if bytes.len() > usize::try_from(MAXIMUM_ENTRY_BYTES).unwrap_or(usize::MAX) {
-            return Err(DomainError::InvalidInput(
-                "round replay cache entry exceeds its byte budget".to_owned(),
-            ));
-        }
+        let mut bytes = Vec::new();
+        vibe_cs_demo::worker_protocol::write_message(&mut bytes, MAXIMUM_ENTRY_BYTES, &document)
+            .map_err(|error| {
+                DomainError::Internal(format!("unable to encode round replay cache: {error}"))
+            })?;
         let temporary = self
             .root
             .join(format!(".{key}.{}.partial", uuid::Uuid::new_v4()));
@@ -150,9 +147,11 @@ async fn read_document(
         .read_to_end(&mut bytes)
         .await
         .map_err(|error| DomainError::Internal(error.to_string()))?;
-    let document: CacheDocument = serde_json::from_slice(&bytes).map_err(|error| {
-        DomainError::InvalidInput(format!("invalid round replay cache JSON: {error}"))
-    })?;
+    let document: CacheDocument =
+        vibe_cs_demo::worker_protocol::read_message(bytes.as_slice(), MAXIMUM_ENTRY_BYTES)
+            .map_err(|error| {
+                DomainError::InvalidInput(format!("invalid round replay cache data: {error}"))
+            })?;
     if document.key != key {
         return Err(DomainError::InvalidInput(
             "round replay cache key mismatch".to_owned(),
@@ -278,7 +277,7 @@ async fn prune(root: &PathBuf, protected: &PathBuf) -> Result<(), DomainError> {
         .map_err(|error| DomainError::Internal(error.to_string()))?
     {
         let path = entry.path();
-        if path.extension().and_then(|value| value.to_str()) != Some("json") {
+        if path.extension().and_then(|value| value.to_str()) != Some("mpk") {
             continue;
         }
         let metadata = entry
@@ -425,6 +424,55 @@ mod tests {
         }
     }
 
+    #[test]
+    fn selected_round_messagepack_shares_smoke_history_across_frames() {
+        use vibe_cs_domain::{ReplayProjectile, ReplayProjectilePhase, ReplaySmokeKeyframe};
+
+        let mut round = artifact(&request());
+        let start_tick = round.frames[0].tick;
+        let effect = ReplayProjectile {
+            id: "smoke:1".into(),
+            kind: "smoke".into(),
+            phase: ReplayProjectilePhase::Effect,
+            start_tick,
+            end_tick: round.metadata.end_tick,
+            position: [0.0; 3],
+            owner_id: None,
+            active: true,
+            radius: None,
+            masks_vision: true,
+            flames: vec![],
+            smoke_color: None,
+            smoke_field: Some(
+                [ReplaySmokeKeyframe {
+                    tick: start_tick,
+                    server_tick: 1234,
+                    cells: vec![1, 128, 2, 0, 123, 255],
+                }]
+                .into(),
+            ),
+        };
+        for frame in &mut round.frames {
+            frame.projectiles.push(effect.clone());
+        }
+        let mut bytes = Vec::new();
+        vibe_cs_demo::worker_protocol::write_message(&mut bytes, MAXIMUM_ENTRY_BYTES, &round)
+            .unwrap();
+        let decoded: RoundReplayArtifact =
+            vibe_cs_demo::worker_protocol::read_message(bytes.as_slice(), MAXIMUM_ENTRY_BYTES)
+                .unwrap();
+        let first = decoded.frames[0].projectiles[0]
+            .smoke_field
+            .as_ref()
+            .unwrap();
+        let second = decoded.frames[1].projectiles[0]
+            .smoke_field
+            .as_ref()
+            .unwrap();
+        assert_eq!(round, decoded);
+        assert!(Arc::ptr_eq(first, second));
+    }
+
     #[tokio::test]
     async fn exact_round_cache_reuses_one_generation_and_repairs_corruption() {
         let temporary = TempDir::new().unwrap();
@@ -456,8 +504,8 @@ mod tests {
             temporary
                 .path()
                 .join("rounds")
-                .join(format!("{key}.round.json")),
-            b"not-json",
+                .join(format!("{key}.round.mpk")),
+            b"invalid cache record",
         )
         .await
         .unwrap();

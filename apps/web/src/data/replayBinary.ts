@@ -1,4 +1,4 @@
-/** ARPL v10. Old envelopes are rejected, never upgraded or read compatibly. */
+/** ARPL v11. Old envelopes are rejected, never upgraded or read compatibly. */
 import { t } from '@lingui/core/macro';
 import type { ReplayInventory } from '../shared/desktop/generated/ReplayInventory';
 
@@ -79,6 +79,23 @@ class Reader {
   done(): boolean { return this.offset === this.bytes.length; }
 }
 
+function validateSmokeSpans(cells: Uint8Array): void {
+  const view = new DataView(cells.buffer, cells.byteOffset, cells.byteLength);
+  let end = 0;
+  for (let offset = 0; offset < cells.length;) {
+    if (offset + 4 > cells.length) invalid();
+    const start = view.getUint16(offset, true) & 0x7fff;
+    const length = view.getUint16(offset + 2, true);
+    offset += 4;
+    if (start < end || !length || start + length > maximumSmokeCells || offset + length > cells.length) invalid();
+    end = start + length;
+    const next = offset + length;
+    while (offset < next) {
+      if (cells[offset++] === 0) invalid();
+    }
+  }
+}
+
 function cacheMetadata(value: unknown): ReplayCacheMetadata {
   if (!value || typeof value !== 'object') throw new Error(t`战术回放缓存元数据无效`);
   const record = value as Record<string, unknown>;
@@ -133,7 +150,7 @@ function readInventory(value: unknown): ReplayInventory | undefined {
 export async function decodeReplayBinary(buffer: ArrayBuffer): Promise<ReplayPayload> {
   if (buffer.byteLength < 16 || buffer.byteLength > MAXIMUM_BINARY_BYTES) invalid();
   const header = new DataView(buffer);
-  if (header.getUint32(0, true) !== 0x4c505241 || header.getUint16(4, true) !== 10 || header.getUint16(6, true) !== 1) throw new Error(t`不支持的二进制回放格式`);
+  if (header.getUint32(0, true) !== 0x4c505241 || header.getUint16(4, true) !== 11 || header.getUint16(6, true) !== 1) throw new Error(t`不支持的二进制回放格式`);
   const reader = new Reader(await inflateVerified(new Uint8Array(buffer, 16), header.getUint32(8, true), header.getUint32(12, true)));
   const cache = cacheMetadata(reader.json());
   const fidelity = fidelityMetadata(reader.json());
@@ -172,7 +189,7 @@ export async function decodeReplayBinary(buffer: ArrayBuffer): Promise<ReplayPay
   if (frameCount === 0 && (fidelity.start_tick !== 0 || fidelity.end_tick !== 0)) invalid();
   const playerPositions = identities.map(() => [0, 0, 0]);
   const projectilePositions = new Map<number, number[]>();
-  const smokeShapes = new Map<number, NonNullable<ReplayProjectileRecord['smoke_voxels']>>();
+  const smokeTracks = new Map<number, NonNullable<ReplayProjectileRecord['smoke_field']>>();
   const smokeColors = new Map<number, [number, number, number]>();
   const bombPosition = [0, 0, 0];
   const frames: ReplayFrameRecord[] = [];
@@ -273,26 +290,26 @@ export async function decodeReplayBinary(buffer: ArrayBuffer): Promise<ReplayPay
         start_tick, end_tick, position, active: Boolean(flags & 1), masks_vision: Boolean(flags & 2), radius, flames };
       if (smokeColor !== undefined) projectile.smoke_color = smokeColor;
       if (length === 0xffff) {
-        smokeShapes.delete(idIndex);
+        smokeTracks.delete(idIndex);
       } else {
-        let smoke = smokeShapes.get(idIndex);
+        let smoke = smokeTracks.get(idIndex);
         if (kind !== 'smoke' || projectile.phase !== 'effect') invalid();
         if (length !== 0xfffe) {
-          if (length > maximumSmokeCells) invalid();
           smoke = [];
-          let end = 0;
-          for (let run = 0; run < length; run += 1) {
-            const start = reader.u16();
-            const count = reader.u16();
-            const density = reader.u8();
-            if (start < end || count === 0 || density === 0 || start + count > maximumSmokeCells) invalid();
-            end = start + count;
-            smoke.push([start, count, density]);
+          let previousTick = -1;
+          for (let index = 0; index < length; index++) {
+            const tick = reader.u32();
+            if (tick <= previousTick) invalid();
+            previousTick = tick;
+            const server_tick = reader.u32();
+            const cells = reader.raw(reader.u32());
+            validateSmokeSpans(cells);
+            smoke.push({ tick, server_tick, cells });
           }
-          smokeShapes.set(idIndex, smoke);
+          smokeTracks.set(idIndex, smoke);
         }
         if (smoke === undefined) invalid();
-        projectile.smoke_voxels = smoke;
+        projectile.smoke_field = smoke;
       }
       projectiles.push(projectile);
     }

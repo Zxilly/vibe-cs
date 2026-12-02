@@ -1478,7 +1478,7 @@ mod tests {
                 let scene = to_bytes(response.into_body(), 16 * 1024 * 1024)
                     .await
                     .unwrap();
-                assert_eq!(&scene[..8], b"ARPL\x0a\0\x01\0");
+                assert_eq!(&scene[..8], b"ARPL\x0b\0\x01\0");
                 if let Ok(output) = std::env::var("VIBE_CAMERA_SCENE_OUTPUT") {
                     std::fs::write(output, &scene).unwrap();
                 }
@@ -1639,17 +1639,15 @@ mod tests {
         assert!(players.contains("m0NESY"));
         assert!(positioned_events > 0);
         assert!(round_frames.len() > positioned_events);
-        let smoke_densities: std::collections::BTreeSet<_> = generated
+        let field = generated
             .frames
             .iter()
             .flat_map(|frame| &frame.projectiles)
-            .filter_map(|effect| effect.smoke_voxels.as_deref())
-            .flatten()
-            .map(|&(_, _, density)| density)
-            .collect();
-        assert!(smoke_densities.len() >= 8);
-        assert!(smoke_densities.contains(&1));
-        assert!(smoke_densities.contains(&255));
+            .filter_map(|effect| effect.smoke_field.as_deref())
+            .find(|field| field.len() > 10)
+            .expect("native smoke keyframes");
+        assert!(vibe_cs_domain::smoke_field_size(field).is_ok());
+        assert!(field.iter().any(|step| !step.cells.is_empty()));
         assert!(generated.frames.iter().any(|frame| {
             frame.players.iter().any(|player| {
                 player.inventory.as_ref().is_some_and(|inventory| {

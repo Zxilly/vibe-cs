@@ -1,5 +1,6 @@
 import { DataArrayTexture, LinearFilter, Vector3 } from 'three';
 
+import { opticalSmokeDensity } from './smokeField';
 import { SMOKE_CELL, SMOKE_EDGE, type SmokeVoxelRuns } from './smokeGrid';
 import type { Point3 } from './sceneMath';
 import type { SmokeVolume } from './smokeVolume';
@@ -30,6 +31,7 @@ interface CachedProjection extends ShadowProjection {
 }
 
 const toByte = (value: number) => Math.round(Math.min(1, Math.max(0, value)) * 255);
+const extinction = Uint8Array.from({ length: 256 }, (_, density) => toByte(opticalSmokeDensity(density / 255)));
 const mix = (a: number, b: number, weight: number) => a + (b - a) * weight;
 
 /** Pack the four XY corners at each Z plane and replicate boundary texels for edge clamping. */
@@ -51,10 +53,10 @@ function writeCornerGrid(
       const nearRow = sourceSlice + Math.max(0, y - 1) * SMOKE_EDGE;
       const farRow = sourceSlice + Math.min(SMOKE_EDGE - 1, y) * SMOKE_EDGE;
       const row = y * CORNER_EDGE + z * CORNER_PLANE;
-      let near = source[nearRow + beforeX]!, far = source[farRow + beforeX]!;
+      let near = extinction[source[nearRow + beforeX]!]!, far = extinction[source[farRow + beforeX]!]!;
       for (let x = firstX; x <= lastX; x += 1) {
         const texel = Math.min(SMOKE_EDGE - 1, x);
-        const nearNext = source[nearRow + texel]!, farNext = source[farRow + texel]!;
+        const nearNext = extinction[source[nearRow + texel]!]!, farNext = extinction[source[farRow + texel]!]!;
         grid[row + x] = near | (nearNext << 8) | (far << 16) | (farNext << 24);
         near = nearNext;
         far = farNext;
@@ -238,12 +240,15 @@ export class SmokeSunShadows {
     let changed = false;
     for (let layer = 0; layer < MAX_CASTERS; layer += 1) {
       const tile = this.tiles[layer];
-      if (tile && !volumes.get(tile.id)?.mesh.visible) this.tiles[layer] = null;
+      if (tile) {
+        const volume = volumes.get(tile.id);
+        if (!volume?.mesh.visible || !volume.voxelRuns?.length) this.tiles[layer] = null;
+      }
     }
     for (const [id, volume] of volumes) {
-      if (!volume.mesh.visible) continue;
+      const runs = volume.voxelRuns;
+      if (!volume.mesh.visible || !runs?.length) continue;
       if (count === MAX_CASTERS) break;
-      const runs = volume.voxelRuns!;
       let layer = this.tiles.findIndex((tile) => tile?.id === id);
       if (layer === -1) layer = this.tiles.indexOf(null);
       if (layer === -1) continue;

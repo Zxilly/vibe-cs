@@ -41,6 +41,22 @@ export interface MapSceneObjects {
   dispose(): void;
 }
 
+/** Batch positions are packed three per vertex, without morphs or normalization. */
+function batchBounds(positions: Uint16Array): Box3 {
+  let minX = Infinity, minY = Infinity, minZ = Infinity;
+  let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+  for (let i = 0; i < positions.length; i += 3) {
+    const x = positions[i]!, y = positions[i + 1]!, z = positions[i + 2]!;
+    minX = Math.min(minX, x);
+    minY = Math.min(minY, y);
+    minZ = Math.min(minZ, z);
+    maxX = Math.max(maxX, x);
+    maxY = Math.max(maxY, y);
+    maxZ = Math.max(maxZ, z);
+  }
+  return new Box3(new Vector3(minX, minY, minZ), new Vector3(maxX, maxY, maxZ));
+}
+
 export function createMapSceneObjects(
   map: MapScene, clipping: Plane[], smokeShadows?: SmokeSunShadowUniforms,
 ): MapSceneObjects {
@@ -117,6 +133,9 @@ export function createMapSceneObjects(
     const grid = new Group();
     grid.position.fromArray(pass.grid.origin as number[]);
     grid.scale.fromArray(pass.grid.step as number[]);
+    // The position grid and batch meshes have fixed local transforms.
+    grid.updateMatrix();
+    grid.matrixAutoUpdate = false;
     root.add(grid);
     const gridDiagonal = Math.hypot(...pass.grid.step);
     const cullable: { mesh: Mesh; sections: readonly MapBatchSection[] }[] = [];
@@ -138,7 +157,7 @@ export function createMapSceneObjects(
       }
       if (kind === 'height') geometry.setAttribute('mapColor', batch.colors === null ? whiteVertices : new BufferAttribute(batch.colors, 4, true));
       geometry.setIndex(new BufferAttribute(batch.indices, 1));
-      geometry.computeBoundingBox();
+      geometry.boundingBox = batchBounds(batch.positions);
       geometry.boundingSphere = geometry.boundingBox!.getBoundingSphere(new Sphere());
       const surface = createSurfaceMaterial(batch, pass, gridDiagonal);
       own(surface.material);
@@ -164,6 +183,7 @@ export function createMapSceneObjects(
       // Over the overlays (a pool floor's caustics), under smoke and fire,
       // whatever the distance sort of map-sized sheets would say.
       if (kind === 'water') mesh.renderOrder = -0.5;
+      mesh.matrixAutoUpdate = false;
       grid.add(mesh);
       return mesh;
     });

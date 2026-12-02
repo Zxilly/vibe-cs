@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 
 import {
-  ClampToEdgeWrapping, LinearFilter, NoColorSpace, PerspectiveCamera, Plane, ShaderLib, Vector3,
+  Box3, BufferAttribute, ClampToEdgeWrapping, Group, LinearFilter, NoColorSpace, PerspectiveCamera, Plane, ShaderLib, Vector3,
   type Material, type Mesh, type Object3D, type Texture, type WebGLProgramParametersWithUniforms, type WebGLRenderer,
 } from 'three';
 import { describe, expect, it } from 'vitest';
@@ -72,6 +72,30 @@ describe.each<[string, () => MapScene]>([['the dev mock', () => decodeMapScene(m
       expect(released.size).toBe(owned.size);
     });
   });
+
+it('preserves packed bounds and updates world transforms after the map root is reparented', () => {
+  const map = golden();
+  const objects = createMapSceneObjects(map, [new Plane()]);
+  const scene = new Group();
+  const firstParent = new Group();
+  const secondParent = new Group();
+  firstParent.position.set(17, 23, -19);
+  secondParent.rotation.y = Math.PI / 4;
+  secondParent.position.set(-4, 8, 11);
+  scene.add(firstParent, secondParent);
+
+  const mesh = surfaces(objects.root)[0]!;
+  const box = new Box3().setFromBufferAttribute(new BufferAttribute(map.batches[0]!.positions, 3));
+  expect(mesh.geometry.boundingBox).toEqual(box);
+  const grid = mesh.parent!;
+  for (const parent of [firstParent, secondParent]) {
+    parent.add(objects.root);
+    scene.updateMatrixWorld();
+    const world = parent.matrixWorld.clone().multiply(objects.root.matrix).multiply(grid.matrix).multiply(mesh.matrix);
+    expect(mesh.matrixWorld.elements).toEqual(world.elements);
+  }
+  objects.dispose();
+});
 
 it('culls spatial sections and coalesces adjacent visible ranges without changing their indices', () => {
   const scene = decodeMapScene(mockMapScene());

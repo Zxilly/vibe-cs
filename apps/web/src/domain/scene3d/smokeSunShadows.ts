@@ -23,26 +23,34 @@ const toByte = (value: number) => Math.round(Math.min(1, Math.max(0, value)) * 2
 const mix = (a: number, b: number, weight: number) => a + (b - a) * weight;
 
 /** Pack the four XY corners at each Z plane and replicate boundary texels for edge clamping. */
-function writeCornerGrid(source: Readonly<Uint8Array>, grid: Uint32Array): void {
-  for (let z = 1; z <= SMOKE_EDGE; z += 1) {
-    const sourceSlice = (z - 1) * SMOKE_EDGE ** 2;
-    for (let y = 0; y < CORNER_EDGE; y += 1) {
+function writeCornerGrid(
+  source: Readonly<Uint8Array>, grid: Uint32Array, bounds: ReturnType<typeof fitShadowBounds>,
+): void {
+  // Rays stay inside the clipped bounds. Pad one corner for rounding and keep
+  // the additional upper Z plane read by trilinear interpolation.
+  const firstX = Math.max(0, Math.floor(bounds.minX + 0.5) - 1);
+  const firstY = Math.max(0, Math.floor(bounds.minY + 0.5) - 1);
+  const firstZ = Math.max(0, Math.floor(bounds.minZ + 0.5) - 1);
+  const lastX = Math.min(SMOKE_EDGE, Math.floor(bounds.maxX + 0.5) + 1);
+  const lastY = Math.min(SMOKE_EDGE, Math.floor(bounds.maxY + 0.5) + 1);
+  const lastZ = Math.min(SMOKE_EDGE + 1, Math.floor(bounds.maxZ + 0.5) + 2);
+  const beforeX = Math.max(0, firstX - 1);
+  for (let z = firstZ; z <= lastZ; z += 1) {
+    const sourceSlice = Math.min(SMOKE_EDGE - 1, Math.max(0, z - 1)) * SMOKE_EDGE ** 2;
+    for (let y = firstY; y <= lastY; y += 1) {
       const nearRow = sourceSlice + Math.max(0, y - 1) * SMOKE_EDGE;
       const farRow = sourceSlice + Math.min(SMOKE_EDGE - 1, y) * SMOKE_EDGE;
       const row = y * CORNER_EDGE + z * CORNER_PLANE;
-      let near = source[nearRow]!, far = source[farRow]!;
-      grid[row] = near | (near << 8) | (far << 16) | (far << 24);
-      for (let x = 1; x < SMOKE_EDGE; x += 1) {
-        const nearNext = source[nearRow + x]!, farNext = source[farRow + x]!;
+      let near = source[nearRow + beforeX]!, far = source[farRow + beforeX]!;
+      for (let x = firstX; x <= lastX; x += 1) {
+        const texel = Math.min(SMOKE_EDGE - 1, x);
+        const nearNext = source[nearRow + texel]!, farNext = source[farRow + texel]!;
         grid[row + x] = near | (nearNext << 8) | (far << 16) | (farNext << 24);
         near = nearNext;
         far = farNext;
       }
-      grid[row + SMOKE_EDGE] = near | (near << 8) | (far << 16) | (far << 24);
     }
   }
-  grid.copyWithin(0, CORNER_PLANE, 2 * CORNER_PLANE);
-  grid.copyWithin((SMOKE_EDGE + 1) * CORNER_PLANE, SMOKE_EDGE * CORNER_PLANE, (SMOKE_EDGE + 1) * CORNER_PLANE);
 }
 
 function sampleDensity(grid: Readonly<Uint32Array>, x: number, y: number, z: number): number {
@@ -104,11 +112,14 @@ function fitShadowBounds(runs: SmokeVoxelRuns, basis: readonly [Vector3, Vector3
 }
 
 function projectVoxels(
-  id: string, runs: SmokeVoxelRuns, grid: Readonly<Uint32Array>, basis: readonly [Vector3, Vector3, Vector3], pixels: Uint8Array, layer: number,
+  id: string, runs: SmokeVoxelRuns, source: Readonly<Uint8Array>, grid: Uint32Array,
+  basis: readonly [Vector3, Vector3, Vector3], pixels: Uint8Array, layer: number,
 ): ShadowTile {
   const [u, v, sun] = basis;
   const { x: sunX, y: sunY, z: sunZ } = sun;
-  const { minimum, maximum, minX, minY, minZ, maxX, maxY, maxZ } = fitShadowBounds(runs, basis);
+  const bounds = fitShadowBounds(runs, basis);
+  const { minimum, maximum, minX, minY, minZ, maxX, maxY, maxZ } = bounds;
+  writeCornerGrid(source, grid, bounds);
   // Keep a transparent border around each tile for bilinear filtering.
   const du = (maximum[0]! - minimum[0]) / (TILE_EDGE - 2);
   const dv = (maximum[1]! - minimum[1]) / (TILE_EDGE - 2);
@@ -223,8 +234,7 @@ export class SmokeSunShadows {
       const atlas = uniforms.smokeShadowAtlas.value ??= this.createAtlas();
       let tile = this.tiles[layer];
       if (tile?.runs !== runs) {
-        writeCornerGrid(volume.voxelCells, this.cornerGrid);
-        tile = projectVoxels(id, runs, this.cornerGrid, this.basis, atlas.image.data as Uint8Array, layer);
+        tile = projectVoxels(id, runs, volume.voxelCells, this.cornerGrid, this.basis, atlas.image.data as Uint8Array, layer);
         this.tiles[layer] = tile;
         atlas.addLayerUpdate(layer);
         changed = true;

@@ -20,6 +20,7 @@ import { mapActorProbeUniforms } from './mapActorProbes';
 import { tonemapCurve } from './mapSceneMath';
 import { GLOW_FRAGMENT, GLOW_VERTEX, PUFF_FRAGMENT, PUFF_VERTEX, SPRITE_PULL } from './utilityEffectShaders';
 import { type Point3, sourcePoint } from './sceneMath';
+import { SmokeSunShadows } from './smokeSunShadows';
 import { SmokeVolume, createSmokeNoise, smokeTint } from './smokeVolume';
 
 /* ── shared numbers ───────────────────────────────────────────────────── */
@@ -501,6 +502,8 @@ export class UtilityEffects {
   private readonly effects = new Map<string, EffectVisual>();
   private readonly flying = new Map<string, FlyingVisual>();
   private readonly volumes = new Map<string, SmokeVolume>();
+  private readonly shadows = new SmokeSunShadows();
+  get smokeShadows() { return this.shadows.uniforms; }
   private smokeNoise: Data3DTexture | undefined;
   private readonly view = new Frustum();
   private readonly viewProjection = new Matrix4();
@@ -536,6 +539,7 @@ export class UtilityEffects {
 
   /** The map's sun and tonemap light the smoke like the surfaces around it. */
   setLighting(lighting: MapLighting | null): void {
+    this.shadows.setSun(lighting?.sunColor.some((channel) => channel > 0) ? lighting.sunDirection : null);
     if (lighting === null) {
       this.lighting.toneCurve.value.copy(NO_MAP_TONE.curve);
       this.lighting.toneRange.value.copy(NO_MAP_TONE.range);
@@ -581,6 +585,7 @@ export class UtilityEffects {
     for (const [id, volume] of this.volumes) if (!liveVolumes.has(id)) { volume.dispose(); this.volumes.delete(id); }
     for (const [id, visual] of this.flying) if (!liveFlying.has(id)) { visual.object.removeFromParent(); this.flying.delete(id); }
     for (const [id, visual] of this.effects) if (!liveEffects.has(id)) { this.removeEffect(visual); this.effects.delete(id); }
+    this.shadows.update(this.volumes);
   }
 
   /** What the factory draws has changed: grenades in flight are made again at the next update. */
@@ -660,6 +665,7 @@ export class UtilityEffects {
     for (const volume of this.volumes.values()) volume.dispose();
     this.volumes.clear();
     this.smokeNoise?.dispose();
+    this.shadows.dispose();
     this.puffMaterial.dispose(); this.glowMaterial.dispose(); this.noise.dispose();
   }
 }

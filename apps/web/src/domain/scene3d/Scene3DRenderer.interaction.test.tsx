@@ -315,7 +315,7 @@ it('patches the installed Three shaders for UVs, light, tint masks and modulatio
   expect(lit.uniforms['sunColor']!.value).toEqual([3, 2, 1]);
   expect(lit.uniforms['toneRange']!.value.y).toBe(2);
   expect(meshes.map((mesh) => material(mesh).defines)).toEqual([
-    { MAP_LIGHT_VERTEX: '' }, { MAP_LIGHT_VERTEX: '' }, { MAP_LIGHT_VERTEX: '' }, {}, { MAP_MODULATE: '1.0' }, { MAP_MODULATE: '0.5' },
+    { MAP_LIGHT_VERTEX: '', MAP_SMOKE_SHADOWS: '' }, { MAP_LIGHT_VERTEX: '', MAP_SMOKE_SHADOWS: '' }, { MAP_LIGHT_VERTEX: '' }, {}, { MAP_MODULATE: '1.0' }, { MAP_MODULATE: '0.5' },
   ]);
   expect(meshes[0]!.geometry.getAttribute('mapLight').array).toBeInstanceOf(Uint8Array);
   expect(meshes[3]!.geometry.getAttribute('mapLight')).toBeUndefined();

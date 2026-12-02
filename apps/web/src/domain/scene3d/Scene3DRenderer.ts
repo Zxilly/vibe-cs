@@ -234,7 +234,7 @@ export class Scene3DRenderer {
     let drawable = true;
     if (map !== null) {
       // Nothing is uploaded yet, so a scene that cannot be drawn costs nothing.
-      const objects = createMapSceneObjects(map, this.mapClipping);
+      const objects = createMapSceneObjects(map, this.mapClipping, this.effects.smokeShadows);
       drawable = [...objects.extensions].every((name) => this.renderer.extensions.has(name));
       if (drawable) {
         this.map = objects;

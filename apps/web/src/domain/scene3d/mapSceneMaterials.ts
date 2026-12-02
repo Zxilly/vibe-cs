@@ -185,6 +185,8 @@ export function createSurfaceMaterial(batch: MapBatch, pass: SurfacePass, gridDi
   const define = (name: string, value: string | number = '') => { defines[name] = value; };
   if (batch.lightmapUvs !== null) define('MAP_LIGHT_LIGHTMAP');
   if (batch.light !== null) define('MAP_LIGHT_VERTEX');
+  if (water === null && !blended && 'smokeShadowCount' in pass.uniforms &&
+    (batch.lightmapUvs !== null || batch.light !== null)) define('MAP_SMOKE_SHADOWS');
   if (alpha === 'multiply' || alpha === 'mod2x') define('MAP_MODULATE', alpha === 'mod2x' ? '0.5' : '1.0');
   const debris = water !== null && water.debris !== null && !pass.sky;
   if (blend?.kind === 'height') {

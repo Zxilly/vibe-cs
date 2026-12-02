@@ -16,6 +16,7 @@ import { BACKDROP_FRAGMENT, BACKDROP_VERTEX } from './mapSceneShaders';
 import { createCubeTexture, createTexture, CUBE_EXTENSION, textureExtension } from './mapSceneTextures';
 import { mapVisibility } from './mapSceneVisibility';
 import { sourcePoint } from './sceneMath';
+import type { SmokeSunShadowUniforms } from './smokeSunShadows';
 
 export interface MapSceneObjects {
   readonly root: Group;
@@ -40,7 +41,9 @@ export interface MapSceneObjects {
   dispose(): void;
 }
 
-export function createMapSceneObjects(map: MapScene, clipping: Plane[]): MapSceneObjects {
+export function createMapSceneObjects(
+  map: MapScene, clipping: Plane[], smokeShadows?: SmokeSunShadowUniforms,
+): MapSceneObjects {
   const disposables: { dispose(): void }[] = [];
   const own = <T extends { dispose(): void }>(value: T): T => { disposables.push(value); return value; };
 
@@ -162,7 +165,7 @@ export function createMapSceneObjects(map: MapScene, clipping: Plane[]): MapScen
 
   const shared = { textures: map.textures, materials: map.materials, texture, white, fullMask, reflective: cube !== null };
   const main = surfaces(map.batches, {
-    ...shared, uniforms: { ...common, ...sun(lighting.sunDirection, lighting.sunColor) }, clipping,
+    ...shared, uniforms: { ...common, ...sun(lighting.sunDirection, lighting.sunColor), ...smokeShadows }, clipping,
     grid: { origin: map.origin, step: map.step }, worldScale: 1, sky: false,
   });
   const bounds = new Box3();

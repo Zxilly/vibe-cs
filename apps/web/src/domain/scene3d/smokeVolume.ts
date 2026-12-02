@@ -5,10 +5,9 @@ import {
 
 import { MAP_ACTOR_PROBES, type MapActorProbeUniforms } from './mapActorProbes';
 import { TONEMAP } from './mapSceneShaders';
+import { SMOKE_CELL as CELL, SMOKE_EDGE as EDGE } from './smokeGrid';
 import type { Point3 } from './sceneMath';
 
-const EDGE = 32;
-const CELL = 20;
 const HALF = EDGE * CELL / 2;
 const TARGET_STEP = 6;
 const MAX_STEPS = Math.ceil(Math.sqrt(3) * EDGE * CELL / TARGET_STEP) + 1;
@@ -97,6 +96,8 @@ export function smokeTint(color: Point3 | undefined): Point3 {
     1 - SMOKE_DYE_MIX + SMOKE_DYE_MIX * color[2] / light,
   ];
 }
+
+export type SmokeVoxelRuns = readonly (readonly [number, number])[];
 
 type SceneLightUniforms = Record<'toneCurve' | 'toneRange' | 'sunDirection' | 'sunColor', IUniform>;
 
@@ -238,7 +239,7 @@ export class SmokeVolume {
   private readonly geometry = new BoxGeometry(1, 1, 1);
   private readonly material: ShaderMaterial;
   readonly mesh: Mesh<BoxGeometry, ShaderMaterial>;
-  private previous: readonly (readonly [number, number])[] | null = null;
+  private previous: SmokeVoxelRuns | null = null;
   private previousColor: Point3 | undefined;
 
   constructor(
@@ -259,7 +260,11 @@ export class SmokeVolume {
     this.mesh.renderOrder = 31;
   }
 
-  set(runs: readonly (readonly [number, number])[], opacity: number, age: number, color?: Point3): void {
+  get voxelRuns(): SmokeVoxelRuns | null { return this.previous; }
+  get voxelCells(): Readonly<Uint8Array> { return this.cells; }
+  get opacity(): number { return this.uniform.opacity.value; }
+
+  set(runs: SmokeVoxelRuns, opacity: number, age: number, color?: Point3): void {
     this.uniform.opacity.value = opacity;
     this.uniform.smokeAge.value = age;
     if (color !== this.previousColor) {

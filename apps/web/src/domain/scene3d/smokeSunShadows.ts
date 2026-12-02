@@ -1,0 +1,215 @@
+import { DataArrayTexture, LinearFilter, Vector3 } from 'three';
+
+import { SMOKE_CELL, SMOKE_EDGE } from './smokeGrid';
+import type { Point3 } from './sceneMath';
+import type { SmokeVolume, SmokeVoxelRuns } from './smokeVolume';
+
+const TILE_EDGE = 32;
+const MAX_CASTERS = 16;
+const RAY_STEP = 0.5;
+const MIN_SHADOW_PATH = 20 / (SMOKE_CELL * SMOKE_EDGE);
+const SHADOW_EXTINCTION = 40;
+
+interface ShadowTile {
+  readonly id: string;
+  readonly runs: SmokeVoxelRuns;
+  readonly minimum: Point3;
+  readonly inverseSpan: Point3;
+}
+
+const toByte = (value: number) => Math.round(Math.min(1, Math.max(0, value)) * 255);
+
+function projectVoxels(
+  id: string, runs: SmokeVoxelRuns, grid: Readonly<Uint8Array>, basis: readonly [Vector3, Vector3, Vector3], pixels: Uint8Array, layer: number,
+): ShadowTile {
+  const [u, v, sun] = basis;
+  const minimum: [number, number, number] = [Infinity, Infinity, Infinity];
+  const maximum = [-Infinity, -Infinity, -Infinity];
+  const midpoint = (SMOKE_EDGE - 1) / 2;
+  for (const [start, count] of runs) {
+    for (let cell = start; cell < start + count; cell += 1) {
+      const x = cell % SMOKE_EDGE - midpoint;
+      const y = Math.floor(cell / SMOKE_EDGE) % SMOKE_EDGE - midpoint;
+      const z = Math.floor(cell / (SMOKE_EDGE ** 2)) - midpoint;
+      basis.forEach((axis, i) => {
+        const centre = x * axis.x + y * axis.y + z * axis.z;
+        minimum[i] = Math.min(minimum[i]!, centre);
+        maximum[i] = Math.max(maximum[i]!, centre);
+      });
+    }
+  }
+  basis.forEach(({ x, y, z }, i) => {
+    const reach = 0.5 * (Math.abs(x) + Math.abs(y) + Math.abs(z));
+    minimum[i] = minimum[i]! - reach;
+    maximum[i] = maximum[i]! + reach;
+  });
+  // Keep a transparent border around each tile for bilinear filtering.
+  const du = (maximum[0]! - minimum[0]) / (TILE_EDGE - 2);
+  const dv = (maximum[1]! - minimum[1]) / (TILE_EDGE - 2);
+  const startDepth = minimum[2];
+  const depthSpan = maximum[2]! - startDepth;
+  minimum[0] = minimum[0] - du;
+  minimum[1] = minimum[1] - dv;
+  const half = SMOKE_EDGE / 2;
+  const stepCount = Math.ceil(depthSpan / RAY_STEP);
+  const stepLength = depthSpan / stepCount;
+  const planeStart = layer * TILE_EDGE ** 2 * 4;
+  pixels.fill(0, planeStart, planeStart + TILE_EDGE ** 2 * 4);
+  for (let y = 1; y < TILE_EDGE - 1; y += 1) {
+    const t = minimum[1] + (y + 0.5) * dv;
+    for (let x = 1; x < TILE_EDGE - 1; x += 1) {
+      const s = minimum[0] + (x + 0.5) * du;
+      const originX = u.x * s + v.x * t + half;
+      const originY = u.y * s + v.y * t + half;
+      const originZ = u.z * s + v.z * t + half;
+      let first = 0, last = 0, occupiedSamples = 0;
+      for (let sample = 0; sample < stepCount; sample += 1) {
+        const d = startDepth + (sample + 0.5) * stepLength;
+        const ix = Math.floor(originX + sun.x * d);
+        const iy = Math.floor(originY + sun.y * d);
+        const iz = Math.floor(originZ + sun.z * d);
+        if ((ix | iy | iz) < 0 || Math.max(ix, iy, iz) >= SMOKE_EDGE) continue;
+        if (grid[ix + SMOKE_EDGE * (iy + SMOKE_EDGE * iz)] === 0) continue;
+        if (occupiedSamples === 0) first = sample;
+        last = sample + 1;
+        occupiedSamples += 1;
+      }
+      const at = planeStart + 4 * (x + TILE_EDGE * y);
+      const thickness = Math.min(1, occupiedSamples * stepLength / SMOKE_EDGE);
+      pixels[at] = toByte(thickness);
+      // Weight endpoints so filtered empty pixels do not pull depth forwards.
+      pixels[at + 1] = toByte(thickness * first / stepCount);
+      pixels[at + 2] = toByte(thickness * last / stepCount);
+    }
+  }
+  return {
+    id, runs,
+    minimum: [minimum[0] * SMOKE_CELL, minimum[1] * SMOKE_CELL, minimum[2] * SMOKE_CELL],
+    inverseSpan: [1 / (du * TILE_EDGE * SMOKE_CELL), 1 / (dv * TILE_EDGE * SMOKE_CELL), 1 / (depthSpan * SMOKE_CELL)],
+  };
+}
+
+/** Fits small light-space tiles to active clouds and reprojects only changed shapes. */
+export class SmokeSunShadows {
+  private readonly tiles = Array<ShadowTile | null>(MAX_CASTERS).fill(null);
+  private readonly u = new Vector3();
+  private readonly v = new Vector3();
+  private readonly sun = new Vector3();
+  private readonly sourcePosition = new Vector3();
+  private readonly basis = [this.u, this.v, this.sun] as const;
+
+  readonly uniforms = {
+    smokeShadowAtlas: { value: null as DataArrayTexture | null },
+    smokeShadowCount: { value: 0 },
+    smokeShadowU: { value: this.u },
+    smokeShadowV: { value: this.v },
+    smokeShadowSun: { value: this.sun },
+    smokeShadowRects: { value: new Float32Array(MAX_CASTERS * 4) },
+    smokeShadowDepths: { value: new Float32Array(MAX_CASTERS * 4) },
+  };
+
+  setSun(direction: Point3 | null): void {
+    this.uniforms.smokeShadowCount.value = 0;
+    this.tiles.fill(null);
+    if (direction === null) {
+      this.sun.set(0, 0, 0);
+      return;
+    }
+    this.sun.fromArray(direction).normalize();
+    const vertical = Math.abs(this.sun.z) > 0.99;
+    this.u.set(vertical ? 1 : 0, 0, vertical ? 0 : 1).cross(this.sun).normalize();
+    this.v.crossVectors(this.sun, this.u).normalize();
+  }
+
+  update(volumes: ReadonlyMap<string, SmokeVolume>): void {
+    if (this.sun.lengthSq() === 0) return;
+    const uniforms = this.uniforms;
+    let count = 0;
+    let changed = false;
+    for (let layer = 0; layer < MAX_CASTERS; layer += 1) {
+      const tile = this.tiles[layer];
+      if (tile && !volumes.get(tile.id)?.mesh.visible) this.tiles[layer] = null;
+    }
+    for (const [id, volume] of volumes) {
+      if (!volume.mesh.visible) continue;
+      if (count === MAX_CASTERS) break;
+      const runs = volume.voxelRuns!;
+      let layer = this.tiles.findIndex((tile) => tile?.id === id);
+      if (layer === -1) layer = this.tiles.indexOf(null);
+      if (layer === -1) continue;
+      const atlas = uniforms.smokeShadowAtlas.value ??= this.createAtlas();
+      let tile = this.tiles[layer];
+      if (tile?.runs !== runs) {
+        tile = projectVoxels(id, runs, volume.voxelCells, this.basis, atlas.image.data as Uint8Array, layer);
+        this.tiles[layer] = tile;
+        atlas.addLayerUpdate(layer);
+        changed = true;
+      }
+      const { minimum, inverseSpan } = tile;
+      const { x, y, z } = volume.mesh.position;
+      const source = this.sourcePosition.set(x, -z, y);
+      const at = count * 4;
+      const rects = uniforms.smokeShadowRects.value;
+      rects[at] = this.u.dot(source) + minimum[0];
+      rects[at + 1] = this.v.dot(source) + minimum[1];
+      rects[at + 2] = inverseSpan[0];
+      rects[at + 3] = inverseSpan[1];
+      const depths = uniforms.smokeShadowDepths.value;
+      depths[at] = this.sun.dot(source) + minimum[2];
+      depths[at + 1] = inverseSpan[2];
+      depths[at + 2] = volume.opacity ** 2;
+      depths[at + 3] = layer;
+      count += 1;
+    }
+    uniforms.smokeShadowCount.value = count;
+    if (changed) uniforms.smokeShadowAtlas.value!.needsUpdate = true;
+  }
+
+  private createAtlas(): DataArrayTexture {
+    const texture = new DataArrayTexture(new Uint8Array(TILE_EDGE ** 2 * 4 * MAX_CASTERS),
+      TILE_EDGE, TILE_EDGE, MAX_CASTERS);
+    texture.minFilter = texture.magFilter = LinearFilter;
+    return texture;
+  }
+
+  dispose(): void {
+    this.uniforms.smokeShadowAtlas.value?.dispose();
+    this.uniforms.smokeShadowAtlas.value = null;
+    this.setSun(null);
+  }
+}
+
+export type SmokeSunShadowUniforms = SmokeSunShadows['uniforms'];
+
+export const SMOKE_SUN_SHADOWS = `
+uniform highp sampler2DArray smokeShadowAtlas;
+uniform int smokeShadowCount;
+uniform vec3 smokeShadowU;
+uniform vec3 smokeShadowV;
+uniform vec3 smokeShadowSun;
+uniform vec4 smokeShadowRects[${MAX_CASTERS}];
+uniform vec4 smokeShadowDepths[${MAX_CASTERS}];
+
+float smokeSunTransmission() {
+  vec3 world = cameraPosition - vMapView * mat3(viewMatrix);
+  vec3 source = vec3(world.x, -world.z, world.y);
+  vec2 projected = vec2(dot(source, smokeShadowU), dot(source, smokeShadowV));
+  float depth = dot(source, smokeShadowSun);
+  float opticalDepth = 0.0;
+  for (int i = 0; i < ${MAX_CASTERS}; ++i) {
+    if (i >= smokeShadowCount) break;
+    vec4 rect = smokeShadowRects[i];
+    vec2 uv = (projected - rect.xy) * rect.zw;
+    if (any(lessThanEqual(uv, vec2(0.0))) || any(greaterThanEqual(uv, vec2(1.0)))) continue;
+    vec4 interval = smokeShadowDepths[i];
+    float receiver = (depth - interval.x) * interval.y;
+    if (receiver >= 1.0) continue;
+    vec3 column = texture(smokeShadowAtlas, vec3(uv, interval.w)).rgb;
+    if (column.r <= ${MIN_SHADOW_PATH.toFixed(6)}) continue;
+    vec2 fromTo = column.gb / column.r;
+    float ahead = clamp((fromTo.y - receiver) / max(fromTo.y - fromTo.x, 0.02), 0.0, 1.0);
+    opticalDepth += max(column.r * ahead - ${MIN_SHADOW_PATH.toFixed(6)}, 0.0) * interval.z;
+  }
+  return exp2(-${SHADOW_EXTINCTION.toFixed(1)} * opticalDepth);
+}
+`;

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { type InstancedBufferGeometry, type Mesh, Object3D, PerspectiveCamera, type ShaderMaterial } from 'three';
 
-import type { MapActorLighting } from '../../data/mapSceneBinary';
+import type { MapActorLighting, MapLighting } from '../../data/mapSceneBinary';
 import type { ReplayProjectileRecord } from '../../shared/desktop/dto';
 import { PlayerFigures } from './playerFigures';
 import {
@@ -197,6 +197,68 @@ describe('effect objects', () => {
     expect(opacity!.value).toBe(1);
     effects.dispose();
     figures.dispose();
+  });
+
+  const lighting: MapLighting = {
+    sunDirection: [0, 0, 1], sunColor: [1, 1, 1], lightmap: null,
+    tonemap: { scale: 1, shoulder: 0.15, linearStrength: 0.5, linearAngle: 0.1,
+      toeStrength: 0.2, toeNum: 0.02, toeDen: 0.3, white: 4 },
+  };
+
+  it('reuses a sun projection until a smoke shape changes and keeps surviving atlas layers stable', () => {
+    const effects = new UtilityEffects(() => new Object3D());
+    const centre = 16 + 16 * 32 + 16 * 1_024;
+    const smoke = record({ smoke_voxels: [[centre, 1], [centre + 1_024, 1]] });
+    const other: ReplayProjectileRecord = { ...smoke, id: 'effect:smoke:8', position: [120, 200, 30] };
+    const { smokeShadowAtlas, smokeShadowCount, smokeShadowRects, smokeShadowDepths } = effects.smokeShadows;
+
+    effects.update([smoke], at(4), RATE);
+    expect(smokeShadowAtlas.value).toBeNull();
+    effects.setLighting(lighting);
+    effects.update([smoke, other], at(4), RATE);
+    const atlas = smokeShadowAtlas.value!;
+    const pixels = atlas.image.data as Uint8Array;
+    const version = atlas.version;
+    expect(smokeShadowCount.value).toBe(2);
+    expect(pixels[0]).toBe(0);
+    // Two stacked 20-unit voxels give a column of 40/640 of the source grid.
+    expect([...pixels.slice(4 * (16 + 16 * 32), 4 * (16 + 16 * 32) + 3)]).toEqual([16, 0, 16]);
+
+    const oldRect = smokeShadowRects.value[5]!;
+    const later: ReplayProjectileRecord = { ...other, position: [140, 200, 30] };
+    effects.update([later], at(16.5), RATE);
+    expect(smokeShadowCount.value).toBe(1);
+    expect(smokeShadowRects.value[1]).toBeCloseTo(oldRect + 20, 4);
+    expect(smokeShadowDepths.value[2]).toBe(0.25);
+    expect(smokeShadowDepths.value[3]).toBe(1);
+    expect(atlas.version).toBe(version);
+
+    effects.update([{ ...later, smoke_voxels: [[centre, 1]] }], at(6), RATE);
+    expect(atlas.version).toBe(version + 1);
+    effects.setLighting(null);
+    effects.update([later], at(6), RATE);
+    expect(smokeShadowCount.value).toBe(0);
+    effects.dispose();
+    expect(smokeShadowAtlas.value).toBeNull();
+  });
+
+  it('keeps existing casters when a seventeenth cloud becomes visible', () => {
+    const effects = new UtilityEffects(() => new Object3D());
+    effects.setLighting(lighting);
+    const centre = 16 + 16 * 32 + 16 * 1_024;
+    const first = record({ start_tick: at(4), smoke_voxels: [[centre, 1]] });
+    const active = Array.from({ length: 16 }, (_, index) =>
+      record({ id: 'effect:smoke:cas' + index, smoke_voxels: [[centre, 1]] }));
+    const { smokeShadowAtlas, smokeShadowCount, smokeShadowDepths } = effects.smokeShadows;
+    effects.update([first, ...active], at(4), RATE);
+    const version = smokeShadowAtlas.value!.version;
+
+    effects.update([first, ...active], at(5), RATE);
+    expect(smokeShadowCount.value).toBe(16);
+    expect(smokeShadowAtlas.value!.version).toBe(version);
+    expect([...smokeShadowDepths.value].filter((_, index) => index % 4 === 3))
+      .toEqual(Array.from({ length: 16 }, (_, index) => index));
+    effects.dispose();
   });
 
   it('places 20-unit smoke cells around the detonation and shares the advected noise', () => {

@@ -1,3 +1,5 @@
+import { SMOKE_SUN_SHADOWS } from './smokeSunShadows';
+
 /**
  * GLSL of the map scene. One source for every surface, selected by defines (which
  * Three makes part of the program key), patched into MeshBasicMaterial so that
@@ -565,7 +567,7 @@ varying vec3 vMapView;
   uniform float decalMultiply;
   varying vec2 vDecalUv;
 #endif
-${TONEMAP}${LIGHT}${has('MAP_WATER_REFLECTION') ? SKY_CUBE : ''}`;
+${TONEMAP}${LIGHT}${has('MAP_SMOKE_SHADOWS') ? SMOKE_SUN_SHADOWS : ''}${has('MAP_WATER_REFLECTION') ? SKY_CUBE : ''}`;
 }
 
 /**
@@ -621,7 +623,12 @@ export const FRAGMENT_OUTPUT = `
   #else
     #if defined(MAP_LIGHT_LIGHTMAP) || defined(MAP_LIGHT_VERTEX)
       vec4 light = mapLighting();
-      outgoingLight *= light.rgb + sunColor * max(dot(mapNormal(), sunDirection), 0.0) * light.a;
+      float lambert = max(dot(mapNormal(), sunDirection), 0.0);
+      float sunVisibility = light.a;
+      #ifdef MAP_SMOKE_SHADOWS
+        if (smokeShadowCount > 0 && lambert > 0.0 && sunVisibility > 0.001) sunVisibility *= smokeSunTransmission();
+      #endif
+      outgoingLight *= light.rgb + sunColor * lambert * sunVisibility;
     #endif
     outgoingLight = mapTonemap(outgoingLight);
   #endif

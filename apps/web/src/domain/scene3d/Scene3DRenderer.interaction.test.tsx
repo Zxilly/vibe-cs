@@ -23,6 +23,8 @@ const gpu = vi.hoisted(() => ({ render: vi.fn(), viewport: vi.fn(), size: vi.fn(
 vi.mock('three', async (original) => ({
   ...await original<typeof import('three')>(),
   WebGLRenderer: class {
+    capabilities = { maxSamples: 4 };
+    getRenderTarget() { return gpu.renderTarget.mock.lastCall?.[0] ?? null; }
     setPixelRatio() {}
     extensions = { has: (name: string) => !gpu.unsupported.has(name) };
     setSize = gpu.size;
@@ -397,6 +399,28 @@ it('shows sky and utilities only with a map, and keeps the letterbox dark', () =
   controller.setMap(null);
   frame();
   expect(behind()).toBe('000000');
+});
+
+it('presents a graded map through its recording aperture and draws directly without HDR support', () => {
+  const map = mapScene();
+  const colorCorrection = { size: 2, data: new Uint8Array(32).fill(255) };
+  const graded = { ...map, lighting: { ...map.lighting, colorCorrection } };
+  const controller = create();
+  controller.setMap(graded);
+  frame();
+  const hdr = gpu.renderTarget.mock.calls.flat().find((target) => target?.samples === 4);
+  expect([hdr?.width, hdr?.height]).toEqual([800, 450]);
+  expect(gpu.renderTarget).toHaveBeenLastCalledWith(null);
+  expect(gpu.viewport).toHaveBeenLastCalledWith(0, 75, 800, 450);
+  const pass = gpu.render.mock.lastCall![0] as Scene;
+  expect((pass.children[0] as Mesh).frustumCulled).toBe(false);
+
+  gpu.unsupported.add('EXT_color_buffer_float');
+  gpu.renderTarget.mockClear();
+  controller.setMap(graded);
+  frame();
+  expect(gpu.renderTarget.mock.calls.flat().some((target) => target?.samples === 4)).toBe(false);
+  expect(gpu.render.mock.lastCall![0]).not.toBe(pass);
 });
 
 it('updates the grenade trail buffer when the observed sample window changes', () => {

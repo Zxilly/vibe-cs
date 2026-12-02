@@ -1,10 +1,10 @@
-/** Native Source 2 ground-fire sprite passes. All colours below the transfer function are linear. */
+/** Ground-fire sprite passes. Emission and premultiplied blending follow Source 2 Viewer
+ * eae48c0, Renderer/Shaders/particle_spritecard.frag.slang (ValveResourceFormat, MIT). */
 export const GROUND_FIRE_SHADER = `
 uniform sampler2D fireAtlas;
 uniform sampler2D outlineAtlas;
 uniform sampler2D centerAtlas;
 varying vec2 vFireUv;
-varying vec4 vFireBounds;
 // Colour lookup from the primary molotov_groundfire_main_fancy sprite renderer.
 vec3 fireGradient(float x) {
   vec3 color = vec3(0.0);
@@ -47,23 +47,21 @@ void shadeGroundFire(float kind, vec3 particleTint, out vec3 colour, out float s
     float ramp = dot(sRGBTransferOETF(vec4(texel.rgb * texel.a, 1.)).rgb, luma);
     #ifdef INCENDIARY_FIRE
     vec3 mapped = outlineGradient(ramp);
+    #ifdef EFFECTS_BLOOM
+    colour = mix(mapped, vec3(dot(mapped, luma)), 0.15);
+    #else
     colour = 1.25 * mix(mapped, vec3(dot(mapped, luma)), 0.15);
+    #endif
     strength = texel.a * spriteDepthFade(3.);
     #else
-    // Approximate the outline's lower-resolution additive bloom using samples
-    // inside this packed frame. Blur emission before applying scene-depth fade.
-    vec2 spread = (vFireBounds.zw - vFireBounds.xy) * 0.035;
-    vec2 halfTexel = min(vec2(0.5) / vec2(textureSize(outlineAtlas, 0)), (vFireBounds.zw - vFireBounds.xy) * 0.5);
-    vec2 lo = vFireBounds.xy + halfTexel, hi = vFireBounds.zw - halfTexel;
-    vec4 bloom = 0.25 * (
-        texture2D(outlineAtlas, clamp(vFireUv + spread, lo, hi))
-      + texture2D(outlineAtlas, clamp(vFireUv - spread, lo, hi))
-      + texture2D(outlineAtlas, clamp(vFireUv + vec2(spread.x, -spread.y), lo, hi))
-      + texture2D(outlineAtlas, clamp(vFireUv + vec2(-spread.x, spread.y), lo, hi)));
-    float softRamp = dot(sRGBTransferOETF(vec4(bloom.rgb * bloom.a, 1.)).rgb, luma);
-    vec3 direct = 6. * texel.rgb * outlineGradient(ramp);
-    colour = (direct + 3. * bloom.rgb * outlineGradient(softRamp)) * particleTint;
-    strength = min(1., 2. * mix(texel.a * texel.a, bloom.a, 0.35)) * spriteDepthFade(3.);
+    vec3 mapped = texel.rgb * outlineGradient(ramp) * particleTint;
+    #ifdef EFFECTS_BLOOM
+    colour = 4. * mapped;
+    strength = texel.a * spriteDepthFade(3.);
+    #else
+    colour = 6. * mapped;
+    strength = min(1., 2. * texel.a * texel.a) * spriteDepthFade(3.);
+    #endif
     #endif
   } else {
     bool center = kind < -0.5;
@@ -80,7 +78,17 @@ void shadeGroundFire(float kind, vec3 particleTint, out vec3 colour, out float s
     }
     #endif
     vec3 fire = particleTint * texel.rgb * mix(vec3(1.0), tint, 0.5);
-    colour = (center ? 8.0 : 4.0) * mix(fire, vec3(dot(fire, luma)), 0.1);
+    float emission = center ? 8.0 : 4.0;
+    float desaturation = 0.1;
+    #ifdef EFFECTS_BLOOM
+      #ifdef INCENDIARY_FIRE
+      emission = center ? 6.0 : 4.0;
+      desaturation = center ? 0.15 : 0.1;
+      #else
+      emission = center ? 10.0 : 4.0;
+      #endif
+    #endif
+    colour = emission * mix(fire, vec3(dot(fire, luma)), desaturation);
     strength = texel.a * mix(1.0, texel.a, 0.5) * spriteDepthFade(10.0);
   }
 }

@@ -79,6 +79,35 @@ describe('installed utility sprites', () => {
     effects.dispose();
   });
 
+  it.each(['molotov', 'incendiary'] as const)('shares the %s atlas and resized instance buffer with the isolated bloom scene', (kind) => {
+    const effects = new UtilityEffects(() => new Object3D());
+    const camera = new PerspectiveCamera(70, 1, 1, 4000);
+    camera.position.set(0, 60, 300);
+    camera.lookAt(100, 30, -200);
+    const fire = record({ kind, end_tick: at(7), flames: [[100, 200, 30]] });
+    effects.setUtilitySprites(atlas);
+    effects.update([fire], at(3), RATE);
+    expect(effects.hasVisibleBloom(camera)).toBe(true);
+    const bloom = effects.bloomScene.children[0] as Mesh<InstancedBufferGeometry, ShaderMaterial>;
+    const source = meshes(effects).find((mesh) => mesh.geometry === bloom.geometry) as Mesh<InstancedBufferGeometry, ShaderMaterial>;
+    expect(bloom.material.defines).toHaveProperty('EFFECTS_BLOOM');
+    expect(bloom.material.uniforms.fireAtlas).toBe(source.material.uniforms.fireAtlas);
+    expect(bloom.material.uniforms.sceneDepth).toBe(source.material.uniforms.sceneDepth);
+    const initial = bloom.geometry;
+    const flames: [number, number, number][] = Array.from({ length: 60 }, (_, i) => [100 + i * 15, 200, 30]);
+    effects.update([{ ...fire, flames }], at(3), RATE);
+    expect(bloom.geometry).toBe(source.geometry);
+    expect(bloom.geometry).not.toBe(initial);
+    const dispose = vi.spyOn(bloom.geometry, 'dispose');
+    effects.setUtilitySprites(null);
+    effects.update([fire], at(3), RATE);
+    expect(effects.hasVisibleBloom(camera)).toBe(false);
+    effects.update([], at(4), RATE);
+    expect(effects.bloomScene.children).toHaveLength(0);
+    expect(dispose).toHaveBeenCalledTimes(1);
+    effects.dispose();
+  });
+
   it('binds the Rust sprite fixture to the Molotov material and its instanced frame rectangles', () => {
     const bytes = readFileSync(new URL('../../../../../crates/source-assets/tests/fixtures/utility_sprites.vspr', import.meta.url));
     const installed = readUtilitySprites(Uint8Array.from(bytes).buffer);
@@ -402,7 +431,7 @@ describe('effect objects', () => {
   });
 
   const lighting: MapLighting = {
-    sunDirection: [0, 0, 1], sunColor: [1, 1, 1], lightmap: null,
+    sunDirection: [0, 0, 1], sunColor: [1, 1, 1], lightmap: null, bloom: null, colorCorrection: null,
     tonemap: { scale: 1, shoulder: 0.15, linearStrength: 0.5, linearAngle: 0.1,
       toeStrength: 0.2, toeNum: 0.02, toeDen: 0.3, white: 4 },
   };

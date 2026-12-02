@@ -11,9 +11,11 @@ import { SMOKE_SUN_SHADOWS } from './smokeSunShadows';
 
 /** `c` is linear light; every surface and the sky cube end here, except modulation. */
 export const TONEMAP = `
+uniform bool mapOutputLinear;
 uniform vec4 toneCurve;
 uniform vec4 toneRange;
 vec3 mapTonemap(vec3 c) {
+  if (mapOutputLinear) return c;
   vec3 x = min(c * toneRange.y, vec3(toneRange.z));
   vec3 value = x * (toneCurve.x * x + toneCurve.y) / max(x * (toneCurve.z * x + toneCurve.w) + toneRange.x, vec3(1e-6));
   // The output encoding takes a power of the value.

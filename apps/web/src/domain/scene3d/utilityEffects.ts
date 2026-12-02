@@ -11,12 +11,13 @@
  */
 import {
   Box3, CustomBlending, type Data3DTexture, DataTexture, DoubleSide, Frustum, Group, InstancedBufferAttribute, InstancedBufferGeometry,
-  type Camera, type DepthTexture, type IUniform, type Texture, LinearMipmapLinearFilter, MathUtils, Matrix4, Mesh, type Object3D, OneFactor, OneMinusSrcAlphaFactor, PlaneGeometry, RepeatWrapping, ShaderMaterial, Sphere, Vector2, Vector3, Vector4,
+  type Camera, type DepthTexture, type IUniform, type Texture, LinearMipmapLinearFilter, MathUtils, Matrix4, Mesh, type Object3D, OneFactor, OneMinusSrcAlphaFactor, PlaneGeometry, RepeatWrapping, Scene, ShaderMaterial, Sphere, Vector2, Vector3, Vector4,
 } from 'three';
 
 import type { MapLighting, MapScene } from '../../data/mapSceneBinary';
 import type { UtilitySpriteAtlas } from '../../data/utilitySpriteBinary';
 import type { ReplayProjectileRecord } from '../../shared/desktop/dto';
+import { FireBloomSmoke } from './fireBloomSmoke';
 import { GroundFireSurface } from './groundFireSurface';
 import { fireGlows, type FireSheets, groundFireSheets } from './groundFireSprites';
 import { mapActorProbeUniforms } from './mapActorProbes';
@@ -416,6 +417,8 @@ interface EffectVisual {
   readonly group: Group;
   readonly puffs: InstanceLayer<Puff>;
   readonly glows: InstanceLayer<Glow>;
+  readonly smoke: boolean;
+  bloom?: Mesh<InstancedBufferGeometry, ShaderMaterial>;
   /** This tick's puffs and the record position they are written around. */
   shown: { readonly puffs: readonly Puff[]; readonly centre: Point3 };
 }
@@ -451,8 +454,12 @@ function glowMaterial(uniforms: Record<string, IUniform>, defines: Record<string
 
 export class UtilityEffects {
   readonly root = new Group();
+  /** Geometry authored solely for the effects bloom pass, never added to the main scene. */
+  readonly bloomScene = new Scene();
+  private readonly bloomSmoke = new FireBloomSmoke();
   private readonly noise = noiseTexture();
   private readonly lighting = {
+    mapOutputLinear: { value: false },
     toneCurve: { value: NO_MAP_TONE.curve.clone() },
     toneRange: { value: NO_MAP_TONE.range.clone() },
     sunDirection: { value: new Vector3(0, 1, 0) },
@@ -477,6 +484,12 @@ export class UtilityEffects {
   private readonly heSampler = { value: null as Texture | null };
   private readonly nativeFireMaterial = glowMaterial({ ...this.lighting, fireAtlas: this.fireSampler, centerAtlas: this.molotovCenter, outlineAtlas: this.molotovOutline }, { FIRE_ATLAS: '' });
   private readonly nativeIncendiaryMaterial = glowMaterial({ ...this.lighting, fireAtlas: this.fireSampler, centerAtlas: this.incendiaryOutline, outlineAtlas: this.incendiaryOutline }, { FIRE_ATLAS: '', INCENDIARY_FIRE: '' });
+  private readonly fireBloomMaterial = glowMaterial(
+    { ...this.nativeFireMaterial.uniforms, ...this.bloomSmoke.uniforms }, { ...this.nativeFireMaterial.defines, EFFECTS_BLOOM: '' },
+  );
+  private readonly incendiaryBloomMaterial = glowMaterial(
+    { ...this.nativeIncendiaryMaterial.uniforms, ...this.bloomSmoke.uniforms }, { ...this.nativeIncendiaryMaterial.defines, EFFECTS_BLOOM: '' },
+  );
   private readonly nativeHeMaterial = glowMaterial({ ...this.lighting, heFlare: this.heSampler }, { HE_FLARE: '' });
 
   setUtilitySprites(atlas: UtilitySpriteAtlas | null, supportsHdr = true): void {
@@ -505,6 +518,7 @@ export class UtilityEffects {
   private fireSurface: GroundFireSurface | undefined;
   private smokeBlast: SmokeBlastField | undefined;
   private readonly shadows = new SmokeSunShadows();
+  get linearOutput() { return this.lighting.mapOutputLinear; }
   get smokeShadows() { return this.shadows.uniforms; }
   private smokeNoise: Data3DTexture | undefined;
   private readonly view = new Frustum();
@@ -518,6 +532,30 @@ export class UtilityEffects {
     private readonly grenade: GrenadeFactory,
     private readonly smokeProbes = mapActorProbeUniforms(),
   ) {}
+
+  /** Call after resolving opaque depth for this camera. The bloom geometry
+   * borrows the direct draw's current instance buffer and world transform. */
+  hasVisibleBloom(camera: Camera): boolean {
+    if (!this.root.visible || !this.fireSheets || this.bloomScene.children.length === 0) return false;
+    camera.updateMatrixWorld();
+    this.root.updateWorldMatrix(true, true);
+    this.view.setFromProjectionMatrix(this.viewProjection.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
+    let visible = false;
+    for (const { bloom, glows } of this.effects.values()) {
+      if (!bloom?.visible) continue;
+      bloom.matrix.copy(glows.mesh.matrixWorld);
+      bloom.matrixWorldNeedsUpdate = true;
+      if (this.view.intersectsObject(glows.mesh)) visible = true;
+    }
+    return visible && this.bloomSmoke.prepare(this.volumes.values(), this.fallbackSmokeBounds(), this.view);
+  }
+
+  private *fallbackSmokeBounds(): Iterable<Box3> {
+    for (const { smoke, puffs } of this.effects.values()) {
+      if (!smoke || !puffs.mesh.visible) continue;
+      yield puffs.mesh.geometry.boundingSphere!.getBoundingBox(this.depthVolumeBounds).applyMatrix4(puffs.mesh.matrixWorld);
+    }
+  }
 
   needsSceneDepth(camera: Camera): boolean {
     if (this.volumes.size === 0 && this.effects.size === 0) return false;
@@ -660,7 +698,7 @@ export class UtilityEffects {
       });
       const group = new Group();
       group.add(puffs.mesh, glows.mesh);
-      visual = { group, puffs, glows, shown: { puffs: [], centre: projectile.position } };
+      visual = { group, puffs, glows, smoke: utilityLook(projectile.kind) === 'smoke', shown: { puffs: [], centre: projectile.position } };
       this.effects.set(projectile.id, visual);
       this.root.add(group);
     }
@@ -676,6 +714,16 @@ export class UtilityEffects {
     visual.shown = { puffs, centre: projectile.position };
     visual.puffs.set(farToNear(puffs, this.eye), projectile.position);
     visual.glows.set(glows, projectile.position);
+    if (nativeFire && !visual.bloom) {
+      visual.bloom = new Mesh(visual.glows.mesh.geometry, this.fireBloomMaterial);
+      visual.bloom.matrixAutoUpdate = false;
+      this.bloomScene.add(visual.bloom);
+    }
+    if (visual.bloom) {
+      visual.bloom.geometry = visual.glows.mesh.geometry;
+      visual.bloom.material = projectile.kind === 'incendiary' ? this.incendiaryBloomMaterial : this.fireBloomMaterial;
+      visual.bloom.visible = nativeFire && glows.some(({ fireFrame, intensity }) => fireFrame !== undefined && intensity > 0);
+    }
   }
 
   /**
@@ -693,6 +741,7 @@ export class UtilityEffects {
   }
 
   private removeEffect(visual: EffectVisual): void {
+    visual.bloom?.removeFromParent();
     visual.group.removeFromParent();
     visual.puffs.dispose();
     visual.glows.dispose();
@@ -710,6 +759,8 @@ export class UtilityEffects {
     this.shadows.dispose();
     this.setUtilitySprites(null);
     this.nativeHeMaterial.dispose();
+    this.fireBloomMaterial.dispose();
+    this.incendiaryBloomMaterial.dispose();
     this.nativeIncendiaryMaterial.dispose();
     this.nativeFireMaterial.dispose();
     this.puffMaterial.dispose(); this.glowMaterial.dispose(); this.noise.dispose();

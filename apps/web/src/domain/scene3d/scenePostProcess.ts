@@ -1,0 +1,135 @@
+import {
+  BufferGeometry, Color, Data3DTexture, Float32BufferAttribute, HalfFloatType, LinearFilter, LinearSRGBColorSpace,
+  Mesh, NoBlending, OrthographicCamera, RGBAFormat, Scene, ShaderMaterial, SRGBColorSpace, Texture,
+  Vector3, Vector4, WebGLRenderTarget, type Camera, type WebGLRenderer,
+} from 'three';
+
+import type { MapLighting } from '../../data/mapSceneBinary';
+import { tonemapCurve } from './mapSceneMath';
+import { TONEMAP } from './mapSceneShaders';
+import { SourceBloom, sourceEffectsOnlyBloom } from './sourceBloom';
+
+// Port of ValveResourceFormat's post_processing.frag.slang (MIT, see public/licenses).
+// Screen bloom is composed in display space, while add and blur precede the filmic curve.
+const composite = `
+uniform sampler2D sceneColor;
+uniform sampler2D bloomColor;
+uniform bool hasBloom;
+#ifdef COLOR_CORRECTION
+  uniform highp sampler3D colorCorrection;
+  uniform float correctionSize;
+#endif
+uniform vec3 normalizedBloom;
+uniform float blurStrength;
+uniform float exposure;
+varying vec2 vUv;
+${TONEMAP}
+void main() {
+  vec3 scene = texture2D(sceneColor, vUv).rgb * exposure;
+  vec3 bloom = hasBloom ? texture2D(bloomColor, vUv).rgb : vec3(0.0);
+  vec3 exposed = scene * (1.0 - blurStrength) + bloom * (normalizedBloom.z + normalizedBloom.x);
+  vec3 display = linearToOutputTexel(vec4(mapTonemap(exposed), 1.0)).rgb;
+  vec3 screen = bloom * exposure;
+  screen = clamp(1.035 * screen / (screen + 0.187), 0.0, 1.0) * normalizedBloom.y;
+  display += screen * (1.0 - display);
+  #ifdef COLOR_CORRECTION
+    vec3 uvw = (clamp(display, 0.0, 1.0) * (correctionSize - 1.0) + 0.5) / correctionSize;
+    display = texture(colorCorrection, uvw).rgb;
+  #endif
+  gl_FragColor = vec4(display, 1.0);
+}
+`;
+
+export class ScenePostProcess {
+  private readonly sceneColor = new WebGLRenderTarget(1, 1, {
+    type: HalfFloatType, colorSpace: LinearSRGBColorSpace, depthBuffer: true,
+    minFilter: LinearFilter, magFilter: LinearFilter, generateMipmaps: false,
+  });
+  private readonly effectColor = new WebGLRenderTarget(1, 1, {
+    colorSpace: SRGBColorSpace, depthBuffer: false, minFilter: LinearFilter,
+    magFilter: LinearFilter, generateMipmaps: false,
+  });
+  private readonly bloom = new SourceBloom();
+  private readonly black = new Color(0);
+  private readonly geometry = new BufferGeometry().setAttribute('position',
+    new Float32BufferAttribute([-1, -1, 0, 3, -1, 0, -1, 3, 0], 3));
+  private readonly material: ShaderMaterial;
+  private readonly scene = new Scene();
+  private readonly camera = new OrthographicCamera();
+  private readonly scalar: number;
+  private readonly colorCorrection: Data3DTexture | null;
+  private readonly hasBloom = { value: false };
+  private readonly bloomColor = { value: null as Texture | null };
+
+  constructor(private readonly lighting: MapLighting, maxSamples: number) {
+    this.sceneColor.samples = Math.min(4, maxSamples);
+    this.sceneColor.resolveDepthBuffer = false;
+    const curve = tonemapCurve(lighting.tonemap);
+    const settings = lighting.bloom ?? sourceEffectsOnlyBloom;
+    // VMSC's scale includes the engine's 2.8 factor and the VPOST exposure bias.
+    const exposure = curve.scale / 2.8;
+    this.scalar = exposure / settings.exposureBiasScale;
+    const { addStrength, screenStrength, blurStrength } = settings;
+    const strongest = Math.max(addStrength, screenStrength, blurStrength);
+    const normalized = strongest >= 1e-5
+      ? new Vector3(addStrength, screenStrength, blurStrength).divideScalar(strongest)
+      : new Vector3(1, 0, 0);
+    const correction = lighting.colorCorrection;
+    this.colorCorrection = correction ? new Data3DTexture(correction.data, correction.size, correction.size, correction.size) : null;
+    if (this.colorCorrection) {
+      this.colorCorrection.format = RGBAFormat;
+      this.colorCorrection.minFilter = this.colorCorrection.magFilter = LinearFilter;
+      this.colorCorrection.needsUpdate = true;
+    }
+    this.material = new ShaderMaterial({
+      defines: correction ? { COLOR_CORRECTION: '' } : {},
+      uniforms: {
+        sceneColor: { value: this.sceneColor.texture }, bloomColor: this.bloomColor,
+        colorCorrection: { value: this.colorCorrection }, correctionSize: { value: correction?.size ?? 1 },
+        hasBloom: this.hasBloom, normalizedBloom: { value: normalized }, blurStrength: { value: blurStrength },
+        exposure: { value: exposure }, mapOutputLinear: { value: false },
+        toneCurve: { value: new Vector4(curve.p, curve.q, curve.r, curve.s) },
+        toneRange: { value: new Vector4(curve.u, 2.8, curve.white, curve.gain) },
+      },
+      vertexShader: `varying vec2 vUv;
+        void main() { vUv = position.xy * 0.5 + 0.5; gl_Position = vec4(position, 1.0); }`,
+      fragmentShader: composite, blending: NoBlending, depthWrite: false, depthTest: false,
+    });
+    const triangle = new Mesh(this.geometry, this.material);
+    triangle.frustumCulled = false;
+    this.scene.add(triangle);
+  }
+
+  begin(renderer: WebGLRenderer, width: number, height: number): void {
+    this.sceneColor.setSize(width, height);
+    renderer.setRenderTarget(this.sceneColor);
+  }
+
+  present(renderer: WebGLRenderer, effects: Scene | null, camera: Camera): void {
+    const { width, height } = this.sceneColor;
+    if (effects !== null) {
+      this.effectColor.setSize(Math.max(1, width >> 1), Math.max(1, height >> 1));
+      renderer.setRenderTarget(this.effectColor);
+      renderer.setClearColor(this.black, 0);
+      renderer.clear(true, false, false);
+      renderer.render(effects, camera);
+    }
+    // Switching off the multisample target resolves the linear scene for sampling.
+    renderer.setRenderTarget(null);
+    this.hasBloom.value = this.lighting.bloom !== null || effects !== null;
+    if (this.hasBloom.value) {
+      this.bloomColor.value = this.bloom.render(renderer, this.sceneColor.texture,
+        effects === null ? null : this.effectColor.texture, width, height, this.scalar, this.lighting.bloom);
+    }
+    renderer.render(this.scene, this.camera);
+  }
+
+  dispose(): void {
+    this.sceneColor.dispose();
+    this.effectColor.dispose();
+    this.bloom.dispose();
+    this.colorCorrection?.dispose();
+    this.geometry.dispose();
+    this.material.dispose();
+  }
+}

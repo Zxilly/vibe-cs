@@ -105,7 +105,7 @@ export function smokeTint(color: Point3 | undefined): Point3 {
   ];
 }
 
-type SceneLightUniforms = Record<'toneCurve' | 'toneRange' | 'sunDirection' | 'sunColor', IUniform>;
+type SceneLightUniforms = Record<'mapOutputLinear' | 'toneCurve' | 'toneRange' | 'sunDirection' | 'sunColor', IUniform>;
 
 const vertexShader = `
 uniform vec3 occupiedMin;
@@ -275,12 +275,12 @@ export class SmokeVolume {
   private previousColor: Point3 | undefined;
 
   constructor(
-    { toneCurve, toneRange, sunDirection, sunColor }: SceneLightUniforms,
+    { mapOutputLinear, toneCurve, toneRange, sunDirection, sunColor }: SceneLightUniforms,
     { actorProbes, probeOrigin, probeInvSize, probeHalfTexel, hasActorProbes }: MapActorProbeUniforms,
     noise: Data3DTexture,
   ) {
     this.material = new ShaderMaterial({ vertexShader, fragmentShader,
-      uniforms: { toneCurve, toneRange, sunDirection, sunColor, actorProbes, probeOrigin, probeInvSize,
+      uniforms: { mapOutputLinear, toneCurve, toneRange, sunDirection, sunColor, actorProbes, probeOrigin, probeInvSize,
         probeHalfTexel, hasActorProbes, smokeNoise: { value: noise }, ...this.uniform },
       glslVersion: GLSL3, side: BackSide, transparent: true, depthWrite: false, depthTest: false });
     this.mesh = new Mesh(this.geometry, this.material);
@@ -293,6 +293,7 @@ export class SmokeVolume {
   }
 
   get voxelRuns(): SmokeVoxelRuns | null { return this.previous; }
+  get densityTexture(): Data3DTexture { return this.texture; }
   get voxelCells(): Readonly<Uint8Array> { return this.cells; }
   get opacity(): number { return this.uniform.opacity.value; }
 

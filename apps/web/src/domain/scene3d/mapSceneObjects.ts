@@ -43,7 +43,7 @@ export interface MapSceneObjects {
 }
 
 export function createMapSceneObjects(
-  map: MapScene, clipping: Plane[], smokeShadows?: SmokeSunShadowUniforms,
+  map: MapScene, clipping: Plane[], smokeShadows?: SmokeSunShadowUniforms, mapOutputLinear = { value: false },
 ): MapSceneObjects {
   const disposables: { dispose(): void }[] = [];
   const own = <T extends { dispose(): void }>(value: T): T => { disposables.push(value); return value; };
@@ -86,6 +86,7 @@ export function createMapSceneObjects(
   const depthPass = { value: false };
   const common: Uniforms = {
     mapDepthOnly: depthPass,
+    mapOutputLinear,
     toneCurve: { value: new Vector4(curve.p, curve.q, curve.r, curve.s) },
     toneRange: { value: new Vector4(curve.u, curve.scale, curve.white, curve.gain) },
     ...(lighting.lightmap === null ? {} : {

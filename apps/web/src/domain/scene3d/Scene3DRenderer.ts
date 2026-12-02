@@ -7,7 +7,7 @@ import {
 } from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 
-import type { MapScene } from '../../data/mapSceneBinary';
+import type { MapLighting, MapScene } from '../../data/mapSceneBinary';
 import type { UtilitySpriteAtlas } from '../../data/utilitySpriteBinary';
 import type { ReplayFrameRecord, ReplayPlayerRecord } from '../../shared/desktop/dto';
 import { bombPhase, frameIndexAtTick, interpolateReplayFrame, type ProjectileTrail, projectileTrails } from '../map/replayModel';
@@ -15,6 +15,7 @@ import { createMapSceneObjects, type MapSceneObjects } from './mapSceneObjects';
 import { PlayerFigures, type PlayerFigure, type PlayerModels } from './playerFigures';
 import { C4_ITEM, grenadeItem } from './playerLooks';
 import { SMOKE_BLAST_SECONDS } from './smokeBlast';
+import { ScenePostProcess } from './scenePostProcess';
 import { UtilityDepthPass } from './utilityDepthPass';
 import { UtilityEffects } from './utilityEffects';
 import { cameraPathSegments, cameraPoseHasIssue, cameraSampleAtTick, cameraView, cameraViewport, cutawayHeight, playerDirection, sourcePoint, verticalFov } from './sceneMath';
@@ -47,6 +48,8 @@ export class Scene3DRenderer {
   private readonly pixelRatio = Math.min(devicePixelRatio, 1.5);
   private readonly utilityDepth: UtilityDepthPass;
   private readonly scene = new Scene();
+  private post: ScenePostProcess | null = null;
+  private postLighting: MapLighting | null = null;
   private readonly camera = new PerspectiveCamera(55, 1, 2, 50_000);
   // The game's own range in skybox units: twice the map's half diagonal.
   private readonly skyCamera = new PerspectiveCamera(55, 1, 2, 56_756);
@@ -242,12 +245,14 @@ export class Scene3DRenderer {
     this.dirty = true;
     this.lastTick = NaN;
     this.utilityDepth.resetMap();
+    this.post?.dispose();
+    this.post = null;
     this.map?.dispose();
     this.map = null;
     let drawable = true;
     if (map !== null) {
       // Nothing is uploaded yet, so a scene that cannot be drawn costs nothing.
-      const objects = createMapSceneObjects(map, this.mapClipping, this.effects.smokeShadows);
+      const objects = createMapSceneObjects(map, this.mapClipping, this.effects.smokeShadows, this.effects.linearOutput);
       drawable = [...objects.extensions].every((name) => this.renderer.extensions.has(name));
       if (drawable) {
         this.map = objects;
@@ -257,6 +262,7 @@ export class Scene3DRenderer {
     }
     const lighting = this.map === null ? null : map!.lighting;
     const probes = this.map === null ? null : map!.actorLighting;
+    this.postLighting = this.renderer.extensions.has('EXT_color_buffer_float') ? lighting : null;
     this.figures.setLighting(lighting, probes);
     this.effects.setLighting(lighting);
     this.effects.setMap(this.map === null ? null : map);
@@ -536,6 +542,15 @@ export class Scene3DRenderer {
       this.renderer.setViewport(viewport.x, viewport.y, viewport.width, viewport.height);
       this.renderer.setScissor(viewport.x, viewport.y, viewport.width, viewport.height);
       this.renderer.setScissorTest(true);
+      this.effects.prepare(this.camera, state.mode !== 'camera');
+      const lighting = this.postLighting;
+      const effectsBloom = lighting !== null && this.effects.hasVisibleBloom(this.camera);
+      const usePost = lighting !== null && (lighting.bloom !== null || Boolean(lighting.colorCorrection) || effectsBloom);
+      this.effects.linearOutput.value = this.figures.uniforms.mapOutputLinear.value = usePost;
+      if (usePost) {
+        this.post ??= new ScenePostProcess(lighting, this.renderer.capabilities.maxSamples);
+        this.post.begin(this.renderer, Math.round(viewport.width * this.pixelRatio), Math.round(viewport.height * this.pixelRatio));
+      }
       this.renderer.setClearColor(this.background);
       this.renderer.clear();
       const behind = this.map?.background ?? null;
@@ -545,8 +560,8 @@ export class Scene3DRenderer {
         // The skybox is scaled down: only depth says it is behind the map.
         this.renderer.clearDepth();
       }
-      this.effects.prepare(this.camera, state.mode !== 'camera');
       this.renderer.render(this.scene, this.camera);
+      if (usePost) this.post!.present(this.renderer, effectsBloom ? this.effects.bloomScene : null, this.camera);
       this.dirty = false;
       this.onFramePresented(tick);
     }
@@ -590,6 +605,7 @@ export class Scene3DRenderer {
     for (const trail of this.trails.values()) trail.geometry.dispose();
     this.effects.dispose();
     this.utilityDepth.dispose();
+    this.post?.dispose();
     for (const geometry of [this.capsule, this.ringGeometry, this.sphere, this.box]) geometry.dispose();
     for (const material of [this.bodyA, this.bodyB, this.marker, this.flying, this.headingMaterial, this.trailMaterial, this.pathMaterial, ...Object.values(this.bombMaterials)]) material.dispose();
     this.scene.clear(); this.actors.clear(); this.trails.clear();

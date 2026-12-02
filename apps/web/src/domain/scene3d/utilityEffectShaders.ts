@@ -5,6 +5,7 @@
  * Colours are scene contents, written as linear GLSL constants.
  */
 import { GROUND_FIRE_SHADER } from './groundFireShader';
+import { FIRE_BLOOM_SMOKE } from './fireBloomSmoke';
 import { TONEMAP } from './mapSceneShaders';
 
 /** Camera right, up and back in world space, from the rows of the view matrix. */
@@ -114,11 +115,13 @@ export const SPRITE_PULL = 40;
 export const GLOW_VERTEX = `
 ${CAMERA_AXES}
 attribute vec3 glowCentre;
+#ifdef EFFECTS_BLOOM
+varying vec3 vBloomPosition;
+#endif
 #ifdef FIRE_ATLAS
 attribute vec4 fireCropped;
 attribute vec4 fireUncropped;
 varying vec2 vFireUv;
-varying vec4 vFireBounds;
 #endif
 #if defined(FIRE_ATLAS) || defined(HE_FLARE)
 varying vec4 vSpriteClip;
@@ -134,6 +137,14 @@ varying vec4 vShape;
 varying vec3 vMotion;
 varying vec3 vColor;
 void main() {
+  #ifdef EFFECTS_BLOOM
+  // All three authored fire passes share the scene buffer. Fallback trails,
+  // ground lights and other procedural instances produce no glow-only geometry.
+  if (glowShape.z < -2.5 || glowShape.z > 0.5 || glowShape.w <= 0.0) {
+    gl_Position = vec4(2., 2., 2., 1.);
+    return;
+  }
+  #endif
   vec3 centre = (modelMatrix * vec4(glowCentre, 1.0)).xyz;
   vec2 corner = position.xy * 2.0;
   vec3 offset;
@@ -143,7 +154,6 @@ void main() {
         // Clip the quad itself to its packed rectangle while retaining its place in the untrimmed frame.
         // The Source sheet is top-down. Keep its vertical axis when unpacking the frame.
         // A blank atlas frame collapses to a point, producing no fragments.
-        vFireBounds = fireCropped;
         vFireUv = mix(fireCropped.xy, fireCropped.zw, vec2(corner.x, -corner.y) * 0.5 + 0.5);
         vec2 local = (vFireUv - fireUncropped.xy) / (fireUncropped.zw - fireUncropped.xy);
         corner = vec2(local.x, 1.0 - local.y) * 2.0 - 1.0;
@@ -186,6 +196,9 @@ void main() {
   vShape = glowShape;
   vMotion = glowMotion;
   vColor = glowColor;
+  #ifdef EFFECTS_BLOOM
+  vBloomPosition = centre + offset;
+  #endif
   vec4 view = viewMatrix * vec4(centre + offset, 1.0);
   gl_Position = projectionMatrix * view;
   #if defined(FIRE_ATLAS) || defined(HE_FLARE)
@@ -216,6 +229,9 @@ uniform sampler2D heFlare;
 #ifdef FIRE_ATLAS
 ${GROUND_FIRE_SHADER}
 #endif
+#ifdef EFFECTS_BLOOM
+${FIRE_BLOOM_SMOKE}
+#endif
 uniform sampler2D noiseMap;
 varying vec2 vCorner;
 varying vec4 vShape;
@@ -231,6 +247,21 @@ void main() {
   float kind = vShape.z;
   vec3 colour;
   float strength;
+  #ifdef EFFECTS_BLOOM
+  // The independent render target has no map depth attachment. Reject covered
+  // fragments against the same depth used to feather the direct pass.
+  if (!hasSceneDepth) discard;
+  shadeGroundFire(kind, vColor, colour, strength);
+  float alpha = strength * vShape.w;
+  if (alpha <= 0.) discard;
+  alpha *= fireBloomTransmission();
+  #ifdef INCENDIARY_FIRE
+  float cover = kind < -1.5 ? 0.5 : 0.; // HALF_BLEND_ADD for the CT trail.
+  #else
+  float cover = 0.;
+  #endif
+  gl_FragColor = vec4(colour * alpha, clamp(alpha * cover, 0., 1.));
+  #else
   if (kind < -2.5) {
     // On devices without the sheet format, draw the same trails with a noisy
     // taper and the weapon's fringe colour.
@@ -297,5 +328,6 @@ void main() {
   gl_FragColor = vec4(colour, 1.0);
   #include <colorspace_fragment>
   gl_FragColor = vec4(gl_FragColor.rgb * strength * vShape.w, clamp(strength * vShape.w * vMotion.z, 0.0, 1.0));
+  #endif
 }
 `;

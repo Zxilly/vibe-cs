@@ -14,6 +14,7 @@ const UNPROBED_AMBIENT = 0.5;
 /** A separate set for each renderer, shared by its agents and weapon materials. */
 export function playerLightingUniforms() {
   return {
+    mapOutputLinear: { value: false },
     toneCurve: { value: new Vector4() },
     toneRange: { value: new Vector4() },
     sunDirection: { value: new Vector3() },

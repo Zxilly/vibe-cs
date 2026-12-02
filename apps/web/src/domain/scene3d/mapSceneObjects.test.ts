@@ -115,3 +115,54 @@ it('culls spatial sections and coalesces adjacent visible ranges without changin
   expect(mesh.visible).toBe(false);
   objects.dispose();
 });
+
+it('shares position-only depth materials without changing cutout and overlay depth', () => {
+  const scene = decodeMapScene(mockMapScene());
+  const opaque = { ...scene.materials[0]!, alpha: 'opaque', twoSided: false, water: null } as const;
+  const batch = { ...scene.batches[0]!, material: 0, overlay: false, sections: [] };
+  const map: MapScene = {
+    ...scene, sky: null,
+    materials: [
+      opaque,
+      { ...opaque, twoSided: true },
+      { ...opaque, alpha: 'cutout', alphaCutoff: 0.5 },
+      { ...opaque, alpha: 'blend' },
+    ],
+    batches: [
+      batch,
+      { ...batch, sections: [{ indexCount: batch.indices.length, min: [0, 0, 0], max: [65_535, 65_535, 65_535] }] },
+      { ...batch, material: 1 },
+      { ...batch, material: 2 },
+      { ...batch, overlay: true },
+      { ...batch, material: 3 },
+    ],
+  };
+  const clipping = [new Plane(new Vector3(0, -1, 0), 10)];
+  const objects = createMapSceneObjects(map, clipping);
+  const meshes = surfaces(objects.root);
+  const colour = meshes.map((mesh) => mesh.material);
+  const grouped = meshes[1]!.geometry.groups;
+
+  objects.setDepthPass(true);
+  const depth = meshes[0]!.material as Material;
+  const doubleSidedDepth = meshes[2]!.material as Material;
+  expect(depth).not.toBe(colour[0]);
+  expect((meshes[1]!.material as Material[])[0]).toBe(depth);
+  expect(meshes[1]!.geometry.groups).toBe(grouped);
+  expect(depth.clippingPlanes).toBe(clipping);
+  expect(depth.colorWrite).toBe(false);
+  expect(depth.depthWrite).toBe(true);
+  expect(doubleSidedDepth.side).toBe((colour[2] as Material).side);
+  expect(doubleSidedDepth).not.toBe(depth);
+  expect(meshes[3]!.material).toBe(colour[3]);
+  expect(meshes[4]!.material).toBe(colour[4]);
+  expect((meshes[5]!.material as Material).visible).toBe(false);
+
+  objects.setDepthPass(false);
+  expect(meshes.map((mesh) => mesh.material)).toEqual(colour);
+  expect((colour[5] as Material).visible).toBe(true);
+  let releases = 0;
+  for (const material of [depth, doubleSidedDepth]) material.addEventListener('dispose', () => { releases += 1; });
+  objects.dispose();
+  expect(releases).toBe(2);
+});

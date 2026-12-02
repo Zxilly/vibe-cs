@@ -4,7 +4,7 @@
  * a BufferGeometry or Texture, because disposing one frees it everywhere.
  */
 import {
-  BackSide, Box3, BoxGeometry, BufferAttribute, BufferGeometry, Group, Mesh, PerspectiveCamera, Scene, ShaderMaterial, Sphere,
+  BackSide, Box3, BoxGeometry, BufferAttribute, BufferGeometry, Group, Mesh, MeshBasicMaterial, PerspectiveCamera, Scene, ShaderMaterial, Sphere,
   Vector3, Vector4,
   type Material, type Plane, type Texture,
 } from 'three';
@@ -100,6 +100,17 @@ export function createMapSceneObjects(
   /** Meshes of one batch list under its own position grid, Source Z up -> Three Y up. */
   const timed: ((seconds: number) => void)[] = [];
   const colourOnly: Material[] = [];
+  const depthMaterials = new Map<Material['side'], { surface: MeshBasicMaterial; group: MeshBasicMaterial[] }>();
+  const opaqueDepth: { mesh: Mesh; colour: Material | Material[]; depth: Material | Material[] }[] = [];
+  const depthMaterial = ({ side, clippingPlanes }: MeshBasicMaterial) => {
+    let depth = depthMaterials.get(side);
+    if (depth === undefined) {
+      const surface = own(new MeshBasicMaterial({ side, clippingPlanes, colorWrite: false }));
+      depth = { surface, group: [surface] };
+      depthMaterials.set(side, depth);
+    }
+    return depth;
+  };
   const surfaces = (batches: readonly MapBatch[], pass: SurfacePass) => {
     const root = new Group();
     root.rotation.x = -Math.PI / 2;
@@ -138,6 +149,12 @@ export function createMapSceneObjects(
       }
       if (batch.sections.length > 0) geometry.addGroup(0, batch.indices.length, 0);
       const mesh = new Mesh(geometry, batch.sections.length > 0 ? [surface.material] : surface.material);
+      if (!pass.sky && !batch.overlay && data.alpha === 'opaque' && data.water === null) {
+        // These surfaces write depth using only their positions and the cutaway plane.
+        const depth = depthMaterial(surface.material);
+        const colour = mesh.material;
+        opaqueDepth.push({ mesh, colour, depth: Array.isArray(colour) ? depth.group : depth.surface });
+      }
       if (!batch.overlay && !isBlended(data) && data.water === null) {
         // Three's transformed sphere grows by the largest scale axis, even
         // when the geometry is narrow on that axis. Test the actual box.
@@ -221,6 +238,7 @@ export function createMapSceneObjects(
     setDepthPass: (active) => {
       depthPass.value = active;
       for (const material of colourOnly) material.visible = !active;
+      for (const { mesh, colour, depth } of opaqueDepth) mesh.material = active ? depth : colour;
     },
     dispose: () => {
       main.root.removeFromParent();

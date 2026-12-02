@@ -4,9 +4,9 @@ import { SMOKE_CELL, SMOKE_EDGE } from './smokeGrid';
 import type { Point3 } from './sceneMath';
 import type { SmokeVolume, SmokeVoxelRuns } from './smokeVolume';
 
-const TILE_EDGE = 32;
+const TILE_EDGE = 48;
 const MAX_CASTERS = 16;
-const RAY_STEP = 0.5;
+const CELL_BOUNDARY_EPSILON = 1e-8;
 const SHADOW_EDGE_PATH = 17 / (SMOKE_CELL * SMOKE_EDGE);
 const SHADOW_EXTINCTION = 45;
 
@@ -17,6 +17,7 @@ interface ShadowTile {
   readonly inverseSpan: Point3;
 }
 
+const clampCell = (coordinate: number) => Math.max(0, Math.min(SMOKE_EDGE - 1, Math.floor(coordinate)));
 const toByte = (value: number) => Math.round(Math.min(1, Math.max(0, value)) * 255);
 
 function projectVoxels(
@@ -51,8 +52,16 @@ function projectVoxels(
   minimum[0] = minimum[0] - du;
   minimum[1] = minimum[1] - dv;
   const half = SMOKE_EDGE / 2;
-  const stepCount = Math.ceil(depthSpan / RAY_STEP);
-  const stepLength = depthSpan / stepCount;
+  const depthEnd = startDepth + depthSpan;
+  const strideY = SMOKE_EDGE;
+  const strideZ = SMOKE_EDGE ** 2;
+  const stepX = Math.sign(sun.x), stepY = Math.sign(sun.y), stepZ = Math.sign(sun.z);
+  const inverseX = stepX === 0 ? 0 : 1 / sun.x;
+  const inverseY = stepY === 0 ? 0 : 1 / sun.y;
+  const inverseZ = stepZ === 0 ? 0 : 1 / sun.z;
+  const jumpX = stepX === 0 ? Infinity : Math.abs(inverseX);
+  const jumpY = stepY === 0 ? Infinity : Math.abs(inverseY);
+  const jumpZ = stepZ === 0 ? Infinity : Math.abs(inverseZ);
   const planeStart = layer * TILE_EDGE ** 2 * 4;
   pixels.fill(0, planeStart, planeStart + TILE_EDGE ** 2 * 4);
   for (let y = 1; y < TILE_EDGE - 1; y += 1) {
@@ -62,24 +71,48 @@ function projectVoxels(
       const originX = u.x * s + v.x * t + half;
       const originY = u.y * s + v.y * t + half;
       const originZ = u.z * s + v.z * t + half;
-      let first = 0, last = 0, occupiedSamples = 0;
-      for (let sample = 0; sample < stepCount; sample += 1) {
-        const d = startDepth + (sample + 0.5) * stepLength;
-        const ix = Math.floor(originX + sun.x * d);
-        const iy = Math.floor(originY + sun.y * d);
-        const iz = Math.floor(originZ + sun.z * d);
-        if ((ix | iy | iz) < 0 || Math.max(ix, iy, iz) >= SMOKE_EDGE) continue;
-        if (grid[ix + SMOKE_EDGE * (iy + SMOKE_EDGE * iz)] === 0) continue;
-        if (occupiedSamples === 0) first = sample;
-        last = sample + 1;
-        occupiedSamples += 1;
+      if ((stepX === 0 && (originX < 0 || originX >= SMOKE_EDGE))
+        || (stepY === 0 && (originY < 0 || originY >= SMOKE_EDGE))
+        || (stepZ === 0 && (originZ < 0 || originZ >= SMOKE_EDGE))) continue;
+      const entry = Math.max(startDepth,
+        stepX === 0 ? -Infinity : ((stepX > 0 ? 0 : SMOKE_EDGE) - originX) * inverseX,
+        stepY === 0 ? -Infinity : ((stepY > 0 ? 0 : SMOKE_EDGE) - originY) * inverseY,
+        stepZ === 0 ? -Infinity : ((stepZ > 0 ? 0 : SMOKE_EDGE) - originZ) * inverseZ);
+      const exit = Math.min(depthEnd,
+        stepX === 0 ? Infinity : ((stepX > 0 ? SMOKE_EDGE : 0) - originX) * inverseX,
+        stepY === 0 ? Infinity : ((stepY > 0 ? SMOKE_EDGE : 0) - originY) * inverseY,
+        stepZ === 0 ? Infinity : ((stepZ > 0 ? SMOKE_EDGE : 0) - originZ) * inverseZ);
+      if (exit <= entry) continue;
+      // Enter the first cell on the far side of the boundary.
+      const ix = clampCell(originX + sun.x * (entry + CELL_BOUNDARY_EPSILON));
+      const iy = clampCell(originY + sun.y * (entry + CELL_BOUNDARY_EPSILON));
+      const iz = clampCell(originZ + sun.z * (entry + CELL_BOUNDARY_EPSILON));
+      let boundX = stepX === 0 ? Infinity : (ix + Number(stepX > 0) - originX) * inverseX;
+      let boundY = stepY === 0 ? Infinity : (iy + Number(stepY > 0) - originY) * inverseY;
+      let boundZ = stepZ === 0 ? Infinity : (iz + Number(stepZ > 0) - originZ) * inverseZ;
+      let at = ix + strideY * iy + strideZ * iz;
+      let depth = entry, occupied = 0, first = 0, last = 0;
+      // Integrate the distance inside each occupied cell along the sun ray.
+      while (depth < exit) {
+        const boundary = Math.min(boundX, boundY, boundZ, exit);
+        const distance = boundary - depth;
+        if (distance > CELL_BOUNDARY_EPSILON && grid[at] !== 0) {
+          if (occupied === 0) first = depth;
+          last = boundary;
+          occupied += distance;
+        }
+        if (boundary >= exit - CELL_BOUNDARY_EPSILON) break;
+        if (boundX === boundary) { boundX += jumpX; at += stepX; }
+        if (boundY === boundary) { boundY += jumpY; at += stepY * strideY; }
+        if (boundZ === boundary) { boundZ += jumpZ; at += stepZ * strideZ; }
+        depth = boundary;
       }
-      const at = planeStart + 4 * (x + TILE_EDGE * y);
-      const thickness = Math.min(1, occupiedSamples * stepLength / SMOKE_EDGE);
-      pixels[at] = toByte(thickness);
+      const pixel = planeStart + 4 * (x + TILE_EDGE * y);
+      const thickness = Math.min(1, occupied / SMOKE_EDGE);
+      pixels[pixel] = toByte(thickness);
       // Weight endpoints so filtered empty pixels do not pull depth forwards.
-      pixels[at + 1] = toByte(thickness * first / stepCount);
-      pixels[at + 2] = toByte(thickness * last / stepCount);
+      pixels[pixel + 1] = toByte(thickness * (first - startDepth) / depthSpan);
+      pixels[pixel + 2] = toByte(thickness * (last - startDepth) / depthSpan);
     }
   }
   return {

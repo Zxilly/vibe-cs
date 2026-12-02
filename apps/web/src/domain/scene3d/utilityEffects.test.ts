@@ -218,11 +218,14 @@ describe('effect objects', () => {
     effects.update([smoke, other], at(4), RATE);
     const atlas = smokeShadowAtlas.value!;
     const pixels = atlas.image.data as Uint8Array;
+    const edge = atlas.image.width;
+    const middle = Math.floor(edge / 2);
+    const centrePixel = 4 * (middle + middle * edge);
     const version = atlas.version;
     expect(smokeShadowCount.value).toBe(2);
     expect(pixels[0]).toBe(0);
     // Two stacked 20-unit voxels give a column of 40/640 of the source grid.
-    expect([...pixels.slice(4 * (16 + 16 * 32), 4 * (16 + 16 * 32) + 3)]).toEqual([16, 0, 16]);
+    expect([...pixels.slice(centrePixel, centrePixel + 3)]).toEqual([16, 0, 16]);
 
     const oldRect = smokeShadowRects.value[5]!;
     const later: ReplayProjectileRecord = { ...other, position: [140, 200, 30] };
@@ -240,6 +243,19 @@ describe('effect objects', () => {
     expect(smokeShadowCount.value).toBe(0);
     effects.dispose();
     expect(smokeShadowAtlas.value).toBeNull();
+  });
+
+  it('integrates the fractional distance through a voxel at an oblique sun angle', () => {
+    const effects = new UtilityEffects(() => new Object3D());
+    effects.setLighting({ ...lighting, sunDirection: [1, 0, 1] });
+    const centre = 16 + 16 * 32 + 16 * 1_024;
+    effects.update([record({ smoke_voxels: [[centre, 1]] })], at(4), RATE);
+    const { data, width } = effects.smokeShadows.smokeShadowAtlas.value!.image;
+    const pixel = 4 * (width / 2 + width * (width / 4));
+    // At a quarter of the projected height, the ray traverses half the diagonal.
+    // The entry and exit are one quarter and three quarters of the depth span.
+    expect([...(data as Uint8Array).slice(pixel, pixel + 3)]).toEqual([6, 1, 4]);
+    effects.dispose();
   });
 
   it('keeps existing casters when a seventeenth cloud becomes visible', () => {

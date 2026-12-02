@@ -19,11 +19,11 @@ import type { Scene3DState } from './types';
 // Keep the real scene graph, camera projection and OrbitControls. Only the GPU
 // boundary is replaced; the browser acceptance separately exercises WebGL.
 const gpu = vi.hoisted(() => ({ render: vi.fn(), viewport: vi.fn(), size: vi.fn(), dispose: vi.fn(), lose: vi.fn(), clearColor: vi.fn(),
-  clear: vi.fn(), clearDepth: vi.fn(), copyDepth: vi.fn(), renderTarget: vi.fn<(target: WebGLRenderTarget | null) => void>(), unsupported: new Set<string>() }));
+  clear: vi.fn(), clearDepth: vi.fn(), copyDepth: vi.fn(), renderTarget: vi.fn<(target: WebGLRenderTarget | null) => void>(), samples: [4], unsupported: new Set<string>() }));
 vi.mock('three', async (original) => ({
   ...await original<typeof import('three')>(),
   WebGLRenderer: class {
-    capabilities = { maxSamples: 4 };
+    getContext() { return { getInternalformatParameter: () => Int32Array.from(gpu.samples) }; }
     getRenderTarget() { return gpu.renderTarget.mock.lastCall?.[0] ?? null; }
     setPixelRatio() {}
     extensions = { has: (name: string) => !gpu.unsupported.has(name) };
@@ -60,6 +60,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   gpu.render.mockReset();
   gpu.unsupported.clear();
+  gpu.samples = [4];
   callbacks.clear();
   nextFrame = 0;
   vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
@@ -415,6 +416,13 @@ it('presents a graded map through its recording aperture and draws directly with
   const pass = gpu.render.mock.lastCall![0] as Scene;
   expect((pass.children[0] as Mesh).frustumCulled).toBe(false);
 
+  gpu.samples = [];
+  gpu.renderTarget.mockClear();
+  controller.setMap(graded);
+  frame();
+  const resolved = gpu.renderTarget.mock.calls.flat().find((target) => target?.width === 800);
+  expect(resolved?.samples).toBe(0);
+
   gpu.unsupported.add('EXT_color_buffer_float');
   gpu.renderTarget.mockClear();
   controller.setMap(graded);
@@ -564,6 +572,7 @@ it('takes no map whose textures the GPU cannot sample, and says so', () => {
     ['WEBGL_compressed_texture_astc', lit, true],
   ] as const) {
     gpu.unsupported.clear();
+  gpu.samples = [4];
     gpu.unsupported.add(missing);
     expect([missing, controller.setMap(map)]).toEqual([missing, drawable]);
     frame();

@@ -558,7 +558,7 @@ export class Scene3DRenderer {
       const usePost = lighting !== null && (lighting.bloom !== null || Boolean(lighting.colorCorrection) || effectsBloom);
       this.effects.linearOutput.value = this.figures.uniforms.mapOutputLinear.value = usePost;
       if (usePost) {
-        this.post ??= new ScenePostProcess(lighting, this.renderer.capabilities.maxSamples);
+        this.post ??= new ScenePostProcess(lighting, this.renderer);
         this.post.begin(this.renderer, Math.round(viewport.width * this.pixelRatio), Math.round(viewport.height * this.pixelRatio));
       }
       this.renderer.setClearColor(this.background);

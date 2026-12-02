@@ -62,8 +62,12 @@ export class ScenePostProcess {
   private readonly hasBloom = { value: false };
   private readonly bloomColor = { value: null as Texture | null };
 
-  constructor(private readonly lighting: MapLighting, maxSamples: number) {
-    this.sceneColor.samples = Math.min(4, maxSamples);
+  constructor(private readonly lighting: MapLighting, renderer: WebGLRenderer) {
+    // MAX_SAMPLES includes cheaper formats. Some GPUs can render RGBA16F
+    // but only support it without multisampling.
+    const gl = renderer.getContext() as WebGL2RenderingContext;
+    const counts: Int32Array = gl.getInternalformatParameter(gl.RENDERBUFFER, gl.RGBA16F, gl.SAMPLES);
+    this.sceneColor.samples = counts.find((count) => count <= 4) ?? 0;
     this.sceneColor.resolveDepthBuffer = false;
     const curve = tonemapCurve(lighting.tonemap);
     const settings = lighting.bloom ?? sourceEffectsOnlyBloom;

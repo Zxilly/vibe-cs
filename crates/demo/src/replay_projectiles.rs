@@ -14,7 +14,11 @@ use demoparser::{
         },
     },
     parse_demo::{Parser, ParserResourceOptions, ParsingMode},
-    second_pass::{parser_settings::create_huffman_lookup_table, variants::VarVec},
+    second_pass::{
+        game_events::GameEvent,
+        parser_settings::create_huffman_lookup_table,
+        variants::{VarVec, Variant},
+    },
 };
 use rayon::iter::{IntoParallelIterator, ParallelIterator};
 use vibe_cs_domain::{
@@ -135,8 +139,15 @@ struct Sample {
     position: [f64; 3],
 }
 
-/// Burning `CInferno` flame positions keyed by (tick, inferno entity index).
-pub(crate) type InfernoFlames = HashMap<(u64, u64), Vec<[f64; 3]>>;
+#[derive(Debug)]
+pub(crate) struct InfernoSample {
+    pub serial: u64,
+    pub start_tick: Option<u64>,
+    pub positions: Vec<[f64; 3]>,
+}
+
+/// Burning `CInferno` samples keyed by (tick, entity index).
+pub(crate) type InfernoFlames = BTreeMap<(u64, u64), InfernoSample>;
 
 #[derive(Debug)]
 pub(crate) struct SmokeVolume {
@@ -224,7 +235,9 @@ fn collect_samples(
             .collect::<DemoResult<_>>()?,
         wanted_other_props: Vec::new(),
         wanted_prop_states: AHashMap::default(),
-        wanted_events: Vec::new(),
+        wanted_events: ["inferno_startburn", "inferno_expire"]
+            .map(str::to_owned)
+            .to_vec(),
         parse_ents: true,
         parse_projectiles: true,
         parse_grenades: true,
@@ -310,18 +323,29 @@ fn collect_samples(
                 "projectile coordinate is outside world bounds".to_owned(),
             ));
         }
+        let serial = unsigned_at(output.df.get(&GRENADE_SERIAL_ID), index)
+            .ok_or_else(|| DemoError::Parse("projectile entity serial is absent".to_owned()))?;
         if class == "CInferno" {
-            let burning = flames.entry((tick, entity)).or_default();
-            if burning.len() == REPLAY_MAX_FLAMES {
+            let burning = flames
+                .entry((tick, entity))
+                .or_insert_with(|| InfernoSample {
+                    serial,
+                    start_tick: None,
+                    positions: Vec::new(),
+                });
+            if burning.serial != serial {
+                return Err(DemoError::Parse(
+                    "conflicting inferno entity serials".to_owned(),
+                ));
+            }
+            if burning.positions.len() == REPLAY_MAX_FLAMES {
                 return Err(DemoError::Parse(
                     "inferno exceeds its networked flame count".to_owned(),
                 ));
             }
-            burning.push(position);
+            burning.positions.push(position);
             continue;
         }
-        let serial = unsigned_at(output.df.get(&GRENADE_SERIAL_ID), index)
-            .ok_or_else(|| DemoError::Parse("projectile entity serial is absent".to_owned()))?;
         let owner = unsigned_at(output.df.get(&STEAMID_ID), index)
             .filter(|id| *id != 0)
             .map(|id| id.to_string());
@@ -374,6 +398,7 @@ fn collect_samples(
     // Each lifetime has an ordered journal and independent state. Reuse the
     // parser's pool so only one solver per worker can be live at a time.
     let smoke_rows: Vec<_> = smoke_rows.into_iter().collect();
+    apply_native_inferno_boundaries(&mut flames, &output.game_events);
     let decoded = parser.run_on_pool(|| {
         smoke_rows
             .into_par_iter()
@@ -402,6 +427,56 @@ fn collect_samples(
         .collect();
     samples.sort_unstable_by_key(|sample| (sample.entity, sample.serial, sample.tick));
     Ok((samples, flames, smoke))
+}
+
+#[derive(Default)]
+struct InfernoBoundary {
+    start: bool,
+    expire: bool,
+}
+
+/// Native expiry also bounds samples outside the analyzed round's events.
+/// Simultaneous expiry and reuse drop the ambiguous tick, retaining the new
+/// ignition for later samples.
+fn apply_native_inferno_boundaries(samples: &mut InfernoFlames, events: &[GameEvent]) {
+    let mut boundaries = BTreeMap::<(u64, u64), InfernoBoundary>::new();
+    for event in events {
+        let starts = match event.name.as_str() {
+            "inferno_startburn" => true,
+            "inferno_expire" => false,
+            _ => continue,
+        };
+        let entity = event
+            .fields
+            .iter()
+            .find(|field| field.name == "entityid")
+            .and_then(|field| match field.data {
+                Some(Variant::I32(entity)) => u64::try_from(entity).ok(),
+                Some(Variant::U32(entity)) => Some(u64::from(entity)),
+                _ => None,
+            });
+        if let (Some(entity), Ok(tick)) = (entity, u64::try_from(event.tick)) {
+            let boundary = boundaries.entry((entity, tick)).or_default();
+            if starts {
+                boundary.start = true;
+            } else {
+                boundary.expire = true;
+            }
+        }
+    }
+    samples.retain(|&(tick, entity), sample| {
+        let Some((&(_, boundary_tick), boundary)) =
+            boundaries.range((entity, 0)..=(entity, tick)).next_back()
+        else {
+            return true;
+        };
+        if boundary.start && !(boundary.expire && boundary_tick == tick) {
+            sample.start_tick = Some(boundary_tick);
+            true
+        } else {
+            false
+        }
+    });
 }
 
 fn decode_smoke_lifetime(
@@ -554,6 +629,58 @@ mod tests {
             kind: "smoke".to_owned(),
             position: [0.0; 3],
         }
+    }
+
+    #[test]
+    fn native_inferno_expiry_bounds_even_round_trimmed_samples() {
+        use demoparser::second_pass::game_events::EventField;
+
+        let event = |name: &str, tick| GameEvent {
+            name: name.to_owned(),
+            fields: vec![EventField {
+                name: "entityid".to_owned(),
+                data: Some(Variant::I32(352)),
+            }],
+            tick,
+        };
+        let mut samples: InfernoFlames = [
+            (23, 352),
+            (24, 352),
+            (25, 352),
+            (26, 353),
+            (37, 352),
+            (38, 352),
+        ]
+        .into_iter()
+        .map(|key| {
+            (
+                key,
+                InfernoSample {
+                    serial: 42,
+                    start_tick: None,
+                    positions: vec![[0.0; 3]],
+                },
+            )
+        })
+        .collect();
+        apply_native_inferno_boundaries(
+            &mut samples,
+            &[
+                event("inferno_expire", 24),
+                event("inferno_startburn", 24),
+                event("inferno_startburn", 10),
+                event("inferno_expire", 30),
+                event("inferno_startburn", 38),
+            ],
+        );
+        assert_eq!(
+            samples.keys().copied().collect::<Vec<_>>(),
+            [(23, 352), (25, 352), (26, 353), (38, 352)]
+        );
+        assert_eq!(samples[&(23, 352)].start_tick, Some(10));
+        assert_eq!(samples[&(25, 352)].start_tick, Some(24));
+        assert_eq!(samples[&(26, 353)].start_tick, None);
+        assert_eq!(samples[&(38, 352)].start_tick, Some(38));
     }
 
     #[test]

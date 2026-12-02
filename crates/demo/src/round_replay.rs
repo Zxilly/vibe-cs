@@ -14,7 +14,7 @@ use crate::{
     validation::read_validated_demo,
 };
 
-pub const ROUND_REPLAY_SAMPLING_CONTRACT_VERSION: u32 = 10;
+pub const ROUND_REPLAY_SAMPLING_CONTRACT_VERSION: u32 = 11;
 pub const ROUND_REPLAY_SAMPLE_INTERVAL_TICKS: u32 = 8;
 pub const MAXIMUM_ROUND_REPLAY_FRAMES: usize = 2_048;
 

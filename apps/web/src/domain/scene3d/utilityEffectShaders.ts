@@ -141,7 +141,7 @@ void main() {
     #ifdef FIRE_ATLAS
       if (glowShape.z > -2.5) {
         // Clip the quad itself to its packed rectangle while retaining its place in the untrimmed frame.
-        // The Source sheet is top-down; the world billboard grows up from the recorded floor.
+        // The Source sheet is top-down. Keep its vertical axis when unpacking the frame.
         // A blank atlas frame collapses to a point, producing no fragments.
         vFireBounds = fireCropped;
         vFireUv = mix(fireCropped.xy, fireCropped.zw, vec2(corner.x, -corner.y) * 0.5 + 0.5);
@@ -149,14 +149,7 @@ void main() {
         corner = vec2(local.x, 1.0 - local.y) * 2.0 - 1.0;
       }
     #endif
-    // Standing on its base; seen from above it leans into the view plane, and
-    // moves towards the camera along its own sight line so the floor does not cut it.
     vec3 toCamera = normalize(cameraPosition - centre);
-    float steep = smoothstep(0.55, 0.95, abs(toCamera.y));
-    vec3 up = normalize(mix(vec3(0.0, 1.0, 0.0), cameraUp(), steep));
-    #ifndef FIRE_ATLAS
-      if (glowShape.z > -1.5) centre += toCamera * glowShape.y * 0.6 * steep;
-    #endif
     if (glowShape.z < -1.5) {
       // Follow the exposed arc on the floor, with a short lift towards the tip.
       vec3 trail = normalize(vec3(-cos(glowMotion.x), 0.68, sin(glowMotion.x)));
@@ -164,7 +157,18 @@ void main() {
       across = length(across) > 0.001 ? normalize(across) : cameraRight();
       offset = across * corner.x * glowShape.x + trail * (corner.y * 0.5 + 0.5) * glowShape.y;
     } else {
+      #ifdef FIRE_ATLAS
+      // Source RenderSprites places the cropped frame around the particle's centre.
+      // Roll in the view plane before clipping the lower half against scene depth.
+      float roll = glowMotion.x;
+      vec2 card = mat2(cos(roll), sin(roll), -sin(roll), cos(roll)) * corner;
+      offset = (cameraRight() * card.x + cameraUp() * card.y) * glowShape.x;
+      #else
+      float steep = smoothstep(0.55, 0.95, abs(toCamera.y));
+      vec3 up = normalize(mix(vec3(0.0, 1.0, 0.0), cameraUp(), steep));
+      centre += toCamera * glowShape.y * 0.6 * steep;
       offset = cameraRight() * corner.x * glowShape.x + up * (corner.y * 0.5 + 0.5) * glowShape.y;
+      #endif
     }
   } else if (glowShape.z < 1.5) {
     // A little towards the camera, so a burst at the floor is not cut along it;

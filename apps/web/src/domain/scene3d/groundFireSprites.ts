@@ -101,6 +101,9 @@ function fireFrameAt(sequence: FireSequence, progress: number): FireFrame {
   return sequence.frames[sequence.frames.length - 1]!;
 }
 
+// main_fancy and main_center both author a birth roll of -60 to 90 degrees.
+const fireRoll = (sample: number) => MathUtils.degToRad(lerp(-60, 90, sample));
+
 function mainGlows(glows: Glow[], flame: Point3, seed: number, age: number, radiusScale: number, sequences: readonly FireSequence[]): void {
   const random = generator(seed);
   // A networked fire point stands in for the parent emitter. The authored rate is 1/s,
@@ -131,7 +134,7 @@ function mainGlows(glows: Glow[], flame: Point3, seed: number, age: number, radi
   };
   glows.push({
     position: [flame[0] + jitterX, flame[1] + jitterY, flame[2] + 1.5],
-    width: size / 2, height: size, kind: 'tongue', intensity: alpha, seed, time, cover: 0,
+    width: size / 2, height: size, kind: 'tongue', intensity: alpha, seed: fireRoll(particle()), time, cover: 0,
     color: [channel(117), channel(118), channel(112)], fireFrame: fireFrameAt(sequence, fireCurve(FIRE_ANIMATION, time)),
   });
 }
@@ -156,10 +159,11 @@ function centerGlows(glows: Glow[], point: Point3, origin: Point3, pointSeed: nu
     if (t >= 1) continue;
     const sequence = sequences[Math.floor(random() * sequences.length)]!;
     const radius = MathUtils.clamp(parentRadius * lerp(1.1, 0.5, spread) * lerp(0.6, 1.2, t), 10, 55);
+    const z = point[2] - 5 + 7 * random();
+    const intensity = lerp(0.392, 0.588, random()) * smoothstep(0, 0.125, t) * (1 - smoothstep(0.5, 1, t));
     glows.push({
-      position: [point[0], point[1], point[2] - 5 + 7 * random()], kind: 'center', width: radius, height: radius * 2,
-      seed, time: t, intensity: lerp(0.392, 0.588, random()) * smoothstep(0, 0.125, t) * (1 - smoothstep(0.5, 1, t)),
-      cover: 0, color: [1, 0.86, 0.62], fireFrame: fireFrameAt(sequence, t),
+      position: [point[0], point[1], z], kind: 'center', width: radius, height: radius * 2,
+      seed: fireRoll(random()), time: t, intensity, cover: 0, color: [1, 0.86, 0.62], fireFrame: fireFrameAt(sequence, t),
     });
   }
 }

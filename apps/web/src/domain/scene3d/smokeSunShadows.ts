@@ -5,6 +5,8 @@ import type { Point3 } from './sceneMath';
 import type { SmokeVolume } from './smokeVolume';
 
 const TILE_EDGE = 48;
+const TILE_BYTES = TILE_EDGE ** 2 * 4;
+const RECENT_PROJECTIONS = 64;
 const MAX_CASTERS = 16;
 const CORNER_EDGE = SMOKE_EDGE + 1;
 const CORNER_PLANE = CORNER_EDGE ** 2;
@@ -12,11 +14,19 @@ const TARGET_STEP = 8 / SMOKE_CELL;
 const SHADOW_EDGE_PATH = 17 / (SMOKE_CELL * SMOKE_EDGE);
 const SHADOW_EXTINCTION = 45;
 
-interface ShadowTile {
-  readonly id: string;
-  readonly runs: SmokeVoxelRuns;
+interface ShadowProjection {
   readonly minimum: Point3;
   readonly inverseSpan: Point3;
+}
+
+interface ShadowTile extends ShadowProjection {
+  readonly id: string;
+  readonly runs: SmokeVoxelRuns;
+}
+
+interface CachedProjection extends ShadowProjection {
+  readonly runs: WeakRef<SmokeVoxelRuns>;
+  readonly pixels: Uint8Array;
 }
 
 const toByte = (value: number) => Math.round(Math.min(1, Math.max(0, value)) * 255);
@@ -133,8 +143,8 @@ function projectVoxels(
   const inverseX = stepX === 0 ? 0 : 1 / sunX;
   const inverseY = stepY === 0 ? 0 : 1 / sunY;
   const inverseZ = stepZ === 0 ? 0 : 1 / sunZ;
-  const planeStart = layer * TILE_EDGE ** 2 * 4;
-  pixels.fill(0, planeStart, planeStart + TILE_EDGE ** 2 * 4);
+  const planeStart = layer * TILE_BYTES;
+  pixels.fill(0, planeStart, planeStart + TILE_BYTES);
   for (let y = 1; y < TILE_EDGE - 1; y += 1) {
     const t = minimum[1] + (y + 0.5) * dv;
     for (let x = 1; x < TILE_EDGE - 1; x += 1) {
@@ -186,6 +196,9 @@ function projectVoxels(
 export class SmokeSunShadows {
   private readonly cornerGrid = new Uint32Array(CORNER_PLANE * (SMOKE_EDGE + 2));
   private readonly tiles = Array<ShadowTile | null>(MAX_CASTERS).fill(null);
+  private recentProjections = new WeakMap<SmokeVoxelRuns, CachedProjection>();
+  private readonly recentSlots: CachedProjection[] = [];
+  private nextProjectionSlot = 0;
   private readonly u = new Vector3();
   private readonly v = new Vector3();
   private readonly sun = new Vector3();
@@ -205,6 +218,9 @@ export class SmokeSunShadows {
   setSun(direction: Point3 | null): void {
     this.uniforms.smokeShadowCount.value = 0;
     this.tiles.fill(null);
+    this.recentProjections = new WeakMap();
+    this.recentSlots.length = 0;
+    this.nextProjectionSlot = 0;
     if (direction === null) {
       this.sun.set(0, 0, 0);
       return;
@@ -234,7 +250,7 @@ export class SmokeSunShadows {
       const atlas = uniforms.smokeShadowAtlas.value ??= this.createAtlas();
       let tile = this.tiles[layer];
       if (tile?.runs !== runs) {
-        tile = projectVoxels(id, runs, volume.voxelCells, this.cornerGrid, this.basis, atlas.image.data as Uint8Array, layer);
+        tile = this.projectTile(id, runs, volume.voxelCells, atlas.image.data as Uint8Array, layer);
         this.tiles[layer] = tile;
         atlas.addLayerUpdate(layer);
         changed = true;
@@ -259,8 +275,33 @@ export class SmokeSunShadows {
     if (changed) uniforms.smokeShadowAtlas.value!.needsUpdate = true;
   }
 
+  /** Keep a bounded history for replay seeks without retaining old replay shapes. */
+  private projectTile(id: string, runs: SmokeVoxelRuns, source: Readonly<Uint8Array>, pixels: Uint8Array, layer: number): ShadowTile {
+    const layerStart = layer * TILE_BYTES;
+    const previous = this.recentProjections.get(runs);
+    if (previous !== undefined) {
+      pixels.set(previous.pixels, layerStart);
+      return { id, runs, minimum: previous.minimum, inverseSpan: previous.inverseSpan };
+    }
+
+    const tile = projectVoxels(id, runs, source, this.cornerGrid, this.basis, pixels, layer);
+    const slot = this.nextProjectionSlot;
+    const replaced = this.recentSlots[slot];
+    const discarded = replaced?.runs.deref();
+    if (discarded !== undefined) this.recentProjections.delete(discarded);
+    const savedPixels = replaced?.pixels ?? new Uint8Array(TILE_BYTES);
+    savedPixels.set(pixels.subarray(layerStart, layerStart + TILE_BYTES));
+    const saved: CachedProjection = {
+      runs: new WeakRef(runs), pixels: savedPixels, minimum: tile.minimum, inverseSpan: tile.inverseSpan,
+    };
+    this.recentSlots[slot] = saved;
+    this.recentProjections.set(runs, saved);
+    this.nextProjectionSlot = (slot + 1) % RECENT_PROJECTIONS;
+    return tile;
+  }
+
   private createAtlas(): DataArrayTexture {
-    const texture = new DataArrayTexture(new Uint8Array(TILE_EDGE ** 2 * 4 * MAX_CASTERS),
+    const texture = new DataArrayTexture(new Uint8Array(TILE_BYTES * MAX_CASTERS),
       TILE_EDGE, TILE_EDGE, MAX_CASTERS);
     texture.minFilter = texture.magFilter = LinearFilter;
     return texture;

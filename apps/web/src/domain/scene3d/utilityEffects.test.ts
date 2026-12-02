@@ -245,6 +245,40 @@ describe('effect objects', () => {
     expect(smokeShadowAtlas.value).toBeNull();
   });
 
+  it('restores a rewound smoke projection in a new atlas layer and rebuilds it when the sun changes', () => {
+    const effects = new UtilityEffects(() => new Object3D());
+    effects.setLighting(lighting);
+    const centre = 16 + 16 * 32 + 16 * 1_024;
+    const initial = record({ smoke_voxels: [[centre, 2, 255], [centre + 32, 1, 32]] });
+    const other = record({ id: 'effect:smoke:8', smoke_voxels: [[centre, 1, 32]] });
+    const changed = record({ smoke_voxels: [[centre + 1_024, 3, 255]] });
+    const { smokeShadowAtlas, smokeShadowRects, smokeShadowDepths } = effects.smokeShadows;
+    effects.update([other, initial], at(4), RATE);
+    const atlas = smokeShadowAtlas.value!;
+    const stride = atlas.image.width * atlas.image.height * 4;
+    const layer = (index: number) => (atlas.image.data as Uint8Array).slice(index * stride, (index + 1) * stride);
+    const firstPixels = layer(1);
+    const firstRect = smokeShadowRects.value.slice(4, 8);
+    const firstDepth = smokeShadowDepths.value.slice(4, 7);
+    expect(firstPixels.some((byte) => byte > 0)).toBe(true);
+
+    effects.update([other, changed], at(6), RATE);
+    expect(layer(1)).not.toEqual(firstPixels);
+    effects.update([other], at(7), RATE);
+    atlas.clearLayerUpdates();
+    effects.update([initial], at(4), RATE);
+    expect(layer(0)).toEqual(firstPixels);
+    expect([...atlas.layerUpdates]).toEqual([0]);
+    expect(smokeShadowRects.value.slice(0, 4)).toEqual(firstRect);
+    expect(smokeShadowDepths.value.slice(0, 3)).toEqual(firstDepth);
+    expect(smokeShadowDepths.value[3]).toBe(0);
+
+    effects.setLighting({ ...lighting, sunDirection: [1, -1, 2] });
+    effects.update([initial], at(4), RATE);
+    expect(layer(0)).not.toEqual(firstPixels);
+    effects.dispose();
+  });
+
   it('integrates filtered density at an oblique sun angle', () => {
     const effects = new UtilityEffects(() => new Object3D());
     effects.setLighting({ ...lighting, sunDirection: [1, 0, 1] });

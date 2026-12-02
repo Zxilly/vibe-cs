@@ -339,6 +339,7 @@ export const qk = {
     scene: (map: string) => [QUERY_NAMESPACE.maps, 'scene-v4', map] as const,
     playerAssets: () => [QUERY_NAMESPACE.maps, 'player-asset'] as const,
     playerKit: () => [QUERY_NAMESPACE.maps, 'player-asset', 'kit'] as const,
+    utilitySprites: () => [QUERY_NAMESPACE.maps, 'utility-sprites'] as const,
     agent: (character: number | string) => [QUERY_NAMESPACE.maps, 'player-asset', 'agent', character] as const,
     /** `weapon` is `weaponAssetKey` of `data/playerAssets`. */
     weapon: (weapon: string) => [QUERY_NAMESPACE.maps, 'player-asset', 'weapon', weapon] as const,

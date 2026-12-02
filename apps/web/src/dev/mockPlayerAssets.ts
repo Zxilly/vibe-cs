@@ -180,6 +180,26 @@ function skeletonMember(section: Section, bones: readonly (readonly [string, num
   };
 }
 
+/** Synthetic BC3 sprites for the development bridge. The alpha selectors shape the flame and flare. */
+export function mockUtilitySprites(): ArrayBuffer {
+  const section = new Section();
+  const sprite = (alpha: readonly number[], color: number) => {
+    const bytes = new Uint8Array(16);
+    bytes.set([255, 0]);
+    let selectors = 0n;
+    for (const [pixel, selector] of alpha.entries()) selectors |= BigInt(selector) << BigInt(pixel * 3);
+    for (let i = 0; i < 6; i++) bytes[i + 2] = Number((selectors >> BigInt(i * 8)) & 255n);
+    bytes[8] = color & 255;
+    bytes[9] = color >> 8;
+    return { encoding: 'bc3', mips: [{ width: 4, height: 4, offset: section.append(bytes), length: bytes.length }] };
+  };
+  const texture = sprite([1, 7, 1, 1, 1, 4, 6, 1, 7, 2, 3, 7, 7, 0, 0, 7], 0xff96);
+  const heFlare = sprite([1, 7, 7, 1, 7, 0, 0, 7, 7, 0, 0, 7, 1, 7, 7, 1], 0xffff);
+  const bounds = [0, 0, 1, 1];
+  return section.container('VSPR', 1, { texture, heFlare,
+    sequences: [{ id: 0, clamp: false, totalTime: 1, frames: [{ duration: 1, cropped: bounds, uncropped: bounds }] }] });
+}
+
 export function mockPlayerKit(): ArrayBuffer {
   const section = new Section();
   const skeleton = skeletonMember(section, BONES);

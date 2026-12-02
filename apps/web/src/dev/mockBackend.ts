@@ -38,7 +38,7 @@ import { applyMockPatch, mockProject, revertMockChangeGroup } from './mockProjec
 import { mockReplayBinary } from './mockReplay';
 import { mockHudIcons } from './mockHudIcons';
 import { mockMapScene } from './mockMapScene';
-import { mockAgentModel, mockPlayerKit, mockWeaponModel } from './mockPlayerAssets';
+import { mockAgentModel, mockPlayerKit, mockUtilitySprites, mockWeaponModel } from './mockPlayerAssets';
 import { PREVIEW_DELIVERY_GATE } from './projectFixtures';
 import cameraFixture from './fixtures/camera-preview';
 import type {
@@ -1550,6 +1550,7 @@ export async function handleRoute(method: string, target: string, body: unknown)
 /** The same box man for every agent and one box gun for every weapon, whatever the skin. */
 function mockPlayerAsset(path: string): ArrayBuffer | undefined {
   if (path === '/source-assets/player-kit') return mockPlayerKit();
+  if (path === '/source-assets/utility-sprites') return mockUtilitySprites();
   const agent = /^\/source-assets\/agents\/(\d+)$/u.exec(path)?.[1];
   if (agent !== undefined) return mockAgentModel(Number(agent));
   return /^\/source-assets\/weapons\/\d+(\?.*)?$/u.test(path) ? mockWeaponModel() : undefined;

@@ -113,6 +113,15 @@ export const SPRITE_PULL = 40;
 export const GLOW_VERTEX = `
 ${CAMERA_AXES}
 attribute vec3 glowCentre;
+#ifdef FIRE_ATLAS
+attribute vec4 fireCropped;
+attribute vec4 fireUncropped;
+varying vec2 vFireUv;
+#endif
+#if defined(FIRE_ATLAS) || defined(HE_FLARE)
+varying vec4 vSpriteClip;
+varying float vSpriteDepth;
+#endif
 /* width (half), height, kind: 0 flame tongue, 1 sprite, 2 ground light; intensity */
 attribute vec4 glowShape;
 /* seed, time (seconds), cover: 0 adds light only, 1 also hides what is behind */
@@ -127,18 +136,31 @@ void main() {
   vec2 corner = position.xy * 2.0;
   vec3 offset;
   if (glowShape.z < 0.5) {
+    #ifdef FIRE_ATLAS
+      // Clip the quad itself to its packed rectangle while retaining its place in the untrimmed frame.
+      // The Source sheet is top-down; the world billboard grows up from the recorded floor.
+      vFireUv = mix(fireCropped.xy, fireCropped.zw, vec2(corner.x, -corner.y) * 0.5 + 0.5);
+      vec2 local = (vFireUv - fireUncropped.xy) / (fireUncropped.zw - fireUncropped.xy);
+      corner = vec2(local.x, 1.0 - local.y) * 2.0 - 1.0;
+    #endif
     // Standing on its base; seen from above it leans into the view plane, and
     // moves towards the camera along its own sight line so the floor does not cut it.
     vec3 toCamera = normalize(cameraPosition - centre);
     float steep = smoothstep(0.55, 0.95, abs(toCamera.y));
     vec3 up = normalize(mix(vec3(0.0, 1.0, 0.0), cameraUp(), steep));
-    centre += toCamera * glowShape.y * 0.6 * steep;
+    #ifndef FIRE_ATLAS
+      centre += toCamera * glowShape.y * 0.6 * steep;
+    #endif
     offset = cameraRight() * corner.x * glowShape.x + up * (corner.y * 0.5 + 0.5) * glowShape.y;
   } else if (glowShape.z < 1.5) {
     // A little towards the camera, so a burst at the floor is not cut along it;
     // never far enough to come through a wall between it and the camera.
     centre += normalize(cameraPosition - centre) * min(glowShape.x, ${SPRITE_PULL.toFixed(1)});
     offset = (cameraRight() * corner.x + cameraUp() * corner.y) * glowShape.x;
+  } else if (glowShape.z > 2.5) {
+    float angle = glowMotion.x;
+    vec2 rotated = mat2(cos(angle), sin(angle), -sin(angle), cos(angle)) * corner;
+    offset = (cameraRight() * rotated.x + cameraUp() * rotated.y) * glowShape.x;
   } else {
     offset = vec3(corner.x, 0.0, -corner.y) * glowShape.x;
   }
@@ -146,11 +168,49 @@ void main() {
   vShape = glowShape;
   vMotion = glowMotion;
   vColor = glowColor;
-  gl_Position = projectionMatrix * viewMatrix * vec4(centre + offset, 1.0);
+  vec4 view = viewMatrix * vec4(centre + offset, 1.0);
+  gl_Position = projectionMatrix * view;
+  #if defined(FIRE_ATLAS) || defined(HE_FLARE)
+    vSpriteClip = gl_Position;
+    vSpriteDepth = -view.z;
+  #endif
 }
 `;
 
 export const GLOW_FRAGMENT = `
+#if defined(FIRE_ATLAS) || defined(HE_FLARE)
+#include <packing>
+uniform sampler2D sceneDepth;
+uniform bool hasSceneDepth;
+uniform vec2 depthRange;
+varying vec4 vSpriteClip;
+varying float vSpriteDepth;
+float spriteDepthFade(float width) {
+  if (!hasSceneDepth) return 1.0;
+  float surface = texture2D(sceneDepth, vSpriteClip.xy / vSpriteClip.w * 0.5 + 0.5).r;
+  float gap = -perspectiveDepthToViewZ(surface, depthRange.x, depthRange.y) - vSpriteDepth;
+  return smoothstep(0.0, width, gap);
+}
+#endif
+#ifdef HE_FLARE
+uniform sampler2D heFlare;
+#endif
+#ifdef FIRE_ATLAS
+uniform sampler2D fireAtlas;
+varying vec2 vFireUv;
+// Colour lookup from the primary molotov_groundfire_main_fancy sprite renderer.
+vec3 fireGradient(float x) {
+  vec3 color = vec3(0.0);
+  color = mix(color, vec3(128., 10., 10.), clamp(x / 0.064599, 0., 1.));
+  color = mix(color, vec3(167., 55., 46.), clamp((x - 0.064599) / (0.170543 - 0.064599), 0., 1.));
+  color = mix(color, vec3(210., 92., 29.), clamp((x - 0.170543) / (0.258398 - 0.170543), 0., 1.));
+  color = mix(color, vec3(210., 146., 97.), clamp((x - 0.258398) / (0.839793 - 0.258398), 0., 1.));
+  color = mix(color, vec3(255., 235., 201.), clamp((x - 0.839793) / (0.945736 - 0.839793), 0., 1.));
+  color = mix(color, vec3(255., 241., 218.), clamp((x - 0.945736) / (0.953488 - 0.945736), 0., 1.));
+  color = mix(color, vec3(255.), clamp((x - 0.953488) / (1. - 0.953488), 0., 1.));
+  return sRGBTransferEOTF(vec4(color / 255., 1.)).rgb;
+}
+#endif
 uniform sampler2D noiseMap;
 varying vec2 vCorner;
 varying vec4 vShape;
@@ -167,6 +227,17 @@ void main() {
   vec3 colour;
   float strength;
   if (kind < 0.5) {
+    #ifdef FIRE_ATLAS
+    vec4 texel = texture2D(fireAtlas, vFireUv);
+    // The default RGBA lookup layer reads gamma-space premultiplied luminance,
+    // then modulates all four base channels at its authored half strength.
+    const vec3 luma = vec3(0.2125, 0.7154, 0.0721);
+    float luminance = dot(sRGBTransferOETF(vec4(texel.rgb * texel.a, 1.0)).rgb, luma);
+    vec3 fire = vColor * texel.rgb * mix(vec3(1.0), fireGradient(luminance), 0.5);
+    // The primary pass combines overbright 2 with add-self 1 (+100%).
+    colour = 4.0 * mix(fire, vec3(dot(fire, luma)), 0.1);
+    strength = texel.a * mix(1.0, texel.a, 0.5) * spriteDepthFade(10.0);
+    #else
     float height = vCorner.y * 0.5 + 0.5;
     float time = vMotion.y;
     vec2 uv = vec2(vCorner.x * 0.25 + vMotion.x * 7.0, height * 0.5 - time * 1.3);
@@ -189,11 +260,18 @@ void main() {
     violet *= dot(lumaWeights, colour) / dot(lumaWeights, violet);
     colour = mix(colour, violet, 0.65 * coolHeat * coolHeight * coolSide * mottling);
     strength = smoothstep(0.02, 0.3, heat) * smoothstep(0.0, 0.12, height);
+    #endif
   } else if (kind < 1.5) {
     float r2 = dot(vCorner, vCorner);
     float core = exp(-r2 * 10.0);
     strength = (core + exp(-r2 * 3.2) * 0.55) * (1.0 - smoothstep(0.8, 1.0, r2));
     colour = mix(vColor, vec3(1.0), core * 0.45);
+  #ifdef HE_FLARE
+  } else if (kind > 2.5) {
+    vec4 flare = texture2D(heFlare, vec2(vCorner.x, -vCorner.y) * 0.5 + 0.5);
+    colour = 4.0 * flare.rgb * vColor;
+    strength = flare.a * spriteDepthFade(40.0);
+  #endif
   } else {
     float r = length(vCorner);
     float noise = texture2D(noiseMap, vCorner * 0.3 + vMotion.x * 5.0 + vec2(vMotion.y * 0.05)).r;

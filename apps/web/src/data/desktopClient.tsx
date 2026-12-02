@@ -68,6 +68,7 @@ export type DesktopClient = Pick<
   | 'mapGeometryCache'
   | 'getMapSceneBinary'
   | 'getPlayerKitBinary'
+  | 'getUtilitySpritesBinary'
   | 'getAgentModelBinary'
   | 'getWeaponModelBinary'
   | 'clearMapGeometryCache'

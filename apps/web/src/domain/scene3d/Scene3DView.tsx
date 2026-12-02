@@ -7,6 +7,7 @@ import { dataErrorMessage } from '../../data/errors';
 import { useMapScene } from '../../data/mapScene';
 import type { MapScene } from '../../data/mapSceneBinary';
 import { usePlayerAssets } from '../../data/playerAssets';
+import { useUtilitySprites } from '../../data/utilitySprites';
 import { Button, Checkbox, NativeSelect, cn } from '../../design/primitives';
 import type { CameraPoseDiagnostic, CameraSample, ReplayFrameRecord, ReplayHeDetonation } from '../../shared/desktop/dto';
 import { frameIndexAtTick } from '../map/replayModel';
@@ -53,6 +54,7 @@ export function Scene3DView({ mapName, frames, heDetonations, tick, tickRate, se
   // Every agent and weapon of the whole replay, so that nothing pops in during playback.
   const playerNeeds = useMemo(() => playerAssetNeeds(frames), [frames]);
   const playerAssets = usePlayerAssets(playerNeeds);
+  const utilitySprites = useUtilitySprites(showUtilities && (playerNeeds.utilitySprites || heDetonations.length > 0)).data ?? null;
   const { settled: playersSettled, kit, agents, weapons } = playerAssets;
   // Undefined while loading: the renderer keeps drawing with what it has, such as the previous round's models.
   const playerModels = useMemo((): PlayerModels | null | undefined => (!playersSettled ? undefined : kit === null ? null : { kit, agents, weapons }),
@@ -78,6 +80,7 @@ export function Scene3DView({ mapName, frames, heDetonations, tick, tickRate, se
   const presentedCallback = useRef(onFramePresented);
   const mapPending = useRef(mapName !== null && mapScene.isPending);
   const models = useRef(playerModels ?? null);
+  const sprites = useRef(utilitySprites);
   const playersPending = useRef(!playersSettled);
   const held = useRef(!active && presented);
 
@@ -100,6 +103,10 @@ export function Scene3DView({ mapName, frames, heDetonations, tick, tickRate, se
     models.current = playerModels;
     controller.current?.setPlayerModels(playerModels);
   }, [playerModels]);
+  useLayoutEffect(() => {
+    sprites.current = utilitySprites;
+    controller.current?.setUtilitySprites(utilitySprites);
+  }, [utilitySprites]);
   useLayoutEffect(() => {
     map.current = mapScene.isError ? null : mapScene.data ?? null;
     setMapUnsupported(controller.current?.setMap(map.current) === false);
@@ -130,6 +137,7 @@ export function Scene3DView({ mapName, frames, heDetonations, tick, tickRate, se
       });
       instance.setState(inputs.current);
       instance.setPlayerModels(models.current);
+      instance.setUtilitySprites(sprites.current);
       setMapUnsupported(instance.setMap(map.current) === false);
       instance.setPresentationHeld(held.current);
       controller.current = instance;

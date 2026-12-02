@@ -2,14 +2,16 @@ import { describe, expect, it, vi } from 'vitest';
 import { Frustum, type InstancedBufferGeometry, Matrix4, type Mesh, Object3D, PerspectiveCamera, type ShaderMaterial } from 'three';
 
 import type { MapActorLighting, MapLighting } from '../../data/mapSceneBinary';
+import type { UtilitySpriteAtlas } from '../../data/utilitySpriteBinary';
 import type { ReplayProjectileRecord } from '../../shared/desktop/dto';
 import { PlayerFigures } from './playerFigures';
 import { SMOKE_EDGE, SmokeRiseCache } from './smokeGrid';
 import { SmokeVolume } from './smokeVolume';
 import {
-  effectParts, fireGlows, flamePositions, grenadeSpin, seedOf, smokeEnvelope, smokeLayout, smokePuffs,
-  UtilityEffects, utilityLook,
+  effectParts, explosionGlows, fireGlows, flamePositions, grenadeSpin, seedOf, smokeEnvelope, smokeLayout, smokePuffs,
+  UtilityEffects,
 } from './utilityEffects';
+import { utilityLook } from './utilityLook';
 
 const RATE = 64;
 const record = (overrides: Partial<ReplayProjectileRecord>): ReplayProjectileRecord => ({
@@ -23,6 +25,89 @@ describe('utility looks', () => {
   it('names every kind the parser sends, events included', () => {
     expect(['smoke', 'smoke_event', 'inferno', 'inferno_event', 'molotov', 'he', 'he_event', 'flash_event', 'decoy', 'grenade'].map(utilityLook))
       .toEqual(['smoke', 'smoke', 'fire', 'fire', 'fire', 'he', 'he', 'flash', 'decoy', null]);
+  });
+});
+
+describe('installed utility sprites', () => {
+  const atlas: UtilitySpriteAtlas = {
+    texture: { encoding: 'bc3', mips: [{ width: 4, height: 4, data: new Uint8Array(16) }] },
+    heFlare: { encoding: 'bc3', mips: [{ width: 4, height: 4, data: new Uint8Array(16) }] },
+    sequences: Array.from({ length: 4 }, (_, id) => ({
+      id, clamp: true, totalTime: 3, frames: [0, 1].map((frame) => ({
+        duration: frame + 1, cropped: [id / 4 + 0.01, frame / 2 + 0.1, (id + 1) / 4 - 0.01, (frame + 1) / 2 - 0.05] as const,
+        uncropped: [id / 4, frame / 2, (id + 1) / 4, (frame + 1) / 2] as const,
+      })),
+    })),
+  };
+
+  it('uses a separate HE texture, one seeded root flash, and the shorter brief fade inside smoke', () => {
+    const he = record({ kind: 'he' });
+    const find = (seconds: number, cover: number) => explosionGlows(he, at(seconds), RATE, cover, true).find(({ kind }) => kind === 'heFlare');
+    const open = find(0, 0)!;
+    expect(open.position).toEqual(he.position);
+    expect(open.width).toBeGreaterThanOrEqual(120);
+    expect(open.width).toBeLessThan(180);
+    expect(find(0.125, 0)!.intensity).toBe(1);
+    expect(find(0.125, 1)!.intensity).toBeCloseTo(1 / 3);
+    expect(find(0.1875, 1)).toBeUndefined();
+    expect(find(0.1875, 0)!.intensity).toBeCloseTo(0.5);
+    expect(find(0.25, 0)).toBeUndefined();
+    expect(find(0, 0)).toEqual(open);
+
+    const effects = new UtilityEffects(() => new Object3D());
+    effects.setUtilitySprites(atlas);
+    effects.update([he], at(0.0625), RATE);
+    const mesh = meshes(effects).find((item) => item.geometry.hasAttribute('glowShape'))!;
+    const material = mesh.material as ShaderMaterial;
+    expect(material.defines).toHaveProperty('HE_FLARE');
+    expect(material.uniforms).not.toHaveProperty('fireAtlas');
+    const flare = material.uniforms['heFlare']!.value;
+    expect(flare.mipmaps[0].data).toBe(atlas.heFlare.mips[0]!.data);
+    const dispose = vi.spyOn(flare, 'dispose');
+    expect(mesh.geometry.getAttribute('glowShape').getZ(1)).toBe(3);
+    effects.update([he], at(0.25), RATE);
+    expect(mesh.geometry.instanceCount).toBe(1);
+    effects.update([he], at(0.0625), RATE);
+    expect(mesh.geometry.instanceCount).toBe(2);
+    effects.dispose();
+    expect(dispose).toHaveBeenCalledExactlyOnceWith();
+  });
+
+  it('keeps atlas frames anchored at each burning elevation and rewinds the same instance layer', () => {
+    const effects = new UtilityEffects(() => new Object3D());
+    effects.setUtilitySprites(atlas);
+    const fire = record({ kind: 'inferno', flames: [[101, 200, 30], [170, 200, 88]] });
+    const snapshot = (seconds: number) => {
+      effects.update([fire], at(seconds), RATE);
+      const mesh = meshes(effects).find((item) => item.geometry.hasAttribute('fireCropped'))!;
+      const point = mesh.geometry.getAttribute('glowCentre');
+      const shape = mesh.geometry.getAttribute('glowShape');
+      const cropped = mesh.geometry.getAttribute('fireCropped');
+      const uncropped = mesh.geometry.getAttribute('fireUncropped');
+      const frames = Array.from({ length: mesh.geometry.instanceCount }, (_, index) => ({
+        kind: shape.getZ(index), y: point.getY(index), u: cropped.getX(index), v: cropped.getY(index),
+        untrimmedU: uncropped.getX(index), untrimmedV: uncropped.getY(index),
+      })).filter(({ kind }) => kind === 0);
+      return { frames, mesh, material: mesh.material as ShaderMaterial };
+    };
+    const first = snapshot(2);
+    expect(new Set(first.frames.map(({ y }) => y))).toEqual(new Set([1.5, 59.5]));
+    expect(first.frames.every(({ u, v, untrimmedU, untrimmedV }) => u > untrimmedU && v > untrimmedV && u < 0.75)).toBe(true);
+    expect(first.material.defines).toHaveProperty('FIRE_ATLAS');
+    expect(first.material.depthTest).toBe(true);
+    expect(first.material.depthWrite).toBe(false);
+    const sampler = first.material.uniforms['fireAtlas']!.value;
+    const dispose = vi.spyOn(sampler, 'dispose');
+    effects.setUtilitySprites(atlas);
+    expect(snapshot(2.41).frames).not.toEqual(first.frames);
+    const rewind = snapshot(2);
+    expect(rewind.mesh).toBe(first.mesh);
+    expect(rewind.frames).toEqual(first.frames);
+    expect(dispose).not.toHaveBeenCalled();
+    effects.setUtilitySprites(null);
+    expect(dispose).toHaveBeenCalledExactlyOnceWith();
+    expect(snapshot(2).material.defines).not.toHaveProperty('FIRE_ATLAS');
+    effects.dispose();
   });
 });
 

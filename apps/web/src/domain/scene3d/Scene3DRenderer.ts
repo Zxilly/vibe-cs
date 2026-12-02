@@ -8,6 +8,7 @@ import {
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 
 import type { MapScene } from '../../data/mapSceneBinary';
+import type { UtilitySpriteAtlas } from '../../data/utilitySpriteBinary';
 import type { ReplayFrameRecord, ReplayPlayerRecord } from '../../shared/desktop/dto';
 import { bombPhase, frameIndexAtTick, interpolateReplayFrame, type ProjectileTrail, projectileTrails } from '../map/replayModel';
 import { createMapSceneObjects, type MapSceneObjects } from './mapSceneObjects';
@@ -223,6 +224,12 @@ export class Scene3DRenderer {
     if (this.bombModel !== null) this.scene.add(this.bombModel);
     this.dirty = true;
     this.lastTick = NaN;
+  }
+
+  setUtilitySprites(atlas: UtilitySpriteAtlas | null): void {
+    this.effects.setUtilitySprites(atlas !== null && this.renderer.extensions.has('WEBGL_compressed_texture_s3tc_srgb') ? atlas : null);
+    this.lastTick = NaN;
+    this.dirty = true;
   }
 
   /**

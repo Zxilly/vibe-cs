@@ -5,6 +5,7 @@
 import { agentAssetKey, weaponAssetKey, type AgentAssetKey, type AgentNeed, type PlayerAssetNeeds, type WeaponDecorations, type WeaponNeed } from '../../data/playerAssets';
 import type { ReplayInventoryItem } from '../../shared/desktop/generated/ReplayInventoryItem';
 import type { ReplayPaint, ReplayFrameRecord, ReplayPlayerRecord, ReplayProjectileRecord } from '../../shared/desktop/dto';
+import { utilityLook } from './utilityLook';
 
 /** The default agents of each side, which the game draws when a controller reports none. */
 const SIDE_AGENT = { T: 5036, CT: 5037 } as const;
@@ -131,7 +132,8 @@ export function grenadeItem(projectile: ReplayProjectileRecord): number {
 export const C4_ITEM = 49;
 
 /** Every drawable agent, held or mounted weapon, flying grenade and planted bomb in the replay. */
-export function playerAssetNeeds(frames: readonly ReplayFrameRecord[]): PlayerAssetNeeds {
+export function playerAssetNeeds(frames: readonly ReplayFrameRecord[]): PlayerAssetNeeds & { readonly utilitySprites: boolean } {
+  let utilitySprites = false;
   const characters = new Set<number>();
   const appearances = new Map<AgentAssetKey, AgentNeed>();
   const weapons = new Map<string, WeaponNeed>();
@@ -176,8 +178,14 @@ export function playerAssetNeeds(frames: readonly ReplayFrameRecord[]): PlayerAs
         for (const entry of inventory.weapons) if (!entry.active) need(entry.item, inventoryItemPaint(entry), itemDecorations(entry));
       }
     }
-    for (const projectile of frame.projectiles) if (projectile.phase === 'flying') need(grenadeItem(projectile), null);
+    for (const projectile of frame.projectiles) {
+      if (projectile.phase === 'flying') need(grenadeItem(projectile), null);
+      else if (!utilitySprites) {
+        const effect = utilityLook(projectile.kind);
+        utilitySprites = effect === 'fire' || effect === 'he';
+      }
+    }
     if (frame.bomb !== null) need(C4_ITEM, null);
   }
-  return { characters, appearances: [...appearances.values()], weapons: [...weapons.values()] };
+  return { characters, appearances: [...appearances.values()], weapons: [...weapons.values()], utilitySprites };
 }

@@ -6,18 +6,19 @@ import { DesktopClientProvider, type DesktopClient } from '../../data/desktopCli
 import { qk } from '../../data/keys';
 import { createTestQueryClient } from '../../data/test/renderDataHook';
 import { mockMapScene } from '../../dev/mockMapScene';
-import { mockAgentModel, mockPlayerKit, mockWeaponModel } from '../../dev/mockPlayerAssets';
+import { mockAgentModel, mockPlayerKit, mockUtilitySprites, mockWeaponModel } from '../../dev/mockPlayerAssets';
 import type { ReplayFrameRecord } from '../../shared/desktop/dto';
 import { renderInteractive } from '../../test/render';
 import { Scene3DView } from './Scene3DView';
 
-const renderer = vi.hoisted(() => ({ create: vi.fn(), setState: vi.fn(), setMap: vi.fn(), setPlayerModels: vi.fn(), resetView: vi.fn(), dispose: vi.fn() }));
+const renderer = vi.hoisted(() => ({ create: vi.fn(), setState: vi.fn(), setMap: vi.fn(), setPlayerModels: vi.fn(), setUtilitySprites: vi.fn(), resetView: vi.fn(), dispose: vi.fn() }));
 vi.mock('./Scene3DRenderer', () => ({ Scene3DRenderer: class {
   constructor(_canvas: HTMLCanvasElement, _select: unknown, _lost: unknown, presented: (tick: number) => void) { renderer.create(presented); }
   setState = renderer.setState;
   setPresentationHeld() {}
   setMap = renderer.setMap;
   setPlayerModels = renderer.setPlayerModels;
+  setUtilitySprites = renderer.setUtilitySprites;
   resetView = renderer.resetView;
   dispose = renderer.dispose;
 } }));
@@ -154,6 +155,23 @@ function deferred() {
   const promise = new Promise<ArrayBuffer>((ok, fail) => { resolve = ok; reject = fail; });
   return { promise, resolve, reject };
 }
+
+it('loads the shared particle textures when a visible replay needs them and delivers them to the current viewport', async () => {
+  const load = vi.fn().mockResolvedValue(mockUtilitySprites());
+  const client = { getUtilitySpritesBinary: load, getPlayerKitBinary: vi.fn().mockResolvedValue(mockPlayerKit()) } as unknown as DesktopClient;
+  const fire = { id: 'fire', kind: 'inferno', phase: 'effect' as const, start_tick: 90, end_tick: 110,
+    position: [0, 0, 0] as [number, number, number], owner_id: null, active: true, radius: 18, masks_vision: false, flames: [] };
+  const frames = [{ ...FRAMES[0]!, players: [], projectiles: [fire] }];
+  const treeWithFire = (showUtilities: boolean) => <DesktopClientProvider client={client}>
+    <Scene3DView mapName={null} frames={frames} heDetonations={[]} tick={100} tickRate={64} selectedPlayerId={null} showUtilities={showUtilities} />
+  </DesktopClientProvider>;
+  const view = renderInteractive(treeWithFire(false));
+  await waitFor(() => expect(renderer.create).toHaveBeenCalled());
+  expect(load).not.toHaveBeenCalled();
+  view.rerender(treeWithFire(true));
+  await waitFor(() => expect(renderer.setUtilitySprites).toHaveBeenCalledWith(expect.objectContaining({ heFlare: expect.anything() })));
+  expect(load).toHaveBeenCalledTimes(1);
+});
 
 it('loads every agent of the replay before presenting a frame, and asks for every weapon', async () => {
   const kit = deferred();

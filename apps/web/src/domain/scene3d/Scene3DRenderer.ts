@@ -393,7 +393,7 @@ export class Scene3DRenderer {
       if (start < end) blasts = state.heDetonations.slice(start, end);
     }
     this.effects.update(projectiles, tick, state.tickRate, blasts);
-    const trails = visible ? projectileTrails(state.frames, tick, state.tickRate) : null;
+    const trails = visible && state.mode !== 'camera' ? projectileTrails(state.frames, tick, state.tickRate) : null;
     if (trails === this.renderedTrails) return;
     this.renderedTrails = trails;
     const activeTrails = new Set<string>();

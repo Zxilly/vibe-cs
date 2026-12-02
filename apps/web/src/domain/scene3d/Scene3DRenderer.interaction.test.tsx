@@ -434,7 +434,7 @@ it('updates the grenade trail buffer when the observed sample window changes', (
       active: true, masks_vision: false, flames: [],
     }],
   }));
-  const flightState = { ...state, frames: flight, readTick: () => tick };
+  const flightState: Scene3DState = { ...state, mode: 'free', frames: flight, readTick: () => tick };
   const trail = () => (rendered().getObjectsByProperty('type', 'Line') as Line[])
     .find((line) => line.geometry.getAttribute('position').count === 128);
   controller.setState(flightState);
@@ -455,6 +455,12 @@ it('updates the grenade trail buffer when the observed sample window changes', (
   frame();
   expect(line.geometry.drawRange.count).toBe(2);
   controller.setState({ ...flightState, showUtilities: false });
+  frame();
+  expect(trail()).toBeUndefined();
+  controller.setState(flightState);
+  frame();
+  expect(trail()?.geometry.drawRange.count).toBe(2);
+  controller.setState({ ...flightState, mode: 'camera' });
   frame();
   expect(trail()).toBeUndefined();
   controller.setState(flightState);

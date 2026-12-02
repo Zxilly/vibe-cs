@@ -2308,6 +2308,7 @@ mod tests {
                 .map(|index| RoundReplayFrame {
                     projectiles: Vec::new(),
                     bomb: None,
+                    weapon_fires: Vec::new(),
                     tick: 110 + u64::try_from(index).expect("bounded index") * 10,
                     players: vec![RoundReplayPlayer {
                         pitch: 0.0,
@@ -2330,6 +2331,7 @@ mod tests {
                         round_start_equipment_value: 4_000,
                         has_helmet: true,
                         active_weapon_name: Some("ak47".to_owned()),
+                        reloading: None,
                     }],
                 })
                 .collect(),

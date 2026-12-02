@@ -6,9 +6,7 @@ use vibe_cs_domain::ReplaySmokeRun;
 
 const EDGE: usize = 32;
 const PLANE: usize = EDGE * EDGE;
-const WORD_BITS: usize = u64::BITS as usize;
 const CORE_STEPS: usize = 6;
-const OPEN: u8 = 1;
 const CORE_DENSITY: u8 = u8::MAX;
 // A light fringe extends the mature cloud toward the native Mirage shadow boundary.
 const FRINGE_DENSITY: u8 = 32;
@@ -42,91 +40,96 @@ fn position(morton: usize) -> [u8; 3] {
     })
 }
 
-fn linear([x, y, z]: [u8; 3]) -> usize {
-    usize::from(x) + usize::from(y) * EDGE + usize::from(z) * PLANE
-}
-
 fn seed_fill(seeds: &[[u8; 3]], tiles: &[Option<u64>; 512]) -> Vec<ReplaySmokeRun> {
-    #[allow(
-        clippy::large_stack_arrays,
-        reason = "fixed 32 KiB grid avoids allocating scratch for every decoded smoke update"
-    )]
-    let mut cells = [0; EDGE * PLANE];
-    let within_tile: [usize; 64] = std::array::from_fn(|bit| linear(position(bit)));
+    if seeds.is_empty() {
+        return Vec::new();
+    }
+
+    // One word holds the 32 X coordinates at a given Y and Z.
+    let mut open = [0_u32; PLANE];
+    let (mut min_y, mut max_y) = (EDGE - 1, 0);
+    let (mut min_z, mut max_z) = (EDGE - 1, 0);
     for (tile, mask) in tiles.iter().enumerate() {
         let Some(mask) = mask else { continue };
-        let base = linear(position(tile << 6));
-        let mut clear = !mask;
-        while clear != 0 {
-            cells[base + within_tile[clear.trailing_zeros() as usize]] = OPEN;
-            clear &= clear - 1;
+        let [x, y, z] = position(tile << 6).map(usize::from);
+        min_y = min_y.min(y);
+        max_y = max_y.max(y + 3);
+        min_z = min_z.min(z);
+        max_z = max_z.max(z + 3);
+        let clear = !mask;
+        for local_z in 0..4 {
+            let morton_z = ((local_z & 1) << 2) | ((local_z & 2) << 4);
+            for local_y in 0..4 {
+                let morton = morton_z | ((local_y & 1) << 1) | ((local_y & 2) << 3);
+                // X occupies Morton bits zero and three. Gather the four cells in this row.
+                let row = (clear >> morton) & 3 | (((clear >> (morton + 8)) & 3) << 2);
+                let row = u32::try_from(row).expect("tile row is four bits");
+                open[(z + local_z) * EDGE + y + local_y] |= row << x;
+            }
         }
     }
 
-    // Only recorded unblocked cells can be visited. Replacing OPEN on insertion
-    // ensures that each cell keeps its first, shortest distance from any seed.
-    let mut occupied = Vec::new();
-    for seed in seeds {
-        let cell = linear(*seed);
-        if cells[cell] == OPEN {
-            cells[cell] = CORE_DENSITY;
-            occupied.push(u16::try_from(cell).expect("voxel index is in the grid"));
-        }
+    let mut initial = [0_u32; PLANE];
+    for &[x, y, z] in seeds {
+        let row = usize::from(z) * EDGE + usize::from(y);
+        let seed = (1 << x) & open[row];
+        initial[row] |= seed;
+        open[row] &= !seed;
     }
-    let mut frontier = 0;
+    let mut dense = initial;
+    let mut scratch = [0_u32; PLANE];
+    let mut frontier = &mut initial;
+    let mut next = &mut scratch;
     for depth in 1..=CORE_STEPS + 1 {
-        let density = if depth <= CORE_STEPS {
-            CORE_DENSITY
-        } else {
-            FRINGE_DENSITY
-        };
-        let end = occupied.len();
-        if frontier == end {
-            break;
-        }
-        for index in frontier..end {
-            let cell = usize::from(occupied[index]);
-            let (x, y, z) = (cell % EDGE, (cell / EDGE) % EDGE, cell / PLANE);
-            let neighbors = [
-                (x > 0).then(|| cell - 1),
-                (x + 1 < EDGE).then(|| cell + 1),
-                (y > 0).then(|| cell - EDGE),
-                (y + 1 < EDGE).then(|| cell + EDGE),
-                (z > 0).then(|| cell - PLANE),
-                (z + 1 < EDGE).then(|| cell + PLANE),
-            ];
-            for neighbor in neighbors.into_iter().flatten() {
-                if cells[neighbor] == OPEN {
-                    cells[neighbor] = density;
-                    occupied.push(u16::try_from(neighbor).expect("voxel index is in the grid"));
+        for z in min_z..=max_z {
+            for y in min_y..=max_y {
+                let row = z * EDGE + y;
+                let x = frontier[row];
+                let before_y = if y > 0 { frontier[row - 1] } else { 0 };
+                let after_y = if y + 1 < EDGE { frontier[row + 1] } else { 0 };
+                let before_z = if z > 0 { frontier[row - EDGE] } else { 0 };
+                let after_z = if z + 1 < EDGE {
+                    frontier[row + EDGE]
+                } else {
+                    0
+                };
+                let reached =
+                    ((x << 1) | (x >> 1) | before_y | after_y | before_z | after_z) & open[row];
+                next[row] = reached;
+                open[row] &= !reached;
+                if depth <= CORE_STEPS {
+                    dense[row] |= reached;
                 }
             }
         }
-        frontier = end;
+        (frontier, next) = (next, frontier);
     }
 
-    // Emit ascending cells through a bitmap. The queue stays in discovery order
-    // and the bitmap skips empty spans without sorting the occupied cells.
-    let mut marked = [0_u64; EDGE * PLANE / WORD_BITS];
-    for index in occupied {
-        let index = usize::from(index);
-        marked[index / WORD_BITS] |= 1 << (index % WORD_BITS);
-    }
+    // After the seventh step the frontier contains only the light fringe.
     let mut runs: Vec<ReplaySmokeRun> = Vec::new();
-    for (word, mut bits) in marked.into_iter().enumerate() {
-        while bits != 0 {
-            let cell = word * WORD_BITS + bits.trailing_zeros() as usize;
-            bits &= bits - 1;
-            let index = u16::try_from(cell).expect("voxel index is in the grid");
-            let density = cells[cell];
-            if let Some((start, len, previous_density)) = runs.last_mut()
-                && *start + *len == index
+    for row in min_z * EDGE..(max_z + 1) * EDGE {
+        let mut occupied = dense[row] | frontier[row];
+        while occupied != 0 {
+            let x = occupied.trailing_zeros();
+            let is_dense = dense[row] & (1 << x) != 0;
+            let bits = if is_dense { dense[row] } else { frontier[row] };
+            let length = (bits >> x).trailing_ones();
+            let start = u16::try_from(row * EDGE + x as usize).expect("voxel index is in the grid");
+            let len = u16::try_from(length).expect("a row has at most 32 voxels");
+            let density = if is_dense {
+                CORE_DENSITY
+            } else {
+                FRINGE_DENSITY
+            };
+            if let Some((previous_start, previous_len, previous_density)) = runs.last_mut()
+                && *previous_start + *previous_len == start
                 && *previous_density == density
             {
-                *len += 1;
+                *previous_len += len;
             } else {
-                runs.push((index, 1, density));
+                runs.push((start, len, density));
             }
+            occupied &= u32::MAX.checked_shl(x + length).unwrap_or(0);
         }
     }
     runs
@@ -240,7 +243,45 @@ mod tests {
         assert_eq!(seed_fill(&[[0, 0, 0]], &tiles), [(0, 7, 255)]);
         tiles[0] = Some(corridor | (1 << 8));
         assert_eq!(seed_fill(&[[0, 0, 0]], &tiles), [(0, 2, 255)]);
-        assert!(seed_fill(&[[2, 0, 0], [12, 0, 0]], &tiles).is_empty());
+        assert_eq!(
+            seed_fill(&[[2, 0, 0], [12, 0, 0]], &tiles),
+            Vec::<ReplaySmokeRun>::new()
+        );
+    }
+
+    #[test]
+    fn frontier_stays_in_rows_and_planes_but_runs_merge_in_linear_order() {
+        let mut tiles = [None; 512];
+        for cell in [
+            [31, 0, 0],
+            [0, 1, 0],
+            [31, 1, 0],
+            [31, 1, 1],
+            [4, 31, 0],
+            [4, 0, 1],
+            [4, 31, 1],
+        ] {
+            let mut morton = 0;
+            for (axis, coordinate) in cell.into_iter().enumerate() {
+                for bit in 0..5 {
+                    morton |= ((coordinate >> bit) & 1) << (3 * bit + axis);
+                }
+            }
+            *tiles[morton >> 6].get_or_insert(u64::MAX) &= !(1_u64 << (morton & 63));
+        }
+
+        assert_eq!(
+            seed_fill(&[[31, 0, 0]], &tiles),
+            [(31, 1, 255), (63, 1, 255), (1087, 1, 255)]
+        );
+        assert_eq!(
+            seed_fill(&[[4, 31, 0]], &tiles),
+            [(996, 1, 255), (2020, 1, 255)]
+        );
+        assert_eq!(
+            seed_fill(&[[31, 0, 0], [0, 1, 0]], &tiles),
+            [(31, 2, 255), (63, 1, 255), (1087, 1, 255)]
+        );
     }
 
     /// Independent source2-demo 0.5.10 capture of the Cologne Mirage final at tick
@@ -367,6 +408,6 @@ mod tests {
         ];
         let frame = latest_smoke_frame(&key, None).unwrap().unwrap();
         assert_eq!(frame.sequence, 0);
-        assert!(frame.occupied.is_empty());
+        assert_eq!(frame.occupied, Vec::<ReplaySmokeRun>::new());
     }
 }

@@ -203,7 +203,15 @@ export function mockUtilitySprites(): ArrayBuffer {
   const incendiaryOutline = { texture: { encoding: 'bc6h',
     mips: [{ width: 4, height: 4, offset: section.append(hdr), length: hdr.length }] }, sequences };
   const molotovCenter = { texture: sprite([1, 7, 1, 1, 1, 5, 7, 1, 7, 2, 3, 1, 7, 0, 0, 7], 0xff96), sequences };
-  return section.container('VSPR', 2, { texture, heFlare, sequences, molotovOutline, incendiaryOutline, molotovCenter });
+  const floats = (values: number[]) => section.append(Float32Array.from(values));
+  const snapshot = (radius: number) => {
+    const ring = Array.from({ length: 8 }, (_, i) => [Math.cos(i * Math.PI / 4), Math.sin(i * Math.PI / 4), 0]);
+    return { count: ring.length, positions: floats(ring.flat().map((v) => v * radius)), normals: floats(ring.flat()),
+      radii: floats(ring.map(() => 1)) };
+  };
+  const fireEdge = { ...snapshot(30), opacity: null, scratch: null };
+  const fireFiller = { ...snapshot(12), opacity: floats(Array(8).fill(0.75)), scratch: floats(Array(8).fill(15)) };
+  return section.container('VSPR', 3, { texture, heFlare, sequences, molotovOutline, incendiaryOutline, molotovCenter, fireEdge, fireFiller });
 }
 
 export function mockPlayerKit(): ArrayBuffer {

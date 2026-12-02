@@ -141,8 +141,12 @@ These are internal application-dispatcher routes, carried through Tauri IPC:
   resident camera BVH. Returns 204 when complete. The next consumer regenerates
   what it needs.
 - `GET /api/source-assets/utility-sprites` returns the installed main fire, Molotov center and
-  both grenade outline animation atlases plus the HE flare texture as a validated
-  `VSPR` v2 binary of at most 8 MiB. The response uses
+  both grenade outline animation atlases, the HE flare texture and the two fire
+  particle snapshots as a validated `VSPR` v3 binary of at most 8 MiB.
+  `fireEdge` and `fireFiller` have a particle count and offsets to packed
+  float32 arrays for positions, normals and radii in Source coordinates.
+  The filler also carries per-particle opacity and authored scratch values.
+  Both snapshots preserve their original particle order. The response uses
   `application/octet-stream`, `no-store` and `nosniff`. Its cache key includes
   the sprite format revision and game package fingerprint. Updating the package
   or clearing the generated cache regenerates the textures on the next request.

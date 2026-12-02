@@ -1,8 +1,9 @@
+import { readFileSync } from 'node:fs';
 import { describe, expect, it, vi } from 'vitest';
 import { Frustum, type InstancedBufferGeometry, Matrix4, type Mesh, Object3D, PerspectiveCamera, type ShaderMaterial } from 'three';
 
 import type { MapActorLighting, MapLighting } from '../../data/mapSceneBinary';
-import type { UtilitySpriteAtlas } from '../../data/utilitySpriteBinary';
+import { readUtilitySprites, type UtilitySpriteAtlas } from '../../data/utilitySpriteBinary';
 import type { ReplayProjectileRecord } from '../../shared/desktop/dto';
 import { fireGlows, flamePositions } from './groundFireSprites';
 import { seedOf } from './utilityParticles';
@@ -31,7 +32,9 @@ describe('utility looks', () => {
 });
 
 describe('installed utility sprites', () => {
+  const snapshot = { count: 1, positions: Float32Array.of(0, 0, 0), normals: Float32Array.of(1, 0, 0), radii: Float32Array.of(1) };
   const atlas: UtilitySpriteAtlas = {
+    fireEdge: snapshot, fireFiller: { ...snapshot, opacity: Float32Array.of(1), scratch: Float32Array.of(10) },
     texture: { encoding: 'bc3', mips: [{ width: 4, height: 4, data: new Uint8Array(16) }] },
     heFlare: { encoding: 'bc3', mips: [{ width: 4, height: 4, data: new Uint8Array(16) }] },
     molotovCenter: { texture: { encoding: 'bc3', mips: [{ width: 4, height: 4, data: new Uint8Array(16) }] },
@@ -73,6 +76,26 @@ describe('installed utility sprites', () => {
     expect(limited.kinds).toContain(0);
     effects.setUtilitySprites(atlas, true);
     expect(sample(3).kinds).toEqual(first.kinds);
+    effects.dispose();
+  });
+
+  it('binds the Rust sprite fixture to the Molotov material and its instanced frame rectangles', () => {
+    const bytes = readFileSync(new URL('../../../../../crates/source-assets/tests/fixtures/utility_sprites.vspr', import.meta.url));
+    const installed = readUtilitySprites(Uint8Array.from(bytes).buffer);
+    const effects = new UtilityEffects(() => new Object3D());
+    effects.setUtilitySprites(installed);
+    effects.update([record({ kind: 'molotov', flames: [[100, 200, 30], [125, 220, 30]] })], at(2), RATE);
+    const mesh = meshes(effects).find((item) => item.geometry.hasAttribute('fireCropped'))!;
+    const material = mesh.material as ShaderMaterial;
+    expect(material.defines).toHaveProperty('FIRE_ATLAS');
+    expect(material.uniforms['fireAtlas']!.value.mipmaps[0].data).toBe(installed.texture.mips[0]!.data);
+    expect(material.uniforms['outlineAtlas']!.value.mipmaps[0].data).toBe(installed.molotovOutline.texture.mips[0]!.data);
+    expect(material.uniforms['centerAtlas']!.value.mipmaps[0].data).toBe(installed.molotovCenter.texture.mips[0]!.data);
+    const index = Array.from({ length: mesh.geometry.instanceCount }, (_, i) => i)
+      .find((i) => mesh.geometry.getAttribute('glowShape').getZ(i) === 0)!;
+    const crop = mesh.geometry.getAttribute('fireCropped');
+    expect([crop.getX(index), crop.getY(index), crop.getZ(index), crop.getW(index)])
+      .toEqual(installed.sequences[0]!.frames[0]!.cropped);
     effects.dispose();
   });
 

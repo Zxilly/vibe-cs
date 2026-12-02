@@ -3,7 +3,11 @@
 //! Frame durations are relative display times. UVs are normalized, with V growing down.
 //! The unclipped rectangle positions the frame on its particle. Only its cropped region has image data.
 
+mod snapshot;
+
 use std::collections::HashSet;
+
+use snapshot::Snapshot;
 
 use serde::{Deserialize, Serialize};
 
@@ -14,11 +18,11 @@ use crate::{
     vtex::read_vtex_archive_sprite,
 };
 
-pub const UTILITY_SPRITES_REVISION: u32 = 3;
+pub const UTILITY_SPRITES_REVISION: u32 = 4;
 pub const UTILITY_SPRITES_MAX_BYTES: usize = 8 * 1024 * 1024;
 const FORMAT: Format = Format {
     magic: *b"VSPR",
-    version: 2,
+    version: 3,
     limit: UTILITY_SPRITES_MAX_BYTES,
     label: "utility sprites",
     bytes_label: "utility sprite bytes",
@@ -46,6 +50,8 @@ struct Manifest {
     molotov_outline: SpriteSheet,
     incendiary_outline: SpriteSheet,
     molotov_center: SpriteSheet,
+    fire_edge: Snapshot,
+    fire_filler: Snapshot,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -95,12 +101,24 @@ pub fn build_utility_sprites(store: &Cs2AssetStore) -> Result<Vec<u8>> {
         SQUARE_ATLAS_EDGE,
         &mut pixels,
     )?;
+    let fire_edge = Snapshot::read(
+        &package.read("particles/inferno_fx/fire_edge.vsnap_c")?,
+        &mut pixels,
+        false,
+    )?;
+    let fire_filler = Snapshot::read(
+        &package.read("particles/inferno_fx/fire_filler.vsnap_c")?,
+        &mut pixels,
+        true,
+    )?;
     let manifest = Manifest {
         fire,
         he_flare,
         molotov_outline,
         incendiary_outline,
         molotov_center,
+        fire_edge,
+        fire_filler,
     };
     manifest.check(&pixels)?;
     FORMAT.seal(&manifest, pixels, FORMAT.limit)
@@ -177,6 +195,8 @@ impl Manifest {
         let end = self
             .molotov_center
             .check(pixels, end, SQUARE_ATLAS_EDGE, Encoding::Bc3)?;
+        let end = self.fire_edge.check(pixels, end, false)?;
+        let end = self.fire_filler.check(pixels, end, true)?;
         if end != pixels.len() {
             return Err(FORMAT.invalid("unexpected trailing sprite data"));
         }
@@ -417,9 +437,14 @@ mod tests {
                 length: 16,
             }],
         };
-        let sprite = |offset, encoding| SpriteSheet {
-            texture: texture(offset, encoding),
-            sequences: read_sequences(&sheet()).unwrap(),
+        let sprite = |offset, encoding| {
+            let mut sequences = read_sequences(&sheet()).unwrap();
+            // The main fire emitter selects authored sequences 0 through 2.
+            sequences[0].id = 1;
+            SpriteSheet {
+                texture: texture(offset, encoding),
+                sequences,
+            }
         };
         let mut manifest = Manifest {
             fire: sprite(0, Encoding::Bc3),
@@ -427,8 +452,35 @@ mod tests {
             molotov_outline: sprite(32, Encoding::Bc3),
             incendiary_outline: sprite(48, Encoding::Bc6h),
             molotov_center: sprite(64, Encoding::Bc3),
+            fire_edge: Snapshot {
+                count: 1,
+                positions: 80,
+                normals: 92,
+                radii: 104,
+                opacity: None,
+                scratch: None,
+            },
+            fire_filler: Snapshot {
+                count: 1,
+                positions: 108,
+                normals: 120,
+                radii: 132,
+                opacity: Some(136),
+                scratch: Some(140),
+            },
         };
-        let wrap = |m: &Manifest| FORMAT.seal(m, vec![0; 80], FORMAT.limit).unwrap();
+        let wrap = |m: &Manifest| {
+            let mut data = vec![0; 80];
+            data.extend(
+                [
+                    2.0_f32, 3.0, 4.0, 0.0, 1.0, 0.0, 2.0, -1.0, 4.0, 7.0, 1.0, 0.0, 0.0, 8.0,
+                    0.25, 3.0,
+                ]
+                .into_iter()
+                .flat_map(f32::to_le_bytes),
+            );
+            FORMAT.seal(m, data, FORMAT.limit).unwrap()
+        };
         manifest.incendiary_outline.sequences[0].frames[0].cropped = [0.5; 4];
         let fixture = wrap(&manifest);
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -438,6 +490,9 @@ mod tests {
         }
         assert_eq!(fixture, std::fs::read(path).unwrap());
         validate_utility_sprites(&fixture).unwrap();
+        manifest.fire_filler.opacity = Some(manifest.fire_filler.radii);
+        assert!(validate_utility_sprites(&wrap(&manifest)).is_err());
+        manifest.fire_filler.opacity = Some(136);
         manifest.incendiary_outline.texture.encoding = Encoding::Bc3;
         assert!(validate_utility_sprites(&wrap(&manifest)).is_err());
         manifest.incendiary_outline.texture.encoding = Encoding::Bc6h;
@@ -487,6 +542,8 @@ mod tests {
                 .collect::<Vec<_>>(),
             [17.0, 19.0, 19.0, 18.0]
         );
+        assert_eq!(manifest.fire_edge.count, 177);
+        assert_eq!(manifest.fire_filler.count, 285);
         if let Some(out) = std::env::var_os("VIBE_UTILITY_SPRITES_OUT") {
             std::fs::write(out, &bytes).unwrap();
         }

@@ -12,7 +12,22 @@ export interface FireSpriteSheet<E extends 'bc3' | 'bc6h'> {
   }[];
 }
 
+/** Source coordinates and directions from the authored snapshot, in particle order. */
+export interface FireSnapshot {
+  readonly count: number;
+  readonly positions: Float32Array;
+  readonly normals: Float32Array;
+  readonly radii: Float32Array;
+}
+
+export interface FireFillerSnapshot extends FireSnapshot {
+  readonly opacity: Float32Array;
+  readonly scratch: Float32Array;
+}
+
 export interface UtilitySpriteAtlas extends FireSpriteSheet<'bc3'> {
+  readonly fireEdge: FireSnapshot;
+  readonly fireFiller: FireFillerSnapshot;
   readonly heFlare: AssetTexture<'bc3'>;
   readonly molotovCenter: FireSpriteSheet<'bc3'>;
   readonly molotovOutline: FireSpriteSheet<'bc3'>;
@@ -67,9 +82,20 @@ function readSheet<E extends 'bc3' | 'bc6h'>(
   return { texture, sequences };
 }
 
+function readSnapshot(container: AssetContainer, value: unknown): FireSnapshot {
+  const source = object(value);
+  const size = within(source['count'], 1, 4096);
+  const positions = container.float32s(source['positions'], size * 3);
+  const normals = container.float32s(source['normals'], size * 3);
+  const radii = container.float32s(source['radii'], size);
+  check(positions.every(Number.isFinite) && normals.every(Number.isFinite) && radii.every((r) => Number.isFinite(r) && r >= 0));
+  check(positions.byteOffset + positions.byteLength === normals.byteOffset && normals.byteOffset + normals.byteLength === radii.byteOffset);
+  return { count: size, positions, normals, radii };
+}
+
 export function readUtilitySprites(buffer: ArrayBuffer): UtilitySpriteAtlas {
   check(buffer.byteLength <= 8 * 1024 * 1024);
-  const container = openAssetContainer(buffer, 'VSPR', 2);
+  const container = openAssetContainer(buffer, 'VSPR', 3);
   const { manifest } = container;
   const fire = readSheet(container, manifest, 'bc3', 2048);
   const heFlare = container.texture(manifest['heFlare'], ['bc3'] as const);
@@ -78,5 +104,18 @@ export function readUtilitySprites(buffer: ArrayBuffer): UtilitySpriteAtlas {
   const molotovOutline = readSheet(container, manifest['molotovOutline'], 'bc3', 2048);
   const incendiaryOutline = readSheet(container, manifest['incendiaryOutline'], 'bc6h', 1024);
   const molotovCenter = readSheet(container, manifest['molotovCenter'], 'bc3', 1024);
-  return { ...fire, heFlare, molotovOutline, incendiaryOutline, molotovCenter };
+  const edge = object(manifest['fireEdge']);
+  const filler = object(manifest['fireFiller']);
+  check(edge['opacity'] === null && edge['scratch'] === null);
+  const fireEdge = readSnapshot(container, edge);
+  const core = readSnapshot(container, filler);
+  const opacity = container.float32s(filler['opacity'], core.count);
+  const scratch = container.float32s(filler['scratch'], core.count);
+  check(opacity.every((alpha) => alpha >= 0 && alpha <= 1) && scratch.every(Number.isFinite));
+  const lastMip = molotovCenter.texture.mips.at(-1)!.data;
+  check(lastMip.byteOffset + lastMip.byteLength === fireEdge.positions.byteOffset
+    && fireEdge.radii.byteOffset + fireEdge.radii.byteLength === core.positions.byteOffset
+    && core.radii.byteOffset + core.radii.byteLength === opacity.byteOffset
+    && opacity.byteOffset + opacity.byteLength === scratch.byteOffset && scratch.byteOffset + scratch.byteLength === buffer.byteLength);
+  return { ...fire, heFlare, molotovOutline, incendiaryOutline, molotovCenter, fireEdge, fireFiller: { ...core, opacity, scratch } };
 }

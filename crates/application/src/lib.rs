@@ -25,12 +25,12 @@ pub use ports::{
     CosmeticPaintKitDto, CosmeticRewriteOutput, CosmeticsPort, DemoWatchPort, DemoWatchRootStatus,
     DemoWatchStatus, DisabledAnalysisPort, DisabledCosmeticsPort, DisabledDemoWatchPort,
     DisabledExportPort, DisabledIntegrationPort, DisabledMediaPort, DisabledRecordingPort,
-    DisabledReviewPort, DisabledSourceAssetPort, ExportPort, GloveAppearance, IntegrationPort,
-    LlmReviewRequest, LlmReviewResult, MapGeometryCacheSummary, MediaPort, MediaProxyRequest,
-    PlayerAssetRequest, ProbedMediaMetadata, RadarImageData, RadarOverviewData, RadarTransformData,
-    RecordingPort, ReplayCacheCleanup, ReplayCacheMetadata, ReplayCacheState, ReplayCacheStatus,
-    ReplayPayload, ReviewPort, ReviewScope, ReviewTone, SourceAssetPort, WeaponDecorations,
-    WeaponPaint,
+    DisabledReviewPort, DisabledSourceAssetPort, ExportPort, GloveAppearance,
+    InstalledAssetRequest, IntegrationPort, LlmReviewRequest, LlmReviewResult,
+    MapGeometryCacheSummary, MediaPort, MediaProxyRequest, ProbedMediaMetadata, RadarImageData,
+    RadarOverviewData, RadarTransformData, RecordingPort, ReplayCacheCleanup, ReplayCacheMetadata,
+    ReplayCacheState, ReplayCacheStatus, ReplayPayload, ReviewPort, ReviewScope, ReviewTone,
+    SourceAssetPort, WeaponDecorations, WeaponPaint,
 };
 pub use project_delivery::{
     PreparedProjectRender, ProjectDelivery, ProjectRenderOptions, ProjectRenderSource,

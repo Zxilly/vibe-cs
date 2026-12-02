@@ -73,7 +73,7 @@ struct TextureMetadata {
     mip_levels: u8,
     compressed_mips: Option<Vec<usize>>,
     compressed: bool,
-    sprite_sheet: bool,
+    sprite_sheet: Option<std::ops::Range<usize>>,
     payload_offset: usize,
 }
 
@@ -147,6 +147,17 @@ pub fn decode_vtex_mip_chain(bytes: &[u8], max_edge: u32) -> Result<VtexMipChain
 /// on its own grid, which may carry a sprite sheet. The sheet is not read.
 pub(crate) fn decode_vtex_atlas_chain(bytes: &[u8], max_edge: u32) -> Result<VtexMipChain> {
     material_chain(bytes, max_edge, TextureUse::Atlas, false)
+}
+
+/// The `VTEX_EXTRA_DATA_SHEET` block carries the frame rectangles, separate from the pixels.
+pub(crate) fn vtex_sprite_sheet(bytes: &[u8]) -> Result<&[u8]> {
+    let limits = VtexDecodeLimits::default();
+    let data = parse_resource(bytes, limits)?;
+    let metadata = parse_texture_metadata(bytes, data, limits, Shape::Flat)?;
+    let range = metadata
+        .sprite_sheet
+        .ok_or_else(|| invalid_texture(data.offset, "missing sprite sheet"))?;
+    Ok(&bytes[range])
 }
 
 /// Keep the authored RG hemi-octahedral normal and its linear B roughness, so
@@ -684,7 +695,7 @@ fn validate_material_texture(
     if texture.flags & FLAG_YCOCG_DXT5 != 0 {
         return unsupported("YCoCg encoded colour is not supported".to_owned());
     }
-    if texture.sprite_sheet && usage != TextureUse::Atlas {
+    if texture.sprite_sheet.is_some() && usage != TextureUse::Atlas {
         return unsupported("sprite sheet textures are not supported".to_owned());
     }
     // A display rectangle of 1x1 marks a constant or leaves the image whole;
@@ -881,7 +892,7 @@ fn parse_texture_metadata(
     let mut actual_height = height;
     let mut compressed_mips = None;
     let mut compressed = false;
-    let mut sprite_sheet = false;
+    let mut sprite_sheet = None;
 
     if extra_count > 0 {
         if extra_offset < 8 {
@@ -909,7 +920,11 @@ fn parse_texture_metadata(
             require_range_with_end(bytes, payload, size, data.end)?;
 
             match kind {
-                EXTRA_SPRITE_SHEET => sprite_sheet = true,
+                EXTRA_SPRITE_SHEET => {
+                    if sprite_sheet.replace(payload..payload + size).is_some() {
+                        return Err(invalid_texture(entry, "duplicate sprite sheet"));
+                    }
+                }
                 EXTRA_METADATA if size >= 6 => {
                     let candidate_width = read_u16(bytes, payload + 2)?;
                     let candidate_height = read_u16(bytes, payload + 4)?;

@@ -140,13 +140,18 @@ These are internal application-dispatcher routes, carried through Tauri IPC:
 - `DELETE /api/source-assets/map-geometry`: clear generated disk files and the
   resident camera BVH. Returns 204 when complete. The next consumer regenerates
   what it needs.
+- `GET /api/source-assets/utility-sprites` returns the installed ground-fire
+  animation atlas and HE flare texture as a validated `VSPR` binary of at most 8 MiB. The response uses
+  `application/octet-stream`, `no-store` and `nosniff`. Its cache key includes
+  the sprite format revision and game package fingerprint. Updating the package
+  or clearing the generated cache regenerates the textures on the next request.
 
 Settings expose only usage and one cleanup action. Cache inspection does not
 extract maps and does not wait for a generation in progress. VMAP and scene
 generation hold separate locks, so a scene build does not delay camera queries.
 Cleanup takes both, including when a requesting view closes during extraction;
 workers cannot publish old data after cleanup. Only generated `.vmap`,
-`.vmsc`, `.vpkt` and `.vskm` files are removed, with directory junctions skipped
+`.vmsc`, `.vpkt`, `.vskm` and `.vspr` files are removed, with directory junctions skipped
 and file identities verified.
 
 ## Player assets

@@ -1,6 +1,6 @@
 //! The generated files of the 3D preview, `<cache root>/<subject>/<sha256
 //! key>.<extension>`, where the subject is a map or the
-//! [player assets](super::players). Every kind is read, published and retired the
+//! [player assets](super::installed). Every kind is read, published and retired the
 //! same way; each one only touches its own extension.
 
 use std::{
@@ -59,7 +59,19 @@ pub(super) const PLAYER_MODEL: ArtifactKind = ArtifactKind {
     one_per_subject: false,
 };
 
-const KINDS: [&ArtifactKind; 4] = [&GEOMETRY, &SCENE, &PLAYER_KIT, &PLAYER_MODEL];
+pub(super) const UTILITY_SPRITES: ArtifactKind = ArtifactKind {
+    extension: "vspr",
+    max_bytes: vibe_cs_source_assets::UTILITY_SPRITES_MAX_BYTES as u64,
+    one_per_subject: true,
+};
+
+const KINDS: [&ArtifactKind; 5] = [
+    &GEOMETRY,
+    &SCENE,
+    &PLAYER_KIT,
+    &PLAYER_MODEL,
+    &UTILITY_SPRITES,
+];
 
 fn io_error(context: &str, error: impl std::fmt::Display) -> DomainError {
     DomainError::DependencyUnavailable(format!("{context}: {error}"))

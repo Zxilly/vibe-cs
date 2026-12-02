@@ -12,8 +12,8 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 use crate::{
-    AgentAppearance, ApiError, ApiResult, AppState, GloveAppearance, MapGeometryCacheSummary,
-    PlayerAssetRequest, RadarOverviewData, WeaponDecorations, WeaponPaint, extract::ApiQuery,
+    AgentAppearance, ApiError, ApiResult, AppState, GloveAppearance, InstalledAssetRequest,
+    MapGeometryCacheSummary, RadarOverviewData, WeaponDecorations, WeaponPaint, extract::ApiQuery,
 };
 
 const PLAYER_ASSET: &str = "application/vnd.vibe-cs.player-asset";
@@ -28,6 +28,7 @@ pub(crate) fn router() -> Router<AppState> {
         )
         .route("/api/source-assets/map-scene/{map_name}", get(map_scene))
         .route("/api/source-assets/player-kit", get(player_kit))
+        .route("/api/source-assets/utility-sprites", get(utility_sprites))
         .route("/api/source-assets/agents/{character}", get(agent))
         .route("/api/source-assets/weapons/{item}", get(weapon))
         .route("/api/source-assets/hud-icons", get(hud_icons))
@@ -57,7 +58,15 @@ async fn map_scene(
 }
 
 async fn player_kit(State(state): State<AppState>) -> ApiResult<Response> {
-    player_asset(&state, PlayerAssetRequest::Kit).await
+    player_asset(&state, InstalledAssetRequest::Kit).await
+}
+
+async fn utility_sprites(State(state): State<AppState>) -> ApiResult<Response> {
+    let bytes = state
+        .source_assets
+        .installed_asset(InstalledAssetRequest::UtilitySprites)
+        .await?;
+    Ok(artifact(bytes, "application/octet-stream"))
 }
 
 #[derive(Debug, Deserialize)]
@@ -87,7 +96,7 @@ async fn agent(
     let glove = query.glove.map(|item| GloveAppearance { item, paint });
     player_asset(
         &state,
-        PlayerAssetRequest::Agent {
+        InstalledAssetRequest::Agent {
             character,
             appearance: AgentAppearance {
                 mesh_group_mask,
@@ -129,7 +138,7 @@ async fn weapon(
         .unwrap_or_default();
     player_asset(
         &state,
-        PlayerAssetRequest::Weapon {
+        InstalledAssetRequest::Weapon {
             item,
             paint,
             decorations,
@@ -163,8 +172,8 @@ fn item_definition(value: &str) -> ApiResult<u16> {
         .map_err(|_| ApiError::invalid("an item definition index is a number below 65536"))
 }
 
-async fn player_asset(state: &AppState, request: PlayerAssetRequest) -> ApiResult<Response> {
-    let bytes = state.source_assets.player_asset(request).await?;
+async fn player_asset(state: &AppState, request: InstalledAssetRequest) -> ApiResult<Response> {
+    let bytes = state.source_assets.installed_asset(request).await?;
     Ok(artifact(bytes, PLAYER_ASSET))
 }
 
@@ -305,9 +314,12 @@ mod tests {
             Ok(b"VMSCfixture".to_vec())
         }
         /// Echoes the request, or stands for an installation without that agent.
-        async fn player_asset(&self, request: PlayerAssetRequest) -> Result<Vec<u8>, DomainError> {
+        async fn installed_asset(
+            &self,
+            request: InstalledAssetRequest,
+        ) -> Result<Vec<u8>, DomainError> {
             if request
-                == (PlayerAssetRequest::Agent {
+                == (InstalledAssetRequest::Agent {
                     character: 1,
                     appearance: AgentAppearance::default(),
                 })
@@ -501,21 +513,22 @@ mod tests {
                     .unwrap(),
             )
         };
-        let painted = |kit, seed, wear| PlayerAssetRequest::Weapon {
+        let painted = |kit, seed, wear| InstalledAssetRequest::Weapon {
             item: 7,
             paint: Some(WeaponPaint::new(NonZeroU32::new(kit).unwrap(), seed, wear).unwrap()),
             decorations: WeaponDecorations::default(),
         };
-        let unskinned = PlayerAssetRequest::Weapon {
+        let unskinned = InstalledAssetRequest::Weapon {
             item: 7,
             paint: None,
             decorations: WeaponDecorations::default(),
         };
         for (uri, request) in [
-            ("player-kit", PlayerAssetRequest::Kit),
+            ("player-kit", InstalledAssetRequest::Kit),
+            ("utility-sprites", InstalledAssetRequest::UtilitySprites),
             (
                 "agents/5037",
-                PlayerAssetRequest::Agent {
+                InstalledAssetRequest::Agent {
                     character: 5037,
                     appearance: AgentAppearance::default(),
                 },
@@ -530,7 +543,12 @@ mod tests {
         ] {
             let response = get(uri).await.unwrap();
             assert_eq!(response.status(), StatusCode::OK, "{uri}");
-            assert_eq!(response.headers()[header::CONTENT_TYPE], PLAYER_ASSET);
+            let expected_type = if request == InstalledAssetRequest::UtilitySprites {
+                "application/octet-stream"
+            } else {
+                PLAYER_ASSET
+            };
+            assert_eq!(response.headers()[header::CONTENT_TYPE], expected_type);
             assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
             assert_eq!(
                 response.headers()[header::X_CONTENT_TYPE_OPTIONS],

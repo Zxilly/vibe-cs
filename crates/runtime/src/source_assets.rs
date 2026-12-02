@@ -7,7 +7,7 @@ use std::{
 use async_trait::async_trait;
 use tokio::sync::{Mutex, RwLock, Semaphore};
 use vibe_cs_application::{
-    MapGeometryCacheSummary, PlayerAssetRequest, RadarImageData, RadarOverviewData,
+    InstalledAssetRequest, MapGeometryCacheSummary, RadarImageData, RadarOverviewData,
     RadarTransformData, SourceAssetPort,
 };
 use vibe_cs_domain::DomainError;
@@ -27,7 +27,7 @@ struct CachedCameraGeometry {
 
 mod cache;
 mod geometry;
-mod players;
+mod installed;
 mod scene;
 
 #[derive(Debug, Default)]
@@ -39,26 +39,26 @@ struct AssetStoreCache {
     radar_bytes: usize,
 }
 
-/// Player asset builds that run at once.
-const PLAYER_BUILDS: usize = 4;
+/// Installation-wide asset builds that run at once.
+const INSTALLATION_BUILDS: usize = 4;
 
 #[derive(Debug, Clone)]
 pub struct RuntimeSourceAssetPort {
     storage: vibe_cs_storage::Storage,
     cache: Arc<RwLock<AssetStoreCache>>,
     radar_generation: Arc<Mutex<()>>,
-    /// Holds the `.vmap` and `.vmsc` files of every map and the player assets.
+    /// Holds map geometry, scenes, player assets and the shared utility atlas.
     map_cache_root: PathBuf,
     geometry_generation: Arc<Mutex<()>>,
-    /// Held shared by every scene and player asset build, and exclusively by a
+    /// Held shared by every scene and installation asset build, and exclusively by a
     /// cache clear. Apart from the geometry lock: a first scene build takes
     /// tens of seconds, which camera queries must not wait out.
     build_generation: Arc<RwLock<()>>,
     /// Scene builds run one at a time: one can use several hundred MiB.
     scene_builds: Arc<Mutex<()>>,
-    /// Player asset builds are small and many (a replay names dozens of
+    /// Installation asset builds are small and many (a replay names dozens of
     /// weapons), so a few run side by side.
-    player_builds: Arc<Semaphore>,
+    installation_builds: Arc<Semaphore>,
     camera_geometry: Arc<Mutex<Option<CachedCameraGeometry>>>,
 }
 
@@ -73,7 +73,7 @@ impl RuntimeSourceAssetPort {
             geometry_generation: Arc::new(Mutex::new(())),
             build_generation: Arc::new(RwLock::new(())),
             scene_builds: Arc::new(Mutex::new(())),
-            player_builds: Arc::new(Semaphore::new(PLAYER_BUILDS)),
+            installation_builds: Arc::new(Semaphore::new(INSTALLATION_BUILDS)),
             camera_geometry: Arc::new(Mutex::new(None)),
         }
     }
@@ -230,22 +230,25 @@ impl SourceAssetPort for RuntimeSourceAssetPort {
         .map_err(|error| DomainError::Internal(format!("map scene task failed: {error}")))?
     }
 
-    async fn player_asset(&self, request: PlayerAssetRequest) -> Result<Vec<u8>, DomainError> {
-        let permit = Arc::clone(&self.player_builds)
+    async fn installed_asset(
+        &self,
+        request: InstalledAssetRequest,
+    ) -> Result<Vec<u8>, DomainError> {
+        let permit = Arc::clone(&self.installation_builds)
             .acquire_owned()
             .await
             .map_err(|error| {
-                DomainError::Internal(format!("player asset queue closed: {error}"))
+                DomainError::Internal(format!("installed asset queue closed: {error}"))
             })?;
         let generation = Arc::clone(&self.build_generation).read_owned().await;
         let store = self.asset_store().await?;
         let root = self.map_cache_root.clone();
         tokio::task::spawn_blocking(move || {
             let _locks = (permit, generation);
-            players::PlayerSource::open(&store, &root, request)?.load()
+            installed::InstalledSource::open(&store, &root, request)?.load()
         })
         .await
-        .map_err(|error| DomainError::Internal(format!("player asset task failed: {error}")))?
+        .map_err(|error| DomainError::Internal(format!("installed asset task failed: {error}")))?
     }
 
     async fn map_geometry_cache(&self) -> Result<MapGeometryCacheSummary, DomainError> {
@@ -571,13 +574,13 @@ mod tests {
         let (root, _, port) = map_port().await;
         // The fixture installation has no game package.
         assert!(matches!(
-            port.player_asset(PlayerAssetRequest::Kit).await,
+            port.installed_asset(InstalledAssetRequest::Kit).await,
             Err(DomainError::DependencyUnavailable(_))
         ));
         fs::write(root.path().join("game/csgo/pak01_dir.vpk"), b"package").unwrap();
         let store = port.asset_store().await.unwrap();
         let cache = root.path().join("cache");
-        players::PlayerSource::open(&store, &cache, PlayerAssetRequest::Kit)
+        installed::InstalledSource::open(&store, &cache, InstalledAssetRequest::Kit)
             .unwrap()
             .entry
             .publish(KIT)
@@ -588,7 +591,7 @@ mod tests {
         assert_eq!(
             timeout(
                 Duration::from_secs(30),
-                port.player_asset(PlayerAssetRequest::Kit)
+                port.installed_asset(InstalledAssetRequest::Kit)
             )
             .await
             .expect("a player asset waited out another build")
@@ -601,7 +604,7 @@ mod tests {
         assert!(
             timeout(
                 Duration::from_millis(200),
-                port.player_asset(PlayerAssetRequest::Kit)
+                port.installed_asset(InstalledAssetRequest::Kit)
             )
             .await
             .is_err(),
@@ -609,7 +612,9 @@ mod tests {
         );
         drop(clearing);
         assert_eq!(
-            port.player_asset(PlayerAssetRequest::Kit).await.unwrap(),
+            port.installed_asset(InstalledAssetRequest::Kit)
+                .await
+                .unwrap(),
             KIT
         );
         assert_eq!(
@@ -831,24 +836,25 @@ mod tests {
         let port = RuntimeSourceAssetPort::new(storage, root.path().join("map-geometry"));
         port.asset_store().await.unwrap();
         let requests = [
-            ("kit", PlayerAssetRequest::Kit),
+            ("kit", InstalledAssetRequest::Kit),
+            ("utility sprites", InstalledAssetRequest::UtilitySprites),
             (
                 "SAS 5037",
-                PlayerAssetRequest::Agent {
+                InstalledAssetRequest::Agent {
                     character: 5037,
                     appearance: AgentAppearance::default(),
                 },
             ),
             (
                 "Phoenix 5036",
-                PlayerAssetRequest::Agent {
+                InstalledAssetRequest::Agent {
                     character: 5036,
                     appearance: AgentAppearance::default(),
                 },
             ),
             (
                 "AK-47 7",
-                PlayerAssetRequest::Weapon {
+                InstalledAssetRequest::Weapon {
                     item: 7,
                     paint: None,
                     decorations: WeaponDecorations::default(),
@@ -857,16 +863,19 @@ mod tests {
         ];
         for (name, request) in requests {
             let started = Instant::now();
-            let cold = port.player_asset(request).await.unwrap();
+            let cold = port.installed_asset(request).await.unwrap();
             let cold_time = started.elapsed();
             let started = Instant::now();
-            let cached = port.player_asset(request).await.unwrap();
+            let cached = port.installed_asset(request).await.unwrap();
             let cached_time = started.elapsed();
             assert!(cold == cached, "{name}: the cache hit differs");
             match request {
-                PlayerAssetRequest::Kit => validate_player_kit(&cold),
-                PlayerAssetRequest::Agent { .. } => validate_agent(&cold),
-                PlayerAssetRequest::Weapon { .. } => validate_weapon(&cold),
+                InstalledAssetRequest::UtilitySprites => {
+                    vibe_cs_source_assets::validate_utility_sprites(&cold)
+                }
+                InstalledAssetRequest::Kit => validate_player_kit(&cold),
+                InstalledAssetRequest::Agent { .. } => validate_agent(&cold),
+                InstalledAssetRequest::Weapon { .. } => validate_weapon(&cold),
             }
             .unwrap();
             eprintln!(
@@ -876,5 +885,12 @@ mod tests {
         }
         let summary = port.map_geometry_cache().await.unwrap();
         eprintln!("cache: {} files, {} bytes", summary.files, summary.bytes);
+        assert_eq!(summary.files as usize, requests.len());
+        let sprites = InstalledAssetRequest::UtilitySprites;
+        let expected = port.installed_asset(sprites).await.unwrap();
+        port.clear_map_geometry_cache().await.unwrap();
+        assert_eq!(port.map_geometry_cache().await.unwrap().files, 0);
+        assert_eq!(port.installed_asset(sprites).await.unwrap(), expected);
+        assert_eq!(port.map_geometry_cache().await.unwrap().files, 1);
     }
 }

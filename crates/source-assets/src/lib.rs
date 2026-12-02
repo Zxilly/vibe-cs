@@ -31,6 +31,7 @@ mod meshopt;
 mod overview;
 mod player_assets;
 mod resource;
+mod utility_sprites;
 mod vpk;
 mod vtex;
 
@@ -61,6 +62,10 @@ pub use player_assets::{
     validate_agent, validate_player_kit, validate_weapon,
 };
 use resource::Resource;
+pub use utility_sprites::{
+    UTILITY_SPRITES_MAX_BYTES, UTILITY_SPRITES_REVISION, build_utility_sprites,
+    validate_utility_sprites,
+};
 pub use vpk::*;
 pub use vtex::*;
 use vtex::{decode_vtex_atlas_chain, read_vtex_cube};

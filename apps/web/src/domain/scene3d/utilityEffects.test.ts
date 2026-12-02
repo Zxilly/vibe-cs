@@ -275,6 +275,22 @@ describe('effect objects', () => {
     effects.dispose();
   });
 
+  it('marks every brick touched by linear filtering a low-density boundary cell', () => {
+    const effects = new UtilityEffects(() => new Object3D());
+    const cell = 12 + 12 * 32 + 12 * 1_024;
+    const smoke = record({ smoke_voxels: [[cell, 1, 32]] });
+    effects.update([smoke], at(4), RATE);
+    const [cloud] = effects.root.children as Mesh<InstancedBufferGeometry, ShaderMaterial>[];
+    const mask = cloud!.material.uniforms.occupiedBricks!.value as Uint32Array;
+    const marked = () => Array.from({ length: 512 }, (_, i) => i)
+      .filter((i) => (mask[i >>> 5]! & (1 << (i & 31))) !== 0);
+    expect(marked()).toEqual([146, 147, 154, 155, 210, 211, 218, 219]);
+
+    effects.update([{ ...smoke, smoke_voxels: [[32 ** 3 - 1, 1, 32]] }], at(4), RATE);
+    expect(marked()).toEqual([511]);
+    effects.dispose();
+  });
+
   it('projects a run that crosses a voxel plane the same as its separate rows', () => {
     const effects = new UtilityEffects(() => new Object3D());
     effects.setLighting({ ...lighting, sunDirection: [-1, 1, 2] });

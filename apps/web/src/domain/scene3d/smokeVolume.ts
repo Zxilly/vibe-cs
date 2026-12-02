@@ -5,12 +5,16 @@ import {
 
 import { MAP_ACTOR_PROBES, type MapActorProbeUniforms } from './mapActorProbes';
 import { TONEMAP } from './mapSceneShaders';
-import { SMOKE_CELL as CELL, SMOKE_EDGE as EDGE } from './smokeGrid';
+import {
+  SMOKE_BRICK_MASK_WORDS, SMOKE_BRICKS_PER_AXIS, SMOKE_CELL as CELL, SMOKE_EDGE as EDGE,
+  writeSmokeBrickMask, type SmokeVoxelRuns,
+} from './smokeGrid';
 import type { Point3 } from './sceneMath';
 
 const HALF = EDGE * CELL / 2;
 const TARGET_STEP = 6;
 const MAX_STEPS = Math.ceil(Math.sqrt(3) * EDGE * CELL / TARGET_STEP) + 1;
+const EMPTY_GROUP_STEPS = 4;
 const NOISE_CELLS = 8;
 const NOISE_EDGE = 32;
 // Fit the binary occupancy transfer to the native Mirage comparison.
@@ -97,8 +101,6 @@ export function smokeTint(color: Point3 | undefined): Point3 {
   ];
 }
 
-export type SmokeVoxelRuns = readonly (readonly [start: number, length: number, density: number])[];
-
 type SceneLightUniforms = Record<'toneCurve' | 'toneRange' | 'sunDirection' | 'sunColor', IUniform>;
 
 const vertexShader = `
@@ -120,6 +122,7 @@ precision highp sampler3D;
 #include <packing>
 ${TONEMAP}${MAP_ACTOR_PROBES}
 uniform sampler3D voxels;
+uniform highp uvec4 occupiedBricks[${SMOKE_BRICK_MASK_WORDS / 4}];
 uniform sampler3D smokeNoise;
 uniform sampler2D sceneDepth;
 uniform bool hasSceneDepth;
@@ -137,6 +140,15 @@ in vec3 centre;
 in vec4 clipPosition;
 out vec4 outputColor;
 #define gl_FragColor outputColor
+
+ivec3 smokeBrick(vec3 uvw) {
+  return clamp(ivec3(floor(uvw * ${SMOKE_BRICKS_PER_AXIS.toFixed(1)})), ivec3(0), ivec3(${SMOKE_BRICKS_PER_AXIS - 1}));
+}
+
+bool brickIsEmpty(ivec3 brick) {
+  int index = brick.x + ${SMOKE_BRICKS_PER_AXIS} * (brick.y + ${SMOKE_BRICKS_PER_AXIS} * brick.z);
+  return (occupiedBricks[index >> 7][(index >> 5) & 3] & (1u << uint(index & 31))) == 0u;
+}
 
 // The installed smoke shader mixes coarse and fine advected cellular noise.
 float turbulenceAt(vec3 world) {
@@ -178,6 +190,18 @@ void main() {
     vec3 p = origin + ray * distanceAlongRay;
     // The network grid is Source XYZ. Three uses X, Z, -Y.
     vec3 uvw = vec3(p.x, -p.z, p.y) / ${String(EDGE * CELL)}.0 + 0.5;
+    if ((step & ${EMPTY_GROUP_STEPS - 1}) == 0) {
+      ivec3 brick = smokeBrick(uvw);
+      if (brickIsEmpty(brick)) {
+        float tailStep = min(float(step + ${EMPTY_GROUP_STEPS - 1}), steps - 1.0);
+        vec3 tail = origin + ray * (first + (tailStep + 0.5) * stepSize);
+        vec3 tailUV = vec3(tail.x, -tail.z, tail.y) / ${String(EDGE * CELL)}.0 + 0.5;
+        // Ray coordinates are monotone. The intervening samples are all empty
+        // if the two endpoints land in the same brick.
+        if (all(equal(brick, smokeBrick(tailUV)))) step += ${EMPTY_GROUP_STEPS - 1};
+        continue;
+      }
+    }
     float cell = texture(voxels, uvw).r;
     if (cell <= 0.0) continue;
     vec3 world = centre + p;
@@ -226,6 +250,7 @@ export class SmokeVolume {
   private readonly texture = new Data3DTexture(this.cells, EDGE, EDGE, EDGE);
   private readonly uniform = {
     voxels: { value: this.texture },
+    occupiedBricks: { value: new Uint32Array(SMOKE_BRICK_MASK_WORDS) },
     sceneDepth: { value: null as DepthTexture | null },
     hasSceneDepth: { value: false },
     depthRange: { value: new Vector2(2, 50_000) },
@@ -280,6 +305,7 @@ export class SmokeVolume {
     if (runs === this.previous) return;
     this.previous = runs;
     if (runs.length === 0) return;
+    writeSmokeBrickMask(this.uniform.occupiedBricks.value, runs);
     this.cells.fill(0);
     let minX = EDGE, minY = EDGE, minZ = EDGE;
     let maxX = 0, maxY = 0, maxZ = 0;

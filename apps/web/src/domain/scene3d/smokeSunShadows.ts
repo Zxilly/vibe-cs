@@ -1,8 +1,8 @@
 import { DataArrayTexture, LinearFilter, Vector3 } from 'three';
 
-import { SMOKE_CELL, SMOKE_EDGE } from './smokeGrid';
+import { SMOKE_CELL, SMOKE_EDGE, type SmokeVoxelRuns } from './smokeGrid';
 import type { Point3 } from './sceneMath';
-import type { SmokeVolume, SmokeVoxelRuns } from './smokeVolume';
+import type { SmokeVolume } from './smokeVolume';
 
 const TILE_EDGE = 48;
 const MAX_CASTERS = 16;

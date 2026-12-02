@@ -51,6 +51,7 @@ export interface SmokeBlastLight {
   readonly direct: number;
   readonly ambient: number;
   readonly cover: number;
+  readonly upperBand: number;
 }
 
 interface CachedBlast {
@@ -275,7 +276,9 @@ export class SmokeBlastField {
       const ambient = cover * interior + exposed * exterior;
       const strength = Math.max(direct, ambient);
       if (strength > strongest) {
-        result = { position: blast.position, direct, ambient, cover };
+        // The initial disturbance reaches higher into the exposed plume.
+        const upperBand = exposed * (1 - Math.min(1, Math.max(0, (age - 0.075) / 0.175)));
+        result = { position: blast.position, direct, ambient, cover, upperBand };
         strongest = strength;
       }
     }

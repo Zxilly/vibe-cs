@@ -456,9 +456,10 @@ void main() {
   #else
   #ifdef HE_FLARE
   if (kind > 4.5) {
-    float cardEdge = 1. - smoothstep(0.65, 1., length(vCorner));
+    float exposed = vShape.y;
+    float cardEdge = 1. - smoothstep(0.65 + 0.11 * exposed, 1., length(vCorner));
     if (cardEdge <= 0.) discard;
-    float envelope = vShape.w * spriteDepthFade(18.0) * cardEdge;
+    float envelope = vShape.w * spriteDepthFade(18.0 - 8.0 * exposed) * cardEdge;
     if (envelope <= 0.) discard;
     float heat = cardEdge * texture2D(heHeat, vHeHeatUv).r;
     float flame = vMotion.z > 0.5 ? cardEdge * texture2D(heFlame, vHeFlameUv).r : 0.;
@@ -466,7 +467,6 @@ void main() {
     vec4 smoke = insideSmoke ? texture2D(heSmoke, vHeSmokeUv) : vec4(0.);
     if (smoke.a + heat + flame <= 0.) discard;
     float ignition = 1. - smoothstep(0.04, 0.24, vMotion.y);
-    float exposed = vShape.y;
     // Hot exposed lobes emit more light independently of the soot's coverage.
     vec3 emissive = mix(0.40, 2.2, ignition) * (1. + 0.7 * exposed) * heHeatRamp(heat * (1. - 0.233 * exposed))
       + mix(0.16, 4., ignition) * (1. + 1.8 * exposed) * heHeatRamp(flame * (1. - 0.402 * exposed));

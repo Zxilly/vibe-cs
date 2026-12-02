@@ -224,10 +224,10 @@ function heFireball(record: ReplayProjectileRecord, age: number, cover: number, 
   const [x, y, z] = record.position;
   const ringStart = random() * TAU;
   const rise = exposed * smoothstep(0.16, 0.245, age);
-  const sheetRate = 1 + 0.5 * exposed + 1.3 * rise;
+  const sheetRate = 1 + 0.8 * exposed + 1.15 * rise;
   for (let index = 0; index < CORE_BIRTHS.length + 3; index += 1) {
     const ground = index >= CORE_BIRTHS.length;
-    const delay = ground ? 0 : CORE_BIRTHS[index]! * (1 - 0.28 * exposed);
+    const delay = ground ? 0 : CORE_BIRTHS[index]! * (1 - 0.12 * exposed);
     const elapsed = age - delay;
     const life = lerp(1, 0.5, cover) * (ground ? lerp(1.5, 6, random()) : lerp(1, 2, random()));
     const radius = ground ? lerp(75, 125, random()) * lerp(1, 0.8, cover) : lerp(90, 180, random());
@@ -237,14 +237,14 @@ function heFireball(record: ReplayProjectileRecord, age: number, cover: number, 
     const sequence = random();
     if (elapsed < 0 || elapsed >= life || (delay > 0 && cover >= 0.5)) continue;
     const u = elapsed / life;
-    const expansion = 1 + 0.08 * exposed * (1 - smoothstep(0.12, 0.24, age));
-    const size = expansion * (0.333 + 0.667 * u / (0.23 + 0.77 * u));
-    const travel = ground ? 20 + speed * elapsed : speed * elapsed;
+    // An exposed lobe forms at a larger radius and rises and spreads faster.
+    const size = lerp(0.333 + 0.10 * exposed, 1, u / (0.23 + 0.77 * u));
+    const travel = ground ? 20 + speed * elapsed * (1 + 0.45 * exposed) : speed * elapsed;
     const frame = (sheet: UtilitySpriteAtlas['heFireballHeat'], rate = 1) =>
       fireFrameAt(sheet.sequences[Math.floor(sequence * sheet.sequences.length)]!, clamp01(u * rate * sheetRate));
     glows.push({
       kind: 'heFireball', position: [x + Math.cos(direction) * travel, y + Math.sin(direction) * travel,
-        z + (ground ? 8 : 18 - 8 * exposed + 17 * rise + 25 * elapsed)],
+        z + (ground ? 8 : 18 - 8 * exposed + 14 * rise + (25 + 25 * exposed) * elapsed)],
       width: radius * size * (ground ? 1.45 : 1), height: 0, color: [1, 1, 1], seed: spin + 3 * elapsed, time: age,
       intensity: (1 - 0.1 * exposed) * fade * (ground ? 0.84 * (1 - smoothstep(0.75, 1, u)) : 1 - smoothstep(0.5, 0.75, u)),
       cover: 0,

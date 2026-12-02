@@ -91,7 +91,8 @@ describe('HE smoke attenuation', () => {
     const source: SmokeVoxelRuns = [[centre, 3, 255]];
     const sample = (age: number) => field.light(origin, 0, [burst], burst.tick + age * RATE, RATE);
     expect(sample(0)).toBeNull();
-    expect(sample(0.25)).toMatchObject({ position: burst.position, direct: 0.95, ambient: 0.38, cover: 0 });
+    expect(sample(4 / RATE)!.upperBand).toBe(1);
+    expect(sample(0.25)).toMatchObject({ position: burst.position, direct: 0.95, ambient: 0.38, cover: 0, upperBand: 0 });
     expect(field.runs('cloud', source, origin, 0, [burst], burst.tick + 4 * RATE, RATE)).toBe(source);
     expect(sample(4)!.direct).toBeGreaterThan(0);
     expect(sample(4)!.ambient).toBeGreaterThan(0);
@@ -112,7 +113,7 @@ describe('HE smoke attenuation', () => {
     });
     const sample = (age: number) => field.light(origin, 0, [burst], burst.tick + age * RATE, RATE);
     expect(sample(4 / RATE)).toBeNull();
-    expect(sample(10 / RATE)).toEqual({ position: burst.position, direct: 0, ambient: 0.57, cover: 1 });
+    expect(sample(10 / RATE)).toEqual({ position: burst.position, direct: 0, ambient: 0.57, cover: 1, upperBand: 0 });
     expect(sample(3)!.ambient).toBeLessThan(0.57);
     expect(sample(4)).toBeNull();
     expect(sample(5)).toBeNull();

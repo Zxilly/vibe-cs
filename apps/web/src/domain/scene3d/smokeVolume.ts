@@ -1,4 +1,4 @@
-import { Data3DTexture, HalfFloatType, LinearFilter, Object3D, RGBAFormat,
+import { Data3DTexture, HalfFloatType, LinearFilter, MathUtils, Object3D, RGBAFormat,
   UnsignedByteType, Vector3, Vector4, type Box3, type IUniform } from 'three';
 
 import type { ReplayBulletTrace } from '../../shared/desktop/dto';
@@ -55,7 +55,7 @@ export class SmokeVolume {
     smokeAge: { value: 0 },
     smokeClock: { value: 0 },
     smokeTint: { value: new Vector3(...DEFAULT_VOLUME_TINT) },
-    blastLight: { value: new Vector4() },
+    blastLight: { value: new Vector4(0, 0, 0, -1) },
     blastOptics: { value: new Vector4() },
     smokeDye: { value: new Vector3(...DEFAULT_VOLUME_TINT) },
     occupiedMin: { value: new Vector3() },
@@ -99,7 +99,7 @@ export class SmokeVolume {
 
   setBlastLight(blast: SmokeBlastLight | null): void {
     const light = this.uniform.blastLight.value;
-    light.w = 0;
+    light.w = -1;
     if (blast !== null && this.uniform.hasSmokeLightGrid.value) {
       const centre = this.object.position;
       const x = blast.position[0] - centre.x;
@@ -109,10 +109,12 @@ export class SmokeVolume {
       const high = this.uniform.occupiedMax.value;
       const dx = Math.max(low.x - x, x - high.x, 0);
       const dz = Math.max(low.z - z, z - high.z, 0);
-      const ceiling = 104 - 4 * blast.cover;
+      const ceiling = 104 - 4 * blast.cover + 45 * blast.upperBand;
       if (dx * dx + dz * dz < 260 ** 2 && low.y < y + ceiling) {
-        light.set(x, y, z, 1);
-        this.uniform.blastOptics.value.set(blast.direct, blast.ambient, 66 - 11 * blast.cover, ceiling);
+        const tint = blast.ambient * MathUtils.smoothstep(1 - blast.cover, 0.73, 1);
+        // A negative value marks an inactive blast, and zero keeps neutral attenuation.
+        light.set(x, y, z, tint);
+        this.uniform.blastOptics.value.set(blast.direct, blast.ambient, 66 - 11 * blast.cover + 30 * blast.upperBand, ceiling);
       }
     }
   }

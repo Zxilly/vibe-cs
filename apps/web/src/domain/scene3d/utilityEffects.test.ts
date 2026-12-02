@@ -257,6 +257,9 @@ describe('installed utility sprites', () => {
     expect(lens(0.099, 1)).toBeDefined();
     expect(lens(0.101, 1)).toBeUndefined();
     expect([coreCount(0), coreCount(0.0625), coreCount(0.125), coreCount(0.125, 1)]).toEqual([1, 2, 3, 1]);
+    const burst = sample(10 / RATE);
+    sample(16 / RATE);
+    expect(sample(10 / RATE)).toEqual(burst);
 
     const effects = new UtilityEffects(() => new Object3D());
     effects.setUtilitySprites(atlas);

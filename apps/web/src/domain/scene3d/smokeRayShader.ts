@@ -205,7 +205,7 @@ SmokePacket marchSmoke(vec2 uv, ivec2 pixel, ivec2 size, vec3 ray, float alongZ,
     ++count;
     t = min(t, cloud.first);
     end = max(end, cloud.last);
-    if (cloud.blast.w > 0.) {
+    if (cloud.blast.w >= 0.) {
       float opening = smoothstep(0.85, 0.94, cloud.optics.x) * smoothstep(0.30, 0.37, cloud.optics.y);
       stepSize = max(stepSize, 6. + 2. * opening);
     }
@@ -256,7 +256,7 @@ SmokePacket marchSmoke(vec2 uv, ivec2 pixel, ivec2 size, vec3 ray, float alongZ,
         float weight = da * light.extinction / extinction;
         radiance[i] += weight * light.source;
         visible[i].y += weight;
-        if (clouds[i].blast.w > 0.) {
+        if (clouds[i].blast.w >= 0.) {
           direct[i] += weight * light.direct;
           visible[i].x += weight * t;
         }
@@ -274,13 +274,15 @@ SmokePacket marchSmoke(vec2 uv, ivec2 pixel, ivec2 size, vec3 ray, float alongZ,
   for (int i = 0; i < count; ++i) {
     Cloud cloud = clouds[i];
     maturity += visible[i].y * smoothstep(1., 1.5, cloud.age) * smoothstep(0.88, 0.99, cloud.opacity);
-    if (cloud.blast.w > 0. && visible[i].y > 0.) {
+    if (cloud.blast.w >= 0. && visible[i].y > 0.) {
       float visibleWeight = count == 1 ? alpha : visible[i].y;
       vec3 d = cloud.origin + ray * (visible[i].x / visibleWeight) - cloud.blast.xyz;
       float radial = 1. - smoothstep(185. * 185., 260. * 260., dot(d.xz, d.xz));
       float local = radial * (1. - smoothstep(cloud.optics.z, cloud.optics.w, d.y));
       float directCut = cloud.optics.x * smoothstep(-82., -18., d.y);
-      radiance[i] -= local * (cloud.optics.y * (radiance[i] - direct[i]) + directCut * direct[i]);
+      // Exposed disturbed smoke absorbs more of the blue ambient scattering.
+      vec3 ambientCut = cloud.optics.y + cloud.blast.w * vec3(-0.20, 0.08, 0.35);
+      radiance[i] -= local * (ambientCut * (radiance[i] - direct[i]) + directCut * direct[i]);
     }
     colour += radiance[i];
   }

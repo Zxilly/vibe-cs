@@ -6,6 +6,7 @@ import {
 import type { SkinnedMaterial } from '../../data/playerAssetBinary';
 import { MAP_ACTOR_PROBES, mapActorProbeUniforms } from './mapActorProbes';
 import { TONEMAP } from './mapSceneShaders';
+import { SURFACE_LIGHTING } from './surfaceLighting';
 
 /** The ambient fill used by static map surfaces without probe data. */
 const UNPROBED_AMBIENT = 0.5;
@@ -22,7 +23,15 @@ export function playerLightingUniforms() {
 }
 export type PlayerLightingUniforms = ReturnType<typeof playerLightingUniforms>;
 
-const VERTEX_PARS = 'varying vec3 vPlayerNormal;\nvarying vec3 vActorPosition;\n';
+const SURFACE_VARYINGS = `
+#if defined(PLAYER_NORMAL) || defined(PLAYER_ROUGHNESS_METALNESS) || defined(PLAYER_OCCLUSION)
+varying vec2 vPlayerSurfaceUv;
+#endif
+`;
+const VERTEX_PARS = `${SURFACE_VARYINGS}
+varying vec3 vPlayerNormal;
+varying vec3 vActorPosition;
+`;
 const VERTEX_NORMAL = `
 #include <worldpos_vertex>
 #ifdef USE_SKINNING
@@ -30,11 +39,29 @@ const VERTEX_NORMAL = `
 #else
   vPlayerNormal = mat3(modelMatrix) * normal;
 #endif
+#if defined(PLAYER_NORMAL) || defined(PLAYER_ROUGHNESS_METALNESS) || defined(PLAYER_OCCLUSION)
+  vPlayerSurfaceUv = uv;
+#endif
 vActorPosition = (modelMatrix * vec4(transformed, 1.0)).xyz;
 `;
 const FRAGMENT_PARS = `${TONEMAP}${MAP_ACTOR_PROBES}
 uniform vec3 sunDirection;
 uniform vec3 sunColor;
+${SURFACE_VARYINGS}
+#ifdef PLAYER_NORMAL
+uniform sampler2D playerNormalMap;
+#endif
+#ifdef PLAYER_ROUGHNESS_METALNESS
+uniform sampler2D playerRoughnessMetalness;
+uniform vec2 playerMetalnessRange;
+uniform float playerMetalnessTransitionBias;
+#endif
+#if defined(PLAYER_NORMAL) || defined(PLAYER_ROUGHNESS_METALNESS)
+${SURFACE_LIGHTING}
+#endif
+#ifdef PLAYER_OCCLUSION
+uniform sampler2D playerOcclusion;
+#endif
 #ifdef PLAYER_NAME_TAG
 uniform sampler2D nameTagText;
 uniform bool hasNameTagText;
@@ -80,9 +107,34 @@ vec3 playerNormal = normalize(vPlayerNormal);
 #endif
 vec4 probe = hasActorProbes ? sampleActorProbe(vActorPosition) : vec4(vec3(sqrt(${UNPROBED_AMBIENT} / 4.0)), 1.0);
 vec3 irradiance = actorProbeIrradiance(probe);
-// The game probe contains diffuse ambient, not a specular cube. Use that
-// average for the metallic environment and keep the diffuse sun off bare metal.
-outgoingLight *= irradiance + (1.0 - playerMetal) * probe.a * sunColor * max(dot(playerNormal, sunDirection), 0.0);
+#ifdef PLAYER_OCCLUSION
+  irradiance *= texture2D(playerOcclusion, vPlayerSurfaceUv).r;
+#endif
+#ifdef PLAYER_ROUGHNESS_METALNESS
+  vec2 rm = texture2D(playerRoughnessMetalness, vPlayerSurfaceUv).rg;
+  float playerRoughness = rm.r;
+  #ifndef PLAYER_METAL
+    playerMetal = mix(playerMetalnessRange.x, playerMetalnessRange.y, rm.g);
+  #endif
+  vec3 direct = outgoingLight * pow(1.0 - playerMetal, playerMetalnessTransitionBias);
+  const float dielectricF0 = 0.02;
+#else
+  vec3 direct = outgoingLight * (1.0 - playerMetal);
+  const float dielectricF0 = 0.04;
+#endif
+#ifdef PLAYER_NORMAL
+  vec3 normalTexel = texture2D(playerNormalMap, vPlayerSurfaceUv).rgb;
+  #ifdef PLAYER_NORMAL_ROUGHNESS_IN_BLUE
+    float playerRoughness = normalTexel.b;
+  #endif
+  playerNormal = mappedSurfaceNormal(normalTexel.rg, vPlayerSurfaceUv, playerNormal, dFdx(vActorPosition), dFdy(vActorPosition));
+#endif
+float noL = max(dot(playerNormal, sunDirection), 0.0);
+#if defined(PLAYER_ROUGHNESS_METALNESS) || defined(PLAYER_NORMAL_ROUGHNESS_IN_BLUE)
+  vec3 f0 = mix(vec3(dielectricF0), outgoingLight, playerMetal);
+  direct += surfaceSunSpecular(playerNormal, normalize(cameraPosition - vActorPosition), noL, playerRoughness, f0);
+#endif
+outgoingLight = outgoingLight * irradiance + direct * sunColor * (noL * probe.a);
 #ifdef PLAYER_STAT_TRAK
   // The regular module is a self-illuminated LED. The knife display is engraved.
   outgoingLight = max(outgoingLight, diffuseColor.rgb * 0.8);
@@ -91,12 +143,14 @@ outgoingLight = mapTonemap(outgoingLight);
 #include <opaque_fragment>
 `;
 
+export type PlayerTextureLookup = (index: number, srgb: boolean) => Texture;
+
 export function createPlayerMaterial(
-  source: SkinnedMaterial, texture: Texture | null, lighting: PlayerLightingUniforms, display?: Record<string, IUniform>,
+  source: SkinnedMaterial, texture: PlayerTextureLookup, lighting: PlayerLightingUniforms, display?: Record<string, IUniform>,
 ): MeshBasicMaterial {
   const blended = source.alpha === 'blend';
   const material = new MeshBasicMaterial({
-    map: texture,
+    map: source.texture === null ? null : texture(source.texture, true),
     color: new Color(...source.tint),
     side: source.twoSided ? DoubleSide : FrontSide,
     transparent: blended,
@@ -110,8 +164,24 @@ export function createPlayerMaterial(
     const define = { statTrak: 'PLAYER_STAT_TRAK', statTrakKnife: 'PLAYER_STAT_TRAK_KNIFE', nameTag: 'PLAYER_NAME_TAG' }[source.label];
     material.defines[define] = '';
   }
+  const surfaceUniforms: Record<string, IUniform> = {};
+  if (source.normal !== null) {
+    material.defines['PLAYER_NORMAL'] = '';
+    if (source.normalRoughnessInBlue) material.defines['PLAYER_NORMAL_ROUGHNESS_IN_BLUE'] = '';
+    surfaceUniforms['playerNormalMap'] = { value: texture(source.normal, false) };
+  }
+  if (source.roughnessMetalness !== null) {
+    material.defines['PLAYER_ROUGHNESS_METALNESS'] = '';
+    surfaceUniforms['playerRoughnessMetalness'] = { value: texture(source.roughnessMetalness, false) };
+    surfaceUniforms['playerMetalnessRange'] = { value: source.metalnessRange };
+    surfaceUniforms['playerMetalnessTransitionBias'] = { value: source.metalnessTransitionBias };
+  }
+  if (source.occlusion !== null) {
+    material.defines['PLAYER_OCCLUSION'] = '';
+    surfaceUniforms['playerOcclusion'] = { value: texture(source.occlusion, false) };
+  }
   material.onBeforeCompile = (shader) => {
-    Object.assign(shader.uniforms, lighting, display);
+    Object.assign(shader.uniforms, lighting, display, surfaceUniforms);
     shader.vertexShader = VERTEX_PARS + shader.vertexShader.replace('#include <worldpos_vertex>', VERTEX_NORMAL);
     shader.fragmentShader = FRAGMENT_PARS + shader.fragmentShader
       .replace('#include <map_fragment>', FRAGMENT_ALBEDO)

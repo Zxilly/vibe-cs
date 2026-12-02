@@ -116,8 +116,12 @@ describe('a skinned model', () => {
     expect(agent.indices).toHaveLength(12);
     expect(agent.draws).toEqual([{ first: 0, count: 6, material: 0 }, { first: 6, count: 6, material: 1 }]);
     expect(agent.materials).toEqual([
-      { texture: 0, tint: [1, 0.5, 0.25], alpha: 'test', alphaCutoff: 0.25, additive: false, twoSided: true, metal: 'none', label: null },
-      { texture: 1, tint: [1, 1, 1], alpha: 'opaque', alphaCutoff: 0.5, additive: false, twoSided: false, metal: 'alpha', label: null },
+      { texture: 0, normal: null, normalRoughnessInBlue: false, roughnessMetalness: null, metalnessRange: [0, 0], metalnessTransitionBias: 2, occlusion: null,
+        tint: [1, 0.5, 0.25], alpha: 'test', alphaCutoff: 0.25,
+        additive: false, twoSided: true, metal: 'none', label: null },
+      { texture: 1, normal: null, normalRoughnessInBlue: false, roughnessMetalness: null, metalnessRange: [0, 0], metalnessTransitionBias: 2, occlusion: null,
+        tint: [1, 1, 1], alpha: 'opaque', alphaCutoff: 0.5,
+        additive: false, twoSided: false, metal: 'alpha', label: null },
     ]);
     expect(agent.textures.map((texture) => [texture.encoding, texture.mips.map((mip) => mip.width)])).toEqual([['bc1', [4]], ['rgba8', [4, 2, 1]]]);
     expect(agent.attach).toBeNull();
@@ -130,9 +134,30 @@ describe('a skinned model', () => {
     expect(() => readSkinnedModel(agentBytes(), 'weapon')).toThrow('玩家模型文件无效');
   });
 
+  it('keeps weapon surface channels separate, including single-channel AO and packed glass roughness', () => {
+    const bytes = edited(weaponBytes(), (model) => {
+      const { width, height, offset } = model.textures[1].mips[0];
+      const occlusion = model.textures.push({ encoding: 'r8', mips: [{ width, height, offset, length: width * height }] }) - 1;
+      Object.assign(model.materials[0], { normal: 0, roughnessMetalness: 1, metalnessRange: [0.15, 0.9], occlusion });
+      Object.assign(model.materials[1], { normal: 1, normalRoughnessInBlue: true, texture: 0, metal: 'alpha' });
+    });
+    const { materials, textures } = readSkinnedModel(bytes, 'weapon');
+    expect(materials[0]).toMatchObject({ normal: 0, roughnessMetalness: 1, metalnessRange: [0.15, 0.9] });
+    expect(textures[materials[0]!.occlusion!]!.encoding).toBe('r8');
+    expect(materials[1]).toMatchObject({ normal: 1, normalRoughnessInBlue: true, roughnessMetalness: null, metal: 'alpha' });
+  });
+
   it.each<[string, (model: any) => void]>([
     ['metalness over a compressed texture', (model) => { model.materials[1].texture = 0; }],
-    ['a texture that is not there', (model) => { model.materials[0].texture = 2; }],
+    ['a texture that is not there', (model) => { model.materials[0].texture = model.textures.length; }],
+    ['an absent normal texture', (model) => { model.materials[0].normal = model.textures.length; }],
+    ['an absent roughness/metalness texture', (model) => { model.materials[0].roughnessMetalness = model.textures.length; }],
+    ['an incomplete metalness range', (model) => { model.materials[0].metalnessRange = [0]; }],
+    ['metalness beyond one', (model) => { model.materials[0].metalnessRange = [0, 1.2]; }],
+    ['a negative metalness transition exponent', (model) => { model.materials[0].metalnessTransitionBias = -1; }],
+    ['an absent AO texture', (model) => { model.materials[0].occlusion = model.textures.length; }],
+    ['a missing AO field', (model) => { delete model.materials[0].occlusion; }],
+    ['a missing liquid normal with packed roughness', (model) => { model.materials[0].normalRoughnessInBlue = true; }],
     ['additive without blending', (model) => { model.materials[0].additive = true; }],
     ['a negative tint', (model) => { model.materials[0].tint[1] = -1; }],
     ['a cutoff past one', (model) => { model.materials[0].alphaCutoff = 1.5; }],

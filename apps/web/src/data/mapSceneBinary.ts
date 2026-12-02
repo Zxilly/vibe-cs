@@ -7,7 +7,7 @@ import {
 
 /* No Three imports: this module is loaded with the page, the renderer is not. */
 
-export type MapTextureEncoding = TextureEncoding;
+export type MapTextureEncoding = Exclude<TextureEncoding, 'bc5'>;
 export type MapAlphaMode = 'opaque' | 'cutout' | 'blend' | 'additive' | 'multiply' | 'mod2x';
 type Pair = readonly [number, number];
 type Triple = readonly [number, number, number];
@@ -19,7 +19,7 @@ export type MapColorMatrix = readonly number[];
 /** 0 biplanar, 1 the first coordinate set, 2 the second. */
 export type MapUvSet = 0 | 1 | 2;
 
-export type MapTexture = AssetTexture;
+export type MapTexture = AssetTexture<MapTextureEncoding>;
 
 export interface MapLayer {
   readonly texture: number;

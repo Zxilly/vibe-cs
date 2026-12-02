@@ -208,7 +208,15 @@ fn append_accessory(
     target
         .materials
         .extend(part.materials.into_iter().map(|mut material| {
-            if let Some(texture) = &mut material.texture {
+            for texture in [
+                &mut material.texture,
+                &mut material.surface.normal,
+                &mut material.surface.roughness_metalness,
+                &mut material.surface.occlusion,
+            ]
+            .into_iter()
+            .flatten()
+            {
                 *texture += tex_base;
             }
             material

@@ -260,13 +260,15 @@ function boxModel(bones: readonly (readonly [string, number, Point])[], boxes: r
     encoding: 'rgba8',
     mips: solid(colour, metal ? 160 : 255).map(({ width, height, data }) => ({ width, height, offset: section.append(data), length: data.length })),
   };
-  return section.container('VSKM', 3, {
+  return section.container('VSKM', 4, {
     skeleton,
     inverseBinds,
     vertexCount,
     ...members,
     draws: [{ first: 0, count: indices.length, material: 0 }],
-    materials: [{ texture: 0, tint: [1, 1, 1], alpha: 'opaque', alphaCutoff: 0.5, additive: false, twoSided: false, metal: metal ? 'alpha' : 'none', label: null }],
+    materials: [{ texture: 0, normal: null, normalRoughnessInBlue: false, roughnessMetalness: null, metalnessRange: [0, 0], metalnessTransitionBias: 2, occlusion: null,
+      tint: [1, 1, 1], alpha: 'opaque', alphaCutoff: 0.5,
+      additive: false, twoSided: false, metal: metal ? 'alpha' : 'none', label: null }],
     textures: [texture],
     attach,
   });

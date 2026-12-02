@@ -82,6 +82,8 @@ struct TextureMetadata {
 /// parameter that names it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VtexEncoding {
+    /// Two independent linear channels in 4x4 RGTC blocks.
+    Bc5,
     /// 4x4 blocks of 8 bytes, RGB without alpha (`RGB_S3TC_DXT1`).
     Bc1,
     /// 4x4 blocks of 16 bytes.
@@ -121,6 +123,7 @@ impl VtexMipChain {
             .ok_or_else(|| invalid_texture(0, format!("there is no mip level {level}")))?;
         let format = match self.encoding {
             VtexEncoding::Bc1 => 1,
+            VtexEncoding::Bc5 => 21,
             VtexEncoding::Bc3 => 2,
             VtexEncoding::Bc7 => 20,
             VtexEncoding::Rgba8 => return Ok(mip.data.clone()),
@@ -137,40 +140,55 @@ impl VtexMipChain {
 /// rectangle is 1x1, because texture coordinates span the stored texture.
 /// Sprite sheets are refused: drawn whole they would show every frame at once.
 pub fn decode_vtex_mip_chain(bytes: &[u8], max_edge: u32) -> Result<VtexMipChain> {
-    material_chain(bytes, max_edge, TextureUse::Colour)
+    material_chain(bytes, max_edge, TextureUse::Colour, false)
 }
 
 /// [`decode_vtex_mip_chain`] for the atlas of a material that steps through it
 /// on its own grid, which may carry a sprite sheet. The sheet is not read.
 pub(crate) fn decode_vtex_atlas_chain(bytes: &[u8], max_edge: u32) -> Result<VtexMipChain> {
-    material_chain(bytes, max_edge, TextureUse::Atlas)
+    material_chain(bytes, max_edge, TextureUse::Atlas, false)
 }
 
 /// Keep the authored RG hemi-octahedral normal and its linear B roughness, so
 /// the GPU filters the encoded channels before decoding the tangent normal.
 pub(crate) fn decode_vtex_normal_roughness(bytes: &[u8], max_edge: u32) -> Result<VtexMipChain> {
-    material_chain(bytes, max_edge, TextureUse::NormalRoughness)
+    material_chain(bytes, max_edge, TextureUse::NormalRoughness, false)
 }
 
 /// A mask or packed set of linear material channels. Unlike base colour,
 /// authored mips too large for the preview can be box-filtered in byte space.
 pub(crate) fn decode_vtex_linear_chain(bytes: &[u8], max_edge: u32) -> Result<VtexMipChain> {
-    material_chain(bytes, max_edge, TextureUse::LinearData)
+    material_chain(bytes, max_edge, TextureUse::LinearData, false)
+}
+
+/// VSKM preserves RGTC blocks for both the `HemiOct` normal and linear R/G
+/// roughness/metalness pair. The two slots accept different compiler steps.
+pub(crate) fn decode_model_rg(
+    bytes: &[u8],
+    max_edge: u32,
+    usage: TextureUse,
+) -> Result<VtexMipChain> {
+    material_chain(bytes, max_edge, usage, true)
 }
 
 /// The sampler semantics determine which compiler conversions are meaningful.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum TextureUse {
+pub(crate) enum TextureUse {
     Colour,
     Atlas,
     NormalRoughness,
     LinearData,
 }
 
-fn material_chain(bytes: &[u8], max_edge: u32, usage: TextureUse) -> Result<VtexMipChain> {
+fn material_chain(
+    bytes: &[u8],
+    max_edge: u32,
+    usage: TextureUse,
+    keep_bc5: bool,
+) -> Result<VtexMipChain> {
     let (texture, base) = open_material_texture(bytes, max_edge, usage, |format| {
         matches!(format, 1..=4 | 20 | 22 | 28)
-            || (format == 21 && usage == TextureUse::NormalRoughness)
+            || (format == 21 && (usage == TextureUse::NormalRoughness || keep_bc5))
     })?;
 
     let (width, height) = level_size(&texture, base);
@@ -203,6 +221,7 @@ fn material_chain(bytes: &[u8], max_edge: u32, usage: TextureUse) -> Result<Vtex
         1 if uploadable => VtexEncoding::Bc1,
         2 if uploadable => VtexEncoding::Bc3,
         20 if uploadable => VtexEncoding::Bc7,
+        21 if uploadable && keep_bc5 => VtexEncoding::Bc5,
         _ => VtexEncoding::Rgba8,
     };
     let mips = (base..texture.mip_levels)
@@ -1476,6 +1495,30 @@ mod tests {
                 limit: 4,
             })
         ));
+    }
+
+    #[test]
+    fn retains_both_bc5_channels_on_model_surfaces() {
+        // One red and one green BC4 block form a BC5 block. Each selector is
+        // zero, so the corresponding channel uses the first endpoint.
+        let mut block = [0; 16];
+        block[0] = 53;
+        block[8] = 192;
+        let texture = build_resource(&texture_header(4, 4, 21, 1, &[]), &block);
+        for usage in [TextureUse::LinearData, TextureUse::NormalRoughness] {
+            let chain = decode_model_rg(&texture, 4, usage).expect("model surface");
+            assert_eq!(chain.encoding, VtexEncoding::Bc5);
+            assert_eq!(chain.mips[0].data, block);
+            let rgba = chain.rgba8(0).expect("decoded RG");
+            assert!(
+                rgba.as_chunks::<4>()
+                    .0
+                    .iter()
+                    .all(|pixel| pixel[..2] == [53, 192])
+            );
+        }
+        let map = decode_vtex_normal_roughness(&texture, 4).expect("map normal");
+        assert_eq!(map.encoding, VtexEncoding::Rgba8);
     }
 
     #[test]

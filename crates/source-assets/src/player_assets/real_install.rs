@@ -30,6 +30,47 @@ const SAS: u16 = 5037;
 const PHOENIX: u16 = 5036;
 const AK: u16 = 7;
 
+#[test]
+#[ignore = "requires VIBE_CS2_INSTALL pointing at a real CS2 installation"]
+fn default_grenade_surface_maps() {
+    let store = install();
+    for item in 43..=48 {
+        let bytes = build_weapon(&store, item, None).expect("grenade");
+        let (model, _) = parse_model(&bytes, true).expect("valid grenade model");
+        let bodies: Vec<_> = model
+            .materials
+            .iter()
+            .filter(|m| m.surface.roughness_metalness.is_some())
+            .collect();
+        assert_eq!(bodies.len(), 1, "grenade {item}");
+        let body = bodies[0].surface;
+        assert!(body.normal.is_some() && body.occlusion.is_some());
+        assert_eq!(body.metalness_range, [0.0, 1.0]);
+        assert!(
+            (body.metalness_transition_bias - if item == 43 { 1.332 } else { 1.5 }).abs() < 0.0001
+        );
+        assert!(!body.normal_roughness_in_blue);
+        if item == 46 {
+            let glass = model
+                .materials
+                .iter()
+                .find(|m| m.surface.normal_roughness_in_blue)
+                .expect("glass");
+            assert_eq!(glass.metal, format::Metal::Alpha);
+            assert_eq!(glass.alpha, format::Alpha::Opaque);
+            let flame = model.materials.iter().find(|m| m.additive).expect("flame");
+            assert_eq!(flame.surface, format::SurfaceMaps::default());
+        }
+        write(&format!("{item}.vskm"), &bytes);
+        println!(
+            "grenade {item}: {} materials, {} textures, {} bytes",
+            model.materials.len(),
+            model.textures.len(),
+            bytes.len()
+        );
+    }
+}
+
 fn install() -> Cs2AssetStore {
     let root = std::env::var_os("VIBE_CS2_INSTALL").expect("VIBE_CS2_INSTALL");
     Cs2AssetStore::open(PathBuf::from(root)).expect("installation")

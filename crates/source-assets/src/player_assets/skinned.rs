@@ -12,9 +12,9 @@ use super::{
     skins::PaintBake,
 };
 use crate::{
-    AlphaMode, Result, VtexMip,
+    AlphaMode, Result, SourceAssetError, VtexMip,
     container::{Encoding, Mip, Section, Texture},
-    decode_vtex_mip_chain,
+    decode_vtex_mask_chain, decode_vtex_mip_chain,
     map_render::{
         model::{Mesh, Model},
         normals,
@@ -22,6 +22,7 @@ use crate::{
     },
     material::{self, ResolvedMaterial},
     resource::Resource,
+    vtex::{TextureUse, decode_model_rg, decode_vtex_linear_chain},
 };
 
 /// A model ready to encode.
@@ -214,7 +215,7 @@ pub(super) fn assemble_parts(
         ..Assembled::default()
     };
     let mut materials = HashMap::<&str, usize>::new();
-    let mut textures = HashMap::<String, usize>::new();
+    let mut textures = HashMap::new();
     for (part, mesh) in parts
         .iter()
         .flat_map(|(part, meshes)| meshes.iter().map(move |mesh| (*part, *mesh)))
@@ -324,13 +325,38 @@ pub(super) fn assemble_parts(
 /// The alpha test reference of materials that do not set one.
 const HALF: f32 = 0.5;
 
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum TextureRole {
+    Colour,
+    Normal,
+    Packed,
+    Occlusion,
+}
+
+impl TextureRole {
+    fn read(self, bytes: &[u8], edge: u32) -> Result<(Encoding, Vec<VtexMip>)> {
+        let chain = match self {
+            Self::Colour => decode_vtex_mip_chain(bytes, edge)?,
+            Self::Normal => decode_model_rg(bytes, edge, TextureUse::NormalRoughness)?,
+            Self::Packed => decode_model_rg(bytes, edge, TextureUse::LinearData)?,
+            Self::Occlusion => match decode_vtex_linear_chain(bytes, edge) {
+                Err(SourceAssetError::UnsupportedCompiledTextureFormat(_)) => {
+                    return Ok((Encoding::R8, decode_vtex_mask_chain(bytes, edge)?));
+                }
+                other => other?,
+            },
+        };
+        Ok((Encoding::of_vtex(chain.encoding), chain.mips))
+    }
+}
+
 /// A draw's material and the texture it names, read once per name.
 fn material_of(
     source: &Source,
     name: &str,
     edge: u32,
     colour: &impl Colour,
-    indices: &mut HashMap<String, usize>,
+    indices: &mut HashMap<(String, TextureRole), usize>,
     textures: &mut Vec<(Encoding, Vec<VtexMip>)>,
 ) -> Result<Material> {
     let data = crate::decode_kv3(
@@ -353,6 +379,7 @@ fn material_of(
     };
     let material = Material {
         texture: None,
+        surface: super::format::SurfaceMaps::default(),
         tint: material::model_tint(&data)?,
         alpha,
         alpha_cutoff,
@@ -378,19 +405,64 @@ fn material_of(
             ..material
         });
     }
-    let texture = match surface.color_texture {
-        None => None,
-        Some(path) => Some(if let Some(&index) = indices.get(&path) {
-            index
-        } else {
-            let chain = decode_vtex_mip_chain(&source.read(&path)?, edge)?;
-            textures.push((Encoding::of_colour(chain.encoding), chain.mips));
-            indices.insert(path, textures.len() - 1);
-            textures.len() - 1
-        }),
+    let mut texture = |name: Option<&str>, role| -> Result<Option<usize>> {
+        name.map(|name| {
+            let entry = indices.entry((name.to_owned(), role));
+            Ok(match entry {
+                std::collections::hash_map::Entry::Occupied(entry) => *entry.get(),
+                std::collections::hash_map::Entry::Vacant(entry) => {
+                    let index = textures.len();
+                    textures.push(role.read(&source.read(name)?, edge)?);
+                    entry.insert(index);
+                    index
+                }
+            })
+        })
+        .transpose()
+    };
+    let colour_index = texture(surface.color_texture.as_deref(), TextureRole::Colour)?;
+    // The weapon shader uses a separate roughness/metalness map. Other model
+    // shaders and custom paint bakes have different channel layouts.
+    let mut metal = Metal::None;
+    let grenade = name.starts_with("weapons/models/grenade/");
+    let maps = if grenade && surface.shader == "csgo_weapon" {
+        let layer = surface.surface_layers.first();
+        let (packed, metalness_range, metalness_transition_bias) =
+            material::weapon_roughness_metalness(&data)?;
+        super::format::SurfaceMaps {
+            normal: texture(
+                layer.and_then(|l| l.normal_roughness.as_deref()),
+                TextureRole::Normal,
+            )?,
+            normal_roughness_in_blue: false,
+            roughness_metalness: texture(packed, TextureRole::Packed)?,
+            occlusion: texture(
+                layer.and_then(|l| l.occlusion.as_deref()),
+                TextureRole::Occlusion,
+            )?,
+            metalness_range,
+            metalness_transition_bias,
+        }
+    } else if grenade && surface.shader == "csgo_simple_liquid" {
+        // The glass keeps its own shader layout: colour A is metalness and the
+        // same sample provides its normal (RG) and surface roughness (B).
+        let normal = texture(
+            material::glass_normal_roughness(&data)?,
+            TextureRole::Normal,
+        )?;
+        metal = Metal::Alpha;
+        super::format::SurfaceMaps {
+            normal,
+            normal_roughness_in_blue: normal.is_some(),
+            ..Default::default()
+        }
+    } else {
+        super::format::SurfaceMaps::default()
     };
     Ok(Material {
-        texture,
+        texture: colour_index,
+        surface: maps,
+        metal,
         ..material
     })
 }

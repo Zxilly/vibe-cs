@@ -395,7 +395,7 @@ impl Writer {
             .colors
             .remove(name)
             .ok_or_else(|| SourceAssetError::EntryNotFound(name.to_owned()))?;
-        let index = self.texture(Encoding::of_colour(chain.encoding), chain.mips)?;
+        let index = self.texture(Encoding::of_vtex(chain.encoding), chain.mips)?;
         self.color_indices.insert(name.to_owned(), index);
         Ok(index)
     }

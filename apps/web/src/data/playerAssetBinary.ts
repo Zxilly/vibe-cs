@@ -7,7 +7,7 @@ import {
 
 /*
  * The two player asset kinds of `crates/source-assets/src/player_assets/format.rs`: the kit (`VPKT` v2) and a skinned
- * model (`VSKM` v3), an agent or a weapon. Every array is a typed view straight on the received buffer.
+ * model (`VSKM` v4), an agent or a weapon. Every array is a typed view straight on the received buffer.
  *
  * Positions are Source units with Z up; a model stands with its feet at the origin and faces +X. A quaternion is
  * `x, y, z, w`; a matrix is a column major 4x4.
@@ -21,7 +21,7 @@ export type PlayerMotion = 'idle' | 'idleCrouch' | 'run' | 'walk' | 'crouch'
   | 'plant' | 'plantCrouch' | 'defuse' | 'defuseCrouch' | 'flashed' | 'flashedCrouch' | 'death';
 /** Where a gait moves relative to where the player faces: `n` forward, `e` to the right. */
 export type PlayerDirection = 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w' | 'nw';
-export type PlayerTextureEncoding = 'bc1' | 'bc3' | 'bc7' | 'rgba8';
+export type PlayerTextureEncoding = 'bc1' | 'bc3' | 'bc5' | 'bc7' | 'rgba8' | 'r8';
 export type PlayerTexture = AssetTexture<PlayerTextureEncoding>;
 type Triple = readonly [number, number, number];
 
@@ -111,6 +111,16 @@ export type ModelLabel = 'statTrak' | 'statTrakKnife' | 'nameTag';
 export interface SkinnedMaterial {
   /** sRGB colour; null is white. */
   readonly texture: number | null;
+  /** Linear RG hemi-octahedral tangent normal in the weapon shader. */
+  readonly normal: number | null;
+  /** The liquid shader stores roughness in the normal texture's blue channel. */
+  readonly normalRoughnessInBlue: boolean;
+  /** Red roughness and green metalness, sampled in linear space. */
+  readonly roughnessMetalness: number | null;
+  readonly metalnessRange: readonly [number, number];
+  readonly metalnessTransitionBias: number;
+  /** Red-channel ambient occlusion in linear space. */
+  readonly occlusion: number | null;
   /** Linear multiplier of the colour. */
   readonly tint: Triple;
   /** `test` draws where alpha reaches `alphaCutoff`. */
@@ -119,7 +129,7 @@ export interface SkinnedMaterial {
   /** A `blend` that adds its colour, scaled by alpha. */
   readonly additive: boolean;
   readonly twoSided: boolean;
-  /** `alpha`: the texture is RGBA8 and its alpha is metalness. */
+  /** `alpha`: the colour texture's alpha is metalness. */
   readonly metal: 'none' | 'alpha';
   readonly label: ModelLabel | null;
 }
@@ -164,12 +174,12 @@ export interface SkinnedModel {
 }
 
 const KIT_VERSION = 2;
-const MODEL_VERSION = 3;
+const MODEL_VERSION = 4;
 /** Joints are bytes. */
 const MAX_BONES = 256;
 /** Index 65535 restarts a primitive in WebGL2. */
 const MAX_SHORT_VERTICES = 65_535;
-const ENCODINGS: readonly PlayerTextureEncoding[] = ['bc1', 'bc3', 'bc7', 'rgba8'];
+const ENCODINGS: readonly PlayerTextureEncoding[] = ['bc1', 'bc3', 'bc5', 'bc7', 'rgba8', 'r8'];
 const CLASSES: readonly PoseClass[] = ['rifle', 'pistol', 'knife'];
 const MOTIONS: readonly PlayerMotion[] = [
   'idle', 'idleCrouch', 'run', 'walk', 'crouch', 'jump', 'jumpCrouch', 'turnLeft', 'turnRight',
@@ -296,19 +306,35 @@ function decodeModel(buffer: ArrayBuffer, kind: 'agent' | 'weapon'): SkinnedMode
   check(indexCount > 0 && indexCount % 3 === 0 && indices.every((index) => index < vertexCount));
 
   const textures = list(manifest['textures']).map((value) => container.texture(value, ENCODINGS));
+  const textureIndex = (value: unknown, channels: 1 | 2 | 3) => {
+    const index = within(value, 0, textures.length - 1);
+    const encoding = textures[index]!.encoding;
+    check((encoding !== 'r8' || channels === 1) && (encoding !== 'bc5' || channels <= 2));
+    return index;
+  };
   const materials = list(manifest['materials']).map((value): SkinnedMaterial => {
     const source = object(value);
-    const texture = optional(source['texture'], count);
+    const normalRoughnessInBlue = flag(source['normalRoughnessInBlue']);
+    const texture = optional(source['texture'], (index) => textureIndex(index, 3));
+    const normal = optional(source['normal'], (index) => textureIndex(index, normalRoughnessInBlue ? 3 : 2));
+    const roughnessMetalness = optional(source['roughnessMetalness'], (index) => textureIndex(index, 2));
+    const metalnessRange = numbers(source['metalnessRange'], 2) as [number, number];
+    const metalnessTransitionBias = nonNegative(source['metalnessTransitionBias']);
+    const occlusion = optional(source['occlusion'], (index) => textureIndex(index, 1));
     const alpha = member(['opaque', 'test', 'blend'] as const, source['alpha']);
     const additive = flag(source['additive']);
     const metal = member(['none', 'alpha'] as const, source['metal']);
     const label = optional(source['label'], (label) => member(['statTrak', 'statTrakKnife', 'nameTag'] as const, label));
     const tint = numbers(source['tint'], 3) as unknown as Triple;
     const alphaCutoff = finite(source['alphaCutoff']);
-    check(texture === null ? label === null : texture < textures.length);
-    check(metal === 'none' || (texture !== null && textures[texture]!.encoding === 'rgba8'));
+    check(texture !== null || label === null);
+    check(metalnessRange.every((value) => value >= 0 && value <= 1));
+    check(!normalRoughnessInBlue || (normal !== null && roughnessMetalness === null));
+    check(metal === 'none' || (texture !== null && (textures[texture]!.encoding === 'rgba8' || normalRoughnessInBlue)));
     check(tint.every((value) => value >= 0) && alphaCutoff >= 0 && alphaCutoff <= 1 && (!additive || alpha === 'blend'));
-    return { texture, tint, alpha, alphaCutoff, additive, twoSided: flag(source['twoSided']), metal, label };
+    return { texture, normal, normalRoughnessInBlue, roughnessMetalness, metalnessRange, metalnessTransitionBias,
+      occlusion, tint, alpha, alphaCutoff, additive,
+      twoSided: flag(source['twoSided']), metal, label };
   });
   const draws = list(manifest['draws']).map((value): SkinnedDraw => {
     const source = object(value);

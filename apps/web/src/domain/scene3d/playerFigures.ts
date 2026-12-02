@@ -14,9 +14,9 @@ import { weaponAssetKey, type AgentAssetKey } from '../../data/playerAssets';
 import type { PlayerKit, SkinnedModel } from '../../data/playerAssetBinary';
 import type { ReplayFrameRecord, ReplayPlayerRecord } from '../../shared/desktop/dto';
 import { tonemapCurve } from './mapSceneMath';
-import { createTexture, textureExtension } from './mapSceneTextures';
+import { createBc5Fallback, createTexture, textureExtension } from './mapSceneTextures';
 import { inventoryWeaponKey, playerAgentKey, playerWeaponKey } from './playerLooks';
-import { createPlayerMaterial, playerLightingUniforms, type PlayerLightingUniforms } from './playerMaterials';
+import { createPlayerMaterial, playerLightingUniforms, type PlayerLightingUniforms, type PlayerTextureLookup } from './playerMaterials';
 import {
   bonePosition, createPoseRig, figureMotionAt, motionAt, playerMotion, PoseBuffers, posePlayer, poseTarget, skinMatrices,
   weaponMatrix, weaponMotionAt, type PlayerMotion, type PoseRig, type PoseTarget,
@@ -40,6 +40,7 @@ export interface PlayerModels {
 interface ModelResources {
   readonly geometry: BufferGeometry;
   readonly materials: MeshBasicMaterial[];
+  readonly texture: PlayerTextureLookup;
   readonly textures: readonly Texture[];
   bounds: SkinBounds | null;
 }
@@ -438,10 +439,20 @@ export class PlayerFigures {
   private upload(model: SkinnedModel): ModelResources | null {
     const existing = this.resources.get(model);
     if (existing !== undefined) return existing;
-    const drawable = model.textures.every(({ encoding }) => {
-      const needed = textureExtension(encoding, true);
-      return needed === null || this.supports(needed);
-    });
+    const color = new Set<number>();
+    const linear = new Set<number>();
+    for (const material of model.materials) {
+      if (material.texture !== null) color.add(material.texture);
+      for (const index of [material.normal, material.roughnessMetalness, material.occlusion]) {
+        if (index !== null) linear.add(index);
+      }
+    }
+    const supported = (index: number, srgb: boolean) => {
+      const encoding = model.textures[index]!.encoding;
+      const extension = textureExtension(encoding, srgb);
+      return encoding === 'bc5' || extension === null || this.supports(extension);
+    };
+    const drawable = [...color].every((index) => supported(index, true)) && [...linear].every((index) => supported(index, false));
     let resources: ModelResources | null = null;
     if (drawable) {
       const geometry = new BufferGeometry()
@@ -452,9 +463,18 @@ export class PlayerFigures {
         .setAttribute('skinWeight', new BufferAttribute(model.weights, 4, true))
         .setIndex(new BufferAttribute(model.indices, 1));
       for (const draw of model.draws) geometry.addGroup(draw.first, draw.count, draw.material);
-      const textures = model.textures.map((texture) => createTexture(texture, true));
-      const materials = model.materials.map((material) => createPlayerMaterial(material, material.texture === null ? null : textures[material.texture]!, this.uniforms));
-      resources = { geometry, materials, textures, bounds: null };
+      const colorViews = new Map<number, Texture>();
+      const linearViews = new Map<number, Texture>();
+      for (const index of color) colorViews.set(index, createTexture(model.textures[index]!, true));
+      for (const index of linear) {
+        const source = model.textures[index]!;
+        const view = source.encoding === 'bc5' && !this.supports('EXT_texture_compression_rgtc')
+          ? createBc5Fallback(source) : createTexture(source, false);
+        linearViews.set(index, view);
+      }
+      const texture: PlayerTextureLookup = (index, srgb) => (srgb ? colorViews : linearViews).get(index)!;
+      const materials = model.materials.map((material) => createPlayerMaterial(material, texture, this.uniforms));
+      resources = { geometry, materials, texture, textures: [...colorViews.values(), ...linearViews.values()], bounds: null };
     }
     this.resources.set(model, resources);
     return resources;

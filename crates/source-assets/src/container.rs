@@ -159,6 +159,8 @@ pub(crate) enum Encoding {
     R8,
     /// One linear channel in blocks; lightmap shadows only.
     Bc4,
+    /// Two linear channels in blocks, used by VSKM materials.
+    Bc5,
     /// Unsigned HDR; lightmap irradiance only.
     Bc6h,
 }
@@ -169,10 +171,11 @@ impl Encoding {
         matches!(self, Self::Bc1 | Self::Bc3 | Self::Bc7 | Self::Rgba8)
     }
 
-    pub(crate) const fn of_colour(encoding: VtexEncoding) -> Self {
+    pub(crate) const fn of_vtex(encoding: VtexEncoding) -> Self {
         match encoding {
             VtexEncoding::Bc1 => Self::Bc1,
             VtexEncoding::Bc3 => Self::Bc3,
+            VtexEncoding::Bc5 => Self::Bc5,
             VtexEncoding::Bc7 => Self::Bc7,
             VtexEncoding::Rgba8 => Self::Rgba8,
         }
@@ -186,7 +189,7 @@ impl Encoding {
             Self::R8 => width * height,
             Self::Rgba8 => width * height * 4,
             Self::Bc1 | Self::Bc4 => blocks * 8,
-            Self::Bc3 | Self::Bc7 | Self::Bc6h => blocks * 16,
+            Self::Bc3 | Self::Bc5 | Self::Bc7 | Self::Bc6h => blocks * 16,
         }
     }
 }

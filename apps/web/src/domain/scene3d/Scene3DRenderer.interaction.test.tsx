@@ -704,7 +704,15 @@ it('flies grenades and lays the C4 down as their weapons, and as a sphere and a 
   const bomb = { position: [40, 50, 6] as [number, number, number], state: 'planted', carrier_id: null };
   controller.setState({ ...free, frames: [{ ...frames[0]!, projectiles: [smoke], bomb }] });
   controller.setMap(mapScene());
-  const grenadeModel = readSkinnedModel(mockWeaponModel(), 'weapon');
+  const base = readSkinnedModel(mockWeaponModel(), 'weapon');
+  const linearMap = (red: number, green: number, blue: number) => ({
+    encoding: 'rgba8' as const, mips: [{ width: 1, height: 1, data: new Uint8Array([red, green, blue, 255]) }],
+  });
+  const grenadeModel = {
+    ...base,
+    textures: [...base.textures, linearMap(128, 128, 0), linearMap(84, 34, 0), linearMap(53, 0, 0)],
+    materials: base.materials.map((source) => ({ ...source, normal: base.textures.length, roughnessMetalness: base.textures.length + 1, occlusion: base.textures.length + 2, metalnessRange: [0.25, 0.8] as const })),
+  };
   const c4Model = readSkinnedModel(mockWeaponModel(), 'weapon');
   // Each is drawn by the visible object at its place besides the bomb's locator ring.
   const drawn = (x: number, z: number) => rendered().getObjectsByProperty('visible', true)
@@ -724,6 +732,20 @@ it('flies grenades and lays the C4 down as their weapons, and as a sphere and a 
   frame();
   expect([look(10, -20), look(40, -50)]).toEqual([['grenade'], ['c4']]);
   rendered().updateMatrixWorld(true);
+  const propMesh = drawn(10, -20)[0]!.getObjectByProperty('isMesh', true) as Mesh;
+  const propMaterial = (propMesh.material as MeshBasicMaterial[])[0]!;
+  const shader = { uniforms: {}, vertexShader: ShaderLib.basic.vertexShader, fragmentShader: ShaderLib.basic.fragmentShader } as WebGLProgramParametersWithUniforms;
+  propMaterial.onBeforeCompile(shader, null as unknown as WebGLRenderer);
+  expect(propMaterial.map!.colorSpace).toBe(SRGBColorSpace);
+  expect(propMaterial.defines).toMatchObject({ PLAYER_NORMAL: '', PLAYER_ROUGHNESS_METALNESS: '', PLAYER_OCCLUSION: '' });
+  expect(shader.uniforms['playerMetalnessRange']!.value).toEqual([0.25, 0.8]);
+  for (const [slot, index] of [
+    ['playerNormalMap', base.textures.length], ['playerRoughnessMetalness', base.textures.length + 1], ['playerOcclusion', base.textures.length + 2],
+  ] as const) {
+    const texture = shader.uniforms[slot]!.value as DataTexture;
+    expect(texture.colorSpace).toBe(NoColorSpace);
+    expect(texture.image.data).toBe(grenadeModel.textures[index]!.mips[0]!.data);
+  }
   // The grenade spins about the middle of its model; the C4 lies on the ground in its model's orientation, Z up.
   const grenadeBounds = new Box3().setFromObject(drawn(10, -20)[0]!);
   expect(grenadeBounds.getCenter(new Vector3()).toArray().map((value) => Math.round(value * 1e3) / 1e3)).toEqual([10, 30, -20]);
@@ -787,12 +809,12 @@ it('draws agent materials by their alpha, sides and metalness, lit by the map\'s
   const agent = readSkinnedModel(mockAgentModel(5036), 'agent');
   const quarter = agent.indices.length / 4;
   const materials = [
-    { texture: 0, tint: [1, 0.5, 0.25], alpha: 'test', alphaCutoff: 0.4, additive: false, twoSided: false, metal: 'none', label: null },
-    { texture: 0, tint: [1, 1, 1], alpha: 'blend', alphaCutoff: 0, additive: true, twoSided: false, metal: 'none', label: null },
-    { texture: null, tint: [1, 1, 1], alpha: 'opaque', alphaCutoff: 0, additive: false, twoSided: true, metal: 'none', label: null },
-    { texture: 0, tint: [1, 1, 1], alpha: 'opaque', alphaCutoff: 0, additive: false, twoSided: false, metal: 'alpha', label: null },
+    { ...agent.materials[0]!, texture: 0, tint: [1, 0.5, 0.25], alpha: 'test', alphaCutoff: 0.4, twoSided: true },
+    { ...agent.materials[0]!, texture: 0, tint: [1, 1, 1], alpha: 'blend', alphaCutoff: 0, additive: true },
+    { ...agent.materials[0]!, texture: null, tint: [1, 1, 1], alpha: 'opaque', alphaCutoff: 0, twoSided: true },
+    { ...agent.materials[0]!, texture: 0, tint: [1, 1, 1], alpha: 'opaque', alphaCutoff: 0, metal: 'alpha' },
   ] as const;
-  const model = { ...agent, materials, draws: materials.map((_, index) => ({ first: index * quarter, count: quarter, material: index })) };
+  const model = { ...agent, materials: materials.map((source) => ({ ...agent.materials[0]!, ...source })), draws: materials.map((_, index) => ({ first: index * quarter, count: quarter, material: index })) };
   const controller = create();
   controller.setState({ ...free, frames: [{ ...frames[0]!, players: [someone({})] }] });
   controller.setPlayerModels({ ...playerModels(), agents: new Map([[5036, model]]) });
@@ -818,6 +840,40 @@ it('draws agent materials by their alpha, sides and metalness, lit by the map\'s
   expect(shader.uniforms['sunColor']!.value.toArray()).toEqual([3, 2, 1]);
   controller.setMap(null);
   expect(sun.y).toBeCloseTo(0.82 / Math.hypot(0.45, 0.35, 0.82));
+});
+
+it('reads bottle glass roughness and normals from one linear sample and keeps albedo alpha for metalness', () => {
+  const base = readSkinnedModel(mockWeaponModel(), 'weapon');
+  const glass = {
+    ...base.materials[0]!, alpha: 'opaque' as const, metal: 'alpha' as const,
+    normal: base.materials[0]!.texture, normalRoughnessInBlue: true, roughnessMetalness: null, occlusion: null,
+  };
+  const model = { ...base, materials: [glass] };
+  const controller = create();
+  controller.setState({ ...free, frames: [{ ...frames[0]!, projectiles: [{
+    id: 'bottle', kind: 'molotov', owner_id: 'target', phase: 'flying', position: [10, 20, 30],
+    radius: null, start_tick: 90, end_tick: 200, active: true, masks_vision: false, flames: [],
+  }] }] });
+  controller.setMap(mapScene());
+  controller.setPlayerModels({ ...playerModels(), weapons: new Map([['46', model]]) });
+  frame();
+  const mesh = (rendered().getObjectsByProperty('isMesh', true) as Mesh[])
+    .find((object) => object.geometry.getAttribute('position')?.array === model.positions)!;
+  const glassMaterial = (mesh.material as MeshBasicMaterial[])[0]!;
+  expect(glassMaterial.transparent).toBe(false);
+  expect(glassMaterial.depthWrite).toBe(true);
+  expect(glassMaterial.defines).toMatchObject({ PLAYER_METAL: '', PLAYER_NORMAL: '', PLAYER_NORMAL_ROUGHNESS_IN_BLUE: '' });
+  expect(glassMaterial.defines).not.toHaveProperty('PLAYER_ROUGHNESS_METALNESS');
+  const shader = { uniforms: {}, vertexShader: ShaderLib.basic.vertexShader, fragmentShader: ShaderLib.basic.fragmentShader } as WebGLProgramParametersWithUniforms;
+  glassMaterial.onBeforeCompile(shader, null as unknown as WebGLRenderer);
+  const normal = shader.uniforms['playerNormalMap']!.value as DataTexture;
+  expect(normal.colorSpace).toBe(NoColorSpace);
+  expect(glassMaterial.map!.colorSpace).toBe(SRGBColorSpace);
+  expect(normal).not.toBe(glassMaterial.map);
+  expect(normal.image.data).toBe((glassMaterial.map as DataTexture).image.data);
+  expect(shader.uniforms).not.toHaveProperty('playerRoughnessMetalness');
+  expect(shader.fragmentShader.match(/texture2D\(playerNormalMap,/g)).toHaveLength(1);
+  expect(shader.fragmentShader).toContain('float playerRoughness = normalTexel.b;');
 });
 
 it('draws no agent whose textures the GPU cannot sample', () => {

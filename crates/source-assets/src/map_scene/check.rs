@@ -16,6 +16,9 @@ const MAX_BACKDROP_EDGE: u32 = 512;
 
 pub(super) fn check(manifest: &Manifest, binary: &[u8]) -> Result<()> {
     for texture in &manifest.textures {
+        if texture.encoding == Encoding::Bc5 {
+            return Err(invalid("unsupported map texture encoding"));
+        }
         if texture.mips.is_empty() {
             return Err(invalid("texture without levels"));
         }

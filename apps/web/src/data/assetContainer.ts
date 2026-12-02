@@ -7,7 +7,7 @@
  * No Three imports: this module is loaded with the page, the renderer is not.
  */
 
-export type TextureEncoding = 'bc1' | 'bc3' | 'bc7' | 'rgba8' | 'r8' | 'bc4' | 'bc6h';
+export type TextureEncoding = 'bc1' | 'bc3' | 'bc7' | 'rgba8' | 'r8' | 'bc4' | 'bc5' | 'bc6h';
 
 export interface AssetTexture<E extends TextureEncoding = TextureEncoding> {
   readonly encoding: E;

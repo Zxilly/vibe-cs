@@ -35,11 +35,11 @@ Remove-Item Env:VIBE_WRITE_FIXTURE
 
 ## `player_kit.vpkt`, `player_weapon.vskm`, `player_agent.vskm`
 
-Synthetic player assets in the `VPKT` version 1 and `VSKM` version 3 formats
+Synthetic player assets in the `VPKT` version 2 and `VSKM` version 4 formats
 (`src/player_assets/format.rs`): a five-bone kit with the six class stances,
 one run clip, one weapon delta and two weapon entries; and a two-bone model of
 two quads, one with a BC1 texture, a tint, two sides and an alpha test at one
-quarter, one with a baked RGBA skin whose alpha is metalness, once as a weapon (with `attach`) and once as an agent.
+quarter, one with a baked RGBA skin whose alpha is metalness, once as a weapon (with `attach` and linear surface maps) and once as an agent.
 A Rust test asserts that the encoders reproduce them byte for byte; the web
 readers' tests read them.
 

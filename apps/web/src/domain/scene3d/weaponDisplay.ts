@@ -1,13 +1,13 @@
-import { CanvasTexture, SRGBColorSpace, type IUniform, type Mesh, type MeshBasicMaterial, type Texture } from 'three';
+import { CanvasTexture, SRGBColorSpace, type IUniform, type Mesh, type MeshBasicMaterial } from 'three';
 
 import type { SkinnedModel } from '../../data/playerAssetBinary';
 import type { ReplayInventoryItem } from '../../shared/desktop/generated/ReplayInventoryItem';
 import { STAT_TRAK_COUNT_ATTRIBUTE } from './playerLooks';
-import { createPlayerMaterial, type PlayerLightingUniforms } from './playerMaterials';
+import { createPlayerMaterial, type PlayerLightingUniforms, type PlayerTextureLookup } from './playerMaterials';
 
 interface DisplayResources {
   readonly materials: readonly MeshBasicMaterial[];
-  readonly textures: readonly Texture[];
+  readonly texture: PlayerTextureLookup;
 }
 
 export interface WeaponDisplay {
@@ -32,8 +32,7 @@ export function attachWeaponDisplay(
   const materials: MeshBasicMaterial[] = [];
   mesh.material = model.materials.map((material, index) => {
     if (material.label === null) return resources.materials[index]!;
-    const texture = material.texture === null ? null : resources.textures[material.texture]!;
-    const displayMaterial = createPlayerMaterial(material, texture, lighting, uniforms);
+    const displayMaterial = createPlayerMaterial(material, resources.texture, lighting, uniforms);
     materials.push(displayMaterial);
     return displayMaterial;
   });

@@ -1,16 +1,17 @@
 /** Uploads of a map scene's blocks and texels, exactly as listed: one set per renderer. */
 import {
   ClampToEdgeWrapping, CompressedCubeTexture, CompressedTexture, DataTexture, LinearFilter, LinearMipmapLinearFilter,
-  NoColorSpace, RED_RGTC1_Format, RedFormat, RepeatWrapping, RGB_BPTC_UNSIGNED_Format, RGB_S3TC_DXT1_Format,
-  RGBA_BPTC_Format, RGBA_S3TC_DXT5_Format, RGBAFormat, SRGBColorSpace, type Texture,
+  NoColorSpace, RED_GREEN_RGTC2_Format, RED_RGTC1_Format, RedFormat, RepeatWrapping, RGB_BPTC_UNSIGNED_Format, RGB_S3TC_DXT1_Format,
+  RGBA_BPTC_Format, RGBA_S3TC_DXT5_Format, RGBAFormat, RGFormat, SRGBColorSpace, type Texture,
 } from 'three';
 
-import type { MapBackdrop, MapTexture, MapTextureEncoding } from '../../data/mapSceneBinary';
+import type { AssetTexture, TextureEncoding } from '../../data/assetContainer';
+import type { MapBackdrop } from '../../data/mapSceneBinary';
 
 const ANISOTROPY = 4;
 // BC1 is opaque colour here; its alpha variant would punch holes into walls.
 const COMPRESSED_FORMATS = {
-  bc1: RGB_S3TC_DXT1_Format, bc3: RGBA_S3TC_DXT5_Format, bc4: RED_RGTC1_Format, bc6h: RGB_BPTC_UNSIGNED_Format, bc7: RGBA_BPTC_Format,
+  bc1: RGB_S3TC_DXT1_Format, bc3: RGBA_S3TC_DXT5_Format, bc4: RED_RGTC1_Format, bc5: RED_GREEN_RGTC2_Format, bc6h: RGB_BPTC_UNSIGNED_Format, bc7: RGBA_BPTC_Format,
 } as const;
 
 /** The sky cube's blocks are BC6H. */
@@ -20,9 +21,9 @@ export const CUBE_EXTENSION = 'EXT_texture_compression_bptc';
  * The WebGL extension a texture needs, null where none is. Without it Three
  * skips the upload and still draws: black surfaces, or every baked shadow gone.
  */
-export function textureExtension(encoding: MapTextureEncoding, srgb: boolean): string | null {
+export function textureExtension(encoding: TextureEncoding, srgb: boolean): string | null {
   if (encoding === 'bc1' || encoding === 'bc3') return srgb ? 'WEBGL_compressed_texture_s3tc_srgb' : 'WEBGL_compressed_texture_s3tc';
-  if (encoding === 'bc4') return 'EXT_texture_compression_rgtc';
+  if (encoding === 'bc4' || encoding === 'bc5') return 'EXT_texture_compression_rgtc';
   if (encoding === 'bc6h' || encoding === 'bc7') return 'EXT_texture_compression_bptc';
   return null;
 }
@@ -31,7 +32,7 @@ export function textureExtension(encoding: MapTextureEncoding, srgb: boolean): s
  * `repeat` is a material texture. `clamp` is a lightmap atlas: one level, no
  * neighbouring charts pulled in by repeating or by anisotropic samples.
  */
-export function createTexture({ encoding, mips }: MapTexture, srgb: boolean, wrap: 'repeat' | 'clamp' = 'repeat'): Texture {
+export function createTexture({ encoding, mips }: AssetTexture, srgb: boolean, wrap: 'repeat' | 'clamp' = 'repeat'): Texture {
   const { width, height, data } = mips[0]!;
   let texture: Texture;
   if (encoding === 'rgba8' || encoding === 'r8') {
@@ -42,15 +43,65 @@ export function createTexture({ encoding, mips }: MapTexture, srgb: boolean, wra
   } else {
     texture = new CompressedTexture([...mips] as unknown as ImageData[], width, height, COMPRESSED_FORMATS[encoding]);
   }
+  return configureTexture(texture, mips.length, srgb, wrap);
+}
+
+function configureTexture(texture: Texture, levels: number, srgb: boolean, wrap: 'repeat' | 'clamp'): Texture {
   texture.colorSpace = srgb ? SRGBColorSpace : NoColorSpace;
   texture.wrapS = texture.wrapT = wrap === 'repeat' ? RepeatWrapping : ClampToEdgeWrapping;
   texture.magFilter = LinearFilter;
-  texture.minFilter = mips.length > 1 ? LinearMipmapLinearFilter : LinearFilter;
+  texture.minFilter = levels > 1 ? LinearMipmapLinearFilter : LinearFilter;
   texture.anisotropy = wrap === 'repeat' ? ANISOTROPY : 1;
   texture.flipY = false;
   texture.generateMipmaps = false;
   texture.needsUpdate = true;
   return texture;
+}
+
+// BC5 consists of two unsigned BC4 blocks, each with two endpoints and 16 packed 3-bit selectors.
+function decodeBc4Channel(block: Uint8Array, start: number, pixels: Uint8Array, width: number, height: number,
+  x0: number, y0: number, channel: number, palette: Uint8Array): void {
+  const a = block[start]!;
+  const b = block[start + 1]!;
+  palette[0] = a;
+  palette[1] = b;
+  const steps = a > b ? 7 : 5;
+  for (let i = 1; i < steps; i++) palette[i + 1] = Math.round(((steps - i) * a + i * b) / steps);
+  if (a <= b) {
+    palette[6] = 0;
+    palette[7] = 255;
+  }
+  for (let y = 0; y < 4 && y0 + y < height; y++) {
+    // Four selectors per row, twelve bits spanning two bytes.
+    const byte = start + 2 + Math.floor(y * 1.5);
+    let indices = (block[byte]! | (block[byte + 1]! << 8)) >> ((y % 2) * 4);
+    for (let x = 0; x < 4 && x0 + x < width; x++) {
+      pixels[((y0 + y) * width + x0 + x) * 2 + channel] = palette[indices & 7]!;
+      indices >>= 3;
+    }
+  }
+}
+
+/** One RG8 upload per model and renderer when the native RGTC format is unavailable. */
+export function createBc5Fallback(texture: AssetTexture): DataTexture {
+  const palette = new Uint8Array(8);
+  const mips = texture.mips.map(({ data, width, height }) => {
+    const pixels = new Uint8Array(width * height * 2);
+    let block = 0;
+    for (let y = 0; y < height; y += 4) {
+      for (let x = 0; x < width; x += 4) {
+        decodeBc4Channel(data, block, pixels, width, height, x, y, 0, palette);
+        decodeBc4Channel(data, block + 8, pixels, width, height, x, y, 1, palette);
+        block += 16;
+      }
+    }
+    return { width, height, data: pixels };
+  });
+  const base = mips[0]!;
+  const raw = new DataTexture(base.data, base.width, base.height, RGFormat);
+  raw.mipmaps = mips as unknown as DataTexture['mipmaps'];
+  configureTexture(raw, mips.length, false, 'repeat');
+  return raw;
 }
 
 /** Linear HDR faces, listed +X -X +Y -Y +Z -Z within each level, in GL's order and orientation. */

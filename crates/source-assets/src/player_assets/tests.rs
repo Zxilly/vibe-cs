@@ -426,6 +426,14 @@ fn synthetic_model(weapon: bool) -> Vec<u8> {
         materials: vec![
             Material {
                 texture: Some(0),
+                surface: super::format::SurfaceMaps {
+                    normal: weapon.then_some(0),
+                    normal_roughness_in_blue: false,
+                    roughness_metalness: weapon.then_some(1),
+                    occlusion: weapon.then_some(0),
+                    metalness_range: if weapon { [0.0, 1.0] } else { [0.0; 2] },
+                    metalness_transition_bias: if weapon { 1.5 } else { 2.0 },
+                },
                 tint: [1.0, 0.5, 0.25],
                 alpha: Alpha::Test,
                 alpha_cutoff: 0.25,
@@ -436,6 +444,7 @@ fn synthetic_model(weapon: bool) -> Vec<u8> {
             },
             Material {
                 texture: Some(1),
+                surface: super::format::SurfaceMaps::default(),
                 tint: [1.0; 3],
                 alpha: Alpha::Opaque,
                 alpha_cutoff: 0.5,
@@ -589,7 +598,7 @@ fn refuses_a_model_whose_references_do_not_hold() {
         resealed(MODEL, &edited, binary)
     };
     assert!(validate_weapon(&reseal(&|_| {})).is_ok());
-    let cases: [&dyn Fn(&mut SkinnedModel); 11] = [
+    let cases: [&dyn Fn(&mut SkinnedModel); 16] = [
         &|model| model.skeleton.bones.truncate(1),
         &|model| model.vertex_count = 2,
         &|model| model.indices.width = 3,
@@ -601,6 +610,11 @@ fn refuses_a_model_whose_references_do_not_hold() {
         &|model| model.materials[0].tint[1] = -1.0,
         &|model| model.materials[0].alpha_cutoff = 2.0,
         &|model| model.materials[0].additive = true,
+        &|model| model.materials[0].surface.normal = Some(2),
+        &|model| model.materials[0].surface.roughness_metalness = Some(2),
+        &|model| model.materials[0].surface.occlusion = Some(2),
+        &|model| model.materials[0].surface.normal_roughness_in_blue = true,
+        &|model| model.materials[0].surface.metalness_transition_bias = -1.0,
     ];
     for (case, edit) in cases.iter().enumerate() {
         assert!(validate_weapon(&reseal(edit)).is_err(), "case {case}");
@@ -643,6 +657,7 @@ fn smooths_normals_across_split_vertices() {
         }],
         materials: vec![Material {
             texture: None,
+            surface: super::format::SurfaceMaps::default(),
             tint: [1.0; 3],
             alpha: Alpha::Opaque,
             alpha_cutoff: 0.5,

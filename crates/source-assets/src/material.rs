@@ -498,6 +498,22 @@ fn uv_transform(shader: &str, params: &Params<'_>) -> Result<([f32; 2], [f32; 2]
 /// The `{ m_name, value }` lists of a material.
 struct Params<'a>(&'a Kv3Value);
 
+/// `csgo_weapon.frag.slang` samples its roughness from the red channel of the
+/// metalness texture, and remaps its green channel to the authored range.
+pub(crate) fn weapon_roughness_metalness(data: &Kv3Value) -> Result<(Option<&str>, [f32; 2], f32)> {
+    let params = Params(data);
+    Ok((
+        params.texture("g_tMetalness")?,
+        params.pair("g_vMetalnessRemapRange", 0.0)?,
+        params.float("g_flMetalnessTransitionBias")?.unwrap_or(2.0),
+    ))
+}
+
+/// The glass shader reads the normal from RG and its surface roughness from B.
+pub(crate) fn glass_normal_roughness(data: &Kv3Value) -> Result<Option<&str>> {
+    Params(data).texture("g_tNormalA")
+}
+
 impl<'a> Params<'a> {
     fn find(&self, list: &str, name: &str, value: &str) -> Result<Option<&'a Kv3Value>> {
         let Some(items) = self.0.get(list) else {

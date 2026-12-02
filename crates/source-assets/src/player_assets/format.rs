@@ -24,7 +24,7 @@
 //! three views: translations (3 floats each), rotations (4) and scales (1),
 //! frame after frame.
 //!
-//! **`VSKM` v3, a skinned model**: an agent, or a weapon. One vertex list,
+//! **`VSKM` v4, a skinned model**: an agent, or a weapon. One vertex list,
 //! one index list, and draws over ranges of it.
 //! - `skeleton`: the model's own bones, its bind pose as a one-frame pose, and
 //!   `inverseBinds`, one column major 4x4 matrix per bone from model space at
@@ -39,8 +39,12 @@
 //!   linear multiplier of that colour; the `alpha` mode (`opaque`, `test`
 //!   drawing where alpha reaches `alphaCutoff`, `blend`, adding the colour
 //!   instead of mixing it when `additive`); `twoSided`; and `metal`: `none`, or
-//!   `alpha` when the texture's alpha is metalness.
-//! - `textures`: as in the map scene.
+//!   `alpha` when the texture's alpha is metalness. Grenade bodies carry linear
+//!   `HemiOct` `normal` (RG), `roughnessMetalness` (RG), `metalnessRange`,
+//!   `metalnessTransitionBias` and `occlusion` (R), sampled on the mesh UV.
+//!   Glass with `normalRoughnessInBlue` reads roughness from the normal map's B.
+//! - `textures`: the map scene's mip layout. A two-channel normal or
+//!   roughness/metalness texture may retain its native BC5 blocks.
 //! - `attach`: on a weapon, the inverse of the bind world matrix of its root
 //!   bone `weapon`, column major, so that
 //!   `weaponToPlayer = world(player bone 'wpn') x attach`; `null` on an agent.
@@ -62,7 +66,7 @@ pub(super) const KIT: Format = Format {
 
 pub(super) const MODEL: Format = Format {
     magic: *b"VSKM",
-    version: 3,
+    version: 4,
     limit: PLAYER_ASSET_MAX_BYTES,
     label: "player model",
     bytes_label: "player model bytes",
@@ -267,8 +271,34 @@ pub(super) enum Label {
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub(super) struct SurfaceMaps {
+    pub(super) normal: Option<usize>,
+    pub(super) normal_roughness_in_blue: bool,
+    pub(super) roughness_metalness: Option<usize>,
+    pub(super) occlusion: Option<usize>,
+    pub(super) metalness_range: [f32; 2],
+    pub(super) metalness_transition_bias: f32,
+}
+
+impl Default for SurfaceMaps {
+    fn default() -> Self {
+        Self {
+            normal: None,
+            normal_roughness_in_blue: false,
+            roughness_metalness: None,
+            occlusion: None,
+            metalness_range: [0.0; 2],
+            metalness_transition_bias: 2.0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub(super) struct Material {
     pub(super) texture: Option<usize>,
+    #[serde(flatten)]
+    pub(super) surface: SurfaceMaps,
     /// Linear, `[1, 1, 1]` when the material does not tint.
     pub(super) tint: [f32; 3],
     pub(super) alpha: Alpha,
@@ -476,7 +506,10 @@ pub(super) fn parse_model(bytes: &[u8], weapon: bool) -> Result<(SkinnedModel, &
     }
 
     for texture in &model.textures {
-        if texture.mips.is_empty() || !texture.encoding.is_colour() {
+        if texture.mips.is_empty()
+            || !(texture.encoding.is_colour()
+                || matches!(texture.encoding, Encoding::R8 | Encoding::Bc5))
+        {
             return Err(invalid("texture"));
         }
         for mip in &texture.mips {
@@ -499,13 +532,55 @@ pub(super) fn parse_model(bytes: &[u8], weapon: bool) -> Result<(SkinnedModel, &
                     .ok_or_else(|| invalid("texture reference"))
             })
             .transpose()?;
+        if texture.is_some_and(|texture| !texture.encoding.is_colour()) {
+            return Err(invalid("colour texture encoding"));
+        }
+        for (index, extra_encoding) in [
+            (
+                material.surface.normal,
+                (!material.surface.normal_roughness_in_blue).then_some(Encoding::Bc5),
+            ),
+            (material.surface.roughness_metalness, Some(Encoding::Bc5)),
+            (material.surface.occlusion, Some(Encoding::R8)),
+        ] {
+            if let Some(index) = index
+                && model
+                    .textures
+                    .get(index)
+                    .is_none_or(|t| !(t.encoding.is_colour() || Some(t.encoding) == extra_encoding))
+            {
+                return Err(invalid("surface texture reference or encoding"));
+            }
+        }
+        if !material
+            .surface
+            .metalness_range
+            .iter()
+            .all(|value| (0.0..=1.0).contains(value))
+        {
+            return Err(invalid("metalness range"));
+        }
         if material.label.is_some() && material.texture.is_none() {
             return Err(MODEL.invalid("label material has no colour texture"));
         }
-        if material.metal == Metal::Alpha
-            && texture.is_none_or(|texture| texture.encoding != Encoding::Rgba8)
+        if material.surface.normal_roughness_in_blue
+            && (material.surface.normal.is_none() || material.surface.roughness_metalness.is_some())
         {
-            return Err(invalid("metalness without an RGBA texture"));
+            return Err(invalid("packed normal roughness"));
+        }
+        if !material.surface.metalness_transition_bias.is_finite()
+            || material.surface.metalness_transition_bias < 0.0
+        {
+            return Err(invalid("metalness transition bias"));
+        }
+        if material.metal == Metal::Alpha
+            && texture.is_none_or(|texture| {
+                texture.encoding != Encoding::Rgba8
+                    && !(material.surface.normal_roughness_in_blue
+                        && matches!(texture.encoding, Encoding::Bc3 | Encoding::Bc7))
+            })
+        {
+            return Err(invalid("metalness without colour alpha"));
         }
         if material
             .tint

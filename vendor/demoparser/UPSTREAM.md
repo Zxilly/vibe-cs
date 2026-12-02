@@ -150,15 +150,26 @@ The following narrow changes are permitted in this snapshot:
     Snapshots include the active handle, glove definition, and 64-bit mesh
     group mask. The active C4's arming field supplies the planting state.
 22. The projectile collector emits `m_bIsIncGrenade` and the smoke detonation
-    origin. It accumulates sparse `m_VoxelFrameData` byte updates on the entity
-    and returns the bounded journal when its valid length changes.
+    origin. Sparse `m_VoxelFrameData` byte updates accumulate in a bounded
+    journal on the entity. Projectile mode emits `SmokeJournalUpdate` records
+    before the selected-tick filter, with the demo tick, server tick, entity id,
+    serial, detonation origin, byte offset, and newly available valid bytes.
+    Each update claims from the shared row budget. The byte offset resets when
+    the serial or origin changes or the valid length shrinks. Both sequential
+    and parallel parses return these updates in `DemoOutput.smoke_updates`.
 23. The final selected-tick filter uses hashed membership and keeps the
     original columns when all rows already match. Sparse outputs still
-    filter in encounter order, and selected projectile journals avoid a second
-    copy when collection has already filtered every row.
+    filter in encounter order.
 24. Projectile rows expose the active smoke entity's `m_vSmokeColor` RGB
     vector once `m_nSmokeEffectTickBegin` is positive. Color evidence is
     independent of voxel journal availability.
+25. `Parser::run_on_pool` lets replay reconstruction run its parallel smoke
+    lifetime decoding on the parser's existing bounded Rayon pool.
+26. Network message 400 is decoded as `TE_EffectDispatchId`. On explicit
+    request, effects with the bullet damage bit and distinct finite `start`
+    and `origin` vectors emit `bullet_trace` events. Fire-bullets messages can
+    independently emit a finite `bullet_trace_origin` for replay correlation.
+    Both event types claim from the shared event budget.
 
 
 Replay extraction can collect entity snapshots at explicitly requested ticks alongside game events. Event-only requests continue to skip entity snapshots.

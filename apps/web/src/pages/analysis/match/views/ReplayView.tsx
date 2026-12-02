@@ -109,6 +109,8 @@ import { formatMillisecondTimecode } from '../../../../design/timeline';
  */
 export const TICK_URL_THROTTLE_MS = 1_000;
 
+const EMPTY_SCENE_REPLAY = { frames: [], heDetonations: [] } as const;
+
 const EMPTY_DISTRIBUTION: HeatDistribution = {
   bins: [],
   gridSize: DEFAULT_HEAT_GRID_SIZE,
@@ -242,6 +244,7 @@ function ReplayBody({ demoId, context, updateContext, addToVideo }: MatchViewPro
 
   const bounds = useMemo(() => roundBounds(analysis.data, context.round), [analysis.data, context.round]);
   const slice = useMemo(() => sliceReplay(replay.data, bounds), [replay.data, bounds]);
+  const sceneReplay = slice ?? EMPTY_SCENE_REPLAY;
   const events = useMemo(() => roundEvents(analysis.data, context.round), [analysis.data, context.round]);
 
   const effectiveTick = slice === null ? null : clampTick(playhead ?? context.tick ?? slice.startTick, slice);
@@ -594,7 +597,8 @@ function ReplayBody({ demoId, context, updateContext, addToVideo }: MatchViewPro
               <Scene3DView
                 className="min-h-0 flex-1"
                 mapName={mapName}
-                frames={slice?.frames ?? []}
+                frames={sceneReplay.frames}
+                heDetonations={sceneReplay.heDetonations}
                 tick={effectiveTick ?? 0}
                 readTick={readLiveTick}
                 tickRate={slice?.tickRate ?? 64}

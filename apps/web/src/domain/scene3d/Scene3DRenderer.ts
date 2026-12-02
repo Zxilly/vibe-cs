@@ -9,16 +9,18 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 
 import type { MapScene } from '../../data/mapSceneBinary';
 import type { ReplayFrameRecord, ReplayPlayerRecord } from '../../shared/desktop/dto';
-import { bombPhase, interpolateReplayFrame, projectileTrails } from '../map/replayModel';
+import { bombPhase, frameIndexAtTick, interpolateReplayFrame, projectileTrails } from '../map/replayModel';
 import { createMapSceneObjects, type MapSceneObjects } from './mapSceneObjects';
 import { PlayerFigures, type PlayerFigure, type PlayerModels } from './playerFigures';
 import { C4_ITEM, grenadeItem } from './playerLooks';
+import { SMOKE_BLAST_SECONDS } from './smokeBlast';
 import { UtilityDepthPass } from './utilityDepthPass';
 import { UtilityEffects } from './utilityEffects';
 import { cameraPathSegments, cameraPoseHasIssue, cameraSampleAtTick, cameraView, cameraViewport, cutawayHeight, playerDirection, sourcePoint, verticalFov } from './sceneMath';
 import type { Scene3DState } from './types';
 
 const MAX_TRAIL_POINTS = 128;
+const NO_HE_DETONATIONS: Scene3DState['heDetonations'] = [];
 /** The player hull: 72 units standing, 54 crouched; the eyes 64 and 46. */
 const BODY_RADIUS = 16;
 const BODY_HEIGHT = 72;
@@ -199,7 +201,8 @@ export class Scene3DRenderer {
       this.camera.updateProjectionMatrix();
     }
     if (previous?.frames !== state.frames || previous.showPlayers !== state.showPlayers || previous.showUtilities !== state.showUtilities
-      || previous.showBomb !== state.showBomb || previous.cameraSamples !== state.cameraSamples) this.lastTick = NaN;
+      || previous.showBomb !== state.showBomb || previous.cameraSamples !== state.cameraSamples
+      || previous.heDetonations !== state.heDetonations || previous.tickRate !== state.tickRate) this.lastTick = NaN;
   }
 
   /** A previously presented pool slot keeps its actual framebuffer unchanged. */
@@ -246,6 +249,7 @@ export class Scene3DRenderer {
     const probes = this.map === null ? null : map!.actorLighting;
     this.figures.setLighting(lighting, probes);
     this.effects.setLighting(lighting);
+    this.effects.setSmokeMap(this.map === null ? null : map);
     this.updateBackground();
     return drawable;
   }
@@ -365,7 +369,14 @@ export class Scene3DRenderer {
 
   private updateUtilities(state: Scene3DState, tick: number): void {
     const visible = state.showUtilities && this.map !== null;
-    this.effects.update(visible ? this.frame?.projectiles ?? [] : [], tick, state.tickRate);
+    const projectiles = visible ? this.frame?.projectiles ?? [] : [];
+    let blasts = NO_HE_DETONATIONS;
+    if (state.heDetonations.length > 0 && projectiles.some((projectile) => projectile.smoke_voxels !== undefined)) {
+      const end = frameIndexAtTick(state.heDetonations, tick) + 1;
+      const start = frameIndexAtTick(state.heDetonations, tick - SMOKE_BLAST_SECONDS * state.tickRate) + 1;
+      if (start < end) blasts = state.heDetonations.slice(start, end);
+    }
+    this.effects.update(projectiles, tick, state.tickRate, blasts);
     const activeTrails = new Set<string>();
     for (const trail of visible ? projectileTrails(state.frames, tick, state.tickRate) : []) {
       if (trail.points.length < 2) continue;

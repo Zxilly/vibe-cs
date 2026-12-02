@@ -78,6 +78,13 @@ describe('sliceReplay', () => {
     expect(slice?.endTick).toBe(149_512);
   });
 
+  it('keeps detonation history when frames are scoped to one round', () => {
+    const heDetonations: ReplayPayload['he_detonations'] = [{ tick: 148_980, entity_id: 148, position: [1, 2, 3] }];
+    const slice = sliceReplay({ ...REPLAY, he_detonations: heDetonations }, ROUND_21);
+    expect(slice?.startTick).toBeGreaterThan(heDetonations[0]!.tick);
+    expect(slice?.heDetonations).toBe(heDetonations);
+  });
+
   it('is null when the round does not overlap the stream at all', () => {
     expect(sliceReplay(REPLAY, { startTick: 10, endTick: 900 })).toBeNull();
   });

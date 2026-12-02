@@ -14,12 +14,13 @@ import {
   type Camera, type DepthTexture, LinearMipmapLinearFilter, Matrix4, Mesh, type Object3D, OneFactor, OneMinusSrcAlphaFactor, PlaneGeometry, RepeatWrapping, ShaderMaterial, Sphere, Vector2, Vector3, Vector4,
 } from 'three';
 
-import type { MapLighting } from '../../data/mapSceneBinary';
+import type { MapLighting, MapScene } from '../../data/mapSceneBinary';
 import type { ReplayProjectileRecord } from '../../shared/desktop/dto';
 import { mapActorProbeUniforms } from './mapActorProbes';
 import { tonemapCurve } from './mapSceneMath';
 import { GLOW_FRAGMENT, GLOW_VERTEX, PUFF_FRAGMENT, PUFF_VERTEX, SPRITE_PULL } from './utilityEffectShaders';
 import { type Point3, sourcePoint } from './sceneMath';
+import { SmokeBlastField, type SmokeBlast } from './smokeBlast';
 import { SMOKE_CELL, SMOKE_EDGE, SmokeRiseCache } from './smokeGrid';
 import { SmokeSunShadows } from './smokeSunShadows';
 import { SmokeVolume, createSmokeNoise, smokeTint } from './smokeVolume';
@@ -284,21 +285,20 @@ export function fireGlows(record: ReplayProjectileRecord, tick: number, tickRate
   return glows;
 }
 
-/** HE: a fireball that swells and fades, then the dark smoke it leaves. */
+/** HE: a compact initial fireball, followed by the dust and debris below. */
 export function explosionGlows(record: ReplayProjectileRecord, tick: number, tickRate: number): readonly Glow[] {
   const { age, life } = ageOf(record, tick, tickRate);
   const t = clamp01(age / life);
   const radius = record.radius ?? 120;
   const seed = seedOf(record.id);
-  const fade = 1 - smoothstep(0.12, 0.8, t);
-  const ball = radius * (0.35 + 0.75 * easeOut(t / 0.35));
-  const core = radius * (0.25 + 0.3 * easeOut(t / 0.2));
-  // Swells upwards from where it went off, so a grenade on the floor is not cut in half.
+  const fade = 1 - smoothstep(0.08, 0.42, t);
+  const ball = radius * (0.26 + 0.34 * easeOut(t / 0.35));
+  const core = radius * (0.18 + 0.16 * easeOut(t / 0.2));
   const [x, y, z] = record.position;
   return [
-    { position: [x, y, z + ball * 0.4], width: ball, height: 0, kind: 'sprite', intensity: 1.1 * fade, seed, time: age, cover: 0.35, color: FIREBALL },
-    { position: [x, y, z + core * 0.4], width: core, height: 0, kind: 'sprite',
-      intensity: 0.8 * (1 - smoothstep(0, 0.35, t)), seed, time: age, cover: 0.2, color: FIREBALL },
+    { position: [x, y, z + ball * 0.23], width: ball, height: 0, kind: 'sprite', intensity: 1.1 * fade, seed, time: age, cover: 0.35 * fade, color: FIREBALL },
+    { position: [x, y, z + core * 0.25], width: core, height: 0, kind: 'sprite',
+      intensity: 0.8 * (1 - smoothstep(0, 0.27, t)), seed, time: age, cover: 0.2 * fade, color: FIREBALL },
   ];
 }
 
@@ -311,11 +311,11 @@ export function explosionPuffs(record: ReplayProjectileRecord, tick: number, tic
   const [x, y, z] = record.position;
   return Array.from({ length: 8 }, (_, index) => {
     const angle = index * GOLDEN_ANGLE + random();
-    const lift = random() - 0.3;
-    const out = radius * (0.15 + 0.55 * easeOut(t / 0.6)) * (0.6 + 0.4 * random());
+    const lift = random() * 0.68 - 0.28;
+    const out = radius * (0.13 + 0.43 * easeOut(t / 0.6)) * (0.6 + 0.4 * random());
     return {
       position: [x + Math.cos(angle) * out, y + Math.sin(angle) * out, z + 10 + lift * out],
-      size: radius * (0.2 + 0.45 * easeOut(t)) * (0.8 + 0.4 * random()),
+      size: radius * (0.16 + 0.29 * easeOut(t)) * (0.8 + 0.4 * random()),
       alpha: 0.85 * smoothstep(0.08, 0.3, t) * (1 - smoothstep(0.55, 1, t)),
       // Usually thrown to the floor: soften against a floor a little under it.
       shade: 0.16, seed: (seed + index * 0.618_034) % 1, spin: angle, thin: smoothstep(0.5, 1, t) * 0.6, ground: z - 20, disc: false,
@@ -555,6 +555,8 @@ export class UtilityEffects {
   private readonly flying = new Map<string, FlyingVisual>();
   private readonly volumes = new Map<string, SmokeVolume>();
   private smokeRise: SmokeRiseCache | undefined;
+  private smokeMap: MapScene | null = null;
+  private smokeBlast: SmokeBlastField | undefined;
   private readonly shadows = new SmokeSunShadows();
   get smokeShadows() { return this.shadows.uniforms; }
   private smokeNoise: Data3DTexture | undefined;
@@ -610,8 +612,16 @@ export class UtilityEffects {
     this.lighting.sunColor.value.fromArray(lighting.sunColor);
   }
 
+  setSmokeMap(map: MapScene | null): void {
+    this.smokeMap = map;
+    this.smokeBlast = undefined;
+  }
+
   /** Active projectiles of the interpolated frame at `tick`; anything else is removed. */
-  update(projectiles: readonly ReplayProjectileRecord[], tick: number, tickRate: number): void {
+  update(
+    projectiles: readonly ReplayProjectileRecord[], tick: number, tickRate: number,
+    blasts: readonly SmokeBlast[] = [],
+  ): void {
     const liveEffects = new Set<string>();
     const liveFlying = new Set<string>();
     const liveVolumes = new Set<string>();
@@ -636,8 +646,11 @@ export class UtilityEffects {
         const progress = (age - SMOKE_VOLUME_ONSET_SECONDS) / (SMOKE_GROW_SECONDS - SMOKE_VOLUME_ONSET_SECONDS);
         const weights = growth > 0 && progress < 1 ? smokeRiseWeights[Math.floor(progress * SMOKE_RISE_PHASES)] : undefined;
         const opacity = weights === undefined ? growth : Math.min(1, growth * SMOKE_RISE_OPACITY_GAIN);
-        const runs = weights === undefined ? projectile.smoke_voxels
-          : (this.smokeRise ??= new SmokeRiseCache()).runs(projectile.smoke_voxels, weights);
+        const source = projectile.smoke_voxels;
+        const disturbed = blasts.length === 0 ? source : (this.smokeBlast ??= new SmokeBlastField(this.smokeMap))
+          .runs(projectile.id, source, projectile.position, projectile.start_tick, blasts, tick, tickRate);
+        const runs = weights === undefined ? disturbed
+          : (this.smokeRise ??= new SmokeRiseCache()).runs(disturbed, weights);
         volume.set(runs, opacity * density, age, projectile.smoke_color);
       } else {
         liveEffects.add(projectile.id);
@@ -727,6 +740,7 @@ export class UtilityEffects {
     for (const volume of this.volumes.values()) volume.dispose();
     this.volumes.clear();
     this.smokeRise = undefined;
+    this.setSmokeMap(null);
     this.smokeNoise?.dispose();
     this.shadows.dispose();
     this.puffMaterial.dispose(); this.glowMaterial.dispose(); this.noise.dispose();

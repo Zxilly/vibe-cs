@@ -117,7 +117,7 @@ async function prepare() {
     contextAttributes: gl.getContextAttributes(),
   };
   const state = {
-    frames: replay.frames, tickRate, selectedPlayerId: null, mode: 'camera',
+    frames: replay.frames, heDetonations: replay.he_detonations, tickRate, selectedPlayerId: null, mode: 'camera',
     cameraAspectRatio: config.viewport.aspect, cameraDiagnostics: null,
     showPlayers: models !== null, showUtilities: config.showUtilities, showBomb: true, cutaway: false,
   };

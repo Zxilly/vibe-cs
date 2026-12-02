@@ -41,6 +41,7 @@ import type { MapWorldBounds } from './mapProjection';
 import type {
   HeatPointRecord,
   ReplayFrameRecord,
+  ReplayHeDetonation,
   ReplayPayload,
   ReplayPlayerRecord,
   ReplayProjectileRecord,
@@ -75,6 +76,7 @@ export function roundBounds(
 
 export interface ReplaySlice extends TickRange {
   readonly frames: readonly ReplayFrameRecord[];
+  readonly heDetonations: readonly ReplayHeDetonation[];
   /** Ticks per second, from the stream itself rather than from the analysis. */
   readonly tickRate: number;
   /** Frames the whole stream holds, for the provenance line. */
@@ -113,6 +115,7 @@ export function sliceReplay(
     startTick,
     endTick,
     frames: frames.filter((frame) => frame.tick >= startTick && frame.tick <= endTick),
+    heDetonations: payload.he_detonations,
     tickRate: fidelity.tick_rate > 0 ? fidelity.tick_rate : 64,
     totalFrames: frames.length,
   };
@@ -131,7 +134,7 @@ export function clampTick(tick: number, range: TickRange): number {
  * Binary search rather than a scan: this runs on every step of the playback
  * loop over a list that can hold twenty thousand frames.
  */
-export function frameIndexAtTick(frames: readonly ReplayFrameRecord[], tick: number): number {
+export function frameIndexAtTick(frames: readonly { readonly tick: number }[], tick: number): number {
   let low = 0;
   let high = frames.length - 1;
   let found = -1;

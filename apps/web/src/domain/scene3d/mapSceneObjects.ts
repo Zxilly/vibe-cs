@@ -10,6 +10,7 @@ import {
 } from 'three';
 
 import type { MapBatch, MapBatchSection, MapScene } from '../../data/mapSceneBinary';
+import { mapBatchBounds } from './mapBatchBounds';
 import { tonemapCurve } from './mapSceneMath';
 import { createSurfaceMaterial, isBlended, type SurfacePass, type Uniforms } from './mapSceneMaterials';
 import { BACKDROP_FRAGMENT, BACKDROP_VERTEX } from './mapSceneShaders';
@@ -39,30 +40,6 @@ export interface MapSceneObjects {
   /** Render the same map geometry and cutout silhouettes for smoke occlusion. */
   setDepthPass(active: boolean): void;
   dispose(): void;
-}
-
-// Share bounds calculations for immutable decoded positions. Each geometry owns its mutable box.
-const boundsByPositions = new WeakMap<Uint16Array, Box3>();
-
-/** Batch positions are packed three per vertex, without morphs or normalization. */
-function batchBounds(positions: Uint16Array): Box3 {
-  const cached = boundsByPositions.get(positions);
-  if (cached !== undefined) return cached.clone();
-
-  let minX = Infinity, minY = Infinity, minZ = Infinity;
-  let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
-  for (let i = 0; i < positions.length; i += 3) {
-    const x = positions[i]!, y = positions[i + 1]!, z = positions[i + 2]!;
-    minX = Math.min(minX, x);
-    minY = Math.min(minY, y);
-    minZ = Math.min(minZ, z);
-    maxX = Math.max(maxX, x);
-    maxY = Math.max(maxY, y);
-    maxZ = Math.max(maxZ, z);
-  }
-  const bounds = new Box3(new Vector3(minX, minY, minZ), new Vector3(maxX, maxY, maxZ));
-  boundsByPositions.set(positions, bounds);
-  return bounds.clone();
 }
 
 export function createMapSceneObjects(
@@ -165,7 +142,7 @@ export function createMapSceneObjects(
       }
       if (kind === 'height') geometry.setAttribute('mapColor', batch.colors === null ? whiteVertices : new BufferAttribute(batch.colors, 4, true));
       geometry.setIndex(new BufferAttribute(batch.indices, 1));
-      geometry.boundingBox = batchBounds(batch.positions);
+      geometry.boundingBox = mapBatchBounds(batch.positions).clone();
       geometry.boundingSphere = geometry.boundingBox!.getBoundingSphere(new Sphere());
       const surface = createSurfaceMaterial(batch, pass, gridDiagonal);
       own(surface.material);

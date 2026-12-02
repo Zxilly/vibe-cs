@@ -1,10 +1,11 @@
-import type { CameraPoseDiagnostic, CameraSample, ReplayFrameRecord } from '../../shared/desktop/dto';
+import type { CameraPoseDiagnostic, CameraSample, ReplayFrameRecord, ReplayHeDetonation } from '../../shared/desktop/dto';
 
 export type Scene3DMode = 'free' | 'follow' | 'camera';
 
 /** The owner supplies time. Rendering may sample it, but never advance it. */
 export interface Scene3DState {
   readonly frames: readonly ReplayFrameRecord[];
+  readonly heDetonations: readonly ReplayHeDetonation[];
   readonly tick: number;
   readonly readTick: (() => number) | null;
   readonly tickRate: number;

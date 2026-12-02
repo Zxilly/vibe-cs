@@ -50,7 +50,8 @@ export function CameraPreviewViewport({ preview, sourceTimeSeconds, readSourceTi
           </p>
         </div>
       ) : (
-        <Scene3DView mapName={preview.mapName} frames={replay.data.frames} tick={preview.startTick + time * preview.tickRate}
+        <Scene3DView mapName={preview.mapName} frames={replay.data.frames} heDetonations={replay.data.he_detonations}
+          tick={preview.startTick + time * preview.tickRate}
           readTick={readTick} tickRate={preview.tickRate} selectedPlayerId={preview.playerId}
           cameraSamples={preview.plan?.samples ?? null} cameraAspectRatio={preview.aspectRatio}
           cameraDiagnostics={preview.plan?.diagnostics ?? null}

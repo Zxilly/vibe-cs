@@ -439,6 +439,33 @@ describe('effect objects', () => {
     effects.dispose();
   });
 
+  it('opens voxel smoke and its shadow from a preceding HE event, then restores both on seek', () => {
+    const effects = new UtilityEffects(() => new Object3D());
+    effects.setLighting(lighting);
+    const lower = 16 + 16 * 32 + 16 * 1_024;
+    const upper = lower + 3 * 1_024;
+    const smoke = record({ smoke_voxels: [[lower, 1, 255], [upper, 1, 255]] });
+    const blasts = [{ tick: at(4), position: [110, 210, 40] as const }];
+    effects.update([smoke], at(4) - 1, RATE, blasts);
+    const [cloud] = effects.root.children as Mesh<InstancedBufferGeometry, ShaderMaterial>[];
+    const cells = cloud!.material.uniforms.voxels!.value.image.data as Uint8Array;
+    const atlas = effects.smokeShadows.smokeShadowAtlas.value!;
+    const occlusion = atlas.image.data as Uint8Array;
+    const denseShadow = occlusion.slice();
+    expect(denseShadow.some((byte) => byte > 0)).toBe(true);
+
+    effects.update([smoke], at(4) + 12, RATE, blasts);
+    expect([cells[lower], cells[upper]]).toEqual([255, 5]);
+    expect(occlusion).not.toEqual(denseShadow);
+
+    effects.update([smoke], at(8), RATE, blasts);
+    expect([cells[lower], cells[upper]]).toEqual([255, 255]);
+    expect(occlusion).toEqual(denseShadow);
+    effects.update([smoke], at(4) + 12, RATE, blasts);
+    expect([cells[lower], cells[upper]]).toEqual([255, 5]);
+    effects.dispose();
+  });
+
   it('marks every brick touched by linear filtering a low-density boundary cell', () => {
     const effects = new UtilityEffects(() => new Object3D());
     const cell = 12 + 12 * 32 + 12 * 1_024;

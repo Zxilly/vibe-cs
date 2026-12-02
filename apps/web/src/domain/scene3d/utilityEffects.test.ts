@@ -105,6 +105,26 @@ describe('installed utility sprites', () => {
     expect(warm(fire, 2)).toEqual(mature);
   });
 
+  it('keeps the incendiary contact first and reorders cards when the paused camera turns', () => {
+    const effects = new UtilityEffects(() => new Object3D());
+    effects.setUtilitySprites(atlas);
+    const fire = record({ kind: 'incendiary', end_tick: at(7), flames: [[60, 40, -168], [80, 20, -168]] });
+    effects.update([fire], at(3), RATE);
+    const camera = new PerspectiveCamera();
+    const mesh = meshes(effects).find(({ geometry }) => geometry.hasAttribute('glowCentre'))!;
+    for (const direction of [1, -1]) {
+      camera.lookAt(direction, 0, 0);
+      effects.prepare(camera);
+      const { geometry } = mesh;
+      expect(geometry.getAttribute('glowShape').getZ(0)).toBe(2);
+      const centres = geometry.getAttribute('glowCentre');
+      const depths = Array.from({ length: geometry.instanceCount - 1 }, (_, i) => direction * centres.getX(i + 1));
+      expect(depths.length).toBeGreaterThan(6);
+      expect(depths).toEqual([...depths].sort((a, b) => b - a));
+    }
+    effects.dispose();
+  });
+
   it.each(['molotov', 'incendiary'] as const)('shares the %s atlas and resized instance buffer with the isolated bloom scene', (kind) => {
     const effects = new UtilityEffects(() => new Object3D());
     const camera = new PerspectiveCamera(70, 1, 1, 4000);

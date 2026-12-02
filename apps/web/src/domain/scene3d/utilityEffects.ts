@@ -145,7 +145,7 @@ export function smokePuffs(record: ReplayProjectileRecord, tick: number, tickRat
 
 /** The shader's number for each kind. */
 const GLOW_KIND: Readonly<Record<GlowKind, number>> = {
-  proceduralOutline: -3, outline: -2, center: -1, incendiaryFlame: -0.5, tongue: 0, incendiaryGas: 0.25,
+  proceduralOutline: -3, outline: -2, center: -1, incendiaryFill: -0.75, incendiaryFlame: -0.5, tongue: 0, incendiaryGas: 0.25,
   sprite: 1, ground: 2, heFlare: 3,
 };
 
@@ -438,6 +438,7 @@ interface EffectVisual {
   readonly glows: InstanceLayer<Glow>;
   readonly smoke: boolean;
   bloom?: Mesh<InstancedBufferGeometry, ShaderMaterial>;
+  incendiary?: Glow[];
   /** This tick's puffs and the record position they are written around. */
   shown: { readonly puffs: readonly Puff[]; readonly centre: Point3 };
 }
@@ -448,6 +449,16 @@ interface FlyingVisual { readonly object: Object3D; readonly scale: Vector3 }
 function farToNear(puffs: readonly Puff[], eye: Vector3): readonly Puff[] {
   const distance = ({ position: [x, y, z] }: Puff) => (x - eye.x) ** 2 + (z - eye.y) ** 2 + (-y - eye.z) ** 2;
   return puffs.map((puff) => ({ puff, away: distance(puff) })).sort((a, b) => b.away - a.away).map(({ puff }) => puff);
+}
+
+/** Source positions are Z-up. The same order feeds both fire targets. */
+function sortIncendiary(glows: Glow[], forward: Vector3): Glow[] {
+  return glows.sort((a, b) => {
+    const discOrder = Number(b.kind === 'ground') - Number(a.kind === 'ground');
+    if (discOrder) return discOrder;
+    const [ax, ay, az] = a.position, [bx, by, bz] = b.position;
+    return (bx - ax) * forward.x + (bz - az) * forward.y - (by - ay) * forward.z;
+  });
 }
 
 /** World offset of a Source point from the effect's centre, Three axes. */
@@ -467,6 +478,7 @@ function glowMaterial(uniforms: Record<string, IUniform>, defines: Record<string
     uniforms, defines, vertexShader: GLOW_VERTEX, fragmentShader: GLOW_FRAGMENT,
     // Premultiplied colour lets an emissive sprite add light or cover the scene with its authored alpha.
     transparent: true, depthWrite: false, side: DoubleSide,
+    forceSinglePass: 'INCENDIARY_FIRE' in defines,
     blending: CustomBlending, blendSrc: OneFactor, blendDst: OneMinusSrcAlphaFactor,
   });
 }
@@ -558,6 +570,8 @@ export class UtilityEffects {
   private readonly axis = new Vector3();
   /** Where the puffs were last ordered from. */
   private readonly eye = new Vector3();
+  private readonly fireForward = new Vector3();
+  private readonly nextFireForward = new Vector3();
 
   constructor(
     private readonly grenade: GrenadeFactory,
@@ -744,7 +758,7 @@ export class UtilityEffects {
         }
         const reach = relative(glow.position, centre, at!, index * 3);
         shape!.set([glow.width, glow.height, GLOW_KIND[glow.kind], glow.intensity], index * 4);
-        motion!.set([glow.seed, glow.time, glow.cover], index * 3);
+        motion!.set([glow.seed, glow.trailLift ?? glow.time, glow.cover], index * 3);
         color!.set(glow.color, index * 3);
         return reach + glow.width + glow.height + SPRITE_PULL;
       });
@@ -765,7 +779,13 @@ export class UtilityEffects {
       : showFlare ? this.nativeHeMaterial : this.glowMaterial;
     visual.shown = { puffs, centre: projectile.position };
     visual.puffs.set(farToNear(puffs, this.eye), projectile.position);
-    visual.glows.set(glows, projectile.position);
+    if (nativeFire && projectile.kind === 'incendiary') {
+      visual.incendiary = sortIncendiary([...glows], this.fireForward);
+      visual.glows.set(visual.incendiary, projectile.position);
+    } else {
+      delete visual.incendiary;
+      visual.glows.set(glows, projectile.position);
+    }
     const bloomMaterial = showFlare ? this.heBloomMaterial : nativeFire
       ? (projectile.kind === 'incendiary' ? this.incendiaryBloomMaterial : this.fireBloomMaterial)
       : null;
@@ -781,14 +801,18 @@ export class UtilityEffects {
     }
   }
 
-  /**
-   * Blended puffs draw far to near from the camera about to render. Glows add
-   * light and need no order. Only a moved camera rewrites the puffs.
-   */
+  /** Reorder blended particles when their camera changes during a pause. */
   prepare(camera: Camera, overview = false): void {
     for (const { object, scale } of this.flying.values()) {
       const size = overview ? Math.max(1, Math.min(5, object.position.distanceTo(camera.position) / 250)) : 1;
       object.scale.copy(scale).multiplyScalar(size);
+    }
+    camera.getWorldDirection(this.nextFireForward);
+    if (!this.fireForward.equals(this.nextFireForward)) {
+      this.fireForward.copy(this.nextFireForward);
+      for (const { incendiary, glows, shown } of this.effects.values()) {
+        if (incendiary) glows.set(sortIncendiary(incendiary, this.fireForward), shown.centre);
+      }
     }
     if (this.eye.equals(camera.position)) return;
     this.eye.copy(camera.position);

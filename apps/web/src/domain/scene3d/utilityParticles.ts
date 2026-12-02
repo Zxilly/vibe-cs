@@ -3,12 +3,14 @@ import type { ReplayProjectileRecord } from '../../shared/desktop/dto';
 import type { Point3 } from './sceneMath';
 
 /** A flame tongue standing on its base, a camera-facing burst, or light lying on the floor. */
-export type GlowKind = 'proceduralOutline' | 'outline' | 'center' | 'tongue' | 'incendiaryFlame' | 'incendiaryGas' | 'sprite' | 'ground' | 'heFlare';
+export type GlowKind = 'proceduralOutline' | 'outline' | 'center' | 'tongue' | 'incendiaryFill' | 'incendiaryFlame' | 'incendiaryGas' | 'sprite' | 'ground' | 'heFlare';
 
 type FireFrame = UtilitySpriteAtlas['sequences'][number]['frames'][number];
 
 export interface Glow {
   readonly fireFrame?: FireFrame;
+  /** Vertical component of the unit trail axis for native incendiary ribbons. */
+  readonly trailLift?: number;
   /** The base of a tongue, the centre of anything else. */
   readonly position: Point3;
   readonly width: number;

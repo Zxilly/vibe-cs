@@ -39,6 +39,15 @@ vec3 outlineGradient(float x) {
   return sRGBTransferEOTF(vec4(color / 255., 1.)).rgb;
 }
 
+#ifdef INCENDIARY_FIRE
+vec3 incendiaryChroma(vec3 colour, vec3 tint, float amount) {
+  const vec3 luma = vec3(0.2125, 0.7154, 0.0721);
+  float level = dot(colour, luma);
+  vec3 warm = tint * level / dot(tint, luma);
+  return mix(colour, warm, amount);
+}
+#endif
+
 void shadeGroundFire(float kind, vec3 particleTint, out vec3 colour, out float strength) {
   const vec3 luma = vec3(0.2125, 0.7154, 0.0721);
   if (kind < -1.5) {
@@ -50,6 +59,9 @@ void shadeGroundFire(float kind, vec3 particleTint, out vec3 colour, out float s
     float ramp = dot(sRGBTransferOETF(vec4(texel.rgb * texel.a, 1.)).rgb, luma);
     #ifdef INCENDIARY_FIRE
     vec3 mapped = outlineGradient(ramp);
+    // Only the low-density edge of the exposed trail keeps the cyan lookup.
+    float rim = smoothstep(0.4, 0.65, abs(vCorner.x)) * (1. - smoothstep(0.36, 0.54, texel.a));
+    mapped = incendiaryChroma(mapped, vec3(1., 0.58, 0.24), 1. - rim);
     #ifdef EFFECTS_BLOOM
     colour = mix(mapped, vec3(dot(mapped, luma)), 0.15);
     #else
@@ -70,14 +82,13 @@ void shadeGroundFire(float kind, vec3 particleTint, out vec3 colour, out float s
     #ifdef INCENDIARY_FIRE
     if (kind > 0.) {
       vec4 gas = texture2D(fireAtlas, vFireUv);
-      vec3 tint = sRGBTransferEOTF(vec4(1., 238./255., 199./255., 1.)).rgb;
-      vec3 hot = gas.rgb * tint * particleTint;
+      vec3 hot = gas.rgb * particleTint;
       #ifdef EFFECTS_BLOOM
       colour = 4. * mix(hot, vec3(dot(hot, luma)), 0.15);
       #else
-      colour = 9. * mix(hot, vec3(dot(hot, luma)), 0.15);
+      colour = 3. * mix(hot, vec3(dot(hot, luma)), 0.15);
       #endif
-      strength = gas.a * spriteDepthFade(20.);
+      strength = (gas.a > vMotion.y ? gas.a : 0.) * spriteDepthFade(20.);
       return;
     }
     if (kind == -0.5) {
@@ -86,11 +97,11 @@ void shadeGroundFire(float kind, vec3 particleTint, out vec3 colour, out float s
       float ramp = dot(sRGBTransferOETF(vec4(texel * alpha, 1.)).rgb, luma);
       vec3 hot = texel * particleTint * mix(vec3(1.), fireGradient(ramp, true), 0.5);
       #ifdef EFFECTS_BLOOM
-      colour = 4. * mix(hot, vec3(dot(hot, luma)), 0.2);
+      colour = 2. * mix(hot, vec3(dot(hot, luma)), 0.2);
       #else
-      colour = 6. * mix(hot, vec3(dot(hot, luma)), 0.3);
+      colour = 3. * mix(hot, vec3(dot(hot, luma)), 0.3);
       #endif
-      strength = alpha * mix(1., alpha, 0.5) * spriteDepthFade(30.);
+      strength = alpha * spriteDepthFade(30.);
       return;
     }
     #endif
@@ -108,18 +119,27 @@ void shadeGroundFire(float kind, vec3 particleTint, out vec3 colour, out float s
     }
     #endif
     vec3 fire = particleTint * texel.rgb * mix(vec3(1.0), tint, 0.5);
+    #ifdef INCENDIARY_FIRE
+    float emission = 3.0;
+    #else
     float emission = center ? 8.0 : 4.0;
+    #endif
     float desaturation = 0.1;
     #ifdef EFFECTS_BLOOM
       #ifdef INCENDIARY_FIRE
-      emission = center ? 6.0 : 4.0;
+      emission = 3.0;
       desaturation = center ? 0.15 : 0.1;
       #else
       emission = center ? 10.0 : 4.0;
       #endif
     #endif
     colour = emission * mix(fire, vec3(dot(fire, luma)), desaturation);
+    #ifdef INCENDIARY_FIRE
+    colour = incendiaryChroma(colour, vec3(1., 0.58, 0.28), 1.);
+    strength = clamp(dot(texel.rgb, vec3(0.299, 0.587, 0.114)), 0., 1.) * spriteDepthFade(10.);
+    #else
     strength = texel.a * mix(1.0, texel.a, 0.5) * spriteDepthFade(10.0);
+    #endif
   }
 }
 `;

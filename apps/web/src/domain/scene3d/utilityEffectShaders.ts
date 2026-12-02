@@ -129,13 +129,29 @@ varying float vSpriteDepth;
 #endif
 /* Half-width, height, kind (negative fire layers, 0 tongue, 1 sprite, 2 floor, 3 flare), intensity. */
 attribute vec4 glowShape;
-/* seed, time (seconds), cover: 0 adds light only, 1 also hides what is behind */
+/* seed, time or native trail axis Y, cover (0 additive, 1 over) */
 attribute vec3 glowMotion;
 attribute vec3 glowColor;
 varying vec2 vCorner;
 varying vec4 vShape;
 varying vec3 vMotion;
 varying vec3 vColor;
+#ifdef INCENDIARY_FIRE
+float alphaReferenceCurve(float age, vec2 start, vec2 end, vec2 slopes) {
+  float duration = end.x - start.x;
+  float t = clamp((age - start.x) / duration, 0., 1.);
+  return mix(start.y, end.y, t * t * (3. - 2. * t)) + duration * t * (1. - t) * mix(slopes.x, -slopes.y, t);
+}
+float gasAlphaReference(float age) {
+  // ExtraData2 is the collection-age curve in incendiary_child_flame03a.
+  vec2 middle = vec2(7.399256, 0.356872);
+  if (age < 7.) return 0.001;
+  float extra = age < middle.x
+    ? alphaReferenceCurve(age, vec2(7., 0.999), middle, vec2(-1.60831, -1.009))
+    : alphaReferenceCurve(age, middle, vec2(8., -0.01), vec2(-1.009, -0.610697));
+  return 1. - extra;
+}
+#endif
 void main() {
   #ifdef EFFECTS_BLOOM
   // Only authored sprites have a second draw in the effects bloom target.
@@ -165,17 +181,34 @@ void main() {
     #endif
     vec3 toCamera = normalize(cameraPosition - centre);
     if (glowShape.z < -1.5) {
-      // Follow the exposed arc on the floor, with a short lift towards the tip.
-      vec3 trail = normalize(vec3(-cos(glowMotion.x), 0.68, sin(glowMotion.x)));
-      vec3 across = cross(trail, toCamera);
-      across = length(across) > 0.001 ? normalize(across) : cameraRight();
-      offset = across * corner.x * glowShape.x + trail * (corner.y * 0.5 + 0.5) * glowShape.y;
+      #ifdef INCENDIARY_FIRE
+      if (glowShape.z == -2.) {
+        float lift = glowMotion.y;
+        float horizontal = sqrt(max(0., 1. - lift * lift));
+        vec3 axis = vec3(cos(glowMotion.x) * horizontal, -lift, -sin(glowMotion.x) * horizontal);
+        vec3 across = cross(axis, toCamera);
+        across = length(across) > 0.001 ? normalize(across) : cameraRight();
+        float along = corner.y * 0.5 + 0.5;
+        offset = across * corner.x * glowShape.x * mix(0.25, 1., along) + axis * (0.8 - along) * glowShape.y;
+      } else
+      #endif
+      {
+        // Follow the exposed arc on the floor, with a short lift towards the tip.
+        vec3 trail = normalize(vec3(-cos(glowMotion.x), 0.68, sin(glowMotion.x)));
+        vec3 across = cross(trail, toCamera);
+        across = length(across) > 0.001 ? normalize(across) : cameraRight();
+        offset = across * corner.x * glowShape.x + trail * (corner.y * 0.5 + 0.5) * glowShape.y;
+      }
     } else {
       #ifdef FIRE_ATLAS
       // Source RenderSprites places the cropped frame around the particle's centre.
       // Roll in the view plane before clipping the lower half against scene depth.
       float roll = glowMotion.x;
       vec2 card = mat2(cos(roll), sin(roll), -sin(roll), cos(roll)) * corner;
+      #ifdef INCENDIARY_FIRE
+      if (glowShape.z == -0.75) offset = vec3(card.x, 0., -card.y) * glowShape.x;
+      else
+      #endif
       offset = (cameraRight() * card.x + cameraUp() * card.y) * glowShape.x;
       #else
       float steep = smoothstep(0.55, 0.95, abs(toCamera.y));
@@ -211,7 +244,11 @@ void main() {
     if (glowShape.z > 0.) bounds = mix(bounds, vec2(95., 2.), clamp(glowMotion.y - 0.5, 0., 1.));
     #endif
     float ratio = glowShape.x / distanceToEye;
+    #ifdef INCENDIARY_FIRE
+    float fade = ratio <= bounds.x ? 1. : ratio > bounds.y ? 0. : (bounds.y - ratio) / (bounds.y - bounds.x);
+    #else
     float fade = ratio <= bounds.x ? 1. : ratio >= bounds.y ? 0. : (bounds.y - ratio) / (bounds.y - bounds.x);
+    #endif
     vColor *= fade;
     vShape.w *= fade;
     if (vShape.w < 1.0 / 255.0) {
@@ -220,7 +257,22 @@ void main() {
     }
   }
   #endif
+  #ifdef INCENDIARY_FIRE
+  if (glowShape.z > 0. && glowShape.z < 0.5) vMotion.y = gasAlphaReference(glowMotion.y);
+  #endif
   #ifdef EFFECTS_BLOOM
+  #ifdef INCENDIARY_FIRE
+  // Distant ground ribbons and fill already feed scene bloom. Fade their
+  // duplicate contribution as the footprint gets small in the quarter target.
+  if (glowShape.z < -0.5) {
+    float angularRadius = glowShape.x / max(length(cameraPosition - centre), 0.0001);
+    vShape.w *= smoothstep(0.065, 0.11, angularRadius);
+    if (vShape.w <= 0.) {
+      gl_Position = vec4(2., 2., 2., 1.);
+      return;
+    }
+  }
+  #endif
   vBloomPosition = centre + offset;
   #endif
   vec4 view = viewMatrix * vec4(centre + offset, 1.0);
@@ -250,6 +302,8 @@ float spriteDepthFade(float width) {
 #ifdef HE_FLARE
 uniform sampler2D heFlare;
 #endif
+varying vec2 vCorner;
+varying vec3 vMotion;
 #ifdef FIRE_ATLAS
 ${GROUND_FIRE_SHADER}
 #endif
@@ -257,9 +311,7 @@ ${GROUND_FIRE_SHADER}
 ${FIRE_BLOOM_SMOKE}
 #endif
 uniform sampler2D noiseMap;
-varying vec2 vCorner;
 varying vec4 vShape;
-varying vec3 vMotion;
 varying vec3 vColor;
 #ifdef HE_FLARE
 vec4 sampleHeFlare() {
@@ -289,12 +341,16 @@ void main() {
   shadeGroundFire(kind, vColor, colour, strength);
   #endif
   float alpha = strength * vShape.w;
+  #ifdef INCENDIARY_FIRE
+  alpha = clamp(alpha, 0., 1.);
+  #endif
   if (alpha <= 0.) discard;
   alpha *= fireBloomTransmission();
   #ifdef HE_FLARE
   float cover = vMotion.z;
   #elif defined(INCENDIARY_FIRE)
-  float cover = kind > 0. ? 1. : (kind < -1.5 || kind == -0.5) ? 0.5 : 0.;
+  // The trail's bloom renderer is HALF_BLEND_ADD. Its direct renderer is ALPHA.
+  float cover = kind < -1.5 ? 0.5 : vMotion.z;
   #else
   float cover = 0.;
   #endif
@@ -365,7 +421,12 @@ void main() {
   // Premultiplied: light added, plus a share of cover so the colour holds over bright floors.
   gl_FragColor = vec4(colour, 1.0);
   #include <colorspace_fragment>
+  #ifdef INCENDIARY_FIRE
+  float alpha = clamp(strength * vShape.w, 0., 1.);
+  gl_FragColor = vec4(gl_FragColor.rgb * alpha, alpha * vMotion.z);
+  #else
   gl_FragColor = vec4(gl_FragColor.rgb * strength * vShape.w, clamp(strength * vShape.w * vMotion.z, 0.0, 1.0));
+  #endif
   #endif
 }
 `;

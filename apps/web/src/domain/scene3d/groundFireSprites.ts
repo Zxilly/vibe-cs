@@ -5,7 +5,7 @@ import type { ReplayProjectileRecord } from '../../shared/desktop/dto';
 import { fireCurve, fireFrameAt, type FireCurveKey, type FireSequence } from './fireSheetAnimation';
 import { GroundFireLayout } from './groundFireLayout';
 import { groundFireOutline } from './groundFireOutline';
-import { incendiaryFlames } from './incendiaryFlames';
+import { incendiaryCenterGlows, incendiaryFillGlow, incendiaryFlames, incendiaryTrails } from './incendiaryFlames';
 import type { Point3 } from './sceneMath';
 import { ageOf, clamp01, easeOut, flameSeed, generator, type Glow, GOLDEN_ANGLE, seedOf, smoothstep, TAU } from './utilityParticles';
 
@@ -16,7 +16,8 @@ export interface FireSheets {
   readonly main: readonly FireSequence[];
   readonly molotovCenter: readonly FireSequence[];
   readonly molotov: readonly FireSequence[];
-  readonly incendiary: readonly FireSequence[];
+  readonly incendiaryOutline: readonly FireSequence[];
+  readonly incendiaryCenter: readonly FireSequence[];
   readonly incendiaryFire: readonly FireSequence[];
   readonly incendiaryGas: readonly FireSequence[];
 }
@@ -27,7 +28,8 @@ export function groundFireSheets(atlas: UtilitySpriteAtlas | null, supportsHdr: 
     layout: new GroundFireLayout(atlas.fireEdge, atlas.fireFiller),
     main: sequences, molotovCenter: atlas.molotovCenter.sequences.filter(({ id }) => id <= 3),
     molotov: atlas.molotovOutline.sequences.filter(({ id }) => id <= 3),
-    incendiary: supportsHdr ? atlas.incendiaryOutline.sequences.filter(({ id }) => id <= 3) : [],
+    incendiaryOutline: supportsHdr ? atlas.incendiaryOutline.sequences.filter(({ id }) => id <= 3) : [],
+    incendiaryCenter: supportsHdr ? atlas.incendiaryOutline.sequences.filter(({ id }) => id <= 5) : [],
     incendiaryFire: supportsHdr ? atlas.incendiaryOutline.sequences : [],
     incendiaryGas: atlas.incendiaryGas.sequences,
   } : undefined;
@@ -200,17 +202,25 @@ export function fireGlows(record: ReplayProjectileRecord, tick: number, tickRate
   const { age, life } = ageOf(record, tick, tickRate);
   const kindle = 0.35 + 0.65 * easeOut(age / 0.4);
   const spriteRadius = sheets === undefined ? 0 : kindle * fireCurve(FIRE_RADIUS_END, age);
-  const center = record.kind === 'molotov' ? sheets?.molotovCenter : record.kind === 'incendiary' ? sheets?.incendiary : undefined;
+  const molotovCenter = record.kind === 'molotov' ? sheets?.molotovCenter : undefined;
   const glows: Glow[] = [];
-  const layout = center !== undefined && record.flames.length > 0 ? sheets?.layout.at(flames) : undefined;
+  const layout = (record.kind === 'incendiary' || record.kind === 'molotov') && record.flames.length > 0
+    ? sheets?.layout.at(flames) : undefined;
   if (sheets) {
     const anchors = layout?.filler ?? flames.map((position) => ({ position, seed: flameSeed(position), radius: 30 }));
     // Only the Molotov filler spawns main_fancy. The incendiary's warm sheets
     // are siblings under incendiary_fire01 and emit from its origin.
     if (record.kind === 'incendiary') incendiaryFlames(glows, record, age, life, sheets);
     for (const { position, seed, radius } of anchors) {
-      if (record.kind !== 'incendiary') mainGlows(glows, position, seed, age, spriteRadius, sheets.main);
-      if (center?.length) centerGlows(glows, position, record.position, seed, age, center, radius);
+      if (record.kind === 'incendiary') {
+        if (sheets.incendiaryCenter.length) {
+          incendiaryCenterGlows(glows, position, seed, age, life, radius, sheets.incendiaryCenter);
+          incendiaryFillGlow(glows, position, seed, age, life, radius, sheets.incendiaryOutline);
+        }
+      } else {
+        mainGlows(glows, position, seed, age, spriteRadius, sheets.main);
+        if (molotovCenter?.length) centerGlows(glows, position, record.position, seed, age, molotovCenter, radius);
+      }
     }
   } else {
     for (const flame of flames) proceduralTongues(glows, flame, flameSeed(flame), age, kindle);
@@ -233,7 +243,12 @@ export function fireGlows(record: ReplayProjectileRecord, tick: number, tickRate
   }
   // Draw the alpha-blended fringe over the core and its additive pool of light.
   if (record.kind === 'molotov' || record.kind === 'incendiary') {
-    outlineGlows(glows, layout?.edge ?? groundFireOutline(flames), age, life, sheets?.[record.kind], record.kind === 'molotov');
+    const outline = layout?.edge ?? groundFireOutline(flames);
+    if (record.kind === 'incendiary' && sheets?.incendiaryOutline.length) {
+      incendiaryTrails(glows, outline, age, life, sheets.incendiaryOutline, sheets.layout);
+    } else {
+      outlineGlows(glows, outline, age, life, record.kind === 'molotov' ? sheets?.molotov : undefined, record.kind === 'molotov');
+    }
   }
   return glows;
 }

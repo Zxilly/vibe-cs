@@ -170,11 +170,21 @@ impl SmokeDensity {
         Ok(())
     }
 
-    pub(crate) fn iter_row_major(&self) -> impl ExactSizeIterator<Item = f32> + '_ {
-        grid()
-            .row_to_morton
-            .iter()
-            .map(|&index| self.current[index].density)
+    pub(crate) fn iter_active_row_major(&self) -> impl Iterator<Item = (usize, f32)> + '_ {
+        let grid = grid();
+        // Propagation uses Morton order. Publication only needs cells that
+        // propagation has reached, in the row-major wire order.
+        let mut rows = [0; CELLS / 64];
+        for (word, &bits) in self.active.iter().enumerate() {
+            for index in members(word, bits) {
+                let [x, y, z] = grid.position[index].map(usize::from);
+                mark(&mut rows, x + EDGE * (y + EDGE * z));
+            }
+        }
+        rows.into_iter()
+            .enumerate()
+            .flat_map(|(word, bits)| members(word, bits))
+            .map(move |row| (row, self.current[grid.row_to_morton[row]].density))
     }
 
     fn bootstrap(&mut self, grid: &Grid) {
@@ -372,7 +382,17 @@ mod tests {
                 hash.update(cell.density.to_le_bytes());
             }
             assert_eq!(hex::encode(hash.finalize()), expected);
-            assert_eq!(sim.iter_row_major().len(), CELLS);
+            let positive_in_wire_order = grid()
+                .row_to_morton
+                .iter()
+                .enumerate()
+                .map(|(row, &index)| (row, sim.current[index].density))
+                .filter(|&(_, density)| density > 0.0);
+            assert!(
+                sim.iter_active_row_major()
+                    .filter(|&(_, density)| density > 0.0)
+                    .eq(positive_in_wire_order)
+            );
         }
     }
 }

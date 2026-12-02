@@ -180,7 +180,7 @@ fn encode_density(density: f32) -> u8 {
 
 fn encode_runs(density: &SmokeDensity) -> Vec<ReplaySmokeRun> {
     let mut runs: Vec<ReplaySmokeRun> = Vec::new();
-    for (index, value) in density.iter_row_major().enumerate() {
+    for (index, value) in density.iter_active_row_major() {
         if value <= 0.0 {
             continue;
         }

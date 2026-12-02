@@ -24,7 +24,7 @@ use vibe_cs_domain::{
 };
 use vibe_cs_storage::{DemoContentIdentity, DemoContentRecovery};
 
-use crate::replay_binary::encode_binary_replay;
+use crate::replay_binary::encode_replay_response;
 use crate::{ApiError, ApiJson, ApiQuery, ApiResult, AppState, DemoWatchStatus};
 
 const MAXIMUM_ARCHIVE_IMPORT_FILES: usize = 32;
@@ -1376,7 +1376,7 @@ async fn get_replay_binary(
 ) -> ApiResult<Response<Body>> {
     let demo = get_demo_record(&state, &id).await?;
     let payload = state.analysis.replay(demo).await?;
-    let bytes = encode_binary_replay(&payload)?;
+    let bytes = encode_replay_response(payload).await?;
     Response::builder()
         .header(header::CONTENT_TYPE, "application/vnd.vibe-cs.replay")
         .header(header::CONTENT_LENGTH, bytes.len())

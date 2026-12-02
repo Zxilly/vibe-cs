@@ -532,7 +532,7 @@ async fn get_analysis_run_replay(
 ) -> ApiResult<Response> {
     let run_id = parse_id(&id, "analysis run id")?;
     let payload = state.analysis.replay_from_run(run_id).await?;
-    let body = crate::replay_binary::encode_binary_replay(&payload)?;
+    let body = crate::replay_binary::encode_replay_response(payload).await?;
     let mut response = Response::new(Body::from(body));
     response.headers_mut().insert(
         header::CONTENT_TYPE,

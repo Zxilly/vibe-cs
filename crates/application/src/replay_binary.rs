@@ -217,7 +217,16 @@ fn input_mask(input: Option<ReplayInputState>) -> u16 {
     })
 }
 
-pub(crate) fn encode_binary_replay(payload: &ReplayPayload) -> ApiResult<Vec<u8>> {
+pub(crate) async fn encode_replay_response(payload: ReplayPayload) -> ApiResult<Vec<u8>> {
+    tokio::task::spawn_blocking(move || encode_binary_replay(&payload))
+        .await
+        .map_err(|error| {
+            tracing::error!(%error, "replay encoder task failed");
+            invalid("replay encoder task failed")
+        })?
+}
+
+fn encode_binary_replay(payload: &ReplayPayload) -> ApiResult<Vec<u8>> {
     if (payload.frames.is_empty()
         && (!payload.he_detonations.is_empty() || !payload.bullet_traces.is_empty()))
         || payload.frames.len() > REPLAY_MAX_FRAMES
@@ -498,7 +507,7 @@ pub(crate) fn encode_binary_replay(payload: &ReplayPayload) -> ApiResult<Vec<u8>
             .to_le_bytes(),
     );
     header.extend_from_slice(&crc32fast::hash(&writer.bytes).to_le_bytes());
-    let mut compressor = ZlibEncoder::new(header, Compression::best());
+    let mut compressor = ZlibEncoder::new(header, Compression::new(2));
     compressor
         .write_all(&writer.bytes)
         .map_err(|_| invalid("replay compression failed"))?;

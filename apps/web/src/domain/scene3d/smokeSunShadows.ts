@@ -20,23 +20,37 @@ interface ShadowTile {
 const clampCell = (coordinate: number) => Math.max(0, Math.min(SMOKE_EDGE - 1, Math.floor(coordinate)));
 const toByte = (value: number) => Math.round(Math.min(1, Math.max(0, value)) * 255);
 
-function projectVoxels(
-  id: string, runs: SmokeVoxelRuns, grid: Readonly<Uint8Array>, basis: readonly [Vector3, Vector3, Vector3], pixels: Uint8Array, layer: number,
-): ShadowTile {
-  const [u, v, sun] = basis;
+function fitShadowBounds(runs: SmokeVoxelRuns, basis: readonly [Vector3, Vector3, Vector3]) {
   const minimum: [number, number, number] = [Infinity, Infinity, Infinity];
   const maximum = [-Infinity, -Infinity, -Infinity];
   const midpoint = (SMOKE_EDGE - 1) / 2;
+  let minX = SMOKE_EDGE, minY = SMOKE_EDGE, minZ = SMOKE_EDGE;
+  let maxX = 0, maxY = 0, maxZ = 0;
   for (const [start, count] of runs) {
-    for (let cell = start; cell < start + count; cell += 1) {
-      const x = cell % SMOKE_EDGE - midpoint;
-      const y = Math.floor(cell / SMOKE_EDGE) % SMOKE_EDGE - midpoint;
-      const z = Math.floor(cell / (SMOKE_EDGE ** 2)) - midpoint;
-      basis.forEach((axis, i) => {
-        const centre = x * axis.x + y * axis.y + z * axis.z;
-        minimum[i] = Math.min(minimum[i]!, centre);
-        maximum[i] = Math.max(maximum[i]!, centre);
-      });
+    const end = start + count;
+    // The projected extrema of a contiguous row lie at its endpoints.
+    for (let from = start; from < end;) {
+      const row = Math.floor(from / SMOKE_EDGE);
+      const afterRow = (row + 1) * SMOKE_EDGE;
+      const to = Math.min(end, afterRow);
+      const firstX = from % SMOKE_EDGE;
+      const lastX = (to - 1) % SMOKE_EDGE;
+      const y = row % SMOKE_EDGE;
+      const z = Math.floor(row / SMOKE_EDGE);
+      minX = Math.min(minX, firstX);
+      maxX = Math.max(maxX, lastX + 1);
+      minY = Math.min(minY, y);
+      maxY = Math.max(maxY, y + 1);
+      minZ = Math.min(minZ, z);
+      maxZ = Math.max(maxZ, z + 1);
+      for (let i = 0; i < basis.length; i += 1) {
+        const axis = basis[i]!;
+        const first = (firstX - midpoint) * axis.x + (y - midpoint) * axis.y + (z - midpoint) * axis.z;
+        const last = (lastX - midpoint) * axis.x + (y - midpoint) * axis.y + (z - midpoint) * axis.z;
+        minimum[i] = Math.min(minimum[i]!, first, last);
+        maximum[i] = Math.max(maximum[i]!, first, last);
+      }
+      from = to;
     }
   }
   basis.forEach(({ x, y, z }, i) => {
@@ -44,6 +58,14 @@ function projectVoxels(
     minimum[i] = minimum[i]! - reach;
     maximum[i] = maximum[i]! + reach;
   });
+  return { minimum, maximum, minX, minY, minZ, maxX, maxY, maxZ };
+}
+
+function projectVoxels(
+  id: string, runs: SmokeVoxelRuns, grid: Readonly<Uint8Array>, basis: readonly [Vector3, Vector3, Vector3], pixels: Uint8Array, layer: number,
+): ShadowTile {
+  const [u, v, sun] = basis;
+  const { minimum, maximum, minX, minY, minZ, maxX, maxY, maxZ } = fitShadowBounds(runs, basis);
   // Keep a transparent border around each tile for bilinear filtering.
   const du = (maximum[0]! - minimum[0]) / (TILE_EDGE - 2);
   const dv = (maximum[1]! - minimum[1]) / (TILE_EDGE - 2);
@@ -71,17 +93,17 @@ function projectVoxels(
       const originX = u.x * s + v.x * t + half;
       const originY = u.y * s + v.y * t + half;
       const originZ = u.z * s + v.z * t + half;
-      if ((stepX === 0 && (originX < 0 || originX >= SMOKE_EDGE))
-        || (stepY === 0 && (originY < 0 || originY >= SMOKE_EDGE))
-        || (stepZ === 0 && (originZ < 0 || originZ >= SMOKE_EDGE))) continue;
+      if ((stepX === 0 && (originX < minX || originX >= maxX))
+        || (stepY === 0 && (originY < minY || originY >= maxY))
+        || (stepZ === 0 && (originZ < minZ || originZ >= maxZ))) continue;
       const entry = Math.max(startDepth,
-        stepX === 0 ? -Infinity : ((stepX > 0 ? 0 : SMOKE_EDGE) - originX) * inverseX,
-        stepY === 0 ? -Infinity : ((stepY > 0 ? 0 : SMOKE_EDGE) - originY) * inverseY,
-        stepZ === 0 ? -Infinity : ((stepZ > 0 ? 0 : SMOKE_EDGE) - originZ) * inverseZ);
+        stepX === 0 ? -Infinity : ((stepX > 0 ? minX : maxX) - originX) * inverseX,
+        stepY === 0 ? -Infinity : ((stepY > 0 ? minY : maxY) - originY) * inverseY,
+        stepZ === 0 ? -Infinity : ((stepZ > 0 ? minZ : maxZ) - originZ) * inverseZ);
       const exit = Math.min(depthEnd,
-        stepX === 0 ? Infinity : ((stepX > 0 ? SMOKE_EDGE : 0) - originX) * inverseX,
-        stepY === 0 ? Infinity : ((stepY > 0 ? SMOKE_EDGE : 0) - originY) * inverseY,
-        stepZ === 0 ? Infinity : ((stepZ > 0 ? SMOKE_EDGE : 0) - originZ) * inverseZ);
+        stepX === 0 ? Infinity : ((stepX > 0 ? maxX : minX) - originX) * inverseX,
+        stepY === 0 ? Infinity : ((stepY > 0 ? maxY : minY) - originY) * inverseY,
+        stepZ === 0 ? Infinity : ((stepZ > 0 ? maxZ : minZ) - originZ) * inverseZ);
       if (exit <= entry) continue;
       // Enter the first cell on the far side of the boundary.
       const ix = clampCell(originX + sun.x * (entry + CELL_BOUNDARY_EPSILON));

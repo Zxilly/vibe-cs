@@ -258,6 +258,26 @@ describe('effect objects', () => {
     effects.dispose();
   });
 
+  it('projects a run that crosses a voxel plane the same as its separate rows', () => {
+    const effects = new UtilityEffects(() => new Object3D());
+    effects.setLighting({ ...lighting, sunDirection: [-1, 1, 2] });
+    const lastInPlane = 16 * 1_024 - 1;
+    const smoke = record({ smoke_voxels: [[lastInPlane, 3]] });
+    effects.update([smoke], at(4), RATE);
+    const { smokeShadowAtlas, smokeShadowRects, smokeShadowDepths } = effects.smokeShadows;
+    const pixels = smokeShadowAtlas.value!.image.data as Uint8Array;
+    const originalPixels = pixels.slice();
+    const originalRects = smokeShadowRects.value.slice();
+    const originalDepths = smokeShadowDepths.value.slice();
+    expect(originalPixels.some((value) => value > 0)).toBe(true);
+
+    effects.update([{ ...smoke, smoke_voxels: [[lastInPlane, 1], [lastInPlane + 1, 2]] }], at(4), RATE);
+    expect(pixels).toEqual(originalPixels);
+    expect(smokeShadowRects.value).toEqual(originalRects);
+    expect(smokeShadowDepths.value).toEqual(originalDepths);
+    effects.dispose();
+  });
+
   it('keeps existing casters when a seventeenth cloud becomes visible', () => {
     const effects = new UtilityEffects(() => new Object3D());
     effects.setLighting(lighting);

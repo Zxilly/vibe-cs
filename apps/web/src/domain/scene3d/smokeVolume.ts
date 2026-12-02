@@ -37,37 +37,41 @@ function cellularNoise(): Uint8Array<ArrayBuffer> {
     z += offset;
     return [fraction((x + y) * z), fraction((x + z) * y), fraction((y + z) * x)];
   });
-  const data = new Uint8Array(NOISE_EDGE ** 3);
-  const centre = (index: number) => (index + 0.5) * NOISE_CELLS / NOISE_EDGE;
-  for (let z = 0; z < NOISE_EDGE; z += 1) {
-    const pz = centre(z);
-    const bz = Math.floor(pz);
-    for (let y = 0; y < NOISE_EDGE; y += 1) {
-      const py = centre(y);
-      const by = Math.floor(py);
-      for (let x = 0; x < NOISE_EDGE; x += 1) {
-        const px = centre(x);
-        const bx = Math.floor(px);
-        let nearest = 1;
-        for (let nz = bz - 1; nz <= bz + 1; nz += 1) {
-          for (let ny = by - 1; ny <= by + 1; ny += 1) {
-            for (let nx = bx - 1; nx <= bx + 1; nx += 1) {
-              const [sx, sy, sz] = sites[wrap(nx) + NOISE_CELLS * (wrap(ny) + NOISE_CELLS * wrap(nz))]!;
-              const dx = nx + sx - px;
-              const dy = ny + sy - py;
-              const dz = nz + sz - pz;
-              nearest = Math.min(nearest, dx * dx + dy * dy + dz * dz);
+  const nearest = new Float64Array(NOISE_EDGE ** 3).fill(1);
+  const samplesPerCell = NOISE_EDGE / NOISE_CELLS;
+  const centres = Float64Array.from({ length: NOISE_EDGE }, (_, i) => (i + 0.5) * NOISE_CELLS / NOISE_EDGE);
+  const first = (cell: number) => Math.max(0, (cell - 1) * samplesPerCell);
+  const end = (cell: number) => Math.min(NOISE_EDGE, (cell + 2) * samplesPerCell);
+  // A site affects the samples whose 3-by-3-by-3 neighbourhood contains it.
+  for (let z = -1; z <= NOISE_CELLS; z += 1) {
+    const firstZ = first(z), endZ = end(z);
+    for (let y = -1; y <= NOISE_CELLS; y += 1) {
+      const firstY = first(y), endY = end(y);
+      for (let x = -1; x <= NOISE_CELLS; x += 1) {
+        const [sx, sy, sz] = sites[wrap(x) + NOISE_CELLS * (wrap(y) + NOISE_CELLS * wrap(z))]!;
+        const siteX = x + sx, siteY = y + sy, siteZ = z + sz;
+        const firstX = first(x), endX = end(x);
+        for (let pz = firstZ; pz < endZ; pz += 1) {
+          const dz = siteZ - centres[pz]!;
+          const dz2 = dz * dz;
+          for (let py = firstY; py < endY; py += 1) {
+            const dy = siteY - centres[py]!;
+            const dy2 = dy * dy;
+            const row = NOISE_EDGE * (py + NOISE_EDGE * pz);
+            for (let px = firstX; px < endX; px += 1) {
+              const dx = siteX - centres[px]!;
+              const at = row + px;
+              nearest[at] = Math.min(nearest[at]!, dx * dx + dy2 + dz2);
             }
           }
         }
-        data[x + NOISE_EDGE * (y + NOISE_EDGE * z)] = Math.round(nearest * 255);
       }
     }
   }
-  return data;
+  return Uint8Array.from(nearest, (value) => Math.round(value * 255));
 }
 
-/** One table per renderer, shared by every cloud it draws. */
+/** One texture per renderer, backed by shared immutable samples. */
 export function createSmokeNoise(): Data3DTexture {
   const noise = new Data3DTexture(noiseTable ??= cellularNoise(), NOISE_EDGE, NOISE_EDGE, NOISE_EDGE);
   noise.format = RedFormat;

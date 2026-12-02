@@ -363,36 +363,56 @@ export function grenadeSpin(record: ReplayProjectileRecord, tick: number, tickRa
  */
 export type GrenadeFactory = (projectile: ReplayProjectileRecord) => Object3D;
 
-/** A tileable 2-octave value noise in R and a finer one in G. */
-function noiseTexture(): DataTexture {
-  const size = 256;
+const EFFECT_NOISE_EDGE = 256;
+let effectNoiseTable: Uint8Array<ArrayBuffer> | undefined;
+
+/** Two bands of tileable value noise in red and green. */
+function effectNoiseData(): Uint8Array<ArrayBuffer> {
+  const size = EFFECT_NOISE_EDGE;
   const lattice = (cells: number, seed: number) => {
     const random = generator(seed);
     const values = Float32Array.from({ length: cells * cells }, () => random());
-    return (u: number, v: number) => {
-      const x = u * cells; const y = v * cells;
-      const x0 = Math.floor(x); const y0 = Math.floor(y);
-      const fx = x - x0; const fy = y - y0;
-      const sx = fx * fx * (3 - 2 * fx); const sy = fy * fy * (3 - 2 * fy);
-      const at = (i: number, j: number) => values[((j % cells + cells) % cells) * cells + ((i % cells + cells) % cells)]!;
-      const top = at(x0, y0) + (at(x0 + 1, y0) - at(x0, y0)) * sx;
-      const bottom = at(x0, y0 + 1) + (at(x0 + 1, y0 + 1) - at(x0, y0 + 1)) * sx;
-      return top + (bottom - top) * sy;
+    const currentCell = new Uint16Array(size), nextCell = new Uint16Array(size);
+    const weight = new Float64Array(size);
+    for (let i = 0; i < size; i += 1) {
+      const offset = i / size * cells;
+      const cell = Math.floor(offset);
+      currentCell[i] = cell;
+      nextCell[i] = (cell + 1) % cells;
+      const fraction = offset - cell;
+      weight[i] = fraction * fraction * (3 - 2 * fraction);
+    }
+    // Resolve horizontal interpolation once per lattice row.
+    const horizontal = new Float64Array(size * cells);
+    for (let y = 0; y < cells; y += 1) {
+      for (let x = 0; x < size; x += 1) {
+        const left = values[y * cells + currentCell[x]!]!;
+        const right = values[y * cells + nextCell[x]!]!;
+        horizontal[y * size + x] = left + (right - left) * weight[x]!;
+      }
+    }
+    return (x: number, y: number) => {
+      const top = horizontal[currentCell[y]! * size + x]!;
+      const bottom = horizontal[nextCell[y]! * size + x]!;
+      return top + (bottom - top) * weight[y]!;
     };
   };
-  const octaves = [lattice(4, 0.11), lattice(8, 0.23), lattice(16, 0.37), lattice(32, 0.41)];
+  const coarse = lattice(4, 0.11), middle = lattice(8, 0.23), fine = lattice(16, 0.37), grain = lattice(32, 0.41);
   const data = new Uint8Array(size * size * 4);
   for (let y = 0; y < size; y += 1) {
     for (let x = 0; x < size; x += 1) {
-      const u = x / size; const v = y / size;
-      const [a, b, c, d] = octaves.map((octave) => octave(u, v)) as [number, number, number, number];
+      const a = coarse(x, y), b = middle(x, y), c = fine(x, y), d = grain(x, y);
       const at = (y * size + x) * 4;
       data[at] = Math.round(255 * (a * 0.6 + b * 0.3 + c * 0.1));
       data[at + 1] = Math.round(255 * (b * 0.5 + c * 0.3 + d * 0.2));
       data[at + 3] = 255;
     }
   }
-  const texture = new DataTexture(data, size, size);
+  return data;
+}
+
+function noiseTexture(): DataTexture {
+  const texture = new DataTexture(effectNoiseTable ??= effectNoiseData(), EFFECT_NOISE_EDGE, EFFECT_NOISE_EDGE);
   texture.wrapS = texture.wrapT = RepeatWrapping;
   texture.minFilter = LinearMipmapLinearFilter;
   texture.generateMipmaps = true;

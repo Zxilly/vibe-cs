@@ -97,6 +97,36 @@ it('preserves packed bounds and updates world transforms after the map root is r
   objects.dispose();
 });
 
+it('keeps separate bounds for packed views and for each renderer of the same map', () => {
+  const source = decodeMapScene(mockMapScene());
+  const data = new Uint16Array([
+    0, 1, 2, 253, 4, 8, 12, 6, 14,
+    258, 1, 2, 4096, 4, 8, 65_535, 6, 7, 60_000, 9, 14,
+  ]);
+  const views = [data.subarray(0, 9), data.subarray(9)];
+  const batches = views.map((positions) => ({
+    ...source.batches[0]!,
+    positions,
+    uvs: new Uint16Array(positions.length / 3 * 2),
+    indices: new Uint16Array(positions.length === 9 ? [0, 1, 2] : [0, 1, 2, 0, 2, 3]),
+    sections: [],
+  }));
+  const map: MapScene = { ...source, batches, sky: null };
+  const first = createMapSceneObjects(map, [new Plane()]);
+  const [near, far] = surfaces(first.root).map(({ geometry }) => geometry.boundingBox!);
+  const expected = views.map((positions) => new Box3().setFromBufferAttribute(new BufferAttribute(positions, 3)));
+  expect([near, far]).toEqual(expected);
+
+  near!.min.x = -100;
+  const second = createMapSceneObjects(map, [new Plane()]);
+  first.dispose();
+  const boxes = surfaces(second.root).map(({ geometry }) => geometry.boundingBox);
+  expect(boxes).toEqual(expected);
+  expect(boxes[0]).not.toBe(near);
+  expect(boxes[1]).not.toBe(far);
+  second.dispose();
+});
+
 it('culls spatial sections and coalesces adjacent visible ranges without changing their indices', () => {
   const scene = decodeMapScene(mockMapScene());
   const starts = [0, 4, 96, 8];

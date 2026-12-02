@@ -41,8 +41,14 @@ export interface MapSceneObjects {
   dispose(): void;
 }
 
+// Share bounds calculations for immutable decoded positions. Each geometry owns its mutable box.
+const boundsByPositions = new WeakMap<Uint16Array, Box3>();
+
 /** Batch positions are packed three per vertex, without morphs or normalization. */
 function batchBounds(positions: Uint16Array): Box3 {
+  const cached = boundsByPositions.get(positions);
+  if (cached !== undefined) return cached.clone();
+
   let minX = Infinity, minY = Infinity, minZ = Infinity;
   let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
   for (let i = 0; i < positions.length; i += 3) {
@@ -54,7 +60,9 @@ function batchBounds(positions: Uint16Array): Box3 {
     maxY = Math.max(maxY, y);
     maxZ = Math.max(maxZ, z);
   }
-  return new Box3(new Vector3(minX, minY, minZ), new Vector3(maxX, maxY, maxZ));
+  const bounds = new Box3(new Vector3(minX, minY, minZ), new Vector3(maxX, maxY, maxZ));
+  boundsByPositions.set(positions, bounds);
+  return bounds.clone();
 }
 
 export function createMapSceneObjects(

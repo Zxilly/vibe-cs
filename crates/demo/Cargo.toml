@@ -9,6 +9,7 @@ license = "MIT AND MPL-2.0"
 ahash.workspace = true
 demoparser = { package = "parser", path = "../../vendor/demoparser/parser" }
 vibe-cs-domain = { path = "../domain" }
+rayon.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 rmp-serde.workspace = true

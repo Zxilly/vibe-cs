@@ -7201,6 +7201,7 @@ dependencies = [
  "ahash",
  "hex",
  "parser",
+ "rayon",
  "rmp-serde",
  "serde",
  "serde_json",

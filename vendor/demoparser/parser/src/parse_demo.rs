@@ -205,6 +205,11 @@ impl<'a> Parser<'a> {
         self.rayon_pool.current_num_threads()
     }
 
+    /// Run work derived from parsed rows on this parser's bounded worker pool.
+    pub fn run_on_pool<T: Send>(&self, work: impl FnOnce() -> T + Send) -> T {
+        self.rayon_pool.install(work)
+    }
+
     pub fn parse_demo(&mut self, demo_bytes: &[u8]) -> Result<DemoOutput, DemoParserError> {
         if demo_bytes.len() < HEADER_ENDS_AT_BYTE {
             return Err(DemoParserError::MalformedMessage);

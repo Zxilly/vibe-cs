@@ -20,7 +20,7 @@ import { mapActorProbeUniforms } from './mapActorProbes';
 import { tonemapCurve } from './mapSceneMath';
 import { GLOW_FRAGMENT, GLOW_VERTEX, PUFF_FRAGMENT, PUFF_VERTEX, SPRITE_PULL } from './utilityEffectShaders';
 import { type Point3, sourcePoint } from './sceneMath';
-import { SMOKE_CELL, SMOKE_EDGE } from './smokeGrid';
+import { SMOKE_CELL, SMOKE_EDGE, SmokeRiseCache } from './smokeGrid';
 import { SmokeSunShadows } from './smokeSunShadows';
 import { SmokeVolume, createSmokeNoise, smokeTint } from './smokeVolume';
 
@@ -538,6 +538,7 @@ export class UtilityEffects {
   private readonly effects = new Map<string, EffectVisual>();
   private readonly flying = new Map<string, FlyingVisual>();
   private readonly volumes = new Map<string, SmokeVolume>();
+  private smokeRise: SmokeRiseCache | undefined;
   private readonly shadows = new SmokeSunShadows();
   get smokeShadows() { return this.shadows.uniforms; }
   private smokeNoise: Data3DTexture | undefined;
@@ -619,7 +620,9 @@ export class UtilityEffects {
         const progress = (age - SMOKE_VOLUME_ONSET_SECONDS) / (SMOKE_GROW_SECONDS - SMOKE_VOLUME_ONSET_SECONDS);
         const weights = growth > 0 && progress < 1 ? smokeRiseWeights[Math.floor(progress * SMOKE_RISE_PHASES)] : undefined;
         const opacity = weights === undefined ? growth : Math.min(1, growth * SMOKE_RISE_OPACITY_GAIN);
-        volume.set(projectile.smoke_voxels, opacity * density, age, projectile.smoke_color, weights);
+        const runs = weights === undefined ? projectile.smoke_voxels
+          : (this.smokeRise ??= new SmokeRiseCache()).runs(projectile.smoke_voxels, weights);
+        volume.set(runs, opacity * density, age, projectile.smoke_color);
       } else {
         liveEffects.add(projectile.id);
         this.updateEffect(projectile, tick, tickRate);
@@ -707,6 +710,7 @@ export class UtilityEffects {
     this.effects.clear();
     for (const volume of this.volumes.values()) volume.dispose();
     this.volumes.clear();
+    this.smokeRise = undefined;
     this.smokeNoise?.dispose();
     this.shadows.dispose();
     this.puffMaterial.dispose(); this.glowMaterial.dispose(); this.noise.dispose();

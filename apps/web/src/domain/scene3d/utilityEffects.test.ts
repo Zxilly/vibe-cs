@@ -1,9 +1,11 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { Frustum, type InstancedBufferGeometry, Matrix4, type Mesh, Object3D, PerspectiveCamera, type ShaderMaterial } from 'three';
 
 import type { MapActorLighting, MapLighting } from '../../data/mapSceneBinary';
 import type { ReplayProjectileRecord } from '../../shared/desktop/dto';
 import { PlayerFigures } from './playerFigures';
+import { SMOKE_EDGE, SmokeRiseCache } from './smokeGrid';
+import { SmokeVolume } from './smokeVolume';
 import {
   effectParts, fireGlows, flamePositions, grenadeSpin, seedOf, smokeEnvelope, smokeLayout, smokePuffs,
   UtilityEffects, utilityLook,
@@ -257,6 +259,49 @@ describe('effect objects', () => {
     expect(smokeShadowDepths.value[1]).toBeLessThan(earlySpan);
     expect(smokeShadowDepths.value[2]).toBe(1);
     effects.dispose();
+  });
+
+  it('reuses the same weighted shape after rewinding past detonation', () => {
+    const effects = new UtilityEffects(() => new Object3D());
+    const centre = 16 + 16 * 32 + 16 * 1_024;
+    const smoke = record({ smoke_voxels: [[centre, 2, 255], [centre + 5 * 1_024, 1, 255]] });
+    const set = vi.spyOn(SmokeVolume.prototype, 'set');
+    try {
+      effects.update([smoke], at(0.625), RATE);
+      const firstRuns = set.mock.lastCall![0];
+      expect(firstRuns).toEqual([[centre, 2, 255]]);
+      const original = set.mock.instances[0];
+
+      effects.update([smoke], at(1), RATE);
+      expect(set.mock.lastCall![0]).toBe(smoke.smoke_voxels);
+      effects.update([], at(-1), RATE);
+      expect(effects.root.children).toHaveLength(0);
+
+      effects.update([smoke], at(0.625), RATE);
+      expect(set.mock.instances.at(-1)).not.toBe(original);
+      expect(set.mock.lastCall![0]).toBe(firstRuns);
+    } finally {
+      set.mockRestore();
+      effects.dispose();
+    }
+  });
+
+  it('bounds the number and total size of retained smoke rise shapes', () => {
+    const weights = Array<number>(SMOKE_EDGE).fill(0.5);
+    const cache = new SmokeRiseCache();
+    const source = [[0, 1, 255]] as const;
+    const small = cache.runs(source, weights);
+    for (let i = 1; i <= 64; i += 1) cache.runs([[i, 1, 255]], weights);
+    expect(cache.runs(source, weights)).not.toBe(small);
+
+    const large = Array.from({ length: SMOKE_EDGE ** 3 / 2 + 1 },
+      (_, index) => [index, 1, index % 2 === 0 ? 255 : 32] as const);
+    const first = cache.runs(large, weights);
+    expect(first).toHaveLength(large.length);
+    cache.runs(large, Array<number>(SMOKE_EDGE).fill(0.25));
+    const regenerated = cache.runs(large, weights);
+    expect(regenerated).not.toBe(first);
+    expect(regenerated).toEqual(first);
   });
 
   it('reuses a sun projection until a smoke shape changes and keeps surviving atlas layers stable', () => {

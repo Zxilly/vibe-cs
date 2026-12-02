@@ -7,7 +7,7 @@ import { MAP_ACTOR_PROBES, type MapActorProbeUniforms } from './mapActorProbes';
 import { TONEMAP } from './mapSceneShaders';
 import {
   SMOKE_BRICK_MASK_WORDS, SMOKE_BRICKS_PER_AXIS, SMOKE_CELL as CELL, SMOKE_EDGE as EDGE,
-  weightSmokePlanes, writeSmokeBrickMask, type SmokeVoxelRuns,
+  writeSmokeBrickMask, type SmokeVoxelRuns,
 } from './smokeGrid';
 import type { Point3 } from './sceneMath';
 
@@ -269,8 +269,6 @@ export class SmokeVolume {
   private readonly material: ShaderMaterial;
   readonly mesh: Mesh<BoxGeometry, ShaderMaterial>;
   private previous: SmokeVoxelRuns | null = null;
-  private weightedSource: SmokeVoxelRuns | null = null;
-  private previousWeights: readonly number[] | undefined;
   private previousColor: Point3 | undefined;
 
   constructor(
@@ -295,15 +293,7 @@ export class SmokeVolume {
   get voxelCells(): Readonly<Uint8Array> { return this.cells; }
   get opacity(): number { return this.uniform.opacity.value; }
 
-  set(source: SmokeVoxelRuns, opacity: number, age: number, color?: Point3, weights?: readonly number[]): void {
-    let runs = source;
-    if (weights !== undefined) {
-      runs = source === this.weightedSource && weights === this.previousWeights
-        ? this.previous!
-        : weightSmokePlanes(source, weights);
-    }
-    this.weightedSource = weights === undefined ? null : source;
-    this.previousWeights = weights;
+  set(runs: SmokeVoxelRuns, opacity: number, age: number, color?: Point3): void {
     this.uniform.opacity.value = opacity;
     this.uniform.smokeAge.value = age;
     if (color !== this.previousColor) {

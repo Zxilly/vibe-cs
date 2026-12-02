@@ -1,13 +1,15 @@
 export const SMOKE_EDGE = 32;
 export const SMOKE_CELL = 20;
 const BRICK_EDGE = 4;
+const MAX_RISE_SHAPES = 64;
+const MAX_RISE_RUNS = SMOKE_EDGE ** 3;
 export const SMOKE_BRICKS_PER_AXIS = SMOKE_EDGE / BRICK_EDGE;
 export const SMOKE_BRICK_MASK_WORDS = SMOKE_BRICKS_PER_AXIS ** 3 / 32;
 
 export type SmokeVoxelRuns = readonly (readonly [start: number, length: number, density: number])[];
 
 /** Apply the same plane densities to the volume and its sunlight projection. */
-export function weightSmokePlanes(runs: SmokeVoxelRuns, weights: readonly number[]): SmokeVoxelRuns {
+function weightSmokePlanes(runs: SmokeVoxelRuns, weights: readonly number[]): SmokeVoxelRuns {
   const planeSize = SMOKE_EDGE * SMOKE_EDGE;
   const weighted: [start: number, length: number, density: number][] = [];
   let changed = false;
@@ -27,6 +29,41 @@ export function weightSmokePlanes(runs: SmokeVoxelRuns, weights: readonly number
     }
   }
   return changed ? weighted : runs;
+}
+
+/** Keeps derived shape identities stable when the renderer revisits a growth phase. */
+export class SmokeRiseCache {
+  private readonly shapes = new WeakMap<SmokeVoxelRuns, Map<readonly number[], SmokeVoxelRuns>>();
+  private readonly entries: { source: WeakRef<SmokeVoxelRuns>; weights: readonly number[]; runCount: number }[] = [];
+  private runCount = 0;
+
+  runs(source: SmokeVoxelRuns, weights: readonly number[]): SmokeVoxelRuns {
+    const cached = this.shapes.get(source)?.get(weights);
+    if (cached !== undefined) return cached;
+
+    const runs = weightSmokePlanes(source, weights);
+    const runCount = runs === source ? 0 : runs.length;
+    while (this.entries.length >= MAX_RISE_SHAPES || this.runCount + runCount > MAX_RISE_RUNS) {
+      const oldest = this.entries.shift()!;
+      const owner = oldest.source.deref();
+      if (owner !== undefined) {
+        const phases = this.shapes.get(owner)!;
+        phases.delete(oldest.weights);
+        if (phases.size === 0) this.shapes.delete(owner);
+      }
+      this.runCount -= oldest.runCount;
+    }
+
+    let phases = this.shapes.get(source);
+    if (phases === undefined) {
+      phases = new Map();
+      this.shapes.set(source, phases);
+    }
+    phases.set(weights, runs);
+    this.entries.push({ source: new WeakRef(source), weights, runCount });
+    this.runCount += runCount;
+    return runs;
+  }
 }
 
 // Each texel contributes to samples up to half a cell beyond its voxel faces.

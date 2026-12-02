@@ -1,5 +1,5 @@
 //! Decode the blocked cells and seeds in CS2 smoke journals. The four-step
-//! reconstruction follows the shape measured by PureSkill's CSDS telemetry:
+//! reconstruction follows the shape measured by the `PureSkill` CSDS telemetry:
 //! <https://docs.pureskill.gg/datascience/adx/cs2/csds/spec/#smoke_voxel---telemetry>
 
 const EDGE: usize = 32;
@@ -40,6 +40,10 @@ fn linear([x, y, z]: [u8; 3]) -> usize {
 }
 
 fn seed_fill(seeds: &[[u8; 3]], tiles: &[Option<u64>; 512]) -> Vec<[u8; 3]> {
+    #[allow(
+        clippy::large_stack_arrays,
+        reason = "fixed 32 KiB grid avoids allocating scratch for every decoded smoke update"
+    )]
     let mut open = [false; EDGE * PLANE];
     let within_tile: [usize; 64] = std::array::from_fn(|bit| linear(position(bit)));
     for (tile, mask) in tiles.iter().enumerate() {
@@ -195,7 +199,10 @@ mod tests {
         );
         tiles[0] = Some(corridor | (1 << 8));
         assert_eq!(seed_fill(&[[0, 0, 0]], &tiles), [[0, 0, 0], [1, 0, 0]]);
-        assert!(seed_fill(&[[2, 0, 0], [8, 0, 0]], &tiles).is_empty());
+        assert_eq!(
+            seed_fill(&[[2, 0, 0], [8, 0, 0]], &tiles),
+            Vec::<[u8; 3]>::new()
+        );
     }
 
     /// Independent source2-demo 0.5.10 capture of the Cologne Mirage final at tick
@@ -289,6 +296,6 @@ mod tests {
         ];
         let frame = latest_smoke_frame(&key, None).unwrap().unwrap();
         assert_eq!(frame.sequence, 0);
-        assert!(frame.occupied.is_empty());
+        assert_eq!(frame.occupied, Vec::<[u8; 3]>::new());
     }
 }

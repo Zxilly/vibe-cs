@@ -33,7 +33,7 @@ export type ReplayProjectile = {
    */
   smoke_voxels?: Array<[number, number]>;
   /**
-   * Native RGB from the active smoke entity's m_vSmokeColor, in byte space.
+   * Native RGB from the active smoke entity's `m_vSmokeColor`, in byte space.
    */
   smoke_color?: [number, number, number];
 };

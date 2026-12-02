@@ -747,7 +747,7 @@ pub struct ReplayProjectile {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub smoke_voxels: Option<Vec<[u16; 2]>>,
-    /// Native RGB from the active smoke entity's m_vSmokeColor, in byte space.
+    /// Native RGB from the active smoke entity's `m_vSmokeColor`, in byte space.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub smoke_color: Option<[u8; 3]>,

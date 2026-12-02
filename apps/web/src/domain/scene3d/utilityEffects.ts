@@ -20,6 +20,7 @@ import { mapActorProbeUniforms } from './mapActorProbes';
 import { tonemapCurve } from './mapSceneMath';
 import { GLOW_FRAGMENT, GLOW_VERTEX, PUFF_FRAGMENT, PUFF_VERTEX, SPRITE_PULL } from './utilityEffectShaders';
 import { type Point3, sourcePoint } from './sceneMath';
+import { SMOKE_CELL, SMOKE_EDGE } from './smokeGrid';
 import { SmokeSunShadows } from './smokeSunShadows';
 import { SmokeVolume, createSmokeNoise, smokeTint } from './smokeVolume';
 
@@ -89,6 +90,19 @@ export interface Puff {
 export const SMOKE_GROW_SECONDS = 1;
 // The recorded occupied grid appears before the visible smoke begins expanding.
 const SMOKE_VOLUME_ONSET_SECONDS = 0.5;
+const SMOKE_RISE_PHASES = 32;
+const SMOKE_RISE_OPACITY_GAIN = 1.8;
+const smokeRiseWeights = Array.from({ length: SMOKE_RISE_PHASES }, (_, phase) => {
+  const progress = phase / SMOKE_RISE_PHASES;
+  // Measure from the detonation so the front keeps rising as new shapes arrive.
+  const front = SMOKE_CELL * (0.5 + 7 * progress ** 1.35);
+  const feather = 0.68 * SMOKE_CELL;
+  const unlock = smoothstep(0.8, 1, progress);
+  return Array.from({ length: SMOKE_EDGE }, (_, layer) => {
+    const height = (layer - (SMOKE_EDGE - 1) / 2) * SMOKE_CELL;
+    return 1 - (1 - unlock) * smoothstep(front - feather, front + feather, height);
+  });
+});
 // The Mirage network journals enter their terminal phase about three seconds before expiry.
 export const SMOKE_FADE_SECONDS = 3;
 const SMOKE_PUFFS = 30;
@@ -602,7 +616,10 @@ export class UtilityEffects {
         volume.mesh.position.fromArray(sourcePoint(projectile.position));
         const { density } = smokeEnvelope(age, life);
         const growth = smoothstep(SMOKE_VOLUME_ONSET_SECONDS, SMOKE_GROW_SECONDS, age);
-        volume.set(projectile.smoke_voxels, growth * density, age, projectile.smoke_color);
+        const progress = (age - SMOKE_VOLUME_ONSET_SECONDS) / (SMOKE_GROW_SECONDS - SMOKE_VOLUME_ONSET_SECONDS);
+        const weights = growth > 0 && progress < 1 ? smokeRiseWeights[Math.floor(progress * SMOKE_RISE_PHASES)] : undefined;
+        const opacity = weights === undefined ? growth : Math.min(1, growth * SMOKE_RISE_OPACITY_GAIN);
+        volume.set(projectile.smoke_voxels, opacity * density, age, projectile.smoke_color, weights);
       } else {
         liveEffects.add(projectile.id);
         this.updateEffect(projectile, tick, tickRate);

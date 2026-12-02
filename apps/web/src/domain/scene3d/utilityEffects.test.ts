@@ -147,7 +147,7 @@ describe('effect objects', () => {
     effects.dispose();
   });
 
-  it('reuses the voxel upload through tint changes, growth, and dissipation', () => {
+  it('reuses the voxel upload through tint changes and dissipation', () => {
     const effects = new UtilityEffects(() => new Object3D());
     const smoke = record({ smoke_voxels: [[16 + 16 * 32 + 16 * 1_024, 2, 255]] });
     const warm: [number, number, number] = [180, 129, 50];
@@ -168,9 +168,6 @@ describe('effect objects', () => {
     expect(voxels!.value.version).toBe(textureVersion);
     expect(opacity!.value).toBe(1);
     effects.update([coolSmoke], at(16.5), RATE);
-    expect(opacity!.value).toBeCloseTo(0.5);
-    expect(voxels!.value.version).toBe(textureVersion);
-    effects.update([coolSmoke], at(0.75), RATE);
     expect(opacity!.value).toBeCloseTo(0.5);
     expect(voxels!.value.version).toBe(textureVersion);
 
@@ -226,24 +223,38 @@ describe('effect objects', () => {
       toeStrength: 0.2, toeNum: 0.02, toeDen: 0.3, white: 4 },
   };
 
-  it('delays voxel smoke and its sunlight projection during the initial expansion', () => {
+  it('expands voxel smoke and its sunlight projection from lower layers first', () => {
     const effects = new UtilityEffects(() => new Object3D());
     effects.setLighting(lighting);
     const centre = 16 + 16 * 32 + 16 * 1_024;
-    const smoke = record({ smoke_voxels: [[centre, 2, 255]] });
-    const { smokeShadowCount, smokeShadowDepths } = effects.smokeShadows;
+    const upper = centre + 5 * 1_024;
+    const smoke = record({ smoke_voxels: [[centre, 2, 255], [upper, 1, 255]] });
+    const { smokeShadowAtlas, smokeShadowCount, smokeShadowDepths } = effects.smokeShadows;
 
     effects.update([smoke], at(0.375), RATE);
-    const [cloud] = effects.root.children;
+    const [cloud] = effects.root.children as Mesh<InstancedBufferGeometry, ShaderMaterial>[];
     expect(cloud!.visible).toBe(false);
     expect(smokeShadowCount.value).toBe(0);
 
-    effects.update([smoke], at(0.75), RATE);
+    effects.update([smoke], at(0.625), RATE);
+    const { voxels } = cloud!.material.uniforms;
+    const cells = voxels!.value.image.data as Uint8Array;
+    expect(cells[centre]).toBe(255);
+    expect(cells[upper]).toBe(0);
     expect(cloud!.visible).toBe(true);
     expect(smokeShadowCount.value).toBe(1);
-    expect(smokeShadowDepths.value[2]).toBeCloseTo(0.25);
+    const earlySpan = smokeShadowDepths.value[1]!;
+    const textureVersion = voxels!.value.version;
+    const shadowVersion = smokeShadowAtlas.value!.version;
+
+    // A fractional tick changes opacity within the same density profile.
+    effects.update([smoke], at(0.625) + 0.2, RATE);
+    expect(voxels!.value.version).toBe(textureVersion);
+    expect(smokeShadowAtlas.value!.version).toBe(shadowVersion);
 
     effects.update([smoke], at(1), RATE);
+    expect(cells[upper]).toBe(255);
+    expect(smokeShadowDepths.value[1]).toBeLessThan(earlySpan);
     expect(smokeShadowDepths.value[2]).toBe(1);
     effects.dispose();
   });

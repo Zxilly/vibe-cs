@@ -114,7 +114,8 @@ export class ScenePostProcess {
   present(renderer: WebGLRenderer, effects: Scene | null, camera: Camera): void {
     const { width, height } = this.sceneColor;
     if (effects !== null) {
-      this.effectColor.setSize(Math.max(1, width >> 1), Math.max(1, height >> 1));
+      // CS2 resolves the authored particle bloom into a quarter-resolution target.
+      this.effectColor.setSize(Math.max(1, width >> 2), Math.max(1, height >> 2));
       renderer.setRenderTarget(this.effectColor);
       renderer.setClearColor(this.black, 0);
       renderer.clear(true, false, false);

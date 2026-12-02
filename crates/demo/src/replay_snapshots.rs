@@ -22,7 +22,7 @@ use crate::{
     demoparser_backend::{parser_decode_error, parser_resource_policy_error},
 };
 
-const PROPERTIES: [&str; 26] = [
+const PROPERTIES: [&str; 27] = [
     "X",
     "Y",
     "Z",
@@ -49,6 +49,7 @@ const PROPERTIES: [&str; 26] = [
     "flash_duration",
     "replay_planting",
     "replay_equipment",
+    "is_in_reload",
 ];
 
 #[derive(Debug)]
@@ -114,7 +115,7 @@ pub(crate) fn read_player_snapshots(
     players: &[u64],
     cancellation: &ParseCancellation,
     maximum_rows: usize,
-) -> DemoResult<Vec<PlayerSnapshot>> {
+) -> DemoResult<(Vec<PlayerSnapshot>, Vec<vibe_cs_domain::ReplayWeaponFire>)> {
     cancellation.check()?;
     let friendly = PROPERTIES.map(str::to_owned).to_vec();
     let properties = rm_user_friendly_names(&friendly)
@@ -133,7 +134,7 @@ pub(crate) fn read_player_snapshots(
             .collect::<DemoResult<_>>()?,
         wanted_other_props: Vec::new(),
         wanted_prop_states: AHashMap::default(),
-        wanted_events: Vec::new(),
+        wanted_events: vec!["weapon_fire".into()],
         parse_ents: true,
         parse_projectiles: false,
         parse_grenades: false,
@@ -268,6 +269,7 @@ pub(crate) fn read_player_snapshots(
                     .and_then(|item| u16::try_from(item).ok()),
                 weapon_paint,
                 motion: ReplayMotion {
+                    reloading: bool_at(column(26), index).ok(),
                     airborne: bool_at(column(21), index).ok(),
                     defusing: bool_at(column(22), index).unwrap_or(false),
                     flash_remaining: float_at(column(23), index)
@@ -288,7 +290,8 @@ pub(crate) fn read_player_snapshots(
             "duplicate selected-tick player snapshot".to_owned(),
         ));
     }
-    Ok(snapshots)
+    let fires = crate::replay_weapon_fire::collect(&output.game_events);
+    Ok((snapshots, fires))
 }
 
 fn equipment_at(column: Option<&PropColumn>, index: usize) -> Option<ReplayInventory> {
@@ -344,7 +347,7 @@ mod equipment_tests {
             std::path::PathBuf::from(std::env::var_os("VIBE_CS_REAL_DEMO_DIR").unwrap());
         let bytes = std::fs::read(directory.join("furia-vs-falcons-m1-mirage.dem")).unwrap();
         let ticks = select_snapshot_ticks(&bytes, &[1733, 7500]).unwrap();
-        let samples =
+        let (samples, _) =
             read_player_snapshots(&bytes, &ticks, &[], &ParseCancellation::default(), 1024)
                 .unwrap();
         let equipment = samples

@@ -14,7 +14,7 @@ use crate::{
     validation::read_validated_demo,
 };
 
-pub const ROUND_REPLAY_SAMPLING_CONTRACT_VERSION: u32 = 6;
+pub const ROUND_REPLAY_SAMPLING_CONTRACT_VERSION: u32 = 7;
 pub const ROUND_REPLAY_SAMPLE_INTERVAL_TICKS: u32 = 8;
 pub const MAXIMUM_ROUND_REPLAY_FRAMES: usize = 2_048;
 
@@ -83,6 +83,7 @@ pub fn extract_round_replay(
     let mut utility_frames = requested_ticks
         .iter()
         .map(|tick| vibe_cs_domain::ReplayFrame {
+            weapon_fires: Vec::new(),
             tick: *tick,
             players: Vec::new(),
             projectiles: evidence.flights.remove(tick).unwrap_or_default(),
@@ -153,14 +154,29 @@ fn parse_selected_ticks(
     requested_ticks: &[u64],
     cancellation: &ParseCancellation,
 ) -> DemoResult<Vec<RoundReplayFrame>> {
-    let snapshots = crate::replay_snapshots::read_player_snapshots(
+    let (snapshots, fires) = crate::replay_snapshots::read_player_snapshots(
         bytes,
         requested_ticks,
         &[],
         cancellation,
         MAXIMUM_ROUND_REPLAY_FRAMES * 64,
     )?;
-    materialize_frames(snapshots, request, requested_ticks)
+    let mut frames = materialize_frames(snapshots, request, requested_ticks)?;
+    let roster = request
+        .roster
+        .iter()
+        .map(|player| player.steam_id.parse::<u64>().expect("validated Steam64"))
+        .collect::<Vec<_>>();
+    crate::replay_weapon_fire::bucket(
+        fires,
+        &[[request.start_tick, request.end_tick]],
+        &roster,
+        requested_ticks,
+        |index, fire| {
+            frames[index].weapon_fires.push(fire);
+        },
+    )?;
+    Ok(frames)
 }
 
 fn materialize_frames(
@@ -215,6 +231,7 @@ fn materialize_frames(
                 round_start_equipment_value: snapshot.round_start_equipment_value,
                 has_helmet: snapshot.has_helmet,
                 active_weapon_name: snapshot.active_weapon_name,
+                reloading: snapshot.motion.reloading,
             });
     }
     requested_ticks
@@ -231,6 +248,7 @@ fn materialize_frames(
                 });
             }
             Ok(RoundReplayFrame {
+                weapon_fires: Vec::new(),
                 tick: *tick,
                 players,
                 projectiles: Vec::new(),
@@ -488,6 +506,28 @@ mod tests {
                 .any(|frame| !frame.projectiles.is_empty())
         );
         assert_eq!(artifact.frames.len(), 636);
+        let fires = artifact
+            .frames
+            .iter()
+            .flat_map(|frame| &frame.weapon_fires)
+            .collect::<Vec<_>>();
+        assert_eq!(fires.len(), 83);
+        assert!(fires.iter().any(|fire| fire.tick == 157_608
+            && fire.player_id == "76561198134401925"
+            && fire.weapon_item == 61));
+        assert!(
+            artifact
+                .frames
+                .iter()
+                .any(|frame| frame.weapon_fires.iter().any(|fire| fire.tick < frame.tick))
+        );
+        assert!(
+            artifact
+                .frames
+                .iter()
+                .flat_map(|frame| &frame.players)
+                .any(|player| player.reloading == Some(true))
+        );
         assert!(
             artifact
                 .frames

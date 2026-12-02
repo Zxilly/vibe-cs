@@ -1,4 +1,4 @@
-/** ARPL v6. Old envelopes are rejected, never upgraded or read compatibly. */
+/** ARPL v7. Old envelopes are rejected, never upgraded or read compatibly. */
 import { t } from '@lingui/core/macro';
 import type { ReplayInventory } from '../shared/desktop/generated/ReplayInventory';
 
@@ -10,6 +10,8 @@ const maximumEffectRecords = 1_000_000;
 const maximumFrames = 100_000;
 const maximumLooks = 16_384;
 const maximumFlames = 64;
+const maximumWeaponFires = 100_000;
+const maximumWeaponFiresPerFrame = 512;
 const sides: readonly (ReplaySide | null)[] = [null, 'T', 'CT'];
 
 /** One palette entry: the per-sample appearance shared by many player records. */
@@ -119,7 +121,7 @@ function readInventory(value: unknown): ReplayInventory | undefined {
 export async function decodeReplayBinary(buffer: ArrayBuffer): Promise<ReplayPayload> {
   if (buffer.byteLength < 16 || buffer.byteLength > MAXIMUM_BINARY_BYTES) invalid();
   const header = new DataView(buffer);
-  if (header.getUint32(0, true) !== 0x4c505241 || header.getUint16(4, true) !== 6 || header.getUint16(6, true) !== 1) throw new Error(t`不支持的二进制回放格式`);
+  if (header.getUint32(0, true) !== 0x4c505241 || header.getUint16(4, true) !== 7 || header.getUint16(6, true) !== 1) throw new Error(t`不支持的二进制回放格式`);
   const reader = new Reader(await inflateVerified(new Uint8Array(buffer, 16), header.getUint32(8, true), header.getUint32(12, true)));
   const cache = cacheMetadata(reader.json());
   const fidelity = fidelityMetadata(reader.json());
@@ -203,10 +205,11 @@ export async function decodeReplayBinary(buffer: ArrayBuffer): Promise<ReplayPay
         players.push(player);
       } else {
         const airborne = flags & 3;
+        const reloading = (flags >> 5) & 3;
         const flash_remaining = reader.f32();
-        if (flags < 16 || flags > 31 || airborne === 3 || !(flash_remaining >= 0 && flash_remaining <= 60)) invalid();
+        if ((flags & 0x90) !== 16 || airborne === 3 || reloading === 3 || !(flash_remaining >= 0 && flash_remaining <= 60)) invalid();
         players.push({ ...player, motion: { airborne: airborne === 0 ? null : airborne === 2, planting: Boolean(flags & 4),
-          defusing: Boolean(flags & 8), flash_remaining } });
+          defusing: Boolean(flags & 8), flash_remaining, ...(reloading === 0 ? {} : { reloading: reloading === 2 }) } });
       }
     }
     const effectCount = reader.u16(); effectRecords += effectCount;
@@ -273,6 +276,19 @@ export async function decodeReplayBinary(buffer: ArrayBuffer): Promise<ReplayPay
     if (hasBomb > 1) invalid();
     const bomb = hasBomb === 1 ? { position: reader.position(bombPosition), state: string(reader.u16()), carrier_id: optionalString(reader.u16()) } : null;
     frames.push({ tick, players, projectiles, bomb });
+  }
+  const fireCount = reader.u32();
+  if (fireCount > maximumWeaponFires || (fireCount !== 0 && frameCount === 0)) invalid();
+  let fireFrameIndex = 0;
+  let previousFireTick = fidelity.start_tick;
+  for (let index = 0; index < fireCount; index += 1) {
+    const tick = reader.u32(); const shooter = identities[reader.u8()]; const weapon_item = reader.u16();
+    if (tick < previousFireTick || tick > fidelity.end_tick || shooter === undefined || weapon_item === 0 || weapon_item === 0xffff) invalid();
+    previousFireTick = tick;
+    while (frames[fireFrameIndex]!.tick < tick) fireFrameIndex += 1;
+    const fires = frames[fireFrameIndex]!.weapon_fires ??= [];
+    if (fires.length === maximumWeaponFiresPerFrame) invalid();
+    fires.push({ tick, player_id: shooter.id, weapon_item });
   }
   if (!reader.done()) invalid();
   return { frames, cache, fidelity };

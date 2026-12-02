@@ -62,7 +62,9 @@ impl<'a> SecondPassParser<'a> {
         // rows back out of `output` and they had to be adjacent ticks. The two
         // rows are now kept per player, so the filter always applies and the
         // history is updated on skipped ticks too.
-        if !self.wanted_ticks.contains(&self.tick) && self.wanted_ticks.len() != 0 || self.wanted_events.len() != 0 {
+        if (!self.wanted_ticks.is_empty() && !self.wanted_ticks.contains(&self.tick))
+            || (self.wanted_ticks.is_empty() && !self.wanted_events.is_empty())
+        {
             if self.prop_controller.event_with_velocity && !self.parse_projectiles {
                 self.update_velocity_history();
             }

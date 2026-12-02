@@ -1,4 +1,4 @@
-//! ARPL v6, the only whole-replay wire: shared identities/strings, a palette of
+//! ARPL v7, the only whole-replay wire: shared identities/strings, a palette of
 //! player looks (side, character, active weapon item and paint) and a bounded
 //! zlib payload. Coordinates use 1/16-unit deltas; angles use 1/128 degree;
 //! the crouch amount uses 1/255 steps. Inferno flames are deltas chained from
@@ -12,8 +12,8 @@ use axum::http::StatusCode;
 use flate2::{Compression, write::ZlibEncoder};
 use vibe_cs_domain::{
     REPLAY_MAX_EFFECT_RECORDS, REPLAY_MAX_FLAMES, REPLAY_MAX_FRAMES, REPLAY_MAX_PLAYER_RECORDS,
-    ReplayInputState, ReplayInventory, ReplayPaint, ReplayPlayer, ReplayProjectilePhase,
-    ReplaySide,
+    REPLAY_MAX_WEAPON_FIRES, REPLAY_MAX_WEAPON_FIRES_PER_FRAME, ReplayInputState, ReplayInventory,
+    ReplayPaint, ReplayPlayer, ReplayProjectilePhase, ReplaySide,
 };
 
 use crate::{ApiError, ApiResult, ReplayPayload};
@@ -233,7 +233,7 @@ pub(crate) fn encode_binary_replay(payload: &ReplayPayload) -> ApiResult<Vec<u8>
     let mut strings = Strings::new();
     let mut looks = Vec::<Look>::new();
     let mut look_indices = HashMap::<Look, u16>::new();
-    let (mut players, mut effects, mut last_tick) = (0, 0, None);
+    let (mut players, mut effects, mut fires, mut last_tick) = (0, 0, 0, None);
     for frame in &payload.frames {
         if last_tick.is_some_and(|tick| frame.tick <= tick)
             || frame.players.len() > 64
@@ -241,10 +241,29 @@ pub(crate) fn encode_binary_replay(payload: &ReplayPayload) -> ApiResult<Vec<u8>
         {
             return Err(invalid("replay frame limits or tick order are invalid"));
         }
+        let mut shot_tick = last_tick.unwrap_or(frame.tick);
+        for shot in &frame.weapon_fires {
+            if last_tick.is_some_and(|tick| shot.tick <= tick)
+                || shot.tick < shot_tick
+                || shot.tick > frame.tick
+                || shot.weapon_item == 0
+                || shot.weapon_item == u16::MAX
+            {
+                return Err(invalid("weapon fire is outside its frame or invalid"));
+            }
+            shot_tick = shot.tick;
+        }
+        if frame.weapon_fires.len() > REPLAY_MAX_WEAPON_FIRES_PER_FRAME {
+            return Err(invalid("too many weapon fires in a replay frame"));
+        }
         last_tick = Some(frame.tick);
+        fires += frame.weapon_fires.len();
         players += frame.players.len();
         effects += frame.projectiles.len();
-        if players > REPLAY_MAX_PLAYER_RECORDS || effects > REPLAY_MAX_EFFECT_RECORDS {
+        if players > REPLAY_MAX_PLAYER_RECORDS
+            || effects > REPLAY_MAX_EFFECT_RECORDS
+            || fires > REPLAY_MAX_WEAPON_FIRES
+        {
             return Err(invalid("replay aggregate record limit exceeded"));
         }
         let mut unique = HashSet::new();
@@ -352,7 +371,8 @@ pub(crate) fn encode_binary_replay(payload: &ReplayPayload) -> ApiResult<Vec<u8>
                 writer.u8(16
                     | airborne
                     | (u8::from(motion.planting) << 2)
-                    | (u8::from(motion.defusing) << 3))?;
+                    | (u8::from(motion.defusing) << 3)
+                    | (motion.reloading.map_or(0, |value| 1 + u8::from(value)) << 5))?;
                 writer.push(&motion.flash_remaining.to_le_bytes())?;
             } else {
                 writer.u8(0)?;
@@ -432,7 +452,16 @@ pub(crate) fn encode_binary_replay(payload: &ReplayPayload) -> ApiResult<Vec<u8>
             writer.u16(strings.optional_index(bomb.carrier_id.as_deref()))?;
         }
     }
-    let mut header = b"ARPL\x06\0\x01\0".to_vec();
+    writer.count(fires)?;
+    for shot in payload.frames.iter().flat_map(|frame| &frame.weapon_fires) {
+        let index = identities
+            .get(shot.player_id.as_str())
+            .ok_or_else(|| invalid("weapon fire refers to an unknown player"))?;
+        writer.tick(shot.tick)?;
+        writer.u8(u8::try_from(*index).map_err(|_| invalid("player index overflow"))?)?;
+        writer.u16(shot.weapon_item)?;
+    }
+    let mut header = b"ARPL\x07\0\x01\0".to_vec();
     header.extend_from_slice(
         &u32::try_from(writer.bytes.len())
             .map_err(|_| invalid("replay payload overflow"))?
@@ -453,7 +482,7 @@ mod tests {
     use super::*;
     use vibe_cs_domain::{
         ReplayArtifact, ReplayBomb, ReplayFidelityMetadata, ReplayFidelityMode, ReplayFrame,
-        ReplayInventoryItem, ReplayMotion, ReplayProjectile,
+        ReplayInventoryItem, ReplayMotion, ReplayProjectile, ReplayWeaponFire,
     };
 
     fn payload(artifact: ReplayArtifact) -> ReplayPayload {
@@ -502,6 +531,7 @@ mod tests {
                 planting: false,
                 defusing: false,
                 flash_remaining: 1.25,
+                reloading: Some(false),
             }),
             inventory: Some(ReplayInventory {
                 weapons: vec![ReplayInventoryItem {
@@ -582,12 +612,14 @@ mod tests {
             tick: 8,
             players: vec![player.clone(), other.clone()],
             projectiles: vec![flight],
+            weapon_fires: Vec::new(),
             bomb: None,
         }];
         player.position = [-999.9375, 65.0, 31.9375];
         player.yaw = -179.0;
         player.pitch = 45.0;
         player.duck = 0.5;
+        player.motion.as_mut().unwrap().reloading = Some(true);
         other.character = None;
         let bomb = ReplayBomb {
             position: [4.0, 5.0, 0.0],
@@ -598,9 +630,27 @@ mod tests {
             tick: 16,
             players: vec![player.clone(), other.clone()],
             projectiles: vec![effect.clone(), inferno.clone()],
+            weapon_fires: vec![
+                ReplayWeaponFire {
+                    player_id: player.id.clone(),
+                    tick: 10,
+                    weapon_item: 7,
+                },
+                ReplayWeaponFire {
+                    player_id: other.id.clone(),
+                    tick: 10,
+                    weapon_item: 61,
+                },
+                ReplayWeaponFire {
+                    player_id: player.id.clone(),
+                    tick: 16,
+                    weapon_item: 7,
+                },
+            ],
             bomb: Some(bomb.clone()),
         });
         player.duck = 1.0;
+        player.motion.as_mut().unwrap().reloading = None;
         other.alive = false;
         other.side = None;
         other.weapon_item = None;
@@ -610,6 +660,7 @@ mod tests {
             tick: 24,
             players: vec![player, other],
             projectiles: vec![effect, inferno],
+            weapon_fires: Vec::new(),
             bomb: Some(bomb),
         });
         payload(ReplayArtifact {
@@ -626,9 +677,23 @@ mod tests {
     }
 
     #[test]
-    fn v6_contains_one_versioned_compressed_envelope() {
+    fn rejects_out_of_bucket_and_unidentified_weapon_fires() {
+        for (tick, player_id) in [
+            (8, "76561198000000001"),
+            (17, "76561198000000001"),
+            (10, "unknown"),
+        ] {
+            let mut source = fixture();
+            source.frames[1].weapon_fires[0].tick = tick;
+            source.frames[1].weapon_fires[0].player_id = player_id.to_owned();
+            assert!(encode_binary_replay(&source).is_err());
+        }
+    }
+
+    #[test]
+    fn v7_contains_one_versioned_compressed_envelope() {
         let bytes = encode_binary_replay(&fixture()).unwrap();
-        assert_eq!(&bytes[..8], b"ARPL\x06\0\x01\0");
+        assert_eq!(&bytes[..8], b"ARPL\x07\0\x01\0");
         let expected = u32::from_le_bytes(bytes[8..12].try_into().unwrap()) as usize;
         let payload = {
             let mut out = Vec::with_capacity(expected + 1);
@@ -709,7 +774,7 @@ mod tests {
 
     #[test]
     #[ignore = "explicit cross-language fixture regeneration"]
-    fn export_v6_browser_fixture() {
+    fn export_v7_browser_fixture() {
         std::fs::write(
             std::env::var("VIBE_ARPL_FIXTURE").unwrap(),
             encode_binary_replay(&fixture()).unwrap(),
@@ -719,7 +784,7 @@ mod tests {
 
     #[test]
     #[ignore = "requires a real dense replay JSON and an output location"]
-    fn export_real_v6_for_browser() {
+    fn export_real_v7_for_browser() {
         let replay: ReplayArtifact = serde_json::from_slice(
             &std::fs::read(std::env::var("VIBE_DENSE_REPLAY_JSON").unwrap()).unwrap(),
         )
@@ -737,7 +802,7 @@ mod tests {
                 })
         );
         let bytes = encode_binary_replay(&payload(replay)).unwrap();
-        eprintln!("real replay: ARPL v6={} bytes", bytes.len());
+        eprintln!("real replay: ARPL v7={} bytes", bytes.len());
         std::fs::write(std::env::var("VIBE_DENSE_REPLAY_BINARY").unwrap(), bytes).unwrap();
     }
 }

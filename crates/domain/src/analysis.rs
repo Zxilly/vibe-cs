@@ -510,8 +510,20 @@ pub struct ReplayFrame {
     pub tick: u64,
     pub players: Vec<ReplayPlayer>,
     pub projectiles: Vec<ReplayProjectile>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub weapon_fires: Vec<ReplayWeaponFire>,
     #[serde(deserialize_with = "deserialize_required_nullable")]
     pub bomb: Option<ReplayBomb>,
+}
+
+/// A recorded weapon discharge at the original Demo tick.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, TS)]
+#[serde(deny_unknown_fields)]
+#[ts(export)]
+pub struct ReplayWeaponFire {
+    pub player_id: String,
+    pub tick: u64,
+    pub weapon_item: u16,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, TS)]
@@ -594,6 +606,10 @@ pub struct ReplayMotion {
     pub planting: bool,
     pub defusing: bool,
     pub flash_remaining: f32,
+    /// The active weapon's observed reload state, when available.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub reloading: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Hash, TS)]
@@ -739,6 +755,8 @@ pub struct ReplayProjectile {
 
 /// `CInferno` networks at most 64 flames.
 pub const REPLAY_MAX_FLAMES: usize = 64;
+pub const REPLAY_MAX_WEAPON_FIRES_PER_FRAME: usize = 512;
+pub const REPLAY_MAX_WEAPON_FIRES: usize = 100_000;
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, TS)]
 #[serde(rename_all = "snake_case")]
@@ -1059,6 +1077,7 @@ mod tests {
                     smoke_voxels: None,
                     smoke_color: None,
                 }],
+                weapon_fires: Vec::new(),
                 bomb: Some(ReplayBomb {
                     position: [7.0, 8.0, 9.0],
                     state: "carried".to_owned(),

@@ -490,7 +490,7 @@ fn normalized_sha256(value: Option<&str>) -> Option<String> {
 }
 
 fn cache_key(content_sha256: &str, analysis_sha256: &str) -> String {
-    hex_digest(format!("replay-cache-v9\0{content_sha256}\0{analysis_sha256}").as_bytes())
+    hex_digest(format!("replay-cache-v10\0{content_sha256}\0{analysis_sha256}").as_bytes())
 }
 
 fn analysis_digest(analysis: &MatchAnalysis) -> Result<String, DomainError> {
@@ -645,6 +645,7 @@ mod tests {
                 inventory: None,
             }],
             projectiles: Vec::new(),
+            weapon_fires: Vec::new(),
             bomb: None,
         }]
     }
@@ -686,6 +687,7 @@ mod tests {
                 tick: u64::try_from(replay_frames.len() + 1).unwrap(),
                 players: vec![player.clone(); count],
                 projectiles: Vec::new(),
+                weapon_fires: Vec::new(),
                 bomb: None,
             });
             remaining -= count;
@@ -737,6 +739,7 @@ mod tests {
                 tick: u64::try_from(replay_frames.len() + 1).unwrap(),
                 players: Vec::new(),
                 projectiles: vec![effect.clone(); count],
+                weapon_fires: Vec::new(),
                 bomb: None,
             });
             remaining -= count;

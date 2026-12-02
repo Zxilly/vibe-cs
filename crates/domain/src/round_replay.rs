@@ -222,6 +222,8 @@ pub struct RoundReplayPlayer {
     pub has_helmet: bool,
     #[serde(deserialize_with = "deserialize_required_nullable")]
     pub active_weapon_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reloading: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -230,6 +232,8 @@ pub struct RoundReplayFrame {
     pub tick: u64,
     pub players: Vec<RoundReplayPlayer>,
     pub projectiles: Vec<crate::ReplayProjectile>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub weapon_fires: Vec<crate::ReplayWeaponFire>,
     #[serde(deserialize_with = "deserialize_required_nullable")]
     pub bomb: Option<crate::ReplayBomb>,
 }

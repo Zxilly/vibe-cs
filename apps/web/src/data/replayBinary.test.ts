@@ -6,7 +6,7 @@ import { describe, expect, it } from 'vitest';
 import { crc32 } from './compressedBinary';
 import { decodeReplayBinary } from './replayBinary';
 
-const fixture = (): ArrayBuffer => Uint8Array.from(readFileSync(new URL('./test/fixtures/replay-v6.bin', import.meta.url))).buffer;
+const fixture = (): ArrayBuffer => Uint8Array.from(readFileSync(new URL('./test/fixtures/replay-v7.bin', import.meta.url))).buffer;
 
 function rewrite(mutate: (payload: Uint8Array) => void): ArrayBuffer {
   const bytes = new Uint8Array(fixture());
@@ -38,7 +38,7 @@ function lookPaletteOffset(payload: Uint8Array): number {
   return offset + 2 + u16At(payload, offset) * 5;
 }
 
-describe('ARPL v6 replay', () => {
+describe('ARPL v7 replay', () => {
   it('shares immutable input combinations without sharing mutable player poses', async () => {
     const replay = await decodeReplayBinary(fixture());
     const first = replay.frames[0]!.players[0]!;
@@ -86,7 +86,7 @@ describe('ARPL v6 replay', () => {
   it('shares the inventory palette and preserves occupied smoke cells across frames', async () => {
     const { frames } = await decodeReplayBinary(fixture());
     const player = frames[0]!.players[0]!;
-    expect(player.motion).toEqual({ airborne: true, planting: false, defusing: false, flash_remaining: 1.25 });
+    expect(player.motion).toEqual({ airborne: true, planting: false, defusing: false, flash_remaining: 1.25, reloading: false });
     expect(player.inventory?.weapons[0]).toMatchObject({ item: 7, active: true, attributes: [[113, 5342]], name: 'Test AK' });
     expect(player.inventory).toBe(frames[1]!.players[0]!.inventory);
     const shape = frames[1]!.projectiles[0]!.smoke_voxels;
@@ -125,10 +125,30 @@ describe('ARPL v6 replay', () => {
     await expect(decodeReplayBinary(count)).rejects.toThrow();
   });
 
+  it('decodes exact off-sample and simultaneous shot ticks plus nullable reload state', async () => {
+    const { frames } = await decodeReplayBinary(fixture());
+    expect(frames[0]?.weapon_fires).toBeUndefined();
+    expect(frames[1]?.weapon_fires).toEqual([
+      { tick: 10, player_id: '76561198000000001', weapon_item: 7 },
+      { tick: 10, player_id: '76561198000000002', weapon_item: 61 },
+      { tick: 16, player_id: '76561198000000001', weapon_item: 7 },
+    ]);
+    expect(frames[0]?.players[0]?.motion?.reloading).toBe(false);
+    expect(frames[1]?.players[0]?.motion?.reloading).toBe(true);
+    expect(frames[2]?.players[0]?.motion?.reloading).toBeUndefined();
+  });
+
+  it('rejects invalid shot order, roster and item references', async () => {
+    const shots = (bytes: Uint8Array) => new DataView(bytes.buffer, bytes.byteOffset + bytes.length - 3 * 7, 3 * 7);
+    await expect(decodeReplayBinary(rewrite((payload) => shots(payload).setUint32(7, 9, true)))).rejects.toThrow();
+    await expect(decodeReplayBinary(rewrite((payload) => shots(payload).setUint8(4, 64)))).rejects.toThrow();
+    await expect(decodeReplayBinary(rewrite((payload) => shots(payload).setUint16(5, 0, true)))).rejects.toThrow();
+  });
+
   it('rejects old versions and every truncated prefix instead of returning a partial replay', async () => {
     const bytes = fixture();
     for (let length = 0; length < bytes.byteLength; length += 1) await expect(decodeReplayBinary(bytes.slice(0, length))).rejects.toThrow();
-    const old = fixture(); new DataView(old).setUint16(4, 5, true);
+    const old = fixture(); new DataView(old).setUint16(4, 6, true);
     await expect(decodeReplayBinary(old)).rejects.toThrow();
     const extra = new Uint8Array(bytes.byteLength + 1); extra.set(new Uint8Array(bytes));
     await expect(decodeReplayBinary(extra.buffer)).rejects.toThrow();
@@ -143,10 +163,13 @@ describe('ARPL v6 replay', () => {
     await expect(decodeReplayBinary(badTable)).rejects.toThrow();
   });
 
-  it.runIf(process.env.VIBE_REPLAY_V6_BIN !== undefined)('decodes the real dense demo and keeps all measured records', async () => {
-    const bytes = Uint8Array.from(readFileSync(process.env.VIBE_REPLAY_V6_BIN!));
+  it.runIf(process.env.VIBE_REPLAY_V7_BIN !== undefined)('decodes the real dense demo and keeps all measured records', async () => {
+    const bytes = Uint8Array.from(readFileSync(process.env.VIBE_REPLAY_V7_BIN!));
     const replay = await decodeReplayBinary(bytes.buffer);
     expect(replay.frames.length).toBeGreaterThan(10_000);
+    expect(replay.frames.some((frame, index) => frame.weapon_fires?.some((fire) =>
+      fire.tick !== frame.tick && fire.tick > (replay.frames[index - 1]?.tick ?? -1)))).toBe(true);
+    expect(replay.frames.some((frame) => frame.players.some((player) => player.motion?.reloading === true))).toBe(true);
     expect(replay.frames.reduce((total, frame) => total + frame.players.length, 0)).toBeGreaterThan(100_000);
     const inputs = replay.frames.flatMap((frame) => frame.players.map((player) => player.input)).filter((input) => input !== null);
     const combinations = new Set(inputs);

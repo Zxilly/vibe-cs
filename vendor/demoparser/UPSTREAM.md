@@ -159,6 +159,8 @@ The following narrow changes are permitted in this snapshot:
     independent of voxel journal availability.
 
 
+Replay extraction can collect entity snapshots at explicitly requested ticks alongside game events. Event-only requests continue to skip entity snapshots.
+
 These parser hardening and resource-control changes are intentionally local and
 covered by focused tests plus the ignored real-demo benchmark report. Future
 functional patches must be isolated, tested, documented here, and represented in

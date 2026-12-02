@@ -3164,6 +3164,7 @@ mod tests {
                     inventory: None,
                 }],
                 projectiles: Vec::new(),
+                weapon_fires: Vec::new(),
                 bomb: None,
             })
             .collect();

@@ -2,10 +2,12 @@
 import type { ReplayBomb } from "./ReplayBomb";
 import type { ReplayPlayer } from "./ReplayPlayer";
 import type { ReplayProjectile } from "./ReplayProjectile";
+import type { ReplayWeaponFire } from "./ReplayWeaponFire";
 
 export type ReplayFrame = {
   tick: number;
   players: Array<ReplayPlayer>;
   projectiles: Array<ReplayProjectile>;
+  weapon_fires?: Array<ReplayWeaponFire>;
   bomb: ReplayBomb | null;
 };

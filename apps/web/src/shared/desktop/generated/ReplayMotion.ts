@@ -5,4 +5,8 @@ export type ReplayMotion = {
   planting: boolean;
   defusing: boolean;
   flash_remaining: number;
+  /**
+   * The active weapon's observed reload state, when available.
+   */
+  reloading?: boolean;
 };

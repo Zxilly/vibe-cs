@@ -123,7 +123,7 @@ fn cache_key(request: &RoundReplayRequest) -> Result<String, DomainError> {
         DomainError::Internal(format!("unable to encode round replay key: {error}"))
     })?;
     let mut digest = Sha256::new();
-    digest.update(b"round-replay-contract-v6\0");
+    digest.update(b"round-replay-contract-v7\0");
     digest.update(bytes);
     Ok(hex::encode(digest.finalize()))
 }
@@ -359,6 +359,7 @@ mod tests {
                 round_start_equipment_value: 200,
                 has_helmet: false,
                 active_weapon_name: None,
+                reloading: None,
             })
             .collect::<Vec<_>>();
         RoundReplayArtifact {
@@ -395,12 +396,14 @@ mod tests {
             frames: vec![
                 RoundReplayFrame {
                     projectiles: Vec::new(),
+                    weapon_fires: Vec::new(),
                     bomb: None,
                     tick: request.start_tick,
                     players: players.clone(),
                 },
                 RoundReplayFrame {
                     projectiles: Vec::new(),
+                    weapon_fires: Vec::new(),
                     bomb: None,
                     tick: request.end_tick,
                     players,

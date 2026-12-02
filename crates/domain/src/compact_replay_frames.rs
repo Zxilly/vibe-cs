@@ -14,9 +14,9 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer, de, ser};
 
 use crate::{
     REPLAY_MAX_EFFECT_RECORDS, REPLAY_MAX_FLAMES, REPLAY_MAX_FRAMES, REPLAY_MAX_PLAYER_RECORDS,
-    ReplayBomb, ReplayFrame, ReplayInputState, ReplayInventory, ReplayMotion, ReplayPaint,
-    ReplayPlayer, ReplayProjectile, ReplayProjectilePhase, ReplaySide,
-    analysis::deserialize_required_nullable,
+    REPLAY_MAX_WEAPON_FIRES, REPLAY_MAX_WEAPON_FIRES_PER_FRAME, ReplayBomb, ReplayFrame,
+    ReplayInputState, ReplayInventory, ReplayMotion, ReplayPaint, ReplayPlayer, ReplayProjectile,
+    ReplayProjectilePhase, ReplaySide, ReplayWeaponFire, analysis::deserialize_required_nullable,
 };
 
 const SMOKE_CELLS: usize = 32 * 32 * 32;
@@ -42,6 +42,12 @@ struct Sample<'a> {
         deserialize_with = "bounded_vec::<_, _, MAX_PROJECTILES_PER_SAMPLE>"
     )]
     projectiles: Vec<Projectile<'a>>,
+    #[serde(
+        default,
+        skip_serializing_if = "weapon_fires_empty",
+        deserialize_with = "read_weapon_fires"
+    )]
+    weapon_fires: Cow<'a, [ReplayWeaponFire]>,
     #[serde(deserialize_with = "deserialize_required_nullable")]
     bomb: Option<Cow<'a, ReplayBomb>>,
 }
@@ -111,6 +117,16 @@ struct Projectile<'a> {
     smoke_voxels: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     smoke_color: Option<[u8; 3]>,
+}
+
+fn weapon_fires_empty(fires: &[ReplayWeaponFire]) -> bool {
+    fires.is_empty()
+}
+
+fn read_weapon_fires<'a, 'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Cow<'a, [ReplayWeaponFire]>, D::Error> {
+    bounded_vec::<_, _, REPLAY_MAX_WEAPON_FIRES_PER_FRAME>(deserializer).map(Cow::Owned)
 }
 
 fn read_index<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<u32>, D::Error> {
@@ -277,6 +293,7 @@ impl<'a> Projectile<'a> {
 struct Budget {
     players: usize,
     effects: usize,
+    weapon_fires: usize,
     bytes: usize,
 }
 
@@ -289,6 +306,24 @@ impl Budget {
         self.effects += effects;
         if self.players > REPLAY_MAX_PLAYER_RECORDS || self.effects > REPLAY_MAX_EFFECT_RECORDS {
             return Err("too many records in a replay artifact");
+        }
+        Ok(())
+    }
+
+    fn fires(&mut self, fires: &[ReplayWeaponFire]) -> Result<(), &'static str> {
+        self.weapon_fires += fires.len();
+        if fires.len() > REPLAY_MAX_WEAPON_FIRES_PER_FRAME
+            || self.weapon_fires > REPLAY_MAX_WEAPON_FIRES
+        {
+            return Err("too many weapon fire records");
+        }
+        if fires.iter().any(|fire| {
+            fire.player_id.is_empty()
+                || fire.player_id.len() > 24
+                || fire.weapon_item == 0
+                || fire.weapon_item == u16::MAX
+        }) {
+            return Err("invalid weapon fire record");
         }
         Ok(())
     }
@@ -407,6 +442,9 @@ pub fn serialize<S: Serializer>(frames: &[ReplayFrame], serializer: S) -> Result
         budget
             .sample(frame.players.len(), frame.projectiles.len())
             .map_err(ser::Error::custom)?;
+        budget
+            .fires(&frame.weapon_fires)
+            .map_err(ser::Error::custom)?;
         let mut players = Vec::with_capacity(frame.players.len());
         for player in &frame.players {
             let inventory = player
@@ -442,6 +480,7 @@ pub fn serialize<S: Serializer>(frames: &[ReplayFrame], serializer: S) -> Result
             tick: frame.tick,
             players,
             projectiles,
+            weapon_fires: Cow::Borrowed(&frame.weapon_fires),
             bomb: frame.bomb.as_ref().map(Cow::Borrowed),
         });
     }
@@ -480,6 +519,9 @@ pub fn deserialize<'de, D: Deserializer<'de>>(
         .map(|sample| {
             budget
                 .sample(sample.players.len(), sample.projectiles.len())
+                .map_err(de::Error::custom)?;
+            budget
+                .fires(&sample.weapon_fires)
                 .map_err(de::Error::custom)?;
             let players = sample
                 .players
@@ -529,6 +571,7 @@ pub fn deserialize<'de, D: Deserializer<'de>>(
                 tick: sample.tick,
                 players,
                 projectiles,
+                weapon_fires: sample.weapon_fires.into_owned(),
                 bomb: sample.bomb.map(Cow::into_owned),
             })
         })

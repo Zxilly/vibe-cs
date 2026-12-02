@@ -110,6 +110,7 @@ impl EntityReplayCapture {
         }
         if !players.is_empty() {
             self.frames.push(ReplayFrame {
+                weapon_fires: Vec::new(),
                 tick: u64::from(tick),
                 players: players.into_values().collect(),
                 projectiles: Vec::new(),
@@ -292,6 +293,10 @@ fn snapshot_player(
         .and_then(ReplayInventoryItem::paint);
     let flags = field(&pawn_fields, &["m_fFlags"], &[".m_fFlags"]).and_then(unsigned);
     let motion = ReplayMotion {
+        reloading: weapon_fields
+            .as_deref()
+            .and_then(|fields| field(fields, &["m_bInReload"], &[]))
+            .and_then(boolean),
         airborne: flags.map(|flags| flags & 1 == 0),
         planting: weapon_fields
             .as_deref()
@@ -727,6 +732,7 @@ mod tests {
 
     fn frame(tick: u64) -> ReplayFrame {
         ReplayFrame {
+            weapon_fires: Vec::new(),
             tick,
             players: vec![ReplayPlayer {
                 pitch: 0.0,

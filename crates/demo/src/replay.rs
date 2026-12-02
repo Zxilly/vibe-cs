@@ -853,6 +853,7 @@ mod tests {
         let mut frames = ticks
             .into_iter()
             .map(|tick| ReplayFrame {
+                weapon_fires: Vec::new(),
                 tick,
                 players: Vec::new(),
                 projectiles: Vec::new(),
@@ -898,6 +899,7 @@ mod tests {
         start.detail = json!({"entityid": 42});
         end.detail = start.detail.clone();
         let mut frames = [16, 24].map(|tick| ReplayFrame {
+            weapon_fires: Vec::new(),
             tick,
             players: Vec::new(),
             projectiles: Vec::new(),
@@ -1172,6 +1174,7 @@ mod tests {
         attach_entity_replay(
             &mut rounds,
             &[ReplayFrame {
+                weapon_fires: Vec::new(),
                 tick: 12,
                 players: vec![ReplayPlayer {
                     pitch: 0.0,

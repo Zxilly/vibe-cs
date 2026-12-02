@@ -664,6 +664,7 @@ mod tests {
                     tick: 100,
                     players: Vec::new(),
                     projectiles: Vec::new(),
+                    weapon_fires: Vec::new(),
                     bomb: None,
                 }],
                 fidelity: vibe_cs_domain::ReplayFidelityMetadata {
@@ -764,6 +765,7 @@ mod tests {
             },
             frames: vec![vibe_cs_domain::RoundReplayFrame {
                 projectiles: Vec::new(),
+                weapon_fires: Vec::new(),
                 bomb: None,
                 tick: 100,
                 players: Vec::new(),
@@ -849,7 +851,7 @@ mod tests {
             "application/vnd.vibe-cs.replay"
         );
         let bytes = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
-        assert_eq!(&bytes[..8], b"ARPL\x06\0\x01\0");
+        assert_eq!(&bytes[..8], b"ARPL\x07\0\x01\0");
         let mut decoded = Vec::new();
         std::io::Read::read_to_end(
             &mut flate2::read::ZlibDecoder::new(&bytes[16..]),

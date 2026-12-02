@@ -1,4 +1,4 @@
-/** Synthetic ARPL v6 fixture for browser development, never production data.
+/** Synthetic ARPL v7 fixture for browser development, never production data.
  * Looks use the item definitions the real demos carry: T agent 5036, CT agent
  * 5037, AK-47 7 and AWP 9 with paints. Each round throws a smoke, a molotov,
  * an HE grenade, a flashbang and a decoy, apart enough to look at each. */
@@ -200,11 +200,12 @@ export async function mockReplayBinary(source: ReplaySource): Promise<ArrayBuffe
     writer.u8(planted ? 1 : 0);
     if (planted) { writer.position([-700, -780, 0], bombPosition); writer.u16(intern('planted')); writer.u16(0xffff); }
   }
+  writer.u32(0);
   const payload = writer.finish();
   const stream = new ReadableStream<Uint8Array<ArrayBuffer>>({ start(controller) { controller.enqueue(payload); controller.close(); } });
   const compressed = new Uint8Array(await new Response(stream.pipeThrough(new CompressionStream('deflate'))).arrayBuffer());
   const output = new Uint8Array(16 + compressed.length);
   output.set(encoder.encode('ARPL')); const header = new DataView(output.buffer);
-  header.setUint16(4, 6, true); header.setUint16(6, 1, true); header.setUint32(8, payload.length, true); header.setUint32(12, crc32(payload), true);
+  header.setUint16(4, 7, true); header.setUint16(6, 1, true); header.setUint32(8, payload.length, true); header.setUint32(12, crc32(payload), true);
   output.set(compressed, 16); return output.buffer;
 }

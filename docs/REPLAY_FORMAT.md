@@ -1,8 +1,8 @@
-# ARPL v6 · dense replay
+# ARPL v7 · dense replay
 
-ARPL v6 is the only whole-match replay wire format. The application writer is
+ARPL v7 is the only whole-match replay wire format. The application writer is
 `crates/application/src/replay_binary.rs`; the browser reader is
-`apps/web/src/data/replayBinary.ts`. Readers accept version 6.
+`apps/web/src/data/replayBinary.ts`. Readers accept version 7.
 `GET /api/demos/{id}/replay.bin` reads the current Demo projection;
 `GET /api/analysis-runs/{id}/replay.bin` reads the exact completed producer used
 by camera planning and preview. Both use the same extraction/cache and ARPL
@@ -23,7 +23,7 @@ ties choose the earlier packet and duplicates collapse. Larger holes fail explic
 Round sampling extends through the same capturable tail used by recording:
 the next RoundStart minus one tick, or the verified Demo end for the final round.
 The statistical RoundEnd often occurs at the winning kill and must not truncate
-preview handles or post-kill footage. The cache key generation is `replay-cache-v9`
+preview handles or post-kill footage. The cache key generation is `replay-cache-v10`
 for the denser samples, detailed equipment, motion state and recorded smoke.
 
 Whole-match and selected-round extraction share the player snapshot reader,
@@ -56,7 +56,7 @@ All fixed-width numbers are little endian. The 16-byte header contains:
 | Offset | Type | Value |
 |---|---|---|
 | 0 | 4 bytes | `ARPL` |
-| 4 | u16 | version 6 |
+| 4 | u16 | version 7 |
 | 6 | u16 | flags 1: zlib |
 | 8 | u32 | exact inflated payload length |
 | 12 | u32 | CRC32 of inflated payload |
@@ -92,7 +92,9 @@ are accepted across a stream.
   u8 crouch amount in 1/255 steps. A u8 motion byte follows. Zero means
   unavailable. Otherwise bit 4 is set, bits 0–1 represent airborne
   (0 unknown, 1 grounded, 2 airborne), and bits 2 and 3 are planting and
-  defusing. An f32 flash duration in seconds follows a nonzero motion byte.
+  defusing. Bits 5–6 represent the active weapon reload state (0 unavailable,
+  1 idle, 2 reloading). An f32 flash duration in seconds follows a nonzero
+  motion byte.
 - u16 projectile count (at most 512 in one frame).
 - For each projectile: u16 id index; u16 kind index; optional u16 owner index;
   u8 flags; three RGB bytes when bit 3 is set; XYZ deltas; f32 radius; u32
@@ -105,6 +107,12 @@ are accepted across a stream.
   with its centre offset by `(cell - 15.5) * 20` from the detonation origin.
 - u8 bomb-present flag. When present: XYZ deltas; u16 state index;
   optional u16 carrier index.
+
+After the frames, a u32 weapon-fire count precedes the sparse event table.
+Each event consists of its exact u32 Demo tick, u8 shooter roster index and
+u16 weapon item definition. Events are in nondecreasing tick order. The
+browser attaches each event to the first sampled frame at or after its tick.
+The limits are 100,000 fires per replay and 512 per frame.
 
 Player indices and projectile identities cannot repeat within one frame. Boolean
 fields accept only 0 or 1. Projectile flag bits 0–3 mean active, masks vision,
@@ -134,7 +142,7 @@ For an isolated JSON and MessagePack comparison on the same replay artifact,
 run `cargo test --release -p vibe-cs-demo-worker compare_real_replay_worker_encodings -- --ignored --nocapture`
 with `VIBE_WORKER_BENCH_REPLAY` set to the output of `replay_probe`.
 
-The runtime cache key includes the `replay-cache-v9` salt and source/analysis identity.
+The runtime cache key includes the `replay-cache-v10` salt and source/analysis identity.
 The disk cache streams bounded MessagePack and retains the 512 MiB total eviction budget.
 The worker and disk cache share the same typed `frames` representation. It has
 `smoke_shapes` and `inventories` tables plus a `samples` array. Smoke effects
@@ -152,16 +160,16 @@ published URL positions and editing boundaries remain integer ticks.
 
 ## Verification
 
-The committed synthetic `apps/web/src/data/test/fixtures/replay-v6.bin` is written
-by the production Rust encoder (`export_v6_browser_fixture` with `VIBE_ARPL_FIXTURE`).
+The committed synthetic `apps/web/src/data/test/fixtures/replay-v7.bin` is written
+by the production Rust encoder (`export_v7_browser_fixture` with `VIBE_ARPL_FIXTURE`).
 It covers negative/delta coordinates, pitch, wraparound yaw, input masks, both
 sides, a null agent and side, painted and unpainted weapons, partial crouch,
 flights, effects, smoke RGB and occupancy, inferno flames and planted bomb state. Browser tests
 read it and reject every truncated prefix, old versions, corruption and bad bounds.
 
 Real files stay under ignored `artifacts/simple-3d/`. Opt-in tests use
-`VIBE_REPLAY_V6_BIN` for browser decoding and `VIBE_DENSE_REPLAY_JSON`,
-`VIBE_DENSE_REPLAY_BINARY` for `export_real_v6_for_browser`.
+`VIBE_REPLAY_V7_BIN` for browser decoding and `VIBE_DENSE_REPLAY_JSON`,
+`VIBE_DENSE_REPLAY_BINARY` for `export_real_v7_for_browser`.
 `crates/demo/examples/replay_probe.rs` runs production extraction from a Demo and
 normalized analysis JSON (created when absent) and prints side/agent per half,
 active (item, kit) pairs, a sampled crouch transition and one inferno's flames. Runtime's `real_major_m1_whole_replay_is_dense_and_reuses_its_cache`

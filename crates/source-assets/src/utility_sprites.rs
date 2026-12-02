@@ -18,11 +18,11 @@ use crate::{
     vtex::read_vtex_archive_sprite,
 };
 
-pub const UTILITY_SPRITES_REVISION: u32 = 4;
-pub const UTILITY_SPRITES_MAX_BYTES: usize = 8 * 1024 * 1024;
+pub const UTILITY_SPRITES_REVISION: u32 = 5;
+pub const UTILITY_SPRITES_MAX_BYTES: usize = 16 * 1024 * 1024;
 const FORMAT: Format = Format {
     magic: *b"VSPR",
-    version: 3,
+    version: 4,
     limit: UTILITY_SPRITES_MAX_BYTES,
     label: "utility sprites",
     bytes_label: "utility sprite bytes",
@@ -33,6 +33,9 @@ const MOLOTOV_OUTLINE_TEXTURE: &str =
     "materials/particle/fire_small_sim/fire_small_sim_b_desat.vtex_c";
 const INCENDIARY_OUTLINE_TEXTURE: &str =
     "materials/particle/fire_small_sim/fire_small_sim_a_v02.vtex_c";
+const INCENDIARY_GAS_TEXTURE: &str = "materials/particle/fire_gas/fire_gas_batch_a_v2.vtex_c";
+const SMOKE_NOISE: &str = "materials/dev/noise/worley_perlin_z0000_tga_37c9ebc1.vtex_c";
+const SMOKE_NOISE_EDGE: u16 = 128;
 const SQUARE_ATLAS_EDGE: u32 = 1024;
 const HE_FLARE_TEXTURE: &str = "materials/particle/particle_flares/particle_flare_001.vtex_c";
 const FLARE_EDGE: u32 = 512;
@@ -52,6 +55,14 @@ struct Manifest {
     molotov_center: SpriteSheet,
     fire_edge: Snapshot,
     fire_filler: Snapshot,
+    smoke_noise: NoiseVolume,
+    incendiary_gas: SpriteSheet,
+}
+
+#[derive(Serialize, Deserialize)]
+struct NoiseVolume {
+    edge: u16,
+    offset: usize,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -111,6 +122,20 @@ pub fn build_utility_sprites(store: &Cs2AssetStore) -> Result<Vec<u8>> {
         &mut pixels,
         true,
     )?;
+    // The active smoke shader samples R and G through a linear UNORM 3D view.
+    let noise = crate::vtex::read_rgba_volume(&package.read(SMOKE_NOISE)?, SMOKE_NOISE_EDGE)?;
+    let smoke_noise = NoiseVolume {
+        edge: SMOKE_NOISE_EDGE,
+        offset: pixels.len(),
+    };
+    pixels.extend(
+        noise
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .flat_map(|texel| [texel[0], texel[1]]),
+    );
+    let incendiary_gas = read_sheet(&package, INCENDIARY_GAS_TEXTURE, ATLAS_EDGE, &mut pixels)?;
     let manifest = Manifest {
         fire,
         he_flare,
@@ -119,6 +144,8 @@ pub fn build_utility_sprites(store: &Cs2AssetStore) -> Result<Vec<u8>> {
         molotov_center,
         fire_edge,
         fire_filler,
+        smoke_noise,
+        incendiary_gas,
     };
     manifest.check(&pixels)?;
     FORMAT.seal(&manifest, pixels, FORMAT.limit)
@@ -197,8 +224,16 @@ impl Manifest {
             .check(pixels, end, SQUARE_ATLAS_EDGE, Encoding::Bc3)?;
         let end = self.fire_edge.check(pixels, end, false)?;
         let end = self.fire_filler.check(pixels, end, true)?;
+        let edge = self.smoke_noise.edge;
+        if self.smoke_noise.offset != end || !edge.is_power_of_two() || edge > SMOKE_NOISE_EDGE {
+            return Err(FORMAT.invalid("invalid packed RG smoke noise volume"));
+        }
+        let end = end + 2 * usize::from(edge).pow(3);
+        let end = self
+            .incendiary_gas
+            .check(pixels, end, ATLAS_EDGE, Encoding::Bc3)?;
         if end != pixels.len() {
-            return Err(FORMAT.invalid("unexpected trailing sprite data"));
+            return Err(FORMAT.invalid("unexpected trailing utility atlas data"));
         }
         Ok(())
     }
@@ -447,6 +482,11 @@ mod tests {
             }
         };
         let mut manifest = Manifest {
+            smoke_noise: NoiseVolume {
+                edge: 2,
+                offset: 144,
+            },
+            incendiary_gas: sprite(160, Encoding::Bc3),
             fire: sprite(0, Encoding::Bc3),
             he_flare: texture(16, Encoding::Bc3),
             molotov_outline: sprite(32, Encoding::Bc3),
@@ -479,6 +519,8 @@ mod tests {
                 .into_iter()
                 .flat_map(f32::to_le_bytes),
             );
+            data.extend(0..16);
+            data.extend([0; 16]);
             FORMAT.seal(m, data, FORMAT.limit).unwrap()
         };
         manifest.incendiary_outline.sequences[0].frames[0].cropped = [0.5; 4];
@@ -507,6 +549,9 @@ mod tests {
         let bytes = build_utility_sprites(&store).unwrap();
         validate_utility_sprites(&bytes).unwrap();
         let (manifest, _) = FORMAT.open::<Manifest>(&bytes).unwrap();
+        assert_eq!(manifest.smoke_noise.edge, 128);
+        assert_eq!(manifest.incendiary_gas.texture.mips[0].width, 2048);
+        assert!((0..8).all(|id| manifest.incendiary_gas.sequences.iter().any(|s| s.id == id)));
         assert_eq!(manifest.fire.texture.mips[0].width, 2048);
         assert_eq!(manifest.fire.texture.mips[0].height, 1024);
         assert_eq!(

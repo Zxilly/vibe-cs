@@ -4,7 +4,12 @@ import { readUtilitySprites } from './utilitySpriteBinary';
 
 it('reads HE and the four cropped fire animations from the Rust sprite fixture', () => {
   const buffer = Uint8Array.from(readFileSync(new URL('../../../../crates/source-assets/tests/fixtures/utility_sprites.vspr', import.meta.url))).buffer;
-  const { texture, heFlare, sequences, molotovOutline, incendiaryOutline, molotovCenter, fireEdge, fireFiller } = readUtilitySprites(buffer);
+  const { texture, incendiaryGas, smokeNoise, heFlare, sequences, molotovOutline, incendiaryOutline, molotovCenter, fireEdge, fireFiller } = readUtilitySprites(buffer);
+  expect(incendiaryGas.sequences).toEqual(sequences);
+  expect(incendiaryGas.texture.mips[0]!.data.buffer).toBe(buffer);
+  expect(smokeNoise.edge).toBe(2);
+  expect(smokeNoise.data.buffer).toBe(buffer);
+  expect(Array.from(smokeNoise.data)).toEqual(Array.from({ length: 16 }, (_, i) => i));
   expect(molotovOutline.texture.encoding).toBe('bc3');
   expect(incendiaryOutline.texture.encoding).toBe('bc6h');
   expect(molotovCenter.texture.encoding).toBe('bc3');

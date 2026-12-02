@@ -26,6 +26,8 @@ export interface FireFillerSnapshot extends FireSnapshot {
 }
 
 export interface UtilitySpriteAtlas extends FireSpriteSheet<'bc3'> {
+  readonly incendiaryGas: FireSpriteSheet<'bc3'>;
+  readonly smokeNoise: { readonly edge: number; readonly data: Uint8Array<ArrayBuffer> };
   readonly fireEdge: FireSnapshot;
   readonly fireFiller: FireFillerSnapshot;
   readonly heFlare: AssetTexture<'bc3'>;
@@ -94,8 +96,8 @@ function readSnapshot(container: AssetContainer, value: unknown): FireSnapshot {
 }
 
 export function readUtilitySprites(buffer: ArrayBuffer): UtilitySpriteAtlas {
-  check(buffer.byteLength <= 8 * 1024 * 1024);
-  const container = openAssetContainer(buffer, 'VSPR', 3);
+  check(buffer.byteLength <= 16 * 1024 * 1024);
+  const container = openAssetContainer(buffer, 'VSPR', 4);
   const { manifest } = container;
   const fire = readSheet(container, manifest, 'bc3', 2048);
   const heFlare = container.texture(manifest['heFlare'], ['bc3'] as const);
@@ -112,10 +114,20 @@ export function readUtilitySprites(buffer: ArrayBuffer): UtilitySpriteAtlas {
   const opacity = container.float32s(filler['opacity'], core.count);
   const scratch = container.float32s(filler['scratch'], core.count);
   check(opacity.every((alpha) => alpha >= 0 && alpha <= 1) && scratch.every(Number.isFinite));
+  const noise = object(manifest['smokeNoise']);
+  const noiseEdge = within(noise['edge'], 1, 128);
+  check((noiseEdge & (noiseEdge - 1)) === 0);
+  const noiseBytes = 2 * noiseEdge ** 3;
+  const noiseOffset = container.at(noise['offset'], noiseBytes);
+  const smokeNoise = { edge: noiseEdge, data: new Uint8Array(buffer, noiseOffset, noiseBytes) };
+  const incendiaryGas = readSheet(container, manifest['incendiaryGas'], 'bc3', 2048);
+  const gas = incendiaryGas.texture.mips;
+  const lastGas = gas.at(-1)!.data;
   const lastMip = molotovCenter.texture.mips.at(-1)!.data;
   check(lastMip.byteOffset + lastMip.byteLength === fireEdge.positions.byteOffset
     && fireEdge.radii.byteOffset + fireEdge.radii.byteLength === core.positions.byteOffset
     && core.radii.byteOffset + core.radii.byteLength === opacity.byteOffset
-    && opacity.byteOffset + opacity.byteLength === scratch.byteOffset && scratch.byteOffset + scratch.byteLength === buffer.byteLength);
-  return { ...fire, heFlare, molotovOutline, incendiaryOutline, molotovCenter, fireEdge, fireFiller: { ...core, opacity, scratch } };
+    && opacity.byteOffset + opacity.byteLength === scratch.byteOffset && scratch.byteOffset + scratch.byteLength === noiseOffset && noiseOffset + noiseBytes === gas[0]!.data.byteOffset
+    && lastGas.byteOffset + lastGas.byteLength === buffer.byteLength);
+  return { ...fire, incendiaryGas, smokeNoise, heFlare, molotovOutline, incendiaryOutline, molotovCenter, fireEdge, fireFiller: { ...core, opacity, scratch } };
 }

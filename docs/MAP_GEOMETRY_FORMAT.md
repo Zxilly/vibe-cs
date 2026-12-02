@@ -159,7 +159,7 @@ These are internal application-dispatcher routes, carried through Tauri IPC:
   what it needs.
 - `GET /api/source-assets/utility-sprites` returns the installed main fire, Molotov center and
   both grenade outline animation atlases, the HE flare texture and the two fire
-  particle snapshots as a validated `VSPR` v3 binary of at most 8 MiB.
+  particle snapshots, the CT gas flame sequences, and the two sampled channels of the 128³ smoke noise as a validated `VSPR` v4 binary of at most 16 MiB.
   `fireEdge` and `fireFiller` have a particle count and offsets to packed
   float32 arrays for positions, normals and radii in Source coordinates.
   The filler also carries per-particle opacity and authored scratch values.

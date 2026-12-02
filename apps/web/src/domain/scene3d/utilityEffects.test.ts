@@ -34,6 +34,9 @@ describe('utility looks', () => {
 describe('installed utility sprites', () => {
   const snapshot = { count: 1, positions: Float32Array.of(0, 0, 0), normals: Float32Array.of(1, 0, 0), radii: Float32Array.of(1) };
   const atlas: UtilitySpriteAtlas = {
+    smokeNoise: { edge: 1, data: Uint8Array.of(19, 38) },
+    incendiaryGas: { texture: { encoding: 'bc3', mips: [{ width: 4, height: 4, data: new Uint8Array(16) }] },
+      sequences: [{ id: 0, clamp: false, totalTime: 1, frames: [{ duration: 1, cropped: [0, 0, 1, 1], uncropped: [0, 0, 1, 1] }] }] },
     fireEdge: snapshot, fireFiller: { ...snapshot, opacity: Float32Array.of(1), scratch: Float32Array.of(10) },
     texture: { encoding: 'bc3', mips: [{ width: 4, height: 4, data: new Uint8Array(16) }] },
     heFlare: { encoding: 'bc3', mips: [{ width: 4, height: 4, data: new Uint8Array(16) }] },

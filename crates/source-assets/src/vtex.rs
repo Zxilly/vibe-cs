@@ -437,6 +437,26 @@ pub(crate) fn read_vtex_volume(bytes: &[u8], max_bytes: usize) -> Result<VtexBlo
     read_light_blocks(bytes, Shape::Volume, max_bytes, |_| Ok(0))
 }
 
+/// Read the base level of an RGBA8888 volume with known cubic dimensions.
+pub(crate) fn read_rgba_volume(bytes: &[u8], edge: u16) -> Result<Vec<u8>> {
+    let limits = VtexDecodeLimits::default();
+    enforce_limit(
+        "compiled texture input",
+        bytes.len(),
+        limits.max_resource_size,
+    )?;
+    let resource = parse_resource(bytes, limits)?;
+    let volume = parse_texture_metadata(bytes, resource, limits, Shape::Volume)?;
+    if volume.format != 4 || (volume.width, volume.height, volume.depth) != (edge, edge, edge) {
+        return Err(invalid_texture(
+            volume.payload_offset,
+            "unexpected RGBA volume format or dimensions",
+        ));
+    }
+    validate_payload_length(bytes.len(), &volume)?;
+    read_mip(bytes, &volume, 0)
+}
+
 fn read_light_blocks(
     bytes: &[u8],
     shape: Shape,

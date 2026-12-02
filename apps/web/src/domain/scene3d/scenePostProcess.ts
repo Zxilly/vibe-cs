@@ -57,6 +57,7 @@ export class ScenePostProcess {
   private readonly scene = new Scene();
   private readonly camera = new OrthographicCamera();
   private readonly scalar: number;
+  private readonly hasSceneBloom: boolean;
   private readonly colorCorrection: Data3DTexture | null;
   private readonly hasBloom = { value: false };
   private readonly bloomColor = { value: null as Texture | null };
@@ -71,6 +72,7 @@ export class ScenePostProcess {
     this.scalar = exposure / settings.exposureBiasScale;
     const { addStrength, screenStrength, blurStrength } = settings;
     const strongest = Math.max(addStrength, screenStrength, blurStrength);
+    this.hasSceneBloom = lighting.bloom !== null && strongest > 0;
     const normalized = strongest >= 1e-5
       ? new Vector3(addStrength, screenStrength, blurStrength).divideScalar(strongest)
       : new Vector3(1, 0, 0);
@@ -116,7 +118,7 @@ export class ScenePostProcess {
     }
     // Switching off the multisample target resolves the linear scene for sampling.
     renderer.setRenderTarget(null);
-    this.hasBloom.value = this.lighting.bloom !== null || effects !== null;
+    this.hasBloom.value = this.hasSceneBloom || effects !== null;
     if (this.hasBloom.value) {
       this.bloomColor.value = this.bloom.render(renderer, this.sceneColor.texture,
         effects === null ? null : this.effectColor.texture, width, height, this.scalar, this.lighting.bloom);

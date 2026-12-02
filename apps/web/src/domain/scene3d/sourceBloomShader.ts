@@ -64,7 +64,8 @@ vec3 DownsampleThresholdJimenez()
     return centerBox * 0.5 + (topLeftBox + topRightBox + bottomLeftBox + bottomRightBox) * 0.125;
 }
 void main() {
-    vec3 color = DownsampleThresholdJimenez() * sceneStrength;
+    // Effects-only volumes bypass all 36 HDR scene reads.
+    vec3 color = sceneStrength > 0.0 ? DownsampleThresholdJimenez() * sceneStrength : vec3(0.0);
     if (hasEffects) {
         vec2 uv = gl_FragCoord.xy * 4.0 / vec2(textureSize(inputTexture, 0));
         vec3 linear = clamp(texture(effects, uv).rgb, 0.0, 1.0);

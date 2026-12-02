@@ -29,11 +29,11 @@ export class FireBloomSmoke {
     let count = 0;
     bloomSmokeGrid.value.fill(null);
     for (const volume of volumes) {
-      if (!volume.mesh.visible || !view.intersectsBox(volume.depthBounds(this.bounds))) continue;
+      if (!volume.object.visible || !view.intersectsBox(volume.depthBounds(this.bounds))) continue;
       if (count === MAX_SMOKE) return false;
       bloomSmokeGrid.value[count] = volume.densityTexture;
       this.uniforms.bloomSmokeFieldMix.value[count] = volume.fieldMix;
-      bloomSmokeOrigin.value[count]!.fromArray(volume.mesh.matrixWorld.elements, 12);
+      bloomSmokeOrigin.value[count]!.fromArray(volume.object.matrixWorld.elements, 12);
       bloomSmokeOrigin.value[count]!.w = volume.opacity;
       bloomSmokeMin.value[count]!.copy(this.bounds.min);
       bloomSmokeMax.value[count]!.copy(this.bounds.max);

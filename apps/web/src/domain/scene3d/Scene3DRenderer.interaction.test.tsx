@@ -25,10 +25,10 @@ const gpu = vi.hoisted(() => ({ render: vi.fn(), viewport: vi.fn(), size: vi.fn(
 vi.mock('three', async (original) => ({
   ...await original<typeof import('three')>(),
   WebGLRenderer: class {
-    getContext() { return { getInternalformatParameter: () => Int32Array.from(gpu.samples) }; }
+    getContext() { return { getInternalformatParameter: () => Int32Array.from(gpu.samples), getParameter: () => 256 }; }
     getRenderTarget() { return gpu.renderTarget.mock.lastCall?.[0] ?? null; }
     setPixelRatio() {}
-    extensions = { has: (name: string) => !gpu.unsupported.has(name) };
+    extensions = { has: (name: string) => name !== 'EXT_float_blend' && !gpu.unsupported.has(name) };
     setSize = gpu.size;
     setRenderTarget = gpu.renderTarget;
     setViewport = gpu.viewport;
@@ -38,7 +38,9 @@ vi.mock('three', async (original) => ({
     setClearColor = (color: Color) => gpu.clearColor(color.getHexString());
     clear = gpu.clear;
     clearDepth = gpu.clearDepth;
-    copyTextureToTexture = gpu.copyDepth;
+    copyTextureToTexture(source: Texture, target: Texture) {
+      if ('isDepthTexture' in source) gpu.copyDepth(source, target);
+    }
     render = gpu.render;
     dispose = gpu.dispose;
     forceContextLoss = gpu.lose;
@@ -85,7 +87,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-function create(presented = vi.fn(), select = vi.fn()) {
+function create(presented = vi.fn(), select = vi.fn(), contextLost = vi.fn()) {
   const canvas = document.createElement('canvas');
   for (const name of ['on-media', 'accent', 'team-b', 'neutral-400', 'warn', 'accent-400', 'fail-text', 'fail', 'ok']) {
     canvas.style.setProperty(`--color-${name}`, '#808080');
@@ -93,7 +95,7 @@ function create(presented = vi.fn(), select = vi.fn()) {
   canvas.style.setProperty('--color-media', '#000000');
   canvas.style.setProperty('--color-map-sky', '#ffffff');
   document.body.append(canvas);
-  const controller = new Scene3DRenderer(canvas, select, vi.fn(), presented);
+  const controller = new Scene3DRenderer(canvas, select, contextLost, presented);
   controllers.push(controller);
   controller.setState(state);
   return controller;
@@ -519,6 +521,21 @@ it('renders smoke occlusion with a single-channel color attachment and a depth t
   const target = gpu.renderTarget.mock.calls[0]?.[0];
   expect(target?.texture.format).toBe(RedFormat);
   expect(target?.depthTexture?.isDepthTexture).toBe(true);
+  expect(gpu.renderTarget).toHaveBeenLastCalledWith(null);
+});
+
+it('stops drawing a live smoke frame when the WebGL context is lost', () => {
+  const lost = vi.fn();
+  const controller = create(vi.fn(), vi.fn(), lost);
+  controller.setMap(mapScene());
+  controller.setState({ ...state, frames: smokeFrames });
+  frame();
+
+  const event = new Event('webglcontextlost', { cancelable: true });
+  document.querySelector('canvas')!.dispatchEvent(event);
+  expect(event.defaultPrevented).toBe(true);
+  expect(lost).toHaveBeenCalledOnce();
+  expect(callbacks.size).toBe(0);
   expect(gpu.renderTarget).toHaveBeenLastCalledWith(null);
 });
 

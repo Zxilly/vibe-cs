@@ -23,7 +23,6 @@ import { molotovSiteBirths } from './groundFireLayout';
 import { GroundFireSurface } from './groundFireSurface';
 import { fireGlows, type FireSheets, groundFireSheets } from './groundFireSprites';
 import { incendiaryHeading } from './incendiaryFlames';
-import { mapActorProbeUniforms } from './mapActorProbes';
 import { tonemapCurve } from './mapSceneMath';
 import { createTexture } from './mapSceneTextures';
 import { GLOW_FRAGMENT, GLOW_VERTEX, PUFF_FRAGMENT, PUFF_VERTEX, SPRITE_PULL } from './utilityEffectShaders';
@@ -589,7 +588,6 @@ export class UtilityEffects {
     if (atlas !== this.spriteAtlas && this.smokeNoise) {
       const previous = this.smokeNoise;
       this.smokeNoise = new SmokeNoiseTextures(atlas);
-      for (const volume of this.volumes.values()) volume.setNoise(this.smokeNoise);
       previous.dispose();
     }
     this.spriteAtlas = atlas;
@@ -628,6 +626,8 @@ export class UtilityEffects {
   private fireSurface: GroundFireSurface | undefined;
   private smokeBlast: SmokeBlastField | undefined;
   private readonly shadows = new SmokeSunShadows();
+  get smokeInputs() { return { clouds: this.volumes.values(), noise: this.smokeNoise }; }
+  get smokeLight() { return this.lighting; }
   get linearOutput() { return this.lighting.mapOutputLinear; }
   get smokeShadows() { return this.shadows.uniforms; }
   private smokeNoise: SmokeNoiseTextures | undefined;
@@ -640,10 +640,7 @@ export class UtilityEffects {
   private readonly fireForward = new Vector3();
   private readonly nextFireForward = new Vector3();
 
-  constructor(
-    private readonly grenade: GrenadeFactory,
-    private readonly smokeProbes = mapActorProbeUniforms(),
-  ) {}
+  constructor(private readonly grenade: GrenadeFactory) {}
 
   /** Call after resolving opaque depth for this camera. The bloom geometry
    * borrows the direct draw's current instance buffer and world transform. */
@@ -679,9 +676,8 @@ export class UtilityEffects {
       if (puffs.mesh.visible && this.view.intersectsObject(puffs.mesh)) return true;
     }
     for (const volume of this.volumes.values()) {
-      const { mesh } = volume;
-      if (mesh.visible && this.view.intersectsObject(mesh)
-        && this.view.intersectsBox(volume.depthBounds(this.depthVolumeBounds))) return true;
+      const { object } = volume;
+      if (object.visible && this.view.intersectsBox(volume.depthBounds(this.depthVolumeBounds))) return true;
     }
     return false;
   }
@@ -690,7 +686,6 @@ export class UtilityEffects {
     this.lighting.sceneDepth.value = texture;
     this.lighting.hasSceneDepth.value = texture !== null;
     this.lighting.depthRange.value.set(near, far);
-    for (const smoke of this.volumes.values()) smoke.setSceneDepth(texture, near, far);
   }
 
   /** The map's sun and tonemap light the smoke like the surfaces around it. */
@@ -715,7 +710,7 @@ export class UtilityEffects {
   setLightProbes(probes: readonly MapLightProbe[] | null): void {
     this.lightProbes = probes;
     for (const volume of this.volumes.values()) {
-      const { x, y, z } = volume.mesh.position;
+      const { x, y, z } = volume.object.position;
       volume.setLightProbes(probes, [x, -z, y]);
     }
   }
@@ -746,13 +741,13 @@ export class UtilityEffects {
         liveVolumes.add(projectile.id);
         let volume = this.volumes.get(projectile.id);
         if (volume === undefined) {
-          const noise = this.smokeNoise ??= new SmokeNoiseTextures(this.spriteAtlas);
-          volume = new SmokeVolume(this.lighting, this.smokeProbes, noise);
+          this.smokeNoise ??= new SmokeNoiseTextures(this.spriteAtlas);
+          volume = new SmokeVolume();
           this.volumes.set(projectile.id, volume);
-          this.root.add(volume.mesh);
+          this.root.add(volume.object);
         }
         const { age, life } = ageOf(projectile, tick, tickRate);
-        volume.mesh.position.fromArray(sourcePoint(projectile.position));
+        volume.object.position.fromArray(sourcePoint(projectile.position));
         volume.setLightProbes(this.lightProbes, projectile.position);
         const { density } = smokeEnvelope(age, life);
         const growth = smoothstep(SMOKE_VOLUME_ONSET_SECONDS, SMOKE_GROW_SECONDS, age);

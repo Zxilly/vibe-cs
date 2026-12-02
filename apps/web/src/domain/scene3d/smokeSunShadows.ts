@@ -12,7 +12,7 @@ const MAX_CASTERS = 16;
 const CORNER_EDGE = SMOKE_EDGE + 1;
 const CORNER_PLANE = CORNER_EDGE ** 2;
 const TARGET_STEP = 8 / SMOKE_CELL;
-const SHADOW_COVERAGE_START = 0.012;
+const SHADOW_COVERAGE_START = 0.011;
 const SHADOW_COVERAGE_FULL = 0.03;
 const SHADOW_COVERAGE_LIMIT = 0.95;
 
@@ -243,12 +243,12 @@ export class SmokeSunShadows {
       const tile = this.tiles[layer];
       if (tile) {
         const volume = volumes.get(tile.id);
-        if (!volume?.mesh.visible || !volume.voxelRuns?.length) this.tiles[layer] = null;
+        if (!volume?.object.visible || !volume.voxelRuns?.length) this.tiles[layer] = null;
       }
     }
     for (const [id, volume] of volumes) {
       const runs = volume.voxelRuns;
-      if (!volume.mesh.visible || !runs?.length) continue;
+      if (!volume.object.visible || !runs?.length) continue;
       if (count === MAX_CASTERS) break;
       let layer = this.tiles.findIndex((tile) => tile?.id === id);
       if (layer === -1) layer = this.tiles.indexOf(null);
@@ -262,7 +262,7 @@ export class SmokeSunShadows {
         changed = true;
       }
       const { minimum, inverseSpan } = tile;
-      const { x, y, z } = volume.mesh.position;
+      const { x, y, z } = volume.object.position;
       const source = this.sourcePosition.set(x, -z, y);
       const at = count * 4;
       const rects = uniforms.smokeShadowRects.value;

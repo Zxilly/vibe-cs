@@ -17,6 +17,7 @@ import { C4_ITEM, grenadeItem } from './playerLooks';
 import { SMOKE_BLAST_LIGHT_SECONDS } from './smokeBlast';
 import { SMOKE_BULLET_SECONDS } from './smokeBulletChannels';
 import { ScenePostProcess } from './scenePostProcess';
+import { MixedResolutionSmoke } from './mixedResolutionSmoke';
 import { UtilityDepthPass } from './utilityDepthPass';
 import { UtilityEffects } from './utilityEffects';
 import { cameraPathSegments, cameraPoseHasIssue, cameraSampleAtTick, cameraView, cameraViewport, cutawayHeight, playerDirection, sourcePoint, verticalFov } from './sceneMath';
@@ -49,6 +50,7 @@ export class Scene3DRenderer {
   private readonly renderer: WebGLRenderer;
   private readonly pixelRatio = Math.min(devicePixelRatio, 1.5);
   private readonly utilityDepth: UtilityDepthPass;
+  private readonly smoke: MixedResolutionSmoke;
   private readonly scene = new Scene();
   private post: ScenePostProcess | null = null;
   private postLighting: MapLighting | null = null;
@@ -94,7 +96,7 @@ export class Scene3DRenderer {
     const grenade = new Mesh(this.sphere, this.flying);
     grenade.scale.setScalar(4);
     return grenade;
-  }, this.figures.uniforms);
+  });
   private readonly trails = new Map<string, Line<BufferGeometry, LineBasicMaterial>>();
   private renderedTrails: readonly ProjectileTrail[] | null = null;
   private readonly cutPlane = new Plane(new Vector3(0, -1, 0), NO_CUTAWAY);
@@ -145,6 +147,8 @@ export class Scene3DRenderer {
     // A frame is several passes over one cleared target.
     this.renderer.autoClear = false;
     this.utilityDepth = new UtilityDepthPass(this.renderer, this.scene);
+    this.smoke = new MixedResolutionSmoke(this.renderer, this.effects.smokeLight, this.figures.uniforms);
+    this.effects.root.add(this.smoke.composite);
     this.bombRing.rotation.x = Math.PI / 2;
     this.bombRing.scale.setScalar(2.5);
     this.bombBody.visible = this.bombRing.visible = false;
@@ -467,10 +471,10 @@ export class Scene3DRenderer {
     if (body === this.bombBody) this.bombBody.position.y += BOMB_SIZE[1] / 2;
   }
 
-  private prepareUtilityDepth(width: number, height: number): void {
-    this.utilityDepth.render(
+  private prepareUtilityDepth(width: number, height: number) {
+    return this.utilityDepth.render(
       this.camera, this.effects, this.map,
-      Math.ceil(width * this.pixelRatio), Math.ceil(height * this.pixelRatio), this.cutPlane.constant,
+      width, height, this.cutPlane.constant,
     );
   }
 
@@ -573,32 +577,48 @@ export class Scene3DRenderer {
         this.drawnWidth = this.width; this.drawnHeight = this.height;
       }
       const viewport = cameraViewport(this.width, this.height, state.mode === 'camera' ? state.cameraAspectRatio : null);
-      const aspect = viewport.width / viewport.height;
+      // All offscreen passes and the presentation aperture use these same
+      // integer device pixels. Three's drawing buffer floors the canvas size.
+      const canvasWidth = Math.floor(this.width * this.pixelRatio);
+      const canvasHeight = Math.floor(this.height * this.pixelRatio);
+      const width = Math.min(canvasWidth, Math.round(viewport.width * this.pixelRatio));
+      const height = Math.min(canvasHeight, Math.round(viewport.height * this.pixelRatio));
+      if (width === 0 || height === 0) return;
+      const x = Math.floor((canvasWidth - width) / 2);
+      const y = Math.floor((canvasHeight - height) / 2);
+      const aspect = width / height;
       if (this.camera.aspect !== aspect) {
         this.camera.aspect = aspect;
         this.camera.updateProjectionMatrix();
       }
       this.map?.setView(this.camera);
-      this.prepareUtilityDepth(viewport.width, viewport.height);
-      // Clear the entire canvas first so resizing/mode changes cannot leave a
-      // previous image in the letterbox. Scissor limits the later clears too.
-      this.renderer.setScissorTest(false);
-      // The letterbox is outside the recording aperture, so it stays media.
-      if (viewport.width !== this.width || viewport.height !== this.height) {
-        this.renderer.setClearColor(this.mediaColor);
-        this.renderer.clear();
-      }
-      this.renderer.setViewport(viewport.x, viewport.y, viewport.width, viewport.height);
-      this.renderer.setScissor(viewport.x, viewport.y, viewport.width, viewport.height);
-      this.renderer.setScissorTest(true);
+      const depth = this.prepareUtilityDepth(width, height);
       this.effects.prepare(this.camera, state.mode !== 'camera');
       const lighting = this.postLighting;
       const effectsBloom = lighting !== null && this.effects.hasVisibleBloom(this.camera);
       const usePost = lighting !== null && (lighting.exposure.enabled || lighting.bloom !== null || Boolean(lighting.colorCorrection) || effectsBloom);
       this.effects.linearOutput.value = this.figures.uniforms.mapOutputLinear.value = usePost;
+      this.smoke.prepare(this.camera, this.effects.smokeInputs, depth, width, height);
+      // Clear the entire canvas first so resizing/mode changes cannot leave a
+      // previous image in the letterbox. Scissor limits the later clears too.
+      this.renderer.setScissorTest(false);
+      // The letterbox is outside the recording aperture, so it stays media.
+      if (width !== canvasWidth || height !== canvasHeight) {
+        this.renderer.setClearColor(this.mediaColor);
+        this.renderer.clear();
+      }
+      const logicalPixel = (device: number) => {
+        const logical = device / this.pixelRatio;
+        // Three rounds in setViewport and floors when restoring the canvas.
+        return logical * this.pixelRatio < device ? (device + 1e-7) / this.pixelRatio : logical;
+      };
+      const aperture = [logicalPixel(x), logicalPixel(y), logicalPixel(width), logicalPixel(height)] as const;
+      this.renderer.setViewport(...aperture);
+      this.renderer.setScissor(...aperture);
+      this.renderer.setScissorTest(true);
       if (usePost) {
         this.post ??= new ScenePostProcess(lighting, this.renderer);
-        this.post.begin(this.renderer, Math.round(viewport.width * this.pixelRatio), Math.round(viewport.height * this.pixelRatio));
+        this.post.begin(this.renderer, width, height);
       }
       this.renderer.setClearColor(this.background);
       this.renderer.clear();
@@ -654,6 +674,7 @@ export class Scene3DRenderer {
     for (const trail of this.trails.values()) trail.geometry.dispose();
     this.effects.dispose();
     this.utilityDepth.dispose();
+    this.smoke.dispose();
     this.post?.dispose();
     for (const geometry of [this.capsule, this.ringGeometry, this.sphere, this.box]) geometry.dispose();
     for (const material of [this.bodyA, this.bodyB, this.marker, this.flying, this.headingMaterial, this.trailMaterial, this.pathMaterial, ...Object.values(this.bombMaterials)]) material.dispose();

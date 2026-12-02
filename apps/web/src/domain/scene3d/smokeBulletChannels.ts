@@ -4,7 +4,8 @@ import type { ReplayBulletTrace } from '../../shared/desktop/dto';
 
 // The installed smoke-volume shader reserves 16 finite segments, with a
 // radial factor of 0.05 and a 100-unit taper as a segment reaches its impact.
-const LIMIT = 16;
+export const SMOKE_BULLET_LIMIT = 16;
+const LIMIT = SMOKE_BULLET_LIMIT;
 const RADIUS = 20;
 const AXES = ['x', 'y', 'z'] as const;
 export const SMOKE_BULLET_SECONDS = 1;
@@ -59,15 +60,12 @@ export class SmokeBulletChannels {
 }
 
 export const SMOKE_BULLET_SHADER = `
-uniform int smokeBulletCount;
-uniform vec4 smokeBulletStarts[${LIMIT}];
-uniform vec4 smokeBulletDeltas[${LIMIT}];
 // Project each finite segment onto the plane normal to the camera ray. A
 // segment farther than its radius from that ray cannot affect any march step.
-uint smokeBulletRayMask(vec3 origin, vec3 ray) {
+uint smokeBulletRayMask(vec3 origin, vec3 ray, int id, int count) {
   uint mask = 0u;
-  for (int i = 0; i < smokeBulletCount; i++) {
-    vec3 a = smokeBulletStarts[i].xyz - origin, b = smokeBulletDeltas[i].xyz;
+  for (int i = 0; i < count; i++) {
+    vec3 a = smokeRecord(id, 16 + i).xyz - origin, b = smokeRecord(id, 16 + ${LIMIT} + i).xyz;
     vec3 start = a - ray * dot(a, ray), delta = b - ray * dot(b, ray);
     float t = clamp(-dot(start, delta) / max(dot(delta, delta), 1e-8), 0., 1.);
     vec3 offset = start + t * delta;
@@ -76,12 +74,12 @@ uint smokeBulletRayMask(vec3 origin, vec3 ray) {
   return mask;
 }
 
-vec4 smokeBulletInfluence(vec3 p, uint mask) {
+vec4 smokeBulletInfluence(vec3 p, uint mask, int id, int count) {
   float hole = 0.;
   vec3 axis = vec3(0.);
-  for (int i = 0; i < smokeBulletCount; i++) {
+  for (int i = 0; i < count; i++) {
     if ((mask & (1u << uint(i))) == 0u) continue;
-    vec4 start = smokeBulletStarts[i], dir = smokeBulletDeltas[i];
+    vec4 start = smokeRecord(id, 16 + i), dir = smokeRecord(id, 16 + ${LIMIT} + i);
     vec3 fromStart = p - start.xyz;
     vec3 radial = fromStart - dir.xyz * clamp(dot(fromStart, dir.xyz) * dir.w, 0., 1.);
     float r2 = dot(radial, radial);

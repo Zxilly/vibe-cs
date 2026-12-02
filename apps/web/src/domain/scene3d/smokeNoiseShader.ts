@@ -7,7 +7,7 @@ float smokeNoiseHeight(vec3 uv) {
   return 4.6 * 1.05 * dot(textureLod(smokeNoise, uv, 0.).rg, vec2(1., 0.95));
 }
 
-vec2 turbulenceAt(vec3 uvw, float distanceAlongRay, float viewCos, vec3 normal, vec3 sun, out vec3 lightUv, out vec3 lightNormal) {
+vec2 turbulenceAt(vec3 uvw, float distanceAlongRay, float viewCos, vec3 normal, vec3 sun, float smokeClock, out vec3 lightUv, out vec3 lightNormal) {
   vec3 up = smokeSourceAxes(vec3(viewMatrix[0].y, viewMatrix[1].y, viewMatrix[2].y));
   vec3 right = smokeSourceAxes(vec3(viewMatrix[0].x, viewMatrix[1].x, viewMatrix[2].x));
   vec3 back = smokeSourceAxes(vec3(viewMatrix[0].z, viewMatrix[1].z, viewMatrix[2].z));
@@ -45,7 +45,9 @@ vec2 turbulenceAt(vec3 uvw, float distanceAlongRay, float viewCos, vec3 normal, 
   // t15 shifts 0.05 along the blended normal and subtracts 0.025 along the
   // radial normal. The captured 50% normal blend cancels the radial term.
   vec3 surfaceNormal = right * normal.x + up * normal.y + back * normal.z;
-  lightNormal = 0.5 * (surfaceNormal + normalize(uvw - 0.5)) + right * lightSlope.x + up * lightSlope.y;
+  vec3 radial = uvw - 0.5;
+  radial /= max(length(radial), 1e-8);
+  lightNormal = 0.5 * (surfaceNormal + radial) + right * lightSlope.x + up * lightSlope.y;
   lightUv = clamp(uvw + 0.025 * surfaceNormal + 0.05 * (right * lightSlope.x + up * lightSlope.y), 0.03, 0.97);
   float height = 0.95 + 0.5 * (min(coarse, 1.) - 0.95)
     + 0.35 * viewCos * min(distanceAlongRay * 0.005, 1.) * (min(fine, 1.) - 0.95);

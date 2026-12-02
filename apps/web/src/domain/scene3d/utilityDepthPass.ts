@@ -31,10 +31,10 @@ export class UtilityDepthPass {
   render(
     camera: PerspectiveCamera, effects: UtilityEffects, map: MapSceneObjects | null,
     width: number, height: number, cutHeight: number,
-  ): void {
+  ): DepthTexture | null {
     if (!effects.needsSceneDepth(camera)) {
       this.stationaryFrames = 0;
-      return;
+      return null;
     }
 
     const target = this.frameDepth ??= depthTarget(width, height);
@@ -56,6 +56,7 @@ export class UtilityDepthPass {
       effects.root.visible = true;
     }
     effects.setSceneDepth(target.depthTexture, camera.near, camera.far);
+    return target.depthTexture;
   }
 
   private viewIsStationary(camera: PerspectiveCamera, width: number, height: number, cutHeight: number): boolean {

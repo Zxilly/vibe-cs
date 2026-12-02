@@ -278,6 +278,36 @@ impl Cs2AssetStore {
         self.package.clone()
     }
 
+    /// The optional core package, inside the installation the user opened.
+    pub fn engine_package_path(&self) -> Result<Option<PathBuf>> {
+        let Some(game) = self.game_root() else {
+            return Ok(None);
+        };
+        self.existing_package(&game.join("core").join("pak01_dir.vpk"))
+    }
+
+    pub(crate) fn engine_package(&self) -> Result<Option<VpkArchive>> {
+        self.engine_package_path()?
+            .map(|path| VpkArchive::open_with_limits(path, self.limits))
+            .transpose()
+    }
+
+    /// Opening just csgo puts its sibling content outside the selected root.
+    fn game_root(&self) -> Option<&Path> {
+        self.content_root
+            .parent()
+            .filter(|parent| parent.starts_with(&self.installation_root))
+    }
+
+    fn existing_package(&self, candidate: &Path) -> Result<Option<PathBuf>> {
+        match fs::canonicalize(candidate) {
+            Ok(path) if path.starts_with(&self.installation_root) => Ok(Some(path)),
+            Ok(path) => Err(SourceAssetError::ResourceOutsideContent(path)),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(SourceAssetError::io(candidate, error)),
+        }
+    }
+
     /// What a map's scene is read from. The map's own package must exist; the
     /// others are listed when they do. Opens the map package, whose entities
     /// name the 3D skybox.
@@ -297,27 +327,15 @@ impl Cs2AssetStore {
     /// materials there), then the shared game and engine packages.
     fn map_scene_package_paths(&self, map_name: &str) -> Result<Vec<PathBuf>> {
         let mut paths = vec![self.map_package_path(map_name)?];
-        // The folder holding `csgo`, unless the installation root is `csgo`
-        // itself and its neighbours lie outside what was opened.
-        let game = self
-            .content_root
-            .parent()
-            .filter(|game| game.starts_with(&self.installation_root));
-        let addon = game.map(|game| {
-            game.join("csgo_community_addons")
+        if let Some(game) = self.game_root() {
+            let addon = game
+                .join("csgo_community_addons")
                 .join(map_name)
-                .join(format!("{map_name}_dir.vpk"))
-        });
-        let shared = Some(self.content_root.join("pak01_dir.vpk"));
-        let engine = game.map(|game| game.join("core").join("pak01_dir.vpk"));
-        for candidate in [addon, shared, engine].into_iter().flatten() {
-            match fs::canonicalize(&candidate) {
-                Ok(path) if path.starts_with(&self.installation_root) => paths.push(path),
-                Ok(path) => return Err(SourceAssetError::ResourceOutsideContent(path)),
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                Err(error) => return Err(SourceAssetError::io(&candidate, error)),
-            }
+                .join(format!("{map_name}_dir.vpk"));
+            paths.extend(self.existing_package(&addon)?);
         }
+        paths.extend(self.existing_package(&self.content_root.join("pak01_dir.vpk"))?);
+        paths.extend(self.engine_package_path()?);
         Ok(paths)
     }
 

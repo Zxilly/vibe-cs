@@ -612,7 +612,6 @@ pub(crate) fn read_vtex_archive_rgba_level(
     Ok(level)
 }
 
-#[cfg(test)]
 pub(crate) fn read_vtex_level(bytes: &[u8], min_edge: u32) -> Result<VtexLevel> {
     read_flat_level(bytes, bytes.len(), min_edge, |range| {
         Ok(require_range(bytes, range.start, range.len())?.to_vec())

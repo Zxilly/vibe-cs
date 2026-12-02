@@ -161,13 +161,15 @@ These are internal application-dispatcher routes, carried through Tauri IPC:
   what it needs.
 - `GET /api/source-assets/utility-sprites` returns the installed main fire, Molotov center and
   both grenade outline animation atlases, the HE flare texture and the two fire
-  particle snapshots, the CT gas flame sequences, and the two sampled channels of the 128³ smoke noise as a validated `VSPR` v4 binary of at most 16 MiB.
+  particle snapshots, the CT gas flame sequences, and the sampled RG channels of the 128³ smoke noise.
+  VSPR v5 also stores the red channel of the engine’s 256² screen-space blue noise in `smokeDither`.
+  Opening only the CS2 content folder leaves this field null. The response is limited to 16 MiB.
   `fireEdge` and `fireFiller` have a particle count and offsets to packed
   float32 arrays for positions, normals and radii in Source coordinates.
   The filler also carries per-particle opacity and authored scratch values.
   Both snapshots preserve their original particle order. The response uses
   `application/octet-stream`, `no-store` and `nosniff`. Its cache key includes
-  the sprite format revision and game package fingerprint. Updating the package
+  the sprite format revision and the fingerprints of the game and available engine packages. Updating the package
   or clearing the generated cache regenerates the textures on the next request.
 
 Settings expose only usage and one cleanup action. Cache inspection does not

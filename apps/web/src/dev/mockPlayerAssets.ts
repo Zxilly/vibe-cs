@@ -213,7 +213,8 @@ export function mockUtilitySprites(): ArrayBuffer {
   const fireFiller = { ...snapshot(12), opacity: floats(Array(8).fill(0.75)), scratch: floats(Array(8).fill(15)) };
   const smokeNoise = { edge: 2, offset: section.append(Uint8Array.from({ length: 16 }, (_, i) => i)) };
   const incendiaryGas = { texture: sprite([1, 7, 1, 1, 6, 0, 0, 7, 1, 7, 6, 7, 1, 1, 1, 1], 0xff80), sequences };
-  return section.container('VSPR', 4, { incendiaryGas, smokeNoise, texture, heFlare, sequences, molotovOutline, incendiaryOutline, molotovCenter, fireEdge, fireFiller });
+  const smokeDither = { edge: 2, offset: section.append(Uint8Array.of(0, 85, 170, 255)) };
+  return section.container('VSPR', 5, { incendiaryGas, smokeDither, smokeNoise, texture, heFlare, sequences, molotovOutline, incendiaryOutline, molotovCenter, fireEdge, fireFiller });
 }
 
 export function mockPlayerKit(): ArrayBuffer {

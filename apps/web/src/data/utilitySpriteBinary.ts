@@ -25,9 +25,15 @@ export interface FireFillerSnapshot extends FireSnapshot {
   readonly scratch: Float32Array;
 }
 
+interface PackedNoise {
+  readonly edge: number;
+  readonly data: Uint8Array<ArrayBuffer>;
+}
+
 export interface UtilitySpriteAtlas extends FireSpriteSheet<'bc3'> {
   readonly incendiaryGas: FireSpriteSheet<'bc3'>;
-  readonly smokeNoise: { readonly edge: number; readonly data: Uint8Array<ArrayBuffer> };
+  readonly smokeNoise: PackedNoise;
+  readonly smokeDither: PackedNoise | null;
   readonly fireEdge: FireSnapshot;
   readonly fireFiller: FireFillerSnapshot;
   readonly heFlare: AssetTexture<'bc3'>;
@@ -95,9 +101,17 @@ function readSnapshot(container: AssetContainer, value: unknown): FireSnapshot {
   return { count: size, positions, normals, radii };
 }
 
+function readNoise(container: AssetContainer, buffer: ArrayBuffer, value: unknown, dimensions: 2 | 3): PackedNoise {
+  const source = object(value);
+  const edge = within(source['edge'], 1, dimensions === 2 ? 256 : 128);
+  check((edge & (edge - 1)) === 0);
+  const byteLength = dimensions === 2 ? edge ** 2 : 2 * edge ** 3;
+  return { edge, data: new Uint8Array(buffer, container.at(source['offset'], byteLength), byteLength) };
+}
+
 export function readUtilitySprites(buffer: ArrayBuffer): UtilitySpriteAtlas {
   check(buffer.byteLength <= 16 * 1024 * 1024);
-  const container = openAssetContainer(buffer, 'VSPR', 4);
+  const container = openAssetContainer(buffer, 'VSPR', 5);
   const { manifest } = container;
   const fire = readSheet(container, manifest, 'bc3', 2048);
   const heFlare = container.texture(manifest['heFlare'], ['bc3'] as const);
@@ -114,12 +128,8 @@ export function readUtilitySprites(buffer: ArrayBuffer): UtilitySpriteAtlas {
   const opacity = container.float32s(filler['opacity'], core.count);
   const scratch = container.float32s(filler['scratch'], core.count);
   check(opacity.every((alpha) => alpha >= 0 && alpha <= 1) && scratch.every(Number.isFinite));
-  const noise = object(manifest['smokeNoise']);
-  const noiseEdge = within(noise['edge'], 1, 128);
-  check((noiseEdge & (noiseEdge - 1)) === 0);
-  const noiseBytes = 2 * noiseEdge ** 3;
-  const noiseOffset = container.at(noise['offset'], noiseBytes);
-  const smokeNoise = { edge: noiseEdge, data: new Uint8Array(buffer, noiseOffset, noiseBytes) };
+  const smokeNoise = readNoise(container, buffer, manifest['smokeNoise'], 3);
+  const smokeDither = manifest['smokeDither'] === null ? null : readNoise(container, buffer, manifest['smokeDither'], 2);
   const incendiaryGas = readSheet(container, manifest['incendiaryGas'], 'bc3', 2048);
   const gas = incendiaryGas.texture.mips;
   const lastGas = gas.at(-1)!.data;
@@ -127,7 +137,10 @@ export function readUtilitySprites(buffer: ArrayBuffer): UtilitySpriteAtlas {
   check(lastMip.byteOffset + lastMip.byteLength === fireEdge.positions.byteOffset
     && fireEdge.radii.byteOffset + fireEdge.radii.byteLength === core.positions.byteOffset
     && core.radii.byteOffset + core.radii.byteLength === opacity.byteOffset
-    && opacity.byteOffset + opacity.byteLength === scratch.byteOffset && scratch.byteOffset + scratch.byteLength === noiseOffset && noiseOffset + noiseBytes === gas[0]!.data.byteOffset
-    && lastGas.byteOffset + lastGas.byteLength === buffer.byteLength);
-  return { ...fire, incendiaryGas, smokeNoise, heFlare, molotovOutline, incendiaryOutline, molotovCenter, fireEdge, fireFiller: { ...core, opacity, scratch } };
+    && opacity.byteOffset + opacity.byteLength === scratch.byteOffset
+    && scratch.byteOffset + scratch.byteLength === smokeNoise.data.byteOffset
+    && smokeNoise.data.byteOffset + smokeNoise.data.byteLength === gas[0]!.data.byteOffset
+    && lastGas.byteOffset + lastGas.byteLength === (smokeDither?.data.byteOffset ?? buffer.byteLength)
+    && (smokeDither === null || smokeDither.data.byteOffset + smokeDither.data.byteLength === buffer.byteLength));
+  return { ...fire, incendiaryGas, smokeNoise, smokeDither, heFlare, molotovOutline, incendiaryOutline, molotovCenter, fireEdge, fireFiller: { ...core, opacity, scratch } };
 }

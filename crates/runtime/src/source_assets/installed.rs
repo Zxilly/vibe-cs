@@ -48,6 +48,12 @@ fn key(store: &Cs2AssetStore, request: InstalledAssetRequest) -> Result<String, 
         InstalledAssetRequest::UtilitySprites => {
             hash.update(b"utility-sprites\0");
             hash.update(UTILITY_SPRITES_REVISION.to_le_bytes());
+            if let Some(core) = store
+                .engine_package_path()
+                .map_err(installation_asset_error)?
+            {
+                cache::hash_package(&mut hash, &core)?;
+            }
         }
         InstalledAssetRequest::Kit => {
             hash.update(b"kit\0");
@@ -384,6 +390,24 @@ mod tests {
         assert!(kit.entry.path.exists(), "kept until replaced");
         updated.load_with(built).unwrap();
         assert!(!kit.entry.path.exists(), "a new kit retires the old one");
+    }
+
+    #[test]
+    fn only_utility_sprites_follow_the_selected_engine_package() {
+        let (root, store) = fixture();
+        let utility = InstalledAssetRequest::UtilitySprites;
+        let without_core = key(&store, utility).unwrap();
+        let kit = key(&store, InstalledAssetRequest::Kit).unwrap();
+        let core = root.path().join("game/core/pak01_dir.vpk");
+        fs::create_dir_all(core.parent().unwrap()).unwrap();
+        fs::write(&core, b"version one").unwrap();
+        let first = key(&store, utility).unwrap();
+        assert_ne!(first, without_core);
+        fs::write(&core, b"updated engine package").unwrap();
+        assert_ne!(first, key(&store, utility).unwrap());
+        assert_eq!(kit, key(&store, InstalledAssetRequest::Kit).unwrap());
+        fs::remove_file(core).unwrap();
+        assert_eq!(key(&store, utility).unwrap(), without_core);
     }
 
     #[test]

@@ -138,9 +138,13 @@ varying vec3 vMotion;
 varying vec3 vColor;
 void main() {
   #ifdef EFFECTS_BLOOM
-  // All three authored fire passes share the scene buffer. Fallback trails,
-  // ground lights and other procedural instances produce no glow-only geometry.
-  if (glowShape.z < -2.5 || glowShape.z > 0.5 || glowShape.w <= 0.0) {
+  // Only authored sprites have a second draw in the effects bloom target.
+  #ifdef HE_FLARE
+  bool authored = glowShape.z > 2.5;
+  #else
+  bool authored = glowShape.z >= -2.5 && glowShape.z <= 0.5;
+  #endif
+  if (!authored || glowShape.w <= 0.0) {
     gl_Position = vec4(2., 2., 2., 1.);
     return;
   }
@@ -257,6 +261,12 @@ varying vec2 vCorner;
 varying vec4 vShape;
 varying vec3 vMotion;
 varying vec3 vColor;
+#ifdef HE_FLARE
+vec4 sampleHeFlare() {
+  vec4 flare = texture2D(heFlare, vec2(vCorner.x, -vCorner.y) * 0.5 + 0.5);
+  return vec4(flare.rgb * vColor, flare.a * spriteDepthFade(40.0));
+}
+#endif
 /* Dull red through orange to a pale yellow core, in linear light. */
 vec3 flameRamp(float heat) {
   return vec3(0.9, 0.2, 0.03) * smoothstep(0.0, 0.45, heat)
@@ -271,11 +281,19 @@ void main() {
   // The independent render target has no map depth attachment. Reject covered
   // fragments against the same depth used to feather the direct pass.
   if (!hasSceneDepth) discard;
+  #ifdef HE_FLARE
+  vec4 flare = sampleHeFlare();
+  colour = 16.0 * flare.rgb;
+  strength = flare.a;
+  #else
   shadeGroundFire(kind, vColor, colour, strength);
+  #endif
   float alpha = strength * vShape.w;
   if (alpha <= 0.) discard;
   alpha *= fireBloomTransmission();
-  #ifdef INCENDIARY_FIRE
+  #ifdef HE_FLARE
+  float cover = vMotion.z;
+  #elif defined(INCENDIARY_FIRE)
   float cover = kind > 0. ? 1. : (kind < -1.5 || kind == -0.5) ? 0.5 : 0.;
   #else
   float cover = 0.;
@@ -334,9 +352,9 @@ void main() {
     colour = mix(vColor, vec3(1.0), core * 0.45);
   #ifdef HE_FLARE
   } else if (kind > 2.5) {
-    vec4 flare = texture2D(heFlare, vec2(vCorner.x, -vCorner.y) * 0.5 + 0.5);
-    colour = 4.0 * flare.rgb * vColor;
-    strength = flare.a * spriteDepthFade(40.0);
+    vec4 flare = sampleHeFlare();
+    colour = 4.0 * flare.rgb;
+    strength = flare.a;
   #endif
   } else {
     float r = length(vCorner);

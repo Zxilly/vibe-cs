@@ -511,6 +511,9 @@ export class UtilityEffects {
     { ...this.nativeIncendiaryMaterial.uniforms, ...this.bloomSmoke.uniforms }, { ...this.nativeIncendiaryMaterial.defines, EFFECTS_BLOOM: '' },
   );
   private readonly nativeHeMaterial = glowMaterial({ ...this.lighting, heFlare: this.heSampler }, { HE_FLARE: '' });
+  private readonly heBloomMaterial = glowMaterial(
+    { ...this.nativeHeMaterial.uniforms, ...this.bloomSmoke.uniforms }, { ...this.nativeHeMaterial.defines, EFFECTS_BLOOM: '' },
+  );
 
   setUtilitySprites(atlas: UtilitySpriteAtlas | null, supportsHdr = true): void {
     if (atlas === this.spriteAtlas && (atlas === null || supportsHdr === (this.incendiaryOutline.value !== null))) return;
@@ -564,7 +567,7 @@ export class UtilityEffects {
   /** Call after resolving opaque depth for this camera. The bloom geometry
    * borrows the direct draw's current instance buffer and world transform. */
   hasVisibleBloom(camera: Camera): boolean {
-    if (!this.root.visible || !this.fireSheets || this.bloomScene.children.length === 0) return false;
+    if (!this.root.visible || this.bloomScene.children.length === 0) return false;
     camera.updateMatrixWorld();
     this.root.updateWorldMatrix(true, true);
     this.view.setFromProjectionMatrix(this.viewProjection.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
@@ -751,15 +754,18 @@ export class UtilityEffects {
     visual.shown = { puffs, centre: projectile.position };
     visual.puffs.set(farToNear(puffs, this.eye), projectile.position);
     visual.glows.set(glows, projectile.position);
-    if (nativeFire && !visual.bloom) {
-      visual.bloom = new Mesh(visual.glows.mesh.geometry, this.fireBloomMaterial);
+    const bloomMaterial = showFlare ? this.heBloomMaterial : nativeFire
+      ? (projectile.kind === 'incendiary' ? this.incendiaryBloomMaterial : this.fireBloomMaterial)
+      : null;
+    if (bloomMaterial && !visual.bloom) {
+      visual.bloom = new Mesh(visual.glows.mesh.geometry, bloomMaterial);
       visual.bloom.matrixAutoUpdate = false;
       this.bloomScene.add(visual.bloom);
     }
     if (visual.bloom) {
       visual.bloom.geometry = visual.glows.mesh.geometry;
-      visual.bloom.material = projectile.kind === 'incendiary' ? this.incendiaryBloomMaterial : this.fireBloomMaterial;
-      visual.bloom.visible = nativeFire && glows.some(({ fireFrame, intensity }) => fireFrame !== undefined && intensity > 0);
+      if (bloomMaterial) visual.bloom.material = bloomMaterial;
+      visual.bloom.visible = showFlare || (nativeFire && glows.some(({ fireFrame, intensity }) => fireFrame !== undefined && intensity > 0));
     }
   }
 
@@ -793,9 +799,11 @@ export class UtilityEffects {
     this.smokeRise = undefined;
     this.setMap(null);
     this.smokeNoise?.dispose();
+    this.smokeNoise = undefined;
     this.shadows.dispose();
     this.setUtilitySprites(null);
     this.nativeHeMaterial.dispose();
+    this.heBloomMaterial.dispose();
     this.fireBloomMaterial.dispose();
     this.incendiaryBloomMaterial.dispose();
     this.nativeIncendiaryMaterial.dispose();

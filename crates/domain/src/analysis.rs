@@ -519,6 +519,38 @@ pub struct ReplayFrame {
     pub bomb: Option<ReplayBomb>,
 }
 
+/// A positioned HE detonation identified by its original demo tick and entity index.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, TS)]
+#[serde(deny_unknown_fields)]
+#[ts(export)]
+pub struct ReplayHeDetonation {
+    pub tick: u64,
+    pub entity_id: u32,
+    pub position: [f64; 3],
+}
+
+pub const REPLAY_MAX_HE_DETONATIONS: usize = 65_536;
+pub const REPLAY_HE_LOOKBACK_SECONDS: f64 = 5.0;
+
+#[must_use]
+pub fn valid_he_detonations(
+    rows: &[ReplayHeDetonation],
+    start: u64,
+    end: u64,
+    tick_rate: f64,
+) -> bool {
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let first = start.saturating_sub((REPLAY_HE_LOOKBACK_SECONDS * tick_rate).ceil() as u64);
+    rows.len() <= REPLAY_MAX_HE_DETONATIONS
+        && rows
+            .windows(2)
+            .all(|w| (w[0].tick, w[0].entity_id) < (w[1].tick, w[1].entity_id))
+        && rows.iter().all(|r| {
+            (first..=end).contains(&r.tick)
+                && r.position.iter().all(|v| v.abs() <= f64::from(f32::MAX))
+        })
+}
+
 /// A recorded weapon discharge at the original Demo tick.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, TS)]
 #[serde(deny_unknown_fields)]
@@ -556,6 +588,7 @@ pub struct ReplayFidelityMetadata {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct ReplayArtifact {
+    pub he_detonations: Vec<ReplayHeDetonation>,
     #[serde(with = "crate::compact_replay_frames")]
     pub frames: Vec<ReplayFrame>,
     pub fidelity: ReplayFidelityMetadata,
@@ -1042,6 +1075,7 @@ mod tests {
 
     fn current_replay_artifact() -> ReplayArtifact {
         ReplayArtifact {
+            he_detonations: Vec::new(),
             frames: vec![ReplayFrame {
                 tick: 100,
                 players: vec![ReplayPlayer {

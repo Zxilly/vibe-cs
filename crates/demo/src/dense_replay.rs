@@ -146,6 +146,12 @@ pub fn extract_replay(
     apply_replay_state(&mut frames, &events, &evidence.flames, &evidence.smoke)?;
     cancellation.check()?;
     Ok(ReplayArtifact {
+        he_detonations: crate::replay::he_detonations(
+            &events,
+            frames.first().map_or(0, |f| f.tick),
+            frames.last().map_or(0, |f| f.tick),
+            tick_rate,
+        )?,
         fidelity: ReplayFidelityMetadata {
             mode: ReplayFidelityMode::Hybrid,
             tick_rate,

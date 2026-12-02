@@ -660,6 +660,7 @@ mod tests {
         }
         async fn replay_from_run(&self, run_id: Uuid) -> Result<crate::ReplayPayload, DomainError> {
             Ok(crate::ReplayPayload {
+                he_detonations: Vec::new(),
                 frames: vec![vibe_cs_domain::ReplayFrame {
                     tick: 100,
                     players: Vec::new(),
@@ -732,6 +733,7 @@ mod tests {
 
     fn round_replay_artifact(run_id: Uuid, round: u32) -> vibe_cs_domain::RoundReplayArtifact {
         vibe_cs_domain::RoundReplayArtifact {
+            he_detonations: Vec::new(),
             metadata: vibe_cs_domain::RoundReplayMetadata {
                 producer_run_id: run_id,
                 demo_id: Uuid::new_v4(),
@@ -851,7 +853,7 @@ mod tests {
             "application/vnd.vibe-cs.replay"
         );
         let bytes = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
-        assert_eq!(&bytes[..8], b"ARPL\x07\0\x01\0");
+        assert_eq!(&bytes[..8], b"ARPL\x09\0\x01\0");
         let mut decoded = Vec::new();
         std::io::Read::read_to_end(
             &mut flate2::read::ZlibDecoder::new(&bytes[16..]),

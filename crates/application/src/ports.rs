@@ -126,6 +126,7 @@ pub struct ReplayCacheMetadata {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, TS)]
 #[ts(export)]
 pub struct ReplayPayload {
+    pub he_detonations: Vec<vibe_cs_domain::ReplayHeDetonation>,
     pub frames: Vec<ReplayFrame>,
     pub fidelity: ReplayFidelityMetadata,
     pub cache: ReplayCacheMetadata,

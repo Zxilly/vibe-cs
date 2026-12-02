@@ -1,6 +1,6 @@
-# ARPL v8 · dense replay
+# ARPL v9 · dense replay
 
-ARPL v8 is the only whole-match replay wire format. The application writer is
+ARPL v9 is the only whole-match replay wire format. The application writer is
 `crates/application/src/replay_binary.rs`; the browser reader is
 `apps/web/src/data/replayBinary.ts`. Readers accept version 8.
 `GET /api/demos/{id}/replay.bin` reads the current Demo projection;
@@ -132,6 +132,13 @@ u16 weapon item definition. Events are in nondecreasing tick order. The
 browser attaches each event to the first sampled frame at or after its tick.
 The limits are 100,000 fires per replay and 512 per frame.
 
+A u32 HE detonation count and the detonation records follow the weapon fires.
+Each record contains its exact u32 Demo tick, u32 entity ID, and three finite
+f32 Source coordinates. Records are strictly ascending by tick and then entity
+ID. With at least one frame, ticks may begin up to five seconds before the first
+frame, rounded up to the next tick and clamped to zero, and end at the last
+frame tick. The limit is 65,536 records. Empty replays have no events.
+
 Player indices and projectile identities cannot repeat within one frame. Boolean
 fields accept only 0 or 1. Projectile flag bits 0–3 mean active, masks vision,
 effect phase, and smoke RGB. Without bit 2 the phase is flying. Only smoke
@@ -180,16 +187,16 @@ published URL positions and editing boundaries remain integer ticks.
 
 ## Verification
 
-The committed synthetic `apps/web/src/data/test/fixtures/replay-v8.bin` is written
-by the production Rust encoder (`export_v8_browser_fixture` with `VIBE_ARPL_FIXTURE`).
+The committed synthetic `apps/web/src/data/test/fixtures/replay-v9.bin` is written
+by the production Rust encoder (`export_v9_browser_fixture` with `VIBE_ARPL_FIXTURE`).
 It covers negative/delta coordinates, pitch, wraparound yaw, input masks, both
 sides, a null agent and side, painted and unpainted weapons, partial crouch,
 flights, effects, smoke RGB and density, inferno flames and planted bomb state. Browser tests
 read it and reject every truncated prefix, old versions, corruption and bad bounds.
 
 Real files stay under ignored `artifacts/simple-3d/`. Opt-in tests use
-`VIBE_REPLAY_V8_BIN` for browser decoding and `VIBE_DENSE_REPLAY_JSON`,
-`VIBE_DENSE_REPLAY_BINARY` for `export_real_v8_for_browser`.
+`VIBE_REPLAY_V9_BIN` for browser decoding and `VIBE_DENSE_REPLAY_JSON`,
+`VIBE_DENSE_REPLAY_BINARY` for `export_real_v9_for_browser`.
 `crates/demo/examples/replay_probe.rs` runs production extraction from a Demo and
 normalized analysis JSON (created when absent) and prints side/agent per half,
 active (item, kit) pairs, a sampled crouch transition and one inferno's flames. Runtime's `real_major_m1_whole_replay_is_dense_and_reuses_its_cache`

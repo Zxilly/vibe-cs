@@ -502,6 +502,55 @@ fn canonical_weapon_kind(event: &TimelineEvent) -> String {
     }
 }
 
+#[allow(clippy::float_cmp, reason = "duplicate observations require exact finite coordinates")]
+pub(crate) fn he_detonations(
+    events: &[TimelineEvent],
+    start: u64,
+    end: u64,
+    tick_rate: f64,
+) -> DemoResult<Vec<vibe_cs_domain::ReplayHeDetonation>> {
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let earliest = start
+        .saturating_sub((vibe_cs_domain::REPLAY_HE_LOOKBACK_SECONDS * tick_rate).ceil() as u64);
+    let mut rows = std::collections::BTreeMap::new();
+    for event in events {
+        if !event.id.starts_with("hegrenade_detonate-") || !(earliest..=end).contains(&event.tick) {
+            continue;
+        }
+        let Some(position) = valid_position(event) else {
+            continue;
+        };
+        let Some(entity_id) = event
+            .detail
+            .get("entityid")
+            .and_then(serde_json::Value::as_u64)
+            .and_then(|v| u32::try_from(v).ok())
+        else {
+            continue;
+        };
+        if let Some(previous) = rows.insert((event.tick, entity_id), position)
+            && previous != position
+        {
+            return Err(DemoError::Parse(
+                "conflicting HE detonation positions".to_owned(),
+            ));
+        }
+        if rows.len() > vibe_cs_domain::REPLAY_MAX_HE_DETONATIONS {
+            return Err(DemoError::Parse("too many HE detonations".to_owned()));
+        }
+    }
+    Ok(rows
+        .into_iter()
+        .map(
+            |((tick, entity_id), position)| vibe_cs_domain::ReplayHeDetonation {
+                tick,
+                entity_id,
+                position,
+            },
+        )
+        .collect())
+}
+
 fn lifecycle_key(event: &TimelineEvent) -> Option<String> {
     const ID_KEYS: [&str; 6] = [
         "entityid",
@@ -984,6 +1033,27 @@ mod tests {
             position,
             detail: json!({"health": 63, "armor": 20}),
         }
+    }
+
+    #[test]
+    fn he_prefix_keeps_original_tick_and_deduplicates_only_identical_events() {
+        let mut e = named_grenade("hegrenade_detonate", 100, [1., 2., 3.]);
+        e.detail = serde_json::json!({"entityid":148});
+        let mut other = e.clone();
+        other.detail = serde_json::json!({"entityid":149});
+        let events = [other, e.clone(), e.clone()];
+        let retained = he_detonations(&events, 420, 430, 64.).unwrap();
+        assert_eq!(
+            retained
+                .iter()
+                .map(|r| (r.tick, r.entity_id))
+                .collect::<Vec<_>>(),
+            [(100, 148), (100, 149)]
+        );
+        assert!(he_detonations(&events, 421, 431, 64.).unwrap().is_empty());
+        let mut conflict = e.clone();
+        conflict.position = Some([0.; 3]);
+        assert!(he_detonations(&[e, conflict], 100, 100, 64.).is_err());
     }
 
     fn named_grenade(name: &str, tick: u64, position: [f64; 3]) -> TimelineEvent {

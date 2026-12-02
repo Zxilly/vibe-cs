@@ -2,8 +2,10 @@
 import type { ReplayCacheMetadata } from "./ReplayCacheMetadata";
 import type { ReplayFidelityMetadata } from "./ReplayFidelityMetadata";
 import type { ReplayFrame } from "./ReplayFrame";
+import type { ReplayHeDetonation } from "./ReplayHeDetonation";
 
 export type ReplayPayload = {
+  he_detonations: Array<ReplayHeDetonation>;
   frames: Array<ReplayFrame>;
   fidelity: ReplayFidelityMetadata;
   cache: ReplayCacheMetadata;

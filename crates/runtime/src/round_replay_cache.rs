@@ -167,7 +167,12 @@ fn validate_artifact(
     request: &RoundReplayRequest,
 ) -> Result<(), DomainError> {
     let metadata = &artifact.metadata;
-    if metadata.producer_run_id != request.producer_run_id
+    if !vibe_cs_domain::valid_he_detonations(
+        &artifact.he_detonations,
+        artifact.frames.first().map_or(0, |frame| frame.tick),
+        artifact.frames.last().map_or(0, |frame| frame.tick),
+        metadata.tick_rate,
+    ) || metadata.producer_run_id != request.producer_run_id
         || metadata.demo_id != request.demo_id
         || metadata.input_sha256 != request.input_sha256
         || metadata.input_size != request.input_size
@@ -364,6 +369,7 @@ mod tests {
             })
             .collect::<Vec<_>>();
         RoundReplayArtifact {
+            he_detonations: Vec::new(),
             metadata: RoundReplayMetadata {
                 producer_run_id: request.producer_run_id,
                 demo_id: request.demo_id,

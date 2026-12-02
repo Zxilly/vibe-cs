@@ -2274,6 +2274,7 @@ mod tests {
 
     fn replay_artifact(frame_count: usize) -> RoundReplayArtifact {
         RoundReplayArtifact {
+            he_detonations: Vec::new(),
             metadata: RoundReplayMetadata {
                 producer_run_id: Uuid::from_u128(1),
                 demo_id: Uuid::from_u128(2),

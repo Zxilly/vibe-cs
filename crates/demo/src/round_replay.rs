@@ -14,7 +14,7 @@ use crate::{
     validation::read_validated_demo,
 };
 
-pub const ROUND_REPLAY_SAMPLING_CONTRACT_VERSION: u32 = 11;
+pub const ROUND_REPLAY_SAMPLING_CONTRACT_VERSION: u32 = 12;
 pub const ROUND_REPLAY_SAMPLE_INTERVAL_TICKS: u32 = 8;
 pub const MAXIMUM_ROUND_REPLAY_FRAMES: usize = 2_048;
 
@@ -103,6 +103,12 @@ pub fn extract_round_replay(
     let tick_count = u32::try_from(requested_ticks.len())
         .map_err(|_| DemoError::MetadataUnavailable("selected-round replay tick count overflow"))?;
     Ok(RoundReplayArtifact {
+        he_detonations: crate::replay::he_detonations(
+            &utility.events,
+            frames.first().map_or(0, |f| f.tick),
+            frames.last().map_or(0, |f| f.tick),
+            tick_rate,
+        )?,
         metadata: RoundReplayMetadata {
             producer_run_id: request.producer_run_id,
             demo_id: request.demo_id,

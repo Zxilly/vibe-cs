@@ -84,6 +84,7 @@ export const REPLAY_FRAMES: readonly ReplayFrameRecord[] = Array.from({ length: 
 }));
 
 export const REPLAY: ReplayPayload = {
+  he_detonations: [],
   frames: [...REPLAY_FRAMES],
   fidelity: {
     mode: 'entity_snapshots',

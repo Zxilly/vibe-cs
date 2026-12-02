@@ -1,4 +1,4 @@
-//! ARPL v8, the only whole-replay wire: shared identities/strings, a palette of
+//! ARPL v9, the only whole-replay wire: shared identities/strings, a palette of
 //! player looks (side, character, active weapon item and paint) and a bounded
 //! zlib payload. Coordinates use 1/16-unit deltas; angles use 1/128 degree;
 //! the crouch amount uses 1/255 steps. Inferno flames are deltas chained from
@@ -218,7 +218,8 @@ fn input_mask(input: Option<ReplayInputState>) -> u16 {
 }
 
 pub(crate) fn encode_binary_replay(payload: &ReplayPayload) -> ApiResult<Vec<u8>> {
-    if payload.frames.len() > REPLAY_MAX_FRAMES
+    if (payload.frames.is_empty() && !payload.he_detonations.is_empty())
+        || payload.frames.len() > REPLAY_MAX_FRAMES
         || payload.fidelity.frame_count != payload.frames.len() as u64
         || !payload.fidelity.tick_rate.is_finite()
         || !(8.0..=1024.0).contains(&payload.fidelity.tick_rate)
@@ -462,7 +463,25 @@ pub(crate) fn encode_binary_replay(payload: &ReplayPayload) -> ApiResult<Vec<u8>
         writer.u8(u8::try_from(*index).map_err(|_| invalid("player index overflow"))?)?;
         writer.u16(shot.weapon_item)?;
     }
-    let mut header = b"ARPL\x08\0\x01\0".to_vec();
+    if !vibe_cs_domain::valid_he_detonations(
+        &payload.he_detonations,
+        payload.fidelity.start_tick,
+        payload.fidelity.end_tick,
+        payload.fidelity.tick_rate,
+    ) {
+        return Err(invalid("invalid HE detonation table"));
+    }
+    writer.count(payload.he_detonations.len())?;
+    for event in &payload.he_detonations {
+        writer.tick(event.tick)?;
+        writer.push(&event.entity_id.to_le_bytes())?;
+        for value in event.position {
+            #[allow(clippy::cast_possible_truncation)]
+            let coordinate = value as f32;
+            writer.push(&coordinate.to_le_bytes())?;
+        }
+    }
+    let mut header = b"ARPL\x09\0\x01\0".to_vec();
     header.extend_from_slice(
         &u32::try_from(writer.bytes.len())
             .map_err(|_| invalid("replay payload overflow"))?
@@ -488,6 +507,7 @@ mod tests {
 
     fn payload(artifact: ReplayArtifact) -> ReplayPayload {
         ReplayPayload {
+            he_detonations: artifact.he_detonations,
             frames: artifact.frames,
             fidelity: artifact.fidelity,
             cache: crate::ReplayCacheMetadata {
@@ -668,6 +688,18 @@ mod tests {
             bomb: Some(bomb),
         });
         payload(ReplayArtifact {
+            he_detonations: vec![
+                vibe_cs_domain::ReplayHeDetonation {
+                    tick: 4,
+                    entity_id: 148,
+                    position: [-664.75, -930.71875, -191.5625],
+                },
+                vibe_cs_domain::ReplayHeDetonation {
+                    tick: 16,
+                    entity_id: 201,
+                    position: [12., 24., 36.],
+                },
+            ],
             fidelity: ReplayFidelityMetadata {
                 mode: ReplayFidelityMode::Hybrid,
                 tick_rate: 64.0,
@@ -678,6 +710,23 @@ mod tests {
             },
             frames,
         })
+    }
+
+    #[test]
+    fn rejects_invalid_he_detonation_tables() {
+        let mut p = fixture();
+        p.he_detonations.reverse();
+        assert!(encode_binary_replay(&p).is_err());
+        p.he_detonations[0] = p.he_detonations[1].clone();
+        assert!(encode_binary_replay(&p).is_err());
+        let mut p = fixture();
+        p.he_detonations[1].position[0] = f64::NAN;
+        assert!(encode_binary_replay(&p).is_err());
+        p.he_detonations[1].position[0] = f64::MAX;
+        assert!(encode_binary_replay(&p).is_err());
+        p.he_detonations[1].position[0] = 0.;
+        p.he_detonations[1].tick = 25;
+        assert!(encode_binary_replay(&p).is_err());
     }
 
     #[test]
@@ -695,9 +744,9 @@ mod tests {
     }
 
     #[test]
-    fn v8_contains_one_versioned_compressed_envelope() {
+    fn v9_contains_one_versioned_compressed_envelope() {
         let bytes = encode_binary_replay(&fixture()).unwrap();
-        assert_eq!(&bytes[..8], b"ARPL\x08\0\x01\0");
+        assert_eq!(&bytes[..8], b"ARPL\x09\0\x01\0");
         let expected = u32::from_le_bytes(bytes[8..12].try_into().unwrap()) as usize;
         let payload = {
             let mut out = Vec::with_capacity(expected + 1);
@@ -790,7 +839,7 @@ mod tests {
 
     #[test]
     #[ignore = "explicit cross-language fixture regeneration"]
-    fn export_v8_browser_fixture() {
+    fn export_v9_browser_fixture() {
         std::fs::write(
             std::env::var("VIBE_ARPL_FIXTURE").unwrap(),
             encode_binary_replay(&fixture()).unwrap(),
@@ -800,7 +849,7 @@ mod tests {
 
     #[test]
     #[ignore = "requires a real dense replay JSON and an output location"]
-    fn export_real_v8_for_browser() {
+    fn export_real_v9_for_browser() {
         let replay: ReplayArtifact = serde_json::from_slice(
             &std::fs::read(std::env::var("VIBE_DENSE_REPLAY_JSON").unwrap()).unwrap(),
         )
@@ -818,7 +867,7 @@ mod tests {
                 })
         );
         let bytes = encode_binary_replay(&payload(replay)).unwrap();
-        eprintln!("real replay: ARPL v8={} bytes", bytes.len());
+        eprintln!("real replay: ARPL v9={} bytes", bytes.len());
         std::fs::write(std::env::var("VIBE_DENSE_REPLAY_BINARY").unwrap(), bytes).unwrap();
     }
 }

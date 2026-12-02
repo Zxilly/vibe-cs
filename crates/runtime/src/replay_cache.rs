@@ -49,6 +49,7 @@ pub(crate) struct ReplayCache {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct CacheDocument {
+    he_detonations: Vec<vibe_cs_domain::ReplayHeDetonation>,
     key: String,
     content_sha256: String,
     analysis_sha256: String,
@@ -132,6 +133,7 @@ impl ReplayCache {
             let artifact = generate().await?;
             validate_generated_artifact(&artifact)?;
             return Ok(ReplayPayload {
+                he_detonations: artifact.he_detonations,
                 frames: artifact.frames,
                 fidelity: artifact.fidelity,
                 cache: ReplayCacheMetadata {
@@ -155,6 +157,7 @@ impl ReplayCache {
         ensure_cache_directory_mapping(directory, &self.root)?;
         if let Some(cached) = cached {
             return Ok(ReplayPayload {
+                he_detonations: cached.document.he_detonations,
                 frames: cached.document.frames,
                 fidelity: cached.document.fidelity,
                 cache: ReplayCacheMetadata {
@@ -172,6 +175,7 @@ impl ReplayCache {
         validate_generated_artifact(&artifact)?;
         let generated_at = Utc::now();
         let document = CacheDocument {
+            he_detonations: artifact.he_detonations,
             key: key.clone(),
             content_sha256,
             analysis_sha256,
@@ -191,6 +195,7 @@ impl ReplayCache {
         Self::prune(directory, OsStr::new(&name))?;
         ensure_cache_directory_mapping(directory, &self.root)?;
         Ok(ReplayPayload {
+            he_detonations: document.he_detonations,
             frames: document.frames,
             fidelity: document.fidelity,
             cache: ReplayCacheMetadata {
@@ -296,6 +301,12 @@ impl ReplayCache {
                 && document.frame_count == document.frames.len()
                 && frames_are_valid(&document.frames)
                 && fidelity_is_valid(&document.fidelity, &document.frames)
+                && vibe_cs_domain::valid_he_detonations(
+                    &document.he_detonations,
+                    document.fidelity.start_tick,
+                    document.fidelity.end_tick,
+                    document.fidelity.tick_rate,
+                )
         }) {
             if !capability_file_matches_name(directory, name, &file)
                 .map_err(|error| cache_io_error("verify read entry", &error))?
@@ -379,7 +390,13 @@ impl ReplayCache {
 }
 
 fn validate_generated_artifact(artifact: &ReplayArtifact) -> Result<(), DomainError> {
-    if frames_are_valid(&artifact.frames) && fidelity_is_valid(&artifact.fidelity, &artifact.frames)
+    if vibe_cs_domain::valid_he_detonations(
+        &artifact.he_detonations,
+        artifact.fidelity.start_tick,
+        artifact.fidelity.end_tick,
+        artifact.fidelity.tick_rate,
+    ) && frames_are_valid(&artifact.frames)
+        && fidelity_is_valid(&artifact.fidelity, &artifact.frames)
     {
         Ok(())
     } else {
@@ -490,7 +507,7 @@ fn normalized_sha256(value: Option<&str>) -> Option<String> {
 }
 
 fn cache_key(content_sha256: &str, analysis_sha256: &str) -> String {
-    hex_digest(format!("replay-cache-v14\0{content_sha256}\0{analysis_sha256}").as_bytes())
+    hex_digest(format!("replay-cache-v15\0{content_sha256}\0{analysis_sha256}").as_bytes())
 }
 
 fn analysis_digest(analysis: &MatchAnalysis) -> Result<String, DomainError> {
@@ -562,6 +579,7 @@ mod tests {
     #[test]
     fn cache_document_accepts_only_the_current_exact_shape() {
         let document = CacheDocument {
+            he_detonations: Vec::new(),
             key: "a".repeat(64),
             content_sha256: "b".repeat(64),
             analysis_sha256: "c".repeat(64),
@@ -652,6 +670,7 @@ mod tests {
 
     fn artifact() -> ReplayArtifact {
         ReplayArtifact {
+            he_detonations: Vec::new(),
             frames: frames(),
             fidelity: ReplayFidelityMetadata {
                 mode: ReplayFidelityMode::EntitySnapshots,
@@ -693,6 +712,7 @@ mod tests {
             remaining -= count;
         }
         let artifact = ReplayArtifact {
+            he_detonations: Vec::new(),
             fidelity: ReplayFidelityMetadata {
                 mode: ReplayFidelityMode::EntitySnapshots,
                 tick_rate: 64.0,
@@ -745,6 +765,7 @@ mod tests {
             remaining -= count;
         }
         let artifact = ReplayArtifact {
+            he_detonations: Vec::new(),
             fidelity: ReplayFidelityMetadata {
                 mode: ReplayFidelityMode::EntitySnapshots,
                 tick_rate: 64.0,

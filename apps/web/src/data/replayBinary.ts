@@ -1,9 +1,9 @@
-/** ARPL v8. Old envelopes are rejected, never upgraded or read compatibly. */
+/** ARPL v9. Old envelopes are rejected, never upgraded or read compatibly. */
 import { t } from '@lingui/core/macro';
 import type { ReplayInventory } from '../shared/desktop/generated/ReplayInventory';
 
 import { inflateVerified, MAXIMUM_BINARY_BYTES } from './compressedBinary';
-import type { ReplayCacheMetadata, ReplayFidelityMetadata, ReplayFrameRecord, ReplayInputState, ReplayPaint, ReplayPayload, ReplayProjectileRecord, ReplaySide } from '../shared/desktop/dto';
+import type { ReplayCacheMetadata, ReplayFidelityMetadata, ReplayFrameRecord, ReplayHeDetonation, ReplayInputState, ReplayPaint, ReplayPayload, ReplayProjectileRecord, ReplaySide } from '../shared/desktop/dto';
 
 const maximumPlayerRecords = 1_000_000;
 const maximumEffectRecords = 1_000_000;
@@ -13,6 +13,7 @@ const maximumFlames = 64;
 const maximumSmokeCells = 32 ** 3;
 const maximumWeaponFires = 100_000;
 const maximumWeaponFiresPerFrame = 512;
+const maximumHeDetonations = 65_536;
 const sides: readonly (ReplaySide | null)[] = [null, 'T', 'CT'];
 
 /** One palette entry: the per-sample appearance shared by many player records. */
@@ -131,7 +132,7 @@ function readInventory(value: unknown): ReplayInventory | undefined {
 export async function decodeReplayBinary(buffer: ArrayBuffer): Promise<ReplayPayload> {
   if (buffer.byteLength < 16 || buffer.byteLength > MAXIMUM_BINARY_BYTES) invalid();
   const header = new DataView(buffer);
-  if (header.getUint32(0, true) !== 0x4c505241 || header.getUint16(4, true) !== 8 || header.getUint16(6, true) !== 1) throw new Error(t`不支持的二进制回放格式`);
+  if (header.getUint32(0, true) !== 0x4c505241 || header.getUint16(4, true) !== 9 || header.getUint16(6, true) !== 1) throw new Error(t`不支持的二进制回放格式`);
   const reader = new Reader(await inflateVerified(new Uint8Array(buffer, 16), header.getUint32(8, true), header.getUint32(12, true)));
   const cache = cacheMetadata(reader.json());
   const fidelity = fidelityMetadata(reader.json());
@@ -312,6 +313,23 @@ export async function decodeReplayBinary(buffer: ArrayBuffer): Promise<ReplayPay
     if (fires.length === maximumWeaponFiresPerFrame) invalid();
     fires.push({ tick, player_id: shooter.id, weapon_item });
   }
+  const detonationCount = reader.u32();
+  if (detonationCount > maximumHeDetonations || (detonationCount !== 0 && frameCount === 0)) invalid();
+  const firstDetonationTick = Math.max(0, fidelity.start_tick - Math.ceil(fidelity.tick_rate * 5));
+  const he_detonations: ReplayHeDetonation[] = [];
+  let lastTick = -1;
+  let lastEntity = -1;
+  for (let index = 0; index < detonationCount; index += 1) {
+    const tick = reader.u32();
+    const entity_id = reader.u32();
+    if (tick < firstDetonationTick || tick > fidelity.end_tick
+      || tick < lastTick || (tick === lastTick && entity_id <= lastEntity)) invalid();
+    const position: ReplayHeDetonation['position'] = [reader.f32(), reader.f32(), reader.f32()];
+    if (!position.every(Number.isFinite)) invalid();
+    he_detonations.push({ tick, entity_id, position });
+    lastTick = tick;
+    lastEntity = entity_id;
+  }
   if (!reader.done()) invalid();
-  return { frames, cache, fidelity };
+  return { frames, cache, fidelity, he_detonations };
 }

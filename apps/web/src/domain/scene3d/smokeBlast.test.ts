@@ -60,17 +60,35 @@ describe('HE smoke attenuation', () => {
     expect(afterReset).not.toBe(active);
   });
 
-  it('bounds retained identities by cloud count and run count', () => {
+  it('reuses identical rewound shapes after the same cloud has changed', () => {
     const field = new SmokeBlastField();
-    const source: SmokeVoxelRuns = [[centre, 1, 255]];
-    const first = field.runs('first', source, origin, 0, [burst], 80, RATE);
-    for (let i = 0; i < 16; i += 1) field.runs(String(i), source, origin, 0, [burst], 80, RATE);
-    expect(field.runs('first', source, origin, 0, [burst], 80, RATE)).not.toBe(first);
+    const source: SmokeVoxelRuns = [[centre, 3, 255]];
+    const sample = (tick: number) => field.runs('cloud', source, origin, 0, [burst], tick, RATE);
+    const opening = sample(80);
+    const filling = sample(224);
+    expect(filling).not.toEqual(opening);
+    expect(sample(80)).toBe(opening);
+    expect(sample(224)).toBe(filling);
+  });
 
-    const split: SmokeVoxelRuns = Array.from({ length: RANGE }, (_, index) => [index, 1, index % 2 === 0 ? 255 : 32]);
-    const large = field.runs('large', split, origin, 0, [burst], 80, RATE);
-    expect(large.length).toBeGreaterThan(RANGE / 2);
-    field.runs('other large', split, origin, 0, [burst], 80, RATE);
-    expect(field.runs('large', split, origin, 0, [burst], 80, RATE)).not.toBe(large);
+  it('bounds the number and size of recent smoke shapes', () => {
+    const field = new SmokeBlastField();
+    const source: SmokeVoxelRuns = [[0, 1, 32], [centre, 1, 255]];
+    const sample = (shape: SmokeVoxelRuns) => field.runs('cloud', shape, origin, 0, [burst], 80, RATE);
+    const first = sample(source);
+    for (let i = 1; i <= 64; i += 1) sample([[i, 1, 32], [centre, 1, 255]]);
+    expect(sample(source)).not.toBe(first);
+
+    const split: SmokeVoxelRuns = Array.from({ length: 12_000 }, (_, index) => [12_000 + index, 1, index % 2 === 0 ? 255 : 32]);
+    const large = sample(split);
+    expect(large.length).toBeGreaterThan(8_192);
+    sample([[0, 1, 32], ...split]);
+    expect(sample(split)).not.toBe(large);
+
+    const whole: SmokeVoxelRuns = Array.from({ length: RANGE }, (_, index) => [index, 1, index % 2 === 0 ? 255 : 32]);
+    const oversized = sample(whole);
+    expect(oversized.length).toBeGreaterThan(16_384);
+    field.runs('other cloud', whole, origin, 0, [burst], 80, RATE);
+    expect(sample(whole)).not.toBe(oversized);
   });
 });

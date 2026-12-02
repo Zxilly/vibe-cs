@@ -19,6 +19,8 @@ const HEIGHT_RISE = 22;
 const OCCUPIED_REACH = Math.sqrt(3) * SMOKE_CELL * SMOKE_EDGE / 2;
 const MAX_CACHED_CLOUDS = 16;
 const MAX_CACHED_RUNS = SMOKE_EDGE ** 3;
+const MAX_RECENT_SHAPES = 64;
+const MAX_RECENT_RUNS = 16_384;
 
 export interface SmokeBlast {
   readonly tick: number;
@@ -27,7 +29,14 @@ export interface SmokeBlast {
 
 type Runs = [start: number, length: number, density: number][];
 
+interface ActiveBlast {
+  readonly blast: SmokeBlast;
+  readonly strength: number;
+  readonly cover: number;
+}
+
 interface CachedBlast {
+  readonly active: readonly ActiveBlast[];
   readonly source: SmokeVoxelRuns;
   readonly origin: Point3;
   readonly smokeStartTick: number;
@@ -152,7 +161,9 @@ export class SmokeBlastField {
   private readonly positions = new Float64Array(3 * SMOKE_EDGE);
   private readonly latest = new Map<string, CachedBlast>();
   private readonly cover = new WeakMap<SmokeBlast, number>();
+  private readonly recent = new Map<number, SmokeVoxelRuns>();
   private runCount = 0;
+  private recentRunCount = 0;
 
   constructor(private readonly map: MapScene | null = null) {}
 
@@ -169,7 +180,7 @@ export class SmokeBlastField {
         return blast.tick === cached.tick && samePoint(blast.position, cached.position);
       })) return previous.result;
 
-    let result = source;
+    const active: ActiveBlast[] = [];
     for (const blast of blasts) {
       const age = (tick - blast.tick) / tickRate;
       if (age <= OPENING_START || age >= SMOKE_BLAST_SECONDS || blast.tick - smokeStartTick < MIN_SMOKE_AGE * tickRate) continue;
@@ -186,13 +197,50 @@ export class SmokeBlastField {
       const refillEnd = SMOKE_BLAST_SECONDS + (COVERED_REFILL_END - SMOKE_BLAST_SECONDS) * cover;
       const strength = 0.98 * smoothstep(OPENING_START, OPENING_END, age) * (1 - smoothstep(refillStart, refillEnd, age));
       if (strength <= 0.5 / 255) continue;
+      active.push({ blast, strength, cover });
+    }
+
+    // The opening can hold its exact strength across many playback ticks.
+    if (previous && previous.source === source && samePoint(previous.origin, origin)
+      && previous.active.length === active.length && active.every((item, index) => {
+        const cached = previous.active[index]!;
+        return cached.blast === item.blast && cached.strength === item.strength && cached.cover === item.cover;
+      })) return previous.result;
+
+    let result = source;
+    for (const { blast, strength, cover } of active) {
       const attenuated = attenuate(source, origin, blast.position, strength, cover, this.positions);
       if (attenuated !== source) result = result === source ? attenuated : minimumRuns(result, attenuated);
     }
     if (result === source) return source;
-    const stable = previous && sameRuns(previous.result, result) ? previous.result : result;
-    this.remember(id, { source, origin, smokeStartTick, blasts, tick, tickRate, result: stable });
+    const stable = previous && sameRuns(previous.result, result) ? previous.result : this.intern(result);
+    this.remember(id, { active, source, origin, smokeStartTick, blasts, tick, tickRate, result: stable });
     return stable;
+  }
+
+  /** Retain equal output identities so rewinding can reuse their shadow projections. */
+  private intern(runs: SmokeVoxelRuns): SmokeVoxelRuns {
+    if (runs.length > MAX_RECENT_RUNS) return runs;
+    let key = 0x811c9dc5;
+    for (const [start, length, density] of runs) {
+      key = Math.imul(key ^ start, 0x01000193);
+      key = Math.imul(key ^ length, 0x01000193);
+      key = Math.imul(key ^ density, 0x01000193);
+    }
+    const previous = this.recent.get(key);
+    if (previous !== undefined) {
+      if (sameRuns(previous, runs)) return previous;
+      this.recentRunCount -= previous.length;
+      this.recent.delete(key);
+    }
+    while (this.recent.size >= MAX_RECENT_SHAPES || this.recentRunCount + runs.length > MAX_RECENT_RUNS) {
+      const [oldestKey, oldest] = this.recent.entries().next().value!;
+      this.recentRunCount -= oldest.length;
+      this.recent.delete(oldestKey);
+    }
+    this.recent.set(key, runs);
+    this.recentRunCount += runs.length;
+    return runs;
   }
 
   private remember(id: string, entry: CachedBlast): void {

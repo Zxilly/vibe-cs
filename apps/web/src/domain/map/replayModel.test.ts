@@ -198,6 +198,44 @@ describe('replay presentation interpolation', () => {
     expect(interpolateReplayFrame(loneFlight, 12172, 64)?.projectiles).toEqual([]);
   });
 
+  const flash = { ...projectile, kind: 'flash', id: 'projectile:104:878', end_tick: 13261,
+    position: [331.90625, -1594.5, -108.125] as [number, number, number] };
+  const burst = { ...flash, id: 'effect:flash:id:104:13269', phase: 'effect' as const, start_tick: 13269, end_tick: 13298,
+    position: [431.8977355957031, -1599.2449951171875, -139.1883544921875] as [number, number, number] };
+  const flashFrames = (effect = burst): ReplayFrameRecord[] => [
+    { tick: 13261, players: [], projectiles: [flash], bomb: null },
+    { tick: effect.start_tick, players: [], projectiles: [effect], bomb: null },
+  ];
+
+  it('bridges a flash flight to its exact burst in a clipped retained window', () => {
+    const replay = flashFrames();
+    expect(interpolateReplayFrame(replay, 13261, 64)?.projectiles).toEqual([flash]);
+    const midpoint = interpolateReplayFrame(replay, 13265, 64)?.projectiles[0];
+    expect(midpoint).toEqual({ ...flash, position: flash.position.map((value, index) => (value + burst.position[index]!) / 2) });
+    expect(interpolateReplayFrame(replay, 13268.875, 64)?.projectiles[0]?.id).toBe(flash.id);
+    expect(interpolateReplayFrame(replay, 13269, 64)?.projectiles).toEqual([burst]);
+    expect(interpolateReplayFrame(replay, 13299, 64)?.projectiles).toEqual([]);
+    expect(interpolateReplayFrame(replay, 13265, 64)?.projectiles[0]).toEqual(midpoint);
+    expect(replay[0]?.projectiles).toEqual([flash]);
+  });
+
+  it('keeps flash expiry when the exact nearby burst is absent', () => {
+    for (const effect of [
+      { ...burst, owner_id: 'other' },
+      { ...burst, kind: 'he' },
+      { ...burst, id: 'effect:flash:id:105:13269' },
+      { ...burst, id: 'effect:flash:id:104:13270', start_tick: 13270 },
+      { ...burst, active: false },
+    ]) {
+      expect(interpolateReplayFrame(flashFrames(effect), 13265, 64)?.projectiles).toEqual([]);
+    }
+    const replay = flashFrames();
+    expect(interpolateReplayFrame(replay.slice(0, 1), 13265, 64)?.projectiles).toEqual([]);
+    expect(interpolateReplayFrame(replay.slice(1), 13265, 64)).toBeNull();
+    replay.splice(1, 0, { tick: 13264, players: [], projectiles: [], bomb: null });
+    expect(interpolateReplayFrame(replay, 13263, 64)?.projectiles).toEqual([]);
+  });
+
   it('builds projectile trails from their own identities rather than their owners', () => {
     const trails = projectileTrails(frames, 16, 64);
     expect(trails).toEqual([{ id: 'projectile:1:2', kind: 'smoke', points: [{ x: 0, y: 0, z: 32 }, { x: 16, y: 0, z: 48 }] }]);

@@ -157,15 +157,20 @@ export function frameAtTick(
   return index < 0 ? null : (frames[index] ?? null);
 }
 
-/** The HE flight closes one tick before the recorded detonation of that entity. */
-function heDetonationPosition(
-  flight: ReplayProjectileRecord, nextTick: number, next: ReadonlyMap<string, ReplayProjectileRecord>,
+const REPLAY_SAMPLE_INTERVAL_TICKS = 8;
+
+function detonationPosition(
+  flight: ReplayProjectileRecord, currentTick: number, nextTick: number, next: ReadonlyMap<string, ReplayProjectileRecord>,
 ): ReplayProjectileRecord['position'] | undefined {
-  if (flight.kind !== 'he' || flight.end_tick + 1 !== nextTick || flight.owner_id === null) return undefined;
+  if (flight.owner_id === null) return undefined;
+  if (flight.kind === 'he') {
+    if (flight.end_tick + 1 !== nextTick) return undefined;
+  } else if (flight.kind !== 'flash' || !flight.active || flight.end_tick < currentTick
+    || flight.end_tick >= nextTick || nextTick - currentTick > REPLAY_SAMPLE_INTERVAL_TICKS) return undefined;
   const entity = /^projectile:(\d+):\d+$/.exec(flight.id)?.[1];
   if (entity === undefined) return undefined;
-  const effect = next.get(`effect:he:id:${entity}:${nextTick}`);
-  if (effect?.phase === 'effect' && effect.kind === 'he' && effect.active
+  const effect = next.get(`effect:${flight.kind}:id:${entity}:${nextTick}`);
+  if (effect?.phase === 'effect' && effect.kind === flight.kind && effect.active
     && effect.start_tick === nextTick && effect.owner_id === flight.owner_id) return effect.position;
   return undefined;
 }
@@ -178,8 +183,9 @@ export function interpolateReplayFrame(frames: readonly ReplayFrameRecord[], tic
   const current = frames[index];
   if (current === undefined) return null;
   const next = frames[index + 1];
-  const projectiles = current.projectiles.filter((projectile) => tick < projectile.end_tick + 1);
-  if (next === undefined || next.tick - current.tick > tickRate) return { ...current, tick, projectiles };
+  if (next === undefined || next.tick - current.tick > tickRate) {
+    return { ...current, tick, projectiles: current.projectiles.filter((projectile) => tick < projectile.end_tick + 1) };
+  }
   const amount = Math.max(0, Math.min(1, (tick - current.tick) / (next.tick - current.tick)));
   const point = (left: readonly number[], right: readonly number[]): [number, number, number] => [
     left[0]! + (right[0]! - left[0]!) * amount,
@@ -189,6 +195,22 @@ export function interpolateReplayFrame(frames: readonly ReplayFrameRecord[], tic
   const angle = (left: number, right: number) => left + (((right - left + 180) % 360 + 360) % 360 - 180) * amount;
   const nextPlayers = new Map(next.players.map((player) => [player.id, player]));
   const nextProjectiles = new Map(next.projectiles.map((projectile) => [projectile.id, projectile]));
+  const projectiles: ReplayProjectileRecord[] = [];
+  for (const projectile of current.projectiles) {
+    const observed = tick < projectile.end_tick + 1;
+    let destination: ReplayProjectileRecord['position'] | undefined;
+    if (projectile.phase === 'flying') {
+      const following = nextProjectiles.get(projectile.id);
+      if (following?.phase === 'flying') {
+        if (observed) destination = following.position;
+      } else {
+        // An exact adjacent detonation can bridge a flash flight's last sampled tick.
+        destination = detonationPosition(projectile, current.tick, next.tick, nextProjectiles);
+      }
+    }
+    if (destination !== undefined) projectiles.push({ ...projectile, position: point(projectile.position, destination) });
+    else if (observed) projectiles.push(projectile);
+  }
   return {
     ...current, tick,
     players: current.players.map((player) => {
@@ -203,13 +225,7 @@ export function interpolateReplayFrame(frames: readonly ReplayFrameRecord[], tic
         duck: player.duck + (following.duck - player.duck) * amount,
       };
     }),
-    projectiles: projectiles.map((projectile) => {
-      if (projectile.phase !== 'flying') return projectile;
-      const following = nextProjectiles.get(projectile.id);
-      const destination = following?.phase === 'flying' ? following.position
-        : heDetonationPosition(projectile, next.tick, nextProjectiles);
-      return destination === undefined ? projectile : { ...projectile, position: point(projectile.position, destination) };
-    }),
+    projectiles,
   };
 }
 

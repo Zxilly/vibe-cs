@@ -38,6 +38,35 @@ function lookPaletteOffset(payload: Uint8Array): number {
   return offset + 2 + u16At(payload, offset) * 5;
 }
 
+function firstPlayerOffset(payload: Uint8Array): number {
+  const view = new DataView(payload.buffer, payload.byteOffset, payload.byteLength);
+  const palette = lookPaletteOffset(payload);
+  const count = view.getUint16(palette, true);
+  let offset = palette + 2;
+  for (let index = 0; index < count; index += 1) {
+    const painted = payload[offset + 5] === 1;
+    offset += 6 + (painted ? 12 : 0);
+    offset += 4 + view.getUint32(offset, true);
+  }
+  // Skip the frame count and the first frame's tick and player count.
+  return offset + 4 + 4 + 1;
+}
+
+function afterDelta(payload: Uint8Array, offset: number): number {
+  while ((payload[offset++]! & 128) !== 0) { /* skip continuation bytes */ }
+  return offset;
+}
+
+function firstXDelta(payload: Uint8Array, encoding: readonly number[]): Uint8Array {
+  const offset = firstPlayerOffset(payload) + 1;
+  const end = afterDelta(payload, offset);
+  const next = new Uint8Array(payload.length + encoding.length - (end - offset));
+  next.set(payload.subarray(0, offset));
+  next.set(encoding, offset);
+  next.set(payload.subarray(end), offset + encoding.length);
+  return next;
+}
+
 function smokeRunsOffset(payload: Uint8Array): number {
   // The Rust fixture has two runs, starting with cell 512, run length 7, and density 255.
   const runCountOffset = Buffer.from(payload).indexOf(Buffer.from([2, 0, 0, 2, 7, 0, 255]));
@@ -66,6 +95,38 @@ describe('ARPL v8 replay', () => {
     expect(replay.frames[0]?.projectiles[0]).toMatchObject({ id: 'projectile:42:3', phase: 'flying', owner_id: '76561198000000001', start_tick: 8, end_tick: 15, radius: null });
     expect(replay.frames[1]?.projectiles[0]).toMatchObject({ phase: 'effect', kind: 'smoke', radius: 144, start_tick: 16, end_tick: 64, masks_vision: true });
     expect(replay.frames[2]?.bomb).toEqual({ position: [4, 5, 0], state: 'planted', carrier_id: null });
+  });
+
+  it('reads a canonical four-byte position delta at the supported coordinate limit', async () => {
+    const binary = rewrite((payload) => firstXDelta(payload, [0xff, 0x8f, 0xa1, 0x0f]));
+    const { frames } = await decodeReplayBinary(binary);
+    expect(frames[0]?.players[0]?.position).toEqual([-1_000_000, 64, 32]);
+  });
+
+  it.each([
+    ['a redundant zero group', [0x80, 0x00]],
+    ['an overflowing final group', [0xff, 0xff, 0xff, 0xff, 0x10]],
+  ] as const)('rejects a position delta with %s', async (_label, encoding) => {
+    const binary = rewrite((payload) => firstXDelta(payload, encoding));
+    await expect(decodeReplayBinary(binary)).rejects.toThrow();
+  });
+
+  it('rejects a truncated delta in a valid compression envelope', async () => {
+    const binary = rewrite((payload) => payload.slice(0, firstPlayerOffset(payload) + 2));
+    await expect(decodeReplayBinary(binary)).rejects.toThrow();
+  });
+
+  it('rejects a duplicate roster index within a frame', async () => {
+    const binary = rewrite((payload) => {
+      const first = firstPlayerOffset(payload);
+      let offset = first + 1;
+      for (let axis = 0; axis < 3; axis += 1) offset = afterDelta(payload, offset);
+      const flags = payload[offset + 14];
+      const second = offset + 15 + (flags === 0 ? 0 : 4);
+      expect([payload[first], payload[second]]).toEqual([0, 1]);
+      payload[second] = payload[first]!;
+    });
+    await expect(decodeReplayBinary(binary)).rejects.toThrow();
   });
 
   it('decodes per-sample side, agent, crouch, active weapon and paint through the shared look palette', async () => {

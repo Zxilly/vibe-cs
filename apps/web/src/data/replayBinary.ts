@@ -44,26 +44,35 @@ class Reader {
   text(): string { const length = this.u16(); if (length > 512) invalid(); return this.decoder.decode(this.raw(length)); }
   json(): unknown { const length = this.u32(); if (length > 64 * 1024) invalid(); return JSON.parse(this.decoder.decode(this.raw(length))) as unknown; }
   delta(): number {
-    let value = 0;
-    for (let shift = 0; shift <= 28; shift += 7) {
-      const byte = this.u8();
-      if (shift === 28 && byte > 15) invalid();
-      value += (byte & 127) * 2 ** shift;
-      if ((byte & 128) === 0) {
-        if (shift !== 0 && byte === 0) invalid();
-        return Math.floor(value / 2) ^ -(value & 1);
+    const bytes = this.bytes;
+    let offset = this.offset;
+    const first = bytes[offset++];
+    if (first === undefined) invalid();
+    // Most position deltas fit in one byte.
+    if (first < 128) {
+      this.offset = offset;
+      return (first >>> 1) ^ -(first & 1);
+    }
+    let value = first & 127;
+    for (let shift = 7; shift <= 28; shift += 7) {
+      const byte = bytes[offset++];
+      if (byte === undefined || (shift === 28 && byte > 15)) invalid();
+      value |= (byte & 127) << shift;
+      if (byte < 128) {
+        if (byte === 0) invalid();
+        this.offset = offset;
+        return (value >>> 1) ^ -(value & 1);
       }
     }
     return invalid();
   }
   position(previous: number[]): [number, number, number] {
-    const position: [number, number, number] = [0, 0, 0];
-    for (let axis = 0; axis < 3; axis += 1) {
-      const value = previous[axis]! + this.delta();
-      if (value < -16_000_000 || value > 16_000_000) invalid();
-      previous[axis] = value; position[axis] = value / 16;
-    }
-    return position;
+    const x = previous[0]! + this.delta();
+    const y = previous[1]! + this.delta();
+    const z = previous[2]! + this.delta();
+    if (Math.abs(x) > 16_000_000 || Math.abs(y) > 16_000_000 || Math.abs(z) > 16_000_000) invalid();
+    previous[0] = x; previous[1] = y; previous[2] = z;
+    return [x / 16, y / 16, z / 16];
   }
   done(): boolean { return this.offset === this.bytes.length; }
 }
@@ -168,6 +177,9 @@ export async function decodeReplayBinary(buffer: ArrayBuffer): Promise<ReplayPay
   // A dense match has hundreds of thousands of player records, but only 1,024
   // possible input masks. Share frozen values; player poses remain independent.
   const inputs = new Map<number, ReplayInputState>();
+  // The rosters and string table give each identity a dense index.
+  const lastPlayerFrame = new Uint32Array(rosterCount);
+  const lastProjectileFrame = new Uint32Array(stringCount);
   let previousTick = -1;
   let playerRecords = 0;
   let effectRecords = 0;
@@ -179,11 +191,11 @@ export async function decodeReplayBinary(buffer: ArrayBuffer): Promise<ReplayPay
     playerRecords += playerCount;
     if (playerCount > rosterCount || playerRecords > maximumPlayerRecords) invalid();
     const players: ReplayFrameRecord['players'] = [];
-    const seenPlayers = new Set<number>();
+    const frameStamp = frameIndex + 1;
     for (let index = 0; index < playerCount; index += 1) {
       const playerIndex = reader.u8(); const identity = identities[playerIndex];
-      if (identity === undefined || seenPlayers.has(playerIndex)) invalid();
-      seenPlayers.add(playerIndex);
+      if (identity === undefined || lastPlayerFrame[playerIndex] === frameStamp) invalid();
+      lastPlayerFrame[playerIndex] = frameStamp;
       const position = reader.position(playerPositions[playerIndex]!);
       const yaw = reader.i16() / 128; const pitch = reader.i16() / 128;
       if (Math.abs(yaw) > 180 || Math.abs(pitch) > 180) invalid();
@@ -201,26 +213,30 @@ export async function decodeReplayBinary(buffer: ArrayBuffer): Promise<ReplayPay
         inputs.set(mask, input);
       }
       const flags = reader.u8();
-      const player = { ...identity, position, yaw, pitch, health, armor, alive: alive === 1, weapon, input, ...look, duck };
-      if (flags === 0) {
-        players.push(player);
-      } else {
+      const playerFields: Omit<ReplayFrameRecord['players'][number], 'duck'> = {
+        id: identity.id, name: identity.name, team: identity.team, position, yaw, pitch, health, armor, alive: alive === 1,
+        weapon, input, side: look.side, character: look.character, weapon_item: look.weapon_item, weapon_paint: look.weapon_paint,
+      };
+      if (look.inventory !== undefined) playerFields.inventory = look.inventory;
+      const player = Object.assign(playerFields, { duck });
+      if (flags !== 0) {
         const airborne = flags & 3;
         const reloading = (flags >> 5) & 3;
         const flash_remaining = reader.f32();
         if ((flags & 0x90) !== 16 || airborne === 3 || reloading === 3 || !(flash_remaining >= 0 && flash_remaining <= 60)) invalid();
-        players.push({ ...player, motion: { airborne: airborne === 0 ? null : airborne === 2, planting: Boolean(flags & 4),
-          defusing: Boolean(flags & 8), flash_remaining, ...(reloading === 0 ? {} : { reloading: reloading === 2 }) } });
+        player.motion = { airborne: airborne === 0 ? null : airborne === 2, planting: Boolean(flags & 4),
+          defusing: Boolean(flags & 8), flash_remaining };
+        if (reloading !== 0) player.motion.reloading = reloading === 2;
       }
+      players.push(player);
     }
     const effectCount = reader.u16(); effectRecords += effectCount;
     if (effectCount > 512 || effectRecords > maximumEffectRecords) invalid();
     const projectiles: ReplayFrameRecord['projectiles'] = [];
-    const seenProjectiles = new Set<number>();
     for (let index = 0; index < effectCount; index += 1) {
       const idIndex = reader.u16(); const id = string(idIndex); const kind = string(reader.u16());
       const owner_id = optionalString(reader.u16()); const flags = reader.u8();
-      if (flags > 15 || seenProjectiles.has(idIndex)) invalid();
+      if (flags > 15 || lastProjectileFrame[idIndex] === frameStamp) invalid();
       const phase = (flags & 4) === 0 ? 'flying' : 'effect';
       let smokeColor: [number, number, number] | undefined;
       if ((flags & 8) !== 0) {
@@ -234,7 +250,7 @@ export async function decodeReplayBinary(buffer: ArrayBuffer): Promise<ReplayPay
           smokeColors.set(idIndex, smokeColor);
         }
       }
-      seenProjectiles.add(idIndex);
+      lastProjectileFrame[idIndex] = frameStamp;
       let previous = projectilePositions.get(idIndex);
       if (previous === undefined) { previous = [0, 0, 0]; projectilePositions.set(idIndex, previous); }
       const position = reader.position(previous);
@@ -245,15 +261,17 @@ export async function decodeReplayBinary(buffer: ArrayBuffer): Promise<ReplayPay
       if (start_tick > end_tick) invalid();
       const flameCount = reader.u8();
       if (flameCount > maximumFlames) invalid();
-      const flame = [...previous];
-      const flames = Array.from({ length: flameCount }, () => reader.position(flame));
+      const flames: ReplayProjectileRecord['flames'] = [];
+      if (flameCount !== 0) {
+        const flame = previous.slice();
+        for (let index = 0; index < flameCount; index += 1) flames.push(reader.position(flame));
+      }
       const length = reader.u16();
       const projectile: ReplayProjectileRecord = { id, kind, owner_id, phase,
-        start_tick, end_tick, position, active: Boolean(flags & 1), masks_vision: Boolean(flags & 2), radius, flames,
-        ...(smokeColor === undefined ? {} : { smoke_color: smokeColor }) };
+        start_tick, end_tick, position, active: Boolean(flags & 1), masks_vision: Boolean(flags & 2), radius, flames };
+      if (smokeColor !== undefined) projectile.smoke_color = smokeColor;
       if (length === 0xffff) {
         smokeShapes.delete(idIndex);
-        projectiles.push(projectile);
       } else {
         let smoke = smokeShapes.get(idIndex);
         if (kind !== 'smoke' || projectile.phase !== 'effect') invalid();
@@ -272,8 +290,9 @@ export async function decodeReplayBinary(buffer: ArrayBuffer): Promise<ReplayPay
           smokeShapes.set(idIndex, smoke);
         }
         if (smoke === undefined) invalid();
-        projectiles.push({ ...projectile, smoke_voxels: smoke });
+        projectile.smoke_voxels = smoke;
       }
+      projectiles.push(projectile);
     }
     const hasBomb = reader.u8();
     if (hasBomb > 1) invalid();

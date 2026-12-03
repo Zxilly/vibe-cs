@@ -9,8 +9,11 @@ import type { MapLighting } from '../../data/mapSceneBinary';
 import type { WaterOpaqueSceneUniforms } from './mapSceneMaterials';
 import { tonemapCurve } from './mapSceneMath';
 import { TONEMAP } from './mapSceneShaders';
+import { sourceAmbientOcclusionComposite, SourceAmbientOcclusionPass } from './sourceAmbientOcclusion';
 import { SourceBloom, sourceEffectsOnlyBloom } from './sourceBloom';
-import { exposureVertex, SourceExposure } from './sourceExposure';
+import { exposureVertex, SourceExposure, type SourceExposureMetering } from './sourceExposure';
+
+const defaultAmbientOcclusionStrength = 0.5;
 
 // Port of ValveResourceFormat's post_processing.frag.slang (MIT, see public/licenses).
 // Screen bloom is composed in display space, while add and blur precede the filmic curve.
@@ -26,9 +29,16 @@ uniform vec3 normalizedBloom;
 uniform float blurStrength;
 varying vec2 vUv;
 varying float vExposure;
+#ifdef AMBIENT_OCCLUSION
+${sourceAmbientOcclusionComposite}
+#endif
 ${TONEMAP}
 void main() {
-  vec3 scene = texture2D(sceneColor, vUv).rgb * vExposure;
+  vec3 scene = texture2D(sceneColor, vUv).rgb;
+  #ifdef AMBIENT_OCCLUSION
+    scene *= ambientVisibility(vUv, scene);
+  #endif
+  scene *= vExposure;
   vec3 bloom = hasBloom ? texture2D(bloomColor, vUv).rgb : vec3(0.0);
   vec3 exposed = scene * (1.0 - blurStrength) + bloom * (normalizedBloom.z + normalizedBloom.x);
   vec3 display = linearToOutputTexel(vec4(mapTonemap(exposed), 1.0)).rgb;
@@ -69,6 +79,15 @@ export class ScenePostProcess {
   private readonly hasBloom = { value: false };
   private readonly bloomColor = { value: null as Texture | null };
   private readonly exposureTexture = { value: null as Texture | null };
+  private readonly aoDepth = { value: null as DepthTexture | null };
+  private readonly aoVisibility = { value: null as Texture | null };
+  private readonly aoProjection = { value: null as SourceAmbientOcclusionPass['depthProjection'] | null };
+  private readonly aoStrength = { value: defaultAmbientOcclusionStrength };
+  private ambientOcclusion: SourceAmbientOcclusionPass | null = null;
+  private ambientOcclusionDepth: DepthTexture | null = null;
+  private ambientOcclusionCamera: PerspectiveCamera | null = null;
+  private ambientOcclusionStrength = defaultAmbientOcclusionStrength;
+  private ambientOcclusionPrepared = false;
   private resized = true;
 
   constructor(private readonly lighting: MapLighting, renderer: WebGLRenderer, captureOpaque = false) {
@@ -110,6 +129,7 @@ export class ScenePostProcess {
         colorCorrection: { value: this.colorCorrection }, correctionSize: { value: correction?.size ?? 1 },
         hasBloom: this.hasBloom, normalizedBloom: { value: normalized }, blurStrength: { value: blurStrength },
         exposureTexture: this.exposureTexture, hasAutoExposure: { value: this.autoExposure !== null },
+        aoDepth: this.aoDepth, aoVisibility: this.aoVisibility, aoProjection: this.aoProjection, aoStrength: this.aoStrength,
         fixedExposure: { value: this.scalar }, biasScale: { value: exposure.biasScale }, mapOutputLinear: { value: false },
         toneCurve: { value: new Vector4(curve.p, curve.q, curve.r, curve.s) },
         toneRange: { value: new Vector4(curve.u, 2.8, curve.white, curve.gain) },
@@ -131,6 +151,7 @@ export class ScenePostProcess {
   }
 
   begin(renderer: WebGLRenderer, width: number, height: number, pov = false): void {
+    this.ambientOcclusionPrepared = false;
     // The additional in-eye draw resolves this same HDR target once more.
     const samples = pov ? this.povSamples : this.samples;
     const changedSamples = this.sceneColor.samples !== samples;
@@ -145,6 +166,37 @@ export class ScenePostProcess {
       renderer.initRenderTarget(this.opaqueScene);
     }
     renderer.setRenderTarget(this.sceneColor);
+  }
+
+  setExposureMetering(settings: Partial<SourceExposureMetering> | null): void {
+    this.autoExposure?.setMetering(settings);
+  }
+
+  /** Use this depth attachment and scene camera during present, until cleared. */
+  setAmbientOcclusionDepth(depthTexture: null): void;
+  setAmbientOcclusionDepth(depthTexture: DepthTexture | null, camera: PerspectiveCamera, strength?: number): void;
+  setAmbientOcclusionDepth(
+    depthTexture: DepthTexture | null, camera: PerspectiveCamera | null = null, strength = defaultAmbientOcclusionStrength,
+  ): void {
+    this.ambientOcclusionDepth = depthTexture;
+    this.ambientOcclusionCamera = depthTexture === null ? null : camera;
+    this.ambientOcclusionStrength = strength;
+    this.ambientOcclusionPrepared = false;
+    if (depthTexture === null) this.aoDepth.value = null;
+  }
+
+  /** Prepare AO immediately for this frame, after drawing the scene depth. */
+  applyAmbientOcclusion(
+    renderer: WebGLRenderer, depthTexture: DepthTexture, camera: PerspectiveCamera, strength = defaultAmbientOcclusionStrength,
+  ): void {
+    this.ambientOcclusionPrepared = true;
+    this.aoDepth.value = null;
+    if (!(strength > 0)) return;
+    const pass = this.ambientOcclusion ??= new SourceAmbientOcclusionPass();
+    this.aoVisibility.value = pass.render(renderer, depthTexture, camera);
+    this.aoDepth.value = depthTexture;
+    this.aoProjection.value = pass.depthProjection;
+    this.aoStrength.value = Math.min(1, strength);
   }
 
   renderWithWater(renderer: WebGLRenderer, scene: Scene, camera: PerspectiveCamera, water: WaterOpaqueSceneUniforms): void {
@@ -196,6 +248,19 @@ export class ScenePostProcess {
     }
     // Switching off the multisample target resolves the linear scene for sampling.
     renderer.setRenderTarget(null);
+    if (!this.ambientOcclusionPrepared) {
+      this.aoDepth.value = null;
+      if (this.ambientOcclusionDepth !== null && this.ambientOcclusionCamera !== null) {
+        this.applyAmbientOcclusion(renderer, this.ambientOcclusionDepth, this.ambientOcclusionCamera, this.ambientOcclusionStrength);
+      }
+    }
+    const defines = this.material.defines;
+    const useAmbientOcclusion = this.aoDepth.value !== null;
+    if (useAmbientOcclusion !== ('AMBIENT_OCCLUSION' in defines)) {
+      if (useAmbientOcclusion) defines.AMBIENT_OCCLUSION = '';
+      else delete defines.AMBIENT_OCCLUSION;
+      this.material.needsUpdate = true;
+    }
     this.exposureTexture.value = this.autoExposure?.render(renderer, this.sceneColor.texture, this.resized ? null : seconds) ?? null;
     this.hasBloom.value = this.hasSceneBloom || effects !== null;
     if (this.hasBloom.value) {
@@ -203,6 +268,7 @@ export class ScenePostProcess {
         effects === null ? null : this.effectColor.texture, width, height, this.scalar, this.lighting.bloom,
         this.lighting.exposure.biasScale, this.exposureTexture.value);
     }
+    this.ambientOcclusionPrepared = false;
     renderer.render(this.scene, this.camera);
   }
 
@@ -211,6 +277,7 @@ export class ScenePostProcess {
     this.opaqueScene?.dispose();
     this.effectColor.dispose();
     this.autoExposure?.dispose();
+    this.ambientOcclusion?.dispose();
     this.bloom.dispose();
     this.colorCorrection?.dispose();
     this.geometry.dispose();

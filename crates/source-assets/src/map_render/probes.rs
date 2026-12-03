@@ -10,6 +10,7 @@
 //! See ../../licenses/ValveResourceFormat-MIT.txt.
 mod artifact;
 pub(crate) use artifact::artifact_bytes;
+pub(super) use artifact::rgb9e5;
 
 use std::collections::BTreeMap;
 

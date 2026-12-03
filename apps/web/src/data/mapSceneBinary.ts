@@ -139,12 +139,32 @@ export interface MapSurfaceLayer {
   readonly occlusionUvSet: MapUvSet;
 }
 
+export interface MapParallaxLayer {
+  readonly color: number;
+  readonly offset: number;
+  readonly refraction: number;
+  readonly blur: Pair;
+  readonly emissive: Triple;
+}
+
+export interface MapMaterialResponse {
+  readonly metalness: number;
+  readonly metalnessTexture: boolean;
+  readonly glass: { readonly tint: number | null; readonly opacityRange: Pair; readonly roughness: number } | null;
+  readonly parallax: {
+    readonly mask: number;
+    readonly layers: readonly [MapParallaxLayer, MapParallaxLayer];
+    readonly emissiveFresnel: number;
+  } | null;
+}
+
 export interface MapMaterial {
   /** sRGB base colour; null is white, so the colour comes from the tints. */
   readonly texture: number | null;
   readonly tintMask: number | null;
   readonly alpha: MapAlphaMode;
   readonly alphaCutoff: number;
+  readonly alphaCutoffs?: readonly number[];
   readonly opacity: number;
   readonly twoSided: boolean;
   readonly uvScale: Pair;
@@ -158,6 +178,7 @@ export interface MapMaterial {
   readonly water: MapWater | null;
   /** In blend order, including empty layers. Empty when no layer has surface data. */
   readonly surfaceLayers: readonly MapSurfaceLayer[];
+  readonly response?: MapMaterialResponse;
 }
 
 export interface MapBatch {
@@ -185,6 +206,8 @@ export interface MapBatch {
    * the sun is unused; it is zero where the world has no probe volume.
    */
   readonly light: Uint8Array | null;
+  /** Eighths of a Source unit from the water surface to its bed. */
+  readonly waterDepth?: Uint16Array | null;
   readonly indices: Uint16Array;
   /** Contiguous draw ranges with conservative bounds in the map's position grid. */
   readonly sections: readonly MapBatchSection[];
@@ -235,6 +258,42 @@ export interface MapExposure {
   readonly biasScale: number;
 }
 
+export interface MapReflectionProbe {
+  readonly slice: number;
+  readonly origin: Triple;
+  readonly rows: readonly [Triple, Triple, Triple];
+  readonly mins: Triple;
+  readonly maxs: Triple;
+  readonly projectionMins: Triple;
+  readonly projectionMaxs: Triple;
+  readonly edgeFade: Triple;
+  readonly priority: number;
+}
+
+export interface MapLocalIbl {
+  readonly slices: number;
+  readonly columns: number;
+  readonly mips: readonly { readonly edge: number; readonly data: Uint32Array }[];
+  readonly probes: readonly MapReflectionProbe[];
+}
+
+export interface MapFogLayer {
+  readonly enabled: boolean;
+  readonly start: number;
+  readonly end: number;
+  readonly maxOpacity: number;
+  readonly color: Triple;
+  /** Source height at full density, zero density and the falloff exponent. */
+  readonly height: Triple | null;
+  readonly exponent: number;
+  readonly lod: number;
+}
+
+export interface MapAtmosphere {
+  readonly gradient: MapFogLayer | null;
+  readonly cubemap: MapFogLayer | null;
+}
+
 export interface MapLighting {
   /** Source space, unit length, toward the sun. */
   readonly sunDirection: Triple;
@@ -244,9 +303,12 @@ export interface MapLighting {
   readonly exposure: MapExposure;
   readonly bloom: MapBloom | null;
   readonly colorCorrection: MapColorCorrection | null;
+  readonly localIbl?: MapLocalIbl | null;
+  readonly fog?: MapAtmosphere;
   /** Null when no batch is lightmapped: every lit batch is lit by its probe light alone. */
   readonly lightmap: {
     readonly irradiance: number;
+    readonly directional?: number | null;
     readonly shadow: number;
     readonly shadowMask: Quad;
     readonly uvScale: Pair;
@@ -312,8 +374,10 @@ export interface MapScene {
   readonly backdrop: MapBackdrop | null;
 }
 
-const VERSION = 9;
+const VERSION = 10;
 const MAX_BACKDROP_EDGE = 512;
+const REFLECTION_EDGE = 64;
+const REFLECTION_MIPS = 4;
 const ENCODINGS: readonly MapTextureEncoding[] = ['bc1', 'bc3', 'bc7', 'rgba8', 'r8', 'bc4', 'bc6h'];
 const ALPHA_MODES: readonly MapAlphaMode[] = ['opaque', 'cutout', 'blend', 'additive', 'multiply', 'mod2x'];
 
@@ -336,8 +400,48 @@ function grid(value: unknown): { readonly origin: Triple; readonly step: Triple 
   return { origin: triple(source['origin']), step };
 }
 
+function fogLayer(value: unknown): MapFogLayer {
+  const source = object(value);
+  const scalars = finites(source, 'start', 'end', 'maxOpacity', 'exponent', 'lod');
+  const color = triple(source['color']);
+  const height = optional(source['height'], triple);
+  check(scalars.start >= 0 && scalars.end >= scalars.start && scalars.maxOpacity >= 0 && scalars.maxOpacity <= 1
+    && scalars.exponent > 0 && color.every((v) => v >= 0)
+    && (height === null || height[0] !== height[1] && height[2] > 0));
+  return { ...scalars, color, height, enabled: flag(source['enabled']) };
+}
+
+function localIbl(value: unknown, uint32s: (offset: unknown, length: number) => Uint32Array): MapLocalIbl {
+  const source = object(value);
+  const slices = within(source['slices'], 1, 256);
+  const columns = Math.ceil(Math.sqrt(slices));
+  const offsets = list(source['mips']);
+  const entries = list(source['probes']);
+  check(offsets.length === REFLECTION_MIPS && entries.length >= 1 && entries.length <= 1024);
+  let previousPriority = Infinity;
+  const probes = entries.map((entry): MapReflectionProbe => {
+    const probe = object(entry);
+    const rows = list(probe['rows']);
+    const mins = triple(probe['mins']), maxs = triple(probe['maxs']);
+    const projectionMins = triple(probe['projectionMins']), projectionMaxs = triple(probe['projectionMaxs']);
+    const edgeFade = triple(probe['edgeFade']);
+    const priority = finite(probe['priority']);
+    check(rows.length === 3 && Number.isInteger(priority) && priority <= previousPriority
+      && mins.every((min, i) => min < maxs[i]! && projectionMins[i]! < projectionMaxs[i]! && edgeFade[i]! >= 0));
+    previousPriority = priority;
+    return { slice: within(probe['slice'], 0, slices - 1), origin: triple(probe['origin']),
+      rows: [triple(rows[0]), triple(rows[1]), triple(rows[2])], mins, maxs, projectionMins, projectionMaxs, edgeFade, priority };
+  });
+  const mips = offsets.map((offset, level) => {
+    const edge = (REFLECTION_EDGE >> level) * columns;
+    return { edge, data: uint32s(offset, edge * edge) };
+  });
+  return { slices, columns, mips, probes };
+}
+
 function decode(buffer: ArrayBuffer): MapScene {
-  const { manifest, bytes, uint16s: shorts, texture } = openAssetContainer(buffer, 'VMSC', VERSION);
+  check(buffer.byteLength <= 384 * 1024 * 1024);
+  const { manifest, bytes, uint16s: shorts, uint32s, texture } = openAssetContainer(buffer, 'VMSC', VERSION);
   const textures = list(manifest['textures']).map((value): MapTexture => texture(value, ENCODINGS));
 
   /* The lightmap textures clamp where every material texture repeats, so no material may share them. */
@@ -357,11 +461,14 @@ function decode(buffer: ArrayBuffer): MapScene {
     const range = finites(exposure, 'min', 'max', 'speedUp', 'speedDown', 'biasScale');
     check(typeof enabled === 'boolean' && range.min > 0 && range.max >= range.min
       && range.speedUp >= 0 && range.speedDown >= 0 && range.biasScale > 0);
+    const fog = object(source['fog']);
     return {
       sunDirection: triple(source['sunDirection']),
       sunColor: triple(source['sunColor']),
       tonemap,
       exposure: { enabled, ...range },
+      fog: { gradient: optional(fog['gradient'], fogLayer), cubemap: optional(fog['cubemap'], fogLayer) },
+      localIbl: optional(source['localIbl'], (entry) => localIbl(entry, uint32s)),
       colorCorrection: optional(source['colorCorrection'], (value) => {
         const lut = object(value);
         const size = count(lut['size']);
@@ -378,8 +485,14 @@ function decode(buffer: ArrayBuffer): MapScene {
       }),
       lightmap: optional(source['lightmap'], (entry) => {
         const lightmap = object(entry);
+        const irradiance = lightmapTexture(lightmap['irradiance'], (encoding) => encoding === 'bc6h');
+        const directional = optional(lightmap['directional'], (index) => lightmapTexture(index, (encoding) => encoding === 'bc1'));
+        if (directional !== null) {
+          const base = textures[irradiance]!.mips[0]!, atlas = textures[directional]!.mips[0]!;
+          check(base.width === atlas.width && base.height === atlas.height);
+        }
         return {
-          irradiance: lightmapTexture(lightmap['irradiance'], (encoding) => encoding === 'bc6h'),
+          irradiance, directional,
           shadow: lightmapTexture(lightmap['shadow'], (encoding) => encoding === 'bc4' || encoding === 'bc7'),
           shadowMask: quad(lightmap['shadowMask']),
           uvScale: pair(lightmap['uvScale']),
@@ -526,13 +639,44 @@ function decode(buffer: ArrayBuffer): MapScene {
     };
   };
 
+  const response = (value: unknown): MapMaterialResponse => {
+    const source = object(value);
+    const metalness = finite(source['metalness']);
+    check(metalness >= 0 && metalness <= 1);
+    return {
+      metalness, metalnessTexture: flag(source['metalnessTexture']),
+      glass: optional(source['glass'], (entry) => {
+        const glass = object(entry);
+        const opacityRange = pair(glass['opacityRange']);
+        const roughness = finite(glass['roughness']);
+        check(roughness >= 0 && roughness <= 1 && opacityRange.every((v) => v >= 0 && v <= 1));
+        return { tint: optional(glass['tint'], (index) => reference(index, colour)), opacityRange, roughness };
+      }),
+      parallax: optional(source['parallax'], (entry) => {
+        const parallax = object(entry);
+        const layers = list(parallax['layers']);
+        const emissiveFresnel = finite(parallax['emissiveFresnel']);
+        check(layers.length === 2 && emissiveFresnel >= 0);
+        const layer = (entry: unknown): MapParallaxLayer => {
+          const layer = object(entry);
+          return { color: reference(layer['color'], colour), ...finites(layer, 'offset', 'refraction'),
+            blur: pair(layer['blur']), emissive: triple(layer['emissive']) };
+        };
+        return { mask: reference(parallax['mask'], colourOrMask), layers: [layer(layers[0]), layer(layers[1])], emissiveFresnel };
+      }),
+    };
+  };
+
   const materials = list(manifest['materials']).map((value): MapMaterial => {
     const material = object(value);
+    const materialResponse = response(material['response']);
+    const alphaCutoffs = list(material['alphaCutoffs']).map(finite);
     const decoded: MapMaterial = {
       texture: optional(material['texture'], (index) => reference(index, colour)),
       tintMask: optional(material['tintMask'], (index) => reference(index, mask)),
       alpha: member(ALPHA_MODES, material['alpha']),
       alphaCutoff: finite(material['alphaCutoff']),
+      alphaCutoffs,
       opacity: finite(material['opacity']),
       twoSided: flag(material['twoSided']),
       uvScale: pair(material['uvScale']),
@@ -542,11 +686,17 @@ function decode(buffer: ArrayBuffer): MapScene {
       animation: optional(material['animation'], animation),
       blend: optional(material['blend'], blend),
       water: optional(material['water'], water),
+      response: materialResponse,
       surfaceLayers: list(material['surfaceLayers']).map(surfaceLayer),
     };
     // Layer 1 of a height blend is the material's own colour, tinted per layer.
     if (decoded.blend?.kind === 'height') check(decoded.texture === decoded.blend.layers[0]!.texture && decoded.tintMask === null);
     check(decoded.water === null || decoded.blend === null);
+    check(materialResponse.glass === null || decoded.alpha === 'blend');
+    check(alphaCutoffs.length === 0 || decoded.alpha === 'cutout' && decoded.texture !== null
+      && alphaCutoffs.length >= 2 && alphaCutoffs.length <= 16
+      && alphaCutoffs.length === textures[decoded.texture]!.mips.length
+      && alphaCutoffs[0] === decoded.alphaCutoff && alphaCutoffs.every((value) => value > 0 && value <= 1));
     if (decoded.surfaceLayers.length > 0) {
       const layerCount = decoded.blend?.kind === 'height' ? decoded.blend.layers.length : decoded.blend?.kind === 'mask' ? 2 : 1;
       check(!decoded.unlit && decoded.water === null && decoded.surfaceLayers.length === layerCount);
@@ -567,6 +717,8 @@ function decode(buffer: ArrayBuffer): MapScene {
     const light = stream(source['light']);
     const lightmapUvs = optional(source['lightmapUvs'], (from) => shorts(from, vertices * 2));
     const surface = materials[material]!;
+    const waterDepth = optional(source['waterDepth'], (offset) => shorts(offset, vertices));
+    check(waterDepth === null || surface.water !== null);
     const lit = !surface.unlit;
     check((light !== null) === lit && (lightmapUvs === null || (lit && lightmapped)));
     const triangles = shorts(source['indices'], indices);
@@ -607,6 +759,7 @@ function decode(buffer: ArrayBuffer): MapScene {
       colors: stream(source['colors']),
       lightmapUvs,
       light,
+      waterDepth,
       indices: triangles,
       sections,
     };
@@ -648,7 +801,7 @@ function decode(buffer: ArrayBuffer): MapScene {
   return { ...map, textures, materials, batches, lighting, actorLighting, hasLightProbes, sky, backdrop };
 }
 
-/** VMSC v9, written by source-assets. Vertex and index arrays are views onto the received buffer. */
+/** VMSC v10, written by source-assets. Vertex and index arrays are views onto the received buffer. */
 export function decodeMapScene(buffer: ArrayBuffer): MapScene {
   try {
     return decode(buffer);

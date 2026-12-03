@@ -1,7 +1,19 @@
-import { LinearMipmapLinearFilter, NoColorSpace, RED_GREEN_RGTC2_Format, RGFormat } from 'three';
+import { ClampToEdgeWrapping, LinearMipmapLinearFilter, NoColorSpace, RED_GREEN_RGTC2_Format, RGBFormat,
+  RGFormat, UnsignedInt5999Type } from 'three';
 import { expect, it } from 'vitest';
 
-import { createBc5Fallback, createTexture, textureExtension } from './mapSceneTextures';
+import { createBc5Fallback, createReflectionTexture, createTexture, textureExtension } from './mapSceneTextures';
+
+it('uploads the prefiltered reflection levels as a linear HDR atlas', () => {
+  const mips = [64, 32, 16, 8].map((edge) => ({ edge, data: new Uint32Array(edge ** 2) }));
+  const texture = createReflectionTexture({ slices: 1, columns: 1, probes: [], mips });
+  expect([texture.format, texture.type, texture.colorSpace, texture.wrapS, texture.minFilter]).toEqual(
+    [RGBFormat, UnsignedInt5999Type, NoColorSpace, ClampToEdgeWrapping, LinearMipmapLinearFilter]);
+  expect(texture.generateMipmaps).toBe(false);
+  expect(texture.mipmaps?.map(({ width }) => width)).toEqual([64, 32, 16, 8]);
+  expect(texture.mipmaps?.[2]).toMatchObject({ data: mips[2]!.data });
+  texture.dispose();
+});
 
 it('uploads native BC5 or decodes its two palettes, cropped blocks and each stored mip to linear RG8', () => {
   // Selectors 0 through 7 repeated twice, little-endian in six bytes.

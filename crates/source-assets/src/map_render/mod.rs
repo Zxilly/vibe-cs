@@ -31,18 +31,21 @@ use rayon::prelude::*;
 
 use crate::{
     Kv3Value, Resource, Result, SkipReason, SourceAssetError, VpkArchive, decode_kv3,
-    map_scene::{Blend, Lighting, LightmapImage, SceneBackdrop, SurfaceLayer},
-    material::{self, ResolvedMaterial, SurfaceMaterial, read_compiled_resource},
+    map_scene::{Blend, Lighting, LightmapImage, MapMaterialResponse, SceneBackdrop, SurfaceLayer},
+    material::{self as base_material, ResolvedMaterial, SurfaceMaterial, read_compiled_resource},
 };
 
+mod baked_texture;
 mod entities;
 mod lighting;
+mod material;
 pub(crate) mod model;
 pub(crate) mod pose;
 mod probes;
 mod props;
 #[cfg(test)]
 mod real_map;
+mod reflections;
 mod sky;
 mod streams;
 #[cfg(test)]
@@ -91,6 +94,9 @@ pub(crate) struct MapRenderBatch {
     pub(crate) material: String,
     /// How to draw that material.
     pub(crate) surface: SurfaceMaterial,
+    pub(crate) response: MapMaterialResponse<String>,
+    /// Source units, measured from each water vertex to the visible bed.
+    pub(crate) water_depth: Vec<f32>,
     /// The placement is a decal lying on other geometry, so it needs a depth
     /// offset to win against the surface under it.
     pub(crate) overlay: bool,
@@ -171,6 +177,10 @@ pub enum LightingFallback {
     ColorCorrection,
     /// Every lit vertex takes its light from the probes.
     Lightmap,
+    /// The baked irradiance remains isotropic.
+    DirectionalLightmap,
+    /// Local reflections fall back to the sky.
+    LocalIbl,
     /// Volumes that cannot be read are left out. With none at all, an even
     /// irradiance of one half and the full sun.
     Probes,
@@ -589,7 +599,7 @@ struct Placement<'a> {
 struct Assembler<'s, S> {
     source: &'s mut S,
     models: HashMap<String, Option<Rc<Model>>>,
-    materials: HashMap<String, Rc<ResolvedMaterial>>,
+    materials: HashMap<String, Rc<(ResolvedMaterial, MapMaterialResponse<String>)>>,
     /// The last part of the key says whether the batch is lightmapped.
     batches: BTreeMap<(i32, String, bool, bool), MapRenderBatch>,
     triangles: usize,
@@ -913,17 +923,27 @@ impl<S: AssetSource> Assembler<'_, S> {
         Ok(())
     }
 
-    fn material(&mut self, name: &str) -> Result<Rc<ResolvedMaterial>> {
+    fn material(
+        &mut self,
+        name: &str,
+    ) -> Result<Rc<(ResolvedMaterial, MapMaterialResponse<String>)>> {
         if let Some(material) = self.materials.get(name) {
             return Ok(Rc::clone(material));
         }
+        let mut response = MapMaterialResponse::default();
         let resolved = match self.source.data(name) {
-            Ok(data) => material::resolve(name, data.as_ref())
-                .unwrap_or(ResolvedMaterial::Skip(SkipReason::Unsupported)),
+            Ok(data) => {
+                let resolved = base_material::resolve(name, data.as_ref())
+                    .unwrap_or(ResolvedMaterial::Skip(SkipReason::Unsupported));
+                if let (Some(data), ResolvedMaterial::Surface(surface)) = (&data, &resolved) {
+                    response = material::response(data, &surface.shader);
+                }
+                resolved
+            }
             Err(error) if error.is_package_fault() => return Err(error),
             Err(_) => ResolvedMaterial::Skip(SkipReason::Unreadable),
         };
-        let resolved = Rc::new(resolved);
+        let resolved = Rc::new((resolved, response));
         self.materials.insert(name.to_owned(), Rc::clone(&resolved));
         Ok(resolved)
     }
@@ -939,7 +959,7 @@ impl<S: AssetSource> Assembler<'_, S> {
             return Ok(());
         }
         let resolved = self.material(name)?;
-        let surface = match resolved.as_ref() {
+        let surface = match &resolved.0 {
             ResolvedMaterial::Surface(surface)
                 if !(self.sky && surface.shader == "csgo_effects") =>
             {
@@ -985,6 +1005,8 @@ impl<S: AssetSource> Assembler<'_, S> {
             .or_insert_with(|| MapRenderBatch {
                 material: name.to_owned(),
                 surface: surface.clone(),
+                response: resolved.1.clone(),
+                water_depth: Vec::new(),
                 overlay: placement.overlay,
                 overlay_order: placement.overlay_order,
                 positions: Vec::new(),

@@ -17,13 +17,15 @@ interface Manifest {
 }
 
 const MATERIAL = {
-  texture: 0, tintMask: 1, alpha: 'cutout', alphaCutoff: 0.5, opacity: 1, twoSided: true, uvScale: [2, 1], uvOffset: [0.25, 0],
+  texture: 0, tintMask: 1, alpha: 'cutout', alphaCutoff: 0.5, alphaCutoffs: [], opacity: 1, twoSided: true, uvScale: [2, 1], uvOffset: [0.25, 0],
   unlit: false, scroll: [0, 0], animation: null, blend: null, water: null, surfaceLayers: [],
+  response: { metalness: 0, metalnessTexture: false, glass: null, parallax: null },
 };
 
 /** Lighting by vertex, which the triangle takes from the tint bytes. */
 const LIGHTING = {
   sunDirection: [0, 0, 1], sunColor: [3, 2, 1], lightmap: null, bloom: null, colorCorrection: null,
+  localIbl: null, fog: { gradient: null, cubemap: null },
   exposure: { enabled: true, min: 0.7, max: 1.8, speedUp: 1.25, speedDown: 2, biasScale: 2 },
   tonemap: { scale: 2, shoulder: 0.15, linearStrength: 0.5, linearAngle: 0.1, toeStrength: 0.2, toeNum: 0.02, toeDen: 0.3, white: 4 },
 };
@@ -38,7 +40,7 @@ function manifest(): Manifest {
     ],
     materials: [{ ...MATERIAL }],
     batches: [{ material: 0, overlay: true, order: 3, vertexCount: 3, indexCount: 3, sections: [], uvOrigin: [0, -1], uvStep: [0.001, 0.002],
-      positions: 44, uvs: 64, uvs2: null, tints: 76, paint: null, colors: null, lightmapUvs: null, light: 76, indices: 88 }],
+      positions: 44, uvs: 64, uvs2: null, tints: 76, paint: null, colors: null, lightmapUvs: null, light: 76, waterDepth: null, indices: 88 }],
     lighting: structuredClone(LIGHTING),
     actor_lighting: null,
     has_light_probes: false,
@@ -49,14 +51,14 @@ function manifest(): Manifest {
 
 const BINARY_BYTES = 96;
 
-function scene(change: (value: Manifest) => void = () => undefined, magic = 'VMSC', version = 9): ArrayBuffer {
+function scene(change: (value: Manifest) => void = () => undefined, magic = 'VMSC', version = 10, extra = 0): ArrayBuffer {
   const value = manifest();
   change(value);
   const text = JSON.stringify(value);
   const json = new TextEncoder().encode(text.padEnd(Math.ceil(text.length / 4) * 4, ' '));
   const indices = value.batches[0]?.['indexCount'] === 6 ? [0, 1, 2, 0, 1, 2] : [0, 1, 2];
   const binaryBytes = indices.length === 6 ? 100 : BINARY_BYTES;
-  const output = new Uint8Array(16 + json.length + binaryBytes);
+  const output = new Uint8Array(16 + json.length + binaryBytes + extra);
   output.set(new TextEncoder().encode(magic));
   output.set(json, 16);
   const header = new DataView(output.buffer);
@@ -71,6 +73,36 @@ function scene(change: (value: Manifest) => void = () => undefined, magic = 'VMS
 }
 
 describe('VMSC map scene', () => {
+  it('reads v10 directional blocks, valid probe slices and fog', () => {
+    const make = (slice: number, directionalWidth = 4) => scene((manifest) => {
+      const mips = [128, 16512, 20608, 21632];
+      const probe = {
+        slice, origin: [9, 11, 13], rows: [[0, 1, 0], [-1, 0, 0], [0, 0, 1]],
+        mins: [-20, -10, -5], maxs: [30, 11, 3], projectionMins: [-18, -9, -4], projectionMaxs: [29, 10, 2],
+        edgeFade: [3, 4, 2], priority: 2,
+      };
+      manifest.textures.push(
+        { encoding: 'bc6h', mips: [{ width: 4, height: 4, offset: 96, length: 16 }] },
+        { encoding: 'bc4', mips: [{ width: 4, height: 4, offset: 112, length: 8 }] },
+        { encoding: 'bc1', mips: [{ width: directionalWidth, height: 4, offset: 120, length: 8 }] },
+      );
+      const gradient = { enabled: true, start: 100, end: 1_000, maxOpacity: 0.7, color: [0.2, 0.3, 0.4],
+        height: [20, 200, 2], exponent: 1.6, lod: 0 };
+      manifest.lighting = { ...LIGHTING, lightmap: { irradiance: 2, shadow: 3, directional: 4, shadowMask: [1, 0, 0, 0], uvScale: [1, 1] },
+        localIbl: { slices: 1, probes: [probe], mips }, fog: { gradient, cubemap: null } };
+    }, 'VMSC', 10, 32 + 21_760);
+    const bytes = make(0);
+    const { lighting } = decodeMapScene(bytes);
+    expect(lighting.lightmap?.directional).toBe(4);
+    expect(lighting.localIbl?.probes[0]?.rows[1]).toEqual([-1, 0, 0]);
+    expect(lighting.localIbl?.mips.map(({ edge }) => edge)).toEqual([64, 32, 16, 8]);
+    expect(lighting.localIbl?.mips[0]?.data.buffer).toBe(bytes);
+    expect(lighting.fog?.gradient?.height).toEqual([20, 200, 2]);
+    expect(() => decodeMapScene(make(1))).toThrow();
+    expect(() => decodeMapScene(make(0, 2))).toThrow();
+    expect(() => decodeMapScene(bytes.slice(0, -4))).toThrow();
+  });
+
   it('reads the irradiance cube faces and sunlight directly from the Rust sidecar', () => {
     const path = new URL('../../../../crates/source-assets/tests/fixtures/map_light_probes.vlpv', import.meta.url);
     const buffer = Uint8Array.from(readFileSync(path)).buffer;
@@ -220,7 +252,7 @@ describe('VMSC map scene', () => {
 
   it('rejects another magic or version and every truncation', () => {
     expect(() => decodeMapScene(scene(undefined, 'VMAP'))).toThrow('地图文件无效');
-    expect(() => decodeMapScene(scene(undefined, 'VMSC', 1))).toThrow('地图文件无效');
+    expect(() => decodeMapScene(scene(undefined, 'VMSC', 9))).toThrow('地图文件无效');
     const whole = scene();
     // The last two bytes are alignment padding that no view covers.
     for (let length = 0; length < whole.byteLength - 2; length += 1) expect(() => decodeMapScene(whole.slice(0, length))).toThrow();

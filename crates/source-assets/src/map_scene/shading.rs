@@ -346,6 +346,112 @@ pub(crate) struct ActorLighting<T> {
 pub(crate) const ACTOR_GRID_MAX_EDGE: u32 = 128;
 pub(crate) const ACTOR_GRID_MAX_CELLS: u32 = 262_144;
 
+/// Prefiltered HDR octahedral tiles. Each mip holds the same square tile grid,
+/// with a one-eighth-tile seam gutter on all sides.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct LocalIbl<T> {
+    pub(crate) slices: u16,
+    pub(crate) mips: Vec<T>,
+    pub(crate) probes: Vec<ReflectionProbe>,
+}
+
+pub(crate) const REFLECTION_EDGE: usize = 64;
+pub(crate) const REFLECTION_MIPS: usize = 4;
+pub(crate) const REFLECTION_MAX_SLICES: u16 = 256;
+pub(crate) const REFLECTION_MAX_PROBES: usize = 1024;
+
+pub(crate) fn reflection_columns(slices: u16) -> usize {
+    (1..=16)
+        .find(|edge| edge * edge >= usize::from(slices))
+        .unwrap_or(16)
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ReflectionProbe {
+    pub(crate) slice: u16,
+    pub(crate) origin: [f32; 3],
+    pub(crate) rows: [[f32; 3]; 3],
+    pub(crate) mins: [f32; 3],
+    pub(crate) maxs: [f32; 3],
+    pub(crate) projection_mins: [f32; 3],
+    pub(crate) projection_maxs: [f32; 3],
+    pub(crate) edge_fade: [f32; 3],
+    pub(crate) priority: i32,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Atmosphere {
+    pub(crate) gradient: Option<FogLayer>,
+    pub(crate) cubemap: Option<FogLayer>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct FogLayer {
+    pub(crate) enabled: bool,
+    pub(crate) start: f32,
+    pub(crate) end: f32,
+    pub(crate) max_opacity: f32,
+    pub(crate) color: [f32; 3],
+    pub(crate) height: Option<[f32; 3]>,
+    pub(crate) exponent: f32,
+    pub(crate) lod: f32,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct MapMaterialResponse<T> {
+    pub(crate) metalness: f32,
+    pub(crate) metalness_texture: bool,
+    pub(crate) glass: Option<Glass<T>>,
+    pub(crate) parallax: Option<Parallax<T>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Glass<T> {
+    pub(crate) tint: Option<T>,
+    pub(crate) opacity_range: [f32; 2],
+    pub(crate) roughness: f32,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Parallax<T> {
+    pub(crate) mask: T,
+    pub(crate) layers: [ParallaxLayer<T>; 2],
+    pub(crate) emissive_fresnel: f32,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ParallaxLayer<T> {
+    pub(crate) color: T,
+    pub(crate) offset: f32,
+    pub(crate) refraction: f32,
+    pub(crate) blur: [f32; 2],
+    pub(crate) emissive: [f32; 3],
+}
+
+impl<T> MapMaterialResponse<T> {
+    pub(crate) fn textures(&self) -> impl Iterator<Item = (&T, Slot)> {
+        self.glass
+            .iter()
+            .filter_map(|glass| glass.tint.as_ref())
+            .map(|tint| (tint, Slot::Colour))
+            .chain(self.parallax.iter().flat_map(|parallax| {
+                [
+                    (&parallax.mask, Slot::ColourOrMask),
+                    (&parallax.layers[0].color, Slot::Colour),
+                    (&parallax.layers[1].color, Slot::Colour),
+                ]
+            }))
+    }
+}
+
 /// The baked lighting of a map.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -358,6 +464,8 @@ pub(crate) struct Lighting<T, LutData> {
     pub(crate) exposure: Exposure,
     pub(crate) bloom: Option<Bloom>,
     pub(crate) color_correction: Option<ColorCorrection<LutData>>,
+    pub(crate) local_ibl: Option<LocalIbl<LutData>>,
+    pub(crate) fog: Atmosphere,
     /// Absent when every lit batch carries its light per vertex.
     pub(crate) lightmap: Option<Lightmap<T>>,
 }
@@ -373,6 +481,8 @@ impl<T, LutData> Default for Lighting<T, LutData> {
             exposure: Exposure::default(),
             bloom: None,
             color_correction: None,
+            local_ibl: None,
+            fog: Atmosphere::default(),
             lightmap: None,
         }
     }
@@ -501,6 +611,8 @@ impl Tonemap {
 pub(crate) struct Lightmap<T> {
     /// BC6H, one level.
     pub(crate) irradiance: T,
+    /// BC1 in linear space. RG encode tangent XY, B the isotropic fraction.
+    pub(crate) directional: Option<T>,
     /// BC4 or BC7, one level; one in a channel means shadowed.
     pub(crate) shadow: T,
     /// Picks the sun's channel of `shadow`.

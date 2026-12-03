@@ -7,7 +7,10 @@ use super::{
         Alpha, Backdrop, Batch, Encoding, MAX_BATCH_VERTICES, Manifest, Material, Texture, invalid,
         view,
     },
-    shading::{ACTOR_GRID_MAX_CELLS, ACTOR_GRID_MAX_EDGE, Blend, Slot},
+    shading::{
+        ACTOR_GRID_MAX_CELLS, ACTOR_GRID_MAX_EDGE, Blend, REFLECTION_EDGE, REFLECTION_MAX_PROBES,
+        REFLECTION_MAX_SLICES, REFLECTION_MIPS, Slot, reflection_columns,
+    },
 };
 use crate::Result;
 
@@ -31,6 +34,49 @@ pub(super) fn check(manifest: &Manifest, binary: &[u8]) -> Result<()> {
             .filter(|&length| length > 0)
             .ok_or_else(|| invalid("invalid color correction volume size"))?;
         view(binary, lut.data, length)?;
+    }
+    for fog in [
+        &manifest.lighting.fog.gradient,
+        &manifest.lighting.fog.cubemap,
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if fog.start < 0.0
+            || fog.end < fog.start
+            || !(0.0..=1.0).contains(&fog.max_opacity)
+            || fog.exponent <= 0.0
+            || fog.color.iter().any(|&channel| channel < 0.0)
+            || fog
+                .height
+                .is_some_and(|[start, end, exponent]| start == end || exponent <= 0.0)
+        {
+            return Err(invalid("invalid fog parameters"));
+        }
+    }
+    if let Some(ibl) = &manifest.lighting.local_ibl {
+        if !(1..=REFLECTION_MAX_SLICES).contains(&ibl.slices)
+            || !(1..=REFLECTION_MAX_PROBES).contains(&ibl.probes.len())
+            || ibl.mips.len() != REFLECTION_MIPS
+            || ibl.probes.iter().any(|probe| {
+                probe.slice >= ibl.slices
+                    || (0..3).any(|i| {
+                        probe.maxs[i] <= probe.mins[i]
+                            || probe.projection_maxs[i] <= probe.projection_mins[i]
+                            || probe.edge_fade[i] < 0.0
+                    })
+            })
+            || ibl
+                .probes
+                .windows(2)
+                .any(|pair| pair[0].priority < pair[1].priority)
+        {
+            return Err(invalid("invalid local reflections"));
+        }
+        for (level, &offset) in ibl.mips.iter().enumerate() {
+            let edge = (REFLECTION_EDGE >> level) * reflection_columns(ibl.slices);
+            view(binary, offset, edge * edge * 4)?;
+        }
     }
     for texture in &manifest.textures {
         if texture.encoding == Encoding::Bc5 {
@@ -91,7 +137,7 @@ fn texture(textures: &[Texture], index: usize) -> Result<&Texture> {
         .ok_or_else(|| invalid("texture reference"))
 }
 
-/// The two lightmap textures, if there are any. They clamp where every material
+/// The lightmap textures, if there are any. They clamp where every material
 /// texture repeats, so no material may share them.
 fn lightmaps(manifest: &Manifest) -> Result<Vec<usize>> {
     let Some(lightmap) = &manifest.lighting.lightmap else {
@@ -106,7 +152,20 @@ fn lightmaps(manifest: &Manifest) -> Result<Vec<usize>> {
             return Err(invalid("lightmap texture"));
         }
     }
-    Ok(vec![lightmap.irradiance, lightmap.shadow])
+    let mut indices = vec![lightmap.irradiance, lightmap.shadow];
+    if let Some(index) = lightmap.directional {
+        let directional = texture(&manifest.textures, index)?;
+        let irradiance = &manifest.textures[lightmap.irradiance].mips[0];
+        if directional.encoding != Encoding::Bc1
+            || directional.mips.len() != 1
+            || (directional.mips[0].width, directional.mips[0].height)
+                != (irradiance.width, irradiance.height)
+        {
+            return Err(invalid("directional lightmap texture"));
+        }
+        indices.push(index);
+    }
+    Ok(indices)
 }
 
 fn check_material(material: &Material, textures: &[Texture], lightmaps: &[usize]) -> Result<()> {
@@ -125,8 +184,42 @@ fn check_material(material: &Material, textures: &[Texture], lightmaps: &[usize]
     if let Some(index) = material.texture {
         reference(index, Encoding::is_colour)?;
     }
+    if !material.alpha_cutoffs.is_empty()
+        && (material.alpha != Alpha::Cutout
+            || !(2..=16).contains(&material.alpha_cutoffs.len())
+            || material
+                .texture
+                .is_none_or(|index| textures[index].mips.len() != material.alpha_cutoffs.len())
+            || material.alpha_cutoffs[0].to_bits() != material.alpha_cutoff.to_bits()
+            || material
+                .alpha_cutoffs
+                .iter()
+                .any(|&value| value <= 0.0 || value > 1.0))
+    {
+        return Err(invalid("invalid alpha coverage thresholds"));
+    }
     if let Some(index) = material.tint_mask {
         reference(index, |encoding| encoding == Encoding::R8)?;
+    }
+    let response = &material.response;
+    if !(0.0..=1.0).contains(&response.metalness)
+        || response.glass.as_ref().is_some_and(|glass| {
+            material.alpha != Alpha::Blend
+                || !(0.0..=1.0).contains(&glass.roughness)
+                || glass
+                    .opacity_range
+                    .iter()
+                    .any(|value| !(0.0..=1.0).contains(value))
+        })
+        || response
+            .parallax
+            .as_ref()
+            .is_some_and(|parallax| parallax.emissive_fresnel < 0.0)
+    {
+        return Err(invalid("invalid material response"));
+    }
+    for (index, kind) in response.textures() {
+        slot(index, kind)?;
     }
     if let Some(blend) = &material.blend {
         blend.try_map(slot)?;
@@ -256,6 +349,12 @@ fn check_batch(
         || (batch.lightmap_uvs.is_some() && (material.unlit || !lightmapped))
     {
         return Err(invalid("batch light"));
+    }
+    if let Some(offset) = batch.water_depth {
+        if material.water.is_none() {
+            return Err(invalid("water depth on a solid surface"));
+        }
+        view(binary, offset, vertices * 2)?;
     }
     let indices = view(binary, batch.indices, batch.index_count * 2)?
         .as_chunks::<2>()

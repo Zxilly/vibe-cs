@@ -2,11 +2,11 @@
 import {
   ClampToEdgeWrapping, CompressedCubeTexture, CompressedTexture, DataTexture, LinearFilter, LinearMipmapLinearFilter,
   NoColorSpace, RED_GREEN_RGTC2_Format, RED_RGTC1_Format, RedFormat, RepeatWrapping, RGB_BPTC_UNSIGNED_Format, RGB_S3TC_DXT1_Format,
-  RGBA_BPTC_Format, RGBA_S3TC_DXT5_Format, RGBAFormat, RGFormat, SRGBColorSpace, type Texture,
+  RGBFormat, RGBA_BPTC_Format, RGBA_S3TC_DXT5_Format, RGBAFormat, RGFormat, SRGBColorSpace, UnsignedInt5999Type, type Texture,
 } from 'three';
 
 import type { AssetTexture, TextureEncoding } from '../../data/assetContainer';
-import type { MapBackdrop } from '../../data/mapSceneBinary';
+import type { MapBackdrop, MapLocalIbl } from '../../data/mapSceneBinary';
 
 const ANISOTROPY = 4;
 // BC1 is opaque colour here; its alpha variant would punch holes into walls.
@@ -56,6 +56,14 @@ function configureTexture(texture: Texture, levels: number, srgb: boolean, wrap:
   texture.generateMipmaps = false;
   texture.needsUpdate = true;
   return texture;
+}
+
+/** Packed, filterable RGB9_E5. Every tile keeps the same UVs through the mip chain. */
+export function createReflectionTexture({ mips }: MapLocalIbl): Texture {
+  const { edge, data } = mips[0]!;
+  const atlas = new DataTexture(data, edge, edge, RGBFormat, UnsignedInt5999Type);
+  atlas.mipmaps = mips.map((mip) => ({ width: mip.edge, height: mip.edge, data: mip.data })) as unknown as DataTexture['mipmaps'];
+  return configureTexture(atlas, mips.length, false, 'clamp');
 }
 
 // BC5 consists of two unsigned BC4 blocks, each with two endpoints and 16 packed 3-bit selectors.

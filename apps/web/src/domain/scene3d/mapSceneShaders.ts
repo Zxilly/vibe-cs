@@ -23,16 +23,165 @@ vec3 mapTonemap(vec3 c) {
 }
 `;
 
-/** `direction` is in world space (Y up); the cube is stored with Z up. */
 const SKY_CUBE = `
+#ifndef VMSC_SKY_GLSL
+#define VMSC_SKY_GLSL
 uniform samplerCube skyCube;
 uniform vec3 skyIntensity;
 uniform vec2 skyYaw;
-vec3 sampleSky(vec3 direction) {
-  vec3 v = vec3(direction.x, -direction.z, direction.y);
-  vec3 turned = vec3(skyYaw.x * v.x + skyYaw.y * v.y, -skyYaw.y * v.x + skyYaw.x * v.y, v.z);
-  return textureCube(skyCube, turned).rgb * skyIntensity;
+uniform float mapSkyMaxLod;
+uniform bool mapHasSky;
+vec3 mapToSource(vec3 world) { return vec3(world.x, -world.z, world.y); }
+vec3 mapSkyDirection(vec3 direction) {
+  vec3 v = mapToSource(direction);
+  return vec3(skyYaw.x * v.x + skyYaw.y * v.y, -skyYaw.y * v.x + skyYaw.x * v.y, v.z);
 }
+vec3 sampleMapSky(vec3 direction, float lod) {
+  if (!mapHasSky) return vec3(0.0);
+  return textureLod(skyCube, mapSkyDirection(direction), clamp(lod, 0.0, mapSkyMaxLod)).rgb * skyIntensity;
+}
+#endif
+`;
+
+/** Linear HDR sample in Three world space. Pair with mapLocalIblUniforms. */
+export const MAP_LOCAL_IBL_GLSL = `
+${SKY_CUBE}
+#ifndef VMSC_LOCAL_IBL_GLSL
+#define VMSC_LOCAL_IBL_GLSL
+uniform bool mapHasLocalIbl;
+uniform highp sampler2D mapIblAtlas;
+uniform highp sampler2D mapIblLookup;
+uniform vec3 mapIblGrid;
+uniform vec3 mapIblOrigin;
+uniform float mapIblCell;
+uniform int mapIblFirstProbe;
+uniform float mapIblColumns;
+vec4 mapIblEntry(int index) {
+  return texelFetch(mapIblLookup, ivec2(index & 1023, index >> 10), 0);
+}
+vec2 mapOctahedron(vec3 direction) {
+  vec3 p = direction / max(dot(abs(direction), vec3(1.0)), 1e-5);
+  vec2 oct = p.z < 0.0 ? (1.0 - abs(p.yx)) * mix(vec2(-1.0), vec2(1.0), greaterThanEqual(p.xy, vec2(0.0))) : p.xy;
+  return oct * 0.375 + 0.5;
+}
+vec3 mapIblTile(float slice, vec3 direction, float roughness) {
+  vec2 tile = vec2(mod(slice, mapIblColumns), floor(slice / mapIblColumns));
+  return textureLod(mapIblAtlas, (tile + mapOctahedron(direction)) / mapIblColumns, roughness * 3.0).rgb;
+}
+vec3 sampleLocalReflection(vec3 worldPos, vec3 worldReflectDir, float roughness) {
+  roughness = clamp(roughness, 0.0, 1.0);
+  vec3 result = vec3(0.0);
+  float remaining = 1.0;
+  if (mapHasLocalIbl) {
+    vec3 p = mapToSource(worldPos);
+    vec3 dir = mapToSource(worldReflectDir);
+    vec3 cell = floor((p - mapIblOrigin) / mapIblCell);
+    if (all(greaterThanEqual(cell, vec3(0.0))) && all(lessThan(cell, mapIblGrid))) {
+      vec4 header = mapIblEntry(int(cell.x + mapIblGrid.x * (cell.y + mapIblGrid.y * cell.z)));
+      vec4 overflow;
+      int samples = 0;
+      for (int i = 0; i < int(header.x); i++) {
+        int probe;
+        if (i < 2) probe = int(header[2 + i]);
+        else {
+          int lane = (i - 2) & 3;
+          if (lane == 0) overflow = mapIblEntry(int(header.y) + ((i - 2) >> 2));
+          probe = int(overflow[lane]);
+        }
+        int at = mapIblFirstProbe + probe * 7;
+        vec4 low = mapIblEntry(at + 3), high = mapIblEntry(at + 4);
+        bool axisAligned = low.w < 0.0;
+        mat3 worldToBox = mat3(1.0);
+        vec3 q = p;
+        if (!axisAligned) {
+          vec4 x = mapIblEntry(at), y = mapIblEntry(at + 1), z = mapIblEntry(at + 2);
+          worldToBox = transpose(mat3(x.xyz, y.xyz, z.xyz));
+          q = worldToBox * p + vec3(x.w, y.w, z.w);
+        }
+        vec3 inside = min(q - low.xyz, high.xyz - q);
+        if (min(inside.x, min(inside.y, inside.z)) < 0.0) continue;
+        vec4 capture = axisAligned ? mapIblEntry(at) : vec4(0.0);
+        bool separateProjection = capture.w == 0.0;
+        vec4 boxMin = separateProjection ? mapIblEntry(at + 5) : low;
+        vec4 boxMax = separateProjection ? mapIblEntry(at + 6) : high;
+        vec3 invFade = axisAligned ? mapIblEntry(at + 1).xyz : vec3(high.w, boxMin.w, boxMax.w);
+        vec3 edge = clamp(inside * invFade, 0.0, 1.0);
+        float weight = min(edge.x, min(edge.y, edge.z));
+        if (weight <= 0.0) continue;
+        vec3 corrected = dir;
+        if (roughness < 0.8) {
+          vec3 ray = axisAligned ? dir : worldToBox * dir;
+          vec3 inv = mix(vec3(-1.0), vec3(1.0), greaterThanEqual(ray, vec3(0.0))) / max(abs(ray), 1e-5);
+          vec3 a = (boxMin.xyz - q) * inv, b = (boxMax.xyz - q) * inv;
+          vec3 enter = min(a, b), exit = max(a, b);
+          float distance = min(exit.x, min(exit.y, exit.z));
+          if (distance >= max(0.0, max(enter.x, max(enter.y, enter.z)))) {
+            vec3 hit = q + ray * distance - capture.xyz;
+            if (dot(hit, hit) > 1e-5) {
+              corrected = axisAligned ? hit : transpose(worldToBox) * hit;
+              if (roughness > 0.65) corrected = mix(normalize(corrected), dir, smoothstep(0.65, 0.8, roughness));
+            }
+          }
+        }
+        float slice = axisAligned ? -low.w - 1.0 : low.w;
+        result += remaining * weight * mapIblTile(slice, corrected, roughness);
+        remaining *= 1.0 - weight;
+        if (++samples == 2 || remaining < 0.01) break;
+      }
+    }
+  }
+  if (remaining > 0.0) result += remaining * sampleMapSky(worldReflectDir, roughness * mapSkyMaxLod);
+  return result;
+}
+vec3 mapEnvironmentFresnel(vec3 f0, float noV, float roughness) {
+  float grazing = 1.0 - clamp(noV, 0.0, 1.0);
+  float square = grazing * grazing;
+  return f0 + (max(vec3(1.0 - roughness), f0) - f0) * square * square * grazing;
+}
+#endif
+`;
+
+/** RGB in-scattering and A transmittance. Pair with mapFogUniforms. */
+export const MAP_FOG_GLSL = `
+${SKY_CUBE}
+#ifndef VMSC_FOG_GLSL
+#define VMSC_FOG_GLSL
+uniform vec4 mapGradientFog;
+uniform vec3 mapGradientFogHeight;
+uniform vec3 mapGradientFogColor;
+uniform vec4 mapCubemapFog;
+uniform vec3 mapCubemapFogHeight;
+uniform float mapCubemapFogLod;
+uniform vec3 mapFogWorldOrigin;
+uniform float mapFogWorldScale;
+float mapFogAmount(vec4 range, vec3 height, float distance, float altitude) {
+  float horizontal = clamp(range.x + distance * range.y, 0.0, 1.0);
+  if (horizontal == 0.0) return 0.0;
+  if (range.w != 1.0) horizontal = pow(horizontal, range.w);
+  float vertical = height.z == 0.0 ? 1.0 : clamp(height.x + altitude * height.y, 0.0, 1.0);
+  if (height.z > 0.0 && height.z != 1.0) vertical = pow(vertical, height.z);
+  return horizontal * vertical * range.z;
+}
+vec4 mapFogTransfer(vec3 worldPos, vec3 eye) {
+  vec3 ray = (worldPos - eye) * mapFogWorldScale;
+  float altitude = worldPos.y * mapFogWorldScale + mapFogWorldOrigin.y;
+  float distance = length(ray);
+  float gradient = mapGradientFog.z > 0.0 ? mapFogAmount(mapGradientFog, mapGradientFogHeight, distance, altitude) : 0.0;
+  float cube = mapHasSky && mapCubemapFog.z > 0.0 ? mapFogAmount(mapCubemapFog, mapCubemapFogHeight, distance, altitude) : 0.0;
+  // Sub-8-bit opacity is negligible here and is common on long-range fog in interiors.
+  if (cube < 1.0 / 512.0) cube = 0.0;
+  vec3 scatter = mapGradientFogColor * gradient * (1.0 - cube);
+  if (cube > 0.0) {
+    float lod = clamp(1.0 - cube * mapCubemapFogLod, 0.0, 1.0) * mapSkyMaxLod;
+    scatter += cube * sampleMapSky(ray, lod);
+  }
+  return vec4(scatter, (1.0 - gradient) * (1.0 - cube));
+}
+vec3 applyMapFog(vec3 radiance, vec3 worldPos, vec3 eye) {
+  vec4 fog = mapFogTransfer(worldPos, eye);
+  return radiance * fog.a + fog.rgb;
+}
+#endif
 `;
 
 /* ── vertex ───────────────────────────────────────────────────────────── */
@@ -43,6 +192,10 @@ uniform vec4 uvTransform;
 uniform float depthLift;
 varying vec4 vTint;
 varying vec3 vMapView;
+#ifdef MAP_WATER_DEPTH
+  attribute float mapWaterDepth;
+  varying float vMapWaterDepth;
+#endif
 #ifdef MAP_LIGHT_LIGHTMAP
   attribute vec2 mapLightmapUv;
   uniform vec2 lightmapScale;
@@ -85,9 +238,6 @@ varying vec3 vMapView;
 #endif
 #ifdef MAP_DECAL
   varying vec2 vDecalUv;
-#endif
-#ifdef MAP_WATER
-  varying vec3 vWorld;
 #endif
 `;
 
@@ -156,8 +306,8 @@ export const VERTEX_PROJECT = `
 #include <project_vertex>
 vMapView = -mvPosition.xyz;
 gl_Position = projectionMatrix * vec4(mvPosition.xyz * (1.0 - depthLift / length(mvPosition.xyz)), 1.0);
-#ifdef MAP_WATER
-  vWorld = (modelMatrix * vec4(transformed, 1.0)).xyz;
+#ifdef MAP_WATER_DEPTH
+  vMapWaterDepth = mapWaterDepth * 0.125;
 #endif
 `;
 
@@ -179,8 +329,9 @@ uniform vec3 sunColor;
 vec3 mapNormal() {
   return normalize(cross(dFdx(vMapView), dFdy(vMapView))) * mat3(viewMatrix);
 }
+vec3 mapWorldPosition() { return cameraPosition - vMapView * mat3(viewMatrix); }
 /* Irradiance in rgb and the visible share of the sun. */
-vec4 mapLighting() {
+vec4 mapLighting(float directional) {
   #ifdef MAP_LIGHT_LIGHTMAP
     vec4 baked = vec4(texture2D(irradianceMap, vLightmapUv).rgb, 1.0 - dot(texture2D(shadowMap, vLightmapUv), shadowMask));
     // The baker leaves what no player sees unlit. Where the lightmap is 2^-10 of the probe irradiance or darker,
@@ -191,13 +342,14 @@ vec4 mapLighting() {
     float unbaked = probes > 0.0
       ? 1.0 - smoothstep(1.0 / 1024.0, 1.0 / 256.0, max(max(baked.r, baked.g), baked.b) / probes)
       : 0.0;
-    return vec4(mix(baked.rgb, vMapLight.rgb, unbaked), baked.a);
+    return vec4(mix(baked.rgb * directional, vMapLight.rgb, unbaked), baked.a);
   #elif defined(MAP_LIGHT_VERTEX)
     return vMapLight;
   #else
     return vec4(1.0, 1.0, 1.0, 0.0);
   #endif
 }
+vec4 mapLighting() { return mapLighting(1.0); }
 `;
 
 const HEIGHT_BLEND = `
@@ -505,14 +657,16 @@ uniform vec2 waterRoughness;
 uniform vec3 fogColor;
 uniform vec3 decayColor;
 uniform vec4 waterGlint;      // reflectance, fresnel exponent, specular power, debris reflectance
+#ifdef MAP_WATER_DEPTH
+  varying float vMapWaterDepth;
+#endif
 #ifdef MAP_WATER_DEBRIS
   uniform sampler2D debrisMap;
   uniform vec4 debrisShape;   // amount range, scale, edge sharpness
   uniform vec3 debrisTint;
 #endif
-varying vec3 vWorld;
-
 vec4 shadeWater() {
+  vec3 vWorld = mapWorldPosition();
   // Source horizontal plane.
   vec2 base = vec2(vWorld.x, -vWorld.z) * waterBody.z / 30.0;
   float rough = max(0.0, mix(waterRoughness.x, waterRoughness.y, vPaint.r));
@@ -536,7 +690,14 @@ vec4 shadeWater() {
   vec3 toCamera = cameraPosition - vWorld;
   vec3 view = normalize(toCamera);
   // A measured depth seen along the view ray stands in for the depth behind the pixel.
-  float column = min(waterColumn.y, waterColumn.x / max(abs(view.y), 0.15) * 0.01);
+  // Snell's law bounds the refracted path at grazing angles.
+  float noWaterView = clamp(abs(view.y), 0.0, 1.0);
+  float refractedCosine = sqrt(1.0 - (1.0 - noWaterView * noWaterView) / 1.777);
+  float depth = waterColumn.x;
+  #ifdef MAP_WATER_DEPTH
+    depth = vMapWaterDepth;
+  #endif
+  float column = min(waterColumn.y, depth / refractedCosine * 0.01);
   slope *= rough * 2.0 * waveShape.w * (1.0 + 8.0 * clamp(0.2 - column, 0.0, 1.0));
 
   vec3 flatNormal = mapNormal();
@@ -547,7 +708,7 @@ vec4 shadeWater() {
   vec3 tilt = vec3(slope.x, 0.0, -slope.y);
   vec3 rippled = normalize(flatNormal + tilt * 3.0);
 
-  vec3 decay = exp((decayColor - 1.0) * waterColumn.w * column);
+  vec3 decay = exp(-max(1.0 - decayColor, 0.0) * waterColumn.w * column);
   float fog = 1.0 - exp(-column * waterColumn.z);
   vec3 body = fogColor * mix(decay, vec3(1.0), clamp(waterColumn.z * 0.04, 0.0, 1.0));
 
@@ -570,17 +731,17 @@ vec4 shadeWater() {
   vec3 colour = mix(total * albedo * (1.0 - through), body * 4.0 * light.rgb, scatter);
   float behind = through * waterBody.y * dot(decay, vec3(0.2125, 0.7154, 0.0721)) * (1.0 - scatter);
 
-  float reflectance = mix(waterGlint.x, waterGlint.w, cover);
+  float reflectance = clamp(mix(waterGlint.x, waterGlint.w, cover), 0.0, 1.0);
   float fresnel = pow(max(1.0 - clamp(dot(view, rippled), 0.0, 1.0), 1e-9), waterGlint.y);
-  float mirror = clamp((fresnel * (1.0 - reflectance) + reflectance) * (1.0 - edge * 0.75) * 1.5, 0.0, 1.0);
+  float mirror = (fresnel * (1.0 - reflectance) + reflectance) * (1.0 - edge * 0.75);
 
   float aligned = clamp(dot(sunDirection, reflect(-view, rippled)), 1e-4, 1.0);
   float exponent = mix(waterGlint.z, waterGlint.w * 8.0, edge) * mix(2.0, 0.2, clamp(rough, 0.0, 1.0));
   float glint = pow(aligned, exponent) * 0.1 + pow(aligned, exponent * 10.0);
   colour += sunColor * light.a * max(dot(rippled, sunDirection), 0.0) * glint * mix(1.0, waterGlint.w * 0.05, edge) * mirror;
 
-  #ifdef MAP_WATER_REFLECTION
-    vec3 reflected = sampleSky(reflect(-view, normalize(flatNormal + tilt * 6.0)));
+  #ifdef MAP_LOCAL_REFLECTION
+    vec3 reflected = sampleLocalReflection(vWorld, reflect(-view, rippled), clamp(rough, 0.0, 1.0));
   #else
     vec3 reflected = light.rgb;
   #endif
@@ -588,6 +749,10 @@ vec4 shadeWater() {
 
   // The HDR target blends radiance. The direct canvas blends display-encoded values.
   float keep = clamp(behind * (1.0 - mirror), 0.0, 1.0);
+  #ifdef MAP_FOG
+    vec4 fogTransfer = mapFogTransfer(vWorld, cameraPosition);
+    colour = colour * fogTransfer.a + (1.0 - keep) * fogTransfer.rgb;
+  #endif
   float transmission = mapOutputLinear ? keep : pow(keep, 1.0 / 2.2);
   return vec4(mapTonemap(colour / max(1.0 - keep, 1e-3)), 1.0 - transmission);
 }
@@ -600,6 +765,21 @@ uniform sampler2D tintMask;
 uniform float tintCoverage;
 varying vec4 vTint;
 varying vec3 vMapView;
+#ifdef MAP_GLASS
+  uniform sampler2D mapGlassTint;
+  uniform vec2 mapGlassOpacity;
+  uniform float mapGlassRoughness;
+  vec3 mapGlassNormal;
+  float mapPaneRoughness;
+  float mapGlassDust;
+#endif
+#ifdef MAP_PARALLAX
+  vec3 mapParallaxEmission;
+  float mapParallaxMask;
+#endif
+#ifdef MAP_METALNESS
+  uniform float mapMetalness;
+#endif
 #ifdef MAP_SURFACE_LAYERS
   vec3 surfaceWeights = vec3(1.0, 0.0, 0.0);
   vec3 surfacePackedAo;
@@ -619,7 +799,8 @@ varying vec3 vMapView;
   uniform float decalMultiply;
   varying vec2 vDecalUv;
 #endif
-${TONEMAP}${LIGHT}${has('MAP_SMOKE_SHADOWS') ? SMOKE_SUN_SHADOWS : ''}${has('MAP_WATER_REFLECTION') ? SKY_CUBE : ''}`;
+${TONEMAP}${LIGHT}${has('MAP_SMOKE_SHADOWS') ? SMOKE_SUN_SHADOWS : ''}
+${has('MAP_LOCAL_REFLECTION') ? MAP_LOCAL_IBL_GLSL : ''}${has('MAP_FOG') ? MAP_FOG_GLSL : ''}`;
 }
 
 /**
@@ -637,6 +818,30 @@ ${MASK_BLEND}
 #ifdef MAP_WATER
 ${WATER}
 #endif
+#ifdef MAP_GLASS
+vec4 shadeGlass(vec3 dust, vec3 face, float facingOpacity) {
+  vec3 view = normalize(vMapView) * mat3(viewMatrix);
+  vec3 n = mapGlassNormal;
+  float noV = clamp(dot(n, view), 0.0, 1.0);
+  float rim = 1.0 - noV;
+  float f = 0.04 + 0.96 * rim * rim * rim * rim * rim;
+  float geometric = max(0.0, dot(view, face));
+  float cosine = sqrt(1.0 - (1.0 - geometric * geometric) / 2.25);
+  vec3 tint = texture2D(mapGlassTint, vMapUv).rgb * vTint.rgb;
+  vec3 transmitted = (1.0 - f) * (1.0 - facingOpacity) * pow(max(tint, vec3(0.0)), vec3(1.0 / cosine));
+  float keep = clamp(dot(transmitted, vec3(0.2126, 0.7152, 0.0722)), 0.0, 1.0);
+  vec3 surface = (1.0 - f) * facingOpacity * dust;
+  #ifdef MAP_LOCAL_REFLECTION
+    surface += f * sampleLocalReflection(mapWorldPosition(), reflect(-view, n), mapPaneRoughness);
+  #endif
+  #ifdef MAP_FOG
+    vec4 fog = mapFogTransfer(mapWorldPosition(), cameraPosition);
+    surface = surface * fog.a + (1.0 - keep) * fog.rgb;
+  #endif
+  float alpha = max(1.0 - keep, 1.0 / 255.0);
+  return vec4(mapTonemap(surface / alpha), mapOutputLinear ? alpha : 1.0 - pow(1.0 - alpha, 1.0 / 2.2));
+}
+#endif
 `;
 
 export const FRAGMENT_ALBEDO = `
@@ -646,6 +851,12 @@ export const FRAGMENT_ALBEDO = `
   diffuseColor *= blendMaskedLayers();
 #else
   #include <map_fragment>
+  #ifdef MAP_GLASS
+    mapGlassDust = diffuseColor.a;
+  #endif
+  #ifdef MAP_PARALLAX
+    diffuseColor.rgb = mapParallax(diffuseColor.rgb);
+  #endif
   #ifdef SURFACE_CAPTURE_AO_0
     surfacePackedAo.x = SURFACE_CAPTURE_AO_0;
   #endif
@@ -654,7 +865,7 @@ export const FRAGMENT_ALBEDO = `
 
 export const FRAGMENT_TINT = `
 // A height blend has tinted each of its layers already.
-#ifndef MAP_BLEND_HEIGHT
+#if !defined(MAP_BLEND_HEIGHT) && !defined(MAP_GLASS)
   #ifdef MAP_BLEND_MASK
     diffuseColor.rgb *= mix(vec3(1.0), vTint.rgb, texture2D(tintMask, vLayerUv01.xy).r);
   #else
@@ -672,27 +883,71 @@ export const FRAGMENT_OUTPUT = `
 #if defined(MAP_WATER)
   gl_FragColor = shadeWater();
 #else
+  #ifdef MAP_GLASS
+    vec3 mapGlassFace = mapNormal();
+    mapGlassNormal = mapGlassFace;
+    mapPaneRoughness = mapGlassRoughness;
+  #endif
   #if defined(MAP_MODULATE)
     // Coverage fades the factor towards the value that leaves the pixel alone.
     outgoingLight = mix(vec3(MAP_MODULATE), outgoingLight, diffuseColor.a);
   #else
     #if defined(MAP_LIGHT_LIGHTMAP) || defined(MAP_LIGHT_VERTEX)
-      vec4 light = mapLighting();
       vec3 normal = mapNormal();
+      float metalness = 0.0;
+      #ifdef MAP_METALNESS
+        #ifdef MAP_METALNESS_TEXTURE
+          metalness = diffuseColor.a;
+        #else
+          metalness = mapMetalness;
+        #endif
+        #ifdef MAP_PARALLAX
+          metalness *= mapParallaxMask;
+        #endif
+      #endif
       #ifdef MAP_SURFACE_LAYERS
-        outgoingLight = shadeMappedSurface(outgoingLight, normal, light);
+        outgoingLight = shadeMappedSurface(outgoingLight, normal, metalness);
       #else
+        vec4 light = mapLighting();
         float lambert = max(dot(normal, sunDirection), 0.0);
         float sunVisibility = light.a;
         #ifdef MAP_SMOKE_SHADOWS
           if (smokeShadowCount > 0 && lambert > 0.0 && sunVisibility > 0.001) sunVisibility *= smokeSunTransmission();
         #endif
-        outgoingLight *= light.rgb + sunColor * lambert * sunVisibility;
+        #if defined(MAP_METALNESS) && defined(MAP_LOCAL_REFLECTION)
+          vec3 view = normalize(vMapView) * mat3(viewMatrix);
+          vec3 f = mapEnvironmentFresnel(mix(vec3(0.04), outgoingLight, metalness), dot(view, normal), 0.5);
+          vec3 reflection = sampleLocalReflection(mapWorldPosition(), reflect(-view, normal), 0.5);
+          outgoingLight = outgoingLight * (1.0 - metalness) * ((1.0 - f) * light.rgb + sunColor * lambert * sunVisibility)
+            + f * reflection;
+        #else
+          outgoingLight *= light.rgb + sunColor * lambert * sunVisibility;
+        #endif
       #endif
     #endif
-    outgoingLight = mapTonemap(outgoingLight);
+    #ifdef MAP_PARALLAX
+      outgoingLight += mapParallaxEmission * mix(vec3(1.0), vTint.rgb, texture2D(tintMask, vMapUv).r);
+    #endif
   #endif
-  #include <opaque_fragment>
+  #ifdef MAP_GLASS
+    float opacity = mix(mapGlassOpacity.x, mapGlassOpacity.y, clamp(mapGlassDust * vTint.a, 0.0, 1.0));
+    gl_FragColor = shadeGlass(outgoingLight, mapGlassFace, opacity);
+  #else
+    #ifdef MAP_FOG
+      vec4 fog = mapFogTransfer(mapWorldPosition(), cameraPosition);
+      #ifdef MAP_MODULATE
+        outgoingLight = mix(vec3(MAP_MODULATE), outgoingLight, fog.a);
+      #elif defined(MAP_ADDITIVE)
+        outgoingLight *= fog.a;
+      #else
+        outgoingLight = outgoingLight * fog.a + fog.rgb;
+      #endif
+    #endif
+    #ifndef MAP_MODULATE
+      outgoingLight = mapTonemap(outgoingLight);
+    #endif
+    #include <opaque_fragment>
+  #endif
 #endif
 `;
 
@@ -709,9 +964,19 @@ void main() {
 
 export const BACKDROP_FRAGMENT = `
 ${TONEMAP}${SKY_CUBE}
+#ifdef MAP_FOG
+${MAP_FOG_GLSL}
+uniform vec3 mapSkyAtmosphereEye;
+uniform float mapHorizonFogDistance;
+#endif
 varying vec3 vDirection;
 void main() {
-  gl_FragColor = vec4(mapTonemap(sampleSky(normalize(vDirection))), 1.0);
+  vec3 direction = normalize(vDirection);
+  vec3 colour = textureCube(skyCube, mapSkyDirection(direction)).rgb * skyIntensity;
+  #ifdef MAP_FOG
+    colour = applyMapFog(colour, mapSkyAtmosphereEye + direction * mapHorizonFogDistance, mapSkyAtmosphereEye);
+  #endif
+  gl_FragColor = vec4(mapTonemap(colour), 1.0);
   #include <colorspace_fragment>
 }
 `;

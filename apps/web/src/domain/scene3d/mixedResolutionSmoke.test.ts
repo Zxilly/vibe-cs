@@ -1,9 +1,13 @@
 import { describe, expect, it, vi } from 'vitest';
-import { FloatType, HalfFloatType, RedFormat, RGFormat, RGBAFormat, UnsignedByteType, Vector3, type WebGLRenderer } from 'three';
+import { DepthTexture, FloatType, HalfFloatType, OneMinusSrcAlphaFactor, PerspectiveCamera, RedFormat, RGFormat,
+  RGBAFormat, UnsignedByteType, Vector3, type WebGLRenderer } from 'three';
 
 import { SmokeAtlas } from './smokeAtlas';
-import { SmokeTargets, supportsSmokeMoments } from './mixedResolutionSmoke';
-import { SmokeVolume } from './smokeVolume';
+import { MixedResolutionSmoke, SmokeTargets, supportsSmokeMoments } from './mixedResolutionSmoke';
+import { SmokeVolume, type SmokeSceneLight } from './smokeVolume';
+import type { MapActorProbeUniforms } from './mapActorProbes';
+import type { SmokeNoiseTextures } from './smokeNoiseTexture';
+import { SMOKE_TILE } from './smokeRayShader';
 
 describe('mixed-resolution smoke targets', () => {
   it('requires both float renderability and float blending', () => {
@@ -70,5 +74,56 @@ describe('mixed-resolution smoke targets', () => {
     atlas.dispose();
     a.dispose();
     b.dispose();
+  });
+
+  it('packs overlapping tile inputs back to front with a stable depth tie and finite near-plane bounds', () => {
+    const renderer = {
+      extensions: { has: () => false },
+      getContext: () => ({ MAX_3D_TEXTURE_SIZE: 0, getParameter: () => 256 }),
+      copyTextureToTexture: vi.fn(),
+    } as unknown as WebGLRenderer;
+    const smoke = new MixedResolutionSmoke(renderer, {} as SmokeSceneLight, {} as MapActorProbeUniforms);
+    const camera = new PerspectiveCamera(65, 1, 1, 1000);
+    camera.updateMatrixWorld();
+    const width = 65, height = 63;
+    const depth = new DepthTexture(width, height);
+    const noise = {} as SmokeNoiseTextures;
+    const cloud = (id: string, x: number, z: number) => {
+      const volume = new SmokeVolume();
+      const core = [[16 * (1 + 32 + 32 ** 2), 1, 128]] as const;
+      const field = { core, expanded: core };
+      volume.replayId = id;
+      volume.object.position.set(x, 0, z);
+      volume.object.updateMatrixWorld();
+      volume.set({ previous: field, current: field, blend: 1, serverSeconds: 0 }, 0.7, 4, undefined);
+      return volume;
+    };
+    const clouds = [cloud('near', 0, -15), cloud('middle-b', 1, -60), cloud('far', 0, -85), cloud('middle-a', 0, -60)];
+    const packed = (order: SmokeVolume[]) => {
+      smoke.prepare(camera, { clouds: order, noise }, depth, width, height);
+      const { material } = smoke.composite;
+      expect(smoke.composite.visible).toBe(true);
+      expect(material.depthTest).toBe(false);
+      expect(material.depthWrite).toBe(false);
+      expect(material.blendDst).toBe(OneMinusSrcAlphaFactor);
+      expect(material.uniforms['clipRect']!.value.toArray()).toEqual([-1, -1, 1, 1]);
+      const records = material.uniforms['cloudRecords']!.value.image;
+      const data = material.uniforms['cloudTiles']!.value.image.data as Int32Array;
+      const centreTile = 2 * (Math.floor(width / 2 / SMOKE_TILE)
+        + Math.ceil(width / SMOKE_TILE) * Math.floor(height / 2 / SMOKE_TILE));
+      const indices = data.slice(data[centreTile]!, data[centreTile + 1]!);
+      return [...indices].map(index => {
+        const offset = index * 4 * records.width;
+        const record = records.data.slice(offset, offset + 64) as Float32Array;
+        expect(record.every(Number.isFinite)).toBe(true);
+        return [record[0], record[2]];
+      });
+    };
+    const expected = [[0, -85], [0, -60], [1, -60], [0, -15]];
+    expect(packed(clouds)).toEqual(expected);
+    expect(packed([...clouds].reverse())).toEqual(expected);
+    for (const volume of clouds) volume.dispose();
+    smoke.dispose();
+    depth.dispose();
   });
 });

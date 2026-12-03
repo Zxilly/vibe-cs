@@ -262,12 +262,12 @@ export class MixedResolutionSmoke {
     while (lists.length < tileCount) lists.push([]);
     lists.length = tileCount;
     for (const list of lists) list.length = 0;
-    const volumes: SmokeVolume[] = [];
+    const binned: { volume: SmokeVolume; depth: number; left: number; bottom: number; right: number; top: number }[] = [];
     for (const volume of clouds) {
       if (!volume.object.visible) continue;
       const bounds = volume.depthBounds(this.bounds);
       if (!this.frustum.intersectsBox(bounds)) continue;
-      const id = volumes.push(volume) - 1;
+      const depth = bounds.getCenter(this.point).applyMatrix4(camera.matrixWorldInverse).z;
       let left = width, bottom = height, right = 0, top = 0;
       for (let i = 0; i < 8; ++i) {
         const point = this.point.set(i & 1 ? bounds.max.x : bounds.min.x,
@@ -291,10 +291,19 @@ export class MixedResolutionSmoke {
       top = Math.min(height, Math.ceil(top) + RESOLVE_PADDING);
       const rect = this.fullRect;
       rect.set(Math.min(rect.x, left), Math.min(rect.y, bottom), Math.max(rect.z, right), Math.max(rect.w, top));
+      binned.push({ volume, depth, left, bottom, right, top });
+    }
+    // Canonicalize cloud records and tile lists back to front. The shared ray
+    // still resolves individual intervals against opaque depth and integrates
+    // overlapping extinction over the same segment.
+    binned.sort((a, b) => a.depth - b.depth
+      || (a.volume.replayId < b.volume.replayId ? -1 : Number(a.volume.replayId > b.volume.replayId)));
+    const volumes = binned.map(({ volume, left, bottom, right, top }, id) => {
       for (let y = Math.floor(bottom / SMOKE_TILE); y < Math.ceil(top / SMOKE_TILE); ++y) {
         for (let x = Math.floor(left / SMOKE_TILE); x < Math.ceil(right / SMOKE_TILE); ++x) lists[y * columns + x]!.push(id);
       }
-    }
+      return volume;
+    });
     return { volumes, lists };
   }
 

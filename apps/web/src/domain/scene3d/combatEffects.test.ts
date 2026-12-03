@@ -1,13 +1,16 @@
-import { InstancedBufferGeometry, InstancedMesh, Mesh, RawShaderMaterial, Texture, Vector3, type CompressedTexture, type Group } from 'three';
+import { InstancedBufferGeometry, InstancedMesh, Matrix4, Mesh, RawShaderMaterial, Texture, Vector3, type BufferGeometry, type CompressedTexture, type Group } from 'three';
 import { expect, it, vi } from 'vitest';
 
 import { nativeSpriteFixture } from '../../data/utilitySprites.fixture';
+import { decodeMapScene } from '../../data/mapSceneBinary';
+import { mockMapScene } from '../../dev/mockMapScene';
 import {
   CombatEffectsRenderer, combatShotHasTracer, replayCombatEvents, sampleCombatCasing,
   type CombatAttachmentPose, type CombatBulletTrace, type CombatFrame, type CombatImpact, type CombatPerspective,
   type CombatShot, type CombatSurface,
 } from './combatEffects';
 import type { ReplayFrameRecord } from '../../shared/desktop/dto';
+import { buildMapSurfaceQuery } from './mapSceneObjects';
 import type { WorldSurfaceQuery } from './worldDecals';
 
 const trace = { start: new Vector3(0, 64, 0), end: new Vector3(0, 64, -870) };
@@ -73,6 +76,14 @@ it('resolves separate posed 1P and 3P layers while keeping POV bounce lights in 
   expect(pov.casings.count).toBe(1);
   expect(values(pov.additive, 'startSize', 4)[0]).toBe(4);
   expect(combat.pointLights.uDynamicPointPosRadius.value[0]!.x).toBe(0);
+  const povFrame = { ...duringFlash, povActorId: 'alpha', viewmodelVisible: true };
+  combat.setSurfaceQuery(casingMap(...casingTread(0, 200, 0)));
+  combat.update(povFrame);
+  expect(values(pov.additive, 'startSize', 4)).toEqual(povFlashSize);
+  expect(pov.casings.count).toBe(0);
+  expect(world.casings.count).toBe(1);
+  combat.update(duringFlash);
+  expect(values(world.additive, 'startSize', 4)).toEqual(worldFlashSize);
   combat.update({ ...frame, povActorId: 'alpha', viewmodelVisible: false });
   expect(pov.additive.instanceCount).toBe(0);
   expect(pov.casings.count).toBe(0);
@@ -194,6 +205,114 @@ it('samples analytic casing gravity and floor bounce without seek history', () =
   expect(sampleCombatCasing(0.30, origin, velocity, 0, out).y).toBeGreaterThan(0);
   expect(sampleCombatCasing(1, origin, velocity, 0, out).y).toBe(0);
   expect(sampleCombatCasing(0.25, origin, velocity, 0, out).y).toBeCloseTo(0);
+});
+
+function casingMap(...triangles: number[][]) {
+  const map = decodeMapScene(mockMapScene());
+  const positions = new Uint16Array(triangles.flat());
+  return buildMapSurfaceQuery({ origin: [-100, -100, 0], step: [1, 1, 1],
+    materials: [{ ...map.materials[0]!, alpha: 'opaque', water: null }],
+    batches: [{ ...map.batches[0]!, material: 0, overlay: false, positions, sections: [],
+      indices: Uint16Array.from({ length: positions.length / 3 }, (_, i) => i) }],
+  });
+}
+
+// Quantized XY in these fixtures is offset by +100 from Source world XY.
+const casingTread = (x0: number, x1: number, z: number) => [
+  [x0, 0, z, x1, 0, z, x0, 200, z], [x1, 0, z, x1, 200, z, x0, 200, z],
+];
+const casingRiser = (x: number, z0: number, z1: number) => [
+  [x, 0, z0, x, 200, z0, x, 0, z1], [x, 200, z0, x, 200, z1, x, 0, z1],
+];
+
+function casingPlayback(height: number, perspective: CombatPerspective = 'world') {
+  const combat = new CombatEffectsRenderer();
+  combat.setEvents([shot]);
+  const world = batches(combat.world).casings;
+  const viewmodel = batches(combat.viewmodel).casings;
+  return { combat, geometry: world.geometry, at(age: number, layer: CombatPerspective = 'world') {
+    combat.update({ ...frame, currentTick: shot.tick + age * frame.tickRate,
+      povActorId: perspective === 'viewmodel' ? shot.actorId : null, viewmodelVisible: perspective === 'viewmodel',
+      resolveAttachments(_shot, attachmentLayer, pose) {
+        pose.hasShell = true;
+        // The POV ejection is in eye space and must never be queried as a map point.
+        pose.shell.set(attachmentLayer === 'viewmodel' ? 40 : 0, height, 0);
+        pose.shellDirection.set(1, 0, 0);
+        pose.shellFloorY = 0;
+      },
+    });
+    const casings = layer === 'world' ? world : viewmodel;
+    expect(casings.count).toBe(1);
+    expect((layer === 'world' ? viewmodel : world).count).toBe(0);
+    const matrix = new Matrix4();
+    casings.getMatrixAt(0, matrix);
+    return matrix;
+  } };
+}
+
+function casingClearance(geometry: BufferGeometry, matrix: Matrix4, ground: (x: number) => number): number {
+  const positions = geometry.getAttribute('position');
+  const vertex = new Vector3();
+  let clearance = Infinity;
+  for (let i = 0; i < positions.count; i++) {
+    vertex.fromBufferAttribute(positions, i).applyMatrix4(matrix);
+    clearance = Math.min(clearance, vertex.y - ground(vertex.x));
+  }
+  return clearance;
+}
+
+it.each(['world', 'viewmodel'] as const)('uses world BVH contacts in the %s camera and indexes cached poses on seek and pause', (perspective) => {
+  const { combat, at } = casingPlayback(8, perspective);
+  const query = casingMap(...casingTread(0, 200, 0), ...casingRiser(108, 0, 30));
+  const resolveCollision = vi.fn(query.resolveCollision);
+  combat.setSurfaceQuery({ ...query, resolveCollision });
+  const forward = [0.07, 0.12, 0.22, 0.40, 1.31].map((age) => at(age).toArray());
+  expect(forward[1]![12]).toBeLessThanOrEqual(8 - 1.2 + 0.001);
+  expect(forward[2]![12]).toBeLessThan(forward[1]![12]!);
+  expect(resolveCollision.mock.calls.some(([point, , tick]) => point[0] > 6 && tick! > shot.tick)).toBe(true);
+  const probes = resolveCollision.mock.calls.length;
+  expect(at(0.40).toArray()).toEqual(forward[3]);
+  expect(at(0.12).toArray()).toEqual(forward[1]);
+  expect(at(0.12).toArray()).toEqual(forward[1]);
+  expect(at(1.31).toArray()).toEqual(forward[4]);
+  expect(resolveCollision).toHaveBeenCalledTimes(probes);
+  combat.setEvents([shot]);
+  expect(at(1.31).toArray()).toEqual(forward[4]);
+  expect(at(0.12).toArray()).toEqual(forward[1]);
+  expect(resolveCollision).toHaveBeenCalledTimes(2 * probes);
+  combat.setSurfaceQuery(null);
+  expect(at(0.22, perspective).elements[12]).toBeGreaterThan(perspective === 'world' ? 8 : 40);
+  combat.dispose();
+});
+
+it('tumbles down real BVH stairs and settles with the side of its cylinder on the lower tread', () => {
+  const { combat, geometry, at } = casingPlayback(8);
+  const query = casingMap(...casingTread(0, 112, 5), ...casingRiser(112, 2, 5),
+    ...casingTread(112, 116, 2), ...casingRiser(116, 0, 2), ...casingTread(116, 200, 0));
+  const sampleGround = vi.fn(query.sampleGround);
+  combat.setSurfaceQuery({ ...query, sampleGround });
+  const poses = Array.from({ length: 211 }, (_, i) => at(i / 120));
+  expect(poses.some(({ elements }) => elements[12]! > 12 && elements[12]! < 16)).toBe(true);
+  const stairHeight = (x: number) => x < 12 ? 5 : x < 16 ? 2 : 0;
+  for (const pose of poses) expect(casingClearance(geometry, pose, stairHeight)).toBeGreaterThanOrEqual(-0.001);
+  const settled = poses.at(-1)!;
+  expect(settled.elements[12]).toBeGreaterThan(16);
+  expect(settled.elements[5]).toBeCloseTo(0, 5);
+  expect(casingClearance(geometry, settled, stairHeight)).toBeCloseTo(0, 5);
+  expect(at(1.75).toArray()).toEqual(settled.toArray());
+  expect(sampleGround).toHaveBeenCalled();
+  combat.dispose();
+});
+
+it('seats the casing on its side along the real BVH ramp normal', () => {
+  const { combat, geometry, at } = casingPlayback(25);
+  const query = casingMap([0, 0, 0, 200, 0, 40, 0, 200, 0], [200, 0, 40, 200, 200, 40, 0, 200, 0]);
+  combat.setSurfaceQuery(query);
+  const settled = at(1.75);
+  const axis = new Vector3(0, 1, 0).transformDirection(settled);
+  expect(axis.dot(new Vector3(-0.2, 1, 0))).toBeCloseTo(0, 5);
+  expect(casingClearance(geometry, settled, (x) => 20 + x * 0.2)).toBeCloseTo(0, 5);
+  combat.dispose();
 });
 
 it('keeps rifle bounce on the posed world muzzle and expires it by replay age', () => {

@@ -133,13 +133,23 @@ export function bindSurfaceMaps(
   if ((batch.light === null && batch.lightmapUvs === null)
     || material.water !== null || material.alpha === 'multiply' || material.alpha === 'mod2x') return uniforms;
 
+  const normalSamplers = new Map<number, string>();
   for (const [index, layer] of material.surfaceLayers.entries()) {
     const sampleAo = layer.occlusion !== null && !(layer.occlusionChannel === 'r' && whiteOcclusion.has(layer.occlusion));
     if (layer.normalRoughness === null && !sampleAo) continue;
     defines['MAP_SURFACE_LAYERS'] = material.surfaceLayers.length;
     if (layer.normalRoughness !== null) {
+      const name = `normalRoughness${index}`;
+      const existing = normalSamplers.get(layer.normalRoughness);
       defines[`SURFACE_NORMAL_${index}`] = layer.normalUvSet;
-      uniforms[`normalRoughness${index}`] = { value: texture(layer.normalRoughness, false) };
+      if (existing === undefined) {
+        normalSamplers.set(layer.normalRoughness, name);
+        uniforms[name] = { value: texture(layer.normalRoughness, false) };
+      } else {
+        // Multiple layers may sample the same normal texture at different UVs.
+        defines[`SURFACE_NORMAL_MAP_${index}`] = existing;
+        uniforms[name] = uniforms[existing]!;
+      }
       uniforms[`normalRows${index}`] = { value: new Float32Array(layer.normalUv) };
     }
     if (sampleAo) {
@@ -280,6 +290,7 @@ export function surfaceResponseShader(defines: Readonly<Defines>): string {
   let hasDetailNormal = false;
   let hasDetailColor = false;
   let hasProjectedDetail = false;
+  const normalSamplers = new Set<string>();
   const detailSamplers = new Set<string | number>();
   const lightmappedDetails: number[] = [];
   for (let index = 0; index < count; index += 1) {
@@ -295,10 +306,12 @@ export function surfaceResponseShader(defines: Readonly<Defines>): string {
       samples.push(`vec3 layerNormal${index} = normal;`);
     }
     if (normal !== undefined) {
-      declarations.push(`uniform sampler2D normalRoughness${index}; uniform vec3 normalRows${index}[2];`);
+      const sampler = String(defines[`SURFACE_NORMAL_MAP_${index}`] ?? `normalRoughness${index}`);
+      normalSamplers.add(sampler);
+      declarations.push(`uniform vec3 normalRows${index}[2];`);
       samples.push(`
         vec2 uv${index} = ${coord(normal, `normalRows${index}`)};
-        vec3 nr${index} = texture2D(normalRoughness${index}, uv${index}).rgb;
+        vec3 nr${index} = texture2D(${sampler}, uv${index}).rgb;
         layerNormal${index} = mappedSurfaceNormal(nr${index}.rg, uv${index}, normal, dx, dy);
         roughness += ${weight} * (nr${index}.b - 1.0);
         specularWeight += ${weight};`);
@@ -375,6 +388,7 @@ export function surfaceResponseShader(defines: Readonly<Defines>): string {
   }
   return `
 ${declarations.join('\n')}
+${[...normalSamplers].map((sampler) => `uniform sampler2D ${sampler};`).join('\n')}
 ${[...detailSamplers].map((sampler) => `uniform sampler2D ${sampler};`).join('\n')}
 varying vec4 vSurfaceUv;
 #ifdef MAP_SURFACE_MOTION

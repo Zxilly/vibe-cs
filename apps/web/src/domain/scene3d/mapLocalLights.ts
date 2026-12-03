@@ -6,6 +6,12 @@ import type { Point3 } from './sceneMath';
 export const MAX_BAKED_LOCAL_LIGHTS = 16;
 const LIGHT_TEXELS = 12;
 const FLOATS_PER_LIGHT = LIGHT_TEXELS * 4;
+const LIGHT_PRIORITY_DISTANCE = 512;
+const LIGHT_BUDGET_FEATHER = 0.15;
+const LIGHT_FRUSTUM_MARGIN = 64;
+const COOKIE_EDGE = 32;
+const COOKIE_ROWS = Math.ceil(COOKIE_EDGE ** 2 / LIGHT_TEXELS);
+const COOKIE_MARKER = '#rgb32=';
 const KIND = { Barn: 0, Omni: 1, Rect: 2, Spot: 3 } as const;
 type Plane = readonly [number, number, number, number];
 
@@ -72,9 +78,15 @@ function lightBounds(light: BakedLocalLight): LightBounds {
 function createLightSelection(lights: readonly BakedLocalLight[]) {
   return {
     bounds: lights.map(lightBounds),
-    indices: new Int32Array(MAX_BAKED_LOCAL_LIGHTS),
-    distances: new Float64Array(MAX_BAKED_LOCAL_LIGHTS),
+    indices: new Int32Array(MAX_BAKED_LOCAL_LIGHTS + 1),
+    priorities: new Float64Array(MAX_BAKED_LOCAL_LIGHTS + 1),
+    coverage: new Float64Array(lights.length),
   };
+}
+
+function smoothUnit(value: number): number {
+  const t = Math.max(0, Math.min(value, 1));
+  return t * t * (3 - 2 * t);
 }
 
 type LightSelection = ReturnType<typeof createLightSelection>;
@@ -88,38 +100,35 @@ function rankLights(
   cameraPos: Pick<Vector3, 'x' | 'y' | 'z'>,
   limit: number,
   frustum: Frustum | undefined,
+  margin: number,
 ): number {
-  const { bounds, indices, distances } = selection;
+  const { bounds, indices, priorities, coverage } = selection;
   let count = 0;
   for (let i = 0; i < bounds.length && limit > 0; i += 1) {
     const { center, radius } = bounds[i]!;
     const x = center[0];
     const y = center[1];
     const z = center[2];
-    if (frustum) {
-      let outside = false;
-      for (let p = 0; p < 6; p += 1) {
-        const { normal, constant } = frustum.planes[p]!;
-        if (normal.x * x + normal.y * y + normal.z * z + constant < -radius) {
-          outside = true;
-          break;
-        }
+    let clearance = Infinity;
+    if (frustum !== undefined) {
+      for (const { normal, constant } of frustum.planes) {
+        clearance = Math.min(clearance, normal.x * x + normal.y * y + normal.z * z + constant + radius);
       }
-      if (outside) continue;
     }
-    const dx = x - cameraPos.x;
-    const dy = y - cameraPos.y;
-    const dz = z - cameraPos.z;
-    const distance = dx * dx + dy * dy + dz * dz;
-    if (count === limit && distance >= distances[count - 1]!) continue;
+    const visible = clearance >= 0 ? 1 : margin > 0 ? smoothUnit(1 + clearance / margin) : 0;
+    if (visible === 0) continue;
+    coverage[i] = visible;
+    const distance = Math.hypot(x - cameraPos.x, y - cameraPos.y, z - cameraPos.z);
+    const priority = visible / (1 + distance / LIGHT_PRIORITY_DISTANCE);
+    if (count === limit && priority <= priorities[count - 1]!) continue;
     let slot = Math.min(count, limit - 1);
-    while (slot > 0 && distance < distances[slot - 1]!) {
+    while (slot > 0 && priority > priorities[slot - 1]!) {
       indices[slot] = indices[slot - 1]!;
-      distances[slot] = distances[slot - 1]!;
+      priorities[slot] = priorities[slot - 1]!;
       slot -= 1;
     }
     indices[slot] = i;
-    distances[slot] = distance;
+    priorities[slot] = priority;
     count = Math.min(count + 1, limit);
   }
   return count;
@@ -145,13 +154,13 @@ export function selectActiveLocalLights(
     lightSelections.set(lights, selection);
   }
   const limit = Math.max(0, Math.min(MAX_BAKED_LOCAL_LIGHTS, Math.floor(maxLights)));
-  const count = rankLights(selection, cameraPos, limit, frustum);
+  const count = rankLights(selection, cameraPos, limit, frustum, 0);
   const active = selection.results[count]!;
   for (let i = 0; i < count; i += 1) active[i] = lights[selection.indices[i]!]!;
   return active;
 }
 
-function packLight(data: Float32Array, offset: number, light: BakedLocalLight) {
+function packLight(data: Float32Array, offset: number, light: BakedLocalLight, cookieLayer: number) {
   const shape = light.shapeSize;
   const barn = light.kind === 'Barn';
   const near = barn && shape.inverseNear > 0 ? 1 / shape.inverseNear : 0;
@@ -172,7 +181,7 @@ function packLight(data: Float32Array, offset: number, light: BakedLocalLight) {
     ? (1 + shape.skirtNear * depthScale) / ((1 + depthScale) * shape.skirtNear)
     : 0;
   const farSkirt = shape.skirt > 0 ? (1 + (barn ? (1 - shape.skirt) * depthScale : 0)) / shape.skirt : 0;
-  const gates = Number(light.renderDiffuse) + 2 * Number(light.renderSpecular);
+  const gates = Number(light.renderDiffuse) + 2 * Number(light.renderSpecular) + 4 * cookieLayer;
   data.set([...sourcePoint(light.position), light.range], offset);
   data.set([light.color[0] * colorScale, light.color[1] * colorScale, light.color[2] * colorScale,
     light.bakedShadowIndex ?? -1], offset + 4);
@@ -191,6 +200,34 @@ function packLight(data: Float32Array, offset: number, light: BakedLocalLight) {
   data.set([...light.falloff, gates], offset + 44);
 }
 
+function packCookies(lights: readonly BakedLocalLight[]) {
+  const layers = new Map<string, number>();
+  const cookieLayers = lights.map(({ cookie, kind }) => {
+    if (cookie === null || (kind !== 'Barn' && kind !== 'Rect')) return 0;
+    const cached = layers.get(cookie);
+    if (cached !== undefined) return cached;
+    const at = cookie.lastIndexOf(COOKIE_MARKER);
+    const rgb = at === -1 ? '' : cookie.slice(at + COOKIE_MARKER.length);
+    if (rgb.length !== COOKIE_EDGE ** 2 * 6 || !/^[\da-f]+$/i.test(rgb)) return 0;
+    const layer = layers.size + 1;
+    layers.set(cookie, layer);
+    return layer;
+  });
+  const data = new Float32Array((MAX_BAKED_LOCAL_LIGHTS + layers.size * COOKIE_ROWS) * FLOATS_PER_LIGHT);
+  for (const [cookie, layer] of layers) {
+    const rgb = cookie.slice(-(COOKIE_EDGE ** 2 * 6));
+    const offset = (MAX_BAKED_LOCAL_LIGHTS + (layer - 1) * COOKIE_ROWS) * FLOATS_PER_LIGHT;
+    for (let texel = 0; texel < COOKIE_EDGE ** 2; texel += 1) {
+      for (let channel = 0; channel < 3; channel += 1) {
+        const at = 6 * texel + 2 * channel;
+        const srgb = Number.parseInt(rgb.slice(at, at + 2), 16) / 255;
+        data[offset + 4 * texel + channel] = srgb <= 0.04045 ? srgb / 12.92 : ((srgb + 0.055) / 1.055) ** 2.4;
+      }
+    }
+  }
+  return { data, cookieLayers };
+}
+
 /**
  * Create one set of bindings per map and share them across its materials.
  * Call update with the current camera position and world frustum. The texture
@@ -198,21 +235,32 @@ function packLight(data: Float32Array, offset: number, light: BakedLocalLight) {
  */
 export function createBakedLocalLightUniforms(lights: readonly BakedLocalLight[]) {
   const selection = createLightSelection(lights);
+  const { data, cookieLayers } = packCookies(lights);
   const packed = new Float32Array(lights.length * FLOATS_PER_LIGHT);
-  for (let i = 0; i < lights.length; i += 1) packLight(packed, i * FLOATS_PER_LIGHT, lights[i]!);
-  const data = new Float32Array(MAX_BAKED_LOCAL_LIGHTS * FLOATS_PER_LIGHT);
-  const texture = new DataTexture(data, LIGHT_TEXELS, MAX_BAKED_LOCAL_LIGHTS, RGBAFormat, FloatType);
+  for (let i = 0; i < lights.length; i += 1) packLight(packed, i * FLOATS_PER_LIGHT, lights[i]!, cookieLayers[i]!);
+  // Cookie tiles follow the active rows in the same texture, so lightmapped
+  // and layered materials do not need another fragment sampler.
+  const texture = new DataTexture(data, LIGHT_TEXELS, data.length / FLOATS_PER_LIGHT, RGBAFormat, FloatType);
   texture.needsUpdate = true;
-  const uniforms = { mapLocalLightData: { value: texture }, mapLocalLightCount: { value: 0 } };
+  const weights = new Float32Array(MAX_BAKED_LOCAL_LIGHTS);
+  const uniforms = {
+    mapLocalLightData: { value: texture }, mapLocalLightCount: { value: 0 },
+    mapLocalLightWeight: { value: weights },
+  };
   const uploaded = new Int32Array(MAX_BAKED_LOCAL_LIGHTS).fill(-1);
 
   return {
     uniforms,
     update(cameraPos: Pick<Vector3, 'x' | 'y' | 'z'>, frustum?: Frustum) {
-      const count = rankLights(selection, cameraPos, MAX_BAKED_LOCAL_LIGHTS, frustum);
+      const ranked = rankLights(selection, cameraPos, MAX_BAKED_LOCAL_LIGHTS + 1, frustum, LIGHT_FRUSTUM_MARGIN);
+      const count = Math.min(ranked, MAX_BAKED_LOCAL_LIGHTS);
+      // At a tie for the last slot both candidates reach zero before swapping.
+      const cutoff = ranked > count ? selection.priorities[count]! : 0;
       let changed = false;
       for (let i = 0; i < count; i += 1) {
         const light = selection.indices[i]!;
+        weights[i] = selection.coverage[light]! * (cutoff === 0 ? 1
+          : smoothUnit((selection.priorities[i]! / cutoff - 1) / LIGHT_BUDGET_FEATHER));
         if (uploaded[i] === light) continue;
         uploaded[i] = light;
         const target = i * FLOATS_PER_LIGHT;
@@ -235,6 +283,7 @@ export function createBakedLocalLightUniforms(lights: readonly BakedLocalLight[]
 export const MAP_BAKED_LOCAL_LIGHTS_GLSL = /* glsl */`
 uniform highp sampler2D mapLocalLightData;
 uniform int mapLocalLightCount;
+uniform float mapLocalLightWeight[${MAX_BAKED_LOCAL_LIGHTS}];
 
 vec4 mapLocalLightTexel(int light, int field) {
   return texelFetch(mapLocalLightData, ivec2(field, light), 0);
@@ -253,7 +302,24 @@ float mapLocalLightSoftEdge(vec2 p, vec2 core, float roundness) {
   return innerDist < outerDist ? 1.0 - smoothstep(innerDist, outerDist, 1.0) : float(outerDist > 1.0);
 }
 
-float mapLocalBarnLight(int i, vec3 delta, vec4 axis, float range, out vec3 toLight) {
+vec3 mapCookieTexel(int layer, ivec2 pixel) {
+  int texel = pixel.x + pixel.y * ${COOKIE_EDGE};
+  return texelFetch(mapLocalLightData,
+    ivec2(texel % ${LIGHT_TEXELS}, ${MAX_BAKED_LOCAL_LIGHTS} + (layer - 1) * ${COOKIE_ROWS} + texel / ${LIGHT_TEXELS}), 0).rgb;
+}
+
+vec3 mapProjectCookie(int layer, vec2 ndc) {
+  if (any(greaterThanEqual(abs(ndc), vec2(1.0)))) return vec3(0.0);
+  vec2 p = clamp((0.5 - ndc * 0.5) * ${COOKIE_EDGE}.0 - 0.5, 0.0, ${COOKIE_EDGE - 1}.0);
+  ivec2 a = ivec2(p), b = min(a + 1, ivec2(${COOKIE_EDGE - 1}));
+  vec2 f = fract(p);
+  vec2 edge = clamp((1.0 - abs(ndc)) * ${COOKIE_EDGE}.0, 0.0, 1.0);
+  return mix(mix(mapCookieTexel(layer, a), mapCookieTexel(layer, ivec2(b.x, a.y)), f.x),
+    mix(mapCookieTexel(layer, ivec2(a.x, b.y)), mapCookieTexel(layer, b), f.x), f.y) * edge.x * edge.y;
+}
+
+float mapLocalBarnLight(int i, vec3 delta, vec4 axis, float range, int cookieLayer,
+  out vec3 toLight, out vec3 cookie) {
   float depth = dot(delta, axis.xyz);
   if (depth <= 0.0 || depth >= range) return 0.0;
   vec4 right = mapLocalLightTexel(i, 3);
@@ -261,14 +327,16 @@ float mapLocalBarnLight(int i, vec3 delta, vec4 axis, float range, out vec3 toLi
   vec3 projection = mapLocalLightTexel(i, 5).xyz;
   float nearPlane = projection.x;
   float invProjection = nearPlane > 0.0 ? nearPlane / (nearPlane + depth) : 1.0;
-  vec2 xy = abs((vec2(dot(delta, right.xyz), dot(delta, up.xyz)) - projection.yz * depth)
-    * invProjection / vec2(right.w, up.w));
+  vec2 ndc = (vec2(dot(delta, right.xyz), dot(delta, up.xyz)) - projection.yz * depth)
+    * invProjection / vec2(right.w, up.w);
+  vec2 xy = abs(ndc);
   if (max(xy.x, xy.y) >= 1.0) return 0.0;
   vec4 edges = mapLocalLightTexel(i, 6);
   float z = nearPlane > 0.0 ? depth * (nearPlane + range) / (range * (nearPlane + depth)) : depth / range;
   float fade = (edges.z > 0.0 ? smoothstep(0.0, 1.0, (1.0 - z) * edges.z) : 1.0)
     * (edges.w > 0.0 ? smoothstep(0.0, 1.0, z * edges.w) : 1.0);
-  fade *= mapLocalLightSoftEdge(xy, edges.xy, mapLocalLightTexel(i, 7).z);
+  cookie = cookieLayer > 0 ? mapProjectCookie(cookieLayer, ndc)
+    : vec3(mapLocalLightSoftEdge(xy, edges.xy, mapLocalLightTexel(i, 7).z));
   vec3 beam = axis.xyz + right.xyz * projection.y + up.xyz * projection.z;
   if (nearPlane == 0.0) {
     toLight = normalize(-beam);
@@ -320,6 +388,8 @@ void mapBakedLocalLights(
   float noV = clamp(dot(normal, viewDirection), 0.0, 1.0);
   for (int i = 0; i < ${MAX_BAKED_LOCAL_LIGHTS}; ++i) {
     if (i >= mapLocalLightCount) break;
+    float weight = mapLocalLightWeight[i];
+    if (weight <= 0.0) continue;
     vec4 colour = mapLocalLightTexel(i, 1);
     int channel = int(colour.w);
     float visibility = channel < 0 ? 1.0 : 1.0 - clamp(directShadowMask[channel], 0.0, 1.0);
@@ -333,15 +403,27 @@ void mapBakedLocalLights(
     vec3 delta = worldPosition - origin.xyz;
     vec3 lightDir;
     vec4 flags = mapLocalLightTexel(i, 11);
+    int gates = int(flags.w);
+    int cookieLayer = gates >> 2;
+    vec3 cookie = vec3(1.0);
     float attenuation = axis.w == 0.0
-      ? mapLocalBarnLight(i, delta, axis, origin.w, lightDir)
+      ? mapLocalBarnLight(i, delta, axis, origin.w, cookieLayer, lightDir, cookie)
       : mapLocalPointLight(i, delta, axis, origin.w, flags.xyz, lightDir);
     if (attenuation <= 0.0) continue;
+    if (axis.w == 2.0 && cookieLayer > 0) {
+      vec4 right = mapLocalLightTexel(i, 3);
+      vec4 up = mapLocalLightTexel(i, 4);
+      if (right.w > 0.0 && up.w > 0.0) {
+        vec2 ndc = vec2(dot(delta, right.xyz), dot(delta, up.xyz)) / vec2(right.w, up.w);
+        if (dot(delta, axis.xyz) <= 0.0 || any(greaterThanEqual(abs(ndc), vec2(1.0)))) continue;
+        cookie = mapProjectCookie(cookieLayer, ndc);
+      }
+    }
     float noL = clamp(dot(normal, lightDir), 0.0, 1.0);
     if (noL <= 0.0) continue;
-    vec3 incident = colour.rgb * (attenuation * visibility * noL);
-    if ((int(flags.w) & 1) != 0) diffuse += incident;
-    if ((int(flags.w) & 2) == 0) continue;
+    vec3 incident = colour.rgb * cookie * (attenuation * visibility * noL * weight);
+    if ((gates & 1) != 0) diffuse += incident;
+    if ((gates & 2) == 0) continue;
 
     vec3 halfVector = lightDir + viewDirection;
     halfVector *= inversesqrt(max(dot(halfVector, halfVector), 1e-8));

@@ -3,7 +3,7 @@
 //! The texture channels, wear curves and layer order are based on Valve's
 //! Workshop Finishes guide and inspection of the installed Vulkan variants
 //! of `csgo_customweapon` in `game/csgo/shaders_vulkan_dir.vpk`. The replay
-//! does not bake a separate roughness, normal, glitter or pearlescence map.
+//! preserves the substrate's normal separately from the paint surface.
 use rayon::prelude::*;
 
 use super::{
@@ -125,6 +125,8 @@ pub(super) struct Recipe {
     pub(super) style: Style,
     pub(super) base: String,
     pub(super) base_metalness: Option<String>,
+    pub(super) paint_roughness_texture: Option<String>,
+    paint_roughness: Option<f32>,
     pub(super) masks: Option<String>,
     pub(super) position: Option<String>,
     pub(super) pattern: Option<String>,
@@ -291,6 +293,11 @@ impl Recipe {
             style,
             base: required_texture(params, "g_tColor")?,
             base_metalness: texture(params, "g_tMetalness"),
+            paint_roughness_texture: switch(params, "F_ROUGHNESS_TEXTURE")
+                .then(|| texture(params, "g_tPaintRoughness"))
+                .flatten(),
+            paint_roughness: numbers(params, "g_flPaintRoughness")
+                .and_then(|values| values.first().copied()),
             masks: texture(params, "g_tMasks"),
             position: when_needed("g_tPosition", projected)?,
             pattern: when_needed(
@@ -329,6 +336,7 @@ impl Recipe {
 pub(super) struct Inputs {
     pub(super) base: Image,
     pub(super) base_metalness: Option<Image>,
+    pub(super) paint_roughness: Option<Image>,
     pub(super) masks: Option<Image>,
     pub(super) position: Option<Image>,
     pub(super) pattern: Option<Image>,
@@ -618,7 +626,7 @@ impl Recipe {
         surface: &Surface,
         grunge: [f32; 4],
         wear: f32,
-    ) -> ([f32; 3], f32, [f32; 3]) {
+    ) -> ([f32; 3], f32, [f32; 3], f32) {
         let [base_metal, fresh, aged, dirt] = self.colours;
         let colour = rgb(pattern);
         let scratch = smoothstep(
@@ -651,7 +659,12 @@ impl Recipe {
         // The native roughness pass darkens the oxide ramp's metalness
         // before bright metal is exposed by scratches.
         let metal = lerp(ramp_metal * wear_metal, 1.0, scratch);
-        (mix(tint, bare, scratch), metal, multiply(fresh, colour))
+        (
+            mix(tint, bare, scratch),
+            metal,
+            multiply(fresh, colour),
+            scratch,
+        )
     }
 
     fn paint(
@@ -660,7 +673,7 @@ impl Recipe {
         surface: &Surface,
         wear: f32,
         uv: [f32; 2],
-    ) -> ([f32; 3], f32, f32) {
+    ) -> ([f32; 3], f32, f32, f32) {
         let [u, v] = uv;
         let masks = surface.masks;
         let mut pattern = self.pattern(inputs, surface, uv);
@@ -710,6 +723,7 @@ impl Recipe {
         let colours = self
             .colours
             .map(|colour| colour.map(|channel| channel * self.brightness));
+        let mut substrate_roughness = 0.0;
         let (colour, metal, exposed, undirtied) = match self.style {
             Style::Custom => (
                 rgb(pattern).map(|channel| channel * self.brightness),
@@ -721,8 +735,9 @@ impl Recipe {
                 let patina = masks[0];
                 let brightness = lerp(1.0, self.brightness, patina.max(self.colour_adjustment));
                 let raw = rgb(pattern).map(|channel| channel * brightness);
-                let (tint, metal, fresh) =
+                let (tint, metal, fresh, bare) =
                     self.patinate([raw[0], raw[1], raw[2], pattern[3]], surface, grunge, wear);
+                substrate_roughness = bare * patina;
                 if self.style == Style::Patina {
                     (tint, metal, 1.0 - patina, Some(fresh))
                 } else {
@@ -820,31 +835,43 @@ impl Recipe {
             metal,
             wear,
         );
-        (colour, metal, exposed.clamp(0.0, 1.0))
+        (
+            colour,
+            metal,
+            exposed.clamp(0.0, 1.0),
+            (exposed + substrate_roughness).clamp(0.0, 1.0),
+        )
     }
 
-    fn texel(&self, inputs: &Inputs, wear: f32, u: f32, v: f32) -> [u8; 4] {
+    fn texel(&self, inputs: &Inputs, wear: f32, u: f32, v: f32) -> ([u8; 4], [u8; 4]) {
         let base = rgb(inputs.base.sample_srgb(u, v, [true; 2]));
-        let base_metal = inputs
+        let [base_roughness, base_metal, ..] = inputs
             .base_metalness
             .as_ref()
-            .map_or(0.0, |texture| texture.sample(u, v)[1]);
+            .map_or([0.5, 0.0, 0.0, 1.0], |texture| texture.sample(u, v));
         let surface = Surface::sample(self, inputs, u, v);
-        let (paint, paint_metal, exposed) = self.paint(inputs, &surface, wear, [u, v]);
+        let (paint, paint_metal, exposed, exposed_roughness) =
+            self.paint(inputs, &surface, wear, [u, v]);
         let colour = mix(paint, base, exposed);
         let metal = lerp(paint_metal, base_metal, exposed);
-        #[allow(
-            clippy::cast_possible_truncation,
-            clippy::cast_sign_loss,
-            reason = "clamped to the byte range first"
-        )]
-        let byte = |value: f32| (value.clamp(0.0, 1.0) * 255.0).round() as u8;
-        [
-            byte(linear_to_srgb(colour[0])),
-            byte(linear_to_srgb(colour[1])),
-            byte(linear_to_srgb(colour[2])),
-            byte(metal),
-        ]
+        let finish = inputs.paint_roughness.as_ref().map_or_else(
+            || self.paint_roughness.unwrap_or(base_roughness),
+            |map| map.sample_clamped(u, v, [true; 2])[0],
+        );
+        let roughness = lerp(finish, base_roughness, exposed_roughness);
+        let ao = inputs
+            .ambient_occlusion
+            .as_ref()
+            .map_or(1.0, |image| image.sample(u, v)[0]);
+        (
+            [
+                byte(linear_to_srgb(colour[0])),
+                byte(linear_to_srgb(colour[1])),
+                byte(linear_to_srgb(colour[2])),
+                byte(metal),
+            ],
+            [byte(roughness), byte(metal), byte(ao), 255],
+        )
     }
 
     /// The paint over the body's texture space, `edge`² RGBA8 texels: colour
@@ -853,20 +880,37 @@ impl Recipe {
         clippy::cast_precision_loss,
         reason = "texel indices are far below the float mantissa"
     )]
-    pub(super) fn composite(&self, inputs: &Inputs, wear: f32, edge: u32) -> Vec<u8> {
+    pub(super) fn composite(&self, inputs: &Inputs, wear: f32, edge: u32) -> (Vec<u8>, Vec<u8>) {
         let mut texels = vec![0; edge as usize * edge as usize * 4];
+        let mut surface = vec![0; texels.len()];
         let size = edge as f32;
         texels
             .par_chunks_mut(edge as usize * 4)
+            .zip(surface.par_chunks_mut(edge as usize * 4))
             .enumerate()
-            .for_each(|(y, row)| {
+            .for_each(|(y, (row, surface_row))| {
                 let v = (y as f32 + 0.5) / size;
-                for (x, texel) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-                    texel.copy_from_slice(&self.texel(inputs, wear, (x as f32 + 0.5) / size, v));
+                for (x, (texel, surface)) in row
+                    .as_chunks_mut::<4>()
+                    .0
+                    .iter_mut()
+                    .zip(surface_row.as_chunks_mut::<4>().0)
+                    .enumerate()
+                {
+                    (*texel, *surface) = self.texel(inputs, wear, (x as f32 + 0.5) / size, v);
                 }
             });
-        texels
+        (texels, surface)
     }
+}
+
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "clamped to the byte range"
+)]
+pub(super) fn byte(value: f32) -> u8 {
+    (value.clamp(0.0, 1.0) * 255.0).round() as u8
 }
 
 /// `level` and every level below it, each a box filter of the one before,

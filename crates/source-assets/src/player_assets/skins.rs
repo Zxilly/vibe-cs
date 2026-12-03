@@ -6,12 +6,12 @@
 //! position map, scales named by the body material's `composite_inputs`
 //! attribute), the paint material's pattern and colours, and the shared wear
 //! and grunge textures, placed by variables rolled from the item's seed. This
-//! module follows that chain over the installed package and bakes one RGBA8
-//! texture, colour in RGB and metalness in A, with its mips.
+//! module follows that chain over the installed package and bakes colour
+//! and a linear roughness/metalness/occlusion surface.
 //!
 //! The CPU bake follows the installed paint inputs and shader behavior for
-//! patterns, substrate, wear and patina. Its material output is limited to
-//! color and metalness. The paint's wear is held inside the item's kit range.
+//! patterns, substrate, wear and patina. The paint's wear is held inside
+//! the item's kit range.
 mod composite;
 mod gloves;
 mod recipe;
@@ -50,6 +50,8 @@ pub(crate) struct PaintKit<'a> {
 pub(crate) struct PaintBake {
     pub edge: u32,
     pub mips: Vec<Vec<u8>>,
+    /// The top level of the packed surface, when the bake changed it.
+    pub(crate) surface: Option<Vec<u8>>,
 }
 
 impl PaintBake {
@@ -57,8 +59,60 @@ impl PaintBake {
         Self {
             edge,
             mips: composite::mip_chain(base, edge),
+            surface: None,
         }
     }
+}
+
+/// Pack the authored weapon channels as linear R roughness, G metalness
+/// and B occlusion. Paint supplies generated R/G and may supply B.
+pub(super) fn weapon_surface(
+    package: &VpkArchive,
+    metalness: Option<&str>,
+    occlusion: Option<&str>,
+    paint: Option<Vec<u8>>,
+    edge: u32,
+) -> Result<Option<PaintBake>> {
+    if metalness.is_none() && occlusion.is_none() && paint.is_none() {
+        return Ok(None);
+    }
+    let source = Package(package);
+    let mut surface = if let Some(paint) = paint {
+        paint
+    } else {
+        let metalness = metalness
+            .map(|name| source.texture(name, edge))
+            .transpose()?;
+        let mut surface = vec![0; edge as usize * edge as usize * 4];
+        visit_texels(&mut surface, edge, |texel, u, v| {
+            let [roughness, metal, ..] = metalness
+                .as_ref()
+                .map_or([0.5, 0.0, 0.0, 1.0], |image| image.sample(u, v));
+            *texel = [composite::byte(roughness), composite::byte(metal), 255, 255];
+        });
+        surface
+    };
+    if let Some(name) = occlusion {
+        let image = source.texture(name, edge)?;
+        visit_texels(&mut surface, edge, |texel, u, v| {
+            texel[2] = composite::byte(image.sample(u, v)[0]);
+        });
+    }
+    Ok(Some(PaintBake::with_mips(edge, surface)))
+}
+
+#[allow(clippy::cast_precision_loss, reason = "bounded texture dimensions")]
+fn visit_texels(pixels: &mut [u8], edge: u32, visit: impl Fn(&mut [u8; 4], f32, f32) + Sync) {
+    let size = edge as f32;
+    pixels
+        .par_chunks_mut(edge as usize * 4)
+        .enumerate()
+        .for_each(|(y, row)| {
+            let v = (y as f32 + 0.5) / size;
+            for (x, pixel) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                visit(pixel, (x as f32 + 0.5) / size, v);
+            }
+        });
 }
 
 /// Bakes `kit` with `seed` and `wear` over the texture space of the weapon
@@ -179,8 +233,10 @@ fn bake(
     };
     let inputs = load(source, &recipe, edge)?;
     let wear = wear.max(kit.wear_remap_min).min(kit.wear_remap_max);
-    let top = recipe.composite(&inputs, wear, edge);
-    Ok(Some(PaintBake::with_mips(edge, top)))
+    let (top, surface) = recipe.composite(&inputs, wear, edge);
+    let mut bake = PaintBake::with_mips(edge, top);
+    bake.surface = Some(surface);
+    Ok(Some(bake))
 }
 
 /// The parameters the kit's colour texture is generated with on this body,
@@ -234,6 +290,7 @@ fn load(source: &impl Source, recipe: &Recipe, edge: u32) -> Result<Inputs> {
         (edge as f32 * recipe.pattern_placement.scale.abs().clamp(1.0, 8.0)).ceil() as u32;
     let optional = [
         (recipe.base_metalness.as_ref(), edge),
+        (recipe.paint_roughness_texture.as_ref(), edge),
         (recipe.masks.as_ref(), edge),
         (recipe.position.as_ref(), edge),
         (recipe.pattern.as_ref(), pattern_edge),
@@ -286,6 +343,7 @@ fn load(source: &impl Source, recipe: &Recipe, edge: u32) -> Result<Inputs> {
         wear: wear?,
         grunge: grunge?,
         base_metalness: optional.next().flatten(),
+        paint_roughness: optional.next().flatten(),
         masks: optional.next().flatten(),
         position: optional.next().flatten(),
         pattern: optional.next().flatten(),

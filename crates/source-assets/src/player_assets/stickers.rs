@@ -292,12 +292,15 @@ pub(super) fn bake(
     stickers: &[Sticker],
     edge: u32,
 ) -> Result<Option<PaintBake>> {
-    let mut base = if let Some(painted) = painted {
-        painted
-            .mips
-            .into_iter()
-            .next()
-            .expect("paint has a base mip")
+    let (mut base, surface_maps) = if let Some(painted) = painted {
+        (
+            painted
+                .mips
+                .into_iter()
+                .next()
+                .expect("paint has a base mip"),
+            painted.surface,
+        )
     } else {
         let material_data = decode_kv3(
             Resource::parse(&source.read(material_name)?)?
@@ -326,12 +329,14 @@ pub(super) fn bake(
                 base.push(0);
             }
         }
-        base
+        (base, None)
     };
     for sticker in stickers {
         sticker.layer(&mut base, edge);
     }
-    Ok(Some(PaintBake::with_mips(edge, base)))
+    let mut bake = PaintBake::with_mips(edge, base);
+    bake.surface = surface_maps;
+    Ok(Some(bake))
 }
 
 #[cfg(test)]
@@ -344,7 +349,6 @@ mod tests {
         let install = std::env::var_os("VIBE_CS2_INSTALL").expect("set VIBE_CS2_INSTALL");
         let store = crate::Cs2AssetStore::open(install).expect("CS2 install");
         let args = (420, 572, 0.07);
-        let plain = super::super::build_weapon(&store, 7, Some(args)).unwrap();
         let mut slots = [None; 5];
         slots[0] = Some([5342, 0, 0, 0, 0, 0, 0]);
         super::super::with_source(&store, |source| {
@@ -398,10 +402,55 @@ mod tests {
             Ok(())
         })
         .unwrap();
-        let sticker =
-            super::super::build_weapon_appearance(&store, 7, Some(args), slots, false, false, None)
-                .unwrap();
-        assert!(plain != sticker, "the sticker changes the baked bytes");
-        super::super::validate_weapon(&sticker).unwrap();
+        for paint in [None, Some(args)] {
+            let plain = super::super::build_weapon(&store, 7, paint).unwrap();
+            let sticker =
+                super::super::build_weapon_appearance(&store, 7, paint, slots, false, false, None)
+                    .unwrap();
+            assert_ne!(plain, sticker, "the sticker changes the baked bytes");
+            let (base, base_binary) = super::super::parse_model(&plain, true).unwrap();
+            let (model, binary) = super::super::parse_model(&sticker, true).unwrap();
+            for (base, surface) in base
+                .materials
+                .iter()
+                .map(|material| material.surface)
+                .zip(model.materials.iter().map(|material| material.surface))
+            {
+                assert!(surface.normal.is_some());
+                assert_eq!(surface.roughness_metalness, surface.occlusion);
+                assert!(surface.occlusion.is_some());
+                assert!(base.roughness_metalness.is_some());
+            }
+            let slots = |material: &super::super::format::Material| {
+                [
+                    material.surface.normal,
+                    material.surface.roughness_metalness,
+                ]
+            };
+            for (base_slot, slot) in base
+                .materials
+                .iter()
+                .flat_map(slots)
+                .zip(model.materials.iter().flat_map(slots))
+            {
+                let base_mip = &base.textures[base_slot.unwrap()].mips[0];
+                let mip = &model.textures[slot.unwrap()].mips[0];
+                assert_eq!(
+                    &base_binary[base_mip.offset..base_mip.offset + base_mip.length],
+                    &binary[mip.offset..mip.offset + mip.length]
+                );
+            }
+            println!(
+                "AK gold sticker paint={paint:?}: {} bytes, {}/{} materials with normal and packed PBR",
+                sticker.len(),
+                model
+                    .materials
+                    .iter()
+                    .filter(|material| material.surface.normal.is_some()
+                        && material.surface.occlusion.is_some())
+                    .count(),
+                model.materials.len()
+            );
+        }
     }
 }

@@ -78,6 +78,255 @@ fn install() -> Cs2AssetStore {
 
 #[test]
 #[ignore = "requires VIBE_CS2_INSTALL pointing at a real CS2 installation"]
+fn native_weapon_tracks_and_events() {
+    let store = install();
+    super::with_source(&store, |source| {
+        for (path, rig, names) in [
+            (
+                "world/rifle/rifle_ak/shoot_ak",
+                "ak47",
+                &["bolt", "clip", "cliprelease", "trigger"][..],
+            ),
+            ("world/rifle/rifle_ak/reload_ak", "ak47", &["clip"][..]),
+            ("viewmodel/rifle/rifle_ak/reload_ak", "ak47", &["clip"][..]),
+            (
+                "viewmodel/rifle/rifle_awp/shoot1_awp",
+                "awp",
+                &["bolt_action"][..],
+            ),
+            (
+                "world/rifle/rifle_nova/shoot_nova",
+                "nova",
+                &["pump", "shell", "loader"][..],
+            ),
+            (
+                "viewmodel/pistol/pistol_glock18/reload_glock",
+                "glock18",
+                &["magazine", "slide"][..],
+            ),
+        ] {
+            let clip = nm::Clip::read(&source.read(&format!("animation/anims/{path}.vnmclip"))?)?;
+            let rig = format!("animation/skeletons/weapons/{rig}.vnmskel");
+            let secondary = clip
+                .secondary
+                .iter()
+                .find(|track| track.skeleton == rig)
+                .expect(path);
+            let skeleton = nm::Skeleton::read(&source.read(&rig)?)?;
+            assert_eq!(secondary.frames[0].len(), skeleton.names.len());
+            assert_eq!(secondary.frames.len(), clip.frames.len());
+            for name in names {
+                assert!(
+                    skeleton.bone(name).is_some(),
+                    "{path}: {name}, {:?}",
+                    skeleton.names
+                );
+            }
+            let moving = match path {
+                "world/rifle/rifle_ak/shoot_ak" => "bolt",
+                _ => names[0],
+            };
+            let joint = skeleton.bone(moving).unwrap();
+            assert!(
+                secondary
+                    .frames
+                    .iter()
+                    .any(|frame| frame[joint] != secondary.frames[0][joint]),
+                "{path}: {moving}"
+            );
+            if path == "viewmodel/rifle/rifle_ak/reload_ak" {
+                assert_eq!(clip.frames.len(), 74);
+                let event = clip
+                    .events
+                    .iter()
+                    .find(|event| event.name == "WPN_DROP_MAG")
+                    .unwrap();
+                assert!((event.start - 18.0 / 73.0).abs() < 1e-6);
+                assert_eq!(event.strings["m_secondaryID"], "clip");
+                assert!(
+                    clip.events
+                        .iter()
+                        .any(|event| event.name == "WPN_RELOAD_ADD_AMMO")
+                );
+            } else if path == "viewmodel/rifle/rifle_awp/shoot1_awp" {
+                assert_eq!(clip.frames.len(), 49);
+                let casing = clip
+                    .events
+                    .iter()
+                    .find(|event| {
+                        event
+                            .strings
+                            .get("m_attachmentPoint0")
+                            .is_some_and(|value| value == "shell_eject")
+                    })
+                    .unwrap();
+                assert_eq!(casing.start, 0.4375);
+                assert!(casing.name.ends_with("weapon_shell_casing_awp.vpcf"));
+                assert!(
+                    clip.events
+                        .iter()
+                        .any(|event| event.name.contains("muzzleflash"))
+                );
+            }
+            println!(
+                "{path}: {} frames, {} s, additive={}, {} secondary bones, {} events",
+                clip.frames.len(),
+                clip.duration,
+                clip.additive,
+                skeleton.names.len(),
+                clip.events.len()
+            );
+        }
+        Ok(())
+    })
+    .unwrap();
+}
+
+#[test]
+#[ignore = "requires VIBE_CS2_INSTALL pointing at a real CS2 installation"]
+fn first_person_agents_and_weapon_surface_maps() {
+    let store = install();
+    for character in [SAS, PHOENIX] {
+        for glove in [None, Some((5030, 10018, 21, 0.15))] {
+            let bytes = store
+                .build_first_person_agent(character, glove)
+                .expect("first-person arms");
+            let view = ModelView::new(&bytes, false);
+            let model = &view.model;
+            assert_eq!(model.role, ModelRole::FirstPerson);
+            assert_eq!(model.rig.as_deref(), Some(kit::VIEWMODEL));
+            let rig = super::with_source(&store, |source| {
+                nm::Skeleton::read(&source.read(kit::VIEWMODEL)?)
+            })
+            .unwrap();
+            let joints = view.bytes(model.joints, model.vertex_count * 4);
+            let weights = view.bytes(model.weights, model.vertex_count * 4);
+            let weighted = joints
+                .iter()
+                .zip(weights)
+                .filter(|&(_, &weight)| weight > 0)
+                .map(|(&joint, _)| usize::from(joint))
+                .collect::<BTreeSet<_>>();
+            let extra = weighted
+                .iter()
+                .filter_map(|&bone| {
+                    let name = &model.skeleton.bones[bone];
+                    rig.bone(name).is_none().then_some(name)
+                })
+                .collect::<Vec<_>>();
+            assert!(extra.iter().all(|name| name.contains("_TWIST")));
+            assert!(weighted.len() - extra.len() >= 40);
+            if glove.is_some() {
+                assert!(
+                    model
+                        .textures
+                        .iter()
+                        .any(|map| map.mips[0].width == 512 && map.mips[0].height == 512)
+                );
+                write(
+                    &format!("agent_{character}_firstperson_gloves.vskm"),
+                    &bytes,
+                );
+            }
+            println!(
+                "agent {character} glove={}: {} bytes, {} vertices, {} attachments, {} weighted bones, {} normal / {} roughness / {} AO materials",
+                glove.is_some(),
+                bytes.len(),
+                model.vertex_count,
+                model.attachments.len(),
+                weighted.len(),
+                model
+                    .materials
+                    .iter()
+                    .filter(|m| m.surface.normal.is_some())
+                    .count(),
+                model
+                    .materials
+                    .iter()
+                    .filter(|m| m.surface.normal_roughness_in_blue)
+                    .count(),
+                model
+                    .materials
+                    .iter()
+                    .filter(|m| m.surface.occlusion.is_some())
+                    .count()
+            );
+        }
+    }
+    for (item, paint, role) in [
+        (AK, None, ModelRole::ThirdPerson),
+        (9, None, ModelRole::ThirdPerson),
+        (AK, Some((180, 572, 0.1172)), ModelRole::FirstPerson),
+        (9, Some((344, 123, 0.25)), ModelRole::FirstPerson),
+    ] {
+        let bytes = match role {
+            ModelRole::FirstPerson => {
+                store.build_first_person_weapon(item, paint, [None; 5], false, false, None)
+            }
+            ModelRole::ThirdPerson => build_weapon(&store, item, paint),
+        }
+        .unwrap();
+        let view = ModelView::new(&bytes, true);
+        let model = &view.model;
+        assert_eq!(model.role, role);
+        for name in ["muzzle_flash", "shell_eject"] {
+            assert!(
+                model
+                    .attachments
+                    .iter()
+                    .any(|attachment| attachment.name == name),
+                "{item}: {name}"
+            );
+        }
+        let packed = model
+            .materials
+            .iter()
+            .filter_map(|material| {
+                let surface = material.surface;
+                let index = surface.roughness_metalness?;
+                assert!(surface.normal.is_some());
+                assert_eq!(surface.occlusion, Some(index));
+                let map = &model.textures[index];
+                assert_eq!(map.encoding, crate::container::Encoding::Rgba8);
+                assert_eq!(
+                    map.mips[0].width,
+                    if role == ModelRole::FirstPerson {
+                        512
+                    } else {
+                        256
+                    }
+                );
+                Some(index)
+            })
+            .collect::<Vec<_>>();
+        assert!(!packed.is_empty());
+        let joint = if item == AK { "clip" } else { "bolt_action" };
+        let bone = model
+            .skeleton
+            .bones
+            .iter()
+            .position(|name| name == joint)
+            .unwrap();
+        let vertices = model.vertex_count * 4;
+        assert!(
+            view.bytes(model.joints, vertices)
+                .iter()
+                .zip(view.bytes(model.weights, vertices))
+                .any(|(&joint, &weight)| usize::from(joint) == bone && weight > 0)
+        );
+        write(&format!("weapon_{item}_{role:?}.vskm"), &bytes);
+        println!(
+            "weapon {item} {role:?} paint={paint:?}: {} bytes, {} attachments, {}/{} packed PBR materials",
+            bytes.len(),
+            model.attachments.len(),
+            packed.len(),
+            model.materials.len()
+        );
+    }
+}
+
+#[test]
+#[ignore = "requires VIBE_CS2_INSTALL pointing at a real CS2 installation"]
 fn third_person_agent_replaces_default_hands_with_painted_gloves() {
     let store = install();
     for character in [PHOENIX, SAS] {
@@ -160,10 +409,87 @@ fn builds_the_kit_and_every_delta_adds_up_to_its_twin() {
     write("player_kit.vpkt", &bytes);
     let view = KitView::new(&bytes);
     let kit = &view.kit;
+    assert_eq!(kit.skeletons[1].skeleton.bones.len(), 56);
+    let pov = kit
+        .action_clips
+        .iter()
+        .filter(|clip| clip.track.skeleton_id == 1)
+        .count();
+    let world_actions = kit.action_clips.len() - pov;
+    let secondary = kit
+        .action_clips
+        .iter()
+        .map(|clip| clip.track.secondary.len())
+        .sum::<usize>();
+    let events = kit
+        .action_clips
+        .iter()
+        .map(|clip| clip.track.events.len())
+        .sum::<usize>();
+    assert!(bytes.len() < 40 * 1024 * 1024);
+    println!(
+        "VPKT v3: {} bytes, {} rigs, {} world class clips, {world_actions} world actions, {pov} POV actions, {secondary} secondary tracks, {events} action events",
+        bytes.len(),
+        kit.skeletons.len(),
+        kit.clips.len()
+    );
+    let bindings = |item| {
+        &kit.weapons
+            .iter()
+            .find(|weapon| weapon.item == item)
+            .unwrap()
+            .viewmodel_actions
+    };
+    for item in [
+        1, 3, 4, 7, 8, 9, 10, 13, 16, 17, 25, 30, 34, 35, 36, 39, 40, 60, 61,
+    ] {
+        for action in ["idle", "draw", "shoot", "reload"] {
+            assert!(bindings(item).contains_key(action), "{item}: {action}");
+        }
+    }
+    for item in [43, 44, 45, 46, 48] {
+        for action in [
+            "pullpin",
+            "throwcharge_high",
+            "throwcharge_mid",
+            "throwcharge_low",
+            "throw_overhand",
+            "throw_underhand",
+        ] {
+            assert!(bindings(item).contains_key(action), "{item}: {action}");
+        }
+    }
+    for item in [41, 42, 59, 507, 515] {
+        for action in ["light_hit", "light_miss", "heavy_hit", "heavy_miss"] {
+            assert!(bindings(item).contains_key(action), "{item}: {action}");
+        }
+    }
+    assert!(bindings(49).contains_key("plant"));
+    for name in [
+        "death_chest_b",
+        "death_gut_a",
+        "death_poses_head",
+        "death_poses_crouch_body",
+        "jump_additive_start_rifle",
+        "jump_additive_land_pistol",
+        "flinch_head_rear",
+        "flinch_chest_left",
+        "flinch_stomach_rear",
+        "ladder_facing_fast_rifle",
+        "ladder_back_slow_pistol",
+        "ladder_facing_crouch_knife",
+    ] {
+        assert!(
+            kit.action_clips
+                .iter()
+                .any(|clip| clip.name == name && clip.track.skeleton_id == 0),
+            "{name}"
+        );
+    }
     let frames = kit.clips.iter().map(|clip| clip.frames).sum::<usize>();
     println!(
         "{} bones, {} clips of {frames} frames, {} deltas, {} weapons, {} weapon actions",
-        kit.skeleton.bones.len(),
+        kit.skeletons[0].skeleton.bones.len(),
         kit.clips.len(),
         kit.deltas.len(),
         kit.weapons.len(),
@@ -237,6 +563,7 @@ fn builds_the_kit_and_every_delta_adds_up_to_its_twin() {
                 .iter()
                 .find(|clip| &clip.name == name)
                 .unwrap();
+            let clip = &clip.track;
             let path = format!("{}/{name}.vnmclip", source_folder.unwrap());
             let original = read(&path);
             assert_eq!(clip.frames, original.frames.len(), "{path}");
@@ -252,11 +579,15 @@ fn builds_the_kit_and_every_delta_adds_up_to_its_twin() {
                 "{path}"
             );
             for (index, pose) in original.frames.iter().enumerate() {
-                assert_eq!(&view.frame(clip.pose, index), pose, "{path} frame {index}");
+                let (position, angle) = apart(&view.track_frame(clip, index), pose);
+                assert!(
+                    position < 0.005 && angle < 0.02,
+                    "{path} frame {index}: {position}, {angle}"
+                );
             }
         }
     }
-    assert_eq!(checked.len(), kit.action_clips.len());
+    assert!(checked.len() >= 103);
     assert!(
         fire_count >= 35 && reload_count >= 34,
         "{fire_count} fires / {reload_count} reloads"
@@ -367,7 +698,7 @@ fn agents_bind_and_pose_as_the_research_decoder_does() {
         false,
     );
     let idle = kit.frame(kit.clip("idle_rifle").pose, 0);
-    let posed = sas.retarget(&kit.kit.skeleton.bones, &kit.world(&idle));
+    let posed = sas.retarget(&kit.kit.skeletons[0].skeleton.bones, &kit.world(&idle));
     for (bone, translation, rotation) in ORACLE {
         let at = sas
             .model

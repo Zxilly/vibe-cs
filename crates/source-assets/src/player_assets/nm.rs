@@ -7,9 +7,16 @@
 //! de4b5fd2bcd5897e56ac887f71e3ea8333281d86 (MIT).
 //! See ../../licenses/ValveResourceFormat-MIT.txt.
 //!
-//! Secondary skeletons (the Dual Berettas' second pistol), float curves, events
-//! and root motion are not read: the player clips used here move in place.
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+
 use crate::{Kv3Value, Resource, Result, SourceAssetError, decode_kv3, map_render::pose::Motion};
+
+pub(super) const MAX_FRAMES: usize = 4096;
+pub(super) const MAX_BONES: usize = 256;
+pub(super) const MAX_SECONDARIES: usize = 16;
+pub(super) const MAX_EVENTS: usize = 512;
 
 fn invalid(message: impl std::fmt::Display) -> SourceAssetError {
     SourceAssetError::InvalidResource {
@@ -37,6 +44,7 @@ pub(crate) struct Skeleton {
     pub(crate) parents: Vec<Option<usize>>,
     /// Relative to the parent.
     pub(crate) bind: Vec<Motion>,
+    pub(crate) secondary_mounts: BTreeMap<String, String>,
 }
 
 impl Skeleton {
@@ -82,6 +90,19 @@ impl Skeleton {
             names,
             parents,
             bind,
+            secondary_mounts: data
+                .get("m_secondarySkeletons")
+                .map(Kv3Value::array)
+                .transpose()?
+                .unwrap_or_default()
+                .iter()
+                .map(|entry| {
+                    Ok((
+                        entry.field("m_skeleton")?.string()?.to_owned(),
+                        entry.field("m_attachToBoneID")?.string()?.to_owned(),
+                    ))
+                })
+                .collect::<Result<_>>()?,
         })
     }
 
@@ -103,6 +124,67 @@ pub(crate) struct Clip {
     pub(crate) additive: bool,
     /// Per frame, per bone of the skeleton.
     pub(crate) frames: Vec<Vec<Motion>>,
+    pub(crate) secondary: Vec<Self>,
+    pub(crate) events: Vec<ClipEvent>,
+}
+
+/// Authored normalized timing and the named fields of one AnimGraph2 event.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ClipEvent {
+    pub(crate) class: String,
+    pub(crate) name: String,
+    pub(crate) start: f32,
+    pub(crate) duration: f32,
+    pub(crate) strings: BTreeMap<String, String>,
+}
+
+impl ClipEvent {
+    fn read(value: &Kv3Value) -> Result<Self> {
+        let class = value.field("_class")?.string()?.to_owned();
+        let time = |field| single(value.field(field)?.field("m_flValue")?);
+        let start = time("m_flStartTime")?;
+        let duration = time("m_flDuration")?;
+        let strings = value
+            .object()?
+            .iter()
+            .filter_map(|(key, value)| {
+                let text = value.string().ok()?;
+                (key != "_class" && !text.is_empty()).then(|| (key.clone(), text.to_owned()))
+            })
+            .collect::<BTreeMap<_, _>>();
+        let name = ["m_ID", "m_name", "m_hParticleSystem", "m_syncID"]
+            .iter()
+            .find_map(|&key| strings.get(key))
+            .cloned()
+            .unwrap_or_else(|| class.clone());
+        let event = Self {
+            class,
+            name,
+            start,
+            duration,
+            strings,
+        };
+        if !event.valid() {
+            return Err(invalid("event timing or payload"));
+        }
+        Ok(event)
+    }
+
+    pub(super) fn valid(&self) -> bool {
+        (0.0..=1.0).contains(&self.start)
+            && (0.0..=1.0).contains(&self.duration)
+            && self.start + self.duration <= 1.000_01
+            && !self.class.is_empty()
+            && self.class.len() <= 128
+            && !self.name.is_empty()
+            && self.name.len() <= 1024
+            && self.strings.len() <= 64
+            && self
+                .strings
+                .iter()
+                .all(|(key, value)| !key.is_empty() && key.len() <= 128 && value.len() <= 1024)
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -207,14 +289,29 @@ fn quaternion(data: [u16; 3]) -> [f32; 4] {
 
 impl Clip {
     pub(crate) fn read(bytes: &[u8]) -> Result<Self> {
-        let data = data(bytes)?;
+        Self::read_track(&data(bytes)?, 0, &mut 0)
+    }
+
+    fn read_track(data: &Kv3Value, depth: usize, samples: &mut usize) -> Result<Self> {
         let count = data.field("m_nNumFrames")?.index()?;
-        let tracks = data
-            .field("m_trackCompressionSettings")?
-            .array()?
-            .iter()
-            .map(Track::read)
-            .collect::<Result<Vec<_>>>()?;
+        let tracks = data.field("m_trackCompressionSettings")?.array()?;
+        if depth > 4
+            || count == 0
+            || count > MAX_FRAMES
+            || tracks.is_empty()
+            || tracks.len() > MAX_BONES
+        {
+            return Err(invalid("pose track dimensions"));
+        }
+        *samples += count * tracks.len();
+        if *samples > 2_000_000 {
+            return Err(invalid("pose sample budget"));
+        }
+        let duration = single(data.field("m_flDuration")?)?;
+        if !duration.is_finite() || duration < 0.0 || (count > 1 && duration == 0.0) {
+            return Err(invalid("clip duration"));
+        }
+        let tracks = tracks.iter().map(Track::read).collect::<Result<Vec<_>>>()?;
         let words = match data.field("m_compressedPoseData")? {
             Kv3Value::Blob(bytes) => bytes.clone(),
             other => other
@@ -223,9 +320,11 @@ impl Clip {
                 .map(|byte| u8::try_from(byte.unsigned()?).map_err(|_| invalid("pose byte")))
                 .collect::<Result<_>>()?,
         };
+        let (words, remainder) = words.as_chunks::<2>();
+        if !remainder.is_empty() {
+            return Err(invalid("partial pose word"));
+        }
         let words = words
-            .as_chunks::<2>()
-            .0
             .iter()
             .map(|pair| u16::from_le_bytes(*pair))
             .collect::<Vec<_>>();
@@ -235,7 +334,7 @@ impl Clip {
             .iter()
             .map(Kv3Value::index)
             .collect::<Result<Vec<_>>>()?;
-        if count == 0 || offsets.len() != count {
+        if offsets.len() != count {
             return Err(invalid("frame count"));
         }
         let per_frame = tracks.iter().map(|track| track.words()).sum::<usize>();
@@ -256,11 +355,29 @@ impl Clip {
                     .collect())
             })
             .collect::<Result<Vec<_>>>()?;
+        let secondaries = data
+            .get("m_secondaryAnimations")
+            .map(Kv3Value::array)
+            .transpose()?
+            .unwrap_or_default();
+        let events = data
+            .get("m_events")
+            .map(Kv3Value::array)
+            .transpose()?
+            .unwrap_or_default();
+        if secondaries.len() > MAX_SECONDARIES || events.len() > MAX_EVENTS {
+            return Err(invalid("too many secondary tracks or events"));
+        }
         Ok(Self {
             skeleton: data.field("m_skeleton")?.string()?.to_owned(),
-            duration: single(data.field("m_flDuration")?)?,
+            duration,
             additive: data.field("m_bIsAdditive")?.boolean()?,
             frames,
+            secondary: secondaries
+                .iter()
+                .map(|track| Self::read_track(track, depth + 1, samples))
+                .collect::<Result<_>>()?,
+            events: events.iter().map(ClipEvent::read).collect::<Result<_>>()?,
         })
     }
 }

@@ -109,7 +109,7 @@ vec3 playerNormal = normalize(vPlayerNormal);
 vec4 probe = hasActorProbes ? sampleActorProbe(vActorPosition) : vec4(vec3(sqrt(${UNPROBED_AMBIENT} / 4.0)), 1.0);
 vec3 irradiance = actorProbeIrradiance(probe);
 #ifdef PLAYER_OCCLUSION
-  irradiance *= texture2D(playerOcclusion, vPlayerSurfaceUv).r;
+  irradiance *= texture2D(playerOcclusion, vPlayerSurfaceUv).PLAYER_OCCLUSION_CHANNEL;
 #endif
 #ifdef PLAYER_ROUGHNESS_METALNESS
   vec2 rm = texture2D(playerRoughnessMetalness, vPlayerSurfaceUv).rg;
@@ -179,6 +179,7 @@ export function createPlayerMaterial(
   }
   if (source.occlusion !== null) {
     material.defines['PLAYER_OCCLUSION'] = '';
+    material.defines['PLAYER_OCCLUSION_CHANNEL'] = source.occlusionChannel;
     surfaceUniforms['playerOcclusion'] = { value: texture(source.occlusion, false) };
   }
   material.onBeforeCompile = (shader) => {

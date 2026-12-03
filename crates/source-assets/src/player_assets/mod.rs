@@ -11,8 +11,7 @@
 //!
 //! A weapon is one body: `body_legacy` when a skin asks for it or, unskinned,
 //! whenever the model has one, else `body_hd`; a model without both is drawn
-//! whole. The Dual Berettas keep the game's per-pistol joint weights. Other
-//! weapons are rigid and follow the player's `wpn` bone.
+//! whole. Every weapon keeps its native joints and skin weights.
 use crate::{Cs2AssetStore, Result, SourceAssetError, VpkArchive, read_compiled_resource};
 
 mod decorations;
@@ -28,15 +27,15 @@ mod stickers;
 #[cfg(test)]
 mod tests;
 
-use format::{MODEL, parse_kit, parse_model};
+use format::{MODEL, ModelRole, parse_kit, parse_model};
 use skinned::{Colour, assemble, assemble_parts, encode, inverse_bind_world};
 use skins::{PaintBake, PaintKit, bake_glove_paint, bake_paint};
 
 /// Parts of the cache keys: raise one whenever the same packages would give
 /// different bytes of that kind.
-pub const PLAYER_KIT_REVISION: u32 = 3;
-pub const AGENT_REVISION: u32 = 4;
-pub const WEAPON_REVISION: u32 = 11;
+pub const PLAYER_KIT_REVISION: u32 = 4;
+pub const AGENT_REVISION: u32 = 5;
+pub const WEAPON_REVISION: u32 = 12;
 /// No player asset is larger.
 pub const PLAYER_ASSET_MAX_BYTES: usize = 64 * 1024 * 1024;
 
@@ -44,6 +43,7 @@ pub const PLAYER_ASSET_MAX_BYTES: usize = 64 * 1024 * 1024;
 const AGENT_EDGE: u32 = 512;
 /// The same for weapons, and the edge of a skin bake.
 const WEAPON_EDGE: u32 = 256;
+const VIEWMODEL_EDGE: u32 = 512;
 const LEGACY_BODY: &str = "body_legacy";
 const HD_BODY: &str = "body_hd";
 const WEAPON_ROOT: &str = "weapon";
@@ -97,15 +97,32 @@ pub fn build_agent_appearance(
     mesh_group_mask: Option<u64>,
     glove: Option<(u16, u32, u32, f32)>,
 ) -> Result<Vec<u8>> {
+    build_agent_for_role(
+        store,
+        character,
+        mesh_group_mask,
+        glove,
+        ModelRole::ThirdPerson,
+    )
+}
+
+fn build_agent_for_role(
+    store: &Cs2AssetStore,
+    character: u16,
+    mesh_group_mask: Option<u64>,
+    glove: Option<(u16, u32, u32, f32)>,
+    role: ModelRole,
+) -> Result<Vec<u8>> {
     let bytes = with_source(store, |source| {
         let schema = source.schema()?;
-        let model = schema
+        let model_path = schema
             .items
             .get(&character)
             .and_then(|item| item.model_player.as_deref())
             .filter(|model| model.starts_with("agents/models/"))
             .ok_or_else(|| MODEL.invalid(format!("item {character} is not an agent")))?;
-        let model = read_model(source, model)?;
+        let model_bytes = source.read(model_path)?;
+        let model = parse_model_bytes(&model_bytes, model_path)?;
         let glove_item = glove.and_then(|(item, ..)| {
             schema
                 .items
@@ -117,46 +134,93 @@ pub fn build_agent_appearance(
         let glove_model = glove_item
             .map(|path| read_model(source, path))
             .transpose()?;
-        let groups = agent_groups(&model, mesh_group_mask, glove_model.is_some());
-        let meshes = model
-            .meshes
-            .iter()
-            .filter(|mesh| {
-                groups
-                    .zip(mesh.groups)
-                    .map_or(mesh.shown, |(groups, mesh_groups)| {
-                        groups & mesh_groups != 0
-                    })
-            })
-            .collect::<Vec<_>>();
-        let Some(glove_model) = glove_model.as_ref() else {
-            return encode(assemble(
-                source, &model, &meshes, false, AGENT_EDGE, &Unpainted,
-            )?);
+        let first_person = role == ModelRole::FirstPerson;
+        let groups = if first_person {
+            let group = if glove_model.is_some() {
+                "firstperson_hide_default_gloves"
+            } else {
+                "firstperson_default"
+            };
+            Some(require_group(&model, group)?)
+        } else {
+            agent_groups(&model, mesh_group_mask, glove_model.is_some())
         };
-        let glove_meshes = glove_model
-            .meshes
-            .iter()
-            .filter(|mesh| mesh.shown)
-            .collect::<Vec<_>>();
+        let meshes = group_meshes(&model, groups, role);
         let paint = glove.and_then(|(_, kit, seed, wear)| {
             Some((schema.paint_kits.get(&kit)?.name.as_str(), seed, wear))
         });
         let colour = GlovePaint {
             package: source.package,
             paint,
+            edge: if first_person {
+                VIEWMODEL_EDGE
+            } else {
+                WEAPON_EDGE
+            },
         };
-        encode(assemble_parts(
-            source,
-            &model,
-            &[(&model, &meshes), (glove_model, &glove_meshes)],
+        let glove_meshes = glove_model
+            .as_ref()
+            .map(|gloves| {
+                let groups = first_person
+                    .then(|| require_group(gloves, "firstperson_default"))
+                    .transpose()?;
+                Ok(group_meshes(gloves, groups, role))
+            })
+            .transpose()?;
+        let mut parts = vec![(&model, meshes.as_slice(), AGENT_EDGE)];
+        if let Some((glove_model, glove_meshes)) = glove_model.as_ref().zip(glove_meshes.as_ref()) {
+            parts.push((glove_model, glove_meshes.as_slice(), colour.edge));
+        }
+        let mut assembled = assemble_parts(source, &model, &parts, false, &colour)?;
+        model_metadata(
+            &mut assembled,
+            model_path,
+            &model_bytes,
+            &meshes,
+            role,
             false,
-            AGENT_EDGE,
-            &colour,
-        )?)
+        )?;
+        encode(assembled)
     })?;
     validate_agent(&bytes)?;
     Ok(bytes)
+}
+
+fn mesh_group(model: &crate::map_render::model::Model, name: &str) -> u64 {
+    model
+        .mesh_groups
+        .iter()
+        .take(64)
+        .position(|group| {
+            group
+                .rsplit_once("#&")
+                .map_or(group.as_str(), |(_, label)| label)
+                == name
+        })
+        .map_or(0, |index| 1 << index)
+}
+
+fn require_group(model: &crate::map_render::model::Model, name: &str) -> Result<u64> {
+    let mask = mesh_group(model, name);
+    if mask == 0 {
+        return Err(MODEL.invalid(format!("missing mesh group {name}")));
+    }
+    Ok(mask)
+}
+
+fn group_meshes(
+    model: &crate::map_render::model::Model,
+    groups: Option<u64>,
+    role: ModelRole,
+) -> Vec<&crate::map_render::model::Mesh> {
+    model
+        .meshes
+        .iter()
+        .filter(|mesh| match groups.zip(mesh.groups) {
+            Some((groups, mask)) => mask & groups != 0,
+            None => role == ModelRole::ThirdPerson && mesh.shown,
+        })
+        .collect()
 }
 
 fn agent_groups(
@@ -164,17 +228,7 @@ fn agent_groups(
     mask: Option<u64>,
     glove: bool,
 ) -> Option<u64> {
-    let names = model.mesh_groups.iter().take(64).enumerate();
-    let group = |name: &str| {
-        names
-            .clone()
-            .find(|(_, group)| {
-                group
-                    .rsplit_once("#&")
-                    .is_some_and(|(_, label)| label == name)
-            })
-            .map_or(0, |(index, _)| 1_u64 << index)
-    };
+    let group = |name| mesh_group(model, name);
     let default = group("thirdperson_default");
     let hidden = group("thirdperson_hide_default_gloves");
     let first = group("firstperson_default") | group("firstperson_hide_default_gloves");
@@ -215,9 +269,35 @@ pub fn build_weapon_appearance(
     name_tag: bool,
     charm: Option<(u32, Option<[f32; 3]>)>,
 ) -> Result<Vec<u8>> {
+    build_weapon_for_role(
+        store,
+        item,
+        paint,
+        sticker_slots,
+        stattrak,
+        name_tag,
+        charm,
+        ModelRole::ThirdPerson,
+    )
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "appearance inputs and the model role"
+)]
+fn build_weapon_for_role(
+    store: &Cs2AssetStore,
+    item: u16,
+    paint: Option<(u32, u32, f32)>,
+    sticker_slots: [Option<[u32; 7]>; 5],
+    stattrak: bool,
+    name_tag: bool,
+    charm: Option<(u32, Option<[f32; 3]>)>,
+    role: ModelRole,
+) -> Result<Vec<u8>> {
     let bytes = with_source(store, |source| {
         let schema = source.schema()?;
-        let model = schema
+        let model_path = schema
             .items
             .get(&item)
             .and_then(|item| item.model_player.as_deref())
@@ -239,11 +319,8 @@ pub fn build_weapon_appearance(
                     (wear * 100.0).round() / 100.0,
                 ))
             });
-        let model_bytes = source.read(model)?;
-        let model = crate::map_render::model::Model::parse(
-            &model_bytes,
-            crate::map_render::model::Skinning::Read,
-        )?;
+        let model_bytes = source.read(model_path)?;
+        let model = parse_model_bytes(&model_bytes, model_path)?;
         let legacy = painted.as_ref().is_none_or(|&(_, legacy, ..)| legacy);
         let meshes = weapon_body(&model, legacy);
         let root = model
@@ -252,22 +329,31 @@ pub fn build_weapon_appearance(
             .position(|bone| bone.name.eq_ignore_ascii_case(WEAPON_ROOT))
             .ok_or_else(|| MODEL.invalid(format!("item {item} has no bone {WEAPON_ROOT}")))?;
         let decals = stickers::Sticker::read(source, &model_bytes, &meshes, sticker_slots)?;
+        let edge = if role == ModelRole::FirstPerson {
+            VIEWMODEL_EDGE
+        } else {
+            WEAPON_EDGE
+        };
         let colour = Painted {
             source,
             stickers: &decals,
             paint: painted
                 .as_ref()
                 .map(|(kit, _, seed, wear)| (kit, *seed, *wear)),
+            edge,
         };
-        let dual = model
-            .skeleton
-            .iter()
-            .any(|bone| bone.name.eq_ignore_ascii_case("weapon_hand_l"));
-        let mut assembled = assemble(source, &model, &meshes, !dual, WEAPON_EDGE, &colour)?;
+        let mut assembled = assemble(source, &model, &meshes, false, edge, &colour)?;
+        model_metadata(
+            &mut assembled,
+            model_path,
+            &model_bytes,
+            &meshes,
+            role,
+            true,
+        )?;
         assembled.attach = Some(inverse_bind_world(&assembled.bones, root));
         decorations::assemble_weapon_accessories(
             source,
-            &model_bytes,
             &model,
             legacy,
             &decorations::Accessories {
@@ -275,6 +361,7 @@ pub fn build_weapon_appearance(
                 name_tag,
                 charm,
             },
+            edge,
             &mut assembled,
         )?;
         encode(assembled)
@@ -283,12 +370,80 @@ pub fn build_weapon_appearance(
     Ok(bytes)
 }
 
+fn model_metadata(
+    assembled: &mut skinned::Assembled,
+    path: &str,
+    bytes: &[u8],
+    meshes: &[&crate::map_render::model::Mesh],
+    role: ModelRole,
+    weapon: bool,
+) -> Result<()> {
+    let resource = crate::Resource::parse(bytes)?;
+    let data = crate::decode_kv3(resource.required(*b"DATA")?.data)?;
+    let rig_refs = data
+        .get("m_vecNmSkeletonRefs")
+        .map(crate::Kv3Value::array)
+        .transpose()?
+        .unwrap_or_default();
+    let rig = rig_refs.iter().find_map(|value| {
+        let path = value.string().ok()?;
+        let matches = if weapon {
+            path.starts_with("animation/skeletons/weapons/")
+        } else if role == ModelRole::FirstPerson {
+            path == kit::VIEWMODEL
+        } else {
+            path == kit::SKELETON
+        };
+        matches.then(|| path.to_owned())
+    });
+    assembled.role = role;
+    assembled.model_path = path.to_owned();
+    assembled.rig = rig;
+    assembled.attachments = decorations::selected_attachments(&resource, meshes, &assembled.bones)?;
+    Ok(())
+}
+
+impl Cs2AssetStore {
+    /// Build the in-eye arms and optional economy gloves from the installed
+    /// agent model's native first-person mesh groups.
+    pub fn build_first_person_agent(
+        &self,
+        character: u16,
+        glove: Option<(u16, u32, u32, f32)>,
+    ) -> Result<Vec<u8>> {
+        build_agent_for_role(self, character, None, glove, ModelRole::FirstPerson)
+    }
+
+    /// Build the shared weapon rig with the first-person texture tier.
+    pub fn build_first_person_weapon(
+        &self,
+        item: u16,
+        paint: Option<(u32, u32, f32)>,
+        sticker_slots: [Option<[u32; 7]>; 5],
+        stattrak: bool,
+        name_tag: bool,
+        charm: Option<(u32, Option<[f32; 3]>)>,
+    ) -> Result<Vec<u8>> {
+        build_weapon_for_role(
+            self,
+            item,
+            paint,
+            sticker_slots,
+            stattrak,
+            name_tag,
+            charm,
+            ModelRole::FirstPerson,
+        )
+    }
+}
+
 fn read_model(source: &Source, name: &str) -> Result<crate::map_render::model::Model> {
-    crate::map_render::model::Model::parse(
-        &source.read(name)?,
-        crate::map_render::model::Skinning::Read,
-    )
-    .map_err(|error| MODEL.invalid(format!("{name}: {error}")))
+    parse_model_bytes(&source.read(name)?, name)
+}
+
+fn parse_model_bytes(bytes: &[u8], name: &str) -> Result<crate::map_render::model::Model> {
+    crate::map_render::model::Model::parse(bytes, crate::map_render::model::Skinning::Read)
+        .map_err(|error| MODEL.invalid(format!("{name}: {error}")))
 }
 
 /// The meshes of one weapon body.
@@ -315,6 +470,7 @@ impl Colour for Unpainted {
 struct GlovePaint<'a> {
     package: &'a VpkArchive,
     paint: Option<(&'a str, u32, f32)>,
+    edge: u32,
 }
 
 impl Colour for GlovePaint<'_> {
@@ -325,7 +481,7 @@ impl Colour for GlovePaint<'_> {
         if !material.starts_with("characters/models/shared/arms/glove_") {
             return Ok(None);
         }
-        bake_glove_paint(self.package, material, kit, seed, wear, WEAPON_EDGE)
+        bake_glove_paint(self.package, material, kit, seed, wear, self.edge)
     }
 }
 
@@ -333,6 +489,7 @@ struct Painted<'a> {
     source: &'a Source<'a>,
     stickers: &'a [stickers::Sticker],
     paint: Option<(&'a PaintKit<'a>, u32, f32)>,
+    edge: u32,
 }
 
 impl Colour for Painted<'_> {
@@ -340,14 +497,14 @@ impl Colour for Painted<'_> {
         let painted = self
             .paint
             .map(|(kit, seed, wear)| {
-                bake_paint(self.source.package, material, kit, seed, wear, WEAPON_EDGE)
+                bake_paint(self.source.package, material, kit, seed, wear, self.edge)
             })
             .transpose()?
             .flatten();
         if self.stickers.is_empty() || material.contains("sticker_gaps") {
             return Ok(painted);
         }
-        stickers::bake(self.source, material, painted, self.stickers, WEAPON_EDGE)
+        stickers::bake(self.source, material, painted, self.stickers, self.edge)
     }
 }
 

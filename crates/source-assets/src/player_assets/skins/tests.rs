@@ -392,6 +392,7 @@ fn fixture(paint_ints: &[(&str, i64)], exposed: Vec<Kv3Value>) -> Fixture {
                 paint_ints,
                 &[
                     ("g_flPaintMetalness", 0.4),
+                    ("g_flPaintRoughness", 0.6),
                     ("g_flPatternTexCoordScale", 1.0),
                 ],
                 &[
@@ -514,6 +515,7 @@ fn worn_paint_shows_the_base_and_grunge_darkens_by_the_kit_s_wear() {
     let worn = baked(&fixture, &KIT, 0, 0.0, 2);
     // The base colour and the base metalness (second channel, 255).
     assert_eq!(worn.mips[0][..4], [100, 100, 100, 255]);
+    assert_eq!(worn.surface.unwrap()[..4], [0, 255, 255, 255]);
     fixture
         .images
         .insert("wear".to_owned(), solid([0, 0, 0, 255]));
@@ -528,6 +530,7 @@ fn worn_paint_shows_the_base_and_grunge_darkens_by_the_kit_s_wear() {
     };
     let dirty = baked(&fixture, &kit, 0, 1.0, 2);
     assert_eq!(dirty.mips[0][..3], [83, 83, 83]);
+    assert_eq!(dirty.surface.unwrap()[..4], [153, 102, 255, 255]);
 }
 
 #[test]

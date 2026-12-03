@@ -65,6 +65,15 @@ fn layer_textures(surface: &SurfaceMaterial) -> Vec<Further<'_>> {
     textures
 }
 
+fn further_textures(batch: &MapRenderBatch) -> impl Iterator<Item = Further<'_>> {
+    layer_textures(&batch.surface).into_iter().chain(
+        batch
+            .response
+            .textures()
+            .map(|(name, slot)| (name.as_str(), DATA_EDGE, slot)),
+    )
+}
+
 /// The texture without which a surface shows nothing right.
 fn base_texture(surface: &SurfaceMaterial) -> Option<(&str, u32)> {
     match &surface.water {
@@ -82,9 +91,7 @@ fn edges<'a>(batches: impl Iterator<Item = &'a MapRenderBatch>) -> BTreeMap<Stri
     let mut edges = BTreeMap::<String, u32>::new();
     for batch in batches {
         let surface = &batch.surface;
-        let further = layer_textures(surface)
-            .into_iter()
-            .map(|(name, edge, _)| (name, edge));
+        let further = further_textures(batch).map(|(name, edge, _)| (name, edge));
         let mask = surface.tint_mask.as_deref().map(|name| (name, COLOR_EDGE));
         for (name, edge) in base_texture(surface).into_iter().chain(further).chain(mask) {
             let wanted = edges.entry(name.to_owned()).or_default();
@@ -198,7 +205,7 @@ pub(super) fn gather(
 
     let mut further = BTreeMap::<String, Slot>::new();
     for batch in worlds.iter().flat_map(|(batches, _)| batches.iter()) {
-        for (name, _, slot) in layer_textures(&batch.surface) {
+        for (name, _, slot) in further_textures(batch) {
             let held = further.entry(name.to_owned()).or_insert(slot);
             // A colour slot cannot take a single channel.
             if slot == Slot::Colour {
@@ -236,6 +243,17 @@ pub(super) fn gather(
         .flat_map(|(batches, _)| batches.iter_mut())
     {
         drop_unread(batch, &unread);
+        if let Some(glass) = &mut batch.response.glass {
+            glass.tint = glass.tint.take().filter(|name| !unread.contains(name));
+        }
+        if batch.response.parallax.is_some()
+            && batch
+                .response
+                .textures()
+                .any(|(name, _)| unread.contains(name))
+        {
+            batch.response.parallax = None;
+        }
     }
     report.unread_layer_textures = unread.into_iter().collect();
 

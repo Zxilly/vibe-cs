@@ -486,6 +486,8 @@ fn bakes_each_vertex_with_the_area_weighted_normal_of_its_faces() {
         let mut batch = MapRenderBatch {
             material: String::new(),
             surface: surface(),
+            response: Default::default(),
+            water_depth: Vec::new(),
             overlay: false,
             overlay_order: 0,
             positions: positions[..3].to_vec(),
@@ -569,6 +571,7 @@ fn samples_a_lightmap_bilinearly_and_shadows_by_its_mask() {
         },
     };
     let lightmap = |shadow_mask| Lightmap {
+        directional: None,
         irradiance: image(
             Encoding::Bc6h,
             [bc6h_block(dim), bc6h_block(bright)].concat(),
@@ -635,6 +638,7 @@ fn the_probes_light_only_what_the_baker_left_unlit() {
         },
     };
     let lightmap = Lightmap {
+        directional: None,
         irradiance: image(
             Encoding::Bc6h,
             [bc6h_block(black), bc6h_block(lit)].concat(),

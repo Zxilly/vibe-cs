@@ -119,7 +119,7 @@ fn append_ambient_cube(
     clippy::cast_sign_loss,
     reason = "nonnegative mantissas are rounded to at most nine bits"
 )]
-pub(super) fn rgb9e5(rgb: [f32; 3]) -> u32 {
+pub(in crate::map_render) fn rgb9e5(rgb: [f32; 3]) -> u32 {
     let rgb = rgb.map(|v| v.clamp(0.0, 65_408.0));
     let maximum = rgb.into_iter().fold(0.0, f32::max);
     let mut exponent = (maximum.to_bits() >> 23).saturating_sub(111);

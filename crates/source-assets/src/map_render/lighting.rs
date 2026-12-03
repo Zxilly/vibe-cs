@@ -1,4 +1,4 @@
-//! The baked lighting of a map: its sun, its tone mapping and its two lightmap
+//! The baked lighting of a map: its sun, its tone mapping and its lightmap
 //! textures. [`probes`](super::probes) lights whatever has no lightmap.
 //!
 //! Follows `ValveResourceFormat` `World.cs`, `WorldLightingInfo.cs`,
@@ -7,17 +7,22 @@
 //! de4b5fd2bcd5897e56ac887f71e3ea8333281d86 (MIT).
 //! See ../../licenses/ValveResourceFormat-MIT.txt.
 //!
-//! Not applied: lights that the game evaluates at run time rather than baking,
-//! directional lightmaps, reflections and fog.
+//! Runtime lights are outside the static scene.
 use std::collections::BTreeMap;
 
 use super::{
-    AssetSource, LightingFallback, LightingReport, entities::Entity, items, probes::Probes,
+    AssetSource, LightingFallback, LightingReport,
+    baked_texture::{BakedTexture, Shape},
+    entities::Entity,
+    items,
+    probes::Probes,
+    reflections,
 };
 use crate::{
     Kv3Value, Result, SourceAssetError, VtexBlockFormat, VtexBlocks,
     map_scene::{
-        Bloom, ColorCorrection, Encoding, Exposure, Lighting, Lightmap, LightmapImage, Tonemap,
+        Atmosphere, Bloom, ColorCorrection, Encoding, Exposure, FogLayer, Lighting, Lightmap,
+        LightmapImage, Tonemap,
     },
     material::srgb_to_linear,
     read_vtex_lightmap,
@@ -76,11 +81,25 @@ pub(super) fn load(
         (Tonemap::linear(1.0), Exposure::default(), None, None)
     };
 
-    let lightmap = recover(
+    let mut lightmap = recover(
         lightmap(source, world, channel),
         LightingFallback::Lightmap,
         fallbacks,
     )?;
+    if let Some(lightmap) = &mut lightmap {
+        lightmap.directional = recover(
+            directional(source, world, &lightmap.irradiance.level),
+            LightingFallback::DirectionalLightmap,
+            fallbacks,
+        )?
+        .flatten();
+    }
+    let local_ibl = recover(
+        reflections::load(source, entities),
+        LightingFallback::LocalIbl,
+        fallbacks,
+    )?
+    .flatten();
 
     let probes = Probes::load(source, entities, channel, report)?;
 
@@ -89,6 +108,8 @@ pub(super) fn load(
         exposure,
         bloom,
         color_correction,
+        local_ibl,
+        fog: atmosphere(entities),
         lightmap,
         ..Lighting::default()
     };
@@ -97,6 +118,88 @@ pub(super) fn load(
         lighting.sun_color = sun.color;
     }
     Ok(MapLight { lighting, probes })
+}
+
+fn atmosphere(entities: &[Entity]) -> Atmosphere {
+    let layer = |class, cube| {
+        let mut layers = entities
+            .iter()
+            .filter(|entity| entity.class() == class)
+            .filter_map(|entity| fog(entity, cube));
+        let last = layers.next_back()?;
+        if last.enabled {
+            Some(last)
+        } else {
+            layers.rfind(|layer| layer.enabled).or(Some(last))
+        }
+    };
+    Atmosphere {
+        gradient: layer("env_gradient_fog", false),
+        cubemap: layer("env_cubemap_fog", true),
+    }
+}
+
+#[allow(
+    clippy::cast_possible_truncation,
+    reason = "entity fog values are authored in single precision"
+)]
+fn fog(entity: &Entity, cube: bool) -> Option<FogLayer> {
+    let scalar = |name| entity.number(name).map(|value| value as f32);
+    let (start, end, opacity, exponent, use_height, height_start, height_end, height_exponent) =
+        if cube {
+            (
+                "cubemapfogstartdistance",
+                "cubemapfogenddistance",
+                "cubemapfogmaxopacity",
+                "cubemapfogfalloffexponent",
+                "cubemapheightfog",
+                "cubemapfogheightstart",
+                "cubemapfogheightend",
+                "cubemapfogheightexponent",
+            )
+        } else {
+            (
+                "fogstart",
+                "fogend",
+                "fogmaxopacity",
+                "fogfalloffexponent",
+                "heightfog",
+                "fogstartheight",
+                "fogendheight",
+                "fogverticalexponent",
+            )
+        };
+    let height = (entity.flag(use_height)
+        || !entity.has(use_height) && entity.has(height_exponent))
+    .then(|| {
+        let first = scalar(height_start)?;
+        let last = scalar(height_end)
+            .or_else(|| cube.then(|| first + scalar("cubemapfogheightwidth").unwrap_or(0.0)))?;
+        (last.is_finite() && last != first).then(|| {
+            [
+                first,
+                last,
+                scalar(height_exponent).unwrap_or(1.0).max(0.01),
+            ]
+        })
+    })
+    .flatten();
+    let start = scalar(start).unwrap_or(0.0).max(0.0);
+    let end = scalar(end)?.max(start);
+    let max_opacity = scalar(opacity).unwrap_or(1.0).clamp(0.0, 1.0);
+    let color = entity.vector::<3>("fogcolor").unwrap_or([255.0; 3]);
+    let strength = scalar("fogstrength").unwrap_or(1.0);
+    Some(FogLayer {
+        enabled: !entity.flag("startdisabled")
+            && (!entity.has("enabled") || entity.flag("enabled")),
+        start,
+        end,
+        max_opacity,
+        color: color.map(|byte| srgb_to_linear((byte / 255.0).clamp(0.0, 1.0)) * strength.max(0.0)),
+        height,
+        exponent: scalar(exponent).unwrap_or(1.0).max(0.01),
+        lod: scalar("cubemapfoglodbiase").unwrap_or(0.0),
+    })
 }
 
 /// `None`, with the reason noted, for anything but a package fault.
@@ -395,11 +498,43 @@ fn lightmap(
     let uv_scale = info.field("m_vLightmapUvScale")?.vector::<2>()?;
     Ok(Lightmap {
         irradiance: image(Encoding::Bc6h, irradiance),
+        directional: None,
         shadow,
         shadow_mask,
         // As `World.cs` reads it, a component that is not positive means one.
         uv_scale: uv_scale.map(|scale| if scale > 0.0 { scale } else { 1.0 }),
     })
+}
+
+fn directional(
+    source: &mut impl AssetSource,
+    world: &Kv3Value,
+    irradiance: &crate::VtexMip,
+) -> Result<Option<LightmapImage>> {
+    let maps = items(world.field("m_worldLightingInfo")?, "m_lightMaps")?;
+    let Some(name) = maps
+        .iter()
+        .filter_map(|name| name.string().ok())
+        .find(|name| name.rsplit(['/', '\\']).next() == Some("directional_irradiance.vtex"))
+    else {
+        return Ok(None);
+    };
+    let bytes = compiled(source, &name.replace('\\', "/"))?;
+    let texture = BakedTexture::read(&bytes, Shape::Directional)?;
+    let level = (0..texture.levels)
+        .find(|&level| {
+            u32::from((texture.width >> level).max(1)) == irradiance.width
+                && u32::from((texture.height >> level).max(1)) == irradiance.height
+        })
+        .ok_or_else(|| unusable("directional and irradiance lightmap atlas dimensions differ"))?;
+    Ok(Some(LightmapImage {
+        encoding: Encoding::Bc1,
+        level: crate::VtexMip {
+            width: irradiance.width,
+            height: irradiance.height,
+            data: texture.level(level)?,
+        },
+    }))
 }
 
 fn image(encoding: Encoding, blocks: VtexBlocks) -> LightmapImage {

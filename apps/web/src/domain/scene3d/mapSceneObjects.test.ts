@@ -8,7 +8,7 @@ import { describe, expect, it } from 'vitest';
 
 import { decodeMapScene, type MapScene } from '../../data/mapSceneBinary';
 import { mockMapScene } from '../../dev/mockMapScene';
-import { createMapSceneObjects } from './mapSceneObjects';
+import { createMapSceneObjects, mapFogUniforms, mapLocalIblUniforms } from './mapSceneObjects';
 
 const golden = () => decodeMapScene(Uint8Array.from(
   readFileSync(new URL('../../../../../crates/source-assets/tests/fixtures/map_scene.vmsc', import.meta.url)),
@@ -28,6 +28,16 @@ function compile(material: Material) {
   material.onBeforeCompile(shader, null as unknown as WebGLRenderer);
   return shader;
 }
+
+it('binds neutral shared lighting uniforms before a map is installed', () => {
+  const reflections = mapLocalIblUniforms(null);
+  expect(reflections['mapHasLocalIbl']?.value).toBe(false);
+  expect(reflections['mapHasSky']?.value).toBe(false);
+  expect(reflections['mapIblAtlas']?.value).toBeNull();
+  const fog = mapFogUniforms(null);
+  expect(fog['mapCubemapFog']?.value.toArray()).toEqual([0, 0, 0, 0]);
+  expect(fog['mapGradientFog']?.value.toArray()).toEqual([0, 0, 0, 0]);
+});
 
 describe.each<[string, () => MapScene]>([['the dev mock', () => decodeMapScene(mockMapScene())], ['the golden fixture', golden]])(
   'the objects of %s', (_, load) => {
@@ -61,7 +71,7 @@ describe.each<[string, () => MapScene]>([['the dev mock', () => decodeMapScene(m
         expect(material.defines).toMatchObject({ MAP_LIGHT_LIGHTMAP: '', MAP_LIGHT_VERTEX: '' });
         const { fragmentShader } = compile(material);
         expect(fragmentShader).toContain('1.0 - smoothstep(1.0 / 1024.0, 1.0 / 256.0, max(max(baked.r, baked.g), baked.b) / probes)');
-        expect(fragmentShader).toContain('return vec4(mix(baked.rgb, vMapLight.rgb, unbaked), baked.a);');
+        expect(fragmentShader).toContain('return vec4(mix(baked.rgb * directional, vMapLight.rgb, unbaked), baked.a);');
         // One level of an atlas: neighbouring charts must not be pulled in.
         for (const name of ['irradianceMap', 'shadowMap']) {
           const texture = uniforms[name]!.value as Texture;

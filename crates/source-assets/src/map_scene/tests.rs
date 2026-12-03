@@ -173,6 +173,8 @@ fn batch(
     MapRenderBatch {
         material: material.to_owned(),
         surface,
+        response: Default::default(),
+        water_depth: Vec::new(),
         overlay: false,
         overlay_order: 0,
         uvs: vec![[0.0; 2]; positions.len()],
@@ -599,6 +601,8 @@ fn golden_scene() -> SceneInput {
             data: vec![[128, 128, 128, 64], [255, 192, 64, 255]],
         }),
         lighting: Lighting {
+            local_ibl: None,
+            fog: Default::default(),
             sun_direction: [-0.36, 0.48, 0.8],
             sun_color: [3.0, 2.25, 1.375],
             exposure: super::Exposure {
@@ -639,6 +643,7 @@ fn golden_scene() -> SceneInput {
                 white: 4.0,
             },
             lightmap: Some(Lightmap {
+                directional: None,
                 irradiance: LightmapImage {
                     encoding: Encoding::Bc6h,
                     level: mip(
@@ -753,7 +758,10 @@ fn golden_bytes() -> Vec<u8> {
 
 #[test]
 fn reproduces_the_golden_fixture() {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/map_scene.vmsc");
+    let path = std::env::var_os("VIBE_MAP_SCENE_FIXTURE").map_or_else(
+        || PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/map_scene.vmsc"),
+        PathBuf::from,
+    );
     let bytes = golden_bytes();
     if std::env::var_os("VIBE_WRITE_FIXTURE").is_some() {
         std::fs::write(&path, &bytes).expect("write fixture");

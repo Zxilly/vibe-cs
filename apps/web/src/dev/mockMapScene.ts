@@ -1,5 +1,5 @@
 /**
- * Synthetic VMSC v9 for browser development, never production data. Everything
+ * Synthetic VMSC v10 for browser development, never production data. Everything
  * is drawn in code: a flat floor at z = 0 for the mock replay players, a wall
  * and three boxes, a cutout fence, floor overlays in every blend mode, one
  * surface per layer-blend kind, a pool, an atlas animation, a scrolling panel,
@@ -372,14 +372,15 @@ export function mockMapScene(): ArrayBuffer {
     };
   };
 
-  const batches = BATCHES.map((source) => batch(source, ORIGIN, STEP));
+  const v10 = (source: ReturnType<typeof batch>) => ({ ...source, waterDepth: null });
+  const batches = BATCHES.map((source) => v10(batch(source, ORIGIN, STEP)));
   const sky = {
     reference: [0, 0, 0],
     camera: { origin: [0, 0, 0], scale: 16 },
     sunDirection: LIGHTING.sunDirection,
     sunColor: LIGHTING.sunColor,
     position: { origin: SKY_ORIGIN, step: [SKY_STEP, SKY_STEP, SKY_STEP] },
-    batches: SKY_BATCHES.map((source) => batch(source, SKY_ORIGIN, SKY_STEP)),
+    batches: SKY_BATCHES.map((source) => v10(batch(source, SKY_ORIGIN, SKY_STEP))),
   };
   // Faces +X -X +Y -Y +Z -Z of a Z-up cube: blue overhead, brown underfoot, and
   // each side a little different, so that the orientation can be told.
@@ -402,8 +403,8 @@ export function mockMapScene(): ArrayBuffer {
     ])),
   };
   const encoder = new TextEncoder();
-  let json = JSON.stringify({ position: { origin: ORIGIN, step: [STEP, STEP, STEP] }, textures, materials: MATERIALS, batches,
-    lighting: LIGHTING, actor_lighting: actorLighting, has_light_probes: false, sky, backdrop });
+  let json = JSON.stringify({ position: { origin: ORIGIN, step: [STEP, STEP, STEP] }, textures, materials: MATERIALS.map((material) => ({ ...material, alphaCutoffs: [], response: { metalness: 0, metalnessTexture: false, glass: null, parallax: null } })), batches,
+    lighting: { ...LIGHTING, lightmap: { ...LIGHTING.lightmap, directional: null }, localIbl: null, fog: { gradient: null, cubemap: null } }, actor_lighting: actorLighting, has_light_probes: false, sky, backdrop });
   json += ' '.repeat((4 - (encoder.encode(json).length % 4)) % 4);
   const manifest = encoder.encode(json);
 
@@ -413,7 +414,7 @@ export function mockMapScene(): ArrayBuffer {
   let offset = 16 + manifest.length;
   for (const part of parts) { output.set(part, offset); offset += part.length; }
   const header = new DataView(output.buffer);
-  header.setUint32(4, 9, true);
+  header.setUint32(4, 10, true);
   header.setUint32(8, manifest.length, true);
   header.setUint32(12, crc32(output.subarray(16)), true);
   return output.buffer;

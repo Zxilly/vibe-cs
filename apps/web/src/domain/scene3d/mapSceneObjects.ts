@@ -4,17 +4,17 @@
  * a BufferGeometry or Texture, because disposing one frees it everywhere.
  */
 import {
-  BackSide, Box3, BoxGeometry, BufferAttribute, BufferGeometry, Group, Mesh, MeshBasicMaterial, PerspectiveCamera, Scene, ShaderMaterial, Sphere,
-  Vector3, Vector4,
+  BackSide, Box3, BoxGeometry, BufferAttribute, BufferGeometry, DataTexture, FloatType, Group, Mesh,
+  MeshBasicMaterial, PerspectiveCamera, RGBAFormat, Scene, ShaderMaterial, Sphere, Vector3, Vector4,
   type Material, type Plane, type Texture,
 } from 'three';
 
-import type { MapBatch, MapBatchSection, MapScene } from '../../data/mapSceneBinary';
+import type { MapAtmosphere, MapBatch, MapBatchSection, MapFogLayer, MapLocalIbl, MapReflectionProbe, MapScene } from '../../data/mapSceneBinary';
 import { mapBatchBounds } from './mapBatchBounds';
 import { tonemapCurve } from './mapSceneMath';
 import { createSurfaceMaterial, isBlended, type SurfacePass, type Uniforms } from './mapSceneMaterials';
 import { BACKDROP_FRAGMENT, BACKDROP_VERTEX } from './mapSceneShaders';
-import { createCubeTexture, createTexture, CUBE_EXTENSION, textureExtension } from './mapSceneTextures';
+import { createCubeTexture, createReflectionTexture, createTexture, CUBE_EXTENSION, textureExtension } from './mapSceneTextures';
 import { mapVisibility } from './mapSceneVisibility';
 import { sourcePoint } from './sceneMath';
 import type { SmokeSunShadowUniforms } from './smokeSunShadows';
@@ -31,6 +31,9 @@ export interface MapSceneObjects {
   } | null;
   /** The WebGL extensions the textures in use need. */
   readonly extensions: ReadonlySet<string>;
+  /** Shared GPU resources, valid for the lifetime of these map objects. */
+  readonly localIbl: Uniforms;
+  readonly fog: Uniforms;
   /** Moves animated surfaces to a time of the owner's clock. */
   setTime(seconds: number): void;
   /** Whether elapsed replay time can change the map depth. */
@@ -40,6 +43,142 @@ export interface MapSceneObjects {
   /** Render the same map geometry and cutout silhouettes for smoke occlusion. */
   setDepthPass(active: boolean): void;
   dispose(): void;
+}
+
+/** Bind with MAP_LOCAL_IBL_GLSL. The function takes Three world space. */
+export function mapLocalIblUniforms(map?: MapSceneObjects | null): Uniforms {
+  return map?.localIbl ?? { ...skyUniforms(null, null), ...reflectionUniforms() };
+}
+
+/** Bind with MAP_FOG_GLSL. The function takes Three world space. */
+export function mapFogUniforms(map?: MapSceneObjects | null): Uniforms {
+  return map?.fog ?? { ...skyUniforms(null, null), ...fogUniforms() };
+}
+
+function skyUniforms(backdrop: MapScene['backdrop'], cube: Texture | null): Uniforms {
+  const yaw = (backdrop?.yaw ?? 0) * Math.PI / 180;
+  return {
+    skyCube: { value: cube },
+    skyIntensity: { value: backdrop?.intensity ?? [0, 0, 0] },
+    skyYaw: { value: [Math.cos(yaw), Math.sin(yaw)] },
+    mapSkyMaxLod: { value: (backdrop?.mips.length ?? 1) - 1 },
+    mapHasSky: { value: cube !== null },
+  };
+}
+
+/** One nearest-filtered table for cell heads, candidate lists and probe records. */
+function reflectionLookup(ibl: MapLocalIbl) {
+  const boundsOf = ({ origin, rows }: MapReflectionProbe, mins: readonly number[], maxs: readonly number[]) => {
+    const extent = (bound: typeof Math.min) => new Vector3(...[0, 1, 2].map((axis) => origin[axis]!
+      + rows.reduce((sum, row, i) => sum + bound(row[axis]! * mins[i]!, row[axis]! * maxs[i]!), 0)) as [number, number, number]);
+    return new Box3(extent(Math.min), extent(Math.max));
+  };
+  const boxes = ibl.probes.map((probe) => boundsOf(probe, probe.mins, probe.maxs));
+  const bounds = new Box3();
+  for (const box of boxes) bounds.union(box);
+  const origin = bounds.min;
+  const extent = bounds.getSize(new Vector3());
+  let cellSize = Math.max(128, Math.max(extent.x, extent.y, extent.z) / 128);
+  const dimensions = new Vector3();
+  const resize = () => dimensions.copy(extent).divideScalar(cellSize).ceil().max(new Vector3(1, 1, 1));
+  resize();
+  while (dimensions.x * dimensions.y * dimensions.z > 65_536) {
+    cellSize *= 2;
+    resize();
+  }
+  const cells = Array.from({ length: dimensions.x * dimensions.y * dimensions.z }, (): number[] => []);
+  const high = dimensions.clone().subScalar(1);
+  const cell = (position: Vector3) => position.clone().sub(origin).divideScalar(cellSize).floor().min(high);
+  boxes.forEach((box, probe) => {
+    const min = cell(box.min), max = cell(box.max);
+    for (let z = min.z; z <= max.z; z += 1) for (let y = min.y; y <= max.y; y += 1) for (let x = min.x; x <= max.x; x += 1) {
+      cells[x + dimensions.x * (y + dimensions.y * z)]!.push(probe);
+    }
+  });
+  const index = new Map<string, number>();
+  const lists: number[] = [];
+  const headers = new Float32Array(4 * cells.length);
+  cells.forEach((probes, i) => {
+    const key = probes.join(',');
+    let offset = index.get(key);
+    if (offset === undefined) {
+      offset = cells.length + lists.length / 4;
+      index.set(key, offset);
+      for (let at = 2; at < probes.length; at += 4) {
+        lists.push(probes[at]!, probes[at + 1] ?? 0, probes[at + 2] ?? 0, probes[at + 3] ?? 0);
+      }
+    }
+    headers.set([probes.length, offset, probes[0] ?? 0, probes[1] ?? 0], i * 4);
+  });
+  const firstProbe = cells.length + lists.length / 4;
+  const width = 1024;
+  const height = Math.ceil((firstProbe + 7 * ibl.probes.length) / width);
+  const data = new Float32Array(width * height * 4);
+  data.set(headers);
+  data.set(lists, headers.length);
+  ibl.probes.forEach((probe, i) => {
+    const { rows, origin, slice, mins, maxs, projectionMins, projectionMaxs, edgeFade } = probe;
+    const inverseFade = edgeFade.map((distance) => 1 / Math.max(distance, 0.01));
+    const at = (firstProbe + 7 * i) * 4;
+    const axes = [0, 1, 2].map((axis) => rows.findIndex((row) => Math.abs(row[axis]!) > 0.999_999
+      && row.every((value, i) => i === axis || Math.abs(value) < 1e-5)));
+    if (axes.every((axis) => axis >= 0)) {
+      // A signed permutation needs neither rotation nor three plane-offset reads in the shader.
+      const box = boxes[i]!;
+      const sameProjection = mins.every((min, axis) => min === projectionMins[axis] && maxs[axis] === projectionMaxs[axis]);
+      const projected = sameProjection ? box : boundsOf(probe, projectionMins, projectionMaxs);
+      data.set([...origin, Number(sameProjection), ...axes.map((axis) => inverseFade[axis]!), 0], at);
+      data.set([...box.min.toArray(), -slice - 1, ...box.max.toArray(), 0,
+        ...projected.min.toArray(), 0, ...projected.max.toArray(), 0], at + 12);
+    } else {
+      const angle = rows.flatMap((row) => [...row, -row.reduce((sum, value, axis) => sum + value * origin[axis]!, 0)]);
+      data.set([...angle, ...mins, slice, ...maxs, inverseFade[0]!, ...projectionMins, inverseFade[1]!, ...projectionMaxs, inverseFade[2]!], at);
+    }
+  });
+  const texture = new DataTexture(data, width, height, RGBAFormat, FloatType);
+  texture.needsUpdate = true;
+  return { texture, origin, dimensions, cellSize, firstProbe };
+}
+
+function reflectionUniforms(ibl: MapLocalIbl | null = null, own?: (texture: Texture) => Texture): Uniforms {
+  const grid = ibl === null ? null : reflectionLookup(ibl);
+  return {
+    mapHasLocalIbl: { value: grid !== null },
+    mapIblAtlas: { value: ibl === null ? null : own!(createReflectionTexture(ibl)) },
+    mapIblLookup: { value: grid === null ? null : own!(grid.texture) },
+    mapIblGrid: { value: grid?.dimensions ?? new Vector3() },
+    mapIblOrigin: { value: grid?.origin ?? new Vector3() },
+    mapIblCell: { value: grid?.cellSize ?? 1 },
+    mapIblFirstProbe: { value: grid?.firstProbe ?? 0 },
+    mapIblColumns: { value: ibl?.columns ?? 1 },
+  };
+}
+
+function fogUniforms(fog?: MapAtmosphere): Uniforms {
+  const gradient = fog?.gradient, cube = fog?.cubemap;
+  const range = (layer: MapFogLayer | null | undefined) => {
+    if (!layer?.enabled) return new Vector4(0, 0, 0, 0);
+    const scale = 1 / Math.max(layer.end - layer.start, 0.01);
+    return new Vector4(-layer.start * scale, scale, layer.maxOpacity, layer.exponent);
+  };
+  const height = (layer: MapFogLayer | null | undefined) => {
+    if (!layer?.height) return [0, 0, 0];
+    const [start, end, exponent] = layer.height;
+    const scale = 1 / (end - start);
+    return [end * scale, -scale, exponent];
+  };
+  return {
+    mapGradientFog: { value: range(gradient) },
+    mapGradientFogHeight: { value: height(gradient) },
+    mapGradientFogColor: { value: gradient?.color ?? [0, 0, 0] },
+    mapCubemapFog: { value: range(cube) },
+    mapCubemapFogHeight: { value: height(cube) },
+    mapCubemapFogLod: { value: cube?.lod ?? 0 },
+    mapHorizonFogDistance: { value: Math.max(gradient?.enabled ? gradient.end : 0, cube?.enabled ? cube.end : 0) },
+    mapFogWorldOrigin: { value: new Vector3() },
+    mapFogWorldScale: { value: 1 },
+    mapSkyAtmosphereEye: { value: new Vector3() },
+  };
 }
 
 export function createMapSceneObjects(
@@ -81,7 +220,11 @@ export function createMapSceneObjects(
   const curve = tonemapCurve(lighting.tonemap);
   const cube = backdrop === null ? null : own(createCubeTexture(backdrop));
   if (cube !== null) extensions.add(CUBE_EXTENSION);
-  const yaw = (backdrop?.yaw ?? 0) * Math.PI / 180;
+  const skyLight = skyUniforms(backdrop, cube);
+  const localIbl = { ...skyLight, ...reflectionUniforms(lighting.localIbl ?? null, own) };
+  const fog = { ...skyLight, ...fogUniforms(lighting.fog) };
+  const hasFog = (lighting.fog?.gradient?.enabled && lighting.fog.gradient.maxOpacity > 0)
+    || (cube !== null && lighting.fog?.cubemap?.enabled && lighting.fog.cubemap.maxOpacity > 0);
   // Tonemap, lightmaps and sky cube: one set of uniform objects for everything drawn.
   const depthPass = { value: false };
   const common: Uniforms = {
@@ -89,16 +232,16 @@ export function createMapSceneObjects(
     mapOutputLinear,
     toneCurve: { value: new Vector4(curve.p, curve.q, curve.r, curve.s) },
     toneRange: { value: new Vector4(curve.u, curve.scale, curve.white, curve.gain) },
+    ...localIbl,
+    ...fog,
     ...(lighting.lightmap === null ? {} : {
       irradianceMap: { value: texture(lighting.lightmap.irradiance, false, 'clamp') },
       shadowMap: { value: texture(lighting.lightmap.shadow, false, 'clamp') },
       shadowMask: { value: new Vector4(...lighting.lightmap.shadowMask) },
       lightmapScale: { value: lighting.lightmap.uvScale },
-    }),
-    ...(backdrop === null ? {} : {
-      skyCube: { value: cube },
-      skyIntensity: { value: backdrop.intensity },
-      skyYaw: { value: [Math.cos(yaw), Math.sin(yaw)] },
+      ...(lighting.lightmap.directional == null ? {} : {
+        directionalMap: { value: texture(lighting.lightmap.directional, false, 'clamp') },
+      }),
     }),
   };
   const sun = (direction: readonly [number, number, number], color: readonly [number, number, number]): Uniforms => ({
@@ -141,6 +284,7 @@ export function createMapSceneObjects(
       geometry.setAttribute('tint', batch.tints === null ? whiteVertices : new BufferAttribute(batch.tints, 4, true));
       if (batch.lightmapUvs !== null) geometry.setAttribute('mapLightmapUv', new BufferAttribute(batch.lightmapUvs, 2, true));
       if (batch.light !== null) geometry.setAttribute('mapLight', new BufferAttribute(batch.light, 4, true));
+      if (batch.waterDepth != null) geometry.setAttribute('mapWaterDepth', new BufferAttribute(batch.waterDepth, 1));
       const kind = data.water !== null ? 'water' : data.blend?.kind;
       const surface = createSurfaceMaterial(batch, pass, gridDiagonal);
       if (kind === 'water' || kind === 'height' || kind === 'mask') {
@@ -175,7 +319,7 @@ export function createMapSceneObjects(
       }
       // Over the overlays (a pool floor's caustics), under smoke and fire,
       // whatever the distance sort of map-sized sheets would say.
-      if (kind === 'water') mesh.renderOrder = -0.5;
+      if (kind === 'water' || data.response?.glass != null) mesh.renderOrder = -0.5;
       mesh.matrixAutoUpdate = false;
       grid.add(mesh);
       return mesh;
@@ -193,7 +337,8 @@ export function createMapSceneObjects(
     return { root, meshes, depthIsStatic, setView: mapVisibility(cullable, pass.clipping) };
   };
 
-  const shared = { textures: map.textures, materials: map.materials, texture, white, fullMask, whiteOcclusion, reflective: cube !== null };
+  const shared = { textures: map.textures, materials: map.materials, texture, white, fullMask, whiteOcclusion,
+    reflective: cube !== null || lighting.localIbl != null, fog: Boolean(hasFog) };
   const main = surfaces(map.batches, {
     ...shared, uniforms: { ...common, ...sun(lighting.sunDirection, lighting.sunColor), ...smokeShadows }, clipping,
     grid: { origin: map.origin, step: map.step }, worldScale: 1, sky: false,
@@ -209,6 +354,7 @@ export function createMapSceneObjects(
       const geometry = own(new BoxGeometry(2, 2, 2));
       const material = own(new ShaderMaterial({
         uniforms: common, vertexShader: BACKDROP_VERTEX, fragmentShader: BACKDROP_FRAGMENT,
+        defines: hasFog ? { MAP_FOG: '' } : {},
         side: BackSide, depthTest: false, depthWrite: false,
       }));
       const mesh = new Mesh(geometry, material);
@@ -218,16 +364,20 @@ export function createMapSceneObjects(
       scene.add(mesh);
     }
     // A backdrop: the cutaway does not cut it.
+    const reference = sky === null ? null : new Vector3(...sourcePoint(sky.reference));
+    const origin = sky === null ? null : new Vector3(...sourcePoint(sky.camera.origin));
     const skyObjects = sky === null ? null : surfaces(sky.batches, {
-      ...shared, uniforms: { ...common, ...sun(sky.sunDirection, sky.sunColor) }, clipping: null,
+      ...shared, reflective: cube !== null, uniforms: { ...common, ...sun(sky.sunDirection, sky.sunColor),
+        mapHasLocalIbl: { value: false }, mapFogWorldScale: { value: sky.camera.scale },
+        mapFogWorldOrigin: { value: reference!.clone().addScaledVector(origin!, -sky.camera.scale) },
+      }, clipping: null,
       grid: { origin: sky.origin, step: sky.step }, worldScale: sky.camera.scale, sky: true,
     });
     if (skyObjects !== null) scene.add(skyObjects.root);
-    const reference = sky === null ? null : new Vector3(...sourcePoint(sky.reference));
-    const origin = sky === null ? null : new Vector3(...sourcePoint(sky.camera.origin));
     background = {
       scene,
       aim: (camera, target) => {
+        (fog['mapSkyAtmosphereEye']!.value as Vector3).copy(camera.position);
         target.quaternion.copy(camera.quaternion);
         target.fov = camera.fov;
         target.aspect = camera.aspect;
@@ -245,6 +395,8 @@ export function createMapSceneObjects(
     bounds,
     background,
     extensions,
+    localIbl,
+    fog,
     depthIsStatic: main.depthIsStatic,
     setTime: (seconds) => { for (const move of timed) move(seconds); },
     setView: main.setView,

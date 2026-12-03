@@ -511,9 +511,9 @@ fn builds_the_scenes_of_installed_maps() {
         match built {
             Ok((sources, scene)) => {
                 std::fs::write(out.join(format!("{map}.vmsc")), &scene.bytes).expect("artifact");
-                validate_map_scene(&scene.bytes).expect("valid artifact");
                 println!(
-                    "RESULT {map}: {:.1} MiB, built in {elapsed:.1?}, {} triangles, {} batches, sky package {:?}, skybox {}, backdrop {}",
+                    "RESULT {map}: {} bytes ({:.1} MiB), built in {elapsed:.1?}, {} triangles, {} batches, sky package {:?}, skybox {}, backdrop {}",
+                    scene.bytes.len(),
                     mib(scene.bytes.len()),
                     scene.report.triangles,
                     scene.report.batches,
@@ -521,6 +521,8 @@ fn builds_the_scenes_of_installed_maps() {
                     scene.report.sky.is_some(),
                     scene.report.backdrop
                 );
+                let (manifest, _) = format::parse(&scene.bytes).expect("v10 manifest");
+                report_world_response(&manifest);
                 let world = &scene.report.world;
                 println!(
                     "lighting fallbacks: {:?}; unread layer textures {:?}; unread tint masks {:?}",
@@ -550,6 +552,32 @@ fn builds_the_scenes_of_installed_maps() {
         }
     }
     assert!(failures.is_empty(), "failed: {failures:?}");
+}
+
+fn report_world_response(manifest: &format::Manifest) {
+    let directional = manifest
+        .lighting
+        .lightmap
+        .as_ref()
+        .and_then(|lightmap| lightmap.directional)
+        .map(|index| manifest.textures[index].mips[0].length);
+    let reflection = manifest.lighting.local_ibl.as_ref().map(|ibl| {
+        let columns = reflection_columns(ibl.slices);
+        let bytes = (0..ibl.mips.len())
+            .map(|level| (columns * (REFLECTION_EDGE >> level)).pow(2) * 4)
+            .sum::<usize>();
+        (ibl.slices, ibl.probes.len(), bytes)
+    });
+    let mut counts = [0; 3];
+    for material in &manifest.materials {
+        counts[0] += usize::from(material.water.is_some());
+        counts[1] += usize::from(material.response.glass.is_some());
+        counts[2] += usize::from(material.response.parallax.is_some());
+    }
+    println!(
+        "VMSC v10: directional bytes {directional:?}; IBL (slices, probes, bytes) {reflection:?}; fog {:?}; water/glass/parallax {counts:?}",
+        manifest.lighting.fog
+    );
 }
 
 /// What the lighting adds to the artifact, and what stood in for missing data.

@@ -95,15 +95,19 @@ pub(super) struct Stats {
 /// hundreds of MiB of geometry.
 pub(super) fn encode(
     scene: SceneInput,
-    textures: Textures,
+    mut textures: Textures,
     limit: usize,
 ) -> Result<(Vec<u8>, Stats)> {
+    if limit == super::MAP_SCENE_MAX_BYTES {
+        bound_texture_detail(&scene, &mut textures, limit - 24 * 1024 * 1024);
+    }
     let grid = position_grid(&scene.batches);
     let mut writer = Writer {
         binary: Section::new(FORMAT, estimate(&scene, &textures), limit),
         source: textures,
         color_indices: HashMap::new(),
         mask_indices: HashMap::new(),
+        alpha_cutoffs: HashMap::new(),
         manifest: Manifest {
             position: grid,
             textures: Vec::new(),
@@ -148,6 +152,46 @@ pub(super) fn encode(
     Ok((container(&manifest, binary.bytes, limit)?, stats))
 }
 
+/// Leave headroom for quantization splits and the manifest on dense maps.
+/// Keep high-resolution colour on the materials with the most drawn triangles.
+fn bound_texture_detail(scene: &SceneInput, textures: &mut Textures, target: usize) {
+    let mut excess = estimate(scene, textures).saturating_sub(target);
+    if excess == 0 {
+        return;
+    }
+    let mut usage = BTreeMap::<_, usize>::new();
+    for batch in scene
+        .batches
+        .iter()
+        .chain(scene.sky.iter().flat_map(|sky| &sky.batches))
+    {
+        if let Some(name) = &batch.surface.color_texture {
+            *usage.entry(name.as_str()).or_default() += batch.triangles.len();
+        }
+    }
+    let mut eligible = textures
+        .colors
+        .iter_mut()
+        .filter(|(name, chain)| {
+            usage.contains_key(name.as_str())
+                && chain.mips.len() > 1
+                && chain.mips[0].width.max(chain.mips[0].height) > 256
+        })
+        .collect::<Vec<_>>();
+    eligible.sort_by_key(|(name, chain)| {
+        (
+            usage[name.as_str()],
+            std::cmp::Reverse(chain.mips[0].data.len()),
+        )
+    });
+    for (_, chain) in eligible {
+        excess = excess.saturating_sub(chain.mips.remove(0).data.len());
+        if excess == 0 {
+            break;
+        }
+    }
+}
+
 /// Roughly the binary size, to allocate it once.
 fn estimate(scene: &SceneInput, textures: &Textures) -> usize {
     let sky = scene.sky.iter().flat_map(|sky| &sky.batches);
@@ -163,11 +207,11 @@ fn estimate(scene: &SceneInput, textures: &Textures) -> usize {
         .sum::<usize>();
     let colors = textures.colors.values().flat_map(|chain| &chain.mips);
     let masks = textures.masks.values().flatten();
-    let lightmaps = scene
-        .lighting
-        .lightmap
-        .iter()
-        .flat_map(|lightmap| [&lightmap.irradiance.level, &lightmap.shadow.level]);
+    let lightmaps = scene.lighting.lightmap.iter().flat_map(|lightmap| {
+        [&lightmap.irradiance.level, &lightmap.shadow.level]
+            .into_iter()
+            .chain(lightmap.directional.iter().map(|image| &image.level))
+    });
     let texels = colors
         .chain(masks)
         .chain(lightmaps)
@@ -180,7 +224,14 @@ fn estimate(scene: &SceneInput, textures: &Textures) -> usize {
         .map(Vec::len)
         .sum::<usize>();
     // Room for the header and manifest that end up in front.
-    geometry + texels + backdrop + (1 << 20)
+    let reflections = scene
+        .lighting
+        .local_ibl
+        .iter()
+        .flat_map(|ibl| &ibl.mips)
+        .map(Vec::len)
+        .sum::<usize>();
+    geometry + texels + backdrop + reflections + (1 << 20)
 }
 
 /// The smallest and the 65535th step of a grid that spans `low..=high`.
@@ -360,6 +411,7 @@ struct Writer {
     /// Shared textures are stored once. A name may be read both ways.
     color_indices: HashMap<String, usize>,
     mask_indices: HashMap<String, usize>,
+    alpha_cutoffs: HashMap<(usize, u32), Vec<f32>>,
     manifest: Manifest,
     stats: Stats,
 }
@@ -428,7 +480,8 @@ impl Writer {
 
     /// The index of the material record `surface` needs; equal records are
     /// shared. A mask is only shipped for surfaces that are tinted at all.
-    fn material(&mut self, surface: &SurfaceMaterial, tinted: bool) -> Result<usize> {
+    fn material(&mut self, batch: &MapRenderBatch, tinted: bool) -> Result<usize> {
+        let surface = &batch.surface;
         let texture = surface
             .color_texture
             .as_deref()
@@ -493,12 +546,65 @@ impl Writer {
         {
             surface_layers.clear();
         }
+        let response = &batch.response;
+        let glass = response
+            .glass
+            .as_ref()
+            .map(|glass| -> Result<_> {
+                Ok(super::Glass {
+                    tint: glass
+                        .tint
+                        .as_ref()
+                        .map(|name| self.color(name))
+                        .transpose()?,
+                    opacity_range: glass.opacity_range,
+                    roughness: glass.roughness,
+                })
+            })
+            .transpose()?;
+        let parallax = response
+            .parallax
+            .as_ref()
+            .map(|parallax| -> Result<_> {
+                let mut layer = |layer: &super::ParallaxLayer<String>| -> Result<_> {
+                    Ok(super::ParallaxLayer {
+                        color: self.color(&layer.color)?,
+                        offset: layer.offset,
+                        refraction: layer.refraction,
+                        blur: layer.blur,
+                        emissive: layer.emissive,
+                    })
+                };
+                let layers = [layer(&parallax.layers[0])?, layer(&parallax.layers[1])?];
+                Ok(super::Parallax {
+                    mask: self.named(&parallax.mask, Slot::ColourOrMask)?,
+                    layers,
+                    emissive_fresnel: parallax.emissive_fresnel,
+                })
+            })
+            .transpose()?;
+        let alpha_cutoffs =
+            texture
+                .filter(|_| alpha == Alpha::Cutout)
+                .map_or_else(Vec::new, |index| {
+                    self.alpha_cutoffs
+                        .entry((index, alpha_cutoff.to_bits()))
+                        .or_insert_with(|| {
+                            coverage_cutoffs(
+                                &self.manifest.textures[index],
+                                &self.binary.bytes,
+                                alpha_cutoff,
+                            )
+                        })
+                        .clone()
+                });
         let material = Material {
             surface_layers,
             texture,
             tint_mask,
             alpha,
             alpha_cutoff,
+            alpha_cutoffs,
             opacity: surface.opacity,
             two_sided: surface.two_sided,
             uv_scale: surface.uv_scale,
@@ -508,6 +614,12 @@ impl Writer {
             animation: surface.animation,
             blend,
             water,
+            response: super::MapMaterialResponse {
+                metalness: response.metalness,
+                metalness_texture: response.metalness_texture,
+                glass,
+                parallax,
+            },
         };
         let materials = &mut self.manifest.materials;
         Ok(materials
@@ -541,7 +653,7 @@ impl Writer {
     ) -> Result<()> {
         let tints = tints(batch);
         let tinted = tints.iter().any(|&tint| tint != WHITE);
-        let material = self.material(&batch.surface, tinted)?;
+        let material = self.material(batch, tinted)?;
         let partition = world
             && !batch.overlay
             && !batch.surface.overlay
@@ -574,9 +686,18 @@ impl Writer {
             texels,
         };
         for triangles in &rebased.groups {
-            split(batch.positions.len(), triangles, |chunk| {
-                self.chunk(&source, chunk, written)
-            })?;
+            let mut emit = |triangles: &[[u32; 3]]| {
+                split(batch.positions.len(), triangles, |chunk| {
+                    self.chunk(&source, chunk, written)
+                })
+            };
+            if batch.response.glass.is_some() && world && !batch.overlay {
+                for pane in glass_tiles(&batch.positions, triangles).values() {
+                    emit(pane)?;
+                }
+            } else {
+                emit(triangles)?;
+            }
         }
         Ok(())
     }
@@ -692,6 +813,21 @@ impl Writer {
                 )
             })
             .transpose()?;
+        let water_depth = (!batch.water_depth.is_empty())
+            .then(|| {
+                self.view(chunk.vertices.iter().flat_map(|&vertex| {
+                    #[allow(
+                        clippy::cast_possible_truncation,
+                        clippy::cast_sign_loss,
+                        reason = "depth is clamped to the stored range"
+                    )]
+                    let depth = (batch.water_depth[vertex as usize] * 8.0)
+                        .round()
+                        .clamp(0.0, 65_535.0) as u16;
+                    depth.to_le_bytes()
+                }))
+            })
+            .transpose()?;
         let indices = self.view(chunk.indices.iter().flat_map(|index| index.to_le_bytes()))?;
         let sections = if partition {
             let quantize = |point: [f32; 3]| {
@@ -728,6 +864,7 @@ impl Writer {
             colors,
             lightmap_uvs,
             light,
+            water_depth,
             indices,
             sections,
         });
@@ -742,6 +879,7 @@ impl Writer {
                     |image: LightmapImage| self.texture(image.encoding, vec![image.level]);
                 Ok(Lightmap {
                     irradiance: level(lightmap.irradiance)?,
+                    directional: lightmap.directional.map(&mut level).transpose()?,
                     shadow: level(lightmap.shadow)?,
                     shadow_mask: lightmap.shadow_mask,
                     uv_scale: lightmap.uv_scale,
@@ -764,6 +902,24 @@ impl Writer {
             exposure: lighting.exposure,
             bloom: lighting.bloom,
             color_correction,
+            local_ibl: lighting
+                .local_ibl
+                .map(|ibl| -> Result<_> {
+                    Ok(super::LocalIbl {
+                        slices: ibl.slices,
+                        probes: ibl.probes,
+                        mips: ibl
+                            .mips
+                            .into_iter()
+                            .map(|level| {
+                                self.stats.texture_bytes += level.len();
+                                self.view(level)
+                            })
+                            .collect::<Result<_>>()?,
+                    })
+                })
+                .transpose()?,
+            fog: lighting.fog,
             lightmap,
         };
         Ok(())
@@ -805,4 +961,95 @@ impl Writer {
         });
         Ok(())
     }
+}
+
+fn alpha_histogram(texture: Encoding, mip: &Mip, binary: &[u8]) -> Option<[usize; 256]> {
+    let input = &binary[mip.offset..mip.offset + mip.length];
+    let mut counts = [0; 256];
+    match texture {
+        Encoding::Rgba8 => {
+            for pixel in input.as_chunks::<4>().0 {
+                counts[usize::from(pixel[3])] += 1;
+            }
+        }
+        Encoding::Bc3 | Encoding::Bc7 => {
+            let (width, height) = (mip.width as usize, mip.height as usize);
+            let mut decoded = vec![0; width * height];
+            match texture {
+                Encoding::Bc3 => texture2ddecoder::decode_bc3(input, width, height, &mut decoded),
+                _ => texture2ddecoder::decode_bc7(input, width, height, &mut decoded),
+            }
+            .ok()?;
+            for pixel in decoded {
+                counts[usize::from(pixel.to_le_bytes()[3])] += 1;
+            }
+        }
+        _ => return None,
+    }
+    Some(counts)
+}
+
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::cast_precision_loss,
+    reason = "alpha bytes, texel counts and normalized thresholds"
+)]
+fn coverage_cutoffs(texture: &Texture, binary: &[u8], reference: f32) -> Vec<f32> {
+    if texture.mips.len() < 2 || !(0.0..1.0).contains(&reference) {
+        return Vec::new();
+    }
+    let top = &texture.mips[0];
+    let Some(base) = alpha_histogram(texture.encoding, top, binary) else {
+        return Vec::new();
+    };
+    let covered = base[(reference * 255.0).ceil() as usize..]
+        .iter()
+        .sum::<usize>();
+    if covered == 0 || covered == top.width as usize * top.height as usize {
+        return Vec::new();
+    }
+    let coverage = covered as f64 / (f64::from(top.width) * f64::from(top.height));
+    let mut thresholds = vec![reference];
+    for mip in &texture.mips[1..] {
+        let Some(histogram) = alpha_histogram(texture.encoding, mip, binary) else {
+            return Vec::new();
+        };
+        let expected = (coverage * f64::from(mip.width) * f64::from(mip.height)).round() as usize;
+        let mut kept = 0;
+        let mut best = (usize::MAX, f32::INFINITY, reference);
+        for (bin, count) in histogram.into_iter().enumerate().rev() {
+            kept += count;
+            let cutoff = bin as f32 / 255.0;
+            if cutoff < reference * 0.45 || cutoff > 0.98 {
+                continue;
+            }
+            let score = (kept.abs_diff(expected), (cutoff - reference).abs(), cutoff);
+            if score.0 < best.0 || score.0 == best.0 && score.1 < best.1 {
+                best = score;
+            }
+        }
+        thresholds.push(best.2);
+    }
+    thresholds
+}
+
+/// Blended windows sharing a VMAT should sort around each pane, not around
+/// the centre of the whole map. Keep spatially distinct triangles in separate draws.
+#[allow(
+    clippy::cast_possible_truncation,
+    reason = "bounded map positions are binned into integral cells"
+)]
+fn glass_tiles(
+    positions: &[[f32; 3]],
+    triangles: &[[u32; 3]],
+) -> BTreeMap<[i32; 3], Vec<[u32; 3]>> {
+    const CELL: f32 = 192.0;
+    let mut tiles = BTreeMap::<_, Vec<_>>::new();
+    for &triangle in triangles {
+        let [a, b, c] = triangle.map(|index| positions[index as usize]);
+        let cell = std::array::from_fn(|i| ((a[i] + b[i] + c[i]) / (3.0 * CELL)).floor() as i32);
+        tiles.entry(cell).or_default().push(triangle);
+    }
+    tiles
 }

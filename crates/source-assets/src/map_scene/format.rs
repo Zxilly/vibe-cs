@@ -1,18 +1,20 @@
-//! The `VMSC` v9 [container](crate::container). Manifest offsets count from
+//! The `VMSC` v10 [container](crate::container). Manifest offsets count from
 //! the start of the binary section.
 use serde::{Deserialize, Serialize};
 
 use super::{
     MAP_SCENE_MAX_BYTES,
     check::check,
-    shading::{ActorLighting, Animation, Blend, Lighting, SurfaceLayer, Water},
+    shading::{
+        ActorLighting, Animation, Blend, Lighting, MapMaterialResponse, SurfaceLayer, Water,
+    },
 };
 pub(crate) use crate::container::{Encoding, Mip, Texture};
 use crate::{Result, SourceAssetError, container::Format};
 
 pub(super) const FORMAT: Format = Format {
     magic: *b"VMSC",
-    version: 9,
+    version: 10,
     limit: MAP_SCENE_MAX_BYTES,
     label: "map scene",
     bytes_label: "map scene bytes",
@@ -68,6 +70,8 @@ pub(super) struct Material {
     pub(super) alpha: Alpha,
     /// Zero unless `alpha` is `cutout`.
     pub(super) alpha_cutoff: f32,
+    /// Coverage-matched thresholds, beginning at the top mip.
+    pub(super) alpha_cutoffs: Vec<f32>,
     pub(super) opacity: f32,
     pub(super) two_sided: bool,
     pub(super) uv_scale: [f32; 2],
@@ -79,6 +83,7 @@ pub(super) struct Material {
     pub(super) animation: Option<Animation>,
     pub(super) blend: Option<Blend<usize>>,
     pub(super) water: Option<Water<usize>>,
+    pub(super) response: MapMaterialResponse<usize>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -116,6 +121,8 @@ pub(super) struct Batch {
     /// the baker left that unlit, the share of the sun is unused, and it is
     /// zero when the world has no probe volume.
     pub(super) light: Option<usize>,
+    /// Unsigned shorts in eighths of a Source unit for water.
+    pub(super) water_depth: Option<usize>,
     /// u16, counter-clockwise front faces.
     pub(super) indices: usize,
     /// Tighter culling bounds for consecutive ranges of the original indices.

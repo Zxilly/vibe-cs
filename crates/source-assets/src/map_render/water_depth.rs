@@ -1,8 +1,6 @@
-//! How deep each water material is: the browser has no scene depth to read, so
-//! the median height of the water above the solid surface under it stands for
-//! all of it. Heights are taken from the water mesh, not from the raised
-//! surface: some maps lay a solid sheet at the mesh's own height, which raising
-//! would turn into a shallow bed.
+//! The depth under each water vertex and the median by material, which stands
+//! in where the bed is missing. Measure before the authored surface lift, so
+//! a solid coplanar sheet does not become a shallow bed.
 use std::collections::{BTreeMap, HashMap};
 
 use super::MapRenderBatch;
@@ -69,7 +67,7 @@ fn cell(value: f32) -> i32 {
     (value / CELL).floor() as i32
 }
 
-/// Give every water batch the depth of its material.
+/// Give each water vertex a column length and each material a fallback depth.
 pub(super) fn measure(batches: &mut [MapRenderBatch]) {
     let mut surfaces = BTreeMap::<String, Vec<Triangle>>::new();
     for batch in batches.iter() {
@@ -88,9 +86,33 @@ pub(super) fn measure(batches: &mut [MapRenderBatch]) {
     }
 
     // Every sample of every material, binned so that the map is walked once.
-    let points = surfaces
+    let mut points = surfaces
         .values()
         .map(|triangles| samples(triangles))
+        .collect::<Vec<_>>();
+    let median_counts = points.iter().map(Vec::len).collect::<Vec<_>>();
+    let by_material = surfaces
+        .keys()
+        .enumerate()
+        .map(|(index, name)| (name, index))
+        .collect::<BTreeMap<_, _>>();
+    let ranges = batches
+        .iter()
+        .map(|batch| {
+            let material = *by_material.get(&batch.material)?;
+            if batch.surface.water.is_none() {
+                return None;
+            }
+            let samples = &mut points[material];
+            let start = samples.len();
+            samples.extend(
+                batch
+                    .positions
+                    .iter()
+                    .map(|&[x, y, z]| [x, y, z - batch.surface.lift]),
+            );
+            Some((material, start..samples.len()))
+        })
         .collect::<Vec<_>>();
     let mut floors = points
         .iter()
@@ -164,27 +186,46 @@ pub(super) fn measure(batches: &mut [MapRenderBatch]) {
         }
     }
 
-    let depths = surfaces
-        .into_keys()
-        .zip(points.iter().zip(&floors))
-        .map(|(material, (points, floors))| {
+    let depths = points
+        .iter()
+        .zip(&floors)
+        .zip(median_counts)
+        .map(|((points, floors), count)| {
             let mut depths = points
                 .iter()
                 .zip(floors)
+                .take(count)
                 .filter(|(_, floor)| floor.is_finite())
                 .map(|(point, floor)| point[2] - floor)
                 .collect::<Vec<_>>();
             depths.sort_by(f32::total_cmp);
-            let median = depths
+            depths
                 .get(depths.len() / 2)
                 .copied()
-                .unwrap_or(UNKNOWN_DEPTH);
-            (material, median)
+                .unwrap_or(UNKNOWN_DEPTH)
         })
-        .collect::<BTreeMap<_, _>>();
-    for batch in batches {
-        if let Some(water) = &mut batch.surface.water {
-            water.params.depth = depths[&batch.material];
+        .collect::<Vec<_>>();
+    for (batch, range) in batches.iter_mut().zip(ranges) {
+        if let Some((material, range)) = range {
+            let median = depths[material];
+            batch
+                .surface
+                .water
+                .as_mut()
+                .expect("known water batch")
+                .params
+                .depth = median;
+            batch.water_depth = points[material][range.clone()]
+                .iter()
+                .zip(&floors[material][range])
+                .map(|(point, &floor)| {
+                    if floor.is_finite() {
+                        point[2] - floor
+                    } else {
+                        median
+                    }
+                })
+                .collect();
         }
     }
 }

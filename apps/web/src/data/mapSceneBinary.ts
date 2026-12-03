@@ -631,6 +631,14 @@ function readBakedLocalLight(value: unknown): BakedLocalLight {
     return [quad(rows[0]), quad(rows[1]), quad(rows[2])] as const;
   });
   const shape = object(light['shapeSize']);
+  const distanceFade = light['distanceFade'] === undefined ? undefined : pair(light['distanceFade']);
+  if (distanceFade !== undefined) {
+    check(distanceFade[0] >= 0 && distanceFade[0] <= distanceFade[1] && distanceFade[1] > 0);
+  }
+  const priority = light['priority'] === undefined ? undefined : finite(light['priority']);
+  if (priority !== undefined) {
+    check(Number.isInteger(priority) && priority >= -0x80000000 && priority <= 0x7fffffff);
+  }
   return {
     kind: member(['Barn', 'Omni', 'Rect', 'Spot'] as const, light['kind']),
     position: triple(light['position']), direction: triple(light['direction']), right: triple(light['right']),
@@ -640,6 +648,8 @@ function readBakedLocalLight(value: unknown): BakedLocalLight {
     shapeSize: { ...finites(shape, 'width', 'height', 'inverseNear', 'softX', 'softY', 'skirt', 'skirtNear',
       'roundness', 'innerAngle', 'outerAngle', 'angleSegmentHalfLength'), shear: pair(shape['shear']) },
     bakedShadowIndex: optional(light['bakedShadowIndex'], (entry) => within(entry, 1, 3) as 1 | 2 | 3),
+    ...(distanceFade === undefined ? {} : { distanceFade }),
+    ...(priority === undefined ? {} : { priority }),
     renderDiffuse: flag(light['renderDiffuse']), renderSpecular: flag(light['renderSpecular']),
   };
 }

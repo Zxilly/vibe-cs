@@ -26,10 +26,11 @@ import type {
   PlayerPose, PlayerPoseTrack, PlayerSkeleton, PoseClass, SkinnedModel, WeaponActionClip,
 } from '../../data/playerAssetBinary';
 import type { ReplayFrameRecord, ReplayPlayerRecord } from '../../shared/desktop/dto';
+import type { ReplayRagdoll } from '../../shared/desktop/generated/ReplayRagdoll';
 import { frameIndexAtTick, type ReplaySlice } from '../map/replayModel';
 import {
-  createRagdollRig, sampleRagdoll, simulateRagdoll,
-  type RagdollHitZone, type RagdollPoint, type RagdollRig, type RagdollSurfaceQuery, type RagdollTrajectory,
+  createRagdollRig, ragdollImpact, RAGDOLL_SECONDS, sampleRagdoll, simulateRagdoll,
+  type RagdollHitZone, type RagdollPoint, type RagdollRig, type RagdollSurfaceQuery, type RagdollTrajectory, type SettledCorpse,
 } from './playerRagdoll';
 
 type Gait = 'walk' | 'run' | 'crouch';
@@ -143,11 +144,12 @@ export function createPoseRig(kit: NativePlayerKit): PoseRig {
     clips: classes.get(poseClass) ?? classes.values().next().value!, delta: delta === null ? null : kit.deltas.get(delta)!, poseClass,
   });
   for (const [item, { fire, reload, poseClass, delta, worldActions, viewmodelActions }] of kit.weapons) {
+    const world = bind(worldActions), view = bind(viewmodelActions);
+    if (item === 46) bindMolotovThrowTracks(world, view);
     weaponActions.set(item, {
       fire: fire === null ? null : nativeActions.get(fire)!,
       reload: reload === null ? null : { stand: nativeActions.get(reload.stand)!, crouch: nativeActions.get(reload.crouch)! },
-      world: bind(worldActions),
-      view: bind(viewmodelActions),
+      world, view,
     });
     held.set(item, stash(poseClass, delta));
   }
@@ -168,6 +170,21 @@ export function createPoseRig(kit: NativePlayerKit): PoseRig {
   const ragdoll = createRagdollRig(index, bindPose.wt);
   return { kit, bones: names.length, parents, index, upper, armedFlinch, detachedWeaponBones, wpn: index.get('wpn') ?? -1, classes,
     actions, nativeActions, weaponActions, held, empty: stash(EMPTY_HANDED, null), aimChain, ragdoll };
+}
+
+function bindMolotovThrowTracks(world: Map<string, NativeActionClip>, view: ReadonlyMap<string, NativeActionClip>): void {
+  for (const [branch, stance] of [['throw_overhand', 'throw_overhand'], ['throw_underhand', 'throw_underhand'],
+    ['crouch_throw_far', 'throw_overhand'], ['crouch_throw_near', 'throw_underhand']] as const) {
+    const primary = world.get(branch);
+    if (primary === undefined) continue;
+    // The bottle/lighter hierarchy shares no moving joints with the HE. Use
+    // the Molotov's own weapon-only tracks under the shared world body pose.
+    const tracks = view.get(stance)?.secondary.filter((track) => findSecondary(primary, track.skeletonId) === null);
+    if (!tracks?.length) continue;
+    const { name, skeletonId, frames, duration, fps, additive, events } = primary;
+    world.set(branch, { name, skeletonId, frames, duration, fps, additive, events,
+      get pose() { return primary.pose; }, secondary: [...primary.secondary, ...tracks] });
+  }
 }
 
 interface Held {
@@ -286,6 +303,7 @@ export interface DeathEpisode {
   readonly hitZone: RagdollHitZone;
   readonly impulse: RagdollPoint;
   readonly velocityZ: number;
+  readonly ragdoll: ReplayRagdoll | undefined;
 }
 interface ThrowCue { readonly tick: number; readonly item: number; readonly strength: number | null }
 interface KnifeCue { readonly tick: number; readonly item: number; readonly heavy: boolean; readonly hit: boolean; readonly back: boolean }
@@ -304,13 +322,18 @@ interface WeaponState {
   readonly silencer: boolean | null;
   readonly silencerStart: number | null;
   readonly boltStart: number | null;
+  readonly plantStart: number | null;
+  readonly fireStart: number | null;
+  readonly firePressed: boolean;
+  readonly secondaryFire: boolean;
+  readonly secondaryStart: number | null;
   readonly pinStart: number | null;
   readonly strength: number | null;
   readonly ammo: number | null;
 }
 
 export interface WeaponActionSample {
-  kind: 'fire' | 'reload' | 'native';
+  kind: 'fire' | 'reload' | 'native' | 'weapon';
   age: number;
   remaining?: number | undefined;
   clip?: NativeActionClip | undefined;
@@ -429,9 +452,13 @@ function deathEpisodes(
       origin = [x + (interpolation.position[0] - x) * t, y + (interpolation.position[1] - y) * t,
         z + (interpolation.position[2] - z) * t];
     }
+    const ragdoll = event?.ragdoll ?? undefined;
+    origin = ragdoll?.ragdoll_origin ?? ragdoll?.victim_position ?? origin;
     const hitZone = event?.headshot || event?.hitgroup === 1 ? 'head' : event?.hitgroup === 3 ? 'stomach' : 'chest';
     const attacker = event?.attacker_player_id == null ? undefined : allPlayers.get(event.attacker_player_id)?.[frame];
-    const dx = origin[0] - (attacker?.position[0] ?? origin[0]), dy = origin[1] - (attacker?.position[1] ?? origin[1]);
+    const from = ragdoll?.attacker_position ?? attacker?.position ?? origin;
+    const to = ragdoll?.impact_position ?? origin;
+    const dx = to[0] - from[0], dy = to[1] - from[1];
     const length = Math.hypot(dx, dy);
     const strength = hitZone === 'head' ? 115 : 82;
     const yaw = player.yaw * Math.PI / 180;
@@ -442,7 +469,7 @@ function deathEpisodes(
       ? (z - previous.position[2]) * tickRate / (frames[launchFrame]!.tick - frames[launchFrame - 1]!.tick) : 0;
     const floor = player.motion?.airborne !== true ? origin[2]
       : grounded >= 0 && tick - frames[grounded]!.tick <= tickRate ? players[grounded]!.position[2] : origin[2] - 40;
-    deaths.push({ tick, launchFrame, player, origin, groundZ: floor, hitZone, impulse, velocityZ });
+    deaths.push({ tick, launchFrame, player, origin, groundZ: floor, hitZone, impulse, velocityZ, ragdoll });
   };
   for (let frame = 0; frame < frames.length; frame++) {
     const tick = frames[frame]!.tick;
@@ -556,6 +583,10 @@ export function playerMotion(rig: PoseRig, frames: readonly ReplayFrameRecord[],
       const ammo = player?.motion?.active_weapon_ammo ?? null;
       const observedSilencer = player?.motion?.silencer_on ?? null;
       const bolt = player?.motion?.needs_bolt_action === true;
+      const planting = currentItem === 49 && player?.motion?.planting === true;
+      const knife = currentItem !== null && isKnife(currentItem);
+      const firePressed = (currentItem === 57 || currentItem === 64 || knife) && player?.input?.fire === true;
+      const secondaryFire = (currentItem === 64 || knife) && player?.input?.secondary_fire === true;
       const pin = player?.motion?.pin_pulled === true;
       const strength = player?.motion?.throw_strength ?? null;
       const reloading = currentItem !== null && player?.motion?.reloading === true;
@@ -565,7 +596,8 @@ export function playerMotion(rig: PoseRig, frames: readonly ReplayFrameRecord[],
       const silencer = observedSilencer ?? (sameWeapon ? weapon!.silencer : null);
       if (currentItem !== null && (!sameWeapon || entity !== weapon?.entity || ammo !== weapon?.ammo
         || reloading !== (weapon?.reloadStart != null) || pin !== (weapon?.pinStart != null)
-        || bolt !== (weapon?.boltStart != null) || silencer !== weapon?.silencer || strength !== weapon?.strength)
+        || bolt !== (weapon?.boltStart != null) || silencer !== weapon?.silencer || strength !== weapon?.strength
+        || planting !== (weapon?.plantStart != null) || firePressed !== weapon?.firePressed || secondaryFire !== weapon?.secondaryFire)
         || currentItem === null && weapon?.item != null) {
         const reloadStart = reloading ? sameWeapon ? weapon!.reloadStart ?? tick : tick : null;
         const reloadEdge = reloadStart !== null && reloadStart === tick;
@@ -577,6 +609,10 @@ export function playerMotion(rig: PoseRig, frames: readonly ReplayFrameRecord[],
           silencer, silencerStart: sameWeapon && silencer !== null
             ? weapon!.silencer !== null && weapon!.silencer !== silencer ? tick : weapon!.silencerStart : null,
           boltStart: bolt ? sameWeapon ? weapon!.boltStart ?? tick : tick : null,
+          plantStart: planting ? sameWeapon ? weapon!.plantStart ?? tick : tick : null,
+          fireStart: firePressed && (!sameWeapon || !weapon!.firePressed) ? tick : sameWeapon ? weapon!.fireStart : null,
+          firePressed, secondaryFire,
+          secondaryStart: secondaryFire && (!sameWeapon || !weapon!.secondaryFire) ? tick : sameWeapon ? weapon!.secondaryStart : null,
           pinStart: pin ? sameWeapon ? weapon!.pinStart ?? tick : tick : null,
           strength, ammo,
         };
@@ -720,25 +756,54 @@ export function weaponMotionAt(
     return nativeSample(out, crouch ?? clips.world.get(key), knife.tick, tick, tickRate);
   }
   const fireIndex = latestAtTick(track.weaponFires, tick);
-  const fire = track.weaponFires[fireIndex];
-  if (matchesShot(fire, state)) {
+  const latestFire = track.weaponFires[fireIndex];
+  const fire = matchesShot(latestFire, state) ? latestFire : undefined;
+  if (fire !== undefined && fire.tick >= (state.silencerStart ?? -Infinity)) {
     const age = (tick - fire.tick) / tickRate;
+    if (item === 2) {
+      const branch = eliteBranch(track, state, fireIndex, isLastRound(track, fire));
+      const elite = worldOrWeapon(out, clips, branch, fire.tick, tick, tickRate);
+      if (elite !== null) return elite;
+    }
     if (clips.fire !== null && age <= clips.fire.duration) return weaponSample(out, 'fire', age);
+  }
+  if (state.boltStart !== null) {
+    const dedicated = clips.world.get('bolt_action');
+    const cycle = dedicated ?? clips.fire;
+    if (cycle !== null && (fire === undefined || fire.tick + (clips.fire?.duration ?? 0) * tickRate < state.boltStart)) {
+      const bolt = nativeSample(out, cycle, state.boltStart - (dedicated === undefined ? boltOffset(cycle) * tickRate : 0), tick, tickRate);
+      if (bolt !== null) return bolt;
+    }
   }
   if (isGrenade(item) && state.pinStart !== null) {
     return nativeSample(out, stancedClip(clips.world, 'pullpin', 'pullpin_crouch', duck),
       state.pinStart, tick, tickRate, Infinity, true);
   }
-  if (state.reloadStart !== null && clips.reload !== null && !matchesShot(fire, state)) {
+  if (state.reloadStart !== null && clips.reload !== null && fire === undefined) {
     const age = (tick - state.reloadStart) / tickRate;
     if (age < Math.max(clips.reload.stand.duration, clips.reload.crouch.duration)) {
       return weaponSample(out, 'reload', age, (reloadEnd(track, state, index, fireIndex) - tick) / tickRate);
     }
   }
-  if (state.drawStart !== null && !matchesShot(fire, state)) {
-    return nativeSample(out, stancedClip(clips.world, 'draw', 'draw_crouch', duck), state.drawStart, tick, tickRate);
+  if (state.silencerStart !== null && (fire === undefined || fire.tick < state.silencerStart)) {
+    const toggle = worldOrWeapon(out, clips, state.silencer ? 'silencer_attach' : 'silencer_detach', state.silencerStart, tick, tickRate);
+    if (toggle !== null) return toggle;
   }
-  return null;
+  if (state.drawStart !== null && fire === undefined) {
+    const draw = nativeSample(out, stancedClip(clips.world, 'draw', 'draw_crouch', duck), state.drawStart, tick, tickRate);
+    if (draw !== null) return draw;
+  }
+  return state.ammo === 0 ? worldOrWeapon(out, clips, 'idle_slide_back', state.tick, tick, tickRate, true) : null;
+}
+
+function worldOrWeapon(out: WeaponActionSample, actions: WeaponActions, branch: string, start: number, tick: number,
+  tickRate: number, hold = false): WeaponActionSample | null {
+  const world = actions.world.get(branch);
+  if (world !== undefined) return nativeSample(out, world, start, tick, tickRate, Infinity, hold);
+  const view = actions.view.get(branch);
+  // Some actions share an identical weapon skeleton across both roles, but
+  // the kit only packs an in-eye arms clip. Evaluate just the weapon tracks.
+  return view?.secondary.length ? nativeSample(out, view, start, tick, tickRate, Infinity, hold, 'weapon') : null;
 }
 
 function matchesShot(fire: WeaponFire | undefined, state: WeaponState): fire is WeaponFire {
@@ -756,6 +821,77 @@ function reloadEnd(track: PlayerTrack, state: WeaponState, index: number, shotIn
   return matchesShot(fire, state) ? Math.min(fire.tick, end) : end;
 }
 
+function isLastRound(track: PlayerTrack, shot: WeaponFire): boolean {
+  const index = latestAtTick(track.weaponStates, shot.tick);
+  const post = track.weaponStates[index];
+  const pre = post?.tick === shot.tick ? track.weaponStates[index - 1] : undefined;
+  return pre?.ammo != null && pre.ammo !== post?.ammo && matchesShot(shot, pre)
+    ? post?.ammo === 0 : post?.ammo === 1 || post?.ammo === 0;
+}
+
+function eliteBranch(track: PlayerTrack, state: WeaponState, fireIndex: number, lastRound: boolean): string {
+  const first = latestAtTick(track.weaponFires, state.fireSince - Number.EPSILON * state.fireSince) + 1;
+  const side = (fireIndex - first) % 2 === 0 ? 'left' : 'right';
+  return `shoot_${side}${lastRound ? 'last' : ''}`;
+}
+
+const SHOTGUNS_WITH_STAGED_RELOAD = new Set([25, 29, 35]);
+
+function viewmodelReload(clips: WeaponActions['view'], track: PlayerTrack, state: WeaponState, index: number,
+  fireIndex: number, tick: number, tickRate: number): { clip: NativeActionClip | undefined; age: number } {
+  const startTick = state.reloadStart!;
+  const elapsed = (tick - startTick) / tickRate;
+  const generic = (state.silencer === true ? clips.get('reload_silent') : undefined)
+    ?? (state.reloadEmpty ? clips.get('reload_empty') : undefined) ?? clips.get('reload');
+  if (generic !== undefined && !SHOTGUNS_WITH_STAGED_RELOAD.has(state.item!)) return { clip: generic, age: elapsed };
+
+  const intro = clips.get('reload_start'), loop = clips.get('reload_loop'), outro = clips.get('reload_end');
+  const marker = (name: string) => generic?.events.find((event) => event.name === name)?.start;
+  const loopPhase = marker('WPN_RELOAD_LOOP') ?? marker('WPN_RELOAD_MAX_LOOP');
+  const outroPhase = marker('WPN_RELOAD_OUTRO');
+  const embedded = generic !== undefined && loopPhase !== undefined && outroPhase !== undefined && loopPhase < outroPhase;
+  if (loop === undefined && !embedded) return { clip: generic, age: elapsed };
+  const introDuration = intro?.duration ?? (embedded ? loopPhase * generic.duration : 0);
+  const loopStart = loop !== undefined || !embedded ? 0 : loopPhase * generic.duration;
+  const loopEnd = loop?.duration ?? (embedded
+    ? (generic.events.find((event) => event.name === 'WPN_RELOAD_STAGE_END' && event.start > loopPhase)?.start ?? outroPhase) * generic.duration
+    : 0);
+  const outroStart = outro !== undefined || !embedded ? 0 : outroPhase * generic.duration;
+  const outroDuration = outro?.duration ?? (embedded ? generic.duration - outroStart : 0);
+  if (elapsed < introDuration) return { clip: intro ?? generic, age: elapsed };
+
+  const finish = reloadEnd(track, state, index, fireIndex);
+  const nextShot = track.weaponFires[fireIndex + 1];
+  const interrupted = matchesShot(nextShot, state) && nextShot.tick === finish;
+  const duration = (finish - startTick) / tickRate;
+  let lastInsert = -Infinity;
+  let sampledInsert = -Infinity;
+  for (let i = latestAtTick(track.weaponStates, finish); i > 0; i--) {
+    const after = track.weaponStates[i]!, before = track.weaponStates[i - 1]!;
+    if (before.reloadStart !== startTick) break;
+    if (after.reloadStart === startTick && after.ammo != null && before.ammo != null && after.ammo > before.ammo) {
+      lastInsert = Math.max(lastInsert, after.tick);
+      if (after.tick <= tick) { sampledInsert = after.tick; break; }
+    }
+  }
+  const outroAt = Math.max(introDuration + (loopEnd - loopStart) / 2, duration - outroDuration,
+    (lastInsert - startTick + 1) / tickRate);
+  if (!interrupted && outroDuration > 0 && elapsed >= outroAt && duration > outroAt) {
+    return { clip: outro ?? generic, age: outroStart + outroDuration * (elapsed - outroAt) / (duration - outroAt) };
+  }
+
+  // An ammo increment is an observed shell insertion. Align its recorded edge
+  // with the authored add-ammo marker and loop the insertion while reloading.
+  let phase = elapsed - introDuration;
+  const insertion = (loop ?? generic)?.events.find((event) => event.name === 'WPN_RELOAD_ADD_AMMO');
+  if (insertion !== undefined && Number.isFinite(sampledInsert)) {
+    phase = (tick - sampledInsert) / tickRate + insertion.start * (loop ?? generic)!.duration - loopStart;
+  }
+  return { clip: loop ?? generic, age: loopStart + (loopEnd > loopStart ? Math.max(0, phase) % (loopEnd - loopStart) : 0) };
+}
+
+const boltOffset = (clip: NativeActionClip) => clip.duration * (clip.events.find(isShellEvent)?.start ?? 0.375);
+
 function throwSince(track: PlayerTrack, state: WeaponState, tick: number): ThrowCue | undefined {
   const thrown = track.throws[latestAtTick(track.throws, tick)];
   return thrown?.item === state.item && thrown.tick >= state.fireSince ? thrown : undefined;
@@ -763,7 +899,11 @@ function throwSince(track: PlayerTrack, state: WeaponState, tick: number): Throw
 
 function knifeSince(track: PlayerTrack, state: WeaponState, tick: number): KnifeCue | undefined {
   const knife = track.knifeCues[latestAtTick(track.knifeCues, tick)];
-  return knife?.item === state.item && knife.tick >= state.fireSince ? knife : undefined;
+  if (state.item === null || !isKnife(state.item)) return undefined;
+  const inputTick = Math.max(state.fireStart ?? -Infinity, state.secondaryStart ?? -Infinity);
+  if (knife?.item === state.item && knife.tick >= Math.max(state.fireSince, inputTick)) return knife;
+  return Number.isFinite(inputTick) && inputTick >= state.fireSince
+    ? { tick: inputTick, item: state.item, heavy: inputTick === state.secondaryStart, hit: false, back: false } : undefined;
 }
 
 function throwBranch(strength: number | null, duck: number): string {
@@ -777,10 +917,10 @@ function stancedClip(clips: ReadonlyMap<string, NativeActionClip>, standing: str
 }
 
 function nativeSample(out: WeaponActionSample, clip: NativeActionClip | undefined, start: number, tick: number, tickRate: number,
-  remaining = Infinity, hold = false): WeaponActionSample | null {
+  remaining = Infinity, hold = false, kind: 'native' | 'weapon' = 'native'): WeaponActionSample | null {
   const seconds = (tick - start) / tickRate;
   return clip === undefined || seconds > clip.duration && !hold ? null
-    : weaponSample(out, 'native', Math.min(seconds, clip.duration), remaining, clip, hold);
+    : weaponSample(out, kind, Math.min(seconds, clip.duration), remaining, clip, hold);
 }
 
 function weaponSample(out: WeaponActionSample, kind: WeaponActionSample['kind'], age: number, remaining?: number,
@@ -827,7 +967,10 @@ export function viewmodelMotionAt(rig: PoseRig, motion: PlayerMotion, player: Re
   const shotAge = shot === undefined ? Infinity : (tick - shot.tick) / tickRate;
   let clip: NativeActionClip | undefined;
   let age = 0;
-  if (thrown !== undefined) {
+  if (state.plantStart !== null) {
+    clip = clips.get('plant');
+    age = Math.min((tick - state.plantStart) / tickRate, clip?.duration ?? 0);
+  } else if (thrown !== undefined) {
     clip = clips.get(throwBranch(thrown.strength ?? state.strength, 0));
     age = (tick - thrown.tick) / tickRate;
   } else if (state.pinStart !== null) {
@@ -842,45 +985,37 @@ export function viewmodelMotionAt(rig: PoseRig, motion: PlayerMotion, player: Re
   } else if (knife !== undefined) {
     clip = knife.back && knife.heavy ? clips.get('heavy_backstab') : undefined;
     clip ??= clips.get(knife.heavy ? knife.hit ? 'heavy_hit' : 'heavy_miss' : knife.hit ? 'light_hit' : 'light_miss');
+    clip ??= (knife.heavy ? clips.get('shoot_alt') : undefined) ?? clips.get('shoot');
     age = (tick - knife.tick) / tickRate;
   } else if (shot !== undefined && shot.tick >= (state.silencerStart ?? -Infinity)) {
-    const shotStateIndex = latestAtTick(track.weaponStates, shot.tick);
-    const post = track.weaponStates[shotStateIndex];
-    const pre = post?.tick === shot.tick ? track.weaponStates[shotStateIndex - 1] : undefined;
-    const lastRound = pre?.ammo != null && pre.ammo !== post?.ammo && matchesShot(shot, pre)
-      ? post?.ammo === 0 : post?.ammo === 1 || post?.ammo === 0;
+    const lastRound = isLastRound(track, shot);
     if (item === 2) {
-      const first = latestAtTick(track.weaponFires, state.fireSince - Number.EPSILON * state.fireSince) + 1;
-      const left = (fireIndex - first) % 2 === 0;
-      clip = clips.get(left ? lastRound ? 'shoot_leftlast' : 'shoot_left' : lastRound ? 'shoot_rightlast' : 'shoot_right')
-        ?? clips.get(left ? 'shoot_left' : 'shoot_right');
+      const branch = eliteBranch(track, state, fireIndex, lastRound);
+      clip = clips.get(branch) ?? clips.get(branch.replace(/last$/, ''));
     }
+    const firingState = track.weaponStates[latestAtTick(track.weaponStates, shot.tick)];
+    if (firingState?.secondaryFire) clip ??= clips.get('shoot_alt');
+    if (item === 57) clip ??= clips.get('inject');
     clip ??= (lastRound ? clips.get('shoot_empty') : undefined) ?? clips.get('shoot');
     age = shotAge;
   } else if (state.reloadStart !== null) {
-    clip = (state.reloadEmpty ? clips.get('reload_empty') : undefined) ?? clips.get('reload');
-    age = (tick - state.reloadStart) / tickRate;
-    if (clip === undefined) {
-      const start = clips.get('reload_start');
-      const loop = clips.get('reload_loop');
-      const end = clips.get('reload_end');
-      const remaining = (reloadEnd(track, state, index, fireIndex) - tick) / tickRate;
-      const elapsed = age - (start?.duration ?? 0);
-      if (start !== undefined && elapsed <= 0) clip = start;
-      else if (end !== undefined && remaining < end.duration) { clip = end; age = end.duration - remaining; }
-      else if (loop !== undefined) { clip = loop; age = loop.duration === 0 ? 0 : Math.max(0, elapsed) % loop.duration; }
-    }
+    ({ clip, age } = viewmodelReload(clips, track, state, index, fireIndex, tick, tickRate));
   } else if (state.silencerStart !== null) {
     clip = clips.get(state.silencer ? 'silencer_attach' : 'silencer_detach');
     age = (tick - state.silencerStart) / tickRate;
+  }
+  if ((clip === undefined || age > clip.duration) && (item === 57 || item === 64 && state.firePressed)
+    && state.fireStart !== null && (shot === undefined || shot.tick < state.fireStart)
+    && state.reloadStart === null) {
+    clip = clips.get(item === 57 ? 'inject' : 'prepare_shoot');
+    age = (tick - state.fireStart) / tickRate;
   }
   if (state.boltStart !== null && (shot === undefined || shotAge > (clip?.duration ?? 0))) {
     // The native AWP fire clip contains the bolt cycle. Seed it at the
     // authored ejection window if the recording opens with a pending bolt.
     const bolt = clips.get('shoot');
-    const boltStart = bolt?.events.find(isShellEvent)?.start ?? 0.375;
     clip = bolt;
-    age = (tick - state.boltStart) / tickRate + (bolt?.duration ?? 0) * boltStart;
+    age = (tick - state.boltStart) / tickRate + (bolt === undefined ? 0 : boltOffset(bolt));
   }
   if ((clip === undefined || age > clip.duration) && state.drawStart !== null
     && (shot === undefined || shot.tick < state.drawStart) && state.reloadStart === null && state.silencerStart === null) {
@@ -920,6 +1055,7 @@ export interface PoseInput {
   readonly flinch?: FigureMotion['flinch'];
   readonly weaponAction?: WeaponActionSample | null;
   readonly corpse?: CorpsePose | undefined;
+  readonly ragdoll?: ReplayRagdoll | undefined;
   /** Optional recorded launch overrides in Source world space. Impulse and velocity are units per second. */
   readonly ragdollImpulse?: RagdollPoint | undefined;
   readonly ragdollOrigin?: RagdollPoint | undefined;
@@ -1020,9 +1156,10 @@ const nodeDirections: Readonly<Record<string, { primary: AimBone; lateral?: AimB
 
 /** Called once per indexed death, with the last live pose and any recorded ragdoll overrides. */
 export function prepareCorpsePose(rig: PoseRig, input: PoseInput, groundZ: number, hitZone: RagdollHitZone,
-  surface?: RagdollSurfaceQuery): CorpsePose {
-  const origin = input.ragdollOrigin ?? [0, 0, 0];
-  const yaw = input.deathYaw ?? input.yaw;
+  surface?: RagdollSurfaceQuery, settledCorpses?: readonly SettledCorpse[]): CorpsePose {
+  const evidence = input.ragdoll;
+  const origin = evidence?.ragdoll_origin ?? evidence?.victim_position ?? input.ragdollOrigin ?? [0, 0, 0];
+  const yaw = evidence?.death_yaw ?? input.deathYaw ?? input.yaw;
   const launch = new PoseBuffers(rig);
   posePlayer(launch, input);
   if (rig.ragdoll === null) return { origin, yaw, launch, skin: null };
@@ -1043,12 +1180,44 @@ export function prepareCorpsePose(rig: PoseRig, input: PoseInput, groundZ: numbe
     return { bone, point, primary: pair(primary), lateral: lateral === undefined ? undefined : pair(lateral),
       carrier: carrier === undefined ? undefined : indices.get(carrier)! };
   });
+  const force = evidence?.ragdoll_force;
+  const directionOnly = evidence?.force_is_direction === true;
+  const forceBone = resolveForceBone(rig.ragdoll, launch, world, evidence) ?? input.forceBone;
   const trajectory = simulateRagdoll(rig.ragdoll, {
-    positions: world, yaw, groundZ, hitZone, surface, forceBone: input.forceBone,
-    velocity: input.ragdollVelocity ?? [input.motion.vx, input.motion.vy, 0],
-    impulse: input.ragdollImpulse ?? [-60 * c, -60 * s, 0],
+    positions: world, yaw, groundZ, hitZone, surface, settledCorpses, forceBone,
+    velocity: evidence?.ragdoll_velocity ?? input.ragdollVelocity ?? [input.motion.vx, input.motion.vy, 0],
+    impulse: force == null ? input.ragdollImpulse ?? [-60 * c, -60 * s, 0]
+      : ragdollImpact(force, directionOnly, hitZone === 'head' ? 115 : 82),
+    nativeImpact: force != null && !directionOnly,
   });
   return { origin, yaw, launch, skin: { launchPoints, drives, driven, trajectory } };
+}
+
+function resolveForceBone(rig: RagdollRig, launch: SkeletonPose, world: Float64Array, evidence: ReplayRagdoll | undefined): number | undefined {
+  const bone = evidence?.force_bone;
+  if (bone != null && rig.nodes.some((node) => node.bone === bone)) return bone;
+  const impact = evidence?.impact_position;
+  const from = bone != null && bone < launch.bones ? bone * 3 : undefined;
+  if (from === undefined && impact == null) return undefined;
+  const [x, y, z] = from === undefined ? impact! : readVec(launch.wt, from);
+  const points = from === undefined ? world : launch.wt;
+  let closest = Infinity;
+  let struck: number | undefined;
+  for (const [i, node] of rig.nodes.entries()) {
+    const at = from === undefined ? i * 3 : node.bone * 3;
+    const distance = Math.hypot(points[at]! - x, points[at + 1]! - y, points[at + 2]! - z);
+    if (distance < closest) { closest = distance; struck = node.bone; }
+  }
+  return struck;
+}
+
+export function settledCorpse(pose: CorpsePose, launchDelay: number): SettledCorpse | null {
+  if (pose.skin === null) return null;
+  const points = new Float64Array(pose.skin.launchPoints.length);
+  sampleRagdoll(pose.skin.trajectory, RAGDOLL_SECONDS, points);
+  // Nearly simultaneous deaths still need time to resolve overlap before
+  // reaching the last baked frame, even if one reaches the settle cap.
+  return { points, activeAfter: Math.min(pose.skin.trajectory.settledAt - launchDelay, RAGDOLL_SECONDS - 0.25) };
 }
 
 const difference = (p: ArrayLike<number>, [from, to]: Drives): Vec =>
@@ -1360,6 +1529,7 @@ function applyWeaponAction(buffers: PoseBuffers, item: number, action: WeaponAct
     weaponTracks.first = clip;
     weaponTracks.phase = clipPhase(clip, action.age);
     weaponTracks.weight = action.kind === 'fire' ? 1 : clipMix(clip, action.age, action.remaining!, action.hold);
+    if (action.kind === 'weapon') return;
   }
   const { first, second, phase, secondPhase, weight, secondWeight } = weaponTracks;
   if (weight + secondWeight === 0) return;

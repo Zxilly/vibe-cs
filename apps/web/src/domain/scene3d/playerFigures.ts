@@ -24,10 +24,10 @@ import {
 import {
   bonePosition, ClipSkeletonPose, createPoseRig, figureMotionAt, FigureMotionScratch, motionAt, playerMotion, PoseBuffers, posedBoneMatrix, posePlayer,
   poseTarget, prepareCorpsePose, skinMatrices, weaponMatrix, weaponMotionAt,
-  type CorpsePose, type DeathEpisode, type PlayerMotion, type PlayerReplayEvents, type PoseRig,
+  settledCorpse, type CorpsePose, type DeathEpisode, type PlayerMotion, type PlayerReplayEvents, type PoseRig,
   type PoseInput, type SkeletonPose, type WeaponActionSample, type WeaponTracks,
 } from './playerPose';
-import type { RagdollSurfaceQuery } from './playerRagdoll';
+import { deathGripReleaseTick, type RagdollSurfaceQuery, type SettledCorpse } from './playerRagdoll';
 import { sourcePoint } from './sceneMath';
 import { skinBounds, updateSkinSphere, type SkinBounds } from './skinBounds';
 import { attachWeaponDisplay, disposeWeaponDisplay, updateWeaponDisplay, type WeaponDisplay } from './weaponDisplay';
@@ -36,7 +36,6 @@ import { attachWeaponDisplay, disposeWeaponDisplay, updateWeaponDisplay, type We
 const DEFAULT_SUN_DIRECTION = [-0.45, 0.35, 0.82] as const;
 const DEFAULT_SUN_COLOR = [0.8, 0.78, 0.74] as const;
 /** Let the last live grip follow the hands through the initial recoil. */
-const GRIP_RELEASE_SECONDS = 0.04;
 const C4_ITEM = 49;
 
 /** Everything a settled `usePlayerAssets` loaded; a null model failed to load. */
@@ -87,8 +86,8 @@ export class SkinnedPlayerFigure {
     this.bounds = resources.bounds ??= skinBounds(model);
   }
 
-  updateSkin(pose: SkeletonPose | null, sides?: readonly number[], transforms?: readonly Matrix4[]): void {
-    skinMatrices(pose, this.target, this.skin);
+  updateSkin(pose: SkeletonPose | null, sides?: readonly number[], transforms?: readonly Matrix4[], target = this.target): void {
+    skinMatrices(pose, target, this.skin);
     const { bones } = this.mesh.skeleton;
     for (let index = 0; index < bones.length; index += 1) {
       const matrix = bones[index]!.matrixWorld.fromArray(this.skin, index * 16);
@@ -160,6 +159,7 @@ export class HeldWeaponFigure {
   private readonly skinned: SkinnedPlayerFigure | null;
   private readonly target;
   private readonly pose: ClipSkeletonPose | null;
+  private readonly sharedGrenade: { readonly pose: ClipSkeletonPose; readonly target: ReturnType<typeof poseTarget> } | null;
   private bindApplied = false;
   private readonly attachmentList: readonly WeaponAttachment[];
   readonly attachments: WeaponAttachments;
@@ -167,9 +167,11 @@ export class HeldWeaponFigure {
   constructor(readonly model: SkinnedModel, resources: ModelResources, kit: NativePlayerKit, lighting: PlayerLightingUniforms,
     viewmodel?: ViewmodelLightingUniforms) {
     const rig = animatedWeaponRig(kit, model);
+    const shared = sharedGrenadeRig(kit, model);
     this.dual = viewmodel === undefined ? dualGrip(model) : null;
     this.pose = rig === null ? null : new ClipSkeletonPose(rig);
-    this.skinned = rig !== null || this.dual !== null ? new SkinnedPlayerFigure(model, resources, rig) : null;
+    this.sharedGrenade = shared === null ? null : { pose: new ClipSkeletonPose(shared), target: poseTarget(shared, model) };
+    this.skinned = rig !== null || shared !== null || this.dual !== null ? new SkinnedPlayerFigure(model, resources, rig) : null;
     this.mesh = this.skinned?.mesh ?? new Mesh(resources.geometry, resources.materials);
     this.target = this.skinned?.target ?? poseTarget(null, model);
     if (this.skinned === null) skinMatrices(null, this.target, new Float32Array(model.skeleton.bones.length * 16));
@@ -187,14 +189,20 @@ export class HeldWeaponFigure {
   }
 
   evaluate(tracks: WeaponTracks, idle: NativeActionClip | null = null, idleAge = 0, transforms?: readonly Matrix4[]): void {
-    const active = this.pose?.sampleWeapon(tracks, idle, idleAge) === true;
-    if (active || !this.bindApplied || this.dual !== null) this.skinned?.updateSkin(active ? this.pose : null, this.dual?.sides, transforms);
-    this.bindApplied = !active;
+    const shared = this.sharedGrenade;
+    let pose = this.pose?.sampleWeapon(tracks, idle, idleAge) === true ? this.pose : null;
+    let target = this.target;
+    if (pose === null && shared?.pose.sampleWeapon(tracks, idle, idleAge) === true) {
+      pose = shared.pose;
+      target = shared.target;
+    }
+    if (pose !== null || !this.bindApplied || this.dual !== null) this.skinned?.updateSkin(pose, this.dual?.sides, transforms, target);
+    this.bindApplied = pose === null;
     if (this.attachmentList.length === 0) return;
     this.mesh.updateWorldMatrix(true, false);
     for (const attachment of this.attachmentList) {
-      posedBoneMatrix(this.target, attachment.bone, this.target.matrix);
-      attachment.posed.fromArray(this.target.matrix).multiply(attachment.local);
+      posedBoneMatrix(target, attachment.bone, target.matrix);
+      attachment.posed.fromArray(target.matrix).multiply(attachment.local);
       if (transforms !== undefined && this.dual !== null) {
         attachment.posed.premultiply(transforms[this.dual.sides[attachment.bone]! + 1]!);
       }
@@ -227,8 +235,21 @@ function animatedWeaponRig(kit: NativePlayerKit, model: SkinnedModel): PlayerKit
     roles = [world, view];
     animatedRigs.set(kit, roles);
   }
-  const rigs = roles[model.role === 'thirdperson' ? 0 : 1];
-  return kit.skeletons.find((skeleton) => skeleton.path === model.rig && rigs.has(skeleton.id)) ?? null;
+  const world = model.role === 'thirdperson';
+  const rigs = roles[world ? 0 : 1];
+  return kit.skeletons.find((skeleton) => skeleton.path === model.rig
+    && (rigs.has(skeleton.id) || world && model.rig === MOLOTOV_RIG && roles[1].has(skeleton.id))) ?? null;
+}
+
+const MOLOTOV_RIG = 'animation/skeletons/weapons/molotov.vnmskel';
+const SHARED_GRENADE_RIGS = new Set(['flashbang', 'smokegrenade', 'molotov', 'decoy', 'incendiary']
+  .map((name) => `animation/skeletons/weapons/${name}.vnmskel`));
+
+function sharedGrenadeRig(kit: NativePlayerKit, model: SkinnedModel): PlayerKitSkeleton | null {
+  if (model.role !== 'thirdperson' || model.rig === null || !SHARED_GRENADE_RIGS.has(model.rig)) return null;
+  // Shared world throws are authored against the HE rig. Retarget common
+  // bones by name, leaving model-only bones on their bind hierarchy.
+  return kit.skeletons.find((rig) => rig.path === 'animation/skeletons/weapons/hegrenade.vnmskel') ?? null;
 }
 
 interface Mount {
@@ -320,7 +341,7 @@ export class PlayerFigures {
   private rig: PoseRig | null = null;
   private buffers: PoseBuffers | null = null;
   private motion: { readonly frames: readonly ReplayFrameRecord[]; readonly tickRate: number;
-    readonly events: PlayerReplayEvents | undefined; readonly table: PlayerMotion } | null = null;
+    readonly events: PlayerReplayEvents | undefined; readonly table: PlayerMotion; readonly deaths: readonly DeathEpisode[] } | null = null;
   private readonly resources: PlayerModelResources;
   private readonly figures = new Set<PlayerFigure>();
   private readonly actors = new Map<string, PlayerFigure>();
@@ -430,7 +451,9 @@ export class PlayerFigures {
       return;
     }
     if (this.motion?.frames !== frames || this.motion.tickRate !== tickRate || this.motion.events !== events) {
-      this.motion = { frames, tickRate, events, table: playerMotion(this.rig, frames, tickRate, events) };
+      const table = playerMotion(this.rig, frames, tickRate, events);
+      const deaths = [...table.values()].flatMap((track) => track.deaths).sort((a, b) => a.tick - b.tick || a.player.id.localeCompare(b.player.id));
+      this.motion = { frames, tickRate, events, table, deaths };
       this.corpses.clear();
     }
     const motion = figureMotionAt(this.motion.table, frames, player.id, tick, tickRate, player.yaw, this.figureMotion);
@@ -445,7 +468,7 @@ export class PlayerFigures {
       return;
     }
     figure.root.visible = true;
-    const corpse = death === undefined ? undefined : this.corpsePose(death, frames, tickRate, this.motion.table, motion.bodyYaw);
+    const corpse = death === undefined ? undefined : this.corpsePose(death, this.motion);
     figure.root.position.set(0, 0, 0);
     if (corpse !== undefined) {
       const [x, y, z] = player.position;
@@ -468,7 +491,7 @@ export class PlayerFigures {
     const dressed = figure.wear(agent, agentResources, this.rig);
     dressed.updateSkin(this.buffers);
 
-    const holder = alive ? player : death !== undefined && motion.action!.age < GRIP_RELEASE_SECONDS ? death.player : null;
+    const holder = alive ? player : death !== undefined && tick < deathGripReleaseTick(death.tick, tickRate) ? death.player : null;
     const key = holder === null ? null : playerWeaponKey(holder);
     const weapon = key === null ? null : this.models?.weapons.get(key) ?? null;
     const held = figure.hold(weapon, weapon === null ? null : this.resources.upload(weapon), this.rig.kit);
@@ -479,11 +502,11 @@ export class PlayerFigures {
     this.updateMounts(figure, player, alive);
   }
 
-  private corpsePose(death: DeathEpisode, frames: readonly ReplayFrameRecord[], tickRate: number,
-    table: PlayerMotion, yaw: number): CorpsePose {
+  private corpsePose(death: DeathEpisode, replay: NonNullable<PlayerFigures['motion']>): CorpsePose {
     const cached = this.corpses.get(death);
     if (cached !== undefined) return cached;
-    const { player, launchFrame, origin, impulse, velocityZ } = death;
+    const { frames, tickRate, table } = replay;
+    const { player, launchFrame, origin, impulse, velocityZ, ragdoll } = death;
     const rig = this.rig!;
     const launchTick = Math.min(frames[launchFrame]!.tick, death.tick - 0.0001);
     const live = figureMotionAt(table, frames, player.id, launchTick, tickRate, player.yaw);
@@ -493,12 +516,22 @@ export class PlayerFigures {
     // velocity measured on the final live interval.
     motion.vx = track.vx[launchFrame]!;
     motion.vy = track.vy[launchFrame]!;
+    const obstacles: SettledCorpse[] = [];
+    for (const previous of replay.deaths) {
+      if (previous === death) break;
+      if (previous.player.id === player.id || table.get(previous.player.id)!.episodeStart[launchFrame]! > previous.tick) continue;
+      const [x, y, z] = previous.origin;
+      if (Math.hypot(x - origin[0], y - origin[1]) > 256 || Math.abs(z - origin[2]) > 96) continue;
+      // Only earlier bakes can supply obstacles, so a direct seek and drawing the round in order agree.
+      const obstacle = settledCorpse(this.corpsePose(previous, replay), (death.tick - previous.tick) / tickRate);
+      if (obstacle !== null) obstacles.push(obstacle);
+    }
     const corpse = prepareCorpsePose(rig, {
-      item: player.weapon_item, duck: player.duck, yaw, aimPitch: player.pitch, aimYaw: player.yaw,
+      item: player.weapon_item, duck: player.duck, yaw: track.bodyYaw[launchFrame]!, aimPitch: player.pitch, aimYaw: player.yaw,
       action: live.action?.kind === 'death' ? null : live.action, flinch: live.flinch, motion,
       weaponAction: weaponMotionAt(rig, table, player.id, launchTick, tickRate, player.weapon_item, player.duck),
-      ragdollOrigin: origin, ragdollImpulse: impulse, ragdollVelocity: [motion.vx, motion.vy, velocityZ],
-    }, death.groundZ, death.hitZone, this.surfaceQuery);
+      ragdoll, ragdollOrigin: origin, ragdollImpulse: impulse, ragdollVelocity: [motion.vx, motion.vy, velocityZ],
+    }, death.groundZ, death.hitZone, this.surfaceQuery, obstacles);
     this.corpses.set(death, corpse);
     return corpse;
   }

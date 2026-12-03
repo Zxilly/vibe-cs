@@ -5,6 +5,7 @@ import {
 
 import type { NativeUtilitySpriteBundle } from '../../data/utilitySprites';
 import type { ReplayBombRecord, ReplayDeathEvent, ReplayFrameRecord, ReplayPlayerRecord, ReplayProjectileRecord } from '../../shared/desktop/dto';
+import { deathGripReleaseTick } from './playerRagdoll';
 import { bombPhase, frameIndexAtTick } from '../map/replayModel';
 import { createTexture } from './mapSceneTextures';
 import { inventoryItemPaint, playerWeaponKey } from './playerLooks';
@@ -404,6 +405,7 @@ export interface DroppedWeaponPlacement {
 
 interface PendingDrop {
   readonly tick: number;
+  readonly releaseTick: number;
   readonly holder: string;
   readonly entity: number | null;
   readonly placement: DroppedWeaponPlacement;
@@ -430,9 +432,12 @@ export class DroppedWeaponTracker {
     const active: PendingDrop[] = [];
     let frameIndex = frameIndexAtTick(frames, roundStartTick - 1) + 1;
     let deathIndex = frameIndexAtTick(deaths, roundStartTick - 1) + 1;
-    while (frameIndex < frames.length || deathIndex < deaths.length) {
+    let releaseIndex = deathIndex;
+    let visible = NO_DROPS;
+    while (frameIndex < frames.length || deathIndex < deaths.length || releaseIndex < deaths.length) {
       const frame = frames[frameIndex];
-      const tick = Math.min(frame?.tick ?? Infinity, deaths[deathIndex]?.tick ?? Infinity);
+      const releaseTick = deathGripReleaseTick(deaths[releaseIndex]?.tick ?? Infinity, tickRate);
+      const tick = Math.min(frame?.tick ?? Infinity, deaths[deathIndex]?.tick ?? Infinity, releaseTick);
       if (tick > roundEndTick) break;
       let changed = false;
       if (frame?.tick === tick) {
@@ -453,10 +458,18 @@ export class DroppedWeaponTracker {
         const victim = lastAlive.get(death.victim_player_id);
         if (victim === undefined) continue;
         lastAlive.delete(death.victim_player_id);
-        const drop = tick - victim.tick <= tickRate ? placeDrop(victim.player, tick, surface) : null;
-        if (drop !== null) { active.push(drop); changed = true; }
+        const drop = tick - victim.tick <= tickRate ? placeDrop(victim.player, tick, tickRate, surface) : null;
+        if (drop !== null) active.push(drop);
       }
-      if (changed) this.changes.push({ tick, placements: active.map((drop) => drop.placement) });
+      if (tick === releaseTick) {
+        do { releaseIndex += 1; } while (deathGripReleaseTick(deaths[releaseIndex]?.tick ?? Infinity, tickRate) === tick);
+      }
+      if (changed || tick === releaseTick) {
+        const placements = active.filter((drop) => drop.releaseTick <= tick).map((drop) => drop.placement);
+        if (placements.length === visible.length && placements.every((drop, i) => drop === visible[i])) continue;
+        visible = placements;
+        this.changes.push({ tick, placements });
+      }
     }
   }
 
@@ -466,14 +479,14 @@ export class DroppedWeaponTracker {
   }
 }
 
-function placeDrop(player: ReplayPlayerRecord, tick: number, surface: Pick<WorldSurfaceQuery, 'ground'> | undefined): PendingDrop | null {
+function placeDrop(player: ReplayPlayerRecord, tick: number, tickRate: number, surface: Pick<WorldSurfaceQuery, 'ground'> | undefined): PendingDrop | null {
   const item = player.weapon_item;
   if (item === null || !DROP_ITEMS.has(item)) return null;
   const floor = surface?.ground(player.position, 96);
   if (floor === null || (floor === undefined && player.motion?.airborne === true)) return null;
   const [x, y, z] = floor?.position ?? player.position;
   const id = `drop:${tick}:${player.id}:${item}`;
-  return { tick, holder: player.id, entity: player.motion?.active_weapon_entity ?? null,
+  return { tick, releaseTick: deathGripReleaseTick(tick, tickRate), holder: player.id, entity: player.motion?.active_weapon_entity ?? null,
     placement: { id, item, paint: player.weapon_paint, weaponKey: playerWeaponKey(player)!,
       position: [x, y, z + DROP_FLOOR_OFFSET], yaw: seedOf(id) * 360 } };
 }

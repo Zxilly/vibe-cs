@@ -220,20 +220,24 @@ function motion(entity: number, pawn: number): ReplayMotion {
 }
 
 describe('DroppedWeaponTracker', () => {
-  it('drops the victim’s equipped gun at the death tick, resolves a matching pickup and restores it on rewind', () => {
-    const victim = player('victim', 7, { weapon_paint: PAINT, motion: motion(1234, 1) });
+  it('releases the victim’s M4A4 at 40 ms, resolves a matching pickup and restores it on rewind', () => {
+    const victim = player('victim', 16, { weapon_paint: PAINT, motion: motion(1234, 1) });
     const picker = player('shooter', 9, { motion: motion(9876, 2) });
     const ground = vi.fn(() => ({ position: [10, 20, 8] as const, normal: [0, 0, 1] as const }));
     const frames = [frame(110, [victim, picker]),
       frame(116, [player('victim', null, { alive: false, position: [120, 0, 48] }), picker]),
-      frame(124, [player('shooter', 7, { weapon_paint: PAINT, motion: motion(1235, 2) })]),
-      frame(132, [player('shooter', 7, { weapon_paint: PAINT, motion: motion(1234, 2) })])];
+      frame(124, [player('shooter', 16, { weapon_paint: PAINT, motion: motion(1235, 2) })]),
+      frame(132, [player('shooter', 16, { weapon_paint: PAINT, motion: motion(1234, 2) })])];
     const deaths = [death('victim', 116), death('victim', 116)];
     const tracker = new DroppedWeaponTracker(frames, deaths, 100, 180, TICK_RATE, { ground });
     expect(tracker.atTick(115.99)).toEqual([]);
-    const dropped = tracker.atTick(116);
+    expect(tracker.atTick(116)).toEqual([]);
+    expect(tracker.atTick(116.8)).toEqual([]);
+    expect(tracker.atTick(116 + 0.039999 * TICK_RATE)).toEqual([]);
+    const release = 116 + 0.04 * TICK_RATE;
+    const dropped = tracker.atTick(release);
     expect(dropped).toHaveLength(1);
-    expect(dropped[0]).toMatchObject({ id: 'drop:116:victim:7', item: 7, paint: PAINT, position: [10, 20, 9.25] });
+    expect(dropped[0]).toMatchObject({ id: 'drop:116:victim:16', item: 16, paint: PAINT, position: [10, 20, 9.25] });
     expect(dropped[0]!.yaw).toBeGreaterThanOrEqual(0);
     expect(dropped[0]!.yaw).toBeLessThan(360);
     expect(ground).toHaveBeenCalledOnce();
@@ -244,7 +248,16 @@ describe('DroppedWeaponTracker', () => {
     expect(tracker.atTick(127, 120)).toEqual([]);
     expect(tracker.atTick(181)).toEqual([]);
     const rebuilt = new DroppedWeaponTracker(frames, deaths, 100, 180, TICK_RATE, { ground });
-    expect(rebuilt.atTick(116)).toEqual(dropped);
+    expect(tracker.atTick(116.8)).toEqual([]);
+    expect(rebuilt.atTick(release)).toEqual(dropped);
+  });
+
+  it('does not show a drop picked up before the death grip releases', () => {
+    const frames = [frame(115, [player('victim', 16, { motion: motion(1234, 1) }), player('other', 7, { motion: motion(12, 2) })]),
+      frame(117, [player('other', 16, { motion: motion(1234, 2) })])];
+    const tracker = new DroppedWeaponTracker(frames, [death('victim', 116)], 100, 180, TICK_RATE);
+    expect(tracker.atTick(117)).toEqual([]);
+    expect(tracker.atTick(119)).toEqual([]);
   });
 
   it('uses near new inventory ownership as fallback while ignoring stowed equips, distant gains, grenades and stale or airborne deaths', () => {

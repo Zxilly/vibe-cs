@@ -81,6 +81,15 @@ describe('articulated ragdoll', () => {
     expect(sample(ankle, 1.5)[11]!).toBeLessThan(12);
   });
 
+  it('does not treat an overhead floor as contact for a raised limb', () => {
+    const surface: RagdollSurfaceQuery = { sampleGround: (_x, _y, z) => z >= 30 ? 30 : 0 };
+    const path = simulateRagdoll(rig, { ...launch, surface });
+    expect(sample(path, 0)[11]).toBeCloseTo(70.95, 4);
+    const rest = sample(path, 1.5);
+    expect(Math.max(...rest.filter((_, i) => i % 3 === 2))).toBeLessThan(10);
+    expectRestLengths(rest);
+  });
+
   it('replays the same Float32 trajectory and interpolated poses in any seek order', () => {
     const first = simulateRagdoll(rig, launch), second = simulateRagdoll(rig, launch);
     expect(new Uint8Array(first.keyframes.buffer)).toEqual(new Uint8Array(second.keyframes.buffer));
@@ -93,6 +102,20 @@ describe('articulated ragdoll', () => {
       expect(scratch).toEqual(forward[ticks.indexOf(time)]);
     }
     expect(forward.at(-1)).toEqual(forward.at(-2));
+  });
+
+  it('separates a falling body from an overlapping settled pelvis and torso', () => {
+    const stationary = { ...launch, velocity: [0, 0, 0] as const };
+    const earlier = sample(simulateRagdoll(rig, stationary), 1.5);
+    const later = simulateRagdoll(rig, { ...stationary, settledCorpses: [{ points: earlier, activeAfter: 0.5 }] });
+    expect(sample(later, 0.3)).toEqual(sample(simulateRagdoll(rig, stationary), 0.3));
+    const rest = sample(later, 1.5);
+    for (const a of [0, 3]) for (const b of [0, 3]) {
+      expect(Math.hypot(rest[a]! - earlier[b]!, rest[a + 1]! - earlier[b + 1]!)).toBeGreaterThan(35);
+    }
+    for (const [j, joint] of rig.nodes.entries()) expect(rest[j * 3 + 2]!).toBeGreaterThanOrEqual(joint.radius);
+    expectRestLengths(rest);
+    expect(sample(later, 10)).toEqual(rest);
   });
 
   it('bakes a 90-step flat-floor fall within 2 ms per death at the warm median', () => {

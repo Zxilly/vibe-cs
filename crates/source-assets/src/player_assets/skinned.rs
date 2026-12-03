@@ -3,6 +3,8 @@
 //! the colour textures of the materials.
 use std::collections::HashMap;
 
+use serde::Serialize;
+
 use super::{
     Source,
     format::{
@@ -46,6 +48,26 @@ pub(super) struct Assembled {
     pub(super) materials: Vec<Material>,
     pub(super) textures: Vec<(Encoding, Vec<VtexMip>)>,
     pub(super) attach: Option<[f32; 16]>,
+    pub(super) sticker_finish_masks: Vec<StickerFinishMask>,
+}
+
+/// Optional VSKM v5 texture slots for sticker-bearing weapon materials.
+#[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(serde::Deserialize))]
+#[serde(rename_all = "camelCase")]
+pub(super) struct StickerFinishMask {
+    pub(super) material: usize,
+    pub(super) texture: usize,
+}
+
+#[derive(Serialize)]
+#[cfg_attr(test, derive(serde::Deserialize))]
+#[serde(rename_all = "camelCase")]
+pub(super) struct ModelManifest {
+    #[serde(flatten)]
+    model: SkinnedModel,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) sticker_finish_masks: Vec<StickerFinishMask>,
 }
 
 /// Column major 4x4 of three rows.
@@ -164,7 +186,14 @@ pub(super) fn encode(model: Assembled) -> Result<Vec<u8>> {
         textures,
         attach: model.attach,
     };
-    MODEL.seal(&manifest, section.bytes, MODEL.limit)
+    MODEL.seal(
+        &ModelManifest {
+            model: manifest,
+            sticker_finish_masks: model.sticker_finish_masks,
+        },
+        section.bytes,
+        MODEL.limit,
+    )
 }
 
 /// The levels of a bake as an RGBA texture.
@@ -323,7 +352,8 @@ pub(super) fn assemble_parts(
                 let material = if let Some(&index) = materials.get(&material_key) {
                     index
                 } else {
-                    let resolved = material_of(
+                    let index = assembled.materials.len();
+                    let (resolved, finish_mask) = material_of(
                         source,
                         &draw.material,
                         edge,
@@ -332,8 +362,13 @@ pub(super) fn assemble_parts(
                         &mut textures,
                         &mut assembled.textures,
                     )?;
-                    let index = assembled.materials.len();
                     assembled.materials.push(resolved);
+                    if let Some(texture) = finish_mask {
+                        assembled.sticker_finish_masks.push(StickerFinishMask {
+                            material: index,
+                            texture,
+                        });
+                    }
                     materials.insert(material_key, index);
                     index
                 };
@@ -399,7 +434,7 @@ fn material_of(
     decals: &[Sticker],
     indices: &mut HashMap<(String, TextureRole, u32), usize>,
     textures: &mut Vec<(Encoding, Vec<VtexMip>)>,
-) -> Result<Material> {
+) -> Result<(Material, Option<usize>)> {
     let data = crate::decode_kv3(
         Resource::parse(&source.read(name)?)?
             .required(*b"DATA")?
@@ -475,18 +510,26 @@ fn material_of(
             [decals.colour, decals.normal, decals.surface]
                 .map(|bake| (Encoding::Rgba8, baked_levels(bake))),
         );
-        return Ok(Material {
-            texture: Some(index),
-            surface: super::format::SurfaceMaps {
-                normal: Some(index + 1),
-                roughness_metalness: Some(index + 2),
-                occlusion: Some(index + 2),
-                metalness_range: [0.0, 1.0],
-                metalness_transition_bias,
-                ..Default::default()
-            },
-            ..material
+        let finish_mask = decals.finish_mask.map(|mask| {
+            let index = textures.len();
+            textures.push((Encoding::Rgba8, baked_levels(mask)));
+            index
         });
+        return Ok((
+            Material {
+                texture: Some(index),
+                surface: super::format::SurfaceMaps {
+                    normal: Some(index + 1),
+                    roughness_metalness: Some(index + 2),
+                    occlusion: Some(index + 2),
+                    metalness_range: [0.0, 1.0],
+                    metalness_transition_bias,
+                    ..Default::default()
+                },
+                ..material
+            },
+            finish_mask,
+        ));
     }
     let (baked_colour, painted_surface) = if let Some(mut bake) = bake {
         let surface = bake.surface.take();
@@ -625,12 +668,15 @@ fn material_of(
             });
         }
     }
-    Ok(Material {
-        texture: colour_index,
-        surface: maps,
-        metal,
-        ..material
-    })
+    Ok((
+        Material {
+            texture: colour_index,
+            surface: maps,
+            metal,
+            ..material
+        },
+        None,
+    ))
 }
 
 /// The inverse of a bone's bind world, column major.

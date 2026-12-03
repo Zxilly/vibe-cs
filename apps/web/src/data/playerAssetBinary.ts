@@ -166,6 +166,8 @@ export interface SkinnedMaterial {
   readonly metalnessTransitionBias: number;
   readonly occlusion: number | null;
   readonly occlusionChannel: 'r' | 'b';
+  /** Linear RGB coverage for holo, glitter and foil or gold. */
+  readonly stickerFinishMaskIndex?: number;
   readonly anisotropicGloss?: number;
   readonly skinScattering?: {
     readonly mask: number;
@@ -529,7 +531,19 @@ function decodeModel(buffer: ArrayBuffer, kind: 'agent' | 'weapon', expectedRole
     check((encoding !== 'r8' || channels === 1) && (encoding !== 'bc5' || channels <= 2));
     return index;
   };
-  const materials = list(manifest['materials']).map((value): SkinnedMaterial => {
+  const rawMaterials = list(manifest['materials']);
+  const finishMasks = new Map<number, number>();
+  if (manifest['stickerFinishMasks'] !== undefined) {
+    check(kind === 'weapon');
+    for (const value of list(manifest['stickerFinishMasks'])) {
+      const slot = object(value);
+      const material = within(slot['material'], 0, rawMaterials.length - 1);
+      const texture = textureIndex(slot['texture'], 3);
+      check(!finishMasks.has(material) && textures[texture]!.encoding === 'rgba8');
+      finishMasks.set(material, texture);
+    }
+  }
+  const materials = rawMaterials.map((value, index): SkinnedMaterial => {
     const source = object(value);
     const normalRoughnessInBlue = flag(source['normalRoughnessInBlue']);
     const texture = optional(source['texture'], (index) => textureIndex(index, 3));
@@ -544,6 +558,8 @@ function decodeModel(buffer: ArrayBuffer, kind: 'agent' | 'weapon', expectedRole
     const additive = flag(source['additive']);
     const metal = member(['none', 'alpha'] as const, source['metal']);
     const label = optional(source['label'], (label) => member(['statTrak', 'statTrakKnife', 'nameTag'] as const, label));
+    const stickerFinishMaskIndex = finishMasks.get(index);
+    check(stickerFinishMaskIndex === undefined || (alpha === 'opaque' && label === null && !normalRoughnessInBlue));
     const anisotropicGloss = optional(source['anisotropicGloss'] ?? null, (index) => textureIndex(index, 2));
     const skinScattering = optional(source['skinScattering'] ?? null, (value) => {
       const skin = object(value);
@@ -564,6 +580,7 @@ function decodeModel(buffer: ArrayBuffer, kind: 'agent' | 'weapon', expectedRole
     return { texture, normal, normalRoughnessInBlue, roughnessMetalness, metalnessRange, metalnessTransitionBias,
       occlusion, occlusionChannel, tint, alpha, alphaCutoff, additive,
       twoSided: flag(source['twoSided']), metal, label,
+      ...(stickerFinishMaskIndex === undefined ? {} : { stickerFinishMaskIndex }),
       ...(anisotropicGloss === null ? {} : { anisotropicGloss }),
       ...(skinScattering === null ? {} : { skinScattering }),
     };

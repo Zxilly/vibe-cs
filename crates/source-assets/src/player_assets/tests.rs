@@ -572,6 +572,7 @@ fn synthetic_model(weapon: bool) -> Vec<u8> {
             (Encoding::Rgba8, baked_levels(bake)),
         ],
         attach,
+        sticker_finish_masks: Vec::new(),
     })
     .expect("model")
 }

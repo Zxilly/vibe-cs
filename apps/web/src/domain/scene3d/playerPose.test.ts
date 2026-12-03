@@ -1,4 +1,4 @@
-import { Box3, Group, MeshBasicMaterial, ShaderLib, SkinnedMesh, Vector3, type WebGLProgramParametersWithUniforms, type WebGLRenderer } from 'three';
+import { Box3, Group, InstancedMesh, Matrix4, MeshBasicMaterial, ShaderLib, SkinnedMesh, Vector3, type WebGLProgramParametersWithUniforms, type WebGLRenderer } from 'three';
 import { describe, expect, it, vi } from 'vitest';
 
 import {
@@ -6,10 +6,13 @@ import {
   type PlayerPoseTrack, type SkinnedModel,
 } from '../../data/playerAssetBinary';
 import { mockAgentModel, mockPlayerKit, mockWeaponModel } from '../../dev/mockPlayerAssets';
+import { decodeMapScene } from '../../data/mapSceneBinary';
+import { mockMapScene } from '../../dev/mockMapScene';
 import type { ReplayDeathEvent, ReplayFrameRecord, ReplayGrenadeKind, ReplayInputState, ReplayPlayerRecord } from '../../shared/desktop/dto';
 import { replayMotion } from '../../test/fixtures/matchAnalysis';
 import { frameIndexAtTick } from '../map/replayModel';
 import { PlayerFigures } from './playerFigures';
+import { buildMapSurfaceQuery } from './mapSceneObjects';
 import { inventoryWeaponKey } from './playerLooks';
 import {
   ClipSkeletonPose, createPoseRig, figureMotionAt, motionAt, playerMotion, PoseBuffers, posePlayer, poseTarget, prepareCorpsePose,
@@ -257,7 +260,9 @@ it('launches the three Cologne deaths from the packet, relaxes them on the floor
       }
     }
     for (const { a, b, min, max } of rig.ragdoll!.distances) {
-      if (min === max) expect(Math.abs(span(rest, a, b) / min - 1)).toBeLessThan(0.02);
+      if (min !== max) continue;
+      expect(Math.abs(span(forward[1]!, a, b) / min - 1)).toBeLessThan(0.015);
+      expect(Math.abs(span(rest, a, b) / min - 1)).toBeLessThan(i === 2 ? 0.015 : 0.005);
     }
     expect(span(rest, 30, 36)).toBeGreaterThan(27);
     expect(span(rest, 39, 45)).toBeGreaterThan(27);
@@ -266,12 +271,108 @@ it('launches the three Cologne deaths from the packet, relaxes them on the floor
   }
   const [fallen, kscerato, teses] = first;
   const a = at(fallen!, 1.5), b = at(kscerato!, 1.5);
-  expect(Math.hypot(a[0]! - b[0]!, a[1]! - b[1]!)).toBeGreaterThan(35);
+  expect(Math.hypot(a[0]! - b[0]!, a[1]! - b[1]!)).toBeGreaterThan(50);
   expect(a[1]!).toBeGreaterThan(at(fallen!, 0)[1]!);
   expect(b[0]!).toBeLessThan(at(kscerato!, 0)[0]!);
   const launch = at(teses!, 0), headshot = at(teses!, 0.0125);
   const headSnapX = (headshot[9]! - headshot[6]!) - (launch[9]! - launch[6]!);
   expect(headSnapX).toBeGreaterThan(0.35);
+});
+
+describe('discarded reload magazines', () => {
+  const base = readPlayerKit(mockPlayerKit());
+  const mark = (start: number, bone: string) => ({
+    class: 'CNmIDEvent', name: 'WPN_DROP_MAG', start, duration: 0, strings: { m_secondaryID: bone },
+  });
+  const dropKit = (world: number | null, view: number | null): NativePlayerKit => {
+    const clip = (name: string, marker: number | null): NativeActionClip => ({
+      name, skeletonId: base.skeleton.id, frames: 1, duration: 1, fps: 0,
+      additive: false, pose: base.skeleton.bind, secondary: [], events: marker === null ? [] : [mark(marker, 'clip')],
+    });
+    const [standing, crouching, empty, full] = [
+      clip('mag_stand', world), clip('mag_crouch', world === null ? null : world + 0.125),
+      clip('mag_view_empty', view), clip('mag_view', view === null ? null : view + 0.125),
+    ] as const;
+    const weapons = new Map(base.weapons);
+    weapons.set(7, { ...weapons.get(7)!, reload: { stand: standing.name, crouch: crouching.name },
+      viewmodelActions: new Map([['reload_empty', empty.name], ['reload', full.name]]) });
+    return { ...base, actionClips: [...base.actionClips, standing, crouching, empty, full], weapons };
+  };
+  const frames = (stop = 160, duck = 0) => Array.from({ length: 150 }, (_, index): ReplayFrameRecord => {
+    const tick = 80 + index * 8;
+    return { tick, bomb: null, projectiles: [], players: [
+      player('p', [0, 0, 0], { duck, character: 5036, motion: replayMotion({
+        active_weapon_entity: 12, active_weapon_ammo: tick < stop ? 0 : 30, reloading: tick >= 96 && tick < stop,
+      }) }),
+    ] };
+  });
+
+  it('indexes the active 3P or empty 1P event, uses a phase fallback, and suppresses an interrupted drop', () => {
+    const drops = (kit: NativePlayerKit, replay = frames()) =>
+      playerMotion(createPoseRig(kit), replay, TICK_RATE).get('p')!.magazineDrops;
+    expect(drops(dropKit(0.375, 0.25))).toEqual([{ tick: 120, item: 7, kind: 'rifle', bone: 'clip' }]);
+    expect(drops(dropKit(0.375, 0.25), frames(160, 1))[0]?.tick).toBe(128);
+    expect(drops(dropKit(null, 0.25))[0]?.tick).toBe(112);
+    expect(drops(dropKit(null, null))[0]?.tick).toBeCloseTo(96 + 0.24 * TICK_RATE);
+    expect(drops(dropKit(null, 0.25), frames(112))).toHaveLength(0);
+  });
+
+  it('bakes a world-space bounce once and reproduces event, rest and fade matrices on seek and pause', () => {
+    const map = decodeMapScene(mockMapScene());
+    const flat = buildMapSurfaceQuery({ origin: [-512, -512, 0], step: [1, 1, 1],
+      materials: [{ ...map.materials[0]!, alpha: 'opaque', water: null }],
+      batches: [{ ...map.batches[0]!, material: 0, overlay: false, sections: [],
+        positions: new Uint16Array([0, 0, 0, 1024, 0, 0, 1024, 1024, 0, 0, 1024, 0]),
+        indices: new Uint16Array([0, 1, 2, 0, 2, 3]) }],
+    });
+    const collision = vi.fn(flat.resolveCollision);
+    const figures = new PlayerFigures(() => true, undefined, { ...flat, resolveCollision: collision });
+    figures.setModels({ kit: dropKit(null, 0.2578125), agents: new Map([[5036, readSkinnedModel(mockAgentModel(5036), 'agent')]]),
+      weapons: new Map([['7', readSkinnedModel(mockWeaponModel(), 'weapon')]]) });
+    const replay = frames(), figure = figures.createFigure(), actor = new Group().add(figure.root);
+    const matrix = new Matrix4();
+    const at = (tick: number) => {
+      figures.update(figure, replay[frameIndexAtTick(replay, tick)]!.players[0]!, replay, TICK_RATE, tick);
+      const pool = actor.children.find((object): object is InstancedMesh => object instanceof InstancedMesh);
+      if (!pool?.count) return null;
+      pool.getMatrixAt(0, matrix);
+      return { matrix: matrix.toArray(), opacity: pool.geometry.getAttribute('magazineStyle').getY(0) };
+    };
+    const release = 112.5;
+    try {
+      expect(at(release - 0.001)).toBeNull();
+      const launch = at(release)!;
+      expect(launch.matrix[13]).toBeGreaterThan(10);
+      let fell = false, bounced = false, previous = launch.matrix[13]!;
+      for (let i = 1; i <= 120; i++) {
+        const y = at(release + i * TICK_RATE / 120)!.matrix[13]!;
+        fell ||= y < previous - 0.05;
+        bounced ||= fell && y > previous + 0.1;
+        previous = y;
+      }
+      expect(bounced).toBe(true);
+      const rest = at(release + 2 * TICK_RATE)!;
+      expect(rest.matrix[13]).toBeCloseTo(0.527, 2);
+      expect(at(release + 8 * TICK_RATE)).toEqual(rest);
+      const fade = at(release + 9.5 * TICK_RATE)!;
+      expect(fade.opacity).toBe(0.5);
+      expect(fade.matrix).toEqual(rest.matrix);
+      expect(at(release + 10 * TICK_RATE)).toBeNull();
+      const tested = collision.mock.calls.length;
+      expect(tested).toBeGreaterThan(0);
+      expect(at(release + 9.5 * TICK_RATE)).toEqual(fade);
+      expect(at(release + 2 * TICK_RATE)).toEqual(rest);
+      expect(at(release)).toEqual(launch);
+      expect(at(release)).toEqual(launch);
+      expect(at(release - 0.001)).toBeNull();
+      expect(collision).toHaveBeenCalledTimes(tested);
+      figures.setSurfaceQuery(flat);
+      expect(at(release + 2 * TICK_RATE)).toEqual(rest);
+      expect(at(release)).toEqual(launch);
+    } finally {
+      figures.dispose();
+    }
+  });
 });
 
 it('keeps the last live weapon through the release, reuses the death bake on reverse seeks, and rests drops on their side', () => {

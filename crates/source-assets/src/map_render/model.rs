@@ -143,6 +143,35 @@ pub(crate) struct Draw {
     pub(crate) triangles: Vec<[u32; 3]>,
 }
 
+impl Draw {
+    /// A draw needs its authored normals if they differ visibly from its faces.
+    /// Three degrees leaves room for the error of the packed vertex formats.
+    pub(super) fn has_smooth_normals(&self) -> bool {
+        const COS_THREE_DEGREES: f32 = 0.998_629_5;
+        if self.normals.is_empty() {
+            return false;
+        }
+        self.triangles.iter().any(|&triangle| {
+            let [a, b, c] = triangle.map(|index| self.positions[index as usize]);
+            let u: [f32; 3] = std::array::from_fn(|axis| b[axis] - a[axis]);
+            let v: [f32; 3] = std::array::from_fn(|axis| c[axis] - a[axis]);
+            let face = std::array::from_fn::<_, 3, _>(|axis| {
+                let j = (axis + 1) % 3;
+                let k = (axis + 2) % 3;
+                u[j] * v[k] - u[k] * v[j]
+            });
+            let length = face.iter().map(|value| value * value).sum::<f32>().sqrt();
+            length > 0.0
+                && triangle.iter().any(|&index| {
+                    let normal = self.normals[index as usize];
+                    normal != [0.0; 3]
+                        && face.iter().zip(normal).map(|(a, b)| a * b).sum::<f32>()
+                            < length * COS_THREE_DEGREES
+                })
+        })
+    }
+}
+
 impl Model {
     pub(crate) fn parse(bytes: &[u8], skinning: Skinning) -> Result<Self> {
         let resource = Resource::parse(bytes)?;

@@ -60,7 +60,8 @@ export class FirstPersonViewmodelRenderer {
 
   constructor(supports: (extension: string) => boolean, private readonly worldLighting: PlayerLightingUniforms) {
     this.resources = new PlayerModelResources(supports, worldLighting, this.lighting);
-    // +X forward, +Y left, +Z up in Source becomes -Z, -X, +Y in eye space.
+    // The native pose is right-handed. Source +X forward, +Y left, +Z up
+    // becomes -Z, -X, +Y in eye space. The cvar offset is already eye-local.
     this.source.matrixAutoUpdate = false;
     this.source.matrix.set(
       0, -1, 0, OFFSET_X,
@@ -147,7 +148,8 @@ export class FirstPersonViewmodelRenderer {
     this.lighting.viewmodelWorldAnchor.value.set(x, z, -y);
     this.lighting.viewmodelToWorld.value.setFromMatrix4(frame.cameraToWorld);
     this.lighting.viewmodelEye.value.setFromMatrixPosition(frame.cameraToWorld);
-    this.mirror.scale.x = (frame.leftHanded ?? player.motion?.left_handed) === true ? -1 : 1;
+    const leftHanded = frame.leftHanded ?? player.motion?.left_handed ?? false;
+    this.mirror.scale.x = leftHanded ? -1 : 1;
     if (frame.bobSway === undefined) this.sway.matrix.identity();
     else this.sway.matrix.copy(frame.bobSway);
     this.sway.matrixWorldNeedsUpdate = true;

@@ -301,6 +301,7 @@ void main() {
 const billboardFragment = `
 precision highp float;
 ${occlusionShader}
+uniform bool firstPerson;
 in vec2 shape;
 in vec4 rgba;
 flat in float kind;
@@ -312,9 +313,17 @@ void main() {
   vec3 rgb = rgba.rgb;
   if (kind == 0.0 || kind == 1.0) {
     float a = atan(shape.y, shape.x + 0.00001);
-    float lobe = pow(abs(cos(a * (kind == 0.0 ? 3.0 : 5.0))), 5.0);
-    coverage = max(pow(max(0.0, 1.0 - r), 2.4), lobe * (1.0 - smoothstep(0.18, 1.0, r)) * 0.65);
-    rgb = mix(rgb, vec3(max(rgb.r, 1.0), max(rgb.r * 0.90, 1.0), max(rgb.r * 0.68, 1.0)), 1.0 - smoothstep(0.03, 0.4, r));
+    if (firstPerson) {
+      float lobe = pow(0.5 + 0.5 * cos(a * (kind == 0.0 ? 5.0 : 7.0)), 6.0);
+      float uneven = 0.88 + 0.12 * cos(a * 3.0 + seed * 6.28);
+      float reach = 0.19 + 0.81 * lobe * uneven;
+      coverage = (1.0 - smoothstep(0.62, 1.0, r / reach)) * (1.0 - 0.58 * r);
+      rgb *= mix(vec3(1.0, 1.35, 1.75), vec3(1.0), smoothstep(0.0, 0.23, r));
+    } else {
+      float lobe = pow(abs(cos(a * (kind == 0.0 ? 3.0 : 5.0))), 5.0);
+      coverage = max(pow(max(0.0, 1.0 - r), 2.4), lobe * (1.0 - smoothstep(0.18, 1.0, r)) * 0.65);
+      rgb = mix(rgb, vec3(max(rgb.r, 1.0), max(rgb.r * 0.90, 1.0), max(rgb.r * 0.68, 1.0)), 1.0 - smoothstep(0.03, 0.4, r));
+    }
   } else if (kind == 3.0 || kind == 4.0) {
     float w = abs(shape.x);
     float aa = max(fwidth(w), 0.015);
@@ -324,6 +333,9 @@ void main() {
   } else if (kind == 8.0) {
     float ring = 1.0 - smoothstep(0.015, 0.10, abs(r - 0.72));
     coverage = ring * (0.3 + 0.7 * pow(abs(cos(atan(shape.y, shape.x + 0.00001) * 5.0)), 6.0));
+  } else if (kind == 2.0 && firstPerson) {
+    float curl = sin(atan(shape.y, shape.x + 0.00001) * 3.0 - r * 7.0 + seed * 6.28);
+    coverage *= smoothstep(0.13, 0.48, r) * (0.35 + 0.65 * curl * curl);
   } else {
     float curl = sin(shape.x * 11.0 + seed * 6.28) * sin(shape.y * 9.0 - seed * 4.0);
     coverage *= 0.75 + 0.25 * curl;
@@ -368,6 +380,7 @@ function occlusionUniforms() {
   return {
     opaqueDepth: { value: null as Texture | null }, hasOpaqueDepth: { value: false },
     smoke: { value: null as Texture | null }, hasSmoke: { value: false },
+    firstPerson: { value: false },
   };
 }
 
@@ -439,7 +452,8 @@ class CombatLayer {
   private readonly bloom = new Mesh(this.additive.geometry, this.additiveMaterial);
   readonly shellPose = new Object3D();
 
-  constructor() {
+  constructor(readonly perspective: CombatPerspective) {
+    this.uniforms.firstPerson.value = perspective === 'viewmodel';
     this.shells.instanceMatrix.setUsage(DynamicDrawUsage);
     this.shells.frustumCulled = this.bloom.frustumCulled = false;
     this.shells.renderOrder = 28;
@@ -492,10 +506,10 @@ class CombatLayer {
 
 /** World and viewmodel groups belong to their respective HDR scenes/cameras. */
 export class CombatEffectsRenderer {
-  private readonly worldLayer = new CombatLayer();
+  private readonly worldLayer = new CombatLayer('world');
   private viewLayer: CombatLayer | null = null;
   readonly world = this.worldLayer.root;
-  get viewmodel(): Group { return (this.viewLayer ??= new CombatLayer()).root; }
+  get viewmodel(): Group { return (this.viewLayer ??= new CombatLayer('viewmodel')).root; }
   /** Optional additive-only groups for a separate effects bloom resolve. */
   readonly worldBloom = this.worldLayer.bloomRoot;
   readonly pointLights = dynamicPointLightUniforms();
@@ -519,7 +533,7 @@ export class CombatEffectsRenderer {
   }
 
   setOcclusion(perspective: CombatPerspective, input: CombatOcclusion): void {
-    (perspective === 'world' ? this.worldLayer : this.viewLayer ??= new CombatLayer()).setOcclusion(input);
+    (perspective === 'world' ? this.worldLayer : this.viewLayer ??= new CombatLayer('viewmodel')).setOcclusion(input);
   }
 
   update(frame: CombatFrame): void {
@@ -617,22 +631,29 @@ export class CombatEffectsRenderer {
     if (this.pose.hasMuzzle && age < 0.20) {
       const lifetime = suppressed ? 0.045 : bolt ? 0.065 : 0.055;
       const flicker = noise(id, 1);
-      const width = suppressed ? 2.3 : bolt ? 14 : 9;
+      const firstPerson = layer.perspective === 'viewmodel';
+      const width = (suppressed ? 2.3 : bolt ? 14 : 9) * (firstPerson ? 0.55 : 1);
       this.direction.copy(muzzleDirection).normalize();
       if (age < lifetime) {
         const envelope = (1 - age / lifetime) ** 2;
+        const red = firstPerson ? (suppressed ? 1.0 : 2.45) : (suppressed ? 1.35 : 5.4);
+        const green = firstPerson ? (suppressed ? 0.46 : 0.98) : (suppressed ? 0.72 : 2.1);
         this.a.copy(muzzle).addScaledVector(this.direction, width * 0.22);
         layer.additive.push(0, flicker, this.a, this.a, width * (0.9 + 0.3 * flicker), flicker * 6.28,
-          suppressed ? 1.35 : 5.4, suppressed ? 0.72 : 2.1, 0.35, envelope);
+          red, green, firstPerson ? 0.19 : 0.35, envelope);
         if (!suppressed) {
           this.b.copy(muzzle).addScaledVector(this.direction, width * 0.85);
-          layer.additive.push(1, flicker, this.b, this.b, width * 0.78, flicker * 6.28 + 0.5, 3.2, 1.35, 0.24, 0.72 * envelope);
+          layer.additive.push(1, flicker, this.b, this.b, width * 0.78, flicker * 6.28 + 0.5,
+            firstPerson ? 1.6 : 3.2, firstPerson ? 0.53 : 1.35, firstPerson ? 0.11 : 0.24,
+            (firstPerson ? 0.44 : 0.72) * envelope);
         }
       }
       this.a.copy(muzzle).addScaledVector(this.direction, age * (suppressed ? 33 : 68));
       this.a.y += age * 13;
-      layer.alpha.push(2, flicker, this.a, this.a, width * 0.3 + age * 19, flicker * 6.28 + age,
-        0.42, 0.39, 0.33, 0.28 * (1 - age / 0.20) * Math.min(1, age / 0.028 + 0.15));
+      const smokeRadius = width * (firstPerson ? 0.85 : 0.3) + age * 19;
+      const smokeAlpha = (firstPerson ? 0.19 : 0.28) * (1 - age / 0.20) * Math.min(1, age / 0.028 + 0.15);
+      layer.alpha.push(2, flicker, this.a, this.a, smokeRadius, flicker * 6.28 + age,
+        0.42, 0.39, 0.33, smokeAlpha);
     }
     if (showShell && this.pose.hasShell && layer.shells.count < layer.shells.instanceMatrix.count) {
       const salt = noise(id, 2);

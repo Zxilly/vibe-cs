@@ -1,4 +1,7 @@
-import { Matrix4, ShaderLib, SkinnedMesh, Vector3, Vector4, type MeshBasicMaterial, type WebGLProgramParametersWithUniforms,
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+
+import { Matrix4, Mesh, ShaderLib, SkinnedMesh, Vector3, Vector4, type MeshBasicMaterial, type WebGLProgramParametersWithUniforms,
   type WebGLRenderer } from 'three';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -79,6 +82,24 @@ function apertureRenderer() {
   return { renderer, target, viewport, scissor };
 }
 
+function weaponCentroid(viewmodel: FirstPersonViewmodelRenderer, positions: Float32Array): Vector3 {
+  const weapon = viewmodel.scene.getObjectsByProperty('isMesh', true)
+    .find((object): object is Mesh => object instanceof Mesh && object.geometry.getAttribute('position')?.array === positions)!;
+  const count = weapon.geometry.getAttribute('position').count;
+  const center = new Vector3();
+  const vertex = new Vector3();
+  for (let i = 0; i < count; i++) center.add(weapon.getVertexPosition(i, vertex));
+  return center.multiplyScalar(1 / count).applyMatrix4(weapon.matrixWorld).project(viewmodel.camera);
+}
+
+function expectWeaponPlacement(right: Vector3, left: Vector3): void {
+  expect(right.x).toBeGreaterThan(0);
+  expect(right.y).toBeLessThan(0);
+  expect(left.x).toBeLessThan(0);
+  expect(left.x).toBeCloseTo(-right.x);
+  expect(left.y).toBeCloseTo(right.y);
+}
+
 describe('first-person viewmodel pass', () => {
   it('converts the 4:3 horizontal FOV and draws inside the framebuffer aperture with depth-only clearing', () => {
     const { viewmodel } = setup();
@@ -98,6 +119,20 @@ describe('first-person viewmodel pass', () => {
     expect(renderer.clearDepth.mock.invocationCallOrder[0]).toBeLessThan(renderer.render.mock.invocationCallOrder[0]!);
     expect(renderer.render).toHaveBeenCalledExactlyOnceWith(viewmodel.scene, viewmodel.camera);
     expect(renderer.clear).not.toHaveBeenCalled();
+    viewmodel.dispose();
+  });
+
+  it('projects the right-handed weapon to the lower right and mirrors the recorded left-handed pose', () => {
+    const { viewmodel, models } = setup();
+    const subject = player({ motion: replayMotion({ active_weapon_entity: 10, left_handed: true }) });
+    const gun = models.weapons.get(playerWeaponKey(subject, 'firstperson')!)!;
+    viewmodel.setReplay([frame(100, subject)], TICK_RATE);
+    viewmodel.update({ player: subject, tick: 100, cameraToWorld: CAMERA, leftHanded: false });
+    const { renderer } = apertureRenderer();
+    viewmodel.render(renderer as unknown as WebGLRenderer, 1728, 972);
+    const right = weaponCentroid(viewmodel, gun.positions);
+    viewmodel.update({ player: subject, tick: 100, cameraToWorld: CAMERA });
+    expectWeaponPlacement(right, weaponCentroid(viewmodel, gun.positions));
     viewmodel.dispose();
   });
 
@@ -197,6 +232,13 @@ it.skipIf(process.env['VIBE_PLAYER_OUT'] === undefined)('poses installed AK and 
       return viewmodel.getShellEjectAttachment()!.clone().elements;
     };
     const idle = at(103);
+    const { renderer } = apertureRenderer();
+    viewmodel.render(renderer as unknown as WebGLRenderer, 1728, 972);
+    const centroid = (leftHanded: boolean) => {
+      viewmodel.update({ player: subject, tick: 103, cameraToWorld: CAMERA, leftHanded });
+      return weaponCentroid(viewmodel, gun.positions);
+    };
+    expectWeaponPlacement(centroid(false), centroid(true));
     const firing = at(item === 9 ? 149 : 110);
     expect(firing.every(Number.isFinite)).toBe(true);
     expect(firing).not.toEqual(idle);
@@ -256,6 +298,4 @@ describe('first-person animation selection', () => {
     expect(select(elite, 114)).toEqual(['shoot_right', 1 / TICK_RATE]);
   });
 });
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
 

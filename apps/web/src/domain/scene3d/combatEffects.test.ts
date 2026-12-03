@@ -48,12 +48,21 @@ it('resolves separate posed 1P and 3P layers while keeping POV bounce lights in 
   expect(kinds(world.additive)).toEqual([0, 1, 3]);
   expect(kinds(world.alpha)).toEqual([2]);
   expect(world.casings.count).toBe(1);
+  const worldFlashSize = values(world.additive, 'startSize', 4).slice(0, 8);
+  const worldFlashTint = values(world.additive, 'tint', 4).slice(0, 8);
   expect(pov.additive.instanceCount).toBe(0);
   expect(resolve.mock.calls[0]![0].secondary).toBe(true);
   expect(resolve.mock.calls[0]![0].tick).toBe(64);
   combat.update({ ...frame, resolveAttachments: resolve, povActorId: 'alpha', viewmodelVisible: true });
   expect(kinds(world.additive)).toEqual([3]);
   expect(kinds(pov.additive)).toEqual([0, 1]);
+  expect(kinds(pov.alpha)).toEqual([2]);
+  const povFlashSize = values(pov.additive, 'startSize', 4);
+  const povFlashTint = values(pov.additive, 'tint', 4);
+  for (const i of [0, 4]) {
+    expect(povFlashSize[i + 3]).toBeCloseTo(worldFlashSize[i + 3]! * 0.55);
+    expect(povFlashTint[i]! * povFlashTint[i + 3]!).toBeLessThan(worldFlashTint[i]! * worldFlashTint[i + 3]! * 0.5);
+  }
   expect(pov.casings.count).toBe(1);
   expect(values(pov.additive, 'startSize', 4)[0]).toBe(4);
   expect(combat.pointLights.uDynamicPointPosRadius.value[0]!.x).toBe(0);

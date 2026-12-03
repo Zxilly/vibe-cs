@@ -19,7 +19,8 @@ use crate::{
 };
 
 /// Largest shipped level of textures that are seen as colour.
-const COLOR_EDGE: u32 = 512;
+const COLOR_EDGE: u32 = 1024;
+const SURFACE_EDGE: u32 = 1024;
 /// The same for textures that only steer the shading: heights, blend masks,
 /// colour variation and the two water sheets.
 const DATA_EDGE: u32 = 256;
@@ -66,12 +67,27 @@ fn layer_textures(surface: &SurfaceMaterial) -> Vec<Further<'_>> {
 }
 
 fn further_textures(batch: &MapRenderBatch) -> impl Iterator<Item = Further<'_>> {
-    layer_textures(&batch.surface).into_iter().chain(
-        batch
-            .response
-            .textures()
-            .map(|(name, slot)| (name.as_str(), DATA_EDGE, slot)),
-    )
+    let detail = batch.response.detail.iter().flat_map(|detail| {
+        detail
+            .color
+            .iter()
+            .map(|name| colour(name, COLOR_EDGE))
+            .chain(
+                detail
+                    .mask
+                    .iter()
+                    .map(|name| (name.as_str(), DATA_EDGE, Slot::ColourOrMask)),
+            )
+    });
+    layer_textures(&batch.surface)
+        .into_iter()
+        .chain(detail)
+        .chain(
+            batch
+                .response
+                .textures()
+                .map(|(name, slot)| (name.as_str(), DATA_EDGE, slot)),
+        )
 }
 
 /// The texture without which a surface shows nothing right.
@@ -93,12 +109,80 @@ fn edges<'a>(batches: impl Iterator<Item = &'a MapRenderBatch>) -> BTreeMap<Stri
         let surface = &batch.surface;
         let further = further_textures(batch).map(|(name, edge, _)| (name, edge));
         let mask = surface.tint_mask.as_deref().map(|name| (name, COLOR_EDGE));
-        for (name, edge) in base_texture(surface).into_iter().chain(further).chain(mask) {
+        let detail = batch
+            .response
+            .detail
+            .iter()
+            .filter_map(|detail| detail.normal.as_deref())
+            .map(|name| (name, SURFACE_EDGE));
+        let maps = surface.surface_layers.iter().flat_map(|layer| {
+            layer
+                .normal_roughness
+                .iter()
+                .chain(&layer.occlusion)
+                .map(|name| (name.as_str(), SURFACE_EDGE))
+        });
+        for (name, edge) in base_texture(surface)
+            .into_iter()
+            .chain(further)
+            .chain(mask)
+            .chain(maps)
+            .chain(detail)
+        {
             let wanted = edges.entry(name.to_owned()).or_default();
             *wanted = (*wanted).max(edge);
         }
     }
     edges
+}
+
+/// Accumulate projected-area opportunity over real draws. Distant scenery
+/// and small repeated props yield large mips before walkable architecture.
+pub(super) fn texture_priority<'a>(
+    batches: impl Iterator<Item = (&'a MapRenderBatch, f64)>,
+) -> BTreeMap<&'a str, f64> {
+    let mut priority = BTreeMap::new();
+    for (batch, visibility) in batches {
+        let area: f64 = batch
+            .triangles
+            .iter()
+            .map(|indices| {
+                let [a, b, c] = indices.map(|i| batch.positions[i as usize].map(f64::from));
+                let u = std::array::from_fn::<_, 3, _>(|i| b[i] - a[i]);
+                let v = std::array::from_fn::<_, 3, _>(|i| c[i] - a[i]);
+                let cross = std::array::from_fn::<_, 3, _>(|i| {
+                    u[(i + 1) % 3] * v[(i + 2) % 3] - u[(i + 2) % 3] * v[(i + 1) % 3]
+                });
+                cross.iter().map(|x| x * x).sum::<f64>().sqrt() * 0.5
+            })
+            .sum();
+        let color = base_texture(&batch.surface)
+            .into_iter()
+            .map(|(name, _)| (name, 1.0));
+        let further = further_textures(batch).map(|(name, _, _)| (name, 1.0));
+        let maps = batch.surface.surface_layers.iter().flat_map(|layer| {
+            layer
+                .normal_roughness
+                .iter()
+                .map(|name| (name.as_str(), 0.85))
+                .chain(layer.occlusion.iter().map(|name| (name.as_str(), 0.65)))
+        });
+        let tint = batch
+            .surface
+            .tint_mask
+            .iter()
+            .map(|name| (name.as_str(), 0.35));
+        let detail = batch
+            .response
+            .detail
+            .iter()
+            .filter_map(|detail| detail.normal.as_deref())
+            .map(|name| (name, 0.85));
+        for (name, weight) in color.chain(further).chain(maps).chain(tint).chain(detail) {
+            *priority.entry(name).or_default() += area * visibility * weight;
+        }
+    }
+    priority
 }
 
 /// What `read` gives for each of `names`, in their order. They are read at
@@ -261,16 +345,22 @@ pub(super) fn gather(
     // mips are already present. Read only the remaining linear maps once.
     let mut surface_maps = BTreeMap::<String, bool>::new();
     for batch in worlds.iter().flat_map(|(batches, _)| batches.iter()) {
-        for layer in &batch.surface.surface_layers {
-            for (name, normal) in layer
+        let normals = batch
+            .response
+            .detail
+            .iter()
+            .filter_map(|detail| detail.normal.as_ref())
+            .map(|name| (name, true));
+        let maps = batch.surface.surface_layers.iter().flat_map(|layer| {
+            layer
                 .normal_roughness
                 .iter()
                 .map(|n| (n, true))
                 .chain(layer.occlusion.iter().map(|n| (n, false)))
-            {
-                if !textures.colors.contains_key(name) && !textures.masks.contains_key(name) {
-                    *surface_maps.entry(name.clone()).or_default() |= normal;
-                }
+        });
+        for (name, normal) in maps.chain(normals) {
+            if !textures.colors.contains_key(name) && !textures.masks.contains_key(name) {
+                *surface_maps.entry(name.clone()).or_default() |= normal;
             }
         }
     }
@@ -315,6 +405,20 @@ pub(super) fn gather(
         .iter_mut()
         .flat_map(|(batches, _)| batches.iter_mut())
     {
+        batch.response.detail.retain_mut(|detail| {
+            detail.color = detail
+                .color
+                .take()
+                .filter(|name| textures.colors.contains_key(name));
+            detail.normal = detail
+                .normal
+                .take()
+                .filter(|name| textures.colors.contains_key(name));
+            (detail.color.is_some() || detail.normal.is_some())
+                && detail.mask.as_ref().is_none_or(|name| {
+                    textures.colors.contains_key(name) || textures.masks.contains_key(name)
+                })
+        });
         adjust_colors(&mut batch.surface, &textures);
     }
     Ok(textures)
@@ -355,6 +459,7 @@ fn flatten(batch: &mut MapRenderBatch) {
         surface.uv_offset = [tu, tv];
     };
     surface.surface_layers.truncate(1);
+    batch.response.detail.retain(|detail| detail.layer == 0);
     match surface.blend.take().map(|blend| *blend) {
         Some(Blend::Mask {
             layer1_uv, tint1, ..
@@ -368,7 +473,12 @@ fn flatten(batch: &mut MapRenderBatch) {
             if let Some(first) = layers.first() {
                 own(surface, first.params.uv);
                 if first.params.uv_set == 2 && !batch.uvs2.is_empty() {
-                    batch.uvs = std::mem::take(&mut batch.uvs2);
+                    batch.uvs.clone_from(&batch.uvs2);
+                    for detail in &mut batch.response.detail {
+                        if detail.uv_set == 2 {
+                            detail.uv_set = 1;
+                        }
+                    }
                     if let Some(layer) = surface.surface_layers.first_mut() {
                         layer.normal_uv_set = 1;
                         layer.occlusion_uv_set = 1;
@@ -385,6 +495,11 @@ fn flatten(batch: &mut MapRenderBatch) {
         .iter()
         .flat_map(SurfaceLayer::coordinates)
         .any(|(set, _)| set == 2)
+        && !batch
+            .response
+            .detail
+            .iter()
+            .any(|detail| detail.uv_set == 2 || detail.mask_uv_set == 2)
     {
         batch.uvs2.clear();
     }

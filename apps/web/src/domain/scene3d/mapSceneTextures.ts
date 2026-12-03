@@ -8,7 +8,8 @@ import {
 import type { AssetTexture, TextureEncoding } from '../../data/assetContainer';
 import type { MapBackdrop, MapLocalIbl } from '../../data/mapSceneBinary';
 
-const ANISOTROPY = 4;
+// Three clamps this request to capabilities.getMaxAnisotropy() at upload.
+const ANISOTROPY = 16;
 // BC1 is opaque colour here; its alpha variant would punch holes into walls.
 const COMPRESSED_FORMATS = {
   bc1: RGB_S3TC_DXT1_Format, bc3: RGBA_S3TC_DXT5_Format, bc4: RED_RGTC1_Format, bc5: RED_GREEN_RGTC2_Format, bc6h: RGB_BPTC_UNSIGNED_Format, bc7: RGBA_BPTC_Format,

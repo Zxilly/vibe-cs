@@ -4,15 +4,16 @@
  * a BufferGeometry or Texture, because disposing one frees it everywhere.
  */
 import {
-  BackSide, Box3, BoxGeometry, BufferAttribute, BufferGeometry, DataTexture, FloatType, Group, Mesh,
-  MeshBasicMaterial, PerspectiveCamera, RGBAFormat, Scene, ShaderMaterial, Sphere, Vector3, Vector4,
+  BackSide, Box3, BoxGeometry, BufferAttribute, BufferGeometry, DataTexture, FloatType, Group, HalfFloatType,
+  LinearFilter, Mesh, RGFormat,
+  MeshBasicMaterial, PerspectiveCamera, RGBAFormat, Scene, ShaderMaterial, Sphere, Vector2, Vector3, Vector4,
   type Material, type Plane, type Texture,
 } from 'three';
 
 import type { MapAtmosphere, MapBatch, MapBatchSection, MapFogLayer, MapLocalIbl, MapReflectionProbe, MapScene } from '../../data/mapSceneBinary';
 import { mapBatchBounds } from './mapBatchBounds';
 import { tonemapCurve } from './mapSceneMath';
-import { createSurfaceMaterial, isBlended, type SurfacePass, type Uniforms } from './mapSceneMaterials';
+import { createSurfaceMaterial, isBlended, type SurfacePass, type Uniforms, type WaterOpaqueSceneUniforms } from './mapSceneMaterials';
 import { BACKDROP_FRAGMENT, BACKDROP_VERTEX } from './mapSceneShaders';
 import { createCubeTexture, createReflectionTexture, createTexture, CUBE_EXTENSION, textureExtension } from './mapSceneTextures';
 import { mapVisibility } from './mapSceneVisibility';
@@ -36,6 +37,8 @@ export interface MapSceneObjects {
   /** Shared GPU resources, valid for the lifetime of these map objects. */
   readonly localIbl: Uniforms;
   readonly fog: Uniforms;
+  /** Resolved opaque HDR color and standard perspective depth, in framebuffer pixels. */
+  readonly waterOpaqueScene: WaterOpaqueSceneUniforms;
   /** Moves animated surfaces to a time of the owner's clock. */
   setTime(seconds: number): void;
   /** Whether elapsed replay time can change the map depth. */
@@ -224,12 +227,22 @@ export function createMapSceneObjects(
   const cube = backdrop === null ? null : own(createCubeTexture(backdrop));
   if (cube !== null) extensions.add(CUBE_EXTENSION);
   const skyLight = skyUniforms(backdrop, cube);
+  const brdf = map.environmentBrdf == null ? null : own(new DataTexture(map.environmentBrdf, 64, 64, RGFormat, HalfFloatType));
+  if (brdf !== null) {
+    brdf.magFilter = brdf.minFilter = LinearFilter;
+    brdf.needsUpdate = true;
+  }
   const localIbl = { ...skyLight, ...reflectionUniforms(lighting.localIbl ?? null, own) };
   const fog = { ...skyLight, ...fogUniforms(lighting.fog) };
   const hasFog = (lighting.fog?.gradient?.enabled && lighting.fog.gradient.maxOpacity > 0)
     || (cube !== null && lighting.fog?.cubemap?.enabled && lighting.fog.cubemap.maxOpacity > 0);
   // Tonemap, lightmaps and sky cube: one set of uniform objects for everything drawn.
   const depthPass = { value: false };
+  const waterOpaqueScene: WaterOpaqueSceneUniforms = {
+    tOpaqueColor: { value: null }, tOpaqueDepth: { value: null },
+    uScreenSize: { value: new Vector2(1, 1) }, uCameraNearFar: { value: new Vector2(1, 2) },
+    hasOpaqueScene: { value: false },
+  };
   const common: Uniforms = {
     mapDepthOnly: depthPass,
     mapOutputLinear,
@@ -237,6 +250,7 @@ export function createMapSceneObjects(
     toneRange: { value: new Vector4(curve.u, curve.scale, curve.white, curve.gain) },
     ...localIbl,
     ...fog,
+    ...(brdf === null ? {} : { mapBrdf: { value: brdf } }),
     ...(lighting.lightmap === null ? {} : {
       irradianceMap: { value: texture(lighting.lightmap.irradiance, false, 'clamp') },
       shadowMap: { value: texture(lighting.lightmap.shadow, false, 'clamp') },
@@ -287,7 +301,6 @@ export function createMapSceneObjects(
       geometry.setAttribute('tint', batch.tints === null ? whiteVertices : new BufferAttribute(batch.tints, 4, true));
       if (batch.lightmapUvs !== null) geometry.setAttribute('mapLightmapUv', new BufferAttribute(batch.lightmapUvs, 2, true));
       if (batch.light !== null) geometry.setAttribute('mapLight', new BufferAttribute(batch.light, 4, true));
-      if (batch.waterDepth != null) geometry.setAttribute('mapWaterDepth', new BufferAttribute(batch.waterDepth, 1));
       const kind = data.water !== null ? 'water' : data.blend?.kind;
       const surface = createSurfaceMaterial(batch, pass, gridDiagonal);
       if (kind === 'water' || kind === 'height' || kind === 'mask') {
@@ -344,7 +357,7 @@ export function createMapSceneObjects(
     reflective: cube !== null || lighting.localIbl != null, fog: Boolean(hasFog) };
   const main = surfaces(map.batches, {
     ...shared, uniforms: { ...common, ...sun(lighting.sunDirection, lighting.sunColor), ...smokeShadows, ...playerShadows, ...pointLights }, clipping,
-    grid: { origin: map.origin, step: map.step }, worldScale: 1, sky: false,
+    grid: { origin: map.origin, step: map.step }, worldScale: 1, sky: false, waterOpaqueScene,
   });
   const bounds = new Box3();
   const box = new Box3();
@@ -400,6 +413,7 @@ export function createMapSceneObjects(
     extensions,
     localIbl,
     fog,
+    waterOpaqueScene,
     depthIsStatic: main.depthIsStatic,
     setTime: (seconds) => { for (const move of timed) move(seconds); },
     setView: main.setView,

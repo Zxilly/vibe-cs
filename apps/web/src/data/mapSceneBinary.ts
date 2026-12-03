@@ -147,9 +147,30 @@ export interface MapParallaxLayer {
   readonly emissive: Triple;
 }
 
+const DETAIL_MODES = ['mod2x', 'overlay', 'normal', 'overlayNormal', 'environment', 'lightmapped'] as const;
+
+export interface MapDetail {
+  readonly layer: number;
+  readonly color: number | null;
+  readonly normal: number | null;
+  readonly mask: number | null;
+  readonly mode: typeof DETAIL_MODES[number];
+  readonly uv: MapAffine;
+  readonly uvSet: MapUvSet;
+  readonly maskUvSet: 1 | 2;
+  readonly strength: number;
+  readonly blendFactor: number;
+  readonly blendToFull: number;
+  readonly gamma22: boolean;
+  readonly tint: Triple;
+}
+
 export interface MapMaterialResponse {
   readonly metalness: number;
+  readonly reflectance: number | null;
   readonly metalnessTexture: boolean;
+  readonly detail: readonly MapDetail[];
+  readonly waterRefractionLimit: number | null;
   readonly glass: { readonly tint: number | null; readonly opacityRange: Pair; readonly roughness: number } | null;
   readonly parallax: {
     readonly mask: number;
@@ -207,7 +228,6 @@ export interface MapBatch {
    */
   readonly light: Uint8Array | null;
   /** Eighths of a Source unit from the water surface to its bed. */
-  readonly waterDepth?: Uint16Array | null;
   readonly indices: Uint16Array;
   /** Contiguous draw ranges with conservative bounds in the map's position grid. */
   readonly sections: readonly MapBatchSection[];
@@ -372,9 +392,10 @@ export interface MapScene {
   readonly hasLightProbes: boolean;
   readonly sky: MapSky | null;
   readonly backdrop: MapBackdrop | null;
+  readonly environmentBrdf?: Uint16Array | null;
 }
 
-const VERSION = 10;
+const VERSION = 11;
 const MAX_BACKDROP_EDGE = 512;
 const REFLECTION_EDGE = 64;
 const REFLECTION_MIPS = 4;
@@ -642,9 +663,24 @@ function decode(buffer: ArrayBuffer): MapScene {
   const response = (value: unknown): MapMaterialResponse => {
     const source = object(value);
     const metalness = finite(source['metalness']);
-    check(metalness >= 0 && metalness <= 1);
+    const reflectance = optional(source['reflectance'], finite);
+    check(metalness >= 0 && metalness <= 1 && (reflectance === null || reflectance >= 0 && reflectance <= 1));
     return {
-      metalness, metalnessTexture: flag(source['metalnessTexture']),
+      metalness, reflectance, metalnessTexture: flag(source['metalnessTexture']),
+      waterRefractionLimit: optional(source['waterRefractionLimit'], finite),
+      detail: list(source['detail']).map((entry): MapDetail => {
+        const input = object(entry);
+        const color = optional(input['color'], (index) => reference(index, colour));
+        const normal = optional(input['normal'], (index) => reference(index, colour));
+        check(color !== null || normal !== null);
+        return {
+          color, normal, layer: within(input['layer'], 0, 2),
+          mask: optional(input['mask'], (index) => reference(index, colourOrMask)),
+          mode: member(DETAIL_MODES, input['mode']), uv: affine(input['uv']),
+          uvSet: uvSet(input['uvSet']), maskUvSet: within(input['maskUvSet'], 1, 2) as 1 | 2,
+          ...finites(input, 'strength', 'blendFactor', 'blendToFull'), gamma22: flag(input['gamma22']), tint: triple(input['tint']),
+        };
+      }),
       glass: optional(source['glass'], (entry) => {
         const glass = object(entry);
         const opacityRange = pair(glass['opacityRange']);
@@ -693,6 +729,11 @@ function decode(buffer: ArrayBuffer): MapScene {
     if (decoded.blend?.kind === 'height') check(decoded.texture === decoded.blend.layers[0]!.texture && decoded.tintMask === null);
     check(decoded.water === null || decoded.blend === null);
     check(materialResponse.glass === null || decoded.alpha === 'blend');
+    check(materialResponse.waterRefractionLimit === null || decoded.water !== null && materialResponse.waterRefractionLimit >= 0);
+    const layerCount = decoded.blend?.kind === 'height' ? decoded.blend.layers.length : 1;
+    check(materialResponse.detail.every((detail, i, all) =>
+      detail.layer < (detail.mode === 'lightmapped' && decoded.blend?.kind === 'mask' ? 2 : layerCount)
+      && (i === 0 || all[i - 1]!.layer < detail.layer) && !decoded.unlit && decoded.water === null));
     check(alphaCutoffs.length === 0 || decoded.alpha === 'cutout' && decoded.texture !== null
       && alphaCutoffs.length >= 2 && alphaCutoffs.length <= 16
       && alphaCutoffs.length === textures[decoded.texture]!.mips.length
@@ -717,8 +758,6 @@ function decode(buffer: ArrayBuffer): MapScene {
     const light = stream(source['light']);
     const lightmapUvs = optional(source['lightmapUvs'], (from) => shorts(from, vertices * 2));
     const surface = materials[material]!;
-    const waterDepth = optional(source['waterDepth'], (offset) => shorts(offset, vertices));
-    check(waterDepth === null || surface.water !== null);
     const lit = !surface.unlit;
     check((light !== null) === lit && (lightmapUvs === null || (lit && lightmapped)));
     const triangles = shorts(source['indices'], indices);
@@ -759,7 +798,6 @@ function decode(buffer: ArrayBuffer): MapScene {
       colors: stream(source['colors']),
       lightmapUvs,
       light,
-      waterDepth,
       indices: triangles,
       sections,
     };
@@ -798,10 +836,11 @@ function decode(buffer: ArrayBuffer): MapScene {
     return { size, mips, intensity: triple(source['intensity']), yaw: finite(source['yaw']) };
   });
 
-  return { ...map, textures, materials, batches, lighting, actorLighting, hasLightProbes, sky, backdrop };
+  const environmentBrdf = optional(manifest['environment_brdf'], (offset) => shorts(offset, 64 * 64 * 2));
+  return { ...map, textures, materials, batches, lighting, actorLighting, hasLightProbes, sky, backdrop, environmentBrdf };
 }
 
-/** VMSC v10, written by source-assets. Vertex and index arrays are views onto the received buffer. */
+/** VMSC v11, written by source-assets. Vertex and index arrays are views onto the received buffer. */
 export function decodeMapScene(buffer: ArrayBuffer): MapScene {
   try {
     return decode(buffer);

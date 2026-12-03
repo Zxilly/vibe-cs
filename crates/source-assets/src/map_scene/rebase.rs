@@ -32,7 +32,10 @@ fn linear([a, b, _, c, d, _]: Affine) -> Matrix {
 }
 
 /// The transforms that sample the first and the second coordinate set.
-pub(super) fn sampled(surface: &SurfaceMaterial) -> [Vec<Matrix>; 2] {
+pub(super) fn sampled(
+    surface: &SurfaceMaterial,
+    detail: &[super::Detail<String>],
+) -> [Vec<Matrix>; 2] {
     let [u, v] = surface.uv_scale;
     let own = [[u, 0.0], [0.0, v]];
     let mut sets = match surface.blend.as_deref() {
@@ -80,6 +83,14 @@ pub(super) fn sampled(surface: &SurfaceMaterial) -> [Vec<Matrix>; 2] {
             }
         }
     }
+    for detail in detail {
+        if detail.uv_set > 0 {
+            sets[usize::from(detail.uv_set - 1)].push(linear(detail.uv));
+        }
+        if detail.mask.is_some() {
+            sets[usize::from(detail.mask_uv_set - 1)].push([[1.0, 0.0], [0.0, 1.0]]);
+        }
+    }
     sets
 }
 
@@ -110,13 +121,14 @@ fn root(parent: &mut [u32], mut vertex: u32) -> u32 {
 /// A piece is the triangles that share vertices. An atlas cell is not invariant
 /// under whole repeats, so an animated material's pieces stay where they are.
 pub(super) fn rebase<'a>(
-    surface: &SurfaceMaterial,
+    transforms: &[Vec<Matrix>; 2],
+    movable: bool,
     uvs: &'a [[f32; 2]],
     uvs2: &'a [[f32; 2]],
     triangles: &'a [[u32; 3]],
 ) -> Result<Rebased<'a>> {
-    let [first, second] = sampled(surface);
-    let [first_stretch, second_stretch] = [stretch(&first), stretch(&second)];
+    let [first, second] = transforms;
+    let [first_stretch, second_stretch] = [stretch(first), stretch(second)];
     // If the whole batch is near the origin and narrow enough, so is each
     // connected piece. The original streams and triangle order are usable.
     if ordinary(uvs, first_stretch) && ordinary(uvs2, second_stretch) {
@@ -140,13 +152,12 @@ pub(super) fn rebase<'a>(
         .map(|vertex| root(&mut parent, vertex))
         .collect::<Vec<_>>();
 
-    let movable = surface.animation.is_none();
     // Indexed by the root of each piece.
     let mut apart = vec![false; uvs.len()];
     let uvs = Cow::Owned(move_back(
         uvs,
         &roots,
-        &first,
+        first,
         first_stretch,
         movable,
         &mut apart,
@@ -157,7 +168,7 @@ pub(super) fn rebase<'a>(
         Cow::Owned(move_back(
             uvs2,
             &roots,
-            &second,
+            second,
             second_stretch,
             movable,
             &mut apart,

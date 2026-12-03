@@ -405,9 +405,52 @@ pub(crate) struct FogLayer {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct MapMaterialResponse<T> {
     pub(crate) metalness: f32,
+    pub(crate) reflectance: Option<f32>,
     pub(crate) metalness_texture: bool,
     pub(crate) glass: Option<Glass<T>>,
     pub(crate) parallax: Option<Parallax<T>>,
+    pub(crate) detail: Vec<Detail<T>>,
+    pub(crate) water_refraction_limit: Option<f32>,
+}
+
+/// CS2's complex detail uses a blend mask; environment detail is per layer.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Detail<T> {
+    pub(crate) layer: u8,
+    pub(crate) color: Option<T>,
+    pub(crate) normal: Option<T>,
+    pub(crate) mask: Option<T>,
+    pub(crate) mode: DetailMode,
+    pub(crate) uv: Affine,
+    pub(crate) uv_set: u8,
+    pub(crate) mask_uv_set: u8,
+    pub(crate) strength: f32,
+    pub(crate) blend_factor: f32,
+    pub(crate) blend_to_full: f32,
+    pub(crate) gamma22: bool,
+    pub(crate) tint: [f32; 3],
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum DetailMode {
+    Mod2x,
+    Overlay,
+    Normal,
+    OverlayNormal,
+    Environment,
+    Lightmapped,
+}
+
+impl<T> Detail<T> {
+    pub(crate) fn textures(&self) -> impl Iterator<Item = (&T, Slot)> {
+        self.color
+            .iter()
+            .chain(&self.normal)
+            .map(|name| (name, Slot::Colour))
+            .chain(self.mask.iter().map(|name| (name, Slot::ColourOrMask)))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

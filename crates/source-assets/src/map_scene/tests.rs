@@ -174,7 +174,6 @@ fn batch(
         material: material.to_owned(),
         surface,
         response: Default::default(),
-        water_depth: Vec::new(),
         overlay: false,
         overlay_order: 0,
         uvs: vec![[0.0; 2]; positions.len()],
@@ -555,6 +554,21 @@ fn golden_scene() -> SceneInput {
     );
     decal.uvs2 = CORNER_UVS.to_vec();
     decal.light = vertex_light(4);
+    decal.response.detail.push(super::Detail {
+        layer: 0,
+        color: None,
+        normal: Some("fixture/panel_normal.vtex".to_owned()),
+        mask: None,
+        mode: super::DetailMode::Environment,
+        uv: [4.0, 0.0, 0.0, 0.0, 4.0, 0.0],
+        uv_set: 2,
+        mask_uv_set: 1,
+        strength: 0.5,
+        blend_factor: 1.0,
+        blend_to_full: 0.0,
+        gamma22: false,
+        tint: [1.0; 3],
+    });
 
     let mut pool = quad(
         "fixture/water.vmat",
@@ -568,6 +582,7 @@ fn golden_scene() -> SceneInput {
     );
     pool.paint = vec![[0; 4], [255, 0, 0, 0], [255, 0, 255, 0], [0, 0, 255, 0]];
     pool.light = vertex_light(4);
+    pool.response.water_refraction_limit = Some(0.1);
 
     let flame = quad(
         "fixture/flame.vmat",
@@ -594,6 +609,7 @@ fn golden_scene() -> SceneInput {
     SceneInput {
         batches,
         has_light_probes: true,
+        environment_brdf: Some([0, 0, 0, 60].repeat(super::format::BRDF_EDGE.pow(2))),
         actor_lighting: Some(super::ActorLighting {
             origin: [0.0; 3],
             step: 96.0,
@@ -2051,9 +2067,9 @@ fn reads_a_single_channel_blend_mask_and_admits_sheets_only_for_atlases() {
         Encoding::R8
     );
     for expected in [
-        ("flame", 512, true),
-        ("fixture/ground.vtex", 512, false),
-        ("fixture/rock.vtex", 512, false),
+        ("flame", 1024, true),
+        ("fixture/ground.vtex", 1024, false),
+        ("fixture/rock.vtex", 1024, false),
         ("fixture/blend_mask.vtex", 256, false),
     ] {
         let asked = source.asked.lock().unwrap();

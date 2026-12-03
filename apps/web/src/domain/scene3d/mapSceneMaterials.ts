@@ -1,7 +1,7 @@
 /** One material per batch: which defines its shader takes, and the uniforms behind them. */
 import {
   AdditiveBlending, CustomBlending, DoubleSide, DstColorFactor, FrontSide, MeshBasicMaterial, OneFactor, SrcColorFactor,
-  Vector3, Vector4, ZeroFactor,
+  Vector3, Vector4, ZeroFactor, type Vector2,
   type IUniform, type Plane, type Texture,
 } from 'three';
 
@@ -13,6 +13,14 @@ import {
 import { ALPHA_COVERAGE_GLSL, PARALLAX_GLSL, bindSurfaceMaps, surfaceResponseShader } from './mapSurfaceResponse';
 
 export type Uniforms = Record<string, IUniform>;
+
+export interface WaterOpaqueSceneUniforms {
+  readonly tOpaqueColor: IUniform<Texture | null>;
+  readonly tOpaqueDepth: IUniform<Texture | null>;
+  readonly uScreenSize: IUniform<Vector2>;
+  readonly uCameraNearFar: IUniform<Vector2>;
+  readonly hasOpaqueScene: IUniform<boolean>;
+}
 
 /** What the surfaces of one pass (the map, or its 3D skybox) are drawn with. */
 export interface SurfacePass {
@@ -33,6 +41,7 @@ export interface SurfacePass {
   /** World units per Source unit: one, but the sky camera's scale in the 3D skybox. */
   readonly worldScale: number;
   readonly sky: boolean;
+  readonly waterOpaqueScene?: WaterOpaqueSceneUniforms;
 }
 
 export interface SurfaceMaterial {
@@ -223,7 +232,7 @@ export function createSurfaceMaterial(batch: MapBatch, pass: SurfacePass, gridDi
   if (blend?.kind === 'height' || blend?.kind === 'decal') define('MAP_SECOND_UV');
   if (water !== null) {
     define('MAP_WATER');
-    if (batch.waterDepth != null) define('MAP_WATER_DEPTH');
+    if (pass.waterOpaqueScene !== undefined) define('MAP_WATER_OPAQUE_SCENE');
     if (debris) define('MAP_WATER_DEBRIS');
   }
   if (water !== null || blend?.kind === 'height' || blend?.kind === 'mask') define('MAP_PAINT');
@@ -235,22 +244,18 @@ export function createSurfaceMaterial(batch: MapBatch, pass: SurfacePass, gridDi
   const size: Pair = [top?.width ?? 1, top?.height ?? 1];
   const uvTransform = new Vector4(...baseUvTransform(batch.uvOrigin, batch.uvStep, base, size, 0));
   const surfaceUniforms = bindSurfaceMaps(data, batch, pass.texture, pass.whiteOcclusion, defines);
-  if (alpha === 'cutout' && Object.keys(defines).some((name) => name.startsWith('SURFACE_NORMAL_'))) {
+  const hasNormal = Object.keys(defines).some((name) => name.startsWith('SURFACE_NORMAL_') || name.startsWith('DETAIL_NORMAL_'));
+  if (alpha === 'cutout' && hasNormal) {
     define('MAP_SPECULAR_AA');
   }
-  if (batch.lightmapUvs !== null && 'directionalMap' in pass.uniforms
-    && Object.keys(defines).some((name) => name.startsWith('SURFACE_NORMAL_'))) {
+  if (batch.lightmapUvs !== null && 'directionalMap' in pass.uniforms && hasNormal) {
     define('MAP_DIRECTIONAL_LIGHTMAP');
-    const uv = data.surfaceLayers[0]?.normalUv;
-    if (defines['MAP_SURFACE_LAYERS'] === 1 && defines['SURFACE_NORMAL_0'] === 1 && uv !== undefined
-      && uv[0] > 0 && uv[1] === 0 && uv[3] === 0 && uv[4] > 0 && data.uvScale.every((axis) => axis > 0)) {
-      define('MAP_DIRECTIONAL_PRIMARY');
-    }
   }
   // Layered terrain can fill WebGL2's 16 fragment texture units by itself.
   if (pass.reflective && (water !== null || glass !== null || alpha === 'opaque' && !pass.sky && !batch.overlay && blend === null
-    && ('MAP_METALNESS' in defines || Object.keys(defines).some((name) => name.startsWith('SURFACE_NORMAL_'))))) {
+    && ('MAP_METALNESS' in defines || hasNormal))) {
     define('MAP_LOCAL_REFLECTION');
+    if (water === null && glass === null && 'mapBrdf' in pass.uniforms) define('MAP_ENVIRONMENT_BRDF');
   }
   const moving = base.animation !== null || base.scroll[0] !== 0 || base.scroll[1] !== 0;
   const surfaceMotion = moving && !layered && 'MAP_SURFACE_LAYERS' in defines ? new Vector4() : null;
@@ -258,6 +263,7 @@ export function createSurfaceMaterial(batch: MapBatch, pass: SurfacePass, gridDi
   const uniforms: Uniforms = {
     ...pass.uniforms,
     ...surfaceUniforms,
+    mapReflectance: { value: response?.reflectance ?? 0.04 },
     ...(glass === null ? {} : {
       mapGlassTint: { value: glass.tint === null ? pass.white : pass.texture(glass.tint, true) },
       mapGlassOpacity: { value: glass.opacityRange },
@@ -272,7 +278,7 @@ export function createSurfaceMaterial(batch: MapBatch, pass: SurfacePass, gridDi
       mapParallaxFresnel: { value: parallax.emissiveFresnel },
     }),
     ...('MAP_METALNESS' in defines ? { mapMetalness: { value: response!.metalness } } : {}),
-    ...('MAP_ALPHA_MIPS' in defines ? { mapAlphaCutoffs: { value: new Float32Array(data.alphaCutoffs!) } } : {}),
+    ...('MAP_ALPHA_MIPS' in defines ? { mapAlphaCutoffs: { value: new Float32Array(data.alphaCutoffs!) }, mapAlphaAnisotropy: { value: material.map!.anisotropy } } : {}),
     ...(surfaceMotion === null ? {} : { surfaceMotion: { value: surfaceMotion } }),
     ...(blend?.kind === 'height' || 'MAP_SURFACE_PROJECTED' in defines ? {
       gridOrigin: { value: pass.grid.origin }, gridStep: { value: pass.grid.step },
@@ -292,11 +298,19 @@ export function createSurfaceMaterial(batch: MapBatch, pass: SurfacePass, gridDi
       decalMap: { value: pass.texture(blend.texture, true) },
       decalMultiply: { value: blend.multiply ? 1 : 0 },
     } : {}),
-    ...(water === null ? {} : waterUniforms(water, debris, pass)),
+    ...(water === null ? {} : {
+      ...waterUniforms(water, debris, pass),
+      ...pass.waterOpaqueScene,
+      waterRefractionLimit: { value: response?.waterRefractionLimit ?? 0.1 },
+    }),
   };
 
   material.defines = defines;
-  material.onBeforeCompile = (shader) => {
+  material.onBeforeCompile = (shader, renderer) => {
+    const anisotropy = uniforms['mapAlphaAnisotropy'];
+    if (anisotropy !== undefined && renderer !== null) {
+      anisotropy.value = Math.max(1, Math.min(material.map!.anisotropy, renderer.capabilities.getMaxAnisotropy()));
+    }
     Object.assign(shader.uniforms, uniforms);
     shader.vertexShader = VERTEX_PARS + shader.vertexShader
       .replace('#include <uv_vertex>', VERTEX_UV)

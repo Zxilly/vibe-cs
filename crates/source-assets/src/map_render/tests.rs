@@ -1414,3 +1414,63 @@ fn raises_water_and_measures_its_depth_over_the_solid_floor() {
         .expect("water batch");
     assert!((water.params.depth - 200.0).abs() < f32::EPSILON);
 }
+
+#[test]
+fn projects_local_overlay_volumes_onto_the_clipped_receivers() {
+    let projector = object([
+        ("m_pMaterial", string("dirt.vmat")),
+        ("m_nRenderOrder", int(4)),
+        ("m_flWidth", Kv3Value::Float(0.5)),
+        ("m_flHeight", Kv3Value::Float(0.5)),
+        ("m_flDepth", Kv3Value::Float(0.2)),
+        ("m_vUVStart", floats([0.25, 0.125])),
+        ("m_vUVEnd", floats([0.75, 0.625])),
+        ("m_vTintColor", floats([1.0, 0.8, 0.6, 0.5])),
+        (
+            "m_transform",
+            floats([1.0, 0.0, 0.0, 0.25, 0.0, 1.0, 0.0, 0.25, 0.0, 0.0, 1.0, 0.0]),
+        ),
+    ]);
+    let mut assets = Assets::new(with(
+        node(vec![scene_object("floor.vmdl", IDENTITY)], Vec::new()),
+        "m_infoOverlays",
+        list([projector]),
+    ));
+    assets
+        .models
+        .insert("floor.vmdl".to_owned(), model(vec![draw_call("a.vmat")]));
+    assets.data.insert(
+        "dirt.vmat".to_owned(),
+        layered_material(
+            "csgo_projected_decals.vfx",
+            &[("g_tColor", "dirt.vtex")],
+            &[("F_BLEND_MODE", 1)],
+            &[],
+        ),
+    );
+    let render = assets.assemble();
+    let decal = render
+        .batches
+        .iter()
+        .find(|batch| batch.overlay)
+        .expect("projected polygon");
+    assert_eq!(
+        (decal.overlay_order, decal.surface.alpha),
+        (4, crate::AlphaMode::Mod2x)
+    );
+    assert_eq!(render.report.projected_overlay_triangles, 2);
+    assert_eq!(render.report.skipped_projected_overlays, 0);
+    assert!(
+        decal
+            .positions
+            .iter()
+            .all(|p| (0.0..=0.5).contains(&p[0]) && (0.0..=0.5).contains(&p[1]))
+    );
+    assert!(
+        decal
+            .uvs
+            .iter()
+            .all(|uv| (0.25..=0.75).contains(&uv[0]) && (0.125..=0.625).contains(&uv[1]))
+    );
+    assert_eq!(decal.tints, [[255, 204, 153, 128]; 4]);
+}

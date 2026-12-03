@@ -9,9 +9,9 @@
 //! Assembled are what the world nodes place (scene objects, aggregate fragments
 //! and clutter, with the vertex paint the nodes bind to single draw calls), the
 //! models of the entities shown at the start of a round ([`props`]), the 3D
-//! skybox as a second world, and the 2D sky ([`sky`]). Not assembled, and not
-//! counted in [`MapRenderReport`]: the projected decals of `m_infoOverlays`,
-//! and the hanging wires of `path_particle_rope_clientside`, which name no model.
+//! skybox as a second world, and the 2D sky ([`sky`]). Projected world-node
+//! overlays are clipped to the opaque receivers after placing the models.
+//! The hanging wires of `path_particle_rope_clientside` name no model.
 //! Materials, models and layers that are left out are counted there. A material
 //! that cannot be used is such a case, not a failure: the caller decides how
 //! much may be missing.
@@ -40,6 +40,7 @@ mod entities;
 mod lighting;
 mod material;
 pub(crate) mod model;
+mod overlays;
 pub(crate) mod pose;
 mod probes;
 mod props;
@@ -95,8 +96,6 @@ pub(crate) struct MapRenderBatch {
     /// How to draw that material.
     pub(crate) surface: SurfaceMaterial,
     pub(crate) response: MapMaterialResponse<String>,
-    /// Source units, measured from each water vertex to the visible bed.
-    pub(crate) water_depth: Vec<f32>,
     /// The placement is a decal lying on other geometry, so it needs a depth
     /// offset to win against the surface under it.
     pub(crate) overlay: bool,
@@ -190,6 +189,8 @@ pub enum LightingFallback {
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct MapRenderReport {
     pub world_nodes: usize,
+    pub projected_overlay_triangles: usize,
+    pub skipped_projected_overlays: usize,
     /// Draw calls emitted, counting each placement.
     pub placed_draws: usize,
     /// Of those, placements that move, rotate or scale their model.
@@ -412,8 +413,10 @@ fn world(
         assembler.node(node)?;
     }
     assembler.entities(&entities)?;
+    let mut batches = std::mem::take(&mut assembler.batches);
+    assembler.project_overlays(&nodes, &mut batches)?;
     let mut report = assembler.report;
-    let mut batches = assembler.batches.into_values().collect::<Vec<_>>();
+    let mut batches = batches.into_values().collect::<Vec<_>>();
     water_depth::measure(&mut batches);
     // Rayon makes caches for every piece it splits the batches into: a few
     // pieces a thread are enough to share the work.
@@ -936,7 +939,7 @@ impl<S: AssetSource> Assembler<'_, S> {
                 let resolved = base_material::resolve(name, data.as_ref())
                     .unwrap_or(ResolvedMaterial::Skip(SkipReason::Unsupported));
                 if let (Some(data), ResolvedMaterial::Surface(surface)) = (&data, &resolved) {
-                    response = material::response(data, &surface.shader);
+                    response = material::response(data, surface);
                 }
                 resolved
             }
@@ -1006,7 +1009,6 @@ impl<S: AssetSource> Assembler<'_, S> {
                 material: name.to_owned(),
                 surface: surface.clone(),
                 response: resolved.1.clone(),
-                water_depth: Vec::new(),
                 overlay: placement.overlay,
                 overlay_order: placement.overlay_order,
                 positions: Vec::new(),
@@ -1062,6 +1064,11 @@ impl<S: AssetSource> Assembler<'_, S> {
         let blend = surface.blend.as_deref();
         let blend_uv2 = blend.is_some_and(samples_second_set);
         if blend_uv2
+            || batch
+                .response
+                .detail
+                .iter()
+                .any(|detail| detail.uv_set == 2 || detail.mask_uv_set == 2)
             || surface
                 .surface_layers
                 .iter()
@@ -1069,7 +1076,8 @@ impl<S: AssetSource> Assembler<'_, S> {
                 .any(|(set, _)| set == 2)
         {
             has_uv &= !blend_uv2 || !draw.second_uvs.is_empty();
-            extend(&mut batch.uvs2, &draw.second_uvs, [0.0; 2], vertices);
+            let alternate = if second { &draw.uvs } else { &draw.second_uvs };
+            extend(&mut batch.uvs2, alternate, [0.0; 2], vertices);
         }
         let layered = matches!(blend, Some(Blend::Height { .. } | Blend::Mask { .. }));
         if layered || surface.water.is_some() {

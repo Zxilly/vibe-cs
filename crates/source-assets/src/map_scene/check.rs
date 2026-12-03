@@ -18,6 +18,9 @@ use crate::Result;
 const MAX_BACKDROP_EDGE: u32 = 512;
 
 pub(super) fn check(manifest: &Manifest, binary: &[u8]) -> Result<()> {
+    if let Some(offset) = manifest.environment_brdf {
+        view(binary, offset, super::format::BRDF_EDGE.pow(2) * 4)?;
+    }
     if !manifest.lighting.exposure.valid() {
         return Err(invalid("invalid lighting exposure"));
     }
@@ -203,6 +206,12 @@ fn check_material(material: &Material, textures: &[Texture], lightmaps: &[usize]
     }
     let response = &material.response;
     if !(0.0..=1.0).contains(&response.metalness)
+        || response
+            .reflectance
+            .is_some_and(|f0| !(0.0..=1.0).contains(&f0))
+        || response
+            .water_refraction_limit
+            .is_some_and(|limit| material.water.is_none() || limit < 0.0)
         || response.glass.as_ref().is_some_and(|glass| {
             material.alpha != Alpha::Blend
                 || !(0.0..=1.0).contains(&glass.roughness)
@@ -220,6 +229,28 @@ fn check_material(material: &Material, textures: &[Texture], lightmaps: &[usize]
     }
     for (index, kind) in response.textures() {
         slot(index, kind)?;
+    }
+    let mut last_layer = None;
+    for detail in &response.detail {
+        let layers = match material.blend.as_ref() {
+            Some(Blend::Height { layers, .. }) => layers.len(),
+            Some(Blend::Mask { .. }) if detail.mode == super::DetailMode::Lightmapped => 2,
+            _ => 1,
+        };
+        if usize::from(detail.layer) >= layers
+            || last_layer.is_some_and(|last| last >= detail.layer)
+            || detail.uv_set > 2
+            || !(1..=2).contains(&detail.mask_uv_set)
+            || (detail.color.is_none() && detail.normal.is_none())
+            || material.unlit
+            || material.water.is_some()
+        {
+            return Err(invalid("invalid material detail"));
+        }
+        last_layer = Some(detail.layer);
+        for (index, kind) in detail.textures() {
+            slot(index, kind)?;
+        }
     }
     if let Some(blend) = &material.blend {
         blend.try_map(slot)?;
@@ -349,12 +380,6 @@ fn check_batch(
         || (batch.lightmap_uvs.is_some() && (material.unlit || !lightmapped))
     {
         return Err(invalid("batch light"));
-    }
-    if let Some(offset) = batch.water_depth {
-        if material.water.is_none() {
-            return Err(invalid("water depth on a solid surface"));
-        }
-        view(binary, offset, vertices * 2)?;
     }
     let indices = view(binary, batch.indices, batch.index_count * 2)?
         .as_chunks::<2>()

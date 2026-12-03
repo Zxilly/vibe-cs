@@ -42,31 +42,34 @@ function kinds(batch: InstancedBufferGeometry) {
   return values(batch, 'style', 2).filter((_, index) => index % 2 === 0);
 }
 
+function spriteIndices(batch: InstancedBufferGeometry) {
+  return values(batch, 'style', 2).filter((_, index) => index % 2 === 1);
+}
+
 it('resolves separate posed 1P and 3P layers while keeping POV bounce lights in world space', () => {
   const combat = new CombatEffectsRenderer();
   const resolve = vi.fn(attachments);
   combat.setEvents([{ ...shot, secondary: true }]);
-  combat.update({ ...frame, resolveAttachments: resolve });
+  const duringFlash = { ...frame, currentTick: 64.8, resolveAttachments: resolve };
+  combat.update(duringFlash);
   const world = batches(combat.world);
   const pov = batches(combat.viewmodel);
-  expect(kinds(world.additive)).toEqual([0, 1, 3]);
-  expect(kinds(world.alpha)).toEqual([2]);
+  expect(kinds(world.additive)).toEqual([0, 0, 0, 0, 0, 0, 0, 0, 1, 3]);
+  expect(world.alpha.instanceCount).toBe(0);
   expect(world.casings.count).toBe(1);
-  const worldFlashSize = values(world.additive, 'startSize', 4).slice(0, 8);
-  const worldFlashTint = values(world.additive, 'tint', 4).slice(0, 8);
+  const worldFlashSize = values(world.additive, 'startSize', 4);
   expect(pov.additive.instanceCount).toBe(0);
   expect(resolve.mock.calls[0]![0].secondary).toBe(true);
   expect(resolve.mock.calls[0]![0].tick).toBe(64);
-  combat.update({ ...frame, resolveAttachments: resolve, povActorId: 'alpha', viewmodelVisible: true });
+  combat.update({ ...duringFlash, povActorId: 'alpha', viewmodelVisible: true });
   expect(kinds(world.additive)).toEqual([3]);
-  expect(kinds(pov.additive)).toEqual([0, 1]);
-  expect(kinds(pov.alpha)).toEqual([2]);
+  expect(kinds(pov.additive)).toEqual([0, 0, 0, 0, 0, 0, 0, 0, 1]);
+  expect(pov.alpha.instanceCount).toBe(0);
   const povFlashSize = values(pov.additive, 'startSize', 4);
-  const povFlashTint = values(pov.additive, 'tint', 4);
-  for (const i of [0, 4]) {
-    expect(povFlashSize[i + 3]).toBeCloseTo(worldFlashSize[i + 3]! * 0.55);
-    expect(povFlashTint[i]! * povFlashTint[i + 3]!).toBeLessThan(worldFlashTint[i]! * worldFlashTint[i + 3]! * 0.5);
+  for (let i = 3; i < 6 * 4; i += 4) {
+    expect(povFlashSize[i]).toBeCloseTo(worldFlashSize[i]! * 0.35 * 0.87);
   }
+  expect(values(pov.additive, 'endAngle', 4).at(-2)!).toBeLessThan(povFlashSize.at(-2)!);
   expect(pov.casings.count).toBe(1);
   expect(values(pov.additive, 'startSize', 4)[0]).toBe(4);
   expect(combat.pointLights.uDynamicPointPosRadius.value[0]!.x).toBe(0);
@@ -90,7 +93,7 @@ it('tracks confirm-only tracer motion with cadence and suppression policy', () =
   combat.update({ ...frame, currentTick: 65 });
   const initial = values(additive, 'endAngle', 4).at(-2)!;
   combat.update({ ...frame, currentTick: 68 });
-  expect(kinds(additive)).toEqual([3]);
+  expect(kinds(additive).at(-1)).toBe(3);
   expect(values(additive, 'endAngle', 4).at(-2)).toBeLessThan(initial);
   expect(values(additive, 'startSize', 4)[2]).toBeLessThan(0);
   combat.update({ ...frame, currentTick: 72 });
@@ -101,13 +104,26 @@ it('tracks confirm-only tracer motion with cadence and suppression policy', () =
 it('uses authored frame crops and advances the shared muzzle sheet by replay shot age', () => {
   const combat = new CombatEffectsRenderer();
   const bundle = nativeSpriteFixture();
-  combat.setNativeSprites(bundle);
+  const sheet = bundle.native.sheets.muzzleAlternate;
+  const sequence = sheet.sequences[0]!;
+  const animated = {
+    ...bundle,
+    native: { ...bundle.native, sheets: {
+      ...bundle.native.sheets,
+      muzzleAlternate: { ...sheet, sequences: [{
+        ...sequence,
+        frames: [...Array.from({ length: 6 }, () => sequence.frames[0]!), sequence.frames[1]!],
+      }] },
+    } },
+  };
+  combat.setNativeSprites(animated);
   combat.setEvents([shot]);
   const { additive } = batches(combat.world);
   const pov = batches(combat.viewmodel);
   const bloom = combat.worldBloom.children[0] as Mesh<InstancedBufferGeometry, RawShaderMaterial>;
   const textures = bloom.material.uniforms['spriteMaps']!.value as CompressedTexture[];
-  expect(textures[0]!.mipmaps[0]).toBe(bundle.native.sheets.muzzleFire.texture.mips[0]);
+  expect(textures[2]!.mipmaps[0]).toBe(sheet.texture.mips[0]);
+  expect(textures.at(-1)!.mipmaps[0]).toBe(bundle.heFlare.mips[0]);
   combat.update(frame);
   expect(values(additive, 'spriteRect', 4).slice(0, 4)).toEqual([0, 0, 0.25, 0.5]);
   expect(values(additive, 'spriteBounds', 4).slice(0, 4)).toEqual([0, 0, 0.5, 1]);
@@ -116,8 +132,8 @@ it('uses authored frame crops and advances the shared muzzle sheet by replay sho
   combat.update(frame);
   expect(values(additive, 'spriteRect', 4).slice(0, 4)).toEqual([0, 0, 0.25, 0.5]);
   const disposed = vi.fn();
-  textures[0]!.addEventListener('dispose', disposed);
-  combat.setNativeSprites(bundle);
+  textures[2]!.addEventListener('dispose', disposed);
+  combat.setNativeSprites(animated);
   expect(disposed).not.toHaveBeenCalled();
   combat.dispose();
   expect(disposed).toHaveBeenCalledOnce();
@@ -129,12 +145,12 @@ it('uses compact silenced effects and delays bolt-action ejection', () => {
   combat.setEvents([{ ...shot, weaponItem: 60 }]);
   combat.update(frame);
   expect(kinds(additive)).toEqual([0]);
-  expect(kinds(alpha)).toEqual([2]);
+  expect(alpha.instanceCount).toBe(0);
   const suppressedSize = values(additive, 'startSize', 4)[3]!;
   const suppressedLight = combat.pointLights.uDynamicPointColorIntensity.value[0]!.w;
   combat.setEvents([{ ...shot, weaponItem: 9 }]);
-  combat.update(frame);
-  expect(kinds(additive)).toEqual([0, 1, 3]);
+  combat.update({ ...frame, currentTick: 64.8 });
+  expect(kinds(additive)).toEqual([0, 0, 0, 0, 0, 0, 1, 3]);
   expect(values(additive, 'startSize', 4)[3]).toBeGreaterThan(suppressedSize * 4);
   expect(combat.pointLights.uDynamicPointColorIntensity.value[0]!.w).toBeGreaterThan(suppressedLight * 4);
   expect(casings.count).toBe(0);
@@ -144,6 +160,24 @@ it('uses compact silenced effects and delays bolt-action ejection', () => {
   expect(casings.count).toBe(1);
   combat.update({ ...frame, currentTick: 64 * 3 });
   expect(casings.count).toBe(0);
+  combat.dispose();
+});
+
+it('fades the HDR core and directional tongue before the alpha wisps expire', () => {
+  const combat = new CombatEffectsRenderer();
+  const { additive, alpha } = batches(combat.world);
+  combat.setEvents([{ kind: 'shot', id: 62, tick: 64, actorId: 'alpha', weaponItem: 7 }]);
+  combat.update({ ...frame, currentTick: 65 });
+  expect(spriteIndices(additive).slice(-3)).toEqual([9, 1, 1]);
+  expect(kinds(additive).at(-1)).toBe(1);
+  expect(values(additive, 'tint', 4).at(-3)).toBeGreaterThan(1);
+  expect(alpha.instanceCount).toBe(0);
+  combat.update({ ...frame, currentTick: 67.3 });
+  expect(additive.instanceCount).toBe(0);
+  expect(kinds(alpha)).toEqual([2, 2]);
+  expect(values(alpha, 'tint', 4).at(-1)).toBeLessThan(0.15);
+  combat.update({ ...frame, currentTick: 77 });
+  expect(alpha.instanceCount).toBe(0);
   combat.dispose();
 });
 
@@ -275,7 +309,7 @@ it('caps submission and lets the additive bloom group share depth-aware pooled b
   expect(bloom.material.uniforms['smoke']!.value).toBe(smoke);
   const resolve = vi.fn(attachments);
   combat.setEvents(Array.from({ length: 1200 }, (_, id) => ({ ...shot, id })));
-  combat.update({ ...frame, resolveAttachments: resolve });
+  combat.update({ ...frame, currentTick: 66.8, resolveAttachments: resolve });
   expect(world.additive.instanceCount).toBe(384);
   expect(world.alpha.instanceCount).toBe(192);
   expect(world.casings.count).toBe(96);

@@ -7,7 +7,7 @@ import {
 import type { NativeUtilitySpriteBundle, NativeUtilitySprites } from '../../data/utilitySprites';
 import type { ReplayBulletTrace, ReplayFrameRecord } from '../../shared/desktop/dto';
 import { frameIndexAtTick, replayEventsBetween } from '../map/replayModel';
-import { fireFrameAt, type FireSequence } from './fireSheetAnimation';
+import { fireCurve, fireFrameAt, fireMovement, type FireCurveKey, type FireSequence } from './fireSheetAnimation';
 import { createTexture } from './mapSceneTextures';
 import type { PlayerReplayEvents } from './playerPose';
 import { sourcePoint } from './sceneMath';
@@ -212,8 +212,13 @@ const clamp01 = (x: number) => Math.max(0, Math.min(1, x));
 const COMBAT_SHEETS = ['muzzleFire', 'muzzleFlame', 'muzzleAlternate', 'muzzleSmoke', 'impactSpark',
   'impactDust', 'bloodSpray', 'headshot'] as const satisfies readonly (keyof NativeUtilitySprites['sheets'])[];
 type CombatSheet = typeof COMBAT_SHEETS[number];
-const COMBAT_TEXTURES = [...COMBAT_SHEETS, 'tracer'] as const;
+const COMBAT_TEXTURES = [...COMBAT_SHEETS, 'tracer', 'muzzleGlow'] as const;
 const FULL_IMAGE = [0, 0, 1, 1] as const;
+const MUZZLE_TONGUE = 1;
+const MUZZLE_ATTACHMENT_SECONDS = 0.20;
+const MUZZLE_CORE_SECONDS = 0.05;
+const COMPENSATOR_DELAY = 0.0075;
+const PRIMARY_FLASH_FADE = 0.015;
 const STONE_CHIP = 9;
 const WOOD_SPLINTER = 10;
 const GLASS_SHARD = 11;
@@ -235,6 +240,47 @@ const impactDebris = {
 } as const;
 type SpriteFrame = FireSequence['frames'][number];
 const PISTOLS = new Set([1, 2, 3, 4, 30, 32, 36, 61, 63, 64]);
+
+// DATA from particles/unified_weapon_fx in CS2's pak01. These are the
+// particle-field-18 radius splines, before the renderer's radius scale.
+const akFlashRadius: readonly FireCurveKey[] = [
+  [0, 4.636, 33.635643], [0.159474, 10, 6.992], [0.478421, 7.98112, -8.511557],
+  [0.66152, 5.7268, -10.038443], [1, 2.74528, -8.808568],
+];
+const akAlternateRadius: readonly FireCurveKey[] = [
+  [0, 3.43208, 38.002357], [0.104183, 7.39128, 6.669774], [0.364642, 5.86416, -5.405785],
+  [0.648252, 4.45016, -5.697324], [1, 2.244319, -6.271082],
+];
+const pistolFlashRadius: readonly FireCurveKey[] = [
+  [0, 2.212, 33.391228], [0.053547, 4, 0], [0.624095, 2.212, -1.479376], [1, 2.59984, 1.031752],
+];
+const sniperFlashRadius: readonly FireCurveKey[] = [
+  [0, 9.30048, 4.014896], [0.611802, 11.7568, -1.767692], [1.645535, 6.39168, -1.869643],
+  [4, 5.42208, -0.411813],
+];
+
+const rgb = (r: number, g: number, b: number) => [r / 255, g / 255, b / 255] as const;
+const gasColorMin = rgb(198, 131, 80);
+const gasColorMax = rgb(216, 216, 216);
+const alternateGasTint = rgb(205, 133, 63);
+const compensatorTint = rgb(219, 162, 105);
+const compensatorBloomTint = rgb(230, 176, 89);
+const smokeTint = rgb(169, 168, 166);
+const lerp = (min: number, max: number, t: number) => min + (max - min) * t;
+
+// WebGL transfer fitted to the two native Mirage AK captures. Keep these
+// gains separate from the authored VPCF parameters above. Our HDR target
+// combines the contributions of Source 2's scene and effects-bloom draws.
+const muzzleRadiance = {
+  world: {
+    gas: [1, 1.5, 1.1], core: [1.6, 1.75, 0.65], glow: [2.1, 2.5, 0.85],
+    gasRadius: 1, coreRadius: 1.7, glowRadius: 7.2,
+  },
+  viewmodel: {
+    gas: [0.65, 0.65, 0.20], core: [0.90, 1.1, 0.30], glow: [0.37, 0.407, 0.1554],
+    gasRadius: 0.87, coreRadius: 0.8, glowRadius: 8.8,
+  },
+} as const;
 
 function spriteUniforms() {
   return {
@@ -348,7 +394,13 @@ void main() {
     float c = cos(endAngle.w), s = sin(endAngle.w);
     vec2 cornerInFrame = mix(spriteBounds.xy, spriteBounds.zw, corner);
     vec2 shape = (cornerInFrame - 0.5) * vec2(2.0, -2.0);
-    p = a + vec3(mat2(c, s, -s, c) * shape * startSize.w, 0.0);
+    if (shapeKind == ${MUZZLE_TONGUE}) {
+      vec2 axis = a.xy * b.z - b.xy * a.z;
+      axis = dot(axis, axis) > 0.000001 ? normalize(axis) : vec2(0.0, 1.0);
+      p = a + vec3(mat2(axis.y, -axis.x, axis.x, axis.y) * (shape * vec2(0.55, 1.0)) * startSize.w, 0.0);
+    } else {
+      p = a + vec3(mat2(c, s, -s, c) * shape * startSize.w, 0.0);
+    }
   }
   gl_Position = clipPosition = projectionMatrix * vec4(p, 1.0);
 }
@@ -603,7 +655,7 @@ export class CombatEffectsRenderer {
     for (const [i, id] of COMBAT_TEXTURES.entries()) {
       maps[i]?.dispose();
       maps[i] = sprites === null ? null : createTexture(
-        id === 'tracer' ? sprites.native.textures.tracer : sprites.native.sheets[id].texture,
+        id === 'tracer' ? sprites.native.textures.tracer : id === 'muzzleGlow' ? sprites.heFlare : sprites.native.sheets[id].texture,
         false, 'clamp',
       );
     }
@@ -691,10 +743,12 @@ export class CombatEffectsRenderer {
     const showShell = shellAge >= 0 && shellAge < SHELL_SECONDS;
     const suppressed = shot.suppressed ?? (shot.weaponItem === 60 || shot.weaponItem === 61);
     const observed = shot.actorId === frame.povActorId;
-    if (age < 0.20 || showShell) {
+    if (age < MUZZLE_ATTACHMENT_SECONDS || showShell) {
       const shellTick = shot.tick + delay * frame.tickRate;
       this.resolve(frame, shot, 'world', shellTick);
-      if (this.pose.hasMuzzle && age < 0.065) this.light(frame.cameraPosition, age, suppressed, bolt);
+      if (this.pose.hasMuzzle && age < 0.065) this.light(
+        frame.cameraPosition, age, suppressed, bolt, shot.weaponItem === 7 && observed && frame.viewmodelVisible,
+      );
       if (!observed) this.weaponEffects(this.worldLayer, shot, age, shellAge, showShell, suppressed, bolt);
       else if (frame.viewmodelVisible && this.viewLayer !== null) {
         this.resolve(frame, shot, 'viewmodel', shellTick);
@@ -723,38 +777,8 @@ export class CombatEffectsRenderer {
 
   private weaponEffects(layer: CombatLayer, shot: CombatShot, age: number, shellAge: number, showShell: boolean, suppressed: boolean, bolt: boolean): void {
     const { id, weaponItem } = shot;
-    const { muzzle, muzzleDirection, shell, shellDirection, shellFloorY } = this.pose;
-    if (this.pose.hasMuzzle && age < 0.20) {
-      const lifetime = suppressed ? 0.045 : bolt ? 0.065 : 0.055;
-      const flicker = noise(id, 1);
-      const firstPerson = layer.perspective === 'viewmodel';
-      const width = (suppressed ? 2.3 : bolt ? 14 : 9) * (firstPerson ? 0.55 : 1);
-      this.direction.copy(muzzleDirection).normalize();
-      if (age < lifetime) {
-        const progress = age / lifetime;
-        const envelope = (1 - progress) ** 2;
-        const red = firstPerson ? (suppressed ? 1.0 : 2.45) : (suppressed ? 1.35 : 5.4);
-        const green = firstPerson ? (suppressed ? 0.46 : 0.98) : (suppressed ? 0.72 : 2.1);
-        const sequence = Math.floor(4 * flicker);
-        this.a.copy(muzzle).addScaledVector(this.direction, width * 0.22);
-        layer.additive.push(0, 'muzzleFire', this.a, this.a, width * (0.9 + 0.3 * flicker), flicker * 6.28,
-          red, green, firstPerson ? 0.19 : 0.35, envelope, this.frame('muzzleFire', sequence, progress));
-        if (!suppressed) {
-          const sniper = bolt || weaponItem === 11 || weaponItem === 38;
-          const sprite = sniper || PISTOLS.has(weaponItem) ? 'muzzleFlame' : 'muzzleAlternate';
-          this.b.copy(muzzle).addScaledVector(this.direction, width * 0.85);
-          layer.additive.push(1, sprite, this.b, this.b, width * 0.78, flicker * 6.28 + 0.5,
-            firstPerson ? 1.6 : 3.2, firstPerson ? 0.53 : 1.35, firstPerson ? 0.11 : 0.24,
-            (firstPerson ? 0.44 : 0.72) * envelope, this.frame(sprite, sprite === 'muzzleFlame' ? 0 : sequence, progress));
-        }
-      }
-      this.a.copy(muzzle).addScaledVector(this.direction, age * (suppressed ? 33 : 68));
-      this.a.y += age * 13;
-      const smokeRadius = width * (firstPerson ? 0.85 : 0.3) + age * 19;
-      const smokeAlpha = (firstPerson ? 0.19 : 0.28) * (1 - age / 0.20) * Math.min(1, age / 0.028 + 0.15);
-      layer.alpha.push(2, 'muzzleSmoke', this.a, this.a, smokeRadius, flicker * 6.28 + age,
-        0.42, 0.39, 0.33, smokeAlpha, this.frame('muzzleSmoke', Math.floor(flicker * 2), age / 0.20));
-    }
+    const { shell, shellDirection, shellFloorY } = this.pose;
+    if (this.pose.hasMuzzle && age < MUZZLE_ATTACHMENT_SECONDS) this.muzzle(layer, id, weaponItem, age, suppressed, bolt);
     if (showShell && this.pose.hasShell && layer.shells.count < layer.shells.instanceMatrix.count) {
       const salt = noise(id, 2);
       this.velocity.copy(shellDirection).normalize().multiplyScalar(48 + 35 * salt);
@@ -769,11 +793,107 @@ export class CombatEffectsRenderer {
     }
   }
 
-  private light(camera: Point, age: number, suppressed: boolean, bolt: boolean): void {
+  private muzzle(layer: CombatLayer, id: number, weaponItem: number, age: number, suppressed: boolean, bolt: boolean): void {
+    const { muzzle, muzzleDirection } = this.pose;
+    const firstPerson = layer.perspective === 'viewmodel';
+    const pistol = PISTOLS.has(weaponItem);
+    const sniper = bolt || weaponItem === 11 || weaponItem === 38;
+    // AK's first-person wrapper sets CP5.x to .35. Pistol uses CP3.x (.25
+    // in fps_view, .5 in thirdperson). The sniper FPS preview offsets CP0.
+    const scale = pistol ? (firstPerson ? 0.25 : 0.5) : firstPerson && !sniper ? 0.35 : 1;
+    const transfer = muzzleRadiance[layer.perspective];
+    const shotRandom = noise(id, 1);
+    this.origin.copy(muzzle).addScaledVector(muzzleDirection, sniper && firstPerson ? 3 : 0);
+    const alternate = !pistol && !sniper && shotRandom >= 0.5;
+    const count = suppressed ? 1 : sniper ? 4 : 6;
+    const sprite = alternate ? 'muzzleAlternate' : 'muzzleFire';
+    const curve = pistol ? pistolFlashRadius : sniper ? sniperFlashRadius : alternate ? akAlternateRadius : akFlashRadius;
+    for (let i = 0; i < count; i++) {
+      const salt = 24 + i * 7;
+      const life = suppressed ? 0.045 : sniper ? lerp(0.15, 0.20, noise(id, salt))
+        : alternate ? lerp(0.05, 0.095, noise(id, salt)) : 0.05;
+      if (age >= life) continue;
+      const ordinal = i / Math.max(1, count - 1);
+      const distribution = ordinal * lerp(alternate ? 0.1 : 0.5, 1, noise(id, salt + 1));
+      const speed = pistol ? 0 : sniper ? 10 : alternate ? 50 : lerp(100, 150, noise(id, salt + 2));
+      const axial = pistol ? 10 * distribution : sniper ? 1 + 3 * ordinal
+        : alternate ? 15 * distribution : lerp(3, 20, distribution);
+      this.a.copy(this.origin).addScaledVector(muzzleDirection, (axial + fireMovement(age, speed, 0, 0.8)) * scale);
+      const baseRadius = lerp(alternate ? 0.75 : 1, alternate ? 1 : 1.5, noise(id, salt + 3));
+      const radius = fireCurve(curve, sniper ? i : distribution) * baseRadius * scale * (alternate || pistol || sniper ? 1 : 0.5);
+      const opacity = suppressed ? 0.12 : sniper ? lerp(0.47, 0.71, noise(id, salt + 4))
+        : pistol ? lerp(0.196078, 0.392157, noise(id, salt + 4))
+        : alternate ? lerp(0.705882, 0.784314, noise(id, salt + 4)) : lerp(0.235294, 0.588235, noise(id, salt + 4));
+      const tint = noise(id, salt + 5);
+      const color = alternate ? alternateGasTint : [1, 1, 1] as const;
+      const overbright = 4; // m_flOverbrightFactor, with m_flAddSelfAmount = 1 in the additive renderer.
+      const sequence = Math.floor((sniper ? 3 : 4) * noise(id, salt + 6));
+      const frame = alternate ? lerp(0.35, 0.85, distribution) + 9 * age : lerp(0.25, 0.8, tint) + 5 * age;
+      layer.additive.push(0, sprite, this.a, this.a, radius * (suppressed ? 0.5 : transfer.gasRadius),
+        Math.PI * 2 * tint, overbright * color[0] * lerp(gasColorMin[0], gasColorMax[0], tint) * transfer.gas[0],
+        overbright * color[1] * lerp(gasColorMin[1], gasColorMax[1], tint) * transfer.gas[1],
+        overbright * color[2] * lerp(gasColorMin[2], gasColorMax[2], tint) * transfer.gas[2],
+        opacity * clamp01((life - age) / PRIMARY_FLASH_FADE), this.manualFrame(sprite, sequence, frame * 10));
+    }
+    if (!suppressed && age < MUZZLE_CORE_SECONDS) this.muzzleCore(layer, id, age, scale, sniper || pistol ? 4 : 3);
+    if (age <= 0.035) return;
+    const smokeCount = suppressed ? 1 : pistol ? 3 : 2;
+    for (let i = 0; i < smokeCount; i++) {
+      const salt = 70 + i * 6;
+      const life = lerp(0.2, 0.5, noise(id, salt));
+      const t = age / life;
+      const speed = lerp(100, 450, noise(id, salt + 1));
+      this.a.copy(this.origin).addScaledVector(muzzleDirection,
+        (lerp(1, 3, noise(id, salt + 2)) + fireMovement(age, speed, 0, 0.65)) * scale);
+      this.a.y += fireMovement(age, 0, 40, 0.65);
+      const radius = lerp(4, 7, noise(id, salt + 3)) * (2 + 2 * t) * scale;
+      const alpha = lerp(0.15, 0.30, noise(id, salt + 4)) * clamp01((age - 0.035) / 0.05)
+        * (1 - t) * clamp01((MUZZLE_ATTACHMENT_SECONDS - age) / 0.10);
+      const roll = noise(id, salt + 5);
+      layer.alpha.push(2, 'muzzleSmoke', this.a, this.a, radius, roll * 2 * Math.PI,
+        ...smokeTint, alpha, this.manualFrame('muzzleSmoke', Math.floor(2 * roll), t));
+    }
+  }
+
+  private muzzleCore(layer: CombatLayer, id: number, age: number, scale: number, overbright: number): void {
+    const { muzzleDirection } = this.pose;
+    const transfer = muzzleRadiance[layer.perspective];
+    const fade = clamp01((MUZZLE_CORE_SECONDS - age) / PRIMARY_FLASH_FADE);
+    const radius = lerp(2, 5, noise(id, 94)) * scale;
+    const r = compensatorTint[0] * overbright * transfer.core[0];
+    const g = compensatorTint[1] * overbright * transfer.core[1];
+    const b = compensatorTint[2] * overbright * transfer.core[2];
+    this.a.copy(this.origin).addScaledVector(muzzleDirection, 3 * scale);
+    // Reuse particle_flare_001 for the low-frequency lobe of the VPCF's
+    // effects-bloom renderer. Both lobes feed the scene's VPOST bloom.
+    layer.additive.push(0, 'muzzleGlow', this.a, this.a, radius * transfer.glowRadius, 0,
+      compensatorBloomTint[0] * overbright * transfer.glow[0],
+      compensatorBloomTint[1] * overbright * transfer.glow[1],
+      compensatorBloomTint[2] * overbright * transfer.glow[2], fade);
+    layer.additive.push(0, 'muzzleFlame', this.a, this.a, radius * transfer.coreRadius, noise(id, 1) * 2 * Math.PI,
+      r, g, b, fade * 0.705882, this.manualFrame('muzzleFlame', 0, 0.65 + 5 * age));
+    const tongueAge = age - COMPENSATOR_DELAY;
+    if (tongueAge < 0) return;
+    this.a.addScaledVector(muzzleDirection, (2 + age * 20) * scale);
+    this.b.copy(this.a).addScaledVector(muzzleDirection, 1);
+    layer.additive.push(MUZZLE_TONGUE, 'muzzleFlame', this.a, this.b, radius * 0.5 * transfer.coreRadius, 0,
+      r, g, b, fade * 0.784314, this.manualFrame('muzzleFlame', 0, 0.65 + 5 * tongueAge));
+  }
+
+  private manualFrame(sprite: CombatSheet, sequence: number, index: number): SpriteFrame | undefined {
+    const entries = this.sprites?.native.sheets[sprite].sequences;
+    if (entries === undefined) return undefined;
+    const selected = entries.find(({ id }) => id === sequence) ?? entries[0]!;
+    return selected.frames[Math.min(selected.frames.length - 1, Math.floor(index))];
+  }
+
+  private light(camera: Point, age: number, suppressed: boolean, bolt: boolean, povAk: boolean): void {
     const p = this.pose.muzzle;
     const delta = this.a.copy(p).sub(camera).lengthSq();
     const radius = suppressed ? 43 : bolt ? 148 : 110;
-    const intensity = (suppressed ? 0.55 : bolt ? 8.0 : 5.2) * (1 - age / 0.065) ** 2;
+    // The POV scene's world-space bounce needs a gain to match the front-sight
+    // illumination of the native RenderStandardLight under our attenuation.
+    const intensity = (suppressed ? 0.55 : bolt ? 8.0 : povAk ? 31.2 : 5.2) * (1 - age / 0.065) ** 2;
     const { uDynamicPointPosRadius: { value: positions }, uDynamicPointColorIntensity: { value: colors }, uDynamicPointCount } = this.pointLights;
     let slot = 0;
     while (slot < MUZZLE_LIGHT_SLOTS && this.lightDistances[slot]! <= delta) slot++;

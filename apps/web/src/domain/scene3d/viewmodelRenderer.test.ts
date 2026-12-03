@@ -229,15 +229,16 @@ describe('first-person viewmodel pass', () => {
     viewmodel.dispose();
   });
 
-  it('applies recorded view punch in the same camera direction for either hand', () => {
+  it('rotates profile placement with the recorded view kick for either hand', () => {
     const { viewmodel } = setup();
     viewmodel.setReplay([frame(100)], TICK_RATE);
-    const profile = { fov: 68, offsetX: 0, offsetY: 0, offsetZ: 0 };
-    const input = { tick: 100, profile, cameraToWorld: CAMERA };
+    const input = { tick: 100, profile: CLASSIC_VIEWMODEL_PROFILE, cameraToWorld: CAMERA };
     for (const leftHanded of [false, true]) {
       viewmodel.update({ ...input, player: player(), leftHanded });
       const rest = new Vector3().setFromMatrixPosition(viewmodel.getMuzzleAttachment()!);
-      const subject = player({ motion: replayMotion({ active_weapon_entity: 10, view_punch: [1, 1, 0] }) });
+      const subject = player({ motion: replayMotion({
+        active_weapon_entity: 10, aim_punch_pitch: 2, aim_punch_yaw: -2, view_punch: [1, 1, 0],
+      }) });
       viewmodel.update({ ...input, player: subject, leftHanded });
       const punched = new Vector3().setFromMatrixPosition(viewmodel.getMuzzleAttachment()!);
       const expected = rest.applyAxisAngle(new Vector3(1, 0, 0), -Math.PI / 180)

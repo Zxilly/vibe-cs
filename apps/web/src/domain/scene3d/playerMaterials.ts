@@ -329,15 +329,17 @@ roughnessAxes = max(roughnessAxes, vec2(geometricRoughness));
 playerRoughness = dot(roughnessAxes, vec2(0.5));
 vec4 probe = evaluateDirectionalActorProbe(probePosition, playerNormal);
 #ifdef PLAYER_SKIN
-  // The bare-arm mask is green only, with coverage authored on thin skin.
+  // The green mask gates the direct skin lookup. The ambient probe uses the
+  // material's per-channel normal softness across the skin surface.
   float skinMask = texture2D(playerSssMask, vPlayerSurfaceUv).g;
-  if (skinMask > 0.0) {
-    for (int channel = 0; channel < 3; channel++) {
-      float softness = skinMask * playerNormalSoftness[channel];
-      if (softness > 0.0) {
-        vec3 ambientNormal = normalize(mix(playerNormal, geometricNormal, softness));
-        probe[channel] = evaluateDirectionalActorProbe(probePosition, ambientNormal)[channel];
-      }
+  for (int channel = 0; channel < 3; channel++) {
+    float softness = playerNormalSoftness[channel];
+    #ifndef PLAYER_VIEWMODEL
+      softness *= skinMask;
+    #endif
+    if (softness > 0.0) {
+      vec3 ambientNormal = normalize(mix(playerNormal, geometricNormal, softness));
+      probe[channel] = evaluateDirectionalActorProbe(probePosition, ambientNormal)[channel];
     }
   }
 #endif
@@ -359,7 +361,20 @@ vec3 indirectFresnel = playerEnvironmentBrdf(f0, noV, playerRoughness);
   vec3 indirect = baseDiffuse * (1.0 - indirectFresnel) * probe.rgb * occlusion;
   if (mapHasLocalIbl || mapHasSky) {
     vec3 ray = mapSpecularDirection(playerNormal, view, playerRoughness);
-    indirect += indirectFresnel * sampleLocalReflection(worldPosition, ray, sqrt(playerRoughness)) * occlusion;
+    vec3 radiance = sampleLocalReflection(worldPosition, ray, sqrt(playerRoughness));
+    #ifdef PLAYER_VIEWMODEL
+      if (mapHasLocalIbl && actorProbeBoxCount > 0) {
+        // The native shader normalizes the captured reflection against baked
+        // irradiance. Approximate the unavailable normalization SH with the
+        // broadest environment mip in the ambient-normal direction.
+        const vec3 luma = vec3(0.2126, 0.7152, 0.0722);
+        float capturedIrradiance = dot(sampleLocalReflection(worldPosition, playerNormal, 1.0), luma);
+        float directionalIrradiance = dot(probe.rgb, luma);
+        float maxGain = mix(1.0, 3.0, clamp((playerRoughness - 0.2) / 0.8, 0.0, 1.0));
+        radiance *= min(directionalIrradiance / max(capturedIrradiance, 0.01), maxGain);
+      }
+    #endif
+    indirect += indirectFresnel * radiance * occlusion;
   }
 #else
 vec3 indirect = baseDiffuse * (1.0 - indirectFresnel) * probe.rgb * occlusion;
@@ -403,11 +418,19 @@ if (visibility > 0.0) {
     float roughnessSum2 = roughnessSum * roughnessSum;
     vec3 compensation = 1.0 + f0 * (0.125 * roughnessSum2 * roughnessSum2 * noV);
     direct = (baseDiffuse * diffuseSun + fresnel * ndfVis * noL * compensation * occlusion) * (sunColor * visibility);
+  #elif defined(PLAYER_VIEWMODEL) && defined(PLAYER_SKIN)
+    // The skin falloff is the direct diffuse response. Fresnel belongs to GGX.
+    direct = (baseDiffuse * diffuseSun + fresnel * ndfVis * noL) * (sunColor * visibility);
   #else
     direct = (baseDiffuse * (1.0 - fresnel) * diffuseSun + fresnel * ndfVis * noL) * (sunColor * visibility);
   #endif
 }
 vec3 pointLight = evaluateDynamicPointLights(worldPosition, playerNormal);
+#if defined(PLAYER_VIEWMODEL) && defined(PLAYER_WEAPON)
+  // The shared point-light buffer holds the environmental muzzle bounce.
+  // The receiver's material occlusion limits that fill in its recesses.
+  pointLight *= occlusion;
+#endif
 vec3 localDiffuse, localSpecular;
 // Actors have sun visibility in their probe atlas but no local-light shadow channels.
 mapBakedLocalLights(worldPosition, playerNormal, view, playerRoughness, f0, vec4(0.0), localDiffuse, localSpecular);

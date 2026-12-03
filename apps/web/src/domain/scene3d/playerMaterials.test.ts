@@ -76,6 +76,8 @@ it('uses the authored weapon metalness transition and the map BRDF lookup', () =
   expect(shader.fragmentShader).toContain('return single / max(1.0 - average * missing');
   expect(shader.fragmentShader).toContain('fresnel * ndfVis * noL * compensation');
   expect(shader.fragmentShader).toContain('vec3 dielectric = vec3(0.02);');
+  expect(shader.fragmentShader).toContain('radiance *= min(directionalIrradiance / max(capturedIrradiance, 0.01), maxGain);');
+  expect(shader.fragmentShader).toContain('indirect += indirectFresnel * radiance * occlusion;');
   const lut = new DataTexture(new Uint16Array(64 * 64 * 2), 64, 64, RGFormat, HalfFloatType);
   setPlayerAtmosphere(world, { environmentBrdf: lut } as unknown as MapSceneObjects);
   expect(shader.uniforms['brdfLut']!.value).toBe(lut);
@@ -102,7 +104,9 @@ it('uses both authored gloss axes and applies masked skin diffuse independently 
   expect(native.defines?.['PLAYER_SKIN']).toBe('');
   expect(shader.fragmentShader).toContain('dot(h, tangent) / alpha.x, dot(h, bitangent) / alpha.y');
   expect(shader.fragmentShader).toContain('texture2D(playerSssMask, vPlayerSurfaceUv).g');
-  expect(shader.fragmentShader).toContain('skinMask * playerNormalSoftness[channel]');
+  expect(shader.fragmentShader).toContain('float softness = playerNormalSoftness[channel];');
+  expect(shader.fragmentShader).toContain('softness *= skinMask;');
+  expect(shader.fragmentShader).toContain('baseDiffuse * diffuseSun + fresnel * ndfVis * noL');
   expect(shader.fragmentShader).toContain('baseDiffuse * (1.0 - fresnel) * diffuseSun + fresnel * ndfVis * noL');
   native.dispose();
 });

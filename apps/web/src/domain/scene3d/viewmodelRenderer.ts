@@ -54,6 +54,7 @@ export class FirstPersonViewmodelRenderer {
   private readonly sway = new Group();
   private readonly source = new Group();
   private readonly viewPunch = new Euler();
+  private readonly profileOffset = new Vector3();
   private readonly resources: PlayerModelResources;
   private readonly shadows = new ViewmodelSunShadow(this.lighting);
   private readonly placement = new Float32Array(16);
@@ -169,15 +170,17 @@ export class FirstPersonViewmodelRenderer {
     const sign = leftHanded ? -1 : 1;
     const profile = frame.profile ?? CLASSIC_VIEWMODEL_PROFILE;
     this.mirror.scale.x = sign;
-    // The offsets translate along the camera axes, independently of the animated sway rotation.
-    this.mirror.position.set(sign * profile.offsetX, profile.offsetZ, -profile.offsetY);
+    // Use the recorded camera-services kick in eye space. The resolved world
+    // camera already consumed the aim-punch fields.
     const punch = player.motion?.view_punch;
-    // The world camera already uses aim punch. Apply the recorded view punch
-    // to the rig in camera axes for both hands, in addition to local sway.
     if (punch == null) this.sway.matrix.identity();
     else this.sway.matrix.makeRotationFromEuler(this.viewPunch.set(
       -punch[0] * RADIANS, sign * punch[1] * RADIANS, -sign * punch[2] * RADIANS, 'YXZ',
     ));
+    // Offsets follow the punched view axes. Bob and sway compose locally after
+    // that placement, so they do not orbit the user's profile translation.
+    this.profileOffset.set(profile.offsetX, profile.offsetZ, -profile.offsetY).applyMatrix4(this.sway.matrix);
+    this.sway.matrix.setPosition(this.profileOffset);
     if (frame.bobSway !== undefined) this.sway.matrix.multiply(frame.bobSway);
     this.sway.matrixWorldNeedsUpdate = true;
     // Weapon attachments sample the chain before Three traverses the scene.

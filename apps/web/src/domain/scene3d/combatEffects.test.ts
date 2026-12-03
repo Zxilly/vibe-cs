@@ -54,7 +54,7 @@ it('resolves separate posed 1P and 3P layers while keeping POV bounce lights in 
   combat.update(duringFlash);
   const world = batches(combat.world);
   const pov = batches(combat.viewmodel);
-  expect(kinds(world.additive)).toEqual([0, 0, 0, 0, 0, 0, 0, 0, 1, 3]);
+  expect(kinds(world.additive)).toEqual([0, 0, 0, 0, 0, 0, 0, 0, 1, 4, 4, 4, 4, 3]);
   expect(world.alpha.instanceCount).toBe(0);
   expect(world.casings.count).toBe(1);
   const worldFlashSize = values(world.additive, 'startSize', 4);
@@ -63,13 +63,13 @@ it('resolves separate posed 1P and 3P layers while keeping POV bounce lights in 
   expect(resolve.mock.calls[0]![0].tick).toBe(64);
   combat.update({ ...duringFlash, povActorId: 'alpha', viewmodelVisible: true });
   expect(kinds(world.additive)).toEqual([3]);
-  expect(kinds(pov.additive)).toEqual([0, 0, 0, 0, 0, 0, 0, 0, 1]);
+  expect(kinds(pov.additive)).toEqual([0, 0, 0, 0, 0, 0, 0, 0, 1, 4, 4, 4, 4]);
   expect(pov.alpha.instanceCount).toBe(0);
   const povFlashSize = values(pov.additive, 'startSize', 4);
   for (let i = 3; i < 6 * 4; i += 4) {
     expect(povFlashSize[i]).toBeCloseTo(worldFlashSize[i]! * 0.35 * 0.87);
   }
-  expect(values(pov.additive, 'endAngle', 4).at(-2)!).toBeLessThan(povFlashSize.at(-2)!);
+  expect(values(pov.additive, 'endAngle', 4).at(-18)!).toBeLessThan(povFlashSize.at(-18)!);
   expect(pov.casings.count).toBe(1);
   expect(values(pov.additive, 'startSize', 4)[0]).toBe(4);
   expect(combat.pointLights.uDynamicPointPosRadius.value[0]!.x).toBe(0);
@@ -168,9 +168,12 @@ it('fades the HDR core and directional tongue before the alpha wisps expire', ()
   const { additive, alpha } = batches(combat.world);
   combat.setEvents([{ kind: 'shot', id: 62, tick: 64, actorId: 'alpha', weaponItem: 7 }]);
   combat.update({ ...frame, currentTick: 65 });
-  expect(spriteIndices(additive).slice(-3)).toEqual([9, 1, 1]);
-  expect(kinds(additive).at(-1)).toBe(1);
-  expect(values(additive, 'tint', 4).at(-3)).toBeGreaterThan(1);
+  expect(spriteIndices(additive).slice(-7)).toEqual([9, 1, 1, 4, 4, 4, 4]);
+  expect(kinds(additive).slice(-5)).toEqual([1, 4, 4, 4, 4]);
+  expect(values(additive, 'tint', 4).at(-19)).toBeGreaterThan(1);
+  const sparkTip = values(additive, 'endAngle', 4).at(-2)!;
+  combat.update({ ...frame, currentTick: 66 });
+  expect(values(additive, 'endAngle', 4).at(-2)!).toBeLessThan(sparkTip);
   expect(alpha.instanceCount).toBe(0);
   combat.update({ ...frame, currentTick: 67.3 });
   expect(additive.instanceCount).toBe(0);
@@ -191,6 +194,25 @@ it('samples analytic casing gravity and floor bounce without seek history', () =
   expect(sampleCombatCasing(0.30, origin, velocity, 0, out).y).toBeGreaterThan(0);
   expect(sampleCombatCasing(1, origin, velocity, 0, out).y).toBe(0);
   expect(sampleCombatCasing(0.25, origin, velocity, 0, out).y).toBeCloseTo(0);
+});
+
+it('keeps rifle bounce on the posed world muzzle and expires it by replay age', () => {
+  const combat = new CombatEffectsRenderer();
+  combat.setEvents([shot]);
+  const { uDynamicPointCount, uDynamicPointPosRadius, uDynamicPointColorIntensity } = combat.pointLights;
+  combat.update(frame);
+  const worldLight = uDynamicPointPosRadius.value[0]!.clone();
+  const worldIntensity = uDynamicPointColorIntensity.value[0]!.w;
+  expect(worldLight.y).toBeGreaterThan(60);
+  expect(worldLight.z).toBeGreaterThan(-30);
+  expect(worldIntensity).toBeGreaterThan(5.2);
+  const pov = { ...frame, povActorId: 'alpha', viewmodelVisible: true };
+  combat.update(pov);
+  expect(uDynamicPointPosRadius.value[0]!.x).toBe(worldLight.x);
+  expect(uDynamicPointColorIntensity.value[0]!.w).toBeGreaterThan(worldIntensity);
+  combat.update({ ...pov, currentTick: 68.2 });
+  expect(uDynamicPointCount.value).toBe(0);
+  combat.dispose();
 });
 
 it('selects nearest light slots, clears stale slots, and reuses their backing values', () => {
@@ -217,7 +239,7 @@ it('gates surface sparks and helmet dinks on evidence, and emits directional hit
   ]);
   combat.update({ ...frame, currentTick: 66 });
   expect(kinds(additive)).toEqual([8, 4, 4, 4, 4, 4, 4, 4]);
-  expect(kinds(alpha)).toEqual([5, 6, 6, 6, 6, 6, 6, 6, 7]);
+  expect(kinds(alpha)).toEqual([5, 6, 6, 6, 6, 6, 6, 6, 7, 14]);
   expect(values(additive, 'startSize', 4)[1]).toBe(55);
   for (let i = 1; i < 8; i++) expect(values(alpha, 'startSize', 4)[i * 4 + 2]).toBeLessThan(0);
   combat.setEvents([{ kind: 'impact', id: 5, tick: 64, point, normal: direction, surface: 'metal' }]);

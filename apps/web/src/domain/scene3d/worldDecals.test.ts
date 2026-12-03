@@ -2,9 +2,7 @@ import { CustomBlending, DstColorFactor, Group, InstancedMesh, Matrix4, Vector3,
   type CompressedTexture, type Mesh, type ShaderMaterial } from 'three';
 import { describe, expect, it, vi } from 'vitest';
 
-import { decodeMapScene, type MapScene } from '../../data/mapSceneBinary';
 import { nativeSpriteFixture } from '../../data/utilitySprites.fixture';
-import { mockMapScene } from '../../dev/mockMapScene';
 import type { ReplayBulletTrace, ReplayDeathEvent, ReplayFrameRecord, ReplayHurtEvent, ReplayPlayerRecord, ReplayProjectileRecord } from '../../shared/desktop/dto';
 import type { Point3 } from './sceneMath';
 import { MapDecalSurface, WorldDecalRenderer, type WorldSurfaceQuery } from './worldDecals';
@@ -96,19 +94,20 @@ const FLOOR_SURFACE = { ground: floor, trace: () => null, visitTriangles: () => 
 const floorQuad = (z: number): Point3[] => [[0, 0, z], [128, 0, z], [128, 128, z], [0, 128, z]];
 const wallQuad = (x: number): Point3[] => [[x, 128, 0], [x, 0, 0], [x, 0, 128], [x, 128, 128]];
 
-function mapWith(quads?: Point3[][]): MapScene {
-  const map = decodeMapScene(mockMapScene());
-  const opaque = { ...map.materials[0]!, alpha: 'opaque', water: null, twoSided: false } as const;
-  const quad = (points: Point3[], options: Partial<MapScene['batches'][number]> = {}) => {
+type ReceiverMap = ConstructorParameters<typeof MapDecalSurface>[0];
+
+function mapWith(quads?: Point3[][]): ReceiverMap {
+  const opaque = { alpha: 'opaque', water: null, twoSided: false } as const;
+  const quad = (points: Point3[], options: Partial<ReceiverMap['batches'][number]> = {}) => {
     const axes = [0, 1, 2] as const;
     const min: Point3 = axes.map((axis) => Math.min(...points.map((p) => p[axis]))) as unknown as Point3;
     const max: Point3 = axes.map((axis) => Math.max(...points.map((p) => p[axis]))) as unknown as Point3;
-    return { ...map.batches[0]!, material: 0, overlay: false, positions: Uint16Array.from(points.flat()),
+    return { material: 0, overlay: false, positions: Uint16Array.from(points.flat()),
       indices: Uint16Array.of(0, 1, 2, 0, 2, 3), sections: [{ min, max, indexCount: 6 }], ...options };
   };
-  if (quads !== undefined) return { ...map, origin: [0, 0, 0], step: [1, 1, 1], materials: [opaque],
+  if (quads !== undefined) return { origin: [0, 0, 0], step: [1, 1, 1], materials: [opaque],
     batches: quads.map((points) => quad(points)) };
-  return { ...map, origin: [100, -100, 20], step: [2, 1, 0.5], materials: [opaque, { ...opaque, alpha: 'blend' }],
+  return { origin: [100, -100, 20], step: [2, 1, 0.5], materials: [opaque, { ...opaque, alpha: 'blend' }],
     batches: [quad(floorQuad(0), { sections: [] }), quad(floorQuad(4), { overlay: true }), quad(floorQuad(8), { material: 1 }),
       quad(floorQuad(16).reverse()), quad(floorQuad(96)), quad(wallQuad(64))] };
 }
@@ -373,6 +372,37 @@ describe('WorldDecalRenderer', () => {
     const vertices = bloodVertices(renderer);
     expect(vertices.length).toBeGreaterThan(6);
     expect(vertices.every((v) => Math.abs(v.z - 0.14) < 0.001)).toBe(true);
+    renderer.dispose();
+  });
+
+  it('layers high-coverage arterial cores over the clipped wall spray only', () => {
+    const renderer = new WorldDecalRenderer();
+    const evidence = ragdoll([60, 62, 64], [0, 62, 64]);
+    const data = replay({ deathEvents: [death(120, evidence)] });
+    const denseLayers = () => bloodSnapshot(renderer).style.filter((v, i) => i % 2 === 1 && v === 1);
+    renderer.setRound(data, START, END, new MapDecalSurface(mapWith([wallQuad(120)])));
+    renderer.update(120, START);
+    expect(denseLayers().length).toBeGreaterThan(0);
+    renderer.setRound(data, START, END, new MapDecalSurface(mapWith([floorQuad(0)])));
+    renderer.update(120, START);
+    expect(bloodVertices(renderer).length).toBeGreaterThan(0);
+    expect(denseLayers()).toHaveLength(0);
+    renderer.dispose();
+  });
+
+  it('densifies a repeated light hit only when the next wall mark becomes visible', () => {
+    const renderer = new WorldDecalRenderer();
+    const players = [player('attacker', [0, 62, 0]), player('victim', [60, 62, 0])];
+    const data = replay({ frames: [frame(120, players), frame(125, players)], hurtEvents: [hurt(120), hurt(125)] });
+    renderer.setRound(data, START, END, new MapDecalSurface(mapWith([wallQuad(120)])));
+    renderer.update(124.9, START);
+    const single = bloodSnapshot(renderer);
+    expect(single.positions.length).toBeGreaterThan(0);
+    expect(single.style.filter((_, i) => i % 2 === 1)).not.toContain(1);
+    renderer.update(125, START);
+    expect(bloodSnapshot(renderer).style.filter((_, i) => i % 2 === 1)).toContain(1);
+    renderer.update(124.9, START);
+    expect(bloodSnapshot(renderer)).toEqual(single);
     renderer.dispose();
   });
 

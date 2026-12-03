@@ -1,0 +1,98 @@
+import { expect, it, vi } from 'vitest';
+import type { Mesh, RawShaderMaterial, Scene, WebGLRenderer } from 'three';
+
+import {
+  POV_WEAPON_ZOOM, PovScreenOverlayPass, povFlashAlpha, povVerticalFov, povZoomFov,
+  solvePovCameraAngles, solvePovEyeHeight, solveViewmodelBobAndSway,
+} from './povOptics';
+
+it.each([
+  [9, 40, 10, true, [0.05, 0.05, 0.05]],
+  [11, 40, 15, true, [0.05, 0.05, 0.05]],
+  [38, 40, 15, true, [0.05, 0.05, 0.05]],
+  [40, 40, 15, true, [0.05, 0.05, 0.05]],
+  [8, 45, 90, false, [0.06, 0.10, 0]],
+  [39, 45, 90, false, [0.06, 0.10, 0]],
+] as const)('uses the Source 4:3 optics for item %i', (item, zoom1, zoom2, hide, times) => {
+  expect(povZoomFov(item, 0)).toBe(90);
+  expect(povZoomFov(item, 1)).toBe(zoom1);
+  expect(povZoomFov(item, 2)).toBe(zoom2);
+  expect(POV_WEAPON_ZOOM[item]).toMatchObject({ hideViewModelWhenZoomed: hide, zoomTime: times });
+});
+
+it('preserves vertical projection between apertures', () => {
+  expect(povZoomFov(7, 2)).toBe(90);
+  expect(povVerticalFov(90)).toBeCloseTo(73.7397953, 7);
+  const wide = 2 * Math.atan(16 / 9 * Math.tan(povVerticalFov(90) * Math.PI / 360)) * 180 / Math.PI;
+  expect(wide).toBeCloseTo(106.2602047, 7);
+  expect(povVerticalFov(10)).toBeLessThan(povVerticalFov(40));
+});
+
+it('prefers a usable native eye offset and clamps the crouch fallback', () => {
+  expect(solvePovEyeHeight(0, 55.25)).toBe(55.25);
+  expect(solvePovEyeHeight(-1)).toBe(64);
+  expect(solvePovEyeHeight(1.1, null)).toBe(46);
+  for (const missing of [NaN, Infinity, 0, 100]) expect(solvePovEyeHeight(0.5, missing)).toBe(55);
+});
+
+it('wraps yaw and constrains downward pitch without reflecting across the pole', () => {
+  const out = { yaw: 0, pitch: 0 };
+  expect(solvePovCameraAngles(179, 88, 5, 3, out)).toBe(out);
+  expect(out).toEqual({ yaw: -178, pitch: 89.9 });
+  expect(solvePovCameraAngles(-179, -88, -5, -3)).toEqual({ yaw: 178, pitch: -89.9 });
+  expect(solvePovCameraAngles(15, 6, -2, 4)).toEqual({ yaw: 19, pitch: 4 });
+});
+
+it('repeats viewmodel pose after a seek and dampens gait in crouch or in air', () => {
+  const evaluate = (time: number, airborne = false, duck = 0) =>
+    solveViewmodelBobAndSway(240, 0, airborne, duck, 55, -30, time);
+  const first = evaluate(2.188);
+  expect(evaluate(2.30)).not.toEqual(first);
+  expect(evaluate(2.188)).toEqual(first);
+  expect(Math.abs(evaluate(2.188, false, 1).z)).toBeLessThan(Math.abs(first.z));
+  expect(evaluate(2.188, true).z).toBe(0);
+  const out = { ...first };
+  expect(solveViewmodelBobAndSway(0, 120, true, 0, 0, 0, 2, out)).toBe(out);
+  expect(out.y).toBeLessThan(0);
+  expect(out.pitch).toBeGreaterThan(0);
+});
+
+it('has a finite flash hold followed by monotone exponential decay ending at zero', () => {
+  expect(povFlashAlpha(2, 128)).toBeCloseTo(128 / 255);
+  expect(povFlashAlpha(1, 255)).toBe(1);
+  const samples = [0.75, 0.5, 0.25, 0.01, 0].map((seconds) => povFlashAlpha(seconds, 255));
+  for (let i = 1; i < samples.length; i++) expect(samples[i]).toBeLessThan(samples[i - 1]!);
+  expect(samples.at(-1)).toBe(0);
+  expect(povFlashAlpha(3, 0)).toBe(0);
+  expect(povFlashAlpha(-1, 256)).toBe(0);
+});
+
+it('draws only active overlays with the aperture aspect and leaves renderer state intact', () => {
+  let triangle: Mesh | undefined;
+  const render = vi.fn((scene: Scene) => { triangle = scene.children[0] as Mesh; });
+  const renderer = { autoClear: true, render } as unknown as WebGLRenderer;
+  const pass = new PovScreenOverlayPass();
+  const state = { hideViewModelWhenZoomed: false, scopeAlpha: 1, flashRemaining: 0, flashMaxAlpha: 255, scopeInaccuracy: 0.5, movement: 0.5 };
+  pass.render(renderer, 1600, 900, state);
+  expect(render).not.toHaveBeenCalled();
+  pass.render(renderer, 900, 1600, { ...state, hideViewModelWhenZoomed: true });
+  const material = triangle!.material as RawShaderMaterial;
+  expect(material.uniforms['apertureScale']!.value.toArray()).toEqual([1, 16 / 9]);
+  expect(material.uniforms['scope']!.value).toBe(1);
+  expect(material.uniforms['blur']!.value).toBeGreaterThan(0);
+  expect(material.depthTest).toBe(false);
+  expect(material.toneMapped).toBe(false);
+  pass.render(renderer, 1600, 900, { ...state, flashRemaining: 1 });
+  expect(material.uniforms['scope']!.value).toBe(0);
+  expect(material.uniforms['whiteout']!.value).toBe(1);
+  expect(material.uniforms['apertureScale']!.value.toArray()).toEqual([16 / 9, 1]);
+  expect(renderer.autoClear).toBe(true);
+  render.mockImplementationOnce(() => { throw new Error('GPU stopped'); });
+  expect(() => pass.render(renderer, 1600, 900, { ...state, flashRemaining: 1 })).toThrow('GPU stopped');
+  expect(renderer.autoClear).toBe(true);
+  const released = vi.fn();
+  material.addEventListener('dispose', released);
+  triangle!.geometry.addEventListener('dispose', released);
+  pass.dispose();
+  expect(released).toHaveBeenCalledTimes(2);
+});

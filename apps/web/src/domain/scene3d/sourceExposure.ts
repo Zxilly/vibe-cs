@@ -98,6 +98,7 @@ export class SourceExposure {
   private readonly camera = new OrthographicCamera();
   private index: 0 | 1 = 0;
   private initialized = false;
+  private materialGeneration: number | undefined;
 
   constructor(settings: MapExposure) {
     this.adapt = material(adapt, {
@@ -110,10 +111,16 @@ export class SourceExposure {
     this.scene.add(this.triangle);
   }
 
-  /** Null time starts a shot. Repeated paused draws keep the same texture. */
-  render(renderer: WebGLRenderer, sceneColor: Texture, seconds: number | null): Texture {
+  /** Invalidate history before the next draw, even if the replay tick is unchanged. */
+  invalidate(): void {
+    this.initialized = false;
+  }
+
+  /** Null time starts a shot. A material revision change also forces a fresh meter. */
+  render(renderer: WebGLRenderer, sceneColor: Texture, seconds: number | null, materialGeneration?: number): Texture {
     const current = this.history[this.index];
-    if (this.initialized && seconds === 0) return current.texture;
+    const reset = !this.initialized || seconds === null || seconds < 0 || materialGeneration !== this.materialGeneration;
+    if (!reset && seconds === 0) return current.texture;
     const destination = this.history[this.index === 0 ? 1 : 0];
     const previousTarget = renderer.getRenderTarget();
     const autoClear = renderer.autoClear;
@@ -125,9 +132,9 @@ export class SourceExposure {
       renderer.render(this.scene, this.camera);
 
       const uniforms = this.adapt.uniforms;
-      uniforms.previous.value = this.initialized ? current.texture : null;
-      uniforms.reset.value = !this.initialized || seconds === null;
-      uniforms.seconds.value = seconds ?? 0;
+      uniforms.previous.value = reset ? null : current.texture;
+      uniforms.reset.value = reset;
+      uniforms.seconds.value = reset ? 0 : seconds ?? 0;
       this.triangle.material = this.adapt;
       renderer.setRenderTarget(destination);
       renderer.render(this.scene, this.camera);
@@ -137,6 +144,7 @@ export class SourceExposure {
     }
     this.index = this.index === 0 ? 1 : 0;
     this.initialized = true;
+    this.materialGeneration = materialGeneration;
     return destination.texture;
   }
 

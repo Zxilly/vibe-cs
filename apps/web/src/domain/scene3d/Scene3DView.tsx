@@ -61,7 +61,10 @@ export function Scene3DView({ mapName, frames, heDetonations, bulletTraces, tick
   const probeQuery = useMapLightProbes(lightMapName);
   const lightProbes = probeQuery.data ?? null;
   const mapAssetsPending = (mapName !== null && mapScene.isPending) || (lightMapName !== null && probeQuery.isPending);
-  const utilitySprites = useUtilitySprites(showUtilities && (playerNeeds.utilitySprites || heDetonations.length > 0)).data ?? null;
+  const needsSprites = showUtilities && (playerNeeds.utilitySprites || heDetonations.length > 0);
+  const spriteQuery = useUtilitySprites(needsSprites);
+  const utilitySprites = needsSprites ? spriteQuery.data ?? null : null;
+  const spritesPending = needsSprites && spriteQuery.isPending;
   const { settled: playersSettled, kit, agents, weapons } = playerAssets;
   // Undefined while loading: the renderer keeps drawing with what it has, such as the previous round's models.
   const playerModels = useMemo((): PlayerModels | null | undefined => (!playersSettled ? undefined : kit === null ? null : { kit, agents, weapons }),
@@ -80,32 +83,43 @@ export function Scene3DView({ mapName, frames, heDetonations, bulletTraces, tick
   const [rendererReady, setRendererReady] = useState(false);
   /** The scene arrived, but this GPU cannot draw it. */
   const [mapUnsupported, setMapUnsupported] = useState(false);
+  const strictPresentation = mode === 'camera' && !showControls && onFramePresented !== undefined;
+  const assetsPending = mapAssetsPending || !playersSettled || spritesPending;
+  const assetError = !strictPresentation ? null
+    : mapScene.isError || mapUnsupported ? t`地图资源不可用，无法预演此片段。`
+    : lightMapName !== null && probeQuery.isError ? t`地图光照资源不可用，无法预演此片段。`
+    : needsSprites && spriteQuery.isError ? t`道具特效资源不可用，无法预演此片段。`
+    : showPlayers && playersMissing ? t`选手模型不可用，无法预演此片段。` : null;
+  const presentationHeld = !active || (strictPresentation && (assetsPending || assetError !== null));
   const readyCallback = useRef(onRendererReadyChange);
   const inputs = useRef<Scene3DState>({ frames, heDetonations, bulletTraces, tick, readTick, tickRate, playing, seekRevision, selectedPlayerId, mode, cameraSamples, cameraAspectRatio, cameraDiagnostics, showPlayers, showUtilities, showBomb, cutaway });
   const map = useRef<MapScene | null>(mapScene.isError ? null : mapScene.data ?? null);
   const select = useRef(onSelectPlayer);
   const presentedCallback = useRef(onFramePresented);
-  const mapPending = useRef(mapAssetsPending);
+  const gate = useRef({ strictPresentation, presentationHeld, assetsPending });
+  const unsupported = useRef(false);
+  const exposureRevision = useRef(0);
   const models = useRef(playerModels ?? null);
   const sprites = useRef(utilitySprites);
   const probes = useRef(lightProbes);
-  const playersPending = useRef(!playersSettled);
-  const held = useRef(!active && presented);
-
-  useLayoutEffect(() => {
-    held.current = !active && presented;
-    controller.current?.setPresentationHeld(held.current);
-  }, [active, presented]);
 
   useLayoutEffect(() => {
     select.current = onSelectPlayer;
     presentedCallback.current = onFramePresented;
     readyCallback.current = onRendererReadyChange;
-    mapPending.current = mapAssetsPending;
-    playersPending.current = !playersSettled;
-    inputs.current = { frames, heDetonations, bulletTraces, tick, readTick, tickRate, playing, seekRevision, selectedPlayerId, mode, cameraSamples, cameraAspectRatio, cameraDiagnostics, showPlayers, showUtilities, showBomb, cutaway };
+    gate.current = { strictPresentation, presentationHeld, assetsPending };
+    controller.current?.setPresentationHeld(presentationHeld);
+  }, [onSelectPlayer, onFramePresented, onRendererReadyChange, strictPresentation, presentationHeld, assetsPending]);
+  // Use the renderer's existing shot-boundary input for material changes at a
+  // paused tick as well as explicit transport seeks. Optional late weapons
+  // and new probe/sprite bindings can all change the next exposure meter.
+  useLayoutEffect(() => {
+    exposureRevision.current += 1;
+  }, [seekRevision, playerModels, lightProbes, utilitySprites, showPlayers, showUtilities, showBomb]);
+  useLayoutEffect(() => {
+    inputs.current = { frames, heDetonations, bulletTraces, tick, readTick, tickRate, playing, seekRevision: exposureRevision.current, selectedPlayerId, mode, cameraSamples, cameraAspectRatio, cameraDiagnostics, showPlayers, showUtilities, showBomb, cutaway };
     controller.current?.setState(inputs.current);
-  }, [frames, heDetonations, bulletTraces, tick, readTick, tickRate, playing, seekRevision, selectedPlayerId, mode, cameraSamples, cameraAspectRatio, cameraDiagnostics, showPlayers, showUtilities, showBomb, cutaway, onSelectPlayer, onFramePresented, onRendererReadyChange, mapAssetsPending, playersSettled]);
+  }, [frames, heDetonations, bulletTraces, tick, readTick, tickRate, playing, seekRevision, selectedPlayerId, mode, cameraSamples, cameraAspectRatio, cameraDiagnostics, showPlayers, showUtilities, showBomb, cutaway, playerModels, lightProbes, utilitySprites]);
   useLayoutEffect(() => {
     if (playerModels === undefined) return;
     models.current = playerModels;
@@ -117,7 +131,8 @@ export function Scene3DView({ mapName, frames, heDetonations, bulletTraces, tick
   }, [utilitySprites]);
   useLayoutEffect(() => {
     map.current = mapScene.isError ? null : mapScene.data ?? null;
-    setMapUnsupported(controller.current?.setMap(map.current) === false);
+    unsupported.current = controller.current?.setMap(map.current) === false;
+    setMapUnsupported(unsupported.current);
   }, [mapScene.data, mapScene.isError]);
   useLayoutEffect(() => {
     probes.current = lightProbes;
@@ -145,14 +160,17 @@ export function Scene3DView({ mapName, frames, heDetonations, bulletTraces, tick
       instance = new Renderer(element, (playerId) => select.current?.(playerId), () => {
         if (!disposed) setRendererError(t`3D 渲染已中断，请重新加载视图。`);
       }, (presentedTick) => {
-        if (!disposed && !mapPending.current && !playersPending.current) presentedCallback.current?.(presentedTick);
+        const current = gate.current;
+        if (!disposed && !current.presentationHeld && !current.assetsPending
+          && !(current.strictPresentation && unsupported.current)) presentedCallback.current?.(presentedTick);
       });
       instance.setState(inputs.current);
       instance.setPlayerModels(models.current);
       instance.setUtilitySprites(sprites.current);
-      setMapUnsupported(instance.setMap(map.current) === false);
+      unsupported.current = instance.setMap(map.current) === false;
+      setMapUnsupported(unsupported.current);
       instance.setLightProbes(probes.current);
-      instance.setPresentationHeld(held.current);
+      instance.setPresentationHeld(gate.current.presentationHeld || (gate.current.strictPresentation && unsupported.current));
       controller.current = instance;
       setRendererReady(true);
     }).catch(() => {
@@ -170,14 +188,16 @@ export function Scene3DView({ mapName, frames, heDetonations, bulletTraces, tick
 
   const hasTarget = frames[frameIndexAtTick(frames, tick)]?.players.some((player) => player.id === selectedPlayerId) === true;
   const hasCamera = cameraSamples !== null && cameraSamples.length > 0;
+  const missingPose = rendererReady && mode === 'camera' && !hasTarget && !hasCamera;
   const renderTopBar = showTopBar ?? showControls;
   const playersUnavailable = <Trans>选手模型不可用，当前仅显示位置与朝向。</Trans>;
   const playersLoading = <Trans>正在加载选手模型…</Trans>;
   // Without the status bar below, a first scene build would otherwise be a
   // silent blank stage for up to a minute or more.
   const waiting = !rendererReady ? <Trans>正在启动 3D 视图…</Trans>
-    : !showControls && mapName !== null && mapScene.isPending ? <Trans>正在加载地图…</Trans>
-      : !showControls && !playersSettled ? playersLoading : null;
+    : !showControls && mapAssetsPending ? <Trans>正在加载地图…</Trans>
+      : !showControls && !playersSettled ? playersLoading
+        : spritesPending ? <Trans>正在加载道具特效…</Trans> : null;
   return (
     <section className={cn('flex min-h-0 min-w-0 flex-col text-on-media', presented ? 'bg-media' : 'bg-transparent', className)} aria-label={t`3D 回放`} aria-hidden={!presented && !active}>
       {renderTopBar && <div className="flex flex-wrap items-center gap-2 border-b border-media-divider bg-surface-chrome px-3 py-2 text-text">
@@ -202,6 +222,10 @@ export function Scene3DView({ mapName, frames, heDetonations, bulletTraces, tick
             <p role="alert">{rendererError}</p>
             <Button variant="secondary" onClick={() => setAttempt((value) => value + 1)}><Trans>重新加载 3D</Trans></Button>
           </div>
+        ) : assetError !== null ? (
+          <p role="alert" className="absolute inset-x-3 top-1/2 -translate-y-1/2 rounded bg-media/90 p-4 text-center text-sm">{assetError}</p>
+        ) : missingPose ? (
+          <p role="alert" className="absolute inset-x-3 top-1/2 -translate-y-1/2 rounded bg-media/90 p-4 text-center text-sm"><Trans>当前时刻缺少选手位置，无法预演第一人称画面。</Trans></p>
         ) : waiting !== null ? (
           <div className="absolute inset-0 grid place-items-center p-4">
             <p role="status" aria-busy="true" className="inline-flex items-center gap-2 rounded-full border border-media-divider bg-media/90 px-3.5 py-2 text-xs text-on-media">
@@ -210,7 +234,6 @@ export function Scene3DView({ mapName, frames, heDetonations, bulletTraces, tick
             </p>
           </div>
         ) : null)}
-        {active && rendererReady && mode === 'camera' && !hasTarget && !hasCamera && <p role="status" className="absolute inset-x-3 top-1/2 -translate-y-1/2 rounded bg-media/90 p-4 text-center text-sm"><Trans>当前时刻缺少选手位置，无法预演第一人称画面。</Trans></p>}
         {presented && !showControls && rendererReady && (mapScene.isError || mapUnsupported || mapName === null || playersMissing) && (
           <div className="absolute bottom-2 left-2 right-2 flex flex-col gap-1 text-xs text-text">
             {(mapScene.isError || mapUnsupported || mapName === null) && <p className="rounded bg-surface-chrome px-2 py-1"><Trans>地图暂不可用，当前仅显示选手与镜头。</Trans></p>}

@@ -106,6 +106,20 @@ impl Image {
         self.width.max(self.height)
     }
 
+    pub(in crate::player_assets) fn rgba8_level(&self) -> crate::VtexMip {
+        let data = (0..self.height)
+            .flat_map(|y| {
+                (0..self.width)
+                    .flat_map(move |x| self.texel::<false>(x, y).map(super::composite::byte))
+            })
+            .collect();
+        crate::VtexMip {
+            width: self.width,
+            height: self.height,
+            data,
+        }
+    }
+
     /// The texel at `(x, y)`, each channel in 0..1 (floats as stored).
     fn texel<const SRGB: bool>(&self, x: u32, y: u32) -> [f32; 4] {
         let at = y as usize * self.width as usize + x as usize;

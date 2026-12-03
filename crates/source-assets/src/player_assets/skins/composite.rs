@@ -691,7 +691,10 @@ impl Recipe {
         let paint_alpha = pattern[3];
         let durable = smoothstep(0.0, 0.5, paint_alpha);
         let masked = smoothstep(0.5, 0.6, paint_alpha) * smoothstep(1.0, 0.9, paint_alpha);
-        let mut abrasive = (surface.no_paint + surface.wear * surface.ambient) * (1.0 + 6.0 * wear);
+        // csgo_customweapon Vulkan 0-0: cavity and ambient-modulated wear
+        // precede the wear multiplier and authored paint durability mask.
+        let abrasive_input =
+            (surface.no_paint + surface.wear * surface.ambient) * (1.0 + 6.0 * wear);
         let effective_durability = match self.style {
             Style::Solid => pick(self.durability.map(|value| [value]), masks)[0],
             Style::Anodized => self.durability[0],
@@ -702,21 +705,23 @@ impl Recipe {
                 let durability = self.durability.map(|value| [value]);
                 accents(pick(durability, pattern), durability, masks)[0]
             }
-            _ => durable,
+            Style::Patina => 1.0,
+            Style::Custom | Style::Gunsmith => durable,
         };
-        match self.style {
+        let abrasive = match self.style {
             Style::Hydrographic | Style::AnodizedMulticolour => {
-                abrasive = (abrasive + masked) * durable.max((masks[1] + masks[2]).min(1.0));
+                (abrasive_input + masked) * durable.max((masks[1] + masks[2]).min(1.0))
             }
-            Style::Custom => abrasive += masked,
+            // Static combo 6-0 uses the pattern alpha rather than the
+            // paint-durability vector from the default solid compositor.
+            Style::Custom => abrasive_input + masked,
             Style::Gunsmith => {
-                abrasive = (surface.no_paint.min(1.0 - masks[0]) + surface.wear * surface.ambient)
+                (surface.no_paint.min(1.0 - masks[0]) + surface.wear * surface.ambient)
                     * (1.0 + 6.0 * wear)
-                    + masked;
+                    + masked
             }
-            _ => {}
-        }
-        abrasive *= effective_durability;
+            _ => abrasive_input,
+        } * effective_durability;
         let softness = self.wear_softness * effective_durability;
         let expose = |abrasive| smoothstep(0.58 - softness, 0.68 + softness, abrasive);
         let exposed = expose(abrasive);

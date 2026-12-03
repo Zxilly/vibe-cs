@@ -54,21 +54,19 @@ pub(super) struct Assembled {
     pub(super) sticker_finish_masks: Vec<StickerFinishMask>,
 }
 
-/// Optional VSKM v5 texture slots for sticker-bearing weapon materials.
-#[derive(Debug, Serialize)]
-#[cfg_attr(test, derive(serde::Deserialize))]
+/// Optional VSKM v5 descriptor slots for view-dependent sticker layers.
+#[derive(Debug, Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct StickerFinishMask {
     pub(super) material: usize,
     pub(super) texture: usize,
 }
 
-#[derive(Serialize)]
-#[cfg_attr(test, derive(serde::Deserialize))]
+#[derive(Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct ModelManifest {
     #[serde(flatten)]
-    model: SkinnedModel,
+    pub(super) model: SkinnedModel,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(super) sticker_finish_masks: Vec<StickerFinishMask>,
 }
@@ -162,8 +160,7 @@ pub(super) fn encode(model: Assembled) -> Result<Vec<u8>> {
         .map(|(index, (encoding, mips))| {
             // Keep large CPU bakes lossless while leaving native BC blocks
             // and the small VSKM textures directly uploadable.
-            let compress = *encoding == Encoding::Rgba8
-                && mips[0].width.max(mips[0].height) > super::VIEWMODEL_EDGE;
+            let compress = *encoding == Encoding::Rgba8 && model.attach.is_some();
             let base = model
                 .texture_bases
                 .get(&index)
@@ -719,9 +716,14 @@ fn material_of(
             [decals.colour, decals.normal, decals.surface]
                 .map(|bake| (Encoding::Rgba8, baked_levels(bake))),
         );
-        let finish_mask = decals.finish_mask.map(|mask| {
+        let finish_mask = (!decals.finishes.is_empty()).then(|| {
             let index = textures.len();
-            textures.push((Encoding::Rgba8, baked_levels(mask)));
+            textures.extend(
+                decals
+                    .finishes
+                    .into_iter()
+                    .map(|levels| (Encoding::Rgba8, levels)),
+            );
             index
         });
         return Ok((

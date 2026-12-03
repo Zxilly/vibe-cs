@@ -5,8 +5,9 @@
  * are shared with other renderers.
  */
 import {
-  Bone, BoxGeometry, BufferAttribute, BufferGeometry, Data3DTexture, DetachedBindMode, DynamicDrawUsage, Group, InstancedBufferAttribute,
-  InstancedMesh, LinearFilter, Matrix4, Mesh, MeshBasicMaterial, Quaternion, Skeleton, SkinnedMesh, Sphere, Vector3,
+  Bone, BoxGeometry, BufferAttribute, BufferGeometry, Data3DTexture, DataArrayTexture, DetachedBindMode, DynamicDrawUsage, Group,
+  InstancedBufferAttribute, InstancedMesh, LinearFilter, LinearMipmapLinearFilter, Matrix4, Mesh, MeshBasicMaterial, Quaternion,
+  RepeatWrapping, Skeleton, SkinnedMesh, Sphere, SRGBColorSpace, Vector3,
   type Object3D, type Texture,
 } from 'three';
 
@@ -21,7 +22,8 @@ import type { DynamicPointLightUniforms } from './combatEffects';
 import { createBc5Fallback, createTexture, textureExtension } from './mapSceneTextures';
 import { activeInventoryItem, inventoryWeaponKey, playerAgentKey, playerWeaponKey } from './playerLooks';
 import {
-  createPlayerMaterial, playerEyeRig, playerLightingUniforms, type PlayerLightingUniforms, type PlayerTextureLookup, type ViewmodelLightingUniforms,
+  createPlayerMaterial, playerEyeRig, playerLightingUniforms, type PlayerLightingUniforms, type PlayerStickerFinish,
+  type PlayerStickerLayers, type PlayerTextureLookup, type ViewmodelLightingUniforms,
 } from './playerMaterials';
 import {
   bonePosition, ClipSkeletonPose, createPoseRig, figureMotionAt, FigureMotionScratch, latestMagazineDrop, MAGAZINE_LIFETIME, motionAt, playerMotion, PoseBuffers, posedBoneMatrix, posePlayer,
@@ -1027,7 +1029,7 @@ export class PlayerModelResources {
       if (material.skinScattering !== undefined) color.add(material.skinScattering.diffuseFalloff);
       if (material.eyes !== undefined) color.add(material.eyes.albedo);
       for (const index of [material.normal, material.roughnessMetalness, material.occlusion,
-        material.stickerFinishMaskIndex, material.anisotropicGloss, material.skinScattering?.mask, material.eyes?.mask]) {
+        material.anisotropicGloss, material.skinScattering?.mask, material.eyes?.mask]) {
         if (index != null) linear.add(index);
       }
     }
@@ -1057,15 +1059,88 @@ export class PlayerModelResources {
         linearViews.set(index, view);
       }
       const texture: PlayerTextureLookup = (index, srgb) => (srgb ? colorViews : linearViews).get(index)!;
+      const stickerTextures: Texture[] = [];
       const eyeRig = playerEyeRig(model);
       const materials = model.materials.map((material) => {
         const index = material.stickerFinishMaskIndex;
-        const source = index === undefined ? material : { ...material, stickerFinishMask: texture(index, false) };
+        const source = index === undefined ? material : {
+          ...material, stickerLayers: uploadStickerLayers(model, index, stickerTextures),
+        };
         return createPlayerMaterial(source, texture, this.uniforms, undefined, this.viewmodel, model.attach !== null, eyeRig);
       });
-      resources = { geometry, materials, texture, textures: [...colorViews.values(), ...linearViews.values()], bounds: null };
+      resources = {
+        geometry, materials, texture, textures: [...colorViews.values(), ...linearViews.values(), ...stickerTextures], bounds: null,
+      };
     }
     this.resources.set(model, resources);
     return resources;
   }
+}
+
+type StickerMip = SkinnedModel['textures'][number]['mips'][number];
+
+function uploadStickerLayers(model: SkinnedModel, descriptor: number, textures: Texture[]): PlayerStickerLayers {
+  const { data, width, height } = model.textures[descriptor]!.mips[0]!;
+  if (width !== 8 || height > 10) throw new Error('Invalid VSKM sticker finish descriptor');
+  const parameters = new DataView(data.buffer, data.byteOffset, data.byteLength);
+  let index = descriptor + 1;
+  const nextLevel = (): StickerMip => {
+    const source = model.textures[index++];
+    if (source?.encoding !== 'rgba8') throw new Error('Missing VSKM sticker finish texture');
+    return source.mips[0]!;
+  };
+  const projections: StickerMip[] = [], colours: StickerMip[] = [], flakes: StickerMip[] = [];
+  const finishes = Array.from({ length: height }, (_, row): PlayerStickerFinish => {
+    const read = (lane: number) => parameters.getFloat32((row * width + lane) * 4, true);
+    const kind = read(0);
+    const boost = read(1), lo = read(2), exponent = read(3), hi = read(4);
+    const levelsBoost = [lo, exponent, hi, boost] as const;
+    projections.push(nextLevel());
+    const authored = nextLevel();
+    if (kind === 0) {
+      colours.push(authored);
+      return { kind: 'holo', levelsBoost, sizeAndFit: [authored.width, authored.height, 1 / read(5), read(6)] };
+    }
+    if (kind === 1) {
+      const colour = nextLevel();
+      const flakeLayer = height + flakes.length;
+      flakes.push(authored);
+      colours.push(colour);
+      return {
+        kind: 'glitter', flakeLayer, levelsBoost, colourSize: [colour.width, colour.height],
+        sizeAndFit: [authored.width, authored.height, (model.role === 'firstperson' ? 2.5 : 1.75) * read(6), read(7)],
+      };
+    }
+    throw new Error('Unknown VSKM sticker finish type');
+  });
+  const masks = stickerTextureArray([...projections, ...flakes]);
+  const colour = stickerTextureArray(colours);
+  colour.colorSpace = SRGBColorSpace;
+  textures.push(masks, colour);
+  return { data: masks, colour, finishes, projectionSize: [projections[0]!.width, projections[0]!.height] };
+}
+
+// Preserve source texels and repeat a shorter layer into its padding. The
+// shader scales each lookup to the authored extent, including its derivatives.
+function stickerTextureArray(layers: readonly StickerMip[]): DataArrayTexture {
+  const width = Math.max(...layers.map((layer) => layer.width));
+  const height = Math.max(...layers.map((layer) => layer.height));
+  const data = new Uint8Array(width * height * layers.length * 4);
+  layers.forEach((layer, index) => {
+    for (let y = 0; y < height; y++) {
+      const row = (y % layer.height) * layer.width * 4;
+      for (let x = 0; x < width; x += layer.width) {
+        const length = Math.min(layer.width, width - x) * 4;
+        data.set(layer.data.subarray(row, row + length), ((index * height + y) * width + x) * 4);
+      }
+    }
+  });
+  const texture = new DataArrayTexture(data, width, height, layers.length);
+  texture.wrapS = texture.wrapT = RepeatWrapping;
+  texture.magFilter = LinearFilter;
+  texture.minFilter = LinearMipmapLinearFilter;
+  texture.anisotropy = 16;
+  texture.generateMipmaps = true;
+  texture.needsUpdate = true;
+  return texture;
 }

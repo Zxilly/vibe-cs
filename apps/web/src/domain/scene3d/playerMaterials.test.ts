@@ -71,9 +71,9 @@ it('uses the authored weapon metalness transition and the map BRDF lookup', () =
   expect(weapon.defines?.['PLAYER_WEAPON']).toBe('');
   expect(shader.uniforms['playerMetalnessTransitionBias']!.value).toBe(1.332);
   expect(shader.uniforms['brdfLut']).toBe(world.brdfLut);
-  expect(shader.fragmentShader).toContain('endpoints.y - endpoints.x');
-  expect(shader.fragmentShader).toContain('vec3 single = f0 * dfg.x + dfg.y;');
-  expect(shader.fragmentShader).toContain('return single / max(1.0 - average * missing');
+  expect(shader.fragmentShader).toContain('* 0.984375 + 0.0078125');
+  expect(shader.fragmentShader).toContain('mix(vec3(endpoints.x), vec3(endpoints.y), f0)');
+  expect(shader.fragmentShader).toContain('f0 + (1.0 - f0) * 0.0476190485060215');
   expect(shader.fragmentShader).toContain('fresnel * ndfVis * noL * compensation');
   expect(shader.fragmentShader).toContain('vec3 dielectric = vec3(0.02);');
   expect(shader.fragmentShader).toContain('radiance *= min(directionalIrradiance / max(capturedIrradiance, 0.01), maxGain);');
@@ -89,7 +89,7 @@ it('uses the authored weapon metalness transition and the map BRDF lookup', () =
   weapon.dispose();
 });
 
-it('gates angular sticker reflectance on an explicit finish mask on a weapon', () => {
+it('binds authored holo spectra before evaluating the weapon BRDF', () => {
   const lighting = playerLightingUniforms();
   const mask = new DataTexture(new Uint8Array([255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255]), 3, 1);
   const compile = (source: Parameters<typeof createPlayerMaterial>[0], weapon: boolean) => {
@@ -99,24 +99,25 @@ it('gates angular sticker reflectance on an explicit finish mask on a weapon', (
     return { actor, shader };
   };
   const paper = compile(material, true);
-  const finish = compile({ ...material, stickerFinishMask: mask }, true);
-  const nonWeapon = compile({ ...material, stickerFinishMask: mask }, false);
+  const spectrum = new Texture();
+  const source = { ...material, stickerLayers: { data: mask, colour: spectrum, projectionSize: [3, 1] as const,
+    finishes: [{ kind: 'holo' as const, levelsBoost: [0.05, 0.6215, 0.85, 1] as const,
+      sizeAndFit: [32, 16, 1 / 63, 1] as const }] } };
+  const finish = compile(source, true);
+  const nonWeapon = compile(source, false);
   for (const { actor, shader } of [paper, nonWeapon]) {
     expect(actor.defines).not.toHaveProperty('PLAYER_STICKER_FINISH');
-    expect(shader.uniforms).not.toHaveProperty('playerStickerFinishMask');
+    expect(shader.uniforms).not.toHaveProperty('playerStickerColour');
   }
   expect(finish.actor.defines?.['PLAYER_STICKER_FINISH']).toBe('');
-  expect(finish.shader.uniforms['playerStickerFinishMask']!.value).toBe(mask);
+  expect(finish.shader.uniforms['playerStickerData']!.value).toBe(mask);
+  expect(finish.shader.uniforms['playerStickerColour']!.value).toBe(spectrum);
   const fragment = finish.shader.fragmentShader;
-  expect(fragment).toContain('playerStickerReflectance(vPlayerSurfaceUv, noV, playerRoughness)');
-  expect(fragment).toContain('finish.r * (spectrum - 1.0)');
-  expect(fragment).toContain('finish.g * 1.5 * sparkle + finish.b * 0.35 * grazing * grazing');
-  expect(fragment).toContain('abs(noV - seed.x)');
-  expect(fragment).toContain('radiance *= stickerReflectance');
-  expect(fragment).toContain('fresnel *= stickerReflectance');
-  expect(fragment).toContain('localSpecular *= stickerReflectance');
+  expect(fragment).toContain('spectrumUv.x += dot(view, n) + dot(view, lightAxis)');
+  expect(fragment.indexOf('albedo += stickerHolo(')).toBeLessThan(fragment.indexOf('vec3 f0 = mix'));
   for (const { actor } of [paper, finish, nonWeapon]) actor.dispose();
   mask.dispose();
+  spectrum.dispose();
 });
 
 it('uses both authored gloss axes and applies masked skin diffuse independently of the sun specular gate', () => {

@@ -699,8 +699,28 @@ it('draws the sky behind the map in its own pass with a scaled camera', () => {
   const controller = create(vi.fn(() => passes.push('presented')));
   controller.setMap(skyScene());
   frame();
-  expect(passes).toEqual(['shadow-depth', 'shadow', 'clear', 'clear', 'sky', 'depth', 'map', 'presented']);
-  const [, [behind, skyCamera], [, camera]] = gpu.render.mock.calls as [unknown, [Scene, PerspectiveCamera], [Scene, PerspectiveCamera]];
+  expect(passes).toEqual([
+    'shadow-depth',
+    'shadow',
+    'shadow',
+    'shadow-depth',
+    'shadow',
+    'shadow',
+    'clear',
+    'clear',
+    'sky',
+    'depth',
+    'map',
+    'presented',
+  ]);
+  const [, , , , [behind, skyCamera], [, camera]] = gpu.render.mock.calls as [
+    unknown,
+    unknown,
+    unknown,
+    unknown,
+    [Scene, PerspectiveCamera],
+    [Scene, PerspectiveCamera],
+  ];
   // The pose at Source (-32, 0, 64), from the reference, a sixteenth as far, at the sky camera.
   expect(skyCamera.position.toArray()).toEqual([-132 / 16 + 8, 64 / 16 + 8, -8]);
   expect(skyCamera.quaternion.toArray()).toEqual(camera.quaternion.toArray());
@@ -723,12 +743,12 @@ it('draws a sky cube without a 3D skybox, and one pass without either', () => {
   controller.setState(free);
   controller.setMap({ ...skyScene(), sky: null });
   frame();
-  expect(gpu.render).toHaveBeenCalledTimes(3);
-  expect((gpu.render.mock.calls[1]![1] as PerspectiveCamera).position.toArray()).toEqual([0, 0, 0]);
+  expect(gpu.render).toHaveBeenCalledTimes(6);
+  expect((gpu.render.mock.calls[4]![1] as PerspectiveCamera).position.toArray()).toEqual([0, 0, 0]);
   expect(gpu.clearDepth).toHaveBeenCalledTimes(1);
   controller.setMap(mapScene());
   frame();
-  expect(gpu.render).toHaveBeenCalledTimes(5);
+  expect(gpu.render).toHaveBeenCalledTimes(11);
   expect(gpu.clearDepth).toHaveBeenCalledTimes(1);
 });
 

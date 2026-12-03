@@ -64,6 +64,7 @@ describe('installed utility sprites', () => {
   const atlas: UtilitySpriteAtlas = {
     native: nativeSpriteFixture().native,
     smokeDither: null,
+    flashSprite: null,
     smokeNoise: { edge: 1, data: Uint8Array.of(19, 38) },
     incendiaryGas: spriteSheet,
     ctIgnitionBurst: spriteSheet,
@@ -466,11 +467,13 @@ describe('fire', () => {
 });
 
 describe('bursts', () => {
-  it('fades out a flashbang over its short life', () => {
+  it('uses the native flash lifetime even when the replay keeps the detonation active longer', () => {
     const flash = record({ id: 'effect:flash:1', kind: 'flash_event', end_tick: 1_000 + 29 });
-    const brightness = (tick: number) => Math.max(...effectParts(flash, tick, RATE).glows.map((glow) => glow.intensity));
-    expect(brightness(1_002)).toBeGreaterThan(brightness(1_015));
-    expect(brightness(1_015)).toBeGreaterThan(brightness(1_029));
+    const glows = (seconds: number) => effectParts(flash, at(seconds), RATE).glows;
+    expect(glows(0)).toMatchObject([{ width: 256, intensity: 1 }]);
+    expect(glows(0.125)).toMatchObject([{ width: 256, intensity: 0.5 }]);
+    expect(glows(0.25)).toEqual([]);
+    expect(glows(0.4)).toEqual([]);
   });
 
   it('pops a decoy at seeded moments only', () => {

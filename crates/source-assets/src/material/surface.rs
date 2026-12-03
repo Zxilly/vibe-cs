@@ -17,12 +17,27 @@ const IDENTITY: Affine = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0];
 #[serde(rename_all = "camelCase")]
 pub(crate) struct FoliageSurface {
     pub(crate) normal_roughness: [f32; 3],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) vertex_lighting: Option<[f32; 4]>,
     pub(crate) flip_backface_normals: bool,
     pub(crate) disable_transmissive_shadows: bool,
 }
 
 pub(super) fn foliage(params: &Params<'_>) -> Result<Option<FoliageSurface>> {
+    let vertex_ao = params.number("g_flVertexAmbientOcclusionAmount", 0.0)?;
+    let height_gradient = params.number("g_flHeightGradientAmount", 0.0)?;
+    let vertex_lighting = if vertex_ao != 0.0 || height_gradient != 0.0 {
+        Some([
+            vertex_ao,
+            params.number("g_flVertexAmbientOcclusionPower", 1.0)?,
+            height_gradient,
+            params.number("g_flHeightGradientPower", 1.0)?,
+        ])
+    } else {
+        None
+    };
     let surface = FoliageSurface {
+        vertex_lighting,
         normal_roughness: [
             params.number("g_fTextureNormalContrast", 1.0)?,
             params.number("g_fTextureRoughnessContrast", 1.0)?,
@@ -32,6 +47,7 @@ pub(super) fn foliage(params: &Params<'_>) -> Result<Option<FoliageSurface>> {
         disable_transmissive_shadows: params.flag("F_DISABLE_TRANSMISSIVE_SHADOWS")?,
     };
     Ok((surface.normal_roughness != [1.0; 3]
+        || surface.vertex_lighting.is_some()
         || !surface.flip_backface_normals
         || surface.disable_transmissive_shadows)
         .then_some(surface))
@@ -278,6 +294,7 @@ mod tests {
         assert_eq!(
             foliage(&Params(&data)).unwrap(),
             Some(FoliageSurface {
+                vertex_lighting: None,
                 normal_roughness: [1.0, 1.242, 1.511],
                 flip_backface_normals: false,
                 disable_transmissive_shadows: true,

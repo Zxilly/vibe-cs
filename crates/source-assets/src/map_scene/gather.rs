@@ -66,6 +66,10 @@ fn layer_textures(surface: &SurfaceMaterial) -> Vec<Further<'_>> {
     }
     if let Some(water) = &surface.water {
         textures.extend(water.debris.iter().map(|d| colour(d, DATA_EDGE)));
+        if let crate::material::WaterShader::Flow(flow) = &water.shader {
+            textures.push(colour(&flow.flow_map, DATA_EDGE));
+            textures.push(colour(&flow.noise_map, DATA_EDGE));
+        }
     }
     textures
 }

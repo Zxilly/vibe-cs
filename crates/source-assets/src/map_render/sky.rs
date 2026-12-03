@@ -267,27 +267,21 @@ fn sky_backdrop(
             .ok_or_else(|| missing(&texture))?,
         MAX_BACKDROP_EDGE,
     )?;
-    let mut exposure = 0.0;
-    for bias in ["g_flBrightnessExposureBias", "g_flRenderOnlyExposureBias"]
-        .into_iter()
-        .take(if display { 2 } else { 1 })
-    {
-        if let Some(value) = parameter(&material, "m_floatParams", "m_flValue", bias)? {
-            exposure += value.float()?;
-        }
-    }
+    let shader = effects::BackdropMaterial::read(&material)?;
+    #[allow(clippy::cast_possible_truncation, reason = "a brightness")]
     let brightness = entity
         .number("brightnessscale")
         .filter(|&scale| scale > 0.0)
-        .unwrap_or(1.0);
-    #[allow(clippy::cast_possible_truncation, reason = "a brightness")]
-    let scale = (exposure.exp2() * brightness) as f32;
+        .unwrap_or(1.0) as f32;
+    let scale = shader.brightness * brightness;
     let tint = if display {
         entity.vector::<3>("tint_color").unwrap_or([255.0; 3])
     } else {
         [255.0; 3]
     };
-    let intensity = tint.map(|byte| srgb_to_linear((byte / 255.0).max(0.0)) * scale);
+    let intensity = std::array::from_fn(|i| {
+        srgb_to_linear((tint[i] / 255.0).max(0.0)) * scale * shader.tint[i]
+    });
     if intensity.iter().any(|value| !value.is_finite()) {
         return Err(super::invalid("sky brightness is not finite"));
     }
@@ -295,6 +289,13 @@ fn sky_backdrop(
         size: cube.size,
         levels: cube.levels,
         intensity,
+        shader: (shader.rotation != 0.0
+            || display && (shader.horizon_offset != 0.0 || shader.render_gain != 1.0))
+            .then_some([
+                shader.rotation,
+                if display { shader.horizon_offset } else { 0.0 },
+                if display { shader.render_gain } else { 1.0 },
+            ]),
         // Only the turn about the vertical axis is ever set.
         yaw: entity.vector::<3>("angles").map_or(0.0, |[_, yaw, _]| yaw),
     })

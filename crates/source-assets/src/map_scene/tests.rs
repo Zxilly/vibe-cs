@@ -466,6 +466,10 @@ fn mask_blend() -> Blend<String> {
 
 fn water() -> Water<String> {
     Water {
+        shader: crate::material::WaterShader::Fancy(
+            crate::material::fancy_params(&crate::material::Params(&crate::Kv3Value::Null))
+                .unwrap(),
+        ),
         waves: "fixture/waves.vtex".to_owned(),
         debris: Some("fixture/debris.vtex".to_owned()),
         params: WaterParams {
@@ -743,6 +747,7 @@ fn golden_scene() -> SceneInput {
             ambient: Default::default(),
         }),
         backdrop: Some(SceneBackdrop {
+            shader: None,
             size: 8,
             // Faces of one colour each, +X -X +Y -Y +Z -Z.
             levels: [8_u32, 4]
@@ -821,7 +826,7 @@ fn golden_textures() -> encode::Textures {
 }
 
 fn golden_bytes() -> Vec<u8> {
-    encode(golden_scene(), golden_textures(), MAP_SCENE_MAX_BYTES)
+    encode(golden_scene(), golden_textures(), MAP_SCENE_MAX_BYTES, None)
         .expect("golden scene")
         .0
 }
@@ -2267,6 +2272,7 @@ fn with_skies(map: Vec<MapRenderBatch>, sky: Vec<MapRenderBatch>) -> MapRender {
             },
         })),
         backdrop: Some(SceneBackdrop {
+            shader: None,
             size: 4,
             levels: vec![vec![7; 96]],
             intensity: [1.0; 3],

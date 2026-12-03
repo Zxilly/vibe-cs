@@ -107,7 +107,38 @@ export type MapBlend =
   /** A texture on the second coordinate set, multiplied or laid over. */
   | { readonly kind: 'decal'; readonly texture: number; readonly multiply: boolean };
 
+function readWaterShader(value: unknown, texture: (value: unknown) => number) {
+  const source = object(value);
+  if (source['kind'] === 'flow') {
+    const params = finites(source, 'worldPositionScale', 'worldUvScale', 'normalUvScale', 'noiseUvScale',
+      'timeScale', 'phaseInterval', 'scrollDistance', 'lerpExponent', 'noiseStrength', 'bumpStrength',
+      'refractionAmount', 'clipAdjustment', 'depthStart', 'depthEnd', 'reflectionPower');
+    check(params.phaseInterval > 0 && params.depthEnd > params.depthStart);
+    return {
+      kind: 'flow' as const, ...params,
+      flowMap: texture(source['flowMap']), noiseMap: texture(source['noiseMap']),
+      refractionTint: triple(source['refractionTint']), reflectionDirection: triple(source['reflectionDirection']),
+      reflectionColor: triple(source['reflectionColor']),
+    };
+  }
+  check(source['kind'] === 'fancy');
+  return {
+    kind: 'fancy' as const,
+    ...finites(source, 'wavesHeightOffset', 'wavesNormalJitter', 'reflectionDistanceEffect', 'edgeShapeEffect',
+      'edgeHardness', 'debrisWobble', 'debrisOilyness', 'cubeIntensity', 'environmentBrightness',
+      'specularNormalMultiple', 'specularBloomThreshold', 'specularBloomStrength'),
+    cubeRoughness: pair(source['cubeRoughness']),
+    triplanarCaustics: flag(source['triplanarCaustics']),
+    ssr: optional(source['ssr'], (value) => {
+      const ssr = object(value);
+      return { steps: within(ssr['steps'], 0, 0xffff), ...finites(ssr, 'stepSize', 'jitter', 'thickness',
+        'brightness', 'boostThreshold', 'boost') };
+    }),
+  };
+}
+
 export interface MapWater {
+  readonly shader: ReturnType<typeof readWaterShader>;
   readonly waves: number;
   readonly debris: number | null;
   readonly depth: number;
@@ -212,6 +243,7 @@ export interface MapMaterialEffects {
   readonly foliage?: {
     readonly surface?: {
       readonly normalRoughness: Triple;
+      readonly vertexLighting?: Quad;
       readonly flipBackfaceNormals: boolean;
       readonly disableTransmissiveShadows: boolean;
     } | null;
@@ -529,6 +561,8 @@ export interface MapBackdrop {
   /** Level i has the edge size >> i and holds +X -X +Y -Y +Z -Z. */
   readonly mips: readonly Uint8Array[];
   readonly intensity: Triple;
+  /** Material rotation in turns, horizon offset, render-only gain. */
+  readonly shader?: Triple;
   /** Degrees. */
   readonly yaw: number;
 }
@@ -995,6 +1029,7 @@ function decode(buffer: ArrayBuffer): DecodedMapScene {
       return { min, max, range };
     });
     return {
+      shader: readWaterShader(source['shader'], (value) => reference(value, colour)),
       waves: reference(source['waves'], colour),
       debris: optional(source['debris'], (index) => reference(index, colour)),
       glossiness,
@@ -1051,6 +1086,7 @@ function decode(buffer: ArrayBuffer): DecodedMapScene {
           surface: optional(foliage['surface'] ?? null, (entry) => {
             const surface = object(entry);
             return { normalRoughness: triple(surface['normalRoughness']),
+              ...(surface['vertexLighting'] == null ? {} : { vertexLighting: quad(surface['vertexLighting']) }),
               flipBackfaceNormals: flag(surface['flipBackfaceNormals']),
               disableTransmissiveShadows: flag(surface['disableTransmissiveShadows']) };
           }),
@@ -1347,7 +1383,8 @@ function decode(buffer: ArrayBuffer): DecodedMapScene {
       return bytes(mip['offset'], length);
     });
     check(mips.length > 0);
-    return { size, mips, intensity: triple(source['intensity']), yaw: finite(source['yaw']) };
+    return { size, mips, intensity: triple(source['intensity']), yaw: finite(source['yaw']),
+      ...(source['shader'] == null ? {} : { shader: triple(source['shader']) }) };
   };
   const sky = optional(manifest['sky'], (value): MapSky => {
     const source = object(value);

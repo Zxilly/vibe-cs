@@ -17,6 +17,7 @@ import { mapBatchBounds } from './mapBatchBounds';
 import { tonemapCurve } from './mapSceneMath';
 import { createSurfaceMaterial, isBlended, type SurfacePass, type Uniforms, type WaterOpaqueSceneUniforms } from './mapSceneMaterials';
 import { BACKDROP_FRAGMENT, BACKDROP_VERTEX } from './mapSceneShaders';
+import { mapFogWorldToCube } from './mapAtmosphereShader';
 import { createBc7TextureArray, createCubeTexture, createReflectionTexture, createTexture, CUBE_EXTENSION, textureExtension } from './mapSceneTextures';
 import type { AssetTexture } from '../../data/assetContainer';
 import { mapVisibility, type VisibilitySurface } from './mapSceneVisibility';
@@ -437,6 +438,7 @@ function skyUniforms(backdrop: MapScene['backdrop'], cube: Texture | null): Unif
   return {
     skyCube: { value: cube },
     skyIntensity: { value: backdrop?.intensity ?? [0, 0, 0] },
+    skyBackdrop: { value: backdrop?.shader ?? [0, 0, 1] },
     skyYaw: { value: [Math.cos(yaw), Math.sin(yaw)] },
     mapSkyMaxLod: { value: (backdrop?.mips.length ?? 1) - 1 },
     mapHasSky: { value: cube !== null },
@@ -562,15 +564,17 @@ function fogUniforms(fog?: MapAtmosphere, backdrop?: MapScene['backdrop'], textu
     const scale = 1 / (end - start);
     return [end * scale, -scale, exponent];
   };
+  const cubeRange = range(texture === null ? null : cube);
   return {
     mapGradientFog: { value: range(gradient) },
     mapGradientFogHeight: { value: height(gradient) },
     mapGradientFogColor: { value: gradient?.color ?? [0, 0, 0] },
-    mapCubemapFog: { value: range(texture === null ? null : cube) },
+    mapCubemapFog: { value: new Vector3(cubeRange.x, cubeRange.y, cubeRange.w) },
+    mapCubemapFogAlpha: { value: cubeRange.z },
     mapCubemapFogHeight: { value: height(cube) },
     mapCubemapFogLod: { value: cube?.lod ?? 0 },
     mapFogCube: { value: texture },
-    mapFogCubeYaw: { value: [Math.cos((backdrop?.yaw ?? 0) * Math.PI / 180), Math.sin((backdrop?.yaw ?? 0) * Math.PI / 180)] },
+    mapFogWorldToCube: { value: mapFogWorldToCube(backdrop?.yaw ?? 0, backdrop?.shader?.[0] ?? 0) },
     mapFogCubeIntensity: { value: backdrop?.intensity ?? [0, 0, 0] },
     mapFogCubeMaxLod: { value: (backdrop?.mips.length ?? 1) - 1 },
     mapHorizonFogDistance: { value: Math.max(gradient?.enabled ? gradient.end : 0, cube?.enabled ? cube.end : 0) },
@@ -771,8 +775,9 @@ export function createMapSceneObjects(
         geometry.setAttribute('mapUv2', batch.uvs2 === null ? zeroUvs : new BufferAttribute(batch.uvs2.data, 2));
       }
       const animatedFoliage = 'MAP_FOLIAGE_WIND' in surface.material.defines!;
-      if (kind === 'height' || animatedFoliage) {
-        geometry.setAttribute('mapColor', batch.colors === null ? (kind === 'height' ? whiteVertices : unpainted)
+      const foliageLighting = 'MAP_FOLIAGE_VERTEX_LIGHTING' in surface.material.defines!;
+      if (kind === 'height' || animatedFoliage || foliageLighting) {
+        geometry.setAttribute('mapColor', batch.colors === null ? (kind === 'height' || foliageLighting ? whiteVertices : unpainted)
           : new BufferAttribute(batch.colors, 4, true));
       }
       if (animatedFoliage && surface.material.depthWrite) depthIsStatic = false;
@@ -870,7 +875,7 @@ export function createMapSceneObjects(
       ...localLights?.uniforms, ...wind(map.ambient),
       ...(map.hasLightProbes && lightProbes !== undefined ? bindFoliageProbes(lightProbes) : {}) }, clipping,
     grid: { origin: map.origin, step: map.step }, worldScale: 1, sky: false, waterOpaqueScene,
-    ...(sky?.batches.some((batch) => map.materials[batch.material]!.water !== null) ? { waterBlueNoise } : {}),
+    waterBlueNoise,
   };
   const main = surfaces(spatialBatches(map), worldPass, undefined, map.visibility);
   shadowRoot.updateMatrixWorld(true);

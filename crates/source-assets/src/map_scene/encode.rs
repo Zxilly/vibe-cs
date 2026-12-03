@@ -194,6 +194,7 @@ pub(crate) struct SceneBackdrop {
     /// Largest first; each holds six unsigned BC6H faces, +X -X +Y -Y +Z -Z.
     pub(crate) levels: Vec<Vec<u8>>,
     pub(crate) intensity: [f32; 3],
+    pub(crate) shader: Option<[f32; 3]>,
     pub(crate) yaw: f32,
 }
 
@@ -228,14 +229,6 @@ pub(super) struct Stats {
 /// others. Each batch is freed as soon as it is written: the largest maps hold
 /// hundreds of MiB of geometry.
 pub(super) fn encode(
-    scene: SceneInput,
-    textures: Textures,
-    limit: usize,
-) -> Result<(Vec<u8>, Stats)> {
-    encode_with_visibility(scene, textures, limit, None)
-}
-
-pub(super) fn encode_with_visibility(
     scene: SceneInput,
     mut textures: Textures,
     limit: usize,
@@ -1388,6 +1381,7 @@ impl Writer {
             size: backdrop.size,
             mips,
             intensity: backdrop.intensity,
+            shader: backdrop.shader,
             yaw: backdrop.yaw,
         }))
     }

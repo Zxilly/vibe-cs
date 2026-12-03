@@ -271,7 +271,7 @@ export function mockUtilitySprites(): ArrayBuffer {
     },
   };
   return section.container('VSPR', 7, {
-    incendiaryGas, ctIgnitionBurst, smokeDither, smokeNoise, texture, heFlare, heLens, heFireballSmoke, heFireballHeat,
+    incendiaryGas, ctIgnitionBurst, smokeDither, flashSprite: null, smokeNoise, texture, heFlare, heLens, heFireballSmoke, heFireballHeat,
     heFireballFlame, sequences, molotovOutline, incendiaryOutline, molotovCenter, fireEdge, fireFiller, native,
   });
 }

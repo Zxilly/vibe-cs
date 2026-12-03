@@ -4,7 +4,7 @@ import { readUtilitySprites } from './utilitySpriteBinary';
 
 it('reads the v6 utility sprites and cropped animations from the Rust fixture', () => {
   const buffer = Uint8Array.from(readFileSync(new URL('../../../../crates/source-assets/tests/fixtures/utility_sprites.vspr', import.meta.url))).buffer;
-  const { texture, incendiaryGas, ctIgnitionBurst, smokeNoise, smokeDither, heFlare, heLens, heFireballSmoke,
+  const { texture, incendiaryGas, ctIgnitionBurst, smokeNoise, smokeDither, flashSprite, heFlare, heLens, heFireballSmoke,
     heFireballHeat, heFireballFlame, sequences, molotovOutline, incendiaryOutline, molotovCenter, fireEdge, fireFiller } = readUtilitySprites(buffer);
   expect(incendiaryGas.sequences).toEqual(sequences);
   expect(incendiaryGas.texture.mips[0]!.data.buffer).toBe(buffer);
@@ -12,6 +12,8 @@ it('reads the v6 utility sprites and cropped animations from the Rust fixture', 
   expect(smokeDither?.edge).toBe(2);
   expect(smokeDither?.data.buffer).toBe(buffer);
   expect(Array.from(smokeDither!.data)).toEqual([0, 85, 170, 255]);
+  expect(flashSprite?.encoding).toBe('bc1');
+  expect(flashSprite?.mips[0]?.data.buffer).toBe(buffer);
   expect(smokeNoise.data.buffer).toBe(buffer);
   expect(Array.from(smokeNoise.data)).toEqual(Array.from({ length: 16 }, (_, i) => i));
   expect(molotovOutline.texture.encoding).toBe('bc3');

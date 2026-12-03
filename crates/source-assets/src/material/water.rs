@@ -249,6 +249,7 @@ pub(super) fn water(params: &Params<'_>) -> Result<(Water<String>, f32)> {
     };
     let water = Water {
         waves,
+        shader,
         debris: params.texture("g_tDebris")?.map(str::to_owned),
         params: WaterParams {
             depth: 0.0,

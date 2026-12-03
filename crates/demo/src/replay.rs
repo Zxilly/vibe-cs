@@ -473,7 +473,8 @@ fn effect_signal(event: &TimelineEvent) -> EffectSignal {
     } else if event.id.starts_with("hegrenade_detonate-") {
         EffectSignal::Instant("he", 0.35)
     } else if event.id.starts_with("flashbang_detonate-") {
-        EffectSignal::Instant("flash", 0.45)
+        // explosion_flashbang.vpcf decays after a quarter second.
+        EffectSignal::Instant("flash", 0.25)
     } else if event.id.starts_with("grenade_thrown-") || event.id.starts_with("player_blind-") {
         EffectSignal::Ignore
     } else {
@@ -1699,7 +1700,7 @@ mod tests {
         let frames = utility_frames(&[
             named_grenade("flashbang_detonate", 64, [4.0, 5.0, 6.0]),
             event(EventKind::Damage, 80, Some([1.0, 2.0, 3.0])),
-            event(EventKind::Damage, 96, Some([2.0, 3.0, 4.0])),
+            event(EventKind::Damage, 81, Some([2.0, 3.0, 4.0])),
         ])
         .unwrap();
 

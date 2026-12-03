@@ -28,6 +28,9 @@ mod water;
 mod wetness;
 
 pub(crate) use blend::{ColorAdjust, LayerBorder, LayerOcclusion};
+#[cfg(test)]
+pub(crate) use water::fancy_params;
+pub(crate) use water::{FlowWater, WaterShader};
 pub(crate) use water::{WaterFoamCausticsParams, foam_caustics as water_foam_caustics};
 pub(crate) use wetness::{WetWeather, Wetness};
 
@@ -239,7 +242,7 @@ fn classify(data: &Kv3Value) -> Result<ResolvedMaterial> {
     if let Some(reason) = skip_reason(shader, &params)? {
         return Ok(ResolvedMaterial::Skip(reason));
     }
-    if shader == "csgo_water_fancy" {
+    if shader == "csgo_water_fancy" || (shader == "csgo_water" && params.flag("F_FLOW_NORMALS")?) {
         return water_surface(shader, &params)
             .map(Box::new)
             .map(ResolvedMaterial::Surface);

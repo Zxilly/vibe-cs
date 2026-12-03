@@ -280,6 +280,7 @@ impl<T> Blend<T> {
 pub(crate) struct Water<T> {
     /// Normal and height of the waves, linear.
     pub(crate) waves: T,
+    pub(crate) shader: crate::material::WaterShader<T>,
     /// Floating debris, with its height in alpha.
     pub(crate) debris: Option<T>,
     #[serde(flatten)]
@@ -343,6 +344,18 @@ impl<T> Water<T> {
     ) -> Result<Water<U>, E> {
         Ok(Water {
             waves: f(&self.waves, Slot::Colour)?,
+            shader: match &self.shader {
+                crate::material::WaterShader::Fancy(params) => {
+                    crate::material::WaterShader::Fancy(*params)
+                }
+                crate::material::WaterShader::Flow(flow) => {
+                    crate::material::WaterShader::Flow(crate::material::FlowWater {
+                        flow_map: f(&flow.flow_map, Slot::Colour)?,
+                        noise_map: f(&flow.noise_map, Slot::Colour)?,
+                        params: flow.params,
+                    })
+                }
+            },
             debris: self
                 .debris
                 .as_ref()

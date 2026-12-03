@@ -282,6 +282,9 @@ pub(super) struct Backdrop {
     pub(super) mips: Vec<Level>,
     /// Linear multiplier.
     pub(super) intensity: [f32; 3],
+    /// Material rotation in turns, horizon offset, render-only gain.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) shader: Option<[f32; 3]>,
     /// Degrees about the vertical axis.
     pub(super) yaw: f32,
 }

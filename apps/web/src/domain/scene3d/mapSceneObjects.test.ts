@@ -169,7 +169,8 @@ it('binds neutral shared lighting uniforms before a map is installed', () => {
   expect(reflections['mapHasSky']?.value).toBe(false);
   expect(reflections['mapIblAtlas']?.value).toBeNull();
   const fog = mapFogUniforms(null);
-  expect(fog['mapCubemapFog']?.value.toArray()).toEqual([0, 0, 0, 0]);
+  expect(fog['mapCubemapFog']?.value.toArray()).toEqual([0, 0, 0]);
+  expect(fog['mapCubemapFogAlpha']?.value).toBe(0);
   expect(fog['mapGradientFog']?.value.toArray()).toEqual([0, 0, 0, 0]);
 });
 
@@ -542,8 +543,8 @@ it('shares the opaque render attachments with every world water material', () =>
   expect(uniforms['hasOpaqueScene']?.value).toBe(false);
   objects.waterOpaqueScene.hasOpaqueScene.value = true;
   expect(uniforms['hasOpaqueScene']?.value).toBe(true);
-  expect(fragmentShader).toContain('waterRefractionCoverage(displaced, surfaceDepth, vWorld.y, refractedColumn)');
-  expect(fragmentShader).toContain('waterOpticalDepth(refractedColumn, refractedCosine, luminanceBias)');
-  expect(fragmentShader).toContain('waterColumn.x / refractedCosine');
+  expect(fragmentShader).toContain('float displaced = waterDepthAt(screenUv + offset)');
+  expect(fragmentShader).toContain('surfaceVs + displaced');
+  expect(fragmentShader).toContain('waterColumn.x * 0.01');
   objects.dispose();
 });

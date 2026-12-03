@@ -178,14 +178,14 @@ it('binds linear shoreline foam and debris normals and only enables caustics ove
   expect(fallback).not.toHaveProperty('MAP_WATER_DEBRIS_NORMAL');
 });
 
-it('uses dielectric Fresnel for a clear water interface and authored reflectance for debris', () => {
-  expect(FRAGMENT_COMPOSITES).toContain('const float waterIor = 1.333;');
-  expect(FRAGMENT_COMPOSITES).toContain('float waterFresnel(float cosine)');
-  expect(FRAGMENT_COMPOSITES).toContain('mix(waterFresnel(noV), debrisMirror, cover)');
+it('uses the authored clear-water and debris reflectance in the fancy water pass', () => {
+  expect(FRAGMENT_COMPOSITES).toContain('float r = mix(waterGlint.x, waterGlint.w, debrisWeight);');
+  expect(FRAGMENT_COMPOSITES).toContain('r + (1.0 - r) * pow(1.0 - noV, waterGlint.y)');
+  expect(FRAGMENT_COMPOSITES).toContain('waterMirror(noV, debrisWeight, opacity, foam)');
 });
 
-it('checks both scene depth and bed height before displacing water refraction across a shoreline', () => {
-  expect(FRAGMENT_COMPOSITES).toContain('float waterRefractionCoverage(');
-  expect(FRAGMENT_COMPOSITES).toContain('waterRefractionCoverage(displaced, surfaceDepth, vWorld.y, refractedColumn)');
-  expect(FRAGMENT_COMPOSITES).toContain('mix(opaqueColor, refractedColor, refractedCoverage)');
+it('attenuates fancy water refraction against the displaced scene depth before sampling color', () => {
+  expect(FRAGMENT_COMPOSITES).toContain('float displaced = waterDepthAt(screenUv + offset);');
+  expect(FRAGMENT_COMPOSITES).toContain('max(surfaceVs + displaced, 0.0) * waterBody.z');
+  expect(FRAGMENT_COMPOSITES).toContain('vec2 refractionUv = screenUv + offset;');
 });

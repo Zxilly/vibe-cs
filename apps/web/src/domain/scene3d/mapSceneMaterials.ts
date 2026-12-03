@@ -299,6 +299,8 @@ export function createSurfaceMaterial(batch: MapBatch, pass: SurfacePass, gridDi
   }
   if (glass !== null) define('MAP_GLASS');
   if (parallax !== null) define('MAP_PARALLAX');
+  if (data.tintMask !== null) define('MAP_TINT_MASK');
+  if (blended) define('MAP_TINT_COVERAGE');
   const metal = response !== undefined && (response.metalness > 0 || response.metalnessTexture);
   if (metal && blend === null && water === null && glass === null && alpha === 'opaque') {
     define('MAP_METALNESS');
@@ -339,6 +341,8 @@ export function createSurfaceMaterial(batch: MapBatch, pass: SurfacePass, gridDi
   const surfaceUniforms = bindSurfaceMaps(data, batch, pass.texture, pass.whiteOcclusion, defines,
     volumes === undefined ? undefined : (index) => volumes[index]!);
   const hasNormal = Object.keys(defines).some((name) => name.startsWith('SURFACE_NORMAL_') || name.startsWith('DETAIL_NORMAL_'));
+  // Water and the tangent-frame shaders also use the original view-space varying.
+  if (!hasNormal && parallax === null && water === null) define('MAP_WORLD_VIEW');
   if (alpha === 'cutout' && hasNormal) {
     define('MAP_SPECULAR_AA');
   }
@@ -380,8 +384,7 @@ export function createSurfaceMaterial(batch: MapBatch, pass: SurfacePass, gridDi
     uvTransform: { value: uvTransform },
     // Not the default (0, 0, 0, 1), whose last part would move an absent set to (0, 1).
     uv2Transform: { value: batch.uvs2 === null ? new Vector4(0, 0, 0, 0) : new Vector4(...batch.uvs2.step, ...batch.uvs2.origin) },
-    tintMask: { value: data.tintMask === null ? pass.fullMask : pass.texture(data.tintMask, false) },
-    tintCoverage: { value: blended ? 1 : 0 },
+    ...(data.tintMask === null ? {} : { tintMask: { value: pass.texture(data.tintMask, false) } }),
     // An overlay lies on its surface, but the two are snapped to the position
     // grid separately and can end up a grid diagonal apart: more than polygon
     // offset covers face-on. Blended overlays also clear the depth-writing ones.

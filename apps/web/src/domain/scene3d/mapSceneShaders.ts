@@ -74,6 +74,9 @@ vec3 mapIblTile(float slice, vec3 direction, float roughness) {
   #endif
   return textureLod(mapIblAtlas, (tile + mapOctahedron(direction)) / mapIblColumns, roughness * 3.0).rgb;
 }
+float mapIblLane(vec4 entry, int lane) {
+  return lane < 2 ? (lane == 0 ? entry.x : entry.y) : (lane == 2 ? entry.z : entry.w);
+}
 vec3 sampleLocalReflection(vec3 worldPos, vec3 worldReflectDir, float roughness) {
   roughness = clamp(roughness, 0.0, 1.0);
   vec3 result = vec3(0.0);
@@ -88,11 +91,11 @@ vec3 sampleLocalReflection(vec3 worldPos, vec3 worldReflectDir, float roughness)
       int samples = 0;
       for (int i = 0; i < int(header.x); i++) {
         int probe;
-        if (i < 2) probe = int(header[2 + i]);
+        if (i < 2) probe = int(i == 0 ? header.z : header.w);
         else {
           int lane = (i - 2) & 3;
           if (lane == 0) overflow = mapIblEntry(int(header.y) + ((i - 2) >> 2));
-          probe = int(overflow[lane]);
+          probe = int(mapIblLane(overflow, lane));
         }
         int at = mapIblFirstProbe + probe * 7;
         vec4 low = mapIblEntry(at + 3), high = mapIblEntry(at + 4);
@@ -401,7 +404,11 @@ export const VERTEX_PROJECT = `
   vec3 wind = foliageOffset(source, clamp(mapColor, vec4(0.001), vec4(1.0)));
   mvPosition.xyz += mat3(viewMatrix) * vec3(wind.x, wind.z, -wind.y);
 #endif
-vMapView = -mvPosition.xyz;
+#ifdef MAP_WORLD_VIEW
+  vMapView = -mvPosition.xyz * mat3(viewMatrix);
+#else
+  vMapView = -mvPosition.xyz;
+#endif
 gl_Position = projectionMatrix * vec4(mvPosition.xyz * (1.0 - depthLift / length(mvPosition.xyz)), 1.0);
 `;
 
@@ -421,9 +428,27 @@ uniform vec3 sunColor;
 #endif
 /* The flat face normal in world space, towards the viewer. */
 vec3 mapNormal() {
-  return normalize(cross(dFdx(vMapView), dFdy(vMapView))) * mat3(viewMatrix);
+  vec3 normal = normalize(cross(dFdx(vMapView), dFdy(vMapView)));
+  #ifdef MAP_WORLD_VIEW
+    return normal;
+  #else
+    return normal * mat3(viewMatrix);
+  #endif
 }
-vec3 mapWorldPosition() { return cameraPosition - vMapView * mat3(viewMatrix); }
+vec3 mapWorldPosition() {
+  #ifdef MAP_WORLD_VIEW
+    return cameraPosition - vMapView;
+  #else
+    return cameraPosition - vMapView * mat3(viewMatrix);
+  #endif
+}
+vec3 mapViewDirection() {
+  #ifdef MAP_WORLD_VIEW
+    return normalize(vMapView);
+  #else
+    return normalize(vMapView) * mat3(viewMatrix);
+  #endif
+}
 /* Irradiance in rgb and the visible share of the sun. */
 vec4 mapLighting(float directional) {
   #ifdef MAP_LIGHT_LIGHTMAP
@@ -801,11 +826,11 @@ uniform vec4 waterGlint;      // reflectance, fresnel exponent, specular power, 
     return vec3(ndc / vec2(projectionMatrix[0].x, projectionMatrix[1].y), -1.0);
   }
 
-  float opaqueWaterColumn(vec2 uv) {
+  float opaqueWaterColumn(vec2 uv, float surfaceHeight) {
     float depth = textureLod(tOpaqueDepth, uv, 0.0).r;
     if (depth >= 1.0) return waterColumn.y;
     float bedHeight = cameraPosition.y + (waterViewRay(uv) * mat3(viewMatrix)).y * waterViewDepth(depth);
-    return max(mapWorldPosition().y - bedHeight, 0.0) * waterBody.z * 0.01;
+    return max(surfaceHeight - bedHeight, 0.0) * waterBody.z * 0.01;
   }
 #endif
 #ifdef MAP_WATER_DEBRIS
@@ -901,17 +926,14 @@ vec4 shadeWater() {
   float column = 0.0;
   #ifdef MAP_WATER_OPAQUE_SCENE
     vec2 screenUv = gl_FragCoord.xy / uScreenSize;
-    float shoreline = perimeterCoverage;
-    if (hasOpaqueScene) {
-      // The intersection uses vertical depth so the fade survives grazing views.
-      float straightColumn = opaqueWaterColumn(screenUv);
-      shoreline *= smoothstep(0.0, shoreFeatherDepth, straightColumn);
-      column = min(waterColumn.y, straightColumn / refractedCosine);
-    } else
-  #endif
-  {
+    // The intersection uses vertical depth so the fade survives grazing views.
+    float straightColumn = hasOpaqueScene ? opaqueWaterColumn(screenUv, vWorld.y) : 0.0;
+    float shoreline = perimeterCoverage * smoothstep(0.0, shoreFeatherDepth, straightColumn);
+    column = hasOpaqueScene ? min(waterColumn.y, straightColumn / refractedCosine)
+      : min(waterColumn.y, waterColumn.x / refractedCosine * 0.01);
+  #else
     column = min(waterColumn.y, waterColumn.x / refractedCosine * 0.01);
-  }
+  #endif
   slope *= rough * 2.0 * waveShape.w * (1.0 + 8.0 * clamp(0.2 - column, 0.0, 1.0));
 
   vec3 flatNormal = mapNormal();
@@ -950,10 +972,10 @@ vec4 shadeWater() {
       vec2 displaced = clamp(screenUv + offset, halfPixel, 1.0 - halfPixel);
       // Reject nearby foreground at the displaced sample before and after
       // attenuating the offset. The second test catches depth discontinuities.
-      float candidate = opaqueWaterColumn(displaced);
+      float candidate = opaqueWaterColumn(displaced, vWorld.y);
       offset *= smoothstep(0.0, shoreFeatherDepth, candidate);
       displaced = clamp(screenUv + offset, halfPixel, 1.0 - halfPixel);
-      float refractedColumn = opaqueWaterColumn(displaced);
+      float refractedColumn = opaqueWaterColumn(displaced, vWorld.y);
       if (refractedColumn <= 0.0) displaced = screenUv;
       else column = min(waterColumn.y, refractedColumn / refractedCosine);
       opaqueColor = textureLod(tOpaqueColor, displaced, 0.0).rgb;
@@ -992,19 +1014,21 @@ vec4 shadeWater() {
     mirror *= 1.0 - foam;
   #endif
 
-  float aligned = clamp(dot(sunDirection, reflect(-view, rippled)), 1e-4, 1.0);
+  vec3 reflectedRay = reflect(-view, rippled);
+  float aligned = clamp(dot(sunDirection, reflectedRay), 1e-4, 1.0);
   float exponent = mix(waterGlint.z, waterGlint.w * 8.0, edge) * mix(2.0, 0.2, clamp(rough, 0.0, 1.0));
   float glint = pow(aligned, exponent) * 0.1 + pow(aligned, exponent * 10.0);
   colour += sunColor * sunVisibility * max(dot(rippled, sunDirection), 0.0) * glint * mix(1.0, waterGlint.w * 0.05, edge) * mirror;
   colour += albedo * mapPointLighting(rippled);
 
   #ifdef MAP_LOCAL_REFLECTION
-    vec3 reflected = sampleLocalReflection(vWorld, reflect(-view, rippled), clamp(rough, 0.0, 1.0));
+    vec3 reflected = sampleLocalReflection(vWorld, reflectedRay, clamp(rough, 0.0, 1.0));
   #else
     vec3 reflected = light.rgb;
   #endif
   colour = mix(colour, reflected, mirror);
 
+  vec4 surface = vec4(0.0);
   #ifdef MAP_WATER_OPAQUE_SCENE
     if (hasOpaqueScene) {
       vec3 transmitted = pow(max(opaqueColor, vec3(0.0)), vec3(1.1)) * waterBody.y * decay;
@@ -1017,29 +1041,39 @@ vec4 shadeWater() {
         float contribution = 1.0 - through * (1.0 - mirror);
         colour = colour * air.a + air.rgb * contribution;
       #endif
-      return vec4(mapTonemap(colour + transmitted), shoreline);
-    }
+      surface = vec4(mapTonemap(colour + transmitted), shoreline);
+    } else
   #endif
-
-  // The HDR target blends radiance. The direct canvas blends display-encoded values.
-  float keep = clamp(behind * (1.0 - mirror), 0.0, 1.0);
-  #ifdef MAP_FOG
-    vec4 fogTransfer = mapFogTransfer(vWorld, cameraPosition);
-    colour = colour * fogTransfer.a + (1.0 - keep) * fogTransfer.rgb;
-  #endif
-  float transmission = mapOutputLinear ? keep : pow(keep, 1.0 / 2.2);
-  return vec4(mapTonemap(colour / max(1.0 - keep, 1e-3)), (1.0 - transmission) * perimeterCoverage);
+  {
+    // The HDR target blends radiance. The direct canvas blends display-encoded values.
+    float keep = clamp(behind * (1.0 - mirror), 0.0, 1.0);
+    #ifdef MAP_FOG
+      vec4 fogTransfer = mapFogTransfer(vWorld, cameraPosition);
+      colour = colour * fogTransfer.a + (1.0 - keep) * fogTransfer.rgb;
+    #endif
+    float transmission = mapOutputLinear ? keep : pow(keep, 1.0 / 2.2);
+    surface = vec4(mapTonemap(colour / max(1.0 - keep, 1e-3)), (1.0 - transmission) * perimeterCoverage);
+  }
+  return surface;
 }
 `;
 
 export function fragmentPars(defines: Readonly<Record<string, unknown>>): string {
   const has = (name: string) => defines[name] !== undefined;
   return `
-uniform sampler2D tintMask;
-uniform float tintCoverage;
 uniform float mapReflectance;
+#ifdef MAP_TINT_MASK
+  uniform sampler2D tintMask;
+#endif
 varying vec4 vTint;
 varying vec3 vMapView;
+vec3 mapTint(vec2 uv) {
+  #ifdef MAP_TINT_MASK
+    return mix(vec3(1.0), vTint.rgb, texture2D(tintMask, uv).r);
+  #else
+    return vTint.rgb;
+  #endif
+}
 #if defined(MAP_SELF_ILLUM) || defined(MAP_WATER_FOAM)
   uniform float mapMaterialTime;
 #endif
@@ -1082,7 +1116,7 @@ ${has('MAP_BAKED_LOCAL_LIGHTS') ? MAP_BAKED_LOCAL_LIGHTS_GLSL + `
 vec3 mapLocalContribution(vec3 normal, float roughness, vec3 f0, vec3 albedo) {
   if (mapLocalLightCount == 0) return vec3(0.0);
   vec3 diffuse, specular;
-  vec3 view = normalize(vMapView) * mat3(viewMatrix);
+  vec3 view = mapViewDirection();
   #ifdef MAP_LIGHT_LIGHTMAP
     vec4 shadow = texture2D(shadowMap, vLightmapUv);
   #else
@@ -1172,18 +1206,39 @@ vec3 mapFoliageTransmission(vec3 albedo, vec3 normal, float bakedSun) {
 }
 #endif
 #ifdef MAP_GLASS
+float glassFresnel(float cosine) {
+  float rim = 1.0 - clamp(cosine, 0.0, 1.0);
+  float square = rim * rim;
+  return 0.04 + 0.96 * square * square * rim;
+}
+
+vec3 glassSunReflection(vec3 n, vec3 view, float noV) {
+  float noL = dot(n, sunDirection);
+  if (noL <= 0.0 || noV <= 0.0) return vec3(0.0);
+  float visible = mapSunVisibility(mapLighting().a, noL, n);
+  if (visible <= 0.0) return vec3(0.0);
+  vec3 halfVector = normalize(sunDirection + view);
+  float noH = clamp(dot(n, halfVector), 0.0, 1.0);
+  float roughness = max(mapPaneRoughness, 0.04);
+  float alpha = roughness * roughness;
+  float projected = alpha * noH;
+  float distribution = min(alpha / (1.0 - noH * noH + projected * projected), 453.5);
+  float smith = (roughness + 1.0) * (roughness + 1.0) * 0.125;
+  float visibility = 0.25 / max(mix(noL, 1.0, smith) * mix(noV, 1.0, smith), 1e-4);
+  return sunColor * (visible * noL * distribution * distribution * visibility * glassFresnel(dot(view, halfVector)));
+}
+
 vec4 shadeGlass(vec3 dust, vec3 face, float facingOpacity) {
-  vec3 view = normalize(vMapView) * mat3(viewMatrix);
+  vec3 view = mapViewDirection();
   vec3 n = mapGlassNormal;
   float noV = clamp(dot(n, view), 0.0, 1.0);
-  float rim = 1.0 - noV;
-  float f = 0.04 + 0.96 * rim * rim * rim * rim * rim;
+  float f = glassFresnel(noV);
   float geometric = max(0.0, dot(view, face));
   float cosine = sqrt(1.0 - (1.0 - geometric * geometric) / 2.25);
   vec3 tint = texture2D(mapGlassTint, vMapUv).rgb * vTint.rgb;
   vec3 transmitted = (1.0 - f) * (1.0 - facingOpacity) * pow(max(tint, vec3(0.0)), vec3(1.0 / cosine));
   float keep = clamp(dot(transmitted, vec3(0.2126, 0.7152, 0.0722)), 0.0, 1.0);
-  vec3 surface = (1.0 - f) * facingOpacity * dust;
+  vec3 surface = (1.0 - f) * facingOpacity * dust + glassSunReflection(n, view, noV);
   #ifdef MAP_LOCAL_REFLECTION
     surface += f * sampleLocalReflection(mapWorldPosition(), reflect(-view, n), mapPaneRoughness);
   #endif
@@ -1220,12 +1275,14 @@ export const FRAGMENT_TINT = `
 // A height blend has tinted each of its layers already.
 #if !defined(MAP_BLEND_HEIGHT) && !defined(MAP_GLASS)
   #ifdef MAP_BLEND_MASK
-    diffuseColor.rgb *= mix(vec3(1.0), vTint.rgb, texture2D(tintMask, vLayerUv01.xy).r);
+    diffuseColor.rgb *= mapTint(vLayerUv01.xy);
   #else
-    diffuseColor.rgb *= mix(vec3(1.0), vTint.rgb, texture2D(tintMask, vMapUv).r);
+    diffuseColor.rgb *= mapTint(vMapUv);
   #endif
 #endif
-diffuseColor.a *= mix(1.0, vTint.a, tintCoverage);
+#ifdef MAP_TINT_COVERAGE
+  diffuseColor.a *= vTint.a;
+#endif
 #ifdef MAP_DECAL
   vec4 decal = texture2D(decalMap, vDecalUv);
   diffuseColor.rgb = mix(mix(diffuseColor.rgb, decal.rgb, decal.a), diffuseColor.rgb * decal.rgb, decalMultiply);
@@ -1246,7 +1303,11 @@ export const FRAGMENT_OUTPUT = `
     outgoingLight = mix(vec3(MAP_MODULATE), outgoingLight, diffuseColor.a);
   #else
     #if defined(MAP_LIGHT_LIGHTMAP) || defined(MAP_LIGHT_VERTEX) || defined(MAP_BAKED_LOCAL_LIGHTS)
-      vec3 normal = mapNormal();
+      #ifdef MAP_GLASS
+        vec3 normal = mapGlassFace;
+      #else
+        vec3 normal = mapNormal();
+      #endif
       float metalness = 0.0;
       #ifdef MAP_METALNESS
         #ifdef MAP_METALNESS_TEXTURE
@@ -1266,7 +1327,7 @@ export const FRAGMENT_OUTPUT = `
         float sunVisibility = mapSunVisibility(light.a, lambert, normal);
         vec3 pointLight = mapPointLighting(normal);
         #if defined(MAP_METALNESS) && defined(MAP_LOCAL_REFLECTION)
-          vec3 view = normalize(vMapView) * mat3(viewMatrix);
+          vec3 view = mapViewDirection();
           vec3 f0 = mix(vec3(mapReflectance), outgoingLight, metalness);
           #ifdef MAP_ENVIRONMENT_BRDF
             vec3 multi;
@@ -1297,7 +1358,7 @@ export const FRAGMENT_OUTPUT = `
       outgoingLight += mapSelfIllumination(diffuseColor.rgb);
     #endif
     #ifdef MAP_PARALLAX
-      outgoingLight += mapParallaxEmission * mix(vec3(1.0), vTint.rgb, texture2D(tintMask, vMapUv).r);
+      outgoingLight += mapParallaxEmission * mapTint(vMapUv);
     #endif
   #endif
   #ifdef MAP_GLASS

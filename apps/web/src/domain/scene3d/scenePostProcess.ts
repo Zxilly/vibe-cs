@@ -99,11 +99,15 @@ void main() {
     scene *= ambientVisibility(vUv, scene);
   #endif
   scene *= vExposure;
-  vec3 bloom = hasBloom ? texture2D(bloomColor, vUv).rgb : vec3(0.0);
-  vec3 exposed = scene * (1.0 - blurStrength) + bloom * (normalizedBloom.z + normalizedBloom.x);
+  vec3 exposed = scene * (1.0 - blurStrength);
+  vec3 screen = vec3(0.0);
+  if (hasBloom) {
+    vec3 bloom = texture2D(bloomColor, vUv).rgb;
+    exposed += bloom * (normalizedBloom.z + normalizedBloom.x);
+    screen = bloom * vExposure;
+    screen = clamp(1.035 * screen / (screen + 0.187), 0.0, 1.0) * normalizedBloom.y;
+  }
   vec3 display = linearToOutputTexel(vec4(mapTonemap(exposed), 1.0)).rgb;
-  vec3 screen = bloom * vExposure;
-  screen = clamp(1.035 * screen / (screen + 0.187), 0.0, 1.0) * normalizedBloom.y;
   display += screen * (1.0 - display);
   #ifdef COLOR_CORRECTION
     vec3 uvw = (clamp(display, 0.0, 1.0) * (correctionSize - 1.0) + 0.5) / correctionSize;

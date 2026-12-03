@@ -57,6 +57,30 @@ describe('baked local light receivers', () => {
     surface.material.dispose();
     white.dispose();
   });
+
+  it('omits the baked light program for a lightmapped batch without a map light binding', () => {
+    const white = new Texture();
+    const batch = { ...emptyBatch, lightmapUvs: new Uint16Array(2), light: new Uint8Array(4) };
+    const { material } = createSurfaceMaterial(batch, { ...surfacePass(opaque, white), uniforms: {} }, 0);
+    const shader = { ...ShaderLib.basic, uniforms: {} } as WebGLProgramParametersWithUniforms;
+    material.onBeforeCompile(shader, null as unknown as WebGLRenderer);
+    expect(material.defines).not.toHaveProperty('MAP_BAKED_LOCAL_LIGHTS');
+    expect(shader.fragmentShader).not.toContain('uniform int mapLocalLightCount');
+    material.dispose();
+    white.dispose();
+  });
+});
+
+it('binds a tint sampler only when the material authors a mask', () => {
+  const white = new Texture();
+  for (const tintMask of [null, 0]) {
+    const { material } = createSurfaceMaterial(emptyBatch, surfacePass({ ...opaque, tintMask }, white), 0);
+    const shader = { ...ShaderLib.basic, uniforms: {} } as WebGLProgramParametersWithUniforms;
+    material.onBeforeCompile(shader, null as unknown as WebGLRenderer);
+    expect('tintMask' in shader.uniforms).toBe(tintMask !== null);
+    material.dispose();
+  }
+  white.dispose();
 });
 
 it('feathers the water perimeter without treating the UV-split interior diagonal as an edge', () => {

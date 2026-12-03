@@ -120,6 +120,8 @@ pub(crate) struct LayerParams {
     pub(crate) color_overlay: f32,
     pub(crate) color_replace: f32,
     pub(crate) facing: Option<Facing>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) border_roughness: Option<crate::material::BorderRoughness>,
 }
 
 /// Limits a layer to surfaces that face a direction.
@@ -526,6 +528,8 @@ pub(crate) struct Lighting<T, LutData> {
     pub(crate) color_correction: Option<ColorCorrection<LutData>>,
     pub(crate) local_ibl: Option<LocalIbl<LutData>>,
     pub(crate) fog: Atmosphere,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) wet_weather: Option<crate::material::WetWeather>,
     /// Absent when every lit batch carries its light per vertex.
     pub(crate) lightmap: Option<Lightmap<T>>,
 }
@@ -543,6 +547,7 @@ impl<T, LutData> Default for Lighting<T, LutData> {
             color_correction: None,
             local_ibl: None,
             fog: Atmosphere::default(),
+            wet_weather: None,
             lightmap: None,
         }
     }

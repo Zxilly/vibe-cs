@@ -9,7 +9,7 @@
 //! Modelled: base colour, blend layers and their decal textures, water, sprite
 //! atlas animation and constant scrolling. The VMSC v12 effect parameters
 //! cover self-illumination, foliage transmission and wind, and foam and caustics.
-//! Not applied: detail textures, wetness, the edge effects of
+//! Not applied: detail textures, some edge effects of
 //! environment layers, vertex colours outside environment blends, the colour
 //! correction of single-layer environment and foliage materials, texture
 //! coordinate rotation outside blends, address modes, scroll that a dynamic
@@ -25,9 +25,11 @@ use serde::{Deserialize, Serialize};
 mod blend;
 mod surface;
 mod water;
+mod wetness;
 
 pub(crate) use blend::ColorAdjust;
 pub(crate) use water::{WaterFoamCausticsParams, foam_caustics as water_foam_caustics};
+pub(crate) use wetness::{BorderRoughness, WetWeather, Wetness};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -189,6 +191,7 @@ pub(crate) struct SurfaceMaterial {
     /// until the layer textures, whose average colours they need, are read.
     pub(crate) color_adjust: Vec<ColorAdjust>,
     pub(crate) water: Option<Box<Water<String>>>,
+    pub(crate) wetness: Option<Box<Wetness<String>>>,
     /// How far the surface is raised above its mesh, as water is.
     pub(crate) lift: f32,
 }
@@ -326,6 +329,7 @@ fn classify(data: &Kv3Value) -> Result<ResolvedMaterial> {
         unlit,
         scroll,
         animation,
+        wetness: wetness::decode(shader, &params, blend.as_ref())?,
         blend: blend.map(Box::new),
         color_adjust: color_adjust.unwrap_or_default(),
         water: None,
@@ -356,6 +360,7 @@ fn water_surface(shader: &str, params: &Params<'_>) -> Result<SurfaceMaterial> {
         blend: None,
         color_adjust: Vec::new(),
         water: Some(Box::new(water)),
+        wetness: None,
         lift,
     })
 }
@@ -872,6 +877,7 @@ mod tests {
         assert_eq!(
             surface,
             SurfaceMaterial {
+                wetness: None,
                 shader: "csgo_vertexlitgeneric".to_owned(),
                 color_texture: Some("materials/a.vtex".to_owned()),
                 tint: [1.0; 3],

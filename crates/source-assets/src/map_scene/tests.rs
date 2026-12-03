@@ -134,6 +134,7 @@ impl TextureSource for Textures {
 
 fn surface() -> SurfaceMaterial {
     SurfaceMaterial {
+        wetness: None,
         shader: "test".to_owned(),
         color_texture: None,
         tint: [1.0; 3],
@@ -379,6 +380,7 @@ fn layer(texture: &str, uv_set: u8, uv: [f32; 6]) -> HeightLayer<String> {
         texture: texture.to_owned(),
         height: "fixture/height.vtex".to_owned(),
         params: LayerParams {
+            border_roughness: None,
             uv_set,
             uv,
             correct: None,
@@ -647,6 +649,7 @@ fn golden_scene() -> SceneInput {
             data: vec![[128, 128, 128, 64], [255, 192, 64, 255]],
         }),
         lighting: Lighting {
+            wet_weather: None,
             local_ibl: None,
             fog: Default::default(),
             sun_direction: [-0.36, 0.48, 0.8],

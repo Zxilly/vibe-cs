@@ -26,6 +26,7 @@ export type MapUvSet = 0 | 1 | 2;
 export type MapTexture = AssetTexture<MapTextureEncoding>;
 
 export interface MapLayer {
+  readonly borderRoughness?: MapBorderRoughness | null;
   readonly texture: number;
   readonly height: number;
   readonly uvSet: MapUvSet;
@@ -228,6 +229,48 @@ export interface MapMaterialEffects {
   } | null;
 }
 
+export interface MapWetness {
+  readonly waves: number;
+  readonly height: {
+    readonly texture: number; readonly uv: MapAffine; readonly uvSet: 0 | 1; readonly scale: number; readonly zero: number;
+  } | null;
+  readonly darkening: Triple;
+  readonly sedimentTint: Triple;
+  readonly sedimentOpacity: number;
+  readonly sedimentHeight: number;
+  readonly puddleHeight: number;
+  readonly puddleStrength: number;
+  readonly puddleSoftness: number;
+  readonly puddleRoughness: number;
+  readonly edgeStrength: number;
+  readonly edgeSpread: number;
+  readonly edgeSoftness: number;
+  readonly sheenStrength: number;
+  readonly horizontalTolerance: number;
+  readonly underlyingHeightInfluence: number;
+  readonly rainStrength: number;
+  readonly rippleStrength: number;
+  readonly verticalPuddles: boolean;
+  readonly adjustHeight: boolean;
+}
+
+export interface MapWetWeather {
+  readonly coverage: number;
+  readonly drying: number;
+  readonly rain: number;
+  readonly ripples: number;
+  readonly direction: number;
+}
+
+export interface MapBorderRoughness {
+  readonly roughness: number;
+  readonly spread: number;
+  readonly softness: number;
+  readonly offset: number;
+  readonly layerAmount: Pair;
+  readonly tintMask: boolean;
+}
+
 export interface MapMaterialResponse {
   readonly effects?: MapMaterialEffects;
   readonly metalness: number;
@@ -244,6 +287,7 @@ export interface MapMaterialResponse {
 }
 
 export interface MapMaterial {
+  readonly wetness?: MapWetness | null;
   /** sRGB base colour; null is white, so the colour comes from the tints. */
   readonly texture: number | null;
   readonly tintMask: number | null;
@@ -391,6 +435,7 @@ export interface MapAtmosphere {
 }
 
 export interface MapLighting {
+  readonly wetWeather?: MapWetWeather | null;
   /** Source space, unit length, toward the sun. */
   readonly sunDirection: Triple;
   /** Linear; zero is no sun. */
@@ -697,6 +742,10 @@ function decode(buffer: ArrayBuffer): DecodedMapScene {
       }) },
       fog: { gradient: optional(fog['gradient'], fogLayer), cubemap: optional(fog['cubemap'], fogLayer) },
       localIbl: optional(source['localIbl'], (entry) => localIbl(entry, uint32s)),
+      ...(source['wetWeather'] === undefined ? {} : {
+        wetWeather: optional(source['wetWeather'], (entry) =>
+          finites(object(entry), 'coverage', 'drying', 'rain', 'ripples', 'direction')),
+      }),
       colorCorrection: optional(source['colorCorrection'], (value) => {
         const lut = object(value);
         const size = count(lut['size']);
@@ -774,6 +823,11 @@ function decode(buffer: ArrayBuffer): DecodedMapScene {
       modelTint: flag(source['modelTint']),
       vertexColorMode: within(source['vertexColorMode'], 0, 2) as 0 | 1 | 2,
       ...finites(source, 'heightScale', 'heightZero', 'softness', 'maskWithHeight', 'underlying', 'colorOverlay', 'colorReplace'),
+      ...(source['borderRoughness'] === undefined ? {} : { borderRoughness: optional(source['borderRoughness'], (entry) => {
+        const border = object(entry);
+        return { ...finites(border, 'roughness', 'spread', 'softness', 'offset'),
+          layerAmount: pair(border['layerAmount']), tintMask: flag(border['tintMask']) };
+      }) }),
       facing: optional(source['facing'], (entry) => {
         const facing = object(entry);
         return { direction: triple(facing['direction']), ...finites(facing, 'spread', 'softness') };
@@ -996,12 +1050,33 @@ function decode(buffer: ArrayBuffer): DecodedMapScene {
       animation: optional(material['animation'], animation),
       blend: optional(material['blend'], blend),
       water: optional(material['water'], water),
+      ...(material['wetness'] === undefined ? {} : { wetness: optional(material['wetness'], (entry): MapWetness => {
+        const wetness = object(entry);
+        return {
+          ...finites(wetness, 'sedimentOpacity', 'sedimentHeight', 'puddleHeight', 'puddleStrength', 'puddleSoftness',
+            'puddleRoughness', 'edgeStrength', 'edgeSpread', 'edgeSoftness', 'sheenStrength', 'horizontalTolerance',
+            'underlyingHeightInfluence', 'rainStrength', 'rippleStrength'),
+          waves: reference(wetness['waves'], colour),
+          height: optional(wetness['height'], (entry) => {
+            const height = object(entry);
+            return { ...finites(height, 'scale', 'zero'), texture: reference(height['texture'], colour), uv: affine(height['uv']),
+              uvSet: within(height['uvSet'], 0, 1) as 0 | 1 };
+          }),
+          darkening: triple(wetness['darkening']),
+          sedimentTint: triple(wetness['sedimentTint']),
+          verticalPuddles: flag(wetness['verticalPuddles']),
+          adjustHeight: flag(wetness['adjustHeight']),
+        };
+      }) }),
       response: materialResponse,
       surfaceLayers: list(material['surfaceLayers']).map(surfaceLayer),
     };
     // Layer 1 of a height blend is the material's own colour, tinted per layer.
     if (decoded.blend?.kind === 'height') check(decoded.texture === decoded.blend.layers[0]!.texture && decoded.tintMask === null);
     check(decoded.water === null || decoded.blend === null);
+    if (decoded.wetness) {
+      check(!decoded.unlit && decoded.water === null && (decoded.wetness.height === null || decoded.blend?.kind !== 'height'));
+    }
     check(materialResponse.glass === null || decoded.alpha === 'blend');
     check(materialResponse.waterRefractionLimit === null || decoded.water !== null && materialResponse.waterRefractionLimit >= 0);
     const layerCount = decoded.blend?.kind === 'height' ? decoded.blend.layers.length : 1;

@@ -602,6 +602,11 @@ impl Writer {
             .as_ref()
             .map(|water| water.try_map(|name, slot| self.named(name, slot)))
             .transpose()?;
+        let wetness = surface
+            .wetness
+            .as_ref()
+            .map(|wetness| wetness.try_map(|name| self.color(name)).map(Box::new))
+            .transpose()?;
         let (alpha, alpha_cutoff) = match surface.alpha {
             AlphaMode::Opaque => (Alpha::Opaque, 0.0),
             AlphaMode::Cutout { reference } => (Alpha::Cutout, reference),
@@ -728,6 +733,7 @@ impl Writer {
         let effects = self.material_effects(&response.effects)?;
         let material = Material {
             surface_layers,
+            wetness,
             texture,
             tint_mask,
             alpha,
@@ -1132,6 +1138,7 @@ impl Writer {
                 })
                 .transpose()?,
             fog: lighting.fog,
+            wet_weather: lighting.wet_weather,
             lightmap,
         };
         Ok(())

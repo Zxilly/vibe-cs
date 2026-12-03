@@ -348,6 +348,7 @@ pub(super) fn projected(data: &Kv3Value) -> Option<(SurfaceMaterial, Option<[f32
     let fade = params.scalar("g_flDecalZAlphaScale", 0.01).clamp(1e-4, 1.0);
     Some((
         SurfaceMaterial {
+            wetness: None,
             shader: shader.trim_end_matches(".vfx").to_owned(),
             color_texture: Some(params.texture("g_tColor")?),
             tint,

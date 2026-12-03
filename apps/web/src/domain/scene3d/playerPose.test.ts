@@ -317,7 +317,7 @@ describe('discarded reload magazines', () => {
     expect(drops(dropKit(null, 0.25), frames(112))).toHaveLength(0);
   });
 
-  it('bakes a world-space bounce once and reproduces event, rest and fade matrices on seek and pause', () => {
+  it('keeps the observed player’s magazine in world space while their body is hidden and clears it on reverse seek', () => {
     const map = decodeMapScene(mockMapScene());
     const flat = buildMapSurfaceQuery({ origin: [-512, -512, 0], step: [1, 1, 1],
       materials: [{ ...map.materials[0]!, alpha: 'opaque', water: null }],
@@ -330,13 +330,21 @@ describe('discarded reload magazines', () => {
     figures.setModels({ kit: dropKit(null, 0.2578125), agents: new Map([[5036, readSkinnedModel(mockAgentModel(5036), 'agent')]]),
       weapons: new Map([['7', readSkinnedModel(mockWeaponModel(), 'weapon')]]) });
     const replay = frames(), figure = figures.createFigure(), actor = new Group().add(figure.root);
+    const world = new Group().add(actor);
+    actor.visible = false; // The in-eye renderer hides the entire observed actor group.
     const matrix = new Matrix4();
     const at = (tick: number) => {
       figures.update(figure, replay[frameIndexAtTick(replay, tick)]!.players[0]!, replay, TICK_RATE, tick);
-      const pool = actor.children.find((object): object is InstancedMesh => object instanceof InstancedMesh);
+      const pool = world.getObjectByName('Discarded reload magazines') as InstancedMesh | undefined;
       if (!pool?.count) return null;
+      const visible: InstancedMesh[] = [];
+      world.traverseVisible((object) => { if (object instanceof InstancedMesh) visible.push(object); });
+      expect(visible).toContain(pool);
+      expect(pool.parent?.parent).toBe(world);
+      expect(actor.getObjectById(pool.id)).toBeUndefined();
       pool.getMatrixAt(0, matrix);
-      return { matrix: matrix.toArray(), opacity: pool.geometry.getAttribute('magazineStyle').getY(0) };
+      pool.updateWorldMatrix(true, false);
+      return { matrix: matrix.premultiply(pool.matrixWorld).toArray(), opacity: pool.geometry.getAttribute('magazineStyle').getY(0) };
     };
     const release = 112.5;
     try {
@@ -353,6 +361,7 @@ describe('discarded reload magazines', () => {
       expect(bounced).toBe(true);
       const rest = at(release + 2 * TICK_RATE)!;
       expect(rest.matrix[13]).toBeCloseTo(0.527, 2);
+      actor.position.set(120, 42, 60);
       expect(at(release + 8 * TICK_RATE)).toEqual(rest);
       const fade = at(release + 9.5 * TICK_RATE)!;
       expect(fade.opacity).toBe(0.5);
@@ -365,6 +374,9 @@ describe('discarded reload magazines', () => {
       expect(at(release)).toEqual(launch);
       expect(at(release)).toEqual(launch);
       expect(at(release - 0.001)).toBeNull();
+      const pool = world.getObjectByName('Discarded reload magazines') as InstancedMesh;
+      expect(pool.visible).toBe(false);
+      expect(pool.count).toBe(0);
       expect(collision).toHaveBeenCalledTimes(tested);
       figures.setSurfaceQuery(flat);
       expect(at(release + 2 * TICK_RATE)).toEqual(rest);
@@ -372,6 +384,7 @@ describe('discarded reload magazines', () => {
     } finally {
       figures.dispose();
     }
+    expect(world.children).toEqual([actor]);
   });
 });
 
@@ -627,7 +640,7 @@ function actionSelectionKit(): NativePlayerKit {
   });
   const marker = (name: string, start: number) => ({ class: 'fixture', name, start, duration: 0, strings: {} });
   const clips = [clip('idle'), clip('shoot'), clip('shoot_alt'), clip('prepare_shoot'), clip('inject', 1.9),
-    clip('plant', 4, [], 121), clip('reload_silent'), clip('silencer_attach'), clip('silencer_detach'),
+    clip('plant', 4, [], 121), clip('reload_silent'), clip('reload_empty', 1.25), clip('silencer_attach'), clip('silencer_detach'),
     clip('idle_slide_back', 0.5, [], 1), clip('shoot_left'), clip('shoot_rightlast'),
     clip('reload', 2, [marker('WPN_RELOAD_LOOP', 0.2), marker('WPN_RELOAD_ADD_AMMO', 0.4), marker('WPN_RELOAD_OUTRO', 0.5)]),
     clip('reload_start', 0.25), clip('reload_loop', 0.375), clip('reload_end', 0.25)];
@@ -636,8 +649,8 @@ function actionSelectionKit(): NativePlayerKit {
   const rifle = kit.weapons.get(9)!;
   const staged = bind('reload', 'reload_start', 'reload_loop', 'reload_end');
   const variants = new Map([[2, bind('shoot_left', 'shoot_rightlast')], [25, staged], [29, bind('reload')], [35, staged],
-    [40, bind()], [42, bind('shoot_alt')], [49, bind('plant')], [57, bind('inject')],
-    [61, bind('reload', 'reload_silent', 'silencer_attach', 'silencer_detach', 'idle_slide_back')],
+    [8, bind('reload')], [39, bind('reload')], [40, bind()], [42, bind('shoot_alt')], [49, bind('plant')], [57, bind('inject')],
+    [61, bind('reload', 'reload_empty', 'reload_silent', 'silencer_attach', 'silencer_detach', 'idle_slide_back')],
     [64, bind('prepare_shoot', 'shoot_alt')]]);
   for (const [item, viewmodelActions] of variants) weapons.set(item, { ...rifle, item, viewmodelActions });
   const actions = kit.actionClips.map((action) => action.name === 'fire' ? { ...action, events: [marker('shell_eject', 0.4)] } : action);
@@ -652,6 +665,50 @@ describe('native runtime actions', () => {
     viewmodelMotionAt(rig, playerMotion(rig, frames, TICK_RATE), player, tick, TICK_RATE, action);
     return action;
   }
+
+  it.each([8, 39])('aligns the viewmodel and stays stable while item %i is zoomed', (item) => {
+    const frames = [actionFrame(100, item), actionFrame(104, item, { scoped: true }),
+      actionFrame(110, item, { zoom_level: 1 }, {}, true), actionFrame(118, item)];
+    const pose = new ClipSkeletonPose(rig.kit.viewmodelSkeleton);
+    const idle = view(frames, 100).idle!;
+    const sight = view(frames, 104);
+    expect(sight.clip?.name).toBe('idle#ironsight_fidget');
+    expect(sight).toMatchObject({ age: 0, idleAge: 0 });
+    expect(view(frames, 109)).toEqual(sight);
+    const root = rig.kit.viewmodelSkeleton.parents.indexOf(-1) * 3;
+    pose.sample(idle, 0);
+    const hip = pose.wt.slice(root, root + 3);
+    pose.sample(sight.clip, sight.age, sight.idle, sight.idleAge);
+    expect(pose.wt[root + 1]! - hip[1]!).toBeCloseTo(item === 8 ? 6.1318 : 7.7019);
+    expect(view(frames, 111).clip?.name).toBe('shoot#ironsight_shoot');
+    expect(view(frames, 118).clip?.name).toBe('shoot');
+    expect(view(frames, 104)).toEqual(sight);
+  });
+
+  it('locks partial or empty reload selection to the magazine at onset across both views', () => {
+    const kit = actionSelectionKit();
+    const weapons = new Map(kit.weapons);
+    const pistol = weapons.get(61)!;
+    const empty = kit.actionClips.find((clip) => clip.name === 'reload_empty')!;
+    const stand = { ...empty, name: 'reload_empty_stand', skeletonId: kit.skeleton.id, pose: kit.skeleton.bind };
+    const crouch = { ...stand, name: 'reload_empty_crouch' };
+    weapons.set(61, { ...pistol, worldActions: new Map([['reload_empty', stand.name], ['reload_empty_crouch', crouch.name]]) });
+    const rig = createPoseRig({ ...kit, weapons, actionClips: [...kit.actionClips, stand, crouch] });
+    for (const ammo of [0, 7, null]) {
+      const frames = [actionFrame(100, 61, { active_weapon_ammo: ammo }),
+        actionFrame(108, 61, { active_weapon_ammo: ammo, reloading: true }),
+        actionFrame(120, 61, { active_weapon_ammo: 12, reloading: true }), actionFrame(128, 61, { active_weapon_ammo: 12 })];
+      const motion = playerMotion(rig, frames, TICK_RATE);
+      const sample: ViewmodelAction = { clip: null, idle: null, age: 0, idleAge: 0 };
+      for (const tick of [122, 110, 122]) {
+        viewmodelMotionAt(rig, motion, frames[frameIndexAtTick(frames, tick)]!.players[0]!, tick, TICK_RATE, sample);
+        expect(sample.clip?.name).toBe(ammo === 0 ? 'reload_empty' : 'reload');
+        const world = weaponMotionAt(rig, motion, 'p', tick, TICK_RATE, 61, 1);
+        expect(world?.kind).toBe('reload');
+        expect(world?.reload?.crouch).toBe(ammo === 0 ? crouch : undefined);
+      }
+    }
+  });
 
   it('uses the 121-frame C4 plant while planting, and restarts on a fresh plant', () => {
     const frames = [actionFrame(100, 49), actionFrame(108, 49, { planting: true }), actionFrame(132, 49),

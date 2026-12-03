@@ -131,3 +131,67 @@ it('draws only active overlays with the aperture aspect and leaves renderer stat
   pass.dispose();
   expect(released).toHaveBeenCalledTimes(2);
 });
+
+it.each([8, 39])('renders item %i as a rifle sight with a fading reticle and motion blur', (item) => {
+  let material: RawShaderMaterial | undefined;
+  const render = vi.fn((scene: Scene) => { material = (scene.children[0] as Mesh<never, RawShaderMaterial>).material; });
+  const renderer = { autoClear: true, render } as unknown as WebGLRenderer;
+  const pass = new PovScreenOverlayPass();
+  const state = { hideViewModelWhenZoomed: false, scopeAlpha: 0, flashRemaining: 0, flashMaxAlpha: 0, scopeInaccuracy: 0, movement: 0 };
+  const rifleScope = { item, zoomLevel: 1 };
+  const draw = (overrides: Partial<Parameters<PovScreenOverlayPass['render']>[3]> = {}) => {
+    render.mockClear();
+    pass.render(renderer, 1728, 972, { ...state, rifleScope, ...overrides });
+    return render.mock.calls.length === 0 ? 0 : material!.uniforms['sightOpacity']!.value;
+  };
+  try {
+    expect(draw()).toBe(1);
+    expect(material!.uniforms['dotColor']!.value.toArray()).toEqual([0.32, 1, 0.09]);
+    expect(material!.uniforms['sightBlur']!.value).toBe(0);
+    expect(material!.fragmentShader).toContain('smoothstep(coreRadius - 0.5, coreRadius + 0.5, pixels)');
+    expect(material!.fragmentShader).toContain('0.15 * halo');
+    expect(material!.uniforms['scopeCircle']).toBeUndefined();
+    expect(draw({ rifleScope: { ...rifleScope, dotColor: [1, 0, 0] }, movement: 0.55 })).toBe(1);
+    expect(material!.uniforms['dotColor']!.value.toArray()).toEqual([1, 0, 0]);
+    expect(material!.uniforms['sightBlur']!.value).toBeCloseTo(0.5);
+    draw({ scopeInaccuracy: 0.8 });
+    expect(material!.uniforms['sightBlur']!.value).toBe(0.8);
+    const entering = [0, 0.025, 0.05, 0.075, 0.1].map((elapsedSeconds) =>
+      draw({ scopeTransition: { item, fromLevel: 0, toLevel: 1, elapsedSeconds } }));
+    expect(entering).toEqual([0, 0.15625, 0.5, expect.closeTo(0.84375), 1]);
+    const exiting = [0, 0.015, 0.03, 0.045, 0.06].map((elapsedSeconds) =>
+      draw({ rifleScope: { item, zoomLevel: 0 }, scopeTransition: { item, fromLevel: 1, toLevel: 0, elapsedSeconds } }));
+    expect(exiting).toEqual([1, 0.84375, 0.5, expect.closeTo(0.15625), 0]);
+    expect(draw({ rifleScope: { item, zoomLevel: 0 } })).toBe(0);
+  } finally {
+    pass.dispose();
+  }
+});
+
+it.each([9, 11, 38, 40])('restores the same sniper material and uniforms for item %i after a rifle sight', (item) => {
+  let material: RawShaderMaterial | undefined;
+  const render = (scene: Scene) => { material = (scene.children[0] as Mesh<never, RawShaderMaterial>).material; };
+  const renderer = { autoClear: true, render } as unknown as WebGLRenderer;
+  const pass = new PovScreenOverlayPass();
+  pass.setNativeSprites(nativeSpriteFixture());
+  const state = { hideViewModelWhenZoomed: true, scopeAlpha: 1, flashRemaining: 0, flashMaxAlpha: 0,
+    scopeInaccuracy: 0.2, movement: 0.6, scopeTransition: { item, fromLevel: 0, toLevel: 1, elapsedSeconds: 0.025 } };
+  const snapshot = () => {
+    const { uniforms } = material!;
+    return [uniforms['scope']!.value, uniforms['lineBlur']!.value, uniforms['lineBlurWidth']!.value,
+      uniforms['apertureScale']!.value.toArray(), uniforms['scopeCircle']!.value];
+  };
+  try {
+    pass.render(renderer, 1728, 972, state);
+    const sniper = material, before = snapshot();
+    expect(before[0]).toBe(0.5);
+    pass.render(renderer, 1200, 800, { ...state, hideViewModelWhenZoomed: false, scopeAlpha: 0,
+      scopeTransition: { item: 8, fromLevel: 1, toLevel: 0, elapsedSeconds: 0.015 } });
+    expect(material).not.toBe(sniper);
+    pass.render(renderer, 1728, 972, state);
+    expect(material).toBe(sniper);
+    expect(snapshot()).toEqual(before);
+  } finally {
+    pass.dispose();
+  }
+});

@@ -83,9 +83,43 @@ export interface PoseRig {
 
 interface WeaponActions {
   readonly fire: NativeActionClip | null;
-  readonly reload: { readonly stand: NativeActionClip; readonly crouch: NativeActionClip } | null;
+  readonly reload: StancedReload | null;
   readonly world: ReadonlyMap<string, NativeActionClip>;
   readonly view: ReadonlyMap<string, NativeActionClip>;
+}
+
+interface StancedReload {
+  readonly stand: NativeActionClip;
+  readonly crouch: NativeActionClip;
+}
+
+// Model-space WPN displacement from native idle to ironsight_fidget in the installed clips.
+const RIFLE_SIGHT_SHIFT = {
+  8: [1.3662, 3.6318, 0.0043],
+  39: [0.0699, 5.2019, 1.1901],
+} as const;
+
+function bindRifleSight(view: Map<string, NativeActionClip>, skeleton: PlayerKitSkeleton, item: 8 | 39): void {
+  for (const [branch, source] of [['ironsight_fidget', 'idle'], ['ironsight_shoot', 'shoot']] as const) {
+    const clip = view.get(source);
+    if (view.has(branch) || clip === undefined || clip.additive) continue;
+    // VPKT v3 currently contains the hip clips. Move the whole grip together,
+    // including both arms, while retaining authored movement of weapon joints.
+    const translations = clip.pose.translations.slice();
+    const [x, y, z] = RIFLE_SIGHT_SHIFT[item];
+    const bones = skeleton.parents.length;
+    for (let frame = 0; frame < clip.frames; frame++) {
+      for (let bone = 0; bone < bones; bone++) {
+        if (skeleton.parents[bone] !== -1) continue;
+        const at = (frame * bones + bone) * 3;
+        // Cancel the classic profile's +2.5 right and -1.5 up in eye space.
+        translations[at] = translations[at]! + x;
+        translations[at + 1] = translations[at + 1]! + y + 2.5;
+        translations[at + 2] = translations[at + 2]! + z + 1.5;
+      }
+    }
+    view.set(branch, { ...clip, name: `${clip.name}#${branch}`, pose: { ...clip.pose, translations } });
+  }
 }
 
 export function createPoseRig(kit: NativePlayerKit): PoseRig {
@@ -146,6 +180,7 @@ export function createPoseRig(kit: NativePlayerKit): PoseRig {
   for (const [item, { fire, reload, poseClass, delta, worldActions, viewmodelActions }] of kit.weapons) {
     const world = bind(worldActions), view = bind(viewmodelActions);
     if (item === 46) bindMolotovThrowTracks(world, view);
+    if (item === 8 || item === 39) bindRifleSight(view, kit.viewmodelSkeleton, item);
     weaponActions.set(item, {
       fire: fire === null ? null : nativeActions.get(fire)!,
       reload: reload === null ? null : { stand: nativeActions.get(reload.stand)!, crouch: nativeActions.get(reload.crouch)! },
@@ -351,6 +386,7 @@ export interface WeaponActionSample {
   age: number;
   remaining?: number | undefined;
   clip?: NativeActionClip | undefined;
+  reload?: StancedReload | undefined;
   hold?: boolean | undefined;
 }
 
@@ -794,10 +830,13 @@ export function weaponMotionAt(
     return nativeSample(out, stancedClip(clips.world, 'pullpin', 'pullpin_crouch', duck),
       state.pinStart, tick, tickRate, Infinity, true);
   }
-  if (state.reloadStart !== null && clips.reload !== null && fire === undefined) {
+  if (state.reloadStart !== null && fire === undefined) {
+    const reload = worldReload(clips, state);
     const age = (tick - state.reloadStart) / tickRate;
-    if (age < Math.max(clips.reload.stand.duration, clips.reload.crouch.duration)) {
-      return weaponSample(out, 'reload', age, (reloadEnd(track, state, index, fireIndex) - tick) / tickRate);
+    if (reload !== null && age < Math.max(reload.stand.duration, reload.crouch.duration)) {
+      const sample = weaponSample(out, 'reload', age, (reloadEnd(track, state, index, fireIndex) - tick) / tickRate);
+      if (reload !== clips.reload) sample.reload = reload;
+      return sample;
     }
   }
   if (state.silencerStart !== null && (fire === undefined || fire.tick < state.silencerStart)) {
@@ -853,8 +892,14 @@ function eliteBranch(track: PlayerTrack, state: WeaponState, fireIndex: number, 
 const SHOTGUNS_WITH_STAGED_RELOAD = new Set([25, 29, 35]);
 
 function viewReloadClip(clips: WeaponActions['view'], state: WeaponState): NativeActionClip | undefined {
-  return (state.silencer === true ? clips.get('reload_silent') : undefined)
-    ?? (state.reloadEmpty ? clips.get('reload_empty') : undefined) ?? clips.get('reload');
+  return (state.reloadEmpty ? clips.get('reload_empty') : undefined)
+    ?? (state.silencer === true ? clips.get('reload_silent') : undefined) ?? clips.get('reload');
+}
+
+function worldReload(actions: WeaponActions, state: WeaponState): StancedReload | null {
+  const stand = state.reloadEmpty ? actions.world.get('reload_empty') : undefined;
+  if (stand === undefined) return actions.reload;
+  return { stand, crouch: actions.world.get('reload_empty_crouch') ?? stand };
 }
 
 function magazineDrops(rig: PoseRig, track: Pick<PlayerTrack, 'weaponStates' | 'weaponFires' | 'deaths'>,
@@ -867,7 +912,8 @@ function magazineDrops(rig: PoseRig, track: Pick<PlayerTrack, 'weaponStates' | '
     const actions = rig.weaponActions.get(item);
     if (actions === undefined) continue;
     const crouched = (players[frameIndexAtTick(frames, tick)]?.duck ?? 0) >= 0.5;
-    const world = crouched ? actions.reload?.crouch : actions.reload?.stand;
+    const reload = worldReload(actions, state);
+    const world = crouched ? reload?.crouch : reload?.stand;
     const view = viewReloadClip(actions.view, state);
     const worldEvent = world?.events.find((event) => event.name === 'WPN_DROP_MAG');
     const viewEvent = view?.events.find((event) => event.name === 'WPN_DROP_MAG');
@@ -984,6 +1030,7 @@ function weaponSample(out: WeaponActionSample, kind: WeaponActionSample['kind'],
   out.age = age;
   out.remaining = remaining;
   out.clip = clip;
+  if (out.reload !== undefined) delete out.reload;
   out.hold = hold;
   return out;
 }
@@ -1008,9 +1055,11 @@ export function viewmodelMotionAt(rig: PoseRig, motion: PlayerMotion, player: Re
   const index = latestAtTick(track.weaponStates, tick);
   const state = track.weaponStates[index];
   if (state?.item !== item) return;
-  if (state.ammo === 0) out.idle = clips.get('idle_slide_back') ?? out.idle;
+  const sight = (item === 8 || item === 39) && (player.motion?.scoped === true || (player.motion?.zoom_level ?? 0) > 0);
+  if (sight) out.idle = clips.get('ironsight_fidget') ?? out.idle;
+  else if (state.ammo === 0) out.idle = clips.get('idle_slide_back') ?? out.idle;
   out.clip = out.idle;
-  if (out.idle !== null && out.idle.duration > 0) {
+  if (!sight && out.idle !== null && out.idle.duration > 0) {
     out.idleAge = ((tick - (state.drawStart ?? state.fireSince)) / tickRate) % out.idle.duration;
     out.age = out.idleAge;
   }
@@ -1051,6 +1100,7 @@ export function viewmodelMotionAt(rig: PoseRig, motion: PlayerMotion, player: Re
     const firingState = track.weaponStates[latestAtTick(track.weaponStates, shot.tick)];
     if (firingState?.secondaryFire) clip ??= clips.get('shoot_alt');
     if (item === 57) clip ??= clips.get('inject');
+    if (sight) clip ??= clips.get('ironsight_shoot');
     clip ??= (lastRound ? clips.get('shoot_empty') : undefined) ?? clips.get('shoot');
     age = shotAge;
   } else if (state.reloadStart !== null) {
@@ -1569,8 +1619,9 @@ function applyWeaponAction(buffers: PoseBuffers, item: number, action: WeaponAct
   if (clips === undefined) return;
   let additive = false;
   if (action.kind === 'reload') {
-    if (clips.reload === null) return;
-    const { stand, crouch } = clips.reload;
+    const reload = action.reload ?? clips.reload;
+    if (reload === null) return;
+    const { stand, crouch } = reload;
     weaponTracks.first = stand;
     weaponTracks.second = crouch;
     weaponTracks.phase = clipPhase(stand, action.age);

@@ -1,6 +1,6 @@
 import {
   BufferGeometry, Float32BufferAttribute, GLSL3, Mesh, OrthographicCamera,
-  RawShaderMaterial, Scene, Vector2, type Texture, type WebGLRenderer,
+  RawShaderMaterial, Scene, Vector2, Vector3, type Texture, type WebGLRenderer,
 } from 'three';
 
 import type { NativeUtilitySpriteBundle } from '../../data/utilitySprites';
@@ -127,6 +127,13 @@ export interface PovScreenOverlay {
   readonly hideViewModelWhenZoomed: boolean;
   readonly scopeAlpha: number;
   readonly scopeTransition?: PovZoomTransition & { readonly item: number; readonly toLevel: number };
+  /** The current rifle sight, including on frames outside a zoom transition. */
+  readonly rifleScope?: {
+    readonly item: number;
+    readonly zoomLevel: number;
+    /** Display-space RGB in [0, 1]. Defaults to the green CS2 scope dot. */
+    readonly dotColor?: readonly [number, number, number];
+  };
   readonly flashRemaining: number;
   readonly flashMaxAlpha: number;
   /** Total duration of the current blind event in seconds, when carried by the replay. */
@@ -140,14 +147,17 @@ export interface PovScreenOverlay {
   readonly movement: number;
 }
 
-function scopeOpacity(state: PovScreenOverlay): number {
-  const transition = state.scopeTransition;
-  if (transition === undefined) return state.hideViewModelWhenZoomed ? clamp(state.scopeAlpha, 0, 1) : 0;
+function zoomOpacity(transition: NonNullable<PovScreenOverlay['scopeTransition']>): number {
   const { item, fromLevel, toLevel, elapsedSeconds } = transition;
-  if (!POV_WEAPON_ZOOM[item]?.hideViewModelWhenZoomed) return 0;
   const start = Number(fromLevel > 0);
   const target = Number(toLevel > 0);
   return start + (target - start) * zoomProgress(item, toLevel, elapsedSeconds);
+}
+
+function scopeOpacity(state: PovScreenOverlay): number {
+  const transition = state.scopeTransition;
+  if (transition === undefined) return state.hideViewModelWhenZoomed ? clamp(state.scopeAlpha, 0, 1) : 0;
+  return POV_WEAPON_ZOOM[transition.item]?.hideViewModelWhenZoomed ? zoomOpacity(transition) : 0;
 }
 
 function flashOpacity(state: PovScreenOverlay): number {
@@ -162,24 +172,28 @@ function flashOpacity(state: PovScreenOverlay): number {
     * clamp(flashMaxAlpha / 255, 0, 1) * remaining ** 3;
 }
 
+const overlayFragmentInterface = `
+uniform float flash;
+in vec2 uv;
+out vec4 color;`;
+
+const flashFragment = `
+  vec2 center = vec2(uv.x, 1.0 - uv.y) - 0.5;
+  float bloom = 1.0 - smoothstep(0.0, 1.0, dot(2.0 * center, 2.0 * center));
+  float flashAlpha = flash * mix(0.84, 0.98, bloom);
+  vec3 flashTint = mix(vec3(1.0, 0.97, 0.92), vec3(1.0, 0.996, 0.985), bloom);
+  color = vec4(flashTint * flashAlpha, flashAlpha);`;
+
 const fragmentShader = `
 precision highp float;
 uniform vec2 apertureScale;
 uniform float scope;
 uniform float lineBlur;
-uniform float lineBlurWidth;
-uniform float flash;
+uniform float lineBlurWidth;${overlayFragmentInterface}
 uniform sampler2D scopeCircle;
 uniform sampler2D scopeLens;
 uniform sampler2D scopeLineBlur;
-in vec2 uv;
-out vec4 color;
-void main() {
-  vec2 center = vec2(uv.x, 1.0 - uv.y) - 0.5;
-  float bloom = 1.0 - smoothstep(0.0, 1.0, dot(2.0 * center, 2.0 * center));
-  float flashAlpha = flash * mix(0.84, 0.98, bloom);
-  vec3 flashTint = mix(vec3(1.0, 0.97, 0.92), vec3(1.0, 0.996, 0.985), bloom);
-  color = vec4(flashTint * flashAlpha, flashAlpha);
+void main() {${flashFragment}
   if (scope > 0.0) {
     vec2 p = center * apertureScale;
     vec2 lensUv = clamp(p + 0.5, 0.0, 1.0);
@@ -203,6 +217,38 @@ void main() {
 }
 `;
 
+const rifleFragmentShader = `
+precision highp float;
+uniform vec2 apertureScale;
+uniform float sightOpacity;
+uniform float sightBlur;
+uniform vec3 dotColor;${overlayFragmentInterface}
+void main() {${flashFragment}
+  vec2 p = center * apertureScale;
+  float radius = length(p);
+  float rim = smoothstep(0.46, 0.50, radius) * (1.0 - smoothstep(0.53, 0.64, radius));
+  float housing = 0.30 * rim + 0.10 * smoothstep(0.52, 0.84, radius);
+
+  // Keep the reticle circular in framebuffer pixels, including portrait apertures.
+  float pixels = length(p / fwidth(p));
+  float coreRadius = max(0.95, 0.0038 / fwidth(p.x));
+  float core = 1.0 - smoothstep(coreRadius - 0.5, coreRadius + 0.5, pixels);
+  float sigma = coreRadius * mix(0.65, 2.4, sightBlur);
+  float blurred = exp(-0.5 * pow(pixels / sigma, 2.0));
+  float halo = exp(-0.5 * pow(pixels / (2.0 * sigma + coreRadius), 2.0));
+  float dotAlpha = mix(0.88 * core, 0.29 * blurred, sightBlur) + 0.15 * halo;
+  vec3 tint = mix(dotColor, vec3(1.0), 0.27 * core * (1.0 - sightBlur));
+  dotAlpha = min(dotAlpha, 1.0);
+  color += sightOpacity * (1.0 - flashAlpha) * vec4(tint * dotAlpha, dotAlpha + housing * (1.0 - dotAlpha));
+}
+`;
+
+const rifleDotColor = [0.32, 1, 0.09] as const;
+const overlayVertexShader = `precision highp float; in vec3 position; out vec2 uv;
+  void main() { uv = 0.5 * (position.xy + 1.0); gl_Position = vec4(position, 1.0); }`;
+const overlayMaterial = { glslVersion: GLSL3, vertexShader: overlayVertexShader,
+  transparent: true, premultipliedAlpha: true, depthTest: false, depthWrite: false, toneMapped: false } as const;
+
 /** Blend over the tonemapped destination. The caller owns its render target and aperture/scissor. */
 export class PovScreenOverlayPass {
   private readonly uniforms = {
@@ -216,18 +262,22 @@ export class PovScreenOverlayPass {
   private readonly geometry = new BufferGeometry().setAttribute('position',
     new Float32BufferAttribute([-1, -1, 0, 3, -1, 0, -1, 3, 0], 3));
   private readonly material = new RawShaderMaterial({
-    glslVersion: GLSL3, uniforms: this.uniforms,
-    vertexShader: `precision highp float; in vec3 position; out vec2 uv;
-      void main() { uv = 0.5 * (position.xy + 1.0); gl_Position = vec4(position, 1.0); }`,
-    fragmentShader, transparent: true, premultipliedAlpha: true, depthTest: false, depthWrite: false, toneMapped: false,
+    ...overlayMaterial, uniforms: this.uniforms, fragmentShader,
   });
+  private readonly rifleUniforms = {
+    apertureScale: { value: new Vector2() }, sightOpacity: { value: 0 }, sightBlur: { value: 0 },
+    dotColor: { value: new Vector3() }, flash: this.uniforms.flash,
+  };
+  private readonly rifleMaterial = new RawShaderMaterial({
+    ...overlayMaterial, uniforms: this.rifleUniforms, fragmentShader: rifleFragmentShader,
+  });
+  private readonly triangle = new Mesh(this.geometry, this.material);
   private readonly camera = new OrthographicCamera();
   private readonly scene = new Scene();
 
   constructor() {
-    const triangle = new Mesh(this.geometry, this.material);
-    triangle.frustumCulled = false;
-    this.scene.add(triangle);
+    this.triangle.frustumCulled = false;
+    this.scene.add(this.triangle);
   }
 
   setNativeSprites(sprites: NativeUtilitySpriteBundle | null): void {
@@ -243,17 +293,32 @@ export class PovScreenOverlayPass {
 
   render(renderer: WebGLRenderer, width: number, height: number, state: PovScreenOverlay): void {
     const scope = this.sprites === null ? 0 : scopeOpacity(state);
+    const transition = state.scopeTransition;
+    const item = transition?.item ?? state.rifleScope?.item;
+    const sight = item === 8 || item === 39
+      ? transition === undefined ? Number(state.rifleScope!.zoomLevel > 0) : zoomOpacity(transition)
+      : 0;
     const flash = flashOpacity(state);
-    if (width <= 0 || height <= 0 || (scope === 0 && flash === 0)) return;
+    if (width <= 0 || height <= 0 || (scope === 0 && sight === 0 && flash === 0)) return;
     const shortSide = Math.min(width, height);
-    // At 1728 × 972, the authored circle's alpha falloff leaves 764 visible pixels.
-    const lensSize = (790 / 972) * shortSide;
-    this.uniforms.apertureScale.value.set(width / lensSize, height / lensSize);
-    this.uniforms.scope.value = scope;
     const movementBlur = smoothstep(clamp((state.movement - 0.25) / 0.6, 0, 1));
     const blur = Math.max(clamp(state.scopeInaccuracy, 0, 1), movementBlur);
-    this.uniforms.lineBlur.value = blur;
-    this.uniforms.lineBlurWidth.value = (7 + 21 * blur) / 790;
+    if (sight > 0) {
+      const lensSize = (item === 8 ? 0.55 : 0.51) * shortSide;
+      this.rifleUniforms.apertureScale.value.set(width / lensSize, height / lensSize);
+      this.rifleUniforms.sightOpacity.value = sight;
+      this.rifleUniforms.sightBlur.value = blur;
+      this.rifleUniforms.dotColor.value.fromArray(state.rifleScope?.dotColor ?? rifleDotColor);
+      this.triangle.material = this.rifleMaterial;
+    } else {
+      // At 1728 × 972, the authored circle's alpha falloff leaves 764 visible pixels.
+      const lensSize = (790 / 972) * shortSide;
+      this.uniforms.apertureScale.value.set(width / lensSize, height / lensSize);
+      this.uniforms.scope.value = scope;
+      this.uniforms.lineBlur.value = blur;
+      this.uniforms.lineBlurWidth.value = (7 + 21 * blur) / 790;
+      this.triangle.material = this.material;
+    }
     this.uniforms.flash.value = flash;
     const autoClear = renderer.autoClear;
     renderer.autoClear = false;
@@ -268,5 +333,6 @@ export class PovScreenOverlayPass {
     this.setNativeSprites(null);
     this.geometry.dispose();
     this.material.dispose();
+    this.rifleMaterial.dispose();
   }
 }

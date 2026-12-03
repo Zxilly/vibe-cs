@@ -14,11 +14,11 @@ import { fixedSmoke } from '../../test/fixtures/smokeField';
 import { renderInteractive } from '../../test/render';
 import { Scene3DView } from './Scene3DView';
 
-const renderer = vi.hoisted(() => ({ create: vi.fn(), setState: vi.fn(), setMap: vi.fn(), setLightProbes: vi.fn(), setPlayerModels: vi.fn(), setUtilitySprites: vi.fn(), resetView: vi.fn(), dispose: vi.fn() }));
+const renderer = vi.hoisted(() => ({ create: vi.fn(), setState: vi.fn(), setMap: vi.fn(), setLightProbes: vi.fn(), setPlayerModels: vi.fn(), setUtilitySprites: vi.fn(), setPresentationHeld: vi.fn(), resetView: vi.fn(), dispose: vi.fn() }));
 vi.mock('./Scene3DRenderer', () => ({ Scene3DRenderer: class {
   constructor(_canvas: HTMLCanvasElement, _select: unknown, _lost: unknown, presented: (tick: number) => void) { renderer.create(presented); }
   setState = renderer.setState;
-  setPresentationHeld() {}
+  setPresentationHeld = renderer.setPresentationHeld;
   setMap = renderer.setMap;
   setLightProbes = renderer.setLightProbes;
   setPlayerModels = renderer.setPlayerModels;
@@ -209,6 +209,71 @@ it('loads the shared particle textures when a visible replay needs them and deli
   view.rerender(treeWithFire(true));
   await waitFor(() => expect(renderer.setUtilitySprites).toHaveBeenCalledWith(expect.objectContaining({ heFlare: expect.anything() })));
   expect(load).toHaveBeenCalledTimes(1);
+});
+
+it.each(['loaded', 'failed'] as const)('gates pooled camera presentation until the utility atlas has %s', async (outcome) => {
+  const resource = deferred();
+  const client = {
+    getMapSceneBinary: vi.fn().mockResolvedValue(mockMapScene()),
+    getUtilitySpritesBinary: vi.fn(() => resource.promise),
+    getPlayerKitBinary: vi.fn().mockResolvedValue(mockPlayerKit()),
+  } as unknown as DesktopClient;
+  const presented = vi.fn();
+  const fire = { id: 'fire', kind: 'inferno', phase: 'effect' as const, start_tick: 90, end_tick: 110,
+    position: [0, 0, 0] as [number, number, number], owner_id: null, active: true, radius: 18, masks_vision: false, flames: [] };
+  const frames = [{ ...FRAMES[0]!, projectiles: [fire] }];
+  const tree = (active: boolean, seekRevision = 0) => <DesktopClientProvider client={client}>
+    <Scene3DView mapName="de_mirage" frames={frames} heDetonations={[]} bulletTraces={[]} tick={100} tickRate={64}
+      selectedPlayerId="player" initialMode="camera" showControls={false} presented={false} active={active}
+      seekRevision={seekRevision} onFramePresented={presented} />
+  </DesktopClientProvider>;
+  const view = renderInteractive(tree(true));
+  expect(await screen.findByText('正在加载道具特效…')).toBeTruthy();
+  const rendered = renderer.create.mock.calls[0]![0] as (tick: number) => void;
+  const revision = renderer.setState.mock.lastCall![0].seekRevision as number;
+  rendered(100);
+  expect(presented).not.toHaveBeenCalled();
+  expect(renderer.setPresentationHeld).toHaveBeenLastCalledWith(true);
+  if (outcome === 'failed') {
+    await act(async () => resource.reject(new Error('decode failed')));
+    expect((await screen.findByRole('alert')).textContent).toContain('道具特效资源不可用');
+    rendered(100);
+    expect(presented).not.toHaveBeenCalled();
+    expect(renderer.setPresentationHeld).toHaveBeenLastCalledWith(true);
+  } else {
+    await act(async () => resource.resolve(mockUtilitySprites()));
+    await waitFor(() => expect(renderer.setUtilitySprites).toHaveBeenLastCalledWith(expect.objectContaining({ heFlare: expect.anything() })));
+    await waitFor(() => expect(renderer.setPresentationHeld).toHaveBeenLastCalledWith(false));
+    const reMeter = renderer.setState.mock.lastCall![0].seekRevision as number;
+    expect(reMeter).toBeGreaterThan(revision);
+    rendered(100);
+    expect(presented).toHaveBeenCalledExactlyOnceWith(100);
+    view.rerender(tree(true, 1));
+    expect(renderer.setState.mock.lastCall![0].seekRevision).toBeGreaterThan(reMeter);
+    view.rerender(tree(false, 1));
+    expect(renderer.setPresentationHeld).toHaveBeenLastCalledWith(true);
+    rendered(100);
+    expect(presented).toHaveBeenCalledTimes(1);
+  }
+});
+
+it('ends an unavailable camera pose or unsupported map with an alert', async () => {
+  const client = {
+    getMapSceneBinary: vi.fn().mockResolvedValue(mockMapScene()),
+    getPlayerKitBinary: vi.fn().mockResolvedValue(mockPlayerKit()),
+  } as unknown as DesktopClient;
+  const presented = vi.fn();
+  const tree = (mapName: string | null, selectedPlayerId: string | null) => <DesktopClientProvider client={client}>
+    <Scene3DView mapName={mapName} frames={FRAMES} heDetonations={[]} bulletTraces={[]} tick={100} tickRate={64}
+      selectedPlayerId={selectedPlayerId} initialMode="camera" showControls={false} presented={false} active onFramePresented={presented} />
+  </DesktopClientProvider>;
+  const view = renderInteractive(tree(null, 'absent'));
+  expect((await screen.findByRole('alert')).textContent).toContain('当前时刻缺少选手位置');
+  renderer.setMap.mockImplementation((map: unknown) => map === null);
+  view.rerender(tree('de_mirage', 'player'));
+  expect((await screen.findByRole('alert')).textContent).toContain('地图资源不可用');
+  (renderer.create.mock.calls[0]![0] as (tick: number) => void)(100);
+  expect(presented).not.toHaveBeenCalled();
 });
 
 it('loads every agent of the replay before presenting a frame, and asks for every weapon', async () => {

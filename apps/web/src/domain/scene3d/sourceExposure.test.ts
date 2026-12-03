@@ -65,3 +65,21 @@ it('holds exposure through paused redraws, resets an explicit seek and disposes 
   exposure.dispose();
   for (const listener of listeners) expect(listener).toHaveBeenCalledOnce();
 });
+
+it('meters the same tick again on a material revision, explicit cut or reverse playback', () => {
+  const { renderer, draws } = gpu();
+  const exposure = new SourceExposure(settings);
+  const scene = new Texture();
+  const first = exposure.render(renderer, scene, 0, 41);
+  expect(exposure.render(renderer, scene, 0, 41)).toBe(first);
+  const updated = exposure.render(renderer, scene, 0, 42);
+  expect(updated).not.toBe(first);
+  expect(draws[3]).toMatchObject({ reset: true, seconds: 0, previous: null });
+  expect(exposure.render(renderer, scene, 0, 42)).toBe(updated);
+  exposure.invalidate();
+  expect(exposure.render(renderer, scene, 0, 42)).toBe(first);
+  expect(draws[5]).toMatchObject({ reset: true, seconds: 0, previous: null });
+  exposure.render(renderer, scene, -0.1, 42);
+  expect(draws[7]).toMatchObject({ reset: true, seconds: 0, previous: null });
+  exposure.dispose();
+});

@@ -235,17 +235,21 @@ export function TimelineProgramMonitor({
     if (storyOutputEnabled) for (const index of [selectedIndex - 1, selectedIndex, selectedIndex + 1]) {
       const clip = clips[index];
       if (clip?.placement.enabled === true && clip.capture_intent !== null && clip.material.kind === 'planned') {
-        result.push({ key: `${clip.id}:${project.revision}`, clip, revision: project.revision });
+        result.push({ key: JSON.stringify([project.id, project.revision, clip.id]), projectId: project.id, clip, revision: project.revision });
       }
     }
     if (presentedCamera !== null && !result.some((entry) => entry.key === presentedCamera.key)) result.push(presentedCamera);
     return result;
-  }, [clips, selectedIndex, project.revision, presentedCamera, storyOutputEnabled]);
+  }, [clips, selectedIndex, project.id, project.revision, presentedCamera, storyOutputEnabled]);
   const targetCameraKey = storyOutputEnabled && selected?.placement.enabled === true
     && selected.material.kind === 'planned' && selected.capture_intent !== null
-    ? `${selected.id}:${project.revision}` : null;
-  const targetCameraKeyRef = useRef(targetCameraKey);
-  targetCameraKeyRef.current = targetCameraKey;
+    ? JSON.stringify([project.id, project.revision, selected.id]) : null;
+  const activeCameraKey = renderPreviewPresented || rollingActive || slideActive ? null : targetCameraKey;
+  const targetCameraKeyRef = useRef(activeCameraKey);
+  useLayoutEffect(() => {
+    targetCameraKeyRef.current = activeCameraKey;
+    return () => { targetCameraKeyRef.current = null; };
+  }, [activeCameraKey]);
   useEffect(() => {
     setMountedStorySources((current) => {
       let changed = false;
@@ -581,9 +585,9 @@ export function TimelineProgramMonitor({
                   />
                 );
               })}
-              {cameraMedia.map((entry) => <PooledCameraPreview key={entry.key} projectId={project.id} entry={entry}
-                target={entry.key === targetCameraKey && !renderPreviewPresented && !rollingActive && !slideActive}
-                presented={storyOutputEnabled && !renderPreviewPresented && entry.key === presentedCamera?.key}
+              {cameraMedia.map((entry) => <PooledCameraPreview key={entry.key} entry={entry}
+                target={entry.key === activeCameraKey}
+                presented={storyOutputEnabled && entry.key === presentedCamera?.key}
                 timelineTimeSeconds={targetTimelineTime} readTimelineTime={readTimelineTime}
                 playing={playing} seekRevision={seekRevision}
                 projectWidth={project.document.width} projectHeight={project.document.height}

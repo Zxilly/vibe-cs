@@ -1,0 +1,639 @@
+import {
+  AdditiveBlending, BufferGeometry, CylinderGeometry, DynamicDrawUsage, Float32BufferAttribute, GLSL3, Group,
+  InstancedBufferAttribute, InstancedBufferGeometry, InstancedMesh, Mesh, NormalBlending, Object3D,
+  RawShaderMaterial, Vector3, Vector4, type Texture,
+} from 'three';
+
+type Point = Readonly<Pick<Vector3, 'x' | 'y' | 'z'>>;
+export type CombatPerspective = 'world' | 'viewmodel';
+export const MUZZLE_LIGHT_SLOTS = 4;
+export const MUZZLE_LIGHT_GLSL = `
+uniform vec4 muzzleLightPosRadius[${MUZZLE_LIGHT_SLOTS}];
+uniform vec4 muzzleLightColorIntensity[${MUZZLE_LIGHT_SLOTS}];
+vec3 evaluateMuzzleLights(vec3 worldPos, vec3 worldNormal) {
+  vec3 light = vec3(0.0);
+  for (int i = 0; i < ${MUZZLE_LIGHT_SLOTS}; ++i) {
+    vec4 pr = muzzleLightPosRadius[i];
+    vec4 ci = muzzleLightColorIntensity[i];
+    if (pr.w <= 0.0) continue;
+    vec3 toLight = pr.xyz - worldPos;
+    float d2 = dot(toLight, toLight);
+    float radial = max(0.0, 1.0 - d2 / (pr.w * pr.w));
+    float facing = max(0.0, dot(worldNormal, toLight) * inversesqrt(max(d2, 0.01)));
+    light += ci.rgb * (ci.w * facing * radial * radial / (1.0 + d2 * 0.002));
+  }
+  return light;
+}
+`;
+
+export interface CombatShot {
+  readonly kind: 'shot';
+  readonly id: number;
+  readonly tick: number;
+  readonly actorId: string;
+  readonly weaponItem: number;
+  /** Shot ordinal within this weapon's cadence. Omit if the replay has no ordinal. */
+  readonly shotIndex?: number;
+  readonly suppressed?: boolean;
+  /** Selects muzzle_flash2 / the second eject attachment for dual-wield poses. */
+  readonly secondary?: boolean;
+  readonly shellDelaySeconds?: number;
+  /** A confirmed trajectory, in world coordinates, including for a scoped POV. */
+  readonly trace?: { readonly start: Point; readonly end: Point };
+}
+
+export interface CombatImpact {
+  readonly kind: 'impact';
+  readonly id: number;
+  readonly tick: number;
+  /** Confirmed surface contact. Unknown material draws dust without invented sparks. */
+  readonly point: Point;
+  readonly normal: Point;
+  readonly surface: 'unknown' | 'concrete' | 'metal';
+}
+
+export interface CombatHit {
+  readonly kind: 'hit';
+  readonly id: number;
+  readonly tick: number;
+  readonly victimFeet: Point;
+  readonly point?: Point;
+  /** Incoming world-space direction, using a matched shot or damage evidence. */
+  readonly direction: Point;
+  readonly hitgroup: 'head' | 'chest' | 'stomach' | 'other';
+  readonly duck?: number;
+  readonly helmetDink?: boolean;
+}
+
+export type CombatEvent = CombatShot | CombatImpact | CombatHit;
+
+export interface CombatAttachmentPose {
+  hasMuzzle: boolean;
+  readonly muzzle: Vector3;
+  readonly muzzleDirection: Vector3;
+  hasShell: boolean;
+  readonly shell: Vector3;
+  readonly shellDirection: Vector3;
+  /** Optional sampled floor contact in this layer's coordinates. */
+  shellFloorY: number;
+}
+
+/** Sample the muzzle at shot.tick and the eject attachment at shellTick. */
+export type ResolveCombatAttachments = (
+  shot: CombatShot, perspective: CombatPerspective, out: CombatAttachmentPose, shellTick: number,
+) => void;
+
+export interface CombatFrame {
+  readonly currentTick: number;
+  readonly tickRate: number;
+  readonly cameraPosition: Point;
+  /** Only set while the observed actor uses a first-person camera. */
+  readonly povActorId: string | null;
+  readonly viewmodelVisible: boolean;
+  readonly showSuppressedTracers?: boolean;
+  readonly resolveAttachments: ResolveCombatAttachments;
+}
+
+/**
+ * Projection-aligned textures. The optional smoke texture stores transmittance in
+ * R and first significant smoke depth in G (device depth, near 0 / far 1).
+ * The opaque depth texture is useful when drawing effects into a depthless bloom target.
+ */
+export interface CombatOcclusion {
+  readonly opaqueDepth: Texture | null;
+  readonly smoke: Texture | null;
+}
+
+const MAX_EVENTS_PER_FRAME = 256;
+const MAX_EVENT_SECONDS = 2.1;
+const MAX_SHELL_DELAY = 0.9;
+const SHELL_SECONDS = 1.2;
+const gravity = 320;
+const clamp01 = (x: number) => Math.max(0, Math.min(1, x));
+
+function noise(id: number, salt: number): number {
+  let n = Math.imul(id ^ Math.imul(salt, 0x9e3779b9), 0x85ebca6b);
+  n = Math.imul(n ^ (n >>> 13), 0xc2b2ae35);
+  return ((n ^ (n >>> 16)) >>> 0) / 4294967296;
+}
+
+function finitePoint(point: Point): boolean {
+  return Number.isFinite(point.x) && Number.isFinite(point.y) && Number.isFinite(point.z);
+}
+
+function validEvent(event: CombatEvent): boolean {
+  if (!Number.isFinite(event.tick) || !Number.isSafeInteger(event.id)) return false;
+  if (event.kind === 'hit') return finitePoint(event.victimFeet) && finitePoint(event.direction) && (!event.point || finitePoint(event.point));
+  if (event.kind === 'impact') return finitePoint(event.point) && finitePoint(event.normal);
+  return event.trace === undefined || (finitePoint(event.trace.start) && finitePoint(event.trace.end));
+}
+
+export function combatShotHasTracer(shot: CombatShot, showSuppressed = false): boolean {
+  const suppressed = shot.suppressed ?? (shot.weaponItem === 60 || shot.weaponItem === 61);
+  // Scoped rifles and semi-auto sidearms can show the single confirmed shot.
+  const cadence = shot.weaponItem === 7 || shot.weaponItem === 16 || shot.weaponItem === 60 ? 3 : 1;
+  return shot.trace !== undefined && (!suppressed || showSuppressed) && (shot.shotIndex ?? 0) % cadence === 0;
+}
+
+/** Analytic first impact and damped bounces, in Source units. */
+export function sampleCombatCasing(age: number, origin: Point, velocity: Point, floorY: number, out: Vector3): Vector3 {
+  const height = origin.y - floorY;
+  const firstHit = height >= 0 && Number.isFinite(floorY)
+    ? (velocity.y + Math.sqrt(velocity.y * velocity.y + 2 * gravity * height)) / gravity : Infinity;
+  if (age <= firstHit) return out.set(origin.x + velocity.x * age,
+    origin.y + velocity.y * age - 0.5 * gravity * age * age, origin.z + velocity.z * age);
+  const elapsed = age - firstHit;
+  let vertical = (gravity * firstHit - velocity.y) * 0.38;
+  let t = elapsed;
+  let bounce = 2 * vertical / gravity;
+  // At most three visible arcs. After that the casing is in rolling contact.
+  for (let i = 0; i < 3 && bounce > 0 && t >= bounce; i++) {
+    t -= bounce;
+    vertical *= 0.38;
+    bounce = 2 * vertical / gravity;
+  }
+  const travel = firstHit + 0.075 * (1 - Math.exp(-8 * elapsed));
+  return out.set(origin.x + velocity.x * travel,
+    floorY + (t < bounce ? Math.max(0, vertical * t - 0.5 * gravity * t * t) : 0), origin.z + velocity.z * travel);
+}
+
+const occlusionShader = `
+uniform highp sampler2D opaqueDepth;
+uniform highp sampler2D smoke;
+uniform bool hasOpaqueDepth;
+uniform bool hasSmoke;
+in vec4 clipPosition;
+float combatVisibility() {
+  vec2 uv = clipPosition.xy / clipPosition.w * 0.5 + 0.5;
+  if (hasOpaqueDepth && gl_FragCoord.z > texture(opaqueDepth, uv).r + 0.000001) return 0.0;
+  if (!hasSmoke) return 1.0;
+  vec2 medium = texture(smoke, uv).rg;
+  return mix(1.0, medium.r, smoothstep(medium.g, medium.g + 0.0003, gl_FragCoord.z));
+}
+`;
+
+const billboardVertex = `
+precision highp float;
+uniform mat4 modelViewMatrix;
+uniform mat4 projectionMatrix;
+in vec3 position;
+in vec4 startSize;
+in vec4 endAngle;
+in vec4 tint;
+in vec2 style;
+out vec4 clipPosition;
+out vec2 shape;
+out vec4 rgba;
+flat out float kind;
+flat out float seed;
+void main() {
+  vec3 a = (modelViewMatrix * vec4(startSize.xyz, 1.0)).xyz;
+  vec3 b = (modelViewMatrix * vec4(endAngle.xyz, 1.0)).xyz;
+  shape = position.xy;
+  rgba = tint;
+  kind = style.x;
+  seed = style.y;
+  vec3 p;
+  if (kind == 3.0 || kind == 4.0) {
+    vec3 along = b - a;
+    vec3 across = cross(along, -0.5 * (a + b));
+    if (dot(across, across) < 0.000001) across = cross(along, vec3(0.0, 1.0, 0.0));
+    if (dot(across, across) < 0.000001) across = vec3(1.0, 0.0, 0.0);
+    float t = position.y * 0.5 + 0.5;
+    p = mix(a, b, t) + normalize(across) * (position.x * startSize.w * mix(0.22, 1.0, t));
+  } else {
+    float c = cos(endAngle.w), s = sin(endAngle.w);
+    p = a + vec3(mat2(c, s, -s, c) * position.xy * startSize.w, 0.0);
+  }
+  gl_Position = clipPosition = projectionMatrix * vec4(p, 1.0);
+}
+`;
+
+const billboardFragment = `
+precision highp float;
+${occlusionShader}
+in vec2 shape;
+in vec4 rgba;
+flat in float kind;
+flat in float seed;
+out vec4 color;
+void main() {
+  float r = length(shape);
+  float coverage = 1.0 - smoothstep(0.15, 1.0, r);
+  vec3 rgb = rgba.rgb;
+  if (kind == 0.0 || kind == 1.0) {
+    float a = atan(shape.y, shape.x + 0.00001);
+    float lobe = pow(abs(cos(a * (kind == 0.0 ? 3.0 : 5.0))), 5.0);
+    coverage = max(pow(max(0.0, 1.0 - r), 2.4), lobe * (1.0 - smoothstep(0.18, 1.0, r)) * 0.65);
+    rgb = mix(rgb, vec3(max(rgb.r, 1.0), max(rgb.r * 0.90, 1.0), max(rgb.r * 0.68, 1.0)), 1.0 - smoothstep(0.03, 0.4, r));
+  } else if (kind == 3.0 || kind == 4.0) {
+    float w = abs(shape.x);
+    float aa = max(fwidth(w), 0.015);
+    float core = 1.0 - smoothstep(0.13, 0.34 + aa, w);
+    rgb = mix(rgb, vec3(2.9, 2.65, 1.75), core);
+    coverage = (1.0 - smoothstep(0.0, 1.0, w)) * smoothstep(-1.0, -0.45, shape.y);
+  } else if (kind == 8.0) {
+    float ring = 1.0 - smoothstep(0.015, 0.10, abs(r - 0.72));
+    coverage = ring * (0.3 + 0.7 * pow(abs(cos(atan(shape.y, shape.x + 0.00001) * 5.0)), 6.0));
+  } else {
+    float curl = sin(shape.x * 11.0 + seed * 6.28) * sin(shape.y * 9.0 - seed * 4.0);
+    coverage *= 0.75 + 0.25 * curl;
+  }
+  float alpha = rgba.a * coverage * combatVisibility();
+  if (alpha < 0.002) discard;
+  color = vec4(rgb, alpha);
+}
+`;
+
+const casingVertex = `
+precision highp float;
+uniform mat4 modelViewMatrix;
+uniform mat4 projectionMatrix;
+in vec3 position;
+in vec3 normal;
+in mat4 instanceMatrix;
+out vec4 clipPosition;
+out vec3 viewNormal;
+void main() {
+  mat4 pose = modelViewMatrix * instanceMatrix;
+  viewNormal = mat3(pose) * normal;
+  gl_Position = clipPosition = projectionMatrix * pose * vec4(position, 1.0);
+}
+`;
+
+const casingFragment = `
+precision highp float;
+${occlusionShader}
+in vec3 viewNormal;
+out vec4 color;
+void main() {
+  float visibility = combatVisibility();
+  if (visibility < 0.002) discard;
+  vec3 n = normalize(viewNormal);
+  float sheen = pow(max(0.0, dot(n, vec3(0.0, 0.6, 0.8))), 10.0);
+  color = vec4(vec3(0.31, 0.16, 0.045) * (0.55 + abs(n.y) * 0.65) + vec3(1.3, 0.92, 0.34) * sheen, visibility);
+}
+`;
+
+function occlusionUniforms() {
+  return {
+    opaqueDepth: { value: null as Texture | null }, hasOpaqueDepth: { value: false },
+    smoke: { value: null as Texture | null }, hasSmoke: { value: false },
+  };
+}
+
+function particleMaterial(uniforms: ReturnType<typeof occlusionUniforms>, vertexShader: string, fragmentShader: string, additive = false) {
+  return new RawShaderMaterial({
+    uniforms, glslVersion: GLSL3, vertexShader, fragmentShader, transparent: true, depthWrite: false,
+    blending: additive ? AdditiveBlending : NormalBlending, toneMapped: false,
+  });
+}
+
+const connectQuad = [0, 1, 2, 0, 2, 3];
+
+class CombatBillboards {
+  readonly mesh;
+  readonly geometry = new InstancedBufferGeometry().setAttribute('position',
+    new Float32BufferAttribute([-1, -1, 0, 1, -1, 0, 1, 1, 0, -1, 1, 0], 3)).setIndex(connectQuad);
+  private readonly start;
+  private readonly end;
+  private readonly tint;
+  private readonly style;
+  private count = 0;
+
+  constructor(private readonly capacity: number, material: RawShaderMaterial, renderOrder: number) {
+    this.start = new InstancedBufferAttribute(new Float32Array(capacity * 4), 4).setUsage(DynamicDrawUsage);
+    this.end = new InstancedBufferAttribute(new Float32Array(capacity * 4), 4).setUsage(DynamicDrawUsage);
+    this.tint = new InstancedBufferAttribute(new Float32Array(capacity * 4), 4).setUsage(DynamicDrawUsage);
+    this.style = new InstancedBufferAttribute(new Float32Array(capacity * 2), 2).setUsage(DynamicDrawUsage);
+    this.geometry.setAttribute('startSize', this.start).setAttribute('endAngle', this.end)
+      .setAttribute('tint', this.tint).setAttribute('style', this.style);
+    this.geometry.instanceCount = 0;
+    this.mesh = new Mesh(this.geometry, material);
+    this.mesh.frustumCulled = false;
+    this.mesh.renderOrder = renderOrder;
+  }
+
+  begin(): void { this.count = 0; }
+
+  push(kind: number, seed: number, start: Point, end: Point, size: number, rotation: number,
+    red: number, green: number, blue: number, alpha: number): void {
+    if (this.count >= this.capacity || alpha <= 0) return;
+    const i = this.count++;
+    this.start.setXYZW(i, start.x, start.y, start.z, size);
+    this.end.setXYZW(i, end.x, end.y, end.z, rotation);
+    this.tint.setXYZW(i, red, green, blue, alpha);
+    this.style.setXY(i, kind, seed);
+  }
+
+  endFrame(): void {
+    this.geometry.instanceCount = this.count;
+    this.mesh.visible = this.count > 0;
+    if (this.count === 0) return;
+    this.start.needsUpdate = this.end.needsUpdate = this.tint.needsUpdate = this.style.needsUpdate = true;
+  }
+
+  dispose(): void { this.geometry.dispose(); }
+}
+
+class CombatLayer {
+  readonly root = new Group();
+  readonly bloomRoot = new Group();
+  readonly uniforms = occlusionUniforms();
+  readonly additiveMaterial = particleMaterial(this.uniforms, billboardVertex, billboardFragment, true);
+  readonly alphaMaterial = particleMaterial(this.uniforms, billboardVertex, billboardFragment);
+  readonly casingMaterial = particleMaterial(this.uniforms, casingVertex, casingFragment);
+  readonly additive = new CombatBillboards(384, this.additiveMaterial, 29);
+  readonly alpha = new CombatBillboards(192, this.alphaMaterial, 30);
+  readonly shellGeometry: BufferGeometry = new CylinderGeometry(0.21, 0.25, 1.16, 7);
+  readonly shells = new InstancedMesh(this.shellGeometry, this.casingMaterial, 96);
+  private readonly bloom = new Mesh(this.additive.geometry, this.additiveMaterial);
+  readonly shellPose = new Object3D();
+
+  constructor() {
+    this.shells.instanceMatrix.setUsage(DynamicDrawUsage);
+    this.shells.frustumCulled = this.bloom.frustumCulled = false;
+    this.shells.renderOrder = 28;
+    this.root.add(this.shells, this.additive.mesh, this.alpha.mesh);
+    this.bloomRoot.add(this.bloom);
+    this.begin();
+    this.end();
+  }
+
+  begin(): void {
+    this.shells.count = 0;
+    this.additive.begin();
+    this.alpha.begin();
+  }
+
+  end(): void {
+    this.additive.endFrame();
+    this.alpha.endFrame();
+    this.bloom.visible = this.additive.mesh.visible;
+    this.shells.visible = this.shells.count > 0;
+    if (this.shells.visible) this.shells.instanceMatrix.needsUpdate = true;
+  }
+
+  setOcclusion(input: CombatOcclusion): void {
+    const { uniforms } = this;
+    uniforms.opaqueDepth.value = input.opaqueDepth;
+    uniforms.hasOpaqueDepth.value = input.opaqueDepth !== null;
+    uniforms.smoke.value = input.smoke;
+    uniforms.hasSmoke.value = input.smoke !== null;
+    // Mixed-resolution smoke composites at 31. A depth-aware result has
+    // already included transmittance, so draw it after that composite.
+    const firstOrder = input.smoke === null ? 28 : 32;
+    this.shells.renderOrder = firstOrder;
+    this.additive.mesh.renderOrder = firstOrder + 1;
+    this.alpha.mesh.renderOrder = firstOrder + 2;
+  }
+
+  dispose(): void {
+    this.root.removeFromParent();
+    this.bloomRoot.removeFromParent();
+    this.shells.dispose();
+    this.shellGeometry.dispose();
+    this.additive.dispose();
+    this.alpha.dispose();
+    this.additiveMaterial.dispose();
+    this.alphaMaterial.dispose();
+    this.casingMaterial.dispose();
+  }
+}
+
+/** World and viewmodel groups belong to their respective HDR scenes/cameras. */
+export class CombatEffectsRenderer {
+  private readonly worldLayer = new CombatLayer();
+  private readonly viewLayer = new CombatLayer();
+  readonly world = this.worldLayer.root;
+  readonly viewmodel = this.viewLayer.root;
+  /** Optional additive-only groups for a separate effects bloom resolve. */
+  readonly worldBloom = this.worldLayer.bloomRoot;
+  readonly viewmodelBloom = this.viewLayer.bloomRoot;
+  readonly muzzleLightUniforms = {
+    muzzleLightPosRadius: { value: Array.from({ length: MUZZLE_LIGHT_SLOTS }, () => new Vector4(0, 0, 0, 0)) },
+    muzzleLightColorIntensity: { value: Array.from({ length: MUZZLE_LIGHT_SLOTS }, () => new Vector4(0, 0, 0, 0)) },
+  };
+  private readonly lightDistances = new Float64Array(MUZZLE_LIGHT_SLOTS);
+  private readonly pose: CombatAttachmentPose = {
+    hasMuzzle: false, muzzle: new Vector3(), muzzleDirection: new Vector3(),
+    hasShell: false, shell: new Vector3(), shellDirection: new Vector3(), shellFloorY: -Infinity,
+  };
+  private readonly a = new Vector3();
+  private readonly b = new Vector3();
+  private readonly direction = new Vector3();
+  private readonly velocity = new Vector3();
+  private readonly origin = new Vector3();
+  private events: readonly CombatEvent[] = [];
+
+  /** Replace the replay journal at a source cut. Registration owns sorting, outside the render loop. */
+  setEvents(events: readonly CombatEvent[]): void {
+    this.events = events.filter(validEvent).sort((a, b) => a.tick - b.tick || a.id - b.id);
+    this.begin();
+    this.end();
+  }
+
+  setOcclusion(perspective: CombatPerspective, input: CombatOcclusion): void {
+    (perspective === 'world' ? this.worldLayer : this.viewLayer).setOcclusion(input);
+  }
+
+  update(frame: CombatFrame): void {
+    this.begin();
+    const { currentTick, tickRate } = frame;
+    if (Number.isFinite(currentTick) && Number.isFinite(tickRate) && tickRate > 0) {
+      const oldestTick = currentTick - MAX_EVENT_SECONDS * tickRate;
+      const last = this.lastEventAt(currentTick);
+      for (let i = last; i >= Math.max(0, last - MAX_EVENTS_PER_FRAME + 1); i--) {
+        const event = this.events[i]!;
+        if (event.tick < oldestTick) break;
+        const age = (currentTick - event.tick) / tickRate;
+        if (event.kind === 'shot') this.shot(event, age, frame);
+        else if (event.kind === 'impact') this.impact(event, age);
+        else this.hit(event, age);
+      }
+    }
+    this.end();
+  }
+
+  private begin(): void {
+    this.worldLayer.begin();
+    this.viewLayer.begin();
+    this.lightDistances.fill(Infinity);
+    for (let i = 0; i < MUZZLE_LIGHT_SLOTS; i++) {
+      this.muzzleLightUniforms.muzzleLightPosRadius.value[i]!.set(0, 0, 0, 0);
+      this.muzzleLightUniforms.muzzleLightColorIntensity.value[i]!.set(0, 0, 0, 0);
+    }
+  }
+
+  private end(): void {
+    this.worldLayer.end();
+    this.viewLayer.end();
+  }
+
+  private lastEventAt(tick: number): number {
+    let lo = 0;
+    let hi = this.events.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (this.events[mid]!.tick <= tick) lo = mid + 1;
+      else hi = mid;
+    }
+    return lo - 1;
+  }
+
+  private shot(shot: CombatShot, age: number, frame: CombatFrame): void {
+    const bolt = shot.weaponItem === 9 || shot.weaponItem === 40;
+    const delay = Math.max(0, Math.min(MAX_SHELL_DELAY, shot.shellDelaySeconds ?? (bolt ? 0.70 : 0)));
+    const shellAge = age - delay;
+    const showShell = shellAge >= 0 && shellAge < SHELL_SECONDS;
+    const suppressed = shot.suppressed ?? (shot.weaponItem === 60 || shot.weaponItem === 61);
+    const observed = shot.actorId === frame.povActorId;
+    if (age < 0.20 || showShell) {
+      const shellTick = shot.tick + delay * frame.tickRate;
+      this.resolve(frame, shot, 'world', shellTick);
+      if (this.pose.hasMuzzle && age < 0.065) this.light(frame.cameraPosition, age, suppressed, bolt);
+      if (!observed) this.weaponEffects(this.worldLayer, shot.id, age, shellAge, showShell, suppressed, bolt);
+      else if (frame.viewmodelVisible) {
+        this.resolve(frame, shot, 'viewmodel', shellTick);
+        this.weaponEffects(this.viewLayer, shot.id, age, shellAge, showShell, suppressed, bolt);
+      }
+    }
+    const trace = shot.trace;
+    if (trace !== undefined && age < 0.11 && combatShotHasTracer(shot, frame.showSuppressedTracers)) {
+      const { start, end } = trace;
+      const length = this.direction.copy(end).sub(start).length();
+      const lifetime = Math.max(0.06, Math.min(0.11, length / 18000 + 0.055));
+      if (length > 0.01 && age < lifetime) {
+        this.a.copy(start).lerp(end, clamp01((age - 0.042) / (lifetime - 0.042)));
+        this.b.copy(start).lerp(end, Math.max(0.025, clamp01(age / (lifetime - 0.028))));
+        this.worldLayer.additive.push(3, 0, this.a, this.b, 0.71, 0, 2.4, 0.72, 0.17, 1 - (age / lifetime) ** 4);
+      }
+    }
+  }
+
+  private resolve(frame: CombatFrame, shot: CombatShot, perspective: CombatPerspective, shellTick: number): void {
+    this.pose.hasMuzzle = this.pose.hasShell = false;
+    this.pose.shellFloorY = -Infinity;
+    frame.resolveAttachments(shot, perspective, this.pose, shellTick);
+  }
+
+  private weaponEffects(layer: CombatLayer, id: number, age: number, shellAge: number, showShell: boolean, suppressed: boolean, bolt: boolean): void {
+    const { muzzle, muzzleDirection, shell, shellDirection, shellFloorY } = this.pose;
+    if (this.pose.hasMuzzle && age < 0.20) {
+      const lifetime = suppressed ? 0.045 : bolt ? 0.065 : 0.055;
+      const flicker = noise(id, 1);
+      const width = suppressed ? 2.3 : bolt ? 14 : 9;
+      this.direction.copy(muzzleDirection).normalize();
+      if (age < lifetime) {
+        const envelope = (1 - age / lifetime) ** 2;
+        this.a.copy(muzzle).addScaledVector(this.direction, width * 0.22);
+        layer.additive.push(0, flicker, this.a, this.a, width * (0.9 + 0.3 * flicker), flicker * 6.28,
+          suppressed ? 1.35 : 5.4, suppressed ? 0.72 : 2.1, 0.35, envelope);
+        if (!suppressed) {
+          this.b.copy(muzzle).addScaledVector(this.direction, width * 0.85);
+          layer.additive.push(1, flicker, this.b, this.b, width * 0.78, flicker * 6.28 + 0.5, 3.2, 1.35, 0.24, 0.72 * envelope);
+        }
+      }
+      this.a.copy(muzzle).addScaledVector(this.direction, age * (suppressed ? 33 : 68));
+      this.a.y += age * 13;
+      layer.alpha.push(2, flicker, this.a, this.a, width * 0.3 + age * 19, flicker * 6.28 + age,
+        0.42, 0.39, 0.33, 0.28 * (1 - age / 0.20) * Math.min(1, age / 0.028 + 0.15));
+    }
+    if (showShell && this.pose.hasShell && layer.shells.count < layer.shells.instanceMatrix.count) {
+      const salt = noise(id, 2);
+      this.velocity.copy(shellDirection).normalize().multiplyScalar(48 + 35 * salt);
+      this.velocity.y += 23 + 12 * noise(id, 3);
+      const { shellPose: pose } = layer;
+      sampleCombatCasing(shellAge, shell, this.velocity, shellFloorY, pose.position);
+      const spin = Math.min(shellAge, 0.85) * (10 + 14 * salt);
+      pose.rotation.set(spin + salt, spin * 0.7, spin * 1.2 + salt * 6.28);
+      pose.scale.setScalar(bolt ? 1.25 : suppressed ? 0.86 : 1);
+      pose.updateMatrix();
+      layer.shells.setMatrixAt(layer.shells.count++, pose.matrix);
+    }
+  }
+
+  private light(camera: Point, age: number, suppressed: boolean, bolt: boolean): void {
+    const p = this.pose.muzzle;
+    const delta = this.a.copy(p).sub(camera).lengthSq();
+    const radius = suppressed ? 43 : bolt ? 148 : 110;
+    const intensity = (suppressed ? 0.55 : bolt ? 8.0 : 5.2) * (1 - age / 0.065) ** 2;
+    const { muzzleLightPosRadius: { value: positions }, muzzleLightColorIntensity: { value: colors } } = this.muzzleLightUniforms;
+    let slot = 0;
+    while (slot < MUZZLE_LIGHT_SLOTS && this.lightDistances[slot]! <= delta) slot++;
+    if (slot === MUZZLE_LIGHT_SLOTS) return;
+    for (let i = MUZZLE_LIGHT_SLOTS - 1; i > slot; i--) {
+      this.lightDistances[i] = this.lightDistances[i - 1]!;
+      positions[i]!.copy(positions[i - 1]!);
+      colors[i]!.copy(colors[i - 1]!);
+    }
+    this.lightDistances[slot] = delta;
+    positions[slot]!.set(p.x, p.y, p.z, radius);
+    colors[slot]!.set(1, 0.55, 0.22, intensity);
+  }
+
+  private impact(event: CombatImpact, age: number): void {
+    if (age >= 0.40) return;
+    this.direction.copy(event.normal).normalize();
+    this.origin.copy(event.point).addScaledVector(this.direction, 0.6);
+    const metal = event.surface === 'metal';
+    if (event.surface !== 'unknown' && age < 0.12) this.sparks(event.id, age, metal ? 8 : 4);
+    this.a.copy(this.origin).addScaledVector(this.direction, 14 * age);
+    this.a.y += 10 * age;
+    this.worldLayer.alpha.push(5, noise(event.id, 10), this.a, this.a, 2.2 + 24 * age, age * 3,
+      0.47, 0.36, 0.25, (metal ? 0.22 : 0.48) * (1 - age / 0.40) ** 2);
+  }
+
+  private sparks(id: number, age: number, count: number): void {
+    for (let i = 0; i < count; i++) {
+      this.spread(id, i, 63, 55);
+      this.b.copy(this.origin).addScaledVector(this.velocity, age + 0.012);
+      this.a.copy(this.b).addScaledVector(this.velocity, -0.026);
+      this.b.y -= 85 * age * age;
+      this.a.y -= 70 * age * age;
+      this.worldLayer.additive.push(4, 0, this.a, this.b, 0.46, 0, 2.5, 1.60, 0.52, 1 - age / 0.12);
+    }
+  }
+
+  private spread(id: number, index: number, speed: number, width: number): void {
+    const salt = 16 + index * 4;
+    this.velocity.copy(this.direction).multiplyScalar(speed * (0.65 + 0.7 * noise(id, salt)));
+    this.velocity.x += width * (noise(id, salt + 1) - 0.5);
+    this.velocity.y += width * (noise(id, salt + 2) - 0.5);
+    this.velocity.z += width * (noise(id, salt + 3) - 0.5);
+  }
+
+  private hit(event: CombatHit, age: number): void {
+    if (age >= 0.38) return;
+    this.origin.copy(event.point ?? event.victimFeet);
+    if (event.point === undefined) {
+      const height = event.hitgroup === 'head' ? 64 : event.hitgroup === 'chest' ? 50 : event.hitgroup === 'stomach' ? 41 : 34;
+      this.origin.y += height - 18 * clamp01(event.duck ?? 0);
+    }
+    this.direction.copy(event.direction).normalize();
+    if (event.hitgroup === 'head' && event.helmetDink && age < 0.12) {
+      this.worldLayer.additive.push(8, 0, this.origin, this.origin, 4.0 + 60 * age, noise(event.id, 4) * 6.28,
+        3, 2.4, 1.1, (1 - age / 0.12) ** 2);
+      this.direction.negate();
+      this.sparks(event.id, age, 7);
+      this.direction.negate();
+    }
+    const fade = 1 - age / 0.38;
+    for (let i = 0; i < 7; i++) {
+      this.spread(event.id, i, 57, 46);
+      this.a.copy(this.origin).addScaledVector(this.velocity, age);
+      this.a.y -= 150 * age * age;
+      this.worldLayer.alpha.push(6, noise(event.id, i + 1), this.a, this.a, 0.45 + noise(event.id, i + 9), age * 5,
+        0.49, 0.018, 0.026, 0.91 * fade);
+    }
+    this.a.copy(this.origin).addScaledVector(this.direction, age * 32);
+    this.worldLayer.alpha.push(7, noise(event.id, 3), this.a, this.a, 2.0 + age * 27, age,
+      0.35, 0.012, 0.025, 0.60 * fade * fade);
+  }
+
+  dispose(): void {
+    this.setEvents([]);
+    this.worldLayer.dispose();
+    this.viewLayer.dispose();
+  }
+}

@@ -38,9 +38,9 @@ function project(): Project {
   return result;
 }
 
-function tree(value: Project, time: number, renderPreviews: readonly ExportJobRecord[] = []) {
+function tree(value: Project, time: number, renderPreviews: readonly ExportJobRecord[] = [], seekRevision = 0) {
   return <DesktopClientProvider client={{ getProjectCameraPreview: sceneSeam.preview } as unknown as DesktopClient}><TimelineProgramMonitor project={value} timelineTimeSeconds={time} renderPreviews={renderPreviews} selectedClipId={null}
-    timeDisplayMode="timecode" readOnly={false} playing={false} playbackRate={1} rollingPreview={null}
+    timeDisplayMode="timecode" readOnly={false} playing={false} playbackRate={1} rollingPreview={null} seekRevision={seekRevision}
     slidePreview={null} playbackRange={null} onTogglePlayback={() => {}} onShuttle={() => {}}
     onStepFrame={() => {}} onTimelineTimeChange={() => {}} onPlaybackEnd={() => {}} onReplaceClip={() => {}} /></DesktopClientProvider>;
 }
@@ -146,21 +146,45 @@ it('keeps clip-keyed scene instances and presents only the newest transport targ
   const value = planned();
   const view = renderInteractive(tree(value, 3));
   const first = await screen.findByTestId(key(value, 0));
-  await screen.findByTestId(key(value, 1));
+  await waitFor(() => expect(sceneSeam.preview).toHaveBeenCalledTimes(2));
+  expect(screen.queryByTestId(key(value, 1))).toBeNull();
   frame(value, 0, 3);
   expect(presented(value, 0)).toBe(true);
   view.rerender(tree(value, 7));
   expect(screen.getByTestId(key(value, 0))).toBe(first);
   expect(sceneSeam.slots.get(key(value, 0))!.readSourceTime!()).toBe(3);
+  expect(sceneSeam.slots.get(key(value, 0))!.active).toBe(false);
   expect(presented(value, 0)).toBe(true);
+  await screen.findByTestId(key(value, 1));
   view.rerender(tree(value, 8));
   frame(value, 1, 1);
   expect(presented(value, 0)).toBe(true);
   expect(presented(value, 1)).toBe(false);
   frame(value, 1, 2);
-  expect(presented(value, 0)).toBe(false);
+  expect(first.isConnected).toBe(false);
   expect(presented(value, 1)).toBe(true);
   expect(sceneSeam.preview).toHaveBeenCalledTimes(2);
+});
+
+it('discards stale camera callbacks after a same-tick seek and after target reactivation', async () => {
+  const value = planned();
+  const view = renderInteractive(tree(value, 3));
+  await screen.findByTestId(key(value, 0));
+  const original = sceneSeam.slots.get(key(value, 0))!.onFramePresented!;
+  view.rerender(tree(value, 3, [], 1));
+  act(() => original(3));
+  expect(presented(value, 0)).toBe(false);
+
+  const abandoned = sceneSeam.slots.get(key(value, 0))!.onFramePresented!;
+  view.rerender(tree(value, 7, [], 1));
+  expect(screen.queryByTestId(key(value, 0))).toBeNull();
+  await screen.findByTestId(key(value, 1));
+  view.rerender(tree(value, 3, [], 1));
+  await screen.findByTestId(key(value, 0));
+  act(() => abandoned(3));
+  expect(presented(value, 0)).toBe(false);
+  frame(value, 0, 3);
+  expect(presented(value, 0)).toBe(true);
 });
 
 it('retains the old Head frame while the new Head is loading and rejects its late readiness', async () => {
@@ -235,12 +259,13 @@ it('bounds the scene pool to the active neighbors and the last presented clip', 
   value.document.duration_seconds = 36;
   const view = renderInteractive(tree(value, 1));
   const first = await screen.findByTestId(key(value, 0));
-  const second = await screen.findByTestId(key(value, 1));
+  expect(screen.queryByTestId(key(value, 1))).toBeNull();
+  expect(document.querySelectorAll('[data-camera-pool-key]')).toHaveLength(2);
   frame(value, 0, 1);
   view.rerender(tree(value, 19));
   await screen.findByTestId(key(value, 3));
   expect(first.isConnected).toBe(true);
-  expect(second.isConnected).toBe(false);
+  expect(screen.queryByTestId(key(value, 1))).toBeNull();
   expect(document.querySelectorAll('[data-camera-pool-key]')).toHaveLength(4);
   frame(value, 3, 1);
   expect(first.isConnected).toBe(false);

@@ -351,6 +351,8 @@ pub(super) struct SurfaceMaps {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) anisotropic_gloss: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) spherical_anisotropy: Option<[f32; 4]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) skin_scattering: Option<SkinScattering>,
 }
 
@@ -364,6 +366,7 @@ impl Default for SurfaceMaps {
             metalness_range: [0.0; 2],
             metalness_transition_bias: 2.0,
             anisotropic_gloss: None,
+            spherical_anisotropy: None,
             skin_scattering: None,
         }
     }
@@ -377,6 +380,16 @@ pub(super) struct Material {
     pub(super) surface: SurfaceMaps,
     /// Linear, `[1, 1, 1]` when the material does not tint.
     pub(super) tint: [f32; 3],
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) sheen: Option<[f32; 4]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) eyes: Option<Eyes>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) distance_contrast: Option<DistanceContrast>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) opacity: Option<Opacity>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(super) unlit: bool,
     pub(super) alpha: Alpha,
     /// What `test` compares alpha with; one half for the other modes.
     pub(super) alpha_cutoff: f32,
@@ -385,6 +398,35 @@ pub(super) struct Material {
     pub(super) two_sided: bool,
     pub(super) metal: Metal,
     pub(super) label: Option<Label>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "mode", rename_all = "camelCase")]
+pub(super) enum Opacity {
+    Constant { value: f32 },
+    IronsightPower { exponent: f32 },
+    IronsightScale { scale: f32 },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct Eyes {
+    pub(super) albedo: usize,
+    pub(super) mask: usize,
+    pub(super) radius: f32,
+    pub(super) iris_size: f32,
+    pub(super) pupil_size: f32,
+    pub(super) hue_shift: f32,
+    pub(super) saturation: f32,
+    pub(super) walleye: [f32; 2],
+    pub(super) point_at_target: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct DistanceContrast {
+    pub(super) exposure: f32,
+    pub(super) average_albedo: [f32; 3],
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -823,6 +865,12 @@ pub(super) fn parse_model(bytes: &[u8], weapon: bool) -> Result<(SkinnedModel, &
         {
             return Err(invalid("skin scattering parameters"));
         }
+        if let Some(pole) = material.surface.spherical_anisotropy
+            && (material.surface.anisotropic_gloss.is_none()
+                || pole.iter().any(|value| !value.is_finite()))
+        {
+            return Err(invalid("spherical anisotropy"));
+        }
         if !material
             .surface
             .metalness_range
@@ -867,6 +915,51 @@ pub(super) fn parse_model(bytes: &[u8], weapon: bool) -> Result<(SkinnedModel, &
             || (material.additive && material.alpha != Alpha::Blend)
         {
             return Err(invalid("material"));
+        }
+        if material
+            .sheen
+            .is_some_and(|sheen| sheen.iter().any(|value| !value.is_finite() || *value < 0.0))
+        {
+            return Err(invalid("sheen"));
+        }
+        if let Some(opacity) = material.opacity {
+            let value = match opacity {
+                Opacity::Constant { value } => value,
+                Opacity::IronsightPower { exponent } => exponent,
+                Opacity::IronsightScale { scale } => scale,
+            };
+            if material.alpha != Alpha::Blend || !value.is_finite() || value < 0.0 {
+                return Err(invalid("opacity"));
+            }
+        }
+        if let Some(eyes) = material.eyes
+            && (model
+                .textures
+                .get(eyes.albedo)
+                .is_none_or(|t| !t.encoding.is_colour())
+                || model
+                    .textures
+                    .get(eyes.mask)
+                    .is_none_or(|t| t.encoding == Encoding::R8)
+                || [
+                    eyes.radius,
+                    eyes.iris_size,
+                    eyes.pupil_size,
+                    eyes.saturation,
+                ]
+                .iter()
+                .any(|value| !value.is_finite() || *value < 0.0)
+                || !eyes.hue_shift.is_finite()
+                || eyes.walleye.iter().any(|value| !value.is_finite()))
+        {
+            return Err(invalid("eye material"));
+        }
+        if let Some(contrast) = material.distance_contrast
+            && std::iter::once(contrast.exposure)
+                .chain(contrast.average_albedo)
+                .any(|value| !value.is_finite() || value < 0.0)
+        {
+            return Err(invalid("distance contrast"));
         }
     }
     for draw in &model.draws {

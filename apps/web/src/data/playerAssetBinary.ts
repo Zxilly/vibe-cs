@@ -153,6 +153,11 @@ export interface NativePlayerKit extends PlayerKit {
 
 export type ModelLabel = 'statTrak' | 'statTrakKnife' | 'nameTag';
 
+export type PlayerMaterialOpacity =
+  | { readonly mode: 'constant'; readonly value: number }
+  | { readonly mode: 'ironsightPower'; readonly exponent: number }
+  | { readonly mode: 'ironsightScale'; readonly scale: number };
+
 export interface SkinnedMaterial {
   /** sRGB colour; null is white. */
   readonly texture: number | null;
@@ -169,6 +174,7 @@ export interface SkinnedMaterial {
   /** Linear RGB coverage for holo, glitter and foil or gold. */
   readonly stickerFinishMaskIndex?: number;
   readonly anisotropicGloss?: number;
+  readonly sphericalAnisotropy?: readonly [number, number, number, number];
   readonly skinScattering?: {
     readonly mask: number;
     readonly diffuseFalloff: number;
@@ -177,6 +183,22 @@ export interface SkinnedMaterial {
   };
   /** Linear multiplier of the colour. */
   readonly tint: Triple;
+  /** Linear RGB sheen tint and its authored intensity. */
+  readonly sheen?: readonly [number, number, number, number];
+  readonly distanceContrast?: { readonly exposure: number; readonly averageAlbedo: Triple };
+  readonly eyes?: {
+    readonly albedo: number;
+    readonly mask: number;
+    readonly radius: number;
+    readonly irisSize: number;
+    readonly pupilSize: number;
+    readonly hueShift: number;
+    readonly saturation: number;
+    readonly walleye: readonly [number, number];
+    readonly pointAtTarget: boolean;
+  };
+  readonly opacity?: PlayerMaterialOpacity;
+  readonly unlit?: boolean;
   /** `test` draws where alpha reaches `alphaCutoff`. */
   readonly alpha: 'opaque' | 'test' | 'blend';
   readonly alphaCutoff: number;
@@ -555,12 +577,48 @@ function decodeModel(buffer: ArrayBuffer, kind: 'agent' | 'weapon', expectedRole
     const occlusionChannel = occlusion !== null && occlusion === roughnessMetalness ? 'b' : 'r';
     check(occlusionChannel === 'r' || textures[occlusion!]!.encoding === 'rgba8');
     const alpha = member(['opaque', 'test', 'blend'] as const, source['alpha']);
+    const sheen = optional(source['sheen'] ?? null, (value) => {
+      const channels = numbers(value, 4) as [number, number, number, number];
+      check(channels.every((channel) => channel >= 0));
+      return channels;
+    });
+    const distanceContrast = optional(source['distanceContrast'] ?? null, (value) => {
+      const contrast = object(value);
+      const averageAlbedo = numbers(contrast['averageAlbedo'], 3) as unknown as Triple;
+      check(averageAlbedo.every((channel) => channel >= 0));
+      return { exposure: nonNegative(contrast['exposure']), averageAlbedo };
+    });
+    const opacity = optional(source['opacity'] ?? null, (value): PlayerMaterialOpacity => {
+      check(alpha === 'blend');
+      const expression = object(value);
+      const mode = member(['constant', 'ironsightPower', 'ironsightScale'] as const, expression['mode']);
+      switch (mode) {
+        case 'constant': return { mode, value: nonNegative(expression['value']) };
+        case 'ironsightPower': return { mode, exponent: nonNegative(expression['exponent']) };
+        case 'ironsightScale': return { mode, scale: nonNegative(expression['scale']) };
+      }
+    });
+    const eyes = optional(source['eyes'] ?? null, (value) => {
+      const eye = object(value);
+      return {
+        albedo: textureIndex(eye['albedo'], 3), mask: textureIndex(eye['mask'], 2),
+        radius: nonNegative(eye['radius']), irisSize: nonNegative(eye['irisSize']),
+        pupilSize: nonNegative(eye['pupilSize']), hueShift: finite(eye['hueShift']),
+        saturation: nonNegative(eye['saturation']), walleye: numbers(eye['walleye'], 2) as [number, number],
+        pointAtTarget: flag(eye['pointAtTarget']),
+      };
+    });
+    const unlit = source['unlit'] === undefined ? false : flag(source['unlit']);
     const additive = flag(source['additive']);
     const metal = member(['none', 'alpha'] as const, source['metal']);
     const label = optional(source['label'], (label) => member(['statTrak', 'statTrakKnife', 'nameTag'] as const, label));
     const stickerFinishMaskIndex = finishMasks.get(index);
     check(stickerFinishMaskIndex === undefined || (alpha === 'opaque' && label === null && !normalRoughnessInBlue));
     const anisotropicGloss = optional(source['anisotropicGloss'] ?? null, (index) => textureIndex(index, 2));
+    const sphericalAnisotropy = optional(source['sphericalAnisotropy'] ?? null, (value) => {
+      check(anisotropicGloss !== null);
+      return numbers(value, 4) as [number, number, number, number];
+    });
     const skinScattering = optional(source['skinScattering'] ?? null, (value) => {
       const skin = object(value);
       const mask = textureIndex(skin['mask'], 3);
@@ -580,8 +638,14 @@ function decodeModel(buffer: ArrayBuffer, kind: 'agent' | 'weapon', expectedRole
     return { texture, normal, normalRoughnessInBlue, roughnessMetalness, metalnessRange, metalnessTransitionBias,
       occlusion, occlusionChannel, tint, alpha, alphaCutoff, additive,
       twoSided: flag(source['twoSided']), metal, label,
+      ...(sheen === null ? {} : { sheen }),
+      ...(distanceContrast === null ? {} : { distanceContrast }),
+      ...(opacity === null ? {} : { opacity }),
+      ...(eyes === null ? {} : { eyes }),
+      ...(unlit ? { unlit } : {}),
       ...(stickerFinishMaskIndex === undefined ? {} : { stickerFinishMaskIndex }),
       ...(anisotropicGloss === null ? {} : { anisotropicGloss }),
+      ...(sphericalAnisotropy === null ? {} : { sphericalAnisotropy }),
       ...(skinScattering === null ? {} : { skinScattering }),
     };
   });

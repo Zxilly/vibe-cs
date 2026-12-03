@@ -18,6 +18,7 @@ import {
 import { verticalFov } from './sceneMath';
 import { skinBounds, type SkinBounds } from './skinBounds';
 import { updateWeaponDisplay } from './weaponDisplay';
+import { povIronsight, povIronsightOpacity } from './povOptics';
 
 const SHADOW_EDGE = 512;
 const RADIANS = Math.PI / 180;
@@ -399,6 +400,13 @@ export class FirstPersonViewmodelRenderer {
         this.charm.update(frame.cameraToWorld, this.inertialAcceleration);
       }
       updateWeaponDisplay(weapon.display, activeInventoryItem(player));
+      const materials = weapon.mesh.material as MeshBasicMaterial[];
+      const ironsight = povIronsight(this.frames, player, tick, this.tickRate);
+      for (const [index, source] of weapon.model.materials.entries()) {
+        if (source.opacity !== undefined && source.opacity.mode !== 'constant') {
+          materials[index]!.opacity = povIronsightOpacity(source.opacity, ironsight);
+        }
+      }
     }
     this.visible = true;
     return true;

@@ -176,6 +176,23 @@ describe('a skinned model', () => {
     expect(() => readSkinnedModel(invalid, 'agent')).toThrow();
   });
 
+  it('decodes authored eye, cloth, distance and scope responses in a VSKM v5 draw', () => {
+    const eyes = { albedo: 0, mask: 1, radius: 0.6, irisSize: 1.026, pupilSize: 0.156,
+      hueShift: 3.141, saturation: 1, walleye: [4.578, -5], pointAtTarget: true };
+    const sheen = [1, 0.75, 0.5, 0.667];
+    const distanceContrast = { exposure: 0.79, averageAlbedo: [0.17, 0.11, 0.07] };
+    const opacity = { mode: 'ironsightPower', exponent: 0.5 };
+    const appearance = edited(agentBytes(), (model) => {
+      Object.assign(model.materials[0], { eyes, sheen, distanceContrast });
+      Object.assign(model.materials[1], { alpha: 'blend', opacity, unlit: true });
+    });
+    const decoded = readSkinnedModel(appearance, 'agent');
+    expect(decoded.materials[0]).toMatchObject({ eyes, sheen, distanceContrast });
+    expect(decoded.materials[1]).toMatchObject({ alpha: 'blend', opacity, unlit: true });
+    expect(() => readSkinnedModel(edited(appearance, (model) => { model.materials[0].eyes.mask = 99; }), 'agent')).toThrow();
+    expect(() => readSkinnedModel(edited(appearance, (model) => { model.materials[1].alpha = 'opaque'; }), 'agent')).toThrow();
+  });
+
   it('reads the weapon with its attachment, and tells the two kinds apart', () => {
     const weapon = readSkinnedModel(weaponBytes(), 'weapon');
     expect(weapon.role).toBe('thirdperson');

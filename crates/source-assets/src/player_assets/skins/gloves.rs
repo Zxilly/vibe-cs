@@ -13,7 +13,10 @@ use super::{
     required,
     texture::Image,
 };
-use crate::{Result, SourceAssetError, VpkArchive};
+use crate::{
+    Result, SourceAssetError, VpkArchive,
+    player_assets::stickers::{decode_normal, encode_normal, normalize},
+};
 
 pub(in crate::player_assets) fn bake_glove_paint(
     package: &VpkArchive,
@@ -55,25 +58,47 @@ pub(in crate::player_assets) fn bake_glove_paint(
         return Ok(None);
     };
     let bake = Glove::read(&source, &params, wear.clamp(0.0, 1.0), edge)?;
-    let (colour, surface) = bake.render(edge);
+    let (colour, surface, normal) = bake.render(edge);
     let mut bake = PaintBake::with_mips(edge, colour);
     bake.surface = Some(surface);
+    bake.normal = Some(normal);
     Ok(Some(bake))
 }
 
 struct Glove {
     masks: Image,
     surface: Option<Image>,
+    base_normal: Option<Image>,
     pattern: Option<Image>,
     palette: [[f32; 3]; 8],
     metal: [f32; 4],
     damage: [f32; 4],
     detail: [Option<Image>; 4],
+    detail_normal: [Option<Image>; 4],
+    damage_normal: [Option<Image>; 4],
+    grunge: [Option<Image>; 4],
     detail_scale: [f32; 4],
+    detail_normal_contrast: [f32; 4],
     roughness_contrast: [f32; 4],
     roughness_brightness: [f32; 4],
     detail_cloth: [f32; 4],
     damage_cloth: [f32; 4],
+    damage_level_min: [f32; 4],
+    damage_level_max: [f32; 4],
+    damage_roughness_contrast: [f32; 4],
+    damage_roughness_brightness: [f32; 4],
+    damage_edge_roughness: [f32; 4],
+    damage_metalness: [f32; 4],
+    damage_edge_metalness: [f32; 4],
+    damage_edge_width: [f32; 4],
+    damage_bleaching: [f32; 4],
+    wear_bleaching: [f32; 4],
+    curvature_power: [f32; 4],
+    curvature_boost: [f32; 4],
+    grunge_scale: f32,
+    grunge_offset: [f32; 2],
+    grunge_roughness_brightness: [f32; 4],
+    colour_mask_blur: f32,
     pattern_palette: [usize; 4],
     pattern_mode: usize,
     pattern_region: usize,
@@ -119,28 +144,54 @@ impl Glove {
         let layer_values = |name: &str, default| {
             std::array::from_fn(|layer| scalar(&format!("{name}{}", layer + 1), default))
         };
+        let layer_textures = |name: &str| -> Result<[Option<Image>; 4]> {
+            let mut textures = [None, None, None, None];
+            for (layer, slot) in textures.iter_mut().enumerate() {
+                *slot = texture(&format!("{name}{}", layer + 1))?;
+            }
+            Ok(textures)
+        };
+        let levels: [[f32; 2]; 4] = std::array::from_fn(|layer| {
+            vector(params, &format!("g_vDamageLevels{}", layer + 1), [0.0, 1.0])
+        });
         let pattern_palette = vector(params, "g_vPatternPaletteIndices", [1.0, 2.0, 3.0, 4.0])
             .map(|value| integer(value).clamp(1, 8) - 1);
         Ok(Self {
             masks,
             surface,
+            base_normal: texture("g_tNormal")?,
             pattern,
             palette,
             metal: layer_values("g_fDetailMetalness", 0.0),
             damage: layer_values("g_fDamageBrightness", -0.3),
-            detail: [
-                texture("g_tDetail1")?,
-                texture("g_tDetail2")?,
-                texture("g_tDetail3")?,
-                texture("g_tDetail4")?,
-            ],
+            detail: layer_textures("g_tDetail")?,
+            detail_normal: layer_textures("g_tDetailNormal")?,
+            damage_normal: layer_textures("g_tDamageNormal")?,
+            grunge: layer_textures("g_tGrunge")?,
             detail_scale: layer_values("g_fDetailScale", 1.0),
+            detail_normal_contrast: layer_values("g_fDetailNormalContrast", 1.0),
             roughness_contrast: layer_values("g_fDetailRoughnessContrast", 1.0),
             roughness_brightness: layer_values("g_fDetailRoughnessBrightness", 1.0),
             detail_cloth: layer_values("g_fDetailCloth", 0.0),
             damage_cloth: layer_values("g_fDamageCloth", 0.0),
+            damage_level_min: levels.map(|[min, _]| min),
+            damage_level_max: levels.map(|[_, max]| max),
+            damage_roughness_contrast: layer_values("g_fDamageRoughnessContrast", 0.0),
+            damage_roughness_brightness: layer_values("g_fDamageRoughnessBrightness", 1.0),
+            damage_edge_roughness: layer_values("g_fDamageEdgeRoughness", 0.8),
+            damage_metalness: layer_values("g_fDamageMetalness", 0.0),
+            damage_edge_metalness: layer_values("g_fDamageEdgeMetalness", 0.0),
+            damage_edge_width: layer_values("g_fDamageNormalEdgeWidth", 1.0),
+            damage_bleaching: layer_values("g_fDamageBleaching", 0.0),
+            wear_bleaching: layer_values("g_fWearBleaching", 0.25),
+            curvature_power: layer_values("g_fCurvaturePower", 1.0),
+            curvature_boost: layer_values("g_fCurvatureWearBoost", 0.0),
+            grunge_scale: scalar("g_fGrungeTexCoordScale", 2.5),
+            grunge_offset: vector(params, "g_fGrungeTexCoordOffset", [0.0; 2]),
+            grunge_roughness_brightness: layer_values("g_fGrungeRoughnessBrightness", 0.0),
+            colour_mask_blur: scalar("g_fColorMaskBlur", 2.0),
             pattern_palette,
-            wear,
+            wear: wear.powf(scalar("g_fWearExponent", 1.0)),
             pattern_mode: integer(scalar("g_nPatternMode", 0.0)),
             pattern_region: integer(scalar("g_nPatternReplaceIndex", 8.0)).saturating_sub(1),
             pattern_metal: scalar("g_fPatternMetalness", 0.0),
@@ -153,11 +204,23 @@ impl Glove {
         })
     }
 
-    fn sample(&self, u: f32, v: f32) -> ([u8; 4], [u8; 4]) {
+    fn sample(&self, u: f32, v: f32) -> ([u8; 4], [u8; 4], [u8; 4]) {
         let mask = self.masks.sample(u, v);
         let layer = |values: [f32; 4]| pick(values.map(|value| [value]), mask)[0];
-        let region = integer(self.masks.nearest(u, v)[3] * 8.0).min(7);
-        let mut colour = self.palette[region];
+        let region_at = |u, v| integer(self.masks.nearest(u, v)[3] * 8.0).min(7);
+        let region = region_at(u, v);
+        let blur = self.colour_mask_blur / 1024.0;
+        let kernel = [0.319_728, 0.119_048, 0.051_02];
+        let mut colour = [0.0; 3];
+        for y in -1_i16..=1 {
+            for x in -1_i16..=1 {
+                let region = region_at(u + f32::from(x) * blur, v + f32::from(y) * blur);
+                let weight = kernel[(x.abs() + y.abs()) as usize];
+                for (out, tint) in colour.iter_mut().zip(self.palette[region]) {
+                    *out += weight * tint;
+                }
+            }
+        }
         let mut metal = layer(self.metal);
         if let Some(pattern) = &self.pattern
             && (self.pattern_mode % 2 == 1 || region == self.pattern_region)
@@ -179,9 +242,42 @@ impl Glove {
             .surface
             .as_ref()
             .map_or([0.75, 1.0, 0.0, 0.0], |image| image.sample(u, v));
-        let wear = (self.wear * (damage + 1.0 - curvature) * cavity).clamp(0.0, 1.0);
-        let brightness = lerp(1.0, 1.0 + layer(self.damage), wear);
-        let colour = colour.map(|channel| channel * brightness);
+        let curvature = curvature.powf(layer(self.curvature_power));
+        let grunge_u = u * self.grunge_scale + self.grunge_offset[0];
+        let grunge_v = v * self.grunge_scale + self.grunge_offset[1];
+        let grunge_at = |u, v| {
+            pick(
+                self.grunge
+                    .each_ref()
+                    .map(|image| image.as_ref().map_or([1.0; 4], |image| image.sample(u, v))),
+                mask,
+            )
+        };
+        let grunge = grunge_at(grunge_u, grunge_v);
+        let lo = layer(self.damage_level_min);
+        let hi = layer(self.damage_level_max);
+        let region_damage = |alpha: f32| {
+            let amount = curvature * (damage * alpha + layer(self.curvature_boost));
+            self.wear * amount.clamp(0.0, 1.0)
+        };
+        let damage_at = |alpha| smoothstep(lo, hi, region_damage(alpha));
+        let worn = damage_at(grunge[3]);
+        let width = layer(self.damage_edge_width) / 1024.0;
+        let edge_delta = |x, y| worn - damage_at(grunge_at(grunge_u + x, grunge_v + y)[3]);
+        let edge_a = edge_delta(0.0, -width);
+        let edge_b = edge_delta(-width, width);
+        let edge_c = edge_delta(width, width);
+        let edge_d = edge_delta(width, -width);
+        let damage_edge = 0.25 * (edge_a.abs() + edge_b.abs() + edge_c.abs() + edge_d.abs());
+        let bleach = lerp(
+            curvature * self.wear * layer(self.wear_bleaching),
+            layer(self.damage_bleaching),
+            worn,
+        )
+        .clamp(0.0, 1.0);
+        let luminance = luma(colour);
+        let brightness = lerp(1.0, 1.0 + layer(self.damage), worn);
+        let colour = colour.map(|channel| lerp(channel, luminance, bleach) * brightness);
         let scale = layer(self.detail_scale);
         let gloss = layer(self.detail.each_ref().map(|image| {
             image
@@ -189,13 +285,67 @@ impl Glove {
                 .map_or(0.5, |image| image.sample(u * scale, v * scale)[3])
         }));
         // The installed compositor blends alpha as gloss, then shapes perceptual roughness.
-        let roughness = (0.5
-            + layer(self.roughness_contrast) * (0.85 * (1.0 - gloss).powi(2) - 0.35))
-            * layer(self.roughness_brightness);
-        let cloth = lerp(layer(self.detail_cloth), layer(self.damage_cloth), wear) * (1.0 - metal);
+        let detail_roughness = roughness(
+            gloss,
+            layer(self.roughness_contrast),
+            layer(self.roughness_brightness),
+        );
+        let damage_roughness = roughness(
+            gloss,
+            layer(self.damage_roughness_contrast),
+            layer(self.damage_roughness_brightness),
+        );
+        let grunge_roughness =
+            1.0 - luma([grunge[0], grunge[1], grunge[2]]) + layer(self.grunge_roughness_brightness);
+        let roughness = lerp(
+            lerp(
+                lerp(detail_roughness, grunge_roughness, bleach),
+                damage_roughness,
+                worn,
+            ),
+            layer(self.damage_edge_roughness),
+            damage_edge,
+        );
+        let metal = lerp(
+            lerp(metal, layer(self.damage_metalness), worn),
+            layer(self.damage_edge_metalness),
+            damage_edge,
+        );
+        let cloth = lerp(
+            layer(self.detail_cloth),
+            layer(self.damage_cloth),
+            worn.max(damage_edge),
+        ) * (1.0 - metal);
+        let sample_normal = |image: &Option<Image>, u, v| {
+            image.as_ref().map_or([128.0 / 255.0; 2], |image| {
+                let [r, g, ..] = image.sample(u, v);
+                [r, g]
+            })
+        };
+        let textile_normal = |images: &[Option<Image>; 4]| {
+            decode_normal(pick(
+                images
+                    .each_ref()
+                    .map(|image| sample_normal(image, u * scale, v * scale)),
+                mask,
+            ))
+        };
+        let detail_normal = textile_normal(&self.detail_normal);
+        let damage_normal = textile_normal(&self.damage_normal);
+        let detail_strength = layer(self.detail_normal_contrast);
+        let base = decode_normal(sample_normal(&self.base_normal, u, v));
+        let normal = encode_normal(normalize([
+            base[0] + lerp(detail_normal[0], damage_normal[0], worn) * detail_strength
+                - 0.25 * width * 1024.0 * (edge_b - edge_d),
+            base[1]
+                + lerp(detail_normal[1], damage_normal[1], worn) * detail_strength
+                + 0.25 * width * 1024.0 * (edge_b + edge_c - edge_a - edge_d),
+            base[2],
+        ]));
         (
             [colour[0], colour[1], colour[2], metal].map(byte),
             [roughness, metal, cavity, cloth].map(byte),
+            normal,
         )
     }
 
@@ -203,27 +353,43 @@ impl Glove {
         clippy::cast_precision_loss,
         reason = "small bounded image coordinates"
     )]
-    fn render(&self, edge: u32) -> (Vec<u8>, Vec<u8>) {
+    fn render(&self, edge: u32) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
         let stride = edge as usize * 4;
         let mut colour = vec![0; edge as usize * stride];
         let mut surface = vec![0; colour.len()];
+        let mut normal = vec![0; colour.len()];
         colour
             .par_chunks_mut(stride)
             .zip(surface.par_chunks_mut(stride))
+            .zip(normal.par_chunks_mut(stride))
             .enumerate()
-            .for_each(|(y, (colours, surfaces))| {
+            .for_each(|(y, ((colours, surfaces), normals))| {
                 let v = (y as f32 + 0.5) / edge as f32;
                 let pixels = colours
                     .as_chunks_mut::<4>()
                     .0
                     .iter_mut()
-                    .zip(surfaces.as_chunks_mut::<4>().0);
-                for (x, (colour, surface)) in pixels.enumerate() {
-                    (*colour, *surface) = self.sample((x as f32 + 0.5) / edge as f32, v);
+                    .zip(surfaces.as_chunks_mut::<4>().0)
+                    .zip(normals.as_chunks_mut::<4>().0);
+                for (x, ((colour, surface), normal)) in pixels.enumerate() {
+                    (*colour, *surface, *normal) = self.sample((x as f32 + 0.5) / edge as f32, v);
                 }
             });
-        (colour, surface)
+        (colour, surface, normal)
     }
+}
+
+fn roughness(gloss: f32, contrast: f32, brightness: f32) -> f32 {
+    ((0.5 + contrast * (0.85 * (1.0 - gloss).powi(2) - 0.35)) * brightness).clamp(0.0, 1.0)
+}
+
+fn luma([r, g, b]: [f32; 3]) -> f32 {
+    0.2125 * r + 0.7154 * g + 0.0721 * b
+}
+
+fn smoothstep(lo: f32, hi: f32, value: f32) -> f32 {
+    let t = ((value - lo) / (hi - lo).max(f32::EPSILON)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
 }
 
 #[allow(

@@ -328,6 +328,16 @@ fn append_accessory(
     target
         .positions
         .extend(part.positions.into_iter().map(|point| placed.apply(point)));
+    let orientation = Motion {
+        translation: [0.0; 3],
+        scale: placed.scale.signum(),
+        ..placed
+    };
+    target.normals.extend(
+        part.normals
+            .into_iter()
+            .map(|normal| normal.map(|n| orientation.apply(n))),
+    );
     target.uvs.append(&mut part.uvs);
     target
         .joints
@@ -361,6 +371,10 @@ fn append_accessory(
             if let Some(skin) = &mut material.surface.skin_scattering {
                 skin.mask += tex_base;
                 skin.diffuse_falloff += tex_base;
+            }
+            if let Some(eyes) = &mut material.eyes {
+                eyes.albedo += tex_base;
+                eyes.mask += tex_base;
             }
             material
         }));
@@ -452,7 +466,7 @@ mod tests {
             let path = "weapons/models/ak47/weapon_rif_ak47.vmdl";
             let model = read_model(source, path)?;
             let bytes = source.read(path)?;
-            let meshes = player_assets::weapon_body(&model, true);
+            let meshes = player_assets::weapon_body(&model, Some(true));
             let mut weapon = assemble(source, &model, &meshes, false, 128, &Unpainted)?;
             weapon.attachments =
                 selected_attachments(&Resource::parse(&bytes)?, &meshes, &weapon.bones)?;
@@ -509,8 +523,8 @@ mod tests {
                 .collect::<Vec<_>>();
             let transforms = world(model.skeleton.iter().map(|bone| bone.parent), &binds);
             let resource = Resource::parse(&bytes)?;
-            let legacy = player_assets::weapon_body(&model, true);
-            let modern = player_assets::weapon_body(&model, false);
+            let legacy = player_assets::weapon_body(&model, Some(true));
+            let modern = player_assets::weapon_body(&model, Some(false));
             let legacy_mounts = selected_attachments(&resource, &legacy, &model.skeleton)?;
             let modern_mounts = selected_attachments(&resource, &modern, &model.skeleton)?;
             assert_ne!(

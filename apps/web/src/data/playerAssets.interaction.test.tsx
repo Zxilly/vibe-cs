@@ -16,7 +16,7 @@ import { renderDataHook } from './test/renderDataHook';
 
 /* jsdom's `import.meta.url` is no file URL: the fixtures are found from the web app, where vitest runs. */
 const fixture = (name: string) =>
-  Uint8Array.from(readFileSync(resolve(process.cwd(), '../../crates/source-assets/tests/fixtures', name))).buffer;
+  Uint8Array.from(readFileSync(resolve(process.cwd(), '../../crates/source-assets/src/player_assets/fixtures', name))).buffer;
 
 const NEEDS: PlayerAssetNeeds = {
   characters: [5037, 5036, 5037],
@@ -88,6 +88,24 @@ describe('usePlayerAssets', () => {
     expect(stubs.getWeaponModelBinary).toHaveBeenCalledExactlyOnceWith(
       7, { kit: 44, seed: 661, wear: 0.15 }, expect.any(AbortSignal), JSON.stringify(decorations),
     );
+  });
+
+  it('requests POV assets under distinct keys and checks the returned role', async () => {
+    const stubs = client();
+    const appearance = { character: 5037, meshGroupMask: '9', glove: null, role: 'firstperson' } as const;
+    const key = weaponAssetKey(7, null, undefined, 'firstperson');
+    const { result } = renderDataHook(() => usePlayerAssets({
+      characters: [5037], appearances: [appearance], weapons: [
+        { item: 7, paint: null }, { item: 7, paint: null, role: 'firstperson' },
+      ],
+    }), { client: stubs });
+
+    await waitFor(() => expect(result.current.weapons.get(key)).toBeNull());
+    expect(result.current.agents.get(5037)).toBeTruthy();
+    expect(result.current.agents.get(agentAssetKey(appearance))).toBeNull();
+    expect(result.current.weapons.get(weaponAssetKey(7, null))).toBeTruthy();
+    expect(stubs.getAgentModelBinary).toHaveBeenCalledWith(5037, expect.any(AbortSignal), { role: 'firstperson' });
+    expect(stubs.getWeaponModelBinary).toHaveBeenCalledWith(7, { kit: 0, seed: 0, wear: 0, role: 'firstperson' }, expect.any(AbortSignal));
   });
 
   it('is unavailable without a kit, and asks for nothing without needs', async () => {

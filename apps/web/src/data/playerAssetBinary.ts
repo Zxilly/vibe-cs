@@ -6,8 +6,8 @@ import {
 } from './assetContainer';
 
 /*
- * The two player asset kinds of `crates/source-assets/src/player_assets/format.rs`: the kit (`VPKT` v2) and a skinned
- * model (`VSKM` v4), an agent or a weapon. Every array is a typed view straight on the received buffer.
+ * VPKT v3 animation kits and VSKM v5 skinned models, as described in
+ * crates/source-assets/src/player_assets/format.rs. Packed actions expand on first use.
  *
  * Positions are Source units with Z up; a model stands with its feet at the origin and faces +X. A quaternion is
  * `x, y, z, w`; a matrix is a column major 4x4.
@@ -24,6 +24,8 @@ export type PlayerDirection = 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w' | 'nw';
 export type PlayerTextureEncoding = 'bc1' | 'bc3' | 'bc5' | 'bc7' | 'rgba8' | 'r8';
 export type PlayerTexture = AssetTexture<PlayerTextureEncoding>;
 type Triple = readonly [number, number, number];
+type Quaternion = readonly [number, number, number, number];
+export type PlayerModelRole = 'firstperson' | 'thirdperson';
 
 /** `frames x bones` transforms relative to the parent bone, frame after frame. */
 export interface PlayerPose {
@@ -42,6 +44,28 @@ export interface PlayerSkeleton {
   readonly parents: readonly number[];
   /** One frame. */
   readonly bind: PlayerPose;
+}
+
+export interface PlayerKitSkeleton extends PlayerSkeleton {
+  readonly id: number;
+  readonly path: string;
+  /** Secondary rig ID to this rig's attachment bone index. */
+  readonly secondaryMounts: ReadonlyMap<number, number>;
+}
+
+export interface PlayerClipEvent {
+  readonly class: string;
+  readonly name: string;
+  /** Normalized clip phase. */
+  readonly start: number;
+  readonly duration: number;
+  /** Native string fields, including sound or particle configuration and ID payloads. */
+  readonly strings: Readonly<Record<string, string>>;
+}
+
+interface ClipMetadata {
+  readonly secondary: readonly PlayerPoseTrack[];
+  readonly events: readonly PlayerClipEvent[];
 }
 
 export interface PlayerClip {
@@ -82,6 +106,12 @@ export interface WeaponActionClip {
   readonly pose: PlayerPose;
 }
 
+export interface PlayerPoseTrack extends Omit<WeaponActionClip, 'name'>, ClipMetadata {
+  readonly skeletonId: number;
+}
+
+export interface NativeActionClip extends WeaponActionClip, PlayerPoseTrack {}
+
 export interface PlayerWeapon {
   readonly item: number;
   /** Such as `weapon_ak47`. */
@@ -95,7 +125,12 @@ export interface PlayerWeapon {
   readonly model: string;
 }
 
-/** The animation skeleton, its clips and the weapon table, one per installation. */
+export interface NativePlayerWeapon extends PlayerWeapon {
+  readonly worldActions: ReadonlyMap<string, string>;
+  readonly viewmodelActions: ReadonlyMap<string, string>;
+}
+
+/** World playback data required by the player pose evaluator. */
 export interface PlayerKit {
   readonly skeleton: PlayerSkeleton;
   /** Each class has at least `idle` and `idleCrouch`. */
@@ -104,6 +139,16 @@ export interface PlayerKit {
   readonly deltas: ReadonlyMap<string, PlayerDelta>;
   /** By item definition index. */
   readonly weapons: ReadonlyMap<number, PlayerWeapon>;
+}
+
+/** The installed kit, with clip tracks identified by entries in the rig table. */
+export interface NativePlayerKit extends PlayerKit {
+  readonly skeletons: readonly PlayerKitSkeleton[];
+  readonly skeleton: PlayerKitSkeleton;
+  readonly viewmodelSkeleton: PlayerKitSkeleton;
+  readonly clips: readonly (PlayerClip & ClipMetadata)[];
+  readonly actionClips: readonly NativeActionClip[];
+  readonly weapons: ReadonlyMap<number, NativePlayerWeapon>;
 }
 
 export type ModelLabel = 'statTrak' | 'statTrakKnife' | 'nameTag';
@@ -119,8 +164,8 @@ export interface SkinnedMaterial {
   readonly roughnessMetalness: number | null;
   readonly metalnessRange: readonly [number, number];
   readonly metalnessTransitionBias: number;
-  /** Red-channel ambient occlusion in linear space. */
   readonly occlusion: number | null;
+  readonly occlusionChannel: 'r' | 'b';
   /** Linear multiplier of the colour. */
   readonly tint: Triple;
   /** `test` draws where alpha reaches `alphaCutoff`. */
@@ -146,6 +191,10 @@ export interface SkinnedDraw {
  * `sum(weight * world(joint) * inverseBind(joint) * position)` over its four joints.
  */
 export interface SkinnedModel {
+  readonly role: PlayerModelRole;
+  readonly modelPath: string;
+  readonly rig: string | null;
+  readonly attachments: ReadonlyMap<string, ModelAttachment>;
   /** The model's own bones; the kit's clips pose those of the same name. */
   readonly skeleton: PlayerSkeleton;
   /** Sixteen per bone, column major: from model space at bind into the bone's space. */
@@ -173,8 +222,20 @@ export interface SkinnedModel {
   readonly attach: readonly number[] | null;
 }
 
-const KIT_VERSION = 2;
-const MODEL_VERSION = 4;
+export interface ModelAttachment {
+  readonly name: string;
+  readonly boneIndex: number;
+  readonly localPosition: Triple;
+  readonly localRotation: Quaternion;
+}
+
+const KIT_VERSION = 3;
+const MODEL_VERSION = 5;
+const MAX_ASSET_BYTES = 64 * 1024 * 1024;
+const MAX_FRAMES = 4096;
+const MAX_TRACK_SAMPLES = 8_000_000;
+const WORLD_RIG = 'animation/skeletons/characters/worldmodel.vnmskel';
+const VIEWMODEL_RIG = 'animation/skeletons/characters/viewmodel.vnmskel';
 /** Joints are bytes. */
 const MAX_BONES = 256;
 /** Index 65535 restarts a primitive in WebGL2. */
@@ -186,6 +247,7 @@ const MOTIONS: readonly PlayerMotion[] = [
   'plant', 'plantCrouch', 'defuse', 'defuseCrouch', 'flashed', 'flashedCrouch', 'death',
 ];
 const DIRECTIONS: readonly PlayerDirection[] = ['n', 'ne', 'e', 'se', 's', 'sw', 'w', 'nw'];
+const ROLES: readonly PlayerModelRole[] = ['firstperson', 'thirdperson'];
 
 function pose(container: AssetContainer, value: unknown, frames: number, bones: number): PlayerPose {
   const source = object(value);
@@ -205,7 +267,8 @@ function skeleton(container: AssetContainer, value: unknown): PlayerSkeleton {
     check(Number.isSafeInteger(parent) && (parent === -1 || (parent as number) >= 0 && (parent as number) < index));
     return parent as number;
   });
-  check(bones.length > 0 && bones.length <= MAX_BONES && parents.length === bones.length);
+  check(bones.length > 0 && bones.length <= MAX_BONES && parents.length === bones.length
+    && bones.every((name) => name.length > 0) && new Set(bones).size === bones.length);
   return { bones, parents, bind: pose(container, source['bind'], 1, bones.length) };
 }
 
@@ -215,23 +278,136 @@ function nonNegative(value: unknown): number {
   return number;
 }
 
-function decodeKit(buffer: ArrayBuffer): PlayerKit {
+function boundedText(value: unknown, max: number): string {
+  const string = text(value);
+  check(string.length > 0 && string.length <= max);
+  return string;
+}
+
+function clipEvent(value: unknown): PlayerClipEvent {
+  const source = object(value);
+  const start = nonNegative(source['start']);
+  const duration = nonNegative(source['duration']);
+  check(start <= 1 && duration <= 1 && start + duration <= 1.000_01);
+  const fields = Object.entries(object(source['strings']));
+  check(fields.length <= 64);
+  const strings: Record<string, string> = Object.create(null);
+  for (const [key, value] of fields) {
+    boundedText(key, 128);
+    const field = text(value);
+    check(field.length <= 1024);
+    strings[key] = field;
+  }
+  return { class: boundedText(source['class'], 128), name: boundedText(source['name'], 1024), start, duration, strings };
+}
+
+/** One flag byte per bone followed by constant f32s or a range and u16 samples. */
+function packedPose(container: AssetContainer, value: unknown, frames: number, bones: number): () => PlayerPose {
+  const source = object(value);
+  const length = within(source['length'], bones * 33, bones * (65 + frames * 16));
+  const bytes = container.bytes(source['offset'], length);
+  const data = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const visit = (write?: (bone: number, channel: number, frame: number, value: number) => void) => {
+    let offset = 0;
+    for (let bone = 0; bone < bones; bone += 1) {
+      const flags = data.getUint8(offset++);
+      for (let channel = 0; channel < 8; channel += 1) {
+        const min = finite(data.getFloat32(offset, true));
+        offset += 4;
+        if ((flags & (1 << channel)) === 0) {
+          if (write !== undefined) for (let frame = 0; frame < frames; frame += 1) write(bone, channel, frame, min);
+          continue;
+        }
+        const range = data.getFloat32(offset, true);
+        offset += 4;
+        check(frames > 1 && range > 0 && Number.isFinite(Math.fround(min + range)) && offset + frames * 2 <= length);
+        if (write !== undefined) {
+          for (let frame = 0; frame < frames; frame += 1) {
+            write(bone, channel, frame, min + range * (data.getUint16(offset + frame * 2, true) / 65_535));
+          }
+        }
+        offset += frames * 2;
+      }
+    }
+    check(offset === length);
+  };
+  visit();
+  let cached: PlayerPose | undefined;
+  return () => {
+    if (cached !== undefined) return cached;
+    const transforms = frames * bones;
+    const translations = new Float32Array(transforms * 3);
+    const rotations = new Float32Array(transforms * 4);
+    const scales = new Float32Array(transforms);
+    visit((bone, channel, frame, value) => {
+      const index = frame * bones + bone;
+      if (channel < 3) translations[index * 3 + channel] = value;
+      else if (channel < 7) rotations[index * 4 + channel - 3] = value;
+      else scales[index] = value;
+    });
+    cached = { frames, translations, rotations, scales };
+    return cached;
+  };
+}
+
+function decodeKit(buffer: ArrayBuffer): NativePlayerKit {
+  check(buffer.byteLength <= MAX_ASSET_BYTES);
   const container = openAssetContainer(buffer, 'VPKT', KIT_VERSION);
   const { manifest } = container;
-  const kitSkeleton = skeleton(container, manifest['skeleton']);
+  const rigs = list(manifest['skeletons']);
+  check(rigs.length >= 2 && rigs.length <= 256);
+  const paths = new Set<string>();
+  const skeletons = rigs.map((value, id): PlayerKitSkeleton => {
+    const source = object(value);
+    const path = text(source['path']);
+    check(path.endsWith('.vnmskel') && !paths.has(path));
+    paths.add(path);
+    const rig = skeleton(container, value);
+    const secondaryMounts = new Map<number, number>();
+    for (const [key, value] of Object.entries(object(source['secondaryMounts']))) {
+      const child = within(Number(key), 2, rigs.length - 1);
+      check(key === String(child) && child !== id);
+      secondaryMounts.set(child, within(value, 0, rig.bones.length - 1));
+    }
+    return { ...rig, id, path, secondaryMounts };
+  });
+  const kitSkeleton = skeletons[0]!;
+  const viewmodelSkeleton = skeletons[1]!;
+  check(kitSkeleton.path === WORLD_RIG && viewmodelSkeleton.path === VIEWMODEL_RIG);
   const bones = kitSkeleton.bones.length;
+  let decodedSamples = 0;
 
-  const clips = list(manifest['clips']).map((value): PlayerClip => {
+  const metadata = (source: ReturnType<typeof object>, depth: number): ClipMetadata => {
+    const secondary = list(source['secondary']);
+    const events = list(source['events']);
+    check(secondary.length <= 16 && events.length <= 512);
+    return { secondary: secondary.map((value) => track(object(value), depth + 1)), events: events.map(clipEvent) };
+  };
+  const track = (source: ReturnType<typeof object>, depth: number): PlayerPoseTrack => {
+    check(depth <= 4);
+    const skeletonId = within(source['skeletonId'], depth === 0 ? 0 : 2, depth === 0 ? 1 : skeletons.length - 1);
+    const rig = skeletons[skeletonId]!;
+    const frames = within(source['frames'], 1, MAX_FRAMES);
+    const duration = nonNegative(source['duration']);
+    const fps = nonNegative(source['fps']);
+    check(frames === 1 ? fps === 0 : duration > 0 && fps > 0);
+    decodedSamples += frames * rig.bones.length;
+    check(decodedSamples <= MAX_TRACK_SAMPLES);
+    const getPose = packedPose(container, source['pose'], frames, rig.bones.length);
+    return { skeletonId, frames, duration, fps, additive: flag(source['additive']),
+      get pose() { return getPose(); }, ...metadata(source, depth) };
+  };
+
+  const clips = list(manifest['clips']).map((value): PlayerClip & ClipMetadata => {
     const source = object(value);
     const motion = member(MOTIONS, source['motion']);
     const stance = motion !== 'run' && motion !== 'walk' && motion !== 'crouch';
     const direction = optional(source['direction'], (entry) => member(DIRECTIONS, entry));
     const speed = optional(source['speed'], nonNegative);
     check(stance === (direction === null) && stance === (speed === null));
-    const frames = count(source['frames']);
-    check(frames > 0);
+    const frames = within(source['frames'], 1, MAX_FRAMES);
     return {
-      name: text(source['name']),
+      name: boundedText(source['name'], 1024),
       poseClass: member(CLASSES, source['class']),
       motion,
       direction,
@@ -239,17 +415,13 @@ function decodeKit(buffer: ArrayBuffer): PlayerKit {
       fps: nonNegative(source['fps']),
       speed,
       pose: pose(container, source['pose'], frames, bones),
+      ...metadata(source, 0),
     };
   });
 
-  const actionClips = list(manifest['actionClips']).map((value): WeaponActionClip => {
+  const actionClips = list(manifest['actionClips']).map((value): NativeActionClip => {
     const source = object(value);
-    const frames = count(source['frames']);
-    const duration = nonNegative(source['duration']);
-    const fps = nonNegative(source['fps']);
-    check(frames > 1 && duration > 0 && fps > 0);
-    return { name: text(source['name']), frames, duration, fps, additive: flag(source['additive']),
-      pose: pose(container, source['pose'], frames, bones) };
+    return Object.assign(track(source, 0), { name: boundedText(source['name'], 1024) });
   });
   const actions = new Map(actionClips.map((clip) => [clip.name, clip]));
   check(actions.size === actionClips.length);
@@ -263,10 +435,17 @@ function decodeKit(buffer: ArrayBuffer): PlayerKit {
   }
 
   const posed = (poseClass: PoseClass, motion: PlayerMotion) => clips.some((clip) => clip.poseClass === poseClass && clip.motion === motion);
-  const weapons = new Map<number, PlayerWeapon>();
+  const bindings = (value: unknown, rig: number): ReadonlyMap<string, string> => {
+    return new Map(Object.entries(object(value)).map(([action, reference]) => {
+      const name = text(reference);
+      check(action.length > 0 && actions.get(name)?.skeletonId === rig);
+      return [action, name];
+    }));
+  };
+  const weapons = new Map<number, NativePlayerWeapon>();
   for (const value of list(manifest['weapons'])) {
     const source = object(value);
-    const weapon: PlayerWeapon = {
+    const weapon: NativePlayerWeapon = {
       item: within(source['item'], 0, 65_535),
       name: text(source['name']),
       poseClass: member(CLASSES, source['poseClass']),
@@ -276,25 +455,52 @@ function decodeKit(buffer: ArrayBuffer): PlayerKit {
         const reload = object(value);
         return { stand: text(reload['stand']), crouch: text(reload['crouch']) };
       }),
+      worldActions: bindings(source['worldActions'], 0),
+      viewmodelActions: bindings(source['viewmodelActions'], 1),
       model: text(source['model']),
     };
     check((weapon.delta === null || deltas.has(weapon.delta)) && posed(weapon.poseClass, 'idle') && posed(weapon.poseClass, 'idleCrouch'));
-    check((weapon.fire === null || actions.get(weapon.fire)?.additive === true)
+    const worldAction = (name: string, additive: boolean) => {
+      const clip = actions.get(name);
+      return clip?.skeletonId === 0 && clip.additive === additive;
+    };
+    check(!weapons.has(weapon.item));
+    check((weapon.fire === null || worldAction(weapon.fire, true))
       && (weapon.reload === null || (
-        actions.get(weapon.reload.stand)?.additive === false && actions.get(weapon.reload.crouch)?.additive === false
+        worldAction(weapon.reload.stand, false) && worldAction(weapon.reload.crouch, false)
       )));
     weapons.set(weapon.item, weapon);
   }
-  return { skeleton: kitSkeleton, clips, actionClips, deltas, weapons };
+  return { skeleton: kitSkeleton, skeletons, viewmodelSkeleton, clips, actionClips, deltas, weapons };
 }
 
-function decodeModel(buffer: ArrayBuffer, kind: 'agent' | 'weapon'): SkinnedModel {
+function decodeModel(buffer: ArrayBuffer, kind: 'agent' | 'weapon', expectedRole: PlayerModelRole): SkinnedModel {
+  check(buffer.byteLength <= MAX_ASSET_BYTES);
   const container = openAssetContainer(buffer, 'VSKM', MODEL_VERSION);
   const { manifest } = container;
   const modelSkeleton = skeleton(container, manifest['skeleton']);
   const bones = modelSkeleton.bones.length;
+  const role = member(ROLES, manifest['role']);
+  const modelPath = text(manifest['modelPath']);
+  const rig = optional(manifest['rig'], text);
+  check(role === expectedRole && modelPath.endsWith('.vmdl') && (rig === null || rig.endsWith('.vnmskel')));
+  check(kind === 'weapon' || role === 'thirdperson' || rig === VIEWMODEL_RIG);
+  const attachmentEntries = list(manifest['attachments']);
+  check(attachmentEntries.length <= 512);
+  const attachments = new Map<string, ModelAttachment>();
+  for (const value of attachmentEntries) {
+    const entry = object(value);
+    const name = text(entry['name']);
+    check(name.length > 0 && !attachments.has(name));
+    attachments.set(name, {
+      name,
+      boneIndex: within(entry['boneIndex'], 0, bones - 1),
+      localPosition: numbers(entry['localPosition'], 3) as unknown as Triple,
+      localRotation: numbers(entry['localRotation'], 4) as unknown as Quaternion,
+    });
+  }
   const vertexCount = count(manifest['vertexCount']);
-  check(vertexCount > 0);
+  check(vertexCount > 0 && vertexCount <= buffer.byteLength / 12);
   const joints = container.bytes(manifest['joints'], vertexCount * 4);
   check(joints.every((joint) => joint < bones));
 
@@ -305,7 +511,11 @@ function decodeModel(buffer: ArrayBuffer, kind: 'agent' | 'weapon'): SkinnedMode
   const indices = width === 2 ? container.uint16s(indexSource['offset'], indexCount) : container.uint32s(indexSource['offset'], indexCount);
   check(indexCount > 0 && indexCount % 3 === 0 && indices.every((index) => index < vertexCount));
 
-  const textures = list(manifest['textures']).map((value) => container.texture(value, ENCODINGS));
+  const textures = list(manifest['textures']).map((value) => {
+    const texture = container.texture(value, ENCODINGS);
+    check(texture.mips.every((mip) => mip.width <= 512 && mip.height <= 512));
+    return texture;
+  });
   const textureIndex = (value: unknown, channels: 1 | 2 | 3) => {
     const index = within(value, 0, textures.length - 1);
     const encoding = textures[index]!.encoding;
@@ -321,6 +531,8 @@ function decodeModel(buffer: ArrayBuffer, kind: 'agent' | 'weapon'): SkinnedMode
     const metalnessRange = numbers(source['metalnessRange'], 2) as [number, number];
     const metalnessTransitionBias = nonNegative(source['metalnessTransitionBias']);
     const occlusion = optional(source['occlusion'], (index) => textureIndex(index, 1));
+    const occlusionChannel = occlusion !== null && occlusion === roughnessMetalness ? 'b' : 'r';
+    check(occlusionChannel === 'r' || textures[occlusion!]!.encoding === 'rgba8');
     const alpha = member(['opaque', 'test', 'blend'] as const, source['alpha']);
     const additive = flag(source['additive']);
     const metal = member(['none', 'alpha'] as const, source['metal']);
@@ -333,7 +545,7 @@ function decodeModel(buffer: ArrayBuffer, kind: 'agent' | 'weapon'): SkinnedMode
     check(metal === 'none' || (texture !== null && (textures[texture]!.encoding === 'rgba8' || normalRoughnessInBlue)));
     check(tint.every((value) => value >= 0) && alphaCutoff >= 0 && alphaCutoff <= 1 && (!additive || alpha === 'blend'));
     return { texture, normal, normalRoughnessInBlue, roughnessMetalness, metalnessRange, metalnessTransitionBias,
-      occlusion, tint, alpha, alphaCutoff, additive,
+      occlusion, occlusionChannel, tint, alpha, alphaCutoff, additive,
       twoSided: flag(source['twoSided']), metal, label };
   });
   const draws = list(manifest['draws']).map((value): SkinnedDraw => {
@@ -347,6 +559,10 @@ function decodeModel(buffer: ArrayBuffer, kind: 'agent' | 'weapon'): SkinnedMode
   check(draws.length > 0 && (attach !== null) === (kind === 'weapon'));
 
   return {
+    role,
+    modelPath,
+    rig,
+    attachments,
     skeleton: modelSkeleton,
     inverseBinds: container.float32s(manifest['inverseBinds'], bones * 16),
     vertexCount,
@@ -368,7 +584,7 @@ function invalid(): Error {
 }
 
 /** Read and check a kit; anything malformed throws. */
-export function readPlayerKit(buffer: ArrayBuffer): PlayerKit {
+export function readPlayerKit(buffer: ArrayBuffer): NativePlayerKit {
   try {
     return decodeKit(buffer);
   } catch {
@@ -377,9 +593,9 @@ export function readPlayerKit(buffer: ArrayBuffer): PlayerKit {
 }
 
 /** Read and check an agent or a weapon, which only a weapon's `attach` tells apart; anything malformed throws. */
-export function readSkinnedModel(buffer: ArrayBuffer, kind: 'agent' | 'weapon'): SkinnedModel {
+export function readSkinnedModel(buffer: ArrayBuffer, kind: 'agent' | 'weapon', role: PlayerModelRole = 'thirdperson'): SkinnedModel {
   try {
-    return decodeModel(buffer, kind);
+    return decodeModel(buffer, kind, role);
   } catch {
     throw invalid();
   }

@@ -72,11 +72,11 @@ impl KitView {
     }
 
     pub(super) fn parents(&self) -> Vec<Option<usize>> {
-        parents(&self.kit.skeleton.parents)
+        parents(&self.kit.skeletons[0].skeleton.parents)
     }
 
     pub(super) fn bone(&self, name: &str) -> usize {
-        self.kit
+        self.kit.skeletons[0]
             .skeleton
             .bones
             .iter()
@@ -85,7 +85,44 @@ impl KitView {
     }
 
     pub(super) fn frame(&self, pose: Pose, frame: usize) -> Vec<Motion> {
-        pose_frame(&self.binary, pose, frame, self.kit.skeleton.bones.len())
+        pose_frame(
+            &self.binary,
+            pose,
+            frame,
+            self.kit.skeletons[0].skeleton.bones.len(),
+        )
+    }
+
+    pub(super) fn track_frame(
+        &self,
+        track: &super::format::PoseTrack,
+        frame: usize,
+    ) -> Vec<Motion> {
+        let bones = self.kit.skeletons[track.skeleton_id].skeleton.bones.len();
+        let mut result = vec![Motion::IDENTITY; bones];
+        track
+            .pose
+            .channels(
+                &self.binary,
+                track.frames,
+                bones,
+                |bone, component, min, range, samples| {
+                    let value = if samples.is_empty() {
+                        min
+                    } else {
+                        let at = frame * 2;
+                        let quantized = u16::from_le_bytes([samples[at], samples[at + 1]]);
+                        min + (f32::from(quantized) / f32::from(u16::MAX)) * range
+                    };
+                    match component {
+                        0..=2 => result[bone].translation[component] = value,
+                        3..=6 => result[bone].rotation[component - 3] = value,
+                        _ => result[bone].scale = value,
+                    }
+                },
+            )
+            .expect("valid packed pose");
+        result
     }
 
     pub(super) fn clip(&self, name: &str) -> &super::format::Clip {
@@ -234,6 +271,7 @@ fn synthetic_skeleton() -> nm::Skeleton {
             .map(str::to_owned)
             .to_vec(),
         parents: vec![None, Some(0), Some(1), Some(1), Some(1)],
+        secondary_mounts: Default::default(),
         bind: vec![
             Motion::IDENTITY,
             motion([0.0, 0.0, 40.0], [0.0, 0.0, 0.0, 1.0]),
@@ -251,6 +289,8 @@ fn synthetic_clip(skeleton: &nm::Skeleton, frames: usize, crouch: f32) -> nm::Cl
         #[allow(clippy::cast_precision_loss, reason = "a frame count")]
         duration: (frames - 1) as f32 / 30.0,
         additive: false,
+        secondary: Vec::new(),
+        events: Vec::new(),
         frames: (0..frames)
             .map(|frame| {
                 let mut pose = skeleton.bind.clone();
@@ -269,6 +309,14 @@ fn synthetic_clip(skeleton: &nm::Skeleton, frames: usize, crouch: f32) -> nm::Cl
 
 fn synthetic_kit() -> Vec<u8> {
     let skeleton = synthetic_skeleton();
+    let weapon_rig = "animation/skeletons/weapons/ak47.vnmskel";
+    let pov_reload_name = "animation/anims/viewmodel/rifle/rifle_ak/reload_ak.vnmclip";
+    let weapon_skeleton = nm::Skeleton {
+        names: ["weapon", "bolt", "clip"].map(str::to_owned).to_vec(),
+        parents: vec![None, Some(0), Some(0)],
+        bind: vec![Motion::IDENTITY; 3],
+        secondary_mounts: Default::default(),
+    };
     let mut clips = Vec::new();
     for class in PoseClass::ALL {
         clips.push(ClassClip {
@@ -304,6 +352,8 @@ fn synthetic_kit() -> Vec<u8> {
         skeleton: kit::SKELETON.to_owned(),
         duration: 0.25,
         additive: true,
+        secondary: Vec::new(),
+        events: Vec::new(),
         frames: vec![
             vec![
                 Motion {
@@ -315,6 +365,38 @@ fn synthetic_kit() -> Vec<u8> {
             stand.clone(),
         ],
     };
+    let mut pov_skeleton = skeleton.clone();
+    pov_skeleton
+        .secondary_mounts
+        .insert(weapon_rig.to_owned(), "wpn".to_owned());
+    let pov_reload = nm::Clip {
+        skeleton: kit::VIEWMODEL.to_owned(),
+        duration: 1.0,
+        frames: vec![pov_skeleton.bind.clone(); 2],
+        additive: false,
+        events: vec![nm::ClipEvent {
+            class: "CNmIDEvent".to_owned(),
+            name: "WPN_DROP_MAG".to_owned(),
+            start: 18.0 / 73.0,
+            duration: 0.0,
+            strings: [("m_secondaryID".to_owned(), "clip".to_owned())].into(),
+        }],
+        secondary: vec![nm::Clip {
+            skeleton: weapon_rig.to_owned(),
+            duration: 1.0,
+            frames: vec![
+                weapon_skeleton.bind.clone(),
+                vec![
+                    Motion::IDENTITY,
+                    Motion::IDENTITY,
+                    motion([1.0, -2.0, -3.0], TURN),
+                ],
+            ],
+            additive: false,
+            events: Vec::new(),
+            secondary: Vec::new(),
+        }],
+    };
     let actions = [
         ("shoot_ak".to_owned(), fire),
         ("reload_ak".to_owned(), synthetic_clip(&skeleton, 4, 0.0)),
@@ -322,11 +404,16 @@ fn synthetic_kit() -> Vec<u8> {
             "reload_crouch_ak".to_owned(),
             synthetic_clip(&skeleton, 4, 12.0),
         ),
+        (pov_reload_name.to_owned(), pov_reload),
     ]
     .into_iter()
     .collect();
     kit::encode(KitInput {
-        skeleton,
+        rigs: vec![
+            (kit::SKELETON.to_owned(), skeleton),
+            (kit::VIEWMODEL.to_owned(), pov_skeleton),
+            (weapon_rig.to_owned(), weapon_skeleton),
+        ],
         clips,
         deltas: vec![("ak".to_owned(), [stand, crouch])],
         actions,
@@ -341,6 +428,8 @@ fn synthetic_kit() -> Vec<u8> {
                     stand: "reload_ak".to_owned(),
                     crouch: "reload_crouch_ak".to_owned(),
                 }),
+                world_actions: Default::default(),
+                viewmodel_actions: [("reload".to_owned(), pov_reload_name.to_owned())].into(),
                 model: "weapons/models/ak47/weapon_rif_ak47.vmdl".to_owned(),
             },
             Weapon {
@@ -350,6 +439,8 @@ fn synthetic_kit() -> Vec<u8> {
                 delta: None,
                 fire: None,
                 reload: None,
+                world_actions: Default::default(),
+                viewmodel_actions: Default::default(),
                 model: "weapons/models/deagle/weapon_pist_deagle.vmdl".to_owned(),
             },
         ],
@@ -389,8 +480,22 @@ fn synthetic_model(weapon: bool) -> Vec<u8> {
     let bake = PaintBake {
         edge: 4,
         mips: vec![vec![200; 64], vec![100; 16], vec![50; 4]],
+        surface: None,
     };
     skinned::encode(Assembled {
+        role: ModelRole::ThirdPerson,
+        model_path: "fixtures/model.vmdl".to_owned(),
+        rig: None,
+        attachments: if weapon {
+            vec![super::format::Attachment {
+                name: "muzzle_flash".to_owned(),
+                bone_index: 1,
+                local_position: [2.0, 0.0, 0.0],
+                local_rotation: TURN,
+            }]
+        } else {
+            Vec::new()
+        },
         bones,
         inverse_binds,
         positions: [quad(0.0), quad(2.0)].concat(),
@@ -489,7 +594,7 @@ fn encodes_and_reads_a_kit() {
     validate_player_kit(&bytes).expect("valid");
     let view = KitView::new(&bytes);
     let kit = &view.kit;
-    assert_eq!(kit.skeleton.parents, [-1, 0, 1, 1, 1]);
+    assert_eq!(kit.skeletons[0].skeleton.parents, [-1, 0, 1, 1, 1]);
     assert_eq!(kit.clips.len(), 7);
     let run = view.clip("run_n_rifle");
     assert_eq!(
@@ -530,7 +635,7 @@ fn refuses_a_kit_whose_references_do_not_hold() {
         &|kit| kit.clips[0].direction = Some(Direction::N),
         &|kit| kit.clips[6].speed = None,
         &|kit| kit.clips[6].frames = 400,
-        &|kit| kit.skeleton.parents[1] = 3,
+        &|kit| kit.skeletons[0].skeleton.parents[1] = 3,
         &|kit| kit.clips.retain(|clip| clip.motion != Stance::IdleCrouch),
     ];
     for (case, edit) in cases.iter().enumerate() {
@@ -639,6 +744,7 @@ fn smooths_normals_across_split_vertices() {
         [1.0, 0.0, 1.0],
     ];
     let model = Assembled {
+        model_path: "fixtures/ridge.vmdl".to_owned(),
         bones: vec![Bone {
             name: "root".to_owned(),
             parent: None,
@@ -683,7 +789,10 @@ fn smooths_normals_across_split_vertices() {
 
 #[test]
 fn reproduces_the_player_fixtures() {
-    let directory = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    let directory = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/player_assets/fixtures");
+    if std::env::var_os("VIBE_WRITE_FIXTURE").is_some() {
+        std::fs::create_dir_all(&directory).expect("fixture directory");
+    }
     for (name, bytes) in [
         ("player_kit.vpkt", synthetic_kit()),
         ("player_weapon.vskm", synthetic_model(true)),
@@ -711,6 +820,6 @@ fn rejects_invalid_action_clip_references_and_views() {
     reload.stand = "shoot_ak".to_owned();
     assert!(parse_kit(&seal(&kit)).is_err());
     kit.weapons[0].reload.as_mut().unwrap().stand = stand;
-    kit.action_clips[0].frames = usize::MAX;
+    kit.action_clips[0].track.frames = usize::MAX;
     assert!(parse_kit(&seal(&kit)).is_err());
 }

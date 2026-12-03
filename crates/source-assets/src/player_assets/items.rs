@@ -10,10 +10,14 @@
 //! [`DELTA_NAMES`] gives.
 use std::collections::BTreeMap;
 
-use super::format::{PoseClass, Weapon};
+use super::{
+    Source,
+    format::{KIT, PoseClass, Weapon},
+};
 use crate::{
-    VpkArchive,
+    Resource, Result, VpkArchive,
     cosmetics::{ItemSchema, SchemaItem},
+    decode_kv3,
 };
 
 pub(super) const WORLD: &str = "animation/anims/world/";
@@ -141,10 +145,238 @@ pub(super) fn weapon_table(
                 delta: Some(name),
                 fire: None,
                 reload: None,
+                world_actions: BTreeMap::new(),
+                viewmodel_actions: BTreeMap::new(),
                 model: model.to_owned(),
             })
         })
         .collect()
+}
+
+const VIEW_GRAPH: &str = "animation/graphs/viewmodel/viewmodel.vnmgraph";
+const VIEW_CLIPS: &str = "animation/anims/viewmodel/";
+const VIEW_GRAPH_DIR: &str = "animation/graphs/viewmodel/";
+
+fn graph_resources(source: &Source, path: &str) -> Result<Vec<String>> {
+    let bytes = source.read(path)?;
+    decode_kv3(Resource::parse(&bytes)?.required(*b"DATA")?.data)?
+        .field("m_resources")?
+        .array()?
+        .iter()
+        .map(|value| value.string().map(str::to_owned))
+        .collect()
+}
+
+fn viewmodel_graph(weapon: &Weapon) -> String {
+    let item = weapon.name.strip_prefix("weapon_").unwrap_or(&weapon.name);
+    let variation = match item {
+        "elite" => return "viewmodel_gun_elites.vnmgraph".into(),
+        "cz75a" => return "viewmodel_gun_cz75.vnmgraph".into(),
+        "revolver" => return "viewmodel_gun_revolver.vnmgraph".into(),
+        "knife_butterfly" => return "viewmodel_knife_butterfly.vnmgraph".into(),
+        "knife_karambit" => return "viewmodel_knife_karambit.vnmgraph".into(),
+        "knife_widowmaker" => return "viewmodel_knife_talon.vnmgraph".into(),
+        "knife" => "default_ct",
+        "knife_t" | "knifegg" => "default_t",
+        "knife_survival_bowie" => "bowie",
+        "knife_cord" => "cord",
+        "knife_canis" => "canis",
+        "knife_gypsy_jackknife" => "navajo",
+        "knife_m9_bayonet" => "m9",
+        "knife_ursus" => "ursus",
+        "knife_falchion" => "falchion",
+        "knife_tactical" => "tactical",
+        "m4a1" => "m4a4",
+        "m4a1_silencer" => "m4a1s",
+        "usp_silencer" => "usp",
+        "fiveseven" => "five_seven",
+        "galilar" => "galil",
+        "hegrenade" => "he",
+        "flashbang" => "flash",
+        "smokegrenade" => "smoke",
+        "incgrenade" => "incendiary",
+        item => item.strip_prefix("knife_").unwrap_or(item),
+    };
+    let family = if item.starts_with("knife") || item == "bayonet" {
+        "knife"
+    } else if weapon.model.starts_with("weapons/models/grenade/") {
+        "grenade"
+    } else {
+        "gun"
+    };
+    format!("viewmodel_{family}.vnmgraph+{variation}.vnmgraph")
+}
+
+/// Native branch names exposed by the kit. A numbered take keeps its number
+/// after the first take. Empty, silencer and staged reloads stay distinct.
+fn viewmodel_action(path: &str) -> Option<&str> {
+    let file = path
+        .strip_prefix(VIEW_CLIPS)?
+        .rsplit('/')
+        .next()?
+        .strip_suffix(".vnmclip")?;
+    const ACTIONS: &[&str] = &[
+        "idle_slide_back",
+        "shoot_empty",
+        "shoot_alt",
+        "shoot_leftlast",
+        "shoot_rightlast",
+        "shoot_left",
+        "shoot_right",
+        "prepare_shoot",
+        "reload_empty",
+        "reload_silent",
+        "reload_start",
+        "reload_loop",
+        "reload_end",
+        "silencer_attach",
+        "silencer_detach",
+        "throwcharge_high",
+        "throwcharge_mid",
+        "throwcharge_low",
+        "throw_overhand",
+        "throw_underhand",
+        "heavy_backstab",
+        "light_miss",
+        "light_hit",
+        "heavy_miss",
+        "heavy_hit",
+        "draw",
+        "idle",
+        "shoot",
+        "reload",
+        "pullpin",
+        "plant",
+        "inject",
+    ];
+    if file.starts_with("idle_from_activity") {
+        return None;
+    }
+    ACTIONS.iter().find_map(|&action| {
+        let rest = file.strip_prefix(action)?;
+        let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+        let (take, rest) = rest.split_at(digits);
+        // A second distinguishing word (e.g. shoot_left or reload_start)
+        // is part of the authored branch, not the weapon stem.
+        rest.starts_with('_').then(|| {
+            if take == "1" {
+                action
+            } else {
+                &file[..action.len() + digits]
+            }
+        })
+    })
+}
+
+/// Query only the installed weapon variations used by the root HUD graph.
+/// Clip resources are shared by graph variations such as USP-S and P250.
+pub(super) fn bind_viewmodel_actions(source: &Source, weapons: &mut [Weapon]) -> Result<()> {
+    let root = graph_resources(source, VIEW_GRAPH)?;
+    let mut graphs = BTreeMap::<String, BTreeMap<String, String>>::new();
+    for weapon in weapons {
+        let graph = format!("{VIEW_GRAPH_DIR}{}", viewmodel_graph(weapon));
+        let equipment = match weapon.name.as_str() {
+            "weapon_c4" => Some("animation/anims/viewmodel/equipment/c4/"),
+            "weapon_healthshot" => Some("animation/anims/viewmodel/equipment/healthshot/"),
+            _ => None,
+        };
+        let key = equipment.unwrap_or(&graph);
+        if !graphs.contains_key(key) {
+            let resources = if let Some(prefix) = equipment {
+                root.iter()
+                    .filter(|path| path.starts_with(prefix))
+                    .cloned()
+                    .collect()
+            } else if root.contains(&graph) {
+                graph_resources(source, &graph)
+                    .map_err(|err| KIT.invalid(format!("{graph}: {err}")))?
+            } else {
+                continue;
+            };
+            let mut bindings = BTreeMap::new();
+            for path in resources {
+                let Some(action) = viewmodel_action(&path) else {
+                    continue;
+                };
+                bindings.entry(action.to_owned()).or_insert(path);
+            }
+            graphs.insert(key.to_owned(), bindings);
+        }
+        weapon.viewmodel_actions.clone_from(&graphs[key]);
+    }
+    Ok(())
+}
+
+/// Extra world actions keep their source names and use shared resources only
+/// for the knife and grenade templates that actually author those branches.
+pub(super) fn world_action_paths(
+    weapon: &Weapon,
+    deltas: &BTreeMap<String, DeltaClips>,
+) -> Vec<(String, String)> {
+    let Some(delta) = weapon.delta.as_deref() else {
+        return Vec::new();
+    };
+    let (folder, _) = deltas[delta]
+        .stand
+        .rsplit_once('/')
+        .expect("animation folder");
+    let mut paths = [
+        ("draw", format!("{folder}/draw_{delta}.vnmclip")),
+        (
+            "draw_crouch",
+            format!("{folder}/draw_crouch_{delta}.vnmclip"),
+        ),
+    ]
+    .map(|(action, path)| (action.to_owned(), path))
+    .to_vec();
+    let shared = if folder.starts_with("animation/anims/world/grenade/") {
+        Some((
+            "grenade",
+            [
+                "pullpin",
+                "pullpin_crouch",
+                "throw_overhand",
+                "throw_underhand",
+                "crouch_throw_far",
+                "crouch_throw_near",
+            ]
+            .as_slice(),
+        ))
+    } else if folder.starts_with("animation/anims/world/knife/") {
+        Some((
+            "knife",
+            [
+                "frontstab",
+                "frontstab_crouching",
+                "backstab",
+                "backstab_crouching",
+                "frontswing",
+                "frontswing_b",
+            ]
+            .as_slice(),
+        ))
+    } else {
+        None
+    };
+    if let Some((family, actions)) = shared {
+        let default = format!("{WORLD}{family}/_default_{family}");
+        for action in actions {
+            paths.push((
+                (*action).to_owned(),
+                format!("{folder}/{action}_{delta}.vnmclip"),
+            ));
+        }
+        for action in ["draw", "draw_crouch"]
+            .into_iter()
+            .chain(actions.iter().copied())
+        {
+            paths.push((
+                action.to_owned(),
+                format!("{default}/{action}_{family}.vnmclip"),
+            ));
+        }
+    }
+    paths
 }
 
 /// Every weapon delta in an archive.

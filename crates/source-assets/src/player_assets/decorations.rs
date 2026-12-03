@@ -1,9 +1,11 @@
 //! Physical economy accessories: use the installed weapon's attach points and
 //! the same installed models the game displays. Player asset assembly puts
 //! the resulting rigid vertices in the weapon's bind space.
+use std::collections::BTreeMap;
+
 use super::{
-    Source, Unpainted, WEAPON_EDGE,
-    format::MODEL,
+    Source, Unpainted,
+    format::{Attachment as NamedAttachment, MODEL},
     read_model,
     skinned::{Assembled, assemble},
 };
@@ -36,12 +38,10 @@ fn first<const LEN: usize>(value: &Kv3Value, key: &str) -> Option<[f32; LEN]> {
     value.get(key)?.array().ok()?.first()?.vector().ok()
 }
 
-fn attachment<'a>(mesh: &'a Kv3Value, name: &str) -> Option<Attachment<'a>> {
-    let entries = mesh.get("m_attachments")?.array().ok()?;
-    let data = entries.iter().find_map(|entry| {
-        let key = entry.get("key")?.string().ok()?;
-        (key == name).then(|| entry.get("value")).flatten()
-    })?;
+fn attachment_value(data: &Kv3Value) -> Option<Attachment<'_>> {
+    if data.get("m_nInfluences")?.index().ok()? != 1 {
+        return None;
+    }
     let bone = data
         .get("m_influenceNames")?
         .array()
@@ -58,28 +58,78 @@ fn attachment<'a>(mesh: &'a Kv3Value, name: &str) -> Option<Attachment<'a>> {
     })
 }
 
+/// Read the attachment table of the MDAT of each chosen mesh. The control
+/// mapping preserves body-specific mounts when HD and legacy differ.
+pub(super) fn selected_attachments(
+    resource: &Resource<'_>,
+    meshes: &[&crate::map_render::model::Mesh],
+    bones: &[Bone],
+) -> Result<Vec<NamedAttachment>> {
+    let Some(control) = resource.unique(*b"CTRL")? else {
+        return Ok(Vec::new());
+    };
+    let control = decode_kv3(control.data)?;
+    let mut attachments = BTreeMap::new();
+    for entry in control.field("embedded_meshes")?.array()? {
+        let (index, block) = if entry.get("vbib_block").is_some() {
+            ("mesh_index", "data_block")
+        } else {
+            ("m_nMeshIndex", "m_nDataBlock")
+        };
+        let index = entry.field(index)?.index()?;
+        if !meshes.iter().any(|mesh| mesh.index == index) {
+            continue;
+        }
+        let mdat = decode_kv3(resource.block(entry.field(block)?.index()?)?)?;
+        let Some(entries) = mdat.get("m_attachments") else {
+            continue;
+        };
+        for entry in entries.array()? {
+            let name = entry.field("key")?.string()?;
+            let Some(attachment) = attachment_value(entry.field("value")?) else {
+                continue;
+            };
+            let Some(bone_index) = bones
+                .iter()
+                .position(|bone| bone.name.eq_ignore_ascii_case(attachment.bone))
+            else {
+                continue;
+            };
+            attachments
+                .entry(name.to_owned())
+                .or_insert_with(|| NamedAttachment {
+                    name: name.to_owned(),
+                    bone_index,
+                    local_position: attachment.offset,
+                    local_rotation: attachment.rotation,
+                });
+        }
+    }
+    Ok(attachments.into_values().collect())
+}
+
 /// The named mount on the body variant being drawn, in model space.
 fn mounted(
-    meshes: &[Kv3Value],
-    model: &Model,
+    attachments: &[NamedAttachment],
     world: &[Motion],
     name: &str,
     legacy: bool,
 ) -> Option<(Motion, usize)> {
-    let find = |name: &str| meshes.iter().find_map(|mesh| attachment(mesh, name));
+    let find = |name: &str| {
+        attachments
+            .iter()
+            .find(|attachment| attachment.name == name)
+    };
     let variant = if legacy {
         find(&format!("{name}_legacy"))
     } else {
         None
     };
     let attachment = variant.or_else(|| find(name))?;
-    let bone = model
-        .skeleton
-        .iter()
-        .position(|bone| bone.name == attachment.bone)?;
+    let bone = attachment.bone_index;
     let placement = Motion {
-        translation: attachment.offset,
-        rotation: attachment.rotation,
+        translation: attachment.local_position,
+        rotation: attachment.local_rotation,
         scale: 1.0,
     };
     Some((world[bone].after(placement), bone))
@@ -87,20 +137,15 @@ fn mounted(
 
 pub(super) fn assemble_weapon_accessories(
     source: &Source,
-    model_bytes: &[u8],
     model: &Model,
     legacy: bool,
     accessories: &Accessories,
+    edge: u32,
     assembled: &mut Assembled,
 ) -> Result<()> {
     if !accessories.stattrak && !accessories.name_tag && accessories.charm.is_none() {
         return Ok(());
     }
-    let resource = Resource::parse(model_bytes)?;
-    let meshes = resource
-        .matching(*b"MDAT")
-        .map(|mesh| decode_kv3(mesh.data))
-        .collect::<Result<Vec<_>>>()?;
     let poses = model
         .skeleton
         .iter()
@@ -108,7 +153,8 @@ pub(super) fn assemble_weapon_accessories(
         .collect::<Vec<_>>();
     let transforms = world(model.skeleton.iter().map(|bone| bone.parent), &poses);
     if accessories.stattrak
-        && let Some((mount, bone)) = mounted(&meshes, model, &transforms, "stattrak", legacy)
+        && let Some((mount, bone)) =
+            mounted(&assembled.attachments, &transforms, "stattrak", legacy)
     {
         let knife = model
             .meshes
@@ -116,22 +162,23 @@ pub(super) fn assemble_weapon_accessories(
             .flat_map(|mesh| &mesh.draws)
             .any(|draw| draw.material.contains("/knife/"));
         let path = if knife { STATTRAK_KNIFE } else { STATTRAK };
-        append_accessory(source, path, mount, bone, false, assembled)?;
+        append_accessory(source, path, mount, bone, false, edge, assembled)?;
     }
     if accessories.name_tag
-        && let Some((mount, bone)) = mounted(&meshes, model, &transforms, "nametag", legacy)
+        && let Some((mount, bone)) = mounted(&assembled.attachments, &transforms, "nametag", legacy)
     {
-        append_accessory(source, NAMETAG, mount, bone, false, assembled)?;
+        append_accessory(source, NAMETAG, mount, bone, false, edge, assembled)?;
     }
     if let Some((id, offset)) = accessories.charm
-        && let Some((mut mount, bone)) = mounted(&meshes, model, &transforms, "keychain", legacy)
+        && let Some((mut mount, bone)) =
+            mounted(&assembled.attachments, &transforms, "keychain", legacy)
         && let Some(path) = source.schema()?.charms.get(&id)
     {
         if let Some(offset) = offset.filter(|values| values.iter().all(|axis| axis.abs() <= 256.0))
         {
             mount.translation = transforms[bone].apply(offset);
         }
-        append_accessory(source, path, mount, bone, true, assembled)?;
+        append_accessory(source, path, mount, bone, true, edge, assembled)?;
     }
     Ok(())
 }
@@ -142,6 +189,7 @@ fn append_accessory(
     mount: Motion,
     bone: usize,
     hangs: bool,
+    edge: u32,
     target: &mut Assembled,
 ) -> Result<()> {
     let mut model = match read_model(source, path) {
@@ -163,7 +211,7 @@ fn append_accessory(
         .iter()
         .filter(|mesh| mesh.shown)
         .collect::<Vec<_>>();
-    let mut part = assemble(source, &model, &meshes, true, WEAPON_EDGE, &Unpainted)?;
+    let mut part = assemble(source, &model, &meshes, true, edge, &Unpainted)?;
     let placed = if hangs {
         // joint1 is the chain root of the installed pedestal model.
         let joint = model
@@ -229,6 +277,7 @@ fn append_accessory(
 mod tests {
     use std::path::PathBuf;
 
+    use super::super::WEAPON_EDGE;
     use super::*;
     use crate::{Cs2AssetStore, player_assets};
 
@@ -248,10 +297,11 @@ mod tests {
             ] {
                 let meshes = player_assets::weapon_body(&model, false);
                 let mut weapon = assemble(source, &model, &meshes, true, WEAPON_EDGE, &Unpainted)?;
+                weapon.attachments =
+                    selected_attachments(&Resource::parse(&bytes)?, &meshes, &weapon.bones)?;
                 let base = weapon.triangles.len();
                 assemble_weapon_accessories(
                     source,
-                    &bytes,
                     &model,
                     false,
                     &Accessories {
@@ -259,6 +309,7 @@ mod tests {
                         name_tag: nametag,
                         charm,
                     },
+                    WEAPON_EDGE,
                     &mut weapon,
                 )?;
                 let additional = weapon.triangles.len() - base;

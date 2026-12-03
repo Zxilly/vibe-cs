@@ -6,10 +6,11 @@ use std::collections::HashMap;
 use super::{
     Source,
     format::{
-        Alpha, Draw, Indices, Label, MAX_SHORT_VERTICES, MODEL, Material, Metal, SkinnedModel,
+        Alpha, Attachment, Draw, Indices, Label, MAX_SHORT_VERTICES, MODEL, Material, Metal,
+        ModelRole, SkinnedModel,
     },
     kit::write_skeleton,
-    skins::PaintBake,
+    skins::{PaintBake, weapon_surface},
 };
 use crate::{
     AlphaMode, Result, SourceAssetError, VtexMip,
@@ -28,6 +29,10 @@ use crate::{
 /// A model ready to encode.
 #[derive(Debug, Default)]
 pub(super) struct Assembled {
+    pub(super) role: ModelRole,
+    pub(super) model_path: String,
+    pub(super) rig: Option<String>,
+    pub(super) attachments: Vec<Attachment>,
     pub(super) bones: Vec<Bone>,
     /// Per bone, row major.
     pub(super) inverse_binds: Vec<[[f32; 4]; 3]>,
@@ -136,6 +141,10 @@ pub(super) fn encode(model: Assembled) -> Result<Vec<u8>> {
         })
         .collect::<Result<_>>()?;
     let manifest = SkinnedModel {
+        role: model.role,
+        model_path: model.model_path,
+        rig: model.rig,
+        attachments: model.attachments,
         skeleton,
         inverse_binds,
         vertex_count: vertices,
@@ -189,15 +198,14 @@ pub(super) fn assemble(
     edge: u32,
     colour: &impl Colour,
 ) -> Result<Assembled> {
-    assemble_parts(source, model, &[(model, meshes)], rigid, edge, colour)
+    assemble_parts(source, model, &[(model, meshes, edge)], rigid, colour)
 }
 
 pub(super) fn assemble_parts(
     source: &Source,
     model: &Model,
-    parts: &[(&Model, &[&Mesh])],
+    parts: &[(&Model, &[&Mesh], u32)],
     rigid: bool,
-    edge: u32,
     colour: &impl Colour,
 ) -> Result<Assembled> {
     let bones = model.skeleton.clone();
@@ -214,11 +222,11 @@ pub(super) fn assemble_parts(
         bones,
         ..Assembled::default()
     };
-    let mut materials = HashMap::<&str, usize>::new();
+    let mut materials = HashMap::<(&str, u32), usize>::new();
     let mut textures = HashMap::new();
-    for (part, mesh) in parts
+    for (part, mesh, edge) in parts
         .iter()
-        .flat_map(|(part, meshes)| meshes.iter().map(move |mesh| (*part, *mesh)))
+        .flat_map(|&(part, meshes, edge)| meshes.iter().map(move |&mesh| (part, mesh, edge)))
     {
         let joint_model = |bone: usize| {
             if std::ptr::eq(part, model) {
@@ -250,7 +258,8 @@ pub(super) fn assemble_parts(
             if draw.triangles.is_empty() {
                 continue;
             }
-            let material = if let Some(&index) = materials.get(draw.material.as_str()) {
+            let material_key = (draw.material.as_str(), edge);
+            let material = if let Some(&index) = materials.get(&material_key) {
                 index
             } else {
                 let resolved = material_of(
@@ -262,7 +271,7 @@ pub(super) fn assemble_parts(
                     &mut assembled.textures,
                 )?;
                 assembled.materials.push(resolved);
-                materials.insert(&draw.material, assembled.materials.len() - 1);
+                materials.insert(material_key, assembled.materials.len() - 1);
                 assembled.materials.len() - 1
             };
             let base = u32::try_from(assembled.positions.len())
@@ -275,9 +284,6 @@ pub(super) fn assemble_parts(
                 } else {
                     let first = match draw.joints.get(vertex) {
                         Some(&joints) => joints,
-                        None if mesh.bones.is_empty() => {
-                            return Err(MODEL.invalid(format!("mesh {} names no bones", mesh.name)));
-                        }
                         None => [0; 4],
                     };
                     match draw.weights.get(vertex) {
@@ -289,6 +295,9 @@ pub(super) fn assemble_parts(
                                 *slot = if weight == 0 { 0 } else { joint(own)? };
                             }
                             (joints, weights)
+                        }
+                        None if mesh.bones.is_empty() && draw.joints.is_empty() => {
+                            ([0; 4], [255, 0, 0, 0])
                         }
                         None => ([joint(first[0])?; 4], [255, 0, 0, 0]),
                     }
@@ -329,7 +338,6 @@ const HALF: f32 = 0.5;
 enum TextureRole {
     Colour,
     Normal,
-    Packed,
     Occlusion,
 }
 
@@ -338,7 +346,6 @@ impl TextureRole {
         let chain = match self {
             Self::Colour => decode_vtex_mip_chain(bytes, edge)?,
             Self::Normal => decode_model_rg(bytes, edge, TextureUse::NormalRoughness)?,
-            Self::Packed => decode_model_rg(bytes, edge, TextureUse::LinearData)?,
             Self::Occlusion => match decode_vtex_linear_chain(bytes, edge) {
                 Err(SourceAssetError::UnsupportedCompiledTextureFormat(_)) => {
                     return Ok((Encoding::R8, decode_vtex_mask_chain(bytes, edge)?));
@@ -356,7 +363,7 @@ fn material_of(
     name: &str,
     edge: u32,
     colour: &impl Colour,
-    indices: &mut HashMap<(String, TextureRole), usize>,
+    indices: &mut HashMap<(String, TextureRole, u32), usize>,
     textures: &mut Vec<(Encoding, Vec<VtexMip>)>,
 ) -> Result<Material> {
     let data = crate::decode_kv3(
@@ -397,17 +404,22 @@ fn material_of(
             _ => None,
         },
     };
-    if let Some(bake) = colour.bake(name)? {
+    let bake = colour.bake(name)?;
+    let (baked_colour, painted_surface) = if let Some(mut bake) = bake {
+        let surface = bake.surface.take();
+        let index = textures.len();
         textures.push((Encoding::Rgba8, baked_levels(bake)));
-        return Ok(Material {
-            texture: Some(textures.len() - 1),
-            metal: Metal::Alpha,
-            ..material
-        });
-    }
-    let mut texture = |name: Option<&str>, role| -> Result<Option<usize>> {
+        (Some(index), surface)
+    } else {
+        (None, None)
+    };
+    let texture = |name: Option<&str>,
+                   role: TextureRole,
+                   indices: &mut HashMap<_, _>,
+                   textures: &mut Vec<_>|
+     -> Result<Option<usize>> {
         name.map(|name| {
-            let entry = indices.entry((name.to_owned(), role));
+            let entry = indices.entry((name.to_owned(), role, edge));
             Ok(match entry {
                 std::collections::hash_map::Entry::Occupied(entry) => *entry.get(),
                 std::collections::hash_map::Entry::Vacant(entry) => {
@@ -420,35 +432,52 @@ fn material_of(
         })
         .transpose()
     };
-    let colour_index = texture(surface.color_texture.as_deref(), TextureRole::Colour)?;
-    // The weapon shader uses a separate roughness/metalness map. Other model
-    // shaders and custom paint bakes have different channel layouts.
-    let mut metal = Metal::None;
-    let grenade = name.starts_with("weapons/models/grenade/");
-    let maps = if grenade && surface.shader == "csgo_weapon" {
-        let layer = surface.surface_layers.first();
+    let colour_index = if baked_colour.is_some() {
+        baked_colour
+    } else {
+        texture(
+            surface.color_texture.as_deref(),
+            TextureRole::Colour,
+            indices,
+            textures,
+        )?
+    };
+    let layer = surface.surface_layers.first();
+    let normal_path = layer.and_then(|layer| layer.normal_roughness.as_deref());
+    let ao_path = layer.and_then(|layer| layer.occlusion.as_deref());
+    let mut metal = if baked_colour.is_some() {
+        Metal::Alpha
+    } else {
+        Metal::None
+    };
+    let maps = if surface.shader == "csgo_weapon" {
         let (packed, metalness_range, metalness_transition_bias) =
             material::weapon_roughness_metalness(&data)?;
+        let normal = texture(normal_path, TextureRole::Normal, indices, textures)?;
+        let painted = painted_surface.is_some();
+        let packed =
+            weapon_surface(source.package, packed, ao_path, painted_surface, edge)?.map(|bake| {
+                let index = textures.len();
+                textures.push((Encoding::Rgba8, baked_levels(bake)));
+                index
+            });
+        metal = Metal::None;
         super::format::SurfaceMaps {
-            normal: texture(
-                layer.and_then(|l| l.normal_roughness.as_deref()),
-                TextureRole::Normal,
-            )?,
+            normal,
             normal_roughness_in_blue: false,
-            roughness_metalness: texture(packed, TextureRole::Packed)?,
-            occlusion: texture(
-                layer.and_then(|l| l.occlusion.as_deref()),
-                TextureRole::Occlusion,
-            )?,
-            metalness_range,
+            roughness_metalness: packed,
+            occlusion: packed,
+            metalness_range: if painted { [0.0, 1.0] } else { metalness_range },
             metalness_transition_bias,
         }
-    } else if grenade && surface.shader == "csgo_simple_liquid" {
+    } else if surface.shader == "csgo_simple_liquid" {
         // The glass keeps its own shader layout: colour A is metalness and the
         // same sample provides its normal (RG) and surface roughness (B).
         let normal = texture(
             material::glass_normal_roughness(&data)?,
             TextureRole::Normal,
+            indices,
+            textures,
         )?;
         metal = Metal::Alpha;
         super::format::SurfaceMaps {
@@ -457,7 +486,15 @@ fn material_of(
             ..Default::default()
         }
     } else {
-        super::format::SurfaceMaps::default()
+        let normal = texture(normal_path, TextureRole::Normal, indices, textures)?;
+        let occlusion = texture(ao_path, TextureRole::Occlusion, indices, textures)?;
+        super::format::SurfaceMaps {
+            normal,
+            occlusion,
+            normal_roughness_in_blue: normal
+                .is_some_and(|index| textures[index].0 != Encoding::Bc5),
+            ..Default::default()
+        }
     };
     Ok(Material {
         texture: colour_index,

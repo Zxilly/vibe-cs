@@ -3,8 +3,9 @@
 //! little endian `f32` unless a member says otherwise. Positions are Source
 //! units with Z up; a quaternion is `x, y, z, w`.
 //!
-//! **`VPKT` v2, the player kit.** One per installation.
-//! - `skeleton`: the animation skeleton (`worldmodel.vnmskel`).
+//! **`VPKT` v3, the player kit.** One per installation.
+//! - `skeletons`: indexed native rigs. World and viewmodel come first,
+//!   followed by the weapon rigs referenced by secondary tracks.
 //! - `clips`: per pose class (`rifle`, `pistol`, `knife`) the `idle` and
 //!   `idleCrouch` stances and the `run`, `walk` and `crouch` gaits in eight
 //!   directions (`n`, `ne`, ... `nw`, relative to where the player faces). Each
@@ -14,18 +15,20 @@
 //! - `deltas`: per weapon animation folder, one additive frame to add to the
 //!   class's standing and one to its crouched pose:
 //!   `t = base.t + delta.t`, `q = base.q * delta.q`, `s = base.s + delta.s`.
-//! - `actionClips`: native additive firing poses and full reload poses, with
-//!   the clip duration and frame rate.
+//! - `actionClips`: native world and viewmodel actions with their skeleton
+//!   index, frame count, duration, additive flag, secondary tracks and events.
 //! - `weapons`: per item definition index, the pose class, the optional
 //!   delta and action clip names, and the model the weapon artifact is built
 //!   from.
 //!
-//! A pose holds `frames x bones` transforms relative to the parent bone as
-//! three views: translations (3 floats each), rotations (4) and scales (1),
-//! frame after frame.
+//! Bind, delta and class poses hold frame-major f32 translations, rotations
+//! and scales. Action tracks use bone-major packed views with constant
+//! channels stored once and animated channels quantized to 16 bits.
 //!
-//! **`VSKM` v4, a skinned model**: an agent, or a weapon. One vertex list,
+//! **`VSKM` v5, a skinned model**: an agent, or a weapon. One vertex list,
 //! one index list, and draws over ranges of it.
+//! - `role`, `modelPath` and `rig`: the presentation and native resource
+//!   identities. Named `attachments` carry a bone index and local transform.
 //! - `skeleton`: the model's own bones, its bind pose as a one-frame pose, and
 //!   `inverseBinds`, one column major 4x4 matrix per bone from model space at
 //!   bind into the bone's space. A vertex is placed at
@@ -39,9 +42,9 @@
 //!   linear multiplier of that colour; the `alpha` mode (`opaque`, `test`
 //!   drawing where alpha reaches `alphaCutoff`, `blend`, adding the colour
 //!   instead of mixing it when `additive`); `twoSided`; and `metal`: `none`, or
-//!   `alpha` when the texture's alpha is metalness. Grenade bodies carry linear
-//!   `HemiOct` `normal` (RG), `roughnessMetalness` (RG), `metalnessRange`,
-//!   `metalnessTransitionBias` and `occlusion` (R), sampled on the mesh UV.
+//!   `alpha` when the texture's alpha is metalness. Weapon bodies carry linear
+//!   `HemiOct` `normal` (RG) and packed roughness, metalness and occlusion (RGB).
+//!   `occlusion` names the packed map for blue AO or a separate map for red AO.
 //!   Glass with `normalRoughnessInBlue` reads roughness from the normal map's B.
 //! - `textures`: the map scene's mip layout. A two-channel normal or
 //!   roughness/metalness texture may retain its native BC5 blocks.
@@ -49,8 +52,13 @@
 //!   bone `weapon`, column major, so that
 //!   `weaponToPlayer = world(player bone 'wpn') x attach`; `null` on an agent.
 use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
 
-use super::PLAYER_ASSET_MAX_BYTES;
+use super::{
+    PLAYER_ASSET_MAX_BYTES,
+    kit::{SKELETON, VIEWMODEL},
+    nm::{self, ClipEvent},
+};
 use crate::{
     Result,
     container::{Encoding, Format, Texture},
@@ -58,7 +66,7 @@ use crate::{
 
 pub(super) const KIT: Format = Format {
     magic: *b"VPKT",
-    version: 2,
+    version: 3,
     limit: PLAYER_ASSET_MAX_BYTES,
     label: "player kit",
     bytes_label: "player kit bytes",
@@ -66,7 +74,7 @@ pub(super) const KIT: Format = Format {
 
 pub(super) const MODEL: Format = Format {
     magic: *b"VSKM",
-    version: 4,
+    version: 5,
     limit: PLAYER_ASSET_MAX_BYTES,
     label: "player model",
     bytes_label: "player model bytes",
@@ -90,6 +98,24 @@ pub(super) struct Skeleton {
     pub(super) parents: Vec<i32>,
     /// One frame.
     pub(super) bind: Pose,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(super) enum ModelRole {
+    #[default]
+    ThirdPerson,
+    FirstPerson,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct KitSkeleton {
+    pub(super) path: String,
+    #[serde(flatten)]
+    pub(super) skeleton: Skeleton,
+    /// Child rig index to the parent rig's attachment bone.
+    pub(super) secondary_mounts: BTreeMap<usize, usize>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -193,6 +219,8 @@ pub(super) struct Clip {
     /// other clips.
     pub(super) speed: Option<f32>,
     pub(super) pose: Pose,
+    pub(super) secondary: Vec<PoseTrack>,
+    pub(super) events: Vec<ClipEvent>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -207,11 +235,30 @@ pub(super) struct Delta {
 #[derive(Debug, Serialize, Deserialize)]
 pub(super) struct ActionClip {
     pub(super) name: String,
+    #[serde(flatten)]
+    pub(super) track: PoseTrack,
+}
+
+/// Per bone: one byte of animated-channel flags, followed by X/Y/Z
+/// translation, X/Y/Z/W rotation, and scale. A constant is one f32.
+/// An animated component is f32 minimum, f32 range, and one u16 per frame.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub(super) struct PackedPose {
+    pub(super) offset: usize,
+    pub(super) length: usize,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct PoseTrack {
+    pub(super) skeleton_id: usize,
     pub(super) frames: usize,
     pub(super) duration: f32,
     pub(super) fps: f32,
     pub(super) additive: bool,
-    pub(super) pose: Pose,
+    pub(super) pose: PackedPose,
+    pub(super) secondary: Vec<Self>,
+    pub(super) events: Vec<ClipEvent>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -230,6 +277,8 @@ pub(crate) struct Weapon {
     pub(crate) delta: Option<String>,
     pub(super) fire: Option<String>,
     pub(super) reload: Option<Reload>,
+    pub(super) world_actions: BTreeMap<String, String>,
+    pub(super) viewmodel_actions: BTreeMap<String, String>,
     /// The model, whose `body_hd` and `body_legacy` mesh groups are the bodies.
     pub(crate) model: String,
 }
@@ -237,11 +286,20 @@ pub(crate) struct Weapon {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct Kit {
-    pub(super) skeleton: Skeleton,
+    pub(super) skeletons: Vec<KitSkeleton>,
     pub(super) clips: Vec<Clip>,
     pub(super) deltas: Vec<Delta>,
     pub(super) action_clips: Vec<ActionClip>,
     pub(super) weapons: Vec<Weapon>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct Attachment {
+    pub(super) name: String,
+    pub(super) bone_index: usize,
+    pub(super) local_position: [f32; 3],
+    pub(super) local_rotation: [f32; 4],
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -329,6 +387,10 @@ pub(super) struct Draw {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct SkinnedModel {
+    pub(super) role: ModelRole,
+    pub(super) model_path: String,
+    pub(super) rig: Option<String>,
+    pub(super) attachments: Vec<Attachment>,
     pub(super) skeleton: Skeleton,
     /// Sixteen floats per bone.
     pub(super) inverse_binds: usize,
@@ -347,9 +409,6 @@ pub(super) struct SkinnedModel {
 
 /// Index 65535 restarts a primitive in WebGL2, so 16-bit indices name fewer.
 pub(super) const MAX_SHORT_VERTICES: usize = 65_535;
-/// Joints are bytes.
-const MAX_BONES: usize = 256;
-
 fn check_pose(binary: &[u8], format: &Format, pose: Pose, transforms: usize) -> Result<()> {
     for (offset, width) in [
         (pose.translations, 12),
@@ -371,21 +430,149 @@ fn check_skeleton(binary: &[u8], format: &Format, skeleton: &Skeleton) -> Result
         .iter()
         .zip(0..)
         .all(|(&parent, own)| parent == -1 || (0..own).contains(&parent));
-    if count == 0 || count > MAX_BONES || skeleton.parents.len() != count || !ordered {
+    if count == 0
+        || count > nm::MAX_BONES
+        || skeleton.parents.len() != count
+        || !ordered
+        || skeleton.bones.iter().any(String::is_empty)
+        || skeleton.bones.iter().collect::<BTreeSet<_>>().len() != count
+    {
         return Err(format.invalid("skeleton"));
     }
     check_pose(binary, format, skeleton.bind, count)
 }
 
+impl PackedPose {
+    pub(super) fn channels(
+        self,
+        binary: &[u8],
+        frames: usize,
+        bones: usize,
+        mut channel: impl FnMut(usize, usize, f32, f32, &[u8]),
+    ) -> Result<()> {
+        let invalid = || KIT.invalid("packed pose");
+        let mut data = KIT.view(binary, self.offset, self.length)?;
+        fn float(data: &mut &[u8]) -> Option<f32> {
+            let (bytes, rest) = data.split_first_chunk::<4>()?;
+            *data = rest;
+            let value = f32::from_le_bytes(*bytes);
+            value.is_finite().then_some(value)
+        }
+        for bone in 0..bones {
+            let (&flags, rest) = data.split_first().ok_or_else(invalid)?;
+            data = rest;
+            for component in 0..8 {
+                let min = float(&mut data).ok_or_else(invalid)?;
+                let (range, samples) = if flags & (1 << component) != 0 {
+                    let range = float(&mut data).ok_or_else(invalid)?;
+                    if frames < 2 || range <= 0.0 || !(min + range).is_finite() {
+                        return Err(invalid());
+                    }
+                    let (samples, rest) = data.split_at_checked(frames * 2).ok_or_else(invalid)?;
+                    data = rest;
+                    (range, samples)
+                } else {
+                    (0.0, &[][..])
+                };
+                channel(bone, component, min, range, samples);
+            }
+        }
+        if !data.is_empty() {
+            return Err(invalid());
+        }
+        Ok(())
+    }
+}
+
+fn check_track(
+    binary: &[u8],
+    track: &PoseTrack,
+    skeletons: &[KitSkeleton],
+    secondary: bool,
+    depth: usize,
+    decoded: &mut usize,
+) -> Result<()> {
+    let invalid = || KIT.invalid("animation track");
+    let skeleton = skeletons.get(track.skeleton_id).ok_or_else(invalid)?;
+    let bones = skeleton.skeleton.bones.len();
+    if depth > 4
+        || secondary != (track.skeleton_id >= 2)
+        || !(1..=nm::MAX_FRAMES).contains(&track.frames)
+        || !track.duration.is_finite()
+        || !track.fps.is_finite()
+        || (track.frames == 1 && (track.duration < 0.0 || track.fps != 0.0))
+        || (track.frames > 1 && (track.duration <= 0.0 || track.fps <= 0.0))
+    {
+        return Err(invalid());
+    }
+    *decoded += track.frames * bones;
+    if *decoded > 8_000_000 {
+        return Err(KIT.invalid("decoded pose sample budget"));
+    }
+    track
+        .pose
+        .channels(binary, track.frames, bones, |_, _, _, _, _| {})?;
+    check_metadata(
+        binary,
+        &track.secondary,
+        &track.events,
+        skeletons,
+        depth,
+        decoded,
+    )
+}
+
+fn check_metadata(
+    binary: &[u8],
+    secondary: &[PoseTrack],
+    events: &[ClipEvent],
+    skeletons: &[KitSkeleton],
+    depth: usize,
+    decoded: &mut usize,
+) -> Result<()> {
+    if secondary.len() > nm::MAX_SECONDARIES
+        || events.len() > nm::MAX_EVENTS
+        || !events.iter().all(ClipEvent::valid)
+    {
+        return Err(KIT.invalid("clip metadata"));
+    }
+    for track in secondary {
+        check_track(binary, track, skeletons, true, depth + 1, decoded)?;
+    }
+    Ok(())
+}
+
 /// The manifest and binary section of a kit whose views and references hold.
 pub(super) fn parse_kit(bytes: &[u8]) -> Result<(Kit, &[u8])> {
     let (kit, binary): (Kit, _) = KIT.open(bytes)?;
-    check_skeleton(binary, &KIT, &kit.skeleton)?;
-    let bones = kit.skeleton.bones.len();
+    if kit.skeletons.len() > 256
+        || kit.skeletons.first().is_none_or(|rig| rig.path != SKELETON)
+        || kit.skeletons.get(1).is_none_or(|rig| rig.path != VIEWMODEL)
+    {
+        return Err(KIT.invalid("skeleton table"));
+    }
+    let mut rig_paths = BTreeSet::new();
+    for (id, rig) in kit.skeletons.iter().enumerate() {
+        check_skeleton(binary, &KIT, &rig.skeleton)?;
+        if !rig.path.ends_with(".vnmskel")
+            || !rig_paths.insert(&rig.path)
+            || rig.secondary_mounts.iter().any(|(&child, &bone)| {
+                child < 2
+                    || child == id
+                    || child >= kit.skeletons.len()
+                    || bone >= rig.skeleton.bones.len()
+            })
+        {
+            return Err(KIT.invalid("skeleton identity or secondary mount"));
+        }
+    }
+    let bones = kit.skeletons[0].skeleton.bones.len();
+    let mut decoded = 0;
     for clip in &kit.clips {
         let stance = !Motion::GAITS.contains(&clip.motion);
         let numbers = [clip.duration, clip.fps, clip.speed.unwrap_or(0.0)];
-        if clip.frames == 0
+        if !(1..=nm::MAX_FRAMES).contains(&clip.frames)
+            || clip.name.is_empty()
             || numbers
                 .iter()
                 .any(|value| !value.is_finite() || *value < 0.0)
@@ -399,6 +586,14 @@ pub(super) fn parse_kit(bytes: &[u8]) -> Result<(Kit, &[u8])> {
             .checked_mul(bones)
             .ok_or_else(|| KIT.invalid(format!("clip {}", clip.name)))?;
         check_pose(binary, &KIT, clip.pose, transforms)?;
+        check_metadata(
+            binary,
+            &clip.secondary,
+            &clip.events,
+            &kit.skeletons,
+            0,
+            &mut decoded,
+        )?;
     }
     for (index, delta) in kit.deltas.iter().enumerate() {
         if kit.deltas[..index]
@@ -410,28 +605,24 @@ pub(super) fn parse_kit(bytes: &[u8]) -> Result<(Kit, &[u8])> {
         check_pose(binary, &KIT, delta.stand, bones)?;
         check_pose(binary, &KIT, delta.crouch, bones)?;
     }
-    let mut actions = std::collections::BTreeMap::new();
+    let mut actions = BTreeMap::new();
     for clip in &kit.action_clips {
-        let invalid = || KIT.invalid(format!("action clip {}", clip.name));
-        if clip.name.is_empty()
-            || clip.frames < 2
-            || !clip.duration.is_finite()
-            || clip.duration <= 0.0
-            || !clip.fps.is_finite()
-            || clip.fps <= 0.0
-            || actions.insert(clip.name.as_str(), clip.additive).is_some()
-        {
-            return Err(invalid());
+        if clip.name.is_empty() || actions.insert(clip.name.as_str(), &clip.track).is_some() {
+            return Err(KIT.invalid(format!("action clip {}", clip.name)));
         }
-        let transforms = clip.frames.checked_mul(bones).ok_or_else(invalid)?;
-        check_pose(binary, &KIT, clip.pose, transforms)?;
+        check_track(binary, &clip.track, &kit.skeletons, false, 0, &mut decoded)?;
     }
-    let action_is = |name: &str, additive: bool| actions.get(name) == Some(&additive);
+    let action_is = |name: &str, additive: bool| {
+        actions
+            .get(name)
+            .is_some_and(|track| track.skeleton_id == 0 && track.additive == additive)
+    };
     let posed = |class: PoseClass, motion: Motion| {
         kit.clips
             .iter()
             .any(|clip| clip.class == class && clip.motion == motion)
     };
+    let mut items = BTreeSet::new();
     for weapon in &kit.weapons {
         let delta_known = weapon
             .delta
@@ -444,7 +635,17 @@ pub(super) fn parse_kit(bytes: &[u8]) -> Result<(Kit, &[u8])> {
         let reload_known = weapon.reload.as_ref().is_none_or(|reload| {
             action_is(&reload.stand, false) && action_is(&reload.crouch, false)
         });
-        if !delta_known
+        let bindings = [&weapon.world_actions, &weapon.viewmodel_actions];
+        if !items.insert(weapon.item)
+            || bindings.into_iter().enumerate().any(|(rig, bindings)| {
+                bindings.iter().any(|(action, name)| {
+                    action.is_empty()
+                        || actions
+                            .get(name.as_str())
+                            .is_none_or(|track| track.skeleton_id != rig)
+                })
+            })
+            || !delta_known
             || !fire_known
             || !reload_known
             || !posed(weapon.pose_class, Motion::Idle)
@@ -463,9 +664,32 @@ pub(super) fn parse_model(bytes: &[u8], weapon: bool) -> Result<(SkinnedModel, &
     let invalid = |what: &str| MODEL.invalid(what);
     check_skeleton(binary, &MODEL, &model.skeleton)?;
     let bones = model.skeleton.bones.len();
+    let mut attachment_names = BTreeSet::new();
+    if !model.model_path.ends_with(".vmdl")
+        || model
+            .rig
+            .as_ref()
+            .is_some_and(|path| !path.ends_with(".vnmskel"))
+        || (!weapon
+            && model.role == ModelRole::FirstPerson
+            && model.rig.as_deref() != Some(VIEWMODEL))
+        || model.attachments.len() > 512
+        || model.attachments.iter().any(|attachment| {
+            attachment.name.is_empty()
+                || !attachment_names.insert(&attachment.name)
+                || attachment.bone_index >= bones
+                || !attachment
+                    .local_position
+                    .iter()
+                    .chain(&attachment.local_rotation)
+                    .all(|value| value.is_finite())
+        })
+    {
+        return Err(invalid("model identity or attachment"));
+    }
     MODEL.view(binary, model.inverse_binds, bones * 64)?;
     let vertices = model.vertex_count;
-    if vertices == 0 {
+    if vertices == 0 || vertices > binary.len() / 12 {
         return Err(invalid("no vertices"));
     }
     MODEL.view(binary, model.positions, vertices * 12)?;
@@ -482,7 +706,10 @@ pub(super) fn parse_model(bytes: &[u8], weapon: bool) -> Result<(SkinnedModel, &
         count,
         width,
     } = model.indices;
-    let indices = MODEL.view(binary, offset, count * width)?;
+    let length = count
+        .checked_mul(width)
+        .ok_or_else(|| invalid("index length"))?;
+    let indices = MODEL.view(binary, offset, length)?;
     let highest = match width {
         2 if vertices <= MAX_SHORT_VERTICES => indices
             .as_chunks::<2>()
@@ -515,6 +742,8 @@ pub(super) fn parse_model(bytes: &[u8], weapon: bool) -> Result<(SkinnedModel, &
         for mip in &texture.mips {
             if mip.width == 0
                 || mip.height == 0
+                || mip.width > 512
+                || mip.height > 512
                 || mip.length != texture.encoding.level_bytes(mip.width, mip.height)
             {
                 return Err(invalid("texture level"));
@@ -559,6 +788,12 @@ pub(super) fn parse_model(bytes: &[u8], weapon: bool) -> Result<(SkinnedModel, &
             .all(|value| (0.0..=1.0).contains(value))
         {
             return Err(invalid("metalness range"));
+        }
+        if let Some(occlusion) = material.surface.occlusion
+            && material.surface.roughness_metalness == Some(occlusion)
+            && model.textures[occlusion].encoding != Encoding::Rgba8
+        {
+            return Err(invalid("packed surface encoding"));
         }
         if material.label.is_some() && material.texture.is_none() {
             return Err(MODEL.invalid("label material has no colour texture"));

@@ -808,11 +808,22 @@ uniform int waveIterations;
 uniform vec4 waveShape;       // high weight, sharpness, phase offset, normal strength
 uniform vec4 waterColumn;     // depth, maximum depth, fog strength, decay strength
 uniform vec2 waterOptics;     // plane offset in world units, reflection glossiness
-uniform vec3 waterBody;       // fog shadow strength, darkening, world units per Source unit
+uniform vec3 waterBody;       // fog shadow strength, darkening, Source units per world unit
 uniform vec2 waterRoughness;
 uniform vec3 fogColor;
 uniform vec3 decayColor;
 uniform vec4 waterGlint;      // reflectance, fresnel exponent, specular power, debris reflectance
+const float waterIor = 1.333;
+
+float waterRefractedCosine(float cosine) {
+  return sqrt(1.0 - (1.0 - cosine * cosine) / (waterIor * waterIor));
+}
+
+float waterFresnel(float cosine) {
+  float interfaceRatio = (waterIor - 1.0) / (waterIor + 1.0);
+  float f0 = interfaceRatio * interfaceRatio;
+  return f0 + (1.0 - f0) * pow(1.0 - cosine, 5.0);
+}
 #ifdef MAP_WATER_PERIMETER
   uniform highp sampler2D mapWaterEdgeLookup;
   uniform vec4 mapWaterEdgeGrid;       // origin xz, cell size, maximum feather
@@ -865,13 +876,23 @@ uniform vec4 waterGlint;      // reflectance, fresnel exponent, specular power, 
 
   float waterBedDepth(vec2 uv, float viewDepth, float surfaceHeight) {
     float bedHeight = cameraPosition.y + (waterViewRay(uv) * mat3(viewMatrix)).y * viewDepth;
-    return max(surfaceHeight - bedHeight, 0.0) * waterBody.z * 0.01;
+    return (surfaceHeight - bedHeight) * waterBody.z * 0.01;
   }
 
-  float waterOpticalDepth(float bed, float surface, float luminanceBias) {
-    // Linear view-space separation in hundreds of Source units. The
-    // reference depth buffer is reversed Z, while WebGL stores window depth.
-    return max(0.0, max(bed - surface, 0.0) * (waterBody.z * 0.01) - luminanceBias);
+  float waterRefractionCoverage(vec2 uv, float surfaceDepth, float surfaceHeight, out float column) {
+    float depth = textureLod(tOpaqueDepth, uv, 0.0).r;
+    column = 0.0;
+    if (depth >= 1.0) return 0.0;
+    float bed = waterViewDepth(depth);
+    float viewGap = (bed - surfaceDepth) * waterBody.z * 0.01;
+    column = waterBedDepth(uv, bed, surfaceHeight);
+    return smoothstep(0.0, shoreFeatherDepth, min(viewGap, column));
+  }
+
+  float waterOpticalDepth(float column, float refractedCosine, float luminanceBias) {
+    // A refracted ray travels more vertically than the view ray. Use the
+    // resolved bed height to bound the path even when the view grazes the water.
+    return clamp(column / refractedCosine - luminanceBias, 0.0, waterColumn.y);
   }
 #endif
 #ifdef MAP_WATER_DEBRIS
@@ -959,7 +980,7 @@ vec4 shadeWater() {
   vec3 view = normalize(toCamera);
   // Snell's law bounds the offline estimate at grazing angles.
   float noWaterView = clamp(abs(view.y), 0.0, 1.0);
-  float refractedCosine = sqrt(1.0 - (1.0 - noWaterView * noWaterView) / 1.777);
+  float refractedCosine = waterRefractedCosine(noWaterView);
   float perimeterCoverage = 1.0;
   #ifdef MAP_WATER_PERIMETER
     perimeterCoverage = waterPerimeterCoverage(vWorld);
@@ -971,6 +992,7 @@ vec4 shadeWater() {
     float straightColumn = 0.0;
     float surfaceDepth = 0.0;
     float luminanceBias = 0.0;
+    vec3 opaqueColor = vec3(0.0);
     if (hasOpaqueScene) {
       float sceneDepth = textureLod(tOpaqueDepth, screenUv, 0.0).r;
       float bed = waterViewDepth(sceneDepth);
@@ -981,9 +1003,9 @@ vec4 shadeWater() {
       vec3 surfaceOffset = vec3(offsetDirection.x, sqrt(max(view.y, 0.0)), offsetDirection.y)
         * (0.5 / waterBody.z - waterOptics.x);
       surfaceDepth = -((viewMatrix * vec4(vWorld, 1.0)).z + (mat3(viewMatrix) * surfaceOffset).z);
-      vec3 bedColor = textureLod(tOpaqueColor, screenUv, 0.0).rgb;
-      luminanceBias = 0.03 * clamp(dot(bedColor, vec3(0.2125, 0.7154, 0.0721)), 0.0, 0.4);
-      column = min(waterColumn.y, waterOpticalDepth(bed, surfaceDepth, luminanceBias));
+      opaqueColor = textureLod(tOpaqueColor, screenUv, 0.0).rgb;
+      luminanceBias = 0.03 * clamp(dot(opaqueColor, vec3(0.2125, 0.7154, 0.0721)), 0.0, 0.4);
+      column = waterOpticalDepth(straightColumn, refractedCosine, luminanceBias);
     } else column = min(waterColumn.y, waterColumn.x / refractedCosine * 0.01);
     float shoreline = perimeterCoverage * smoothstep(0.0, shoreFeatherDepth, straightColumn);
   #else
@@ -1016,7 +1038,6 @@ vec4 shadeWater() {
   vec3 rippled = normalize(flatNormal + tilt * 3.0);
 
   #ifdef MAP_WATER_OPAQUE_SCENE
-    vec3 opaqueColor = vec3(0.0);
     #ifdef MAP_WATER_CAUSTICS
       vec2 refractedUv = screenUv;
     #endif
@@ -1025,18 +1046,19 @@ vec4 shadeWater() {
       vec2 perturbation = (tilt * 3.0 * mat3(viewMatrix)).xy;
       vec2 offset = perturbation * min(waterRefractionLimit, column) * shoreline;
       vec2 displaced = clamp(screenUv + offset, halfPixel, 1.0 - halfPixel);
-      // Reject nearby foreground at the displaced sample before and after
-      // attenuating the offset. The second test catches depth discontinuities.
-      float candidateDepth = waterViewDepth(textureLod(tOpaqueDepth, displaced, 0.0).r);
-      float candidate = waterBedDepth(displaced, candidateDepth, vWorld.y);
-      offset *= smoothstep(0.0, shoreFeatherDepth, candidate);
+      // Check the first displaced ray and the shortened one. Crossing either
+      // the bed plane or a screen-depth discontinuity can pick up above-water rock.
+      float refractedColumn;
+      offset *= waterRefractionCoverage(displaced, surfaceDepth, vWorld.y, refractedColumn);
       displaced = clamp(screenUv + offset, halfPixel, 1.0 - halfPixel);
-      float refractedDepth = waterViewDepth(textureLod(tOpaqueDepth, displaced, 0.0).r);
-      if (waterBedDepth(displaced, refractedDepth, vWorld.y) <= 0.0) displaced = screenUv;
-      else column = min(waterColumn.y, waterOpticalDepth(refractedDepth, surfaceDepth, luminanceBias));
-      opaqueColor = textureLod(tOpaqueColor, displaced, 0.0).rgb;
+      float refractedCoverage = waterRefractionCoverage(displaced, surfaceDepth, vWorld.y, refractedColumn);
+      if (refractedCoverage > 0.0) {
+        column = mix(column, waterOpticalDepth(refractedColumn, refractedCosine, luminanceBias), refractedCoverage);
+        vec3 refractedColor = textureLod(tOpaqueColor, displaced, 0.0).rgb;
+        opaqueColor = mix(opaqueColor, refractedColor, refractedCoverage);
+      }
       #ifdef MAP_WATER_CAUSTICS
-        refractedUv = displaced;
+        refractedUv = mix(screenUv, displaced, refractedCoverage);
       #endif
     }
   #endif
@@ -1080,15 +1102,22 @@ vec4 shadeWater() {
   float behind = through * waterBody.y * dot(decay, vec3(0.2125, 0.7154, 0.0721)) * (1.0 - scatter);
 
   float reflectance = clamp(mix(waterGlint.x, waterGlint.w, cover), 0.0, 1.0);
-  float fresnel = pow(max(1.0 - clamp(dot(view, rippled), 0.0, 1.0), 1e-9), waterGlint.y);
+  float noV = clamp(dot(view, rippled), 0.0, 1.0);
+  float fresnel = pow(max(1.0 - noV, 1e-9), waterGlint.y);
   float mirror = (fresnel * (1.0 - reflectance) + reflectance) * (1.0 - edge * 0.75);
+  #ifdef MAP_WATER_OPAQUE_SCENE
+    if (hasOpaqueScene) {
+      float debrisMirror = mix(clamp(waterGlint.w, 0.0, 1.0), 1.0, fresnel);
+      mirror = mix(waterFresnel(noV), debrisMirror, cover) * (1.0 - edge * 0.75);
+    }
+  #endif
   #ifdef MAP_WATER_FOAM
     mirror *= 1.0 - foam;
   #endif
 
   vec3 reflectedRay = reflect(-view, rippled);
   #ifdef MAP_WATER_OPAQUE_SCENE
-    mirror = clamp(mirror * 1.5, 0.0, 1.0);
+    if (!hasOpaqueScene) mirror = min(mirror * 1.5, 1.0);
   #endif
   float aligned = clamp(dot(sunDirection, reflectedRay), 1e-4, 1.0);
   float exponent = mix(waterGlint.z, waterGlint.w * 8.0, edge) * mix(2.0, 0.2, clamp(rough, 0.0, 1.0));
@@ -1099,14 +1128,19 @@ vec4 shadeWater() {
   #ifdef MAP_LOCAL_REFLECTION
     float reflectionRoughness = clamp(rough, 0.0, 1.0);
     #ifdef MAP_WATER_OPAQUE_SCENE
-      // The probe lobe uses glossiness, while painted roughness drives waves.
-      vec3 reflectionNormal = normalize(flatNormal + 6.0 * (rippled - flatNormal));
-      vec3 viewNormal = mat3(viewMatrix) * reflectionNormal;
-      viewNormal.yz *= 2.0;
-      reflectedRay = reflect(-view, normalize(viewNormal) * mat3(viewMatrix));
       reflectionRoughness = max(0.01, 1.0 - waterOptics.y);
     #endif
     vec3 reflected = sampleLocalReflection(vWorld, reflectedRay, reflectionRoughness);
+    #ifdef MAP_WATER_OPAQUE_SCENE
+      if (hasOpaqueScene && mapHasSky && reflectedRay.y > 0.0) {
+        // On a sunlit surface the upper hemisphere includes the open sky.
+        // Remove the backdrop's display gain before mixing it into the probe.
+        vec3 skyRadiance = sampleMapSky(reflectedRay, reflectionRoughness * mapSkyMaxLod)
+          / max(skyIntensity, vec3(1.0));
+        float skyVisibility = smoothstep(0.0, 0.1, reflectedRay.y) * sunVisibility;
+        reflected = mix(reflected, skyRadiance, skyVisibility);
+      }
+    #endif
   #else
     vec3 reflected = light.rgb;
   #endif
@@ -1120,12 +1154,19 @@ vec4 shadeWater() {
         transmitted = submergedCaustics(transmitted, refractedUv, vWorld, flatNormal, sunVisibility, open);
       #endif
       transmitted = transmitted * through * (1.0 - scatter) * (1.0 - mirror);
+      vec3 clearReflection = reflected;
       #ifdef MAP_FOG
         vec4 air = mapFogTransfer(vWorld, cameraPosition);
         float contribution = 1.0 - through * (1.0 - mirror);
         colour = colour * air.a + air.rgb * contribution;
+        clearReflection = reflected * air.a + air.rgb;
       #endif
-      surface = vec4(mapTonemap(colour + transmitted), shoreline);
+      // The clear interface still reflects when the optical column tends to
+      // zero. Increase the contribution of the shaded body with silt depth
+      // or when foam and debris cover the water.
+      vec3 clearWater = mix(opaqueColor, clearReflection, mirror);
+      float bodyCoverage = 1.0 - through;
+      surface = vec4(mapTonemap(mix(clearWater, colour + transmitted, bodyCoverage)), shoreline);
     } else
   #endif
   {

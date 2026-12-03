@@ -3,6 +3,7 @@ import { expect, it } from 'vitest';
 
 import { decodeMapScene, type MapDetail, type MapMaterialEffects } from '../../data/mapSceneBinary';
 import { mockMapScene } from '../../dev/mockMapScene';
+import { FRAGMENT_COMPOSITES } from './mapSceneShaders';
 import { bindSurfaceMaps, surfaceResponseShader } from './mapSurfaceResponse';
 
 it('declares one sampler for a normal texture shared across separately mapped layers', () => {
@@ -148,4 +149,16 @@ it('binds linear shoreline foam and debris normals and only enables caustics ove
   bindSurfaceMaps(data, batch, () => new Texture(), new Set(), fallback);
   expect(fallback).not.toHaveProperty('MAP_WATER_CAUSTICS');
   expect(fallback).not.toHaveProperty('MAP_WATER_DEBRIS_NORMAL');
+});
+
+it('uses dielectric Fresnel for a clear water interface and authored reflectance for debris', () => {
+  expect(FRAGMENT_COMPOSITES).toContain('const float waterIor = 1.333;');
+  expect(FRAGMENT_COMPOSITES).toContain('float waterFresnel(float cosine)');
+  expect(FRAGMENT_COMPOSITES).toContain('mix(waterFresnel(noV), debrisMirror, cover)');
+});
+
+it('checks both scene depth and bed height before displacing water refraction across a shoreline', () => {
+  expect(FRAGMENT_COMPOSITES).toContain('float waterRefractionCoverage(');
+  expect(FRAGMENT_COMPOSITES).toContain('waterRefractionCoverage(displaced, surfaceDepth, vWorld.y, refractedColumn)');
+  expect(FRAGMENT_COMPOSITES).toContain('mix(opaqueColor, refractedColor, refractedCoverage)');
 });

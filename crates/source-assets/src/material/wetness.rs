@@ -27,6 +27,7 @@ pub(crate) struct WetnessParams {
     pub(crate) darkening: [f32; 3],
     pub(crate) sediment_tint: [f32; 3],
     pub(crate) sediment_opacity: f32,
+    /// Authored height. The VFX binding resolves it as `height * 2 - 1`.
     pub(crate) sediment_height: f32,
     pub(crate) puddle_height: f32,
     pub(crate) puddle_strength: f32,

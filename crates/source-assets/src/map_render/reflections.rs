@@ -48,10 +48,13 @@ pub(super) fn load(
         })
         .filter_map(|entity| probe(entity, texture.slices))
         .collect::<Vec<_>>();
+    let mut cube_axes = vec![None; usize::from(texture.slices)];
     for probe in &mut probes {
+        let slice = usize::from(probe.slice);
+        cube_axes[slice] = Some(probe.rows);
         probe.normalization = texture
             .radiance_sh
-            .get(usize::from(probe.slice))
+            .get(slice)
             .map(|coefficients| normalization(coefficients, probe.rows));
     }
     if probes.is_empty() || probes.len() > REFLECTION_MAX_PROBES {
@@ -63,6 +66,7 @@ pub(super) fn load(
             .cmp(&a.priority)
             .then_with(|| volume(a).total_cmp(&volume(b)))
     });
+    let columns = reflection_columns(texture.slices);
     let mips = (0..REFLECTION_MIPS)
         .map(|level| {
             // Use the full roughness span even though the output has fewer mips.
@@ -72,7 +76,8 @@ pub(super) fn load(
                 &texture.level(source_level)?,
                 edge,
                 REFLECTION_EDGE >> level,
-                texture.slices,
+                columns,
+                &cube_axes,
             ))
         })
         .collect::<Result<Vec<_>>>()?;
@@ -151,12 +156,18 @@ fn normalization(coefficients: &[f32; 27], axes: [[f32; 3]; 3]) -> [f32; 4] {
     ]
 }
 
-fn atlas(blocks: &[u8], face: usize, tile: usize, slices: u16) -> Vec<u8> {
-    let columns = reflection_columns(slices);
+fn atlas(
+    blocks: &[u8],
+    face: usize,
+    tile: usize,
+    columns: usize,
+    cube_axes: &[Option<[[f32; 3]; 3]>],
+) -> Vec<u8> {
     let face_bytes = face.div_ceil(4).pow(2) * 16;
     let tile_data = blocks
         .par_chunks_exact(face_bytes * 6)
-        .map(|cube| octahedron(cube, face, tile, face_bytes))
+        .zip(cube_axes.par_iter().copied())
+        .map(|(cube, axes)| octahedron(cube, face, tile, face_bytes, axes))
         .collect::<Vec<_>>();
     let row_bytes = columns * tile * 4;
     let mut bytes = vec![0; row_bytes * columns * tile];
@@ -176,7 +187,13 @@ fn atlas(blocks: &[u8], face: usize, tile: usize, slices: u16) -> Vec<u8> {
     clippy::cast_sign_loss,
     reason = "coordinates of bounded mip tiles and face texels"
 )]
-fn octahedron(cube: &[u8], face: usize, tile: usize, face_bytes: usize) -> Vec<u8> {
+fn octahedron(
+    cube: &[u8],
+    face: usize,
+    tile: usize,
+    face_bytes: usize,
+    axes: Option<[[f32; 3]; 3]>,
+) -> Vec<u8> {
     let blocks_per_row = face.div_ceil(4);
     let mut decoded = vec![[0.0; 3]; 6 * face * face];
     for (side, blocks) in cube.chunks_exact(face_bytes).enumerate() {
@@ -194,7 +211,17 @@ fn octahedron(cube: &[u8], face: usize, tile: usize, face_bytes: usize) -> Vec<u
     let coordinate = |index| ((index as f32 + 0.5) / tile as f32 - 0.125) / 0.375 - 1.0;
     for y in 0..tile {
         for x in 0..tile {
-            let direction = from_oct(coordinate(x), coordinate(y));
+            let world_direction = from_oct(coordinate(x), coordinate(y));
+            // The PC environment shader samples the capture in the probe's
+            // coordinate frame. Atlas callers supply Source world directions.
+            let direction = axes.map_or(world_direction, |rows| {
+                rows.map(|r| {
+                    r[0].mul_add(
+                        world_direction[0],
+                        r[1].mul_add(world_direction[1], r[2] * world_direction[2]),
+                    )
+                })
+            });
             let (side, uv) = cube_face(direction);
             let position =
                 uv.map(|v| ((v + 1.0) * 0.5 * face as f32 - 0.5).clamp(0.0, (face - 1) as f32));

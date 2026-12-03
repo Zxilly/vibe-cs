@@ -62,8 +62,9 @@ export function bindWetness(
     wetSediment: { value: new Vector4(...wetness.sedimentTint, wetness.sedimentOpacity) },
     wetPuddle: { value: new Vector4(wetness.puddleHeight, wetness.puddleStrength, wetness.puddleSoftness, wetness.puddleRoughness) },
     wetEdge: { value: new Vector4(wetness.edgeSpread, wetness.edgeSoftness, wetness.edgeStrength, wetness.sheenStrength) },
+    // The VFX material expression resolves the authored sediment height before the pixel shader.
     wetHeightShape: { value: new Vector4(wetness.horizontalTolerance, wetness.underlyingHeightInfluence,
-      wetness.sedimentHeight, wetness.adjustHeight ? 1 : 0) },
+      Math.fround(wetness.sedimentHeight) * 2 - 1, wetness.adjustHeight ? 1 : 0) },
     wetAnimation: { value: [wetness.rainStrength, wetness.rippleStrength] },
     wetVerticalPuddles: { value: wetness.verticalPuddles },
   };
@@ -204,7 +205,7 @@ float applyMapWetness(vec3 face, inout vec3 albedo, inout vec3 normal, out vec3 
     puddle = (1.0 - smoothstep(puddleLevel - (max(vPaint.w, 0.001) + 2.0 * softness), puddleLevel + softness, wetHeight)) * fade;
     edge = max((1.0 - smoothstep(level * 0.8 - wetEdge.x, coverage, wetHeight)) * wetEdge.z * fade, puddle) * wetPuddle.y;
     depth = coverage - 1.0 - wetHeight;
-    sediment = wetSat(depth + wetHeightShape.z * 2.0 - 1.0) * wetSediment.a * puddle;
+    sediment = wetSat(depth + wetHeightShape.z) * wetSediment.a * puddle;
     sheen = wetSat(sheen + puddle);
     amount = max(sheen * (1.0 - drying), edge);
     normalMix = wetSat(puddle * wetPuddle.y * 4.0);

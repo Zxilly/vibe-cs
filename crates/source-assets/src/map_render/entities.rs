@@ -58,6 +58,27 @@ impl Entity {
         number(self.get(key)?)
     }
 
+    pub(super) fn scalar(&self, key: &str, default: f32) -> f32 {
+        #[allow(
+            clippy::cast_possible_truncation,
+            reason = "number validates f32 range"
+        )]
+        self.number(key).map_or(default, |value| value as f32)
+    }
+
+    /// Direct-shadow slots of local lights in lightmap 8.2. Slot zero is the sun.
+    pub(super) fn local_shadow_index(&self) -> Option<u8> {
+        match self
+            .number("bakedshadowindex")
+            .or_else(|| self.number("bakelightindex"))?
+        {
+            1.0 => Some(1),
+            2.0 => Some(2),
+            3.0 => Some(3),
+            _ => None,
+        }
+    }
+
     /// False when absent.
     pub(super) fn flag(&self, key: &str) -> bool {
         match self.get(key) {

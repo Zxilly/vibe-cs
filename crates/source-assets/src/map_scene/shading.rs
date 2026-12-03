@@ -121,7 +121,7 @@ pub(crate) struct LayerParams {
     pub(crate) color_replace: f32,
     pub(crate) facing: Option<Facing>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) border_roughness: Option<crate::material::BorderRoughness>,
+    pub(crate) border_roughness: Option<crate::material::LayerBorder>,
 }
 
 /// Limits a layer to surfaces that face a direction.

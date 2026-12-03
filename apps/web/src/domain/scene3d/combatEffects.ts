@@ -5,6 +5,7 @@ import {
 } from 'three';
 
 import type { NativeUtilitySpriteBundle, NativeUtilitySprites } from '../../data/utilitySprites';
+import type { UtilitySpriteAtlas } from '../../data/utilitySpriteBinary';
 import type { ReplayBulletTrace, ReplayFrameRecord } from '../../shared/desktop/dto';
 import { frameIndexAtTick, replayEventsBetween } from '../map/replayModel';
 import { fireCurve, fireFrameAt, fireMovement, type FireCurveKey, type FireSequence } from './fireSheetAnimation';
@@ -12,6 +13,7 @@ import { createTexture } from './mapSceneTextures';
 import type { PlayerReplayEvents } from './playerPose';
 import type { RagdollSurfaceQuery as WorldSurfaceQuery } from './playerRagdoll';
 import { sourcePoint } from './sceneMath';
+import { particleCurve, particleGrowth, particleRange } from './utilityParticles';
 import { bulletSurfaceContact, type WorldSurfaceQuery as BulletSurfaceQuery } from './worldDecals';
 import type { C4PointLight } from './worldDynamics';
 
@@ -762,7 +764,7 @@ class CombatLayer {
 /** World and viewmodel groups belong to their respective HDR scenes/cameras. */
 export class CombatEffectsRenderer {
   private readonly spriteUniforms = spriteUniforms();
-  private sprites: NativeUtilitySpriteBundle | null = null;
+  private sprites: (NativeUtilitySpriteBundle & Pick<UtilitySpriteAtlas, 'particles'>) | null = null;
   private readonly worldLayer = new CombatLayer('world', this.spriteUniforms);
   private viewLayer: CombatLayer | null = null;
   readonly world = this.worldLayer.root;
@@ -793,7 +795,7 @@ export class CombatEffectsRenderer {
     this.shellPaths.clear();
   }
 
-  setNativeSprites(sprites: NativeUtilitySpriteBundle | null): void {
+  setNativeSprites(sprites: (NativeUtilitySpriteBundle & Pick<UtilitySpriteAtlas, 'particles'>) | null): void {
     if (this.sprites === sprites) return;
     this.sprites = sprites;
     this.spriteUniforms.hasNativeSprites.value = sprites !== null;
@@ -915,17 +917,29 @@ export class CombatEffectsRenderer {
       }
     }
     const trace = shot.trace;
-    if (trace !== undefined && combatShotHasTracer(shot, frame.showSuppressedTracers)) this.tracer(trace.start, trace.end, age);
+    if (trace !== undefined && combatShotHasTracer(shot, frame.showSuppressedTracers)) this.tracer(trace.start, trace.end, age, shot.weaponItem);
   }
 
-  private tracer(start: Point, end: Point, age: number): void {
+  private tracer(start: Point, end: Point, age: number, item = 7): void {
     if (age >= 0.11) return;
     const length = this.direction.copy(end).sub(start).length();
-    const lifetime = Math.max(0.06, Math.min(0.11, length / 18000 + 0.055));
+    const profiles = this.sprites?.particles;
+    const profile = profiles?.[PISTOLS.has(item) ? 'tracerPistol' : item === 9 || item === 40 ? 'tracerSniper' : 'tracerRifle'];
+    const speed = profile?.speed?.[0] ?? 18000;
+    const lifetime = Math.max(0.06, Math.min(0.11, length / speed + 0.055));
     if (length <= 0.01 || age >= lifetime) return;
     this.a.copy(start).lerp(end, clamp01((age - 0.042) / (lifetime - 0.042)));
     this.b.copy(start).lerp(end, Math.max(0.025, clamp01(age / (lifetime - 0.028))));
-    this.worldLayer.additive.push(3, 'tracer', this.a, this.b, 0.71, 0, 2.4, 0.72, 0.17, 1 - (age / lifetime) ** 4);
+    if (profile?.trailTime) {
+      const reach = Math.min(speed * particleRange(profile.trailTime, 0.5), profile.maxTrailLength ?? Infinity);
+      const span = this.a.distanceTo(this.b);
+      if (span > reach) this.a.lerp(this.b, 1 - reach / span);
+    }
+    const tint = profile?.color?.[0];
+    const alpha = profile?.alpha ? particleRange(profile.alpha, 0.5) / 0.656863 : 1;
+    this.worldLayer.additive.push(3, 'tracer', this.a, this.b, (profile?.radiusScale ?? 0.5) * 1.42, 0,
+      tint ? 2.4 * tint[0] / 255 : 2.4, tint ? 0.72 * tint[1] / 255 : 0.72,
+      tint ? 0.17 * tint[2] / 255 : 0.17, alpha * (1 - (age / lifetime) ** 4));
   }
 
   private resolve(frame: CombatFrame, shot: CombatShot, perspective: CombatPerspective, shellTick: number): void {
@@ -983,32 +997,55 @@ export class CombatEffectsRenderer {
     const count = suppressed ? 1 : sniper ? 4 : 6;
     const sprite = alternate ? 'muzzleAlternate' : 'muzzleFire';
     const curve = pistol ? pistolFlashRadius : sniper ? sniperFlashRadius : alternate ? akAlternateRadius : akFlashRadius;
+    const profiles = this.sprites?.particles;
+    const profile = profiles?.[pistol ? 'muzzlePistol' : sniper ? 'muzzleSniper' : alternate ? 'muzzleAlternate' : 'muzzleRifle'];
+    const speedRange = profile?.velocity;
+    const spatialRange = profile?.offset;
+    const colors = profile?.color;
+    const colorMin = colors ? rgb(...colors[0]) : gasColorMin;
+    const colorMax = colors ? rgb(...colors[1]) : gasColorMax;
+    const colorScale = profile?.renderTint ? rgb(...profile.renderTint) : alternate ? alternateGasTint : [1, 1, 1] as const;
     for (let i = 0; i < count; i++) {
       const salt = 24 + i * 7;
-      const life = suppressed ? 0.045 : sniper ? lerp(0.15, 0.20, noise(id, salt))
+      const life = suppressed ? 0.045 : profile?.life ? particleRange(profile.life, noise(id, salt)) : sniper ? lerp(0.15, 0.20, noise(id, salt))
         : alternate ? lerp(0.05, 0.095, noise(id, salt)) : 0.05;
       if (age >= life) continue;
       const ordinal = i / Math.max(1, count - 1);
       const distribution = ordinal * lerp(alternate ? 0.1 : 0.5, 1, noise(id, salt + 1));
-      const speed = pistol ? 0 : sniper ? 10 : alternate ? 50 : lerp(100, 150, noise(id, salt + 2));
-      const axial = pistol ? 10 * distribution : sniper ? 1 + 3 * ordinal
+      const motionSeed = noise(id, salt + 2);
+      const speed = speedRange ? lerp(speedRange[0][0], speedRange[1][0], motionSeed)
+        : pistol ? 0 : sniper ? 10 : alternate ? 50 : lerp(100, 150, motionSeed);
+      const axial = spatialRange ? lerp(spatialRange[0][0], spatialRange[1][0], distribution)
+        : pistol ? 10 * distribution : sniper ? 1 + 3 * ordinal
         : alternate ? 15 * distribution : lerp(3, 20, distribution);
-      this.a.copy(this.origin).addScaledVector(muzzleDirection, (axial + fireMovement(age, speed, 0, 0.8)) * scale);
-      const baseRadius = lerp(alternate ? 0.75 : 1, alternate ? 1 : 1.5, noise(id, salt + 3));
-      const radius = fireCurve(curve, sniper ? i : distribution) * baseRadius * scale * (alternate || pistol || sniper ? 1 : 0.5);
-      const opacity = suppressed ? 0.12 : sniper ? lerp(0.47, 0.71, noise(id, salt + 4))
-        : pistol ? lerp(0.196078, 0.392157, noise(id, salt + 4))
-        : alternate ? lerp(0.705882, 0.784314, noise(id, salt + 4)) : lerp(0.235294, 0.588235, noise(id, salt + 4));
+      const damping = 1 - (profile?.drag ?? 0.2);
+      this.a.copy(this.origin).addScaledVector(muzzleDirection, (axial + fireMovement(age, speed, 0, damping)) * scale);
+      if (profile?.gravity) this.a.y += fireMovement(age, 0, profile.gravity[2], damping);
+      const baseRadius = particleRange(profile?.radius ?? (alternate ? [0.75, 1] : [1, 1.5]), noise(id, salt + 3));
+      const u = sniper ? i : distribution;
+      const nativeRadius = profile?.radiusCurve ? particleCurve(profile.radiusCurve, u) : fireCurve(curve, u);
+      const size = profile?.growth ? particleGrowth(profile.growth, age / life) : 1;
+      const radius = nativeRadius * baseRadius * scale * size * (profile?.radiusScale ?? (alternate || pistol || sniper ? 1 : 0.5));
+      const opacityRange = profile?.alpha ?? (sniper ? [0.47, 0.71] : pistol ? [0.196078, 0.392157]
+        : alternate ? [0.705882, 0.784314] : [0.235294, 0.588235]);
+      const opacity = suppressed ? 0.12 : particleRange(opacityRange, noise(id, salt + 4));
       const tint = noise(id, salt + 5);
-      const color = alternate ? alternateGasTint : [1, 1, 1] as const;
-      const overbright = 4; // m_flOverbrightFactor, with m_flAddSelfAmount = 1 in the additive renderer.
+      const fadeOut = profile?.fadeOut;
+      const fade = fadeOut && !profile?.fadeOutAbsolute
+        ? 1 - clamp01((age / life - fadeOut[0]) / Math.max(0.001, fadeOut[1] - fadeOut[0]))
+        : clamp01((life - age) / (fadeOut?.[1] ?? PRIMARY_FLASH_FADE));
+      const overbright = profile?.overbright ?? 4;
       const sequence = Math.floor((sniper ? 3 : 4) * noise(id, salt + 6));
       const frame = alternate ? lerp(0.35, 0.85, distribution) + 9 * age : lerp(0.25, 0.8, tint) + 5 * age;
+      const colorFade = profile?.colorFade;
+      const [from, to] = profile?.colorFadeWindow ?? [0, 1];
+      const colorProgress = colorFade && to > from ? clamp01((age / life - from) / (to - from)) : 0;
       layer.additive.push(0, sprite, this.a, this.a, radius * (suppressed ? 0.5 : transfer.gasRadius),
-        Math.PI * 2 * tint, overbright * color[0] * lerp(gasColorMin[0], gasColorMax[0], tint) * transfer.gas[0],
-        overbright * color[1] * lerp(gasColorMin[1], gasColorMax[1], tint) * transfer.gas[1],
-        overbright * color[2] * lerp(gasColorMin[2], gasColorMax[2], tint) * transfer.gas[2],
-        opacity * clamp01((life - age) / PRIMARY_FLASH_FADE), this.manualFrame(sprite, sequence, frame * 10));
+        Math.PI * 2 * tint,
+        overbright * colorScale[0] * lerp(lerp(colorMin[0], colorMax[0], tint), (colorFade?.[0] ?? 255) / 255, colorProgress) * transfer.gas[0],
+        overbright * colorScale[1] * lerp(lerp(colorMin[1], colorMax[1], tint), (colorFade?.[1] ?? 255) / 255, colorProgress) * transfer.gas[1],
+        overbright * colorScale[2] * lerp(lerp(colorMin[2], colorMax[2], tint), (colorFade?.[2] ?? 255) / 255, colorProgress) * transfer.gas[2],
+        opacity * fade, this.manualFrame(sprite, sequence, frame * 10));
     }
     if (!suppressed && age < MUZZLE_CORE_SECONDS) {
       this.muzzleCore(layer, id, age, scale, sniper || pistol ? 4 : 3, rifle);
@@ -1016,20 +1053,25 @@ export class CombatEffectsRenderer {
     }
     if (age <= 0.035) return;
     const smokeCount = suppressed ? 1 : pistol ? 3 : 2;
+    const smoke = profiles?.muzzleSmoke;
+    const smokeVelocity = smoke?.velocity;
+    const damping = 1 - (smoke?.drag ?? 0.35);
+    const smokeColor = smoke?.color ? rgb(...smoke.color[0]) : smokeTint;
     for (let i = 0; i < smokeCount; i++) {
       const salt = 70 + i * 6;
-      const life = lerp(0.2, 0.5, noise(id, salt));
+      const life = particleRange(smoke?.life ?? [0.2, 0.5], noise(id, salt));
       const t = age / life;
-      const speed = lerp(100, 450, noise(id, salt + 1));
+      const speed = lerp(smokeVelocity?.[0][0] ?? 100, smokeVelocity?.[1][0] ?? 450, noise(id, salt + 1));
       this.a.copy(this.origin).addScaledVector(muzzleDirection,
-        (lerp(1, 3, noise(id, salt + 2)) + fireMovement(age, speed, 0, 0.65)) * scale);
-      this.a.y += fireMovement(age, 0, 40, 0.65);
-      const radius = lerp(4, 7, noise(id, salt + 3)) * (2 + 2 * t) * scale;
-      const alpha = lerp(0.15, 0.30, noise(id, salt + 4)) * clamp01((age - 0.035) / 0.05)
+        (lerp(1, 3, noise(id, salt + 2)) + fireMovement(age, speed, 0, damping)) * scale);
+      this.a.y += fireMovement(age, 0, smoke?.gravity?.[2] ?? 40, damping);
+      const radius = particleRange(smoke?.radius ?? [4, 7], noise(id, salt + 3))
+        * (smoke?.growth ? particleGrowth(smoke.growth, t) : 2 + 2 * t) * scale;
+      const alpha = particleRange(smoke?.alpha ?? [0.15, 0.30], noise(id, salt + 4)) * clamp01((age - 0.035) / 0.05)
         * (1 - t) * clamp01((MUZZLE_ATTACHMENT_SECONDS - age) / 0.10);
       const roll = noise(id, salt + 5);
       layer.alpha.push(2, 'muzzleSmoke', this.a, this.a, radius, roll * 2 * Math.PI,
-        ...smokeTint, alpha, this.manualFrame('muzzleSmoke', Math.floor(2 * roll), t));
+        ...smokeColor, alpha, this.manualFrame('muzzleSmoke', Math.floor(2 * roll), t));
     }
   }
 
@@ -1037,8 +1079,9 @@ export class CombatEffectsRenderer {
     const { muzzleDirection } = this.pose;
     const transfer = (rifle ? rifleRadiance : muzzleRadiance)[layer.perspective];
     const corona = rifle ? rifleCoronaTint : compensatorBloomTint;
-    const fade = clamp01((MUZZLE_CORE_SECONDS - age) / PRIMARY_FLASH_FADE);
-    const radius = lerp(2, 5, noise(id, 94)) * scale;
+    const profile = this.sprites?.particles?.muzzleCore;
+    const fade = clamp01(((profile?.life?.[0] ?? MUZZLE_CORE_SECONDS) - age) / (profile?.fadeOut?.[1] ?? PRIMARY_FLASH_FADE));
+    const radius = particleRange(profile?.radius ?? [2, 5], noise(id, 94)) * scale;
     const r = compensatorTint[0] * overbright * transfer.core[0];
     const g = compensatorTint[1] * overbright * transfer.core[1];
     const b = compensatorTint[2] * overbright * transfer.core[2];
@@ -1051,13 +1094,13 @@ export class CombatEffectsRenderer {
       corona[1] * overbright * transfer.glow[1],
       corona[2] * overbright * transfer.glow[2], fade);
     layer.additive.push(0, 'muzzleFlame', this.a, this.a, radius * transfer.coreRadius, noise(id, 1) * 2 * Math.PI,
-      r, g, b, fade * 0.705882, this.manualFrame('muzzleFlame', 0, 0.65 + 5 * age));
+      r, g, b, fade * (profile?.alpha?.[0] ?? 0.705882), this.manualFrame('muzzleFlame', 0, 0.65 + 5 * age));
     const tongueAge = age - COMPENSATOR_DELAY;
     if (tongueAge < 0) return;
     this.a.addScaledVector(muzzleDirection, (2 + age * 20) * scale);
     this.b.copy(this.a).addScaledVector(muzzleDirection, 1);
     layer.additive.push(MUZZLE_TONGUE, 'muzzleFlame', this.a, this.b, radius * 0.5 * transfer.coreRadius, 0,
-      r, g, b, fade * 0.784314, this.manualFrame('muzzleFlame', 0, 0.65 + 5 * tongueAge));
+      r, g, b, fade * (profile?.alpha?.[1] ?? 0.784314), this.manualFrame('muzzleFlame', 0, 0.65 + 5 * tongueAge));
   }
 
   private muzzleSparks(layer: CombatLayer, id: number, age: number): void {
@@ -1069,18 +1112,27 @@ export class CombatEffectsRenderer {
     this.direction.normalize();
     this.sparkUp.crossVectors(this.direction, muzzleDirection).normalize();
     const sprite = this.frame('impactSpark', 4, 0);
+    const profile = this.sprites?.particles?.muzzleSpark;
+    const velocities = profile?.velocity ?? [[200, -275, -275], [400, 275, 275]];
+    const damping = 1 - (profile?.drag ?? 0);
+    const gravity = profile?.gravity?.[2] ?? -500;
     for (let i = 0; i < 4; i++) {
       const salt = 100 + 5 * i;
-      const speed = lerp(200, 400, noise(id, salt));
+      const speed = lerp(velocities[0]![0]!, velocities[1]![0]!, noise(id, salt));
       const t = age + lerp(0.008, 0.020, noise(id, salt + 1));
       this.velocity.copy(muzzleDirection).multiplyScalar(speed)
-        .addScaledVector(this.direction, lerp(-275, 275, noise(id, salt + 2)))
-        .addScaledVector(this.sparkUp, lerp(-275, 275, noise(id, salt + 3)));
-      this.b.copy(this.origin).addScaledVector(this.velocity, t);
-      this.a.copy(this.origin).addScaledVector(this.velocity, t - 0.006);
-      this.b.y -= 250 * t * t;
-      this.a.y -= 250 * (t - 0.006) ** 2;
-      layer.additive.push(4, 'impactSpark', this.a, this.b, lerp(0.11, 0.20, noise(id, salt + 4)), 0,
+        .addScaledVector(this.direction, lerp(velocities[0]![1]!, velocities[1]![1]!, noise(id, salt + 2)))
+        .addScaledVector(this.sparkUp, lerp(velocities[0]![2]!, velocities[1]![2]!, noise(id, salt + 3)));
+      const tail = profile?.trailTime ? t - particleRange(profile.trailTime, 0.5) : t - 0.006;
+      const place = (target: Vector3, seconds: number) => {
+        const travel = damping === 1 ? seconds : fireMovement(seconds, 1, 0, damping);
+        target.copy(this.origin).addScaledVector(this.velocity, travel);
+        target.y += damping === 1 ? gravity * seconds * seconds * 0.5 : fireMovement(seconds, 0, gravity, damping);
+      };
+      place(this.b, t);
+      place(this.a, Math.max(0, tail));
+      const radius = profile?.radius ? particleRange(profile.radius, noise(id, salt + 4)) : lerp(0.11, 0.20, noise(id, salt + 4));
+      layer.additive.push(4, 'impactSpark', this.a, this.b, radius, 0,
         2.5, 1.14, 0.34, 0.70 * (1 - age / MUZZLE_CORE_SECONDS) ** 2, sprite);
     }
   }
@@ -1142,6 +1194,24 @@ export class CombatEffectsRenderer {
     }
     if (surface === 'water' || surface === 'glass') return;
     const [red, green, blue, alpha, life] = impactDust[surface];
+    const profile = surface === 'concrete' ? this.sprites?.particles?.impactConcrete : undefined;
+    if (profile?.life && profile.velocity && profile.alpha && profile.color) {
+      const seed = noise(event.id, 19);
+      const duration = particleRange(profile.life, seed);
+      if (age >= duration) return;
+      const phase = age / duration;
+      const speed = lerp(profile.velocity[0][2], profile.velocity[1][2], seed);
+      const damping = 1 - (profile.drag ?? 0.17);
+      const fadeStart = particleRange(profile.fadeOut ?? [0.5, 0.8], seed);
+      this.a.copy(this.origin).addScaledVector(this.direction, fireMovement(age, speed, 0, damping));
+      this.a.y += fireMovement(age, 0, profile.gravity?.[2] ?? 0, damping);
+      const opacity = particleRange(profile.alpha, seed) * (1 - clamp01((phase - fadeStart) / (1 - fadeStart)));
+      const min = profile.color[0], max = profile.color[1];
+      this.worldLayer.alpha.push(5, 'impactDust', this.a, this.a, (2.2 + 24 * age) * (profile.radiusScale ?? 1), age * 3,
+        lerp(min[0], max[0], seed) / 255, lerp(min[1], max[1], seed) / 255, lerp(min[2], max[2], seed) / 255,
+        opacity, this.frame('impactDust', 0, phase));
+      return;
+    }
     if (age >= life) return;
     this.a.copy(this.origin).addScaledVector(this.direction, 14 * age);
     this.a.y += 10 * age;

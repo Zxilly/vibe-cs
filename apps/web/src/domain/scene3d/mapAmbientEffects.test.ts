@@ -180,6 +180,35 @@ it('places sparse steam on every snapshot row and falls back visibly for unknown
   renderer.dispose();
 });
 
+it('shares births across renderers and uses referenced control points instead of global tint', () => {
+  const layer = {
+    style: 'spray', initial: 1, maxParticles: 1, life: [2, 2], radius: [2, 2],
+    spawn: { shape: 'box', bounds: [[0, 0, 0], [0, 0, 0]] },
+    spawnControlPoint: 2, visibilityControlPoint: 2, colorControl: 3,
+    radiusControl: { point: 4, component: 1, remap: [[0, 4], [1, 3]] },
+    alphaControl: { point: 4, component: 0 }, alpha: [1, 1],
+    noise: { output: [-10, 30], scale: 2, offset: 4 },
+    color: [[1, 1, 1, 1], [1, 1, 1, 1]],
+  };
+  const emitter = { ...rain, texture: '#vpcf1=' + JSON.stringify({
+    layers: [layer, { ...layer, style: 'spark', secondary: true, additive: true }],
+    controlPoints: { 2: { value: [10, 20, 30], angles: [0, 0, 0] }, 3: { value: [255, 128, 0] }, 4: { value: [0.25, 2, 0] } },
+  }) };
+  const renderer = new MapAmbientEffectsRenderer({ wind: null, ropes: [], emitters: [emitter] });
+  const [mesh] = renderer.root.children as [ParticleMesh];
+  const { sourceMode, controlPoint, shapeSeed, appearance, tint, emissionNoise, additive } = arrays(mesh);
+  expect(mesh.count).toBe(2);
+  expect(sourceMode!.slice(0, 3)).toEqual([10, 30, -20]);
+  expect(sourceMode!.slice(4, 7)).toEqual(sourceMode!.slice(0, 3));
+  expect(controlPoint).toEqual([10, 30, -20, 10, 30, -20]);
+  expect(shapeSeed![3]).toBe(shapeSeed![7]);
+  expect(appearance!.slice(0, 2)).toEqual([2, expect.closeTo(1.4)]);
+  expect(tint!.slice(0, 4)).toEqual([1, expect.closeTo(0.21586), 0, 0.25]);
+  expect(emissionNoise!.slice(0, 3)).toEqual([expect.closeTo(-1 / 3), 1, 2]);
+  expect(additive).toEqual([1, 0]);
+  renderer.dispose();
+});
+
 it('restores identical GPU inputs for every particle style on pause, reverse and seek', () => {
   const styles = ['rain', 'ripple', 'foam', 'spray', 'steam', 'smoke', 'dust', 'sand', 'leaf', 'spark', 'insect'];
   const bundle: MapAmbientBundle = { wind, ropes: [rope], emitters: styles.map((style) => styled(style)) };

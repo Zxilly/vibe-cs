@@ -108,11 +108,41 @@ pub(super) fn read_entities(
             &mut visiting,
         )?;
     }
-    let mut bundle = extract(entities, &effects);
+    let mut materials = BTreeSet::new();
+    let mut checked_materials = BTreeSet::new();
+    for entity in entities
+        .iter()
+        .filter(|entity| entity.class() == "path_particle_rope_clientside")
+    {
+        let path = entity.path("ropematerial");
+        if !path.is_empty()
+            && checked_materials.insert(path.clone())
+            && optional_asset(source.compiled(path.trim_end_matches("_c")))?.is_some()
+        {
+            materials.insert(path);
+        }
+    }
+    let named = named_entities(entities);
+    let mut bundle = MapAmbientBundle::default();
     let mut sprites = BTreeMap::new();
-    for emitter in &mut bundle.emitters {
+    for entity in entities {
+        if entity.class() != "info_particle_system" {
+            place_other_entity(entity, &named, &effects, &materials, &mut bundle);
+            continue;
+        }
+        let Some(mut emitter) = emitter(entity, &effects) else {
+            continue;
+        };
         let effect = &effects[&emitter.effect_name];
+        let control_points = control_points(entity, &named);
+        if let Some(control) = control_points.get(&0) {
+            if let Some(angles) = control.angles {
+                emitter.angles = angles;
+                emitter.position = control.value;
+            }
+        }
         if effect.layers.is_empty() {
+            bundle.emitters.push(emitter);
             continue;
         }
         let snapshot = emitter
@@ -141,6 +171,7 @@ pub(super) fn read_entities(
             layers: &effect.layers,
             snapshot,
             masks,
+            control_points,
         };
         // VMSC v12/v13 transport this string verbatim. Keep the resource path
         // before the fragment and leave the emitter schema and identity intact.
@@ -149,6 +180,7 @@ pub(super) fn read_entities(
         texture.push_str(
             &serde_json::to_string(&playback).map_err(|error| super::invalid(error.to_string()))?,
         );
+        bundle.emitters.push(emitter);
     }
     Ok(bundle)
 }
@@ -267,6 +299,8 @@ struct ParticleLayer {
     alpha: Option<Range>,
     life: Option<Range>,
     rate: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    noise: Option<NoiseEmitter>,
     initial: Option<f32>,
     max_particles: Option<f32>,
     velocity: Option<VectorRange>,
@@ -275,6 +309,46 @@ struct ParticleLayer {
     draw_distance: Option<f32>,
     visibility: Option<Visibility>,
     trail: Option<Range>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    spawn_control_point: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    visibility_control_point: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    radius_control: Option<ControlScalar>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    alpha_control: Option<ControlScalar>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    color_control: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    color_scale: Option<Point>,
+    #[serde(skip_serializing_if = "is_false")]
+    additive: bool,
+    #[serde(skip_serializing_if = "is_false")]
+    secondary: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct NoiseEmitter {
+    output: Range,
+    scale: f32,
+    offset: f32,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct ControlScalar {
+    point: u8,
+    component: u8,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    remap: Option<[Range; 2]>,
+}
+
+#[derive(Serialize)]
+struct ControlPoint {
+    value: Point,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    angles: Option<Point>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    parent: Option<u8>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -291,6 +365,8 @@ struct ParticlePlayback<'a> {
     snapshot: Option<Vec<SnapshotPoint>>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     masks: BTreeMap<&'a str, String>,
+    #[serde(rename = "controlPoints", skip_serializing_if = "BTreeMap::is_empty")]
+    control_points: BTreeMap<u8, ControlPoint>,
 }
 
 #[derive(Serialize)]
@@ -317,18 +393,23 @@ impl Effect {
             .iter()
             .find_map(renderer_texture)
             .map(str::to_owned);
-        // The first sprite/trail renderer carries the color pass. Later renderers
-        // can add refraction, lights or sounds that have no ambient billboard.
+        // Bloom-only, refraction and effects-water passes need their own scene
+        // buffers. Keep the existing color representation for water systems
+        // that have no renderer in the regular scene pass.
+        let color_only = renderers
+            .iter()
+            .any(|renderer| is_billboard(renderer) && is_color_pass(renderer));
         let layers = renderers
             .iter()
-            .find(|renderer| {
-                matches!(
-                    string(renderer, "_class"),
-                    Some("C_OP_RenderSprites" | "C_OP_RenderTrails")
-                )
+            .filter(|renderer| is_billboard(renderer))
+            .filter(|renderer| !color_only || is_color_pass(renderer))
+            .take(if color_only { usize::MAX } else { 1 })
+            .enumerate()
+            .map(|(index, renderer)| {
+                let mut layer = ParticleLayer::read(name, data, renderer, spawn.clone(), velocity);
+                layer.secondary = index > 0;
+                layer
             })
-            .map(|renderer| ParticleLayer::read(name, data, renderer, spawn.clone(), velocity))
-            .into_iter()
             .collect();
         Self {
             bounds: spawn
@@ -351,11 +432,33 @@ impl Effect {
             texture,
             material: renderers
                 .iter()
+                .filter(|renderer| string(renderer, "_class") == Some("C_OP_RenderCables"))
                 .find_map(|renderer| string(renderer, "m_hMaterial"))
                 .map(str::to_owned),
             layers,
         }
     }
+}
+
+fn is_billboard(renderer: &Kv3Value) -> bool {
+    matches!(
+        string(renderer, "_class"),
+        Some("C_OP_RenderSprites" | "C_OP_RenderTrails")
+    ) && !flag(renderer, "m_bDisableOperator")
+}
+
+fn is_false(value: &bool) -> bool {
+    !value
+}
+
+fn is_color_pass(renderer: &Kv3Value) -> bool {
+    ![
+        "m_bOnlyRenderInEffectsBloomPass",
+        "m_bOnlyRenderInEffectsWaterPass",
+        "m_bRefract",
+    ]
+    .into_iter()
+    .any(|key| flag(renderer, key))
 }
 
 impl ParticleLayer {
@@ -392,10 +495,20 @@ impl ParticleLayer {
         });
         let color = random_color.or_else(|| constant_color.map(|value| [value; 2]));
         let alpha = field(7).or_else(|| color.map(|range| range.map(|color| color[3])));
-        let alpha_scale = field_number(renderer, "m_flAlphaScale");
+        let alpha_control = renderer.get("m_flAlphaScale").and_then(control_scalar);
+        let alpha_scale = if alpha_control.is_none() {
+            field_number(renderer, "m_flAlphaScale")
+        } else {
+            Some(1.0)
+        };
         let movement = operation(operators, "C_OP_BasicMovement");
         let growth = operation(operators, "C_OP_InterpolateRadius");
-        let radius_scale = field_number(renderer, "m_flRadiusScale");
+        let radius_control = renderer.get("m_flRadiusScale").and_then(control_scalar);
+        let radius_scale = if radius_control.is_none() {
+            field_number(renderer, "m_flRadiusScale")
+        } else {
+            Some(1.0)
+        };
         let offset = operation(initializers, "C_INIT_PositionOffset");
         let counts = |class, key| {
             let mut values = array(data, "m_Emitters").iter().filter(|op| string(op, "_class") == Some(class))
@@ -405,16 +518,21 @@ impl ParticleLayer {
             values.next().map(|first| first + values.sum::<f32>())
         };
         let rate = counts("C_OP_ContinuousEmitter", "m_flEmitRate")
-            .or_else(|| field_number(data, "m_flEmitRate"))
-            .or_else(|| {
-                counts("C_OP_NoiseEmitter", "m_flOutputMax").map(|max| (max * 0.25).max(0.0))
-            });
+            .or_else(|| field_number(data, "m_flEmitRate"));
+        let noise = operation(array(data, "m_Emitters"), "C_OP_NoiseEmitter").and_then(|op| {
+            Some(NoiseEmitter {
+                output: scalar_range(op, "m_flOutputMin", "m_flOutputMax")?,
+                scale: field_number(op, "m_flNoiseScale").unwrap_or(0.1),
+                offset: field_number(op, "m_flTimeOffset").unwrap_or(0.0),
+            })
+        });
         let initial = field_number(data, "m_nInitialParticles")
             .or_else(|| counts("C_OP_InstantaneousEmitter", "m_nParticlesToEmit"))
             .or_else(|| counts("C_OP_MaintainEmitter", "m_nParticlesToMaintain"));
         let texture = renderer_texture(renderer);
         let trails = string(renderer, "_class") == Some("C_OP_RenderTrails");
-        let visibility = renderer.get("VisibilityInputs").and_then(|input| {
+        let visibility_input = renderer.get("VisibilityInputs");
+        let visibility = visibility_input.and_then(|input| {
             let get = |key| field_number(input, key);
             let distance = [get("m_flDistanceInputMin")?, get("m_flDistanceInputMax")?];
             (distance[0] < distance[1]).then(|| Visibility {
@@ -424,6 +542,18 @@ impl ParticleLayer {
                 radius: ["m_flRadiusScaleMin", "m_flRadiusScaleMax"]
                     .map(|key| get(key).unwrap_or(1.0)),
             })
+        });
+        let color_input = renderer.get("m_vecColorScale");
+        let position_initializer = initializers.iter().find(|op| {
+            matches!(
+                string(op, "_class"),
+                Some(
+                    "C_INIT_CreateWithinBox"
+                        | "C_INIT_CreateWithinSphere"
+                        | "C_INIT_CreateWithinSphereTransform"
+                        | "C_INIT_RingWave"
+                )
+            )
         });
         Self {
             style: particle_style(name, texture.unwrap_or_default()),
@@ -449,6 +579,7 @@ impl ParticleLayer {
             }),
             life: field(1).or_else(|| root_range(&["m_flLifetime", "m_flConstantLifespan"])),
             rate,
+            noise,
             initial,
             max_particles: field_number(data, "m_nMaxParticles"),
             velocity,
@@ -467,6 +598,27 @@ impl ParticleLayer {
                     field_number(renderer, "m_flMaxLength").unwrap_or(256.0),
                 ]
             }),
+            spawn_control_point: position_initializer.and_then(|op| {
+                control_index(op, "m_nControlPointNumber").or_else(|| control_index(op, "m_nCP"))
+            }),
+            visibility_control_point: visibility_input.and_then(|op| control_index(op, "m_nCPin")),
+            radius_control,
+            alpha_control,
+            color_control: color_input.and_then(|value| {
+                (string(value, "m_nType") == Some("PVEC_TYPE_CP_VALUE"))
+                    .then(|| control_index(value, "m_nControlPoint").unwrap_or(0))
+            }),
+            color_scale: color_input
+                .and_then(|value| {
+                    (string(value, "m_nType") == Some("PVEC_TYPE_LITERAL_COLOR"))
+                        .then(|| value.get("m_LiteralColor").and_then(self::color))
+                        .flatten()
+                        .map(|[r, g, b, _]| [r, g, b])
+                })
+                .filter(|_| is_color_pass(renderer)),
+            additive: string(renderer, "m_nOutputBlendMode")
+                == Some("PARTICLE_OUTPUT_BLEND_MODE_ADD"),
+            secondary: false,
         }
     }
 }
@@ -656,7 +808,40 @@ fn flag(data: &Kv3Value, key: &str) -> bool {
 fn operation<'a>(entries: &'a [Kv3Value], class: &str) -> Option<&'a Kv3Value> {
     entries
         .iter()
-        .find(|entry| string(entry, "_class") == Some(class))
+        .find(|entry| string(entry, "_class") == Some(class) && !flag(entry, "m_bDisableOperator"))
+}
+
+fn control_index(value: &Kv3Value, key: &str) -> Option<u8> {
+    u8::try_from(value.get(key)?.integer().ok()?)
+        .ok()
+        .filter(|index| *index < 64)
+}
+
+fn control_scalar(value: &Kv3Value) -> Option<ControlScalar> {
+    if string(value, "m_nType") != Some("PF_TYPE_CONTROL_POINT_COMPONENT") {
+        return None;
+    }
+    let point = control_index(value, "m_nControlPoint").unwrap_or(0);
+    let component = control_index(value, "m_nVectorComponent").unwrap_or(0);
+    let remap = match string(value, "m_nMapType") {
+        None | Some("PF_MAP_TYPE_DIRECT") => None,
+        Some("PF_MAP_TYPE_REMAP") => Some([
+            [
+                field_number(value, "m_flInput0").unwrap_or(0.0),
+                field_number(value, "m_flInput1").unwrap_or(1.0),
+            ],
+            [
+                field_number(value, "m_flOutput0").unwrap_or(0.0),
+                field_number(value, "m_flOutput1").unwrap_or(1.0),
+            ],
+        ]),
+        _ => return None,
+    };
+    (component < 3).then_some(ControlScalar {
+        point,
+        component,
+        remap,
+    })
 }
 
 fn field_number(data: &Kv3Value, key: &str) -> Option<f32> {
@@ -899,8 +1084,9 @@ fn unpack_snapshot(bytes: &[u8]) -> Option<Vec<u8>> {
     Some(output)
 }
 
-fn extract(entities: &[Entity], effects: &BTreeMap<String, Effect>) -> MapAmbientBundle {
-    let mut bundle = MapAmbientBundle::default();
+type NamedEntities<'a> = BTreeMap<String, Option<&'a Entity>>;
+
+fn named_entities(entities: &[Entity]) -> NamedEntities<'_> {
     let mut named = BTreeMap::new();
     for entity in entities {
         let name = entity.text("targetname");
@@ -913,14 +1099,104 @@ fn extract(entities: &[Entity], effects: &BTreeMap<String, Effect>) -> MapAmbien
                 .or_insert(Some(entity));
         }
     }
+    named
+}
+
+fn control_points(entity: &Entity, named: &NamedEntities<'_>) -> BTreeMap<u8, ControlPoint> {
+    let mut points = BTreeMap::new();
+    for index in 0..64 {
+        let key = format!("cpoint{index}");
+        let name = entity.text(&key);
+        let target = if name.eq_ignore_ascii_case("!self") {
+            Some(entity)
+        } else {
+            named.get(&name.to_ascii_lowercase()).copied().flatten()
+        };
+        if let Some(target) = target
+            && let Some(value) = target.vector("origin")
+        {
+            points.insert(
+                index,
+                ControlPoint {
+                    value,
+                    angles: Some(target.vector("angles").unwrap_or_default()),
+                    parent: entity
+                        .control_point_index(&format!("{key}_parent"))
+                        .filter(|parent| *parent != index),
+                },
+            );
+        }
+    }
+    for (index, value) in [
+        (
+            entity.control_point_index("data_cp"),
+            entity.vector("data_cp_value").unwrap_or_default(),
+        ),
+        (
+            entity.control_point_index("tint_cp"),
+            entity.vector("tint_cp_color").unwrap_or([255.0; 3]),
+        ),
+    ] {
+        if let Some(index) = index {
+            points
+                .entry(index)
+                .and_modify(|point| point.value = value)
+                .or_insert(ControlPoint {
+                    value,
+                    angles: None,
+                    parent: None,
+                });
+        }
+    }
+    for (index, value) in (0..64)
+        .filter_map(|index| {
+            entity
+                .vector(&format!("cpoint{index}_value"))
+                .map(|value| (index, value))
+        })
+        .take(4)
+    {
+        points
+            .entry(index)
+            .and_modify(|point| point.value = value)
+            .or_insert(ControlPoint {
+                value,
+                angles: None,
+                parent: None,
+            });
+    }
+    points
+}
+
+fn place_other_entity(
+    entity: &Entity,
+    named: &NamedEntities<'_>,
+    effects: &BTreeMap<String, Effect>,
+    materials: &BTreeSet<String>,
+    bundle: &mut MapAmbientBundle,
+) {
+    match entity.class() {
+        "env_wind" if bundle.wind.is_none() => bundle.wind = Some(wind(entity)),
+        "path_particle_rope_clientside" if active(entity) => {
+            ropes(entity, named, effects, materials, &mut bundle.ropes);
+        }
+        _ => {}
+    }
+}
+
+#[cfg(test)]
+fn extract(
+    entities: &[Entity],
+    effects: &BTreeMap<String, Effect>,
+    materials: &BTreeSet<String>,
+) -> MapAmbientBundle {
+    let mut bundle = MapAmbientBundle::default();
+    let named = named_entities(entities);
     for entity in entities {
-        match entity.class() {
-            "env_wind" if bundle.wind.is_none() => bundle.wind = Some(wind(entity)),
-            "info_particle_system" => bundle.emitters.extend(emitter(entity, effects)),
-            "path_particle_rope_clientside" if active(entity) => {
-                ropes(entity, &named, effects, &mut bundle.ropes)
-            }
-            _ => {}
+        if entity.class() == "info_particle_system" {
+            bundle.emitters.extend(emitter(entity, effects));
+        } else {
+            place_other_entity(entity, &named, effects, materials, &mut bundle);
         }
     }
     bundle
@@ -949,10 +1225,6 @@ fn emitter(entity: &Entity, effects: &BTreeMap<String, Effect>) -> Option<MapPar
     let position = entity.vector("origin")?;
     let name = entity.path("effect_name");
     let effect = effects.get(&name)?;
-    let tint = entity
-        .vector("tint_cp_color")
-        .unwrap_or([255.0; 3])
-        .map(unit_color);
     let base_tint = if effect.layers.is_empty() {
         effect.tint.unwrap_or([1.0; 3])
     } else {
@@ -966,7 +1238,7 @@ fn emitter(entity: &Entity, effects: &BTreeMap<String, Effect>) -> Option<MapPar
         kind: kind(&name),
         bounds: effect.bounds,
         scale: entity.vector("scales").unwrap_or([1.0; 3]),
-        tint: std::array::from_fn(|axis| tint[axis] * base_tint[axis]),
+        tint: base_tint,
         start_active: entity.flag("start_active"),
         velocity: effect.velocity,
         texture: effect
@@ -1037,7 +1309,7 @@ fn rope_nodes(entity: &Entity) -> Option<Vec<Point>> {
         .collect()
 }
 
-fn named_path(entity: &Entity, named: &BTreeMap<String, Option<&Entity>>) -> Vec<Point> {
+fn named_path(entity: &Entity, named: &NamedEntities<'_>) -> Vec<Point> {
     let mut nodes = Vec::new();
     let mut visited = BTreeSet::new();
     let mut current = entity;
@@ -1074,13 +1346,12 @@ fn named_path(entity: &Entity, named: &BTreeMap<String, Option<&Entity>>) -> Vec
 
 fn ropes(
     entity: &Entity,
-    named: &BTreeMap<String, Option<&Entity>>,
+    named: &NamedEntities<'_>,
     effects: &BTreeMap<String, Effect>,
+    materials: &BTreeSet<String>,
     out: &mut Vec<MapRopeSegment>,
 ) {
-    let Some(mut nodes) = rope_nodes(entity) else {
-        return;
-    };
+    let mut nodes = rope_nodes(entity).unwrap_or_default();
     if nodes.len() < 2 {
         nodes = named_path(entity, named);
     }
@@ -1104,12 +1375,12 @@ fn ropes(
         .unwrap_or([255.0; 3])
         .map(unit_color);
     let material = entity.path("ropematerial");
-    let material = if material.is_empty() {
+    let material = if materials.contains(&material) {
+        Some(material)
+    } else {
         effects
             .get(&entity.path("effect_name"))
             .and_then(|effect| effect.material.clone())
-    } else {
-        Some(material)
     };
     let slack = number(entity, "slack", 0.0).max(0.0);
     let spacing = number(entity, "particle_spacing", 24.0).max(1.0);
@@ -1197,7 +1468,11 @@ mod tests {
                 ("pathNodeColors", "[[1,1,1], [0.5,1,0.75], [0.25,1,1]]"),
             ],
         );
-        let bundle = extract(&[rope], &BTreeMap::new());
+        let bundle = extract(
+            &[rope],
+            &BTreeMap::new(),
+            &BTreeSet::from(["materials/cable/rope2.vmat".into()]),
+        );
         let [first, second, third] = bundle.ropes.as_slice() else {
             panic!("expected three spans")
         };
@@ -1251,7 +1526,7 @@ mod tests {
                 &[("origin", "0 0 0"), ("pathNodes", "[[1,2,3]]")],
             ),
         ];
-        let bundle = extract(&entities, &BTreeMap::new());
+        let bundle = extract(&entities, &BTreeMap::new(), &BTreeSet::new());
         assert_eq!(bundle.ropes.len(), 2);
         assert_eq!(bundle.ropes[0].end, [10.0, 0.0, 0.0]);
         assert_eq!(bundle.ropes[1].end, [20.0, 0.0, 0.0]);
@@ -1290,19 +1565,55 @@ mod tests {
                 ],
             ),
         ];
-        let bundle = extract(&entities, &data);
+        let bundle = extract(&entities, &data, &BTreeSet::new());
         let emitter = &bundle.emitters[0];
         assert_eq!(emitter.kind, MapParticleKind::PaperDevil);
         assert_eq!(emitter.position, [1.0, 2.0, 3.0]);
         assert_eq!(emitter.angles, [4.0, 5.0, 6.0]);
         assert_eq!(emitter.scale, [2.0, 3.0, 4.0]);
         assert_eq!(emitter.bounds, Some([[-3.0; 3], [3.0; 3]]));
-        assert_eq!(emitter.tint, [1.0, 0.0, 1.0]);
+        assert_eq!(emitter.tint, [1.0; 3]);
         assert!(!emitter.start_active);
         let wind = bundle.wind.unwrap();
         assert!(wind.direction[0].abs() < 0.001 && wind.direction[1] > 0.999);
         assert_eq!([wind.min_speed, wind.max_speed], [15.0, 20.0]);
         assert_eq!(wind.gust_interval, [5.0, 12.0]);
+    }
+
+    #[test]
+    fn resolves_named_and_literal_particle_control_points() {
+        let entities = [
+            entity(
+                "info_particle_system",
+                &[
+                    ("origin", "1 2 3"),
+                    ("cpoint0", "!self"),
+                    ("cpoint2", "Anchor"),
+                    ("cpoint2_parent", "0"),
+                    ("data_cp", "4"),
+                    ("data_cp_value", "2 3 4"),
+                    ("tint_cp", "5"),
+                    ("tint_cp_color", "255 64 128"),
+                    ("cpoint63_value", "7 8 9"),
+                ],
+            ),
+            entity(
+                "info_particle_target",
+                &[
+                    ("targetname", "anchor"),
+                    ("origin", "12 30 20"),
+                    ("angles", "0 90 0"),
+                ],
+            ),
+        ];
+        let points = control_points(&entities[0], &named_entities(&entities));
+        assert_eq!(points[&0].value, [1.0, 2.0, 3.0]);
+        assert_eq!(points[&2].value, [12.0, 30.0, 20.0]);
+        assert_eq!(points[&2].angles, Some([0.0, 90.0, 0.0]));
+        assert_eq!(points[&2].parent, Some(0));
+        assert_eq!(points[&4].value, [2.0, 3.0, 4.0]);
+        assert_eq!(points[&5].value, [255.0, 64.0, 128.0]);
+        assert_eq!(points[&63].value, [7.0, 8.0, 9.0]);
     }
 
     #[test]

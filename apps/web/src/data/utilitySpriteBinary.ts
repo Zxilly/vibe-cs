@@ -1,7 +1,46 @@
-import { type AssetContainer, type AssetTexture, check, finite, flag, list, numbers, object, openAssetContainer, within } from './assetContainer';
+import { type AssetContainer, type AssetTexture, check, finite, flag, list, numbers, object, openAssetContainer, optional, within } from './assetContainer';
 import type { NativeUtilitySpriteBundle, NativeUtilitySprites } from './utilitySprites';
 
 type Rect = readonly [number, number, number, number];
+type Range = readonly [number, number];
+type Vector = readonly [number, number, number];
+export type ParticleCurve = readonly Rect[];
+
+const particleProfileIds = [
+  'flash', 'heFlare', 'heBriefFlare', 'heLens', 'heCore', 'heGround', 'fireball', 'incendiaryFlame',
+  'incendiaryGas', 'molotovWarm', 'molotovGas', 'muzzleRifle', 'muzzleAlternate', 'muzzleSniper', 'muzzlePistol', 'muzzleSmoke',
+  'muzzleCore', 'muzzleSpark', 'tracerRifle', 'tracerPistol', 'tracerSniper', 'impactConcrete',
+] as const;
+
+export interface ParticleProfile {
+  readonly life: Range | null;
+  readonly radius: Range | null;
+  readonly alpha: Range | null;
+  readonly color: readonly [Vector, Vector] | null;
+  readonly colorFade: Vector | null;
+  readonly colorFadeWindow: Range | null;
+  readonly radiusCurve: ParticleCurve | null;
+  readonly frameCurve: ParticleCurve | null;
+  readonly lifeCurve: Range | null;
+  readonly radiusScale: number | null;
+  readonly growth: readonly [start: number, end: number, bias: number] | null;
+  readonly gravity: Vector | null;
+  readonly drag: number | null;
+  readonly velocity: readonly [Vector, Vector] | null;
+  readonly offset: readonly [Vector, Vector] | null;
+  readonly fadeOut: Range | null;
+  readonly fadeOutAbsolute: boolean;
+  readonly birthTimes: readonly number[];
+  readonly speed: Range | null;
+  readonly trailTime: Range | null;
+  readonly maxTrailLength: number | null;
+  readonly overbright: number | null;
+  readonly bloomOverbright: number | null;
+  readonly renderTint: Vector | null;
+  readonly distanceAlpha: { readonly input: Range; readonly output: Range; readonly curve: ParticleCurve } | null;
+}
+
+export type ParticleProfiles = Readonly<Record<typeof particleProfileIds[number], ParticleProfile>>;
 
 export interface FireSpriteSheet<E extends 'bc3' | 'bc6h' | 'rgba8'> {
   readonly texture: AssetTexture<E>;
@@ -32,6 +71,7 @@ interface PackedNoise {
 }
 
 export interface UtilitySpriteAtlas extends FireSpriteSheet<'bc3'>, NativeUtilitySpriteBundle {
+  readonly particles?: ParticleProfiles;
   readonly incendiaryGas: FireSpriteSheet<'bc3'>;
   readonly ctIgnitionBurst: FireSpriteSheet<'bc3'>;
   readonly smokeNoise: PackedNoise;
@@ -51,6 +91,55 @@ function positive(value: unknown): number {
   const n = finite(value);
   check(n > 0);
   return n;
+}
+
+function particleCurve(value: unknown): ParticleCurve {
+  const spline = list(value);
+  check(spline.length >= 2 && spline.length <= 64);
+  const knots = spline.map((knot) => numbers(knot, 4) as unknown as Rect);
+  check(knots.every(([time], index) => index === 0 || time > knots[index - 1]![0]));
+  return knots;
+}
+
+function readParticleProfile(value: unknown): ParticleProfile {
+  const fields = object(value);
+  const range = (value: unknown) => numbers(value, 2) as unknown as Range;
+  const vector = (value: unknown) => numbers(value, 3) as unknown as Vector;
+  const vectors = (value: unknown): readonly [Vector, Vector] => {
+    const items = list(value);
+    check(items.length === 2);
+    return [vector(items[0]), vector(items[1])];
+  };
+  const birthTimes = list(fields['birthTimes']).map(finite);
+  check(birthTimes.length <= 64 && birthTimes.every((time) => time >= 0));
+  const life = optional(fields['life'], range);
+  check(life === null || life.every((seconds) => seconds > 0));
+  const growth = optional(fields['growth'], vector);
+  check(growth === null || (growth[2] > 0 && growth[2] < 1));
+  return {
+    life, radius: optional(fields['radius'], range),
+    alpha: optional(fields['alpha'], range), color: optional(fields['color'], vectors),
+    colorFade: optional(fields['colorFade'], vector), colorFadeWindow: optional(fields['colorFadeWindow'], range),
+    radiusCurve: optional(fields['radiusCurve'], particleCurve), frameCurve: optional(fields['frameCurve'], particleCurve),
+    lifeCurve: optional(fields['lifeCurve'], range), radiusScale: optional(fields['radiusScale'], finite),
+    growth, gravity: optional(fields['gravity'], vector), drag: optional(fields['drag'], finite),
+    velocity: optional(fields['velocity'], vectors), offset: optional(fields['offset'], vectors),
+    fadeOut: optional(fields['fadeOut'], range), fadeOutAbsolute: flag(fields['fadeOutAbsolute']),
+    birthTimes, speed: optional(fields['speed'], range), trailTime: optional(fields['trailTime'], range),
+    maxTrailLength: optional(fields['maxTrailLength'], finite), overbright: optional(fields['overbright'], finite),
+    bloomOverbright: optional(fields['bloomOverbright'], finite),
+    renderTint: optional(fields['renderTint'], vector),
+    distanceAlpha: optional(fields['distanceAlpha'], (value) => {
+      const source = object(value);
+      return { input: range(source['input']), output: range(source['output']), curve: particleCurve(source['curve']) };
+    }),
+  };
+}
+
+function readParticleProfiles(value: unknown): ParticleProfiles {
+  const profiles = object(value);
+  check(Object.keys(profiles).length === particleProfileIds.length);
+  return Object.fromEntries(particleProfileIds.map((id) => [id, readParticleProfile(profiles[id])])) as ParticleProfiles;
 }
 
 function readSheet<E extends 'bc3' | 'bc6h' | 'rgba8'>(
@@ -182,6 +271,7 @@ export function readUtilitySprites(buffer: ArrayBuffer): UtilitySpriteAtlas {
   const heFireballFlame = readSheet(container, manifest['heFireballFlame'], ['bc3', 'rgba8'], 512);
 
   const native = readNativeSprites(container, manifest['native']);
+  const particles = manifest['particles'] === undefined ? {} : { particles: readParticleProfiles(manifest['particles']) };
   const levels = (texture: AssetTexture) => texture.mips.map(({ data }) => data);
   let offset = container.at(0, 0);
   for (const view of [
@@ -199,7 +289,7 @@ export function readUtilitySprites(buffer: ArrayBuffer): UtilitySpriteAtlas {
   }
   check(offset === buffer.byteLength);
   return {
-    ...fire, native, incendiaryGas, ctIgnitionBurst, smokeNoise, smokeDither, heFlare, heLens, heFireballSmoke, heFireballHeat,
+    ...fire, native, ...particles, incendiaryGas, ctIgnitionBurst, smokeNoise, smokeDither, heFlare, heLens, heFireballSmoke, heFireballHeat,
     heFireballFlame, molotovOutline, incendiaryOutline, molotovCenter, fireEdge, fireFiller: { ...core, opacity, scratch },
   };
 }

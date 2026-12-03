@@ -15,10 +15,10 @@ import {
 } from 'three';
 
 import type { MapLightProbe, MapLighting, MapScene } from '../../data/mapSceneBinary';
-import type { UtilitySpriteAtlas } from '../../data/utilitySpriteBinary';
+import type { ParticleProfile, ParticleProfiles, UtilitySpriteAtlas } from '../../data/utilitySpriteBinary';
 import type { ReplayBulletTrace, ReplayFrameRecord, ReplayProjectileRecord } from '../../shared/desktop/dto';
 import { FireBloomSmoke } from './fireBloomSmoke';
-import { fireFrameAt } from './fireSheetAnimation';
+import { FIRE_MOTION_STEP, fireFrameAt, fireMovement } from './fireSheetAnimation';
 import { molotovSiteBirths } from './groundFireLayout';
 import { GroundFireSurface } from './groundFireSurface';
 import { fireGlows, type FireSheets, groundFireSheets } from './groundFireSprites';
@@ -34,7 +34,8 @@ import { SmokeSunShadows } from './smokeSunShadows';
 import { SmokeVolume, smokeTint } from './smokeVolume';
 import { SmokeNoiseTextures } from './smokeNoiseTexture';
 import { utilityLook } from './utilityLook';
-import { ageOf, clamp01, easeOut, generator, type Glow, type GlowKind, GOLDEN_ANGLE, seedOf, smoothstep, TAU } from './utilityParticles';
+import { ageOf, clamp01, easeOut, generator, type Glow, type GlowKind, GOLDEN_ANGLE,
+  particleCurve, particleGrowth, particleLinearColor, particleRange, seedOf, smoothstep, TAU } from './utilityParticles';
 
 const { lerp } = MathUtils;
 
@@ -160,8 +161,9 @@ const WHITE_TINT = smokeTint(undefined);
 const HE_FLARE_TINT: Point3 = [0.991102, 0.341914, 0.111932]; // [254,158,94] sRGB
 const HE_LENS_TINT: Point3 = [1, 0.502886, 0.323143]; // [255,188,154] sRGB
 
-function heLens(record: ReplayProjectileRecord, age: number, exposed: number): Glow | null {
-  const brief = (1 - exposed) * 1.15 * (1 - smoothstep(0.075, 0.1, age));
+function heLens(record: ReplayProjectileRecord, age: number, exposed: number, profile?: ParticleProfile): Glow | null {
+  const life = profile?.life?.[0] ?? 0.1;
+  const brief = (1 - exposed) * 1.15 * (1 - smoothstep(life * (profile?.fadeOut?.[0] ?? 0.75), life, age));
   const flash = exposed * 2 * (1 - smoothstep(0.032, 0.067, age));
   const ignition = smoothstep(0.038, 0.076, age);
   const glow = exposed * 0.25 * ignition * (1 - smoothstep(0.16, 0.22, age));
@@ -171,32 +173,37 @@ function heLens(record: ReplayProjectileRecord, age: number, exposed: number): G
   const scatter = 0.04 * smoothstep(0.085, 0.145, age);
   const earlyGlow = 1 - smoothstep(0.083, 0.122, age);
   const spread = 0.25 * ignition * (1 - smoothstep(0.085, 0.13, age));
-  const width = 800 * lerp(1, 2.45, exposed);
-  const height = 480 * lerp(2.3, 1.68 + spread, exposed);
+  const radius = profile?.radius?.[0] ?? 1000;
+  const width = 0.8 * radius * lerp(1, 2.45, exposed);
+  const height = 0.48 * radius * lerp(2.3, 1.68 + spread, exposed);
+  const tint = profile?.color ? particleLinearColor(profile.color[0]) : HE_LENS_TINT;
   return {
     position: [x, y, z + 10], width, height, kind: 'heLens',
-    intensity: 0.75, seed: exposed, time: age, cover: 0,
-    color: [white + glow, HE_LENS_TINT[1] * white + (0.18 + scatter - 0.025 * earlyGlow) * glow,
-      HE_LENS_TINT[2] * white + (0.014 + scatter - 0.005 * earlyGlow) * glow],
+    intensity: profile?.alpha?.[0] ?? 0.75, seed: exposed, time: age, cover: 0,
+    color: [tint[0] * white + glow, tint[1] * white + (0.18 + scatter - 0.025 * earlyGlow) * glow,
+      tint[2] * white + (0.014 + scatter - 0.005 * earlyGlow) * glow],
   };
 }
 
-function heFlare(record: ReplayProjectileRecord, age: number, smokeCover: number, exposed: number): Glow | null {
-  const duration = lerp(0.25, 0.1875, smokeCover);
+function heFlare(record: ReplayProjectileRecord, age: number, smokeCover: number, exposed: number, profiles?: ParticleProfiles): Glow | null {
+  const clear = profiles?.heFlare, brief = profiles?.heBriefFlare;
+  const duration = lerp(clear?.life?.[0] ?? 0.25, brief?.life?.[0] ?? 0.1875, smokeCover);
   if (age >= duration) return null;
   const t = age / duration;
   const random = generator(seedOf(record.id));
   const angle = random() * TAU;
-  const radius = 2 + random();
-  const biased = t / ((1 / 0.55 - 2) * (1 - t) + 1);
-  const fadeStart = lerp(0.5, 0, smokeCover);
+  const radius = particleRange(clear?.radius ?? [2, 3], random());
+  const growth = particleGrowth(clear?.growth ?? [10, 15, 0.55], t);
+  const fadeStart = 1 - lerp(clear?.fadeOut?.[0] ?? 0.5, brief?.fadeOut?.[0] ?? 1, smokeCover);
   const flash = 1 - 0.95 * exposed * smoothstep(0.034, 0.085, age);
   const afterglow = 0.24 * exposed * smoothstep(0.09, 0.14, age);
   const flashGain = 1 + 0.15 * exposed * (1 - smoothstep(0.035, 0.08, age));
+  const tint = clear?.color ? particleLinearColor(clear.color[0]) : HE_FLARE_TINT;
+  const scale = clear?.radiusScale ?? 6;
   return {
-    position: record.position, width: radius * lerp(10, 15, biased) * (6 - 3 * smoothstep(0.02, 0.15, age)), height: 0,
+    position: record.position, width: radius * growth * scale * (1 - 0.5 * smoothstep(0.02, 0.15, age)), height: 0,
     kind: 'heFlare', intensity: (flash + afterglow) * (1 - clamp01((t - fadeStart) / (1 - fadeStart))), seed: angle, time: age,
-    cover: 1, color: [HE_FLARE_TINT[0] * flashGain, HE_FLARE_TINT[1] * flashGain, HE_FLARE_TINT[2] * flashGain],
+    cover: 1, color: [tint[0] * flashGain, tint[1] * flashGain, tint[2] * flashGain],
   };
 }
 
@@ -209,9 +216,9 @@ export function explosionGlows(
   const fade = 1 - smoothstep(Math.min(0.27, life * 0.8), life, age);
   const exposed = 1 - smoothstep(0.1, 0.7, smokeCover);
   const glows = heFireball(record, age, smokeCover, exposed, fade, atlas);
-  const flash = heFlare(record, age, smokeCover, exposed);
+  const flash = heFlare(record, age, smokeCover, exposed, atlas.particles);
   if (flash !== null) glows.push(flash);
-  const lens = heLens(record, age, exposed);
+  const lens = heLens(record, age, exposed, atlas.particles?.heLens);
   if (lens !== null) glows.push(lens);
   return glows;
 }
@@ -225,28 +232,37 @@ function heFireball(record: ReplayProjectileRecord, age: number, cover: number, 
   const ringStart = random() * TAU;
   const rise = exposed * smoothstep(0.16, 0.245, age);
   const sheetRate = 1 + 0.8 * exposed + 1.15 * rise;
-  for (let index = 0; index < CORE_BIRTHS.length + 3; index += 1) {
-    const ground = index >= CORE_BIRTHS.length;
-    const delay = ground ? 0 : CORE_BIRTHS[index]! * (1 - 0.12 * exposed);
+  const coreBirths = atlas.particles?.heCore.birthTimes ?? CORE_BIRTHS;
+  for (let index = 0; index < coreBirths.length + 3; index += 1) {
+    const ground = index >= coreBirths.length;
+    const profile = ground ? atlas.particles?.heGround : atlas.particles?.heCore;
+    const delay = ground ? 0 : coreBirths[index]! * (1 - 0.12 * exposed);
     const elapsed = age - delay;
-    const life = lerp(1, 0.5, cover) * (ground ? lerp(1.5, 6, random()) : lerp(1, 2, random()));
-    const radius = ground ? lerp(75, 125, random()) * lerp(1, 0.8, cover) : lerp(90, 180, random());
+    const life = lerp(1, 0.5, cover) * particleRange(profile?.life ?? (ground ? [1.5, 6] : [1, 2]), random());
+    const radius = particleRange(profile?.radius ?? (ground ? [75, 125] : [90, 180]), random()) * (ground ? lerp(1, 0.8, cover) : 1);
     const spin = TAU * random();
-    const direction = ground ? ringStart + (index - CORE_BIRTHS.length) * TAU / 3 : TAU * random();
-    const speed = ground ? lerp(25, 200, random()) : 20;
+    const direction = ground ? ringStart + (index - coreBirths.length) * TAU / 3 : TAU * random();
+    const speed = ground ? particleRange(profile?.speed ?? [25, 200], random()) : 20;
     const sequence = random();
     if (elapsed < 0 || elapsed >= life || (delay > 0 && cover >= 0.5)) continue;
     const u = elapsed / life;
     // An exposed lobe forms at a larger radius and rises and spreads faster.
-    const size = lerp(0.333 + 0.10 * exposed, 1, u / (0.23 + 0.77 * u));
-    const travel = ground ? 20 + speed * elapsed * (1 + 0.45 * exposed) : speed * elapsed;
+    const [initial, final, bias] = profile?.growth ?? [0.333, 1, 1 / 1.23];
+    const size = particleGrowth([initial + 0.10 * exposed, final, bias], u);
+    const drag = profile?.drag ?? 0;
+    const damping = (1 - drag) ** (FIRE_MOTION_STEP * 30);
+    const acceleration = profile?.gravity?.[2] ?? 0;
+    const advect = drag > 0 ? fireMovement(elapsed, speed, 0, damping) : speed * elapsed;
+    const lift = drag > 0 && acceleration !== 0 ? fireMovement(elapsed, 0, acceleration, damping) : 0;
+    const travel = ground ? 20 + advect * (1 + 0.45 * exposed) : advect;
+    const [fadeStart, fadeEnd] = profile?.fadeOut ?? (ground ? [0.75, 1] : [0.5, 0.75]);
     const frame = (sheet: UtilitySpriteAtlas['heFireballHeat'], rate = 1) =>
       fireFrameAt(sheet.sequences[Math.floor(sequence * sheet.sequences.length)]!, clamp01(u * rate * sheetRate));
     glows.push({
       kind: 'heFireball', position: [x + Math.cos(direction) * travel, y + Math.sin(direction) * travel,
-        z + (ground ? 8 : 18 - 8 * exposed + 14 * rise + (25 + 25 * exposed) * elapsed)],
+        z + (ground ? 8 : 18 - 8 * exposed + 14 * rise + (25 + 25 * exposed) * elapsed + lift)],
       width: radius * size * (ground ? 1.45 : 1), height: 0, color: [1, 1, 1], seed: spin + 3 * elapsed, time: age,
-      intensity: (1 - 0.1 * exposed) * fade * (ground ? 0.84 * (1 - smoothstep(0.75, 1, u)) : 1 - smoothstep(0.5, 0.75, u)),
+      intensity: (1 - 0.1 * exposed) * fade * (ground ? 0.84 : 1) * (1 - smoothstep(fadeStart, fadeEnd, u)),
       cover: 0,
       heFrames: { exposed, heat: frame(atlas.heFireballHeat), smoke: frame(atlas.heFireballSmoke),
         ...(ground ? {} : { flame: frame(atlas.heFireballFlame, 2) }) },
@@ -256,14 +272,25 @@ function heFireball(record: ReplayProjectileRecord, age: number, cover: number, 
 }
 
 /** Flash: a white-blue burst that is gone in a fraction of a second. */
-export function flashGlows(record: ReplayProjectileRecord, tick: number, tickRate: number): readonly Glow[] {
+export function flashGlows(
+  record: ReplayProjectileRecord, tick: number, tickRate: number,
+  profile?: Pick<ParticleProfile, 'life' | 'radius' | 'alpha' | 'renderTint' | 'fadeOut'>,
+): readonly Glow[] {
   const { age, life } = ageOf(record, tick, tickRate);
-  const t = clamp01(age / life);
+  // The replay's two lobes reconstruct the footprint of the native glow card
+  // in the scene HDR buffer. Preserve that transfer when sampling its inputs.
+  const duration = profile?.life?.[0] ?? 0.25;
+  const t = clamp01((age / life) * (0.25 / duration));
+  const radius = profile?.radius?.[0] ?? 256;
+  const [r, g, b] = profile?.renderTint ?? [226, 244, 255];
+  const tint: Point3 = [FLASH[0] * (r / 226), FLASH[1] * (g / 244), FLASH[2] * (b / 255)];
   const seed = seedOf(record.id);
-  const strength = Math.exp(-t * 5) * smoothstep(0, 0.03, t + 0.01);
+  const fade = profile?.fadeOut?.[0] ?? 1;
+  const strength = (profile?.alpha?.[0] ?? 1)
+    * (fade > 0 ? Math.exp(-t * 5 / fade) : Number(t === 0)) * smoothstep(0, 0.03, t + 0.01);
   return [
-    { position: record.position, width: 120 + 160 * easeOut(t / 0.3), height: 0, kind: 'sprite', intensity: 1.6 * strength, seed, time: age, cover: 0, color: FLASH },
-    { position: record.position, width: 40 + 30 * t, height: 0, kind: 'sprite', intensity: 3 * strength, seed, time: age, cover: 0, color: FLASH },
+    { position: record.position, width: radius * (120 + 160 * easeOut(t / 0.3)) / 256, height: 0, kind: 'sprite', intensity: 1.6 * strength, seed, time: age, cover: 0, color: tint },
+    { position: record.position, width: radius * (40 + 30 * t) / 256, height: 0, kind: 'sprite', intensity: 3 * strength, seed, time: age, cover: 0, color: tint },
   ];
 }
 
@@ -307,7 +334,7 @@ export function effectParts(
     case 'smoke': return { puffs: record.smoke_field === undefined ? smokePuffs(record, tick, tickRate) : [], glows: [] };
     case 'fire': return { puffs: [], glows: fireGlows(record, tick, tickRate, fireSheets, siteBirths, ignitionHeading) };
     case 'he': return { puffs: [], glows: explosionGlows(record, tick, tickRate, smokeCover, heAtlas) };
-    case 'flash': return { puffs: [], glows: flashGlows(record, tick, tickRate) };
+    case 'flash': return { puffs: [], glows: flashGlows(record, tick, tickRate, heAtlas?.particles?.flash) };
     case 'decoy': return { puffs: [], glows: decoyGlows(record, tick, tickRate) };
     case null: return { puffs: [], glows: [] };
   }
@@ -504,6 +531,16 @@ function sortHe(glows: Glow[], forward: Vector3): Glow[] {
   });
 }
 
+function heCameraGlows(glows: readonly Glow[], profile: ParticleProfile | undefined, eye: Vector3, centre: Point3): readonly Glow[] {
+  const alpha = profile?.distanceAlpha;
+  if (alpha == null) return glows;
+  const [x, y, z] = sourcePoint(centre);
+  const distance = Math.hypot(x - eye.x, y - eye.y, z - eye.z);
+  const t = clamp01((distance - alpha.input[0]) / (alpha.input[1] - alpha.input[0]));
+  const weight = clamp01(particleCurve(alpha.curve, particleRange(alpha.output, t)));
+  return glows.map((glow) => glow.kind === 'heLens' ? { ...glow, intensity: glow.intensity * weight } : glow);
+}
+
 /** World offset of a Source point from the effect's centre, Three axes. */
 function relative(point: Point3, centre: Point3, out: Float32Array, at: number): number {
   const [x, y, z] = sourcePoint([point[0] - centre[0], point[1] - centre[1], point[2] - centre[2]]);
@@ -551,7 +588,7 @@ export class UtilityEffects {
   });
   private readonly glowMaterial = glowMaterial({ noiseMap: this.lighting.noiseMap });
   private spriteAtlas: UtilitySpriteAtlas | null = null;
-  private fireSheets: FireSheets | undefined;
+  private fireSheets: (FireSheets & Pick<UtilitySpriteAtlas, 'particles'>) | undefined;
   private replayFrames: readonly ReplayFrameRecord[] = [];
   private readonly molotovBirths = new Map<string, ReadonlyMap<string, number>>();
   private readonly incendiaryHeadings = new Map<string, number>();
@@ -566,9 +603,10 @@ export class UtilityEffects {
   private readonly heHeatSampler = { value: null as Texture | null };
   private readonly heFlameSampler = { value: null as Texture | null };
   private readonly heSmokeSampler = { value: null as Texture | null };
+  private readonly molotovRadiance = { value: new Vector4(6, 4, 3, 4) };
   private readonly nativeFireMaterial = glowMaterial({
     ...this.lighting, fireAtlas: this.fireSampler, centerAtlas: this.molotovCenter,
-    outlineAtlas: this.molotovOutline, gasAtlas: this.incendiaryGas,
+    outlineAtlas: this.molotovOutline, gasAtlas: this.incendiaryGas, molotovRadiance: this.molotovRadiance,
   }, { FIRE_ATLAS: '' });
   private readonly nativeIncendiaryMaterial = glowMaterial({
     ...this.lighting, fireAtlas: this.incendiaryGas, centerAtlas: this.incendiaryOutline,
@@ -594,8 +632,12 @@ export class UtilityEffects {
       previous.dispose();
     }
     this.spriteAtlas = atlas;
+    const warm = atlas?.particles?.molotovWarm, gas = atlas?.particles?.molotovGas;
+    this.molotovRadiance.value.set(warm?.overbright ?? 6, warm?.bloomOverbright ?? 4,
+      gas?.overbright ?? 3, gas?.bloomOverbright ?? 4);
     // The installed main emitter selects sequence IDs zero through two.
-    this.fireSheets = groundFireSheets(atlas, supportsHdr);
+    const sheets = groundFireSheets(atlas, supportsHdr);
+    this.fireSheets = sheets && atlas?.particles ? { ...sheets, particles: atlas.particles } : sheets;
     this.fireSheets?.layout.setSurface(this.fireSurface);
     this.molotovCenter.value?.dispose();
     this.molotovCenter.value = atlas === null ? null : createTexture(atlas.molotovCenter.texture, true, 'clamp');
@@ -881,7 +923,7 @@ export class UtilityEffects {
       visual.glows.set(visual.incendiary, projectile.position);
     } else if (nativeHe) {
       visual.he = sortHe([...glows], this.fireForward);
-      visual.glows.set(visual.he, projectile.position);
+      visual.glows.set(heCameraGlows(visual.he, this.spriteAtlas?.particles?.heLens, this.eye, projectile.position), projectile.position);
     } else {
       delete visual.incendiary;
       delete visual.he;
@@ -909,16 +951,21 @@ export class UtilityEffects {
       object.scale.copy(scale).multiplyScalar(size);
     }
     camera.getWorldDirection(this.nextFireForward);
-    if (!this.fireForward.equals(this.nextFireForward)) {
+    const turned = !this.fireForward.equals(this.nextFireForward);
+    const moved = !this.eye.equals(camera.position);
+    if (turned) {
       this.fireForward.copy(this.nextFireForward);
-      for (const { incendiary, he, glows, shown } of this.effects.values()) {
-        if (incendiary) glows.set(sortIncendiary(incendiary, this.fireForward), shown.centre);
-        if (he) glows.set(sortHe(he, this.fireForward), shown.centre);
-      }
     }
-    if (this.eye.equals(camera.position)) return;
-    this.eye.copy(camera.position);
-    for (const visual of this.effects.values()) visual.puffs.set(farToNear(visual.shown.puffs, this.eye), visual.shown.centre);
+    if (moved) this.eye.copy(camera.position);
+    if (!moved && !turned) return;
+    for (const { incendiary, he, glows, puffs, shown } of this.effects.values()) {
+      if (turned && incendiary) glows.set(sortIncendiary(incendiary, this.fireForward), shown.centre);
+      if (he && (turned || this.spriteAtlas?.particles?.heLens.distanceAlpha)) {
+        if (turned) sortHe(he, this.fireForward);
+        glows.set(heCameraGlows(he, this.spriteAtlas?.particles?.heLens, this.eye, shown.centre), shown.centre);
+      }
+      if (moved) puffs.set(farToNear(shown.puffs, this.eye), shown.centre);
+    }
   }
 
   private removeEffect(visual: EffectVisual): void {

@@ -17,7 +17,7 @@ import { sampleSmokeField } from './smokeField';
 import type { SmokeVolume } from './smokeVolume';
 import { MixedResolutionSmoke } from './mixedResolutionSmoke';
 import {
-  effectParts, explosionGlows, grenadeSpin, smokeEnvelope, smokeLayout, smokePuffs,
+  effectParts, explosionGlows, flashGlows, grenadeSpin, smokeEnvelope, smokeLayout, smokePuffs,
   UtilityEffects,
 } from './utilityEffects';
 import { utilityLook } from './utilityLook';
@@ -42,6 +42,18 @@ describe('utility looks', () => {
     expect(['smoke', 'smoke_event', 'inferno', 'inferno_event', 'molotov', 'he', 'he_event', 'flash_event', 'decoy', 'grenade'].map(utilityLook))
       .toEqual(['smoke', 'smoke', 'fire', 'fire', 'fire', 'he', 'he', 'flash', 'decoy', null]);
   });
+});
+
+it('maps the authored flash card into the calibrated replay footprint', () => {
+  const flash = record({ kind: 'flash_event', end_tick: at(0.3) });
+  const profile = {
+    life: [0.25, 0.25], radius: [256, 256], alpha: [1, 1], renderTint: [226, 244, 255], fadeOut: [1, 1],
+  } as const;
+  const baseline = flashGlows(flash, at(0.1), RATE);
+  expect(flashGlows(flash, at(0.1), RATE, profile)).toEqual(baseline);
+  const changed = flashGlows(flash, at(0.1), RATE, { ...profile, radius: [128, 128], alpha: [0.5, 0.5] });
+  expect(changed.map(({ width }) => width)).toEqual(baseline.map(({ width }) => width * 0.5));
+  expect(changed.map(({ intensity }) => intensity)).toEqual(baseline.map(({ intensity }) => intensity * 0.5));
 });
 
 describe('installed utility sprites', () => {

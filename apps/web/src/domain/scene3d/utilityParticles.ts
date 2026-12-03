@@ -1,4 +1,4 @@
-import type { UtilitySpriteAtlas } from '../../data/utilitySpriteBinary';
+import type { ParticleCurve, UtilitySpriteAtlas } from '../../data/utilitySpriteBinary';
 import type { ReplayProjectileRecord } from '../../shared/desktop/dto';
 import type { ReceiverWeights } from './groundFireLayout';
 import type { Point3 } from './sceneMath';
@@ -57,6 +57,35 @@ export function generator(seed: number): () => number {
 }
 
 export const clamp01 = (value: number) => Math.min(1, Math.max(0, value));
+
+export function particleRange([min, max]: readonly [number, number], sample: number) {
+  return min + (max - min) * sample;
+}
+
+export function particleCurve(curve: ParticleCurve, time: number): number {
+  let left = curve[0]!;
+  if (time <= left[0]) return left[1];
+  for (let index = 1; index < curve.length; index++) {
+    const right = curve[index]!;
+    if (time <= right[0]) {
+      const length = right[0] - left[0];
+      const t = (time - left[0]) / length;
+      return left[1] + (right[1] - left[1]) * t * t * (3 - 2 * t)
+        + length * t * (1 - t) * (left[3] * (1 - t) - right[2] * t);
+    }
+    left = right;
+  }
+  return left[1];
+}
+
+export function particleGrowth([start, end, bias]: readonly [number, number, number], phase: number) {
+  return particleRange([start, end], phase / (1 + (1 / bias - 2) * (1 - phase)));
+}
+
+export function particleLinearColor([r, g, b]: Point3): Point3 {
+  const channel = (value: number) => value <= 10.31475 ? value / (255 * 12.92) : ((value / 255 + 0.055) / 1.055) ** 2.4;
+  return [channel(r), channel(g), channel(b)];
+}
 
 export function smoothstep(from: number, to: number, value: number): number {
   const t = clamp01((value - from) / (to - from));

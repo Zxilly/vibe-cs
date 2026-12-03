@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-import { Matrix4, Mesh, OrthographicCamera, ShaderLib, SkinnedMesh, Vector3, Vector4, WebGLRenderTarget,
+import { LinearFilter, Matrix4, Mesh, OrthographicCamera, ShaderLib, SkinnedMesh, Vector3, Vector4, WebGLRenderTarget,
   type MeshBasicMaterial, type WebGLProgramParametersWithUniforms, type WebGLRenderer } from 'three';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -213,7 +213,7 @@ describe('first-person viewmodel pass', () => {
     viewmodel.dispose();
   });
 
-  it('fits a 512px sun depth pass to both posed meshes and restores the color target', () => {
+  it('fits a 2048px bilinear sun depth pass to both posed meshes and restores the color target', () => {
     const { viewmodel, light } = setup();
     light.sunDirection.value.set(1, 2, 3).normalize();
     light.sunColor.value.setScalar(1);
@@ -227,7 +227,9 @@ describe('first-person viewmodel pass', () => {
     expect(shadowScene.children).toHaveLength(2);
     const [shadowTarget] = renderer.setRenderTarget.mock.calls[0]!;
     expect(shadowTarget).toBeInstanceOf(WebGLRenderTarget);
-    expect([shadowTarget.width, shadowTarget.height]).toEqual([512, 512]);
+    expect([shadowTarget.width, shadowTarget.height]).toEqual([2048, 2048]);
+    expect(shadowTarget.depthTexture?.minFilter).toBe(LinearFilter);
+    expect(shadowTarget.depthTexture?.magFilter).toBe(LinearFilter);
     expect(renderer.setRenderTarget).toHaveBeenLastCalledWith(target, 0, 0);
     expect(renderer.render).toHaveBeenLastCalledWith(viewmodel.scene, viewmodel.camera);
     expect(renderer.autoClear).toBe(true);

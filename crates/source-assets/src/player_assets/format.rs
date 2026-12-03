@@ -52,6 +52,12 @@
 //! - `textures`: the map scene's mip layout. A two-channel normal or
 //!   roughness/metalness texture may retain its native BC5 blocks. Baked
 //!   RGBA8 levels can carry `lz4Length` for their lossless on-disk size;
+//! - Optional `stickerFinishMasks` on weapons references a material and its
+//!   first texture descriptor. The RGBA8 descriptor is eight little-endian
+//!   f32 values per row. Each row describes one live sticker layer, with a
+//!   projected coverage/coordinate texture then a spectrum (type 0), or a
+//!   projected texture, flake normal and sticker colour (type 1). Rows and
+//!   their textures have matching order.
 //!   `length` remains their upload size. `xorTexture` identifies an earlier
 //!   texture of the same shape when the block stores a sticker delta.
 //! - `attach`: on a weapon, the inverse of the bind world matrix of its root
@@ -64,6 +70,7 @@ use super::{
     PLAYER_ASSET_MAX_BYTES,
     kit::{SKELETON, VIEWMODEL},
     nm::{self, ClipEvent},
+    skinned::ModelManifest,
 };
 use crate::{
     Result,
@@ -772,7 +779,13 @@ pub(super) fn parse_kit(bytes: &[u8]) -> Result<(Kit, &[u8])> {
 /// The manifest and binary section of a skinned model whose views and
 /// references hold, an agent's when `weapon` is false.
 pub(super) fn parse_model(bytes: &[u8], weapon: bool) -> Result<(SkinnedModel, &[u8])> {
-    let (model, binary): (SkinnedModel, _) = MODEL.open(bytes)?;
+    let (
+        ModelManifest {
+            model,
+            sticker_finish_masks,
+        },
+        binary,
+    ) = MODEL.open(bytes)?;
     let invalid = |what: &str| MODEL.invalid(what);
     check_skeleton(binary, &MODEL, &model.skeleton)?;
     let bones = model.skeleton.bones.len();
@@ -899,6 +912,49 @@ pub(super) fn parse_model(bytes: &[u8], weapon: bool) -> Result<(SkinnedModel, &
                 return Err(invalid("decoded texture bytes"));
             }
             previous = Some((mip.width, mip.height));
+        }
+    }
+    let mut live_materials = BTreeSet::new();
+    for slot in sticker_finish_masks {
+        let descriptor = model.textures.get(slot.texture);
+        let Some(mip) = descriptor.and_then(|texture| texture.mips.first()) else {
+            return Err(invalid("sticker finish descriptor reference"));
+        };
+        if !weapon
+            || slot.material >= model.materials.len()
+            || !live_materials.insert(slot.material)
+            || descriptor.is_none_or(|texture| {
+                texture.encoding != Encoding::Rgba8 || texture.mips.len() != 1
+            })
+            || mip.width != 8
+            || !(1..=10).contains(&mip.height)
+            || mip.lz4_length.is_some()
+        {
+            return Err(invalid("sticker finish descriptor"));
+        }
+        let mut next_texture = slot.texture + 1;
+        for row in MODEL.view(binary, mip.offset, mip.length)?.chunks_exact(32) {
+            let values = row.as_chunks::<4>().0;
+            let types = match f32::from_le_bytes(values[0]) {
+                0.0 => 2,
+                1.0 => 3,
+                _ => return Err(invalid("sticker finish type")),
+            };
+            if values
+                .iter()
+                .any(|&value| !f32::from_le_bytes(value).is_finite())
+                || model
+                    .textures
+                    .get(next_texture..next_texture + types)
+                    .is_none_or(|textures| {
+                        textures
+                            .iter()
+                            .any(|texture| texture.encoding != Encoding::Rgba8)
+                    })
+            {
+                return Err(invalid("sticker finish texture"));
+            }
+            next_texture += types;
         }
     }
     for material in &model.materials {

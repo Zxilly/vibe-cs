@@ -149,29 +149,106 @@ vActorPosition = (modelMatrix * vec4(transformed, 1.0)).xyz;
 `;
 const STICKER_FINISH = `
 #ifdef PLAYER_STICKER_FINISH
-uniform sampler2D playerStickerFinishMask;
+uniform highp sampler2DArray playerStickerData;
+uniform highp sampler2DArray playerStickerColour;
+uniform vec2 playerStickerProjectionSize;
+const vec3 stickerLuma = vec3(0.2125, 0.7154, 0.0721);
 
-// Linear RGB is the local coverage of hologram, glitter and foil respectively.
-vec3 playerStickerReflectance(vec2 uv, float noV, float roughness) {
-  vec3 finish = texture2D(playerStickerFinishMask, uv).rgb;
-  float phase = 6.2831853 * (1.5 * noV + 0.15);
-  vec3 spectrum = 1.0 + 0.55 * cos(phase + vec3(0.0, 2.0943951, 4.1887902));
+vec4 stickerPoint(highp sampler2DArray image, vec2 uv, vec2 size, int layer) {
+  return texelFetch(image, ivec3(ivec2(fract(uv) * size), layer), 0);
+}
 
-  // UV-locked microflakes have varied reflection angles. Fade individual
-  // glints into their mean when several flakes fall inside a pixel.
-  vec2 flakeUv = uv * 512.0;
-  vec2 cell = floor(flakeUv);
-  vec2 seed = fract(sin(vec2(dot(cell, vec2(127.1, 311.7)), dot(cell, vec2(269.5, 183.3)))) * 43758.5453);
-  float width = mix(0.025, 0.11, roughness);
-  float sparkle = (1.0 - smoothstep(width, 2.0 * width, abs(noV - seed.x))) * (0.5 + 0.5 * seed.y);
-  float footprint = max(length(dFdx(flakeUv)), length(dFdy(flakeUv)));
-  sparkle = mix(sparkle, 2.25 * width, smoothstep(0.5, 2.0, footprint));
-  float grazing = 1.0 - noV;
-  return 1.0 + finish.r * (spectrum - 1.0)
-           + vec3(finish.g * 1.5 * sparkle + finish.b * 0.35 * grazing * grazing);
+vec2 stickerArraySize(highp sampler2DArray image) {
+  return vec2(textureSize(image, 0).xy);
+}
+
+vec4 stickerProjection(int layer, vec2 uv) {
+  vec2 scale = playerStickerProjectionSize / stickerArraySize(playerStickerData);
+  return textureGrad(playerStickerData, vec3(fract(uv) * scale, float(layer)),
+                     dFdx(uv) * scale * 0.5, dFdy(uv) * scale * 0.5);
+}
+
+vec3 stickerFit(vec3 rgb, vec3 levels, float boost, float boostFactor) {
+  float luma = dot(clamp(rgb * boost, 0.0, 1.0), stickerLuma);
+  vec3 hue = normalize(max(vec3(0.0003), rgb)) * 1.06;
+  float brightness = pow(max(rgb.x, max(rgb.y, rgb.z)) * boost, levels.y);
+  vec3 fitted = max(hue * (levels.x * 1.732 / (length(hue) * dot(hue, stickerLuma))),
+                    hue * mix(levels.x, levels.z, clamp(brightness, 0.0, 1.0)));
+  fitted = mix(fitted, min(levels.zzz, fitted + luma * boost), max(0.0, boost - 1.0) * boostFactor);
+  return mix(levels.xxx, fitted, sqrt(smoothstep(0.0003, levels.x, luma)));
+}
+
+// csgo_weapon Vulkan 200-0. RGB in the projected layer is premultiplied
+// by surviving sticker coverage so the coordinates filter at decal edges.
+vec3 stickerHolo(int layer, vec2 uv, vec3 view, vec3 n, vec3 lightAxis,
+                 vec4 levelsBoost, vec4 sizeAndFit) {
+  vec4 pointMask = stickerPoint(playerStickerData, uv, playerStickerProjectionSize, layer);
+  vec4 filteredMask = stickerProjection(layer, uv);
+  float interpolation = pointMask.r > 0.0 ? pointMask.a / pointMask.r : 1.0;
+  vec3 mask = mix(pointMask.rgb, filteredMask.rgb, interpolation);
+  vec2 spectrumUv = mask.gb / max(mask.r, 1e-6);
+  spectrumUv.x += dot(view, n) + dot(view, lightAxis);
+  vec2 spectrumSize = sizeAndFit.xy;
+  vec2 scaled = spectrumUv * spectrumSize / stickerArraySize(playerStickerColour);
+  vec2 wrapped = fract(spectrumUv);
+  if (sizeAndFit.w > 0.0) {
+    float halfTexel = 0.5 / spectrumSize.y;
+    wrapped.y = clamp(spectrumUv.y, halfTexel, 1.0 - halfTexel);
+  }
+  wrapped *= spectrumSize / stickerArraySize(playerStickerColour);
+  // Wrap the lookup inside its layer while keeping the original derivatives.
+  vec3 filtered = textureGrad(playerStickerColour, vec3(wrapped, float(layer)),
+                              dFdx(scaled) * 0.5, dFdy(scaled) * 0.5).rgb;
+  vec3 rgb = mix(stickerPoint(playerStickerColour, spectrumUv, spectrumSize, layer).rgb, filtered, interpolation);
+  return clamp(stickerFit(rgb, levelsBoost.xyz, levelsBoost.w, sizeAndFit.z), 0.0, 1.0) * mask.r;
+}
+
+vec3 stickerFlakeNormal(vec2 rg) {
+  vec2 xy = vec2(rg.r + rg.g - 1.003921627998352, rg.r - rg.g);
+  return normalize(vec3(xy, 1.0 - abs(xy.x) - abs(xy.y)));
+}
+
+vec3 stickerGlint(vec3 view, vec3 n) {
+  vec3 wave = sin(reflect(view, n) * 12.0);
+  vec3 peak = max(vec3(0.0), wave - 0.9900000095367432) * 100.0000991821289;
+  float dark = pow(dot(clamp(-wave, 0.0, 1.0), stickerLuma), 4.0);
+  float middle = dot(clamp(0.1499999761581421 - wave, 0.0, 1.0), stickerLuma) * 0.25;
+  return dark + middle + (peak + pow(peak.yzx, vec3(4.0))) * 3.0;
+}
+
+vec3 stickerGlitter(int layer, int flakeLayer, vec2 uv, vec3 view, vec3 n, vec3 position,
+                    vec4 levelsBoost, vec4 flakeSizeScaleFit, vec2 colourSize) {
+  vec4 mask = stickerProjection(layer, uv);
+  vec2 stickerUv = mask.gb / max(mask.r, 1e-6);
+  float scale = flakeSizeScaleFit.z;
+  vec2 flakeSize = flakeSizeScaleFit.xy;
+  vec4 first = stickerPoint(playerStickerData, stickerUv * scale, flakeSize, flakeLayer);
+  vec2 secondUv = fract((stickerUv + 0.5) * scale) * flakeSize / stickerArraySize(playerStickerData);
+  vec4 second = textureLod(playerStickerData, vec3(secondUv, float(flakeLayer)), 0.0);
+  vec2 colourUv = stickerUv * colourSize / stickerArraySize(playerStickerColour);
+  vec3 rgb = texture(playerStickerColour, vec3(colourUv, float(layer)), -1.0).rgb;
+  vec2 dxUv = dFdx(stickerUv), dyUv = dFdy(stickerUv);
+  vec3 tangent = dFdx(position) * dyUv.y - dFdy(position) * dxUv.y;
+  float handedness = sign(dxUv.x * dyUv.y - dxUv.y * dyUv.x);
+  if (mask.r == 0.0 || dot(tangent, tangent) == 0.0 || handedness == 0.0) return vec3(0.0);
+  tangent = normalize(tangent) * handedness;
+  mat3 tbn = mat3(tangent, cross(n, tangent) * handedness, n);
+  vec3 firstNormal = stickerFlakeNormal(first.rg);
+  vec3 a = stickerGlint(view, normalize(tbn * (firstNormal * firstNormal.z))) * first.a;
+  vec3 b = stickerGlint(view, normalize(tbn * stickerFlakeNormal(second.rg))) * second.a;
+  if (flakeSizeScaleFit.w > 0.0) rgb = stickerFit(rgb, levelsBoost.xyz, 1.0, 0.0);
+  return max(a, b) * rgb * levelsBoost.w * mask.r;
 }
 #endif
 `;
+const VIEWMODEL_PCF_TAPS = 12;
+const viewmodelPcf = Array.from({ length: VIEWMODEL_PCF_TAPS }, (_, index) => {
+  const radius = Math.sqrt((index + 0.5) / VIEWMODEL_PCF_TAPS);
+  const angle = index * Math.PI * (3 - Math.sqrt(5));
+  const x = (radius * Math.cos(angle)).toFixed(6);
+  const y = (radius * Math.sin(angle)).toFixed(6);
+  return `sampleViewmodelShadow(uvz, texel, slope, bias, disk * vec2(${x}, ${y}))`;
+}).join(' +\n    ');
 const FRAGMENT_PARS = `${TONEMAP}${MAP_ACTOR_PROBES}${DIRECTIONAL_ACTOR_PROBES}${MAP_LOCAL_IBL_GLSL}${MAP_FOG_GLSL}${DYNAMIC_POINT_LIGHT_GLSL}${MAP_BAKED_LOCAL_LIGHTS_GLSL}
 ${STICKER_FINISH}
 varying vec3 vPlayerNormal;
@@ -204,10 +281,9 @@ uniform float viewmodelSunBias;
 uniform bool hasViewmodelSunShadow;
 varying vec4 vViewmodelSun;
 
-float sampleViewmodelShadow(vec2 pixel, vec2 size, vec3 projected, vec2 depthGradient, float bias) {
-  vec2 uv = (pixel + 0.5) / size;
-  float depth = projected.z + dot(depthGradient, uv - projected.xy) - bias;
-  return texture(viewmodelSunShadow, vec3(uv, depth));
+float sampleViewmodelShadow(vec3 uvz, vec2 texel, vec2 slope, float bias, vec2 offset) {
+  vec2 uv = uvz.xy + offset * texel;
+  return textureLod(viewmodelSunShadow, vec3(uv, uvz.z + dot(slope, offset) - bias), 0.0);
 }
 
 float viewmodelSunVisibility(float geometricNoL) {
@@ -219,19 +295,15 @@ float viewmodelSunVisibility(float geometricNoL) {
   float det = dx.x * dy.y - dx.y * dy.x;
   vec2 depthGradient = vec2(dx.z * dy.y - dx.y * dy.z, dx.x * dy.z - dx.z * dy.x);
   depthGradient = abs(det) > 1e-10 ? depthGradient / det : vec2(0.0);
-  vec2 size = vec2(textureSize(viewmodelSunShadow, 0));
-  vec2 maxGradient = size * viewmodelSunBias * 4.0;
-  depthGradient = clamp(depthGradient, -maxGradient, maxGradient);
-  float bias = viewmodelSunBias * mix(0.35, 0.12, geometricNoL);
-  // Compare at each texel's receiver-plane depth before bilinear PCF.
-  vec2 coordinate = uvz.xy * size - 0.5;
-  vec2 pixel = floor(coordinate);
-  vec2 fraction = fract(coordinate);
-  float a = sampleViewmodelShadow(pixel, size, uvz, depthGradient, bias);
-  float b = sampleViewmodelShadow(pixel + vec2(1, 0), size, uvz, depthGradient, bias);
-  float c = sampleViewmodelShadow(pixel + vec2(0, 1), size, uvz, depthGradient, bias);
-  float d = sampleViewmodelShadow(pixel + vec2(1, 1), size, uvz, depthGradient, bias);
-  return mix(mix(a, b, fraction.x), mix(c, d, fraction.x), fraction.y);
+  if (geometricNoL <= 0.0) return 1.0;
+  vec2 texel = 1.0 / vec2(textureSize(viewmodelSunShadow, 0));
+  vec2 slopeLimit = vec2(4.0 * viewmodelSunBias);
+  vec2 slope = clamp(depthGradient * texel, -slopeLimit, slopeLimit);
+  float bias = 0.12 * viewmodelSunBias + 0.5 * dot(abs(slope), vec2(1.0));
+  float rotation = 6.2831853 * fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+  vec2 axis = 2.5 * vec2(cos(rotation), sin(rotation));
+  mat2 disk = mat2(axis, vec2(-axis.y, axis.x));
+  return (${viewmodelPcf}) / ${VIEWMODEL_PCF_TAPS}.0;
 }
 #endif
 ${SURFACE_VARYINGS}
@@ -310,33 +382,43 @@ vec3 playerFresnel(vec3 f0, float cosine) {
   return mix(f0, vec3(1.0), pow(1.0 - cosine, 5.0));
 }
 
-vec3 playerEnvironmentBrdf(vec3 f0, float noV, float roughness) {
-  if (!hasPlayerBrdf) return mapEnvironmentFresnel(f0, noV, roughness);
-  vec2 uv = vec2(roughness, sqrt(1.0 - noV)) * (63.0 / 64.0) + (0.5 / 64.0);
-  // The native RG16F channels are the F0=0 and F0=1 endpoints of the split sum.
+// csgo_character / csgo_weapon Vulkan 0-0, environment BRDF slice 1.
+vec3 playerEnvironmentBrdf(vec3 f0, float noV, float roughness, float cloth, vec3 normal, vec3 view,
+                           out vec3 diffuseWeight) {
+  if (!hasPlayerBrdf) {
+    vec3 fallback = mapEnvironmentFresnel(f0, noV, roughness);
+    diffuseWeight = 1.0 - fallback;
+    return fallback;
+  }
+  vec2 uv = vec2(roughness, sqrt(1.0 - noV)) * 0.984375 + 0.0078125;
   vec2 endpoints = textureLod(brdfLut, uv, 0.0).rg;
-  vec2 dfg = vec2(endpoints.y - endpoints.x, endpoints.x);
-  vec3 single = f0 * dfg.x + dfg.y;
-  #ifdef PLAYER_WEAPON
-    // The rough lobe retains the energy that is lost in single scattering.
-    float missing = 1.0 - endpoints.y;
-    vec3 average = f0 + (1.0 - f0) / 21.0;
-    return single / max(1.0 - average * missing, vec3(1e-5));
-  #else
-    return single;
-  #endif
+  vec3 single = mix(vec3(endpoints.x), vec3(endpoints.y), f0);
+  if (cloth > 0.0) {
+    float noH = dot(normalize(view + normal), view);
+    float roughnessTerm = max(roughness * roughness, 1e-5);
+    float cosine = clamp(noV + 0.001, 0.0, 1.0);
+    float clothEnvironment = (2.0 + 1.0 / roughnessTerm)
+      * pow(max(0.0, 1.0 - noH * noH), 0.5 / roughnessTerm)
+      / ((1.0 + cosine) - cosine) * 0.12499991804361343;
+    single = mix(single, f0 * clothEnvironment, cloth);
+  }
+  float missing = 1.0 - endpoints.y;
+  vec3 average = f0 + (1.0 - f0) * 0.0476190485060215;
+  vec3 multiple = ((single * average) / (1.0 - average * missing)) * missing;
+  diffuseWeight = mix(vec3(1.0), 1.0 - (single + multiple), 1.0 - cloth);
+  return single + multiple * (1.0 - cloth);
 }
 
 float computeSpecularAO(float noV, float ao, float roughness) {
   return clamp(pow(noV + ao, exp2(-16.0 * roughness - 1.0)) - 1.0 + ao, 0.0, 1.0);
 }
 
-// Charlie distribution and Neubelt visibility for the authored cloth mask.
-float playerClothNdfVis(float noH, float noL, float noV, float roughness) {
-  float invAlpha = 1.0 / max(roughness * roughness, 1e-4);
-  float distribution = 0.5 * (invAlpha + 2.0) * pow(max(1.0 - noH * noH, 0.0078125), 0.5 * invAlpha);
-  float visibility = min(1.0, 1.0 / max(4.0 * (noL + noV - noL * noV), 0.00001532));
-  return distribution * visibility;
+// csgo_character Vulkan 0-0, direct cloth lobe at the light/view half angle.
+float playerDirectCloth(float noH, float noL, float noV, float roughness) {
+  float roughnessTerm = max(roughness * roughness, 1e-5);
+  float cosine = clamp(noV + 0.001, 0.0, 1.0);
+  return (2.0 + 1.0 / roughnessTerm) * pow(max(0.0, 1.0 - noH * noH), 0.5 / roughnessTerm)
+    / (noL + cosine - noL * cosine) * 0.12499991804361343 * noL;
 }
 
 float playerGgxDistribution(float noH, float roughness) {
@@ -419,6 +501,9 @@ float cloth = 0.0;
   playerNormal = mappedSurfaceNormal(normalTexel.rg, vPlayerSurfaceUv, playerNormal, dFdx(vActorPosition), dFdy(vActorPosition));
 #endif
 vec3 albedo = outgoingLight;
+vec3 view = normalize(surfaceToEye);
+vec3 stickerSelfIllumination = vec3(0.0);
+/* sticker finishes */
 #ifdef PLAYER_EYES
   float eyeMask = texture2D(playerEyeMask, vPlayerSurfaceUv, -0.5).g;
   vec3 eyeView = normalize(surfaceToEye);
@@ -482,7 +567,6 @@ vec4 probe = evaluateDirectionalActorProbe(probePosition, playerNormal);
   #pragma unroll_loop_end
 #endif
 float noL = clamp(dot(playerNormal, sunDirection), 0.0, 1.0);
-vec3 view = normalize(surfaceToEye);
 float noV = clamp(dot(playerNormal, view), 0.0, 1.0);
 // csgo_weapon.frag.slang uses the VMAT's diffuse transition and a 2% dielectric.
 #ifdef PLAYER_WEAPON
@@ -498,12 +582,10 @@ float noV = clamp(dot(playerNormal, view), 0.0, 1.0);
   vec3 dielectric = mix(vec3(0.04), sheen, cloth);
 #endif
 vec3 f0 = mix(dielectric, albedo, playerMetal);
-vec3 indirectFresnel = playerEnvironmentBrdf(f0, noV, playerRoughness);
-#ifdef PLAYER_STICKER_FINISH
-  vec3 stickerReflectance = playerStickerReflectance(vPlayerSurfaceUv, noV, playerRoughness);
-#endif
+vec3 diffuseWeight;
+vec3 indirectFresnel = playerEnvironmentBrdf(f0, noV, playerRoughness, cloth, playerNormal, view, diffuseWeight);
 #ifdef PLAYER_WEAPON
-  vec3 indirect = baseDiffuse * (1.0 - indirectFresnel) * probe.rgb * occlusion;
+  vec3 indirect = baseDiffuse * diffuseWeight * probe.rgb * occlusion;
   if (mapHasLocalIbl || mapHasSky) {
     vec3 ray = mapSpecularDirection(playerNormal, view, playerRoughness);
     vec3 radiance = sampleLocalReflection(worldPosition, ray, sqrt(playerRoughness));
@@ -519,20 +601,12 @@ vec3 indirectFresnel = playerEnvironmentBrdf(f0, noV, playerRoughness);
         radiance *= min(directionalIrradiance / max(capturedIrradiance, 0.01), maxGain);
       }
     #endif
-    #ifdef PLAYER_STICKER_FINISH
-      radiance *= stickerReflectance;
-    #endif
     indirect += indirectFresnel * radiance * occlusion;
   }
 #else
-vec3 indirect = baseDiffuse * (1.0 - indirectFresnel) * probe.rgb * occlusion;
+vec3 indirect = baseDiffuse * diffuseWeight * probe.rgb * occlusion;
 if (mapHasLocalIbl || mapHasSky) {
   vec3 reflected = sampleLocalReflection(worldPosition, reflect(-view, playerNormal), sqrt(playerRoughness));
-  if (cloth > 0.0) {
-    float clothNoH = sqrt(0.5 * (1.0 + noV));
-    vec3 clothReflection = f0 * playerClothNdfVis(clothNoH, 1.0, noV, playerRoughness);
-    indirectFresnel = mix(indirectFresnel, clothReflection, cloth);
-  }
   indirect += indirectFresnel * reflected * computeSpecularAO(noV, occlusion, playerRoughness);
 }
 #endif
@@ -555,12 +629,9 @@ vec3 diffuseSun = vec3(noL);
 #endif
 if (visibility > 0.0) {
   vec3 fresnel = playerFresnel(f0, clamp(dot(view, halfVector), 0.0, 1.0));
-  #ifdef PLAYER_STICKER_FINISH
-    fresnel *= stickerReflectance;
-  #endif
   float ndfVis = distribution * playerGgxVisibility(noL, noV, max(roughnessAxes.x, roughnessAxes.y));
   if (cloth > 0.0) {
-    ndfVis = mix(ndfVis, playerClothNdfVis(noH, noL, noV, playerRoughness) * noL, cloth);
+    ndfVis = mix(ndfVis, playerDirectCloth(dot(playerNormal, halfVector), noL, noV, playerRoughness), cloth);
   }
   #ifdef PLAYER_WEAPON
     // Source 2 evaluates the direct GGX lobe without 1/pi and restores
@@ -588,10 +659,7 @@ mapBakedLocalLights(worldPosition, playerNormal, view, playerRoughness, f0, vec4
 #ifdef PLAYER_WEAPON
   localSpecular *= occlusion;
 #endif
-#ifdef PLAYER_STICKER_FINISH
-  localSpecular *= stickerReflectance;
-#endif
-outgoingLight = indirect + direct + baseDiffuse * (pointLight + localDiffuse) + localSpecular;
+outgoingLight = indirect + direct + baseDiffuse * (pointLight + localDiffuse) + localSpecular + stickerSelfIllumination;
 #if defined(PLAYER_DISTANCE_CONTRAST) && !defined(PLAYER_VIEWMODEL)
   // The character visibility pass starts at 400 Source units and finishes at 1400.
   float distanceWeight = smoothstep(400.0, 1400.0, length(surfaceToEye));
@@ -628,10 +696,22 @@ outgoingLight = mapTonemap(outgoingLight);
 
 export type PlayerTextureLookup = (index: number, srgb: boolean) => Texture;
 
-type PlayerMaterialSource = SkinnedMaterial & {
-  /** Optional linear UV mask. RGB stores holo, glitter and foil coverage. */
-  readonly stickerFinishMask?: Texture;
-};
+export type PlayerStickerFinish = {
+  readonly levelsBoost: readonly [number, number, number, number];
+  readonly sizeAndFit: readonly [number, number, number, number];
+} & (
+  | { readonly kind: 'holo' }
+  | { readonly kind: 'glitter'; readonly flakeLayer: number; readonly colourSize: readonly [number, number] }
+);
+
+export interface PlayerStickerLayers {
+  readonly data: Texture;
+  readonly colour: Texture;
+  readonly projectionSize: readonly [number, number];
+  readonly finishes: readonly PlayerStickerFinish[];
+}
+
+type PlayerMaterialSource = SkinnedMaterial & { readonly stickerLayers?: PlayerStickerLayers };
 
 export function playerEyeRig(model: SkinnedModel) {
   if (!model.materials.some((material) => material.eyes !== undefined)) return undefined;
@@ -664,6 +744,31 @@ export function createPlayerMaterial(
     material.defines[define] = '';
   }
   const surfaceUniforms: Record<string, IUniform> = {};
+  const layers = weapon ? source.stickerLayers : undefined;
+  const finishes = layers?.finishes ?? [];
+  const stickerDeclarations: string[] = [];
+  const stickerCalls: string[] = [];
+  if (layers !== undefined) {
+    material.defines['PLAYER_STICKER_FINISH'] = '';
+    surfaceUniforms['playerStickerData'] = { value: layers.data };
+    surfaceUniforms['playerStickerColour'] = { value: layers.colour };
+    surfaceUniforms['playerStickerProjectionSize'] = { value: layers.projectionSize };
+  }
+  finishes.forEach((finish, index) => {
+    const prefix = `playerSticker${index}`;
+    const settings = `${prefix}Settings`, levels = `${prefix}Levels`;
+    surfaceUniforms[levels] = { value: finish.levelsBoost };
+    surfaceUniforms[settings] = { value: finish.sizeAndFit };
+    stickerDeclarations.push(`uniform vec4 ${levels}, ${settings};`);
+    if (finish.kind === 'holo') {
+      stickerCalls.push(`albedo += stickerHolo(${index}, vPlayerSurfaceUv, view, geometricNormal, sunDirection, ${levels}, ${settings});`);
+    } else {
+      const size = `${prefix}ColourSize`;
+      surfaceUniforms[size] = { value: finish.colourSize };
+      stickerDeclarations.push(`uniform vec2 ${size};`);
+      stickerCalls.push(`stickerSelfIllumination += stickerGlitter(${index}, ${finish.flakeLayer}, vPlayerSurfaceUv, view, geometricNormal, vActorPosition, ${levels}, ${settings}, ${size});`);
+    }
+  });
   if (source.sheen !== undefined) {
     material.defines['PLAYER_SHEEN'] = '';
     surfaceUniforms['playerSheen'] = { value: source.sheen };
@@ -690,10 +795,6 @@ export function createPlayerMaterial(
   if (weapon && !source.normalRoughnessInBlue) {
     material.defines['PLAYER_WEAPON'] = '';
     surfaceUniforms['playerMetalnessTransitionBias'] = { value: source.metalnessTransitionBias };
-    if (source.stickerFinishMask !== undefined) {
-      material.defines['PLAYER_STICKER_FINISH'] = '';
-      surfaceUniforms['playerStickerFinishMask'] = { value: source.stickerFinishMask };
-    }
   }
   if (source.normal !== null) {
     material.defines['PLAYER_NORMAL'] = '';
@@ -731,13 +832,14 @@ export function createPlayerMaterial(
     const { atmosphere, bakedLocalLights: _bakedLocalLights, ...shared } = lighting;
     Object.assign(shader.uniforms, shared, atmosphere, display, surfaceUniforms, viewmodel);
     shader.vertexShader = VERTEX_PARS + shader.vertexShader.replace('#include <worldpos_vertex>', VERTEX_NORMAL);
-    shader.fragmentShader = FRAGMENT_PARS + shader.fragmentShader
+    shader.fragmentShader = FRAGMENT_PARS + stickerDeclarations.join('\n') + '\n' + shader.fragmentShader
       .replace('#include <map_fragment>', FRAGMENT_ALBEDO)
       .replace('#include <opaque_fragment>', source.unlit === true
         ? 'outgoingLight = mapTonemap(outgoingLight);\n#include <opaque_fragment>'
-        : FRAGMENT_OUTPUT);
+        : FRAGMENT_OUTPUT.replace('/* sticker finishes */', stickerCalls.join('\n')));
   };
   // One source; Three keys the variants by defines, skinning and map.
-  material.customProgramCacheKey = () => source.unlit === true ? 'player-unlit' : 'player-actor';
+  const finishKey = finishes.map(({ kind }) => kind).join('/');
+  material.customProgramCacheKey = () => source.unlit === true ? 'player-unlit' : `player-actor:${finishKey}`;
   return material;
 }

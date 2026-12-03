@@ -238,7 +238,7 @@ impl Glove {
             };
             metal = self.pattern_metal;
         }
-        let [curvature, cavity, _, damage] = self
+        let [curvature, cavity, wear_mask, damage] = self
             .surface
             .as_ref()
             .map_or([0.75, 1.0, 0.0, 0.0], |image| image.sample(u, v));
@@ -258,19 +258,37 @@ impl Glove {
         let hi = layer(self.damage_level_max);
         let region_damage = |alpha: f32| {
             let amount = curvature * (damage * alpha + layer(self.curvature_boost));
-            self.wear * amount.clamp(0.0, 1.0)
+            amount.clamp(0.0, 1.0)
         };
-        let damage_at = |alpha| smoothstep(lo, hi, region_damage(alpha));
+        let damage_at = |alpha| smoothstep(lo, hi, region_damage(alpha) * self.wear);
         let worn = damage_at(grunge[3]);
-        let width = layer(self.damage_edge_width) / 1024.0;
-        let edge_delta = |x, y| worn - damage_at(grunge_at(grunge_u + x, grunge_v + y)[3]);
-        let edge_a = edge_delta(0.0, -width);
-        let edge_b = edge_delta(-width, width);
-        let edge_c = edge_delta(width, width);
-        let edge_d = edge_delta(width, -width);
-        let damage_edge = 0.25 * (edge_a.abs() + edge_b.abs() + edge_c.abs() + edge_d.abs());
+        let scale = layer(self.detail_scale);
+        let detail = pick(
+            self.detail.each_ref().map(|image| {
+                image.as_ref().map_or([0.5, 0.5, 0.0, 0.5], |image| {
+                    image.sample(u * scale, v * scale)
+                })
+            }),
+            mask,
+        );
+        // csgo_customglove Vulkan 0-0, detail B weights the early wear.
+        let wear4x_mask = smoothstep(lo, hi, region_damage(grunge[3]) * (4.0 * self.wear));
+        let detail_wear = (worn + wear4x_mask * (1.0 - worn) * detail[2]).clamp(0.0, 1.0);
+        let edge_strength = layer(self.damage_edge_width);
+        let width = (2.0 / 1024.0) * edge_strength;
+        let mut edge_normal = [0.0; 2];
+        let mut damage_edge = 0.0;
+        for [x, y] in [[-1.0, -1.0], [-1.0, 1.0], [1.0, 1.0], [1.0, -1.0]] {
+            let offset_grunge = grunge_at(grunge_u + x * width, grunge_v + y * width);
+            let delta = worn - damage_at(offset_grunge[3]);
+            edge_normal[0] -= x * delta;
+            edge_normal[1] -= y * delta;
+            damage_edge += delta.abs();
+        }
+        let damage_edge = damage_edge * 0.25;
+        let edge_normal = edge_normal.map(|axis| axis * edge_strength * 0.25);
         let bleach = lerp(
-            curvature * self.wear * layer(self.wear_bleaching),
+            wear_mask * self.wear * layer(self.wear_bleaching) * detail[2],
             layer(self.damage_bleaching),
             worn,
         )
@@ -278,12 +296,7 @@ impl Glove {
         let luminance = luma(colour);
         let brightness = lerp(1.0, 1.0 + layer(self.damage), worn);
         let colour = colour.map(|channel| lerp(channel, luminance, bleach) * brightness);
-        let scale = layer(self.detail_scale);
-        let gloss = layer(self.detail.each_ref().map(|image| {
-            image
-                .as_ref()
-                .map_or(0.5, |image| image.sample(u * scale, v * scale)[3])
-        }));
+        let gloss = detail[3];
         // The installed compositor blends alpha as gloss, then shapes perceptual roughness.
         let detail_roughness = roughness(
             gloss,
@@ -314,7 +327,7 @@ impl Glove {
         let cloth = lerp(
             layer(self.detail_cloth),
             layer(self.damage_cloth),
-            worn.max(damage_edge),
+            detail_wear.max(damage_edge),
         ) * (1.0 - metal);
         let sample_normal = |image: &Option<Image>, u, v| {
             image.as_ref().map_or([128.0 / 255.0; 2], |image| {
@@ -335,11 +348,12 @@ impl Glove {
         let detail_strength = layer(self.detail_normal_contrast);
         let base = decode_normal(sample_normal(&self.base_normal, u, v));
         let normal = encode_normal(normalize([
-            base[0] + lerp(detail_normal[0], damage_normal[0], worn) * detail_strength
-                - 0.25 * width * 1024.0 * (edge_b - edge_d),
+            base[0]
+                + lerp(detail_normal[0], damage_normal[0], worn) * detail_strength
+                + edge_normal[0],
             base[1]
                 + lerp(detail_normal[1], damage_normal[1], worn) * detail_strength
-                + 0.25 * width * 1024.0 * (edge_b + edge_c - edge_a - edge_d),
+                + edge_normal[1],
             base[2],
         ]));
         (

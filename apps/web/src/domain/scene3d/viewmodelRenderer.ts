@@ -1,6 +1,6 @@
 import {
   Box3, DepthTexture, DoubleSide, Euler, Group, LessEqualCompare, MathUtils, Matrix3, Matrix4, Mesh, MeshBasicMaterial,
-  MeshDepthMaterial, NearestFilter, OrthographicCamera, PerspectiveCamera, Plane, Quaternion, Scene, SkinnedMesh,
+  LinearFilter, MeshDepthMaterial, OrthographicCamera, PerspectiveCamera, Plane, Quaternion, Scene, SkinnedMesh,
   Triangle, UnsignedIntType, Vector3, WebGLRenderTarget,
   type Material, type WebGLRenderer,
 } from 'three';
@@ -20,7 +20,7 @@ import { skinBounds, type SkinBounds } from './skinBounds';
 import { updateWeaponDisplay } from './weaponDisplay';
 import { povIronsight, povIronsightOpacity } from './povOptics';
 
-const SHADOW_EDGE = 512;
+const SHADOW_EDGE = 2048;
 const RADIANS = Math.PI / 180;
 const CHARM_SWING = 'vibe_charm_swing';
 const CHARM_LIMIT = 28 * RADIANS;
@@ -500,7 +500,7 @@ class ViewmodelSunShadow {
 
   constructor(private readonly lighting: ViewmodelLightingUniforms) {
     this.depth.compareFunction = LessEqualCompare;
-    this.depth.minFilter = this.depth.magFilter = NearestFilter;
+    this.depth.minFilter = this.depth.magFilter = LinearFilter;
     this.lighting.viewmodelSunShadow.value = this.depth;
   }
 

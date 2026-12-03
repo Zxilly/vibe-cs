@@ -1,6 +1,6 @@
 /** Uploads of a map scene's blocks and texels, exactly as listed: one set per renderer. */
 import {
-  ClampToEdgeWrapping, CompressedCubeTexture, CompressedTexture, DataTexture, LinearFilter, LinearMipmapLinearFilter,
+  ClampToEdgeWrapping, CompressedArrayTexture, CompressedCubeTexture, CompressedTexture, DataTexture, LinearFilter, LinearMipmapLinearFilter,
   NoColorSpace, RED_GREEN_RGTC2_Format, RED_RGTC1_Format, RedFormat, RepeatWrapping, RGB_BPTC_UNSIGNED_Format, RGB_S3TC_DXT1_Format,
   RGBFormat, RGBA_BPTC_Format, RGBA_S3TC_DXT5_Format, RGBAFormat, RGFormat, SRGBColorSpace, UnsignedInt5999Type, type Texture,
 } from 'three';
@@ -27,6 +27,19 @@ export function textureExtension(encoding: TextureEncoding, srgb: boolean): stri
   if (encoding === 'bc4' || encoding === 'bc5') return 'EXT_texture_compression_rgtc';
   if (encoding === 'bc6h' || encoding === 'bc7') return 'EXT_texture_compression_bptc';
   return null;
+}
+
+/** Layers with identical storage layout keep their encoded mip chains and sampling. */
+export function createBc7TextureArray(layers: readonly AssetTexture<'bc7'>[]): Texture {
+  const first = layers[0]!.mips;
+  const { width, height } = first[0]!;
+  const mips = first.map((mip, level) => {
+    const data = new Uint8Array(mip.data.length * layers.length);
+    layers.forEach((layer, index) => data.set(layer.mips[level]!.data, index * mip.data.length));
+    return { width: mip.width, height: mip.height, data };
+  });
+  const array = new CompressedArrayTexture(mips as unknown as ImageData[], width, height, layers.length, COMPRESSED_FORMATS.bc7);
+  return configureTexture(array, mips.length, false, 'repeat');
 }
 
 /**

@@ -1101,7 +1101,7 @@ impl<S: AssetSource> Assembler<'_, S> {
             extend(&mut batch.uvs2, alternate, [0.0; 2], vertices);
         }
         let layered = matches!(blend, Some(Blend::Height { .. } | Blend::Mask { .. }));
-        if layered || surface.water.is_some() {
+        if layered || surface.water.is_some() || surface.wetness.is_some() {
             extend(&mut batch.paint, &painted.paint, UNPAINTED, vertices);
         }
         if matches!(blend, Some(Blend::Height { .. })) {

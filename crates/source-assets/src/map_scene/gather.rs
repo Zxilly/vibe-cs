@@ -92,6 +92,14 @@ fn further_textures(batch: &MapRenderBatch) -> impl Iterator<Item = Further<'_>>
         .map(|name| colour(name, DATA_EDGE));
     layer_textures(&batch.surface)
         .into_iter()
+        .chain(batch.surface.wetness.iter().flat_map(|wetness| {
+            std::iter::once(colour(&wetness.waves, DATA_EDGE)).chain(
+                wetness
+                    .height
+                    .iter()
+                    .map(|height| colour(&height.texture, DATA_EDGE)),
+            )
+        }))
         .chain(self_illum)
         .chain(transmission)
         .chain(detail)
@@ -388,6 +396,15 @@ pub(super) fn gather(
         .flat_map(|(lists, _)| lists.iter_mut().flat_map(|batches| batches.iter_mut()))
     {
         drop_unread(batch, &unread);
+        if batch.surface.wetness.as_ref().is_some_and(|wetness| {
+            unread.contains(&wetness.waves)
+                || wetness
+                    .height
+                    .as_ref()
+                    .is_some_and(|height| unread.contains(&height.texture))
+        }) {
+            batch.surface.wetness = None;
+        }
         if let Some(glass) = &mut batch.response.glass {
             glass.tint = glass.tint.take().filter(|name| !unread.contains(name));
         }
@@ -590,6 +607,7 @@ fn flatten(batch: &mut MapRenderBatch) {
         Some(Blend::Decal { .. }) | None => {}
     }
     surface.color_adjust.clear();
+    surface.wetness = None;
     if !surface
         .surface_layers
         .iter()

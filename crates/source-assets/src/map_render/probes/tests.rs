@@ -438,6 +438,7 @@ fn stores_irradiance_as_its_square_root_over_four() {
 
 fn surface() -> SurfaceMaterial {
     SurfaceMaterial {
+        wetness: None,
         shader: "test".to_owned(),
         color_texture: None,
         tint: [1.0; 3],

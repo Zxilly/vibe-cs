@@ -4,7 +4,7 @@
  * a BufferGeometry or Texture, because disposing one frees it everywhere.
  */
 import {
-  BackSide, Box3, BoxGeometry, BufferAttribute, BufferGeometry, Data3DTexture, DataTexture, DoubleSide, FloatType, FrontSide, Frustum,
+  BackSide, Box3, BoxGeometry, BufferAttribute, BufferGeometry, Data3DTexture, DataTexture, DataUtils, DoubleSide, FloatType, FrontSide, Frustum,
   Euler, Group, HalfFloatType, LinearFilter, Matrix4, Mesh, Quaternion, RepeatWrapping, RGFormat,
   MeshBasicMaterial, PerspectiveCamera, Ray, RGBAFormat, Scene, ShaderMaterial, Sphere, Triangle, Vector2, Vector3, Vector4,
   type Camera, type Material, type Plane, type Texture,
@@ -17,7 +17,8 @@ import { mapBatchBounds } from './mapBatchBounds';
 import { tonemapCurve } from './mapSceneMath';
 import { createSurfaceMaterial, isBlended, type SurfacePass, type Uniforms, type WaterOpaqueSceneUniforms } from './mapSceneMaterials';
 import { BACKDROP_FRAGMENT, BACKDROP_VERTEX } from './mapSceneShaders';
-import { createCubeTexture, createReflectionTexture, createTexture, CUBE_EXTENSION, textureExtension } from './mapSceneTextures';
+import { createBc7TextureArray, createCubeTexture, createReflectionTexture, createTexture, CUBE_EXTENSION, textureExtension } from './mapSceneTextures';
+import type { AssetTexture } from '../../data/assetContainer';
 import { mapVisibility } from './mapSceneVisibility';
 import { sourcePoint } from './sceneMath';
 import { createBakedLocalLightUniforms } from './mapLocalLights';
@@ -426,7 +427,7 @@ function skyUniforms(backdrop: MapScene['backdrop'], cube: Texture | null): Unif
 }
 
 /** One nearest-filtered table for cell heads, candidate lists and probe records. */
-function reflectionLookup(ibl: MapLocalIbl) {
+function reflectionLookup(ibl: MapLocalIbl, brdf: Uint16Array | null | undefined, waves: MapScene['textures'][number] | undefined) {
   const boundsOf = ({ origin, rows }: MapReflectionProbe, mins: readonly number[], maxs: readonly number[]) => {
     const extent = (bound: typeof Math.min) => new Vector3(...[0, 1, 2].map((axis) => origin[axis]!
       + rows.reduce((sum, row, i) => sum + bound(row[axis]! * mins[i]!, row[axis]! * maxs[i]!), 0)) as [number, number, number]);
@@ -470,11 +471,24 @@ function reflectionLookup(ibl: MapLocalIbl) {
     headers.set([probes.length, offset, probes[0] ?? 0, probes[1] ?? 0], i * 4);
   });
   const firstProbe = cells.length + lists.length / 4;
+  const brdfStart = firstProbe + 7 * ibl.probes.length;
+  const wavesStart = brdfStart + (brdf?.length ?? 0) / 2;
+  const waveMip = waves?.encoding === 'rgba8' && waves.mips.length === 1 ? waves.mips[0] : undefined;
   const width = 1024;
-  const height = Math.ceil((firstProbe + 7 * ibl.probes.length) / width);
+  const height = Math.ceil((wavesStart + (waveMip?.data.length ?? 0) / 4) / width);
   const data = new Float32Array(width * height * 4);
   data.set(headers);
   data.set(lists, headers.length);
+  if (brdf) {
+    for (let i = 0; i < brdf.length; i += 2) {
+      const at = brdfStart * 4 + i * 2;
+      data[at] = DataUtils.fromHalfFloat(brdf[i]!);
+      data[at + 1] = DataUtils.fromHalfFloat(brdf[i + 1]!);
+    }
+  }
+  if (waveMip) {
+    for (const [index, byte] of waveMip.data.entries()) data[wavesStart * 4 + index] = byte / 255;
+  }
   ibl.probes.forEach((probe, i) => {
     const { rows, origin, slice, mins, maxs, projectionMins, projectionMaxs, edgeFade } = probe;
     const inverseFade = edgeFade.map((distance) => 1 / Math.max(distance, 0.01));
@@ -496,11 +510,13 @@ function reflectionLookup(ibl: MapLocalIbl) {
   });
   const texture = new DataTexture(data, width, height, RGBAFormat, FloatType);
   texture.needsUpdate = true;
-  return { texture, origin, dimensions, cellSize, firstProbe };
+  const wetWavesRegion = waveMip === undefined ? null : [wavesStart, waveMip.width, waveMip.height];
+  return { texture, origin, dimensions, cellSize, firstProbe, brdfStart, wetWavesRegion };
 }
 
-function reflectionUniforms(ibl: MapLocalIbl | null = null, own?: (texture: Texture) => Texture): Uniforms {
-  const grid = ibl === null || ibl.probes.length === 0 ? null : reflectionLookup(ibl);
+function reflectionUniforms(ibl: MapLocalIbl | null = null, own?: (texture: Texture) => Texture, brdf?: Uint16Array | null,
+  waves?: MapScene['textures'][number]): Uniforms {
+  const grid = ibl === null || ibl.probes.length === 0 ? null : reflectionLookup(ibl, brdf, waves);
   return {
     mapHasLocalIbl: { value: grid !== null },
     mapIblAtlas: { value: ibl === null ? null : own!(createReflectionTexture(ibl)) },
@@ -510,6 +526,8 @@ function reflectionUniforms(ibl: MapLocalIbl | null = null, own?: (texture: Text
     mapIblCell: { value: grid?.cellSize ?? 1 },
     mapIblFirstProbe: { value: grid?.firstProbe ?? 0 },
     mapIblColumns: { value: ibl?.columns ?? 1 },
+    ...(grid && brdf ? { mapIblBrdfStart: { value: grid.brdfStart } } : {}),
+    ...(grid?.wetWavesRegion ? { wetWavesRegion: { value: grid.wetWavesRegion } } : {}),
   };
 }
 
@@ -612,7 +630,10 @@ export function createMapSceneObjects(
     brdf.magFilter = brdf.minFilter = LinearFilter;
     brdf.needsUpdate = true;
   }
-  const localIbl = { ...skyLight, ...reflectionUniforms(lighting.localIbl ?? null, own) };
+  const wetWavesIndex = map.materials.find((material) => material.wetness)?.wetness?.waves;
+  const { mapIblBrdfStart, wetWavesRegion, ...probeUniforms } = reflectionUniforms(lighting.localIbl ?? null, own, map.environmentBrdf,
+    wetWavesIndex === undefined ? undefined : map.textures[wetWavesIndex]);
+  const localIbl = { ...skyLight, ...probeUniforms };
   const fog = { ...skyLight, ...fogUniforms(lighting.fog) };
   const hasFog = (lighting.fog?.gradient?.enabled && lighting.fog.gradient.maxOpacity > 0)
     || (cube !== null && lighting.fog?.cubemap?.enabled && lighting.fog.cubemap.maxOpacity > 0);
@@ -630,6 +651,8 @@ export function createMapSceneObjects(
     toneCurve: { value: new Vector4(curve.p, curve.q, curve.r, curve.s) },
     toneRange: { value: new Vector4(curve.u, curve.scale, curve.white, curve.gain) },
     ...localIbl,
+    ...(mapIblBrdfStart === undefined ? {} : { mapIblBrdfStart }),
+    ...(wetWavesRegion === undefined ? {} : { wetWavesRegion }),
     ...fog,
     ...(brdf === null ? {} : { mapBrdf: { value: brdf } }),
     ...(lighting.lightmap === null ? {} : {
@@ -692,7 +715,7 @@ export function createMapSceneObjects(
       if (batch.light !== null) geometry.setAttribute('mapLight', new BufferAttribute(batch.light, 4, true));
       const kind = data.water !== null ? 'water' : data.blend?.kind;
       const surface = createSurfaceMaterial(batch, pass, gridDiagonal);
-      if (kind === 'water' || kind === 'height' || kind === 'mask') {
+      if ('MAP_PAINT' in surface.material.defines!) {
         geometry.setAttribute('mapPaint', batch.paint === null ? unpainted : new BufferAttribute(batch.paint, 4, true));
       }
       if ('MAP_SECOND_UV' in surface.material.defines!) {
@@ -775,8 +798,21 @@ export function createMapSceneObjects(
     return { root, grid, meshes, depthIsStatic, setView: mapVisibility(cullable, pass.clipping) };
   };
 
-  const shared = { textures: map.textures, materials: map.materials, texture, white, fullMask, whiteOcclusion, foliageVolumes,
-    reflective: cube !== null || lighting.localIbl != null, fog: Boolean(hasFog) };
+  const heightArrays = new Map<string, Texture>();
+  const heightArray = (indices: readonly number[]): Texture => {
+    const key = indices.join(',');
+    let array = heightArrays.get(key);
+    if (!array) {
+      array = own(createBc7TextureArray(indices.map((index) => map.textures[index]! as AssetTexture<'bc7'>)));
+      heightArrays.set(key, array);
+      extensions.add(CUBE_EXTENSION);
+    }
+    return array;
+  };
+  const shared = { textures: map.textures, materials: map.materials, texture, heightArray, white, fullMask, whiteOcclusion, foliageVolumes,
+    reflective: cube !== null || lighting.localIbl != null, fog: Boolean(hasFog), wetWeather: lighting.wetWeather,
+    ...(wetWavesRegion === undefined ? {} : { packedWetWaves: wetWavesIndex! }),
+  };
   const worldPass: SurfacePass = {
     ...shared, uniforms: { ...common, ...sun(lighting.sunDirection, lighting.sunColor), ...smokeShadows, ...playerShadows, ...pointLights,
       ...localLights?.uniforms, ...wind(map.ambient) }, clipping,

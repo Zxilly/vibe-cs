@@ -114,6 +114,16 @@ pub(super) fn load(
         color_correction,
         local_ibl,
         fog: atmosphere(entities),
+        wet_weather: entities
+            .iter()
+            .find(|entity| entity.class() == "info_map_parameters")
+            .map(|entity| crate::material::WetWeather {
+                coverage: entity.scalar("envwetnesscoverage", 1.0),
+                drying: entity.scalar("envwetnessdryingamount", 0.0),
+                rain: entity.scalar("envrainstrength", 1.0),
+                ripples: entity.scalar("envpuddleripplestrength", 1.0),
+                direction: entity.scalar("envpuddlerippledirection", 0.0),
+            }),
         lightmap,
         ..Lighting::default()
     };

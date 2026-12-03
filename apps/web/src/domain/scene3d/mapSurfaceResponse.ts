@@ -280,6 +280,7 @@ vec3 mapDetailOverlay(vec3 albedo, vec3 detail, bool gamma22) {
 export function surfaceResponseShader(defines: Readonly<Defines>): string {
   const count = Number(defines['MAP_SURFACE_LAYERS'] ?? 0);
   if (count === 0) return defines['MAP_PARALLAX'] === undefined ? '' : TANGENT_FRAME;
+  const wet = defines['MAP_WETNESS'] !== undefined;
   const declarations: string[] = [];
   const samples: string[] = [];
   const coord = (set: string | number, rows: string) => {
@@ -314,6 +315,9 @@ export function surfaceResponseShader(defines: Readonly<Defines>): string {
         vec3 nr${index} = texture2D(${sampler}, uv${index}).rgb;
         layerNormal${index} = mappedSurfaceNormal(nr${index}.rg, uv${index}, normal, dx, dy);
         roughness += ${weight} * (nr${index}.b - 1.0);
+        #ifdef MAP_BORDER_ROUGHNESS
+          borderLayerRoughness[${index}] = nr${index}.b;
+        #endif
         specularWeight += ${weight};`);
     }
     if (detailSet !== undefined) {
@@ -375,7 +379,10 @@ export function surfaceResponseShader(defines: Readonly<Defines>): string {
       if (sampler === `occlusionMap${index}`) declarations.push(`uniform sampler2D ${sampler};`);
       declarations.push(`uniform vec3 aoRows${index}[2];`);
       const channel = defines[`SURFACE_AO_CHANNEL_${index}`];
-      samples.push(`occlusion += ${weight} * (texture2D(${sampler}, ${coord(ao, `aoRows${index}`)}).${channel} - 1.0);`);
+      const uv = coord(ao, `aoRows${index}`);
+      const slice = sampler === `layerHeight${index + 1}` ? defines[`MAP_HEIGHT_SLICE_${index + 1}`] : undefined;
+      const read = slice === undefined ? `texture2D(${sampler}, ${uv})` : `texture(layerHeightArray, vec3(${uv}, float(${slice})))`;
+      samples.push(`occlusion += ${weight} * (${read}.${channel} - 1.0);`);
     }
   }
   const [firstDetail, secondDetail] = lightmappedDetails;
@@ -391,6 +398,15 @@ ${declarations.join('\n')}
 ${[...normalSamplers].map((sampler) => `uniform sampler2D ${sampler};`).join('\n')}
 ${[...detailSamplers].map((sampler) => `uniform sampler2D ${sampler};`).join('\n')}
 varying vec4 vSurfaceUv;
+#ifdef MAP_WET_HEIGHT
+  uniform vec3 wetHeightUv[2];
+  uniform vec2 wetHeightBand;
+  #ifdef MAP_WET_HEIGHT_SHARED
+    #define wetHeightMap MAP_WET_HEIGHT_SHARED
+  #else
+    uniform sampler2D wetHeightMap;
+  #endif
+#endif
 #ifdef MAP_SURFACE_MOTION
   uniform vec4 surfaceMotion;
 #endif
@@ -402,7 +418,7 @@ vec2 surfaceCoord(vec2 uv, vec3 rows[2]) {
   #endif
   return result;
 }
-${hasNormal ? SURFACE_LIGHTING + MAP_DIRECT_SPECULAR : ''}
+${hasNormal || wet ? SURFACE_LIGHTING + MAP_DIRECT_SPECULAR : ''}
 ${hasDetailNormal || defines['MAP_PARALLAX'] !== undefined || defines['MAP_DIRECTIONAL_LIGHTMAP'] !== undefined ? TANGENT_FRAME : ''}
 ${hasDetailNormal ? DETAIL_NORMAL : ''}
 ${hasProjectedDetail ? PROJECTED_DETAIL : ''}
@@ -419,15 +435,39 @@ vec3 shadeMappedSurface(vec3 albedo, vec3 normal, float metalness) {
     vec3 p = vSourcePosition * vec3(-1.0, 1.0, -1.0) / 64.0;
     vec2 surfaceProjection = face.x > face.y && face.x > face.z ? p.yz : (face.y > face.z ? p.xz : p.xy);
   #endif
-  ${hasNormal ? `vec3 dx = -dFdx(vMapView) * mat3(viewMatrix);
+  ${hasNormal || wet ? `vec3 dx = -dFdx(vMapView) * mat3(viewMatrix);
   vec3 dy = -dFdy(vMapView) * mat3(viewMatrix);
   float roughness = 1.0;
-  float specularWeight = 0.0;` : ''}
+  float specularWeight = ${hasNormal ? '0.0' : '1.0'};` : ''}
+  #ifdef MAP_BORDER_ROUGHNESS
+    vec3 borderLayerRoughness = vec3(1.0);
+  #endif
   ${samples.join('\n')}
   mappedNormal = dot(mappedNormal, mappedNormal) > 1e-8 ? normalize(mappedNormal) : normal;
+  float reflectance = mapReflectance;
+  vec3 ambientNormal = mappedNormal;
+  #if defined(MAP_BORDER_ROUGHNESS) && ${hasNormal ? '1' : '0'}
+    roughness = mapBorderRoughness(borderLayerRoughness, surfaceWeights);
+  #endif
+  #ifdef MAP_WETNESS
+    #ifndef MAP_BLEND_HEIGHT
+      wetDarkeningStrength = wetDarkening.x;
+    #endif
+    #ifdef MAP_WET_HEIGHT
+      #if MAP_WET_HEIGHT == 0
+        float wetRawHeight = texture2D(wetHeightMap, surfaceCoord(surfaceProjection, wetHeightUv)).r;
+      #else
+        float wetRawHeight = texture2D(wetHeightMap, surfaceCoord(vSurfaceUv.xy, wetHeightUv)).r;
+      #endif
+      wetHeight = wetLayerHeight(wetRawHeight, wetHeightBand);
+    #endif
+    float puddleScattering;
+    specularWeight = max(specularWeight, applyMapWetness(normal, albedo, mappedNormal, ambientNormal, puddleScattering,
+      roughness, occlusion, reflectance));
+  #endif
   float directional = 1.0;
   #ifdef MAP_DIRECTIONAL_LIGHTMAP
-    vec3 tangentNormal = mappedNormal * mapTangentFrame(vSurfaceUv.xy, normal, dx, dy);
+    vec3 tangentNormal = ${wet ? 'ambientNormal' : 'mappedNormal'} * mapTangentFrame(vSurfaceUv.xy, normal, dx, dy);
     directional = mapDirectionalLightmap(texture2D(directionalMap, vLightmapUv).rgb, tangentNormal);
   #endif
   vec4 light = mapLighting(directional);
@@ -437,7 +477,7 @@ vec3 shadeMappedSurface(vec3 albedo, vec3 normal, float metalness) {
   vec3 direct = diffuse;
   float roughnessForLocal = 0.5;
   vec3 indirect = diffuse * light.rgb * occlusion;
-  ${hasNormal ? `
+  ${hasNormal || wet ? `
   vec3 view = normalize(vMapView) * mat3(viewMatrix);
   #ifdef MAP_SPECULAR_AA
     vec3 nx = dFdx(mappedNormal), ny = dFdy(mappedNormal);
@@ -446,7 +486,7 @@ vec3 shadeMappedSurface(vec3 albedo, vec3 normal, float metalness) {
   #endif
   roughness = clamp(roughness, 0.0, 1.0);
   roughnessForLocal = roughness;
-  vec3 f0 = mix(vec3(mapReflectance), albedo, metalness);
+  vec3 f0 = mix(vec3(reflectance), albedo, metalness);
   direct += specularWeight * mapSunSpecular(mappedNormal, view, noL, roughness, f0);
   #ifdef MAP_GLASS
     mapGlassNormal = mappedNormal;
@@ -468,8 +508,15 @@ vec3 shadeMappedSurface(vec3 albedo, vec3 normal, float metalness) {
     }
   #endif` : ''}
   vec3 result = indirect + direct * sunColor * (noL * sunVisibility) + diffuse * mapPointLighting(mappedNormal);
+  #ifdef MAP_WETNESS
+    result += diffuse * sunColor * sunVisibility * (mapPuddleDiffuse(ambientNormal, mappedNormal, sunDirection, puddleScattering) - noL);
+  #endif
   #ifdef MAP_BAKED_LOCAL_LIGHTS
-    result += mapLocalContribution(mappedNormal, roughnessForLocal, mix(vec3(mapReflectance), albedo, metalness), diffuse);
+    result += mapLocalContribution(mappedNormal, roughnessForLocal, mix(vec3(reflectance), albedo, metalness), diffuse
+      #ifdef MAP_WETNESS
+        , ambientNormal, puddleScattering
+      #endif
+    );
   #endif
   #ifdef MAP_FOLIAGE_TRANSMISSIVE
     result += mapFoliageTransmission(albedo, normal, light.a);

@@ -139,6 +139,8 @@ pub(super) struct Material {
     pub(super) animation: Option<Animation>,
     pub(super) blend: Option<Blend<usize>>,
     pub(super) water: Option<Water<usize>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) wetness: Option<Box<crate::material::Wetness<usize>>>,
     pub(super) response: MapMaterialResponse<usize>,
 }
 

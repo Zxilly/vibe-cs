@@ -295,6 +295,18 @@ fn check_material(material: &Material, textures: &[Texture], lightmaps: &[usize]
     if let Some(index) = material.tint_mask {
         reference(index, |encoding| encoding == Encoding::R8)?;
     }
+    if let Some(wetness) = &material.wetness {
+        slot(&wetness.waves, Slot::Colour)?;
+        if let Some(height) = &wetness.height {
+            if height.uv_set > 1 || matches!(material.blend, Some(Blend::Height { .. })) {
+                return Err(invalid("invalid wetness height coordinates"));
+            }
+            slot(&height.texture, Slot::Colour)?;
+        }
+        if material.unlit || material.water.is_some() {
+            return Err(invalid("wetness requires a lit environment surface"));
+        }
+    }
     let response = &material.response;
     if !(0.0..=1.0).contains(&response.metalness)
         || response

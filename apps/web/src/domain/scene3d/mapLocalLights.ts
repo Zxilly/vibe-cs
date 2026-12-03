@@ -384,6 +384,9 @@ float mapLocalPointLight(
 // material colour. Specular already includes the material Fresnel F0.
 void mapBakedLocalLights(
   vec3 worldPosition, vec3 normal, vec3 viewDirection, float roughness, vec3 f0,
+  #ifdef MAP_WETNESS
+    vec3 ambientNormal, float puddleScattering,
+  #endif
   vec4 directShadowMask, out vec3 diffuse, out vec3 specular
 ) {
   diffuse = vec3(0.0);
@@ -426,10 +429,19 @@ void mapBakedLocalLights(
       }
     }
     float noL = clamp(dot(normal, lightDir), 0.0, 1.0);
-    if (noL <= 0.0) continue;
-    vec3 incident = colour.rgb * cookie * (attenuation * visibility * noL * weight);
-    if ((gates & 1) != 0) diffuse += incident;
-    if ((gates & 2) == 0) continue;
+    #ifdef MAP_WETNESS
+      if ((gates & 1) != 0) {
+        float diffuseNoL = mapPuddleDiffuse(ambientNormal, normal, lightDir, puddleScattering);
+        diffuse += colour.rgb * cookie * (attenuation * visibility * diffuseNoL * weight);
+      }
+      if (noL <= 0.0 || (gates & 2) == 0) continue;
+      vec3 incident = colour.rgb * cookie * (attenuation * visibility * noL * weight);
+    #else
+      if (noL <= 0.0) continue;
+      vec3 incident = colour.rgb * cookie * (attenuation * visibility * noL * weight);
+      if ((gates & 1) != 0) diffuse += incident;
+      if ((gates & 2) == 0) continue;
+    #endif
 
     vec3 halfVector = lightDir + viewDirection;
     halfVector *= inversesqrt(max(dot(halfVector, halfVector), 1e-8));

@@ -12,6 +12,7 @@ import {
   FRAGMENT_ALBEDO, FRAGMENT_COMPOSITES, FRAGMENT_OUTPUT, FRAGMENT_TINT, fragmentPars, VERTEX_PARS, VERTEX_PROJECT, VERTEX_UV,
 } from './mapSceneShaders';
 import { ALPHA_COVERAGE_GLSL, PARALLAX_GLSL, bindSurfaceMaps, surfaceResponseShader } from './mapSurfaceResponse';
+import { MAP_BORDER_ROUGHNESS_GLSL, MAP_WETNESS_GLSL, bindBorderRoughness, bindWetness, heightArrayLayers } from './mapWetness';
 
 export type Uniforms = Record<string, IUniform>;
 
@@ -29,6 +30,7 @@ export interface SurfacePass {
   readonly materials: MapScene['materials'];
   /** This renderer's upload of a scene texture. */
   texture(index: number, srgb: boolean): Texture;
+  heightArray?(indices: readonly number[]): Texture;
   readonly white: Texture;
   readonly fullMask: Texture;
   readonly whiteOcclusion: ReadonlySet<number>;
@@ -44,6 +46,8 @@ export interface SurfacePass {
   readonly sky: boolean;
   readonly waterOpaqueScene?: WaterOpaqueSceneUniforms;
   readonly waterBlueNoise?: IUniform<Texture | null>;
+  readonly wetWeather?: MapScene['lighting']['wetWeather'];
+  readonly packedWetWaves?: number;
   readonly foliageVolumes?: readonly Data3DTexture[];
 }
 
@@ -74,7 +78,7 @@ function affineUniforms(affines: readonly (readonly number[] | undefined)[], set
   };
 }
 
-function heightUniforms(blend: Extract<MapBlend, { kind: 'height' }>, pass: SurfacePass): Uniforms {
+function heightUniforms(blend: Extract<MapBlend, { kind: 'height' }>, pass: SurfacePass, packed: readonly number[]): Uniforms {
   const { layers, overlay } = blend;
   const perLayer = (values: (layer: (typeof layers)[number], index: number) => readonly number[]) =>
     new Float32Array(Array.from({ length: 3 }, (_, index) => layers[index] === undefined ? [0, 0, 0, 0] : values(layers[index], index)).flat());
@@ -87,11 +91,13 @@ function heightUniforms(blend: Extract<MapBlend, { kind: 'height' }>, pass: Surf
       [layers[0]!.uvSet, layers[1]!.uvSet, layers[2]?.uvSet ?? 1, overlay?.uvSet ?? 1],
     ),
     layerColor2: { value: pass.texture(layers[1]!.texture, true) },
-    layerHeight1: { value: pass.texture(layers[0]!.height, false) },
-    layerHeight2: { value: pass.texture(layers[1]!.height, false) },
+    ...Object.fromEntries(layers.flatMap((layer, index) => packed.includes(index) ? []
+      : [[`layerHeight${index + 1}`, { value: pass.texture(layer.height, false) }]])),
+    ...(packed.length === 0 ? {} : {
+      layerHeightArray: { value: pass.heightArray!([...new Set(packed.map((index) => layers[index]!.height))]) },
+    }),
     ...(layers[2] === undefined ? {} : {
       layerColor3: { value: pass.texture(layers[2].texture, true) },
-      layerHeight3: { value: pass.texture(layers[2].height, false) },
     }),
     ...(overlay === null ? {} : {
       overlayMap: { value: pass.texture(overlay.texture, true) },
@@ -280,6 +286,8 @@ export function createSurfaceMaterial(batch: MapBatch, pass: SurfacePass, gridDi
 
   const defines: Record<string, string | number> = {};
   const define = (name: string, value: string | number = '') => { defines[name] = value; };
+  const sunColor: readonly number[] | undefined = pass.uniforms['sunColor']?.value;
+  const receivesSun = sunColor === undefined || sunColor.some((channel) => channel !== 0);
   if (batch.lightmapUvs !== null) {
     define('MAP_LIGHT_LIGHTMAP');
   }
@@ -288,10 +296,10 @@ export function createSurfaceMaterial(batch: MapBatch, pass: SurfacePass, gridDi
     define('MAP_BAKED_LOCAL_LIGHTS');
   }
   if (batch.light !== null) define('MAP_LIGHT_VERTEX');
-  if (water === null && !blended && 'smokeShadowCount' in pass.uniforms &&
+  if (receivesSun && water === null && !blended && 'smokeShadowCount' in pass.uniforms &&
     (batch.lightmapUvs !== null || batch.light !== null)) define('MAP_SMOKE_SHADOWS');
   if (batch.lightmapUvs !== null || batch.light !== null) {
-    if (!blended && 'playerSunShadowEnabled' in pass.uniforms) define('MAP_PLAYER_SHADOWS');
+    if (receivesSun && !blended && 'playerSunShadowEnabled' in pass.uniforms) define('MAP_PLAYER_SHADOWS');
     if ('uDynamicPointCount' in pass.uniforms) define('MAP_DYNAMIC_LIGHTS');
   }
   if (alpha === 'multiply' || alpha === 'mod2x') define('MAP_MODULATE', alpha === 'mod2x' ? '0.5' : '1.0');
@@ -343,20 +351,41 @@ export function createSurfaceMaterial(batch: MapBatch, pass: SurfacePass, gridDi
   const volumes = pass.foliageVolumes;
   const surfaceUniforms = bindSurfaceMaps(data, batch, pass.texture, pass.whiteOcclusion, defines,
     volumes === undefined ? undefined : (index) => volumes[index]!);
+  const wetUniforms = bindWetness(data.wetness, pass.wetWeather, pass.texture, defines, surfaceUniforms);
+  const borderUniforms = blend?.kind === 'height' ? bindBorderRoughness(blend.layers, defines) : {};
+  const wet = 'MAP_WETNESS' in defines;
+  if (wet && !('MAP_SURFACE_LAYERS' in defines)) {
+    define('MAP_SURFACE_LAYERS', 1);
+    surfaceUniforms['surfaceUvGrid'] = { value: new Vector4(...batch.uvStep, ...batch.uvOrigin) };
+  }
   const hasNormal = Object.keys(defines).some((name) => name.startsWith('SURFACE_NORMAL_') || name.startsWith('DETAIL_NORMAL_'));
   // Water and the tangent-frame shaders also use the original view-space varying.
-  if (!hasNormal && parallax === null && water === null) define('MAP_WORLD_VIEW');
+  if (!hasNormal && !wet && parallax === null && water === null) define('MAP_WORLD_VIEW');
   if (alpha === 'cutout' && hasNormal) {
     define('MAP_SPECULAR_AA');
   }
   if (batch.lightmapUvs !== null && 'directionalMap' in pass.uniforms && hasNormal) {
     define('MAP_DIRECTIONAL_LIGHTMAP');
   }
-  // Layered terrain can fill WebGL2's 16 fragment texture units by itself.
-  if (pass.reflective && (water !== null || glass !== null || alpha === 'opaque' && !pass.sky && !batch.overlay && blend === null
-    && ('MAP_METALNESS' in defines || hasNormal))) {
+  const layeredReflection = blend?.kind === 'height' && (wet || 'MAP_BORDER_ROUGHNESS' in defines);
+  const packedHeights = layeredReflection && pass.heightArray !== undefined ? heightArrayLayers(blend.layers, pass.textures) : [];
+  if (packedHeights.length > 0 && blend?.kind === 'height') {
+    define('MAP_HEIGHT_ARRAY');
+    const indices = [...new Set(packedHeights.map((layer) => blend.layers[layer]!.height))];
+    for (const layer of packedHeights) define(`MAP_HEIGHT_SLICE_${layer + 1}`, indices.indexOf(blend.layers[layer]!.height));
+  }
+  if (pass.reflective && (water !== null || glass !== null || !pass.sky && !batch.overlay
+    && (alpha === 'opaque' || wet && alpha === 'cutout') && (blend === null || layeredReflection)
+    && ('MAP_METALNESS' in defines || hasNormal || wet))) {
     define('MAP_LOCAL_REFLECTION');
-    if (water === null && glass === null && 'mapBrdf' in pass.uniforms) define('MAP_ENVIRONMENT_BRDF');
+    if (water === null && glass === null && 'mapBrdf' in pass.uniforms) {
+      define('MAP_ENVIRONMENT_BRDF');
+      if (layeredReflection && 'mapIblBrdfStart' in pass.uniforms) define('MAP_ENVIRONMENT_BRDF_PACKED');
+    }
+    if (layeredReflection && wet && data.wetness?.waves === pass.packedWetWaves) {
+      define('MAP_WET_WAVES_PACKED');
+      delete wetUniforms['wetWaves'];
+    }
   }
   const moving = base.animation !== null || base.scroll[0] !== 0 || base.scroll[1] !== 0;
   const surfaceMotion = moving && !layered && 'MAP_SURFACE_LAYERS' in defines ? new Vector4() : null;
@@ -364,6 +393,8 @@ export function createSurfaceMaterial(batch: MapBatch, pass: SurfacePass, gridDi
   const uniforms: Uniforms = {
     ...pass.uniforms,
     ...surfaceUniforms,
+    ...wetUniforms,
+    ...borderUniforms,
     mapReflectance: { value: response?.reflectance ?? 0.04 },
     ...(glass === null ? {} : {
       mapGlassTint: { value: glass.tint === null ? pass.white : pass.texture(glass.tint, true) },
@@ -381,7 +412,7 @@ export function createSurfaceMaterial(batch: MapBatch, pass: SurfacePass, gridDi
     ...('MAP_METALNESS' in defines ? { mapMetalness: { value: response!.metalness } } : {}),
     ...('MAP_ALPHA_MIPS' in defines ? { mapAlphaCutoffs: { value: new Float32Array(data.alphaCutoffs!) }, mapAlphaAnisotropy: { value: material.map!.anisotropy } } : {}),
     ...(surfaceMotion === null ? {} : { surfaceMotion: { value: surfaceMotion } }),
-    ...(blend?.kind === 'height' || 'MAP_SURFACE_PROJECTED' in defines ? {
+    ...(blend?.kind === 'height' || wet || 'MAP_SURFACE_PROJECTED' in defines ? {
       gridOrigin: { value: pass.grid.origin }, gridStep: { value: pass.grid.step },
     } : {}),
     uvTransform: { value: uvTransform },
@@ -392,7 +423,7 @@ export function createSurfaceMaterial(batch: MapBatch, pass: SurfacePass, gridDi
     // grid separately and can end up a grid diagonal apart: more than polygon
     // offset covers face-on. Blended overlays also clear the depth-writing ones.
     depthLift: { value: batch.overlay ? gridDiagonal * (blended ? 2 : 1) : 0 },
-    ...(blend?.kind === 'height' ? heightUniforms(blend, pass) : {}),
+    ...(blend?.kind === 'height' ? heightUniforms(blend, pass, packedHeights) : {}),
     ...(blend?.kind === 'mask' ? maskUniforms(blend, pass) : {}),
     ...(blend?.kind === 'decal' ? {
       decalMap: { value: pass.texture(blend.texture, true) },
@@ -424,7 +455,8 @@ export function createSurfaceMaterial(batch: MapBatch, pass: SurfacePass, gridDi
       .replace('#include <project_vertex>', VERTEX_PROJECT);
     shader.fragmentShader = `uniform bool mapDepthOnly;\n${fragmentPars(defines)}` + shader.fragmentShader
       .replace('#include <clipping_planes_pars_fragment>',
-        FRAGMENT_COMPOSITES + surfaceResponseShader(defines) + PARALLAX_GLSL + ALPHA_COVERAGE_GLSL)
+        MAP_WETNESS_GLSL + MAP_BORDER_ROUGHNESS_GLSL + FRAGMENT_COMPOSITES
+        + surfaceResponseShader(defines) + PARALLAX_GLSL + ALPHA_COVERAGE_GLSL)
       .replace('#include <map_fragment>', `
 #ifndef USE_ALPHATEST
   if (mapDepthOnly) { gl_FragColor = vec4(0.0); return; }

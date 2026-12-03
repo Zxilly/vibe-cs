@@ -316,6 +316,7 @@ fn height(params: &Params<'_>) -> Result<Option<(Blend<String>, Vec<ColorAdjust>
                 color_overlay: upper("g_flColorOverlay", 0.0)?,
                 color_replace: upper("g_flColorReplace", 1.0)?,
                 facing,
+                border_roughness: super::wetness::border(params, k)?,
             },
         });
     }

@@ -83,6 +83,19 @@ pub struct StringTableEntry {
     pub key: String,
     pub value: Vec<u8>,
 }
+
+pub(crate) fn entity_name<'a>(tables: &'a [StringTable], value: &crate::second_pass::variants::Variant) -> Option<&'a str> {
+    use crate::second_pass::variants::Variant;
+    let index = match value {
+        Variant::I32(index) => *index,
+        Variant::U32(index) => i32::try_from(*index).ok()?,
+        _ => return None,
+    };
+    tables.iter().rev().filter(|table| table.name == "EntityNames")
+        .flat_map(|table| &table.data)
+        .find(|entry| entry.idx == index && !entry.key.is_empty() && entry.key.len() <= 512)
+        .map(|entry| entry.key.as_str())
+}
 #[derive(Clone, Debug)]
 pub struct UserInfo {
     pub steamid: u64,

@@ -117,15 +117,15 @@ function emptyReplayBinary(): ArrayBuffer {
   const encoder = new TextEncoder();
   const cache = encoder.encode(JSON.stringify({ state: 'bypassed', key: null, bytes: 0, generated_at: null, repaired: false, reason: null }));
   const fidelity = encoder.encode(JSON.stringify({ mode: 'entity_snapshots', tick_rate: 64, frame_count: 0, positioned_event_count: 0, start_tick: 0, end_tick: 0 }));
-  // Three empty u16 tables and seven u32 tables including the three combat tables.
-  const payload = new Uint8Array(4 + cache.length + 4 + fidelity.length + 3 * 2 + 7 * 4);
+  // Four empty u16 tables and seven u32 tables including the three combat tables.
+  const payload = new Uint8Array(4 + cache.length + 4 + fidelity.length + 4 * 2 + 7 * 4);
   const body = new DataView(payload.buffer);
   body.setUint32(0, cache.length, true); payload.set(cache, 4);
   const next = 4 + cache.length;
   body.setUint32(next, fidelity.length, true); payload.set(fidelity, next + 4);
   const compressed = deflateSync(payload);
   const bytes = new Uint8Array(16 + compressed.length); bytes.set(encoder.encode('ARPL')); bytes.set(compressed, 16);
-  const header = new DataView(bytes.buffer); header.setUint16(4, 13, true); header.setUint16(6, 1, true); header.setUint32(8, payload.length, true); header.setUint32(12, crc32(payload), true);
+  const header = new DataView(bytes.buffer); header.setUint16(4, 14, true); header.setUint16(6, 1, true); header.setUint32(8, payload.length, true); header.setUint32(12, crc32(payload), true);
   return bytes.buffer;
 }
 

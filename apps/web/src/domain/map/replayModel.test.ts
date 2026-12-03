@@ -9,6 +9,7 @@
 import { describe, expect, it } from 'vitest';
 
 import type { ReplayFrameRecord, ReplayPayload } from '../../shared/desktop/dto';
+import type { ReplayDynamicProp } from '../../shared/desktop/generated/ReplayDynamicProp';
 import {
   FOLLOW_HALF_SPAN,
   LEVEL_HEIGHT,
@@ -22,6 +23,7 @@ import {
   currentEventId,
   frameAtTick,
   frameIndexAtTick,
+  interpolateDynamicPropState,
   interpolateReplayFrame,
   projectileTrails,
   heatFloors,
@@ -45,6 +47,34 @@ import {
   TICK_RATE,
   replayMotion,
 } from '../../test/fixtures/matchAnalysis';
+
+describe('interpolateDynamicPropState', () => {
+  it('steps visibility at the recorded tick and supports reverse seeks', () => {
+    const prop: ReplayDynamicProp = {
+      id: 101, kind: 'breakable', name: null, spawn_origin: [-1919, -269.84375, -72], spawn_angles: [0, -11.5, 0],
+      states: [
+        { tick: 1710, intact: false, angles: [0, -11.5, 0], interpolate: false },
+        { tick: 4361, intact: true, angles: [0, -11.5, 0], interpolate: false },
+      ],
+    };
+    expect([1710, 4360.9, 4361, 1709.9].map((tick) => interpolateDynamicPropState(prop, tick).intact))
+      .toEqual([false, false, true, true]);
+    expect(interpolateDynamicPropState(prop, 1709).angles).toEqual(prop.spawn_angles);
+  });
+
+  it('interpolates the short arc only for continuous door moves', () => {
+    const prop: ReplayDynamicProp = {
+      id: 415, kind: 'rotating_door', name: 'control_door', spawn_origin: [100, 200, -100], spawn_angles: [2, 179, -4],
+      states: [
+        { tick: 8, intact: true, angles: [2, 179, -4], interpolate: false },
+        { tick: 12, intact: true, angles: [4, -179, 2], interpolate: true },
+        { tick: 24, intact: true, angles: [2, 179, -4], interpolate: false },
+      ],
+    };
+    expect([24, 23.5, 12, 10, 7].map((tick) => interpolateDynamicPropState(prop, tick).angles))
+      .toEqual([[2, 179, -4], [4, -179, 2], [4, -179, 2], [3, 180, -1], [2, 179, -4]]);
+  });
+});
 
 describe('roundBounds', () => {
   it('reads the selected round out of the analysis', () => {
@@ -88,6 +118,22 @@ describe('sliceReplay', () => {
     expect(slice?.bulletTraces).toBe(bulletTraces);
     expect(slice?.startTick).toBeGreaterThan(heDetonations[0]!.tick);
     expect(slice?.heDetonations).toBe(heDetonations);
+  });
+
+  it('keeps the prop state before a selected replay range and the reset inside it', () => {
+    const prop: ReplayDynamicProp = {
+      id: 101, kind: 'breakable', name: null, spawn_origin: [10, 20, 30], spawn_angles: [0, 0, 0],
+      states: [
+        { tick: 149_008, intact: false, angles: [0, 0, 0], interpolate: false },
+        { tick: 149_200, intact: true, angles: [0, 0, 0], interpolate: false },
+      ],
+    };
+    const slice = sliceReplay({ ...REPLAY, fidelity: { ...REPLAY.fidelity, dynamic_props: [prop] } },
+      { startTick: 149_016, endTick: 149_256 })!;
+    const [viewProp] = slice.dynamicProps;
+    expect(viewProp).toBe(prop);
+    expect(interpolateDynamicPropState(viewProp!, slice.startTick).intact).toBe(false);
+    expect(interpolateDynamicPropState(viewProp!, 149_200).intact).toBe(true);
   });
 
   it('is null when the round does not overlap the stream at all', () => {

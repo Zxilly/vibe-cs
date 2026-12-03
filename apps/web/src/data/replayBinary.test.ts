@@ -6,7 +6,7 @@ import { describe, expect, it } from 'vitest';
 import { crc32 } from './compressedBinary';
 import { decodeReplayBinary } from './replayBinary';
 
-const fixture = (): ArrayBuffer => Uint8Array.from(readFileSync(new URL('./test/fixtures/replay-v13.bin', import.meta.url))).buffer;
+const fixture = (): ArrayBuffer => Uint8Array.from(readFileSync(new URL('./test/fixtures/replay-v14.bin', import.meta.url))).buffer;
 
 function rewrite(mutate: (payload: Uint8Array) => Uint8Array | void): ArrayBuffer {
   const bytes = new Uint8Array(fixture());
@@ -85,10 +85,54 @@ function detonationTableOffset(payload: Uint8Array): number {
 
 function combatTableOffset(payload: Uint8Array): number {
   // Three counts, one hurt, one death with all ragdoll fields, and one throw.
-  return payload.length - 3 * 4 - 11 - (11 + 2 + 6 * 12 + 4 + 3 * 2) - 7;
+  return dynamicPropTableOffset(payload) - 3 * 4 - 11 - (11 + 2 + 6 * 12 + 4 + 3 * 2) - 7;
 }
 
-describe('ARPL v13 replay', () => {
+function dynamicPropTableOffset(payload: Uint8Array): number {
+  // Two 35-byte placements, three breakable changes, and three door changes.
+  return payload.length - 2 - 2 * 35 - 3 * 5 - 3 * 17;
+}
+
+describe('ARPL v14 replay', () => {
+  it('decodes sparse breakables and exact door rotations from the Rust fixture', async () => {
+    const { fidelity } = await decodeReplayBinary(fixture());
+    const [breakable, door] = fidelity.dynamic_props!;
+    expect(breakable).toMatchObject({
+      id: 101, kind: 'breakable', spawn_origin: [-1919, -269.84375, -72], name: null,
+      states: [
+        { tick: 8, intact: true, interpolate: false },
+        { tick: 11, intact: false, interpolate: false },
+        { tick: 24, intact: true, interpolate: false },
+      ],
+    });
+    expect(breakable?.spawn_angles[1]).toBe(Math.fround(-11.499939));
+    expect(door).toMatchObject({
+      id: 415, kind: 'rotating_door', name: 'control_door', spawn_origin: [100, 200, -100],
+      spawn_angles: [2, 179, -4],
+      states: [
+        { tick: 8, intact: true, angles: [2, 179, -4], interpolate: false },
+        { tick: 12, intact: true, angles: [4, -179, 2], interpolate: true },
+        { tick: 24, intact: true, angles: [2, 179, -4], interpolate: false },
+      ],
+    });
+  });
+
+  it('rejects oversized, corrupt and truncated dynamic prop tables', async () => {
+    for (const mutate of [
+      (data: DataView) => data.setUint16(0, 4097, true),
+      (data: DataView) => data.setUint8(6, 2),
+      (data: DataView) => data.setFloat32(9, NaN, true),
+      (data: DataView) => data.setUint32(42, 8, true),
+      (data: DataView) => data.setUint32(52, 101, true),
+      (data: DataView) => data.setUint16(57, 0xfffe, true),
+      (data: DataView) => data.setUint8(91, 1),
+    ]) {
+      const binary = rewrite((bytes) => { mutate(new DataView(bytes.buffer, dynamicPropTableOffset(bytes))); });
+      await expect(decodeReplayBinary(binary)).rejects.toThrow();
+    }
+    await expect(decodeReplayBinary(rewrite((bytes) => bytes.slice(0, -1)))).rejects.toThrow();
+  });
+
   it('shares immutable input combinations without sharing mutable player poses', async () => {
     const replay = await decodeReplayBinary(fixture());
     const first = replay.frames[0]!.players[0]!;
@@ -357,7 +401,10 @@ describe('ARPL v13 replay', () => {
       },
     }]);
     expect(replay.grenade_throw_events).toEqual([{ tick: 9, player_id: '76561198000000002', kind: 'smoke', strength: 128 / 255 }]);
-    const table = (bytes: Uint8Array) => new DataView(bytes.buffer, bytes.byteOffset + combatTableOffset(bytes));
+    const table = (bytes: Uint8Array) => {
+      const start = combatTableOffset(bytes);
+      return new DataView(bytes.buffer, bytes.byteOffset + start, dynamicPropTableOffset(bytes) - start);
+    };
     for (const mutate of [
       (data: DataView) => data.setUint32(0, 100_001, true),
       (data: DataView) => data.setUint32(4, 7, true),
@@ -373,7 +420,7 @@ describe('ARPL v13 replay', () => {
   it('rejects old versions and every truncated prefix instead of returning a partial replay', async () => {
     const bytes = fixture();
     for (let length = 0; length < bytes.byteLength; length += 1) await expect(decodeReplayBinary(bytes.slice(0, length))).rejects.toThrow();
-    const old = fixture(); new DataView(old).setUint16(4, 12, true);
+    const old = fixture(); new DataView(old).setUint16(4, 13, true);
     await expect(decodeReplayBinary(old)).rejects.toThrow();
     const extra = new Uint8Array(bytes.byteLength + 1); extra.set(new Uint8Array(bytes));
     await expect(decodeReplayBinary(extra.buffer)).rejects.toThrow();
@@ -388,10 +435,17 @@ describe('ARPL v13 replay', () => {
     await expect(decodeReplayBinary(badTable)).rejects.toThrow();
   });
 
-  it.runIf(process.env.VIBE_REPLAY_V13_BIN !== undefined)('decodes the real dense demo and keeps all measured records', async () => {
-    const bytes = Uint8Array.from(readFileSync(process.env.VIBE_REPLAY_V13_BIN!));
+  it.runIf(process.env.VIBE_REPLAY_V14_BIN !== undefined)('decodes the real dense demo and keeps all measured records', async () => {
+    const bytes = Uint8Array.from(readFileSync(process.env.VIBE_REPLAY_V14_BIN!));
     const replay = await decodeReplayBinary(bytes.buffer);
     expect(replay.frames.length).toBe(35_179);
+    const props = replay.fidelity.dynamic_props!;
+    expect(props).toHaveLength(4);
+    for (const [x, breakTick, resetTick] of [[-1919, 1710, 4361], [-1336, 1590, 4361], [-1172, 6135, 9781], [-863.03125, 39002, 41011]]) {
+      expect(props.find(({ spawn_origin }) => spawn_origin[0] === x)?.states).toEqual(expect.arrayContaining([
+        expect.objectContaining({ tick: breakTick, intact: false }), expect.objectContaining({ tick: resetTick, intact: true }),
+      ]));
+    }
     expect(replay.bullet_traces).toHaveLength(349);
     expect(replay.hurt_events).toHaveLength(491);
     expect(replay.death_events).toHaveLength(134);

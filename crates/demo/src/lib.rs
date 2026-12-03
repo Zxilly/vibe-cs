@@ -12,6 +12,7 @@ mod replay;
 mod replay_bullet_traces;
 mod replay_combat;
 mod replay_deaths;
+mod replay_dynamic_props;
 mod replay_flash;
 mod replay_projectiles;
 mod replay_snapshots;

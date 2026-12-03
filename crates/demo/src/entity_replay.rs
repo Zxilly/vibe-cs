@@ -464,7 +464,7 @@ pub(crate) fn pawn_position(fields: &[EntityField<'_>]) -> Option<[f64; 3]> {
     reconstruct_cell_position(cells, offsets)
 }
 
-fn reconstruct_cell_position(cells: [u64; 3], offsets: [f64; 3]) -> Option<[f64; 3]> {
+pub(crate) fn reconstruct_cell_position(cells: [u64; 3], offsets: [f64; 3]) -> Option<[f64; 3]> {
     let mut position = [0.0; 3];
     for index in 0..3 {
         if cells[index] > 63

@@ -1,6 +1,6 @@
-# ARPL v13 · dense replay
+# ARPL v14 · dense replay
 
-ARPL v13 is the whole-match replay wire format. The application writer is
+ARPL v14 is the whole-match replay wire format. The application writer is
 `crates/application/src/replay_binary.rs`; the browser reader is
 `apps/web/src/data/replayBinary.ts`.
 `GET /api/demos/{id}/replay.bin` reads the current Demo projection;
@@ -23,7 +23,7 @@ ties choose the earlier packet and duplicates collapse. Larger holes fail explic
 Round sampling extends through the same capturable tail used by recording:
 the next RoundStart minus one tick, or the verified Demo end for the final round.
 The statistical RoundEnd often occurs at the winning kill and must not truncate
-preview handles or post-kill footage. The dense replay cache namespace is `replay-cache-v20`.
+preview handles or post-kill footage. The dense replay cache namespace is `replay-cache-v21`.
 
 Whole-match and selected-round extraction share the player snapshot reader,
 including pitch. A separate bounded grenade pass is necessary because the vendored
@@ -75,7 +75,7 @@ All fixed-width numbers are little endian. The 16-byte header contains:
 | Offset | Type | Value |
 |---|---|---|
 | 0 | 4 bytes | `ARPL` |
-| 4 | u16 | version 13 |
+| 4 | u16 | version 14 |
 | 6 | u16 | flags 1: zlib |
 | 8 | u32 | exact inflated payload length |
 | 12 | u32 | CRC32 of inflated payload |
@@ -220,6 +220,60 @@ Hitgroup remains separate from the force bone index. Origin and velocity
 describe the start of a ragdoll, and the payload has no simulated bone
 transforms or settled-body location.
 
+### Dynamic map placements
+
+A u16 prop count follows the grenade-throw table. Each placement begins with a
+unique u32 ID (the first observed network handle), a u8 kind (0 breakable,
+1 rotating door), and an optional u16 name string index. Three f32 Source world
+coordinates and three f32 Source pitch, yaw and roll angles give the observed
+spawn transform. A u32 state count precedes the following state rows.
+
+| Kind | State row |
+|---|---|
+| Breakable | u32 Demo tick and u8 intact flag. The angle remains at the spawn value. |
+| Rotating door | u32 Demo tick, u8 interpolation flag, and three f32 Source angles. |
+
+Ticks increase strictly within a placement. The limits are 4,096 placements and
+one million states in aggregate, with zero placements for an empty replay. Every
+placement has at least one state. A retained pre-range state seeds the first
+replay tick. A door swing can also use an interpolated angle at a range boundary.
+All other rows carry packet ticks. Visibility and door resets step exactly. A
+set interpolation flag allows the browser to interpolate from the preceding row
+through the shortest angle on each axis. The first state has no preceding row.
+Before a track begins, the browser uses the intact spawn transform. Browser
+consumers get the table as `fidelity.dynamic_props` or `ReplaySlice.dynamicProps`
+and evaluate either seek direction with `interpolateDynamicPropState`.
+
+Extraction uses native create, update and delete commands. It resolves the
+packed skeleton position and precise `m_angRotation` with the packet decoder.
+`m_iHealth` and `m_lifeState` supply breakage/restoration evidence when the server
+records their transitions. Leave-PVS preserves state. Recreation at the same
+spawn and model rejoins the track across a round reset, even if the slot and
+serial both change. A general-purpose `CDynamicProp` or `CFuncBrush` qualifies
+only when `entity_killed` and a true deletion identify its slot at the same tick.
+Shard entities and ordinary physics clutter do not generate placement tracks.
+
+Match a replay placement to the VMSC kind and nearest authored origin within
+two Source units. Use a recorded target name or the spawn angles modulo 360°
+to resolve ambiguous candidates. IDs are local to the replay.
+
+The Cologne final Mirage recording and installed map agree at these placements.
+
+| Authored model/class | Wire class | Recorded origin | Recorded yaw | Break / reset |
+|---|---|---|---|---|
+| `shutter_window_l_breakable.vmdl` / `prop_dynamic` | `CDynamicProp` | `[-1919, -269.84375, -72]` | `-11.499939°` | 1710 / 4361 |
+| `wall_hole_cover_sheetmetal.vmdl` / `prop_dynamic` | `CDynamicProp` | `[-1336, -974, -132]` | `-90°` | 1590 / 4361 |
+| `wall_hole_b_cover_sheetmetal.vmdl` / `prop_dynamic` | `CDynamicProp` | `[-1172, -432, -24]` | `-180°` | 6135 / 9781 |
+| `unnamed_2_60417_4395.vmdl` / `func_breakable` | `CBreakable` | `[-863.03125, -2508.1875, -88.5]` | `-170.49991°` | 39002 / 41011 |
+
+The origin differences from the installed map are under 0.007 Source units.
+The shutter and sheet-metal covers emit `entity_killed`. The `CBreakable` uses
+deletion alone and has no health or life-state field in its observed packets.
+All four recreate during round restart. The recording contains
+`CPropDoorRotating`, `CBreakableProp` and `CShatterGlassShardPhysics` serializers.
+It contains no rotating door or glass-shard entity updates.
+The four placements use 114 sparse states and 712 bytes before compression.
+
 Player indices and projectile identities cannot repeat within one frame. Boolean
 fields accept only 0 or 1. Projectile flag bits 0–3 mean active, masks vision,
 effect phase, and smoke RGB. Without bit 2 the phase is flying. Only smoke
@@ -248,7 +302,7 @@ For an isolated JSON and MessagePack comparison on the same replay artifact,
 run `cargo test --release -p vibe-cs-demo-worker compare_real_replay_worker_encodings -- --ignored --nocapture`
 with `VIBE_WORKER_BENCH_REPLAY` set to the output of `replay_probe`.
 
-The runtime cache key includes the `replay-cache-v20` salt and source/analysis identity.
+The runtime cache key includes the `replay-cache-v21` salt and source/analysis identity.
 The disk cache streams bounded MessagePack and retains the 512 MiB total eviction budget.
 The worker and disk cache share the same typed `frames` representation. It has
 `smoke_fields` and `inventories` tables plus a `samples` array. Smoke effects
@@ -271,8 +325,8 @@ published URL positions and editing boundaries remain integer ticks.
 
 ## Verification
 
-The committed synthetic `apps/web/src/data/test/fixtures/replay-v13.bin` is written
-by the production Rust encoder (`export_v13_browser_fixture` with `VIBE_ARPL_FIXTURE`).
+The committed synthetic `apps/web/src/data/test/fixtures/replay-v14.bin` is written
+by the production Rust encoder (`export_v14_browser_fixture` with `VIBE_ARPL_FIXTURE`).
 It covers negative/delta coordinates, pitch, wraparound yaw, input masks, both
 sides, a null agent and side, painted and unpainted weapons, partial crouch,
 flights, effects, smoke RGB and density, inferno flames, planted bomb state, POV
@@ -280,8 +334,8 @@ motion, combat events, and fixed-tick bullet traces. Browser tests
 read it and reject every truncated prefix, old versions, corruption and bad bounds.
 
 Real files stay under ignored `artifacts/`. Opt-in tests use
-`VIBE_REPLAY_V13_BIN` for browser decoding and `VIBE_DENSE_REPLAY_JSON`,
-`VIBE_DENSE_REPLAY_BINARY` for `export_real_v13_for_browser`. The Rust test
+`VIBE_REPLAY_V14_BIN` for browser decoding and `VIBE_DENSE_REPLAY_JSON`,
+`VIBE_DENSE_REPLAY_BINARY` for `export_real_v14_for_browser`. The Rust test
 checks Cologne Mirage's flash decay, original firearm and trace digests, event
 coverage, and compressed and inflated size bounds.
 `crates/demo/examples/replay_probe.rs` runs production extraction from a Demo and

@@ -191,6 +191,45 @@ impl<'a> SecondPassParser<'a> {
         Ok(())
     }
 
+    /// Packet-ordered entity evidence for replay map props. Leave-PVS commands
+    /// do not emit deletion. The entity snapshot includes native precise QAngles.
+    pub(crate) fn emit_replay_map_prop(&mut self, id: i32, operation: &str) -> Result<(), DemoParserError> {
+        let Some(entity) = self.entities.get(id as usize).and_then(Option::as_ref) else {
+            return Ok(());
+        };
+        let class = &self.cls_by_id[entity.cls_id as usize].name;
+        if !crate::first_pass::sendtables::is_replay_map_prop(class) {
+            return Ok(());
+        }
+        let field = |name: &str, value: Variant| EventField { name: name.to_owned(), data: Some(value) };
+        let mut fields = vec![
+            field("class", Variant::String(class.clone())),
+            field("operation", Variant::String(operation.to_owned())),
+            field("entity_id", Variant::I32(id)),
+            field("serial", Variant::U32(entity.serial)),
+        ];
+        if operation != "deleted" {
+            for (prop_id, value) in &entity.props {
+                let Some(name) = self.prop_controller.id_to_name.get(prop_id) else { continue; };
+                let leaf = name.rsplit('.').next().unwrap_or(name);
+                match leaf {
+                    "m_vecOrigin" | "m_cellX" | "m_cellY" | "m_cellZ" | "m_vecX" | "m_vecY" | "m_vecZ"
+                    | "m_angRotation" | "m_hModel" if name.contains(".CBodyComponent") => {
+                        fields.push(field(leaf, value.clone()));
+                    }
+                    "m_iHealth" | "m_lifeState" | "m_nModelIndex" => fields.push(field(leaf, value.clone())),
+                    "m_nameStringableIndex" => {
+                        if let Some(name) = crate::first_pass::stringtables::entity_name(&self.string_tables, value) {
+                            fields.push(field("name", Variant::String(name.to_owned())));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        self.push_game_event(GameEvent { name: "replay_map_prop".to_owned(), tick: self.tick, fields })
+    }
+
     /// Emit actual duration writes before pose sampling, with the packet's final
     /// max alpha. Full packet baselines must not turn stale durations into flashes.
     pub(crate) fn emit_replay_flash_writes(&mut self) -> Result<(), DemoParserError> {

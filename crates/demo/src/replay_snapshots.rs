@@ -137,6 +137,7 @@ pub(crate) struct ReplaySnapshots {
     pub fires: Vec<vibe_cs_domain::ReplayWeaponFire>,
     pub traces: Vec<vibe_cs_domain::ReplayBulletTrace>,
     pub combat: crate::replay_combat::CombatEvents,
+    pub dynamic_props: Vec<vibe_cs_domain::ReplayDynamicProp>,
 }
 
 pub(crate) fn read_player_snapshots(
@@ -178,6 +179,9 @@ pub(crate) fn read_player_snapshots(
             "player_hurt".into(),
             "player_death".into(),
             "grenade_thrown".into(),
+            "replay_map_prop".into(),
+            "entity_killed".into(),
+            "round_start".into(),
         ],
         parse_ents: true,
         parse_projectiles: false,
@@ -368,18 +372,24 @@ pub(crate) fn read_player_snapshots(
         .iter()
         .map(|sample| sample.steam_id)
         .collect::<HashSet<_>>();
-    let (traces, mut combat) = match (ticks.first(), ticks.last()) {
+    let (traces, mut combat, dynamic_props) = match (ticks.first(), ticks.last()) {
         (Some(&first), Some(&last)) => (
             crate::replay_bullet_traces::collect(&output.game_events, first, last, tick_rate),
             crate::replay_combat::collect(&output.game_events, [first, last], |id| {
                 id.parse::<u64>()
                     .is_ok_and(|id| replay_roster.contains(&id))
             }),
+            crate::replay_dynamic_props::collect(&output.game_events, [first, last])?,
         ),
-        _ => (Vec::new(), crate::replay_combat::CombatEvents::default()),
+        _ => (
+            Vec::new(),
+            crate::replay_combat::CombatEvents::default(),
+            Vec::new(),
+        ),
     };
     crate::replay_deaths::attach(bytes, &mut combat.death, tick_rate, cancellation)?;
     Ok(ReplaySnapshots {
+        dynamic_props,
         players: snapshots,
         fires,
         traces,

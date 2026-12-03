@@ -127,6 +127,7 @@ impl<'a> FirstPassParser<'a> {
         let mut fields: Vec<Option<ConstructorField>> = vec![None; serializer_msg.fields.len()];
         let mut field_type_map = AHashMap::default();
         let mut serializers: AHashMap<String, Serializer> = AHashMap::default();
+        let capture_map_props = self.wanted_events.iter().any(|name| name == "replay_map_prop");
 
         // Creates fields
         for (idx, field) in fields.iter_mut().enumerate() {
@@ -154,6 +155,7 @@ impl<'a> FirstPassParser<'a> {
                 || ser.name.contains("Molo")
                 || ser.name.contains("Inc")
                 || ser.name.contains("Infer")
+                || (capture_map_props && is_replay_map_prop(&ser.name))
             {
                 // Assign id to each prop and other metadata things.
                 // When collecting values we use the id as key.
@@ -239,6 +241,12 @@ impl<'a> FirstPassParser<'a> {
         field.field_type = ft;
         Ok(field)
     }
+}
+
+pub(crate) fn is_replay_map_prop(class: &str) -> bool {
+    matches!(class, "CBreakable" | "CBreakableProp" | "CBreakableSurf"
+        | "CFuncBreakableSurf" | "CFuncShatterGlass" | "CBasePropDoor" | "CPropDoorRotating"
+        | "CFuncDoorRotating" | "CDynamicProp" | "CFuncBrush")
 }
 
 // Design from https://github.com/skadistats/clarity

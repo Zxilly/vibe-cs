@@ -26,6 +26,12 @@ type RopeMesh = Mesh<BufferGeometry, RawShaderMaterial>;
 type ParticleMesh = InstancedMesh<BufferGeometry, RawShaderMaterial>;
 const arrays = (mesh: Mesh<BufferGeometry>) =>
   Object.fromEntries(Object.entries(mesh.geometry.attributes).map(([key, attribute]) => [key, Array.from(attribute.array)]));
+const modes = (mesh: ParticleMesh) => new Set(arrays(mesh)['sourceMode']!.filter((_, index) => index % 4 === 3));
+const styled = (style: string, fields: Record<string, unknown> = {}): MapParticleEmitter => ({
+  ...rain, kind: 'other', effect_name: `particles/${style}.vpcf`, texture: '#vpcf1=' + JSON.stringify({
+    layers: [{ style, ...fields }],
+  }),
+});
 
 it('fits a hanging catenary with unequal endpoint heights, preserving both anchors', () => {
   const horizontal = 120, rise = 16, slack = 0.75;
@@ -109,19 +115,74 @@ it('pools active weather, foam, steam and dust into one instanced mesh', () => {
   expect(renderer.root.children).toHaveLength(1);
   const particles = renderer.root.children[0] as ParticleMesh;
   expect(particles).toBeInstanceOf(InstancedMesh);
-  expect(particles.count).toBe(222);
   expect(particles.material.depthWrite).toBe(false);
   expect(particles.material.forceSinglePass).toBe(true);
-  const { sourceMode, rainHalfSize, speedLife } = arrays(particles);
-  expect(sourceMode!.slice(0, 4)).toEqual([25, 100, -50, 0]);
-  expect(rainHalfSize!.slice(0, 3)).toEqual([20, 40, 30]);
-  expect(speedLife![1]).toBeLessThan(-200);
-  expect(new Set(sourceMode!.filter((_, index) => index % 4 === 3))).toEqual(new Set([0, 2, 3, 4, 5, 6, 7]));
+  expect(particles.material.premultipliedAlpha).toBe(true);
+  expect(modes(particles)).toEqual(new Set([0, 2, 3, 4, 6, 7, 8]));
+  const { sourceMode, speedLife } = arrays(particles);
+  expect(sourceMode![0]).toBeGreaterThanOrEqual(5);
+  expect(sourceMode![0]).toBeLessThanOrEqual(45);
+  expect(speedLife!.slice(0, 3)).toEqual([15, -300, -20]);
   renderer.dispose();
 });
 
-it('restores identical GPU inputs on pause, reverse and seek', () => {
-  const bundle: MapAmbientBundle = { wind, ropes: [rope], emitters: [rain] };
+it('uses authored bounds, density, radius, gravity, color and coverage through the existing texture field', () => {
+  const sprite = 'materials/particle/ring.vtex';
+  const layer = {
+    style: 'rain', texture: sprite, spawn: { shape: 'ring', radius: [8, 8] },
+    radius: [2, 2], radiusScale: [0.5, 1.5], life: [3, 3], rate: 12, maxParticles: 2,
+    velocity: [[1, 2, 3], [1, 2, 3]], gravity: [0, 2, -10],
+    alpha: [0.4, 0.4], color: [[0.5, 0.25, 0.75, 1], [0.5, 0.25, 0.75, 1]], trail: [0.2, 30],
+  };
+  const emitter = { ...rain, position: [0, 0, 0] as const, texture: sprite + '#vpcf1=' + JSON.stringify({
+    layers: [layer], masks: { [sprite]: 'd'.repeat(256) },
+  }) };
+  const renderer = new MapAmbientEffectsRenderer({ wind, ropes: [], emitters: [emitter] });
+  const [mesh] = renderer.root.children as [ParticleMesh];
+  const { sourceMode, speedLife, gravityBounds, shapeSeed, appearance, tint, timingMask } = arrays(mesh);
+  expect(mesh.count).toBe(2);
+  expect(Math.hypot(sourceMode![0]!, sourceMode![2]!)).toBeCloseTo(8);
+  expect(sourceMode![1]).toBe(0);
+  expect(speedLife!.slice(0, 4)).toEqual([1, 3, -2, 3]);
+  expect(gravityBounds!.slice(0, 3)).toEqual([0, -10, -2]);
+  expect(shapeSeed![0]).toBe(2);
+  expect(shapeSeed![1]).toBeCloseTo(0.2);
+  expect(appearance!.slice(0, 2)).toEqual([0.5, 1.5]);
+  const authored = new Color(0.5, 0.25, 0.75).convertSRGBToLinear();
+  expect(tint![0]).toBeCloseTo(authored.r);
+  expect(tint![1]).toBeCloseTo(authored.g);
+  expect(tint![2]).toBeCloseTo(authored.b);
+  expect(tint![3]).toBeCloseTo(0.4);
+  expect(timingMask![1]).toBe(1);
+  expect(mesh.material.uniforms['spriteMasks']!.value.image.data[256]).toBe(221);
+  renderer.dispose();
+});
+
+it('places sparse steam on every snapshot row and falls back visibly for unknown or malformed playback', () => {
+  const snapshot = [
+    { position: [1, 2, 3], color: [1, 1, 1], radius: 4 },
+    { position: [9, 7, 5], color: [1, 1, 1], radius: 6 },
+  ];
+  const emitter = { ...rain, position: [0, 0, 0] as const, kind: 'steam' as const, texture: '#vpcf1=' + JSON.stringify({
+    layers: [{ style: 'steam', spawn: { shape: 'snapshot' }, life: [2, 2], rate: 0.25 }], snapshot,
+  }) };
+  const unknown = { ...rain, kind: 'other' as const, texture: '#vpcf1={"layers":[{"style":"dust","radius":{}}]}',
+    effect_name: 'particles/custom/unknown.vpcf' };
+  const renderer = new MapAmbientEffectsRenderer({ ropes: [], wind, emitters: [emitter, unknown] });
+  const [mesh] = renderer.root.children as [ParticleMesh];
+  const { sourceMode, shapeSeed, timingMask } = arrays(mesh);
+  expect(sourceMode!.slice(0, 8)).toEqual([1, 3, -2, 4, 9, 5, -7, 4]);
+  expect(shapeSeed![0]).toBe(4);
+  expect(shapeSeed![4]).toBe(6);
+  expect(timingMask![0]).toBe(0.25);
+  expect(timingMask![4]).toBe(0.25);
+  expect(modes(mesh)).toEqual(new Set([4, 6]));
+  renderer.dispose();
+});
+
+it('restores identical GPU inputs for every particle style on pause, reverse and seek', () => {
+  const styles = ['rain', 'ripple', 'foam', 'spray', 'steam', 'smoke', 'dust', 'sand', 'leaf', 'spark', 'insect'];
+  const bundle: MapAmbientBundle = { wind, ropes: [rope], emitters: styles.map((style) => styled(style)) };
   const renderer = new MapAmbientEffectsRenderer(bundle);
   const other = new MapAmbientEffectsRenderer(bundle);
   const [mesh, particles] = renderer.root.children as [RopeMesh, ParticleMesh];
@@ -133,6 +194,7 @@ it('restores identical GPU inputs on pause, reverse and seek', () => {
   renderer.update(4);
   const fixed = input();
   expect(fixed.speed).toBe(28);
+  expect(modes(particles)).toEqual(new Set(styles.map((_, index) => index)));
   renderer.update(4);
   expect(input()).toEqual(fixed);
   renderer.update(90);
@@ -157,9 +219,11 @@ it('detaches and disposes the two draw resources and gracefully handles an empty
     mesh.geometry.addEventListener('dispose', disposed);
     mesh.material.addEventListener('dispose', disposed);
   }
+  const particles = ambient.root.children[1] as ParticleMesh;
+  particles.material.uniforms['spriteMasks']!.value.addEventListener('dispose', disposed);
   ambient.dispose();
   expect(parent.children).toHaveLength(0);
-  expect(disposed).toHaveBeenCalledTimes(4);
+  expect(disposed).toHaveBeenCalledTimes(5);
   const empty = new MapAmbientEffectsRenderer({ wind: null, ropes: [], emitters: [{ ...rain, start_active: false }] });
   empty.update(NaN);
   expect(empty.root.visible).toBe(false);

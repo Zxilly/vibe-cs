@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 
 use super::{AssetSource, entities::Entity, lighting::basis};
-use crate::{Kv3Value, Result};
+use crate::{Kv3Value, Result, VtexEncoding, decode_vtex_mip_chain};
 #[cfg(test)]
 use {super::items, crate::SourceAssetError};
 
@@ -93,6 +93,7 @@ pub(super) fn read_entities(
     entities: &[Entity],
 ) -> Result<MapAmbientBundle> {
     let mut effects = BTreeMap::new();
+    let mut visiting = BTreeSet::new();
     for entity in entities {
         if !matches!(
             entity.class(),
@@ -100,21 +101,97 @@ pub(super) fn read_entities(
         ) {
             continue;
         }
-        let name = entity.path("effect_name");
-        if name.is_empty() || effects.contains_key(&name) {
+        load_effect(
+            source,
+            &entity.path("effect_name"),
+            &mut effects,
+            &mut visiting,
+        )?;
+    }
+    let mut bundle = extract(entities, &effects);
+    let mut sprites = BTreeMap::new();
+    for emitter in &mut bundle.emitters {
+        let effect = &effects[&emitter.effect_name];
+        if effect.layers.is_empty() {
             continue;
         }
-        let data = match source.data(name.trim_end_matches("_c")) {
-            Ok(data) => data,
-            Err(error) if error.is_package_fault() => return Err(error),
-            Err(_) => None,
+        let snapshot = emitter
+            .snapshot
+            .as_deref()
+            .map(|path| read_snapshot(source, path))
+            .transpose()?
+            .flatten();
+        let mut masks = BTreeMap::new();
+        if emitter.start_active {
+            for path in effect
+                .layers
+                .iter()
+                .filter_map(|layer| layer.texture.as_deref())
+            {
+                if !sprites.contains_key(path) {
+                    let compiled = optional_asset(source.compiled(path.trim_end_matches("_c")))?;
+                    sprites.insert(path, compiled.as_deref().and_then(sprite_mask));
+                }
+                if let Some(mask) = sprites[path].clone() {
+                    masks.insert(path, mask);
+                }
+            }
+        }
+        let playback = ParticlePlayback {
+            layers: &effect.layers,
+            snapshot,
+            masks,
         };
-        effects.insert(
-            name,
-            data.as_ref().map_or_else(Effect::default, Effect::read),
+        // VMSC v12/v13 transport this string verbatim. Keep the resource path
+        // before the fragment and leave the emitter schema and identity intact.
+        let texture = emitter.texture.get_or_insert_with(String::new);
+        texture.push_str("#vpcf1=");
+        texture.push_str(
+            &serde_json::to_string(&playback).map_err(|error| super::invalid(error.to_string()))?,
         );
     }
-    Ok(extract(entities, &effects))
+    Ok(bundle)
+}
+
+fn load_effect(
+    source: &mut impl AssetSource,
+    name: &str,
+    effects: &mut BTreeMap<String, Effect>,
+    visiting: &mut BTreeSet<String>,
+) -> Result<()> {
+    if name.is_empty() || effects.contains_key(name) || !visiting.insert(name.to_owned()) {
+        return Ok(());
+    }
+    let mut effect = Effect::default();
+    if let Some(data) = optional_asset(source.data(name.trim_end_matches("_c")))? {
+        effect = Effect::read(name, &data);
+        for child in array(&data, "m_Children") {
+            if ["m_bDisableChild", "m_bEndCap"]
+                .into_iter()
+                .any(|key| flag(child, key))
+            {
+                continue;
+            }
+            let Some(path) = string(child, "m_ChildRef") else {
+                continue;
+            };
+            let path = path.replace('\\', "/");
+            load_effect(source, &path, effects, visiting)?;
+            if let Some(child_effect) = effects.get(&path) {
+                effect.layers.extend(child_effect.layers.iter().cloned());
+            }
+        }
+    }
+    visiting.remove(name);
+    effects.insert(name.to_owned(), effect);
+    Ok(())
+}
+
+fn optional_asset<T>(value: Result<Option<T>>) -> Result<Option<T>> {
+    match value {
+        Err(error) if !error.is_package_fault() => Ok(None),
+        value => value,
+    }
 }
 
 #[cfg(test)]
@@ -129,76 +206,432 @@ fn lump_entities(source: &mut impl AssetSource, lump: &str) -> Result<Vec<Entity
         .collect())
 }
 
+type Range = [f32; 2];
+type VectorRange = [Point; 2];
+type Color = [f32; 4];
+
 #[derive(Debug, Default)]
 struct Effect {
-    bounds: Option<[Point; 2]>,
+    bounds: Option<VectorRange>,
     tint: Option<Point>,
     velocity: Option<Point>,
     texture: Option<String>,
     material: Option<String>,
+    layers: Vec<ParticleLayer>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum ParticleStyle {
+    Rain,
+    Ripple,
+    Foam,
+    Spray,
+    Steam,
+    Smoke,
+    Dust,
+    Sand,
+    Leaf,
+    Spark,
+    Insect,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(tag = "shape", rename_all = "snake_case")]
+enum Spawn {
+    Box {
+        bounds: VectorRange,
+    },
+    Sphere {
+        radius: Range,
+        bias: Point,
+        hemisphere: Point,
+    },
+    Ring {
+        radius: Range,
+    },
+    Snapshot,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ParticleLayer {
+    style: ParticleStyle,
+    texture: Option<String>,
+    spawn: Option<Spawn>,
+    offset: Option<VectorRange>,
+    local_offset: bool,
+    radius: Option<Range>,
+    radius_scale: Option<Range>,
+    color: Option<[Color; 2]>,
+    alpha: Option<Range>,
+    life: Option<Range>,
+    rate: Option<f32>,
+    initial: Option<f32>,
+    max_particles: Option<f32>,
+    velocity: Option<VectorRange>,
+    gravity: Option<Point>,
+    drag: Option<f32>,
+    draw_distance: Option<f32>,
+    visibility: Option<Visibility>,
+    trail: Option<Range>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct Visibility {
+    distance: Range,
+    alpha: Range,
+    radius: Range,
+}
+
+#[derive(Serialize)]
+struct ParticlePlayback<'a> {
+    layers: &'a [ParticleLayer],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    snapshot: Option<Vec<SnapshotPoint>>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    masks: BTreeMap<&'a str, String>,
+}
+
+#[derive(Serialize)]
+struct SnapshotPoint {
+    position: Point,
+    color: Point,
+    radius: f32,
 }
 
 impl Effect {
-    fn read(data: &Kv3Value) -> Self {
+    fn read(name: &str, data: &Kv3Value) -> Self {
         let initializers = array(data, "m_Initializers");
         let renderers = array(data, "m_Renderers");
-        let init = |class| {
-            initializers
-                .iter()
-                .find(|entry| string(entry, "_class") == Some(class))
-        };
-        let bounds = init("C_INIT_CreateWithinBox")
-            .and_then(|entry| {
-                Some([
-                    vector(entry.get("m_vecMin")?)?,
-                    vector(entry.get("m_vecMax")?)?,
-                ])
-            })
-            .or_else(|| {
-                let sphere = init("C_INIT_CreateWithinSphereTransform")?;
-                let radius = scalar(sphere.get("m_fRadiusMax")?)?;
-                (radius > 0.0).then_some([[-radius; 3], [radius; 3]])
-            })
-            .or_else(|| {
-                Some([
-                    vector(data.get("m_BoundingBoxMin")?)?,
-                    vector(data.get("m_BoundingBoxMax")?)?,
-                ])
-            });
-        let velocity = init("C_INIT_VelocityRandom").and_then(|entry| {
-            let min = vector(entry.get("m_LocalCoordinateSystemSpeedMin")?)?;
-            let max = vector(entry.get("m_LocalCoordinateSystemSpeedMax")?)?;
-            let scale = init("C_INIT_ScaleVelocity")
-                .and_then(|op| vector(op.get("m_vecScale")?))
-                .unwrap_or([1.0; 3]);
-            Some(std::array::from_fn(|axis| {
-                (min[axis] + max[axis]) * 0.5 * scale[axis]
-            }))
+        let spawn = read_spawn(initializers).or_else(|| {
+            vector_range(data, "m_vecBoxMin", "m_vecBoxMax", None)
+                .map(|bounds| Spawn::Box { bounds })
         });
+        let tint = data
+            .get("m_ConstantColor")
+            .and_then(color)
+            .map(|[r, g, b, _]| [r, g, b]);
+        let velocity = read_velocity(initializers);
+        let texture = renderers
+            .iter()
+            .find_map(renderer_texture)
+            .map(str::to_owned);
+        // The first sprite/trail renderer carries the color pass. Later renderers
+        // can add refraction, lights or sounds that have no ambient billboard.
+        let layers = renderers
+            .iter()
+            .find(|renderer| {
+                matches!(
+                    string(renderer, "_class"),
+                    Some("C_OP_RenderSprites" | "C_OP_RenderTrails")
+                )
+            })
+            .map(|renderer| ParticleLayer::read(name, data, renderer, spawn.clone(), velocity))
+            .into_iter()
+            .collect();
         Self {
-            bounds: bounds.filter(|[min, max]| (0..3).all(|axis| min[axis] <= max[axis])),
-            tint: data.get("m_ConstantColor").and_then(|color| {
-                let values = color.array().ok()?.first_chunk::<3>()?;
-                Some(std::array::from_fn(|axis| {
-                    unit_color(scalar(&values[axis]).unwrap_or(255.0))
-                }))
-            }),
-            velocity,
-            texture: renderers
-                .iter()
-                .find_map(|renderer| {
-                    array(renderer, "m_vecTexturesInput")
-                        .iter()
-                        .find_map(|entry| string(entry, "m_hTexture"))
-                        .or_else(|| string(renderer, "m_hTexture"))
+            bounds: spawn
+                .as_ref()
+                .and_then(|spawn| match spawn {
+                    Spawn::Box { bounds } => Some(*bounds),
+                    Spawn::Sphere { radius, bias, .. } => Some([
+                        bias.map(|axis| -axis * radius[1]),
+                        bias.map(|axis| axis * radius[1]),
+                    ]),
+                    Spawn::Ring { radius } => {
+                        Some([[-radius[1], -radius[1], 0.0], [radius[1], radius[1], 0.0]])
+                    }
+                    Spawn::Snapshot => None,
                 })
-                .map(str::to_owned),
+                .or_else(|| vector_range(data, "m_BoundingBoxMin", "m_BoundingBoxMax", None)),
+            tint,
+            velocity: velocity
+                .map(|[min, max]| std::array::from_fn(|axis| f32::midpoint(min[axis], max[axis]))),
+            texture,
             material: renderers
                 .iter()
                 .find_map(|renderer| string(renderer, "m_hMaterial"))
                 .map(str::to_owned),
+            layers,
         }
     }
+}
+
+impl ParticleLayer {
+    fn read(
+        name: &str,
+        data: &Kv3Value,
+        renderer: &Kv3Value,
+        spawn: Option<Spawn>,
+        velocity: Option<VectorRange>,
+    ) -> Self {
+        let initializers = array(data, "m_Initializers");
+        let operators = array(data, "m_Operators");
+        let field = |index| {
+            initializers.iter().rev().find_map(|init| {
+                (string(init, "_class") == Some("C_INIT_InitFloat")
+                    && init
+                        .get("m_nOutputField")
+                        .and_then(|field| field.integer().ok())
+                        .unwrap_or(3)
+                        == index)
+                    .then(|| init.get("m_InputValue").and_then(value_range))
+                    .flatten()
+            })
+        };
+        let root_range = |keys: &[&str]| {
+            keys.iter()
+                .find_map(|key| data.get(key).and_then(value_range))
+        };
+        let constant_color = data.get("m_ConstantColor").and_then(color);
+        let random_color = operation(initializers, "C_INIT_RandomColor").and_then(|op| {
+            let min = op.get("m_ColorMin").and_then(color).or(constant_color);
+            let max = op.get("m_ColorMax").and_then(color);
+            Some([min.or(max)?, max.or(min)?])
+        });
+        let color = random_color.or_else(|| constant_color.map(|value| [value; 2]));
+        let alpha = field(7).or_else(|| color.map(|range| range.map(|color| color[3])));
+        let alpha_scale = field_number(renderer, "m_flAlphaScale");
+        let movement = operation(operators, "C_OP_BasicMovement");
+        let growth = operation(operators, "C_OP_InterpolateRadius");
+        let radius_scale = field_number(renderer, "m_flRadiusScale");
+        let offset = operation(initializers, "C_INIT_PositionOffset");
+        let counts = |class, key| {
+            let mut values = array(data, "m_Emitters").iter().filter(|op| string(op, "_class") == Some(class))
+                .filter_map(|op| op.get(key).and_then(value_range))
+                // A negative portion of a noise input produces no particles.
+                .map(|[min, max]| if min < 0.0 && max > 0.0 { max * (0.5 * max / (max - min)) } else { f32::midpoint(min, max) });
+            values.next().map(|first| first + values.sum::<f32>())
+        };
+        let rate = counts("C_OP_ContinuousEmitter", "m_flEmitRate")
+            .or_else(|| field_number(data, "m_flEmitRate"))
+            .or_else(|| {
+                counts("C_OP_NoiseEmitter", "m_flOutputMax").map(|max| (max * 0.25).max(0.0))
+            });
+        let initial = field_number(data, "m_nInitialParticles")
+            .or_else(|| counts("C_OP_InstantaneousEmitter", "m_nParticlesToEmit"))
+            .or_else(|| counts("C_OP_MaintainEmitter", "m_nParticlesToMaintain"));
+        let texture = renderer_texture(renderer);
+        let trails = string(renderer, "_class") == Some("C_OP_RenderTrails");
+        let visibility = renderer.get("VisibilityInputs").and_then(|input| {
+            let get = |key| field_number(input, key);
+            let distance = [get("m_flDistanceInputMin")?, get("m_flDistanceInputMax")?];
+            (distance[0] < distance[1]).then(|| Visibility {
+                distance,
+                alpha: ["m_flAlphaScaleMin", "m_flAlphaScaleMax"]
+                    .map(|key| get(key).unwrap_or(1.0)),
+                radius: ["m_flRadiusScaleMin", "m_flRadiusScaleMax"]
+                    .map(|key| get(key).unwrap_or(1.0)),
+            })
+        });
+        Self {
+            style: particle_style(name, texture.unwrap_or_default()),
+            texture: texture.map(str::to_owned),
+            spawn,
+            offset: offset
+                .and_then(|op| vector_range(op, "m_OffsetMin", "m_OffsetMax", Some([0.0; 3]))),
+            local_offset: offset.is_some_and(|op| flag(op, "m_bLocalCoords")),
+            radius: field(3)
+                .or_else(|| root_range(&["m_flInitialRadius", "m_flConstantRadius"]))
+                .or_else(|| scalar_range(data, "radius_min", "radius_max")),
+            radius_scale: (growth.is_some() || radius_scale.is_some()).then(|| {
+                ["m_flStartScale", "m_flEndScale"].map(|key| {
+                    radius_scale.unwrap_or(1.0)
+                        * growth.and_then(|op| field_number(op, key)).unwrap_or(1.0)
+                })
+            }),
+            color,
+            alpha: (alpha.is_some() || alpha_scale.is_some()).then(|| {
+                alpha
+                    .unwrap_or([1.0; 2])
+                    .map(|a| (a * alpha_scale.unwrap_or(1.0)).clamp(0.0, 1.0))
+            }),
+            life: field(1).or_else(|| root_range(&["m_flLifetime", "m_flConstantLifespan"])),
+            rate,
+            initial,
+            max_particles: field_number(data, "m_nMaxParticles"),
+            velocity,
+            gravity: movement
+                .and_then(|op| op.get("m_Gravity").and_then(vector))
+                .or_else(|| data.get("m_Gravity").and_then(vector))
+                .or_else(|| movement.map(|_| [0.0; 3])),
+            drag: movement.and_then(|op| field_number(op, "m_fDrag")),
+            draw_distance: field_number(data, "m_flMaxDrawDistance"),
+            visibility,
+            trail: trails.then(|| {
+                let [min, max] = field(10).unwrap_or([0.045, 0.09]);
+                let scale = field_number(renderer, "m_flLengthScale").unwrap_or(1.0);
+                [
+                    f32::midpoint(min, max) * scale,
+                    field_number(renderer, "m_flMaxLength").unwrap_or(256.0),
+                ]
+            }),
+        }
+    }
+}
+
+fn read_spawn(initializers: &[Kv3Value]) -> Option<Spawn> {
+    if operation(initializers, "C_INIT_InitFromCPSnapshot").is_some() {
+        return Some(Spawn::Snapshot);
+    }
+    initializers
+        .iter()
+        .find_map(|op| match string(op, "_class")? {
+            "C_INIT_CreateWithinBox" => vector_range(op, "m_vecMin", "m_vecMax", Some([0.0; 3]))
+                .or_else(|| vector_range(op, "m_vecBoxMin", "m_vecBoxMax", Some([0.0; 3])))
+                .map(|bounds| Spawn::Box { bounds }),
+            "C_INIT_CreateWithinSphereTransform" | "C_INIT_CreateWithinSphere" => {
+                Some(Spawn::Sphere {
+                    radius: scalar_range(op, "m_fRadiusMin", "m_fRadiusMax")
+                        .or_else(|| scalar_range(op, "m_flRadiusMin", "m_flRadiusMax"))
+                        .unwrap_or([0.0; 2]),
+                    bias: op
+                        .get("m_vecDistanceBias")
+                        .and_then(vector)
+                        .unwrap_or([1.0; 3])
+                        .map(f32::abs),
+                    hemisphere: op
+                        .get("m_vecDistanceBiasAbs")
+                        .and_then(vector)
+                        .unwrap_or_default(),
+                })
+            }
+            "C_INIT_RingWave" => Some(Spawn::Ring {
+                radius: op.get("m_flInitialRadius").and_then(value_range)?,
+            }),
+            _ => None,
+        })
+}
+
+fn read_velocity(initializers: &[Kv3Value]) -> Option<VectorRange> {
+    let mut velocity: VectorRange = [[0.0; 3]; 2];
+    let mut authored = false;
+    for op in initializers {
+        let range = match string(op, "_class") {
+            Some(
+                "C_INIT_VelocityRandom"
+                | "C_INIT_CreateWithinSphereTransform"
+                | "C_INIT_CreateWithinSphere"
+                | "C_INIT_CreateWithinBox",
+            ) => vector_range(
+                op,
+                "m_LocalCoordinateSystemSpeedMin",
+                "m_LocalCoordinateSystemSpeedMax",
+                Some([0.0; 3]),
+            ),
+            Some("C_INIT_InitialVelocityNoise") => {
+                vector_range(op, "m_vecOutputMin", "m_vecOutputMax", Some([0.0; 3]))
+            }
+            Some("C_INIT_ScaleVelocity") => {
+                if let Some(scale) = op.get("m_vecScale").and_then(|value| {
+                    vector_range(value, "m_vRandomMin", "m_vRandomMax", None)
+                        .or_else(|| vector(value).map(|value| [value; 2]))
+                }) {
+                    for axis in 0..3 {
+                        let [a, b] = velocity.map(|v| v[axis]);
+                        let [x, y] = scale.map(|v| v[axis]);
+                        let values = [a * x, a * y, b * x, b * y];
+                        velocity[0][axis] = values.into_iter().fold(f32::INFINITY, f32::min);
+                        velocity[1][axis] = values.into_iter().fold(f32::NEG_INFINITY, f32::max);
+                    }
+                }
+                None
+            }
+            _ => None,
+        };
+        if let Some(range) = range {
+            authored = true;
+            for (target, source) in velocity.iter_mut().zip(range) {
+                for (to, from) in target.iter_mut().zip(source) {
+                    *to += from;
+                }
+            }
+        }
+    }
+    authored.then_some(velocity)
+}
+
+fn renderer_texture(renderer: &Kv3Value) -> Option<&str> {
+    array(renderer, "m_vecTexturesInput")
+        .iter()
+        .find_map(|entry| string(entry, "m_hTexture"))
+        .or_else(|| string(renderer, "m_hTexture"))
+}
+
+fn particle_style(path: &str, texture: &str) -> ParticleStyle {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    if path.starts_with("particles/rain_fx/") || name.split(['_', '.']).any(|token| token == "rain")
+    {
+        return if name.contains("ground") {
+            ParticleStyle::Ripple
+        } else {
+            ParticleStyle::Rain
+        };
+    }
+    if name.contains("ripples") {
+        return ParticleStyle::Ripple;
+    }
+    if name.starts_with("waterfall") {
+        return if name.contains("foam_flat") {
+            ParticleStyle::Foam
+        } else {
+            ParticleStyle::Spray
+        };
+    }
+    if name.starts_with("water_drip") {
+        return if name.contains("splash") {
+            ParticleStyle::Spray
+        } else {
+            ParticleStyle::Rain
+        };
+    }
+    if ["steam_child_droplets", "water_spray"]
+        .iter()
+        .any(|key| name.contains(key))
+    {
+        return ParticleStyle::Spray;
+    }
+    if name.contains("steam") || name.contains("mist") {
+        return ParticleStyle::Steam;
+    }
+    if [
+        "paper",
+        "leaves",
+        "leaf",
+        "petal",
+        "cofetti",
+        "confetti",
+        "tv_monitor_impact",
+        "chicken_impact",
+    ]
+    .iter()
+    .any(|key| name.contains(key))
+    {
+        return ParticleStyle::Leaf;
+    }
+    if ["spark", "ember", "tv_impact_burst"]
+        .iter()
+        .any(|key| name.contains(key))
+    {
+        return ParticleStyle::Spark;
+    }
+    if ["insect", "moth", "firefly", "flies"]
+        .iter()
+        .any(|key| name.contains(key))
+    {
+        return ParticleStyle::Insect;
+    }
+    if ["fog", "sand", "haze"].iter().any(|key| name.contains(key)) {
+        return ParticleStyle::Sand;
+    }
+    if name.contains("smoke") || name.starts_with("explosion_child_clumps") {
+        return ParticleStyle::Smoke;
+    }
+    if !name.contains("dust") && texture.contains("smoke") {
+        return ParticleStyle::Smoke;
+    }
+    ParticleStyle::Dust
 }
 
 fn array<'a>(data: &'a Kv3Value, key: &str) -> &'a [Kv3Value] {
@@ -212,6 +645,71 @@ fn string<'a>(data: &'a Kv3Value, key: &str) -> Option<&'a str> {
         .string()
         .ok()
         .filter(|value| !value.is_empty())
+}
+
+fn flag(data: &Kv3Value, key: &str) -> bool {
+    data.get(key)
+        .and_then(|value| value.boolean().ok())
+        .unwrap_or_default()
+}
+
+fn operation<'a>(entries: &'a [Kv3Value], class: &str) -> Option<&'a Kv3Value> {
+    entries
+        .iter()
+        .find(|entry| string(entry, "_class") == Some(class))
+}
+
+fn field_number(data: &Kv3Value, key: &str) -> Option<f32> {
+    scalar(data.get(key)?)
+}
+
+fn ordered(a: f32, b: f32) -> Range {
+    [a.min(b), a.max(b)]
+}
+
+fn scalar_range(data: &Kv3Value, min: &str, max: &str) -> Option<Range> {
+    let min = field_number(data, min);
+    let max = field_number(data, max);
+    Some(ordered(min.unwrap_or(0.0), max.or(min)?))
+}
+
+fn value_range(value: &Kv3Value) -> Option<Range> {
+    match string(value, "m_nType") {
+        Some("PF_TYPE_RANDOM_UNIFORM" | "PF_TYPE_RANDOM_BIASED") => {
+            scalar_range(value, "m_flRandomMin", "m_flRandomMax")
+        }
+        Some("PF_TYPE_PARTICLE_FLOAT") => {
+            let points = array(value.get("m_Curve")?, "m_spline");
+            Some(ordered(
+                field_number(points.first()?, "y")?,
+                field_number(points.last()?, "y")?,
+            ))
+        }
+        Some("PF_TYPE_PARTICLE_DETAIL_LEVEL") => {
+            // Sample the high detail output. The Web renderer budgets the
+            // number of visible instances separately.
+            field_number(value, "m_flOutput0").map(|value| [value; 2])
+        }
+        None | Some("PF_TYPE_LITERAL") => scalar(value).map(|value| [value; 2]),
+        _ => None,
+    }
+}
+
+fn vector_range(
+    data: &Kv3Value,
+    min: &str,
+    max: &str,
+    default: Option<Point>,
+) -> Option<VectorRange> {
+    let min = data.get(min).and_then(vector);
+    let max = data.get(max).and_then(vector);
+    min.or(max)?;
+    let a = min.or(default).or(max)?;
+    let b = max.or(default).or(min)?;
+    Some([
+        std::array::from_fn(|axis| a[axis].min(b[axis])),
+        std::array::from_fn(|axis| a[axis].max(b[axis])),
+    ])
 }
 
 #[allow(
@@ -244,6 +742,161 @@ fn vector(value: &Kv3Value) -> Option<Point> {
 
 fn unit_color(value: f32) -> f32 {
     value.clamp(0.0, 255.0) / 255.0
+}
+
+fn color(value: &Kv3Value) -> Option<Color> {
+    let values = value.array().ok()?;
+    let [r, g, b] = values.first_chunk::<3>()?;
+    Some([
+        unit_color(scalar(r)?),
+        unit_color(scalar(g)?),
+        unit_color(scalar(b)?),
+        unit_color(values.get(3).and_then(scalar).unwrap_or(255.0)),
+    ])
+}
+
+/// Reduce standalone `VTex` sprites to a small coverage mask. Sprite sheets need
+/// sequence selection and use the procedural coverage in the Web renderer.
+fn sprite_mask(bytes: &[u8]) -> Option<String> {
+    const EDGE: usize = 16;
+    let chain = decode_vtex_mip_chain(bytes, 64).ok()?;
+    let mip = chain
+        .mips
+        .iter()
+        .min_by_key(|mip| mip.width.max(mip.height).abs_diff(16))?;
+    let (width, height) = (mip.width as usize, mip.height as usize);
+    let alpha = if chain.encoding == VtexEncoding::Rgba8 {
+        mip.data
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|pixel| pixel[3])
+            .collect::<Vec<_>>()
+    } else {
+        let decode = match chain.encoding {
+            VtexEncoding::Bc3 => texture2ddecoder::decode_bc3,
+            VtexEncoding::Bc7 => texture2ddecoder::decode_bc7,
+            _ => return None,
+        };
+        let mut rgba = vec![0; width * height];
+        decode(&mip.data, width, height, &mut rgba).ok()?;
+        rgba.into_iter()
+            .map(|pixel| pixel.to_le_bytes()[3])
+            .collect()
+    };
+    if alpha.iter().all(|&value| value == 255) || alpha.iter().all(|&value| value == 0) {
+        return None;
+    }
+    let mut mask = String::with_capacity(EDGE * EDGE);
+    for y in 0..EDGE {
+        for x in 0..EDGE {
+            let offset = (y * height / EDGE) * width + x * width / EDGE;
+            mask.push(char::from(
+                b"0123456789abcdef"[usize::from(alpha[offset] >> 4)],
+            ));
+        }
+    }
+    Some(mask)
+}
+
+fn read_snapshot(source: &mut impl AssetSource, path: &str) -> Result<Option<Vec<SnapshotPoint>>> {
+    let bytes = optional_asset(source.compiled(path.trim_end_matches("_c")))?;
+    Ok(bytes.as_deref().and_then(snapshot_points))
+}
+
+fn snapshot_points(bytes: &[u8]) -> Option<Vec<SnapshotPoint>> {
+    fn triplets(stream: &[u8]) -> impl Iterator<Item = Point> + '_ {
+        stream.as_chunks::<12>().0.iter().map(|bytes| {
+            bytes
+                .as_chunks::<4>()
+                .0
+                .first_chunk::<3>()
+                .unwrap()
+                .map(f32::from_le_bytes)
+        })
+    }
+    let resource = crate::Resource::parse(bytes).ok()?;
+    let data = crate::kv3::decode_kv3(resource.required(*b"DATA").ok()?.data).ok()?;
+    let count = usize::try_from(data.get("num_particles")?.integer().ok()?).ok()?;
+    let points = unpack_snapshot(resource.required(*b"SNAP").ok()?.data)?;
+    let stream = |name, kind| {
+        let attribute = array(&data, "attributes").iter().find(|entry| {
+            string(entry, "name") == Some(name) && string(entry, "type") == Some(kind)
+        })?;
+        let index = |key| usize::try_from(attribute.get(key)?.integer().ok()?).ok();
+        let offset = index("data_offset")?;
+        points.get(offset..offset.checked_add(index("data_size")?)?)
+    };
+    let positions = stream("position", "float3")?;
+    let colors = stream("color", "float3")?;
+    let radii = stream("radius", "float")?;
+    if positions.len() != count.checked_mul(12)?
+        || colors.len() != positions.len()
+        || radii.len() != count.checked_mul(4)?
+    {
+        return None;
+    }
+    let mut result = Vec::with_capacity(count);
+    for (i, (position, color)) in triplets(positions).zip(triplets(colors)).enumerate() {
+        let radius = f32::from_le_bytes(radii[i * 4..][..4].try_into().ok()?);
+        if position
+            .into_iter()
+            .chain(color)
+            .chain([radius])
+            .all(f32::is_finite)
+        {
+            result.push(SnapshotPoint {
+                position,
+                color,
+                radius,
+            });
+        }
+    }
+    (!result.is_empty()).then_some(result)
+}
+
+// Valve block compression used by SNAP. Format reference is
+// ValveResourceFormat's Compression/BlockCompress.cs (see crate license).
+fn unpack_snapshot(bytes: &[u8]) -> Option<Vec<u8>> {
+    let (header, mut input) = bytes.split_first_chunk()?;
+    let header = u32::from_le_bytes(*header);
+    let size = usize::try_from(header & 0x7fff_ffff).ok()?;
+    if size > 1024 * 1024 {
+        return None;
+    }
+    if header & 0x8000_0000 != 0 {
+        return Some(input.get(..size)?.to_vec());
+    }
+    let mut output = Vec::with_capacity(size);
+    while output.len() < size {
+        let (mask, rest) = input.split_first_chunk()?;
+        input = rest;
+        let bits = u16::from_le_bytes(*mask);
+        for token in 0..16 {
+            if output.len() == size {
+                break;
+            }
+            if bits & (1 << token) == 0 {
+                let (literal, rest) = input.split_first()?;
+                output.push(*literal);
+                input = rest;
+            } else {
+                let (reference, rest) = input.split_first_chunk()?;
+                input = rest;
+                let reference = usize::from(u16::from_le_bytes(*reference));
+                let distance = (reference >> 4) + 1;
+                let length = (reference & 15) + 3;
+                let start = output.len().checked_sub(distance)?;
+                if length > size - output.len() {
+                    return None;
+                }
+                for index in start..start + length {
+                    output.push(output[index]);
+                }
+            }
+        }
+    }
+    Some(output)
 }
 
 fn extract(entities: &[Entity], effects: &BTreeMap<String, Effect>) -> MapAmbientBundle {
@@ -300,7 +953,11 @@ fn emitter(entity: &Entity, effects: &BTreeMap<String, Effect>) -> Option<MapPar
         .vector("tint_cp_color")
         .unwrap_or([255.0; 3])
         .map(unit_color);
-    let base_tint = effect.tint.unwrap_or([1.0; 3]);
+    let base_tint = if effect.layers.is_empty() {
+        effect.tint.unwrap_or([1.0; 3])
+    } else {
+        [1.0; 3]
+    };
     let snapshot = entity.path("snapshot_file");
     Some(MapParticleEmitter {
         position,
@@ -312,7 +969,10 @@ fn emitter(entity: &Entity, effects: &BTreeMap<String, Effect>) -> Option<MapPar
         tint: std::array::from_fn(|axis| tint[axis] * base_tint[axis]),
         start_active: entity.flag("start_active"),
         velocity: effect.velocity,
-        texture: effect.texture.clone(),
+        texture: effect
+            .texture
+            .clone()
+            .or_else(|| effect.layers.iter().find_map(|layer| layer.texture.clone())),
         snapshot: (!snapshot.is_empty()).then_some(snapshot),
     })
 }
@@ -646,12 +1306,55 @@ mod tests {
     }
 
     #[test]
+    fn ambient_literal_ranges_and_snapshot_block() {
+        let fields = |pairs: &[(&str, f64)]| {
+            Kv3Value::Object(
+                pairs
+                    .iter()
+                    .map(|(key, value)| (key.to_string(), Kv3Value::Float(*value)))
+                    .collect(),
+            )
+        };
+        let value = fields(&[("radius_min", 2.0), ("radius_max", 6.0)]);
+        assert_eq!(
+            scalar_range(&value, "radius_min", "radius_max"),
+            Some([2.0, 6.0])
+        );
+        assert_eq!(
+            particle_style("particles/jungle_moths.vpcf", ""),
+            ParticleStyle::Insect
+        );
+        assert_eq!(
+            particle_style("particles/chimney_smoke.vpcf", ""),
+            ParticleStyle::Smoke
+        );
+        assert_eq!(
+            particle_style("particles/embers.vpcf", ""),
+            ParticleStyle::Spark
+        );
+        assert_eq!(
+            particle_style("particles/falling_leaves.vpcf", ""),
+            ParticleStyle::Leaf
+        );
+        let compressed = [8, 0, 0, 0, 0b100, 0, b'a', b'b', 0x13, 0];
+        assert_eq!(
+            unpack_snapshot(&compressed).as_deref(),
+            Some(b"abababab".as_slice())
+        );
+        assert!(unpack_snapshot(&compressed[..9]).is_none());
+    }
+
+    #[test]
     fn ambient_real_install() {
         let Some(installation) = std::env::var_os("VIBE_CS2_INSTALL") else {
             eprintln!("skipping installed VPK check: set VIBE_CS2_INSTALL");
             return;
         };
         let store = Cs2AssetStore::open(installation).unwrap();
+        let mut unique = BTreeSet::new();
+        let mut definitions = BTreeSet::new();
+        let mut total = 0;
+        let mut active_total = 0;
         for (map, rope_entities, rope_spans, emitters) in [
             ("de_mirage", 84, 84, 2),
             ("de_dust2", 117, 117, 0),
@@ -694,6 +1397,59 @@ mod tests {
             assert_eq!(rope_count, rope_entities, "{map} rope entities");
             assert_eq!(ambient.ropes.len(), rope_spans, "{map} rope spans");
             assert_eq!(ambient.emitters.len(), emitters, "{map} emitters");
+            total += ambient.emitters.len();
+            let mut decoded = BTreeMap::new();
+            for emitter in &ambient.emitters {
+                load_effect(
+                    &mut source,
+                    &emitter.effect_name,
+                    &mut decoded,
+                    &mut BTreeSet::new(),
+                )
+                .unwrap();
+            }
+            for name in decoded.into_keys() {
+                if definitions.insert(name.clone()) {
+                    let data = source.data(&name).unwrap().unwrap();
+                    assert_eq!(
+                        string(&data, "_class"),
+                        Some("CParticleSystemDefinition"),
+                        "{name}"
+                    );
+                }
+            }
+            let playbacks = ambient
+                .emitters
+                .iter()
+                .map(|emitter| {
+                    unique.insert(emitter.effect_name.clone());
+                    active_total += usize::from(emitter.start_active);
+                    let (_, json) = emitter
+                        .texture
+                        .as_deref()
+                        .unwrap()
+                        .split_once("#vpcf1=")
+                        .unwrap_or_else(|| {
+                            panic!("{map}: missing VPCF layers for {}", emitter.effect_name);
+                        });
+                    let playback: serde_json::Value = serde_json::from_str(json).unwrap();
+                    let layers = playback["layers"].as_array().unwrap();
+                    assert!(!layers.is_empty(), "{map}: {}", emitter.effect_name);
+                    for layer in layers {
+                        assert!(
+                            layer["radius"].is_array(),
+                            "{map}: missing radius for {}",
+                            emitter.effect_name
+                        );
+                    }
+                    assert!(
+                        layers.iter().any(|layer| layer["life"].is_array()),
+                        "{map}: missing literal lifetime for {}",
+                        emitter.effect_name
+                    );
+                    playback
+                })
+                .collect::<Vec<_>>();
             assert_eq!(ambient.wind.is_some(), map != "de_ancient", "{map} wind");
             let effects = |kind| {
                 ambient
@@ -708,21 +1464,53 @@ mod tests {
                         Some([[-64.0, -64.0, -16.0], [64.0, 64.0, 16.0]])
                     );
                     assert_eq!(effects(MapParticleKind::PaperDevil).count(), 1);
+                    assert!(playbacks.iter().any(|p| {
+                        p["layers"].as_array().unwrap().iter().any(|layer| {
+                            layer["style"] == "sand"
+                                && layer["radius"] == serde_json::json!([70.0, 80.0])
+                        })
+                    }));
                 }
                 "de_train" => {
                     let rain = effects(MapParticleKind::Rain)
                         .filter(|emitter| emitter.effect_name.ends_with("/rain_volume.vpcf"))
                         .collect::<Vec<_>>();
                     assert_eq!(rain.len(), 15);
+                    assert!(playbacks.iter().any(|p| {
+                        let layer = &p["layers"][0];
+                        layer["style"] == "rain"
+                            && layer["rate"] == 4000.0
+                            && layer["velocity"]
+                                == serde_json::json!([[0.0, 0.0, -420.0], [50.0, 50.0, -200.0]])
+                    }));
                     assert!(
-                        rain.iter()
-                            .all(|emitter| emitter.bounds == Some([[-70.0; 3], [70.0; 3]])
-                                && emitter.texture.as_deref()
-                                    == Some("materials/particle/glow_square_01_edgeblur.vtex"))
+                        playbacks
+                            .iter()
+                            .any(|p| p["layers"][0]["style"] == "ripple")
                     );
+                    assert!(playbacks.iter().any(|p| p["layers"][0]["style"] == "spark"));
+                    assert!(rain.iter().all(|emitter| emitter.bounds
+                        == Some([[-70.0; 3], [70.0; 3]])
+                        && emitter.texture.as_deref().unwrap().starts_with(
+                            "materials/particle/glow_square_01_edgeblur.vtex#vpcf1="
+                        )));
                 }
                 "de_overpass" => {
                     assert_eq!(effects(MapParticleKind::DustMotes).count(), 8);
+                    let counts: Vec<_> = playbacks
+                        .iter()
+                        .filter_map(|p| p["snapshot"].as_array().map(Vec::len))
+                        .collect();
+                    assert_eq!(counts, [11, 11, 10, 7]);
+                    assert!(playbacks.iter().any(|p| {
+                        p["masks"]["materials/particle/water_drop.vtex"]
+                            .as_str()
+                            .is_some_and(|mask| {
+                                mask.len() == 256
+                                    && mask.contains('0')
+                                    && mask.bytes().any(|value| value != b'0')
+                            })
+                    }));
                     assert_eq!(
                         effects(MapParticleKind::Steam)
                             .filter(|emitter| emitter
@@ -733,7 +1521,21 @@ mod tests {
                         4
                     );
                 }
-                "de_anubis" => assert_eq!(effects(MapParticleKind::Waterfall).count(), 2),
+                "de_anubis" => {
+                    assert_eq!(effects(MapParticleKind::Waterfall).count(), 2);
+                    for playback in &playbacks {
+                        let styles = playback["layers"]
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .map(|layer| layer["style"].as_str().unwrap())
+                            .collect::<Vec<_>>();
+                        assert_eq!(styles, ["ripple", "foam", "spray", "spray", "spray"]);
+                    }
+                }
+                "de_inferno" => {
+                    assert!(playbacks.iter().all(|p| p["layers"][0]["style"] == "steam"));
+                }
                 "de_ancient" => assert_eq!(
                     effects(MapParticleKind::Waterfall)
                         .filter(|emitter| !emitter.start_active)
@@ -774,5 +1576,9 @@ mod tests {
                 _ => {}
             }
         }
+        assert_eq!(total, 142);
+        assert_eq!(unique.len(), 29);
+        assert_eq!(definitions.len(), 53);
+        assert_eq!(active_total, 126);
     }
 }

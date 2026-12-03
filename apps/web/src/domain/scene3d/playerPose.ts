@@ -253,6 +253,7 @@ export interface PlayerTrack {
   readonly ladderSpeed: Float32Array;
   readonly weaponFires: readonly WeaponFire[];
   readonly weaponStates: readonly WeaponState[];
+  readonly magazineDrops: readonly MagazineDrop[];
   readonly hurts: readonly HitCue[];
   readonly deaths: readonly DeathEpisode[];
   readonly throws: readonly ThrowCue[];
@@ -260,6 +261,19 @@ export interface PlayerTrack {
 }
 
 export type PlayerMotion = ReadonlyMap<string, PlayerTrack>;
+
+export type MagazineKind = 'rifle' | 'pistol' | 'smg' | 'sniper' | 'box' | 'p90';
+
+export interface MagazineDrop {
+  readonly tick: number;
+  readonly item: number;
+  readonly kind: MagazineKind;
+  readonly bone: string | undefined;
+}
+
+export const MAGAZINE_LIFETIME = 10;
+const SMG_MAGAZINES = new Set([17, 23, 24, 26, 33, 34]);
+const SNIPER_MAGAZINES = new Set([9, 11, 38, 40]);
 
 export interface MotionSample {
   vx: number;
@@ -648,10 +662,11 @@ export function playerMotion(rig: PoseRig, frames: readonly ReplayFrameRecord[],
       actions[index] = code;
       actionStart[index] = continuous && actions[index - 1] === code ? actionStart[index - 1]! : tick;
     }
-    motion.set(id, { cycles, vx, vy, moving, bodyYaw, actions, actionStart, episodeStart, ladderDistance, ladderSpeed,
+    const track = { cycles, vx, vy, moving, bodyYaw, actions, actionStart, episodeStart, ladderDistance, ladderSpeed,
       weaponFires: weaponFires.get(id) ?? [], weaponStates, hurts: combat.hurts.get(id) ?? [],
       deaths: deathEpisodes(frames, players, samples, combat.deaths.get(id) ?? [], tickRate, moving),
-      throws: combat.throws.get(id) ?? [], knifeCues: combat.knives.get(id) ?? [] });
+      throws: combat.throws.get(id) ?? [], knifeCues: combat.knives.get(id) ?? [] };
+    motion.set(id, { ...track, magazineDrops: magazineDrops(rig, track, frames, players, tickRate) });
   }
   return motion;
 }
@@ -811,7 +826,7 @@ function matchesShot(fire: WeaponFire | undefined, state: WeaponState): fire is 
     && (fire.weapon_entity == null || state.entity === null || fire.weapon_entity === state.entity);
 }
 
-function reloadEnd(track: PlayerTrack, state: WeaponState, index: number, shotIndex: number): number {
+function reloadEnd(track: Pick<PlayerTrack, 'weaponStates' | 'weaponFires'>, state: WeaponState, index: number, shotIndex: number): number {
   let end = Infinity;
   for (let next = index + 1; next < track.weaponStates.length; next += 1) {
     const interval = track.weaponStates[next]!;
@@ -837,12 +852,52 @@ function eliteBranch(track: PlayerTrack, state: WeaponState, fireIndex: number, 
 
 const SHOTGUNS_WITH_STAGED_RELOAD = new Set([25, 29, 35]);
 
+function viewReloadClip(clips: WeaponActions['view'], state: WeaponState): NativeActionClip | undefined {
+  return (state.silencer === true ? clips.get('reload_silent') : undefined)
+    ?? (state.reloadEmpty ? clips.get('reload_empty') : undefined) ?? clips.get('reload');
+}
+
+function magazineDrops(rig: PoseRig, track: Pick<PlayerTrack, 'weaponStates' | 'weaponFires' | 'deaths'>,
+  frames: readonly ReplayFrameRecord[], players: readonly (ReplayFrameRecord['players'][number] | undefined)[],
+  tickRate: number): MagazineDrop[] {
+  const drops: MagazineDrop[] = [];
+  for (const [index, state] of track.weaponStates.entries()) {
+    const { item, tick } = state;
+    if (state.reloadStart !== tick || item === null || item === 64 || SHOTGUNS_WITH_STAGED_RELOAD.has(item)) continue;
+    const actions = rig.weaponActions.get(item);
+    if (actions === undefined) continue;
+    const crouched = (players[frameIndexAtTick(frames, tick)]?.duck ?? 0) >= 0.5;
+    const world = crouched ? actions.reload?.crouch : actions.reload?.stand;
+    const view = viewReloadClip(actions.view, state);
+    const worldEvent = world?.events.find((event) => event.name === 'WPN_DROP_MAG');
+    const viewEvent = view?.events.find((event) => event.name === 'WPN_DROP_MAG');
+    const clip = worldEvent !== undefined ? world : viewEvent !== undefined ? view : world ?? view;
+    if (clip === undefined) continue;
+    const event = worldEvent ?? viewEvent;
+    const kind = item === 14 || item === 28 ? 'box' : item === 19 ? 'p90'
+      : SNIPER_MAGAZINES.has(item) ? 'sniper' : SMG_MAGAZINES.has(item) ? 'smg'
+        : rig.kit.weapons.get(item)?.poseClass === 'pistol' ? 'pistol' : 'rifle';
+    const insert = clip.events.find((marker) => marker.name === 'WPN_RELOAD_ADD_AMMO');
+    const phase = event?.start ?? (insert === undefined ? kind === 'pistol' ? 0.16 : 0.24 : insert.start * 0.5);
+    const releaseTick = tick + phase * clip.duration * tickRate;
+    const shotIndex = latestAtTick(track.weaponFires, tick);
+    const deathIndex = latestAtTick(track.deaths, tick);
+    if (matchesShot(track.weaponFires[shotIndex], state) || track.deaths[deathIndex]?.tick === tick
+      || releaseTick >= Math.min(reloadEnd(track, state, index, shotIndex), track.deaths[deathIndex + 1]?.tick ?? Infinity)) continue;
+    drops.push({ tick: releaseTick, item, kind, bone: event?.strings['m_secondaryID'] });
+  }
+  return drops;
+}
+
+export function latestMagazineDrop(drops: readonly MagazineDrop[], tick: number): number {
+  return latestAtTick(drops, tick);
+}
+
 function viewmodelReload(clips: WeaponActions['view'], track: PlayerTrack, state: WeaponState, index: number,
   fireIndex: number, tick: number, tickRate: number): { clip: NativeActionClip | undefined; age: number } {
   const startTick = state.reloadStart!;
   const elapsed = (tick - startTick) / tickRate;
-  const generic = (state.silencer === true ? clips.get('reload_silent') : undefined)
-    ?? (state.reloadEmpty ? clips.get('reload_empty') : undefined) ?? clips.get('reload');
+  const generic = viewReloadClip(clips, state);
   if (generic !== undefined && !SHOTGUNS_WITH_STAGED_RELOAD.has(state.item!)) return { clip: generic, age: elapsed };
 
   const intro = clips.get('reload_start'), loop = clips.get('reload_loop'), outro = clips.get('reload_end');

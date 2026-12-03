@@ -25,11 +25,11 @@ const sample = (trajectory: ReturnType<typeof simulateRagdoll>, time: number) =>
 const maximumSpeed = (from: Float64Array, to: Float64Array) =>
   Math.max(...from.map((value, i) => Math.abs(value - to[i]!) * RAGDOLL_HZ));
 
-function expectRestLengths(rest: Float64Array): void {
+function expectRestLengths(rest: Float64Array, limit = 0.015): void {
   for (const { a, b, min, max } of rig.distances) {
     if (min !== max) continue;
     const length = Math.hypot(rest[a]! - rest[b]!, rest[a + 1]! - rest[b + 1]!, rest[a + 2]! - rest[b + 2]!);
-    expect(Math.abs(length / min - 1)).toBeLessThan(0.02);
+    expect(Math.abs(length / min - 1)).toBeLessThan(limit);
   }
 }
 
@@ -43,7 +43,7 @@ describe('articulated ragdoll', () => {
     const rest = sample(trajectory, 1.2);
     expect(Math.max(...rest.filter((_, i) => i % 3 === 2))).toBeLessThan(10);
     expect(maximumSpeed(sample(trajectory, 1.2 - 1 / RAGDOLL_HZ), rest)).toBeLessThan(2);
-    expectRestLengths(rest);
+    expectRestLengths(rest, 0.005);
   });
 
   it('uses per-joint heights on a slope and step and pushes loaded joints out of a wall', () => {
@@ -59,8 +59,8 @@ describe('articulated ragdoll', () => {
       const pose = sample(trajectory, i / (RAGDOLL_HZ * 2));
       for (const [j, joint] of rig.nodes.entries()) {
         const x = pose[j * 3]!, y = pose[j * 3 + 1]!, z = pose[j * 3 + 2]!;
-        expect(x - joint.radius).toBeGreaterThanOrEqual(wall - 0.5);
-        expect(z - joint.radius).toBeGreaterThanOrEqual(floorAt(x, y) - 0.5);
+        expect(x - joint.radius).toBeGreaterThanOrEqual(wall);
+        expect(z - joint.radius).toBeGreaterThanOrEqual(floorAt(x, y) - 0.00001);
         touchedWall ||= x - joint.radius < wall + 0.1;
       }
     }
@@ -118,7 +118,7 @@ describe('articulated ragdoll', () => {
     expect(sample(later, 10)).toEqual(rest);
   });
 
-  it('bakes a 90-step flat-floor fall within 2 ms per death at the warm median', () => {
+  it('bakes a flat-floor fall within 2 ms per death at the warm median', () => {
     for (let i = 0; i < 40; i++) simulateRagdoll(rig, launch);
     const samples = Array.from({ length: 60 }, () => {
       const start = performance.now();

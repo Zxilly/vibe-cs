@@ -5,14 +5,16 @@
  * are shared with other renderers.
  */
 import {
-  Bone, BufferAttribute, BufferGeometry, Data3DTexture, DetachedBindMode, Group, LinearFilter, Matrix4, Mesh, Quaternion, Skeleton, SkinnedMesh, Sphere, Vector3,
-  type MeshBasicMaterial, type Object3D, type Texture,
+  Bone, BoxGeometry, BufferAttribute, BufferGeometry, Data3DTexture, DetachedBindMode, DynamicDrawUsage, Group, InstancedBufferAttribute,
+  InstancedMesh, LinearFilter, Matrix4, Mesh, MeshBasicMaterial, Quaternion, Skeleton, SkinnedMesh, Sphere, Vector3,
+  type Object3D, type Texture,
 } from 'three';
 
 import type { MapActorLighting, MapLighting, MapLightProbe } from '../../data/mapSceneBinary';
 import { weaponAssetKey, type AgentAssetKey } from '../../data/playerAssets';
 import type { ModelAttachment, NativeActionClip, NativePlayerKit, PlayerKitSkeleton, PlayerPoseTrack, PlayerSkeleton, SkinnedModel } from '../../data/playerAssetBinary';
 import type { ReplayFrameRecord, ReplayPlayerRecord } from '../../shared/desktop/dto';
+import { interpolateReplayFrame } from '../map/replayModel';
 import { tonemapCurve } from './mapSceneMath';
 import { setActorLightProbeVolume } from './mapActorProbes';
 import type { DynamicPointLightUniforms } from './combatEffects';
@@ -22,10 +24,10 @@ import {
   createPlayerMaterial, playerLightingUniforms, type PlayerLightingUniforms, type PlayerTextureLookup, type ViewmodelLightingUniforms,
 } from './playerMaterials';
 import {
-  bonePosition, ClipSkeletonPose, createPoseRig, figureMotionAt, FigureMotionScratch, motionAt, playerMotion, PoseBuffers, posedBoneMatrix, posePlayer,
+  bonePosition, ClipSkeletonPose, createPoseRig, figureMotionAt, FigureMotionScratch, latestMagazineDrop, MAGAZINE_LIFETIME, motionAt, playerMotion, PoseBuffers, posedBoneMatrix, posePlayer,
   poseTarget, prepareCorpsePose, skinMatrices, weaponMatrix, weaponMotionAt,
   settledCorpse, type CorpsePose, type DeathEpisode, type PlayerMotion, type PlayerReplayEvents, type PoseRig,
-  type PoseInput, type SkeletonPose, type WeaponActionSample, type WeaponTracks,
+  type MagazineDrop, type MagazineKind, type PoseInput, type SkeletonPose, type WeaponActionSample, type WeaponTracks,
 } from './playerPose';
 import { deathGripReleaseTick, type RagdollSurfaceQuery, type SettledCorpse } from './playerRagdoll';
 import { sourcePoint } from './sceneMath';
@@ -162,6 +164,7 @@ export class HeldWeaponFigure {
   private readonly sharedGrenade: { readonly pose: ClipSkeletonPose; readonly target: ReturnType<typeof poseTarget> } | null;
   private bindApplied = false;
   private readonly attachmentList: readonly WeaponAttachment[];
+  private readonly magazineBones: ReadonlyMap<string, number>;
   readonly attachments: WeaponAttachments;
 
   constructor(readonly model: SkinnedModel, resources: ModelResources, kit: NativePlayerKit, lighting: PlayerLightingUniforms,
@@ -182,10 +185,27 @@ export class HeldWeaponFigure {
     const shell = prepareAttachment(model.attachments.get('shell_eject'));
     this.attachmentList = [muzzle, muzzle2, shell].filter((attachment) => attachment !== null);
     this.attachments = { muzzleFlash: muzzle?.posed ?? null, muzzleFlash2: muzzle2?.posed ?? null, shellEject: shell?.posed ?? null };
+    this.magazineBones = new Map(model.skeleton.bones.flatMap((name, index) =>
+      /^(clip|magazine|ammobox|mag_drop)(_[lr])?$/.test(name.toLowerCase()) ? [[name.toLowerCase(), index]] : []));
   }
 
   mountBone(skeleton: PlayerKitSkeleton, fallback: number): number {
     return this.pose === null ? fallback : skeleton.secondaryMounts.get(this.pose.rig.id) ?? fallback;
+  }
+
+  magazineMatrix(name: string | undefined, out: Matrix4): boolean {
+    const bone = (name === undefined ? undefined : this.magazineBones.get(name)) ?? this.magazineBones.values().next().value;
+    if (bone === undefined || !this.mesh.visible) return false;
+    posedBoneMatrix(this.target, bone, this.target.matrix);
+    out.fromArray(this.target.matrix);
+    if (this.dual !== null && this.skinned !== null) {
+      // The composite skin matrix already includes the independent pistol grip.
+      const bind = new Matrix4().fromArray(this.model.inverseBinds, bone * 16).invert();
+      out.fromArray(this.skinned.skin, bone * 16).multiply(bind);
+    }
+    this.mesh.updateWorldMatrix(true, false);
+    out.premultiply(this.mesh.matrixWorld);
+    return true;
   }
 
   evaluate(tracks: WeaponTracks, idle: NativeActionClip | null = null, idleAge = 0, transforms?: readonly Matrix4[]): void {
@@ -271,6 +291,152 @@ const MOUNTS = {
 type MountSlot = keyof typeof MOUNTS;
 const GRENADE_MOUNTS = ['grenadeLeft', 'grenadeCenter', 'grenadeRight'] as const;
 
+const MAGAZINE_SHAPES: Record<MagazineKind, readonly [width: number, thickness: number, length: number, curve: number]> = {
+  rifle: [2.55, 1.05, 5.7, 0.47],
+  pistol: [1.3, 0.85, 3.7, 0],
+  smg: [1.4, 1, 5.4, 0],
+  sniper: [3.1, 1.25, 2.8, 0],
+  box: [4.3, 3.3, 3.9, 0],
+  p90: [1.65, 0.95, 9, 0],
+};
+const MAGAZINE_HZ = 120;
+const MAGAZINE_STRIDE = 7;
+const MAGAZINE_CLEARANCE = 0.002;
+const MAGAZINE_TERMINAL_FALL_SPEED = 420;
+
+interface MagazinePath {
+  readonly frames: Float32Array;
+  readonly last: number;
+}
+
+function bakeMagazine(drop: MagazineDrop, position: Vector3, rotation: Quaternion, outward: Vector3,
+  vx: number, vy: number, floor: number, surface: RagdollSurfaceQuery | undefined): MagazinePath {
+  const [width, thickness, length, curve] = MAGAZINE_SHAPES[drop.kind];
+  const radius = Math.min(width, thickness, length) / 2;
+  const probes: Vector3[] = [];
+  for (const z of [radius - length / 2, 0, length / 2 - radius]) {
+    const bend = width * curve * (z / length + 0.5) ** 2;
+    for (const side of [-1, 1]) probes.push(new Vector3(bend + side * (width / 2 - radius), 0, z));
+  }
+  const velocity = outward.multiplyScalar(36).add(new Vector3(vx * 0.45, vy * 0.45, -42));
+  const spin = new Vector3(1, 0.82, 0.3).applyQuaternion(rotation).normalize().multiplyScalar(8);
+  const offset = new Vector3(), lever = new Vector3(), forward = new Vector3(), right = new Vector3(), normal = new Vector3();
+  const turn = new Quaternion(), basis = new Matrix4();
+  const point: [number, number, number] = [0, 0, 0];
+  let depth = 0, plane = 0;
+  const collide = (travel: number) => {
+    depth = 0;
+    for (const local of probes) {
+      offset.copy(local).applyQuaternion(rotation);
+      point[0] = position.x + offset.x; point[1] = position.y + offset.y; point[2] = position.z + offset.z;
+      const hit = surface?.resolveCollision?.(point, radius);
+      if (hit != null) {
+        if (hit.depth <= depth) continue;
+        depth = hit.depth;
+        normal.fromArray(hit.normal);
+        lever.copy(offset);
+        plane = normal.dot(position) + normal.dot(offset) - radius - depth;
+        continue;
+      }
+      // Supply support for height-only maps and recover floor crossings.
+      const support = surface === undefined ? floor : surface.sampleGround(point[0], point[1], point[2] + travel);
+      if (support === null || support > point[2] + travel) continue;
+      const penetration = support + radius - point[2];
+      if (penetration <= depth) continue;
+      depth = penetration;
+      normal.set(0, 0, 1);
+      lever.copy(offset);
+      plane = support;
+    }
+  };
+  const end = MAGAZINE_HZ * MAGAZINE_LIFETIME;
+  const frames = new Float32Array((end + 1) * MAGAZINE_STRIDE);
+  let quiet = 0;
+  const save = (frame: number) => {
+    const at = frame * MAGAZINE_STRIDE;
+    position.toArray(frames, at);
+    rotation.toArray(frames, at + 3);
+  };
+  save(0);
+  for (let frame = 1; frame <= end; frame++) {
+    // Bound travel by the contact radius to retain thin walls and stair risers.
+    const speed = velocity.length() + spin.length() * length / 2 + 7;
+    const steps = Math.ceil(speed / (MAGAZINE_HZ * radius));
+    const dt = 1 / (MAGAZINE_HZ * steps);
+    let supported = false;
+    for (let step = 0; step < steps; step++) {
+      velocity.z = Math.max(-MAGAZINE_TERMINAL_FALL_SPEED, velocity.z - 800 * dt);
+      position.addScaledVector(velocity, dt);
+      const angularSpeed = spin.length();
+      if (angularSpeed > 0) rotation.premultiply(turn.setFromAxisAngle(forward.copy(spin).divideScalar(angularSpeed), angularSpeed * dt)).normalize();
+      const travel = speed * dt;
+      for (let pass = 0; pass < 3; pass++) {
+        collide(travel);
+        if (depth === 0) break;
+        position.addScaledVector(normal, depth + MAGAZINE_CLEARANCE);
+        const inward = velocity.dot(normal);
+        if (inward < 0) {
+          const bounce = inward < -24 ? 0.28 : 0;
+          velocity.addScaledVector(normal, -inward).multiplyScalar(0.69).addScaledVector(normal, -inward * bounce);
+          spin.multiplyScalar(0.64).addScaledVector(lever.cross(normal), Math.min(2, -inward * 0.027) / length);
+        }
+        if (normal.z <= 0.65) continue;
+        supported = true;
+        if (quiet < 5 || velocity.lengthSq() >= 36) continue;
+        // Lay the broad face onto the contact plane and retain its heading.
+        forward.set(0, 0, 1).applyQuaternion(rotation).addScaledVector(normal, -forward.dot(normal));
+        if (forward.lengthSq() < 1e-5) forward.set(1, 0, 0).applyQuaternion(rotation).addScaledVector(normal, -forward.dot(normal));
+        forward.normalize();
+        right.crossVectors(normal, forward);
+        rotation.setFromRotationMatrix(basis.makeBasis(right, normal, forward));
+        position.addScaledVector(normal, plane + thickness / 2 + MAGAZINE_CLEARANCE - position.dot(normal));
+        for (let settle = 0; settle < 6; settle++) {
+          collide(travel);
+          if (depth === 0) break;
+          position.addScaledVector(normal, depth + MAGAZINE_CLEARANCE);
+        }
+        save(frame);
+        return { frames: frames.slice(0, (frame + 1) * MAGAZINE_STRIDE), last: frame };
+      }
+    }
+    quiet = supported && velocity.lengthSq() < 36 ? quiet + 1 : 0;
+    save(frame);
+  }
+  return { frames, last: end };
+}
+
+function magazineInstances(capacity: number, material: MeshBasicMaterial): InstancedMesh {
+  const geometry = new BoxGeometry(1, 1, 1, 1, 1, 4);
+  const normals = geometry.getAttribute('normal');
+  const colors = new Float32Array(normals.count * 3);
+  for (let vertex = 0; vertex < normals.count; vertex++) {
+    const shade = 0.58 + 0.42 * Math.max(0, normals.getY(vertex) * 0.7 + normals.getZ(vertex) * 0.3 + normals.getX(vertex) * 0.45);
+    colors.fill(shade, vertex * 3, vertex * 3 + 3);
+  }
+  geometry.setAttribute('color', new BufferAttribute(colors, 3));
+  geometry.setAttribute('magazineStyle', new InstancedBufferAttribute(new Float32Array(capacity * 2), 2).setUsage(DynamicDrawUsage));
+  const mesh = new InstancedMesh(geometry, material, capacity);
+  mesh.name = 'Discarded reload magazines';
+  mesh.instanceMatrix.setUsage(DynamicDrawUsage);
+  mesh.frustumCulled = false;
+  mesh.count = 0;
+  return mesh;
+}
+
+function magazineMaterial(): MeshBasicMaterial {
+  const material = new MeshBasicMaterial({ color: 0x464950, vertexColors: true, alphaHash: true });
+  material.onBeforeCompile = (shader) => {
+    shader.vertexShader = 'attribute vec2 magazineStyle; varying float magazineOpacity;\n' + shader.vertexShader.replace(
+      '#include <begin_vertex>',
+      '#include <begin_vertex>\nfloat t = position.z + 0.5; transformed.x += magazineStyle.x * t * t; magazineOpacity = magazineStyle.y;',
+    );
+    shader.fragmentShader = 'varying float magazineOpacity;\n' + shader.fragmentShader.replace(
+      '#include <alphahash_fragment>', 'diffuseColor.a *= magazineOpacity;\n#include <alphahash_fragment>',
+    );
+  };
+  return material;
+}
+
 /** One player's figure: turned to the player's yaw, its model standing in Source axes inside. */
 export class PlayerFigure {
   /** Turned about the vertical by the player's yaw. */
@@ -348,6 +514,17 @@ export class PlayerFigures {
   private sample: { root: Group; figure: PlayerFigure } | null = null;
   private readonly figureMotion = new FigureMotionScratch();
   private readonly corpses = new Map<DeathEpisode, CorpsePose>();
+  private readonly magazinePaths = new Map<MagazineDrop, MagazinePath | null>();
+  private readonly magazinePools = new Map<PlayerFigure, InstancedMesh>();
+  private readonly magazineMaterial = magazineMaterial();
+  private readonly magazineMatrix = new Matrix4();
+  private readonly magazineParent = new Matrix4();
+  private readonly magazinePosition = new Vector3();
+  private readonly magazineRotation = new Quaternion();
+  private readonly magazineNextRotation = new Quaternion();
+  private readonly magazineScale = new Vector3();
+  private readonly fromSource = new Matrix4().makeRotationX(-Math.PI / 2);
+  private readonly toSource = new Matrix4().makeRotationX(Math.PI / 2);
   private readonly weaponMotion: WeaponActionSample = { kind: 'fire', age: 0 };
   private readonly poseInput: { -readonly [Key in keyof PoseInput]: PoseInput[Key] } = {
     item: null, duck: 0, yaw: 0, motion: { vx: 0, vy: 0, cycles: 0 },
@@ -365,6 +542,7 @@ export class PlayerFigures {
     if (surface === this.surfaceQuery) return;
     this.surfaceQuery = surface;
     this.corpses.clear();
+    this.magazinePaths.clear();
   }
 
   setLighting(lighting: MapLighting | null, probes: MapActorLighting | null = null): void {
@@ -397,6 +575,10 @@ export class PlayerFigures {
 
   /** Null while assets load or when they are unavailable: then no figure is drawn. */
   setModels(models: PlayerModels | null): void {
+    if (models !== this.models) {
+      this.magazinePaths.clear();
+      for (const pool of this.magazinePools.values()) pool.count = 0;
+    }
     if (models?.kit !== this.models?.kit) {
       this.rig = models === null ? null : createPoseRig(models.kit);
       this.buffers = this.rig === null ? null : new PoseBuffers(this.rig);
@@ -427,11 +609,11 @@ export class PlayerFigures {
     events?: PlayerReplayEvents): void {
     this.actors.set(player.id, figure);
     this.pose(figure, player, frames, tickRate, tick, events);
+    this.updateMagazines(figure, player.id, tick);
   }
 
-  /** Sample an event pose with the same rig and resources, outside the color graph. */
-  sampleShellEjectAttachment(player: ReplayPlayerRecord, frames: readonly ReplayFrameRecord[], tickRate: number, tick: number,
-    events?: PlayerReplayEvents): Matrix4 | null {
+  private sampleAt(player: ReplayPlayerRecord, frames: readonly ReplayFrameRecord[], tickRate: number, tick: number,
+    events: PlayerReplayEvents | undefined): PlayerFigure {
     if (this.sample === null) {
       const figure = this.createFigure();
       this.sample = { root: new Group().add(figure.root), figure };
@@ -439,6 +621,13 @@ export class PlayerFigures {
     const { root, figure } = this.sample;
     root.position.fromArray(sourcePoint(player.position));
     this.pose(figure, player, frames, tickRate, tick, events);
+    return figure;
+  }
+
+  /** Sample an event pose with the same rig and resources, outside the color graph. */
+  sampleShellEjectAttachment(player: ReplayPlayerRecord, frames: readonly ReplayFrameRecord[], tickRate: number, tick: number,
+    events?: PlayerReplayEvents): Matrix4 | null {
+    const figure = this.sampleAt(player, frames, tickRate, tick, events);
     const weapon = figure.weapon;
     return figure.root.visible && weapon?.mesh.visible ? weapon.attachments.shellEject : null;
   }
@@ -455,6 +644,7 @@ export class PlayerFigures {
       const deaths = [...table.values()].flatMap((track) => track.deaths).sort((a, b) => a.tick - b.tick || a.player.id.localeCompare(b.player.id));
       this.motion = { frames, tickRate, events, table, deaths };
       this.corpses.clear();
+      this.magazinePaths.clear();
     }
     const motion = figureMotionAt(this.motion.table, frames, player.id, tick, tickRate, player.yaw, this.figureMotion);
     const alive = player.alive && motion.action?.kind !== 'death';
@@ -500,6 +690,90 @@ export class PlayerFigures {
       updateWeaponDisplay(held.display, activeInventoryItem(holder!));
     }
     this.updateMounts(figure, player, alive);
+  }
+
+  private magazinePath(drop: MagazineDrop, playerId: string, replay: NonNullable<PlayerFigures['motion']>): MagazinePath | null {
+    const { frames, tickRate, events, table } = replay;
+    const player = interpolateReplayFrame(frames, drop.tick, tickRate)?.players.find((entry) => entry.id === playerId);
+    if (player === undefined) return null;
+    const sample = this.sampleAt(player, frames, tickRate, drop.tick, events);
+    if (!sample.root.visible) return null;
+    const grip = new Matrix4();
+    if (sample.weapon?.magazineMatrix(drop.bone, grip) !== true) {
+      const buffers = this.buffers!;
+      const hand = buffers.rig.index.get('hand_l') ?? buffers.rig.wpn;
+      if (!weaponMatrix(buffers, this.unit, this.placement, hand)) return null;
+      sample.root.updateWorldMatrix(true, false);
+      grip.fromArray(this.placement).premultiply(this.fromSource).premultiply(sample.root.matrixWorld);
+    }
+    grip.premultiply(this.toSource);
+    const position = new Vector3(), rotation = new Quaternion();
+    grip.decompose(position, rotation, new Vector3());
+    const away = new Vector3(position.x - player.position[0], position.y - player.position[1], 0).normalize();
+    const { vx, vy } = motionAt(table, frames, playerId, drop.tick);
+    return bakeMagazine(drop, position, rotation, away, vx, vy, player.position[2], this.surfaceQuery);
+  }
+
+  private updateMagazines(figure: PlayerFigure, playerId: string, tick: number): void {
+    const replay = this.motion;
+    const drops = replay?.table.get(playerId)?.magazineDrops;
+    let pool = this.magazinePools.get(figure);
+    if (pool !== undefined) {
+      pool.count = 0;
+      pool.visible = false;
+    }
+    if (replay === null || drops === undefined || drops.length === 0) return;
+    const { tickRate } = replay;
+    const first = latestMagazineDrop(drops, tick - MAGAZINE_LIFETIME * tickRate) + 1;
+    const last = latestMagazineDrop(drops, tick);
+    if (last < first) return;
+    // The renderer hides/removes the whole actor group when its replay slot is inactive.
+    // Sibling the instance pool to the skinned root so drops survive its pose or LOD changes.
+    const parent = figure.root.parent ?? figure.root;
+    if (pool === undefined || pool.instanceMatrix.count < last - first + 1) {
+      if (pool !== undefined) {
+        pool.removeFromParent();
+        pool.geometry.dispose();
+        pool.dispose();
+      }
+      pool = magazineInstances(Math.min(drops.length, Math.max(4, last - first + 1)), this.magazineMaterial);
+      this.magazinePools.set(figure, pool);
+    }
+    if (pool.parent !== parent) parent.add(pool);
+    parent.updateWorldMatrix(true, false);
+    this.magazineParent.copy(parent.matrixWorld).invert().multiply(this.fromSource);
+    const style = pool.geometry.getAttribute('magazineStyle');
+    for (let i = first; i <= last; i++) {
+      const drop = drops[i]!;
+      let path = this.magazinePaths.get(drop);
+      if (path === undefined) {
+        path = this.magazinePath(drop, playerId, replay);
+        this.magazinePaths.set(drop, path);
+      }
+      if (path === null) continue;
+      const age = (tick - drop.tick) / tickRate;
+      const phase = Math.min(age * MAGAZINE_HZ, path.last);
+      const frame = Math.floor(phase);
+      const a = frame * MAGAZINE_STRIDE, b = Math.min(frame + 1, path.last) * MAGAZINE_STRIDE;
+      const { frames } = path, mix = phase - frame;
+      this.magazinePosition.set(
+        frames[a]! + (frames[b]! - frames[a]!) * mix,
+        frames[a + 1]! + (frames[b + 1]! - frames[a + 1]!) * mix,
+        frames[a + 2]! + (frames[b + 2]! - frames[a + 2]!) * mix,
+      );
+      this.magazineRotation.fromArray(frames, a + 3)
+        .slerp(this.magazineNextRotation.fromArray(frames, b + 3), mix).normalize();
+      const [width, thickness, length, curve] = MAGAZINE_SHAPES[drop.kind];
+      this.magazineScale.set(width, thickness, length);
+      this.magazineMatrix.compose(this.magazinePosition, this.magazineRotation, this.magazineScale).premultiply(this.magazineParent);
+      const slot = pool.count++;
+      pool.setMatrixAt(slot, this.magazineMatrix);
+      style.setXY(slot, curve, Math.min(1, MAGAZINE_LIFETIME - age));
+    }
+    pool.visible = pool.count > 0;
+    if (!pool.visible) return;
+    pool.instanceMatrix.needsUpdate = true;
+    style.needsUpdate = true;
   }
 
   private corpsePose(death: DeathEpisode, replay: NonNullable<PlayerFigures['motion']>): CorpsePose {
@@ -679,6 +953,14 @@ export class PlayerFigures {
     this.buffers = null;
     this.motion = null;
     this.corpses.clear();
+    this.magazinePaths.clear();
+    for (const pool of this.magazinePools.values()) {
+      pool.removeFromParent();
+      pool.geometry.dispose();
+      pool.dispose();
+    }
+    this.magazinePools.clear();
+    this.magazineMaterial.dispose();
   }
 }
 

@@ -19,11 +19,15 @@ export const RAGDOLL_SECONDS = 1.5;
 export const deathGripReleaseTick = (deathTick: number, tickRate: number) => deathTick + 0.04 * tickRate;
 const STEPS = RAGDOLL_HZ * RAGDOLL_SECONDS;
 const DT = 1 / RAGDOLL_HZ;
-const GRAVITY = 800 * DT * DT;
-const ITERATIONS = 8;
-/** Over-relax hard links to recover contact-induced length error within eight sweeps. */
+const ITERATIONS = 10;
+const IMPACT_STEPS = 9;
+const IMPACT_ITERATIONS = 14;
+const REST_ITERATIONS = 32;
+const MAX_IMPACT_SPEED = 145;
+const CONTACT_SLOP = 0.00002;
+/** Over-relax hard links to recover contact-induced length error. */
 const LINK_RELAXATION = 1.3;
-const CORPSE_CLEARANCE = 36;
+const CORPSE_CLEARANCE = 42;
 const SUPPORT_STEP_HEIGHT = 16;
 
 // Offsets in the position arrays, in skeleton order. The spine/shoulder and
@@ -72,6 +76,7 @@ const HINGES: readonly Hinge[] = [
 export interface RagdollRig {
   readonly nodes: readonly { readonly bone: number; readonly name: string; readonly radius: number }[];
   readonly distances: readonly Distance[];
+  readonly limbLimits: readonly Distance[];
   readonly restingLimits: readonly Distance[];
 }
 
@@ -88,32 +93,32 @@ export function createRagdollRig(names: ReadonlyMap<string, number>, bind: Array
     const rest = length(a, b);
     return { a, b, min: rest, max: rest, weight: LINK_RELAXATION };
   });
-  const distances: Distance[] = [];
+  const limbLimits: Distance[] = [];
   const restingLimits: Distance[] = [];
   const minimum = (a: number, b: number, min: number, weight: number): Distance => ({ a, b, min, max: Infinity, weight });
   // Chord limits constrain the angle without a trigonometric solve per step.
   for (const { a, joint, b, side } of HINGES) {
     const upper = length(a, joint), lower = length(joint, b);
     const chord = (angle: number) => Math.sqrt(upper * upper + lower * lower - 2 * upper * lower * Math.cos(angle * Math.PI / 180));
-    distances.push({ a, b, min: chord(36), max: upper + lower, weight: 0.75 });
+    limbLimits.push({ a, b, min: chord(36), max: upper + lower, weight: 0.75 });
     restingLimits.push(minimum(a, b, chord(side === 0 ? 115 : 80), 0.65));
   }
-  distances.push({ a: PELVIS, b: NECK, min: length(PELVIS, NECK) * 0.96, max: Infinity, weight: 0.85 });
-  distances.push({ a: CHEST, b: HEAD, min: length(CHEST, HEAD) * 0.87, max: Infinity, weight: 0.65 });
+  limbLimits.push({ a: PELVIS, b: NECK, min: length(PELVIS, NECK) * 0.96, max: Infinity, weight: 0.85 });
+  limbLimits.push({ a: CHEST, b: HEAD, min: length(CHEST, HEAD) * 0.87, max: Infinity, weight: 0.65 });
   // Bend before the hard links. Project shorter joints last because a small
   // contact correction is proportionally larger on those links.
-  distances.push(...links.sort((a, b) => b.min - a.min));
+  const distances = links.sort((a, b) => b.min - a.min);
   for (const [knee, ankle, hand] of [[KNEE_L, ANKLE_L, HAND_L], [KNEE_R, ANKLE_R, HAND_R]] as const) {
     restingLimits.push(minimum(CHEST, knee, length(CHEST, knee) * 0.78, 0.45),
       minimum(CHEST, ankle, length(CHEST, ankle) * 0.82, 0.45), minimum(CHEST, hand, 15, 0.45));
   }
   restingLimits.push(minimum(ANKLE_L, ANKLE_R, 13, 0.55), minimum(HAND_L, HAND_R, 17, 0.45));
-  return { nodes, distances, restingLimits };
+  return { nodes, distances, limbLimits, restingLimits };
 }
 
 /** Native CS2 force magnitudes are about 20–35k. Convert to a velocity change at the struck joint. */
 export function ragdollImpact(force: RagdollPoint, directionOnly: boolean, strength: number): RagdollPoint {
-  const scale = directionOnly ? strength : Math.min(0.0048, 160 / Math.hypot(...force));
+  const scale = Math.min(directionOnly ? strength : 0.0048, MAX_IMPACT_SPEED / Math.hypot(...force));
   return [force[0] * scale, force[1] * scale, force[2] * scale];
 }
 
@@ -146,6 +151,8 @@ export interface RagdollTrajectory {
   readonly supportEdges: Uint8Array;
   readonly settledAt: number;
 }
+
+const bakedStep = (step: number) => step <= IMPACT_STEPS * 2 ? step / 2 : step - IMPACT_STEPS;
 
 function constrainDistance(p: Float64Array, normal: Float64Array, { a, b, min, max, weight }: Distance, mix = 1): void {
   const x = p[b]! - p[a]!, y = p[b + 1]! - p[a + 1]!, z = p[b + 2]! - p[a + 2]!;
@@ -229,26 +236,11 @@ function constrainHinges(p: Float64Array): void {
 }
 
 function collide(p: Float64Array, contact: Float64Array, normal: Float64Array, surface: RagdollSurfaceQuery | undefined,
-  floors: Float64Array, floorAnchors: Float64Array, refresh: boolean, point: Point, o: number): void {
+  floors: Float64Array, floorAnchors: Float64Array, query: boolean, refresh: boolean, point: Point, o: number): void {
   const radius = RADII[o / 3]!;
-  const x = p[o]!, y = p[o + 1]!, z = p[o + 2]!;
-  if (surface?.resolveCollision !== undefined) {
-    point[0] = x; point[1] = y; point[2] = z;
-    const hit = surface.resolveCollision(point, radius);
-    if (hit !== null && hit.depth > 0) {
-      const [nx, ny, nz] = hit.normal;
-      p[o] = x + nx * hit.depth;
-      p[o + 1] = y + ny * hit.depth;
-      p[o + 2] = z + nz * hit.depth;
-      contact[o] = contact[o]! + nx * hit.depth;
-      contact[o + 1] = contact[o + 1]! + ny * hit.depth;
-      contact[o + 2] = contact[o + 2]! + nz * hit.depth;
-      normal[o] = nx; normal[o + 1] = ny; normal[o + 2] = nz;
-    }
-  }
   const node = o / 3;
-  if (surface !== undefined && refresh) {
-    const anchor = floorAnchors[node]!;
+  const anchor = floorAnchors[node]!;
+  if (surface !== undefined && refresh && p[o + 2]! <= anchor + radius + SUPPORT_STEP_HEIGHT) {
     // Stay on the launch floor or its adjoining steps. The query height
     // follows each node so a high arm cannot acquire an overhead landing.
     const probe = Math.max(anchor, Math.min(p[o + 2]!, anchor + SUPPORT_STEP_HEIGHT));
@@ -256,12 +248,40 @@ function collide(p: Float64Array, contact: Float64Array, normal: Float64Array, s
     floors[node] = height ?? -Infinity;
     if (height !== null) floorAnchors[node] = height;
   }
-  const support = floors[node]! + radius;
+  const support = floors[node]! + radius + CONTACT_SLOP;
   if (p[o + 2]! < support) {
     const dz = support - p[o + 2]!;
     p[o + 2] = support;
     contact[o + 2] = contact[o + 2]! + dz;
     normal[o] = 0; normal[o + 1] = 0; normal[o + 2] = 1;
+  }
+  if (!query || surface?.resolveCollision === undefined) return;
+  const passes = refresh ? 4 : 1;
+  for (let pass = 0; pass < passes; pass++) {
+    const x = p[o]!, y = p[o + 1]!, z = p[o + 2]!;
+    point[0] = x; point[1] = y; point[2] = z;
+    const hit = surface.resolveCollision(point, radius);
+    if (hit === null || hit.depth <= 0) break;
+    const { normal: [nx, ny, nz], depth } = hit;
+    p[o] = x + nx * (depth + CONTACT_SLOP);
+    p[o + 1] = y + ny * (depth + CONTACT_SLOP);
+    p[o + 2] = z + nz * (depth + CONTACT_SLOP);
+    contact[o] = contact[o]! + nx * depth;
+    contact[o + 1] = contact[o + 1]! + ny * depth;
+    contact[o + 2] = contact[o + 2]! + nz * depth;
+    normal[o] = nx; normal[o + 1] = ny; normal[o + 2] = nz;
+    if (refresh && (nx !== 0 || ny !== 0) && p[o + 2]! <= anchor + radius + SUPPORT_STEP_HEIGHT) {
+      const height = surface.sampleGround(p[o]!, p[o + 1]!, Math.max(anchor, Math.min(p[o + 2]!, anchor + SUPPORT_STEP_HEIGHT)));
+      floors[node] = height ?? -Infinity;
+      if (height !== null) {
+        floorAnchors[node] = height;
+        const dz = height + radius + CONTACT_SLOP - p[o + 2]!;
+        if (dz > 0) {
+          p[o + 2] = p[o + 2]! + dz;
+          contact[o + 2] = contact[o + 2]! + dz;
+        }
+      }
+    }
   }
 }
 
@@ -281,7 +301,7 @@ function friction(p: Float64Array, previous: Float64Array, contact: Float64Array
   previous[o + 2] = p[o + 2]! - keep * tz - away * nz;
 }
 
-/** Bake a fixed 90-step trajectory. The live pose is frame zero, followed by the fall and contact response. */
+/** Bake the impact at 120 Hz, then continue the fall at 60 Hz. */
 export function simulateRagdoll(rig: RagdollRig, launch: RagdollLaunch): RagdollTrajectory {
   const p = Float64Array.from(launch.positions);
   const previous = p.slice();
@@ -294,8 +314,9 @@ export function simulateRagdoll(rig: RagdollRig, launch: RagdollLaunch): Ragdoll
   const point: Point = [0, 0, 0];
   const pelvisZ = p[2]!;
   const origin: RagdollPoint = [p[0]!, p[1]!, launch.groundZ];
-  const keyframes = new Float32Array((STEPS + 1) * WIDTH);
-  const supportEdges = new Uint8Array(STEPS);
+  const bakedSteps = STEPS + IMPACT_STEPS;
+  const keyframes = new Float32Array((bakedSteps + 1) * WIDTH);
+  const supportEdges = new Uint8Array(bakedSteps);
   const { forceBone, hitZone, velocity, impulse, surface, nativeImpact, settledCorpses = [] } = launch;
   const previousFloors = surface === undefined ? null : new Float64Array(floors.length);
   const struck = forceBone === undefined ? -1 : rig.nodes.findIndex(({ bone, name }) =>
@@ -328,17 +349,22 @@ export function simulateRagdoll(rig: RagdollRig, launch: RagdollLaunch): Ragdoll
     // Lose the upright balance even on a stationary or vertical hit. The
     // contact response after launch decides where the limbs come to rest.
     const tip = (p[o + 2]! - pelvisZ) * 0.65;
-    previous[o] = p[o]! - (velocity[0] - opposed * fx + spread * impulse[0] - tip * ix) * DT;
-    previous[o + 1] = p[o + 1]! - (velocity[1] - opposed * fy + spread * impulse[1] - tip * iy) * DT;
-    previous[o + 2] = p[o + 2]! - (velocity[2] + spread * impulse[2]) * DT;
-    collide(p, contact, normal, surface, floors, floorAnchors, surface?.resolveCollision !== undefined, point, o);
+    previous[o] = p[o]! - (velocity[0] - opposed * fx + spread * impulse[0] - tip * ix) * (DT / 2);
+    previous[o + 1] = p[o + 1]! - (velocity[1] - opposed * fy + spread * impulse[1] - tip * iy) * (DT / 2);
+    previous[o + 2] = p[o + 2]! - (velocity[2] + spread * impulse[2]) * (DT / 2);
+    collide(p, contact, normal, surface, floors, floorAnchors, true, false, point, o);
   }
 
   let quiet = 0;
   let settledAt = RAGDOLL_SECONDS;
-  for (let step = 0; step <= STEPS; step++) {
+  let lastStep = bakedSteps;
+  for (let step = 0; step <= bakedSteps; step++) {
+    const age = bakedStep(step) * DT;
     if (step !== 0) {
-      const age = step * DT;
+      const impact = step <= IMPACT_STEPS * 2;
+      const dt = impact ? DT / 2 : DT;
+      const damping = (impact ? Math.sqrt(0.98) : 0.98) * (step === IMPACT_STEPS * 2 + 1 ? 2 : 1);
+      const iterations = step <= 2 ? IMPACT_ITERATIONS : ITERATIONS;
       const relax = Math.max(0, Math.min(1, (age - 0.04) / 0.30));
       const groundedTorso = p[PELVIS + 2]! <= floors[PELVIS / 3]! + 8 && p[CHEST + 2]! <= floors[CHEST / 3]! + 8
         && p[HEAD + 2]! <= floors[HEAD / 3]! + 6.5 && floors.every((floor) => Math.abs(floor - floors[PELVIS / 3]!) < 0.25);
@@ -346,15 +372,18 @@ export function simulateRagdoll(rig: RagdollRig, launch: RagdollLaunch): Ragdoll
       normal.fill(0);
       for (let o = 0; o < WIDTH; o += 3) {
         const x = p[o]!, y = p[o + 1]!, z = p[o + 2]!;
-        p[o] = x + (x - previous[o]!) * 0.98;
-        p[o + 1] = y + (y - previous[o + 1]!) * 0.98;
-        p[o + 2] = z + (z - previous[o + 2]!) * 0.98 - GRAVITY;
+        p[o] = x + (x - previous[o]!) * damping;
+        p[o + 1] = y + (y - previous[o + 1]!) * damping;
+        p[o + 2] = z + (z - previous[o + 2]!) * damping - 800 * dt * dt;
         previous[o] = x; previous[o + 1] = y; previous[o + 2] = z;
       }
-      for (let iteration = 0; iteration < ITERATIONS; iteration++) {
+      for (let iteration = 0; iteration < iterations; iteration++) {
         // Resolve hinge direction before length, and project contacts last.
-        if (iteration < 4) constrainHinges(p);
-        if (relax > 0) for (const limit of rig.restingLimits) constrainDistance(p, normal, limit, relax);
+        if (iteration < 4) {
+          constrainHinges(p);
+          if (relax > 0) for (const limit of rig.restingLimits) constrainDistance(p, normal, limit, relax);
+          for (const limit of rig.limbLimits) constrainDistance(p, normal, limit);
+        }
         // Limit resting splay on level ground. On uneven support, let each
         // foot find its own contact without pulling it off a step.
         if (groundedTorso) {
@@ -367,8 +396,8 @@ export function simulateRagdoll(rig: RagdollRig, launch: RagdollLaunch): Ragdoll
         }
         // Reuse support heights between projections and refresh at the final
         // positions so steps and slopes stay faithful to the map.
-        const refresh = iteration === 0 || iteration === 3 || iteration === ITERATIONS - 1;
-        for (let o = 0; o < WIDTH; o += 3) collide(p, contact, normal, surface, floors, floorAnchors, refresh, point, o);
+        const last = iteration === iterations - 1;
+        for (let o = 0; o < WIDTH; o += 3) collide(p, contact, normal, surface, floors, floorAnchors, iteration === 0 || last, last, point, o);
       }
       for (let o = 0; o < WIDTH; o += 3) friction(p, previous, contact, o);
     }
@@ -390,26 +419,43 @@ export function simulateRagdoll(rig: RagdollRig, launch: RagdollLaunch): Ragdoll
     // Put the body to sleep after several loaded, nearly static frames.
     // Requiring separate torso and head contacts lets a wall or stairs still
     // support a naturally inclined body without freezing it during a fall.
-    if (step < 30 || contact[PELVIS + 2]! <= 0 || contact[HEAD + 2]! <= 0) { quiet = 0; continue; }
+    if (age < 0.5 || contact[PELVIS + 2]! <= 0 || contact[HEAD + 2]! <= 0) { quiet = 0; continue; }
     let slide = 0;
     for (let axis = 0; axis < WIDTH; axis++) slide = Math.max(slide, Math.abs(p[axis]! - previous[axis]!));
     quiet = slide < 0.14 ? quiet + 1 : 0;
-    if (quiet < 5 || settledCorpses.some((body) => step * DT < body.activeAfter)) continue;
-    settledAt = step * DT;
-    for (let tail = step + 1; tail <= STEPS; tail++) {
-      keyframes.copyWithin(tail * WIDTH, step * WIDTH, (step + 1) * WIDTH);
-    }
+    if (quiet < 5 || settledCorpses.some((body) => age < body.activeAfter)) continue;
+    settledAt = age;
+    lastStep = step;
     break;
+  }
+  // Once the body is supported, release the soft posture constraints and
+  // finish the hard links against its final contacts before holding the pose.
+  const level = floors.every((floor) => Math.abs(floor - floors[PELVIS / 3]!) < 0.25);
+  for (let iteration = 0; iteration < REST_ITERATIONS; iteration++) {
+    if (iteration < REST_ITERATIONS / 2) {
+      for (const limit of rig.restingLimits) constrainDistance(p, normal, limit);
+      if (level) constrainDistance(p, normal, LEG_SPREAD);
+    }
+    for (const link of rig.distances) constrainDistance(p, normal, link);
+    const last = iteration === REST_ITERATIONS - 1;
+    for (let o = 0; o < WIDTH; o += 3) {
+      collide(p, contact, normal, surface, floors, floorAnchors, last, last, point, o);
+    }
+  }
+  for (let axis = 0; axis < WIDTH; axis++) keyframes[lastStep * WIDTH + axis] = p[axis]! - origin[axis % 3]!;
+  for (let tail = lastStep + 1; tail <= bakedSteps; tail++) {
+    keyframes.copyWithin(tail * WIDTH, lastStep * WIDTH, (lastStep + 1) * WIDTH);
   }
   return { keyframes, origin, supportEdges, settledAt };
 }
 
 /** O(1) lookup, with sub-frame interpolation independent of the playback direction. */
 export function sampleRagdoll(trajectory: RagdollTrajectory, seconds: number, out: Float64Array): void {
-  const phase = Math.max(0, Math.min(STEPS, seconds * RAGDOLL_HZ));
+  const age = Math.max(0, Math.min(STEPS, seconds * RAGDOLL_HZ));
+  const phase = age + Math.min(age, IMPACT_STEPS);
   const boundary = Math.round(phase);
   const frame = Math.abs(phase - boundary) < 1e-8 ? boundary : phase;
-  const start = Math.floor(frame), end = Math.min(STEPS, start + 1);
+  const start = Math.floor(frame), end = Math.min(STEPS + IMPACT_STEPS, start + 1);
   const mix = trajectory.supportEdges[start] === 1 ? 0 : frame - start;
   const { keyframes, origin } = trajectory;
   for (let axis = 0; axis < WIDTH; axis++) {

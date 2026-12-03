@@ -3,6 +3,7 @@
  * No Three imports: the view collects these before the renderer loads.
  */
 import { agentAssetKey, weaponAssetKey, type AgentAssetKey, type AgentNeed, type PlayerAssetNeeds, type WeaponDecorations, type WeaponNeed } from '../../data/playerAssets';
+import type { PlayerModelRole } from '../../data/playerAssetBinary';
 import type { ReplayInventoryItem } from '../../shared/desktop/generated/ReplayInventoryItem';
 import type { ReplayPaint, ReplayFrameRecord, ReplayPlayerRecord, ReplayProjectileRecord } from '../../shared/desktop/dto';
 import { utilityLook } from './utilityLook';
@@ -13,8 +14,9 @@ type Inventory = NonNullable<ReplayPlayerRecord['inventory']>;
 type Paint = ReplayPlayerRecord['weapon_paint'];
 
 // ARPL shares immutable inventories and paints across the samples of a look.
-const agentKeys = new WeakMap<Inventory, Map<number, AgentAssetKey>>();
-const activeKeys = new WeakMap<Inventory, Map<number, Map<Paint, string>>>();
+const agentKeys = { thirdperson: new WeakMap<Inventory, Map<number, AgentAssetKey>>(), firstperson: new WeakMap<Inventory, Map<number, AgentAssetKey>>() };
+const activeKeys = { thirdperson: new WeakMap<Inventory, Map<number, Map<Paint, string>>>(),
+  firstperson: new WeakMap<Inventory, Map<number, Map<Paint, string>>>() };
 const mountedKeys = new WeakMap<ReplayInventoryItem, string>();
 
 /** The agent's item definition index; null when neither the player nor its side names one. */
@@ -22,38 +24,40 @@ export function playerCharacter(player: ReplayPlayerRecord): number | null {
   return player.character ?? (player.side === null ? null : SIDE_AGENT[player.side]);
 }
 
-function playerAgent(character: number, inventory: Inventory): AgentNeed {
-  const item = inventory.glove;
-  const meshGroupMask = inventory.mesh_group_mask;
-  return { character, meshGroupMask, glove: item === null ? null : { item: item.item, paint: inventoryItemPaint(item) } };
+function playerAgent(character: number, inventory?: Inventory, role: PlayerModelRole = 'thirdperson'): AgentNeed {
+  const item = inventory?.glove;
+  const meshGroupMask = role === 'thirdperson' ? inventory?.mesh_group_mask ?? null : null;
+  return { character, meshGroupMask, glove: item == null ? null : { item: item.item, paint: inventoryItemPaint(item) },
+    ...(role === 'firstperson' ? { role } : {}) };
 }
 
-export function playerAgentKey(player: ReplayPlayerRecord): AgentAssetKey | null {
+export function playerAgentKey(player: ReplayPlayerRecord, role: PlayerModelRole = 'thirdperson'): AgentAssetKey | null {
   const character = playerCharacter(player);
   const { inventory } = player;
-  if (character === null || inventory === undefined) return character;
-  let keys = agentKeys.get(inventory);
+  if (character === null) return null;
+  if (inventory === undefined) return role === 'thirdperson' ? character : agentAssetKey(playerAgent(character, undefined, role));
+  let keys = agentKeys[role].get(inventory);
   if (keys === undefined) {
     keys = new Map();
-    agentKeys.set(inventory, keys);
+    agentKeys[role].set(inventory, keys);
   }
   let key = keys.get(character);
   if (key === undefined) {
-    key = agentAssetKey(playerAgent(character, inventory));
+    key = agentAssetKey(playerAgent(character, inventory, role));
     keys.set(character, key);
   }
   return key;
 }
 
 /** The weapon artifact a player holds, by `weaponAssetKey`; null for empty hands. */
-export function playerWeaponKey(player: ReplayPlayerRecord): string | null {
+export function playerWeaponKey(player: ReplayPlayerRecord, role: PlayerModelRole = 'thirdperson'): string | null {
   const { weapon_item: item, weapon_paint: paint, inventory } = player;
   if (item === null) return null;
-  if (inventory === undefined) return weaponAssetKey(item, paint);
-  let items = activeKeys.get(inventory);
+  if (inventory === undefined) return weaponAssetKey(item, paint, undefined, role);
+  let items = activeKeys[role].get(inventory);
   if (items === undefined) {
     items = new Map();
-    activeKeys.set(inventory, items);
+    activeKeys[role].set(inventory, items);
   }
   let paints = items.get(item);
   if (paints === undefined) {
@@ -62,10 +66,33 @@ export function playerWeaponKey(player: ReplayPlayerRecord): string | null {
   }
   let key = paints.get(paint);
   if (key === undefined) {
-    key = weaponAssetKey(item, paint, itemDecorations(inventory.weapons.find((entry) => entry.active)));
+    key = weaponAssetKey(item, paint, itemDecorations(activeInventoryItem(player)), role);
     paints.set(paint, key);
   }
   return key;
+}
+
+export function activeInventoryItem(player: ReplayPlayerRecord): ReplayInventoryItem | undefined {
+  const items = player.inventory?.weapons;
+  if (items === undefined) return undefined;
+  for (const item of items) if (item.active) return item;
+  return undefined;
+}
+
+/** Request the selected in-eye appearance and optionally prefetch the next equip. */
+export function viewmodelAssetNeeds(player: ReplayPlayerRecord, next?: ReplayPlayerRecord): PlayerAssetNeeds {
+  const appearances: AgentNeed[] = [];
+  const weapons: WeaponNeed[] = [];
+  for (const subject of next === undefined ? [player] : [player, next]) {
+    const character = playerCharacter(subject);
+    if (character !== null) appearances.push(playerAgent(character, subject.inventory, 'firstperson'));
+    if (subject.weapon_item !== null) {
+      const decorations = itemDecorations(activeInventoryItem(subject));
+      weapons.push({ item: subject.weapon_item, paint: subject.weapon_paint, role: 'firstperson',
+        ...(decorations === undefined ? {} : { decorations }) });
+    }
+  }
+  return { characters: [], appearances, weapons };
 }
 
 const attributeBuffer = new DataView(new ArrayBuffer(4));

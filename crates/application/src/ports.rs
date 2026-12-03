@@ -635,6 +635,24 @@ pub enum InstalledAssetRequest {
 pub struct AgentAppearance {
     pub mesh_group_mask: Option<u64>,
     pub glove: Option<GloveAppearance>,
+    pub role: PlayerAssetRole,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PlayerAssetRole {
+    #[default]
+    ThirdPerson,
+    FirstPerson,
+}
+
+impl PlayerAssetRole {
+    pub const fn key(self) -> &'static [u8] {
+        match self {
+            Self::ThirdPerson => b"thirdperson\0",
+            Self::FirstPerson => b"firstperson\0",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -650,6 +668,9 @@ pub struct WeaponDecorations {
     pub charm: Option<[u32; 4]>,
     pub stattrak: bool,
     pub name_tag: bool,
+    /// Selected by the route's role query, outside the economy JSON.
+    #[serde(skip)]
+    pub role: PlayerAssetRole,
 }
 
 /// A weapon skin: paint kit, pattern seed and wear in hundredths, the precision

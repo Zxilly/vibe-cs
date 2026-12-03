@@ -13,8 +13,8 @@ use ts_rs::TS;
 
 use crate::{
     AgentAppearance, ApiError, ApiResult, AppState, GloveAppearance, InstalledAssetRequest,
-    MapAssetRequest, MapGeometryCacheSummary, RadarOverviewData, WeaponDecorations, WeaponPaint,
-    extract::ApiQuery,
+    MapAssetRequest, MapGeometryCacheSummary, PlayerAssetRole, RadarOverviewData,
+    WeaponDecorations, WeaponPaint, extract::ApiQuery,
 };
 
 const PLAYER_ASSET: &str = "application/vnd.vibe-cs.player-asset";
@@ -90,6 +90,8 @@ async fn utility_sprites(State(state): State<AppState>) -> ApiResult<Response> {
 
 #[derive(Debug, Deserialize)]
 struct AgentQuery {
+    #[serde(default)]
+    role: PlayerAssetRole,
     mesh_group_mask: Option<String>,
     glove: Option<u16>,
     kit: Option<u32>,
@@ -118,8 +120,12 @@ async fn agent(
         InstalledAssetRequest::Agent {
             character,
             appearance: AgentAppearance {
-                mesh_group_mask,
+                mesh_group_mask: match query.role {
+                    PlayerAssetRole::ThirdPerson => mesh_group_mask,
+                    PlayerAssetRole::FirstPerson => None,
+                },
                 glove,
+                role: query.role,
             },
         },
     )
@@ -130,6 +136,8 @@ async fn agent(
 /// `wear` say; any other kit needs both.
 #[derive(Debug, Deserialize)]
 struct WeaponQuery {
+    #[serde(default)]
+    role: PlayerAssetRole,
     kit: Option<u32>,
     seed: Option<u32>,
     wear: Option<f32>,
@@ -160,7 +168,10 @@ async fn weapon(
         InstalledAssetRequest::Weapon {
             item,
             paint,
-            decorations,
+            decorations: WeaponDecorations {
+                role: query.role,
+                ..decorations
+            },
         },
     )
     .await
@@ -579,6 +590,31 @@ mod tests {
                 },
             ),
             ("weapons/7", unskinned),
+            (
+                "agents/5037?role=firstperson&mesh_group_mask=ff&glove=5030",
+                InstalledAssetRequest::Agent {
+                    character: 5037,
+                    appearance: AgentAppearance {
+                        role: PlayerAssetRole::FirstPerson,
+                        glove: Some(GloveAppearance {
+                            item: 5030,
+                            paint: None,
+                        }),
+                        ..AgentAppearance::default()
+                    },
+                },
+            ),
+            (
+                "weapons/7?role=firstperson",
+                InstalledAssetRequest::Weapon {
+                    item: 7,
+                    paint: None,
+                    decorations: WeaponDecorations {
+                        role: PlayerAssetRole::FirstPerson,
+                        ..WeaponDecorations::default()
+                    },
+                },
+            ),
             ("weapons/7?kit=0&seed=3&wear=0.5", unskinned),
             (
                 "weapons/7?kit=44&seed=661&wear=0.1549",
@@ -609,6 +645,8 @@ mod tests {
             "agents/x",
             "agents/65536",
             "agents/-1",
+            "agents/5037?role=world",
+            "weapons/7?role=pov",
             "weapons/7?kit=44",
             "weapons/7?kit=44&seed=1",
             "weapons/7?kit=44&seed=1&wear=1.01",

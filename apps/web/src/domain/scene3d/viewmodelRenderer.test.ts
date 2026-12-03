@@ -1,0 +1,264 @@
+import { Matrix4, ShaderLib, SkinnedMesh, Vector3, Vector4, type MeshBasicMaterial, type WebGLProgramParametersWithUniforms,
+  type WebGLRenderer } from 'three';
+import { describe, expect, it, vi } from 'vitest';
+
+import { readPlayerKit, readSkinnedModel, type NativeActionClip, type PlayerPose } from '../../data/playerAssetBinary';
+import { mockAgentModel, mockPlayerKit, mockWeaponModel } from '../../dev/mockPlayerAssets';
+import type { ReplayFrameRecord, ReplayPlayerRecord } from '../../shared/desktop/dto';
+import { replayMotion } from '../../test/fixtures/matchAnalysis';
+import { frameIndexAtTick } from '../map/replayModel';
+import { playerAgentKey, playerWeaponKey, viewmodelAssetNeeds } from './playerLooks';
+import { playerLightingUniforms } from './playerMaterials';
+import { createPoseRig, playerMotion, viewmodelMotionAt, type PlayerReplayEvents, type ViewmodelAction } from './playerPose';
+import { FirstPersonViewmodelRenderer } from './viewmodelRenderer';
+
+const TICK_RATE = 64;
+const CAMERA = new Matrix4().makeRotationY(Math.PI / 2).setPosition(90, 70, 30);
+
+function player(changes: Partial<ReplayPlayerRecord> = {}): ReplayPlayerRecord {
+  return { id: 'p', name: 'observed', side: 'T', team: 'A', character: 5036, position: [100, 30, 5],
+    yaw: 0, pitch: 0, health: 100, armor: 100, alive: true, weapon: 'ak47', weapon_item: 7, weapon_paint: null,
+    duck: 0, input: null, motion: replayMotion({ active_weapon_entity: 10 }), ...changes };
+}
+
+function frame(tick: number, subject = player(), shotTick?: number): ReplayFrameRecord {
+  return { tick, players: [subject], projectiles: [], bomb: null,
+    weapon_fires: shotTick === undefined ? [] : [{ player_id: subject.id, tick: shotTick, silenced: false,
+      weapon_item: subject.weapon_item!, weapon_entity: subject.motion?.active_weapon_entity ?? null }] };
+}
+
+function moved(bind: PlayerPose, bone: number, distance: number): PlayerPose {
+  const translations = new Float32Array([...bind.translations, ...bind.translations]);
+  const offset = bind.translations.length + bone * 3;
+  translations[offset] = translations[offset]! + distance;
+  return { frames: 2, translations, rotations: new Float32Array([...bind.rotations, ...bind.rotations]),
+    scales: new Float32Array([...bind.scales, ...bind.scales]) };
+}
+
+function kitWithActions() {
+  const kit = readPlayerKit(mockPlayerKit());
+  const idle = kit.actionClips[0]!;
+  const branches = ['draw', 'shoot', 'shoot_empty', 'reload', 'reload_empty', 'silencer_attach', 'silencer_detach',
+    'pullpin', 'throwcharge_low', 'throwcharge_mid', 'throwcharge_high', 'throw_underhand', 'throw_overhand',
+    'light_hit', 'light_miss', 'heavy_hit', 'heavy_miss', 'heavy_backstab', 'shoot_left', 'shoot_right'];
+  const clips: NativeActionClip[] = branches.map((name) => ({
+    ...idle, name, frames: 2, duration: 0.5, fps: 2, pose: moved(kit.viewmodelSkeleton.bind, 1, -4),
+    secondary: [{ ...idle.secondary[0]!, frames: 2, duration: 0.25, fps: 4, pose: moved(kit.skeletons[2]!.bind, 1, -2) }],
+  }));
+  const actions = new Map([['idle', idle.name], ...branches.map((branch) => [branch, branch] as const)]);
+  const weapon = kit.weapons.get(7)!;
+  return { ...kit, actionClips: [idle, ...clips], weapons: new Map([...kit.weapons,
+    ...[2, 7, 9, 42, 44, 61].map((item) => [item, { ...weapon, item, viewmodelActions: actions }] as const)]) };
+}
+
+function setup() {
+  const light = playerLightingUniforms();
+  const viewmodel = new FirstPersonViewmodelRenderer(() => true, light);
+  const arms = readSkinnedModel(mockAgentModel(5036, 'firstperson'), 'agent', 'firstperson');
+  const gun = readSkinnedModel(mockWeaponModel(7, 'firstperson'), 'weapon', 'firstperson');
+  const fixtures = kitWithActions();
+  const attachments = new Map(gun.attachments);
+  const muzzle = attachments.get('muzzle_flash')!;
+  attachments.set('muzzle_flash', { ...muzzle, boneIndex: 1 });
+  const models = { kit: fixtures, agents: new Map([[playerAgentKey(player(), 'firstperson')!, arms]]),
+    weapons: new Map([[playerWeaponKey(player(), 'firstperson')!, { ...gun, attachments }]]) };
+  viewmodel.setModels(models);
+  return { viewmodel, light, models };
+}
+
+function apertureRenderer() {
+  const viewport = new Vector4(10, 20, 400, 200);
+  const scissor = new Vector4(10, 20, 400, 200);
+  const target = {};
+  const renderer = {
+    autoClear: true, getRenderTarget: () => target, getActiveCubeFace: () => 0, getActiveMipmapLevel: () => 0,
+    getPixelRatio: () => 2, getScissorTest: () => false, getViewport: (out: Vector4) => out.copy(viewport),
+    getScissor: (out: Vector4) => out.copy(scissor), setScissorTest: vi.fn(), setRenderTarget: vi.fn(),
+    setViewport: vi.fn(), setScissor: vi.fn(), clearDepth: vi.fn(), clear: vi.fn(), render: vi.fn(),
+  };
+  return { renderer, target, viewport, scissor };
+}
+
+describe('first-person viewmodel pass', () => {
+  it('converts the 4:3 horizontal FOV and draws inside the framebuffer aperture with depth-only clearing', () => {
+    const { viewmodel } = setup();
+    viewmodel.setReplay([frame(100)], TICK_RATE);
+    viewmodel.update({ player: player(), tick: 100, cameraToWorld: CAMERA });
+    const { renderer, target, viewport, scissor } = apertureRenderer();
+    renderer.render.mockImplementation(() => expect(renderer.autoClear).toBe(false));
+    viewmodel.render(renderer as unknown as WebGLRenderer, [20, 40, 1600, 900], true);
+    expect(viewmodel.camera.aspect).toBe(16 / 9);
+    expect(Math.tan(viewmodel.camera.fov * Math.PI / 360) * (4 / 3)).toBeCloseTo(Math.tan(68 * Math.PI / 360), 10);
+    expect([viewmodel.camera.near, viewmodel.camera.far]).toEqual([0.5, 128]);
+    expect(renderer.setViewport.mock.calls).toEqual([[10, 20, 800, 450], [viewport]]);
+    expect(renderer.setScissor.mock.calls).toEqual([[10, 20, 800, 450], [scissor]]);
+    expect(renderer.setScissorTest.mock.calls).toEqual([[true], [false]]);
+    expect(renderer.clearDepth).toHaveBeenCalledExactlyOnceWith();
+    expect(renderer.clearDepth.mock.invocationCallOrder[0]).toBeLessThan(renderer.render.mock.invocationCallOrder[0]!);
+    expect(renderer.render).toHaveBeenCalledExactlyOnceWith(viewmodel.scene, viewmodel.camera);
+    expect(renderer.clear).not.toHaveBeenCalled();
+    expect(renderer.setRenderTarget).toHaveBeenCalledExactlyOnceWith(target, 0, 0);
+    expect(renderer.autoClear).toBe(true);
+    viewmodel.render(renderer as unknown as WebGLRenderer, [0, 0, 800, 600], false);
+    expect(renderer.clearDepth).toHaveBeenCalledTimes(1);
+    viewmodel.dispose();
+  });
+
+  it('keeps attachments and lighting in the correct spaces after handedness and local sway', () => {
+    const { viewmodel, light } = setup();
+    viewmodel.setReplay([frame(100)], TICK_RATE);
+    viewmodel.update({ player: player(), tick: 100, cameraToWorld: CAMERA });
+    const right = viewmodel.getMuzzleAttachment()!.clone();
+    expect(new Vector3().setFromMatrixPosition(right).toArray()).toEqual([6.5, -7.5, -38]);
+    expect(viewmodel.getShellEjectAttachment()!.elements[14]).toBe(-17);
+    expect(viewmodel.lighting.viewmodelWorldAnchor.value.toArray()).toEqual([100, 5, -30]);
+    const meshes: SkinnedMesh[] = [];
+    viewmodel.scene.traverse((object) => { if (object instanceof SkinnedMesh) meshes.push(object); });
+    expect(meshes).toHaveLength(2);
+    const material = (meshes[0]!.material as MeshBasicMaterial[])[0]!;
+    const shader = { ...ShaderLib.basic, uniforms: {} } as WebGLProgramParametersWithUniforms;
+    material.onBeforeCompile(shader, {} as WebGLRenderer);
+    expect(material.defines?.['PLAYER_VIEWMODEL']).toBe('');
+    expect(shader.uniforms['actorProbes']).toBe(light.actorProbes);
+    expect(shader.uniforms['mapOutputLinear']).toBe(light.mapOutputLinear);
+    expect(shader.uniforms['sunColor']).toBe(light.sunColor);
+    expect(shader.uniforms['viewmodelToWorld']).toBe(viewmodel.lighting.viewmodelToWorld);
+    viewmodel.update({ player: player(), tick: 100, cameraToWorld: CAMERA, leftHanded: true,
+      bobSway: new Matrix4().makeTranslation(1, 2, 3) });
+    const left = viewmodel.getMuzzleAttachment()!;
+    expect(left.determinant()).toBeLessThan(0);
+    expect(new Vector3().setFromMatrixPosition(left).toArray()).toEqual([-7.5, -5.5, -35]);
+    viewmodel.dispose();
+  });
+
+  it('samples the secondary using the fire phase and reproduces exact matrices after random seeks', () => {
+    const { viewmodel } = setup();
+    viewmodel.setReplay([frame(100), frame(112, player(), 104), frame(160)], TICK_RATE);
+    const at = (tick: number) => {
+      viewmodel.update({ player: player(), tick, cameraToWorld: CAMERA });
+      return viewmodel.getMuzzleAttachment()!.clone().elements;
+    };
+    const idle = at(103.5);
+    expect(at(104)).toEqual(idle);
+    const half = at(120);
+    // Half of both 4 units of primary motion and 2 of secondary, despite the
+    // secondary having a different sample rate and duration.
+    expect(half[14]).toBeCloseTo(idle[14]! + 3);
+    expect(at(160)).toEqual(idle);
+    expect(at(120)).toEqual(half);
+    expect(at(109.25)[14]).toBeGreaterThan(idle[14]!);
+    expect(at(120)).toEqual(half);
+    viewmodel.dispose();
+  });
+
+  it('hides attachments for a scope, exact death, unready appearance and subject loss', () => {
+    const { viewmodel, models } = setup();
+    viewmodel.setReplay([frame(100), frame(116, player({ alive: false })), frame(120)], TICK_RATE, {
+      hurtEvents: [], grenadeThrowEvents: [], deathEvents: [{ tick: 108, victim_player_id: 'p', attacker_player_id: null, weapon_item: 7,
+        hitgroup: 1, headshot: true, penetrated: 0, noscope: false, throughsmoke: false }],
+    });
+    const update = (tick: number, subject: ReplayPlayerRecord | null = player(), hideViewModel = false) => {
+      viewmodel.update({ player: subject, tick, cameraToWorld: CAMERA, hideViewModel });
+      return viewmodel.getMuzzleAttachment();
+    };
+    expect(update(106)).not.toBeNull();
+    expect(update(106, player(), true)).toBeNull();
+    expect(update(110)).toBeNull();
+    expect(update(120)).not.toBeNull();
+    expect(update(106, null)).toBeNull();
+    viewmodel.setModels({ ...models, weapons: new Map() });
+    expect(update(106)).toBeNull();
+    viewmodel.dispose();
+  });
+});
+
+it('requests role-specific arms and the equipped and next weapon while retaining glove and paint data', () => {
+  const weapon_paint = { kit: 44, seed: 661, wear: 0.12 };
+  const request = viewmodelAssetNeeds(player({ weapon_paint, inventory: { glove: { item: 5030, active: false, attributes: [], name: null },
+    mesh_group_mask: '4', weapons: [] } }), player({ weapon_item: 9 }));
+  expect([...request.appearances!][0]).toEqual({ character: 5036, glove: { item: 5030, paint: null }, meshGroupMask: null, role: 'firstperson' });
+  expect([...request.weapons]).toEqual([{ item: 7, paint: weapon_paint, role: 'firstperson' },
+    { item: 9, paint: null, role: 'firstperson' }]);
+});
+
+it.skipIf(process.env['VIBE_PLAYER_OUT'] === undefined)('poses installed AK and AWP assets with their 56-bone arms and PBR', () => {
+  const file = (name: string) => Uint8Array.from(readFileSync(join(process.env['VIBE_PLAYER_OUT']!, name))).buffer;
+  const kit = readPlayerKit(file('player_kit.vpkt'));
+  const arms = readSkinnedModel(file('agent_5036_firstperson_gloves.vskm'), 'agent', 'firstperson');
+  const viewmodel = new FirstPersonViewmodelRenderer(() => true, playerLightingUniforms());
+  for (const item of [7, 9]) {
+    const subject = player({ weapon_item: item });
+    const gun = readSkinnedModel(file(`weapon_${item}_FirstPerson.vskm`), 'weapon', 'firstperson');
+    viewmodel.setModels({ kit, agents: new Map([[playerAgentKey(subject, 'firstperson')!, arms]]),
+      weapons: new Map([[playerWeaponKey(subject, 'firstperson')!, gun]]) });
+    viewmodel.setReplay([frame(100, subject), frame(112, subject, 104), frame(154, subject), frame(162, subject)], TICK_RATE);
+    const at = (tick: number) => {
+      viewmodel.update({ player: subject, tick, cameraToWorld: CAMERA });
+      const muzzle = new Vector3().setFromMatrixPosition(viewmodel.getMuzzleAttachment()!);
+      expect(muzzle.z).toBeLessThan(-viewmodel.camera.near);
+      expect(muzzle.z).toBeGreaterThan(-viewmodel.camera.far);
+      return viewmodel.getShellEjectAttachment()!.clone().elements;
+    };
+    const idle = at(103);
+    const firing = at(item === 9 ? 149 : 110);
+    expect(firing.every(Number.isFinite)).toBe(true);
+    expect(firing).not.toEqual(idle);
+    at(160);
+    expect(at(item === 9 ? 149 : 110)).toEqual(firing);
+    expect(gun.materials.some(({ normal, roughnessMetalness, occlusion }) => normal !== null && roughnessMetalness !== null && occlusion !== null)).toBe(true);
+  }
+  viewmodel.dispose();
+});
+
+describe('first-person animation selection', () => {
+  const rig = createPoseRig(kitWithActions());
+  function select(frames: readonly ReplayFrameRecord[], tick: number, events?: PlayerReplayEvents) {
+    const subject = frames[frameIndexAtTick(frames, tick)]!.players[0]!;
+    const result: ViewmodelAction = { clip: null, idle: null, age: 0, idleAge: 0 };
+    viewmodelMotionAt(rig, playerMotion(rig, frames, TICK_RATE, events), subject, tick, TICK_RATE, result);
+    return [result.clip?.name, result.age];
+  }
+  const armed = (motion: Partial<NonNullable<ReplayPlayerRecord['motion']>>, item = 7) =>
+    player({ weapon_item: item, motion: replayMotion({ active_weapon_entity: 10, ...motion }) });
+
+  it('selects empty fire and reload and deploys on a same-item handle change', () => {
+    const frames = [frame(100, armed({ active_weapon_ammo: 1 })), frame(108, armed({ active_weapon_ammo: 0 }), 106),
+      frame(124, armed({ reloading: true, active_weapon_ammo: 0 })), frame(132, armed({ active_weapon_entity: 11 }))];
+    expect(select(frames, 105.75)).toEqual(['mock_viewmodel_idle', 0]);
+    expect(select(frames, 106.5)).toEqual(['shoot_empty', 0.5 / TICK_RATE]);
+    expect(select(frames, 126)).toEqual(['reload_empty', 2 / TICK_RATE]);
+    expect(select(frames, 132)).toEqual(['draw', 0]);
+  });
+
+  it('uses observed silencer edges and can seed a pending bolt cycle at a clip boundary', () => {
+    const frames = [frame(100, armed({ silencer_on: true }, 61)), frame(108, armed({ silencer_on: false }, 61)),
+      frame(120, armed({ silencer_on: true }, 61)), frame(132, armed({ active_weapon_entity: 22, needs_bolt_action: true }, 9))];
+    expect(select(frames, 108)).toEqual(['silencer_detach', 0]);
+    expect(select(frames, 124)).toEqual(['silencer_attach', 4 / TICK_RATE]);
+    expect(select(frames, 132)).toEqual(['shoot', 0.5 * 0.375]);
+  });
+
+  it('holds grenade pull and charge and switches to the exact underhand release tick', () => {
+    const frames = [frame(100, armed({}, 44)), frame(104, armed({ pin_pulled: true, throw_strength: 0.2 }, 44)),
+      frame(176, armed({ throw_strength: 0.2 }, 44))];
+    const events: PlayerReplayEvents = { hurtEvents: [], deathEvents: [],
+      grenadeThrowEvents: [{ tick: 168, player_id: 'p', kind: 'he', strength: 0.2 }] };
+    expect(select(frames, 104, events)).toEqual(['pullpin', 0]);
+    expect(select(frames, 144, events)).toEqual(['throwcharge_low', 0.125]);
+    expect(select(frames, 168, events)).toEqual(['throw_underhand', 0]);
+  });
+
+  it('selects an evidenced knife hit and alternates Dual Berettas deterministically', () => {
+    const knifeFrames = [frame(100, armed({}, 42)), frame(108, armed({}, 42), 105)];
+    const events: PlayerReplayEvents = { deathEvents: [], grenadeThrowEvents: [],
+      hurtEvents: [{ tick: 106, attacker_player_id: 'p', victim_player_id: 'v', hitgroup: 2, damage: 75, headshot: false, armor_damage: 0 }] };
+    expect(select(knifeFrames, 105, events)).toEqual(['heavy_hit', 0]);
+    expect(select(knifeFrames, 105)).toEqual(['light_miss', 0]);
+    const elite = [frame(100, armed({}, 2)), frame(108, armed({}, 2), 105), frame(116, armed({}, 2), 113)];
+    expect(select(elite, 106)).toEqual(['shoot_left', 1 / TICK_RATE]);
+    expect(select(elite, 114)).toEqual(['shoot_right', 1 / TICK_RATE]);
+  });
+});
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+

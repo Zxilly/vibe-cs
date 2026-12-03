@@ -1,5 +1,5 @@
 import {
-  AdditiveBlending, Color, DoubleSide, FrontSide, MeshBasicMaterial, NormalBlending, Vector3, Vector4,
+  AdditiveBlending, Color, DoubleSide, FrontSide, Matrix3, MeshBasicMaterial, NormalBlending, Vector3, Vector4,
   type IUniform, type Texture,
 } from 'three';
 
@@ -24,6 +24,15 @@ export function playerLightingUniforms() {
 }
 export type PlayerLightingUniforms = ReturnType<typeof playerLightingUniforms>;
 
+/** The viewmodel renders in eye space but evaluates lighting in map space. */
+export function viewmodelLightingUniforms() {
+  return {
+    viewmodelToWorld: { value: new Matrix3() },
+    viewmodelWorldAnchor: { value: new Vector3() },
+  };
+}
+export type ViewmodelLightingUniforms = ReturnType<typeof viewmodelLightingUniforms>;
+
 const SURFACE_VARYINGS = `
 #if defined(PLAYER_NORMAL) || defined(PLAYER_ROUGHNESS_METALNESS) || defined(PLAYER_OCCLUSION)
 varying vec2 vPlayerSurfaceUv;
@@ -32,6 +41,9 @@ varying vec2 vPlayerSurfaceUv;
 const VERTEX_PARS = `${SURFACE_VARYINGS}
 varying vec3 vPlayerNormal;
 varying vec3 vActorPosition;
+#ifdef PLAYER_VIEWMODEL
+uniform mat3 viewmodelToWorld;
+#endif
 `;
 const VERTEX_NORMAL = `
 #include <worldpos_vertex>
@@ -44,10 +56,17 @@ const VERTEX_NORMAL = `
   vPlayerSurfaceUv = uv;
 #endif
 vActorPosition = (modelMatrix * vec4(transformed, 1.0)).xyz;
+#ifdef PLAYER_VIEWMODEL
+  vPlayerNormal = viewmodelToWorld * vPlayerNormal;
+  vActorPosition = viewmodelToWorld * vActorPosition;
+#endif
 `;
 const FRAGMENT_PARS = `${TONEMAP}${MAP_ACTOR_PROBES}
 uniform vec3 sunDirection;
 uniform vec3 sunColor;
+#ifdef PLAYER_VIEWMODEL
+uniform vec3 viewmodelWorldAnchor;
+#endif
 ${SURFACE_VARYINGS}
 #ifdef PLAYER_NORMAL
 uniform sampler2D playerNormalMap;
@@ -106,7 +125,14 @@ vec3 playerNormal = normalize(vPlayerNormal);
 #ifdef DOUBLE_SIDED
   playerNormal *= gl_FrontFacing ? 1.0 : -1.0;
 #endif
-vec4 probe = hasActorProbes ? sampleActorProbe(vActorPosition) : vec4(vec3(sqrt(${UNPROBED_AMBIENT} / 4.0)), 1.0);
+#ifdef PLAYER_VIEWMODEL
+  vec3 probePosition = viewmodelWorldAnchor;
+  vec3 surfaceToEye = -vActorPosition;
+#else
+  vec3 probePosition = vActorPosition;
+  vec3 surfaceToEye = cameraPosition - vActorPosition;
+#endif
+vec4 probe = hasActorProbes ? sampleActorProbe(probePosition) : vec4(vec3(sqrt(${UNPROBED_AMBIENT} / 4.0)), 1.0);
 vec3 irradiance = actorProbeIrradiance(probe);
 #ifdef PLAYER_OCCLUSION
   irradiance *= texture2D(playerOcclusion, vPlayerSurfaceUv).PLAYER_OCCLUSION_CHANNEL;
@@ -133,7 +159,7 @@ vec3 irradiance = actorProbeIrradiance(probe);
 float noL = max(dot(playerNormal, sunDirection), 0.0);
 #if defined(PLAYER_ROUGHNESS_METALNESS) || defined(PLAYER_NORMAL_ROUGHNESS_IN_BLUE)
   vec3 f0 = mix(vec3(dielectricF0), outgoingLight, playerMetal);
-  direct += surfaceSunSpecular(playerNormal, normalize(cameraPosition - vActorPosition), noL, playerRoughness, f0);
+  direct += surfaceSunSpecular(playerNormal, normalize(surfaceToEye), noL, playerRoughness, f0);
 #endif
 outgoingLight = outgoingLight * irradiance + direct * sunColor * (noL * probe.a);
 #ifdef PLAYER_STAT_TRAK
@@ -148,6 +174,7 @@ export type PlayerTextureLookup = (index: number, srgb: boolean) => Texture;
 
 export function createPlayerMaterial(
   source: SkinnedMaterial, texture: PlayerTextureLookup, lighting: PlayerLightingUniforms, display?: Record<string, IUniform>,
+  viewmodel?: ViewmodelLightingUniforms,
 ): MeshBasicMaterial {
   const blended = source.alpha === 'blend';
   const material = new MeshBasicMaterial({
@@ -160,6 +187,7 @@ export function createPlayerMaterial(
     blending: source.additive ? AdditiveBlending : NormalBlending,
   });
   material.defines = { PLAYER_ACTOR: '' };
+  if (viewmodel !== undefined) material.defines['PLAYER_VIEWMODEL'] = '';
   if (source.metal === 'alpha') material.defines['PLAYER_METAL'] = '';
   if (display !== undefined && source.label !== null) {
     const define = { statTrak: 'PLAYER_STAT_TRAK', statTrakKnife: 'PLAYER_STAT_TRAK_KNIFE', nameTag: 'PLAYER_NAME_TAG' }[source.label];
@@ -183,7 +211,7 @@ export function createPlayerMaterial(
     surfaceUniforms['playerOcclusion'] = { value: texture(source.occlusion, false) };
   }
   material.onBeforeCompile = (shader) => {
-    Object.assign(shader.uniforms, lighting, display, surfaceUniforms);
+    Object.assign(shader.uniforms, lighting, display, surfaceUniforms, viewmodel);
     shader.vertexShader = VERTEX_PARS + shader.vertexShader.replace('#include <worldpos_vertex>', VERTEX_NORMAL);
     shader.fragmentShader = FRAGMENT_PARS + shader.fragmentShader
       .replace('#include <map_fragment>', FRAGMENT_ALBEDO)

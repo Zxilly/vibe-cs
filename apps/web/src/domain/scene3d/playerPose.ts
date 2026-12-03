@@ -22,10 +22,11 @@
  * Dual Berettas. The replay state selects the installed action clips and speeds up body yaw when turning.
  */
 import type {
-  PlayerClip, PlayerDelta, PlayerKit, PlayerMotion as ClipMotion, PlayerPose, PoseClass, SkinnedModel, WeaponActionClip,
+  NativeActionClip, NativePlayerKit, PlayerClip, PlayerDelta, PlayerKitSkeleton, PlayerMotion as ClipMotion,
+  PlayerPose, PlayerPoseTrack, PlayerSkeleton, PoseClass, SkinnedModel, WeaponActionClip,
 } from '../../data/playerAssetBinary';
 import type { ReplayFrameRecord } from '../../shared/desktop/dto';
-import { frameIndexAtTick } from '../map/replayModel';
+import { frameIndexAtTick, type ReplaySlice } from '../map/replayModel';
 
 type Gait = 'walk' | 'run' | 'crouch';
 const DIRECTIONS = ['n', 'ne', 'e', 'se', 's', 'sw', 'w', 'nw'] as const;
@@ -36,6 +37,7 @@ const MOVE_FULL = 50;
 const MAX_STEP = 512;
 /** Held when a weapon is unknown or the hands are empty. */
 const EMPTY_HANDED: PoseClass = 'knife';
+const GAITS = ['walk', 'run', 'crouch'] as const;
 
 interface ClassClips {
   readonly idle: PlayerClip;
@@ -45,11 +47,14 @@ interface ClassClips {
   readonly walkSpeed: number | null;
   readonly runSpeed: number | null;
   readonly strides: Readonly<Record<Gait, number | null>>;
+  readonly takeoff: NativeActionClip | undefined;
+  readonly land: NativeActionClip | undefined;
+  readonly ladder: readonly (NativeActionClip | undefined)[];
 }
 
 /** A kit prepared for posing; one per kit. */
 export interface PoseRig {
-  readonly kit: PlayerKit;
+  readonly kit: NativePlayerKit;
   readonly bones: number;
   readonly parents: readonly number[];
   /** By lower case bone name. */
@@ -60,16 +65,23 @@ export interface PoseRig {
   /** The bone a weapon is merged on; -1 when the skeleton has none. */
   readonly wpn: number;
   readonly classes: ReadonlyMap<PoseClass, ClassClips>;
-  readonly actions: ReadonlyMap<string, PlayerClip>;
+  readonly actions: ReadonlyMap<PoseClass, ReadonlyMap<ClipMotion, PlayerClip>>;
+  readonly nativeActions: ReadonlyMap<string, NativeActionClip>;
   readonly weaponActions: ReadonlyMap<number, WeaponActions>;
+  readonly held: ReadonlyMap<number, Held>;
+  readonly empty: Held;
+  readonly aimChain: readonly { bone: number; pitch: number; yaw: number }[];
+  readonly support: readonly number[];
 }
 
 interface WeaponActions {
-  readonly fire: WeaponActionClip | null;
-  readonly reload: { readonly stand: WeaponActionClip; readonly crouch: WeaponActionClip } | null;
+  readonly fire: NativeActionClip | null;
+  readonly reload: { readonly stand: NativeActionClip; readonly crouch: NativeActionClip } | null;
+  readonly world: ReadonlyMap<string, NativeActionClip>;
+  readonly view: ReadonlyMap<string, NativeActionClip>;
 }
 
-export function createPoseRig(kit: PlayerKit): PoseRig {
+export function createPoseRig(kit: NativePlayerKit): PoseRig {
   const { bones: names, parents } = kit.skeleton;
   const index = new Map(names.map((name, bone) => [name.toLowerCase(), bone]));
   const upper = new Float32Array(names.length);
@@ -83,6 +95,7 @@ export function createPoseRig(kit: PlayerKit): PoseRig {
     if (upper[bone] === 1 && inSpine[bone] === 0) detachedWeaponBones.push(bone);
   });
   const classes = new Map<PoseClass, ClassClips>();
+  const nativeActions = new Map(kit.actionClips.map((clip) => [clip.name, clip]));
   for (const poseClass of new Set(kit.clips.map((clip) => clip.poseClass))) {
     const own = kit.clips.filter((clip) => clip.poseClass === poseClass);
     const idle = own.find((clip) => clip.motion === 'idle');
@@ -102,19 +115,46 @@ export function createPoseRig(kit: PlayerKit): PoseRig {
       walkSpeed: walk === null ? null : walk[0]!.speed ?? 0,
       runSpeed: run === null ? null : run[0]!.speed ?? 0,
       strides: { walk: stride(walk), run: stride(run), crouch: stride(crouch) },
+      takeoff: nativeActions.get(`jump_additive_start_${poseClass}`) ?? nativeActions.get('jump_additive_start'),
+      land: nativeActions.get(`jump_additive_land_${poseClass}`) ?? nativeActions.get('jump_additive_land'),
+      ladder: ['facing_slow', 'facing_fast', 'facing_crouch', 'back_slow', 'back_fast', 'back_crouch']
+        .map((branch) => nativeActions.get(`ladder_${branch}_${poseClass}`)),
     });
   }
-  const actions = new Map(kit.clips.filter((clip) => clip.direction === null).map((clip) => [actionKey(clip.poseClass, clip.motion), clip]));
-  const actionClips = new Map(kit.actionClips.map((clip) => [clip.name, clip]));
+  const actions = new Map<PoseClass, Map<ClipMotion, PlayerClip>>();
+  for (const clip of kit.clips) {
+    if (clip.direction !== null) continue;
+    let group = actions.get(clip.poseClass);
+    if (group === undefined) { group = new Map(); actions.set(clip.poseClass, group); }
+    group.set(clip.motion, clip);
+  }
   const weaponActions = new Map<number, WeaponActions>();
-  for (const [item, { fire, reload }] of kit.weapons) {
-    if (fire === null && reload === null) continue;
+  const bind = (actions: ReadonlyMap<string, string>) => new Map([...actions].map(([key, name]) => [key, nativeActions.get(name)!]));
+  const held = new Map<number, Held>();
+  const stash = (poseClass: PoseClass, delta: string | null): Held => ({
+    clips: classes.get(poseClass) ?? classes.values().next().value!, delta: delta === null ? null : kit.deltas.get(delta)!, poseClass,
+  });
+  for (const [item, { fire, reload, poseClass, delta, worldActions, viewmodelActions }] of kit.weapons) {
     weaponActions.set(item, {
-      fire: fire === null ? null : actionClips.get(fire)!,
-      reload: reload === null ? null : { stand: actionClips.get(reload.stand)!, crouch: actionClips.get(reload.crouch)! },
+      fire: fire === null ? null : nativeActions.get(fire)!,
+      reload: reload === null ? null : { stand: nativeActions.get(reload.stand)!, crouch: nativeActions.get(reload.crouch)! },
+      world: bind(worldActions),
+      view: bind(viewmodelActions),
     });
+    held.set(item, stash(poseClass, delta));
   }
-  return { kit, bones: names.length, parents, index, upper, detachedWeaponBones, wpn: index.get('wpn') ?? -1, classes, actions, weaponActions };
+  const aimChain = ([
+    ['spine_0', 0.30, 0.40], ['spine_1', 0.22, 0.25], ['spine_2', 0.18, 0.20], ['spine_3', 0.12, 0.15],
+    ['neck_0', 0.10, 0.08], ['head_0', 0.08, 0.06],
+  ] as const).flatMap(([name, pitch, yaw]) => {
+    const bone = index.get(name);
+    return bone === undefined ? [] : [{ bone, pitch: Number(pitch), yaw: Number(yaw) }];
+  });
+  // The arms inherit the spine chain, while the neck and head track independently above it.
+  if (aimChain.length === 1) aimChain[0] = { bone: aimChain[0]!.bone, pitch: 0.82, yaw: 1 };
+  const support = names.flatMap((name, bone) => /^(pelvis|head(?:_0)?|ball_[lr]|foot_[lr]|hand_[lr]|spine_[0123])$/i.test(name) ? [bone] : []);
+  return { kit, bones: names.length, parents, index, upper, detachedWeaponBones, wpn: index.get('wpn') ?? -1, classes,
+    actions, nativeActions, weaponActions, held, empty: stash(EMPTY_HANDED, null), aimChain, support };
 }
 
 interface Held {
@@ -123,19 +163,9 @@ interface Held {
   readonly poseClass: PoseClass;
 }
 
-function held(rig: PoseRig, item: number | null): Held {
-  const weapon = item === null ? undefined : rig.kit.weapons.get(item);
-  const poseClass = weapon?.poseClass ?? EMPTY_HANDED;
-  const clips = clipsForClass(rig, poseClass);
-  // The kit's reader checks that every named delta exists.
-  const delta = weapon?.delta ?? null;
-  return { clips, delta: delta === null ? null : rig.kit.deltas.get(delta)!, poseClass };
-}
-
 const clipsForClass = (rig: PoseRig, poseClass: PoseClass): ClassClips =>
   rig.classes.get(poseClass) ?? rig.classes.values().next().value!;
 
-const actionKey = (poseClass: PoseClass, motion: ClipMotion) => `${poseClass}/${motion}`;
 const angleDelta = (from: number, to: number) => (((to - from + 180) % 360 + 360) % 360 - 180);
 
 const clamp01 = (value: number) => Math.min(1, Math.max(0, value));
@@ -149,12 +179,6 @@ const stride = (clips: readonly PlayerClip[] | null) => clips === null ? null : 
 function runningWeight({ walkSpeed, runSpeed }: ClassClips, speed: number): number {
   return walkSpeed === null ? 1 :
     runSpeed === null || runSpeed <= walkSpeed ? 0 : clamp01((speed - walkSpeed) / (runSpeed - walkSpeed));
-}
-
-/** How much each gait shows at a speed and crouch; the share a gait the class lacks would have goes to standing. */
-function gaitWeights(clips: ClassClips, speed: number, duck: number): Record<Gait, number> {
-  const running = runningWeight(clips, speed);
-  return { walk: (1 - duck) * (1 - running), run: (1 - duck) * running, crouch: duck };
 }
 
 /** Units per gait cycle at a speed and crouch; zero when the class has no gait. */
@@ -195,46 +219,88 @@ export interface PlayerTrack {
   readonly actions: Uint8Array;
   readonly actionStart: Float64Array;
   readonly corpseFrame: Int32Array;
+  readonly episodeStart: Float64Array;
+  readonly ladderDistance: Float64Array;
+  readonly ladderSpeed: Float32Array;
   readonly weaponFires: readonly WeaponFire[];
   readonly weaponStates: readonly WeaponState[];
+  readonly hurts: readonly HitCue[];
+  readonly deaths: readonly HitCue[];
+  readonly throws: readonly ThrowCue[];
+  readonly knifeCues: readonly KnifeCue[];
 }
 
 export type PlayerMotion = ReadonlyMap<string, PlayerTrack>;
 
 export interface MotionSample {
-  readonly vx: number;
-  readonly vy: number;
-  readonly cycles: number;
+  vx: number;
+  vy: number;
+  cycles: number;
 }
 
-const STILL: MotionSample = { vx: 0, vy: 0, cycles: 0 };
-
-const ACTIONS = ['turnLeft', 'turnRight', 'jump', 'plant', 'defuse', 'flashed', 'death'] as const;
+const ACTIONS = ['turnLeft', 'turnRight', 'jump', 'land', 'ladder', 'plant', 'defuse', 'flashed', 'death'] as const;
 type Action = typeof ACTIONS[number];
-interface ActionSample { readonly kind: Action; readonly age: number }
+interface ActionSample {
+  kind: Action;
+  age: number;
+  clip?: string | undefined;
+  phase?: number | undefined;
+  speed?: number | undefined;
+}
 export interface FigureMotion {
-  readonly bodyYaw: number;
-  readonly action: ActionSample | null;
+  bodyYaw: number;
+  action: ActionSample | null;
   /** Player origin from the first observed dead frame, if the death was observed. */
-  readonly corpsePosition: readonly number[] | null;
+  corpsePosition: readonly number[] | null;
+  flinch?: { clip: string; age: number } | undefined;
+}
+
+export class FigureMotionScratch {
+  readonly result: FigureMotion = { bodyYaw: 0, action: null, corpsePosition: null };
+  readonly action: ActionSample = { kind: 'death', age: 0 };
+  readonly flinch = { clip: '', age: 0 };
 }
 
 type WeaponFire = NonNullable<ReplayFrameRecord['weapon_fires']>[number];
+export type PlayerReplayEvents = Pick<ReplaySlice, 'hurtEvents' | 'deathEvents' | 'grenadeThrowEvents'>;
+type HurtEvent = PlayerReplayEvents['hurtEvents'][number];
+type DeathEvent = PlayerReplayEvents['deathEvents'][number];
+type Direction = 'front' | 'rear' | 'left' | 'right';
+interface HitCue { readonly tick: number; readonly clip: string; readonly origin?: readonly number[] | undefined }
+interface ThrowCue { readonly tick: number; readonly item: number; readonly strength: number | null }
+interface KnifeCue { readonly tick: number; readonly item: number; readonly heavy: boolean; readonly hit: boolean; readonly back: boolean }
+const THROW_ITEMS = { flash: 43, he: 44, smoke: 45, molotov: 46, decoy: 47, incendiary: 48 };
+const isKnife = (item: number) => item === 41 || item === 42 || item === 59 || item >= 500 && item < 600;
+const isGrenade = (item: number) => item >= 43 && item <= 48;
 
 interface WeaponState {
   readonly tick: number;
   readonly item: number | null;
+  readonly entity: number | null;
   readonly fireSince: number;
+  readonly drawStart: number | null;
   readonly reloadStart: number | null;
+  readonly reloadEmpty: boolean;
+  readonly silencer: boolean | null;
+  readonly silencerStart: number | null;
+  readonly boltStart: number | null;
+  readonly pinStart: number | null;
+  readonly strength: number | null;
+  readonly ammo: number | null;
 }
 
-type WeaponActionSample =
-  | { readonly kind: 'fire'; readonly age: number }
-  | { readonly kind: 'reload'; readonly age: number; readonly remaining: number };
+export interface WeaponActionSample {
+  kind: 'fire' | 'reload' | 'native';
+  age: number;
+  remaining?: number | undefined;
+  clip?: NativeActionClip | undefined;
+  hold?: boolean | undefined;
+}
 
 function actionOf(player: ReplayFrameRecord['players'][number], turn: number, rise: number): Action | null {
   if (!player.alive) return 'death';
   const motion = player.motion;
+  if (motion?.on_ladder) return 'ladder';
   if (motion?.defusing) return 'defuse';
   if (motion?.planting) return 'plant';
   if ((motion?.flash_remaining ?? 0) > 0.1) return 'flashed';
@@ -251,13 +317,97 @@ function withinStep(dx: number, dy: number, dz: number): boolean {
     Math.hypot(dx, dy, dz) <= MAX_STEP;
 }
 
+function appendEvent<T>(index: Map<string, T[]>, id: string, event: T): void {
+  let events = index.get(id);
+  if (events === undefined) { events = []; index.set(id, events); }
+  events.push(event);
+}
+
+function hitDirection(victim: ReplayFrameRecord['players'][number] | undefined, attacker: ReplayFrameRecord['players'][number] | undefined): Direction {
+  if (victim === undefined || attacker === undefined || victim.id === attacker.id) return 'front';
+  const azimuth = Math.atan2(attacker.position[1] - victim.position[1], attacker.position[0] - victim.position[0]) * 180 / Math.PI;
+  const direction = angleDelta(victim.yaw, azimuth);
+  if (Math.abs(direction) <= 45) return 'front';
+  if (Math.abs(direction) >= 135) return 'rear';
+  return direction > 0 ? 'left' : 'right';
+}
+
+function indexCombat(
+  frames: readonly ReplayFrameRecord[], players: ReadonlyMap<string, readonly (ReplayFrameRecord['players'][number] | undefined)[]>,
+  fires: ReadonlyMap<string, readonly WeaponFire[]>, tickRate: number, events?: PlayerReplayEvents,
+) {
+  const hurts = new Map<string, HitCue[]>();
+  const deaths = new Map<string, HitCue[]>();
+  const throws = new Map<string, ThrowCue[]>();
+  const knives = new Map<string, KnifeCue[]>();
+  const hitSource = (event: HurtEvent | DeathEvent, index: number) =>
+    event.attacker_player_id === null ? undefined : players.get(event.attacker_player_id)?.[index];
+  for (const [id, shots] of fires) {
+    for (const shot of shots) {
+      if (!isKnife(shot.weapon_item)) continue;
+      const input = players.get(id)?.[frameIndexAtTick(frames, shot.tick)]?.input;
+      appendEvent(knives, id, { tick: shot.tick, item: shot.weapon_item, heavy: input?.secondary_fire === true, hit: false, back: false });
+    }
+  }
+  for (const event of events?.hurtEvents ?? []) {
+    const frame = frameIndexAtTick(frames, event.tick);
+    const victim = players.get(event.victim_player_id)?.[frame];
+    const attacker = hitSource(event, frame);
+    const direction = hitDirection(victim, attacker);
+    const region = event.headshot || event.hitgroup === 1 ? 'head'
+      : event.hitgroup === 3 || event.hitgroup === 6 || event.hitgroup === 7 ? 'stomach' : 'chest';
+    const variant = direction === 'front' || region === 'stomach' && direction !== 'rear' ? '' : `_${direction}`;
+    appendEvent(hurts, event.victim_player_id, { tick: event.tick, clip: `flinch_${region}${variant}` });
+    const id = event.attacker_player_id;
+    const item = attacker?.weapon_item ?? null;
+    if (id === null || item === null || !isKnife(item)) continue;
+    const cues = knives.get(id);
+    const index = cues === undefined ? -1 : latestAtTick(cues, event.tick);
+    const shot = cues?.[index];
+    const back = direction === 'rear';
+    // Secondary attack is available only for some recordings. Large damage
+    // without that input is evidence of a heavy hit, including a backstab.
+    const heavy = attacker?.input?.secondary_fire === true || event.damage >= 55;
+    if (shot?.item === item && event.tick - shot.tick <= tickRate * 0.1) {
+      cues![index] = { ...shot, heavy, hit: true, back };
+    } else {
+      // The current producer filters knife weapon_fire. A hurt with a
+      // matching active knife still provides an exact observed attack tick.
+      appendEvent(knives, id, { tick: event.tick, item, heavy, hit: true, back });
+      if (cues !== undefined && index + 1 < cues.length - 1) cues.sort((a, b) => a.tick - b.tick);
+    }
+  }
+  for (const event of events?.deathEvents ?? []) {
+    const index = frameIndexAtTick(frames, event.tick);
+    const own = players.get(event.victim_player_id);
+    const at = own?.[index];
+    const before = at?.alive ? at : own?.[index - 1];
+    const direction = hitDirection(before, hitSource(event, index));
+    const clip = event.headshot || event.hitgroup === 1 ? 'death_poses_head'
+      : (before?.duck ?? 0) >= 0.5 ? 'death_poses_crouch_body'
+      : event.hitgroup === 3 ? 'death_gut_a'
+      : direction === 'rear' || direction === 'right' ? 'death_chest_b' : 'death_chest_a';
+    const origin = at !== undefined && before !== undefined && withinStep(
+      (at.position[0] - before.position[0]) * 4, (at.position[1] - before.position[1]) * 4,
+      (at.position[2] - before.position[2]) * 4,
+    ) ? at.position : before?.position ?? at?.position;
+    appendEvent(deaths, event.victim_player_id, { tick: event.tick, clip, origin });
+  }
+  for (const event of events?.grenadeThrowEvents ?? []) {
+    appendEvent(throws, event.player_id, { tick: event.tick, item: THROW_ITEMS[event.kind], strength: event.strength });
+  }
+  return { hurts, deaths, throws, knives };
+}
+
 /** Every player's gait phase and velocity over the frames; computed once when the frames or the kit change. */
-export function playerMotion(rig: PoseRig, frames: readonly ReplayFrameRecord[], tickRate: number): PlayerMotion {
+export function playerMotion(rig: PoseRig, frames: readonly ReplayFrameRecord[], tickRate: number, events?: PlayerReplayEvents): PlayerMotion {
   const count = frames.length;
   const samples = new Map<string, Array<ReplayFrameRecord['players'][number] | undefined>>();
   const weaponFires = new Map<string, WeaponFire[]>();
+  const items = new Set<number>();
   frames.forEach((frame, index) => {
     for (const player of frame.players) {
+      if (player.weapon_item !== null) items.add(player.weapon_item);
       let own = samples.get(player.id);
       if (own === undefined) { own = new Array(count); samples.set(player.id, own); }
       own[index] = player;
@@ -268,17 +418,21 @@ export function playerMotion(rig: PoseRig, frames: readonly ReplayFrameRecord[],
       own.push(fire);
     }
   });
+  prepareWorldActions(rig, items);
   const motion = new Map<string, PlayerTrack>();
   const secondsBetween = new Float64Array(count);
   for (let i = 1; i < count; i += 1) secondsBetween[i] = (frames[i]!.tick - frames[i - 1]!.tick) / tickRate;
   const segmentX = new Float64Array(count);
   const segmentY = new Float64Array(count);
   const emptyClips = clipsForClass(rig, EMPTY_HANDED);
+  const combat = indexCombat(frames, samples, weaponFires, tickRate, events);
   for (const [id, players] of samples) {
     const cycles = new Float64Array(count);
     const vx = new Float32Array(count);
     const vy = new Float32Array(count);
     const moving = new Uint8Array(count);
+    const ladderDistance = new Float64Array(count);
+    const ladderSpeed = new Float32Array(count);
     let item: number | null = null;
     let clips = emptyClips;
     for (let index = 0; index + 1 < count; index += 1) {
@@ -291,6 +445,8 @@ export function playerMotion(rig: PoseRig, frames: readonly ReplayFrameRecord[],
       const dz = next.position[2] - player.position[2];
       if (!withinStep(dx, dy, dz)) continue;
       moving[index] = 1;
+      ladderDistance[index + 1] = player.motion?.on_ladder && next.motion?.on_ladder ? ladderDistance[index]! + dz : 0;
+      if (player.motion?.on_ladder) ladderSpeed[index] = dz / seconds;
       segmentX[index] = dx / seconds;
       segmentY[index] = dy / seconds;
       if (dx === 0 && dy === 0) continue;
@@ -299,7 +455,7 @@ export function playerMotion(rig: PoseRig, frames: readonly ReplayFrameRecord[],
         clips = item === null ? emptyClips : clipsForClass(rig, rig.kit.weapons.get(item)?.poseClass ?? EMPTY_HANDED);
       }
       const distance = Math.hypot(dx, dy);
-      const duck = (Math.fround(player.duck) + Math.fround(next.duck)) / 2;
+      const duck = smoothstep(0, 1, (Math.fround(player.duck) + Math.fround(next.duck)) / 2);
       const length = gaitStride(clips, distance / seconds, duck);
       if (length > 0) cycles[index + 1] = cycles[index]! + distance / length;
     }
@@ -315,6 +471,7 @@ export function playerMotion(rig: PoseRig, frames: readonly ReplayFrameRecord[],
     const actions = new Uint8Array(count);
     const actionStart = new Float64Array(count);
     const corpseFrame = new Int32Array(count).fill(-1);
+    const episodeStart = new Float64Array(count);
     const weaponStates: WeaponState[] = [];
     let weapon: WeaponState | undefined;
     let turn = 0;
@@ -323,15 +480,40 @@ export function playerMotion(rig: PoseRig, frames: readonly ReplayFrameRecord[],
       const previous = players[index - 1];
       const tick = frames[index]!.tick;
       const dt = previous === undefined ? 0 : secondsBetween[index]!;
-      const continuous = dt > 0 && dt <= 1;
+      const pawn = player?.motion?.pawn_entity ?? null;
+      const previousPawn = previous?.motion?.pawn_entity ?? null;
+      const continuous = dt > 0 && dt <= 1 && (pawn === previousPawn || pawn === null || previousPawn === null)
+        && (!player?.alive || !previous!.alive || moving[index - 1] === 1);
+      const newLife = player?.alive && (!continuous || !previous!.alive);
+      episodeStart[index] = !continuous || newLife ? tick : episodeStart[index - 1]!;
       const currentItem = player?.alive ? player.weapon_item : null;
+      const observedEntity = player?.motion?.active_weapon_entity ?? null;
+      const ammo = player?.motion?.active_weapon_ammo ?? null;
+      const observedSilencer = player?.motion?.silencer_on ?? null;
+      const bolt = player?.motion?.needs_bolt_action === true;
+      const pin = player?.motion?.pin_pulled === true;
+      const strength = player?.motion?.throw_strength ?? null;
       const reloading = currentItem !== null && player?.motion?.reloading === true;
-      const sameWeapon = continuous && weapon?.item === currentItem;
-      if (currentItem !== (weapon?.item ?? null) || currentItem !== null && !sameWeapon
-        || reloading !== (weapon?.reloadStart != null)) {
+      const sameWeapon = currentItem !== null && continuous && !newLife && weapon?.item === currentItem
+        && (weapon.entity === observedEntity || weapon.entity === null || observedEntity === null);
+      const entity = observedEntity ?? (sameWeapon ? weapon!.entity : null);
+      const silencer = observedSilencer ?? (sameWeapon ? weapon!.silencer : null);
+      if (currentItem !== null && (!sameWeapon || entity !== weapon?.entity || ammo !== weapon?.ammo
+        || reloading !== (weapon?.reloadStart != null) || pin !== (weapon?.pinStart != null)
+        || bolt !== (weapon?.boltStart != null) || silencer !== weapon?.silencer || strength !== weapon?.strength)
+        || currentItem === null && weapon?.item != null) {
+        const reloadStart = reloading ? sameWeapon ? weapon!.reloadStart ?? tick : tick : null;
+        const reloadEdge = reloadStart !== null && reloadStart === tick;
         weapon = {
-          tick, item: currentItem, fireSince: sameWeapon && !reloading ? weapon!.fireSince : tick,
-          reloadStart: reloading ? tick : null,
+          tick, item: currentItem, entity,
+          fireSince: sameWeapon && !reloadEdge ? weapon!.fireSince : tick,
+          drawStart: sameWeapon ? weapon!.drawStart : currentItem !== null && previous?.alive && continuous ? tick : null,
+          reloadStart, reloadEmpty: reloadEdge ? (sameWeapon ? weapon!.ammo ?? ammo : ammo) === 0 : sameWeapon && weapon!.reloadEmpty,
+          silencer, silencerStart: sameWeapon && silencer !== null
+            ? weapon!.silencer !== null && weapon!.silencer !== silencer ? tick : weapon!.silencerStart : null,
+          boltStart: bolt ? sameWeapon ? weapon!.boltStart ?? tick : tick : null,
+          pinStart: pin ? sameWeapon ? weapon!.pinStart ?? tick : tick : null,
+          strength, ammo,
         };
         weaponStates.push(weapon);
       }
@@ -355,7 +537,12 @@ export function playerMotion(rig: PoseRig, frames: readonly ReplayFrameRecord[],
         bodyYaw[index] = player.yaw - Math.max(-55, Math.min(55, delta - Math.max(-maxStep, Math.min(maxStep, delta))));
       }
       const rise = continuous && moving[index - 1] === 1 ? (player.position[2] - previous!.position[2]) / dt : 0;
-      const action = actionOf(player, turn, rise);
+      let action = actionOf(player, turn, rise);
+      if (continuous && player.alive && (action === null || action === 'turnLeft' || action === 'turnRight')) {
+        const last = ACTIONS[actions[index - 1]! - 1];
+        const land = currentItem === null ? rig.empty.clips.land : (rig.held.get(currentItem) ?? rig.empty).clips.land;
+        if (last === 'jump' || last === 'land' && (tick - actionStart[index - 1]!) / tickRate < (land?.duration ?? 0)) action = 'land';
+      }
       const code = action === null ? 0 : ACTIONS.indexOf(action) + 1;
       actions[index] = code;
       actionStart[index] = continuous && actions[index - 1] === code ? actionStart[index - 1]! : tick;
@@ -367,64 +554,291 @@ export function playerMotion(rig: PoseRig, frames: readonly ReplayFrameRecord[],
         } else corpseFrame[index] = corpseFrame[index - 1]!;
       }
     }
-    motion.set(id, { cycles, vx, vy, moving, bodyYaw, actions, actionStart, corpseFrame, weaponFires: weaponFires.get(id) ?? [], weaponStates });
+    motion.set(id, { cycles, vx, vy, moving, bodyYaw, actions, actionStart, corpseFrame, episodeStart, ladderDistance, ladderSpeed,
+      weaponFires: weaponFires.get(id) ?? [], weaponStates, hurts: combat.hurts.get(id) ?? [], deaths: combat.deaths.get(id) ?? [],
+      throws: combat.throws.get(id) ?? [], knifeCues: combat.knives.get(id) ?? [] });
   }
   return motion;
 }
 
 /** A player's velocity and gait cycles at a tick, interpolated as its position is. */
-export function motionAt(motion: PlayerMotion, frames: readonly ReplayFrameRecord[], playerId: string, tick: number): MotionSample {
+export function motionAt(motion: PlayerMotion, frames: readonly ReplayFrameRecord[], playerId: string, tick: number,
+  out: MotionSample = { vx: 0, vy: 0, cycles: 0 }): MotionSample {
   const track = motion.get(playerId);
   const index = frameIndexAtTick(frames, tick);
-  if (track === undefined || index < 0) return STILL;
-  if (track.moving[index] !== 1) return { vx: 0, vy: 0, cycles: track.cycles[index]! };
-  const start = frames[index]!.tick;
-  const amount = clamp01((tick - start) / (frames[index + 1]!.tick - start));
-  const lerp = (values: Float32Array | Float64Array) => values[index]! + (values[index + 1]! - values[index]!) * amount;
-  return { vx: lerp(track.vx), vy: lerp(track.vy), cycles: lerp(track.cycles) };
+  out.vx = out.vy = 0;
+  out.cycles = track?.cycles[index] ?? 0;
+  if (track !== undefined && track.moving[index] === 1) {
+    const start = frames[index]!.tick;
+    const weight = clamp01((tick - start) / (frames[index + 1]!.tick - start));
+    out.vx = track.vx[index]! + (track.vx[index + 1]! - track.vx[index]!) * weight;
+    out.vy = track.vy[index]! + (track.vy[index + 1]! - track.vy[index]!) * weight;
+    out.cycles += (track.cycles[index + 1]! - out.cycles) * weight;
+  }
+  return out;
 }
 
 /** Body direction and action start stay identical when playback jumps straight to this tick. */
-export function figureMotionAt(motion: PlayerMotion, frames: readonly ReplayFrameRecord[], playerId: string, tick: number, tickRate: number, yaw: number): FigureMotion {
+export function figureMotionAt(motion: PlayerMotion, frames: readonly ReplayFrameRecord[], playerId: string, tick: number, tickRate: number, yaw: number,
+  scratch = new FigureMotionScratch()): FigureMotion {
+  const { result, action, flinch } = scratch;
+  result.bodyYaw = yaw;
+  result.action = null;
+  result.corpsePosition = null;
+  result.flinch = undefined;
   const track = motion.get(playerId);
   const index = frameIndexAtTick(frames, tick);
-  if (track === undefined || index < 0) return { bodyYaw: yaw, action: null, corpsePosition: null };
+  if (track === undefined || index < 0) return result;
   const code = track.actions[index]!;
-  const action = code === 0 ? null : { kind: ACTIONS[code - 1]!, age: (tick - track.actionStart[index]!) / tickRate };
-  let bodyYaw = track.bodyYaw[index]!;
+  const kind = ACTIONS[code - 1];
+  const age = (tick - track.actionStart[index]!) / tickRate;
+  const deathCue = deathAt(track, index, tick);
+  const dead = deathCue !== undefined;
+  if (dead || kind !== undefined) {
+    action.kind = dead ? 'death' : kind!;
+    action.age = dead ? (tick - deathCue.tick) / tickRate : age;
+    action.clip = deathCue?.clip;
+    action.speed = action.phase = undefined;
+    result.action = action;
+  }
+  result.bodyYaw = track.bodyYaw[index]!;
   if (track.moving[index] === 1) {
     const start = frames[index]!.tick;
     const amount = clamp01((tick - start) / (frames[index + 1]!.tick - start));
-    bodyYaw += angleDelta(bodyYaw, track.bodyYaw[index + 1]!) * amount;
+    result.bodyYaw += angleDelta(result.bodyYaw, track.bodyYaw[index + 1]!) * amount;
+    if (kind === 'ladder' && !dead) {
+      const speed = track.ladderSpeed[index]!;
+      action.speed = speed;
+      action.phase = (track.ladderDistance[index]! + speed * (tick - start) / tickRate) / 64;
+    }
+  }
+  if (kind === 'ladder' && !dead && track.moving[index] !== 1) {
+    action.speed = track.ladderSpeed[index - 1] ?? 0;
+    action.phase = track.ladderDistance[index]! / 64;
   }
   const death = track.corpseFrame[index]!;
-  const corpse = death < 0 ? undefined : frames[death]!.players.find((player) => player.id === playerId);
-  return { bodyYaw, action, corpsePosition: corpse?.position ?? null };
+  result.corpsePosition = deathCue?.origin ?? null;
+  if (result.corpsePosition === null && death >= 0) {
+    for (const player of frames[death]!.players) {
+      if (player.id === playerId) { result.corpsePosition = player.position; break; }
+    }
+  }
+  const hurt = track.hurts[latestAtTick(track.hurts, tick)];
+  const hurtAge = hurt === undefined ? Infinity : (tick - hurt.tick) / tickRate;
+  if (!dead && hurt !== undefined && hurt.tick >= track.episodeStart[index]! && hurtAge <= 1) {
+    flinch.clip = hurt.clip;
+    flinch.age = hurtAge;
+    result.flinch = flinch;
+  }
+  return result;
+}
+
+function deathAt(track: PlayerTrack, index: number, tick: number): HitCue | undefined {
+  const cue = track.deaths[latestAtTick(track.deaths, tick)];
+  return cue !== undefined && cue.tick >= track.episodeStart[index]! ? cue : undefined;
+}
+
+export function playerDeadAt(motion: PlayerMotion, frames: readonly ReplayFrameRecord[], playerId: string, tick: number): boolean {
+  const track = motion.get(playerId);
+  return track !== undefined && deathAt(track, frameIndexAtTick(frames, tick), tick) !== undefined;
 }
 
 /** Exact shots can precede the retained snapshot in which they were transported. */
 export function weaponMotionAt(
-  rig: PoseRig, motion: PlayerMotion, playerId: string, tick: number, tickRate: number, item: number | null,
+  rig: PoseRig, motion: PlayerMotion, playerId: string, tick: number, tickRate: number, item: number | null, duck = 0,
+  out: WeaponActionSample = { kind: 'fire', age: 0 },
 ): WeaponActionSample | null {
   const clips = item === null ? undefined : rig.weaponActions.get(item);
   const track = motion.get(playerId);
   if (track === undefined || clips === undefined) return null;
   const index = latestAtTick(track.weaponStates, tick);
   const state = track.weaponStates[index];
-  if (state?.item !== item) return null;
+  if (state?.item !== item || item === null) return null;
+  const thrown = throwSince(track, state, tick);
+  if (thrown !== undefined) {
+    const strength = thrown.strength ?? state.strength;
+    const clip = clips.world.get(throwBranch(strength, duck)) ?? clips.world.get(throwBranch(strength, 0));
+    return nativeSample(out, clip, thrown.tick, tick, tickRate);
+  }
+  const knife = knifeSince(track, state, tick);
+  if (knife !== undefined) {
+    const key = knife.heavy ? knife.back ? 'backstab' : 'frontstab' : 'frontswing';
+    const crouch = duck >= 0.5 && knife.heavy ? clips.world.get(knife.back ? 'backstab_crouching' : 'frontstab_crouching') : undefined;
+    return nativeSample(out, crouch ?? clips.world.get(key), knife.tick, tick, tickRate);
+  }
   const fireIndex = latestAtTick(track.weaponFires, tick);
   const fire = track.weaponFires[fireIndex];
-  const shot = fire?.weapon_item === item && fire.tick >= state.fireSince ? fire : null;
-  if (shot !== null) {
-    const age = (tick - shot.tick) / tickRate;
-    return clips.fire !== null && age <= clips.fire.duration ? { kind: 'fire', age } : null;
+  if (matchesShot(fire, state)) {
+    const age = (tick - fire.tick) / tickRate;
+    if (clips.fire !== null && age <= clips.fire.duration) return weaponSample(out, 'fire', age);
   }
-  if (state.reloadStart === null || clips.reload === null) return null;
-  const age = (tick - state.reloadStart) / tickRate;
-  if (age >= Math.max(clips.reload.stand.duration, clips.reload.crouch.duration)) return null;
-  const nextFire = track.weaponFires[fireIndex + 1];
-  const reloadEnd = Math.min(track.weaponStates[index + 1]?.tick ?? Infinity, nextFire?.weapon_item === item ? nextFire.tick : Infinity);
-  return { kind: 'reload', age, remaining: (reloadEnd - tick) / tickRate };
+  if (isGrenade(item) && state.pinStart !== null) {
+    return nativeSample(out, stancedClip(clips.world, 'pullpin', 'pullpin_crouch', duck),
+      state.pinStart, tick, tickRate, Infinity, true);
+  }
+  if (state.reloadStart !== null && clips.reload !== null && !matchesShot(fire, state)) {
+    const age = (tick - state.reloadStart) / tickRate;
+    if (age < Math.max(clips.reload.stand.duration, clips.reload.crouch.duration)) {
+      return weaponSample(out, 'reload', age, (reloadEnd(track, state, index, fireIndex) - tick) / tickRate);
+    }
+  }
+  if (state.drawStart !== null && !matchesShot(fire, state)) {
+    return nativeSample(out, stancedClip(clips.world, 'draw', 'draw_crouch', duck), state.drawStart, tick, tickRate);
+  }
+  return null;
+}
+
+function matchesShot(fire: WeaponFire | undefined, state: WeaponState): fire is WeaponFire {
+  return fire !== undefined && fire.weapon_item === state.item && fire.tick >= state.fireSince
+    && (fire.weapon_entity == null || state.entity === null || fire.weapon_entity === state.entity);
+}
+
+function reloadEnd(track: PlayerTrack, state: WeaponState, index: number, shotIndex: number): number {
+  let end = Infinity;
+  for (let next = index + 1; next < track.weaponStates.length; next += 1) {
+    const interval = track.weaponStates[next]!;
+    if (interval.reloadStart !== state.reloadStart) { end = interval.tick; break; }
+  }
+  const fire = track.weaponFires[shotIndex + 1];
+  return matchesShot(fire, state) ? Math.min(fire.tick, end) : end;
+}
+
+function throwSince(track: PlayerTrack, state: WeaponState, tick: number): ThrowCue | undefined {
+  const thrown = track.throws[latestAtTick(track.throws, tick)];
+  return thrown?.item === state.item && thrown.tick >= state.fireSince ? thrown : undefined;
+}
+
+function knifeSince(track: PlayerTrack, state: WeaponState, tick: number): KnifeCue | undefined {
+  const knife = track.knifeCues[latestAtTick(track.knifeCues, tick)];
+  return knife?.item === state.item && knife.tick >= state.fireSince ? knife : undefined;
+}
+
+function throwBranch(strength: number | null, duck: number): string {
+  const weak = strength !== null && strength < 0.5;
+  if (duck >= 0.5) return weak ? 'crouch_throw_near' : 'crouch_throw_far';
+  return weak ? 'throw_underhand' : 'throw_overhand';
+}
+
+function stancedClip(clips: ReadonlyMap<string, NativeActionClip>, standing: string, crouching: string, duck: number) {
+  return (duck >= 0.5 ? clips.get(crouching) : undefined) ?? clips.get(standing);
+}
+
+function nativeSample(out: WeaponActionSample, clip: NativeActionClip | undefined, start: number, tick: number, tickRate: number,
+  remaining = Infinity, hold = false): WeaponActionSample | null {
+  const seconds = (tick - start) / tickRate;
+  return clip === undefined || seconds > clip.duration && !hold ? null
+    : weaponSample(out, 'native', Math.min(seconds, clip.duration), remaining, clip, hold);
+}
+
+function weaponSample(out: WeaponActionSample, kind: WeaponActionSample['kind'], age: number, remaining?: number,
+  clip?: NativeActionClip, hold?: boolean): WeaponActionSample {
+  out.kind = kind;
+  out.age = age;
+  out.remaining = remaining;
+  out.clip = clip;
+  out.hold = hold;
+  return out;
+}
+
+/** Reusable selection for the in-eye rig. The same age drives its primary and secondary tracks. */
+export interface ViewmodelAction {
+  clip: NativeActionClip | null;
+  idle: NativeActionClip | null;
+  idleAge: number;
+  age: number;
+}
+
+export function viewmodelMotionAt(rig: PoseRig, motion: PlayerMotion, player: ReplayFrameRecord['players'][number],
+  tick: number, tickRate: number, out: ViewmodelAction): void {
+  const item = player.weapon_item;
+  const clips = item === null ? undefined : rig.weaponActions.get(item)?.view;
+  const track = motion.get(player.id);
+  out.idle = clips?.get('idle') ?? null;
+  out.clip = out.idle;
+  out.age = out.idleAge = 0;
+  if (clips === undefined || track === undefined || item === null || !player.alive) return;
+  const index = latestAtTick(track.weaponStates, tick);
+  const state = track.weaponStates[index];
+  if (state?.item !== item) return;
+  if (state.ammo === 0) out.idle = clips.get('idle_slide_back') ?? out.idle;
+  out.clip = out.idle;
+  if (out.idle !== null && out.idle.duration > 0) {
+    out.idleAge = ((tick - (state.drawStart ?? state.fireSince)) / tickRate) % out.idle.duration;
+    out.age = out.idleAge;
+  }
+  const thrown = throwSince(track, state, tick);
+  const knife = knifeSince(track, state, tick);
+  const fireIndex = latestAtTick(track.weaponFires, tick);
+  const fire = track.weaponFires[fireIndex];
+  const shot = matchesShot(fire, state) ? fire : undefined;
+  const shotAge = shot === undefined ? Infinity : (tick - shot.tick) / tickRate;
+  let clip: NativeActionClip | undefined;
+  let age = 0;
+  if (thrown !== undefined) {
+    clip = clips.get(throwBranch(thrown.strength ?? state.strength, 0));
+    age = (tick - thrown.tick) / tickRate;
+  } else if (state.pinStart !== null) {
+    clip = clips.get('pullpin');
+    age = (tick - state.pinStart) / tickRate;
+    if (age >= (clip?.duration ?? 0)) {
+      const strength = state.strength ?? 1;
+      const charge = clips.get(strength < 0.25 ? 'throwcharge_low' : strength < 0.75 ? 'throwcharge_mid' : 'throwcharge_high');
+      age = charge === undefined ? clip?.duration ?? 0 : Math.min(charge.duration, age - (clip?.duration ?? 0));
+      clip = charge ?? clip;
+    }
+  } else if (knife !== undefined) {
+    clip = knife.back && knife.heavy ? clips.get('heavy_backstab') : undefined;
+    clip ??= clips.get(knife.heavy ? knife.hit ? 'heavy_hit' : 'heavy_miss' : knife.hit ? 'light_hit' : 'light_miss');
+    age = (tick - knife.tick) / tickRate;
+  } else if (shot !== undefined && shot.tick >= (state.silencerStart ?? -Infinity)) {
+    const shotStateIndex = latestAtTick(track.weaponStates, shot.tick);
+    const post = track.weaponStates[shotStateIndex];
+    const pre = post?.tick === shot.tick ? track.weaponStates[shotStateIndex - 1] : undefined;
+    const lastRound = pre?.ammo != null && pre.ammo !== post?.ammo && matchesShot(shot, pre)
+      ? post?.ammo === 0 : post?.ammo === 1 || post?.ammo === 0;
+    if (item === 2) {
+      const first = latestAtTick(track.weaponFires, state.fireSince - Number.EPSILON * state.fireSince) + 1;
+      const left = (fireIndex - first) % 2 === 0;
+      clip = clips.get(left ? lastRound ? 'shoot_leftlast' : 'shoot_left' : lastRound ? 'shoot_rightlast' : 'shoot_right')
+        ?? clips.get(left ? 'shoot_left' : 'shoot_right');
+    }
+    clip ??= (lastRound ? clips.get('shoot_empty') : undefined) ?? clips.get('shoot');
+    age = shotAge;
+  } else if (state.reloadStart !== null) {
+    clip = (state.reloadEmpty ? clips.get('reload_empty') : undefined) ?? clips.get('reload');
+    age = (tick - state.reloadStart) / tickRate;
+    if (clip === undefined) {
+      const start = clips.get('reload_start');
+      const loop = clips.get('reload_loop');
+      const end = clips.get('reload_end');
+      const remaining = (reloadEnd(track, state, index, fireIndex) - tick) / tickRate;
+      const elapsed = age - (start?.duration ?? 0);
+      if (start !== undefined && elapsed <= 0) clip = start;
+      else if (end !== undefined && remaining < end.duration) { clip = end; age = end.duration - remaining; }
+      else if (loop !== undefined) { clip = loop; age = loop.duration === 0 ? 0 : Math.max(0, elapsed) % loop.duration; }
+    }
+  } else if (state.silencerStart !== null) {
+    clip = clips.get(state.silencer ? 'silencer_attach' : 'silencer_detach');
+    age = (tick - state.silencerStart) / tickRate;
+  }
+  if (state.boltStart !== null && (shot === undefined || shotAge > (clip?.duration ?? 0))) {
+    // The native AWP fire clip contains the bolt cycle. Seed it at the
+    // authored ejection window if the recording opens with a pending bolt.
+    const bolt = clips.get('shoot');
+    const boltStart = bolt?.events.find(isShellEvent)?.start ?? 0.375;
+    clip = bolt;
+    age = (tick - state.boltStart) / tickRate + (bolt?.duration ?? 0) * boltStart;
+  }
+  if ((clip === undefined || age > clip.duration) && state.drawStart !== null
+    && (shot === undefined || shot.tick < state.drawStart) && state.reloadStart === null && state.silencerStart === null) {
+    clip = clips.get('draw');
+    age = (tick - state.drawStart) / tickRate;
+  }
+  if (clip !== undefined && age <= clip.duration) { out.clip = clip; out.age = age; }
+}
+
+function isShellEvent(event: PlayerPoseTrack['events'][number]): boolean {
+  return event.strings['m_attachmentPoint0'] === 'shell_eject' || event.name.toLowerCase().includes('shell');
 }
 
 function latestAtTick(entries: readonly { readonly tick: number }[], tick: number): number {
@@ -450,14 +864,16 @@ export interface PoseInput {
   readonly aimPitch?: number;
   readonly aimYaw?: number;
   readonly action?: ActionSample | null;
+  readonly flinch?: FigureMotion['flinch'];
   readonly weaponAction?: WeaponActionSample | null;
   readonly motion: MotionSample;
 }
 
-type PoseChannels = Pick<PoseBuffers, 'rig' | 't' | 'q' | 's'>;
+type PoseChannels = Pick<SkeletonPose, 'bones' | 't' | 'q' | 's'>;
 
-/** Working arrays of one rig; every call overwrites what it reads, so nothing carries over between ticks. */
-export class PoseBuffers {
+/** Reusable local and model-space channels for any rig in the kit. */
+export class SkeletonPose {
+  readonly bones: number;
   /** Animation skeleton, local. */
   readonly t: Float64Array;
   readonly q: Float64Array;
@@ -466,40 +882,164 @@ export class PoseBuffers {
   readonly wt: Float64Array;
   readonly wq: Float64Array;
   readonly ws: Float64Array;
-  /** A model skeleton, model space. */
-  readonly mt = new Float64Array(256 * 3);
-  readonly mq = new Float64Array(256 * 4);
-  readonly ms = new Float64Array(256);
   readonly matrix = new Float64Array(16);
-  /** Scratch for the native upper-body weapon clip. */
+
+  constructor(readonly skeleton: PlayerSkeleton) {
+    this.bones = skeleton.bones.length;
+    this.t = new Float64Array(this.bones * 3);
+    this.q = new Float64Array(this.bones * 4);
+    this.s = new Float64Array(this.bones);
+    this.wt = new Float64Array(this.bones * 3);
+    this.wq = new Float64Array(this.bones * 4);
+    this.ws = new Float64Array(this.bones);
+  }
+
+  compose(): void {
+    compose(this.skeleton.parents, this.bones, this.t, this.q, this.s, this.wt, this.wq, this.ws);
+  }
+}
+
+/** Working arrays of the world rig, including the synchronized weapon track selection. */
+export class PoseBuffers extends SkeletonPose {
   readonly weapon: PoseChannels;
+  readonly weaponTracks: WeaponTracks = { first: null, second: null, phase: 0, secondPhase: 0, weight: 0, secondWeight: 0 };
 
   constructor(readonly rig: PoseRig) {
-    this.t = new Float64Array(rig.bones * 3);
-    this.q = new Float64Array(rig.bones * 4);
-    this.s = new Float64Array(rig.bones);
-    this.wt = new Float64Array(rig.bones * 3);
-    this.wq = new Float64Array(rig.bones * 4);
-    this.ws = new Float64Array(rig.bones);
-    this.weapon = { rig, t: new Float64Array(rig.bones * 3), q: new Float64Array(rig.bones * 4), s: new Float64Array(rig.bones) };
+    super(rig.kit.skeleton);
+    this.weapon = { bones: this.bones, t: new Float64Array(this.bones * 3), q: new Float64Array(this.bones * 4), s: new Float64Array(this.bones) };
+  }
+}
+
+export interface WeaponTracks {
+  first: NativeActionClip | null;
+  second: NativeActionClip | null;
+  phase: number;
+  secondPhase: number;
+  weight: number;
+  secondWeight: number;
+}
+
+function decodeTrack(track: PlayerPoseTrack): void {
+  void track.pose;
+  for (const child of track.secondary) decodeTrack(child);
+}
+
+export function prepareViewmodelActions(rig: PoseRig, item: number): void {
+  const actions = rig.weaponActions.get(item)?.view;
+  if (actions !== undefined) for (const clip of actions.values()) decodeTrack(clip);
+}
+
+function prepareWorldActions(rig: PoseRig, items: ReadonlySet<number>): void {
+  for (const item of items) {
+    const actions = rig.weaponActions.get(item);
+    if (actions === undefined) continue;
+    if (actions.fire !== null) decodeTrack(actions.fire);
+    if (actions.reload !== null) { decodeTrack(actions.reload.stand); decodeTrack(actions.reload.crouch); }
+    for (const clip of actions.world.values()) decodeTrack(clip);
+  }
+  for (const clips of rig.classes.values()) {
+    if (clips.takeoff !== undefined) decodeTrack(clips.takeoff);
+    if (clips.land !== undefined) decodeTrack(clips.land);
+    for (const ladder of clips.ladder) if (ladder !== undefined) decodeTrack(ladder);
+  }
+  for (const clip of rig.nativeActions.values()) {
+    if (clip.name.startsWith('flinch_') || clip.name.startsWith('death_')) decodeTrack(clip);
+  }
+}
+
+export class ClipSkeletonPose extends SkeletonPose {
+  private readonly layer: PoseChannels;
+
+  constructor(readonly rig: PlayerKitSkeleton) {
+    super(rig);
+    this.layer = { bones: this.bones, t: new Float64Array(this.bones * 3), q: new Float64Array(this.bones * 4), s: new Float64Array(this.bones) };
+  }
+
+  /** Clamped action sample, optionally additive over the weapon's native idle. */
+  sample(clip: PlayerPoseTrack | null, age: number, idle: PlayerPoseTrack | null = null, idleAge = 0): void {
+    clear(this);
+    const base = clip !== null && !clip.additive ? clip : idle;
+    const phase = base === null ? 0 : clipPhase(base, base === clip ? age : idleAge);
+    accumulate(this, base?.pose ?? this.rig.bind, phase * ((base?.frames ?? 1) - 1), 1);
+    normalizeRotations(this);
+    if (clip?.additive) this.add(clip, clipPhase(clip, age), 1);
+    this.compose();
+  }
+
+  /** Secondary clips use their parent's normalized phase, even at a different sample rate. */
+  sampleWeapon(tracks: WeaponTracks, idle: NativeActionClip | null = null, idleAge = 0): boolean {
+    const first = findSecondary(tracks.first, this.rig.id);
+    const second = findSecondary(tracks.second, this.rig.id);
+    const rest = tracks.first === idle ? null : findSecondary(idle, this.rig.id);
+    const firstWeight = first === null ? 0 : tracks.weight;
+    const secondWeight = second === null ? 0 : tracks.secondWeight;
+    if (firstWeight + secondWeight === 0 && rest === null) return false;
+    clear(this);
+    const firstAbsolute = first?.additive ? 0 : firstWeight;
+    const secondAbsolute = second?.additive ? 0 : secondWeight;
+    const restPhase = idle === null ? 0 : clipPhase(idle, idleAge);
+    accumulate(this, rest?.additive === false ? rest.pose : this.rig.bind, restPhase * ((rest?.frames ?? 1) - 1),
+      1 - firstAbsolute - secondAbsolute);
+    if (first !== null && firstAbsolute > 0) accumulate(this, first.pose, tracks.phase * (first.frames - 1), firstAbsolute);
+    if (second !== null && secondAbsolute > 0) accumulate(this, second.pose, tracks.secondPhase * (second.frames - 1), secondAbsolute);
+    normalizeRotations(this);
+    if (rest?.additive) this.add(rest, restPhase, 1 - firstAbsolute - secondAbsolute);
+    if (first?.additive) this.add(first, tracks.phase, firstWeight);
+    if (second?.additive) this.add(second, tracks.secondPhase, secondWeight);
+    return true;
+  }
+
+  private add(track: PlayerPoseTrack, phase: number, weight: number): void {
+    if (weight <= 0) return;
+    clear(this.layer);
+    accumulate(this.layer, track.pose, phase * (track.frames - 1), weight);
+    mergePose(this, this.layer, weight, true);
+  }
+}
+
+function findSecondary(track: PlayerPoseTrack | null, id: number): PlayerPoseTrack | null {
+  if (track === null || track.skeletonId === id) return track;
+  for (const child of track.secondary) {
+    const match = findSecondary(child, id);
+    if (match !== null) return match;
+  }
+  return null;
+}
+
+export function setViewmodelTracks(tracks: WeaponTracks, action: ViewmodelAction): void {
+  tracks.first = action.clip;
+  tracks.phase = tracks.first === null ? 0 : clipPhase(tracks.first, action.age);
+  tracks.weight = tracks.first === null ? 0 : 1;
+}
+
+function clear(channels: PoseChannels): void {
+  channels.t.fill(0); channels.q.fill(0); channels.s.fill(0);
+}
+
+function normalizeRotations(channels: PoseChannels): void {
+  const { q } = channels;
+  for (let bone = 0; bone < channels.bones; bone += 1) {
+    const at = bone * 4;
+    const length = Math.hypot(q[at]!, q[at + 1]!, q[at + 2]!, q[at + 3]!);
+    q[at] = q[at]! / length; q[at + 1] = q[at + 1]! / length; q[at + 2] = q[at + 2]! / length; q[at + 3] = q[at + 3]! / length;
   }
 }
 
 /** Adds `weight` times frame `frame` (fractional: the two neighbours mixed) of `pose` to the local arrays. */
 function accumulate(buffers: PoseChannels, pose: PlayerPose, frame: number, weight: number): void {
   if (weight <= 0) return;
-  const low = Math.min(Math.floor(frame), pose.frames - 1);
+  const low = Math.max(0, Math.min(Math.floor(frame), pose.frames - 1));
   const high = Math.min(low + 1, pose.frames - 1);
-  const amount = frame - low;
+  const amount = high === low ? 0 : clamp01(frame - low);
   addFrame(buffers, pose, low, weight * (1 - amount));
   if (high !== low) addFrame(buffers, pose, high, weight * amount);
 }
 
 function addFrame(buffers: PoseChannels, pose: PlayerPose, frame: number, weight: number): void {
   if (weight <= 0) return;
-  const { t, q, s, rig } = buffers;
-  const first = frame * rig.bones;
-  for (let bone = 0; bone < rig.bones; bone += 1) {
+  const { t, q, s, bones } = buffers;
+  const first = frame * bones;
+  for (let bone = 0; bone < bones; bone += 1) {
     const from = first + bone;
     t[bone * 3] = t[bone * 3]! + weight * pose.translations[from * 3]!;
     t[bone * 3 + 1] = t[bone * 3 + 1]! + weight * pose.translations[from * 3 + 1]!;
@@ -555,50 +1095,64 @@ function addDelta(buffers: PoseBuffers, delta: PlayerDelta, duck: number, moving
   }
 }
 
-function clipFrame(clip: WeaponActionClip, age: number): number {
-  return Math.min(clip.pose.frames - 1, age * clip.fps);
+function clipPhase(clip: Pick<WeaponActionClip, 'duration'>, age: number): number {
+  return clip.duration > 0 ? clamp01(age / clip.duration) : 0;
 }
 
 /** Crossfade full poses over one frame of the source clip. */
-function clipMix(clip: WeaponActionClip, age: number, remaining: number): number {
-  return clamp01(age * clip.fps) * clamp01(Math.min(clip.duration - age, remaining) * clip.fps);
+function clipMix(clip: WeaponActionClip, age: number, remaining: number, hold = false): number {
+  if (clip.fps === 0) return 1;
+  const enter = clamp01(age * clip.fps);
+  return hold ? enter : enter * clamp01(Math.min(clip.duration - age, remaining) * clip.fps);
 }
 
 function applyWeaponAction(buffers: PoseBuffers, item: number, action: WeaponActionSample, duck: number): void {
-  const { rig, weapon } = buffers;
+  const { rig, weapon, weaponTracks } = buffers;
   const clips = rig.weaponActions.get(item);
   if (clips === undefined) return;
-  let weight: number;
-  const additive = action.kind === 'fire';
-  if (action.kind === 'fire') {
-    const clip = clips.fire;
-    if (clip === null || action.age > clip.duration) return;
-    weight = 1;
-    weapon.t.fill(0); weapon.q.fill(0); weapon.s.fill(0);
-    accumulate(weapon, clip.pose, clipFrame(clip, action.age), weight);
-  } else {
+  let additive = false;
+  if (action.kind === 'reload') {
     if (clips.reload === null) return;
     const { stand, crouch } = clips.reload;
-    const standing = (1 - duck) * clipMix(stand, action.age, action.remaining);
-    const crouching = duck * clipMix(crouch, action.age, action.remaining);
-    weight = standing + crouching;
-    if (weight === 0) return;
-    weapon.t.fill(0); weapon.q.fill(0); weapon.s.fill(0);
-    accumulate(weapon, stand.pose, clipFrame(stand, action.age), standing);
-    accumulate(weapon, crouch.pose, clipFrame(crouch, action.age), crouching);
+    weaponTracks.first = stand;
+    weaponTracks.second = crouch;
+    weaponTracks.phase = clipPhase(stand, action.age);
+    weaponTracks.secondPhase = clipPhase(crouch, action.age);
+    weaponTracks.weight = (1 - duck) * clipMix(stand, action.age, action.remaining!);
+    weaponTracks.secondWeight = duck * clipMix(crouch, action.age, action.remaining!);
+  } else {
+    const clip = action.kind === 'fire' ? clips.fire : action.clip!;
+    if (clip === null || action.age > clip.duration) return;
+    additive = clip.additive;
+    weaponTracks.first = clip;
+    weaponTracks.phase = clipPhase(clip, action.age);
+    weaponTracks.weight = action.kind === 'fire' ? 1 : clipMix(clip, action.age, action.remaining!, action.hold);
   }
-  const { t, q, s } = buffers;
+  const { first, second, phase, secondPhase, weight, secondWeight } = weaponTracks;
+  if (weight + secondWeight === 0) return;
+  clear(weapon);
+  if (first !== null) accumulate(weapon, first.pose, phase * (first.frames - 1), weight);
+  if (second !== null) accumulate(weapon, second.pose, secondPhase * (second.frames - 1), secondWeight);
+  mergePose(buffers, weapon, weight + secondWeight, additive, rig.upper);
+}
+
+/** Layer weighted local samples, with additive rotations blended from identity. */
+function mergePose(base: PoseChannels, layer: PoseChannels, weight: number, additive: boolean, mask?: Float32Array): void {
+  const { t, q, s } = base;
   const rest = additive ? 1 : 1 - weight;
-  for (let bone = 0; bone < rig.bones; bone += 1) {
-    if (rig.upper[bone] === 0) continue;
+  for (let bone = 0; bone < base.bones; bone += 1) {
+    if (mask?.[bone] === 0) continue;
     const start = bone * 3;
-    for (let at = start; at < start + 3; at += 1) t[at] = t[at]! * rest + weapon.t[at]!;
-    s[bone] = s[bone]! * rest + weapon.s[bone]!;
+    for (let at = start; at < start + 3; at += 1) t[at] = t[at]! * rest + layer.t[at]!;
+    s[bone] = s[bone]! * rest + layer.s[bone]!;
     const at = bone * 4;
-    let x = weapon.q[at]!, y = weapon.q[at + 1]!, z = weapon.q[at + 2]!, w = weapon.q[at + 3]!;
+    let x = layer.q[at]!, y = layer.q[at + 1]!, z = layer.q[at + 2]!, w = layer.q[at + 3]!;
     const length = Math.hypot(x, y, z, w);
     if (additive) {
-      multiplyQuaternion(q[at]!, q[at + 1]!, q[at + 2]!, q[at + 3]!, x / length, y / length, z / length, w / length, q, at);
+      const scale = (w < 0 ? -weight : weight) / length;
+      x *= scale; y *= scale; z *= scale; w = w * scale + 1 - weight;
+      const mixed = Math.hypot(x, y, z, w);
+      multiplyQuaternion(q[at]!, q[at + 1]!, q[at + 2]!, q[at + 3]!, x / mixed, y / mixed, z / mixed, w / mixed, q, at);
     } else {
       const dot = x * q[at]! + y * q[at + 1]! + z * q[at + 2]! + w * q[at + 3]!;
       const scale = (dot < 0 ? -weight : weight) / length;
@@ -617,15 +1171,17 @@ function applyWeaponAction(buffers: PoseBuffers, item: number, action: WeaponAct
  * Deterministic: the result depends on the arguments only.
  */
 export function posePlayer(buffers: PoseBuffers, input: PoseInput): void {
-  const { rig, t, q, s } = buffers;
-  const { clips, delta, poseClass } = held(rig, input.item);
-  t.fill(0); q.fill(0); s.fill(0);
-  const duck = clamp01(input.duck);
+  const { rig, weaponTracks } = buffers;
+  const { clips, delta, poseClass } = (input.item === null ? undefined : rig.held.get(input.item)) ?? rig.empty;
+  clear(buffers);
+  weaponTracks.first = weaponTracks.second = null;
+  weaponTracks.weight = weaponTracks.secondWeight = 0;
+  const duck = smoothstep(0, 1, input.duck);
   const { vx, vy, cycles } = input.motion;
   const speed = Math.hypot(vx, vy);
   const moving = smoothstep(MOVE_START, MOVE_FULL, speed);
-  const weights = gaitWeights(clips, speed, duck);
-  const actionCover = useAction(buffers, input.action ?? null, poseClass, duck);
+  const running = runningWeight(clips, speed);
+  const actionCover = useAction(buffers, clips, input.action ?? null, poseClass, duck);
   const base = 1 - actionCover;
   let standing = (1 - duck) * (1 - moving);
   let crouching = duck * (1 - moving);
@@ -636,93 +1192,122 @@ export function posePlayer(buffers: PoseBuffers, input: PoseInput): void {
   const second = (first + 1) % 8;
   const toward = eighths - Math.floor(eighths);
   const phase = cycles - Math.floor(cycles);
-  for (const gait of ['walk', 'run', 'crouch'] as const) {
-    const weight = moving * weights[gait];
+  for (const gait of GAITS) {
+    const weight = moving * (gait === 'crouch' ? duck : (1 - duck) * (gait === 'run' ? running : 1 - running));
     const gaitClips = clips.gaits[gait];
     if (gaitClips === null) {
       if (gait === 'crouch') crouching += weight; else standing += weight;
       continue;
     }
-    for (const [direction, share] of [[first, 1 - toward], [second, toward]] as const) {
-      const clip = gaitClips[direction]!;
-      accumulate(buffers, clip.pose, phase * (clip.pose.frames - 1), base * weight * share);
-    }
+    const from = gaitClips[first]!.pose;
+    const to = gaitClips[second]!.pose;
+    accumulate(buffers, from, phase * (from.frames - 1), base * weight * (1 - toward));
+    accumulate(buffers, to, phase * (to.frames - 1), base * weight * toward);
   }
   accumulate(buffers, clips.idle.pose, 0, base * standing);
   accumulate(buffers, clips.idleCrouch.pose, 0, base * crouching);
-  for (let bone = 0; bone < rig.bones; bone += 1) {
-    const at = bone * 4;
-    const length = Math.hypot(q[at]!, q[at + 1]!, q[at + 2]!, q[at + 3]!);
-    q[at] = q[at]! / length; q[at + 1] = q[at + 1]! / length; q[at + 2] = q[at + 2]! / length; q[at + 3] = q[at + 3]! / length;
-  }
+  normalizeRotations(buffers);
   if (delta !== null && actionCover === 0) addDelta(buffers, delta, duck, moving);
   const kind = input.action?.kind;
+  if (kind === 'jump' || kind === 'land') {
+    applyLocalClip(buffers, kind === 'jump' ? clips.takeoff : clips.land, input.action!.age);
+  }
   if (input.item !== null && input.weaponAction != null
-    && (kind === undefined || kind === 'jump' || kind === 'turnLeft' || kind === 'turnRight')) {
+    && (kind === undefined || kind === 'jump' || kind === 'land' || kind === 'turnLeft' || kind === 'turnRight')) {
     applyWeaponAction(buffers, input.item, input.weaponAction, duck);
   }
-  compose(rig.parents, rig.bones, t, q, s, buffers.wt, buffers.wq, buffers.ws, null);
-  if (input.action?.kind !== 'death') aim(buffers, input.aimPitch ?? 0, angleDelta(input.yaw, input.aimYaw ?? input.yaw));
+  if (kind !== 'death' && input.flinch !== undefined) {
+    applyLocalClip(buffers, rig.nativeActions.get(input.flinch.clip), input.flinch.age, rig.upper);
+  }
+  if (kind === 'death' && input.action?.clip !== undefined) {
+    const death = rig.nativeActions.get(input.action.clip);
+    if (death?.additive) applyLocalClip(buffers, death, input.action.age, undefined, true);
+  }
+  buffers.compose();
+  if (kind === 'death') settleCorpse(buffers, input.action!.age);
+  else if (kind !== 'ladder') aim(buffers, input.aimPitch ?? 0, angleDelta(input.yaw, input.aimYaw ?? input.yaw));
+}
+
+function applyLocalClip(buffers: PoseBuffers, clip: NativeActionClip | undefined, age: number, mask?: Float32Array, hold = false): void {
+  if (clip === undefined || age > clip.duration && !hold) return;
+  const weight = hold ? smoothstep(0, 0.08, age) : clipMix(clip, age, Infinity);
+  if (weight === 0) return;
+  clear(buffers.weapon);
+  accumulate(buffers.weapon, clip.pose, clipPhase(clip, age) * (clip.frames - 1), weight);
+  mergePose(buffers, buffers.weapon, weight, clip.additive, mask);
 }
 
 const CROUCHED_ACTIONS = {
   jump: 'jumpCrouch', plant: 'plantCrouch', defuse: 'defuseCrouch', flashed: 'flashedCrouch',
 } as const;
 
-function useAction(buffers: PoseBuffers, action: ActionSample | null, poseClass: PoseClass, duck: number): number {
+function useAction(buffers: PoseBuffers, clips: ClassClips, action: ActionSample | null, poseClass: PoseClass, duck: number): number {
   if (action === null) return 0;
   const { kind, age } = action;
-  const find = (motion: ClipMotion) => buffers.rig.actions.get(actionKey(poseClass, motion)) ?? buffers.rig.actions.get(actionKey('knife', motion));
-  const standing = find(kind);
-  const crouching = kind in CROUCHED_ACTIONS ? find(CROUCHED_ACTIONS[kind as keyof typeof CROUCHED_ACTIONS]) : undefined;
+  if (kind === 'land') return 0;
+  if (kind === 'ladder') {
+    const speed = action.speed ?? 0;
+    const branch = duck > 0.5 ? 2 : Math.abs(speed) > 100 ? 1 : 0;
+    const clip = clips.ladder[branch + (speed < 0 ? 3 : 0)] ?? clips.ladder[branch] ?? clips.ladder[0];
+    if (clip === undefined) return 0;
+    const cycles = action.phase ?? 0;
+    const enter = smoothstep(-0.02, 0.10, age);
+    accumulate(buffers, clip.pose, (cycles - Math.floor(cycles)) * (clip.frames - 1), enter);
+    return enter;
+  }
+  const own = buffers.rig.actions.get(poseClass);
+  const shared = buffers.rig.actions.get('knife');
+  const native = action.clip === undefined ? undefined : buffers.rig.nativeActions.get(action.clip);
+  if (native?.additive) return 0;
+  const standing = native ?? own?.get(kind) ?? shared?.get(kind);
+  const crouchedKind = CROUCHED_ACTIONS[kind as keyof typeof CROUCHED_ACTIONS];
+  const crouching = crouchedKind === undefined ? undefined : own?.get(crouchedKind) ?? shared?.get(crouchedKind);
   if (standing === undefined && crouching === undefined) return 0;
-  const enter = smoothstep(kind === 'death' ? -0.06 : -0.04, kind === 'death' ? 0.08 : 0.12, age);
-  // Loop the defuse hold, and keep the airborne pose until the flag clears.
-  const apply = (clip: PlayerClip, amount: number) => {
-    const phase = clip.duration > 0 ? age / clip.duration : 0;
-    const time = kind === 'defuse' ? phase % 1 : Math.min(phase, kind === 'jump' ? 0.82 : 1);
-    accumulate(buffers, clip.pose, time * (clip.pose.frames - 1), amount * enter);
-  };
+  const enter = smoothstep(kind === 'death' ? 0 : -0.04, kind === 'death' ? 0.08 : 0.12, age);
   const share = standing === undefined ? 1 : crouching === undefined ? 0 : duck;
-  if (standing !== undefined) apply(standing, 1 - share);
-  if (crouching !== undefined) apply(crouching, share);
+  if (standing !== undefined) accumulateStance(buffers, standing, kind, age, (1 - share) * enter);
+  if (crouching !== undefined) accumulateStance(buffers, crouching, kind, age, share * enter);
   return enter;
+}
+
+function accumulateStance(buffers: PoseBuffers, clip: PlayerClip | NativeActionClip, kind: Action, age: number, weight: number): void {
+  // Defuse loops, while the airborne pose holds before the clip's endpoint.
+  const phase = clip.duration > 0 ? age / clip.duration : 0;
+  const time = kind === 'defuse' ? phase % 1 : Math.min(phase, kind === 'jump' ? 0.82 : 1);
+  accumulate(buffers, clip.pose, time * (clip.pose.frames - 1), weight);
+}
+
+function settleCorpse(buffers: PoseBuffers, age: number): void {
+  if (age <= 0.10 || buffers.rig.support.length === 0) return;
+  let bottom = Infinity;
+  for (const bone of buffers.rig.support) bottom = Math.min(bottom, buffers.wt[bone * 3 + 2]!);
+  // Replay origin supplies the support plane. Bound the correction against
+  // clipped trajectories, especially when the player died in the air.
+  const correction = Math.max(-16, Math.min(16, 1 - bottom)) * smoothstep(0.10, 0.36, age);
+  for (let bone = 0; bone < buffers.bones; bone += 1) buffers.wt[bone * 3 + 2] = buffers.wt[bone * 3 + 2]! + correction;
 }
 
 /** Rotate in model space, converting to the bone's parent coordinates before applying. */
 function aim(buffers: PoseBuffers, pitch: number, yaw: number): void {
-  const { rig, q, t, s, wq, wt, ws } = buffers;
-  const spine = rig.index.get('spine_0');
+  const { rig, wq, wt } = buffers;
+  const spine = rig.aimChain[0]?.bone;
   if (spine === undefined || (pitch === 0 && yaw === 0)) return;
-  const parent = rig.parents[spine]!;
-  const axis = (x: number, y: number, z: number, angle: number) => {
-    const sin = Math.sin(angle / 2);
-    let dx = x * sin; let dy = y * sin; let dz = z * sin;
-    if (parent >= 0) {
-      // Rotate the model axis by the inverse of the parent's model-space orientation.
-      const px = -wq[parent * 4]!; const py = -wq[parent * 4 + 1]!; const pz = -wq[parent * 4 + 2]!;
-      const pw = wq[parent * 4 + 3]!;
-      const cx = 2 * (py * dz - pz * dy); const cy = 2 * (pz * dx - px * dz); const cz = 2 * (px * dy - py * dx);
-      dx += pw * cx + py * cz - pz * cy;
-      dy += pw * cy + pz * cx - px * cz;
-      dz += pw * cz + px * cy - py * cx;
-    }
-    const at = spine * 4;
-    multiplyQuaternion(dx, dy, dz, Math.cos(angle / 2), q[at]!, q[at + 1]!, q[at + 2]!, q[at + 3]!, q, at);
-  };
   const radians = Math.PI / 180;
   // Positive game pitch points toward the ground; the body's forward axis is +X.
-  const down = Math.max(-70, Math.min(70, pitch)) * radians * 0.82;
+  const down = Math.max(-70, Math.min(70, pitch)) * radians;
   const turn = yaw * radians;
-  axis(0, 1, 0, down);
-  axis(0, 0, 1, turn);
-  compose(rig.parents, rig.bones, t, q, s, wt, wq, ws, null);
+  for (const joint of rig.aimChain) {
+    rotateLocalAim(buffers, joint.bone, 1, 0, down * joint.pitch);
+    rotateLocalAim(buffers, joint.bone, 0, 1, turn * joint.yaw);
+  }
+  buffers.compose();
   // The CS2 weapon transform branches off at the pelvis. Follow the same
   // aim rotation about the torso even when the rig does not parent it there.
   const sx = wt[spine * 3]!; const sy = wt[spine * 3 + 1]!; const sz = wt[spine * 3 + 2]!;
-  const cd = Math.cos(down); const sd = Math.sin(down);
+  const gripPitch = down * 0.82;
+  const cd = Math.cos(gripPitch); const sd = Math.sin(gripPitch);
   const ct = Math.cos(turn); const st = Math.sin(turn);
-  const dp = Math.sin(down / 2); const dw = Math.cos(down / 2);
+  const dp = Math.sin(gripPitch / 2); const dw = Math.cos(gripPitch / 2);
   const tp = Math.sin(turn / 2); const tw = Math.cos(turn / 2);
   for (const bone of rig.detachedWeaponBones) {
     const p = bone * 3; const at = bone * 4;
@@ -735,15 +1320,32 @@ function aim(buffers: PoseBuffers, pitch: number, yaw: number): void {
   }
 }
 
+function rotateLocalAim(buffers: PoseBuffers, bone: number, y: number, z: number, angle: number): void {
+  const { rig, q, wq } = buffers;
+  const parent = rig.parents[bone]!;
+  const sin = Math.sin(angle / 2);
+  let dx = 0; let dy = y * sin; let dz = z * sin;
+  if (parent >= 0) {
+    const px = -wq[parent * 4]!; const py = -wq[parent * 4 + 1]!; const pz = -wq[parent * 4 + 2]!;
+    const pw = wq[parent * 4 + 3]!;
+    const cx = 2 * (py * dz - pz * dy); const cy = -2 * px * dz; const cz = 2 * px * dy;
+    dx += pw * cx + py * cz - pz * cy;
+    dy += pw * cy + pz * cx - px * cz;
+    dz += pw * cz + px * cy - py * cx;
+  }
+  const at = bone * 4;
+  multiplyQuaternion(dx, dy, dz, Math.cos(angle / 2), q[at]!, q[at + 1]!, q[at + 2]!, q[at + 3]!, q, at);
+}
+
 /**
  * Model space transforms from local ones, parents first. A bone with `source[bone] >= 0` takes that animation bone's
  * model space transform instead.
  */
 function compose(parents: readonly number[], bones: number, t: ArrayLike<number>, q: ArrayLike<number>, s: ArrayLike<number>,
   wt: Float64Array, wq: Float64Array, ws: Float64Array,
-  source: { readonly bones: Int16Array; readonly wt: Float64Array; readonly wq: Float64Array; readonly ws: Float64Array } | null): void {
+  source: SkeletonPose | null = null, sourceBones?: Int16Array): void {
   for (let bone = 0; bone < bones; bone += 1) {
-    const matched = source === null ? -1 : source.bones[bone]!;
+    const matched = source === null ? -1 : sourceBones![bone]!;
     if (matched >= 0) {
       // Copy into the reused buffers without allocating a typed view per bone.
       const { wt: sourceT, wq: sourceQ, ws: sourceS } = source!;
@@ -808,27 +1410,87 @@ export interface PoseTarget {
   readonly model: SkinnedModel;
   /** Per model bone, the animation bone of the same name, or -1. */
   readonly bones: Int16Array;
+  readonly wt: Float64Array;
+  readonly wq: Float64Array;
+  readonly ws: Float64Array;
+  readonly matrix: Float64Array;
+  readonly local: PoseChannels | null;
+  readonly bindRotationCorrection: Float64Array | null;
 }
 
-export function poseTarget(rig: PoseRig, model: SkinnedModel): PoseTarget {
-  return { model, bones: Int16Array.from(model.skeleton.bones, (name) => rig.index.get(name.toLowerCase()) ?? -1) };
+export function poseTarget(rig: PoseRig | PlayerSkeleton | null, model: SkinnedModel): PoseTarget {
+  const skeleton = rig === null ? null : 'index' in rig ? rig.kit.skeleton : rig;
+  const index = rig === null ? null : 'index' in rig ? rig.index : new Map(rig.bones.map((name, bone) => [name.toLowerCase(), bone]));
+  const count = model.skeleton.bones.length;
+  const bones = Int16Array.from(model.skeleton.bones, (name) => index?.get(name.toLowerCase()) ?? -1);
+  const local = model.attach != null && skeleton !== null
+    ? { bones: count, t: new Float64Array(count * 3), q: new Float64Array(count * 4), s: new Float64Array(count) } : null;
+  const bindRotationCorrection = local === null ? null : new Float64Array(count * 4);
+  if (bindRotationCorrection !== null) {
+    const src = skeleton!.bind.rotations;
+    const dst = model.skeleton.bind.rotations;
+    for (let bone = 0; bone < count; bone += 1) {
+      const mapped = bones[bone]!;
+      if (mapped < 0) continue;
+      const from = mapped * 4, at = bone * 4;
+      multiplyQuaternion(dst[at]!, dst[at + 1]!, dst[at + 2]!, dst[at + 3]!,
+        -src[from]!, -src[from + 1]!, -src[from + 2]!, src[from + 3]!, bindRotationCorrection, at);
+    }
+  }
+  return { model, bones, local, bindRotationCorrection,
+    wt: new Float64Array(count * 3), wq: new Float64Array(count * 4), ws: new Float64Array(count), matrix: new Float64Array(16) };
 }
 
 /** The model's skinning matrices for the pose in `buffers`, sixteen per model bone, into `out`. */
-export function skinMatrices(buffers: PoseBuffers, target: PoseTarget, out: Float32Array): void {
+export function skinMatrices(buffers: SkeletonPose | null, target: PoseTarget, out: Float32Array): void {
   const { skeleton, inverseBinds } = target.model;
   const { bind } = skeleton;
   const count = skeleton.bones.length;
-  compose(skeleton.parents, count, bind.translations, bind.rotations, bind.scales, buffers.mt, buffers.mq, buffers.ms,
-    { bones: target.bones, wt: buffers.wt, wq: buffers.wq, ws: buffers.ws });
+  if (buffers !== null && target.local !== null) {
+    // Weapon VNMSKEL references can put the root at zero while the VMDL bind
+    // has a nonzero root (e.g. AK and AWP). Preserve the VMDL reference so
+    // the mesh's mount correction removes that offset exactly once.
+    const local = target.local;
+    retargetWeaponLocals(buffers, target, bind, local);
+    compose(skeleton.parents, count, local.t, local.q, local.s, target.wt, target.wq, target.ws);
+  } else {
+    compose(skeleton.parents, count, bind.translations, bind.rotations, bind.scales, target.wt, target.wq, target.ws, buffers, target.bones);
+  }
   for (let bone = 0; bone < count; bone += 1) {
-    transformMatrix(buffers.mt, buffers.mq, buffers.ms, bone, buffers.matrix);
-    multiplyMatrix(buffers.matrix, inverseBinds, bone * 16, out, bone * 16);
+    transformMatrix(target.wt, target.wq, target.ws, bone, target.matrix);
+    multiplyMatrix(target.matrix, inverseBinds, bone * 16, out, bone * 16);
   }
 }
 
+function retargetWeaponLocals(source: SkeletonPose, target: PoseTarget, bind: PlayerPose, local: PoseChannels): void {
+  const sourceBind = source.skeleton.bind;
+  const correction = target.bindRotationCorrection!;
+  local.t.set(bind.translations);
+  local.q.set(bind.rotations);
+  local.s.set(bind.scales);
+  for (let bone = 0; bone < local.bones; bone += 1) {
+    const mapped = target.bones[bone]!;
+    if (mapped < 0) continue;
+    for (let axis = 0; axis < 3; axis += 1) {
+      const from = mapped * 3 + axis, to = bone * 3 + axis;
+      local.t[to] = local.t[to]! + source.t[from]! - sourceBind.translations[from]!;
+    }
+    const from = mapped * 4, at = bone * 4;
+    multiplyQuaternion(correction[at]!, correction[at + 1]!, correction[at + 2]!, correction[at + 3]!,
+      source.q[from]!, source.q[from + 1]!, source.q[from + 2]!, source.q[from + 3]!, local.q, at);
+    local.s[bone] = bind.scales[bone]! * source.s[mapped]! / sourceBind.scales[mapped]!;
+  }
+}
+
+export function posedBoneMatrix(target: PoseTarget, bone: number, out: Float64Array): void {
+  transformMatrix(target.wt, target.wq, target.ws, bone, out);
+}
+
 /** A prop's placement in the player's model space, `world(bone) x attach`. */
-export function weaponMatrix(buffers: PoseBuffers, attach: ArrayLike<number>, out: Float32Array, bone = buffers.rig.wpn): boolean {
+export function weaponMatrix(buffers: SkeletonPose, attach: ArrayLike<number>, out: Float32Array, bone: number): boolean;
+export function weaponMatrix(buffers: PoseBuffers, attach: ArrayLike<number>, out: Float32Array, bone?: number): boolean;
+export function weaponMatrix(buffers: SkeletonPose, attach: ArrayLike<number>, out: Float32Array,
+  bone = buffers instanceof PoseBuffers ? buffers.rig.wpn : -1): boolean {
   if (bone < 0) return false;
   transformMatrix(buffers.wt, buffers.wq, buffers.ws, bone, buffers.matrix);
   multiplyMatrix(buffers.matrix, attach, 0, out, 0);
@@ -836,10 +1498,9 @@ export function weaponMatrix(buffers: PoseBuffers, attach: ArrayLike<number>, ou
 }
 
 /** An attachment's center in the posed figure's own Source coordinates. */
-export function bonePosition(buffers: PoseBuffers, name: string, model: SkinnedModel, modelBone?: string): [number, number, number] {
-  const posedModelBone = modelBone === undefined ? -1 : model.skeleton.bones.indexOf(modelBone);
-  const [transforms, index] = posedModelBone >= 0
-    ? [buffers.mt, posedModelBone]
-    : [buffers.wt, buffers.rig.index.get(name) ?? 0];
-  return [transforms[index * 3]!, transforms[index * 3 + 1]!, transforms[index * 3 + 2]!];
+export function bonePosition(buffers: PoseBuffers, name: string, target: PoseTarget, modelBone: string | undefined, out: Float64Array): void {
+  const posedModelBone = modelBone === undefined ? -1 : target.model.skeleton.bones.indexOf(modelBone);
+  const transforms = posedModelBone >= 0 ? target.wt : buffers.wt;
+  const index = posedModelBone >= 0 ? posedModelBone : buffers.rig.index.get(name) ?? 0;
+  out[0] = transforms[index * 3]!; out[1] = transforms[index * 3 + 1]!; out[2] = transforms[index * 3 + 2]!;
 }

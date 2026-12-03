@@ -4,7 +4,7 @@
 use std::path::Path;
 
 use sha2::{Digest, Sha256};
-use vibe_cs_application::{InstalledAssetRequest, WeaponPaint};
+use vibe_cs_application::{InstalledAssetRequest, PlayerAssetRole, WeaponPaint};
 use vibe_cs_domain::DomainError;
 use vibe_cs_source_assets::{
     AGENT_REVISION, Cs2AssetStore, PLAYER_KIT_REVISION, SourceAssetError, UTILITY_SPRITES_REVISION,
@@ -65,8 +65,11 @@ fn key(store: &Cs2AssetStore, request: InstalledAssetRequest) -> Result<String, 
         } => {
             hash.update(b"agent\0");
             hash.update(AGENT_REVISION.to_le_bytes());
+            hash.update(appearance.role.key());
             hash.update(character.to_le_bytes());
-            if let Some(mask) = appearance.mesh_group_mask {
+            if appearance.role == PlayerAssetRole::ThirdPerson
+                && let Some(mask) = appearance.mesh_group_mask
+            {
                 hash.update(b"mask\0");
                 hash.update(mask.to_le_bytes());
             }
@@ -87,6 +90,7 @@ fn key(store: &Cs2AssetStore, request: InstalledAssetRequest) -> Result<String, 
         } => {
             hash.update(b"weapon\0");
             hash.update(WEAPON_REVISION.to_le_bytes());
+            hash.update(decorations.role.key());
             hash.update(item.to_le_bytes());
             if let Some(paint) = paint {
                 hash.update(paint.kit.get().to_le_bytes());
@@ -185,29 +189,40 @@ fn build(store: &Cs2AssetStore, request: InstalledAssetRequest) -> Result<Vec<u8
                 });
                 (glove.item, kit, seed, wear)
             });
-            build_agent_appearance(store, character, appearance.mesh_group_mask, glove)
+            match appearance.role {
+                PlayerAssetRole::ThirdPerson => {
+                    build_agent_appearance(store, character, appearance.mesh_group_mask, glove)
+                }
+                PlayerAssetRole::FirstPerson => store.build_first_person_agent(character, glove),
+            }
         }
         InstalledAssetRequest::Weapon {
             item,
             paint,
             decorations,
-        } => build_weapon_appearance(
-            store,
-            item,
-            paint.map(|paint: WeaponPaint| (paint.kit.get(), paint.seed, paint.wear())),
-            decorations.stickers,
-            decorations.stattrak,
-            decorations.name_tag,
-            decorations.charm.map(|[id, x, y, z]| {
-                let offset = [x, y, z].map(f32::from_bits);
-                (
-                    id,
-                    ([x, y, z] != [0; 3]
-                        && offset.iter().all(|value| (-128.0..=128.0).contains(value)))
-                    .then_some(offset),
-                )
-            }),
-        ),
+        } => {
+            let build_weapon = match decorations.role {
+                PlayerAssetRole::ThirdPerson => build_weapon_appearance,
+                PlayerAssetRole::FirstPerson => Cs2AssetStore::build_first_person_weapon,
+            };
+            build_weapon(
+                store,
+                item,
+                paint.map(|paint: WeaponPaint| (paint.kit.get(), paint.seed, paint.wear())),
+                decorations.stickers,
+                decorations.stattrak,
+                decorations.name_tag,
+                decorations.charm.map(|[id, x, y, z]| {
+                    let offset = [x, y, z].map(f32::from_bits);
+                    (
+                        id,
+                        ([x, y, z] != [0; 3]
+                            && offset.iter().all(|value| (-128.0..=128.0).contains(value)))
+                        .then_some(offset),
+                    )
+                }),
+            )
+        }
     };
     let bytes = built.map_err(|error| {
         tracing::warn!(%error, ?request, "unable to build installation asset");
@@ -241,12 +256,14 @@ mod tests {
 
     use super::{super::cache::cache_contents, *};
 
-    const KIT: &[u8] = include_bytes!("../../../source-assets/tests/fixtures/player_kit.vpkt");
+    const KIT: &[u8] =
+        include_bytes!("../../../source-assets/src/player_assets/fixtures/player_kit.vpkt");
     const SPRITES: &[u8] =
         include_bytes!("../../../source-assets/tests/fixtures/utility_sprites.vspr");
-    const AGENT: &[u8] = include_bytes!("../../../source-assets/tests/fixtures/player_agent.vskm");
+    const AGENT: &[u8] =
+        include_bytes!("../../../source-assets/src/player_assets/fixtures/player_agent.vskm");
     const WEAPON: &[u8] =
-        include_bytes!("../../../source-assets/tests/fixtures/player_weapon.vskm");
+        include_bytes!("../../../source-assets/src/player_assets/fixtures/player_weapon.vskm");
     const PACKAGE: &str = "game/csgo/pak01_dir.vpk";
 
     fn agent(character: u16) -> InstalledAssetRequest {
@@ -372,6 +389,21 @@ mod tests {
             key(weapon(7, Some((44, 662, 0.15)))),
             key(weapon(7, Some((44, 661, 0.16)))),
             key(weapon(7, Some((45, 661, 0.15)))),
+            key(InstalledAssetRequest::Agent {
+                character: 5037,
+                appearance: AgentAppearance {
+                    role: PlayerAssetRole::FirstPerson,
+                    ..AgentAppearance::default()
+                },
+            }),
+            key(InstalledAssetRequest::Weapon {
+                item: 7,
+                paint: None,
+                decorations: WeaponDecorations {
+                    role: PlayerAssetRole::FirstPerson,
+                    ..WeaponDecorations::default()
+                },
+            }),
         ];
         let distinct = keys.iter().collect::<std::collections::BTreeSet<_>>();
         assert_eq!(distinct.len(), keys.len());

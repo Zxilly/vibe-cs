@@ -27,10 +27,10 @@ pub use ports::{
     DisabledExportPort, DisabledIntegrationPort, DisabledMediaPort, DisabledRecordingPort,
     DisabledReviewPort, DisabledSourceAssetPort, ExportPort, GloveAppearance,
     InstalledAssetRequest, IntegrationPort, LlmReviewRequest, LlmReviewResult, MapAssetRequest,
-    MapGeometryCacheSummary, MediaPort, MediaProxyRequest, ProbedMediaMetadata, RadarImageData,
-    RadarOverviewData, RadarTransformData, RecordingPort, ReplayCacheCleanup, ReplayCacheMetadata,
-    ReplayCacheState, ReplayCacheStatus, ReplayPayload, ReviewPort, ReviewScope, ReviewTone,
-    SourceAssetPort, WeaponDecorations, WeaponPaint,
+    MapGeometryCacheSummary, MediaPort, MediaProxyRequest, PlayerAssetRole, ProbedMediaMetadata,
+    RadarImageData, RadarOverviewData, RadarTransformData, RecordingPort, ReplayCacheCleanup,
+    ReplayCacheMetadata, ReplayCacheState, ReplayCacheStatus, ReplayPayload, ReviewPort,
+    ReviewScope, ReviewTone, SourceAssetPort, WeaponDecorations, WeaponPaint,
 };
 pub use project_delivery::{
     PreparedProjectRender, ProjectDelivery, ProjectRenderOptions, ProjectRenderSource,

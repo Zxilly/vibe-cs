@@ -1551,9 +1551,11 @@ export async function handleRoute(method: string, target: string, body: unknown)
 function mockPlayerAsset(path: string): ArrayBuffer | undefined {
   if (path === '/source-assets/player-kit') return mockPlayerKit();
   if (path === '/source-assets/utility-sprites') return mockUtilitySprites();
-  const agent = /^\/source-assets\/agents\/(\d+)$/u.exec(path)?.[1];
-  if (agent !== undefined) return mockAgentModel(Number(agent));
-  return /^\/source-assets\/weapons\/\d+(\?.*)?$/u.test(path) ? mockWeaponModel() : undefined;
+  const match = /^\/source-assets\/(agents|weapons)\/(\d+)(?:\?(.*))?$/u.exec(path);
+  if (match === null) return undefined;
+  const [, kind, item, query] = match;
+  const role = new URLSearchParams(query).get('role') === 'firstperson' ? 'firstperson' : 'thirdperson';
+  return kind === 'agents' ? mockAgentModel(Number(item), role) : mockWeaponModel(Number(item), role);
 }
 
 /** The handful of Tauri commands that are not `desktop_call`. */

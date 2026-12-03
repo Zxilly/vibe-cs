@@ -665,6 +665,11 @@ mod tests {
             body: None,
         };
         assert_eq!(valid.internal_uri().expect("valid path"), "/api/config");
+        assert_eq!(
+            super::internal_uri("/source-assets/weapons/7?role=firstperson&kit=44")
+                .expect("player asset query"),
+            "/api/source-assets/weapons/7?role=firstperson&kit=44"
+        );
 
         for path in [
             "/api/health",

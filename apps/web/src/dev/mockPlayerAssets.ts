@@ -1,10 +1,9 @@
 /**
- * Synthetic player assets for browser development, never production data. Everything is drawn in code: a box man on
- * an eleven-bone skeleton that idles, crouches and swings its legs in every gait and direction, the same box man for
- * every agent (tan for odd characters, blue for even ones), and one box gun for every weapon item.
+ * Synthetic player assets for browser development. Box figures use a world rig with directional gaits
+ * and a separate in-eye arm rig. The weapon models share simple geometry and have posed attachment points.
  */
 import { crc32 } from '../data/compressedBinary';
-import type { PlayerDirection, PlayerMotion, PoseClass } from '../data/playerAssetBinary';
+import type { PlayerDirection, PlayerModelRole, PlayerMotion, PoseClass } from '../data/playerAssetBinary';
 
 type Point = readonly [number, number, number];
 type Quaternion = readonly [number, number, number, number];
@@ -28,6 +27,16 @@ const BONES: readonly (readonly [string, number, Point])[] = [
 ];
 const BONE = Object.fromEntries(BONES.map(([name], index) => [name, index])) as Record<string, number>;
 const IDENTITY: Quaternion = [0, 0, 0, 1];
+const WORLD_RIG = 'animation/skeletons/characters/worldmodel.vnmskel';
+const VIEWMODEL_RIG = 'animation/skeletons/characters/viewmodel.vnmskel';
+const WEAPON_RIG = 'mock/weapon.vnmskel';
+const VIEW_BONES = [
+  ['root_motion', -1, [0, 0, 0]],
+  ['wpn', 0, [13, -4, -3]],
+  ['hand_R', 1, [0, 0, -2]],
+  ['hand_L', 1, [10, 0, -2]],
+] as const;
+const GUN_BONES = [['weapon', -1, [0, 0, 0]], ['clip', 0, [2, 0, -3]]] as const;
 
 /** A rotation of `angle` radians about the lateral axis (Y): positive swings a leg backward. */
 const pitch = (angle: number): Quaternion => [0, Math.sin(angle / 2), 0, Math.cos(angle / 2)];
@@ -153,6 +162,16 @@ class Section {
     };
   }
 
+  /** Constant channels in the kit's packed track representation. */
+  constantTrack(bones: readonly (readonly [string, number, Point])[]) {
+    const bytes = new Uint8Array(bones.length * 33);
+    const data = new DataView(bytes.buffer);
+    for (const [bone, [, , translation]] of bones.entries()) {
+      [...translation, ...IDENTITY, 1].forEach((value, channel) => data.setFloat32(bone * 33 + 1 + channel * 4, value, true));
+    }
+    return { offset: this.append(bytes), length: bytes.length };
+  }
+
   /** The header, the manifest padded to four bytes and this section, checksummed as the Rust writer does. */
   container(magic: string, version: number, manifest: unknown): ArrayBuffer {
     const encoder = new TextEncoder();
@@ -228,13 +247,19 @@ export function mockUtilitySprites(): ArrayBuffer {
 
 export function mockPlayerKit(): ArrayBuffer {
   const section = new Section();
-  const skeleton = skeletonMember(section, BONES);
+  const skeletons = [
+    { ...skeletonMember(section, BONES), path: WORLD_RIG, secondaryMounts: { 2: BONE['wpn'] } },
+    { ...skeletonMember(section, VIEW_BONES), path: VIEWMODEL_RIG, secondaryMounts: { 2: 1 } },
+    { ...skeletonMember(section, GUN_BONES), path: WEAPON_RIG, secondaryMounts: {} },
+  ];
   const clipMembers = clips().map(({ frames, duration, ...clip }) => ({
     ...clip,
     frames: frames.length,
     duration,
     fps: frames.length > 1 ? (frames.length - 1) / duration : 0,
     pose: section.pose(frames),
+    secondary: [],
+    events: [],
   }));
   const still = posed();
   const deltas = ['ak', 'grenade'].map((name) => ({
@@ -242,8 +267,15 @@ export function mockPlayerKit(): ArrayBuffer {
     stand: section.pose([still.map((_, index) => ({ t: [0, 0, 0] as Point, q: index === BONE['wpn'] ? pitch(-0.2) : IDENTITY, s: 0 }))]),
     crouch: section.pose([still.map(() => ({ t: [0, 0, 0] as Point, q: IDENTITY, s: 0 }))]),
   }));
-  const weapons = WEAPONS.map(([item, name, poseClass, delta]) => ({ item, name, poseClass, delta, fire: null, reload: null, model: `mock/${name}.vmdl` }));
-  return section.container('VPKT', 2, { skeleton, clips: clipMembers, actionClips: [], deltas, weapons });
+  const gun = { skeletonId: 2, frames: 1, duration: 0, fps: 0, additive: false,
+    pose: section.constantTrack(GUN_BONES), secondary: [], events: [] };
+  const idle = { name: 'mock_viewmodel_idle', skeletonId: 1, frames: 1, duration: 0, fps: 0, additive: false,
+    pose: section.constantTrack(VIEW_BONES), secondary: [gun], events: [] };
+  const weapons = WEAPONS.map(([item, name, poseClass, delta]) => ({
+    item, name, poseClass, delta, fire: null, reload: null, model: `mock/${name}.vmdl`,
+    worldActions: {}, viewmodelActions: { idle: idle.name },
+  }));
+  return section.container('VPKT', 3, { skeletons, clips: clipMembers, actionClips: [idle], deltas, weapons });
 }
 
 /** One rigid box per entry: bone, centre in model space at bind and size. */
@@ -259,7 +291,7 @@ function solid(colour: Point, alpha = 255) {
 }
 
 function boxModel(bones: readonly (readonly [string, number, Point])[], boxes: readonly Box[], colour: Point, metal: boolean,
-  attach: readonly number[] | null): ArrayBuffer {
+  attach: readonly number[] | null, role: PlayerModelRole, modelPath: string, rig: string): ArrayBuffer {
   const positions: number[] = [];
   const normals: number[] = [];
   const uvs: number[] = [];
@@ -306,7 +338,16 @@ function boxModel(bones: readonly (readonly [string, number, Point])[], boxes: r
     encoding: 'rgba8',
     mips: solid(colour, metal ? 160 : 255).map(({ width, height, data }) => ({ width, height, offset: section.append(data), length: data.length })),
   };
-  return section.container('VSKM', 4, {
+  const attachments = attach === null ? [] : [
+    { name: 'muzzle_flash', boneIndex: 0, localPosition: [23, 0, 0], localRotation: IDENTITY },
+    { name: 'shell_eject', boneIndex: 0, localPosition: [4, -1, 1], localRotation: IDENTITY },
+  ];
+  if (bones[1]?.[0] === 'weapon_hand_l' && bones[2]?.[0] === 'weapon_hand_r') {
+    attachments[0] = { name: 'muzzle_flash', boneIndex: 1, localPosition: [9, 0, 0], localRotation: IDENTITY };
+    attachments.push({ name: 'muzzle_flash2', boneIndex: 2, localPosition: [9, 0, 0], localRotation: IDENTITY });
+  }
+  return section.container('VSKM', 5, {
+    role, modelPath, rig, attachments,
     skeleton,
     inverseBinds,
     vertexCount,
@@ -331,18 +372,23 @@ const BODY: readonly Box[] = [
 ];
 
 /** The box man; agents of odd character definitions are tan, the others blue. */
-export function mockAgentModel(character: number): ArrayBuffer {
-  return boxModel(BONES, BODY, character % 2 === 1 ? [190, 160, 110] : [80, 110, 170], false, null);
+export function mockAgentModel(character: number, role: PlayerModelRole = 'thirdperson'): ArrayBuffer {
+  const firstPerson = role === 'firstperson';
+  const arms: readonly Box[] = [[2, [9, -4, -5], [9, 3, 3]], [3, [20, -3, -5], [8, 3, 3]]];
+  return boxModel(firstPerson ? VIEW_BONES : BONES, firstPerson ? arms : BODY,
+    character % 2 === 1 ? [190, 160, 110] : [80, 110, 170], false, null,
+    role, `mock/agent_${character}.vmdl`, firstPerson ? VIEWMODEL_RIG : WORLD_RIG);
 }
 
 /** One box gun for every item, along +X from its root bone `weapon` at the origin. */
-export function mockWeaponModel(item = 7): ArrayBuffer {
+export function mockWeaponModel(item = 7, role: PlayerModelRole = 'thirdperson'): ArrayBuffer {
   const identity = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
-  if (item === 2) return boxModel(
+  if (item === 2 && role === 'thirdperson') return boxModel(
     [['weapon', -1, [0, 0, 0]], ['weapon_hand_l', 0, [0, 4, 0]], ['weapon_hand_r', 0, [0, -4, 0]]],
     [[1, [4, 4, 0], [10, 2, 3]], [2, [4, -4, 0], [10, 2, 3]]],
-    [60, 60, 64], true, identity,
+    [60, 60, 64], true, identity, role, 'mock/elite.vmdl', 'mock/elite.vnmskel',
   );
-  return boxModel([['weapon', -1, [0, 0, 0]]], [[0, [10, 0, 0], [26, 2, 4]], [0, [2, 0, -3], [3, 2, 6]]], [60, 60, 64], true, identity);
+  return boxModel(GUN_BONES, [[0, [10, 0, 0], [26, 2, 4]], [1, [2, 0, -3], [3, 2, 6]]],
+    [60, 60, 64], true, identity, role, `mock/weapon_${item}.vmdl`, WEAPON_RIG);
 }
 

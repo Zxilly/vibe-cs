@@ -47,3 +47,10 @@ it('answers every player asset path of the bridge', async () => {
   expect(readSkinnedModel(agent!, 'agent').attach).toBeNull();
   for (const weapon of weapons) expect(readSkinnedModel(weapon, 'weapon').attach).not.toBeNull();
 });
+
+it('serves the first-person role for agents and weapons with economy queries', async () => {
+  const paths = ['/source-assets/agents/5036?role=firstperson&glove=5030', '/source-assets/weapons/7?role=firstperson&kit=44&seed=1&wear=0.2'];
+  const [agent, weapon] = await Promise.all(paths.map((path) => handleCommand('desktop_binary', { path }) as Promise<ArrayBuffer>));
+  expect(readSkinnedModel(agent!, 'agent', 'firstperson').rig).toBe(readPlayerKit(mockPlayerKit()).viewmodelSkeleton.path);
+  expect(readSkinnedModel(weapon!, 'weapon', 'firstperson').attachments.has('shell_eject')).toBe(true);
+});

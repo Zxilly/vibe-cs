@@ -125,4 +125,40 @@ describe('baked local light bindings', () => {
     expect(texture.image.data![7]).toBe(2);
     binding.dispose();
   });
+
+  it('fades the last slot to zero as its two candidates exchange rank', () => {
+    const near = Array.from({ length: 15 }, (_, i) => light([0, i * 8, 0]));
+    const binding = createBakedLocalLightUniforms([
+      ...near, light([-600, 0, 0], { bakedShadowIndex: 1 }), light([600, 0, 0], { bakedShadowIndex: 2 }),
+    ]);
+    const { mapLocalLightCount, mapLocalLightData, mapLocalLightWeight } = binding.uniforms;
+    const last = MAX_BAKED_LOCAL_LIGHTS - 1;
+    const read = (x: number) => {
+      binding.update(new Vector3(x, 0, 0));
+      return [mapLocalLightData.value.image.data![last * 48 + 7], mapLocalLightWeight.value[last]!];
+    };
+    expect(read(-80)).toEqual([1, expect.closeTo(0.998, 2)]);
+    expect(read(-1)).toEqual([1, expect.closeTo(0, 3)]);
+    expect(read(0)).toEqual([1, 0]);
+    expect(read(1)).toEqual([2, expect.closeTo(0, 3)]);
+    expect(read(80)).toEqual([2, expect.closeTo(0.998, 2)]);
+    expect(mapLocalLightCount.value).toBe(MAX_BAKED_LOCAL_LIGHTS);
+    expect(mapLocalLightWeight.value[0]).toBe(1);
+    binding.dispose();
+  });
+
+  it('shares projected cookie texels and retains analytic edges for a path-only cookie', () => {
+    const cookie = 'materials/light.vtex#rgb32=' + 'ff8000'.repeat(32 * 32);
+    const binding = createBakedLocalLightUniforms([
+      light([1, 0, 0], { kind: 'Barn', cookie }),
+      light([2, 0, 0], { kind: 'Rect', cookie }),
+      light([3, 0, 0], { kind: 'Barn', cookie: 'materials/missing.vtex' }),
+    ]);
+    binding.update(new Vector3());
+    const { data, height } = binding.uniforms.mapLocalLightData.value.image;
+    expect(height).toBe(16 + Math.ceil(32 * 32 / 12));
+    expect([data![47], data![95], data![143]]).toEqual([7, 7, 3]);
+    expect([...data!.slice(16 * 48, 16 * 48 + 3)]).toEqual([1, expect.closeTo(0.216, 3), 0]);
+    binding.dispose();
+  });
 });

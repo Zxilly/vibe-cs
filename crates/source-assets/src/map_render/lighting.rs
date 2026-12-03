@@ -10,6 +10,7 @@
 //! Stationary local lights follow VRF `SceneLight.cs` and
 //! `lighting_barn.slang`, revision 6cb4c32582ba9726d1c1ed9ae554b45001312064 (MIT).
 use std::collections::BTreeMap;
+use std::fmt::Write as _;
 
 use super::{
     AssetSource, LightingFallback, LightingReport,
@@ -26,7 +27,7 @@ use crate::{
         LightmapImage, Tonemap,
     },
     material::srgb_to_linear,
-    read_vtex_lightmap,
+    read_vtex_level, read_vtex_lightmap,
 };
 
 /// Larger lightmap levels are not shipped.
@@ -120,10 +121,12 @@ pub(super) fn load(
         lighting.sun_direction = sun.direction;
         lighting.sun_color = sun.color;
     }
+    let mut baked_local_lights = baked_local_lights(entities);
+    resolve_light_cookies(source, &mut baked_local_lights)?;
     Ok(MapLight {
         lighting,
         probes,
-        baked_local_lights: baked_local_lights(entities),
+        baked_local_lights,
     })
 }
 
@@ -306,6 +309,106 @@ pub(crate) struct BakedLocalLight {
 
 pub(super) fn baked_local_lights(entities: &[Entity]) -> Vec<BakedLocalLight> {
     entities.iter().filter_map(baked_local_light).collect()
+}
+
+const COOKIE_EDGE: usize = 32;
+
+fn resolve_light_cookies(
+    source: &mut impl AssetSource,
+    lights: &mut [BakedLocalLight],
+) -> Result<()> {
+    let mut cookies = BTreeMap::new();
+    for light in lights {
+        let Some(path) = &mut light.cookie else {
+            continue;
+        };
+        if !matches!(
+            light.kind,
+            BakedLocalLightKind::Barn | BakedLocalLightKind::Rect
+        ) {
+            continue;
+        }
+        let cookie = match cookies.entry(path.clone()) {
+            std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
+            std::collections::btree_map::Entry::Vacant(entry) => {
+                let cookie =
+                    match compiled(source, path).and_then(|bytes| cookie_texels(path, &bytes)) {
+                        Ok(cookie) => Some(cookie),
+                        Err(error) if error.is_package_fault() => return Err(error),
+                        Err(_) => None,
+                    };
+                entry.insert(cookie)
+            }
+        };
+        if let Some(cookie) = cookie {
+            path.clone_from(cookie);
+        }
+    }
+    Ok(())
+}
+
+fn cookie_texels(path: &str, bytes: &[u8]) -> Result<String> {
+    let level = read_vtex_level(bytes, COOKIE_EDGE as u32)?;
+    let (width, height) = (level.width as usize, level.height as usize);
+    if width.max(height) > 1024 {
+        return Err(unusable("light cookie has no usable mip"));
+    }
+    let mut pixels = Vec::new();
+    match level.format {
+        1 | 2 | 20 => {
+            pixels.resize(width * height, 0);
+            let decoded = match level.format {
+                1 => texture2ddecoder::decode_bc1(&level.data, width, height, &mut pixels),
+                2 => texture2ddecoder::decode_bc3(&level.data, width, height, &mut pixels),
+                _ => texture2ddecoder::decode_bc7(&level.data, width, height, &mut pixels),
+            };
+            decoded.map_err(|message| SourceAssetError::TextureDecompression(message.into()))?;
+        }
+        3 | 4 | 28 => {}
+        format => return Err(SourceAssetError::UnsupportedCompiledTextureFormat(format)),
+    }
+
+    // Preserve the resource path in the existing v12 string, with bounded
+    // inline RGB texels so the replay never needs access to the game install.
+    let mut cookie = format!("{path}#rgb32=");
+    for y in 0..COOKIE_EDGE {
+        let top = y * height / COOKIE_EDGE;
+        let bottom = ((y + 1) * height / COOKIE_EDGE).max(top + 1);
+        for x in 0..COOKIE_EDGE {
+            let left = x * width / COOKIE_EDGE;
+            let right = ((x + 1) * width / COOKIE_EDGE).max(left + 1);
+            let mut sum = [0; 3];
+            for row in top..bottom {
+                for column in left..right {
+                    let at = row * width + column;
+                    let rgb = match level.format {
+                        3 => [level.data[at]; 3],
+                        4 => [
+                            level.data[at * 4],
+                            level.data[at * 4 + 1],
+                            level.data[at * 4 + 2],
+                        ],
+                        28 => [
+                            level.data[at * 4 + 2],
+                            level.data[at * 4 + 1],
+                            level.data[at * 4],
+                        ],
+                        _ => {
+                            let [b, g, r, _] = pixels[at].to_le_bytes();
+                            [r, g, b]
+                        }
+                    };
+                    for (total, value) in sum.iter_mut().zip(rgb) {
+                        *total += usize::from(value);
+                    }
+                }
+            }
+            let count = (bottom - top) * (right - left);
+            let [r, g, b] = sum.map(|value| (value + count / 2) / count);
+            write!(cookie, "{r:02x}{g:02x}{b:02x}").expect("writing to a string succeeds");
+        }
+    }
+    Ok(cookie)
 }
 
 fn baked_local_light(entity: &Entity) -> Option<BakedLocalLight> {

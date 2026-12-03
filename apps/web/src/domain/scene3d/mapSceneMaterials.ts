@@ -1,6 +1,7 @@
 /** One material per batch: which defines its shader takes, and the uniforms behind them. */
 import {
-  AdditiveBlending, CustomBlending, type Data3DTexture, type DepthTexture, DoubleSide, DstColorFactor, FrontSide, MeshBasicMaterial, OneFactor, SrcColorFactor,
+  AdditiveBlending, CustomBlending, type Data3DTexture, DataTexture, type DepthTexture, DoubleSide, DstColorFactor, FloatType,
+  FrontSide, MeshBasicMaterial, OneFactor, RGBAFormat, SrcColorFactor,
   Vector3, Vector4, ZeroFactor, type Vector2,
   type IUniform, type Plane, type Texture,
 } from 'three';
@@ -156,6 +157,87 @@ function waterUniforms(water: MapWater, debris: boolean, pass: SurfacePass): Uni
   };
 }
 
+const WATER_EDGE_RADIUS = 4;
+const WATER_EDGE_TABLE_WIDTH = 256;
+type WaterEdgePoint = readonly [x: number, y: number, z: number];
+
+/** Find the open edges of the water surface, welding vertices split by UVs. */
+function waterPerimeter(batch: MapBatch, grid: SurfacePass['grid']) {
+  const { positions, indices } = batch;
+  const key = (vertex: number) => {
+    const at = vertex * 3;
+    return (positions[at]! * 65_536 + positions[at + 1]!) * 65_536 + positions[at + 2]!;
+  };
+  const open = new Map<string, readonly [number, number]>();
+  for (let i = 0; i < indices.length; i += 3) {
+    for (let side = 0; side < 3; side += 1) {
+      const a = indices[i + side]!, b = indices[i + (side + 1) % 3]!;
+      const u = key(a), v = key(b);
+      if (u === v) continue;
+      const edge = u < v ? `${u}/${v}` : `${v}/${u}`;
+      if (!open.delete(edge)) open.set(edge, [a, b]);
+    }
+  }
+  const point = (vertex: number): WaterEdgePoint => [
+    grid.origin[0] + positions[vertex * 3]! * grid.step[0],
+    grid.origin[2] + positions[vertex * 3 + 2]! * grid.step[2],
+    -(grid.origin[1] + positions[vertex * 3 + 1]! * grid.step[1]),
+  ];
+  return [...open.values()].map(([a, b]) => [point(a), point(b)] as const);
+}
+
+/** A grid of segment lists. Each fragment checks only the edges in its cell. */
+function waterPerimeterUniforms(batch: MapBatch, pass: SurfacePass, material: MeshBasicMaterial): Uniforms {
+  const edges = waterPerimeter(batch, pass.grid);
+  if (edges.length === 0) return {};
+  let minX = Infinity, minZ = Infinity, maxX = -Infinity, maxZ = -Infinity;
+  for (const [a, b] of edges) {
+    minX = Math.min(minX, a[0], b[0]);
+    minZ = Math.min(minZ, a[2], b[2]);
+    maxX = Math.max(maxX, a[0], b[0]);
+    maxZ = Math.max(maxZ, a[2], b[2]);
+  }
+  minX -= WATER_EDGE_RADIUS;
+  minZ -= WATER_EDGE_RADIUS;
+  const width = maxX + WATER_EDGE_RADIUS - minX;
+  const depth = maxZ + WATER_EDGE_RADIUS - minZ;
+  const size = Math.max(64, width / 128, depth / 128);
+  const columns = Math.ceil(width / size), rows = Math.ceil(depth / size);
+  const cells: number[][] = Array.from({ length: columns * rows }, () => []);
+  const cell = (value: number, minimum: number, count: number) =>
+    Math.min(Math.floor((value - minimum) / size), count - 1);
+  edges.forEach(([a, b], index) => {
+    const left = cell(Math.min(a[0], b[0]) - WATER_EDGE_RADIUS, minX, columns);
+    const right = cell(Math.max(a[0], b[0]) + WATER_EDGE_RADIUS, minX, columns);
+    const top = cell(Math.min(a[2], b[2]) - WATER_EDGE_RADIUS, minZ, rows);
+    const bottom = cell(Math.max(a[2], b[2]) + WATER_EDGE_RADIUS, minZ, rows);
+    for (let z = top; z <= bottom; z += 1) {
+      for (let x = left; x <= right; x += 1) cells[z * columns + x]!.push(index);
+    }
+  });
+  const texels = cells.length + 2 * cells.reduce((sum, indices) => sum + indices.length, 0);
+  const height = Math.ceil(texels / WATER_EDGE_TABLE_WIDTH);
+  const data = new Float32Array(WATER_EDGE_TABLE_WIDTH * height * 4);
+  let at = cells.length;
+  cells.forEach((indices, i) => {
+    data.set([at, indices.length], i * 4);
+    for (const index of indices) {
+      const [a, b] = edges[index]!;
+      data.set(a, at * 4);
+      data.set(b, (at + 1) * 4);
+      at += 2;
+    }
+  });
+  const lookup = new DataTexture(data, WATER_EDGE_TABLE_WIDTH, height, RGBAFormat, FloatType);
+  lookup.needsUpdate = true;
+  material.addEventListener('dispose', () => lookup.dispose());
+  return {
+    mapWaterEdgeLookup: { value: lookup },
+    mapWaterEdgeGrid: { value: [minX, minZ, size, WATER_EDGE_RADIUS] },
+    mapWaterEdgeDimensions: { value: new Int32Array([columns, rows, WATER_EDGE_TABLE_WIDTH]) },
+  };
+}
+
 export function createSurfaceMaterial(batch: MapBatch, pass: SurfacePass, gridDiagonal: number): SurfaceMaterial {
   const data = pass.materials[batch.material]!;
   const { alpha, blend, water, response } = data;
@@ -198,7 +280,10 @@ export function createSurfaceMaterial(batch: MapBatch, pass: SurfacePass, gridDi
   const define = (name: string, value: string | number = '') => { defines[name] = value; };
   if (batch.lightmapUvs !== null) {
     define('MAP_LIGHT_LIGHTMAP');
-    if (!pass.sky && water === null && 'mapLocalLightData' in pass.uniforms) define('MAP_BAKED_LOCAL_LIGHTS');
+  }
+  if (!pass.sky && !data.unlit && water === null && (!blended || batch.lightmapUvs !== null)
+    && 'mapLocalLightData' in pass.uniforms) {
+    define('MAP_BAKED_LOCAL_LIGHTS');
   }
   if (batch.light !== null) define('MAP_LIGHT_VERTEX');
   if (water === null && !blended && 'smokeShadowCount' in pass.uniforms &&
@@ -221,6 +306,7 @@ export function createSurfaceMaterial(batch: MapBatch, pass: SurfacePass, gridDi
   }
   if (pass.fog) define('MAP_FOG');
   const debris = water !== null && water.debris !== null && !pass.sky;
+  const perimeter = water !== null && !pass.sky ? waterPerimeterUniforms(batch, pass, material) : {};
   if (blend?.kind === 'height') {
     define('MAP_BLEND_HEIGHT');
     define('MAP_LAYERS', blend.layers.length);
@@ -237,6 +323,7 @@ export function createSurfaceMaterial(batch: MapBatch, pass: SurfacePass, gridDi
   if (water !== null) {
     define('MAP_WATER');
     if (pass.waterOpaqueScene !== undefined) define('MAP_WATER_OPAQUE_SCENE');
+    if ('mapWaterEdgeLookup' in perimeter) define('MAP_WATER_PERIMETER');
     if (debris) define('MAP_WATER_DEBRIS');
 
   }
@@ -307,6 +394,7 @@ export function createSurfaceMaterial(batch: MapBatch, pass: SurfacePass, gridDi
     } : {}),
     ...(water === null ? {} : {
       ...waterUniforms(water, debris, pass),
+      ...perimeter,
       ...pass.waterOpaqueScene,
       waterRefractionLimit: { value: response?.waterRefractionLimit ?? 0.1 },
     }),

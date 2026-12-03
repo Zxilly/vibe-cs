@@ -5,6 +5,22 @@ import { decodeMapScene, type MapDetail, type MapMaterialEffects } from '../../d
 import { mockMapScene } from '../../dev/mockMapScene';
 import { bindSurfaceMaps, surfaceResponseShader } from './mapSurfaceResponse';
 
+it('declares one sampler for a normal texture shared across separately mapped layers', () => {
+  const scene = decodeMapScene(mockMapScene());
+  const batch = scene.batches[0]!;
+  const base = scene.materials[batch.material]!;
+  const layer = { ...base.surfaceLayers[0]!, normalRoughness: 5, occlusion: null };
+  const defines = {};
+  const uploaded: number[] = [];
+  bindSurfaceMaps({ ...base, surfaceLayers: [layer, { ...layer, normalUvSet: 2 }] },
+    batch, (index) => { uploaded.push(index); return new Texture(); }, new Set(), defines);
+  const shader = surfaceResponseShader(defines);
+  expect(uploaded.filter((index) => index === 5)).toHaveLength(1);
+  expect(shader).toContain('texture2D(normalRoughness0, uv0)');
+  expect(shader).toContain('texture2D(normalRoughness0, uv1)');
+  expect(shader).not.toContain('uniform sampler2D normalRoughness1;');
+});
+
 it('binds linear microdetail, folds projected normals by layer, and shares a repeated detail sheet', () => {
   const scene = decodeMapScene(mockMapScene());
   const batch = scene.batches.find(({ material }) => material === 10)!;

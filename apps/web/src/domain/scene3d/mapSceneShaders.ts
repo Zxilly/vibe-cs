@@ -436,6 +436,13 @@ vec4 mapLighting(float directional) {
     float unbaked = probes > 0.0
       ? 1.0 - smoothstep(1.0 / 1024.0, 1.0 / 256.0, max(max(baked.r, baked.g), baked.b) / probes)
       : 0.0;
+    #ifndef MAP_WATER
+      // The lightmap has finer sun occlusion than the vertex probes. Calibrate
+      // the baked diffuse response where those probes still see the sun but
+      // the atlas places the receiver in a cast shadow.
+      float shadowed = (1.0 - smoothstep(0.0, 0.45, baked.a)) * smoothstep(0.1, 0.45, vMapLight.a);
+      baked.rgb *= mix(1.0, 0.63, shadowed);
+    #endif
     return vec4(mix(baked.rgb * directional, vMapLight.rgb, unbaked), baked.a);
   #elif defined(MAP_LIGHT_VERTEX)
     return vMapLight;
@@ -751,6 +758,35 @@ uniform vec2 waterRoughness;
 uniform vec3 fogColor;
 uniform vec3 decayColor;
 uniform vec4 waterGlint;      // reflectance, fresnel exponent, specular power, debris reflectance
+#ifdef MAP_WATER_PERIMETER
+  uniform highp sampler2D mapWaterEdgeLookup;
+  uniform vec4 mapWaterEdgeGrid;       // origin xz, cell size, maximum feather
+  uniform ivec3 mapWaterEdgeDimensions;
+
+  vec4 waterEdgeTexel(int index) {
+    int width = mapWaterEdgeDimensions.z;
+    return texelFetch(mapWaterEdgeLookup, ivec2(index % width, index / width), 0);
+  }
+
+  float waterPerimeterCoverage(vec3 position) {
+    // An authored water mesh can stop over deep terrain. Its coverage still
+    // goes to zero at its perimeter, even when the depth texture is continuous.
+    float pixelSize = max(length(dFdx(position.xz)), length(dFdy(position.xz)));
+    float feather = clamp(pixelSize * 6.0, 0.25, mapWaterEdgeGrid.w);
+    ivec2 cell = ivec2(floor((position.xz - mapWaterEdgeGrid.xy) / mapWaterEdgeGrid.z));
+    if (any(lessThan(cell, ivec2(0))) || any(greaterThanEqual(cell, mapWaterEdgeDimensions.xy))) return 1.0;
+    ivec2 list = ivec2(waterEdgeTexel(cell.y * mapWaterEdgeDimensions.x + cell.x).xy);
+    float distanceSq = feather * feather;
+    for (int i = 0; i < list.y; i++) {
+      vec3 a = waterEdgeTexel(list.x + 2 * i).xyz;
+      vec3 edge = waterEdgeTexel(list.x + 2 * i + 1).xyz - a;
+      vec3 p = position - a;
+      vec3 delta = p - edge * clamp(dot(p, edge) / dot(edge, edge), 0.0, 1.0);
+      distanceSq = min(distanceSq, dot(delta, delta));
+    }
+    return smoothstep(0.0, feather, sqrt(distanceSq));
+  }
+#endif
 #ifdef MAP_WATER_OPAQUE_SCENE
   uniform sampler2D tOpaqueColor;
   uniform highp sampler2D tOpaqueDepth;
@@ -758,6 +794,8 @@ uniform vec4 waterGlint;      // reflectance, fresnel exponent, specular power, 
   uniform vec2 uCameraNearFar;
   uniform bool hasOpaqueScene;
   uniform float waterRefractionLimit;
+  uniform mat4 projectionMatrix;
+  const float shoreFeatherDepth = 0.08; // Eight Source units.
 
   // Positive view-space Z from a standard WebGL perspective depth attachment.
   float waterViewDepth(float depth) {
@@ -765,9 +803,16 @@ uniform vec4 waterGlint;      // reflectance, fresnel exponent, specular power, 
     return near * far / mix(far, near, depth);
   }
 
+  vec3 waterViewRay(vec2 uv) {
+    vec2 ndc = uv * 2.0 - 1.0 + projectionMatrix[2].xy;
+    return vec3(ndc / vec2(projectionMatrix[0].x, projectionMatrix[1].y), -1.0);
+  }
+
   float opaqueWaterColumn(vec2 uv) {
-    float depth = waterViewDepth(textureLod(tOpaqueDepth, uv, 0.0).r);
-    return max(depth - vMapView.z, 0.0) * 0.01;
+    float depth = textureLod(tOpaqueDepth, uv, 0.0).r;
+    if (depth >= 1.0) return waterColumn.y;
+    float bedHeight = cameraPosition.y + (waterViewRay(uv) * mat3(viewMatrix)).y * waterViewDepth(depth);
+    return max(mapWorldPosition().y - bedHeight, 0.0) * waterBody.z * 0.01;
   }
 #endif
 #ifdef MAP_WATER_DEBRIS
@@ -798,16 +843,13 @@ uniform vec4 waterGlint;      // reflectance, fresnel exponent, specular power, 
   }
 #endif
 #ifdef MAP_WATER_CAUSTICS
-  uniform mat4 projectionMatrix;
   uniform vec4 waterCausticShape; // UV scale, distortion, sharpness, depth falloff in Source units
   uniform vec2 waterCausticLight; // strength, refracted scene shadow cutoff
   uniform vec3 waterCausticsTint;
   vec3 submergedCaustics(vec3 bedColor, vec2 uv, vec3 surface, vec3 normal, float sunVisibility, float open) {
     float depth = textureLod(tOpaqueDepth, uv, 0.0).r;
     if (depth >= 1.0 || sunVisibility <= 0.0) return bedColor;
-    vec2 ndc = uv * 2.0 - 1.0 + projectionMatrix[2].xy;
-    vec2 viewRay = ndc / vec2(projectionMatrix[0].x, projectionMatrix[1].y);
-    vec3 bed = cameraPosition + (vec3(viewRay, -1.0) * waterViewDepth(depth)) * mat3(viewMatrix);
+    vec3 bed = cameraPosition + (waterViewRay(uv) * waterViewDepth(depth)) * mat3(viewMatrix);
     float bedDepth = (surface.y - bed.y) * waterBody.z;
     if (bedDepth <= 0.0) return bedColor;
     vec3 ray = refract(-sunDirection, vec3(0.0, 1.0, 0.0), 1.0 / 1.333);
@@ -856,17 +898,22 @@ vec4 shadeWater() {
 
   vec3 toCamera = cameraPosition - vWorld;
   vec3 view = normalize(toCamera);
-  // Snell's law bounds the offline estimate at grazing angles.'"
+  // Snell's law bounds the offline estimate at grazing angles.
   float noWaterView = clamp(abs(view.y), 0.0, 1.0);
   float refractedCosine = sqrt(1.0 - (1.0 - noWaterView * noWaterView) / 1.777);
+  float perimeterCoverage = 1.0;
+  #ifdef MAP_WATER_PERIMETER
+    perimeterCoverage = waterPerimeterCoverage(vWorld);
+  #endif
   float column = 0.0;
   #ifdef MAP_WATER_OPAQUE_SCENE
     vec2 screenUv = gl_FragCoord.xy / uScreenSize;
-    float shoreline = 1.0;
+    float shoreline = perimeterCoverage;
     if (hasOpaqueScene) {
+      // The intersection uses vertical depth so the fade survives grazing views.
       float straightColumn = opaqueWaterColumn(screenUv);
-      shoreline = smoothstep(0.0, 0.025, straightColumn);
-      column = min(waterColumn.y, straightColumn);
+      shoreline *= smoothstep(0.0, shoreFeatherDepth, straightColumn);
+      column = min(waterColumn.y, straightColumn / refractedCosine);
     } else
   #endif
   {
@@ -911,11 +958,11 @@ vec4 shadeWater() {
       // Reject nearby foreground at the displaced sample before and after
       // attenuating the offset. The second test catches depth discontinuities.
       float candidate = opaqueWaterColumn(displaced);
-      offset *= smoothstep(0.0, 0.1, candidate);
+      offset *= smoothstep(0.0, shoreFeatherDepth, candidate);
       displaced = clamp(screenUv + offset, halfPixel, 1.0 - halfPixel);
       float refractedColumn = opaqueWaterColumn(displaced);
       if (refractedColumn <= 0.0) displaced = screenUv;
-      else column = min(waterColumn.y, refractedColumn);
+      else column = min(waterColumn.y, refractedColumn / refractedCosine);
       opaqueColor = textureLod(tOpaqueColor, displaced, 0.0).rgb;
       #ifdef MAP_WATER_CAUSTICS
         refractedUv = displaced;
@@ -988,7 +1035,7 @@ vec4 shadeWater() {
     colour = colour * fogTransfer.a + (1.0 - keep) * fogTransfer.rgb;
   #endif
   float transmission = mapOutputLinear ? keep : pow(keep, 1.0 / 2.2);
-  return vec4(mapTonemap(colour / max(1.0 - keep, 1e-3)), 1.0 - transmission);
+  return vec4(mapTonemap(colour / max(1.0 - keep, 1e-3)), (1.0 - transmission) * perimeterCoverage);
 }
 `;
 
@@ -1043,8 +1090,13 @@ vec3 mapLocalContribution(vec3 normal, float roughness, vec3 f0, vec3 albedo) {
   if (mapLocalLightCount == 0) return vec3(0.0);
   vec3 diffuse, specular;
   vec3 view = normalize(vMapView) * mat3(viewMatrix);
-  mapBakedLocalLights(mapWorldPosition(), normal, view, roughness, f0,
-    texture2D(shadowMap, vLightmapUv), diffuse, specular);
+  #ifdef MAP_LIGHT_LIGHTMAP
+    vec4 shadow = texture2D(shadowMap, vLightmapUv);
+  #else
+    // This batch has no per-light mask. The authored light volume still clips it.
+    vec4 shadow = vec4(0.0);
+  #endif
+  mapBakedLocalLights(mapWorldPosition(), normal, view, roughness, f0, shadow, diffuse, specular);
   return albedo * diffuse + specular;
 }
 ` : ''}
@@ -1200,7 +1252,7 @@ export const FRAGMENT_OUTPUT = `
     // Coverage fades the factor towards the value that leaves the pixel alone.
     outgoingLight = mix(vec3(MAP_MODULATE), outgoingLight, diffuseColor.a);
   #else
-    #if defined(MAP_LIGHT_LIGHTMAP) || defined(MAP_LIGHT_VERTEX)
+    #if defined(MAP_LIGHT_LIGHTMAP) || defined(MAP_LIGHT_VERTEX) || defined(MAP_BAKED_LOCAL_LIGHTS)
       vec3 normal = mapNormal();
       float metalness = 0.0;
       #ifdef MAP_METALNESS

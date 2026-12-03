@@ -1,4 +1,4 @@
-import { Group, MeshBasicMaterial, ShaderLib, SkinnedMesh, Vector3, type WebGLProgramParametersWithUniforms, type WebGLRenderer } from 'three';
+import { Box3, Group, MeshBasicMaterial, ShaderLib, SkinnedMesh, Vector3, type WebGLProgramParametersWithUniforms, type WebGLRenderer } from 'three';
 import { describe, expect, it, vi } from 'vitest';
 
 import {
@@ -10,7 +10,7 @@ import { replayMotion } from '../../test/fixtures/matchAnalysis';
 import { PlayerFigures } from './playerFigures';
 import { inventoryWeaponKey } from './playerLooks';
 import {
-  ClipSkeletonPose, createPoseRig, figureMotionAt, motionAt, playerMotion, PoseBuffers, posePlayer, poseTarget, skinMatrices, weaponMatrix, weaponMotionAt, type PlayerMotion, type PoseInput,
+  ClipSkeletonPose, createPoseRig, figureMotionAt, motionAt, playerMotion, PoseBuffers, posePlayer, poseTarget, prepareCorpsePose, skinMatrices, weaponMatrix, weaponMotionAt, type PlayerMotion, type PoseInput,
   type PlayerReplayEvents, type PoseRig,
 } from './playerPose';
 
@@ -102,11 +102,112 @@ function weaponActionKit(): NativePlayerKit {
 
 const input = (changes: Partial<PoseInput> = {}): PoseInput => ({ item: 9, duck: 0, yaw: 0, motion: { vx: 0, vy: 0, cycles: 0 }, ...changes });
 
+function articulatedKit(): NativePlayerKit {
+  const kit = syntheticKit();
+  const joints: readonly (readonly [string, number, Point])[] = [
+    ['root_motion', -1, [0, 0, 0]], ['pelvis', 0, [0, 0, 43]], ['spine_0', 1, [0, 0, 2]],
+    ['spine_2', 2, [0, 0, 8]], ['spine_3', 3, [0, 0, 6]], ['neck_0', 4, [0, 0, 6]], ['head_0', 5, [0, 0, 6]],
+    ['clavicle_L', 4, [0, 2, 2]], ['arm_upper_L', 7, [0, 6, 0]], ['arm_lower_L', 8, [9, 1, -7]], ['hand_L', 9, [9, -5, 1]],
+    ['clavicle_R', 4, [0, -2, 2]], ['arm_upper_R', 11, [0, -6, 0]], ['arm_lower_R', 12, [8, 0, -9]], ['hand_R', 13, [5, 4, 6]],
+    ['leg_upper_L', 1, [0, 4, -4]], ['leg_lower_L', 15, [1, 0, -18]], ['ankle_L', 16, [-2, 0, -16.5]],
+    ['leg_upper_R', 1, [0, -4, -4]], ['leg_lower_R', 18, [1, 0, -18]], ['ankle_R', 19, [-2, 0, -16.5]],
+    ['wpn', 0, [13, -4, 58]], ['wpnhand_r', 21, [0, 0, 0]],
+  ];
+  const bind = pose([joints.map(([, , t]) => ({ t }))]);
+  const skeleton = { ...kit.skeleton, bones: joints.map(([name]) => name), parents: joints.map(([, parent]) => parent), bind };
+  const idle = kit.clips[0]!;
+  const flash = pose([joints.map(([, , t], i) => ({ t: i === 21 ? [70, 0, 40] : t }))]);
+  const flinch = pose([joints.map((_, i) => ({ t: i === 21 || i === 5 ? [15, 0, 0] : [0, 0, 0], s: 0 }))]);
+  return { ...kit, skeleton, skeletons: [skeleton, kit.viewmodelSkeleton],
+    weapons: new Map([[7, { ...kit.weapons.get(7)!, delta: null }]]),
+    clips: [{ ...idle, pose: bind }, { ...idle, motion: 'idleCrouch', pose: bind },
+      { ...idle, motion: 'flashed', duration: 0.3, pose: flash },
+      { ...idle, motion: 'death', duration: 0.3, pose: flash }],
+    actionClips: [{ name: 'flinch_head', skeletonId: 0, secondary: [], events: [], frames: 1, fps: 1,
+      duration: 0.3, additive: true, pose: flinch }],
+  };
+}
+
 function posed(rig: PoseRig, value: PoseInput): PoseBuffers {
   const buffers = new PoseBuffers(rig);
   posePlayer(buffers, value);
   return buffers;
 }
+
+it('keeps an armed grip while flashed and during a directional flinch', () => {
+  const rig = createPoseRig(articulatedKit());
+  const base = input({ item: 7, aimPitch: 15 });
+  const ready = posed(rig, base);
+  const flashed = posed(rig, { ...base, action: { kind: 'flashed', age: 0.25 } });
+  expect(flashed.wt).toEqual(ready.wt);
+  const flinching = posed(rig, { ...base, flinch: { clip: 'flinch_head', age: 0.15 } });
+  for (const name of ['hand_l', 'hand_r', 'wpn']) {
+    const index = rig.index.get(name)! * 3;
+    expect(flinching.wt.slice(index, index + 3)).toEqual(ready.wt.slice(index, index + 3));
+  }
+  const head = rig.index.get('head_0')! * 3;
+  expect(flinching.wt[head]).not.toEqual(ready.wt[head]);
+});
+
+it('reconstructs collided worldmodel joints through the actual parent spaces and keeps the launch grip', () => {
+  const rig = createPoseRig(articulatedKit());
+  const base = input({ item: 7, yaw: 15, aimYaw: 30, aimPitch: 20, ragdollOrigin: [100, -20, -11], deathYaw: 35,
+    ragdollVelocity: [5, 18, 0], ragdollImpulse: [24, -100, 8], forceBone: 'head_0' });
+  const ready = posed(rig, base);
+  const corpse = prepareCorpsePose(rig, base, -11, 'chest');
+  const at = (age: number) => posed(rig, { ...base, item: null, corpse, action: { kind: 'death', age } });
+  expect(corpse.yaw).toBe(35);
+  const early = at(0);
+  const weapon = rig.wpn * 3, head = rig.index.get('head_0')! * 3;
+  expect(early.wt[weapon]).toBeCloseTo(ready.wt[weapon]!, 4);
+  expect(early.wt[head + 2]).toBeCloseTo(ready.wt[head + 2]!, 4);
+  const rest = at(1.5);
+  expect(rest.wt[head + 2]!).toBeLessThan(12);
+  const snapshot = rest.wt.slice();
+  const rotations = rest.wq.slice();
+  rest.compose();
+  for (let i = 0; i < snapshot.length; i++) expect(rest.wt[i]).toBeCloseTo(snapshot[i]!, 7);
+  for (let i = 0; i < rotations.length; i++) expect(rest.wq[i]).toBeCloseTo(rotations[i]!, 7);
+  expect(at(9).wt).toEqual(snapshot);
+  expect(at(1.5).wt).toEqual(snapshot);
+});
+
+it('keeps the last live weapon through the release, reuses the death bake on reverse seeks, and rests drops on their side', () => {
+  const ground = vi.fn(() => -11);
+  const figures = new PlayerFigures(() => true, undefined, { sampleGround: ground });
+  const weapon = readSkinnedModel(mockWeaponModel(), 'weapon');
+  figures.setModels({ kit: articulatedKit(), agents: new Map([[5036, readSkinnedModel(mockAgentModel(5036), 'agent')]]),
+    weapons: new Map([['7', weapon]]) });
+  try {
+    const figure = figures.createFigure();
+    const shooter = player('a', [180, 5, -11]);
+    const live = player('p', [0, 0, -11], { weapon_item: 7, character: 5036 });
+    const dead = { ...live, alive: false, character: null, weapon_item: null };
+    const frames: ReplayFrameRecord[] = [100, 116, 120, 128, 220].map((tick) =>
+      ({ tick, bomb: null, projectiles: [], players: [shooter, tick < 120 ? live : dead] }));
+    const events: PlayerReplayEvents = { grenadeThrowEvents: [], hurtEvents: [], deathEvents: [{
+      tick: 120, victim_player_id: 'p', attacker_player_id: 'a', weapon_item: 7, hitgroup: 1, headshot: true,
+      penetrated: 0, noscope: false, throughsmoke: false,
+    }] };
+    figures.update(figure, dead, frames, TICK_RATE, 120.8, events);
+    expect(figure.root.visible).toBe(true);
+    expect(figure.weapon?.mesh.visible).toBe(true);
+    const grip = figure.weapon!.mesh.matrix.elements.slice();
+    const probes = ground.mock.calls.length;
+    expect(probes).toBeGreaterThan(0);
+    figures.update(figure, dead, frames, TICK_RATE, 220, events);
+    expect(figure.weapon).toBeNull();
+    figures.update(figure, live, frames, TICK_RATE, 119.99, events);
+    figures.update(figure, dead, frames, TICK_RATE, 120.8, events);
+    expect(figure.weapon?.mesh.matrix.elements).toEqual(grip);
+    expect(ground).toHaveBeenCalledTimes(probes);
+    const prop = figures.prop(7, 'base')!;
+    expect(prop.children[0]!.children[0]!.rotation.x).toBe(Math.PI / 2);
+    expect(new Box3().setFromObject(prop).min.y).toBeCloseTo(0);
+  } finally {
+    figures.dispose();
+  }
+});
 
 describe('player pose', () => {
   const rig = createPoseRig(syntheticKit());
@@ -406,7 +507,7 @@ it('deploys a replacement weapon of the same item and selects the crouched grena
   expect(at(149, 45)).toMatchObject({ kind: 'native', clip: { name: 'crouch_throw_near' }, age: 0 });
 });
 
-it('selects hurt direction and pre-death crouch at exact event ticks, and clears them at respawn', () => {
+it('selects hurt direction and the live launch at exact event ticks, and clears them at respawn', () => {
   const rig = createPoseRig(readPlayerKit(mockPlayerKit()));
   const attacker = player('a', [0, 100, 0]);
   const frames = [100, 116, 124, 132].map((tick): ReplayFrameRecord => ({
@@ -423,7 +524,8 @@ it('selects hurt direction and pre-death crouch at exact event ticks, and clears
   const at = (tick: number) => figureMotionAt(motion, frames, 'p', tick, TICK_RATE, 0);
   expect(at(104.99).flinch).toBeUndefined();
   expect(at(105).flinch).toEqual({ clip: 'flinch_chest_left', age: 0 });
-  expect(at(120)).toMatchObject({ action: { kind: 'death', clip: 'death_poses_crouch_body', age: 0 }, corpsePosition: [0, 0, 5] });
+  expect(at(120)).toMatchObject({ action: { kind: 'death', age: 0 },
+    death: { origin: [0, 0, 5], hitZone: 'stomach', impulse: [0, -82, 0], player: { alive: true, duck: 0.9 } } });
   expect(at(132).action).toBeNull();
   expect(at(120).flinch).toBeUndefined();
 });
@@ -500,10 +602,9 @@ describe('player motion on the mock kit', () => {
     const table = playerMotion(rig, replayFrames, TICK_RATE);
     const sample = (tick: number) => figureMotionAt(table, replayFrames, 'p', tick, TICK_RATE, 0);
     expect([0, 8, 16, 24].map((tick) => sample(tick).action?.kind)).toEqual(['jump', 'defuse', 'flashed', 'death']);
-    expect(sample(40)).toEqual({ bodyYaw: 0, action: { kind: 'death', age: 0.25 }, corpsePosition: [100, 20, 10] });
-    const dead = posed(rig, input({ action: sample(40).action }));
-    const alive = posed(rig, input());
-    expect(dead.wt[5]).toBeLessThan(alive.wt[5]!);
+    expect(sample(40)).toMatchObject({ bodyYaw: 0, action: { kind: 'death', age: 0.25 },
+      death: { tick: 24, origin: [100, 20, 10] } });
+    expect(sample(40).death).toBe(sample(24).death);
   });
 
   it('counts gait cycles along the path and nothing across a teleport or a death', () => {

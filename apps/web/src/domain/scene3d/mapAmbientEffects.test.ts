@@ -1,4 +1,4 @@
-import { Group, InstancedMesh, Mesh, type BufferGeometry, type RawShaderMaterial } from 'three';
+import { Camera, Color, Group, InstancedMesh, Mesh, Scene, Vector4, type BufferGeometry, type RawShaderMaterial, type WebGLRenderer } from 'three';
 import { expect, it, vi } from 'vitest';
 
 import {
@@ -49,19 +49,52 @@ it('batches spans with Source-space endpoints, radius scales and bounded indices
   expect(renderer.root.children).toHaveLength(1);
   const position = mesh!.geometry.getAttribute('position');
   const index = mesh!.geometry.getIndex()!;
-  expect(position.count).toBe((13 + 2) * 4);
-  expect(index.count).toBe((12 + 1) * 4 * 6);
+  expect(position.count).toBe((13 + 2) * 2);
+  expect(index.count).toBe((12 + 1) * 6);
   expect(Math.max(...index.array)).toBeLessThan(position.count);
   expect(Array.from(position.array.slice(0, 3))).toEqual([1, 3, -2]);
-  expect(Array.from(position.array.slice(12 * 4 * 3, 12 * 4 * 3 + 3))).toEqual([121, 19, -2]);
+  expect(Array.from(position.array.slice(12 * 2 * 3, 12 * 2 * 3 + 3))).toEqual([121, 19, -2]);
   const radius = mesh!.geometry.getAttribute('cable');
   expect(radius.getX(0)).toBeCloseTo(0.6);
-  expect(radius.getY(12 * 4)).toBeCloseTo(1.8);
+  expect(radius.getY(12 * 2)).toBeCloseTo(1.8);
   const color = mesh!.geometry.getAttribute('cableColor');
-  expect(color.getX(12 * 4)).toBeLessThan(color.getX(0));
-  expect(color.getY(12 * 4)).toBe(color.getY(0));
+  expect(color.getX(12 * 2)).toBeLessThan(color.getX(0));
+  expect(color.getY(12 * 2)).toBe(color.getY(0));
   expect(mesh!.geometry.boundingSphere!.radius).toBeGreaterThan(60);
   expect(mesh!.material.uniforms['windDirection']!.value.toArray()).toEqual([0, 0, -1]);
+  renderer.dispose();
+});
+
+it('calibrates Mirage wires separately from authored heavy cables and uses the current physical viewport', () => {
+  const renderer = new MapAmbientEffectsRenderer({ emitters: [], wind: null, ropes: [{
+    ...rope, width: 1, radius_scales: [[1, 1], [4, 0.1]], color: [1, 1, 1], node_colors: [[1, 1, 1], [1, 1, 1]],
+    material: 'materials/cable/csgo_placeholder_cable.vmat',
+  }] });
+  const [mesh] = renderer.root.children as [RopeMesh];
+  const data = mesh.geometry.getAttribute('cable');
+  expect(data.getX(0)).toBeCloseTo(0.425);
+  expect(data.getX(24)).toBeCloseTo(0.65);
+  expect(data.getY(24)).toBeCloseTo(0.35);
+  expect(data.getX(1)).toBe(-data.getX(0));
+  const tint = mesh.geometry.getAttribute('cableColor');
+  const [r, g, b] = new Color('#2a2c30').toArray();
+  expect(tint.getX(0)).toBeCloseTo(r!, 6);
+  expect(tint.getY(0)).toBeCloseTo(g!, 6);
+  expect(tint.getZ(0)).toBeCloseTo(b!, 6);
+  expect(tint.getW(0)).toBe(1);
+  expect(mesh.material.transparent).toBe(true);
+  expect(mesh.material.depthWrite).toBe(false);
+  expect(mesh.material.vertexShader).toContain('min(radiusPx, 0.65)');
+  expect(mesh.material.fragmentShader).toContain('coverage * opacity');
+  const viewport = new Vector4(6, 8, 1728, 972);
+  const webgl = { getCurrentViewport: (out: Vector4) => out.copy(viewport) } as WebGLRenderer;
+  const scene = new Scene(), camera = new Camera();
+  const group = new Group();
+  mesh.onBeforeRender(webgl, scene, camera, mesh.geometry, mesh.material, group);
+  expect(mesh.material.uniforms['viewportSize']!.value.toArray()).toEqual([1728, 972]);
+  viewport.set(0, 0, 640, 360);
+  mesh.onBeforeRender(webgl, scene, camera, mesh.geometry, mesh.material, group);
+  expect(mesh.material.uniforms['viewportSize']!.value.toArray()).toEqual([640, 360]);
   renderer.dispose();
 });
 

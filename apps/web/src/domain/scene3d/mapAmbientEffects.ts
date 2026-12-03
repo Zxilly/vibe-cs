@@ -1,6 +1,6 @@
 import {
   Box3, BufferGeometry, Color, DoubleSide, Euler, Float32BufferAttribute, GLSL3, Group,
-  InstancedBufferAttribute, InstancedMesh, Mesh, RawShaderMaterial, Sphere, Vector3,
+  InstancedBufferAttribute, InstancedMesh, Mesh, RawShaderMaterial, Sphere, Vector2, Vector3, Vector4,
 } from 'three';
 
 import { sourcePoint, type Point3 } from './sceneMath';
@@ -52,7 +52,9 @@ export interface MapAmbientBundle {
 
 const toRadians = Math.PI / 180;
 const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
-const SPAN_SIDES = 4;
+const WIRE_COLOR = new Color('#2a2c30');
+const WIRE_RADIUS = [0.35, 0.65] as const;
+const WIRE_HALF_PIXELS = 0.65;
 const RAIN_VOLUME = 0;
 const RAIN_DRIP = 1;
 const WATER_FOAM = 2;
@@ -102,12 +104,15 @@ uniform mat4 projectionMatrix;
 uniform float seconds;
 uniform float windSpeed;
 uniform vec3 windDirection;
+uniform vec2 viewportSize;
 in vec3 position;
 in vec3 span;
 in vec4 curve;
 in vec4 cable;
-in vec3 cableColor;
-out vec3 litColor;
+in vec4 cableColor;
+out vec4 litColor;
+out vec2 ribbon;
+out float distanceToCamera;
 void main() {
   float t = curve.x;
   float q = curve.y;
@@ -127,18 +132,42 @@ void main() {
   vec3 along = normalize(tangent);
   vec3 up = normalize(cross(along, across));
   vec3 side = cross(up, along);
-  p += side * cable.x + up * cable.y;
-  vec3 normal = normalize(side * sign(cable.x) + up * sign(cable.y));
-  litColor = cableColor * (0.46 + 0.54 * max(0.0, dot(normal, vec3(0.32, 0.91, 0.26))));
-  gl_Position = projectionMatrix * modelViewMatrix * vec4(p, 1.0);
+  vec4 view = modelViewMatrix * vec4(p, 1.0);
+  vec4 centre = projectionMatrix * view;
+  vec4 axis = projectionMatrix * vec4(mat3(modelViewMatrix) * along, 0.0);
+  vec2 direction = (axis.xy * centre.w - centre.xy * axis.w) * viewportSize;
+  vec2 perpendicular = vec2(-direction.y, direction.x) * inversesqrt(max(dot(direction, direction), 1e-10));
+  vec3 crossView = normalize(cross(mat3(modelViewMatrix) * along, normalize(view.xyz)));
+  float halfWidth = length(vec2(
+    dot(crossView, mat3(modelViewMatrix) * side) * cable.x,
+    dot(crossView, mat3(modelViewMatrix) * up) * cable.y
+  ));
+  float radiusPx = halfWidth * projectionMatrix[1][1] * 0.5 * viewportSize.y / max(centre.w, 0.01);
+  if (cableColor.a > 0.5) radiusPx = min(radiusPx, ${WIRE_HALF_PIXELS});
+  float outer = radiusPx + 0.65;
+  ribbon = vec2(sign(cable.x) * outer, radiusPx);
+  litColor = cableColor;
+  distanceToCamera = -view.z;
+  centre.xy += perpendicular * (2.0 * ribbon.x * centre.w) / viewportSize;
+  gl_Position = centre;
 }
 `;
 
 const ropeFragment = `
-precision mediump float;
-in vec3 litColor;
+precision highp float;
+in vec4 litColor;
+in vec2 ribbon;
+in float distanceToCamera;
 out vec4 color;
-void main() { color = vec4(litColor, 1.0); }
+void main() {
+  // Integrate the stripe across one pixel, including subpixel wires.
+  float x = ribbon.x;
+  float radius = ribbon.y;
+  float coverage = clamp(radius - x + 0.5, 0.0, 1.0) - clamp(-radius - x + 0.5, 0.0, 1.0);
+  float opacity = mix(1.0, mix(0.86, 0.58, smoothstep(350.0, 2200.0, distanceToCamera)), litColor.a);
+  if (coverage < 0.002) discard;
+  color = vec4(litColor.rgb, coverage * opacity);
+}
 `;
 
 function ropeGeometry(ropes: readonly MapRopeSegment[]): BufferGeometry {
@@ -149,7 +178,6 @@ function ropeGeometry(ropes: readonly MapRopeSegment[]): BufferGeometry {
   const cableColor: number[] = [];
   const indices: number[] = [];
   const bounds = new Box3();
-  const corners = [[1, 1], [-1, 1], [-1, -1], [1, -1]] as const;
   for (const rope of ropes) {
     const from = sourcePoint(rope.start);
     const to = sourcePoint(rope.end);
@@ -161,10 +189,11 @@ function ropeGeometry(ropes: readonly MapRopeSegment[]): BufferGeometry {
     const phase = seedOf(`${from}/${to}`) * TAU;
     const sway = Math.min(8, length * 0.018) * Math.min(1, rope.slack);
     const radius = rope.width * 0.5;
-    const maxRadius = radius * Math.max(...rope.radius_scales[0], ...rope.radius_scales[1]);
+    const wire = rope.material?.includes('csgo_placeholder_cable.vmat') === true;
+    const calibre = (value: number) => wire ? Math.max(WIRE_RADIUS[0], Math.min(WIRE_RADIUS[1], value * 0.85)) : value;
+    const maxRadius = calibre(radius * Math.max(...rope.radius_scales[0], ...rope.radius_scales[1]));
     const base = position.length / 3;
-    const tint = new Color().setRGB(...rope.color).convertSRGBToLinear()
-      .multiplyScalar(rope.material?.includes('tintable') === true ? 0.23 : 0.095);
+    const tint = new Color().setRGB(...rope.color).convertSRGBToLinear().multiply(wire ? WIRE_COLOR : new Color(0.15, 0.15, 0.15));
     const fromColor = new Color().setRGB(...rope.node_colors[0]).convertSRGBToLinear().multiply(tint);
     const toColor = new Color().setRGB(...rope.node_colors[1]).convertSRGBToLinear().multiply(tint);
     const color = new Color();
@@ -173,22 +202,19 @@ function ropeGeometry(ropes: readonly MapRopeSegment[]): BufferGeometry {
       const x = lerp(from[0], to[0], t);
       const y = lerp(from[1], to[1], t);
       const z = lerp(from[2], to[2], t);
-      const width = radius * lerp(rope.radius_scales[0][0], rope.radius_scales[1][0], t);
-      const height = radius * lerp(rope.radius_scales[0][1], rope.radius_scales[1][1], t);
+      const width = calibre(radius * lerp(rope.radius_scales[0][0], rope.radius_scales[1][0], t));
+      const height = calibre(radius * lerp(rope.radius_scales[0][1], rope.radius_scales[1][1], t));
       color.lerpColors(fromColor, toColor, t);
-      for (const [u, v] of corners) {
+      for (const edge of [1, -1]) {
         position.push(x, y, z);
         span.push(delta.x, delta.y, delta.z);
         curve.push(t, q, offset, scale);
-        cable.push(width * u, height * v, sway, phase);
-        cableColor.push(color.r, color.g, color.b);
+        cable.push(width * edge, height, sway, phase);
+        cableColor.push(color.r, color.g, color.b, Number(wire));
       }
       if (segment === subdivisions) break;
-      const row = base + segment * SPAN_SIDES;
-      for (let side = 0; side < SPAN_SIDES; side++) {
-        const a = row + side, b = row + (side + 1) % SPAN_SIDES;
-        indices.push(a, b, a + SPAN_SIDES, b, b + SPAN_SIDES, a + SPAN_SIDES);
-      }
+      const row = base + segment * 2;
+      indices.push(row, row + 1, row + 2, row + 1, row + 3, row + 2);
     }
     // An envelope for the shader displacement, independent of replay time.
     const padding = 2 * sway + Math.SQRT2 * maxRadius;
@@ -203,7 +229,7 @@ function ropeGeometry(ropes: readonly MapRopeSegment[]): BufferGeometry {
     .setAttribute('span', new Float32BufferAttribute(span, 3))
     .setAttribute('curve', new Float32BufferAttribute(curve, 4))
     .setAttribute('cable', new Float32BufferAttribute(cable, 4))
-    .setAttribute('cableColor', new Float32BufferAttribute(cableColor, 3));
+    .setAttribute('cableColor', new Float32BufferAttribute(cableColor, 4));
   geometry.boundingSphere = bounds.getBoundingSphere(new Sphere());
   return geometry;
 }
@@ -434,11 +460,20 @@ export class MapAmbientEffectsRenderer {
   constructor(private readonly bundle: MapAmbientBundle) {
     this.root.name = 'Map ambient effects';
     if (bundle.wind !== null) this.uniforms.windDirection.value.set(...sourcePoint(bundle.wind.direction));
+    const viewportSize = new Vector2(1, 1);
     this.ropes = bundle.ropes.length === 0 ? null : new Mesh(ropeGeometry(bundle.ropes), new RawShaderMaterial({
-      uniforms: this.uniforms, glslVersion: GLSL3, vertexShader: ropeVertex, fragmentShader: ropeFragment,
-      toneMapped: false, side: DoubleSide,
+      uniforms: { ...this.uniforms, viewportSize: { value: viewportSize } },
+      glslVersion: GLSL3, vertexShader: ropeVertex, fragmentShader: ropeFragment,
+      toneMapped: false, transparent: true, depthWrite: false, side: DoubleSide, forceSinglePass: true,
     }));
-    if (this.ropes !== null) this.root.add(this.ropes);
+    if (this.ropes !== null) {
+      const viewport = new Vector4();
+      this.ropes.onBeforeRender = (renderer) => {
+        renderer.getCurrentViewport(viewport);
+        viewportSize.set(viewport.z, viewport.w);
+      };
+      this.root.add(this.ropes);
+    }
     const particles = particleGeometry(bundle.emitters);
     this.particles = particles === null ? null : new InstancedMesh(particles.geometry, new RawShaderMaterial({
       uniforms: this.uniforms, glslVersion: GLSL3, vertexShader: particleVertex, fragmentShader: particleFragment,

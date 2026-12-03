@@ -1,4 +1,5 @@
-import { CustomBlending, DstColorFactor, Group, InstancedMesh, Matrix4, Vector3, type CompressedTexture, type ShaderMaterial } from 'three';
+import { CustomBlending, DstColorFactor, Group, InstancedMesh, Matrix4, Vector3, type BufferGeometry,
+  type CompressedTexture, type Mesh, type ShaderMaterial } from 'three';
 import { describe, expect, it, vi } from 'vitest';
 
 import { decodeMapScene, type MapScene } from '../../data/mapSceneBinary';
@@ -31,9 +32,15 @@ function hurt(tick: number, positionId = 'victim'): ReplayHurtEvent {
     headshot: false, armor_damage: 0 };
 }
 
-function death(tick: number): ReplayDeathEvent {
+function death(tick: number, ragdoll?: ReplayDeathEvent['ragdoll']): ReplayDeathEvent {
   return { tick, victim_player_id: 'victim', attacker_player_id: 'attacker', weapon_item: 7, hitgroup: 1,
-    headshot: true, throughsmoke: false, penetrated: 0, noscope: false };
+    headshot: true, throughsmoke: false, penetrated: 0, noscope: false, ...(ragdoll === undefined ? {} : { ragdoll }) };
+}
+
+function ragdoll(impact_position: Point3, attacker_position: Point3): NonNullable<ReplayDeathEvent['ragdoll']> {
+  return { impact_position: [...impact_position], attacker_position: [...attacker_position],
+    victim_position: [impact_position[0], impact_position[1], 0], ragdoll_origin: null, ragdoll_velocity: null,
+    ragdoll_force: null, force_is_direction: false, force_bone: null, death_yaw: null, death_pose: null, death_frame: null };
 }
 
 type Replay = Parameters<WorldDecalRenderer['setRound']>[0];
@@ -45,7 +52,28 @@ function replay(data: Partial<Replay> = {}): Replay {
 type DecalMesh = InstancedMesh<InstancedMesh['geometry'], ShaderMaterial>;
 
 function batches(renderer: WorldDecalRenderer): DecalMesh[] {
-  return renderer.root.children as DecalMesh[];
+  return renderer.root.children.slice(0, 3) as DecalMesh[];
+}
+
+function bloodMesh(renderer: WorldDecalRenderer): Mesh<BufferGeometry, ShaderMaterial> {
+  return renderer.root.children[3] as Mesh<BufferGeometry, ShaderMaterial>;
+}
+
+function bloodSnapshot(renderer: WorldDecalRenderer) {
+  const { geometry } = bloodMesh(renderer);
+  const count = geometry.drawRange.count;
+  return {
+    positions: [...geometry.getAttribute('position').array.slice(0, count * 3)],
+    uv: [...geometry.getAttribute('uv').array.slice(0, count * 2)],
+    style: [...geometry.getAttribute('decalStyle').array.slice(0, count * 2)],
+  };
+}
+
+function bloodVertices(renderer: WorldDecalRenderer) {
+  const { geometry } = bloodMesh(renderer);
+  const positions = geometry.getAttribute('position');
+  return Array.from({ length: geometry.drawRange.count }, (_, i) =>
+    new Vector3(positions.getX(i), -positions.getZ(i), positions.getY(i)));
 }
 
 function instance(mesh: DecalMesh, index = 0) {
@@ -63,12 +91,12 @@ function snapshot(renderer: WorldDecalRenderer) {
 }
 
 const floor: WorldSurfaceQuery['ground'] = ([x, y, z], maxDrop) => z <= maxDrop ? { position: [x, y, 0], normal: [0, 0, 1] } : null;
-const FLOOR_SURFACE: WorldSurfaceQuery = { ground: floor, trace: () => null };
+const FLOOR_SURFACE = { ground: floor, trace: () => null, visitTriangles: () => {} };
 
 const floorQuad = (z: number): Point3[] => [[0, 0, z], [128, 0, z], [128, 128, z], [0, 128, z]];
 const wallQuad = (x: number): Point3[] => [[x, 128, 0], [x, 0, 0], [x, 0, 128], [x, 128, 128]];
 
-function mapWith(): MapScene {
+function mapWith(quads?: Point3[][]): MapScene {
   const map = decodeMapScene(mockMapScene());
   const opaque = { ...map.materials[0]!, alpha: 'opaque', water: null, twoSided: false } as const;
   const quad = (points: Point3[], options: Partial<MapScene['batches'][number]> = {}) => {
@@ -78,6 +106,8 @@ function mapWith(): MapScene {
     return { ...map.batches[0]!, material: 0, overlay: false, positions: Uint16Array.from(points.flat()),
       indices: Uint16Array.of(0, 1, 2, 0, 2, 3), sections: [{ min, max, indexCount: 6 }], ...options };
   };
+  if (quads !== undefined) return { ...map, origin: [0, 0, 0], step: [1, 1, 1], materials: [opaque],
+    batches: quads.map((points) => quad(points)) };
   return { ...map, origin: [100, -100, 20], step: [2, 1, 0.5], materials: [opaque, { ...opaque, alpha: 'blend' }],
     batches: [quad(floorQuad(0), { sections: [] }), quad(floorQuad(4), { overlay: true }), quad(floorQuad(8), { material: 1 }),
       quad(floorQuad(16).reverse()), quad(floorQuad(96)), quad(wallQuad(64))] };
@@ -169,7 +199,8 @@ describe('WorldDecalRenderer', () => {
   it('uses a matched bullet receiver, preserves its normal and material, and deduplicates like endpoints at a tick', () => {
     const renderer = new WorldDecalRenderer();
     const ground = new MapDecalSurface(mapWith());
-    const surface: WorldSurfaceQuery = { ground: ground.ground.bind(ground), trace: (from, to) => {
+    const surface: Parameters<WorldDecalRenderer['setRound']>[3] = {
+      ground: ground.ground.bind(ground), visitTriangles: ground.visitTriangles.bind(ground), trace: (from, to) => {
       const hit = ground.trace(from, to);
       return hit === null ? null : { ...hit, material: hit.position[1] < -50 ? 'wood' : 'metal' };
     } };
@@ -198,64 +229,150 @@ describe('WorldDecalRenderer', () => {
     renderer.dispose();
   });
 
-  it('retains the newest 256 impacts and 128 blood marks and restores previously capped marks on rewind', () => {
+  it('retains the newest 256 bullet impacts and restores previously capped impacts on rewind', () => {
     const renderer = new WorldDecalRenderer();
     const numEvents = 300;
     const ticks = Array.from({ length: numEvents }, (_, i) => 150 + 2 * i);
     const traces: ReplayBulletTrace[] = ticks.map((tick, i) => ({ tick, start: [0, i, 15], end: [50, i, 15] }));
-    const frames = ticks.map((tick, i) => frame(tick, [player('victim', [10, i, 0]), player('attacker', [0, i, 0])]));
-    const surface: WorldSurfaceQuery = {
-      ground: floor,
+    const surface: Parameters<WorldDecalRenderer['setRound']>[3] = {
+      ...FLOOR_SURFACE,
       trace: (from, to) => to[2] === 15 ? { position: [50, to[1], 15], normal: from[0] < 50 ? [-1, 0, 0] : [1, 0, 0] } : null,
     };
-    renderer.setRound(replay({ bulletTraces: traces, frames, hurtEvents: ticks.map((tick) => hurt(tick)) }), START, END, surface);
-    const [, , bullet, blood] = batches(renderer);
+    renderer.setRound(replay({ bulletTraces: traces }), START, END, surface);
+    const bullet = batches(renderer)[2]!;
     renderer.update(ticks[135]!, START);
     const earlier = snapshot(renderer);
-    expect(bullet!.count).toBe(136);
-    expect(blood!.count).toBe(128);
-    expect(instance(blood!).position.z).toBe(-8);
+    expect(bullet.count).toBe(136);
     renderer.update(ticks[299]!, START);
     const later = snapshot(renderer);
-    expect(bullet!.count).toBe(256);
-    expect(blood!.count).toBe(128);
-    expect(instance(bullet!).position.z).toBe(-44);
-    expect(instance(bullet!, 255).position.z).toBe(-299);
-    expect(instance(blood!).position.z).toBe(-172);
-    expect(instance(blood!, 127).position.z).toBe(-299);
-    const matrix = blood!.instanceMatrix.array;
+    expect(bullet.count).toBe(256);
+    expect(instance(bullet).position.z).toBe(-44);
+    expect(instance(bullet, 255).position.z).toBe(-299);
+    const matrix = bullet.instanceMatrix.array;
     renderer.update(ticks[135]!, START);
     expect(snapshot(renderer)).toEqual(earlier);
     renderer.update(ticks[299]!, START);
     expect(snapshot(renderer)).toEqual(later);
-    expect(blood!.instanceMatrix.array).toBe(matrix);
-    const version = blood!.instanceMatrix.version;
+    expect(bullet.instanceMatrix.array).toBe(matrix);
+    const version = bullet.instanceMatrix.version;
     renderer.update(ticks[299]!, START);
-    expect(blood!.instanceMatrix.version).toBe(version);
+    expect(bullet.instanceMatrix.version).toBe(version);
     renderer.dispose();
   });
 
-  it('uses the lethal headshot mark once, points floor blood away from the attacker, and prefers a close wall receiver', () => {
+  it.each([40, 100, 140])('projects the exact ragdoll vector %s units past the impact in 3D', (distance) => {
     const renderer = new WorldDecalRenderer();
-    const near = frame(120, [player('attacker', [0, 10, 0]), player('victim', [20, 10, 0])]);
-    const dead = frame(121, [{ ...player('victim', [600, 600, 20]), alive: false }, near.players[0]!]);
-    const data = replay({ frames: [near, dead], hurtEvents: [hurt(120), hurt(121), hurt(121, 'missing')], deathEvents: [death(121)] });
-    renderer.setRound(data, START, END, FLOOR_SURFACE);
-    renderer.update(121, START);
-    const blood = batches(renderer)[3]!;
-    const wound = instance(blood, 0), kill = instance(blood, 1);
-    expect(blood.count).toBe(2);
-    expect(kill.tangent.length()).toBeGreaterThan(wound.tangent.length() * 2);
-    expect(kill.tangent.x).toBeGreaterThan(30);
-    expect(kill.position.x).toBeCloseTo(20 + 38 * 0.24);
+    const x = 60 + distance;
+    const surface = new MapDecalSurface(mapWith([wallQuad(x)]));
+    const trace = vi.spyOn(surface, 'trace');
+    const evidence = ragdoll([60, 48, 46], [0, 36, 28]);
+    renderer.setRound(replay({ deathEvents: [death(120, evidence)] }), START, END, surface);
+    renderer.update(120, START);
+    const [from, to] = trace.mock.calls[0]!;
+    expect(from).toEqual(evidence.impact_position);
+    expect(new Vector3(...to).distanceTo(new Vector3(...from))).toBeCloseTo(168);
+    const contact = trace.mock.results[0]!.value;
+    expect(contact.position).toEqual([expect.closeTo(x), expect.closeTo(48 + distance * 0.2),
+      expect.closeTo(46 + distance * 0.3)]);
+    const vertices = bloodVertices(renderer);
+    expect(vertices.length).toBeGreaterThan(6);
+    expect(vertices.every((v) => Math.abs(v.x - (x - 0.14)) < 0.001)).toBe(true);
+    renderer.dispose();
+  });
 
-    renderer.setRound(data, START, END, {
-      ground: floor,
-      trace: (from) => ({ position: [37, from[1], from[2]], normal: [-1, 0, 0] }),
-    });
-    renderer.update(121, START);
-    expect(instance(blood, 1).normal.toArray()).toEqual([-1, 0, -0]);
-    expect(instance(blood, 1).position.toArray()).toEqual([expect.closeTo(36.86, 4), 64, -10]);
+  it('associates a nonlethal hit with the attacker trace and uses its height and 3D direction', () => {
+    const renderer = new WorldDecalRenderer();
+    const surface = new MapDecalSurface(mapWith([wallQuad(120)]));
+    const frames = [frame(120, [player('attacker', [0, 50, 0]), player('victim', [50, 50, 0])])];
+    const bulletTraces: ReplayBulletTrace[] = [
+      { tick: 120, start: [0, 90, 64], end: [50, 50, 50] },
+      { tick: 120, start: [0, 50, 64], end: [50, 50, 56] },
+    ];
+    const trace = vi.spyOn(surface, 'trace');
+    renderer.setRound(replay({ frames, hurtEvents: [hurt(120)], bulletTraces }), START, END, surface);
+    renderer.update(120, START);
+    const [from, to] = trace.mock.calls.at(-1)!;
+    expect(from).toEqual([expect.closeTo(46.05), 50, expect.closeTo(64 - from[0] * 8 / 50)]);
+    expect((to[2] - from[2]) / (to[0] - from[0])).toBeCloseTo(-8 / 50);
+    expect(bloodMesh(renderer).visible).toBe(true);
+    renderer.dispose();
+  });
+
+  it('uses the attacker eye and crouched victim hitgroup for a hard hit without a trace', () => {
+    const renderer = new WorldDecalRenderer();
+    const surface = new MapDecalSurface(mapWith([wallQuad(90)]));
+    const trace = vi.spyOn(surface, 'trace');
+    const victim = { ...player('victim', [50, 50, 0]), duck: 1 };
+    const attacker = { ...player('attacker', [0, 50, 0]), duck: 0.5 };
+    const frames = [frame(120, [attacker, victim])];
+    renderer.setRound(replay({ frames, hurtEvents: [{ ...hurt(120), damage: 45, hitgroup: 3 }] }), START, END, surface);
+    expect(trace).toHaveBeenCalledTimes(2);
+    const [from, to] = trace.mock.calls[0]!;
+    expect(from).toEqual([50, 50, 28]);
+    expect((to[2] - from[2]) / (to[0] - from[0])).toBeCloseTo((28 - 55) / 50);
+    renderer.update(120, START);
+    expect(bloodMesh(renderer).visible).toBe(true);
+    renderer.dispose();
+  });
+
+  it('clips across receiver triangles while leaving the doorway and recessed wall free of floating geometry', () => {
+    const renderer = new WorldDecalRenderer();
+    const strip = (x: number, low: number, high: number): Point3[] => [[x, high, 0], [x, low, 0], [x, low, 128], [x, high, 128]];
+    const surface = new MapDecalSurface(mapWith([strip(120, 0, 50), strip(120, 62, 128), strip(180, 50, 62)]));
+    renderer.setRound(replay({ deathEvents: [death(120, ragdoll([60, 49, 64], [0, 49, 64]))] }), START, END, surface);
+    renderer.update(120, START);
+    const vertices = bloodVertices(renderer);
+    expect(vertices.some((v) => Math.abs(v.y - 50) < 0.001)).toBe(true);
+    expect(vertices.every((v) => v.x > 119 && (v.x > 179 || v.y <= 50 || v.y >= 62))).toBe(true);
+    for (let i = 0; i < vertices.length; i += 3) {
+      const centre = vertices[i]!.clone().add(vertices[i + 1]!).add(vertices[i + 2]!).divideScalar(3);
+      expect(centre.x > 179 || centre.y <= 50 || centre.y >= 62).toBe(true);
+    }
+    const { uv } = bloodSnapshot(renderer);
+    expect(uv.every((coordinate) => coordinate >= -0.0001 && coordinate <= 1.0001)).toBe(true);
+    renderer.dispose();
+  });
+
+  it('keeps an earlier kill and builds the same lethal clusters on initial, forward, paused and reverse seeks', () => {
+    const renderer = new WorldDecalRenderer();
+    const surface = new MapDecalSurface(mapWith([wallQuad(120)]));
+    const trace = vi.spyOn(surface, 'trace');
+    const earlier = { ...death(120, ragdoll([60, 35, 64], [0, 35, 64])), headshot: false, hitgroup: 2 };
+    const later = death(160, ragdoll([60, 95, 64], [0, 95, 64]));
+    const data = replay({ deathEvents: [death(99), earlier, later], hurtEvents: [hurt(160)] });
+    renderer.setRound(data, START, END, surface);
+    expect(trace.mock.calls.filter(([origin]) => origin[1] === 35).length).toBeGreaterThanOrEqual(2);
+    const headshotRays = trace.mock.calls.filter(([origin]) => origin[1] === 95);
+    expect(headshotRays.length).toBeGreaterThanOrEqual(3);
+    expect(headshotRays.length).toBeLessThanOrEqual(4);
+    expect(new Set(headshotRays.map(([, endpoint]) => endpoint.join(','))).size).toBe(headshotRays.length);
+    renderer.update(159.9, START);
+    const before = bloodSnapshot(renderer);
+    expect(before.positions.length).toBeGreaterThan(0);
+    renderer.update(160.8, START);
+    const after = bloodSnapshot(renderer);
+    expect(after.positions.length).toBeGreaterThan(before.positions.length);
+    expect(after.positions.slice(0, before.positions.length)).toEqual(before.positions);
+    renderer.update(160.8, START);
+    expect(bloodSnapshot(renderer)).toEqual(after);
+    renderer.update(159.9, START);
+    expect(bloodSnapshot(renderer)).toEqual(before);
+    renderer.update(119.9, START);
+    expect(bloodMesh(renderer).visible).toBe(false);
+    renderer.setRound(data, START, END, surface);
+    renderer.update(160.8, START);
+    expect(bloodSnapshot(renderer)).toEqual(after);
+    renderer.dispose();
+  });
+
+  it('falls back to clipped floor blood when the wall is beyond the 168-unit trace limit', () => {
+    const renderer = new WorldDecalRenderer();
+    const surface = new MapDecalSurface(mapWith([wallQuad(230), floorQuad(0)]));
+    renderer.setRound(replay({ deathEvents: [death(120, ragdoll([60, 60, 60], [0, 60, 60]))] }), START, END, surface);
+    renderer.update(120, START);
+    const vertices = bloodVertices(renderer);
+    expect(vertices.length).toBeGreaterThan(6);
+    expect(vertices.every((v) => Math.abs(v.z - 0.14) < 0.001)).toBe(true);
     renderer.dispose();
   });
 
@@ -269,12 +386,15 @@ describe('WorldDecalRenderer', () => {
       mesh.addEventListener('dispose', dispose);
       mesh.geometry.addEventListener('dispose', dispose);
     }
+    bloodMesh(renderer).geometry.addEventListener('dispose', dispose);
+    bloodMesh(renderer).material.addEventListener('dispose', dispose);
     const material = batches(renderer)[0]!.material;
     material.addEventListener('dispose', dispose);
     const bullet = batches(renderer)[2]!;
     const modulated = bullet.children[0] as DecalMesh;
     expect(modulated.instanceMatrix).toBe(bullet.instanceMatrix);
     expect(modulated.material.uniforms).toBe(material.uniforms);
+    expect(bloodMesh(renderer).material.uniforms).toBe(material.uniforms);
     expect(modulated.material.blending).toBe(CustomBlending);
     expect(modulated.material.blendSrc).toBe(DstColorFactor);
     for (const key of ['heScorch', 'molotovScorch', 'concreteDecal', 'woodDecal', 'metalDecal', 'bloodDecal'] as const) {

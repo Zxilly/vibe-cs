@@ -1,0 +1,258 @@
+import { Group, InstancedMesh, Matrix4, Mesh, type PlaneGeometry, type ShaderMaterial } from 'three';
+import { describe, expect, it, vi } from 'vitest';
+
+import type { ReplayBombRecord, ReplayDeathEvent, ReplayFrameRecord, ReplayMotion, ReplayPlayerRecord, ReplayProjectileRecord } from '../../shared/desktop/dto';
+import { interpolateReplayFrame } from '../map/replayModel';
+import { c4BlinkCycles, DroppedWeaponTracker, GrenadeFlightTrails, PlantedC4Visuals } from './worldDynamics';
+
+const TICK_RATE = 64;
+const PLANT = 200;
+const BOMB: ReplayBombRecord = { position: [30, 40, 11], state: 'planted', carrier_id: null };
+
+function c4Snapshot(visuals: PlantedC4Visuals) {
+  const { position, color, radius, intensity } = visuals.pointLight;
+  const sprites = visuals.root.visible ? visuals.root.children.filter((child) => child.visible).map((child) => {
+    const mesh = child as Mesh<PlaneGeometry, ShaderMaterial>;
+    return {
+      position: mesh.position.toArray(), rotation: mesh.quaternion.toArray(), scale: mesh.scale.toArray(),
+      energy: mesh.material.uniforms.energy!.value,
+    };
+  }) : [];
+  return { sprites, light: { position: position.toArray(), color: color.toArray(), radius, intensity } };
+}
+
+describe('PlantedC4Visuals', () => {
+  it('accelerates from roughly one second per pulse to ten pulses per second', () => {
+    const visuals = new PlantedC4Visuals();
+    const rises = (from: number, to: number) => {
+      const pulses: number[] = [];
+      let wasOn = false;
+      for (let ms = from; ms < to; ms += 1) {
+        visuals.update(BOMB, PLANT + TICK_RATE * ms / 1000, TICK_RATE, PLANT);
+        const on = visuals.pointLight.intensity > 0;
+        if (on && !wasOn) pulses.push(ms);
+        wasOn = on;
+      }
+      return pulses;
+    };
+    const early = rises(0, 2_500);
+    expect(early).toHaveLength(3);
+    expect(early[1]).toBeGreaterThan(900);
+    expect(early[1]).toBeLessThan(1_000);
+    const late = rises(36_000, 37_001).slice(1);
+    expect(late.length).toBeGreaterThanOrEqual(9);
+    for (let i = 1; i < late.length; i += 1) expect(late[i]! - late[i - 1]!).toBe(100);
+    expect(c4BlinkCycles(35.001) - c4BlinkCycles(34.999)).toBeCloseTo(0.02, 5);
+    expect(c4BlinkCycles(50.5, 55) - c4BlinkCycles(50.4, 55)).toBeCloseTo(1, 8);
+    visuals.dispose();
+  });
+
+  it('anchors LED and bounce, keeps the light synchronized, and replays detonation at the event tick', () => {
+    const visuals = new PlantedC4Visuals();
+    const first = c4Snapshot(visuals);
+    const floor = { position: [30, 40, 10] as const, normal: [0, 0, 1] as const };
+    const detonation = PLANT + TICK_RATE * 39;
+    const exploded = { ...BOMB, state: 'exploded' };
+    visuals.update(BOMB, PLANT, TICK_RATE, PLANT, null, 40, 90, floor);
+    const lit = c4Snapshot(visuals);
+    expect(lit.sprites).toHaveLength(2);
+    expect(lit.sprites[0]!.position).toEqual([30, 10.6, -40]);
+    expect(lit.sprites[1]!.position).toEqual([31.75, 17.2, -43.5]);
+    expect(lit.light.position).toEqual(lit.sprites[1]!.position);
+    expect(lit.light.color[0]).toBe(1);
+    expect(lit.light.intensity).toBeGreaterThan(0);
+
+    visuals.update(BOMB, PLANT + 32, TICK_RATE, PLANT);
+    expect(visuals.root.visible).toBe(false);
+    expect(visuals.pointLight.intensity).toBe(0);
+    visuals.update({ ...BOMB, state: 'defused' }, PLANT + 32, TICK_RATE, PLANT);
+    expect(c4Snapshot(visuals)).toEqual(first);
+    visuals.update(exploded, detonation - 0.25, TICK_RATE, PLANT, detonation);
+    expect(c4Snapshot(visuals)).toEqual(first);
+    visuals.update(exploded, detonation, TICK_RATE, PLANT, detonation);
+    const peak = c4Snapshot(visuals);
+    expect(peak.sprites).toHaveLength(2);
+    expect(peak.sprites[1]!.energy).toBeGreaterThan(10);
+    expect(peak.light.radius).toBeGreaterThan(lit.light.radius);
+    visuals.update(exploded, detonation + 14, TICK_RATE, PLANT, detonation);
+    const tail = c4Snapshot(visuals);
+    expect(tail.sprites[0]!.scale[0]).toBeGreaterThan(peak.sprites[0]!.scale[0]!);
+    expect(tail.light.intensity).toBeLessThan(peak.light.intensity);
+    visuals.update(exploded, detonation + 42, TICK_RATE, PLANT, detonation);
+    expect(c4Snapshot(visuals)).toEqual(first);
+    visuals.update(exploded, detonation + 14, TICK_RATE, PLANT, detonation);
+    expect(c4Snapshot(visuals)).toEqual(tail);
+    visuals.update(BOMB, PLANT, TICK_RATE, PLANT, null, 40, 90, floor);
+    expect(c4Snapshot(visuals)).toEqual(lit);
+    visuals.update(BOMB, PLANT - 0.1, TICK_RATE, PLANT);
+    expect(c4Snapshot(visuals)).toEqual(first);
+    visuals.dispose();
+  });
+});
+
+function flight(kind: string, position: ReplayProjectileRecord['position'], options: Partial<ReplayProjectileRecord> = {}): ReplayProjectileRecord {
+  return { id: `projectile:${kind}:1`, kind, position, owner_id: 'player', phase: 'flying', start_tick: 100, end_tick: 132,
+    active: true, radius: null, masks_vision: false, flames: [], ...options };
+}
+
+function frame(tick: number, players: ReplayPlayerRecord[] = [], projectiles: ReplayProjectileRecord[] = []): ReplayFrameRecord {
+  return { tick, players, projectiles, bomb: null };
+}
+
+function trailMeshes(trails: GrenadeFlightTrails): InstancedMesh[] {
+  return trails.root.children as InstancedMesh[];
+}
+
+function trailSnapshot(trails: GrenadeFlightTrails) {
+  return trailMeshes(trails).map((mesh) => ({
+    visible: mesh.visible,
+    matrices: Array.from(mesh.instanceMatrix.array.slice(0, mesh.count * 16)),
+    style: Array.from(mesh.geometry.getAttribute('trailStyle').array.slice(0, mesh.count * 4)),
+    directions: Array.from(mesh.geometry.getAttribute('flightDirection').array.slice(0, mesh.count * 3)),
+  }));
+}
+
+describe('GrenadeFlightTrails', () => {
+  it.each(['molotov', 'incendiary'])('places %s embers along the 250 ms bounce arc and rebuilds it exactly on reverse seek', (kind) => {
+    const trails = new GrenadeFlightTrails();
+    const frames = [
+      frame(100, [], [flight(kind, [0, 0, 45])]), frame(108, [], [flight(kind, [18, 2, 18])]),
+      frame(116, [], [flight(kind, [33, 6, 6])]), frame(124, [], [flight(kind, [50, 10, 29])]),
+      frame(132, [], [flight(kind, [72, 16, 38])]), frame(133, [], [flight(kind, [76, 16, 38], { phase: 'effect' })]),
+    ];
+    const draw = (tick: number) => trails.update(interpolateReplayFrame(frames, tick, TICK_RATE)!.projectiles, frames, tick, TICK_RATE);
+    draw(130.25);
+    const snapshot = trailSnapshot(trails);
+    const [wisps, embers] = trailMeshes(trails);
+    expect(wisps!.count).toBeGreaterThan(0);
+    expect(embers!.count).toBeGreaterThanOrEqual(11);
+    expect(embers!.count).toBeLessThanOrEqual(12);
+    const matrix = new Matrix4();
+    embers!.getMatrixAt(0, matrix);
+    expect(matrix.elements[12]).toBeGreaterThan(60);
+    let lowest = Infinity;
+    let earliestX = Infinity;
+    for (let i = 0; i < embers!.count; i += 1) {
+      embers!.getMatrixAt(i, matrix);
+      lowest = Math.min(lowest, matrix.elements[13]!);
+      earliestX = Math.min(earliestX, matrix.elements[12]!);
+    }
+    expect(lowest).toBeLessThan(12);
+    expect(earliestX).toBeGreaterThan(24);
+    expect(snapshot[1]!.style[0]).toBe(1);
+    draw(133);
+    expect(trailMeshes(trails).every((mesh) => mesh.count === 0 && !mesh.visible)).toBe(true);
+    draw(101);
+    draw(130.25);
+    expect(trailSnapshot(trails)).toEqual(snapshot);
+    draw(130.25);
+    expect(trailSnapshot(trails)).toEqual(snapshot);
+    trails.dispose();
+  });
+
+  it('limits ordinary grenades to weak neutral motion glints and skips dead, slow, unsupported and discontinuous flights', () => {
+    const trails = new GrenadeFlightTrails();
+    const eligible = ['he', 'smoke', 'flash'];
+    const frames = [
+      frame(108, [], [...eligible.map((kind) => flight(kind, [0, 0, 10])), flight('decoy', [0, 30, 10])]),
+      frame(116, [], [...eligible.map((kind) => flight(kind, [80, 0, 10])), flight('decoy', [80, 30, 10])]),
+    ];
+    trails.update(frames[1]!.projectiles, frames, 116, TICK_RATE);
+    const snapshot = trailSnapshot(trails);
+    expect(snapshot[0]!.style.length).toBeGreaterThan(0);
+    expect(snapshot[1]!.style.length).toBe(3 * 3 * 4);
+    for (let i = 0; i < snapshot[1]!.style.length; i += 4) {
+      expect(snapshot[1]!.style[i]).toBe(0);
+      expect(snapshot[1]!.style[i + 1]).toBeLessThan(0.15);
+    }
+
+    for (const projectile of [flight('flash', [1, 0, 10]), flight('molotov', [80, 0, 10]),
+      flight('he', [80, 0, 10], { active: false }), flight('decoy', [80, 30, 10])]) {
+      trails.update([projectile], [frames[0]!, frame(116, [], [projectile])], 116, TICK_RATE);
+      expect(trailMeshes(trails).every((mesh) => mesh.count === 0)).toBe(true);
+    }
+    const delayed = flight('he', [400, 0, 10], { end_tick: 170 });
+    trails.update([delayed], [frames[0]!, frame(160, [], [delayed])], 160, TICK_RATE);
+    expect(trailMeshes(trails).every((mesh) => mesh.count === 0)).toBe(true);
+    trails.dispose();
+  });
+
+  it('disposes each instance buffer, geometry and material and detaches the group', () => {
+    const trails = new GrenadeFlightTrails();
+    const parent = new Group().add(trails.root);
+    const dispose = vi.fn();
+    for (const mesh of trailMeshes(trails)) {
+      mesh.addEventListener('dispose', dispose);
+      mesh.geometry.addEventListener('dispose', dispose);
+      (mesh.material as ShaderMaterial).addEventListener('dispose', dispose);
+    }
+    trails.dispose();
+    expect(parent.children).toHaveLength(0);
+    expect(dispose).toHaveBeenCalledTimes(6);
+  });
+});
+
+const PAINT = { kit: 180, seed: 33, wear: 0.24 };
+
+function player(id: string, item: number | null, change: Partial<ReplayPlayerRecord> = {}): ReplayPlayerRecord {
+  return { id, name: id, team: 'T', side: 'T', position: [10, 20, 12], yaw: 0, pitch: 0, health: 100, armor: 100,
+    alive: true, weapon: '', input: null, character: null, duck: 0, weapon_item: item, weapon_paint: null, ...change };
+}
+
+function death(victim_player_id: string, tick: number, weapon_item = 9): ReplayDeathEvent {
+  return { tick, victim_player_id, attacker_player_id: 'shooter', weapon_item, hitgroup: 2, headshot: false,
+    penetrated: 0, noscope: false, throughsmoke: false };
+}
+
+function motion(entity: number, pawn: number): ReplayMotion {
+  return { active_weapon_entity: entity, pawn_entity: pawn, airborne: false, planting: false, defusing: false, flash_remaining: 0,
+    scoped: false, zoom_level: 0, fov_override: null, on_ladder: false, silencer_on: null, needs_bolt_action: false,
+    pin_pulled: false, throw_strength: null, active_weapon_ammo: null, aim_punch_pitch: 0, aim_punch_yaw: 0, view_punch: null,
+    flash_max_alpha: 0, flash_onset_tick: null, eye_offset_z: null, left_handed: null, viewmodel_fov: null };
+}
+
+describe('DroppedWeaponTracker', () => {
+  it('drops the victim’s equipped gun at the death tick, resolves a matching pickup and restores it on rewind', () => {
+    const victim = player('victim', 7, { weapon_paint: PAINT, motion: motion(1234, 1) });
+    const picker = player('shooter', 9, { motion: motion(9876, 2) });
+    const ground = vi.fn(() => ({ position: [10, 20, 8] as const, normal: [0, 0, 1] as const }));
+    const frames = [frame(110, [victim, picker]),
+      frame(116, [player('victim', null, { alive: false, position: [120, 0, 48] }), picker]),
+      frame(124, [player('shooter', 7, { weapon_paint: PAINT, motion: motion(1235, 2) })]),
+      frame(132, [player('shooter', 7, { weapon_paint: PAINT, motion: motion(1234, 2) })])];
+    const deaths = [death('victim', 116), death('victim', 116)];
+    const tracker = new DroppedWeaponTracker(frames, deaths, 100, 180, TICK_RATE, { ground });
+    expect(tracker.atTick(115.99)).toEqual([]);
+    const dropped = tracker.atTick(116);
+    expect(dropped).toHaveLength(1);
+    expect(dropped[0]).toMatchObject({ id: 'drop:116:victim:7', item: 7, paint: PAINT, position: [10, 20, 9.25] });
+    expect(dropped[0]!.yaw).toBeGreaterThanOrEqual(0);
+    expect(dropped[0]!.yaw).toBeLessThan(360);
+    expect(ground).toHaveBeenCalledOnce();
+    expect(ground).toHaveBeenCalledWith(victim.position, 96);
+    expect(tracker.atTick(124)).toBe(dropped);
+    expect(tracker.atTick(132)).toEqual([]);
+    expect(tracker.atTick(126.5)).toBe(dropped);
+    expect(tracker.atTick(127, 120)).toEqual([]);
+    expect(tracker.atTick(181)).toEqual([]);
+    const rebuilt = new DroppedWeaponTracker(frames, deaths, 100, 180, TICK_RATE, { ground });
+    expect(rebuilt.atTick(116)).toEqual(dropped);
+  });
+
+  it('uses near new inventory ownership as fallback while ignoring stowed equips, distant gains, grenades and stale or airborne deaths', () => {
+    const inventory = (...items: number[]) => ({ weapons: items.map((item, i) => ({ item, active: i === 0, attributes: [], name: null })),
+      glove: null, mesh_group_mask: null });
+    const frames = [frame(100, [player('victim', 4), player('grenade', 44), player('old', 7),
+      player('air', 7, { motion: { ...motion(2, 10), airborne: true } }),
+      player('swap', 7, { inventory: inventory(7, 4) }), player('far', 7, { inventory: inventory(7) }), player('near', 7, { inventory: inventory(7) })]),
+    frame(108, [player('swap', 4, { inventory: inventory(4, 7) }), player('far', 4, { position: [200, 20, 12], inventory: inventory(4, 7) }),
+      player('near', 7, { inventory: inventory(7) })]),
+    frame(116, [player('near', 4, { inventory: inventory(4, 7) })])];
+    const deaths = [death('victim', 104), death('grenade', 104), death('air', 104), death('old', 170)];
+    const tracker = new DroppedWeaponTracker(frames, deaths, 100, 199, TICK_RATE);
+    expect(tracker.atTick(108).map((drop) => drop.item)).toEqual([4]);
+    expect(tracker.atTick(116)).toEqual([]);
+    expect(tracker.atTick(180)).toEqual([]);
+    expect(new DroppedWeaponTracker(frames, deaths, 110, 199, TICK_RATE).atTick(180)).toEqual([]);
+  });
+});

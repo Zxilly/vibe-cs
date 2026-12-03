@@ -54,6 +54,11 @@ describe('environment wetness bindings', () => {
     expect(uniforms['wetHeightBand']!.value).toEqual([0.8, 0.4]);
   });
 
+  it('binds the compiled VFX sediment height in the authored height band', () => {
+    const uniforms = bindWetness({ ...wetness, sedimentHeight: 0.875 }, weather, () => new Texture(), {}, {});
+    expect(uniforms['wetHeightShape']!.value.toArray()).toEqual([32, 1, 0.75, 0]);
+  });
+
   it('packs only matching BC7 mip chains without grouping a mismatched height map', () => {
     const texture = (width: number, encoding: MapTexture['encoding'] = 'bc7'): MapTexture =>
       ({ encoding, mips: [{ width, height: width, data: new Uint8Array(16) }] });

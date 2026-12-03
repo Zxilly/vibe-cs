@@ -61,7 +61,7 @@ export function viewmodelLightingUniforms() {
 }
 export type ViewmodelLightingUniforms = ReturnType<typeof viewmodelLightingUniforms>;
 
-const SURFACE_UV = 'defined(PLAYER_NORMAL) || defined(PLAYER_ROUGHNESS_METALNESS) || defined(PLAYER_OCCLUSION) || defined(PLAYER_ANISOTROPY) || defined(PLAYER_SKIN)';
+const SURFACE_UV = 'defined(PLAYER_NORMAL) || defined(PLAYER_ROUGHNESS_METALNESS) || defined(PLAYER_OCCLUSION) || defined(PLAYER_ANISOTROPY) || defined(PLAYER_SKIN) || defined(PLAYER_STICKER_FINISH)';
 const SURFACE_VARYINGS = `
 #if ${SURFACE_UV}
 varying vec2 vPlayerSurfaceUv;
@@ -93,7 +93,33 @@ vActorPosition = (modelMatrix * vec4(transformed, 1.0)).xyz;
   vActorPosition = viewmodelToWorld * vActorPosition;
 #endif
 `;
+const STICKER_FINISH = `
+#ifdef PLAYER_STICKER_FINISH
+uniform sampler2D playerStickerFinishMask;
+
+// Linear RGB is the local coverage of hologram, glitter and foil respectively.
+vec3 playerStickerReflectance(vec2 uv, float noV, float roughness) {
+  vec3 finish = texture2D(playerStickerFinishMask, uv).rgb;
+  float phase = 6.2831853 * (1.5 * noV + 0.15);
+  vec3 spectrum = 1.0 + 0.55 * cos(phase + vec3(0.0, 2.0943951, 4.1887902));
+
+  // UV-locked microflakes have varied reflection angles. Fade individual
+  // glints into their mean when several flakes fall inside a pixel.
+  vec2 flakeUv = uv * 512.0;
+  vec2 cell = floor(flakeUv);
+  vec2 seed = fract(sin(vec2(dot(cell, vec2(127.1, 311.7)), dot(cell, vec2(269.5, 183.3)))) * 43758.5453);
+  float width = mix(0.025, 0.11, roughness);
+  float sparkle = (1.0 - smoothstep(width, 2.0 * width, abs(noV - seed.x))) * (0.5 + 0.5 * seed.y);
+  float footprint = max(length(dFdx(flakeUv)), length(dFdy(flakeUv)));
+  sparkle = mix(sparkle, 2.25 * width, smoothstep(0.5, 2.0, footprint));
+  float grazing = 1.0 - noV;
+  return 1.0 + finish.r * (spectrum - 1.0)
+           + vec3(finish.g * 1.5 * sparkle + finish.b * 0.35 * grazing * grazing);
+}
+#endif
+`;
 const FRAGMENT_PARS = `${TONEMAP}${MAP_ACTOR_PROBES}${DIRECTIONAL_ACTOR_PROBES}${MAP_LOCAL_IBL_GLSL}${MAP_FOG_GLSL}${DYNAMIC_POINT_LIGHT_GLSL}${MAP_BAKED_LOCAL_LIGHTS_GLSL}
+${STICKER_FINISH}
 varying vec3 vPlayerNormal;
 varying vec3 vActorPosition;
 uniform vec3 sunDirection;
@@ -357,6 +383,9 @@ vec3 albedo = outgoingLight;
 #endif
 vec3 f0 = mix(dielectric, albedo, playerMetal);
 vec3 indirectFresnel = playerEnvironmentBrdf(f0, noV, playerRoughness);
+#ifdef PLAYER_STICKER_FINISH
+  vec3 stickerReflectance = playerStickerReflectance(vPlayerSurfaceUv, noV, playerRoughness);
+#endif
 #ifdef PLAYER_WEAPON
   vec3 indirect = baseDiffuse * (1.0 - indirectFresnel) * probe.rgb * occlusion;
   if (mapHasLocalIbl || mapHasSky) {
@@ -373,6 +402,9 @@ vec3 indirectFresnel = playerEnvironmentBrdf(f0, noV, playerRoughness);
         float maxGain = mix(1.0, 3.0, clamp((playerRoughness - 0.2) / 0.8, 0.0, 1.0));
         radiance *= min(directionalIrradiance / max(capturedIrradiance, 0.01), maxGain);
       }
+    #endif
+    #ifdef PLAYER_STICKER_FINISH
+      radiance *= stickerReflectance;
     #endif
     indirect += indirectFresnel * radiance * occlusion;
   }
@@ -407,6 +439,9 @@ vec3 diffuseSun = vec3(noL);
 #endif
 if (visibility > 0.0) {
   vec3 fresnel = playerFresnel(f0, clamp(dot(view, halfVector), 0.0, 1.0));
+  #ifdef PLAYER_STICKER_FINISH
+    fresnel *= stickerReflectance;
+  #endif
   float ndfVis = distribution * playerGgxVisibility(noL, noV, max(roughnessAxes.x, roughnessAxes.y));
   if (cloth > 0.0) {
     ndfVis = mix(ndfVis, playerClothNdfVis(noH, noL, noV, playerRoughness) * noL, cloth);
@@ -437,6 +472,9 @@ mapBakedLocalLights(worldPosition, playerNormal, view, playerRoughness, f0, vec4
 #ifdef PLAYER_WEAPON
   localSpecular *= occlusion;
 #endif
+#ifdef PLAYER_STICKER_FINISH
+  localSpecular *= stickerReflectance;
+#endif
 outgoingLight = indirect + direct + baseDiffuse * (pointLight + localDiffuse) + localSpecular;
 #ifdef PLAYER_STAT_TRAK
   // The regular module is a self-illuminated LED. The knife display is engraved.
@@ -451,8 +489,13 @@ outgoingLight = mapTonemap(outgoingLight);
 
 export type PlayerTextureLookup = (index: number, srgb: boolean) => Texture;
 
+type PlayerMaterialSource = SkinnedMaterial & {
+  /** Optional linear UV mask. RGB stores holo, glitter and foil coverage. */
+  readonly stickerFinishMask?: Texture;
+};
+
 export function createPlayerMaterial(
-  source: SkinnedMaterial, texture: PlayerTextureLookup, lighting: PlayerLightingUniforms, display?: Record<string, IUniform>,
+  source: PlayerMaterialSource, texture: PlayerTextureLookup, lighting: PlayerLightingUniforms, display?: Record<string, IUniform>,
   viewmodel?: ViewmodelLightingUniforms, weapon = false,
 ): MeshBasicMaterial {
   const blended = source.alpha === 'blend';
@@ -476,6 +519,10 @@ export function createPlayerMaterial(
   if (weapon && !source.normalRoughnessInBlue) {
     material.defines['PLAYER_WEAPON'] = '';
     surfaceUniforms['playerMetalnessTransitionBias'] = { value: source.metalnessTransitionBias };
+    if (source.stickerFinishMask !== undefined) {
+      material.defines['PLAYER_STICKER_FINISH'] = '';
+      surfaceUniforms['playerStickerFinishMask'] = { value: source.stickerFinishMask };
+    }
   }
   if (source.normal !== null) {
     material.defines['PLAYER_NORMAL'] = '';

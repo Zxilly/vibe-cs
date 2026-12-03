@@ -89,6 +89,36 @@ it('uses the authored weapon metalness transition and the map BRDF lookup', () =
   weapon.dispose();
 });
 
+it('gates angular sticker reflectance on an explicit finish mask on a weapon', () => {
+  const lighting = playerLightingUniforms();
+  const mask = new DataTexture(new Uint8Array([255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255]), 3, 1);
+  const compile = (source: Parameters<typeof createPlayerMaterial>[0], weapon: boolean) => {
+    const actor = createPlayerMaterial(source, () => new Texture(), lighting, undefined, undefined, weapon);
+    const shader = { ...ShaderLib.basic, uniforms: {} } as WebGLProgramParametersWithUniforms;
+    actor.onBeforeCompile(shader, {} as WebGLRenderer);
+    return { actor, shader };
+  };
+  const paper = compile(material, true);
+  const finish = compile({ ...material, stickerFinishMask: mask }, true);
+  const nonWeapon = compile({ ...material, stickerFinishMask: mask }, false);
+  for (const { actor, shader } of [paper, nonWeapon]) {
+    expect(actor.defines).not.toHaveProperty('PLAYER_STICKER_FINISH');
+    expect(shader.uniforms).not.toHaveProperty('playerStickerFinishMask');
+  }
+  expect(finish.actor.defines?.['PLAYER_STICKER_FINISH']).toBe('');
+  expect(finish.shader.uniforms['playerStickerFinishMask']!.value).toBe(mask);
+  const fragment = finish.shader.fragmentShader;
+  expect(fragment).toContain('playerStickerReflectance(vPlayerSurfaceUv, noV, playerRoughness)');
+  expect(fragment).toContain('finish.r * (spectrum - 1.0)');
+  expect(fragment).toContain('finish.g * 1.5 * sparkle + finish.b * 0.35 * grazing * grazing');
+  expect(fragment).toContain('abs(noV - seed.x)');
+  expect(fragment).toContain('radiance *= stickerReflectance');
+  expect(fragment).toContain('fresnel *= stickerReflectance');
+  expect(fragment).toContain('localSpecular *= stickerReflectance');
+  for (const { actor } of [paper, finish, nonWeapon]) actor.dispose();
+  mask.dispose();
+});
+
 it('uses both authored gloss axes and applies masked skin diffuse independently of the sun specular gate', () => {
   const lookup = vi.fn(() => new Texture());
   const native = createPlayerMaterial({

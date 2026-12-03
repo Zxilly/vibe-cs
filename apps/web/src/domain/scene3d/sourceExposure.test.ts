@@ -1,5 +1,5 @@
 import { expect, it, vi } from 'vitest';
-import { FloatType, RedFormat, Texture, WebGLRenderTarget, type Mesh, type RawShaderMaterial,
+import { FloatType, RedFormat, RGFormat, Texture, WebGLRenderTarget, type Mesh, type RawShaderMaterial,
   type Scene, type WebGLRenderer } from 'three';
 
 import { SourceExposure } from './sourceExposure';
@@ -31,8 +31,8 @@ it('reduces 16×9 float tiles and adapts from the previous 1×1 target with auth
   const first = exposure.render(renderer, sceneColor, null);
   const second = exposure.render(renderer, sceneColor, 1 / 64);
   expect(draws.map(({ target }) => [target.width, target.height, target.texture.format, target.texture.type])).toEqual([
-    [16, 9, RedFormat, FloatType], [1, 1, RedFormat, FloatType],
-    [16, 9, RedFormat, FloatType], [1, 1, RedFormat, FloatType],
+    [16, 9, RGFormat, FloatType], [1, 1, RedFormat, FloatType],
+    [16, 9, RGFormat, FloatType], [1, 1, RedFormat, FloatType],
   ]);
   expect(draws[0]!.material.uniforms['sceneColor']?.value).toBe(sceneColor);
   expect(draws[1]!.material.uniforms['bounds']?.value.toArray()).toEqual([0.7, 1.8]);
@@ -42,6 +42,51 @@ it('reduces 16×9 float tiles and adapts from the previous 1×1 target with auth
   expect(second).toBe(draws[3]!.target.texture);
   expect(renderer.getRenderTarget()).toBe(backbuffer);
   expect(renderer.autoClear).toBe(true);
+  exposure.dispose();
+});
+
+it('passes VPOST luminance ramps and EV bias to the weighted tile meter and its reduction', () => {
+  const { renderer, draws } = gpu();
+  const metering = {
+    minShadowLum: 0.02, maxShadowLum: 0.52, minHighlightLum: 2, maxHighlightLum: 6,
+    exposureBiasShadows: 0.5, exposureBiasHighlights: -1,
+  };
+  const exposure = new SourceExposure({ ...settings, ...metering });
+  const color = new Texture();
+  const first = exposure.render(renderer, color, 0);
+  const meter = draws[0]!.material.uniforms;
+  const adapt = draws[1]!.material.uniforms;
+  expect(meter.meteringBounds?.value.toArray()).toEqual([0.52, 2, 2, 0.25]);
+  expect(meter.meteringBias?.value.toArray()).toEqual([0.5, -1]);
+  expect(meter.boundedMetering?.value).toBe(true);
+  expect(adapt.boundedMetering).toBe(meter.boundedMetering);
+  exposure.setMetering({ ...metering });
+  expect(exposure.render(renderer, color, 0)).toBe(first);
+  expect(draws).toHaveLength(2);
+  exposure.setMetering({ ...metering, exposureBiasHighlights: 0.5 });
+  expect(exposure.render(renderer, color, 0)).not.toBe(first);
+  expect(draws[3]).toMatchObject({ reset: true, previous: null });
+  exposure.setMetering(null);
+  expect(exposure.render(renderer, color, 0)).toBe(first);
+  expect(meter.boundedMetering?.value).toBe(false);
+  expect(draws[5]).toMatchObject({ reset: true, previous: null });
+  exposure.dispose();
+});
+
+it('keeps default and zero VPOST bounds unweighted, and accepts a single valid range', () => {
+  const { renderer, draws } = gpu();
+  const exposure = new SourceExposure(settings);
+  const color = new Texture();
+  const first = exposure.render(renderer, color, null);
+  const meter = draws[0]!.material.uniforms;
+  expect(meter.boundedMetering?.value).toBe(false);
+  exposure.setMetering({ minShadowLum: 0, maxShadowLum: 0, minHighlightLum: 1, maxHighlightLum: Infinity });
+  expect(exposure.render(renderer, color, 0)).toBe(first);
+  exposure.setMetering({ minHighlightLum: 2, maxHighlightLum: 8, exposureBiasHighlights: NaN });
+  expect(exposure.render(renderer, color, 0)).not.toBe(first);
+  expect(meter.boundedMetering?.value).toBe(true);
+  expect(meter.meteringBounds?.value.toArray()).toEqual([0, 0, 2, 1 / 6]);
+  expect(meter.meteringBias?.value.toArray()).toEqual([0, 0]);
   exposure.dispose();
 });
 

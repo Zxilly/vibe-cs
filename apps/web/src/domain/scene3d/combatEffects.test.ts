@@ -3,9 +3,12 @@ import { expect, it, vi } from 'vitest';
 
 import { nativeSpriteFixture } from '../../data/utilitySprites.fixture';
 import {
-  CombatEffectsRenderer, combatShotHasTracer, sampleCombatCasing,
-  type CombatAttachmentPose, type CombatFrame, type CombatPerspective, type CombatShot,
+  CombatEffectsRenderer, combatShotHasTracer, replayCombatEvents, sampleCombatCasing,
+  type CombatAttachmentPose, type CombatBulletTrace, type CombatFrame, type CombatImpact, type CombatPerspective,
+  type CombatShot, type CombatSurface,
 } from './combatEffects';
+import type { ReplayFrameRecord } from '../../shared/desktop/dto';
+import type { WorldSurfaceQuery } from './worldDecals';
 
 const trace = { start: new Vector3(0, 64, 0), end: new Vector3(0, 64, -870) };
 const shot: CombatShot = { kind: 'shot', id: 42, tick: 64, actorId: 'alpha', weaponItem: 7, trace };
@@ -175,7 +178,7 @@ it('gates surface sparks and helmet dinks on evidence, and emits directional hit
   const point = new Vector3(0, 20, -70);
   const direction = new Vector3(0, 0, -1);
   combat.setEvents([
-    { kind: 'impact', id: 3, tick: 64, point, normal: direction, surface: 'unknown' },
+    { kind: 'impact', id: 3, tick: 64, point, normal: direction },
     { kind: 'hit', id: 2, tick: 64, victimFeet: new Vector3(), direction, hitgroup: 'head', duck: 0.5, helmetDink: true },
   ]);
   combat.update({ ...frame, currentTick: 66 });
@@ -186,6 +189,56 @@ it('gates surface sparks and helmet dinks on evidence, and emits directional hit
   combat.setEvents([{ kind: 'impact', id: 5, tick: 64, point, normal: direction, surface: 'metal' }]);
   combat.update(frame);
   expect(kinds(additive)).toEqual(Array.from({ length: 8 }, () => 4));
+  combat.dispose();
+});
+
+it('preserves contacted wood and explicit trace material without creating unconfirmed contacts', () => {
+  const frames: ReplayFrameRecord[] = [{ tick: 64, players: [], projectiles: [], bomb: null }];
+  const trace: CombatBulletTrace = { tick: 64, start: [0, 12, 20], end: [40, 8, 10] };
+  const query: WorldSurfaceQuery = { ground: () => null,
+    trace: () => ({ position: trace.end, normal: [-1, 0, 0], material: 'wood' }) };
+  const impact = (hit: CombatBulletTrace, surface: WorldSurfaceQuery | null) =>
+    replayCombatEvents(frames, [hit], undefined, surface).find((event) => event.kind === 'impact');
+  expect(impact(trace, query)).toMatchObject({ surface: 'wood', point: new Vector3(40, 10, -8) });
+  expect(impact({ ...trace, surface: 'glass' }, query)?.surface).toBe('glass');
+  expect(impact({ ...trace, surface: 'water' }, null)).toBeUndefined();
+  expect(impact(trace, { ...query, trace: () => null })).toBeUndefined();
+});
+
+it.each([
+  ['concrete', 0, [9, 9, 9, 9, 5]],
+  ['dirt', 0, [9, 9, 9, 5]],
+  ['wood', 0, [10, 10, 10, 10, 10, 10, 10, 5]],
+  ['metal', 8, [5]],
+  ['glass', 0, Array(9).fill(11)],
+  ['water', 0, [...Array(11).fill(12), 13]],
+] satisfies [CombatSurface, number, number[]][])('renders the %s burst deterministically', (surface, sparkCount, shapes) => {
+  const combat = new CombatEffectsRenderer();
+  combat.setNativeSprites(nativeSpriteFixture());
+  const { additive, alpha } = batches(combat.world);
+  const impact: CombatImpact = { kind: 'impact', id: 5, tick: 64, point: new Vector3(0, 20, -70),
+    normal: new Vector3(0, 1, 0), direction: new Vector3(1, -0.1, 0), surface };
+  combat.setEvents([impact]);
+  const snapshot = () => [additive, alpha].map((batch) => [
+    ...values(batch, 'startSize', 4), ...values(batch, 'endAngle', 4), ...values(batch, 'tint', 4)]);
+  combat.update({ ...frame, currentTick: 66 });
+  expect(kinds(alpha)).toEqual(shapes);
+  expect(kinds(additive)).toEqual(Array(sparkCount).fill(4));
+  const before = snapshot();
+  if (surface === 'metal') {
+    expect(values(additive, 'endAngle', 4)[0]).toBeGreaterThan(0);
+    expect(values(additive, 'style', 2)[1]).toBe(4);
+  }
+  if (surface === 'water') {
+    const ring = values(alpha, 'startSize', 4).at(-1)!;
+    combat.update({ ...frame, currentTick: 72 });
+    expect(values(alpha, 'startSize', 4).at(-1)).toBeGreaterThan(ring);
+    expect(values(alpha, 'endAngle', 4).at(-3)! - values(alpha, 'startSize', 4).at(-3)!).toBeCloseTo(1);
+  }
+  combat.update({ ...frame, currentTick: 96 });
+  expect(snapshot()).toEqual([[], []]);
+  combat.update({ ...frame, currentTick: 66 });
+  expect(snapshot()).toEqual(before);
   combat.dispose();
 });
 

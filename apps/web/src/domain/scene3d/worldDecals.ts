@@ -1,7 +1,7 @@
 import {
-  Box3, BufferGeometry, CustomBlending, DstColorFactor, DynamicDrawUsage, Float32BufferAttribute, Group,
+  BackSide, Box3, BoxGeometry, BufferGeometry, CustomBlending, DstColorFactor, DynamicDrawUsage, Float32BufferAttribute, Group,
   InstancedBufferAttribute, InstancedMesh, Matrix4, Mesh, OneFactor, PlaneGeometry, Ray, ShaderMaterial,
-  Vector3, ZeroFactor, type Plane, type Texture,
+  SrcColorFactor, Vector3, ZeroFactor, type Plane, type Texture,
 } from 'three';
 
 import type { MapBatch, MapMaterial, MapScene } from '../../data/mapSceneBinary';
@@ -9,6 +9,8 @@ import type { NativeUtilitySpriteBundle } from '../../data/utilitySprites';
 import type { ReplayBulletTrace, ReplayDeathEvent, ReplayFrameRecord, ReplayHurtEvent, ReplayPlayerRecord } from '../../shared/desktop/dto';
 import { frameIndexAtTick, type ReplaySlice } from '../map/replayModel';
 import { mapBatchBounds } from './mapBatchBounds';
+import { mapActorProbeUniforms } from './mapActorProbes';
+import { effectLighting, EFFECT_PROBE_GLSL } from './mapAmbientEffects';
 import { createTexture } from './mapSceneTextures';
 import { solvePovEyeHeight } from './povOptics';
 import type { Point3 } from './sceneMath';
@@ -220,10 +222,27 @@ const DECAL_TEXTURES = ['heScorch', 'molotovScorch', 'concreteDecal', 'woodDecal
 const BULLET_MATERIALS = { concrete: CONCRETE, wood: WOOD, metal: METAL } as const;
 const NORMAL_OFFSET = 0.14;
 
+export const projectedScorchByScene = new WeakMap<object, InstancedMesh>();
+
 const DECAL_VERTEX = /* glsl */ `
   attribute vec2 decalStyle;
   varying vec2 decalUv;
   varying vec2 style;
+  #ifdef BLOOD_MARKS
+  attribute float bloodBirth;
+  attribute vec4 bloodProjection;
+  attribute vec3 bloodNormal;
+  attribute vec3 bloodTangent;
+  varying float birth;
+  varying vec4 projection;
+  varying vec3 projectorNormal;
+  varying vec3 projectorTangent;
+  varying vec3 receiver;
+  #endif
+  #ifdef PROJECTED_SCORCH
+  varying vec4 projected;
+  varying mat4 projector;
+  #endif
   #include <clipping_planes_pars_vertex>
   void main() {
     decalUv = uv;
@@ -234,6 +253,17 @@ const DECAL_VERTEX = /* glsl */ `
     #endif
     vec4 mvPosition = modelViewMatrix * localPosition;
     gl_Position = projectionMatrix * mvPosition;
+    #ifdef BLOOD_MARKS
+    birth = bloodBirth;
+    projection = bloodProjection;
+    projectorNormal = bloodNormal;
+    projectorTangent = bloodTangent;
+    receiver = (modelMatrix * localPosition).xyz;
+    #endif
+    #ifdef PROJECTED_SCORCH
+    projected = gl_Position;
+    projector = modelMatrix * instanceMatrix;
+    #endif
     #include <clipping_planes_vertex>
   }
 `;
@@ -243,18 +273,117 @@ const DECAL_FRAGMENT = /* glsl */ `
   ${DECAL_TEXTURES.map((key) => `uniform sampler2D ${key};`).join('\n  ')}
   varying vec2 decalUv;
   varying vec2 style;
+  #ifdef BLOOD_MARKS
+  uniform float decalTime;
+  uniform vec3 sunDirection;
+  uniform vec3 sunColor;
+  uniform sampler2D bloodNormalAtlas;
+  uniform bool hasBloodNormal;
+  varying float birth;
+  varying vec4 projection;
+  varying vec3 projectorNormal;
+  varying vec3 projectorTangent;
+  varying vec3 receiver;
+  ${EFFECT_PROBE_GLSL}
+  vec2 bloodTileUv(vec2 uv, float tile) {
+    // Clamp at the center of the boundary texel to isolate both VTEX mips.
+    const float halfTexel = 0.5 / 512.0;
+    vec2 p = clamp(uv, vec2(halfTexel), vec2(1.0 - halfTexel));
+    return vec2((p.x + tile) * 0.5, p.y);
+  }
+  #endif
+  #ifdef PROJECTED_SCORCH
+  uniform highp sampler2D projectionDepth;
+  uniform bool hasProjectionDepth;
+  uniform mat4 inverseViewProjection;
+  varying vec4 projected;
+  varying mat4 projector;
+
+  vec3 reconstructReceiver(vec2 uv) {
+    float depth = texture2D(projectionDepth, uv).r;
+    vec4 world = inverseViewProjection * vec4(uv * 2.0 - 1.0, depth * 2.0 - 1.0, 1.0);
+    return world.xyz / world.w;
+  }
+  #endif
   #include <clipping_planes_pars_fragment>
   void main() {
     #include <clipping_planes_fragment>
     if (!hasDecals) discard;
     vec2 uv = vec2(decalUv.x, 1.0 - decalUv.y);
-    #ifdef BLOOD_MARKS
-      vec4 ink = texture2D(bloodDecal, uv);
-      // Feather the translucent spray and build up the denser core in
-      // linear light so the brick's baked illumination still shows through.
-      float coverage = pow(ink.a, mix(1.0, 0.60, style.y)) * style.x;
-      vec3 pigment = vec3(0.19, 0.060, 0.070) + ink.rgb;
-      gl_FragColor = vec4(mix(vec3(1.0), pigment, coverage), 1.0);
+    #ifdef PROJECTED_SCORCH
+      if (!hasProjectionDepth) discard;
+      vec2 screen = projected.xy / projected.w * 0.5 + 0.5;
+      vec3 receiver = reconstructReceiver(screen);
+      vec3 px = projector[0].xyz, py = projector[1].xyz, pz = projector[2].xyz;
+      vec3 delta = receiver - projector[3].xyz;
+      vec3 local = vec3(dot(delta, px) / dot(px, px), -dot(delta, py) / dot(py, py),
+        dot(delta, pz) / dot(pz, pz)) + 0.5;
+      if (any(lessThan(local, vec3(0.0))) || any(greaterThan(local, vec3(1.0)))) discard;
+
+      // 44-0 chooses the smaller height difference on each screen axis.
+      vec2 stepUv = 1.0 / vec2(textureSize(projectionDepth, 0));
+      vec3 left = receiver - reconstructReceiver(screen - vec2(stepUv.x, 0.0));
+      vec3 right = reconstructReceiver(screen + vec2(stepUv.x, 0.0)) - receiver;
+      vec3 down = receiver - reconstructReceiver(screen - vec2(0.0, stepUv.y));
+      vec3 up = reconstructReceiver(screen + vec2(0.0, stepUv.y)) - receiver;
+      vec3 dx = abs(left.y) < abs(right.y) ? left : right;
+      vec3 dy = abs(down.y) < abs(up.y) ? down : up;
+      const float cutoffBias = cos(radians(60.0));
+      const float cutoffScale = 1.0 / (cos(radians(55.0)) - cutoffBias);
+      float gain = (dot(normalize(cross(dx, dy)), normalize(pz)) - cutoffBias) * cutoffScale;
+      vec4 texel = texture2D(molotovScorch, local.xy);
+      float alpha = style.x * texel.a * min(gain, 1.0);
+      if (alpha < 1.0 / 255.0) discard;
+      gl_FragColor = vec4(mix(vec3(0.5), texel.rgb, alpha), 1.0);
+    #elif defined(BLOOD_MARKS)
+      float age = max(0.0, decalTime - birth);
+      vec3 local = vec3(uv, projection.z);
+      if (projection.w < 0.0) local.x = 1.0 - local.x;
+      vec4 ink = texture2D(bloodDecal, hasBloodNormal ? bloodTileUv(uv, 0.0) : uv);
+      float facing = dot(normalize(projectorNormal), cameraPosition - receiver) / 10.0;
+      if (facing < 0.0) discard;
+      float alpha = ink.a * min(facing, 1.0);
+      if (alpha < 1.0 / 255.0) discard;
+      bool aging = age < 10.0 || style.x < 0.98;
+      float weight = clamp(ink.r * alpha, 0.0, 1.0) * (1.0 - length(local - 0.5));
+      float shift = weight * (aging ? clamp(sqrt(0.1 * age), 0.0, 1.0) - 0.5 : 1.0) * -60.0;
+      vec3 agedLocal = (local + vec3(projection.xy, 0.0) * shift - 0.5) * (1.0 + 0.02 * shift) + 0.5;
+      vec2 normalUv = agedLocal.xy;
+      if (projection.w < 0.0) normalUv.x = 1.0 - normalUv.x;
+      vec3 authoredNormal = hasBloodNormal ? texture2D(bloodNormalAtlas, bloodTileUv(normalUv, 1.0)).rgb
+        : vec3(128.0 / 255.0, 128.0 / 255.0, 0.15);
+      float coverage = pow(clamp((alpha - 0.86) * 6.25, 0.0, 1.0), 2.0);
+      float dried = 1.0;
+      if (aging) {
+        float spread = clamp(age * (25.0 / 3.0) + (pow(alpha, 0.2) - 1.0) * 24.0
+          - length(vec2(0.5) - agedLocal.xy) * 2.0, 0.0, 1.0);
+        dried = smoothstep(0.0, 1.0, clamp((age - 2.0) * 0.125 - alpha + 1.0, 0.0, 1.0))
+          * (1.0 + (1.0 - style.x) * 0.2);
+        float wet = mix(clamp((alpha - 1.0 + spread) / (spread + 0.01), 0.0, 1.0), alpha, spread);
+        coverage = pow(clamp((wet - clamp(dried * 0.86, 0.0, 1.0))
+          / (1.01 - clamp(dried * 0.85, 0.0, 1.0)), 0.0, 1.0), 2.0);
+      }
+      vec3 normalTS = sourceOctahedralNormal(authoredNormal.rg);
+      vec3 projectorZ = normalize(projectorNormal);
+      vec3 projectorX = normalize(projectorTangent);
+      vec3 projectorY = normalize(cross(projectorZ, projectorX));
+      vec3 mappedNormal = mat3(projectorX, projectorY, projectorZ) * normalTS;
+      vec3 n = mix(projectorZ, mappedNormal, clamp((coverage - 0.75) * 4.0, 0.0, 1.0));
+      float roughness = mix(authoredNormal.b, 0.6, dried);
+      vec4 probe = evaluateDirectionalActorProbe(receiver, n);
+      float nl = max(dot(n, sunDirection), 0.0);
+      vec3 direct = sunColor * (nl * probe.a);
+      vec3 specular = vec3(0.0);
+      if (nl > 0.0) {
+        vec3 h = normalize(sunDirection + normalize(cameraPosition - receiver - mappedNormal));
+        float nh = dot(n, h);
+        float lh = max(0.0, dot(sunDirection, h));
+        float r2 = roughness * roughness, r4 = r2 * r2;
+        float d = nh * nh * (r4 - 1.0) + 1.0;
+        specular = direct * (0.04 * 0.2 * r4 / max(1e-6, d * d * lh * lh * (roughness * 4.0 + 2.0)));
+      }
+      gl_FragColor = vec4(ink.rgb * (probe.rgb + direct + vec3(0.1)) + specular, coverage);
+      #include <colorspace_fragment>
     #else
       float tile = floor(style.y + 0.5);
       bool modulated = tile == ${CONCRETE}.0 || tile == ${WOOD}.0;
@@ -302,19 +431,20 @@ function decal(
   tangent.normalize().applyAxisAngle(normal, angle);
   const bitangent = new Vector3().crossVectors(normal, tangent);
   const [x, y, z] = contact.position;
-  const matrix = new Matrix4().makeBasis(tangent.multiplyScalar(width), bitangent.multiplyScalar(height), normal)
+  const matrix = new Matrix4().makeBasis(tangent.multiplyScalar(width), bitangent.multiplyScalar(height),
+    normal.clone().multiplyScalar(tile === BURN ? 32 : 1))
     .setPosition(x + NORMAL_OFFSET * normal.x, z + NORMAL_OFFSET * normal.y, -y + NORMAL_OFFSET * normal.z);
   return { tick, matrix, opacity, tile };
 }
 
 class DecalBatch {
   private readonly style: InstancedBufferAttribute;
-  readonly mesh: InstancedMesh<PlaneGeometry, ShaderMaterial>;
+  readonly mesh: InstancedMesh<BufferGeometry, ShaderMaterial>;
   private end = -1;
 
-  constructor(material: ShaderMaterial, private readonly capacity: number, order: number) {
+  constructor(material: ShaderMaterial, private readonly capacity: number, order: number, projected = false) {
     this.style = new InstancedBufferAttribute(new Float32Array(capacity * 2), 2).setUsage(DynamicDrawUsage);
-    const geometry = new PlaneGeometry(1, 1).setAttribute('decalStyle', this.style);
+    const geometry = (projected ? new BoxGeometry() : new PlaneGeometry(1, 1)).setAttribute('decalStyle', this.style);
     this.mesh = new InstancedMesh(geometry, material, capacity);
     this.mesh.instanceMatrix.setUsage(DynamicDrawUsage);
     this.mesh.frustumCulled = false;
@@ -396,6 +526,7 @@ interface RoundMarks {
   readonly start: number;
   readonly end: number;
   readonly fadeTicks: number;
+  readonly tickRate: number;
   readonly scorches: readonly Decal[];
   readonly burns: readonly BurnDecal[];
   readonly bullets: readonly BulletDecal[];
@@ -409,13 +540,18 @@ export class WorldDecalRenderer {
   private sprites: NativeUtilitySpriteBundle | null = null;
   private readonly material: ShaderMaterial;
   private readonly modulatedMaterial: ShaderMaterial;
+  private readonly burnMaterial: ShaderMaterial;
   private readonly scorch: DecalBatch;
   private readonly burn: DecalBatch;
   private readonly bullet: DecalBatch;
-  private readonly modulatedBullets: InstancedMesh<PlaneGeometry, ShaderMaterial>;
+  private readonly modulatedBullets: InstancedMesh<BufferGeometry, ShaderMaterial>;
   private readonly blood: Mesh<BufferGeometry, ShaderMaterial>;
   private round: RoundMarks | null = null;
   private renderedTick = NaN;
+  private scene: object | null = null;
+  private readonly decalTime = { value: 0 };
+  private readonly bloodNormal = { value: null as Texture | null };
+  private readonly hasBloodNormal = { value: false };
 
   constructor(clippingPlanes: Plane[] | null = null) {
     this.material = new ShaderMaterial({
@@ -428,17 +564,51 @@ export class WorldDecalRenderer {
     });
     // Draw over existing authored overlays and beneath water and the smoke composite.
     this.scorch = new DecalBatch(this.material, SCORCH_CAPACITY, -0.9);
-    this.burn = new DecalBatch(this.material, BURN_CAPACITY, -0.8);
+    this.burnMaterial = this.material.clone();
+    const projectionDepth = { value: null as Texture | null };
+    const hasProjectionDepth = { value: false };
+    const inverseViewProjection = new Matrix4();
+    this.burnMaterial.uniforms = {
+      ...this.material.uniforms, projectionDepth, hasProjectionDepth, inverseViewProjection: { value: inverseViewProjection },
+    };
+    this.burnMaterial.defines = { PROJECTED_SCORCH: 1 };
+    this.burnMaterial.side = BackSide;
+    this.burnMaterial.depthTest = false;
+    this.burnMaterial.polygonOffset = false;
+    this.burnMaterial.clipping = false;
+    this.burnMaterial.clippingPlanes = null;
+    this.burnMaterial.blending = CustomBlending;
+    this.burnMaterial.blendSrc = DstColorFactor;
+    this.burnMaterial.blendDst = SrcColorFactor;
+    this.burnMaterial.blendSrcAlpha = ZeroFactor;
+    this.burnMaterial.blendDstAlpha = OneFactor;
+    this.burn = new DecalBatch(this.burnMaterial, BURN_CAPACITY, -0.8, true);
+    this.burn.mesh.onBeforeRender = (renderer, scene, camera) => {
+      const depth = effectLighting.get(scene)?.depth.value ?? null;
+      const readable = depth !== null && renderer.getRenderTarget()?.depthTexture !== depth;
+      projectionDepth.value = readable ? depth : null;
+      hasProjectionDepth.value = readable;
+      inverseViewProjection.multiplyMatrices(camera.matrixWorld, camera.projectionMatrixInverse);
+      this.burnMaterial.uniformsNeedUpdate = true;
+    };
     this.bullet = new DecalBatch(this.material, BULLET_CAPACITY, -0.7);
     const bloodMaterial = this.material.clone();
-    bloodMaterial.uniforms = this.material.uniforms;
+    const sunDirection = new Vector3(0, 1, 0), sunColor = new Vector3();
+    bloodMaterial.uniforms = {
+      ...this.material.uniforms, ...mapActorProbeUniforms(), decalTime: this.decalTime,
+      bloodNormalAtlas: this.bloodNormal, hasBloodNormal: this.hasBloodNormal,
+      sunDirection: { value: sunDirection }, sunColor: { value: sunColor },
+    };
     bloodMaterial.defines = { BLOOD_MARKS: 1 };
-    bloodMaterial.blending = CustomBlending;
-    bloodMaterial.blendSrc = DstColorFactor;
-    bloodMaterial.blendDst = ZeroFactor;
-    bloodMaterial.blendSrcAlpha = ZeroFactor;
-    bloodMaterial.blendDstAlpha = OneFactor;
     this.blood = new Mesh(new BufferGeometry(), bloodMaterial);
+    this.blood.onBeforeRender = (_renderer, scene) => {
+      const lighting = effectLighting.get(scene);
+      if (lighting === undefined) return;
+      const { sunDirection: direction, sunColor: color } = lighting.map.lighting;
+      sunDirection.set(direction[0], direction[2], -direction[1]);
+      sunColor.set(...color);
+      Object.assign(bloodMaterial.uniforms, lighting.uniforms);
+    };
     this.blood.frustumCulled = false;
     this.blood.renderOrder = -0.6;
     this.blood.visible = false;
@@ -463,6 +633,11 @@ export class WorldDecalRenderer {
     if (this.sprites === sprites) return;
     this.sprites = sprites;
     this.hasDecals.value = sprites !== null;
+    this.bloodNormal.value?.dispose();
+    const blood = sprites?.native.textures.bloodDecal;
+    const level = blood?.mips[0];
+    this.hasBloodNormal.value = level?.width === 1024 && level.height === 512;
+    this.bloodNormal.value = blood !== undefined && this.hasBloodNormal.value ? createTexture(blood, false, 'clamp') : null;
     for (const [i, id] of DECAL_TEXTURES.entries()) {
       const uniform = this.textures[i]!;
       uniform.value?.dispose();
@@ -491,7 +666,7 @@ export class WorldDecalRenderer {
     this.blood.geometry = geometry;
     this.blood.visible = false;
     this.round = {
-      start: roundStartTick, end: roundEndTick, fadeTicks: INFERNO_FADE_SECONDS * replay.tickRate,
+      start: roundStartTick, end: roundEndTick, tickRate: replay.tickRate, fadeTicks: INFERNO_FADE_SECONDS * replay.tickRate,
       scorches, burns: infernoFootprints(replay, roundStartTick, roundEndTick, surface),
       bullets: bulletMarks(replay, roundStartTick, roundEndTick, surface),
       blood: ranges,
@@ -502,6 +677,11 @@ export class WorldDecalRenderer {
   }
 
   update(currentTick: number, roundStartTick: number): void {
+    if (this.scene !== this.root.parent) {
+      if (this.scene !== null) projectedScorchByScene.delete(this.scene);
+      this.scene = this.root.parent;
+      if (this.scene !== null) projectedScorchByScene.set(this.scene, this.burn.mesh);
+    }
     const round = this.round;
     if (round === null || round.start !== roundStartTick || currentTick < round.start || currentTick > round.end) {
       this.root.visible = false;
@@ -510,6 +690,7 @@ export class WorldDecalRenderer {
     this.root.visible = true;
     if (currentTick === this.renderedTick) return;
     this.renderedTick = currentTick;
+    this.decalTime.value = (currentTick - round.start) / round.tickRate;
     this.scorch.staticMarks(round.scorches, currentTick);
     this.burn.burns(round.burns, currentTick, round.fadeTicks);
     this.bullet.impacts(round.bullets, currentTick);
@@ -520,6 +701,7 @@ export class WorldDecalRenderer {
   }
 
   dispose(): void {
+    if (this.scene !== null) projectedScorchByScene.delete(this.scene);
     this.root.removeFromParent();
     this.scorch.dispose(); this.burn.dispose(); this.bullet.dispose();
     this.blood.geometry.dispose();
@@ -527,6 +709,7 @@ export class WorldDecalRenderer {
     this.setNativeSprites(null);
     this.modulatedBullets.dispose();
     this.modulatedMaterial.dispose();
+    this.burnMaterial.dispose();
     this.material.dispose();
     this.round = null;
   }
@@ -702,11 +885,15 @@ interface BloodVertices {
   readonly position: number[];
   readonly uv: number[];
   readonly style: number[];
+  readonly births: number[];
+  readonly projection: number[];
+  readonly normals: number[];
+  readonly tangents: number[];
 }
 
 function appendBloodDecal(
   vertices: BloodVertices, surface: DecalSurface, contact: WorldSurfaceContact, width: number, height: number,
-  direction: Vector3, angle: number, mirror: boolean, opacity: number, density: number,
+  direction: Vector3, angle: number, mirror: boolean, opacity: number, density: number, birth: number,
 ): void {
   const centre = new Vector3(...contact.position);
   const normal = new Vector3(...contact.normal);
@@ -732,6 +919,10 @@ function appendBloodDecal(
     vertices.position.push(relative.x, relative.z, -relative.y);
     vertices.uv.push(0.5 + (mirror ? -x : x) / width, 0.5 + y / height);
     vertices.style.push(opacity, density);
+    vertices.births.push(birth);
+    vertices.projection.push(-tangent.z / width, across.z / height, 0.5 + z / 10, mirror ? -1 : 1);
+    vertices.normals.push(normal.x, normal.z, -normal.y);
+    vertices.tangents.push(tangent.x, tangent.z, -tangent.y);
   };
   surface.visitTriangles(bounds, (a, b, c, twoSided) => {
     const alignment = faceNormal.subVectors(b, a).cross(edge.subVectors(c, a)).normalize().dot(normal);
@@ -764,13 +955,14 @@ function bloodMarks(replay: DecalReplay, start: number, end: number, surface: De
   }
   for (const death of replay.deathEvents) if (inRound(death)) events.set(keyOf(death), death);
 
-  const vertices: BloodVertices = { position: [], uv: [], style: [] };
+  const vertices: BloodVertices = { position: [], uv: [], style: [], births: [], projection: [], normals: [], tangents: [] };
   const ranges: BloodDrawRange[] = [];
   const previousWallHits = new Map<string, { tick: number; position: Vector3 }>();
   for (const [key, event] of [...events].sort(([, a], [, b]) => a.tick - b.tick)) {
     const impact = bloodImpact(replay, start, event);
     if (impact === null) continue;
     const { position, direction, feet } = impact;
+    const birth = (event.tick - start) / replay.tickRate;
     const lethal = 'weapon_item' in event;
     const count = lethal ? (event.headshot ? 3 : 2) + (seedOf(key) >= 0.5 ? 1 : 0)
       : event.headshot || event.damage >= 35 ? 2 : 1;
@@ -823,7 +1015,7 @@ function bloodMarks(replay: DecalReplay, start: number, end: number, surface: De
       const spraySize = arterial ? size * (1 + (index === 0 ? 0.12 : 0.06) * travel) : size;
       appendBloodDecal(vertices, surface, { ...receive, position: centre.toArray() },
         spraySize * (onFloor ? 0.62 : 0.82), spraySize * (onFloor ? 0.76 : 1), direction, angle,
-        seedOf(`${variation}:mirror`) >= 0.5, opacity, arterial ? 0.55 : 0);
+        seedOf(`${variation}:mirror`) >= 0.5, opacity, arterial ? 0.55 : 0, birth);
       if (!arterial) continue;
       // Overprint the native tile at different angles to join the streaks and
       // droplets around each long-range receiver. Near head hits also leave a
@@ -831,7 +1023,7 @@ function bloodMarks(replay: DecalReplay, start: number, end: number, surface: De
       const turn = (seed - 0.5) * 1.3;
       if (index === 0 || travel > 0.35) {
         appendBloodDecal(vertices, surface, { ...receive, position: centre.toArray() }, size * 0.92, size * 0.95,
-          direction, angle + Math.PI + turn, true, 0.48 + 0.48 * travel, 1);
+          direction, angle + Math.PI + turn, true, 0.48 + 0.48 * travel, 1, birth);
       }
       if (index !== 0 || !(lethal || repeated)) continue;
       if (event.headshot && travel < 0.35) {
@@ -840,7 +1032,7 @@ function bloodMarks(replay: DecalReplay, start: number, end: number, surface: De
         centre.addScaledVector(onWall, 0.72);
       }
       appendBloodDecal(vertices, surface, { ...receive, position: centre.toArray() }, size * 0.89, size * 0.90,
-        direction, angle - Math.PI * 0.5 + turn, false, 0.56 + 0.31 * travel, 1);
+        direction, angle - Math.PI * 0.5 + turn, false, 0.56 + 0.31 * travel, 1, birth);
     }
     if (vertices.position.length > firstVertex) ranges.push({ tick: event.tick, vertexCount: vertices.position.length / 3 });
   }
@@ -848,7 +1040,11 @@ function bloodMarks(replay: DecalReplay, start: number, end: number, surface: De
   const geometry = new BufferGeometry()
     .setAttribute('position', new Float32BufferAttribute(vertices.position, 3))
     .setAttribute('uv', new Float32BufferAttribute(vertices.uv, 2))
-    .setAttribute('decalStyle', new Float32BufferAttribute(vertices.style, 2));
+    .setAttribute('decalStyle', new Float32BufferAttribute(vertices.style, 2))
+    .setAttribute('bloodBirth', new Float32BufferAttribute(vertices.births, 1))
+    .setAttribute('bloodProjection', new Float32BufferAttribute(vertices.projection, 4))
+    .setAttribute('bloodNormal', new Float32BufferAttribute(vertices.normals, 3))
+    .setAttribute('bloodTangent', new Float32BufferAttribute(vertices.tangents, 3));
   geometry.setDrawRange(0, 0);
   return { geometry, ranges };
 }

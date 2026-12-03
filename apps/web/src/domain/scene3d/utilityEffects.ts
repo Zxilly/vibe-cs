@@ -10,8 +10,8 @@
  * update here. Puffs soften against the opaque scene depth.
  */
 import {
-  Box3, CustomBlending, DataTexture, DoubleSide, Frustum, Group, InstancedBufferAttribute, InstancedBufferGeometry,
-  type Camera, type DepthTexture, type IUniform, type Texture, LinearMipmapLinearFilter, MathUtils, Matrix4, Mesh, type Object3D, OneFactor, OneMinusSrcAlphaFactor, PlaneGeometry, RepeatWrapping, Scene, ShaderMaterial, Sphere, Vector2, Vector3, Vector4,
+  Box3, CustomBlending, Data3DTexture, DataTexture, DoubleSide, Frustum, Group, InstancedBufferAttribute, InstancedBufferGeometry,
+  type Camera, type DepthTexture, type IUniform, type Texture, LinearFilter, LinearMipmapLinearFilter, MathUtils, Matrix4, Mesh, type Object3D, OneFactor, OneMinusSrcAlphaFactor, PlaneGeometry, RepeatWrapping, Scene, ShaderMaterial, Sphere, Vector2, Vector3, Vector4,
 } from 'three';
 
 import type { MapLightProbe, MapLighting, MapScene } from '../../data/mapSceneBinary';
@@ -19,10 +19,13 @@ import type { ParticleProfile, ParticleProfiles, UtilitySpriteAtlas } from '../.
 import type { ReplayBulletTrace, ReplayFrameRecord, ReplayProjectileRecord } from '../../shared/desktop/dto';
 import { FireBloomSmoke } from './fireBloomSmoke';
 import { FIRE_MOTION_STEP, fireFrameAt, fireMovement } from './fireSheetAnimation';
+import { GroundFireField } from './groundFireField';
 import { molotovSiteBirths } from './groundFireLayout';
 import { GroundFireSurface } from './groundFireSurface';
 import { fireGlows, type FireSheets, groundFireSheets } from './groundFireSprites';
 import { incendiaryHeading } from './incendiaryFlames';
+import { mapActorProbeUniforms, setActorLightProbeVolume } from './mapActorProbes';
+import { effectLighting } from './mapAmbientEffects';
 import { tonemapCurve } from './mapSceneMath';
 import { createTexture } from './mapSceneTextures';
 import { GLOW_FRAGMENT, GLOW_VERTEX, PUFF_FRAGMENT, PUFF_VERTEX, SPRITE_PULL } from './utilityEffectShaders';
@@ -34,6 +37,7 @@ import { SmokeSunShadows } from './smokeSunShadows';
 import { SmokeVolume, smokeTint } from './smokeVolume';
 import { SmokeNoiseTextures } from './smokeNoiseTexture';
 import { utilityLook } from './utilityLook';
+import { projectedScorchByScene } from './worldDecals';
 import { ageOf, clamp01, easeOut, generator, type Glow, type GlowKind, GOLDEN_ANGLE,
   particleCurve, particleGrowth, particleLinearColor, particleRange, seedOf, smoothstep, TAU } from './utilityParticles';
 
@@ -497,6 +501,7 @@ interface EffectVisual {
   readonly puffs: InstanceLayer<Puff>;
   readonly glows: InstanceLayer<Glow>;
   readonly smoke: boolean;
+  field?: GroundFireField;
   bloom?: Mesh<InstancedBufferGeometry, ShaderMaterial>;
   incendiary?: Glow[];
   he?: Glow[];
@@ -591,6 +596,7 @@ export class UtilityEffects {
   private fireSheets: (FireSheets & Pick<UtilitySpriteAtlas, 'particles'>) | undefined;
   private replayFrames: readonly ReplayFrameRecord[] = [];
   private readonly molotovBirths = new Map<string, ReadonlyMap<string, number>>();
+  private readonly effectProbes = mapActorProbeUniforms();
   private readonly incendiaryHeadings = new Map<string, number>();
   private readonly molotovCenter = { value: null as Texture | null };
   private readonly molotovOutline = { value: null as Texture | null };
@@ -713,11 +719,17 @@ export class UtilityEffects {
   }
 
   needsSceneDepth(camera: Camera): boolean {
+    const parent = this.root.parent;
+    if (parent !== null) {
+      const scorch = projectedScorchByScene.get(parent);
+      if (scorch?.visible && scorch.parent?.visible) return true;
+    }
     if (this.volumes.size === 0 && this.effects.size === 0) return false;
     camera.updateMatrixWorld();
     this.root.updateWorldMatrix(true, true);
     this.view.setFromProjectionMatrix(this.viewProjection.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
-    for (const { puffs, glows } of this.effects.values()) {
+    for (const { puffs, glows, field } of this.effects.values()) {
+      if (field?.needsDepth && this.view.intersectsObject(field.mesh)) return true;
       if (glows.mesh.material !== this.glowMaterial && glows.mesh.visible && this.view.intersectsObject(glows.mesh)) return true;
       if (puffs.mesh.visible && this.view.intersectsObject(puffs.mesh)) return true;
     }
@@ -732,6 +744,7 @@ export class UtilityEffects {
     this.lighting.sceneDepth.value = texture;
     this.lighting.hasSceneDepth.value = texture !== null;
     this.lighting.depthRange.value.set(near, far);
+    for (const { field } of this.effects.values()) field?.setDepth(texture);
   }
 
   /** The map's sun and tonemap light the smoke like the surfaces around it. */
@@ -755,6 +768,7 @@ export class UtilityEffects {
 
   setLightProbes(probes: readonly MapLightProbe[] | null): void {
     this.lightProbes = probes;
+    setActorLightProbeVolume(this.effectProbes, probes);
     for (const volume of this.volumes.values()) {
       const { x, y, z } = volume.object.position;
       volume.setLightProbes(probes, [x, -z, y]);
@@ -763,6 +777,31 @@ export class UtilityEffects {
 
   setMap(map: MapScene | null): void {
     this.setLightProbes(null);
+    const { parent } = this.root;
+    if (parent !== null) effectLighting.delete(parent);
+    if (this.map?.ambient) effectLighting.delete(this.map.ambient);
+    if (this.map?.sky?.ambient) effectLighting.delete(this.map.sky.ambient);
+    const uniforms = this.effectProbes;
+    uniforms.actorProbes.value?.dispose();
+    const probeGrid = map?.actorLighting;
+    uniforms.actorProbes.value = null;
+    uniforms.hasActorProbes.value = probeGrid != null;
+    if (probeGrid != null) {
+      const texture = new Data3DTexture(probeGrid.data, ...probeGrid.dimensions);
+      texture.minFilter = texture.magFilter = LinearFilter;
+      texture.needsUpdate = true;
+      const [width, height, depth] = probeGrid.dimensions;
+      uniforms.probeOrigin.value.set(...probeGrid.origin);
+      uniforms.probeHalfTexel.value.set(0.5 / width, 0.5 / height, 0.5 / depth);
+      uniforms.probeInvSize.value.copy(uniforms.probeHalfTexel.value).multiplyScalar(2 / probeGrid.step);
+      uniforms.actorProbes.value = texture;
+    }
+    if (map !== null) {
+      const lighting = { map, uniforms, depth: this.lighting.sceneDepth };
+      if (parent !== null) effectLighting.set(parent, lighting);
+      if (map.ambient) effectLighting.set(map.ambient, lighting);
+      if (map.sky?.ambient) effectLighting.set(map.sky.ambient, lighting);
+    }
     this.fireSurface = map === null ? undefined : new GroundFireSurface(map);
     this.fireSheets?.layout.setSurface(this.fireSurface);
     this.map = map;
@@ -896,12 +935,18 @@ export class UtilityEffects {
     const nativeFire = this.fireSheets !== undefined && look === 'fire';
     const nativeHe = this.spriteAtlas !== null && look === 'he';
     let birthTicks: ReadonlyMap<string, number> | undefined;
-    if (nativeFire && projectile.kind === 'molotov') {
+    if (look === 'fire') {
       birthTicks = this.molotovBirths.get(projectile.id);
       if (!birthTicks) {
         birthTicks = molotovSiteBirths(this.replayFrames, projectile);
         this.molotovBirths.set(projectile.id, birthTicks);
       }
+      if (visual.field === undefined) {
+        visual.field = new GroundFireField();
+        this.root.add(visual.field.mesh);
+      }
+      this.smokeNoise ??= new SmokeNoiseTextures(this.spriteAtlas);
+      visual.field.update(projectile, tick, tickRate, birthTicks, this.smokeNoise.volume);
     }
     let heading: number | undefined;
     if (nativeFire && projectile.kind === 'incendiary') {
@@ -969,6 +1014,7 @@ export class UtilityEffects {
   }
 
   private removeEffect(visual: EffectVisual): void {
+    visual.field?.dispose();
     visual.bloom?.removeFromParent();
     visual.group.removeFromParent();
     visual.puffs.dispose();

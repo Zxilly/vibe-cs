@@ -15,19 +15,22 @@ interface Manifest {
   has_light_probes: boolean;
   sky: unknown;
   backdrop: unknown;
+  baked_local_lights: unknown[];
+  foliage_volumes: unknown[];
+  ambient: unknown;
 }
 
 const MATERIAL = {
   texture: 0, tintMask: 1, alpha: 'cutout', alphaCutoff: 0.5, alphaCutoffs: [], opacity: 1, twoSided: true, uvScale: [2, 1], uvOffset: [0.25, 0],
   unlit: false, scroll: [0, 0], animation: null, blend: null, water: null, surfaceLayers: [],
-  response: { metalness: 0, reflectance: null, metalnessTexture: false, glass: null, parallax: null, detail: [], waterRefractionLimit: null },
+  response: { effects: { selfIllum: null, foliage: null, waterFoamCaustics: null }, metalness: 0, reflectance: null, metalnessTexture: false, glass: null, parallax: null, detail: [], waterRefractionLimit: null },
 };
 
 /** Lighting by vertex, which the triangle takes from the tint bytes. */
 const LIGHTING = {
   sunDirection: [0, 0, 1], sunColor: [3, 2, 1], lightmap: null, bloom: null, colorCorrection: null,
   localIbl: null, fog: { gradient: null, cubemap: null },
-  exposure: { enabled: true, min: 0.7, max: 1.8, speedUp: 1.25, speedDown: 2, biasScale: 2 },
+  exposure: { enabled: true, min: 0.7, max: 1.8, speedUp: 1.25, speedDown: 2, biasScale: 2, metering: null },
   tonemap: { scale: 2, shoulder: 0.15, linearStrength: 0.5, linearAngle: 0.1, toeStrength: 0.2, toeNum: 0.02, toeDen: 0.3, white: 4 },
 };
 
@@ -47,12 +50,13 @@ function manifest(): Manifest {
     has_light_probes: false,
     sky: null,
     backdrop: null,
+    baked_local_lights: [], foliage_volumes: [], ambient: { emitters: [], ropes: [], wind: null },
   };
 }
 
 const BINARY_BYTES = 96;
 
-function scene(change: (value: Manifest) => void = () => undefined, magic = 'VMSC', version = 11, extra = 0): ArrayBuffer {
+function scene(change: (value: Manifest) => void = () => undefined, magic = 'VMSC', version = 12, extra = 0): ArrayBuffer {
   const value = manifest();
   change(value);
   const text = JSON.stringify(value);
@@ -74,7 +78,7 @@ function scene(change: (value: Manifest) => void = () => undefined, magic = 'VMS
 }
 
 describe('VMSC map scene', () => {
-  it('reads v11 directional blocks, valid probe slices and fog', () => {
+  it('reads v12 directional blocks, valid probe slices and fog', () => {
     const make = (slice: number, directionalWidth = 4) => scene((manifest) => {
       const mips = [128, 16512, 20608, 21632];
       const probe = {
@@ -91,7 +95,7 @@ describe('VMSC map scene', () => {
         height: [20, 200, 2], exponent: 1.6, lod: 0 };
       manifest.lighting = { ...LIGHTING, lightmap: { irradiance: 2, shadow: 3, directional: 4, shadowMask: [1, 0, 0, 0], uvScale: [1, 1] },
         localIbl: { slices: 1, probes: [probe], mips }, fog: { gradient, cubemap: null } };
-    }, 'VMSC', 11, 32 + 21_760);
+    }, 'VMSC', 12, 32 + 21_760);
     const bytes = make(0);
     const { lighting } = decodeMapScene(bytes);
     expect(lighting.lightmap?.directional).toBe(4);
@@ -104,7 +108,7 @@ describe('VMSC map scene', () => {
     expect(() => decodeMapScene(bytes.slice(0, -4))).toThrow();
   });
 
-  it('rejects a malformed detail slot or missing BRDF bytes in v11', () => {
+  it('rejects a malformed detail slot or missing BRDF bytes in v12', () => {
     const detail: MapDetail = {
       layer: 0, color: 0, normal: null, mask: 1, mode: 'mod2x',
       uv: [4, 0, 0, 0, 4, 0], uvSet: 1, maskUvSet: 2,
@@ -268,7 +272,7 @@ describe('VMSC map scene', () => {
 
   it('rejects another magic or version and every truncation', () => {
     expect(() => decodeMapScene(scene(undefined, 'VMAP'))).toThrow('地图文件无效');
-    expect(() => decodeMapScene(scene(undefined, 'VMSC', 10))).toThrow('地图文件无效');
+    expect(() => decodeMapScene(scene(undefined, 'VMSC', 11))).toThrow('地图文件无效');
     const whole = scene();
     // The last two bytes are alignment padding that no view covers.
     for (let length = 0; length < whole.byteLength - 2; length += 1) expect(() => decodeMapScene(whole.slice(0, length))).toThrow();
@@ -355,7 +359,7 @@ describe('VMSC map scene', () => {
       expect(lighting.colorCorrection?.size).toBe(2);
       expect(lighting.colorCorrection?.data).toEqual(Uint8Array.from({ length: 32 }, (_, i) => i));
       expect(lighting.colorCorrection?.data.buffer).toBe(buffer);
-      expect(lighting.exposure).toEqual({ enabled: true, min: 0.5, max: 1.8, speedUp: 1.25, speedDown: 2, biasScale: 2 });
+      expect(lighting.exposure).toEqual({ enabled: true, min: 0.5, max: 1.8, speedUp: 1.25, speedDown: 2, biasScale: 2, metering: null });
       expect(lighting.bloom).toEqual({ addStrength: 0.25, screenStrength: 0.5, blurStrength: 0.125,
         threshold: 1, thresholdWidth: 1.5, weights: [0.1, 0.2, 0.3, 0.15, 0.25],
         tints: [[1, 0.75, 0.5], [0.5, 0.75, 1], [1, 1, 1], [1, 1, 1], [1, 1, 1]] });

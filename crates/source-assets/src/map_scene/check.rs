@@ -82,9 +82,6 @@ pub(super) fn check(manifest: &Manifest, binary: &[u8]) -> Result<()> {
         }
     }
     for texture in &manifest.textures {
-        if texture.encoding == Encoding::Bc5 {
-            return Err(invalid("unsupported map texture encoding"));
-        }
         if texture.mips.is_empty() {
             return Err(invalid("texture without levels"));
         }
@@ -112,9 +109,33 @@ pub(super) fn check(manifest: &Manifest, binary: &[u8]) -> Result<()> {
         }
         view(binary, probes.data, cells as usize * 4)?;
     }
+    for volume in &manifest.foliage_volumes {
+        if volume
+            .dimensions
+            .iter()
+            .any(|edge| !(1..=256).contains(edge))
+        {
+            return Err(invalid("foliage wind volume dimensions"));
+        }
+        let cells = volume.dimensions.into_iter().product::<u32>() as usize;
+        if cells > 64 * 64 * 256 {
+            return Err(invalid("foliage wind volume size"));
+        }
+        view(binary, volume.offset, cells * 4)?;
+    }
     let lightmaps = lightmaps(manifest)?;
     for material in &manifest.materials {
         check_material(material, &manifest.textures, &lightmaps)?;
+        if material
+            .response
+            .effects
+            .foliage
+            .as_ref()
+            .and_then(|foliage| foliage.noise_map)
+            .is_some_and(|index| index >= manifest.foliage_volumes.len())
+        {
+            return Err(invalid("foliage wind volume reference"));
+        }
     }
     let lightmapped = !lightmaps.is_empty();
     for batch in &manifest.batches {
@@ -123,6 +144,26 @@ pub(super) fn check(manifest: &Manifest, binary: &[u8]) -> Result<()> {
     if let Some(sky) = &manifest.sky {
         if sky.camera.scale <= 0.0 {
             return Err(invalid("sky camera scale"));
+        }
+        for &index in sky.effect_textures.values() {
+            let encoding = texture(&manifest.textures, index)?.encoding;
+            if lightmaps.contains(&index) || !(encoding.is_colour() || encoding == Encoding::R8) {
+                return Err(invalid("sky effect texture"));
+            }
+        }
+        for layer in &sky.effects.layers {
+            let vertices = layer.positions.len();
+            if layer.normals.len() != vertices
+                || layer.uvs.len() != vertices
+                || layer.tints.len() != vertices
+                || layer
+                    .triangles
+                    .iter()
+                    .flatten()
+                    .any(|&vertex| vertex as usize >= vertices)
+            {
+                return Err(invalid("sky effect geometry"));
+            }
         }
         for batch in &sky.batches {
             check_batch(manifest, batch, binary, false, false)?;
@@ -148,7 +189,10 @@ fn lightmaps(manifest: &Manifest) -> Result<Vec<usize>> {
     };
     for (index, encodings) in [
         (lightmap.irradiance, &[Encoding::Bc6h][..]),
-        (lightmap.shadow, &[Encoding::Bc4, Encoding::Bc7][..]),
+        (
+            lightmap.shadow,
+            &[Encoding::Bc4, Encoding::Bc5, Encoding::Bc7][..],
+        ),
     ] {
         let texture = texture(&manifest.textures, index)?;
         if !encodings.contains(&texture.encoding) || texture.mips.len() != 1 {
@@ -184,6 +228,32 @@ fn check_material(material: &Material, textures: &[Texture], lightmaps: &[usize]
             encoding.is_colour() || encoding == Encoding::R8
         }),
     };
+    let effects = &material.response.effects;
+    if let Some(index) = effects
+        .self_illum
+        .as_ref()
+        .and_then(|effect| effect.mask_texture)
+    {
+        slot(&index, Slot::ColourOrMask)?;
+    }
+    if let Some(index) = effects
+        .foliage
+        .as_ref()
+        .and_then(|effect| effect.transmissive_texture)
+    {
+        slot(&index, Slot::Colour)?;
+    }
+    if let Some(water) = &effects.water_foam_caustics {
+        if material.water.is_none() {
+            return Err(invalid("water effects on a non-water material"));
+        }
+        for index in [water.foam_texture, water.debris_normal_texture]
+            .into_iter()
+            .flatten()
+        {
+            slot(&index, Slot::Colour)?;
+        }
+    }
     if let Some(index) = material.texture {
         reference(index, Encoding::is_colour)?;
     }

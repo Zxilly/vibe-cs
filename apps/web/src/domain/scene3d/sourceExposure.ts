@@ -4,21 +4,13 @@ import {
   WebGLRenderTarget, type Texture, type WebGLRenderer,
 } from 'three';
 
-import type { MapExposure } from '../../data/mapSceneBinary';
+import type { MapExposure, MapExposureMetering } from '../../data/mapSceneBinary';
 
 const tilesX = 16;
 const tilesY = 9;
 const tileSize = 8;
 
-/** VPOST luminance transition bounds in linear scene units, with bias in EV. */
-export interface SourceExposureMetering {
-  readonly minShadowLum: number;
-  readonly maxShadowLum: number;
-  readonly minHighlightLum: number;
-  readonly maxHighlightLum: number;
-  readonly exposureBiasShadows: number;
-  readonly exposureBiasHighlights: number;
-}
+export type SourceExposureMetering = MapExposureMetering;
 
 // VRF luminance_histogram.slang (MIT, see public/licenses). The histogram's
 // weighted sum is equivalent to averaging the quantized bin of each sample.

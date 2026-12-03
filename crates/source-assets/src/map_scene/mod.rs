@@ -39,15 +39,16 @@ pub(crate) use shading::lut_bytes;
 pub(crate) use shading::{
     ACTOR_GRID_MAX_CELLS, ACTOR_GRID_MAX_EDGE, ActorLighting, Affine, Animation, Atmosphere, Blend,
     BlendMask, Bloom, Border, Channel, ColorCorrection, ColorMatrix, ColorOverlay, Detail,
-    DetailMode, Exposure, Facing, FogLayer, Glass, HeightLayer, LayerParams, Lighting, Lightmap,
-    LocalIbl, MapMaterialResponse, MaskParams, OcclusionChannel, OverlayParams, Parallax,
-    ParallaxLayer, REFLECTION_EDGE, REFLECTION_MAX_PROBES, REFLECTION_MAX_SLICES, REFLECTION_MIPS,
-    ReflectionProbe, Softness, SurfaceLayer, Tonemap, Water, WaterParams, reflection_columns,
+    DetailMode, Exposure, ExposureMetering, Facing, FogLayer, Glass, HeightLayer, LayerParams,
+    Lighting, Lightmap, LocalIbl, MapMaterialResponse, MaskParams, OcclusionChannel, OverlayParams,
+    Parallax, ParallaxLayer, REFLECTION_EDGE, REFLECTION_MAX_PROBES, REFLECTION_MAX_SLICES,
+    REFLECTION_MIPS, ReflectionProbe, Softness, SurfaceLayer, Tonemap, Water, WaterParams,
+    reflection_columns,
 };
 
 /// Part of the cache key of an artifact. Raise it whenever the same packages
 /// would now give different bytes.
-pub const MAP_SCENE_REVISION: u32 = 14;
+pub const MAP_SCENE_REVISION: u32 = 15;
 /// No artifact is larger; the cache and every consumer use this bound.
 pub const MAP_SCENE_MAX_BYTES: usize = 384 * 1024 * 1024;
 // Competitive maps lose at most a few hundred triangles to unusable materials.
@@ -183,6 +184,9 @@ trait TextureSource: Sync {
     /// `atlas` admits a texture that carries a sprite sheet.
     fn color(&self, name: &str, max_edge: u32, atlas: bool) -> Result<VtexMipChain>;
     fn mask(&self, name: &str, max_edge: u32) -> Result<Vec<VtexMip>>;
+    fn foliage_volume(&self, name: &str) -> Result<([u32; 3], Vec<u8>)> {
+        Err(SourceAssetError::EntryNotFound(name.to_owned()))
+    }
     fn environment_brdf(&self) -> Result<Option<Vec<u8>>> {
         Ok(None)
     }
@@ -202,6 +206,10 @@ trait TextureSource: Sync {
 struct PackageTextures<'a>(&'a [&'a VpkArchive]);
 
 impl TextureSource for PackageTextures<'_> {
+    fn foliage_volume(&self, name: &str) -> Result<([u32; 3], Vec<u8>)> {
+        crate::vtex::read_color_volume(&read_compiled_resource(self.0, name)?, 256)
+    }
+
     fn color(&self, name: &str, max_edge: u32, atlas: bool) -> Result<VtexMipChain> {
         let bytes = read_compiled_resource(self.0, name)?;
         if atlas {
@@ -278,6 +286,8 @@ fn finish(
                     sun_direction: world.lighting.sun_direction,
                     sun_color: world.lighting.sun_color,
                     batches: world.batches,
+                    effects: assembled.effects,
+                    ambient: world.ambient,
                 });
             }
             Err(error) => render.report.sky_fallback = Some(error.to_string()),
@@ -291,6 +301,8 @@ fn finish(
         sky,
         backdrop: render.backdrop,
         environment_brdf: source.environment_brdf()?,
+        baked_local_lights: render.baked_local_lights,
+        ambient: render.ambient,
     };
     report.backdrop = scene.backdrop.is_some();
     let (bytes, stats) = encode(scene, textures, limit)?;

@@ -95,6 +95,7 @@ fn shadow_channel(level: &crate::VtexMip, encoding: Encoding, mask: [f32; 4]) ->
     let mut words = vec![0_u32; width * height];
     match encoding {
         Encoding::Bc4 => texture2ddecoder::decode_bc4(&level.data, width, height, &mut words),
+        Encoding::Bc5 => texture2ddecoder::decode_bc5(&level.data, width, height, &mut words),
         _ => texture2ddecoder::decode_bc7(&level.data, width, height, &mut words),
     }
     .expect("shadow blocks");

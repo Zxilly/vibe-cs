@@ -458,6 +458,7 @@ fn reads_enabled_exposure_and_asymmetric_rates_from_the_volume() {
             speed_up: 1.25,
             speed_down: 0.5,
             bias_scale: 1.0,
+            metering: None,
         }
     );
 }
@@ -521,7 +522,7 @@ fn passes_the_lightmap_blocks_and_scale_through() {
 }
 
 #[test]
-fn ships_the_suns_half_of_a_two_channel_shadow_and_masks_its_channel() {
+fn ships_all_shadow_channels_and_selects_the_suns_channel() {
     // Two blocks; each holds a red half and a green half.
     let blocks: Vec<u8> = (0..32).collect();
     let names = [IRRADIANCE, SHADOWS];
@@ -545,13 +546,15 @@ fn ships_the_suns_half_of_a_two_channel_shadow_and_masks_its_channel() {
         })
     };
 
-    let halves = |first: u8| [first..first + 8, first + 16..first + 24];
-    for (channel, half) in [(Some(0), 0), (Some(1), 8), (None, 0)] {
-        let (encoding, data, mask) = read(21, &blocks, channel).expect("BC5");
-        assert_eq!(encoding, Encoding::Bc4);
-        assert_eq!(data, halves(half).into_iter().flatten().collect::<Vec<_>>());
-        let expected = if channel.is_some() { 1.0 } else { 0.0 };
-        assert_eq!(mask, [expected, 0.0, 0.0, 0.0]);
+    for (channel, mask) in [
+        (Some(0), [1.0, 0.0, 0.0, 0.0]),
+        (Some(1), [0.0, 1.0, 0.0, 0.0]),
+        (None, [0.0; 4]),
+    ] {
+        assert_eq!(
+            read(21, &blocks, channel).unwrap(),
+            (Encoding::Bc5, blocks.clone(), mask)
+        );
     }
     assert_eq!(
         read(20, &blocks, Some(3)).expect("BC7"),

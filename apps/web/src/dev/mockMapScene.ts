@@ -1,5 +1,5 @@
 /**
- * Synthetic VMSC v11 for browser development, never production data. Everything
+ * Synthetic VMSC v12 for browser development, never production data. Everything
  * is drawn in code: a flat floor at z = 0 for the mock replay players, a wall
  * and three boxes, a cutout fence, floor overlays in every blend mode, one
  * surface per layer-blend kind, a pool, an atlas animation, a scrolling panel,
@@ -224,7 +224,7 @@ const LIGHTING = {
   sunDirection: [-0.372, 0.335, 0.866].map((value, _, all) => value / Math.hypot(...all)),
   sunColor: [3, 2.21, 1.35],
   colorCorrection: null,
-  exposure: { enabled: false, min: 0.8, max: 0.8, speedUp: 1, speedDown: 2, biasScale: 1 },
+  exposure: { enabled: false, min: 0.8, max: 0.8, speedUp: 1, speedDown: 2, biasScale: 1, metering: null },
   bloom: { addStrength: 0, screenStrength: 0.1261, blurStrength: 0,
     threshold: 1.055, thresholdWidth: 1.661, weights: [0.151085, 0.151085, 0.151085, 0.151085, 0.395662],
     tints: Array.from({ length: 5 }, () => [1, 1, 1]) },
@@ -379,6 +379,7 @@ export function mockMapScene(): ArrayBuffer {
     sunDirection: LIGHTING.sunDirection,
     sunColor: LIGHTING.sunColor,
     position: { origin: SKY_ORIGIN, step: [SKY_STEP, SKY_STEP, SKY_STEP] },
+    effects: { layers: [] }, effectTextures: {}, ambient: { emitters: [], ropes: [], wind: null },
     batches: SKY_BATCHES.map((source) => batch(source, SKY_ORIGIN, SKY_STEP)),
   };
   // Faces +X -X +Y -Y +Z -Z of a Z-up cube: blue overhead, brown underfoot, and
@@ -406,7 +407,7 @@ export function mockMapScene(): ArrayBuffer {
   const encoder = new TextEncoder();
   let json = JSON.stringify({ position: { origin: ORIGIN, step: [STEP, STEP, STEP] }, textures, materials: MATERIALS.map((material, index) => ({
     ...material, alphaCutoffs: [],
-    response: { metalness: 0, reflectance: 0.04, metalnessTexture: false, glass: null, parallax: null, waterRefractionLimit: index === 13 ? 0.1 : null, detail: index === 10 ? [{
+    response: { effects: { selfIllum: null, foliage: null, waterFoamCaustics: null }, metalness: 0, reflectance: 0.04, metalnessTexture: false, glass: null, parallax: null, waterRefractionLimit: index === 13 ? 0.1 : null, detail: index === 10 ? [{
       layer: 0, color: null, normal: 21, mask: null, mode: 'environment',
       uv: [4, 0, 0, 0, 4, 0], uvSet: 1, maskUvSet: 1, strength: 0.5,
       blendFactor: 1, blendToFull: 0, gamma22: false, tint: [1, 1, 1],
@@ -416,7 +417,8 @@ export function mockMapScene(): ArrayBuffer {
       blendFactor: 0.25, blendToFull: 0, gamma22: false, tint: [1, 1, 1],
     }] : [] },
   })), batches,
-    lighting: { ...LIGHTING, lightmap: { ...LIGHTING.lightmap, directional: null }, localIbl: null, fog: { gradient: null, cubemap: null } }, actor_lighting: actorLighting, has_light_probes: false, sky, backdrop, environment_brdf: environmentBrdf });
+    lighting: { ...LIGHTING, lightmap: { ...LIGHTING.lightmap, directional: null }, localIbl: null, fog: { gradient: null, cubemap: null } }, actor_lighting: actorLighting, has_light_probes: false, sky, backdrop, environment_brdf: environmentBrdf,
+    baked_local_lights: [], foliage_volumes: [], ambient: { emitters: [], ropes: [], wind: null } });
   json += ' '.repeat((4 - (encoder.encode(json).length % 4)) % 4);
   const manifest = encoder.encode(json);
 
@@ -426,7 +428,7 @@ export function mockMapScene(): ArrayBuffer {
   let offset = 16 + manifest.length;
   for (const part of parts) { output.set(part, offset); offset += part.length; }
   const header = new DataView(output.buffer);
-  header.setUint32(4, 11, true);
+  header.setUint32(4, 12, true);
   header.setUint32(8, manifest.length, true);
   header.setUint32(12, crc32(output.subarray(16)), true);
   return output.buffer;

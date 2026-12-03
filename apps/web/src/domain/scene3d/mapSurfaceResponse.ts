@@ -1,67 +1,12 @@
-import { Vector4, type Data3DTexture, type Texture } from 'three';
+import { RedFormat, Vector4, type Data3DTexture, type Texture } from 'three';
 
 import type { MapBatch, MapMaterial } from '../../data/mapSceneBinary';
 import type { Uniforms } from './mapSceneMaterials';
 import { SURFACE_LIGHTING } from './surfaceLighting';
 
 type Defines = Record<string, string | number>;
-type Pair = readonly [number, number];
-type Triple = readonly [number, number, number];
-type Quad = readonly [number, number, number, number];
-
-interface FoliageNoise {
-  readonly scale: Triple;
-  readonly speed: Triple;
-  readonly strength: number;
-  readonly falloff: number;
-}
-
-export interface MapMaterialEffects {
-  readonly selfIllum?: {
-    readonly maskTexture: number | null;
-    readonly tint: Triple;
-    readonly brightness: number;
-    readonly scale: number;
-    readonly albedoFactor: number;
-    readonly scrollSpeed: Pair;
-    readonly useSecondaryUv: boolean;
-  } | null;
-  readonly foliage?: {
-    readonly transmissiveTexture: number | null;
-    readonly useAlbedoForTransmissive: boolean;
-    readonly backfaceNdotl: boolean;
-    readonly noiseMap: number | null;
-    readonly wind: (
-      { readonly mode: 'sway'; readonly sway: Quad; readonly flutter: Quad }
-      | { readonly mode: 'noise'; readonly layers: readonly [FoliageNoise, FoliageNoise]; readonly useEnvWind: boolean }
-    ) | null;
-  } | null;
-  readonly waterFoamCaustics?: {
-    readonly foamTexture: number | null;
-    readonly debrisNormalTexture: number | null;
-    readonly causticsEnabled: boolean;
-    readonly causticsStrength: number;
-    readonly foamScale: number;
-    readonly foamDepth: number;
-    readonly foamRange: Pair;
-    readonly foamWobble: number;
-    readonly foamColor: Triple;
-    readonly debrisNormalStrength: number;
-    readonly causticUvScale: number;
-    readonly causticDistortion: number;
-    readonly causticSharpness: number;
-    readonly causticDepthFalloff: number;
-    readonly causticShadowCutoff: number;
-    readonly causticsTint: Triple;
-  } | null;
-}
-
-type MaterialWithEffects = MapMaterial & {
-  readonly response?: NonNullable<MapMaterial['response']> & { readonly effects?: MapMaterialEffects };
-};
-
 function bindMaterialEffects(
-  material: MaterialWithEffects, batch: MapBatch, texture: (index: number, srgb: boolean) => Texture,
+  material: MapMaterial, batch: MapBatch, texture: (index: number, srgb: boolean) => Texture,
   defines: Defines, uniforms: Uniforms, windVolume?: (index: number) => Data3DTexture,
 ): void {
   const effects = material.response?.effects;
@@ -75,7 +20,6 @@ function bindMaterialEffects(
       uniforms['waterFoamShape'] = { value: [water.foamScale, water.foamDepth, water.foamWobble] };
       uniforms['waterFoamColor'] = { value: water.foamColor };
       uniforms['waterFoamRange'] = { value: water.foamRange };
-      uniforms['mapMaterialTime'] = { value: 0 };
     }
     if (water.debrisNormalTexture !== null && 'MAP_WATER_DEBRIS' in defines) {
       defines['MAP_WATER_DEBRIS_NORMAL'] = '';
@@ -101,11 +45,12 @@ function bindMaterialEffects(
       defines['MAP_SELF_ILLUM_UV2'] = '';
       defines['MAP_SECOND_UV'] = '';
     }
-    uniforms['selfIllumMask'] = { value: texture(emission.maskTexture, true) };
+    const mask = texture(emission.maskTexture, true);
+    if (mask.format === RedFormat) defines['MAP_SELF_ILLUM_MASK_RED'] = '';
+    uniforms['selfIllumMask'] = { value: mask };
     uniforms['selfIllumTint'] = { value: emission.tint };
     uniforms['selfIllumLevels'] = { value: [emission.albedoFactor, emission.scale, emission.brightness] };
     uniforms['selfIllumScroll'] = { value: emission.scrollSpeed };
-    uniforms['mapMaterialTime'] = { value: 0 };
   }
 
   const foliage = effects.foliage;
@@ -122,7 +67,6 @@ function bindMaterialEffects(
   if (foliage.wind === null || foliage.noiseMap === null || batch.colors === null || windVolume === undefined) return;
   defines['MAP_FOLIAGE_WIND'] = '';
   uniforms['foliageWindNoise'] = { value: windVolume(foliage.noiseMap) };
-  uniforms['mapMaterialTime'] = { value: 0 };
   if (foliage.wind.mode === 'sway') {
     defines['MAP_FOLIAGE_SWAY'] = '';
     uniforms['foliageSway'] = { value: foliage.wind.sway };
@@ -181,7 +125,7 @@ float mapDirectionalLightmap(vec3 packedDirection, vec3 tangentNormal) {
 
 /** The normal and AO can use different coordinate sets and affine transforms within a layer. */
 export function bindSurfaceMaps(
-  material: MaterialWithEffects, batch: MapBatch, texture: (index: number, srgb: boolean) => Texture,
+  material: MapMaterial, batch: MapBatch, texture: (index: number, srgb: boolean) => Texture,
   whiteOcclusion: ReadonlySet<number>, defines: Defines, windVolume?: (index: number) => Data3DTexture,
 ): Uniforms {
   const uniforms: Uniforms = {};
@@ -477,6 +421,7 @@ vec3 shadeMappedSurface(vec3 albedo, vec3 normal, float metalness) {
   float sunVisibility = mapSunVisibility(light.a, noL, normal);
   vec3 diffuse = albedo * (1.0 - metalness);
   vec3 direct = diffuse;
+  float roughnessForLocal = 0.5;
   vec3 indirect = diffuse * light.rgb * occlusion;
   ${hasNormal ? `
   vec3 view = normalize(vMapView) * mat3(viewMatrix);
@@ -486,6 +431,7 @@ vec3 shadeMappedSurface(vec3 albedo, vec3 normal, float metalness) {
     roughness = sqrt(min(1.0, roughness * roughness + variance));
   #endif
   roughness = clamp(roughness, 0.0, 1.0);
+  roughnessForLocal = roughness;
   vec3 f0 = mix(vec3(mapReflectance), albedo, metalness);
   direct += specularWeight * mapSunSpecular(mappedNormal, view, noL, roughness, f0);
   #ifdef MAP_GLASS
@@ -508,6 +454,9 @@ vec3 shadeMappedSurface(vec3 albedo, vec3 normal, float metalness) {
     }
   #endif` : ''}
   vec3 result = indirect + direct * sunColor * (noL * sunVisibility) + diffuse * mapPointLighting(mappedNormal);
+  #ifdef MAP_BAKED_LOCAL_LIGHTS
+    result += mapLocalContribution(mappedNormal, roughnessForLocal, mix(vec3(mapReflectance), albedo, metalness), diffuse);
+  #endif
   #ifdef MAP_FOLIAGE_TRANSMISSIVE
     result += mapFoliageTransmission(albedo, normal, light.a);
   #endif

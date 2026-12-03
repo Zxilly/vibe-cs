@@ -5,6 +5,8 @@
 //! manifest's textures on the way out.
 use serde::{Deserialize, Serialize};
 
+use crate::map_render::material::MapMaterialEffects;
+
 /// `[a, b, tx, c, d, ty]`: `u' = a*u + b*v + tx`, `v' = c*u + d*v + ty`, applied
 /// to the raw coordinate set.
 pub(crate) type Affine = [f32; 6];
@@ -404,6 +406,7 @@ pub(crate) struct FogLayer {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct MapMaterialResponse<T> {
+    pub(crate) effects: MapMaterialEffects<T>,
     pub(crate) metalness: f32,
     pub(crate) reflectance: Option<f32>,
     pub(crate) metalness_texture: bool,
@@ -541,6 +544,33 @@ pub(crate) struct Exposure {
     pub(crate) speed_up: f32,
     pub(crate) speed_down: f32,
     pub(crate) bias_scale: f32,
+    pub(crate) metering: Option<ExposureMetering>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ExposureMetering {
+    pub(crate) min_shadow_lum: f32,
+    pub(crate) max_shadow_lum: f32,
+    pub(crate) min_highlight_lum: f32,
+    pub(crate) max_highlight_lum: f32,
+    pub(crate) exposure_bias_shadows: f32,
+    pub(crate) exposure_bias_highlights: f32,
+}
+
+impl ExposureMetering {
+    pub(crate) fn valid(self) -> bool {
+        (0.0..=self.max_shadow_lum).contains(&self.min_shadow_lum)
+            && (0.0..=self.max_highlight_lum).contains(&self.min_highlight_lum)
+            && [
+                self.max_shadow_lum,
+                self.max_highlight_lum,
+                self.exposure_bias_shadows,
+                self.exposure_bias_highlights,
+            ]
+            .into_iter()
+            .all(f32::is_finite)
+    }
 }
 
 impl Default for Exposure {
@@ -552,6 +582,7 @@ impl Default for Exposure {
             speed_up: 1.0,
             speed_down: 2.0,
             bias_scale: 1.0,
+            metering: None,
         }
     }
 }
@@ -563,6 +594,7 @@ impl Exposure {
             && self.speed_up >= 0.0
             && self.speed_down >= 0.0
             && self.bias_scale > 0.0
+            && self.metering.is_none_or(ExposureMetering::valid)
             && [
                 self.min,
                 self.max,

@@ -35,10 +35,11 @@ use crate::{
     material::{self as base_material, ResolvedMaterial, SurfaceMaterial, read_compiled_resource},
 };
 
+pub(crate) mod ambient;
 mod baked_texture;
 mod entities;
-mod lighting;
-mod material;
+pub(crate) mod lighting;
+pub(crate) mod material;
 pub(crate) mod model;
 mod overlays;
 pub(crate) mod pose;
@@ -47,7 +48,7 @@ mod props;
 #[cfg(test)]
 mod real_map;
 mod reflections;
-mod sky;
+pub(crate) mod sky;
 mod streams;
 #[cfg(test)]
 mod tests;
@@ -80,6 +81,8 @@ pub(crate) struct MapRender {
     pub(crate) lighting: Lighting<LightmapImage, Vec<u8>>,
     pub(crate) actor_lighting: Option<crate::map_scene::ActorLighting<Vec<[u8; 4]>>>,
     pub(crate) has_light_probes: bool,
+    pub(crate) baked_local_lights: Vec<lighting::BakedLocalLight>,
+    pub(crate) ambient: ambient::MapAmbientBundle,
     /// The 3D skybox, a world of its own; it has no skies.
     pub(crate) sky: Option<Box<SkyRender>>,
     /// The 2D sky.
@@ -270,11 +273,21 @@ pub(crate) fn assemble_packages(
     sky_packages: &[&VpkArchive],
     map_name: &str,
 ) -> Result<MapRender> {
-    assemble(
+    let mut render = assemble(
         &mut Packages(packages),
         &mut Packages(sky_packages),
         map_name,
-    )
+    )?;
+    if let Some(sky) = &mut render.sky
+        && let Some(name) = sky_map_name(packages, map_name)?
+    {
+        match sky::effects::extract(sky_packages, &name) {
+            Ok(effects) => sky.effects = effects,
+            Err(error) if error.is_package_fault() => return Err(error),
+            Err(error) => sky.render.report.sky_fallback = Some(error.to_string()),
+        }
+    }
+    Ok(render)
 }
 
 /// The name of the world that the map's 3D skybox is, if it refers to one.
@@ -452,6 +465,8 @@ fn world(
         lighting: light.lighting,
         actor_lighting,
         has_light_probes,
+        baked_local_lights: light.baked_local_lights,
+        ambient: ambient::read_entities(source, &entities)?,
         sky: None,
         backdrop: None,
         report,
@@ -1066,6 +1081,12 @@ impl<S: AssetSource> Assembler<'_, S> {
         if blend_uv2
             || batch
                 .response
+                .effects
+                .self_illum
+                .as_ref()
+                .is_some_and(|effect| effect.use_secondary_uv)
+            || batch
+                .response
                 .detail
                 .iter()
                 .any(|detail| detail.uv_set == 2 || detail.mask_uv_set == 2)
@@ -1085,6 +1106,14 @@ impl<S: AssetSource> Assembler<'_, S> {
         }
         if matches!(blend, Some(Blend::Height { .. })) {
             extend(&mut batch.colors, &painted.colors, [255; 4], vertices);
+        } else if batch
+            .response
+            .effects
+            .foliage
+            .as_ref()
+            .is_some_and(|effect| effect.wind.is_some())
+        {
+            extend(&mut batch.colors, &painted.colors, [0; 4], vertices);
         }
         if layered && painted.paint.is_empty() {
             self.report.unpainted_blend_triangles += draw.triangles.len() as u64;

@@ -19,10 +19,6 @@ use crate::{
 };
 
 #[path = "sky_effects.rs"]
-#[allow(
-    dead_code,
-    reason = "consumed when the sky effect pass is wired to the scene artifact"
-)]
 pub(crate) mod effects;
 
 /// Larger sky faces are not shipped.
@@ -36,6 +32,7 @@ pub(crate) struct SkyRender {
     pub(crate) camera: SkyCamera,
     /// Its batches, lit per vertex if at all, and its own sun.
     pub(crate) render: MapRender,
+    pub(crate) effects: effects::SkyEffectsBundle,
 }
 
 /// What a map says about the 3D skybox it uses.
@@ -104,6 +101,7 @@ pub(super) fn add_world(
         reference: reference.origin,
         camera: camera(&sky_entities),
         render: sky,
+        effects: effects::SkyEffectsBundle::default(),
     }));
     Ok(sky_entities)
 }

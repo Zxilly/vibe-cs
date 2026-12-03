@@ -1,6 +1,6 @@
 /** One material per batch: which defines its shader takes, and the uniforms behind them. */
 import {
-  AdditiveBlending, CustomBlending, DoubleSide, DstColorFactor, FrontSide, MeshBasicMaterial, OneFactor, SrcColorFactor,
+  AdditiveBlending, CustomBlending, type Data3DTexture, type DepthTexture, DoubleSide, DstColorFactor, FrontSide, MeshBasicMaterial, OneFactor, SrcColorFactor,
   Vector3, Vector4, ZeroFactor, type Vector2,
   type IUniform, type Plane, type Texture,
 } from 'three';
@@ -16,7 +16,7 @@ export type Uniforms = Record<string, IUniform>;
 
 export interface WaterOpaqueSceneUniforms {
   readonly tOpaqueColor: IUniform<Texture | null>;
-  readonly tOpaqueDepth: IUniform<Texture | null>;
+  readonly tOpaqueDepth: IUniform<DepthTexture | null>;
   readonly uScreenSize: IUniform<Vector2>;
   readonly uCameraNearFar: IUniform<Vector2>;
   readonly hasOpaqueScene: IUniform<boolean>;
@@ -37,11 +37,12 @@ export interface SurfacePass {
   readonly fog?: boolean;
   /** Null for the 3D skybox: the cutaway does not cut the backdrop. */
   readonly clipping: Plane[] | null;
-  readonly grid: { readonly origin: readonly number[]; readonly step: readonly number[] };
+  readonly grid: { readonly origin: readonly [number, number, number]; readonly step: readonly [number, number, number] };
   /** World units per Source unit: one, but the sky camera's scale in the 3D skybox. */
   readonly worldScale: number;
   readonly sky: boolean;
   readonly waterOpaqueScene?: WaterOpaqueSceneUniforms;
+  readonly foliageVolumes?: readonly Data3DTexture[];
 }
 
 export interface SurfaceMaterial {
@@ -195,7 +196,10 @@ export function createSurfaceMaterial(batch: MapBatch, pass: SurfacePass, gridDi
 
   const defines: Record<string, string | number> = {};
   const define = (name: string, value: string | number = '') => { defines[name] = value; };
-  if (batch.lightmapUvs !== null) define('MAP_LIGHT_LIGHTMAP');
+  if (batch.lightmapUvs !== null) {
+    define('MAP_LIGHT_LIGHTMAP');
+    if (!pass.sky && water === null && 'mapLocalLightData' in pass.uniforms) define('MAP_BAKED_LOCAL_LIGHTS');
+  }
   if (batch.light !== null) define('MAP_LIGHT_VERTEX');
   if (water === null && !blended && 'smokeShadowCount' in pass.uniforms &&
     (batch.lightmapUvs !== null || batch.light !== null)) define('MAP_SMOKE_SHADOWS');
@@ -234,6 +238,7 @@ export function createSurfaceMaterial(batch: MapBatch, pass: SurfacePass, gridDi
     define('MAP_WATER');
     if (pass.waterOpaqueScene !== undefined) define('MAP_WATER_OPAQUE_SCENE');
     if (debris) define('MAP_WATER_DEBRIS');
+
   }
   if (water !== null || blend?.kind === 'height' || blend?.kind === 'mask') define('MAP_PAINT');
 
@@ -243,7 +248,9 @@ export function createSurfaceMaterial(batch: MapBatch, pass: SurfacePass, gridDi
   const top = data.texture === null ? undefined : pass.textures[data.texture]!.mips[0]!;
   const size: Pair = [top?.width ?? 1, top?.height ?? 1];
   const uvTransform = new Vector4(...baseUvTransform(batch.uvOrigin, batch.uvStep, base, size, 0));
-  const surfaceUniforms = bindSurfaceMaps(data, batch, pass.texture, pass.whiteOcclusion, defines);
+  const volumes = pass.foliageVolumes;
+  const surfaceUniforms = bindSurfaceMaps(data, batch, pass.texture, pass.whiteOcclusion, defines,
+    volumes === undefined ? undefined : (index) => volumes[index]!);
   const hasNormal = Object.keys(defines).some((name) => name.startsWith('SURFACE_NORMAL_') || name.startsWith('DETAIL_NORMAL_'));
   if (alpha === 'cutout' && hasNormal) {
     define('MAP_SPECULAR_AA');

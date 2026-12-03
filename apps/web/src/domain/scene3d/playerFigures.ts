@@ -631,8 +631,10 @@ export class PlayerModelResources {
     const linear = new Set<number>();
     for (const material of model.materials) {
       if (material.texture !== null) color.add(material.texture);
-      for (const index of [material.normal, material.roughnessMetalness, material.occlusion]) {
-        if (index !== null) linear.add(index);
+      if (material.skinScattering !== undefined) color.add(material.skinScattering.diffuseFalloff);
+      for (const index of [material.normal, material.roughnessMetalness, material.occlusion,
+        material.anisotropicGloss, material.skinScattering?.mask]) {
+        if (index != null) linear.add(index);
       }
     }
     const supported = (index: number, srgb: boolean) => {

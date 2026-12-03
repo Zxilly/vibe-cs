@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { type InstancedBufferGeometry, type Mesh, Object3D, PerspectiveCamera, Vector3, type ShaderMaterial, type WebGLRenderer } from 'three';
 
 import { fixedSmoke } from '../../test/fixtures/smokeField';
+import { nativeSpriteFixture } from '../../data/utilitySprites.fixture';
 import type { MapActorLighting, MapLighting } from '../../data/mapSceneBinary';
 import { readUtilitySprites, type UtilitySpriteAtlas } from '../../data/utilitySpriteBinary';
 import type { ReplayProjectileRecord } from '../../shared/desktop/dto';
@@ -49,6 +50,7 @@ describe('installed utility sprites', () => {
   const spriteSheet = { texture: spriteTexture,
     sequences: [{ id: 0, clamp: false, totalTime: 1, frames: [{ duration: 1, cropped: [0, 0, 1, 1], uncropped: [0, 0, 1, 1] }] }] } as const;
   const atlas: UtilitySpriteAtlas = {
+    native: nativeSpriteFixture().native,
     smokeDither: null,
     smokeNoise: { edge: 1, data: Uint8Array.of(19, 38) },
     incendiaryGas: spriteSheet,

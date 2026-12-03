@@ -36,7 +36,7 @@ fn sources_and_key(
     let mut hash = Sha256::new();
     hash.update(b"vibe-map-scene\0");
     match request {
-        // VMSC v11 invalidates cached scenes through MAP_SCENE_REVISION independently of VLPV.
+        // VMSC v12 invalidates cached scenes through MAP_SCENE_REVISION independently of VLPV.
         MapAssetRequest::Scene => hash.update(MAP_SCENE_REVISION.to_le_bytes()),
         MapAssetRequest::LightProbes => {
             hash.update(b"light-probes");

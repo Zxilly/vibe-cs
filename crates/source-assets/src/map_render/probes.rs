@@ -353,10 +353,10 @@ impl<'a> LightmapSampler<'a> {
             let value = self.shadow.texel(0, address, || {
                 let mut words = [0_u32; 16];
                 let block = &image.level.data[address.0 * size..][..size];
-                if size == 8 {
-                    texture2ddecoder::decode_bc4_block(block, &mut words);
-                } else {
-                    texture2ddecoder::decode_bc7_block(block, &mut words);
+                match image.encoding {
+                    Encoding::Bc4 => texture2ddecoder::decode_bc4_block(block, &mut words),
+                    Encoding::Bc5 => texture2ddecoder::decode_bc5_block(block, &mut words),
+                    _ => texture2ddecoder::decode_bc7_block(block, &mut words),
                 }
                 // The words are BGRA.
                 words.map(|word| {

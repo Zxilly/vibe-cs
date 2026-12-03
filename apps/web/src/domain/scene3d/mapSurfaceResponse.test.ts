@@ -1,9 +1,9 @@
 import { Data3DTexture, Texture } from 'three';
 import { expect, it } from 'vitest';
 
-import { decodeMapScene, type MapDetail } from '../../data/mapSceneBinary';
+import { decodeMapScene, type MapDetail, type MapMaterialEffects } from '../../data/mapSceneBinary';
 import { mockMapScene } from '../../dev/mockMapScene';
-import { bindSurfaceMaps, surfaceResponseShader, type MapMaterialEffects } from './mapSurfaceResponse';
+import { bindSurfaceMaps, surfaceResponseShader } from './mapSurfaceResponse';
 
 it('binds linear microdetail, folds projected normals by layer, and shares a repeated detail sheet', () => {
   const scene = decodeMapScene(mockMapScene());

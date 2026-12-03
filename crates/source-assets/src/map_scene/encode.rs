@@ -14,7 +14,12 @@ use super::{
 };
 use crate::{
     AlphaMode, BatchLight, MapRenderBatch, Result, SourceAssetError, SurfaceMaterial, VtexMip,
-    VtexMipChain, container::Section, material::srgb_to_linear,
+    VtexMipChain,
+    container::Section,
+    map_render::{
+        ambient::MapAmbientBundle, lighting::BakedLocalLight, sky::effects::SkyEffectsBundle,
+    },
+    material::srgb_to_linear,
 };
 
 const STEPS: f64 = 65_535.0;
@@ -33,6 +38,8 @@ pub(crate) struct SceneInput {
     pub(crate) sky: Option<SceneSky>,
     pub(crate) backdrop: Option<SceneBackdrop>,
     pub(crate) environment_brdf: Option<Vec<u8>>,
+    pub(crate) baked_local_lights: Vec<BakedLocalLight>,
+    pub(crate) ambient: MapAmbientBundle,
 }
 
 /// One level of a lightmap texture, its blocks as stored.
@@ -50,6 +57,8 @@ pub(crate) struct SceneSky {
     pub(crate) camera: SkyCamera,
     pub(crate) sun_direction: [f32; 3],
     pub(crate) sun_color: [f32; 3],
+    pub(crate) effects: SkyEffectsBundle,
+    pub(crate) ambient: MapAmbientBundle,
     /// In sky space, in draw order.
     pub(crate) batches: Vec<MapRenderBatch>,
 }
@@ -71,6 +80,7 @@ pub(super) struct Textures {
     pub(super) colors: BTreeMap<String, VtexMipChain>,
     /// A tint mask that a batch names but this does not hold is left out.
     pub(super) masks: BTreeMap<String, Vec<VtexMip>>,
+    pub(super) volumes: BTreeMap<String, ([u32; 3], Vec<u8>)>,
 }
 
 #[derive(Debug, Default)]
@@ -109,6 +119,7 @@ pub(super) fn encode(
         color_indices: HashMap::new(),
         mask_indices: HashMap::new(),
         alpha_cutoffs: HashMap::new(),
+        volume_indices: HashMap::new(),
         manifest: Manifest {
             position: grid,
             textures: Vec::new(),
@@ -120,6 +131,9 @@ pub(super) fn encode(
             sky: None,
             backdrop: None,
             environment_brdf: None,
+            baked_local_lights: scene.baked_local_lights,
+            ambient: scene.ambient,
+            foliage_volumes: Vec::new(),
         },
         stats: Stats::default(),
     };
@@ -255,7 +269,12 @@ fn estimate(scene: &SceneInput, textures: &Textures) -> usize {
         .flat_map(|ibl| &ibl.mips)
         .map(Vec::len)
         .sum::<usize>();
-    geometry + texels + backdrop + reflections + (1 << 20)
+    let volumes = textures
+        .volumes
+        .values()
+        .map(|(_, bytes)| bytes.len())
+        .sum::<usize>();
+    geometry + texels + backdrop + reflections + volumes + (1 << 20)
 }
 
 /// The smallest and the 65535th step of a grid that spans `low..=high`.
@@ -436,6 +455,7 @@ struct Writer {
     color_indices: HashMap<String, usize>,
     mask_indices: HashMap<String, usize>,
     alpha_cutoffs: HashMap<(usize, u32), Vec<f32>>,
+    volume_indices: HashMap<String, usize>,
     manifest: Manifest,
     stats: Stats,
 }
@@ -500,6 +520,36 @@ impl Writer {
                 .ok_or_else(|| SourceAssetError::EntryNotFound(name.to_owned()));
         }
         self.color(name)
+    }
+
+    fn optional_texture(&mut self, name: Option<&str>, slot: Slot) -> Result<Option<usize>> {
+        let Some(name) = name else {
+            return Ok(None);
+        };
+        if self.source.colors.contains_key(name) || self.color_indices.contains_key(name) {
+            return self.color(name).map(Some);
+        }
+        if slot == Slot::ColourOrMask {
+            return self.mask(name);
+        }
+        Ok(None)
+    }
+
+    fn foliage_volume(&mut self, name: &str) -> Result<Option<usize>> {
+        if let Some(&index) = self.volume_indices.get(name) {
+            return Ok(Some(index));
+        }
+        let Some((dimensions, data)) = self.source.volumes.remove(name) else {
+            return Ok(None);
+        };
+        self.stats.texture_bytes += data.len();
+        let offset = self.view(data)?;
+        let index = self.manifest.foliage_volumes.len();
+        self.manifest
+            .foliage_volumes
+            .push(super::format::FoliageVolume { dimensions, offset });
+        self.volume_indices.insert(name.to_owned(), index);
+        Ok(Some(index))
     }
 
     /// The index of the material record `surface` needs; equal records are
@@ -648,6 +698,7 @@ impl Writer {
                         })
                         .clone()
                 });
+        let effects = self.material_effects(&response.effects)?;
         let material = Material {
             surface_layers,
             texture,
@@ -665,6 +716,7 @@ impl Writer {
             blend,
             water,
             response: super::MapMaterialResponse {
+                effects,
                 metalness: response.metalness,
                 reflectance: response.reflectance,
                 detail,
@@ -682,6 +734,82 @@ impl Writer {
                 materials.push(material);
                 materials.len() - 1
             }))
+    }
+
+    fn material_effects(
+        &mut self,
+        effects: &crate::map_render::material::MapMaterialEffects<String>,
+    ) -> Result<crate::map_render::material::MapMaterialEffects<usize>> {
+        use crate::{
+            map_render::material::MapMaterialEffects,
+            material::{FoliageParams, SelfIllumParams, WaterFoamCausticsParams},
+        };
+        let self_illum = effects
+            .self_illum
+            .as_ref()
+            .map(|effect| -> Result<_> {
+                Ok(SelfIllumParams {
+                    mask_texture: self
+                        .optional_texture(effect.mask_texture.as_deref(), Slot::ColourOrMask)?,
+                    tint: effect.tint,
+                    brightness: effect.brightness,
+                    scale: effect.scale,
+                    albedo_factor: effect.albedo_factor,
+                    scroll_speed: effect.scroll_speed,
+                    use_secondary_uv: effect.use_secondary_uv,
+                })
+            })
+            .transpose()?;
+        let foliage = effects
+            .foliage
+            .as_ref()
+            .map(|effect| -> Result<_> {
+                Ok(FoliageParams {
+                    transmissive_texture: self
+                        .optional_texture(effect.transmissive_texture.as_deref(), Slot::Colour)?,
+                    use_albedo_for_transmissive: effect.use_albedo_for_transmissive,
+                    backface_ndotl: effect.backface_ndotl,
+                    noise_map: effect
+                        .noise_map
+                        .as_deref()
+                        .map(|name| self.foliage_volume(name))
+                        .transpose()?
+                        .flatten(),
+                    wind: effect.wind.clone(),
+                })
+            })
+            .transpose()?;
+        let water_foam_caustics = effects
+            .water_foam_caustics
+            .as_ref()
+            .map(|effect| -> Result<_> {
+                Ok(WaterFoamCausticsParams {
+                    foam_texture: self
+                        .optional_texture(effect.foam_texture.as_deref(), Slot::Colour)?,
+                    debris_normal_texture: self
+                        .optional_texture(effect.debris_normal_texture.as_deref(), Slot::Colour)?,
+                    caustics_enabled: effect.caustics_enabled,
+                    caustics_strength: effect.caustics_strength,
+                    foam_scale: effect.foam_scale,
+                    foam_depth: effect.foam_depth,
+                    foam_range: effect.foam_range,
+                    foam_wobble: effect.foam_wobble,
+                    foam_color: effect.foam_color,
+                    debris_normal_strength: effect.debris_normal_strength,
+                    caustic_uv_scale: effect.caustic_uv_scale,
+                    caustic_distortion: effect.caustic_distortion,
+                    caustic_sharpness: effect.caustic_sharpness,
+                    caustic_depth_falloff: effect.caustic_depth_falloff,
+                    caustic_shadow_cutoff: effect.caustic_shadow_cutoff,
+                    caustics_tint: effect.caustics_tint,
+                })
+            })
+            .transpose()?;
+        Ok(MapMaterialEffects {
+            self_illum,
+            foliage,
+            water_foam_caustics,
+        })
     }
 
     fn batches(
@@ -972,6 +1100,21 @@ impl Writer {
         let position = position_grid(&sky.batches);
         let (batches, error) = self.batches(sky.batches, position, false)?;
         self.stats.max_sky_position_error = error;
+        let names = sky
+            .effects
+            .layers
+            .iter()
+            .flat_map(|layer| layer.params.texture_paths())
+            .map(|(name, _)| name)
+            .collect::<std::collections::BTreeSet<_>>();
+        let effect_textures = names
+            .into_iter()
+            .filter_map(|name| {
+                self.optional_texture(Some(name), Slot::ColourOrMask)
+                    .transpose()
+                    .map(|result| result.map(|index| (name.to_owned(), index)))
+            })
+            .collect::<Result<_>>()?;
         self.manifest.sky = Some(Sky {
             reference: sky.reference,
             camera: sky.camera,
@@ -979,6 +1122,9 @@ impl Writer {
             sun_color: sky.sun_color,
             position,
             batches,
+            effects: sky.effects,
+            effect_textures,
+            ambient: sky.ambient,
         });
         Ok(())
     }

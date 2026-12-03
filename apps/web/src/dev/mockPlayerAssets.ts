@@ -384,7 +384,7 @@ function boxModel(bones: readonly (readonly [string, number, Point])[], boxes: r
     vertexCount,
     ...members,
     draws: [{ first: 0, count: indices.length, material: 0 }],
-    materials: [{ texture: 0, normal: null, normalRoughnessInBlue: false, roughnessMetalness: null, metalnessRange: [0, 0], metalnessTransitionBias: 2, occlusion: null,
+    materials: [{ texture: 0, normal: null, normalRoughnessInBlue: false, roughnessMetalness: null, metalnessRange: [0, 0], metalnessTransitionBias: 2, occlusion: null, anisotropicGloss: null, skinScattering: null,
       tint: [1, 1, 1], alpha: 'opaque', alphaCutoff: 0.5,
       additive: false, twoSided: false, metal: metal ? 'alpha' : 'none', label: null }],
     textures: [texture],

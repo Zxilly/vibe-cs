@@ -116,7 +116,7 @@ describe('SkyEffectsRenderer', () => {
     const renderer = new SkyEffectsRenderer({
       layers: [layer(), layer({ depthFeather: { distance: 20, falloff: 1.5 } })],
     }, { texture });
-    const feathered = mesh(renderer, 1);
+    const feathered = renderer.featheredRoot.children[0] as Mesh<BufferGeometry, ShaderMaterial>;
     const depth = new DepthTexture(640, 480);
     const dispose = vi.spyOn(depth, 'dispose');
     expect(feathered.visible).toBe(false);

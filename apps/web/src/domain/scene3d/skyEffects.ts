@@ -1,8 +1,8 @@
 import {
   AdditiveBlending, BufferAttribute, BufferGeometry, ClampToEdgeWrapping, Color, DataTexture, DoubleSide,
-  Float32BufferAttribute, FrontSide, GLSL3, Group, Matrix4, Mesh, MirroredRepeatWrapping, NormalBlending,
+  Float32BufferAttribute, FrontSide, Frustum, GLSL3, Group, Matrix4, Mesh, MirroredRepeatWrapping, NormalBlending,
   RepeatWrapping, ShaderMaterial, SRGBColorSpace, Vector4,
-  type DepthTexture, type IUniform, type Texture,
+  type DepthTexture, type IUniform, type PerspectiveCamera, type Texture,
 } from 'three';
 
 import type { AssetTexture } from '../../data/assetContainer';
@@ -54,7 +54,7 @@ type TextureRole = 'color' | 'mask';
 
 export interface SkyEffectsOptions {
   /** Look up placed material texture paths in the sky prefab's search order. */
-  readonly texture: (path: string, role: TextureRole) => AssetTexture;
+  readonly texture: (path: string, role: TextureRole) => AssetTexture | null;
   /** The sky pass's mapFogUniforms with its world scale and origin applied. */
   readonly fog?: Readonly<Record<string, IUniform>>;
 }
@@ -183,6 +183,7 @@ function geometryFor(layer: SkyEffectLayer): BufferGeometry {
 /** Add root to the 3D sky scene and render with its camera into the linear HDR target. */
 export class SkyEffectsRenderer {
   readonly root = new Group();
+  readonly featheredRoot = new Group();
   private readonly time = { value: 0 };
   private readonly textures = new Map<string, Texture>();
   private readonly meshes: Mesh<BufferGeometry, ShaderMaterial>[] = [];
@@ -190,6 +191,8 @@ export class SkyEffectsRenderer {
   private readonly opaqueDepth = { value: null as DepthTexture | null };
   private readonly viewport = { value: new Vector4() };
   private readonly inverseProjection = { value: new Matrix4() };
+  private readonly viewProjection = new Matrix4();
+  private readonly frustum = new Frustum();
 
   constructor(bundle: SkyEffectsBundle, options: SkyEffectsOptions) {
     try {
@@ -207,6 +210,12 @@ export class SkyEffectsRenderer {
     this.time.value = seconds;
   }
 
+  needsOpaqueDepth(camera: PerspectiveCamera): boolean {
+    if (this.feathered.length === 0) return false;
+    this.frustum.setFromProjectionMatrix(this.viewProjection.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
+    return this.feathered.some((mesh) => this.frustum.intersectsObject(mesh));
+  }
+
   /** Feathered layers require a separate opaque depth capture to avoid sampling the draw target. */
   setOpaqueDepth(depth: SkyEffectsDepth | null): void {
     this.opaqueDepth.value = depth?.texture ?? null;
@@ -217,6 +226,8 @@ export class SkyEffectsRenderer {
   dispose(): void {
     this.root.removeFromParent();
     this.root.clear();
+    this.featheredRoot.removeFromParent();
+    this.featheredRoot.clear();
     for (const mesh of this.meshes) {
       mesh.geometry.dispose();
       mesh.material.dispose();
@@ -233,9 +244,10 @@ export class SkyEffectsRenderer {
     const key = path === null ? '' : JSON.stringify([path, role, ...address]);
     const existing = this.textures.get(key);
     if (existing) return existing;
-    const texture = path === null
+    const source = path === null ? null : load(path, role);
+    const texture = source === null
       ? new DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1)
-      : createTexture(load(path, role), role === 'color');
+      : createTexture(source, role === 'color');
     texture.wrapS = WRAP[address[0]];
     texture.wrapT = WRAP[address[1]];
     texture.needsUpdate = true;
@@ -301,6 +313,6 @@ export class SkyEffectsRenderer {
       this.feathered.push(mesh);
     }
     this.meshes.push(mesh);
-    this.root.add(mesh);
+    (p.depthFeather ? this.featheredRoot : this.root).add(mesh);
   }
 }

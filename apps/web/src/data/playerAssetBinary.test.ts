@@ -166,6 +166,16 @@ describe('a skinned model', () => {
     expect(agent.attach).toBeNull();
   });
 
+  it('decodes VSKM anisotropic axes and the skin scattering texture pair', () => {
+    const skinScattering = { mask: 0, diffuseFalloff: 1, curvatureScale: 1.25, normalSoftness: [0.25, 0.5, 0.75] };
+    const appearance = edited(agentBytes(), (model) => {
+      Object.assign(model.materials[0], { anisotropicGloss: 1, skinScattering });
+    });
+    expect(readSkinnedModel(appearance, 'agent').materials[0]).toMatchObject({ anisotropicGloss: 1, skinScattering });
+    const invalid = edited(appearance, (model) => { model.materials[0].skinScattering.diffuseFalloff = 2; });
+    expect(() => readSkinnedModel(invalid, 'agent')).toThrow();
+  });
+
   it('reads the weapon with its attachment, and tells the two kinds apart', () => {
     const weapon = readSkinnedModel(weaponBytes(), 'weapon');
     expect(weapon.role).toBe('thirdperson');

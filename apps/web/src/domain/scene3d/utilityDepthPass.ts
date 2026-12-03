@@ -55,7 +55,6 @@ export class UtilityDepthPass {
     } finally {
       effects.root.visible = true;
     }
-    effects.setSceneDepth(target.depthTexture, camera.near, camera.far);
     return target.depthTexture;
   }
 

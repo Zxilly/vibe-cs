@@ -111,7 +111,7 @@ it('limits directly applied AO to the current frame', () => {
   post.applyAmbientOcclusion(renderer, depth, camera);
   post.present(renderer, null, camera, null);
   expect(draws.mock.results[3]!.value.ao).toBe(true);
-  expect(draws.mock.results[3]!.value.material.uniforms.aoStrength?.value).toBe(0.5);
+  expect(draws.mock.results[3]!.value.material.uniforms.aoStrength?.value).toBe(0.35);
   post.begin(renderer, 8, 6);
   post.present(renderer, null, camera, 0);
   expect(draws).toHaveBeenCalledTimes(5);

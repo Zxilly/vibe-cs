@@ -7,7 +7,7 @@ use std::{
     path::Path,
 };
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use super::super::{
     Assembler, AssetSource, MapRenderBatch, MapRenderReport, Model, Packages, entities, invalid,
@@ -17,12 +17,12 @@ use crate::{Kv3Value, Result, SourceAssetError, VpkArchive};
 
 use super::parameter;
 
-#[derive(Debug, Default, Serialize)]
+#[derive(Debug, Default, Serialize, Deserialize)]
 pub(crate) struct SkyEffectsBundle {
     pub(crate) layers: Vec<SkyEffectLayer>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct SkyEffectLayer {
     pub(crate) material: String,
@@ -36,7 +36,7 @@ pub(crate) struct SkyEffectLayer {
     pub(crate) params: SkyEffectParams,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[allow(
     clippy::struct_excessive_bools,
@@ -64,7 +64,7 @@ pub(crate) struct SkyEffectParams {
     pub(crate) depth_feather: Option<SkyEffectFeather>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct SkyEffectMask {
     pub(crate) texture: Option<String>,
@@ -72,20 +72,20 @@ pub(crate) struct SkyEffectMask {
     pub(crate) scale: [f32; 2],
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub(crate) struct SkyEffectFade {
     pub(crate) min: f32,
     pub(crate) max: f32,
     pub(crate) falloff: f32,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub(crate) struct SkyEffectFeather {
     pub(crate) distance: f32,
     pub(crate) falloff: f32,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) enum SkyEffectAddress {
     Repeat,
@@ -93,7 +93,7 @@ pub(crate) enum SkyEffectAddress {
     Clamp,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) enum SkyEffectBlend {
     Translucent,
@@ -552,5 +552,18 @@ mod tests {
                 );
             });
         }
+    }
+}
+
+impl SkyEffectParams {
+    pub(crate) fn texture_paths(&self) -> impl Iterator<Item = (&str, bool)> {
+        std::iter::once((self.color_texture.as_str(), true))
+            .chain(
+                self.masks
+                    .iter()
+                    .filter_map(|mask| mask.texture.as_deref())
+                    .map(|name| (name, false)),
+            )
+            .chain(self.tint_mask.as_deref().map(|name| (name, false)))
     }
 }

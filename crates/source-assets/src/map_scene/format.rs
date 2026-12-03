@@ -1,4 +1,4 @@
-//! The `VMSC` v11 [container](crate::container). Manifest offsets count from
+//! The `VMSC` v12 [container](crate::container). Manifest offsets count from
 //! the start of the binary section.
 use serde::{Deserialize, Serialize};
 
@@ -10,11 +10,17 @@ use super::{
     },
 };
 pub(crate) use crate::container::{Encoding, Mip, Texture};
-use crate::{Result, SourceAssetError, container::Format};
+use crate::{
+    Result, SourceAssetError,
+    container::Format,
+    map_render::{
+        ambient::MapAmbientBundle, lighting::BakedLocalLight, sky::effects::SkyEffectsBundle,
+    },
+};
 
 pub(super) const FORMAT: Format = Format {
     magic: *b"VMSC",
-    version: 11,
+    version: 12,
     limit: MAP_SCENE_MAX_BYTES,
     label: "map scene",
     bytes_label: "map scene bytes",
@@ -39,6 +45,9 @@ pub(super) struct Manifest {
     pub(super) backdrop: Option<Backdrop>,
     /// RG16F split-sum table from the installed Source 2 engine.
     pub(super) environment_brdf: Option<usize>,
+    pub(super) baked_local_lights: Vec<BakedLocalLight>,
+    pub(super) ambient: MapAmbientBundle,
+    pub(super) foliage_volumes: Vec<FoliageVolume>,
 }
 
 /// One grid for a whole batch list, so that surfaces lying on each other in
@@ -161,6 +170,9 @@ pub(super) struct Sky {
     pub(super) position: PositionGrid,
     /// In draw order; never lit by the map's lightmap.
     pub(super) batches: Vec<Batch>,
+    pub(super) effects: SkyEffectsBundle,
+    pub(super) effect_textures: std::collections::BTreeMap<String, usize>,
+    pub(super) ambient: MapAmbientBundle,
 }
 
 /// `sky position = (camera position - reference) / scale + origin`.
@@ -181,6 +193,12 @@ pub(super) struct Backdrop {
     pub(super) intensity: [f32; 3],
     /// Degrees about the vertical axis.
     pub(super) yaw: f32,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub(super) struct FoliageVolume {
+    pub(super) dimensions: [u32; 3],
+    pub(super) offset: usize,
 }
 
 #[derive(Debug, Serialize, Deserialize)]

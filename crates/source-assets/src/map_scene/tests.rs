@@ -628,6 +628,7 @@ fn golden_scene() -> SceneInput {
                 speed_up: 1.25,
                 speed_down: 2.0,
                 bias_scale: 2.0,
+                metering: None,
             },
             color_correction: Some(super::ColorCorrection {
                 size: 2,
@@ -692,6 +693,8 @@ fn golden_scene() -> SceneInput {
             sun_direction: [0.0, 0.6, 0.8],
             sun_color: [2.0, 2.0, 1.5],
             batches: vec![horizon],
+            effects: Default::default(),
+            ambient: Default::default(),
         }),
         backdrop: Some(SceneBackdrop {
             size: 8,
@@ -710,6 +713,7 @@ fn golden_scene() -> SceneInput {
             intensity: [1.0, 0.875, 0.75],
             yaw: 146.25,
         }),
+        ..SceneInput::default()
     }
 }
 
@@ -763,7 +767,11 @@ fn golden_textures() -> encode::Textures {
         "fixture/blend_mask.vtex".to_owned(),
         vec![mip(4, 4, (0..16).map(|texel| texel * 16).collect())],
     );
-    encode::Textures { colors, masks }
+    encode::Textures {
+        colors,
+        masks,
+        ..Default::default()
+    }
 }
 
 fn golden_bytes() -> Vec<u8> {
@@ -2096,6 +2104,7 @@ fn with_skies(map: Vec<MapRenderBatch>, sky: Vec<MapRenderBatch>) -> MapRender {
                 origin: [4.0, 5.0, 6.0],
                 scale: 16.0,
             },
+            effects: Default::default(),
             render: MapRender {
                 lighting: Lighting {
                     sun_color: [2.0; 3],

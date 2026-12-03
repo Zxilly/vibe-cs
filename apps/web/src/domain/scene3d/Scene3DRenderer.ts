@@ -3,7 +3,7 @@ import {
   BoxGeometry, BufferAttribute, BufferGeometry, CameraHelper, CapsuleGeometry,
   Color, Euler, Group, Line, LineBasicMaterial, LineSegments, Matrix4, Mesh,
   MeshBasicMaterial, type Object3D, PerspectiveCamera, Plane, Quaternion, Raycaster, Scene,
-  SphereGeometry, TorusGeometry, Vector2, Vector3, WebGLRenderer,
+  SphereGeometry, TorusGeometry, Vector2, Vector3, Vector4, type DepthTexture, WebGLRenderer,
 } from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 
@@ -68,6 +68,7 @@ export class Scene3DRenderer {
   private readonly camera = new PerspectiveCamera(55, 1, 2, 50_000);
   // The game's own range in skybox units: twice the map's half diagonal.
   private readonly skyCamera = new PerspectiveCamera(55, 1, 2, 56_756);
+  private readonly skyViewport = new Vector4();
   // A short display cone conveys FOV/orientation, not the renderer's far limit.
   private readonly plannedCamera = new PerspectiveCamera(55, 1, 2, 192);
   private readonly frustum = new CameraHelper(this.plannedCamera);
@@ -836,16 +837,23 @@ export class Scene3DRenderer {
         povActorId: this.povPlayer?.id ?? null, viewmodelVisible, resolveAttachments: this.resolveCombatAttachments,
         objectiveLight: this.c4.pointLight });
       this.restoreCurrentViewmodel(state, tick);
-      this.combat.world.visible = false;
-      const depth = this.prepareUtilityDepth(width, height);
-      this.combat.world.visible = true;
       this.effects.prepare(this.camera, state.mode !== 'camera');
       const lighting = this.postLighting;
-      const effectsBloom = lighting !== null && this.effects.hasVisibleBloom(this.camera);
+      const usePost = lighting !== null;
+      const effectsBloom = usePost && this.effects.hasVisibleBloom(this.camera);
       const water = this.map?.hasWater ? this.map.waterOpaqueScene : null;
-      const usePost = lighting !== null && (lighting.exposure.enabled || lighting.bloom !== null || Boolean(lighting.colorCorrection) || effectsBloom || viewmodelVisible || water !== null);
+      const sharedOpaque = usePost && (water !== null || this.effects.needsSceneDepth(this.camera));
       this.effects.linearOutput.value = this.figures.uniforms.mapOutputLinear.value = usePost;
-      this.smoke.prepare(this.camera, this.effects.smokeInputs, depth, width, height);
+      const prepareTransparency = (depth: DepthTexture | null) => {
+        this.effects.setSceneDepth(depth, this.camera.near, this.camera.far);
+        this.smoke.prepare(this.camera, this.effects.smokeInputs, depth, width, height);
+      };
+      if (!usePost) {
+        this.combat.world.visible = false;
+        const depth = this.prepareUtilityDepth(width, height);
+        this.combat.world.visible = true;
+        prepareTransparency(depth);
+      } else if (!sharedOpaque) prepareTransparency(null);
       // Clear the entire canvas first so resizing/mode changes cannot leave a
       // previous image in the letterbox. Scissor limits the later clears too.
       this.renderer.setScissorTest(false);
@@ -864,7 +872,7 @@ export class Scene3DRenderer {
       this.renderer.setScissor(...aperture);
       this.renderer.setScissorTest(true);
       if (usePost) {
-        this.post ??= new ScenePostProcess(lighting, this.renderer, water !== null);
+        this.post ??= new ScenePostProcess(lighting, this.renderer, water !== null, true);
         this.post.begin(this.renderer, width, height, this.povPlayer !== null);
       }
       this.renderer.setClearColor(this.background);
@@ -873,11 +881,23 @@ export class Scene3DRenderer {
       if (behind !== null) {
         behind.aim(this.camera, this.skyCamera);
         this.renderer.render(behind.scene, this.skyCamera);
+        if (usePost && behind.feathered !== null && behind.effects!.needsOpaqueDepth(this.skyCamera)) {
+          behind.effects!.setOpaqueDepth({
+            texture: this.post!.copySceneDepth(this.renderer), viewport: this.skyViewport.set(0, 0, width, height),
+          });
+          this.renderer.render(behind.feathered, this.skyCamera);
+        }
         // The skybox is scaled down: only depth says it is behind the map.
         this.renderer.clearDepth();
       }
-      if (usePost && water !== null) this.post!.renderWithWater(this.renderer, this.scene, this.camera, water);
-      else this.renderer.render(this.scene, this.camera);
+      let opaqueDepth: DepthTexture | null;
+      if (sharedOpaque) {
+        opaqueDepth = this.post!.renderWithOpaqueScene(this.renderer, this.scene, this.camera, water, prepareTransparency);
+      } else {
+        this.renderer.render(this.scene, this.camera);
+        opaqueDepth = usePost && viewmodelVisible ? this.post!.copySceneDepth(this.renderer) : this.post?.sceneDepth ?? null;
+      }
+      if (usePost) this.post!.setAmbientOcclusionDepth(opaqueDepth, this.camera);
       if (viewmodelVisible) this.viewmodel!.render(this.renderer, width, height);
       if (usePost) this.post!.present(this.renderer, effectsBloom ? this.effects.bloomScene : null, this.camera, this.exposureStep(state, tick));
       if (this.povOverlay !== null && (this.povOverlay.scopeAlpha > 0 || this.povOverlay.flashRemaining > 0)) {

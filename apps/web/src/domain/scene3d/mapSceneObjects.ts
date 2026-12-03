@@ -4,8 +4,8 @@
  * a BufferGeometry or Texture, because disposing one frees it everywhere.
  */
 import {
-  BackSide, Box3, BoxGeometry, BufferAttribute, BufferGeometry, DataTexture, FloatType, Group, HalfFloatType,
-  LinearFilter, Mesh, RGFormat,
+  BackSide, Box3, BoxGeometry, BufferAttribute, BufferGeometry, Data3DTexture, DataTexture, FloatType, Frustum, Group, HalfFloatType,
+  LinearFilter, Matrix4, Mesh, RepeatWrapping, RGFormat,
   MeshBasicMaterial, PerspectiveCamera, RGBAFormat, Scene, ShaderMaterial, Sphere, Vector2, Vector3, Vector4,
   type Camera, type Material, type Plane, type Texture,
 } from 'three';
@@ -18,6 +18,9 @@ import { BACKDROP_FRAGMENT, BACKDROP_VERTEX } from './mapSceneShaders';
 import { createCubeTexture, createReflectionTexture, createTexture, CUBE_EXTENSION, textureExtension } from './mapSceneTextures';
 import { mapVisibility } from './mapSceneVisibility';
 import { sourcePoint } from './sceneMath';
+import { createBakedLocalLightUniforms } from './mapLocalLights';
+import { MapAmbientEffectsRenderer, sampleMapWind, type MapAmbientBundle } from './mapAmbientEffects';
+import { SkyEffectsRenderer } from './skyEffects';
 import type { SmokeSunShadowUniforms } from './smokeSunShadows';
 import type { DynamicPointLightUniforms } from './combatEffects';
 import type { PlayerSunShadowPass } from './playerSunShadows';
@@ -29,6 +32,8 @@ export interface MapSceneObjects {
   /** What is drawn before the map, then covered by it: the sky cube and the 3D skybox. */
   readonly background: {
     readonly scene: Scene;
+    readonly effects: SkyEffectsRenderer | null;
+    readonly feathered: Scene | null;
     /** Turns `sky` the way `camera` looks, from where the camera is in the skybox. */
     aim(camera: PerspectiveCamera, sky: PerspectiveCamera): void;
   } | null;
@@ -199,6 +204,7 @@ export function createMapSceneObjects(
   const textures = new Map<string, Texture>();
   const extensions = new Set<string>();
   const texture = (index: number, srgb: boolean, wrap: 'repeat' | 'clamp' = 'repeat'): Texture => {
+    srgb = srgb && map.textures[index]!.encoding !== 'r8';
     const key = `${index}:${srgb}:${wrap}`;
     let existing = textures.get(key);
     if (existing === undefined) {
@@ -219,6 +225,30 @@ export function createMapSceneObjects(
   const zeroUvs = new BufferAttribute(new Uint16Array(65_535 * 2), 2);
 
   const { lighting, backdrop, sky } = map;
+  const localLights = map.bakedLocalLights?.length ? own(createBakedLocalLightUniforms(map.bakedLocalLights)) : null;
+  const lightFrustum = new Frustum();
+  const viewProjection = new Matrix4();
+  const mapTime = { value: 0 };
+  const foliageVolumes = map.foliageVolumes?.map(({ dimensions, data }) => {
+    const volume = own(new Data3DTexture(data as Uint8Array<ArrayBuffer>, ...dimensions));
+    volume.format = RGBAFormat;
+    volume.wrapS = volume.wrapT = volume.wrapR = RepeatWrapping;
+    volume.minFilter = volume.magFilter = LinearFilter;
+    volume.needsUpdate = true;
+    return volume;
+  }) ?? [];
+  const environment = (bundle: MapAmbientBundle | undefined, parent: Group | Scene) => {
+    if (bundle === undefined) return;
+    const effects = own(new MapAmbientEffectsRenderer(bundle));
+    parent.add(effects.root);
+    timed.push((seconds) => effects.update(seconds));
+  };
+  const wind = (ambient: MapAmbientBundle | undefined) => {
+    const authored = ambient?.wind ?? null;
+    const strength = { value: 0.5 };
+    if (authored !== null) timed.push((seconds) => { strength.value = sampleMapWind(authored, seconds) / 100; });
+    return { foliageWindDirection: { value: authored?.direction ?? [0, -1, 0] }, foliageWindStrength: strength };
+  };
   // Source materials commonly share a 4×4 white AO asset. Check every shipped
   // mip once so these placeholders never need a sampler or secondary UV stream.
   const whiteOcclusion = new Set<number>();
@@ -248,6 +278,7 @@ export function createMapSceneObjects(
   };
   const common: Uniforms = {
     mapDepthOnly: depthPass,
+    mapMaterialTime: mapTime,
     mapOutputLinear,
     toneCurve: { value: new Vector4(curve.p, curve.q, curve.r, curve.s) },
     toneRange: { value: new Vector4(curve.u, curve.scale, curve.white, curve.gain) },
@@ -287,10 +318,10 @@ export function createMapSceneObjects(
   };
   const surfaces = (batches: readonly MapBatch[], pass: SurfacePass) => {
     const root = new Group();
-    root.rotation.x = -Math.PI / 2;
     const grid = new Group();
-    grid.position.fromArray(pass.grid.origin as number[]);
-    grid.scale.fromArray(pass.grid.step as number[]);
+    grid.rotation.x = -Math.PI / 2;
+    grid.position.set(...sourcePoint(pass.grid.origin));
+    grid.scale.set(...pass.grid.step);
     // The position grid and batch meshes have fixed local transforms.
     grid.updateMatrix();
     grid.matrixAutoUpdate = false;
@@ -317,7 +348,12 @@ export function createMapSceneObjects(
       if ('MAP_SECOND_UV' in surface.material.defines!) {
         geometry.setAttribute('mapUv2', batch.uvs2 === null ? zeroUvs : new BufferAttribute(batch.uvs2.data, 2));
       }
-      if (kind === 'height') geometry.setAttribute('mapColor', batch.colors === null ? whiteVertices : new BufferAttribute(batch.colors, 4, true));
+      const animatedFoliage = 'MAP_FOLIAGE_WIND' in surface.material.defines!;
+      if (kind === 'height' || animatedFoliage) {
+        geometry.setAttribute('mapColor', batch.colors === null ? (kind === 'height' ? whiteVertices : unpainted)
+          : new BufferAttribute(batch.colors, 4, true));
+      }
+      if (animatedFoliage && surface.material.depthWrite) depthIsStatic = false;
       geometry.setIndex(new BufferAttribute(batch.indices, 1));
       geometry.boundingBox = mapBatchBounds(batch.positions).clone();
       geometry.boundingSphere = geometry.boundingBox!.getBoundingSphere(new Sphere());
@@ -329,7 +365,7 @@ export function createMapSceneObjects(
       }
       if (batch.sections.length > 0) geometry.addGroup(0, batch.indices.length, 0);
       const mesh = new Mesh(geometry, batch.sections.length > 0 ? [surface.material] : surface.material);
-      if (!pass.sky && !batch.overlay && data.alpha === 'opaque' && data.water === null) {
+      if (!pass.sky && !batch.overlay && data.alpha === 'opaque' && data.water === null && !animatedFoliage) {
         // These surfaces write depth using only their positions and the cutaway plane.
         const depth = depthMaterial(surface.material);
         const colour = mesh.material;
@@ -385,15 +421,18 @@ export function createMapSceneObjects(
     return { root, meshes, depthIsStatic, setView: mapVisibility(cullable, pass.clipping) };
   };
 
-  const shared = { textures: map.textures, materials: map.materials, texture, white, fullMask, whiteOcclusion,
+  const shared = { textures: map.textures, materials: map.materials, texture, white, fullMask, whiteOcclusion, foliageVolumes,
     reflective: cube !== null || lighting.localIbl != null, fog: Boolean(hasFog) };
   const main = surfaces(map.batches, {
-    ...shared, uniforms: { ...common, ...sun(lighting.sunDirection, lighting.sunColor), ...smokeShadows, ...playerShadows, ...pointLights }, clipping,
+    ...shared, uniforms: { ...common, ...sun(lighting.sunDirection, lighting.sunColor), ...smokeShadows, ...playerShadows, ...pointLights,
+      ...localLights?.uniforms, ...wind(map.ambient) }, clipping,
     grid: { origin: map.origin, step: map.step }, worldScale: 1, sky: false, waterOpaqueScene,
   });
   const bounds = new Box3();
   const box = new Box3();
   for (const mesh of main.meshes) bounds.union(box.copy(mesh.geometry.boundingBox!).applyMatrix4(mesh.matrixWorld));
+
+  environment(map.ambient, main.root);
 
   let background: MapSceneObjects['background'] = null;
   if (backdrop !== null || sky !== null) {
@@ -414,16 +453,40 @@ export function createMapSceneObjects(
     // A backdrop: the cutaway does not cut it.
     const reference = sky === null ? null : new Vector3(...sourcePoint(sky.reference));
     const origin = sky === null ? null : new Vector3(...sourcePoint(sky.camera.origin));
+    const skyFog = sky === null ? fog : { ...fog, mapFogWorldScale: { value: sky.camera.scale },
+      mapFogWorldOrigin: { value: reference!.clone().addScaledVector(origin!, -sky.camera.scale) } };
     const skyObjects = sky === null ? null : surfaces(sky.batches, {
       ...shared, reflective: cube !== null, uniforms: { ...common, ...sun(sky.sunDirection, sky.sunColor),
-        mapHasLocalIbl: { value: false }, mapFogWorldScale: { value: sky.camera.scale },
-        mapFogWorldOrigin: { value: reference!.clone().addScaledVector(origin!, -sky.camera.scale) },
+        ...skyFog, ...wind(sky.ambient), mapHasLocalIbl: { value: false },
       }, clipping: null,
       grid: { origin: sky.origin, step: sky.step }, worldScale: sky.camera.scale, sky: true,
     });
     if (skyObjects !== null) scene.add(skyObjects.root);
+    environment(sky?.ambient, scene);
+    const skyTextures = sky?.effectTextures;
+    const layers = sky?.effects?.layers.filter((layer) => skyTextures?.has(layer.params.colorTexture)) ?? [];
+    const effects = layers.length === 0 ? null : own(new SkyEffectsRenderer({ layers }, {
+      texture: (path, role) => {
+        const index = skyTextures!.get(path);
+        if (index === undefined) return null;
+        const source = map.textures[index]!;
+        const needed = textureExtension(source.encoding, role === 'color');
+        if (needed !== null) extensions.add(needed);
+        return source;
+      },
+      ...(hasFog ? { fog: skyFog } : {}),
+    }));
+    let feathered: Scene | null = null;
+    if (effects !== null) {
+      scene.add(effects.root);
+      timed.push((seconds) => effects.update(seconds));
+      if (effects.featheredRoot.children.length > 0) {
+        feathered = new Scene();
+        feathered.add(effects.featheredRoot);
+      }
+    }
     background = {
-      scene,
+      scene, effects, feathered,
       aim: (camera, target) => {
         (fog['mapSkyAtmosphereEye']!.value as Vector3).copy(camera.position);
         target.quaternion.copy(camera.quaternion);
@@ -450,8 +513,17 @@ export function createMapSceneObjects(
     hasWater: map.batches.some((batch) => map.materials[batch.material]!.water !== null),
     sunCasters: { root: shadowRoot, setView: mapVisibility(shadowSurfaces, clipping) },
     depthIsStatic: main.depthIsStatic,
-    setTime: (seconds) => { for (const move of timed) move(seconds); },
-    setView: main.setView,
+    setTime: (seconds) => {
+      mapTime.value = seconds;
+      for (const move of timed) move(seconds);
+    },
+    setView: (camera) => {
+      main.setView(camera);
+      if (localLights !== null) {
+        viewProjection.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+        localLights.update(camera.position, lightFrustum.setFromProjectionMatrix(viewProjection));
+      }
+    },
     setDepthPass: (active) => {
       depthPass.value = active;
       for (const material of colourOnly) material.visible = !active;

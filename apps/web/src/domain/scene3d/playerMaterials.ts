@@ -386,18 +386,8 @@ outgoingLight = mapTonemap(outgoingLight);
 
 export type PlayerTextureLookup = (index: number, srgb: boolean) => Texture;
 
-type PlayerSurfaceMaterial = SkinnedMaterial & {
-  readonly anisotropicGloss?: number;
-  readonly skinScattering?: {
-    readonly mask: number;
-    readonly diffuseFalloff: number;
-    readonly curvatureScale: number;
-    readonly normalSoftness: readonly [number, number, number];
-  };
-};
-
 export function createPlayerMaterial(
-  source: PlayerSurfaceMaterial, texture: PlayerTextureLookup, lighting: PlayerLightingUniforms, display?: Record<string, IUniform>,
+  source: SkinnedMaterial, texture: PlayerTextureLookup, lighting: PlayerLightingUniforms, display?: Record<string, IUniform>,
   viewmodel?: ViewmodelLightingUniforms, weapon = false,
 ): MeshBasicMaterial {
   const blended = source.alpha === 'blend';

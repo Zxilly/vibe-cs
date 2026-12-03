@@ -445,6 +445,15 @@ pub(crate) fn read_vtex_volume(bytes: &[u8], max_bytes: usize) -> Result<VtexBlo
 
 /// Read the base level of an RGBA8888 volume with known cubic dimensions.
 pub(crate) fn read_rgba_volume(bytes: &[u8], edge: u16) -> Result<Vec<u8>> {
+    let (dimensions, data) = read_color_volume(bytes, edge)?;
+    if dimensions != [u32::from(edge); 3] {
+        return Err(invalid_texture(0, "unexpected RGBA volume dimensions"));
+    }
+    Ok(data)
+}
+
+/// A bounded linear RGBA volume, with slices in increasing texture Z.
+pub(crate) fn read_color_volume(bytes: &[u8], max_edge: u16) -> Result<([u32; 3], Vec<u8>)> {
     let limits = VtexDecodeLimits::default();
     enforce_limit(
         "compiled texture input",
@@ -453,14 +462,34 @@ pub(crate) fn read_rgba_volume(bytes: &[u8], edge: u16) -> Result<Vec<u8>> {
     )?;
     let resource = parse_resource(bytes, limits)?;
     let volume = parse_texture_metadata(bytes, resource, limits, Shape::Volume)?;
-    if volume.format != 4 || (volume.width, volume.height, volume.depth) != (edge, edge, edge) {
+    if [volume.width, volume.height, volume.depth]
+        .into_iter()
+        .any(|size| size == 0 || size > max_edge)
+    {
         return Err(invalid_texture(
             volume.payload_offset,
-            "unexpected RGBA volume format or dimensions",
+            "unexpected color volume dimensions",
         ));
     }
+    let dimensions = [volume.width, volume.height, volume.depth].map(u32::from);
+    let texels = dimensions.iter().product::<u32>() as usize;
+    enforce_limit("color volume texels", texels, 64 * 64 * 256)?;
     validate_payload_length(bytes.len(), &volume)?;
-    read_mip(bytes, &volume, 0)
+    let level = read_mip(bytes, &volume, 0)?;
+    if volume.format == 4 {
+        return Ok((dimensions, level));
+    }
+    let slice = level.len() / usize::from(volume.depth);
+    let mut data = Vec::with_capacity(texels * 4);
+    for image in level.chunks_exact(slice) {
+        data.extend(decode_pixels(
+            volume.format,
+            usize::from(volume.width),
+            usize::from(volume.height),
+            image,
+        )?);
+    }
+    Ok((dimensions, data))
 }
 
 fn read_light_blocks(

@@ -3,23 +3,25 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
-use super::{AssetSource, entities::Entity, items, lighting::basis};
-use crate::{Kv3Value, Result, SourceAssetError};
+use super::{AssetSource, entities::Entity, lighting::basis};
+use crate::{Kv3Value, Result};
+#[cfg(test)]
+use {super::items, crate::SourceAssetError};
 
 type Point = [f32; 3];
 
-#[derive(Debug, Default, Serialize)]
-pub(super) struct MapAmbientBundle {
+#[derive(Debug, Default, Serialize, Deserialize)]
+pub(crate) struct MapAmbientBundle {
     pub emitters: Vec<MapParticleEmitter>,
     pub ropes: Vec<MapRopeSegment>,
     pub wind: Option<MapWind>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub(super) enum MapParticleKind {
+pub(crate) enum MapParticleKind {
     Rain,
     Waterfall,
     Steam,
@@ -29,8 +31,8 @@ pub(super) enum MapParticleKind {
     Other,
 }
 
-#[derive(Debug, Serialize)]
-pub(super) struct MapParticleEmitter {
+#[derive(Debug, Serialize, Deserialize)]
+pub(crate) struct MapParticleEmitter {
     pub position: Point,
     pub angles: Point,
     pub effect_name: String,
@@ -46,8 +48,8 @@ pub(super) struct MapParticleEmitter {
     pub snapshot: Option<String>,
 }
 
-#[derive(Debug, Serialize)]
-pub(super) struct MapRopeSegment {
+#[derive(Debug, Serialize, Deserialize)]
+pub(crate) struct MapRopeSegment {
     pub start: Point,
     pub end: Point,
     /// Authored separation multiplier. Zero denotes a taut span.
@@ -63,8 +65,8 @@ pub(super) struct MapRopeSegment {
     pub subdivisions: u8,
 }
 
-#[derive(Debug, Serialize)]
-pub(super) struct MapWind {
+#[derive(Debug, Serialize, Deserialize)]
+pub(crate) struct MapWind {
     pub direction: Point,
     pub min_speed: f32,
     pub max_speed: f32,
@@ -75,14 +77,23 @@ pub(super) struct MapWind {
 
 /// Read the main lump. Call `read_lump` with the sky world's own package and
 /// lump path for a separately placed 3D sky.
-pub(super) fn read(source: &mut impl AssetSource, map: &str) -> Result<MapAmbientBundle> {
+#[cfg(test)]
+fn read(source: &mut impl AssetSource, map: &str) -> Result<MapAmbientBundle> {
     read_lump(source, &format!("maps/{map}/entities/default_ents.vents"))
 }
 
-pub(super) fn read_lump(source: &mut impl AssetSource, lump: &str) -> Result<MapAmbientBundle> {
+#[cfg(test)]
+fn read_lump(source: &mut impl AssetSource, lump: &str) -> Result<MapAmbientBundle> {
     let entities = lump_entities(source, lump)?;
+    read_entities(source, &entities)
+}
+
+pub(super) fn read_entities(
+    source: &mut impl AssetSource,
+    entities: &[Entity],
+) -> Result<MapAmbientBundle> {
     let mut effects = BTreeMap::new();
-    for entity in &entities {
+    for entity in entities {
         if !matches!(
             entity.class(),
             "info_particle_system" | "path_particle_rope_clientside"
@@ -103,9 +114,10 @@ pub(super) fn read_lump(source: &mut impl AssetSource, lump: &str) -> Result<Map
             data.as_ref().map_or_else(Effect::default, Effect::read),
         );
     }
-    Ok(extract(&entities, &effects))
+    Ok(extract(entities, &effects))
 }
 
+#[cfg(test)]
 fn lump_entities(source: &mut impl AssetSource, lump: &str) -> Result<Vec<Entity>> {
     let data = source
         .data(lump)?

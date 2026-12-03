@@ -5,9 +5,13 @@ import {
   optional, within,
 } from './assetContainer';
 
+import type { BakedLocalLight } from '../domain/scene3d/mapLocalLights';
+import type { MapAmbientBundle } from '../domain/scene3d/mapAmbientEffects';
+import type { SkyEffectLayer, SkyEffectsBundle } from '../domain/scene3d/skyEffects';
+
 /* No Three imports: this module is loaded with the page, the renderer is not. */
 
-export type MapTextureEncoding = Exclude<TextureEncoding, 'bc5'>;
+export type MapTextureEncoding = TextureEncoding;
 export type MapAlphaMode = 'opaque' | 'cutout' | 'blend' | 'additive' | 'multiply' | 'mod2x';
 type Pair = readonly [number, number];
 type Triple = readonly [number, number, number];
@@ -165,7 +169,59 @@ export interface MapDetail {
   readonly tint: Triple;
 }
 
+export interface MapFoliageVolume {
+  readonly dimensions: Triple;
+  readonly data: Uint8Array;
+}
+
+interface FoliageNoise {
+  readonly scale: Triple;
+  readonly speed: Triple;
+  readonly strength: number;
+  readonly falloff: number;
+}
+
+export interface MapMaterialEffects {
+  readonly selfIllum?: {
+    readonly maskTexture: number | null;
+    readonly tint: Triple;
+    readonly brightness: number;
+    readonly scale: number;
+    readonly albedoFactor: number;
+    readonly scrollSpeed: Pair;
+    readonly useSecondaryUv: boolean;
+  } | null;
+  readonly foliage?: {
+    readonly transmissiveTexture: number | null;
+    readonly useAlbedoForTransmissive: boolean;
+    readonly backfaceNdotl: boolean;
+    readonly noiseMap: number | null;
+    readonly wind: { readonly mode: 'sway'; readonly sway: Quad; readonly flutter: Quad }
+      | { readonly mode: 'noise'; readonly layers: readonly [FoliageNoise, FoliageNoise]; readonly useEnvWind: boolean }
+      | null;
+  } | null;
+  readonly waterFoamCaustics?: {
+    readonly foamTexture: number | null;
+    readonly debrisNormalTexture: number | null;
+    readonly causticsEnabled: boolean;
+    readonly causticsStrength: number;
+    readonly foamScale: number;
+    readonly foamDepth: number;
+    readonly foamRange: Pair;
+    readonly foamWobble: number;
+    readonly foamColor: Triple;
+    readonly debrisNormalStrength: number;
+    readonly causticUvScale: number;
+    readonly causticDistortion: number;
+    readonly causticSharpness: number;
+    readonly causticDepthFalloff: number;
+    readonly causticShadowCutoff: number;
+    readonly causticsTint: Triple;
+  } | null;
+}
+
 export interface MapMaterialResponse {
+  readonly effects?: MapMaterialEffects;
   readonly metalness: number;
   readonly reflectance: number | null;
   readonly metalnessTexture: boolean;
@@ -269,7 +325,17 @@ export interface MapColorCorrection {
   readonly data: Uint8Array;
 }
 
+export interface MapExposureMetering {
+  readonly minShadowLum: number;
+  readonly maxShadowLum: number;
+  readonly minHighlightLum: number;
+  readonly maxHighlightLum: number;
+  readonly exposureBiasShadows: number;
+  readonly exposureBiasHighlights: number;
+}
+
 export interface MapExposure {
+  readonly metering?: MapExposureMetering | null;
   readonly enabled: boolean;
   readonly min: number;
   readonly max: number;
@@ -346,6 +412,9 @@ export interface MapSky {
   readonly origin: Triple;
   readonly step: Triple;
   readonly batches: readonly MapBatch[];
+  readonly effects?: SkyEffectsBundle;
+  readonly effectTextures?: ReadonlyMap<string, number>;
+  readonly ambient?: MapAmbientBundle;
 }
 
 /** The 2D sky cube: unsigned BC6H. */
@@ -393,13 +462,16 @@ export interface MapScene {
   readonly sky: MapSky | null;
   readonly backdrop: MapBackdrop | null;
   readonly environmentBrdf?: Uint16Array | null;
+  readonly bakedLocalLights?: readonly BakedLocalLight[];
+  readonly ambient?: MapAmbientBundle;
+  readonly foliageVolumes?: readonly MapFoliageVolume[];
 }
 
-const VERSION = 11;
+const VERSION = 12;
 const MAX_BACKDROP_EDGE = 512;
 const REFLECTION_EDGE = 64;
 const REFLECTION_MIPS = 4;
-const ENCODINGS: readonly MapTextureEncoding[] = ['bc1', 'bc3', 'bc7', 'rgba8', 'r8', 'bc4', 'bc6h'];
+const ENCODINGS: readonly MapTextureEncoding[] = ['bc1', 'bc3', 'bc7', 'rgba8', 'r8', 'bc4', 'bc5', 'bc6h'];
 const ALPHA_MODES: readonly MapAlphaMode[] = ['opaque', 'cutout', 'blend', 'additive', 'multiply', 'mod2x'];
 
 /** Whether a texture of an encoding fits a slot. */
@@ -408,6 +480,15 @@ const colour: Slot = (encoding) => encoding === 'bc1' || encoding === 'bc3' || e
 const mask: Slot = (encoding) => encoding === 'r8';
 const colourOrMask: Slot = (encoding) => colour(encoding) || mask(encoding);
 
+const text = (value: unknown): string => {
+  check(typeof value === 'string');
+  return value;
+};
+const tuple = <T>(value: unknown, read: (value: unknown) => T): [T, T] => {
+  const entries = list(value);
+  check(entries.length === 2);
+  return [read(entries[0]), read(entries[1])];
+};
 const pair = (value: unknown) => numbers(value, 2) as unknown as Pair;
 const triple = (value: unknown) => numbers(value, 3) as unknown as Triple;
 const quad = (value: unknown) => numbers(value, 4) as unknown as Quad;
@@ -460,6 +541,89 @@ function localIbl(value: unknown, uint32s: (offset: unknown, length: number) => 
   return { slices, columns, mips, probes };
 }
 
+function readBakedLocalLight(value: unknown): BakedLocalLight {
+  const light = object(value);
+  const bounds = optional(light['illumination'], (entry) => {
+    const rows = list(entry);
+    check(rows.length === 3);
+    return [quad(rows[0]), quad(rows[1]), quad(rows[2])] as const;
+  });
+  const shape = object(light['shapeSize']);
+  return {
+    kind: member(['Barn', 'Omni', 'Rect', 'Spot'] as const, light['kind']),
+    position: triple(light['position']), direction: triple(light['direction']), right: triple(light['right']),
+    up: triple(light['up']), color: triple(light['color']), falloff: triple(light['falloff']),
+    lumens: optional(light['lumens'], finite), illumination: bounds, cookie: optional(light['cookie'], text),
+    ...finites(light, 'range', 'minRoughness'),
+    shapeSize: { ...finites(shape, 'width', 'height', 'inverseNear', 'softX', 'softY', 'skirt', 'skirtNear',
+      'roundness', 'innerAngle', 'outerAngle', 'angleSegmentHalfLength'), shear: pair(shape['shear']) },
+    bakedShadowIndex: optional(light['bakedShadowIndex'], (entry) => within(entry, 1, 3) as 1 | 2 | 3),
+    renderDiffuse: flag(light['renderDiffuse']), renderSpecular: flag(light['renderSpecular']),
+  };
+}
+
+function readAmbient(value: unknown): MapAmbientBundle {
+  const ambient = object(value);
+  return {
+    emitters: list(ambient['emitters']).map((entry) => {
+      const emitter = object(entry);
+      return {
+        position: triple(emitter['position']), angles: triple(emitter['angles']), scale: triple(emitter['scale']),
+        tint: triple(emitter['tint']), velocity: optional(emitter['velocity'], triple),
+        bounds: optional(emitter['bounds'], (entry) => tuple(entry, triple)),
+        effect_name: text(emitter['effect_name']), start_active: flag(emitter['start_active']),
+        texture: optional(emitter['texture'], text), snapshot: optional(emitter['snapshot'], text),
+        kind: member(['rain', 'waterfall', 'steam', 'dust_motes', 'dust_fog', 'paper_devil', 'other'] as const, emitter['kind']),
+      };
+    }),
+    ropes: list(ambient['ropes']).map((entry) => {
+      const rope = object(entry);
+      return {
+        ...finites(rope, 'slack', 'width'), start: triple(rope['start']), end: triple(rope['end']),
+        radius_scales: tuple(rope['radius_scales'], pair), color: triple(rope['color']),
+        node_colors: tuple(rope['node_colors'], triple), material: optional(rope['material'], text),
+        subdivisions: within(rope['subdivisions'], 1, 255),
+      };
+    }),
+    wind: optional(ambient['wind'], (entry) => {
+      const wind = object(entry);
+      return { direction: triple(wind['direction']), ...finites(wind, 'min_speed', 'max_speed', 'gust_duration'),
+        gust_interval: pair(wind['gust_interval']), gust_speed: pair(wind['gust_speed']) };
+    }),
+  };
+}
+
+function readSkyLayer(value: unknown): SkyEffectLayer {
+  const layer = object(value);
+  const positions = list(layer['positions']).map(triple);
+  const normals = list(layer['normals']).map(triple);
+  const uvs = list(layer['uvs']).map(pair);
+  const tints = list(layer['tints']).map((entry) => quad(entry).map((channel) => within(channel, 0, 255)) as unknown as Quad);
+  check(positions.length === normals.length && positions.length === uvs.length && positions.length === tints.length);
+  const triangles = list(layer['triangles']).map((entry) =>
+    triple(entry).map((index) => within(index, 0, positions.length - 1)) as unknown as Triple);
+  const p = object(layer['params']);
+  const masks = list(p['masks']).map((entry) => {
+    const mask = object(entry);
+    return { texture: optional(mask['texture'], text), panSpeed: pair(mask['panSpeed']), scale: pair(mask['scale']) };
+  });
+  check(masks.length === 3);
+  const fade = (entry: unknown) => finites(object(entry), 'min', 'max', 'falloff');
+  return {
+    material: text(layer['material']), positions, normals, uvs, tints, triangles, renderOrder: finite(layer['renderOrder']),
+    params: {
+      ...finites(p, 'colorBoost', 'opacityScale', 'fresnelExponent', 'fadeDistance'),
+      colorTexture: text(p['colorTexture']), masks: [masks[0]!, masks[1]!, masks[2]!],
+      tintMask: optional(p['tintMask'], text), address: tuple(p['address'], (entry) => member(['repeat', 'mirror', 'clamp'] as const, entry)),
+      colorTint: triple(p['colorTint']), colorScroll: pair(p['colorScroll']),
+      fresnel: fade(p['fresnel']), fade: fade(p['fade']),
+      fogEnabled: flag(p['fogEnabled']), blend: member(['translucent', 'additive'] as const, p['blend']),
+      twoSided: flag(p['twoSided']), flipBackfaceNormals: flag(p['flipBackfaceNormals']), depthTest: flag(p['depthTest']),
+      depthFeather: optional(p['depthFeather'], (entry) => finites(object(entry), 'distance', 'falloff')),
+    },
+  };
+}
+
 function decode(buffer: ArrayBuffer): MapScene {
   check(buffer.byteLength <= 384 * 1024 * 1024);
   const { manifest, bytes, uint16s: shorts, uint32s, texture } = openAssetContainer(buffer, 'VMSC', VERSION);
@@ -487,7 +651,13 @@ function decode(buffer: ArrayBuffer): MapScene {
       sunDirection: triple(source['sunDirection']),
       sunColor: triple(source['sunColor']),
       tonemap,
-      exposure: { enabled, ...range },
+      exposure: { enabled, ...range, metering: optional(exposure['metering'], (entry) => {
+        const metering = finites(object(entry), 'minShadowLum', 'maxShadowLum', 'minHighlightLum', 'maxHighlightLum',
+          'exposureBiasShadows', 'exposureBiasHighlights');
+        check(metering.minShadowLum >= 0 && metering.maxShadowLum >= metering.minShadowLum
+          && metering.minHighlightLum >= 0 && metering.maxHighlightLum >= metering.minHighlightLum);
+        return metering;
+      }) },
       fog: { gradient: optional(fog['gradient'], fogLayer), cubemap: optional(fog['cubemap'], fogLayer) },
       localIbl: optional(source['localIbl'], (entry) => localIbl(entry, uint32s)),
       colorCorrection: optional(source['colorCorrection'], (value) => {
@@ -514,7 +684,7 @@ function decode(buffer: ArrayBuffer): MapScene {
         }
         return {
           irradiance, directional,
-          shadow: lightmapTexture(lightmap['shadow'], (encoding) => encoding === 'bc4' || encoding === 'bc7'),
+          shadow: lightmapTexture(lightmap['shadow'], (encoding) => encoding === 'bc4' || encoding === 'bc5' || encoding === 'bc7'),
           shadowMask: quad(lightmap['shadowMask']),
           uvScale: pair(lightmap['uvScale']),
         };
@@ -660,12 +830,63 @@ function decode(buffer: ArrayBuffer): MapScene {
     };
   };
 
+  const foliageVolumes = list(manifest['foliage_volumes']).map((entry): MapFoliageVolume => {
+    const source = object(entry);
+    const dimensions = triple(source['dimensions']);
+    for (const size of dimensions) within(size, 1, 256);
+    check(dimensions[0] * dimensions[1] * dimensions[2] <= 64 * 64 * 256);
+    return { dimensions, data: bytes(source['offset'], dimensions[0] * dimensions[1] * dimensions[2] * 4) };
+  });
+
+  const materialEffects = (value: unknown): MapMaterialEffects => {
+    const effects = object(value);
+    const colourIndex = (index: unknown) => reference(index, colour);
+    return {
+      selfIllum: optional(effects['selfIllum'], (entry) => {
+        const effect = object(entry);
+        return { ...finites(effect, 'brightness', 'scale', 'albedoFactor'), tint: triple(effect['tint']),
+          maskTexture: optional(effect['maskTexture'], (index) => reference(index, colourOrMask)),
+          scrollSpeed: pair(effect['scrollSpeed']), useSecondaryUv: flag(effect['useSecondaryUv']) };
+      }),
+      foliage: optional(effects['foliage'], (entry) => {
+        const foliage = object(entry);
+        return {
+          transmissiveTexture: optional(foliage['transmissiveTexture'], colourIndex),
+          noiseMap: optional(foliage['noiseMap'], (index) => within(index, 0, foliageVolumes.length - 1)),
+          useAlbedoForTransmissive: flag(foliage['useAlbedoForTransmissive']),
+          backfaceNdotl: flag(foliage['backfaceNdotl']),
+          wind: optional(foliage['wind'], (entry) => {
+            const wind = object(entry);
+            const mode = member(['sway', 'noise'] as const, wind['mode']);
+            if (mode === 'sway') return { mode, sway: quad(wind['sway']), flutter: quad(wind['flutter']) };
+            return { mode, useEnvWind: flag(wind['useEnvWind']), layers: tuple(wind['layers'], (entry) => {
+              const layer = object(entry);
+              return { scale: triple(layer['scale']), speed: triple(layer['speed']), ...finites(layer, 'strength', 'falloff') };
+            }) };
+          }),
+        };
+      }),
+      waterFoamCaustics: optional(effects['waterFoamCaustics'], (entry) => {
+        const effect = object(entry);
+        return {
+          ...finites(effect, 'causticsStrength', 'foamScale', 'foamDepth', 'foamWobble', 'debrisNormalStrength',
+            'causticUvScale', 'causticDistortion', 'causticSharpness', 'causticDepthFalloff', 'causticShadowCutoff'),
+          foamTexture: optional(effect['foamTexture'], colourIndex),
+          debrisNormalTexture: optional(effect['debrisNormalTexture'], colourIndex),
+          causticsEnabled: flag(effect['causticsEnabled']),
+          foamRange: pair(effect['foamRange']), foamColor: triple(effect['foamColor']), causticsTint: triple(effect['causticsTint']),
+        };
+      }),
+    };
+  };
+
   const response = (value: unknown): MapMaterialResponse => {
     const source = object(value);
     const metalness = finite(source['metalness']);
     const reflectance = optional(source['reflectance'], finite);
     check(metalness >= 0 && metalness <= 1 && (reflectance === null || reflectance >= 0 && reflectance <= 1));
     return {
+      effects: materialEffects(source['effects']),
       metalness, reflectance, metalnessTexture: flag(source['metalnessTexture']),
       waterRefractionLimit: optional(source['waterRefractionLimit'], finite),
       detail: list(source['detail']).map((entry): MapDetail => {
@@ -811,7 +1032,12 @@ function decode(buffer: ArrayBuffer): MapScene {
     const camera = object(source['camera']);
     const scale = finite(camera['scale']);
     check(scale > 0);
+    const effectTextures = new Map(Object.entries(object(source['effectTextures']))
+      .map(([name, index]) => [name, reference(index, colourOrMask)] as const));
+    const effects = { layers: list(object(source['effects'])['layers']).map(readSkyLayer) };
+    const ambient = readAmbient(source['ambient']);
     return {
+      effects, effectTextures, ambient,
       reference: triple(source['reference']),
       camera: { origin: triple(camera['origin']), scale },
       sunDirection: triple(source['sunDirection']),
@@ -837,10 +1063,13 @@ function decode(buffer: ArrayBuffer): MapScene {
   });
 
   const environmentBrdf = optional(manifest['environment_brdf'], (offset) => shorts(offset, 64 * 64 * 2));
-  return { ...map, textures, materials, batches, lighting, actorLighting, hasLightProbes, sky, backdrop, environmentBrdf };
+  const bakedLocalLights = list(manifest['baked_local_lights']).map(readBakedLocalLight);
+  const ambient = readAmbient(manifest['ambient']);
+  return { ...map, textures, materials, batches, lighting, actorLighting, hasLightProbes, sky, backdrop, environmentBrdf,
+    bakedLocalLights, ambient, foliageVolumes };
 }
 
-/** VMSC v11, written by source-assets. Vertex and index arrays are views onto the received buffer. */
+/** VMSC v12, written by source-assets. Vertex and index arrays are views onto the received buffer. */
 export function decodeMapScene(buffer: ArrayBuffer): MapScene {
   try {
     return decode(buffer);

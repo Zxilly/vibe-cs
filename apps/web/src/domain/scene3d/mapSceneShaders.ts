@@ -1,5 +1,6 @@
 import { SMOKE_SUN_SHADOWS } from './smokeSunShadows';
 import { PLAYER_SUN_SHADOW_GLSL } from './playerSunShadows';
+import { MAP_BAKED_LOCAL_LIGHTS_GLSL } from './mapLocalLights';
 import { DYNAMIC_POINT_LIGHT_GLSL } from './combatEffects';
 
 /**
@@ -221,11 +222,13 @@ vec3 applyMapFog(vec3 radiance, vec3 worldPos, vec3 eye) {
 // repeating linear volume, sampled in Source world coordinates.
 const FOLIAGE_WIND = `
 #ifdef MAP_FOLIAGE_WIND
-  attribute vec4 mapColor;
+  #ifndef MAP_BLEND_HEIGHT
+    attribute vec4 mapColor;
+  #endif
   uniform highp sampler3D foliageWindNoise;
   uniform float mapMaterialTime;
-  const vec3 foliageWindDirection = vec3(0.0, -1.0, 0.0);
-  const float foliageWindStrength = 0.5;
+  uniform vec3 foliageWindDirection;
+  uniform float foliageWindStrength;
   vec3 signedWindNoise(vec3 p) {
     return textureLod(foliageWindNoise, p, 0.0).rgb * 2.0 - 1.0;
   }
@@ -1034,7 +1037,18 @@ varying vec3 vMapView;
   uniform float decalMultiply;
   varying vec2 vDecalUv;
 #endif
-${TONEMAP}${LIGHT}${has('MAP_SMOKE_SHADOWS') ? SMOKE_SUN_SHADOWS : ''}
+${TONEMAP}${LIGHT}
+${has('MAP_BAKED_LOCAL_LIGHTS') ? MAP_BAKED_LOCAL_LIGHTS_GLSL + `
+vec3 mapLocalContribution(vec3 normal, float roughness, vec3 f0, vec3 albedo) {
+  if (mapLocalLightCount == 0) return vec3(0.0);
+  vec3 diffuse, specular;
+  vec3 view = normalize(vMapView) * mat3(viewMatrix);
+  mapBakedLocalLights(mapWorldPosition(), normal, view, roughness, f0,
+    texture2D(shadowMap, vLightmapUv), diffuse, specular);
+  return albedo * diffuse + specular;
+}
+` : ''}
+${has('MAP_SMOKE_SHADOWS') ? SMOKE_SUN_SHADOWS : ''}
 ${has('MAP_LOCAL_REFLECTION') ? MAP_LOCAL_IBL_GLSL : ''}${has('MAP_FOG') ? MAP_FOG_GLSL : ''}
 ${has('MAP_ENVIRONMENT_BRDF') ? ENVIRONMENT_BRDF : ''}
 ${has('MAP_PLAYER_SHADOWS') ? PLAYER_SUN_SHADOW_GLSL : ''}
@@ -1087,7 +1101,12 @@ vec3 mapSelfIllumination(vec3 baseColor) {
   #else
     vec2 uv = vMapUv;
   #endif
-  vec3 mask = texture2D(selfIllumMask, uv + fract(mapMaterialTime * selfIllumScroll)).rgb;
+  vec4 maskSample = texture2D(selfIllumMask, uv + fract(mapMaterialTime * selfIllumScroll));
+  #ifdef MAP_SELF_ILLUM_MASK_RED
+    vec3 mask = vec3(maskSample.r);
+  #else
+    vec3 mask = maskSample.rgb;
+  #endif
   return mask * selfIllumTint * mix(vec3(1.0), baseColor, selfIllumLevels.x)
     * selfIllumLevels.y * exp2(selfIllumLevels.z);
 }
@@ -1219,6 +1238,10 @@ export const FRAGMENT_OUTPUT = `
             + f * reflection + multi * light.rgb;
         #else
           outgoingLight *= light.rgb + sunColor * lambert * sunVisibility + pointLight;
+        #endif
+        #ifdef MAP_BAKED_LOCAL_LIGHTS
+          outgoingLight += mapLocalContribution(normal, 0.5, mix(vec3(mapReflectance), diffuseColor.rgb, metalness),
+            diffuseColor.rgb * (1.0 - metalness));
         #endif
         #ifdef MAP_FOLIAGE_TRANSMISSIVE
           outgoingLight += mapFoliageTransmission(diffuseColor.rgb, normal, light.a);

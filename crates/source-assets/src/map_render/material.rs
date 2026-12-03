@@ -13,28 +13,16 @@ use crate::{
     },
 };
 
-/// VMAT effects consumed by the VMSC material response once it carries their
-/// texture slots, including the foliage wind volume.
+/// Additional Source 2 material responses and their texture slots.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-#[allow(
-    dead_code,
-    reason = "VMSC v12 integration owns the scene material layout"
-)]
 pub(crate) struct MapMaterialEffects<T> {
-    #[serde(default)]
     pub(crate) self_illum: Option<SelfIllumParams<T>>,
-    #[serde(default)]
     pub(crate) foliage: Option<FoliageParams<T>>,
-    #[serde(default)]
     pub(crate) water_foam_caustics: Option<WaterFoamCausticsParams<T>>,
 }
 
 impl MapMaterialEffects<String> {
-    #[allow(
-        dead_code,
-        reason = "VMSC v12 integration owns the scene material layout"
-    )]
     pub(crate) fn read(data: &Kv3Value, shader: &str) -> Result<Self> {
         let params = VmatParams(data);
         Ok(Self {
@@ -53,6 +41,7 @@ pub(super) fn response(data: &Kv3Value, surface: &SurfaceMaterial) -> MapMateria
     let params = Params(data);
     let shader = surface.shader.as_str();
     MapMaterialResponse {
+        effects: MapMaterialEffects::read(data, shader).unwrap_or_default(),
         metalness: params.scalar("g_flMetalness", 0.0).clamp(0.0, 1.0),
         reflectance: Some(params.scalar("g_flReflectance", 0.04).clamp(0.0, 1.0)),
         metalness_texture: params

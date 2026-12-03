@@ -38,12 +38,7 @@ const LIGHTMAP_VERSION: (i64, i64) = (8, 2);
 pub(super) struct MapLight {
     pub(super) lighting: Lighting<LightmapImage, Vec<u8>>,
     pub(super) probes: Probes,
-    #[allow(dead_code, reason = "consumed by the VMSC v12 serializer")]
     pub(super) baked_local_lights: Vec<BakedLocalLight>,
-    /// Full native RG blocks when the current scene's shadow image stores
-    /// just the sun channel. BC4 and BC7 are already native in the lightmap.
-    #[allow(dead_code, reason = "consumed by the VMSC v12 serializer")]
-    pub(super) native_bc5_shadow: Option<crate::VtexMip>,
 }
 
 /// Read the lighting of a map. What is missing or unreadable is noted in
@@ -76,6 +71,7 @@ pub(super) fn load(
         )?
         .unwrap_or_else(|| (Tonemap::linear(exposure.min), 1.0));
         exposure.bias_scale = bias_scale;
+        exposure.metering = data.get("m_toneMapParams").and_then(exposure_metering);
         let bloom = recover(bloom(&data), LightingFallback::Bloom, fallbacks)?.flatten();
         let color_correction = recover(
             color_correction(&data),
@@ -88,12 +84,11 @@ pub(super) fn load(
         (Tonemap::linear(1.0), Exposure::default(), None, None)
     };
 
-    let (mut lightmap, native_bc5_shadow) = recover(
-        read_lightmap(source, world, channel),
+    let mut lightmap = recover(
+        lightmap(source, world, channel),
         LightingFallback::Lightmap,
         fallbacks,
-    )?
-    .map_or((None, None), |(lightmap, native)| (Some(lightmap), native));
+    )?;
     if let Some(lightmap) = &mut lightmap {
         lightmap.directional = recover(
             directional(source, world, &lightmap.irradiance.level),
@@ -129,7 +124,6 @@ pub(super) fn load(
         lighting,
         probes,
         baked_local_lights: baked_local_lights(entities),
-        native_bc5_shadow,
     })
 }
 
@@ -256,7 +250,7 @@ pub(super) fn basis([pitch, yaw, roll]: [f32; 3]) -> [[f32; 3]; 3] {
     ]
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) enum BakedLocalLightKind {
     Barn,
     Omni,
@@ -264,7 +258,7 @@ pub(crate) enum BakedLocalLightKind {
     Spot,
 }
 
-#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct BakedLocalLightShape {
     /// Full dimensions at the luminaire, in Source units.
@@ -284,7 +278,7 @@ pub(crate) struct BakedLocalLightShape {
     pub(crate) angle_segment_half_length: f32,
 }
 
-#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct BakedLocalLight {
     pub(crate) kind: BakedLocalLightKind,
@@ -561,7 +555,29 @@ fn exposure(volume: &Entity) -> Exposure {
         speed_up: rate("exposurespeedup", 1.0),
         speed_down: rate("exposurespeeddown", 2.0),
         bias_scale: 1.0,
+        metering: None,
     }
+}
+
+#[allow(
+    clippy::cast_possible_truncation,
+    reason = "VPOST stores single precision parameters"
+)]
+fn exposure_metering(params: &Kv3Value) -> Option<crate::map_scene::ExposureMetering> {
+    use crate::map_scene::ExposureMetering;
+    let number = |name| {
+        let value = params.get(name)?.float().ok()? as f32;
+        value.is_finite().then_some(value)
+    };
+    let metering = ExposureMetering {
+        min_shadow_lum: number("m_flMinShadowLum")?,
+        max_shadow_lum: number("m_flMaxShadowLum")?,
+        min_highlight_lum: number("m_flMinHighlightLum")?,
+        max_highlight_lum: number("m_flMaxHighlightLum")?,
+        exposure_bias_shadows: number("m_flExposureBiasShadows").unwrap_or_default(),
+        exposure_bias_highlights: number("m_flExposureBiasHighlights").unwrap_or_default(),
+    };
+    metering.valid().then_some(metering)
 }
 
 fn tonemap(data: &Kv3Value, exposure: f64) -> Result<(Tonemap, f32)> {
@@ -683,22 +699,12 @@ fn bloom(data: &Kv3Value) -> Result<Option<Bloom>> {
 }
 
 /// The sun-only projection used by the current scene format.
-#[cfg(test)]
+/// The world's irradiance and native per-light shadow channels.
 fn lightmap(
     source: &mut impl AssetSource,
     world: &Kv3Value,
     channel: Option<usize>,
 ) -> Result<Lightmap<LightmapImage>> {
-    read_lightmap(source, world, channel).map(|(lightmap, _)| lightmap)
-}
-
-/// The world's irradiance and shadow lightmaps, retaining native BC5 when
-/// the current scene format needs a separate BC4 sun projection.
-fn read_lightmap(
-    source: &mut impl AssetSource,
-    world: &Kv3Value,
-    channel: Option<usize>,
-) -> Result<(Lightmap<LightmapImage>, Option<crate::VtexMip>)> {
     let info = world.field("m_worldLightingInfo")?;
     let version = (
         info.field("m_nLightmapVersionNumber")?.integer()?,
@@ -723,19 +729,15 @@ fn read_lightmap(
         names,
         "direct_light_shadows.vtex",
     )?)?;
-    let (shadow, shadow_mask, native_bc5) = shadows(direct_shadows, channel)?;
+    let (shadow, shadow_mask) = shadows(direct_shadows, channel)?;
     let uv_scale = info.field("m_vLightmapUvScale")?.vector::<2>()?;
-    Ok((
-        Lightmap {
-            irradiance: image(Encoding::Bc6h, irradiance),
-            directional: None,
-            shadow,
-            shadow_mask,
-            // As `World.cs` reads it, a component that is not positive means one.
-            uv_scale: uv_scale.map(|scale| if scale > 0.0 { scale } else { 1.0 }),
-        },
-        native_bc5,
-    ))
+    Ok(Lightmap {
+        irradiance: image(Encoding::Bc6h, irradiance),
+        directional: None,
+        shadow,
+        shadow_mask,
+        uv_scale: uv_scale.map(|scale| if scale > 0.0 { scale } else { 1.0 }),
+    })
 }
 
 fn lightmap_texture(
@@ -803,63 +805,24 @@ fn image(encoding: Encoding, blocks: VtexBlocks) -> LightmapImage {
     }
 }
 
-/// The current scene ships BC5 as its sun projection. Keep the original RG
-/// blocks for callers that consume all channels.
-fn shadows(
-    blocks: VtexBlocks,
-    channel: Option<usize>,
-) -> Result<(LightmapImage, [f32; 4], Option<crate::VtexMip>)> {
-    let stored = match blocks.format {
-        VtexBlockFormat::Bc4 => 1,
-        VtexBlockFormat::Bc5 => 2,
-        VtexBlockFormat::Bc7 => 4,
+/// Keep the native occlusion atlas and select the sun's authored component.
+fn shadows(blocks: VtexBlocks, channel: Option<usize>) -> Result<(LightmapImage, [f32; 4])> {
+    let (encoding, stored) = match blocks.format {
+        VtexBlockFormat::Bc4 => (Encoding::Bc4, 1),
+        VtexBlockFormat::Bc5 => (Encoding::Bc5, 2),
+        VtexBlockFormat::Bc7 => (Encoding::Bc7, 4),
         VtexBlockFormat::Bc6h => return Err(unusable("shadow lightmap holds colour")),
     };
-    if let Some(channel) = channel.filter(|&channel| channel >= stored) {
-        return Err(unusable(format!(
-            "shadow lightmap lacks the sun's channel {channel}"
-        )));
-    }
-    let (shadow, shipped, native_bc5) = match blocks.format {
-        VtexBlockFormat::Bc7 => (image(Encoding::Bc7, blocks), channel, None),
-        VtexBlockFormat::Bc5 => {
-            let half = channel.unwrap_or(0) * 8;
-            let VtexBlocks {
-                width,
-                height,
-                data,
-                ..
-            } = blocks;
-            let sun_data = data
-                .as_chunks::<16>()
-                .0
-                .iter()
-                .flat_map(|block| block[half..half + 8].iter().copied())
-                .collect();
-            (
-                LightmapImage {
-                    encoding: Encoding::Bc4,
-                    level: crate::VtexMip {
-                        width,
-                        height,
-                        data: sun_data,
-                    },
-                },
-                channel.map(|_| 0),
-                Some(crate::VtexMip {
-                    width,
-                    height,
-                    data,
-                }),
-            )
-        }
-        _ => (image(Encoding::Bc4, blocks), channel, None),
-    };
     let mut mask = [0.0; 4];
-    if let Some(channel) = shipped {
+    if let Some(channel) = channel {
+        if channel >= stored {
+            return Err(unusable(format!(
+                "shadow lightmap lacks the sun's channel {channel}"
+            )));
+        }
         mask[channel] = 1.0;
     }
-    Ok((shadow, mask, native_bc5))
+    Ok((image(encoding, blocks), mask))
 }
 
 #[cfg(test)]
@@ -967,25 +930,6 @@ mod baked_local_light_tests {
         assert!((light.direction[1] - 1.0).abs() < 1e-6);
         assert!((light.right[0] + 1.0).abs() < 1e-6);
         assert_eq!(light.up, [0.0, 0.0, 1.0]);
-    }
-
-    #[test]
-    fn retains_both_bc5_channels_with_the_current_scene_sun_projection() {
-        let data: Vec<u8> = (0..32).collect();
-        let blocks = VtexBlocks {
-            format: VtexBlockFormat::Bc5,
-            width: 8,
-            height: 4,
-            depth: 1,
-            data: data.clone(),
-        };
-        let (sun, mask, native) = shadows(blocks, Some(0)).unwrap();
-        let native = native.unwrap();
-        assert_eq!((native.width, native.height), (8, 4));
-        assert_eq!(native.data, data);
-        assert_eq!(sun.encoding, Encoding::Bc4);
-        assert_eq!(sun.level.data, (0..8).chain(16..24).collect::<Vec<_>>());
-        assert_eq!(mask, [1.0, 0.0, 0.0, 0.0]);
     }
 
     #[test]

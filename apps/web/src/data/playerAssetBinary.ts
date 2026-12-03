@@ -166,6 +166,13 @@ export interface SkinnedMaterial {
   readonly metalnessTransitionBias: number;
   readonly occlusion: number | null;
   readonly occlusionChannel: 'r' | 'b';
+  readonly anisotropicGloss?: number;
+  readonly skinScattering?: {
+    readonly mask: number;
+    readonly diffuseFalloff: number;
+    readonly curvatureScale: number;
+    readonly normalSoftness: Triple;
+  };
   /** Linear multiplier of the colour. */
   readonly tint: Triple;
   /** `test` draws where alpha reaches `alphaCutoff`. */
@@ -537,6 +544,16 @@ function decodeModel(buffer: ArrayBuffer, kind: 'agent' | 'weapon', expectedRole
     const additive = flag(source['additive']);
     const metal = member(['none', 'alpha'] as const, source['metal']);
     const label = optional(source['label'], (label) => member(['statTrak', 'statTrakKnife', 'nameTag'] as const, label));
+    const anisotropicGloss = optional(source['anisotropicGloss'] ?? null, (index) => textureIndex(index, 2));
+    const skinScattering = optional(source['skinScattering'] ?? null, (value) => {
+      const skin = object(value);
+      const mask = textureIndex(skin['mask'], 3);
+      const diffuseFalloff = textureIndex(skin['diffuseFalloff'], 3);
+      const curvatureScale = nonNegative(skin['curvatureScale']);
+      const normalSoftness = numbers(skin['normalSoftness'], 3) as unknown as Triple;
+      check(normalSoftness.every((value) => value >= 0 && value <= 1));
+      return { mask, diffuseFalloff, curvatureScale, normalSoftness };
+    });
     const tint = numbers(source['tint'], 3) as unknown as Triple;
     const alphaCutoff = finite(source['alphaCutoff']);
     check(texture !== null || label === null);
@@ -546,7 +563,10 @@ function decodeModel(buffer: ArrayBuffer, kind: 'agent' | 'weapon', expectedRole
     check(tint.every((value) => value >= 0) && alphaCutoff >= 0 && alphaCutoff <= 1 && (!additive || alpha === 'blend'));
     return { texture, normal, normalRoughnessInBlue, roughnessMetalness, metalnessRange, metalnessTransitionBias,
       occlusion, occlusionChannel, tint, alpha, alphaCutoff, additive,
-      twoSided: flag(source['twoSided']), metal, label };
+      twoSided: flag(source['twoSided']), metal, label,
+      ...(anisotropicGloss === null ? {} : { anisotropicGloss }),
+      ...(skinScattering === null ? {} : { skinScattering }),
+    };
   });
   const draws = list(manifest['draws']).map((value): SkinnedDraw => {
     const source = object(value);

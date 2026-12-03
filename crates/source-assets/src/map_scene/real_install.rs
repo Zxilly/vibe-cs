@@ -642,7 +642,7 @@ fn report_world_response(manifest: &format::Manifest) {
         counts[2] += usize::from(material.response.parallax.is_some());
     }
     println!(
-        "VMSC v11: directional bytes {directional:?}; IBL (slices, probes, bytes) {reflection:?}; fog {:?}; water/glass/parallax {counts:?}",
+        "VMSC v12: directional bytes {directional:?}; IBL (slices, probes, bytes) {reflection:?}; fog {:?}; water/glass/parallax {counts:?}",
         manifest.lighting.fog
     );
 }

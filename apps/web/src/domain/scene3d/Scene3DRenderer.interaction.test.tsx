@@ -70,6 +70,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   gpu.render.mockReset();
   gpu.unsupported.clear();
+  gpu.unsupported.add('EXT_color_buffer_float');
   gpu.samples = [4];
   callbacks.clear();
   nextFrame = 0;
@@ -222,6 +223,7 @@ function mapScene(): MapScene {
 }
 
 it('rates exposure from presented ticks, snaps on a camera cut or seek, and holds paused redraws', () => {
+  gpu.unsupported.delete('EXT_color_buffer_float');
   const render = vi.spyOn(SourceExposure.prototype, 'render');
   try {
     const controller = create();
@@ -442,6 +444,7 @@ it('shows sky and utilities only with a map, and keeps the letterbox dark', () =
 });
 
 it('presents a graded map through its recording aperture and draws directly without HDR support', () => {
+  gpu.unsupported.delete('EXT_color_buffer_float');
   const map = mapScene();
   const colorCorrection = { size: 2, data: new Uint8Array(32).fill(255) };
   const graded = { ...map, lighting: { ...map.lighting, colorCorrection } };
@@ -450,7 +453,8 @@ it('presents a graded map through its recording aperture and draws directly with
   frame();
   const hdr = gpu.renderTarget.mock.calls.flat().find((target) => target?.samples === 4);
   expect([hdr?.width, hdr?.height]).toEqual([800, 450]);
-  expect(gpu.renderTarget).toHaveBeenLastCalledWith(null);
+  expect(gpu.renderTarget.mock.lastCall?.[0]).toBeNull();
+  expect(hdr?.depthTexture?.isDepthTexture).toBe(true);
   expect(gpu.viewport).toHaveBeenLastCalledWith(0, 75, 800, 450);
   const pass = gpu.render.mock.lastCall![0] as Scene;
   expect((pass.children[0] as Mesh).frustumCulled).toBe(false);
@@ -624,7 +628,7 @@ it('takes no map whose textures the GPU cannot sample, and says so', () => {
     ['WEBGL_compressed_texture_astc', lit, true],
   ] as const) {
     gpu.unsupported.clear();
-  gpu.samples = [4];
+    gpu.unsupported.add('EXT_color_buffer_float');
     gpu.unsupported.add(missing);
     expect([missing, controller.setMap(map)]).toEqual([missing, drawable]);
     frame();
@@ -686,6 +690,7 @@ it('draws a sky cube without a 3D skybox, and one pass without either', () => {
 });
 
 it('moves animated surfaces from the owner\'s tick only, before the frame is drawn', () => {
+  gpu.unsupported.delete('EXT_color_buffer_float');
   const water = { waves: 0, debris: null, depth: 40, maxDepth: 1, fogColor: [1, 1, 1], fogStrength: 1, decayColor: [1, 1, 1], decayStrength: 1,
     fogShadowStrength: 0, darkening: 1, waveScale: [24, 16], direction: 1.5, speed: 0.8, iterations: 3, frequencyWeights: [0.1, 0.2, 0.3],
     phaseOffset: 0.4, sharpness: 0.5, normalStrength: 1, roughness: [0.2, 0.8], debrisRange: [0, 1], debrisScale: 200, debrisSharpness: 10,

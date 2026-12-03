@@ -79,8 +79,21 @@ fn further_textures(batch: &MapRenderBatch) -> impl Iterator<Item = Further<'_>>
                     .map(|name| (name.as_str(), DATA_EDGE, Slot::ColourOrMask)),
             )
     });
+    let effects = &batch.response.effects;
+    let self_illum = effects
+        .self_illum
+        .iter()
+        .filter_map(|effect| effect.mask_texture.as_deref())
+        .map(|name| (name, DATA_EDGE, Slot::ColourOrMask));
+    let transmission = effects
+        .foliage
+        .iter()
+        .filter_map(|effect| effect.transmissive_texture.as_deref())
+        .map(|name| colour(name, DATA_EDGE));
     layer_textures(&batch.surface)
         .into_iter()
+        .chain(self_illum)
+        .chain(transmission)
         .chain(detail)
         .chain(
             batch
@@ -242,10 +255,23 @@ pub(super) fn gather(
         ..
     } = render;
     let mut worlds = vec![(batches, world)];
+    let mut effects = BTreeMap::new();
     if let Some(sky) = sky {
+        for layer in &sky.effects.layers {
+            for (name, color) in layer.params.texture_paths() {
+                effects
+                    .entry(name.to_owned())
+                    .and_modify(|value| *value |= color)
+                    .or_insert(color);
+            }
+        }
         worlds.push((&mut sky.render.batches, &mut sky.render.report));
     }
-    let edges = edges(worlds.iter().flat_map(|(batches, _)| batches.iter()));
+    let mut edges = edges(worlds.iter().flat_map(|(batches, _)| batches.iter()));
+    for (name, &color) in &effects {
+        let edge = edges.entry(name.clone()).or_default();
+        *edge = (*edge).max(if color { COLOR_EDGE } else { DATA_EDGE });
+    }
     let mut textures = Textures::default();
 
     // An atlas may carry a sprite sheet; any other use of one is refused.
@@ -287,7 +313,19 @@ pub(super) fn gather(
         });
     }
 
-    let mut further = BTreeMap::<String, Slot>::new();
+    let mut further = effects
+        .into_iter()
+        .map(|(name, color)| {
+            (
+                name,
+                if color {
+                    Slot::Colour
+                } else {
+                    Slot::ColourOrMask
+                },
+            )
+        })
+        .collect::<BTreeMap<_, _>>();
     for batch in worlds.iter().flat_map(|(batches, _)| batches.iter()) {
         for (name, _, slot) in further_textures(batch) {
             let held = further.entry(name.to_owned()).or_insert(slot);
@@ -358,7 +396,20 @@ pub(super) fn gather(
                 .map(|n| (n, true))
                 .chain(layer.occlusion.iter().map(|n| (n, false)))
         });
-        for (name, normal) in maps.chain(normals) {
+        // Valve packs the foam mask and debris normal with its HemiOctAnisoRoughness compiler step.
+        let water_channels = batch
+            .response
+            .effects
+            .water_foam_caustics
+            .iter()
+            .flat_map(|effect| {
+                effect
+                    .foam_texture
+                    .iter()
+                    .chain(&effect.debris_normal_texture)
+            })
+            .map(|name| (name, true));
+        for (name, normal) in maps.chain(normals).chain(water_channels) {
             if !textures.colors.contains_key(name) && !textures.masks.contains_key(name) {
                 *surface_maps.entry(name.clone()).or_default() |= normal;
             }
@@ -381,6 +432,29 @@ pub(super) fn gather(
                 textures.masks.insert(name.clone(), mips);
             }
             Err(_) => report.unread_layer_textures.push(name.clone()),
+        }
+    }
+
+    let foliage_volumes = worlds
+        .iter()
+        .flat_map(|(batches, _)| batches.iter())
+        .filter_map(|batch| {
+            batch
+                .response
+                .effects
+                .foliage
+                .as_ref()?
+                .noise_map
+                .as_deref()
+        })
+        .collect::<BTreeSet<_>>();
+    for name in foliage_volumes {
+        match source.foliage_volume(name) {
+            Ok(volume) => {
+                textures.volumes.insert(name.to_owned(), volume);
+            }
+            Err(error) if error.is_package_fault() => return Err(error),
+            Err(_) => report.unread_layer_textures.push(name.to_owned()),
         }
     }
 

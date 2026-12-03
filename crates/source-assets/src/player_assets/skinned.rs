@@ -10,7 +10,7 @@ use super::{
         ModelRole, SkinnedModel,
     },
     kit::write_skeleton,
-    skins::{PaintBake, weapon_surface},
+    skins::{PaintBake, character_surface, weapon_surface},
 };
 use crate::{
     AlphaMode, Result, SourceAssetError, VtexMip,
@@ -469,6 +469,19 @@ fn material_of(
             occlusion: packed,
             metalness_range: if painted { [0.0, 1.0] } else { metalness_range },
             metalness_transition_bias,
+        }
+    } else if surface.shader == "csgo_character" {
+        let normal = texture(normal_path, TextureRole::Normal, indices, textures)?;
+        let colour = baked_colour.map(|index| textures[index].1[0].data.as_slice());
+        let packed = character_surface(source.package, &data, normal_path, ao_path, colour, edge)?;
+        let index = textures.len();
+        textures.push((Encoding::Rgba8, baked_levels(packed)));
+        super::format::SurfaceMaps {
+            normal,
+            roughness_metalness: Some(index),
+            occlusion: Some(index),
+            metalness_range: [0.0, 1.0],
+            ..Default::default()
         }
     } else if surface.shader == "csgo_simple_liquid" {
         // The glass keeps its own shader layout: colour A is metalness and the

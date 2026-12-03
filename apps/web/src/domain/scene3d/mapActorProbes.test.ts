@@ -1,0 +1,43 @@
+import { RGBFormat, UnsignedInt5999Type } from 'three';
+import { expect, it, vi } from 'vitest';
+
+import type { MapLightProbe } from '../../data/mapSceneBinary';
+import { mapActorProbeUniforms, setActorLightProbeVolume } from './mapActorProbes';
+
+it('uploads all six RGB9_E5 faces at the same voxel and preserves volume selection order', () => {
+  const inner: MapLightProbe = {
+    origin: [12, 24, 48], rows: [[0, 1, 0], [-1, 0, 0], [0, 0, 1]], scales: [2, 1, 1],
+    mins: [-1, 0, 0], maxs: [1, 1, 1], dimensions: [2, 1, 1],
+    irradiance: new Uint32Array([1, 2, 31, 4, 5, 7, 11, 22, 41, 44, 55, 17]),
+    sunDimensions: [2, 1, 1], sun: new Uint8Array([0, 255]),
+  };
+  const outer: MapLightProbe = {
+    ...inner, dimensions: [1, 1, 2], irradiance: new Uint32Array(12), sunDimensions: [1, 1, 1], sun: new Uint8Array([42]),
+  };
+  const uniforms = mapActorProbeUniforms();
+  const source = [inner, outer];
+  setActorLightProbeVolume(uniforms, source);
+  expect(uniforms.actorProbeBoxCount.value).toBe(2);
+  const cube = uniforms.actorProbeCube.value!;
+  expect(cube.format).toBe(RGBFormat);
+  expect(cube.type).toBe(UnsignedInt5999Type);
+  const [width, height] = uniforms.actorProbeFaceSize.value.toArray();
+  const data = cube.image.data as Uint32Array;
+  const boxes = uniforms.actorProbeBoxes.value!.image.data as Float32Array;
+  const [x, y, z] = boxes.slice(16, 19) as unknown as [number, number, number];
+  expect([...boxes.slice(0, 4)]).toEqual([0, 0.25, 0, -5.5]);
+  expect([...boxes.slice(20, 23)]).toEqual(inner.dimensions);
+  for (let face = 0; face < 6; face++) {
+    const at = x + (face % 3) * width + 3 * width * (y + height * (Math.floor(face / 3) + 2 * z));
+    expect([data[at], data[at + 1]]).toEqual([inner.irradiance[face], inner.irradiance[6 + face]]);
+  }
+  const sun = uniforms.actorProbeSun.value!.image.data as Uint8Array;
+  const offset = x + width * (y + height * z);
+  expect([...sun.slice(offset, offset + 2)]).toEqual([0, 255]);
+  const dispose = vi.spyOn(cube, 'dispose');
+  setActorLightProbeVolume(uniforms, source);
+  expect(uniforms.actorProbeCube.value).toBe(cube);
+  setActorLightProbeVolume(uniforms, null);
+  expect(dispose).toHaveBeenCalledOnce();
+  expect(uniforms.actorProbeBoxCount.value).toBe(0);
+});

@@ -870,7 +870,7 @@ impl Recipe {
                 byte(linear_to_srgb(colour[2])),
                 byte(metal),
             ],
-            [byte(roughness), byte(metal), byte(ao), 255],
+            [byte(roughness), byte(metal), byte(ao), 0],
         )
     }
 
@@ -915,7 +915,7 @@ pub(super) fn byte(value: f32) -> u8 {
 
 /// `level` and every level below it, each a box filter of the one before,
 /// down to 1×1.
-pub(super) fn mip_chain(level: Vec<u8>, edge: u32) -> Vec<Vec<u8>> {
+pub(super) fn mip_chain(level: Vec<u8>, edge: u32, srgb: bool) -> Vec<Vec<u8>> {
     let mut mips = vec![level];
     let mut size = edge as usize;
     while size > 1 {
@@ -926,15 +926,17 @@ pub(super) fn mip_chain(level: Vec<u8>, edge: u32) -> Vec<Vec<u8>> {
             for x in 0..next {
                 for channel in 0..4 {
                     let at = |dx: usize, dy: usize| {
-                        let (sx, sy) = ((2 * x + dx).min(size - 1), (2 * y + dy).min(size - 1));
-                        u32::from(previous[(sy * size + sx) * 4 + channel])
+                        f32::from(previous[((2 * y + dy) * size + 2 * x + dx) * 4 + channel])
+                            / 255.0
                     };
-                    let sum = at(0, 0) + at(1, 0) + at(0, 1) + at(1, 1);
-                    #[allow(
-                        clippy::cast_possible_truncation,
-                        reason = "the rounded mean of four bytes is a byte"
-                    )]
-                    level.push(((sum + 2) / 4) as u8);
+                    let samples = [at(0, 0), at(1, 0), at(0, 1), at(1, 1)];
+                    let average = |values: [f32; 4]| values.iter().sum::<f32>() * 0.25;
+                    let value = if srgb && channel < 3 {
+                        linear_to_srgb(average(samples.map(srgb_to_linear)))
+                    } else {
+                        average(samples)
+                    };
+                    level.push(byte(value));
                 }
             }
         }

@@ -459,18 +459,19 @@ fn custom_paint_is_its_pattern_in_texture_space() {
         bake.mips.iter().map(Vec::len).collect::<Vec<_>>(),
         [64, 16, 4]
     );
-    // Each level averages the one above.
+    // Colour mips average linear light before encoding back to sRGB.
     let mean = |level: &[u8], channel: usize| {
         level
             .iter()
             .skip(channel)
             .step_by(4)
-            .map(|&value| u32::from(value))
-            .sum::<u32>()
-            / u32::try_from(level.len() / 4).unwrap()
+            .map(|&value| texture::srgb_to_linear(f32::from(value) / 255.0))
+            .sum::<f32>()
+            / f32::from(u16::try_from(level.len() / 4).unwrap())
     };
-    assert!(mean(&bake.mips[0], 0).abs_diff(u32::from(bake.mips[2][0])) <= 1);
-    assert_eq!(mean(&bake.mips[1], 1).abs_diff(mean(&bake.mips[0], 1)), 0);
+    let expected = composite::byte(texture::linear_to_srgb(mean(&bake.mips[0], 0)));
+    assert!(expected.abs_diff(bake.mips[2][0]) <= 1);
+    assert!((mean(&bake.mips[1], 1) - mean(&bake.mips[0], 1)).abs() < 0.005);
 }
 
 #[test]
@@ -515,7 +516,7 @@ fn worn_paint_shows_the_base_and_grunge_darkens_by_the_kit_s_wear() {
     let worn = baked(&fixture, &KIT, 0, 0.0, 2);
     // The base colour and the base metalness (second channel, 255).
     assert_eq!(worn.mips[0][..4], [100, 100, 100, 255]);
-    assert_eq!(worn.surface.unwrap()[..4], [0, 255, 255, 255]);
+    assert_eq!(worn.surface.unwrap()[..4], [0, 255, 255, 0]);
     fixture
         .images
         .insert("wear".to_owned(), solid([0, 0, 0, 255]));
@@ -530,7 +531,7 @@ fn worn_paint_shows_the_base_and_grunge_darkens_by_the_kit_s_wear() {
     };
     let dirty = baked(&fixture, &kit, 0, 1.0, 2);
     assert_eq!(dirty.mips[0][..3], [83, 83, 83]);
-    assert_eq!(dirty.surface.unwrap()[..4], [153, 102, 255, 255]);
+    assert_eq!(dirty.surface.unwrap()[..4], [153, 102, 255, 0]);
 }
 
 #[test]

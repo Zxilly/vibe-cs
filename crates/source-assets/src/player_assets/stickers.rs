@@ -3,7 +3,13 @@
 //! its shader. This bake retains the material's colour and alpha.
 use crate::{Kv3Value, Resource, Result, decode_kv3, map_render::model::Mesh, material, vtex};
 
-use super::{Source, skins::PaintBake};
+use super::{
+    Source,
+    skins::{
+        PaintBake,
+        texture::{Image, linear_to_srgb, srgb_to_linear},
+    },
+};
 
 pub(super) struct Sticker {
     image: vtex::VtexLevel,
@@ -149,6 +155,7 @@ impl Sticker {
         model_bytes: &[u8],
         visible_meshes: &[&Mesh],
         slots: [Option<[u32; 7]>; 5],
+        edge: u32,
     ) -> Result<Vec<Self>> {
         if slots.iter().all(Option::is_none) {
             return Ok(Vec::new());
@@ -220,7 +227,7 @@ impl Sticker {
                 .and_then(|material| {
                     let texture = texture_name(&material, "g_tSticker0")
                         .ok_or_else(|| crate::SourceAssetError::EntryNotFound(path.clone()))?;
-                    vtex::read_vtex_archive_rgba_level(source.package, texture, 128)
+                    vtex::read_vtex_archive_rgba_level(source.package, texture, edge)
                 }) {
                 Ok(image) => image,
                 Err(error) if error.is_package_fault() => return Err(error),
@@ -269,22 +276,59 @@ impl Sticker {
             if !(0.0..1.0).contains(&u) || !(0.0..1.0).contains(&v) || !self.covers(position) {
                 continue;
             }
-            let tx = (u * self.image.width as f32) as usize;
-            let ty = (v * self.image.height as f32) as usize;
-            let at = (ty * self.image.width as usize + tx) * 4;
-            let decal = &self.image.data[at..at + 4];
-            let scratch = (tx.wrapping_mul(73) ^ ty.wrapping_mul(151) ^ (tx >> 2)) & 255;
-            let mask = ((scratch as f32 / 255.0 - self.wear) * 8.0 + 1.0).clamp(0.0, 1.0);
-            let alpha = f32::from(decal[3]) / 255.0 * mask;
-            for channel in 0..3 {
-                pixel[channel] = (f32::from(pixel[channel]) * (1.0 - alpha)
-                    + f32::from(decal[channel]) * alpha)
-                    .round() as u8;
+            let [red, green, blue, alpha] = self.sample(u, v);
+            for (channel, decal) in pixel[..3].iter_mut().zip([red, green, blue]) {
+                let base = srgb_to_linear(f32::from(*channel) / 255.0);
+                *channel = colour_byte(base * (1.0 - alpha) + decal);
             }
         }
     }
+
+    /// Bilinear filtering in linear, premultiplied colour space. Transparent
+    /// or scratched texels contribute no colour to the footprint.
+    #[allow(
+        clippy::cast_precision_loss,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss
+    )]
+    fn sample(&self, u: f32, v: f32) -> [f32; 4] {
+        let locate = |uv: f32, size: u32| {
+            let coordinate = (uv * size as f32 - 0.5).clamp(0.0, (size - 1) as f32);
+            let first = coordinate as usize;
+            let fraction = coordinate - first as f32;
+            [
+                (first, 1.0 - fraction),
+                ((first + 1).min(size as usize - 1), fraction),
+            ]
+        };
+        let mut filtered = [0.0; 4];
+        for (y, wy) in locate(v, self.image.height) {
+            for (x, wx) in locate(u, self.image.width) {
+                let at = (y * self.image.width as usize + x) * 4;
+                let decal = &self.image.data[at..at + 4];
+                let scratch = (x.wrapping_mul(73) ^ y.wrapping_mul(151) ^ (x >> 2)) & 255;
+                let mask = ((scratch as f32 / 255.0 - self.wear) * 8.0 + 1.0).clamp(0.0, 1.0);
+                let weight = wx * wy * f32::from(decal[3]) / 255.0 * mask;
+                for channel in 0..3 {
+                    filtered[channel] += weight * srgb_to_linear(f32::from(decal[channel]) / 255.0);
+                }
+                filtered[3] += weight;
+            }
+        }
+        filtered
+    }
 }
 
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "clamped byte"
+)]
+fn colour_byte(linear: f32) -> u8 {
+    (linear_to_srgb(linear.clamp(0.0, 1.0)) * 255.0).round() as u8
+}
+
+#[allow(clippy::cast_precision_loss, reason = "bounded texture coordinates")]
 pub(super) fn bake(
     source: &Source<'_>,
     material_name: &str,
@@ -292,7 +336,7 @@ pub(super) fn bake(
     stickers: &[Sticker],
     edge: u32,
 ) -> Result<Option<PaintBake>> {
-    let (mut base, surface_maps) = if let Some(painted) = painted {
+    let (mut colour, surface_maps) = if let Some(painted) = painted {
         (
             painted
                 .mips
@@ -320,21 +364,22 @@ pub(super) fn bake(
             Err(error) if error.is_package_fault() => return Err(error),
             Err(_) => return Ok(None),
         };
+        let image = Image::rgba8(image.width, image.height, image.data);
         let mut base = Vec::with_capacity((edge * edge * 4) as usize);
         for y in 0..edge {
             for x in 0..edge {
-                let index =
-                    ((y * image.height / edge) * image.width + x * image.width / edge) as usize * 4;
-                base.extend_from_slice(&image.data[index..index + 3]);
-                base.push(0);
+                let u = (x as f32 + 0.5) / edge as f32;
+                let v = (y as f32 + 0.5) / edge as f32;
+                let [red, green, blue, _] = image.sample_srgb(u, v, [true; 2]);
+                base.extend([colour_byte(red), colour_byte(green), colour_byte(blue), 0]);
             }
         }
         (base, None)
     };
     for sticker in stickers {
-        sticker.layer(&mut base, edge);
+        sticker.layer(&mut colour, edge);
     }
-    let mut bake = PaintBake::with_mips(edge, base);
+    let mut bake = PaintBake::with_mips(edge, colour);
     bake.surface = surface_maps;
     Ok(Some(bake))
 }
@@ -390,6 +435,7 @@ mod tests {
                 &bytes,
                 &super::super::weapon_body(&model, true),
                 slots,
+                256,
             )
             .unwrap();
             assert_eq!(decals.len(), 1, "authored sticker layout");
@@ -402,14 +448,36 @@ mod tests {
             Ok(())
         })
         .unwrap();
-        for paint in [None, Some(args)] {
-            let plain = super::super::build_weapon(&store, 7, paint).unwrap();
-            let sticker =
-                super::super::build_weapon_appearance(&store, 7, paint, slots, false, false, None)
-                    .unwrap();
+        for (first_person, paint) in [
+            (false, None),
+            (false, Some(args)),
+            (true, Some((180, 572, 0.1172))),
+        ] {
+            let build = |slots| {
+                if first_person {
+                    store.build_first_person_weapon(7, paint, slots, false, false, None)
+                } else {
+                    super::super::build_weapon_appearance(
+                        &store, 7, paint, slots, false, false, None,
+                    )
+                }
+                .unwrap()
+            };
+            let plain = build([None; 5]);
+            let sticker = build(slots);
             assert_ne!(plain, sticker, "the sticker changes the baked bytes");
             let (base, base_binary) = super::super::parse_model(&plain, true).unwrap();
             let (model, binary) = super::super::parse_model(&sticker, true).unwrap();
+            if first_person {
+                assert!(
+                    model
+                        .materials
+                        .iter()
+                        .filter_map(|material| material.texture)
+                        .any(|index| model.textures[index].mips[0].width
+                            == super::super::VIEWMODEL_EDGE)
+                );
+            }
             for (base, surface) in base
                 .materials
                 .iter()
@@ -441,7 +509,7 @@ mod tests {
                 );
             }
             println!(
-                "AK gold sticker paint={paint:?}: {} bytes, {}/{} materials with normal and packed PBR",
+                "AK gold sticker first_person={first_person}, paint={paint:?}: {} bytes, {}/{} materials with normal and packed PBR",
                 sticker.len(),
                 model
                     .materials

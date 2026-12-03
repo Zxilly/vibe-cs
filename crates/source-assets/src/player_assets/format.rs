@@ -732,6 +732,11 @@ pub(super) fn parse_model(bytes: &[u8], weapon: bool) -> Result<(SkinnedModel, &
         return Err(invalid("indices"));
     }
 
+    let max_texture_edge = if model.role == ModelRole::FirstPerson {
+        super::VIEWMODEL_EDGE
+    } else {
+        super::AGENT_EDGE
+    };
     for texture in &model.textures {
         if texture.mips.is_empty()
             || !(texture.encoding.is_colour()
@@ -742,8 +747,8 @@ pub(super) fn parse_model(bytes: &[u8], weapon: bool) -> Result<(SkinnedModel, &
         for mip in &texture.mips {
             if mip.width == 0
                 || mip.height == 0
-                || mip.width > 512
-                || mip.height > 512
+                || mip.width > max_texture_edge
+                || mip.height > max_texture_edge
                 || mip.length != texture.encoding.level_bytes(mip.width, mip.height)
             {
                 return Err(invalid("texture level"));

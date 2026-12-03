@@ -15,7 +15,7 @@
 mod composite;
 mod gloves;
 mod recipe;
-mod texture;
+pub(super) mod texture;
 
 #[cfg(test)]
 mod real_install;
@@ -58,7 +58,7 @@ impl PaintBake {
     pub(super) fn with_mips(edge: u32, base: Vec<u8>) -> Self {
         Self {
             edge,
-            mips: composite::mip_chain(base, edge),
+            mips: composite::mip_chain(base, edge, true),
             surface: None,
         }
     }
@@ -77,28 +77,105 @@ pub(super) fn weapon_surface(
         return Ok(None);
     }
     let source = Package(package);
-    let mut surface = if let Some(paint) = paint {
-        paint
-    } else {
-        let metalness = metalness
-            .map(|name| source.texture(name, edge))
-            .transpose()?;
-        let mut surface = vec![0; edge as usize * edge as usize * 4];
-        visit_texels(&mut surface, edge, |texel, u, v| {
-            let [roughness, metal, ..] = metalness
-                .as_ref()
-                .map_or([0.5, 0.0, 0.0, 1.0], |image| image.sample(u, v));
-            *texel = [composite::byte(roughness), composite::byte(metal), 255, 255];
-        });
-        surface
-    };
-    if let Some(name) = occlusion {
-        let image = source.texture(name, edge)?;
-        visit_texels(&mut surface, edge, |texel, u, v| {
-            texel[2] = composite::byte(image.sample(u, v)[0]);
-        });
+    if let Some(paint) = paint {
+        return Ok(Some(surface_mips(edge, paint)));
     }
-    Ok(Some(PaintBake::with_mips(edge, surface)))
+    let metalness = metalness
+        .map(|name| source.texture(name, edge))
+        .transpose()?;
+    let occlusion = occlusion
+        .map(|name| source.texture(name, edge))
+        .transpose()?;
+    let edge = surface_edge([&metalness, &occlusion], edge);
+    let mut surface = vec![0; edge as usize * edge as usize * 4];
+    visit_texels(&mut surface, edge, |texel, u, v| {
+        let [roughness, metal, ..] = metalness
+            .as_ref()
+            .map_or([0.5, 0.0, 0.0, 1.0], |image| image.sample(u, v));
+        let ao = occlusion
+            .as_ref()
+            .map_or(1.0, |image| image.sample(u, v)[0]);
+        *texel = [roughness, metal, ao, 0.0].map(composite::byte);
+    });
+    Ok(Some(surface_mips(edge, surface)))
+}
+
+fn surface_edge<'a>(images: impl IntoIterator<Item = &'a Option<Image>>, max: u32) -> u32 {
+    images
+        .into_iter()
+        .filter_map(|image| image.as_ref().map(Image::edge))
+        .max()
+        .unwrap_or(1)
+        .next_power_of_two()
+        .min(max)
+}
+
+fn surface_mips(edge: u32, surface: Vec<u8>) -> PaintBake {
+    PaintBake {
+        edge,
+        mips: composite::mip_chain(surface, edge, false),
+        surface: None,
+    }
+}
+
+/// CS2 character material channels: normal B carries isotropic roughness,
+/// metalness G is metal coverage, and metalness B is the cloth lobe mask.
+/// The VSKM packed surface uses R/G/B/A for roughness/metalness/AO/cloth.
+pub(super) fn character_surface(
+    package: &VpkArchive,
+    material: &Kv3Value,
+    normal: Option<&str>,
+    occlusion: Option<&str>,
+    baked_colour: Option<&[u8]>,
+    max_edge: u32,
+) -> Result<PaintBake> {
+    let source = Package(package);
+    let params = material_params(material)?;
+    let enabled = |name: &str| composite::vector(&params, name, [0.0])[0] != 0.0;
+    let path = |name| params.get(name).and_then(recipe::Value::text);
+    let read = |name: Option<&str>| -> Result<Option<Image>> {
+        name.map(|name| source.texture(name, max_edge)).transpose()
+    };
+    let aniso = enabled("F_ANISOTROPIC_GLOSS");
+    let roughness = read(if aniso { path("g_tAnisoGloss") } else { normal })?;
+    let metallic = read(path("g_tMetalness"))?;
+    let occlusion = read(occlusion)?;
+    let cloth = enabled("F_CLOTH_SHADING");
+    let edge = if baked_colour.is_some() {
+        max_edge
+    } else {
+        surface_edge([&roughness, &metallic, &occlusion], max_edge)
+    };
+    let mut pixels = vec![0; edge as usize * edge as usize * 4];
+    let rows = pixels.par_chunks_mut(edge as usize * 4).enumerate();
+    let sample = |image: &Option<Image>, uv: [f32; 2], default| {
+        image
+            .as_ref()
+            .map_or(default, |image| image.sample(uv[0], uv[1]))
+    };
+    rows.for_each(|(y, row)| {
+        for (x, texel) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            #[allow(clippy::cast_precision_loss, reason = "bounded texture dimensions")]
+            let uv = [
+                (x as f32 + 0.5) / edge as f32,
+                (y as f32 + 0.5) / edge as f32,
+            ];
+            let [rx, ry, isotropic, _] = sample(&roughness, uv, [0.75; 4]);
+            let roughness = if aniso { rx.max(ry) } else { isotropic };
+            let [_, base_metal, cloth_mask, _] = sample(&metallic, uv, [0.0; 4]);
+            let metal = baked_colour.map_or(base_metal, |bake| {
+                f32::from(bake[4 * (y * edge as usize + x) + 3]) / 255.0
+            });
+            let ao = sample(&occlusion, uv, [1.0; 4])[0];
+            let cloth = if cloth {
+                cloth_mask * (1.0 - metal)
+            } else {
+                0.0
+            };
+            *texel = [roughness, metal, ao, cloth].map(composite::byte);
+        }
+    });
+    Ok(surface_mips(edge, pixels))
 }
 
 #[allow(clippy::cast_precision_loss, reason = "bounded texture dimensions")]
@@ -269,12 +346,21 @@ fn colour_params(
     if paint.field("m_shaderName")?.string()? != "csgo_customweapon.vfx" {
         return Ok(None);
     }
+    let target = material_params(&target)?;
     let materials = BTreeMap::from([
         ("paint", material_params(&paint)?),
         ("composite_inputs", material_params(&composite_inputs)?),
-        ("target", material_params(&target)?),
+        ("target", target),
     ]);
-    composite.colour_params(&materials, seed)
+    let Some(mut params) = composite.colour_params(&materials, seed)? else {
+        return Ok(None);
+    };
+    if let Some(ao) = materials["target"].get("g_tAmbientOcclusion") {
+        params
+            .entry("g_tAmbientOcclusion".to_owned())
+            .or_insert_with(|| ao.clone());
+    }
+    Ok(Some(params))
 }
 
 /// Reads the needed mip of each recipe texture in parallel.

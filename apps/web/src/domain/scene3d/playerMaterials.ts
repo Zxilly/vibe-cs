@@ -1,17 +1,14 @@
 import {
-  AdditiveBlending, Color, DoubleSide, FrontSide, Matrix3, MeshBasicMaterial, NormalBlending, Vector3, Vector4,
-  type IUniform, type Texture,
+  AdditiveBlending, Color, DoubleSide, FrontSide, Matrix3, Matrix4, MeshBasicMaterial, NormalBlending, Vector3, Vector4,
+  type DepthTexture, type IUniform, type Texture,
 } from 'three';
 
 import type { SkinnedMaterial } from '../../data/playerAssetBinary';
-import { MAP_ACTOR_PROBES, mapActorProbeUniforms } from './mapActorProbes';
+import { DIRECTIONAL_ACTOR_PROBES, MAP_ACTOR_PROBES, mapActorProbeUniforms } from './mapActorProbes';
 import { DYNAMIC_POINT_LIGHT_GLSL, dynamicPointLightUniforms } from './combatEffects';
 import { mapFogUniforms, mapLocalIblUniforms, type MapSceneObjects } from './mapSceneObjects';
 import { MAP_FOG_GLSL, MAP_LOCAL_IBL_GLSL, TONEMAP } from './mapSceneShaders';
 import { SURFACE_LIGHTING } from './surfaceLighting';
-
-/** The ambient fill used by static map surfaces without probe data. */
-const UNPROBED_AMBIENT = 0.5;
 
 /** A separate set for each renderer, shared by its agents and weapon materials. */
 export function playerLightingUniforms(pointLights = dynamicPointLightUniforms()) {
@@ -40,6 +37,10 @@ export function viewmodelLightingUniforms() {
     viewmodelToWorld: { value: new Matrix3() },
     viewmodelWorldAnchor: { value: new Vector3() },
     viewmodelEye: { value: new Vector3() },
+    viewmodelSunShadow: { value: null as DepthTexture | null },
+    viewmodelSunMatrix: { value: new Matrix4() },
+    viewmodelSunBias: { value: 0 },
+    hasViewmodelSunShadow: { value: false },
   };
 }
 export type ViewmodelLightingUniforms = ReturnType<typeof viewmodelLightingUniforms>;
@@ -54,30 +55,67 @@ varying vec3 vPlayerNormal;
 varying vec3 vActorPosition;
 #ifdef PLAYER_VIEWMODEL
 uniform mat3 viewmodelToWorld;
+uniform mat4 viewmodelSunMatrix;
+varying vec4 vViewmodelSun;
 #endif
 `;
 const VERTEX_NORMAL = `
 #include <worldpos_vertex>
 #ifdef USE_SKINNING
-  vPlayerNormal = mat3(modelMatrix) * objectNormal;
+  vPlayerNormal = transpose(mat3(viewMatrix)) * transformedNormal;
 #else
-  vPlayerNormal = mat3(modelMatrix) * normal;
+  vPlayerNormal = transpose(mat3(viewMatrix)) * (normalMatrix * normal);
 #endif
 #if defined(PLAYER_NORMAL) || defined(PLAYER_ROUGHNESS_METALNESS) || defined(PLAYER_OCCLUSION)
   vPlayerSurfaceUv = uv;
 #endif
 vActorPosition = (modelMatrix * vec4(transformed, 1.0)).xyz;
 #ifdef PLAYER_VIEWMODEL
+  vViewmodelSun = viewmodelSunMatrix * vec4(vActorPosition, 1.0);
   vPlayerNormal = viewmodelToWorld * vPlayerNormal;
   vActorPosition = viewmodelToWorld * vActorPosition;
 #endif
 `;
-const FRAGMENT_PARS = `${TONEMAP}${MAP_ACTOR_PROBES}${MAP_LOCAL_IBL_GLSL}${MAP_FOG_GLSL}${DYNAMIC_POINT_LIGHT_GLSL}
+const FRAGMENT_PARS = `${TONEMAP}${MAP_ACTOR_PROBES}${DIRECTIONAL_ACTOR_PROBES}${MAP_LOCAL_IBL_GLSL}${MAP_FOG_GLSL}${DYNAMIC_POINT_LIGHT_GLSL}
 uniform vec3 sunDirection;
 uniform vec3 sunColor;
 #ifdef PLAYER_VIEWMODEL
 uniform vec3 viewmodelWorldAnchor;
 uniform vec3 viewmodelEye;
+uniform highp sampler2DShadow viewmodelSunShadow;
+uniform float viewmodelSunBias;
+uniform bool hasViewmodelSunShadow;
+varying vec4 vViewmodelSun;
+
+float sampleViewmodelShadow(vec2 pixel, vec2 size, vec3 projected, vec2 depthGradient, float bias) {
+  vec2 uv = (pixel + 0.5) / size;
+  float depth = projected.z + dot(depthGradient, uv - projected.xy) - bias;
+  return texture(viewmodelSunShadow, vec3(uv, depth));
+}
+
+float viewmodelSunVisibility(float geometricNoL) {
+  if (!hasViewmodelSunShadow) return 1.0;
+  vec3 uvz = vViewmodelSun.xyz / vViewmodelSun.w * 0.5 + 0.5;
+  vec3 dx = dFdx(uvz);
+  vec3 dy = dFdy(uvz);
+  if (any(lessThan(uvz, vec3(0.0))) || any(greaterThan(uvz, vec3(1.0)))) return 1.0;
+  float det = dx.x * dy.y - dx.y * dy.x;
+  vec2 depthGradient = vec2(dx.z * dy.y - dx.y * dy.z, dx.x * dy.z - dx.z * dy.x);
+  depthGradient = abs(det) > 1e-10 ? depthGradient / det : vec2(0.0);
+  vec2 size = vec2(textureSize(viewmodelSunShadow, 0));
+  vec2 maxGradient = size * viewmodelSunBias * 4.0;
+  depthGradient = clamp(depthGradient, -maxGradient, maxGradient);
+  float bias = viewmodelSunBias * mix(0.35, 0.12, geometricNoL);
+  // Compare at each texel's receiver-plane depth before bilinear PCF.
+  vec2 coordinate = uvz.xy * size - 0.5;
+  vec2 pixel = floor(coordinate);
+  vec2 fraction = fract(coordinate);
+  float a = sampleViewmodelShadow(pixel, size, uvz, depthGradient, bias);
+  float b = sampleViewmodelShadow(pixel + vec2(1, 0), size, uvz, depthGradient, bias);
+  float c = sampleViewmodelShadow(pixel + vec2(0, 1), size, uvz, depthGradient, bias);
+  float d = sampleViewmodelShadow(pixel + vec2(1, 1), size, uvz, depthGradient, bias);
+  return mix(mix(a, b, fraction.x), mix(c, d, fraction.x), fraction.y);
+}
 #endif
 ${SURFACE_VARYINGS}
 #ifdef PLAYER_NORMAL
@@ -86,12 +124,11 @@ uniform sampler2D playerNormalMap;
 #ifdef PLAYER_ROUGHNESS_METALNESS
 uniform sampler2D playerRoughnessMetalness;
 uniform vec2 playerMetalnessRange;
-uniform float playerMetalnessTransitionBias;
 #endif
-#if defined(PLAYER_NORMAL) || defined(PLAYER_ROUGHNESS_METALNESS)
+#ifdef PLAYER_NORMAL
 ${SURFACE_LIGHTING}
 #endif
-#ifdef PLAYER_OCCLUSION
+#if defined(PLAYER_OCCLUSION) && !defined(PLAYER_PACKED_SURFACE)
 uniform sampler2D playerOcclusion;
 #endif
 #ifdef PLAYER_NAME_TAG
@@ -103,6 +140,30 @@ uniform float statTrakCount;
 #endif
 varying vec3 vPlayerNormal;
 varying vec3 vActorPosition;
+
+vec3 playerFresnel(vec3 f0, float cosine) {
+  return mix(f0, vec3(1.0), pow(1.0 - cosine, 5.0));
+}
+
+float computeSpecularAO(float noV, float ao, float roughness) {
+  return clamp(pow(noV + ao, exp2(-16.0 * roughness - 1.0)) - 1.0 + ao, 0.0, 1.0);
+}
+
+// Charlie distribution and Neubelt visibility for the authored cloth mask.
+float playerClothNdfVis(float noH, float noL, float noV, float roughness) {
+  float invAlpha = 1.0 / max(roughness * roughness, 1e-4);
+  float distribution = 0.5 * (invAlpha + 2.0) * pow(max(1.0 - noH * noH, 0.0078125), 0.5 * invAlpha);
+  float visibility = min(1.0, 1.0 / max(4.0 * (noL + noV - noL * noV), 0.00001532));
+  return distribution * visibility;
+}
+
+float playerGgxNdfVis(float noH, float noL, float noV, float roughness) {
+  float alpha = max(roughness * roughness, 1e-4);
+  float a = noH * alpha;
+  float d = min(alpha / (1.0 - noH * noH + a * a), 453.5);
+  float k = (roughness + 1.0) * (roughness + 1.0) / 8.0;
+  return d * d * 0.25 / max(mix(noL, 1.0, k) * mix(noV, 1.0, k), 1e-4);
+}
 `;
 // A metal texture's alpha is metalness, never coverage.
 const FRAGMENT_ALBEDO = `
@@ -138,7 +199,7 @@ vec3 playerNormal = normalize(vPlayerNormal);
   playerNormal *= gl_FrontFacing ? 1.0 : -1.0;
 #endif
 #ifdef PLAYER_VIEWMODEL
-  vec3 probePosition = viewmodelWorldAnchor;
+  vec3 probePosition = actorProbeBoxCount > 0 ? viewmodelEye : viewmodelWorldAnchor;
   vec3 surfaceToEye = -vActorPosition;
   vec3 worldPosition = viewmodelEye + vActorPosition;
 #else
@@ -146,24 +207,23 @@ vec3 playerNormal = normalize(vPlayerNormal);
   vec3 surfaceToEye = cameraPosition - vActorPosition;
   vec3 worldPosition = vActorPosition;
 #endif
-vec4 probe = hasActorProbes ? sampleActorProbe(probePosition) : vec4(vec3(sqrt(${UNPROBED_AMBIENT} / 4.0)), 1.0);
-vec3 irradiance = actorProbeIrradiance(probe);
+vec3 geometricNormal = playerNormal;
 float occlusion = 1.0;
-#ifdef PLAYER_OCCLUSION
+#if defined(PLAYER_OCCLUSION) && !defined(PLAYER_PACKED_SURFACE)
   occlusion = texture2D(playerOcclusion, vPlayerSurfaceUv).PLAYER_OCCLUSION_CHANNEL;
 #endif
 float playerRoughness = 0.75;
+float cloth = 0.0;
 #ifdef PLAYER_ROUGHNESS_METALNESS
-  vec2 rm = texture2D(playerRoughnessMetalness, vPlayerSurfaceUv).rg;
+  vec4 rm = texture2D(playerRoughnessMetalness, vPlayerSurfaceUv);
   playerRoughness = rm.r;
   #ifndef PLAYER_METAL
     playerMetal = mix(playerMetalnessRange.x, playerMetalnessRange.y, rm.g);
   #endif
-  vec3 direct = outgoingLight * pow(1.0 - playerMetal, playerMetalnessTransitionBias);
-  const float dielectricF0 = 0.02;
-#else
-  vec3 direct = outgoingLight * (1.0 - playerMetal);
-  const float dielectricF0 = 0.04;
+  #ifdef PLAYER_PACKED_SURFACE
+    occlusion = rm.b;
+    cloth = rm.a;
+  #endif
 #endif
 #ifdef PLAYER_NORMAL
   vec3 normalTexel = texture2D(playerNormalMap, vPlayerSurfaceUv).rgb;
@@ -172,21 +232,43 @@ float playerRoughness = 0.75;
   #endif
   playerNormal = mappedSurfaceNormal(normalTexel.rg, vPlayerSurfaceUv, playerNormal, dFdx(vActorPosition), dFdy(vActorPosition));
 #endif
-float noL = max(dot(playerNormal, sunDirection), 0.0);
+vec4 probe = evaluateDirectionalActorProbe(probePosition, playerNormal);
+float noL = clamp(dot(playerNormal, sunDirection), 0.0, 1.0);
 vec3 view = normalize(surfaceToEye);
-vec3 f0 = mix(vec3(dielectricF0), outgoingLight, playerMetal);
-#if defined(PLAYER_ROUGHNESS_METALNESS) || defined(PLAYER_NORMAL_ROUGHNESS_IN_BLUE)
-  direct += surfaceSunSpecular(playerNormal, view, noL, playerRoughness, f0);
-#endif
-vec3 indirect = outgoingLight * irradiance;
+float noV = clamp(dot(playerNormal, view), 0.0, 1.0);
+vec3 albedo = outgoingLight;
+vec3 baseDiffuse = albedo * (1.0 - playerMetal);
+vec3 dielectric = mix(vec3(0.04), min(sqrt(max(albedo, vec3(0.0))) * 0.667, vec3(1.0)), cloth);
+vec3 f0 = mix(dielectric, albedo, playerMetal);
+vec3 indirectFresnel = mapEnvironmentFresnel(f0, noV, playerRoughness);
+vec3 indirect = baseDiffuse * (1.0 - indirectFresnel) * probe.rgb * occlusion;
 if (mapHasLocalIbl || mapHasSky) {
-  vec3 f = mapEnvironmentFresnel(f0, dot(playerNormal, view), playerRoughness);
-  vec3 reflected = sampleLocalReflection(worldPosition, reflect(-view, playerNormal), playerRoughness);
-  indirect = indirect * (1.0 - f) * (1.0 - playerMetal) + f * reflected;
+  vec3 reflected = sampleLocalReflection(worldPosition, reflect(-view, playerNormal), sqrt(playerRoughness));
+  if (cloth > 0.0) {
+    float clothNoH = sqrt(0.5 * (1.0 + noV));
+    vec3 clothReflection = f0 * playerClothNdfVis(clothNoH, 1.0, noV, playerRoughness);
+    indirectFresnel = mix(indirectFresnel, clothReflection, cloth);
+  }
+  indirect += indirectFresnel * reflected * computeSpecularAO(noV, occlusion, playerRoughness);
+}
+vec3 direct = vec3(0.0);
+float visibility = probe.a;
+#ifdef PLAYER_VIEWMODEL
+  visibility *= viewmodelSunVisibility(clamp(dot(geometricNormal, sunDirection), 0.0, 1.0));
+#endif
+if (noL > 0.0 && probe.a > 0.0) {
+  vec3 halfVector = sunDirection + view;
+  halfVector *= inversesqrt(max(dot(halfVector, halfVector), 1e-8));
+  float noH = clamp(dot(playerNormal, halfVector), 0.0, 1.0);
+  vec3 fresnel = playerFresnel(f0, clamp(dot(view, halfVector), 0.0, 1.0));
+  float ndfVis = playerGgxNdfVis(noH, noL, noV, playerRoughness);
+  if (cloth > 0.0) {
+    ndfVis = mix(ndfVis, playerClothNdfVis(noH, noL, noV, playerRoughness) * noL, cloth);
+  }
+  direct = (baseDiffuse * (1.0 - fresnel) + fresnel * ndfVis) * (sunColor * noL * visibility);
 }
 vec3 pointLight = evaluateDynamicPointLights(worldPosition, playerNormal);
-outgoingLight = indirect * occlusion + direct * sunColor * (noL * probe.a)
-  + outgoingLight * (1.0 - playerMetal) * pointLight;
+outgoingLight = indirect + direct + baseDiffuse * pointLight;
 #ifdef PLAYER_STAT_TRAK
   // The regular module is a self-illuminated LED. The knife display is engraved.
   outgoingLight = max(outgoingLight, diffuseColor.rgb * 0.8);
@@ -231,12 +313,12 @@ export function createPlayerMaterial(
     material.defines['PLAYER_ROUGHNESS_METALNESS'] = '';
     surfaceUniforms['playerRoughnessMetalness'] = { value: texture(source.roughnessMetalness, false) };
     surfaceUniforms['playerMetalnessRange'] = { value: source.metalnessRange };
-    surfaceUniforms['playerMetalnessTransitionBias'] = { value: source.metalnessTransitionBias };
   }
   if (source.occlusion !== null) {
     material.defines['PLAYER_OCCLUSION'] = '';
     material.defines['PLAYER_OCCLUSION_CHANNEL'] = source.occlusionChannel;
-    surfaceUniforms['playerOcclusion'] = { value: texture(source.occlusion, false) };
+    if (source.occlusionChannel === 'b') material.defines['PLAYER_PACKED_SURFACE'] = '';
+    else surfaceUniforms['playerOcclusion'] = { value: texture(source.occlusion, false) };
   }
   material.onBeforeCompile = (shader) => {
     const { atmosphere, ...shared } = lighting;

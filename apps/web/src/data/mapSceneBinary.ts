@@ -27,6 +27,7 @@ export type MapTexture = AssetTexture<MapTextureEncoding>;
 
 export interface MapLayer {
   readonly borderRoughness?: MapBorderRoughness | null;
+  readonly borderColor?: MapBorderColor;
   readonly texture: number;
   readonly height: number;
   readonly uvSet: MapUvSet;
@@ -262,13 +263,21 @@ export interface MapWetWeather {
   readonly direction: number;
 }
 
-export interface MapBorderRoughness {
-  readonly roughness: number;
+interface MapBorderShape {
   readonly spread: number;
   readonly softness: number;
   readonly offset: number;
   readonly layerAmount: Pair;
   readonly tintMask: boolean;
+}
+
+export interface MapBorderRoughness extends MapBorderShape {
+  readonly roughness: number;
+}
+
+interface MapBorderColor extends MapBorderShape {
+  readonly mode: 0 | 1 | 2 | 3;
+  readonly tint: Triple;
 }
 
 export interface MapMaterialResponse {
@@ -822,7 +831,22 @@ function decode(buffer: ArrayBuffer): DecodedMapScene {
 
   const layer = (value: unknown): MapLayer => {
     const source = object(value);
+    const border = optional(source['borderRoughness'] ?? null, (entry) => {
+      const data = object(entry);
+      const shape = { ...finites(data, 'spread', 'softness', 'offset'),
+        layerAmount: pair(data['layerAmount']), tintMask: flag(data['tintMask']) };
+      const color = optional(data['color'] ?? null, (entry) => {
+        const color = object(entry);
+        return { ...shape, tint: triple(color['tint']), mode: within(color['mode'], 0, 3) as MapBorderColor['mode'] };
+      });
+      return {
+        ...(data['roughness'] === undefined ? {} : { borderRoughness: { ...shape, roughness: finite(data['roughness']) } }),
+        ...(color === null ? {} : { borderColor: color }),
+      };
+    });
     return {
+      ...border,
+      ...(source['borderRoughness'] === null ? { borderRoughness: null } : {}),
       texture: reference(source['texture'], colour),
       height: reference(source['height'], colour),
       uvSet: uvSet(source['uvSet']),
@@ -833,11 +857,6 @@ function decode(buffer: ArrayBuffer): DecodedMapScene {
       modelTint: flag(source['modelTint']),
       vertexColorMode: within(source['vertexColorMode'], 0, 2) as 0 | 1 | 2,
       ...finites(source, 'heightScale', 'heightZero', 'softness', 'maskWithHeight', 'underlying', 'colorOverlay', 'colorReplace'),
-      ...(source['borderRoughness'] === undefined ? {} : { borderRoughness: optional(source['borderRoughness'], (entry) => {
-        const border = object(entry);
-        return { ...finites(border, 'roughness', 'spread', 'softness', 'offset'),
-          layerAmount: pair(border['layerAmount']), tintMask: flag(border['tintMask']) };
-      }) }),
       facing: optional(source['facing'], (entry) => {
         const facing = object(entry);
         return { direction: triple(facing['direction']), ...finites(facing, 'spread', 'softness') };

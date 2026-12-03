@@ -551,17 +551,33 @@ vec4 mapLighting() { return mapLighting(1.0); }
 `;
 
 const HEIGHT_BLEND = `
-uniform sampler2D layerColor2;
+#ifdef MAP_LAYER_COLOR_ALIAS_2
+  #define layerColor2 MAP_LAYER_COLOR_ALIAS_2
+#else
+  uniform sampler2D layerColor2;
+#endif
 #ifndef MAP_HEIGHT_SLICE_1
   uniform sampler2D layerHeight1;
 #endif
 #ifndef MAP_HEIGHT_SLICE_2
-  uniform sampler2D layerHeight2;
+  #ifdef MAP_LAYER_HEIGHT_ALIAS_2
+    #define layerHeight2 MAP_LAYER_HEIGHT_ALIAS_2
+  #else
+    uniform sampler2D layerHeight2;
+  #endif
 #endif
 #if MAP_LAYERS == 3
-  uniform sampler2D layerColor3;
+  #ifdef MAP_LAYER_COLOR_ALIAS_3
+    #define layerColor3 MAP_LAYER_COLOR_ALIAS_3
+  #else
+    uniform sampler2D layerColor3;
+  #endif
   #ifndef MAP_HEIGHT_SLICE_3
-    uniform sampler2D layerHeight3;
+    #ifdef MAP_LAYER_HEIGHT_ALIAS_3
+      #define layerHeight3 MAP_LAYER_HEIGHT_ALIAS_3
+    #else
+      uniform sampler2D layerHeight3;
+    #endif
   #endif
 #endif
 #ifdef MAP_HEIGHT_ARRAY
@@ -587,6 +603,25 @@ uniform float modelTintAmount;
 varying vec3 vVertexPaint;
 
 const vec3 LUMA = vec3(0.2125, 0.7154, 0.0721);
+
+
+#ifdef MAP_BORDER_COLOR
+uniform vec4 borderColor[2];
+uniform vec2 borderRoughnessEnabled;
+
+vec3 tintBorder(vec3 color, vec4 tint, float amount, float mask) {
+  if (tint.w < 0.0 || amount <= 0.0) return color;
+  if (tint.w == 3.0) {
+    vec3 hue = normalize(max(tint.rgb, vec3(0.001)));
+    float luma = dot(color, LUMA);
+    float level = min(luma / dot(hue, LUMA), 3.0 * luma * max(tint.r, max(tint.g, tint.b)));
+    return mix(color, clamp(mix(color, hue * level, mask), 0.0, 1.0), amount);
+  }
+  float strength = amount * mask;
+  if (tint.w == 1.0) return mix(color, tint.rgb, strength);
+  return color * mix(vec3(1.0), tint.rgb * (tint.w == 2.0 ? 2.0 : 1.0), strength);
+}
+#endif
 
 mat3x2 projectedLayerUv(int layer, vec3 normal, vec3 dx, vec3 dy) {
     vec3 toPlane = vec3(-1.0, 1.0, -1.0) / 64.0;
@@ -762,13 +797,12 @@ vec4 blendHeightLayers() {
       weight3 = third.weight;
     #endif
     #ifdef MAP_BORDER_ROUGHNESS
-      float tintBelow = mix(tintMask1, tintMask2, weight2);
       borderAmount2 = mapNewBorder(0, paint2, second.difference, max(abs(heightBand[0].x), abs(heightBand[1].x)),
-        softness2, weight2, mix(0.5, height2.r, heightBand[1].w), tintBelow);
+        softness2, weight2, mix(0.5, height2.r, heightBand[1].w), 1.0);
       #if MAP_LAYERS == 3
         borderAmount3 = mapNewBorder(1, paint3, third.difference,
           max(abs(mix(heightBand[0].x, heightBand[1].x, weight2)), abs(heightBand[2].x)),
-          softness3, weight3, mix(0.5, height3.r, heightBand[2].w), mix(tintBelow, tintMask3, weight3));
+          softness3, weight3, mix(0.5, height3.r, heightBand[2].w), 1.0);
       #endif
     #endif
   #else
@@ -797,19 +831,37 @@ vec4 blendHeightLayers() {
       weight3 = clamp(overlap3.z / (overlap3.x + 1e-4 + overlap3.y + overlap3.z) * mix(0.5, height3.r, heightBand[2].w) * 2.0, 0.0, 1.0);
     #endif
     #ifdef MAP_BORDER_ROUGHNESS
-      float tintBelow = mix(tintMask1, tintMask2, weight2);
       borderAmount2 = mapOldBorder(0, paint2, vec3(height1.r - zero1, scale1, 0.0),
-        vec3(height2.r - zero2, span2, offset2), softness2, mix(0.5, height2.r, heightBand[1].w), tintBelow);
+        vec3(height2.r - zero2, span2, offset2), softness2, mix(0.5, height2.r, heightBand[1].w), 1.0);
       #if MAP_LAYERS == 3
         borderAmount3 = mapOldBorder(1, paint3,
           vec3(mix(height1.r - zero1, height2.r - zero2, weight2), mix(scale1, span2, weight2), weight2 > 0.05 ? offset2 * weight2 : 0.0),
-          vec3(height3.r - zero3, span3, offset3), softness3, mix(0.5, height3.r, heightBand[2].w), mix(tintBelow, tintMask3, weight3));
+          vec3(height3.r - zero3, span3, offset3), softness3, mix(0.5, height3.r, heightBand[2].w), 1.0);
       #endif
     #endif
   #endif
 
+  #ifdef MAP_BORDER_ROUGHNESS
+    float tint12 = mix(tintMask1, tintMask2, weight2);
+    float borderMask2 = mix(1.0, tint12, borderLayer[0].z);
+    #ifdef MAP_BORDER_COLOR
+      albedo1 = tintBorder(albedo1, borderColor[0], borderAmount2.x, borderMask2);
+      albedo2 = tintBorder(albedo2, borderColor[0], borderAmount2.y, borderMask2);
+      borderAmount2 *= borderRoughnessEnabled.x;
+    #endif
+    borderAmount2 *= borderMask2;
+  #endif
   vec3 color = combineLayer(albedo1, albedo2, weight2, 1);
   #if MAP_LAYERS == 3
+    #ifdef MAP_BORDER_ROUGHNESS
+      float borderMask3 = mix(1.0, mix(tint12, tintMask3, weight3), borderLayer[1].z);
+      #ifdef MAP_BORDER_COLOR
+        color = tintBorder(color, borderColor[1], borderAmount3.x, borderMask3);
+        albedo3 = tintBorder(albedo3, borderColor[1], borderAmount3.y, borderMask3);
+        borderAmount3 *= borderRoughnessEnabled.y;
+      #endif
+      borderAmount3 *= borderMask3;
+    #endif
     color = combineLayer(color, albedo3, weight3, 2);
   #endif
   float share2 = weight2 * (1.0 - weight3);

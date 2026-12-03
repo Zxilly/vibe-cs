@@ -16,11 +16,87 @@ use crate::{
         LayerParams, MaskParams, OverlayParams, Softness,
     },
 };
+use serde::{Deserialize, Serialize};
 
 const IDENTITY: Affine = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0];
 const SAME_COLOR: ColorMatrix = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0];
 // Rec. 709 weights, as the shaders' colour adjustment uses them.
 const LUMINANCE: [f32; 3] = [0.2125, 0.7154, 0.0721];
+
+/// The shape shared by the roughness and color effects on a layer boundary.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct LayerBorder {
+    spread: f32,
+    softness: f32,
+    offset: f32,
+    layer_amount: [f32; 2],
+    tint_mask: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    roughness: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    color: Option<BorderColor>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct BorderColor {
+    tint: [f32; 3],
+    mode: u8,
+}
+
+fn layer_border(params: &Params<'_>, layer: usize) -> Result<Option<LayerBorder>> {
+    if layer == 1 {
+        return Ok(None);
+    }
+    let legacy = layer == 2 && params.flag("F_BLEND_EFFECTS")?;
+    let color_on = legacy || params.flag(&format!("F_BLEND_EFFECTS_{layer}"))?;
+    let roughness = super::wetness::border(params, layer)?;
+    if !color_on && roughness.is_none() {
+        return Ok(None);
+    }
+    let suffix = layer.to_string();
+    let scalar = |name, default| {
+        Ok::<_, crate::SourceAssetError>(
+            params.float(&format!("{name}{suffix}"))?.unwrap_or(default),
+        )
+    };
+    let color = if color_on {
+        let name = if legacy {
+            "F_BORDER_BLEND_MODE".to_owned()
+        } else {
+            format!("F_BORDER_BLEND_MODE_{layer}")
+        };
+        let mode = params.integer("m_intParams", &name)?;
+        Some(BorderColor {
+            tint: linear_color(params, &format!("g_vBorderTint{suffix}"), 1.0)?,
+            mode: match mode {
+                1 => 1,
+                2 => 2,
+                3 => 3,
+                _ => 0,
+            },
+        })
+    } else {
+        None
+    };
+    let amount_name = if legacy {
+        "g_vBorderLayerAmount".to_owned()
+    } else {
+        format!("g_vBorderLayerAmount{suffix}")
+    };
+    Ok(Some(LayerBorder {
+        spread: scalar("g_flBorderSpread", 0.1)?,
+        softness: scalar("g_flBorderSoftness", 0.1)?,
+        offset: scalar("g_flBorderOffset", 0.0)?,
+        layer_amount: params
+            .vector(&amount_name)?
+            .map_or([1.0, 0.0], |[x, y, _, _]| [x, y]),
+        tint_mask: params.flag(&format!("g_bBorderTintMask{suffix}"))?,
+        roughness: roughness.map(|border| border.roughness),
+        color,
+    }))
+}
 
 /// The authored colour adjustment of one height layer. Its matrices pivot on the
 /// average colour of the layer's texture, so they are made once that texture
@@ -316,7 +392,7 @@ fn height(params: &Params<'_>) -> Result<Option<(Blend<String>, Vec<ColorAdjust>
                 color_overlay: upper("g_flColorOverlay", 0.0)?,
                 color_replace: upper("g_flColorReplace", 1.0)?,
                 facing,
-                border_roughness: super::wetness::border(params, k)?,
+                border_roughness: layer_border(params, k)?,
             },
         });
     }

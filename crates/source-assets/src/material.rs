@@ -27,9 +27,9 @@ mod surface;
 mod water;
 mod wetness;
 
-pub(crate) use blend::ColorAdjust;
+pub(crate) use blend::{ColorAdjust, LayerBorder};
 pub(crate) use water::{WaterFoamCausticsParams, foam_caustics as water_foam_caustics};
-pub(crate) use wetness::{BorderRoughness, WetWeather, Wetness};
+pub(crate) use wetness::{WetWeather, Wetness};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -271,11 +271,14 @@ fn classify(data: &Kv3Value) -> Result<ResolvedMaterial> {
     } else {
         uv_transform(shader, &params)?
     };
-    let model_tint_amount = if params.flag("F_NOTINT")? || shader == "csgo_glass" {
-        0.0
-    } else {
-        params.float("g_flModelTintAmount")?.unwrap_or(1.0)
-    };
+    let environment_model_tint =
+        shader != "csgo_environment" || params.integer_or("g_bModelTint1", 1)? != 0;
+    let model_tint_amount =
+        if params.flag("F_NOTINT")? || shader == "csgo_glass" || !environment_model_tint {
+            0.0
+        } else {
+            params.float("g_flModelTintAmount")?.unwrap_or(1.0)
+        };
     let scroll = match shader {
         "csgo_complex"
         | "csgo_vertexlitgeneric"
@@ -1364,6 +1367,54 @@ mod tests {
         assert!(decal(&[]).blend.is_none());
         let first_set = [("F_DECAL_TEXTURE", 1), ("g_bUseSecondaryUvForDecal", 0)];
         assert!(decal(&first_set).blend.is_none());
+    }
+
+    #[test]
+    fn single_layer_environment_can_disable_instance_tint() {
+        let surface = colored(&[("g_bModelTint1", 0)]).surface("csgo_environment");
+        assert_eq!(surface.model_tint_amount.to_bits(), 0.0_f32.to_bits());
+    }
+
+    #[test]
+    fn environment_border_uses_the_authored_feature_and_color_space() {
+        for (feature, mode, amount) in [
+            (
+                "F_BLEND_EFFECTS",
+                "F_BORDER_BLEND_MODE",
+                "g_vBorderLayerAmount",
+            ),
+            (
+                "F_BLEND_EFFECTS_2",
+                "F_BORDER_BLEND_MODE_2",
+                "g_vBorderLayerAmount2",
+            ),
+        ] {
+            let surface = Fixture {
+                ints: vec![(feature, 1), (mode, 3), ("g_bBorderTintMask2", 1)],
+                vectors: vec![
+                    (amount, [0.75, 0.25, 0.0, 0.0]),
+                    ("g_vBorderTint2", [0.5, 0.0, 1.0, 0.0]),
+                ],
+                textures: vec![
+                    ("g_tColor1", "c1.vtex"),
+                    ("g_tHeight1", "h1.vtex"),
+                    ("g_tColor2", "c2.vtex"),
+                    ("g_tHeight2", "h2.vtex"),
+                ],
+                ..Fixture::default()
+            }
+            .surface("csgo_environment_blend");
+            let manifest = serde_json::to_value(surface.blend).unwrap();
+            let border = &manifest["layers"][1]["borderRoughness"];
+            assert!(border.get("roughness").is_none());
+            assert_eq!(border["color"]["mode"], 3);
+            assert_eq!(
+                border["color"]["tint"][0],
+                serde_json::json!(srgb_to_linear(0.5))
+            );
+            assert_eq!(border["layerAmount"], serde_json::json!([0.75, 0.25]));
+            assert_eq!(border["tintMask"], true);
+        }
     }
 
     #[test]

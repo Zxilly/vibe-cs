@@ -6,7 +6,7 @@ import {
   type IUniform, type Plane, type Texture,
 } from 'three';
 
-import type { MapBatch, MapBlend, MapMaterial, MapScene, MapWater } from '../../data/mapSceneBinary';
+import type { MapBatch, MapBlend, MapLayer, MapMaterial, MapScene, MapWater } from '../../data/mapSceneBinary';
 import { MAP_ALPHA_TEST, MIP_COVERAGE_GLSL, foliageCoverageAvailable, mipCoverageUniforms } from './mapFoliageCoverage';
 import { baseUvTransform, waveOctaves, waveOffsets, type Pair } from './mapSceneMath';
 import {
@@ -80,27 +80,48 @@ function affineUniforms(affines: readonly (readonly number[] | undefined)[], set
   };
 }
 
-function heightUniforms(blend: Extract<MapBlend, { kind: 'height' }>, pass: SurfacePass, packed: readonly number[]): Uniforms {
+function heightUniforms(
+  blend: Extract<MapBlend, { kind: 'height' }>, pass: SurfacePass, packed: readonly number[],
+  defines: Record<string, string | number>,
+): Uniforms {
   const { layers, overlay } = blend;
   const perLayer = (values: (layer: (typeof layers)[number], index: number) => readonly number[]) =>
     new Float32Array(Array.from({ length: 3 }, (_, index) => layers[index] === undefined ? [0, 0, 0, 0] : values(layers[index], index)).flat());
   const rows = (matrix: (layer: (typeof layers)[number]) => readonly number[]) =>
     new Float32Array(Array.from({ length: 3 }, (_, index) => layers[index] === undefined ? IDENTITY_ROWS : matrix(layers[index])).flat());
   const facings = [layers[1]?.facing ?? null, layers[2]?.facing ?? null];
+  const colorSamplers = new Map([[layers[0]!.texture, 'map']]);
+  const heightSamplers = new Map<number, string>();
+  const packedTextures = [...new Set(packed.map((index) => layers[index]!.height))];
+  const samplers: Uniforms = {};
+  if (packedTextures.length > 1) {
+    defines['MAP_HEIGHT_ARRAY'] = '';
+    samplers['layerHeightArray'] = { value: pass.heightArray!(packedTextures) };
+  }
+  for (const [index, layer] of layers.entries()) {
+    const k = index + 1;
+    if (index > 0) bind(layer.texture, `layerColor${k}`, `MAP_LAYER_COLOR_ALIAS_${k}`, colorSamplers, true);
+    const slice = packedTextures.length > 1 ? packedTextures.indexOf(layer.height) : -1;
+    if (slice !== -1) defines[`MAP_HEIGHT_SLICE_${k}`] = slice;
+    else bind(layer.height, `layerHeight${k}`, `MAP_LAYER_HEIGHT_ALIAS_${k}`, heightSamplers, false);
+  }
+
+  function bind(texture: number, name: string, alias: string, bound: Map<number, string>, srgb: boolean) {
+    const existing = bound.get(texture);
+    if (existing !== undefined) {
+      defines[alias] = existing;
+    } else {
+      bound.set(texture, name);
+      samplers[name] = { value: pass.texture(texture, srgb) };
+    }
+  }
+
   return {
     ...affineUniforms(
       [layers[0]!.uv, layers[1]!.uv, layers[2]?.uv, overlay?.uv],
       [layers[0]!.uvSet, layers[1]!.uvSet, layers[2]?.uvSet ?? 1, overlay?.uvSet ?? 1],
     ),
-    layerColor2: { value: pass.texture(layers[1]!.texture, true) },
-    ...Object.fromEntries(layers.flatMap((layer, index) => packed.includes(index) ? []
-      : [[`layerHeight${index + 1}`, { value: pass.texture(layer.height, false) }]])),
-    ...(packed.length === 0 ? {} : {
-      layerHeightArray: { value: pass.heightArray!([...new Set(packed.map((index) => layers[index]!.height))]) },
-    }),
-    ...(layers[2] === undefined ? {} : {
-      layerColor3: { value: pass.texture(layers[2].texture, true) },
-    }),
+    ...samplers,
     ...(overlay === null ? {} : {
       overlayMap: { value: pass.texture(overlay.texture, true) },
       overlayLayerStrength: { value: overlay.layerStrength },
@@ -121,6 +142,20 @@ function heightUniforms(blend: Extract<MapBlend, { kind: 'height' }>, pass: Surf
     facingRange: { value: new Float32Array(facings.flatMap((facing) => [facing?.spread ?? 0, facing?.softness ?? 1])) },
     modelTintAmount: { value: blend.modelTintAmount },
     colorTint: { value: blend.colorTint },
+  };
+}
+
+function bindLayerBorders(layers: readonly MapLayer[], defines: Record<string, string | number>): Uniforms {
+  const colors = [layers[1]?.borderColor, layers[2]?.borderColor];
+  if (!colors.some(Boolean)) return bindBorderRoughness(layers, defines);
+  const shapes = layers.map((layer) => layer.borderRoughness != null || layer.borderColor === undefined ? layer : {
+    ...layer, borderRoughness: { ...layer.borderColor, roughness: 0 },
+  });
+  defines['MAP_BORDER_COLOR'] = '';
+  return {
+    ...bindBorderRoughness(shapes, defines),
+    borderColor: { value: colors.flatMap((color) => color === undefined ? [1, 1, 1, -1] : [...color.tint, color.mode]) },
+    borderRoughnessEnabled: { value: [Number(layers[1]?.borderRoughness != null), Number(layers[2]?.borderRoughness != null)] },
   };
 }
 
@@ -364,7 +399,7 @@ export function createSurfaceMaterial(batch: MapBatch, pass: SurfacePass, gridDi
   const surfaceUniforms = bindSurfaceMaps(data, batch, pass.texture, pass.whiteOcclusion, defines,
     volumes === undefined ? undefined : (index) => volumes[index]!);
   const wetUniforms = bindWetness(data.wetness, pass.wetWeather, pass.texture, defines, surfaceUniforms);
-  const borderUniforms = blend?.kind === 'height' ? bindBorderRoughness(blend.layers, defines) : {};
+  const borderUniforms = blend?.kind === 'height' ? bindLayerBorders(blend.layers, defines) : {};
   const wet = 'MAP_WETNESS' in defines;
   if (wet && !('MAP_SURFACE_LAYERS' in defines)) {
     define('MAP_SURFACE_LAYERS', 1);
@@ -383,13 +418,8 @@ export function createSurfaceMaterial(batch: MapBatch, pass: SurfacePass, gridDi
   if (!foliage && batch.lightmapUvs !== null && 'directionalMap' in pass.uniforms && hasNormal) {
     define('MAP_DIRECTIONAL_LIGHTMAP');
   }
-  const layeredReflection = blend?.kind === 'height' && (wet || 'MAP_BORDER_ROUGHNESS' in defines);
+  const layeredReflection = blend?.kind === 'height' && (wet || blend.layers.some(({ borderRoughness }) => borderRoughness != null));
   const packedHeights = layeredReflection && pass.heightArray !== undefined ? heightArrayLayers(blend.layers, pass.textures) : [];
-  if (packedHeights.length > 0 && blend?.kind === 'height') {
-    define('MAP_HEIGHT_ARRAY');
-    const indices = [...new Set(packedHeights.map((layer) => blend.layers[layer]!.height))];
-    for (const layer of packedHeights) define(`MAP_HEIGHT_SLICE_${layer + 1}`, indices.indexOf(blend.layers[layer]!.height));
-  }
   // Layered terrain can fill WebGL2's 16 fragment texture units unless height/BRDF maps are packed.
   if (pass.reflective && (water !== null || glass !== null || !pass.sky && !batch.overlay
     && (alpha === 'opaque' || (foliage || wet) && alpha === 'cutout') && (blend === null || layeredReflection)
@@ -440,7 +470,7 @@ export function createSurfaceMaterial(batch: MapBatch, pass: SurfacePass, gridDi
     // grid separately and can end up a grid diagonal apart: more than polygon
     // offset covers face-on. Blended overlays also clear the depth-writing ones.
     depthLift: { value: batch.overlay ? gridDiagonal * (blended ? 2 : 1) : 0 },
-    ...(blend?.kind === 'height' ? heightUniforms(blend, pass, packedHeights) : {}),
+    ...(blend?.kind === 'height' ? heightUniforms(blend, pass, packedHeights, defines) : {}),
     ...(blend?.kind === 'mask' ? maskUniforms(blend, pass) : {}),
     ...(blend?.kind === 'decal' ? {
       decalMap: { value: pass.texture(blend.texture, true) },

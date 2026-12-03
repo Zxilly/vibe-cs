@@ -1,4 +1,6 @@
 //! Project installed sticker materials into the UV islands authored on the weapon.
+use std::sync::Arc;
+
 use rayon::prelude::*;
 
 use crate::{
@@ -42,7 +44,41 @@ pub(super) struct Sticker {
     scale: f32,
     angle: (f32, f32),
     wear: f32,
-    region: Vec<[[f32; 2]; 3]>,
+    projection: Arc<[StickerDraw]>,
+}
+
+struct StickerDraw {
+    material: String,
+    triangles: Vec<StickerTriangle>,
+}
+
+struct StickerTriangle {
+    paint: [[f32; 2]; 3],
+    sticker: [[f32; 2]; 3],
+}
+
+pub(super) fn overlaps_sticker(triangle: [[f32; 2]; 3], stickers: &[Sticker]) -> bool {
+    let min = [0, 1].map(|axis| {
+        triangle[0][axis]
+            .min(triangle[1][axis])
+            .min(triangle[2][axis])
+    });
+    let max = [0, 1].map(|axis| {
+        triangle[0][axis]
+            .max(triangle[1][axis])
+            .max(triangle[2][axis])
+    });
+    stickers.iter().any(|sticker| {
+        let radius = std::f32::consts::FRAC_1_SQRT_2 / sticker.scale;
+        (0..2).all(|axis| {
+            min[axis] < sticker.offset[axis] + radius && max[axis] > sticker.offset[axis] - radius
+        })
+    })
+}
+
+pub(super) fn sticker_uvs(uvs: &[[f32; 2]], triangle: [u32; 3]) -> [[f32; 2]; 3] {
+    // The weapon shader centers TEXCOORD2 before applying slot transforms.
+    triangle.map(|vertex| uvs[vertex as usize].map(|uv| uv - 0.5))
 }
 
 // VMDL stores its authoring metadata as text KV3 inside binary DATA. Read
@@ -104,7 +140,6 @@ struct Layout<'a> {
     offset: [f32; 2],
     scale: f32,
     rotation: f32,
-    region: Vec<[[f32; 2]; 3]>,
 }
 
 fn layout(markup: &str) -> Option<Layout<'_>> {
@@ -112,22 +147,6 @@ fn layout(markup: &str) -> Option<Layout<'_>> {
     let scale = scalar::<f32>(value(markup, "Scale")?)?;
     if !scale.is_finite() || scale <= 0.0 {
         return None;
-    }
-    let mut region = Vec::new();
-    if let Some((mut polygons, _)) =
-        value(markup, "Polygons").and_then(|text| block(text, '[', ']'))
-    {
-        while let Some((polygon, rest)) = block(polygons, '{', '}') {
-            polygons = rest;
-            if let Some((vertices, _)) =
-                value(polygon, "Vertices").and_then(|text| block(text, '[', ']'))
-            {
-                let points = numbers(vertices).collect::<Vec<_>>();
-                for &[a, b, c, d, e, f] in points.as_chunks::<6>().0 {
-                    region.push([[a, b], [c, d], [e, f]]);
-                }
-            }
-        }
     }
     Some(Layout {
         slot: scalar(value(markup, "Index")?)?,
@@ -138,7 +157,6 @@ fn layout(markup: &str) -> Option<Layout<'_>> {
             .and_then(scalar::<f32>)
             .filter(|value| value.is_finite())
             .unwrap_or_default(),
-        region,
     })
 }
 
@@ -192,40 +210,47 @@ impl Sticker {
         let active_layouts = layouts
             .iter()
             .filter(|layout| visible_meshes.iter().any(|mesh| mesh.name == layout.mesh));
+        let projection: Arc<[_]> = visible_meshes
+            .iter()
+            .flat_map(|mesh| &mesh.draws)
+            .filter(|draw| draw.has_uv && !draw.second_uvs.is_empty())
+            .map(|draw| StickerDraw {
+                material: draw.material.clone(),
+                triangles: draw
+                    .triangles
+                    .iter()
+                    .map(|triangle| StickerTriangle {
+                        paint: triangle.map(|vertex| draw.uvs[vertex as usize]),
+                        sticker: sticker_uvs(&draw.second_uvs, *triangle),
+                    })
+                    .collect(),
+            })
+            .collect();
         let schema = source.schema()?;
         let mut stickers = Vec::new();
         for (slot, spec) in slots.into_iter().enumerate() {
-            let Some([id, version, offset_x, offset_y, scale, rotation, wear]) = spec else {
+            let Some([id, schema_slot, offset_x, offset_y, scale, rotation, wear]) = spec else {
                 continue;
             };
             let Some(path) = schema.stickers.get(&id) else {
                 continue;
             };
-            let Some(layout) = active_layouts
-                .clone()
-                .find(|layout| layout.slot == slot)
-                .or_else(|| {
-                    if version >= 4 {
-                        active_layouts.clone().next()
-                    } else {
-                        None
-                    }
-                })
-            else {
+            let dynamic = [f32::from_bits(offset_x), f32::from_bits(offset_y)];
+            let custom = (offset_x != 0 || offset_y != 0)
+                && dynamic.iter().all(|value| (-0.65..=0.65).contains(value));
+            // A moved sticker uses the economy schema's authored anchor.
+            // This also gives the fifth sticker a home on the four-anchor AK.
+            let anchor = if custom { schema_slot as usize } else { slot };
+            let Some(layout) = active_layouts.clone().find(|layout| layout.slot == anchor) else {
                 continue;
             };
-            let offset = layout.offset;
+            let offset = if custom {
+                [layout.offset[0] + dynamic[0], layout.offset[1] + dynamic[1]]
+            } else {
+                layout.offset
+            };
             let authored_scale = layout.scale;
             let authored_rotation = layout.rotation;
-            let dynamic = [f32::from_bits(offset_x), f32::from_bits(offset_y)];
-            let offset = if version >= 4
-                && (offset_x != 0 || offset_y != 0)
-                && dynamic.iter().all(|value| (-0.65..=0.65).contains(value))
-            {
-                dynamic
-            } else {
-                offset
-            };
             let scale = f32::from_bits(scale);
             let scale = authored_scale
                 * if (0.25..=4.0).contains(&scale) {
@@ -309,31 +334,20 @@ impl Sticker {
                 scale,
                 angle,
                 wear,
-                region: layout.region.clone(),
+                projection: Arc::clone(&projection),
             });
         }
         Ok(stickers)
-    }
-
-    fn covers(&self, position: [f32; 2]) -> bool {
-        self.region.is_empty()
-            || self.region.iter().any(|triangle| {
-                let edge = |a: [f32; 2], b: [f32; 2]| {
-                    (b[0] - a[0]) * (position[1] - a[1]) - (b[1] - a[1]) * (position[0] - a[0])
-                };
-                let [a, b, c] = *triangle;
-                let edges = [edge(a, b), edge(b, c), edge(c, a)];
-                edges.iter().all(|value| *value >= -1e-7)
-                    || edges.iter().all(|value| *value <= 1e-7)
-            })
     }
 
     fn uv_at(&self, position: [f32; 2]) -> Option<[f32; 2]> {
         let (sin, cos) = self.angle;
         let x = (position[0] - self.offset[0]) * self.scale;
         let y = (position[1] - self.offset[1]) * self.scale;
-        let uv = [x * cos + y * sin + 0.5, -x * sin + y * cos + 0.5];
-        (uv.iter().all(|axis| (0.0..1.0).contains(axis)) && self.covers(position)).then_some(uv)
+        let uv = [x * cos - y * sin + 0.5, x * sin + y * cos + 0.5];
+        uv.iter()
+            .all(|axis| (0.0..1.0).contains(axis))
+            .then_some(uv)
     }
 
     fn sample(&self, [u, v]: [f32; 2]) -> Texel {
@@ -576,6 +590,7 @@ pub(super) struct Baked {
 #[allow(clippy::cast_precision_loss, reason = "bounded texture coordinates")]
 pub(super) fn bake(
     source: &Source,
+    material: &str,
     base_colour: Option<&str>,
     base_normal: Option<&str>,
     paint: Option<PaintBake>,
@@ -599,6 +614,7 @@ pub(super) fn bake(
     let mut albedo = vec![0; size];
     let mut normal = vec![0; size];
     let mut surface = vec![0; size];
+    let projection = sticker_projection(stickers, material, edge);
     albedo
         .par_chunks_exact_mut(4)
         .zip(normal.par_chunks_exact_mut(4))
@@ -620,22 +636,25 @@ pub(super) fn bake(
                     sample_linear(image, u, v, [false; 2])
                 });
             let mut metalness = lerp(metalness_range[0], metalness_range[1], raw_metal);
-            for sticker in stickers {
-                let Some(uv) = sticker.uv_at([u - 0.5, v - 0.5]) else {
-                    continue;
-                };
-                let decal = sticker.sample(uv);
-                if decal.alpha == 0.0 {
-                    continue;
+            if let Some(position) = projection[index] {
+                for sticker in stickers {
+                    let Some(uv) = sticker.uv_at(position) else {
+                        continue;
+                    };
+                    let decal = sticker.sample(uv);
+                    if decal.alpha == 0.0 {
+                        continue;
+                    }
+                    rgb = blend(rgb, decal.colour.map(|c| c.clamp(0.0, 1.0)), decal.alpha);
+                    roughness = lerp(roughness, decal.roughness, decal.alpha);
+                    metalness = lerp(metalness, decal.metalness, decal.alpha);
+                    ao = lerp(ao, ao.powf(0.75), decal.alpha);
+                    let base = decode_normal(encoded);
+                    let relief =
+                        std::array::from_fn(|i| base[i] + decal.normal[i] * decal.alpha * 2.0);
+                    let [r, g, ..] = encode_normal(blend(base, normalize(relief), decal.alpha));
+                    encoded = [f32::from(r) / 255.0, f32::from(g) / 255.0];
                 }
-                rgb = blend(rgb, decal.colour.map(|c| c.clamp(0.0, 1.0)), decal.alpha);
-                roughness = lerp(roughness, decal.roughness, decal.alpha);
-                metalness = lerp(metalness, decal.metalness, decal.alpha);
-                ao = lerp(ao, ao.powf(0.75), decal.alpha);
-                let base = decode_normal(encoded);
-                let relief = std::array::from_fn(|i| base[i] + decal.normal[i] * decal.alpha * 2.0);
-                let [r, g, ..] = encode_normal(blend(base, normalize(relief), decal.alpha));
-                encoded = [f32::from(r) / 255.0, f32::from(g) / 255.0];
             }
             let [r, g, b] = rgb.map(|channel| byte(linear_to_srgb(channel)));
             albedo.copy_from_slice(&[r, g, b, byte(a)]);
@@ -649,9 +668,117 @@ pub(super) fn bake(
     })
 }
 
+/// Rasterize the weapon's second UV set into the first so the composited
+/// colour, normals and surface still share one UV stream in VSKM.
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::cast_precision_loss,
+    reason = "texture coordinates are clamped to the allocated raster"
+)]
+fn sticker_projection(stickers: &[Sticker], material: &str, edge: u32) -> Vec<Option<[f32; 2]>> {
+    let mut raster = vec![None; edge as usize * edge as usize];
+    let draws = stickers
+        .first()
+        .into_iter()
+        .flat_map(|sticker| sticker.projection.iter());
+    for triangle in draws
+        .filter(|draw| draw.material == material)
+        .flat_map(|draw| &draw.triangles)
+    {
+        if !overlaps_sticker(triangle.sticker, stickers) {
+            continue;
+        }
+        let [a, b, c] = triangle.paint;
+        let ab = [b[0] - a[0], b[1] - a[1]];
+        let ac = [c[0] - a[0], c[1] - a[1]];
+        let cross = |a: [f32; 2], b: [f32; 2]| a[0] * b[1] - a[1] * b[0];
+        let determinant = cross(ab, ac);
+        if determinant.abs() <= f32::EPSILON {
+            continue;
+        }
+        let min = [0, 1].map(|axis| a[axis].min(b[axis]).min(c[axis]));
+        let max = [0, 1].map(|axis| a[axis].max(b[axis]).max(c[axis]));
+        // A chart can cross a repeat boundary, but a triangle which repeats
+        // itself across a full tile cannot carry a unique baked decal.
+        if (0..2).any(|axis| max[axis] - min[axis] > 1.0) {
+            continue;
+        }
+        let bounds = |axis: usize, tile: f32| {
+            let pixel = |uv: f32| ((uv - tile) * edge as f32).clamp(0.0, edge as f32);
+            pixel(min[axis]).floor() as usize..pixel(max[axis]).ceil() as usize
+        };
+        for ty in min[1].floor() as i32..=max[1].floor() as i32 {
+            for tx in min[0].floor() as i32..=max[0].floor() as i32 {
+                for y in bounds(1, ty as f32) {
+                    for x in bounds(0, tx as f32) {
+                        let p = [
+                            tx as f32 + (x as f32 + 0.5) / edge as f32 - a[0],
+                            ty as f32 + (y as f32 + 0.5) / edge as f32 - a[1],
+                        ];
+                        let wb = cross(p, ac) / determinant;
+                        let wc = cross(ab, p) / determinant;
+                        let wa = 1.0 - wb - wc;
+                        if wa >= 0.0 && wb >= 0.0 && wc >= 0.0 {
+                            let position = std::array::from_fn(|axis| {
+                                wa * triangle.sticker[0][axis]
+                                    + wb * triangle.sticker[1][axis]
+                                    + wc * triangle.sticker[2][axis]
+                            });
+                            if stickers
+                                .iter()
+                                .any(|sticker| sticker.uv_at(position).is_some())
+                            {
+                                raster[y * edge as usize + x] = Some(position);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    raster
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "requires VIBE_CS2_INSTALL"]
+    fn real_fire_serpent_projects_five_recorded_stickers() {
+        let install = std::env::var_os("VIBE_CS2_INSTALL").expect("set VIBE_CS2_INSTALL");
+        let store = crate::Cs2AssetStore::open(install).expect("CS2 install");
+        super::super::with_source(&store, |source| {
+            let path = "weapons/models/ak47/weapon_rif_ak47.vmdl";
+            let model = super::super::read_model(source, path)?;
+            let meshes = super::super::weapon_body(&model, true);
+            let slots = [
+                [7294, 0, 3188486988, 1037723512, 0, 3242196992, 0],
+                [8261, 3, 1047686024, 1015807328, 0, 3225419776, 0],
+                [9654, 2, 1042716654, 1014425120, 0, 0, 1060991140],
+                [9658, 3, 1043149394, 1010747424, 0, 0, 0],
+                [7595, 3, 1039489928, 1021232256, 0, 1106247680, 1054615798],
+            ];
+            let stickers =
+                Sticker::read(source, &source.read(path)?, &meshes, slots.map(Some), 256)?;
+            assert_eq!(stickers.len(), slots.len());
+            let material = "materials/models/weapons/v_models/rif_ak47/ak47.vmat";
+            for (slot, sticker) in stickers.iter().enumerate() {
+                let raster = sticker_projection(std::slice::from_ref(sticker), material, 256);
+                let texels = raster
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|point| sticker.uv_at(point))
+                    .filter(|&uv| sticker.sample(uv).alpha > 0.0)
+                    .count();
+                assert!(texels > 0, "sticker slot {slot} has no visible texels");
+                println!("Fire Serpent slot {slot}: {texels} covered texels at 256 px");
+            }
+            Ok(())
+        })
+        .expect("real Fire Serpent sticker projection");
+    }
 
     #[test]
     #[ignore = "requires VIBE_CS2_INSTALL"]

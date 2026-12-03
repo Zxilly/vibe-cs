@@ -2,14 +2,44 @@ import { DataTexture, HalfFloatType, RGFormat, ShaderLib, Texture, type WebGLPro
 import { expect, it, vi } from 'vitest';
 
 import type { SkinnedMaterial } from '../../data/playerAssetBinary';
+import { createBakedLocalLightUniforms } from './mapLocalLights';
 import type { MapSceneObjects } from './mapSceneObjects';
-import { createPlayerMaterial, playerLightingUniforms, setPlayerAtmosphere, viewmodelLightingUniforms } from './playerMaterials';
+import {
+  createPlayerMaterial, playerLightingUniforms, setPlayerAtmosphere, setPlayerBakedLocalLights, viewmodelLightingUniforms,
+} from './playerMaterials';
 
 const material: SkinnedMaterial = {
   texture: 0, normal: 1, normalRoughnessInBlue: false, roughnessMetalness: 2,
   metalnessRange: [0, 1], metalnessTransitionBias: 2, occlusion: 2, occlusionChannel: 'b',
   tint: [1, 1, 1], alpha: 'opaque', alphaCutoff: 0.5, additive: false, twoSided: false, metal: 'none', label: null,
 };
+
+it('binds changing map light selections to compiled world and viewmodel shaders', () => {
+  const world = playerLightingUniforms();
+  const map = createBakedLocalLightUniforms([]);
+  const variants = [undefined, viewmodelLightingUniforms()].map((viewmodel) => {
+    const actor = createPlayerMaterial(material, () => new Texture(), world, undefined, viewmodel);
+    const shader = { ...ShaderLib.basic, uniforms: {} } as WebGLProgramParametersWithUniforms;
+    actor.onBeforeCompile(shader, {} as WebGLRenderer);
+    expect(shader.uniforms['mapLocalLightCount']!.value).toBe(0);
+    expect(shader.uniforms['uDynamicPointCount']).toBe(world.uDynamicPointCount);
+    expect(shader.fragmentShader).toContain('mapBakedLocalLights(worldPosition, playerNormal, view');
+    return { actor, shader };
+  });
+  setPlayerBakedLocalLights(world, map.uniforms);
+  map.uniforms.mapLocalLightCount.value = 3;
+  for (const { shader } of variants) {
+    expect(shader.uniforms['mapLocalLightData']!.value).toBe(map.uniforms.mapLocalLightData.value);
+    expect(shader.uniforms['mapLocalLightCount']!.value).toBe(3);
+  }
+  setPlayerBakedLocalLights(world, null);
+  for (const { actor, shader } of variants) {
+    expect(shader.uniforms['mapLocalLightData']!.value).toBeNull();
+    expect(shader.uniforms['mapLocalLightCount']!.value).toBe(0);
+    actor.dispose();
+  }
+  map.dispose();
+});
 
 it('shares directional probes and samples the packed roughness, metalness, AO and cloth in linear space', () => {
   const world = playerLightingUniforms();
@@ -42,7 +72,8 @@ it('uses the authored weapon metalness transition and the map BRDF lookup', () =
   expect(shader.uniforms['playerMetalnessTransitionBias']!.value).toBe(1.332);
   expect(shader.uniforms['brdfLut']).toBe(world.brdfLut);
   expect(shader.fragmentShader).toContain('endpoints.y - endpoints.x');
-  expect(shader.fragmentShader).toContain('return f0 * dfg.x + dfg.y;');
+  expect(shader.fragmentShader).toContain('vec3 single = f0 * dfg.x + dfg.y;');
+  expect(shader.fragmentShader).toContain('return single / max(1.0 - average * missing');
   expect(shader.fragmentShader).toContain('fresnel * ndfVis * noL * compensation');
   expect(shader.fragmentShader).toContain('vec3 dielectric = vec3(0.02);');
   const lut = new DataTexture(new Uint16Array(64 * 64 * 2), 64, 64, RGFormat, HalfFloatType);
@@ -71,6 +102,7 @@ it('uses both authored gloss axes and applies masked skin diffuse independently 
   expect(native.defines?.['PLAYER_SKIN']).toBe('');
   expect(shader.fragmentShader).toContain('dot(h, tangent) / alpha.x, dot(h, bitangent) / alpha.y');
   expect(shader.fragmentShader).toContain('texture2D(playerSssMask, vPlayerSurfaceUv).g');
+  expect(shader.fragmentShader).toContain('skinMask * playerNormalSoftness[channel]');
   expect(shader.fragmentShader).toContain('baseDiffuse * (1.0 - fresnel) * diffuseSun + fresnel * ndfVis * noL');
   native.dispose();
 });

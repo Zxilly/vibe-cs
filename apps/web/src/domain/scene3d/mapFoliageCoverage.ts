@@ -49,6 +49,14 @@ export const MIP_COVERAGE_GLSL = `
 
 export const MAP_ALPHA_TEST = `
 #ifdef USE_ALPHATEST
+  #ifdef MAP_FOLIAGE_SURFACE
+    // depth_only_foliage_pc_50_ps 2-0: sample W, compare CB0[0].y, discard.
+    if (mapDepthOnly) {
+      if (texture2D(map, vMapUv).a < alphaTest) discard;
+      gl_FragColor = vec4(0.0, 0.0, 0.0, 1.0);
+      return;
+    }
+  #endif
   float cutoff = mapAlphaCutoff();
   #ifdef ALPHA_TO_COVERAGE
     #ifdef MAP_AUTHORED_ALPHA_EDGE

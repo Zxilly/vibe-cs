@@ -10,6 +10,18 @@ import { MAP_FOG_GLSL } from './mapSceneShaders';
 import { createTexture } from './mapSceneTextures';
 import { sourcePoint, type Point3 } from './sceneMath';
 
+/** sky_vulkan_50_ps 0-0. The input has already been rotated by the sky entity. */
+export const SKY_BACKDROP_GLSL = `
+uniform vec3 skyBackdrop; // material rotation in turns, horizon offset, render-only gain
+vec3 mapBackdropRadiance(vec3 direction) {
+  vec3 ray = normalize(mapSkyDirection(direction));
+  float angle = skyBackdrop.x * 6.2831854820251465;
+  float s = sin(angle), c = cos(angle);
+  vec3 lookup = normalize(vec3(c * ray.x - s * ray.y, s * ray.x + c * ray.y, ray.z + skyBackdrop.y));
+  return max(textureCube(skyCube, lookup).rgb * skyIntensity * skyBackdrop.z, vec3(0.0));
+}
+`;
+
 type Point2 = readonly [number, number];
 type Address = 'repeat' | 'mirror' | 'clamp';
 type Fade = { readonly min: number; readonly max: number; readonly falloff: number };
@@ -94,7 +106,7 @@ const VERTEX = `
   }
 `;
 
-const FRAGMENT = `
+const fragmentShader = () => `
   uniform sampler2D colorTexture;
   uniform sampler2D mask1;
   uniform sampler2D mask2;
@@ -312,7 +324,7 @@ export class SkyEffectsRenderer {
     const material = new ShaderMaterial({
       glslVersion: GLSL3,
       vertexShader: VERTEX,
-      fragmentShader: FRAGMENT,
+      fragmentShader: fragmentShader(),
       defines,
       uniforms: {
         ...options.fog,

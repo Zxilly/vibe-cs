@@ -4,6 +4,9 @@ import type { MapBatch, MapMaterial } from '../../data/mapSceneBinary';
 import type { MapActorProbeUniforms } from './mapActorProbes';
 import type { Uniforms } from './mapSceneMaterials';
 
+type Foliage = NonNullable<NonNullable<NonNullable<MapMaterial['response']>['effects']>['foliage']>;
+type FoliageSurface = NonNullable<Foliage['surface']> & { readonly vertexLighting?: readonly number[] };
+
 export function bindFoliageShading(
   material: MapMaterial, batch: MapBatch, texture: (index: number, srgb: boolean) => Texture,
   defines: Record<string, string | number>, uniforms: Uniforms,
@@ -12,6 +15,12 @@ export function bindFoliageShading(
   if (foliage == null) return;
   defines['MAP_FOLIAGE_SURFACE'] = '';
   uniforms['foliageNormalRoughness'] = { value: foliage.surface?.normalRoughness ?? [1, 1, 1] };
+  const surface: FoliageSurface | undefined = foliage.surface ?? undefined;
+  const authored = surface?.vertexLighting;
+  if (authored !== undefined && (authored[0] !== 0 || authored[2] !== 0)) {
+    defines['MAP_FOLIAGE_VERTEX_LIGHTING'] = '';
+    uniforms['foliageVertexLighting'] = { value: authored };
+  }
   if (material.twoSided && foliage.surface?.flipBackfaceNormals === false) {
     defines['MAP_FOLIAGE_KEEP_BACKFACE_NORMAL'] = '';
   }
@@ -44,11 +53,31 @@ vec3 mapFoliageNormal(vec3 facedNormal) {
     return facedNormal;
   #endif
 }
-float mapFoliageRoughness(float roughness, vec3 geometricNormal) {
+vec2 mapFoliageRoughness(vec2 roughness, vec3 geometricNormal) {
   vec3 x = dFdx(geometricNormal), y = dFdy(geometricNormal);
   float geometricRoughness = pow(clamp(max(dot(x, x), dot(y, y)), 0.0, 1.0), 0.333);
-  float authored = ((roughness - 0.5) * foliageNormalRoughness.y + 0.5) * foliageNormalRoughness.z;
-  return max(geometricRoughness, clamp(authored, 0.0, 1.0));
+  vec2 authored = ((roughness - vec2(0.5)) * foliageNormalRoughness.y + vec2(0.5)) * foliageNormalRoughness.z;
+  return max(vec2(geometricRoughness), clamp(authored, 0.0, 1.0));
+}
+// The selected permutation seeds both lanes from normal.b. The direct lobe
+// reads x and the environment fit reads their mean (28-40, lines 251–260, 531, 678, 981).
+float mapFoliageRoughness(float roughness, vec3 geometricNormal) {
+  return mapFoliageRoughness(vec2(roughness), geometricNormal).x;
+}
+
+#ifdef MAP_FOLIAGE_VERTEX_LIGHTING
+uniform vec4 foliageVertexLighting;
+varying vec2 vFoliageHeightAlpha;
+#endif
+vec2 mapFoliageVertexResponse() {
+  #ifdef MAP_FOLIAGE_VERTEX_LIGHTING
+    vec2 paint = clamp(vFoliageHeightAlpha, vec2(0.001), vec2(1.0));
+    float ao = mix(1.0, pow(paint.y, foliageVertexLighting.y), foliageVertexLighting.x);
+    float height = 1.0 + foliageVertexLighting.z * pow(paint.x, foliageVertexLighting.w);
+    return vec2(ao, height);
+  #else
+    return vec2(1.0);
+  #endif
 }
 #endif
 `;

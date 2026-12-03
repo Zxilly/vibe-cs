@@ -17,6 +17,57 @@ use crate::{Kv3Value, Result, SourceAssetError, VpkArchive};
 
 use super::parameter;
 
+/// Authored sky material parameters. The sky shader receives linear gains.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[allow(dead_code, reason = "used by the backdrop extraction wiring")]
+pub(super) struct BackdropMaterial {
+    pub(super) brightness: f32,
+    pub(super) render_gain: f32,
+    pub(super) rotation: f32,
+    pub(super) horizon_offset: f32,
+    pub(super) tint: [f32; 3],
+}
+
+#[allow(dead_code, reason = "used by the backdrop extraction wiring")]
+impl BackdropMaterial {
+    #[allow(
+        clippy::cast_possible_truncation,
+        reason = "sky shader parameters are f32"
+    )]
+    pub(super) fn read(material: &Kv3Value) -> Result<Self> {
+        let scalar = |name| -> Result<f32> {
+            Ok(parameter(material, "m_floatParams", "m_flValue", name)?
+                .map(Kv3Value::float)
+                .transpose()?
+                .unwrap_or(0.0) as f32)
+        };
+        let tint = parameter(material, "m_vectorParams", "m_value", "g_vTint")?
+            .map(Kv3Value::vector::<4>)
+            .transpose()?
+            .map_or([1.0; 3], |[r, g, b, _]| [r, g, b]);
+        let params = Self {
+            brightness: scalar("g_flBrightnessExposureBias")?.exp2(),
+            render_gain: scalar("g_flRenderOnlyExposureBias")?.exp2(),
+            rotation: scalar("g_flRotation")?,
+            horizon_offset: scalar("g_flHorizonOffset")?,
+            tint,
+        };
+        if [
+            params.brightness,
+            params.render_gain,
+            params.rotation,
+            params.horizon_offset,
+        ]
+        .into_iter()
+        .chain(params.tint)
+        .any(|value| !value.is_finite())
+        {
+            return Err(invalid("sky material has a nonfinite shader parameter"));
+        }
+        Ok(params)
+    }
+}
+
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub(crate) struct SkyEffectsBundle {
     pub(crate) layers: Vec<SkyEffectLayer>,
@@ -314,6 +365,45 @@ mod tests {
             tests::{floats, int, list, object, string},
         },
     };
+
+    #[test]
+    fn separates_backdrop_gains_from_direction_and_tint() {
+        let float = |name, value| {
+            object([
+                ("m_name", string(name)),
+                ("m_flValue", Kv3Value::Float(value)),
+            ])
+        };
+        let material = object([
+            (
+                "m_floatParams",
+                list(vec![
+                    float("g_flBrightnessExposureBias", -1.0),
+                    float("g_flRenderOnlyExposureBias", 2.0),
+                    float("g_flRotation", 0.25),
+                    float("g_flHorizonOffset", -0.125),
+                ]),
+            ),
+            (
+                "m_vectorParams",
+                list(vec![object([
+                    ("m_name", string("g_vTint")),
+                    ("m_value", floats([0.25, 0.5, 0.75, 1.0])),
+                ])]),
+            ),
+        ]);
+        let p = BackdropMaterial::read(&material).unwrap();
+        assert_eq!(
+            p,
+            BackdropMaterial {
+                brightness: 0.5,
+                render_gain: 4.0,
+                rotation: 0.25,
+                horizon_offset: -0.125,
+                tint: [0.25, 0.5, 0.75],
+            }
+        );
+    }
 
     #[test]
     fn reads_shader_defaults_and_independent_mask_slots() {

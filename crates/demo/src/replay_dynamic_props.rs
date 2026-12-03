@@ -28,6 +28,8 @@ struct Track {
     qualified: bool,
     health: Option<i32>,
     life: Option<u32>,
+    is_brush: bool,
+    door_hold_tick: Option<u32>,
 }
 
 #[derive(Default)]
@@ -77,8 +79,8 @@ fn kind(class: &str) -> (ReplayDynamicPropKind, bool) {
         "CBasePropDoor" | "CPropDoorRotating" | "CFuncDoorRotating" => {
             (ReplayDynamicPropKind::RotatingDoor, true)
         }
-        // The Mirage shutter is a CDynamicProp. A packet deletion paired with
-        // its native kill event identifies a breakable among these general classes.
+        // General classes also include placed entities that never break.
+        // Qualify them when the packet stream records a break or removal.
         "CDynamicProp" | "CFuncBrush" => (ReplayDynamicPropKind::Breakable, false),
         _ => (ReplayDynamicPropKind::Breakable, true),
     }
@@ -124,7 +126,10 @@ impl Tracks {
             if let Some(index) = self.handles.remove(&handle) {
                 let track = &mut self.tracks[index];
                 if track.handle == handle && track.prop.kind == ReplayDynamicPropKind::Breakable {
-                    track.qualified |= kills.contains(&(tick, slot));
+                    // A linked brush can be removed by an authored Kill input
+                    // without broadcasting entity_killed for the target.
+                    track.qualified |= kills.contains(&(tick, slot))
+                        || (track.is_brush && track.prop.name.is_some() && tick > round_start);
                     track.record(ReplayDynamicPropState {
                         tick,
                         intact: false,
@@ -138,8 +143,8 @@ impl Tracks {
 
         let angles = vector(event, "m_angRotation")
             .filter(|angles| angles.iter().all(|angle| angle.abs() <= 360.0));
-        let index = match self.handles.get(&handle).copied() {
-            Some(index) => index,
+        let (index, recreated) = match self.handles.get(&handle).copied() {
+            Some(index) => (index, false),
             None => {
                 if operation != "created" {
                     return Ok(());
@@ -183,14 +188,15 @@ impl Tracks {
                         qualified,
                         health: None,
                         life: None,
+                        is_brush: class == "CFuncBrush",
+                        door_hold_tick: None,
                     });
                 }
                 self.handles.insert(handle, index);
-                index
+                (index, true)
             }
         };
         let track = &mut self.tracks[index];
-        let recreated = track.handle != handle || track.prop.states.is_empty();
         if track.handle != handle && operation != "created" {
             return Ok(());
         }
@@ -218,6 +224,7 @@ impl Tracks {
                     || (track.life.is_some_and(|life| life != 0) && life == Some(0));
                 track.health = health;
                 track.life = life;
+                track.qualified |= !recreated && broke;
                 let intact = if recreated {
                     life.is_none_or(|life| life == 0)
                 } else {
@@ -234,13 +241,36 @@ impl Tracks {
                     .states
                     .iter()
                     .rev()
-                    .find(|state| state.tick < tick);
-                let interpolate = !recreated
-                    && previous.is_some_and(|previous| {
-                        previous.tick >= round_start
-                            && tick - previous.tick <= MAX_DOOR_UPDATE_GAP
-                            && previous.angles != angles
-                    });
+                    .find(|state| state.tick < tick)
+                    .copied();
+                let mut interpolate = false;
+                if recreated {
+                    track.door_hold_tick = None;
+                } else if let Some(previous) = previous {
+                    if previous.angles == angles {
+                        track.door_hold_tick = Some(tick);
+                    } else {
+                        // An unchanged packet can anchor the start of the next
+                        // swing, even when the last changed keyframe is old.
+                        let hold = track
+                            .door_hold_tick
+                            .filter(|hold| (previous.tick..tick).contains(hold));
+                        let from = hold.unwrap_or(previous.tick);
+                        interpolate = from >= round_start && tick - from <= MAX_DOOR_UPDATE_GAP;
+                        if interpolate && from != previous.tick {
+                            let states = &mut track.prop.states;
+                            let index = states.partition_point(|state| state.tick < from);
+                            states.insert(
+                                index,
+                                ReplayDynamicPropState {
+                                    tick: from,
+                                    interpolate: false,
+                                    ..previous
+                                },
+                            );
+                        }
+                    }
+                }
                 (true, angles, interpolate)
             }
         };
@@ -406,6 +436,13 @@ mod tests {
         )
     }
 
+    fn state_ticks(prop: &ReplayDynamicProp) -> Vec<(u32, bool)> {
+        prop.states
+            .iter()
+            .map(|state| (state.tick, state.intact))
+            .collect()
+    }
+
     #[test]
     fn breakable_rejoins_a_new_slot_and_serial_and_seeds_a_selected_range() {
         let class = "CBreakable";
@@ -419,18 +456,11 @@ mod tests {
         let props = collect(&packets, [12, 30]).unwrap();
         assert_eq!(props.len(), 1);
         assert_eq!(props[0].id, (2 << 14) | 19);
-        assert_eq!(
-            props[0]
-                .states
-                .iter()
-                .map(|state| (state.tick, state.intact))
-                .collect::<Vec<_>>(),
-            [(12, false), (20, true)]
-        );
+        assert_eq!(state_ticks(&props[0]), [(12, false), (20, true)]);
     }
 
     #[test]
-    fn dynamic_prop_requires_a_kill_on_the_deleted_slot_and_tick() {
+    fn generic_dynamic_prop_deletion_requires_a_kill_on_the_same_slot_and_tick() {
         let class = "CDynamicProp";
         let mut packets = vec![
             packet(1, "created", [19, 2], class, 30.0),
@@ -458,6 +488,71 @@ mod tests {
     }
 
     #[test]
+    fn dynamic_prop_health_transition_records_the_break_and_reset_without_deletion() {
+        let health = |tick, op, value| {
+            let mut event = packet(tick, op, [8, 1], "CDynamicProp", 30.0);
+            event.fields.push(EventField {
+                name: "m_iHealth".to_owned(),
+                data: Some(Variant::I32(value)),
+            });
+            event
+        };
+        let packets = [
+            health(5, "created", 20),
+            health(10, "updated", 10),
+            health(12, "updated", 0),
+            event("round_start", 18, []),
+            health(18, "updated", 20),
+        ];
+        let props = collect(&packets, [11, 18]).unwrap();
+        assert_eq!(props.len(), 1);
+        assert_eq!(
+            state_ticks(&props[0]),
+            [(11, true), (12, false), (18, true)]
+        );
+    }
+
+    #[test]
+    fn linked_brush_uses_its_own_packet_removal_and_round_reset() {
+        let glass = |tick, op| packet(tick, op, [8, 1], "CBreakable", 30.0);
+        let tint = |tick, op, serial| {
+            let mut event = packet(tick, op, [9, serial], "CFuncBrush", 30.0);
+            let origin = event
+                .fields
+                .iter_mut()
+                .find(|field| field.name == "m_vecOrigin")
+                .unwrap();
+            origin.data = Some(Variant::VecXYZ([11.0, 20.0, -30.0]));
+            event.fields.push(EventField {
+                name: "name".to_owned(),
+                data: Some(Variant::String("[PR#]21604_Window_additive".to_owned())),
+            });
+            event
+        };
+        let packets = [
+            glass(5, "created"),
+            tint(5, "created", 2),
+            event("round_start", 8, []),
+            glass(12, "deleted"),
+            tint(13, "deleted", 2),
+            event("round_start", 20, []),
+            tint(20, "created", 3),
+            tint(20, "deleted", 2),
+            glass(20, "created"),
+        ];
+        let props = collect(&packets, [8, 19]).unwrap();
+        assert_eq!(props.len(), 2);
+        assert_eq!(state_ticks(&props[0]), [(8, true), (12, false)]);
+        assert_eq!(state_ticks(&props[1]), [(8, true), (13, false)]);
+        let props = collect(&packets, [15, 20]).unwrap();
+        assert_eq!(state_ticks(&props[0]), [(15, false), (20, true)]);
+        assert_eq!(state_ticks(&props[1]), [(15, false), (20, true)]);
+        let props = collect(&packets, [20, 22]).unwrap();
+        assert_eq!(state_ticks(&props[0]), [(20, true)]);
+        assert_eq!(state_ticks(&props[1]), [(20, true)]);
+    }
+
+    #[test]
     fn door_swing_keeps_continuous_packet_angles_and_steps_a_round_reset() {
         let class = "CPropDoorRotating";
         let packets = [
@@ -477,5 +572,43 @@ mod tests {
                 .collect::<Vec<_>>(),
             [(11, -180.0, false), (12, -179.0, true), (14, 170.0, false),]
         );
+    }
+
+    #[test]
+    fn door_swing_keeps_a_stationary_anchor_and_clips_both_edges_across_yaw_wrap() {
+        let door = |tick, op, yaw| packet(tick, op, [21, 7], "CPropDoorRotating", yaw);
+        let packets = [
+            door(1, "created", 174.0),
+            door(10, "updated", 174.0),
+            door(12, "updated", 178.0),
+            door(14, "updated", -178.0),
+            door(16, "updated", -174.0),
+            door(18, "updated", 174.0),
+            event("round_start", 20, []),
+            door(20, "updated", 170.0),
+        ];
+        let poses = |start, end| {
+            let props = collect(&packets, [start, end]).unwrap();
+            assert!(vibe_cs_domain::valid_replay_dynamic_props(
+                &props, start, end
+            ));
+            props[0]
+                .states
+                .iter()
+                .map(|state| (state.tick, state.angles[1], state.interpolate))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            poses(11, 15),
+            [
+                (11, 176.0, false),
+                (12, 178.0, true),
+                (14, -178.0, true),
+                (15, -176.0, true)
+            ]
+        );
+        assert_eq!(poses(13, 13), [(13, -180.0, false)]);
+        assert_eq!(poses(17, 17), [(17, -180.0, false)]);
+        assert_eq!(poses(19, 21), [(19, 174.0, false), (20, 170.0, false)]);
     }
 }

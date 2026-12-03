@@ -288,3 +288,52 @@ fn mirage_dynamic_prop_replay_preserves_native_break_and_reset_ticks() {
         );
     }
 }
+
+#[test]
+#[ignore = "requires VIBE_DYNAMIC_PROP_DEMO pointing to the Cologne final Mirage demo"]
+fn mirage_round_one_snapshot_props_preserve_exact_shatter_ticks() {
+    const ROUND: [u64; 2] = [1, 4041];
+    let bytes = std::fs::read(std::env::var_os("VIBE_DYNAMIC_PROP_DEMO").unwrap()).unwrap();
+    let snapshots = crate::replay_snapshots::read_player_snapshots(
+        &bytes,
+        &ROUND,
+        &[],
+        &crate::ParseCancellation::default(),
+        100,
+        64.0,
+    )
+    .unwrap();
+    let props = &snapshots.dynamic_props;
+    assert!(vibe_cs_domain::valid_replay_dynamic_props(
+        props, ROUND[0], ROUND[1]
+    ));
+    assert_eq!(
+        props
+            .iter()
+            .flat_map(|prop| &prop.states)
+            .filter(|state| !state.intact)
+            .count(),
+        2
+    );
+    for (origin, shatter_tick) in [
+        ([-1336.0, -974.0, -132.0], 1590),
+        ([-1919.0, -269.84375, -72.0], 1710),
+    ] {
+        let prop = props
+            .iter()
+            .find(|prop| prop.spawn_origin == origin)
+            .unwrap();
+        assert_eq!(prop.kind, vibe_cs_domain::ReplayDynamicPropKind::Breakable);
+        assert_eq!(
+            prop.states
+                .iter()
+                .map(|state| (state.tick, state.intact))
+                .collect::<Vec<_>>(),
+            [
+                (u32::try_from(ROUND[0]).unwrap(), true),
+                (shatter_tick, false)
+            ],
+            "{prop:?}"
+        );
+    }
+}

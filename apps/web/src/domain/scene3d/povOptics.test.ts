@@ -58,7 +58,7 @@ it('repeats viewmodel pose after a seek and dampens gait in crouch or in air', (
   expect(out.pitch).toBeGreaterThan(0);
 });
 
-it('has a finite flash hold followed by monotone exponential decay ending at zero', () => {
+it('has a finite in-eye flash hold and scales its smooth fade to the event duration', () => {
   expect(povFlashAlpha(2, 128)).toBeCloseTo(128 / 255);
   expect(povFlashAlpha(1, 255)).toBe(1);
   const samples = [0.75, 0.5, 0.25, 0.01, 0].map((seconds) => povFlashAlpha(seconds, 255));
@@ -66,6 +66,17 @@ it('has a finite flash hold followed by monotone exponential decay ending at zer
   expect(samples.at(-1)).toBe(0);
   expect(povFlashAlpha(3, 0)).toBe(0);
   expect(povFlashAlpha(-1, 256)).toBe(0);
+  expect(povFlashAlpha(3.5, 255, 4)).toBe(1);
+  expect(povFlashAlpha(1.75, 255, 4)).toBeCloseTo(0.5);
+  expect(povFlashAlpha(0.1, 128, 4)).toBeLessThan(0.01);
+  expect(povFlashAlpha(0.1, 128, 0.2)).toBeGreaterThan(0.3);
+});
+
+it('interpolates camera zoom from the previous level using the destination VData time', () => {
+  expect(povZoomFov(9, 1, { fromLevel: 0, elapsedSeconds: 0 })).toBe(90);
+  expect(povZoomFov(9, 1, { fromLevel: 0, elapsedSeconds: 0.025 })).toBe(65);
+  expect(povZoomFov(9, 2, { fromLevel: 1, elapsedSeconds: 0.05 })).toBe(10);
+  expect(povZoomFov(8, 0, { fromLevel: 1, elapsedSeconds: 0.03 })).toBe(67.5);
 });
 
 it('draws only active overlays with the aperture aspect and leaves renderer state intact', () => {
@@ -73,7 +84,7 @@ it('draws only active overlays with the aperture aspect and leaves renderer stat
   const render = vi.fn((scene: Scene) => { triangle = scene.children[0] as Mesh; });
   const renderer = { autoClear: true, render } as unknown as WebGLRenderer;
   const pass = new PovScreenOverlayPass();
-  const state = { hideViewModelWhenZoomed: false, scopeAlpha: 1, flashRemaining: 0, flashMaxAlpha: 255, scopeInaccuracy: 0.5, movement: 0.5 };
+  const state = { hideViewModelWhenZoomed: false, scopeAlpha: 1, flashRemaining: 0, flashMaxAlpha: 255, scopeInaccuracy: 0.5, movement: 0 };
   pass.render(renderer, 1600, 900, state);
   expect(render).not.toHaveBeenCalled();
   pass.render(renderer, 900, 1600, { ...state, hideViewModelWhenZoomed: true });
@@ -85,16 +96,30 @@ it('draws only active overlays with the aperture aspect and leaves renderer stat
   const lensSize = 900 * (790 / 972);
   expect(material.uniforms['apertureScale']!.value.toArray()).toEqual([900 / lensSize, 1600 / lensSize]);
   expect(material.uniforms['scope']!.value).toBe(1);
-  expect(material.uniforms['lineWidth']!.value).toBeGreaterThan(0);
+  expect(material.uniforms['lineBlur']!.value).toBe(0.5);
+  pass.render(renderer, 900, 1600, { ...state, hideViewModelWhenZoomed: true, scopeInaccuracy: 0, movement: 0 });
+  expect(material.uniforms['lineBlur']!.value).toBe(0);
+  pass.render(renderer, 900, 1600, { ...state, hideViewModelWhenZoomed: true, scopeInaccuracy: 0, movement: 0.55 });
+  expect(material.uniforms['lineBlur']!.value).toBeCloseTo(0.5);
+  pass.render(renderer, 900, 1600, { ...state, scopeTransition: { item: 9, fromLevel: 1, toLevel: 0, elapsedSeconds: 0.025 } });
+  expect(material.uniforms['scope']!.value).toBe(0.5);
   for (const key of ['scopeCircle', 'scopeLens', 'scopeLineBlur'] as const) {
     const texture = material.uniforms[key]!.value as DataTexture;
     expect(texture.image.data).toBe(sprites.native.textures[key].mips[0]!.data);
   }
   expect(material.depthTest).toBe(false);
   expect(material.toneMapped).toBe(false);
-  pass.render(renderer, 1600, 900, { ...state, flashRemaining: 1 });
+  pass.render(renderer, 1600, 900, { ...state, flashRemaining: 4 });
   expect(material.uniforms['scope']!.value).toBe(0);
-  expect(material.uniforms['whiteout']!.value).toBe(1);
+  expect(material.uniforms['flash']!.value).toBeCloseTo(0.072);
+  pass.render(renderer, 1600, 900, { ...state, flashRemaining: 0.62 });
+  expect(material.uniforms['flash']!.value).toBeLessThan(0.003);
+  pass.render(renderer, 1600, 900, { ...state, flashRemaining: 1, flashMode: 'in-eye' });
+  expect(material.uniforms['flash']!.value).toBe(1);
+  render.mockClear();
+  pass.render(renderer, 1600, 900, { ...state, flashRemaining: 1, observerFlashOpacity: 0 });
+  pass.render(renderer, 1600, 900, { ...state, flashRemaining: -1, flashMode: 'in-eye' });
+  expect(render).not.toHaveBeenCalled();
   expect(material.uniforms['apertureScale']!.value.toArray()).toEqual([1600 / lensSize, 900 / lensSize]);
   expect(renderer.autoClear).toBe(true);
   render.mockImplementationOnce(() => { throw new Error('GPU stopped'); });

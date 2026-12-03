@@ -1,17 +1,19 @@
 import {
-  Box3, DepthTexture, DoubleSide, Euler, Group, LessEqualCompare, Matrix3, Matrix4, Mesh, MeshBasicMaterial,
-  MeshDepthMaterial, NearestFilter, OrthographicCamera, PerspectiveCamera, Scene, SkinnedMesh, UnsignedIntType, Vector3, WebGLRenderTarget,
+  Box3, DepthTexture, DoubleSide, Euler, Group, LessEqualCompare, MathUtils, Matrix3, Matrix4, Mesh, MeshBasicMaterial,
+  MeshDepthMaterial, NearestFilter, OrthographicCamera, PerspectiveCamera, Plane, Quaternion, Scene, SkinnedMesh,
+  Triangle, UnsignedIntType, Vector3, WebGLRenderTarget,
   type Material, type WebGLRenderer,
 } from 'three';
 
 import type { NativePlayerKit, SkinnedModel } from '../../data/playerAssetBinary';
 import type { ReplayFrameRecord, ReplayPlayerRecord } from '../../shared/desktop/dto';
+import { frameIndexAtTick } from '../map/replayModel';
 import { HeldWeaponFigure, PlayerModelResources, SkinnedPlayerFigure, type PlayerModels } from './playerFigures';
 import { activeInventoryItem, playerAgentKey, playerWeaponKey } from './playerLooks';
 import { viewmodelLightingUniforms, type PlayerLightingUniforms, type ViewmodelLightingUniforms } from './playerMaterials';
 import {
   ClipSkeletonPose, createPoseRig, playerDeadAt, playerMotion, prepareViewmodelActions, setViewmodelTracks, viewmodelMotionAt, weaponMatrix,
-  type PlayerMotion, type PlayerReplayEvents, type PoseRig, type ViewmodelAction, type WeaponTracks,
+  type PlayerMotion, type PlayerReplayEvents, type PlayerTrack, type PoseRig, type ViewmodelAction, type WeaponTracks,
 } from './playerPose';
 import { verticalFov } from './sceneMath';
 import { skinBounds, type SkinBounds } from './skinBounds';
@@ -19,6 +21,190 @@ import { updateWeaponDisplay } from './weaponDisplay';
 
 const SHADOW_EDGE = 512;
 const RADIANS = Math.PI / 180;
+const CHARM_SWING = 'vibe_charm_swing';
+const CHARM_LIMIT = 28 * RADIANS;
+const CHARM_HISTORY_SECONDS = 1.4;
+
+function charmSpring(age: number): number {
+  // Impulse response of an underdamped spring, faded at the history boundary.
+  return Math.exp(-6 * age) * Math.sin(18 * age) * Math.min(1, (CHARM_HISTORY_SECONDS - age) / 0.25);
+}
+
+/** Effective acceleration in scene axes. Every impulse is reconstructed from replay ticks. */
+export function charmInertia(frames: readonly ReplayFrameRecord[], track: Pick<PlayerTrack, 'weaponFires'>,
+  player: ReplayPlayerRecord, tick: number, tickRate: number, out: Vector3): Vector3 {
+  const oldest = tick - CHARM_HISTORY_SECONDS * tickRate;
+  const sample = (index: number) => frames[index]?.players.find((entry) => entry.id === player.id);
+  const equipped = (entry: ReplayPlayerRecord | undefined): entry is ReplayPlayerRecord =>
+    entry?.alive === true && entry.weapon_item === player.weapon_item
+    && entry.motion?.active_weapon_entity === player.motion?.active_weapon_entity
+    && entry.motion?.pawn_entity === player.motion?.pawn_entity;
+  const last = frameIndexAtTick(frames, tick);
+  let first = last;
+  out.set(0, 0, 0);
+  for (let index = last; index > 0; index--) {
+    const current = frames[index]!, previous = frames[index - 1]!;
+    const age = (tick - current.tick) / tickRate;
+    const dt = (current.tick - previous.tick) / tickRate;
+    const a = sample(index - 1), b = sample(index);
+    if (current.tick <= oldest || dt <= 0 || dt > 0.25 || !equipped(a) || !equipped(b)) break;
+    first = index - 1;
+    const response = charmSpring(age);
+    const yaw = b.yaw * RADIANS;
+    const turn = MathUtils.euclideanModulo(b.yaw - a.yaw + 180, 360) - 180;
+    const lateral = MathUtils.clamp(turn, -480 * dt, 480 * dt) * 0.035;
+    const forward = MathUtils.clamp(b.pitch - a.pitch, -320 * dt, 320 * dt) * 0.018;
+    out.x += response * (lateral * Math.sin(yaw) + forward * Math.cos(yaw));
+    out.z += response * (lateral * Math.cos(yaw) - forward * Math.sin(yaw));
+    const c = sample(index - 2);
+    const previousDt = (previous.tick - (frames[index - 2]?.tick ?? previous.tick)) / tickRate;
+    if (!equipped(c) || previousDt <= 0 || previousDt > 0.25) continue;
+    const change = (axis: 0 | 1 | 2) => {
+      const velocity = (b.position[axis] - a.position[axis]) / dt;
+      const before = (a.position[axis] - c.position[axis]) / previousDt;
+      // Ignore discontinuous position samples such as a teleport.
+      if (Math.max(Math.abs(velocity), Math.abs(before)) > 900) return 0;
+      return MathUtils.clamp(velocity - before, -350, 350) * 0.004 * response;
+    };
+    out.x -= change(0);
+    out.y -= change(2);
+    out.z += change(1);
+  }
+  const since = Math.max(oldest, frames[first]?.tick ?? tick);
+  for (let index = frameIndexAtTick(track.weaponFires, tick); index >= 0; index--) {
+    const shot = track.weaponFires[index]!;
+    if (shot.tick < since) break;
+    if (shot.weapon_item !== player.weapon_item || (shot.weapon_entity !== null
+      && player.motion?.active_weapon_entity != null && shot.weapon_entity !== player.motion.active_weapon_entity)) continue;
+    const yaw = (sample(frameIndexAtTick(frames, shot.tick))?.yaw ?? player.yaw) * RADIANS;
+    const recoil = 0.48 * charmSpring((tick - shot.tick) / tickRate);
+    out.x += recoil * Math.cos(yaw);
+    out.z -= recoil * Math.sin(yaw);
+  }
+  return out;
+}
+
+class ViewmodelCharm {
+  private readonly anchor: Vector3;
+  private readonly rest: Vector3;
+  private readonly clearance: Plane | null;
+  private readonly protectedVertices: number[];
+  private readonly vertices: number[] = [];
+  private readonly skin = new Matrix4();
+  private readonly worldToBind = new Matrix4();
+  private readonly delta = new Matrix4();
+  private readonly gravity = new Vector3();
+  private readonly desired = new Vector3();
+  private readonly point = new Vector3();
+  private readonly swing = new Quaternion();
+  private readonly rotation = new Quaternion();
+  private readonly staticGeometry: Mesh['geometry'] | null;
+  private readonly parent: number;
+
+  constructor(private readonly weapon: HeldWeaponFigure, private readonly bone: number) {
+    const { model, mesh } = weapon;
+    this.parent = model.skeleton.parents[bone]!;
+    const bind = new Matrix4().fromArray(model.inverseBinds, bone * 16).invert();
+    this.anchor = new Vector3().setFromMatrixPosition(bind);
+    this.rest = new Vector3(0, 0, -1).transformDirection(bind);
+    for (let vertex = 0; vertex < model.vertexCount; vertex++) {
+      if (model.joints[vertex * 4] === bone) this.vertices.push(vertex);
+    }
+    this.clearance = this.mountPlane(model);
+    // The root ring meets the mount. Only the chain and pendant outboard
+    // of the ring must stay clear of the receiver side of the mount plane.
+    this.protectedVertices = this.vertices.filter((vertex) => {
+      this.point.fromArray(model.positions, vertex * 3);
+      return this.point.distanceToSquared(this.anchor) > 0.35 ** 2;
+    });
+    // Animated weapons share geometry and move the charm joint. Rigid
+    // weapons have no Three skeleton and use the same transform on the vertices.
+    this.staticGeometry = mesh instanceof SkinnedMesh ? null : mesh.geometry.clone();
+    if (this.staticGeometry !== null) {
+      mesh.geometry = this.staticGeometry;
+      mesh.geometry.computeBoundingBox();
+      const radius = this.vertices.reduce((max, vertex) =>
+        Math.max(max, this.point.fromArray(model.positions, vertex * 3).distanceTo(this.anchor)), 0);
+      mesh.geometry.boundingBox!.expandByPoint(this.point.copy(this.anchor).addScalar(radius));
+      mesh.geometry.boundingBox!.expandByPoint(this.point.copy(this.anchor).addScalar(-radius));
+    }
+  }
+
+  private mountPlane(model: SkinnedModel): Plane | null {
+    const triangle = new Triangle();
+    const hit = new Vector3();
+    const normal = new Vector3();
+    const plane = new Plane();
+    let nearest = 0.75 ** 2;
+    for (let index = 0; index < model.indices.length; index += 3) {
+      const vertex = model.indices[index]!;
+      if (model.joints[vertex * 4] === this.bone) continue;
+      triangle.a.fromArray(model.positions, vertex * 3);
+      triangle.b.fromArray(model.positions, model.indices[index + 1]! * 3);
+      triangle.c.fromArray(model.positions, model.indices[index + 2]! * 3);
+      triangle.getNormal(normal);
+      if (normal.lengthSq() === 0) continue;
+      triangle.closestPointToPoint(this.anchor, hit);
+      const distance = hit.distanceToSquared(this.anchor);
+      if (distance >= nearest) continue;
+      nearest = distance;
+      plane.setFromNormalAndCoplanarPoint(normal, hit);
+    }
+    return nearest < 0.75 ** 2 ? plane : null;
+  }
+
+  private clearsMount(rotation: Quaternion): boolean {
+    const plane = this.clearance!;
+    const { positions } = this.weapon.model;
+    for (const vertex of this.protectedVertices) {
+      this.point.fromArray(positions, vertex * 3);
+      const bindDistance = plane.distanceToPoint(this.point);
+      this.point.sub(this.anchor).applyQuaternion(rotation).add(this.anchor);
+      if (plane.distanceToPoint(this.point) < Math.min(bindDistance, 0) - 0.005) return false;
+    }
+    return true;
+  }
+
+  update(cameraToWorld: Matrix4, inertia: Vector3): void {
+    const { mesh, model } = this.weapon;
+    mesh.updateWorldMatrix(true, false);
+    if (mesh instanceof SkinnedMesh) this.skin.copy(mesh.skeleton.bones[this.parent]!.matrixWorld);
+    this.worldToBind.copy(cameraToWorld).multiply(mesh.matrixWorld).multiply(this.skin).invert();
+    this.gravity.copy(inertia);
+    this.gravity.y = Math.min(-0.4, this.gravity.y - 1);
+    this.desired.copy(this.gravity).transformDirection(this.worldToBind);
+    this.swing.setFromUnitVectors(this.rest, this.desired);
+    const angle = this.swing.angleTo(this.rotation.identity());
+    if (angle > CHARM_LIMIT) this.swing.slerp(this.rotation, 1 - CHARM_LIMIT / angle);
+    if (this.clearance !== null && !this.clearsMount(this.swing)) {
+      let lo = 0, hi = 1;
+      for (let iteration = 0; iteration < 10; iteration++) {
+        const mid = (lo + hi) * 0.5;
+        if (this.clearsMount(this.rotation.identity().slerp(this.swing, mid))) lo = mid;
+        else hi = mid;
+      }
+      this.swing.slerp(this.rotation.identity(), 1 - lo);
+    }
+    this.delta.makeRotationFromQuaternion(this.swing);
+    this.delta.setPosition(this.point.copy(this.anchor).sub(this.desired.copy(this.anchor).applyQuaternion(this.swing)));
+    if (mesh instanceof SkinnedMesh) {
+      mesh.skeleton.bones[this.bone]!.matrixWorld.multiplyMatrices(this.skin, this.delta);
+    } else {
+      const positions = mesh.geometry.getAttribute('position');
+      const normals = mesh.geometry.getAttribute('normal');
+      for (const vertex of this.vertices) {
+        this.point.fromArray(model.positions, vertex * 3).applyMatrix4(this.delta);
+        positions.setXYZ(vertex, this.point.x, this.point.y, this.point.z);
+        this.point.fromArray(model.normals, vertex * 3).applyQuaternion(this.swing);
+        normals.setXYZ(vertex, this.point.x, this.point.y, this.point.z);
+      }
+      positions.needsUpdate = normals.needsUpdate = true;
+    }
+    mesh.frustumCulled = false;
+  }
+
+  dispose(): void { this.staticGeometry?.dispose(); }
+}
 
 export interface ViewmodelProfile {
   /** Horizontal field of view at 4:3, in degrees. */
@@ -58,6 +244,7 @@ export class FirstPersonViewmodelRenderer {
   private readonly resources: PlayerModelResources;
   private readonly shadows = new ViewmodelSunShadow(this.lighting);
   private readonly placement = new Float32Array(16);
+  private readonly inertialAcceleration = new Vector3();
   private readonly action: ViewmodelAction = { clip: null, idle: null, age: 0, idleAge: 0 };
   private readonly tracks: WeaponTracks = { first: null, second: null, phase: 0, secondPhase: 0, weight: 0, secondWeight: 0 };
   private readonly preparedItems = new Set<number>();
@@ -68,6 +255,7 @@ export class FirstPersonViewmodelRenderer {
   private wpn = -1;
   private arms: SkinnedPlayerFigure | null = null;
   private weapon: HeldWeaponFigure | null = null;
+  private charm: ViewmodelCharm | null = null;
   private frames: readonly ReplayFrameRecord[] = [];
   private tickRate = 64;
   private events: PlayerReplayEvents | undefined;
@@ -156,6 +344,8 @@ export class FirstPersonViewmodelRenderer {
         const resources = this.resources.upload(held);
         if (resources !== null) {
           this.weapon = new HeldWeaponFigure(held, resources, kit, this.worldLighting, this.lighting);
+          const anchor = held.attachments.get(CHARM_SWING);
+          if (anchor !== undefined) this.charm = new ViewmodelCharm(this.weapon, anchor.boneIndex);
           this.source.add(this.weapon.mesh);
         }
       }
@@ -203,6 +393,11 @@ export class FirstPersonViewmodelRenderer {
       weapon.mesh.matrix.fromArray(this.placement);
       weapon.mesh.matrixWorldNeedsUpdate = true;
       weapon.evaluate(this.tracks, this.action.idle, this.action.idleAge);
+      const track = motion.get(player.id);
+      if (this.charm !== null && track !== undefined) {
+        charmInertia(this.frames, track, player, tick, this.tickRate, this.inertialAcceleration);
+        this.charm.update(frame.cameraToWorld, this.inertialAcceleration);
+      }
       updateWeaponDisplay(weapon.display, activeInventoryItem(player));
     }
     this.visible = true;
@@ -257,6 +452,8 @@ export class FirstPersonViewmodelRenderer {
   }
 
   private dropWeapon(): void {
+    this.charm?.dispose();
+    this.charm = null;
     this.weapon?.dispose();
     this.weapon = null;
   }

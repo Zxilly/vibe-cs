@@ -5,7 +5,7 @@ import { Matrix4, Mesh, OrthographicCamera, ShaderLib, SkinnedMesh, Vector3, Vec
   type MeshBasicMaterial, type WebGLProgramParametersWithUniforms, type WebGLRenderer } from 'three';
 import { describe, expect, it, vi } from 'vitest';
 
-import { readPlayerKit, readSkinnedModel, type NativeActionClip, type PlayerPose } from '../../data/playerAssetBinary';
+import { readPlayerKit, readSkinnedModel, type NativeActionClip, type PlayerPose, type SkinnedModel } from '../../data/playerAssetBinary';
 import { mockAgentModel, mockPlayerKit, mockWeaponModel } from '../../dev/mockPlayerAssets';
 import type { ReplayFrameRecord, ReplayPlayerRecord } from '../../shared/desktop/dto';
 import { replayMotion } from '../../test/fixtures/matchAnalysis';
@@ -13,7 +13,7 @@ import { frameIndexAtTick } from '../map/replayModel';
 import { playerAgentKey, playerWeaponKey, viewmodelAssetNeeds } from './playerLooks';
 import { playerLightingUniforms } from './playerMaterials';
 import { createPoseRig, playerMotion, viewmodelMotionAt, type PlayerReplayEvents, type ViewmodelAction } from './playerPose';
-import { CLASSIC_VIEWMODEL_PROFILE, FirstPersonViewmodelRenderer, type ViewmodelFrame } from './viewmodelRenderer';
+import { charmInertia, CLASSIC_VIEWMODEL_PROFILE, FirstPersonViewmodelRenderer, type ViewmodelFrame } from './viewmodelRenderer';
 
 const TICK_RATE = 64;
 const CAMERA = new Matrix4().makeRotationY(Math.PI / 2).setPosition(90, 70, 30);
@@ -54,7 +54,7 @@ function kitWithActions() {
     ...[2, 7, 9, 42, 44, 61].map((item) => [item, { ...weapon, item, viewmodelActions: actions }] as const)]) };
 }
 
-function setup() {
+function setup(decorate: (gun: SkinnedModel) => SkinnedModel = (gun) => gun) {
   const light = playerLightingUniforms();
   const viewmodel = new FirstPersonViewmodelRenderer(() => true, light);
   const arms = readSkinnedModel(mockAgentModel(5036, 'firstperson'), 'agent', 'firstperson');
@@ -64,10 +64,101 @@ function setup() {
   const muzzle = attachments.get('muzzle_flash')!;
   attachments.set('muzzle_flash', { ...muzzle, boneIndex: 1 });
   const models = { kit: fixtures, agents: new Map([[playerAgentKey(player(), 'firstperson')!, arms]]),
-    weapons: new Map([[playerWeaponKey(player(), 'firstperson')!, { ...gun, attachments }]]) };
+    weapons: new Map([[playerWeaponKey(player(), 'firstperson')!, decorate({ ...gun, attachments })]]) };
   viewmodel.setModels(models);
   return { viewmodel, light, models };
 }
+
+describe('first-person charm', () => {
+  const anchor = new Vector3(10, -1.1, 0);
+  const down = new Vector3(0, 0, -1);
+  const tip = anchor.clone().addScaledVector(down, 2);
+  function decorated(gun: SkinnedModel, animated: boolean): SkinnedModel {
+    const bone = gun.skeleton.bones.length;
+    const vertex = gun.vertexCount;
+    const name = 'vibe_charm_swing';
+    const { bind, bones, parents } = gun.skeleton;
+    return {
+      ...gun, rig: animated ? gun.rig : null,
+      attachments: new Map([...gun.attachments, [name, {
+        name, boneIndex: bone, localPosition: [0, 0, 0], localRotation: [0, 0, 0, 1],
+      }]]),
+      skeleton: { bones: [...bones, name], parents: [...parents, 0],
+        bind: { frames: 1, translations: Float32Array.from([...bind.translations, ...anchor.toArray()]),
+          rotations: Float32Array.from([...bind.rotations, 0, 0, 0, 1]),
+          scales: Float32Array.from([...bind.scales, 1]) } },
+      inverseBinds: Float32Array.from([...gun.inverseBinds,
+        ...new Matrix4().makeTranslation(-anchor.x, -anchor.y, -anchor.z).elements]),
+      vertexCount: vertex + 3,
+      positions: Float32Array.from([...gun.positions, ...anchor.toArray(), ...tip.toArray(), tip.x + 0.1, tip.y, tip.z]),
+      normals: Float32Array.from([...gun.normals, 0, -1, 0, 0, -1, 0, 0, -1, 0]),
+      uvs: Float32Array.from([...gun.uvs, 0, 0, 0, 1, 1, 1]),
+      joints: Uint8Array.from([...gun.joints, bone, 0, 0, 0, bone, 0, 0, 0, bone, 0, 0, 0]),
+      weights: Uint8Array.from([...gun.weights, 255, 0, 0, 0, 255, 0, 0, 0, 255, 0, 0, 0]),
+      indices: Uint16Array.from([...gun.indices, vertex, vertex + 1, vertex + 2]),
+      draws: [...gun.draws, { first: gun.indices.length, count: 3, material: 0 }],
+    };
+  }
+
+  it('reconstructs a continuous, damped response to turn, strafe, jump and recoil at arbitrary seek order', () => {
+    const subject = player();
+    const still = [frame(100), frame(104), frame(108, subject)];
+    const stimuli = [
+      { frames: [frame(100, player({ yaw: 170 })), frame(104, player({ yaw: 170 })), frame(108, player({ yaw: -170 }))],
+        axis: 'z' },
+      { frames: [frame(100), frame(104), frame(108, player({ position: [100, 42, 5] }))], axis: 'z' },
+      { frames: [frame(100), frame(104), frame(108, player({ position: [100, 30, 14] }))], axis: 'y' },
+      { frames: still, fires: frame(108, subject, 108).weapon_fires, axis: 'x' },
+    ] as const;
+    for (const stimulus of stimuli) {
+      const track = { weaponFires: 'fires' in stimulus ? stimulus.fires! : [] };
+      const out = new Vector3();
+      const sample = (tick: number) => charmInertia(stimulus.frames, track, subject, tick, TICK_RATE, out).clone();
+      expect(sample(108).length()).toBe(0);
+      expect(sample(108.01).length()).toBeLessThan(0.01);
+      const peak = sample(112);
+      expect(Math.abs(peak[stimulus.axis])).toBeGreaterThan(0.15);
+      expect(peak.dot(sample(123))).toBeLessThan(0);
+      expect(sample(200).length()).toBe(0);
+      expect(sample(112)).toEqual(peak);
+    }
+    expect(charmInertia(still, { weaponFires: [] }, subject, 112, TICK_RATE, new Vector3()).length()).toBe(0);
+  });
+
+  it.each([true, false])('holds the ring in place and limits the swing against the receiver (animated=%s)', (animated) => {
+    const { viewmodel } = setup((gun) => decorated(gun, animated));
+    const subject = player();
+    const run = (y: number) => [frame(100), frame(104), frame(108, player({ position: [100, y, 5] }))];
+    const sample = (tick: number, cameraToWorld = CAMERA) => {
+      expect(viewmodel.update({ player: subject, tick, cameraToWorld })).toBe(true);
+      const mesh = (viewmodel.scene.getObjectsByProperty('isMesh', true) as Mesh[]).at(-1)!;
+      const first = mesh.geometry.getAttribute('position').count - 3;
+      expect(mesh instanceof SkinnedMesh).toBe(animated);
+      expect(mesh.getVertexPosition(first, new Vector3()).distanceTo(anchor)).toBeLessThan(1e-5);
+      return mesh.getVertexPosition(first + 1, new Vector3());
+    };
+
+    viewmodel.setReplay(run(30), TICK_RATE);
+    expect(sample(108).distanceTo(tip)).toBeLessThan(1e-5);
+    const pitchedCamera = CAMERA.clone().multiply(new Matrix4().makeRotationX(0.2));
+    const pitched = sample(108, pitchedCamera).sub(anchor).normalize();
+    expect(pitched.angleTo(down)).toBeCloseTo(0.2, 4);
+
+    viewmodel.setReplay(run(8), TICK_RATE);
+    const outward = sample(112);
+    expect(outward.y).toBeLessThan(-1.9);
+    expect(outward.clone().sub(anchor).angleTo(down) * 180 / Math.PI).toBeCloseTo(28, 3);
+    sample(140);
+    sample(100);
+    expect(sample(112)).toEqual(outward);
+
+    viewmodel.setReplay(run(52), TICK_RATE);
+    const inward = sample(112);
+    expect(inward.y).toBeGreaterThan(-1.08);
+    expect(inward.y).toBeLessThanOrEqual(-0.995);
+    viewmodel.dispose();
+  });
+});
 
 function apertureRenderer() {
   const viewport = new Vector4(10, 20, 400, 200);
@@ -370,7 +461,11 @@ it.skipIf(process.env['VIBE_PLAYER_OUT'] === undefined)('keeps FalleN’s instal
     return { index: nearestIndex, distance: nearestDistance };
   };
   const handguard = nearest(candidates(0, nameTag));
-  const ring = nearest(candidates(nameTag + 1, gun.materials.length));
+  const charmVertices = [...candidates(nameTag + 1, gun.materials.length)];
+  const ring = nearest(new Set(charmVertices));
+  const pendant = charmVertices.find((vertex) => gun.positions[vertex * 3 + 2]! < anchor.z - 1)!;
+  const joint = gun.attachments.get('vibe_charm_swing')!.boneIndex;
+  const parent = gun.skeleton.parents[joint]!;
   expect(handguard.distance).toBeLessThan(0.05);
   expect(ring.distance).toBeLessThan(0.15);
 
@@ -386,14 +481,16 @@ it.skipIf(process.env['VIBE_PLAYER_OUT'] === undefined)('keeps FalleN’s instal
     const posedVertex = (index: number) => mesh.getVertexPosition(index, new Vector3()).applyMatrix4(mesh.matrixWorld);
     const posedRing = posedVertex(ring.index);
     expect(posedRing.distanceTo(posedVertex(handguard.index))).toBeLessThan(0.15);
-    return posedRing;
+    const parentBind = mesh.skeleton.bones[parent]!.matrixWorld.clone().invert();
+    return { ring: posedRing, pendant: mesh.getVertexPosition(pendant, new Vector3()).applyMatrix4(parentBind) };
   };
   try {
     const idle = pose(103, false);
     const firing = pose(110, false);
-    expect(firing.distanceTo(idle)).toBeGreaterThan(0.01);
+    expect(firing.ring.distanceTo(idle.ring)).toBeGreaterThan(0.01);
+    expect(firing.pendant.distanceTo(idle.pendant)).toBeGreaterThan(0.01);
     pose(110, true);
-    expect(pose(110, false).distanceTo(firing)).toBeLessThan(1e-5);
+    expect(pose(110, false)).toEqual(firing);
   } finally {
     viewmodel.dispose();
   }

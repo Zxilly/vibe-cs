@@ -3,6 +3,8 @@
 //! the resulting rigid vertices in the weapon's bind space.
 use std::collections::BTreeMap;
 
+use serde::Serialize;
+
 use super::{
     Source, Unpainted,
     format::{Attachment as NamedAttachment, MODEL},
@@ -20,11 +22,44 @@ use crate::{
 const NAMETAG: &str = "weapons/models/shared/nametag/nametag_module.vmdl";
 const STATTRAK: &str = "weapons/models/shared/stattrak/stattrak_module.vmdl";
 const STATTRAK_KNIFE: &str = "weapons/models/shared/stattrak/stattrak_module_knife.vmdl";
+const CHARM_SWING: &str = "vibe_charm_swing";
 
 pub(super) struct Accessories {
     pub(super) stattrak: bool,
     pub(super) name_tag: bool,
     pub(super) charm: Option<(u32, Option<[f32; 3]>)>,
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case", tag = "accessory", content = "id")]
+enum Accessory {
+    StatTrak,
+    NameTag,
+    Charm(u32),
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case", tag = "reason", content = "entry")]
+enum Omission {
+    MissingMount,
+    UnknownCharm,
+    MissingVpkEntry(String),
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize)]
+pub(super) struct AccessoryDiagnostic {
+    #[serde(flatten)]
+    accessory: Accessory,
+    #[serde(flatten)]
+    omission: Omission,
+}
+
+fn optional_accessory<T>(load: Result<T>) -> Result<std::result::Result<T, Omission>> {
+    match load {
+        Ok(part) => Ok(Ok(part)),
+        Err(SourceAssetError::EntryNotFound(entry)) => Ok(Err(Omission::MissingVpkEntry(entry))),
+        Err(error) => Err(error),
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -142,9 +177,10 @@ pub(super) fn assemble_weapon_accessories(
     accessories: &Accessories,
     edge: u32,
     assembled: &mut Assembled,
-) -> Result<()> {
+) -> Result<Vec<AccessoryDiagnostic>> {
+    let mut diagnostics = Vec::new();
     if !accessories.stattrak && !accessories.name_tag && accessories.charm.is_none() {
-        return Ok(());
+        return Ok(diagnostics);
     }
     let poses = model
         .skeleton
@@ -152,55 +188,85 @@ pub(super) fn assemble_weapon_accessories(
         .map(|bone| bone.bind)
         .collect::<Vec<_>>();
     let transforms = world(model.skeleton.iter().map(|bone| bone.parent), &poses);
-    if accessories.stattrak
-        && let Some((mount, bone)) =
-            mounted(&assembled.attachments, &transforms, "stattrak", legacy)
-    {
+    let mut build = |accessory, name, path: Option<&str>, offset| -> Result<()> {
+        let omission = if let Some((mut mount, parent)) =
+            mounted(&assembled.attachments, &transforms, name, legacy)
+        {
+            if let Some(path) = path {
+                let hangs = matches!(accessory, Accessory::Charm(_));
+                if let Some(offset) = offset {
+                    // Economy coordinates are already in the weapon model's bind
+                    // space. The selected body mount supplies rotation and parent.
+                    mount.translation = offset;
+                }
+                optional_accessory(append_accessory(
+                    source,
+                    path,
+                    mount,
+                    (parent, transforms[parent]),
+                    hangs,
+                    edge,
+                    assembled,
+                ))?
+                .err()
+            } else {
+                Some(Omission::UnknownCharm)
+            }
+        } else {
+            Some(Omission::MissingMount)
+        };
+        if let Some(omission) = omission {
+            let diagnostic = AccessoryDiagnostic {
+                accessory,
+                omission,
+            };
+            eprintln!(
+                "weapon_accessory {}",
+                serde_json::json!({
+                    "weapon": assembled.model_path,
+                    "legacy_body": legacy,
+                    "diagnostic": diagnostic,
+                })
+            );
+            diagnostics.push(diagnostic);
+        }
+        Ok(())
+    };
+
+    if accessories.stattrak {
         let knife = model
             .meshes
             .iter()
             .flat_map(|mesh| &mesh.draws)
             .any(|draw| draw.material.contains("/knife/"));
         let path = if knife { STATTRAK_KNIFE } else { STATTRAK };
-        append_accessory(source, path, mount, bone, false, edge, assembled)?;
+        build(Accessory::StatTrak, "stattrak", Some(path), None)?;
     }
-    if accessories.name_tag
-        && let Some((mount, bone)) = mounted(&assembled.attachments, &transforms, "nametag", legacy)
-    {
-        append_accessory(source, NAMETAG, mount, bone, false, edge, assembled)?;
+    if accessories.name_tag {
+        build(Accessory::NameTag, "nametag", Some(NAMETAG), None)?;
     }
-    if let Some((id, offset)) = accessories.charm
-        && let Some((mut mount, bone)) =
-            mounted(&assembled.attachments, &transforms, "keychain", legacy)
-        && let Some(path) = source.schema()?.charms.get(&id)
-    {
-        if let Some(offset) = offset.filter(|values| values.iter().all(|axis| axis.abs() <= 256.0))
-        {
-            // Economy coordinates are already in the weapon model's bind
-            // space. The attachment still provides the animated parent.
-            mount.translation = offset;
-        }
-        append_accessory(source, path, mount, bone, true, edge, assembled)?;
+    if let Some((id, offset)) = accessories.charm {
+        let schema = source.schema()?;
+        build(
+            Accessory::Charm(id),
+            "keychain",
+            schema.charms.get(&id).map(String::as_str),
+            offset.filter(|values| values.iter().all(|axis| axis.abs() <= 256.0)),
+        )?;
     }
-    Ok(())
+    Ok(diagnostics)
 }
 
 fn append_accessory(
     source: &Source,
     path: &str,
     mount: Motion,
-    bone: usize,
+    (parent, parent_world): (usize, Motion),
     hangs: bool,
     edge: u32,
     target: &mut Assembled,
 ) -> Result<()> {
-    let mut model = match read_model(source, path) {
-        Ok(model) => model,
-        // If an older install lacks the accessory, the weapon can still be
-        // drawn. Package faults remain visible at the usual load seam.
-        Err(SourceAssetError::EntryNotFound(_)) => return Ok(()),
-        Err(error) => return Err(error),
-    };
+    let mut model = read_model(source, path)?;
     if model.skeleton.is_empty() {
         model.skeleton.push(Bone {
             name: "root".to_owned(),
@@ -241,7 +307,24 @@ fn append_accessory(
     let index_base = target.triangles.len() * 3;
     let mat_base = target.materials.len();
     let tex_base = target.textures.len();
-    let bone = u8::try_from(bone).map_err(|_| MODEL.invalid("accessory bone"))?;
+    let bone = u8::try_from(if hangs { target.bones.len() } else { parent })
+        .map_err(|_| MODEL.invalid("accessory bone"))?;
+    if hangs {
+        // The chain root follows the selected weapon bone until the POV pass
+        // adds swing. Both its bind and anchor fit the existing VSKM fields.
+        target.bones.push(Bone {
+            name: CHARM_SWING.to_owned(),
+            parent: Some(parent),
+            bind: parent_world.inverse().after(mount),
+        });
+        target.inverse_binds.push(mount.inverse().rows());
+        target.attachments.push(NamedAttachment {
+            name: CHARM_SWING.to_owned(),
+            bone_index: usize::from(bone),
+            local_position: Motion::IDENTITY.translation,
+            local_rotation: Motion::IDENTITY.rotation,
+        });
+    }
     target
         .positions
         .extend(part.positions.into_iter().map(|point| placed.apply(point)));
@@ -296,6 +379,70 @@ mod tests {
     // Mirage idle, FalleN's Fire Serpent, replay attributes 300–302.
     const FALLEN_CHARM: [u32; 3] = [1_092_993_635, 1_054_731_433, 1_081_021_402];
 
+    fn mount(name: &str, bone_index: usize, local_position: [f32; 3]) -> NamedAttachment {
+        NamedAttachment {
+            name: name.to_owned(),
+            bone_index,
+            local_position,
+            local_rotation: Motion::IDENTITY.rotation,
+        }
+    }
+
+    #[test]
+    fn missing_vpk_accessory_is_reported_by_the_builder() {
+        let directory = tempfile::tempdir().unwrap();
+        std::fs::write(
+            directory.path().join("pak01_dir.vpk"),
+            include_bytes!("../../tests/fixtures/de_fixture.vpk"),
+        )
+        .unwrap();
+        let store = Cs2AssetStore::open(directory.path()).unwrap();
+        player_assets::with_source(&store, |source| {
+            let mut model = Model::default();
+            model.skeleton.push(Bone {
+                name: "weapon".to_owned(),
+                parent: None,
+                bind: Motion::IDENTITY,
+            });
+            let mut target = Assembled {
+                model_path: "test_weapon.vmdl".to_owned(),
+                attachments: vec![mount("stattrak", 0, [0.0; 3])],
+                ..Assembled::default()
+            };
+            let diagnostics = assemble_weapon_accessories(
+                source,
+                &model,
+                false,
+                &Accessories { stattrak: true, name_tag: true, charm: None },
+                128,
+                &mut target,
+            )?;
+            assert!(target.positions.is_empty());
+            assert_eq!(
+                serde_json::to_value(&diagnostics).unwrap(),
+                serde_json::json!([
+                    { "accessory": "stat_trak", "reason": "missing_vpk_entry", "entry": format!("{STATTRAK}_c") },
+                    { "accessory": "name_tag", "reason": "missing_mount" }
+                ])
+            );
+            Ok(())
+        }).unwrap();
+    }
+
+    #[test]
+    fn charm_mounts_select_each_body_independently() {
+        let attachments = [
+            mount("keychain", 0, [1.0, 2.0, 3.0]),
+            mount("keychain_legacy", 1, [-1.0, -2.0, -3.0]),
+        ];
+        let poses = [Motion::IDENTITY; 2];
+        let (modern, modern_bone) = mounted(&attachments, &poses, "keychain", false).unwrap();
+        let (legacy, legacy_bone) = mounted(&attachments, &poses, "keychain", true).unwrap();
+        assert_ne!(modern.translation, legacy.translation);
+        assert_eq!([modern_bone, legacy_bone], [0, 1]);
+        assert!(mounted(&attachments[1..], &poses, "keychain", false).is_none());
+    }
+
     #[test]
     #[ignore = "requires VIBE_CS2_INSTALL pointing at a real CS2 installation"]
     fn fallen_charm_stays_on_the_legacy_ak_handguard() {
@@ -312,7 +459,7 @@ mod tests {
             let parent = weapon.attachments.iter().find(|a| a.name == "keychain_legacy").unwrap().bone_index;
             let body_vertices = weapon.positions.len();
             let anchor = FALLEN_CHARM.map(f32::from_bits);
-            assemble_weapon_accessories(
+            let diagnostics = assemble_weapon_accessories(
                 source,
                 &model,
                 true,
@@ -320,6 +467,7 @@ mod tests {
                 128,
                 &mut weapon,
             )?;
+            assert!(diagnostics.is_empty());
             let distance = |a: [f32; 3], b: [f32; 3]| {
                 a.into_iter().zip(b).map(|(a,b)| (a-b).powi(2)).sum::<f32>().sqrt()
             };
@@ -335,7 +483,12 @@ mod tests {
             #[allow(clippy::cast_precision_loss, reason = "bounded vertex count")]
             let centre_z = charm.iter().map(|p| p[2]).sum::<f32>() / charm.len() as f32;
             assert!(centre_z < anchor[2] - 0.5, "charm hangs below the ring");
-            assert!(weapon.joints[body_vertices..].iter().all(|j| usize::from(j[0]) == parent));
+            let root = weapon.attachments.iter().find(|a| a.name == CHARM_SWING).unwrap().bone_index;
+            assert_eq!(weapon.bones[root].parent, Some(parent));
+            assert!(weapon.joints[body_vertices..].iter().all(|j| usize::from(j[0]) == root));
+            let binds = weapon.bones.iter().map(|bone| bone.bind).collect::<Vec<_>>();
+            let transforms = world(weapon.bones.iter().map(|bone| bone.parent), &binds);
+            assert!(distance(transforms[root].translation, anchor) < 0.0001);
             Ok(())
         }).expect("FalleN charm on the AK handguard");
     }
@@ -349,17 +502,37 @@ mod tests {
             let path = "weapons/models/ak47/weapon_rif_ak47.vmdl";
             let bytes = source.read(path)?;
             let model = read_model(source, path)?;
+            let binds = model
+                .skeleton
+                .iter()
+                .map(|bone| bone.bind)
+                .collect::<Vec<_>>();
+            let transforms = world(model.skeleton.iter().map(|bone| bone.parent), &binds);
+            let resource = Resource::parse(&bytes)?;
+            let legacy = player_assets::weapon_body(&model, true);
+            let modern = player_assets::weapon_body(&model, false);
+            let legacy_mounts = selected_attachments(&resource, &legacy, &model.skeleton)?;
+            let modern_mounts = selected_attachments(&resource, &modern, &model.skeleton)?;
+            assert_ne!(
+                mounted(&legacy_mounts, &transforms, "keychain", true)
+                    .unwrap()
+                    .0
+                    .translation,
+                mounted(&modern_mounts, &transforms, "keychain", false)
+                    .unwrap()
+                    .0
+                    .translation,
+                "legacy and modern handguards have separate authored mounts"
+            );
             for (stattrak, nametag, charm, label) in [
                 (true, false, None, "StatTrak"),
                 (false, true, None, "name tag"),
                 (false, false, Some((24, Some([4.0, 0.5, 1.5]))), "charm 24"),
             ] {
-                let meshes = player_assets::weapon_body(&model, false);
-                let mut weapon = assemble(source, &model, &meshes, true, WEAPON_EDGE, &Unpainted)?;
-                weapon.attachments =
-                    selected_attachments(&Resource::parse(&bytes)?, &meshes, &weapon.bones)?;
+                let mut weapon = assemble(source, &model, &modern, true, WEAPON_EDGE, &Unpainted)?;
+                weapon.attachments = selected_attachments(&resource, &modern, &weapon.bones)?;
                 let base = weapon.triangles.len();
-                assemble_weapon_accessories(
+                let diagnostics = assemble_weapon_accessories(
                     source,
                     &model,
                     false,
@@ -371,6 +544,7 @@ mod tests {
                     WEAPON_EDGE,
                     &mut weapon,
                 )?;
+                assert!(diagnostics.is_empty());
                 let additional = weapon.triangles.len() - base;
                 assert!(additional > 0, "{label} had no triangles");
                 let expected = match label {

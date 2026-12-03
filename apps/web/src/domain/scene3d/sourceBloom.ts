@@ -1,6 +1,5 @@
-// CS2 port of Renderer/Renderer/PostProcess/BloomRenderer.cs, ValveResourceFormat
-// eae48c065659747a133cb01eab331981c9f29894. Copyright (c) 2015 ValveResourceFormat
-// Contributors. MIT license distributed in public/licenses/ValveResourceFormat-MIT.txt.
+// The pass order follows ValveResourceFormat's BloomRenderer.cs (MIT, see public/licenses).
+// The fullscreen programs come from the CS2 1.42.0.1 PC pixel shaders.
 import {
   BufferGeometry, Float32BufferAttribute, GLSL3, HalfFloatType, LinearFilter,
   Mesh, NoBlending, OrthographicCamera, RawShaderMaterial, Scene, Texture,
@@ -88,7 +87,7 @@ export class SourceBloom {
   }
 
   // The input is the resolved linear scene. The optional effects texture contains
-  // linear particle colors. The accumulated texture is consumed by the final VRF composite.
+  // linear particle colors. The accumulated texture is consumed by the final post-process pass.
   render(renderer: WebGLRenderer, sceneColor: Texture, effectsBloom: Texture | null,
     width: number, height: number, exposure: number, mapBloom: SourceBloomSettings | null,
     biasScale: number, exposureTexture: Texture | null, sceneDepth: Texture | null): Texture {

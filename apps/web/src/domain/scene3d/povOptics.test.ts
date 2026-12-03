@@ -3,7 +3,7 @@ import type { DataTexture, Mesh, RawShaderMaterial, Scene, WebGLRenderer } from 
 
 import { nativeSpriteFixture } from '../../data/utilitySprites.fixture';
 import {
-  POV_WEAPON_ZOOM, PovScreenOverlayPass, povFlashAlpha, povIronsightOpacity, povVerticalFov, povZoomFov,
+  POV_WEAPON_ZOOM, PovScreenOverlayPass, povFlashAlpha, povFlashAlphas, povIronsightOpacity, povVerticalFov, povZoomFov,
   solvePovCameraAngles, solvePovEyeHeight, solveViewmodelBobAndSway,
 } from './povOptics';
 
@@ -89,7 +89,9 @@ it('interpolates camera zoom from the previous level using the destination VData
 it('draws only active overlays with the aperture aspect and leaves renderer state intact', () => {
   let triangle: Mesh | undefined;
   const render = vi.fn((scene: Scene) => { triangle = scene.children[0] as Mesh; });
-  const renderer = { autoClear: true, render } as unknown as WebGLRenderer;
+  const copyFramebufferToTexture = vi.fn();
+  const renderer = { autoClear: true, render, copyFramebufferToTexture,
+    getCurrentViewport: () => ({ x: 42, y: 6 }) } as unknown as WebGLRenderer;
   const pass = new PovScreenOverlayPass();
   const state = { hideViewModelWhenZoomed: false, scopeAlpha: 1, flashRemaining: 0, flashMaxAlpha: 255, scopeInaccuracy: 0.5, movement: 0 };
   pass.render(renderer, 1600, 900, state);
@@ -116,13 +118,22 @@ it('draws only active overlays with the aperture aspect and leaves renderer stat
   }
   expect(material.depthTest).toBe(false);
   expect(material.toneMapped).toBe(false);
-  pass.render(renderer, 1600, 900, { ...state, flashRemaining: 4 });
-  expect(material.uniforms['scope']!.value).toBe(0);
-  expect(material.uniforms['flash']!.value).toBeCloseTo(0.072);
-  pass.render(renderer, 1600, 900, { ...state, flashRemaining: 0.62 });
-  expect(material.uniforms['flash']!.value).toBeLessThan(0.003);
+  const flashed = { ...state, flashOnsetTick: 101, flashRemaining: 4, flashDuration: 5, flashViewId: 'player1' };
+  pass.render(renderer, 1600, 900, { ...state, flashCaptureOnsetTick: 101, flashViewId: 'player1' });
+  const [screenshot, origin] = copyFramebufferToTexture.mock.calls[0]!;
+  expect(origin.toArray()).toEqual([42, 6]);
+  pass.render(renderer, 1600, 900, flashed);
+  const flash = triangle!.material as RawShaderMaterial;
+  expect(flash).not.toBe(material);
+  expect(flash.uniforms.flashAlpha!.value).toBeCloseTo(0.072);
+  expect(flash.uniforms.screenshotAlpha!.value).toBeCloseTo(povFlashAlphas(flashed)[1]);
+  expect(flash.uniforms.flashFrame!.value).toBe(screenshot);
+  expect(flash.uniforms.sceneFrame!.value).not.toBe(screenshot);
+  pass.render(renderer, 1600, 900, { ...flashed, flashRemaining: 0.62, flashViewId: 'player2' });
+  expect(flash.uniforms.flashAlpha!.value).toBeLessThan(0.003);
+  expect(flash.uniforms.screenshotAlpha!.value).toBe(0);
   pass.render(renderer, 1600, 900, { ...state, flashRemaining: 1, flashMode: 'in-eye' });
-  expect(material.uniforms['flash']!.value).toBe(1);
+  expect(flash.uniforms.flashAlpha!.value).toBeCloseTo(1);
   render.mockClear();
   pass.render(renderer, 1600, 900, { ...state, flashRemaining: 1, observerFlashOpacity: 0 });
   pass.render(renderer, 1600, 900, { ...state, flashRemaining: -1, flashMode: 'in-eye' });

@@ -121,6 +121,23 @@ it('renders only the composite when depth is absent and clears AO when disconnec
   post.dispose();
 });
 
+it('uses CS2 LUT texel centers and defaults to an unfaded display', () => {
+  const { renderer, draws } = gpu();
+  const post = new ScenePostProcess({ ...lighting, colorCorrection: { size: 32, data: new Uint8Array(32 ** 3 * 4) } }, renderer);
+  post.begin(renderer, 8, 6);
+  post.present(renderer, null, new PerspectiveCamera(), null);
+  const { uniforms } = draws.mock.results[0]!.value.material;
+  expect(uniforms.correctionUv!.value.toArray()).toEqual([0.96875, 0.015625]);
+  expect(uniforms.viewFadeColor!.value.toArray()).toEqual([0, 0, 0, 0]);
+  expect(uniforms.fullScreenGamma!.value).toBe(2.2);
+  post.setView({ fadeColor: [1, 0.5, 0.25, 0.6], fadeMode: 1, colorCorrectionDefaultWeight: 0.2, fullScreenGamma: 2.4 });
+  expect(uniforms.viewFadeColor!.value.toArray()).toEqual([1, 0.5, 0.25, 0.6]);
+  expect(uniforms.fadeMode!.value).toBe(1);
+  expect(uniforms.colorCorrectionDefaultWeight!.value).toBe(0.2);
+  expect(uniforms.fullScreenGamma!.value).toBe(2.4);
+  post.dispose();
+});
+
 it('runs AO once before metering and bloom and keeps their original HDR input', () => {
   const { renderer, draws } = gpu();
   const exposure = vi.spyOn(SourceExposure.prototype, 'render').mockReturnValue(new Texture());
@@ -174,19 +191,5 @@ it('limits directly applied AO to the current frame', () => {
   post.present(renderer, null, camera, 0);
   expect(draws).toHaveBeenCalledTimes(5);
   expect(draws.mock.results[4]!.value.ao).toBe(false);
-  post.dispose();
-});
-
-it('forwards authored metering settings to enabled auto-exposure', () => {
-  const { renderer } = gpu();
-  const metering = vi.spyOn(SourceExposure.prototype, 'setMetering');
-  const post = new ScenePostProcess({
-    ...lighting, exposure: { ...lighting.exposure, enabled: true, max: 2 },
-  }, renderer);
-  const bounds = { minShadowLum: 0, maxShadowLum: 0.5, minHighlightLum: 2, maxHighlightLum: 8 };
-  post.setExposureMetering(bounds);
-  expect(metering).toHaveBeenLastCalledWith(bounds);
-  post.setExposureMetering(null);
-  expect(metering).toHaveBeenLastCalledWith(null);
   post.dispose();
 });

@@ -1,7 +1,7 @@
 import {
   BufferGeometry, Color, Data3DTexture, DepthTexture, Float32BufferAttribute, Group, HalfFloatType, LinearFilter, LinearSRGBColorSpace,
   Mesh, MeshBasicMaterial, NoBlending, OrthographicCamera, RGBAFormat, Scene, ShaderMaterial, SRGBColorSpace, Texture,
-  UnsignedIntType, Vector3, Vector4, WebGLRenderTarget, type Camera,
+  UnsignedIntType, Vector2, Vector3, Vector4, WebGLRenderTarget, type Camera,
   type PerspectiveCamera, type WebGLRenderer,
 } from 'three';
 
@@ -12,7 +12,7 @@ import { tonemapCurve } from './mapSceneMath';
 import { TONEMAP } from './mapSceneShaders';
 import { sourceAmbientOcclusionComposite, SourceAmbientOcclusionPass } from './sourceAmbientOcclusion';
 import { SourceBloom, sourceBloomStrengths, sourceEffectsOnlyBloom } from './sourceBloom';
-import { exposureVertex, SourceExposure, type SourceExposureMetering } from './sourceExposure';
+import { exposureVertex, SourceExposure } from './sourceExposure';
 
 const defaultAmbientOcclusionStrength = 0.35;
 
@@ -77,18 +77,29 @@ class MultisampledScene {
   }
 }
 
-// Port of ValveResourceFormat's post_processing.frag.slang (MIT, see public/licenses).
-// Screen bloom is composed in display space, while add and blur precede the filmic curve.
+export interface ScenePostProcessView {
+  readonly colorCorrectionDefaultWeight?: number;
+  readonly fadeColor?: readonly [number, number, number, number];
+  readonly fadeMode?: number;
+  readonly fullScreenGamma?: number;
+}
+
+// CS2 1.42.0.1 csgo/vulkan post_process_vulkan_50_ps 0-24.
 const composite = `
 uniform sampler2D sceneColor;
 uniform sampler2D bloomColor;
 uniform bool hasBloom;
 #ifdef COLOR_CORRECTION
   uniform highp sampler3D colorCorrection;
-  uniform float correctionSize;
+  uniform vec2 correctionUv;
+  uniform float colorCorrectionDefaultWeight;
 #endif
 uniform vec3 normalizedBloom;
+uniform vec4 bloomUvScaleClamp;
 uniform float blurStrength;
+uniform vec4 viewFadeColor;
+uniform float fadeMode;
+uniform float fullScreenGamma;
 varying vec2 vUv;
 varying float vExposure;
 #ifdef AMBIENT_OCCLUSION
@@ -96,7 +107,8 @@ ${sourceAmbientOcclusionComposite}
 #endif
 ${TONEMAP}
 void main() {
-  vec3 scene = texture2D(sceneColor, vUv).rgb;
+  vec4 source = texture2D(sceneColor, vUv);
+  vec3 scene = source.rgb;
   #ifdef AMBIENT_OCCLUSION
     scene *= ambientVisibility(vUv, scene);
   #endif
@@ -104,18 +116,23 @@ void main() {
   vec3 exposed = scene * (1.0 - blurStrength);
   vec3 screen = vec3(0.0);
   if (hasBloom) {
-    vec3 bloom = texture2D(bloomColor, vUv).rgb;
-    exposed += bloom * (normalizedBloom.z + normalizedBloom.x);
+    vec2 bloomUv = min(vUv, bloomUvScaleClamp.zw) * bloomUvScaleClamp.xy;
+    vec3 bloom = texture2D(bloomColor, bloomUv).rgb;
+    exposed += bloom * (normalizedBloom.z * vExposure);
+    exposed += bloom * normalizedBloom.x;
     screen = bloom * vExposure;
     screen = clamp(1.035 * screen / (screen + 0.187), 0.0, 1.0) * normalizedBloom.y;
   }
-  vec3 display = linearToOutputTexel(vec4(mapTonemap(exposed), 1.0)).rgb;
-  display += screen * (1.0 - display);
+  vec3 linear = mapTonemap(exposed);
+  vec3 tonemapped = mix(1.055 * pow(linear, vec3(1.0 / 2.4)) - 0.055, 12.92 * linear,
+    lessThanEqual(linear, vec3(0.0031308)));
+  vec3 display = tonemapped + screen - tonemapped * screen;
   #ifdef COLOR_CORRECTION
-    vec3 uvw = (clamp(display, 0.0, 1.0) * (correctionSize - 1.0) + 0.5) / correctionSize;
-    display = texture(colorCorrection, uvw).rgb;
+    vec3 uvw = clamp(display, 0.0, 1.0) * correctionUv.x + correctionUv.y;
+    display = mix(texture(colorCorrection, uvw).rgb, display, colorCorrectionDefaultWeight);
   #endif
-  gl_FragColor = vec4(display, 1.0);
+  display = mix(display, mix(viewFadeColor.rgb, viewFadeColor.rgb * display, fadeMode), viewFadeColor.a);
+  gl_FragColor = vec4(pow(max(display, 0.0), vec3(fullScreenGamma / 2.2)), source.a);
 }
 `;
 
@@ -149,6 +166,7 @@ export class ScenePostProcess {
   private readonly colorCorrection: Data3DTexture | null;
   private readonly hasBloom = { value: false };
   private readonly bloomColor = { value: null as Texture | null };
+  private readonly bloomUvScaleClamp = { value: new Vector4(1, 1, 1, 1) };
   private readonly exposureTexture = { value: null as Texture | null };
   private readonly aoDepth = { value: null as DepthTexture | null };
   private readonly aoVisibility = { value: null as Texture | null };
@@ -179,7 +197,7 @@ export class ScenePostProcess {
     // VMSC's scale includes the engine's 2.8 factor and the VPOST exposure bias.
     const exposure = lighting.exposure;
     this.scalar = curve.scale / (2.8 * exposure.biasScale);
-    this.autoExposure = exposure.enabled && exposure.max > exposure.min ? new SourceExposure({ ...exposure, ...exposure.metering }) : null;
+    this.autoExposure = exposure.enabled && exposure.max > exposure.min ? new SourceExposure(exposure) : null;
     const [addStrength, screenStrength, blurStrength] = sourceBloomStrengths(settings);
     const strongest = Math.max(addStrength, screenStrength, blurStrength);
     this.hasSceneBloom = lighting.bloom !== null && strongest > 0;
@@ -197,8 +215,13 @@ export class ScenePostProcess {
       defines: correction ? { COLOR_CORRECTION: '' } : {},
       uniforms: {
         sceneColor: { value: this.sceneColor.texture }, bloomColor: this.bloomColor,
-        colorCorrection: { value: this.colorCorrection }, correctionSize: { value: correction?.size ?? 1 },
-        hasBloom: this.hasBloom, normalizedBloom: { value: normalized }, blurStrength: { value: blurStrength },
+        colorCorrection: { value: this.colorCorrection },
+        correctionUv: { value: new Vector2(correction ? (correction.size - 1) / correction.size : 0,
+          correction ? 0.5 / correction.size : 0.5) },
+        colorCorrectionDefaultWeight: { value: 0 }, viewFadeColor: { value: new Vector4(0, 0, 0, 0) },
+        fadeMode: { value: 0 }, fullScreenGamma: { value: 2.2 },
+        hasBloom: this.hasBloom, bloomUvScaleClamp: this.bloomUvScaleClamp,
+        normalizedBloom: { value: normalized }, blurStrength: { value: blurStrength },
         exposureTexture: this.exposureTexture, hasAutoExposure: { value: this.autoExposure !== null },
         aoDepth: this.aoDepth, aoVisibility: this.aoVisibility, aoProjection: this.aoProjection, aoStrength: this.aoStrength,
         fixedExposure: { value: this.scalar }, biasScale: { value: exposure.biasScale }, mapOutputLinear: { value: false },
@@ -219,6 +242,14 @@ export class ScenePostProcess {
     const triangle = new Mesh(this.geometry, this.material);
     triangle.frustumCulled = false;
     this.scene.add(triangle);
+  }
+
+  setView(view: ScenePostProcessView): void {
+    const uniforms = this.material.uniforms;
+    uniforms.colorCorrectionDefaultWeight!.value = view.colorCorrectionDefaultWeight ?? 0;
+    uniforms.viewFadeColor!.value.fromArray(view.fadeColor ?? [0, 0, 0, 0]);
+    uniforms.fadeMode!.value = view.fadeMode ?? 0;
+    uniforms.fullScreenGamma!.value = view.fullScreenGamma ?? 2.2;
   }
 
   begin(renderer: WebGLRenderer, width: number, height: number): void {
@@ -249,10 +280,6 @@ export class ScenePostProcess {
     renderer.copyTextureToTexture(this.sceneColor.depthTexture!, target.depthTexture!);
     renderer.setRenderTarget(this.sceneColor);
     return target.depthTexture!;
-  }
-
-  setExposureMetering(settings: Partial<SourceExposureMetering> | null): void {
-    this.autoExposure?.setMetering(settings);
   }
 
   /** Use this depth attachment and scene camera during present, until cleared. */
@@ -371,6 +398,10 @@ export class ScenePostProcess {
       this.bloomColor.value = this.bloom.render(renderer, this.sceneColor.texture,
         effects === null ? null : this.effectColor.texture, width, height, this.scalar, this.lighting.bloom,
         this.lighting.exposure.biasScale, this.exposureTexture.value, useBloomDepth ? this.sceneColor.depthTexture! : null);
+      const bloomWidth = Math.max(1, width >> 2);
+      const bloomHeight = Math.max(1, height >> 2);
+      this.bloomUvScaleClamp.value.set(width / (4 * bloomWidth), height / (4 * bloomHeight),
+        (4 * bloomWidth - 2) / width, (4 * bloomHeight - 2) / height);
     }
     this.ambientOcclusionPrepared = false;
     renderer.render(this.scene, this.camera);

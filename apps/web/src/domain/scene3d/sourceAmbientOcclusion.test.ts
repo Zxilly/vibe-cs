@@ -1,6 +1,6 @@
 import { expect, it, vi } from 'vitest';
 import {
-  DepthTexture, NearestFilter, PerspectiveCamera, RGBAFormat, UnsignedByteType, WebGLRenderTarget,
+  DepthTexture, NearestFilter, PerspectiveCamera, RGFormat, FloatType, WebGLRenderTarget,
   type Mesh, type RawShaderMaterial, type Scene, type WebGLRenderer,
 } from 'three';
 
@@ -29,7 +29,7 @@ function gpu() {
   return { renderer, backbuffer, draws, state: () => state };
 }
 
-it('reuses two half-resolution RGBA8 targets for estimation and H/V blur, with no feedback', () => {
+it('reuses two half-resolution RG32F targets for estimation and H/V blur, with no feedback', () => {
   const { renderer, draws, state, backbuffer } = gpu();
   const pass = new SourceAmbientOcclusionPass();
   const depth = new DepthTexture(1728, 972);
@@ -39,7 +39,7 @@ it('reuses two half-resolution RGBA8 targets for estimation and H/V blur, with n
   const horizontal = draws.mock.results[1]!.value;
   const vertical = draws.mock.results[2]!.value;
   expect([estimate.target.width, estimate.target.height]).toEqual([864, 486]);
-  expect(estimate.target.texture).toMatchObject({ format: RGBAFormat, type: UnsignedByteType, minFilter: NearestFilter });
+  expect(estimate.target.texture).toMatchObject({ format: RGFormat, type: FloatType, minFilter: NearestFilter });
   expect(estimate.target.depthBuffer).toBe(false);
   expect(estimate.depth).toBe(depth);
   expect(horizontal.axis).toEqual([1, 0]);

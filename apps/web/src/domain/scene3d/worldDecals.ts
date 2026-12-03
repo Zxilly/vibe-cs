@@ -4,7 +4,7 @@ import {
   Vector3, ZeroFactor, type Plane, type Texture,
 } from 'three';
 
-import type { MapBatch, MapScene } from '../../data/mapSceneBinary';
+import type { MapBatch, MapMaterial, MapScene } from '../../data/mapSceneBinary';
 import type { NativeUtilitySpriteBundle } from '../../data/utilitySprites';
 import type { ReplayBulletTrace, ReplayDeathEvent, ReplayFrameRecord, ReplayHurtEvent, ReplayPlayerRecord } from '../../shared/desktop/dto';
 import { frameIndexAtTick, type ReplaySlice } from '../map/replayModel';
@@ -46,10 +46,16 @@ export function bulletSurfaceContact(trace: ReplayBulletTrace, surface: WorldSur
     [x + after * dx, y + after * dy, z + after * dz]);
 }
 
+type ReceiverBatch = Pick<MapBatch, 'material' | 'overlay' | 'positions' | 'indices' | 'sections'>;
+type ReceiverMap = Pick<MapScene, 'origin' | 'step'> & {
+  readonly batches: readonly ReceiverBatch[];
+  readonly materials: readonly Pick<MapMaterial, 'alpha' | 'water' | 'twoSided'>[];
+};
+
 interface ReceiverSection {
   readonly bounds: Box3;
   readonly centre: Vector3;
-  readonly batch: MapBatch;
+  readonly batch: ReceiverBatch;
   readonly start: number;
   readonly end: number;
 }
@@ -90,10 +96,10 @@ export class MapDecalSurface implements DecalSurface {
   private readonly nearestNormal = new Vector3();
   private nearest = Infinity;
 
-  constructor(private readonly map: MapScene) {
+  constructor(private readonly map: ReceiverMap) {
     const sections: ReceiverSection[] = [];
     const { origin, step } = map;
-    const add = (batch: MapBatch, start: number, end: number, min: Point3, max: Point3) => {
+    const add = (batch: ReceiverBatch, start: number, end: number, min: Point3, max: Point3) => {
       const bounds = new Box3(
         new Vector3(origin[0] + min[0] * step[0], origin[1] + min[1] * step[1], origin[2] + min[2] * step[2]),
         new Vector3(origin[0] + max[0] * step[0], origin[1] + max[1] * step[1], origin[2] + max[2] * step[2]),
@@ -244,8 +250,11 @@ const DECAL_FRAGMENT = /* glsl */ `
     vec2 uv = vec2(decalUv.x, 1.0 - decalUv.y);
     #ifdef BLOOD_MARKS
       vec4 ink = texture2D(bloodDecal, uv);
-      gl_FragColor = vec4(ink.rgb * style.y, ink.a * style.x);
-      #include <colorspace_fragment>
+      // Feather the translucent spray and build up the denser core in
+      // linear light so the brick's baked illumination still shows through.
+      float coverage = pow(ink.a, mix(1.0, 0.60, style.y)) * style.x;
+      vec3 pigment = vec3(0.19, 0.060, 0.070) + ink.rgb;
+      gl_FragColor = vec4(mix(vec3(1.0), pigment, coverage), 1.0);
     #else
       float tile = floor(style.y + 0.5);
       bool modulated = tile == ${CONCRETE}.0 || tile == ${WOOD}.0;
@@ -424,6 +433,11 @@ export class WorldDecalRenderer {
     const bloodMaterial = this.material.clone();
     bloodMaterial.uniforms = this.material.uniforms;
     bloodMaterial.defines = { BLOOD_MARKS: 1 };
+    bloodMaterial.blending = CustomBlending;
+    bloodMaterial.blendSrc = DstColorFactor;
+    bloodMaterial.blendDst = ZeroFactor;
+    bloodMaterial.blendSrcAlpha = ZeroFactor;
+    bloodMaterial.blendDstAlpha = OneFactor;
     this.blood = new Mesh(new BufferGeometry(), bloodMaterial);
     this.blood.frustumCulled = false;
     this.blood.renderOrder = -0.6;
@@ -597,6 +611,7 @@ interface BloodDrawRange {
 
 const BLOOD_TRACE_DISTANCE = 168;
 const BLOOD_RECEIVER_DEPTH = 1;
+const BLOOD_BURST_SECONDS = 0.45;
 
 function playerAt(frames: readonly ReplayFrameRecord[], tick: number, id: string, maxAge: number): ReplayPlayerRecord | undefined {
   for (let i = frameIndexAtTick(frames, tick); i >= 0; i -= 1) {
@@ -691,7 +706,7 @@ interface BloodVertices {
 
 function appendBloodDecal(
   vertices: BloodVertices, surface: DecalSurface, contact: WorldSurfaceContact, width: number, height: number,
-  direction: Vector3, angle: number, mirror: boolean, opacity: number, shade: number,
+  direction: Vector3, angle: number, mirror: boolean, opacity: number, density: number,
 ): void {
   const centre = new Vector3(...contact.position);
   const normal = new Vector3(...contact.normal);
@@ -716,7 +731,7 @@ function appendBloodDecal(
       .addScaledVector(normal, z + NORMAL_OFFSET);
     vertices.position.push(relative.x, relative.z, -relative.y);
     vertices.uv.push(0.5 + (mirror ? -x : x) / width, 0.5 + y / height);
-    vertices.style.push(opacity, shade);
+    vertices.style.push(opacity, density);
   };
   surface.visitTriangles(bounds, (a, b, c, twoSided) => {
     const alignment = faceNormal.subVectors(b, a).cross(edge.subVectors(c, a)).normalize().dot(normal);
@@ -751,6 +766,7 @@ function bloodMarks(replay: DecalReplay, start: number, end: number, surface: De
 
   const vertices: BloodVertices = { position: [], uv: [], style: [] };
   const ranges: BloodDrawRange[] = [];
+  const previousWallHits = new Map<string, { tick: number; position: Vector3 }>();
   for (const [key, event] of [...events].sort(([, a], [, b]) => a.tick - b.tick)) {
     const impact = bloodImpact(replay, start, event);
     if (impact === null) continue;
@@ -771,12 +787,19 @@ function bloodMarks(replay: DecalReplay, start: number, end: number, surface: De
         .addScaledVector(coneRight, Math.cos(angle) * spread).addScaledVector(coneUp, Math.sin(angle) * spread).normalize();
     });
     const hits = direction.lengthSq() === 0 ? [] : rays.map(shoot);
-    const wall = hits.find((hit) => hit !== null && Math.abs(hit.normal[2]) < 0.55);
+    const wall = hits.find((hit): hit is WorldSurfaceContact => hit !== null && Math.abs(hit.normal[2]) < 0.55);
     const floor = wall === undefined
       ? hits.find((hit) => hit !== null && hit.normal[2] >= 0.55)
         ?? surface.ground(feet, Math.max(0, BLOOD_TRACE_DISTANCE - Math.abs(position.z - feet[2])))
       : null;
     const firstVertex = vertices.position.length;
+    const wallCentre = wall === undefined ? null : new Vector3(...wall.position);
+    const previous = previousWallHits.get(event.victim_player_id);
+    const repeated = wallCentre !== null && previous !== undefined &&
+      event.tick - previous.tick <= BLOOD_BURST_SECONDS * replay.tickRate &&
+      wallCentre.distanceToSquared(previous.position) <= 64 ** 2;
+    if (wallCentre !== null) previousWallHits.set(event.victim_player_id, { tick: event.tick, position: wallCentre });
+    const arterial = wall !== undefined && (lethal || event.headshot || event.damage >= 35 || repeated);
     for (let index = 0; index < count; index += 1) {
       const variation = `${key}:${index}`;
       const seed = seedOf(variation);
@@ -785,7 +808,8 @@ function bloodMarks(replay: DecalReplay, start: number, end: number, surface: De
       if (receive == null) continue;
       const centre = new Vector3(...receive.position);
       const travel = smoothstep(24, 100, centre.distanceTo(position));
-      const size = lethal ? 36 + 28 * (0.25 * seed + 0.75 * travel) : 20 + 16 * clamp01(event.damage / 65) * seed;
+      const size = lethal ? 36 + 28 * (0.25 * seed + 0.75 * travel)
+        : 20 + 16 * clamp01(event.damage / 65) * seed + (arterial ? 14 : 0);
       if (index > 0 && receive !== hit) {
         const normal = new Vector3(...receive.normal);
         const offset = rays[index]!.clone().sub(direction).projectOnPlane(normal);
@@ -796,9 +820,27 @@ function bloodMarks(replay: DecalReplay, start: number, end: number, surface: De
       const onFloor = floor !== null;
       const angle = (seed - 0.5) * (index === 0 ? 0.8 : 2) - Math.PI / 2;
       const opacity = lethal ? (index === 0 ? 0.96 : 0.42 + 0.52 * travel) : 0.76;
+      const spraySize = arterial ? size * (1 + (index === 0 ? 0.12 : 0.06) * travel) : size;
       appendBloodDecal(vertices, surface, { ...receive, position: centre.toArray() },
-        size * (onFloor ? 0.62 : 0.82), size * (onFloor ? 0.76 : 1), direction, angle,
-        seedOf(`${variation}:mirror`) >= 0.5, opacity, lethal ? 0.48 : 0.76);
+        spraySize * (onFloor ? 0.62 : 0.82), spraySize * (onFloor ? 0.76 : 1), direction, angle,
+        seedOf(`${variation}:mirror`) >= 0.5, opacity, arterial ? 0.55 : 0);
+      if (!arterial) continue;
+      // Overprint the native tile at different angles to join the streaks and
+      // droplets around each long-range receiver. Near head hits also leave a
+      // softer imprint toward the victim's projection onto the same wall.
+      const turn = (seed - 0.5) * 1.3;
+      if (index === 0 || travel > 0.35) {
+        appendBloodDecal(vertices, surface, { ...receive, position: centre.toArray() }, size * 0.92, size * 0.95,
+          direction, angle + Math.PI + turn, true, 0.48 + 0.48 * travel, 1);
+      }
+      if (index !== 0 || !(lethal || repeated)) continue;
+      if (event.headshot && travel < 0.35) {
+        const normal = new Vector3(...receive.normal);
+        const onWall = position.clone().sub(centre).projectOnPlane(normal);
+        centre.addScaledVector(onWall, 0.72);
+      }
+      appendBloodDecal(vertices, surface, { ...receive, position: centre.toArray() }, size * 0.89, size * 0.90,
+        direction, angle - Math.PI * 0.5 + turn, false, 0.56 + 0.31 * travel, 1);
     }
     if (vertices.position.length > firstVertex) ranges.push({ tick: event.tick, vertexCount: vertices.position.length / 3 });
   }

@@ -186,7 +186,11 @@ export function replayCombatEvents(
     const attacker = frame?.players.find((entry) => entry.id === hurt.attacker_player_id);
     const victimFeet = point(victim.position);
     const direction = attacker === undefined ? new Vector3(0, 1, 0) : victimFeet.clone().sub(point(attacker.position)).normalize();
+    const headImpact = hurt.headshot ? replayEventsBetween(events?.deathEvents ?? [], hurt.tick, hurt.tick)
+      .find((death) => death.victim_player_id === hurt.victim_player_id && death.attacker_player_id === hurt.attacker_player_id)
+      ?.ragdoll?.impact_position : null;
     result.push({ kind: 'hit', id: result.length, tick: hurt.tick, victimFeet, direction, duck: victim.duck,
+      ...(headImpact == null ? {} : { point: point(headImpact) }),
       hitgroup: hurt.headshot ? 'head' : hurt.hitgroup === 2 ? 'chest' : hurt.hitgroup === 3 ? 'stomach' : 'other',
       helmetDink: hurt.headshot && hurt.armor_damage > 0 });
   }
@@ -224,6 +228,7 @@ const WOOD_SPLINTER = 10;
 const GLASS_SHARD = 11;
 const WATER_DROPLET = 12;
 const WATER_RING = 13;
+const BLOOD_MIST = 14;
 const impactDust = {
   concrete: [0.55, 0.48, 0.39, 0.53, 0.40],
   dirt: [0.44, 0.32, 0.20, 0.65, 0.46],
@@ -240,6 +245,7 @@ const impactDebris = {
 } as const;
 type SpriteFrame = FireSequence['frames'][number];
 const PISTOLS = new Set([1, 2, 3, 4, 30, 32, 36, 61, 63, 64]);
+const RIFLES = new Set([7, 8, 10, 13, 16, 39, 60]);
 
 // DATA from particles/unified_weapon_fx in CS2's pak01. These are the
 // particle-field-18 radius splines, before the renderer's radius scale.
@@ -265,6 +271,19 @@ const gasColorMax = rgb(216, 216, 216);
 const alternateGasTint = rgb(205, 133, 63);
 const compensatorTint = rgb(219, 162, 105);
 const compensatorBloomTint = rgb(230, 176, 89);
+const rifleCoronaTint = rgb(255, 210, 100);
+const rifleRadiance = {
+  world: {
+    gas: [1.22, 1.17, 1.1], core: [2.05, 1.82, 1.12], glow: [2.2, 1.80, 0.91],
+    gasRadius: 1, coreRadius: 1.83, glowRadius: 7.2, coreYOffset: -2.5,
+    lightRadius: 102, lightIntensity: 19.55, lightGreen: 0.48, lightBlue: 0.15,
+  },
+  viewmodel: {
+    gas: [1.0, 0.65, 0.25], core: [1.18, 0.99, 0.38], glow: [0.69, 0.32, 0.14],
+    gasRadius: 0.87, coreRadius: 0.8, glowRadius: 9.4, coreYOffset: 0,
+    lightRadius: 110, lightIntensity: 38, lightGreen: 0.34, lightBlue: 0.08,
+  },
+} as const;
 const smokeTint = rgb(169, 168, 166);
 const lerp = (min: number, max: number, t: number) => min + (max - min) * t;
 
@@ -422,6 +441,10 @@ vec4 spriteColor(int index, vec2 uv) {
   return vec4(0.0);
 }
 vec4 shapeColor(vec2 p) {
+  if (shapeKind == ${BLOOD_MIST}) {
+    float w = 1.0 - smoothstep(0.0, 1.0, length(p * vec2(1.0, 1.3)));
+    return vec4(1.0, 1.0, 1.0, w * w);
+  }
   float edge;
   float light = 1.0;
   if (shapeKind == ${WATER_RING}) {
@@ -643,6 +666,7 @@ export class CombatEffectsRenderer {
   private readonly a = new Vector3();
   private readonly b = new Vector3();
   private readonly direction = new Vector3();
+  private readonly sparkUp = new Vector3();
   private readonly velocity = new Vector3();
   private readonly origin = new Vector3();
   private events: readonly CombatEvent[] = [];
@@ -746,9 +770,11 @@ export class CombatEffectsRenderer {
     if (age < MUZZLE_ATTACHMENT_SECONDS || showShell) {
       const shellTick = shot.tick + delay * frame.tickRate;
       this.resolve(frame, shot, 'world', shellTick);
-      if (this.pose.hasMuzzle && age < 0.065) this.light(
-        frame.cameraPosition, age, suppressed, bolt, shot.weaponItem === 7 && observed && frame.viewmodelVisible,
-      );
+      if (this.pose.hasMuzzle && age < 0.065) {
+        const rifle = !suppressed && RIFLES.has(shot.weaponItem);
+        this.light(frame.cameraPosition, age, suppressed, bolt,
+          rifle ? rifleRadiance[observed && frame.viewmodelVisible ? 'viewmodel' : 'world'] : null);
+      }
       if (!observed) this.weaponEffects(this.worldLayer, shot, age, shellAge, showShell, suppressed, bolt);
       else if (frame.viewmodelVisible && this.viewLayer !== null) {
         this.resolve(frame, shot, 'viewmodel', shellTick);
@@ -801,7 +827,8 @@ export class CombatEffectsRenderer {
     // AK's first-person wrapper sets CP5.x to .35. Pistol uses CP3.x (.25
     // in fps_view, .5 in thirdperson). The sniper FPS preview offsets CP0.
     const scale = pistol ? (firstPerson ? 0.25 : 0.5) : firstPerson && !sniper ? 0.35 : 1;
-    const transfer = muzzleRadiance[layer.perspective];
+    const rifle = !suppressed && RIFLES.has(weaponItem);
+    const transfer = (rifle ? rifleRadiance : muzzleRadiance)[layer.perspective];
     const shotRandom = noise(id, 1);
     this.origin.copy(muzzle).addScaledVector(muzzleDirection, sniper && firstPerson ? 3 : 0);
     const alternate = !pistol && !sniper && shotRandom >= 0.5;
@@ -835,7 +862,10 @@ export class CombatEffectsRenderer {
         overbright * color[2] * lerp(gasColorMin[2], gasColorMax[2], tint) * transfer.gas[2],
         opacity * clamp01((life - age) / PRIMARY_FLASH_FADE), this.manualFrame(sprite, sequence, frame * 10));
     }
-    if (!suppressed && age < MUZZLE_CORE_SECONDS) this.muzzleCore(layer, id, age, scale, sniper || pistol ? 4 : 3);
+    if (!suppressed && age < MUZZLE_CORE_SECONDS) {
+      this.muzzleCore(layer, id, age, scale, sniper || pistol ? 4 : 3, rifle);
+      if (rifle) this.muzzleSparks(layer, id, age);
+    }
     if (age <= 0.035) return;
     const smokeCount = suppressed ? 1 : pistol ? 3 : 2;
     for (let i = 0; i < smokeCount; i++) {
@@ -855,21 +885,23 @@ export class CombatEffectsRenderer {
     }
   }
 
-  private muzzleCore(layer: CombatLayer, id: number, age: number, scale: number, overbright: number): void {
+  private muzzleCore(layer: CombatLayer, id: number, age: number, scale: number, overbright: number, rifle: boolean): void {
     const { muzzleDirection } = this.pose;
-    const transfer = muzzleRadiance[layer.perspective];
+    const transfer = (rifle ? rifleRadiance : muzzleRadiance)[layer.perspective];
+    const corona = rifle ? rifleCoronaTint : compensatorBloomTint;
     const fade = clamp01((MUZZLE_CORE_SECONDS - age) / PRIMARY_FLASH_FADE);
     const radius = lerp(2, 5, noise(id, 94)) * scale;
     const r = compensatorTint[0] * overbright * transfer.core[0];
     const g = compensatorTint[1] * overbright * transfer.core[1];
     const b = compensatorTint[2] * overbright * transfer.core[2];
     this.a.copy(this.origin).addScaledVector(muzzleDirection, 3 * scale);
+    if (rifle) this.a.y += rifleRadiance[layer.perspective].coreYOffset;
     // Reuse particle_flare_001 for the low-frequency lobe of the VPCF's
     // effects-bloom renderer. Both lobes feed the scene's VPOST bloom.
     layer.additive.push(0, 'muzzleGlow', this.a, this.a, radius * transfer.glowRadius, 0,
-      compensatorBloomTint[0] * overbright * transfer.glow[0],
-      compensatorBloomTint[1] * overbright * transfer.glow[1],
-      compensatorBloomTint[2] * overbright * transfer.glow[2], fade);
+      corona[0] * overbright * transfer.glow[0],
+      corona[1] * overbright * transfer.glow[1],
+      corona[2] * overbright * transfer.glow[2], fade);
     layer.additive.push(0, 'muzzleFlame', this.a, this.a, radius * transfer.coreRadius, noise(id, 1) * 2 * Math.PI,
       r, g, b, fade * 0.705882, this.manualFrame('muzzleFlame', 0, 0.65 + 5 * age));
     const tongueAge = age - COMPENSATOR_DELAY;
@@ -880,6 +912,31 @@ export class CombatEffectsRenderer {
       r, g, b, fade * 0.784314, this.manualFrame('muzzleFlame', 0, 0.65 + 5 * tongueAge));
   }
 
+  private muzzleSparks(layer: CombatLayer, id: number, age: number): void {
+    // Analytic sample of gen_spark from the AK VPCF. Reuse the packed spark
+    // sprite on a short trail and advance the seeded particles by shot age.
+    const { muzzleDirection } = this.pose;
+    this.direction.set(muzzleDirection.z, 0, -muzzleDirection.x);
+    if (this.direction.lengthSq() < 0.001) this.direction.set(1, 0, 0);
+    this.direction.normalize();
+    this.sparkUp.crossVectors(this.direction, muzzleDirection).normalize();
+    const sprite = this.frame('impactSpark', 4, 0);
+    for (let i = 0; i < 4; i++) {
+      const salt = 100 + 5 * i;
+      const speed = lerp(200, 400, noise(id, salt));
+      const t = age + lerp(0.008, 0.020, noise(id, salt + 1));
+      this.velocity.copy(muzzleDirection).multiplyScalar(speed)
+        .addScaledVector(this.direction, lerp(-275, 275, noise(id, salt + 2)))
+        .addScaledVector(this.sparkUp, lerp(-275, 275, noise(id, salt + 3)));
+      this.b.copy(this.origin).addScaledVector(this.velocity, t);
+      this.a.copy(this.origin).addScaledVector(this.velocity, t - 0.006);
+      this.b.y -= 250 * t * t;
+      this.a.y -= 250 * (t - 0.006) ** 2;
+      layer.additive.push(4, 'impactSpark', this.a, this.b, lerp(0.11, 0.20, noise(id, salt + 4)), 0,
+        2.5, 1.14, 0.34, 0.70 * (1 - age / MUZZLE_CORE_SECONDS) ** 2, sprite);
+    }
+  }
+
   private manualFrame(sprite: CombatSheet, sequence: number, index: number): SpriteFrame | undefined {
     const entries = this.sprites?.native.sheets[sprite].sequences;
     if (entries === undefined) return undefined;
@@ -887,13 +944,18 @@ export class CombatEffectsRenderer {
     return selected.frames[Math.min(selected.frames.length - 1, Math.floor(index))];
   }
 
-  private light(camera: Point, age: number, suppressed: boolean, bolt: boolean, povAk: boolean): void {
-    const p = this.pose.muzzle;
-    const delta = this.a.copy(p).sub(camera).lengthSq();
-    const radius = suppressed ? 43 : bolt ? 148 : 110;
-    // The POV scene's world-space bounce needs a gain to match the front-sight
-    // illumination of the native RenderStandardLight under our attenuation.
-    const intensity = (suppressed ? 0.55 : bolt ? 8.0 : povAk ? 31.2 : 5.2) * (1 - age / 0.065) ** 2;
+  private light(camera: Point, age: number, suppressed: boolean, bolt: boolean,
+    rifle: typeof rifleRadiance[CombatPerspective] | null): void {
+    const p = this.a.copy(this.pose.muzzle);
+    if (rifle !== null) {
+      // fakelight sits behind and above the barrel. Resolve this in world
+      // space for both cameras, even when the flame uses the viewmodel pose.
+      p.addScaledVector(this.pose.muzzleDirection, -2);
+      p.y += 2;
+    }
+    const delta = p.distanceToSquared(camera);
+    const radius = rifle?.lightRadius ?? (suppressed ? 43 : bolt ? 148 : 110);
+    const intensity = (rifle?.lightIntensity ?? (suppressed ? 0.55 : bolt ? 8 : 5.2)) * (1 - age / 0.065) ** 2;
     const { uDynamicPointPosRadius: { value: positions }, uDynamicPointColorIntensity: { value: colors }, uDynamicPointCount } = this.pointLights;
     let slot = 0;
     while (slot < MUZZLE_LIGHT_SLOTS && this.lightDistances[slot]! <= delta) slot++;
@@ -906,7 +968,7 @@ export class CombatEffectsRenderer {
     this.lightDistances[slot] = delta;
     uDynamicPointCount.value = Math.min(MUZZLE_LIGHT_SLOTS, uDynamicPointCount.value + 1);
     positions[slot]!.set(p.x, p.y, p.z, radius);
-    colors[slot]!.set(1, 0.55, 0.22, intensity);
+    colors[slot]!.set(1, rifle?.lightGreen ?? 0.55, rifle?.lightBlue ?? 0.22, intensity);
   }
 
   private impact(event: CombatImpact, age: number): void {
@@ -997,11 +1059,17 @@ export class CombatEffectsRenderer {
         0.49, 0.018, 0.026, 0.91 * fade, this.frame('bloodSpray', Math.floor(4 * noise(event.id, i + 1)), age / 0.38));
     }
     this.a.copy(this.origin).addScaledVector(this.direction, age * 32);
-    const sprite = event.hitgroup === 'head' ? 'headshot' : 'bloodSpray';
+    const head = event.hitgroup === 'head';
+    const sprite = head ? 'headshot' : 'bloodSpray';
     const variant = noise(event.id, 3);
     this.worldLayer.alpha.push(7, sprite, this.a, this.a, 2.0 + age * 27, age,
       0.35, 0.012, 0.025, 0.60 * fade * fade,
-      this.frame(sprite, sprite === 'headshot' ? 5 + Math.floor(5 * variant) : Math.floor(4 * variant), age / 0.38));
+      this.frame(sprite, head ? 5 + Math.floor(5 * variant) : Math.floor(4 * variant), age / 0.38));
+    if (head && age < 0.15) {
+      this.a.copy(this.origin).addScaledVector(this.direction, -11 - 25 * age);
+      this.worldLayer.alpha.push(BLOOD_MIST, 'bloodSpray', this.a, this.a, 12 + 54 * age,
+        2 * variant - 1, 0.09, 0.008, 0.013, 0.90 * (1 - age / 0.15) ** 2);
+    }
   }
 
   dispose(): void {

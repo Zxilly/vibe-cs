@@ -225,7 +225,7 @@ it.each(['loaded', 'failed'] as const)('gates pooled camera presentation until t
   const tree = (active: boolean, seekRevision = 0) => <DesktopClientProvider client={client}>
     <Scene3DView mapName="de_mirage" frames={frames} heDetonations={[]} bulletTraces={[]} tick={100} tickRate={64}
       selectedPlayerId="player" initialMode="camera" showControls={false} presented={false} active={active}
-      seekRevision={seekRevision} onFramePresented={presented} />
+      showPlayers={false} seekRevision={seekRevision} onFramePresented={presented} />
   </DesktopClientProvider>;
   const view = renderInteractive(tree(true));
   expect(await screen.findByText('正在加载道具特效…')).toBeTruthy();
@@ -265,7 +265,8 @@ it('ends an unavailable camera pose or unsupported map with an alert', async () 
   const presented = vi.fn();
   const tree = (mapName: string | null, selectedPlayerId: string | null) => <DesktopClientProvider client={client}>
     <Scene3DView mapName={mapName} frames={FRAMES} heDetonations={[]} bulletTraces={[]} tick={100} tickRate={64}
-      selectedPlayerId={selectedPlayerId} initialMode="camera" showControls={false} presented={false} active onFramePresented={presented} />
+      selectedPlayerId={selectedPlayerId} initialMode="camera" showControls={false} showPlayers={false} presented={false}
+      active onFramePresented={presented} />
   </DesktopClientProvider>;
   const view = renderInteractive(tree(null, 'absent'));
   expect((await screen.findByRole('alert')).textContent).toContain('当前时刻缺少选手位置');
@@ -343,6 +344,56 @@ it('keeps the models it has while the next agents load, adds weapons as they arr
   await waitFor(() => expect(last()!.weapons.size).toBe(before + 1));
   // The kit loaded, so the others are drawn; the agent that failed is not, and the page says so.
   expect(await screen.findByText('选手模型不可用，当前仅显示位置与朝向。')).toBeTruthy();
+});
+
+it.each([true, false])('settles a strict POV preview after the stock request completes (available: %s)', async (available) => {
+  const stock = deferred();
+  const client = {
+    getMapSceneBinary: vi.fn(async () => mockMapScene()),
+    getPlayerKitBinary: vi.fn(async () => mockPlayerKit()),
+    getAgentModelBinary: vi.fn<DesktopClient['getAgentModelBinary']>(async (character, _signal, appearance) =>
+      mockAgentModel(character, appearance && 'role' in appearance && appearance.role === 'firstperson' ? 'firstperson' : 'thirdperson')),
+    getWeaponModelBinary: vi.fn<DesktopClient['getWeaponModelBinary']>(async (item, paint) => {
+      if (!paint || !('role' in paint)) return mockWeaponModel(item);
+      if (paint.kit !== 0) throw new Error('economy build failed');
+      return stock.promise;
+    }),
+  };
+  const presented = vi.fn();
+  const frames = [LOOKS[0]!];
+  renderInteractive(<DesktopClientProvider client={client as unknown as DesktopClient}>
+    <Scene3DView mapName="de_mirage" frames={frames} heDetonations={[]} bulletTraces={[]} tick={100} tickRate={64}
+      selectedPlayerId="player" initialMode="camera" showControls={false} onFramePresented={presented} />
+  </DesktopClientProvider>);
+
+  await waitFor(() => expect(client.getWeaponModelBinary).toHaveBeenCalledWith(
+    7, { kit: 0, seed: 0, wear: 0, role: 'firstperson' }, expect.any(AbortSignal),
+  ));
+  expect(await screen.findByText('正在加载第一人称模型…')).toBeTruthy();
+  const rendered = renderer.create.mock.calls[0]![0] as (tick: number) => void;
+  rendered(100);
+  expect(presented).not.toHaveBeenCalled();
+
+  if (available) {
+    await act(async () => stock.resolve(mockWeaponModel(7, 'firstperson')));
+    expect(await screen.findByText('武器外观加载失败，正在显示原版武器。')).toBeTruthy();
+    expect(renderer.setPresentationHeld).toHaveBeenLastCalledWith(false);
+    expect(renderer.setPlayerModels).toHaveBeenLastCalledWith(expect.objectContaining({
+      weapons: expect.any(Map),
+    }));
+    const models = renderer.setPlayerModels.mock.lastCall![0];
+    expect(models.weapons.get('firstperson/7:724:512:0.12')?.role).toBe('firstperson');
+    rendered(100);
+    expect(presented).toHaveBeenCalledExactlyOnceWith(100);
+  } else {
+    await act(async () => stock.reject(new Error('stock build failed')));
+    expect((await screen.findByRole('alert')).textContent).toContain('第一人称模型不可用');
+    expect(screen.getByText('stock build failed')).toBeTruthy();
+    rendered(100);
+    expect(presented).not.toHaveBeenCalled();
+  }
+  expect(screen.queryByText('正在加载第一人称模型…')).toBeNull();
+  expect(screen.getByText('economy build failed')).toBeTruthy();
 });
 
 it('says that player models are unavailable when the kit fails, and still presents', async () => {

@@ -65,6 +65,13 @@ export interface PlayerAssets {
   readonly agents: ReadonlyMap<AgentAssetKey, SkinnedModel | null>;
   /** By `weaponAssetKey`, each once it loaded (null where it failed); one still building is absent. */
   readonly weapons: ReadonlyMap<string, SkinnedModel | null>;
+  /** First-person build or decode failures. A resolved stock model also retains the original failure. */
+  readonly povDiagnostics: ReadonlyMap<AgentAssetKey, PovAssetDiagnostic>;
+}
+
+export interface PovAssetDiagnostic {
+  readonly error: unknown;
+  readonly stock?: { readonly error: unknown };
 }
 
 /** The skin the server builds: none for kit 0, wear in hundredths. */
@@ -99,6 +106,26 @@ interface Requests {
    and a refetch would make every live renderer upload the model again. */
 const ARTIFACT = { structuralSharing: false, gcTime: 60_000, staleTime: Number.POSITIVE_INFINITY } as const;
 
+type WeaponRequest = Requests['weapons'][number];
+
+function weaponQuery(client: ReturnType<typeof useDesktopClient>, { key, item, paint, decorations, role }: WeaponRequest) {
+  return {
+    queryKey: qk.maps.weapon(key),
+    queryFn: async ({ signal }: { signal: AbortSignal }) => {
+      const options = role === 'firstperson' ? { ...(paint ?? { kit: 0, seed: 0, wear: 0 }), role } : paint;
+      const bytes = decorations === undefined ? await client.getWeaponModelBinary(item, options, signal)
+        : await client.getWeaponModelBinary(item, options, signal, decorations);
+      signal.throwIfAborted();
+      return readSkinnedModel(bytes, 'weapon', role);
+    },
+    ...ARTIFACT,
+  };
+}
+
+function combineStock(results: UseQueryResult<SkinnedModel>[]) {
+  return results.map(({ data, error, isPending }) => ({ data, error, isPending }));
+}
+
 /**
  * The kit and every asset `needs` names, as one result that is `settled` once the kit and every agent loaded or
  * failed, so the renderer presents its first frame with every player it will draw. A first replay of a demo can name
@@ -118,6 +145,15 @@ export function usePlayerAssets(needs: PlayerAssetNeeds | null): PlayerAssets {
     const agents = requests?.agents ?? [];
     const weapons = requests?.weapons ?? [];
     const settled = enabled && [kit, ...models.slice(0, agents.length)].every((result) => !result!.isPending);
+    const povDiagnostics = new Map<AgentAssetKey, PovAssetDiagnostic>();
+    if (settled) {
+      [...agents, ...weapons].forEach(({ key, role }, index) => {
+        const result = models[index]!;
+        if (role === 'firstperson' && result.isError && result.data === undefined) {
+          povDiagnostics.set(key, { error: result.error });
+        }
+      });
+    }
     return {
       settled,
       unavailable: settled && kit!.data === undefined,
@@ -129,10 +165,11 @@ export function usePlayerAssets(needs: PlayerAssetNeeds | null): PlayerAssets {
           return result === undefined || result.isPending ? [] : [[key, outcome(result)] as const];
         })
         : []),
+      povDiagnostics,
     };
   }, [enabled, requests]);
 
-  return useQueries({
+  const primary = useQueries({
     queries: [
       {
         queryKey: qk.maps.playerKit(),
@@ -160,20 +197,47 @@ export function usePlayerAssets(needs: PlayerAssetNeeds | null): PlayerAssets {
         },
         ...ARTIFACT,
       })),
-      ...(requests?.weapons ?? []).map(({ key, item, paint, decorations, role }) => ({
-        queryKey: qk.maps.weapon(key),
-        queryFn: async ({ signal }: { signal: AbortSignal }) => {
-          const options = role === 'firstperson' ? { ...(paint ?? { kit: 0, seed: 0, wear: 0 }), role } : paint;
-          const bytes = decorations === undefined ? await client.getWeaponModelBinary(item, options, signal)
-            : await client.getWeaponModelBinary(item, options, signal, decorations);
-          signal.throwIfAborted();
-          return readSkinnedModel(bytes, 'weapon', role);
-        },
-        ...ARTIFACT,
-      })),
+      ...(requests?.weapons ?? []).map((request) => weaponQuery(client, request)),
     ],
     combine,
   });
+
+  const fallback = useMemo(() => {
+    const aliases = new Map<string, string>();
+    const stock = new Map<string, WeaponRequest>();
+    const weapons = requests?.weapons ?? [];
+    const requested = new Set(weapons.map(({ key }) => key));
+    for (const { key, item, paint, decorations, role } of weapons) {
+      if (role !== 'firstperson' || (paint === null && decorations === undefined) || !primary.povDiagnostics.has(key)) continue;
+      const stockKey = weaponAssetKey(item, null, undefined, role);
+      aliases.set(key, stockKey);
+      if (!requested.has(stockKey)) stock.set(stockKey, { key: stockKey, item, paint: null, role });
+    }
+    return { aliases, stock: [...stock.values()] };
+  }, [requests, primary.povDiagnostics]);
+
+  const stock = useQueries({
+    queries: fallback.stock.map((request) => weaponQuery(client, request)),
+    combine: combineStock,
+  });
+  return useMemo(() => {
+    if (fallback.aliases.size === 0) return primary;
+    const stockByKey = new Map(fallback.stock.map(({ key }, index) => [key, stock[index]!]));
+    const weapons = new Map(primary.weapons);
+    const povDiagnostics = new Map(primary.povDiagnostics);
+    for (const [key, stockKey] of fallback.aliases) {
+      const result = stockByKey.get(stockKey);
+      // An explicitly requested stock weapon already has a primary query.
+      const model = result === undefined ? primary.weapons.get(stockKey) : result.isPending ? undefined : result.data ?? null;
+      if (model === undefined) weapons.delete(key);
+      else weapons.set(key, model);
+      if (model === null) {
+        const stockError = result?.error ?? primary.povDiagnostics.get(stockKey)?.error;
+        povDiagnostics.set(key, { ...povDiagnostics.get(key)!, stock: { error: stockError } });
+      }
+    }
+    return { ...primary, weapons, povDiagnostics };
+  }, [primary, fallback, stock]);
 }
 
 /** Each asset once, in a stable order. */

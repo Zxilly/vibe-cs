@@ -2,7 +2,8 @@
  * What each replayed player wears and holds, and the weapons drawn for grenades in flight and the C4 on the ground.
  * No Three imports: the view collects these before the renderer loads.
  */
-import { agentAssetKey, weaponAssetKey, type AgentAssetKey, type AgentNeed, type PlayerAssetNeeds, type WeaponDecorations, type WeaponNeed } from '../../data/playerAssets';
+import { agentAssetKey, weaponAssetKey, type AgentAssetKey, type AgentNeed, type PlayerAssetNeeds, type PlayerAssets,
+  type WeaponDecorations, type WeaponNeed } from '../../data/playerAssets';
 import type { PlayerModelRole } from '../../data/playerAssetBinary';
 import type { ReplayInventoryItem } from '../../shared/desktop/generated/ReplayInventoryItem';
 import type { ReplayPaint, ReplayFrameRecord, ReplayPlayerRecord, ReplayProjectileRecord } from '../../shared/desktop/dto';
@@ -93,6 +94,26 @@ export function viewmodelAssetNeeds(player: ReplayPlayerRecord, next?: ReplayPla
     }
   }
   return { characters: [], appearances, weapons };
+}
+
+export type ViewmodelAppearanceStatus =
+  | { readonly state: 'ready' | 'pending' }
+  | { readonly state: 'stock' | 'unavailable'; readonly errors: readonly unknown[] };
+
+/** Resolve the selected look from the same keys as the renderer. An empty hand requires only the arms. */
+export function viewmodelAppearanceStatus(assets: PlayerAssets, player: ReplayPlayerRecord): ViewmodelAppearanceStatus {
+  if (!assets.settled) return { state: 'pending' };
+  const agentKey = playerAgentKey(player, 'firstperson');
+  const weaponKey = playerWeaponKey(player, 'firstperson');
+  const arms = agentKey === null ? null : assets.agents.get(agentKey);
+  const weapon = weaponKey === null ? null : assets.weapons.get(weaponKey);
+  const agentFailure = agentKey === null ? undefined : assets.povDiagnostics.get(agentKey);
+  const weaponFailure = weaponKey === null ? undefined : assets.povDiagnostics.get(weaponKey);
+  if (assets.unavailable || arms === null || (weaponKey !== null && weapon === null)) {
+    return { state: 'unavailable', errors: [agentFailure?.error, weaponFailure?.error, weaponFailure?.stock?.error] };
+  }
+  if (arms === undefined || weapon === undefined) return { state: 'pending' };
+  return weaponFailure === undefined ? { state: 'ready' } : { state: 'stock', errors: [weaponFailure.error] };
 }
 
 const attributeBuffer = new DataView(new ArrayBuffer(4));

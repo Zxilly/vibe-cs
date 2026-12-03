@@ -112,6 +112,20 @@ describe('SkyEffectsRenderer', () => {
     renderer.dispose();
   });
 
+  it('specializes away white masks and the identity distance and feather falloffs', () => {
+    const white = { encoding: 'r8' as const, mips: [{ width: 4, height: 4, data: new Uint8Array(16).fill(255) }] };
+    const source = layer();
+    const renderer = new SkyEffectsRenderer({ layers: [layer({
+      masks: [{ ...source.params.masks[0], texture: 'white' }, source.params.masks[1], { ...source.params.masks[2], texture: null }],
+      fadeDistance: 0,
+      fade: { min: 0, max: 1, falloff: 1 },
+      depthFeather: { distance: 1, falloff: 1 },
+    })] }, { texture: (path) => path === 'white' ? white : texture() });
+    const shader = (renderer.featheredRoot.children[0] as Mesh<BufferGeometry, ShaderMaterial>).material;
+    expect(shader.defines).toEqual({ EFFECT_DEPTH_FEATHER: 1, EFFECT_MASK2: 1 });
+    renderer.dispose();
+  });
+
   it('only displays feathered geometry with an opaque depth capture and borrows that texture', () => {
     const renderer = new SkyEffectsRenderer({
       layers: [layer(), layer({ depthFeather: { distance: 20, falloff: 1.5 } })],

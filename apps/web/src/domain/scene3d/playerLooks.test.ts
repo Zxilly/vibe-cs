@@ -1,7 +1,10 @@
 import { expect, it } from 'vitest';
 
+import { readPlayerKit, readSkinnedModel } from '../../data/playerAssetBinary';
+import type { PlayerAssets } from '../../data/playerAssets';
+import { mockAgentModel, mockPlayerKit, mockWeaponModel } from '../../dev/mockPlayerAssets';
 import type { ReplayFrameRecord, ReplayPlayerRecord, ReplayProjectileRecord } from '../../shared/desktop/dto';
-import { playerAssetNeeds, playerCharacter } from './playerLooks';
+import { playerAgentKey, playerAssetNeeds, playerCharacter, playerWeaponKey, viewmodelAppearanceStatus } from './playerLooks';
 
 const base: ReplayPlayerRecord = { id: 'a', name: 'a', team: 'A', position: [0, 0, 0], yaw: 0, pitch: 0, health: 100, armor: 100, alive: true,
   weapon: '', input: null, side: null, character: null, duck: 0, weapon_item: null, weapon_paint: null };
@@ -58,4 +61,23 @@ it('reuses a shared inventory without merging different active paints or agents'
   ]);
   expect([...needs.appearances!].map(({ character }) => character)).toEqual([5036, 5037]);
   expect(needs.weapons).toEqual([{ item: 7, paint: first }, { item: 42, paint: null }, { item: 7, paint: second }]);
+});
+
+it('distinguishes an empty hand, pending stock, a resolved fallback and a failed POV appearance', () => {
+  const player = { ...base, side: 'T' as const, weapon_item: 7, weapon_paint: { kit: 44, seed: 1, wear: 0.2 } };
+  const agentKey = playerAgentKey(player, 'firstperson')!;
+  const weaponKey = playerWeaponKey(player, 'firstperson')!;
+  const arms = readSkinnedModel(mockAgentModel(5036, 'firstperson'), 'agent', 'firstperson');
+  const stock = readSkinnedModel(mockWeaponModel(7, 'firstperson'), 'weapon', 'firstperson');
+  const error = new Error('invalid skin');
+  const assets: PlayerAssets = {
+    settled: true, unavailable: false, kit: readPlayerKit(mockPlayerKit()),
+    agents: new Map([[agentKey, arms]]), weapons: new Map(), povDiagnostics: new Map([[weaponKey, { error }]]),
+  };
+  expect(viewmodelAppearanceStatus(assets, { ...player, weapon_item: null }).state).toBe('ready');
+  expect(viewmodelAppearanceStatus(assets, player).state).toBe('pending');
+  expect(viewmodelAppearanceStatus({ ...assets, weapons: new Map([[weaponKey, stock]]) }, player))
+    .toEqual({ state: 'stock', errors: [error] });
+  expect(viewmodelAppearanceStatus({ ...assets, weapons: new Map([[weaponKey, null]]) }, player).state).toBe('unavailable');
+  expect(viewmodelAppearanceStatus({ ...assets, agents: new Map([[agentKey, null]]) }, player).state).toBe('unavailable');
 });

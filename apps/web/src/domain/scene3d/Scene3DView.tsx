@@ -12,7 +12,7 @@ import { Button, Checkbox, NativeSelect, cn } from '../../design/primitives';
 import type { CameraPoseDiagnostic, CameraSample, ReplayBulletTrace, ReplayFrameRecord, ReplayHeDetonation } from '../../shared/desktop/dto';
 import { frameIndexAtTick, type TickRange } from '../map/replayModel';
 import type { PlayerModels } from './playerFigures';
-import { playerAssetNeeds, playerWeaponKey, viewmodelAssetNeeds } from './playerLooks';
+import { playerAssetNeeds, playerWeaponKey, viewmodelAppearanceStatus, viewmodelAssetNeeds } from './playerLooks';
 import type { PlayerReplayEvents } from './playerPose';
 import type { Scene3DRenderer } from './Scene3DRenderer';
 import type { Scene3DMode, Scene3DState } from './types';
@@ -108,13 +108,15 @@ export function Scene3DView({ mapName, frames, heDetonations, bulletTraces, repl
   const [mapUnsupported, setMapUnsupported] = useState(false);
   const strictPresentation = mode === 'camera' && !showControls && onFramePresented !== undefined;
   const observed = povId === null ? undefined : frames[frameIndexAtTick(frames, tick)]?.players.find((player) => player.id === povId && player.alive);
-  const povWeapon = observed === undefined ? null : playerWeaponKey(observed, 'firstperson');
-  const assetsPending = mapAssetsPending || !playersSettled || spritesPending
-    || (povNeeds !== null && (!povAssets.settled || (povWeapon !== null && !povAssets.weapons.has(povWeapon))));
+  const appearance = observed === undefined ? null : viewmodelAppearanceStatus(povAssets, observed);
+  const povPending = appearance?.state === 'pending';
+  const povUnavailable = appearance?.state === 'unavailable';
+  const assetsPending = mapAssetsPending || !playersSettled || spritesPending || povPending;
   const assetError = !strictPresentation ? null
     : mapScene.isError || mapUnsupported ? t`地图资源不可用，无法预演此片段。`
     : lightMapName !== null && probeQuery.isError ? t`地图光照资源不可用，无法预演此片段。`
     : needsSprites && spriteQuery.isError ? t`道具特效资源不可用，无法预演此片段。`
+    : povUnavailable ? t`第一人称模型不可用，无法预演此片段。`
     : showPlayers && playersMissing ? t`选手模型不可用，无法预演此片段。` : null;
   const presentationHeld = !active || (strictPresentation && (assetsPending || assetError !== null));
   const readyCallback = useRef(onRendererReadyChange);
@@ -218,12 +220,23 @@ export function Scene3DView({ mapName, frames, heDetonations, bulletTraces, repl
   const renderTopBar = showTopBar ?? showControls;
   const playersUnavailable = <Trans>选手模型不可用，当前仅显示位置与朝向。</Trans>;
   const playersLoading = <Trans>正在加载选手模型…</Trans>;
+  const povStatus = appearance?.state === 'stock' ? <Trans>武器外观加载失败，正在显示原版武器。</Trans>
+    : povUnavailable ? <Trans>第一人称模型不可用。</Trans> : null;
+  const povErrors = appearance !== null && 'errors' in appearance
+    ? [...new Set(appearance.errors.map(dataErrorMessage).filter((message) => message !== null))] : [];
+  const povDetails = povErrors.length === 0 ? null : (
+    <details className="mt-0.5">
+      <summary className="cursor-pointer"><Trans>查看原因</Trans></summary>
+      {povErrors.map((message) => <p key={message} className="break-words">{message}</p>)}
+    </details>
+  );
   // Without the status bar below, a first scene build would otherwise be a
   // silent blank stage for up to a minute or more.
   const waiting = !rendererReady ? <Trans>正在启动 3D 视图…</Trans>
     : !showControls && mapAssetsPending ? <Trans>正在加载地图…</Trans>
       : !showControls && !playersSettled ? playersLoading
-        : spritesPending ? <Trans>正在加载道具特效…</Trans> : null;
+        : spritesPending ? <Trans>正在加载道具特效…</Trans>
+          : povPending ? <Trans>正在加载第一人称模型…</Trans> : null;
   return (
     <section className={cn('flex min-h-0 min-w-0 flex-col text-on-media', presented ? 'bg-media' : 'bg-transparent', className)} aria-label={t`3D 回放`} aria-hidden={!presented && !active}>
       {renderTopBar && <div className="flex flex-wrap items-center gap-2 border-b border-media-divider bg-surface-chrome px-3 py-2 text-text">
@@ -249,7 +262,10 @@ export function Scene3DView({ mapName, frames, heDetonations, bulletTraces, repl
             <Button variant="secondary" onClick={() => setAttempt((value) => value + 1)}><Trans>重新加载 3D</Trans></Button>
           </div>
         ) : assetError !== null ? (
-          <p role="alert" className="absolute inset-x-3 top-1/2 -translate-y-1/2 rounded bg-media/90 p-4 text-center text-sm">{assetError}</p>
+          <div className="absolute inset-x-3 top-1/2 -translate-y-1/2 rounded bg-media/90 p-4 text-center text-sm">
+            <p role="alert">{assetError}</p>
+            {povUnavailable && povDetails}
+          </div>
         ) : missingPose ? (
           <p role="alert" className="absolute inset-x-3 top-1/2 -translate-y-1/2 rounded bg-media/90 p-4 text-center text-sm"><Trans>当前时刻缺少选手位置，无法预演第一人称画面。</Trans></p>
         ) : waiting !== null ? (
@@ -260,10 +276,17 @@ export function Scene3DView({ mapName, frames, heDetonations, bulletTraces, repl
             </p>
           </div>
         ) : null)}
-        {presented && !showControls && rendererReady && (mapScene.isError || mapUnsupported || mapName === null || playersMissing) && (
+        {presented && rendererReady && (povStatus !== null && assetError === null
+          || !showControls && (mapScene.isError || mapUnsupported || mapName === null || playersMissing)) && (
           <div className="absolute bottom-2 left-2 right-2 flex flex-col gap-1 text-xs text-text">
-            {(mapScene.isError || mapUnsupported || mapName === null) && <p className="rounded bg-surface-chrome px-2 py-1"><Trans>地图暂不可用，当前仅显示选手与镜头。</Trans></p>}
-            {playersMissing && <p role="status" className="rounded bg-surface-chrome px-2 py-1">{playersUnavailable}</p>}
+            {!showControls && (mapScene.isError || mapUnsupported || mapName === null) && <p className="rounded bg-surface-chrome px-2 py-1"><Trans>地图暂不可用，当前仅显示选手与镜头。</Trans></p>}
+            {!showControls && playersMissing && <p role="status" className="rounded bg-surface-chrome px-2 py-1">{playersUnavailable}</p>}
+            {povStatus !== null && assetError === null && (
+              <div className="self-start rounded bg-surface-chrome px-2 py-1">
+                <p role="status">{povStatus}</p>
+                {povDetails}
+              </div>
+            )}
           </div>
         )}
       </div>

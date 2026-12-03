@@ -13,7 +13,7 @@ import { frameIndexAtTick } from '../map/replayModel';
 import { playerAgentKey, playerWeaponKey, viewmodelAssetNeeds } from './playerLooks';
 import { playerLightingUniforms } from './playerMaterials';
 import { createPoseRig, playerMotion, viewmodelMotionAt, type PlayerReplayEvents, type ViewmodelAction } from './playerPose';
-import { FirstPersonViewmodelRenderer } from './viewmodelRenderer';
+import { CLASSIC_VIEWMODEL_PROFILE, FirstPersonViewmodelRenderer, type ViewmodelFrame } from './viewmodelRenderer';
 
 const TICK_RATE = 64;
 const CAMERA = new Matrix4().makeRotationY(Math.PI / 2).setPosition(90, 70, 30);
@@ -194,6 +194,68 @@ describe('first-person viewmodel pass', () => {
     const left = viewmodel.getMuzzleAttachment()!;
     expect(left.determinant()).toBeLessThan(0);
     expect(new Vector3().setFromMatrixPosition(left).toArray()).toEqual([-7.5, -5.5, -35]);
+    viewmodel.dispose();
+  });
+
+  it('applies XYZ offsets in the camera basis to both meshes and the muzzle, with a mirrored X', () => {
+    const { viewmodel, models } = setup();
+    const subject = player({ motion: replayMotion({ active_weapon_entity: 10, viewmodel_fov: 64 }) });
+    const gun = models.weapons.get(playerWeaponKey(subject, 'firstperson')!)!;
+    viewmodel.setReplay([frame(100, subject)], TICK_RATE);
+    const input = { player: subject, tick: 100, cameraToWorld: CAMERA, bobSway: new Matrix4().makeRotationZ(0.3) };
+    const desktop = { fov: 60, offsetX: 1, offsetY: 1, offsetZ: -1.5 };
+    const origin = (matrix: Matrix4) => new Vector3().setFromMatrixPosition(matrix);
+    const tanHorizontalAt43 = () => Math.tan(viewmodel.camera.fov * Math.PI / 360) * (4 / 3);
+    const sample = (overrides: Partial<ViewmodelFrame>) => {
+      viewmodel.update({ ...input, ...overrides });
+      const attachment = origin(viewmodel.getMuzzleAttachment()!);
+      viewmodel.scene.updateMatrixWorld();
+      const meshes = viewmodel.scene.getObjectsByProperty('isMesh', true) as Mesh[];
+      const weapon = meshes.find((mesh) => mesh.geometry.getAttribute('position').array === gun.positions)!;
+      const arms = meshes.find((mesh) => mesh !== weapon)!;
+      return [attachment, origin(weapon.matrixWorld), origin(arms.matrixWorld)];
+    };
+    for (const leftHanded of [false, true]) {
+      const classic = sample({ leftHanded, profile: CLASSIC_VIEWMODEL_PROFILE });
+      const changed = sample({ leftHanded, profile: desktop });
+      for (const [index, point] of changed.entries()) {
+        const distance = point.sub(classic[index]!).distanceTo(new Vector3(leftHanded ? 1.5 : -1.5, 0, -1));
+        expect(distance).toBeLessThan(1e-10);
+      }
+      expect(tanHorizontalAt43()).toBeCloseTo(Math.tan(60 * Math.PI / 360), 10);
+      expect(sample({ leftHanded })).toEqual(classic);
+      expect(tanHorizontalAt43()).toBeCloseTo(Math.tan(64 * Math.PI / 360), 10);
+    }
+    viewmodel.dispose();
+  });
+
+  it('applies recorded view punch in the same camera direction for either hand', () => {
+    const { viewmodel } = setup();
+    viewmodel.setReplay([frame(100)], TICK_RATE);
+    const profile = { fov: 68, offsetX: 0, offsetY: 0, offsetZ: 0 };
+    const input = { tick: 100, profile, cameraToWorld: CAMERA };
+    for (const leftHanded of [false, true]) {
+      viewmodel.update({ ...input, player: player(), leftHanded });
+      const rest = new Vector3().setFromMatrixPosition(viewmodel.getMuzzleAttachment()!);
+      const subject = player({ motion: replayMotion({ active_weapon_entity: 10, view_punch: [1, 1, 0] }) });
+      viewmodel.update({ ...input, player: subject, leftHanded });
+      const punched = new Vector3().setFromMatrixPosition(viewmodel.getMuzzleAttachment()!);
+      const expected = rest.applyAxisAngle(new Vector3(1, 0, 0), -Math.PI / 180)
+        .applyAxisAngle(new Vector3(0, 1, 0), Math.PI / 180);
+      expect(punched.distanceTo(expected)).toBeLessThan(1e-10);
+    }
+    viewmodel.dispose();
+  });
+
+  it('poses a stock replacement registered under the active economy key', () => {
+    const { viewmodel, models } = setup();
+    const stock = models.weapons.get(playerWeaponKey(player(), 'firstperson')!)!;
+    const skinned = player({ weapon_paint: { kit: 44, seed: 21, wear: 0.17 } });
+    viewmodel.setModels({ ...models, weapons: new Map([[playerWeaponKey(skinned, 'firstperson')!, stock]]) });
+    viewmodel.setReplay([frame(100, skinned)], TICK_RATE);
+    expect(viewmodel.update({ player: skinned, tick: 100, cameraToWorld: CAMERA })).toBe(true);
+    expect(viewmodel.isVisible).toBe(true);
+    expect(viewmodel.getMuzzleAttachment()).not.toBeNull();
     viewmodel.dispose();
   });
 

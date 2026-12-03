@@ -1,5 +1,5 @@
 import {
-  Box3, DepthTexture, DoubleSide, Group, LessEqualCompare, Matrix3, Matrix4, Mesh, MeshBasicMaterial,
+  Box3, DepthTexture, DoubleSide, Euler, Group, LessEqualCompare, Matrix3, Matrix4, Mesh, MeshBasicMaterial,
   MeshDepthMaterial, NearestFilter, OrthographicCamera, PerspectiveCamera, Scene, SkinnedMesh, UnsignedIntType, Vector3, WebGLRenderTarget,
   type Material, type WebGLRenderer,
 } from 'three';
@@ -17,12 +17,19 @@ import { verticalFov } from './sceneMath';
 import { skinBounds, type SkinBounds } from './skinBounds';
 import { updateWeaponDisplay } from './weaponDisplay';
 
-const DEFAULT_FOV = 68;
-/** Source's lateral, forward and vertical offsets expressed in the camera basis. */
-const OFFSET_X = 2.5;
-const OFFSET_Y = 0;
-const OFFSET_Z = -1.5;
 const SHADOW_EDGE = 512;
+const RADIANS = Math.PI / 180;
+
+export interface ViewmodelProfile {
+  /** Horizontal field of view at 4:3, in degrees. */
+  readonly fov: number;
+  /** Right, forward and up in the view camera's basis, in Source units. */
+  readonly offsetX: number;
+  readonly offsetY: number;
+  readonly offsetZ: number;
+}
+
+export const CLASSIC_VIEWMODEL_PROFILE: ViewmodelProfile = { fov: 68, offsetX: 2.5, offsetY: 0, offsetZ: -1.5 };
 
 export interface ViewmodelFrame {
   readonly player: ReplayPlayerRecord | null;
@@ -31,6 +38,8 @@ export interface ViewmodelFrame {
   readonly cameraToWorld: Matrix4;
   readonly hideViewModel?: boolean;
   readonly leftHanded?: boolean;
+  /** Explicit profile for this view. Without one, replay FOV overrides the Classic default. */
+  readonly profile?: ViewmodelProfile;
   /** An optional camera-local transform evaluated at the same replay tick. */
   readonly bobSway?: Matrix4;
 }
@@ -38,12 +47,13 @@ export interface ViewmodelFrame {
 /** Owns the depth-separated in-eye pass and borrows the world figures' map lighting. */
 export class FirstPersonViewmodelRenderer {
   readonly scene = new Scene();
-  readonly camera = new PerspectiveCamera(verticalFov(DEFAULT_FOV), 4 / 3, 0.5, 128);
+  readonly camera = new PerspectiveCamera(verticalFov(CLASSIC_VIEWMODEL_PROFILE.fov), 4 / 3, 0.5, 128);
   readonly lighting = viewmodelLightingUniforms();
 
   private readonly mirror = new Group();
   private readonly sway = new Group();
   private readonly source = new Group();
+  private readonly viewPunch = new Euler();
   private readonly resources: PlayerModelResources;
   private readonly shadows = new ViewmodelSunShadow(this.lighting);
   private readonly placement = new Float32Array(16);
@@ -68,12 +78,12 @@ export class FirstPersonViewmodelRenderer {
   constructor(supports: (extension: string) => boolean, private readonly worldLighting: PlayerLightingUniforms) {
     this.resources = new PlayerModelResources(supports, worldLighting, this.lighting);
     // The native pose is right-handed. Source +X forward, +Y left, +Z up
-    // becomes -Z, -X, +Y in eye space. The cvar offset is already eye-local.
+    // becomes -Z, -X, +Y in eye space.
     this.source.matrixAutoUpdate = false;
     this.source.matrix.set(
-      0, -1, 0, OFFSET_X,
-      0, 0, 1, OFFSET_Z,
-      -1, 0, 0, -OFFSET_Y,
+      0, -1, 0, 0,
+      0, 0, 1, 0,
+      -1, 0, 0, 0,
       0, 0, 0, 1,
     );
     this.sway.matrixAutoUpdate = false;
@@ -117,7 +127,7 @@ export class FirstPersonViewmodelRenderer {
     this.visible = false;
   }
 
-  /** Poses the observed subject. Returns false while the requested appearance cannot be drawn. */
+  /** Poses the observed subject. Returns false if the requested appearance cannot be drawn. */
   update(frame: ViewmodelFrame): boolean {
     const { player, tick } = frame;
     this.visible = false;
@@ -156,13 +166,24 @@ export class FirstPersonViewmodelRenderer {
     this.lighting.viewmodelToWorld.value.setFromMatrix4(frame.cameraToWorld);
     this.lighting.viewmodelEye.value.setFromMatrixPosition(frame.cameraToWorld);
     const leftHanded = frame.leftHanded ?? player.motion?.left_handed ?? false;
-    this.mirror.scale.x = leftHanded ? -1 : 1;
-    if (frame.bobSway === undefined) this.sway.matrix.identity();
-    else this.sway.matrix.copy(frame.bobSway);
+    const sign = leftHanded ? -1 : 1;
+    const profile = frame.profile ?? CLASSIC_VIEWMODEL_PROFILE;
+    this.mirror.scale.x = sign;
+    // The offsets translate along the camera axes, independently of the animated sway rotation.
+    this.mirror.position.set(sign * profile.offsetX, profile.offsetZ, -profile.offsetY);
+    const punch = player.motion?.view_punch;
+    // The world camera already uses aim punch. Apply the recorded view punch
+    // to the rig in camera axes for both hands, in addition to local sway.
+    if (punch == null) this.sway.matrix.identity();
+    else this.sway.matrix.makeRotationFromEuler(this.viewPunch.set(
+      -punch[0] * RADIANS, sign * punch[1] * RADIANS, -sign * punch[2] * RADIANS, 'YXZ',
+    ));
+    if (frame.bobSway !== undefined) this.sway.matrix.multiply(frame.bobSway);
     this.sway.matrixWorldNeedsUpdate = true;
+    // Weapon attachments sample the chain before Three traverses the scene.
     this.source.matrixWorldNeedsUpdate = true;
-    const horizontal = player.motion?.viewmodel_fov ?? DEFAULT_FOV;
-    const fov = verticalFov(horizontal > 0 && horizontal < 180 ? horizontal : DEFAULT_FOV);
+    const horizontal = frame.profile?.fov ?? player.motion?.viewmodel_fov ?? profile.fov;
+    const fov = verticalFov(horizontal > 0 && horizontal < 180 ? horizontal : CLASSIC_VIEWMODEL_PROFILE.fov);
     if (fov !== this.camera.fov) {
       this.camera.fov = fov;
       this.camera.updateProjectionMatrix();

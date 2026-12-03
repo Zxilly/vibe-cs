@@ -1,11 +1,53 @@
 //! World surface response from CS2 VMAT parameters. The texture roles and
 //! offsets follow ValveResourceFormat's CS2 glass and 3-layer parallax shaders.
+use serde::{Deserialize, Serialize};
+
 use crate::{
-    Kv3Value, SurfaceMaterial,
+    Kv3Value, Result, SurfaceMaterial,
     map_scene::{
         Affine, Blend, Detail, DetailMode, Glass, MapMaterialResponse, Parallax, ParallaxLayer,
     },
+    material::{
+        FoliageParams, Params as VmatParams, SelfIllumParams, WaterFoamCausticsParams,
+        water_foam_caustics,
+    },
 };
+
+/// VMAT effects consumed by the VMSC material response once it carries their
+/// texture slots, including the foliage wind volume.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[allow(
+    dead_code,
+    reason = "VMSC v12 integration owns the scene material layout"
+)]
+pub(crate) struct MapMaterialEffects<T> {
+    #[serde(default)]
+    pub(crate) self_illum: Option<SelfIllumParams<T>>,
+    #[serde(default)]
+    pub(crate) foliage: Option<FoliageParams<T>>,
+    #[serde(default)]
+    pub(crate) water_foam_caustics: Option<WaterFoamCausticsParams<T>>,
+}
+
+impl MapMaterialEffects<String> {
+    #[allow(
+        dead_code,
+        reason = "VMSC v12 integration owns the scene material layout"
+    )]
+    pub(crate) fn read(data: &Kv3Value, shader: &str) -> Result<Self> {
+        let params = VmatParams(data);
+        Ok(Self {
+            self_illum: params.self_illum(shader)?,
+            foliage: (shader == "csgo_foliage")
+                .then(|| params.foliage())
+                .transpose()?,
+            water_foam_caustics: (shader == "csgo_water_fancy")
+                .then(|| water_foam_caustics(&params))
+                .transpose()?,
+        })
+    }
+}
 
 pub(super) fn response(data: &Kv3Value, surface: &SurfaceMaterial) -> MapMaterialResponse<String> {
     let params = Params(data);
@@ -393,5 +435,119 @@ impl<'a> Params<'a> {
 
     fn pair(&self, name: &str, default: [f32; 2]) -> [f32; 2] {
         self.vector(name).map_or(default, |[x, y, _, _]| [x, y])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Cs2AssetStore, Resource, VpkArchive, decode_kv3};
+
+    #[test]
+    fn material_effects_default_to_absent() {
+        let effects: MapMaterialEffects<String> = serde_json::from_str("{}").unwrap();
+        assert_eq!(effects, MapMaterialEffects::default());
+        let entry = |name: &str, field: &str, value| {
+            Kv3Value::Array(vec![Kv3Value::Object(
+                [
+                    (String::from("m_name"), Kv3Value::String(name.into())),
+                    (field.into(), value),
+                ]
+                .into(),
+            )])
+        };
+        let read = |enabled, shader| {
+            let data = Kv3Value::Object(
+                [
+                    (
+                        "m_intParams".into(),
+                        entry("F_SELF_ILLUM", "m_nValue", Kv3Value::Integer(enabled)),
+                    ),
+                    (
+                        "m_textureParams".into(),
+                        entry(
+                            "g_tSelfIllumMask",
+                            "m_pValue",
+                            Kv3Value::String("mask.vtex".into()),
+                        ),
+                    ),
+                ]
+                .into(),
+            );
+            MapMaterialEffects::read(&data, shader).unwrap().self_illum
+        };
+        assert!(read(0, "csgo_complex").is_none());
+        assert!(read(1, "csgo_static_overlay").is_none());
+        let illumination = read(1, "csgo_vertexlitgeneric").unwrap();
+        assert_eq!(illumination.mask_texture.as_deref(), Some("mask.vtex"));
+        assert_eq!(illumination.tint, [1.0; 3]);
+        assert_eq!(illumination.albedo_factor, 1.0);
+    }
+
+    #[test]
+    #[ignore = "requires VIBE_CS2_INSTALL pointing at a real CS2 installation"]
+    fn extracts_material_effects_from_installed_vpk() {
+        let root = std::env::var_os("VIBE_CS2_INSTALL").expect("VIBE_CS2_INSTALL");
+        let store = Cs2AssetStore::open(root).unwrap();
+        let game = store.package().unwrap();
+        let mirage = VpkArchive::open(store.map_package_path("de_mirage").unwrap()).unwrap();
+        let anubis = VpkArchive::open(store.map_package_path("de_anubis").unwrap()).unwrap();
+        let read = |path: &str, packages: &[&VpkArchive]| {
+            let name = path.strip_suffix("_c").unwrap();
+            let bytes = crate::read_compiled_resource(packages, name).unwrap();
+            let data = decode_kv3(
+                Resource::parse(&bytes)
+                    .unwrap()
+                    .required(*b"DATA")
+                    .unwrap()
+                    .data,
+            )
+            .unwrap();
+            let shader = data.field("m_shaderName").unwrap().string().unwrap();
+            MapMaterialEffects::read(&data, shader.trim_end_matches(".vfx")).unwrap()
+        };
+        let has_texture = |path: &Option<String>, packages: &[&VpkArchive]| {
+            let compiled = format!("{}_c", path.as_ref().expect("VMAT texture path"));
+            assert!(
+                packages
+                    .iter()
+                    .any(|package| package.entry(&compiled).unwrap().is_some()),
+                "{compiled}"
+            );
+        };
+        for path in [
+            "materials/models/props_lighting/light_shop.vmat_c",
+            "materials/models/props_interiors/tvebstest.vmat_c",
+        ] {
+            let effects = read(path, &[&mirage, &game]).self_illum.unwrap();
+            has_texture(&effects.mask_texture, &[&mirage, &game]);
+            assert!(effects.scale > 0.0);
+            println!("{path}: {effects:?}");
+        }
+        let tarp_path = "materials/models/props/de_mirage/bomb_site_tarp/bomb_site_tarp.vmat_c";
+        let tarp = read(tarp_path, &[&mirage, &game]).foliage.unwrap();
+        assert!(tarp.backface_ndotl && tarp.use_albedo_for_transmissive);
+        has_texture(&tarp.transmissive_texture, &[&mirage, &game]);
+        println!("{tarp_path}: {tarp:?}");
+
+        let palm_path = "materials/anubis/models/foliage/palm_frond.vmat_c";
+        let palm = read(palm_path, &[&anubis, &game]).foliage.unwrap();
+        assert!(palm.backface_ndotl && !palm.use_albedo_for_transmissive);
+        assert!(matches!(
+            palm.wind,
+            Some(crate::material::FoliageWind::Sway { .. })
+        ));
+        has_texture(&palm.noise_map, &[&anubis, &game]);
+        has_texture(&palm.transmissive_texture, &[&anubis, &game]);
+        println!("{palm_path}: {palm:?}");
+
+        let path = "materials/anubis/anubis_water_canal.vmat_c";
+        let water = read(path, &[&anubis, &game]).water_foam_caustics.unwrap();
+        assert!(water.caustics_enabled);
+        assert_eq!(water.caustics_strength, 7.0);
+        assert!(water.foam_scale > 0.0 && water.foam_depth > 0.0);
+        has_texture(&water.foam_texture, &[&anubis, &game]);
+        has_texture(&water.debris_normal_texture, &[&anubis, &game]);
+        println!("{path}: {water:?}");
     }
 }

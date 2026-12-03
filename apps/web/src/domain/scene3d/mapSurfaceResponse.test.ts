@@ -1,9 +1,9 @@
-import { Texture } from 'three';
+import { Data3DTexture, Texture } from 'three';
 import { expect, it } from 'vitest';
 
 import { decodeMapScene, type MapDetail } from '../../data/mapSceneBinary';
 import { mockMapScene } from '../../dev/mockMapScene';
-import { bindSurfaceMaps, surfaceResponseShader } from './mapSurfaceResponse';
+import { bindSurfaceMaps, surfaceResponseShader, type MapMaterialEffects } from './mapSurfaceResponse';
 
 it('binds linear microdetail, folds projected normals by layer, and shares a repeated detail sheet', () => {
   const scene = decodeMapScene(mockMapScene());
@@ -61,4 +61,75 @@ it('blends the lightmappedgeneric detail colors and strengths independently', ()
   expect(shader).toContain('texture2D(detailTexture1, detailUv1).rgb * detailTint1');
   expect(shader).toContain('mix(lightmappedDetail0, lightmappedDetail1, surfaceWeights.y)');
   expect(shader).toContain('mix(detailBlend0.x, detailBlend1.x, surfaceWeights.y)');
+});
+
+it('binds the sRGB self-illumination mask independently of lighting and selects an available second UV set', () => {
+  const scene = decodeMapScene(mockMapScene());
+  const batch = scene.batches[0]!;
+  const base = scene.materials[0]!;
+  const effects: MapMaterialEffects = {
+    selfIllum: { maskTexture: 15, tint: [0.5, 1, 0.25], brightness: 2.5, scale: 2,
+      albedoFactor: 0.8, scrollSpeed: [0.2, -0.1], useSecondaryUv: true },
+  };
+  const data = { ...base, response: { ...base.response!, effects } };
+  const uploaded: [number, boolean][] = [];
+  const texture = (index: number, srgb: boolean) => { uploaded.push([index, srgb]); return new Texture(); };
+  const unlit = { ...batch, light: null, lightmapUvs: null, uvs2: null };
+  const defines = {};
+  const uniforms = bindSurfaceMaps(data, unlit, texture, new Set(), defines);
+  expect(uploaded).toEqual([[15, true]]);
+  expect(defines).toEqual({ MAP_SELF_ILLUM: '' });
+  expect(uniforms['selfIllumLevels']?.value).toEqual([0.8, 2, 2.5]);
+  const secondUv = {};
+  bindSurfaceMaps(data, { ...unlit, uvs2: { origin: [0, 0], step: [1, 1], data: new Uint16Array() } },
+    texture, new Set(), secondUv);
+  expect(secondUv).toMatchObject({ MAP_SELF_ILLUM_UV2: '', MAP_SECOND_UV: '' });
+});
+
+it('uses foliage albedo without uploading a transmission sheet and binds authored volume wind when available', () => {
+  const scene = decodeMapScene(mockMapScene());
+  const batch = { ...scene.batches[0]!, colors: new Uint8Array([255, 128, 255, 255]) };
+  const base = { ...scene.materials[0]!, surfaceLayers: [] };
+  const effects: MapMaterialEffects = {
+    foliage: { transmissiveTexture: 12, useAlbedoForTransmissive: true, backfaceNdotl: true,
+      noiseMap: 13, wind: { mode: 'sway', sway: [0.25, 1, 1, 1], flutter: [0.25, 1, 1, 1] } },
+  };
+  const defines = {};
+  const uploaded: number[] = [];
+  const volume = new Data3DTexture();
+  const data = { ...base, response: { ...base.response!, detail: [], effects } };
+  const uniforms = bindSurfaceMaps(data, batch, (index) => { uploaded.push(index); return new Texture(); },
+    new Set(), defines, (index) => { uploaded.push(index); return volume; });
+  expect(uploaded).toEqual([13]);
+  expect(defines).toMatchObject({
+    MAP_FOLIAGE_TRANSMISSIVE: '', MAP_FOLIAGE_TRANSMISSIVE_ALBEDO: '', MAP_FOLIAGE_WIND: '', MAP_FOLIAGE_SWAY: '',
+  });
+  expect(uniforms['foliageWindNoise']?.value).toBe(volume);
+  const defaultDefines = {};
+  bindSurfaceMaps(data, batch, () => new Texture(), new Set(), defaultDefines);
+  expect(defaultDefines).not.toHaveProperty('MAP_FOLIAGE_WIND');
+});
+
+it('binds linear shoreline foam and debris normals and only enables caustics over a captured opaque scene', () => {
+  const scene = decodeMapScene(mockMapScene());
+  const batch = scene.batches.find(({ material }) => material === 13)!;
+  const base = scene.materials[batch.material]!;
+  const effects: MapMaterialEffects = {
+    waterFoamCaustics: { foamTexture: 7, debrisNormalTexture: 8, causticsEnabled: true, causticsStrength: 7,
+      foamScale: 100, foamDepth: 0.1, foamRange: [0, 1], foamColor: [0.6, 0.6, 0.6], foamWobble: 1,
+      debrisNormalStrength: 1, causticUvScale: 1.2, causticDistortion: 0.4, causticSharpness: 1,
+      causticDepthFalloff: 100, causticShadowCutoff: 0.2, causticsTint: [0.47, 0.58, 0.57] },
+  };
+  const data = { ...base, response: { ...base.response!, effects } };
+  const defines = { MAP_WATER: '', MAP_WATER_DEBRIS: '', MAP_WATER_OPAQUE_SCENE: '' };
+  const uploads: [number, boolean][] = [];
+  const uniforms = bindSurfaceMaps(data, batch, (index, srgb) => { uploads.push([index, srgb]); return new Texture(); },
+    new Set(), defines);
+  expect(uploads).toEqual([[7, false], [8, false]]);
+  expect(defines).toMatchObject({ MAP_WATER_FOAM: '', MAP_WATER_DEBRIS_NORMAL: '', MAP_WATER_CAUSTICS: '' });
+  expect(uniforms['waterCausticLight']?.value).toEqual([7, 0.2]);
+  const fallback = { MAP_WATER: '' };
+  bindSurfaceMaps(data, batch, () => new Texture(), new Set(), fallback);
+  expect(fallback).not.toHaveProperty('MAP_WATER_CAUSTICS');
+  expect(fallback).not.toHaveProperty('MAP_WATER_DEBRIS_NORMAL');
 });

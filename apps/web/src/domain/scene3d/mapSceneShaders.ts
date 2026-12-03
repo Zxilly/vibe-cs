@@ -217,6 +217,60 @@ vec3 applyMapFog(vec3 radiance, vec3 worldPos, vec3 eye) {
 
 /* ── vertex ───────────────────────────────────────────────────────────── */
 
+// csgo_foliage's vCOLOR drives the two wind modes. Noise is the VMAT's
+// repeating linear volume, sampled in Source world coordinates.
+const FOLIAGE_WIND = `
+#ifdef MAP_FOLIAGE_WIND
+  attribute vec4 mapColor;
+  uniform highp sampler3D foliageWindNoise;
+  uniform float mapMaterialTime;
+  const vec3 foliageWindDirection = vec3(0.0, -1.0, 0.0);
+  const float foliageWindStrength = 0.5;
+  vec3 signedWindNoise(vec3 p) {
+    return textureLod(foliageWindNoise, p, 0.0).rgb * 2.0 - 1.0;
+  }
+  #ifdef MAP_FOLIAGE_SWAY
+    uniform vec4 foliageSway;
+    uniform vec4 foliageFlutter;
+    vec3 foliageOffset(vec3 source, vec4 paint) {
+      float height = 2.0 * paint.y - 1.0;
+      vec3 swayUv = (source + height * vec3(100.0, 0.0, 50.0))
+        * vec3(0.00075, 0.00075, 0.00005) * foliageSway.z
+        + vec3(-0.3, 0.0, -0.03) * foliageSway.y * mapMaterialTime;
+      float mask = textureLod(foliageWindNoise, swayUv * vec3(0.4, 0.4, 0.125), 0.0).z;
+      mask = clamp(mask * mask * 1.5, 0.0, 1.0);
+      vec2 noise = signedWindNoise(swayUv).xy;
+      vec3 swayDirection = vec3(noise, noise.y * 0.5) * 0.5;
+      vec3 sway = (swayDirection * mask + foliageWindDirection) * pow(paint.x, foliageSway.w)
+        * foliageWindStrength * (150.0 * foliageSway.x) * mask;
+      vec3 flutterUv = (source + height * vec3(10.0, 5.0, 5.0))
+        * vec3(0.0025, 0.0025, 0.0005) * foliageFlutter.z
+        + vec3(-0.35, 0.0, 0.1) * foliageFlutter.y * mapMaterialTime;
+      vec3 flutter = signedWindNoise(flutterUv) * (foliageWindDirection + swayDirection)
+        * foliageWindStrength * (25.0 * foliageFlutter.x) * pow(paint.z, foliageFlutter.w);
+      return sway + flutter - vec3(0.0, 0.0, 0.314 * (length(sway.xy) + length(flutter.xy)));
+    }
+  #else
+    uniform vec3 foliageNoiseScales[2];
+    uniform vec3 foliageNoiseSpeeds[2];
+    uniform vec4 foliageNoiseShape;
+    vec3 foliageNoiseOffset(vec3 source, vec3 scale, vec3 speed, float strength, float mask) {
+      vec3 noise = signedWindNoise(source * scale * 0.001 + speed * mapMaterialTime);
+      #ifdef MAP_FOLIAGE_ENV_WIND
+        noise *= mix(0.33, 1.0, dot(noise, foliageWindDirection)) * foliageWindStrength;
+      #endif
+      return noise * strength * mask;
+    }
+    vec3 foliageOffset(vec3 source, vec4 paint) {
+      return foliageNoiseOffset(source, foliageNoiseScales[0], foliageNoiseSpeeds[0],
+        foliageNoiseShape.x, pow(paint.x, foliageNoiseShape.y))
+        + foliageNoiseOffset(source, foliageNoiseScales[1], foliageNoiseSpeeds[1],
+        foliageNoiseShape.z, pow(paint.z, foliageNoiseShape.w));
+    }
+  #endif
+#endif
+`;
+
 export const VERTEX_PARS = `
 attribute vec4 tint;
 uniform vec4 uvTransform;
@@ -266,6 +320,10 @@ varying vec3 vMapView;
 #ifdef MAP_DECAL
   varying vec2 vDecalUv;
 #endif
+#ifdef MAP_SELF_ILLUM_UV2
+  varying vec2 vSelfIllumUv;
+#endif
+${FOLIAGE_WIND}
 `;
 
 // Quantised UVs and the material's UV transform are folded into one uniform;
@@ -288,6 +346,9 @@ vTint = vec4(mix(
 #endif
 #ifdef MAP_SECOND_UV
   vec2 secondUv = mapUv2 * uv2Transform.xy + uv2Transform.zw;
+#endif
+#ifdef MAP_SELF_ILLUM_UV2
+  vSelfIllumUv = secondUv;
 #endif
 #ifdef MAP_SURFACE_LAYERS
   #ifdef MAP_LAYER_UVS
@@ -331,6 +392,12 @@ vTint = vec4(mix(
 // nearer depth.
 export const VERTEX_PROJECT = `
 #include <project_vertex>
+#ifdef MAP_FOLIAGE_WIND
+  vec3 world = (modelMatrix * vec4(transformed, 1.0)).xyz;
+  vec3 source = vec3(world.x, -world.z, world.y);
+  vec3 wind = foliageOffset(source, clamp(mapColor, vec4(0.001), vec4(1.0)));
+  mvPosition.xyz += mat3(viewMatrix) * vec3(wind.x, wind.z, -wind.y);
+#endif
 vMapView = -mvPosition.xyz;
 gl_Position = projectionMatrix * vec4(mvPosition.xyz * (1.0 - depthLift / length(mvPosition.xyz)), 1.0);
 `;
@@ -705,6 +772,63 @@ uniform vec4 waterGlint;      // reflectance, fresnel exponent, specular power, 
   uniform vec4 debrisShape;   // amount range, scale, edge sharpness
   uniform vec3 debrisTint;
 #endif
+#ifdef MAP_WATER_DEBRIS_NORMAL
+  uniform sampler2D waterDebrisNormalMap;
+  uniform float waterDebrisNormalStrength;
+#endif
+#ifdef MAP_WATER_FOAM
+  uniform sampler2D waterFoamMap;
+  uniform vec3 waterFoamShape; // scale, shoreline depth, wobble
+  uniform vec2 waterFoamRange;
+  uniform vec3 waterFoamColor;
+  float shorelineFoam(vec2 source, float column, vec2 phase) {
+    float depthFactor = clamp(column / waterFoamShape.y, 0.0, 1.0);
+    float amount = clamp(mix(waterFoamRange.x, waterFoamRange.y, vPaint.g), 0.0, 1.0) * (1.0 - depthFactor);
+    vec2 uv = source / max(waterFoamShape.x, 1e-4);
+    float time = mapMaterialTime * 3.0 + sin(mapMaterialTime * 0.5) * 0.1;
+    vec2 wobble = phase * waterFoamShape.z * 0.5 * (1.0 - amount);
+    vec2 uvA = uv + depthFactor * (wobble + vec2(sin(source.y * 0.07 + time), cos(source.x * 0.07 + time)) * 0.0015);
+    vec2 uvB = uv.yx * 0.731 + depthFactor * (wobble.yx * 0.731
+      + vec2(sin(source.y * 0.06 + time), cos(source.x * 0.06 + time)) * 0.001);
+    float foam = max(texture2D(waterFoamMap, uvA).b, texture2D(waterFoamMap, uvB).b);
+    return amount * foam * 0.25 + max(0.0, amount + foam - 1.0) * 0.75;
+  }
+#endif
+#ifdef MAP_WATER_CAUSTICS
+  uniform mat4 projectionMatrix;
+  uniform vec4 waterCausticShape; // UV scale, distortion, sharpness, depth falloff in Source units
+  uniform vec2 waterCausticLight; // strength, refracted scene shadow cutoff
+  uniform vec3 waterCausticsTint;
+  vec3 submergedCaustics(vec3 bedColor, vec2 uv, vec3 surface, vec3 normal, float sunVisibility, float open) {
+    float depth = textureLod(tOpaqueDepth, uv, 0.0).r;
+    if (depth >= 1.0 || sunVisibility <= 0.0) return bedColor;
+    vec2 ndc = uv * 2.0 - 1.0 + projectionMatrix[2].xy;
+    vec2 viewRay = ndc / vec2(projectionMatrix[0].x, projectionMatrix[1].y);
+    vec3 bed = cameraPosition + (vec3(viewRay, -1.0) * waterViewDepth(depth)) * mat3(viewMatrix);
+    float bedDepth = (surface.y - bed.y) * waterBody.z;
+    if (bedDepth <= 0.0) return bedColor;
+    vec3 ray = refract(-sunDirection, vec3(0.0, 1.0, 0.0), 1.0 / 1.333);
+    vec3 target = bed + ray * (bedDepth / (waterBody.z * ray.y));
+    float distanceToBed = length(target - bed) * waterBody.z;
+    float falloff = clamp(1.0 - distanceToBed / max(waterCausticShape.w, 1e-4), 0.0, 1.0);
+    float litBed = clamp((dot(bedColor, vec3(0.2125, 0.7154, 0.0721)) - waterCausticLight.y)
+      * (2.0 + waterCausticLight.y), 0.0, 1.0);
+    float intensity = sunVisibility * max(dot(normal, sunDirection), 0.0) * litBed
+      * clamp(distanceToBed * 0.05, 0.0, 1.0) * falloff * open;
+    vec2 base = vec2(target.x, -target.z) * waterBody.z * (waterCausticShape.x / 30.0);
+    float sharpness = falloff * waterCausticShape.z;
+    float bias = (1.0 - sharpness) * 6.0;
+    vec3 a = texture2D(wavesMap, base / waveOctave[0].xy + waveOffset[0], bias).rgb;
+    vec2 distortion = (a.rg - 0.5) * waterCausticShape.y * 0.5;
+    vec3 b = texture2D(wavesMap, (base + distortion) / waveOctave[1].xy + waveOffset[1], bias).rgb;
+    float exponent = max(5.0 * sharpness, 1e-4);
+    float octaveWeight = 2.0 * falloff * sharpness;
+    float first = pow(max(a.b, 1e-4), exponent) * clamp(waveOctave[0].z, 0.1, 0.4) * octaveWeight;
+    float second = pow(max(b.b, 1e-4), exponent) * clamp(waveOctave[1].z, 0.1, 0.4) * octaveWeight;
+    float ridges = pow((first + second * (1.0 + 2.0 * first)) * 8.0, 2.5);
+    return bedColor * (1.0 + ridges * intensity * waterCausticLight.x * sunColor * waterCausticsTint * 0.1);
+  }
+#endif
 vec4 shadeWater() {
   vec3 vWorld = mapWorldPosition();
   // Source horizontal plane.
@@ -752,12 +876,30 @@ vec4 shadeWater() {
   float sunVisibility = mapSunVisibility(light.a, max(dot(flatNormal, sunDirection), 0.0), flatNormal);
   float sunLit = sunVisibility * max(dot(flatNormal, sunDirection), 0.0);
   vec3 total = light.rgb + sunColor * sunLit;
+  float edge = 0.0;
+  float suppression = 0.0;
+  float cover = 0.0;
+  #ifdef MAP_WATER_DEBRIS
+    float amount = clamp(mix(debrisShape.x, debrisShape.y, vPaint.b), 0.0, 1.0);
+    vec2 debrisUv = base * 30.0 / debrisShape.z + phase * 0.01;
+    vec4 debris = texture2D(debrisMap, debrisUv);
+    edge = clamp((debris.a - (1.0 - amount)) * debrisShape.w, 0.0, 1.0);
+    suppression = max(0.0, 1.0 - 2.0 * debris.a);
+    cover = clamp(1.0 - suppression * 10.0, 0.0, 1.0) * edge;
+    #ifdef MAP_WATER_DEBRIS_NORMAL
+      vec2 debrisSlope = (texture2D(waterDebrisNormalMap, debrisUv).rg - 0.5) * vec2(1.0, -1.0);
+      slope += debrisSlope * (waterDebrisNormalStrength * cover * 0.5);
+    #endif
+  #endif
   // Source x, y to world x, -z.
   vec3 tilt = vec3(slope.x, 0.0, -slope.y);
   vec3 rippled = normalize(flatNormal + tilt * 3.0);
 
   #ifdef MAP_WATER_OPAQUE_SCENE
     vec3 opaqueColor = vec3(0.0);
+    #ifdef MAP_WATER_CAUSTICS
+      vec2 refractedUv = screenUv;
+    #endif
     if (hasOpaqueScene) {
       vec2 halfPixel = 0.5 / uScreenSize;
       vec2 perturbation = (tilt * 3.0 * mat3(viewMatrix)).xy;
@@ -772,6 +914,9 @@ vec4 shadeWater() {
       if (refractedColumn <= 0.0) displaced = screenUv;
       else column = min(waterColumn.y, refractedColumn);
       opaqueColor = textureLod(tOpaqueColor, displaced, 0.0).rgb;
+      #ifdef MAP_WATER_CAUSTICS
+        refractedUv = displaced;
+      #endif
     }
   #endif
 
@@ -779,20 +924,19 @@ vec4 shadeWater() {
   float fog = 1.0 - exp(-column * waterColumn.z);
   vec3 body = fogColor * mix(decay, vec3(1.0), clamp(waterColumn.z * 0.04, 0.0, 1.0));
 
-  float edge = 0.0;
-  float suppression = 0.0;
-  float cover = 0.0;
   vec3 albedo = body * fog * waterBody.x;
+  #ifdef MAP_WATER_FOAM
+    float foam = shorelineFoam(base * 30.0, column, phase) * (1.0 - cover);
+    albedo = mix(albedo, waterFoamColor * (1.0 + foam * 0.5), foam);
+  #endif
   #ifdef MAP_WATER_DEBRIS
-    float amount = clamp(mix(debrisShape.x, debrisShape.y, vPaint.b), 0.0, 1.0);
-    vec4 debris = texture2D(debrisMap, base * 30.0 / debrisShape.z + phase * 0.01);
-    edge = clamp((debris.a - (1.0 - amount)) * debrisShape.w, 0.0, 1.0);
-    suppression = max(0.0, 1.0 - 2.0 * debris.a);
-    cover = clamp(1.0 - suppression * 10.0, 0.0, 1.0) * edge;
     albedo = mix(albedo, debris.rgb * (cover * 0.5 + 0.5) * debrisTint, clamp(edge - suppression, 0.0, 1.0));
   #endif
 
   float open = clamp(1.0 - edge + suppression, 0.0, 1.0);
+  #ifdef MAP_WATER_FOAM
+    open *= max(1.0 - foam * 4.0, 0.0);
+  #endif
   float through = open * (1.0 - fog);
   float scatter = clamp(fog * open * (1.0 - waterBody.x), 0.0, 1.0);
   vec3 colour = mix(total * albedo * (1.0 - through), body * 4.0 * light.rgb, scatter);
@@ -801,6 +945,9 @@ vec4 shadeWater() {
   float reflectance = clamp(mix(waterGlint.x, waterGlint.w, cover), 0.0, 1.0);
   float fresnel = pow(max(1.0 - clamp(dot(view, rippled), 0.0, 1.0), 1e-9), waterGlint.y);
   float mirror = (fresnel * (1.0 - reflectance) + reflectance) * (1.0 - edge * 0.75);
+  #ifdef MAP_WATER_FOAM
+    mirror *= 1.0 - foam;
+  #endif
 
   float aligned = clamp(dot(sunDirection, reflect(-view, rippled)), 1e-4, 1.0);
   float exponent = mix(waterGlint.z, waterGlint.w * 8.0, edge) * mix(2.0, 0.2, clamp(rough, 0.0, 1.0));
@@ -817,8 +964,11 @@ vec4 shadeWater() {
 
   #ifdef MAP_WATER_OPAQUE_SCENE
     if (hasOpaqueScene) {
-      vec3 transmitted = pow(max(opaqueColor, vec3(0.0)), vec3(1.1)) * waterBody.y * decay
-        * through * (1.0 - scatter) * (1.0 - mirror);
+      vec3 transmitted = pow(max(opaqueColor, vec3(0.0)), vec3(1.1)) * waterBody.y * decay;
+      #ifdef MAP_WATER_CAUSTICS
+        transmitted = submergedCaustics(transmitted, refractedUv, vWorld, flatNormal, sunVisibility, open);
+      #endif
+      transmitted = transmitted * through * (1.0 - scatter) * (1.0 - mirror);
       #ifdef MAP_FOG
         vec4 air = mapFogTransfer(vWorld, cameraPosition);
         float contribution = 1.0 - through * (1.0 - mirror);
@@ -847,6 +997,9 @@ uniform float tintCoverage;
 uniform float mapReflectance;
 varying vec4 vTint;
 varying vec3 vMapView;
+#if defined(MAP_SELF_ILLUM) || defined(MAP_WATER_FOAM)
+  uniform float mapMaterialTime;
+#endif
 #ifdef MAP_GLASS
   uniform sampler2D mapGlassTint;
   uniform vec2 mapGlassOpacity;
@@ -919,6 +1072,40 @@ ${MASK_BLEND}
 #endif
 #ifdef MAP_WATER
 ${WATER}
+#endif
+#ifdef MAP_SELF_ILLUM
+uniform sampler2D selfIllumMask;
+uniform vec3 selfIllumTint;
+uniform vec3 selfIllumLevels; // albedo factor, scale, brightness in stops
+uniform vec2 selfIllumScroll;
+#ifdef MAP_SELF_ILLUM_UV2
+  varying vec2 vSelfIllumUv;
+#endif
+vec3 mapSelfIllumination(vec3 baseColor) {
+  #ifdef MAP_SELF_ILLUM_UV2
+    vec2 uv = vSelfIllumUv;
+  #else
+    vec2 uv = vMapUv;
+  #endif
+  vec3 mask = texture2D(selfIllumMask, uv + fract(mapMaterialTime * selfIllumScroll)).rgb;
+  return mask * selfIllumTint * mix(vec3(1.0), baseColor, selfIllumLevels.x)
+    * selfIllumLevels.y * exp2(selfIllumLevels.z);
+}
+#endif
+#ifdef MAP_FOLIAGE_TRANSMISSIVE
+#ifndef MAP_FOLIAGE_TRANSMISSIVE_ALBEDO
+  uniform sampler2D foliageTransmissiveMap;
+#endif
+vec3 mapFoliageTransmission(vec3 albedo, vec3 normal, float bakedSun) {
+  #ifdef MAP_FOLIAGE_TRANSMISSIVE_ALBEDO
+    vec3 transmissiveColor = albedo;
+  #else
+    vec3 transmissiveColor = texture2D(foliageTransmissiveMap, vMapUv).rgb * vTint.rgb;
+  #endif
+  float backlit = max(0.0, dot(-normal, sunDirection));
+  float sunVisibility = mapSunVisibility(bakedSun, backlit, normal);
+  return backlit * sunColor * sunVisibility * transmissiveColor;
+}
 #endif
 #ifdef MAP_GLASS
 vec4 shadeGlass(vec3 dust, vec3 face, float facingOpacity) {
@@ -1033,7 +1220,13 @@ export const FRAGMENT_OUTPUT = `
         #else
           outgoingLight *= light.rgb + sunColor * lambert * sunVisibility + pointLight;
         #endif
+        #ifdef MAP_FOLIAGE_TRANSMISSIVE
+          outgoingLight += mapFoliageTransmission(diffuseColor.rgb, normal, light.a);
+        #endif
       #endif
+    #endif
+    #ifdef MAP_SELF_ILLUM
+      outgoingLight += mapSelfIllumination(diffuseColor.rgb);
     #endif
     #ifdef MAP_PARALLAX
       outgoingLight += mapParallaxEmission * mix(vec3(1.0), vTint.rgb, texture2D(tintMask, vMapUv).r);

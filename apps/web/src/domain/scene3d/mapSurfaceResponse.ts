@@ -1,10 +1,140 @@
-import { Vector4, type Texture } from 'three';
+import { Vector4, type Data3DTexture, type Texture } from 'three';
 
 import type { MapBatch, MapMaterial } from '../../data/mapSceneBinary';
 import type { Uniforms } from './mapSceneMaterials';
 import { SURFACE_LIGHTING } from './surfaceLighting';
 
 type Defines = Record<string, string | number>;
+type Pair = readonly [number, number];
+type Triple = readonly [number, number, number];
+type Quad = readonly [number, number, number, number];
+
+interface FoliageNoise {
+  readonly scale: Triple;
+  readonly speed: Triple;
+  readonly strength: number;
+  readonly falloff: number;
+}
+
+export interface MapMaterialEffects {
+  readonly selfIllum?: {
+    readonly maskTexture: number | null;
+    readonly tint: Triple;
+    readonly brightness: number;
+    readonly scale: number;
+    readonly albedoFactor: number;
+    readonly scrollSpeed: Pair;
+    readonly useSecondaryUv: boolean;
+  } | null;
+  readonly foliage?: {
+    readonly transmissiveTexture: number | null;
+    readonly useAlbedoForTransmissive: boolean;
+    readonly backfaceNdotl: boolean;
+    readonly noiseMap: number | null;
+    readonly wind: (
+      { readonly mode: 'sway'; readonly sway: Quad; readonly flutter: Quad }
+      | { readonly mode: 'noise'; readonly layers: readonly [FoliageNoise, FoliageNoise]; readonly useEnvWind: boolean }
+    ) | null;
+  } | null;
+  readonly waterFoamCaustics?: {
+    readonly foamTexture: number | null;
+    readonly debrisNormalTexture: number | null;
+    readonly causticsEnabled: boolean;
+    readonly causticsStrength: number;
+    readonly foamScale: number;
+    readonly foamDepth: number;
+    readonly foamRange: Pair;
+    readonly foamWobble: number;
+    readonly foamColor: Triple;
+    readonly debrisNormalStrength: number;
+    readonly causticUvScale: number;
+    readonly causticDistortion: number;
+    readonly causticSharpness: number;
+    readonly causticDepthFalloff: number;
+    readonly causticShadowCutoff: number;
+    readonly causticsTint: Triple;
+  } | null;
+}
+
+type MaterialWithEffects = MapMaterial & {
+  readonly response?: NonNullable<MapMaterial['response']> & { readonly effects?: MapMaterialEffects };
+};
+
+function bindMaterialEffects(
+  material: MaterialWithEffects, batch: MapBatch, texture: (index: number, srgb: boolean) => Texture,
+  defines: Defines, uniforms: Uniforms, windVolume?: (index: number) => Data3DTexture,
+): void {
+  const effects = material.response?.effects;
+  if (effects === undefined) return;
+  if (material.water !== null) {
+    const water = effects.waterFoamCaustics;
+    if (water == null) return;
+    if (water.foamTexture !== null && water.foamDepth > 0 && water.foamRange.some((amount) => amount > 0)) {
+      defines['MAP_WATER_FOAM'] = '';
+      uniforms['waterFoamMap'] = { value: texture(water.foamTexture, false) };
+      uniforms['waterFoamShape'] = { value: [water.foamScale, water.foamDepth, water.foamWobble] };
+      uniforms['waterFoamColor'] = { value: water.foamColor };
+      uniforms['waterFoamRange'] = { value: water.foamRange };
+      uniforms['mapMaterialTime'] = { value: 0 };
+    }
+    if (water.debrisNormalTexture !== null && 'MAP_WATER_DEBRIS' in defines) {
+      defines['MAP_WATER_DEBRIS_NORMAL'] = '';
+      uniforms['waterDebrisNormalMap'] = { value: texture(water.debrisNormalTexture, false) };
+      uniforms['waterDebrisNormalStrength'] = { value: water.debrisNormalStrength };
+    }
+    if (water.causticsEnabled && water.causticsStrength > 0 && 'MAP_WATER_OPAQUE_SCENE' in defines) {
+      defines['MAP_WATER_CAUSTICS'] = '';
+      uniforms['waterCausticShape'] = { value: [
+        water.causticUvScale, water.causticDistortion, water.causticSharpness, water.causticDepthFalloff,
+      ] };
+      uniforms['waterCausticLight'] = { value: [water.causticsStrength, water.causticShadowCutoff] };
+      uniforms['waterCausticsTint'] = { value: water.causticsTint };
+    }
+    return;
+  }
+  if (material.alpha === 'multiply' || material.alpha === 'mod2x') return;
+
+  const emission = effects.selfIllum;
+  if (emission?.maskTexture != null) {
+    defines['MAP_SELF_ILLUM'] = '';
+    if (emission.useSecondaryUv && batch.uvs2 !== null) {
+      defines['MAP_SELF_ILLUM_UV2'] = '';
+      defines['MAP_SECOND_UV'] = '';
+    }
+    uniforms['selfIllumMask'] = { value: texture(emission.maskTexture, true) };
+    uniforms['selfIllumTint'] = { value: emission.tint };
+    uniforms['selfIllumLevels'] = { value: [emission.albedoFactor, emission.scale, emission.brightness] };
+    uniforms['selfIllumScroll'] = { value: emission.scrollSpeed };
+    uniforms['mapMaterialTime'] = { value: 0 };
+  }
+
+  const foliage = effects.foliage;
+  if (foliage == null) return;
+  if (foliage.backfaceNdotl && (batch.light !== null || batch.lightmapUvs !== null)) {
+    if (foliage.useAlbedoForTransmissive) {
+      defines['MAP_FOLIAGE_TRANSMISSIVE'] = '';
+      defines['MAP_FOLIAGE_TRANSMISSIVE_ALBEDO'] = '';
+    } else if (foliage.transmissiveTexture !== null) {
+      defines['MAP_FOLIAGE_TRANSMISSIVE'] = '';
+      uniforms['foliageTransmissiveMap'] = { value: texture(foliage.transmissiveTexture, true) };
+    }
+  }
+  if (foliage.wind === null || foliage.noiseMap === null || batch.colors === null || windVolume === undefined) return;
+  defines['MAP_FOLIAGE_WIND'] = '';
+  uniforms['foliageWindNoise'] = { value: windVolume(foliage.noiseMap) };
+  uniforms['mapMaterialTime'] = { value: 0 };
+  if (foliage.wind.mode === 'sway') {
+    defines['MAP_FOLIAGE_SWAY'] = '';
+    uniforms['foliageSway'] = { value: foliage.wind.sway };
+    uniforms['foliageFlutter'] = { value: foliage.wind.flutter };
+  } else {
+    if (foliage.wind.useEnvWind) defines['MAP_FOLIAGE_ENV_WIND'] = '';
+    const [first, second] = foliage.wind.layers;
+    uniforms['foliageNoiseScales'] = { value: new Float32Array([...first.scale, ...second.scale]) };
+    uniforms['foliageNoiseSpeeds'] = { value: new Float32Array([...first.speed, ...second.speed]) };
+    uniforms['foliageNoiseShape'] = { value: [first.strength, first.falloff, second.strength, second.falloff] };
+  }
+}
 
 /** Match the filtered alpha histogram of each mip to the top level's coverage. */
 export const ALPHA_COVERAGE_GLSL = `
@@ -51,10 +181,11 @@ float mapDirectionalLightmap(vec3 packedDirection, vec3 tangentNormal) {
 
 /** The normal and AO can use different coordinate sets and affine transforms within a layer. */
 export function bindSurfaceMaps(
-  material: MapMaterial, batch: MapBatch, texture: (index: number, srgb: boolean) => Texture,
-  whiteOcclusion: ReadonlySet<number>, defines: Defines,
+  material: MaterialWithEffects, batch: MapBatch, texture: (index: number, srgb: boolean) => Texture,
+  whiteOcclusion: ReadonlySet<number>, defines: Defines, windVolume?: (index: number) => Data3DTexture,
 ): Uniforms {
   const uniforms: Uniforms = {};
+  bindMaterialEffects(material, batch, texture, defines, uniforms, windVolume);
   if ((batch.light === null && batch.lightmapUvs === null)
     || material.water !== null || material.alpha === 'multiply' || material.alpha === 'mod2x') return uniforms;
 
@@ -376,7 +507,11 @@ vec3 shadeMappedSurface(vec3 albedo, vec3 normal, float metalness) {
       indirect = indirect * max(1.0 - single - multi, 0.0) + (single * reflected + multi * light.rgb) * occlusion;
     }
   #endif` : ''}
-  return indirect + direct * sunColor * (noL * sunVisibility) + diffuse * mapPointLighting(mappedNormal);
+  vec3 result = indirect + direct * sunColor * (noL * sunVisibility) + diffuse * mapPointLighting(mappedNormal);
+  #ifdef MAP_FOLIAGE_TRANSMISSIVE
+    result += mapFoliageTransmission(albedo, normal, light.a);
+  #endif
+  return result;
 }
 `;
 }

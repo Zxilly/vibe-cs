@@ -169,8 +169,9 @@ export class HeldWeaponFigure {
 
   constructor(readonly model: SkinnedModel, resources: ModelResources, kit: NativePlayerKit, lighting: PlayerLightingUniforms,
     viewmodel?: ViewmodelLightingUniforms) {
-    const rig = animatedWeaponRig(kit, model);
-    const shared = sharedGrenadeRig(kit, model);
+    const world = viewmodel === undefined;
+    const rig = animatedWeaponRig(kit, model, world);
+    const shared = world ? sharedGrenadeRig(kit, model) : null;
     this.dual = viewmodel === undefined ? dualGrip(model) : null;
     this.pose = rig === null ? null : new ClipSkeletonPose(rig);
     this.sharedGrenade = shared === null ? null : { pose: new ClipSkeletonPose(shared), target: poseTarget(shared, model) };
@@ -246,7 +247,7 @@ function collectSecondaryRigs(track: PlayerPoseTrack, rigs: Set<number>): void {
   }
 }
 
-function animatedWeaponRig(kit: NativePlayerKit, model: SkinnedModel): PlayerKitSkeleton | null {
+function animatedWeaponRig(kit: NativePlayerKit, model: SkinnedModel, world: boolean): PlayerKitSkeleton | null {
   if (model.rig === null) return null;
   let roles = animatedRigs.get(kit);
   if (roles === undefined) {
@@ -255,7 +256,6 @@ function animatedWeaponRig(kit: NativePlayerKit, model: SkinnedModel): PlayerKit
     roles = [world, view];
     animatedRigs.set(kit, roles);
   }
-  const world = model.role === 'thirdperson';
   const rigs = roles[world ? 0 : 1];
   return kit.skeletons.find((skeleton) => skeleton.path === model.rig
     && (rigs.has(skeleton.id) || world && model.rig === MOLOTOV_RIG && roles[1].has(skeleton.id))) ?? null;
@@ -266,7 +266,7 @@ const SHARED_GRENADE_RIGS = new Set(['flashbang', 'smokegrenade', 'molotov', 'de
   .map((name) => `animation/skeletons/weapons/${name}.vnmskel`));
 
 function sharedGrenadeRig(kit: NativePlayerKit, model: SkinnedModel): PlayerKitSkeleton | null {
-  if (model.role !== 'thirdperson' || model.rig === null || !SHARED_GRENADE_RIGS.has(model.rig)) return null;
+  if (model.rig === null || !SHARED_GRENADE_RIGS.has(model.rig)) return null;
   // Shared world throws are authored against the HE rig. Retarget common
   // bones by name, leaving model-only bones on their bind hierarchy.
   return kit.skeletons.find((rig) => rig.path === 'animation/skeletons/weapons/hegrenade.vnmskel') ?? null;

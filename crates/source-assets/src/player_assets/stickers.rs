@@ -881,7 +881,7 @@ mod tests {
         let texture = &model.textures[slot.texture];
         assert_eq!(texture.encoding, crate::container::Encoding::Rgba8);
         let color = model.materials[slot.material].texture.unwrap();
-        let shapes = |texture: &crate::container::Texture| {
+        let shapes = |texture: &super::super::format::ModelTexture| {
             texture
                 .mips
                 .iter()
@@ -889,10 +889,8 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         assert_eq!(shapes(texture), shapes(&model.textures[color]));
-        let mip = &texture.mips[0];
-        let pixels = binary[mip.offset..mip.offset + mip.length]
-            .as_chunks::<4>()
-            .0;
+        let level = super::super::format::ModelMip::level(&model, slot.texture, 0, binary);
+        let pixels = level.as_chunks::<4>().0;
         for channel in 0..3 {
             let covered = pixels.iter().filter(|pixel| pixel[channel] > 0).count();
             assert!(
@@ -994,7 +992,7 @@ mod tests {
         let (plain, plain_binary) = super::super::parse_model(&clean, true).unwrap();
         let (marked, marked_binary) = super::super::parse_model(&gold, true).unwrap();
         let plain_body = plain.materials[0];
-        let marked_body = marked.materials[0];
+        let marked_body = marked.materials[marked.draws[0].material];
         let base_textures = [
             plain_body.texture,
             plain_body.surface.normal,
@@ -1006,12 +1004,14 @@ mod tests {
             marked_body.surface.roughness_metalness,
         ];
         for (base, marked_texture) in base_textures.into_iter().zip(sticker_textures) {
-            let base = &plain.textures[base.unwrap()].mips[0];
-            let mip = &marked.textures[marked_texture.unwrap()].mips[0];
-            assert_eq!(mip.width, super::super::VIEWMODEL_EDGE);
+            let base = base.unwrap();
+            let marked_texture = marked_texture.unwrap();
+            let mip = &marked.textures[marked_texture].mips[0];
+            assert_eq!(mip.width, super::super::WEAPON_FINISH_EDGE);
+            assert_eq!(plain.textures[base].mips[0].width, mip.width);
             assert_ne!(
-                &plain_binary[base.offset..base.offset + base.length],
-                &marked_binary[mip.offset..mip.offset + mip.length]
+                super::super::format::ModelMip::level(&plain, base, 0, plain_binary),
+                super::super::format::ModelMip::level(&marked, marked_texture, 0, marked_binary),
             );
         }
     }

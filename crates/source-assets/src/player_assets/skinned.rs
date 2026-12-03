@@ -9,7 +9,7 @@ use super::{
     Source,
     format::{
         Alpha, Attachment, DistanceContrast, Draw, Eyes, Indices, Label, MAX_SHORT_VERTICES, MODEL,
-        Material, Metal, ModelRole, Opacity, SkinScattering, SkinnedModel,
+        Material, Metal, ModelMip, ModelRole, ModelTexture, Opacity, SkinScattering, SkinnedModel,
     },
     kit::write_skeleton,
     skins::{PaintBake, SurfaceParams, character_surface, weapon_surface},
@@ -17,7 +17,7 @@ use super::{
 };
 use crate::{
     AlphaMode, Kv3Value, Result, SourceAssetError, VtexMip,
-    container::{Encoding, Mip, Section, Texture},
+    container::{Encoding, Section},
     decode_vtex_mask_chain, decode_vtex_mip_chain,
     map_render::{
         model::{Mesh, Model},
@@ -48,6 +48,8 @@ pub(super) struct Assembled {
     pub(super) draws: Vec<Draw>,
     pub(super) materials: Vec<Material>,
     pub(super) textures: Vec<(Encoding, Vec<VtexMip>)>,
+    /// A sticker layer's corresponding unmarked paint or surface texture.
+    pub(super) texture_bases: HashMap<usize, usize>,
     pub(super) attach: Option<[f32; 16]>,
     pub(super) sticker_finish_masks: Vec<StickerFinishMask>,
 }
@@ -155,21 +157,42 @@ pub(super) fn encode(model: Assembled) -> Result<Vec<u8>> {
     };
     let textures = model
         .textures
-        .into_iter()
-        .map(|(encoding, mips)| {
+        .iter()
+        .enumerate()
+        .map(|(index, (encoding, mips))| {
+            // Keep large CPU bakes lossless while leaving native BC blocks
+            // and the small VSKM textures directly uploadable.
+            let compress = *encoding == Encoding::Rgba8
+                && mips[0].width.max(mips[0].height) > super::VIEWMODEL_EDGE;
+            let base = model
+                .texture_bases
+                .get(&index)
+                .copied()
+                .filter(|&base| base < index && model.textures[base].0 == *encoding);
             let mips = mips
-                .into_iter()
-                .map(|mip| {
+                .iter()
+                .enumerate()
+                .map(|(level, mip)| {
                     let length = mip.data.len();
-                    Ok(Mip {
+                    let base_mip = base
+                        .and_then(|index| model.textures[index].1.get(level))
+                        .filter(|base| (base.width, base.height) == (mip.width, mip.height));
+                    let (packed, xor_texture) = pack_level(mip, compress, base.zip(base_mip));
+                    Ok(ModelMip {
                         width: mip.width,
                         height: mip.height,
-                        offset: section.view(mip.data)?,
+                        offset: section
+                            .view(packed.as_deref().unwrap_or(&mip.data).iter().copied())?,
                         length,
+                        lz4_length: packed.as_ref().map(Vec::len),
+                        xor_texture,
                     })
                 })
                 .collect::<Result<_>>()?;
-            Ok(Texture { encoding, mips })
+            Ok(ModelTexture {
+                encoding: *encoding,
+                mips,
+            })
         })
         .collect::<Result<_>>()?;
     let manifest = SkinnedModel {
@@ -203,6 +226,30 @@ pub(super) fn encode(model: Assembled) -> Result<Vec<u8>> {
         section.bytes,
         MODEL.limit,
     )
+}
+
+fn pack_level(
+    mip: &VtexMip,
+    compress: bool,
+    base: Option<(usize, &VtexMip)>,
+) -> (Option<Vec<u8>>, Option<usize>) {
+    if !compress || mip.data.len() < 64 * 1024 {
+        return (None, None);
+    }
+    if let Some((index, base)) = base {
+        let delta = mip
+            .data
+            .iter()
+            .zip(&base.data)
+            .map(|(a, b)| a ^ b)
+            .collect::<Vec<_>>();
+        let bytes = lz4_flex::block::compress(&delta);
+        if bytes.len() < mip.data.len() {
+            return (Some(bytes), Some(index));
+        }
+    }
+    let bytes = lz4_flex::block::compress(&mip.data);
+    ((bytes.len() < mip.data.len()).then_some(bytes), None)
 }
 
 /// The levels of a bake as an RGBA texture.
@@ -356,7 +403,11 @@ pub(super) fn assemble_parts(
                         });
                     [(&decorated, decals), (&undecorated, &[])]
                 };
-            for (triangles, decals) in variants {
+            let mut resolved = [None; 2];
+            let mut shared_paint = None;
+            // Materialize the unmarked textures before the sticker variant.
+            // The draws below keep the model's original triangle order.
+            for (variant, (triangles, decals)) in variants.into_iter().enumerate().rev() {
                 if triangles.is_empty() {
                     continue;
                 }
@@ -370,12 +421,22 @@ pub(super) fn assemble_parts(
                     cached
                 } else {
                     let index = assembled.materials.len();
+                    let paint = match shared_paint.take() {
+                        Some(paint) => paint,
+                        None => {
+                            let paint = colour.bake(&draw.material)?;
+                            if variant == 1 {
+                                shared_paint = Some(paint.clone());
+                            }
+                            paint
+                        }
+                    };
                     let (resolved, finish_mask, uv) = material_of(
                         source,
                         &draw.material,
                         draw.tint,
                         edge,
-                        colour,
+                        paint,
                         decals,
                         &mut textures,
                         &mut assembled.textures,
@@ -389,6 +450,28 @@ pub(super) fn assemble_parts(
                     }
                     materials.insert(material_key, (index, uv));
                     (index, uv)
+                };
+                resolved[variant] = Some((material, uv));
+            }
+            if let [Some((marked, _)), Some((base, _))] = resolved {
+                let marked = assembled.materials[marked];
+                let base = assembled.materials[base];
+                for (marked, base) in [
+                    (marked.texture, base.texture),
+                    (marked.surface.normal, base.surface.normal),
+                    (
+                        marked.surface.roughness_metalness,
+                        base.surface.roughness_metalness,
+                    ),
+                ] {
+                    if let Some((marked, base)) = marked.zip(base) {
+                        assembled.texture_bases.insert(marked, base);
+                    }
+                }
+            }
+            for ((triangles, _), material) in variants.into_iter().zip(resolved) {
+                let Some((material, uv)) = material else {
+                    continue;
                 };
                 uv_transform = Some(uv);
                 let first = assembled.triangles.len() * 3;
@@ -512,7 +595,7 @@ fn material_of(
     name: &str,
     instance_tint: [f32; 4],
     edge: u32,
-    colour: &impl Colour,
+    mut bake: Option<PaintBake>,
     decals: &[Sticker],
     indices: &mut HashMap<(String, TextureRole, u32), usize>,
     textures: &mut Vec<(Encoding, Vec<VtexMip>)>,
@@ -594,12 +677,17 @@ fn material_of(
             _ => None,
         },
     };
-    let mut bake = colour.bake(name)?;
     let decals = if surface.shader == "csgo_weapon" && alpha == Alpha::Opaque {
         decals
     } else {
         &[]
     };
+    let edge = if bake.is_none() && decals.is_empty() {
+        edge.min(super::VIEWMODEL_EDGE)
+    } else {
+        edge
+    };
+    let paint_edge = bake.as_ref().map_or(edge, |paint| paint.edge);
     if !decals.is_empty() {
         let layer = surface.surface_layers.first();
         let (packed, mut metalness_range, metalness_transition_bias) =
@@ -613,7 +701,7 @@ fn material_of(
             packed,
             layer.and_then(|layer| layer.occlusion.as_deref()),
             paint,
-            edge,
+            paint_edge,
         )?;
         let decals = stickers::bake(
             source,
@@ -741,8 +829,8 @@ fn material_of(
             material::weapon_roughness_metalness(&data)?;
         let normal = texture(normal_path, TextureRole::Normal, indices, textures)?;
         let painted = painted_surface.is_some();
-        let packed =
-            weapon_surface(source.package, packed, ao_path, painted_surface, edge)?.map(|bake| {
+        let packed = weapon_surface(source.package, packed, ao_path, painted_surface, paint_edge)?
+            .map(|bake| {
                 let index = textures.len();
                 textures.push((Encoding::Rgba8, baked_levels(bake)));
                 index

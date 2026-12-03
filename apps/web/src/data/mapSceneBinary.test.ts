@@ -372,7 +372,8 @@ describe('VMSC map scene', () => {
       expect(map.textures[surface!.normalRoughness!]!.encoding).toBe('rgba8');
       expect(map.textures[surface!.occlusion!]!.encoding).toBe('r8');
       expect(surface!.occlusionChannel).toBe('r');
-      expect(water).toMatchObject({ texture: null, alpha: 'blend', water: { iterations: 3, depth: 24, debrisScale: 256, specularPower: 300 } });
+      expect(water).toMatchObject({ texture: null, alpha: 'blend', water: { iterations: 3, depth: 24, planeOffset: 0,
+        glossiness: 0.75, debrisScale: 256, specularPower: 300 } });
       expect(flame).toMatchObject({ unlit: true, alpha: 'additive', scroll: [0.5, 0], animation: { grid: [2, 2], frames: 3, offsetSeconds: 0 } });
 
       const blended = map.batches[3]!;

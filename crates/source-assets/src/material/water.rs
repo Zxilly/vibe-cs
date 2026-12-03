@@ -71,11 +71,14 @@ pub(super) fn water(params: &Params<'_>) -> Result<(Water<String>, f32)> {
     })?;
     let number = |name, default| params.number(name, default);
     let linear = |stored: [f32; 3]| stored.map(|channel| srgb_to_linear(channel.max(0.0)));
+    let plane_offset = number("g_flWaterPlaneOffset", 0.0)?;
     let water = Water {
         waves: waves.to_owned(),
         debris: params.texture("g_tDebris")?.map(str::to_owned),
         params: WaterParams {
             depth: 0.0,
+            plane_offset,
+            glossiness: number("g_flGlossiness", 0.75)?.clamp(0.0, 1.0),
             max_depth: number("g_flWaterMaxDepth", 100.0)?,
             fog_color: linear(params.rgb("g_vWaterFogColor", 0.5)?),
             fog_strength: number("g_flWaterFogStrength", 0.5)?,
@@ -111,5 +114,5 @@ pub(super) fn water(params: &Params<'_>) -> Result<(Water<String>, f32)> {
             specular_power: number("g_flSpecularPower", 300.0)?,
         },
     };
-    Ok((water, number("g_flWaterPlaneOffset", 0.0)?))
+    Ok((water, plane_offset))
 }

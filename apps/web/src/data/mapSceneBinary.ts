@@ -96,6 +96,8 @@ export interface MapWater {
   readonly waves: number;
   readonly debris: number | null;
   readonly depth: number;
+  readonly planeOffset: number;
+  readonly glossiness: number;
   readonly maxDepth: number;
   readonly fogColor: Triple;
   readonly fogStrength: number;
@@ -826,10 +828,13 @@ function decode(buffer: ArrayBuffer): DecodedMapScene {
 
   const water = (value: unknown): MapWater => {
     const source = object(value);
+    const glossiness = finite(source['glossiness']);
+    check(glossiness >= 0 && glossiness <= 1);
     return {
       waves: reference(source['waves'], colour),
       debris: optional(source['debris'], (index) => reference(index, colour)),
-      ...finites(source, 'depth', 'maxDepth', 'fogStrength', 'decayStrength', 'fogShadowStrength', 'darkening', 'direction', 'speed',
+      glossiness,
+      ...finites(source, 'depth', 'planeOffset', 'maxDepth', 'fogStrength', 'decayStrength', 'fogShadowStrength', 'darkening', 'direction', 'speed',
         'phaseOffset', 'sharpness', 'normalStrength', 'debrisScale', 'debrisSharpness', 'debrisReflectance', 'reflectance',
         'fresnelExponent', 'specularPower'),
       fogColor: triple(source['fogColor']),

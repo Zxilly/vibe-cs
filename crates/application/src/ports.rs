@@ -88,6 +88,7 @@ pub trait AnalysisPort: Send + Sync + std::fmt::Debug {
             "producer-bound replay adapter".to_owned(),
         ))
     }
+    /// Returns the selected round's full Agent evidence, including replay-timed map props.
     async fn replay_round(
         &self,
         _run_id: uuid::Uuid,

@@ -143,6 +143,7 @@ function waterUniforms(water: MapWater, debris: boolean, pass: SurfacePass): Uni
     waveIterations: { value: water.iterations },
     waveShape: { value: new Vector4(high, water.sharpness, water.phaseOffset, water.normalStrength) },
     waterColumn: { value: new Vector4(water.depth, water.maxDepth, water.fogStrength, water.decayStrength) },
+    waterOptics: { value: [water.planeOffset / pass.worldScale, water.glossiness] },
     waterBody: { value: [water.fogShadowStrength, water.darkening, pass.worldScale] },
     // From far away, in the sky, water is at its roughest.
     waterRoughness: { value: [pass.sky ? roughest : rough, roughest] },

@@ -7,7 +7,7 @@ ARPL v14 is the whole-match replay wire format. The application writer is
 `GET /api/analysis-runs/{id}/replay.bin` reads the exact completed producer used
 by camera planning and preview. Both use the same extraction/cache and ARPL
 writer/reader. The separate RRPL contract retains rich per-round Agent evidence
-including economy and equipment. RRPL v3 stores a shared field dictionary and uses named MessagePack fields. Its sampling contract is version 17. Whole-match and selected-round extraction share the same motion and combat types.
+including economy and equipment. RRPL v4 stores a shared field dictionary and uses named MessagePack fields. Its sampling contract is version 18. Whole-match and selected-round extraction share the same motion, combat and dynamic prop types. The selected round stores the prop tracks clipped to its sampled tick range.
 
 ## Source and sampling
 

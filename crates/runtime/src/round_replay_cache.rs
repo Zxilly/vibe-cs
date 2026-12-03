@@ -168,17 +168,20 @@ fn validate_artifact(
     let metadata = &artifact.metadata;
     let start = artifact.frames.first().map_or(0, |frame| frame.tick);
     let end = artifact.frames.last().map_or(0, |frame| frame.tick);
-    if !vibe_cs_domain::valid_he_detonations(
-        &artifact.he_detonations,
-        start,
-        end,
-        metadata.tick_rate,
-    ) || !vibe_cs_domain::valid_bullet_traces(
-        &artifact.bullet_traces,
-        start,
-        end,
-        metadata.tick_rate,
-    ) || metadata.producer_run_id != request.producer_run_id
+    if !vibe_cs_domain::valid_replay_dynamic_props(&artifact.dynamic_props, start, end)
+        || !vibe_cs_domain::valid_he_detonations(
+            &artifact.he_detonations,
+            start,
+            end,
+            metadata.tick_rate,
+        )
+        || !vibe_cs_domain::valid_bullet_traces(
+            &artifact.bullet_traces,
+            start,
+            end,
+            metadata.tick_rate,
+        )
+        || metadata.producer_run_id != request.producer_run_id
         || metadata.demo_id != request.demo_id
         || metadata.input_sha256 != request.input_sha256
         || metadata.input_size != request.input_size
@@ -387,6 +390,7 @@ mod tests {
             })
             .collect::<Vec<_>>();
         RoundReplayArtifact {
+            dynamic_props: Vec::new(),
             he_detonations: Vec::new(),
             bullet_traces: Vec::new(),
             hurt_events: Vec::new(),

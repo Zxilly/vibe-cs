@@ -12,7 +12,7 @@ const opaque: MapMaterial = {
 const water: MapMaterial = {
   ...opaque,
   water: {
-    waves: 0, debris: null, depth: 16, maxDepth: 1, fogStrength: 1, decayStrength: 1,
+    waves: 0, debris: null, depth: 16, planeOffset: 0, glossiness: 0.75, maxDepth: 1, fogStrength: 1, decayStrength: 1,
     fogColor: [0, 0, 0], decayColor: [0, 0, 0], fogShadowStrength: 1, darkening: 1,
     iterations: 1, frequencyWeights: [1, 1, 1], phaseOffset: 0, sharpness: 1, normalStrength: 1,
     roughness: [0, 0], debrisRange: [0, 0], debrisScale: 1, debrisSharpness: 1, debrisReflectance: 0,

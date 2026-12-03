@@ -5,7 +5,7 @@ use uuid::Uuid;
 
 use crate::{AnalysisInputFingerprint, DomainError, EventKind, MatchAnalysis};
 
-pub const ROUND_REPLAY_WIRE_VERSION: u16 = 3;
+pub const ROUND_REPLAY_WIRE_VERSION: u16 = 4;
 
 fn deserialize_required_nullable<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
 where
@@ -242,6 +242,7 @@ pub struct RoundReplayFrame {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct RoundReplayArtifact {
+    pub dynamic_props: Vec<crate::ReplayDynamicProp>,
     pub he_detonations: Vec<crate::ReplayHeDetonation>,
     pub bullet_traces: Vec<crate::ReplayBulletTrace>,
     pub hurt_events: Vec<crate::ReplayHurtEvent>,

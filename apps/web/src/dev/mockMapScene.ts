@@ -211,7 +211,7 @@ const MATERIALS = [
   material(2, 'opaque', { blend: { kind: 'decal', texture: 17, multiply: true } }),
   material(null, 'blend', { water: {
     waves: 14, debris: 15, depth: 40, maxDepth: 1, fogColor: [0.48, 0.45, 0.23], fogStrength: 4, decayColor: [0.44, 0.88, 0.96],
-    decayStrength: 2, fogShadowStrength: 0.5, darkening: 0.8, waveScale: [24, 16], direction: 1.5, speed: 0.8, iterations: 3,
+    planeOffset: 0, glossiness: 0.75, decayStrength: 2, fogShadowStrength: 0.5, darkening: 0.8, waveScale: [24, 16], direction: 1.5, speed: 0.8, iterations: 3,
     frequencyWeights: [0.15, 0.3, 0.2], phaseOffset: 0.4, sharpness: 0.6, normalStrength: 1, roughness: [0.2, 0.8],
     debrisRange: [0, 0.8], debrisScale: 200, debrisSharpness: 10, debrisReflectance: 0.1, debrisTint: [1, 1, 1],
     reflectance: 0.1, fresnelExponent: 5, specularPower: 300,

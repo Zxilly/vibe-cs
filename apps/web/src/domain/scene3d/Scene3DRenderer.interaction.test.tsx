@@ -13,12 +13,15 @@ import type { MapAlphaMode, MapScene, MapWater } from '../../data/mapSceneBinary
 import { readPlayerKit, readSkinnedModel } from '../../data/playerAssetBinary';
 import { mockAgentModel, mockPlayerKit, mockWeaponModel } from '../../dev/mockPlayerAssets';
 import type { CameraSample, ReplayFrameRecord, ReplayPlayerRecord } from '../../shared/desktop/dto';
+import { CombatEffectsRenderer } from './combatEffects';
 import { roofClearance } from './mapRoof';
 import { PlayerFigures, type PlayerModels } from './playerFigures';
 import { Scene3DRenderer } from './Scene3DRenderer';
+import { PovScreenOverlayPass } from './povOptics';
 import { verticalFov } from './sceneMath';
 import { SourceExposure } from './sourceExposure';
 import type { Scene3DState } from './types';
+import { WorldDynamicsRenderer } from './worldDynamics';
 
 // Keep the real scene graph, camera projection and OrbitControls. Only the GPU
 // boundary is replaced; the browser acceptance separately exercises WebGL.
@@ -403,7 +406,8 @@ it('patches the installed Three shaders for UVs, light, tint masks and modulatio
   const lit = compile(meshes[0]!);
   expect(lit.vertexShader).toContain('vMapUv = MAP_UV * uvTransform.xy + uvTransform.zw;');
   expect(lit.vertexShader).not.toContain('#include <uv_vertex>');
-  expect(lit.fragmentShader).toContain('texture2D(tintMask, vMapUv).r');
+  expect(lit.fragmentShader).toContain('texture2D(tintMask, uv).r');
+  expect(lit.fragmentShader).toContain('mapTint(vMapUv)');
   expect(lit.uniforms['uvTransform']!.value.toArray()).toEqual([0.2, 0.8, 2.25, 8.5]);
   // Overlays are lifted past the grid's quantisation, blended ones twice as far.
   expect(lit.vertexShader).toContain('depthLift / length(mvPosition.xyz)');
@@ -415,9 +419,12 @@ it('patches the installed Three shaders for UVs, light, tint masks and modulatio
   expect(lit.uniforms['sunColor']!.value).toEqual([3, 2, 1]);
   expect(lit.uniforms['toneRange']!.value.y).toBe(2);
   expect(meshes.map((mesh) => material(mesh).defines)).toEqual([
-    { MAP_LIGHT_VERTEX: '', MAP_SMOKE_SHADOWS: '', MAP_PLAYER_SHADOWS: '', MAP_DYNAMIC_LIGHTS: '' },
-    { MAP_LIGHT_VERTEX: '', MAP_SMOKE_SHADOWS: '', MAP_PLAYER_SHADOWS: '', MAP_DYNAMIC_LIGHTS: '' },
-    { MAP_LIGHT_VERTEX: '', MAP_DYNAMIC_LIGHTS: '' }, {}, { MAP_MODULATE: '1.0' }, { MAP_MODULATE: '0.5' },
+    { MAP_LIGHT_VERTEX: '', MAP_SMOKE_SHADOWS: '', MAP_PLAYER_SHADOWS: '', MAP_DYNAMIC_LIGHTS: '', MAP_TINT_MASK: '', MAP_WORLD_VIEW: '' },
+    { MAP_LIGHT_VERTEX: '', MAP_SMOKE_SHADOWS: '', MAP_PLAYER_SHADOWS: '', MAP_DYNAMIC_LIGHTS: '', MAP_WORLD_VIEW: '' },
+    { MAP_LIGHT_VERTEX: '', MAP_DYNAMIC_LIGHTS: '', MAP_TINT_COVERAGE: '', MAP_WORLD_VIEW: '' },
+    { MAP_TINT_COVERAGE: '', MAP_WORLD_VIEW: '' },
+    { MAP_MODULATE: '1.0', MAP_TINT_COVERAGE: '', MAP_WORLD_VIEW: '' },
+    { MAP_MODULATE: '0.5', MAP_TINT_COVERAGE: '', MAP_WORLD_VIEW: '' },
   ]);
   expect(meshes[0]!.geometry.getAttribute('mapLight').array).toBeInstanceOf(Uint8Array);
   expect(meshes[3]!.geometry.getAttribute('mapLight')).toBeUndefined();
@@ -725,22 +732,53 @@ it('draws a sky cube without a 3D skybox, and one pass without either', () => {
   expect(gpu.clearDepth).toHaveBeenCalledTimes(1);
 });
 
-it('installs the map triangle query for player figures and clears it when the map unloads', () => {
-  const query = vi.spyOn(PlayerFigures.prototype, 'setSurfaceQuery');
+it('shares the map triangle query across actors, casings and props, and clears it on unload', () => {
+  const figures = vi.spyOn(PlayerFigures.prototype, 'setSurfaceQuery');
+  const combat = vi.spyOn(CombatEffectsRenderer.prototype, 'setSurfaceQuery');
+  const dynamics = vi.spyOn(WorldDynamicsRenderer.prototype, 'setSurfaceQuery');
   try {
     const controller = create();
     controller.setMap(mapScene());
-    const surface = query.mock.lastCall?.[0];
+    const surface = figures.mock.lastCall?.[0];
     expect(surface?.sampleGround).toBeTypeOf('function');
     expect(surface?.resolveCollision).toBeTypeOf('function');
+    expect(combat.mock.lastCall?.[0]).toBe(surface);
+    expect(dynamics.mock.lastCall?.[0]).toBe(surface);
     controller.setMap(null);
-    expect(query).toHaveBeenLastCalledWith(undefined);
-  } finally { query.mockRestore(); }
+    expect(figures).toHaveBeenLastCalledWith(undefined);
+    expect(combat).toHaveBeenLastCalledWith(null);
+    expect(dynamics).toHaveBeenLastCalledWith(null);
+  } finally {
+    figures.mockRestore();
+    combat.mockRestore();
+    dynamics.mockRestore();
+  }
+});
+
+it.each([8, 39])('renders rifle sight %i during zoom transitions and while zoomed', (item) => {
+  const overlay = vi.spyOn(PovScreenOverlayPass.prototype, 'render');
+  try {
+    const controller = create();
+    const player = { ...frames[0]!.players[0]!, weapon_item: item };
+    const changes = [[108, 0], [110, 1], [128, 1], [130, 0], [140, 0]] as const;
+    const zoomFrames = changes.map(([tick, zoom]) => ({ ...frames[0]!, tick,
+      players: [{ ...player, motion: replayMotion({ zoom_level: zoom, scoped: zoom > 0 }) }] }));
+    const at = (tick: number) => {
+      overlay.mockClear();
+      controller.setState({ ...state, frames: zoomFrames, cameraSamples: null, tick });
+      frame();
+      return overlay.mock.lastCall?.[3];
+    };
+    expect(at(112)).toMatchObject({ rifleScope: { item, zoomLevel: 1 }, scopeTransition: { fromLevel: 0, toLevel: 1 } });
+    expect(at(120)).toMatchObject({ rifleScope: { item, zoomLevel: 1 }, hideViewModelWhenZoomed: false });
+    expect(at(132)).toMatchObject({ rifleScope: { item, zoomLevel: 0 }, scopeTransition: { fromLevel: 1, toLevel: 0 } });
+    expect(at(140)).toBeUndefined();
+  } finally { overlay.mockRestore(); }
 });
 
 it('moves animated surfaces from the owner\'s tick only, before the frame is drawn', () => {
   gpu.unsupported.delete('EXT_color_buffer_float');
-  const water = { waves: 0, debris: null, depth: 40, maxDepth: 1, fogColor: [1, 1, 1], fogStrength: 1, decayColor: [1, 1, 1], decayStrength: 1,
+  const water = { waves: 0, debris: null, depth: 40, planeOffset: 0, glossiness: 0.75, maxDepth: 1, fogColor: [1, 1, 1], fogStrength: 1, decayColor: [1, 1, 1], decayStrength: 1,
     fogShadowStrength: 0, darkening: 1, waveScale: [24, 16], direction: 1.5, speed: 0.8, iterations: 3, frequencyWeights: [0.1, 0.2, 0.3],
     phaseOffset: 0.4, sharpness: 0.5, normalStrength: 1, roughness: [0.2, 0.8], debrisRange: [0, 1], debrisScale: 200, debrisSharpness: 10,
     debrisReflectance: 0, debrisTint: [1, 1, 1], reflectance: 0.1, fresnelExponent: 5, specularPower: 300 } satisfies MapWater;
@@ -856,7 +894,7 @@ it('flies grenades and lays the C4 down as their weapons, and as a sphere and a 
   const controller = create();
   const smoke = { id: 'smoke', kind: 'smoke', owner_id: 'target', phase: 'flying' as const, position: [10, 20, 30] as [number, number, number],
     radius: null, start_tick: 90, end_tick: 200, active: true, masks_vision: false, flames: [] };
-  const bomb = { position: [40, 50, 6] as [number, number, number], state: 'planted', carrier_id: null };
+  const bomb = { position: [400, 500, 6] as [number, number, number], state: 'planted', carrier_id: null };
   controller.setState({ ...free, frames: [{ ...frames[0]!, projectiles: [smoke], bomb }] });
   controller.setMap(mapScene());
   const base = readSkinnedModel(mockWeaponModel(), 'weapon');
@@ -881,11 +919,11 @@ it('flies grenades and lays the C4 down as their weapons, and as a sphere and a 
       : mesh.geometry.getAttribute('position').array === c4Model.positions ? 'c4' : 'other');
   };
   frame();
-  expect([look(10, -20), look(40, -50)]).toEqual(['SphereGeometry', 'BoxGeometry']);
+  expect([look(10, -20), look(400, -500)]).toEqual(['SphereGeometry', 'BoxGeometry']);
 
   controller.setPlayerModels({ ...playerModels(), weapons: new Map([['45', grenadeModel], ['49', c4Model]]) });
   frame();
-  expect([look(10, -20), look(40, -50)]).toEqual([['grenade'], ['c4']]);
+  expect([look(10, -20), look(400, -500)]).toEqual([['grenade'], ['c4']]);
   rendered().updateMatrixWorld(true);
   const propMesh = drawn(10, -20)[0]!.getObjectByProperty('isMesh', true) as Mesh;
   const propMaterial = (propMesh.material as MeshBasicMaterial[])[0]!;
@@ -904,17 +942,17 @@ it('flies grenades and lays the C4 down as their weapons, and as a sphere and a 
   // The grenade spins about the middle of its model; the C4 lies on the ground in its model's orientation, Z up.
   const grenadeBounds = new Box3().setFromObject(drawn(10, -20)[0]!);
   expect(grenadeBounds.getCenter(new Vector3()).toArray().map((value) => Math.round(value * 1e3) / 1e3)).toEqual([10, 30, -20]);
-  const c4Bounds = new Box3().setFromObject(drawn(40, -50)[0]!);
+  const c4Bounds = new Box3().setFromObject(drawn(400, -500)[0]!);
   expect([c4Bounds.min.y, ...c4Bounds.getSize(new Vector3()).toArray(), c4Bounds.getCenter(new Vector3()).x, c4Bounds.getCenter(new Vector3()).z]
-    .map((value) => Math.round(value * 1e3) / 1e3)).toEqual([6, 26, 8, 2, 40, -50]);
+    .map((value) => Math.round(value * 1e3) / 1e3)).toEqual([6, 26, 8, 2, 400, -500]);
   // The locator ring still marks it from above.
-  const ring = rendered().children.find((object) => object.visible && object.position.x === 40 && object.position.z === -50
+  const ring = rendered().children.find((object) => object.visible && object.position.x === 400 && object.position.z === -500
     && (object as Mesh).geometry?.type === 'TorusGeometry') as Mesh<TorusGeometry, MeshBasicMaterial>;
   expect(ring.position.y).toBe(8);
 
   controller.setPlayerModels(null);
   frame();
-  expect([look(10, -20), look(40, -50)]).toEqual(['SphereGeometry', 'BoxGeometry']);
+  expect([look(10, -20), look(400, -500)]).toEqual(['SphereGeometry', 'BoxGeometry']);
 });
 
 it('rings every player in its team colour and the selected one wider, and leaves markers out of camera shots', () => {

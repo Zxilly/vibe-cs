@@ -11,7 +11,7 @@ import type { MapLightProbe, MapLighting, MapScene } from '../../data/mapSceneBi
 import type { UtilitySpriteAtlas } from '../../data/utilitySpriteBinary';
 import type { ReplayFrameRecord, ReplayPlayerRecord } from '../../shared/desktop/dto';
 import { bombPhase, frameIndexAtTick, interpolateReplayFrame, replayPlayerPov, type TickRange } from '../map/replayModel';
-import { CombatEffectsRenderer, replayCombatEvents, type CombatShot, type ResolveCombatAttachments } from './combatEffects';
+import { CombatEffectsRenderer, replayCombatEvents, SHELL_SECONDS, type CombatShot, type ResolveCombatAttachments } from './combatEffects';
 import { createMapSceneObjects, type MapSceneObjects } from './mapSceneObjects';
 import { PlayerFigures, type PlayerFigure, type PlayerModels } from './playerFigures';
 import { C4_ITEM, grenadeItem } from './playerLooks';
@@ -19,7 +19,7 @@ import { setPlayerAtmosphere, setPlayerBakedLocalLights } from './playerMaterial
 import { PlayerSunShadowPass, type PlayerSunShadowCaster, type PlayerSunShadowMesh } from './playerSunShadows';
 import { PovScreenOverlayPass, POV_WEAPON_ZOOM, povZoomFov, solvePovCameraAngles, solvePovEyeHeight, solveViewmodelBobAndSway, type PovScreenOverlay } from './povOptics';
 import { FirstPersonViewmodelRenderer } from './viewmodelRenderer';
-import { DroppedWeaponTracker, GrenadeFlightTrails, PlantedC4Visuals, type DroppedWeaponPlacement } from './worldDynamics';
+import { GrenadeFlightTrails, WorldDynamicsRenderer, type DroppedWeaponTracker, type DroppedWeaponPlacement } from './worldDynamics';
 import { MapDecalSurface, WorldDecalRenderer } from './worldDecals';
 import { SMOKE_BLAST_LIGHT_SECONDS } from './smokeBlast';
 import { SMOKE_BULLET_SECONDS } from './smokeBulletChannels';
@@ -122,7 +122,7 @@ export class Scene3DRenderer {
   private readonly cutPlane = new Plane(new Vector3(0, -1, 0), NO_CUTAWAY);
   private readonly mapClipping = [this.cutPlane];
   private readonly trails = new GrenadeFlightTrails(this.mapClipping);
-  private readonly c4 = new PlantedC4Visuals(this.mapClipping);
+  private readonly dynamics = new WorldDynamicsRenderer(this.mapClipping);
   private readonly decals = new WorldDecalRenderer(this.mapClipping);
   private readonly drops = new Group();
   private dropped: DroppedWeaponTracker | null = null;
@@ -183,7 +183,7 @@ export class Scene3DRenderer {
     this.bombRing.scale.setScalar(2.5);
     this.bombBody.visible = this.bombRing.visible = false;
     this.scene.add(this.frustum, this.bombBody, this.bombRing, this.effects.root, this.combat.world,
-      this.trails.root, this.c4.root, this.decals.root, this.drops);
+      this.trails.root, this.dynamics.c4.root, this.decals.root, this.drops);
     this.frustum.visible = false;
     this.camera.position.set(800, 1_000, 800);
     this.controls = new OrbitControls(this.camera, canvas);
@@ -314,7 +314,7 @@ export class Scene3DRenderer {
     this.overlay?.setNativeSprites(atlas);
     this.combat.setNativeSprites(linearSprites);
     this.decals.setNativeSprites(atlas !== null && extensions.has('EXT_texture_compression_bptc') ? atlas : null);
-    this.c4.setNativeSprites(linearSprites);
+    this.dynamics.c4.setNativeSprites(linearSprites);
     this.lastTick = NaN;
     this.dirty = true;
   }
@@ -357,7 +357,10 @@ export class Scene3DRenderer {
         this.scene.add(objects.root);
       } else objects.dispose();
     }
-    this.figures.setSurfaceQuery(this.map?.surfaceQuery);
+    const surfaceQuery = this.map?.surfaceQuery;
+    this.figures.setSurfaceQuery(surfaceQuery);
+    this.combat.setSurfaceQuery(surfaceQuery ?? null);
+    this.dynamics.setSurfaceQuery(surfaceQuery ?? null);
     const lighting = this.map === null ? null : map!.lighting;
     const probes = this.map === null ? null : map!.actorLighting;
     this.postLighting = this.renderer.extensions.has('EXT_color_buffer_float') ? lighting : null;
@@ -460,9 +463,12 @@ export class Scene3DRenderer {
       actor.shadow.active = false;
       actor.selectable = false;
     }
-    for (const player of this.frame?.players ?? []) {
+    if (!state.showPlayers || this.frame === null || this.frame.players.length === 0) {
+      this.figures.clearDroppedMagazines();
+      return;
+    }
+    for (const player of this.frame.players) {
       const actor = this.actor(player.id);
-      if (!state.showPlayers) continue;
       const observed = state.mode === 'camera' && state.cameraSamples === null && player.id === state.selectedPlayerId;
       actor.group.position.fromArray(sourcePoint(player.position));
       const height = hullHeight(player.duck);
@@ -541,8 +547,8 @@ export class Scene3DRenderer {
       const roundFrames = round === undefined ? [] : frames.slice(frameIndexAtTick(frames, round.startTick - 1) + 1,
         frameIndexAtTick(frames, round.endTick) + 1);
       this.combat.setEvents(replayCombatEvents(roundFrames, state.bulletTraces, replayEvents, this.surface));
-      this.dropped = round === undefined ? null : new DroppedWeaponTracker(frames, replayEvents?.deathEvents ?? [],
-        round.startTick, round.endTick, state.tickRate, this.surface ?? undefined);
+      this.dropped = round === undefined ? null : this.dynamics.trackDrops(frames, replayEvents?.deathEvents ?? [],
+        round.startTick, round.endTick, state.tickRate);
       if (round !== undefined && this.surface !== null) {
         this.decals.setRound({ ...state, hurtEvents: replayEvents?.hurtEvents ?? [], deathEvents: replayEvents?.deathEvents ?? [] },
           round.startTick, round.endTick, this.surface);
@@ -557,8 +563,7 @@ export class Scene3DRenderer {
     for (const drop of placements) {
       const weapon = this.figures.prop(drop.item, 'base', drop.weaponKey);
       if (weapon === null) continue;
-      weapon.position.fromArray(sourcePoint(drop.position));
-      weapon.rotation.y = drop.yaw * Math.PI / 180;
+      this.dynamics.placeDroppedWeapon(weapon, drop);
       this.drops.add(weapon);
     }
   }
@@ -568,17 +573,13 @@ export class Scene3DRenderer {
     const bomb = state.showBomb ? this.frame?.bomb ?? null : null;
     const body = this.bombModel ?? this.bombBody;
     this.bombBody.visible = false;
-    body.visible = bomb !== null && bombPhase(bomb.state) === 'planted';
     this.bombRing.visible = bomb !== null && state.mode !== 'camera';
     const timing = this.bombTimeline[frameIndexAtTick(this.bombTimeline, tick)];
-    this.c4.update(bomb, tick, state.tickRate, timing?.plant ?? Infinity, timing?.terminal ?? null, undefined, 0,
-      bomb === null ? null : this.surface?.ground(bomb.position, 32));
+    this.dynamics.updateBomb(body, bomb, tick, state.tickRate, timing?.plant ?? Infinity, timing?.terminal ?? null);
     if (bomb === null) return;
     const material = this.bombMaterials[bombPhase(bomb.state)];
     this.bombBody.material = this.bombRing.material = material;
-    body.position.fromArray(sourcePoint(bomb.position));
-    this.bombRing.position.copy(body.position).y += 2;
-    if (body === this.bombBody) this.bombBody.position.y += BOMB_SIZE[1] / 2;
+    this.bombRing.position.fromArray(sourcePoint(bomb.position)).y += 2;
   }
 
   private prepareUtilityDepth(width: number, height: number) {
@@ -626,6 +627,8 @@ export class Scene3DRenderer {
         const zoom = pov.zoomLevel || (pov.scoped ? 1 : 0);
         const scoped = optics?.hideViewModelWhenZoomed === true && zoom > 0;
         const scopeTransition = optics === undefined ? undefined : this.povZoomTransition(state, player, tick, item, zoom);
+        const rifleScope = optics?.hideViewModelWhenZoomed === false && (zoom > 0 || scopeTransition !== undefined)
+          ? { item, zoomLevel: zoom } : undefined;
         const angles = solvePovCameraAngles(player.yaw, player.pitch, pov.aimPunchPitch, pov.aimPunchYaw);
         this.camera.position.fromArray(sourcePoint(player.position));
         this.camera.position.y += solvePovEyeHeight(player.duck, pov.eyeOffsetZ);
@@ -639,6 +642,7 @@ export class Scene3DRenderer {
         this.povOverlay = {
           hideViewModelWhenZoomed: scoped, scopeAlpha: scoped ? 1 : 0,
           ...(scopeTransition === undefined ? {} : { scopeTransition }),
+          ...(rifleScope === undefined ? {} : { rifleScope }),
           flashRemaining: pov.flashRemaining, flashMaxAlpha: pov.flashMaxAlpha,
           scopeInaccuracy: player.motion?.airborne ? 1 : 0, movement: Math.min(1, speed / 250),
         };
@@ -780,7 +784,7 @@ export class Scene3DRenderer {
       out.muzzle.setFromMatrixPosition(muzzle);
       out.muzzleDirection.setFromMatrixColumn(muzzle, 0).normalize();
     }
-    if (shellTick > this.lastTick || this.lastTick - shellTick >= 1.2 * state.tickRate) return;
+    if (shellTick > this.lastTick || this.lastTick - shellTick >= SHELL_SECONDS * state.tickRate) return;
     const ejection = world ? this.worldShell(shot, shellTick) : null;
     const shell = world ? ejection?.matrix : this.viewmodelShell(shot, shellTick);
     if (shell != null) {
@@ -867,7 +871,7 @@ export class Scene3DRenderer {
       const viewmodelVisible = this.prepareViewmodel(state, tick);
       this.combat.update({ currentTick: tick, tickRate: state.tickRate, cameraPosition: this.camera.position,
         povActorId: this.povPlayer?.id ?? null, viewmodelVisible, resolveAttachments: this.resolveCombatAttachments,
-        objectiveLight: this.c4.pointLight });
+        objectiveLight: this.dynamics.c4.pointLight });
       this.restoreCurrentViewmodel(state, tick);
       this.effects.prepare(this.camera, state.mode !== 'camera');
       const lighting = this.postLighting;
@@ -935,7 +939,7 @@ export class Scene3DRenderer {
       if (usePost) this.post!.setAmbientOcclusionDepth(opaqueDepth, this.camera);
       if (viewmodelVisible) this.viewmodel!.render(this.renderer, width, height);
       if (usePost) this.post!.present(this.renderer, effectsBloom ? this.effects.bloomScene : null, this.camera, this.exposureStep(state, tick));
-      if (this.povOverlay !== null && (this.povOverlay.scopeAlpha > 0 || this.povOverlay.scopeTransition !== undefined
+      if (this.povOverlay !== null && (this.povOverlay.scopeAlpha > 0 || this.povOverlay.scopeTransition !== undefined || this.povOverlay.rifleScope !== undefined
         || this.povOverlay.flashRemaining > 0)) {
         if (this.overlay === null) {
           this.overlay = new PovScreenOverlayPass();
@@ -988,7 +992,7 @@ export class Scene3DRenderer {
     this.overlay?.dispose();
     this.combat.dispose();
     this.trails.dispose();
-    this.c4.dispose();
+    this.dynamics.dispose();
     this.decals.dispose();
     this.effects.dispose();
     this.utilityDepth.dispose();

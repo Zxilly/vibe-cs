@@ -1146,6 +1146,7 @@ mod tests {
             ("waves.vtex", None)
         );
         let params = water.params;
+        near([params.plane_offset, params.glossiness], [2.5, 0.75]);
         near(params.fog_color, [srgb_to_linear(0.5), 1.0, 0.0]);
         // The decay colour is used as stored.
         near(params.decay_color, [0.5, 0.25, 1.0]);

@@ -411,7 +411,11 @@ fn check_material(material: &Material, textures: &[Texture], lightmaps: &[usize]
     }
     if let Some(water) = &material.water {
         water.try_map(slot)?;
-        if !(1..=4).contains(&water.params.iterations) || material.blend.is_some() {
+        if !(1..=4).contains(&water.params.iterations)
+            || !water.params.plane_offset.is_finite()
+            || !(0.0..=1.0).contains(&water.params.glossiness)
+            || material.blend.is_some()
+        {
             return Err(invalid("water"));
         }
     }

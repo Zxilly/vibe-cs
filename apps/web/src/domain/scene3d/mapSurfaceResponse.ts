@@ -463,7 +463,7 @@ vec3 shadeMappedSurface(vec3 albedo, vec3 normal, float metalness) {
         vec3 single = mapEnvironmentFresnel(f0, dot(mappedNormal, view), roughness) * specularWeight;
         vec3 ray = reflect(-view, mappedNormal);
       #endif
-      vec3 reflected = sampleLocalReflection(mapWorldPosition(), ray, roughness);
+      vec3 reflected = sampleSurfaceReflection(mapWorldPosition(), ray, mappedNormal, roughness, metalness, light.rgb);
       indirect = indirect * max(1.0 - single - multi, 0.0) + (single * reflected + multi * light.rgb) * occlusion;
     }
   #endif` : ''}

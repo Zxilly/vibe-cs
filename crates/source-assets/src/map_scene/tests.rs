@@ -460,6 +460,8 @@ fn water() -> Water<String> {
         debris: Some("fixture/debris.vtex".to_owned()),
         params: WaterParams {
             depth: 24.0,
+            plane_offset: 0.0,
+            glossiness: 0.75,
             max_depth: 1.0,
             fog_color: [0.5, 0.5, 0.25],
             fog_strength: 4.0,

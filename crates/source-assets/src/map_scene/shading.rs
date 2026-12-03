@@ -276,6 +276,10 @@ pub(crate) struct Water<T> {
 pub(crate) struct WaterParams {
     /// Median measured depth, in Source units.
     pub(crate) depth: f32,
+    /// Authored offset used for view-dependent displacement and refraction.
+    pub(crate) plane_offset: f32,
+    /// Cubemap glossiness, independent of the painted wave roughness.
+    pub(crate) glossiness: f32,
     /// In hundreds of units.
     pub(crate) max_depth: f32,
     /// Linear.

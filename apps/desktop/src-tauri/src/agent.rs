@@ -820,8 +820,15 @@ fn decode_round_replay_envelope(bytes: &[u8]) -> Result<RoundReplayArtifact, Str
     {
         return Err("selected-round replay has an unsupported envelope".to_owned());
     }
-    rmp_serde::from_slice(&bytes[ROUND_REPLAY_ENVELOPE_BYTES..])
-        .map_err(|error| format!("invalid selected-round replay payload: {error}"))
+    let artifact: RoundReplayArtifact =
+        rmp_serde::from_slice(&bytes[ROUND_REPLAY_ENVELOPE_BYTES..])
+            .map_err(|error| format!("invalid selected-round replay payload: {error}"))?;
+    let start = artifact.frames.first().map_or(0, |frame| frame.tick);
+    let end = artifact.frames.last().map_or(0, |frame| frame.tick);
+    if !vibe_cs_domain::valid_replay_dynamic_props(&artifact.dynamic_props, start, end) {
+        return Err("selected-round replay contains invalid map prop tracks".to_owned());
+    }
+    Ok(artifact)
 }
 
 fn cinematic_scene_from_replay(
@@ -2277,6 +2284,7 @@ mod tests {
 
     fn replay_artifact(frame_count: usize) -> RoundReplayArtifact {
         RoundReplayArtifact {
+            dynamic_props: Vec::new(),
             he_detonations: Vec::new(),
             bullet_traces: Vec::new(),
             hurt_events: Vec::new(),

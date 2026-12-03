@@ -210,7 +210,7 @@ export interface CombatOcclusion {
 
 const MAX_EVENTS_PER_FRAME = 256;
 const MAX_SHELL_DELAY = 0.9;
-const SHELL_SECONDS = 1.8;
+export const SHELL_SECONDS = 1.8;
 const FALLBACK_SHELL_SECONDS = 1.2;
 const MAX_EVENT_SECONDS = SHELL_SECONDS + MAX_SHELL_DELAY;
 const SHELL_HZ = 60;

@@ -150,6 +150,29 @@ vec3 sampleLocalReflection(vec3 worldPos, vec3 worldReflectDir, float roughness)
   if (remaining > 0.0) result += remaining * sampleMapSky(worldReflectDir, roughness * mapSkyMaxLod);
   return result;
 }
+
+vec3 sampleSurfaceReflection(vec3 position, vec3 ray, vec3 normal, float roughness, float metalness, vec3 irradiance) {
+  vec3 result = irradiance;
+  #ifdef MAP_LIGHT_LIGHTMAP
+    // Rough dielectrics reflect the irradiance at the surface. A sharper
+    // reflection keeps the probe's directional detail and takes its visibility
+    // from the ratio of the lightmap to the probe's diffuse lobe.
+    float lightmapAmount = mapHasLocalIbl ? clamp((roughness - 0.2) * 10.0, 0.0, 1.0) * (1.0 - metalness) : 0.0;
+    if (lightmapAmount < 1.0) {
+      result = sampleLocalReflection(position, ray, roughness);
+      const vec3 luma = vec3(0.2125, 0.7154, 0.0721);
+      if (mapHasLocalIbl) {
+        float probeLuminance = dot(sampleLocalReflection(position, normal, 1.0), luma);
+        float visibility = probeLuminance > 1e-4 ? min(1.0, dot(irradiance, luma) / probeLuminance) : 1.0;
+        result = mix(result * visibility, irradiance, lightmapAmount);
+      }
+    }
+  #else
+    result = sampleLocalReflection(position, ray, roughness);
+  #endif
+  return result;
+}
+
 vec3 mapEnvironmentFresnel(vec3 f0, float noV, float roughness) {
   float grazing = 1.0 - clamp(noV, 0.0, 1.0);
   float square = grazing * grazing;
@@ -281,6 +304,9 @@ export const VERTEX_PARS = `
 attribute vec4 tint;
 uniform vec4 uvTransform;
 uniform float depthLift;
+#ifdef MAP_WATER_OPAQUE_SCENE
+  uniform vec2 waterOptics;
+#endif
 varying vec4 vTint;
 varying vec3 vMapView;
 #ifdef MAP_LIGHT_LIGHTMAP
@@ -398,6 +424,16 @@ vTint = vec4(mix(
 // nearer depth.
 export const VERTEX_PROJECT = `
 #include <project_vertex>
+#ifdef MAP_WATER_OPAQUE_SCENE
+  // The extractor has applied the vertical lift. Apply the view-dependent
+  // horizontal part of the fancy-water vertex displacement here.
+  vec3 waterWorld = (modelMatrix * vec4(transformed, 1.0)).xyz;
+  vec3 waterView = cameraPosition - waterWorld;
+  waterView.y += waterOptics.x;
+  vec2 parallax = waterView.xz * (0.7 / max(abs(waterView.y), 1e-4)) * sign(waterView.y);
+  parallax *= waterOptics.x * min(1.0, 20.0 / max(length(parallax), 1e-4));
+  mvPosition.xyz += mat3(viewMatrix) * vec3(parallax.x, 0.0, parallax.y);
+#endif
 #ifdef MAP_FOLIAGE_WIND
   vec3 world = (modelMatrix * vec4(transformed, 1.0)).xyz;
   vec3 source = vec3(world.x, -world.z, world.y);
@@ -771,6 +807,7 @@ uniform vec2 waveOffset[4];
 uniform int waveIterations;
 uniform vec4 waveShape;       // high weight, sharpness, phase offset, normal strength
 uniform vec4 waterColumn;     // depth, maximum depth, fog strength, decay strength
+uniform vec2 waterOptics;     // plane offset in world units, reflection glossiness
 uniform vec3 waterBody;       // fog shadow strength, darkening, world units per Source unit
 uniform vec2 waterRoughness;
 uniform vec3 fogColor;
@@ -826,11 +863,15 @@ uniform vec4 waterGlint;      // reflectance, fresnel exponent, specular power, 
     return vec3(ndc / vec2(projectionMatrix[0].x, projectionMatrix[1].y), -1.0);
   }
 
-  float opaqueWaterColumn(vec2 uv, float surfaceHeight) {
-    float depth = textureLod(tOpaqueDepth, uv, 0.0).r;
-    if (depth >= 1.0) return waterColumn.y;
-    float bedHeight = cameraPosition.y + (waterViewRay(uv) * mat3(viewMatrix)).y * waterViewDepth(depth);
+  float waterBedDepth(vec2 uv, float viewDepth, float surfaceHeight) {
+    float bedHeight = cameraPosition.y + (waterViewRay(uv) * mat3(viewMatrix)).y * viewDepth;
     return max(surfaceHeight - bedHeight, 0.0) * waterBody.z * 0.01;
+  }
+
+  float waterOpticalDepth(float bed, float surface, float luminanceBias) {
+    // Linear view-space separation in hundreds of Source units. The
+    // reference depth buffer is reversed Z, while WebGL stores window depth.
+    return max(0.0, max(bed - surface, 0.0) * (waterBody.z * 0.01) - luminanceBias);
   }
 #endif
 #ifdef MAP_WATER_DEBRIS
@@ -927,10 +968,24 @@ vec4 shadeWater() {
   #ifdef MAP_WATER_OPAQUE_SCENE
     vec2 screenUv = gl_FragCoord.xy / uScreenSize;
     // The intersection uses vertical depth so the fade survives grazing views.
-    float straightColumn = hasOpaqueScene ? opaqueWaterColumn(screenUv, vWorld.y) : 0.0;
+    float straightColumn = 0.0;
+    float surfaceDepth = 0.0;
+    float luminanceBias = 0.0;
+    if (hasOpaqueScene) {
+      float sceneDepth = textureLod(tOpaqueDepth, screenUv, 0.0).r;
+      float bed = waterViewDepth(sceneDepth);
+      straightColumn = sceneDepth >= 1.0 ? waterColumn.y : waterBedDepth(screenUv, bed, vWorld.y);
+      // The optical surface is recessed behind the vertically raised mesh.
+      vec2 offsetDirection = view.xz / max(view.y, 1e-4);
+      offsetDirection *= min(1.0, 20.0 / max(length(offsetDirection), 1e-4));
+      vec3 surfaceOffset = vec3(offsetDirection.x, sqrt(max(view.y, 0.0)), offsetDirection.y)
+        * (0.5 / waterBody.z - waterOptics.x);
+      surfaceDepth = -((viewMatrix * vec4(vWorld, 1.0)).z + (mat3(viewMatrix) * surfaceOffset).z);
+      vec3 bedColor = textureLod(tOpaqueColor, screenUv, 0.0).rgb;
+      luminanceBias = 0.03 * clamp(dot(bedColor, vec3(0.2125, 0.7154, 0.0721)), 0.0, 0.4);
+      column = min(waterColumn.y, waterOpticalDepth(bed, surfaceDepth, luminanceBias));
+    } else column = min(waterColumn.y, waterColumn.x / refractedCosine * 0.01);
     float shoreline = perimeterCoverage * smoothstep(0.0, shoreFeatherDepth, straightColumn);
-    column = hasOpaqueScene ? min(waterColumn.y, straightColumn / refractedCosine)
-      : min(waterColumn.y, waterColumn.x / refractedCosine * 0.01);
   #else
     column = min(waterColumn.y, waterColumn.x / refractedCosine * 0.01);
   #endif
@@ -972,12 +1027,13 @@ vec4 shadeWater() {
       vec2 displaced = clamp(screenUv + offset, halfPixel, 1.0 - halfPixel);
       // Reject nearby foreground at the displaced sample before and after
       // attenuating the offset. The second test catches depth discontinuities.
-      float candidate = opaqueWaterColumn(displaced, vWorld.y);
+      float candidateDepth = waterViewDepth(textureLod(tOpaqueDepth, displaced, 0.0).r);
+      float candidate = waterBedDepth(displaced, candidateDepth, vWorld.y);
       offset *= smoothstep(0.0, shoreFeatherDepth, candidate);
       displaced = clamp(screenUv + offset, halfPixel, 1.0 - halfPixel);
-      float refractedColumn = opaqueWaterColumn(displaced, vWorld.y);
-      if (refractedColumn <= 0.0) displaced = screenUv;
-      else column = min(waterColumn.y, refractedColumn / refractedCosine);
+      float refractedDepth = waterViewDepth(textureLod(tOpaqueDepth, displaced, 0.0).r);
+      if (waterBedDepth(displaced, refractedDepth, vWorld.y) <= 0.0) displaced = screenUv;
+      else column = min(waterColumn.y, waterOpticalDepth(refractedDepth, surfaceDepth, luminanceBias));
       opaqueColor = textureLod(tOpaqueColor, displaced, 0.0).rgb;
       #ifdef MAP_WATER_CAUSTICS
         refractedUv = displaced;
@@ -985,9 +1041,25 @@ vec4 shadeWater() {
     }
   #endif
 
-  vec3 decay = exp(-max(1.0 - decayColor, 0.0) * waterColumn.w * column);
-  float fog = 1.0 - exp(-column * waterColumn.z);
+  // Decay color is the authored transmission coefficient, stored without
+  // sRGB decoding. Fog color and the refracted scene are linear radiance.
+  vec3 absorption = (1.0 - min(decayColor, vec3(1.0))) * waterColumn.w * column;
+  vec3 decay = exp(-absorption);
+  float siltDepth = column * waterColumn.z;
+  float fog = 1.0 - exp(-siltDepth);
   vec3 body = fogColor * mix(decay, vec3(1.0), clamp(waterColumn.z * 0.04, 0.0, 1.0));
+  vec3 scatterLight = light.rgb;
+  #ifdef MAP_WATER_OPAQUE_SCENE
+    if (hasOpaqueScene && fog > 1e-4) {
+      // In-scattered radiance enters along the path. Integrate its
+      // transmittance from each point to the surface, while the bed
+      // continues through the full column. The mix below applies fog.
+      vec3 extinction = absorption + siltDepth;
+      vec3 integrated = (1.0 - decay * (1.0 - fog)) / max(extinction, vec3(1e-4));
+      body = fogColor * integrated * (siltDepth / fog);
+      scatterLight = total;
+    }
+  #endif
 
   vec3 albedo = body * fog * waterBody.x;
   #ifdef MAP_WATER_FOAM
@@ -1004,7 +1076,7 @@ vec4 shadeWater() {
   #endif
   float through = open * (1.0 - fog);
   float scatter = clamp(fog * open * (1.0 - waterBody.x), 0.0, 1.0);
-  vec3 colour = mix(total * albedo * (1.0 - through), body * 4.0 * light.rgb, scatter);
+  vec3 colour = mix(total * albedo * (1.0 - through), body * 4.0 * scatterLight, scatter);
   float behind = through * waterBody.y * dot(decay, vec3(0.2125, 0.7154, 0.0721)) * (1.0 - scatter);
 
   float reflectance = clamp(mix(waterGlint.x, waterGlint.w, cover), 0.0, 1.0);
@@ -1015,6 +1087,9 @@ vec4 shadeWater() {
   #endif
 
   vec3 reflectedRay = reflect(-view, rippled);
+  #ifdef MAP_WATER_OPAQUE_SCENE
+    mirror = clamp(mirror * 1.5, 0.0, 1.0);
+  #endif
   float aligned = clamp(dot(sunDirection, reflectedRay), 1e-4, 1.0);
   float exponent = mix(waterGlint.z, waterGlint.w * 8.0, edge) * mix(2.0, 0.2, clamp(rough, 0.0, 1.0));
   float glint = pow(aligned, exponent) * 0.1 + pow(aligned, exponent * 10.0);
@@ -1022,7 +1097,16 @@ vec4 shadeWater() {
   colour += albedo * mapPointLighting(rippled);
 
   #ifdef MAP_LOCAL_REFLECTION
-    vec3 reflected = sampleLocalReflection(vWorld, reflectedRay, clamp(rough, 0.0, 1.0));
+    float reflectionRoughness = clamp(rough, 0.0, 1.0);
+    #ifdef MAP_WATER_OPAQUE_SCENE
+      // The probe lobe uses glossiness, while painted roughness drives waves.
+      vec3 reflectionNormal = normalize(flatNormal + 6.0 * (rippled - flatNormal));
+      vec3 viewNormal = mat3(viewMatrix) * reflectionNormal;
+      viewNormal.yz *= 2.0;
+      reflectedRay = reflect(-view, normalize(viewNormal) * mat3(viewMatrix));
+      reflectionRoughness = max(0.01, 1.0 - waterOptics.y);
+    #endif
+    vec3 reflected = sampleLocalReflection(vWorld, reflectedRay, reflectionRoughness);
   #else
     vec3 reflected = light.rgb;
   #endif
@@ -1240,7 +1324,7 @@ vec4 shadeGlass(vec3 dust, vec3 face, float facingOpacity) {
   float keep = clamp(dot(transmitted, vec3(0.2126, 0.7152, 0.0722)), 0.0, 1.0);
   vec3 surface = (1.0 - f) * facingOpacity * dust + glassSunReflection(n, view, noV);
   #ifdef MAP_LOCAL_REFLECTION
-    surface += f * sampleLocalReflection(mapWorldPosition(), reflect(-view, n), mapPaneRoughness);
+    surface += f * sampleSurfaceReflection(mapWorldPosition(), reflect(-view, n), n, mapPaneRoughness, 0.0, mapLighting().rgb);
   #endif
   #ifdef MAP_FOG
     vec4 fog = mapFogTransfer(mapWorldPosition(), cameraPosition);
@@ -1338,7 +1422,7 @@ export const FRAGMENT_OUTPUT = `
             vec3 f = mapEnvironmentFresnel(f0, dot(view, normal), 0.5);
             vec3 ray = reflect(-view, normal);
           #endif
-          vec3 reflection = sampleLocalReflection(mapWorldPosition(), ray, 0.5);
+          vec3 reflection = sampleSurfaceReflection(mapWorldPosition(), ray, normal, 0.5, metalness, light.rgb);
           outgoingLight = outgoingLight * (1.0 - metalness)
             * (max(1.0 - f - multi, 0.0) * light.rgb + sunColor * lambert * sunVisibility + pointLight)
             + f * reflection + multi * light.rgb;

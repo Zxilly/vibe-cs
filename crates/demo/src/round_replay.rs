@@ -14,7 +14,7 @@ use crate::{
     validation::read_validated_demo,
 };
 
-pub const ROUND_REPLAY_SAMPLING_CONTRACT_VERSION: u32 = 17;
+pub const ROUND_REPLAY_SAMPLING_CONTRACT_VERSION: u32 = 18;
 pub const ROUND_REPLAY_SAMPLE_INTERVAL_TICKS: u32 = 8;
 pub const MAXIMUM_ROUND_REPLAY_FRAMES: usize = 2_048;
 
@@ -73,8 +73,35 @@ pub fn extract_round_replay(
         request.start_tick,
         tick_rate,
     )?);
-    let (mut frames, bullet_traces, combat) =
-        parse_selected_ticks(&bytes, request, &requested_ticks, cancellation)?;
+    let crate::replay_snapshots::ReplaySnapshots {
+        players,
+        fires,
+        traces: bullet_traces,
+        combat,
+        dynamic_props,
+    } = crate::replay_snapshots::read_player_snapshots(
+        &bytes,
+        &requested_ticks,
+        &[],
+        cancellation,
+        MAXIMUM_ROUND_REPLAY_FRAMES * 64,
+        tick_rate,
+    )?;
+    let mut frames = materialize_frames(players, request, &requested_ticks)?;
+    let roster = request
+        .roster
+        .iter()
+        .map(|player| player.steam_id.parse::<u64>().expect("validated Steam64"))
+        .collect::<Vec<_>>();
+    crate::replay_weapon_fire::bucket(
+        fires,
+        &[[request.start_tick, request.end_tick]],
+        &roster,
+        &requested_ticks,
+        |index, fire| {
+            frames[index].weapon_fires.push(fire);
+        },
+    )?;
     let mut evidence = crate::replay_projectiles::read_projectiles(
         &bytes,
         &requested_ticks,
@@ -104,6 +131,7 @@ pub fn extract_round_replay(
     let tick_count = u32::try_from(requested_ticks.len())
         .map_err(|_| DemoError::MetadataUnavailable("selected-round replay tick count overflow"))?;
     Ok(RoundReplayArtifact {
+        dynamic_props,
         bullet_traces,
         hurt_events: combat.hurt,
         death_events: combat.death,
@@ -157,42 +185,6 @@ pub fn extract_round_replay(
         },
         frames,
     })
-}
-
-fn parse_selected_ticks(
-    bytes: &[u8],
-    request: &RoundReplayRequest,
-    requested_ticks: &[u64],
-    cancellation: &ParseCancellation,
-) -> DemoResult<(
-    Vec<RoundReplayFrame>,
-    Vec<vibe_cs_domain::ReplayBulletTrace>,
-    crate::replay_combat::CombatEvents,
-)> {
-    let sample = crate::replay_snapshots::read_player_snapshots(
-        bytes,
-        requested_ticks,
-        &[],
-        cancellation,
-        MAXIMUM_ROUND_REPLAY_FRAMES * 64,
-        request.tick_rate,
-    )?;
-    let mut frames = materialize_frames(sample.players, request, requested_ticks)?;
-    let roster = request
-        .roster
-        .iter()
-        .map(|player| player.steam_id.parse::<u64>().expect("validated Steam64"))
-        .collect::<Vec<_>>();
-    crate::replay_weapon_fire::bucket(
-        sample.fires,
-        &[[request.start_tick, request.end_tick]],
-        &roster,
-        requested_ticks,
-        |index, fire| {
-            frames[index].weapon_fires.push(fire);
-        },
-    )?;
-    Ok((frames, sample.traces, sample.combat))
 }
 
 fn materialize_frames(
@@ -522,6 +514,12 @@ mod tests {
                 .any(|frame| !frame.projectiles.is_empty())
         );
         assert_eq!(artifact.frames.len(), 636);
+        assert!(!artifact.dynamic_props.is_empty());
+        assert!(vibe_cs_domain::valid_replay_dynamic_props(
+            &artifact.dynamic_props,
+            artifact.frames.first().unwrap().tick,
+            artifact.frames.last().unwrap().tick,
+        ));
         assert_eq!(artifact.bullet_traces.len(), 13);
         assert_eq!(artifact.bullet_traces.first().unwrap().tick, 160_757);
         assert_eq!(artifact.bullet_traces.last().unwrap().tick, 161_310);

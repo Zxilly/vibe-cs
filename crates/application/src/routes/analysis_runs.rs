@@ -738,6 +738,19 @@ mod tests {
 
     fn round_replay_artifact(run_id: Uuid, round: u32) -> vibe_cs_domain::RoundReplayArtifact {
         vibe_cs_domain::RoundReplayArtifact {
+            dynamic_props: vec![vibe_cs_domain::ReplayDynamicProp {
+                id: 17,
+                kind: vibe_cs_domain::ReplayDynamicPropKind::Breakable,
+                spawn_origin: [1.0, 2.0, 3.0],
+                spawn_angles: [0.0; 3],
+                name: None,
+                states: vec![vibe_cs_domain::ReplayDynamicPropState {
+                    tick: 100,
+                    intact: false,
+                    angles: [0.0; 3],
+                    interpolate: false,
+                }],
+            }],
             he_detonations: Vec::new(),
             bullet_traces: Vec::new(),
             hurt_events: Vec::new(),
@@ -828,7 +841,7 @@ mod tests {
         );
         let bytes = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
         assert_eq!(&bytes[..4], b"RRPL");
-        assert_eq!(u16::from_le_bytes(bytes[4..6].try_into().unwrap()), 3);
+        assert_eq!(u16::from_le_bytes(bytes[4..6].try_into().unwrap()), 4);
         assert_eq!(u16::from_le_bytes(bytes[6..8].try_into().unwrap()), 0);
         let length = u32::from_le_bytes(bytes[8..12].try_into().unwrap()) as usize;
         assert_eq!(length, bytes.len() - 12);
@@ -836,6 +849,10 @@ mod tests {
             rmp_serde::from_slice(&bytes[12..]).unwrap();
         assert_eq!(artifact.metadata.producer_run_id, run_id);
         assert_eq!(artifact.metadata.round, 20);
+        assert_eq!(
+            artifact.dynamic_props,
+            round_replay_artifact(run_id, 20).dynamic_props
+        );
     }
 
     #[tokio::test]

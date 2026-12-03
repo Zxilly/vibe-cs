@@ -552,6 +552,10 @@ export class PlayerFigures {
   clearPhysicsPaths(): void {
     this.corpses.clear();
     this.magazinePaths.clear();
+    this.clearDroppedMagazines();
+  }
+
+  clearDroppedMagazines(): void {
     this.magazineTick = NaN;
     for (const pool of this.magazinePools.values()) this.hideMagazinePool(pool);
   }

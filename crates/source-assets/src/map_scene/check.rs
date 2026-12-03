@@ -454,6 +454,9 @@ fn check_batch(
         .as_chunks::<6>()
         .0;
     view(binary, batch.uvs, vertices * 4)?;
+    if let Some(normals) = batch.normals {
+        view(binary, normals, vertices * 2)?;
+    }
     if let Some(uvs2) = &batch.uvs2 {
         view(binary, uvs2.offset, vertices * 4)?;
     }

@@ -490,6 +490,7 @@ fn bakes_each_vertex_with_the_area_weighted_normal_of_its_faces() {
             overlay: false,
             overlay_order: 0,
             positions: positions[..3].to_vec(),
+            normals: Vec::new(),
             uvs: Vec::new(),
             tints: Vec::new(),
             uvs2: Vec::new(),

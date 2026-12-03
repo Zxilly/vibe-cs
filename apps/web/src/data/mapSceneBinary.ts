@@ -269,6 +269,8 @@ export interface MapBatch {
   readonly uvStep: Pair;
   /** Grid units: Source position = origin + q * step. */
   readonly positions: Uint16Array;
+  /** Signed octahedral coordinates biased by 127. Both bytes are 255 when missing. */
+  readonly normals?: Uint8Array | null;
   readonly uvs: Uint16Array;
   /** The second coordinate set; null reads as zero. */
   readonly uvs2: { readonly origin: Pair; readonly step: Pair; readonly data: Uint16Array } | null;
@@ -1049,6 +1051,7 @@ function decode(buffer: ArrayBuffer): DecodedMapScene {
       uvOrigin: pair(source['uvOrigin']),
       uvStep: pair(source['uvStep']),
       positions: shorts(source['positions'], vertices * 3),
+      normals: optional(source['normals'] ?? null, (from) => bytes(from, vertices * 2)),
       uvs: shorts(source['uvs'], vertices * 2),
       uvs2: optional(source['uvs2'], (entry) => {
         const second = object(entry);

@@ -264,7 +264,10 @@ fn estimate(scene: &SceneInput, textures: &Textures) -> usize {
         .map(|batch| {
             let optional = batch.uvs2.len() + batch.paint.len() + batch.colors.len();
             // Ten bytes of position and coordinate, tint and light.
-            batch.positions.len() * 18 + optional * 4 + batch.triangles.len() * 6
+            batch.positions.len() * 18
+                + batch.normals.len() * 2
+                + optional * 4
+                + batch.triangles.len() * 6
         })
         .sum::<usize>();
     let colors = textures.colors.values().flat_map(|chain| &chain.mips);
@@ -992,6 +995,18 @@ impl Writer {
         }
 
         let positions = self.view(positions)?;
+        let normals = if batch.normals.is_empty() {
+            None
+        } else {
+            Some(
+                self.view(
+                    chunk
+                        .vertices
+                        .iter()
+                        .flat_map(|&vertex| octahedral_normal(batch.normals[vertex as usize])),
+                )?,
+            )
+        };
         let uvs = self.coordinates(&rebased.uvs, texels[0], chunk)?;
         let uvs2 = (!rebased.uvs2.is_empty())
             .then(|| self.coordinates(&rebased.uvs2, texels[1], chunk))
@@ -1053,6 +1068,7 @@ impl Writer {
             uv_origin: uvs.origin,
             uv_step: uvs.step,
             positions,
+            normals,
             uvs: uvs.offset,
             uvs2,
             tints,
@@ -1174,6 +1190,26 @@ impl Writer {
         });
         Ok(())
     }
+}
+
+/// L1 projection preserves direction through arbitrary placement scales.
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "encoded octahedral coordinates in 0..=254"
+)]
+fn octahedral_normal([x, y, z]: [f32; 3]) -> [u8; 2] {
+    let length = x.abs() + y.abs() + z.abs();
+    if length == 0.0 {
+        return [255; 2];
+    }
+    let [x, y] = [x / length, y / length];
+    let axes = if z < 0.0 {
+        [(1.0 - y.abs()).copysign(x), (1.0 - x.abs()).copysign(y)]
+    } else {
+        [x, y]
+    };
+    axes.map(|axis| (axis * 127.0 + 127.0).round() as u8)
 }
 
 fn alpha_histogram(texture: Encoding, mip: &Mip, binary: &[u8]) -> Option<[usize; 256]> {

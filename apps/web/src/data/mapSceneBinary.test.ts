@@ -80,6 +80,14 @@ function scene(change: (value: Manifest) => void = () => undefined, magic = 'VMS
 }
 
 describe('VMSC map scene', () => {
+  it('reads the optional two-byte normal stream and validates its binary bounds', () => {
+    expect(decodeMapScene(scene()).batches[0]?.normals).toBeNull();
+    const data = scene((manifest) => { manifest.batches[0]!['normals'] = BINARY_BYTES; }, 'VMSC', 13, 8);
+    new Uint8Array(data).set([254, 254, 255, 255, 191, 127], data.byteLength - 8);
+    expect([...decodeMapScene(data).batches[0]!.normals!]).toEqual([254, 254, 255, 255, 191, 127]);
+    expect(() => decodeMapScene(data.slice(0, -3))).toThrow();
+  });
+
   it('reads directional blocks, valid probe slices and fog', () => {
     const make = (slice: number, directionalWidth = 4) => scene((manifest) => {
       const mips = [128, 16512, 20608, 21632];

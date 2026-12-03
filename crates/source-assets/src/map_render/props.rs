@@ -201,6 +201,9 @@ impl<S: AssetSource> Assembler<'_, S> {
                     let offset = std::array::from_fn::<_, 3, _>(|i| position[i] - pivot_origin[i]);
                     *position = axes.map(|axis| (0..3).map(|i| offset[i] * axis[i]).sum());
                 }
+                for normal in &mut batch.normals {
+                    *normal = axes.map(|axis| (0..3).map(|i| normal[i] * axis[i]).sum());
+                }
             }
             props.push(DynamicProp {
                 identity: DynamicPropIdentity {

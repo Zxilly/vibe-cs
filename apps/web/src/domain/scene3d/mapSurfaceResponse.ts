@@ -80,23 +80,6 @@ function bindMaterialEffects(
   }
 }
 
-/** Match the filtered alpha histogram of each mip to the top level's coverage. */
-export const ALPHA_COVERAGE_GLSL = `
-#if defined(USE_ALPHATEST) && defined(MAP_ALPHA_MIPS)
-uniform float mapAlphaCutoffs[MAP_ALPHA_MIPS];
-uniform float mapAlphaAnisotropy;
-float mapAlphaCutoff() {
-  vec2 size = vec2(textureSize(map, 0));
-  vec2 x = dFdx(vMapUv) * size, y = dFdy(vMapUv) * size;
-  vec2 axes = vec2(dot(x, x), dot(y, y));
-  float footprint = max(min(axes.x, axes.y), max(axes.x, axes.y) / (mapAlphaAnisotropy * mapAlphaAnisotropy));
-  float lod = clamp(0.5 * log2(max(footprint, 1.0)), 0.0, float(MAP_ALPHA_MIPS - 1));
-  int low = int(lod);
-  return mix(mapAlphaCutoffs[low], mapAlphaCutoffs[min(low + 1, MAP_ALPHA_MIPS - 1)], fract(lod));
-}
-#endif
-`;
-
 const TANGENT_FRAME = `
 mat3 mapTangentFrame(vec2 uv, vec3 n, vec3 dx, vec3 dy) {
   vec2 u = dFdx(uv), v = dFdy(uv);

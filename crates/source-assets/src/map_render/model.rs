@@ -1,5 +1,5 @@
-//! The LOD 0 triangle draws of a compiled model, reduced to positions, the two
-//! texture coordinate sets a material samples, the painted blend weights and
+//! The LOD 0 triangle draws of a compiled model, reduced to positions, normals,
+//! the two texture coordinate sets a material samples, the painted blend weights and
 //! colours, and the lightmap coordinates of draws that have them. Newer models
 //! describe their buffers in KV3, older ones in a binary block
 //! ([`vbib`](super::vbib)). Asked to, it also reads what skins a mesh: each
@@ -27,6 +27,7 @@ use crate::{
 // DXGI formats observed for these semantics in the shipped maps.
 const R32G32B32_FLOAT: u64 = 6;
 const R32G32_FLOAT: u64 = 16;
+const R32_UINT: u64 = 42;
 const R16G16_FLOAT: u64 = 34;
 const R16G16_UNORM: u64 = 35;
 const R16G16_SNORM: u64 = 37;
@@ -113,6 +114,8 @@ pub(crate) struct Draw {
     pub(crate) tint: [f32; 4],
     /// Only the vertices the indices reach, in model space.
     pub(crate) positions: Vec<[f32; 3]>,
+    /// Authored Source 2 normals in model space, or empty.
+    pub(crate) normals: Vec<[f32; 3]>,
     /// Parallel to `positions`; zero when the draw binds no base coordinate.
     pub(crate) uvs: Vec<[f32; 2]>,
     pub(crate) has_uv: bool,
@@ -489,6 +492,48 @@ impl AttributeReader<'_, '_> {
         Ok(point)
     }
 
+    fn normal(self, vertex: usize) -> Result<[f32; 3]> {
+        let normal = match self.format {
+            R32G32B32_FLOAT => self.position(vertex)?,
+            R32_UINT => {
+                // Source 2's packed tangent frame stores a 10-bit octahedral
+                // normal on each axis above the tangent rotation and sign.
+                let packed = u32::from_le_bytes(self.bytes4(vertex)?);
+                let axis = |shift| f32::from(((packed >> shift) & 0x3ffu32) as u16) / 511.5 - 1.0;
+                let (x, y) = (axis(12), axis(22));
+                let z = 1.0 - x.abs() - y.abs();
+                let fold = (-z).max(0.0);
+                [x - fold.copysign(x), y - fold.copysign(y), z]
+            }
+            R8G8B8A8_UNORM => {
+                // The earlier Source 2 encoding folds the two XY coordinates
+                // around their sign bits. The outer X bit is the Z sign.
+                let [x, y, ..] = self.bytes4(vertex)?;
+                let unfold = |byte: u8| {
+                    let low = i16::from(if byte < 128 { 255 - byte } else { byte }) - 192;
+                    (if low < 0 {
+                        f32::from(low + 1)
+                    } else {
+                        f32::from(low)
+                    }) / 63.0
+                };
+                let (nx, ny) = (unfold(x), unfold(y));
+                [
+                    nx,
+                    ny,
+                    (1.0 - nx.abs() - ny.abs()) * if x < 128 { -1.0 } else { 1.0 },
+                ]
+            }
+            _ => unreachable!("normal format checked with the draw layout"),
+        };
+        let length = normal.iter().map(|value| value * value).sum::<f32>().sqrt();
+        Ok(if length > 0.0 {
+            normal.map(|value| value / length)
+        } else {
+            [0.0; 3]
+        })
+    }
+
     fn uv(self, vertex: usize) -> Result<[f32; 2]> {
         let uv = match self.format {
             R32G32_FLOAT => {
@@ -523,6 +568,7 @@ impl AttributeReader<'_, '_> {
 
 struct Attributes {
     position: Attribute,
+    normal: Option<Attribute>,
     uv: Option<Attribute>,
     second_uv: Option<Attribute>,
     lightmap_uv: Option<Attribute>,
@@ -598,6 +644,7 @@ impl<'a> Buffers<'a> {
     /// they live.
     fn attributes(&mut self, call: &Kv3Value) -> Result<Attributes> {
         let mut position = None;
+        let mut normal = None;
         let mut uv = None;
         let mut second_uv = None;
         let mut lightmap_uv = None;
@@ -623,6 +670,8 @@ impl<'a> Buffers<'a> {
                     &mut color
                 } else if index == 0 && semantic.eq_ignore_ascii_case("POSITION") {
                     &mut position
+                } else if index == 0 && semantic.eq_ignore_ascii_case("NORMAL") {
+                    &mut normal
                 } else if index == 0 && semantic.eq_ignore_ascii_case("TEXCOORD") {
                     &mut uv
                 } else if index == 1 && semantic.eq_ignore_ascii_case("TEXCOORD") {
@@ -664,6 +713,12 @@ impl<'a> Buffers<'a> {
         });
         Ok(Attributes {
             position,
+            normal: normal.filter(|attribute| {
+                matches!(
+                    attribute.format,
+                    R32G32B32_FLOAT | R32_UINT | R8G8B8A8_UNORM
+                )
+            }),
             uv,
             second_uv,
             lightmap_uv: lightmap_uv.filter(|attribute| attribute.format == R16G16_UNORM),
@@ -698,6 +753,7 @@ impl<'a> Buffers<'a> {
 
         let Attributes {
             position,
+            normal,
             uv,
             second_uv,
             lightmap_uv,
@@ -752,6 +808,7 @@ impl<'a> Buffers<'a> {
             format: attribute.format,
         };
         let position = reader(position);
+        let normal = normal.map(reader);
         let [uv, second_uv, lightmap_uv, paint, color, joints, weights] =
             [uv, second_uv, lightmap_uv, paint, color, joints, weights]
                 .map(|attr| attr.map(reader));
@@ -771,6 +828,7 @@ impl<'a> Buffers<'a> {
             material,
             tint,
             positions: Vec::new(),
+            normals: Vec::new(),
             uvs: Vec::new(),
             has_uv: uv.is_some(),
             second_uvs: Vec::new(),
@@ -794,6 +852,9 @@ impl<'a> Buffers<'a> {
                     .map_err(|_| invalid("draw call vertex count"))?;
                 let vertex = base + index as usize;
                 draw.positions.push(position.position(vertex)?);
+                if let Some(normal) = normal {
+                    draw.normals.push(normal.normal(vertex)?);
+                }
                 let coordinate = uv.map(|uv| uv.uv(vertex)).transpose()?;
                 draw.uvs.push(coordinate.unwrap_or_default());
                 if let Some(second_uv) = second_uv {
@@ -836,6 +897,28 @@ fn linear_to_srgb(value: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unpacks_the_normal_bits_without_reading_the_tangent() {
+        let packed = (0x3ffu32 << 22) | (0x3ff << 12) | 0xa55;
+        let bytes = packed.to_le_bytes();
+        let buffer = Buffer {
+            bytes: std::borrow::Cow::Borrowed(&bytes),
+            count: 1,
+            stride: 4,
+        };
+        let decoded = AttributeReader {
+            buffer: &buffer,
+            offset: 0,
+            format: R32_UINT,
+        }
+        .normal(0)
+        .unwrap();
+        assert_eq!(
+            decoded.map(f32::to_bits),
+            [0.0f32, 0.0, -1.0].map(f32::to_bits)
+        );
+    }
 
     #[test]
     fn picks_the_most_detailed_populated_level() {

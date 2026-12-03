@@ -686,6 +686,7 @@ export function createMapSceneObjects(
       const data = map.materials[batch.material]!;
       const geometry = own(new BufferGeometry());
       geometry.setAttribute('position', new BufferAttribute(batch.positions, 3));
+      if (batch.normals != null) geometry.setAttribute('mapVertexNormal', new BufferAttribute(batch.normals, 2));
       geometry.setAttribute('uv', new BufferAttribute(batch.uvs, 2));
       geometry.setAttribute('tint', batch.tints === null ? whiteVertices : new BufferAttribute(batch.tints, 4, true));
       if (batch.lightmapUvs !== null) geometry.setAttribute('mapLightmapUv', new BufferAttribute(batch.lightmapUvs, 2, true));

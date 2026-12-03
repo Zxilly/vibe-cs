@@ -42,6 +42,8 @@ export interface BakedLocalLight {
   };
   readonly bakedShadowIndex: 1 | 2 | 3 | null;
   readonly minRoughness: number;
+  readonly distanceFade?: readonly [number, number] | null;
+  readonly priority?: number | null;
   readonly renderDiffuse: boolean;
   readonly renderSpecular: boolean;
   readonly illumination: readonly [Plane, Plane, Plane] | null;
@@ -78,6 +80,8 @@ function lightBounds(light: BakedLocalLight): LightBounds {
 function createLightSelection(lights: readonly BakedLocalLight[]) {
   return {
     bounds: lights.map(lightBounds),
+    lights,
+    positions: lights.map(({ position }) => sourcePoint(position)),
     indices: new Int32Array(MAX_BAKED_LOCAL_LIGHTS + 1),
     priorities: new Float64Array(MAX_BAKED_LOCAL_LIGHTS + 1),
     coverage: new Float64Array(lights.length),
@@ -102,7 +106,8 @@ function rankLights(
   frustum: Frustum | undefined,
   margin: number,
 ): number {
-  const { bounds, indices, priorities, coverage } = selection;
+  const { bounds, indices, priorities, coverage, lights, positions } = selection;
+  const authoredPriority = (index: number) => lights[index]!.priority ?? 0;
   let count = 0;
   for (let i = 0; i < bounds.length && limit > 0; i += 1) {
     const { center, radius } = bounds[i]!;
@@ -115,14 +120,31 @@ function rankLights(
         clearance = Math.min(clearance, normal.x * x + normal.y * y + normal.z * z + constant + radius);
       }
     }
-    const visible = clearance >= 0 ? 1 : margin > 0 ? smoothUnit(1 + clearance / margin) : 0;
+    const light = lights[i]!;
+    let visible = clearance >= 0 ? 1 : margin > 0 ? smoothUnit(1 + clearance / margin) : 0;
+    if (visible > 0 && light.distanceFade) {
+      const [start, end] = light.distanceFade;
+      const [px, py, pz] = positions[i]!;
+      const dx = Math.max(0, Math.abs(cameraPos.x - px) - light.range);
+      const dy = Math.max(0, Math.abs(cameraPos.y - py) - light.range);
+      const dz = Math.max(0, Math.abs(cameraPos.z - pz) - light.range);
+      const distanceSquared = dx * dx + dy * dy + dz * dz;
+      const startSquared = start * start;
+      const endSquared = end * end;
+      if (distanceSquared >= endSquared) continue;
+      if (distanceSquared > startSquared) visible *= (endSquared - distanceSquared) / (endSquared - startSquared);
+    }
     if (visible === 0) continue;
     coverage[i] = visible;
     const distance = Math.hypot(x - cameraPos.x, y - cameraPos.y, z - cameraPos.z);
     const priority = visible / (1 + distance / LIGHT_PRIORITY_DISTANCE);
-    if (count === limit && priority <= priorities[count - 1]!) continue;
+    const outranks = (slot: number) => {
+      const difference = authoredPriority(i) - authoredPriority(indices[slot]!);
+      return difference > 0 || (difference === 0 && priority > priorities[slot]!);
+    };
+    if (count === limit && !outranks(count - 1)) continue;
     let slot = Math.min(count, limit - 1);
-    while (slot > 0 && priority > priorities[slot - 1]!) {
+    while (slot > 0 && outranks(slot - 1)) {
       indices[slot] = indices[slot - 1]!;
       priorities[slot] = priorities[slot - 1]!;
       slot -= 1;
@@ -255,10 +277,12 @@ export function createBakedLocalLightUniforms(lights: readonly BakedLocalLight[]
       const ranked = rankLights(selection, cameraPos, MAX_BAKED_LOCAL_LIGHTS + 1, frustum, LIGHT_FRUSTUM_MARGIN);
       const count = Math.min(ranked, MAX_BAKED_LOCAL_LIGHTS);
       // At a tie for the last slot both candidates reach zero before swapping.
-      const cutoff = ranked > count ? selection.priorities[count]! : 0;
+      const excluded = ranked > count ? lights[selection.indices[count]!] : undefined;
       let changed = false;
       for (let i = 0; i < count; i += 1) {
         const light = selection.indices[i]!;
+        const cutoff = excluded && (excluded.priority ?? 0) === (lights[light]!.priority ?? 0)
+          ? selection.priorities[count]! : 0;
         weights[i] = selection.coverage[light]! * (cutoff === 0 ? 1
           : smoothUnit((selection.priorities[i]! / cutoff - 1) / LIGHT_BUDGET_FEATHER));
         if (uploaded[i] === light) continue;

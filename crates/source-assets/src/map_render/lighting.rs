@@ -310,6 +310,10 @@ pub(crate) struct BakedLocalLight {
     pub(crate) shape_size: BakedLocalLightShape,
     pub(crate) baked_shadow_index: Option<u8>,
     pub(crate) min_roughness: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) distance_fade: Option<[f32; 2]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) priority: Option<i32>,
     pub(crate) render_diffuse: bool,
     pub(crate) render_specular: bool,
     /// Rows of the world-to-illumination-box transform, with translation in W.
@@ -430,15 +434,15 @@ fn baked_local_light(entity: &Entity) -> Option<BakedLocalLight> {
         "light_spot" => Spot,
         _ => return None,
     };
-    let baked_shadow_index = entity.local_shadow_index();
-    // 0 disables direct light, 1 includes it in irradiance, 2 is fully
-    // dynamic, and 3 leaves direct evaluation to the shader.
-    let stationary = match entity.number("directlight") {
-        Some(3.0) => true,
-        None => baked_shadow_index.is_some(),
-        _ => false,
+    let baked_shadow_index = match entity.number("directlight") {
+        // Dynamic lights have no baked visibility channel. This pass uses the
+        // unshadowed path when no dynamic local shadow map is available.
+        Some(2.0) => None,
+        Some(3.0) => entity.local_shadow_index(),
+        None => Some(entity.local_shadow_index()?),
+        _ => return None,
     };
-    if !stationary || (entity.has("enabled") && !entity.flag("enabled")) {
+    if entity.has("enabled") && !entity.flag("enabled") {
         return None;
     }
     let position = entity.vector("origin")?;
@@ -515,6 +519,21 @@ fn baked_local_light(entity: &Entity) -> Option<BakedLocalLight> {
         },
     };
     let cookie = entity.path("lightcookie");
+    let fade_end = entity.scalar("fademaxdist", 0.0);
+    let fade_start = entity.scalar("fademindist", 0.0);
+    let distance_fade = (fade_end > 0.0).then(|| {
+        let start = if fade_start < 0.0 {
+            fade_end + fade_start
+        } else {
+            fade_start
+        };
+        [start.clamp(0.0, fade_end), fade_end]
+    });
+    #[allow(
+        clippy::cast_possible_truncation,
+        reason = "priority is an authored integer"
+    )]
+    let priority = entity.number("priority").map(|value| value as i32);
     Some(BakedLocalLight {
         kind,
         position,
@@ -529,7 +548,9 @@ fn baked_local_light(entity: &Entity) -> Option<BakedLocalLight> {
         falloff,
         shape_size,
         baked_shadow_index,
-        min_roughness: entity.scalar("minroughness", 0.04).clamp(0.04, 1.0),
+        min_roughness: entity.scalar("minroughness", 0.0).clamp(0.0, 1.0),
+        distance_fade,
+        priority,
         render_diffuse: !entity.has("renderdiffuse") || entity.flag("renderdiffuse"),
         render_specular: matches!(entity.number("renderspecular"), None | Some(1.0)),
         illumination: illumination_box(entity),
@@ -586,9 +607,9 @@ pub(super) fn probe_sun_channel(entities: &[Entity]) -> Option<usize> {
 }
 
 fn sun(entities: &[Entity]) -> Option<Sun> {
-    let light = entities
-        .iter()
-        .find(|entity| entity.class() == "light_environment")?;
+    let light = entities.iter().find(|entity| {
+        entity.class() == "light_environment" && (!entity.has("enabled") || entity.flag("enabled"))
+    })?;
     let forward = basis(light.vector("angles")?)[0];
     #[allow(
         clippy::cast_possible_truncation,
@@ -612,7 +633,9 @@ fn sun(entities: &[Entity]) -> Option<Sun> {
         reason = "checked to be one of four channels"
     )]
     let channel = channel
-        .filter(|channel| (0.0..4.0).contains(channel))
+        .filter(|channel| {
+            (0.0..4.0).contains(channel) && (!light.has("castshadows") || light.flag("castshadows"))
+        })
         .map(|channel| channel as usize);
     Some(Sun {
         direction: forward.map(|axis| -axis),
@@ -970,7 +993,7 @@ mod baked_local_light_tests {
     }
 
     #[test]
-    fn only_stationary_lights_add_a_direct_term() {
+    fn only_dynamic_and_stationary_lights_add_a_direct_term() {
         use Kv3Value::{Bool, Float, Integer, String as Text};
         let entities = [
             light_with("light_barn", &[("directlight", Integer(1))]),
@@ -981,7 +1004,16 @@ mod baked_local_light_tests {
                     ("bakedshadowindex", Integer(1)),
                 ],
             ),
-            light_with("light_barn", &[("directlight", Integer(2))]),
+            light_with(
+                "light_barn",
+                &[
+                    ("directlight", Integer(2)),
+                    ("bakedshadowindex", Integer(1)),
+                    ("fademindist", Integer(-250)),
+                    ("fademaxdist", Integer(1250)),
+                    ("priority", Integer(-1)),
+                ],
+            ),
             light_with("light_barn", &[("bakedshadowindex", Float(1.25))]),
             light_with("light_barn", &[("bakedshadowindex", Integer(0))]),
             light_with(
@@ -1013,12 +1045,15 @@ mod baked_local_light_tests {
                 .map(|light| (light.kind, light.baked_shadow_index))
                 .collect::<Vec<_>>(),
             [
+                (BakedLocalLightKind::Barn, None),
                 (BakedLocalLightKind::Barn, Some(2)),
                 (BakedLocalLightKind::Omni, Some(1)),
                 (BakedLocalLightKind::Rect, None),
                 (BakedLocalLightKind::Spot, Some(3)),
             ]
         );
+        assert_eq!(extracted[0].distance_fade, Some([1000.0, 1250.0]));
+        assert_eq!(extracted[0].priority, Some(-1));
     }
 
     #[test]

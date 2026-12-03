@@ -18,7 +18,7 @@ export function playerLightingUniforms(pointLights = dynamicPointLightUniforms()
     toneRange: { value: new Vector4() },
     sunDirection: { value: new Vector3() },
     sunColor: { value: new Vector3() },
-    mapBrdf: { value: null as Texture | null },
+    brdfLut: { value: null as Texture | null },
     hasPlayerBrdf: { value: false },
     ...mapActorProbeUniforms(),
     ...pointLights,
@@ -28,8 +28,8 @@ export function playerLightingUniforms(pointLights = dynamicPointLightUniforms()
 export type PlayerLightingUniforms = ReturnType<typeof playerLightingUniforms>;
 
 export function setPlayerAtmosphere(lighting: PlayerLightingUniforms, map: MapSceneObjects | null): void {
-  lighting.mapBrdf.value = map?.environmentBrdf ?? null;
-  lighting.hasPlayerBrdf.value = lighting.mapBrdf.value !== null;
+  lighting.brdfLut.value = map?.environmentBrdf ?? null;
+  lighting.hasPlayerBrdf.value = lighting.brdfLut.value !== null;
   for (const [name, uniform] of Object.entries({ ...mapLocalIblUniforms(map), ...mapFogUniforms(map) })) {
     lighting.atmosphere[name]!.value = uniform.value;
   }
@@ -49,8 +49,9 @@ export function viewmodelLightingUniforms() {
 }
 export type ViewmodelLightingUniforms = ReturnType<typeof viewmodelLightingUniforms>;
 
+const SURFACE_UV = 'defined(PLAYER_NORMAL) || defined(PLAYER_ROUGHNESS_METALNESS) || defined(PLAYER_OCCLUSION) || defined(PLAYER_ANISOTROPY) || defined(PLAYER_SKIN)';
 const SURFACE_VARYINGS = `
-#if defined(PLAYER_NORMAL) || defined(PLAYER_ROUGHNESS_METALNESS) || defined(PLAYER_OCCLUSION)
+#if ${SURFACE_UV}
 varying vec2 vPlayerSurfaceUv;
 #endif
 `;
@@ -70,7 +71,7 @@ const VERTEX_NORMAL = `
 #else
   vPlayerNormal = transpose(mat3(viewMatrix)) * (normalMatrix * normal);
 #endif
-#if defined(PLAYER_NORMAL) || defined(PLAYER_ROUGHNESS_METALNESS) || defined(PLAYER_OCCLUSION)
+#if ${SURFACE_UV}
   vPlayerSurfaceUv = uv;
 #endif
 vActorPosition = (modelMatrix * vec4(transformed, 1.0)).xyz;
@@ -81,13 +82,16 @@ vActorPosition = (modelMatrix * vec4(transformed, 1.0)).xyz;
 #endif
 `;
 const FRAGMENT_PARS = `${TONEMAP}${MAP_ACTOR_PROBES}${DIRECTIONAL_ACTOR_PROBES}${MAP_LOCAL_IBL_GLSL}${MAP_FOG_GLSL}${DYNAMIC_POINT_LIGHT_GLSL}
+varying vec3 vPlayerNormal;
+varying vec3 vActorPosition;
 uniform vec3 sunDirection;
 uniform vec3 sunColor;
 #ifdef PLAYER_WEAPON
 uniform float playerMetalnessTransitionBias;
-uniform bool hasPlayerBrdf;
 ${ENVIRONMENT_BRDF}
 #endif
+uniform bool hasPlayerBrdf;
+uniform sampler2D brdfLut;
 #ifdef PLAYER_VIEWMODEL
 uniform vec3 viewmodelWorldAnchor;
 uniform vec3 viewmodelEye;
@@ -137,6 +141,50 @@ uniform vec2 playerMetalnessRange;
 #ifdef PLAYER_NORMAL
 ${SURFACE_LIGHTING}
 #endif
+#ifdef PLAYER_ANISOTROPY
+uniform sampler2D playerAnisotropicGloss;
+
+float playerAnisotropicGgx(vec2 roughness, vec3 h, vec3 n, vec3 geometricNormal) {
+  vec2 du = dFdx(vPlayerSurfaceUv);
+  vec2 dv = dFdy(vPlayerSurfaceUv);
+  float orientation = du.x * dv.y - du.y * dv.x;
+  vec3 tangent = dFdx(vActorPosition) * dv.y - dFdy(vActorPosition) * du.y;
+  vec3 bitangent = cross(geometricNormal, tangent);
+  tangent = cross(bitangent, n) * sign(orientation);
+  vec2 alpha = max(roughness * roughness, vec2(1e-4));
+  if (dot(tangent, tangent) < 1e-10 || orientation == 0.0) return -1.0;
+  tangent = normalize(tangent);
+  bitangent = cross(n, tangent);
+  vec3 hLocal = vec3(dot(h, tangent) / alpha.x, dot(h, bitangent) / alpha.y, dot(h, n));
+  float denominator = dot(hLocal, hLocal);
+  return 1.0 / max(denominator * denominator * alpha.x * alpha.y, 1e-4);
+}
+#endif
+#ifdef PLAYER_SKIN
+uniform sampler2D playerSssMask;
+uniform sampler2D playerDiffuseFalloff;
+uniform float playerCurvatureScale;
+uniform vec3 playerNormalSoftness;
+
+vec3 playerSkinDiffuse(vec3 n, vec3 softNormal, vec3 light, float noL) {
+  vec3 dnx = dFdx(softNormal), dny = dFdy(softNormal);
+  vec3 dpx = dFdx(vActorPosition), dpy = dFdy(vActorPosition);
+  float curvature = sqrt((dot(dnx, dnx) + dot(dny, dny)) / max(dot(dpx, dpx) + dot(dpy, dpy), 1e-10));
+  curvature = clamp((curvature * playerCurvatureScale - 0.0254) / (2.54 - 0.0254), 0.0, 1.0);
+  float softNoL = dot(softNormal, light);
+  float scatter = clamp(1.0 - softNoL, 0.0, 1.0);
+  vec3 softness = mix(playerNormalSoftness, vec3(1.0), scatter * scatter);
+  vec3 diffuse;
+  for (int axis = 0; axis < 3; axis++) {
+    diffuse[axis] = max(0.0, dot(normalize(mix(n, softNormal, softness[axis])), light));
+  }
+  vec2 warpUv = vec2(softNoL * 0.5 + 0.5, curvature);
+  vec2 halfTexel = 0.5 / vec2(textureSize(playerDiffuseFalloff, 0));
+  vec3 falloff = textureLod(playerDiffuseFalloff, clamp(warpUv, halfTexel, 1.0 - halfTexel), 0.0).rgb;
+  float mask = texture2D(playerSssMask, vPlayerSurfaceUv).g;
+  return mix(vec3(noL), clamp(diffuse + falloff * 0.5 - 0.25, 0.0, 1.0), mask);
+}
+#endif
 #if defined(PLAYER_OCCLUSION) && !defined(PLAYER_PACKED_SURFACE)
 uniform sampler2D playerOcclusion;
 #endif
@@ -147,11 +195,17 @@ uniform bool hasNameTagText;
 #if defined(PLAYER_STAT_TRAK) || defined(PLAYER_STAT_TRAK_KNIFE)
 uniform float statTrakCount;
 #endif
-varying vec3 vPlayerNormal;
-varying vec3 vActorPosition;
-
 vec3 playerFresnel(vec3 f0, float cosine) {
   return mix(f0, vec3(1.0), pow(1.0 - cosine, 5.0));
+}
+
+vec3 playerEnvironmentBrdf(vec3 f0, float noV, float roughness) {
+  if (!hasPlayerBrdf) return mapEnvironmentFresnel(f0, noV, roughness);
+  vec2 uv = vec2(roughness, sqrt(1.0 - noV)) * (63.0 / 64.0) + (0.5 / 64.0);
+  // The native RG16F channels are the F0=0 and F0=1 endpoints of the split sum.
+  vec2 endpoints = textureLod(brdfLut, uv, 0.0).rg;
+  vec2 dfg = vec2(endpoints.y - endpoints.x, endpoints.x);
+  return f0 * dfg.x + dfg.y;
 }
 
 float computeSpecularAO(float noV, float ao, float roughness) {
@@ -166,12 +220,16 @@ float playerClothNdfVis(float noH, float noL, float noV, float roughness) {
   return distribution * visibility;
 }
 
-float playerGgxNdfVis(float noH, float noL, float noV, float roughness) {
+float playerGgxDistribution(float noH, float roughness) {
   float alpha = max(roughness * roughness, 1e-4);
   float a = noH * alpha;
   float d = min(alpha / (1.0 - noH * noH + a * a), 453.5);
+  return d * d;
+}
+
+float playerGgxVisibility(float noL, float noV, float roughness) {
   float k = (roughness + 1.0) * (roughness + 1.0) / 8.0;
-  return d * d * 0.25 / max(mix(noL, 1.0, k) * mix(noV, 1.0, k), 1e-4);
+  return 0.25 / max(mix(noL, 1.0, k) * mix(noV, 1.0, k), 1e-4);
 }
 `;
 // A metal texture's alpha is metalness, never coverage.
@@ -241,6 +299,11 @@ float cloth = 0.0;
   #endif
   playerNormal = mappedSurfaceNormal(normalTexel.rg, vPlayerSurfaceUv, playerNormal, dFdx(vActorPosition), dFdy(vActorPosition));
 #endif
+vec2 roughnessAxes = vec2(playerRoughness);
+#ifdef PLAYER_ANISOTROPY
+  roughnessAxes = texture2D(playerAnisotropicGloss, vPlayerSurfaceUv).rg;
+  playerRoughness = dot(roughnessAxes, vec2(0.5));
+#endif
 vec4 probe = evaluateDirectionalActorProbe(probePosition, playerNormal);
 float noL = clamp(dot(playerNormal, sunDirection), 0.0, 1.0);
 vec3 view = normalize(surfaceToEye);
@@ -255,18 +318,14 @@ vec3 albedo = outgoingLight;
   vec3 dielectric = mix(vec3(0.04), min(sqrt(max(albedo, vec3(0.0))) * 0.667, vec3(1.0)), cloth);
 #endif
 vec3 f0 = mix(dielectric, albedo, playerMetal);
+vec3 indirectFresnel = playerEnvironmentBrdf(f0, noV, playerRoughness);
 #ifdef PLAYER_WEAPON
   vec3 indirect = baseDiffuse * probe.rgb * occlusion;
   if (mapHasLocalIbl || mapHasSky) {
-    vec3 unusedMultipleScatter;
-    vec3 brdf = hasPlayerBrdf
-      ? mapEnvironmentBrdf(f0, noV, playerRoughness, unusedMultipleScatter)
-      : mapEnvironmentFresnel(f0, noV, playerRoughness);
     vec3 ray = mapSpecularDirection(playerNormal, view, playerRoughness);
-    indirect += brdf * sampleLocalReflection(worldPosition, ray, sqrt(playerRoughness)) * occlusion;
+    indirect += indirectFresnel * sampleLocalReflection(worldPosition, ray, sqrt(playerRoughness)) * occlusion;
   }
 #else
-vec3 indirectFresnel = mapEnvironmentFresnel(f0, noV, playerRoughness);
 vec3 indirect = baseDiffuse * (1.0 - indirectFresnel) * probe.rgb * occlusion;
 if (mapHasLocalIbl || mapHasSky) {
   vec3 reflected = sampleLocalReflection(worldPosition, reflect(-view, playerNormal), sqrt(playerRoughness));
@@ -283,19 +342,33 @@ float visibility = probe.a;
 #ifdef PLAYER_VIEWMODEL
   visibility *= viewmodelSunVisibility(clamp(dot(geometricNormal, sunDirection), 0.0, 1.0));
 #endif
-if (noL > 0.0 && probe.a > 0.0) {
-  vec3 halfVector = sunDirection + view;
-  halfVector *= inversesqrt(max(dot(halfVector, halfVector), 1e-8));
-  float noH = clamp(dot(playerNormal, halfVector), 0.0, 1.0);
+vec3 halfVector = sunDirection + view;
+halfVector *= inversesqrt(max(dot(halfVector, halfVector), 1e-8));
+float noH = clamp(dot(playerNormal, halfVector), 0.0, 1.0);
+float distribution = playerGgxDistribution(noH, playerRoughness);
+#ifdef PLAYER_ANISOTROPY
+  float anisotropic = playerAnisotropicGgx(roughnessAxes, halfVector, playerNormal, geometricNormal);
+  if (anisotropic >= 0.0) distribution = anisotropic;
+#endif
+vec3 diffuseSun = vec3(noL);
+#ifdef PLAYER_SKIN
+  diffuseSun = playerSkinDiffuse(playerNormal, geometricNormal, sunDirection, noL);
+#endif
+if (visibility > 0.0) {
   vec3 fresnel = playerFresnel(f0, clamp(dot(view, halfVector), 0.0, 1.0));
-  float ndfVis = playerGgxNdfVis(noH, noL, noV, playerRoughness);
+  float ndfVis = distribution * playerGgxVisibility(noL, noV, playerRoughness);
   if (cloth > 0.0) {
     ndfVis = mix(ndfVis, playerClothNdfVis(noH, noL, noV, playerRoughness) * noL, cloth);
   }
   #ifdef PLAYER_WEAPON
-    direct = (baseDiffuse + fresnel * ndfVis) * (sunColor * noL * visibility * occlusion);
+    // Source 2 evaluates the direct GGX lobe without 1/pi and restores
+    // roughness-dependent specular energy after lighting.
+    float roughnessSum = roughnessAxes.x + roughnessAxes.y;
+    float roughnessSum2 = roughnessSum * roughnessSum;
+    vec3 compensation = 1.0 + f0 * (0.125 * roughnessSum2 * roughnessSum2 * noV);
+    direct = (baseDiffuse * diffuseSun + fresnel * ndfVis * noL * compensation) * (sunColor * visibility * occlusion);
   #else
-    direct = (baseDiffuse * (1.0 - fresnel) + fresnel * ndfVis) * (sunColor * noL * visibility);
+    direct = (baseDiffuse * (1.0 - fresnel) * diffuseSun + fresnel * ndfVis * noL) * (sunColor * visibility);
   #endif
 }
 vec3 pointLight = evaluateDynamicPointLights(worldPosition, playerNormal);
@@ -313,8 +386,18 @@ outgoingLight = mapTonemap(outgoingLight);
 
 export type PlayerTextureLookup = (index: number, srgb: boolean) => Texture;
 
+type PlayerSurfaceMaterial = SkinnedMaterial & {
+  readonly anisotropicGloss?: number;
+  readonly skinScattering?: {
+    readonly mask: number;
+    readonly diffuseFalloff: number;
+    readonly curvatureScale: number;
+    readonly normalSoftness: readonly [number, number, number];
+  };
+};
+
 export function createPlayerMaterial(
-  source: SkinnedMaterial, texture: PlayerTextureLookup, lighting: PlayerLightingUniforms, display?: Record<string, IUniform>,
+  source: PlayerSurfaceMaterial, texture: PlayerTextureLookup, lighting: PlayerLightingUniforms, display?: Record<string, IUniform>,
   viewmodel?: ViewmodelLightingUniforms, weapon = false,
 ): MeshBasicMaterial {
   const blended = source.alpha === 'blend';
@@ -354,6 +437,18 @@ export function createPlayerMaterial(
     material.defines['PLAYER_OCCLUSION_CHANNEL'] = source.occlusionChannel;
     if (source.occlusionChannel === 'b') material.defines['PLAYER_PACKED_SURFACE'] = '';
     else surfaceUniforms['playerOcclusion'] = { value: texture(source.occlusion, false) };
+  }
+  if (source.anisotropicGloss !== undefined) {
+    material.defines['PLAYER_ANISOTROPY'] = '';
+    surfaceUniforms['playerAnisotropicGloss'] = { value: texture(source.anisotropicGloss, false) };
+  }
+  const skin = source.skinScattering;
+  if (skin !== undefined) {
+    material.defines['PLAYER_SKIN'] = '';
+    surfaceUniforms['playerSssMask'] = { value: texture(skin.mask, false) };
+    surfaceUniforms['playerDiffuseFalloff'] = { value: texture(skin.diffuseFalloff, true) };
+    surfaceUniforms['playerCurvatureScale'] = { value: skin.curvatureScale };
+    surfaceUniforms['playerNormalSoftness'] = { value: skin.normalSoftness };
   }
   material.onBeforeCompile = (shader) => {
     const { atmosphere, ...shared } = lighting;

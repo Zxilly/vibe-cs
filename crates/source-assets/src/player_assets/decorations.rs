@@ -176,7 +176,9 @@ pub(super) fn assemble_weapon_accessories(
     {
         if let Some(offset) = offset.filter(|values| values.iter().all(|axis| axis.abs() <= 256.0))
         {
-            mount.translation = transforms[bone].apply(offset);
+            // Economy coordinates are already in the weapon model's bind
+            // space. The attachment still provides the animated parent.
+            mount.translation = offset;
         }
         append_accessory(source, path, mount, bone, true, edge, assembled)?;
     }
@@ -225,7 +227,12 @@ fn append_accessory(
             .map(|bone| bone.bind)
             .collect::<Vec<_>>();
         let roots = world(model.skeleton.iter().map(|bone| bone.parent), &bind);
-        mount.after(roots[joint].inverse())
+        // Anchor the chain at joint1 and keep the installed hanging pose.
+        // Inverting the joint's rotation would put the ornament on its side.
+        mount.after(Motion {
+            translation: roots[joint].translation.map(|axis| -axis),
+            ..Motion::IDENTITY
+        })
     } else {
         mount
     };
@@ -261,11 +268,16 @@ fn append_accessory(
                 &mut material.surface.normal,
                 &mut material.surface.roughness_metalness,
                 &mut material.surface.occlusion,
+                &mut material.surface.anisotropic_gloss,
             ]
             .into_iter()
             .flatten()
             {
                 *texture += tex_base;
+            }
+            if let Some(skin) = &mut material.surface.skin_scattering {
+                skin.mask += tex_base;
+                skin.diffuse_falloff += tex_base;
             }
             material
         }));
@@ -280,6 +292,53 @@ mod tests {
     use super::super::WEAPON_EDGE;
     use super::*;
     use crate::{Cs2AssetStore, player_assets};
+
+    // Mirage idle, FalleN's Fire Serpent, replay attributes 300–302.
+    const FALLEN_CHARM: [u32; 3] = [1_092_993_635, 1_054_731_433, 1_081_021_402];
+
+    #[test]
+    #[ignore = "requires VIBE_CS2_INSTALL pointing at a real CS2 installation"]
+    fn fallen_charm_stays_on_the_legacy_ak_handguard() {
+        let root = std::env::var_os("VIBE_CS2_INSTALL").expect("VIBE_CS2_INSTALL");
+        let store = Cs2AssetStore::open(PathBuf::from(root)).expect("installation");
+        player_assets::with_source(&store, |source| {
+            let path = "weapons/models/ak47/weapon_rif_ak47.vmdl";
+            let model = read_model(source, path)?;
+            let bytes = source.read(path)?;
+            let meshes = player_assets::weapon_body(&model, true);
+            let mut weapon = assemble(source, &model, &meshes, false, 128, &Unpainted)?;
+            weapon.attachments =
+                selected_attachments(&Resource::parse(&bytes)?, &meshes, &weapon.bones)?;
+            let parent = weapon.attachments.iter().find(|a| a.name == "keychain_legacy").unwrap().bone_index;
+            let body_vertices = weapon.positions.len();
+            let anchor = FALLEN_CHARM.map(f32::from_bits);
+            assemble_weapon_accessories(
+                source,
+                &model,
+                true,
+                &Accessories { stattrak: false, name_tag: false, charm: Some((10, Some(anchor))) },
+                128,
+                &mut weapon,
+            )?;
+            let distance = |a: [f32; 3], b: [f32; 3]| {
+                a.into_iter().zip(b).map(|(a,b)| (a-b).powi(2)).sum::<f32>().sqrt()
+            };
+            let closest = |points: &[[f32; 3]]| {
+                points.iter().map(|&p| distance(p, anchor)).fold(f32::INFINITY, f32::min)
+            };
+            let handguard_distance = closest(&weapon.positions[..body_vertices]);
+            assert!(handguard_distance < 0.05);
+            let attachment_distance = closest(&weapon.positions[body_vertices..]);
+            println!("recorded anchor {anchor:?}: handguard {handguard_distance:.6} in, charm ring {attachment_distance:.6} in");
+            assert!(attachment_distance < 0.15);
+            let charm = &weapon.positions[body_vertices..];
+            #[allow(clippy::cast_precision_loss, reason = "bounded vertex count")]
+            let centre_z = charm.iter().map(|p| p[2]).sum::<f32>() / charm.len() as f32;
+            assert!(centre_z < anchor[2] - 0.5, "charm hangs below the ring");
+            assert!(weapon.joints[body_vertices..].iter().all(|j| usize::from(j[0]) == parent));
+            Ok(())
+        }).expect("FalleN charm on the AK handguard");
+    }
 
     #[test]
     #[ignore = "requires VIBE_CS2_INSTALL pointing at a real CS2 installation"]

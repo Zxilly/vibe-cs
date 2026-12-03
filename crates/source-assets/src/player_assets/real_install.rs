@@ -32,6 +32,123 @@ const AK: u16 = 7;
 
 #[test]
 #[ignore = "requires VIBE_CS2_INSTALL pointing at a real CS2 installation"]
+fn authored_skin_scattering_and_anisotropic_gloss() {
+    let store = install();
+    for (character, glove) in [
+        (PHOENIX, (5034, 10033, 208, 0.38)),
+        (SAS, (5034, 10033, 260, 0.20)),
+    ] {
+        let bytes = store
+            .build_first_person_agent(character, Some(glove))
+            .expect("installed arms");
+        let (arms, binary) = parse_model(&bytes, false).expect("first-person arms");
+        let skin = arms
+            .materials
+            .iter()
+            .find_map(|m| m.surface.skin_scattering)
+            .expect("SSS on bare arms");
+        let mask = &arms.textures[skin.mask].mips[0];
+        let falloff = &arms.textures[skin.diffuse_falloff].mips[0];
+        assert_eq!([falloff.width, falloff.height], [512, 512]);
+        let rgba = &binary[falloff.offset..falloff.offset + falloff.length];
+        assert!(rgba.as_chunks::<4>().0.iter().any(|p| p[0] > p[2]));
+        assert!(
+            arms.materials
+                .iter()
+                .any(|m| m.surface.skin_scattering.is_none())
+        );
+        println!(
+            "agent {character}: SSS mask {}×{}, falloff 512×512",
+            mask.width, mask.height
+        );
+        write(&format!("actor_{character}_firstperson.vskm"), &bytes);
+    }
+    let bytes = build_agent_appearance(&store, SAS, None, None).expect("installed SAS");
+    let (sas, _) = parse_model(&bytes, false).expect("SAS model");
+    let gloss = sas
+        .materials
+        .iter()
+        .find_map(|m| m.surface.anisotropic_gloss)
+        .expect("authored SAS gloss");
+    let mip = &sas.textures[gloss].mips[0];
+    println!(
+        "SAS RG anisotropic gloss: {}×{} ({:?})",
+        mip.width, mip.height, sas.textures[gloss].encoding
+    );
+    write("ctm_sas_anisotropic.vskm", &bytes);
+}
+
+#[test]
+#[ignore = "requires VIBE_CS2_INSTALL pointing at a real CS2 installation"]
+fn fallen_fire_serpent_first_person_appearance() {
+    let store = install();
+    let stickers = [
+        [7294, 0, 3_188_486_988, 1_037_723_512, 0, 3_242_196_992, 0],
+        [8261, 3, 1_047_686_024, 1_015_807_328, 0, 3_225_419_776, 0],
+        [9654, 2, 1_042_716_654, 1_014_425_120, 0, 0, 1_060_991_140],
+        [9658, 3, 1_043_149_394, 1_010_747_424, 0, 0, 0],
+        [
+            7595,
+            3,
+            1_039_489_928,
+            1_021_232_256,
+            0,
+            1_106_247_680,
+            1_054_615_798,
+        ],
+    ];
+    let anchor = [1_092_993_635, 1_054_731_433, 1_081_021_402].map(f32::from_bits);
+    let paint = Some((180, 572, 0.117_184_475));
+    let bytes = store
+        .build_first_person_weapon(
+            AK,
+            paint,
+            stickers.map(Some),
+            false,
+            true,
+            Some((10, Some(anchor))),
+        )
+        .expect("FalleN's Fire Serpent");
+    let (decorated, binary) = parse_model(&bytes, true).expect("decorated AK");
+    assert_eq!(decorated.role, ModelRole::FirstPerson);
+    assert!(
+        decorated
+            .materials
+            .iter()
+            .any(|m| m.label == Some(format::Label::NameTag))
+    );
+    let clean = store
+        .build_first_person_weapon(AK, paint, [None; 5], false, true, None)
+        .expect("base Fire Serpent");
+    let (base, base_binary) = parse_model(&clean, true).expect("base AK");
+    assert!(decorated.vertex_count > base.vertex_count);
+    let view = ModelView::new(&bytes, true);
+    let vertices = view.floats(decorated.positions, decorated.vertex_count * 3);
+    let vertices = vertices.as_chunks::<3>().0;
+    let nearest = |start: usize, end: usize| {
+        (start..end)
+            .map(|index| (distance(vertices[index], anchor), index))
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .unwrap()
+    };
+    let handguard = nearest(0, base.vertex_count);
+    let ring = nearest(base.vertex_count, decorated.vertex_count);
+    assert!(handguard.0 < 0.05 && ring.0 < 0.15);
+    println!(
+        "FalleN Fire Serpent: closest handguard vertex {} at {:.4} in; ring vertex {} at {:.4} in",
+        handguard.1, handguard.0, ring.1, ring.0
+    );
+    let base_colour = &base.textures[base.materials[0].texture.unwrap()].mips[0];
+    let decorated_colour = &decorated.textures[decorated.materials[0].texture.unwrap()].mips[0];
+    assert_ne!(
+        &base_binary[base_colour.offset..base_colour.offset + base_colour.length],
+        &binary[decorated_colour.offset..decorated_colour.offset + decorated_colour.length]
+    );
+    write("weapon_7_fallen_FirstPerson.vskm", &bytes);
+}
+
+#[test]
+#[ignore = "requires VIBE_CS2_INSTALL pointing at a real CS2 installation"]
 fn default_grenade_surface_maps() {
     let store = install();
     for item in 43..=48 {

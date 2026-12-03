@@ -538,6 +538,7 @@ fn synthetic_model(weapon: bool) -> Vec<u8> {
                     occlusion: weapon.then_some(0),
                     metalness_range: if weapon { [0.0, 1.0] } else { [0.0; 2] },
                     metalness_transition_bias: if weapon { 1.5 } else { 2.0 },
+                    ..Default::default()
                 },
                 tint: [1.0, 0.5, 0.25],
                 alpha: Alpha::Test,

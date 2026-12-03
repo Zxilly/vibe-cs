@@ -3,7 +3,7 @@ import {
   AdditiveBlending, Box3, CustomBlending, DoubleSide, DstColorFactor, FrontSide, LinearFilter,
   LinearMipmapLinearFilter, NoColorSpace, OneFactor, RedFormat, RepeatWrapping, RGB_S3TC_DXT1_Format, ShaderLib,
   SRGBColorSpace, SrcColorFactor, Vector3, ZeroFactor,
-  type BufferAttribute, type Color, type CompressedTexture, type DataTexture, type InstancedMesh, type Mesh, type MeshBasicMaterial, type Object3D, type SkinnedMesh, type TorusGeometry,
+  type Color, type CompressedTexture, type DataTexture, type InstancedMesh, type Mesh, type MeshBasicMaterial, type Object3D, type SkinnedMesh, type TorusGeometry,
   type PerspectiveCamera, type Scene, type Texture, type Vector4, type WebGLProgramParametersWithUniforms, type WebGLRenderer, type WebGLRenderTarget,
 } from 'three';
 
@@ -21,12 +21,17 @@ import type { Scene3DState } from './types';
 // Keep the real scene graph, camera projection and OrbitControls. Only the GPU
 // boundary is replaced; the browser acceptance separately exercises WebGL.
 const gpu = vi.hoisted(() => ({ render: vi.fn(), viewport: vi.fn(), size: vi.fn(), dispose: vi.fn(), lose: vi.fn(), clearColor: vi.fn(),
-  clear: vi.fn(), clearDepth: vi.fn(), copyDepth: vi.fn(), renderTarget: vi.fn<(target: WebGLRenderTarget | null) => void>(), samples: [4], unsupported: new Set<string>() }));
+  clear: vi.fn(), clearDepth: vi.fn(), copyDepth: vi.fn(), copyColor: vi.fn(),
+  renderTarget: vi.fn<(target: WebGLRenderTarget | null) => void>(), samples: [4], unsupported: new Set<string>() }));
 vi.mock('three', async (original) => ({
   ...await original<typeof import('three')>(),
   WebGLRenderer: class {
+    xr = { enabled: false };
     getContext() { return { getInternalformatParameter: () => Int32Array.from(gpu.samples), getParameter: () => 256 }; }
     getRenderTarget() { return gpu.renderTarget.mock.lastCall?.[0] ?? null; }
+    getActiveCubeFace() { return 0; }
+    getActiveMipmapLevel() { return 0; }
+    initRenderTarget() {}
     setPixelRatio() {}
     extensions = { has: (name: string) => name !== 'EXT_float_blend' && !gpu.unsupported.has(name) };
     setSize = gpu.size;
@@ -40,6 +45,7 @@ vi.mock('three', async (original) => ({
     clearDepth = gpu.clearDepth;
     copyTextureToTexture(source: Texture, target: Texture) {
       if ('isDepthTexture' in source) gpu.copyDepth(source, target);
+      else gpu.copyColor(source, target);
     }
     render = gpu.render;
     dispose = gpu.dispose;
@@ -333,7 +339,7 @@ it('builds textured meshes over the shared arrays with a material per alpha mode
   expect(colour.format).toBe(RGB_S3TC_DXT1_Format);
   expect(colour.mipmaps!.map((mip) => mip.width)).toEqual([16, 8, 4]);
   expect([colour.colorSpace, colour.anisotropy, colour.flipY, colour.wrapS, colour.minFilter, colour.magFilter])
-    .toEqual([SRGBColorSpace, 4, false, RepeatWrapping, LinearMipmapLinearFilter, LinearFilter]);
+    .toEqual([SRGBColorSpace, 16, false, RepeatWrapping, LinearMipmapLinearFilter, LinearFilter]);
   // mod2x reads the same texture without decoding it.
   expect(material(meshes[5]!).map!.colorSpace).toBe(NoColorSpace);
   expect(material(meshes[5]!).map).not.toBe(colour);
@@ -547,14 +553,16 @@ it('reuses stationary map depth and draws moving occluders into a fresh copy', (
   let actor: Object3D | undefined;
   rendered().traverse((object) => { if (object.userData['playerId'] === 'target') actor = object.parent!; });
   const states: boolean[][] = [];
-  gpu.render.mockImplementation(() => { states.push([mapRoot.visible, actor!.visible]); });
+  gpu.render.mockImplementation((scene: Scene, camera: PerspectiveCamera) => {
+    if (scene === mapRoot.parent && camera.isPerspectiveCamera) states.push([mapRoot.visible, actor!.visible]);
+  });
   for (let index = 0; index < 2; index += 1) { tick += 1; frame(); }
 
   expect(states).toEqual([
     [true, true], [true, true], // Second full depth/color frame.
     [true, false], [false, true], [true, true], // Map depth, moving depth, color.
   ]);
-  const destination = gpu.renderTarget.mock.calls[0]![0]!.depthTexture;
+  const destination = gpu.renderTarget.mock.calls.find(([target]) => target?.width === 800)![0]!.depthTexture;
   expect(gpu.copyDepth).toHaveBeenCalledTimes(1);
   const [source, target] = gpu.copyDepth.mock.calls[0]!;
   expect(source).not.toBe(destination);
@@ -588,7 +596,7 @@ it('keeps rendering the full depth pass for maps with animated cutouts', () => {
   controller.setState({ ...state, frames: smokeFrames, readTick: () => tick });
   for (let index = 0; index < 4; index += 1) { tick += 1; frame(); }
   expect(gpu.copyDepth).not.toHaveBeenCalled();
-  expect(gpu.render).toHaveBeenCalledTimes(8);
+  expect(gpu.render.mock.calls.filter(([, camera]) => camera.isPerspectiveCamera)).toHaveLength(8);
 });
 
 const cube = { size: 8, mips: [new Uint8Array(384), new Uint8Array(96)], intensity: [1, 1, 1] as const, yaw: 90 };
@@ -637,15 +645,15 @@ it('reads an absent second coordinate set as zero', () => {
 
 it('draws the sky behind the map in its own pass with a scaled camera', () => {
   const passes: string[] = [];
-  gpu.clear.mockImplementation(() => passes.push('clear'));
+  gpu.clear.mockImplementation((color) => passes.push(color === false ? 'shadow-depth' : 'clear'));
   gpu.clearDepth.mockImplementation(() => passes.push('depth'));
-  gpu.render.mockImplementation((_: Scene, camera: PerspectiveCamera) => passes.push(camera.far === 56_756 ? 'sky' : 'map'));
+  gpu.render.mockImplementation((_: Scene, camera: PerspectiveCamera) => passes.push(
+    camera.isPerspectiveCamera ? (camera.far === 56_756 ? 'sky' : 'map') : 'shadow'));
   const controller = create(vi.fn(() => passes.push('presented')));
   controller.setMap(skyScene());
   frame();
-  // The leading clear is the letterbox of the 16:9 aperture.
-  expect(passes).toEqual(['clear', 'clear', 'sky', 'depth', 'map', 'presented']);
-  const [[behind, skyCamera], [, camera]] = gpu.render.mock.calls as [[Scene, PerspectiveCamera], [Scene, PerspectiveCamera]];
+  expect(passes).toEqual(['shadow-depth', 'shadow', 'clear', 'clear', 'sky', 'depth', 'map', 'presented']);
+  const [, [behind, skyCamera], [, camera]] = gpu.render.mock.calls as [unknown, [Scene, PerspectiveCamera], [Scene, PerspectiveCamera]];
   // The pose at Source (-32, 0, 64), from the reference, a sixteenth as far, at the sky camera.
   expect(skyCamera.position.toArray()).toEqual([-132 / 16 + 8, 64 / 16 + 8, -8]);
   expect(skyCamera.quaternion.toArray()).toEqual(camera.quaternion.toArray());
@@ -668,12 +676,12 @@ it('draws a sky cube without a 3D skybox, and one pass without either', () => {
   controller.setState(free);
   controller.setMap({ ...skyScene(), sky: null });
   frame();
-  expect(gpu.render).toHaveBeenCalledTimes(2);
-  expect((gpu.render.mock.calls[0]![1] as PerspectiveCamera).position.toArray()).toEqual([0, 0, 0]);
+  expect(gpu.render).toHaveBeenCalledTimes(3);
+  expect((gpu.render.mock.calls[1]![1] as PerspectiveCamera).position.toArray()).toEqual([0, 0, 0]);
   expect(gpu.clearDepth).toHaveBeenCalledTimes(1);
   controller.setMap(mapScene());
   frame();
-  expect(gpu.render).toHaveBeenCalledTimes(3);
+  expect(gpu.render).toHaveBeenCalledTimes(5);
   expect(gpu.clearDepth).toHaveBeenCalledTimes(1);
 });
 
@@ -689,15 +697,24 @@ it('moves animated surfaces from the owner\'s tick only, before the frame is dra
   controller.setState({ ...free, readTick: () => tick });
   controller.setMap(map);
   frame();
-  const [scrolled, pool] = mapMeshes(rendered());
+  const world = gpu.render.mock.calls.find(([, camera]) => camera.isPerspectiveCamera)![0] as Scene;
+  const [scrolled, pool] = mapMeshes(world);
   const offset = compile(scrolled!).uniforms['uvTransform']!.value as Vector4;
-  const waves = compile(pool!).uniforms['waveOffset']!.value as Float32Array;
+  const waterUniforms = compile(pool!).uniforms;
+  const waves = waterUniforms['waveOffset']!.value as Float32Array;
+  const [hdrColor, opaqueColor] = gpu.copyColor.mock.calls[0]!;
+  const [hdrDepth, opaqueDepth] = gpu.copyDepth.mock.calls[0]!;
+  expect(opaqueColor).not.toBe(hdrColor);
+  expect(opaqueDepth).not.toBe(hdrDepth);
+  expect(waterUniforms['tOpaqueColor']!.value).toBe(opaqueColor);
+  expect(waterUniforms['tOpaqueDepth']!.value).toBe(opaqueDepth);
+  expect(waterUniforms['hasOpaqueScene']!.value).toBe(true);
   // Over the overlays, under other transparent effects.
   expect(pool!.renderOrder).toBe(-0.5);
   expect(material(pool!).depthWrite).toBe(false);
   expect([offset.z, Array.from(waves)]).toEqual([2.25, [0, 0, 0, 0, 0, 0, 0, 0]]);
   const drawn: number[] = [];
-  gpu.render.mockImplementation(() => drawn.push(offset.z));
+  gpu.render.mockImplementation((scene) => { if (scene === world && material(scrolled!).visible) drawn.push(offset.z); });
   // One second at 64 ticks per second.
   tick = 64;
   frame();
@@ -911,7 +928,7 @@ it('draws agent materials by their alpha, sides and metalness, lit by the map\'s
   expect([drawn[3]!.defines?.['PLAYER_METAL'], drawn[3]!.transparent, drawn[0]!.defines?.['PLAYER_METAL']]).toEqual(['', false, undefined]);
   const shader = { uniforms: {}, vertexShader: ShaderLib.basic.vertexShader, fragmentShader: ShaderLib.basic.fragmentShader } as WebGLProgramParametersWithUniforms;
   drawn[3]!.onBeforeCompile(shader, null as unknown as WebGLRenderer);
-  expect(shader.vertexShader).toContain('vPlayerNormal = mat3(modelMatrix)');
+  expect(shader.vertexShader).toContain('vPlayerNormal = transpose(mat3(viewMatrix)) * (normalMatrix * normal);');
   expect(shader.fragmentShader).toContain('float playerMetal = diffuseColor.a');
   expect(shader.fragmentShader).toContain('outgoingLight = mapTonemap(outgoingLight);');
   // The renderer's sun and curve: the same objects follow the map, and fall back without one.

@@ -29,3 +29,16 @@ it('shares directional probes and samples the packed roughness, metalness, AO an
   expect(fragment).toContain('visibility *= viewmodelSunVisibility');
   native.dispose();
 });
+
+it('uses the authored weapon metalness transition and the map BRDF lookup', () => {
+  const world = playerLightingUniforms();
+  const weapon = createPlayerMaterial({ ...material, metalnessTransitionBias: 1.332 }, () => new Texture(),
+    world, undefined, undefined, true);
+  const shader = { ...ShaderLib.basic, uniforms: {} } as WebGLProgramParametersWithUniforms;
+  weapon.onBeforeCompile(shader, {} as WebGLRenderer);
+  expect(weapon.defines?.['PLAYER_WEAPON']).toBe('');
+  expect(shader.uniforms['playerMetalnessTransitionBias']!.value).toBe(1.332);
+  expect(shader.uniforms['mapBrdf']).toBe(world.mapBrdf);
+  expect(shader.fragmentShader).toContain('vec3 dielectric = vec3(0.02);');
+  weapon.dispose();
+});

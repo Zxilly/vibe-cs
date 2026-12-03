@@ -1,4 +1,4 @@
-import { Box3, Frustum, Matrix4, Vector3, Vector4, type Mesh, type PerspectiveCamera, type Plane } from 'three';
+import { Box3, Frustum, Matrix4, Vector3, Vector4, type Camera, type Mesh, type Plane } from 'three';
 
 import type { MapBatchSection } from '../../data/mapSceneBinary';
 
@@ -46,7 +46,7 @@ export function mapVisibility(surfaces: readonly Surface[], clipping: readonly P
     return true;
   };
 
-  return (camera: PerspectiveCamera): void => {
+  return (camera: Camera): void => {
     if (draws.length === 0) return;
     camera.updateMatrixWorld();
     projection.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);

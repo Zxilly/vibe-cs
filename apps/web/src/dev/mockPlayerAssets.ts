@@ -239,9 +239,40 @@ export function mockUtilitySprites(): ArrayBuffer {
   const heFireballHeat = { texture: sprite(soft, 0xff96), sequences };
   const heFireballFlame = { texture: sprite(soft, 0xff80), sequences };
   const smokeDither = { edge: 2, offset: section.append(Uint8Array.of(0, 85, 170, 255)) };
-  return section.container('VSPR', 6, {
+  const rgba = (alpha: (x: number, y: number) => number) => {
+    const edge = 16;
+    const bytes = new Uint8Array(edge * edge * 4).fill(255);
+    for (let y = 0; y < edge; y++) for (let x = 0; x < edge; x++) {
+      bytes[(x + y * edge) * 4 + 3] = alpha((x + 0.5) / edge - 0.5, (y + 0.5) / edge - 0.5);
+    }
+    return { encoding: 'rgba8', mips: [{ width: edge, height: edge, offset: section.append(bytes), length: bytes.length }] };
+  };
+  const decal = () => {
+    // A transparent BC7 mode-6 block. Development assets have no authored decals.
+    const bytes = new Uint8Array(16);
+    bytes[0] = 0x40;
+    return { encoding: 'bc7', mips: [{ width: 4, height: 4, offset: section.append(bytes), length: bytes.length }] };
+  };
+  const sheet = (color: number) => ({ texture: sprite(soft, color), sequences });
+  const native = {
+    textures: {
+      scopeCircle: rgba((x, y) => Math.hypot(x, y) > 0.47 ? 255 : 0),
+      scopeLens: rgba(() => 0),
+      scopeLineBlur: rgba((x) => 220 * Math.exp(-80 * x * x)),
+      tracer: rgba((x, y) => 255 * Math.exp(-16 * (x * x + y * y))),
+      molotovScorch: decal(), heScorch: decal(), bloodDecal: decal(), concreteDecal: decal(),
+      woodDecal: decal(), metalDecal: decal(),
+      c4Led: rgba((x, y) => 255 * Math.exp(-16 * (x * x + y * y))),
+      c4Cookie: rgba((x, y) => 255 * Math.exp(-16 * (x * x + y * y))),
+    },
+    sheets: {
+      muzzleFire: sheet(0xff96), muzzleFlame: sheet(0xff80), muzzleAlternate: sheet(0xff96), muzzleSmoke: sheet(0x8410),
+      impactSpark: sheet(0xffff), impactDust: sheet(0xc630), bloodSpray: sheet(0xa800), headshot: sheet(0xffff),
+    },
+  };
+  return section.container('VSPR', 7, {
     incendiaryGas, ctIgnitionBurst, smokeDither, smokeNoise, texture, heFlare, heLens, heFireballSmoke, heFireballHeat,
-    heFireballFlame, sequences, molotovOutline, incendiaryOutline, molotovCenter, fireEdge, fireFiller,
+    heFireballFlame, sequences, molotovOutline, incendiaryOutline, molotovCenter, fireEdge, fireFiller, native,
   });
 }
 

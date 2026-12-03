@@ -184,7 +184,9 @@ export class PovScreenOverlayPass {
     const whiteout = povFlashAlpha(state.flashRemaining, state.flashMaxAlpha);
     if (width <= 0 || height <= 0 || (scope === 0 && whiteout === 0)) return;
     const shortSide = Math.min(width, height);
-    this.uniforms.apertureScale.value.set(width / shortSide, height / shortSide);
+    // At 1728 × 972, the authored circle's alpha falloff leaves 764 visible pixels.
+    const lensSize = (790 / 972) * shortSide;
+    this.uniforms.apertureScale.value.set(width / lensSize, height / lensSize);
     this.uniforms.scope.value = scope;
     this.uniforms.lineWidth.value = 4 / shortSide + 0.07 * clamp(state.scopeInaccuracy + 0.55 * state.movement, 0, 1);
     this.uniforms.whiteout.value = whiteout;

@@ -20,7 +20,7 @@ use crate::{
     vtex::read_vtex_archive_sprite,
 };
 
-pub const UTILITY_SPRITES_REVISION: u32 = 8;
+pub const UTILITY_SPRITES_REVISION: u32 = 9;
 pub const UTILITY_SPRITES_MAX_BYTES: usize = 32 * 1024 * 1024;
 const FORMAT: Format = Format {
     magic: *b"VSPR",

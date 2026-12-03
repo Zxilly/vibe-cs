@@ -1,10 +1,12 @@
 import {
-  BufferGeometry, Color, Data3DTexture, Float32BufferAttribute, HalfFloatType, LinearFilter, LinearSRGBColorSpace,
+  BufferGeometry, Color, Data3DTexture, DepthTexture, Float32BufferAttribute, HalfFloatType, LinearFilter, LinearSRGBColorSpace,
   Mesh, NoBlending, OrthographicCamera, RGBAFormat, Scene, ShaderMaterial, SRGBColorSpace, Texture,
-  Vector3, Vector4, WebGLRenderTarget, type Camera, type WebGLRenderer,
+  UnsignedIntType, Vector3, Vector4, WebGLRenderTarget, type Camera, type Material, type Mesh as SceneMesh,
+  type PerspectiveCamera, type WebGLRenderer,
 } from 'three';
 
 import type { MapLighting } from '../../data/mapSceneBinary';
+import type { WaterOpaqueSceneUniforms } from './mapSceneMaterials';
 import { tonemapCurve } from './mapSceneMath';
 import { TONEMAP } from './mapSceneShaders';
 import { SourceBloom, sourceEffectsOnlyBloom } from './sourceBloom';
@@ -46,6 +48,7 @@ export class ScenePostProcess {
     type: HalfFloatType, colorSpace: LinearSRGBColorSpace, depthBuffer: true,
     minFilter: LinearFilter, magFilter: LinearFilter, generateMipmaps: false,
   });
+  private readonly opaqueScene: WebGLRenderTarget | null;
   private readonly effectColor = new WebGLRenderTarget(1, 1, {
     colorSpace: SRGBColorSpace, depthBuffer: false, minFilter: LinearFilter,
     magFilter: LinearFilter, generateMipmaps: false,
@@ -68,14 +71,19 @@ export class ScenePostProcess {
   private readonly exposureTexture = { value: null as Texture | null };
   private resized = true;
 
-  constructor(private readonly lighting: MapLighting, renderer: WebGLRenderer) {
+  constructor(private readonly lighting: MapLighting, renderer: WebGLRenderer, captureOpaque = false) {
     // MAX_SAMPLES includes cheaper formats. Some GPUs can render RGBA16F
     // but only support it without multisampling.
     const gl = renderer.getContext() as WebGL2RenderingContext;
     const counts: Int32Array = gl.getInternalformatParameter(gl.RENDERBUFFER, gl.RGBA16F, gl.SAMPLES);
     this.samples = counts.find((count) => count <= 4) ?? 0;
     this.povSamples = counts.find((count) => count <= 2) ?? this.samples;
-    this.sceneColor.resolveDepthBuffer = false;
+    this.sceneColor.resolveDepthBuffer = captureOpaque;
+    if (captureOpaque) this.sceneColor.depthTexture = new DepthTexture(1, 1, UnsignedIntType);
+    this.opaqueScene = captureOpaque ? new WebGLRenderTarget(1, 1, {
+      type: HalfFloatType, colorSpace: LinearSRGBColorSpace,
+      depthTexture: new DepthTexture(1, 1, UnsignedIntType),
+    }) : null;
     const curve = tonemapCurve(lighting.tonemap);
     const settings = lighting.bloom ?? sourceEffectsOnlyBloom;
     // VMSC's scale includes the engine's 2.8 factor and the VPOST exposure bias.
@@ -132,7 +140,48 @@ export class ScenePostProcess {
       this.sceneColor.samples = samples;
     }
     this.sceneColor.setSize(width, height);
+    if (this.opaqueScene !== null) {
+      this.opaqueScene.setSize(width, height);
+      renderer.initRenderTarget(this.opaqueScene);
+    }
     renderer.setRenderTarget(this.sceneColor);
+  }
+
+  renderWithWater(renderer: WebGLRenderer, scene: Scene, camera: PerspectiveCamera, water: WaterOpaqueSceneUniforms): void {
+    const snapshot = this.opaqueScene!;
+    const { width, height, depthTexture } = this.sceneColor;
+    const opaque = new Set<Material>();
+    const translucent = new Set<Material>();
+    scene.traverseVisible((object) => {
+      const materials = (object as SceneMesh).material;
+      if (materials === undefined) return;
+      for (const material of Array.isArray(materials) ? materials : [materials]) {
+        if (material.visible) (material.transparent ? translucent : opaque).add(material);
+      }
+    });
+    for (const material of translucent) material.visible = false;
+    try {
+      renderer.render(scene, camera);
+    } finally {
+      for (const material of translucent) material.visible = true;
+    }
+    // Three resolves the HDR color and depth attachments at the end of render.
+    // Keep a separate snapshot so water never samples an attached texture.
+    renderer.setRenderTarget(null);
+    renderer.copyTextureToTexture(this.sceneColor.texture, snapshot.texture);
+    renderer.copyTextureToTexture(depthTexture!, snapshot.depthTexture!);
+    renderer.setRenderTarget(this.sceneColor);
+    water.tOpaqueColor.value = snapshot.texture;
+    water.tOpaqueDepth.value = snapshot.depthTexture;
+    water.uScreenSize.value.set(width, height);
+    water.uCameraNearFar.value.set(camera.near, camera.far);
+    water.hasOpaqueScene.value = true;
+    for (const material of opaque) material.visible = false;
+    try {
+      renderer.render(scene, camera);
+    } finally {
+      for (const material of opaque) material.visible = true;
+    }
   }
 
   present(renderer: WebGLRenderer, effects: Scene | null, camera: Camera, seconds: number | null): void {
@@ -159,6 +208,7 @@ export class ScenePostProcess {
 
   dispose(): void {
     this.sceneColor.dispose();
+    this.opaqueScene?.dispose();
     this.effectColor.dispose();
     this.autoExposure?.dispose();
     this.bloom.dispose();

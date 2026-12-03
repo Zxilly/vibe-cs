@@ -34,8 +34,8 @@ use skins::{PaintBake, PaintKit, bake_glove_paint, bake_paint};
 /// Parts of the cache keys: raise one whenever the same packages would give
 /// different bytes of that kind.
 pub const PLAYER_KIT_REVISION: u32 = 4;
-pub const AGENT_REVISION: u32 = 6;
-pub const WEAPON_REVISION: u32 = 13;
+pub const AGENT_REVISION: u32 = 7;
+pub const WEAPON_REVISION: u32 = 14;
 /// No player asset is larger.
 pub const PLAYER_ASSET_MAX_BYTES: usize = 64 * 1024 * 1024;
 

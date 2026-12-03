@@ -1,5 +1,5 @@
 import {
-  Bone, BoxGeometry, DepthFormat, Group, Mesh, MeshDepthMaterial, PerspectiveCamera,
+  Bone, BoxGeometry, DepthFormat, Group, Mesh, MeshDepthMaterial, PerspectiveCamera, type Camera,
   Skeleton, SkinnedMesh, UnsignedIntType, Vector3, WebGLRenderTarget, type Scene, type WebGLRenderer,
 } from 'three';
 import { expect, it, vi } from 'vitest';
@@ -12,7 +12,10 @@ function gpu() {
   let rendered: Mesh[] = [];
   const setRenderTarget = vi.fn((target: WebGLRenderTarget | null) => { bound = target; });
   const clear = vi.fn();
-  const render = vi.fn((scene: Scene) => { rendered = scene.children.filter((child) => child.visible) as Mesh[]; });
+  const render = vi.fn((scene: Scene, _camera: Camera) => {
+    rendered = [];
+    scene.traverseVisible((child) => { if (child instanceof Mesh) rendered.push(child); });
+  });
   const renderer = {
     autoClear: true, xr: { enabled: true }, getRenderTarget: () => bound,
     getActiveCubeFace: () => 2, getActiveMipmapLevel: () => 1, setRenderTarget, clear, render,
@@ -121,5 +124,22 @@ it('restores the original render target and keeps receiver sampling disabled on 
   expect(gl.renderer.autoClear).toBe(true);
   expect(gl.renderer.xr.enabled).toBe(true);
   expect(pass.uniforms.playerSunShadowEnabled.value).toBe(false);
+  pass.dispose();
+});
+
+it('casts from the map around the camera without requiring a visible player', () => {
+  const pass = new PlayerSunShadowPass();
+  const gl = gpu();
+  const root = new Group();
+  const prop = new Mesh(new BoxGeometry(8, 12, 10));
+  root.add(prop);
+  const setView = vi.fn();
+  pass.setWorld({ root, setView });
+  expect(pass.render(gl.renderer, view(), sun)).toBe(true);
+  expect(gl.drawn()).toEqual([prop]);
+  expect(setView).toHaveBeenCalledWith(gl.render.mock.calls[0]?.[1]);
+  pass.setWorld(null);
+  expect(root.parent).toBeNull();
+  expect(pass.render(gl.renderer, view(), sun)).toBe(false);
   pass.dispose();
 });

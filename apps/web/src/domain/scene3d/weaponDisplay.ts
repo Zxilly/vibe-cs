@@ -33,7 +33,7 @@ export function attachWeaponDisplay(
   const materials: MeshBasicMaterial[] = [];
   mesh.material = model.materials.map((material, index) => {
     if (material.label === null) return resources.materials[index]!;
-    const displayMaterial = createPlayerMaterial(material, resources.texture, lighting, uniforms, viewmodel);
+    const displayMaterial = createPlayerMaterial(material, resources.texture, lighting, uniforms, viewmodel, true);
     materials.push(displayMaterial);
     return displayMaterial;
   });

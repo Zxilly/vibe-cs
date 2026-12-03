@@ -1,11 +1,12 @@
 import {
-  AttachedBindMode, DepthTexture, DoubleSide, Frustum, LessEqualCompare, LinearFilter, Matrix4, Mesh, MeshBasicMaterial, MeshDepthMaterial, NearestFilter,
+  AttachedBindMode, DepthTexture, DoubleSide, Frustum, Group, LessEqualCompare, Matrix4, Mesh, MeshBasicMaterial, MeshDepthMaterial, NearestFilter,
   OrthographicCamera, RedFormat, Scene, SkinnedMesh, UnsignedIntType, Vector2, Vector3, type Material,
   WebGLRenderTarget, type Object3D, type PerspectiveCamera, type WebGLRenderer,
 } from 'three';
+import type { MapSceneObjects } from './mapSceneObjects';
 
-export const PLAYER_SUN_SHADOW_SIZE = 1024;
-const receiverDistance = 1800;
+export const PLAYER_SUN_SHADOW_SIZE = 2048;
+const receiverDistance = 700;
 const shadowReach = 650;
 const padding = 8;
 const extentStep = 32;
@@ -28,22 +29,35 @@ uniform vec3 playerSunShadowDirection;
 
 /** Complete receiver snippet, including the declarations. */
 export const PLAYER_SUN_SHADOW_GLSL = PLAYER_SUN_SHADOW_UNIFORMS + `
+float playerSunShadowTap(vec2 pixel, vec3 projected, vec2 gradient, float bias) {
+  vec2 uv = (pixel + 0.5) / ${PLAYER_SUN_SHADOW_SIZE}.0;
+  float depth = projected.z + dot(gradient, uv - projected.xy) - bias;
+  return textureLod(playerSunShadowDepth, vec3(uv, depth), 0.0);
+}
 float samplePlayerSunShadow(vec3 worldPos, vec3 worldNormal) {
   if (!playerSunShadowEnabled) return 1.0;
-  float slope = 1.0 - clamp(dot(worldNormal, playerSunShadowDirection), 0.0, 1.0);
-  vec3 biased = worldPos + worldNormal * playerSunShadowBiasScale.x * (0.35 + 0.85 * slope);
+  float noL = clamp(dot(worldNormal, playerSunShadowDirection), 0.0, 1.0);
+  if (noL <= 0.0) return 1.0;
+  vec3 biased = worldPos + worldNormal * playerSunShadowBiasScale.x * mix(0.25, 0.08, noL);
   vec3 uvz = (playerSunShadowMatrix * vec4(biased, 1.0)).xyz;
   vec3 edge = min(uvz, vec3(1.0) - uvz);
   if (min(edge.x, min(edge.y, edge.z)) <= 0.0) return 1.0;
-  float referenceDepth = uvz.z - playerSunShadowBiasScale.y * (0.20 + 0.35 * slope);
-  // Four bilinear depth comparisons cover the penumbra without nine separate depth reads.
-  const float tap = 1.2 / ${PLAYER_SUN_SHADOW_SIZE}.0;
-  float visible = textureLod(playerSunShadowDepth, vec3(uvz.xy + vec2(tap, tap), referenceDepth), 0.0)
-    + textureLod(playerSunShadowDepth, vec3(uvz.xy + vec2(tap, -tap), referenceDepth), 0.0)
-    + textureLod(playerSunShadowDepth, vec3(uvz.xy + vec2(-tap, tap), referenceDepth), 0.0)
-    + textureLod(playerSunShadowDepth, vec3(uvz.xy - vec2(tap, tap), referenceDepth), 0.0);
+  // Compare at each texel's depth on the geometric receiver plane. A single
+  // reference depth for the entire filter shadows sloped, sun-facing floors.
+  mat4 rows = transpose(playerSunShadowMatrix);
+  vec2 slope = vec2(dot(worldNormal, normalize(rows[0].xyz)), dot(worldNormal, normalize(rows[1].xyz)));
+  vec2 gradient = clamp(slope / noL, -4.0, 4.0) * (${PLAYER_SUN_SHADOW_SIZE}.0 * playerSunShadowBiasScale.y);
+  float bias = playerSunShadowBiasScale.y * mix(0.35, 0.12, noL);
+  vec2 coordinate = uvz.xy * ${PLAYER_SUN_SHADOW_SIZE}.0 - 0.5;
+  vec2 pixel = floor(coordinate);
+  vec2 weight = fract(coordinate);
+  float a = playerSunShadowTap(pixel, uvz, gradient, bias);
+  float b = playerSunShadowTap(pixel + vec2(1, 0), uvz, gradient, bias);
+  float c = playerSunShadowTap(pixel + vec2(0, 1), uvz, gradient, bias);
+  float d = playerSunShadowTap(pixel + vec2(1, 1), uvz, gradient, bias);
+  float visible = mix(mix(a, b, weight.x), mix(c, d, weight.x), weight.y);
   float coverage = smoothstep(0.0, 0.035, min(edge.x, edge.y)) * smoothstep(0.0, 0.02, edge.z);
-  return mix(1.0, visible * 0.25, coverage);
+  return mix(1.0, visible, coverage);
 }
 `;
 
@@ -100,6 +114,8 @@ export class PlayerSunShadowPass {
     playerSunShadowDirection: { value: new Vector3() },
   };
   private readonly scene = new Scene();
+  private readonly actorMeshes = new Group();
+  private world: MapSceneObjects['sunCasters'] | null = null;
   private readonly camera = new OrthographicCamera();
   private readonly depthMaterial = new MeshDepthMaterial({ side: DoubleSide, colorWrite: false });
   private readonly materialCache = new Map<MeshBasicMaterial, MeshDepthMaterial>();
@@ -119,11 +135,19 @@ export class PlayerSunShadowPass {
 
   constructor() {
     this.depthTexture.compareFunction = LessEqualCompare;
-    this.depthTexture.minFilter = this.depthTexture.magFilter = LinearFilter;
+    this.depthTexture.minFilter = this.depthTexture.magFilter = NearestFilter;
+    this.scene.add(this.actorMeshes);
+  }
+
+  setWorld(world: MapSceneObjects['sunCasters'] | null): void {
+    this.world?.root.removeFromParent();
+    this.world = world;
+    if (world !== null) this.scene.add(world.root);
+    this.uniforms.playerSunShadowEnabled.value = false;
   }
 
   setCasters(casters: readonly PlayerSunShadowCaster[]): void {
-    this.scene.clear();
+    this.actorMeshes.clear();
     this.uniforms.playerSunShadowEnabled.value = false;
     const retained = new Set<MeshBasicMaterial>();
     this.casters = casters.map((source) => ({
@@ -151,7 +175,7 @@ export class PlayerSunShadowPass {
         proxy.matrixWorldAutoUpdate = false;
         // Bounds of a registered actor include all poses. Static geometry bounds do not.
         proxy.frustumCulled = false;
-        this.scene.add(proxy);
+        this.actorMeshes.add(proxy);
         return { source: mesh, proxy };
       }),
     }));
@@ -166,7 +190,7 @@ export class PlayerSunShadowPass {
     const { playerSunShadowEnabled: enabled, playerSunShadowDirection: { value: sun } } = this.uniforms;
     enabled.value = false;
     const lengthSq = sunDirection.lengthSq();
-    if (!Number.isFinite(lengthSq) || lengthSq < 1e-8 || !this.casters.some(({ source }) => source.active)) return false;
+    if (!Number.isFinite(lengthSq) || lengthSq < 1e-8 || (this.world === null && !this.casters.some(({ source }) => source.active))) return false;
     sun.copy(sunDirection).multiplyScalar(1 / Math.sqrt(lengthSq));
     if (Math.abs(sun.y) > 0.99) this.right.set(1, 0, 0);
     else this.right.set(0, 1, 0);
@@ -221,8 +245,9 @@ export class PlayerSunShadowPass {
       this.casterMin.min(this.point.set(x - dx, y - dy, z - dz));
       this.casterMax.max(this.point.set(x + dx, y + dy, z + dz));
     }
-    if (!hasCaster) return false;
+    if (this.world === null && !hasCaster) return false;
     this.fitShadowCamera();
+    this.world?.setView(this.camera);
 
     const previousTarget = renderer.getRenderTarget();
     const previousFace = renderer.getActiveCubeFace();
@@ -266,13 +291,15 @@ export class PlayerSunShadowPass {
   }
 
   private fitShadowCamera(): void {
-    const { casterMin: min, casterMax: max, camera } = this;
+    const { camera } = this;
+    const min = this.world === null ? this.casterMin : this.receiverMin;
+    const max = this.world === null ? this.casterMax : this.receiverMax;
     const extent = Math.ceil((Math.max(max.x - min.x, max.y - min.y) + 2 * padding) / extentStep) * extentStep;
     const texel = extent / PLAYER_SUN_SHADOW_SIZE;
     const x = Math.round((min.x + max.x) * 0.5 / texel) * texel;
     const y = Math.round((min.y + max.y) * 0.5 / texel) * texel;
-    const z = max.z + padding;
-    const receiverDepth = Math.min(min.z, Math.max(this.receiverMin.z, min.z - shadowReach));
+    const z = max.z + padding + (this.world === null ? 0 : shadowReach);
+    const receiverDepth = this.world === null ? Math.min(min.z, Math.max(this.receiverMin.z, min.z - shadowReach)) : min.z;
     camera.left = camera.bottom = -extent * 0.5;
     camera.right = camera.top = extent * 0.5;
     camera.near = 1;
@@ -286,6 +313,7 @@ export class PlayerSunShadowPass {
   }
 
   dispose(): void {
+    this.setWorld(null);
     this.setCasters([]);
     this.target.dispose();
     this.depthMaterial.dispose();

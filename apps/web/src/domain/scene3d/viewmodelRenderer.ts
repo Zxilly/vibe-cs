@@ -4,10 +4,8 @@ import {
   type Material, type WebGLRenderer,
 } from 'three';
 
-import type { MapLightProbe } from '../../data/mapSceneBinary';
 import type { NativePlayerKit, SkinnedModel } from '../../data/playerAssetBinary';
 import type { ReplayFrameRecord, ReplayPlayerRecord } from '../../shared/desktop/dto';
-import { setActorLightProbeVolume } from './mapActorProbes';
 import { HeldWeaponFigure, PlayerModelResources, SkinnedPlayerFigure, type PlayerModels } from './playerFigures';
 import { activeInventoryItem, playerAgentKey, playerWeaponKey } from './playerLooks';
 import { viewmodelLightingUniforms, type PlayerLightingUniforms, type ViewmodelLightingUniforms } from './playerMaterials';
@@ -93,10 +91,6 @@ export class FirstPersonViewmodelRenderer {
     this.events = events;
     this.motion = this.rig === null ? null : playerMotion(this.rig, frames, tickRate, events);
     this.visible = false;
-  }
-
-  setLightProbeVolume(probes: readonly MapLightProbe[] | null): void {
-    setActorLightProbeVolume(this.worldLighting, probes);
   }
 
   setModels(models: PlayerModels | null): void {

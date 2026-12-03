@@ -513,7 +513,7 @@ function decodeModel(buffer: ArrayBuffer, kind: 'agent' | 'weapon', expectedRole
 
   const textures = list(manifest['textures']).map((value) => {
     const texture = container.texture(value, ENCODINGS);
-    check(texture.mips.every((mip) => mip.width <= 512 && mip.height <= 512));
+    check(texture.mips.every((mip) => mip.width <= 1024 && mip.height <= 1024));
     return texture;
   });
   const textureIndex = (value: unknown, channels: 1 | 2 | 3) => {

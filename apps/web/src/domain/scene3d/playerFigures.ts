@@ -661,7 +661,8 @@ export class PlayerModelResources {
         linearViews.set(index, view);
       }
       const texture: PlayerTextureLookup = (index, srgb) => (srgb ? colorViews : linearViews).get(index)!;
-      const materials = model.materials.map((material) => createPlayerMaterial(material, texture, this.uniforms, undefined, this.viewmodel));
+      const materials = model.materials.map((material) =>
+        createPlayerMaterial(material, texture, this.uniforms, undefined, this.viewmodel, model.attach !== null));
       resources = { geometry, materials, texture, textures: [...colorViews.values(), ...linearViews.values()], bounds: null };
     }
     this.resources.set(model, resources);

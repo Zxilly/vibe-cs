@@ -101,6 +101,7 @@ export class Scene3DRenderer {
   private models: PlayerModels | null = null;
   private viewmodel: FirstPersonViewmodelRenderer | null = null;
   private overlay: PovScreenOverlayPass | null = null;
+  private nativeSprites: UtilitySpriteAtlas | null = null;
   private povPlayer: ReplayPlayerRecord | null = null;
   private povOverlay: PovScreenOverlay | null = null;
   private readonly bob = new Matrix4();
@@ -301,13 +302,21 @@ export class Scene3DRenderer {
   setUtilitySprites(atlas: UtilitySpriteAtlas | null): void {
     const { extensions } = this.renderer;
     const sprites = atlas !== null && extensions.has('WEBGL_compressed_texture_s3tc_srgb') ? atlas : null;
+    const linearSprites = atlas !== null && extensions.has('WEBGL_compressed_texture_s3tc') ? atlas : null;
     this.effects.setUtilitySprites(sprites, sprites !== null && extensions.has('EXT_texture_compression_bptc'));
+    this.nativeSprites = atlas;
+    this.overlay?.setNativeSprites(atlas);
+    this.combat.setNativeSprites(linearSprites);
+    this.decals.setNativeSprites(atlas !== null && extensions.has('EXT_texture_compression_bptc') ? atlas : null);
+    this.c4.setNativeSprites(linearSprites);
     this.lastTick = NaN;
     this.dirty = true;
   }
 
   setLightProbes(probes: readonly MapLightProbe[] | null): void {
-    this.effects.setLightProbes(this.map ? probes : null);
+    const volume = this.map === null ? null : probes;
+    this.effects.setLightProbes(volume);
+    this.figures.setLightProbeVolume(volume);
     this.dirty = true;
   }
 
@@ -320,6 +329,7 @@ export class Scene3DRenderer {
     this.lastTick = NaN;
     this.exposureTick = NaN;
     this.utilityDepth.resetMap();
+    this.playerShadows.setWorld(null);
     this.post?.dispose();
     this.post = null;
     this.map?.dispose();
@@ -335,6 +345,7 @@ export class Scene3DRenderer {
       drawable = [...objects.extensions].every((name) => this.renderer.extensions.has(name));
       if (drawable) {
         this.map = objects;
+        this.playerShadows.setWorld(objects.sunCasters);
         this.surface = new MapDecalSurface(map);
         this.heightGrid = { origin: map.origin[2], step: map.step[2] };
         this.scene.add(objects.root);
@@ -344,6 +355,7 @@ export class Scene3DRenderer {
     const probes = this.map === null ? null : map!.actorLighting;
     this.postLighting = this.renderer.extensions.has('EXT_color_buffer_float') ? lighting : null;
     this.figures.setLighting(lighting, probes);
+    this.figures.setLightProbeVolume(null);
     setPlayerAtmosphere(this.figures.uniforms, this.map);
     this.sunDirection.set(0, 0, 0);
     if (lighting?.sunColor.some((channel) => channel > 0)) this.sunDirection.fromArray(sourcePoint(lighting.sunDirection));
@@ -830,7 +842,8 @@ export class Scene3DRenderer {
       this.effects.prepare(this.camera, state.mode !== 'camera');
       const lighting = this.postLighting;
       const effectsBloom = lighting !== null && this.effects.hasVisibleBloom(this.camera);
-      const usePost = lighting !== null && (lighting.exposure.enabled || lighting.bloom !== null || Boolean(lighting.colorCorrection) || effectsBloom || viewmodelVisible);
+      const water = this.map?.hasWater ? this.map.waterOpaqueScene : null;
+      const usePost = lighting !== null && (lighting.exposure.enabled || lighting.bloom !== null || Boolean(lighting.colorCorrection) || effectsBloom || viewmodelVisible || water !== null);
       this.effects.linearOutput.value = this.figures.uniforms.mapOutputLinear.value = usePost;
       this.smoke.prepare(this.camera, this.effects.smokeInputs, depth, width, height);
       // Clear the entire canvas first so resizing/mode changes cannot leave a
@@ -851,7 +864,7 @@ export class Scene3DRenderer {
       this.renderer.setScissor(...aperture);
       this.renderer.setScissorTest(true);
       if (usePost) {
-        this.post ??= new ScenePostProcess(lighting, this.renderer);
+        this.post ??= new ScenePostProcess(lighting, this.renderer, water !== null);
         this.post.begin(this.renderer, width, height, this.povPlayer !== null);
       }
       this.renderer.setClearColor(this.background);
@@ -863,11 +876,15 @@ export class Scene3DRenderer {
         // The skybox is scaled down: only depth says it is behind the map.
         this.renderer.clearDepth();
       }
-      this.renderer.render(this.scene, this.camera);
+      if (usePost && water !== null) this.post!.renderWithWater(this.renderer, this.scene, this.camera, water);
+      else this.renderer.render(this.scene, this.camera);
       if (viewmodelVisible) this.viewmodel!.render(this.renderer, width, height);
       if (usePost) this.post!.present(this.renderer, effectsBloom ? this.effects.bloomScene : null, this.camera, this.exposureStep(state, tick));
       if (this.povOverlay !== null && (this.povOverlay.scopeAlpha > 0 || this.povOverlay.flashRemaining > 0)) {
-        this.overlay ??= new PovScreenOverlayPass();
+        if (this.overlay === null) {
+          this.overlay = new PovScreenOverlayPass();
+          this.overlay.setNativeSprites(this.nativeSprites);
+        }
         this.overlay.render(this.renderer, width, height, this.povOverlay);
       }
       this.dirty = false;

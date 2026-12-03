@@ -154,7 +154,7 @@ vec3 mapEnvironmentFresnel(vec3 f0, float noV, float roughness) {
 #endif
 `;
 
-const ENVIRONMENT_BRDF = `
+export const ENVIRONMENT_BRDF = `
 uniform sampler2D mapBrdf;
 vec3 mapSpecularDirection(vec3 n, vec3 view, float roughness) {
   float alpha = roughness * roughness;
@@ -886,13 +886,13 @@ ${has('MAP_LOCAL_REFLECTION') ? MAP_LOCAL_IBL_GLSL : ''}${has('MAP_FOG') ? MAP_F
 ${has('MAP_ENVIRONMENT_BRDF') ? ENVIRONMENT_BRDF : ''}
 ${has('MAP_PLAYER_SHADOWS') ? PLAYER_SUN_SHADOW_GLSL : ''}
 ${has('MAP_DYNAMIC_LIGHTS') ? DYNAMIC_POINT_LIGHT_GLSL : ''}
-float mapSunVisibility(float baked, float noL, vec3 normal) {
+float mapSunVisibility(float baked, float noL, vec3 geometricNormal) {
   if (noL <= 0.0 || baked <= 0.001) return baked;
+  #ifdef MAP_PLAYER_SHADOWS
+    if (playerSunShadowEnabled) baked = min(baked, samplePlayerSunShadow(mapWorldPosition(), geometricNormal));
+  #endif
   #ifdef MAP_SMOKE_SHADOWS
     if (smokeShadowCount > 0) baked *= smokeSunTransmission();
-  #endif
-  #ifdef MAP_PLAYER_SHADOWS
-    if (baked > 0.001 && playerSunShadowEnabled) baked *= samplePlayerSunShadow(mapWorldPosition(), normal);
   #endif
   return baked;
 }

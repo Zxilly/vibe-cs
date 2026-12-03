@@ -7,7 +7,7 @@ import type { SkinnedMaterial } from '../../data/playerAssetBinary';
 import { DIRECTIONAL_ACTOR_PROBES, MAP_ACTOR_PROBES, mapActorProbeUniforms } from './mapActorProbes';
 import { DYNAMIC_POINT_LIGHT_GLSL, dynamicPointLightUniforms } from './combatEffects';
 import { mapFogUniforms, mapLocalIblUniforms, type MapSceneObjects } from './mapSceneObjects';
-import { MAP_FOG_GLSL, MAP_LOCAL_IBL_GLSL, TONEMAP } from './mapSceneShaders';
+import { ENVIRONMENT_BRDF, MAP_FOG_GLSL, MAP_LOCAL_IBL_GLSL, TONEMAP } from './mapSceneShaders';
 import { SURFACE_LIGHTING } from './surfaceLighting';
 
 /** A separate set for each renderer, shared by its agents and weapon materials. */
@@ -18,6 +18,8 @@ export function playerLightingUniforms(pointLights = dynamicPointLightUniforms()
     toneRange: { value: new Vector4() },
     sunDirection: { value: new Vector3() },
     sunColor: { value: new Vector3() },
+    mapBrdf: { value: null as Texture | null },
+    hasPlayerBrdf: { value: false },
     ...mapActorProbeUniforms(),
     ...pointLights,
     atmosphere: { ...mapLocalIblUniforms(), ...mapFogUniforms() },
@@ -26,6 +28,8 @@ export function playerLightingUniforms(pointLights = dynamicPointLightUniforms()
 export type PlayerLightingUniforms = ReturnType<typeof playerLightingUniforms>;
 
 export function setPlayerAtmosphere(lighting: PlayerLightingUniforms, map: MapSceneObjects | null): void {
+  lighting.mapBrdf.value = map?.environmentBrdf ?? null;
+  lighting.hasPlayerBrdf.value = lighting.mapBrdf.value !== null;
   for (const [name, uniform] of Object.entries({ ...mapLocalIblUniforms(map), ...mapFogUniforms(map) })) {
     lighting.atmosphere[name]!.value = uniform.value;
   }
@@ -79,6 +83,11 @@ vActorPosition = (modelMatrix * vec4(transformed, 1.0)).xyz;
 const FRAGMENT_PARS = `${TONEMAP}${MAP_ACTOR_PROBES}${DIRECTIONAL_ACTOR_PROBES}${MAP_LOCAL_IBL_GLSL}${MAP_FOG_GLSL}${DYNAMIC_POINT_LIGHT_GLSL}
 uniform vec3 sunDirection;
 uniform vec3 sunColor;
+#ifdef PLAYER_WEAPON
+uniform float playerMetalnessTransitionBias;
+uniform bool hasPlayerBrdf;
+${ENVIRONMENT_BRDF}
+#endif
 #ifdef PLAYER_VIEWMODEL
 uniform vec3 viewmodelWorldAnchor;
 uniform vec3 viewmodelEye;
@@ -237,9 +246,26 @@ float noL = clamp(dot(playerNormal, sunDirection), 0.0, 1.0);
 vec3 view = normalize(surfaceToEye);
 float noV = clamp(dot(playerNormal, view), 0.0, 1.0);
 vec3 albedo = outgoingLight;
-vec3 baseDiffuse = albedo * (1.0 - playerMetal);
-vec3 dielectric = mix(vec3(0.04), min(sqrt(max(albedo, vec3(0.0))) * 0.667, vec3(1.0)), cloth);
+// csgo_weapon.frag.slang uses the VMAT's diffuse transition and a 2% dielectric.
+#ifdef PLAYER_WEAPON
+  vec3 baseDiffuse = albedo * pow(max(1.0 - playerMetal, 0.0), playerMetalnessTransitionBias);
+  vec3 dielectric = vec3(0.02);
+#else
+  vec3 baseDiffuse = albedo * (1.0 - playerMetal);
+  vec3 dielectric = mix(vec3(0.04), min(sqrt(max(albedo, vec3(0.0))) * 0.667, vec3(1.0)), cloth);
+#endif
 vec3 f0 = mix(dielectric, albedo, playerMetal);
+#ifdef PLAYER_WEAPON
+  vec3 indirect = baseDiffuse * probe.rgb * occlusion;
+  if (mapHasLocalIbl || mapHasSky) {
+    vec3 unusedMultipleScatter;
+    vec3 brdf = hasPlayerBrdf
+      ? mapEnvironmentBrdf(f0, noV, playerRoughness, unusedMultipleScatter)
+      : mapEnvironmentFresnel(f0, noV, playerRoughness);
+    vec3 ray = mapSpecularDirection(playerNormal, view, playerRoughness);
+    indirect += brdf * sampleLocalReflection(worldPosition, ray, sqrt(playerRoughness)) * occlusion;
+  }
+#else
 vec3 indirectFresnel = mapEnvironmentFresnel(f0, noV, playerRoughness);
 vec3 indirect = baseDiffuse * (1.0 - indirectFresnel) * probe.rgb * occlusion;
 if (mapHasLocalIbl || mapHasSky) {
@@ -251,6 +277,7 @@ if (mapHasLocalIbl || mapHasSky) {
   }
   indirect += indirectFresnel * reflected * computeSpecularAO(noV, occlusion, playerRoughness);
 }
+#endif
 vec3 direct = vec3(0.0);
 float visibility = probe.a;
 #ifdef PLAYER_VIEWMODEL
@@ -265,7 +292,11 @@ if (noL > 0.0 && probe.a > 0.0) {
   if (cloth > 0.0) {
     ndfVis = mix(ndfVis, playerClothNdfVis(noH, noL, noV, playerRoughness) * noL, cloth);
   }
-  direct = (baseDiffuse * (1.0 - fresnel) + fresnel * ndfVis) * (sunColor * noL * visibility);
+  #ifdef PLAYER_WEAPON
+    direct = (baseDiffuse + fresnel * ndfVis) * (sunColor * noL * visibility * occlusion);
+  #else
+    direct = (baseDiffuse * (1.0 - fresnel) + fresnel * ndfVis) * (sunColor * noL * visibility);
+  #endif
 }
 vec3 pointLight = evaluateDynamicPointLights(worldPosition, playerNormal);
 outgoingLight = indirect + direct + baseDiffuse * pointLight;
@@ -284,7 +315,7 @@ export type PlayerTextureLookup = (index: number, srgb: boolean) => Texture;
 
 export function createPlayerMaterial(
   source: SkinnedMaterial, texture: PlayerTextureLookup, lighting: PlayerLightingUniforms, display?: Record<string, IUniform>,
-  viewmodel?: ViewmodelLightingUniforms,
+  viewmodel?: ViewmodelLightingUniforms, weapon = false,
 ): MeshBasicMaterial {
   const blended = source.alpha === 'blend';
   const material = new MeshBasicMaterial({
@@ -304,6 +335,10 @@ export function createPlayerMaterial(
     material.defines[define] = '';
   }
   const surfaceUniforms: Record<string, IUniform> = {};
+  if (weapon && !source.normalRoughnessInBlue) {
+    material.defines['PLAYER_WEAPON'] = '';
+    surfaceUniforms['playerMetalnessTransitionBias'] = { value: source.metalnessTransitionBias };
+  }
   if (source.normal !== null) {
     material.defines['PLAYER_NORMAL'] = '';
     if (source.normalRoughnessInBlue) material.defines['PLAYER_NORMAL_ROUGHNESS_IN_BLUE'] = '';

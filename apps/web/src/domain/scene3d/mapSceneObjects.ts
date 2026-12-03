@@ -7,7 +7,7 @@ import {
   BackSide, Box3, BoxGeometry, BufferAttribute, BufferGeometry, DataTexture, FloatType, Group, HalfFloatType,
   LinearFilter, Mesh, RGFormat,
   MeshBasicMaterial, PerspectiveCamera, RGBAFormat, Scene, ShaderMaterial, Sphere, Vector2, Vector3, Vector4,
-  type Material, type Plane, type Texture,
+  type Camera, type Material, type Plane, type Texture,
 } from 'three';
 
 import type { MapAtmosphere, MapBatch, MapBatchSection, MapFogLayer, MapLocalIbl, MapReflectionProbe, MapScene } from '../../data/mapSceneBinary';
@@ -37,8 +37,11 @@ export interface MapSceneObjects {
   /** Shared GPU resources, valid for the lifetime of these map objects. */
   readonly localIbl: Uniforms;
   readonly fog: Uniforms;
+  readonly environmentBrdf: Texture | null;
   /** Resolved opaque HDR color and standard perspective depth, in framebuffer pixels. */
   readonly waterOpaqueScene: WaterOpaqueSceneUniforms;
+  readonly hasWater: boolean;
+  readonly sunCasters: { readonly root: Group; setView(camera: Camera): void };
   /** Moves animated surfaces to a time of the owner's clock. */
   setTime(seconds: number): void;
   /** Whether elapsed replay time can change the map depth. */
@@ -269,6 +272,8 @@ export function createMapSceneObjects(
   /** Meshes of one batch list under its own position grid, Source Z up -> Three Y up. */
   const timed: ((seconds: number) => void)[] = [];
   const colourOnly: Material[] = [];
+  const shadowRoot = new Group();
+  const shadowSurfaces: { mesh: Mesh; sections: readonly MapBatchSection[] }[] = [];
   const depthMaterials = new Map<Material['side'], { surface: MeshBasicMaterial; group: MeshBasicMaterial[] }>();
   const opaqueDepth: { mesh: Mesh; colour: Material | Material[]; depth: Material | Material[] }[] = [];
   const depthMaterial = ({ side, clippingPlanes }: MeshBasicMaterial) => {
@@ -293,6 +298,9 @@ export function createMapSceneObjects(
     const gridDiagonal = Math.hypot(...pass.grid.step);
     const cullable: { mesh: Mesh; sections: readonly MapBatchSection[] }[] = [];
     let depthIsStatic = true;
+    const shadowUniforms: Uniforms = { ...pass.uniforms, mapDepthOnly: { value: true } };
+    delete shadowUniforms['playerSunShadowEnabled'];
+    delete shadowUniforms['playerSunShadowDepth'];
     const meshes = batches.map((batch) => {
       const data = map.materials[batch.material]!;
       const geometry = own(new BufferGeometry());
@@ -327,6 +335,26 @@ export function createMapSceneObjects(
         const colour = mesh.material;
         opaqueDepth.push({ mesh, colour, depth: Array.isArray(colour) ? depth.group : depth.surface });
       }
+      if (!pass.sky && !batch.overlay && surface.material.depthWrite && data.water === null) {
+        // Share the buffers but keep draw groups independent of the color frustum.
+        const shadowGeometry = own(new BufferGeometry());
+        for (const [name, attribute] of Object.entries(geometry.attributes)) shadowGeometry.setAttribute(name, attribute);
+        shadowGeometry.setIndex(geometry.index);
+        shadowGeometry.boundingBox = geometry.boundingBox;
+        let material = depthMaterial(surface.material).surface;
+        if (data.alpha === 'cutout') {
+          // Retain authored alpha coverage without sampling the atlas being written.
+          const caster = createSurfaceMaterial(batch, { ...pass, uniforms: shadowUniforms }, gridDiagonal);
+          material = own(caster.material);
+          material.colorWrite = false;
+          if (caster.setTime !== null) timed.push(caster.setTime);
+        }
+        const shadow = new Mesh(shadowGeometry, batch.sections.length > 0 ? [material] : material);
+        shadow.frustumCulled = false;
+        shadow.matrixAutoUpdate = false;
+        shadowRoot.add(shadow);
+        shadowSurfaces.push({ mesh: shadow, sections: batch.sections });
+      }
       if (!batch.overlay && !isBlended(data) && data.water === null) {
         // Three's transformed sphere grows by the largest scale axis, even
         // when the geometry is narrow on that axis. Test the actual box.
@@ -350,6 +378,10 @@ export function createMapSceneObjects(
       .sort((a, b) => a.order - b.order || Number(a.blended) - Number(b.blended));
     overlays.forEach(({ index }, rank) => { meshes[index]!.renderOrder = rank - overlays.length; });
     root.updateMatrixWorld(true);
+    if (!pass.sky) {
+      for (const { mesh } of shadowSurfaces) mesh.matrix.copy(grid.matrixWorld);
+      shadowRoot.updateMatrixWorld(true);
+    }
     return { root, meshes, depthIsStatic, setView: mapVisibility(cullable, pass.clipping) };
   };
 
@@ -413,7 +445,10 @@ export function createMapSceneObjects(
     extensions,
     localIbl,
     fog,
+    environmentBrdf: brdf,
     waterOpaqueScene,
+    hasWater: map.batches.some((batch) => map.materials[batch.material]!.water !== null),
+    sunCasters: { root: shadowRoot, setView: mapVisibility(shadowSurfaces, clipping) },
     depthIsStatic: main.depthIsStatic,
     setTime: (seconds) => { for (const move of timed) move(seconds); },
     setView: main.setView,

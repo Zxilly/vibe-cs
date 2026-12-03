@@ -82,7 +82,8 @@ it('draws only active overlays with the aperture aspect and leaves renderer stat
   pass.setNativeSprites(sprites);
   pass.render(renderer, 900, 1600, { ...state, hideViewModelWhenZoomed: true });
   const material = triangle!.material as RawShaderMaterial;
-  expect(material.uniforms['apertureScale']!.value.toArray()).toEqual([1, 16 / 9]);
+  const lensSize = 900 * (790 / 972);
+  expect(material.uniforms['apertureScale']!.value.toArray()).toEqual([900 / lensSize, 1600 / lensSize]);
   expect(material.uniforms['scope']!.value).toBe(1);
   expect(material.uniforms['lineWidth']!.value).toBeGreaterThan(0);
   for (const key of ['scopeCircle', 'scopeLens', 'scopeLineBlur'] as const) {
@@ -94,7 +95,7 @@ it('draws only active overlays with the aperture aspect and leaves renderer stat
   pass.render(renderer, 1600, 900, { ...state, flashRemaining: 1 });
   expect(material.uniforms['scope']!.value).toBe(0);
   expect(material.uniforms['whiteout']!.value).toBe(1);
-  expect(material.uniforms['apertureScale']!.value.toArray()).toEqual([16 / 9, 1]);
+  expect(material.uniforms['apertureScale']!.value.toArray()).toEqual([1600 / lensSize, 900 / lensSize]);
   expect(renderer.autoClear).toBe(true);
   render.mockImplementationOnce(() => { throw new Error('GPU stopped'); });
   expect(() => pass.render(renderer, 1600, 900, { ...state, flashRemaining: 1 })).toThrow('GPU stopped');

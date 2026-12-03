@@ -4,13 +4,13 @@
  * a BufferGeometry or Texture, because disposing one frees it everywhere.
  */
 import {
-  BackSide, Box3, BoxGeometry, BufferAttribute, BufferGeometry, Data3DTexture, DataTexture, FloatType, Frustum, Group, HalfFloatType,
-  LinearFilter, Matrix4, Mesh, RepeatWrapping, RGFormat,
-  MeshBasicMaterial, PerspectiveCamera, RGBAFormat, Scene, ShaderMaterial, Sphere, Vector2, Vector3, Vector4,
+  BackSide, Box3, BoxGeometry, BufferAttribute, BufferGeometry, Data3DTexture, DataTexture, DoubleSide, FloatType, FrontSide, Frustum,
+  Group, HalfFloatType, LinearFilter, Matrix4, Mesh, RepeatWrapping, RGFormat,
+  MeshBasicMaterial, PerspectiveCamera, Ray, RGBAFormat, Scene, ShaderMaterial, Sphere, Triangle, Vector2, Vector3, Vector4,
   type Camera, type Material, type Plane, type Texture,
 } from 'three';
 
-import type { MapAtmosphere, MapBatch, MapBatchSection, MapFogLayer, MapLocalIbl, MapReflectionProbe, MapScene } from '../../data/mapSceneBinary';
+import type { MapAtmosphere, MapBatch, MapBatchSection, MapFogLayer, MapLocalIbl, MapMaterial, MapReflectionProbe, MapScene } from '../../data/mapSceneBinary';
 import { mapBatchBounds } from './mapBatchBounds';
 import { tonemapCurve } from './mapSceneMath';
 import { createSurfaceMaterial, isBlended, type SurfacePass, type Uniforms, type WaterOpaqueSceneUniforms } from './mapSceneMaterials';
@@ -24,6 +24,228 @@ import { SkyEffectsRenderer } from './skyEffects';
 import type { SmokeSunShadowUniforms } from './smokeSunShadows';
 import type { DynamicPointLightUniforms } from './combatEffects';
 import type { PlayerSunShadowPass } from './playerSunShadows';
+import type { RagdollSurfaceQuery } from './playerRagdoll';
+
+type CollisionNode = { readonly bounds: Box3 } & (
+  { readonly left: CollisionNode; readonly right: CollisionNode }
+  | { readonly first: number; readonly end: number }
+);
+type CollisionMap = Pick<MapScene, 'origin' | 'step' | 'batches' | 'materials'>;
+const collisionSurfaces = new WeakMap<CollisionMap, Required<RagdollSurfaceQuery>>();
+const renderBatches = new WeakMap<MapScene, readonly MapBatch[]>();
+const occluderPositions = new WeakMap<MapScene, readonly Float32Array[]>();
+
+function isStaticSolid(batch: MapBatch, { alpha, water, blend, response }: MapMaterial): boolean {
+  return !batch.overlay && alpha === 'opaque' && water === null && blend?.kind !== 'decal'
+    && response?.glass == null && response?.effects?.foliage == null;
+}
+
+/** Large authored triangles cover most of the screen in one or two depth-only draws. */
+function mapOccluders(map: MapScene): readonly Float32Array[] {
+  const existing = occluderPositions.get(map);
+  if (existing !== undefined) return existing;
+  const positions: [number[], number[]] = [[], []];
+  const [sx, sy, sz] = map.step;
+  const minDoubleAreaSquared = (2 * 1000) ** 2;
+  for (const batch of map.batches) {
+    const material = map.materials[batch.material]!;
+    if (!isStaticSolid(batch, material)) continue;
+    const { positions: p, indices } = batch;
+    const out = positions[material.twoSided ? 1 : 0];
+    for (let i = 0; i < indices.length; i += 3) {
+      const a = indices[i]! * 3, b = indices[i + 1]! * 3, c = indices[i + 2]! * 3;
+      const abx = (p[b]! - p[a]!) * sx, aby = (p[b + 1]! - p[a + 1]!) * sy, abz = (p[b + 2]! - p[a + 2]!) * sz;
+      const acx = (p[c]! - p[a]!) * sx, acy = (p[c + 1]! - p[a + 1]!) * sy, acz = (p[c + 2]! - p[a + 2]!) * sz;
+      const x = aby * acz - abz * acy, y = abz * acx - abx * acz, z = abx * acy - aby * acx;
+      if (x * x + y * y + z * z < minDoubleAreaSquared) continue;
+      out.push(p[a]!, p[a + 1]!, p[a + 2]!, p[b]!, p[b + 1]!, p[b + 2]!, p[c]!, p[c + 1]!, p[c + 2]!);
+    }
+  }
+  const streams = positions.map((data) => new Float32Array(data));
+  occluderPositions.set(map, streams);
+  return streams;
+}
+
+/** Tighten the draw ranges of large static batches while sharing their vertex streams. */
+function spatialBatches(map: MapScene): readonly MapBatch[] {
+  const cached = renderBatches.get(map);
+  if (cached !== undefined) return cached;
+  const cellSize = 1024;
+  const grid = map.step.map((step) => step / (3 * cellSize));
+  const cellsY = Math.floor(0xffff * map.step[1] / cellSize) + 1;
+  const cellsZ = Math.floor(0xffff * map.step[2] / cellSize) + 1;
+  const batches = map.batches.map((batch) => {
+    if (batch.indices.length <= 3072 * 3 || !isStaticSolid(batch, map.materials[batch.material]!)) return batch;
+    const { positions, indices } = batch;
+    const buckets = new Map<number, number[]>();
+    for (let i = 0; i < indices.length; i += 3) {
+      const a = indices[i]! * 3, b = indices[i + 1]! * 3, c = indices[i + 2]! * 3;
+      const x = Math.floor((positions[a]! + positions[b]! + positions[c]!) * grid[0]!);
+      const y = Math.floor((positions[a + 1]! + positions[b + 1]! + positions[c + 1]!) * grid[1]!);
+      const z = Math.floor((positions[a + 2]! + positions[b + 2]! + positions[c + 2]!) * grid[2]!);
+      const cell = (x * cellsY + y) * cellsZ + z;
+      let bucket = buckets.get(cell);
+      if (bucket === undefined) buckets.set(cell, bucket = []);
+      bucket.push(a, b, c);
+    }
+    if (buckets.size === 1) return batch;
+    const grouped = new Uint16Array(indices.length);
+    const sections: MapBatchSection[] = [];
+    let cursor = 0;
+    for (const [, bucket] of [...buckets].sort(([a], [b]) => a - b)) {
+      const min: [number, number, number] = [0xffff, 0xffff, 0xffff], max: [number, number, number] = [0, 0, 0];
+      for (const offset of bucket) {
+        grouped[cursor++] = offset / 3;
+        for (let axis = 0; axis < 3; axis++) {
+          const q = positions[offset + axis]!;
+          min[axis] = Math.min(q, min[axis]!);
+          max[axis] = Math.max(q, max[axis]!);
+        }
+      }
+      sections.push({ indexCount: bucket.length, min, max });
+    }
+    return { ...batch, indices: grouped, sections };
+  });
+  renderBatches.set(map, batches);
+  return batches;
+}
+
+/** Static collision uses Source coordinates and the full map, independent of view culling and cutaways. */
+export function buildMapSurfaceQuery(map: CollisionMap): Required<RagdollSurfaceQuery> {
+  const existing = collisionSurfaces.get(map);
+  if (existing !== undefined) return existing;
+  const { origin, step } = map;
+  const solid = map.batches.filter((batch) => isStaticSolid(batch, map.materials[batch.material]!));
+  const count = solid.reduce((sum, batch) => sum + batch.indices.length / 3, 0);
+  const vertices = new Uint16Array(count * 9);
+  const order = new Uint32Array(count);
+  const decode = (axis: number, value: number) => origin[axis]! + step[axis]! * value;
+  const point = (x: number, y: number, z: number) => new Vector3(decode(0, x), decode(1, y), decode(2, z));
+
+  const build = () => {
+    const boxes = new Uint16Array(count * 6);
+    let used = 0;
+    for (const { positions, indices } of solid) {
+      for (let i = 0; i < indices.length; i += 3) {
+        const a = indices[i]! * 3, b = indices[i + 1]! * 3, c = indices[i + 2]! * 3;
+        const abx = positions[b]! - positions[a]!, aby = positions[b + 1]! - positions[a + 1]!, abz = positions[b + 2]! - positions[a + 2]!;
+        const acx = positions[c]! - positions[a]!, acy = positions[c + 1]! - positions[a + 1]!, acz = positions[c + 2]! - positions[a + 2]!;
+        if (aby * acz === abz * acy && abz * acx === abx * acz && abx * acy === aby * acx) continue;
+        for (let axis = 0; axis < 3; axis++) {
+          const x = positions[a + axis]!, y = positions[b + axis]!, z = positions[c + axis]!;
+          vertices[used * 9 + axis] = x;
+          vertices[used * 9 + axis + 3] = y;
+          vertices[used * 9 + axis + 6] = z;
+          boxes[used * 6 + axis] = Math.min(x, y, z);
+          boxes[used * 6 + axis + 3] = Math.max(x, y, z);
+        }
+        order[used] = used;
+        used++;
+      }
+    }
+    const min = [0, 0, 0], max = [0, 0, 0];
+    const centreMin = [0, 0, 0], centreMax = [0, 0, 0];
+    const node = (first: number, end: number): CollisionNode => {
+      min.fill(Infinity); max.fill(-Infinity);
+      centreMin.fill(Infinity); centreMax.fill(-Infinity);
+      for (let i = first; i < end; i++) {
+        const offset = order[i]! * 6;
+        for (let axis = 0; axis < 3; axis++) {
+          const lo = boxes[offset + axis]!, hi = boxes[offset + axis + 3]!;
+          min[axis] = Math.min(min[axis]!, lo);
+          max[axis] = Math.max(max[axis]!, hi);
+          centreMin[axis] = Math.min(centreMin[axis]!, lo + hi);
+          centreMax[axis] = Math.max(centreMax[axis]!, lo + hi);
+        }
+      }
+      const bounds = new Box3(point(min[0]!, min[1]!, min[2]!), point(max[0]!, max[1]!, max[2]!));
+      if (end - first <= 12) return { bounds, first, end };
+      let axis = 0;
+      let span = 0;
+      for (let i = 0; i < 3; i++) {
+        const extent = (centreMax[i]! - centreMin[i]!) * step[i]!;
+        if (extent > span) { axis = i; span = extent; }
+      }
+      if (span === 0) return { bounds, first, end };
+      const cut = (centreMin[axis]! + centreMax[axis]!) / 2;
+      let middle = first;
+      for (let i = first; i < end; i++) {
+        const index = order[i]!, offset = index * 6 + axis;
+        if (boxes[offset]! + boxes[offset + 3]! >= cut) continue;
+        order[i] = order[middle]!;
+        order[middle++] = index;
+      }
+      return { bounds, left: node(first, middle), right: node(middle, end) };
+    };
+    return used === 0 ? null : node(0, used);
+  };
+  const root = build();
+  const triangle = new Triangle();
+  const readTriangle = (index: number) => {
+    let offset = order[index]! * 9;
+    for (const vertex of corners) {
+      vertex.set(decode(0, vertices[offset]!), decode(1, vertices[offset + 1]!), decode(2, vertices[offset + 2]!));
+      offset += 3;
+    }
+  };
+  const corners = [triangle.a, triangle.b, triangle.c];
+  const down = new Ray(new Vector3(), new Vector3(0, 0, -1));
+  const centre = new Vector3(), hit = new Vector3(), normal = new Vector3(), push = new Vector3();
+  let floor = -Infinity;
+  const ground = (node: CollisionNode): void => {
+    const { min, max } = node.bounds;
+    const { x, y, z } = down.origin;
+    if (x < min.x || x > max.x || y < min.y || y > max.y || z < min.z || max.z <= floor) return;
+    if ('left' in node) {
+      const { left, right } = node;
+      if (left.bounds.max.z >= right.bounds.max.z) { ground(left); ground(right); }
+      else { ground(right); ground(left); }
+      return;
+    }
+    for (let i = node.first; i < node.end; i++) {
+      readTriangle(i);
+      if (down.intersectTriangle(triangle.a, triangle.b, triangle.c, true, hit) !== null && hit.z > floor
+        && triangle.getNormal(normal).z >= 0.65) floor = hit.z;
+    }
+  };
+  let distanceSq = 0;
+  const collide = (node: CollisionNode): void => {
+    const { min, max } = node.bounds;
+    const { x, y, z } = centre;
+    const dx = Math.max(min.x - x, 0, x - max.x);
+    const dy = Math.max(min.y - y, 0, y - max.y);
+    const dz = Math.max(min.z - z, 0, z - max.z);
+    if (dx * dx + dy * dy + dz * dz >= distanceSq) return;
+    if ('left' in node) { collide(node.left); collide(node.right); return; }
+    for (let i = node.first; i < node.end; i++) {
+      readTriangle(i);
+      triangle.closestPointToPoint(centre, hit);
+      const offset = normal.subVectors(centre, hit).lengthSq();
+      if (offset >= distanceSq) continue;
+      distanceSq = offset;
+      if (offset === 0) triangle.getNormal(push);
+      else push.copy(normal).divideScalar(Math.sqrt(offset));
+    }
+  };
+  const query: Required<RagdollSurfaceQuery> = {
+    sampleGround(x, y, z) {
+      floor = -Infinity;
+      // Recover a node that has just crossed the floor during integration.
+      down.origin.set(x, y, z + 3);
+      if (root !== null) ground(root);
+      return floor === -Infinity ? null : floor;
+    },
+    resolveCollision(position, radius) {
+      const limit = radius * radius;
+      distanceSq = limit;
+      centre.fromArray(position);
+      if (root !== null) collide(root);
+      return distanceSq === limit ? null : { normal: [push.x, push.y, push.z], depth: radius - Math.sqrt(distanceSq) };
+    },
+  };
+  collisionSurfaces.set(map, query);
+  return query;
+}
 
 export interface MapSceneObjects {
   readonly root: Group;
@@ -45,7 +267,8 @@ export interface MapSceneObjects {
   readonly environmentBrdf: Texture | null;
   /** Resolved opaque HDR color and standard perspective depth, in framebuffer pixels. */
   readonly waterOpaqueScene: WaterOpaqueSceneUniforms;
-  readonly hasWater: boolean;
+  readonly visibleWater: boolean;
+  readonly occluders: Scene | null;
   readonly sunCasters: { readonly root: Group; setView(camera: Camera): void };
   /** Moves animated surfaces to a time of the owner's clock. */
   setTime(seconds: number): void;
@@ -307,6 +530,7 @@ export function createMapSceneObjects(
   const shadowSurfaces: { mesh: Mesh; sections: readonly MapBatchSection[] }[] = [];
   const depthMaterials = new Map<Material['side'], { surface: MeshBasicMaterial; group: MeshBasicMaterial[] }>();
   const opaqueDepth: { mesh: Mesh; colour: Material | Material[]; depth: Material | Material[] }[] = [];
+  const waterMeshes: Mesh[] = [];
   const depthMaterial = ({ side, clippingPlanes }: MeshBasicMaterial) => {
     let depth = depthMaterials.get(side);
     if (depth === undefined) {
@@ -318,6 +542,7 @@ export function createMapSceneObjects(
   };
   const surfaces = (batches: readonly MapBatch[], pass: SurfacePass) => {
     const root = new Group();
+    root.matrixAutoUpdate = false;
     const grid = new Group();
     grid.rotation.x = -Math.PI / 2;
     grid.position.set(...sourcePoint(pass.grid.origin));
@@ -391,7 +616,8 @@ export function createMapSceneObjects(
         shadowRoot.add(shadow);
         shadowSurfaces.push({ mesh: shadow, sections: batch.sections });
       }
-      if (!batch.overlay && !isBlended(data) && data.water === null) {
+      if (data.water !== null && !pass.sky) waterMeshes.push(mesh);
+      if (!batch.overlay && (!isBlended(data) || data.water !== null)) {
         // Three's transformed sphere grows by the largest scale axis, even
         // when the geometry is narrow on that axis. Test the actual box.
         mesh.frustumCulled = false;
@@ -418,12 +644,12 @@ export function createMapSceneObjects(
       for (const { mesh } of shadowSurfaces) mesh.matrix.copy(grid.matrixWorld);
       shadowRoot.updateMatrixWorld(true);
     }
-    return { root, meshes, depthIsStatic, setView: mapVisibility(cullable, pass.clipping) };
+    return { root, grid, meshes, depthIsStatic, setView: mapVisibility(cullable, pass.clipping) };
   };
 
   const shared = { textures: map.textures, materials: map.materials, texture, white, fullMask, whiteOcclusion, foliageVolumes,
     reflective: cube !== null || lighting.localIbl != null, fog: Boolean(hasFog) };
-  const main = surfaces(map.batches, {
+  const main = surfaces(spatialBatches(map), {
     ...shared, uniforms: { ...common, ...sun(lighting.sunDirection, lighting.sunColor), ...smokeShadows, ...playerShadows, ...pointLights,
       ...localLights?.uniforms, ...wind(map.ambient) }, clipping,
     grid: { origin: map.origin, step: map.step }, worldScale: 1, sky: false, waterOpaqueScene,
@@ -431,6 +657,19 @@ export function createMapSceneObjects(
   const bounds = new Box3();
   const box = new Box3();
   for (const mesh of main.meshes) bounds.union(box.copy(mesh.geometry.boundingBox!).applyMatrix4(mesh.matrixWorld));
+
+  let occluders: Scene | null = null;
+  for (const [side, positions] of mapOccluders(map).entries()) {
+    if (positions.length === 0) continue;
+    const geometry = own(new BufferGeometry().setAttribute('position', new BufferAttribute(positions, 3)));
+    // Keep the occluder slightly behind the real surface to leave shared edges and equal depth intact.
+    const material = own(new MeshBasicMaterial({ colorWrite: false, clippingPlanes: clipping, side: side === 0 ? FrontSide : DoubleSide,
+      polygonOffset: true, polygonOffsetUnits: 2 }));
+    const mesh = new Mesh(geometry, material);
+    mesh.matrixAutoUpdate = false;
+    mesh.matrix.copy(main.grid.matrixWorld);
+    (occluders ??= new Scene()).add(mesh);
+  }
 
   environment(map.ambient, main.root);
 
@@ -510,7 +749,8 @@ export function createMapSceneObjects(
     fog,
     environmentBrdf: brdf,
     waterOpaqueScene,
-    hasWater: map.batches.some((batch) => map.materials[batch.material]!.water !== null),
+    get visibleWater() { return waterMeshes.some((mesh) => mesh.visible); },
+    occluders,
     sunCasters: { root: shadowRoot, setView: mapVisibility(shadowSurfaces, clipping) },
     depthIsStatic: main.depthIsStatic,
     setTime: (seconds) => {
@@ -532,6 +772,7 @@ export function createMapSceneObjects(
     dispose: () => {
       main.root.removeFromParent();
       background?.scene.clear();
+      occluders?.clear();
       for (const value of disposables) value.dispose();
     },
   };

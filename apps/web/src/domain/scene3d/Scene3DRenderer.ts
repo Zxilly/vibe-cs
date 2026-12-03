@@ -12,7 +12,7 @@ import type { UtilitySpriteAtlas } from '../../data/utilitySpriteBinary';
 import type { ReplayFrameRecord, ReplayPlayerRecord } from '../../shared/desktop/dto';
 import { bombPhase, frameIndexAtTick, interpolateReplayFrame, replayPlayerPov, type TickRange } from '../map/replayModel';
 import { CombatEffectsRenderer, replayCombatEvents, type CombatShot, type ResolveCombatAttachments } from './combatEffects';
-import { createMapSceneObjects, type MapSceneObjects } from './mapSceneObjects';
+import { buildMapSurfaceQuery, createMapSceneObjects, type MapSceneObjects } from './mapSceneObjects';
 import { PlayerFigures, type PlayerFigure, type PlayerModels } from './playerFigures';
 import { C4_ITEM, grenadeItem } from './playerLooks';
 import { setPlayerAtmosphere } from './playerMaterials';
@@ -173,6 +173,7 @@ export class Scene3DRenderer {
     this.renderer = new WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
     this.renderer.setPixelRatio(this.pixelRatio);
     this.renderer.localClippingEnabled = true;
+    this.scene.matrixAutoUpdate = false;
     // A frame is several passes over one cleared target.
     this.renderer.autoClear = false;
     this.utilityDepth = new UtilityDepthPass(this.renderer, this.scene);
@@ -352,6 +353,7 @@ export class Scene3DRenderer {
         this.scene.add(objects.root);
       } else objects.dispose();
     }
+    this.figures.setSurfaceQuery(this.map === null ? undefined : buildMapSurfaceQuery(map!));
     const lighting = this.map === null ? null : map!.lighting;
     const probes = this.map === null ? null : map!.actorLighting;
     this.postLighting = this.renderer.extensions.has('EXT_color_buffer_float') ? lighting : null;
@@ -719,9 +721,12 @@ export class Scene3DRenderer {
     const player = this.playerAtShot(shot, tick);
     let shell = null;
     if (player !== undefined) {
-      this.updatePovSway(this.state!, player, tick);
-      this.viewmodel!.update({ player, tick, cameraToWorld: this.camera.matrixWorld, bobSway: this.bob });
-      this.restoreViewmodel = true;
+      if (tick === this.lastTick) this.restoreCurrentViewmodel(this.state!, tick);
+      else {
+        this.updatePovSway(this.state!, player, tick);
+        this.viewmodel!.update({ player, tick, cameraToWorld: this.camera.matrixWorld, bobSway: this.bob });
+        this.restoreViewmodel = true;
+      }
       shell = this.viewmodel!.getShellEjectAttachment()?.clone() ?? null;
     }
     if (this.viewmodelShells.size >= 128) this.viewmodelShells.delete(this.viewmodelShells.keys().next().value!);
@@ -734,12 +739,12 @@ export class Scene3DRenderer {
     if (!state.showPlayers) return;
     const observed = this.povPlayer?.id === shot.actorId;
     const actor = this.actors.get(shot.actorId);
-    if (perspective === 'viewmodel') this.restoreCurrentViewmodel(state, this.lastTick);
     const world = perspective === 'world';
     const held = this.frame?.players.find((player) => player.id === shot.actorId)?.weapon_item;
     const live = world && held === shot.weaponItem
       ? this.figures.getActorWeaponAttachments(shot.actorId, observed ? actor?.group : undefined) : null;
     const freshMuzzle = this.lastTick - shot.tick < 0.20 * state.tickRate;
+    if (!world && freshMuzzle && held === shot.weaponItem) this.restoreCurrentViewmodel(state, this.lastTick);
     const muzzle = !freshMuzzle ? null : world
       ? (shot.secondary ? live?.muzzleFlash2 : live?.muzzleFlash)
       : held === shot.weaponItem ? this.viewmodel?.getMuzzleAttachment(shot.secondary) : null;
@@ -831,7 +836,6 @@ export class Scene3DRenderer {
         this.playerShadows.setCasters([...this.actors.values()].map((actor) => actor.shadow));
         this.shadowMeshesChanged = false;
       }
-      if (this.sunDirection.lengthSq() > 0) this.playerShadows.render(this.renderer, this.camera, this.sunDirection, hiddenPov);
       const viewmodelVisible = this.prepareViewmodel(state, tick);
       this.combat.update({ currentTick: tick, tickRate: state.tickRate, cameraPosition: this.camera.position,
         povActorId: this.povPlayer?.id ?? null, viewmodelVisible, resolveAttachments: this.resolveCombatAttachments,
@@ -841,13 +845,15 @@ export class Scene3DRenderer {
       const lighting = this.postLighting;
       const usePost = lighting !== null;
       const effectsBloom = usePost && this.effects.hasVisibleBloom(this.camera);
-      const water = this.map?.hasWater ? this.map.waterOpaqueScene : null;
+      const water = this.map?.visibleWater ? this.map.waterOpaqueScene : null;
       const sharedOpaque = usePost && (water !== null || this.effects.needsSceneDepth(this.camera));
       this.effects.linearOutput.value = this.figures.uniforms.mapOutputLinear.value = usePost;
       const prepareTransparency = (depth: DepthTexture | null) => {
         this.effects.setSceneDepth(depth, this.camera.near, this.camera.far);
         this.smoke.prepare(this.camera, this.effects.smokeInputs, depth, width, height);
       };
+      // Finish pose, particle and visibility work before submitting the first GPU pass.
+      if (this.sunDirection.lengthSq() > 0) this.playerShadows.render(this.renderer, this.camera, this.sunDirection, hiddenPov);
       if (!usePost) {
         this.combat.world.visible = false;
         const depth = this.prepareUtilityDepth(width, height);
@@ -872,8 +878,8 @@ export class Scene3DRenderer {
       this.renderer.setScissor(...aperture);
       this.renderer.setScissorTest(true);
       if (usePost) {
-        this.post ??= new ScenePostProcess(lighting, this.renderer, water !== null, true);
-        this.post.begin(this.renderer, width, height, this.povPlayer !== null);
+        this.post ??= new ScenePostProcess(lighting, this.renderer);
+        this.post.begin(this.renderer, width, height);
       }
       this.renderer.setClearColor(this.background);
       this.renderer.clear();
@@ -883,19 +889,20 @@ export class Scene3DRenderer {
         this.renderer.render(behind.scene, this.skyCamera);
         if (usePost && behind.feathered !== null && behind.effects!.needsOpaqueDepth(this.skyCamera)) {
           behind.effects!.setOpaqueDepth({
-            texture: this.post!.copySceneDepth(this.renderer), viewport: this.skyViewport.set(0, 0, width, height),
+            texture: this.post!.sampleSceneDepth(this.renderer, true), viewport: this.skyViewport.set(0, 0, width, height),
           });
           this.renderer.render(behind.feathered, this.skyCamera);
         }
         // The skybox is scaled down: only depth says it is behind the map.
         this.renderer.clearDepth();
       }
+      if (usePost && this.map?.occluders) this.renderer.render(this.map.occluders, this.camera);
       let opaqueDepth: DepthTexture | null;
       if (sharedOpaque) {
-        opaqueDepth = this.post!.renderWithOpaqueScene(this.renderer, this.scene, this.camera, water, prepareTransparency);
+        opaqueDepth = this.post!.renderWithOpaqueScene(this.renderer, this.scene, this.camera, water, this.smoke.composite, prepareTransparency);
       } else {
         this.renderer.render(this.scene, this.camera);
-        opaqueDepth = usePost && viewmodelVisible ? this.post!.copySceneDepth(this.renderer) : this.post?.sceneDepth ?? null;
+        opaqueDepth = usePost ? this.post!.sampleSceneDepth(this.renderer, viewmodelVisible) : null;
       }
       if (usePost) this.post!.setAmbientOcclusionDepth(opaqueDepth, this.camera);
       if (viewmodelVisible) this.viewmodel!.render(this.renderer, width, height);

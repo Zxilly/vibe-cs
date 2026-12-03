@@ -14,25 +14,56 @@ const lighting: MapLighting = {
     toeStrength: 0.2, toeNum: 0.02, toeDen: 0.3, white: 4 },
 };
 
-function gpu() {
+function gpu(samples: number[] = []) {
   let target: WebGLRenderTarget | null = null;
   const draws = vi.fn((scene: Scene) => {
     const { material } = scene.children[0] as Mesh<never, ShaderMaterial>;
     return { target, material, ao: 'AMBIENT_OCCLUSION' in material.defines };
   });
+  const resolve = vi.fn();
+  const allocate = vi.fn();
+  const gl = {
+    getInternalformatParameter: () => Int32Array.from(samples),
+    createFramebuffer: () => ({}), createRenderbuffer: () => ({}),
+    bindRenderbuffer: vi.fn(), framebufferRenderbuffer: vi.fn(),
+    renderbufferStorageMultisample: allocate, blitFramebuffer: resolve,
+    deleteFramebuffer: vi.fn(), deleteRenderbuffer: vi.fn(),
+    COLOR_BUFFER_BIT: 0x4000, DEPTH_BUFFER_BIT: 0x100,
+  };
   const renderer = {
     autoClear: true,
-    getContext: () => ({ getInternalformatParameter: () => new Int32Array([4, 2, 1]) }),
+    getContext: () => gl,
     getRenderTarget: () => target,
     getActiveCubeFace: () => 0,
     getActiveMipmapLevel: () => 0,
     setRenderTarget: (next: WebGLRenderTarget | null) => { target = next; },
+    setRenderTargetFramebuffer: vi.fn(),
+    state: { bindFramebuffer: vi.fn() },
+    properties: { remove: vi.fn() },
     render: draws,
   } as unknown as WebGLRenderer;
-  return { renderer, draws };
+  return { renderer, draws, allocate, resolve, gl };
 }
 
 afterEach(() => vi.restoreAllMocks());
+
+it('resolves depth when sampled and color once at presentation, retaining MSAA between draws', () => {
+  const { renderer, allocate, resolve, gl } = gpu([4, 2]);
+  const post = new ScenePostProcess(lighting, renderer);
+  post.begin(renderer, 8, 6);
+  const drawTarget = renderer.getRenderTarget();
+  expect(allocate.mock.calls.map(([, samples]) => samples)).toEqual([2, 2]);
+  expect(resolve).not.toHaveBeenCalled();
+  expect(post.sampleSceneDepth(renderer, true).isDepthTexture).toBe(true);
+  expect(renderer.getRenderTarget()).toBe(drawTarget);
+  expect(resolve.mock.calls.map((call) => call[8])).toEqual([gl.DEPTH_BUFFER_BIT]);
+  post.present(renderer, null, new PerspectiveCamera(), 0);
+  expect(renderer.getRenderTarget()).toBeNull();
+  expect(resolve.mock.calls.map((call) => call[8])).toEqual([gl.DEPTH_BUFFER_BIT, gl.COLOR_BUFFER_BIT]);
+  post.dispose();
+  expect(gl.deleteFramebuffer).toHaveBeenCalledOnce();
+  expect(gl.deleteRenderbuffer).toHaveBeenCalledTimes(2);
+});
 
 it('renders only the composite when depth is absent and clears AO when disconnected', () => {
   const { renderer, draws } = gpu();

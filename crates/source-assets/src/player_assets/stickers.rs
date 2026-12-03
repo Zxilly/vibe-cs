@@ -1,18 +1,43 @@
-//! CPU decal bake using the weapon's `StickerMarkup` UV regions and installed
-//! sticker materials. The game applies view-dependent holographic effects in
-//! its shader. This bake retains the material's colour and alpha.
-use crate::{Kv3Value, Resource, Result, decode_kv3, map_render::model::Mesh, material, vtex};
+//! Project installed sticker materials into the UV islands authored on the weapon.
+use rayon::prelude::*;
+
+use crate::{
+    Kv3Value, Resource, Result, SourceAssetError, decode_kv3, map_render::model::Mesh, vtex,
+};
 
 use super::{
     Source,
     skins::{
-        PaintBake,
+        PaintBake, SurfaceParams, sample_linear, surface_mips,
         texture::{Image, linear_to_srgb, srgb_to_linear},
     },
 };
 
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent installed VMAT options"
+)]
 pub(super) struct Sticker {
-    image: vtex::VtexLevel,
+    colour: Image,
+    normal: Option<Image>,
+    scratches: Option<Image>,
+    effects: Option<Image>,
+    spectrum: Option<Image>,
+    glitter_normal: Option<Image>,
+    metallic: bool,
+    automatic_pbr: bool,
+    legacy_tint: bool,
+    clamp_spectrum: bool,
+    foil_mask: bool,
+    paper_backing: bool,
+    preserve_roughness: bool,
+    scratch_strength: f32,
+    wear_bias: [f32; 2],
+    tint: [f32; 3],
+    saturation: f32,
+    colour_boost: f32,
+    sfx_boost: f32,
+    glitter_scale: f32,
     offset: [f32; 2],
     scale: f32,
     angle: (f32, f32),
@@ -135,18 +160,20 @@ fn stickermarkup(data: &Kv3Value) -> Vec<Layout<'_>> {
     layouts
 }
 
-fn texture_name<'a>(value: &'a Kv3Value, parameter: &str) -> Option<&'a str> {
-    value
-        .get("m_textureParams")?
-        .array()
-        .ok()?
-        .iter()
-        .find_map(|value| {
-            if value.get("m_name")?.string().ok()? != parameter {
-                return None;
-            }
-            value.get("m_pValue")?.string().ok()
-        })
+fn read_image(source: &Source, path: Option<&str>, edge: u32) -> Result<Option<Image>> {
+    let Some(path) = path else { return Ok(None) };
+    let compiled;
+    let path = if path.ends_with("_c") {
+        path
+    } else {
+        compiled = format!("{path}_c");
+        &compiled
+    };
+    match vtex::read_vtex_archive_level(source.package, path, edge).and_then(Image::from_level) {
+        Ok(image) => Ok(Some(image)),
+        Err(SourceAssetError::EntryNotFound(_)) => Ok(None),
+        Err(error) => Err(error),
+    }
 }
 
 impl Sticker {
@@ -221,20 +248,63 @@ impl Sticker {
             } else {
                 0.0
             };
-            let image = match source
+            let material = match source
                 .read(&format!("stickers/{path}.vmat"))
                 .and_then(|bytes| decode_kv3(Resource::parse(&bytes)?.required(*b"DATA")?.data))
-                .and_then(|material| {
-                    let texture = texture_name(&material, "g_tSticker0")
-                        .ok_or_else(|| crate::SourceAssetError::EntryNotFound(path.clone()))?;
-                    vtex::read_vtex_archive_rgba_level(source.package, texture, edge)
-                }) {
-                Ok(image) => image,
-                Err(error) if error.is_package_fault() => return Err(error),
-                Err(_) => continue,
+            {
+                Ok(material) => material,
+                Err(SourceAssetError::EntryNotFound(_)) => continue,
+                Err(error) => return Err(error),
+            };
+            let params = SurfaceParams::read(&material)?;
+            let image = |name: &str| read_image(source, params.texture(name), edge);
+            let Some(colour) = image("g_tSticker0")? else {
+                continue;
+            };
+            let holo = params.enabled("g_bHolographicSticker0");
+            let glitter = params.enabled("g_bGlitterSticker0");
+            let foil_mask = params.enabled("g_bFoilUsingGlitterMaskSticker0");
+            let number = |name: &str, default: f32| params.vector(name, [default])[0];
+            let effects = if holo || glitter || foil_mask {
+                image("g_tSfxMaskSticker0")?
+            } else {
+                None
             };
             stickers.push(Self {
-                image,
+                colour,
+                normal: image("g_tNormalRoughnessSticker0")?,
+                scratches: if wear > 0.0 {
+                    image("g_tStickerScratches")?
+                } else {
+                    None
+                },
+                effects,
+                spectrum: if holo {
+                    image("g_tHoloSpectrumSticker0")?
+                } else {
+                    None
+                },
+                glitter_normal: if glitter {
+                    image("g_tGlitterNormalSticker0")?
+                } else {
+                    None
+                },
+                metallic: params.enabled("g_bMetallicSticker0"),
+                automatic_pbr: number("g_bAutomaticPBRColorFittingSticker0", 1.0) != 0.0,
+                legacy_tint: params.enabled("g_bLegacyTintMultiplySticker0"),
+                clamp_spectrum: number("g_bClampSpectrumVSticker0", 1.0) != 0.0,
+                foil_mask,
+                paper_backing: params.enabled("g_bPaperBackingSticker0"),
+                preserve_roughness: params.enabled("g_bPreserveRoughnessSticker0"),
+                scratch_strength: number("g_fWearScratchesSticker0", 1.0),
+                wear_bias: params.vector("g_vWearBiasSticker0", [1.0; 2]),
+                tint: params
+                    .vector("g_vColorTintSticker0", [1.0; 3])
+                    .map(srgb_to_linear),
+                saturation: number("g_flTintSaturateSticker0", 1.0),
+                colour_boost: number("g_flColorBoostSticker0", 1.0),
+                sfx_boost: number("g_flSfxColorBoostSticker0", 1.0),
+                glitter_scale: number("g_flGlitterScaleSticker0", 1.0),
                 offset,
                 scale,
                 angle,
@@ -258,65 +328,234 @@ impl Sticker {
             })
     }
 
-    #[allow(
-        clippy::cast_precision_loss,
-        clippy::cast_possible_truncation,
-        clippy::cast_sign_loss
-    )]
-    fn layer(&self, output: &mut [u8], edge: u32) {
+    fn uv_at(&self, position: [f32; 2]) -> Option<[f32; 2]> {
         let (sin, cos) = self.angle;
-        for (index, pixel) in output.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-            let x = (index % edge as usize) as f32;
-            let y = (index / edge as usize) as f32;
-            let position = [(x + 0.5) / edge as f32 - 0.5, (y + 0.5) / edge as f32 - 0.5];
-            let shift_x = (position[0] - self.offset[0]) * self.scale;
-            let shift_y = (position[1] - self.offset[1]) * self.scale;
-            let u = shift_x * cos + shift_y * sin + 0.5;
-            let v = -shift_x * sin + shift_y * cos + 0.5;
-            if !(0.0..1.0).contains(&u) || !(0.0..1.0).contains(&v) || !self.covers(position) {
-                continue;
+        let x = (position[0] - self.offset[0]) * self.scale;
+        let y = (position[1] - self.offset[1]) * self.scale;
+        let uv = [x * cos + y * sin + 0.5, -x * sin + y * cos + 0.5];
+        (uv.iter().all(|axis| (0.0..1.0).contains(axis)) && self.covers(position)).then_some(uv)
+    }
+
+    fn sample(&self, [u, v]: [f32; 2]) -> Texel {
+        let [red, green, blue, authored_alpha] = self.colour.sample_srgb(u, v, [true; 2]);
+        let mut alpha = (12.75 * authored_alpha).min(1.0);
+        if alpha == 0.0 {
+            return Texel::default();
+        }
+        let [nx, ny, mut roughness, _] = self
+            .normal
+            .as_ref()
+            .map_or([128.0 / 255.0, 128.0 / 255.0, 0.5, 0.0], |image| {
+                sample_linear(image, u, v, [true; 2])
+            });
+        let mut normal = decode_normal([nx, ny]);
+        let mask = self.effects.as_ref().map_or([0.0, 0.0, 0.0, 1.0], |image| {
+            sample_linear(image, u, v, [true; 2])
+        });
+        let mut metalness: f32 = if self.metallic { 1.0 } else { 0.0 };
+        let glitter = 1.0 - mask[3];
+        if self.foil_mask {
+            metalness = metalness.max(glitter);
+        }
+        if let Some(flakes) = &self.glitter_normal {
+            let scale = 2.5 * self.glitter_scale;
+            let flake = sample_linear(flakes, u * scale, v * scale, [false; 2]);
+            let offset_flake =
+                sample_linear(flakes, (u + 0.5) * scale, (v + 0.5) * scale, [false; 2]);
+            let first = decode_normal([flake[0], flake[1]]);
+            let second = decode_normal([offset_flake[0], offset_flake[1]]);
+            for axis in 0..2 {
+                let sign = if axis == 0 { 1.0 } else { -1.0 };
+                normal[axis] += sign
+                    * glitter
+                    * 0.04
+                    * (first[axis] * first[2] + second[axis] * offset_flake[3]);
             }
-            let [red, green, blue, alpha] = self.sample(u, v);
-            for (channel, decal) in pixel[..3].iter_mut().zip([red, green, blue]) {
-                let base = srgb_to_linear(f32::from(*channel) / 255.0);
-                *channel = colour_byte(base * (1.0 - alpha) + decal);
+            metalness = metalness.max(glitter * 0.5);
+        }
+
+        let rgb = [red, green, blue];
+        let mut colour = self.albedo(rgb, metalness);
+        if let Some(spectrum) = &self.spectrum {
+            // Store the spectrum's normal-incidence colour in the static bake.
+            let [r, g, b, _] = spectrum.sample_srgb(mask[1], mask[2], [false, self.clamp_spectrum]);
+            let rgb = [r, g, b];
+            let holo = fit_albedo(
+                rgb,
+                rgb,
+                [0.05, 0.6215, 0.85],
+                0.05,
+                self.sfx_boost,
+                self.sfx_boost,
+            );
+            colour = blend(colour, holo, mask[0]);
+            metalness *= 1.0 - mask[0];
+        }
+
+        let near_alpha = alpha;
+        if let Some(scratches) = &self.scratches {
+            let wear = self.wear;
+            let scratches = (1.0
+                - self
+                    .scratch_strength
+                    .min(sample_linear(scratches, u, v, [true; 2])[0]))
+                * (1.0 - 0.5 * wear);
+            let edge = ((authored_alpha - 0.0784) * 1.0851).clamp(0.0, 1.0);
+            let erosion = (wear - edge.powf(self.wear_bias[0].powi(2))).clamp(0.0, 1.0);
+            let cutoff_bias = if self.paper_backing {
+                let threshold = (2.0 * erosion).min(1.0) + self.wear_bias[1] * wear;
+                let paper = lerp(0.7, 0.2 + 0.4 * scratches, wear);
+                colour = blend(
+                    [paper; 3],
+                    colour,
+                    smoothstep(threshold, threshold + 0.1, scratches),
+                );
+                0.5
+            } else {
+                f32::midpoint(
+                    0.5,
+                    self.wear_bias[1] * if self.wear_bias[1] > 0.0 { 0.5 } else { 0.25 },
+                )
+            };
+            if !self.metallic
+                && !self.preserve_roughness
+                && scratches <= smoothstep(0.0, 0.35, wear)
+            {
+                roughness = 0.8;
             }
+            let cutoff = (erosion * (1.0 + cutoff_bias) - cutoff_bias).clamp(0.0, 1.0);
+            alpha *= smoothstep(cutoff, cutoff + 0.1, scratches);
+            colour = colour.map(|channel| channel * lerp(1.0, scratches, wear * 0.3));
+        }
+        normal[0] = lerp(u - 0.5, normal[0], alpha);
+        normal[1] = lerp(v - 0.5, normal[1], alpha);
+        let (sin, cos) = self.angle;
+        normal = [
+            normal[0] * cos - normal[1] * sin,
+            normal[0] * sin + normal[1] * cos,
+            normal[2],
+        ];
+        Texel {
+            colour,
+            normal,
+            roughness,
+            metalness,
+            alpha: alpha * near_alpha,
         }
     }
 
-    /// Bilinear filtering in linear, premultiplied colour space. Transparent
-    /// or scratched texels contribute no colour to the footprint.
-    #[allow(
-        clippy::cast_precision_loss,
-        clippy::cast_possible_truncation,
-        clippy::cast_sign_loss
-    )]
-    fn sample(&self, u: f32, v: f32) -> [f32; 4] {
-        let locate = |uv: f32, size: u32| {
-            let coordinate = (uv * size as f32 - 0.5).clamp(0.0, (size - 1) as f32);
-            let first = coordinate as usize;
-            let fraction = coordinate - first as f32;
-            [
-                (first, 1.0 - fraction),
-                ((first + 1).min(size as usize - 1), fraction),
-            ]
-        };
-        let mut filtered = [0.0; 4];
-        for (y, wy) in locate(v, self.image.height) {
-            for (x, wx) in locate(u, self.image.width) {
-                let at = (y * self.image.width as usize + x) * 4;
-                let decal = &self.image.data[at..at + 4];
-                let scratch = (x.wrapping_mul(73) ^ y.wrapping_mul(151) ^ (x >> 2)) & 255;
-                let mask = ((scratch as f32 / 255.0 - self.wear) * 8.0 + 1.0).clamp(0.0, 1.0);
-                let weight = wx * wy * f32::from(decal[3]) / 255.0 * mask;
-                for channel in 0..3 {
-                    filtered[channel] += weight * srgb_to_linear(f32::from(decal[channel]) / 255.0);
-                }
-                filtered[3] += weight;
-            }
+    fn albedo(&self, colour: [f32; 3], metalness: f32) -> [f32; 3] {
+        if self.automatic_pbr {
+            let tint = blend([1.0; 3], self.tint, metalness);
+            let tint_amount = (1.0 - self.saturation) * metalness;
+            let tinted = std::array::from_fn(|i| colour[i] * tint[i]);
+            let hue = blend(tinted, tint, tint_amount);
+            let colour = if self.legacy_tint {
+                std::array::from_fn(|i| lerp(colour[i], luma(colour), tint_amount) * tint[i])
+            } else {
+                colour
+            };
+            let hue = if self.legacy_tint { colour } else { hue };
+            let brightness = luma(colour.map(|channel| (channel * self.colour_boost).min(1.0)));
+            let dark = 1.0 - smoothstep(0.0156, 0.55, brightness);
+            let metallic = [lerp(0.45, 0.1, dark), 0.737, 0.92];
+            let levels = blend([0.045, 0.737, 0.85], metallic, metalness);
+            return fit_albedo(
+                colour,
+                hue,
+                levels,
+                lerp(0.045, 0.1, metalness),
+                self.colour_boost,
+                1.0,
+            );
         }
-        filtered
+        if self.metallic {
+            let boost = if self.legacy_tint {
+                self.colour_boost
+            } else {
+                1.0
+            };
+            return std::array::from_fn(|i| {
+                lerp(luma(colour), colour[i], self.saturation) * self.tint[i] * boost
+            });
+        }
+        colour
     }
+}
+
+#[derive(Default)]
+struct Texel {
+    colour: [f32; 3],
+    normal: [f32; 3],
+    roughness: f32,
+    metalness: f32,
+    alpha: f32,
+}
+
+fn lerp(a: f32, b: f32, weight: f32) -> f32 {
+    a + (b - a) * weight
+}
+
+fn blend(a: [f32; 3], b: [f32; 3], weight: f32) -> [f32; 3] {
+    std::array::from_fn(|axis| lerp(a[axis], b[axis], weight))
+}
+
+fn luma([r, g, b]: [f32; 3]) -> f32 {
+    0.2126 * r + 0.7152 * g + 0.0722 * b
+}
+
+fn smoothstep(min: f32, max: f32, x: f32) -> f32 {
+    let x = ((x - min) / (max - min)).clamp(0.0, 1.0);
+    x * x * (3.0 - 2.0 * x)
+}
+
+fn normalize(vector: [f32; 3]) -> [f32; 3] {
+    let length = vector.iter().map(|x| x * x).sum::<f32>().sqrt();
+    vector.map(|x| x / length.max(1e-6))
+}
+
+fn fit_albedo(
+    colour: [f32; 3],
+    hue: [f32; 3],
+    levels: [f32; 3],
+    min: f32,
+    boost: f32,
+    lift: f32,
+) -> [f32; 3] {
+    let hue = normalize(hue.map(|channel| channel.max(0.0003)));
+    let brightness_luma = luma(colour.map(|channel| (channel * boost).clamp(0.0, 1.0)));
+    let hue_luma = 1.06 * luma(hue);
+    let brightness = (colour.into_iter().fold(0.0, f32::max) * boost)
+        .powf(levels[1])
+        .min(1.0);
+    let value = lerp(levels[0], levels[2], brightness);
+    let gain = (boost - 1.0).max(0.0) / 63.0;
+    let fade = smoothstep(0.0003, min, brightness_luma).sqrt();
+    hue.map(|channel| {
+        let fitted = channel * (min * 1.732 / hue_luma).max(1.06 * value);
+        lerp(
+            min,
+            lerp(
+                fitted,
+                (fitted + brightness_luma * lift).min(levels[2]),
+                gain,
+            ),
+            fade,
+        )
+    })
+}
+
+fn decode_normal([r, g]: [f32; 2]) -> [f32; 3] {
+    let x = r + g - 256.0 / 255.0;
+    let y = g - r;
+    normalize([x, y, 1.0 - x.abs() - y.abs()])
+}
+
+fn encode_normal([x, y, z]: [f32; 3]) -> [u8; 4] {
+    let sum = x.abs() + y.abs() + z.abs();
+    let r = (x - y) / (2.0 * sum) + 128.0 / 255.0;
+    let g = (x + y) / (2.0 * sum) + 128.0 / 255.0;
+    [byte(r), byte(g), 0, 255]
 }
 
 #[allow(
@@ -324,64 +563,90 @@ impl Sticker {
     clippy::cast_sign_loss,
     reason = "clamped byte"
 )]
-fn colour_byte(linear: f32) -> u8 {
-    (linear_to_srgb(linear.clamp(0.0, 1.0)) * 255.0).round() as u8
+fn byte(value: f32) -> u8 {
+    (value.clamp(0.0, 1.0) * 255.0).round() as u8
+}
+
+pub(super) struct Baked {
+    pub(super) colour: PaintBake,
+    pub(super) normal: PaintBake,
+    pub(super) surface: PaintBake,
 }
 
 #[allow(clippy::cast_precision_loss, reason = "bounded texture coordinates")]
 pub(super) fn bake(
-    source: &Source<'_>,
-    material_name: &str,
-    painted: Option<PaintBake>,
+    source: &Source,
+    base_colour: Option<&str>,
+    base_normal: Option<&str>,
+    paint: Option<PaintBake>,
+    surface: Option<PaintBake>,
+    metalness_range: [f32; 2],
     stickers: &[Sticker],
     edge: u32,
-) -> Result<Option<PaintBake>> {
-    let (mut colour, surface_maps) = if let Some(painted) = painted {
-        (
-            painted
-                .mips
-                .into_iter()
-                .next()
-                .expect("paint has a base mip"),
-            painted.surface,
-        )
+) -> Result<Baked> {
+    let colour = if let Some(paint) = paint {
+        let pixels = paint.mips.into_iter().next().expect("paint base level");
+        Some(Image::rgba8(paint.edge, paint.edge, pixels))
     } else {
-        let material_data = decode_kv3(
-            Resource::parse(&source.read(material_name)?)?
-                .required(*b"DATA")?
-                .data,
-        )?;
-        let material::ResolvedMaterial::Surface(surface) =
-            material::resolve(material_name, Some(&material_data))?
-        else {
-            return Ok(None);
-        };
-        let Some(path) = surface.color_texture else {
-            return Ok(None);
-        };
-        let image = match vtex::read_vtex_archive_rgba_level(source.package, &path, edge) {
-            Ok(image) => image,
-            Err(error) if error.is_package_fault() => return Err(error),
-            Err(_) => return Ok(None),
-        };
-        let image = Image::rgba8(image.width, image.height, image.data);
-        let mut base = Vec::with_capacity((edge * edge * 4) as usize);
-        for y in 0..edge {
-            for x in 0..edge {
-                let u = (x as f32 + 0.5) / edge as f32;
-                let v = (y as f32 + 0.5) / edge as f32;
-                let [red, green, blue, _] = image.sample_srgb(u, v, [true; 2]);
-                base.extend([colour_byte(red), colour_byte(green), colour_byte(blue), 0]);
-            }
-        }
-        (base, None)
+        read_image(source, base_colour, edge)?
     };
-    for sticker in stickers {
-        sticker.layer(&mut colour, edge);
-    }
-    let mut bake = PaintBake::with_mips(edge, colour);
-    bake.surface = surface_maps;
-    Ok(Some(bake))
+    let base_normal = read_image(source, base_normal, edge)?;
+    let base_surface = surface.map(|surface| {
+        let pixels = surface.mips.into_iter().next().expect("surface base level");
+        Image::rgba8(surface.edge, surface.edge, pixels)
+    });
+    let size = (edge * edge * 4) as usize;
+    let mut albedo = vec![0; size];
+    let mut normal = vec![0; size];
+    let mut surface = vec![0; size];
+    albedo
+        .par_chunks_exact_mut(4)
+        .zip(normal.par_chunks_exact_mut(4))
+        .zip(surface.par_chunks_exact_mut(4))
+        .enumerate()
+        .for_each(|(index, ((albedo, normal), surface))| {
+            let u = ((index % edge as usize) as f32 + 0.5) / edge as f32;
+            let v = ((index / edge as usize) as f32 + 0.5) / edge as f32;
+            let [r, g, b, a] = colour
+                .as_ref()
+                .map_or([1.0; 4], |image| image.sample_srgb(u, v, [false; 2]));
+            let mut rgb = [r, g, b];
+            let mut encoded = base_normal.as_ref().map_or([128.0 / 255.0; 2], |image| {
+                let [r, g, ..] = sample_linear(image, u, v, [false; 2]);
+                [r, g]
+            });
+            let [mut roughness, raw_metal, mut ao, cloth] =
+                base_surface.as_ref().map_or([0.5, 0.0, 1.0, 0.0], |image| {
+                    sample_linear(image, u, v, [false; 2])
+                });
+            let mut metalness = lerp(metalness_range[0], metalness_range[1], raw_metal);
+            for sticker in stickers {
+                let Some(uv) = sticker.uv_at([u - 0.5, v - 0.5]) else {
+                    continue;
+                };
+                let decal = sticker.sample(uv);
+                if decal.alpha == 0.0 {
+                    continue;
+                }
+                rgb = blend(rgb, decal.colour.map(|c| c.clamp(0.0, 1.0)), decal.alpha);
+                roughness = lerp(roughness, decal.roughness, decal.alpha);
+                metalness = lerp(metalness, decal.metalness, decal.alpha);
+                ao = lerp(ao, ao.powf(0.75), decal.alpha);
+                let base = decode_normal(encoded);
+                let relief = std::array::from_fn(|i| base[i] + decal.normal[i] * decal.alpha * 2.0);
+                let [r, g, ..] = encode_normal(blend(base, normalize(relief), decal.alpha));
+                encoded = [f32::from(r) / 255.0, f32::from(g) / 255.0];
+            }
+            let [r, g, b] = rgb.map(|channel| byte(linear_to_srgb(channel)));
+            albedo.copy_from_slice(&[r, g, b, byte(a)]);
+            normal.copy_from_slice(&[byte(encoded[0]), byte(encoded[1]), 0, 255]);
+            surface.copy_from_slice(&[roughness, metalness, ao, cloth].map(byte));
+        });
+    Ok(Baked {
+        colour: PaintBake::with_mips(edge, albedo),
+        normal: surface_mips(edge, normal),
+        surface: surface_mips(edge, surface),
+    })
 }
 
 #[cfg(test)]
@@ -390,134 +655,92 @@ mod tests {
 
     #[test]
     #[ignore = "requires VIBE_CS2_INSTALL"]
-    fn real_ak47_applies_installed_sticker_at_its_authored_layout() {
+    fn real_ak47_projects_native_sticker_finishes_and_scratches() {
         let install = std::env::var_os("VIBE_CS2_INSTALL").expect("set VIBE_CS2_INSTALL");
         let store = crate::Cs2AssetStore::open(install).expect("CS2 install");
-        let args = (420, 572, 0.07);
+        super::super::with_source(&store, |source| {
+            let path = "weapons/models/ak47/weapon_rif_ak47.vmdl";
+            let model = super::super::read_model(source, path)?;
+            let model_bytes = source.read(path)?;
+            let meshes = super::super::weapon_body(&model, true);
+            let schema = source.schema()?;
+            for (name, finish) in [
+                ("antwerp2022/spir_gold", "gold"),
+                ("alyx/health_foil", "foil"),
+                ("alyx/big_hugs_holo", "holo"),
+                ("antwerp2022/astr_glitter", "glitter"),
+            ] {
+                let id = schema.stickers.iter().find_map(|(&id, path)| (path == name).then_some(id)).unwrap();
+                let build = |wear: f32| {
+                    let mut slots = [None; 5];
+                    slots[0] = Some([id, 0, 0, 0, 0, 0, wear.to_bits()]);
+                    Sticker::read(source, &model_bytes, &meshes, slots, 256)
+                };
+                let pristine = build(0.0)?;
+                let worn = build(0.95)?;
+                let [sticker] = pristine.as_slice() else { panic!("authored layout for {name}") };
+                let [worn] = worn.as_slice() else { panic!("authored worn layout for {name}") };
+                assert!(sticker.normal.is_some() && worn.scratches.is_some());
+                assert_eq!(sticker.metallic, matches!(finish, "foil" | "gold"));
+                assert_eq!(sticker.spectrum.is_some(), finish == "holo");
+                assert_eq!(sticker.glitter_normal.is_some(), finish == "glitter");
+                let mut clean_coverage = 0.0;
+                let mut worn_coverage = 0.0;
+                let mut largest_metal = 0.0f32;
+                let mut relief = 0.0f32;
+                for y in 0_u16..128 {
+                    for x in 0_u16..128 {
+                        let uv = [x, y].map(|axis| (f32::from(axis) + 0.5) / 128.0);
+                        let clean = sticker.sample(uv);
+                        clean_coverage += clean.alpha;
+                        worn_coverage += worn.sample(uv).alpha;
+                        if clean.alpha > 0.9 {
+                            largest_metal = largest_metal.max(clean.metalness);
+                            relief = relief.max(clean.normal[0].hypot(clean.normal[1]));
+                        }
+                    }
+                }
+                assert!(clean_coverage > 0.0 && worn_coverage < clean_coverage * 0.98, "{name}");
+                match finish {
+                    "foil" | "gold" => assert!(largest_metal > 0.99 && relief > 0.05),
+                    "glitter" => assert!(largest_metal > 0.1 && relief > 0.005),
+                    _ => {}
+                }
+                println!("{name}: clean coverage {clean_coverage:.1}, worn {worn_coverage:.1}, metalness {largest_metal:.3}, relief {relief:.3}");
+            }
+            Ok(())
+        }).expect("CS2 sticker finishes");
+
+        let args = (180, 572, 0.1172);
+        let clean = store
+            .build_first_person_weapon(7, Some(args), [None; 5], false, false, None)
+            .unwrap();
         let mut slots = [None; 5];
         slots[0] = Some([5342, 0, 0, 0, 0, 0, 0]);
-        super::super::with_source(&store, |source| {
-            let name = "weapons/models/ak47/weapon_rif_ak47.vmdl";
-            let bytes = source.read(name).unwrap();
-            let model = super::super::read_model(source, name).unwrap();
-            let material = source.read("stickers/antwerp2022/spir_gold.vmat").unwrap();
-            let material = decode_kv3(
-                Resource::parse(&material)
-                    .unwrap()
-                    .required(*b"DATA")
-                    .unwrap()
-                    .data,
-            )
+        let gold = store
+            .build_first_person_weapon(7, Some(args), slots, false, false, None)
             .unwrap();
-            let texture =
-                texture_name(&material, "g_tSticker0").expect("sticker texture parameter");
-            let image = vtex::read_vtex_archive_rgba_level(source.package, texture, 128)
-                .expect("sticker mip");
-            assert!(
-                image
-                    .data
-                    .as_chunks::<4>()
-                    .0
-                    .iter()
-                    .any(|pixel| pixel[3] > 0)
-            );
-            assert_eq!(
-                source
-                    .schema()
-                    .unwrap()
-                    .stickers
-                    .get(&5342)
-                    .map(String::as_str),
-                Some("antwerp2022/spir_gold")
-            );
-            let decals = Sticker::read(
-                source,
-                &bytes,
-                &super::super::weapon_body(&model, true),
-                slots,
-                256,
-            )
-            .unwrap();
-            assert_eq!(decals.len(), 1, "authored sticker layout");
-            let mut pixels = vec![0; 256 * 256 * 4];
-            decals[0].layer(&mut pixels, 256);
-            assert!(
-                pixels.iter().any(|&value| value != 0),
-                "UV decal changes raster pixels"
-            );
-            Ok(())
-        })
-        .unwrap();
-        for (first_person, paint) in [
-            (false, None),
-            (false, Some(args)),
-            (true, Some((180, 572, 0.1172))),
-        ] {
-            let build = |slots| {
-                if first_person {
-                    store.build_first_person_weapon(7, paint, slots, false, false, None)
-                } else {
-                    super::super::build_weapon_appearance(
-                        &store, 7, paint, slots, false, false, None,
-                    )
-                }
-                .unwrap()
-            };
-            let plain = build([None; 5]);
-            let sticker = build(slots);
-            assert_ne!(plain, sticker, "the sticker changes the baked bytes");
-            let (base, base_binary) = super::super::parse_model(&plain, true).unwrap();
-            let (model, binary) = super::super::parse_model(&sticker, true).unwrap();
-            if first_person {
-                assert!(
-                    model
-                        .materials
-                        .iter()
-                        .filter_map(|material| material.texture)
-                        .any(|index| model.textures[index].mips[0].width
-                            == super::super::VIEWMODEL_EDGE)
-                );
-            }
-            for (base, surface) in base
-                .materials
-                .iter()
-                .map(|material| material.surface)
-                .zip(model.materials.iter().map(|material| material.surface))
-            {
-                assert!(surface.normal.is_some());
-                assert_eq!(surface.roughness_metalness, surface.occlusion);
-                assert!(surface.occlusion.is_some());
-                assert!(base.roughness_metalness.is_some());
-            }
-            let slots = |material: &super::super::format::Material| {
-                [
-                    material.surface.normal,
-                    material.surface.roughness_metalness,
-                ]
-            };
-            for (base_slot, slot) in base
-                .materials
-                .iter()
-                .flat_map(slots)
-                .zip(model.materials.iter().flat_map(slots))
-            {
-                let base_mip = &base.textures[base_slot.unwrap()].mips[0];
-                let mip = &model.textures[slot.unwrap()].mips[0];
-                assert_eq!(
-                    &base_binary[base_mip.offset..base_mip.offset + base_mip.length],
-                    &binary[mip.offset..mip.offset + mip.length]
-                );
-            }
-            println!(
-                "AK gold sticker first_person={first_person}, paint={paint:?}: {} bytes, {}/{} materials with normal and packed PBR",
-                sticker.len(),
-                model
-                    .materials
-                    .iter()
-                    .filter(|material| material.surface.normal.is_some()
-                        && material.surface.occlusion.is_some())
-                    .count(),
-                model.materials.len()
+        let (plain, plain_binary) = super::super::parse_model(&clean, true).unwrap();
+        let (marked, marked_binary) = super::super::parse_model(&gold, true).unwrap();
+        let plain_body = plain.materials[0];
+        let marked_body = marked.materials[0];
+        let base_textures = [
+            plain_body.texture,
+            plain_body.surface.normal,
+            plain_body.surface.roughness_metalness,
+        ];
+        let sticker_textures = [
+            marked_body.texture,
+            marked_body.surface.normal,
+            marked_body.surface.roughness_metalness,
+        ];
+        for (base, marked_texture) in base_textures.into_iter().zip(sticker_textures) {
+            let base = &plain.textures[base.unwrap()].mips[0];
+            let mip = &marked.textures[marked_texture.unwrap()].mips[0];
+            assert_eq!(mip.width, super::super::VIEWMODEL_EDGE);
+            assert_ne!(
+                &plain_binary[base.offset..base.offset + base.length],
+                &marked_binary[mip.offset..mip.offset + mip.length]
             );
         }
     }

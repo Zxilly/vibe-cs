@@ -34,8 +34,8 @@ use skins::{PaintBake, PaintKit, bake_glove_paint, bake_paint};
 /// Parts of the cache keys: raise one whenever the same packages would give
 /// different bytes of that kind.
 pub const PLAYER_KIT_REVISION: u32 = 4;
-pub const AGENT_REVISION: u32 = 7;
-pub const WEAPON_REVISION: u32 = 14;
+pub const AGENT_REVISION: u32 = 8;
+pub const WEAPON_REVISION: u32 = 15;
 /// No player asset is larger.
 pub const PLAYER_ASSET_MAX_BYTES: usize = 64 * 1024 * 1024;
 
@@ -499,17 +499,20 @@ struct Painted<'a> {
 
 impl Colour for Painted<'_> {
     fn bake(&self, material: &str) -> Result<Option<PaintBake>> {
-        let painted = self
-            .paint
+        self.paint
             .map(|(kit, seed, wear)| {
                 bake_paint(self.source.package, material, kit, seed, wear, self.edge)
             })
-            .transpose()?
-            .flatten();
-        if self.stickers.is_empty() || material.contains("sticker_gaps") {
-            return Ok(painted);
+            .transpose()
+            .map(Option::flatten)
+    }
+
+    fn stickers(&self, material: &str) -> &[stickers::Sticker] {
+        if material.contains("sticker_gaps") {
+            &[]
+        } else {
+            self.stickers
         }
-        stickers::bake(self.source, material, painted, self.stickers, self.edge)
     }
 }
 

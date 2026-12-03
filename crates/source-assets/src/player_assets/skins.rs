@@ -35,6 +35,30 @@ use crate::{
     vtex::read_vtex_archive_level,
 };
 
+pub(super) struct SurfaceParams(recipe::Params);
+
+impl SurfaceParams {
+    pub(super) fn read(material: &Kv3Value) -> Result<Self> {
+        material_params(material).map(Self)
+    }
+
+    pub(super) fn texture(&self, name: &str) -> Option<&str> {
+        self.0.get(name).and_then(recipe::Value::text)
+    }
+
+    pub(super) fn vector<const N: usize>(&self, name: &str, default: [f32; N]) -> [f32; N] {
+        composite::vector(&self.0, name, default)
+    }
+
+    pub(super) fn enabled(&self, name: &str) -> bool {
+        self.vector(name, [0.0])[0] != 0.0
+    }
+}
+
+pub(super) fn sample_linear(image: &Image, u: f32, v: f32, clamp: [bool; 2]) -> [f32; 4] {
+    image.sample_clamped(u, v, clamp)
+}
+
 /// The parts of an `items_game` paint kit a bake reads.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct PaintKit<'a> {
@@ -110,7 +134,7 @@ fn surface_edge<'a>(images: impl IntoIterator<Item = &'a Option<Image>>, max: u3
         .min(max)
 }
 
-fn surface_mips(edge: u32, surface: Vec<u8>) -> PaintBake {
+pub(super) fn surface_mips(edge: u32, surface: Vec<u8>) -> PaintBake {
     PaintBake {
         edge,
         mips: composite::mip_chain(surface, edge, false),
@@ -130,17 +154,19 @@ pub(super) fn character_surface(
     max_edge: u32,
 ) -> Result<PaintBake> {
     let source = Package(package);
-    let params = material_params(material)?;
-    let enabled = |name: &str| composite::vector(&params, name, [0.0])[0] != 0.0;
-    let path = |name| params.get(name).and_then(recipe::Value::text);
+    let params = SurfaceParams::read(material)?;
     let read = |name: Option<&str>| -> Result<Option<Image>> {
         name.map(|name| source.texture(name, max_edge)).transpose()
     };
-    let aniso = enabled("F_ANISOTROPIC_GLOSS");
-    let roughness = read(if aniso { path("g_tAnisoGloss") } else { normal })?;
-    let metallic = read(path("g_tMetalness"))?;
+    let aniso = params.enabled("F_ANISOTROPIC_GLOSS");
+    let roughness = read(if aniso {
+        params.texture("g_tAnisoGloss")
+    } else {
+        normal
+    })?;
+    let metallic = read(params.texture("g_tMetalness"))?;
     let occlusion = read(occlusion)?;
-    let cloth = enabled("F_CLOTH_SHADING");
+    let cloth = params.enabled("F_CLOTH_SHADING");
     let edge = if baked_colour.is_some() {
         max_edge
     } else {
@@ -161,7 +187,11 @@ pub(super) fn character_surface(
                 (y as f32 + 0.5) / edge as f32,
             ];
             let [rx, ry, isotropic, _] = sample(&roughness, uv, [0.75; 4]);
-            let roughness = if aniso { rx.max(ry) } else { isotropic };
+            let roughness = if aniso {
+                f32::midpoint(rx, ry)
+            } else {
+                isotropic
+            };
             let [_, base_metal, cloth_mask, _] = sample(&metallic, uv, [0.0; 4]);
             let metal = baked_colour.map_or(base_metal, |bake| {
                 f32::from(bake[4 * (y * edge as usize + x) + 3]) / 255.0

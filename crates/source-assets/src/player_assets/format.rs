@@ -46,6 +46,9 @@
 //!   `HemiOct` `normal` (RG) and packed roughness, metalness and occlusion (RGB).
 //!   `occlusion` names the packed map for blue AO or a separate map for red AO.
 //!   Glass with `normalRoughnessInBlue` reads roughness from the normal map's B.
+//!   `anisotropicGloss` retains the two linear roughness axes in RG.
+//!   `skinScattering` references a linear mask (G), the sRGB diffuse falloff
+//!   lookup, and the material's curvature scale and per-channel normal softness.
 //! - `textures`: the map scene's mip layout. A two-channel normal or
 //!   roughness/metalness texture may retain its native BC5 blocks.
 //! - `attach`: on a weapon, the inverse of the bind world matrix of its root
@@ -329,6 +332,15 @@ pub(super) enum Label {
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub(super) struct SkinScattering {
+    pub(super) mask: usize,
+    pub(super) diffuse_falloff: usize,
+    pub(super) curvature_scale: f32,
+    pub(super) normal_softness: [f32; 3],
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub(super) struct SurfaceMaps {
     pub(super) normal: Option<usize>,
     pub(super) normal_roughness_in_blue: bool,
@@ -336,6 +348,10 @@ pub(super) struct SurfaceMaps {
     pub(super) occlusion: Option<usize>,
     pub(super) metalness_range: [f32; 2],
     pub(super) metalness_transition_bias: f32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) anisotropic_gloss: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) skin_scattering: Option<SkinScattering>,
 }
 
 impl Default for SurfaceMaps {
@@ -347,6 +363,8 @@ impl Default for SurfaceMaps {
             occlusion: None,
             metalness_range: [0.0; 2],
             metalness_transition_bias: 2.0,
+            anisotropic_gloss: None,
+            skin_scattering: None,
         }
     }
 }
@@ -776,6 +794,15 @@ pub(super) fn parse_model(bytes: &[u8], weapon: bool) -> Result<(SkinnedModel, &
             ),
             (material.surface.roughness_metalness, Some(Encoding::Bc5)),
             (material.surface.occlusion, Some(Encoding::R8)),
+            (material.surface.anisotropic_gloss, Some(Encoding::Bc5)),
+            (material.surface.skin_scattering.map(|skin| skin.mask), None),
+            (
+                material
+                    .surface
+                    .skin_scattering
+                    .map(|skin| skin.diffuse_falloff),
+                None,
+            ),
         ] {
             if let Some(index) = index
                 && model
@@ -785,6 +812,16 @@ pub(super) fn parse_model(bytes: &[u8], weapon: bool) -> Result<(SkinnedModel, &
             {
                 return Err(invalid("surface texture reference or encoding"));
             }
+        }
+        if let Some(skin) = material.surface.skin_scattering
+            && (!skin.curvature_scale.is_finite()
+                || skin.curvature_scale < 0.0
+                || skin
+                    .normal_softness
+                    .iter()
+                    .any(|value| !(0.0..=1.0).contains(value)))
+        {
+            return Err(invalid("skin scattering parameters"));
         }
         if !material
             .surface

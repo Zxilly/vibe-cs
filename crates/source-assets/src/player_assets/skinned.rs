@@ -7,10 +7,11 @@ use super::{
     Source,
     format::{
         Alpha, Attachment, Draw, Indices, Label, MAX_SHORT_VERTICES, MODEL, Material, Metal,
-        ModelRole, SkinnedModel,
+        ModelRole, SkinScattering, SkinnedModel,
     },
     kit::write_skeleton,
-    skins::{PaintBake, character_surface, weapon_surface},
+    skins::{PaintBake, SurfaceParams, character_surface, weapon_surface},
+    stickers::{self, Sticker},
 };
 use crate::{
     AlphaMode, Result, SourceAssetError, VtexMip,
@@ -186,6 +187,10 @@ pub(super) fn baked_levels(bake: PaintBake) -> Vec<VtexMip> {
 /// in its place.
 pub(super) trait Colour {
     fn bake(&self, material: &str) -> Result<Option<PaintBake>>;
+
+    fn stickers(&self, _material: &str) -> &[Sticker] {
+        &[]
+    }
 }
 
 /// The chosen meshes of a model, each joint on its own model bone or, with
@@ -404,7 +409,55 @@ fn material_of(
             _ => None,
         },
     };
-    let bake = colour.bake(name)?;
+    let mut bake = colour.bake(name)?;
+    let decals = if surface.shader == "csgo_weapon" && alpha == Alpha::Opaque {
+        colour.stickers(name)
+    } else {
+        &[]
+    };
+    if !decals.is_empty() {
+        let layer = surface.surface_layers.first();
+        let (packed, mut metalness_range, metalness_transition_bias) =
+            material::weapon_roughness_metalness(&data)?;
+        let paint = bake.as_mut().and_then(|paint| paint.surface.take());
+        if paint.is_some() {
+            metalness_range = [0.0, 1.0];
+        }
+        let packed = weapon_surface(
+            source.package,
+            packed,
+            layer.and_then(|layer| layer.occlusion.as_deref()),
+            paint,
+            edge,
+        )?;
+        let decals = stickers::bake(
+            source,
+            surface.color_texture.as_deref(),
+            layer.and_then(|layer| layer.normal_roughness.as_deref()),
+            bake,
+            packed,
+            metalness_range,
+            decals,
+            edge,
+        )?;
+        let index = textures.len();
+        textures.extend(
+            [decals.colour, decals.normal, decals.surface]
+                .map(|bake| (Encoding::Rgba8, baked_levels(bake))),
+        );
+        return Ok(Material {
+            texture: Some(index),
+            surface: super::format::SurfaceMaps {
+                normal: Some(index + 1),
+                roughness_metalness: Some(index + 2),
+                occlusion: Some(index + 2),
+                metalness_range: [0.0, 1.0],
+                metalness_transition_bias,
+                ..Default::default()
+            },
+            ..material
+        });
+    }
     let (baked_colour, painted_surface) = if let Some(mut bake) = bake {
         let surface = bake.surface.take();
         let index = textures.len();
@@ -450,7 +503,7 @@ fn material_of(
     } else {
         Metal::None
     };
-    let maps = if surface.shader == "csgo_weapon" {
+    let mut maps = if surface.shader == "csgo_weapon" {
         let (packed, metalness_range, metalness_transition_bias) =
             material::weapon_roughness_metalness(&data)?;
         let normal = texture(normal_path, TextureRole::Normal, indices, textures)?;
@@ -469,6 +522,7 @@ fn material_of(
             occlusion: packed,
             metalness_range: if painted { [0.0, 1.0] } else { metalness_range },
             metalness_transition_bias,
+            ..Default::default()
         }
     } else if surface.shader == "csgo_character" {
         let normal = texture(normal_path, TextureRole::Normal, indices, textures)?;
@@ -509,6 +563,34 @@ fn material_of(
             ..Default::default()
         }
     };
+    if matches!(surface.shader.as_str(), "csgo_character" | "csgo_weapon") {
+        let params = SurfaceParams::read(&data)?;
+        if params.enabled("F_ANISOTROPIC_GLOSS") {
+            maps.anisotropic_gloss = texture(
+                params.texture("g_tAnisoGloss"),
+                // HemiOctAnisoRoughness is a compiler step on the native gloss image.
+                TextureRole::Normal,
+                indices,
+                textures,
+            )?;
+        }
+        if params.enabled("F_SUBSURFACE_SCATTERING")
+            && let (Some(mask), Some(falloff)) = (
+                params.texture("g_tSssMask"),
+                params.texture("g_tDiffuseFalloff"),
+            )
+        {
+            let mask = texture(Some(mask), TextureRole::Occlusion, indices, textures)?.unwrap();
+            let diffuse_falloff =
+                texture(Some(falloff), TextureRole::Colour, indices, textures)?.unwrap();
+            maps.skin_scattering = Some(SkinScattering {
+                mask,
+                diffuse_falloff,
+                curvature_scale: params.vector("g_flCurvatureScale", [1.0])[0],
+                normal_softness: params.vector("g_vNormalSoftness", [0.0; 3]),
+            });
+        }
+    }
     Ok(Material {
         texture: colour_index,
         surface: maps,

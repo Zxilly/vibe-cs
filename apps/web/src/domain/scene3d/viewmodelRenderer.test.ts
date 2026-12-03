@@ -283,6 +283,59 @@ it.skipIf(process.env['VIBE_PLAYER_OUT'] === undefined)('poses installed AK and 
   viewmodel.dispose();
 });
 
+it.skipIf(process.env['VIBE_PLAYER_OUT'] === undefined)('keeps FalleN’s installed charm ring attached to the AK handguard during 1P motion', () => {
+  const file = (name: string) => Uint8Array.from(readFileSync(join(process.env['VIBE_PLAYER_OUT']!, name))).buffer;
+  const kit = readPlayerKit(file('player_kit.vpkt'));
+  const arms = readSkinnedModel(file('agent_5036_firstperson_gloves.vskm'), 'agent', 'firstperson');
+  const gun = readSkinnedModel(file('weapon_7_fallen_FirstPerson.vskm'), 'weapon', 'firstperson');
+  const anchor = new Vector3(10.359958, 0.4334462, 3.7355866);
+  const nameTag = gun.materials.findIndex(({ label }) => label === 'nameTag');
+  expect(nameTag).toBeGreaterThan(0);
+  const candidates = (first: number, last: number) => new Set(gun.draws
+    .filter(({ material }) => material >= first && material < last)
+    .flatMap(({ first, count }) => [...gun.indices.subarray(first, first + count)]));
+  const nearest = (vertices: ReadonlySet<number>) => {
+    let nearestIndex = -1;
+    let nearestDistance = Infinity;
+    const candidate = new Vector3();
+    for (const index of vertices) {
+      const distance = candidate.fromArray(gun.positions, index * 3).distanceTo(anchor);
+      if (distance >= nearestDistance) continue;
+      nearestDistance = distance;
+      nearestIndex = index;
+    }
+    return { index: nearestIndex, distance: nearestDistance };
+  };
+  const handguard = nearest(candidates(0, nameTag));
+  const ring = nearest(candidates(nameTag + 1, gun.materials.length));
+  expect(handguard.distance).toBeLessThan(0.05);
+  expect(ring.distance).toBeLessThan(0.15);
+
+  const subject = player();
+  const viewmodel = new FirstPersonViewmodelRenderer(() => true, playerLightingUniforms());
+  viewmodel.setModels({ kit, agents: new Map([[playerAgentKey(subject, 'firstperson')!, arms]]),
+    weapons: new Map([[playerWeaponKey(subject, 'firstperson')!, gun]]) });
+  viewmodel.setReplay([frame(100, subject), frame(112, subject, 104), frame(154, subject)], TICK_RATE);
+  const pose = (tick: number, leftHanded: boolean) => {
+    viewmodel.update({ player: subject, tick, cameraToWorld: CAMERA, leftHanded });
+    const mesh = viewmodel.scene.getObjectsByProperty('isSkinnedMesh', true)
+      .find((object): object is SkinnedMesh => object instanceof SkinnedMesh && object.geometry.getAttribute('position').array === gun.positions)!;
+    const posedVertex = (index: number) => mesh.getVertexPosition(index, new Vector3()).applyMatrix4(mesh.matrixWorld);
+    const posedRing = posedVertex(ring.index);
+    expect(posedRing.distanceTo(posedVertex(handguard.index))).toBeLessThan(0.15);
+    return posedRing;
+  };
+  try {
+    const idle = pose(103, false);
+    const firing = pose(110, false);
+    expect(firing.distanceTo(idle)).toBeGreaterThan(0.01);
+    pose(110, true);
+    expect(pose(110, false).distanceTo(firing)).toBeLessThan(1e-5);
+  } finally {
+    viewmodel.dispose();
+  }
+});
+
 describe('first-person animation selection', () => {
   const rig = createPoseRig(kitWithActions());
   function select(frames: readonly ReplayFrameRecord[], tick: number, events?: PlayerReplayEvents) {

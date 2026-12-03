@@ -7,7 +7,8 @@
 //! de4b5fd2bcd5897e56ac887f71e3ea8333281d86 (MIT).
 //! See ../../licenses/ValveResourceFormat-MIT.txt.
 //!
-//! Runtime lights are outside the static scene.
+//! Stationary local lights follow VRF `SceneLight.cs` and
+//! `lighting_barn.slang`, revision 6cb4c32582ba9726d1c1ed9ae554b45001312064 (MIT).
 use std::collections::BTreeMap;
 
 use super::{
@@ -37,6 +38,12 @@ const LIGHTMAP_VERSION: (i64, i64) = (8, 2);
 pub(super) struct MapLight {
     pub(super) lighting: Lighting<LightmapImage, Vec<u8>>,
     pub(super) probes: Probes,
+    #[allow(dead_code, reason = "consumed by the VMSC v12 serializer")]
+    pub(super) baked_local_lights: Vec<BakedLocalLight>,
+    /// Full native RG blocks when the current scene's shadow image stores
+    /// just the sun channel. BC4 and BC7 are already native in the lightmap.
+    #[allow(dead_code, reason = "consumed by the VMSC v12 serializer")]
+    pub(super) native_bc5_shadow: Option<crate::VtexMip>,
 }
 
 /// Read the lighting of a map. What is missing or unreadable is noted in
@@ -81,11 +88,12 @@ pub(super) fn load(
         (Tonemap::linear(1.0), Exposure::default(), None, None)
     };
 
-    let mut lightmap = recover(
-        lightmap(source, world, channel),
+    let (mut lightmap, native_bc5_shadow) = recover(
+        read_lightmap(source, world, channel),
         LightingFallback::Lightmap,
         fallbacks,
-    )?;
+    )?
+    .map_or((None, None), |(lightmap, native)| (Some(lightmap), native));
     if let Some(lightmap) = &mut lightmap {
         lightmap.directional = recover(
             directional(source, world, &lightmap.irradiance.level),
@@ -117,7 +125,12 @@ pub(super) fn load(
         lighting.sun_direction = sun.direction;
         lighting.sun_color = sun.color;
     }
-    Ok(MapLight { lighting, probes })
+    Ok(MapLight {
+        lighting,
+        probes,
+        baked_local_lights: baked_local_lights(entities),
+        native_bc5_shadow,
+    })
 }
 
 fn atmosphere(entities: &[Entity]) -> Atmosphere {
@@ -241,6 +254,214 @@ pub(super) fn basis([pitch, yaw, roll]: [f32; 3]) -> [[f32; 3]; 3] {
         [sr * sp * cy - cr * sy, sr * sp * sy + cr * cy, sr * cp],
         [cr * sp * cy + sr * sy, cr * sp * sy - sr * cy, cr * cp],
     ]
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+pub(crate) enum BakedLocalLightKind {
+    Barn,
+    Omni,
+    Rect,
+    Spot,
+}
+
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct BakedLocalLightShape {
+    /// Full dimensions at the luminaire, in Source units.
+    pub(crate) width: f32,
+    pub(crate) height: f32,
+    /// Reciprocal near-plane distance. Zero gives parallel projection.
+    pub(crate) inverse_near: f32,
+    pub(crate) shear: [f32; 2],
+    pub(crate) soft_x: f32,
+    pub(crate) soft_y: f32,
+    pub(crate) skirt: f32,
+    pub(crate) skirt_near: f32,
+    pub(crate) roundness: f32,
+    /// Cone half-angles in degrees.
+    pub(crate) inner_angle: f32,
+    pub(crate) outer_angle: f32,
+    pub(crate) angle_segment_half_length: f32,
+}
+
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct BakedLocalLight {
+    pub(crate) kind: BakedLocalLightKind,
+    pub(crate) position: [f32; 3],
+    pub(crate) direction: [f32; 3],
+    /// The projection's horizontal axis, i.e. up × forward as in VRF.
+    pub(crate) right: [f32; 3],
+    pub(crate) up: [f32; 3],
+    /// Linear Source 2 colour with intensity and brightness scale applied.
+    /// Modern light intensities are specified 100 Source units from the luminaire.
+    pub(crate) color: [f32; 3],
+    pub(crate) lumens: Option<f32>,
+    pub(crate) range: f32,
+    /// Constant, linear and quadratic terms for legacy spots.
+    pub(crate) falloff: [f32; 3],
+    pub(crate) shape_size: BakedLocalLightShape,
+    pub(crate) baked_shadow_index: Option<u8>,
+    pub(crate) min_roughness: f32,
+    pub(crate) render_diffuse: bool,
+    pub(crate) render_specular: bool,
+    /// Rows of the world-to-illumination-box transform, with translation in W.
+    pub(crate) illumination: Option<[[f32; 4]; 3]>,
+    pub(crate) cookie: Option<String>,
+}
+
+pub(super) fn baked_local_lights(entities: &[Entity]) -> Vec<BakedLocalLight> {
+    entities.iter().filter_map(baked_local_light).collect()
+}
+
+fn baked_local_light(entity: &Entity) -> Option<BakedLocalLight> {
+    use BakedLocalLightKind::{Barn, Omni, Rect, Spot};
+    let kind = match entity.class() {
+        "light_barn" => Barn,
+        "light_omni2" => Omni,
+        "light_rect" => Rect,
+        "light_spot" => Spot,
+        _ => return None,
+    };
+    let baked_shadow_index = entity.local_shadow_index();
+    // 0 disables direct light, 1 includes it in irradiance, 2 is fully
+    // dynamic, and 3 leaves direct evaluation to the shader.
+    let stationary = match entity.number("directlight") {
+        Some(3.0) => true,
+        None => baked_shadow_index.is_some(),
+        _ => false,
+    };
+    if !stationary || (entity.has("enabled") && !entity.flag("enabled")) {
+        return None;
+    }
+    let position = entity.vector("origin")?;
+    let [direction, right, up] = basis(entity.vector("angles").unwrap_or([0.0; 3]));
+    let range = entity.scalar("range", 512.0);
+    let size = entity.vector::<3>("size_params").unwrap_or([0.0; 3]);
+    if range <= 0.0 || (kind == Barn && (size[0] <= 0.0 || size[1] <= 0.0)) {
+        return None;
+    }
+    let (inner_angle, outer_angle) = match kind {
+        Omni => (
+            entity.scalar("inner_angle", 0.0),
+            entity.scalar("outer_angle", 180.0),
+        ),
+        Rect => (0.0, 90.0),
+        _ => (
+            entity.scalar("innerconeangle", 0.0),
+            entity.scalar("outerconeangle", 45.0),
+        ),
+    };
+    let authored_color = if kind != Spot && entity.flag("colormode") {
+        temperature_rgb(entity.scalar("colortemperature", 6600.0))
+    } else {
+        entity
+            .vector::<3>("color")
+            .unwrap_or([255.0; 3])
+            .map(|channel| (channel / 255.0).clamp(0.0, 1.0))
+    };
+    let mut falloff = [0.0; 3];
+    let brightness = if kind == Spot {
+        falloff = ["attenuation0", "attenuation1", "attenuation2"].map(|key| {
+            let value = entity.scalar(key, 0.0);
+            if value < 0.001 { 0.0 } else { value }
+        });
+        if falloff.iter().all(|&term| term <= 0.0) {
+            falloff[0] = 1.0;
+        }
+        let [constant, linear, quadratic] = falloff;
+        entity.scalar("brightness", 1.0) * (constant + 100.0 * linear + 10_000.0 * quadratic)
+    } else {
+        // The exported lumens/candelas are editor metadata. Engine brightness
+        // is the exposure value, including values below zero stops.
+        entity.scalar("brightness", 0.0).exp2()
+    } * entity.scalar("brightnessscale", 1.0);
+    let color = authored_color.map(|channel| srgb_to_linear(channel) * brightness);
+    if brightness <= 0.0 || !color.iter().all(|value| value.is_finite()) {
+        return None;
+    }
+    let shape = entity.scalar("shape", 0.0);
+    let shape_size = BakedLocalLightShape {
+        width: 2.0 * size[0].max(0.0),
+        height: 2.0 * size[1].max(0.0),
+        inverse_near: size[2].max(0.0),
+        shear: entity.vector("shear").unwrap_or([0.0; 2]),
+        soft_x: entity.scalar("soft_x", 0.25).clamp(0.0, 1.0),
+        soft_y: entity.scalar("soft_y", 0.25).clamp(0.0, 1.0),
+        skirt: entity.scalar("skirt", 0.1).clamp(0.0, 1.0),
+        skirt_near: entity.scalar("skirt_near", 0.05).clamp(0.0, 1.0),
+        roundness: if shape > 0.0 {
+            shape.min(1.0) * 0.875 + 0.125
+        } else {
+            0.0
+        },
+        inner_angle: inner_angle.clamp(0.0, 180.0),
+        outer_angle: outer_angle.clamp(0.0, 180.0),
+        angle_segment_half_length: if kind == Omni {
+            match shape {
+                1.0 | 2.0 => size[1].max(0.0),
+                0.0 => entity.scalar("luminaire_size", 0.0).max(0.0),
+                _ => 0.0,
+            }
+        } else {
+            0.0
+        },
+    };
+    let cookie = entity.path("lightcookie");
+    Some(BakedLocalLight {
+        kind,
+        position,
+        direction,
+        right,
+        up,
+        color,
+        lumens: entity
+            .has("brightness_lumens")
+            .then(|| entity.scalar("brightness_lumens", 0.0)),
+        range,
+        falloff,
+        shape_size,
+        baked_shadow_index,
+        min_roughness: entity.scalar("minroughness", 0.04).clamp(0.04, 1.0),
+        render_diffuse: !entity.has("renderdiffuse") || entity.flag("renderdiffuse"),
+        render_specular: matches!(entity.number("renderspecular"), None | Some(1.0)),
+        illumination: illumination_box(entity),
+        cookie: (!cookie.is_empty()).then_some(cookie),
+    })
+}
+
+fn illumination_box(entity: &Entity) -> Option<[[f32; 4]; 3]> {
+    if !entity.flag("precomputedfieldsvalid") {
+        return None;
+    }
+    let center = entity.vector::<3>("precomputedobborigin")?;
+    let extent = entity.vector::<3>("precomputedobbextent")?;
+    if extent.iter().any(|&value| value <= 0.0) {
+        return None;
+    }
+    let axes = basis(entity.vector("precomputedobbangles")?);
+    Some(std::array::from_fn(|index| {
+        let [x, y, z] = axes[index].map(|axis| axis * 0.999 / extent[index]);
+        [x, y, z, -(center[0] * x + center[1] * y + center[2] * z)]
+    }))
+}
+
+fn temperature_rgb(kelvin: f32) -> [f32; 3] {
+    let t = kelvin / 100.0;
+    let [r, g, b] = if t > 66.0 {
+        [
+            329.698_73 * (t - 60.0).powf(-0.133_204_76),
+            288.122_16 * (t - 60.0).powf(-0.075_514_846),
+            255.0,
+        ]
+    } else {
+        [
+            255.0,
+            99.470_8 * t.max(f32::MIN_POSITIVE).ln() - 161.119_57,
+            138.517_73 * (t - 10.0).max(f32::MIN_POSITIVE).ln() - 305.044_8,
+        ]
+    };
+    [r, g, b].map(|channel| channel.clamp(0.0, 255.0) / 255.0)
 }
 
 #[derive(Debug, PartialEq)]
@@ -461,12 +682,23 @@ fn bloom(data: &Kv3Value) -> Result<Option<Bloom>> {
     Ok(Some(bloom))
 }
 
-/// The world's irradiance and sun shadow lightmaps, their blocks as stored.
+/// The sun-only projection used by the current scene format.
+#[cfg(test)]
 fn lightmap(
     source: &mut impl AssetSource,
     world: &Kv3Value,
     channel: Option<usize>,
 ) -> Result<Lightmap<LightmapImage>> {
+    read_lightmap(source, world, channel).map(|(lightmap, _)| lightmap)
+}
+
+/// The world's irradiance and shadow lightmaps, retaining native BC5 when
+/// the current scene format needs a separate BC4 sun projection.
+fn read_lightmap(
+    source: &mut impl AssetSource,
+    world: &Kv3Value,
+    channel: Option<usize>,
+) -> Result<(Lightmap<LightmapImage>, Option<crate::VtexMip>)> {
     let info = world.field("m_worldLightingInfo")?;
     let version = (
         info.field("m_nLightmapVersionNumber")?.integer()?,
@@ -479,31 +711,54 @@ fn lightmap(
         )));
     }
     let names = items(info, "m_lightMaps")?;
-    let mut read = |file: &str| -> Result<VtexBlocks> {
-        let name = names
-            .iter()
-            .filter_map(|name| name.string().ok())
-            .find(|name| name.rsplit(['/', '\\']).next() == Some(file))
-            .ok_or_else(|| unusable(format!("the world names no {file}")))?;
-        read_vtex_lightmap(
-            &compiled(source, &name.replace('\\', "/"))?,
-            MAX_LIGHTMAP_EDGE,
-        )
-    };
-    let irradiance = read("irradiance.vtex")?;
+    let irradiance = read_vtex_lightmap(
+        &lightmap_texture(source, names, "irradiance.vtex")?,
+        MAX_LIGHTMAP_EDGE,
+    )?;
     if irradiance.format != VtexBlockFormat::Bc6h {
         return Err(unusable("irradiance lightmap is not BC6H"));
     }
-    let (shadow, shadow_mask) = shadows(read("direct_light_shadows.vtex")?, channel)?;
+    let direct_shadows = read_direct_shadow_atlas(&lightmap_texture(
+        source,
+        names,
+        "direct_light_shadows.vtex",
+    )?)?;
+    let (shadow, shadow_mask, native_bc5) = shadows(direct_shadows, channel)?;
     let uv_scale = info.field("m_vLightmapUvScale")?.vector::<2>()?;
-    Ok(Lightmap {
-        irradiance: image(Encoding::Bc6h, irradiance),
-        directional: None,
-        shadow,
-        shadow_mask,
-        // As `World.cs` reads it, a component that is not positive means one.
-        uv_scale: uv_scale.map(|scale| if scale > 0.0 { scale } else { 1.0 }),
-    })
+    Ok((
+        Lightmap {
+            irradiance: image(Encoding::Bc6h, irradiance),
+            directional: None,
+            shadow,
+            shadow_mask,
+            // As `World.cs` reads it, a component that is not positive means one.
+            uv_scale: uv_scale.map(|scale| if scale > 0.0 { scale } else { 1.0 }),
+        },
+        native_bc5,
+    ))
+}
+
+fn lightmap_texture(
+    source: &mut impl AssetSource,
+    names: &[Kv3Value],
+    file: &str,
+) -> Result<Vec<u8>> {
+    let name = names
+        .iter()
+        .filter_map(|name| name.string().ok())
+        .find(|name| name.rsplit(['/', '\\']).next() == Some(file))
+        .ok_or_else(|| unusable(format!("the world names no {file}")))?;
+    compiled(source, &name.replace('\\', "/"))
+}
+
+/// The scene-resolution mip, in native compressed blocks. The channel order
+/// stays R for BC4, RG for BC5, and RGBA for BC7. Each channel stores occlusion.
+pub(super) fn read_direct_shadow_atlas(bytes: &[u8]) -> Result<VtexBlocks> {
+    let blocks = read_vtex_lightmap(bytes, MAX_LIGHTMAP_EDGE)?;
+    if blocks.format == VtexBlockFormat::Bc6h {
+        return Err(unusable("shadow lightmap holds colour"));
+    }
+    Ok(blocks)
 }
 
 fn directional(
@@ -548,10 +803,12 @@ fn image(encoding: Encoding, blocks: VtexBlocks) -> LightmapImage {
     }
 }
 
-/// The shadow texture to ship and the weights that pick the sun's channel of
-/// it, all zero when the sun has no baked shadows. A two-channel texture ships
-/// only the sun's half of each block, which is a one-channel block as it is.
-fn shadows(mut blocks: VtexBlocks, channel: Option<usize>) -> Result<(LightmapImage, [f32; 4])> {
+/// The current scene ships BC5 as its sun projection. Keep the original RG
+/// blocks for callers that consume all channels.
+fn shadows(
+    blocks: VtexBlocks,
+    channel: Option<usize>,
+) -> Result<(LightmapImage, [f32; 4], Option<crate::VtexMip>)> {
     let stored = match blocks.format {
         VtexBlockFormat::Bc4 => 1,
         VtexBlockFormat::Bc5 => 2,
@@ -563,27 +820,261 @@ fn shadows(mut blocks: VtexBlocks, channel: Option<usize>) -> Result<(LightmapIm
             "shadow lightmap lacks the sun's channel {channel}"
         )));
     }
-    let (encoding, shipped) = match blocks.format {
-        VtexBlockFormat::Bc7 => (Encoding::Bc7, channel),
+    let (shadow, shipped, native_bc5) = match blocks.format {
+        VtexBlockFormat::Bc7 => (image(Encoding::Bc7, blocks), channel, None),
         VtexBlockFormat::Bc5 => {
             let half = channel.unwrap_or(0) * 8;
-            blocks.data = blocks
-                .data
+            let VtexBlocks {
+                width,
+                height,
+                data,
+                ..
+            } = blocks;
+            let sun_data = data
                 .as_chunks::<16>()
                 .0
                 .iter()
                 .flat_map(|block| block[half..half + 8].iter().copied())
                 .collect();
-            (Encoding::Bc4, channel.map(|_| 0))
+            (
+                LightmapImage {
+                    encoding: Encoding::Bc4,
+                    level: crate::VtexMip {
+                        width,
+                        height,
+                        data: sun_data,
+                    },
+                },
+                channel.map(|_| 0),
+                Some(crate::VtexMip {
+                    width,
+                    height,
+                    data,
+                }),
+            )
         }
-        _ => (Encoding::Bc4, channel),
+        _ => (image(Encoding::Bc4, blocks), channel, None),
     };
     let mut mask = [0.0; 4];
     if let Some(channel) = shipped {
         mask[channel] = 1.0;
     }
-    Ok((image(encoding, blocks), mask))
+    Ok((shadow, mask, native_bc5))
 }
 
 #[cfg(test)]
 pub(super) mod tests;
+
+#[cfg(test)]
+mod baked_local_light_tests {
+    use super::*;
+    use crate::{Cs2AssetStore, VpkArchive, map_render::MapRenderReport};
+
+    fn light_with(kind: &str, fields: &[(&str, Kv3Value)]) -> Entity {
+        let mut values = BTreeMap::from([
+            ("classname".to_owned(), Kv3Value::String(kind.to_owned())),
+            ("origin".to_owned(), Kv3Value::String("0 0 0".to_owned())),
+            (
+                "size_params".to_owned(),
+                Kv3Value::String("4 8 0.5".to_owned()),
+            ),
+        ]);
+        values.extend(
+            fields
+                .iter()
+                .map(|(key, value)| ((*key).to_owned(), value.clone())),
+        );
+        Entity::new(&values)
+    }
+
+    #[test]
+    fn only_stationary_lights_add_a_direct_term() {
+        use Kv3Value::{Bool, Float, Integer, String as Text};
+        let entities = [
+            light_with("light_barn", &[("directlight", Integer(1))]),
+            light_with(
+                "light_barn",
+                &[
+                    ("directlight", Integer(1)),
+                    ("bakedshadowindex", Integer(1)),
+                ],
+            ),
+            light_with("light_barn", &[("directlight", Integer(2))]),
+            light_with("light_barn", &[("bakedshadowindex", Float(1.25))]),
+            light_with("light_barn", &[("bakedshadowindex", Integer(0))]),
+            light_with(
+                "light_barn",
+                &[
+                    ("directlight", Integer(0)),
+                    ("bakedshadowindex", Integer(1)),
+                ],
+            ),
+            light_with(
+                "light_barn",
+                &[("directlight", Integer(3)), ("enabled", Bool(false))],
+            ),
+            light_with("light_barn", &[("BakedShadowIndex", Text("2".to_owned()))]),
+            light_with(
+                "light_omni2",
+                &[
+                    ("directlight", Integer(3)),
+                    ("bakedshadowindex", Integer(1)),
+                ],
+            ),
+            light_with("light_rect", &[("directlight", Integer(3))]),
+            light_with("light_spot", &[("bakelightindex", Integer(3))]),
+        ];
+        let extracted = baked_local_lights(&entities);
+        assert_eq!(
+            extracted
+                .iter()
+                .map(|light| (light.kind, light.baked_shadow_index))
+                .collect::<Vec<_>>(),
+            [
+                (BakedLocalLightKind::Barn, Some(2)),
+                (BakedLocalLightKind::Omni, Some(1)),
+                (BakedLocalLightKind::Rect, None),
+                (BakedLocalLightKind::Spot, Some(3)),
+            ]
+        );
+    }
+
+    #[test]
+    fn extracts_hdr_exposure_geometry_and_kelvin_mode() {
+        use Kv3Value::{Float, Integer, String as Text};
+        let entity = light_with(
+            "light_barn",
+            &[
+                ("directlight", Integer(3)),
+                ("brightness", Float(-1.0)),
+                ("brightnessscale", Float(0.5)),
+                ("brightness_lumens", Integer(1875)),
+                ("color", Text("255 0 0".to_owned())),
+                ("colormode", Integer(1)),
+                ("colortemperature", Integer(25000)),
+                ("angles", Text("0 90 0".to_owned())),
+                ("shear", Text("3 -4".to_owned())),
+            ],
+        );
+        let light = baked_local_light(&entity).unwrap();
+        assert!((light.color[2] - 0.25).abs() < 1e-6);
+        assert!(light.color[0] < light.color[1] && light.color[1] < light.color[2]);
+        assert_eq!(light.lumens, Some(1875.0));
+        assert_eq!(light.shape_size.width, 8.0);
+        assert_eq!(light.shape_size.height, 16.0);
+        assert_eq!(light.shape_size.inverse_near, 0.5);
+        assert_eq!(light.shape_size.shear, [3.0, -4.0]);
+        assert!((light.direction[1] - 1.0).abs() < 1e-6);
+        assert!((light.right[0] + 1.0).abs() < 1e-6);
+        assert_eq!(light.up, [0.0, 0.0, 1.0]);
+    }
+
+    #[test]
+    fn retains_both_bc5_channels_with_the_current_scene_sun_projection() {
+        let data: Vec<u8> = (0..32).collect();
+        let blocks = VtexBlocks {
+            format: VtexBlockFormat::Bc5,
+            width: 8,
+            height: 4,
+            depth: 1,
+            data: data.clone(),
+        };
+        let (sun, mask, native) = shadows(blocks, Some(0)).unwrap();
+        let native = native.unwrap();
+        assert_eq!((native.width, native.height), (8, 4));
+        assert_eq!(native.data, data);
+        assert_eq!(sun.encoding, Encoding::Bc4);
+        assert_eq!(sun.level.data, (0..8).chain(16..24).collect::<Vec<_>>());
+        assert_eq!(mask, [1.0, 0.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    #[ignore = "requires VIBE_CS2_INSTALL pointing at a real CS2 installation"]
+    fn installed_baked_local_lights_and_shadow_channels() {
+        use VtexBlockFormat::{Bc4, Bc5, Bc7};
+        use texture2ddecoder::{decode_bc4_block, decode_bc5_block, decode_bc7_block};
+
+        type DecodeBlock = fn(&[u8], &mut [u32]);
+        let store = Cs2AssetStore::open(std::env::var_os("VIBE_CS2_INSTALL").unwrap()).unwrap();
+        for (map, format, expected_barn, expected_omni) in [
+            ("de_train", Bc7, [16, 14, 4], [0; 3]),
+            ("de_nuke", Bc7, [7, 4, 3], [0; 3]),
+            ("de_overpass", Bc7, [6, 4, 2], [5, 3, 0]),
+            ("de_inferno", Bc5, [5, 0, 0], [1, 0, 0]),
+            ("de_ancient", Bc7, [5, 1, 0], [0; 3]),
+            ("de_anubis", Bc5, [1, 0, 0], [0; 3]),
+            ("de_mirage", Bc4, [0; 3], [0; 3]),
+            ("de_dust2", Bc7, [1, 1, 0], [0; 3]),
+        ] {
+            let package = VpkArchive::open(store.map_package_path(map).unwrap()).unwrap();
+            let mut source = super::super::Packages(&[&package]);
+            let world = source
+                .data(&format!("maps/{map}/world.vwrld"))
+                .unwrap()
+                .unwrap();
+            let mut report = MapRenderReport::default();
+            let entities = super::super::entities::read(&mut source, &world, &mut report).unwrap();
+            let lights = baked_local_lights(&entities);
+            let mut barn = [0; 3];
+            let mut omni = [0; 3];
+            for light in &lights {
+                let slot = usize::from(light.baked_shadow_index.unwrap() - 1);
+                match light.kind {
+                    BakedLocalLightKind::Barn => barn[slot] += 1,
+                    BakedLocalLightKind::Omni => omni[slot] += 1,
+                    other => panic!("{map}: unexpected {other:?}"),
+                }
+                assert!(light.illumination.is_some(), "{map}: missing baked bounds");
+            }
+            assert_eq!((barn, omni), (expected_barn, expected_omni), "{map}");
+            assert_eq!(probe_sun_channel(&entities), Some(0), "{map}");
+
+            let bytes = compiled(
+                &mut source,
+                &format!("maps/{map}/lightmaps/direct_light_shadows.vtex"),
+            )
+            .unwrap();
+            let atlas = read_direct_shadow_atlas(&bytes).unwrap();
+            assert_eq!(atlas.format, format, "{map}");
+            assert_eq!(
+                (atlas.width, atlas.height, atlas.depth),
+                (4096, 4096, 1),
+                "{map}"
+            );
+            let (channels, stride, decode): (_, _, DecodeBlock) = match format {
+                Bc4 => (1, 8, decode_bc4_block),
+                Bc5 => (2, 16, decode_bc5_block),
+                Bc7 => (4, 16, decode_bc7_block),
+                VtexBlockFormat::Bc6h => unreachable!(),
+            };
+            let mut texels = [0; 16];
+            let mut ranges = [(u8::MAX, 0); 4];
+            for block in atlas.data.chunks_exact(stride) {
+                decode(block, &mut texels);
+                for pixel in texels {
+                    let [b, g, r, a] = pixel.to_le_bytes();
+                    for ((min, max), value) in ranges[..channels].iter_mut().zip([r, g, b, a]) {
+                        *min = (*min).min(value);
+                        *max = (*max).max(value);
+                    }
+                }
+            }
+            for slot in 1..4 {
+                if barn[slot - 1] + omni[slot - 1] > 0 {
+                    assert!(
+                        slot < channels && ranges[slot].0 < ranges[slot].1,
+                        "{map} slot {slot}"
+                    );
+                }
+            }
+            if map == "de_train" {
+                assert!(ranges[0].0 > 230, "{ranges:?}");
+            }
+            eprintln!(
+                "{map}: {} local lights, G/B/A barn {barn:?}, omni {omni:?}, {format:?} {:?}",
+                lights.len(),
+                &ranges[..channels]
+            );
+        }
+    }
+}

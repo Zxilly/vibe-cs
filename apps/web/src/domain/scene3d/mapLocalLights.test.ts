@@ -1,0 +1,128 @@
+import { Frustum, Matrix4, PerspectiveCamera, Vector3 } from 'three';
+import { describe, expect, it } from 'vitest';
+import {
+  createBakedLocalLightUniforms,
+  MAX_BAKED_LOCAL_LIGHTS,
+  selectActiveLocalLights,
+} from './mapLocalLights';
+import type { BakedLocalLight } from './mapLocalLights';
+import type { Point3 } from './sceneMath';
+
+function light(position: Point3, overrides: Partial<BakedLocalLight> = {}): BakedLocalLight {
+  return {
+    kind: 'Omni',
+    position,
+    direction: [1, 0, 0],
+    right: [0, 1, 0],
+    up: [0, 0, 1],
+    color: [0.01, 0.02, 0.04],
+    lumens: null,
+    range: 5,
+    falloff: [0, 0, 0],
+    shapeSize: {
+      width: 8,
+      height: 12,
+      inverseNear: 0,
+      shear: [0, 0],
+      softX: 0.25,
+      softY: 0.5,
+      skirt: 0.25,
+      skirtNear: 0,
+      roundness: 0,
+      innerAngle: 0,
+      outerAngle: 180,
+      angleSegmentHalfLength: 0,
+    },
+    bakedShadowIndex: 1,
+    minRoughness: 0.04,
+    renderDiffuse: true,
+    renderSpecular: true,
+    illumination: null,
+    cookie: null,
+    ...overrides,
+  };
+}
+
+function cameraFrustum() {
+  const camera = new PerspectiveCamera(60, 1, 1, 300);
+  camera.updateMatrixWorld();
+  return new Frustum().setFromProjectionMatrix(
+    new Matrix4().multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse),
+  );
+}
+
+describe('baked local light selection', () => {
+  it('chooses the closest 16 in Three coordinates and reuses storage', () => {
+    const lights = Array.from({ length: 34 }, (_, i) => light([0, 34 - i, 0]));
+    const camera = new Vector3();
+    const active = selectActiveLocalLights(lights, camera, 64);
+    expect(active).toHaveLength(MAX_BAKED_LOCAL_LIGHTS);
+    expect(active.map((candidate) => candidate.position[1])).toEqual(
+      Array.from({ length: 16 }, (_, i) => i + 1),
+    );
+    camera.z = -34;
+    expect(selectActiveLocalLights(lights, camera)).toBe(active);
+    const pair = selectActiveLocalLights(lights, camera, 2);
+    expect(pair).toEqual(lights.slice(0, 2));
+    expect(selectActiveLocalLights(lights, camera, 0)).toHaveLength(0);
+    expect(selectActiveLocalLights(lights, camera, 2)).toBe(pair);
+  });
+
+  it('retains offscreen emitters that reach the frustum and rejects distant volumes behind it', () => {
+    const outside = light([0, -20, 0]);
+    const reaching = light([35, 45, 0], { range: 30 });
+    const inside = light([0, 80, 0]);
+    const active = selectActiveLocalLights([outside, reaching, inside], new Vector3(), 16, cameraFrustum());
+    expect(active).toEqual([reaching, inside]);
+  });
+
+  it('uses the baked volume rather than the shape origin to cull a cropped barn light', () => {
+    const barn = light([0, -30, 0], {
+      kind: 'Barn',
+      illumination: [
+        [0.1, 0, 0, 0],
+        [0, 0.1, 0, -5],
+        [0, 0, 0.1, 0],
+      ],
+    });
+    expect(selectActiveLocalLights([barn], new Vector3(), 16, cameraFrustum())).toEqual([barn]);
+  });
+});
+
+describe('baked local light bindings', () => {
+  it('packs native shadow slots, authored intensity and the Three world transform', () => {
+    const barn = light([5, 30, 10], { kind: 'Barn', bakedShadowIndex: 3, renderSpecular: false });
+    const point = light([0, 50, 0], { bakedShadowIndex: null });
+    const binding = createBakedLocalLightUniforms([barn, point]);
+    binding.update(new Vector3(), cameraFrustum());
+    const { mapLocalLightCount, mapLocalLightData } = binding.uniforms;
+    const { width, height } = mapLocalLightData.value.image;
+    const data = mapLocalLightData.value.image.data!;
+    expect(mapLocalLightCount.value).toBe(2);
+    expect([width, height]).toEqual([12, 16]);
+    expect([...data.slice(0, 4)]).toEqual([5, 10, -30, 5]);
+    expect([...data.slice(4, 8)]).toEqual([...new Float32Array([0.01, 0.02, 0.04]), 3]);
+    expect(data[47]).toBe(1);
+    expect([...data.slice(52, 56)]).toEqual([100, 200, 400, -1]);
+    binding.dispose();
+  });
+
+  it('uploads only for changed active rows while the texture and uniforms stay stable', () => {
+    const camera = new Vector3();
+    const binding = createBakedLocalLightUniforms([
+      light([0, 20, 0], { bakedShadowIndex: 1 }),
+      light([0, 60, 0], { bakedShadowIndex: 2 }),
+    ]);
+    const texture = binding.uniforms.mapLocalLightData.value;
+    binding.update(camera);
+    const uploaded = texture.version;
+    binding.update(camera);
+    expect(texture.version).toBe(uploaded);
+    camera.z = -60;
+    binding.update(camera);
+    expect(texture.version).toBe(uploaded + 1);
+    expect(binding.uniforms.mapLocalLightData.value).toBe(texture);
+    expect(texture.image.data![7]).toBe(2);
+    binding.dispose();
+  });
+});

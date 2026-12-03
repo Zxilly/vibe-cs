@@ -143,6 +143,10 @@ fn surface() -> SurfaceMaterial {
         alpha: AlphaMode::Opaque,
         opacity: 1.0,
         two_sided: false,
+        no_shadow_cast: false,
+        alpha_edge_strength: None,
+        uv_model_scale_axes: [None; 2],
+        two_texture: None,
         overlay: false,
         second_uv_set: false,
         surface_layers: Vec::new(),
@@ -172,6 +176,7 @@ fn batch(
         BatchLight::Vertex(vec![[128, 128, 128, 255]; positions.len()])
     };
     MapRenderBatch {
+        distance_fade: None,
         material: material.to_owned(),
         surface,
         response: Default::default(),
@@ -380,7 +385,9 @@ fn layer(texture: &str, uv_set: u8, uv: [f32; 6]) -> HeightLayer<String> {
         texture: texture.to_owned(),
         height: "fixture/height.vtex".to_owned(),
         params: LayerParams {
+            distance_softness: None,
             border_roughness: None,
+            occlusion: None,
             uv_set,
             uv,
             correct: None,
@@ -654,6 +661,7 @@ fn golden_scene() -> SceneInput {
             fog: Default::default(),
             sun_direction: [-0.36, 0.48, 0.8],
             sun_color: [3.0, 2.25, 1.375],
+            sun_shadow: None,
             exposure: super::Exposure {
                 enabled: true,
                 min: 0.5,
@@ -673,6 +681,9 @@ fn golden_scene() -> SceneInput {
                 blur_strength: 0.125,
                 threshold: 1.0,
                 threshold_width: 1.5,
+                skybox_strength: None,
+                start_value: None,
+                blend_mode: None,
                 weights: [0.1, 0.2, 0.3, 0.15, 0.25],
                 tints: [
                     [1.0, 0.75, 0.5],
@@ -725,6 +736,8 @@ fn golden_scene() -> SceneInput {
             },
             sun_direction: [0.0, 0.6, 0.8],
             sun_color: [2.0, 2.0, 1.5],
+            fog: None,
+            fog_backdrop: None,
             batches: vec![horizon],
             effects: Default::default(),
             ambient: Default::default(),
@@ -1637,7 +1650,7 @@ fn rejects_damaged_artifacts() {
         // Blends.
         |m| layers(m)[1].texture = 99,
         |m| layers(m)[0].height = 1,
-        |m| layers(m).truncate(1),
+        |m| layers(m).clear(),
         |m| layers(m)[0].params.uv_set = 3,
         |m| layers(m)[0].params.vertex_color_mode = 3,
         |m| m.materials[2].texture = Some(4),

@@ -11,7 +11,7 @@ import type { WaterOpaqueSceneUniforms } from './mapSceneMaterials';
 import { tonemapCurve } from './mapSceneMath';
 import { TONEMAP } from './mapSceneShaders';
 import { sourceAmbientOcclusionComposite, SourceAmbientOcclusionPass } from './sourceAmbientOcclusion';
-import { SourceBloom, sourceEffectsOnlyBloom } from './sourceBloom';
+import { SourceBloom, sourceBloomStrengths, sourceEffectsOnlyBloom } from './sourceBloom';
 import { exposureVertex, SourceExposure, type SourceExposureMetering } from './sourceExposure';
 
 const defaultAmbientOcclusionStrength = 0.35;
@@ -180,7 +180,7 @@ export class ScenePostProcess {
     const exposure = lighting.exposure;
     this.scalar = curve.scale / (2.8 * exposure.biasScale);
     this.autoExposure = exposure.enabled && exposure.max > exposure.min ? new SourceExposure({ ...exposure, ...exposure.metering }) : null;
-    const { addStrength, screenStrength, blurStrength } = settings;
+    const [addStrength, screenStrength, blurStrength] = sourceBloomStrengths(settings);
     const strongest = Math.max(addStrength, screenStrength, blurStrength);
     this.hasSceneBloom = lighting.bloom !== null && strongest > 0;
     const normalized = strongest >= 1e-5
@@ -346,7 +346,11 @@ export class ScenePostProcess {
       renderer.clear(true, false, false);
       renderer.render(effects, camera);
     }
-    if (this.multisampled !== null) this.multisampled.resolve(this.sceneColor, renderer.getContext().COLOR_BUFFER_BIT, false);
+    const useBloomDepth = this.hasSceneBloom && (this.lighting.bloom?.skyboxStrength ?? 1) !== 1;
+    if (this.multisampled !== null) {
+      const gl = renderer.getContext();
+      this.multisampled.resolve(this.sceneColor, gl.COLOR_BUFFER_BIT | (useBloomDepth ? gl.DEPTH_BUFFER_BIT : 0), false);
+    }
     else renderer.setRenderTarget(null);
     if (!this.ambientOcclusionPrepared) {
       this.aoDepth.value = null;
@@ -366,7 +370,7 @@ export class ScenePostProcess {
     if (this.hasBloom.value) {
       this.bloomColor.value = this.bloom.render(renderer, this.sceneColor.texture,
         effects === null ? null : this.effectColor.texture, width, height, this.scalar, this.lighting.bloom,
-        this.lighting.exposure.biasScale, this.exposureTexture.value);
+        this.lighting.exposure.biasScale, this.exposureTexture.value, useBloomDepth ? this.sceneColor.depthTexture! : null);
     }
     this.ambientOcclusionPrepared = false;
     renderer.render(this.scene, this.camera);

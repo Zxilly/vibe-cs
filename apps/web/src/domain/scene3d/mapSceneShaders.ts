@@ -80,9 +80,17 @@ vec3 mapIblTile(float slice, vec3 direction, float roughness) {
 float mapIblLane(vec4 entry, int lane) {
   return lane < 2 ? (lane == 0 ? entry.x : entry.y) : (lane == 2 ? entry.z : entry.w);
 }
-vec3 sampleLocalReflection(vec3 worldPos, vec3 worldReflectDir, float roughness) {
+vec3 sampleLocalReflection(vec3 worldPos, vec3 worldReflectDir, float roughness, out vec4 normalization) {
   roughness = clamp(roughness, 0.0, 1.0);
+  #ifdef MAP_WETNESS
+    // The environment shader's wet reflection selects its mip from the
+    // square root of the surface roughness. Projection still uses roughness.
+    float probeMipRoughness = sqrt(roughness);
+  #else
+    float probeMipRoughness = roughness;
+  #endif
   vec3 result = vec3(0.0);
+  normalization = vec4(0.0);
   float remaining = 1.0;
   if (mapHasLocalIbl) {
     vec3 p = mapToSource(worldPos);
@@ -100,7 +108,7 @@ vec3 sampleLocalReflection(vec3 worldPos, vec3 worldReflectDir, float roughness)
           if (lane == 0) overflow = mapIblEntry(int(header.y) + ((i - 2) >> 2));
           probe = int(mapIblLane(overflow, lane));
         }
-        int at = mapIblFirstProbe + probe * 7;
+        int at = mapIblFirstProbe + probe * 8;
         vec4 low = mapIblEntry(at + 3), high = mapIblEntry(at + 4);
         bool axisAligned = low.w < 0.0;
         mat3 worldToBox = mat3(1.0);
@@ -144,7 +152,8 @@ vec3 sampleLocalReflection(vec3 worldPos, vec3 worldReflectDir, float roughness)
           }
         }
         float slice = axisAligned ? -low.w - 1.0 : low.w;
-        result += remaining * weight * mapIblTile(slice, corrected, roughness);
+        result += remaining * weight * mapIblTile(slice, corrected, probeMipRoughness);
+        normalization += remaining * weight * mapIblEntry(at + 7);
         remaining *= 1.0 - weight;
         if (++samples == 2 || remaining < 0.01) break;
       }
@@ -152,6 +161,11 @@ vec3 sampleLocalReflection(vec3 worldPos, vec3 worldReflectDir, float roughness)
   }
   if (remaining > 0.0) result += remaining * sampleMapSky(worldReflectDir, roughness * mapSkyMaxLod);
   return result;
+}
+
+vec3 sampleLocalReflection(vec3 worldPos, vec3 worldReflectDir, float roughness) {
+  vec4 normalization;
+  return sampleLocalReflection(worldPos, worldReflectDir, roughness, normalization);
 }
 
 vec3 sampleSurfaceReflection(vec3 position, vec3 ray, vec3 normal, float roughness, float metalness, vec3 irradiance) {
@@ -162,10 +176,12 @@ vec3 sampleSurfaceReflection(vec3 position, vec3 ray, vec3 normal, float roughne
     // from the ratio of the lightmap to the probe's diffuse lobe.
     float lightmapAmount = mapHasLocalIbl ? clamp((roughness - 0.2) * 10.0, 0.0, 1.0) * (1.0 - metalness) : 0.0;
     if (lightmapAmount < 1.0) {
-      result = sampleLocalReflection(position, ray, roughness);
+      vec4 normalization;
+      result = sampleLocalReflection(position, ray, roughness, normalization);
       const vec3 luma = vec3(0.2125, 0.7154, 0.0721);
       if (mapHasLocalIbl) {
-        float probeLuminance = dot(sampleLocalReflection(position, normal, 1.0), luma);
+        float probeLuminance = normalization.w > 0.0 ? dot(vec4(mapToSource(normal), 1.0), normalization)
+          : dot(sampleLocalReflection(position, normal, 1.0), luma);
         float visibility = probeLuminance > 1e-4 ? min(1.0, dot(irradiance, luma) / probeLuminance) : 1.0;
         result = mix(result * visibility, irradiance, lightmapAmount);
       }
@@ -230,6 +246,15 @@ uniform vec3 mapGradientFogColor;
 uniform vec4 mapCubemapFog;
 uniform vec3 mapCubemapFogHeight;
 uniform float mapCubemapFogLod;
+uniform vec2 mapFogCubeYaw;
+uniform vec3 mapFogCubeIntensity;
+uniform float mapFogCubeMaxLod;
+#if defined(MAP_FOG_OWN_CUBE) || defined(PLAYER_ACTOR)
+  uniform samplerCube mapFogCube;
+  #define FOG_CUBE mapFogCube
+#else
+  #define FOG_CUBE skyCube
+#endif
 uniform vec3 mapFogWorldOrigin;
 uniform float mapFogWorldScale;
 float mapFogAmount(vec4 range, vec3 height, float distance, float altitude) {
@@ -245,13 +270,16 @@ vec4 mapFogTransfer(vec3 worldPos, vec3 eye) {
   float altitude = worldPos.y * mapFogWorldScale + mapFogWorldOrigin.y;
   float distance = length(ray);
   float gradient = mapGradientFog.z > 0.0 ? mapFogAmount(mapGradientFog, mapGradientFogHeight, distance, altitude) : 0.0;
-  float cube = mapHasSky && mapCubemapFog.z > 0.0 ? mapFogAmount(mapCubemapFog, mapCubemapFogHeight, distance, altitude) : 0.0;
+  float cube = mapCubemapFog.z > 0.0 ? mapFogAmount(mapCubemapFog, mapCubemapFogHeight, distance, altitude) : 0.0;
   // Sub-8-bit opacity is negligible here and is common on long-range fog in interiors.
   if (cube < 1.0 / 512.0) cube = 0.0;
   vec3 scatter = mapGradientFogColor * gradient * (1.0 - cube);
   if (cube > 0.0) {
-    float lod = clamp(1.0 - cube * mapCubemapFogLod, 0.0, 1.0) * mapSkyMaxLod;
-    scatter += cube * sampleMapSky(ray, lod);
+    float lod = clamp(1.0 - cube * mapCubemapFogLod, 0.0, 1.0) * mapFogCubeMaxLod;
+    vec3 v = mapToSource(ray);
+    vec3 direction = vec3(mapFogCubeYaw.x * v.x + mapFogCubeYaw.y * v.y,
+      -mapFogCubeYaw.y * v.x + mapFogCubeYaw.x * v.y, v.z);
+    scatter += cube * textureLod(FOG_CUBE, direction, lod).rgb * mapFogCubeIntensity;
   }
   return vec4(scatter, (1.0 - gradient) * (1.0 - cube));
 }
@@ -363,6 +391,10 @@ varying vec3 vMapView;
   varying vec4 vLayerUv01;
   varying vec4 vLayerUv23;
 #endif
+#ifdef MAP_TWO_TEXTURE
+  uniform vec2 mapPrimaryUvRate;
+  uniform float mapMaterialTime;
+#endif
 #ifdef MAP_BLEND_HEIGHT
   attribute vec4 mapColor;
   uniform vec3 colorTint;
@@ -433,6 +465,9 @@ vTint = vec4(mix(
     layerUv[i] = vec2(dot(layerRowU[i], source), dot(layerRowV[i], source));
   }
   vLayerUv01 = vec4(layerUv[0], layerUv[1]);
+  #ifdef MAP_TWO_TEXTURE
+    vLayerUv01.xy += fract(mapPrimaryUvRate * mapMaterialTime);
+  #endif
   vLayerUv23 = vec4(layerUv[2], layerUv[3]);
 #endif
 #ifdef MAP_BLEND_HEIGHT
@@ -551,15 +586,17 @@ vec4 mapLighting() { return mapLighting(1.0); }
 `;
 
 const HEIGHT_BLEND = `
+#if MAP_LAYERS > 1
 #ifdef MAP_LAYER_COLOR_ALIAS_2
   #define layerColor2 MAP_LAYER_COLOR_ALIAS_2
 #else
   uniform sampler2D layerColor2;
 #endif
+#endif
 #ifndef MAP_HEIGHT_SLICE_1
   uniform sampler2D layerHeight1;
 #endif
-#ifndef MAP_HEIGHT_SLICE_2
+#if MAP_LAYERS > 1 && !defined(MAP_HEIGHT_SLICE_2)
   #ifdef MAP_LAYER_HEIGHT_ALIAS_2
     #define layerHeight2 MAP_LAYER_HEIGHT_ALIAS_2
   #else
@@ -593,6 +630,8 @@ uniform vec3 layerRowU[4];
 uniform vec3 layerRowV[4];
 uniform float layerSet[4];
 uniform vec4 heightBand[3];   // scale, zero point, softness, mask with height
+uniform vec2 heightResolution[MAP_LAYERS];
+uniform float blendDistanceSoftness;
 uniform vec4 layerMix[3];     // underlying influence, colour overlay, colour replace, model tint
 uniform vec4 layerMask[3];    // tint mask contrast and brightness, vertex colour mode
 uniform vec4 correctRows[9];
@@ -684,6 +723,14 @@ float tintMaskOf(float height, int layer) {
   return clamp(((height - 0.5) * layerMask[layer].x + 0.5) * layerMask[layer].y, 0.0, 1.0);
 }
 
+float blendHeightSoftness(float height, vec2 coordinate, int layer) {
+  // WebGL 2 has no textureQueryLod. Derive the level from the texel footprint.
+  vec2 x = dFdx(coordinate) * heightResolution[layer];
+  vec2 y = dFdy(coordinate) * heightResolution[layer];
+  float lod = 0.5 * log2(max(1.0, max(dot(x, x), dot(y, y))));
+  return lod * lod * (0.0125 + fwidth(height)) * 0.02 * blendDistanceSoftness;
+}
+
 float facingMask(int index, vec3 normal) {
   if (facing[index].w < 0.5) return 1.0;
   float towards = dot(facing[index].xyz, normal);
@@ -731,7 +778,9 @@ Carry blendBand(Carry below, float paint, float rawHeight, int layer, float soft
 vec3 combineLayer(vec3 color, vec3 upper, float weight, int layer) {
   float composite = weight > 0.05 ? weight : 0.0;
   if (layerMix[layer].y > 0.0) {
-    color *= mix(vec3(1.0), sRGBTransferOETF(vec4(clamp(upper, 0.0, 1.0), 1.0)).rgb * 2.0, composite * layerMix[layer].y);
+    // The native overlay takes the post-border color, including values above
+    // one produced by Mod2x. The sRGB transfer does not clip that range.
+    color *= mix(vec3(1.0), sRGBTransferOETF(vec4(upper, 1.0)).rgb * 2.0, composite * layerMix[layer].y);
   }
   return mix(color, upper, composite * layerMix[layer].z);
 }
@@ -752,20 +801,31 @@ vec4 blendHeightLayers() {
   vec3 normal = vec3(world.x, -world.z, world.y);
 
   vec4 color1 = sampleLayer(map, 0, vLayerUv01.xy, normal, dx, dy);
-  vec4 color2 = sampleLayer(layerColor2, 1, vLayerUv01.zw, normal, dx, dy);
   #ifdef MAP_HEIGHT_SLICE_1
     vec4 height1 = sampleHeightArray(float(MAP_HEIGHT_SLICE_1), 0, vLayerUv01.xy, normal, dx, dy);
   #else
     vec4 height1 = sampleLayer(layerHeight1, 0, vLayerUv01.xy, normal, dx, dy);
   #endif
+  float tintMask1 = tintMaskOf(height1.g, 0);
+  vec3 albedo1 = layerAlbedo(color1.rgb, tintMask1, 0);
+  #ifdef SURFACE_CAPTURE_AO_0
+    surfacePackedAo.x = SURFACE_CAPTURE_AO_0;
+  #endif
+  #if MAP_LAYERS == 1
+    #ifdef MAP_WETNESS
+      wetHeight = wetLayerHeight(height1.r, heightBand[0].xy);
+      wetDarkeningStrength = wetDarkening.x;
+    #endif
+    float vertexMask = layerMask[0].z == 0.0 ? tintMask1 : float(layerMask[0].z == 1.0);
+    return vec4(albedo1 * mix(vec3(1.0), vVertexPaint, vertexMask), color1.a);
+  #else
+  vec4 color2 = sampleLayer(layerColor2, 1, vLayerUv01.zw, normal, dx, dy);
   #ifdef MAP_HEIGHT_SLICE_2
     vec4 height2 = sampleHeightArray(float(MAP_HEIGHT_SLICE_2), 1, vLayerUv01.zw, normal, dx, dy);
   #else
     vec4 height2 = sampleLayer(layerHeight2, 1, vLayerUv01.zw, normal, dx, dy);
   #endif
-  float tintMask1 = tintMaskOf(height1.g, 0);
   float tintMask2 = tintMaskOf(height2.g, 1);
-  vec3 albedo1 = layerAlbedo(color1.rgb, tintMask1, 0);
   vec3 albedo2 = layerAlbedo(color2.rgb, tintMask2, 1);
   #if MAP_LAYERS == 3
     vec4 color3 = sampleLayer(layerColor3, 2, vLayerUv23.xy, normal, dx, dy);
@@ -780,13 +840,23 @@ vec4 blendHeightLayers() {
     float tintMask3 = 0.0;
   #endif
 
-  float paint2 = clamp(vPaint.x * 1.1 - 0.05, 0.0, 1.0) * facingMask(0, normal);
-  float softness2 = max(min(vPaint.w + heightBand[1].z, 1.0), 1e-4);
+  float rawPaint2 = clamp(vPaint.x * 1.1 - 0.05, 0.0, 1.0);
+  float rawPaint3 = 0.0;
+  #if MAP_LAYERS == 3
+    rawPaint3 = clamp(vPaint.y * 1.1 - 0.05, 0.0, 1.0);
+  #endif
+  vec3 heightWeights = normalize(vec3(max(1.0 - rawPaint2 - rawPaint3, 0.0), rawPaint2, rawPaint3));
+  float distance1 = blendHeightSoftness(height1.r * heightBand[0].x, vLayerUv01.xy, 0) * heightWeights.x;
+  float distance2 = distance1 + blendHeightSoftness(height2.r * heightBand[1].x, vLayerUv01.zw, 1) * heightWeights.y;
+  float paint2 = rawPaint2 * facingMask(0, normal);
+  float baseSoftness2 = max(min(vPaint.w + heightBand[1].z, 1.0), 1e-4) + distance1;
+  float softness2 = baseSoftness2 + distance2;
   float weight2;
   float weight3 = 0.0;
   #if MAP_LAYERS == 3
-    float paint3 = clamp(vPaint.y * 1.1 - 0.05, 0.0, 1.0) * facingMask(1, normal);
-    float softness3 = max(min(vPaint.w + heightBand[2].z, 1.0), 1e-4);
+    float distance3 = distance2 + blendHeightSoftness(height3.r * heightBand[2].x, vLayerUv23.xy, 2) * heightWeights.z;
+    float paint3 = rawPaint3 * facingMask(1, normal);
+    float softness3 = max(min(vPaint.w + heightBand[2].z, 1.0), 1e-4) + distance3;
   #endif
   #ifdef MAP_NEW_BLENDING
     Carry base = Carry(0.0, 0.0, 0.0, (height1.r - heightBand[0].y) * heightBand[0].x, 0.0);
@@ -807,9 +877,9 @@ vec4 blendHeightLayers() {
     #endif
   #else
     // Overlapping height bands, the upper one placed by the paint.
-    float zero1 = heightBand[0].y;
-    float zero2 = heightBand[1].y;
-    float scale1 = heightBand[0].x + softness2;
+    float zero1 = heightBand[0].y + distance1 * 0.5;
+    float zero2 = heightBand[1].y + distance2 * 0.5;
+    float scale1 = heightBand[0].x + baseSoftness2;
     float scale2 = heightBand[1].x + softness2;
     float span2 = heightBand[1].x - softness2;
     if (span2 == 0.0) span2 = 1e-4;
@@ -819,7 +889,7 @@ vec4 blendHeightLayers() {
     vec2 overlap = max(vec2(below, above) - max(below, above) + softness2, vec2(0.0));
     weight2 = clamp(overlap.y / (overlap.x + 1e-4 + overlap.y) * mix(0.5, height2.r, heightBand[1].w) * 2.0, 0.0, 1.0);
     #if MAP_LAYERS == 3
-      float zero3 = heightBand[2].y;
+      float zero3 = heightBand[2].y + distance3 * 0.5;
       float scale3 = heightBand[2].x + softness3;
       float span3 = heightBand[2].x - softness3;
       if (span3 == 0.0) span3 = 1e-4;
@@ -841,6 +911,12 @@ vec4 blendHeightLayers() {
     #endif
   #endif
 
+  // The native shader retains raw height G until it evaluates the upper
+  // surface. The seam and the later weighted vertex tint use that same mask.
+  tintMask2 = weight2 > 0.05 ? tintMask2 : height2.g;
+  #if MAP_LAYERS == 3
+    tintMask3 = weight3 > 0.05 ? tintMask3 : height3.g;
+  #endif
   #ifdef MAP_BORDER_ROUGHNESS
     float tint12 = mix(tintMask1, tintMask2, weight2);
     float borderMask2 = mix(1.0, tint12, borderLayer[0].z);
@@ -878,8 +954,8 @@ vec4 blendHeightLayers() {
   #ifdef MAP_SURFACE_LAYERS
     surfaceWeights = vec3(share1, share2, weight3);
   #endif
-  #ifdef SURFACE_CAPTURE_AO_0
-    surfacePackedAo.x = SURFACE_CAPTURE_AO_0;
+  #ifdef MAP_ENVIRONMENT_AO
+    environmentAoWeights = vec2(weight2, weight3);
   #endif
   #ifdef SURFACE_CAPTURE_AO_1
     surfacePackedAo.y = SURFACE_CAPTURE_AO_1;
@@ -918,6 +994,7 @@ vec4 blendHeightLayers() {
     vertexMask += step(layerMask[2].z, 1.5) * weight3;
   #endif
   return vec4(color * mix(vec3(1.0), vVertexPaint, clamp(vertexMask, 0.0, 1.0)), color1.a);
+  #endif
 }
 `;
 
@@ -1418,6 +1495,9 @@ vec3 mapTint(vec2 uv) {
   vec3 surfaceWeights = vec3(1.0, 0.0, 0.0);
   vec3 surfacePackedAo;
 #endif
+#ifdef MAP_ENVIRONMENT_AO
+  vec2 environmentAoWeights = vec2(0.0);
+#endif
 #if defined(MAP_BLEND_HEIGHT) || defined(MAP_SURFACE_PROJECTED) || defined(MAP_WETNESS)
   varying vec3 vSourcePosition;
 #endif
@@ -1434,7 +1514,9 @@ vec3 mapTint(vec2 uv) {
   varying vec2 vDecalUv;
 #endif
 ${TONEMAP}${LIGHT}
-${has('MAP_WETNESS') ? MAP_PUDDLE_DIFFUSE_GLSL : ''}
+  ${has('MAP_AUTHORED_ALPHA_EDGE') ? 'uniform float mapAlphaEdgeStrength;' : ''}
+  ${has('MAP_TWO_TEXTURE') ? 'uniform sampler2D mapSecondTexture;' : ''}
+  ${has('MAP_WETNESS') ? MAP_PUDDLE_DIFFUSE_GLSL : ''}
 ${has('MAP_BAKED_LOCAL_LIGHTS') ? MAP_BAKED_LOCAL_LIGHTS_GLSL + `
 vec3 mapLocalContribution(vec3 normal, float roughness, vec3 f0, vec3 albedo
   #ifdef MAP_WETNESS
@@ -1575,6 +1657,8 @@ export const FRAGMENT_ALBEDO = `
   diffuseColor *= blendHeightLayers();
 #elif defined(MAP_BLEND_MASK)
   diffuseColor *= blendMaskedLayers();
+#elif defined(MAP_TWO_TEXTURE)
+  diffuseColor *= texture2D(map, vLayerUv01.xy) * texture2D(mapSecondTexture, vLayerUv01.zw);
 #else
   #include <map_fragment>
   #ifdef MAP_GLASS

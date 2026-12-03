@@ -38,12 +38,18 @@ pub(super) fn check(manifest: &Manifest, binary: &[u8]) -> Result<()> {
             .ok_or_else(|| invalid("invalid color correction volume size"))?;
         view(binary, lut.data, length)?;
     }
-    for fog in [
-        &manifest.lighting.fog.gradient,
-        &manifest.lighting.fog.cubemap,
-    ]
-    .into_iter()
-    .flatten()
+    if manifest
+        .lighting
+        .sun_shadow
+        .is_some_and(|shadow| !(0.0..=179.0).contains(&shadow.angular_diameter))
+    {
+        return Err(invalid("invalid sun angular diameter"));
+    }
+    let atmospheres = std::iter::once(&manifest.lighting.fog)
+        .chain(manifest.sky.as_ref().and_then(|sky| sky.fog.as_ref()));
+    for fog in atmospheres
+        .flat_map(|fog| [&fog.gradient, &fog.cubemap])
+        .flatten()
     {
         if fog.start < 0.0
             || fog.end < fog.start
@@ -190,7 +196,17 @@ pub(super) fn check(manifest: &Manifest, binary: &[u8]) -> Result<()> {
             check_batch(manifest, batch, binary, false, false)?;
         }
     }
-    if let Some(backdrop) = &manifest.backdrop {
+    for backdrop in [&manifest.backdrop, &manifest.fog_backdrop]
+        .into_iter()
+        .flatten()
+    {
+        check_backdrop(backdrop, binary)?;
+    }
+    if let Some(backdrop) = manifest
+        .sky
+        .as_ref()
+        .and_then(|sky| sky.fog_backdrop.as_ref())
+    {
         check_backdrop(backdrop, binary)?;
     }
     Ok(())
@@ -333,6 +349,9 @@ fn check_material(material: &Material, textures: &[Texture], lightmaps: &[usize]
     for (index, kind) in response.textures() {
         slot(index, kind)?;
     }
+    if let Some(layer) = &material.two_texture {
+        slot(&layer.texture, Slot::Colour)?;
+    }
     let mut last_layer = None;
     for detail in &response.detail {
         let layers = match material.blend.as_ref() {
@@ -367,7 +386,7 @@ fn check_material(material: &Material, textures: &[Texture], lightmaps: &[usize]
                 .map(|layer| layer.params.uv_set)
                 .chain(overlay.iter().map(|overlay| overlay.params.uv_set))
                 .all(|set| set <= 2);
-            if !(2..=3).contains(&layers.len())
+            if !(1..=3).contains(&layers.len())
                 || !sets_hold
                 || layers
                     .iter()
@@ -455,6 +474,11 @@ fn check_batch(
         .get(batch.material)
         .ok_or_else(|| invalid("material reference"))?;
     let vertices = batch.vertex_count;
+    if let Some([_, _, _, start, end]) = batch.distance_fade
+        && (!(0.0..=end).contains(&start) || end <= 0.0)
+    {
+        return Err(invalid("placement fade distances"));
+    }
     if !(1..=MAX_BATCH_VERTICES).contains(&vertices)
         || batch.index_count == 0
         || !batch.index_count.is_multiple_of(3)

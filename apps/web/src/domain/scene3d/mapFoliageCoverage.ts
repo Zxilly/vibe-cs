@@ -51,10 +51,26 @@ export const MAP_ALPHA_TEST = `
 #ifdef USE_ALPHATEST
   float cutoff = mapAlphaCutoff();
   #ifdef ALPHA_TO_COVERAGE
-    mapSampleCoverage = clamp((diffuseColor.a - cutoff) / max(fwidth(diffuseColor.a), 1e-4) + 0.5, 0.0, 1.0);
-    if (mapSampleCoverage <= 0.0) discard;
+    #ifdef MAP_AUTHORED_ALPHA_EDGE
+      #ifdef MAP_LAYER_UVS
+        vec2 coverageUv = vLayerUv01.xy;
+      #else
+        vec2 coverageUv = vMapUv;
+      #endif
+      float coverage = clamp(0.5 + (diffuseColor.a - cutoff) / max(fwidth(diffuseColor.a), 1e-6), 0.0, 1.0);
+      float footprint = clamp(4.0 * length(fwidth(coverageUv)), 0.0, 1.0);
+      mapSampleCoverage = mix(coverage, diffuseColor.a, mix(1.0, footprint, mapAlphaEdgeStrength));
+      if (mapSampleCoverage < 0.001) discard;
+    #else
+      mapSampleCoverage = clamp((diffuseColor.a - cutoff) / max(fwidth(diffuseColor.a), 1e-4) + 0.5, 0.0, 1.0);
+      if (mapSampleCoverage <= 0.0) discard;
+    #endif
   #else
-    if (diffuseColor.a < cutoff) discard;
+    #ifdef MAP_AUTHORED_ALPHA_EDGE
+      if (diffuseColor.a - cutoff < 0.001) discard;
+    #else
+      if (diffuseColor.a < cutoff) discard;
+    #endif
   #endif
   if (mapDepthOnly) { gl_FragColor = vec4(0.0); return; }
 #endif

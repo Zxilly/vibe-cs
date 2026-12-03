@@ -92,6 +92,29 @@ pub(super) fn add_world(
         }
     };
     light_per_vertex(&mut sky);
+    if let Some(camera) = sky_entities
+        .iter()
+        .find(|entity| entity.class() == "sky_camera" && entity.flag("fogenable"))
+    {
+        let start = camera.scalar("fogstart", 0.0).max(0.0);
+        let end = camera.scalar("fogend", start).max(start);
+        sky.lighting.fog = crate::map_scene::Atmosphere {
+            gradient: Some(crate::map_scene::FogLayer {
+                enabled: true,
+                start,
+                end,
+                max_opacity: camera.scalar("fogmaxdensity", 1.0).clamp(0.0, 1.0),
+                color: camera
+                    .vector::<3>("fogcolor")
+                    .unwrap_or([255.0; 3])
+                    .map(|byte| srgb_to_linear((byte / 255.0).clamp(0.0, 1.0))),
+                height: None,
+                exponent: 1.0,
+                lod: 0.0,
+            }),
+            cubemap: None,
+        };
+    }
     // The map's tone curve draws the sky too.
     sky.report
         .lighting
@@ -166,6 +189,11 @@ pub(super) fn add_backdrop(
     sky: &[Entity],
     map: &[Entity],
 ) -> Result<()> {
+    render.fog_backdrop = resolve_fog_backdrop(source, map, &mut render.lighting.fog)?;
+    if let Some(render) = &mut render.sky {
+        render.render.fog_backdrop =
+            resolve_fog_backdrop(source, sky, &mut render.render.lighting.fog)?;
+    }
     let Some(entity) = shown(sky, map) else {
         return Ok(());
     };
@@ -181,9 +209,54 @@ pub(super) fn add_backdrop(
 }
 
 fn backdrop(source: &mut impl AssetSource, entity: &Entity) -> Result<SceneBackdrop> {
-    let name = entity.path("skyname");
+    sky_backdrop(source, &entity.path("skyname"), entity, true)
+}
+
+fn resolve_fog_backdrop(
+    source: &mut impl AssetSource,
+    entities: &[Entity],
+    atmosphere: &mut crate::map_scene::Atmosphere,
+) -> Result<Option<SceneBackdrop>> {
+    let Some(layer) = atmosphere.cubemap.as_mut().filter(|layer| layer.enabled) else {
+        return Ok(None);
+    };
+    let Some((fog, _)) = super::lighting::fog_entity(entities, "env_cubemap_fog", true) else {
+        return Ok(None);
+    };
+    let backdrop = match fog.number("cubemapfogsource") {
+        Some(1.0) => entities
+            .iter()
+            .rfind(|entity| {
+                entity.class() == "env_sky"
+                    && entity.text("targetname") == fog.text("cubemapfogskyentity")
+            })
+            .map(|entity| sky_backdrop(source, &entity.path("skyname"), entity, false)),
+        Some(2.0) => Some(sky_backdrop(
+            source,
+            &fog.path("cubemapfogskymaterial"),
+            fog,
+            false,
+        )),
+        _ => None,
+    };
+    match backdrop {
+        Some(Ok(backdrop)) => Ok(Some(backdrop)),
+        Some(Err(error)) if error.is_package_fault() => Err(error),
+        _ => {
+            layer.enabled = false;
+            Ok(None)
+        }
+    }
+}
+
+fn sky_backdrop(
+    source: &mut impl AssetSource,
+    name: &str,
+    entity: &Entity,
+    display: bool,
+) -> Result<SceneBackdrop> {
     let missing = |name: &str| SourceAssetError::EntryNotFound(format!("{name}_c"));
-    let material = source.data(&name)?.ok_or_else(|| missing(&name))?;
+    let material = source.data(name)?.ok_or_else(|| missing(name))?;
     let texture = parameter(&material, "m_textureParams", "m_pValue", "g_tSkyTexture")?
         .ok_or_else(|| super::invalid("material names no sky texture"))?
         .string()?
@@ -195,7 +268,10 @@ fn backdrop(source: &mut impl AssetSource, entity: &Entity) -> Result<SceneBackd
         MAX_BACKDROP_EDGE,
     )?;
     let mut exposure = 0.0;
-    for bias in ["g_flBrightnessExposureBias", "g_flRenderOnlyExposureBias"] {
+    for bias in ["g_flBrightnessExposureBias", "g_flRenderOnlyExposureBias"]
+        .into_iter()
+        .take(if display { 2 } else { 1 })
+    {
         if let Some(value) = parameter(&material, "m_floatParams", "m_flValue", bias)? {
             exposure += value.float()?;
         }
@@ -206,7 +282,11 @@ fn backdrop(source: &mut impl AssetSource, entity: &Entity) -> Result<SceneBackd
         .unwrap_or(1.0);
     #[allow(clippy::cast_possible_truncation, reason = "a brightness")]
     let scale = (exposure.exp2() * brightness) as f32;
-    let tint = entity.vector::<3>("tint_color").unwrap_or([255.0; 3]);
+    let tint = if display {
+        entity.vector::<3>("tint_color").unwrap_or([255.0; 3])
+    } else {
+        [255.0; 3]
+    };
     let intensity = tint.map(|byte| srgb_to_linear((byte / 255.0).max(0.0)) * scale);
     if intensity.iter().any(|value| !value.is_finite()) {
         return Err(super::invalid("sky brightness is not finite"));

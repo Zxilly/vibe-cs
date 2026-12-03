@@ -313,6 +313,7 @@ export class Scene3DRenderer {
     const sprites = atlas !== null && extensions.has('WEBGL_compressed_texture_s3tc_srgb') ? atlas : null;
     const linearSprites = atlas !== null && extensions.has('WEBGL_compressed_texture_s3tc') ? atlas : null;
     this.effects.setUtilitySprites(sprites, sprites !== null && extensions.has('EXT_texture_compression_bptc'));
+    this.waterBlueNoise.value = this.effects.blueNoise;
     this.nativeSprites = atlas;
     this.overlay?.setNativeSprites(atlas);
     this.combat.setNativeSprites(linearSprites);
@@ -375,7 +376,10 @@ export class Scene3DRenderer {
     setPlayerAtmosphere(this.figures.uniforms, this.map);
     setPlayerBakedLocalLights(this.figures.uniforms, this.map?.bakedLocalLights ?? null);
     this.sunDirection.set(0, 0, 0);
-    if (lighting?.sunColor.some((channel) => channel > 0)) this.sunDirection.fromArray(sourcePoint(lighting.sunDirection));
+    this.playerShadows.setAngularDiameter(lighting?.sunShadow?.angularDiameter ?? 0.53);
+    if (lighting?.sunShadow?.castShadows !== false && lighting?.sunColor.some((channel) => channel > 0)) {
+      this.sunDirection.fromArray(sourcePoint(lighting.sunDirection));
+    }
     this.effects.setLighting(lighting);
     this.effects.setMap(this.map === null ? null : map);
     this.updateBackground();
@@ -885,7 +889,6 @@ export class Scene3DRenderer {
       const usePost = lighting !== null;
       const effectsBloom = usePost && this.effects.hasVisibleBloom(this.camera);
       const water = this.map?.visibleWater ? this.map.waterOpaqueScene : null;
-      if (water !== null) this.waterBlueNoise.value = this.effects.blueNoise;
       const sharedOpaque = usePost && (water !== null || this.effects.needsSceneDepth(this.camera));
       this.effects.linearOutput.value = this.figures.uniforms.mapOutputLinear.value = usePost;
       const prepareTransparency = (depth: DepthTexture | null) => {

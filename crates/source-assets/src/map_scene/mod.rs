@@ -43,13 +43,13 @@ pub(crate) use shading::{
     DetailMode, Exposure, ExposureMetering, Facing, FogLayer, Glass, HeightLayer, LayerParams,
     Lighting, Lightmap, LocalIbl, MapMaterialResponse, MaskParams, OcclusionChannel, OverlayParams,
     Parallax, ParallaxLayer, REFLECTION_EDGE, REFLECTION_MAX_PROBES, REFLECTION_MAX_SLICES,
-    REFLECTION_MIPS, ReflectionProbe, Softness, SurfaceLayer, Tonemap, Water, WaterParams,
-    WaterSkyboxFade, reflection_columns,
+    REFLECTION_MIPS, ReflectionProbe, Softness, SunShadow, SurfaceLayer, Tonemap, TwoTexture,
+    Water, WaterParams, WaterSkyboxFade, reflection_columns,
 };
 
 /// Part of the cache key of an artifact. Raise it whenever the same packages
 /// would now give different bytes.
-pub const MAP_SCENE_REVISION: u32 = 19;
+pub const MAP_SCENE_REVISION: u32 = 20;
 /// No artifact is larger; the cache and every consumer use this bound.
 pub const MAP_SCENE_MAX_BYTES: usize = 384 * 1024 * 1024;
 // Competitive maps lose at most a few hundred triangles to unusable materials.
@@ -305,6 +305,10 @@ fn finish(
                     camera: assembled.camera,
                     sun_direction: world.lighting.sun_direction,
                     sun_color: world.lighting.sun_color,
+                    fog: (world.lighting.fog.gradient.is_some()
+                        || world.lighting.fog.cubemap.is_some())
+                    .then_some(world.lighting.fog),
+                    fog_backdrop: world.fog_backdrop,
                     batches: world.batches,
                     effects: assembled.effects,
                     ambient: world.ambient,
@@ -321,6 +325,7 @@ fn finish(
         has_light_probes: render.has_light_probes,
         sky,
         backdrop: render.backdrop,
+        fog_backdrop: render.fog_backdrop,
         environment_brdf: source.environment_brdf()?,
         baked_local_lights: render.baked_local_lights,
         ambient: render.ambient,

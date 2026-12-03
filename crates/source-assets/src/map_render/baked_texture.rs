@@ -8,6 +8,7 @@ pub(super) struct BakedTexture<'a> {
     pub(super) height: u16,
     pub(super) slices: u16,
     pub(super) levels: u8,
+    pub(super) radiance_sh: Vec<[f32; 27]>,
     payload: &'a [u8],
     sizes: Vec<(usize, usize)>,
 }
@@ -49,12 +50,33 @@ impl<'a> BakedTexture<'a> {
             return Err(invalid());
         }
         let mut stored = None;
+        let mut radiance_sh = Vec::new();
         for index in 0..count {
             let entry = table + index * 12;
-            if u32_at(entry)? != 4 {
+            let kind = u32_at(entry)?;
+            if !matches!(kind, 4 | 5) {
                 continue;
             }
             let at = entry + 4 + u32_at(entry + 4)?;
+            if kind == 5 {
+                let first = at + u32_at(at)?;
+                let count = u32_at(at + 4)?;
+                if count != 27 * usize::from(slices) {
+                    return Err(invalid());
+                }
+                for index in 0..usize::from(slices) {
+                    let mut coefficients = [0.0; 27];
+                    for (band, coefficient) in coefficients.iter_mut().enumerate() {
+                        *coefficient =
+                            f32::from_le_bytes(le(data, first + (index * 27 + band) * 4)?);
+                        if !coefficient.is_finite() {
+                            return Err(invalid());
+                        }
+                    }
+                    radiance_sh.push(coefficients);
+                }
+                continue;
+            }
             let method = u32_at(at)?;
             if stored.is_some() || method > 1 || u32_at(at + 8)? != usize::from(levels) {
                 return Err(invalid());
@@ -93,6 +115,7 @@ impl<'a> BakedTexture<'a> {
             height,
             slices,
             levels,
+            radiance_sh,
             payload,
             sizes,
         })

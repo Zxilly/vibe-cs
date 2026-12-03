@@ -19,6 +19,16 @@ export const sourceEffectsOnlyBloom: SourceBloomSettings = {
   tints: [white, white, white, white, white],
 };
 
+export function sourceBloomStrengths(settings: SourceBloomSettings): readonly [number, number, number] {
+  const { addStrength, screenStrength, blurStrength, blendMode } = settings;
+  switch (blendMode) {
+    case 'add': return [addStrength, 0, 0];
+    case 'screen': return [0, screenStrength, 0];
+    case 'blur': return [0, 0, blurStrength];
+    default: return [addStrength, screenStrength, blurStrength];
+  }
+}
+
 const vertexShader = `
 precision highp float;
 in vec3 position;
@@ -47,6 +57,7 @@ function material(fragment: string, defines = {}) {
     hasEffects: { value: false }, fixedExposure: { value: 1 }, biasScale: { value: 1 },
     exposureTexture: { value: null as Texture | null }, hasAutoExposure: { value: false },
     sceneStrength: { value: 1 }, threshold: { value: 1 }, thresholdWidth: { value: 1 },
+    sceneDepth: { value: null as Texture | null }, skyboxStrength: { value: 1 },
     source: { value: null as Texture | null }, current: { value: null as Texture | null },
     axis: { value: new Vector2() }, outputSize: { value: new Vector2() },
     sourceTint: { value: new Vector3() }, currentTint: { value: new Vector3() },
@@ -80,7 +91,7 @@ export class SourceBloom {
   // linear particle colors. The accumulated texture is consumed by the final VRF composite.
   render(renderer: WebGLRenderer, sceneColor: Texture, effectsBloom: Texture | null,
     width: number, height: number, exposure: number, mapBloom: SourceBloomSettings | null,
-    biasScale: number, exposureTexture: Texture | null): Texture {
+    biasScale: number, exposureTexture: Texture | null, sceneDepth: Texture | null): Texture {
     const settings = mapBloom ?? sourceEffectsOnlyBloom;
     const previous = renderer.getRenderTarget();
     const autoClear = renderer.autoClear;
@@ -115,7 +126,9 @@ export class SourceBloom {
       u.exposureTexture.value = exposureTexture;
       u.hasAutoExposure.value = exposureTexture !== null;
       u.biasScale.value = biasScale;
-      u.sceneStrength.value = mapBloom ? Math.max(settings.addStrength, settings.screenStrength, settings.blurStrength) : 0;
+      u.sceneStrength.value = mapBloom ? Math.max(...sourceBloomStrengths(settings)) : 0;
+      u.sceneDepth.value = sceneDepth;
+      u.skyboxStrength.value = sceneDepth === null ? 1 : Math.max(0, settings.skyboxStrength ?? 1);
       u.threshold.value = settings.threshold;
       u.thresholdWidth.value = Math.max(0.0001, settings.thresholdWidth);
       draw(this.threshold, first.image);

@@ -40,6 +40,8 @@ export interface SurfacePass {
   readonly uniforms: Uniforms;
   readonly reflective: boolean;
   readonly fog?: boolean;
+  readonly fogOwnCube?: boolean;
+  readonly placementOpacity?: IUniform<number>;
   /** Null for the 3D skybox: the cutaway does not cut the backdrop. */
   readonly clipping: Plane[] | null;
   readonly grid: { readonly origin: readonly [number, number, number]; readonly step: readonly [number, number, number] };
@@ -118,8 +120,8 @@ function heightUniforms(
 
   return {
     ...affineUniforms(
-      [layers[0]!.uv, layers[1]!.uv, layers[2]?.uv, overlay?.uv],
-      [layers[0]!.uvSet, layers[1]!.uvSet, layers[2]?.uvSet ?? 1, overlay?.uvSet ?? 1],
+      [layers[0]!.uv, layers[1]?.uv, layers[2]?.uv, overlay?.uv],
+      [layers[0]!.uvSet, layers[1]?.uvSet ?? 1, layers[2]?.uvSet ?? 1, overlay?.uvSet ?? 1],
     ),
     ...samplers,
     ...(overlay === null ? {} : {
@@ -129,6 +131,11 @@ function heightUniforms(
       overlayContrast: { value: [overlay.darkness, overlay.brightness] },
     }),
     heightBand: { value: perLayer((layer) => [layer.heightScale, layer.heightZero, layer.softness, layer.maskWithHeight]) },
+    heightResolution: { value: layers.flatMap(({ height }) => {
+      const { width, height: rows } = pass.textures[height]!.mips[0]!;
+      return [width, rows];
+    }) },
+    blendDistanceSoftness: { value: layers[0]!.distanceSoftness ?? 1 },
     layerMix: { value: perLayer((layer) => [layer.underlying, layer.colorOverlay, layer.colorReplace, layer.modelTint ? 1 : 0]) },
     layerMask: { value: perLayer((layer) => [layer.tintMask[0], layer.tintMask[1], layer.vertexColorMode, 0]) },
     correctRows: { value: rows((layer) => layer.correct ?? IDENTITY_ROWS) },
@@ -331,6 +338,7 @@ export function createSurfaceMaterial(batch: MapBatch, pass: SurfacePass, gridDi
   }
 
   const defines: Record<string, string | number> = {};
+  if (pass.placementOpacity !== undefined) defines['MAP_PLACEMENT_FADE'] = '';
   const define = (name: string, value: string | number = '') => { defines[name] = value; };
   if (batch.normals != null) define('MAP_VERTEX_NORMAL');
   const sunColor: readonly number[] | undefined = pass.uniforms['sunColor']?.value;
@@ -363,7 +371,10 @@ export function createSurfaceMaterial(batch: MapBatch, pass: SurfacePass, gridDi
     define('MAP_METALNESS');
     if (response.metalnessTexture) define('MAP_METALNESS_TEXTURE');
   }
-  if (pass.fog) define('MAP_FOG');
+  if (pass.fog) {
+    define('MAP_FOG');
+    if (pass.fogOwnCube) define('MAP_FOG_OWN_CUBE');
+  }
   const debris = water !== null && water.debris !== null && !pass.sky;
   const skyboxFade = pass.waterBlueNoise === undefined ? undefined : water?.skyboxFade;
   const perimeter = water !== null && !pass.sky ? waterPerimeterUniforms(batch, pass, material) : {};
@@ -378,8 +389,14 @@ export function createSurfaceMaterial(batch: MapBatch, pass: SurfacePass, gridDi
     if (blend.mask !== null) define('MAP_MASK_TEXTURE');
   }
   if (blend?.kind === 'height' || blend?.kind === 'mask') define('MAP_LAYER_UVS');
+  const twoTexture = data.twoTexture;
+  if (twoTexture !== undefined) {
+    define('MAP_LAYER_UVS');
+    define('MAP_TWO_TEXTURE');
+  }
   if (blend?.kind === 'decal') define('MAP_DECAL');
-  if (blend?.kind === 'height' || blend?.kind === 'decal') define('MAP_SECOND_UV');
+  if (blend?.kind === 'decal' || (blend?.kind === 'height' &&
+    (blend.layers.some(({ uvSet }) => uvSet === 2) || blend.overlay?.uvSet === 2))) define('MAP_SECOND_UV');
   if (water !== null) {
     define('MAP_WATER');
     if (pass.waterOpaqueScene !== undefined) define('MAP_WATER_OPAQUE_SCENE');
@@ -391,7 +408,8 @@ export function createSurfaceMaterial(batch: MapBatch, pass: SurfacePass, gridDi
 
   // Layer blends transform the raw coordinates themselves.
   const layered = blend?.kind === 'height' || blend?.kind === 'mask';
-  const base = layered ? { uvScale: [1, 1] as Pair, uvOffset: [0, 0] as Pair, scroll: data.scroll, animation: null } : data;
+  const base = layered || twoTexture !== undefined
+    ? { uvScale: [1, 1] as Pair, uvOffset: [0, 0] as Pair, scroll: data.scroll, animation: null } : data;
   const top = data.texture === null ? undefined : pass.textures[data.texture]!.mips[0]!;
   const size: Pair = [top?.width ?? 1, top?.height ?? 1];
   const uvTransform = new Vector4(...baseUvTransform(batch.uvOrigin, batch.uvStep, base, size, 0));
@@ -415,10 +433,12 @@ export function createSurfaceMaterial(batch: MapBatch, pass: SurfacePass, gridDi
   if (alpha === 'cutout' && hasNormal) {
     define('MAP_SPECULAR_AA');
   }
+  if (data.alphaEdgeStrength !== undefined) define('MAP_AUTHORED_ALPHA_EDGE');
   if (!foliage && batch.lightmapUvs !== null && 'directionalMap' in pass.uniforms && hasNormal) {
     define('MAP_DIRECTIONAL_LIGHTMAP');
   }
-  const layeredReflection = blend?.kind === 'height' && (wet || blend.layers.some(({ borderRoughness }) => borderRoughness != null));
+  const layeredReflection = blend?.kind === 'height' && (blend.layers.length === 1 || wet
+    || blend.layers.some(({ borderRoughness }) => borderRoughness != null));
   const packedHeights = layeredReflection && pass.heightArray !== undefined ? heightArrayLayers(blend.layers, pass.textures) : [];
   // Layered terrain can fill WebGL2's 16 fragment texture units unless height/BRDF maps are packed.
   if (pass.reflective && (water !== null || glass !== null || !pass.sky && !batch.overlay
@@ -458,6 +478,12 @@ export function createSurfaceMaterial(batch: MapBatch, pass: SurfacePass, gridDi
     }),
     ...('MAP_METALNESS' in defines ? { mapMetalness: { value: response!.metalness } } : {}),
     ...('MAP_ALPHA_MIPS' in defines ? mipCoverageUniforms(colour, data.alphaCutoffs!) : {}),
+    ...(data.alphaEdgeStrength === undefined ? {} : { mapAlphaEdgeStrength: { value: data.alphaEdgeStrength } }),
+    ...(twoTexture === undefined ? {} : {
+      ...affineUniforms([twoTexture.primaryUv, twoTexture.secondaryUv], [1, 1]),
+      mapSecondTexture: { value: pass.texture(twoTexture.texture, true) },
+      mapPrimaryUvRate: { value: twoTexture.offsetRate ?? [0, 0] },
+    }),
     ...(surfaceMotion === null ? {} : { surfaceMotion: { value: surfaceMotion } }),
     ...(blend?.kind === 'height' || wet || 'MAP_SURFACE_PROJECTED' in defines ? {
       gridOrigin: { value: pass.grid.origin }, gridStep: { value: pass.grid.step },
@@ -497,14 +523,20 @@ export function createSurfaceMaterial(batch: MapBatch, pass: SurfacePass, gridDi
       anisotropy.value = textureAnisotropy(colour, renderer);
     }
     Object.assign(shader.uniforms, uniforms);
+    if (pass.placementOpacity !== undefined) shader.uniforms['mapPlacementOpacity'] = pass.placementOpacity;
     shader.vertexShader = VERTEX_PARS + shader.vertexShader
       .replace('#include <uv_vertex>', VERTEX_UV)
       .replace('#include <project_vertex>', VERTEX_PROJECT);
-    shader.fragmentShader = `uniform bool mapDepthOnly;\n${fragmentPars(defines)}` + shader.fragmentShader
+    shader.fragmentShader = `uniform bool mapDepthOnly;\n${pass.placementOpacity === undefined ? '' : 'uniform float mapPlacementOpacity;\n'}${fragmentPars(defines)}` + shader.fragmentShader
       .replace('#include <clipping_planes_pars_fragment>',
         MAP_WETNESS_GLSL + MAP_BORDER_ROUGHNESS_GLSL + FRAGMENT_COMPOSITES
         + surfaceResponseShader(defines) + PARALLAX_GLSL + MIP_COVERAGE_GLSL)
       .replace('#include <map_fragment>', `
+${pass.placementOpacity === undefined ? '' : `
+  if (mapPlacementOpacity < 1.0) {
+    float threshold = fract(52.9829189 * fract(dot(floor(gl_FragCoord.xy), vec2(0.06711056, 0.00583715))));
+    if (mapPlacementOpacity <= threshold) discard;
+  }`}
 #ifndef USE_ALPHATEST
   if (mapDepthOnly) { gl_FragColor = vec4(0.0); return; }
 #endif

@@ -5,11 +5,20 @@
 //! manifest's textures on the way out.
 use serde::{Deserialize, Serialize};
 
-use crate::map_render::material::MapMaterialEffects;
+use crate::{map_render::material::MapMaterialEffects, material::LayerOcclusion};
 
 /// `[a, b, tx, c, d, ty]`: `u' = a*u + b*v + tx`, `v' = c*u + d*v + ty`, applied
 /// to the raw coordinate set.
 pub(crate) type Affine = [f32; 6];
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct TwoTexture<T> {
+    pub(crate) texture: T,
+    pub(crate) primary_uv: Affine,
+    pub(crate) secondary_uv: Affine,
+    pub(crate) offset_rate: Option<[f32; 2]>,
+}
 /// Three rows of four: `out.r = m0*r + m1*g + m2*b + m3`, and so on.
 pub(crate) type ColorMatrix = [f32; 12];
 
@@ -71,7 +80,7 @@ pub(crate) enum Blend<T> {
         /// Linear; what vertex paint colour is mixed into.
         color_tint: [f32; 3],
         model_tint_amount: f32,
-        /// Two or three, layer 1 first.
+        /// One to three, layer 1 first.
         layers: Vec<HeightLayer<T>>,
         overlay: Option<ColorOverlay<T>>,
     },
@@ -101,6 +110,8 @@ pub(crate) struct HeightLayer<T> {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct LayerParams {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) distance_softness: Option<f32>,
     /// 0 biplanar, 1 the first coordinate set, 2 the second.
     pub(crate) uv_set: u8,
     pub(crate) uv: Affine,
@@ -122,6 +133,8 @@ pub(crate) struct LayerParams {
     pub(crate) facing: Option<Facing>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) border_roughness: Option<crate::material::LayerBorder>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) occlusion: Option<LayerOcclusion>,
 }
 
 /// Limits a layer to surfaces that face a direction.
@@ -388,6 +401,8 @@ pub(crate) fn reflection_columns(slices: u16) -> usize {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ReflectionProbe {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) normalization: Option<[f32; 4]>,
     pub(crate) slice: u16,
     pub(crate) origin: [f32; 3],
     pub(crate) rows: [[f32; 3]; 3],
@@ -522,6 +537,8 @@ pub(crate) struct Lighting<T, LutData> {
     pub(crate) sun_direction: [f32; 3],
     /// Linear with the brightness applied; zero is no sun.
     pub(crate) sun_color: [f32; 3],
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) sun_shadow: Option<SunShadow>,
     pub(crate) tonemap: Tonemap,
     pub(crate) exposure: Exposure,
     pub(crate) bloom: Option<Bloom>,
@@ -541,6 +558,7 @@ impl<T, LutData> Default for Lighting<T, LutData> {
         Self {
             sun_direction: [0.0, 0.0, 1.0],
             sun_color: [0.0; 3],
+            sun_shadow: None,
             tonemap: Tonemap::linear(1.0),
             exposure: Exposure::default(),
             bloom: None,
@@ -551,6 +569,13 @@ impl<T, LutData> Default for Lighting<T, LutData> {
             lightmap: None,
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct SunShadow {
+    pub(crate) cast_shadows: bool,
+    pub(crate) angular_diameter: f32,
 }
 
 /// Master post volume's adaptation limits and VPOST bias scale.
@@ -661,23 +686,32 @@ pub(crate) struct Bloom {
     pub(crate) blur_strength: f32,
     pub(crate) threshold: f32,
     pub(crate) threshold_width: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) skybox_strength: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) start_value: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) blend_mode: Option<u8>,
     pub(crate) weights: [f32; 5],
     pub(crate) tints: [[f32; 3]; 5],
 }
 
 impl Bloom {
     pub(crate) fn valid(&self) -> bool {
-        [
-            self.add_strength,
-            self.screen_strength,
-            self.blur_strength,
-            self.threshold,
-            self.threshold_width,
-        ]
-        .iter()
-        .chain(&self.weights)
-        .chain(self.tints.iter().flatten())
-        .all(|v| v.is_finite())
+        self.blend_mode.is_none_or(|mode| mode <= 2)
+            && [
+                self.add_strength,
+                self.screen_strength,
+                self.blur_strength,
+                self.threshold,
+                self.threshold_width,
+            ]
+            .iter()
+            .chain(&self.skybox_strength)
+            .chain(&self.start_value)
+            .chain(&self.weights)
+            .chain(self.tints.iter().flatten())
+            .all(|v| v.is_finite())
     }
 }
 

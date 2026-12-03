@@ -109,6 +109,13 @@ export function bindSurfaceMaps(
   if ((batch.light === null && batch.lightmapUvs === null)
     || material.water !== null || material.alpha === 'multiply' || material.alpha === 'mod2x') return uniforms;
 
+  if (material.blend?.kind === 'height' && material.blend.layers.some(({ occlusion }) => occlusion !== undefined)) {
+    const layers = material.blend.layers;
+    defines['MAP_ENVIRONMENT_AO'] = '';
+    uniforms['environmentAoLevels'] = { value: Array.from({ length: 3 }, (_, i) => layers[i]?.occlusion?.levels ?? [0, 1, 1]).flat() };
+    uniforms['environmentAoBlend'] = { value: layers.slice(1).flatMap(({ occlusion }) => [occlusion?.combine ?? 0, occlusion?.replace ?? 1]) };
+  }
+
   const normalSamplers = new Map<number, string>();
   for (const [index, layer] of material.surfaceLayers.entries()) {
     const sampleAo = layer.occlusion !== null && !(layer.occlusionChannel === 'r' && whiteOcclusion.has(layer.occlusion));
@@ -257,6 +264,7 @@ export function surfaceResponseShader(defines: Readonly<Defines>): string {
   const count = Number(defines['MAP_SURFACE_LAYERS'] ?? 0);
   if (count === 0) return defines['MAP_PARALLAX'] === undefined ? '' : TANGENT_FRAME;
   const wet = defines['MAP_WETNESS'] !== undefined;
+  const environmentAo = defines['MAP_ENVIRONMENT_AO'] !== undefined;
   const declarations: string[] = [];
   const samples: string[] = [];
   const coord = (set: string | number, rows: string) => {
@@ -348,8 +356,9 @@ export function surfaceResponseShader(defines: Readonly<Defines>): string {
     if (normal !== undefined || detailNormal !== undefined) {
       samples.push(`mappedNormal += ${weight} * (layerNormal${index} - normal);`);
     }
+    let occlusionSample: string | undefined;
     if (defines[`SURFACE_CAPTURE_AO_${index}`] !== undefined) {
-      samples.push(`occlusion += ${weight} * (surfacePackedAo[${index}] - 1.0);`);
+      occlusionSample = `surfacePackedAo[${index}]`;
     } else if (ao !== undefined) {
       const sampler = defines[`SURFACE_AO_MAP_${index}`];
       if (sampler === `occlusionMap${index}`) declarations.push(`uniform sampler2D ${sampler};`);
@@ -358,7 +367,14 @@ export function surfaceResponseShader(defines: Readonly<Defines>): string {
       const uv = coord(ao, `aoRows${index}`);
       const slice = sampler === `layerHeight${index + 1}` ? defines[`MAP_HEIGHT_SLICE_${index + 1}`] : undefined;
       const read = slice === undefined ? `texture2D(${sampler}, ${uv})` : `texture(layerHeightArray, vec3(${uv}, float(${slice})))`;
-      samples.push(`occlusion += ${weight} * (${read}.${channel} - 1.0);`);
+      occlusionSample = `${read}.${channel}`;
+    }
+    if (environmentAo) {
+      samples.push(`float aoLayer${index} = remapEnvironmentAo(${occlusionSample ?? '1.0'}, environmentAoLevels[${index}]);`);
+      if (index === 0) samples.push('occlusion = aoLayer0;');
+      else samples.push(`occlusion = combineEnvironmentAo(occlusion, aoLayer${index}, environmentAoWeights[${index - 1}], environmentAoBlend[${index - 1}]);`);
+    } else if (occlusionSample !== undefined) {
+      samples.push(`occlusion += ${weight} * (${occlusionSample} - 1.0);`);
     }
   }
   const [firstDetail, secondDetail] = lightmappedDetails;
@@ -373,6 +389,19 @@ export function surfaceResponseShader(defines: Readonly<Defines>): string {
 ${declarations.join('\n')}
 ${[...normalSamplers].map((sampler) => `uniform sampler2D ${sampler};`).join('\n')}
 ${[...detailSamplers].map((sampler) => `uniform sampler2D ${sampler};`).join('\n')}
+${environmentAo ? `
+uniform vec3 environmentAoLevels[3];
+uniform vec2 environmentAoBlend[2];
+
+float remapEnvironmentAo(float alpha, vec3 levels) {
+  float value = levels.y == 0.0 ? 1.0 : pow(alpha, levels.y);
+  return clamp(mix(levels.x, levels.z, value), 0.0, 1.0);
+}
+
+float combineEnvironmentAo(float below, float above, float weight, vec2 composition) {
+  if (weight <= 0.05) return below;
+  return mix(below * mix(1.0, above, weight * composition.x), above, weight * composition.y);
+}` : ''}
 varying vec4 vSurfaceUv;
 #ifdef MAP_WET_HEIGHT
   uniform vec3 wetHeightUv[2];
@@ -493,7 +522,16 @@ vec3 shadeMappedSurface(vec3 albedo, vec3 normal, float metalness) {
         vec3 single = mapEnvironmentFresnel(f0, dot(mappedNormal, view), roughness) * specularWeight;
         vec3 ray = reflect(-view, mappedNormal);
       #endif
-      vec3 reflected = sampleSurfaceReflection(mapWorldPosition(), ray, mappedNormal, roughness, metalness, light.rgb);
+      #if defined(MAP_WETNESS) && defined(MAP_BLEND_HEIGHT) && defined(MAP_LIGHT_LIGHTMAP)
+        vec3 reflected = sampleSurfaceReflection(mapWorldPosition(), ray, ambientNormal, roughness, metalness, light.rgb);
+        // The baked-lightmapped environment blend weights its reflection by
+        // incident light, limited by the norm of the combined irradiance.
+        vec3 incident = light.rgb + sunColor * (noL * sunVisibility);
+        reflected *= normalize(incident + vec3(0.001)) * min(length(incident), 1.75)
+          * (vec3(1.0) + 0.5 * normalize(light.rgb + vec3(0.001)));
+      #else
+        vec3 reflected = sampleSurfaceReflection(mapWorldPosition(), ray, mappedNormal, roughness, metalness, light.rgb);
+      #endif
       indirect = indirect * max(1.0 - single - multi, 0.0) + (single * reflected + multi * light.rgb) * occlusion;
       #endif
     }

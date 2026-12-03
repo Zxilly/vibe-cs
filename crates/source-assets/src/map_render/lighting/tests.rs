@@ -307,6 +307,9 @@ fn reads_the_enabled_bloom_layer_independently_of_the_tonemap_layer() {
         ("m_flBlurBloomStrength", number(0.25)),
         ("m_flBloomThreshold", number(1.0)),
         ("m_flBloomThresholdWidth", number(1.5)),
+        ("m_flSkyboxBloomStrength", number(0.75)),
+        ("m_flBloomStartValue", number(1.0)),
+        ("m_blendMode", Kv3Value::String("BLOOM_BLEND_SCREEN".into())),
         ("m_flBlurWeight", numbers(weights)),
         (
             "m_vBlurTint",
@@ -329,6 +332,9 @@ fn reads_the_enabled_bloom_layer_independently_of_the_tonemap_layer() {
             blur_strength: 0.25,
             threshold: 1.0,
             threshold_width: 1.5,
+            skybox_strength: Some(0.75),
+            start_value: Some(1.0),
+            blend_mode: Some(1),
             weights,
             tints,
         }

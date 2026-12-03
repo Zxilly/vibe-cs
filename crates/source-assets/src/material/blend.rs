@@ -23,6 +23,13 @@ const SAME_COLOR: ColorMatrix = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.
 // Rec. 709 weights, as the shaders' colour adjustment uses them.
 const LUMINANCE: [f32; 3] = [0.2125, 0.7154, 0.0721];
 
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub(crate) struct LayerOcclusion {
+    pub(crate) levels: [f32; 3],
+    pub(crate) combine: f32,
+    pub(crate) replace: f32,
+}
+
 /// The shape shared by the roughness and color effects on a layer boundary.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -113,6 +120,16 @@ pub(crate) struct ColorAdjust {
 }
 
 impl ColorAdjust {
+    pub(super) fn read(params: &Params<'_>, layer: usize) -> Result<Self> {
+        Ok(Self {
+            contrast: layer_float(params, "g_fTextureColorContrast", layer, 1.0)?,
+            saturation: layer_float(params, "g_fTextureColorSaturation", layer, 1.0)?,
+            brightness: layer_float(params, "g_fTextureColorBrightness", layer, 1.0)?,
+            tint: params.rgb(&format!("g_vTextureColorTint{layer}"), 1.0)?,
+            correct_untinted: params.integer_or(&format!("g_nColorCorrectionMode{layer}"), 0)? == 1,
+        })
+    }
+
     /// `(correct, tinted)` of [`LayerParams`] around `average`, the linear
     /// average colour of the layer's texture.
     pub(crate) fn matrices(&self, average: [f32; 3]) -> (Option<ColorMatrix>, ColorMatrix) {
@@ -168,6 +185,10 @@ impl ColorAdjust {
         }
         matrix
     }
+}
+
+fn layer_float(params: &Params<'_>, name: &str, layer: usize, default: f32) -> Result<f32> {
+    Ok(params.float(&format!("{name}{layer}"))?.unwrap_or(default))
 }
 
 /// Squares of the unit vector along `weights`, which sum to one.
@@ -234,6 +255,83 @@ pub(super) fn named_transform(params: &Params<'_>, group: &str, pivot: Pivot) ->
     )
 }
 
+pub(super) fn two_texture(
+    params: &Params<'_>,
+) -> Result<Option<crate::map_scene::TwoTexture<String>>> {
+    let Some(texture) = params.texture_path("g_tColor2")? else {
+        return Ok(None);
+    };
+    let dynamic = |name| {
+        params
+            .find("m_dynamicParams", name, "m_value")?
+            .map(|value| value.blob())
+            .transpose()
+    };
+    let invalid = |name| {
+        crate::SourceAssetError::InvalidKv3(format!("unsupported two-texture {name} expression"))
+    };
+    let vector = |name| -> Result<Option<([f32; 2], &[u8])>> {
+        dynamic(name)?
+            .map(|value| vector_constant(value).ok_or_else(|| invalid(name)))
+            .transpose()
+    };
+    let mut primary_uv = named_transform(params, "TexCoord", Pivot::Primary)?;
+    if let Some(expression) = vector("g_vTexCoordScale")? {
+        let (scale, [0]) = expression else {
+            return Err(invalid("UV scale"));
+        };
+        let authored = params.pair("g_vTexCoordScale", 1.0)?;
+        if authored.contains(&0.0) {
+            return Err(invalid("UV scale"));
+        }
+        for (u, v) in [(0, 1), (3, 4)] {
+            primary_uv[u] *= scale[0] / authored[0];
+            primary_uv[v] *= scale[1] / authored[1];
+        }
+    }
+    let offset_rate = if let Some(expression) = vector("g_vTexCoordOffset")? {
+        let (rate, [0x06, 0x1b, 0, 0x15, 0x06, 0x03, 0, 0]) = expression else {
+            return Err(invalid("UV offset"));
+        };
+        let [u, v] = params.pair("g_vTexCoordOffset", 0.0)?;
+        primary_uv[2] -= u;
+        primary_uv[5] -= v;
+        Some(rate)
+    } else {
+        None
+    };
+    Ok(Some(crate::map_scene::TwoTexture {
+        texture,
+        primary_uv,
+        secondary_uv: named_transform(params, "Tex2Coord", Pivot::Secondary)?,
+        offset_rate,
+    }))
+}
+
+/// VfxEval's float literals followed by a float2 constructor.
+fn vector_constant(code: &[u8]) -> Option<([f32; 2], &[u8])> {
+    fn literal(code: &[u8]) -> Option<(f32, &[u8])> {
+        let [0x07, a, b, c, d, rest @ ..] = code else {
+            return None;
+        };
+        let number = f32::from_le_bytes([*a, *b, *c, *d]);
+        if !number.is_finite() {
+            return None;
+        }
+        Some(match rest {
+            [0x18, next @ ..] => (-number, next),
+            _ => (number, rest),
+        })
+    }
+
+    let (x, rest) = literal(code)?;
+    let (y, rest) = literal(rest)?;
+    let [0x06, 0x1a, 0, rest @ ..] = rest else {
+        return None;
+    };
+    Some(([x, y], rest))
+}
+
 /// The parameter names of one texture coordinate transform.
 struct TransformNames<'a> {
     rotation: &'a str,
@@ -289,7 +387,15 @@ pub(super) fn blend(
     params: &Params<'_>,
 ) -> Result<Option<(Blend<String>, Vec<ColorAdjust>)>> {
     Ok(match shader {
-        "csgo_environment_blend" => height(params)?,
+        "csgo_environment" => height(params, 1)?,
+        "csgo_environment_blend" => height(
+            params,
+            if params.flag("F_ENABLE_LAYER_3")? {
+                3
+            } else {
+                2
+            },
+        )?,
         "csgo_lightmappedgeneric" if params.integer("m_intParams", "F_LAYERS")? > 0 => {
             layered(params)?.map(|blend| (blend, Vec::new()))
         }
@@ -318,13 +424,8 @@ pub(super) fn blend(
     })
 }
 
-/// `csgo_environment_blend`: two or three layers weighted by their heights.
-fn height(params: &Params<'_>) -> Result<Option<(Blend<String>, Vec<ColorAdjust>)>> {
-    let count = if params.flag("F_ENABLE_LAYER_3")? {
-        3
-    } else {
-        2
-    };
+/// Both environment shaders share the first height, tint, and surface inputs.
+fn height(params: &Params<'_>, count: usize) -> Result<Option<(Blend<String>, Vec<ColorAdjust>)>> {
     let mut layers = Vec::with_capacity(count);
     let mut adjust = Vec::with_capacity(count);
     for k in 1..=count {
@@ -334,22 +435,11 @@ fn height(params: &Params<'_>) -> Result<Option<(Blend<String>, Vec<ColorAdjust>
         ) else {
             return Ok(None);
         };
-        let number = |name: &str, default: f32| -> Result<f32> {
-            Ok(params.float(&format!("{name}{k}"))?.unwrap_or(default))
-        };
+        let number =
+            |name: &str, default: f32| -> Result<f32> { layer_float(params, name, k, default) };
         let uv_set = uv_set(params.integer_or(&format!("g_nUVSet{k}"), 1)?);
         let uv = environment_transform(params, k, uv_set)?;
-        adjust.push(ColorAdjust {
-            contrast: number("g_fTextureColorContrast", 1.0)?,
-            saturation: number("g_fTextureColorSaturation", 1.0)?,
-            brightness: number("g_fTextureColorBrightness", 1.0)?,
-            tint: params
-                .vector(&format!("g_vTextureColorTint{k}"))?
-                .map_or([1.0; 3], |[r, g, b, _]| [r, g, b]),
-            correct_untinted: params
-                .integer("m_intParams", &format!("g_nColorCorrectionMode{k}"))?
-                == 1,
-        });
+        adjust.push(ColorAdjust::read(params, k)?);
         // The first layer is never laid over another.
         let upper = |name: &str, default: f32| -> Result<f32> {
             if k == 1 {
@@ -367,6 +457,11 @@ fn height(params: &Params<'_>) -> Result<Option<(Blend<String>, Vec<ColorAdjust>
             texture: texture.to_owned(),
             height: height.to_owned(),
             params: LayerParams {
+                distance_softness: if k == 1 && count > 1 {
+                    params.float("g_flBlendSoftnessDistanceModifierStrength")?
+                } else {
+                    None
+                },
                 uv_set,
                 uv,
                 correct: None,
@@ -393,6 +488,15 @@ fn height(params: &Params<'_>) -> Result<Option<(Blend<String>, Vec<ColorAdjust>
                 color_replace: upper("g_flColorReplace", 1.0)?,
                 facing,
                 border_roughness: layer_border(params, k)?,
+                occlusion: Some(LayerOcclusion {
+                    levels: params
+                        .vector(&format!("g_vAmbientOcclusionLevels{k}"))?
+                        .map_or([0.0, 0.5, 1.0], |[min, exponent, max, _]| {
+                            [min, exponent, max]
+                        }),
+                    combine: upper("g_flAOCombine", 0.0)?,
+                    replace: upper("g_flAOReplace", 1.0)?,
+                }),
             },
         });
     }
@@ -649,6 +753,16 @@ fn two_way(params: &Params<'_>) -> Result<Option<Blend<String>>> {
 mod tests {
     use super::*;
     use crate::Kv3Value;
+
+    #[test]
+    fn decodes_negative_unlit_texture_scroll() {
+        let code = [
+            0x07, 0, 0, 0, 0, 0x07, 0xcd, 0xcc, 0xac, 0x3f, 0x18, 0x06, 0x1a, 0, 0x06, 0x1b, 0,
+        ];
+        let (rate, next) = vector_constant(&code).unwrap();
+        near(rate, [0.0, -1.35]);
+        assert_eq!(next, &[0x06, 0x1b, 0]);
+    }
 
     fn near<const N: usize>(actual: [f32; N], expected: [f32; N]) {
         for (a, e) in actual.iter().zip(expected) {

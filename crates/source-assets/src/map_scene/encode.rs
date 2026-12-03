@@ -39,6 +39,7 @@ pub(crate) struct SceneInput {
     pub(crate) has_light_probes: bool,
     pub(crate) sky: Option<SceneSky>,
     pub(crate) backdrop: Option<SceneBackdrop>,
+    pub(crate) fog_backdrop: Option<SceneBackdrop>,
     pub(crate) environment_brdf: Option<Vec<u8>>,
     pub(crate) baked_local_lights: Vec<BakedLocalLight>,
     pub(crate) ambient: MapAmbientBundle,
@@ -67,6 +68,8 @@ pub(crate) struct SceneSky {
     pub(crate) camera: SkyCamera,
     pub(crate) sun_direction: [f32; 3],
     pub(crate) sun_color: [f32; 3],
+    pub(crate) fog: Option<super::Atmosphere>,
+    pub(crate) fog_backdrop: Option<SceneBackdrop>,
     pub(crate) effects: SkyEffectsBundle,
     pub(crate) ambient: MapAmbientBundle,
     /// In sky space, in draw order.
@@ -141,6 +144,7 @@ pub(super) fn encode(
             has_light_probes: scene.has_light_probes,
             sky: None,
             backdrop: None,
+            fog_backdrop: None,
             environment_brdf: None,
             baked_local_lights: scene.baked_local_lights,
             ambient: scene.ambient,
@@ -169,11 +173,17 @@ pub(super) fn encode(
             data: writer.binary.view(probes.data.into_iter().flatten())?,
         });
     }
-    if let Some(sky) = scene.sky {
+    let mut sky_fog_backdrop = None;
+    if let Some(mut sky) = scene.sky {
+        sky_fog_backdrop = sky.fog_backdrop.take();
         writer.sky(sky)?;
     }
-    if let Some(backdrop) = scene.backdrop {
-        writer.backdrop(backdrop)?;
+    let mut backdrops = Vec::new();
+    writer.manifest.backdrop = writer.backdrop(scene.backdrop.as_ref(), &mut backdrops)?;
+    writer.manifest.fog_backdrop = writer.backdrop(scene.fog_backdrop.as_ref(), &mut backdrops)?;
+    let cube = writer.backdrop(sky_fog_backdrop.as_ref(), &mut backdrops)?;
+    if let Some(sky) = &mut writer.manifest.sky {
+        sky.fog_backdrop = cube;
     }
     if let Some(brdf) = scene.environment_brdf {
         writer.stats.texture_bytes += brdf.len();
@@ -731,6 +741,18 @@ impl Writer {
                         .clone()
                 });
         let effects = self.material_effects(&response.effects)?;
+        let two_texture = surface
+            .two_texture
+            .as_ref()
+            .map(|layer| -> Result<_> {
+                Ok(super::TwoTexture {
+                    texture: self.color(&layer.texture)?,
+                    primary_uv: layer.primary_uv,
+                    secondary_uv: layer.secondary_uv,
+                    offset_rate: layer.offset_rate,
+                })
+            })
+            .transpose()?;
         let material = Material {
             surface_layers,
             wetness,
@@ -741,6 +763,9 @@ impl Writer {
             alpha_cutoffs,
             opacity: surface.opacity,
             two_sided: surface.two_sided,
+            no_shadow_cast: surface.no_shadow_cast,
+            alpha_edge_strength: surface.alpha_edge_strength,
+            two_texture,
             uv_scale: surface.uv_scale,
             uv_offset: surface.uv_offset,
             unlit: surface.unlit,
@@ -1067,6 +1092,7 @@ impl Writer {
         self.stats.vertices += chunk.vertices.len() as u64;
         self.stats.triangles += chunk.indices.len() as u64 / 3;
         written.batches.push(Batch {
+            distance_fade: batch.distance_fade,
             material,
             overlay: batch.overlay || batch.surface.overlay,
             order: batch.overlay_order,
@@ -1116,6 +1142,7 @@ impl Writer {
         self.manifest.lighting = Lighting {
             sun_direction: lighting.sun_direction,
             sun_color: lighting.sun_color,
+            sun_shadow: lighting.sun_shadow,
             tonemap: lighting.tonemap,
             exposure: lighting.exposure,
             bloom: lighting.bloom,
@@ -1168,6 +1195,8 @@ impl Writer {
             camera: sky.camera,
             sun_direction: sky.sun_direction,
             sun_color: sky.sun_color,
+            fog: sky.fog,
+            fog_backdrop: None,
             position,
             batches,
             effects: sky.effects,
@@ -1177,26 +1206,41 @@ impl Writer {
         Ok(())
     }
 
-    fn backdrop(&mut self, backdrop: SceneBackdrop) -> Result<()> {
-        let mips = backdrop
-            .levels
-            .into_iter()
-            .map(|level| {
-                let length = level.len();
-                self.stats.texture_bytes += length;
-                Ok(Level {
-                    offset: self.view(level)?,
-                    length,
+    fn backdrop<'a>(
+        &mut self,
+        backdrop: Option<&'a SceneBackdrop>,
+        previous: &mut Vec<(&'a SceneBackdrop, Vec<Level>)>,
+    ) -> Result<Option<Backdrop>> {
+        let Some(backdrop) = backdrop else {
+            return Ok(None);
+        };
+        let mips = if let Some((_, mips)) = previous
+            .iter()
+            .find(|(source, _)| source.size == backdrop.size && source.levels == backdrop.levels)
+        {
+            mips.clone()
+        } else {
+            let mips = backdrop
+                .levels
+                .iter()
+                .map(|level| {
+                    let length = level.len();
+                    self.stats.texture_bytes += length;
+                    Ok(Level {
+                        offset: self.binary.view(level.iter().copied())?,
+                        length,
+                    })
                 })
-            })
-            .collect::<Result<_>>()?;
-        self.manifest.backdrop = Some(Backdrop {
+                .collect::<Result<Vec<_>>>()?;
+            previous.push((backdrop, mips.clone()));
+            mips
+        };
+        Ok(Some(Backdrop {
             size: backdrop.size,
             mips,
             intensity: backdrop.intensity,
             yaw: backdrop.yaw,
-        });
-        Ok(())
+        }))
     }
 }
 

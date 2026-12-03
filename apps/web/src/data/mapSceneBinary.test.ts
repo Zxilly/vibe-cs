@@ -442,7 +442,7 @@ describe('VMSC map scene', () => {
       ['a lightmapped batch without probe light', (value) => { value.batches[1].light = null; }],
       ['a layer texture out of range', (value) => { value.materials[2].blend.layers[1].texture = 99; }],
       ['a mask as a height', (value) => { value.materials[2].blend.layers[0].height = 1; }],
-      ['a single layer', (value) => { value.materials[2].blend.layers.length = 1; }],
+      ['an empty layer list', (value) => { value.materials[2].blend.layers.length = 0; }],
       ['an unknown coordinate set', (value) => { value.materials[2].blend.layers[0].uvSet = 3; }],
       ['an unknown vertex colour mode', (value) => { value.materials[2].blend.layers[0].vertexColorMode = 3; }],
       ['a short colour matrix', (value) => { value.materials[2].blend.layers[0].tinted.length = 9; }],

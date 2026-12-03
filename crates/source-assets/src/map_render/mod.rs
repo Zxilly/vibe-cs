@@ -87,12 +87,14 @@ pub(crate) struct MapRender {
     pub(crate) sky: Option<Box<SkyRender>>,
     /// The 2D sky.
     pub(crate) backdrop: Option<SceneBackdrop>,
+    pub(crate) fog_backdrop: Option<SceneBackdrop>,
     pub(crate) report: MapRenderReport,
 }
 
 /// Triangles sharing one material, already placed in the world.
 #[derive(Debug)]
 pub(crate) struct MapRenderBatch {
+    pub(crate) distance_fade: Option<[f32; 5]>,
     /// Source resource name (`materials/....vmat`); the compiled entry appends
     /// `_c`. Placement overrides and skins are already applied.
     pub(crate) material: String,
@@ -471,6 +473,7 @@ fn world(
         ambient: ambient::read_entities(source, &entities)?,
         sky: None,
         backdrop: None,
+        fog_backdrop: None,
         report,
     };
     Ok((render, entities))
@@ -623,6 +626,7 @@ fn byte_tint(color: &Kv3Value) -> Result<[f32; 4]> {
 }
 
 struct Placement<'a> {
+    distance_fade: Option<[f32; 5]>,
     transform: Transform,
     tint: [f32; 4],
     material: &'a str,
@@ -630,7 +634,7 @@ struct Placement<'a> {
     overlay_order: i32,
 }
 
-type BatchKey = (i32, String, bool, bool, bool);
+type BatchKey = (i32, String, bool, bool, bool, Option<[u32; 5]>);
 
 struct Assembler<'s, S> {
     source: &'s mut S,
@@ -770,6 +774,44 @@ impl<S: AssetSource> Assembler<'_, S> {
             .map_or(Ok(0), Kv3Value::integer)?;
         let placement = Placement {
             transform,
+            distance_fade: {
+                let end = object
+                    .get("m_flFadeEndDistance")
+                    .map_or(Ok(-1.0), Kv3Value::float)?;
+                let start = object
+                    .get("m_flFadeStartDistance")
+                    .map_or(Ok(-1.0), Kv3Value::float)?;
+                #[allow(
+                    clippy::cast_possible_truncation,
+                    reason = "authored single-precision distances"
+                )]
+                (end > 0.0 && end <= f64::from(f32::MAX)).then(|| {
+                    // Baked placements can hold world-space vertices with an
+                    // identity transform. Use their own bounds before batching.
+                    let mut low = [f32::INFINITY; 3];
+                    let mut high = [f32::NEG_INFINITY; 3];
+                    for position in model
+                        .meshes
+                        .iter()
+                        .filter(|mesh| mesh.shown)
+                        .flat_map(|mesh| &mesh.draws)
+                        .flat_map(|draw| &draw.positions)
+                    {
+                        let placed = transform.apply(*position);
+                        for axis in 0..3 {
+                            low[axis] = low[axis].min(placed[axis]);
+                            high[axis] = high[axis].max(placed[axis]);
+                        }
+                    }
+                    let [x, y, z] = if low[0].is_finite() {
+                        std::array::from_fn(|axis| low[axis].midpoint(high[axis]))
+                    } else {
+                        transform.apply([0.0; 3])
+                    };
+                    let start = if start < 0.0 { end } else { start.min(end) };
+                    [x, y, z, start as f32, end as f32]
+                })
+            },
             tint,
             material: "",
             overlay: is_overlay(object.get("m_nObjectTypeFlags"))?,
@@ -863,6 +905,7 @@ impl<S: AssetSource> Assembler<'_, S> {
             }
             let placement = Placement {
                 transform,
+                distance_fade: None,
                 tint: byte_tint(&instance(tints, index)?)?,
                 material: "",
                 overlay,
@@ -949,6 +992,7 @@ impl<S: AssetSource> Assembler<'_, S> {
                 draw,
                 &Placement {
                     transform,
+                    distance_fade: None,
                     tint: fragment
                         .get("m_vTintColor")
                         .map_or(Ok([1.0; 4]), byte_tint)?,
@@ -1043,8 +1087,10 @@ impl<S: AssetSource> Assembler<'_, S> {
                 placement.overlay,
                 lightmapped,
                 authored_normals,
+                placement.distance_fade.map(|fade| fade.map(f32::to_bits)),
             ))
             .or_insert_with(|| MapRenderBatch {
+                distance_fade: placement.distance_fade,
                 material: name.to_owned(),
                 surface: surface.clone(),
                 response: resolved.1.clone(),
@@ -1097,9 +1143,20 @@ impl<S: AssetSource> Assembler<'_, S> {
             batch.positions.push(placed);
         }
         let second = surface.second_uv_set && !draw.second_uvs.is_empty();
-        batch
-            .uvs
-            .extend_from_slice(if second { &draw.second_uvs } else { &draw.uvs });
+        let uv_factor = surface.uv_model_scale_axes.map(|axis| {
+            axis.map_or(1.0, |axis| {
+                transform
+                    .0
+                    .map(|row| row[axis])
+                    .iter()
+                    .map(|v| v * v)
+                    .sum::<f32>()
+                    .sqrt()
+            })
+        });
+        let scale_uv = |uv: [f32; 2]| [uv[0] * uv_factor[0], uv[1] * uv_factor[1]];
+        let primary = if second { &draw.second_uvs } else { &draw.uvs };
+        batch.uvs.extend(primary.iter().copied().map(scale_uv));
         let mut has_uv = if surface.water.is_some() {
             true
         } else if surface.second_uv_set {
@@ -1132,7 +1189,14 @@ impl<S: AssetSource> Assembler<'_, S> {
         {
             has_uv &= !blend_uv2 || !draw.second_uvs.is_empty();
             let alternate = if second { &draw.uvs } else { &draw.second_uvs };
-            extend(&mut batch.uvs2, alternate, [0.0; 2], vertices);
+            if blend_uv2
+                && surface.uv_model_scale_axes.iter().any(Option::is_some)
+                && !alternate.is_empty()
+            {
+                batch.uvs2.extend(alternate.iter().copied().map(scale_uv));
+            } else {
+                extend(&mut batch.uvs2, alternate, [0.0; 2], vertices);
+            }
         }
         let layered = matches!(blend, Some(Blend::Height { .. } | Blend::Mask { .. }));
         if layered || surface.water.is_some() || surface.wetness.is_some() {

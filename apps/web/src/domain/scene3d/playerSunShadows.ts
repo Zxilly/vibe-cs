@@ -31,6 +31,7 @@ uniform vec2 playerSunShadowBiasScale;
 uniform vec3 playerSunShadowDirection;
 uniform vec3 playerSunShadowRight;
 uniform vec3 playerSunShadowUp;
+uniform float playerSunShadowPenumbra;
 `;
 
 /** Complete receiver snippet, including the declarations. */
@@ -39,6 +40,14 @@ float playerSunShadowTap(vec2 pixel, vec3 projected, vec2 gradient, float bias) 
   vec2 uv = (pixel + 0.5) / ${PLAYER_SUN_SHADOW_SIZE}.0;
   float depth = projected.z + dot(gradient, uv - projected.xy) - bias;
   return textureLod(playerSunShadowDepth, vec3(uv, depth), 0.0);
+}
+float playerSunShadowRow(vec4 columns, float row, vec4 weights, vec3 projected, vec2 gradient, float bias) {
+  return dot(weights, vec4(
+    playerSunShadowTap(vec2(columns.x, row), projected, gradient, bias),
+    playerSunShadowTap(vec2(columns.y, row), projected, gradient, bias),
+    playerSunShadowTap(vec2(columns.z, row), projected, gradient, bias),
+    playerSunShadowTap(vec2(columns.w, row), projected, gradient, bias)
+  ));
 }
 float samplePlayerSunShadow(vec3 worldPos, vec3 worldNormal) {
   if (!playerSunShadowEnabled) return 1.0;
@@ -57,10 +66,24 @@ float samplePlayerSunShadow(vec3 worldPos, vec3 worldNormal) {
   vec2 pixel = floor(coordinate);
   vec2 weight = fract(coordinate);
   float visible;
-  // The reference depth stays constant across a texel row on flat ground.
-  // Let the compare sampler interpolate along that row, with the exact
-  // receiver-plane depth still evaluated separately at each row.
-  if (abs(gradient.x) < 1e-6) {
+  if (playerSunShadowPenumbra > 1.0) {
+    // A wider footprint still compares at texel centers. Filtering between
+    // centers would compare both texels at the same depth on a sloped surface.
+    vec4 offsets = vec4(-1, 0, 1, 2) * ceil(playerSunShadowPenumbra * 0.5);
+    vec4 columns = pixel.x + offsets;
+    vec4 rows = pixel.y + offsets;
+    vec4 x = max(vec4(1.0) - abs(columns - coordinate.x) / playerSunShadowPenumbra, vec4(0.0));
+    vec4 y = max(vec4(1.0) - abs(rows - coordinate.y) / playerSunShadowPenumbra, vec4(0.0));
+    x /= dot(x, vec4(1.0));
+    y /= dot(y, vec4(1.0));
+    visible = dot(y, vec4(
+      playerSunShadowRow(columns, rows.x, x, uvz, gradient, bias),
+      playerSunShadowRow(columns, rows.y, x, uvz, gradient, bias),
+      playerSunShadowRow(columns, rows.z, x, uvz, gradient, bias),
+      playerSunShadowRow(columns, rows.w, x, uvz, gradient, bias)
+    ));
+  } else if (abs(gradient.x) < 1e-6) {
+    // At constant depth along a row, the comparison sampler provides X filtering.
     vec2 row = vec2(coordinate.x, pixel.y);
     float low = playerSunShadowTap(row, uvz, gradient, bias);
     float high = playerSunShadowTap(row + vec2(0, 1), uvz, gradient, bias);
@@ -170,6 +193,7 @@ export class PlayerSunShadowPass {
     playerSunShadowDirection: { value: new Vector3() },
     playerSunShadowRight: { value: new Vector3() },
     playerSunShadowUp: { value: new Vector3() },
+    playerSunShadowPenumbra: { value: 1 },
   };
   private readonly actorScene = new Scene();
   private readonly staticScene = new Scene();
@@ -206,6 +230,10 @@ export class PlayerSunShadowPass {
     this.depthTexture.compareFunction = LessEqualCompare;
     this.depthTexture.minFilter = this.depthTexture.magFilter = LinearFilter;
     this.actorScene.add(this.actorMeshes);
+  }
+
+  setAngularDiameter(degrees: number): void {
+    this.uniforms.playerSunShadowPenumbra.value = Math.tan(degrees * Math.PI / 360) / Math.tan(0.53 * Math.PI / 360);
   }
 
   setWorld(world: MapSceneObjects['sunCasters'] | null): void {

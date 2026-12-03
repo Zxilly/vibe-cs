@@ -44,6 +44,8 @@ pub(super) struct Manifest {
     pub(super) has_light_probes: bool,
     pub(super) sky: Option<Sky>,
     pub(super) backdrop: Option<Backdrop>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) fog_backdrop: Option<Backdrop>,
     /// RG16F split-sum table from the installed Source 2 engine.
     pub(super) environment_brdf: Option<usize>,
     pub(super) baked_local_lights: Vec<BakedLocalLight>,
@@ -130,6 +132,12 @@ pub(super) struct Material {
     pub(super) alpha_cutoffs: Vec<f32>,
     pub(super) opacity: f32,
     pub(super) two_sided: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(super) no_shadow_cast: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) alpha_edge_strength: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) two_texture: Option<super::TwoTexture<usize>>,
     pub(super) uv_scale: [f32; 2],
     pub(super) uv_offset: [f32; 2],
     /// No lighting applies, and its batches carry no light.
@@ -147,6 +155,8 @@ pub(super) struct Material {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct Batch {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) distance_fade: Option<[f32; 5]>,
     pub(super) material: usize,
     /// Lies on other geometry, so it needs a depth offset.
     pub(super) overlay: bool,
@@ -215,6 +225,10 @@ pub(super) struct Sky {
     pub(super) camera: SkyCamera,
     pub(super) sun_direction: [f32; 3],
     pub(super) sun_color: [f32; 3],
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) fog: Option<super::Atmosphere>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) fog_backdrop: Option<Backdrop>,
     /// The grid of `batches`, in sky space.
     pub(super) position: PositionGrid,
     /// In draw order; never lit by the map's lightmap.
@@ -250,7 +264,7 @@ pub(super) struct FoliageVolume {
     pub(super) offset: usize,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub(super) struct Level {
     pub(super) offset: usize,
     pub(super) length: usize,

@@ -26,6 +26,7 @@ export type MapUvSet = 0 | 1 | 2;
 export type MapTexture = AssetTexture<MapTextureEncoding>;
 
 export interface MapLayer {
+  readonly distanceSoftness?: number;
   readonly borderRoughness?: MapBorderRoughness | null;
   readonly borderColor?: MapBorderColor;
   readonly texture: number;
@@ -39,6 +40,7 @@ export interface MapLayer {
   readonly tintMask: Pair;
   readonly modelTint: boolean;
   readonly vertexColorMode: 0 | 1 | 2;
+  readonly occlusion?: { readonly levels: Triple; readonly combine: number; readonly replace: number };
   readonly heightScale: number;
   readonly heightZero: number;
   readonly softness: number;
@@ -305,6 +307,9 @@ export interface MapMaterial {
   readonly alphaCutoffs?: readonly number[];
   readonly opacity: number;
   readonly twoSided: boolean;
+  readonly noShadowCast?: boolean;
+  readonly alphaEdgeStrength?: number;
+  readonly twoTexture?: { readonly texture: number; readonly primaryUv: MapAffine; readonly secondaryUv: MapAffine; readonly offsetRate: Pair | null };
   readonly uvScale: Pair;
   readonly uvOffset: Pair;
   /** No lighting applies, and its batches carry no light. */
@@ -320,6 +325,7 @@ export interface MapMaterial {
 }
 
 export interface MapBatch {
+  readonly distanceFade?: { readonly origin: Triple; readonly start: number; readonly end: number };
   readonly material: number;
   readonly overlay: boolean;
   readonly order: number;
@@ -378,6 +384,9 @@ export interface MapBloom {
   readonly blurStrength: number;
   readonly threshold: number;
   readonly thresholdWidth: number;
+  readonly skyboxStrength?: number | null;
+  readonly startValue?: number | null;
+  readonly blendMode?: 'add' | 'screen' | 'blur' | null;
   readonly weights: Five<number>;
   readonly tints: Five<Triple>;
 }
@@ -408,6 +417,7 @@ export interface MapExposure {
 }
 
 export interface MapReflectionProbe {
+  readonly normalization?: Quad;
   readonly slice: number;
   readonly origin: Triple;
   readonly rows: readonly [Triple, Triple, Triple];
@@ -444,6 +454,7 @@ export interface MapAtmosphere {
 }
 
 export interface MapLighting {
+  readonly sunShadow?: { readonly castShadows: boolean; readonly angularDiameter: number };
   readonly wetWeather?: MapWetWeather | null;
   /** Source space, unit length, toward the sun. */
   readonly sunDirection: Triple;
@@ -467,6 +478,8 @@ export interface MapLighting {
 
 /** The 3D skybox, drawn behind the map with a scaled camera. */
 export interface MapSky {
+  readonly fog?: MapAtmosphere;
+  readonly fogBackdrop?: MapBackdrop;
   /** Where the map places it, in map space. */
   readonly reference: Triple;
   readonly camera: { readonly origin: Triple; readonly scale: number };
@@ -548,6 +561,7 @@ export interface MapScene {
   readonly hasLightProbes: boolean;
   readonly sky: MapSky | null;
   readonly backdrop: MapBackdrop | null;
+  readonly fogBackdrop?: MapBackdrop;
   readonly environmentBrdf?: Uint16Array | null;
   readonly bakedLocalLights?: readonly BakedLocalLight[];
   readonly ambient?: MapAmbientBundle;
@@ -623,7 +637,8 @@ function localIbl(value: unknown, uint32s: (offset: unknown, length: number) => 
       && mins.every((min, i) => min < maxs[i]! && projectionMins[i]! < projectionMaxs[i]! && edgeFade[i]! >= 0));
     previousPriority = priority;
     return { slice: within(probe['slice'], 0, slices - 1), origin: triple(probe['origin']),
-      rows: [triple(rows[0]), triple(rows[1]), triple(rows[2])], mins, maxs, projectionMins, projectionMaxs, edgeFade, priority };
+      rows: [triple(rows[0]), triple(rows[1]), triple(rows[2])], mins, maxs, projectionMins, projectionMaxs, edgeFade, priority,
+      ...(probe['normalization'] === undefined ? {} : { normalization: quad(probe['normalization']) }) };
   });
   const mips = offsets.map((offset, level) => {
     const edge = (REFLECTION_EDGE >> level) * columns;
@@ -751,6 +766,12 @@ function decode(buffer: ArrayBuffer): DecodedMapScene {
     return {
       sunDirection: triple(source['sunDirection']),
       sunColor: triple(source['sunColor']),
+      ...(source['sunShadow'] === undefined ? {} : { sunShadow: (() => {
+        const shadow = object(source['sunShadow']);
+        const { angularDiameter } = finites(shadow, 'angularDiameter');
+        check(angularDiameter >= 0 && angularDiameter <= 179);
+        return { castShadows: flag(shadow['castShadows']), angularDiameter };
+      })() }),
       tonemap,
       exposure: { enabled, ...range, metering: optional(exposure['metering'], (entry) => {
         const metering = finites(object(entry), 'minShadowLum', 'maxShadowLum', 'minHighlightLum', 'maxHighlightLum',
@@ -777,6 +798,11 @@ function decode(buffer: ArrayBuffer): DecodedMapScene {
         const tints = list(bloom['tints']);
         check(tints.length === 5);
         return { ...params, weights: numbers(bloom['weights'], 5) as unknown as Five<number>,
+          ...(bloom['skyboxStrength'] === undefined ? {} : { skyboxStrength: finite(bloom['skyboxStrength']) }),
+          ...(bloom['startValue'] === undefined ? {} : { startValue: finite(bloom['startValue']) }),
+          ...(bloom['blendMode'] === undefined ? {} : {
+            blendMode: (['add', 'screen', 'blur'] as const)[within(bloom['blendMode'], 0, 2)]!,
+          }),
           tints: [triple(tints[0]), triple(tints[1]), triple(tints[2]), triple(tints[3]), triple(tints[4])] as const };
       }),
       lightmap: optional(source['lightmap'], (entry) => {
@@ -856,6 +882,11 @@ function decode(buffer: ArrayBuffer): DecodedMapScene {
       tintMask: pair(source['tintMask']),
       modelTint: flag(source['modelTint']),
       vertexColorMode: within(source['vertexColorMode'], 0, 2) as 0 | 1 | 2,
+      ...(source['distanceSoftness'] === undefined ? {} : finites(source, 'distanceSoftness')),
+      ...(source['occlusion'] === undefined ? {} : { occlusion: optional(source['occlusion'], (entry) => {
+        const occlusion = object(entry);
+        return { levels: triple(occlusion['levels']), ...finites(occlusion, 'combine', 'replace') };
+      })! }),
       ...finites(source, 'heightScale', 'heightZero', 'softness', 'maskWithHeight', 'underlying', 'colorOverlay', 'colorReplace'),
       facing: optional(source['facing'], (entry) => {
         const facing = object(entry);
@@ -896,7 +927,7 @@ function decode(buffer: ArrayBuffer): DecodedMapScene {
       };
     }
     const layers = list(source['layers']).map(layer);
-    check(layers.length === 2 || layers.length === 3);
+    check(layers.length >= 1 && layers.length <= 3);
     return {
       kind,
       newBlending: flag(source['newBlending']),
@@ -1072,6 +1103,13 @@ function decode(buffer: ArrayBuffer): DecodedMapScene {
       alphaCutoffs,
       opacity: finite(material['opacity']),
       twoSided: flag(material['twoSided']),
+      ...(material['noShadowCast'] === undefined ? {} : { noShadowCast: flag(material['noShadowCast']) }),
+      ...(material['alphaEdgeStrength'] === undefined ? {} : finites(material, 'alphaEdgeStrength')),
+      ...(material['twoTexture'] === undefined ? {} : { twoTexture: (() => {
+        const layer = object(material['twoTexture']);
+        return { texture: reference(layer['texture'], colour), primaryUv: affine(layer['primaryUv']),
+          secondaryUv: affine(layer['secondaryUv']), offsetRate: optional(layer['offsetRate'], pair) };
+      })() }),
       uvScale: pair(material['uvScale']),
       uvOffset: pair(material['uvOffset']),
       unlit: flag(material['unlit']),
@@ -1163,6 +1201,13 @@ function decode(buffer: ArrayBuffer): DecodedMapScene {
       material,
       overlay,
       order: source['order'] as number,
+      ...(source['distanceFade'] === undefined ? {} : { distanceFade: (() => {
+        const values = numbers(source['distanceFade'], 5);
+        const origin = triple(values.slice(0, 3));
+        const start = values[3]!, end = values[4]!;
+        check(start >= 0 && end >= start && end > 0);
+        return { origin, start, end };
+      })() }),
       uvOrigin: pair(source['uvOrigin']),
       uvStep: pair(source['uvStep']),
       positions: shorts(source['positions'], vertices * 3),
@@ -1211,6 +1256,19 @@ function decode(buffer: ArrayBuffer): DecodedMapScene {
     };
   });
 
+  const readBackdrop = (value: unknown): MapBackdrop => {
+    const source = object(value);
+    const size = within(source['size'], 1, MAX_BACKDROP_EDGE);
+    const mips = list(source['mips']).map((entry, level) => {
+      const mip = object(entry);
+      const edge = Math.floor(size / 2 ** level);
+      const length = count(mip['length']);
+      check(edge > 0 && length === 6 * Math.ceil(edge / 4) ** 2 * 16);
+      return bytes(mip['offset'], length);
+    });
+    check(mips.length > 0);
+    return { size, mips, intensity: triple(source['intensity']), yaw: finite(source['yaw']) };
+  };
   const sky = optional(manifest['sky'], (value): MapSky => {
     const source = object(value);
     const camera = object(source['camera']);
@@ -1226,30 +1284,23 @@ function decode(buffer: ArrayBuffer): DecodedMapScene {
       camera: { origin: triple(camera['origin']), scale },
       sunDirection: triple(source['sunDirection']),
       sunColor: triple(source['sunColor']),
+      ...(source['fog'] === undefined ? {} : { fog: (() => {
+        const fog = object(source['fog']);
+        return { gradient: optional(fog['gradient'], fogLayer), cubemap: optional(fog['cubemap'], fogLayer) };
+      })() }),
+      ...(source['fogBackdrop'] === undefined ? {} : { fogBackdrop: readBackdrop(source['fogBackdrop']) }),
       ...grid(source['position']),
       batches: list(source['batches']).map((entry) => batch(entry, false, false)),
     };
   });
 
-  const backdrop = optional(manifest['backdrop'], (value): MapBackdrop => {
-    const source = object(value);
-    const size = within(source['size'], 1, MAX_BACKDROP_EDGE);
-    const mips = list(source['mips']).map((entry, level) => {
-      const mip = object(entry);
-      const edge = Math.floor(size / 2 ** level);
-      const length = count(mip['length']);
-      // Six faces of 16-byte blocks.
-      check(edge > 0 && length === 6 * Math.ceil(edge / 4) ** 2 * 16);
-      return bytes(mip['offset'], length);
-    });
-    check(mips.length > 0);
-    return { size, mips, intensity: triple(source['intensity']), yaw: finite(source['yaw']) };
-  });
+  const backdrop = optional(manifest['backdrop'], readBackdrop);
+  const fogBackdrop = manifest['fog_backdrop'] === undefined ? {} : { fogBackdrop: readBackdrop(manifest['fog_backdrop']) };
 
   const environmentBrdf = optional(manifest['environment_brdf'], (offset) => shorts(offset, 64 * 64 * 2));
   const bakedLocalLights = list(manifest['baked_local_lights']).map(readBakedLocalLight);
   const ambient = readAmbient(manifest['ambient']);
-  return { ...map, textures, materials, batches, dynamicProps, lighting, actorLighting, hasLightProbes, sky, backdrop, environmentBrdf,
+  return { ...map, textures, materials, batches, dynamicProps, lighting, actorLighting, hasLightProbes, sky, backdrop, ...fogBackdrop, environmentBrdf,
     bakedLocalLights, ambient, foliageVolumes };
 }
 

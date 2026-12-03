@@ -1,8 +1,13 @@
 import { Box3, Frustum, Matrix4, Vector3, Vector4, type Camera, type Mesh, type Plane } from 'three';
 
-import type { MapBatchSection } from '../../data/mapSceneBinary';
+import type { MapBatch, MapBatchSection } from '../../data/mapSceneBinary';
+import { sourcePoint } from './sceneMath';
 
-type Surface = { readonly mesh: Mesh; readonly sections: readonly MapBatchSection[] };
+export type VisibilitySurface = {
+  readonly mesh: Mesh;
+  readonly sections: readonly MapBatchSection[];
+  readonly fade?: { readonly range: NonNullable<MapBatch['distanceFade']>; readonly opacity: { value: number } };
+};
 type Section = { readonly start: number; readonly count: number; readonly bounds: Box3 };
 type Group = { start: number; count: number; materialIndex: number };
 
@@ -14,7 +19,7 @@ function worldBounds(local: Box3, world: Matrix4): Box3 {
 }
 
 /** Fixed draw ranges in the same buffer and order as the source batch. */
-function prepare({ mesh, sections }: Surface) {
+function prepare({ mesh, sections, fade }: VisibilitySurface) {
   const bounds = worldBounds(mesh.geometry.boundingBox!, mesh.matrixWorld);
   let start = 0;
   const ranges = sections.map(({ indexCount: count, min, max }): Section => {
@@ -24,11 +29,13 @@ function prepare({ mesh, sections }: Surface) {
     return section;
   });
   const groups = ranges.map((): Group => ({ start: 0, count: 0, materialIndex: 0 }));
-  return { mesh, bounds, ranges, groups };
+  return { mesh, bounds, ranges, groups, fade: fade && {
+    ...fade, origin: new Vector3(...sourcePoint(fade.range.origin)),
+  } };
 }
 
 /** Cull static geometry in world space. One result serves both scene passes. */
-export function mapVisibility(surfaces: readonly Surface[], clipping: readonly Plane[] | null) {
+export function mapVisibility(surfaces: readonly VisibilitySurface[], clipping: readonly Plane[] | null) {
   const draws = surfaces.map(prepare);
   const projection = new Matrix4();
   const lastProjection = new Matrix4();
@@ -57,8 +64,13 @@ export function mapVisibility(surfaces: readonly Surface[], clipping: readonly P
     lastProjection.copy(projection);
     clipping?.forEach(({ normal, constant }, i) => { lastPlanes![i]!.set(normal.x, normal.y, normal.z, constant); });
     frustum.setFromProjectionMatrix(projection, camera.coordinateSystem, camera.reversedDepth);
-    for (const { mesh, bounds, ranges, groups } of draws) {
-      mesh.visible = visible(bounds);
+    for (const { mesh, bounds, ranges, groups, fade } of draws) {
+      if (fade !== undefined) {
+        const { start, end } = fade.range;
+        const distance = fade.origin.distanceTo(camera.position);
+        fade.opacity.value = distance >= end ? 0 : distance <= start ? 1 : (end - distance) / (end - start);
+      }
+      mesh.visible = (fade === undefined || fade.opacity.value > 0) && visible(bounds);
       if (!mesh.visible || ranges.length === 0) continue;
 
       // Each surviving contiguous run is one draw. Keep its original ordering

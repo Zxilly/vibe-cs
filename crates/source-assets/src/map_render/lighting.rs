@@ -130,6 +130,7 @@ pub(super) fn load(
     if let Some(sun) = sun {
         lighting.sun_direction = sun.direction;
         lighting.sun_color = sun.color;
+        lighting.sun_shadow = Some(sun.shadow);
     }
     let mut baked_local_lights = baked_local_lights(entities);
     resolve_light_cookies(source, &mut baked_local_lights)?;
@@ -141,21 +142,26 @@ pub(super) fn load(
 }
 
 fn atmosphere(entities: &[Entity]) -> Atmosphere {
-    let layer = |class, cube| {
-        let mut layers = entities
-            .iter()
-            .filter(|entity| entity.class() == class)
-            .filter_map(|entity| fog(entity, cube));
-        let last = layers.next_back()?;
-        if last.enabled {
-            Some(last)
-        } else {
-            layers.rfind(|layer| layer.enabled).or(Some(last))
-        }
-    };
     Atmosphere {
-        gradient: layer("env_gradient_fog", false),
-        cubemap: layer("env_cubemap_fog", true),
+        gradient: fog_entity(entities, "env_gradient_fog", false).map(|(_, layer)| layer),
+        cubemap: fog_entity(entities, "env_cubemap_fog", true).map(|(_, layer)| layer),
+    }
+}
+
+pub(super) fn fog_entity<'a>(
+    entities: &'a [Entity],
+    class: &str,
+    cube: bool,
+) -> Option<(&'a Entity, FogLayer)> {
+    let mut layers = entities
+        .iter()
+        .filter(|entity| entity.class() == class)
+        .filter_map(|entity| fog(entity, cube).map(|layer| (entity, layer)));
+    let last = layers.next_back()?;
+    if last.1.enabled {
+        Some(last)
+    } else {
+        layers.rfind(|(_, layer)| layer.enabled).or(Some(last))
     }
 }
 
@@ -600,6 +606,7 @@ struct Sun {
     color: [f32; 3],
     /// The channel of the shadow textures that holds the sun's shadows.
     channel: Option<usize>,
+    shadow: crate::map_scene::SunShadow,
 }
 
 pub(super) fn probe_sun_channel(entities: &[Entity]) -> Option<usize> {
@@ -632,15 +639,18 @@ fn sun(entities: &[Entity]) -> Option<Sun> {
         clippy::cast_sign_loss,
         reason = "checked to be one of four channels"
     )]
+    let cast_shadows = !light.has("castshadows") || light.flag("castshadows");
     let channel = channel
-        .filter(|channel| {
-            (0.0..4.0).contains(channel) && (!light.has("castshadows") || light.flag("castshadows"))
-        })
+        .filter(|channel| cast_shadows && (0.0..4.0).contains(channel))
         .map(|channel| channel as usize);
     Some(Sun {
         direction: forward.map(|axis| -axis),
         color,
         channel,
+        shadow: crate::map_scene::SunShadow {
+            cast_shadows,
+            angular_diameter: light.scalar("angulardiameter", 0.53).clamp(0.0, 179.0),
+        },
     })
 }
 
@@ -817,6 +827,16 @@ fn bloom(data: &Kv3Value) -> Result<Option<Bloom>> {
         reason = "GPU uniforms use f32; checked below"
     )]
     let scalar = |key: &str| -> Result<f32> { Ok(params.field(key)?.float()? as f32) };
+    let optional_scalar = |key| params.get(key).map(|_| scalar(key)).transpose();
+    let blend_mode = params
+        .get("m_blendMode")
+        .map(|value| match value.string()? {
+            "BLOOM_BLEND_ADD" => Ok(0),
+            "BLOOM_BLEND_SCREEN" => Ok(1),
+            "BLOOM_BLEND_BLUR" => Ok(2),
+            _ => Err(unusable("invalid VPOST bloom blend mode")),
+        })
+        .transpose()?;
     let colors = params.field("m_vBlurTint")?.array()?;
     let mut tints = [[0.0; 3]; 5];
     if colors.len() != tints.len() {
@@ -831,6 +851,9 @@ fn bloom(data: &Kv3Value) -> Result<Option<Bloom>> {
         blur_strength: scalar("m_flBlurBloomStrength")?,
         threshold: scalar("m_flBloomThreshold")?,
         threshold_width: scalar("m_flBloomThresholdWidth")?,
+        skybox_strength: optional_scalar("m_flSkyboxBloomStrength")?,
+        start_value: optional_scalar("m_flBloomStartValue")?,
+        blend_mode,
         weights: params.field("m_flBlurWeight")?.vector()?,
         tints,
     };

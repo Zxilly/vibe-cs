@@ -128,6 +128,7 @@ impl<S: AssetSource> Assembler<'_, S> {
         let skin = skin(model, &skin_name(entity));
         let placement = Placement {
             transform,
+            distance_fade: None,
             tint: tint(entity),
             material: "",
             overlay: false,

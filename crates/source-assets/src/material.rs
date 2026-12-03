@@ -27,7 +27,7 @@ mod surface;
 mod water;
 mod wetness;
 
-pub(crate) use blend::{ColorAdjust, LayerBorder};
+pub(crate) use blend::{ColorAdjust, LayerBorder, LayerOcclusion};
 pub(crate) use water::{WaterFoamCausticsParams, foam_caustics as water_foam_caustics};
 pub(crate) use wetness::{WetWeather, Wetness};
 
@@ -169,6 +169,10 @@ pub(crate) struct SurfaceMaterial {
     /// Multiplier of the texture alpha in the blending modes.
     pub(crate) opacity: f32,
     pub(crate) two_sided: bool,
+    pub(crate) no_shadow_cast: bool,
+    pub(crate) alpha_edge_strength: Option<f32>,
+    pub(crate) uv_model_scale_axes: [Option<usize>; 2],
+    pub(crate) two_texture: Option<crate::map_scene::TwoTexture<String>>,
     /// Lies on another surface, so it needs a depth bias.
     pub(crate) overlay: bool,
     /// The colour texture is laid out on the mesh's second coordinate set.
@@ -258,6 +262,29 @@ fn classify(data: &Kv3Value) -> Result<ResolvedMaterial> {
     let layered = matches!(blend, Some(Blend::Height { .. } | Blend::Mask { .. }));
 
     let alpha = alpha_mode(shader, &params)?;
+    let alpha_edge_strength = if matches!(alpha, AlphaMode::Cutout { .. }) {
+        params
+            .float("g_flAntiAliasedEdgeStrength1")?
+            .or(params.float("g_flAntiAliasedEdgeStrength")?)
+    } else {
+        None
+    };
+    let axis = |name| -> Result<Option<usize>> {
+        Ok(match params.integer_or(name, 0)? {
+            1 => Some(0),
+            2 => Some(1),
+            3 => Some(2),
+            _ => None,
+        })
+    };
+    let uv_model_scale_axes = if shader == "csgo_environment" {
+        [
+            axis("g_nScaleTexCoordUByModelScaleAxis")?,
+            axis("g_nScaleTexCoordVByModelScaleAxis")?,
+        ]
+    } else {
+        [None; 2]
+    };
     let opacity = match alpha {
         AlphaMode::Opaque | AlphaMode::Cutout { .. } => 1.0,
         _ => params.float("g_flOpacityScale")?.unwrap_or(1.0),
@@ -321,6 +348,14 @@ fn classify(data: &Kv3Value) -> Result<ResolvedMaterial> {
         alpha,
         opacity,
         two_sided: params.flag("F_RENDER_BACKFACES")?,
+        no_shadow_cast: params.flag("F_DO_NOT_CAST_SHADOWS")?,
+        alpha_edge_strength,
+        uv_model_scale_axes,
+        two_texture: if shader == "csgo_unlitgeneric" && params.flag("F_TWOTEXTURE")? {
+            blend::two_texture(&params)?
+        } else {
+            None
+        },
         overlay: matches!(shader, "csgo_static_overlay" | "csgo_decalmodulate")
             || params.flag("F_OVERLAY")?
             || params.flag("F_DEPTH_BIAS")?
@@ -353,6 +388,10 @@ fn water_surface(shader: &str, params: &Params<'_>) -> Result<SurfaceMaterial> {
         alpha: AlphaMode::Blend,
         opacity: 1.0,
         two_sided: false,
+        no_shadow_cast: false,
+        alpha_edge_strength: None,
+        uv_model_scale_axes: [None; 2],
+        two_texture: None,
         overlay: false,
         second_uv_set: false,
         uv_scale: [1.0; 2],
@@ -889,6 +928,10 @@ mod tests {
                 alpha: AlphaMode::Opaque,
                 opacity: 1.0,
                 two_sided: false,
+                no_shadow_cast: false,
+                alpha_edge_strength: None,
+                uv_model_scale_axes: [None; 2],
+                two_texture: None,
                 overlay: false,
                 second_uv_set: false,
                 surface_layers: Vec::new(),

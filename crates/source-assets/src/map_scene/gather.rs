@@ -35,6 +35,9 @@ fn colour(name: &str, edge: u32) -> Further<'_> {
 /// The further textures of a surface.
 fn layer_textures(surface: &SurfaceMaterial) -> Vec<Further<'_>> {
     let mut textures = Vec::new();
+    if let Some(layer) = &surface.two_texture {
+        textures.push(colour(&layer.texture, COLOR_EDGE));
+    }
     match surface.blend.as_deref() {
         Some(Blend::Height {
             layers, overlay, ..

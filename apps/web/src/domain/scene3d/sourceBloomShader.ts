@@ -5,6 +5,8 @@
 export const bloomThresholdShader = `
 uniform sampler2D inputTexture;
 uniform sampler2D effects;
+uniform highp sampler2D sceneDepth;
+uniform float skyboxStrength;
 uniform bool hasEffects;
 flat in float exposure;
 uniform float biasScale;
@@ -22,6 +24,9 @@ vec3 FetchExposedEncoded(ivec2 coord, float exposure)
 {
     ivec2 clampedCoord = clamp(coord, ivec2(0), textureSize(inputTexture, 0) - 1);
     vec3 color = clamp(texelFetch(inputTexture, clampedCoord, 0).rgb, 0.0, 65504.0) * exposure;
+    if (skyboxStrength != 1.0 && texelFetch(sceneDepth, clampedCoord, 0).r == 1.0) {
+        color *= skyboxStrength;
+    }
 
     return color / (1.0 + Max3(color));
 }

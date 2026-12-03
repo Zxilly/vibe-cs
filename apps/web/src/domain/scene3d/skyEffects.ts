@@ -58,6 +58,7 @@ export interface SkyEffectsOptions {
   readonly texture: (path: string, role: TextureRole) => AssetTexture | null;
   /** The sky pass's mapFogUniforms with its world scale and origin applied. */
   readonly fog?: Readonly<Record<string, IUniform>>;
+  readonly fogOwnCube?: boolean;
 }
 
 /** Depth from an opaque-only pass with the same projection and pixel coordinates. */
@@ -296,6 +297,7 @@ export class SkyEffectsRenderer {
     const defines: Record<string, number> = {};
     if (additive) defines.EFFECT_ADDITIVE = 1;
     if (p.fogEnabled && options.fog) defines.EFFECT_FOG = 1;
+    if (p.fogEnabled && options.fogOwnCube) defines.MAP_FOG_OWN_CUBE = 1;
     if (p.flipBackfaceNormals) defines.EFFECT_FLIP_BACKFACE = 1;
     if (p.depthFeather) {
       defines.EFFECT_DEPTH_FEATHER = 1;

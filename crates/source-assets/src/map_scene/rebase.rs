@@ -70,6 +70,9 @@ pub(super) fn sampled(
                 .collect()
         }),
     };
+    if let Some(layer) = &surface.two_texture {
+        sets[0] = vec![linear(layer.primary_uv), linear(layer.secondary_uv)];
+    }
     for (set, uv) in surface
         .surface_layers
         .iter()

@@ -176,7 +176,7 @@ impl<S: AssetSource> Assembler<'_, S> {
                     BatchLight::Lightmap { coordinates, .. } if !surface.unlit => Some(coordinates),
                     _ => None,
                 };
-                let key = (order, name.clone(), true, light_uvs.is_some(), false);
+                let key = (order, name.clone(), true, light_uvs.is_some(), false, None);
                 for &triangle in &receiver.triangles {
                     let positions = triangle.map(|i| receiver.positions[i as usize]);
                     if (0..3).any(|i| {
@@ -260,6 +260,7 @@ fn overlay_batch(
     lightmapped: bool,
 ) -> MapRenderBatch {
     MapRenderBatch {
+        distance_fade: None,
         material: name.to_owned(),
         surface: surface.clone(),
         response: Default::default(),

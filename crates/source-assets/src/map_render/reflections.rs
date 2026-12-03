@@ -48,6 +48,12 @@ pub(super) fn load(
         })
         .filter_map(|entity| probe(entity, texture.slices))
         .collect::<Vec<_>>();
+    for probe in &mut probes {
+        probe.normalization = texture
+            .radiance_sh
+            .get(usize::from(probe.slice))
+            .map(|coefficients| normalization(coefficients, probe.rows));
+    }
     if probes.is_empty() || probes.len() > REFLECTION_MAX_PROBES {
         return Err(unusable("invalid reflection probe count"));
     }
@@ -105,6 +111,7 @@ fn probe(entity: &Entity, slices: u16) -> Option<ReflectionProbe> {
         .unwrap_or((mins, maxs));
     let edge_fade = entity.vector::<3>("edge_fade_dists").unwrap_or([0.0; 3]);
     Some(ReflectionProbe {
+        normalization: None,
         slice: index as u16,
         origin,
         rows,
@@ -115,6 +122,33 @@ fn probe(entity: &Entity, slices: u16) -> Option<ReflectionProbe> {
         edge_fade: edge_fade.map(|edge| edge.max(0.0)),
         priority: entity.number("indoor_outdoor_level").unwrap_or(0.0) as i32,
     })
+}
+
+/// Evaluate the first two bands of the recorded cube radiance convolved with
+/// a diffuse cosine lobe. The resulting coefficients are in Source space.
+fn normalization(coefficients: &[f32; 27], axes: [[f32; 3]; 3]) -> [f32; 4] {
+    let luma = |band| {
+        coefficients[band] * 0.2125
+            + coefficients[9 + band] * 0.7154
+            + coefficients[18 + band] * 0.0721
+    };
+    let constant = luma(0) * 0.282_095;
+    if constant <= 0.0 {
+        return [0.0, 0.0, 0.0, 0.01];
+    }
+    let local = [-luma(3), -luma(1), luma(2)].map(|value| value * 0.325_735);
+    let linear = std::array::from_fn::<_, 3, _>(|axis| {
+        (0..3).map(|row| axes[row][axis] * local[row]).sum::<f32>()
+    });
+    let length =
+        (constant * constant + linear.iter().map(|value| value * value).sum::<f32>()).sqrt();
+    let scale = (constant * 0.99 / length).min(1.0);
+    [
+        linear[0] * scale,
+        linear[1] * scale,
+        linear[2] * scale,
+        constant,
+    ]
 }
 
 fn atlas(blocks: &[u8], face: usize, tile: usize, slices: u16) -> Vec<u8> {

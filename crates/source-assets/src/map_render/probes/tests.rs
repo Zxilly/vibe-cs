@@ -447,6 +447,10 @@ fn surface() -> SurfaceMaterial {
         alpha: AlphaMode::Opaque,
         opacity: 1.0,
         two_sided: false,
+        no_shadow_cast: false,
+        alpha_edge_strength: None,
+        uv_model_scale_axes: [None; 2],
+        two_texture: None,
         overlay: false,
         second_uv_set: false,
         surface_layers: Vec::new(),
@@ -485,6 +489,7 @@ fn bakes_each_vertex_with_the_area_weighted_normal_of_its_faces() {
     let probes = load(&mut source, &[volume([0.0; 3], [0; 3], [4, 4, 1])], None);
     for (triangle, face) in [([0, 1, 2], 2), ([0, 2, 1], 5)] {
         let mut batch = MapRenderBatch {
+            distance_fade: None,
             material: String::new(),
             surface: surface(),
             response: Default::default(),

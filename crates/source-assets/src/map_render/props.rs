@@ -15,6 +15,7 @@ use super::{
     Assembler, AssetSource, MapRender, MapRenderBatch, MapRenderReport, ModelSkip, Packages,
     Placement, Transform,
     entities::{self, Entity},
+    items,
     lighting::{basis, probe_sun_channel},
     model::Model,
     pose::{Pose, Rig},
@@ -23,7 +24,7 @@ use super::{
     streams::Painted,
 };
 use crate::{
-    BatchLight, Result, SourceAssetError, VpkArchive,
+    BatchLight, Resource, Result, SourceAssetError, VpkArchive, decode_kv3,
     map_scene::{DynamicProp, DynamicPropIdentity, DynamicPropKind},
 };
 
@@ -70,14 +71,10 @@ impl<S: AssetSource> Assembler<'_, S> {
                 continue;
             }
             if !DRAWN.contains(&entity.class()) {
-                *self
-                    .report
-                    .undrawn_entity_classes
-                    .entry(entity.class().to_owned())
-                    .or_default() += 1;
+                self.undrawn_entity(entity);
             } else if hidden(entity) {
                 self.report.hidden_entities += 1;
-            } else if let Some(model) = self.entity_model(&name)? {
+            } else if let Some(model) = self.entity_model(entity, &name)? {
                 if let Some(transform) = self.entity_transform(entity) {
                     self.entity(entity, &model, transform)?;
                 }
@@ -86,12 +83,26 @@ impl<S: AssetSource> Assembler<'_, S> {
         Ok(())
     }
 
-    /// The model of an entity. One that cannot be had is counted: an entity
-    /// stands for itself, so the map is not lost with it.
-    fn entity_model(&mut self, name: &str) -> Result<Option<Rc<Model>>> {
+    fn undrawn_entity(&mut self, entity: &Entity) {
+        *self
+            .report
+            .undrawn_entity_classes
+            .entry(entity.class().to_owned())
+            .or_default() += 1;
+    }
+
+    /// Counts collision-only brushes as undrawn and unavailable models as skips.
+    fn entity_model(&mut self, entity: &Entity, name: &str) -> Result<Option<Rc<Model>>> {
         let reason = match self.model(name) {
             Ok(Some(model)) if !model.meshes.is_empty() => return Ok(Some(model)),
-            Ok(Some(_)) => ModelSkip::NoEmbeddedMeshes,
+            Ok(Some(_)) => match collision_only_brush(self.source, name) {
+                Ok(true) => {
+                    self.undrawn_entity(entity);
+                    return Ok(None);
+                }
+                Err(error) if error.is_package_fault() => return Err(error),
+                _ => ModelSkip::NoEmbeddedMeshes,
+            },
             Ok(None) => ModelSkip::NotInstalled,
             Err(error) if error.is_package_fault() => return Err(error),
             Err(_) => ModelSkip::Unreadable,
@@ -164,7 +175,7 @@ impl<S: AssetSource> Assembler<'_, S> {
             };
             let model = entity.path("model");
             if !model.is_empty()
-                && let Some(resource) = self.entity_model(&model)?
+                && let Some(resource) = self.entity_model(entity, &model)?
             {
                 self.entity(entity, &resource, transform)?;
             }
@@ -226,6 +237,37 @@ impl<S: AssetSource> Assembler<'_, S> {
             Pose::Missing => None,
         }
     }
+}
+
+/// MapBuilder can emit a physics-only VMDL for a brush in a drawn entity
+/// class, even with normal render settings. Check its mesh declarations and
+/// embedded physics before classifying an empty model as a collider.
+fn collision_only_brush(source: &mut impl AssetSource, name: &str) -> Result<bool> {
+    let Some(bytes) = source.compiled(name)? else {
+        return Ok(false);
+    };
+    let resource = Resource::parse(&bytes)?;
+    let Some(physics) = resource.unique(*b"PHYS")? else {
+        return Ok(false);
+    };
+    if physics.data.is_empty()
+        || resource.matching(*b"RERL").next().is_some()
+        || resource.matching(*b"EXTL").next().is_some()
+    {
+        return Ok(false);
+    }
+    let control = decode_kv3(resource.required(*b"CTRL")?.data)?;
+    let Some(embedded) = control.get("embedded_physics") else {
+        return Ok(false);
+    };
+    let index = embedded.field("phys_data_block")?.index()?;
+    if !std::ptr::eq(resource.block(index)?, physics.data)
+        || !items(&control, "embedded_meshes")?.is_empty()
+    {
+        return Ok(false);
+    }
+    let data = decode_kv3(resource.required(*b"DATA")?.data)?;
+    Ok(data.field("m_refMeshes")?.array()?.is_empty() && items(&data, "m_ExtParts")?.is_empty())
 }
 
 impl MapRender {

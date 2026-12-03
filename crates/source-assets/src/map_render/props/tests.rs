@@ -1,5 +1,5 @@
-//! Entities built in code: no game bytes are involved.
-use std::collections::BTreeMap;
+//! Entity placement fixtures and opt-in checks against shipped CS2 maps.
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::{
     super::{
@@ -11,7 +11,230 @@ use super::{
     },
     *,
 };
-use crate::Kv3Value;
+use crate::{
+    Kv3Value,
+    test_support::{TestEntry, TestLocation, write_vpk},
+};
+
+struct BrushFixture {
+    map: &'static str,
+    class: &'static str,
+    target: &'static str,
+    hammer_id: &'static str,
+    model: &'static str,
+}
+
+const W06_BRUSHES: [BrushFixture; 2] = [
+    BrushFixture {
+        map: "de_nuke",
+        class: "func_button",
+        target: "[PR#]button_1",
+        hammer_id: "2:61814:42347",
+        model: "maps/de_nuke/entities/button_1_2_61814_42347.vmdl",
+    },
+    BrushFixture {
+        map: "de_overpass",
+        class: "func_tracktrain",
+        target: "[PR#]subway.mover01",
+        hammer_id: "2:62088:31180",
+        model: "maps/de_overpass/entities/subway_mover01_2_62088_31180.vmdl",
+    },
+];
+
+#[test]
+#[ignore = "requires VIBE_CS2_INSTALL pointing at a real CS2 installation"]
+fn audits_active_duty_entity_meshes_and_v13_scenes() {
+    use crate::{Cs2AssetStore, MAP_SCENE_MAX_BYTES, build_map_scene, validate_map_scene};
+
+    let store = Cs2AssetStore::open(std::env::var_os("VIBE_CS2_INSTALL").unwrap()).unwrap();
+    for map in [
+        "de_mirage",
+        "de_nuke",
+        "de_inferno",
+        "de_anubis",
+        "de_ancient",
+        "de_dust2",
+        "de_overpass",
+        "de_train",
+    ] {
+        let sources = store.map_scene_sources(map).unwrap();
+        let packages = sources
+            .packages
+            .iter()
+            .map(|path| VpkArchive::open(path).unwrap())
+            .collect::<Vec<_>>();
+        let search = packages.iter().collect::<Vec<_>>();
+        let mut source = Packages(&search);
+        for package in &packages {
+            assert!(
+                !package
+                    .entries()
+                    .any(|entry| entry.path().ends_with(".vmesh_c")),
+                "{} contains standalone meshes",
+                package.directory_path().display()
+            );
+        }
+        let models = audit_entity_mesh_references(&mut source, &packages[0]);
+        let scene = build_map_scene(&sources).unwrap_or_else(|error| panic!("{map}: {error}"));
+        if let Some(brush) = W06_BRUSHES.iter().find(|brush| brush.map == map) {
+            check_installed_brush(&mut source, brush);
+            assert_eq!(
+                scene.report.world.undrawn_entity_classes.get(brush.class),
+                Some(&1),
+                "{}",
+                brush.model
+            );
+        }
+        for report in [&scene.report.world, &scene.report.dynamic_prop_models]
+            .into_iter()
+            .chain(scene.report.sky.as_ref())
+        {
+            assert!(
+                report.skipped_models.is_empty(),
+                "{map}: {:?}",
+                report.skipped_models
+            );
+            for (material, skip) in &report.skipped_materials {
+                assert!(!skip.reason.is_missing(), "{map}: {material} {skip:?}");
+            }
+        }
+        assert!(
+            scene.report.unread_layer_textures.is_empty(),
+            "{map}: {:?}",
+            scene.report.unread_layer_textures
+        );
+        assert!(
+            scene.report.unread_tint_masks.is_empty(),
+            "{map}: {:?}",
+            scene.report.unread_tint_masks
+        );
+        assert!(scene.bytes.len() < MAP_SCENE_MAX_BYTES, "{map}");
+        assert_eq!(&scene.bytes[..8], b"VMSC\r\0\0\0", "{map}");
+        validate_map_scene(&scene.bytes).unwrap_or_else(|error| panic!("{map}: {error}"));
+        let crc = u32::from_le_bytes(scene.bytes[12..16].try_into().unwrap());
+        println!(
+            "{map}: {models} entity models inspected, {} triangles, {} bytes, VMSC v13 CRC {crc:08x}",
+            scene.report.triangles,
+            scene.bytes.len()
+        );
+    }
+}
+
+fn audit_entity_mesh_references(source: &mut Packages<'_>, map: &VpkArchive) -> usize {
+    let mut names = BTreeSet::new();
+    for entry in map
+        .entries()
+        .filter(|entry| entry.path().ends_with(".vents_c"))
+    {
+        let lump = source
+            .data(entry.path().strip_suffix("_c").unwrap())
+            .unwrap()
+            .unwrap();
+        for item in items(&lump, "m_entityKeyValues").unwrap() {
+            let values = item
+                .field("keyValues3Data")
+                .unwrap()
+                .field("values")
+                .unwrap();
+            let name = Entity::new(values.object().unwrap()).path("model");
+            if name.ends_with(".vmdl") {
+                names.insert(name);
+            }
+        }
+    }
+    assert!(!names.is_empty(), "{}", map.directory_path().display());
+    for name in &names {
+        let bytes = source
+            .compiled(name)
+            .unwrap()
+            .unwrap_or_else(|| panic!("missing entity model {name}"));
+        let resource = Resource::parse(&bytes).unwrap();
+        let data = decode_kv3(resource.required(*b"DATA").unwrap().data).unwrap();
+        assert!(
+            items(&data, "m_refMeshes")
+                .unwrap()
+                .iter()
+                .all(|reference| reference
+                    .string()
+                    .map_or(matches!(reference, Kv3Value::Null), str::is_empty)),
+            "{name}: m_refMeshes {:?}",
+            data.get("m_refMeshes")
+        );
+        for kind in [*b"RERL", *b"REDI", *b"EXTL"] {
+            assert!(
+                !resource
+                    .matching(kind)
+                    .any(|block| block.data.windows(6).any(|window| window == b".vmesh")),
+                "{name}: external mesh in {kind:?}"
+            );
+        }
+        if let Some(block) = resource.unique(*b"RED2").unwrap() {
+            let edit_info =
+                decode_kv3(block.data).unwrap_or_else(|error| panic!("{name} RED2: {error}"));
+            assert!(!has_mesh_path(&edit_info), "{name}: external mesh in RED2");
+        }
+    }
+    names.len()
+}
+
+fn has_mesh_path(value: &Kv3Value) -> bool {
+    match value {
+        Kv3Value::String(path) => path.ends_with(".vmesh") || path.ends_with(".vmesh_c"),
+        Kv3Value::Object(fields) => fields.values().any(has_mesh_path),
+        Kv3Value::Array(values) => values.iter().any(has_mesh_path),
+        _ => false,
+    }
+}
+
+fn check_installed_brush(source: &mut Packages<'_>, brush: &BrushFixture) {
+    let world = source
+        .data(&format!("maps/{}/world.vwrld", brush.map))
+        .unwrap()
+        .unwrap();
+    let entities = entities::read(source, &world, &mut MapRenderReport::default()).unwrap();
+    let matches = entities
+        .iter()
+        .filter(|entity| entity.path("model") == brush.model)
+        .collect::<Vec<_>>();
+    let [entity] = matches.as_slice() else {
+        panic!("{}: expected one world entity", brush.model)
+    };
+    assert_eq!(entity.class(), brush.class);
+    assert_eq!(entity.text("targetname"), brush.target);
+    assert_eq!(entity.text("hammeruniqueid"), brush.hammer_id);
+    assert!(!hidden(entity));
+
+    let bytes = source.compiled(brush.model).unwrap().unwrap();
+    let resource = Resource::parse(&bytes).unwrap();
+    let physics = decode_kv3(resource.required(*b"PHYS").unwrap().data).unwrap();
+    let parts = items(&physics, "m_parts").unwrap();
+    assert_eq!(parts.len(), 1);
+    let hulls = items(parts[0].field("m_rnShape").unwrap(), "m_hulls").unwrap();
+    assert_eq!(hulls.len(), 1);
+    let edit_info = decode_kv3(resource.required(*b"RED2").unwrap().data).unwrap();
+    let counts = edit_info.field("m_SearchableUserData").unwrap();
+    assert_eq!(
+        counts
+            .field("model_total_triangle_count")
+            .unwrap()
+            .unsigned()
+            .unwrap(),
+        0
+    );
+    assert_eq!(
+        counts
+            .field("model_total_vertex_count")
+            .unwrap()
+            .unsigned()
+            .unwrap(),
+        0
+    );
+    assert!(collision_only_brush(source, brush.model).unwrap());
+    println!(
+        "{} {} (Hammer {}) {}: one collision hull, zero render triangles",
+        brush.class, brush.target, brush.hammer_id, brush.model
+    );
+}
 
 #[test]
 #[ignore = "requires VIBE_CS2_INSTALL and VIBE_SCENE_OUT"]
@@ -331,6 +554,156 @@ fn counts_an_unreadable_model_instead_of_losing_the_map() {
             placements: 2,
         }
     );
+}
+
+// A small uncompressed KV3 block. The values here fit in the four-byte lane.
+fn brush_metadata(words: &[u32], strings: &[u8], types: &[u8]) -> Vec<u8> {
+    let word_count = u32::try_from(words.len()).unwrap();
+    let table_len = u32::try_from(strings.len() + types.len()).unwrap();
+    let buffer_len = word_count.next_multiple_of(2) * 4 + table_len + 4;
+    let header = [
+        0x4b56_3303,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        word_count,
+        0,
+        table_len,
+        0,
+        buffer_len,
+        0,
+        0,
+        0,
+    ];
+    let mut bytes = header
+        .into_iter()
+        .chain(words.iter().copied())
+        .flat_map(u32::to_le_bytes)
+        .collect::<Vec<_>>();
+    bytes.resize(bytes.len().next_multiple_of(8), 0);
+    bytes.extend(strings);
+    bytes.extend(types);
+    bytes.extend(0xffee_dd00_u32.to_le_bytes());
+    bytes
+}
+
+fn brush_model(blocks: &[([u8; 4], &[u8])]) -> Vec<u8> {
+    let header_len = 16 + 12 * blocks.len();
+    let len = header_len + blocks.iter().map(|(_, data)| data.len()).sum::<usize>();
+    let word = |value| u32::try_from(value).unwrap().to_le_bytes();
+    let mut bytes = word(len).to_vec();
+    bytes.extend([12, 0, 1, 0]);
+    bytes.extend(word(8));
+    bytes.extend(word(blocks.len()));
+    let mut offset = header_len;
+    for (kind, data) in blocks {
+        bytes.extend(kind);
+        bytes.extend(word(offset - bytes.len()));
+        bytes.extend(word(data.len()));
+        offset += data.len();
+    }
+    for (_, data) in blocks {
+        bytes.extend(*data);
+    }
+    bytes
+}
+
+#[test]
+fn physics_only_button_and_train_are_undrawn_entities() {
+    // Both shipped brushes have normal render settings, DATA with an empty
+    // m_refMeshes, and CTRL pointing to PHYS at index zero. Each PHYS has one
+    // hull and RED2 records zero render triangles. Reproduce their render-facing
+    // model layout here; the installed-map test checks the native hulls.
+    let data = brush_metadata(&[1, 1, 0, 0], b"m_refMeshes\0", &[9, 8]);
+    let control = brush_metadata(
+        &[2, 1, 0, 1, 1],
+        b"embedded_physics\0phys_data_block\0",
+        &[9, 9, 15],
+    );
+    let compiled = brush_model(&[(*b"PHYS", &[1]), (*b"CTRL", &control), (*b"DATA", &data)]);
+    // The same physics declaration can coexist with an external render mesh.
+    let external_mesh = brush_metadata(
+        &[2, 1, 0, 1, 1],
+        b"m_refMeshes\0models/train.vmesh\0",
+        &[9, 8, 6],
+    );
+    let external_model = brush_model(&[
+        (*b"PHYS", &[1]),
+        (*b"CTRL", &control),
+        (*b"DATA", &external_mesh),
+    ]);
+    let paths = W06_BRUSHES.map(|brush| format!("{}_c", brush.model));
+    let mut entries = paths
+        .iter()
+        .map(|path| TestEntry::new(path, &[], &compiled, TestLocation::Inline))
+        .collect::<Vec<_>>();
+    entries.push(TestEntry::new(
+        "external.vmdl_c",
+        &[],
+        &external_model,
+        TestLocation::Inline,
+    ));
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("brushes_dir.vpk");
+    write_vpk(&path, &entries);
+    let package = VpkArchive::open(path).unwrap();
+    let mut values = W06_BRUSHES
+        .map(|brush| {
+            prop(
+                brush.class,
+                &[
+                    ("model", string(brush.model)),
+                    ("targetname", string(brush.target)),
+                    ("hammeruniqueid", string(brush.hammer_id)),
+                    ("rendermode", string("kRenderNormal")),
+                    ("renderamt", int(255)),
+                ],
+            )
+        })
+        .to_vec();
+    values.push(prop(
+        "func_tracktrain",
+        &[("model", string("external.vmdl"))],
+    ));
+    let entities = values
+        .iter()
+        .map(|value| Entity::new(value.object().unwrap()))
+        .collect::<Vec<_>>();
+    let mut assembler = Assembler {
+        source: &mut Packages(&[&package]),
+        models: Default::default(),
+        materials: Default::default(),
+        batches: Default::default(),
+        triangles: 0,
+        lightmapped: false,
+        sky: false,
+        report: MapRenderReport::default(),
+    };
+    assembler.entities(&entities).unwrap();
+    assert!(assembler.batches.is_empty());
+    let report = assembler.report;
+    assert_eq!(
+        report.skipped_models,
+        BTreeMap::from([(
+            "external.vmdl".to_owned(),
+            SkippedModel {
+                reason: ModelSkip::NoEmbeddedMeshes,
+                placements: 1
+            }
+        )])
+    );
+    assert_eq!(
+        report.undrawn_entity_classes,
+        BTreeMap::from([
+            ("func_button".to_owned(), 1),
+            ("func_tracktrain".to_owned(), 1)
+        ])
+    );
+    assert_eq!(report.hidden_entities, 0);
 }
 
 #[test]

@@ -1,7 +1,7 @@
 import { t } from '@lingui/core/macro';
 import { Trans } from '@lingui/react/macro';
 import { LoaderCircle } from 'lucide-react';
-import { useCallback, type CSSProperties } from 'react';
+import { useCallback, useMemo, type CSSProperties } from 'react';
 
 import { dataErrorMessage } from '../../data/errors';
 import { useCameraReplay } from '../../data/match';
@@ -29,6 +29,10 @@ export function CameraPreviewViewport({ preview, sourceTimeSeconds, readSourceTi
   readonly frameStyle?: CSSProperties;
 }) {
   const replay = useCameraReplay(preview.replay);
+  const replayEvents = useMemo(() => replay.data === undefined ? undefined : {
+    hurtEvents: replay.data.hurt_events, deathEvents: replay.data.death_events,
+    grenadeThrowEvents: replay.data.grenade_throw_events,
+  }, [replay.data]);
   const showError = replay.isError && !(presented && !active && replay.data !== undefined);
   const duration = (preview.endTick - preview.startTick) / preview.tickRate;
   const start = Math.min(duration, Math.max(0, sourceRange?.start ?? 0));
@@ -54,6 +58,7 @@ export function CameraPreviewViewport({ preview, sourceTimeSeconds, readSourceTi
         </div>
       ) : (
         <Scene3DView mapName={preview.mapName} frames={replay.data.frames} heDetonations={replay.data.he_detonations} bulletTraces={replay.data.bullet_traces}
+          replayEvents={replayEvents} rounds={replay.data.rounds}
           tick={preview.startTick + time * preview.tickRate}
           readTick={readTick} tickRate={preview.tickRate} selectedPlayerId={preview.playerId}
           playing={active && playing} seekRevision={active ? seekRevision : -1}

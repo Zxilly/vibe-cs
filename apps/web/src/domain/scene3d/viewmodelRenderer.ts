@@ -1,4 +1,4 @@
-import { Group, Matrix4, PerspectiveCamera, Scene, Vector4, type WebGLRenderer } from 'three';
+import { Group, Matrix4, PerspectiveCamera, Scene, type WebGLRenderer } from 'three';
 
 import type { NativePlayerKit, SkinnedModel } from '../../data/playerAssetBinary';
 import type { ReplayFrameRecord, ReplayPlayerRecord } from '../../shared/desktop/dto';
@@ -29,9 +29,6 @@ export interface ViewmodelFrame {
   readonly bobSway?: Matrix4;
 }
 
-/** Bottom-left origin, in pixels of the currently bound framebuffer. */
-export type ViewmodelViewport = readonly [x: number, y: number, width: number, height: number];
-
 /** Owns the depth-separated in-eye pass and borrows the world figures' map lighting. */
 export class FirstPersonViewmodelRenderer {
   readonly scene = new Scene();
@@ -43,8 +40,6 @@ export class FirstPersonViewmodelRenderer {
   private readonly source = new Group();
   private readonly resources: PlayerModelResources;
   private readonly placement = new Float32Array(16);
-  private readonly viewport = new Vector4();
-  private readonly scissor = new Vector4();
   private readonly action: ViewmodelAction = { clip: null, idle: null, age: 0, idleAge: 0 };
   private readonly tracks: WeaponTracks = { first: null, second: null, phase: 0, secondPhase: 0, weight: 0, secondWeight: 0 };
   private readonly preparedItems = new Set<number>();
@@ -60,6 +55,8 @@ export class FirstPersonViewmodelRenderer {
   private events: PlayerReplayEvents | undefined;
   private motion: PlayerMotion | null = null;
   private visible = false;
+
+  get isVisible(): boolean { return this.visible; }
 
   constructor(supports: (extension: string) => boolean, private readonly worldLighting: PlayerLightingUniforms) {
     this.resources = new PlayerModelResources(supports, worldLighting, this.lighting);
@@ -149,6 +146,7 @@ export class FirstPersonViewmodelRenderer {
     const [x, y, z] = player.position;
     this.lighting.viewmodelWorldAnchor.value.set(x, z, -y);
     this.lighting.viewmodelToWorld.value.setFromMatrix4(frame.cameraToWorld);
+    this.lighting.viewmodelEye.value.setFromMatrixPosition(frame.cameraToWorld);
     this.mirror.scale.x = (frame.leftHanded ?? player.motion?.left_handed) === true ? -1 : 1;
     if (frame.bobSway === undefined) this.sway.matrix.identity();
     else this.sway.matrix.copy(frame.bobSway);
@@ -178,36 +176,16 @@ export class FirstPersonViewmodelRenderer {
     return true;
   }
 
-  /** Draws into the caller's color target, clearing only aperture depth when requested. */
-  render(renderer: WebGLRenderer, viewportRect: ViewmodelViewport, clearDepth: boolean): void {
-    const [x, y, width, height] = viewportRect;
-    if (!this.visible || width <= 0 || height <= 0) return;
-    if (this.camera.aspect !== width / height) {
-      this.camera.aspect = width / height;
+  /** The world pass already bound the aperture and the linear color target. */
+  render(renderer: WebGLRenderer, width: number, height: number): void {
+    if (!this.visible) return;
+    const aspect = width / height;
+    if (this.camera.aspect !== aspect) {
+      this.camera.aspect = aspect;
       this.camera.updateProjectionMatrix();
     }
-    const target = renderer.getRenderTarget();
-    const cubeFace = renderer.getActiveCubeFace();
-    const mip = renderer.getActiveMipmapLevel();
-    const ratio = renderer.getPixelRatio();
-    const scissorTest = renderer.getScissorTest();
-    const autoClear = renderer.autoClear;
-    renderer.getViewport(this.viewport);
-    renderer.getScissor(this.scissor);
-    try {
-      renderer.setViewport(x / ratio, y / ratio, width / ratio, height / ratio);
-      renderer.setScissor(x / ratio, y / ratio, width / ratio, height / ratio);
-      renderer.setScissorTest(true);
-      renderer.autoClear = false;
-      if (clearDepth) renderer.clearDepth();
-      renderer.render(this.scene, this.camera);
-    } finally {
-      renderer.autoClear = autoClear;
-      renderer.setViewport(this.viewport);
-      renderer.setScissor(this.scissor);
-      renderer.setScissorTest(scissorTest);
-      if (target !== null) renderer.setRenderTarget(target, cubeFace, mip);
-    }
+    renderer.clearDepth();
+    renderer.render(this.scene, this.camera);
   }
 
   /** Reused pose matrix in the dedicated camera's coordinates. */

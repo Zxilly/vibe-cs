@@ -246,6 +246,9 @@ function ReplayBody({ demoId, context, updateContext, addToVideo }: MatchViewPro
   const bounds = useMemo(() => roundBounds(analysis.data, context.round), [analysis.data, context.round]);
   const slice = useMemo(() => sliceReplay(replay.data, bounds), [replay.data, bounds]);
   const sceneReplay = slice ?? EMPTY_SCENE_REPLAY;
+  const sceneRounds = useMemo(() => analysis.data?.rounds.map((round) => ({
+    startTick: round.start_tick, endTick: round.end_tick,
+  })), [analysis.data]);
   const events = useMemo(() => roundEvents(analysis.data, context.round), [analysis.data, context.round]);
 
   const effectiveTick = slice === null ? null : clampTick(playhead ?? context.tick ?? slice.startTick, slice);
@@ -603,6 +606,8 @@ function ReplayBody({ demoId, context, updateContext, addToVideo }: MatchViewPro
                 frames={sceneReplay.frames}
                 heDetonations={sceneReplay.heDetonations}
                 bulletTraces={sceneReplay.bulletTraces}
+                replayEvents={slice ?? undefined}
+                rounds={sceneRounds}
                 tick={effectiveTick ?? 0}
                 readTick={readLiveTick}
                 playing={playing} seekRevision={seekRevision}

@@ -190,6 +190,10 @@ export function createSurfaceMaterial(batch: MapBatch, pass: SurfacePass, gridDi
   if (batch.light !== null) define('MAP_LIGHT_VERTEX');
   if (water === null && !blended && 'smokeShadowCount' in pass.uniforms &&
     (batch.lightmapUvs !== null || batch.light !== null)) define('MAP_SMOKE_SHADOWS');
+  if (batch.lightmapUvs !== null || batch.light !== null) {
+    if (!blended && 'playerSunShadowEnabled' in pass.uniforms) define('MAP_PLAYER_SHADOWS');
+    if ('uDynamicPointCount' in pass.uniforms) define('MAP_DYNAMIC_LIGHTS');
+  }
   if (alpha === 'multiply' || alpha === 'mod2x') define('MAP_MODULATE', alpha === 'mod2x' ? '0.5' : '1.0');
   if (alpha === 'additive' && pass.fog) define('MAP_ADDITIVE');
   if (alpha === 'cutout') {

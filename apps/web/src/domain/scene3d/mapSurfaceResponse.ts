@@ -183,10 +183,7 @@ vec3 shadeMappedSurface(vec3 albedo, vec3 normal, float metalness) {
   #endif
   vec4 light = mapLighting(directional);
   float noL = max(dot(mappedNormal, sunDirection), 0.0);
-  float sunVisibility = light.a;
-  #ifdef MAP_SMOKE_SHADOWS
-    if (smokeShadowCount > 0 && noL > 0.0 && sunVisibility > 0.001) sunVisibility *= smokeSunTransmission();
-  #endif
+  float sunVisibility = mapSunVisibility(light.a, noL, normal);
   vec3 diffuse = albedo * (1.0 - metalness);
   vec3 direct = diffuse;
   vec3 indirect = diffuse * light.rgb * occlusion;
@@ -210,7 +207,7 @@ vec3 shadeMappedSurface(vec3 albedo, vec3 normal, float metalness) {
       indirect = indirect * (1.0 - f) + f * reflection * occlusion;
     }
   #endif` : ''}
-  return indirect + direct * sunColor * (noL * sunVisibility);
+  return indirect + direct * sunColor * (noL * sunVisibility) + diffuse * mapPointLighting(mappedNormal);
 }
 `;
 }

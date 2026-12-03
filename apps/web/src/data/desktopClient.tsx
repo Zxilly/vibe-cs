@@ -53,6 +53,7 @@ export type DesktopClient = Pick<
   | 'getRecordingJob'
   | 'getExportJob'
   | 'getAnalysisRun'
+  | 'getAnalysisRunResult'
   | 'getActiveAnalysisRun'
   // outputs
   | 'listOutputs'

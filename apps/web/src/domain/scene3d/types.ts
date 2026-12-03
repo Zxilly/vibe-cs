@@ -1,4 +1,6 @@
 import type { CameraPoseDiagnostic, CameraSample, ReplayBulletTrace, ReplayFrameRecord, ReplayHeDetonation } from '../../shared/desktop/dto';
+import type { TickRange } from '../map/replayModel';
+import type { PlayerReplayEvents } from './playerPose';
 
 export type Scene3DMode = 'free' | 'follow' | 'camera';
 
@@ -7,6 +9,8 @@ export interface Scene3DState {
   readonly frames: readonly ReplayFrameRecord[];
   readonly bulletTraces: readonly ReplayBulletTrace[];
   readonly heDetonations: readonly ReplayHeDetonation[];
+  readonly replayEvents?: PlayerReplayEvents | undefined;
+  readonly rounds?: readonly TickRange[] | undefined;
   readonly tick: number;
   readonly readTick: (() => number) | null;
   /** True while the owner's clock advances continuously. */

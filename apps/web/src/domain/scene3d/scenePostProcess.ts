@@ -60,6 +60,8 @@ export class ScenePostProcess {
   private readonly camera = new OrthographicCamera();
   private readonly scalar: number;
   private readonly hasSceneBloom: boolean;
+  private readonly samples: number;
+  private readonly povSamples: number;
   private readonly colorCorrection: Data3DTexture | null;
   private readonly hasBloom = { value: false };
   private readonly bloomColor = { value: null as Texture | null };
@@ -71,7 +73,8 @@ export class ScenePostProcess {
     // but only support it without multisampling.
     const gl = renderer.getContext() as WebGL2RenderingContext;
     const counts: Int32Array = gl.getInternalformatParameter(gl.RENDERBUFFER, gl.RGBA16F, gl.SAMPLES);
-    this.sceneColor.samples = counts.find((count) => count <= 4) ?? 0;
+    this.samples = counts.find((count) => count <= 4) ?? 0;
+    this.povSamples = counts.find((count) => count <= 2) ?? this.samples;
     this.sceneColor.resolveDepthBuffer = false;
     const curve = tonemapCurve(lighting.tonemap);
     const settings = lighting.bloom ?? sourceEffectsOnlyBloom;
@@ -119,8 +122,15 @@ export class ScenePostProcess {
     this.scene.add(triangle);
   }
 
-  begin(renderer: WebGLRenderer, width: number, height: number): void {
-    this.resized = this.sceneColor.width !== width || this.sceneColor.height !== height;
+  begin(renderer: WebGLRenderer, width: number, height: number, pov = false): void {
+    // The additional in-eye draw resolves this same HDR target once more.
+    const samples = pov ? this.povSamples : this.samples;
+    const changedSamples = this.sceneColor.samples !== samples;
+    this.resized = changedSamples || this.sceneColor.width !== width || this.sceneColor.height !== height;
+    if (changedSamples) {
+      this.sceneColor.dispose();
+      this.sceneColor.samples = samples;
+    }
     this.sceneColor.setSize(width, height);
     renderer.setRenderTarget(this.sceneColor);
   }

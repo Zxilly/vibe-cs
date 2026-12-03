@@ -3,7 +3,7 @@ import {
   AdditiveBlending, Box3, CustomBlending, DoubleSide, DstColorFactor, FrontSide, LinearFilter,
   LinearMipmapLinearFilter, NoColorSpace, OneFactor, RedFormat, RepeatWrapping, RGB_S3TC_DXT1_Format, ShaderLib,
   SRGBColorSpace, SrcColorFactor, Vector3, ZeroFactor,
-  type BufferAttribute, type Color, type CompressedTexture, type DataTexture, type Line, type Mesh, type MeshBasicMaterial, type Object3D, type SkinnedMesh, type TorusGeometry,
+  type BufferAttribute, type Color, type CompressedTexture, type DataTexture, type InstancedMesh, type Mesh, type MeshBasicMaterial, type Object3D, type SkinnedMesh, type TorusGeometry,
   type PerspectiveCamera, type Scene, type Texture, type Vector4, type WebGLProgramParametersWithUniforms, type WebGLRenderer, type WebGLRenderTarget,
 } from 'three';
 
@@ -258,7 +258,7 @@ it('finds the first opaque roof at a Source point inside its covered triangle', 
 function mapMeshes(scene: Scene): Mesh[] {
   const meshes: Mesh[] = [];
   scene.traverse((object) => {
-    if ((object as Mesh).isMesh && (object as Mesh).geometry.getAttribute('tint') !== undefined) meshes.push(object as Mesh);
+    if ((object as Mesh).isMesh && (object as Mesh).geometry.getAttribute('position').array instanceof Uint16Array) meshes.push(object as Mesh);
   });
   return meshes;
 }
@@ -364,7 +364,9 @@ it('patches the installed Three shaders for UVs, light, tint masks and modulatio
   expect(lit.uniforms['sunColor']!.value).toEqual([3, 2, 1]);
   expect(lit.uniforms['toneRange']!.value.y).toBe(2);
   expect(meshes.map((mesh) => material(mesh).defines)).toEqual([
-    { MAP_LIGHT_VERTEX: '', MAP_SMOKE_SHADOWS: '' }, { MAP_LIGHT_VERTEX: '', MAP_SMOKE_SHADOWS: '' }, { MAP_LIGHT_VERTEX: '' }, {}, { MAP_MODULATE: '1.0' }, { MAP_MODULATE: '0.5' },
+    { MAP_LIGHT_VERTEX: '', MAP_SMOKE_SHADOWS: '', MAP_PLAYER_SHADOWS: '', MAP_DYNAMIC_LIGHTS: '' },
+    { MAP_LIGHT_VERTEX: '', MAP_SMOKE_SHADOWS: '', MAP_PLAYER_SHADOWS: '', MAP_DYNAMIC_LIGHTS: '' },
+    { MAP_LIGHT_VERTEX: '', MAP_DYNAMIC_LIGHTS: '' }, {}, { MAP_MODULATE: '1.0' }, { MAP_MODULATE: '0.5' },
   ]);
   expect(meshes[0]!.geometry.getAttribute('mapLight').array).toBeInstanceOf(Uint8Array);
   expect(meshes[3]!.geometry.getAttribute('mapLight')).toBeUndefined();
@@ -462,49 +464,45 @@ it('presents a graded map through its recording aperture and draws directly with
   expect(gpu.render.mock.lastCall![0]).not.toBe(pass);
 });
 
-it('updates the grenade trail buffer when the observed sample window changes', () => {
+it('rebuilds the grenade flight instances from replay time in both camera modes', () => {
   const controller = create();
   controller.setMap(mapScene());
   let tick = 100;
   const flight = [96, 100, 108].map((sampleTick): ReplayFrameRecord => ({
     ...frames[0]!, tick: sampleTick, projectiles: [{
       id: 'projectile:10:96', kind: 'smoke', owner_id: 'target', phase: 'flying',
-      position: [sampleTick, 0, 30], radius: null, start_tick: 96, end_tick: 200,
+      position: [(sampleTick - 96) * 10, 0, 30], radius: null, start_tick: 96, end_tick: 200,
       active: true, masks_vision: false, flames: [],
     }],
   }));
   const flightState: Scene3DState = { ...state, mode: 'free', frames: flight, readTick: () => tick };
-  const trail = () => (rendered().getObjectsByProperty('type', 'Line') as Line[])
-    .find((line) => line.geometry.getAttribute('position').count === 128);
+  const trail = () => rendered().getObjectsByProperty('isInstancedMesh', true).map((object) => object as InstancedMesh)
+    .find((mesh) => mesh.visible && mesh.geometry.getAttribute('trailStyle') !== undefined);
   controller.setState(flightState);
   frame();
-  const line = trail()!;
-  expect(line.geometry.drawRange.count).toBe(2);
-  const buffer = line.geometry.getAttribute('position') as BufferAttribute;
-  const version = buffer.version;
+  const mesh = trail()!;
+  const snapshot = () => mesh.instanceMatrix.array.slice(0, mesh.count * 16);
+  const original = snapshot();
+  expect(mesh.count).toBeGreaterThan(0);
 
   tick = 100.5;
   frame();
-  expect(buffer.version).toBe(version);
+  expect(trail()).toBe(mesh);
   tick = 108;
   frame();
-  expect(line.geometry.drawRange.count).toBe(3);
-  expect(buffer.version).toBe(version + 1);
+  expect(snapshot()).not.toEqual(original);
   tick = 100;
   frame();
-  expect(line.geometry.drawRange.count).toBe(2);
+  expect(snapshot()).toEqual(original);
   controller.setState({ ...flightState, showUtilities: false });
   frame();
   expect(trail()).toBeUndefined();
   controller.setState(flightState);
   frame();
-  expect(trail()?.geometry.drawRange.count).toBe(2);
+  expect(trail()).toBe(mesh);
   controller.setState({ ...flightState, mode: 'camera' });
   frame();
-  expect(trail()).toBeUndefined();
-  controller.setState(flightState);
-  frame();
-  expect(trail()?.geometry.drawRange.count).toBe(2);
+  expect(trail()).toBe(mesh);
 });
 
 const smokeFrames: ReplayFrameRecord[] = [{ ...frames[0]!, projectiles: [{
@@ -958,7 +956,7 @@ it('reads bottle glass roughness and normals from one linear sample and keeps al
   expect(normal.image.data).toBe((glassMaterial.map as DataTexture).image.data);
   expect(shader.uniforms).not.toHaveProperty('playerRoughnessMetalness');
   expect(shader.fragmentShader.match(/texture2D\(playerNormalMap,/g)).toHaveLength(1);
-  expect(shader.fragmentShader).toContain('float playerRoughness = normalTexel.b;');
+  expect(shader.fragmentShader).toContain('playerRoughness = normalTexel.b;');
 });
 
 it('draws no agent whose textures the GPU cannot sample', () => {

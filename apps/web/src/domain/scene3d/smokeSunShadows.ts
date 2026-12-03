@@ -376,7 +376,7 @@ float smokeSunTransmission() {
     vec4 interval = smokeShadowDepths[i];
     float receiver = (depth - interval.x) * interval.y;
     if (receiver >= 1.0) continue;
-    vec2 column = texture(smokeShadowAtlas, vec3(uv, interval.w)).rg;
+    vec2 column = textureLod(smokeShadowAtlas, vec3(uv, interval.w), 0.0).rg;
     // Expected coverage of the depth pass's uniform stochastic discard at full fade weight.
     if (column.r <= 0.425) continue;
     float blocked = min(1.0, 20.0 * column.r - 8.5);

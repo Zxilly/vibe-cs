@@ -4,20 +4,28 @@ import {
   RawShaderMaterial, Vector3, Vector4, type Texture,
 } from 'three';
 
+import type { ReplayBulletTrace, ReplayFrameRecord } from '../../shared/desktop/dto';
+import { frameIndexAtTick, replayEventsBetween } from '../map/replayModel';
+import type { PlayerReplayEvents } from './playerPose';
+import { sourcePoint } from './sceneMath';
+import { bulletSurfaceContact, type WorldSurfaceQuery } from './worldDecals';
+import type { C4PointLight } from './worldDynamics';
+
 type Point = Readonly<Pick<Vector3, 'x' | 'y' | 'z'>>;
 export type CombatPerspective = 'world' | 'viewmodel';
 export const MUZZLE_LIGHT_SLOTS = 4;
-export const MUZZLE_LIGHT_GLSL = `
-uniform vec4 muzzleLightPosRadius[${MUZZLE_LIGHT_SLOTS}];
-uniform vec4 muzzleLightColorIntensity[${MUZZLE_LIGHT_SLOTS}];
-vec3 evaluateMuzzleLights(vec3 worldPos, vec3 worldNormal) {
+export const DYNAMIC_POINT_LIGHT_GLSL = `
+uniform int uDynamicPointCount;
+uniform vec4 uDynamicPointPosRadius[${MUZZLE_LIGHT_SLOTS}];
+uniform vec4 uDynamicPointColorIntensity[${MUZZLE_LIGHT_SLOTS}];
+vec3 evaluateDynamicPointLights(vec3 worldPos, vec3 worldNormal) {
   vec3 light = vec3(0.0);
-  for (int i = 0; i < ${MUZZLE_LIGHT_SLOTS}; ++i) {
-    vec4 pr = muzzleLightPosRadius[i];
-    vec4 ci = muzzleLightColorIntensity[i];
-    if (pr.w <= 0.0) continue;
+  for (int i = 0; i < uDynamicPointCount; ++i) {
+    vec4 pr = uDynamicPointPosRadius[i];
     vec3 toLight = pr.xyz - worldPos;
     float d2 = dot(toLight, toLight);
+    if (d2 >= pr.w * pr.w) continue;
+    vec4 ci = uDynamicPointColorIntensity[i];
     float radial = max(0.0, 1.0 - d2 / (pr.w * pr.w));
     float facing = max(0.0, dot(worldNormal, toLight) * inversesqrt(max(d2, 0.01)));
     light += ci.rgb * (ci.w * facing * radial * radial / (1.0 + d2 * 0.002));
@@ -25,6 +33,16 @@ vec3 evaluateMuzzleLights(vec3 worldPos, vec3 worldNormal) {
   return light;
 }
 `;
+
+export function dynamicPointLightUniforms() {
+  return {
+    uDynamicPointCount: { value: 0 },
+    uDynamicPointPosRadius: { value: Array.from({ length: MUZZLE_LIGHT_SLOTS }, () => new Vector4(0, 0, 0, 0)) },
+    uDynamicPointColorIntensity: { value: Array.from({ length: MUZZLE_LIGHT_SLOTS }, () => new Vector4(0, 0, 0, 0)) },
+  };
+}
+
+export type DynamicPointLightUniforms = ReturnType<typeof dynamicPointLightUniforms>;
 
 export interface CombatShot {
   readonly kind: 'shot';
@@ -65,7 +83,15 @@ export interface CombatHit {
   readonly helmetDink?: boolean;
 }
 
-export type CombatEvent = CombatShot | CombatImpact | CombatHit;
+interface CombatTrace {
+  readonly kind: 'trace';
+  readonly id: number;
+  readonly tick: number;
+  readonly start: Point;
+  readonly end: Point;
+}
+
+export type CombatEvent = CombatShot | CombatImpact | CombatHit | CombatTrace;
 
 export interface CombatAttachmentPose {
   hasMuzzle: boolean;
@@ -92,6 +118,68 @@ export interface CombatFrame {
   readonly viewmodelVisible: boolean;
   readonly showSuppressedTracers?: boolean;
   readonly resolveAttachments: ResolveCombatAttachments;
+  readonly objectiveLight?: C4PointLight;
+}
+
+/** The trace table has no shooter ID. Match same-tick origins to recorded eyes. */
+export function replayCombatEvents(
+  frames: readonly ReplayFrameRecord[], traces: readonly ReplayBulletTrace[],
+  events: PlayerReplayEvents | undefined, surface: WorldSurfaceQuery | null,
+): CombatEvent[] {
+  const result: CombatEvent[] = [];
+  const point = (source: readonly [number, number, number]) => new Vector3(...sourcePoint(source));
+  const first = frames[0]?.tick ?? Infinity;
+  const last = frames.at(-1)?.tick ?? -Infinity;
+  const frameAt = (tick: number) => frames[frameIndexAtTick(frames, tick)];
+  type MatchedShot = CombatShot & { trace?: CombatShot['trace'] };
+  const shots = new Map<number, { shot: MatchedShot; eye: Vector3 }[]>();
+  const shotCounts = new Map<string, number>();
+  for (const frame of frames) for (const fire of frame.weapon_fires ?? []) {
+    const player = frameAt(fire.tick)?.players.find((entry) => entry.id === fire.player_id)
+      ?? frame.players.find((entry) => entry.id === fire.player_id);
+    if (player === undefined) continue;
+    const weapon = `${fire.player_id}/${fire.weapon_entity}/${fire.weapon_item}`;
+    const shotIndex = shotCounts.get(weapon) ?? 0;
+    shotCounts.set(weapon, shotIndex + 1);
+    const shot: MatchedShot = { kind: 'shot', id: result.length, tick: fire.tick, actorId: fire.player_id,
+      weaponItem: fire.weapon_item, suppressed: fire.silenced, shotIndex,
+      secondary: fire.weapon_item === 2 && shotIndex % 2 !== 0 };
+    result.push(shot);
+    const eye = point(player.position);
+    eye.y += player.motion?.eye_offset_z ?? 64 - 18 * player.duck;
+    let bucket = shots.get(shot.tick);
+    if (bucket === undefined) { bucket = []; shots.set(shot.tick, bucket); }
+    bucket.push({ shot, eye });
+  }
+  for (const trace of replayEventsBetween(traces, first, last)) {
+    const start = point(trace.start), end = point(trace.end);
+    let match: MatchedShot | undefined;
+    let distance = 96 ** 2;
+    for (const { shot, eye } of shots.get(trace.tick) ?? []) {
+      const d = eye.distanceToSquared(start);
+      if (d < distance) { distance = d; match = shot; }
+    }
+    if (match !== undefined && match.trace === undefined) match.trace = { start, end };
+    else if (match === undefined) result.push({ kind: 'trace', id: result.length, tick: trace.tick, start, end });
+    if (surface === null) continue;
+    const contact = bulletSurfaceContact(trace, surface);
+    if (contact !== null) result.push({ kind: 'impact', id: result.length, tick: trace.tick,
+      point: point(contact.position), normal: point(contact.normal),
+      surface: contact.material === 'wood' ? 'unknown' : contact.material ?? 'unknown' });
+  }
+  for (const hurt of replayEventsBetween(events?.hurtEvents ?? [], first, last)) {
+    if (hurt.damage <= 0) continue;
+    const frame = frameAt(hurt.tick);
+    const victim = frame?.players.find((entry) => entry.id === hurt.victim_player_id);
+    if (victim === undefined) continue;
+    const attacker = frame?.players.find((entry) => entry.id === hurt.attacker_player_id);
+    const victimFeet = point(victim.position);
+    const direction = attacker === undefined ? new Vector3(0, 1, 0) : victimFeet.clone().sub(point(attacker.position)).normalize();
+    result.push({ kind: 'hit', id: result.length, tick: hurt.tick, victimFeet, direction, duck: victim.duck,
+      hitgroup: hurt.headshot ? 'head' : hurt.hitgroup === 2 ? 'chest' : hurt.hitgroup === 3 ? 'stomach' : 'other',
+      helmetDink: hurt.headshot && hurt.armor_damage > 0 });
+  }
+  return result;
 }
 
 /**
@@ -125,6 +213,7 @@ function validEvent(event: CombatEvent): boolean {
   if (!Number.isFinite(event.tick) || !Number.isSafeInteger(event.id)) return false;
   if (event.kind === 'hit') return finitePoint(event.victimFeet) && finitePoint(event.direction) && (!event.point || finitePoint(event.point));
   if (event.kind === 'impact') return finitePoint(event.point) && finitePoint(event.normal);
+  if (event.kind === 'trace') return finitePoint(event.start) && finitePoint(event.end);
   return event.trace === undefined || (finitePoint(event.trace.start) && finitePoint(event.trace.end));
 }
 
@@ -404,16 +493,12 @@ class CombatLayer {
 /** World and viewmodel groups belong to their respective HDR scenes/cameras. */
 export class CombatEffectsRenderer {
   private readonly worldLayer = new CombatLayer();
-  private readonly viewLayer = new CombatLayer();
+  private viewLayer: CombatLayer | null = null;
   readonly world = this.worldLayer.root;
-  readonly viewmodel = this.viewLayer.root;
+  get viewmodel(): Group { return (this.viewLayer ??= new CombatLayer()).root; }
   /** Optional additive-only groups for a separate effects bloom resolve. */
   readonly worldBloom = this.worldLayer.bloomRoot;
-  readonly viewmodelBloom = this.viewLayer.bloomRoot;
-  readonly muzzleLightUniforms = {
-    muzzleLightPosRadius: { value: Array.from({ length: MUZZLE_LIGHT_SLOTS }, () => new Vector4(0, 0, 0, 0)) },
-    muzzleLightColorIntensity: { value: Array.from({ length: MUZZLE_LIGHT_SLOTS }, () => new Vector4(0, 0, 0, 0)) },
-  };
+  readonly pointLights = dynamicPointLightUniforms();
   private readonly lightDistances = new Float64Array(MUZZLE_LIGHT_SLOTS);
   private readonly pose: CombatAttachmentPose = {
     hasMuzzle: false, muzzle: new Vector3(), muzzleDirection: new Vector3(),
@@ -434,7 +519,7 @@ export class CombatEffectsRenderer {
   }
 
   setOcclusion(perspective: CombatPerspective, input: CombatOcclusion): void {
-    (perspective === 'world' ? this.worldLayer : this.viewLayer).setOcclusion(input);
+    (perspective === 'world' ? this.worldLayer : this.viewLayer ??= new CombatLayer()).setOcclusion(input);
   }
 
   update(frame: CombatFrame): void {
@@ -449,25 +534,34 @@ export class CombatEffectsRenderer {
         const age = (currentTick - event.tick) / tickRate;
         if (event.kind === 'shot') this.shot(event, age, frame);
         else if (event.kind === 'impact') this.impact(event, age);
+        else if (event.kind === 'trace') this.tracer(event.start, event.end, age);
         else this.hit(event, age);
       }
+    }
+    const objective = frame.objectiveLight;
+    if (objective !== undefined && objective.intensity > 0) {
+      const slot = Math.min(this.pointLights.uDynamicPointCount.value, MUZZLE_LIGHT_SLOTS - 1);
+      this.pointLights.uDynamicPointPosRadius.value[slot]!.set(objective.position.x, objective.position.y, objective.position.z, objective.radius);
+      this.pointLights.uDynamicPointColorIntensity.value[slot]!.set(objective.color.r, objective.color.g, objective.color.b, objective.intensity);
+      this.pointLights.uDynamicPointCount.value = slot + 1;
     }
     this.end();
   }
 
   private begin(): void {
     this.worldLayer.begin();
-    this.viewLayer.begin();
+    this.viewLayer?.begin();
     this.lightDistances.fill(Infinity);
-    for (let i = 0; i < MUZZLE_LIGHT_SLOTS; i++) {
-      this.muzzleLightUniforms.muzzleLightPosRadius.value[i]!.set(0, 0, 0, 0);
-      this.muzzleLightUniforms.muzzleLightColorIntensity.value[i]!.set(0, 0, 0, 0);
+    for (let i = 0; i < this.pointLights.uDynamicPointCount.value; i++) {
+      this.pointLights.uDynamicPointPosRadius.value[i]!.set(0, 0, 0, 0);
+      this.pointLights.uDynamicPointColorIntensity.value[i]!.set(0, 0, 0, 0);
     }
+    this.pointLights.uDynamicPointCount.value = 0;
   }
 
   private end(): void {
     this.worldLayer.end();
-    this.viewLayer.end();
+    this.viewLayer?.end();
   }
 
   private lastEventAt(tick: number): number {
@@ -493,22 +587,23 @@ export class CombatEffectsRenderer {
       this.resolve(frame, shot, 'world', shellTick);
       if (this.pose.hasMuzzle && age < 0.065) this.light(frame.cameraPosition, age, suppressed, bolt);
       if (!observed) this.weaponEffects(this.worldLayer, shot.id, age, shellAge, showShell, suppressed, bolt);
-      else if (frame.viewmodelVisible) {
+      else if (frame.viewmodelVisible && this.viewLayer !== null) {
         this.resolve(frame, shot, 'viewmodel', shellTick);
         this.weaponEffects(this.viewLayer, shot.id, age, shellAge, showShell, suppressed, bolt);
       }
     }
     const trace = shot.trace;
-    if (trace !== undefined && age < 0.11 && combatShotHasTracer(shot, frame.showSuppressedTracers)) {
-      const { start, end } = trace;
-      const length = this.direction.copy(end).sub(start).length();
-      const lifetime = Math.max(0.06, Math.min(0.11, length / 18000 + 0.055));
-      if (length > 0.01 && age < lifetime) {
-        this.a.copy(start).lerp(end, clamp01((age - 0.042) / (lifetime - 0.042)));
-        this.b.copy(start).lerp(end, Math.max(0.025, clamp01(age / (lifetime - 0.028))));
-        this.worldLayer.additive.push(3, 0, this.a, this.b, 0.71, 0, 2.4, 0.72, 0.17, 1 - (age / lifetime) ** 4);
-      }
-    }
+    if (trace !== undefined && combatShotHasTracer(shot, frame.showSuppressedTracers)) this.tracer(trace.start, trace.end, age);
+  }
+
+  private tracer(start: Point, end: Point, age: number): void {
+    if (age >= 0.11) return;
+    const length = this.direction.copy(end).sub(start).length();
+    const lifetime = Math.max(0.06, Math.min(0.11, length / 18000 + 0.055));
+    if (length <= 0.01 || age >= lifetime) return;
+    this.a.copy(start).lerp(end, clamp01((age - 0.042) / (lifetime - 0.042)));
+    this.b.copy(start).lerp(end, Math.max(0.025, clamp01(age / (lifetime - 0.028))));
+    this.worldLayer.additive.push(3, 0, this.a, this.b, 0.71, 0, 2.4, 0.72, 0.17, 1 - (age / lifetime) ** 4);
   }
 
   private resolve(frame: CombatFrame, shot: CombatShot, perspective: CombatPerspective, shellTick: number): void {
@@ -558,7 +653,7 @@ export class CombatEffectsRenderer {
     const delta = this.a.copy(p).sub(camera).lengthSq();
     const radius = suppressed ? 43 : bolt ? 148 : 110;
     const intensity = (suppressed ? 0.55 : bolt ? 8.0 : 5.2) * (1 - age / 0.065) ** 2;
-    const { muzzleLightPosRadius: { value: positions }, muzzleLightColorIntensity: { value: colors } } = this.muzzleLightUniforms;
+    const { uDynamicPointPosRadius: { value: positions }, uDynamicPointColorIntensity: { value: colors }, uDynamicPointCount } = this.pointLights;
     let slot = 0;
     while (slot < MUZZLE_LIGHT_SLOTS && this.lightDistances[slot]! <= delta) slot++;
     if (slot === MUZZLE_LIGHT_SLOTS) return;
@@ -568,6 +663,7 @@ export class CombatEffectsRenderer {
       colors[i]!.copy(colors[i - 1]!);
     }
     this.lightDistances[slot] = delta;
+    uDynamicPointCount.value = Math.min(MUZZLE_LIGHT_SLOTS, uDynamicPointCount.value + 1);
     positions[slot]!.set(p.x, p.y, p.z, radius);
     colors[slot]!.set(1, 0.55, 0.22, intensity);
   }
@@ -634,6 +730,7 @@ export class CombatEffectsRenderer {
   dispose(): void {
     this.setEvents([]);
     this.worldLayer.dispose();
-    this.viewLayer.dispose();
+    this.viewLayer?.dispose();
+    this.viewLayer = null;
   }
 }

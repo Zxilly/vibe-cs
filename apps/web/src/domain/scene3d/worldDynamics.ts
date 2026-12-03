@@ -5,7 +5,7 @@ import {
 
 import type { ReplayBombRecord, ReplayDeathEvent, ReplayFrameRecord, ReplayPlayerRecord, ReplayProjectileRecord } from '../../shared/desktop/dto';
 import { bombPhase, frameIndexAtTick } from '../map/replayModel';
-import { inventoryItemPaint } from './playerLooks';
+import { inventoryItemPaint, playerWeaponKey } from './playerLooks';
 import type { Point3 } from './sceneMath';
 import { clamp01, seedOf, smoothstep, TAU } from './utilityParticles';
 import type { WorldSurfaceQuery } from './worldDecals';
@@ -381,6 +381,7 @@ export interface DroppedWeaponPlacement {
   readonly id: string;
   readonly item: number;
   readonly paint: ReplayPlayerRecord['weapon_paint'];
+  readonly weaponKey: string;
   /** Source world coordinates and yaw in degrees, as used by player props. */
   readonly position: Point3;
   readonly yaw: number;
@@ -458,7 +459,8 @@ function placeDrop(player: ReplayPlayerRecord, tick: number, surface: Pick<World
   const [x, y, z] = floor?.position ?? player.position;
   const id = `drop:${tick}:${player.id}:${item}`;
   return { tick, holder: player.id, entity: player.motion?.active_weapon_entity ?? null,
-    placement: { id, item, paint: player.weapon_paint, position: [x, y, z + DROP_FLOOR_OFFSET], yaw: seedOf(id) * 360 } };
+    placement: { id, item, paint: player.weapon_paint, weaponKey: playerWeaponKey(player)!,
+      position: [x, y, z + DROP_FLOOR_OFFSET], yaw: seedOf(id) * 360 } };
 }
 
 function collectPickups(active: PendingDrop[], player: ReplayPlayerRecord, before: PlayerObservation, tick: number): boolean {

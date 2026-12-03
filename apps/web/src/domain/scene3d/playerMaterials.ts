@@ -5,14 +5,16 @@ import {
 
 import type { SkinnedMaterial } from '../../data/playerAssetBinary';
 import { MAP_ACTOR_PROBES, mapActorProbeUniforms } from './mapActorProbes';
-import { TONEMAP } from './mapSceneShaders';
+import { DYNAMIC_POINT_LIGHT_GLSL, dynamicPointLightUniforms } from './combatEffects';
+import { mapFogUniforms, mapLocalIblUniforms, type MapSceneObjects } from './mapSceneObjects';
+import { MAP_FOG_GLSL, MAP_LOCAL_IBL_GLSL, TONEMAP } from './mapSceneShaders';
 import { SURFACE_LIGHTING } from './surfaceLighting';
 
 /** The ambient fill used by static map surfaces without probe data. */
 const UNPROBED_AMBIENT = 0.5;
 
 /** A separate set for each renderer, shared by its agents and weapon materials. */
-export function playerLightingUniforms() {
+export function playerLightingUniforms(pointLights = dynamicPointLightUniforms()) {
   return {
     mapOutputLinear: { value: false },
     toneCurve: { value: new Vector4() },
@@ -20,15 +22,24 @@ export function playerLightingUniforms() {
     sunDirection: { value: new Vector3() },
     sunColor: { value: new Vector3() },
     ...mapActorProbeUniforms(),
+    ...pointLights,
+    atmosphere: { ...mapLocalIblUniforms(), ...mapFogUniforms() },
   };
 }
 export type PlayerLightingUniforms = ReturnType<typeof playerLightingUniforms>;
+
+export function setPlayerAtmosphere(lighting: PlayerLightingUniforms, map: MapSceneObjects | null): void {
+  for (const [name, uniform] of Object.entries({ ...mapLocalIblUniforms(map), ...mapFogUniforms(map) })) {
+    lighting.atmosphere[name]!.value = uniform.value;
+  }
+}
 
 /** The viewmodel renders in eye space but evaluates lighting in map space. */
 export function viewmodelLightingUniforms() {
   return {
     viewmodelToWorld: { value: new Matrix3() },
     viewmodelWorldAnchor: { value: new Vector3() },
+    viewmodelEye: { value: new Vector3() },
   };
 }
 export type ViewmodelLightingUniforms = ReturnType<typeof viewmodelLightingUniforms>;
@@ -61,11 +72,12 @@ vActorPosition = (modelMatrix * vec4(transformed, 1.0)).xyz;
   vActorPosition = viewmodelToWorld * vActorPosition;
 #endif
 `;
-const FRAGMENT_PARS = `${TONEMAP}${MAP_ACTOR_PROBES}
+const FRAGMENT_PARS = `${TONEMAP}${MAP_ACTOR_PROBES}${MAP_LOCAL_IBL_GLSL}${MAP_FOG_GLSL}${DYNAMIC_POINT_LIGHT_GLSL}
 uniform vec3 sunDirection;
 uniform vec3 sunColor;
 #ifdef PLAYER_VIEWMODEL
 uniform vec3 viewmodelWorldAnchor;
+uniform vec3 viewmodelEye;
 #endif
 ${SURFACE_VARYINGS}
 #ifdef PLAYER_NORMAL
@@ -128,18 +140,22 @@ vec3 playerNormal = normalize(vPlayerNormal);
 #ifdef PLAYER_VIEWMODEL
   vec3 probePosition = viewmodelWorldAnchor;
   vec3 surfaceToEye = -vActorPosition;
+  vec3 worldPosition = viewmodelEye + vActorPosition;
 #else
   vec3 probePosition = vActorPosition;
   vec3 surfaceToEye = cameraPosition - vActorPosition;
+  vec3 worldPosition = vActorPosition;
 #endif
 vec4 probe = hasActorProbes ? sampleActorProbe(probePosition) : vec4(vec3(sqrt(${UNPROBED_AMBIENT} / 4.0)), 1.0);
 vec3 irradiance = actorProbeIrradiance(probe);
+float occlusion = 1.0;
 #ifdef PLAYER_OCCLUSION
-  irradiance *= texture2D(playerOcclusion, vPlayerSurfaceUv).PLAYER_OCCLUSION_CHANNEL;
+  occlusion = texture2D(playerOcclusion, vPlayerSurfaceUv).PLAYER_OCCLUSION_CHANNEL;
 #endif
+float playerRoughness = 0.75;
 #ifdef PLAYER_ROUGHNESS_METALNESS
   vec2 rm = texture2D(playerRoughnessMetalness, vPlayerSurfaceUv).rg;
-  float playerRoughness = rm.r;
+  playerRoughness = rm.r;
   #ifndef PLAYER_METAL
     playerMetal = mix(playerMetalnessRange.x, playerMetalnessRange.y, rm.g);
   #endif
@@ -152,19 +168,31 @@ vec3 irradiance = actorProbeIrradiance(probe);
 #ifdef PLAYER_NORMAL
   vec3 normalTexel = texture2D(playerNormalMap, vPlayerSurfaceUv).rgb;
   #ifdef PLAYER_NORMAL_ROUGHNESS_IN_BLUE
-    float playerRoughness = normalTexel.b;
+    playerRoughness = normalTexel.b;
   #endif
   playerNormal = mappedSurfaceNormal(normalTexel.rg, vPlayerSurfaceUv, playerNormal, dFdx(vActorPosition), dFdy(vActorPosition));
 #endif
 float noL = max(dot(playerNormal, sunDirection), 0.0);
+vec3 view = normalize(surfaceToEye);
+vec3 f0 = mix(vec3(dielectricF0), outgoingLight, playerMetal);
 #if defined(PLAYER_ROUGHNESS_METALNESS) || defined(PLAYER_NORMAL_ROUGHNESS_IN_BLUE)
-  vec3 f0 = mix(vec3(dielectricF0), outgoingLight, playerMetal);
-  direct += surfaceSunSpecular(playerNormal, normalize(surfaceToEye), noL, playerRoughness, f0);
+  direct += surfaceSunSpecular(playerNormal, view, noL, playerRoughness, f0);
 #endif
-outgoingLight = outgoingLight * irradiance + direct * sunColor * (noL * probe.a);
+vec3 indirect = outgoingLight * irradiance;
+if (mapHasLocalIbl || mapHasSky) {
+  vec3 f = mapEnvironmentFresnel(f0, dot(playerNormal, view), playerRoughness);
+  vec3 reflected = sampleLocalReflection(worldPosition, reflect(-view, playerNormal), playerRoughness);
+  indirect = indirect * (1.0 - f) * (1.0 - playerMetal) + f * reflected;
+}
+vec3 pointLight = evaluateDynamicPointLights(worldPosition, playerNormal);
+outgoingLight = indirect * occlusion + direct * sunColor * (noL * probe.a)
+  + outgoingLight * (1.0 - playerMetal) * pointLight;
 #ifdef PLAYER_STAT_TRAK
   // The regular module is a self-illuminated LED. The knife display is engraved.
   outgoingLight = max(outgoingLight, diffuseColor.rgb * 0.8);
+#endif
+#ifndef PLAYER_VIEWMODEL
+  outgoingLight = applyMapFog(outgoingLight, worldPosition, cameraPosition);
 #endif
 outgoingLight = mapTonemap(outgoingLight);
 #include <opaque_fragment>
@@ -211,7 +239,8 @@ export function createPlayerMaterial(
     surfaceUniforms['playerOcclusion'] = { value: texture(source.occlusion, false) };
   }
   material.onBeforeCompile = (shader) => {
-    Object.assign(shader.uniforms, lighting, display, surfaceUniforms, viewmodel);
+    const { atmosphere, ...shared } = lighting;
+    Object.assign(shader.uniforms, shared, atmosphere, display, surfaceUniforms, viewmodel);
     shader.vertexShader = VERTEX_PARS + shader.vertexShader.replace('#include <worldpos_vertex>', VERTEX_NORMAL);
     shader.fragmentShader = FRAGMENT_PARS + shader.fragmentShader
       .replace('#include <map_fragment>', FRAGMENT_ALBEDO)

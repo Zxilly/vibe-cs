@@ -1,4 +1,6 @@
 import { SMOKE_SUN_SHADOWS } from './smokeSunShadows';
+import { PLAYER_SUN_SHADOW_GLSL } from './playerSunShadows';
+import { DYNAMIC_POINT_LIGHT_GLSL } from './combatEffects';
 
 /**
  * GLSL of the map scene. One source for every surface, selected by defines (which
@@ -78,7 +80,7 @@ vec3 sampleLocalReflection(vec3 worldPos, vec3 worldReflectDir, float roughness)
     vec3 cell = floor((p - mapIblOrigin) / mapIblCell);
     if (all(greaterThanEqual(cell, vec3(0.0))) && all(lessThan(cell, mapIblGrid))) {
       vec4 header = mapIblEntry(int(cell.x + mapIblGrid.x * (cell.y + mapIblGrid.y * cell.z)));
-      vec4 overflow;
+      vec4 overflow = vec4(0.0);
       int samples = 0;
       for (int i = 0; i < int(header.x); i++) {
         int probe;
@@ -702,7 +704,8 @@ vec4 shadeWater() {
 
   vec3 flatNormal = mapNormal();
   vec4 light = mapLighting();
-  float sunLit = light.a * max(dot(flatNormal, sunDirection), 0.0);
+  float sunVisibility = mapSunVisibility(light.a, max(dot(flatNormal, sunDirection), 0.0), flatNormal);
+  float sunLit = sunVisibility * max(dot(flatNormal, sunDirection), 0.0);
   vec3 total = light.rgb + sunColor * sunLit;
   // Source x, y to world x, -z.
   vec3 tilt = vec3(slope.x, 0.0, -slope.y);
@@ -738,7 +741,8 @@ vec4 shadeWater() {
   float aligned = clamp(dot(sunDirection, reflect(-view, rippled)), 1e-4, 1.0);
   float exponent = mix(waterGlint.z, waterGlint.w * 8.0, edge) * mix(2.0, 0.2, clamp(rough, 0.0, 1.0));
   float glint = pow(aligned, exponent) * 0.1 + pow(aligned, exponent * 10.0);
-  colour += sunColor * light.a * max(dot(rippled, sunDirection), 0.0) * glint * mix(1.0, waterGlint.w * 0.05, edge) * mirror;
+  colour += sunColor * sunVisibility * max(dot(rippled, sunDirection), 0.0) * glint * mix(1.0, waterGlint.w * 0.05, edge) * mirror;
+  colour += albedo * mapPointLighting(rippled);
 
   #ifdef MAP_LOCAL_REFLECTION
     vec3 reflected = sampleLocalReflection(vWorld, reflect(-view, rippled), clamp(rough, 0.0, 1.0));
@@ -800,7 +804,26 @@ varying vec3 vMapView;
   varying vec2 vDecalUv;
 #endif
 ${TONEMAP}${LIGHT}${has('MAP_SMOKE_SHADOWS') ? SMOKE_SUN_SHADOWS : ''}
-${has('MAP_LOCAL_REFLECTION') ? MAP_LOCAL_IBL_GLSL : ''}${has('MAP_FOG') ? MAP_FOG_GLSL : ''}`;
+${has('MAP_LOCAL_REFLECTION') ? MAP_LOCAL_IBL_GLSL : ''}${has('MAP_FOG') ? MAP_FOG_GLSL : ''}
+${has('MAP_PLAYER_SHADOWS') ? PLAYER_SUN_SHADOW_GLSL : ''}
+${has('MAP_DYNAMIC_LIGHTS') ? DYNAMIC_POINT_LIGHT_GLSL : ''}
+float mapSunVisibility(float baked, float noL, vec3 normal) {
+  if (noL <= 0.0 || baked <= 0.001) return baked;
+  #ifdef MAP_SMOKE_SHADOWS
+    if (smokeShadowCount > 0) baked *= smokeSunTransmission();
+  #endif
+  #ifdef MAP_PLAYER_SHADOWS
+    if (baked > 0.001 && playerSunShadowEnabled) baked *= samplePlayerSunShadow(mapWorldPosition(), normal);
+  #endif
+  return baked;
+}
+vec3 mapPointLighting(vec3 normal) {
+  vec3 irradiance = vec3(0.0);
+  #ifdef MAP_DYNAMIC_LIGHTS
+    if (uDynamicPointCount > 0) irradiance = evaluateDynamicPointLights(mapWorldPosition(), normal);
+  #endif
+  return irradiance;
+}`;
 }
 
 /**
@@ -910,18 +933,16 @@ export const FRAGMENT_OUTPUT = `
       #else
         vec4 light = mapLighting();
         float lambert = max(dot(normal, sunDirection), 0.0);
-        float sunVisibility = light.a;
-        #ifdef MAP_SMOKE_SHADOWS
-          if (smokeShadowCount > 0 && lambert > 0.0 && sunVisibility > 0.001) sunVisibility *= smokeSunTransmission();
-        #endif
+        float sunVisibility = mapSunVisibility(light.a, lambert, normal);
+        vec3 pointLight = mapPointLighting(normal);
         #if defined(MAP_METALNESS) && defined(MAP_LOCAL_REFLECTION)
           vec3 view = normalize(vMapView) * mat3(viewMatrix);
           vec3 f = mapEnvironmentFresnel(mix(vec3(0.04), outgoingLight, metalness), dot(view, normal), 0.5);
           vec3 reflection = sampleLocalReflection(mapWorldPosition(), reflect(-view, normal), 0.5);
-          outgoingLight = outgoingLight * (1.0 - metalness) * ((1.0 - f) * light.rgb + sunColor * lambert * sunVisibility)
+          outgoingLight = outgoingLight * (1.0 - metalness) * ((1.0 - f) * light.rgb + sunColor * lambert * sunVisibility + pointLight)
             + f * reflection;
         #else
-          outgoingLight *= light.rgb + sunColor * lambert * sunVisibility;
+          outgoingLight *= light.rgb + sunColor * lambert * sunVisibility + pointLight;
         #endif
       #endif
     #endif

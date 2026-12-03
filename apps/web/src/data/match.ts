@@ -235,13 +235,21 @@ export function useMatchReplay(demoId: string | null, tuning: DataQueryTuning = 
   });
 }
 
-/** Previews share the exact run chosen by the native camera authority. */
+/** Actors and round boundaries come from the exact run chosen by the camera preview. */
 export function useCameraReplay(source: CameraReplaySource | null, tuning: DataQueryTuning = {}) {
   const client = useDesktopClient();
-  return useQuery<ReplayPayload>({
+  return useQuery({
     queryKey: qk.match.producerReplay(source?.demoId ?? '', source?.producerRunId ?? ''),
-    queryFn: source === null ? skipToken : async ({ signal }) =>
-      decodeReplayBinary(await client.getAnalysisRunReplayBinary(source.producerRunId, signal)),
+    queryFn: source === null ? skipToken : async ({ signal }) => {
+      const [bytes, analysis] = await Promise.all([
+        client.getAnalysisRunReplayBinary(source.producerRunId, signal),
+        client.getAnalysisRunResult(source.producerRunId, signal),
+      ]);
+      return {
+        ...await decodeReplayBinary(bytes),
+        rounds: analysis.rounds.map((round) => ({ startTick: round.start_tick, endTick: round.end_tick })),
+      };
+    },
     ...resolveQueryTuning(tuning, { enabled: source !== null }),
   });
 }

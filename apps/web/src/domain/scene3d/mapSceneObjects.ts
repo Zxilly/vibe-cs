@@ -18,6 +18,8 @@ import { createCubeTexture, createReflectionTexture, createTexture, CUBE_EXTENSI
 import { mapVisibility } from './mapSceneVisibility';
 import { sourcePoint } from './sceneMath';
 import type { SmokeSunShadowUniforms } from './smokeSunShadows';
+import type { DynamicPointLightUniforms } from './combatEffects';
+import type { PlayerSunShadowPass } from './playerSunShadows';
 
 export interface MapSceneObjects {
   readonly root: Group;
@@ -141,7 +143,7 @@ function reflectionLookup(ibl: MapLocalIbl) {
 }
 
 function reflectionUniforms(ibl: MapLocalIbl | null = null, own?: (texture: Texture) => Texture): Uniforms {
-  const grid = ibl === null ? null : reflectionLookup(ibl);
+  const grid = ibl === null || ibl.probes.length === 0 ? null : reflectionLookup(ibl);
   return {
     mapHasLocalIbl: { value: grid !== null },
     mapIblAtlas: { value: ibl === null ? null : own!(createReflectionTexture(ibl)) },
@@ -183,6 +185,7 @@ function fogUniforms(fog?: MapAtmosphere): Uniforms {
 
 export function createMapSceneObjects(
   map: MapScene, clipping: Plane[], smokeShadows?: SmokeSunShadowUniforms, mapOutputLinear = { value: false },
+  playerShadows?: PlayerSunShadowPass['uniforms'], pointLights?: DynamicPointLightUniforms,
 ): MapSceneObjects {
   const disposables: { dispose(): void }[] = [];
   const own = <T extends { dispose(): void }>(value: T): T => { disposables.push(value); return value; };
@@ -340,7 +343,7 @@ export function createMapSceneObjects(
   const shared = { textures: map.textures, materials: map.materials, texture, white, fullMask, whiteOcclusion,
     reflective: cube !== null || lighting.localIbl != null, fog: Boolean(hasFog) };
   const main = surfaces(map.batches, {
-    ...shared, uniforms: { ...common, ...sun(lighting.sunDirection, lighting.sunColor), ...smokeShadows }, clipping,
+    ...shared, uniforms: { ...common, ...sun(lighting.sunDirection, lighting.sunColor), ...smokeShadows, ...playerShadows, ...pointLights }, clipping,
     grid: { origin: map.origin, step: map.step }, worldScale: 1, sky: false,
   });
   const bounds = new Box3();

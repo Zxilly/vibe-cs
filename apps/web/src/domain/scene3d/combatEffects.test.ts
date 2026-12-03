@@ -56,7 +56,7 @@ it('resolves separate posed 1P and 3P layers while keeping POV bounce lights in 
   expect(kinds(pov.additive)).toEqual([0, 1]);
   expect(pov.casings.count).toBe(1);
   expect(values(pov.additive, 'startSize', 4)[0]).toBe(4);
-  expect(combat.muzzleLightUniforms.muzzleLightPosRadius.value[0]!.x).toBe(0);
+  expect(combat.pointLights.uDynamicPointPosRadius.value[0]!.x).toBe(0);
   combat.update({ ...frame, povActorId: 'alpha', viewmodelVisible: false });
   expect(pov.additive.instanceCount).toBe(0);
   expect(pov.casings.count).toBe(0);
@@ -93,12 +93,12 @@ it('uses compact silenced effects and delays bolt-action ejection', () => {
   expect(kinds(additive)).toEqual([0]);
   expect(kinds(alpha)).toEqual([2]);
   const suppressedSize = values(additive, 'startSize', 4)[3]!;
-  const suppressedLight = combat.muzzleLightUniforms.muzzleLightColorIntensity.value[0]!.w;
+  const suppressedLight = combat.pointLights.uDynamicPointColorIntensity.value[0]!.w;
   combat.setEvents([{ ...shot, weaponItem: 9 }]);
   combat.update(frame);
   expect(kinds(additive)).toEqual([0, 1, 3]);
   expect(values(additive, 'startSize', 4)[3]).toBeGreaterThan(suppressedSize * 4);
-  expect(combat.muzzleLightUniforms.muzzleLightColorIntensity.value[0]!.w).toBeGreaterThan(suppressedLight * 4);
+  expect(combat.pointLights.uDynamicPointColorIntensity.value[0]!.w).toBeGreaterThan(suppressedLight * 4);
   expect(casings.count).toBe(0);
   const resolve = vi.fn<CombatFrame['resolveAttachments']>(attachments);
   combat.update({ ...frame, currentTick: 64 * 1.71, resolveAttachments: resolve });
@@ -123,7 +123,7 @@ it('samples analytic casing gravity and floor bounce without seek history', () =
 
 it('selects nearest light slots, clears stale slots, and reuses their backing values', () => {
   const combat = new CombatEffectsRenderer();
-  const lights = combat.muzzleLightUniforms.muzzleLightPosRadius.value;
+  const lights = combat.pointLights.uDynamicPointPosRadius.value;
   const first = lights[0];
   combat.setEvents([52, 46, 43, 50, 47, 42].map((id) => ({ ...shot, id })));
   combat.update(frame);
@@ -160,7 +160,7 @@ it('recreates identical instance data after backward and forward seeks and clear
   const snapshot = () => ({
     additive: values(additive, 'startSize', 4), alpha: values(alpha, 'tint', 4),
     casings: Array.from(casings.instanceMatrix.array.slice(0, casings.count * 16)),
-    lights: combat.muzzleLightUniforms.muzzleLightPosRadius.value.map((value) => value.toArray()),
+    lights: combat.pointLights.uDynamicPointPosRadius.value.map((value) => value.toArray()),
   });
   combat.setEvents([shot]);
   combat.update({ ...frame, currentTick: 65.5 });

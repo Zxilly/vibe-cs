@@ -271,11 +271,12 @@ describe('the replay view’s reads', () => {
 
   it('loads camera actors from the preview producer and never from the latest demo replay', async () => {
     const round = countingStub(emptyReplayBinary());
+    const analysis = countingStub({ rounds: [{ start_tick: 100, end_tick: 300 }] });
     const latest = countingStub(emptyReplayBinary());
     const source = { demoId: DEMO_ID, producerRunId: 'exact-run' };
     let enabled = false;
     const { result, rerender } = renderDataHook(() => useCameraReplay(enabled ? source : null), {
-      client: { getAnalysisRunReplayBinary: round.call as never, getReplayBinary: latest.call as never },
+      client: { getAnalysisRunReplayBinary: round.call as never, getAnalysisRunResult: analysis.call as never, getReplayBinary: latest.call as never },
     });
     expect(round.calls()).toBe(0);
     enabled = true;
@@ -283,6 +284,8 @@ describe('the replay view’s reads', () => {
     await waitFor(() => expect(result.current.data?.fidelity.tick_rate).toBe(64));
     expect(round.calls()).toBe(1);
     expect(round.lastArgs()).toEqual(['exact-run', expect.any(AbortSignal)]);
+    expect(analysis.lastArgs()).toEqual(['exact-run', expect.any(AbortSignal)]);
+    expect(result.current.data?.rounds).toEqual([{ startTick: 100, endTick: 300 }]);
     expect(latest.calls()).toBe(0);
   });
 });

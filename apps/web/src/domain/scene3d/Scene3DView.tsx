@@ -6,17 +6,18 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperti
 import { dataErrorMessage } from '../../data/errors';
 import { useMapLightProbes, useMapScene } from '../../data/mapScene';
 import type { MapScene } from '../../data/mapSceneBinary';
-import { usePlayerAssets } from '../../data/playerAssets';
+import { agentAssetKey, usePlayerAssets, type AgentAssetKey, type AgentNeed, type WeaponNeed } from '../../data/playerAssets';
 import { useUtilitySprites } from '../../data/utilitySprites';
 import { Button, Checkbox, NativeSelect, cn } from '../../design/primitives';
 import type { CameraPoseDiagnostic, CameraSample, ReplayBulletTrace, ReplayFrameRecord, ReplayHeDetonation } from '../../shared/desktop/dto';
-import { frameIndexAtTick } from '../map/replayModel';
+import { frameIndexAtTick, type TickRange } from '../map/replayModel';
 import type { PlayerModels } from './playerFigures';
-import { playerAssetNeeds } from './playerLooks';
+import { playerAssetNeeds, playerWeaponKey, viewmodelAssetNeeds } from './playerLooks';
+import type { PlayerReplayEvents } from './playerPose';
 import type { Scene3DRenderer } from './Scene3DRenderer';
 import type { Scene3DMode, Scene3DState } from './types';
 
-export function Scene3DView({ mapName, frames, heDetonations, bulletTraces, tick, tickRate, selectedPlayerId, onSelectPlayer,
+export function Scene3DView({ mapName, frames, heDetonations, bulletTraces, replayEvents, rounds, tick, tickRate, selectedPlayerId, onSelectPlayer,
   cameraSamples = null, cameraAspectRatio = null, cameraDiagnostics = null, showPlayers = true, showUtilities = true, showBomb = true, className, initialMode = 'free', readTick = null,
   onFramePresented, showControls = true, showTopBar, mode: controlledMode, onModeChange, cutaway: controlledCutaway, onCutawayChange, resetToken = 0, onRendererReadyChange,
   presented = true, active = true, frameStyle, playing = false, seekRevision = 0,
@@ -25,6 +26,8 @@ export function Scene3DView({ mapName, frames, heDetonations, bulletTraces, tick
   readonly frames: readonly ReplayFrameRecord[];
   readonly bulletTraces: readonly ReplayBulletTrace[];
   readonly heDetonations: readonly ReplayHeDetonation[];
+  readonly replayEvents?: PlayerReplayEvents | undefined;
+  readonly rounds?: readonly TickRange[] | undefined;
   readonly tick: number;
   readonly readTick?: (() => number) | null;
   readonly playing?: boolean;
@@ -54,9 +57,30 @@ export function Scene3DView({ mapName, frames, heDetonations, bulletTraces, tick
   readonly frameStyle?: CSSProperties | undefined;
 }) {
   const mapScene = useMapScene(mapName);
+  const [internalMode, setInternalMode] = useState<Scene3DMode>(initialMode);
+  const [internalCutaway, setInternalCutaway] = useState(false);
+  const mode = controlledMode ?? internalMode;
+  const setMode = onModeChange ?? setInternalMode;
+  const cutaway = controlledCutaway ?? internalCutaway;
+  const setCutaway = onCutawayChange ?? setInternalCutaway;
+  const povId = mode === 'camera' && cameraSamples === null && showPlayers ? selectedPlayerId : null;
   // Every agent and weapon of the whole replay, so that nothing pops in during playback.
   const playerNeeds = useMemo(() => playerAssetNeeds(frames), [frames]);
   const playerAssets = usePlayerAssets(playerNeeds);
+  const povNeeds = useMemo(() => {
+    if (povId === null) return null;
+    const appearances = new Map<AgentAssetKey, AgentNeed>();
+    const weapons = new Map<string | null, WeaponNeed>();
+    for (const frame of frames) {
+      const player = frame.players.find((entry) => entry.id === povId && entry.alive);
+      if (player === undefined) continue;
+      const need = viewmodelAssetNeeds(player);
+      for (const appearance of need.appearances ?? []) appearances.set(agentAssetKey(appearance), appearance);
+      for (const weapon of need.weapons) weapons.set(playerWeaponKey(player, 'firstperson'), weapon);
+    }
+    return { characters: [], appearances: [...appearances.values()], weapons: [...weapons.values()] };
+  }, [frames, povId]);
+  const povAssets = usePlayerAssets(povNeeds);
   const lightMapName = showUtilities && playerNeeds.smokeLighting && mapScene.data?.hasLightProbes ? mapName : null;
   const probeQuery = useMapLightProbes(lightMapName);
   const lightProbes = probeQuery.data ?? null;
@@ -67,24 +91,26 @@ export function Scene3DView({ mapName, frames, heDetonations, bulletTraces, tick
   const spritesPending = needsSprites && spriteQuery.isPending;
   const { settled: playersSettled, kit, agents, weapons } = playerAssets;
   // Undefined while loading: the renderer keeps drawing with what it has, such as the previous round's models.
-  const playerModels = useMemo((): PlayerModels | null | undefined => (!playersSettled ? undefined : kit === null ? null : { kit, agents, weapons }),
-    [playersSettled, kit, agents, weapons]);
+  const playerModels = useMemo((): PlayerModels | null | undefined => {
+    if (!playersSettled) return undefined;
+    if (kit === null) return null;
+    return povNeeds === null ? { kit, agents, weapons } : {
+      kit, agents: new Map([...agents, ...povAssets.agents]), weapons: new Map([...weapons, ...povAssets.weapons]),
+    };
+  }, [playersSettled, kit, agents, weapons, povNeeds, povAssets.agents, povAssets.weapons]);
   const playersMissing = playerAssets.unavailable || [...agents.values()].includes(null);
   const canvas = useRef<HTMLCanvasElement>(null);
   const controller = useRef<Scene3DRenderer | null>(null);
-  const [internalMode, setInternalMode] = useState<Scene3DMode>(initialMode);
-  const [internalCutaway, setInternalCutaway] = useState(false);
-  const mode = controlledMode ?? internalMode;
-  const setMode = onModeChange ?? setInternalMode;
-  const cutaway = controlledCutaway ?? internalCutaway;
-  const setCutaway = onCutawayChange ?? setInternalCutaway;
   const [attempt, setAttempt] = useState(0);
   const [rendererError, setRendererError] = useState<string | null>(null);
   const [rendererReady, setRendererReady] = useState(false);
   /** The scene arrived, but this GPU cannot draw it. */
   const [mapUnsupported, setMapUnsupported] = useState(false);
   const strictPresentation = mode === 'camera' && !showControls && onFramePresented !== undefined;
-  const assetsPending = mapAssetsPending || !playersSettled || spritesPending;
+  const observed = povId === null ? undefined : frames[frameIndexAtTick(frames, tick)]?.players.find((player) => player.id === povId && player.alive);
+  const povWeapon = observed === undefined ? null : playerWeaponKey(observed, 'firstperson');
+  const assetsPending = mapAssetsPending || !playersSettled || spritesPending
+    || (povNeeds !== null && (!povAssets.settled || (povWeapon !== null && !povAssets.weapons.has(povWeapon))));
   const assetError = !strictPresentation ? null
     : mapScene.isError || mapUnsupported ? t`地图资源不可用，无法预演此片段。`
     : lightMapName !== null && probeQuery.isError ? t`地图光照资源不可用，无法预演此片段。`
@@ -92,7 +118,7 @@ export function Scene3DView({ mapName, frames, heDetonations, bulletTraces, tick
     : showPlayers && playersMissing ? t`选手模型不可用，无法预演此片段。` : null;
   const presentationHeld = !active || (strictPresentation && (assetsPending || assetError !== null));
   const readyCallback = useRef(onRendererReadyChange);
-  const inputs = useRef<Scene3DState>({ frames, heDetonations, bulletTraces, tick, readTick, tickRate, playing, seekRevision, selectedPlayerId, mode, cameraSamples, cameraAspectRatio, cameraDiagnostics, showPlayers, showUtilities, showBomb, cutaway });
+  const inputs = useRef<Scene3DState>({ frames, heDetonations, bulletTraces, replayEvents, rounds, tick, readTick, tickRate, playing, seekRevision, selectedPlayerId, mode, cameraSamples, cameraAspectRatio, cameraDiagnostics, showPlayers, showUtilities, showBomb, cutaway });
   const map = useRef<MapScene | null>(mapScene.isError ? null : mapScene.data ?? null);
   const select = useRef(onSelectPlayer);
   const presentedCallback = useRef(onFramePresented);
@@ -117,9 +143,9 @@ export function Scene3DView({ mapName, frames, heDetonations, bulletTraces, tick
     exposureRevision.current += 1;
   }, [seekRevision, playerModels, lightProbes, utilitySprites, showPlayers, showUtilities, showBomb]);
   useLayoutEffect(() => {
-    inputs.current = { frames, heDetonations, bulletTraces, tick, readTick, tickRate, playing, seekRevision: exposureRevision.current, selectedPlayerId, mode, cameraSamples, cameraAspectRatio, cameraDiagnostics, showPlayers, showUtilities, showBomb, cutaway };
+    inputs.current = { frames, heDetonations, bulletTraces, replayEvents, rounds, tick, readTick, tickRate, playing, seekRevision: exposureRevision.current, selectedPlayerId, mode, cameraSamples, cameraAspectRatio, cameraDiagnostics, showPlayers, showUtilities, showBomb, cutaway };
     controller.current?.setState(inputs.current);
-  }, [frames, heDetonations, bulletTraces, tick, readTick, tickRate, playing, seekRevision, selectedPlayerId, mode, cameraSamples, cameraAspectRatio, cameraDiagnostics, showPlayers, showUtilities, showBomb, cutaway, playerModels, lightProbes, utilitySprites]);
+  }, [frames, heDetonations, bulletTraces, replayEvents, rounds, tick, readTick, tickRate, playing, seekRevision, selectedPlayerId, mode, cameraSamples, cameraAspectRatio, cameraDiagnostics, showPlayers, showUtilities, showBomb, cutaway, playerModels, lightProbes, utilitySprites]);
   useLayoutEffect(() => {
     if (playerModels === undefined) return;
     models.current = playerModels;

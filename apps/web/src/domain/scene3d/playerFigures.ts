@@ -14,6 +14,7 @@ import { weaponAssetKey, type AgentAssetKey } from '../../data/playerAssets';
 import type { ModelAttachment, NativeActionClip, NativePlayerKit, PlayerKitSkeleton, PlayerPoseTrack, PlayerSkeleton, SkinnedModel } from '../../data/playerAssetBinary';
 import type { ReplayFrameRecord, ReplayPlayerRecord } from '../../shared/desktop/dto';
 import { tonemapCurve } from './mapSceneMath';
+import type { DynamicPointLightUniforms } from './combatEffects';
 import { createBc5Fallback, createTexture, textureExtension } from './mapSceneTextures';
 import { activeInventoryItem, inventoryWeaponKey, playerAgentKey, playerWeaponKey } from './playerLooks';
 import {
@@ -306,7 +307,7 @@ export class PlayerFigure {
 
 export class PlayerFigures {
   /** Sun, tone curve and actor probe texture shared by every player material. */
-  readonly uniforms = playerLightingUniforms();
+  readonly uniforms: PlayerLightingUniforms;
   private probes: MapActorLighting | null = null;
   private probeTexture: Data3DTexture | null = null;
   private models: PlayerModels | null = null;
@@ -317,13 +318,15 @@ export class PlayerFigures {
   private readonly resources: PlayerModelResources;
   private readonly figures = new Set<PlayerFigure>();
   private readonly actors = new Map<string, PlayerFigure>();
+  private sample: { root: Group; figure: PlayerFigure } | null = null;
   private readonly figureMotion = new FigureMotionScratch();
   private readonly weaponMotion: WeaponActionSample = { kind: 'fire', age: 0 };
   private readonly poseInput: { -readonly [Key in keyof PoseInput]: PoseInput[Key] } = {
     item: null, duck: 0, yaw: 0, motion: { vx: 0, vy: 0, cycles: 0 },
   };
 
-  constructor(supports: (extension: string) => boolean) {
+  constructor(supports: (extension: string) => boolean, pointLights?: DynamicPointLightUniforms) {
+    this.uniforms = playerLightingUniforms(pointLights);
     this.resources = new PlayerModelResources(supports, this.uniforms);
     this.setLighting(null);
   }
@@ -382,6 +385,25 @@ export class PlayerFigures {
   update(figure: PlayerFigure, player: ReplayPlayerRecord, frames: readonly ReplayFrameRecord[], tickRate: number, tick: number,
     events?: PlayerReplayEvents): void {
     this.actors.set(player.id, figure);
+    this.pose(figure, player, frames, tickRate, tick, events);
+  }
+
+  /** Sample an event pose with the same rig and resources, outside the color graph. */
+  sampleShellEjectAttachment(player: ReplayPlayerRecord, frames: readonly ReplayFrameRecord[], tickRate: number, tick: number,
+    events?: PlayerReplayEvents): Matrix4 | null {
+    if (this.sample === null) {
+      const figure = this.createFigure();
+      this.sample = { root: new Group().add(figure.root), figure };
+    }
+    const { root, figure } = this.sample;
+    root.position.fromArray(sourcePoint(player.position));
+    this.pose(figure, player, frames, tickRate, tick, events);
+    const weapon = figure.weapon;
+    return figure.root.visible && weapon?.mesh.visible ? weapon.attachments.shellEject : null;
+  }
+
+  private pose(figure: PlayerFigure, player: ReplayPlayerRecord, frames: readonly ReplayFrameRecord[], tickRate: number, tick: number,
+    events?: PlayerReplayEvents): void {
     const character = playerAgentKey(player);
     const agent = character === null ? null : this.models?.agents.get(character) ?? null;
     const agentResources = agent === null ? null : this.resources.upload(agent);
@@ -430,12 +452,12 @@ export class PlayerFigures {
   }
 
   /** Reused matrices in scene world coordinates, including the actor group's placement. */
-  getActorWeaponAttachments(playerId: string): WeaponAttachments | null {
+  getActorWeaponAttachments(playerId: string, hiddenRoot?: Object3D): WeaponAttachments | null {
     const figure = this.actors.get(playerId);
     const weapon = figure?.weapon;
     if (!weapon?.mesh.visible) return null;
     for (let parent = weapon.mesh.parent; parent !== null; parent = parent.parent) {
-      if (!parent.visible) return null;
+      if (!parent.visible && parent !== hiddenRoot) return null;
     }
     return weapon.attachments;
   }
@@ -445,8 +467,8 @@ export class PlayerFigures {
    * or at the middle of their underside for `base`. Null when that weapon is not loaded, failed or this GPU cannot draw
    * it. Its resources are shared and released by `setModels`: drop the prop when the models change.
    */
-  prop(item: number, anchor: 'centre' | 'base'): Object3D | null {
-    const model = this.models?.weapons.get(weaponAssetKey(item, null)) ?? null;
+  prop(item: number, anchor: 'centre' | 'base', key = weaponAssetKey(item, null)): Object3D | null {
+    const model = this.models?.weapons.get(key) ?? null;
     const resources = model === null ? null : this.resources.upload(model);
     if (resources === null) return null;
     const mesh = new Mesh(resources.geometry, resources.materials);
@@ -559,6 +581,7 @@ export class PlayerFigures {
     for (const figure of this.figures) figure.undress();
     this.figures.clear();
     this.actors.clear();
+    this.sample = null;
     this.resources.dispose();
     this.models = null;
     this.rig = null;

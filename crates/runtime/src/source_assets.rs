@@ -582,7 +582,8 @@ mod tests {
         use std::time::Duration;
         use tokio::time::timeout;
 
-        const KIT: &[u8] = include_bytes!("../../source-assets/tests/fixtures/player_kit.vpkt");
+        const KIT: &[u8] =
+            include_bytes!("../../source-assets/src/player_assets/fixtures/player_kit.vpkt");
         let (root, _, port) = map_port().await;
         // The fixture installation has no game package.
         assert!(matches!(

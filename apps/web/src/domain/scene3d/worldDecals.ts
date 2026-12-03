@@ -4,7 +4,7 @@ import {
 } from 'three';
 
 import type { MapBatch, MapScene } from '../../data/mapSceneBinary';
-import type { ReplayFrameRecord, ReplayPlayerRecord } from '../../shared/desktop/dto';
+import type { ReplayBulletTrace, ReplayFrameRecord, ReplayPlayerRecord } from '../../shared/desktop/dto';
 import { frameIndexAtTick, type ReplaySlice } from '../map/replayModel';
 import { mapBatchBounds } from './mapBatchBounds';
 import type { Point3 } from './sceneMath';
@@ -22,6 +22,17 @@ export interface WorldSurfaceQuery {
   ground(position: Point3, maxDrop: number): WorldSurfaceContact | null;
   /** Nearest exposed solid surface along the finite Source-space segment. */
   trace(from: Point3, to: Point3): WorldSurfaceContact | null;
+}
+
+/** Match the recorded endpoint within the quantization tolerance of a receiver. */
+export function bulletSurfaceContact(trace: ReplayBulletTrace, surface: WorldSurfaceQuery): WorldSurfaceContact | null {
+  const [x, y, z] = trace.end;
+  const dx = x - trace.start[0], dy = y - trace.start[1], dz = z - trace.start[2];
+  const length = Math.hypot(dx, dy, dz);
+  if (length === 0) return null;
+  const before = Math.min(4, length) / length, after = 2 / length;
+  return surface.trace([x - before * dx, y - before * dy, z - before * dz],
+    [x + after * dx, y + after * dy, z + after * dz]);
 }
 
 interface ReceiverSection {
@@ -515,14 +526,7 @@ function bulletMarks(replay: DecalReplay, start: number, end: number, surface: W
   for (let i = frameIndexAtTick(replay.bulletTraces, start - 1) + 1; i < replay.bulletTraces.length; i += 1) {
     const shot = replay.bulletTraces[i]!;
     if (shot.tick > end) break;
-    const [x, y, z] = shot.end;
-    const dx = x - shot.start[0], dy = y - shot.start[1], dz = z - shot.start[2];
-    const length = Math.hypot(dx, dy, dz);
-    if (length === 0) continue;
-    const before = Math.min(4, length) / length, after = 2 / length;
-    // Match the recorded terminal point, including a small quantization tolerance.
-    const contact = surface.trace([x - before * dx, y - before * dy, z - before * dz],
-      [x + after * dx, y + after * dy, z + after * dz]);
+    const contact = bulletSurfaceContact(shot, surface);
     if (contact === null) continue;
     const key = `${receiverKey(contact.position, 1)}:${receiverKey(contact.normal, 0.5)}`;
     const previous = latest.get(key);

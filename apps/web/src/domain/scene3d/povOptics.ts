@@ -143,11 +143,11 @@ export class PovScreenOverlayPass {
     apertureScale: { value: new Vector2() }, scope: { value: 0 }, blur: { value: 0 }, whiteout: { value: 0 },
   };
   private readonly geometry = new BufferGeometry().setAttribute('position',
-    new Float32BufferAttribute([-1, -1, 3, -1, -1, 3], 2));
+    new Float32BufferAttribute([-1, -1, 0, 3, -1, 0, -1, 3, 0], 3));
   private readonly material = new RawShaderMaterial({
     glslVersion: GLSL3, uniforms: this.uniforms,
-    vertexShader: `precision highp float; in vec2 position; out vec2 uv;
-      void main() { uv = 0.5 * (position + 1.0); gl_Position = vec4(position, 0.0, 1.0); }`,
+    vertexShader: `precision highp float; in vec3 position; out vec2 uv;
+      void main() { uv = 0.5 * (position.xy + 1.0); gl_Position = vec4(position, 1.0); }`,
     fragmentShader, transparent: true, depthTest: false, depthWrite: false, toneMapped: false,
   });
   private readonly camera = new OrthographicCamera();

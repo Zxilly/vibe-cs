@@ -283,7 +283,9 @@ it('loads every agent of the replay before presenting a frame, and asks for ever
     getMapSceneBinary: vi.fn().mockRejectedValue(new Error('no map')),
     getPlayerKitBinary: vi.fn(() => kit.promise),
     getAgentModelBinary: vi.fn((character: number) => Promise.resolve(mockAgentModel(character))),
-    getWeaponModelBinary: vi.fn((_item: number, _paint: unknown) => Promise.resolve(mockWeaponModel())),
+    getWeaponModelBinary: vi.fn((item: number, paint: unknown) => Promise.resolve(
+      mockWeaponModel(item, (paint as { role?: 'firstperson' | 'thirdperson' } | null)?.role),
+    )),
   };
   const presented = vi.fn();
   renderInteractive(<DesktopClientProvider client={client as unknown as DesktopClient}>
@@ -293,7 +295,7 @@ it('loads every agent of the replay before presenting a frame, and asks for ever
   // The side's default agents, the named one, and each weapon with the paint the server builds.
   await waitFor(() => expect(client.getAgentModelBinary.mock.calls.map(([character]) => character).sort()).toEqual([5036, 5037, 5100]));
   expect(client.getWeaponModelBinary.mock.calls.map(([item, paint]) => [item, paint])).toEqual([
-    [7, { kit: 724, seed: 512, wear: 0.12 }], [9, null],
+    [9, null], [7, { kit: 724, seed: 512, wear: 0.12, role: 'firstperson' }],
   ]);
   const rendered = renderer.create.mock.calls[0]![0] as (tick: number) => void;
   rendered(100);
@@ -306,7 +308,7 @@ it('loads every agent of the replay before presenting a frame, and asks for ever
   await waitFor(() => expect(renderer.setPlayerModels).toHaveBeenLastCalledWith(expect.objectContaining({ kit: expect.anything() })));
   const models = renderer.setPlayerModels.mock.lastCall![0] as { agents: Map<number, unknown>; weapons: Map<string, unknown> };
   expect([...models.agents.keys()]).toEqual([5036, 5037, 5100]);
-  expect([...models.weapons.keys()]).toEqual(['7:724:512:0.12', '9']);
+  expect([...models.weapons.keys()]).toEqual(['9', 'firstperson/7:724:512:0.12']);
   rendered(100);
   expect(presented).toHaveBeenCalledExactlyOnceWith(100);
   expect(screen.queryByText('选手模型不可用，当前仅显示位置与朝向。')).toBeNull();

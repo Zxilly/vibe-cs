@@ -320,6 +320,8 @@ vec3 mapProjectCookie(int layer, vec2 ndc) {
 
 float mapLocalBarnLight(int i, vec3 delta, vec4 axis, float range, int cookieLayer,
   out vec3 toLight, out vec3 cookie) {
+  toLight = vec3(0.0);
+  cookie = vec3(0.0);
   float depth = dot(delta, axis.xyz);
   if (depth <= 0.0 || depth >= range) return 0.0;
   vec4 right = mapLocalLightTexel(i, 3);
@@ -352,6 +354,7 @@ float mapLocalBarnLight(int i, vec3 delta, vec4 axis, float range, int cookieLay
 float mapLocalPointLight(
   int i, vec3 delta, vec4 axis, float range, vec3 falloff, out vec3 toLight
 ) {
+  toLight = vec3(0.0);
   float distSq = dot(delta, delta);
   if (distSq >= range * range || distSq < 1e-8) return 0.0;
   float dist = sqrt(distSq);
@@ -392,7 +395,10 @@ void mapBakedLocalLights(
     if (weight <= 0.0) continue;
     vec4 colour = mapLocalLightTexel(i, 1);
     int channel = int(colour.w);
-    float visibility = channel < 0 ? 1.0 : 1.0 - clamp(directShadowMask[channel], 0.0, 1.0);
+    float occluded = channel < 2
+      ? (channel == 0 ? directShadowMask.x : directShadowMask.y)
+      : (channel == 2 ? directShadowMask.z : directShadowMask.w);
+    float visibility = channel < 0 ? 1.0 : 1.0 - clamp(occluded, 0.0, 1.0);
     if (visibility <= 0.0) continue;
     vec4 p = vec4(worldPosition, 1.0);
     if (abs(dot(mapLocalLightTexel(i, 8), p)) > 1.0 ||

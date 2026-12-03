@@ -1,7 +1,8 @@
-import { Group, InstancedMesh, Matrix4, Vector3, type DataTexture, type ShaderMaterial } from 'three';
+import { CustomBlending, DstColorFactor, Group, InstancedMesh, Matrix4, Vector3, type CompressedTexture, type ShaderMaterial } from 'three';
 import { describe, expect, it, vi } from 'vitest';
 
 import { decodeMapScene, type MapScene } from '../../data/mapSceneBinary';
+import { nativeSpriteFixture } from '../../data/utilitySprites.fixture';
 import { mockMapScene } from '../../dev/mockMapScene';
 import type { ReplayBulletTrace, ReplayDeathEvent, ReplayFrameRecord, ReplayHurtEvent, ReplayPlayerRecord, ReplayProjectileRecord } from '../../shared/desktop/dto';
 import type { Point3 } from './sceneMath';
@@ -258,8 +259,10 @@ describe('WorldDecalRenderer', () => {
     renderer.dispose();
   });
 
-  it('releases instance buffers, atlas, material and geometries when detached', () => {
+  it('binds native decals and releases each texture with the instance buffers and material', () => {
     const renderer = new WorldDecalRenderer();
+    const sprites = nativeSpriteFixture();
+    renderer.setNativeSprites(sprites);
     const parent = new Group().add(renderer.root);
     const dispose = vi.fn();
     for (const mesh of batches(renderer)) {
@@ -268,9 +271,21 @@ describe('WorldDecalRenderer', () => {
     }
     const material = batches(renderer)[0]!.material;
     material.addEventListener('dispose', dispose);
-    (material.uniforms.atlas!.value as DataTexture).addEventListener('dispose', dispose);
+    const bullet = batches(renderer)[2]!;
+    const modulated = bullet.children[0] as DecalMesh;
+    expect(modulated.instanceMatrix).toBe(bullet.instanceMatrix);
+    expect(modulated.material.uniforms).toBe(material.uniforms);
+    expect(modulated.material.blending).toBe(CustomBlending);
+    expect(modulated.material.blendSrc).toBe(DstColorFactor);
+    for (const key of ['heScorch', 'molotovScorch', 'concreteDecal', 'woodDecal', 'metalDecal', 'bloodDecal'] as const) {
+      const texture = material.uniforms[key]!.value as CompressedTexture;
+      expect(texture.mipmaps[0]).toBe(sprites.native.textures[key].mips[0]);
+      texture.addEventListener('dispose', dispose);
+    }
+    renderer.setNativeSprites(sprites);
+    expect(dispose).not.toHaveBeenCalled();
     renderer.dispose();
     expect(parent.children).toHaveLength(0);
-    expect(dispose).toHaveBeenCalledTimes(10);
+    expect(dispose).toHaveBeenCalledTimes(15);
   });
 });

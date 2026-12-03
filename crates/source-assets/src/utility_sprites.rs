@@ -1,12 +1,14 @@
-//! Ground-fire and HE sprite assets and the volume and screen-space noise used by smoke. The compiled SHEET layout
+//! Native particles, decals, HUD textures, and smoke noise. The compiled SHEET layout
 //! follows Source 2 Viewer v21.1, Texture.GetSpriteSheetData (see ../licenses/ValveResourceFormat-MIT.txt).
 //! Frame durations are relative display times. UVs are normalized, with V growing down.
 //! The unclipped rectangle positions the frame on its particle. Only its cropped region has image data.
 
+mod native;
 mod snapshot;
 
 use std::collections::HashSet;
 
+use native::NativeSprites;
 use snapshot::Snapshot;
 
 use serde::{Deserialize, Serialize};
@@ -18,11 +20,11 @@ use crate::{
     vtex::read_vtex_archive_sprite,
 };
 
-pub const UTILITY_SPRITES_REVISION: u32 = 7;
-pub const UTILITY_SPRITES_MAX_BYTES: usize = 24 * 1024 * 1024;
+pub const UTILITY_SPRITES_REVISION: u32 = 8;
+pub const UTILITY_SPRITES_MAX_BYTES: usize = 32 * 1024 * 1024;
 const FORMAT: Format = Format {
     magic: *b"VSPR",
-    version: 6,
+    version: 7,
     limit: UTILITY_SPRITES_MAX_BYTES,
     label: "utility sprites",
     bytes_label: "utility sprite bytes",
@@ -74,6 +76,7 @@ struct Manifest {
     he_fireball_flame: SpriteSheet,
     #[serde(deserialize_with = "Option::deserialize")]
     smoke_dither: Option<NoiseImage>,
+    native: NativeSprites,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -166,6 +169,7 @@ pub fn build_utility_sprites(store: &Cs2AssetStore) -> Result<Vec<u8>> {
     let he_fireball_heat = read_sheet(&package, HE_FIREBALL_HEAT, FLARE_EDGE, &mut pixels)?;
     let he_fireball_flame = read_sheet(&package, HE_FIREBALL_FLAME, FLARE_EDGE, &mut pixels)?;
     let smoke_dither = read_smoke_dither(store, &mut pixels)?;
+    let native = NativeSprites::read(&package, &mut pixels)?;
     let manifest = Manifest {
         fire,
         he_flare,
@@ -182,6 +186,7 @@ pub fn build_utility_sprites(store: &Cs2AssetStore) -> Result<Vec<u8>> {
         he_fireball_heat,
         he_fireball_flame,
         smoke_dither,
+        native,
     };
     manifest.check(&pixels)?;
     FORMAT.seal(&manifest, pixels, FORMAT.limit)
@@ -216,6 +221,16 @@ fn read_sheet(
     max_edge: u32,
     pixels: &mut Vec<u8>,
 ) -> Result<SpriteSheet> {
+    read_sheet_with_images(package, path, max_edge, 1, pixels)
+}
+
+fn read_sheet_with_images(
+    package: &VpkArchive,
+    path: &str,
+    max_edge: u32,
+    images_per_frame: u32,
+    pixels: &mut Vec<u8>,
+) -> Result<SpriteSheet> {
     let (sheet, mip) = read_vtex_archive_sprite(package, path, max_edge)?;
     let encoding = match mip.format {
         2 => Encoding::Bc3,
@@ -234,7 +249,7 @@ fn read_sheet(
     );
     Ok(SpriteSheet {
         texture,
-        sequences: read_sequences(&sheet)?,
+        sequences: read_sequences(&sheet, images_per_frame)?,
     })
 }
 
@@ -329,7 +344,7 @@ impl Manifest {
         } else {
             end
         };
-        if end != pixels.len() {
+        if self.native.check(pixels, end)? != pixels.len() {
             return Err(FORMAT.invalid("unexpected trailing utility atlas data"));
         }
         Ok(())
@@ -434,7 +449,7 @@ fn positive(n: f32) -> bool {
 }
 
 /// All offsets are relative to their own field, including the three nested tables.
-fn read_sequences(sheet: &[u8]) -> Result<Vec<Sequence>> {
+fn read_sequences(sheet: &[u8], images_per_frame: u32) -> Result<Vec<Sequence>> {
     let word = |at: usize| -> Result<u32> {
         let bytes = sheet
             .get(at..)
@@ -476,10 +491,12 @@ fn read_sequences(sheet: &[u8]) -> Result<Vec<Sequence>> {
         total_frames += count;
         let mut frames = Vec::with_capacity(count);
         for frame in table(offset(seq + 8)?, count, 12)? {
-            if word(frame + 8)? != 1 {
-                return Err(FORMAT.invalid("expected one colour image per sprite frame"));
+            if word(frame + 8)? != images_per_frame {
+                return Err(FORMAT.invalid("unexpected number of images in sprite frame"));
             }
             let image = offset(frame + 4)?;
+            // Later images are auxiliary texture inputs such as flow or normals.
+            let _ = table(image, images_per_frame as usize, 32)?;
             let uv = |start| -> Result<[f32; 4]> {
                 Ok([
                     number(start)?,
@@ -508,7 +525,7 @@ fn read_sequences(sheet: &[u8]) -> Result<Vec<Sequence>> {
 mod tests {
     use super::*;
 
-    fn sheet() -> Vec<u8> {
+    pub(super) fn sheet() -> Vec<u8> {
         // A sequence header, a frame header and its one image. Offsets are field-relative.
         [
             8,
@@ -533,7 +550,7 @@ mod tests {
 
     #[test]
     fn reads_duration_and_trimmed_rectangles_relative_to_the_full_frame() {
-        let sequences = read_sequences(&sheet()).unwrap();
+        let sequences = read_sequences(&sheet(), 1).unwrap();
         assert_eq!(sequences[0].id, 7);
         assert!(sequences[0].clamp);
         let frame = &sequences[0].frames[0];
@@ -545,7 +562,7 @@ mod tests {
     #[test]
     fn refuses_truncated_or_oversized_sheet_tables() {
         for n in 0..sheet().len() {
-            assert!(read_sequences(&sheet()[..n]).is_err());
+            assert!(read_sequences(&sheet()[..n], 1).is_err());
         }
         for (at, value) in [
             (0, i32::MIN.cast_unsigned()),
@@ -556,7 +573,7 @@ mod tests {
         ] {
             let mut bad = sheet();
             bad[at..at + 4].copy_from_slice(&value.to_le_bytes());
-            assert!(read_sequences(&bad).is_err());
+            assert!(read_sequences(&bad, 1).is_err());
         }
     }
 
@@ -572,7 +589,7 @@ mod tests {
             }],
         };
         let sprite = |offset, encoding| {
-            let mut sequences = read_sequences(&sheet()).unwrap();
+            let mut sequences = read_sequences(&sheet(), 1).unwrap();
             // The main fire emitter selects authored sequences 0 through 2.
             sequences[0].id = 1;
             SpriteSheet {
@@ -581,6 +598,7 @@ mod tests {
             }
         };
         let mut manifest = Manifest {
+            native: NativeSprites::fixture(&mut Vec::new()),
             smoke_noise: NoiseImage {
                 edge: 2,
                 offset: 144,
@@ -617,7 +635,7 @@ mod tests {
                 scratch: Some(140),
             },
         };
-        let wrap = |m: &Manifest| {
+        let wrap = |m: &mut Manifest| {
             let mut data = vec![0; 80];
             data.extend(
                 [
@@ -632,10 +650,11 @@ mod tests {
             if m.smoke_dither.is_some() {
                 data.extend([0, 85, 170, 255]);
             }
+            m.native = NativeSprites::fixture(&mut data);
             FORMAT.seal(m, data, FORMAT.limit).unwrap()
         };
         manifest.incendiary_outline.sequences[0].frames[0].cropped = [0.5; 4];
-        let fixture = wrap(&manifest);
+        let fixture = wrap(&mut manifest);
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("tests/fixtures/utility_sprites.vspr");
         if std::env::var_os("VIBE_WRITE_FIXTURE").is_some() {
@@ -644,7 +663,7 @@ mod tests {
         assert_eq!(fixture, std::fs::read(path).unwrap());
         validate_utility_sprites(&fixture).unwrap();
         let mut dither = manifest.smoke_dither.take().unwrap();
-        let no_core = wrap(&manifest);
+        let no_core = wrap(&mut manifest);
         validate_utility_sprites(&no_core).expect("installed without core");
         let (_, data) = FORMAT.open::<Manifest>(&no_core).unwrap();
         let mut missing_field = serde_json::to_value(&manifest).unwrap();
@@ -655,21 +674,21 @@ mod tests {
         assert!(validate_utility_sprites(&missing_field).is_err());
         dither.offset -= 1;
         manifest.smoke_dither = Some(dither);
-        assert!(validate_utility_sprites(&wrap(&manifest)).is_err());
+        assert!(validate_utility_sprites(&wrap(&mut manifest)).is_err());
         manifest.smoke_dither.as_mut().unwrap().offset += 1;
         manifest.fire_filler.opacity = Some(manifest.fire_filler.radii);
-        assert!(validate_utility_sprites(&wrap(&manifest)).is_err());
+        assert!(validate_utility_sprites(&wrap(&mut manifest)).is_err());
         manifest.fire_filler.opacity = Some(136);
         manifest.incendiary_outline.texture.encoding = Encoding::Bc3;
-        assert!(validate_utility_sprites(&wrap(&manifest)).is_err());
+        assert!(validate_utility_sprites(&wrap(&mut manifest)).is_err());
         manifest.incendiary_outline.texture.encoding = Encoding::Bc6h;
         manifest.molotov_outline.sequences[0].frames[0].uncropped[2] = 0.4;
-        assert!(validate_utility_sprites(&wrap(&manifest)).is_err());
+        assert!(validate_utility_sprites(&wrap(&mut manifest)).is_err());
     }
 
     #[test]
     #[ignore = "requires VIBE_CS2_INSTALL pointing at a real CS2 installation"]
-    fn loads_installed_fire_sprite_sheet() {
+    fn loads_installed_utility_sprites() {
         let store = Cs2AssetStore::open(std::env::var_os("VIBE_CS2_INSTALL").unwrap()).unwrap();
         let bytes = build_utility_sprites(&store).unwrap();
         validate_utility_sprites(&bytes).unwrap();
@@ -677,7 +696,7 @@ mod tests {
         if store.engine_package_path().unwrap().is_some() {
             let dither = manifest.smoke_dither.as_ref().unwrap();
             assert_eq!(dither.edge, 256);
-            assert_eq!(pixels[dither.offset..].len(), 65_536);
+            assert_eq!(manifest.native.first_offset(), dither.offset + 65_536);
         } else {
             assert!(manifest.smoke_dither.is_none());
         }
@@ -746,6 +765,13 @@ mod tests {
         );
         assert_eq!(manifest.fire_edge.count, 177);
         assert_eq!(manifest.fire_filler.count, 285);
+        println!(
+            "VSPR v{}: {} bytes ({} payload bytes)",
+            FORMAT.version,
+            bytes.len(),
+            pixels.len()
+        );
+        manifest.native.print_report();
         if let Some(out) = std::env::var_os("VIBE_UTILITY_SPRITES_OUT") {
             std::fs::write(out, &bytes).unwrap();
         }

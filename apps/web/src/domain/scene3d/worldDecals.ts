@@ -1,14 +1,16 @@
 import {
-  Box3, DataTexture, DynamicDrawUsage, Group, InstancedBufferAttribute, InstancedMesh, LinearFilter,
-  LinearMipmapLinearFilter, Matrix4, PlaneGeometry, Ray, ShaderMaterial, Vector3, type Plane,
+  Box3, CustomBlending, DstColorFactor, DynamicDrawUsage, Group, InstancedBufferAttribute, InstancedMesh,
+  Matrix4, OneFactor, PlaneGeometry, Ray, ShaderMaterial, Vector3, ZeroFactor, type Plane, type Texture,
 } from 'three';
 
 import type { MapBatch, MapScene } from '../../data/mapSceneBinary';
+import type { NativeUtilitySpriteBundle } from '../../data/utilitySprites';
 import type { ReplayBulletTrace, ReplayFrameRecord, ReplayPlayerRecord } from '../../shared/desktop/dto';
 import { frameIndexAtTick, type ReplaySlice } from '../map/replayModel';
 import { mapBatchBounds } from './mapBatchBounds';
+import { createTexture } from './mapSceneTextures';
 import type { Point3 } from './sceneMath';
-import { clamp01, generator, seedOf, smoothstep, TAU } from './utilityParticles';
+import { clamp01, seedOf, smoothstep, TAU } from './utilityParticles';
 
 export interface WorldSurfaceContact {
   readonly position: Point3;
@@ -177,70 +179,10 @@ const BULLET_CAPACITY = 256;
 const BLOOD_CAPACITY = 128;
 const SCORCH_CAPACITY = 64;
 const BURN_CAPACITY = 384;
-const TILE_SIZE = 64;
-const ATLAS_COLUMNS = 4;
-const ATLAS_ROWS = 2;
 const SCORCH = 0, BURN = 1, CONCRETE = 2, WOOD = 3, METAL = 4, BLOOD = 5;
+const DECAL_TEXTURES = ['heScorch', 'molotovScorch', 'concreteDecal', 'woodDecal', 'metalDecal', 'bloodDecal'] as const;
 const BULLET_MATERIALS = { concrete: CONCRETE, wood: WOOD, metal: METAL } as const;
 const NORMAL_OFFSET = 0.14;
-
-function decalAtlas(): DataTexture {
-  const width = TILE_SIZE * ATLAS_COLUMNS;
-  const height = TILE_SIZE * ATLAS_ROWS;
-  const data = new Uint8Array(width * height * 4);
-  const random = generator(0.7532);
-  const droplets = Array.from({ length: 24 }, () => {
-    const x = random() * 1.35 - 0.55;
-    return { x, y: (random() - 0.5) * (0.22 + 0.8 * (x + 0.55)), r: 0.021 + random() ** 2 * 0.11 };
-  });
-  for (let tile = SCORCH; tile <= BLOOD; tile += 1) {
-    const offsetX = (tile % ATLAS_COLUMNS) * TILE_SIZE;
-    const offsetY = Math.floor(tile / ATLAS_COLUMNS) * TILE_SIZE;
-    for (let j = 0; j < TILE_SIZE; j += 1) {
-      for (let i = 0; i < TILE_SIZE; i += 1) {
-        const x = (2 * (i + 0.5)) / TILE_SIZE - 1, y = (2 * (j + 0.5)) / TILE_SIZE - 1;
-        const grain = random();
-        const grit = Math.sin(37 * x + 23 * y) * Math.sin(31 * y - 24 * x);
-        const distance = Math.hypot(x, y);
-        const angle = Math.atan2(y, x);
-        const ragged = distance * (1 + 0.10 * Math.sin(angle * 7) + 0.06 * Math.sin(angle * 13) + 0.08 * grit);
-        let mask: number;
-        let chip = grain * 0.15;
-        if (tile === SCORCH) {
-          const soot = 1 - smoothstep(0.22, 0.88, ragged);
-          mask = soot * (0.64 + 0.27 * grain + 0.09 * Math.cos(angle * 19)) + 0.20 * Math.exp(-11 * distance ** 2);
-        } else if (tile === BURN) {
-          const heat = Math.sin(x * 10.2 + y * 4.8) * Math.sin(y * 11.1 - 2 * x);
-          mask = (1 - smoothstep(0.20, 0.88, ragged)) * (0.70 + 0.24 * heat + 0.19 * grain);
-        } else if (tile === BLOOD) {
-          const width = 0.37 + 0.15 * smoothstep(-0.6, 0.35, x);
-          const pool = Math.hypot((x + 0.17) / 0.46, y / width) * (1 + 0.15 * grit);
-          mask = (1 - smoothstep(0.67, 1, pool)) * (0.8 + 0.2 * grain);
-          for (const drop of droplets) {
-            const d = Math.hypot((x - drop.x) * 0.72, y - drop.y) / drop.r;
-            mask = Math.max(mask, (1 - smoothstep(0.56, 1, d)) * 0.76);
-          }
-        } else {
-          const long = tile === WOOD ? 0.82 : 1.22;
-          const core = Math.hypot(x * long, y * 1.35) * (1 + 0.13 * grit);
-          const rays = Math.max(0, Math.cos(angle * (tile === WOOD ? 2 : 7) + 0.5 * distance)) ** 9;
-          mask = Math.max(1 - smoothstep(0.29, 0.47, core), rays * (1 - smoothstep(0.05, 0.70, distance)) * 0.55);
-          chip = (0.7 + 0.3 * grain) * smoothstep(0.26, 0.42, core);
-        }
-        const index = 4 * ((offsetY + j) * width + offsetX + i);
-        data[index] = Math.round(clamp01(mask * (1 - smoothstep(0.83, 0.96, Math.max(Math.abs(x), Math.abs(y))))) * 255);
-        data[index + 1] = Math.round(chip * 255);
-        data[index + 3] = 255;
-      }
-    }
-  }
-  const atlas = new DataTexture(data, width, height);
-  atlas.minFilter = LinearMipmapLinearFilter;
-  atlas.magFilter = LinearFilter;
-  atlas.generateMipmaps = true;
-  atlas.needsUpdate = true;
-  return atlas;
-}
 
 const DECAL_VERTEX = /* glsl */ `
   attribute vec2 decalStyle;
@@ -257,22 +199,28 @@ const DECAL_VERTEX = /* glsl */ `
 `;
 
 const DECAL_FRAGMENT = /* glsl */ `
-  uniform sampler2D atlas;
+  uniform bool hasDecals;
+  ${DECAL_TEXTURES.map((key) => `uniform sampler2D ${key};`).join('\n  ')}
   varying vec2 decalUv;
   varying vec2 style;
   #include <clipping_planes_pars_fragment>
   void main() {
     #include <clipping_planes_fragment>
+    if (!hasDecals) discard;
     float tile = floor(style.y + 0.5);
-    vec2 cell = vec2(mod(tile, 4.0), floor(tile * 0.25));
-    vec2 ink = texture2D(atlas, (cell + decalUv) * vec2(0.25, 0.5)).rg;
-    vec3 color = vec3(0.022, 0.014, 0.010);
-    if (tile == 5.0) color = vec3(0.102, 0.005, 0.010) * (1.0 + ink.g);
-    if (tile == 2.0) color = mix(vec3(0.017, 0.015, 0.013), vec3(0.157, 0.148, 0.137), ink.g);
-    if (tile == 3.0) color = mix(vec3(0.025, 0.015, 0.008), vec3(0.21, 0.12, 0.052), ink.g);
-    if (tile == 4.0) color = mix(vec3(0.010, 0.012, 0.014), vec3(0.29, 0.31, 0.32), ink.g);
-    gl_FragColor = vec4(color, ink.r * style.x);
-    #include <colorspace_fragment>
+    bool modulated = tile == ${CONCRETE}.0 || tile == ${WOOD}.0;
+    vec2 uv = vec2(decalUv.x, 1.0 - decalUv.y);
+    vec4 ink = vec4(0.0);
+    ${DECAL_TEXTURES.map((key, i) => `if (tile == ${i}.0) ink = texture2D(${key}, uv);`).join('\n    ')}
+    #ifdef MODULATED_BULLET_MARKS
+      if (!modulated) discard;
+      // The concrete and wood csgo_decalmodulate materials author neutral gray at byte 128.
+      gl_FragColor = vec4(mix(vec3(1.0), ink.rgb * (255.0 / 128.0), style.x), 1.0);
+    #else
+      if (modulated) discard;
+      gl_FragColor = vec4(ink.rgb, ink.a * style.x);
+      #include <colorspace_fragment>
+    #endif
   }
 `;
 
@@ -407,18 +355,24 @@ interface RoundMarks {
 
 export class WorldDecalRenderer {
   readonly root = new Group();
-  private readonly atlas = decalAtlas();
+  private readonly textures = DECAL_TEXTURES.map(() => ({ value: null as Texture | null }));
+  private readonly hasDecals = { value: false };
+  private sprites: NativeUtilitySpriteBundle | null = null;
   private readonly material: ShaderMaterial;
+  private readonly modulatedMaterial: ShaderMaterial;
   private readonly scorch: DecalBatch;
   private readonly burn: DecalBatch;
   private readonly bullet: DecalBatch;
+  private readonly modulatedBullets: InstancedMesh<PlaneGeometry, ShaderMaterial>;
   private readonly blood: DecalBatch;
   private round: RoundMarks | null = null;
   private renderedTick = NaN;
 
   constructor(clippingPlanes: Plane[] | null = null) {
     this.material = new ShaderMaterial({
-      uniforms: { atlas: { value: this.atlas } }, vertexShader: DECAL_VERTEX, fragmentShader: DECAL_FRAGMENT,
+      uniforms: { hasDecals: this.hasDecals,
+        ...Object.fromEntries(DECAL_TEXTURES.map((id, i) => [id, this.textures[i]!])) },
+      vertexShader: DECAL_VERTEX, fragmentShader: DECAL_FRAGMENT,
       transparent: true, depthWrite: false, toneMapped: false,
       clipping: clippingPlanes !== null, clippingPlanes,
       polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1,
@@ -428,7 +382,33 @@ export class WorldDecalRenderer {
     this.burn = new DecalBatch(this.material, BURN_CAPACITY, -0.8);
     this.bullet = new DecalBatch(this.material, BULLET_CAPACITY, -0.7);
     this.blood = new DecalBatch(this.material, BLOOD_CAPACITY, -0.6);
+    this.modulatedMaterial = this.material.clone();
+    this.modulatedMaterial.uniforms = this.material.uniforms;
+    this.modulatedMaterial.defines = { MODULATED_BULLET_MARKS: 1 };
+    this.modulatedMaterial.blending = CustomBlending;
+    this.modulatedMaterial.blendSrc = DstColorFactor;
+    this.modulatedMaterial.blendDst = ZeroFactor;
+    this.modulatedMaterial.blendSrcAlpha = ZeroFactor;
+    this.modulatedMaterial.blendDstAlpha = OneFactor;
+    this.modulatedBullets = new InstancedMesh(this.bullet.mesh.geometry, this.modulatedMaterial, BULLET_CAPACITY);
+    this.modulatedBullets.instanceMatrix = this.bullet.mesh.instanceMatrix;
+    this.modulatedBullets.count = 0;
+    this.modulatedBullets.frustumCulled = false;
+    this.modulatedBullets.renderOrder = -0.71;
+    this.bullet.mesh.add(this.modulatedBullets);
     this.root.add(this.scorch.mesh, this.burn.mesh, this.bullet.mesh, this.blood.mesh);
+  }
+
+  setNativeSprites(sprites: NativeUtilitySpriteBundle | null): void {
+    if (this.sprites === sprites) return;
+    this.sprites = sprites;
+    this.hasDecals.value = sprites !== null;
+    for (const [i, id] of DECAL_TEXTURES.entries()) {
+      const uniform = this.textures[i]!;
+      uniform.value?.dispose();
+      const srgb = id !== 'concreteDecal' && id !== 'woodDecal';
+      uniform.value = sprites === null ? null : createTexture(sprites.native.textures[id], srgb, 'clamp');
+    }
   }
 
   /** Prepare outside the frame loop when the map or round changes. Use the whole round's
@@ -469,13 +449,17 @@ export class WorldDecalRenderer {
     this.scorch.staticMarks(round.scorches, currentTick);
     this.burn.burns(round.burns, currentTick, round.fadeTicks);
     this.bullet.impacts(round.bullets, currentTick);
+    this.modulatedBullets.count = this.bullet.mesh.count;
     this.blood.staticMarks(round.blood, currentTick);
   }
 
   dispose(): void {
     this.root.removeFromParent();
     this.scorch.dispose(); this.burn.dispose(); this.bullet.dispose(); this.blood.dispose();
-    this.material.dispose(); this.atlas.dispose();
+    this.setNativeSprites(null);
+    this.modulatedBullets.dispose();
+    this.modulatedMaterial.dispose();
+    this.material.dispose();
     this.round = null;
   }
 }

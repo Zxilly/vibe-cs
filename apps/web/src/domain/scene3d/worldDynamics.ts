@@ -1,10 +1,12 @@
 import {
   AdditiveBlending, Color, DoubleSide, DynamicDrawUsage, Group, InstancedBufferAttribute, InstancedMesh,
-  Matrix4, Mesh, PlaneGeometry, ShaderMaterial, Vector2, Vector3, type Plane,
+  Matrix4, Mesh, PlaneGeometry, ShaderMaterial, Vector3, type Plane, type Texture,
 } from 'three';
 
+import type { NativeUtilitySpriteBundle } from '../../data/utilitySprites';
 import type { ReplayBombRecord, ReplayDeathEvent, ReplayFrameRecord, ReplayPlayerRecord, ReplayProjectileRecord } from '../../shared/desktop/dto';
 import { bombPhase, frameIndexAtTick } from '../map/replayModel';
+import { createTexture } from './mapSceneTextures';
 import { inventoryItemPaint, playerWeaponKey } from './playerLooks';
 import type { Point3 } from './sceneMath';
 import { clamp01, seedOf, smoothstep, TAU } from './utilityParticles';
@@ -45,17 +47,13 @@ const GLOW_VERTEX = /* glsl */ `
 const GLOW_FRAGMENT = /* glsl */ `
   uniform vec3 tint;
   uniform float energy;
-  uniform vec2 ring;
+  uniform sampler2D sprite;
   varying vec2 glowUv;
   #include <clipping_planes_pars_fragment>
   void main() {
     #include <clipping_planes_fragment>
-    float r = length(glowUv * 2.0 - 1.0);
-    float falloff = 1.0 - smoothstep(0.55, 1.0, r);
-    float lobe = ring.x > 0.0
-      ? 1.0 - smoothstep(0.0, ring.y, abs(r - ring.x))
-      : 0.68 * exp(-9.0 * r * r) + 0.32 * exp(-50.0 * r * r);
-    gl_FragColor = vec4(tint * energy * lobe * falloff, 1.0);
+    vec4 texel = texture2D(sprite, vec2(glowUv.x, 1.0 - glowUv.y));
+    gl_FragColor = vec4(texel.rgb * tint * energy * texel.a, 1.0);
     #include <colorspace_fragment>
   }
 `;
@@ -63,7 +61,7 @@ const GLOW_FRAGMENT = /* glsl */ `
 function glow(geometry: PlaneGeometry, billboard: boolean, clippingPlanes: Plane[] | null) {
   const material = new ShaderMaterial({
     uniforms: { billboard: { value: billboard }, tint: { value: new Color() },
-      energy: { value: 0 }, ring: { value: new Vector2() } },
+      energy: { value: 0 }, sprite: { value: null as Texture | null } },
     vertexShader: GLOW_VERTEX, fragmentShader: GLOW_FRAGMENT,
     blending: AdditiveBlending, transparent: true, depthWrite: false, toneMapped: false,
     side: DoubleSide, forceSinglePass: true, clipping: clippingPlanes !== null, clippingPlanes,
@@ -77,7 +75,7 @@ function glow(geometry: PlaneGeometry, billboard: boolean, clippingPlanes: Plane
 }
 
 function drawGlow(mesh: Mesh<PlaneGeometry, ShaderMaterial>, size: number, color: Color, intensity: number): void {
-  mesh.visible = intensity > 0;
+  mesh.visible = intensity > 0 && mesh.material.uniforms.sprite!.value !== null;
   mesh.scale.setScalar(size);
   mesh.material.uniforms.tint!.value.copy(color);
   mesh.material.uniforms.energy!.value = intensity;
@@ -98,17 +96,33 @@ export class PlantedC4Visuals {
   private readonly led: ReturnType<typeof glow>;
   private readonly bounce: ReturnType<typeof glow>;
   private readonly flash: ReturnType<typeof glow>;
-  private readonly shockwave: ReturnType<typeof glow>;
+  private readonly groundFlash: ReturnType<typeof glow>;
   private readonly floorNormal = new Vector3();
+  private sprites: NativeUtilitySpriteBundle | null = null;
 
   constructor(clippingPlanes: Plane[] | null = null) {
     this.led = glow(this.geometry, true, clippingPlanes);
     this.bounce = glow(this.geometry, false, clippingPlanes);
     this.flash = glow(this.geometry, true, clippingPlanes);
-    this.shockwave = glow(this.geometry, false, clippingPlanes);
-    this.shockwave.material.uniforms.ring!.value.set(0.68, 0.12);
-    this.root.add(this.bounce, this.shockwave, this.led, this.flash);
+    this.groundFlash = glow(this.geometry, false, clippingPlanes);
+    this.root.add(this.bounce, this.groundFlash, this.led, this.flash);
     this.root.visible = false;
+  }
+
+  setNativeSprites(sprites: NativeUtilitySpriteBundle | null): void {
+    if (this.sprites === sprites) return;
+    this.sprites = sprites;
+    const led = this.led.material.uniforms.sprite!;
+    const bounce = this.bounce.material.uniforms.sprite!;
+    const flash = this.flash.material.uniforms.sprite!;
+    led.value?.dispose();
+    bounce.value?.dispose();
+    flash.value?.dispose();
+    led.value = sprites === null ? null : createTexture(sprites.native.textures.c4Led, false, 'clamp');
+    bounce.value = sprites === null ? null : createTexture(sprites.native.textures.c4Cookie, false, 'clamp');
+    flash.value = sprites === null ? null : createTexture(sprites.heFlare, false, 'clamp');
+    this.groundFlash.material.uniforms.sprite!.value = flash.value;
+    if (sprites === null) this.led.visible = this.bounce.visible = this.flash.visible = this.groundFlash.visible = false;
   }
 
   /** plantTick and terminalTick come from the objective events, in absolute Demo ticks.
@@ -133,10 +147,10 @@ export class PlantedC4Visuals {
       if (age < 0 || age >= C4_DETONATION_SECONDS) return;
       const life = age / C4_DETONATION_SECONDS;
       const peak = Math.exp(-age * 19) * (1 - smoothstep(0.6, 1, life));
-      this.placeFloor(this.shockwave, bomb.position, floor);
+      this.placeFloor(this.groundFlash, bomb.position, floor);
       this.flash.position.set(x, z + 18, -y);
       drawGlow(this.flash, 94 + 130 * life, C4_FLASH, 12 * peak);
-      drawGlow(this.shockwave, 56 + 515 * life, C4_FLASH, floor === null ? 0 : 1.15 * Math.exp(-age * 5) * (1 - life));
+      drawGlow(this.groundFlash, 56 + 515 * life, C4_FLASH, floor === null ? 0 : 1.15 * Math.exp(-age * 5) * (1 - life));
       this.led.visible = this.bounce.visible = false;
       this.setLight(this.flash.position, C4_FLASH, 560, 12 * peak);
     } else if (state === 'planted' && elapsed < timerSeconds) {
@@ -150,20 +164,21 @@ export class PlantedC4Visuals {
       this.placeFloor(this.bounce, bomb.position, floor);
       drawGlow(this.led, 14, C4_RED, 5.3 * pulse);
       drawGlow(this.bounce, 62, C4_RED, floor === null ? 0 : 0.21 * pulse);
-      this.flash.visible = this.shockwave.visible = false;
+      this.flash.visible = this.groundFlash.visible = false;
       this.setLight(this.led.position, C4_RED, 112, 2.2 * pulse);
     } else {
       // Defused devices use the off state, matching the existing locator-only body policy.
       return;
     }
-    this.root.visible = this.pointLight.intensity > 0 || this.shockwave.visible;
+    this.root.visible = this.pointLight.intensity > 0 || this.groundFlash.visible;
   }
 
   dispose(): void {
     this.root.removeFromParent();
+    this.setNativeSprites(null);
     this.geometry.dispose();
     this.led.material.dispose(); this.bounce.material.dispose();
-    this.flash.material.dispose(); this.shockwave.material.dispose();
+    this.flash.material.dispose(); this.groundFlash.material.dispose();
   }
 
   private setLight(position: Vector3, color: Color, radius: number, intensity: number): void {

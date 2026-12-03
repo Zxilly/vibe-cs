@@ -1,8 +1,10 @@
 import {
   BufferGeometry, Float32BufferAttribute, GLSL3, Mesh, OrthographicCamera,
-  RawShaderMaterial, Scene, Vector2, type WebGLRenderer,
+  RawShaderMaterial, Scene, Vector2, type Texture, type WebGLRenderer,
 } from 'three';
 
+import type { NativeUtilitySpriteBundle } from '../../data/utilitySprites';
+import { createTexture } from './mapSceneTextures';
 import { verticalFov } from './sceneMath';
 
 export const POV_UNZOOMED_FOV = 90;
@@ -114,25 +116,28 @@ const fragmentShader = `
 precision highp float;
 uniform vec2 apertureScale;
 uniform float scope;
-uniform float blur;
+uniform float lineWidth;
 uniform float whiteout;
+uniform sampler2D scopeCircle;
+uniform sampler2D scopeLens;
+uniform sampler2D scopeLineBlur;
 in vec2 uv;
 out vec4 color;
 void main() {
-  vec2 p = (uv * 2.0 - 1.0) * apertureScale;
-  float r = length(p);
-  float edge = max(fwidth(r), 0.00001);
-  float aperture = 1.0 - smoothstep(0.925 - edge, 0.925 + edge, r);
-  vec2 linePixel = max(fwidth(p), vec2(0.00001));
-  vec2 line = 1.0 - smoothstep(linePixel * 0.38, linePixel * 1.25 + blur, abs(p));
-  float crosshair = max(line.x, line.y) * mix(1.0, 0.55, smoothstep(0.0, 0.02, blur));
-  float vignette = smoothstep(0.42, 0.925, r) * 0.32;
-  float rim = smoothstep(0.855, 0.917, r) * aperture;
-  float mask = max(crosshair, 1.0 - aperture * (1.0 - vignette));
-  float scopeOpacity = scope * max(mask, rim * 0.45);
-  vec3 lens = vec3(0.13, 0.21, 0.26) * rim * aperture * (1.0 - crosshair);
-  float opacity = whiteout + scopeOpacity * (1.0 - whiteout);
-  vec3 premultiplied = vec3(whiteout) + lens * scopeOpacity * (1.0 - whiteout);
+  vec3 premultiplied = vec3(whiteout);
+  float opacity = whiteout;
+  if (scope > 0.0) {
+    vec2 p = (vec2(uv.x, 1.0 - uv.y) - 0.5) * apertureScale;
+    vec2 lensUv = clamp(p + 0.5, 0.0, 1.0);
+    float mask = texture(scopeCircle, lensUv).a;
+    vec4 lens = texture(scopeLens, lensUv);
+    // The authored line runs vertically. Rotate the same image for the horizontal line.
+    float vertical = texture(scopeLineBlur, vec2(p.x / lineWidth + 0.5, lensUv.y)).a;
+    float horizontal = texture(scopeLineBlur, vec2(p.y / lineWidth + 0.5, lensUv.x)).a;
+    float clear = (1.0 - mask) * (1.0 - max(vertical, horizontal));
+    opacity += scope * (1.0 - clear * (1.0 - lens.a)) * (1.0 - whiteout);
+    premultiplied += scope * lens.rgb * lens.a * clear * (1.0 - whiteout);
+  }
   color = vec4(premultiplied / max(opacity, 0.00001), opacity);
 }
 `;
@@ -140,8 +145,12 @@ void main() {
 /** Blend over the tonemapped destination. The caller owns its render target and aperture/scissor. */
 export class PovScreenOverlayPass {
   private readonly uniforms = {
-    apertureScale: { value: new Vector2() }, scope: { value: 0 }, blur: { value: 0 }, whiteout: { value: 0 },
+    apertureScale: { value: new Vector2() }, scope: { value: 0 }, lineWidth: { value: 0 }, whiteout: { value: 0 },
+    scopeCircle: { value: null as Texture | null },
+    scopeLens: { value: null as Texture | null },
+    scopeLineBlur: { value: null as Texture | null },
   };
+  private sprites: NativeUtilitySpriteBundle | null = null;
   private readonly geometry = new BufferGeometry().setAttribute('position',
     new Float32BufferAttribute([-1, -1, 0, 3, -1, 0, -1, 3, 0], 3));
   private readonly material = new RawShaderMaterial({
@@ -159,14 +168,25 @@ export class PovScreenOverlayPass {
     this.scene.add(triangle);
   }
 
+  setNativeSprites(sprites: NativeUtilitySpriteBundle | null): void {
+    if (this.sprites === sprites) return;
+    this.sprites = sprites;
+    for (const key of ['scopeCircle', 'scopeLens', 'scopeLineBlur'] as const) {
+      const uniform = this.uniforms[key];
+      uniform.value?.dispose();
+      // This pass composites over the already tonemapped output.
+      uniform.value = sprites === null ? null : createTexture(sprites.native.textures[key], false, 'clamp');
+    }
+  }
+
   render(renderer: WebGLRenderer, width: number, height: number, state: PovScreenOverlay): void {
-    const scope = state.hideViewModelWhenZoomed ? clamp(state.scopeAlpha, 0, 1) : 0;
+    const scope = this.sprites !== null && state.hideViewModelWhenZoomed ? clamp(state.scopeAlpha, 0, 1) : 0;
     const whiteout = povFlashAlpha(state.flashRemaining, state.flashMaxAlpha);
     if (width <= 0 || height <= 0 || (scope === 0 && whiteout === 0)) return;
     const shortSide = Math.min(width, height);
     this.uniforms.apertureScale.value.set(width / shortSide, height / shortSide);
     this.uniforms.scope.value = scope;
-    this.uniforms.blur.value = 0.018 * clamp(state.scopeInaccuracy + 0.55 * state.movement, 0, 1);
+    this.uniforms.lineWidth.value = 4 / shortSide + 0.07 * clamp(state.scopeInaccuracy + 0.55 * state.movement, 0, 1);
     this.uniforms.whiteout.value = whiteout;
     const autoClear = renderer.autoClear;
     renderer.autoClear = false;
@@ -178,6 +198,7 @@ export class PovScreenOverlayPass {
   }
 
   dispose(): void {
+    this.setNativeSprites(null);
     this.geometry.dispose();
     this.material.dispose();
   }

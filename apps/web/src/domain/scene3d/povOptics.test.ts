@@ -1,6 +1,7 @@
 import { expect, it, vi } from 'vitest';
-import type { Mesh, RawShaderMaterial, Scene, WebGLRenderer } from 'three';
+import type { DataTexture, Mesh, RawShaderMaterial, Scene, WebGLRenderer } from 'three';
 
+import { nativeSpriteFixture } from '../../data/utilitySprites.fixture';
 import {
   POV_WEAPON_ZOOM, PovScreenOverlayPass, povFlashAlpha, povVerticalFov, povZoomFov,
   solvePovCameraAngles, solvePovEyeHeight, solveViewmodelBobAndSway,
@@ -76,10 +77,18 @@ it('draws only active overlays with the aperture aspect and leaves renderer stat
   pass.render(renderer, 1600, 900, state);
   expect(render).not.toHaveBeenCalled();
   pass.render(renderer, 900, 1600, { ...state, hideViewModelWhenZoomed: true });
+  expect(render).not.toHaveBeenCalled();
+  const sprites = nativeSpriteFixture();
+  pass.setNativeSprites(sprites);
+  pass.render(renderer, 900, 1600, { ...state, hideViewModelWhenZoomed: true });
   const material = triangle!.material as RawShaderMaterial;
   expect(material.uniforms['apertureScale']!.value.toArray()).toEqual([1, 16 / 9]);
   expect(material.uniforms['scope']!.value).toBe(1);
-  expect(material.uniforms['blur']!.value).toBeGreaterThan(0);
+  expect(material.uniforms['lineWidth']!.value).toBeGreaterThan(0);
+  for (const key of ['scopeCircle', 'scopeLens', 'scopeLineBlur'] as const) {
+    const texture = material.uniforms[key]!.value as DataTexture;
+    expect(texture.image.data).toBe(sprites.native.textures[key].mips[0]!.data);
+  }
   expect(material.depthTest).toBe(false);
   expect(material.toneMapped).toBe(false);
   pass.render(renderer, 1600, 900, { ...state, flashRemaining: 1 });

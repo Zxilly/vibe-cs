@@ -1,6 +1,7 @@
-import { Group, InstancedMesh, Matrix4, Mesh, type PlaneGeometry, type ShaderMaterial } from 'three';
+import { Group, InstancedMesh, Matrix4, Mesh, type DataTexture, type PlaneGeometry, type ShaderMaterial } from 'three';
 import { describe, expect, it, vi } from 'vitest';
 
+import { nativeSpriteFixture } from '../../data/utilitySprites.fixture';
 import type { ReplayBombRecord, ReplayDeathEvent, ReplayFrameRecord, ReplayMotion, ReplayPlayerRecord, ReplayProjectileRecord } from '../../shared/desktop/dto';
 import { interpolateReplayFrame } from '../map/replayModel';
 import { c4BlinkCycles, DroppedWeaponTracker, GrenadeFlightTrails, PlantedC4Visuals } from './worldDynamics';
@@ -49,6 +50,13 @@ describe('PlantedC4Visuals', () => {
 
   it('anchors LED and bounce, keeps the light synchronized, and replays detonation at the event tick', () => {
     const visuals = new PlantedC4Visuals();
+    const sprites = nativeSpriteFixture();
+    visuals.setNativeSprites(sprites);
+    for (const [i, id] of [[0, 'c4Cookie'], [2, 'c4Led']] as const) {
+      const mesh = visuals.root.children[i] as Mesh<PlaneGeometry, ShaderMaterial>;
+      const texture = mesh.material.uniforms.sprite!.value as DataTexture;
+      expect(texture.image.data).toBe(sprites.native.textures[id].mips[0]!.data);
+    }
     const first = c4Snapshot(visuals);
     const floor = { position: [30, 40, 10] as const, normal: [0, 0, 1] as const };
     const detonation = PLANT + TICK_RATE * 39;

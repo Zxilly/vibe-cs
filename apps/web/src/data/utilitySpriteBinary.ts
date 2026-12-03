@@ -1,4 +1,5 @@
 import { type AssetContainer, type AssetTexture, check, finite, flag, list, numbers, object, openAssetContainer, within } from './assetContainer';
+import type { NativeUtilitySpriteBundle, NativeUtilitySprites } from './utilitySprites';
 
 type Rect = readonly [number, number, number, number];
 
@@ -30,14 +31,13 @@ interface PackedNoise {
   readonly data: Uint8Array<ArrayBuffer>;
 }
 
-export interface UtilitySpriteAtlas extends FireSpriteSheet<'bc3'> {
+export interface UtilitySpriteAtlas extends FireSpriteSheet<'bc3'>, NativeUtilitySpriteBundle {
   readonly incendiaryGas: FireSpriteSheet<'bc3'>;
   readonly ctIgnitionBurst: FireSpriteSheet<'bc3'>;
   readonly smokeNoise: PackedNoise;
   readonly smokeDither: PackedNoise | null;
   readonly fireEdge: FireSnapshot;
   readonly fireFiller: FireFillerSnapshot;
-  readonly heFlare: AssetTexture<'bc3'>;
   readonly heLens: AssetTexture<'bc3' | 'rgba8'>;
   readonly heFireballSmoke: FireSpriteSheet<'bc3' | 'rgba8'>;
   readonly heFireballHeat: FireSpriteSheet<'bc3' | 'rgba8'>;
@@ -115,9 +115,44 @@ function readNoise(container: AssetContainer, buffer: ArrayBuffer, value: unknow
   return { edge, data: new Uint8Array(buffer, container.at(source['offset'], byteLength), byteLength) };
 }
 
+// Order follows the payload layout, independently of JSON member order.
+const NATIVE_TEXTURES = {
+  scopeCircle: 'rgba8', scopeLens: 'rgba8', scopeLineBlur: 'rgba8', tracer: 'rgba8',
+  molotovScorch: 'bc7', heScorch: 'bc7', bloodDecal: 'bc7', concreteDecal: 'bc7',
+  woodDecal: 'bc7', metalDecal: 'bc7', c4Led: 'rgba8', c4Cookie: 'rgba8',
+} as const satisfies { [K in keyof NativeUtilitySprites['textures']]: NativeUtilitySprites['textures'][K]['encoding'] };
+const NATIVE_SHEETS = {
+  muzzleFire: 2048, muzzleFlame: 1024, muzzleAlternate: 1024, muzzleSmoke: 1024,
+  impactSpark: 256, impactDust: 1024, bloodSpray: 2048, headshot: 1024,
+} as const satisfies Record<keyof NativeUtilitySprites['sheets'], number>;
+
+function readNativeSprites(container: AssetContainer, value: unknown): NativeUtilitySprites {
+  const native = object(value);
+  const textures = object(native['textures']);
+  const sheets = object(native['sheets']);
+  check(Object.keys(textures).length === Object.keys(NATIVE_TEXTURES).length);
+  check(Object.keys(sheets).length === Object.keys(NATIVE_SHEETS).length);
+  const nativeTextures = Object.entries(NATIVE_TEXTURES).map(([key, encoding]) => {
+    const texture = container.texture(textures[key], [encoding]);
+    const { width, height } = texture.mips[0]!;
+    check(texture.mips.length === 1 && width <= 1024 && height <= 1024
+      && (encoding === 'rgba8' || (width % 4 === 0 && height % 4 === 0)));
+    return [key, texture] as const;
+  });
+  const nativeSheets = Object.entries(NATIVE_SHEETS).map(([key, maxEdge]) => {
+    const sheet = readSheet(container, sheets[key], ['bc3'], maxEdge);
+    check(sheet.texture.mips.length === 1);
+    return [key, sheet] as const;
+  });
+  return {
+    textures: Object.fromEntries(nativeTextures) as NativeUtilitySprites['textures'],
+    sheets: Object.fromEntries(nativeSheets) as NativeUtilitySprites['sheets'],
+  };
+}
+
 export function readUtilitySprites(buffer: ArrayBuffer): UtilitySpriteAtlas {
-  check(buffer.byteLength <= 24 * 1024 * 1024);
-  const container = openAssetContainer(buffer, 'VSPR', 6);
+  check(buffer.byteLength <= 32 * 1024 * 1024);
+  const container = openAssetContainer(buffer, 'VSPR', 7);
   const { manifest } = container;
   const fire = readSheet(container, manifest, ['bc3'], 2048);
   const heFlare = container.texture(manifest['heFlare'], ['bc3'] as const);
@@ -146,6 +181,7 @@ export function readUtilitySprites(buffer: ArrayBuffer): UtilitySpriteAtlas {
   const heFireballHeat = readSheet(container, manifest['heFireballHeat'], ['bc3', 'rgba8'], 512);
   const heFireballFlame = readSheet(container, manifest['heFireballFlame'], ['bc3', 'rgba8'], 512);
 
+  const native = readNativeSprites(container, manifest['native']);
   const levels = (texture: AssetTexture) => texture.mips.map(({ data }) => data);
   let offset = container.at(0, 0);
   for (const view of [
@@ -155,13 +191,15 @@ export function readUtilitySprites(buffer: ArrayBuffer): UtilitySpriteAtlas {
     smokeNoise.data, ...levels(incendiaryGas.texture), ...levels(ctIgnitionBurst.texture),
     ...levels(heLens), ...levels(heFireballSmoke.texture), ...levels(heFireballHeat.texture), ...levels(heFireballFlame.texture),
     ...(smokeDither ? [smokeDither.data] : []),
+    ...Object.values(native.textures).flatMap(levels),
+    ...Object.values(native.sheets).flatMap((sheet) => levels(sheet.texture)),
   ]) {
     check(view.byteOffset === offset);
     offset += view.byteLength;
   }
   check(offset === buffer.byteLength);
   return {
-    ...fire, incendiaryGas, ctIgnitionBurst, smokeNoise, smokeDither, heFlare, heLens, heFireballSmoke, heFireballHeat,
+    ...fire, native, incendiaryGas, ctIgnitionBurst, smokeNoise, smokeDither, heFlare, heLens, heFireballSmoke, heFireballHeat,
     heFireballFlame, molotovOutline, incendiaryOutline, molotovCenter, fireEdge, fireFiller: { ...core, opacity, scratch },
   };
 }

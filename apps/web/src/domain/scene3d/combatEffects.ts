@@ -4,8 +4,11 @@ import {
   RawShaderMaterial, Vector3, Vector4, type Texture,
 } from 'three';
 
+import type { NativeUtilitySpriteBundle, NativeUtilitySprites } from '../../data/utilitySprites';
 import type { ReplayBulletTrace, ReplayFrameRecord } from '../../shared/desktop/dto';
 import { frameIndexAtTick, replayEventsBetween } from '../map/replayModel';
+import { fireFrameAt, type FireSequence } from './fireSheetAnimation';
+import { createTexture } from './mapSceneTextures';
 import type { PlayerReplayEvents } from './playerPose';
 import { sourcePoint } from './sceneMath';
 import { bulletSurfaceContact, type WorldSurfaceQuery } from './worldDecals';
@@ -198,6 +201,20 @@ const MAX_SHELL_DELAY = 0.9;
 const SHELL_SECONDS = 1.2;
 const gravity = 320;
 const clamp01 = (x: number) => Math.max(0, Math.min(1, x));
+const COMBAT_SHEETS = ['muzzleFire', 'muzzleFlame', 'muzzleAlternate', 'muzzleSmoke', 'impactSpark',
+  'impactDust', 'bloodSpray', 'headshot'] as const satisfies readonly (keyof NativeUtilitySprites['sheets'])[];
+type CombatSheet = typeof COMBAT_SHEETS[number];
+const COMBAT_TEXTURES = [...COMBAT_SHEETS, 'tracer'] as const;
+const FULL_IMAGE = [0, 0, 1, 1] as const;
+type SpriteFrame = FireSequence['frames'][number];
+const PISTOLS = new Set([1, 2, 3, 4, 30, 32, 36, 61, 63, 64]);
+
+function spriteUniforms() {
+  return {
+    spriteMaps: { value: COMBAT_TEXTURES.map(() => null as Texture | null) },
+    hasNativeSprites: { value: false },
+  };
+}
 
 function noise(id: number, salt: number): number {
   let n = Math.imul(id ^ Math.imul(salt, 0x9e3779b9), 0x85ebca6b);
@@ -270,20 +287,21 @@ in vec4 startSize;
 in vec4 endAngle;
 in vec4 tint;
 in vec2 style;
+in vec4 spriteRect;
+in vec4 spriteBounds;
 out vec4 clipPosition;
-out vec2 shape;
+out vec2 spriteUv;
 out vec4 rgba;
-flat out float kind;
-flat out float seed;
+flat out int textureIndex;
 void main() {
   vec3 a = (modelViewMatrix * vec4(startSize.xyz, 1.0)).xyz;
   vec3 b = (modelViewMatrix * vec4(endAngle.xyz, 1.0)).xyz;
-  shape = position.xy;
+  vec2 corner = position.xy * vec2(0.5, -0.5) + 0.5;
+  spriteUv = mix(spriteRect.xy, spriteRect.zw, corner);
   rgba = tint;
-  kind = style.x;
-  seed = style.y;
+  textureIndex = int(style.y);
   vec3 p;
-  if (kind == 3.0 || kind == 4.0) {
+  if (style.x == 3.0 || style.x == 4.0) {
     vec3 along = b - a;
     vec3 across = cross(along, -0.5 * (a + b));
     if (dot(across, across) < 0.000001) across = cross(along, vec3(0.0, 1.0, 0.0));
@@ -292,7 +310,9 @@ void main() {
     p = mix(a, b, t) + normalize(across) * (position.x * startSize.w * mix(0.22, 1.0, t));
   } else {
     float c = cos(endAngle.w), s = sin(endAngle.w);
-    p = a + vec3(mat2(c, s, -s, c) * position.xy * startSize.w, 0.0);
+    vec2 cornerInFrame = mix(spriteBounds.xy, spriteBounds.zw, corner);
+    vec2 shape = (cornerInFrame - 0.5) * vec2(2.0, -2.0);
+    p = a + vec3(mat2(c, s, -s, c) * shape * startSize.w, 0.0);
   }
   gl_Position = clipPosition = projectionMatrix * vec4(p, 1.0);
 }
@@ -301,48 +321,23 @@ void main() {
 const billboardFragment = `
 precision highp float;
 ${occlusionShader}
-uniform bool firstPerson;
-in vec2 shape;
+uniform bool hasNativeSprites;
+uniform sampler2D spriteMaps[${COMBAT_TEXTURES.length}];
+in vec2 spriteUv;
 in vec4 rgba;
-flat in float kind;
-flat in float seed;
+flat in int textureIndex;
 out vec4 color;
+vec4 spriteColor(int index, vec2 uv) {
+  // GLSL ES requires constant indices for sampler arrays.
+  ${COMBAT_TEXTURES.map((_, i) => `if (index == ${i}) return texture(spriteMaps[${i}], uv);`).join('\n  ')}
+  return vec4(0.0);
+}
 void main() {
-  float r = length(shape);
-  float coverage = 1.0 - smoothstep(0.15, 1.0, r);
-  vec3 rgb = rgba.rgb;
-  if (kind == 0.0 || kind == 1.0) {
-    float a = atan(shape.y, shape.x + 0.00001);
-    if (firstPerson) {
-      float lobe = pow(0.5 + 0.5 * cos(a * (kind == 0.0 ? 5.0 : 7.0)), 6.0);
-      float uneven = 0.88 + 0.12 * cos(a * 3.0 + seed * 6.28);
-      float reach = 0.19 + 0.81 * lobe * uneven;
-      coverage = (1.0 - smoothstep(0.62, 1.0, r / reach)) * (1.0 - 0.58 * r);
-      rgb *= mix(vec3(1.0, 1.35, 1.75), vec3(1.0), smoothstep(0.0, 0.23, r));
-    } else {
-      float lobe = pow(abs(cos(a * (kind == 0.0 ? 3.0 : 5.0))), 5.0);
-      coverage = max(pow(max(0.0, 1.0 - r), 2.4), lobe * (1.0 - smoothstep(0.18, 1.0, r)) * 0.65);
-      rgb = mix(rgb, vec3(max(rgb.r, 1.0), max(rgb.r * 0.90, 1.0), max(rgb.r * 0.68, 1.0)), 1.0 - smoothstep(0.03, 0.4, r));
-    }
-  } else if (kind == 3.0 || kind == 4.0) {
-    float w = abs(shape.x);
-    float aa = max(fwidth(w), 0.015);
-    float core = 1.0 - smoothstep(0.13, 0.34 + aa, w);
-    rgb = mix(rgb, vec3(2.9, 2.65, 1.75), core);
-    coverage = (1.0 - smoothstep(0.0, 1.0, w)) * smoothstep(-1.0, -0.45, shape.y);
-  } else if (kind == 8.0) {
-    float ring = 1.0 - smoothstep(0.015, 0.10, abs(r - 0.72));
-    coverage = ring * (0.3 + 0.7 * pow(abs(cos(atan(shape.y, shape.x + 0.00001) * 5.0)), 6.0));
-  } else if (kind == 2.0 && firstPerson) {
-    float curl = sin(atan(shape.y, shape.x + 0.00001) * 3.0 - r * 7.0 + seed * 6.28);
-    coverage *= smoothstep(0.13, 0.48, r) * (0.35 + 0.65 * curl * curl);
-  } else {
-    float curl = sin(shape.x * 11.0 + seed * 6.28) * sin(shape.y * 9.0 - seed * 4.0);
-    coverage *= 0.75 + 0.25 * curl;
-  }
-  float alpha = rgba.a * coverage * combatVisibility();
+  if (!hasNativeSprites) discard;
+  vec4 texel = spriteColor(textureIndex, spriteUv);
+  float alpha = rgba.a * texel.a * combatVisibility();
   if (alpha < 0.002) discard;
-  color = vec4(rgb, alpha);
+  color = vec4(texel.rgb * rgba.rgb, alpha);
 }
 `;
 
@@ -380,7 +375,6 @@ function occlusionUniforms() {
   return {
     opaqueDepth: { value: null as Texture | null }, hasOpaqueDepth: { value: false },
     smoke: { value: null as Texture | null }, hasSmoke: { value: false },
-    firstPerson: { value: false },
   };
 }
 
@@ -401,6 +395,8 @@ class CombatBillboards {
   private readonly end;
   private readonly tint;
   private readonly style;
+  private readonly spriteRect;
+  private readonly spriteBounds;
   private count = 0;
 
   constructor(private readonly capacity: number, material: RawShaderMaterial, renderOrder: number) {
@@ -408,8 +404,11 @@ class CombatBillboards {
     this.end = new InstancedBufferAttribute(new Float32Array(capacity * 4), 4).setUsage(DynamicDrawUsage);
     this.tint = new InstancedBufferAttribute(new Float32Array(capacity * 4), 4).setUsage(DynamicDrawUsage);
     this.style = new InstancedBufferAttribute(new Float32Array(capacity * 2), 2).setUsage(DynamicDrawUsage);
+    this.spriteRect = new InstancedBufferAttribute(new Float32Array(capacity * 4), 4).setUsage(DynamicDrawUsage);
+    this.spriteBounds = new InstancedBufferAttribute(new Float32Array(capacity * 4), 4).setUsage(DynamicDrawUsage);
     this.geometry.setAttribute('startSize', this.start).setAttribute('endAngle', this.end)
-      .setAttribute('tint', this.tint).setAttribute('style', this.style);
+      .setAttribute('tint', this.tint).setAttribute('style', this.style)
+      .setAttribute('spriteRect', this.spriteRect).setAttribute('spriteBounds', this.spriteBounds);
     this.geometry.instanceCount = 0;
     this.mesh = new Mesh(this.geometry, material);
     this.mesh.frustumCulled = false;
@@ -418,14 +417,20 @@ class CombatBillboards {
 
   begin(): void { this.count = 0; }
 
-  push(kind: number, seed: number, start: Point, end: Point, size: number, rotation: number,
-    red: number, green: number, blue: number, alpha: number): void {
+  push(kind: number, sprite: typeof COMBAT_TEXTURES[number], start: Point, end: Point, size: number, rotation: number,
+    red: number, green: number, blue: number, alpha: number, frame?: SpriteFrame): void {
     if (this.count >= this.capacity || alpha <= 0) return;
+    const [u, v, right, bottom] = frame?.cropped ?? FULL_IMAGE;
+    if (u === right || v === bottom) return;
+    const [left, top, maxU, maxV] = frame?.uncropped ?? FULL_IMAGE;
     const i = this.count++;
     this.start.setXYZW(i, start.x, start.y, start.z, size);
     this.end.setXYZW(i, end.x, end.y, end.z, rotation);
     this.tint.setXYZW(i, red, green, blue, alpha);
-    this.style.setXY(i, kind, seed);
+    this.style.setXY(i, kind, COMBAT_TEXTURES.indexOf(sprite));
+    this.spriteRect.setXYZW(i, u, v, right, bottom);
+    this.spriteBounds.setXYZW(i, (u - left) / (maxU - left), (v - top) / (maxV - top),
+      (right - left) / (maxU - left), (bottom - top) / (maxV - top));
   }
 
   endFrame(): void {
@@ -433,6 +438,7 @@ class CombatBillboards {
     this.mesh.visible = this.count > 0;
     if (this.count === 0) return;
     this.start.needsUpdate = this.end.needsUpdate = this.tint.needsUpdate = this.style.needsUpdate = true;
+    this.spriteRect.needsUpdate = this.spriteBounds.needsUpdate = true;
   }
 
   dispose(): void { this.geometry.dispose(); }
@@ -452,8 +458,8 @@ class CombatLayer {
   private readonly bloom = new Mesh(this.additive.geometry, this.additiveMaterial);
   readonly shellPose = new Object3D();
 
-  constructor(readonly perspective: CombatPerspective) {
-    this.uniforms.firstPerson.value = perspective === 'viewmodel';
+  constructor(readonly perspective: CombatPerspective, sprites: ReturnType<typeof spriteUniforms>) {
+    for (const material of [this.additiveMaterial, this.alphaMaterial]) Object.assign(material.uniforms, sprites);
     this.shells.instanceMatrix.setUsage(DynamicDrawUsage);
     this.shells.frustumCulled = this.bloom.frustumCulled = false;
     this.shells.renderOrder = 28;
@@ -506,10 +512,12 @@ class CombatLayer {
 
 /** World and viewmodel groups belong to their respective HDR scenes/cameras. */
 export class CombatEffectsRenderer {
-  private readonly worldLayer = new CombatLayer('world');
+  private readonly spriteUniforms = spriteUniforms();
+  private sprites: NativeUtilitySpriteBundle | null = null;
+  private readonly worldLayer = new CombatLayer('world', this.spriteUniforms);
   private viewLayer: CombatLayer | null = null;
   readonly world = this.worldLayer.root;
-  get viewmodel(): Group { return (this.viewLayer ??= new CombatLayer('viewmodel')).root; }
+  get viewmodel(): Group { return this.getViewLayer().root; }
   /** Optional additive-only groups for a separate effects bloom resolve. */
   readonly worldBloom = this.worldLayer.bloomRoot;
   readonly pointLights = dynamicPointLightUniforms();
@@ -525,6 +533,31 @@ export class CombatEffectsRenderer {
   private readonly origin = new Vector3();
   private events: readonly CombatEvent[] = [];
 
+  setNativeSprites(sprites: NativeUtilitySpriteBundle | null): void {
+    if (this.sprites === sprites) return;
+    this.sprites = sprites;
+    this.spriteUniforms.hasNativeSprites.value = sprites !== null;
+    const maps = this.spriteUniforms.spriteMaps.value;
+    for (const [i, id] of COMBAT_TEXTURES.entries()) {
+      maps[i]?.dispose();
+      maps[i] = sprites === null ? null : createTexture(
+        id === 'tracer' ? sprites.native.textures.tracer : sprites.native.sheets[id].texture,
+        false, 'clamp',
+      );
+    }
+  }
+
+  private getViewLayer(): CombatLayer {
+    return this.viewLayer ??= new CombatLayer('viewmodel', this.spriteUniforms);
+  }
+
+  private frame(sprite: CombatSheet, sequence: number, progress: number): SpriteFrame | undefined {
+    const entries = this.sprites?.native.sheets[sprite].sequences;
+    if (entries === undefined) return undefined;
+    const selected = entries.find(({ id }) => id === sequence) ?? entries[0]!;
+    return fireFrameAt(selected, progress);
+  }
+
   /** Replace the replay journal at a source cut. Registration owns sorting, outside the render loop. */
   setEvents(events: readonly CombatEvent[]): void {
     this.events = events.filter(validEvent).sort((a, b) => a.tick - b.tick || a.id - b.id);
@@ -533,7 +566,7 @@ export class CombatEffectsRenderer {
   }
 
   setOcclusion(perspective: CombatPerspective, input: CombatOcclusion): void {
-    (perspective === 'world' ? this.worldLayer : this.viewLayer ??= new CombatLayer('viewmodel')).setOcclusion(input);
+    (perspective === 'world' ? this.worldLayer : this.getViewLayer()).setOcclusion(input);
   }
 
   update(frame: CombatFrame): void {
@@ -600,10 +633,10 @@ export class CombatEffectsRenderer {
       const shellTick = shot.tick + delay * frame.tickRate;
       this.resolve(frame, shot, 'world', shellTick);
       if (this.pose.hasMuzzle && age < 0.065) this.light(frame.cameraPosition, age, suppressed, bolt);
-      if (!observed) this.weaponEffects(this.worldLayer, shot.id, age, shellAge, showShell, suppressed, bolt);
+      if (!observed) this.weaponEffects(this.worldLayer, shot, age, shellAge, showShell, suppressed, bolt);
       else if (frame.viewmodelVisible && this.viewLayer !== null) {
         this.resolve(frame, shot, 'viewmodel', shellTick);
-        this.weaponEffects(this.viewLayer, shot.id, age, shellAge, showShell, suppressed, bolt);
+        this.weaponEffects(this.viewLayer, shot, age, shellAge, showShell, suppressed, bolt);
       }
     }
     const trace = shot.trace;
@@ -617,7 +650,7 @@ export class CombatEffectsRenderer {
     if (length <= 0.01 || age >= lifetime) return;
     this.a.copy(start).lerp(end, clamp01((age - 0.042) / (lifetime - 0.042)));
     this.b.copy(start).lerp(end, Math.max(0.025, clamp01(age / (lifetime - 0.028))));
-    this.worldLayer.additive.push(3, 0, this.a, this.b, 0.71, 0, 2.4, 0.72, 0.17, 1 - (age / lifetime) ** 4);
+    this.worldLayer.additive.push(3, 'tracer', this.a, this.b, 0.71, 0, 2.4, 0.72, 0.17, 1 - (age / lifetime) ** 4);
   }
 
   private resolve(frame: CombatFrame, shot: CombatShot, perspective: CombatPerspective, shellTick: number): void {
@@ -626,7 +659,8 @@ export class CombatEffectsRenderer {
     frame.resolveAttachments(shot, perspective, this.pose, shellTick);
   }
 
-  private weaponEffects(layer: CombatLayer, id: number, age: number, shellAge: number, showShell: boolean, suppressed: boolean, bolt: boolean): void {
+  private weaponEffects(layer: CombatLayer, shot: CombatShot, age: number, shellAge: number, showShell: boolean, suppressed: boolean, bolt: boolean): void {
+    const { id, weaponItem } = shot;
     const { muzzle, muzzleDirection, shell, shellDirection, shellFloorY } = this.pose;
     if (this.pose.hasMuzzle && age < 0.20) {
       const lifetime = suppressed ? 0.045 : bolt ? 0.065 : 0.055;
@@ -635,25 +669,29 @@ export class CombatEffectsRenderer {
       const width = (suppressed ? 2.3 : bolt ? 14 : 9) * (firstPerson ? 0.55 : 1);
       this.direction.copy(muzzleDirection).normalize();
       if (age < lifetime) {
-        const envelope = (1 - age / lifetime) ** 2;
+        const progress = age / lifetime;
+        const envelope = (1 - progress) ** 2;
         const red = firstPerson ? (suppressed ? 1.0 : 2.45) : (suppressed ? 1.35 : 5.4);
         const green = firstPerson ? (suppressed ? 0.46 : 0.98) : (suppressed ? 0.72 : 2.1);
+        const sequence = Math.floor(4 * flicker);
         this.a.copy(muzzle).addScaledVector(this.direction, width * 0.22);
-        layer.additive.push(0, flicker, this.a, this.a, width * (0.9 + 0.3 * flicker), flicker * 6.28,
-          red, green, firstPerson ? 0.19 : 0.35, envelope);
+        layer.additive.push(0, 'muzzleFire', this.a, this.a, width * (0.9 + 0.3 * flicker), flicker * 6.28,
+          red, green, firstPerson ? 0.19 : 0.35, envelope, this.frame('muzzleFire', sequence, progress));
         if (!suppressed) {
+          const sniper = bolt || weaponItem === 11 || weaponItem === 38;
+          const sprite = sniper || PISTOLS.has(weaponItem) ? 'muzzleFlame' : 'muzzleAlternate';
           this.b.copy(muzzle).addScaledVector(this.direction, width * 0.85);
-          layer.additive.push(1, flicker, this.b, this.b, width * 0.78, flicker * 6.28 + 0.5,
+          layer.additive.push(1, sprite, this.b, this.b, width * 0.78, flicker * 6.28 + 0.5,
             firstPerson ? 1.6 : 3.2, firstPerson ? 0.53 : 1.35, firstPerson ? 0.11 : 0.24,
-            (firstPerson ? 0.44 : 0.72) * envelope);
+            (firstPerson ? 0.44 : 0.72) * envelope, this.frame(sprite, sprite === 'muzzleFlame' ? 0 : sequence, progress));
         }
       }
       this.a.copy(muzzle).addScaledVector(this.direction, age * (suppressed ? 33 : 68));
       this.a.y += age * 13;
       const smokeRadius = width * (firstPerson ? 0.85 : 0.3) + age * 19;
       const smokeAlpha = (firstPerson ? 0.19 : 0.28) * (1 - age / 0.20) * Math.min(1, age / 0.028 + 0.15);
-      layer.alpha.push(2, flicker, this.a, this.a, smokeRadius, flicker * 6.28 + age,
-        0.42, 0.39, 0.33, smokeAlpha);
+      layer.alpha.push(2, 'muzzleSmoke', this.a, this.a, smokeRadius, flicker * 6.28 + age,
+        0.42, 0.39, 0.33, smokeAlpha, this.frame('muzzleSmoke', Math.floor(flicker * 2), age / 0.20));
     }
     if (showShell && this.pose.hasShell && layer.shells.count < layer.shells.instanceMatrix.count) {
       const salt = noise(id, 2);
@@ -697,8 +735,8 @@ export class CombatEffectsRenderer {
     if (event.surface !== 'unknown' && age < 0.12) this.sparks(event.id, age, metal ? 8 : 4);
     this.a.copy(this.origin).addScaledVector(this.direction, 14 * age);
     this.a.y += 10 * age;
-    this.worldLayer.alpha.push(5, noise(event.id, 10), this.a, this.a, 2.2 + 24 * age, age * 3,
-      0.47, 0.36, 0.25, (metal ? 0.22 : 0.48) * (1 - age / 0.40) ** 2);
+    this.worldLayer.alpha.push(5, 'impactDust', this.a, this.a, 2.2 + 24 * age, age * 3,
+      0.47, 0.36, 0.25, (metal ? 0.22 : 0.48) * (1 - age / 0.40) ** 2, this.frame('impactDust', 0, age / 0.40));
   }
 
   private sparks(id: number, age: number, count: number): void {
@@ -708,7 +746,8 @@ export class CombatEffectsRenderer {
       this.a.copy(this.b).addScaledVector(this.velocity, -0.026);
       this.b.y -= 85 * age * age;
       this.a.y -= 70 * age * age;
-      this.worldLayer.additive.push(4, 0, this.a, this.b, 0.46, 0, 2.5, 1.60, 0.52, 1 - age / 0.12);
+      this.worldLayer.additive.push(4, 'impactSpark', this.a, this.b, 0.46, 0, 2.5, 1.60, 0.52, 1 - age / 0.12,
+        this.frame('impactSpark', 4, 0));
     }
   }
 
@@ -729,8 +768,8 @@ export class CombatEffectsRenderer {
     }
     this.direction.copy(event.direction).normalize();
     if (event.hitgroup === 'head' && event.helmetDink && age < 0.12) {
-      this.worldLayer.additive.push(8, 0, this.origin, this.origin, 4.0 + 60 * age, noise(event.id, 4) * 6.28,
-        3, 2.4, 1.1, (1 - age / 0.12) ** 2);
+      this.worldLayer.additive.push(8, 'impactSpark', this.origin, this.origin, 4.0 + 60 * age, noise(event.id, 4) * 6.28,
+        3, 2.4, 1.1, (1 - age / 0.12) ** 2, this.frame('impactSpark', 4, 0));
       this.direction.negate();
       this.sparks(event.id, age, 7);
       this.direction.negate();
@@ -740,15 +779,19 @@ export class CombatEffectsRenderer {
       this.spread(event.id, i, 57, 46);
       this.a.copy(this.origin).addScaledVector(this.velocity, age);
       this.a.y -= 150 * age * age;
-      this.worldLayer.alpha.push(6, noise(event.id, i + 1), this.a, this.a, 0.45 + noise(event.id, i + 9), age * 5,
-        0.49, 0.018, 0.026, 0.91 * fade);
+      this.worldLayer.alpha.push(6, 'bloodSpray', this.a, this.a, 0.45 + noise(event.id, i + 9), age * 5,
+        0.49, 0.018, 0.026, 0.91 * fade, this.frame('bloodSpray', Math.floor(4 * noise(event.id, i + 1)), age / 0.38));
     }
     this.a.copy(this.origin).addScaledVector(this.direction, age * 32);
-    this.worldLayer.alpha.push(7, noise(event.id, 3), this.a, this.a, 2.0 + age * 27, age,
-      0.35, 0.012, 0.025, 0.60 * fade * fade);
+    const sprite = event.hitgroup === 'head' ? 'headshot' : 'bloodSpray';
+    const variant = noise(event.id, 3);
+    this.worldLayer.alpha.push(7, sprite, this.a, this.a, 2.0 + age * 27, age,
+      0.35, 0.012, 0.025, 0.60 * fade * fade,
+      this.frame(sprite, sprite === 'headshot' ? 5 + Math.floor(5 * variant) : Math.floor(4 * variant), age / 0.38));
   }
 
   dispose(): void {
+    this.setNativeSprites(null);
     this.setEvents([]);
     this.worldLayer.dispose();
     this.viewLayer?.dispose();

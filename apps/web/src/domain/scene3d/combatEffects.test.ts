@@ -1,6 +1,7 @@
-import { InstancedBufferGeometry, InstancedMesh, Mesh, RawShaderMaterial, Texture, Vector3, type Group } from 'three';
+import { InstancedBufferGeometry, InstancedMesh, Mesh, RawShaderMaterial, Texture, Vector3, type CompressedTexture, type Group } from 'three';
 import { expect, it, vi } from 'vitest';
 
+import { nativeSpriteFixture } from '../../data/utilitySprites.fixture';
 import {
   CombatEffectsRenderer, combatShotHasTracer, sampleCombatCasing,
   type CombatAttachmentPose, type CombatFrame, type CombatPerspective, type CombatShot,
@@ -92,6 +93,31 @@ it('tracks confirm-only tracer motion with cadence and suppression policy', () =
   combat.update({ ...frame, currentTick: 72 });
   expect(kinds(additive)).toEqual([]);
   combat.dispose();
+});
+
+it('uses authored frame crops and advances the shared muzzle sheet by replay shot age', () => {
+  const combat = new CombatEffectsRenderer();
+  const bundle = nativeSpriteFixture();
+  combat.setNativeSprites(bundle);
+  combat.setEvents([shot]);
+  const { additive } = batches(combat.world);
+  const pov = batches(combat.viewmodel);
+  const bloom = combat.worldBloom.children[0] as Mesh<InstancedBufferGeometry, RawShaderMaterial>;
+  const textures = bloom.material.uniforms['spriteMaps']!.value as CompressedTexture[];
+  expect(textures[0]!.mipmaps[0]).toBe(bundle.native.sheets.muzzleFire.texture.mips[0]);
+  combat.update(frame);
+  expect(values(additive, 'spriteRect', 4).slice(0, 4)).toEqual([0, 0, 0.25, 0.5]);
+  expect(values(additive, 'spriteBounds', 4).slice(0, 4)).toEqual([0, 0, 0.5, 1]);
+  combat.update({ ...frame, currentTick: 66, povActorId: 'alpha', viewmodelVisible: true });
+  expect(values(pov.additive, 'spriteRect', 4).slice(0, 4)).toEqual([0.5, 0, 1, 0.5]);
+  combat.update(frame);
+  expect(values(additive, 'spriteRect', 4).slice(0, 4)).toEqual([0, 0, 0.25, 0.5]);
+  const disposed = vi.fn();
+  textures[0]!.addEventListener('dispose', disposed);
+  combat.setNativeSprites(bundle);
+  expect(disposed).not.toHaveBeenCalled();
+  combat.dispose();
+  expect(disposed).toHaveBeenCalledOnce();
 });
 
 it('uses compact silenced effects and delays bolt-action ejection', () => {

@@ -216,6 +216,27 @@ describe('a skinned model', () => {
     expect(() => readSkinnedModel(previous, 'agent')).toThrow();
   });
 
+  it('expands a lossless baked mip and rejects malformed compressed texture data', () => {
+    let offset = 0;
+    const packed = [0x1f, 73, 1, 0, 39, 0x50, 73, 73, 73, 73, 73];
+    let bytes = edited(weaponBytes(), (model) => {
+      const mip = model.textures[1].mips[0];
+      offset = mip.offset;
+      expect(mip.length).toBe(64);
+      mip.lz4Length = packed.length;
+    });
+    packed.forEach((byte, index) => { bytes = patched(bytes, offset + index, byte); });
+    expect(readSkinnedModel(bytes, 'weapon').textures[1]!.mips[0]!.data).toEqual(new Uint8Array(64).fill(73));
+    const delta = (base: number) => edited(bytes, (model) => {
+      const texture = model.textures[1];
+      model.textures.push({ ...texture, mips: [{ ...texture.mips[0], xorTexture: base }] });
+    });
+    expect(readSkinnedModel(delta(1), 'weapon').textures[2]!.mips[0]!.data).toEqual(new Uint8Array(64));
+    expect(() => readSkinnedModel(delta(2), 'weapon')).toThrow();
+    expect(() => readSkinnedModel(patched(bytes, offset + 2, 0), 'weapon')).toThrow();
+    expect(() => readSkinnedModel(patched(bytes, offset + 4, 40), 'weapon')).toThrow();
+  });
+
   it('keeps weapon surface channels separate, including single-channel AO and packed glass roughness', () => {
     const bytes = edited(weaponBytes(), (model) => {
       const { width, height, offset } = model.textures[1].mips[0];

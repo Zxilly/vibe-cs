@@ -34,15 +34,17 @@ use skins::{PaintBake, PaintKit, bake_glove_paint, bake_paint};
 /// different bytes of that kind.
 pub const PLAYER_KIT_REVISION: u32 = 4;
 pub const AGENT_REVISION: u32 = 10;
-pub const WEAPON_REVISION: u32 = 17;
+pub const WEAPON_REVISION: u32 = 18;
 /// No player asset is larger.
 pub const PLAYER_ASSET_MAX_BYTES: usize = 64 * 1024 * 1024;
+const PLAYER_TEXTURE_MAX_BYTES: usize = 192 * 1024 * 1024;
 
 /// Colour textures of agents are at most this wide.
 const AGENT_EDGE: u32 = 512;
 /// The same for weapons, and the edge of a skin bake.
 const WEAPON_EDGE: u32 = 256;
 const VIEWMODEL_EDGE: u32 = 1024;
+const WEAPON_FINISH_EDGE: u32 = 2048;
 const LEGACY_BODY: &str = "body_legacy";
 const HD_BODY: &str = "body_hd";
 const WEAPON_ROOT: &str = "weapon";
@@ -334,7 +336,10 @@ fn build_weapon_for_role(
             .iter()
             .position(|bone| bone.name.eq_ignore_ascii_case(WEAPON_ROOT))
             .ok_or_else(|| MODEL.invalid(format!("item {item} has no bone {WEAPON_ROOT}")))?;
-        let edge = if role == ModelRole::FirstPerson {
+        let finish = painted.is_some() || sticker_slots.iter().any(Option::is_some);
+        let edge = if role == ModelRole::FirstPerson && finish {
+            WEAPON_FINISH_EDGE
+        } else if role == ModelRole::FirstPerson {
             VIEWMODEL_EDGE
         } else {
             WEAPON_EDGE
@@ -367,7 +372,7 @@ fn build_weapon_for_role(
                 name_tag,
                 charm,
             },
-            edge,
+            edge.min(VIEWMODEL_EDGE),
             &mut assembled,
         )?;
         encode(assembled)

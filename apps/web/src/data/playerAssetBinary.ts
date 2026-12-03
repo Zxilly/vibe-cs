@@ -1,7 +1,7 @@
 import { t } from '@lingui/core/macro';
 
 import {
-  type AssetContainer, type AssetTexture, check, count, finite, flag, list, member, numbers, object, openAssetContainer, optional,
+  type AssetContainer, type AssetTexture, check, count, finite, flag, levelBytes, list, member, numbers, object, openAssetContainer, optional,
   text, within,
 } from './assetContainer';
 
@@ -263,6 +263,7 @@ export interface ModelAttachment {
 const KIT_VERSION = 3;
 const MODEL_VERSION = 5;
 const MAX_ASSET_BYTES = 64 * 1024 * 1024;
+const MAX_DECODED_TEXTURE_BYTES = 192 * 1024 * 1024;
 const MAX_FRAMES = 4096;
 const MAX_TRACK_SAMPLES = 8_000_000;
 const WORLD_RIG = 'animation/skeletons/characters/worldmodel.vnmskel';
@@ -505,6 +506,52 @@ function decodeKit(buffer: ArrayBuffer): NativePlayerKit {
   return { skeleton: kitSkeleton, skeletons, viewmodelSkeleton, clips, actionClips, deltas, weapons };
 }
 
+/** Decode one raw LZ4 block into the exact size of its RGBA8 upload. */
+function decompressLevel(source: Uint8Array, length: number): Uint8Array<ArrayBuffer> {
+  const target = new Uint8Array(length);
+  let input = 0;
+  let output = 0;
+  const runLength = (start: number) => {
+    let size = start;
+    if (start === 15) {
+      let extra: number;
+      do {
+        check(input < source.length);
+        extra = source[input++]!;
+        size += extra;
+      } while (extra === 255);
+    }
+    return size;
+  };
+  while (input < source.length) {
+    const token = source[input++]!;
+    const literals = runLength(token >> 4);
+    check(input + literals <= source.length && output + literals <= target.length);
+    if (literals >= 16) {
+      target.set(source.subarray(input, input + literals), output);
+      input += literals;
+      output += literals;
+    } else {
+      const limit = input + literals;
+      while (input < limit) target[output++] = source[input++]!;
+    }
+    if (input === source.length) break;
+    check(input + 2 <= source.length);
+    const distance = source[input]! | (source[input + 1]! << 8);
+    input += 2;
+    const end = output + runLength(token & 15) + 4;
+    check(distance > 0 && distance <= output && end <= target.length);
+    if (end - output >= 32 && distance >= end - output) {
+      target.copyWithin(output, output - distance, end - distance);
+      output = end;
+    } else {
+      for (; output < end; output += 1) target[output] = target[output - distance]!;
+    }
+  }
+  check(output === target.length);
+  return target;
+}
+
 function decodeModel(buffer: ArrayBuffer, kind: 'agent' | 'weapon', expectedRole: PlayerModelRole): SkinnedModel {
   check(buffer.byteLength <= MAX_ASSET_BYTES);
   const container = openAssetContainer(buffer, 'VSKM', MODEL_VERSION);
@@ -542,11 +589,39 @@ function decodeModel(buffer: ArrayBuffer, kind: 'agent' | 'weapon', expectedRole
   const indices = width === 2 ? container.uint16s(indexSource['offset'], indexCount) : container.uint32s(indexSource['offset'], indexCount);
   check(indexCount > 0 && indexCount % 3 === 0 && indices.every((index) => index < vertexCount));
 
-  const textures = list(manifest['textures']).map((value) => {
-    const texture = container.texture(value, ENCODINGS);
-    check(texture.mips.every((mip) => mip.width <= 1024 && mip.height <= 1024));
-    return texture;
-  });
+  const maxEdge = role === 'thirdperson' ? 512 : kind === 'agent' ? 1024 : 2048;
+  let decodedBytes = 0;
+  const textures: AssetTexture<PlayerTextureEncoding>[] = [];
+  for (const value of list(manifest['textures'])) {
+    const texture = object(value);
+    const encoding = member(ENCODINGS, texture['encoding']);
+    const mips = list(texture['mips']).map((entry, level) => {
+      const mip = object(entry);
+      const width = within(mip['width'], 1, maxEdge);
+      const height = within(mip['height'], 1, maxEdge);
+      const length = levelBytes(encoding, width, height);
+      decodedBytes += length;
+      check(mip['length'] === length && decodedBytes <= MAX_DECODED_TEXTURE_BYTES);
+      if (mip['lz4Length'] === undefined) {
+        check(mip['xorTexture'] === undefined);
+        return { width, height, data: container.bytes(mip['offset'], length) };
+      }
+      check(kind === 'weapon' && encoding === 'rgba8');
+      const packed = container.bytes(mip['offset'], within(mip['lz4Length'], 1, length - 1));
+      const data = decompressLevel(packed, length);
+      if (mip['xorTexture'] !== undefined) {
+        const base = textures[within(mip['xorTexture'], 0, textures.length - 1)]!;
+        const matching = base.mips[level];
+        check(base.encoding === encoding && matching?.width === width && matching.height === height);
+        const words = new Uint32Array(data.buffer);
+        const baseWords = new Uint32Array(matching.data.buffer, matching.data.byteOffset, words.length);
+        for (let offset = 0; offset < words.length; offset += 1) words[offset] = words[offset]! ^ baseWords[offset]!;
+      }
+      return { width, height, data };
+    });
+    check(mips.length > 0);
+    textures.push({ encoding, mips });
+  }
   const textureIndex = (value: unknown, channels: 1 | 2 | 3) => {
     const index = within(value, 0, textures.length - 1);
     const encoding = textures[index]!.encoding;

@@ -343,6 +343,26 @@ fn bake(
         return Ok(None);
     };
     let inputs = load(source, &recipe, edge)?;
+    let edge = if edge > super::VIEWMODEL_EDGE {
+        let native = surface_edge(
+            [
+                &inputs.pattern,
+                &inputs.base_metalness,
+                &inputs.paint_roughness,
+                &inputs.masks,
+                &inputs.position,
+                &inputs.surface,
+                &inputs.overlay,
+            ],
+            edge,
+        )
+        .max(inputs.base.edge());
+        native
+            .next_power_of_two()
+            .clamp(super::VIEWMODEL_EDGE, edge)
+    } else {
+        edge
+    };
     let wear = wear.max(kit.wear_remap_min).min(kit.wear_remap_max);
     let (top, surface) = recipe.composite(&inputs, wear, edge);
     let mut bake = PaintBake::with_mips(edge, top);

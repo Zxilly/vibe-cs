@@ -138,11 +138,13 @@ fn fallen_fire_serpent_first_person_appearance() {
         "FalleN Fire Serpent: closest handguard vertex {} at {:.4} in; ring vertex {} at {:.4} in",
         handguard.1, handguard.0, ring.1, ring.0
     );
-    let base_colour = &base.textures[base.materials[0].texture.unwrap()].mips[0];
-    let decorated_colour = &decorated.textures[decorated.materials[0].texture.unwrap()].mips[0];
+    let base_colour = base.materials[base.draws[0].material].texture.unwrap();
+    let decorated_colour = decorated.materials[decorated.draws[0].material]
+        .texture
+        .unwrap();
     assert_ne!(
-        &base_binary[base_colour.offset..base_colour.offset + base_colour.length],
-        &binary[decorated_colour.offset..decorated_colour.offset + decorated_colour.length]
+        format::ModelMip::level(&base, base_colour, 0, base_binary),
+        format::ModelMip::level(&decorated, decorated_colour, 0, binary),
     );
     write("weapon_7_fallen_FirstPerson.vskm", &bytes);
 }
@@ -402,7 +404,7 @@ fn first_person_agents_and_weapon_surface_maps() {
                 let map = &model.textures[index];
                 assert_eq!(map.encoding, crate::container::Encoding::Rgba8);
                 let limit = if role == ModelRole::FirstPerson {
-                    VIEWMODEL_EDGE
+                    WEAPON_FINISH_EDGE
                 } else {
                     WEAPON_EDGE
                 };
@@ -465,7 +467,7 @@ fn assert_first_person_surface(bytes: &[u8], weapon: bool, full_normal: bool) {
             format,
             width: top.width,
             height: top.height,
-            data: binary[top.offset..top.offset + top.length].to_vec(),
+            data: super::format::ModelMip::level(&model, index, 0, binary),
         })
         .unwrap();
         let mut lo = [f32::INFINITY; 4];
@@ -497,10 +499,15 @@ fn assert_first_person_surface(bytes: &[u8], weapon: bool, full_normal: bool) {
         let [roughness, metalness, ao, cloth] = ranges(surface);
         let normal_detail = nx.max(ny) > 0.05;
         let packed_detail = roughness > 0.05 && ao > 0.05 && (!weapon || metalness > 0.05);
-        if edge(colour) == VIEWMODEL_EDGE
-            && edge(surface) == VIEWMODEL_EDGE
+        let expected = if weapon && full_normal {
+            WEAPON_FINISH_EDGE
+        } else {
+            VIEWMODEL_EDGE
+        };
+        if edge(colour) >= expected
+            && edge(surface) >= expected
             && packed_detail
-            && (!full_normal || edge(normal) == VIEWMODEL_EDGE && normal_detail)
+            && (!full_normal || edge(normal) >= expected && normal_detail)
         {
             high_res += 1;
         }

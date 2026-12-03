@@ -50,7 +50,10 @@
 //!   `skinScattering` references a linear mask (G), the sRGB diffuse falloff
 //!   lookup, and the material's curvature scale and per-channel normal softness.
 //! - `textures`: the map scene's mip layout. A two-channel normal or
-//!   roughness/metalness texture may retain its native BC5 blocks.
+//!   roughness/metalness texture may retain its native BC5 blocks. Baked
+//!   RGBA8 levels can carry `lz4Length` for their lossless on-disk size;
+//!   `length` remains their upload size. `xorTexture` identifies an earlier
+//!   texture of the same shape when the block stores a sticker delta.
 //! - `attach`: on a weapon, the inverse of the bind world matrix of its root
 //!   bone `weapon`, column major, so that
 //!   `weaponToPlayer = world(player bone 'wpn') x attach`; `null` on an agent.
@@ -64,7 +67,7 @@ use super::{
 };
 use crate::{
     Result,
-    container::{Encoding, Format, Texture},
+    container::{Encoding, Format},
 };
 
 pub(super) const KIT: Format = Format {
@@ -82,6 +85,55 @@ pub(super) const MODEL: Format = Format {
     label: "player model",
     bytes_label: "player model bytes",
 };
+
+#[derive(Debug, Serialize, Deserialize)]
+pub(super) struct ModelTexture {
+    pub(super) encoding: Encoding,
+    pub(super) mips: Vec<ModelMip>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct ModelMip {
+    pub(super) width: u32,
+    pub(super) height: u32,
+    pub(super) offset: usize,
+    pub(super) length: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) lz4_length: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) xor_texture: Option<usize>,
+}
+
+impl ModelMip {
+    fn stored_length(&self) -> usize {
+        self.lz4_length.unwrap_or(self.length)
+    }
+
+    #[cfg(test)]
+    pub(super) fn level(
+        model: &SkinnedModel,
+        texture: usize,
+        level: usize,
+        binary: &[u8],
+    ) -> Vec<u8> {
+        let mip = &model.textures[texture].mips[level];
+        let stored = &binary[mip.offset..mip.offset + mip.stored_length()];
+        let mut bytes = mip.lz4_length.map_or_else(
+            || stored.to_vec(),
+            |_| lz4_flex::block::decompress(stored, mip.length).expect("lossless texture level"),
+        );
+        if let Some(base) = mip.xor_texture {
+            for (byte, base) in bytes
+                .iter_mut()
+                .zip(Self::level(model, base, level, binary))
+            {
+                *byte ^= base;
+            }
+        }
+        bytes
+    }
+}
 
 /// `frames x bones` transforms, frame after frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -463,7 +515,7 @@ pub(super) struct SkinnedModel {
     pub(super) indices: Indices,
     pub(super) draws: Vec<Draw>,
     pub(super) materials: Vec<Material>,
-    pub(super) textures: Vec<Texture>,
+    pub(super) textures: Vec<ModelTexture>,
     pub(super) attach: Option<[f32; 16]>,
 }
 
@@ -792,28 +844,61 @@ pub(super) fn parse_model(bytes: &[u8], weapon: bool) -> Result<(SkinnedModel, &
         return Err(invalid("indices"));
     }
 
-    let max_texture_edge = if model.role == ModelRole::FirstPerson {
+    let max_texture_edge = if weapon && model.role == ModelRole::FirstPerson {
+        super::WEAPON_FINISH_EDGE
+    } else if model.role == ModelRole::FirstPerson {
         super::VIEWMODEL_EDGE
     } else {
         super::AGENT_EDGE
     };
-    for texture in &model.textures {
+    let mut decoded_bytes = 0;
+    for (index, texture) in model.textures.iter().enumerate() {
         if texture.mips.is_empty()
             || !(texture.encoding.is_colour()
                 || matches!(texture.encoding, Encoding::R8 | Encoding::Bc5))
         {
             return Err(invalid("texture"));
         }
-        for mip in &texture.mips {
+        let mut previous = None;
+        for (level, mip) in texture.mips.iter().enumerate() {
             if mip.width == 0
                 || mip.height == 0
                 || mip.width > max_texture_edge
                 || mip.height > max_texture_edge
                 || mip.length != texture.encoding.level_bytes(mip.width, mip.height)
+                || previous.is_some_and(|(width, height): (u32, u32)| {
+                    (width, height) == (1, 1)
+                        || (mip.width, mip.height) != ((width / 2).max(1), (height / 2).max(1))
+                })
             {
                 return Err(invalid("texture level"));
             }
-            MODEL.view(binary, mip.offset, mip.length)?;
+            let stored = mip.stored_length();
+            if mip.lz4_length.is_some()
+                && (!weapon
+                    || texture.encoding != Encoding::Rgba8
+                    || stored == 0
+                    || stored >= mip.length)
+            {
+                return Err(invalid("compressed texture level"));
+            }
+            if let Some(base) = mip.xor_texture
+                && (mip.lz4_length.is_none()
+                    || base >= index
+                    || model.textures[base].encoding != texture.encoding
+                    || model.textures[base]
+                        .mips
+                        .get(level)
+                        .is_none_or(|base| (base.width, base.height) != (mip.width, mip.height)))
+            {
+                return Err(invalid("sticker texture delta"));
+            }
+            MODEL.view(binary, mip.offset, stored)?;
+            decoded_bytes += mip.length;
+            if decoded_bytes > super::PLAYER_TEXTURE_MAX_BYTES {
+                return Err(invalid("decoded texture bytes"));
+            }
+            previous = Some((mip.width, mip.height));
         }
     }
     for material in &model.materials {

@@ -14,6 +14,12 @@ const SIDE_AGENT = { T: 5036, CT: 5037 } as const;
 type Inventory = NonNullable<ReplayPlayerRecord['inventory']>;
 type Paint = ReplayPlayerRecord['weapon_paint'];
 
+// The first-person request selects the full-resolution texture tier. Held,
+// holstered and dropped cosmetics all use that same artifact and query key.
+function weaponRole(paint: Paint, decorations: WeaponDecorations | undefined, requested: PlayerModelRole): PlayerModelRole {
+  return (paint !== null && paint.kit !== 0) || decorations !== undefined ? 'firstperson' : requested;
+}
+
 // ARPL shares immutable inventories and paints across the samples of a look.
 const agentKeys = { thirdperson: new WeakMap<Inventory, Map<number, AgentAssetKey>>(), firstperson: new WeakMap<Inventory, Map<number, AgentAssetKey>>() };
 const activeKeys = { thirdperson: new WeakMap<Inventory, Map<number, Map<Paint, string>>>(),
@@ -54,7 +60,7 @@ export function playerAgentKey(player: ReplayPlayerRecord, role: PlayerModelRole
 export function playerWeaponKey(player: ReplayPlayerRecord, role: PlayerModelRole = 'thirdperson'): string | null {
   const { weapon_item: item, weapon_paint: paint, inventory } = player;
   if (item === null) return null;
-  if (inventory === undefined) return weaponAssetKey(item, paint, undefined, role);
+  if (inventory === undefined) return weaponAssetKey(item, paint, undefined, weaponRole(paint, undefined, role));
   let items = activeKeys[role].get(inventory);
   if (items === undefined) {
     items = new Map();
@@ -67,7 +73,10 @@ export function playerWeaponKey(player: ReplayPlayerRecord, role: PlayerModelRol
   }
   let key = paints.get(paint);
   if (key === undefined) {
-    key = weaponAssetKey(item, paint, itemDecorations(activeInventoryItem(player)), role);
+    const active = activeInventoryItem(player);
+    const finish = activeWeaponPaint(paint, active);
+    const decorations = itemDecorations(active);
+    key = weaponAssetKey(item, finish, decorations, weaponRole(finish, decorations, role));
     paints.set(paint, key);
   }
   return key;
@@ -76,8 +85,11 @@ export function playerWeaponKey(player: ReplayPlayerRecord, role: PlayerModelRol
 export function activeInventoryItem(player: ReplayPlayerRecord): ReplayInventoryItem | undefined {
   const items = player.inventory?.weapons;
   if (items === undefined) return undefined;
-  for (const item of items) if (item.active) return item;
-  return undefined;
+  return items.find((item) => item.active && item.item === player.weapon_item);
+}
+
+function activeWeaponPaint(paint: Paint, active: ReplayInventoryItem | undefined): Paint {
+  return paint ?? (active === undefined ? null : inventoryItemPaint(active));
 }
 
 /** Request the selected in-eye appearance and optionally prefetch the next equip. */
@@ -88,8 +100,9 @@ export function viewmodelAssetNeeds(player: ReplayPlayerRecord, next?: ReplayPla
     const character = playerCharacter(subject);
     if (character !== null) appearances.push(playerAgent(character, subject.inventory, 'firstperson'));
     if (subject.weapon_item !== null) {
-      const decorations = itemDecorations(activeInventoryItem(subject));
-      weapons.push({ item: subject.weapon_item, paint: subject.weapon_paint, role: 'firstperson',
+      const active = activeInventoryItem(subject);
+      const decorations = itemDecorations(active);
+      weapons.push({ item: subject.weapon_item, paint: activeWeaponPaint(subject.weapon_paint, active), role: 'firstperson',
         ...(decorations === undefined ? {} : { decorations }) });
     }
   }
@@ -158,7 +171,9 @@ function itemDecorations(item: ReplayInventoryItem | undefined): WeaponDecoratio
 export function inventoryWeaponKey(item: ReplayInventoryItem): string {
   let key = mountedKeys.get(item);
   if (key === undefined) {
-    key = weaponAssetKey(item.item, inventoryItemPaint(item), itemDecorations(item));
+    const paint = inventoryItemPaint(item);
+    const decorations = itemDecorations(item);
+    key = weaponAssetKey(item.item, paint, decorations, weaponRole(paint, decorations, 'thirdperson'));
     mountedKeys.set(item, key);
   }
   return key;
@@ -188,8 +203,10 @@ export function playerAssetNeeds(frames: readonly ReplayFrameRecord[]): PlayerAs
   const weapons = new Map<string, WeaponNeed>();
   const inventories = new Map<Inventory | undefined, { characters: Set<number>; held: Map<number, Set<Paint>> }>();
   const need = (item: number, paint: WeaponNeed['paint'], decorations?: WeaponDecorations) => {
-    const key = weaponAssetKey(item, paint, decorations);
-    if (!weapons.has(key)) weapons.set(key, { item, paint, ...(decorations === undefined ? {} : { decorations }) });
+    const role = weaponRole(paint, decorations, 'thirdperson');
+    const key = weaponAssetKey(item, paint, decorations, role);
+    if (!weapons.has(key)) weapons.set(key, { item, paint, ...(decorations === undefined ? {} : { decorations }),
+      ...(role === 'firstperson' ? { role } : {}) });
   };
   for (const frame of frames) {
     for (const player of frame.players) {
@@ -220,7 +237,8 @@ export function playerAssetNeeds(frames: readonly ReplayFrameRecord[]): PlayerAs
         }
         if (!paints.has(paint)) {
           paints.add(paint);
-          need(item, paint, itemDecorations(inventory?.weapons.find((entry) => entry.active)));
+          const active = activeInventoryItem(player);
+          need(item, activeWeaponPaint(paint, active), itemDecorations(active));
         }
       }
       if (first && inventory !== undefined) {

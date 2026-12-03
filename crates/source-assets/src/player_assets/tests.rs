@@ -518,6 +518,7 @@ fn synthetic_model(weapon: bool) -> Vec<u8> {
         ]
         .concat(),
         triangles: vec![[0, 1, 2], [0, 2, 3], [4, 5, 6], [4, 6, 7]],
+        texture_bases: Default::default(),
         draws: vec![
             super::format::Draw {
                 first: 0,

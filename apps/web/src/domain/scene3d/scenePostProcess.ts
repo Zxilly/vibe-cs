@@ -288,15 +288,23 @@ export class ScenePostProcess {
     // quad joins that list now; its layer mask is checked again at draw time.
     smoke.visible = true;
     this.depthCapture.onBeforeRender = () => {
-      depth = this.sampleSceneDepth(renderer, true);
-      if (water !== null) {
+      if (water === null) {
+        depth = this.sampleSceneDepth(renderer, true);
+      } else {
         const snapshot = this.opaqueScene ??= new WebGLRenderTarget(1, 1, {
-          type: HalfFloatType, colorSpace: LinearSRGBColorSpace, depthBuffer: false,
+          type: HalfFloatType, colorSpace: LinearSRGBColorSpace,
+          depthBuffer: this.multisampled !== null,
+          depthTexture: this.multisampled === null ? null : new DepthTexture(1, 1, UnsignedIntType),
         });
         snapshot.setSize(width, height);
         if (this.multisampled !== null) {
-          this.multisampled.resolve(snapshot, renderer.getContext().COLOR_BUFFER_BIT, true);
+          // Water and transparency read the same opaque frame. Resolve both
+          // attachments while the multisample framebuffer is bound for reading.
+          const gl = renderer.getContext();
+          this.multisampled.resolve(snapshot, gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT, true);
+          depth = snapshot.depthTexture!;
         } else {
+          depth = this.sampleSceneDepth(renderer, true);
           renderer.initRenderTarget(snapshot);
           renderer.setRenderTarget(null);
           renderer.copyTextureToTexture(this.sceneColor.texture, snapshot.texture);

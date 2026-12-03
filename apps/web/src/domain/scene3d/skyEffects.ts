@@ -51,6 +51,7 @@ export interface SkyEffectsBundle {
 }
 
 type TextureRole = 'color' | 'mask';
+type SkyTexture = { readonly value: Texture; readonly unitMask: boolean };
 
 export interface SkyEffectsOptions {
   /** Look up placed material texture paths in the sky prefab's search order. */
@@ -135,15 +136,27 @@ const FRAGMENT = `
       if (depth >= 1.0) return 1.0;
       vec2 ndc = (gl_FragCoord.xy - skyViewport.xy) / skyViewport.zw * 2.0 - 1.0;
       float separation = distance(viewPoint(ndc, depth), viewPoint(ndc, gl_FragCoord.z));
-      return pow(clamp(separation / max(depthFeather.x, 1e-6), 0.0, 1.0), depthFeather.y);
+      float factor = clamp(separation / max(depthFeather.x, 1e-6), 0.0, 1.0);
+      #ifdef EFFECT_FEATHER_FALLOFF
+        return pow(factor, depthFeather.y);
+      #else
+        return factor;
+      #endif
     }
   #endif
 
   void main() {
     vec4 color = texture(colorTexture, effectUv);
-    float coverage = texture(mask1, effectUv * maskScale[0] + maskPan[0] * effectSeconds).r
-                   * texture(mask2, effectUv * maskScale[1] + maskPan[1] * effectSeconds).r
-                   * texture(mask3, effectUv * maskScale[2] + maskPan[2] * effectSeconds).r;
+    float coverage = 1.0;
+    #ifdef EFFECT_MASK1
+      coverage *= texture(mask1, effectUv * maskScale[0] + maskPan[0] * effectSeconds).r;
+    #endif
+    #ifdef EFFECT_MASK2
+      coverage *= texture(mask2, effectUv * maskScale[1] + maskPan[1] * effectSeconds).r;
+    #endif
+    #ifdef EFFECT_MASK3
+      coverage *= texture(mask3, effectUv * maskScale[2] + maskPan[2] * effectSeconds).r;
+    #endif
     vec3 viewRay = cameraPosition - skyPosition;
     vec3 facingNormal = normalize(skyNormal);
     #ifdef EFFECT_FLIP_BACKFACE
@@ -151,13 +164,23 @@ const FRAGMENT = `
     #endif
     float nDotV = clamp(dot(normalize(viewRay), facingNormal), 0.0, 1.0);
     float angle = clamp(pow(nDotV, fresnelExponent) * fresnel.z, 0.0, 1.0);
-    float distanceFactor = fadeDistance == 0.0 ? 1.0 : clamp(length(viewRay) / abs(fadeDistance), 0.0, 1.0);
-    float fade = pow(max(0.0, mix(distanceFade.x, distanceFade.y, distanceFactor)), distanceFade.z);
+    #ifdef EFFECT_DISTANCE_FADE
+      float distanceFactor = clamp(length(viewRay) / abs(fadeDistance), 0.0, 1.0);
+      float fade = max(0.0, mix(distanceFade.x, distanceFade.y, distanceFactor));
+    #else
+      float fade = max(0.0, distanceFade.y);
+    #endif
+    #ifdef EFFECT_DISTANCE_FALLOFF
+      fade = pow(fade, distanceFade.z);
+    #endif
     float alpha = color.a * placementTint.a * opacityScale * coverage * mix(fresnel.x, fresnel.y, angle) * fade;
     #ifdef EFFECT_DEPTH_FEATHER
       alpha *= feather();
     #endif
-    vec3 tint = mix(vec3(1.0), placementTint.rgb * colorTint, texture(tintMask, effectUv).r);
+    vec3 tint = placementTint.rgb * colorTint;
+    #ifdef EFFECT_TINT_MASK
+      tint = mix(vec3(1.0), tint, texture(tintMask, effectUv).r);
+    #endif
     vec3 radiance = color.rgb * tint * colorBoost;
     #ifdef EFFECT_FOG
       vec4 fog = mapFogTransfer(skyPosition, cameraPosition);
@@ -185,7 +208,7 @@ export class SkyEffectsRenderer {
   readonly root = new Group();
   readonly featheredRoot = new Group();
   private readonly time = { value: 0 };
-  private readonly textures = new Map<string, Texture>();
+  private readonly textures = new Map<string, SkyTexture>();
   private readonly meshes: Mesh<BufferGeometry, ShaderMaterial>[] = [];
   private readonly feathered: Mesh<BufferGeometry, ShaderMaterial>[] = [];
   private readonly opaqueDepth = { value: null as DepthTexture | null };
@@ -232,7 +255,7 @@ export class SkyEffectsRenderer {
       mesh.geometry.dispose();
       mesh.material.dispose();
     }
-    for (const texture of this.textures.values()) texture.dispose();
+    for (const texture of this.textures.values()) texture.value.dispose();
     this.meshes.length = 0;
     this.feathered.length = 0;
     this.textures.clear();
@@ -240,7 +263,7 @@ export class SkyEffectsRenderer {
   }
 
   private texture(path: string | null, role: TextureRole, address: readonly [Address, Address],
-    load: SkyEffectsOptions['texture']): Texture {
+    load: SkyEffectsOptions['texture']): SkyTexture {
     const key = path === null ? '' : JSON.stringify([path, role, ...address]);
     const existing = this.textures.get(key);
     if (existing) return existing;
@@ -251,19 +274,39 @@ export class SkyEffectsRenderer {
     texture.wrapS = WRAP[address[0]];
     texture.wrapT = WRAP[address[1]];
     texture.needsUpdate = true;
-    this.textures.set(key, texture);
-    return texture;
+    // Source's default mask is a single white r8 block. Missing masks also
+    // contribute one. Drop those texture taps when building the shader.
+    const unitMask = source === null || (source.encoding === 'r8' && source.mips.every(
+      ({ data }) => data.length <= 16 && data.every((value) => value === 255),
+    ));
+    const uniform = { value: texture, unitMask };
+    this.textures.set(key, uniform);
+    return uniform;
   }
 
   private addLayer(layer: SkyEffectLayer, options: SkyEffectsOptions): void {
     const p = layer.params;
-    const texture = (path: string | null, role: TextureRole) => ({ value: this.texture(path, role, p.address, options.texture) });
+    const texture = (path: string | null, role: TextureRole) => this.texture(path, role, p.address, options.texture);
+    const colorTexture = texture(p.colorTexture, 'color');
+    const mask1 = texture(p.masks[0].texture, 'mask');
+    const mask2 = texture(p.masks[1].texture, 'mask');
+    const mask3 = texture(p.masks[2].texture, 'mask');
+    const tintMask = texture(p.tintMask, 'mask');
     const additive = p.blend === 'additive';
     const defines: Record<string, number> = {};
     if (additive) defines.EFFECT_ADDITIVE = 1;
     if (p.fogEnabled && options.fog) defines.EFFECT_FOG = 1;
     if (p.flipBackfaceNormals) defines.EFFECT_FLIP_BACKFACE = 1;
-    if (p.depthFeather) defines.EFFECT_DEPTH_FEATHER = 1;
+    if (p.depthFeather) {
+      defines.EFFECT_DEPTH_FEATHER = 1;
+      if (p.depthFeather.falloff !== 1) defines.EFFECT_FEATHER_FALLOFF = 1;
+    }
+    if (p.fadeDistance !== 0) defines.EFFECT_DISTANCE_FADE = 1;
+    if (p.fade.falloff !== 1) defines.EFFECT_DISTANCE_FALLOFF = 1;
+    if (!mask1.unitMask) defines.EFFECT_MASK1 = 1;
+    if (!mask2.unitMask) defines.EFFECT_MASK2 = 1;
+    if (!mask3.unitMask) defines.EFFECT_MASK3 = 1;
+    if (!tintMask.unitMask) defines.EFFECT_TINT_MASK = 1;
     const material = new ShaderMaterial({
       glslVersion: GLSL3,
       vertexShader: VERTEX,
@@ -272,11 +315,8 @@ export class SkyEffectsRenderer {
       uniforms: {
         ...options.fog,
         effectSeconds: this.time,
-        colorTexture: texture(p.colorTexture, 'color'),
-        mask1: texture(p.masks[0].texture, 'mask'),
-        mask2: texture(p.masks[1].texture, 'mask'),
-        mask3: texture(p.masks[2].texture, 'mask'),
-        tintMask: texture(p.tintMask, 'mask'),
+        colorTexture,
+        mask1, mask2, mask3, tintMask,
         maskScale: { value: new Float32Array(p.masks.flatMap((mask) => mask.scale)) },
         maskPan: { value: new Float32Array(p.masks.flatMap((mask) => mask.panSpeed)) },
         colorScroll: { value: p.colorScroll },

@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import { DepthTexture, PerspectiveCamera, Scene, Texture, type Mesh,
+import { DepthTexture, Group, Mesh, PerspectiveCamera, Scene, Texture, Vector2, type BufferGeometry, type MeshBasicMaterial,
   type ShaderMaterial, type WebGLRenderer, type WebGLRenderTarget } from 'three';
 
 import type { MapLighting } from '../../data/mapSceneBinary';
@@ -63,6 +63,33 @@ it('resolves depth when sampled and color once at presentation, retaining MSAA b
   post.dispose();
   expect(gl.deleteFramebuffer).toHaveBeenCalledOnce();
   expect(gl.deleteRenderbuffer).toHaveBeenCalledTimes(2);
+});
+
+it('shares one opaque color and depth resolve between water and the other depth consumers', () => {
+  const { renderer, resolve, gl } = gpu([4, 2]);
+  const post = new ScenePostProcess(lighting, renderer);
+  const scene = new Scene();
+  const camera = new PerspectiveCamera(60, 1, 2, 500);
+  const water = {
+    tOpaqueColor: { value: null as Texture | null }, tOpaqueDepth: { value: null as DepthTexture | null },
+    uScreenSize: { value: new Vector2() }, uCameraNearFar: { value: new Vector2() },
+    hasOpaqueScene: { value: false },
+  };
+  const prepareTransparency = vi.fn();
+  post.begin(renderer, 8, 6);
+  const drawTarget = renderer.getRenderTarget();
+  vi.mocked(renderer.render).mockImplementationOnce(() => {
+    const capture = scene.getObjectByName('Opaque scene capture') as Mesh<BufferGeometry, MeshBasicMaterial>;
+    capture.onBeforeRender(renderer, scene, camera, capture.geometry, capture.material, new Group());
+  });
+  const depth = post.renderWithOpaqueScene(renderer, scene, camera, water, new Mesh(), prepareTransparency);
+  expect(resolve.mock.calls.map((call) => call[8])).toEqual([gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT]);
+  expect(water.tOpaqueColor.value?.image).toMatchObject({ width: 8, height: 6 });
+  expect(water.tOpaqueDepth.value).toBe(depth);
+  expect(water.hasOpaqueScene.value).toBe(true);
+  expect(prepareTransparency).toHaveBeenCalledExactlyOnceWith(depth);
+  expect(renderer.getRenderTarget()).toBe(drawTarget);
+  post.dispose();
 });
 
 it('renders only the composite when depth is absent and clears AO when disconnected', () => {

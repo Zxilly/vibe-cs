@@ -306,13 +306,9 @@ fn snapshot_player(
         defusing: field(&pawn_fields, &["m_bIsDefusing"], &[])
             .and_then(boolean)
             .unwrap_or(false),
-        flash_remaining: field(&pawn_fields, &["m_flFlashDuration"], &[])
-            .and_then(|value| match value {
-                FieldValue::Float(value) => Some(*value),
-                _ => None,
-            })
-            .filter(|value| (0.0..=60.0).contains(value))
-            .unwrap_or_default(),
+        active_weapon_entity: weapon_entity.and(weapon_handle),
+        pawn_entity: Some(pawn_handle),
+        ..ReplayMotion::default()
     };
 
     Some(ReplayPlayer {

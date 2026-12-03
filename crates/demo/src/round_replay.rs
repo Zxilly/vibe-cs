@@ -14,7 +14,7 @@ use crate::{
     validation::read_validated_demo,
 };
 
-pub const ROUND_REPLAY_SAMPLING_CONTRACT_VERSION: u32 = 15;
+pub const ROUND_REPLAY_SAMPLING_CONTRACT_VERSION: u32 = 16;
 pub const ROUND_REPLAY_SAMPLE_INTERVAL_TICKS: u32 = 8;
 pub const MAXIMUM_ROUND_REPLAY_FRAMES: usize = 2_048;
 
@@ -73,7 +73,7 @@ pub fn extract_round_replay(
         request.start_tick,
         tick_rate,
     )?);
-    let (mut frames, bullet_traces) =
+    let (mut frames, bullet_traces, combat) =
         parse_selected_ticks(&bytes, request, &requested_ticks, cancellation)?;
     let mut evidence = crate::replay_projectiles::read_projectiles(
         &bytes,
@@ -105,6 +105,9 @@ pub fn extract_round_replay(
         .map_err(|_| DemoError::MetadataUnavailable("selected-round replay tick count overflow"))?;
     Ok(RoundReplayArtifact {
         bullet_traces,
+        hurt_events: combat.hurt,
+        death_events: combat.death,
+        grenade_throw_events: combat.throws,
         he_detonations: crate::replay::he_detonations(
             &utility.events,
             frames.first().map_or(0, |f| f.tick),
@@ -164,6 +167,7 @@ fn parse_selected_ticks(
 ) -> DemoResult<(
     Vec<RoundReplayFrame>,
     Vec<vibe_cs_domain::ReplayBulletTrace>,
+    crate::replay_combat::CombatEvents,
 )> {
     let sample = crate::replay_snapshots::read_player_snapshots(
         bytes,
@@ -188,7 +192,7 @@ fn parse_selected_ticks(
             frames[index].weapon_fires.push(fire);
         },
     )?;
-    Ok((frames, sample.traces))
+    Ok((frames, sample.traces, sample.combat))
 }
 
 fn materialize_frames(
@@ -243,7 +247,7 @@ fn materialize_frames(
                 round_start_equipment_value: snapshot.round_start_equipment_value,
                 has_helmet: snapshot.has_helmet,
                 active_weapon_name: snapshot.active_weapon_name,
-                reloading: snapshot.motion.reloading,
+                motion: snapshot.motion,
             });
     }
     requested_ticks
@@ -529,7 +533,42 @@ mod tests {
         assert_eq!(fires.len(), 83);
         assert!(fires.iter().any(|fire| fire.tick == 157_608
             && fire.player_id == "76561198134401925"
-            && fire.weapon_item == 61));
+            && fire.weapon_item == 61
+            && fire.silenced
+            && fire.weapon_entity.is_some()));
+        let players = || artifact.frames.iter().flat_map(|frame| &frame.players);
+        assert!(players().any(|player| player.motion.scoped && player.motion.zoom_level > 0));
+        assert!(players().any(|player| player.motion.active_weapon_ammo.is_some()));
+        assert!(players().any(|player| player.motion.aim_punch_pitch != 0.0));
+        assert_eq!(
+            (
+                artifact.hurt_events.len(),
+                artifact.death_events.len(),
+                artifact.grenade_throw_events.len()
+            ),
+            (14, 5, 14)
+        );
+        assert!(
+            artifact
+                .death_events
+                .iter()
+                .any(|event| event.hitgroup.is_some())
+        );
+        assert!(
+            artifact
+                .grenade_throw_events
+                .iter()
+                .any(|event| event.strength.is_some())
+        );
+        eprintln!(
+            "Cologne Mirage R20: {} frames, {} shot records, {} finite traces, {} hurts, {} deaths, {} throws",
+            artifact.frames.len(),
+            fires.len(),
+            artifact.bullet_traces.len(),
+            artifact.hurt_events.len(),
+            artifact.death_events.len(),
+            artifact.grenade_throw_events.len()
+        );
         assert!(
             artifact
                 .frames
@@ -541,7 +580,7 @@ mod tests {
                 .frames
                 .iter()
                 .flat_map(|frame| &frame.players)
-                .any(|player| player.reloading == Some(true))
+                .any(|player| player.motion.reloading == Some(true))
         );
         assert!(
             artifact

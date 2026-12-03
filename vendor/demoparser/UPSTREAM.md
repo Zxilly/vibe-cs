@@ -20,6 +20,15 @@ filters. It also refreshes the committed protocol and cosmetic lookup tables.
 The previous `266a831f08b0264dd722b017a5c05d765206a7ed` source manifest was fully
 verified before the re-import; existing local resource guards were reapplied.
 
+## Local replay flash capture
+
+The opt-in `replay_flash` event exposes writes to the pawn's
+`m_flFlashDuration` at the Demo packet tick along with its resulting
+`m_flFlashMaxAlpha`. Baseline and full-packet hydration do not emit writes.
+The existing game-event budget bounds the output. This lets selected-tick
+replay consumers reconstruct flash epochs without sampling every player
+property on every packet.
+
 ## Included and excluded content
 
 Only the Rust `src/parser` and `src/csgoproto` package sources, their Cargo/build

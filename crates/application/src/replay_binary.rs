@@ -1,4 +1,4 @@
-//! ARPL v11, the only whole-replay wire: shared identities/strings, a palette of
+//! ARPL v12, the only whole-replay wire: shared identities/strings, a palette of
 //! player looks (side, character, active weapon item and paint) and a bounded
 //! zlib payload. Coordinates use 1/16-unit deltas; angles use 1/128 degree;
 //! the crouch amount uses 1/255 steps. Inferno flames are deltas chained from
@@ -12,8 +12,9 @@ use axum::http::StatusCode;
 use flate2::{Compression, write::ZlibEncoder};
 use vibe_cs_domain::{
     REPLAY_MAX_EFFECT_RECORDS, REPLAY_MAX_FLAMES, REPLAY_MAX_FRAMES, REPLAY_MAX_PLAYER_RECORDS,
-    REPLAY_MAX_WEAPON_FIRES, REPLAY_MAX_WEAPON_FIRES_PER_FRAME, ReplayInputState, ReplayInventory,
-    ReplayPaint, ReplayPlayer, ReplayProjectilePhase, ReplaySide, ReplaySmokeKeyframe,
+    REPLAY_MAX_WEAPON_FIRES, REPLAY_MAX_WEAPON_FIRES_PER_FRAME, ReplayGrenadeKind,
+    ReplayInputState, ReplayInventory, ReplayMotion, ReplayPaint, ReplayPlayer,
+    ReplayProjectilePhase, ReplaySide, ReplaySmokeKeyframe,
 };
 
 use crate::{ApiError, ApiResult, ReplayPayload};
@@ -217,6 +218,149 @@ fn input_mask(input: Option<ReplayInputState>) -> u16 {
     })
 }
 
+fn optional_flag(flag: Option<bool>) -> u8 {
+    flag.map_or(0, |value| 1 + u8::from(value))
+}
+
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "motion fields are range-checked before fixed-point conversion"
+)]
+fn write_motion(writer: &mut Writer, motion: Option<ReplayMotion>, tick: u64) -> ApiResult<()> {
+    let Some(motion) = motion else {
+        return writer.u8(0);
+    };
+    if !motion.valid_at_tick(tick) {
+        return Err(invalid("invalid replay motion"));
+    }
+    writer.u8(16
+        | optional_flag(motion.airborne)
+        | (u8::from(motion.planting) << 2)
+        | (u8::from(motion.defusing) << 3)
+        | (optional_flag(motion.reloading) << 5))?;
+    let punch = [
+        (motion.aim_punch_pitch * 128.0).round() as i16,
+        (motion.aim_punch_yaw * 128.0).round() as i16,
+    ];
+    let settings = optional_flag(motion.left_handed)
+        | (u8::from(motion.viewmodel_fov.is_some()) << 2)
+        | (u8::from(motion.view_punch.is_some()) << 3)
+        | (u8::from(motion.pawn_entity.is_some()) << 4);
+    let flags = u16::from(motion.scoped)
+        | (u16::from(motion.on_ladder) << 1)
+        | (u16::from(motion.needs_bolt_action) << 2)
+        | (u16::from(motion.pin_pulled) << 3)
+        | (u16::from(motion.zoom_level) << 4)
+        | (u16::from(optional_flag(motion.silencer_on)) << 6)
+        | (u16::from(motion.fov_override.is_some()) << 8)
+        | (u16::from(motion.throw_strength.is_some()) << 9)
+        | (u16::from(motion.active_weapon_ammo.is_some()) << 10)
+        | (u16::from(motion.active_weapon_entity.is_some()) << 11)
+        | (u16::from(punch != [0, 0]) << 12)
+        | (u16::from(motion.flash_remaining > 0.0 || motion.flash_max_alpha > 0.0) << 13)
+        | (u16::from(motion.eye_offset_z.is_some()) << 14)
+        | (u16::from(settings != 0) << 15);
+    writer.u16(flags)?;
+    if let Some(fov) = motion.fov_override {
+        writer.u8(fov)?;
+    }
+    if let Some(strength) = motion.throw_strength {
+        writer.u8(duck_step(strength))?;
+    }
+    if let Some(ammo) = motion.active_weapon_ammo {
+        writer.u16(ammo)?;
+    }
+    if let Some(handle) = motion.active_weapon_entity {
+        writer.push(&handle.to_le_bytes()[..3])?;
+    }
+    if punch != [0, 0] {
+        for angle in punch {
+            writer.push(&angle.to_le_bytes())?;
+        }
+    }
+    if flags & (1 << 13) != 0 {
+        writer.push(&motion.flash_remaining.to_le_bytes())?;
+        writer.u8(motion.flash_max_alpha.round() as u8)?;
+        writer.tick(motion.flash_onset_tick.unwrap_or(u64::from(u32::MAX)))?;
+    }
+    if let Some(z) = motion.eye_offset_z {
+        writer.u16((z * 256.0).round() as u16)?;
+    }
+    if settings != 0 {
+        writer.u8(settings)?;
+        if let Some(fov) = motion.viewmodel_fov {
+            writer.u16((fov * 256.0).round() as u16)?;
+        }
+        if let Some(angles) = motion.view_punch {
+            for angle in angles {
+                writer.push(&((angle * 128.0).round() as i16).to_le_bytes())?;
+            }
+        }
+        if let Some(handle) = motion.pawn_entity {
+            writer.push(&handle.to_le_bytes()[..3])?;
+        }
+    }
+    Ok(())
+}
+
+fn write_combat_events(
+    writer: &mut Writer,
+    payload: &ReplayPayload,
+    identities: &HashMap<&str, usize>,
+) -> ApiResult<()> {
+    if !vibe_cs_domain::valid_replay_combat_events(
+        &payload.hurt_events,
+        &payload.death_events,
+        &payload.grenade_throw_events,
+        [payload.fidelity.start_tick, payload.fidelity.end_tick],
+        |id| identities.contains_key(id),
+    ) {
+        return Err(invalid("invalid replay combat event table"));
+    }
+    let actor = |id: &str| u8::try_from(identities[id]).expect("validated roster");
+    let attacker = |id: Option<&str>| id.map_or(u8::MAX, actor);
+    writer.count(payload.hurt_events.len())?;
+    for event in &payload.hurt_events {
+        writer.tick(event.tick)?;
+        writer.u8(actor(&event.victim_player_id))?;
+        writer.u8(attacker(event.attacker_player_id.as_deref()))?;
+        writer.u8(event.hitgroup)?;
+        writer.u16(event.damage)?;
+        writer.u16(event.armor_damage)?;
+    }
+    writer.count(payload.death_events.len())?;
+    for event in &payload.death_events {
+        writer.tick(event.tick)?;
+        writer.u8(actor(&event.victim_player_id))?;
+        writer.u8(attacker(event.attacker_player_id.as_deref()))?;
+        writer.u16(event.weapon_item.unwrap_or(0))?;
+        writer.u8(event.hitgroup.unwrap_or(u8::MAX))?;
+        writer.u8(event.penetrated)?;
+        writer.u8(u8::from(event.headshot)
+            | (u8::from(event.noscope) << 1)
+            | (u8::from(event.throughsmoke) << 2))?;
+    }
+    writer.count(payload.grenade_throw_events.len())?;
+    for event in &payload.grenade_throw_events {
+        writer.tick(event.tick)?;
+        writer.u8(actor(&event.player_id))?;
+        let kind = match event.kind {
+            ReplayGrenadeKind::Flash => 0,
+            ReplayGrenadeKind::He => 1,
+            ReplayGrenadeKind::Smoke => 2,
+            ReplayGrenadeKind::Molotov => 3,
+            ReplayGrenadeKind::Decoy => 4,
+            ReplayGrenadeKind::Incendiary => 5,
+        };
+        writer.u8(kind | if event.strength.is_some() { 8 } else { 0 })?;
+        if let Some(strength) = event.strength {
+            writer.u8(duck_step(strength))?;
+        }
+    }
+    Ok(())
+}
+
 pub(crate) async fn encode_replay_response(payload: ReplayPayload) -> ApiResult<Vec<u8>> {
     tokio::task::spawn_blocking(move || encode_binary_replay(&payload))
         .await
@@ -374,20 +518,7 @@ fn encode_binary_replay(payload: &ReplayPayload) -> ApiResult<Vec<u8>> {
             writer.u16(input_mask(player.input))?;
             writer.u16(look_indices[&Look::of(player)?])?;
             writer.u8(duck_step(player.duck))?;
-            if let Some(motion) = player.motion {
-                if !(0.0..=60.0).contains(&motion.flash_remaining) {
-                    return Err(invalid("replay flash duration is invalid"));
-                }
-                let airborne = motion.airborne.map_or(0, |value| 1 + u8::from(value));
-                writer.u8(16
-                    | airborne
-                    | (u8::from(motion.planting) << 2)
-                    | (u8::from(motion.defusing) << 3)
-                    | (motion.reloading.map_or(0, |value| 1 + u8::from(value)) << 5))?;
-                writer.push(&motion.flash_remaining.to_le_bytes())?;
-            } else {
-                writer.u8(0)?;
-            }
+            write_motion(&mut writer, player.motion, frame.tick)?;
         }
         writer.u16(
             u16::try_from(frame.projectiles.len())
@@ -466,6 +597,13 @@ fn encode_binary_replay(payload: &ReplayPayload) -> ApiResult<Vec<u8>> {
         writer.tick(shot.tick)?;
         writer.u8(u8::try_from(*index).map_err(|_| invalid("player index overflow"))?)?;
         writer.u16(shot.weapon_item)?;
+        writer.u8(u8::from(shot.silenced) | (u8::from(shot.weapon_entity.is_some()) << 1))?;
+        if let Some(handle) = shot.weapon_entity {
+            if !vibe_cs_domain::valid_replay_weapon_entity(handle) {
+                return Err(invalid("invalid weapon fire entity handle"));
+            }
+            writer.push(&handle.to_le_bytes()[..3])?;
+        }
     }
     if !vibe_cs_domain::valid_he_detonations(
         &payload.he_detonations,
@@ -500,7 +638,8 @@ fn encode_binary_replay(payload: &ReplayPayload) -> ApiResult<Vec<u8>> {
             writer.push(&coordinate.to_le_bytes())?;
         }
     }
-    let mut header = b"ARPL\x0b\0\x01\0".to_vec();
+    write_combat_events(&mut writer, payload, &identities)?;
+    let mut header = b"ARPL\x0c\0\x01\0".to_vec();
     header.extend_from_slice(
         &u32::try_from(writer.bytes.len())
             .map_err(|_| invalid("replay payload overflow"))?
@@ -520,14 +659,18 @@ fn encode_binary_replay(payload: &ReplayPayload) -> ApiResult<Vec<u8>> {
 mod tests {
     use super::*;
     use vibe_cs_domain::{
-        ReplayArtifact, ReplayBomb, ReplayFidelityMetadata, ReplayFidelityMode, ReplayFrame,
-        ReplayInventoryItem, ReplayMotion, ReplayProjectile, ReplayWeaponFire,
+        ReplayArtifact, ReplayBomb, ReplayDeathEvent, ReplayFidelityMetadata, ReplayFidelityMode,
+        ReplayFrame, ReplayGrenadeThrowEvent, ReplayHurtEvent, ReplayInventoryItem,
+        ReplayProjectile, ReplayWeaponFire,
     };
 
     fn payload(artifact: ReplayArtifact) -> ReplayPayload {
         ReplayPayload {
             he_detonations: artifact.he_detonations,
             bullet_traces: artifact.bullet_traces,
+            hurt_events: artifact.hurt_events,
+            death_events: artifact.death_events,
+            grenade_throw_events: artifact.grenade_throw_events,
             frames: artifact.frames,
             fidelity: artifact.fidelity,
             cache: crate::ReplayCacheMetadata {
@@ -573,6 +716,25 @@ mod tests {
                 defusing: false,
                 flash_remaining: 1.25,
                 reloading: Some(false),
+                flash_max_alpha: 193.0,
+                flash_onset_tick: Some(7),
+                scoped: true,
+                zoom_level: 2,
+                fov_override: Some(15),
+                on_ladder: true,
+                silencer_on: Some(false),
+                needs_bolt_action: true,
+                pin_pulled: true,
+                throw_strength: Some(0.5),
+                active_weapon_ammo: Some(0),
+                active_weapon_entity: Some(0x1_4321),
+                pawn_entity: Some(0x4_0002),
+                aim_punch_pitch: -2.125,
+                aim_punch_yaw: 0.25,
+                view_punch: Some([-0.5, 0.0, 1.0]),
+                eye_offset_z: Some(51.75),
+                left_handed: Some(true),
+                viewmodel_fov: Some(68.0),
             }),
             inventory: Some(
                 ReplayInventory {
@@ -686,16 +848,22 @@ mod tests {
                     player_id: player.id.clone(),
                     tick: 10,
                     weapon_item: 7,
+                    silenced: false,
+                    weapon_entity: Some(0x1_4321),
                 },
                 ReplayWeaponFire {
                     player_id: other.id.clone(),
                     tick: 10,
                     weapon_item: 61,
+                    silenced: true,
+                    weapon_entity: None,
                 },
                 ReplayWeaponFire {
                     player_id: player.id.clone(),
                     tick: 16,
                     weapon_item: 7,
+                    silenced: false,
+                    weapon_entity: Some(0x1_4321),
                 },
             ],
             bomb: Some(bomb.clone()),
@@ -715,6 +883,32 @@ mod tests {
             bomb: Some(bomb),
         });
         payload(ReplayArtifact {
+            hurt_events: vec![ReplayHurtEvent {
+                tick: 10,
+                victim_player_id: "76561198000000002".into(),
+                attacker_player_id: Some("76561198000000001".into()),
+                hitgroup: 1,
+                damage: 100,
+                armor_damage: 8,
+                headshot: true,
+            }],
+            death_events: vec![ReplayDeathEvent {
+                tick: 10,
+                victim_player_id: "76561198000000002".into(),
+                attacker_player_id: Some("76561198000000001".into()),
+                weapon_item: Some(7),
+                hitgroup: Some(1),
+                headshot: true,
+                penetrated: 2,
+                noscope: false,
+                throughsmoke: true,
+            }],
+            grenade_throw_events: vec![ReplayGrenadeThrowEvent {
+                tick: 9,
+                player_id: "76561198000000002".into(),
+                kind: ReplayGrenadeKind::Smoke,
+                strength: Some(0.5),
+            }],
             bullet_traces: vec![
                 vibe_cs_domain::ReplayBulletTrace {
                     tick: 4,
@@ -803,9 +997,9 @@ mod tests {
     }
 
     #[test]
-    fn v11_contains_one_versioned_compressed_envelope() {
+    fn v12_contains_one_versioned_compressed_envelope() {
         let bytes = encode_binary_replay(&fixture()).unwrap();
-        assert_eq!(&bytes[..8], b"ARPL\x0b\0\x01\0");
+        assert_eq!(&bytes[..8], b"ARPL\x0c\0\x01\0");
         let expected = u32::from_le_bytes(bytes[8..12].try_into().unwrap()) as usize;
         let payload = {
             let mut out = Vec::with_capacity(expected + 1);
@@ -915,7 +1109,7 @@ mod tests {
 
     #[test]
     #[ignore = "explicit cross-language fixture regeneration"]
-    fn export_v11_browser_fixture() {
+    fn export_v12_browser_fixture() {
         std::fs::write(
             std::env::var("VIBE_ARPL_FIXTURE").unwrap(),
             encode_binary_replay(&fixture()).unwrap(),
@@ -924,8 +1118,11 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires a real dense replay JSON and an output location"]
-    fn export_real_v11_for_browser() {
+    #[ignore = "requires the Cologne Mirage replay_probe JSON and an output location"]
+    fn export_real_v12_for_browser() {
+        use sha2::{Digest, Sha256};
+
+        const V11_WIRE_BYTES: usize = 31_091_022;
         let replay: ReplayArtifact = serde_json::from_slice(
             &std::fs::read(std::env::var("VIBE_DENSE_REPLAY_JSON").unwrap()).unwrap(),
         )
@@ -942,8 +1139,121 @@ mod tests {
                         .is_some_and(|runs| !runs.is_empty())
                 })
         );
+        let mut fire_hash = Sha256::new();
+        let mut fire_count = 0;
+        let mut silenced = 0;
+        let mut fire_handles = 0;
+        for fire in replay.frames.iter().flat_map(|frame| &frame.weapon_fires) {
+            fire_hash.update(u32::try_from(fire.tick).unwrap().to_le_bytes());
+            fire_hash.update(fire.player_id.parse::<u64>().unwrap().to_le_bytes());
+            fire_hash.update(fire.weapon_item.to_le_bytes());
+            fire_count += 1;
+            silenced += usize::from(fire.silenced);
+            fire_handles += usize::from(fire.weapon_entity.is_some());
+        }
+        let mut trace_hash = Sha256::new();
+        for trace in &replay.bullet_traces {
+            trace_hash.update(u32::try_from(trace.tick).unwrap().to_le_bytes());
+            for value in trace.start.into_iter().chain(trace.end) {
+                trace_hash.update(value.to_bits().to_le_bytes());
+            }
+        }
+        let fire_hash = hex::encode(fire_hash.finalize());
+        let trace_hash = hex::encode(trace_hash.finalize());
+        assert_eq!(fire_count, 1_990);
+        assert_eq!(replay.bullet_traces.len(), 349);
+        assert_eq!(
+            fire_hash,
+            "475d765f3a0a7381eb976a3d804561593648560d84257f405fbf749cb6e30c28"
+        );
+        assert_eq!(
+            trace_hash,
+            "01cb038262adafbadc2b1267d7e76792fee4f7e3fac5a70ddc2ee0dc22641171"
+        );
+        eprintln!(
+            "fire={fire_count} silenced={silenced} fire_handles={fire_handles} sha256={fire_hash}; traces=349 sha256={trace_hash}"
+        );
+
+        let (mut scoped, mut ammo, mut aim, mut switches) = (0, 0, 0, 0);
+        let mut zoom = [0; 3];
+        let mut previous = HashMap::new();
+        let mut flash = Vec::new();
+        for frame in &replay.frames {
+            for player in &frame.players {
+                let motion = player.motion.expect("dense motion");
+                scoped += usize::from(motion.scoped);
+                zoom[usize::from(motion.zoom_level)] += 1;
+                ammo += usize::from(motion.active_weapon_ammo.is_some());
+                aim += usize::from(motion.aim_punch_pitch != 0.0 || motion.aim_punch_yaw != 0.0);
+                let entity = motion.active_weapon_entity;
+                let prior = previous.insert(player.id.as_str(), entity).flatten();
+                switches += usize::from(prior.is_some() && entity.is_some() && prior != entity);
+                if player.name == "karrigan" && (2865..=2906).contains(&frame.tick) {
+                    flash.push((
+                        frame.tick,
+                        motion.flash_onset_tick,
+                        motion.flash_remaining,
+                        motion.flash_max_alpha,
+                    ));
+                }
+            }
+        }
+        assert!(scoped > 0 && zoom[1] > 0 && zoom[2] > 0 && ammo > 0 && aim > 0 && switches > 0);
+        let onset = flash.iter().find(|(tick, ..)| *tick == 2869).unwrap();
+        assert_eq!(
+            (onset.1, onset.3.to_bits()),
+            (Some(2869), 255.0_f32.to_bits())
+        );
+        assert!((onset.2 - 4.980_341).abs() < 0.000_01);
+        for &(tick, epoch, remaining, _) in flash.iter().filter(|(tick, ..)| *tick > 2869) {
+            assert_eq!(epoch, Some(2869));
+            let elapsed = f32::from(u16::try_from(tick - 2869).unwrap()) / 64.0;
+            assert!((remaining - (onset.2 - elapsed)).abs() < 0.000_01);
+        }
+        eprintln!(
+            "actor samples: scoped={scoped} zoom1={} zoom2={} non_null_ammo={ammo} weapon_switches={switches} aim_nonzero={aim}",
+            zoom[1], zoom[2]
+        );
+        eprintln!("karrigan flash (tick, onset, remaining, max_alpha): {flash:?}");
+        let death_hitgroups = replay
+            .death_events
+            .iter()
+            .filter(|event| event.hitgroup.is_some())
+            .count();
+        let headshots = replay
+            .death_events
+            .iter()
+            .filter(|event| event.headshot)
+            .count();
+        let grenade_strengths = replay
+            .grenade_throw_events
+            .iter()
+            .filter(|event| event.strength.is_some())
+            .count();
+        assert_eq!(
+            (
+                replay.hurt_events.len(),
+                replay.death_events.len(),
+                replay.grenade_throw_events.len()
+            ),
+            (491, 134, 453)
+        );
+        assert_eq!(
+            (death_hitgroups, headshots, grenade_strengths),
+            (134, 69, 453)
+        );
+        eprintln!(
+            "hurt=491 death=134 known_death_hitgroups={death_hitgroups} headshots={headshots} grenade_throws=453 known_grenade_strengths={grenade_strengths}"
+        );
+
         let bytes = encode_binary_replay(&payload(replay)).unwrap();
-        eprintln!("real replay: ARPL v11={} bytes", bytes.len());
+        let inflated = u32::from_le_bytes(bytes[8..12].try_into().unwrap());
+        eprintln!(
+            "ARPL v12 wire={} inflated={inflated}; v11 wire baseline={V11_WIRE_BYTES}",
+            bytes.len()
+        );
+        assert!(bytes.len() * 100 <= V11_WIRE_BYTES * 115);
+        assert!((inflated as usize) < MAX_BYTES);
         std::fs::write(std::env::var("VIBE_DENSE_REPLAY_BINARY").unwrap(), bytes).unwrap();
     }
 }

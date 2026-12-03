@@ -514,7 +514,7 @@ async fn get_analysis_run_round_replay(
     })?;
     let mut body = Vec::with_capacity(12 + payload.len());
     body.extend_from_slice(b"RRPL");
-    body.extend_from_slice(&2_u16.to_le_bytes());
+    body.extend_from_slice(&vibe_cs_domain::ROUND_REPLAY_WIRE_VERSION.to_le_bytes());
     body.extend_from_slice(&0_u16.to_le_bytes());
     body.extend_from_slice(&payload_len.to_le_bytes());
     body.extend_from_slice(&payload);
@@ -662,6 +662,9 @@ mod tests {
             Ok(crate::ReplayPayload {
                 he_detonations: Vec::new(),
                 bullet_traces: Vec::new(),
+                hurt_events: Vec::new(),
+                death_events: Vec::new(),
+                grenade_throw_events: Vec::new(),
                 frames: vec![vibe_cs_domain::ReplayFrame {
                     tick: 100,
                     players: Vec::new(),
@@ -736,6 +739,9 @@ mod tests {
         vibe_cs_domain::RoundReplayArtifact {
             he_detonations: Vec::new(),
             bullet_traces: Vec::new(),
+            hurt_events: Vec::new(),
+            death_events: Vec::new(),
+            grenade_throw_events: Vec::new(),
             metadata: vibe_cs_domain::RoundReplayMetadata {
                 producer_run_id: run_id,
                 demo_id: Uuid::new_v4(),
@@ -821,7 +827,7 @@ mod tests {
         );
         let bytes = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
         assert_eq!(&bytes[..4], b"RRPL");
-        assert_eq!(u16::from_le_bytes(bytes[4..6].try_into().unwrap()), 2);
+        assert_eq!(u16::from_le_bytes(bytes[4..6].try_into().unwrap()), 3);
         assert_eq!(u16::from_le_bytes(bytes[6..8].try_into().unwrap()), 0);
         let length = u32::from_le_bytes(bytes[8..12].try_into().unwrap()) as usize;
         assert_eq!(length, bytes.len() - 12);
@@ -855,7 +861,7 @@ mod tests {
             "application/vnd.vibe-cs.replay"
         );
         let bytes = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
-        assert_eq!(&bytes[..8], b"ARPL\x0b\0\x01\0");
+        assert_eq!(&bytes[..8], b"ARPL\x0c\0\x01\0");
         let mut decoded = Vec::new();
         std::io::Read::read_to_end(
             &mut flate2::read::ZlibDecoder::new(&bytes[16..]),

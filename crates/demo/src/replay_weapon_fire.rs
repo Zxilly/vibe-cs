@@ -2,11 +2,14 @@
 use demoparser::second_pass::{game_events::GameEvent, variants::Variant};
 use vibe_cs_domain::{REPLAY_MAX_WEAPON_FIRES_PER_FRAME, ReplayWeaponFire};
 
-use crate::{DemoError, DemoResult};
+use crate::{
+    DemoError, DemoResult,
+    replay_combat::{event_bool, event_field, event_unsigned},
+};
 
 // Game events use internal names; the parser item table contains display names (e.g. "USP-S").
 // Use the event rather than the active entity, which may change on the same tick.
-fn firearm(name: &str) -> Option<u16> {
+pub(crate) fn firearm(name: &str) -> Option<u16> {
     Some(match name.strip_prefix("weapon_").unwrap_or(name) {
         "deagle" => 1,
         "elite" => 2,
@@ -52,24 +55,25 @@ pub(crate) fn collect(events: &[GameEvent]) -> Vec<ReplayWeaponFire> {
         .iter()
         .filter(|event| event.name == "weapon_fire")
         .filter_map(|event| {
-            let field = |name| {
-                event
-                    .fields
-                    .iter()
-                    .find(|field| field.name == name)?
-                    .data
-                    .as_ref()
-            };
+            let field = |name| event_field(event, name);
             let Variant::String(weapon) = field("weapon")? else {
                 return None;
             };
             let Variant::String(player_id) = field("user_steamid")? else {
                 return None;
             };
+            let weapon_item = firearm(weapon)?;
+            let weapon_entity = (event_unsigned(event, "user_item_def_idx")
+                == Some(u32::from(weapon_item)))
+            .then(|| event_unsigned(event, "user_active_weapon"))
+            .flatten()
+            .filter(|&handle| vibe_cs_domain::valid_replay_weapon_entity(handle));
             Some(ReplayWeaponFire {
                 tick: u64::try_from(event.tick).ok()?,
                 player_id: player_id.clone(),
-                weapon_item: firearm(weapon)?,
+                weapon_item,
+                silenced: event_bool(event, "silenced").unwrap_or(false),
+                weapon_entity,
             })
         })
         .collect();
@@ -140,6 +144,8 @@ mod tests {
             tick,
             player_id: id.to_string(),
             weapon_item: 7,
+            silenced: false,
+            weapon_entity: None,
         });
         bucket(
             shots.to_vec(),

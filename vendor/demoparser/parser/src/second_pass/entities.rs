@@ -108,6 +108,9 @@ impl<'a> SecondPassParser<'a> {
         if !events_to_emit.is_empty() {
             self.emit_events(events_to_emit)?;
         }
+        if !self.replay_flash_writes.is_empty() {
+            self.emit_replay_flash_writes()?;
+        }
         Ok(())
     }
 
@@ -244,11 +247,14 @@ impl<'a> SecondPassParser<'a> {
             None => return Err(DemoParserError::ClassNotFound),
         };
 
+        let flash_duration = self.replay_flash_fields.filter(|_| !is_fullpacket && !is_baseline).map(|(id, _)| id);
+        let mut wrote_flash = false;
         for path in self.paths.iter().take(n_updates) {
             let field = find_field(&path, &class.serializer)?;
             let field_info = get_propinfo(&field, path);
             let decoder = get_decoder_from_field(field)?;
             let result = bitreader.decode(&decoder, self.qf_mapper)?;
+            wrote_flash |= flash_duration.is_some_and(|id| field_info.is_some_and(|info| info.prop_id == id));
 
             if field_info.is_some_and(|info| info.prop_id == crate::first_pass::prop_controller::SMOKE_VOXEL_JOURNAL) {
                 if self.parse_projectiles {
@@ -294,6 +300,9 @@ impl<'a> SecondPassParser<'a> {
                 );
             }
             SecondPassParser::insert_field(entity, result, field_info);
+        }
+        if wrote_flash {
+            self.replay_flash_writes.push(entity_id);
         }
         Ok(n_updates)
     }

@@ -22,7 +22,7 @@ use crate::{
     demoparser_backend::{parser_decode_error, parser_resource_policy_error},
 };
 
-const PROPERTIES: [&str; 27] = [
+const PROPERTIES: [&str; 21] = [
     "X",
     "Y",
     "Z",
@@ -44,12 +44,35 @@ const PROPERTIES: [&str; 27] = [
     "weapon_skin_id",
     "weapon_paint_seed",
     "weapon_float",
+];
+
+// The parser resolves full pawn-service paths and concrete weapon leaves directly.
+// A field missing from a recording's serializers stays nullable.
+const MOTION_PROPERTIES: [&str; 24] = [
     "is_airborne",
     "is_defusing",
-    "flash_duration",
     "replay_planting",
-    "replay_equipment",
     "is_in_reload",
+    "is_scoped",
+    "zoom_lvl",
+    "CCSPlayerPawn.CCSPlayer_CameraServices.m_iFOV",
+    "fov",
+    "move_type",
+    "is_silencer_on",
+    "needs_bolt_action",
+    "m_bPinPulled",
+    "m_flThrowStrength",
+    "active_weapon_ammo",
+    "active_weapon",
+    "CCSPlayerPawn.CCSPlayer_AimPunchServices.m_predictableBaseAngle",
+    "CCSPlayerPawn.CCSPlayer_AimPunchServices.m_unpredictableBaseAngle",
+    "aim_punch_angle",
+    "CCSPlayerPawn.CCSPlayer_CameraServices.m_vecCsViewPunchAngle",
+    "CCSPlayerPawn.CCSPlayer_MovementServices.m_flDuckViewOffset",
+    "CCSPlayerPawn.m_vecViewOffset",
+    "CCSPlayerPawn.m_bLeftHanded",
+    "CCSPlayerPawn.m_flViewmodelFOV",
+    "CCSPlayerController.m_hPlayerPawn",
 ];
 
 #[derive(Debug)]
@@ -113,6 +136,7 @@ pub(crate) struct ReplaySnapshots {
     pub players: Vec<PlayerSnapshot>,
     pub fires: Vec<vibe_cs_domain::ReplayWeaponFire>,
     pub traces: Vec<vibe_cs_domain::ReplayBulletTrace>,
+    pub combat: crate::replay_combat::CombatEvents,
 }
 
 pub(crate) fn read_player_snapshots(
@@ -124,7 +148,12 @@ pub(crate) fn read_player_snapshots(
     tick_rate: f64,
 ) -> DemoResult<ReplaySnapshots> {
     cancellation.check()?;
-    let friendly = PROPERTIES.map(str::to_owned).to_vec();
+    let friendly = PROPERTIES
+        .into_iter()
+        .chain(MOTION_PROPERTIES)
+        .chain(["replay_equipment", "flash_duration", "flash_max_alpha"])
+        .map(str::to_owned)
+        .collect();
     let properties = rm_user_friendly_names(&friendly)
         .map_err(|error| DemoError::Parse(format!("replay properties: {error}")))?;
     let huffman = create_huffman_lookup_table();
@@ -145,6 +174,10 @@ pub(crate) fn read_player_snapshots(
             "weapon_fire".into(),
             "bullet_trace_origin".into(),
             "bullet_trace".into(),
+            "replay_flash".into(),
+            "player_hurt".into(),
+            "player_death".into(),
+            "grenade_thrown".into(),
         ],
         parse_ents: true,
         parse_projectiles: false,
@@ -168,19 +201,23 @@ pub(crate) fn read_player_snapshots(
     .map_err(parser_resource_policy_error)?;
     let output = parser.parse_demo(bytes).map_err(parser_decode_error)?;
     cancellation.check()?;
+    let property_ids = output
+        .prop_controller
+        .prop_infos
+        .iter()
+        .map(|info| (info.prop_friendly_name.as_str(), info.id))
+        .collect::<AHashMap<_, _>>();
     let mut ids = Vec::with_capacity(PROPERTIES.len());
     for name in PROPERTIES {
         ids.push(
-            output
-                .prop_controller
-                .prop_infos
-                .iter()
-                .find(|info| info.prop_friendly_name == name)
-                .map(|info| info.id)
+            property_ids
+                .get(name)
+                .copied()
                 .ok_or_else(|| DemoError::Parse(format!("replay property {name} is absent")))?,
         );
     }
     let requested = ticks.iter().copied().collect::<HashSet<_>>();
+    let flashes = crate::replay_flash::collect(&output.game_events, tick_rate);
     let mut snapshots = Vec::new();
     for (steam_id, columns) in &output.df_per_player {
         if *steam_id == 0 {
@@ -195,10 +232,15 @@ pub(crate) fn read_player_snapshots(
         let selected: [Option<&PropColumn>; PROPERTIES.len()] =
             std::array::from_fn(|index| columns.get(&ids[index]));
         let column = |property: usize| selected[property];
-        let equipment_rows = column(25).and_then(|column| match column.data.as_ref()? {
-            VarVec::U32Vec(values) => Some(values),
-            _ => None,
-        });
+        let optional_column = |name: &str| property_ids.get(name).and_then(|id| columns.get(id));
+        let motion_columns = MOTION_PROPERTIES.map(optional_column);
+        let player_flashes = flashes.get(steam_id).map_or(&[][..], Vec::as_slice);
+        let flash_duration = optional_column("flash_duration");
+        let equipment_rows =
+            optional_column("replay_equipment").and_then(|column| match column.data.as_ref()? {
+                VarVec::U32Vec(values) => Some(values),
+                _ => None,
+            });
         let mut previous_equipment = None;
         for (index, tick) in observed_ticks.iter().enumerate() {
             let Some(tick) = tick.and_then(|tick| u64::try_from(tick).ok()) else {
@@ -268,6 +310,18 @@ pub(crate) fn read_player_snapshots(
                 .and_then(|equipment| equipment.weapons.iter().find(|weapon| weapon.active))
                 .and_then(ReplayInventoryItem::paint)
                 .or_else(|| paint_at(column(18), column(19), column(20), index));
+            let mut motion = read_motion(motion_columns, index);
+            if float_at(flash_duration, index).is_some_and(|duration| duration > 0.0) {
+                let end = player_flashes.partition_point(|(start, _)| *start <= tick);
+                if let Some(epoch) = player_flashes[..end].last().and_then(|&(_, epoch)| epoch) {
+                    let remaining = epoch.remaining(tick, tick_rate);
+                    if remaining > 0.0 {
+                        motion.flash_remaining = remaining;
+                        motion.flash_max_alpha = epoch.max_alpha;
+                        motion.flash_onset_tick = Some(epoch.onset);
+                    }
+                }
+            }
             snapshots.push(PlayerSnapshot {
                 steam_id: *steam_id,
                 tick,
@@ -295,15 +349,7 @@ pub(crate) fn read_player_snapshots(
                 weapon_item: unsigned_at(column(17), index)
                     .and_then(|item| u16::try_from(item).ok()),
                 weapon_paint,
-                motion: ReplayMotion {
-                    reloading: bool_at(column(26), index).ok(),
-                    airborne: bool_at(column(21), index).ok(),
-                    defusing: bool_at(column(22), index).unwrap_or(false),
-                    flash_remaining: float_at(column(23), index)
-                        .filter(|value| (0.0..=60.0).contains(value))
-                        .unwrap_or_default(),
-                    planting: bool_at(column(24), index).unwrap_or(false),
-                },
+                motion,
                 inventory,
             });
         }
@@ -318,17 +364,121 @@ pub(crate) fn read_player_snapshots(
         ));
     }
     let fires = crate::replay_weapon_fire::collect(&output.game_events);
-    let traces = match (ticks.first(), ticks.last()) {
-        (Some(&first), Some(&last)) => {
-            crate::replay_bullet_traces::collect(&output.game_events, first, last, tick_rate)
-        }
-        _ => Vec::new(),
+    let replay_roster = snapshots
+        .iter()
+        .map(|sample| sample.steam_id)
+        .collect::<HashSet<_>>();
+    let (traces, combat) = match (ticks.first(), ticks.last()) {
+        (Some(&first), Some(&last)) => (
+            crate::replay_bullet_traces::collect(&output.game_events, first, last, tick_rate),
+            crate::replay_combat::collect(&output.game_events, [first, last], |id| {
+                id.parse::<u64>()
+                    .is_ok_and(|id| replay_roster.contains(&id))
+            }),
+        ),
+        _ => (Vec::new(), crate::replay_combat::CombatEvents::default()),
     };
     Ok(ReplaySnapshots {
         players: snapshots,
         fires,
         traces,
+        combat,
     })
+}
+
+fn read_motion(
+    columns: [Option<&PropColumn>; MOTION_PROPERTIES.len()],
+    index: usize,
+) -> ReplayMotion {
+    let [
+        airborne,
+        defusing,
+        planting,
+        reloading,
+        scope,
+        zoom,
+        camera_fov,
+        base_fov,
+        move_type,
+        silencer,
+        bolt,
+        pin,
+        strength,
+        ammo,
+        weapon_handle,
+        predictable,
+        unpredictable,
+        legacy,
+        camera_punch,
+        duck_view,
+        view_offset,
+        handedness,
+        viewmodel_fov,
+        pawn_handle,
+    ] = columns;
+
+    let fov = |column| {
+        unsigned_at(column, index)
+            .and_then(|fov| u8::try_from(fov).ok())
+            .filter(|fov| (1..=180).contains(fov))
+    };
+    let scoped = bool_at(scope, index).unwrap_or(false);
+    // m_iFOV is the camera target. m_iDesiredFOV is the controller's base.
+    let fov_override = fov(camera_fov)
+        .or_else(|| fov(base_fov))
+        .filter(|&fov| fov != 90 || scoped);
+    let handle = |column| {
+        unsigned_at(column, index)
+            .and_then(|value| u32::try_from(value).ok())
+            .filter(|&value| vibe_cs_domain::valid_replay_weapon_entity(value))
+    };
+    let aim = match (
+        vector_at(predictable, index),
+        vector_at(unpredictable, index),
+    ) {
+        (None, None) => vector_at(legacy, index).unwrap_or_default(),
+        (predictable, unpredictable) => {
+            let a = predictable.unwrap_or_default();
+            let b = unpredictable.unwrap_or_default();
+            std::array::from_fn(|axis| a[axis] + b[axis])
+        }
+    };
+    let eye_offset_z = vector_at(view_offset, index)
+        .map(|offset| offset[2])
+        .filter(|z| (1.0..=128.0).contains(z))
+        .or_else(|| {
+            float_at(duck_view, index)
+            // The movement field is a delta relative to the 64-unit standing eye height.
+            .filter(|z| (-18.0..=0.0).contains(z)).map(|z| 64.0 + z)
+        });
+
+    ReplayMotion {
+        reloading: bool_at(reloading, index).ok(),
+        airborne: bool_at(airborne, index).ok(),
+        defusing: bool_at(defusing, index).unwrap_or(false),
+        planting: bool_at(planting, index).unwrap_or(false),
+        scoped,
+        zoom_level: unsigned_at(zoom, index)
+            .filter(|&zoom| zoom <= 2)
+            .and_then(|zoom| u8::try_from(zoom).ok())
+            .unwrap_or_default(),
+        fov_override,
+        on_ladder: integer_at(move_type, index) == Some(MOVETYPE_LADDER),
+        silencer_on: bool_at(silencer, index).ok(),
+        needs_bolt_action: bool_at(bolt, index).unwrap_or(false),
+        pin_pulled: bool_at(pin, index).unwrap_or(false),
+        throw_strength: float_at(strength, index).filter(|value| (0.0..=1.0).contains(value)),
+        active_weapon_ammo: unsigned_at(ammo, index).and_then(|value| u16::try_from(value).ok()),
+        active_weapon_entity: handle(weapon_handle),
+        pawn_entity: handle(pawn_handle),
+        aim_punch_pitch: aim[0].clamp(-256.0, 255.992_19),
+        aim_punch_yaw: aim[1].clamp(-256.0, 255.992_19),
+        view_punch: vector_at(camera_punch, index),
+        eye_offset_z,
+        left_handed: bool_at(handedness, index).ok(),
+        viewmodel_fov: float_at(viewmodel_fov, index).filter(|value| (1.0..=180.0).contains(value)),
+        ..ReplayMotion::default()
+    }
 }
 
 fn decode_equipment(words: &[u32]) -> Option<ReplayInventory> {
@@ -432,6 +582,19 @@ fn float_at(column: Option<&PropColumn>, index: usize) -> Option<f32> {
         Some(VarVec::F32(values)) => values.get(index).copied().flatten(),
         _ => None,
     }
+}
+
+const MOVETYPE_LADDER: i64 = 9;
+
+fn vector_at(column: Option<&PropColumn>, index: usize) -> Option<[f32; 3]> {
+    let Some(VarVec::XYZVec(values)) = column?.data.as_ref() else {
+        return None;
+    };
+    values.get(index).copied().flatten().filter(|values| {
+        values
+            .iter()
+            .all(|value| (-256.0..=255.992_19).contains(value))
+    })
 }
 
 fn duck_at(column: Option<&PropColumn>, index: usize) -> Option<f32> {

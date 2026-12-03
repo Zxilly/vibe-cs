@@ -128,6 +128,9 @@ pub struct ReplayCacheMetadata {
 pub struct ReplayPayload {
     pub he_detonations: Vec<vibe_cs_domain::ReplayHeDetonation>,
     pub bullet_traces: Vec<vibe_cs_domain::ReplayBulletTrace>,
+    pub hurt_events: Vec<vibe_cs_domain::ReplayHurtEvent>,
+    pub death_events: Vec<vibe_cs_domain::ReplayDeathEvent>,
+    pub grenade_throw_events: Vec<vibe_cs_domain::ReplayGrenadeThrowEvent>,
     pub frames: Vec<ReplayFrame>,
     pub fidelity: ReplayFidelityMetadata,
     pub cache: ReplayCacheMetadata,

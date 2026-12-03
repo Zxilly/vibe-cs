@@ -166,15 +166,17 @@ fn validate_artifact(
     request: &RoundReplayRequest,
 ) -> Result<(), DomainError> {
     let metadata = &artifact.metadata;
+    let start = artifact.frames.first().map_or(0, |frame| frame.tick);
+    let end = artifact.frames.last().map_or(0, |frame| frame.tick);
     if !vibe_cs_domain::valid_he_detonations(
         &artifact.he_detonations,
-        artifact.frames.first().map_or(0, |frame| frame.tick),
-        artifact.frames.last().map_or(0, |frame| frame.tick),
+        start,
+        end,
         metadata.tick_rate,
     ) || !vibe_cs_domain::valid_bullet_traces(
         &artifact.bullet_traces,
-        artifact.frames.first().map_or(0, |frame| frame.tick),
-        artifact.frames.last().map_or(0, |frame| frame.tick),
+        start,
+        end,
         metadata.tick_rate,
     ) || metadata.producer_run_id != request.producer_run_id
         || metadata.demo_id != request.demo_id
@@ -214,6 +216,17 @@ fn validate_artifact(
         .iter()
         .map(|player| (player.steam_id.as_str(), player))
         .collect::<std::collections::BTreeMap<_, _>>();
+    if !vibe_cs_domain::valid_replay_combat_events(
+        &artifact.hurt_events,
+        &artifact.death_events,
+        &artifact.grenade_throw_events,
+        [start, end],
+        |id| roster.contains_key(id),
+    ) {
+        return Err(DomainError::InvalidInput(
+            "round replay cache combat event mismatch".to_owned(),
+        ));
+    }
     let mut previous_tick = None;
     for frame in &artifact.frames {
         if !(request.start_tick..=request.end_tick).contains(&frame.tick)
@@ -253,6 +266,7 @@ fn validate_artifact(
                 || player.current_equipment_value > 100_000
                 || player.round_start_equipment_value > 100_000
                 || player.alive != (player.life_state == 0 && player.health > 0)
+                || !player.motion.valid_at_tick(frame.tick)
                 || player.active_weapon_name.as_ref().is_some_and(|weapon| {
                     weapon.len() > 128 || weapon.chars().any(char::is_control)
                 })
@@ -369,12 +383,15 @@ mod tests {
                 round_start_equipment_value: 200,
                 has_helmet: false,
                 active_weapon_name: None,
-                reloading: None,
+                motion: vibe_cs_domain::ReplayMotion::default(),
             })
             .collect::<Vec<_>>();
         RoundReplayArtifact {
             he_detonations: Vec::new(),
             bullet_traces: Vec::new(),
+            hurt_events: Vec::new(),
+            death_events: Vec::new(),
+            grenade_throw_events: Vec::new(),
             metadata: RoundReplayMetadata {
                 producer_run_id: request.producer_run_id,
                 demo_id: request.demo_id,

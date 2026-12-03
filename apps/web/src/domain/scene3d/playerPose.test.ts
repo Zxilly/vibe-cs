@@ -6,6 +6,7 @@ import {
 } from '../../data/playerAssetBinary';
 import { mockAgentModel, mockPlayerKit, mockWeaponModel } from '../../dev/mockPlayerAssets';
 import type { ReplayFrameRecord, ReplayPlayerRecord } from '../../shared/desktop/dto';
+import { replayMotion } from '../../test/fixtures/matchAnalysis';
 import { PlayerFigures } from './playerFigures';
 import { inventoryWeaponKey } from './playerLooks';
 import {
@@ -212,8 +213,8 @@ describe('third-person weapon poses', () => {
   function actionFrame(tick: number, reloading: boolean, shot?: number, item = 9): ReplayFrameRecord {
     return {
       tick, projectiles: [], bomb: null,
-      players: [player('p', [tick, 0, 0], { weapon_item: item, motion: { airborne: false, defusing: false, planting: false, flash_remaining: 0, reloading } })],
-      weapon_fires: shot === undefined ? [] : [{ player_id: 'p', tick: shot, weapon_item: item }],
+      players: [player('p', [tick, 0, 0], { weapon_item: item, motion: replayMotion({ reloading }) })],
+      weapon_fires: shot === undefined ? [] : [{ player_id: 'p', tick: shot, weapon_item: item, silenced: false, weapon_entity: null }],
     };
   }
 
@@ -360,7 +361,7 @@ describe('player motion on the mock kit', () => {
     const replayFrames: ReplayFrameRecord[] = Array.from({ length: 6 }, (_, index) => ({
       tick: index * 8, projectiles: [], bomb: null,
       players: [player('p', index < 4 ? [100, 20, index === 0 ? 15 : 10] : [0, 0, -2000], {
-        alive: index < 3, motion: { airborne: index === 0, defusing: index === 1, planting: false, flash_remaining: index === 2 ? 1 : 0 },
+        alive: index < 3, motion: replayMotion({ airborne: index === 0, defusing: index === 1, flash_remaining: index === 2 ? 1 : 0 }),
       })],
     }));
     const table = playerMotion(rig, replayFrames, TICK_RATE);

@@ -191,6 +191,36 @@ impl<'a> SecondPassParser<'a> {
         Ok(())
     }
 
+    /// Emit actual duration writes before pose sampling, with the packet's final
+    /// max alpha. Full packet baselines must not turn stale durations into flashes.
+    pub(crate) fn emit_replay_flash_writes(&mut self) -> Result<(), DemoParserError> {
+        let (duration_id, alpha_id) = self.replay_flash_fields.expect("flash writes require capture");
+        let mut writes = std::mem::take(&mut self.replay_flash_writes);
+        for entity in writes.drain(..) {
+            let Some(steamid) = self.players.get(&entity).and_then(|player| player.steamid).filter(|&id| id != 0) else {
+                continue;
+            };
+            if !self.wanted_players.is_empty() && !self.wanted_players.contains(&steamid) {
+                continue;
+            }
+            let Ok(duration) = self.get_prop_from_ent(&duration_id, &entity) else {
+                continue;
+            };
+            let alpha = alpha_id.and_then(|id| self.get_prop_from_ent(&id, &entity).ok());
+            self.push_game_event(GameEvent {
+                name: "replay_flash".into(),
+                tick: self.tick,
+                fields: vec![
+                    EventField { name: "steamid".into(), data: Some(Variant::U64(steamid)) },
+                    EventField { name: "duration".into(), data: Some(duration) },
+                    EventField { name: "max_alpha".into(), data: alpha },
+                ],
+            })?;
+        }
+        self.replay_flash_writes = writes;
+        Ok(())
+    }
+
     pub fn parse_event(&mut self, bytes: &[u8]) -> Result<Option<GameEvent>, DemoParserError> {
         if self.wanted_events.len() == 0 && self.wanted_events.first() != Some(&"all".to_string()) {
             return Ok(None);

@@ -814,7 +814,10 @@ fn decode_round_replay_envelope(bytes: &[u8]) -> Result<RoundReplayArtifact, Str
     let version = u16::from_le_bytes([bytes[4], bytes[5]]);
     let flags = u16::from_le_bytes([bytes[6], bytes[7]]);
     let payload_length = u32::from_le_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]) as usize;
-    if version != 2 || flags != 0 || payload_length != bytes.len() - ROUND_REPLAY_ENVELOPE_BYTES {
+    if version != vibe_cs_domain::ROUND_REPLAY_WIRE_VERSION
+        || flags != 0
+        || payload_length != bytes.len() - ROUND_REPLAY_ENVELOPE_BYTES
+    {
         return Err("selected-round replay has an unsupported envelope".to_owned());
     }
     rmp_serde::from_slice(&bytes[ROUND_REPLAY_ENVELOPE_BYTES..])
@@ -2276,6 +2279,9 @@ mod tests {
         RoundReplayArtifact {
             he_detonations: Vec::new(),
             bullet_traces: Vec::new(),
+            hurt_events: Vec::new(),
+            death_events: Vec::new(),
+            grenade_throw_events: Vec::new(),
             metadata: RoundReplayMetadata {
                 producer_run_id: Uuid::from_u128(1),
                 demo_id: Uuid::from_u128(2),
@@ -2333,7 +2339,7 @@ mod tests {
                         round_start_equipment_value: 4_000,
                         has_helmet: true,
                         active_weapon_name: Some("ak47".to_owned()),
-                        reloading: None,
+                        motion: vibe_cs_domain::ReplayMotion::default(),
                     }],
                 })
                 .collect(),

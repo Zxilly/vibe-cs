@@ -7,4 +7,6 @@ export type ReplayWeaponFire = {
   player_id: string;
   tick: number;
   weapon_item: number;
+  silenced: boolean;
+  weapon_entity: number | null;
 };

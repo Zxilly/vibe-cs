@@ -1,4 +1,5 @@
 use std::{
+    collections::HashSet,
     ffi::{OsStr, OsString},
     future::Future,
     io::{BufReader, BufWriter, ErrorKind, Write as _},
@@ -51,6 +52,9 @@ pub(crate) struct ReplayCache {
 struct CacheDocument {
     he_detonations: Vec<vibe_cs_domain::ReplayHeDetonation>,
     bullet_traces: Vec<vibe_cs_domain::ReplayBulletTrace>,
+    hurt_events: Vec<vibe_cs_domain::ReplayHurtEvent>,
+    death_events: Vec<vibe_cs_domain::ReplayDeathEvent>,
+    grenade_throw_events: Vec<vibe_cs_domain::ReplayGrenadeThrowEvent>,
     key: String,
     content_sha256: String,
     analysis_sha256: String,
@@ -136,6 +140,9 @@ impl ReplayCache {
             return Ok(ReplayPayload {
                 he_detonations: artifact.he_detonations,
                 bullet_traces: artifact.bullet_traces,
+                hurt_events: artifact.hurt_events,
+                death_events: artifact.death_events,
+                grenade_throw_events: artifact.grenade_throw_events,
                 frames: artifact.frames,
                 fidelity: artifact.fidelity,
                 cache: ReplayCacheMetadata {
@@ -161,6 +168,9 @@ impl ReplayCache {
             return Ok(ReplayPayload {
                 he_detonations: cached.document.he_detonations,
                 bullet_traces: cached.document.bullet_traces,
+                hurt_events: cached.document.hurt_events,
+                death_events: cached.document.death_events,
+                grenade_throw_events: cached.document.grenade_throw_events,
                 frames: cached.document.frames,
                 fidelity: cached.document.fidelity,
                 cache: ReplayCacheMetadata {
@@ -180,6 +190,9 @@ impl ReplayCache {
         let document = CacheDocument {
             he_detonations: artifact.he_detonations,
             bullet_traces: artifact.bullet_traces,
+            hurt_events: artifact.hurt_events,
+            death_events: artifact.death_events,
+            grenade_throw_events: artifact.grenade_throw_events,
             key: key.clone(),
             content_sha256,
             analysis_sha256,
@@ -201,6 +214,9 @@ impl ReplayCache {
         Ok(ReplayPayload {
             he_detonations: document.he_detonations,
             bullet_traces: document.bullet_traces,
+            hurt_events: document.hurt_events,
+            death_events: document.death_events,
+            grenade_throw_events: document.grenade_throw_events,
             frames: document.frames,
             fidelity: document.fidelity,
             cache: ReplayCacheMetadata {
@@ -306,6 +322,13 @@ impl ReplayCache {
                 && document.frame_count == document.frames.len()
                 && frames_are_valid(&document.frames)
                 && fidelity_is_valid(&document.fidelity, &document.frames)
+                && combat_events_are_valid(
+                    &document.frames,
+                    &document.fidelity,
+                    &document.hurt_events,
+                    &document.death_events,
+                    &document.grenade_throw_events,
+                )
                 && vibe_cs_domain::valid_bullet_traces(
                     &document.bullet_traces,
                     document.fidelity.start_tick,
@@ -413,6 +436,13 @@ fn validate_generated_artifact(artifact: &ReplayArtifact) -> Result<(), DomainEr
         artifact.fidelity.tick_rate,
     ) && frames_are_valid(&artifact.frames)
         && fidelity_is_valid(&artifact.fidelity, &artifact.frames)
+        && combat_events_are_valid(
+            &artifact.frames,
+            &artifact.fidelity,
+            &artifact.hurt_events,
+            &artifact.death_events,
+            &artifact.grenade_throw_events,
+        )
     {
         Ok(())
     } else {
@@ -421,6 +451,30 @@ fn validate_generated_artifact(artifact: &ReplayArtifact) -> Result<(), DomainEr
                 .to_owned(),
         ))
     }
+}
+
+fn combat_events_are_valid(
+    frames: &[ReplayFrame],
+    fidelity: &ReplayFidelityMetadata,
+    hurt: &[vibe_cs_domain::ReplayHurtEvent],
+    death: &[vibe_cs_domain::ReplayDeathEvent],
+    throws: &[vibe_cs_domain::ReplayGrenadeThrowEvent],
+) -> bool {
+    if hurt.is_empty() && death.is_empty() && throws.is_empty() {
+        return true;
+    }
+    let roster = frames
+        .iter()
+        .flat_map(|frame| &frame.players)
+        .map(|player| player.id.as_str())
+        .collect::<HashSet<_>>();
+    vibe_cs_domain::valid_replay_combat_events(
+        hurt,
+        death,
+        throws,
+        [fidelity.start_tick, fidelity.end_tick],
+        |id| roster.contains(id),
+    )
 }
 
 fn fidelity_is_valid(fidelity: &ReplayFidelityMetadata, frames: &[ReplayFrame]) -> bool {
@@ -479,6 +533,9 @@ fn frames_are_valid(frames: &[ReplayFrame]) -> bool {
                 || !player.pitch.is_finite()
                 || !(0.0..=1.0).contains(&player.duck)
                 || player
+                    .motion
+                    .is_some_and(|motion| !motion.valid_at_tick(frame.tick))
+                || player
                     .weapon_paint
                     .is_some_and(|paint| paint.kit == 0 || !(0.0..=1.0).contains(&paint.wear))
         }) || frame.projectiles.iter().any(|effect| {
@@ -523,7 +580,7 @@ fn normalized_sha256(value: Option<&str>) -> Option<String> {
 }
 
 fn cache_key(content_sha256: &str, analysis_sha256: &str) -> String {
-    hex_digest(format!("replay-cache-v18\0{content_sha256}\0{analysis_sha256}").as_bytes())
+    hex_digest(format!("replay-cache-v19\0{content_sha256}\0{analysis_sha256}").as_bytes())
 }
 
 fn analysis_digest(analysis: &MatchAnalysis) -> Result<String, DomainError> {
@@ -597,6 +654,9 @@ mod tests {
         let document = CacheDocument {
             he_detonations: Vec::new(),
             bullet_traces: Vec::new(),
+            hurt_events: Vec::new(),
+            death_events: Vec::new(),
+            grenade_throw_events: Vec::new(),
             key: "a".repeat(64),
             content_sha256: "b".repeat(64),
             analysis_sha256: "c".repeat(64),
@@ -689,6 +749,9 @@ mod tests {
         ReplayArtifact {
             he_detonations: Vec::new(),
             bullet_traces: Vec::new(),
+            hurt_events: Vec::new(),
+            death_events: Vec::new(),
+            grenade_throw_events: Vec::new(),
             frames: frames(),
             fidelity: ReplayFidelityMetadata {
                 mode: ReplayFidelityMode::EntitySnapshots,
@@ -732,6 +795,9 @@ mod tests {
         let artifact = ReplayArtifact {
             he_detonations: Vec::new(),
             bullet_traces: Vec::new(),
+            hurt_events: Vec::new(),
+            death_events: Vec::new(),
+            grenade_throw_events: Vec::new(),
             fidelity: ReplayFidelityMetadata {
                 mode: ReplayFidelityMode::EntitySnapshots,
                 tick_rate: 64.0,
@@ -786,6 +852,9 @@ mod tests {
         let artifact = ReplayArtifact {
             he_detonations: Vec::new(),
             bullet_traces: Vec::new(),
+            hurt_events: Vec::new(),
+            death_events: Vec::new(),
+            grenade_throw_events: Vec::new(),
             fidelity: ReplayFidelityMetadata {
                 mode: ReplayFidelityMode::EntitySnapshots,
                 tick_rate: 64.0,

@@ -604,6 +604,107 @@ pub struct ReplayWeaponFire {
     pub player_id: String,
     pub tick: u64,
     pub weapon_item: u16,
+    pub silenced: bool,
+    pub weapon_entity: Option<u32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, TS)]
+#[serde(deny_unknown_fields)]
+#[ts(export)]
+pub struct ReplayHurtEvent {
+    pub tick: u64,
+    pub victim_player_id: String,
+    pub attacker_player_id: Option<String>,
+    pub hitgroup: u8,
+    pub damage: u16,
+    pub headshot: bool,
+    pub armor_damage: u16,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, TS)]
+#[serde(deny_unknown_fields)]
+#[ts(export)]
+pub struct ReplayDeathEvent {
+    pub tick: u64,
+    pub victim_player_id: String,
+    pub attacker_player_id: Option<String>,
+    pub weapon_item: Option<u16>,
+    pub hitgroup: Option<u8>,
+    pub headshot: bool,
+    pub penetrated: u8,
+    pub noscope: bool,
+    pub throughsmoke: bool,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum ReplayGrenadeKind {
+    Flash,
+    He,
+    Smoke,
+    Molotov,
+    Decoy,
+    Incendiary,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, TS)]
+#[serde(deny_unknown_fields)]
+#[ts(export)]
+pub struct ReplayGrenadeThrowEvent {
+    pub tick: u64,
+    pub player_id: String,
+    pub kind: ReplayGrenadeKind,
+    pub strength: Option<f32>,
+}
+
+pub const REPLAY_MAX_COMBAT_EVENTS_PER_KIND: usize = 100_000;
+
+fn valid_replay_event_ticks(
+    mut ticks: impl ExactSizeIterator<Item = u64>,
+    start: u64,
+    end: u64,
+) -> bool {
+    let mut previous = start;
+    ticks.len() <= REPLAY_MAX_COMBAT_EVENTS_PER_KIND
+        && ticks.all(|tick| {
+            let valid = (previous..=end).contains(&tick);
+            previous = tick;
+            valid
+        })
+}
+
+/// Shared validation for the sparse event tables in replay artifacts and ARPL.
+#[must_use]
+pub fn valid_replay_combat_events(
+    hurt: &[ReplayHurtEvent],
+    death: &[ReplayDeathEvent],
+    throws: &[ReplayGrenadeThrowEvent],
+    [start, end]: [u64; 2],
+    has_player: impl Fn(&str) -> bool,
+) -> bool {
+    valid_replay_event_ticks(hurt.iter().map(|event| event.tick), start, end)
+        && valid_replay_event_ticks(death.iter().map(|event| event.tick), start, end)
+        && valid_replay_event_ticks(throws.iter().map(|event| event.tick), start, end)
+        && hurt.iter().all(|event| {
+            has_player(&event.victim_player_id)
+                && event.attacker_player_id.as_deref().is_none_or(&has_player)
+                && event.headshot == (event.hitgroup == 1)
+        })
+        && death.iter().all(|event| {
+            has_player(&event.victim_player_id)
+                && event.attacker_player_id.as_deref().is_none_or(&has_player)
+                && event.hitgroup != Some(u8::MAX)
+                && event
+                    .weapon_item
+                    .is_none_or(|item| item != 0 && item != u16::MAX)
+        })
+        && throws.iter().all(|event| {
+            has_player(&event.player_id)
+                && event
+                    .strength
+                    .is_none_or(|strength| (0.0..=1.0).contains(&strength))
+        })
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, TS)]
@@ -635,6 +736,9 @@ pub struct ReplayFidelityMetadata {
 pub struct ReplayArtifact {
     pub he_detonations: Vec<ReplayHeDetonation>,
     pub bullet_traces: Vec<ReplayBulletTrace>,
+    pub hurt_events: Vec<ReplayHurtEvent>,
+    pub death_events: Vec<ReplayDeathEvent>,
+    pub grenade_throw_events: Vec<ReplayGrenadeThrowEvent>,
     #[serde(with = "crate::compact_replay_frames")]
     pub frames: Vec<ReplayFrame>,
     pub fidelity: ReplayFidelityMetadata,
@@ -680,9 +784,13 @@ pub struct ReplayPlayer {
     pub inventory: Option<Arc<ReplayInventory>>,
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, TS)]
+#[derive(Debug, Default, Clone, Copy, Serialize, Deserialize, PartialEq, TS)]
 #[serde(deny_unknown_fields)]
 #[ts(export)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent recorded flags can coexist in the same sample"
+)]
 pub struct ReplayMotion {
     pub airborne: Option<bool>,
     pub planting: bool,
@@ -692,6 +800,58 @@ pub struct ReplayMotion {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub reloading: Option<bool>,
+    pub scoped: bool,
+    pub zoom_level: u8,
+    pub fov_override: Option<u8>,
+    pub on_ladder: bool,
+    pub silencer_on: Option<bool>,
+    pub needs_bolt_action: bool,
+    pub pin_pulled: bool,
+    pub throw_strength: Option<f32>,
+    pub active_weapon_ammo: Option<u16>,
+    /// Full Source 2 network handle, including the entity slot's serial.
+    pub active_weapon_entity: Option<u32>,
+    /// The controller's current pawn handle, including its incarnation serial.
+    pub pawn_entity: Option<u32>,
+    pub aim_punch_pitch: f32,
+    pub aim_punch_yaw: f32,
+    pub view_punch: Option<[f32; 3]>,
+    pub flash_max_alpha: f32,
+    pub flash_onset_tick: Option<u64>,
+    pub eye_offset_z: Option<f32>,
+    pub left_handed: Option<bool>,
+    pub viewmodel_fov: Option<f32>,
+}
+
+impl ReplayMotion {
+    #[must_use]
+    pub fn valid_at_tick(&self, tick: u64) -> bool {
+        self.zoom_level <= 2
+            && self.fov_override.is_none_or(|fov| (1..=180).contains(&fov))
+            && self.throw_strength.is_none_or(|v| (0.0..=1.0).contains(&v))
+            && self
+                .active_weapon_entity
+                .is_none_or(valid_replay_weapon_entity)
+            && self.pawn_entity.is_none_or(valid_replay_weapon_entity)
+            && [self.aim_punch_pitch, self.aim_punch_yaw]
+                .into_iter()
+                .chain(self.view_punch.into_iter().flatten())
+                .all(|angle| (-256.0..=255.992_19).contains(&angle))
+            && (0.0..=60.0).contains(&self.flash_remaining)
+            && (0.0..=255.0).contains(&self.flash_max_alpha)
+            && self.flash_onset_tick.is_none_or(|onset| {
+                onset <= tick && onset < u64::from(u32::MAX) && self.flash_remaining > 0.0
+            })
+            && self.eye_offset_z.is_none_or(|z| (0.0..=128.0).contains(&z))
+            && self
+                .viewmodel_fov
+                .is_none_or(|fov| (1.0..=180.0).contains(&fov))
+    }
+}
+
+#[must_use]
+pub fn valid_replay_weapon_entity(handle: u32) -> bool {
+    (1..0x00ff_ffff).contains(&handle) && (handle & 0x3fff) != 0
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Hash, TS)]
@@ -1120,6 +1280,9 @@ mod tests {
         ReplayArtifact {
             he_detonations: Vec::new(),
             bullet_traces: Vec::new(),
+            hurt_events: Vec::new(),
+            death_events: Vec::new(),
+            grenade_throw_events: Vec::new(),
             frames: vec![ReplayFrame {
                 tick: 100,
                 players: vec![ReplayPlayer {

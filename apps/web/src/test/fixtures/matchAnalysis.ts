@@ -23,6 +23,7 @@ import type {
   EvidenceAnnotation,
   HeatPointRecord,
   LlmReviewResult,
+  ReplayMotion,
   Paginated,
   RadarOverviewRecord,
   ReplayFrameRecord,
@@ -86,6 +87,9 @@ export const REPLAY_FRAMES: readonly ReplayFrameRecord[] = Array.from({ length: 
 export const REPLAY: ReplayPayload = {
   he_detonations: [],
   bullet_traces: [],
+  hurt_events: [],
+  death_events: [],
+  grenade_throw_events: [],
   frames: [...REPLAY_FRAMES],
   fidelity: {
     mode: 'entity_snapshots',
@@ -97,6 +101,17 @@ export const REPLAY: ReplayPayload = {
   },
   cache: { state: 'hit', key: 'k', bytes: 1_024, generated_at: null, repaired: false, reason: null },
 };
+
+export function replayMotion(overrides: Partial<ReplayMotion> = {}): ReplayMotion {
+  return {
+    airborne: false, planting: false, defusing: false, flash_remaining: 0,
+    scoped: false, zoom_level: 0, fov_override: null, on_ladder: false, silencer_on: null,
+    needs_bolt_action: false, pin_pulled: false, throw_strength: null, active_weapon_ammo: null,
+    active_weapon_entity: null, pawn_entity: null, aim_punch_pitch: 0, aim_punch_yaw: 0,
+    view_punch: null, flash_max_alpha: 0, flash_onset_tick: null, eye_offset_z: null,
+    left_handed: null, viewmodel_fov: null, ...overrides,
+  };
+}
 
 /* ── the analysis document ───────────────────────────────────────────────── */
 

@@ -209,6 +209,8 @@ pub struct SecondPassParser<'a> {
     pub teams: Teams,
     pub huffman_lookup_table: &'a [(u8, u8)],
     pub game_events: Vec<GameEvent>,
+    pub(crate) replay_flash_fields: Option<(u32, Option<u32>)>,
+    pub(crate) replay_flash_writes: Vec<i32>,
     pub smoke_updates: Vec<crate::parse_demo::SmokeJournalUpdate>,
     pub string_tables: Arc<Vec<StringTable>>,
     pub rules_entity_id: Option<i32>,
@@ -388,6 +390,14 @@ impl<'a> SecondPassParser<'a> {
             .extend(vec!["tick".to_owned(), "steamid".to_owned(), "name".to_owned()]);
         let args: Vec<String> = env::args().collect();
         let debug = if args.len() > 2 { args[2] == "true" } else { false };
+        let replay_flash_fields = if first_pass_output.settings.wanted_events.iter().any(|name| name == "replay_flash") {
+            let ids = &first_pass_output.prop_controller.name_to_id;
+            ids.get("CCSPlayerPawn.m_flFlashDuration").map(|&duration| {
+                (duration, ids.get("CCSPlayerPawn.m_flFlashMaxAlpha").copied())
+            })
+        } else {
+            None
+        };
 
         Ok(SecondPassParser {
             max_decompressed_frame_bytes,
@@ -436,6 +446,8 @@ impl<'a> SecondPassParser<'a> {
             players: BTreeMap::default(),
             output: AHashMap::default(),
             game_events: vec![],
+            replay_flash_fields,
+            replay_flash_writes: Vec::new(),
             smoke_updates: Vec::new(),
             wanted_events: first_pass_output.settings.wanted_events.clone(),
             parse_entities: first_pass_output.settings.parse_ents,

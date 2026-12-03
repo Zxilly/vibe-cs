@@ -1478,7 +1478,7 @@ mod tests {
                 let scene = to_bytes(response.into_body(), 16 * 1024 * 1024)
                     .await
                     .unwrap();
-                assert_eq!(&scene[..8], b"ARPL\x0b\0\x01\0");
+                assert_eq!(&scene[..8], b"ARPL\x0c\0\x01\0");
                 if let Ok(output) = std::env::var("VIBE_CAMERA_SCENE_OUTPUT") {
                     std::fs::write(output, &scene).unwrap();
                 }
@@ -1633,6 +1633,12 @@ mod tests {
         assert_eq!(cached.fidelity, generated.fidelity);
         assert_eq!(generated.bullet_traces.len(), 349);
         assert_eq!(cached.bullet_traces, generated.bullet_traces);
+        assert_eq!(generated.hurt_events.len(), 491);
+        assert_eq!(generated.death_events.len(), 134);
+        assert_eq!(generated.grenade_throw_events.len(), 453);
+        assert_eq!(cached.hurt_events, generated.hurt_events);
+        assert_eq!(cached.death_events, generated.death_events);
+        assert_eq!(cached.grenade_throw_events, generated.grenade_throw_events);
         assert!(!task_dir.exists());
         assert_ne!(round_frames, [] as [&vibe_cs_domain::ReplayFrame; 0]);
         assert!(players.contains("FalleN"));
@@ -1668,23 +1674,22 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "requires VIBE_CS_REAL_APP_DATA_DIR with the imported Major M1 analysis"]
+    #[ignore = "requires VIBE_CS_REAL_DEMO_DIR, VIBE_CS_REAL_ANALYSIS_JSON and VIBE_CS_REAL_WORKER"]
     async fn real_major_m1_round_20_dense_replay_is_exact_run_bound_and_cached() {
-        let data_dir = PathBuf::from(
-            std::env::var("VIBE_CS_REAL_APP_DATA_DIR")
-                .expect("VIBE_CS_REAL_APP_DATA_DIR points at a copied app-data directory"),
-        );
-        let run_id = std::env::var("VIBE_CS_REAL_RUN_ID")
-            .unwrap_or_else(|_| "9505732b-a35f-47e3-b1bf-166cc2d9960a".to_owned())
-            .parse::<Uuid>()
-            .expect("VIBE_CS_REAL_RUN_ID is a UUID");
-        let storage = vibe_cs_storage::Storage::open(data_dir.join("vibe-cs.db"))
-            .await
-            .expect("open copied desktop storage");
+        let (storage, _, demo, worker) = real_major_fixture().await;
+        let runs = storage.list_analysis_runs(demo.id).await.unwrap();
+        let [run] = runs.as_slice() else {
+            panic!("exactly one completed producer")
+        };
+        let run_id = run.id;
         let temporary = TempDir::new().expect("temporary runtime directories");
         let cache_dir = temporary.path().join("replay-cache");
-        let port =
-            RuntimeAnalysisPort::new(storage, temporary.path().join("tasks"), cache_dir.clone());
+        let port = RuntimeAnalysisPort::new_with_worker(
+            storage,
+            temporary.path().join("tasks"),
+            cache_dir.clone(),
+            Some(worker),
+        );
 
         let first = port
             .replay_round(run_id, 20)
@@ -1695,8 +1700,10 @@ mod tests {
             .await
             .expect("read exact selected-round replay cache");
 
-        assert_eq!(first.metadata, second.metadata);
-        assert_eq!(first.frames.len(), second.frames.len());
+        assert!(
+            first == second,
+            "round cache preserves POV and combat event tables"
+        );
         assert_eq!(first.metadata.producer_run_id, run_id);
         assert_eq!(first.metadata.round, 20);
         assert_eq!(first.metadata.start_tick, 156_234);
@@ -1704,6 +1711,14 @@ mod tests {
         assert!(first.metadata.event_tick_count > 0);
         assert!(first.frames.len() >= 319);
         assert!(first.frames.iter().all(|frame| frame.players.len() == 10));
+        assert_eq!(
+            (
+                first.hurt_events.len(),
+                first.death_events.len(),
+                first.grenade_throw_events.len()
+            ),
+            (14, 5, 14)
+        );
         assert_eq!(
             std::fs::read_dir(cache_dir.join("rounds"))
                 .expect("round cache directory")

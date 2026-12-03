@@ -9,4 +9,29 @@ export type ReplayMotion = {
    * The active weapon's observed reload state, when available.
    */
   reloading?: boolean;
+  scoped: boolean;
+  zoom_level: number;
+  fov_override: number | null;
+  on_ladder: boolean;
+  silencer_on: boolean | null;
+  needs_bolt_action: boolean;
+  pin_pulled: boolean;
+  throw_strength: number | null;
+  active_weapon_ammo: number | null;
+  /**
+   * Full Source 2 network handle, including the entity slot's serial.
+   */
+  active_weapon_entity: number | null;
+  /**
+   * The controller's current pawn handle, including its incarnation serial.
+   */
+  pawn_entity: number | null;
+  aim_punch_pitch: number;
+  aim_punch_yaw: number;
+  view_punch: [number, number, number] | null;
+  flash_max_alpha: number;
+  flash_onset_tick: number | null;
+  eye_offset_z: number | null;
+  left_handed: boolean | null;
+  viewmodel_fov: number | null;
 };

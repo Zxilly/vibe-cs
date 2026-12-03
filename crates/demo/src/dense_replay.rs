@@ -154,6 +154,9 @@ pub fn extract_replay(
     cancellation.check()?;
     Ok(ReplayArtifact {
         bullet_traces: sample.traces,
+        hurt_events: sample.combat.hurt,
+        death_events: sample.combat.death,
+        grenade_throw_events: sample.combat.throws,
         he_detonations: crate::replay::he_detonations(
             &events,
             frames.first().map_or(0, |f| f.tick),

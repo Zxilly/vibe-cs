@@ -30,6 +30,8 @@ import {
   pathStride,
   playerMarkers,
   replayEventRows,
+  replayEventsBetween,
+  replayPlayerPov,
   roundBounds,
   roundEvents,
   sliceReplay,
@@ -41,6 +43,7 @@ import {
   REPLAY_FRAMES,
   ROUND_21,
   TICK_RATE,
+  replayMotion,
 } from '../../test/fixtures/matchAnalysis';
 
 describe('roundBounds', () => {
@@ -89,6 +92,21 @@ describe('sliceReplay', () => {
 
   it('is null when the round does not overlap the stream at all', () => {
     expect(sliceReplay(REPLAY, { startTick: 10, endTick: 900 })).toBeNull();
+  });
+
+  it('indexes exact combat ticks by affected player within the selected range', () => {
+    const tick = 149_040;
+    const hurt = { tick, victim_player_id: 'kael', attacker_player_id: 'sable', hitgroup: 1, damage: 100, armor_damage: 3, headshot: true };
+    const death = { tick, victim_player_id: 'kael', attacker_player_id: 'sable', hitgroup: 1, weapon_item: 7,
+      headshot: true, penetrated: 0, noscope: false, throughsmoke: false };
+    const thrown = { tick, player_id: 'sable', kind: 'flash' as const, strength: 1 };
+    const slice = sliceReplay({ ...REPLAY, hurt_events: [{ ...hurt, tick: tick - 1 }, hurt], death_events: [death],
+      grenade_throw_events: [thrown] }, { startTick: tick, endTick: tick + 30 })!;
+    expect(replayEventsBetween(slice.hurtEvents, tick, tick)).toEqual([hurt]);
+    expect(slice.hurtEventsByPlayer.get('kael')).toEqual([hurt]);
+    expect(slice.hurtEventsByPlayer.get('sable')).toEqual([hurt]);
+    expect(slice.deathEventsByPlayer.get('kael')).toEqual([death]);
+    expect(slice.grenadeThrowEventsByPlayer.get('sable')).toEqual([thrown]);
   });
 
   it('is null for a payload with no usable range', () => {
@@ -143,6 +161,41 @@ describe('replay presentation interpolation', () => {
     expect(frame.projectiles[0]?.position).toEqual([8, 0, 40]);
     expect(interpolateReplayFrame(frames, 16, 64)?.players[0]?.health).toBe(40);
     expect(frames[0]?.players[0]?.position).toEqual([0, 0, 0]);
+  });
+  it('decays flash at fractional ticks and lerps punch while holding discrete weapon state', () => {
+    const samples = structuredClone(frames);
+    const left = samples[0]!.players[0]!;
+    const right = samples[1]!.players[0]!;
+    left.motion = replayMotion({ active_weapon_entity: 1, active_weapon_ammo: 5, aim_punch_pitch: -1,
+      aim_punch_yaw: 1, flash_remaining: 2, flash_max_alpha: 200, flash_onset_tick: 0 });
+    right.motion = replayMotion({ active_weapon_entity: 1, active_weapon_ammo: 4, aim_punch_pitch: -5,
+      aim_punch_yaw: 3, scoped: true, zoom_level: 1, fov_override: 40,
+      flash_remaining: 1.75, flash_max_alpha: 200, flash_onset_tick: 0 });
+    const at = (tick: number) => replayPlayerPov(interpolateReplayFrame(samples, tick, 64)!.players[0]!);
+    expect(at(6.5)).toMatchObject({
+      aimPunchPitch: -2.625, aimPunchYaw: 1.8125, flashRemaining: 2 - 6.5 / 64, flashMaxAlpha: 200,
+      activeWeaponEntity: 1, activeWeaponAmmo: 5, scoped: false, zoomLevel: 0, fovOverride: null,
+    });
+    expect(at(16)).toMatchObject({ activeWeaponAmmo: 4, scoped: true, zoomLevel: 1, fovOverride: 40 });
+    right.motion.active_weapon_entity = 0x4001;
+    expect(at(8)).toMatchObject({ activeWeaponEntity: 1, aimPunchPitch: -1 });
+    right.motion.active_weapon_entity = 1;
+    right.alive = false;
+    expect(at(8)).toMatchObject({ aimPunchPitch: -1, flashRemaining: 1.875 });
+  });
+
+  it('applies a new flash at its recorded onset and blocks interpolation across pawn incarnations', () => {
+    const samples = structuredClone(frames);
+    samples[0]!.players[0]!.motion = replayMotion({ pawn_entity: 1 });
+    const right = samples[1]!.players[0]!;
+    right.motion = replayMotion({ pawn_entity: 1, flash_onset_tick: 10, flash_remaining: 3 - 6 / 64, flash_max_alpha: 255 });
+    const at = (tick: number) => replayPlayerPov(interpolateReplayFrame(samples, tick, 64)!.players[0]!);
+    expect(at(9.75).flashRemaining).toBe(0);
+    expect(at(10).flashRemaining).toBe(3);
+    expect(at(10.5).flashRemaining).toBe(3 - 0.5 / 64);
+    expect(at(16.5).flashRemaining).toBe(3 - 6.5 / 64);
+    right.motion.pawn_entity = 0x4001;
+    expect(at(10.5).flashRemaining).toBe(0);
   });
   it('does not smear respawns, teleports or large source gaps', () => {
     const changed = structuredClone(frames);

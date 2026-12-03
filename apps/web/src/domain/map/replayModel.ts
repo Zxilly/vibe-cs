@@ -40,9 +40,13 @@ import type { Engagement, HeatSample, MapSide, PathSample, PlayerPath } from '.'
 import type { MapWorldBounds } from './mapProjection';
 import type {
   HeatPointRecord,
+  ReplayDeathEvent,
   ReplayFrameRecord,
+  ReplayGrenadeThrowEvent,
   ReplayHeDetonation,
   ReplayBulletTrace,
+  ReplayHurtEvent,
+  ReplayMotion,
   ReplayPayload,
   ReplayPlayerRecord,
   ReplayProjectileRecord,
@@ -79,10 +83,48 @@ export interface ReplaySlice extends TickRange {
   readonly frames: readonly ReplayFrameRecord[];
   readonly bulletTraces: readonly ReplayBulletTrace[];
   readonly heDetonations: readonly ReplayHeDetonation[];
+  readonly hurtEvents: readonly ReplayHurtEvent[];
+  readonly deathEvents: readonly ReplayDeathEvent[];
+  readonly grenadeThrowEvents: readonly ReplayGrenadeThrowEvent[];
+  readonly hurtEventsByPlayer: ReadonlyMap<string, readonly ReplayHurtEvent[]>;
+  readonly deathEventsByPlayer: ReadonlyMap<string, readonly ReplayDeathEvent[]>;
+  readonly grenadeThrowEventsByPlayer: ReadonlyMap<string, readonly ReplayGrenadeThrowEvent[]>;
   /** Ticks per second, from the stream itself rather than from the analysis. */
   readonly tickRate: number;
   /** Frames the whole stream holds, for the provenance line. */
   readonly totalFrames: number;
+}
+
+/** Queries sorted event tables at inclusive Demo tick bounds. */
+export function replayEventsBetween<T extends { readonly tick: number }>(
+  events: readonly T[], startTick: number, endTick: number,
+): readonly T[] {
+  const boundary = (skip: (tick: number) => boolean) => {
+    let low = 0;
+    let high = events.length;
+    while (low < high) {
+      const middle = (low + high) >>> 1;
+      if (skip(events[middle]!.tick)) low = middle + 1;
+      else high = middle;
+    }
+    return low;
+  };
+  return events.slice(boundary((tick) => tick < startTick), boundary((tick) => tick <= endTick));
+}
+
+function indexEventsByPlayer<T>(
+  events: readonly T[], players: (event: T) => readonly (string | null)[],
+): ReadonlyMap<string, readonly T[]> {
+  const index = new Map<string, T[]>();
+  for (const event of events) {
+    for (const id of new Set(players(event))) {
+      if (id === null) continue;
+      const bucket = index.get(id);
+      if (bucket === undefined) index.set(id, [event]);
+      else bucket.push(event);
+    }
+  }
+  return index;
 }
 
 /**
@@ -113,14 +155,77 @@ export function sliceReplay(
   const endTick = bounds === null ? rawEnd : Math.min(rawEnd, bounds.endTick);
   if (endTick <= startTick) return null;
 
+  const hurtEvents = replayEventsBetween(payload.hurt_events, startTick, endTick);
+  const deathEvents = replayEventsBetween(payload.death_events, startTick, endTick);
+  const grenadeThrowEvents = replayEventsBetween(payload.grenade_throw_events, startTick, endTick);
+  const combatPlayers = (event: ReplayHurtEvent | ReplayDeathEvent) => [event.victim_player_id, event.attacker_player_id];
   return {
     startTick,
     endTick,
     frames: frames.filter((frame) => frame.tick >= startTick && frame.tick <= endTick),
     heDetonations: payload.he_detonations,
     bulletTraces: payload.bullet_traces,
+    hurtEvents, deathEvents, grenadeThrowEvents,
+    hurtEventsByPlayer: indexEventsByPlayer(hurtEvents, combatPlayers),
+    deathEventsByPlayer: indexEventsByPlayer(deathEvents, combatPlayers),
+    grenadeThrowEventsByPlayer: indexEventsByPlayer(grenadeThrowEvents, (event) => [event.player_id]),
     tickRate: fidelity.tick_rate > 0 ? fidelity.tick_rate : 64,
     totalFrames: frames.length,
+  };
+}
+
+/** POV and action state from a sampled or presentation player record. */
+export function replayPlayerPov(player: ReplayPlayerRecord) {
+  const motion = player.motion;
+  return {
+    aimPunchPitch: motion?.aim_punch_pitch ?? 0,
+    aimPunchYaw: motion?.aim_punch_yaw ?? 0,
+    viewPunch: motion?.view_punch ?? null,
+    flashRemaining: motion?.flash_remaining ?? 0,
+    flashMaxAlpha: motion?.flash_max_alpha ?? 0,
+    scoped: motion?.scoped ?? false,
+    zoomLevel: motion?.zoom_level ?? 0,
+    fovOverride: motion?.fov_override ?? null,
+    onLadder: motion?.on_ladder ?? false,
+    activeWeaponAmmo: motion?.active_weapon_ammo ?? null,
+    activeWeaponEntity: motion?.active_weapon_entity ?? null,
+    silencerOn: motion?.silencer_on ?? null,
+    needsBoltAction: motion?.needs_bolt_action ?? false,
+    pinPulled: motion?.pin_pulled ?? false,
+    throwStrength: motion?.throw_strength ?? null,
+    eyeOffsetZ: motion?.eye_offset_z ?? null,
+    leftHanded: motion?.left_handed ?? null,
+    viewmodelFov: motion?.viewmodel_fov ?? null,
+  };
+}
+
+function presentMotion(
+  motion: ReplayMotion | undefined, following: ReplayMotion | undefined,
+  tick: number, from: number, to: number, tickRate: number, amount: number,
+): ReplayMotion | undefined {
+  if (motion === undefined || tick === from) return motion;
+  const onset = following?.flash_onset_tick;
+  const newFlash = following !== undefined && onset != null && onset > from && onset <= tick;
+  const flash = newFlash ? following : motion;
+  const elapsed = newFlash ? tick - to : Math.max(0, tick - from);
+  const flashRemaining = Math.max(0, flash.flash_remaining - elapsed / tickRate);
+  const linear = (a: number, b: number) => a + (b - a) * amount;
+  const sameWeapon = following !== undefined && motion.active_weapon_entity === following.active_weapon_entity;
+  const eye = motion.eye_offset_z;
+  const view = motion.view_punch;
+  const nextView = following?.view_punch;
+  if (following === undefined && flashRemaining === motion.flash_remaining) return motion;
+  return {
+    ...motion,
+    aim_punch_pitch: sameWeapon ? linear(motion.aim_punch_pitch, following.aim_punch_pitch) : motion.aim_punch_pitch,
+    aim_punch_yaw: sameWeapon ? linear(motion.aim_punch_yaw, following.aim_punch_yaw) : motion.aim_punch_yaw,
+    view_punch: view !== null && nextView != null ? [
+      linear(view[0], nextView[0]), linear(view[1], nextView[1]), linear(view[2], nextView[2]),
+    ] : view,
+    eye_offset_z: eye !== null && following?.eye_offset_z != null ? linear(eye, following.eye_offset_z) : eye,
+    flash_remaining: flashRemaining,
+    flash_max_alpha: flashRemaining > 0 ? flash.flash_max_alpha : 0,
+    flash_onset_tick: flashRemaining > 0 ? flash.flash_onset_tick : null,
   };
 }
 
@@ -199,8 +304,15 @@ export function interpolateReplayFrame(frames: readonly ReplayFrameRecord[], tic
   const current = frames[index];
   if (current === undefined) return null;
   const next = frames[index + 1];
+  const withDecayedFlash = (player: ReplayPlayerRecord): ReplayPlayerRecord => {
+    const motion = presentMotion(player.motion, undefined, tick, current.tick, current.tick, tickRate, 0);
+    return motion === undefined || motion === player.motion ? player : { ...player, motion };
+  };
   if (next === undefined || next.tick - current.tick > tickRate) {
-    return { ...current, tick, projectiles: current.projectiles.filter((projectile) => tick < projectile.end_tick + 1) };
+    const players = tick > current.tick && current.players.some((player) => (player.motion?.flash_remaining ?? 0) > 0)
+      ? current.players.map(withDecayedFlash) : current.players;
+    return { ...current, tick, players,
+      projectiles: current.projectiles.filter((projectile) => tick < projectile.end_tick + 1) };
   }
   const amount = Math.max(0, Math.min(1, (tick - current.tick) / (next.tick - current.tick)));
   const point = (left: readonly number[], right: readonly number[]): [number, number, number] => [
@@ -229,16 +341,20 @@ export function interpolateReplayFrame(frames: readonly ReplayFrameRecord[], tic
     ...current, tick,
     players: current.players.map((player) => {
       const following = lastRecordWithId(next.players, player.id);
-      if (following === undefined || !following.alive || !player.alive) return player;
+      if (following === undefined || !following.alive || !player.alive
+        || (player.motion?.pawn_entity != null && following.motion?.pawn_entity != null
+          && player.motion.pawn_entity !== following.motion.pawn_entity)) return withDecayedFlash(player);
       const [x, y, z] = player.position;
       const [nextX, nextY, nextZ] = following.position;
-      if (Math.hypot(nextX - x, nextY - y, nextZ - z) > 512) return player;
+      if (Math.hypot(nextX - x, nextY - y, nextZ - z) > 512) return withDecayedFlash(player);
+      const motion = presentMotion(player.motion, following.motion, tick, current.tick, next.tick, tickRate, amount);
       return {
         ...player,
         position: point(player.position, following.position),
         yaw: angle(player.yaw, following.yaw),
         pitch: angle(player.pitch, following.pitch),
         duck: player.duck + (following.duck - player.duck) * amount,
+        ...(motion === undefined ? {} : { motion }),
       };
     }),
     projectiles,

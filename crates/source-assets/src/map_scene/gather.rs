@@ -11,7 +11,7 @@ use rayon::prelude::*;
 use super::{
     Blend, Channel, MapSceneReport, TextureSource,
     encode::Textures,
-    shading::{Affine, Slot, SurfaceLayer},
+    shading::{Affine, DetailMode, Slot, SurfaceLayer},
 };
 use crate::{
     MapRender, MapRenderBatch, Result, SkipReason, SkippedMaterial, SourceAssetError,
@@ -21,6 +21,7 @@ use crate::{
 /// Largest shipped level of textures that are seen as colour.
 const COLOR_EDGE: u32 = 1024;
 const SURFACE_EDGE: u32 = 1024;
+const DETAILED_SURFACE_EDGE: u32 = 2048;
 /// The same for textures that only steer the shading: heights, blend masks,
 /// colour variation and the two water sheets.
 const DATA_EDGE: u32 = 256;
@@ -131,6 +132,21 @@ fn edges<'a>(batches: impl Iterator<Item = &'a MapRenderBatch>) -> BTreeMap<Stri
     let mut edges = BTreeMap::<String, u32>::new();
     for batch in batches {
         let surface = &batch.surface;
+        // Tiled Mod2x grain rides on top of the base texture. Give opaque
+        // surfaces using it a higher cap and let the map budget rank the mips.
+        let detailed = surface.shader == "csgo_complex"
+            && surface.alpha == crate::AlphaMode::Opaque
+            && !batch.overlay
+            && batch
+                .response
+                .detail
+                .iter()
+                .any(|layer| layer.color.is_some() && layer.mode == DetailMode::Mod2x);
+        let normal_edge = if detailed {
+            DETAILED_SURFACE_EDGE
+        } else {
+            SURFACE_EDGE
+        };
         let further = further_textures(batch).map(|(name, edge, _)| (name, edge));
         let mask = surface.tint_mask.as_deref().map(|name| (name, COLOR_EDGE));
         let detail = batch
@@ -143,11 +159,26 @@ fn edges<'a>(batches: impl Iterator<Item = &'a MapRenderBatch>) -> BTreeMap<Stri
             layer
                 .normal_roughness
                 .iter()
-                .chain(&layer.occlusion)
-                .map(|name| (name.as_str(), SURFACE_EDGE))
+                .map(|name| (name.as_str(), normal_edge))
+                .chain(
+                    layer
+                        .occlusion
+                        .iter()
+                        .map(|name| (name.as_str(), SURFACE_EDGE)),
+                )
         });
         for (name, edge) in base_texture(surface)
             .into_iter()
+            .map(|(name, edge)| {
+                (
+                    name,
+                    if detailed {
+                        DETAILED_SURFACE_EDGE
+                    } else {
+                        edge
+                    },
+                )
+            })
             .chain(further)
             .chain(mask)
             .chain(maps)

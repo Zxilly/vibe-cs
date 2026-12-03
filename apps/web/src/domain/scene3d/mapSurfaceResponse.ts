@@ -284,6 +284,7 @@ export function surfaceResponseShader(defines: Readonly<Defines>): string {
   const environmentAo = defines['MAP_ENVIRONMENT_AO'] !== undefined;
   const layerSurface = defines['MAP_LAYER_SURFACE'] !== undefined;
   const declarations: string[] = [];
+  const facingNormals: string[] = [];
   const samples: string[] = [];
   const coord = (set: string | number, rows: string) => {
     const uv = ['surfaceProjection', 'vSurfaceUv.xy', 'vSurfaceUv.zw'][Number(set)];
@@ -304,6 +305,18 @@ export function surfaceResponseShader(defines: Readonly<Defines>): string {
     const detailColor = defines[`DETAIL_COLOR_${index}`];
     const detailSet = defines[`DETAIL_UV_${index}`];
     const mode = defines[`DETAIL_MODE_${index}`];
+    if (layerSurface && index < 2) {
+      const getNormal = normal === undefined ? 'return face;' : `
+        vec3 axis = abs(vec3(face.x, -face.z, face.y));
+        vec3 p = vSourcePosition * vec3(-1.0, 1.0, -1.0) / 64.0;
+        vec2 surfaceProjection = axis.x > axis.y && axis.x > axis.z ? p.yz : (axis.y > axis.z ? p.xz : p.xy);
+        vec2 uv = ${coord(normal, `normalRows${index}`)};
+        vec3 dx = -dFdx(vMapView) * mat3(viewMatrix);
+        vec3 dy = -dFdy(vMapView) * mat3(viewMatrix);
+        return mapTangentFrame(uv, face, dx, dy) * mapDecodeDetailNormal(
+          texture2D(${defines[`SURFACE_NORMAL_MAP_${index}`] ?? `normalRoughness${index}`}, uv).rg);`;
+      facingNormals.push(`vec3 mapFacingLayerNormal${index}(vec3 face) { ${getNormal} }`);
+    }
     if (normal !== undefined || detailNormal !== undefined || layerSurface) {
       hasNormal = true;
       samples.push(`vec3 layerNormal${index} = normal;`);
@@ -458,6 +471,7 @@ ${FOLIAGE_NORMAL_GLSL}${FOLIAGE_REFLECTION_GLSL}
 ${hasNormal || wet ? SURFACE_LIGHTING + MAP_DIRECT_SPECULAR : ''}
 ${hasDetailNormal || layerSurface || defines['MAP_PARALLAX'] !== undefined || defines['MAP_DIRECTIONAL_LIGHTMAP'] !== undefined ? TANGENT_FRAME : ''}
 ${hasDetailNormal || layerSurface ? DETAIL_NORMAL : ''}
+${facingNormals.join('\n')}
 ${hasProjectedDetail ? PROJECTED_DETAIL : ''}
 ${hasDetailColor ? DETAIL_COLOR : ''}
 #ifdef MAP_DIRECTIONAL_LIGHTMAP
@@ -554,17 +568,13 @@ vec3 shadeMappedSurface(vec3 albedo, vec3 normal, float metalness) {
         vec3 single = mapEnvironmentFresnel(f0, dot(mappedNormal, view), roughness) * specularWeight;
         vec3 ray = reflect(-view, mappedNormal);
       #endif
-      #if defined(MAP_WETNESS) && defined(MAP_BLEND_HEIGHT) && defined(MAP_LIGHT_LIGHTMAP)
-        vec3 reflected = sampleSurfaceReflection(mapWorldPosition(), ray, ambientNormal, roughness, metalness, light.rgb);
-        // The baked-lightmapped environment blend weights its reflection by
-        // incident light, limited by the norm of the combined irradiance.
-        vec3 incident = light.rgb + sunColor * (noL * sunVisibility);
-        reflected *= normalize(incident + vec3(0.001)) * min(length(incident), 1.75)
-          * (vec3(1.0) + 0.5 * normalize(light.rgb + vec3(0.001)));
+      vec3 reflected = sampleSurfaceReflection(mapWorldPosition(), ray, mappedNormal, roughness, metalness, light.rgb);
+      #ifdef MAP_WETNESS
+        vec3 specular = (single + multi) * reflected;
       #else
-        vec3 reflected = sampleSurfaceReflection(mapWorldPosition(), ray, mappedNormal, roughness, metalness, light.rgb);
+        vec3 specular = single * reflected + multi * light.rgb;
       #endif
-      indirect = indirect * max(1.0 - single - multi, 0.0) + (single * reflected + multi * light.rgb) * occlusion;
+      indirect = indirect * max(1.0 - single - multi, 0.0) + specular * occlusion;
       #endif
     }
   #endif` : ''}

@@ -1,5 +1,5 @@
 import {
-  AlwaysDepth, AttachedBindMode, Box3, Camera, DepthTexture, DoubleSide, Frustum, Group, LessEqualCompare, Matrix4, Mesh,
+  AlwaysDepth, AttachedBindMode, Box3, Camera, DepthTexture, DoubleSide, Frustum, Group, LessEqualCompare, LinearFilter, Matrix4, Mesh,
   MeshBasicMaterial, MeshDepthMaterial, NearestFilter, OrthographicCamera, PlaneGeometry, RedFormat, Scene, ShaderMaterial,
   SkinnedMesh, UnsignedIntType, Vector2, Vector3, WebGLRenderTarget,
   type Material, type Object3D, type PerspectiveCamera, type Plane, type WebGLRenderer,
@@ -29,6 +29,8 @@ uniform highp sampler2DShadow playerSunShadowDepth;
 uniform mat4 playerSunShadowMatrix;
 uniform vec2 playerSunShadowBiasScale;
 uniform vec3 playerSunShadowDirection;
+uniform vec3 playerSunShadowRight;
+uniform vec3 playerSunShadowUp;
 `;
 
 /** Complete receiver snippet, including the declarations. */
@@ -48,18 +50,28 @@ float samplePlayerSunShadow(vec3 worldPos, vec3 worldNormal) {
   if (min(edge.x, min(edge.y, edge.z)) <= 0.0) return 1.0;
   // Compare at each texel's depth on the geometric receiver plane. A single
   // reference depth for the entire filter shadows sloped, sun-facing floors.
-  mat4 rows = transpose(playerSunShadowMatrix);
-  vec2 slope = vec2(dot(worldNormal, normalize(rows[0].xyz)), dot(worldNormal, normalize(rows[1].xyz)));
+  vec2 slope = vec2(dot(worldNormal, playerSunShadowRight), dot(worldNormal, playerSunShadowUp));
   vec2 gradient = clamp(slope / noL, -4.0, 4.0) * (${PLAYER_SUN_SHADOW_SIZE}.0 * playerSunShadowBiasScale.y);
   float bias = playerSunShadowBiasScale.y * mix(0.35, 0.12, noL);
   vec2 coordinate = uvz.xy * ${PLAYER_SUN_SHADOW_SIZE}.0 - 0.5;
   vec2 pixel = floor(coordinate);
   vec2 weight = fract(coordinate);
-  float a = playerSunShadowTap(pixel, uvz, gradient, bias);
-  float b = playerSunShadowTap(pixel + vec2(1, 0), uvz, gradient, bias);
-  float c = playerSunShadowTap(pixel + vec2(0, 1), uvz, gradient, bias);
-  float d = playerSunShadowTap(pixel + vec2(1, 1), uvz, gradient, bias);
-  float visible = mix(mix(a, b, weight.x), mix(c, d, weight.x), weight.y);
+  float visible;
+  // The reference depth stays constant across a texel row on flat ground.
+  // Let the compare sampler interpolate along that row, with the exact
+  // receiver-plane depth still evaluated separately at each row.
+  if (abs(gradient.x) < 1e-6) {
+    vec2 row = vec2(coordinate.x, pixel.y);
+    float low = playerSunShadowTap(row, uvz, gradient, bias);
+    float high = playerSunShadowTap(row + vec2(0, 1), uvz, gradient, bias);
+    visible = mix(low, high, weight.y);
+  } else {
+    float a = playerSunShadowTap(pixel, uvz, gradient, bias);
+    float b = playerSunShadowTap(pixel + vec2(1, 0), uvz, gradient, bias);
+    float c = playerSunShadowTap(pixel + vec2(0, 1), uvz, gradient, bias);
+    float d = playerSunShadowTap(pixel + vec2(1, 1), uvz, gradient, bias);
+    visible = mix(mix(a, b, weight.x), mix(c, d, weight.x), weight.y);
+  }
   float coverage = smoothstep(0.0, ${xyFade}, min(edge.x, edge.y)) * smoothstep(0.0, ${depthFade}, edge.z);
   return mix(1.0, visible, coverage);
 }
@@ -156,6 +168,8 @@ export class PlayerSunShadowPass {
     playerSunShadowMatrix: { value: new Matrix4() },
     playerSunShadowBiasScale: { value: new Vector2() },
     playerSunShadowDirection: { value: new Vector3() },
+    playerSunShadowRight: { value: new Vector3() },
+    playerSunShadowUp: { value: new Vector3() },
   };
   private readonly actorScene = new Scene();
   private readonly staticScene = new Scene();
@@ -190,6 +204,7 @@ export class PlayerSunShadowPass {
 
   constructor() {
     this.depthTexture.compareFunction = LessEqualCompare;
+    this.depthTexture.minFilter = this.depthTexture.magFilter = LinearFilter;
     this.actorScene.add(this.actorMeshes);
   }
 
@@ -436,7 +451,11 @@ export class PlayerSunShadowPass {
     camera.quaternion.setFromRotationMatrix(this.lightBasis);
     camera.updateProjectionMatrix();
     camera.updateMatrixWorld();
-    this.uniforms.playerSunShadowMatrix.value.copy(clipToTexture).multiply(camera.projectionMatrix).multiply(camera.matrixWorldInverse);
+    const shadowMatrix = this.uniforms.playerSunShadowMatrix.value;
+    shadowMatrix.copy(clipToTexture).multiply(camera.projectionMatrix).multiply(camera.matrixWorldInverse);
+    const m = shadowMatrix.elements;
+    this.uniforms.playerSunShadowRight.value.set(m[0]!, m[4]!, m[8]!).normalize();
+    this.uniforms.playerSunShadowUp.value.set(m[1]!, m[5]!, m[9]!).normalize();
     this.uniforms.playerSunShadowBiasScale.value.set(texel, texel / (camera.far - camera.near));
     if (withWorld) {
       // Keep active receivers clear of the fade and retain the full upstream caster reach.

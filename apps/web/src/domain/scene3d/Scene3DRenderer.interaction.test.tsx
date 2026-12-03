@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import {
-  AdditiveBlending, Box3, CustomBlending, DoubleSide, DstColorFactor, FrontSide, LinearFilter,
+  AdditiveBlending, Box3, CustomBlending, DoubleSide, DstColorFactor, FrontSide, HalfFloatType, LinearFilter,
   LinearMipmapLinearFilter, NoColorSpace, OneFactor, RedFormat, RepeatWrapping, RGB_S3TC_DXT1_Format, ShaderLib,
   SRGBColorSpace, SrcColorFactor, Vector3, ZeroFactor,
   type Color, type CompressedTexture, type DataTexture, type InstancedMesh, type Mesh, type MeshBasicMaterial, type Object3D, type SkinnedMesh, type TorusGeometry,
@@ -13,7 +13,7 @@ import { readPlayerKit, readSkinnedModel } from '../../data/playerAssetBinary';
 import { mockAgentModel, mockPlayerKit, mockWeaponModel } from '../../dev/mockPlayerAssets';
 import type { CameraSample, ReplayFrameRecord, ReplayPlayerRecord } from '../../shared/desktop/dto';
 import { roofClearance } from './mapRoof';
-import type { PlayerModels } from './playerFigures';
+import { PlayerFigures, type PlayerModels } from './playerFigures';
 import { Scene3DRenderer } from './Scene3DRenderer';
 import { SourceExposure } from './sourceExposure';
 import type { Scene3DState } from './types';
@@ -22,12 +22,12 @@ import type { Scene3DState } from './types';
 // boundary is replaced; the browser acceptance separately exercises WebGL.
 const gpu = vi.hoisted(() => ({ render: vi.fn(), viewport: vi.fn(), size: vi.fn(), dispose: vi.fn(), lose: vi.fn(), clearColor: vi.fn(),
   clear: vi.fn(), clearDepth: vi.fn(), copyDepth: vi.fn(), copyColor: vi.fn(),
-  renderTarget: vi.fn<(target: WebGLRenderTarget | null) => void>(), samples: [4], unsupported: new Set<string>() }));
+  renderTarget: vi.fn<(target: WebGLRenderTarget | null) => void>(), unsupported: new Set<string>() }));
 vi.mock('three', async (original) => ({
   ...await original<typeof import('three')>(),
   WebGLRenderer: class {
     xr = { enabled: false };
-    getContext() { return { getInternalformatParameter: () => Int32Array.from(gpu.samples), getParameter: () => 256 }; }
+    getContext() { return { getInternalformatParameter: () => new Int32Array(), getParameter: () => 256 }; }
     getRenderTarget() { return gpu.renderTarget.mock.lastCall?.[0] ?? null; }
     getActiveCubeFace() { return 0; }
     getActiveMipmapLevel() { return 0; }
@@ -47,7 +47,13 @@ vi.mock('three', async (original) => ({
       if ('isDepthTexture' in source) gpu.copyDepth(source, target);
       else gpu.copyColor(source, target);
     }
-    render = gpu.render;
+    render(scene: Scene, camera: PerspectiveCamera) {
+      gpu.render(scene, camera);
+      // Simulate the depth callback at the boundary between the two draw lists.
+      const capture = scene.getObjectByName('Opaque scene capture') as Mesh | undefined;
+      if (capture !== undefined) capture.onBeforeRender(this as unknown as WebGLRenderer, scene, camera,
+        capture.geometry, capture.material as MeshBasicMaterial, null!);
+    }
     dispose = gpu.dispose;
     forceContextLoss = gpu.lose;
   },
@@ -71,7 +77,6 @@ beforeEach(() => {
   gpu.render.mockReset();
   gpu.unsupported.clear();
   gpu.unsupported.add('EXT_color_buffer_float');
-  gpu.samples = [4];
   callbacks.clear();
   nextFrame = 0;
   vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
@@ -451,7 +456,7 @@ it('presents a graded map through its recording aperture and draws directly with
   const controller = create();
   controller.setMap(graded);
   frame();
-  const hdr = gpu.renderTarget.mock.calls.flat().find((target) => target?.samples === 4);
+  const hdr = gpu.renderTarget.mock.calls.flat().find((target) => target?.texture?.type === HalfFloatType && target.depthTexture);
   expect([hdr?.width, hdr?.height]).toEqual([800, 450]);
   expect(gpu.renderTarget.mock.lastCall?.[0]).toBeNull();
   expect(hdr?.depthTexture?.isDepthTexture).toBe(true);
@@ -459,18 +464,11 @@ it('presents a graded map through its recording aperture and draws directly with
   const pass = gpu.render.mock.lastCall![0] as Scene;
   expect((pass.children[0] as Mesh).frustumCulled).toBe(false);
 
-  gpu.samples = [];
-  gpu.renderTarget.mockClear();
-  controller.setMap(graded);
-  frame();
-  const resolved = gpu.renderTarget.mock.calls.flat().find((target) => target?.width === 800);
-  expect(resolved?.samples).toBe(0);
-
   gpu.unsupported.add('EXT_color_buffer_float');
   gpu.renderTarget.mockClear();
   controller.setMap(graded);
   frame();
-  expect(gpu.renderTarget.mock.calls.flat().some((target) => target?.samples === 4)).toBe(false);
+  expect(gpu.renderTarget.mock.calls.flat().some((target) => target?.texture?.type === HalfFloatType && target.depthTexture)).toBe(false);
   expect(gpu.render.mock.lastCall![0]).not.toBe(pass);
 });
 
@@ -689,6 +687,19 @@ it('draws a sky cube without a 3D skybox, and one pass without either', () => {
   expect(gpu.clearDepth).toHaveBeenCalledTimes(1);
 });
 
+it('installs the map triangle query for player figures and clears it when the map unloads', () => {
+  const query = vi.spyOn(PlayerFigures.prototype, 'setSurfaceQuery');
+  try {
+    const controller = create();
+    controller.setMap(mapScene());
+    const surface = query.mock.lastCall?.[0];
+    expect(surface?.sampleGround).toBeTypeOf('function');
+    expect(surface?.resolveCollision).toBeTypeOf('function');
+    controller.setMap(null);
+    expect(query).toHaveBeenLastCalledWith(undefined);
+  } finally { query.mockRestore(); }
+});
+
 it('moves animated surfaces from the owner\'s tick only, before the frame is drawn', () => {
   gpu.unsupported.delete('EXT_color_buffer_float');
   const water = { waves: 0, debris: null, depth: 40, maxDepth: 1, fogColor: [1, 1, 1], fogStrength: 1, decayColor: [1, 1, 1], decayStrength: 1,
@@ -702,7 +713,8 @@ it('moves animated surfaces from the owner\'s tick only, before the frame is dra
   controller.setState({ ...free, readTick: () => tick });
   controller.setMap(map);
   frame();
-  const world = gpu.render.mock.calls.find(([, camera]) => camera.isPerspectiveCamera)![0] as Scene;
+  const world = gpu.render.mock.calls.find(([scene, camera]) => camera.isPerspectiveCamera && mapMeshes(scene).length === 2)![0] as Scene;
+  expect(gpu.render.mock.calls.filter(([scene]) => scene === world)).toHaveLength(1);
   const [scrolled, pool] = mapMeshes(world);
   const offset = compile(scrolled!).uniforms['uvTransform']!.value as Vector4;
   const waterUniforms = compile(pool!).uniforms;

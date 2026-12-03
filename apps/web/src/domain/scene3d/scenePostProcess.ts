@@ -1,7 +1,7 @@
 import {
-  BufferGeometry, Color, Data3DTexture, DepthTexture, Float32BufferAttribute, HalfFloatType, LinearFilter, LinearSRGBColorSpace,
-  Mesh, NoBlending, OrthographicCamera, RGBAFormat, Scene, ShaderMaterial, SRGBColorSpace, Texture,
-  UnsignedIntType, Vector3, Vector4, WebGLRenderTarget, type Camera, type Material, type Mesh as SceneMesh,
+  BufferGeometry, Color, Data3DTexture, DepthTexture, Float32BufferAttribute, Group, HalfFloatType, LinearFilter, LinearSRGBColorSpace,
+  Mesh, MeshBasicMaterial, NoBlending, OrthographicCamera, RGBAFormat, Scene, ShaderMaterial, SRGBColorSpace, Texture,
+  UnsignedIntType, Vector3, Vector4, WebGLRenderTarget, type Camera,
   type PerspectiveCamera, type WebGLRenderer,
 } from 'three';
 
@@ -14,6 +14,66 @@ import { SourceBloom, sourceEffectsOnlyBloom } from './sourceBloom';
 import { exposureVertex, SourceExposure, type SourceExposureMetering } from './sourceExposure';
 
 const defaultAmbientOcclusionStrength = 0.35;
+
+/** A Three draw target backed by renderbuffers. Resolve only at the points where another pass samples it. */
+class MultisampledScene {
+  readonly target = new WebGLRenderTarget(1, 1, { type: HalfFloatType, colorSpace: LinearSRGBColorSpace });
+  private readonly gl: WebGL2RenderingContext;
+  private readonly framebuffer: WebGLFramebuffer;
+  private readonly color: WebGLRenderbuffer;
+  private readonly depth: WebGLRenderbuffer;
+  private samples = 0;
+
+  constructor(private readonly renderer: WebGLRenderer) {
+    const gl = this.gl = renderer.getContext() as WebGL2RenderingContext;
+    this.framebuffer = gl.createFramebuffer()!;
+    this.color = gl.createRenderbuffer()!;
+    this.depth = gl.createRenderbuffer()!;
+    // Three also uses this external-framebuffer hook for XR. The renderer
+    // draws normally, but owns neither these attachments nor their resolves.
+    (renderer as WebGLRenderer & {
+      setRenderTargetFramebuffer(target: WebGLRenderTarget, framebuffer: WebGLFramebuffer): void;
+    }).setRenderTargetFramebuffer(this.target, this.framebuffer);
+  }
+
+  begin(width: number, height: number, samples: number): void {
+    const { gl, target } = this;
+    if (target.width === width && target.height === height && this.samples === samples) {
+      this.renderer.setRenderTarget(target);
+      return;
+    }
+    this.samples = samples;
+    target.setSize(width, height);
+    this.renderer.setRenderTarget(target);
+    gl.bindRenderbuffer(gl.RENDERBUFFER, this.color);
+    gl.renderbufferStorageMultisample(gl.RENDERBUFFER, samples, gl.RGBA16F, width, height);
+    gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.RENDERBUFFER, this.color);
+    gl.bindRenderbuffer(gl.RENDERBUFFER, this.depth);
+    gl.renderbufferStorageMultisample(gl.RENDERBUFFER, samples, gl.DEPTH_COMPONENT24, width, height);
+    gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, this.depth);
+    gl.bindRenderbuffer(gl.RENDERBUFFER, null);
+  }
+
+  resolve(target: WebGLRenderTarget, mask: number, resumeDrawing: boolean): void {
+    const { gl, renderer } = this;
+    renderer.setRenderTarget(target);
+    renderer.state.bindFramebuffer(gl.READ_FRAMEBUFFER, this.framebuffer);
+    try {
+      gl.blitFramebuffer(0, 0, target.width, target.height, 0, 0, target.width, target.height, mask, gl.NEAREST);
+    } finally {
+      renderer.state.bindFramebuffer(gl.READ_FRAMEBUFFER, null);
+      renderer.setRenderTarget(resumeDrawing ? this.target : null);
+    }
+  }
+
+  dispose(): void {
+    this.gl.deleteFramebuffer(this.framebuffer);
+    this.gl.deleteRenderbuffer(this.color);
+    this.gl.deleteRenderbuffer(this.depth);
+    this.renderer.properties.remove(this.target);
+    this.target.dispose();
+  }
+}
 
 // Port of ValveResourceFormat's post_processing.frag.slang (MIT, see public/licenses).
 // Screen bloom is composed in display space, while add and blur precede the filmic curve.
@@ -56,14 +116,19 @@ void main() {
 export class ScenePostProcess {
   private readonly sceneColor = new WebGLRenderTarget(1, 1, {
     type: HalfFloatType, colorSpace: LinearSRGBColorSpace, depthBuffer: true,
+    depthTexture: new DepthTexture(1, 1, UnsignedIntType),
     minFilter: LinearFilter, magFilter: LinearFilter, generateMipmaps: false,
   });
-  private readonly opaqueScene: WebGLRenderTarget | null;
+  private opaqueScene: WebGLRenderTarget | null = null;
+  private multisampled: MultisampledScene | null = null;
   private copiedDepth: WebGLRenderTarget | null = null;
   private readonly effectColor = new WebGLRenderTarget(1, 1, {
     colorSpace: SRGBColorSpace, depthBuffer: false, minFilter: LinearFilter,
     magFilter: LinearFilter, generateMipmaps: false,
   });
+  private readonly captureGroup = new Group();
+  private readonly depthCapture = new Mesh(new BufferGeometry().setAttribute('position', new Float32BufferAttribute([], 3)),
+    new MeshBasicMaterial({ transparent: true, colorWrite: false, depthWrite: false, depthTest: false }));
   private readonly bloom = new SourceBloom();
   private readonly autoExposure: SourceExposure | null;
   private readonly black = new Color(0);
@@ -75,7 +140,6 @@ export class ScenePostProcess {
   private readonly scalar: number;
   private readonly hasSceneBloom: boolean;
   private readonly samples: number;
-  private readonly povSamples: number;
   private readonly colorCorrection: Data3DTexture | null;
   private readonly hasBloom = { value: false };
   private readonly bloomColor = { value: null as Texture | null };
@@ -91,20 +155,19 @@ export class ScenePostProcess {
   private ambientOcclusionPrepared = false;
   private resized = true;
 
-  get sceneDepth(): DepthTexture | null { return this.sceneColor.depthTexture; }
-
-  constructor(private readonly lighting: MapLighting, renderer: WebGLRenderer, captureOpaque = false, resolveDepth = captureOpaque) {
+  constructor(private readonly lighting: MapLighting, renderer: WebGLRenderer) {
+    // The depth callback runs first in Three's transparent list, after every opaque draw.
+    this.captureGroup.renderOrder = -Infinity;
+    this.depthCapture.name = 'Opaque scene capture';
+    this.depthCapture.frustumCulled = false;
+    this.captureGroup.add(this.depthCapture);
     // MAX_SAMPLES includes cheaper formats. Some GPUs can render RGBA16F
     // but only support it without multisampling.
     const gl = renderer.getContext() as WebGL2RenderingContext;
-    const counts: Int32Array = gl.getInternalformatParameter(gl.RENDERBUFFER, gl.RGBA16F, gl.SAMPLES);
-    this.samples = counts.find((count) => count <= 4) ?? 0;
-    this.povSamples = counts.find((count) => count <= 2) ?? this.samples;
-    this.sceneColor.resolveDepthBuffer = resolveDepth;
-    if (resolveDepth) this.sceneColor.depthTexture = new DepthTexture(1, 1, UnsignedIntType);
-    this.opaqueScene = captureOpaque ? new WebGLRenderTarget(1, 1, {
-      type: HalfFloatType, colorSpace: LinearSRGBColorSpace, depthBuffer: false,
-    }) : null;
+    const colorSamples: Int32Array = gl.getInternalformatParameter(gl.RENDERBUFFER, gl.RGBA16F, gl.SAMPLES);
+    const depthSamples: Int32Array = gl.getInternalformatParameter(gl.RENDERBUFFER, gl.DEPTH_COMPONENT24, gl.SAMPLES);
+    const counts = colorSamples.filter((count) => count > 0 && depthSamples.includes(count));
+    this.samples = counts.find((count) => count <= 2) ?? counts.find((count) => count <= 4) ?? 0;
     const curve = tonemapCurve(lighting.tonemap);
     const settings = lighting.bloom ?? sourceEffectsOnlyBloom;
     // VMSC's scale includes the engine's 2.8 factor and the VPOST exposure bias.
@@ -152,26 +215,25 @@ export class ScenePostProcess {
     this.scene.add(triangle);
   }
 
-  begin(renderer: WebGLRenderer, width: number, height: number, pov = false): void {
+  begin(renderer: WebGLRenderer, width: number, height: number): void {
     this.ambientOcclusionPrepared = false;
-    // The additional in-eye draw resolves this same HDR target once more.
-    const samples = pov ? this.povSamples : this.samples;
-    const changedSamples = this.sceneColor.samples !== samples;
-    this.resized = changedSamples || this.sceneColor.width !== width || this.sceneColor.height !== height;
-    if (changedSamples) {
-      this.sceneColor.dispose();
-      this.sceneColor.samples = samples;
-    }
+    this.resized = this.sceneColor.width !== width || this.sceneColor.height !== height;
     this.sceneColor.setSize(width, height);
-    if (this.opaqueScene !== null) {
-      this.opaqueScene.setSize(width, height);
-      renderer.initRenderTarget(this.opaqueScene);
+    if (this.samples > 0) {
+      this.multisampled ??= new MultisampledScene(renderer);
+      this.multisampled.begin(width, height, this.samples);
+    } else {
+      renderer.setRenderTarget(this.sceneColor);
     }
-    renderer.setRenderTarget(this.sceneColor);
   }
 
-  /** Preserve resolved world depth across an in-eye draw that clears it. */
-  copySceneDepth(renderer: WebGLRenderer): DepthTexture {
+  /** Depth consumed while drawing to the scene, or after a later pass clears it. */
+  sampleSceneDepth(renderer: WebGLRenderer, preserve: boolean): DepthTexture {
+    if (this.multisampled !== null) {
+      this.multisampled.resolve(this.sceneColor, renderer.getContext().DEPTH_BUFFER_BIT, true);
+      return this.sceneColor.depthTexture!;
+    }
+    if (!preserve) return this.sceneColor.depthTexture!;
     const target = this.copiedDepth ??= new WebGLRenderTarget(1, 1, {
       format: RGBAFormat, depthTexture: new DepthTexture(1, 1, UnsignedIntType),
     });
@@ -216,43 +278,46 @@ export class ScenePostProcess {
 
   /** Draw opaque surfaces once, then share their resolved depth with transparent effects. */
   renderWithOpaqueScene(
-    renderer: WebGLRenderer, scene: Scene, camera: PerspectiveCamera, water: WaterOpaqueSceneUniforms | null,
+    renderer: WebGLRenderer, scene: Scene, camera: PerspectiveCamera, water: WaterOpaqueSceneUniforms | null, smoke: Mesh,
     prepareTransparency: (depth: DepthTexture) => void,
   ): DepthTexture {
     const { width, height } = this.sceneColor;
-    const opaque = new Set<Material>();
-    const translucent = new Set<Material>();
-    scene.traverseVisible((object) => {
-      const materials = (object as SceneMesh).material;
-      if (materials === undefined) return;
-      for (const material of Array.isArray(materials) ? materials : [materials]) {
-        if (material.visible) (material.transparent ? translucent : opaque).add(material);
+    let depth = this.sceneColor.depthTexture!;
+    const smokeLayers = smoke.layers.mask;
+    // Three builds both draw lists before the depth is available. The smoke
+    // quad joins that list now; its layer mask is checked again at draw time.
+    smoke.visible = true;
+    this.depthCapture.onBeforeRender = () => {
+      depth = this.sampleSceneDepth(renderer, true);
+      if (water !== null) {
+        const snapshot = this.opaqueScene ??= new WebGLRenderTarget(1, 1, {
+          type: HalfFloatType, colorSpace: LinearSRGBColorSpace, depthBuffer: false,
+        });
+        snapshot.setSize(width, height);
+        if (this.multisampled !== null) {
+          this.multisampled.resolve(snapshot, renderer.getContext().COLOR_BUFFER_BIT, true);
+        } else {
+          renderer.initRenderTarget(snapshot);
+          renderer.setRenderTarget(null);
+          renderer.copyTextureToTexture(this.sceneColor.texture, snapshot.texture);
+        }
+        water.tOpaqueColor.value = snapshot.texture;
+        water.tOpaqueDepth.value = depth;
+        water.uScreenSize.value.set(width, height);
+        water.uCameraNearFar.value.set(camera.near, camera.far);
+        water.hasOpaqueScene.value = true;
       }
-    });
-    for (const material of translucent) material.visible = false;
+      prepareTransparency(depth);
+      if (!smoke.visible) smoke.layers.disableAll();
+      renderer.setRenderTarget(this.multisampled?.target ?? this.sceneColor);
+    };
+    scene.add(this.captureGroup);
     try {
       renderer.render(scene, camera);
     } finally {
-      for (const material of translucent) material.visible = true;
-    }
-    const depth = this.copySceneDepth(renderer);
-    if (water !== null) {
-      const snapshot = this.opaqueScene!;
-      renderer.setRenderTarget(null);
-      renderer.copyTextureToTexture(this.sceneColor.texture, snapshot.texture);
-      water.tOpaqueColor.value = snapshot.texture;
-      water.tOpaqueDepth.value = depth;
-      water.uScreenSize.value.set(width, height);
-      water.uCameraNearFar.value.set(camera.near, camera.far);
-      water.hasOpaqueScene.value = true;
-    }
-    prepareTransparency(depth);
-    renderer.setRenderTarget(this.sceneColor);
-    for (const material of opaque) material.visible = false;
-    try {
-      renderer.render(scene, camera);
-    } finally {
-      for (const material of opaque) material.visible = true;
+      this.captureGroup.removeFromParent();
+      this.depthCapture.onBeforeRender = Mesh.prototype.onBeforeRender;
+      smoke.layers.mask = smokeLayers;
     }
     return depth;
   }
@@ -267,8 +332,8 @@ export class ScenePostProcess {
       renderer.clear(true, false, false);
       renderer.render(effects, camera);
     }
-    // Switching off the multisample target resolves the linear scene for sampling.
-    renderer.setRenderTarget(null);
+    if (this.multisampled !== null) this.multisampled.resolve(this.sceneColor, renderer.getContext().COLOR_BUFFER_BIT, false);
+    else renderer.setRenderTarget(null);
     if (!this.ambientOcclusionPrepared) {
       this.aoDepth.value = null;
       if (this.ambientOcclusionDepth !== null && this.ambientOcclusionCamera !== null) {
@@ -294,9 +359,12 @@ export class ScenePostProcess {
   }
 
   dispose(): void {
+    this.multisampled?.dispose();
     this.sceneColor.dispose();
     this.opaqueScene?.dispose();
     this.copiedDepth?.dispose();
+    this.depthCapture.geometry.dispose();
+    this.depthCapture.material.dispose();
     this.effectColor.dispose();
     this.autoExposure?.dispose();
     this.ambientOcclusion?.dispose();

@@ -2,17 +2,74 @@ import { readFileSync } from 'node:fs';
 
 import {
   Box3, BufferAttribute, ClampToEdgeWrapping, Group, LinearFilter, NoColorSpace, PerspectiveCamera, Plane, ShaderLib, Vector3,
-  type Material, type Mesh, type Object3D, type Texture, type WebGLProgramParametersWithUniforms, type WebGLRenderer,
+  type BufferGeometry, type Material, type Mesh, type Object3D, type Texture, type WebGLProgramParametersWithUniforms, type WebGLRenderer,
 } from 'three';
 import { describe, expect, it } from 'vitest';
 
-import { decodeMapScene, type MapScene } from '../../data/mapSceneBinary';
+import { decodeMapScene, type MapBatch, type MapScene } from '../../data/mapSceneBinary';
 import { mockMapScene } from '../../dev/mockMapScene';
-import { createMapSceneObjects, mapFogUniforms, mapLocalIblUniforms } from './mapSceneObjects';
+import { buildMapSurfaceQuery, createMapSceneObjects, mapFogUniforms, mapLocalIblUniforms } from './mapSceneObjects';
 
 const golden = () => decodeMapScene(Uint8Array.from(
   readFileSync(new URL('../../../../../crates/source-assets/tests/fixtures/map_scene.vmsc', import.meta.url)),
 ).buffer);
+
+describe('map ragdoll collision', () => {
+  const map = decodeMapScene(mockMapScene());
+  const { response: _response, ...base } = map.materials[0]!;
+  const solid = { ...base, alpha: 'opaque' as const, water: null };
+  const batch = (vertices: number[], material = 0, overlay = false): MapBatch => ({
+    ...map.batches[0]!, material, overlay, positions: new Uint16Array(vertices),
+    indices: Uint16Array.from({ length: vertices.length / 3 }, (_, i) => i), sections: [],
+  });
+  const floor = batch([0, 0, 0, 10, 0, 0, 0, 10, 0]);
+  const stair = batch([4, 0, 4, 10, 0, 4, 4, 10, 4, 4, 0, 0, 4, 0, 4, 4, 10, 0]);
+  const wall = batch([0, 0, 0, 0, 10, 0, 0, 0, 10]);
+  const query = buildMapSurfaceQuery({
+    origin: [-20, 80, 100], step: [2, 3, 1], batches: [floor, stair, wall], materials: [solid],
+  });
+
+  it('samples the floor and the upper tread from Source coordinates', () => {
+    expect(query.sampleGround(-16, 86, 140)).toBe(100);
+    expect(query.sampleGround(-10, 86, 105)).toBe(104);
+    expect(query.sampleGround(-10, 86, 100)).toBe(100);
+    expect(query.sampleGround(20, 86, 140)).toBeNull();
+  });
+
+  it('pushes spheres off the floor, stair riser and wall', () => {
+    expect(query.resolveCollision([-16, 86, 101], 2)).toEqual({ normal: [0, 0, 1], depth: 1 });
+    expect(query.resolveCollision([-13, 86, 102], 1.5)).toEqual({ normal: [-1, 0, 0], depth: 0.5 });
+    expect(query.resolveCollision([-19, 86, 105], 2)).toEqual({ normal: [1, 0, 0], depth: 1 });
+    expect(query.resolveCollision([-17, 86, 105], 2)).toBeNull();
+  });
+
+  it('uses triangle edges for glancing contacts and ignores visual-only surfaces', () => {
+    const edges = buildMapSurfaceQuery({ origin: [0, 0, 0], step: [1, 1, 1],
+      batches: [batch([0, 0, 0, 10, 0, 0, 0, 10, 0]), batch([0, 0, 4, 10, 0, 4, 0, 10, 4], 0, true),
+        batch([0, 0, 5, 10, 0, 5, 0, 10, 5], 1), batch([0, 0, 6, 10, 0, 6, 0, 10, 6], 2)],
+      materials: [solid, { ...solid, alpha: 'cutout' }, { ...solid, water: map.materials.find((m) => m.water !== null)!.water }],
+    });
+    expect(edges.sampleGround(1, 1, 10)).toBe(0);
+    expect(edges.resolveCollision([1, 1, 5], 0.5)).toBeNull();
+    const edge = edges.resolveCollision([4, -1, 1], 2)!;
+    expect(edge.normal[0]).toBe(0);
+    expect(edge.normal[1]).toBeCloseTo(-Math.SQRT1_2);
+    expect(edge.normal[2]).toBeCloseTo(Math.SQRT1_2);
+    expect(edge.depth).toBeCloseTo(2 - Math.SQRT2);
+  });
+
+  it('finds a slope across BVH leaves and samples the highest surface below the probe', () => {
+    const ramp = buildMapSurfaceQuery({ origin: [0, 0, 0], step: [1, 1, 1], materials: [solid],
+      batches: Array.from({ length: 32 }, (_, i) => batch([0, 0, 12 * i, 12, 0, 12 * i + 6, 0, 12, 12 * i])),
+    });
+    expect(ramp.sampleGround(4, 4, 49)).toBe(50);
+    expect(ramp.sampleGround(4, 4, 46)).toBe(38);
+    const contact = ramp.resolveCollision([4, 4, 51], 2)!;
+    expect(contact.normal[0]).toBeCloseTo(-1 / Math.sqrt(5));
+    expect(contact.normal[2]).toBeCloseTo(2 / Math.sqrt(5));
+    expect(contact.depth).toBeCloseTo(2 - 2 / Math.sqrt(5));
+  });
+});
 
 /** Surfaces only: the sky cube's box has no tint. */
 function surfaces(root: Object3D): Mesh[] {
@@ -237,6 +294,52 @@ it('culls spatial sections and coalesces adjacent visible ranges without changin
   camera.rotation.y = Math.PI;
   objects.setView(camera);
   expect(mesh.visible).toBe(false);
+  objects.dispose();
+});
+
+it('tightens an unsectioned opaque batch with distant triangles into cullable draws', () => {
+  const scene = decodeMapScene(mockMapScene());
+  const source = scene.batches[0]!;
+  const indices = Uint16Array.from({ length: 12_288 }, (_, index) => index % 6);
+  const map: MapScene = {
+    ...scene, origin: [0, 0, 0], step: [1, 1, 1], sky: null,
+    materials: [{ ...scene.materials[0]!, alpha: 'opaque', blend: null, water: null }],
+    batches: [{ ...source, material: 0, overlay: false, light: null, lightmapUvs: null, tints: null,
+      positions: new Uint16Array([0, 0, 0, 2, 0, 0, 0, 0, 2, 2048, 0, 0, 2050, 0, 0, 2048, 0, 2]),
+      uvs: new Uint16Array(12), indices, sections: [],
+    }],
+  };
+  const objects = createMapSceneObjects(map, []);
+  const mesh = surfaces(objects.root)[0]!;
+  const camera = new PerspectiveCamera(24, 1, 1, 1000);
+  camera.position.z = 80;
+  objects.setView(camera);
+  expect(mesh.geometry.groups).toEqual([{ start: 0, count: 6144, materialIndex: 0 }]);
+  expect(Array.from(mesh.geometry.index!.array.slice(0, 6))).toEqual([0, 1, 2, 0, 1, 2]);
+  camera.position.x = 2048;
+  objects.setView(camera);
+  expect(mesh.geometry.groups).toEqual([{ start: 6144, count: 6144, materialIndex: 0 }]);
+  expect(Array.from(indices.slice(0, 6))).toEqual([0, 1, 2, 3, 4, 5]);
+  objects.dispose();
+});
+
+it('uses only large static solid triangles in the depth prepass', () => {
+  const scene = decodeMapScene(mockMapScene());
+  const solid = { ...scene.materials[0]!, alpha: 'opaque' as const, blend: null, water: null };
+  const batch = { ...scene.batches[0]!, material: 0, overlay: false, light: null, lightmapUvs: null, tints: null,
+    positions: new Uint16Array([0, 0, 0, 64, 0, 0, 0, 64, 0, 0, 1, 0]),
+    uvs: new Uint16Array(8), indices: new Uint16Array([0, 1, 2, 0, 1, 3]), sections: [],
+  };
+  const clipping = [new Plane()];
+  const objects = createMapSceneObjects({ ...scene, step: [1, 1, 1], sky: null,
+    batches: [batch, { ...batch, overlay: true }, { ...batch, material: 1 }],
+    materials: [solid, { ...solid, alpha: 'cutout' }],
+  }, clipping);
+  const [mesh] = objects.occluders!.children as Mesh<BufferGeometry, Material>[];
+  expect(objects.occluders!.children).toHaveLength(1);
+  expect(mesh!.geometry.getAttribute('position').count).toBe(3);
+  expect(mesh!.material).toMatchObject({ colorWrite: false, depthWrite: true, clippingPlanes: clipping });
+  expect(mesh!.matrix).toEqual(surfaces(objects.root)[0]!.matrixWorld);
   objects.dispose();
 });
 

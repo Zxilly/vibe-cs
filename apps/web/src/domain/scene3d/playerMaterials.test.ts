@@ -134,7 +134,8 @@ it('uses both authored gloss axes and applies masked skin diffuse independently 
   expect(native.defines?.['PLAYER_SKIN']).toBe('');
   expect(shader.fragmentShader).toContain('dot(h, tangent) / alpha.x, dot(h, bitangent) / alpha.y');
   expect(shader.fragmentShader).toContain('texture2D(playerSssMask, vPlayerSurfaceUv).g');
-  expect(shader.fragmentShader).toContain('float softness = playerNormalSoftness[channel];');
+  expect(shader.fragmentShader).toContain('float softness = playerNormalSoftness[i];');
+  expect(shader.fragmentShader).toContain('#pragma unroll_loop_start');
   expect(shader.fragmentShader).toContain('softness *= skinMask;');
   expect(shader.fragmentShader).toContain('baseDiffuse * diffuseSun + fresnel * ndfVis * noL');
   expect(shader.fragmentShader).toContain('baseDiffuse * (1.0 - fresnel) * diffuseSun + fresnel * ndfVis * noL');

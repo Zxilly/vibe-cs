@@ -213,9 +213,11 @@ vec3 playerSkinDiffuse(vec3 n, vec3 geometricNormal, vec3 light, float noL, floa
   float scatter = clamp(1.0 - softNoL, 0.0, 1.0);
   vec3 softness = mix(playerNormalSoftness, vec3(1.0), scatter * scatter);
   vec3 diffuse;
-  for (int axis = 0; axis < 3; axis++) {
-    diffuse[axis] = max(0.0, dot(normalize(mix(n, geometricNormal, softness[axis])), light));
+  #pragma unroll_loop_start
+  for (int i = 0; i < 3; i++) {
+    diffuse[i] = max(0.0, dot(normalize(mix(n, geometricNormal, softness[i])), light));
   }
+  #pragma unroll_loop_end
   vec2 warpUv = vec2(softNoL * 0.5 + 0.5, curvature);
   vec2 halfTexel = 0.5 / vec2(textureSize(playerDiffuseFalloff, 0));
   vec3 falloff = textureLod(playerDiffuseFalloff, clamp(warpUv, halfTexel, 1.0 - halfTexel), 0.0).rgb;
@@ -358,16 +360,20 @@ vec4 probe = evaluateDirectionalActorProbe(probePosition, playerNormal);
   // The green mask gates the direct skin lookup. The ambient probe uses the
   // material's per-channel normal softness across the skin surface.
   float skinMask = texture2D(playerSssMask, vPlayerSurfaceUv).g;
-  for (int channel = 0; channel < 3; channel++) {
-    float softness = playerNormalSoftness[channel];
-    #ifndef PLAYER_VIEWMODEL
-      softness *= skinMask;
-    #endif
-    if (softness > 0.0) {
-      vec3 ambientNormal = normalize(mix(playerNormal, geometricNormal, softness));
-      probe[channel] = evaluateDirectionalActorProbe(probePosition, ambientNormal)[channel];
+  #pragma unroll_loop_start
+  for (int i = 0; i < 3; i++) {
+    {
+      float softness = playerNormalSoftness[i];
+      #ifndef PLAYER_VIEWMODEL
+        softness *= skinMask;
+      #endif
+      if (softness > 0.0) {
+        vec3 ambientNormal = normalize(mix(playerNormal, geometricNormal, softness));
+        probe[i] = evaluateDirectionalActorProbe(probePosition, ambientNormal)[i];
+      }
     }
   }
+  #pragma unroll_loop_end
 #endif
 float noL = clamp(dot(playerNormal, sunDirection), 0.0, 1.0);
 vec3 view = normalize(surfaceToEye);

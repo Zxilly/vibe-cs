@@ -73,7 +73,8 @@ bool emptyBrick(Cloud cloud, ivec3 b) {
   int i = b.x + ${SMOKE_BRICKS_PER_AXIS} * (b.y + ${SMOKE_BRICKS_PER_AXIS} * b.z);
   int word = i >> 5;
   vec4 packedBits = smokeRecord(cloud.id, 7 + (word >> 1));
-  uint bits = uint(packedBits[(word & 1) * 2 + ((i >> 4) & 1)]);
+  vec2 halves = (word & 1) == 0 ? packedBits.xy : packedBits.zw;
+  uint bits = uint((i & 16) == 0 ? halves.x : halves.y);
   return (bits & (1u << uint(i & 15))) == 0u;
 }
 

@@ -438,6 +438,31 @@ fn exposes_the_master_volumes_curve_at_the_low_end_of_its_range() {
 }
 
 #[test]
+fn the_stock_post_profile_meters_without_the_tonemap_ramps() {
+    let data = object([(
+        "m_toneMapParams",
+        object([
+            ("m_flMinShadowLum", number(0.0)),
+            ("m_flMaxShadowLum", number(0.5)),
+            ("m_flMinHighlightLum", number(2.0)),
+            ("m_flMaxHighlightLum", number(8.0)),
+        ]),
+    )]);
+    let custom = "lighting/postprocessing/map.vpost";
+    let mut source = Source::default();
+    source
+        .data
+        .insert(BASE_POSTPROCESS.to_owned(), data.clone());
+    source.data.insert(custom.to_owned(), data);
+    for (path, bounded) in [(BASE_POSTPROCESS, false), (custom, true)] {
+        let (_, exposure) =
+            master_post(&mut source, &[volume(true, false, 0.8, 1.2, path)]).unwrap();
+        assert_eq!((exposure.min, exposure.max), (0.8, 1.2));
+        assert_eq!(exposure.metering.is_some(), bounded);
+    }
+}
+
+#[test]
 fn reads_enabled_exposure_and_asymmetric_rates_from_the_volume() {
     let volume = entity(
         "post_processing_volume",

@@ -3,7 +3,7 @@ import {
   BoxGeometry, BufferAttribute, BufferGeometry, CameraHelper, CapsuleGeometry,
   Color, Euler, Group, Line, LineBasicMaterial, LineSegments, Matrix4, Mesh,
   MeshBasicMaterial, type Object3D, PerspectiveCamera, Plane, Quaternion, Raycaster, Scene,
-  SphereGeometry, TorusGeometry, Vector2, Vector3, Vector4, type DepthTexture, WebGLRenderer,
+  SphereGeometry, TorusGeometry, Vector2, Vector3, Vector4, type DepthTexture, type Texture, WebGLRenderer,
 } from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 
@@ -17,6 +17,7 @@ import { PlayerFigures, type PlayerFigure, type PlayerModels } from './playerFig
 import { C4_ITEM, grenadeItem } from './playerLooks';
 import { setPlayerAtmosphere, setPlayerBakedLocalLights } from './playerMaterials';
 import { PlayerSunShadowPass, type PlayerSunShadowCaster, type PlayerSunShadowMesh } from './playerSunShadows';
+import { DynamicPropEffectsRenderer } from './dynamicPropEffects';
 import { PovScreenOverlayPass, POV_WEAPON_ZOOM, povZoomFov, solvePovCameraAngles, solvePovEyeHeight, solveViewmodelBobAndSway, type PovScreenOverlay } from './povOptics';
 import { FirstPersonViewmodelRenderer } from './viewmodelRenderer';
 import { GrenadeFlightTrails, WorldDynamicsRenderer, type DroppedWeaponTracker, type DroppedWeaponPlacement } from './worldDynamics';
@@ -123,6 +124,8 @@ export class Scene3DRenderer {
   private readonly mapClipping = [this.cutPlane];
   private readonly trails = new GrenadeFlightTrails(this.mapClipping);
   private readonly dynamics = new WorldDynamicsRenderer(this.mapClipping);
+  private readonly propEffects = new DynamicPropEffectsRenderer(this.mapClipping);
+  private readonly waterBlueNoise = { value: null as Texture | null };
   private readonly decals = new WorldDecalRenderer(this.mapClipping);
   private readonly drops = new Group();
   private dropped: DroppedWeaponTracker | null = null;
@@ -183,7 +186,7 @@ export class Scene3DRenderer {
     this.bombRing.scale.setScalar(2.5);
     this.bombBody.visible = this.bombRing.visible = false;
     this.scene.add(this.frustum, this.bombBody, this.bombRing, this.effects.root, this.combat.world,
-      this.trails.root, this.dynamics.c4.root, this.decals.root, this.drops);
+      this.trails.root, this.dynamics.c4.root, this.propEffects.group, this.decals.root, this.drops);
     this.frustum.visible = false;
     this.camera.position.set(800, 1_000, 800);
     this.controls = new OrbitControls(this.camera, canvas);
@@ -347,7 +350,7 @@ export class Scene3DRenderer {
     if (map !== null) {
       // Nothing is uploaded yet, so a scene that cannot be drawn costs nothing.
       const objects = createMapSceneObjects(map, this.mapClipping, this.effects.smokeShadows, this.effects.linearOutput,
-        this.playerShadows.uniforms, this.combat.pointLights);
+        this.playerShadows.uniforms, this.combat.pointLights, this.waterBlueNoise);
       drawable = [...objects.extensions].every((name) => this.renderer.extensions.has(name));
       if (drawable) {
         this.map = objects;
@@ -361,7 +364,10 @@ export class Scene3DRenderer {
     this.figures.setSurfaceQuery(surfaceQuery);
     this.combat.setSurfaceQuery(surfaceQuery ?? null);
     this.dynamics.setSurfaceQuery(surfaceQuery ?? null);
+    this.propEffects.setSurfaceQuery(surfaceQuery ?? null);
+    this.propEffects.setDynamicProps(this.map === null ? undefined : map!.dynamicProps);
     const lighting = this.map === null ? null : map!.lighting;
+    this.propEffects.setLighting(lighting);
     const probes = this.map === null ? null : map!.actorLighting;
     this.postLighting = this.renderer.extensions.has('EXT_color_buffer_float') ? lighting : null;
     this.figures.setLighting(lighting, probes);
@@ -828,6 +834,7 @@ export class Scene3DRenderer {
       this.dirty = true;
       this.lastTick = tick;
       this.map?.updateDynamicProps(state.dynamicProps, tick);
+      this.propEffects.update(state.dynamicProps, tick, state.tickRate);
       this.frame = interpolateReplayFrame(state.frames, tick, state.tickRate);
       this.updateActors(state);
       this.updateUtilities(state, tick);
@@ -878,6 +885,7 @@ export class Scene3DRenderer {
       const usePost = lighting !== null;
       const effectsBloom = usePost && this.effects.hasVisibleBloom(this.camera);
       const water = this.map?.visibleWater ? this.map.waterOpaqueScene : null;
+      if (water !== null) this.waterBlueNoise.value = this.effects.blueNoise;
       const sharedOpaque = usePost && (water !== null || this.effects.needsSceneDepth(this.camera));
       this.effects.linearOutput.value = this.figures.uniforms.mapOutputLinear.value = usePost;
       const prepareTransparency = (depth: DepthTexture | null) => {
@@ -885,7 +893,7 @@ export class Scene3DRenderer {
         this.smoke.prepare(this.camera, this.effects.smokeInputs, depth, width, height);
       };
       // Finish pose, particle and visibility work before submitting the first GPU pass.
-      if (this.sunDirection.lengthSq() > 0) this.playerShadows.render(this.renderer, this.camera, this.sunDirection, hiddenPov);
+      this.playerShadows.render(this.renderer, this.camera, this.sunDirection, hiddenPov);
       if (!usePost) {
         this.combat.world.visible = false;
         const depth = this.prepareUtilityDepth(width, height);
@@ -993,6 +1001,7 @@ export class Scene3DRenderer {
     this.combat.dispose();
     this.trails.dispose();
     this.dynamics.dispose();
+    this.propEffects.dispose();
     this.decals.dispose();
     this.effects.dispose();
     this.utilityDepth.dispose();

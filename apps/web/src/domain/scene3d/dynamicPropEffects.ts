@@ -1,6 +1,6 @@
 import {
   BufferGeometry, Color, DoubleSide, DynamicDrawUsage, Euler, Float32BufferAttribute, Group,
-  InstancedBufferAttribute, InstancedMesh, Matrix4, Quaternion, ShaderMaterial, Vector3,
+  InstancedBufferAttribute, InstancedMesh, Matrix4, type Plane, Quaternion, ShaderMaterial, Vector3,
 } from 'three';
 
 import type { MapDynamicProp, MapLighting } from '../../data/mapSceneBinary';
@@ -86,23 +86,25 @@ const VERTEX = /* glsl */ `
   varying vec2 vDust;
   varying vec3 vNormal;
   varying vec3 vEye;
+  #include <clipping_planes_pars_vertex>
 
   void main() {
     vStyle = burstStyle;
     vDust = dustCorner;
-    vec4 viewPosition;
+    vec4 mvPosition;
     if (burstStyle.z > 0.5) {
-      viewPosition = modelViewMatrix * instanceMatrix[3];
-      viewPosition.xy += dustCorner * instanceMatrix[0].x;
+      mvPosition = modelViewMatrix * instanceMatrix[3];
+      mvPosition.xy += dustCorner * instanceMatrix[0].x;
       vNormal = vec3(0.0, 0.0, 1.0);
     } else {
       mat3 basis = mat3(instanceMatrix);
       vec3 scale2 = vec3(dot(basis[0], basis[0]), dot(basis[1], basis[1]), dot(basis[2], basis[2]));
       vNormal = normalMatrix * (basis * (normal / scale2));
-      viewPosition = modelViewMatrix * instanceMatrix * vec4(position, 1.0);
+      mvPosition = modelViewMatrix * instanceMatrix * vec4(position, 1.0);
     }
-    vEye = -viewPosition.xyz;
-    gl_Position = projectionMatrix * viewPosition;
+    vEye = -mvPosition.xyz;
+    gl_Position = projectionMatrix * mvPosition;
+    #include <clipping_planes_vertex>
   }
 `;
 
@@ -116,8 +118,10 @@ const FRAGMENT = /* glsl */ `
   varying vec2 vDust;
   varying vec3 vNormal;
   varying vec3 vEye;
+  #include <clipping_planes_pars_fragment>
 
   void main() {
+    #include <clipping_planes_fragment>
     if (vStyle.z > 0.5) {
       float radius2 = dot(vDust, vDust);
       float cover = (1.0 - smoothstep(0.0, 1.0, radius2));
@@ -415,7 +419,7 @@ export class DynamicPropEffectsRenderer {
   private lastTick = NaN;
   private lastRate = NaN;
 
-  constructor() {
+  constructor(private readonly clippingPlanes: Plane[] = []) {
     this.group.name = 'dynamic-prop-effects';
     this.group.visible = false;
     for (const kind of MATERIALS) this.attach(this.pools[kind]);
@@ -504,6 +508,8 @@ export class DynamicPropEffectsRenderer {
   }
 
   private attach(pool: Pool): void {
+    pool.mesh.material.clipping = true;
+    pool.mesh.material.clippingPlanes = this.clippingPlanes;
     pool.mesh.material.uniforms.sunDirection!.value = this.sunDirection;
     pool.mesh.material.uniforms.sunColor!.value = this.sunColor;
     this.group.add(pool.mesh);

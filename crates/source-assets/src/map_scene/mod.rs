@@ -44,12 +44,12 @@ pub(crate) use shading::{
     Lighting, Lightmap, LocalIbl, MapMaterialResponse, MaskParams, OcclusionChannel, OverlayParams,
     Parallax, ParallaxLayer, REFLECTION_EDGE, REFLECTION_MAX_PROBES, REFLECTION_MAX_SLICES,
     REFLECTION_MIPS, ReflectionProbe, Softness, SurfaceLayer, Tonemap, Water, WaterParams,
-    reflection_columns,
+    WaterSkyboxFade, reflection_columns,
 };
 
 /// Part of the cache key of an artifact. Raise it whenever the same packages
 /// would now give different bytes.
-pub const MAP_SCENE_REVISION: u32 = 17;
+pub const MAP_SCENE_REVISION: u32 = 18;
 /// No artifact is larger; the cache and every consumer use this bound.
 pub const MAP_SCENE_MAX_BYTES: usize = 384 * 1024 * 1024;
 // Competitive maps lose at most a few hundred triangles to unusable materials.

@@ -630,6 +630,7 @@ export class UtilityEffects {
   private smokeBlast: SmokeBlastField | undefined;
   private readonly shadows = new SmokeSunShadows();
   get smokeInputs() { return { clouds: this.volumes.values(), noise: this.smokeNoise }; }
+  get blueNoise() { return (this.smokeNoise ??= new SmokeNoiseTextures(this.spriteAtlas)).dither; }
   get smokeLight() { return this.lighting; }
   get linearOutput() { return this.lighting.mapOutputLinear; }
   get smokeShadows() { return this.shadows.uniforms; }

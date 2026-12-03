@@ -543,6 +543,7 @@ function fogUniforms(fog?: MapAtmosphere): Uniforms {
 export function createMapSceneObjects(
   map: MapScene, clipping: Plane[], smokeShadows?: SmokeSunShadowUniforms, mapOutputLinear = { value: false },
   playerShadows?: PlayerSunShadowPass['uniforms'], pointLights?: DynamicPointLightUniforms,
+  waterBlueNoise = { value: null as Texture | null },
 ): MapSceneObjects {
   const disposables: { dispose(): void }[] = [];
   const own = <T extends { dispose(): void }>(value: T): T => { disposables.push(value); return value; };
@@ -780,6 +781,7 @@ export function createMapSceneObjects(
     ...shared, uniforms: { ...common, ...sun(lighting.sunDirection, lighting.sunColor), ...smokeShadows, ...playerShadows, ...pointLights,
       ...localLights?.uniforms, ...wind(map.ambient) }, clipping,
     grid: { origin: map.origin, step: map.step }, worldScale: 1, sky: false, waterOpaqueScene,
+    ...(sky?.batches.some((batch) => map.materials[batch.material]!.water !== null) ? { waterBlueNoise } : {}),
   };
   const main = surfaces(spatialBatches(map), worldPass);
   shadowRoot.updateMatrixWorld(true);

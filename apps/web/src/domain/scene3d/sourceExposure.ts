@@ -19,7 +19,7 @@ uniform highp sampler2D sceneColor;
 uniform vec4 meteringBounds;
 uniform vec2 meteringBias;
 uniform bool boundedMetering;
-out vec2 tile;
+out vec4 tile;
 void main() {
   ivec2 base = ivec2(gl_FragCoord.xy) * ${tileSize};
   vec2 stepSize = vec2(textureSize(sceneColor, 0)) / vec2(${tilesX * tileSize}, ${tilesY * tileSize});
@@ -45,7 +45,7 @@ void main() {
       }
     }
   }
-  tile = vec2(sum, boundedMetering ? count : ${tileSize ** 2}.0) / ${tileSize ** 2}.0;
+  tile = vec4(vec2(sum, boundedMetering ? count : ${tileSize ** 2}.0) / ${tileSize ** 2}.0, 0.0, 1.0);
 }
 `;
 
@@ -57,7 +57,7 @@ uniform vec2 rates;
 uniform float seconds;
 uniform bool reset;
 uniform bool boundedMetering;
-out float exposure;
+out vec4 exposure;
 void main() {
   vec2 sum = vec2(0.0);
   for (int y = 0; y < ${tilesY}; ++y) {
@@ -67,7 +67,8 @@ void main() {
   }
   if (boundedMetering && sum.y < 1e-4) {
     // A fully rejected frame cannot change exposure. Cuts start from neutral EV.
-    exposure = reset ? clamp(1.0, bounds.x, bounds.y) : texelFetch(previous, ivec2(0), 0).r;
+    float held = reset ? clamp(1.0, bounds.x, bounds.y) : texelFetch(previous, ivec2(0), 0).r;
+    exposure = vec4(held, 0.0, 0.0, 1.0);
     return;
   }
   float logLum = boundedMetering
@@ -75,14 +76,14 @@ void main() {
     : sum.x * (13.0 / ${tilesX * tilesY * 255}.0);
   float luminance = exp2(logLum - 8.0);
   float target = clamp(0.18 / luminance, bounds.x, bounds.y);
-  exposure = target;
   if (!reset && rates.x > 0.0) {
     float current = texelFetch(previous, ivec2(0), 0).r;
     float currentEv = log2(current);
     float delta = log2(target) - currentEv;
     float stepSize = (delta > 0.0 ? rates.x : rates.y) * seconds;
-    if (abs(delta) > stepSize) exposure = exp2(currentEv + sign(delta) * stepSize);
+    if (abs(delta) > stepSize) target = exp2(currentEv + sign(delta) * stepSize);
   }
+  exposure = vec4(target, 0.0, 0.0, 1.0);
 }
 `;
 

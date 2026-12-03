@@ -802,6 +802,11 @@ vec4 blendMaskedLayers() {
 
 const WATER = `
 uniform sampler2D wavesMap;
+#ifdef MAP_WATER_SKYBOX_FADE
+  uniform highp sampler2D waterBlueNoise;
+  uniform vec4 waterFadeBounds; // Source XY minimum and inverse size
+  uniform float waterFadeRange;
+#endif
 uniform vec4 waveOctave[4];   // scale, low to medium weight, share of the high weight
 uniform vec2 waveOffset[4];
 uniform int waveIterations;
@@ -957,7 +962,8 @@ float waterFresnel(float cosine) {
 vec4 shadeWater() {
   vec3 vWorld = mapWorldPosition();
   // Source horizontal plane.
-  vec2 base = vec2(vWorld.x, -vWorld.z) * waterBody.z / 30.0;
+  vec2 sourceXY = vec2(vWorld.x, -vWorld.z) * waterBody.z;
+  vec2 base = sourceXY / 30.0;
   float rough = max(0.0, mix(waterRoughness.x, waterRoughness.y, vPaint.r));
   vec2 slope = vec2(0.0);
   vec2 phase = vec2(0.0);
@@ -1005,7 +1011,12 @@ vec4 shadeWater() {
       surfaceDepth = -((viewMatrix * vec4(vWorld, 1.0)).z + (mat3(viewMatrix) * surfaceOffset).z);
       opaqueColor = textureLod(tOpaqueColor, screenUv, 0.0).rgb;
       luminanceBias = 0.03 * clamp(dot(opaqueColor, vec3(0.2125, 0.7154, 0.0721)), 0.0, 0.4);
-      column = waterOpticalDepth(straightColumn, refractedCosine, luminanceBias);
+      #ifdef MAP_WATER_SKYBOX_FADE
+        // The coastal surface uses Source's view-space column in hundredths of a unit.
+        column = clamp((bed - surfaceDepth) * waterBody.z * 0.01 - luminanceBias, 0.0, waterColumn.y);
+      #else
+        column = waterOpticalDepth(straightColumn, refractedCosine, luminanceBias);
+      #endif
     } else column = min(waterColumn.y, waterColumn.x / refractedCosine * 0.01);
     float shoreline = perimeterCoverage * smoothstep(0.0, shoreFeatherDepth, straightColumn);
   #else
@@ -1071,7 +1082,7 @@ vec4 shadeWater() {
   float fog = 1.0 - exp(-siltDepth);
   vec3 body = fogColor * mix(decay, vec3(1.0), clamp(waterColumn.z * 0.04, 0.0, 1.0));
   vec3 scatterLight = light.rgb;
-  #ifdef MAP_WATER_OPAQUE_SCENE
+  #if defined(MAP_WATER_OPAQUE_SCENE) && !defined(MAP_WATER_SKYBOX_FADE)
     if (hasOpaqueScene && fog > 1e-4) {
       // In-scattered radiance enters along the path. Integrate its
       // transmittance from each point to the surface, while the bed
@@ -1133,12 +1144,15 @@ vec4 shadeWater() {
     vec3 reflected = sampleLocalReflection(vWorld, reflectedRay, reflectionRoughness);
     #ifdef MAP_WATER_OPAQUE_SCENE
       if (hasOpaqueScene && mapHasSky && reflectedRay.y > 0.0) {
-        // On a sunlit surface the upper hemisphere includes the open sky.
-        // Remove the backdrop's display gain before mixing it into the probe.
+        // Remove the backdrop's display gain from the reflected radiance.
         vec3 skyRadiance = sampleMapSky(reflectedRay, reflectionRoughness * mapSkyMaxLod)
           / max(skyIntensity, vec3(1.0));
-        float skyVisibility = smoothstep(0.0, 0.1, reflectedRay.y) * sunVisibility;
-        reflected = mix(reflected, skyRadiance, skyVisibility);
+        #ifdef MAP_WATER_SKYBOX_FADE
+          reflected = skyRadiance;
+        #else
+          float skyVisibility = smoothstep(0.0, 0.1, reflectedRay.y) * sunVisibility;
+          reflected = mix(reflected, skyRadiance, skyVisibility);
+        #endif
       }
     #endif
   #else
@@ -1154,19 +1168,25 @@ vec4 shadeWater() {
         transmitted = submergedCaustics(transmitted, refractedUv, vWorld, flatNormal, sunVisibility, open);
       #endif
       transmitted = transmitted * through * (1.0 - scatter) * (1.0 - mirror);
-      vec3 clearReflection = reflected;
+      #ifndef MAP_WATER_SKYBOX_FADE
+        vec3 clearReflection = reflected;
+      #endif
       #ifdef MAP_FOG
         vec4 air = mapFogTransfer(vWorld, cameraPosition);
         float contribution = 1.0 - through * (1.0 - mirror);
         colour = colour * air.a + air.rgb * contribution;
-        clearReflection = reflected * air.a + air.rgb;
+        #ifndef MAP_WATER_SKYBOX_FADE
+          clearReflection = reflected * air.a + air.rgb;
+        #endif
       #endif
-      // The clear interface still reflects when the optical column tends to
-      // zero. Increase the contribution of the shaded body with silt depth
-      // or when foam and debris cover the water.
-      vec3 clearWater = mix(opaqueColor, clearReflection, mirror);
-      float bodyCoverage = 1.0 - through;
-      surface = vec4(mapTonemap(mix(clearWater, colour + transmitted, bodyCoverage)), shoreline);
+      #ifdef MAP_WATER_SKYBOX_FADE
+        surface = vec4(mapTonemap(colour + transmitted), shoreline);
+      #else
+        // The clear interface still reflects when the optical column tends to zero.
+        vec3 clearWater = mix(opaqueColor, clearReflection, mirror);
+        float bodyCoverage = 1.0 - through;
+        surface = vec4(mapTonemap(mix(clearWater, colour + transmitted, bodyCoverage)), shoreline);
+      #endif
     } else
   #endif
   {
@@ -1179,6 +1199,18 @@ vec4 shadeWater() {
     float transmission = mapOutputLinear ? keep : pow(keep, 1.0 / 2.2);
     surface = vec4(mapTonemap(colour / max(1.0 - keep, 1e-3)), (1.0 - transmission) * perimeterCoverage);
   }
+  #ifdef MAP_WATER_SKYBOX_FADE
+    // Let the 3D skybox copy show through at the authored XY boundary.
+    vec2 authoredUv = (sourceXY - waterFadeBounds.xy) * waterFadeBounds.zw;
+    vec2 distanceFromCenter = abs(authoredUv * 2.0 - 1.0);
+    float fade = clamp((1.0 - max(distanceFromCenter.x, distanceFromCenter.y)) / waterFadeRange, 0.0, 1.0);
+    ivec2 size = textureSize(waterBlueNoise, 0);
+    ivec2 pixel = hasOpaqueScene ? ivec2(gl_FragCoord.x, uScreenSize.y - gl_FragCoord.y) : ivec2(gl_FragCoord.xy);
+    float threshold = size.x > 1
+      ? texelFetch(waterBlueNoise, pixel & (size - 1), 0).r
+      : fract(52.9829189 * fract(dot(vec2(pixel), vec2(0.06711056, 0.00583715))));
+    if (fade <= 0.0 || fade < threshold) discard;
+  #endif
   return surface;
 }
 `;

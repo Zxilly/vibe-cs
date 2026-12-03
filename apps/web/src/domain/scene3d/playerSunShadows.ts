@@ -272,6 +272,14 @@ export class PlayerSunShadowPass {
 
   /** sunDirection points from a receiver towards the sun, in Three world space. */
   render(renderer: WebGLRenderer, camera: PerspectiveCamera, sunDirection: Vector3, povRoot: Object3D | null = null): boolean {
+    if (this.cacheRenderer !== renderer) {
+      // WebGL validates active shadow samplers even when the shader skips sampling.
+      renderer.initRenderTarget(this.combinedTarget);
+      this.cacheRenderer = renderer;
+      this.staticFramebuffer = null;
+      this.blitSupported = undefined;
+      this.staticValid = this.combinedIsStatic = false;
+    }
     const { playerSunShadowEnabled: enabled, playerSunShadowDirection: { value: sun } } = this.uniforms;
     enabled.value = false;
     const lengthSq = sunDirection.lengthSq();
@@ -333,12 +341,6 @@ export class PlayerSunShadowPass {
     if (this.world === null && !hasCaster) return false;
     const world = this.world;
     const hasMovingDepth = hasCaster || (world?.dynamicRoot.children.some((prop) => prop.visible) ?? false);
-    if (this.cacheRenderer !== renderer) {
-      this.cacheRenderer = renderer;
-      this.staticFramebuffer = null;
-      this.blitSupported = undefined;
-      this.staticValid = this.combinedIsStatic = false;
-    }
     if (world === null) this.fitShadowCamera(false);
     const redrawStatic = world !== null && !this.canReuseStatic(sun);
     if (world !== null && !redrawStatic && !hasMovingDepth && this.combinedIsStatic) {

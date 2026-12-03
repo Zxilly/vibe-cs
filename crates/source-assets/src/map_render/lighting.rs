@@ -34,6 +34,7 @@ use crate::{
 const MAX_LIGHTMAP_EDGE: u32 = 4096;
 /// The only lightmap layout that is read: version, then game version.
 const LIGHTMAP_VERSION: (i64, i64) = (8, 2);
+const BASE_POSTPROCESS: &str = "lighting/postprocessing/basepostprocess.vpost";
 
 /// A map's lighting and the probes to bake the rest of its light from.
 pub(super) struct MapLight {
@@ -72,7 +73,6 @@ pub(super) fn load(
         )?
         .unwrap_or_else(|| (Tonemap::linear(exposure.min), 1.0));
         exposure.bias_scale = bias_scale;
-        exposure.metering = data.get("m_toneMapParams").and_then(exposure_metering);
         let bloom = recover(bloom(&data), LightingFallback::Bloom, fallbacks)?.flatten();
         let color_correction = recover(
             color_correction(&data),
@@ -625,7 +625,13 @@ fn master_post(source: &mut impl AssetSource, entities: &[Entity]) -> Result<(Kv
     let data = source
         .data(&name)?
         .ok_or_else(|| SourceAssetError::EntryNotFound(format!("{name}_c")))?;
-    Ok((data, exposure(volume)))
+    let mut exposure = exposure(volume);
+    // Stock post processing meters the full HDR luminance histogram. Its
+    // tonemap shadow/highlight ramps do not reject samples from that histogram.
+    if name != BASE_POSTPROCESS {
+        exposure.metering = data.get("m_toneMapParams").and_then(exposure_metering);
+    }
+    Ok((data, exposure))
 }
 
 #[allow(

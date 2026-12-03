@@ -548,8 +548,9 @@ flat in int shapeKind;
 out vec4 color;
 vec4 spriteColor(int index, vec2 uv) {
   // GLSL ES requires constant indices for sampler arrays.
-  ${COMBAT_TEXTURES.map((_, i) => `if (index == ${i}) return texture(spriteMaps[${i}], uv);`).join('\n  ')}
-  return vec4(0.0);
+  vec4 sampleColor = vec4(0.0);
+  ${COMBAT_TEXTURES.map((_, i) => `if (index == ${i}) sampleColor = texture(spriteMaps[${i}], uv);`).join('\n  else ')}
+  return sampleColor;
 }
 vec4 shapeColor(vec2 p) {
   if (shapeKind == ${BLOOD_MIST}) {

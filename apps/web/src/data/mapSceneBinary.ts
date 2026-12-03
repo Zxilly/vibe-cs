@@ -123,6 +123,7 @@ export interface MapWater {
   readonly reflectance: number;
   readonly fresnelExponent: number;
   readonly specularPower: number;
+  readonly skyboxFade?: { readonly min: Pair; readonly max: Pair; readonly range: number };
 }
 
 export interface MapAnimation {
@@ -830,6 +831,12 @@ function decode(buffer: ArrayBuffer): DecodedMapScene {
     const source = object(value);
     const glossiness = finite(source['glossiness']);
     check(glossiness >= 0 && glossiness <= 1);
+    const skyboxFade = optional(source['skyboxFade'] ?? null, (value) => {
+      const fade = object(value);
+      const min = pair(fade['min']), max = pair(fade['max']), range = finite(fade['range']);
+      check(max[0] > min[0] && max[1] > min[1] && range > 0 && range <= 1);
+      return { min, max, range };
+    });
     return {
       waves: reference(source['waves'], colour),
       debris: optional(source['debris'], (index) => reference(index, colour)),
@@ -845,6 +852,7 @@ function decode(buffer: ArrayBuffer): DecodedMapScene {
       roughness: pair(source['roughness']),
       debrisRange: pair(source['debrisRange']),
       debrisTint: triple(source['debrisTint']),
+      ...(skyboxFade === null ? {} : { skyboxFade }),
     };
   };
 

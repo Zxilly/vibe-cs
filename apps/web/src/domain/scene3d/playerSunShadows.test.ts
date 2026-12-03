@@ -1,5 +1,5 @@
 import {
-  Bone, BoxGeometry, DepthFormat, Group, Mesh, MeshBasicMaterial, MeshDepthMaterial, PerspectiveCamera, Plane, type Camera,
+  Bone, BoxGeometry, DepthFormat, Group, LessEqualCompare, Mesh, MeshBasicMaterial, MeshDepthMaterial, PerspectiveCamera, Plane, type Camera,
   Skeleton, SkinnedMesh, UnsignedIntType, Vector3, WebGLRenderTarget, type Material, type Scene, type WebGLRenderer,
 } from 'three';
 import { expect, it, vi } from 'vitest';
@@ -14,6 +14,7 @@ function gpu() {
   const draws: Mesh[][] = [];
   const setRenderTarget = vi.fn((target: WebGLRenderTarget | null) => { bound = target; });
   const clear = vi.fn();
+  const initRenderTarget = vi.fn<(target: WebGLRenderTarget) => void>();
   const blitFramebuffer = vi.fn();
   const getError = vi.fn(() => 0);
   const bindFramebuffer = vi.fn();
@@ -27,10 +28,10 @@ function gpu() {
   });
   const renderer = {
     autoClear: true, xr: { enabled: true }, getRenderTarget: () => bound,
-    getActiveCubeFace: () => 2, getActiveMipmapLevel: () => 1, setRenderTarget, clear, render,
+    getActiveCubeFace: () => 2, getActiveMipmapLevel: () => 1, setRenderTarget, initRenderTarget, clear, render,
     getContext: () => context, state: { bindFramebuffer },
   } as unknown as WebGLRenderer;
-  return { renderer, before, setRenderTarget, clear, render, blitFramebuffer, getError, bindFramebuffer, draws, drawn: () => rendered };
+  return { renderer, before, setRenderTarget, initRenderTarget, clear, render, blitFramebuffer, getError, bindFramebuffer, draws, drawn: () => rendered };
 }
 
 const sun = new Vector3(1, 2.5, -0.7);
@@ -54,6 +55,22 @@ function actor(x = 0, z = -100) {
   root.add(weapon);
   return { root, torso, bone, weapon, radius: 28, height: 75, meshes: [{ mesh: torso }, { mesh: weapon }], active: true };
 }
+
+it('initializes the comparison depth attachment even on the first sunless frame', () => {
+  const pass = new PlayerSunShadowPass();
+  const gl = gpu();
+  const camera = view();
+
+  expect(pass.render(gl.renderer, camera, new Vector3())).toBe(false);
+  expect(gl.initRenderTarget).toHaveBeenCalledOnce();
+  expect(gl.initRenderTarget.mock.calls[0]?.[0].depthTexture).toBe(pass.uniforms.playerSunShadowDepth.value);
+  expect(pass.depthTexture.compareFunction).toBe(LessEqualCompare);
+  expect(pass.uniforms.playerSunShadowEnabled.value).toBe(false);
+  expect(gl.render).not.toHaveBeenCalled();
+  expect(pass.render(gl.renderer, camera, new Vector3())).toBe(false);
+  expect(gl.initRenderTarget).toHaveBeenCalledOnce();
+  pass.dispose();
+});
 
 it('renders the posed POV body and visible held weapon into one reusable depth atlas', () => {
   const pass = new PlayerSunShadowPass();

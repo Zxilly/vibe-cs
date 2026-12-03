@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use super::{Params, srgb_to_linear};
 use crate::{
     Result, SourceAssetError,
-    map_scene::{Water, WaterParams},
+    map_scene::{Water, WaterParams, WaterSkyboxFade},
 };
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -72,6 +72,18 @@ pub(super) fn water(params: &Params<'_>) -> Result<(Water<String>, f32)> {
     let number = |name, default| params.number(name, default);
     let linear = |stored: [f32; 3]| stored.map(|channel| srgb_to_linear(channel.max(0.0)));
     let plane_offset = number("g_flWaterPlaneOffset", 0.0)?;
+    let fade_range = number("g_flSkyBoxFadeRange", 0.0)?;
+    let skybox_fade = if (0.0..=1.0).contains(&fade_range) && fade_range > 0.0 {
+        let min = params.pair("g_vMapUVMin", 0.0)?;
+        let max = params.pair("g_vMapUVMax", 0.0)?;
+        (max[0] > min[0] && max[1] > min[1]).then_some(WaterSkyboxFade {
+            min,
+            max,
+            range: fade_range,
+        })
+    } else {
+        None
+    };
     let water = Water {
         waves: waves.to_owned(),
         debris: params.texture("g_tDebris")?.map(str::to_owned),
@@ -112,6 +124,7 @@ pub(super) fn water(params: &Params<'_>) -> Result<(Water<String>, f32)> {
             reflectance: number("g_flReflectance", 0.2)?,
             fresnel_exponent: number("g_flFresnelExponent", 5.0)?,
             specular_power: number("g_flSpecularPower", 300.0)?,
+            skybox_fade,
         },
     };
     Ok((water, plane_offset))

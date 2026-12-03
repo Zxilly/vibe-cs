@@ -485,8 +485,8 @@ it('shares the opaque render attachments with every world water material', () =>
   expect(uniforms['hasOpaqueScene']?.value).toBe(false);
   objects.waterOpaqueScene.hasOpaqueScene.value = true;
   expect(uniforms['hasOpaqueScene']?.value).toBe(true);
-  expect(fragmentShader).toContain('waterBedDepth(displaced, refractedDepth, vWorld.y)');
-  expect(fragmentShader).toContain('waterOpticalDepth(refractedDepth, surfaceDepth, luminanceBias)');
+  expect(fragmentShader).toContain('waterRefractionCoverage(displaced, surfaceDepth, vWorld.y, refractedColumn)');
+  expect(fragmentShader).toContain('waterOpticalDepth(refractedColumn, refractedCosine, luminanceBias)');
   expect(fragmentShader).toContain('waterColumn.x / refractedCosine');
   objects.dispose();
 });

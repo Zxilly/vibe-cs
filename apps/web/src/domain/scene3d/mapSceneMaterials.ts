@@ -43,6 +43,7 @@ export interface SurfacePass {
   readonly worldScale: number;
   readonly sky: boolean;
   readonly waterOpaqueScene?: WaterOpaqueSceneUniforms;
+  readonly waterBlueNoise?: IUniform<Texture | null>;
   readonly foliageVolumes?: readonly Data3DTexture[];
 }
 
@@ -309,6 +310,7 @@ export function createSurfaceMaterial(batch: MapBatch, pass: SurfacePass, gridDi
   }
   if (pass.fog) define('MAP_FOG');
   const debris = water !== null && water.debris !== null && !pass.sky;
+  const skyboxFade = pass.waterBlueNoise === undefined ? undefined : water?.skyboxFade;
   const perimeter = water !== null && !pass.sky ? waterPerimeterUniforms(batch, pass, material) : {};
   if (blend?.kind === 'height') {
     define('MAP_BLEND_HEIGHT');
@@ -328,7 +330,7 @@ export function createSurfaceMaterial(batch: MapBatch, pass: SurfacePass, gridDi
     if (pass.waterOpaqueScene !== undefined) define('MAP_WATER_OPAQUE_SCENE');
     if ('mapWaterEdgeLookup' in perimeter) define('MAP_WATER_PERIMETER');
     if (debris) define('MAP_WATER_DEBRIS');
-
+    if (skyboxFade !== undefined) define('MAP_WATER_SKYBOX_FADE');
   }
   if (water !== null || blend?.kind === 'height' || blend?.kind === 'mask') define('MAP_PAINT');
 
@@ -398,6 +400,12 @@ export function createSurfaceMaterial(batch: MapBatch, pass: SurfacePass, gridDi
     } : {}),
     ...(water === null ? {} : {
       ...waterUniforms(water, debris, pass),
+      ...(skyboxFade === undefined ? {} : {
+        waterBlueNoise: pass.waterBlueNoise!,
+        waterFadeBounds: { value: new Vector4(...skyboxFade.min,
+          1 / (skyboxFade.max[0] - skyboxFade.min[0]), 1 / (skyboxFade.max[1] - skyboxFade.min[1])) },
+        waterFadeRange: { value: skyboxFade.range },
+      }),
       ...perimeter,
       ...pass.waterOpaqueScene,
       waterRefractionLimit: { value: response?.waterRefractionLimit ?? 0.1 },

@@ -486,6 +486,7 @@ fn water() -> Water<String> {
             reflectance: 0.125,
             fresnel_exponent: 5.0,
             specular_power: 300.0,
+            skybox_fade: None,
         },
     }
 }

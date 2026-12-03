@@ -309,6 +309,16 @@ pub(crate) struct WaterParams {
     pub(crate) reflectance: f32,
     pub(crate) fresnel_exponent: f32,
     pub(crate) specular_power: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) skybox_fade: Option<WaterSkyboxFade>,
+}
+
+/// The full-size water's transition into the 3D skybox copy, in Source XY.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub(crate) struct WaterSkyboxFade {
+    pub(crate) min: [f32; 2],
+    pub(crate) max: [f32; 2],
+    pub(crate) range: f32,
 }
 
 impl<T> Water<T> {

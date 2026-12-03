@@ -148,8 +148,33 @@ function world() {
   root.updateMatrixWorld(true);
   prop.geometry.computeBoundingBox();
   const setView = vi.fn(mapVisibility([{ mesh: prop, sections: [] }, { mesh: offscreen, sections: [] }], [cut]));
-  return { root, setView, prop, cut };
+  return { root, dynamicRoot: new Group(), setView, prop, cut };
 }
+
+it('composites moved and broken props without invalidating the static shadow cache', () => {
+  const pass = new PlayerSunShadowPass();
+  const gl = gpu();
+  const camera = view();
+  const map = world();
+  const placement = new Group();
+  const door = map.prop.clone();
+  placement.add(door);
+  map.dynamicRoot.add(placement);
+  pass.setWorld(map);
+  pass.render(gl.renderer, camera, sun);
+  expect(gl.draws).toEqual([[map.prop], [door]]);
+  placement.rotation.y = Math.PI / 2;
+  pass.render(gl.renderer, camera, sun);
+  expect(gl.draws[2]).toEqual([door]);
+  placement.visible = false;
+  pass.render(gl.renderer, camera, sun);
+  expect(gl.draws).toHaveLength(3);
+  expect(gl.blitFramebuffer).toHaveBeenCalledTimes(3);
+  expect(map.setView).toHaveBeenCalledOnce();
+  pass.setWorld(null);
+  expect(map.dynamicRoot.parent).toBeNull();
+  pass.dispose();
+});
 
 it('casts from the map without actors and reuses the composed depth until it changes', () => {
   const pass = new PlayerSunShadowPass();

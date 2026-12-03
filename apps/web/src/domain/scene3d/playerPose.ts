@@ -30,7 +30,7 @@ import type { ReplayRagdoll } from '../../shared/desktop/generated/ReplayRagdoll
 import { frameIndexAtTick, type ReplaySlice } from '../map/replayModel';
 import {
   createRagdollRig, ragdollImpact, RAGDOLL_SECONDS, sampleRagdoll, simulateRagdoll,
-  type RagdollHitZone, type RagdollPoint, type RagdollRig, type RagdollSurfaceQuery, type RagdollTrajectory, type SettledCorpse,
+  type RagdollClock, type RagdollHitZone, type RagdollPoint, type RagdollRig, type RagdollSurfaceQuery, type RagdollTrajectory, type SettledCorpse,
 } from './playerRagdoll';
 
 type Gait = 'walk' | 'run' | 'crouch';
@@ -1211,7 +1211,7 @@ const nodeDirections: Readonly<Record<string, { primary: AimBone; lateral?: AimB
 
 /** Called once per indexed death, with the last live pose and any recorded ragdoll overrides. */
 export function prepareCorpsePose(rig: PoseRig, input: PoseInput, groundZ: number, hitZone: RagdollHitZone,
-  surface?: RagdollSurfaceQuery, settledCorpses?: readonly SettledCorpse[]): CorpsePose {
+  surface?: RagdollSurfaceQuery, settledCorpses?: readonly SettledCorpse[], clock?: RagdollClock): CorpsePose {
   const evidence = input.ragdoll;
   const origin = evidence?.ragdoll_origin ?? evidence?.victim_position ?? input.ragdollOrigin ?? [0, 0, 0];
   const yaw = evidence?.death_yaw ?? input.deathYaw ?? input.yaw;
@@ -1239,7 +1239,7 @@ export function prepareCorpsePose(rig: PoseRig, input: PoseInput, groundZ: numbe
   const directionOnly = evidence?.force_is_direction === true;
   const forceBone = resolveForceBone(rig.ragdoll, launch, world, evidence) ?? input.forceBone;
   const trajectory = simulateRagdoll(rig.ragdoll, {
-    positions: world, yaw, groundZ, hitZone, surface, settledCorpses, forceBone,
+    positions: world, yaw, groundZ, hitZone, surface, clock, settledCorpses, forceBone,
     velocity: evidence?.ragdoll_velocity ?? input.ragdollVelocity ?? [input.motion.vx, input.motion.vy, 0],
     impulse: force == null ? input.ragdollImpulse ?? [-60 * c, -60 * s, 0]
       : ragdollImpact(force, directionOnly, hitZone === 'head' ? 115 : 82),

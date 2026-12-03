@@ -12,7 +12,7 @@ import type { UtilitySpriteAtlas } from '../../data/utilitySpriteBinary';
 import type { ReplayFrameRecord, ReplayPlayerRecord } from '../../shared/desktop/dto';
 import { bombPhase, frameIndexAtTick, interpolateReplayFrame, replayPlayerPov, type TickRange } from '../map/replayModel';
 import { CombatEffectsRenderer, replayCombatEvents, type CombatShot, type ResolveCombatAttachments } from './combatEffects';
-import { buildMapSurfaceQuery, createMapSceneObjects, type MapSceneObjects } from './mapSceneObjects';
+import { createMapSceneObjects, type MapSceneObjects } from './mapSceneObjects';
 import { PlayerFigures, type PlayerFigure, type PlayerModels } from './playerFigures';
 import { C4_ITEM, grenadeItem } from './playerLooks';
 import { setPlayerAtmosphere, setPlayerBakedLocalLights } from './playerMaterials';
@@ -221,6 +221,10 @@ export class Scene3DRenderer {
   setState(state: Scene3DState): void {
     const previous = this.state;
     this.state = state;
+    if (previous?.dynamicProps !== state.dynamicProps) {
+      this.lastTick = NaN;
+      this.figures.clearPhysicsPaths();
+    }
     if (previous?.frames !== state.frames || previous.mode !== state.mode || previous.selectedPlayerId !== state.selectedPlayerId
       || previous.cameraSamples !== state.cameraSamples || previous.cameraAspectRatio !== state.cameraAspectRatio
       || previous.cutaway !== state.cutaway || previous.tickRate !== state.tickRate || previous.seekRevision !== state.seekRevision) {
@@ -353,7 +357,7 @@ export class Scene3DRenderer {
         this.scene.add(objects.root);
       } else objects.dispose();
     }
-    this.figures.setSurfaceQuery(this.map === null ? undefined : buildMapSurfaceQuery(map!));
+    this.figures.setSurfaceQuery(this.map?.surfaceQuery);
     const lighting = this.map === null ? null : map!.lighting;
     const probes = this.map === null ? null : map!.actorLighting;
     this.postLighting = this.renderer.extensions.has('EXT_color_buffer_float') ? lighting : null;
@@ -819,6 +823,7 @@ export class Scene3DRenderer {
     if (tick !== this.lastTick) {
       this.dirty = true;
       this.lastTick = tick;
+      this.map?.updateDynamicProps(state.dynamicProps, tick);
       this.frame = interpolateReplayFrame(state.frames, tick, state.tickRate);
       this.updateActors(state);
       this.updateUtilities(state, tick);

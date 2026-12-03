@@ -1,5 +1,5 @@
 /**
- * Synthetic VMSC v12 for browser development, never production data. Everything
+ * Synthetic VMSC v13 for browser development. Everything
  * is drawn in code: a flat floor at z = 0 for the mock replay players, a wall
  * and three boxes, a cutout fence, floor overlays in every blend mode, one
  * surface per layer-blend kind, a pool, an atlas animation, a scrolling panel,
@@ -416,7 +416,7 @@ export function mockMapScene(): ArrayBuffer {
       uv: [4, 0, 0, 0, 4, 0], uvSet: 1, maskUvSet: 1, strength: 1,
       blendFactor: 0.25, blendToFull: 0, gamma22: false, tint: [1, 1, 1],
     }] : [] },
-  })), batches,
+  })), batches, dynamic_props: [],
     lighting: { ...LIGHTING, lightmap: { ...LIGHTING.lightmap, directional: null }, localIbl: null, fog: { gradient: null, cubemap: null } }, actor_lighting: actorLighting, has_light_probes: false, sky, backdrop, environment_brdf: environmentBrdf,
     baked_local_lights: [], foliage_volumes: [], ambient: { emitters: [], ropes: [], wind: null } });
   json += ' '.repeat((4 - (encoder.encode(json).length % 4)) % 4);
@@ -428,7 +428,7 @@ export function mockMapScene(): ArrayBuffer {
   let offset = 16 + manifest.length;
   for (const part of parts) { output.set(part, offset); offset += part.length; }
   const header = new DataView(output.buffer);
-  header.setUint32(4, 12, true);
+  header.setUint32(4, 13, true);
   header.setUint32(8, manifest.length, true);
   header.setUint32(12, crc32(output.subarray(16)), true);
   return output.buffer;

@@ -6,8 +6,9 @@ import {
 } from 'three';
 import { describe, expect, it } from 'vitest';
 
-import { decodeMapScene, type MapBatch, type MapScene } from '../../data/mapSceneBinary';
+import { decodeMapScene, type MapBatch, type MapDynamicProp, type MapScene } from '../../data/mapSceneBinary';
 import { mockMapScene } from '../../dev/mockMapScene';
+import type { ReplayDynamicProp } from '../../shared/desktop/generated/ReplayDynamicProp';
 import { buildMapSurfaceQuery, createMapSceneObjects, mapFogUniforms, mapLocalIblUniforms } from './mapSceneObjects';
 
 const golden = () => decodeMapScene(Uint8Array.from(
@@ -80,6 +81,82 @@ function surfaces(root: Object3D): Mesh[] {
   return meshes;
 }
 
+describe('dynamic map props', () => {
+  const source = decodeMapScene(mockMapScene());
+  const asset = (entityIndex: number, pivotOrigin: MapDynamicProp['pivotOrigin'], options: Partial<MapDynamicProp> = {}): MapDynamicProp => ({
+    entityIndex, pivotOrigin, kind: 'breakable', classname: 'func_breakable', name: null,
+    hammerUniqueId: null, model: null, initialAngles: [0, 0, 0], initiallyVisible: true,
+    health: 1, spawnflags: null, distance: null, origin: [0, 0, 0], step: [1, 1, 1],
+    batches: [{ ...source.batches[0]!, material: 0, overlay: false, sections: [],
+      positions: new Uint16Array([0, 0, 0, 10, 0, 0, 0, 10, 0]), indices: new Uint16Array([0, 1, 2]) }],
+    ...options,
+  });
+  const track = (id: number, spawn_origin: ReplayDynamicProp['spawn_origin'], options: Partial<ReplayDynamicProp> = {}): ReplayDynamicProp => ({
+    id, kind: 'breakable', name: null, spawn_origin, spawn_angles: [0, 0, 0],
+    states: [
+      { tick: 10, intact: false, angles: [0, 0, 0], interpolate: false },
+      { tick: 30, intact: true, angles: [0, 0, 0], interpolate: false },
+    ], ...options,
+  });
+  const map = (dynamicProps: MapDynamicProp[]) => createMapSceneObjects({
+    ...source, batches: [], sky: null,
+    materials: [{ ...source.materials[0]!, alpha: 'opaque', blend: null, water: null }], dynamicProps,
+  }, []);
+
+  it('matches kind and the nearest spawn one-to-one, with a unique targetname fallback', () => {
+    const scene = map([asset(1, [0, 0, 0]), asset(2, [4, 0, 0]), asset(3, [100, 0, 0], { name: 'shutter' }), asset(4, [200, 0, 0])]);
+    scene.updateDynamicProps([track(1, [3, 0, 0]), track(2, [0, 0, 0], { kind: 'rotating_door' }),
+      track(3, [130, 0, 0], { name: 'shutter' }), track(4, [209, 0, 0])], 10);
+    expect([1, 2, 3, 4].map((id) => scene.root.getObjectByName(`dynamic-prop:${id}`)!.visible)).toEqual([true, false, false, true]);
+    scene.dispose();
+  });
+
+  it('restores a breakable and its collision and shadow at the same absolute tick on repeated and reverse seeks', () => {
+    const scene = map([asset(5, [24, -39, 18])]);
+    const group = scene.root.getObjectByName('dynamic-prop:5')!;
+    const shadow = scene.sunCasters.dynamicRoot.children[0]!;
+    const tracks = [track(1, [24, -39, 18])];
+    const { surfaceQuery } = scene;
+    expect(group.position.toArray()).toEqual([24, 18, 39]);
+    expect(surfaces(group)).toHaveLength(1);
+    for (const [tick, intact] of [[9.999, true], [10, false], [10, false], [30, true], [10, false], [9.999, true]] as const) {
+      scene.updateDynamicProps(tracks, tick);
+      expect(group.visible).toBe(intact);
+      expect(shadow.visible).toBe(intact);
+      expect(surfaceQuery.sampleGround(26, -37, 23)).toBe(intact ? 18 : null);
+      expect(surfaceQuery.resolveCollision([26, -37, 19], 2)).toEqual(intact ? { depth: 1, normal: [0, 0, 1] } : null);
+      expect(surfaceQuery.sampleGround(26, -37, 23, 15)).toBeNull();
+      expect(surfaceQuery.sampleGround(26, -37, 23, 31)).toBe(18);
+      expect(scene.surfaceQuery).toBe(surfaceQuery);
+    }
+    scene.dispose();
+  });
+
+  it('applies initial Source pitch and roll and swings a door around its pivot with matching collision', () => {
+    const scene = map([asset(7, [15, 10, 30], { kind: 'rotatingDoor', initialAngles: [30, 0, 90] })]);
+    const group = scene.root.getObjectByName('dynamic-prop:7')!;
+    expect(new Vector3(0, 0, -1).applyQuaternion(group.quaternion).toArray()).toEqual([
+      expect.closeTo(0.5), expect.closeTo(Math.sqrt(3) / 2), expect.closeTo(0),
+    ]);
+    const tracks = [track(7, [15, 10, 30], { kind: 'rotating_door', states: [
+      { tick: 10, intact: true, angles: [0, 0, 0], interpolate: false },
+      { tick: 30, intact: true, angles: [0, 90, 0], interpolate: true },
+    ] })];
+    scene.updateDynamicProps(tracks, 20);
+    expect(new Vector3(1, 0, 0).applyQuaternion(group.quaternion).toArray()).toEqual([
+      expect.closeTo(Math.SQRT1_2), expect.closeTo(0), expect.closeTo(-Math.SQRT1_2),
+    ]);
+    expect(scene.sunCasters.dynamicRoot.children[0]!.quaternion.toArray()).toEqual(group.quaternion.toArray());
+    scene.updateDynamicProps(tracks, 30);
+    expect(scene.surfaceQuery.resolveCollision([17, 12, 31], 1.5)).toBeNull();
+    expect(scene.surfaceQuery.resolveCollision([13, 12, 31], 1.5)?.depth).toBeCloseTo(0.5);
+    scene.updateDynamicProps(tracks, 10);
+    expect(scene.surfaceQuery.resolveCollision([17, 12, 31], 1.5)?.depth).toBeCloseTo(0.5);
+    expect(scene.surfaceQuery.resolveCollision([13, 12, 31], 1.5)).toBeNull();
+    scene.dispose();
+  });
+});
+
 function compile(material: Material) {
   const shader = { uniforms: {}, vertexShader: ShaderLib.basic.vertexShader, fragmentShader: ShaderLib.basic.fragmentShader } as WebGLProgramParametersWithUniforms;
   material.onBeforeCompile(shader, null as unknown as WebGLRenderer);
@@ -102,7 +179,7 @@ describe.each<[string, () => MapScene]>([['the dev mock', () => decodeMapScene(m
       const map = load();
       const objects = createMapSceneObjects(map, [new Plane()]);
       const meshes = [...surfaces(objects.root), ...surfaces(objects.background!.scene)];
-      const batches = [...map.batches, ...map.sky!.batches];
+      const batches = [...map.batches, ...map.dynamicProps!.flatMap((prop) => prop.batches), ...map.sky!.batches];
       expect(meshes).toHaveLength(batches.length);
       const owned = new Set<{ addEventListener(type: 'dispose', listener: () => void): void }>();
       meshes.forEach((mesh, index) => {

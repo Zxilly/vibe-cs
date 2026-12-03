@@ -7,6 +7,8 @@ import { CameraPreviewViewport } from './CameraPreviewViewport';
 import type { Scene3DView } from './Scene3DView';
 
 const seam = vi.hoisted(() => ({ replay: vi.fn(), scene: vi.fn() }));
+const dynamicProps = [{ id: 1, kind: 'breakable', spawn_origin: [0, 0, 0], spawn_angles: [0, 0, 0], name: null, states: [] }];
+const replay = { frames: [], fidelity: { dynamic_props: dynamicProps } };
 vi.mock('../../data/match', () => ({ useCameraReplay: seam.replay }));
 vi.mock('./Scene3DView', () => ({ Scene3DView: (props: Parameters<typeof Scene3DView>[0]) => {
   seam.scene(props);
@@ -15,7 +17,7 @@ vi.mock('./Scene3DView', () => ({ Scene3DView: (props: Parameters<typeof Scene3D
 
 beforeEach(() => {
   vi.clearAllMocks();
-  seam.replay.mockReturnValue({ data: { frames: [] }, isError: false, refetch: vi.fn() });
+  seam.replay.mockReturnValue({ data: replay, isError: false, refetch: vi.fn() });
 });
 afterEach(cleanup);
 
@@ -29,6 +31,7 @@ it('uses the exact native plan and samples the owner clock without advancing it'
   expect(scene.cameraSamples).toBe(fixture.preview.plan.samples);
   expect(scene.cameraDiagnostics).toBe(fixture.preview.plan.diagnostics);
   expect(scene.cameraAspectRatio).toBe(fixture.preview.aspectRatio);
+  expect(scene.dynamicProps).toBe(dynamicProps);
   expect(scene.tick).toBe(116);
   expect(scene.readTick!()).toBe(116);
   time = 0.5;
@@ -66,7 +69,7 @@ it('limits an inspector preview to the clip source trim rather than offering unr
 
 it('does not present stale scene data after the source request fails', () => {
   const retry = vi.fn();
-  seam.replay.mockReturnValue({ data: { frames: [] }, isError: true, error: new Error('Source unavailable'), refetch: retry });
+  seam.replay.mockReturnValue({ data: replay, isError: true, error: new Error('Source unavailable'), refetch: retry });
   renderInteractive(<CameraPreviewViewport preview={fixture.preview} sourceTimeSeconds={0} />);
   expect(screen.getByRole('alert').textContent).toContain('Source unavailable');
   expect(screen.queryByTestId('scene')).toBeNull();
@@ -75,7 +78,7 @@ it('does not present stale scene data after the source request fails', () => {
 });
 
 it('keeps the previous presented pool surface mounted when its shared source refresh fails', () => {
-  seam.replay.mockReturnValue({ data: { frames: [] }, isError: true, error: new Error('Source unavailable'), refetch: vi.fn() });
+  seam.replay.mockReturnValue({ data: replay, isError: true, error: new Error('Source unavailable'), refetch: vi.fn() });
   renderInteractive(<CameraPreviewViewport preview={fixture.preview} sourceTimeSeconds={0.25} presented active={false} />);
   expect(screen.getByTestId('scene')).toBeTruthy();
   expect(seam.scene.mock.lastCall![0]).toMatchObject({ presented: true, active: false });

@@ -17,7 +17,7 @@ import type { PlayerReplayEvents } from './playerPose';
 import type { Scene3DRenderer } from './Scene3DRenderer';
 import type { Scene3DMode, Scene3DState } from './types';
 
-export function Scene3DView({ mapName, frames, heDetonations, bulletTraces, replayEvents, rounds, tick, tickRate, selectedPlayerId, onSelectPlayer,
+export function Scene3DView({ mapName, frames, heDetonations, bulletTraces, dynamicProps, replayEvents, rounds, tick, tickRate, selectedPlayerId, onSelectPlayer,
   cameraSamples = null, cameraAspectRatio = null, cameraDiagnostics = null, showPlayers = true, showUtilities = true, showBomb = true, className, initialMode = 'free', readTick = null,
   onFramePresented, showControls = true, showTopBar, mode: controlledMode, onModeChange, cutaway: controlledCutaway, onCutawayChange, resetToken = 0, onRendererReadyChange,
   presented = true, active = true, frameStyle, playing = false, seekRevision = 0,
@@ -26,6 +26,7 @@ export function Scene3DView({ mapName, frames, heDetonations, bulletTraces, repl
   readonly frames: readonly ReplayFrameRecord[];
   readonly bulletTraces: readonly ReplayBulletTrace[];
   readonly heDetonations: readonly ReplayHeDetonation[];
+  readonly dynamicProps?: Scene3DState['dynamicProps'];
   readonly replayEvents?: PlayerReplayEvents | undefined;
   readonly rounds?: readonly TickRange[] | undefined;
   readonly tick: number;
@@ -120,7 +121,7 @@ export function Scene3DView({ mapName, frames, heDetonations, bulletTraces, repl
     : showPlayers && playersMissing ? t`选手模型不可用，无法预演此片段。` : null;
   const presentationHeld = !active || (strictPresentation && (assetsPending || assetError !== null));
   const readyCallback = useRef(onRendererReadyChange);
-  const inputs = useRef<Scene3DState>({ frames, heDetonations, bulletTraces, replayEvents, rounds, tick, readTick, tickRate, playing, seekRevision, selectedPlayerId, mode, cameraSamples, cameraAspectRatio, cameraDiagnostics, showPlayers, showUtilities, showBomb, cutaway });
+  const inputs = useRef<Scene3DState>({ frames, heDetonations, bulletTraces, dynamicProps, replayEvents, rounds, tick, readTick, tickRate, playing, seekRevision, selectedPlayerId, mode, cameraSamples, cameraAspectRatio, cameraDiagnostics, showPlayers, showUtilities, showBomb, cutaway });
   const map = useRef<MapScene | null>(mapScene.isError ? null : mapScene.data ?? null);
   const select = useRef(onSelectPlayer);
   const presentedCallback = useRef(onFramePresented);
@@ -145,9 +146,9 @@ export function Scene3DView({ mapName, frames, heDetonations, bulletTraces, repl
     exposureRevision.current += 1;
   }, [seekRevision, playerModels, lightProbes, utilitySprites, showPlayers, showUtilities, showBomb]);
   useLayoutEffect(() => {
-    inputs.current = { frames, heDetonations, bulletTraces, replayEvents, rounds, tick, readTick, tickRate, playing, seekRevision: exposureRevision.current, selectedPlayerId, mode, cameraSamples, cameraAspectRatio, cameraDiagnostics, showPlayers, showUtilities, showBomb, cutaway };
+    inputs.current = { frames, heDetonations, bulletTraces, dynamicProps, replayEvents, rounds, tick, readTick, tickRate, playing, seekRevision: exposureRevision.current, selectedPlayerId, mode, cameraSamples, cameraAspectRatio, cameraDiagnostics, showPlayers, showUtilities, showBomb, cutaway };
     controller.current?.setState(inputs.current);
-  }, [frames, heDetonations, bulletTraces, replayEvents, rounds, tick, readTick, tickRate, playing, seekRevision, selectedPlayerId, mode, cameraSamples, cameraAspectRatio, cameraDiagnostics, showPlayers, showUtilities, showBomb, cutaway, playerModels, lightProbes, utilitySprites]);
+  }, [frames, heDetonations, bulletTraces, dynamicProps, replayEvents, rounds, tick, readTick, tickRate, playing, seekRevision, selectedPlayerId, mode, cameraSamples, cameraAspectRatio, cameraDiagnostics, showPlayers, showUtilities, showBomb, cutaway, playerModels, lightProbes, utilitySprites]);
   useLayoutEffect(() => {
     if (playerModels === undefined) return;
     models.current = playerModels;

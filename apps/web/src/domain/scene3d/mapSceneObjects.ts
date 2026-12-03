@@ -5,12 +5,14 @@
  */
 import {
   BackSide, Box3, BoxGeometry, BufferAttribute, BufferGeometry, Data3DTexture, DataTexture, DoubleSide, FloatType, FrontSide, Frustum,
-  Group, HalfFloatType, LinearFilter, Matrix4, Mesh, RepeatWrapping, RGFormat,
+  Euler, Group, HalfFloatType, LinearFilter, Matrix4, Mesh, Quaternion, RepeatWrapping, RGFormat,
   MeshBasicMaterial, PerspectiveCamera, Ray, RGBAFormat, Scene, ShaderMaterial, Sphere, Triangle, Vector2, Vector3, Vector4,
   type Camera, type Material, type Plane, type Texture,
 } from 'three';
 
-import type { MapAtmosphere, MapBatch, MapBatchSection, MapFogLayer, MapLocalIbl, MapMaterial, MapReflectionProbe, MapScene } from '../../data/mapSceneBinary';
+import type { MapAtmosphere, MapBatch, MapBatchSection, MapDynamicProp, MapFogLayer, MapLocalIbl, MapMaterial, MapReflectionProbe, MapScene } from '../../data/mapSceneBinary';
+import type { ReplayDynamicProp } from '../../shared/desktop/generated/ReplayDynamicProp';
+import { interpolateDynamicPropState } from '../map/replayModel';
 import { mapBatchBounds } from './mapBatchBounds';
 import { tonemapCurve } from './mapSceneMath';
 import { createSurfaceMaterial, isBlended, type SurfacePass, type Uniforms, type WaterOpaqueSceneUniforms } from './mapSceneMaterials';
@@ -30,10 +32,13 @@ type CollisionNode = { readonly bounds: Box3 } & (
   { readonly left: CollisionNode; readonly right: CollisionNode }
   | { readonly first: number; readonly end: number }
 );
-type CollisionMap = Pick<MapScene, 'origin' | 'step' | 'batches' | 'materials'>;
-const collisionSurfaces = new WeakMap<CollisionMap, Required<RagdollSurfaceQuery>>();
+type CollisionGrid = Pick<MapScene, 'origin' | 'step' | 'batches'>;
+type CollisionMap = CollisionGrid & Pick<MapScene, 'materials'>;
+type SurfaceIndex = Required<RagdollSurfaceQuery> & { groundAlong(ray: Ray): number | null };
+const collisionSurfaces = new WeakMap<CollisionGrid, SurfaceIndex>();
 const renderBatches = new WeakMap<MapScene, readonly MapBatch[]>();
 const occluderPositions = new WeakMap<MapScene, readonly Float32Array[]>();
+const noReplayProps: readonly ReplayDynamicProp[] = [];
 
 function isStaticSolid(batch: MapBatch, { alpha, water, blend, response }: MapMaterial): boolean {
   return !batch.overlay && alpha === 'opaque' && water === null && blend?.kind !== 'decal'
@@ -112,10 +117,14 @@ function spatialBatches(map: MapScene): readonly MapBatch[] {
 
 /** Static collision uses Source coordinates and the full map, independent of view culling and cutaways. */
 export function buildMapSurfaceQuery(map: CollisionMap): Required<RagdollSurfaceQuery> {
-  const existing = collisionSurfaces.get(map);
+  return surfaceIndex(map, (batch) => isStaticSolid(batch, map.materials[batch.material]!));
+}
+
+function surfaceIndex(grid: CollisionGrid, solidBatch: (batch: MapBatch) => boolean): SurfaceIndex {
+  const existing = collisionSurfaces.get(grid);
   if (existing !== undefined) return existing;
-  const { origin, step } = map;
-  const solid = map.batches.filter((batch) => isStaticSolid(batch, map.materials[batch.material]!));
+  const { origin, step } = grid;
+  const solid = grid.batches.filter(solidBatch);
   const count = solid.reduce((sum, batch) => sum + batch.indices.length / 3, 0);
   const vertices = new Uint16Array(count * 9);
   const order = new Uint32Array(count);
@@ -208,6 +217,17 @@ export function buildMapSurfaceQuery(map: CollisionMap): Required<RagdollSurface
         && triangle.getNormal(normal).z >= 0.65) floor = hit.z;
     }
   };
+  let rayDistance = Infinity;
+  const rayGround = (node: CollisionNode, ray: Ray): void => {
+    if (!ray.intersectsBox(node.bounds)) return;
+    if ('left' in node) { rayGround(node.left, ray); rayGround(node.right, ray); return; }
+    for (let i = node.first; i < node.end; i++) {
+      readTriangle(i);
+      if (ray.intersectTriangle(triangle.a, triangle.b, triangle.c, true, hit) === null
+        || triangle.getNormal(normal).dot(ray.direction) > -0.65) continue;
+      rayDistance = Math.min(rayDistance, ray.origin.distanceTo(hit));
+    }
+  };
   let distanceSq = 0;
   const collide = (node: CollisionNode): void => {
     const { min, max } = node.bounds;
@@ -227,7 +247,7 @@ export function buildMapSurfaceQuery(map: CollisionMap): Required<RagdollSurface
       else push.copy(normal).divideScalar(Math.sqrt(offset));
     }
   };
-  const query: Required<RagdollSurfaceQuery> = {
+  const query: SurfaceIndex = {
     sampleGround(x, y, z) {
       floor = -Infinity;
       // Recover a node that has just crossed the floor during integration.
@@ -242,9 +262,109 @@ export function buildMapSurfaceQuery(map: CollisionMap): Required<RagdollSurface
       if (root !== null) collide(root);
       return distanceSq === limit ? null : { normal: [push.x, push.y, push.z], depth: radius - Math.sqrt(distanceSq) };
     },
+    groundAlong(ray) {
+      rayDistance = Infinity;
+      if (root !== null) rayGround(root, ray);
+      return rayDistance === Infinity ? null : rayDistance;
+    },
   };
-  collisionSurfaces.set(map, query);
+  collisionSurfaces.set(grid, query);
   return query;
+}
+
+/** Prefer a matching targetname within the spawn tolerance. A unique name also survives a moved pivot. */
+function matchDynamicProps(props: readonly MapDynamicProp[], tracks: readonly ReplayDynamicProp[]): Map<MapDynamicProp, ReplayDynamicProp> {
+  const tolerance = 8;
+  const candidates = props.flatMap((prop) => tracks.flatMap((track) => {
+    const kind = prop.kind === 'rotatingDoor' ? 'rotating_door' : prop.kind;
+    if (track.kind !== kind) return [];
+    const distance = Math.hypot(...prop.pivotOrigin.map((value, i) => value - track.spawn_origin[i]!));
+    const named = prop.name !== null && prop.name === track.name;
+    if (distance <= tolerance) return [{ prop, track, distance, priority: named ? 0 : 1 }];
+    if (named && props.filter((other) => other.kind === prop.kind && other.name === prop.name).length === 1
+      && tracks.filter((other) => other.kind === track.kind && other.name === track.name).length === 1) {
+      return [{ prop, track, distance, priority: 2 }];
+    }
+    return [];
+  }));
+  candidates.sort((a, b) => a.priority - b.priority || a.distance - b.distance
+    || a.prop.entityIndex - b.prop.entityIndex || a.track.id - b.track.id);
+  const matches = new Map<MapDynamicProp, ReplayDynamicProp>();
+  const used = new Set<ReplayDynamicProp>();
+  for (const { prop, track } of candidates) {
+    if (matches.has(prop) || used.has(track)) continue;
+    matches.set(prop, track);
+    used.add(track);
+  }
+  return matches;
+}
+
+function propPose(prop: MapDynamicProp, track: ReplayDynamicProp | undefined, tick: number) {
+  const state = track === undefined ? undefined : interpolateDynamicPropState(track, tick);
+  return {
+    visible: prop.kind === 'breakable' ? state?.intact ?? prop.initiallyVisible : prop.initiallyVisible,
+    angles: prop.kind === 'rotatingDoor' ? state?.angles ?? prop.initialAngles : prop.initialAngles,
+  };
+}
+
+/** Source model axes are Rz(yaw) Ry(pitch) Rx(roll). */
+function propRotation(target: Quaternion, euler: Euler, [pitch, yaw, roll]: readonly [number, number, number]): Quaternion {
+  const radians = Math.PI / 180;
+  return target.setFromEuler(euler.set(roll * radians, pitch * radians, yaw * radians, 'ZYX'));
+}
+
+function dynamicSurfaceQuery(map: MapScene, props: readonly MapDynamicProp[], matches: () => ReadonlyMap<MapDynamicProp, ReplayDynamicProp>,
+  currentTick: () => number): Required<RagdollSurfaceQuery> {
+  const world = buildMapSurfaceQuery(map);
+  if (props.length === 0) return world;
+  const colliders = props.map((prop) => ({
+    prop, pivot: new Vector3(...prop.pivotOrigin), rotation: new Quaternion(), inverse: new Quaternion(),
+    index: surfaceIndex(prop, (batch) => !batch.overlay && map.materials[batch.material]!.water === null),
+    visible: false,
+  }));
+  const euler = new Euler(), ray = new Ray(), point = new Vector3(), normal = new Vector3();
+  const local: [number, number, number] = [0, 0, 0];
+  let lastTick = NaN;
+  let lastMatches: ReadonlyMap<MapDynamicProp, ReplayDynamicProp> | undefined;
+  const sample = (tick: number) => {
+    const tracks = matches();
+    if (lastTick === tick && lastMatches === tracks) return;
+    lastTick = tick;
+    lastMatches = tracks;
+    for (const collider of colliders) {
+      const { prop, rotation, inverse } = collider;
+      const pose = propPose(prop, tracks.get(prop), tick);
+      collider.visible = pose.visible;
+      if (pose.visible) inverse.copy(propRotation(rotation, euler, pose.angles)).invert();
+    }
+  };
+  return {
+    sampleGround(x, y, z, tick = currentTick()) {
+      sample(tick);
+      let floor = world.sampleGround(x, y, z);
+      for (const { pivot, inverse, index, visible } of colliders) {
+        if (!visible) continue;
+        ray.origin.set(x, y, z + 3).sub(pivot).applyQuaternion(inverse);
+        ray.direction.set(0, 0, -1).applyQuaternion(inverse);
+        const distance = index.groundAlong(ray);
+        if (distance !== null) floor = Math.max(floor ?? -Infinity, z + 3 - distance);
+      }
+      return floor;
+    },
+    resolveCollision(position, radius, tick = currentTick()) {
+      sample(tick);
+      let contact = world.resolveCollision(position, radius);
+      for (const { pivot, rotation, inverse, index, visible } of colliders) {
+        if (!visible) continue;
+        point.fromArray(position).sub(pivot).applyQuaternion(inverse).toArray(local);
+        const hit = index.resolveCollision(local, radius);
+        if (hit !== null && (contact === null || hit.depth > contact.depth)) {
+          contact = { depth: hit.depth, normal: normal.fromArray(hit.normal).applyQuaternion(rotation).toArray() };
+        }
+      }
+      return contact;
+    },
+  };
 }
 
 export interface MapSceneObjects {
@@ -270,7 +390,9 @@ export interface MapSceneObjects {
   readonly waterOpaqueScene: WaterOpaqueSceneUniforms;
   readonly visibleWater: boolean;
   readonly occluders: Scene | null;
-  readonly sunCasters: { readonly root: Group; setView(camera: Camera): void };
+  readonly sunCasters: { readonly root: Group; readonly dynamicRoot: Group; setView(camera: Camera): void };
+  readonly surfaceQuery: Required<RagdollSurfaceQuery>;
+  updateDynamicProps(replayDynamicProps: readonly ReplayDynamicProp[] | undefined, tick: number): void;
   /** Moves animated surfaces to a time of the owner's clock. */
   setTime(seconds: number): void;
   /** Whether elapsed replay time can change the map depth. */
@@ -528,6 +650,7 @@ export function createMapSceneObjects(
   const timed: ((seconds: number) => void)[] = [];
   const colourOnly: Material[] = [];
   const shadowRoot = new Group();
+  const dynamicShadowRoot = new Group();
   const shadowSurfaces: { mesh: Mesh; sections: readonly MapBatchSection[] }[] = [];
   const depthMaterials = new Map<Material['side'], { surface: MeshBasicMaterial; group: MeshBasicMaterial[] }>();
   const opaqueDepth: { mesh: Mesh; colour: Material | Material[]; depth: Material | Material[] }[] = [];
@@ -541,7 +664,7 @@ export function createMapSceneObjects(
     }
     return depth;
   };
-  const surfaces = (batches: readonly MapBatch[], pass: SurfacePass) => {
+  const surfaces = (batches: readonly MapBatch[], pass: SurfacePass, dynamicShadow?: Group) => {
     const root = new Group();
     root.matrixAutoUpdate = false;
     const grid = new Group();
@@ -603,6 +726,7 @@ export function createMapSceneObjects(
         for (const [name, attribute] of Object.entries(geometry.attributes)) shadowGeometry.setAttribute(name, attribute);
         shadowGeometry.setIndex(geometry.index);
         shadowGeometry.boundingBox = geometry.boundingBox;
+        shadowGeometry.boundingSphere = geometry.boundingSphere;
         let material = depthMaterial(surface.material).surface;
         if (data.alpha === 'cutout') {
           // Retain authored alpha coverage without sampling the atlas being written.
@@ -612,13 +736,19 @@ export function createMapSceneObjects(
           if (caster.setTime !== null) timed.push(caster.setTime);
         }
         const shadow = new Mesh(shadowGeometry, batch.sections.length > 0 ? [material] : material);
-        shadow.frustumCulled = false;
         shadow.matrixAutoUpdate = false;
-        shadowRoot.add(shadow);
-        shadowSurfaces.push({ mesh: shadow, sections: batch.sections });
+        shadow.matrix.copy(grid.matrix);
+        if (dynamicShadow === undefined) {
+          shadow.frustumCulled = false;
+          shadowRoot.add(shadow);
+          shadowSurfaces.push({ mesh: shadow, sections: batch.sections });
+        } else {
+          if (batch.sections.length > 0) shadowGeometry.addGroup(0, batch.indices.length, 0);
+          dynamicShadow.add(shadow);
+        }
       }
       if (data.water !== null && !pass.sky) waterMeshes.push(mesh);
-      if (!batch.overlay && (!isBlended(data) || data.water !== null)) {
+      if (dynamicShadow === undefined && !batch.overlay && (!isBlended(data) || data.water !== null)) {
         // Three's transformed sphere grows by the largest scale axis, even
         // when the geometry is narrow on that axis. Test the actual box.
         mesh.frustumCulled = false;
@@ -641,23 +771,58 @@ export function createMapSceneObjects(
       .sort((a, b) => a.order - b.order || Number(a.blended) - Number(b.blended));
     overlays.forEach(({ index }, rank) => { meshes[index]!.renderOrder = rank - overlays.length; });
     root.updateMatrixWorld(true);
-    if (!pass.sky) {
-      for (const { mesh } of shadowSurfaces) mesh.matrix.copy(grid.matrixWorld);
-      shadowRoot.updateMatrixWorld(true);
-    }
     return { root, grid, meshes, depthIsStatic, setView: mapVisibility(cullable, pass.clipping) };
   };
 
   const shared = { textures: map.textures, materials: map.materials, texture, white, fullMask, whiteOcclusion, foliageVolumes,
     reflective: cube !== null || lighting.localIbl != null, fog: Boolean(hasFog) };
-  const main = surfaces(spatialBatches(map), {
+  const worldPass: SurfacePass = {
     ...shared, uniforms: { ...common, ...sun(lighting.sunDirection, lighting.sunColor), ...smokeShadows, ...playerShadows, ...pointLights,
       ...localLights?.uniforms, ...wind(map.ambient) }, clipping,
     grid: { origin: map.origin, step: map.step }, worldScale: 1, sky: false, waterOpaqueScene,
-  });
+  };
+  const main = surfaces(spatialBatches(map), worldPass);
+  shadowRoot.updateMatrixWorld(true);
   const bounds = new Box3();
   const box = new Box3();
   for (const mesh of main.meshes) bounds.union(box.copy(mesh.geometry.boundingBox!).applyMatrix4(mesh.matrixWorld));
+
+  const props = map.dynamicProps ?? [];
+  const euler = new Euler(), sourceRotation = new Quaternion();
+  const placements = props.map((prop) => {
+    const group = new Group(), shadow = new Group();
+    group.name = `dynamic-prop:${prop.entityIndex}`;
+    group.position.fromArray(sourcePoint(prop.pivotOrigin));
+    shadow.position.copy(group.position);
+    const { root, meshes } = surfaces(prop.batches, { ...worldPass, grid: prop }, shadow);
+    group.add(root);
+    main.root.add(group);
+    if (shadow.children.length > 0) dynamicShadowRoot.add(shadow);
+    return { prop, group, shadow, meshes };
+  });
+  let replayProps = noReplayProps;
+  let matches = new Map<MapDynamicProp, ReplayDynamicProp>();
+  let propTick = -Infinity;
+  const updateDynamicProps = (tracks: readonly ReplayDynamicProp[] = noReplayProps, tick: number) => {
+    if (tracks !== replayProps) {
+      replayProps = tracks;
+      matches = matchDynamicProps(props, tracks);
+    }
+    propTick = tick;
+    for (const { prop, group, shadow } of placements) {
+      const { visible, angles } = propPose(prop, matches.get(prop), tick);
+      group.visible = shadow.visible = visible;
+      const { x, y, z, w } = propRotation(sourceRotation, euler, angles);
+      group.quaternion.set(x, z, -y, w);
+      shadow.quaternion.copy(group.quaternion);
+    }
+  };
+  updateDynamicProps(undefined, propTick);
+  main.root.updateMatrixWorld(true);
+  for (const { meshes } of placements) for (const mesh of meshes) {
+    bounds.union(box.copy(mesh.geometry.boundingBox!).applyMatrix4(mesh.matrixWorld));
+  }
+  const surfaceQuery = dynamicSurfaceQuery(map, props, () => matches, () => propTick);
 
   let occluders: Scene | null = null;
   for (const [side, positions] of mapOccluders(map).entries()) {
@@ -753,8 +918,10 @@ export function createMapSceneObjects(
     waterOpaqueScene,
     get visibleWater() { return waterMeshes.some((mesh) => mesh.visible); },
     occluders,
-    sunCasters: { root: shadowRoot, setView: mapVisibility(shadowSurfaces, clipping) },
-    depthIsStatic: main.depthIsStatic,
+    sunCasters: { root: shadowRoot, dynamicRoot: dynamicShadowRoot, setView: mapVisibility(shadowSurfaces, clipping) },
+    surfaceQuery,
+    updateDynamicProps,
+    depthIsStatic: main.depthIsStatic && props.length === 0,
     setTime: (seconds) => {
       mapTime.value = seconds;
       for (const move of timed) move(seconds);

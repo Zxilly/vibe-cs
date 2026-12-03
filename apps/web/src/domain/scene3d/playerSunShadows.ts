@@ -210,18 +210,22 @@ export class PlayerSunShadowPass {
 
   setWorld(world: MapSceneObjects['sunCasters'] | null): void {
     this.world?.root.removeFromParent();
+    this.world?.dynamicRoot.removeFromParent();
     this.world = world;
     this.cutPlanes.clear();
     if (world !== null) {
       this.staticScene.add(world.root);
+      this.actorScene.add(world.dynamicRoot);
       // Scene3DRenderer mutates the shared cutaway plane in place.
-      world.root.traverse((object) => {
+      const registerPlanes = (object: Object3D) => {
         if (!(object instanceof Mesh)) return;
         const materials = Array.isArray(object.material) ? object.material : [object.material];
         for (const material of materials) for (const plane of material.clippingPlanes ?? []) {
           if (!this.cutPlanes.has(plane)) this.cutPlanes.set(plane, plane.clone());
         }
-      });
+      };
+      world.root.traverse(registerPlanes);
+      world.dynamicRoot.traverse(registerPlanes);
     }
     this.staticValid = this.combinedIsStatic = false;
     this.uniforms.playerSunShadowEnabled.value = false;
@@ -328,6 +332,7 @@ export class PlayerSunShadowPass {
     }
     if (this.world === null && !hasCaster) return false;
     const world = this.world;
+    const hasMovingDepth = hasCaster || (world?.dynamicRoot.children.some((prop) => prop.visible) ?? false);
     if (this.cacheRenderer !== renderer) {
       this.cacheRenderer = renderer;
       this.staticFramebuffer = null;
@@ -336,7 +341,7 @@ export class PlayerSunShadowPass {
     }
     if (world === null) this.fitShadowCamera(false);
     const redrawStatic = world !== null && !this.canReuseStatic(sun);
-    if (world !== null && !redrawStatic && !hasCaster && this.combinedIsStatic) {
+    if (world !== null && !redrawStatic && !hasMovingDepth && this.combinedIsStatic) {
       enabled.value = true;
       return true;
     }
@@ -371,9 +376,9 @@ export class PlayerSunShadowPass {
         }
         this.combinedIsStatic = false;
         this.copyStaticDepth(renderer, staticTarget.depthTexture!);
-        this.combinedIsStatic = !hasCaster;
+        this.combinedIsStatic = !hasMovingDepth;
       }
-      if (hasCaster) renderer.render(this.actorScene, this.camera);
+      if (hasMovingDepth) renderer.render(this.actorScene, this.camera);
     } finally {
       renderer.setRenderTarget(previousTarget, previousFace, previousMip);
       renderer.autoClear = autoClear;

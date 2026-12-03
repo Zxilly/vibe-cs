@@ -310,7 +310,7 @@ interface MagazinePath {
 }
 
 function bakeMagazine(drop: MagazineDrop, position: Vector3, rotation: Quaternion, outward: Vector3,
-  vx: number, vy: number, floor: number, surface: RagdollSurfaceQuery | undefined): MagazinePath {
+  vx: number, vy: number, floor: number, surface: RagdollSurfaceQuery | undefined, tickRate: number): MagazinePath {
   const [width, thickness, length, curve] = MAGAZINE_SHAPES[drop.kind];
   const radius = Math.min(width, thickness, length) / 2;
   const probes: Vector3[] = [];
@@ -324,12 +324,12 @@ function bakeMagazine(drop: MagazineDrop, position: Vector3, rotation: Quaternio
   const turn = new Quaternion(), basis = new Matrix4();
   const point: [number, number, number] = [0, 0, 0];
   let depth = 0, plane = 0;
-  const collide = (travel: number) => {
+  const collide = (travel: number, tick: number) => {
     depth = 0;
     for (const local of probes) {
       offset.copy(local).applyQuaternion(rotation);
       point[0] = position.x + offset.x; point[1] = position.y + offset.y; point[2] = position.z + offset.z;
-      const hit = surface?.resolveCollision?.(point, radius);
+      const hit = surface?.resolveCollision?.(point, radius, tick);
       if (hit != null) {
         if (hit.depth <= depth) continue;
         depth = hit.depth;
@@ -339,7 +339,7 @@ function bakeMagazine(drop: MagazineDrop, position: Vector3, rotation: Quaternio
         continue;
       }
       // Supply support for height-only maps and recover floor crossings.
-      const support = surface === undefined ? floor : surface.sampleGround(point[0], point[1], point[2] + travel);
+      const support = surface === undefined ? floor : surface.sampleGround(point[0], point[1], point[2] + travel, tick);
       if (support === null || support > point[2] + travel) continue;
       const penetration = support + radius - point[2];
       if (penetration <= depth) continue;
@@ -365,13 +365,14 @@ function bakeMagazine(drop: MagazineDrop, position: Vector3, rotation: Quaternio
     const dt = 1 / (MAGAZINE_HZ * steps);
     let supported = false;
     for (let step = 0; step < steps; step++) {
+      const tick = drop.tick + ((frame - 1) / MAGAZINE_HZ + (step + 1) * dt) * tickRate;
       velocity.z = Math.max(-MAGAZINE_TERMINAL_FALL_SPEED, velocity.z - 800 * dt);
       position.addScaledVector(velocity, dt);
       const angularSpeed = spin.length();
       if (angularSpeed > 0) rotation.premultiply(turn.setFromAxisAngle(forward.copy(spin).divideScalar(angularSpeed), angularSpeed * dt)).normalize();
       const travel = speed * dt;
       for (let pass = 0; pass < 3; pass++) {
-        collide(travel);
+        collide(travel, tick);
         if (depth === 0) break;
         position.addScaledVector(normal, depth + MAGAZINE_CLEARANCE);
         const inward = velocity.dot(normal);
@@ -391,7 +392,7 @@ function bakeMagazine(drop: MagazineDrop, position: Vector3, rotation: Quaternio
         rotation.setFromRotationMatrix(basis.makeBasis(right, normal, forward));
         position.addScaledVector(normal, plane + thickness / 2 + MAGAZINE_CLEARANCE - position.dot(normal));
         for (let settle = 0; settle < 6; settle++) {
-          collide(travel);
+          collide(travel, tick);
           if (depth === 0) break;
           position.addScaledVector(normal, depth + MAGAZINE_CLEARANCE);
         }
@@ -537,10 +538,14 @@ export class PlayerFigures {
     this.setLighting(null);
   }
 
-  /** Replace the static collision provider when the map changes. */
+  /** Replace the collision provider when the map changes. */
   setSurfaceQuery(surface?: RagdollSurfaceQuery): void {
     if (surface === this.surfaceQuery) return;
     this.surfaceQuery = surface;
+    this.clearPhysicsPaths();
+  }
+
+  clearPhysicsPaths(): void {
     this.corpses.clear();
     this.magazinePaths.clear();
   }
@@ -711,7 +716,7 @@ export class PlayerFigures {
     grip.decompose(position, rotation, new Vector3());
     const away = new Vector3(position.x - player.position[0], position.y - player.position[1], 0).normalize();
     const { vx, vy } = motionAt(table, frames, playerId, drop.tick);
-    return bakeMagazine(drop, position, rotation, away, vx, vy, player.position[2], this.surfaceQuery);
+    return bakeMagazine(drop, position, rotation, away, vx, vy, player.position[2], this.surfaceQuery, tickRate);
   }
 
   private updateMagazines(figure: PlayerFigure, playerId: string, tick: number): void {
@@ -805,7 +810,7 @@ export class PlayerFigures {
       action: live.action?.kind === 'death' ? null : live.action, flinch: live.flinch, motion,
       weaponAction: weaponMotionAt(rig, table, player.id, launchTick, tickRate, player.weapon_item, player.duck),
       ragdoll, ragdollOrigin: origin, ragdollImpulse: impulse, ragdollVelocity: [motion.vx, motion.vy, velocityZ],
-    }, death.groundZ, death.hitZone, this.surfaceQuery, obstacles);
+    }, death.groundZ, death.hitZone, this.surfaceQuery, obstacles, { startTick: death.tick, tickRate });
     this.corpses.set(death, corpse);
     return corpse;
   }

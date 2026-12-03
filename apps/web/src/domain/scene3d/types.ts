@@ -1,4 +1,5 @@
 import type { CameraPoseDiagnostic, CameraSample, ReplayBulletTrace, ReplayFrameRecord, ReplayHeDetonation } from '../../shared/desktop/dto';
+import type { ReplayDynamicProp } from '../../shared/desktop/generated/ReplayDynamicProp';
 import type { TickRange } from '../map/replayModel';
 import type { PlayerReplayEvents } from './playerPose';
 
@@ -9,6 +10,7 @@ export interface Scene3DState {
   readonly frames: readonly ReplayFrameRecord[];
   readonly bulletTraces: readonly ReplayBulletTrace[];
   readonly heDetonations: readonly ReplayHeDetonation[];
+  readonly dynamicProps?: readonly ReplayDynamicProp[] | undefined;
   readonly replayEvents?: PlayerReplayEvents | undefined;
   readonly rounds?: readonly TickRange[] | undefined;
   readonly tick: number;

@@ -606,6 +606,7 @@ function ReplayBody({ demoId, context, updateContext, addToVideo }: MatchViewPro
                 frames={sceneReplay.frames}
                 heDetonations={sceneReplay.heDetonations}
                 bulletTraces={sceneReplay.bulletTraces}
+                dynamicProps={slice?.dynamicProps}
                 replayEvents={slice ?? undefined}
                 rounds={sceneRounds}
                 tick={effectiveTick ?? 0}

@@ -58,7 +58,7 @@ export function CameraPreviewViewport({ preview, sourceTimeSeconds, readSourceTi
         </div>
       ) : (
         <Scene3DView mapName={preview.mapName} frames={replay.data.frames} heDetonations={replay.data.he_detonations} bulletTraces={replay.data.bullet_traces}
-          replayEvents={replayEvents} rounds={replay.data.rounds}
+          dynamicProps={replay.data.fidelity.dynamic_props} replayEvents={replayEvents} rounds={replay.data.rounds}
           tick={preview.startTick + time * preview.tickRate}
           readTick={readTick} tickRate={preview.tickRate} selectedPlayerId={preview.playerId}
           playing={active && playing} seekRevision={active ? seekRevision : -1}

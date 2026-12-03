@@ -9,6 +9,8 @@ import type { UtilitySpriteAtlas } from '../../data/utilitySpriteBinary';
 import type { ReplayBulletTrace, ReplayFrameRecord } from '../../shared/desktop/dto';
 import { frameIndexAtTick, replayEventsBetween } from '../map/replayModel';
 import { fireCurve, fireFrameAt, fireMovement, type FireCurveKey, type FireSequence } from './fireSheetAnimation';
+import { mapActorProbeUniforms } from './mapActorProbes';
+import { effectLighting, EFFECT_PROBE_GLSL } from './mapAmbientEffects';
 import { createTexture } from './mapSceneTextures';
 import type { PlayerReplayEvents } from './playerPose';
 import type { RagdollSurfaceQuery as WorldSurfaceQuery } from './playerRagdoll';
@@ -594,31 +596,74 @@ void main() {
 
 const casingVertex = `
 precision highp float;
+uniform mat4 modelMatrix;
 uniform mat4 modelViewMatrix;
 uniform mat4 projectionMatrix;
 in vec3 position;
 in vec3 normal;
 in mat4 instanceMatrix;
 out vec4 clipPosition;
-out vec3 viewNormal;
+out vec3 surfaceNormal;
+out vec3 surfacePosition;
 void main() {
-  mat4 pose = modelViewMatrix * instanceMatrix;
-  viewNormal = mat3(pose) * normal;
-  gl_Position = clipPosition = projectionMatrix * pose * vec4(position, 1.0);
+  mat4 pose = modelMatrix * instanceMatrix;
+  surfaceNormal = mat3(pose) * normal;
+  surfacePosition = (pose * vec4(position, 1.0)).xyz;
+  gl_Position = clipPosition = projectionMatrix * modelViewMatrix * instanceMatrix * vec4(position, 1.0);
 }
 `;
 
 const casingFragment = `
 precision highp float;
 ${occlusionShader}
-in vec3 viewNormal;
+${EFFECT_PROBE_GLSL}
+uniform vec3 cameraPosition;
+uniform vec3 probePosition;
+uniform vec3 sunDirection;
+uniform vec3 sunColor;
+uniform bool inEye;
+in vec3 surfaceNormal;
+in vec3 surfacePosition;
 out vec4 color;
 void main() {
   float visibility = combatVisibility();
   if (visibility < 0.002) discard;
-  vec3 n = normalize(viewNormal);
-  float sheen = pow(max(0.0, dot(n, vec3(0.0, 0.6, 0.8))), 10.0);
-  color = vec4(vec3(0.31, 0.16, 0.045) * (0.55 + abs(n.y) * 0.65) + vec3(1.3, 0.92, 0.34) * sheen, visibility);
+  vec3 n = normalize(surfaceNormal);
+  vec3 v = normalize(cameraPosition - surfacePosition);
+  // ak47_bullet.vmat has full metalness. Use the color VTEX's linear mean
+  // for the replay casing mesh, which has no Source model UVs.
+  const vec3 albedo = vec3(0.254298, 0.204679, 0.103154);
+  const float metalness = 1.0;
+  const float materialRoughness = 114.0 / 255.0;
+  const float ao = 249.0 / 255.0;
+  vec3 f0 = mix(vec3(0.04), albedo, metalness);
+  vec3 dx = dFdx(n), dy = dFdy(n);
+  float roughness = max(materialRoughness, pow(clamp(max(dot(dx, dx), dot(dy, dy)), 0.0, 1.0), 0.333));
+  vec3 point = inEye ? probePosition : surfacePosition;
+  vec4 probe = evaluateDirectionalActorProbe(point, n);
+
+  // csgo_simple 0-40 directional specular lobe.
+  float nl = max(dot(n, sunDirection), 0.0);
+  vec3 direct = sunColor * (nl * probe.a);
+  vec3 specular = vec3(0.0);
+  if (nl > 0.0) {
+    vec3 h = normalize(sunDirection + v);
+    float nh = dot(n, h);
+    float lh = max(dot(sunDirection, h), 0.0);
+    float r2 = roughness * roughness, r4 = r2 * r2;
+    float d = nh * nh * (r4 - 1.0) + 1.0;
+    specular = direct * f0 * (r4 / max(1e-6, d * d * lh * lh * (roughness * 4.0 + 2.0)));
+  }
+
+  vec3 diffuse = (probe.rgb + direct) * (albedo * (1.0 - metalness));
+  vec4 terms = vec4(-1.0, -0.0275, -0.572, 0.022) * roughness + vec4(1.0, 0.0425, 1.04, -0.04);
+  float fit = min(terms.x * terms.x, exp2(-9.28 * max(0.0, dot(n, v)))) * terms.x + terms.y;
+  vec2 brdf = vec2(-1.04, 1.04) * fit + terms.zw;
+  float smoothness = 1.0 - roughness * roughness;
+  vec3 reflection = normalize(mix(n, reflect(-v, n), smoothness * (sqrt(smoothness) + roughness * roughness)));
+  // Replay light probes supply the directional environment at the casing.
+  vec3 environment = evaluateDirectionalActorProbe(point, reflection).rgb;
+  color = vec4(diffuse + ao * (specular + environment * (f0 * brdf.x + brdf.y)), visibility);
 }
 `;
 
@@ -629,7 +674,7 @@ function occlusionUniforms() {
   };
 }
 
-function particleMaterial(uniforms: ReturnType<typeof occlusionUniforms>, vertexShader: string, fragmentShader: string, additive = false) {
+function particleMaterial(uniforms: RawShaderMaterial['uniforms'], vertexShader: string, fragmentShader: string, additive = false) {
   return new RawShaderMaterial({
     uniforms, glslVersion: GLSL3, vertexShader, fragmentShader, transparent: true, depthWrite: false,
     blending: additive ? AdditiveBlending : NormalBlending, toneMapped: false,
@@ -701,7 +746,11 @@ class CombatLayer {
   readonly uniforms = occlusionUniforms();
   readonly additiveMaterial = particleMaterial(this.uniforms, billboardVertex, billboardFragment, true);
   readonly alphaMaterial = particleMaterial(this.uniforms, billboardVertex, billboardFragment);
-  readonly casingMaterial = particleMaterial(this.uniforms, casingVertex, casingFragment);
+  readonly casingMaterial = particleMaterial({
+    ...this.uniforms, ...mapActorProbeUniforms(),
+    sunDirection: { value: new Vector3(0, 1, 0) }, sunColor: { value: new Vector3() },
+    probePosition: { value: new Vector3() }, inEye: { value: false },
+  }, casingVertex, casingFragment);
   readonly additive = new CombatBillboards(384, this.additiveMaterial, 29);
   readonly alpha = new CombatBillboards(192, this.alphaMaterial, 30);
   readonly shellGeometry: BufferGeometry = new CylinderGeometry(SHELL_TIP_RADIUS, SHELL_BASE_RADIUS, SHELL_HALF_LENGTH * 2, SHELL_SIDES);
@@ -711,6 +760,7 @@ class CombatLayer {
 
   constructor(readonly perspective: CombatPerspective, sprites: ReturnType<typeof spriteUniforms>) {
     for (const material of [this.additiveMaterial, this.alphaMaterial]) Object.assign(material.uniforms, sprites);
+    this.casingMaterial.uniforms.inEye!.value = perspective === 'viewmodel';
     this.shells.instanceMatrix.setUsage(DynamicDrawUsage);
     this.shells.frustumCulled = this.bloom.frustumCulled = false;
     this.shells.renderOrder = 28;
@@ -834,6 +884,18 @@ export class CombatEffectsRenderer {
 
   update(frame: CombatFrame): void {
     this.begin();
+    const lighting = this.world.parent === null ? undefined : effectLighting.get(this.world.parent);
+    if (lighting !== undefined) {
+      const { sunDirection, sunColor } = lighting.map.lighting;
+      for (const layer of [this.worldLayer, this.viewLayer]) {
+        if (layer === null) continue;
+        const uniforms = layer.casingMaterial.uniforms;
+        Object.assign(uniforms, lighting.uniforms);
+        uniforms.sunDirection!.value.set(...sourcePoint(sunDirection));
+        uniforms.sunColor!.value.set(...sunColor);
+        uniforms.probePosition!.value.copy(frame.cameraPosition);
+      }
+    }
     const { currentTick, tickRate } = frame;
     if (Number.isFinite(currentTick) && Number.isFinite(tickRate) && tickRate > 0) {
       if (tickRate !== this.shellTickRate) {

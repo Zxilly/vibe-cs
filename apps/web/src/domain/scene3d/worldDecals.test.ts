@@ -424,7 +424,8 @@ describe('WorldDecalRenderer', () => {
     const modulated = bullet.children[0] as DecalMesh;
     expect(modulated.instanceMatrix).toBe(bullet.instanceMatrix);
     expect(modulated.material.uniforms).toBe(material.uniforms);
-    expect(bloodMesh(renderer).material.uniforms).toBe(material.uniforms);
+    expect(bloodMesh(renderer).material.uniforms.bloodDecal).toBe(material.uniforms.bloodDecal);
+    expect(batches(renderer)[1]!.material.uniforms.molotovScorch).toBe(material.uniforms.molotovScorch);
     expect(modulated.material.blending).toBe(CustomBlending);
     expect(modulated.material.blendSrc).toBe(DstColorFactor);
     for (const key of ['heScorch', 'molotovScorch', 'concreteDecal', 'woodDecal', 'metalDecal', 'bloodDecal'] as const) {

@@ -28,6 +28,14 @@ const SCOPE_CIRCLE: Asset = asset(
     "panorama/images/hud/scope/scope_circle_png.vtex_c",
 );
 
+const BLOOD_DECAL: Asset = asset(
+    "bloodDecal",
+    "materials/decals/blood/blood_decals_10_color.0_tga_f846d93.vtex_c",
+);
+const BLOOD_NORMAL: &str =
+    "materials/decals/blood/blood_decals_10_normal_blr.0_tga_ca3f9afa.vtex_c";
+const BLOOD_TILE: u32 = 512;
+
 const TEXTURES: &[(Asset, Encoding)] = &[
     (SCOPE_CIRCLE, Encoding::Rgba8),
     (
@@ -62,13 +70,7 @@ const TEXTURES: &[(Asset, Encoding)] = &[
         ),
         Encoding::Bc7,
     ),
-    (
-        asset(
-            "bloodDecal",
-            "materials/decals/blood/blood_decals_10_color.0_tga_f846d93.vtex_c",
-        ),
-        Encoding::Bc7,
-    ),
+    (BLOOD_DECAL, Encoding::Bc7),
     (
         asset(
             "concreteDecal",
@@ -583,6 +585,8 @@ impl NativeSprites {
         for (asset, encoding) in TEXTURES {
             let level = if asset.id == SCOPE_CIRCLE.id {
                 read_png(package, asset.path)?
+            } else if asset.id == BLOOD_DECAL.id {
+                read_blood_atlas(package)?
             } else {
                 let level = match encoding {
                     Encoding::Bc7 => read_vtex_archive_level(package, asset.path, u32::MAX)?,
@@ -621,6 +625,13 @@ impl NativeSprites {
                 .ok_or_else(|| FORMAT.invalid(asset.id))?;
             if texture.mips.len() != 1 {
                 return Err(FORMAT.invalid("expected a single native texture level"));
+            }
+            let mip = &texture.mips[0];
+            if asset.id == BLOOD_DECAL.id
+                && mip.width >= BLOOD_TILE
+                && (mip.width, mip.height) != (BLOOD_TILE * 2, BLOOD_TILE)
+            {
+                return Err(FORMAT.invalid("expected paired blood color and normal tiles"));
             }
             end = check_texture(texture, pixels, end, 1024, *encoding)?;
         }
@@ -695,6 +706,34 @@ impl NativeSprites {
             print(asset, &sheet.texture, &frames);
         }
     }
+}
+
+fn read_blood_atlas(package: &VpkArchive) -> Result<VtexMip> {
+    let level = |path| {
+        let mip = read_vtex_archive_level(package, path, BLOOD_TILE)?;
+        if (mip.format, mip.width, mip.height) != (20, BLOOD_TILE, BLOOD_TILE) {
+            return Err(FORMAT.invalid(format_args!("expected a 512-square BC7 mip in {path}")));
+        }
+        Ok(mip.data)
+    };
+    let color = level(BLOOD_DECAL.path)?;
+    let normal = level(BLOOD_NORMAL)?;
+    // Join block rows without decoding or recompressing either authored mip.
+    // VSPR v7 still carries a single bloodDecal BC7 texture.
+    let row_len = (BLOOD_TILE / 4 * 16) as usize;
+    let mut data = Vec::with_capacity(color.len() + normal.len());
+    for (left, right) in color
+        .chunks_exact(row_len)
+        .zip(normal.chunks_exact(row_len))
+    {
+        data.extend_from_slice(left);
+        data.extend_from_slice(right);
+    }
+    Ok(VtexMip {
+        width: BLOOD_TILE * 2,
+        height: BLOOD_TILE,
+        data,
+    })
 }
 
 fn read_png(package: &VpkArchive, path: &str) -> Result<VtexMip> {

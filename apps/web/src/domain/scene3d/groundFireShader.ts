@@ -45,15 +45,6 @@ vec3 outlineGradient(float x) {
   return sRGBTransferEOTF(vec4(color / 255., 1.)).rgb;
 }
 
-#ifdef INCENDIARY_FIRE
-vec3 incendiaryChroma(vec3 colour, vec3 tint, float amount) {
-  const vec3 luma = vec3(0.2125, 0.7154, 0.0721);
-  float level = dot(colour, luma);
-  vec3 warm = tint * level / dot(tint, luma);
-  return mix(colour, warm, amount);
-}
-#endif
-
 void shadeGroundFire(float kind, vec3 particleTint, out vec3 colour, out float strength) {
   const vec3 luma = vec3(0.2125, 0.7154, 0.0721);
   #ifdef INCENDIARY_FIRE
@@ -110,28 +101,10 @@ void shadeGroundFire(float kind, vec3 particleTint, out vec3 colour, out float s
     #endif
     float ramp = dot(sRGBTransferOETF(vec4(texel.rgb * texel.a, 1.)).rgb, luma);
     #ifdef INCENDIARY_FIRE
-    vec3 mapped = outlineGradient(ramp);
-    // Only the low-density edge of the exposed trail keeps the cyan lookup.
-    float rim = smoothstep(0.4, 0.65, abs(vCorner.x)) * (1. - smoothstep(0.36, 0.54, texel.a));
-    mapped = incendiaryChroma(mapped, vec3(1., 0.58, 0.24), 0.7 * (1. - rim));
-    #ifdef EFFECTS_BLOOM
-    colour = mix(mapped, vec3(dot(mapped, luma)), 0.15);
+    colour = outlineGradient(ramp) * particleTint;
+    strength = texel.a * spriteDepthFade(3.);
     #else
-    colour = 1.25 * mix(mapped, vec3(dot(mapped, luma)), 0.15);
-    #endif
-    float tail = kind == -1.75 ? mix(0.5, 1., vCorner.y * 0.5 + 0.5) : 1.;
-    strength = tail * texel.a * spriteDepthFade(3.);
-    #else
-    // Keep bright trail cores warm. In the low-coverage part of the BC3
-    // lookup, mix toward the violet stops at constant linear luminance.
     vec3 mapped = texel.rgb * outlineGradient(ramp) * particleTint;
-    vec3 cool = outlineGradient(clamp(ramp, 0.32, 0.49));
-    float support = smoothstep(0.08, 0.23, ramp) * (1. - smoothstep(0.52, 0.77, ramp));
-    cool *= dot(mapped, luma) / max(0.0001, dot(cool, luma));
-    mapped = mix(mapped, cool, 0.4 * support * vMotion.z * particleTint.b);
-    vec3 warmCore = vec3(1., 0.8, 0.59);
-    warmCore *= dot(mapped, luma) / dot(warmCore, luma);
-    mapped = mix(mapped, warmCore, 0.7 * smoothstep(0.35, 0.70, texel.a));
     #ifdef EFFECTS_BLOOM
     colour = 4. * mapped;
     strength = texel.a * spriteDepthFade(3.);
@@ -198,11 +171,73 @@ void shadeGroundFire(float kind, vec3 particleTint, out vec3 colour, out float s
     #endif
     colour = emission * mix(fire, vec3(dot(fire, luma)), desaturation);
     #ifdef INCENDIARY_FIRE
-    colour = incendiaryChroma(colour, vec3(1., 0.58, 0.28), kind == -1. ? 0.3 : 1.);
     strength = clamp(dot(texel.rgb, vec3(0.299, 0.587, 0.114)), 0., 1.) * spriteDepthFade(10.);
     #else
     strength = texel.a * mix(1.0, texel.a, 0.5) * spriteDepthFade(10.0);
     #endif
   }
+}
+`;
+
+export const INFERNO_MAX_SITES = 64;
+
+export const INFERNO_VERTEX = `
+precision highp float;
+uniform mat4 modelViewMatrix;
+uniform mat4 projectionMatrix;
+in vec3 position;
+out vec4 projected;
+void main() {
+  gl_Position = projected = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+}
+`;
+
+// inferno_pc_50_ps 0-0 and its Vulkan counterpart. Each mesh covers one
+// inferno, so the native screen-tile bit masks reduce to the submitted sites.
+export const INFERNO_FRAGMENT = `
+precision highp float;
+uniform highp sampler2D sceneDepth;
+uniform highp sampler3D noiseVolume;
+uniform mat4 inverseViewProjection;
+uniform vec4 sites[${INFERNO_MAX_SITES}];
+uniform int siteCount;
+uniform float fireAge;
+uniform vec3 tint;
+uniform float strength;
+in vec4 projected;
+out vec4 color;
+
+float smoothRange(float lo, float hi, float x) {
+  float t = clamp((x - lo) / (hi - lo), 0.0, 1.0);
+  return t * t * (3.0 - 2.0 * t);
+}
+
+void main() {
+  vec2 ndc = projected.xy / projected.w;
+  float depth = texture(sceneDepth, ndc * 0.5 + 0.5).r;
+  if (depth >= 1.0) discard;
+  vec4 world = inverseViewProjection * vec4(ndc, depth * 2.0 - 1.0, 1.0);
+  vec3 receiver = world.xyz / world.w;
+  float fieldAlpha = 0.0;
+  for (int i = 0; i < siteCount; ++i) {
+    vec3 delta = receiver - sites[i].xyz;
+    delta.y *= 2.0;
+    float siteAge = fireAge - sites[i].w;
+    float distanceToField = length(delta) - siteAge;
+    if (distanceToField >= 100.0) continue;
+    float weight = smoothRange(100.0, 50.0, distanceToField) *
+      smoothRange(0.0, 1.0, siteAge) * smoothRange(6.5, 5.5, sites[i].w);
+    fieldAlpha = max(fieldAlpha, weight);
+  }
+  fieldAlpha *= smoothRange(0.0, 0.5, fireAge);
+  if (fieldAlpha > 0.0) {
+    vec3 noisePosition = vec3(receiver.x, -receiver.z, receiver.y);
+    noisePosition.z += 100.0 * smoothRange(7.0, 0.0, fireAge);
+    vec2 noise = textureLod(noiseVolume, noisePosition * 0.007, 0.0).rg;
+    fieldAlpha = clamp((noise.y + fieldAlpha) * fieldAlpha, 0.0, 1.0) * (0.85 + noise.x * 0.1);
+  }
+  fieldAlpha *= smoothRange(20.0, 6.0, fireAge);
+  if (fieldAlpha < 0.0001) discard;
+  color = vec4(tint, fieldAlpha) * strength;
 }
 `;

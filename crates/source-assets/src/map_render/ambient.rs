@@ -6,7 +6,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 
 use super::{AssetSource, entities::Entity, lighting::basis};
-use crate::{Kv3Value, Result, VtexEncoding, decode_vtex_mip_chain};
+use crate::{
+    Kv3Value, Result, VtexEncoding, decode_vtex_mask_chain, decode_vtex_mip_chain,
+    vtex::{decode_vtex_linear_chain, read_vtex_level},
+};
 #[cfg(test)]
 use {super::items, crate::SourceAssetError};
 
@@ -182,7 +185,104 @@ pub(super) fn read_entities(
         );
         bundle.emitters.push(emitter);
     }
+    let mut cable_materials = BTreeMap::new();
+    for rope in &mut bundle.ropes {
+        let Some(path) = &mut rope.material else {
+            continue;
+        };
+        if !cable_materials.contains_key(path) {
+            cable_materials.insert(path.clone(), cable_material(source, path)?);
+        }
+        if let Some(channels) = cable_materials[path] {
+            // Like the VPCF fragment above, keep the authored path before the
+            // data fragment so this fits the existing VMSC material string.
+            path.push_str("#cables=");
+            let values = channels.map(|channel| channel.to_string());
+            path.push_str(&values.join(","));
+        }
+    }
     Ok(bundle)
+}
+
+fn cable_material(source: &mut impl AssetSource, path: &str) -> Result<Option<[f32; 9]>> {
+    let Some(material) = optional_asset(source.data(path.trim_end_matches("_c")))? else {
+        return Ok(None);
+    };
+    if !matches!(
+        string(&material, "m_shaderName"),
+        Some("cables.vfx" | "cables")
+    ) {
+        return Ok(None);
+    }
+    let param = |array_name, name| {
+        array(&material, array_name)
+            .iter()
+            .find(|value| string(value, "m_name") == Some(name))
+    };
+    let mut load = |key| {
+        param("m_textureParams", key)
+            .and_then(|value| string(value, "m_pValue"))
+            .map(|path| optional_asset(source.compiled(path.trim_end_matches("_c"))))
+            .transpose()
+            .map(Option::flatten)
+    };
+    let channels = |chain: crate::VtexMipChain| {
+        let data = &chain.mips[0].data;
+        [data[0], data[1], data[2], data[3]].map(|byte| f32::from(byte) / 255.0)
+    };
+    // Subpixel cables use the final VTEX mip. The compiled placeholder
+    // material already has constant color, neutral normal and unit AO.
+    let color = cable_bc7_mip(load("g_tColor")?)?.unwrap_or([1.0, 1.0, 1.0, 0.0]);
+    let normal =
+        cable_bc7_mip(load("g_tNormal")?)?.unwrap_or([128.0 / 255.0, 128.0 / 255.0, 0.5, 1.0]);
+    let ao = load("g_tAmbientOcclusion")?.map_or(1.0, |bytes| {
+        if let Ok(mips) = decode_vtex_mask_chain(&bytes, 1) {
+            return f32::from(mips[0].data[0]) / 255.0;
+        }
+        decode_vtex_linear_chain(&bytes, 1).map_or(1.0, |chain| channels(chain)[0])
+    });
+    let reflectance = param("m_floatParams", "g_flReflectance")
+        .and_then(|value| value.get("m_flValue")?.float().ok())
+        .unwrap_or(0.04) as f32;
+    Ok(Some([
+        color[0],
+        color[1],
+        color[2],
+        color[3],
+        normal[0],
+        normal[1],
+        normal[2],
+        reflectance,
+        ao,
+    ]))
+}
+
+fn cable_bc7_mip(bytes: Option<Vec<u8>>) -> Result<Option<[f32; 4]>> {
+    let Some(bytes) = bytes else { return Ok(None) };
+    let level = read_vtex_level(&bytes, 1)?;
+    if level.format != 20 || level.width > 4 || level.height > 4 {
+        return Ok(None);
+    }
+    // Both color and HemiOctAnisoRoughness carry raw BC7 blocks.
+    let mut texels = [0_u32; 16];
+    texture2ddecoder::decode_bc7(
+        &level.data,
+        level.width as usize,
+        level.height as usize,
+        &mut texels,
+    )
+    .map_err(|error| crate::SourceAssetError::TextureDecompression(error.into()))?;
+    let mut sum = [0_u16; 4];
+    let count = (level.width * level.height) as usize;
+    for texel in &texels[..count] {
+        let [b, g, r, a] = texel.to_le_bytes();
+        for (sum, byte) in sum.iter_mut().zip([r, g, b, a]) {
+            *sum += u16::from(byte);
+        }
+    }
+    Ok(Some(
+        sum.map(|value| f32::from(value) / (255.0 * count as f32)),
+    ))
 }
 
 fn load_effect(
@@ -1708,6 +1808,19 @@ mod tests {
             assert_eq!(rope_count, rope_entities, "{map} rope entities");
             assert_eq!(ambient.ropes.len(), rope_spans, "{map} rope spans");
             assert_eq!(ambient.emitters.len(), emitters, "{map} emitters");
+            let cable_materials: BTreeSet<_> = ambient
+                .ropes
+                .iter()
+                .filter_map(|rope| rope.material.as_deref())
+                .collect();
+            if map == "de_mirage" {
+                assert!(cable_materials.iter().any(|path| {
+                    path.starts_with("materials/cable/csgo_placeholder_cable.vmat#cables=")
+                }));
+            }
+            if !cable_materials.is_empty() {
+                eprintln!("{map} cable materials: {cable_materials:?}");
+            }
             total += ambient.emitters.len();
             let mut decoded = BTreeMap::new();
             for emitter in &ambient.emitters {

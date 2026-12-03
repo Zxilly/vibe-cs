@@ -1,8 +1,13 @@
+import { MAP_GLASS_GLSL } from './mapGlassShader';
+import { MAP_WATER_GLSL } from './mapWaterShader';
 import { SMOKE_SUN_SHADOWS } from './smokeSunShadows';
 import { PLAYER_SUN_SHADOW_GLSL } from './playerSunShadows';
 import { MAP_BAKED_LOCAL_LIGHTS_GLSL } from './mapLocalLights';
 import { DYNAMIC_POINT_LIGHT_GLSL } from './combatEffects';
 import { DIRECTIONAL_ACTOR_PROBES, MAP_ACTOR_PROBES } from './mapActorProbes';
+import { MAP_FOG_GLSL as ATMOSPHERE_FOG_GLSL } from './mapAtmosphereShader';
+import { FOLIAGE_WIND } from './mapFoliageWindShader';
+import { SKY_BACKDROP_GLSL } from './skyEffects';
 import { FOLIAGE_TRANSMISSION_GLSL } from './mapFoliageShading';
 import { MAP_PUDDLE_DIFFUSE_GLSL } from './mapWetness';
 
@@ -253,118 +258,9 @@ vec3 mapEnvironmentBrdf(vec3 f0, float noV, float roughness, out vec3 multi) {
 }
 `;
 
-/** RGB in-scattering and A transmittance. Pair with mapFogUniforms. */
-export const MAP_FOG_GLSL = `
-${SKY_CUBE}
-#ifndef VMSC_FOG_GLSL
-#define VMSC_FOG_GLSL
-uniform vec4 mapGradientFog;
-uniform vec3 mapGradientFogHeight;
-uniform vec3 mapGradientFogColor;
-uniform vec4 mapCubemapFog;
-uniform vec3 mapCubemapFogHeight;
-uniform float mapCubemapFogLod;
-uniform vec2 mapFogCubeYaw;
-uniform vec3 mapFogCubeIntensity;
-uniform float mapFogCubeMaxLod;
-#if defined(MAP_FOG_OWN_CUBE) || defined(PLAYER_ACTOR)
-  uniform samplerCube mapFogCube;
-  #define FOG_CUBE mapFogCube
-#else
-  #define FOG_CUBE skyCube
-#endif
-uniform vec3 mapFogWorldOrigin;
-uniform float mapFogWorldScale;
-float mapFogAmount(vec4 range, vec3 height, float distance, float altitude) {
-  float horizontal = clamp(range.x + distance * range.y, 0.0, 1.0);
-  if (horizontal == 0.0) return 0.0;
-  if (range.w != 1.0) horizontal = pow(horizontal, range.w);
-  float vertical = height.z == 0.0 ? 1.0 : clamp(height.x + altitude * height.y, 0.0, 1.0);
-  if (height.z > 0.0 && height.z != 1.0) vertical = pow(vertical, height.z);
-  return horizontal * vertical * range.z;
-}
-vec4 mapFogTransfer(vec3 worldPos, vec3 eye) {
-  vec3 ray = (worldPos - eye) * mapFogWorldScale;
-  float altitude = worldPos.y * mapFogWorldScale + mapFogWorldOrigin.y;
-  float distance = length(ray);
-  float gradient = mapGradientFog.z > 0.0 ? mapFogAmount(mapGradientFog, mapGradientFogHeight, distance, altitude) : 0.0;
-  float cube = mapCubemapFog.z > 0.0 ? mapFogAmount(mapCubemapFog, mapCubemapFogHeight, distance, altitude) : 0.0;
-  // Sub-8-bit opacity is negligible here and is common on long-range fog in interiors.
-  if (cube < 1.0 / 512.0) cube = 0.0;
-  vec3 scatter = mapGradientFogColor * gradient * (1.0 - cube);
-  if (cube > 0.0) {
-    float lod = clamp(1.0 - cube * mapCubemapFogLod, 0.0, 1.0) * mapFogCubeMaxLod;
-    vec3 v = mapToSource(ray);
-    vec3 direction = vec3(mapFogCubeYaw.x * v.x + mapFogCubeYaw.y * v.y,
-      -mapFogCubeYaw.y * v.x + mapFogCubeYaw.x * v.y, v.z);
-    scatter += cube * textureLod(FOG_CUBE, direction, lod).rgb * mapFogCubeIntensity;
-  }
-  return vec4(scatter, (1.0 - gradient) * (1.0 - cube));
-}
-vec3 applyMapFog(vec3 radiance, vec3 worldPos, vec3 eye) {
-  vec4 fog = mapFogTransfer(worldPos, eye);
-  return radiance * fog.a + fog.rgb;
-}
-#endif
-`;
+export const MAP_FOG_GLSL = `${SKY_CUBE}${ATMOSPHERE_FOG_GLSL}`;
 
 /* ── vertex ───────────────────────────────────────────────────────────── */
-
-// csgo_foliage's vCOLOR drives the two wind modes. Noise is the VMAT's
-// repeating linear volume, sampled in Source world coordinates.
-const FOLIAGE_WIND = `
-#ifdef MAP_FOLIAGE_WIND
-  #ifndef MAP_BLEND_HEIGHT
-    attribute vec4 mapColor;
-  #endif
-  uniform highp sampler3D foliageWindNoise;
-  uniform float mapMaterialTime;
-  uniform vec3 foliageWindDirection;
-  uniform float foliageWindStrength;
-  vec3 signedWindNoise(vec3 p) {
-    return textureLod(foliageWindNoise, p, 0.0).rgb * 2.0 - 1.0;
-  }
-  #ifdef MAP_FOLIAGE_SWAY
-    uniform vec4 foliageSway;
-    uniform vec4 foliageFlutter;
-    vec3 foliageOffset(vec3 source, vec4 paint) {
-      float height = 2.0 * paint.y - 1.0;
-      vec3 swayUv = (source + height * vec3(100.0, 0.0, 50.0))
-        * vec3(0.00075, 0.00075, 0.00005) * foliageSway.z
-        + vec3(-0.3, 0.0, -0.03) * foliageSway.y * mapMaterialTime;
-      float mask = textureLod(foliageWindNoise, swayUv * vec3(0.4, 0.4, 0.125), 0.0).z;
-      mask = clamp(mask * mask * 1.5, 0.0, 1.0);
-      vec2 noise = signedWindNoise(swayUv).xy;
-      vec3 swayDirection = vec3(noise, noise.y * 0.5) * 0.5;
-      vec3 sway = (swayDirection * mask + foliageWindDirection) * pow(paint.x, foliageSway.w)
-        * foliageWindStrength * (150.0 * foliageSway.x) * mask;
-      vec3 flutterUv = (source + height * vec3(10.0, 5.0, 5.0))
-        * vec3(0.0025, 0.0025, 0.0005) * foliageFlutter.z
-        + vec3(-0.35, 0.0, 0.1) * foliageFlutter.y * mapMaterialTime;
-      vec3 flutter = signedWindNoise(flutterUv) * (foliageWindDirection + swayDirection)
-        * foliageWindStrength * (25.0 * foliageFlutter.x) * pow(paint.z, foliageFlutter.w);
-      return sway + flutter - vec3(0.0, 0.0, 0.314 * (length(sway.xy) + length(flutter.xy)));
-    }
-  #else
-    uniform vec3 foliageNoiseScales[2];
-    uniform vec3 foliageNoiseSpeeds[2];
-    uniform vec4 foliageNoiseShape;
-    vec3 foliageNoiseOffset(vec3 source, vec3 scale, vec3 speed, float strength, float mask) {
-      vec3 noise = signedWindNoise(source * scale * 0.001 + speed * mapMaterialTime);
-      #ifdef MAP_FOLIAGE_ENV_WIND
-        noise *= mix(0.33, 1.0, dot(noise, foliageWindDirection)) * foliageWindStrength;
-      #endif
-      return noise * strength * mask;
-    }
-    vec3 foliageOffset(vec3 source, vec4 paint) {
-      return foliageNoiseOffset(source, foliageNoiseScales[0], foliageNoiseSpeeds[0],
-        foliageNoiseShape.x, pow(paint.x, foliageNoiseShape.y))
-        + foliageNoiseOffset(source, foliageNoiseScales[1], foliageNoiseSpeeds[1],
-        foliageNoiseShape.z, pow(paint.z, foliageNoiseShape.w));
-    }
-  #endif
-#endif
-`;
 
 export const VERTEX_PARS = `
 attribute vec4 tint;
@@ -509,7 +405,7 @@ export const VERTEX_PROJECT = `
   mat3 placement = mat3(normalize(modelMatrix[0].xyz), normalize(modelMatrix[1].xyz), normalize(modelMatrix[2].xyz));
   vMapVertexNormal = mapVertexNormal.x == 255.0 ? vec3(0.0) : placement * normalize(vec3(oct, normalZ));
 #endif
-#ifdef MAP_WATER_OPAQUE_SCENE
+#if defined(MAP_WATER_OPAQUE_SCENE) && !defined(MAP_WATER_FLOW)
   // The extractor has applied the vertical lift. Apply the view-dependent
   // horizontal part of the fancy-water vertex displacement here.
   vec3 waterWorld = (modelMatrix * vec4(transformed, 1.0)).xyz;
@@ -518,6 +414,9 @@ export const VERTEX_PROJECT = `
   vec2 parallax = waterView.xz * (0.7 / max(abs(waterView.y), 1e-4)) * sign(waterView.y);
   parallax *= waterOptics.x * min(1.0, 20.0 / max(length(parallax), 1e-4));
   mvPosition.xyz += mat3(viewMatrix) * vec3(parallax.x, 0.0, parallax.y);
+#endif
+#ifdef MAP_FOLIAGE_VERTEX_LIGHTING
+  vFoliageHeightAlpha = mapColor.xw;
 #endif
 #ifdef MAP_FOLIAGE_WIND
   vec3 world = (modelMatrix * vec4(transformed, 1.0)).xyz;
@@ -1195,421 +1094,6 @@ vec4 blendMaskedLayers() {
 }
 `;
 
-const WATER = `
-uniform sampler2D wavesMap;
-#ifdef MAP_WATER_SKYBOX_FADE
-  uniform highp sampler2D waterBlueNoise;
-  uniform vec4 waterFadeBounds; // Source XY minimum and inverse size
-  uniform float waterFadeRange;
-#endif
-uniform vec4 waveOctave[4];   // scale, low to medium weight, share of the high weight
-uniform vec2 waveOffset[4];
-uniform int waveIterations;
-uniform vec4 waveShape;       // high weight, sharpness, phase offset, normal strength
-uniform vec4 waterColumn;     // depth, maximum depth, fog strength, decay strength
-uniform vec2 waterOptics;     // plane offset in world units, reflection glossiness
-uniform vec3 waterBody;       // fog shadow strength, darkening, Source units per world unit
-uniform vec2 waterRoughness;
-uniform vec3 fogColor;
-uniform vec3 decayColor;
-uniform vec4 waterGlint;      // reflectance, fresnel exponent, specular power, debris reflectance
-const float waterIor = 1.333;
-
-float waterRefractedCosine(float cosine) {
-  return sqrt(1.0 - (1.0 - cosine * cosine) / (waterIor * waterIor));
-}
-
-float waterFresnel(float cosine) {
-  float interfaceRatio = (waterIor - 1.0) / (waterIor + 1.0);
-  float f0 = interfaceRatio * interfaceRatio;
-  return f0 + (1.0 - f0) * pow(1.0 - cosine, 5.0);
-}
-#ifdef MAP_WATER_PERIMETER
-  uniform highp sampler2D mapWaterEdgeLookup;
-  uniform vec4 mapWaterEdgeGrid;       // origin xz, cell size, maximum feather
-  uniform ivec3 mapWaterEdgeDimensions;
-
-  vec4 waterEdgeTexel(int index) {
-    int width = mapWaterEdgeDimensions.z;
-    return texelFetch(mapWaterEdgeLookup, ivec2(index % width, index / width), 0);
-  }
-
-  float waterPerimeterCoverage(vec3 position) {
-    // An authored water mesh can stop over deep terrain. Its coverage still
-    // goes to zero at its perimeter, even when the depth texture is continuous.
-    float pixelSize = max(length(dFdx(position.xz)), length(dFdy(position.xz)));
-    float feather = clamp(pixelSize * 6.0, 0.25, mapWaterEdgeGrid.w);
-    ivec2 cell = ivec2(floor((position.xz - mapWaterEdgeGrid.xy) / mapWaterEdgeGrid.z));
-    if (any(lessThan(cell, ivec2(0))) || any(greaterThanEqual(cell, mapWaterEdgeDimensions.xy))) return 1.0;
-    ivec2 list = ivec2(waterEdgeTexel(cell.y * mapWaterEdgeDimensions.x + cell.x).xy);
-    float distanceSq = feather * feather;
-    for (int i = 0; i < list.y; i++) {
-      vec3 a = waterEdgeTexel(list.x + 2 * i).xyz;
-      vec3 edge = waterEdgeTexel(list.x + 2 * i + 1).xyz - a;
-      vec3 p = position - a;
-      vec3 delta = p - edge * clamp(dot(p, edge) / dot(edge, edge), 0.0, 1.0);
-      distanceSq = min(distanceSq, dot(delta, delta));
-    }
-    return smoothstep(0.0, feather, sqrt(distanceSq));
-  }
-#endif
-#ifdef MAP_WATER_OPAQUE_SCENE
-  uniform sampler2D tOpaqueColor;
-  uniform highp sampler2D tOpaqueDepth;
-  uniform vec2 uScreenSize;
-  uniform vec2 uCameraNearFar;
-  uniform bool hasOpaqueScene;
-  uniform float waterRefractionLimit;
-  uniform mat4 projectionMatrix;
-  const float shoreFeatherDepth = 0.08; // Eight Source units.
-
-  // Positive view-space Z from a standard WebGL perspective depth attachment.
-  float waterViewDepth(float depth) {
-    float near = uCameraNearFar.x, far = uCameraNearFar.y;
-    return near * far / mix(far, near, depth);
-  }
-
-  vec3 waterViewRay(vec2 uv) {
-    vec2 ndc = uv * 2.0 - 1.0 + projectionMatrix[2].xy;
-    return vec3(ndc / vec2(projectionMatrix[0].x, projectionMatrix[1].y), -1.0);
-  }
-
-  float waterBedDepth(vec2 uv, float viewDepth, float surfaceHeight) {
-    float bedHeight = cameraPosition.y + (waterViewRay(uv) * mat3(viewMatrix)).y * viewDepth;
-    return (surfaceHeight - bedHeight) * waterBody.z * 0.01;
-  }
-
-  float waterRefractionCoverage(vec2 uv, float surfaceDepth, float surfaceHeight, out float column) {
-    float depth = textureLod(tOpaqueDepth, uv, 0.0).r;
-    column = 0.0;
-    if (depth >= 1.0) return 0.0;
-    float bed = waterViewDepth(depth);
-    float viewGap = (bed - surfaceDepth) * waterBody.z * 0.01;
-    column = waterBedDepth(uv, bed, surfaceHeight);
-    return smoothstep(0.0, shoreFeatherDepth, min(viewGap, column));
-  }
-
-  float waterOpticalDepth(float column, float refractedCosine, float luminanceBias) {
-    // A refracted ray travels more vertically than the view ray. Use the
-    // resolved bed height to bound the path even when the view grazes the water.
-    return clamp(column / refractedCosine - luminanceBias, 0.0, waterColumn.y);
-  }
-#endif
-#ifdef MAP_WATER_DEBRIS
-  uniform sampler2D debrisMap;
-  uniform vec4 debrisShape;   // amount range, scale, edge sharpness
-  uniform vec3 debrisTint;
-#endif
-#ifdef MAP_WATER_DEBRIS_NORMAL
-  uniform sampler2D waterDebrisNormalMap;
-  uniform float waterDebrisNormalStrength;
-#endif
-#ifdef MAP_WATER_FOAM
-  uniform sampler2D waterFoamMap;
-  uniform vec3 waterFoamShape; // scale, shoreline depth, wobble
-  uniform vec2 waterFoamRange;
-  uniform vec3 waterFoamColor;
-  float shorelineFoam(vec2 source, float column, vec2 phase) {
-    float depthFactor = clamp(column / waterFoamShape.y, 0.0, 1.0);
-    float amount = clamp(mix(waterFoamRange.x, waterFoamRange.y, vPaint.g), 0.0, 1.0) * (1.0 - depthFactor);
-    vec2 uv = source / max(waterFoamShape.x, 1e-4);
-    float time = mapMaterialTime * 3.0 + sin(mapMaterialTime * 0.5) * 0.1;
-    vec2 wobble = phase * waterFoamShape.z * 0.5 * (1.0 - amount);
-    vec2 uvA = uv + depthFactor * (wobble + vec2(sin(source.y * 0.07 + time), cos(source.x * 0.07 + time)) * 0.0015);
-    vec2 uvB = uv.yx * 0.731 + depthFactor * (wobble.yx * 0.731
-      + vec2(sin(source.y * 0.06 + time), cos(source.x * 0.06 + time)) * 0.001);
-    float foam = max(texture2D(waterFoamMap, uvA).b, texture2D(waterFoamMap, uvB).b);
-    return amount * foam * 0.25 + max(0.0, amount + foam - 1.0) * 0.75;
-  }
-#endif
-#ifdef MAP_WATER_CAUSTICS
-  uniform vec4 waterCausticShape; // UV scale, distortion, sharpness, depth falloff in Source units
-  uniform vec2 waterCausticLight; // strength, refracted scene shadow cutoff
-  uniform vec3 waterCausticsTint;
-  vec3 submergedCaustics(vec3 bedColor, vec2 uv, vec3 surface, vec3 normal, float sunVisibility, float open) {
-    float depth = textureLod(tOpaqueDepth, uv, 0.0).r;
-    if (depth >= 1.0 || sunVisibility <= 0.0) return bedColor;
-    vec3 bed = cameraPosition + (waterViewRay(uv) * waterViewDepth(depth)) * mat3(viewMatrix);
-    float bedDepth = (surface.y - bed.y) * waterBody.z;
-    if (bedDepth <= 0.0) return bedColor;
-    vec3 ray = refract(-sunDirection, vec3(0.0, 1.0, 0.0), 1.0 / 1.333);
-    vec3 target = bed + ray * (bedDepth / (waterBody.z * ray.y));
-    float distanceToBed = length(target - bed) * waterBody.z;
-    float falloff = clamp(1.0 - distanceToBed / max(waterCausticShape.w, 1e-4), 0.0, 1.0);
-    float litBed = clamp((dot(bedColor, vec3(0.2125, 0.7154, 0.0721)) - waterCausticLight.y)
-      * (2.0 + waterCausticLight.y), 0.0, 1.0);
-    float intensity = sunVisibility * max(dot(normal, sunDirection), 0.0) * litBed
-      * clamp(distanceToBed * 0.05, 0.0, 1.0) * falloff * open;
-    vec2 base = vec2(target.x, -target.z) * waterBody.z * (waterCausticShape.x / 30.0);
-    float sharpness = falloff * waterCausticShape.z;
-    float bias = (1.0 - sharpness) * 6.0;
-    vec3 a = texture2D(wavesMap, base / waveOctave[0].xy + waveOffset[0], bias).rgb;
-    vec2 distortion = (a.rg - 0.5) * waterCausticShape.y * 0.5;
-    vec3 b = texture2D(wavesMap, (base + distortion) / waveOctave[1].xy + waveOffset[1], bias).rgb;
-    float exponent = max(5.0 * sharpness, 1e-4);
-    float octaveWeight = 2.0 * falloff * sharpness;
-    float first = pow(max(a.b, 1e-4), exponent) * clamp(waveOctave[0].z, 0.1, 0.4) * octaveWeight;
-    float second = pow(max(b.b, 1e-4), exponent) * clamp(waveOctave[1].z, 0.1, 0.4) * octaveWeight;
-    float ridges = pow((first + second * (1.0 + 2.0 * first)) * 8.0, 2.5);
-    return bedColor * (1.0 + ridges * intensity * waterCausticLight.x * sunColor * waterCausticsTint * 0.1);
-  }
-#endif
-vec4 shadeWater() {
-  vec3 vWorld = mapWorldPosition();
-  // Source horizontal plane.
-  vec2 sourceXY = vec2(vWorld.x, -vWorld.z) * waterBody.z;
-  vec2 base = sourceXY / 30.0;
-  float rough = max(0.0, mix(waterRoughness.x, waterRoughness.y, vPaint.r));
-  vec2 slope = vec2(0.0);
-  vec2 phase = vec2(0.0);
-  vec2 footprint = fwidth(base);
-  for (int i = 0; i < 4; i++) {
-    if (i >= waveIterations) break;
-    vec2 scale = waveOctave[i].xy;
-    float weight = mix(waveOctave[i].z, waveShape.x * rough, waveOctave[i].w);
-    // Repeats under one pixel. The mip chain stops before the waves average
-    // out, and a far sea would sparkle like static, so they are faded instead.
-    vec2 repeats = footprint / scale;
-    weight *= 1.0 - smoothstep(0.06, 0.4, max(repeats.x, repeats.y));
-    vec2 wave = texture2D(wavesMap, waveOffset[i] + (base + phase) / scale).xy - 0.5;
-    vec2 octave = wave * 2.0 * min(vec2(1.0), scale.yx / scale.xy) * (weight * 0.1);
-    slope += octave;
-    phase += octave * waveShape.y * scale * waveShape.z;
-  }
-
-  vec3 toCamera = cameraPosition - vWorld;
-  vec3 view = normalize(toCamera);
-  // Snell's law bounds the offline estimate at grazing angles.
-  float noWaterView = clamp(abs(view.y), 0.0, 1.0);
-  float refractedCosine = waterRefractedCosine(noWaterView);
-  float perimeterCoverage = 1.0;
-  #ifdef MAP_WATER_PERIMETER
-    perimeterCoverage = waterPerimeterCoverage(vWorld);
-  #endif
-  float column = 0.0;
-  #ifdef MAP_WATER_OPAQUE_SCENE
-    vec2 screenUv = gl_FragCoord.xy / uScreenSize;
-    // The intersection uses vertical depth so the fade survives grazing views.
-    float straightColumn = 0.0;
-    float surfaceDepth = 0.0;
-    float luminanceBias = 0.0;
-    vec3 opaqueColor = vec3(0.0);
-    if (hasOpaqueScene) {
-      float sceneDepth = textureLod(tOpaqueDepth, screenUv, 0.0).r;
-      float bed = waterViewDepth(sceneDepth);
-      straightColumn = sceneDepth >= 1.0 ? waterColumn.y : waterBedDepth(screenUv, bed, vWorld.y);
-      // The optical surface is recessed behind the vertically raised mesh.
-      vec2 offsetDirection = view.xz / max(view.y, 1e-4);
-      offsetDirection *= min(1.0, 20.0 / max(length(offsetDirection), 1e-4));
-      vec3 surfaceOffset = vec3(offsetDirection.x, sqrt(max(view.y, 0.0)), offsetDirection.y)
-        * (0.5 / waterBody.z - waterOptics.x);
-      surfaceDepth = -((viewMatrix * vec4(vWorld, 1.0)).z + (mat3(viewMatrix) * surfaceOffset).z);
-      opaqueColor = textureLod(tOpaqueColor, screenUv, 0.0).rgb;
-      luminanceBias = 0.03 * clamp(dot(opaqueColor, vec3(0.2125, 0.7154, 0.0721)), 0.0, 0.4);
-      #ifdef MAP_WATER_SKYBOX_FADE
-        // The coastal surface uses Source's view-space column in hundredths of a unit.
-        column = clamp((bed - surfaceDepth) * waterBody.z * 0.01 - luminanceBias, 0.0, waterColumn.y);
-      #else
-        column = waterOpticalDepth(straightColumn, refractedCosine, luminanceBias);
-      #endif
-    } else column = min(waterColumn.y, waterColumn.x / refractedCosine * 0.01);
-    float shoreline = perimeterCoverage * smoothstep(0.0, shoreFeatherDepth, straightColumn);
-  #else
-    column = min(waterColumn.y, waterColumn.x / refractedCosine * 0.01);
-  #endif
-  slope *= rough * 2.0 * waveShape.w * (1.0 + 8.0 * clamp(0.2 - column, 0.0, 1.0));
-
-  vec3 flatNormal = mapNormal();
-  vec4 light = mapLighting();
-  float sunVisibility = mapSunVisibility(light.a, max(dot(flatNormal, sunDirection), 0.0), flatNormal);
-  float sunLit = sunVisibility * max(dot(flatNormal, sunDirection), 0.0);
-  vec3 total = light.rgb + sunColor * sunLit;
-  float edge = 0.0;
-  float suppression = 0.0;
-  float cover = 0.0;
-  #ifdef MAP_WATER_DEBRIS
-    float amount = clamp(mix(debrisShape.x, debrisShape.y, vPaint.b), 0.0, 1.0);
-    vec2 debrisUv = base * 30.0 / debrisShape.z + phase * 0.01;
-    vec4 debris = texture2D(debrisMap, debrisUv);
-    edge = clamp((debris.a - (1.0 - amount)) * debrisShape.w, 0.0, 1.0);
-    suppression = max(0.0, 1.0 - 2.0 * debris.a);
-    cover = clamp(1.0 - suppression * 10.0, 0.0, 1.0) * edge;
-    #ifdef MAP_WATER_DEBRIS_NORMAL
-      vec2 debrisSlope = (texture2D(waterDebrisNormalMap, debrisUv).rg - 0.5) * vec2(1.0, -1.0);
-      slope += debrisSlope * (waterDebrisNormalStrength * cover * 0.5);
-    #endif
-  #endif
-  // Source x, y to world x, -z.
-  vec3 tilt = vec3(slope.x, 0.0, -slope.y);
-  vec3 rippled = normalize(flatNormal + tilt * 3.0);
-
-  #ifdef MAP_WATER_OPAQUE_SCENE
-    #ifdef MAP_WATER_CAUSTICS
-      vec2 refractedUv = screenUv;
-    #endif
-    if (hasOpaqueScene) {
-      vec2 halfPixel = 0.5 / uScreenSize;
-      vec2 perturbation = (tilt * 3.0 * mat3(viewMatrix)).xy;
-      vec2 offset = perturbation * min(waterRefractionLimit, column) * shoreline;
-      vec2 displaced = clamp(screenUv + offset, halfPixel, 1.0 - halfPixel);
-      // Check the first displaced ray and the shortened one. Crossing either
-      // the bed plane or a screen-depth discontinuity can pick up above-water rock.
-      float refractedColumn;
-      offset *= waterRefractionCoverage(displaced, surfaceDepth, vWorld.y, refractedColumn);
-      displaced = clamp(screenUv + offset, halfPixel, 1.0 - halfPixel);
-      float refractedCoverage = waterRefractionCoverage(displaced, surfaceDepth, vWorld.y, refractedColumn);
-      if (refractedCoverage > 0.0) {
-        column = mix(column, waterOpticalDepth(refractedColumn, refractedCosine, luminanceBias), refractedCoverage);
-        vec3 refractedColor = textureLod(tOpaqueColor, displaced, 0.0).rgb;
-        opaqueColor = mix(opaqueColor, refractedColor, refractedCoverage);
-      }
-      #ifdef MAP_WATER_CAUSTICS
-        refractedUv = mix(screenUv, displaced, refractedCoverage);
-      #endif
-    }
-  #endif
-
-  // Decay color is the authored transmission coefficient, stored without
-  // sRGB decoding. Fog color and the refracted scene are linear radiance.
-  vec3 absorption = (1.0 - min(decayColor, vec3(1.0))) * waterColumn.w * column;
-  vec3 decay = exp(-absorption);
-  float siltDepth = column * waterColumn.z;
-  float fog = 1.0 - exp(-siltDepth);
-  vec3 body = fogColor * mix(decay, vec3(1.0), clamp(waterColumn.z * 0.04, 0.0, 1.0));
-  vec3 scatterLight = light.rgb;
-  #if defined(MAP_WATER_OPAQUE_SCENE) && !defined(MAP_WATER_SKYBOX_FADE)
-    if (hasOpaqueScene && fog > 1e-4) {
-      // In-scattered radiance enters along the path. Integrate its
-      // transmittance from each point to the surface, while the bed
-      // continues through the full column. The mix below applies fog.
-      vec3 extinction = absorption + siltDepth;
-      vec3 integrated = (1.0 - decay * (1.0 - fog)) / max(extinction, vec3(1e-4));
-      body = fogColor * integrated * (siltDepth / fog);
-      scatterLight = total;
-    }
-  #endif
-
-  vec3 albedo = body * fog * waterBody.x;
-  #ifdef MAP_WATER_FOAM
-    float foam = shorelineFoam(base * 30.0, column, phase) * (1.0 - cover);
-    albedo = mix(albedo, waterFoamColor * (1.0 + foam * 0.5), foam);
-  #endif
-  #ifdef MAP_WATER_DEBRIS
-    albedo = mix(albedo, debris.rgb * (cover * 0.5 + 0.5) * debrisTint, clamp(edge - suppression, 0.0, 1.0));
-  #endif
-
-  float open = clamp(1.0 - edge + suppression, 0.0, 1.0);
-  #ifdef MAP_WATER_FOAM
-    open *= max(1.0 - foam * 4.0, 0.0);
-  #endif
-  float through = open * (1.0 - fog);
-  float scatter = clamp(fog * open * (1.0 - waterBody.x), 0.0, 1.0);
-  vec3 colour = mix(total * albedo * (1.0 - through), body * 4.0 * scatterLight, scatter);
-  float behind = through * waterBody.y * dot(decay, vec3(0.2125, 0.7154, 0.0721)) * (1.0 - scatter);
-
-  float reflectance = clamp(mix(waterGlint.x, waterGlint.w, cover), 0.0, 1.0);
-  float noV = clamp(dot(view, rippled), 0.0, 1.0);
-  float fresnel = pow(max(1.0 - noV, 1e-9), waterGlint.y);
-  float mirror = (fresnel * (1.0 - reflectance) + reflectance) * (1.0 - edge * 0.75);
-  #ifdef MAP_WATER_OPAQUE_SCENE
-    if (hasOpaqueScene) {
-      float debrisMirror = mix(clamp(waterGlint.w, 0.0, 1.0), 1.0, fresnel);
-      mirror = mix(waterFresnel(noV), debrisMirror, cover) * (1.0 - edge * 0.75);
-    }
-  #endif
-  #ifdef MAP_WATER_FOAM
-    mirror *= 1.0 - foam;
-  #endif
-
-  vec3 reflectedRay = reflect(-view, rippled);
-  #ifdef MAP_WATER_OPAQUE_SCENE
-    if (!hasOpaqueScene) mirror = min(mirror * 1.5, 1.0);
-  #endif
-  float aligned = clamp(dot(sunDirection, reflectedRay), 1e-4, 1.0);
-  float exponent = mix(waterGlint.z, waterGlint.w * 8.0, edge) * mix(2.0, 0.2, clamp(rough, 0.0, 1.0));
-  float glint = pow(aligned, exponent) * 0.1 + pow(aligned, exponent * 10.0);
-  colour += sunColor * sunVisibility * max(dot(rippled, sunDirection), 0.0) * glint * mix(1.0, waterGlint.w * 0.05, edge) * mirror;
-  colour += albedo * mapPointLighting(rippled);
-
-  #ifdef MAP_LOCAL_REFLECTION
-    float reflectionRoughness = clamp(rough, 0.0, 1.0);
-    #ifdef MAP_WATER_OPAQUE_SCENE
-      reflectionRoughness = max(0.01, 1.0 - waterOptics.y);
-    #endif
-    vec3 reflected = sampleLocalReflection(vWorld, reflectedRay, reflectionRoughness);
-    #ifdef MAP_WATER_OPAQUE_SCENE
-      if (hasOpaqueScene && mapHasSky && reflectedRay.y > 0.0) {
-        // Remove the backdrop's display gain from the reflected radiance.
-        vec3 skyRadiance = sampleMapSky(reflectedRay, reflectionRoughness * mapSkyMaxLod)
-          / max(skyIntensity, vec3(1.0));
-        #ifdef MAP_WATER_SKYBOX_FADE
-          reflected = skyRadiance;
-        #else
-          float skyVisibility = smoothstep(0.0, 0.1, reflectedRay.y) * sunVisibility;
-          reflected = mix(reflected, skyRadiance, skyVisibility);
-        #endif
-      }
-    #endif
-  #else
-    vec3 reflected = light.rgb;
-  #endif
-  colour = mix(colour, reflected, mirror);
-
-  vec4 surface = vec4(0.0);
-  #ifdef MAP_WATER_OPAQUE_SCENE
-    if (hasOpaqueScene) {
-      vec3 transmitted = pow(max(opaqueColor, vec3(0.0)), vec3(1.1)) * waterBody.y * decay;
-      #ifdef MAP_WATER_CAUSTICS
-        transmitted = submergedCaustics(transmitted, refractedUv, vWorld, flatNormal, sunVisibility, open);
-      #endif
-      transmitted = transmitted * through * (1.0 - scatter) * (1.0 - mirror);
-      #ifndef MAP_WATER_SKYBOX_FADE
-        vec3 clearReflection = reflected;
-      #endif
-      #ifdef MAP_FOG
-        vec4 air = mapFogTransfer(vWorld, cameraPosition);
-        float contribution = 1.0 - through * (1.0 - mirror);
-        colour = colour * air.a + air.rgb * contribution;
-        #ifndef MAP_WATER_SKYBOX_FADE
-          clearReflection = reflected * air.a + air.rgb;
-        #endif
-      #endif
-      #ifdef MAP_WATER_SKYBOX_FADE
-        surface = vec4(mapTonemap(colour + transmitted), shoreline);
-      #else
-        // The clear interface still reflects when the optical column tends to zero.
-        vec3 clearWater = mix(opaqueColor, clearReflection, mirror);
-        float bodyCoverage = 1.0 - through;
-        surface = vec4(mapTonemap(mix(clearWater, colour + transmitted, bodyCoverage)), shoreline);
-      #endif
-    } else
-  #endif
-  {
-    // The HDR target blends radiance. The direct canvas blends display-encoded values.
-    float keep = clamp(behind * (1.0 - mirror), 0.0, 1.0);
-    #ifdef MAP_FOG
-      vec4 fogTransfer = mapFogTransfer(vWorld, cameraPosition);
-      colour = colour * fogTransfer.a + (1.0 - keep) * fogTransfer.rgb;
-    #endif
-    float transmission = mapOutputLinear ? keep : pow(keep, 1.0 / 2.2);
-    surface = vec4(mapTonemap(colour / max(1.0 - keep, 1e-3)), (1.0 - transmission) * perimeterCoverage);
-  }
-  #ifdef MAP_WATER_SKYBOX_FADE
-    // Let the 3D skybox copy show through at the authored XY boundary.
-    vec2 authoredUv = (sourceXY - waterFadeBounds.xy) * waterFadeBounds.zw;
-    vec2 distanceFromCenter = abs(authoredUv * 2.0 - 1.0);
-    float fade = clamp((1.0 - max(distanceFromCenter.x, distanceFromCenter.y)) / waterFadeRange, 0.0, 1.0);
-    ivec2 size = textureSize(waterBlueNoise, 0);
-    ivec2 pixel = hasOpaqueScene ? ivec2(gl_FragCoord.x, uScreenSize.y - gl_FragCoord.y) : ivec2(gl_FragCoord.xy);
-    float threshold = size.x > 1
-      ? texelFetch(waterBlueNoise, pixel & (size - 1), 0).r
-      : fract(52.9829189 * fract(dot(vec2(pixel), vec2(0.06711056, 0.00583715))));
-    if (fade <= 0.0 || fade < threshold) discard;
-  #endif
-  return surface;
-}
-`;
-
 export function fragmentPars(defines: Readonly<Record<string, unknown>>): string {
   const has = (name: string) => defines[name] !== undefined;
   return `
@@ -1731,7 +1215,7 @@ ${HEIGHT_BLEND}
 ${MASK_BLEND}
 #endif
 #ifdef MAP_WATER
-${WATER}
+${MAP_WATER_GLSL}
 #endif
 #ifdef MAP_SELF_ILLUM
 uniform sampler2D selfIllumMask;
@@ -1759,12 +1243,7 @@ vec3 mapSelfIllumination(vec3 baseColor) {
 #endif
 ${FOLIAGE_TRANSMISSION_GLSL}
 #ifdef MAP_GLASS
-float glassFresnel(float cosine) {
-  float rim = 1.0 - clamp(cosine, 0.0, 1.0);
-  float square = rim * rim;
-  return 0.04 + 0.96 * square * square * rim;
-}
-
+${MAP_GLASS_GLSL}
 vec3 glassSunReflection(vec3 n, vec3 view, float noV) {
   float noL = dot(n, sunDirection);
   if (noL <= 0.0 || noV <= 0.0) return vec3(0.0);
@@ -1787,20 +1266,19 @@ vec4 shadeGlass(vec3 dust, vec3 face, float facingOpacity) {
   float noV = clamp(dot(n, view), 0.0, 1.0);
   float f = glassFresnel(noV);
   float geometric = max(0.0, dot(view, face));
-  float cosine = sqrt(1.0 - (1.0 - geometric * geometric) / 2.25);
   vec3 tint = texture2D(mapGlassTint, vMapUv).rgb * vTint.rgb;
-  vec3 transmitted = (1.0 - f) * (1.0 - facingOpacity) * pow(max(tint, vec3(0.0)), vec3(1.0 / cosine));
-  float keep = clamp(dot(transmitted, vec3(0.2126, 0.7152, 0.0722)), 0.0, 1.0);
-  vec3 surface = (1.0 - f) * facingOpacity * dust + glassSunReflection(n, view, noV);
+  vec4 transmitted = glassTransmission(tint, noV, geometric, facingOpacity);
+  vec3 surface = facingOpacity * dust + glassSunReflection(n, view, noV)
+    + glassAdditiveTint(tint, transmitted.rgb, facingOpacity, dust);
   #ifdef MAP_LOCAL_REFLECTION
     surface += f * sampleSurfaceReflection(mapWorldPosition(), reflect(-view, n), n, mapPaneRoughness, 0.0, mapLighting().rgb);
   #endif
   #ifdef MAP_FOG
     vec4 fog = mapFogTransfer(mapWorldPosition(), cameraPosition);
-    surface = surface * fog.a + (1.0 - keep) * fog.rgb;
+    surface = surface * fog.a + (1.0 - transmitted.w) * fog.rgb;
   #endif
-  float alpha = max(1.0 - keep, 1.0 / 255.0);
-  return vec4(mapTonemap(surface / alpha), mapOutputLinear ? alpha : 1.0 - pow(1.0 - alpha, 1.0 / 2.2));
+  float alpha = max(1.0 - transmitted.w, 0.0);
+  return vec4(mapTonemap(surface / max(alpha, 1e-6)), mapOutputLinear ? alpha : 1.0 - pow(1.0 - alpha, 1.0 / 2.2));
 }
 #endif
 `;
@@ -1884,6 +1362,11 @@ export const FRAGMENT_OUTPUT = `
         #ifdef MAP_FOLIAGE_PROBES
           light = mapFoliageProbeLight(light, normal);
         #endif
+        #ifdef MAP_FOLIAGE_SURFACE
+          vec2 foliageLighting = mapFoliageVertexResponse();
+          light.rgb *= foliageLighting.x;
+          outgoingLight *= foliageLighting.y;
+        #endif
         float lambert = max(dot(normal, sunDirection), 0.0);
         float sunVisibility = mapSunVisibility(light.a, lambert, normal);
         vec3 pointLight = mapPointLighting(normal);
@@ -1907,8 +1390,12 @@ export const FRAGMENT_OUTPUT = `
           outgoingLight *= light.rgb + sunColor * lambert * sunVisibility + pointLight;
         #endif
         #ifdef MAP_BAKED_LOCAL_LIGHTS
+          vec3 localDiffuse = diffuseColor.rgb * (1.0 - metalness);
+          #ifdef MAP_FOLIAGE_SURFACE
+            localDiffuse *= foliageLighting.y;
+          #endif
           outgoingLight += mapLocalContribution(normal, 0.5, mix(vec3(mapReflectance), diffuseColor.rgb, metalness),
-            diffuseColor.rgb * (1.0 - metalness));
+            localDiffuse);
         #endif
         #ifdef MAP_FOLIAGE_TRANSMISSIVE
           outgoingLight += mapFoliageTransmission(diffuseColor.rgb, normal, light.a);
@@ -1956,7 +1443,7 @@ void main() {
 `;
 
 export const BACKDROP_FRAGMENT = `
-${TONEMAP}${SKY_CUBE}
+${TONEMAP}${SKY_CUBE}${SKY_BACKDROP_GLSL}
 #ifdef MAP_FOG
 ${MAP_FOG_GLSL}
 uniform vec3 mapSkyAtmosphereEye;
@@ -1965,7 +1452,7 @@ uniform float mapHorizonFogDistance;
 varying vec3 vDirection;
 void main() {
   vec3 direction = normalize(vDirection);
-  vec3 colour = textureCube(skyCube, mapSkyDirection(direction)).rgb * skyIntensity;
+  vec3 colour = mapBackdropRadiance(direction);
   #ifdef MAP_FOG
     colour = applyMapFog(colour, mapSkyAtmosphereEye + direction * mapHorizonFogDistance, mapSkyAtmosphereEye);
   #endif

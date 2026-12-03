@@ -21,7 +21,7 @@ use crate::{
     vtex::read_vtex_archive_sprite,
 };
 
-pub const UTILITY_SPRITES_REVISION: u32 = 10;
+pub const UTILITY_SPRITES_REVISION: u32 = 11;
 pub const UTILITY_SPRITES_MAX_BYTES: usize = 32 * 1024 * 1024;
 const FORMAT: Format = Format {
     magic: *b"VSPR",
@@ -49,6 +49,8 @@ const SMOKE_NOISE: &str = "materials/dev/noise/worley_perlin_z0000_tga_37c9ebc1.
 const SMOKE_NOISE_EDGE: u16 = 128;
 const SMOKE_DITHER: &str = "textures/dev/blue_noise_256.vtex_c";
 const SMOKE_DITHER_EDGE: u16 = 256;
+const FLASH_SPRITE: &str = "materials/particle/particle_flares/aircraft_blue.vtex_c";
+const FLASH_SPRITE_EDGE: u32 = 256;
 const SQUARE_ATLAS_EDGE: u32 = 1024;
 const HE_FLARE_TEXTURE: &str = "materials/particle/particle_flares/particle_flare_001.vtex_c";
 const FLARE_EDGE: u32 = 512;
@@ -77,6 +79,8 @@ struct Manifest {
     he_fireball_flame: SpriteSheet,
     #[serde(deserialize_with = "Option::deserialize")]
     smoke_dither: Option<NoiseImage>,
+    #[serde(deserialize_with = "Option::deserialize")]
+    flash_sprite: Option<Texture>,
     native: NativeSprites,
     #[serde(default, skip_serializing_if = "ParticleProfiles::is_empty")]
     particles: ParticleProfiles,
@@ -159,7 +163,25 @@ pub fn build_utility_sprites(store: &Cs2AssetStore) -> Result<Vec<u8>> {
         read_sheet(&package, HE_FIREBALL_SMOKE, SQUARE_ATLAS_EDGE, &mut pixels)?;
     let he_fireball_heat = read_sheet(&package, HE_FIREBALL_HEAT, FLARE_EDGE, &mut pixels)?;
     let he_fireball_flame = read_sheet(&package, HE_FIREBALL_FLAME, FLARE_EDGE, &mut pixels)?;
-    let smoke_dither = read_smoke_dither(store, &mut pixels)?;
+    let core = store.engine_package()?;
+    let smoke_dither = read_smoke_dither(core.as_ref(), &mut pixels)?;
+    let flash_sprite = if let Some(core) = core.as_ref() {
+        let mip = crate::vtex::read_vtex_archive_level(core, FLASH_SPRITE, FLASH_SPRITE_EDGE)?;
+        if mip.format != 1 || mip.width != mip.height {
+            return Err(FORMAT.invalid("expected a square BC1 flash sprite"));
+        }
+        Some(append_sprite(
+            &mut pixels,
+            Encoding::Bc1,
+            [VtexMip {
+                width: mip.width,
+                height: mip.height,
+                data: mip.data,
+            }],
+        ))
+    } else {
+        None
+    };
     let native = NativeSprites::read(&package, &mut pixels)?;
     let particles = ParticleProfiles::read(&package)?;
     let manifest = Manifest {
@@ -178,6 +200,7 @@ pub fn build_utility_sprites(store: &Cs2AssetStore) -> Result<Vec<u8>> {
         he_fireball_heat,
         he_fireball_flame,
         smoke_dither,
+        flash_sprite,
         native,
         particles,
     };
@@ -220,8 +243,11 @@ fn read_smoke_noise(bytes: &[u8], pixels: &mut Vec<u8>) -> Result<NoiseImage> {
 }
 
 /// The smoke pixel shader reads only the red channel of this linear 2D texture.
-fn read_smoke_dither(store: &Cs2AssetStore, pixels: &mut Vec<u8>) -> Result<Option<NoiseImage>> {
-    let Some(core) = store.engine_package()? else {
+fn read_smoke_dither(
+    core: Option<&VpkArchive>,
+    pixels: &mut Vec<u8>,
+) -> Result<Option<NoiseImage>> {
+    let Some(core) = core else {
         return Ok(None);
     };
     let bytes = match core.read(SMOKE_DITHER) {
@@ -369,6 +395,14 @@ impl Manifest {
                 return Err(FORMAT.invalid("invalid packed R8 smoke dither image"));
             }
             end + usize::from(image.edge).pow(2)
+        } else {
+            end
+        };
+        let end = if let Some(sprite) = &self.flash_sprite {
+            if sprite.mips.len() != 1 || sprite.mips[0].width != sprite.mips[0].height {
+                return Err(FORMAT.invalid("expected a square single-level flash sprite"));
+            }
+            check_texture(sprite, pixels, end, FLASH_SPRITE_EDGE, Encoding::Bc1)?
         } else {
             end
         };
@@ -607,13 +641,13 @@ mod tests {
 
     #[test]
     fn rejects_an_invalid_crop_even_when_the_checksum_is_valid() {
-        let texture = |offset, encoding| Texture {
+        let texture = |offset, encoding: Encoding| Texture {
             encoding,
             mips: vec![Mip {
                 width: 4,
                 height: 4,
                 offset,
-                length: 16,
+                length: encoding.level_bytes(4, 4),
             }],
         };
         let sprite = |offset, encoding| {
@@ -642,6 +676,7 @@ mod tests {
                 edge: 2,
                 offset: 256,
             }),
+            flash_sprite: Some(texture(260, Encoding::Bc1)),
             fire: sprite(0, Encoding::Bc3),
             he_flare: texture(16, Encoding::Bc3),
             molotov_outline: sprite(32, Encoding::Bc3),
@@ -679,6 +714,9 @@ mod tests {
             if m.smoke_dither.is_some() {
                 data.extend([0, 85, 170, 255]);
             }
+            if m.flash_sprite.is_some() {
+                data.extend([0; 8]);
+            }
             m.native = NativeSprites::fixture(&mut data);
             FORMAT.seal(m, data, FORMAT.limit).unwrap()
         };
@@ -692,6 +730,7 @@ mod tests {
         assert_eq!(fixture, std::fs::read(path).unwrap());
         validate_utility_sprites(&fixture).unwrap();
         let mut dither = manifest.smoke_dither.take().unwrap();
+        let flash = manifest.flash_sprite.take();
         let no_core = wrap(&mut manifest);
         validate_utility_sprites(&no_core).expect("installed without core");
         let (_, data) = FORMAT.open::<Manifest>(&no_core).unwrap();
@@ -701,6 +740,7 @@ mod tests {
             .seal(&missing_field, data.to_vec(), FORMAT.limit)
             .unwrap();
         assert!(validate_utility_sprites(&missing_field).is_err());
+        manifest.flash_sprite = flash;
         dither.offset -= 1;
         manifest.smoke_dither = Some(dither);
         assert!(validate_utility_sprites(&wrap(&mut manifest)).is_err());
@@ -725,7 +765,9 @@ mod tests {
         if store.engine_package_path().unwrap().is_some() {
             let dither = manifest.smoke_dither.as_ref().unwrap();
             assert_eq!(dither.edge, 256);
-            assert_eq!(manifest.native.first_offset(), dither.offset + 65_536);
+            let flash = &manifest.flash_sprite.as_ref().unwrap().mips[0];
+            assert_eq!(flash.offset, dither.offset + 65_536);
+            assert_eq!(manifest.native.first_offset(), flash.offset + flash.length);
         } else {
             assert!(manifest.smoke_dither.is_none());
         }

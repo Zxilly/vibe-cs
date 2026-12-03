@@ -1,7 +1,7 @@
 /** One material per batch: which defines its shader takes, and the uniforms behind them. */
 import {
-  AdditiveBlending, CustomBlending, type Data3DTexture, DataTexture, type DepthTexture, DoubleSide, DstColorFactor, FloatType,
-  FrontSide, MeshBasicMaterial, OneFactor, RGBAFormat, SrcColorFactor,
+  AdditiveBlending, CustomBlending, type Data3DTexture, type DepthTexture, DoubleSide, DstColorFactor,
+  FrontSide, MeshBasicMaterial, OneFactor, SrcColorFactor,
   Vector3, Vector4, ZeroFactor, type Vector2,
   type IUniform, type Plane, type Texture,
 } from 'three';
@@ -185,108 +185,56 @@ function maskUniforms(blend: Extract<MapBlend, { kind: 'mask' }>, pass: SurfaceP
 }
 
 function waterUniforms(water: MapWater, debris: boolean, pass: SurfacePass): Uniforms {
+  const shared = {
+    wavesMap: { value: pass.texture(water.waves, false) },
+    waterTime: { value: 0 },
+    waterColumn: { value: new Vector4(water.depth, water.maxDepth, water.fogStrength, water.decayStrength) },
+    waterOptics: { value: [water.planeOffset / pass.worldScale, water.glossiness] },
+    waterBody: { value: [water.fogShadowStrength, water.darkening, pass.worldScale] },
+    fogColor: { value: water.fogColor },
+    waterGlint: { value: new Vector4(water.reflectance, water.fresnelExponent, water.specularPower, water.debrisReflectance) },
+  };
+  const shader = water.shader;
+  if (shader.kind === 'flow') return {
+    ...shared,
+    waterFlowMap: { value: pass.texture(shader.flowMap, false) },
+    waterNoiseMap: { value: pass.texture(shader.noiseMap, false) },
+    waterFlowScale: { value: [shader.worldPositionScale, shader.worldUvScale, shader.normalUvScale, shader.noiseUvScale] },
+    waterFlowTiming: { value: [shader.timeScale, shader.phaseInterval, shader.scrollDistance, shader.lerpExponent] },
+    waterFlowBump: { value: [shader.noiseStrength, shader.bumpStrength, shader.refractionAmount, shader.clipAdjustment] },
+    waterFlowDepth: { value: [shader.depthStart, shader.depthEnd] },
+    waterRefractionTint: { value: shader.refractionTint },
+    waterFlowReflectionDirection: { value: shader.reflectionDirection },
+    waterFlowReflection: { value: [...shader.reflectionColor, shader.reflectionPower] },
+  };
+  const ssr = shader.ssr;
   const [, , high] = water.frequencyWeights;
   const [rough, roughest] = water.roughness;
   return {
-    wavesMap: { value: pass.texture(water.waves, false) },
+    ...shared,
     waveOctave: { value: new Float32Array(waveOctaves(water).flat()) },
     waveOffset: { value: new Float32Array(8) },
     waveIterations: { value: water.iterations },
     waveShape: { value: new Vector4(high, water.sharpness, water.phaseOffset, water.normalStrength) },
-    waterColumn: { value: new Vector4(water.depth, water.maxDepth, water.fogStrength, water.decayStrength) },
-    waterOptics: { value: [water.planeOffset / pass.worldScale, water.glossiness] },
-    waterBody: { value: [water.fogShadowStrength, water.darkening, pass.worldScale] },
+    waterBlueNoise: pass.waterBlueNoise ?? { value: pass.white },
+    waterWaveOptics: { value: [shader.wavesHeightOffset, shader.reflectionDistanceEffect, shader.wavesNormalJitter, shader.edgeShapeEffect] },
+    waterSurface: { value: [shader.edgeHardness, shader.debrisWobble, shader.cubeIntensity, shader.environmentBrightness] },
+    waterSpecular: { value: [shader.specularNormalMultiple, shader.specularBloomThreshold, shader.specularBloomStrength, shader.debrisOilyness] },
+    waterCubeRoughness: { value: shader.cubeRoughness },
+    waterTriplanarCaustics: { value: shader.triplanarCaustics },
+    ...(ssr === null ? {} : {
+      waterSSRSteps: { value: ssr.steps },
+      waterSSRTrace: { value: [ssr.stepSize, ssr.jitter, ssr.thickness, ssr.brightness] },
+      waterSSRBoost: { value: [ssr.boostThreshold, ssr.boost] },
+    }),
     // From far away, in the sky, water is at its roughest.
     waterRoughness: { value: [pass.sky ? roughest : rough, roughest] },
-    fogColor: { value: water.fogColor },
     decayColor: { value: water.decayColor },
-    waterGlint: { value: new Vector4(water.reflectance, water.fresnelExponent, water.specularPower, water.debrisReflectance) },
     ...(!debris ? {} : {
       debrisMap: { value: pass.texture(water.debris!, true) },
       debrisShape: { value: new Vector4(water.debrisRange[0], water.debrisRange[1], water.debrisScale, water.debrisSharpness) },
       debrisTint: { value: water.debrisTint },
     }),
-  };
-}
-
-const WATER_EDGE_RADIUS = 4;
-const WATER_EDGE_TABLE_WIDTH = 256;
-type WaterEdgePoint = readonly [x: number, y: number, z: number];
-
-/** Find the open edges of the water surface, welding vertices split by UVs. */
-function waterPerimeter(batch: MapBatch, grid: SurfacePass['grid']) {
-  const { positions, indices } = batch;
-  const key = (vertex: number) => {
-    const at = vertex * 3;
-    return (positions[at]! * 65_536 + positions[at + 1]!) * 65_536 + positions[at + 2]!;
-  };
-  const open = new Map<string, readonly [number, number]>();
-  for (let i = 0; i < indices.length; i += 3) {
-    for (let side = 0; side < 3; side += 1) {
-      const a = indices[i + side]!, b = indices[i + (side + 1) % 3]!;
-      const u = key(a), v = key(b);
-      if (u === v) continue;
-      const edge = u < v ? `${u}/${v}` : `${v}/${u}`;
-      if (!open.delete(edge)) open.set(edge, [a, b]);
-    }
-  }
-  const point = (vertex: number): WaterEdgePoint => [
-    grid.origin[0] + positions[vertex * 3]! * grid.step[0],
-    grid.origin[2] + positions[vertex * 3 + 2]! * grid.step[2],
-    -(grid.origin[1] + positions[vertex * 3 + 1]! * grid.step[1]),
-  ];
-  return [...open.values()].map(([a, b]) => [point(a), point(b)] as const);
-}
-
-/** A grid of segment lists. Each fragment checks only the edges in its cell. */
-function waterPerimeterUniforms(batch: MapBatch, pass: SurfacePass, material: MeshBasicMaterial): Uniforms {
-  const edges = waterPerimeter(batch, pass.grid);
-  if (edges.length === 0) return {};
-  let minX = Infinity, minZ = Infinity, maxX = -Infinity, maxZ = -Infinity;
-  for (const [a, b] of edges) {
-    minX = Math.min(minX, a[0], b[0]);
-    minZ = Math.min(minZ, a[2], b[2]);
-    maxX = Math.max(maxX, a[0], b[0]);
-    maxZ = Math.max(maxZ, a[2], b[2]);
-  }
-  minX -= WATER_EDGE_RADIUS;
-  minZ -= WATER_EDGE_RADIUS;
-  const width = maxX + WATER_EDGE_RADIUS - minX;
-  const depth = maxZ + WATER_EDGE_RADIUS - minZ;
-  const size = Math.max(64, width / 128, depth / 128);
-  const columns = Math.ceil(width / size), rows = Math.ceil(depth / size);
-  const cells: number[][] = Array.from({ length: columns * rows }, () => []);
-  const cell = (value: number, minimum: number, count: number) =>
-    Math.min(Math.floor((value - minimum) / size), count - 1);
-  edges.forEach(([a, b], index) => {
-    const left = cell(Math.min(a[0], b[0]) - WATER_EDGE_RADIUS, minX, columns);
-    const right = cell(Math.max(a[0], b[0]) + WATER_EDGE_RADIUS, minX, columns);
-    const top = cell(Math.min(a[2], b[2]) - WATER_EDGE_RADIUS, minZ, rows);
-    const bottom = cell(Math.max(a[2], b[2]) + WATER_EDGE_RADIUS, minZ, rows);
-    for (let z = top; z <= bottom; z += 1) {
-      for (let x = left; x <= right; x += 1) cells[z * columns + x]!.push(index);
-    }
-  });
-  const texels = cells.length + 2 * cells.reduce((sum, indices) => sum + indices.length, 0);
-  const height = Math.ceil(texels / WATER_EDGE_TABLE_WIDTH);
-  const data = new Float32Array(WATER_EDGE_TABLE_WIDTH * height * 4);
-  let at = cells.length;
-  cells.forEach((indices, i) => {
-    data.set([at, indices.length], i * 4);
-    for (const index of indices) {
-      const [a, b] = edges[index]!;
-      data.set(a, at * 4);
-      data.set(b, (at + 1) * 4);
-      at += 2;
-    }
-  });
-  const lookup = new DataTexture(data, WATER_EDGE_TABLE_WIDTH, height, RGBAFormat, FloatType);
-  lookup.needsUpdate = true;
-  material.addEventListener('dispose', () => lookup.dispose());
-  return {
-    mapWaterEdgeLookup: { value: lookup },
-    mapWaterEdgeGrid: { value: [minX, minZ, size, WATER_EDGE_RADIUS] },
-    mapWaterEdgeDimensions: { value: new Int32Array([columns, rows, WATER_EDGE_TABLE_WIDTH]) },
   };
 }
 
@@ -377,7 +325,6 @@ export function createSurfaceMaterial(batch: MapBatch, pass: SurfacePass, gridDi
   }
   const debris = water !== null && water.debris !== null && !pass.sky;
   const skyboxFade = pass.waterBlueNoise === undefined ? undefined : water?.skyboxFade;
-  const perimeter = water !== null && !pass.sky ? waterPerimeterUniforms(batch, pass, material) : {};
   if (blend?.kind === 'height') {
     define('MAP_BLEND_HEIGHT');
     define('MAP_LAYERS', blend.layers.length);
@@ -400,7 +347,9 @@ export function createSurfaceMaterial(batch: MapBatch, pass: SurfacePass, gridDi
   if (water !== null) {
     define('MAP_WATER');
     if (pass.waterOpaqueScene !== undefined) define('MAP_WATER_OPAQUE_SCENE');
-    if ('mapWaterEdgeLookup' in perimeter) define('MAP_WATER_PERIMETER');
+    if (pass.sky) define('MAP_WATER_SKY_COPY');
+    if (water.shader.kind === 'flow') define('MAP_WATER_FLOW');
+    if (water.shader.kind === 'fancy' && water.shader.ssr !== null) define('MAP_WATER_SSR');
     if (debris) define('MAP_WATER_DEBRIS');
     if (skyboxFade !== undefined) define('MAP_WATER_SKYBOX_FADE');
   }
@@ -505,12 +454,10 @@ export function createSurfaceMaterial(batch: MapBatch, pass: SurfacePass, gridDi
     ...(water === null ? {} : {
       ...waterUniforms(water, debris, pass),
       ...(skyboxFade === undefined ? {} : {
-        waterBlueNoise: pass.waterBlueNoise!,
         waterFadeBounds: { value: new Vector4(...skyboxFade.min,
           1 / (skyboxFade.max[0] - skyboxFade.min[0]), 1 / (skyboxFade.max[1] - skyboxFade.min[1])) },
         waterFadeRange: { value: skyboxFade.range },
       }),
-      ...perimeter,
       ...pass.waterOpaqueScene,
       waterRefractionLimit: { value: response?.waterRefractionLimit ?? 0.1 },
     }),
@@ -561,8 +508,12 @@ ${FRAGMENT_ALBEDO}`)
 
   let setTime: SurfaceMaterial['setTime'] = null;
   if (water !== null) {
-    const offsets = uniforms['waveOffset']!.value as Float32Array;
-    setTime = (seconds) => offsets.set(waveOffsets(water, seconds).flat());
+    const clock = uniforms['waterTime']!;
+    const offsets = uniforms['waveOffset']?.value as Float32Array | undefined;
+    setTime = (seconds) => {
+      clock.value = seconds;
+      offsets?.set(waveOffsets(water, seconds).flat());
+    };
   } else if (moving) {
     const motion = { uvScale: [1, 1] as Pair, uvOffset: [0, 0] as Pair, scroll: base.scroll, animation: base.animation };
     setTime = (seconds) => {

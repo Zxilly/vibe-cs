@@ -798,7 +798,11 @@ it.each([8, 39])('renders rifle sight %i during zoom transitions and while zoome
 
 it('moves animated surfaces from the owner\'s tick only, before the frame is drawn', () => {
   gpu.unsupported.delete('EXT_color_buffer_float');
-  const water = { waves: 0, debris: null, depth: 40, planeOffset: 0, glossiness: 0.75, maxDepth: 1, fogColor: [1, 1, 1], fogStrength: 1, decayColor: [1, 1, 1], decayStrength: 1,
+  const water = { shader: {
+    kind: 'fancy', wavesHeightOffset: 1.5, wavesNormalJitter: 0.1, reflectionDistanceEffect: 0.25,
+    edgeShapeEffect: 1, edgeHardness: 10, debrisWobble: 1, debrisOilyness: 0.1, cubeIntensity: 1, environmentBrightness: 1,
+    cubeRoughness: [0.25, 0.25], triplanarCaustics: false, specularNormalMultiple: 2, specularBloomThreshold: 0.7, specularBloomStrength: 100, ssr: null,
+  }, waves: 0, debris: null, depth: 40, planeOffset: 0, glossiness: 0.75, maxDepth: 1, fogColor: [1, 1, 1], fogStrength: 1, decayColor: [1, 1, 1], decayStrength: 1,
     fogShadowStrength: 0, darkening: 1, waveScale: [24, 16], direction: 1.5, speed: 0.8, iterations: 3, frequencyWeights: [0.1, 0.2, 0.3],
     phaseOffset: 0.4, sharpness: 0.5, normalStrength: 1, roughness: [0.2, 0.8], debrisRange: [0, 1], debrisScale: 200, debrisSharpness: 10,
     debrisReflectance: 0, debrisTint: [1, 1, 1], reflectance: 0.1, fresnelExponent: 5, specularPower: 300 } satisfies MapWater;

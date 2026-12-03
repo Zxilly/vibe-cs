@@ -76,6 +76,7 @@ export interface UtilitySpriteAtlas extends FireSpriteSheet<'bc3'>, NativeUtilit
   readonly ctIgnitionBurst: FireSpriteSheet<'bc3'>;
   readonly smokeNoise: PackedNoise;
   readonly smokeDither: PackedNoise | null;
+  readonly flashSprite: AssetTexture<'bc1'> | null;
   readonly fireEdge: FireSnapshot;
   readonly fireFiller: FireFillerSnapshot;
   readonly heLens: AssetTexture<'bc3' | 'rgba8'>;
@@ -260,6 +261,11 @@ export function readUtilitySprites(buffer: ArrayBuffer): UtilitySpriteAtlas {
   check(opacity.every((alpha) => alpha >= 0 && alpha <= 1) && scratch.every(Number.isFinite));
   const smokeNoise = readNoise(container, buffer, manifest['smokeNoise'], 3);
   const smokeDither = manifest['smokeDither'] === null ? null : readNoise(container, buffer, manifest['smokeDither'], 2);
+  const flashSprite = manifest['flashSprite'] === null ? null : container.texture(manifest['flashSprite'], ['bc1'] as const);
+  if (flashSprite !== null) {
+    const { width, height } = flashSprite.mips[0]!;
+    check(flashSprite.mips.length === 1 && width === height && width <= 256 && width % 4 === 0);
+  }
   const incendiaryGas = readSheet(container, manifest['incendiaryGas'], ['bc3'], 2048);
   const ctIgnitionBurst = readSheet(container, manifest['ctIgnitionBurst'], ['bc3'], 1024);
   const heLens = container.texture(manifest['heLens'], ['bc3', 'rgba8'] as const);
@@ -281,6 +287,7 @@ export function readUtilitySprites(buffer: ArrayBuffer): UtilitySpriteAtlas {
     smokeNoise.data, ...levels(incendiaryGas.texture), ...levels(ctIgnitionBurst.texture),
     ...levels(heLens), ...levels(heFireballSmoke.texture), ...levels(heFireballHeat.texture), ...levels(heFireballFlame.texture),
     ...(smokeDither ? [smokeDither.data] : []),
+    ...(flashSprite ? levels(flashSprite) : []),
     ...Object.values(native.textures).flatMap(levels),
     ...Object.values(native.sheets).flatMap((sheet) => levels(sheet.texture)),
   ]) {
@@ -289,7 +296,7 @@ export function readUtilitySprites(buffer: ArrayBuffer): UtilitySpriteAtlas {
   }
   check(offset === buffer.byteLength);
   return {
-    ...fire, native, ...particles, incendiaryGas, ctIgnitionBurst, smokeNoise, smokeDither, heFlare, heLens, heFireballSmoke, heFireballHeat,
+    ...fire, native, ...particles, incendiaryGas, ctIgnitionBurst, smokeNoise, smokeDither, flashSprite, heFlare, heLens, heFireballSmoke, heFireballHeat,
     heFireballFlame, molotovOutline, incendiaryOutline, molotovCenter, fireEdge, fireFiller: { ...core, opacity, scratch },
   };
 }

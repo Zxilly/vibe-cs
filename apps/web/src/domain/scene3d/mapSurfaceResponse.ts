@@ -279,7 +279,10 @@ vec3 mapDetailOverlay(vec3 albedo, vec3 detail, bool gamma22) {
 // Generate just the samples present on this material. The same defines key Three's program cache.
 export function surfaceResponseShader(defines: Readonly<Defines>): string {
   const count = Number(defines['MAP_SURFACE_LAYERS'] ?? 0);
-  if (count === 0) return defines['MAP_PARALLAX'] === undefined ? '' : TANGENT_FRAME;
+  if (count === 0) {
+    return (defines['MAP_FOLIAGE_SURFACE'] === undefined ? '' : FOLIAGE_NORMAL_GLSL)
+      + (defines['MAP_PARALLAX'] === undefined ? '' : TANGENT_FRAME);
+  }
   const wet = defines['MAP_WETNESS'] !== undefined;
   const environmentAo = defines['MAP_ENVIRONMENT_AO'] !== undefined;
   const layerSurface = defines['MAP_LAYER_SURFACE'] !== undefined;
@@ -529,13 +532,19 @@ vec3 shadeMappedSurface(vec3 albedo, vec3 normal, float metalness) {
   float noL = max(dot(mappedNormal, sunDirection), 0.0);
   float sunVisibility = mapSunVisibility(light.a, noL, normal);
   vec3 diffuse = albedo * (1.0 - metalness);
+  #ifdef MAP_FOLIAGE_SURFACE
+    vec2 foliageLighting = mapFoliageVertexResponse();
+    occlusion *= foliageLighting.x;
+    diffuse *= foliageLighting.y;
+  #endif
   vec3 direct = diffuse;
   float roughnessForLocal = 0.5;
   vec3 indirect = diffuse * light.rgb * occlusion;
   ${hasNormal || wet ? `
   vec3 view = normalize(vMapView) * mat3(viewMatrix);
   #if defined(MAP_FOLIAGE_SURFACE)
-    roughness = mapFoliageRoughness(roughness, normal);
+    vec2 foliageRoughness = mapFoliageRoughness(vec2(roughness), normal);
+    roughness = foliageRoughness.x;
   #elif defined(MAP_SPECULAR_AA)
     vec3 nx = dFdx(mappedNormal), ny = dFdy(mappedNormal);
     float variance = min(0.25 * (dot(nx, nx) + dot(ny, ny)), 0.18);
@@ -555,7 +564,7 @@ vec3 shadeMappedSurface(vec3 albedo, vec3 normal, float metalness) {
   #elif defined(MAP_LOCAL_REFLECTION)
     if (specularWeight > 0.001) {
       #ifdef MAP_FOLIAGE_SURFACE
-        indirect += occlusion * specularWeight * mapFoliageReflection(mappedNormal, view, roughness, f0,
+        indirect += occlusion * specularWeight * mapFoliageReflection(mappedNormal, view, dot(foliageRoughness, vec2(0.5)), f0,
           sunColor * noL * sunVisibility, light.rgb);
       #else
       #ifdef MAP_ENVIRONMENT_BRDF

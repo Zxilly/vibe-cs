@@ -1,4 +1,4 @@
-import { DataTexture, ShaderLib, Texture, type WebGLProgramParametersWithUniforms, type WebGLRenderer } from 'three';
+import { ShaderLib, Texture, type WebGLProgramParametersWithUniforms, type WebGLRenderer } from 'three';
 import { describe, expect, it } from 'vitest';
 
 import type { MapBatch, MapMaterial } from '../../data/mapSceneBinary';
@@ -12,6 +12,12 @@ const opaque: MapMaterial = {
 const water: MapMaterial = {
   ...opaque,
   water: {
+    shader: {
+      kind: 'fancy', wavesHeightOffset: 1.5, wavesNormalJitter: 0.1, reflectionDistanceEffect: 0.25,
+      edgeShapeEffect: 1, edgeHardness: 10, debrisWobble: 1, debrisOilyness: 0.1, cubeIntensity: 1, environmentBrightness: 1,
+      cubeRoughness: [0.25, 0.25], triplanarCaustics: false, specularNormalMultiple: 2, specularBloomThreshold: 0.7, specularBloomStrength: 100,
+      ssr: { steps: 35, stepSize: 0.1, jitter: 0.005, thickness: 2.5, brightness: 1, boost: 0, boostThreshold: 1 },
+    },
     waves: 0, debris: null, depth: 16, planeOffset: 0, glossiness: 0.75, maxDepth: 1, fogStrength: 1, decayStrength: 1,
     fogColor: [0, 0, 0], decayColor: [0, 0, 0], fogShadowStrength: 1, darkening: 1,
     iterations: 1, frequencyWeights: [1, 1, 1], phaseOffset: 0, sharpness: 1, normalStrength: 1,
@@ -83,22 +89,15 @@ it('binds a tint sampler only when the material authors a mask', () => {
   white.dispose();
 });
 
-it('feathers the water perimeter without treating the UV-split interior diagonal as an edge', () => {
+it('binds the fancy water SSR combo and updates its clock', () => {
   const white = new Texture();
-  const batch = {
-    ...emptyBatch,
-    positions: Uint16Array.of(0, 0, 3, 10, 0, 3, 10, 10, 3, 0, 0, 3, 10, 10, 3, 0, 10, 3),
-    indices: Uint16Array.of(0, 1, 2, 3, 4, 5),
-  };
-  const { material } = createSurfaceMaterial(batch, surfacePass(water, white), 0);
+  const { material, setTime } = createSurfaceMaterial(emptyBatch, surfacePass(water, white), 0);
   const shader = { ...ShaderLib.basic, uniforms: {} } as WebGLProgramParametersWithUniforms;
   material.onBeforeCompile(shader, null as unknown as WebGLRenderer);
-  expect(material.defines).toHaveProperty('MAP_WATER_PERIMETER');
-  const table = shader.uniforms['mapWaterEdgeLookup']!.value as DataTexture;
-  expect([...table.image.data!.slice(0, 2)]).toEqual([1, 4]);
-  let disposed = false;
-  table.addEventListener('dispose', () => { disposed = true; });
+  expect(material.defines).toHaveProperty('MAP_WATER_SSR');
+  expect(shader.uniforms['waterSSRSteps']?.value).toBe(35);
+  setTime?.(2.5);
+  expect(shader.uniforms['waterTime']?.value).toBe(2.5);
   material.dispose();
-  expect(disposed).toBe(true);
   white.dispose();
 });

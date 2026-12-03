@@ -275,27 +275,20 @@ function heFireball(record: ReplayProjectileRecord, age: number, cover: number, 
   return glows;
 }
 
-/** Flash: a white-blue burst that is gone in a fraction of a second. */
+/** The instantaneous flashbang sprite uses the VPCF radius and lifetime. */
 export function flashGlows(
   record: ReplayProjectileRecord, tick: number, tickRate: number,
   profile?: Pick<ParticleProfile, 'life' | 'radius' | 'alpha' | 'renderTint' | 'fadeOut'>,
 ): readonly Glow[] {
-  const { age, life } = ageOf(record, tick, tickRate);
-  // The replay's two lobes reconstruct the footprint of the native glow card
-  // in the scene HDR buffer. Preserve that transfer when sampling its inputs.
+  const { age } = ageOf(record, tick, tickRate);
   const duration = profile?.life?.[0] ?? 0.25;
-  const t = clamp01((age / life) * (0.25 / duration));
-  const radius = profile?.radius?.[0] ?? 256;
+  if (age >= duration) return [];
   const [r, g, b] = profile?.renderTint ?? [226, 244, 255];
   const tint: Point3 = [FLASH[0] * (r / 226), FLASH[1] * (g / 244), FLASH[2] * (b / 255)];
-  const seed = seedOf(record.id);
   const fade = profile?.fadeOut?.[0] ?? 1;
-  const strength = (profile?.alpha?.[0] ?? 1)
-    * (fade > 0 ? Math.exp(-t * 5 / fade) : Number(t === 0)) * smoothstep(0, 0.03, t + 0.01);
-  return [
-    { position: record.position, width: radius * (120 + 160 * easeOut(t / 0.3)) / 256, height: 0, kind: 'sprite', intensity: 1.6 * strength, seed, time: age, cover: 0, color: tint },
-    { position: record.position, width: radius * (40 + 30 * t) / 256, height: 0, kind: 'sprite', intensity: 3 * strength, seed, time: age, cover: 0, color: tint },
-  ];
+  const strength = (profile?.alpha?.[0] ?? 1) * (fade > 0 ? clamp01((1 - age / duration) / fade) : 1);
+  return [{ position: record.position, width: profile?.radius?.[0] ?? 256, height: 0,
+    kind: 'sprite', intensity: strength, seed: seedOf(record.id), time: age, cover: 0, color: tint }];
 }
 
 const DECOY_SLOT_SECONDS = 0.45;
@@ -592,6 +585,8 @@ export class UtilityEffects {
     transparent: true, depthWrite: false, side: DoubleSide,
   });
   private readonly glowMaterial = glowMaterial({ noiseMap: this.lighting.noiseMap });
+  private readonly flashSampler = { value: null as Texture | null };
+  private readonly flashMaterial = glowMaterial({ flashMap: this.flashSampler }, { FLASH_SPRITE: '' });
   private spriteAtlas: UtilitySpriteAtlas | null = null;
   private fireSheets: (FireSheets & Pick<UtilitySpriteAtlas, 'particles'>) | undefined;
   private replayFrames: readonly ReplayFrameRecord[] = [];
@@ -638,6 +633,8 @@ export class UtilityEffects {
       previous.dispose();
     }
     this.spriteAtlas = atlas;
+    this.flashSampler.value?.dispose();
+    this.flashSampler.value = atlas?.flashSprite == null ? null : createTexture(atlas.flashSprite, true, 'clamp');
     const warm = atlas?.particles?.molotovWarm, gas = atlas?.particles?.molotovGas;
     this.molotovRadiance.value.set(warm?.overbright ?? 6, warm?.bloomOverbright ?? 4,
       gas?.overbright ?? 3, gas?.bloomOverbright ?? 4);
@@ -958,9 +955,10 @@ export class UtilityEffects {
     }
     const { puffs, glows } = effectParts(projectile, tick, tickRate, smokeCover, this.fireSheets, this.spriteAtlas ?? undefined, birthTicks, heading);
     const showFlare = nativeHe && glows.some(({ kind }) => kind === 'heFlare' || kind === 'heLens');
+    const nativeFlash = this.flashSampler.value !== null && utilityLook(projectile.kind) === 'flash';
     visual.glows.mesh.material = nativeFire
       ? (projectile.kind === 'incendiary' ? this.nativeIncendiaryMaterial : this.nativeFireMaterial)
-      : nativeHe ? this.nativeHeMaterial : this.glowMaterial;
+      : nativeHe ? this.nativeHeMaterial : nativeFlash ? this.flashMaterial : this.glowMaterial;
     visual.shown = { puffs, centre: projectile.position };
     visual.puffs.set(farToNear(puffs, this.eye), projectile.position);
     if (nativeFire && projectile.kind === 'incendiary') {
@@ -1039,6 +1037,7 @@ export class UtilityEffects {
     this.incendiaryBloomMaterial.dispose();
     this.nativeIncendiaryMaterial.dispose();
     this.nativeFireMaterial.dispose();
+    this.flashMaterial.dispose();
     this.puffMaterial.dispose(); this.glowMaterial.dispose(); this.noise.dispose();
   }
 }

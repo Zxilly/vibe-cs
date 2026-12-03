@@ -18,7 +18,7 @@ import { C4_ITEM, grenadeItem } from './playerLooks';
 import { setPlayerAtmosphere, setPlayerBakedLocalLights } from './playerMaterials';
 import { PlayerSunShadowPass, type PlayerSunShadowCaster, type PlayerSunShadowMesh } from './playerSunShadows';
 import { DynamicPropEffectsRenderer } from './dynamicPropEffects';
-import { PovScreenOverlayPass, POV_WEAPON_ZOOM, povZoomFov, solvePovCameraAngles, solvePovEyeHeight, solveViewmodelBobAndSway, type PovScreenOverlay } from './povOptics';
+import { PovScreenOverlayPass, POV_WEAPON_ZOOM, povZoomFov, replayPovFlash, solvePovCameraAngles, solvePovEyeHeight, solveViewmodelBobAndSway, type PovScreenOverlay } from './povOptics';
 import { FirstPersonViewmodelRenderer } from './viewmodelRenderer';
 import { GrenadeFlightTrails, WorldDynamicsRenderer, type DroppedWeaponTracker, type DroppedWeaponPlacement } from './worldDynamics';
 import { MapDecalSurface, WorldDecalRenderer } from './worldDecals';
@@ -653,7 +653,7 @@ export class Scene3DRenderer {
           hideViewModelWhenZoomed: scoped, scopeAlpha: scoped ? 1 : 0,
           ...(scopeTransition === undefined ? {} : { scopeTransition }),
           ...(rifleScope === undefined ? {} : { rifleScope }),
-          flashRemaining: pov.flashRemaining, flashMaxAlpha: pov.flashMaxAlpha,
+          ...replayPovFlash(state.frames, player, tick, state.tickRate),
           scopeInaccuracy: player.motion?.airborne ? 1 : 0, movement: Math.min(1, speed / 250),
         };
       } else return false;
@@ -951,7 +951,7 @@ export class Scene3DRenderer {
       if (viewmodelVisible) this.viewmodel!.render(this.renderer, width, height);
       if (usePost) this.post!.present(this.renderer, effectsBloom ? this.effects.bloomScene : null, this.camera, this.exposureStep(state, tick));
       if (this.povOverlay !== null && (this.povOverlay.scopeAlpha > 0 || this.povOverlay.scopeTransition !== undefined || this.povOverlay.rifleScope !== undefined
-        || this.povOverlay.flashRemaining > 0)) {
+        || this.povOverlay.flashRemaining > 0 || this.povOverlay.flashCaptureOnsetTick !== undefined)) {
         if (this.overlay === null) {
           this.overlay = new PovScreenOverlayPass();
           this.overlay.setNativeSprites(this.nativeSprites);

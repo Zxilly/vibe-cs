@@ -432,7 +432,17 @@ vec3 flameRamp(float heat) {
     + vec3(0.1, 0.36, 0.07) * smoothstep(0.4, 0.95, heat)
     + vec3(0.0, 0.2, 0.3) * smoothstep(1.0, 1.3, heat);
 }
+#ifdef FLASH_SPRITE
+uniform sampler2D flashMap;
+#endif
 void main() {
+  #ifdef FLASH_SPRITE
+  vec2 uv = vCorner * vec2(0.5, -0.5) + 0.5;
+  float luma = dot(texture2D(flashMap, uv).rgb, vec3(0.2126, 0.7152, 0.0722));
+  gl_FragColor = vec4(vColor, 1.0);
+  #include <colorspace_fragment>
+  gl_FragColor = vec4(gl_FragColor.rgb * (luma * vShape.w), 0.0);
+  #else
   float kind = vShape.z;
   vec3 colour;
   float strength;
@@ -570,6 +580,7 @@ void main() {
   float cover = vMotion.z;
   #endif
   gl_FragColor = vec4(gl_FragColor.rgb * strength * vShape.w, clamp(strength * vShape.w * cover, 0.0, 1.0));
+  #endif
   #endif
   #endif
   #endif

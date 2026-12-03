@@ -3,13 +3,14 @@ import {
   type DepthTexture, type IUniform, type Texture,
 } from 'three';
 
-import type { SkinnedMaterial } from '../../data/playerAssetBinary';
+import type { SkinnedMaterial, SkinnedModel } from '../../data/playerAssetBinary';
 import { DIRECTIONAL_ACTOR_PROBES, MAP_ACTOR_PROBES, mapActorProbeUniforms } from './mapActorProbes';
 import { DYNAMIC_POINT_LIGHT_GLSL, dynamicPointLightUniforms } from './combatEffects';
 import { MAP_BAKED_LOCAL_LIGHTS_GLSL, type createBakedLocalLightUniforms } from './mapLocalLights';
 import { mapFogUniforms, mapLocalIblUniforms, type MapSceneObjects } from './mapSceneObjects';
 import { ENVIRONMENT_BRDF, MAP_FOG_GLSL, MAP_LOCAL_IBL_GLSL, TONEMAP } from './mapSceneShaders';
 import { SURFACE_LIGHTING } from './surfaceLighting';
+import { povIronsightOpacity } from './povOptics';
 
 type BakedLocalLightBindings = ReturnType<typeof createBakedLocalLightUniforms>['uniforms'];
 
@@ -61,15 +62,31 @@ export function viewmodelLightingUniforms() {
 }
 export type ViewmodelLightingUniforms = ReturnType<typeof viewmodelLightingUniforms>;
 
-const SURFACE_UV = 'defined(PLAYER_NORMAL) || defined(PLAYER_ROUGHNESS_METALNESS) || defined(PLAYER_OCCLUSION) || defined(PLAYER_ANISOTROPY) || defined(PLAYER_SKIN) || defined(PLAYER_STICKER_FINISH)';
+const SURFACE_UV = 'defined(PLAYER_NORMAL) || defined(PLAYER_ROUGHNESS_METALNESS) || defined(PLAYER_OCCLUSION) || defined(PLAYER_ANISOTROPY) || defined(PLAYER_SKIN) || defined(PLAYER_STICKER_FINISH) || defined(PLAYER_EYES)';
 const SURFACE_VARYINGS = `
 #if ${SURFACE_UV}
 varying vec2 vPlayerSurfaceUv;
+#endif
+#ifdef PLAYER_EYES
+varying vec4 vPlayerEyeCenter;
+varying vec3 vPlayerEyeForward;
+varying vec3 vPlayerEyeUp;
+#endif
+#ifdef PLAYER_SPHERICAL_ANISOTROPY
+varying vec3 vPlayerSphericalTangent;
 #endif
 `;
 const VERTEX_PARS = `${SURFACE_VARYINGS}
 varying vec3 vPlayerNormal;
 varying vec3 vActorPosition;
+#ifdef PLAYER_EYES
+uniform mat4 playerEyeBind[3];
+uniform vec3 playerEyeBones;
+uniform vec2 playerWalleye;
+#endif
+#ifdef PLAYER_SPHERICAL_ANISOTROPY
+uniform vec4 playerSphericalAnisotropy;
+#endif
 #ifdef PLAYER_VIEWMODEL
 uniform mat3 viewmodelToWorld;
 uniform mat4 viewmodelSunMatrix;
@@ -87,10 +104,47 @@ const VERTEX_NORMAL = `
   vPlayerSurfaceUv = uv;
 #endif
 vActorPosition = (modelMatrix * vec4(transformed, 1.0)).xyz;
+#ifdef PLAYER_SPHERICAL_ANISOTROPY
+  vec3 projected = cross(playerSphericalAnisotropy.xyz, normal);
+  float angle = playerSphericalAnisotropy.w;
+  if (angle != 0.0) projected = mix(cross(projected, normal), sign(angle) * projected, abs(angle));
+  #ifdef USE_SKINNING
+    projected = mat3(skinMatrix) * projected;
+  #endif
+  vPlayerSphericalTangent = mat3(modelMatrix) * projected;
+#endif
+#if defined(PLAYER_EYES) && defined(USE_SKINNING)
+  vec3 fromLeft = position - playerEyeBind[0][3].xyz;
+  vec3 fromRight = position - playerEyeBind[1][3].xyz;
+  bool leftEye = dot(fromLeft, fromLeft) <= dot(fromRight, fromRight);
+  mat4 eye = leftEye
+    ? modelMatrix * getBoneMatrix(playerEyeBones.x) * playerEyeBind[0]
+    : modelMatrix * getBoneMatrix(playerEyeBones.y) * playerEyeBind[1];
+  vPlayerEyeCenter = vec4(eye[3].xyz, length(eye[0].xyz));
+  vPlayerEyeForward = normalize(eye[0].xyz);
+  vPlayerEyeUp = normalize(eye[2].xyz);
+  if (playerEyeBones.z >= 0.0) {
+    vec3 goal = (modelMatrix * getBoneMatrix(playerEyeBones.z) * playerEyeBind[2][3]).xyz;
+    vec3 gaze = normalize(goal - vPlayerEyeCenter.xyz);
+    float angle = radians(leftEye ? playerWalleye.x : playerWalleye.y);
+    gaze = normalize(gaze * cos(angle) + cross(vPlayerEyeUp, gaze) * sin(angle));
+    vec3 side = normalize(cross(gaze, vPlayerEyeUp));
+    vPlayerEyeUp = cross(side, gaze);
+    vPlayerEyeForward = gaze;
+  }
+#endif
 #ifdef PLAYER_VIEWMODEL
   vViewmodelSun = viewmodelSunMatrix * vec4(vActorPosition, 1.0);
   vPlayerNormal = viewmodelToWorld * vPlayerNormal;
   vActorPosition = viewmodelToWorld * vActorPosition;
+  #ifdef PLAYER_SPHERICAL_ANISOTROPY
+    vPlayerSphericalTangent = viewmodelToWorld * vPlayerSphericalTangent;
+  #endif
+  #ifdef PLAYER_EYES
+    vPlayerEyeCenter.xyz = viewmodelToWorld * vPlayerEyeCenter.xyz;
+    vPlayerEyeForward = viewmodelToWorld * vPlayerEyeForward;
+    vPlayerEyeUp = viewmodelToWorld * vPlayerEyeUp;
+  #endif
 #endif
 `;
 const STICKER_FINISH = `
@@ -124,6 +178,18 @@ varying vec3 vPlayerNormal;
 varying vec3 vActorPosition;
 uniform vec3 sunDirection;
 uniform vec3 sunColor;
+#ifdef PLAYER_DISTANCE_CONTRAST
+uniform vec4 playerDistanceContrast; // Average albedo RGB and exposure floor.
+#endif
+#ifdef PLAYER_EYES
+uniform sampler2D playerEyeAlbedo;
+uniform sampler2D playerEyeMask;
+uniform vec4 playerEyeShape; // Radius, iris size, pupil size, hue angle.
+uniform float playerEyeSaturation;
+#endif
+#ifdef PLAYER_SHEEN
+uniform vec4 playerSheen;
+#endif
 #ifdef PLAYER_WEAPON
 uniform float playerMetalnessTransitionBias;
 ${ENVIRONMENT_BRDF}
@@ -187,6 +253,12 @@ float playerAnisotropicGgx(vec2 roughness, vec3 h, vec3 n, vec3 geometricNormal)
   vec2 dv = dFdy(vPlayerSurfaceUv);
   float orientation = du.x * dv.y - du.y * dv.x;
   vec3 tangent = dFdx(vActorPosition) * dv.y - dFdy(vActorPosition) * du.y;
+  #ifdef PLAYER_SPHERICAL_ANISOTROPY
+    if (dot(vPlayerSphericalTangent, vPlayerSphericalTangent) > 1e-10) {
+      tangent = vPlayerSphericalTangent;
+      orientation = 1.0;
+    }
+  #endif
   vec3 bitangent = cross(geometricNormal, tangent);
   tangent = cross(bitangent, n) * sign(orientation);
   vec2 alpha = max(roughness * roughness, vec2(1e-4));
@@ -346,6 +418,40 @@ float cloth = 0.0;
   #endif
   playerNormal = mappedSurfaceNormal(normalTexel.rg, vPlayerSurfaceUv, playerNormal, dFdx(vActorPosition), dFdy(vActorPosition));
 #endif
+vec3 albedo = outgoingLight;
+#ifdef PLAYER_EYES
+  float eyeMask = texture2D(playerEyeMask, vPlayerSurfaceUv, -0.5).g;
+  vec3 eyeView = normalize(surfaceToEye);
+  vec3 eyeOffset = vActorPosition + surfaceToEye - vPlayerEyeCenter.xyz;
+  float eyeRadius = playerEyeShape.x * vPlayerEyeCenter.w;
+  float projection = dot(eyeOffset, eyeView);
+  float discriminant = projection * projection - dot(eyeOffset, eyeOffset) + eyeRadius * eyeRadius;
+  float intersection = projection - sqrt(max(discriminant, 0.0));
+  if (eyeMask > 0.0 && discriminant > 0.0 && intersection > 0.0) {
+    vec3 sphereNormal = normalize(eyeOffset - intersection * eyeView);
+    vec3 eyeForward = normalize(vPlayerEyeForward);
+    vec3 eyeUp = normalize(vPlayerEyeUp);
+    vec3 eyeRight = normalize(cross(eyeUp, eyeForward));
+    vec2 iris = vec2(dot(sphereNormal, eyeRight), -dot(sphereNormal, eyeUp));
+    float radial = length(iris);
+    iris *= mix(2.0 - playerEyeShape.y, 1.0, radial);
+    vec4 eyeTexel = texture2D(playerEyeAlbedo, 0.5 + 0.5 * iris, -0.5);
+    const vec3 grayAxis = vec3(0.577350269);
+    float angle = playerEyeShape.w;
+    vec3 rotated = eyeTexel.rgb * cos(angle) + cross(grayAxis, eyeTexel.rgb) * sin(angle)
+      + grayAxis * dot(grayAxis, eyeTexel.rgb) * (1.0 - cos(angle));
+    vec3 irisColor = mix(eyeTexel.rgb, rotated, eyeTexel.a);
+    float gray = dot(irisColor, vec3(0.2125, 0.7154, 0.0721));
+    irisColor = mix(irisColor, mix(vec3(gray), irisColor, playerEyeSaturation), eyeTexel.a);
+    float pupil = smoothstep(playerEyeShape.z, playerEyeShape.z + 0.03, radial);
+    float facing = dot(eyeForward, sphereNormal);
+    float coverage = eyeMask * smoothstep(0.1, 0.3, facing);
+    albedo = mix(albedo, irisColor * pupil * max(facing, 0.0), coverage);
+    vec3 cornea = normalize(sphereNormal - 0.5 * eyeForward);
+    vec3 eyeNormal = normalize(mix(sphereNormal, cornea, eyeTexel.a));
+    playerNormal = normalize(mix(playerNormal, eyeNormal, sqrt(coverage)));
+  }
+#endif
 vec2 roughnessAxes = vec2(playerRoughness);
 #ifdef PLAYER_ANISOTROPY
   roughnessAxes = texture2D(playerAnisotropicGloss, vPlayerSurfaceUv).rg;
@@ -378,14 +484,18 @@ vec4 probe = evaluateDirectionalActorProbe(probePosition, playerNormal);
 float noL = clamp(dot(playerNormal, sunDirection), 0.0, 1.0);
 vec3 view = normalize(surfaceToEye);
 float noV = clamp(dot(playerNormal, view), 0.0, 1.0);
-vec3 albedo = outgoingLight;
 // csgo_weapon.frag.slang uses the VMAT's diffuse transition and a 2% dielectric.
 #ifdef PLAYER_WEAPON
   vec3 baseDiffuse = albedo * pow(max(1.0 - playerMetal, 0.0), playerMetalnessTransitionBias);
   vec3 dielectric = vec3(0.02);
 #else
   vec3 baseDiffuse = albedo * (1.0 - playerMetal);
-  vec3 dielectric = mix(vec3(0.04), min(sqrt(max(albedo, vec3(0.0))) * 0.667, vec3(1.0)), cloth);
+  #ifdef PLAYER_SHEEN
+    vec3 sheen = clamp(sqrt(max(albedo, vec3(0.0))) * playerSheen.rgb * playerSheen.a, 0.0, 1.0);
+  #else
+    vec3 sheen = min(sqrt(max(albedo, vec3(0.0))) * 0.667, vec3(1.0));
+  #endif
+  vec3 dielectric = mix(vec3(0.04), sheen, cloth);
 #endif
 vec3 f0 = mix(dielectric, albedo, playerMetal);
 vec3 indirectFresnel = playerEnvironmentBrdf(f0, noV, playerRoughness);
@@ -482,6 +592,29 @@ mapBakedLocalLights(worldPosition, playerNormal, view, playerRoughness, f0, vec4
   localSpecular *= stickerReflectance;
 #endif
 outgoingLight = indirect + direct + baseDiffuse * (pointLight + localDiffuse) + localSpecular;
+#if defined(PLAYER_DISTANCE_CONTRAST) && !defined(PLAYER_VIEWMODEL)
+  // The character visibility pass starts at 400 Source units and finishes at 1400.
+  float distanceWeight = smoothstep(400.0, 1400.0, length(surfaceToEye));
+  #ifdef PLAYER_TRANSLUCENT
+    outgoingLight *= mix(1.0, playerDistanceContrast.a, distanceWeight);
+  #else
+    if (distanceWeight > 0.0) {
+      const vec3 luminance = vec3(0.2125, 0.7154, 0.0721);
+      float exposure = max(dot(playerDistanceContrast.rgb, luminance), max(playerDistanceContrast.a, 0.001));
+      vec3 hue = playerDistanceContrast.rgb / exposure;
+      float dark = min(hue.r, min(hue.g, hue.b));
+      float bright = max(hue.r, max(hue.g, hue.b));
+      hue = mix(hue, vec3(1.0), smoothstep(0.45, 0.55, (bright - dark) / max(bright + dark, 0.001)));
+      float ambient = clamp(dot(probe.rgb, luminance), 0.0, 1.0);
+      float base = dot(albedo, luminance);
+      float gain = (2.0 + (1.0 - smoothstep(0.0, 0.5, abs(ambient * exposure - base))))
+        * 0.5 * (smoothstep(0.0, 1.0, base / exposure) + smoothstep(0.0, 0.15, base - exposure));
+      vec3 contrasted = min(outgoingLight * hue * gain, vec3(1.0))
+        + max(outgoingLight - 1.0, vec3(0.0)) * playerDistanceContrast.a;
+      outgoingLight = mix(outgoingLight, contrasted, 0.8 * distanceWeight);
+    }
+  #endif
+#endif
 #ifdef PLAYER_STAT_TRAK
   // The regular module is a self-illuminated LED. The knife display is engraved.
   outgoingLight = max(outgoingLight, diffuseColor.rgb * 0.8);
@@ -500,14 +633,23 @@ type PlayerMaterialSource = SkinnedMaterial & {
   readonly stickerFinishMask?: Texture;
 };
 
+export function playerEyeRig(model: SkinnedModel) {
+  if (!model.materials.some((material) => material.eyes !== undefined)) return undefined;
+  const bones = ['eyeball_l', 'eyeball_r', 'eye_target'].map((name) => model.skeleton.bones.indexOf(name));
+  if (bones[0]! < 0 || bones[1]! < 0) return undefined;
+  const bind = bones.map((bone) => bone < 0 ? new Matrix4() : new Matrix4().fromArray(model.inverseBinds, bone * 16).invert());
+  return { bones, bind };
+}
+
 export function createPlayerMaterial(
   source: PlayerMaterialSource, texture: PlayerTextureLookup, lighting: PlayerLightingUniforms, display?: Record<string, IUniform>,
-  viewmodel?: ViewmodelLightingUniforms, weapon = false,
+  viewmodel?: ViewmodelLightingUniforms, weapon = false, eyeRig?: ReturnType<typeof playerEyeRig>,
 ): MeshBasicMaterial {
   const blended = source.alpha === 'blend';
   const material = new MeshBasicMaterial({
     map: source.texture === null ? null : texture(source.texture, true),
     color: new Color(...source.tint),
+    opacity: source.opacity === undefined ? 1 : povIronsightOpacity(source.opacity, 0),
     side: source.twoSided ? DoubleSide : FrontSide,
     transparent: blended,
     depthWrite: !blended,
@@ -522,6 +664,29 @@ export function createPlayerMaterial(
     material.defines[define] = '';
   }
   const surfaceUniforms: Record<string, IUniform> = {};
+  if (source.sheen !== undefined) {
+    material.defines['PLAYER_SHEEN'] = '';
+    surfaceUniforms['playerSheen'] = { value: source.sheen };
+  }
+  if (source.distanceContrast !== undefined) {
+    material.defines['PLAYER_DISTANCE_CONTRAST'] = '';
+    if (blended) material.defines['PLAYER_TRANSLUCENT'] = '';
+    surfaceUniforms['playerDistanceContrast'] = {
+      value: [...source.distanceContrast.averageAlbedo, source.distanceContrast.exposure],
+    };
+  }
+  const eyes = source.eyes;
+  if (eyes !== undefined && eyeRig !== undefined) {
+    material.defines['PLAYER_EYES'] = '';
+    const [left, right, target] = eyeRig.bones;
+    surfaceUniforms['playerEyeAlbedo'] = { value: texture(eyes.albedo, true) };
+    surfaceUniforms['playerEyeMask'] = { value: texture(eyes.mask, false) };
+    surfaceUniforms['playerEyeShape'] = { value: [eyes.radius, eyes.irisSize, eyes.pupilSize, eyes.hueShift] };
+    surfaceUniforms['playerEyeSaturation'] = { value: eyes.saturation };
+    surfaceUniforms['playerEyeBind'] = { value: eyeRig.bind };
+    surfaceUniforms['playerEyeBones'] = { value: [left, right, eyes.pointAtTarget ? target : -1] };
+    surfaceUniforms['playerWalleye'] = { value: eyes.walleye };
+  }
   if (weapon && !source.normalRoughnessInBlue) {
     material.defines['PLAYER_WEAPON'] = '';
     surfaceUniforms['playerMetalnessTransitionBias'] = { value: source.metalnessTransitionBias };
@@ -549,6 +714,10 @@ export function createPlayerMaterial(
   if (source.anisotropicGloss !== undefined) {
     material.defines['PLAYER_ANISOTROPY'] = '';
     surfaceUniforms['playerAnisotropicGloss'] = { value: texture(source.anisotropicGloss, false) };
+    if (source.sphericalAnisotropy !== undefined) {
+      material.defines['PLAYER_SPHERICAL_ANISOTROPY'] = '';
+      surfaceUniforms['playerSphericalAnisotropy'] = { value: source.sphericalAnisotropy };
+    }
   }
   const skin = source.skinScattering;
   if (skin !== undefined) {
@@ -564,9 +733,11 @@ export function createPlayerMaterial(
     shader.vertexShader = VERTEX_PARS + shader.vertexShader.replace('#include <worldpos_vertex>', VERTEX_NORMAL);
     shader.fragmentShader = FRAGMENT_PARS + shader.fragmentShader
       .replace('#include <map_fragment>', FRAGMENT_ALBEDO)
-      .replace('#include <opaque_fragment>', FRAGMENT_OUTPUT);
+      .replace('#include <opaque_fragment>', source.unlit === true
+        ? 'outgoingLight = mapTonemap(outgoingLight);\n#include <opaque_fragment>'
+        : FRAGMENT_OUTPUT);
   };
   // One source; Three keys the variants by defines, skinning and map.
-  material.customProgramCacheKey = () => 'player-actor';
+  material.customProgramCacheKey = () => source.unlit === true ? 'player-unlit' : 'player-actor';
   return material;
 }

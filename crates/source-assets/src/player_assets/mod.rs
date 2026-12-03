@@ -9,9 +9,8 @@
 //! same bind pose, so the kit's clips pose each one by bone name; a model bone
 //! the clips do not name follows its parent at bind.
 //!
-//! A weapon is one body: `body_legacy` when a skin asks for it or, unskinned,
-//! whenever the model has one, else `body_hd`; a model without both is drawn
-//! whole. Every weapon keeps its native joints and skin weights.
+//! A held weapon uses the model's default body unless its paint selects an
+//! alternate body. Models without a body group use their default mesh groups.
 use crate::{Cs2AssetStore, Result, SourceAssetError, VpkArchive, read_compiled_resource};
 
 mod decorations;
@@ -34,8 +33,8 @@ use skins::{PaintBake, PaintKit, bake_glove_paint, bake_paint};
 /// Parts of the cache keys: raise one whenever the same packages would give
 /// different bytes of that kind.
 pub const PLAYER_KIT_REVISION: u32 = 4;
-pub const AGENT_REVISION: u32 = 9;
-pub const WEAPON_REVISION: u32 = 16;
+pub const AGENT_REVISION: u32 = 10;
+pub const WEAPON_REVISION: u32 = 17;
 /// No player asset is larger.
 pub const PLAYER_ASSET_MAX_BYTES: usize = 64 * 1024 * 1024;
 
@@ -145,7 +144,7 @@ fn build_agent_for_role(
         } else {
             agent_groups(&model, mesh_group_mask, glove_model.is_some())
         };
-        let meshes = group_meshes(&model, groups, role);
+        let meshes = group_meshes(&model, groups);
         let paint = glove.and_then(|(_, kit, seed, wear)| {
             Some((schema.paint_kits.get(&kit)?.name.as_str(), seed, wear))
         });
@@ -164,7 +163,7 @@ fn build_agent_for_role(
                 let groups = first_person
                     .then(|| require_group(gloves, "firstperson_default"))
                     .transpose()?;
-                Ok(group_meshes(gloves, groups, role))
+                Ok(group_meshes(gloves, groups))
             })
             .transpose()?;
         let arms_edge = if first_person {
@@ -216,14 +215,13 @@ fn require_group(model: &crate::map_render::model::Model, name: &str) -> Result<
 fn group_meshes(
     model: &crate::map_render::model::Model,
     groups: Option<u64>,
-    role: ModelRole,
 ) -> Vec<&crate::map_render::model::Mesh> {
     model
         .meshes
         .iter()
         .filter(|mesh| match groups.zip(mesh.groups) {
             Some((groups, mask)) => mask & groups != 0,
-            None => role == ModelRole::ThirdPerson && mesh.shown,
+            None => mesh.shown,
         })
         .collect()
 }
@@ -326,8 +324,11 @@ fn build_weapon_for_role(
             });
         let model_bytes = source.read(model_path)?;
         let model = parse_model_bytes(&model_bytes, model_path)?;
-        let legacy = painted.as_ref().is_none_or(|&(_, legacy, ..)| legacy);
-        let meshes = weapon_body(&model, legacy);
+        let meshes = weapon_body(&model, painted.as_ref().map(|&(_, legacy, ..)| legacy));
+        let legacy_group = mesh_group(&model, LEGACY_BODY);
+        let legacy = meshes
+            .iter()
+            .any(|mesh| mesh.groups.is_some_and(|mask| mask & legacy_group != 0));
         let root = model
             .skeleton
             .iter()
@@ -454,13 +455,30 @@ fn parse_model_bytes(bytes: &[u8], name: &str) -> Result<crate::map_render::mode
 /// The meshes of one weapon body.
 fn weapon_body(
     model: &crate::map_render::model::Model,
-    legacy: bool,
+    legacy: Option<bool>,
 ) -> Vec<&crate::map_render::model::Mesh> {
-    let named = |name: &str| model.meshes.iter().find(|mesh| mesh.name == name);
-    match (named(LEGACY_BODY), named(HD_BODY)) {
-        (Some(old), Some(new)) => vec![if legacy { old } else { new }],
-        _ => model.meshes.iter().filter(|mesh| mesh.shown).collect(),
-    }
+    let old = mesh_group(model, LEGACY_BODY);
+    let new = mesh_group(model, HD_BODY);
+    let bodies = old | new;
+    let selected = legacy
+        .map(|legacy| if legacy { old } else { new })
+        .filter(|&mask| mask != 0);
+    model
+        .meshes
+        .iter()
+        .filter(|mesh| {
+            if bodies == 0 {
+                return mesh.shown;
+            }
+            // Some VMDLs include a separate holster in the default mask. The
+            // held-weapon mount consumes the body variant alone.
+            mesh.groups.is_some_and(|groups| {
+                selected.map_or(mesh.shown && groups & bodies != 0, |body| {
+                    groups & body != 0
+                })
+            })
+        })
+        .collect()
 }
 
 /// Every material keeps its own colour texture.

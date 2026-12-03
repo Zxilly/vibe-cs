@@ -1,5 +1,5 @@
 //! A model's chosen meshes as one [`format::MODEL`](super::format::MODEL)
-//! artifact: joints remapped to the model's own bones, smooth normals, and
+//! artifact: joints remapped to the model's own bones, authored normals, and
 //! the colour textures of the materials.
 use std::collections::HashMap;
 
@@ -8,15 +8,15 @@ use serde::Serialize;
 use super::{
     Source,
     format::{
-        Alpha, Attachment, Draw, Indices, Label, MAX_SHORT_VERTICES, MODEL, Material, Metal,
-        ModelRole, SkinScattering, SkinnedModel,
+        Alpha, Attachment, DistanceContrast, Draw, Eyes, Indices, Label, MAX_SHORT_VERTICES, MODEL,
+        Material, Metal, ModelRole, Opacity, SkinScattering, SkinnedModel,
     },
     kit::write_skeleton,
     skins::{PaintBake, SurfaceParams, character_surface, weapon_surface},
     stickers::{self, Sticker},
 };
 use crate::{
-    AlphaMode, Result, SourceAssetError, VtexMip,
+    AlphaMode, Kv3Value, Result, SourceAssetError, VtexMip,
     container::{Encoding, Mip, Section, Texture},
     decode_vtex_mask_chain, decode_vtex_mip_chain,
     map_render::{
@@ -40,6 +40,7 @@ pub(super) struct Assembled {
     /// Per bone, row major.
     pub(super) inverse_binds: Vec<[[f32; 4]; 3]>,
     pub(super) positions: Vec<[f32; 3]>,
+    pub(super) normals: Vec<Option<[f32; 3]>>,
     pub(super) uvs: Vec<[f32; 2]>,
     pub(super) joints: Vec<[u8; 4]>,
     pub(super) weights: Vec<[u8; 4]>,
@@ -130,9 +131,17 @@ pub(super) fn encode(model: Assembled) -> Result<Vec<u8>> {
             .iter()
             .flat_map(|rows| column_major(*rows)),
     )?;
-    let normals = smooth_normals(&model.positions, &model.triangles);
+    let fallback = (model.normals.len() != vertices || model.normals.iter().any(Option::is_none))
+        .then(|| smooth_normals(&model.positions, &model.triangles));
     let positions = section.floats(model.positions.iter().flatten().copied())?;
-    let normals = section.floats(normals.iter().flatten().copied())?;
+    let normals = section.floats((0..vertices).flat_map(|vertex| {
+        model
+            .normals
+            .get(vertex)
+            .copied()
+            .flatten()
+            .unwrap_or_else(|| fallback.as_ref().expect("missing authored normal")[vertex])
+    }))?;
     let uvs = section.floats(model.uvs.iter().flatten().copied())?;
     let joints = section.view(model.joints.iter().flatten().copied())?;
     let weights = section.view(model.weights.iter().flatten().copied())?;
@@ -256,7 +265,7 @@ pub(super) fn assemble_parts(
         bones,
         ..Assembled::default()
     };
-    let mut materials = HashMap::<(&str, u32, bool), usize>::new();
+    let mut materials = HashMap::new();
     let mut textures = HashMap::new();
     for (part, mesh, edge) in parts
         .iter()
@@ -295,7 +304,10 @@ pub(super) fn assemble_parts(
             let base = u32::try_from(assembled.positions.len())
                 .map_err(|_| MODEL.invalid("vertex count"))?;
             assembled.positions.extend(&draw.positions);
-            assembled.uvs.extend(&draw.uvs);
+            assembled
+                .normals
+                .extend((0..draw.positions.len()).map(|vertex| draw.normals.get(vertex).copied()));
+            let mut uv_transform = None;
             for vertex in 0..draw.positions.len() {
                 let (joints, weights) = if rigid {
                     ([0; 4], [255, 0, 0, 0])
@@ -348,14 +360,20 @@ pub(super) fn assemble_parts(
                 if triangles.is_empty() {
                     continue;
                 }
-                let material_key = (draw.material.as_str(), edge, !decals.is_empty());
-                let material = if let Some(&index) = materials.get(&material_key) {
-                    index
+                let material_key = (
+                    draw.material.as_str(),
+                    edge,
+                    !decals.is_empty(),
+                    draw.tint.map(f32::to_bits),
+                );
+                let (material, uv) = if let Some(&cached) = materials.get(&material_key) {
+                    cached
                 } else {
                     let index = assembled.materials.len();
-                    let (resolved, finish_mask) = material_of(
+                    let (resolved, finish_mask, uv) = material_of(
                         source,
                         &draw.material,
+                        draw.tint,
                         edge,
                         colour,
                         decals,
@@ -369,9 +387,10 @@ pub(super) fn assemble_parts(
                             texture,
                         });
                     }
-                    materials.insert(material_key, index);
-                    index
+                    materials.insert(material_key, (index, uv));
+                    (index, uv)
                 };
+                uv_transform = Some(uv);
                 let first = assembled.triangles.len() * 3;
                 assembled.triangles.extend(
                     triangles
@@ -390,6 +409,12 @@ pub(super) fn assemble_parts(
                     }),
                 }
             }
+            let (scale, offset) = uv_transform.expect("a nonempty draw has a material");
+            assembled.uvs.extend(
+                draw.uvs
+                    .iter()
+                    .map(|uv| std::array::from_fn(|axis| uv[axis] * scale[axis] + offset[axis])),
+            );
         }
     }
     if assembled.triangles.is_empty() {
@@ -426,15 +451,72 @@ impl TextureRole {
 }
 
 /// A draw's material and the texture it names, read once per name.
+type UvTransform = ([f32; 2], [f32; 2]);
+
+/// The scope surfaces use two scalar expressions over the same render
+/// attribute. The bytecode operands are little-endian float literals.
+fn ironsight_opacity(data: &Kv3Value) -> Result<Option<Opacity>> {
+    let Some(attributes) = data.get("m_renderAttributesUsed") else {
+        return Ok(None);
+    };
+    if !attributes.array()?.iter().any(|attribute| {
+        attribute
+            .string()
+            .is_ok_and(|name| name == "$ent_ironsight")
+    }) {
+        return Ok(None);
+    }
+    let Some(params) = data.get("m_dynamicParams") else {
+        return Ok(None);
+    };
+    for param in params.array()? {
+        if param.field("m_name")?.string()? != "g_flOpacityScale" {
+            continue;
+        }
+        // PUSH(1), RENDER_ATTRIBUTE($ent_ironsight), SUB, PUSH(x), operation, END.
+        // The attribute token is Source 2's hash of "$ent_ironsight".
+        let [
+            0x07,
+            0,
+            0,
+            0x80,
+            0x3f,
+            0x19,
+            0xce,
+            0xd8,
+            0x59,
+            0xe2,
+            0x14,
+            0x07,
+            a,
+            b,
+            c,
+            d,
+            tail @ ..,
+        ] = param.field("m_value")?.blob()?
+        else {
+            return Err(MODEL.invalid("unsupported ironsight opacity expression"));
+        };
+        let value = f32::from_le_bytes([*a, *b, *c, *d]);
+        return match tail {
+            [0x06, 0x15, 0, 0] => Ok(Some(Opacity::IronsightPower { exponent: value })),
+            [0x15, 0] => Ok(Some(Opacity::IronsightScale { scale: value })),
+            _ => Err(MODEL.invalid("unsupported ironsight opacity operation")),
+        };
+    }
+    Ok(None)
+}
+
 fn material_of(
     source: &Source,
     name: &str,
+    instance_tint: [f32; 4],
     edge: u32,
     colour: &impl Colour,
     decals: &[Sticker],
     indices: &mut HashMap<(String, TextureRole, u32), usize>,
     textures: &mut Vec<(Encoding, Vec<VtexMip>)>,
-) -> Result<(Material, Option<usize>)> {
+) -> Result<(Material, Option<usize>, UvTransform)> {
     let data = crate::decode_kv3(
         Resource::parse(&source.read(name)?)?
             .required(*b"DATA")?
@@ -453,10 +535,49 @@ fn material_of(
             (Alpha::Blend, HALF)
         }
     };
+    let uv = (surface.uv_scale, surface.uv_offset);
+    let tint = material::model_tint(&data)?;
+    let params = SurfaceParams::read(&data)?;
+    let sheen =
+        (surface.shader == "csgo_character" && params.enabled("F_CLOTH_SHADING")).then(|| {
+            let [r, g, b] = params
+                .vector("g_flSheenTintColor", [1.0; 3])
+                .map(material::srgb_to_linear);
+            [r, g, b, params.vector("g_flSheenScale", [0.667])[0]]
+        });
+    let opacity = if alpha == Alpha::Blend {
+        ironsight_opacity(&data)?.or_else(|| {
+            let value = surface.opacity * instance_tint[3];
+            (value != 1.0).then_some(Opacity::Constant { value })
+        })
+    } else {
+        None
+    };
+    let distance_contrast =
+        if surface.shader == "csgo_character" && params.enabled("F_DISTANCE_CONTRAST_ADJUSTMENT") {
+            let average_albedo = match &surface.color_texture {
+                Some(path) => decode_vtex_mip_chain(&source.read(path)?, 4)?.reflectivity,
+                None => [1.0; 3],
+            };
+            Some(DistanceContrast {
+                exposure: params.vector("g_fDistanceContrastExposure", [0.6])[0],
+                average_albedo,
+            })
+        } else {
+            None
+        };
     let material = Material {
         texture: None,
         surface: super::format::SurfaceMaps::default(),
-        tint: material::model_tint(&data)?,
+        tint: std::array::from_fn(|axis| {
+            let linear = material::srgb_to_linear(instance_tint[axis]);
+            tint[axis] * (1.0 + (linear - 1.0) * surface.model_tint_amount)
+        }),
+        sheen,
+        eyes: None,
+        distance_contrast,
+        opacity,
+        unlit: params.enabled("F_UNLIT") || surface.shader == "csgo_unlitgeneric",
         alpha,
         alpha_cutoff,
         additive: surface.alpha == AlphaMode::Additive,
@@ -529,15 +650,24 @@ fn material_of(
                 ..material
             },
             finish_mask,
+            uv,
         ));
     }
-    let (baked_colour, painted_surface) = if let Some(mut bake) = bake {
+    let (baked_colour, painted_surface, painted_normal) = if let Some(mut bake) = bake {
         let surface = bake.surface.take();
+        let normal = bake.normal.take().map(|normal| {
+            let index = textures.len();
+            textures.push((
+                Encoding::Rgba8,
+                baked_levels(super::skins::surface_mips(edge, normal)),
+            ));
+            index
+        });
         let index = textures.len();
         textures.push((Encoding::Rgba8, baked_levels(bake)));
-        (Some(index), surface)
+        (Some(index), surface, normal)
     } else {
-        (None, None)
+        (None, None, None)
     };
     let texture = |name: Option<&str>,
                    role: TextureRole,
@@ -569,6 +699,36 @@ fn material_of(
         )?
     };
     let layer = surface.surface_layers.first();
+    let eyes = if params.enabled("F_EYEBALLS") || surface.shader == "csgo_eyeball" {
+        let albedo = texture(
+            params.texture("g_tEyeAlbedo1"),
+            TextureRole::Colour,
+            indices,
+            textures,
+        )?;
+        let mask = texture(
+            params.texture("g_tEyeMask1"),
+            TextureRole::Occlusion,
+            indices,
+            textures,
+        )?;
+        albedo.zip(mask).map(|(albedo, mask)| Eyes {
+            albedo,
+            mask,
+            radius: params.vector("g_flEyeBallRadius1", [0.6])[0],
+            iris_size: params.vector("g_flEyeIrisSize1", [1.0])[0],
+            pupil_size: params.vector("g_flEyePupilSize1", [0.15])[0],
+            hue_shift: params.vector("g_flEyeHueShift1", [0.0])[0],
+            saturation: params.vector("g_flEyeSaturation1", [1.0])[0],
+            walleye: [
+                params.vector("g_flEyeBallWalleyeL1", [0.0])[0],
+                -params.vector("g_flEyeBallWalleyeR1", [0.0])[0],
+            ],
+            point_at_target: params.vector("g_bPointAtEyeTarget1", [1.0])[0] != 0.0,
+        })
+    } else {
+        None
+    };
     let normal_path = layer.and_then(|layer| layer.normal_roughness.as_deref());
     let ao_path = layer.and_then(|layer| layer.occlusion.as_deref());
     let mut metal = if baked_colour.is_some() {
@@ -598,7 +758,10 @@ fn material_of(
             ..Default::default()
         }
     } else if surface.shader == "csgo_character" {
-        let normal = texture(normal_path, TextureRole::Normal, indices, textures)?;
+        let normal = match painted_normal {
+            Some(index) => Some(index),
+            None => texture(normal_path, TextureRole::Normal, indices, textures)?,
+        };
         let packed = if let Some(surface) = painted_surface {
             super::skins::surface_mips(edge, surface)
         } else {
@@ -641,7 +804,6 @@ fn material_of(
         }
     };
     if matches!(surface.shader.as_str(), "csgo_character" | "csgo_weapon") {
-        let params = SurfaceParams::read(&data)?;
         if params.enabled("F_ANISOTROPIC_GLOSS") {
             maps.anisotropic_gloss = texture(
                 params.texture("g_tAnisoGloss"),
@@ -650,6 +812,17 @@ fn material_of(
                 indices,
                 textures,
             )?;
+            if maps.anisotropic_gloss.is_some()
+                && params.enabled("F_SPHERICAL_PROJECTED_ANISOTROPIC_TANGENTS")
+            {
+                let [x, y, z] = params.vector("g_vSphericalAnisotropyPole", [0.0, 0.0, 1.0]);
+                maps.spherical_anisotropy = Some([
+                    x,
+                    y,
+                    z,
+                    params.vector("g_vSphericalAnisotropyAngle", [0.0])[0],
+                ]);
+            }
         }
         if params.enabled("F_SUBSURFACE_SCATTERING")
             && let (Some(mask), Some(falloff)) = (
@@ -673,9 +846,11 @@ fn material_of(
             texture: colour_index,
             surface: maps,
             metal,
+            eyes,
             ..material
         },
         None,
+        uv,
     ))
 }
 

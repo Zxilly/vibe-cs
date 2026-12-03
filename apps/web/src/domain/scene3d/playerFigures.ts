@@ -21,7 +21,7 @@ import type { DynamicPointLightUniforms } from './combatEffects';
 import { createBc5Fallback, createTexture, textureExtension } from './mapSceneTextures';
 import { activeInventoryItem, inventoryWeaponKey, playerAgentKey, playerWeaponKey } from './playerLooks';
 import {
-  createPlayerMaterial, playerLightingUniforms, type PlayerLightingUniforms, type PlayerTextureLookup, type ViewmodelLightingUniforms,
+  createPlayerMaterial, playerEyeRig, playerLightingUniforms, type PlayerLightingUniforms, type PlayerTextureLookup, type ViewmodelLightingUniforms,
 } from './playerMaterials';
 import {
   bonePosition, ClipSkeletonPose, createPoseRig, figureMotionAt, FigureMotionScratch, latestMagazineDrop, MAGAZINE_LIFETIME, motionAt, playerMotion, PoseBuffers, posedBoneMatrix, posePlayer,
@@ -1025,8 +1025,9 @@ export class PlayerModelResources {
     for (const material of model.materials) {
       if (material.texture !== null) color.add(material.texture);
       if (material.skinScattering !== undefined) color.add(material.skinScattering.diffuseFalloff);
+      if (material.eyes !== undefined) color.add(material.eyes.albedo);
       for (const index of [material.normal, material.roughnessMetalness, material.occlusion,
-        material.stickerFinishMaskIndex, material.anisotropicGloss, material.skinScattering?.mask]) {
+        material.stickerFinishMaskIndex, material.anisotropicGloss, material.skinScattering?.mask, material.eyes?.mask]) {
         if (index != null) linear.add(index);
       }
     }
@@ -1056,10 +1057,11 @@ export class PlayerModelResources {
         linearViews.set(index, view);
       }
       const texture: PlayerTextureLookup = (index, srgb) => (srgb ? colorViews : linearViews).get(index)!;
+      const eyeRig = playerEyeRig(model);
       const materials = model.materials.map((material) => {
         const index = material.stickerFinishMaskIndex;
         const source = index === undefined ? material : { ...material, stickerFinishMask: texture(index, false) };
-        return createPlayerMaterial(source, texture, this.uniforms, undefined, this.viewmodel, model.attach !== null);
+        return createPlayerMaterial(source, texture, this.uniforms, undefined, this.viewmodel, model.attach !== null, eyeRig);
       });
       resources = { geometry, materials, texture, textures: [...colorViews.values(), ...linearViews.values()], bounds: null };
     }

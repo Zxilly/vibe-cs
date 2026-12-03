@@ -4,6 +4,9 @@ import {
 } from 'three';
 
 import type { NativeUtilitySpriteBundle } from '../../data/utilitySprites';
+import type { PlayerMaterialOpacity } from '../../data/playerAssetBinary';
+import type { ReplayFrameRecord, ReplayPlayerRecord } from '../../shared/desktop/dto';
+import { frameIndexAtTick } from '../map/replayModel';
 import { createTexture } from './mapSceneTextures';
 import { verticalFov } from './sceneMath';
 
@@ -37,6 +40,40 @@ export interface PovZoomTransition {
 function zoomProgress(item: number, level: number, elapsedSeconds: number): number {
   const duration = POV_WEAPON_ZOOM[item]?.zoomTime[level] ?? 0;
   return duration > 0 ? smoothstep(clamp(elapsedSeconds / duration, 0, 1)) : 1;
+}
+
+/** Replay value of the viewmodel's Source 2 $ent_ironsight render attribute. */
+export function povIronsight(
+  frames: readonly ReplayFrameRecord[], player: ReplayPlayerRecord, tick: number, tickRate: number,
+): number {
+  const item = player.weapon_item;
+  if (item === null || POV_WEAPON_ZOOM[item]?.hideViewModelWhenZoomed !== false) return 0;
+  const zoomed = (entry: ReplayPlayerRecord) =>
+    (entry.motion?.zoom_level ?? 0) > 0 || entry.motion?.scoped === true;
+  const target = Number(zoomed(player));
+  const durationTicks = POV_WEAPON_ZOOM[item].zoomTime[target]! * tickRate;
+  for (let index = frameIndexAtTick(frames, tick); index > 0; index--) {
+    const change = frames[index]!.tick;
+    const previous = frames[index - 1]!;
+    if (tick - change >= durationTicks || change - previous.tick > durationTicks) break;
+    const before = previous.players.find((entry) => entry.id === player.id);
+    if (!before?.alive || before.weapon_item !== item || before.motion?.pawn_entity !== player.motion?.pawn_entity
+      || before.motion?.active_weapon_entity !== player.motion?.active_weapon_entity) break;
+    if (Number(zoomed(before)) !== target) {
+      const progress = zoomProgress(item, target, (tick - change) / tickRate);
+      return target === 1 ? progress : 1 - progress;
+    }
+  }
+  return target;
+}
+
+export function povIronsightOpacity(opacity: PlayerMaterialOpacity, ironsight: number): number {
+  const cover = 1 - ironsight;
+  switch (opacity.mode) {
+    case 'constant': return opacity.value;
+    case 'ironsightPower': return cover ** opacity.exponent;
+    case 'ironsightScale': return cover * opacity.scale;
+  }
 }
 
 export function povZoomFov(item: number, level: number, transition?: PovZoomTransition): number {

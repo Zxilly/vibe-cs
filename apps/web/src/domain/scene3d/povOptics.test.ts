@@ -3,9 +3,16 @@ import type { DataTexture, Mesh, RawShaderMaterial, Scene, WebGLRenderer } from 
 
 import { nativeSpriteFixture } from '../../data/utilitySprites.fixture';
 import {
-  POV_WEAPON_ZOOM, PovScreenOverlayPass, povFlashAlpha, povVerticalFov, povZoomFov,
+  POV_WEAPON_ZOOM, PovScreenOverlayPass, povFlashAlpha, povIronsightOpacity, povVerticalFov, povZoomFov,
   solvePovCameraAngles, solvePovEyeHeight, solveViewmodelBobAndSway,
 } from './povOptics';
+
+it('evaluates the compiled AUG/shared lens and SG 553 glass opacity expressions', () => {
+  const shared = { mode: 'ironsightPower', exponent: 0.5 } as const;
+  const sg = { mode: 'ironsightScale', scale: 0.05 } as const;
+  expect([0, 0.75, 1].map((sight) => povIronsightOpacity(shared, sight))).toEqual([1, 0.5, 0]);
+  expect([0, 0.75, 1].map((sight) => povIronsightOpacity(sg, sight))).toEqual([0.05, 0.0125, 0]);
+});
 
 it.each([
   [9, 40, 10, true, [0.05, 0.05, 0.05]],

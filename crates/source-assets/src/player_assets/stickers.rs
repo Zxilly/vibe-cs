@@ -544,7 +544,7 @@ fn smoothstep(min: f32, max: f32, x: f32) -> f32 {
     x * x * (3.0 - 2.0 * x)
 }
 
-fn normalize(vector: [f32; 3]) -> [f32; 3] {
+pub(super) fn normalize(vector: [f32; 3]) -> [f32; 3] {
     let length = vector.iter().map(|x| x * x).sum::<f32>().sqrt();
     vector.map(|x| x / length.max(1e-6))
 }
@@ -580,13 +580,13 @@ fn fit_albedo(
     })
 }
 
-fn decode_normal([r, g]: [f32; 2]) -> [f32; 3] {
+pub(super) fn decode_normal([r, g]: [f32; 2]) -> [f32; 3] {
     let x = r + g - 256.0 / 255.0;
     let y = g - r;
     normalize([x, y, 1.0 - x.abs() - y.abs()])
 }
 
-fn encode_normal([x, y, z]: [f32; 3]) -> [u8; 4] {
+pub(super) fn encode_normal([x, y, z]: [f32; 3]) -> [u8; 4] {
     let sum = x.abs() + y.abs() + z.abs();
     let r = (x - y) / (2.0 * sum) + 128.0 / 255.0;
     let g = (x + y) / (2.0 * sum) + 128.0 / 255.0;
@@ -806,7 +806,7 @@ mod tests {
         super::super::with_source(&store, |source| {
             let path = "weapons/models/ak47/weapon_rif_ak47.vmdl";
             let model = super::super::read_model(source, path)?;
-            let meshes = super::super::weapon_body(&model, true);
+            let meshes = super::super::weapon_body(&model, Some(true));
             let stickers = Sticker::read(source, &source.read(path)?, &meshes, slots, 256)?;
             assert_eq!(stickers.len(), slots.len());
             let material = "materials/models/weapons/v_models/rif_ak47/ak47.vmat";
@@ -919,7 +919,7 @@ mod tests {
             let path = "weapons/models/ak47/weapon_rif_ak47.vmdl";
             let model = super::super::read_model(source, path)?;
             let model_bytes = source.read(path)?;
-            let meshes = super::super::weapon_body(&model, true);
+            let meshes = super::super::weapon_body(&model, Some(true));
             let schema = source.schema()?;
             for (name, finish) in [
                 ("antwerp2022/spir_gold", "gold"),

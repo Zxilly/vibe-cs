@@ -481,6 +481,7 @@ fn synthetic_model(weapon: bool) -> Vec<u8> {
         edge: 4,
         mips: vec![vec![200; 64], vec![100; 16], vec![50; 4]],
         surface: None,
+        normal: None,
     };
     skinned::encode(Assembled {
         role: ModelRole::ThirdPerson,
@@ -499,6 +500,7 @@ fn synthetic_model(weapon: bool) -> Vec<u8> {
         bones,
         inverse_binds,
         positions: [quad(0.0), quad(2.0)].concat(),
+        normals: vec![Some([0.0, 0.0, 1.0]); 8],
         uvs: [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]].repeat(2),
         joints: [
             [[0, 0, 0, 0]; 4],
@@ -541,6 +543,11 @@ fn synthetic_model(weapon: bool) -> Vec<u8> {
                     ..Default::default()
                 },
                 tint: [1.0, 0.5, 0.25],
+                sheen: None,
+                eyes: None,
+                distance_contrast: None,
+                opacity: None,
+                unlit: false,
                 alpha: Alpha::Test,
                 alpha_cutoff: 0.25,
                 additive: false,
@@ -552,6 +559,11 @@ fn synthetic_model(weapon: bool) -> Vec<u8> {
                 texture: Some(1),
                 surface: super::format::SurfaceMaps::default(),
                 tint: [1.0; 3],
+                sheen: None,
+                eyes: None,
+                distance_contrast: None,
+                opacity: None,
+                unlit: false,
                 alpha: Alpha::Opaque,
                 alpha_cutoff: 0.5,
                 additive: false,
@@ -733,7 +745,7 @@ fn refuses_a_model_whose_references_do_not_hold() {
 }
 
 #[test]
-fn smooths_normals_across_split_vertices() {
+fn keeps_authored_normals_across_split_vertices() {
     // A roof of two faces whose ridge vertices are split, as a seam splits them.
     let positions = vec![
         [0.0, -1.0, 0.0],
@@ -767,6 +779,11 @@ fn smooths_normals_across_split_vertices() {
             texture: None,
             surface: super::format::SurfaceMaps::default(),
             tint: [1.0; 3],
+            sheen: None,
+            eyes: None,
+            distance_contrast: None,
+            opacity: None,
+            unlit: false,
             alpha: Alpha::Opaque,
             alpha_cutoff: 0.5,
             additive: false,
@@ -775,18 +792,68 @@ fn smooths_normals_across_split_vertices() {
             label: None,
         }],
         positions,
+        normals: vec![
+            None,
+            Some([0.0, -0.6, 0.8]),
+            None,
+            None,
+            Some([0.0, 0.6, 0.8]),
+            None,
+            None,
+            None,
+        ],
         ..Assembled::default()
     };
     let view = ModelView::new(&skinned::encode(model).expect("model"), false);
     let normals = view.floats(view.model.normals, 24);
-    // The ridge, met from both faces, points straight up.
-    for ridge in [1, 2, 4, 7] {
+    // The two authored values at one point survive the seam.
+    assert_eq!(&normals[3..6], [0.0, -0.6, 0.8]);
+    assert_eq!(&normals[12..15], [0.0, 0.6, 0.8]);
+    // Missing normals use the welded topology at the other ridge vertex.
+    for ridge in [2, 7] {
         let normal = &normals[ridge * 3..ridge * 3 + 3];
         assert!(
             normal[0].abs() < 1e-6 && normal[1].abs() < 1e-6 && (normal[2] - 1.0).abs() < 1e-6,
             "{normal:?}"
         );
     }
+}
+
+#[test]
+fn held_body_selection_respects_masks_and_leaves_the_holster_to_its_own_mount() {
+    use crate::map_render::model::{Mesh, Model};
+
+    let mut model = Model::default();
+    model.mesh_groups = [
+        "body_@0_#&body_hd",
+        "body_@1_#&body_legacy",
+        "body_@2_#&body_hidden",
+        "autodefault",
+    ]
+    .map(str::to_owned)
+    .to_vec();
+    model.meshes = [(2, false), (1, true), (8, true), (1, true)]
+        .into_iter()
+        .enumerate()
+        .map(|(index, (mask, shown))| Mesh {
+            index,
+            shown,
+            groups: Some(mask),
+            name: String::new(),
+            skinned: true,
+            bones: Vec::new(),
+            draws: Vec::new(),
+        })
+        .collect();
+    let meshes = |legacy| {
+        super::weapon_body(&model, legacy)
+            .iter()
+            .map(|mesh| mesh.index)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(meshes(None), [1, 3]);
+    assert_eq!(meshes(Some(false)), [1, 3]);
+    assert_eq!(meshes(Some(true)), [0]);
 }
 
 #[test]

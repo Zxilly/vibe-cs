@@ -195,6 +195,11 @@ export interface MapMaterialEffects {
     readonly useSecondaryUv: boolean;
   } | null;
   readonly foliage?: {
+    readonly surface?: {
+      readonly normalRoughness: Triple;
+      readonly flipBackfaceNormals: boolean;
+      readonly disableTransmissiveShadows: boolean;
+    } | null;
     readonly transmissiveTexture: number | null;
     readonly useAlbedoForTransmissive: boolean;
     readonly backfaceNdotl: boolean;
@@ -891,6 +896,12 @@ function decode(buffer: ArrayBuffer): DecodedMapScene {
       foliage: optional(effects['foliage'], (entry) => {
         const foliage = object(entry);
         return {
+          surface: optional(foliage['surface'] ?? null, (entry) => {
+            const surface = object(entry);
+            return { normalRoughness: triple(surface['normalRoughness']),
+              flipBackfaceNormals: flag(surface['flipBackfaceNormals']),
+              disableTransmissiveShadows: flag(surface['disableTransmissiveShadows']) };
+          }),
           transmissiveTexture: optional(foliage['transmissiveTexture'], colourIndex),
           noiseMap: optional(foliage['noiseMap'], (index) => within(index, 0, foliageVolumes.length - 1)),
           useAlbedoForTransmissive: flag(foliage['useAlbedoForTransmissive']),

@@ -21,6 +21,8 @@ import { createCubeTexture, createReflectionTexture, createTexture, CUBE_EXTENSI
 import { mapVisibility } from './mapSceneVisibility';
 import { sourcePoint } from './sceneMath';
 import { createBakedLocalLightUniforms } from './mapLocalLights';
+import { bindFoliageProbes } from './mapFoliageShading';
+import type { MapActorProbeUniforms } from './mapActorProbes';
 import { MapAmbientEffectsRenderer, sampleMapWind, type MapAmbientBundle } from './mapAmbientEffects';
 import { SkyEffectsRenderer } from './skyEffects';
 import type { SmokeSunShadowUniforms } from './smokeSunShadows';
@@ -544,6 +546,7 @@ export function createMapSceneObjects(
   map: MapScene, clipping: Plane[], smokeShadows?: SmokeSunShadowUniforms, mapOutputLinear = { value: false },
   playerShadows?: PlayerSunShadowPass['uniforms'], pointLights?: DynamicPointLightUniforms,
   waterBlueNoise = { value: null as Texture | null },
+  lightProbes?: MapActorProbeUniforms,
 ): MapSceneObjects {
   const disposables: { dispose(): void }[] = [];
   const own = <T extends { dispose(): void }>(value: T): T => { disposables.push(value); return value; };
@@ -779,7 +782,8 @@ export function createMapSceneObjects(
     reflective: cube !== null || lighting.localIbl != null, fog: Boolean(hasFog) };
   const worldPass: SurfacePass = {
     ...shared, uniforms: { ...common, ...sun(lighting.sunDirection, lighting.sunColor), ...smokeShadows, ...playerShadows, ...pointLights,
-      ...localLights?.uniforms, ...wind(map.ambient) }, clipping,
+      ...localLights?.uniforms, ...wind(map.ambient),
+      ...(map.hasLightProbes && lightProbes !== undefined ? bindFoliageProbes(lightProbes) : {}) }, clipping,
     grid: { origin: map.origin, step: map.step }, worldScale: 1, sky: false, waterOpaqueScene,
     ...(sky?.batches.some((batch) => map.materials[batch.material]!.water !== null) ? { waterBlueNoise } : {}),
   };

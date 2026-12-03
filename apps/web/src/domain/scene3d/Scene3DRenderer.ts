@@ -350,7 +350,7 @@ export class Scene3DRenderer {
     if (map !== null) {
       // Nothing is uploaded yet, so a scene that cannot be drawn costs nothing.
       const objects = createMapSceneObjects(map, this.mapClipping, this.effects.smokeShadows, this.effects.linearOutput,
-        this.playerShadows.uniforms, this.combat.pointLights, this.waterBlueNoise);
+        this.playerShadows.uniforms, this.combat.pointLights, this.waterBlueNoise, this.figures.uniforms);
       drawable = [...objects.extensions].every((name) => this.renderer.extensions.has(name));
       if (drawable) {
         this.map = objects;

@@ -2,6 +2,8 @@ import { SMOKE_SUN_SHADOWS } from './smokeSunShadows';
 import { PLAYER_SUN_SHADOW_GLSL } from './playerSunShadows';
 import { MAP_BAKED_LOCAL_LIGHTS_GLSL } from './mapLocalLights';
 import { DYNAMIC_POINT_LIGHT_GLSL } from './combatEffects';
+import { DIRECTIONAL_ACTOR_PROBES, MAP_ACTOR_PROBES } from './mapActorProbes';
+import { FOLIAGE_TRANSMISSION_GLSL } from './mapFoliageShading';
 
 /**
  * GLSL of the map scene. One source for every surface, selected by defines (which
@@ -178,16 +180,16 @@ vec3 mapEnvironmentFresnel(vec3 f0, float noV, float roughness) {
   float square = grazing * grazing;
   return f0 + (max(vec3(1.0 - roughness), f0) - f0) * square * square * grazing;
 }
-#endif
-`;
-
-export const ENVIRONMENT_BRDF = `
-uniform sampler2D mapBrdf;
 vec3 mapSpecularDirection(vec3 n, vec3 view, float roughness) {
   float alpha = roughness * roughness;
   float smoothness = 1.0 - alpha;
   return normalize(mix(n, reflect(-view, n), smoothness * (sqrt(smoothness) + alpha)));
 }
+#endif
+`;
+
+export const ENVIRONMENT_BRDF = `
+uniform sampler2D mapBrdf;
 vec3 mapEnvironmentBrdf(vec3 f0, float noV, float roughness, out vec3 multi) {
   vec2 uv = vec2(roughness, sqrt(1.0 - clamp(noV, 0.0, 1.0))) * (63.0 / 64.0) + (0.5 / 64.0);
   vec2 brdf = textureLod(mapBrdf, uv, 0.0).rg;
@@ -1289,6 +1291,7 @@ ${has('MAP_LOCAL_REFLECTION') ? MAP_LOCAL_IBL_GLSL : ''}${has('MAP_FOG') ? MAP_F
 ${has('MAP_ENVIRONMENT_BRDF') ? ENVIRONMENT_BRDF : ''}
 ${has('MAP_PLAYER_SHADOWS') ? PLAYER_SUN_SHADOW_GLSL : ''}
 ${has('MAP_DYNAMIC_LIGHTS') ? DYNAMIC_POINT_LIGHT_GLSL : ''}
+${has('MAP_FOLIAGE_PROBES') ? MAP_ACTOR_PROBES + DIRECTIONAL_ACTOR_PROBES : ''}
 float mapSunVisibility(float baked, float noL, vec3 geometricNormal) {
   if (noL <= 0.0 || baked <= 0.001) return baked;
   #ifdef MAP_PLAYER_SHADOWS
@@ -1347,21 +1350,7 @@ vec3 mapSelfIllumination(vec3 baseColor) {
     * selfIllumLevels.y * exp2(selfIllumLevels.z);
 }
 #endif
-#ifdef MAP_FOLIAGE_TRANSMISSIVE
-#ifndef MAP_FOLIAGE_TRANSMISSIVE_ALBEDO
-  uniform sampler2D foliageTransmissiveMap;
-#endif
-vec3 mapFoliageTransmission(vec3 albedo, vec3 normal, float bakedSun) {
-  #ifdef MAP_FOLIAGE_TRANSMISSIVE_ALBEDO
-    vec3 transmissiveColor = albedo;
-  #else
-    vec3 transmissiveColor = texture2D(foliageTransmissiveMap, vMapUv).rgb * vTint.rgb;
-  #endif
-  float backlit = max(0.0, dot(-normal, sunDirection));
-  float sunVisibility = mapSunVisibility(bakedSun, backlit, normal);
-  return backlit * sunColor * sunVisibility * transmissiveColor;
-}
-#endif
+${FOLIAGE_TRANSMISSION_GLSL}
 #ifdef MAP_GLASS
 float glassFresnel(float cosine) {
   float rim = 1.0 - clamp(cosine, 0.0, 1.0);
@@ -1465,6 +1454,9 @@ export const FRAGMENT_OUTPUT = `
       #else
         vec3 normal = mapNormal();
       #endif
+      #ifdef MAP_FOLIAGE_SURFACE
+        normal = mapFoliageNormal(normal);
+      #endif
       float metalness = 0.0;
       #ifdef MAP_METALNESS
         #ifdef MAP_METALNESS_TEXTURE
@@ -1480,6 +1472,9 @@ export const FRAGMENT_OUTPUT = `
         outgoingLight = shadeMappedSurface(outgoingLight, normal, metalness);
       #else
         vec4 light = mapLighting();
+        #ifdef MAP_FOLIAGE_PROBES
+          light = mapFoliageProbeLight(light, normal);
+        #endif
         float lambert = max(dot(normal, sunDirection), 0.0);
         float sunVisibility = mapSunVisibility(light.a, lambert, normal);
         vec3 pointLight = mapPointLighting(normal);

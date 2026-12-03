@@ -8,8 +8,34 @@ use crate::{
     Result,
     map_scene::{Affine, Blend, OcclusionChannel, SurfaceLayer},
 };
+use serde::{Deserialize, Serialize};
 
 const IDENTITY: Affine = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0];
+
+/// Authored adjustments for the foliage shader's RG hemi-octahedral normal and B roughness.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct FoliageSurface {
+    pub(crate) normal_roughness: [f32; 3],
+    pub(crate) flip_backface_normals: bool,
+    pub(crate) disable_transmissive_shadows: bool,
+}
+
+pub(super) fn foliage(params: &Params<'_>) -> Result<Option<FoliageSurface>> {
+    let surface = FoliageSurface {
+        normal_roughness: [
+            params.number("g_fTextureNormalContrast", 1.0)?,
+            params.number("g_fTextureRoughnessContrast", 1.0)?,
+            params.number("g_fTextureRoughnessBrightness", 1.0)?,
+        ],
+        flip_backface_normals: !params.flag("F_DONT_FLIP_BACKFACE_NORMALS")?,
+        disable_transmissive_shadows: params.flag("F_DISABLE_TRANSMISSIVE_SHADOWS")?,
+    };
+    Ok((surface.normal_roughness != [1.0; 3]
+        || !surface.flip_backface_normals
+        || surface.disable_transmissive_shadows)
+        .then_some(surface))
+}
 
 fn layer(
     normal: Option<&str>,
@@ -196,4 +222,70 @@ fn generic(shader: &str, params: &Params<'_>, base: Affine) -> Result<SurfaceLay
         }
     }
     Ok(slot)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Kv3Value;
+
+    #[test]
+    fn reads_foliage_normal_and_roughness_controls_from_vmat() {
+        let parameter = |name: &str, field: &str, value| {
+            Kv3Value::Object(
+                [
+                    ("m_name".to_owned(), Kv3Value::String(name.to_owned())),
+                    (field.to_owned(), value),
+                ]
+                .into(),
+            )
+        };
+        let data = Kv3Value::Object(
+            [
+                (
+                    "m_floatParams".to_owned(),
+                    Kv3Value::Array(vec![
+                        parameter(
+                            "g_fTextureRoughnessBrightness",
+                            "m_flValue",
+                            Kv3Value::Float(1.511),
+                        ),
+                        parameter(
+                            "g_fTextureRoughnessContrast",
+                            "m_flValue",
+                            Kv3Value::Float(1.242),
+                        ),
+                    ]),
+                ),
+                (
+                    "m_intParams".to_owned(),
+                    Kv3Value::Array(vec![
+                        parameter(
+                            "F_DONT_FLIP_BACKFACE_NORMALS",
+                            "m_nValue",
+                            Kv3Value::Integer(1),
+                        ),
+                        parameter(
+                            "F_DISABLE_TRANSMISSIVE_SHADOWS",
+                            "m_nValue",
+                            Kv3Value::Integer(1),
+                        ),
+                    ]),
+                ),
+            ]
+            .into(),
+        );
+        assert_eq!(
+            foliage(&Params(&data)).unwrap(),
+            Some(FoliageSurface {
+                normal_roughness: [1.0, 1.242, 1.511],
+                flip_backface_normals: false,
+                disable_transmissive_shadows: true,
+            })
+        );
+        assert_eq!(
+            foliage(&Params(&Kv3Value::Object(Default::default()))).unwrap(),
+            None
+        );
+    }
 }

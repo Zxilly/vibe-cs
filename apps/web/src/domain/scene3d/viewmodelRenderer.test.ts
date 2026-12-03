@@ -1,8 +1,8 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-import { Matrix4, Mesh, ShaderLib, SkinnedMesh, Vector3, Vector4, type MeshBasicMaterial, type WebGLProgramParametersWithUniforms,
-  type WebGLRenderer } from 'three';
+import { Matrix4, Mesh, OrthographicCamera, ShaderLib, SkinnedMesh, Vector3, Vector4, WebGLRenderTarget,
+  type MeshBasicMaterial, type WebGLProgramParametersWithUniforms, type WebGLRenderer } from 'three';
 import { describe, expect, it, vi } from 'vitest';
 
 import { readPlayerKit, readSkinnedModel, type NativeActionClip, type PlayerPose } from '../../data/playerAssetBinary';
@@ -120,6 +120,40 @@ describe('first-person viewmodel pass', () => {
     expect(renderer.render).toHaveBeenCalledExactlyOnceWith(viewmodel.scene, viewmodel.camera);
     expect(renderer.clear).not.toHaveBeenCalled();
     viewmodel.dispose();
+  });
+
+  it('fits a 512px sun depth pass to both posed meshes and restores the color target', () => {
+    const { viewmodel, light } = setup();
+    light.sunDirection.value.set(1, 2, 3).normalize();
+    light.sunColor.value.setScalar(1);
+    viewmodel.setReplay([frame(100)], TICK_RATE);
+    viewmodel.update({ player: player(), tick: 100, cameraToWorld: CAMERA, leftHanded: true });
+    const { renderer, target } = apertureRenderer();
+    viewmodel.render(renderer as unknown as WebGLRenderer, 1728, 972);
+    expect(renderer.render).toHaveBeenCalledTimes(2);
+    const [shadowScene, camera] = renderer.render.mock.calls[0]!;
+    expect(camera).toBeInstanceOf(OrthographicCamera);
+    expect(shadowScene.children).toHaveLength(2);
+    const [shadowTarget] = renderer.setRenderTarget.mock.calls[0]!;
+    expect(shadowTarget).toBeInstanceOf(WebGLRenderTarget);
+    expect([shadowTarget.width, shadowTarget.height]).toEqual([512, 512]);
+    expect(renderer.setRenderTarget).toHaveBeenLastCalledWith(target, 0, 0);
+    expect(renderer.render).toHaveBeenLastCalledWith(viewmodel.scene, viewmodel.camera);
+    expect(renderer.autoClear).toBe(true);
+    expect(viewmodel.lighting.hasViewmodelSunShadow.value).toBe(true);
+    expect(viewmodel.lighting.viewmodelSunBias.value).toBeGreaterThan(0);
+    const sunInEyeSpace = light.sunDirection.value.clone().transformDirection(CAMERA.clone().invert());
+    expect(new Vector3(0, 0, 1).applyQuaternion(camera.quaternion).dot(sunInEyeSpace)).toBeCloseTo(1);
+    for (const mesh of viewmodel.scene.getObjectsByProperty('isMesh', true) as Mesh[]) {
+      const count = mesh.geometry.getAttribute('position').count;
+      for (let i = 0; i < count; i++) {
+        const point = mesh.getVertexPosition(i, new Vector3()).applyMatrix4(mesh.matrixWorld)
+          .applyMatrix4(viewmodel.lighting.viewmodelSunMatrix.value);
+        expect(Math.max(Math.abs(point.x), Math.abs(point.y), Math.abs(point.z))).toBeLessThanOrEqual(1);
+      }
+    }
+    viewmodel.dispose();
+    expect(viewmodel.lighting.viewmodelSunShadow.value).toBeNull();
   });
 
   it('projects the right-handed weapon to the lower right and mirrors the recorded left-handed pose', () => {

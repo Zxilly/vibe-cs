@@ -217,12 +217,7 @@ fn first_person_agents_and_weapon_surface_maps() {
             assert!(extra.iter().all(|name| name.contains("_TWIST")));
             assert!(weighted.len() - extra.len() >= 40);
             if glove.is_some() {
-                assert!(
-                    model
-                        .textures
-                        .iter()
-                        .any(|map| map.mips[0].width == 512 && map.mips[0].height == 512)
-                );
+                assert_first_person_surface(&bytes, false, true);
                 write(
                     &format!("agent_{character}_firstperson_gloves.vskm"),
                     &bytes,
@@ -243,7 +238,8 @@ fn first_person_agents_and_weapon_surface_maps() {
                 model
                     .materials
                     .iter()
-                    .filter(|m| m.surface.normal_roughness_in_blue)
+                    .filter(|m| m.surface.normal_roughness_in_blue
+                        || m.surface.roughness_metalness.is_some())
                     .count(),
                 model
                     .materials
@@ -288,18 +284,19 @@ fn first_person_agents_and_weapon_surface_maps() {
                 assert_eq!(surface.occlusion, Some(index));
                 let map = &model.textures[index];
                 assert_eq!(map.encoding, crate::container::Encoding::Rgba8);
-                assert_eq!(
-                    map.mips[0].width,
-                    if role == ModelRole::FirstPerson {
-                        512
-                    } else {
-                        256
-                    }
-                );
+                let limit = if role == ModelRole::FirstPerson {
+                    VIEWMODEL_EDGE
+                } else {
+                    WEAPON_EDGE
+                };
+                assert!(map.mips[0].width.max(map.mips[0].height) <= limit);
                 Some(index)
             })
             .collect::<Vec<_>>();
         assert!(!packed.is_empty());
+        if role == ModelRole::FirstPerson {
+            assert_first_person_surface(&bytes, true, item == AK);
+        }
         let joint = if item == AK { "clip" } else { "bolt_action" };
         let bone = model
             .skeleton
@@ -325,6 +322,107 @@ fn first_person_agents_and_weapon_surface_maps() {
     }
 }
 
+fn assert_first_person_surface(bytes: &[u8], weapon: bool, full_normal: bool) {
+    use super::skins::texture::Image;
+    use crate::{container::Encoding, vtex::VtexLevel};
+
+    let (model, binary) = parse_model(bytes, weapon).expect("VSKM v5");
+    assert_eq!(&bytes[..8], b"VSKM\x05\0\0\0");
+    assert!(bytes.len() < PLAYER_ASSET_MAX_BYTES);
+    let edge = |index: usize| {
+        let top = &model.textures[index].mips[0];
+        top.width.max(top.height)
+    };
+    let ranges = |index: usize| {
+        let texture = &model.textures[index];
+        let top = &texture.mips[0];
+        let format = match texture.encoding {
+            Encoding::Bc1 => 1,
+            Encoding::Bc3 => 2,
+            Encoding::Bc5 => 21,
+            Encoding::Bc7 => 20,
+            Encoding::Rgba8 => 4,
+            _ => panic!("unexpected player texture encoding {:?}", texture.encoding),
+        };
+        let image = Image::from_level(VtexLevel {
+            format,
+            width: top.width,
+            height: top.height,
+            data: binary[top.offset..top.offset + top.length].to_vec(),
+        })
+        .unwrap();
+        let mut lo = [f32::INFINITY; 4];
+        let mut hi = [f32::NEG_INFINITY; 4];
+        for y in 0_u16..64 {
+            for x in 0_u16..64 {
+                let sample =
+                    image.nearest((f32::from(x) + 0.5) / 64.0, (f32::from(y) + 0.5) / 64.0);
+                for (i, value) in sample.into_iter().enumerate() {
+                    lo[i] = lo[i].min(value);
+                    hi[i] = hi[i].max(value);
+                }
+            }
+        }
+        std::array::from_fn::<_, 4, _>(|i| hi[i] - lo[i])
+    };
+    let mut detailed = 0;
+    let mut high_res = 0;
+    for material in &model.materials {
+        let (Some(colour), Some(normal), Some(surface)) = (
+            material.texture,
+            material.surface.normal,
+            material.surface.roughness_metalness,
+        ) else {
+            continue;
+        };
+        assert_eq!(material.surface.occlusion, Some(surface));
+        let [nx, ny, ..] = ranges(normal);
+        let [roughness, metalness, ao, cloth] = ranges(surface);
+        let normal_detail = nx.max(ny) > 0.05;
+        let packed_detail = roughness > 0.05 && ao > 0.05 && (!weapon || metalness > 0.05);
+        if edge(colour) == VIEWMODEL_EDGE
+            && edge(surface) == VIEWMODEL_EDGE
+            && packed_detail
+            && (!full_normal || edge(normal) == VIEWMODEL_EDGE && normal_detail)
+        {
+            high_res += 1;
+        }
+        if normal_detail {
+            detailed += 1;
+        }
+        println!(
+            "  colour/normal/RMA edges={}/{}/{}: normal Δ=({nx:.3}, {ny:.3}), roughness Δ={roughness:.3}, metalness Δ={metalness:.3}, AO Δ={ao:.3}, cloth Δ={cloth:.3}",
+            edge(colour),
+            edge(normal),
+            edge(surface)
+        );
+    }
+    assert!(
+        detailed > 0 && high_res > 0,
+        "viewmodel material has no authored normal, roughness and AO contrast"
+    );
+}
+
+#[test]
+#[ignore = "requires VIBE_CS2_INSTALL pointing at a real CS2 installation"]
+fn first_person_weapon_tier_fits_the_asset_limit() {
+    let store = install();
+    let mut largest = (0, 0);
+    for item in DEMO_WEAPONS {
+        let bytes = store
+            .build_first_person_weapon(item, None, [None; 5], false, false, None)
+            .unwrap_or_else(|error| panic!("first-person weapon {item}: {error}"));
+        assert!(bytes.len() < PLAYER_ASSET_MAX_BYTES);
+        largest = largest.max((bytes.len(), item));
+    }
+    println!(
+        "{} stock viewmodels: largest item {} at {} bytes",
+        DEMO_WEAPONS.len(),
+        largest.1,
+        largest.0
+    );
+}
+
 #[test]
 #[ignore = "requires VIBE_CS2_INSTALL pointing at a real CS2 installation"]
 fn third_person_agent_replaces_default_hands_with_painted_gloves() {
@@ -335,20 +433,42 @@ fn third_person_agent_replaces_default_hands_with_painted_gloves() {
         let painted =
             build_agent_appearance(&store, character, Some(2), Some((5030, 10018, 21, 0.15)))
                 .expect("third-person Sport Gloves with Superconductor");
+        let unpainted = build_agent_appearance(&store, character, Some(2), Some((5030, 0, 0, 0.0)))
+            .expect("third-person Sport Gloves without a finish");
+        write(
+            if character == SAS {
+                "ctm_sas.vskm"
+            } else {
+                "tm_phoenix.vskm"
+            },
+            &default,
+        );
         let (default, _) = parse_model(&default, false).expect("default model");
         let (bare, _) = parse_model(&bare, false).expect("masked model");
-        let (painted, _) = parse_model(&painted, false).expect("painted model");
+        let (painted, painted_bytes) = parse_model(&painted, false).expect("painted model");
+        let (unpainted, unpainted_bytes) = parse_model(&unpainted, false).expect("unpainted model");
         assert!(bare.vertex_count < default.vertex_count);
         assert!(painted.vertex_count > bare.vertex_count);
         assert_eq!(painted.skeleton.bones, default.skeleton.bones);
-        assert_eq!(
-            painted
-                .materials
-                .iter()
-                .filter(|material| matches!(material.metal, format::Metal::Alpha))
-                .count(),
-            2
-        );
+        assert_eq!(painted.vertex_count, unpainted.vertex_count);
+        assert_eq!(painted.materials.len(), unpainted.materials.len());
+        let changed_colours = painted
+            .materials
+            .iter()
+            .zip(&unpainted.materials)
+            .filter(|(paint, base)| {
+                let (Some(paint_index), Some(unpainted_index)) = (paint.texture, base.texture)
+                else {
+                    return false;
+                };
+                let painted_mip = &painted.textures[paint_index].mips[0];
+                let unpainted_mip = &unpainted.textures[unpainted_index].mips[0];
+                painted_bytes[painted_mip.offset..painted_mip.offset + painted_mip.length]
+                    != unpainted_bytes
+                        [unpainted_mip.offset..unpainted_mip.offset + unpainted_mip.length]
+            })
+            .count();
+        assert_eq!(changed_colours, 2, "both glove colours are baked");
     }
 }
 

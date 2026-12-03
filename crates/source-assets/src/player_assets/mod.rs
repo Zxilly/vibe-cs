@@ -34,8 +34,8 @@ use skins::{PaintBake, PaintKit, bake_glove_paint, bake_paint};
 /// Parts of the cache keys: raise one whenever the same packages would give
 /// different bytes of that kind.
 pub const PLAYER_KIT_REVISION: u32 = 4;
-pub const AGENT_REVISION: u32 = 5;
-pub const WEAPON_REVISION: u32 = 12;
+pub const AGENT_REVISION: u32 = 6;
+pub const WEAPON_REVISION: u32 = 13;
 /// No player asset is larger.
 pub const PLAYER_ASSET_MAX_BYTES: usize = 64 * 1024 * 1024;
 
@@ -43,7 +43,7 @@ pub const PLAYER_ASSET_MAX_BYTES: usize = 64 * 1024 * 1024;
 const AGENT_EDGE: u32 = 512;
 /// The same for weapons, and the edge of a skin bake.
 const WEAPON_EDGE: u32 = 256;
-const VIEWMODEL_EDGE: u32 = 512;
+const VIEWMODEL_EDGE: u32 = 1024;
 const LEGACY_BODY: &str = "body_legacy";
 const HD_BODY: &str = "body_hd";
 const WEAPON_ROOT: &str = "weapon";
@@ -167,7 +167,12 @@ fn build_agent_for_role(
                 Ok(group_meshes(gloves, groups, role))
             })
             .transpose()?;
-        let mut parts = vec![(&model, meshes.as_slice(), AGENT_EDGE)];
+        let arms_edge = if first_person {
+            VIEWMODEL_EDGE
+        } else {
+            AGENT_EDGE
+        };
+        let mut parts = vec![(&model, meshes.as_slice(), arms_edge)];
         if let Some((glove_model, glove_meshes)) = glove_model.as_ref().zip(glove_meshes.as_ref()) {
             parts.push((glove_model, glove_meshes.as_slice(), colour.edge));
         }
@@ -328,12 +333,12 @@ fn build_weapon_for_role(
             .iter()
             .position(|bone| bone.name.eq_ignore_ascii_case(WEAPON_ROOT))
             .ok_or_else(|| MODEL.invalid(format!("item {item} has no bone {WEAPON_ROOT}")))?;
-        let decals = stickers::Sticker::read(source, &model_bytes, &meshes, sticker_slots)?;
         let edge = if role == ModelRole::FirstPerson {
             VIEWMODEL_EDGE
         } else {
             WEAPON_EDGE
         };
+        let decals = stickers::Sticker::read(source, &model_bytes, &meshes, sticker_slots, edge)?;
         let colour = Painted {
             source,
             stickers: &decals,

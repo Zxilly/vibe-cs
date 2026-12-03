@@ -13,7 +13,7 @@ const MAX_CACHED_BLOCKS: usize = 512 * 512;
 type BlockDecoder = fn(&[u8], &mut [u32]);
 
 #[derive(Debug)]
-pub(super) struct Image {
+pub(in crate::player_assets) struct Image {
     width: u32,
     height: u32,
     texels: Texels,
@@ -38,7 +38,7 @@ enum Texels {
 }
 
 impl Image {
-    pub(super) fn from_level(level: VtexLevel) -> Result<Self> {
+    pub(in crate::player_assets) fn from_level(level: VtexLevel) -> Result<Self> {
         let VtexLevel {
             format,
             width,
@@ -93,14 +93,17 @@ impl Image {
     }
 
     /// An image of RGBA8 texels, row major.
-    #[cfg(test)]
-    pub(super) fn rgba8(width: u32, height: u32, texels: Vec<u8>) -> Self {
+    pub(in crate::player_assets) fn rgba8(width: u32, height: u32, texels: Vec<u8>) -> Self {
         assert_eq!(texels.len(), width as usize * height as usize * 4);
         Self {
             width,
             height,
             texels: Texels::Rgba8(texels),
         }
+    }
+
+    pub(super) fn edge(&self) -> u32 {
+        self.width.max(self.height)
     }
 
     /// The texel at `(x, y)`, each channel in 0..1 (floats as stored).
@@ -157,7 +160,12 @@ impl Image {
     }
 
     /// Samples an sRGB view, decoding the colour channels before filtering.
-    pub(super) fn sample_srgb(&self, u: f32, v: f32, clamp: [bool; 2]) -> [f32; 4] {
+    pub(in crate::player_assets) fn sample_srgb(
+        &self,
+        u: f32,
+        v: f32,
+        clamp: [bool; 2],
+    ) -> [f32; 4] {
         self.sample_with::<true>(u, v, clamp)
     }
 
@@ -210,7 +218,7 @@ impl Image {
         clippy::cast_precision_loss,
         reason = "texel coordinates are wrapped into the image before conversion"
     )]
-    pub(super) fn nearest(&self, u: f32, v: f32) -> [f32; 4] {
+    pub(in crate::player_assets) fn nearest(&self, u: f32, v: f32) -> [f32; 4] {
         let x = (u.rem_euclid(1.0) * self.width as f32) as u32;
         let y = (v.rem_euclid(1.0) * self.height as f32) as u32;
         self.texel::<false>(x.min(self.width - 1), y.min(self.height - 1))
@@ -219,7 +227,7 @@ impl Image {
 
 static SRGB_TABLE: OnceLock<[f32; 256]> = OnceLock::new();
 
-pub(super) fn srgb_to_linear(value: f32) -> f32 {
+pub(in crate::player_assets) fn srgb_to_linear(value: f32) -> f32 {
     if value <= 0.04045 {
         value / 12.92
     } else {
@@ -227,7 +235,7 @@ pub(super) fn srgb_to_linear(value: f32) -> f32 {
     }
 }
 
-pub(super) fn linear_to_srgb(value: f32) -> f32 {
+pub(in crate::player_assets) fn linear_to_srgb(value: f32) -> f32 {
     if value <= 0.003_130_8 {
         value * 12.92
     } else {

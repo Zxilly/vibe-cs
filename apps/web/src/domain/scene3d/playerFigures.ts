@@ -9,11 +9,12 @@ import {
   type MeshBasicMaterial, type Object3D, type Texture,
 } from 'three';
 
-import type { MapActorLighting, MapLighting } from '../../data/mapSceneBinary';
+import type { MapActorLighting, MapLighting, MapLightProbe } from '../../data/mapSceneBinary';
 import { weaponAssetKey, type AgentAssetKey } from '../../data/playerAssets';
 import type { ModelAttachment, NativeActionClip, NativePlayerKit, PlayerKitSkeleton, PlayerPoseTrack, PlayerSkeleton, SkinnedModel } from '../../data/playerAssetBinary';
 import type { ReplayFrameRecord, ReplayPlayerRecord } from '../../shared/desktop/dto';
 import { tonemapCurve } from './mapSceneMath';
+import { setActorLightProbeVolume } from './mapActorProbes';
 import type { DynamicPointLightUniforms } from './combatEffects';
 import { createBc5Fallback, createTexture, textureExtension } from './mapSceneTextures';
 import { activeInventoryItem, inventoryWeaponKey, playerAgentKey, playerWeaponKey } from './playerLooks';
@@ -355,6 +356,10 @@ export class PlayerFigures {
     this.uniforms.hasActorProbes.value = this.probeTexture !== null;
   }
 
+  setLightProbeVolume(probes: readonly MapLightProbe[] | null): void {
+    setActorLightProbeVolume(this.uniforms, probes);
+  }
+
   /** Null while assets load or when they are unavailable: then no figure is drawn. */
   setModels(models: PlayerModels | null): void {
     if (models?.kit !== this.models?.kit) {
@@ -578,6 +583,7 @@ export class PlayerFigures {
 
   dispose(): void {
     this.setLighting(null);
+    this.setLightProbeVolume(null);
     for (const figure of this.figures) figure.undress();
     this.figures.clear();
     this.actors.clear();

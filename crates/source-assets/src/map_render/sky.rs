@@ -6,8 +6,8 @@
 //! de4b5fd2bcd5897e56ac887f71e3ea8333281d86 (MIT).
 //! See ../../licenses/ValveResourceFormat-MIT.txt.
 //!
-//! Not drawn: the haze and glow cards of the 3D skybox, fog, and the sun disc
-//! parameters of the sky material.
+//! The sky pass extracts effect sheets from the world separately from the
+//! backdrop's sun disc parameters.
 use super::{
     AssetSource, BatchLight, LightingFallback, MapRender, entities::Entity, probes, world,
 };
@@ -17,6 +17,13 @@ use crate::{
     material::srgb_to_linear,
     read_vtex_cube,
 };
+
+#[path = "sky_effects.rs"]
+#[allow(
+    dead_code,
+    reason = "consumed when the sky effect pass is wired to the scene artifact"
+)]
+pub(crate) mod effects;
 
 /// Larger sky faces are not shipped.
 const MAX_BACKDROP_EDGE: u32 = 512;

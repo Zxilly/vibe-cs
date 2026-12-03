@@ -97,8 +97,15 @@ describe('sliceReplay', () => {
   it('indexes exact combat ticks by affected player within the selected range', () => {
     const tick = 149_040;
     const hurt = { tick, victim_player_id: 'kael', attacker_player_id: 'sable', hitgroup: 1, damage: 100, armor_damage: 3, headshot: true };
-    const death = { tick, victim_player_id: 'kael', attacker_player_id: 'sable', hitgroup: 1, weapon_item: 7,
-      headshot: true, penetrated: 0, noscope: false, throughsmoke: false };
+    const death: ReplayPayload['death_events'][number] = { tick, victim_player_id: 'kael', attacker_player_id: 'sable',
+      hitgroup: 1, weapon_item: 7, headshot: true, penetrated: 0, noscope: false, throughsmoke: false,
+      ragdoll: {
+        victim_position: [13.03125, -5, 64], attacker_position: [3, -5, 64],
+        ragdoll_origin: null, ragdoll_velocity: [40, 0, -12], ragdoll_force: [1, 0, 0],
+        force_is_direction: true, impact_position: null, force_bone: null,
+        death_yaw: null, death_pose: null, death_frame: null,
+      },
+    };
     const thrown = { tick, player_id: 'sable', kind: 'flash' as const, strength: 1 };
     const slice = sliceReplay({ ...REPLAY, hurt_events: [{ ...hurt, tick: tick - 1 }, hurt], death_events: [death],
       grenade_throw_events: [thrown] }, { startTick: tick, endTick: tick + 30 })!;
@@ -106,6 +113,7 @@ describe('sliceReplay', () => {
     expect(slice.hurtEventsByPlayer.get('kael')).toEqual([hurt]);
     expect(slice.hurtEventsByPlayer.get('sable')).toEqual([hurt]);
     expect(slice.deathEventsByPlayer.get('kael')).toEqual([death]);
+    expect(slice.deathEventsByPlayer.get('kael')?.[0]?.ragdoll).toBe(death.ragdoll);
     expect(slice.grenadeThrowEventsByPlayer.get('sable')).toEqual([thrown]);
   });
 

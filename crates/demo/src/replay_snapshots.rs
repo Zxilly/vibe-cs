@@ -368,7 +368,7 @@ pub(crate) fn read_player_snapshots(
         .iter()
         .map(|sample| sample.steam_id)
         .collect::<HashSet<_>>();
-    let (traces, combat) = match (ticks.first(), ticks.last()) {
+    let (traces, mut combat) = match (ticks.first(), ticks.last()) {
         (Some(&first), Some(&last)) => (
             crate::replay_bullet_traces::collect(&output.game_events, first, last, tick_rate),
             crate::replay_combat::collect(&output.game_events, [first, last], |id| {
@@ -378,6 +378,7 @@ pub(crate) fn read_player_snapshots(
         ),
         _ => (Vec::new(), crate::replay_combat::CombatEvents::default()),
     };
+    crate::replay_deaths::attach(bytes, &mut combat.death, tick_rate, cancellation)?;
     Ok(ReplaySnapshots {
         players: snapshots,
         fires,
@@ -523,6 +524,79 @@ fn decode_equipment(words: &[u32]) -> Option<ReplayInventory> {
 #[cfg(test)]
 mod equipment_tests {
     use super::*;
+
+    #[test]
+    #[ignore = "requires VIBE_CS_REAL_DEMO_DIR and the Cologne final Mirage demo"]
+    fn mirage_combat_packets_at_palace() {
+        const VISIBLE: [(u64, &str); 4] = [
+            (76561197960690195, "FalleN"),
+            (76561198058500492, "KSCERATO"),
+            (76561198134401925, "YEKINDAR"),
+            (76561197996678278, "TeSeS"),
+        ];
+        let directory =
+            std::path::PathBuf::from(std::env::var_os("VIBE_CS_REAL_DEMO_DIR").unwrap());
+        let bytes = std::fs::read(directory.join("furia-vs-falcons-m1-mirage.dem")).unwrap();
+        let ticks = demoparser::first_pass::frameparser::FrameParser::packet_ticks(&bytes, 2_000_000)
+            .unwrap()
+            .into_iter()
+            .filter(|tick| (47280..=47800).contains(tick))
+            .map(|tick| u64::try_from(tick).unwrap())
+            .collect::<Vec<_>>();
+        let sample = read_player_snapshots(
+            &bytes,
+            &ticks,
+            &[],
+            &ParseCancellation::default(),
+            8192,
+            64.,
+        )
+        .unwrap();
+        assert_eq!(
+            sample.combat.death.iter().map(|death| death.tick).collect::<Vec<_>>(),
+            [47281, 47335, 47770],
+        );
+        for death in &sample.combat.death {
+            println!("{death:?}");
+            let physics = death.ragdoll.as_ref().expect("killing-packet evidence");
+            let player = death.victim_player_id.parse::<u64>().unwrap();
+            let victim = sample.players.iter().find(|row| row.tick == death.tick && row.steam_id == player).unwrap();
+            assert_eq!(physics.victim_position.map(f64::from), victim.position);
+            assert!(physics.ragdoll_origin.is_some());
+            assert!(physics.ragdoll_velocity.is_some());
+            assert!(physics.ragdoll_force.is_some() && !physics.force_is_direction);
+            assert!(physics.death_yaw.is_some());
+            assert!(physics.death_pose.is_none() && physics.death_frame.is_none());
+        }
+        for hurt in &sample.combat.hurt {
+            println!("{hurt:?}");
+        }
+        for fire in &sample.fires {
+            if (47400..=47800).contains(&fire.tick) {
+                println!("{fire:?}");
+            }
+        }
+        for row in &sample.players {
+            let Some((_, name)) = VISIBLE.iter().find(|(id, _)| *id == row.steam_id) else {
+                continue;
+            };
+            println!(
+                "{} {} {} alive={} hp={} pos={:?} yaw={} pitch={} duck={} item={:?} active={:?} flash={}",
+                row.tick, name, row.side.as_str(), row.life_state == 0 && row.health > 0,
+                row.health, row.position, row.yaw, row.pitch, row.duck, row.weapon_item,
+                row.motion.active_weapon_entity, row.motion.flash_remaining,
+            );
+        }
+        let before = sample.players.iter().find(|row| row.tick == 47769 && row.steam_id == VISIBLE[3].0).unwrap();
+        let killed = sample.players.iter().find(|row| row.tick == 47770 && row.steam_id == VISIBLE[3].0).unwrap();
+        assert_eq!((before.health, before.weapon_item, before.motion.flash_remaining), (79, Some(16), 0.0));
+        assert_eq!((killed.health, killed.weapon_item, killed.motion.flash_remaining), (0, None, 0.0));
+        assert!(sample.combat.hurt.iter().any(|hurt| hurt.tick == 47770 && hurt.headshot && hurt.damage == 142));
+        let native = sample.combat.death.last().unwrap().ragdoll.as_ref().unwrap();
+        assert_eq!(native.ragdoll_origin, Some([-500.15933, -1324.3193, -159.96875]));
+        assert_eq!(native.ragdoll_force, Some([29854.664, -9045.922, 557.04205]));
+        assert_eq!(native.force_bone, Some(7));
+    }
 
     #[test]
     #[ignore = "requires VIBE_CS_REAL_DEMO_DIR and the Cologne final Mirage demo"]

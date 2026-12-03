@@ -1,6 +1,7 @@
-/** ARPL v12 whole-replay decoder. */
+/** ARPL v13 whole-replay decoder. */
 import { t } from '@lingui/core/macro';
 import type { ReplayInventory } from '../shared/desktop/generated/ReplayInventory';
+import type { ReplayRagdoll } from '../shared/desktop/generated/ReplayRagdoll';
 
 import { inflateVerified, MAXIMUM_BINARY_BYTES } from './compressedBinary';
 import type {
@@ -142,6 +143,32 @@ function readMotion(reader: Reader, tick: number): ReplayMotion | undefined {
   };
 }
 
+function readRagdoll(reader: Reader, hasAttacker: boolean): ReplayRagdoll {
+  const flags = reader.u16();
+  if (flags > 0x3ff || (!hasAttacker && (flags & 1))) invalid();
+  const vector = (maximum = Infinity): [number, number, number] => {
+    const point: [number, number, number] = [reader.f32(), reader.f32(), reader.f32()];
+    if (point.some((axis) => !Number.isFinite(axis) || Math.abs(axis) > maximum)) invalid();
+    return point;
+  };
+  const victim_position = vector(1_000_000);
+  const attacker_position = flags & 1 ? vector(1_000_000) : null;
+  const ragdoll_origin = flags & 2 ? vector(1_000_000) : null;
+  const ragdoll_velocity = flags & 4 ? vector() : null;
+  const ragdoll_force = flags & 8 ? vector() : null;
+  const impact_position = flags & 16 ? vector(1_000_000) : null;
+  const force_bone = flags & 32 ? reader.i16() : null;
+  const death_yaw = flags & 64 ? reader.f32() : null;
+  if (death_yaw !== null && !(Math.abs(death_yaw) <= 360)) invalid();
+  const death_pose = flags & 128 ? reader.i16() : null;
+  const death_frame = flags & 256 ? reader.i16() : null;
+  const force_is_direction = Boolean(flags & 512);
+  if (force_is_direction && (attacker_position === null || ragdoll_force === null
+    || Math.abs(ragdoll_force.reduce((sum, axis) => sum + axis * axis, 0) - 1) > 0.001)) invalid();
+  return { victim_position, attacker_position, ragdoll_origin, ragdoll_velocity, ragdoll_force,
+    force_is_direction, impact_position, force_bone, death_yaw, death_pose, death_frame };
+}
+
 function readCombatEvents(
   reader: Reader,
   fidelity: ReplayFidelityMetadata,
@@ -176,10 +203,11 @@ function readCombatEvents(
     const group = reader.u8();
     const penetrated = reader.u8();
     const flags = reader.u8();
-    if (item === 0xffff || flags > 7) invalid();
+    if (item === 0xffff || flags > 15) invalid();
     return { tick, victim_player_id, attacker_player_id, weapon_item: item === 0 ? null : item,
       hitgroup: group === 0xff ? null : group, penetrated, headshot: Boolean(flags & 1),
-      noscope: Boolean(flags & 2), throughsmoke: Boolean(flags & 4) };
+      noscope: Boolean(flags & 2), throughsmoke: Boolean(flags & 4),
+      ...(flags & 8 ? { ragdoll: readRagdoll(reader, attacker_player_id !== null) } : {}) };
   });
   const grenade_throw_events = table((tick): ReplayGrenadeThrowEvent => {
     const player_id = actor(reader.u8());
@@ -262,7 +290,7 @@ function readInventory(value: unknown): ReplayInventory | undefined {
 export async function decodeReplayBinary(buffer: ArrayBuffer): Promise<ReplayPayload> {
   if (buffer.byteLength < 16 || buffer.byteLength > MAXIMUM_BINARY_BYTES) invalid();
   const header = new DataView(buffer);
-  if (header.getUint32(0, true) !== 0x4c505241 || header.getUint16(4, true) !== 12 || header.getUint16(6, true) !== 1) throw new Error(t`不支持的二进制回放格式`);
+  if (header.getUint32(0, true) !== 0x4c505241 || header.getUint16(4, true) !== 13 || header.getUint16(6, true) !== 1) throw new Error(t`不支持的二进制回放格式`);
   const reader = new Reader(await inflateVerified(new Uint8Array(buffer, 16), header.getUint32(8, true), header.getUint32(12, true)));
   const cache = cacheMetadata(reader.json());
   const fidelity = fidelityMetadata(reader.json());

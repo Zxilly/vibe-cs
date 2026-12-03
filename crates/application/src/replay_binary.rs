@@ -1,4 +1,4 @@
-//! ARPL v12, the only whole-replay wire: shared identities/strings, a palette of
+//! ARPL v13, the only whole-replay wire: shared identities/strings, a palette of
 //! player looks (side, character, active weapon item and paint) and a bounded
 //! zlib payload. Coordinates use 1/16-unit deltas; angles use 1/128 degree;
 //! the crouch amount uses 1/255 steps. Inferno flames are deltas chained from
@@ -14,7 +14,7 @@ use vibe_cs_domain::{
     REPLAY_MAX_EFFECT_RECORDS, REPLAY_MAX_FLAMES, REPLAY_MAX_FRAMES, REPLAY_MAX_PLAYER_RECORDS,
     REPLAY_MAX_WEAPON_FIRES, REPLAY_MAX_WEAPON_FIRES_PER_FRAME, ReplayGrenadeKind,
     ReplayInputState, ReplayInventory, ReplayMotion, ReplayPaint, ReplayPlayer,
-    ReplayProjectilePhase, ReplaySide, ReplaySmokeKeyframe,
+    ReplayProjectilePhase, ReplayRagdoll, ReplaySide, ReplaySmokeKeyframe,
 };
 
 use crate::{ApiError, ApiResult, ReplayPayload};
@@ -304,6 +304,39 @@ fn write_motion(writer: &mut Writer, motion: Option<ReplayMotion>, tick: u64) ->
     Ok(())
 }
 
+fn write_ragdoll(writer: &mut Writer, ragdoll: &ReplayRagdoll) -> ApiResult<()> {
+    let vectors = [
+        ragdoll.attacker_position,
+        ragdoll.ragdoll_origin,
+        ragdoll.ragdoll_velocity,
+        ragdoll.ragdoll_force,
+        ragdoll.impact_position,
+    ];
+    let flags = vectors.iter().enumerate().fold(0, |flags, (index, vector)| {
+        flags | (u16::from(vector.is_some()) << index)
+    }) | (u16::from(ragdoll.force_bone.is_some()) << 5)
+        | (u16::from(ragdoll.death_yaw.is_some()) << 6)
+        | (u16::from(ragdoll.death_pose.is_some()) << 7)
+        | (u16::from(ragdoll.death_frame.is_some()) << 8)
+        | (u16::from(ragdoll.force_is_direction) << 9);
+    writer.u16(flags)?;
+    for vector in std::iter::once(ragdoll.victim_position).chain(vectors.into_iter().flatten()) {
+        for axis in vector {
+            writer.push(&axis.to_le_bytes())?;
+        }
+    }
+    if let Some(bone) = ragdoll.force_bone {
+        writer.push(&bone.to_le_bytes())?;
+    }
+    if let Some(yaw) = ragdoll.death_yaw {
+        writer.push(&yaw.to_le_bytes())?;
+    }
+    for pose in [ragdoll.death_pose, ragdoll.death_frame].into_iter().flatten() {
+        writer.push(&pose.to_le_bytes())?;
+    }
+    Ok(())
+}
+
 fn write_combat_events(
     writer: &mut Writer,
     payload: &ReplayPayload,
@@ -339,7 +372,11 @@ fn write_combat_events(
         writer.u8(event.penetrated)?;
         writer.u8(u8::from(event.headshot)
             | (u8::from(event.noscope) << 1)
-            | (u8::from(event.throughsmoke) << 2))?;
+            | (u8::from(event.throughsmoke) << 2)
+            | (u8::from(event.ragdoll.is_some()) << 3))?;
+        if let Some(ragdoll) = &event.ragdoll {
+            write_ragdoll(writer, ragdoll)?;
+        }
     }
     writer.count(payload.grenade_throw_events.len())?;
     for event in &payload.grenade_throw_events {
@@ -639,7 +676,7 @@ fn encode_binary_replay(payload: &ReplayPayload) -> ApiResult<Vec<u8>> {
         }
     }
     write_combat_events(&mut writer, payload, &identities)?;
-    let mut header = b"ARPL\x0c\0\x01\0".to_vec();
+    let mut header = b"ARPL\x0d\0\x01\0".to_vec();
     header.extend_from_slice(
         &u32::try_from(writer.bytes.len())
             .map_err(|_| invalid("replay payload overflow"))?
@@ -902,6 +939,19 @@ mod tests {
                 penetrated: 2,
                 noscope: false,
                 throughsmoke: true,
+                ragdoll: Some(ReplayRagdoll {
+                    victim_position: [42.03125, -12.015625, 64.125],
+                    attacker_position: Some([40.25, -10.5, 64.]),
+                    ragdoll_origin: Some([42.125, -12., 63.]),
+                    ragdoll_velocity: Some([120., 3., -36.]),
+                    ragdoll_force: Some([24., -20., 71.5]),
+                    force_is_direction: false,
+                    impact_position: Some([41.75, -12., 128.125]),
+                    force_bone: Some(6),
+                    death_yaw: Some(-97.25),
+                    death_pose: Some(15),
+                    death_frame: Some(3),
+                }),
             }],
             grenade_throw_events: vec![ReplayGrenadeThrowEvent {
                 tick: 9,
@@ -983,6 +1033,24 @@ mod tests {
     }
 
     #[test]
+    fn rejects_invalid_death_physics() {
+        let mut replay = fixture();
+        let evidence = replay.death_events[0].ragdoll.as_mut().unwrap();
+        evidence.ragdoll_velocity = Some([f32::INFINITY, 0., 0.]);
+        assert!(encode_binary_replay(&replay).is_err());
+
+        let evidence = replay.death_events[0].ragdoll.as_mut().unwrap();
+        evidence.ragdoll_velocity = None;
+        evidence.force_is_direction = true;
+        assert!(encode_binary_replay(&replay).is_err());
+
+        replay.death_events[0].ragdoll.as_mut().unwrap().ragdoll_force = Some([1., 0., 0.]);
+        assert!(encode_binary_replay(&replay).is_ok());
+        replay.death_events[0].attacker_player_id = None;
+        assert!(encode_binary_replay(&replay).is_err());
+    }
+
+    #[test]
     fn rejects_out_of_bucket_and_unidentified_weapon_fires() {
         for (tick, player_id) in [
             (8, "76561198000000001"),
@@ -997,9 +1065,9 @@ mod tests {
     }
 
     #[test]
-    fn v12_contains_one_versioned_compressed_envelope() {
+    fn v13_contains_one_versioned_compressed_envelope() {
         let bytes = encode_binary_replay(&fixture()).unwrap();
-        assert_eq!(&bytes[..8], b"ARPL\x0c\0\x01\0");
+        assert_eq!(&bytes[..8], b"ARPL\x0d\0\x01\0");
         let expected = u32::from_le_bytes(bytes[8..12].try_into().unwrap()) as usize;
         let payload = {
             let mut out = Vec::with_capacity(expected + 1);
@@ -1109,7 +1177,7 @@ mod tests {
 
     #[test]
     #[ignore = "explicit cross-language fixture regeneration"]
-    fn export_v12_browser_fixture() {
+    fn export_v13_browser_fixture() {
         std::fs::write(
             std::env::var("VIBE_ARPL_FIXTURE").unwrap(),
             encode_binary_replay(&fixture()).unwrap(),
@@ -1119,7 +1187,7 @@ mod tests {
 
     #[test]
     #[ignore = "requires the Cologne Mirage replay_probe JSON and an output location"]
-    fn export_real_v12_for_browser() {
+    fn export_real_v13_for_browser() {
         use sha2::{Digest, Sha256};
 
         const V11_WIRE_BYTES: usize = 31_091_022;
@@ -1249,7 +1317,7 @@ mod tests {
         let bytes = encode_binary_replay(&payload(replay)).unwrap();
         let inflated = u32::from_le_bytes(bytes[8..12].try_into().unwrap());
         eprintln!(
-            "ARPL v12 wire={} inflated={inflated}; v11 wire baseline={V11_WIRE_BYTES}",
+            "ARPL v13 wire={} inflated={inflated}; v11 wire baseline={V11_WIRE_BYTES}",
             bytes.len()
         );
         assert!(bytes.len() * 100 <= V11_WIRE_BYTES * 115);

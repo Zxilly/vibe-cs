@@ -6,7 +6,7 @@ import { describe, expect, it } from 'vitest';
 import { crc32 } from './compressedBinary';
 import { decodeReplayBinary } from './replayBinary';
 
-const fixture = (): ArrayBuffer => Uint8Array.from(readFileSync(new URL('./test/fixtures/replay-v12.bin', import.meta.url))).buffer;
+const fixture = (): ArrayBuffer => Uint8Array.from(readFileSync(new URL('./test/fixtures/replay-v13.bin', import.meta.url))).buffer;
 
 function rewrite(mutate: (payload: Uint8Array) => Uint8Array | void): ArrayBuffer {
   const bytes = new Uint8Array(fixture());
@@ -84,11 +84,11 @@ function detonationTableOffset(payload: Uint8Array): number {
 }
 
 function combatTableOffset(payload: Uint8Array): number {
-  // Three counts, one hurt, one death, and one throw with strength.
-  return payload.length - 3 * 4 - 11 - 11 - 7;
+  // Three counts, one hurt, one death with all ragdoll fields, and one throw.
+  return payload.length - 3 * 4 - 11 - (11 + 2 + 6 * 12 + 4 + 3 * 2) - 7;
 }
 
-describe('ARPL v12 replay', () => {
+describe('ARPL v13 replay', () => {
   it('shares immutable input combinations without sharing mutable player poses', async () => {
     const replay = await decodeReplayBinary(fixture());
     const first = replay.frames[0]!.players[0]!;
@@ -347,13 +347,25 @@ describe('ARPL v12 replay', () => {
     const replay = await decodeReplayBinary(fixture());
     const parties = { tick: 10, victim_player_id: '76561198000000002', attacker_player_id: '76561198000000001', hitgroup: 1, headshot: true };
     expect(replay.hurt_events).toEqual([{ ...parties, damage: 100, armor_damage: 8 }]);
-    expect(replay.death_events).toEqual([{ ...parties, weapon_item: 7, penetrated: 2, noscope: false, throughsmoke: true }]);
+    expect(replay.death_events).toEqual([{
+      ...parties, weapon_item: 7, penetrated: 2, noscope: false, throughsmoke: true,
+      ragdoll: {
+        victim_position: [42.03125, -12.015625, 64.125], attacker_position: [40.25, -10.5, 64],
+        ragdoll_origin: [42.125, -12, 63], ragdoll_velocity: [120, 3, -36], ragdoll_force: [24, -20, 71.5],
+        force_is_direction: false, impact_position: [41.75, -12, 128.125],
+        force_bone: 6, death_yaw: -97.25, death_pose: 15, death_frame: 3,
+      },
+    }]);
     expect(replay.grenade_throw_events).toEqual([{ tick: 9, player_id: '76561198000000002', kind: 'smoke', strength: 128 / 255 }]);
     const table = (bytes: Uint8Array) => new DataView(bytes.buffer, bytes.byteOffset + combatTableOffset(bytes));
     for (const mutate of [
       (data: DataView) => data.setUint32(0, 100_001, true),
       (data: DataView) => data.setUint32(4, 7, true),
       (data: DataView) => data.setUint8(8, 2),
+      (data: DataView) => data.setUint8(24, 0x80),
+      (data: DataView) => data.setUint16(30, 0x400, true),
+      (data: DataView) => data.setUint16(30, 0x3ff, true),
+      (data: DataView) => data.setFloat32(32, NaN, true),
       (data: DataView) => data.setUint8(data.byteLength - 2, 0xff),
     ]) await expect(decodeReplayBinary(rewrite((bytes) => { mutate(table(bytes)); }))).rejects.toThrow();
   });
@@ -361,7 +373,7 @@ describe('ARPL v12 replay', () => {
   it('rejects old versions and every truncated prefix instead of returning a partial replay', async () => {
     const bytes = fixture();
     for (let length = 0; length < bytes.byteLength; length += 1) await expect(decodeReplayBinary(bytes.slice(0, length))).rejects.toThrow();
-    const old = fixture(); new DataView(old).setUint16(4, 11, true);
+    const old = fixture(); new DataView(old).setUint16(4, 12, true);
     await expect(decodeReplayBinary(old)).rejects.toThrow();
     const extra = new Uint8Array(bytes.byteLength + 1); extra.set(new Uint8Array(bytes));
     await expect(decodeReplayBinary(extra.buffer)).rejects.toThrow();
@@ -376,14 +388,23 @@ describe('ARPL v12 replay', () => {
     await expect(decodeReplayBinary(badTable)).rejects.toThrow();
   });
 
-  it.runIf(process.env.VIBE_REPLAY_V12_BIN !== undefined)('decodes the real dense demo and keeps all measured records', async () => {
-    const bytes = Uint8Array.from(readFileSync(process.env.VIBE_REPLAY_V12_BIN!));
+  it.runIf(process.env.VIBE_REPLAY_V13_BIN !== undefined)('decodes the real dense demo and keeps all measured records', async () => {
+    const bytes = Uint8Array.from(readFileSync(process.env.VIBE_REPLAY_V13_BIN!));
     const replay = await decodeReplayBinary(bytes.buffer);
     expect(replay.frames.length).toBe(35_179);
     expect(replay.bullet_traces).toHaveLength(349);
     expect(replay.hurt_events).toHaveLength(491);
     expect(replay.death_events).toHaveLength(134);
     expect(replay.death_events.filter((event) => event.headshot)).toHaveLength(69);
+    expect(replay.death_events.every(({ ragdoll }) => ragdoll?.ragdoll_origin != null
+      && ragdoll.ragdoll_velocity !== null && ragdoll.ragdoll_force !== null
+      && !ragdoll.force_is_direction && ragdoll.force_bone !== null && ragdoll.death_yaw !== null
+      && ragdoll.death_pose === null && ragdoll.death_frame === null)).toBe(true);
+    const palace = replay.death_events.filter(({ tick }) => tick >= 47281 && tick <= 47770);
+    expect(palace.map(({ tick, ragdoll }) => [tick, ragdoll?.force_bone, ragdoll?.death_yaw]))
+      .toEqual([[47281, 3, -161.0625], [47335, 6, -39.3125], [47770, 7, 159.96875]]);
+    expect(palace[2]?.ragdoll?.ragdoll_force).toEqual([29854.664, -9045.922, 557.04205].map(Math.fround));
+    expect(replay.hurt_events.some(({ tick, headshot, damage }) => tick === 47770 && headshot && damage === 142)).toBe(true);
     expect(replay.grenade_throw_events).toHaveLength(453);
     expect(replay.frames.flatMap((frame) => frame.weapon_fires ?? [])).toHaveLength(1_990);
     const karrigan = (tick: number) => replay.frames.find((frame) => frame.tick === tick)

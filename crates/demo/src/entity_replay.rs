@@ -429,7 +429,7 @@ fn pawn_input(
     Some(input)
 }
 
-fn exact_handle(context: &Context, handle: u32) -> Option<&Entity> {
+pub(crate) fn exact_handle(context: &Context, handle: u32) -> Option<&Entity> {
     if handle == 0 || handle == u32::MAX {
         return None;
     }
@@ -437,7 +437,7 @@ fn exact_handle(context: &Context, handle: u32) -> Option<&Entity> {
     (entity.handle() == handle).then_some(entity)
 }
 
-fn pawn_position(fields: &[EntityField<'_>]) -> Option<[f64; 3]> {
+pub(crate) fn pawn_position(fields: &[EntityField<'_>]) -> Option<[f64; 3]> {
     if let Some(position) = field(
         fields,
         &["m_vecAbsOrigin", "m_vecOrigin"],
@@ -524,7 +524,7 @@ fn unique_field<'a>(
     matches.next().is_none().then_some(value)
 }
 
-fn unsigned(value: &FieldValue) -> Option<u64> {
+pub(crate) fn unsigned(value: &FieldValue) -> Option<u64> {
     match value {
         FieldValue::Unsigned8(value) => Some(u64::from(*value)),
         FieldValue::Unsigned16(value) => Some(u64::from(*value)),
@@ -561,7 +561,7 @@ fn float(value: &FieldValue) -> Option<f64> {
     }
 }
 
-fn vector3(value: &FieldValue) -> Option<[f32; 3]> {
+pub(crate) fn vector3(value: &FieldValue) -> Option<[f32; 3]> {
     match value {
         FieldValue::Vector3D(value) => Some(*value),
         _ => None,
@@ -810,6 +810,104 @@ mod tests {
 
         assert_eq!(pawn_position(&fixture), Some([10.0, -12.0, 64.0]));
         assert_eq!(pawn_position(&fixture[..5]), None);
+    }
+
+    #[test]
+    #[ignore = "requires VIBE_CS_REAL_DEMO_DIR with the Cologne final Mirage demo"]
+    fn mirage_ragdoll_network_audit() {
+        use source2_demo::prelude::*;
+        use source2_demo::proto::{CDemoSendTables, CSvcMsgFlattenedSerializer};
+
+        #[derive(Default)]
+        struct Audit {
+            classes: Option<Vec<String>>,
+            serializers: Vec<String>,
+            pawn_fields: Option<Vec<(String, String)>>,
+            entity_updates: BTreeMap<String, usize>,
+        }
+
+        impl Observer for Audit {
+            fn interests(&self) -> Interests {
+                Interests::DEMO_MESSAGE | Interests::ENTITY_STATE | Interests::ENTITY_EVENTS | Interests::TICK_END
+            }
+
+            fn on_demo_command(
+                &mut self,
+                _context: &Context,
+                command: EDemoCommands,
+                message: &[u8],
+            ) -> ObserverResult {
+                if command == EDemoCommands::DemSendTables {
+                    let message = CDemoSendTables::decode(message)?;
+                    let mut data = message.data();
+                    let length = source2_demo::proto::Message::encoded_len(&message);
+                    let prefix = data.iter().position(|byte| byte & 128 == 0).unwrap() + 1;
+                    assert!(prefix < length);
+                    data = &data[prefix..];
+                    let flattened = CSvcMsgFlattenedSerializer::decode(data)?;
+                    self.serializers = flattened.serializers.iter().filter_map(|serializer| {
+                        let name = &flattened.symbols[usize::try_from(serializer.serializer_name_sym?).ok()?];
+                        name.to_ascii_lowercase().contains("ragdoll").then(|| name.clone())
+                    }).collect();
+                }
+                Ok(())
+            }
+
+            fn on_entity(
+                &mut self,
+                context: &Context,
+                event: EntityEvents,
+                entity: &Entity,
+            ) -> ObserverResult {
+                let class = entity.class().name();
+                if class.to_ascii_lowercase().contains("ragdoll") {
+                    *self.entity_updates.entry(class.to_owned()).or_default() += 1;
+                    if (47400..=47800).contains(&context.tick()) {
+                        let fields: Vec<_> = entity
+                            .fields()
+                            .into_iter()
+                            .map(|field| (field.name, field.field_type, field.value))
+                            .collect();
+                        println!("tick={} {class} {:?} handle={} {fields:?}", context.tick(), event, entity.handle());
+                    }
+                }
+                if class == "CCSPlayerPawn" && self.pawn_fields.is_none() {
+                    self.pawn_fields = Some(
+                        entity.fields().into_iter()
+                            .filter(|field| {
+                                let name = field.name.to_ascii_lowercase();
+                                ["ragdoll", "death", "velocity", "rotation"].iter().any(|key| name.contains(key))
+                            })
+                            .map(|field| (field.name, field.field_type))
+                            .collect(),
+                    );
+                }
+                Ok(())
+            }
+
+            fn on_tick_end(&mut self, context: &Context) -> ObserverResult {
+                if self.classes.is_none() && context.classes().get_by_name("CCSPlayerPawn").is_ok() {
+                    self.classes = Some(context.classes().iter().filter_map(|class| {
+                        class.name().to_ascii_lowercase().contains("ragdoll").then(|| class.name().to_owned())
+                    }).collect());
+                }
+                Ok(())
+            }
+        }
+
+        let directory = std::path::PathBuf::from(std::env::var_os("VIBE_CS_REAL_DEMO_DIR").unwrap());
+        let bytes = std::fs::read(directory.join("furia-vs-falcons-m1-mirage.dem")).unwrap();
+        let mut parser = Parser::new(&bytes).unwrap();
+        let audit = parser.add_observer(Audit::default());
+        parser.run_to_end().unwrap();
+        let audit = audit.borrow();
+        println!("ragdoll sendtable classes={:?}, packet updates={:?}", audit.classes, audit.entity_updates);
+        println!("ragdoll serializers={:?}", audit.serializers);
+        println!("pawn fields={:?}", audit.pawn_fields);
+        assert!(audit.classes.as_ref().is_some_and(|classes| !classes.iter().any(|name| name == "CCSRagdoll")));
+        assert!(!audit.serializers.iter().any(|name| name == "CCSRagdoll"));
+        assert!(audit.pawn_fields.is_some());
+        assert!(audit.entity_updates.is_empty());
     }
 
     #[test]

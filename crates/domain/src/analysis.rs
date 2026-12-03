@@ -621,7 +621,27 @@ pub struct ReplayHurtEvent {
     pub armor_damage: u16,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, TS)]
+/// Pose and impact evidence tied to the packet tick of a death.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, TS)]
+#[serde(deny_unknown_fields)]
+#[ts(export)]
+pub struct ReplayRagdoll {
+    /// World coordinates of the two pawns in the killing packet.
+    pub victim_position: [f32; 3],
+    pub attacker_position: Option<[f32; 3]>,
+    pub ragdoll_origin: Option<[f32; 3]>,
+    pub ragdoll_velocity: Option<[f32; 3]>,
+    /// Native impulse, or a unit shot direction when `force_is_direction` is set.
+    pub ragdoll_force: Option<[f32; 3]>,
+    pub force_is_direction: bool,
+    pub impact_position: Option<[f32; 3]>,
+    pub force_bone: Option<i16>,
+    pub death_yaw: Option<f32>,
+    pub death_pose: Option<i16>,
+    pub death_frame: Option<i16>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, TS)]
 #[serde(deny_unknown_fields)]
 #[ts(export)]
 pub struct ReplayDeathEvent {
@@ -634,6 +654,9 @@ pub struct ReplayDeathEvent {
     pub penetrated: u8,
     pub noscope: bool,
     pub throughsmoke: bool,
+    /// Absent when the recording has no resolvable victim pawn at the event.
+    #[ts(optional = nullable)]
+    pub ragdoll: Option<ReplayRagdoll>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, TS)]
@@ -674,6 +697,23 @@ fn valid_replay_event_ticks(
         })
 }
 
+fn valid_ragdoll(ragdoll: &ReplayRagdoll, has_attacker: bool) -> bool {
+    let coordinate = |point: [f32; 3]| point.into_iter().all(|axis| axis.abs() <= 1_000_000.0);
+    let finite = |vector: [f32; 3]| vector.into_iter().all(f32::is_finite);
+    coordinate(ragdoll.victim_position)
+        && ragdoll.attacker_position.is_none_or(|point| has_attacker && coordinate(point))
+        && ragdoll.ragdoll_origin.is_none_or(coordinate)
+        && ragdoll.impact_position.is_none_or(coordinate)
+        && ragdoll.ragdoll_velocity.is_none_or(finite)
+        && ragdoll.ragdoll_force.is_none_or(finite)
+        && (!ragdoll.force_is_direction
+            || (ragdoll.attacker_position.is_some()
+                && ragdoll.ragdoll_force.is_some_and(|force| {
+                    (force.into_iter().map(|axis| axis * axis).sum::<f32>() - 1.0).abs() <= 0.001
+                })))
+        && ragdoll.death_yaw.is_none_or(|angle| angle.abs() <= 360.0)
+}
+
 /// Shared validation for the sparse event tables in replay artifacts and ARPL.
 #[must_use]
 pub fn valid_replay_combat_events(
@@ -698,6 +738,10 @@ pub fn valid_replay_combat_events(
                 && event
                     .weapon_item
                     .is_none_or(|item| item != 0 && item != u16::MAX)
+                && event
+                    .ragdoll
+                    .as_ref()
+                    .is_none_or(|ragdoll| valid_ragdoll(ragdoll, event.attacker_player_id.is_some()))
         })
         && throws.iter().all(|event| {
             has_player(&event.player_id)

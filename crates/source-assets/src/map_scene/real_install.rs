@@ -521,8 +521,75 @@ fn builds_the_scenes_of_installed_maps() {
                     scene.report.sky.is_some(),
                     scene.report.backdrop
                 );
-                let (manifest, _) = format::parse(&scene.bytes).expect("v10 manifest");
+                let (manifest, _) = format::parse(&scene.bytes).expect("v11 manifest");
                 report_world_response(&manifest);
+                let top = |index: usize| {
+                    let mip = &manifest.textures[index].mips[0];
+                    mip.width.max(mip.height)
+                };
+                let colors = manifest
+                    .materials
+                    .iter()
+                    .filter_map(|m| m.texture)
+                    .collect::<BTreeSet<_>>();
+                let normal = manifest
+                    .materials
+                    .iter()
+                    .flat_map(|m| {
+                        m.surface_layers
+                            .iter()
+                            .filter_map(|layer| layer.normal_roughness)
+                    })
+                    .collect::<BTreeSet<_>>();
+                let ao = manifest
+                    .materials
+                    .iter()
+                    .flat_map(|m| m.surface_layers.iter().filter_map(|layer| layer.occlusion))
+                    .collect::<BTreeSet<_>>();
+                let at = |indices: &BTreeSet<usize>, edge| {
+                    indices.iter().filter(|&&i| top(i) == edge).count()
+                };
+                let detail = manifest
+                    .materials
+                    .iter()
+                    .flat_map(|m| &m.response.detail)
+                    .collect::<Vec<_>>();
+                let overlay = manifest
+                    .batches
+                    .iter()
+                    .filter(|b| b.overlay)
+                    .map(|b| b.index_count / 3)
+                    .sum::<usize>();
+                println!(
+                    "V11 {map}: bytes={} 1024={} color1024={} normals1024={} normals512={} ao1024={} ao512={} detail_colors={} detail_normals={} detail_materials={} overlay_triangles={} projected={} brdf={}",
+                    scene.bytes.len(),
+                    (0..manifest.textures.len())
+                        .filter(|&i| top(i) == 1024)
+                        .count(),
+                    at(&colors, 1024),
+                    at(&normal, 1024),
+                    at(&normal, 512),
+                    at(&ao, 1024),
+                    at(&ao, 512),
+                    detail
+                        .iter()
+                        .filter_map(|d| d.color)
+                        .collect::<BTreeSet<_>>()
+                        .len(),
+                    detail
+                        .iter()
+                        .filter_map(|d| d.normal)
+                        .collect::<BTreeSet<_>>()
+                        .len(),
+                    manifest
+                        .materials
+                        .iter()
+                        .filter(|m| !m.response.detail.is_empty())
+                        .count(),
+                    overlay,
+                    scene.report.world.projected_overlay_triangles,
+                    manifest.environment_brdf.is_some()
+                );
                 let world = &scene.report.world;
                 println!(
                     "lighting fallbacks: {:?}; unread layer textures {:?}; unread tint masks {:?}",
@@ -575,7 +642,7 @@ fn report_world_response(manifest: &format::Manifest) {
         counts[2] += usize::from(material.response.parallax.is_some());
     }
     println!(
-        "VMSC v10: directional bytes {directional:?}; IBL (slices, probes, bytes) {reflection:?}; fog {:?}; water/glass/parallax {counts:?}",
+        "VMSC v11: directional bytes {directional:?}; IBL (slices, probes, bytes) {reflection:?}; fog {:?}; water/glass/parallax {counts:?}",
         manifest.lighting.fog
     );
 }

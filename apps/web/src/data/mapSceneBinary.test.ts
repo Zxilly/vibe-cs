@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 
 import { describe, expect, it } from 'vitest';
 
-import { decodeMapLightProbes, decodeMapScene, type MapBlend } from './mapSceneBinary';
+import { decodeMapLightProbes, decodeMapScene, type MapBlend, type MapDetail } from './mapSceneBinary';
 
 interface Manifest {
   position: { origin: unknown; step: unknown };
@@ -11,6 +11,7 @@ interface Manifest {
   batches: Record<string, unknown>[];
   lighting: unknown;
   actor_lighting: unknown;
+  environment_brdf: unknown;
   has_light_probes: boolean;
   sky: unknown;
   backdrop: unknown;
@@ -19,7 +20,7 @@ interface Manifest {
 const MATERIAL = {
   texture: 0, tintMask: 1, alpha: 'cutout', alphaCutoff: 0.5, alphaCutoffs: [], opacity: 1, twoSided: true, uvScale: [2, 1], uvOffset: [0.25, 0],
   unlit: false, scroll: [0, 0], animation: null, blend: null, water: null, surfaceLayers: [],
-  response: { metalness: 0, metalnessTexture: false, glass: null, parallax: null },
+  response: { metalness: 0, reflectance: null, metalnessTexture: false, glass: null, parallax: null, detail: [], waterRefractionLimit: null },
 };
 
 /** Lighting by vertex, which the triangle takes from the tint bytes. */
@@ -40,9 +41,9 @@ function manifest(): Manifest {
     ],
     materials: [{ ...MATERIAL }],
     batches: [{ material: 0, overlay: true, order: 3, vertexCount: 3, indexCount: 3, sections: [], uvOrigin: [0, -1], uvStep: [0.001, 0.002],
-      positions: 44, uvs: 64, uvs2: null, tints: 76, paint: null, colors: null, lightmapUvs: null, light: 76, waterDepth: null, indices: 88 }],
+      positions: 44, uvs: 64, uvs2: null, tints: 76, paint: null, colors: null, lightmapUvs: null, light: 76, indices: 88 }],
     lighting: structuredClone(LIGHTING),
-    actor_lighting: null,
+    actor_lighting: null, environment_brdf: null,
     has_light_probes: false,
     sky: null,
     backdrop: null,
@@ -51,7 +52,7 @@ function manifest(): Manifest {
 
 const BINARY_BYTES = 96;
 
-function scene(change: (value: Manifest) => void = () => undefined, magic = 'VMSC', version = 10, extra = 0): ArrayBuffer {
+function scene(change: (value: Manifest) => void = () => undefined, magic = 'VMSC', version = 11, extra = 0): ArrayBuffer {
   const value = manifest();
   change(value);
   const text = JSON.stringify(value);
@@ -73,7 +74,7 @@ function scene(change: (value: Manifest) => void = () => undefined, magic = 'VMS
 }
 
 describe('VMSC map scene', () => {
-  it('reads v10 directional blocks, valid probe slices and fog', () => {
+  it('reads v11 directional blocks, valid probe slices and fog', () => {
     const make = (slice: number, directionalWidth = 4) => scene((manifest) => {
       const mips = [128, 16512, 20608, 21632];
       const probe = {
@@ -90,7 +91,7 @@ describe('VMSC map scene', () => {
         height: [20, 200, 2], exponent: 1.6, lod: 0 };
       manifest.lighting = { ...LIGHTING, lightmap: { irradiance: 2, shadow: 3, directional: 4, shadowMask: [1, 0, 0, 0], uvScale: [1, 1] },
         localIbl: { slices: 1, probes: [probe], mips }, fog: { gradient, cubemap: null } };
-    }, 'VMSC', 10, 32 + 21_760);
+    }, 'VMSC', 11, 32 + 21_760);
     const bytes = make(0);
     const { lighting } = decodeMapScene(bytes);
     expect(lighting.lightmap?.directional).toBe(4);
@@ -101,6 +102,21 @@ describe('VMSC map scene', () => {
     expect(() => decodeMapScene(make(1))).toThrow();
     expect(() => decodeMapScene(make(0, 2))).toThrow();
     expect(() => decodeMapScene(bytes.slice(0, -4))).toThrow();
+  });
+
+  it('rejects a malformed detail slot or missing BRDF bytes in v11', () => {
+    const detail: MapDetail = {
+      layer: 0, color: 0, normal: null, mask: 1, mode: 'mod2x',
+      uv: [4, 0, 0, 0, 4, 0], uvSet: 1, maskUvSet: 2,
+      strength: 1, blendFactor: 0.5, blendToFull: 0, gamma22: false, tint: [1, 1, 1],
+    };
+    const withDetail = (change: Partial<typeof detail>) => scene((value) => {
+      value.materials[0]!['response'] = { ...MATERIAL.response, detail: [{ ...detail, ...change }] };
+    });
+    expect(decodeMapScene(withDetail({})).materials[0]!.response?.detail).toEqual([detail]);
+    expect(() => decodeMapScene(withDetail({ normal: 1 }))).toThrow();
+    expect(() => decodeMapScene(withDetail({ layer: 1 }))).toThrow();
+    expect(() => decodeMapScene(scene((value) => { value.environment_brdf = 88; }))).toThrow();
   });
 
   it('reads the irradiance cube faces and sunlight directly from the Rust sidecar', () => {
@@ -252,7 +268,7 @@ describe('VMSC map scene', () => {
 
   it('rejects another magic or version and every truncation', () => {
     expect(() => decodeMapScene(scene(undefined, 'VMAP'))).toThrow('地图文件无效');
-    expect(() => decodeMapScene(scene(undefined, 'VMSC', 9))).toThrow('地图文件无效');
+    expect(() => decodeMapScene(scene(undefined, 'VMSC', 10))).toThrow('地图文件无效');
     const whole = scene();
     // The last two bytes are alignment padding that no view covers.
     for (let length = 0; length < whole.byteLength - 2; length += 1) expect(() => decodeMapScene(whole.slice(0, length))).toThrow();

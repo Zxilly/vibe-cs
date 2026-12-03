@@ -1,4 +1,4 @@
-//! The `VMSC` v10 [container](crate::container). Manifest offsets count from
+//! The `VMSC` v11 [container](crate::container). Manifest offsets count from
 //! the start of the binary section.
 use serde::{Deserialize, Serialize};
 
@@ -14,13 +14,14 @@ use crate::{Result, SourceAssetError, container::Format};
 
 pub(super) const FORMAT: Format = Format {
     magic: *b"VMSC",
-    version: 10,
+    version: 11,
     limit: MAP_SCENE_MAX_BYTES,
     label: "map scene",
     bytes_label: "map scene bytes",
 };
 /// Index 65535 restarts a primitive in WebGL2, so it cannot name a vertex.
 pub(super) const MAX_BATCH_VERTICES: usize = 65_535;
+pub(super) const BRDF_EDGE: usize = 64;
 
 #[derive(Debug, Serialize, Deserialize)]
 pub(super) struct Manifest {
@@ -36,6 +37,8 @@ pub(super) struct Manifest {
     pub(super) has_light_probes: bool,
     pub(super) sky: Option<Sky>,
     pub(super) backdrop: Option<Backdrop>,
+    /// RG16F split-sum table from the installed Source 2 engine.
+    pub(super) environment_brdf: Option<usize>,
 }
 
 /// One grid for a whole batch list, so that surfaces lying on each other in
@@ -121,8 +124,6 @@ pub(super) struct Batch {
     /// the baker left that unlit, the share of the sun is unused, and it is
     /// zero when the world has no probe volume.
     pub(super) light: Option<usize>,
-    /// Unsigned shorts in eighths of a Source unit for water.
-    pub(super) water_depth: Option<usize>,
     /// u16, counter-clockwise front faces.
     pub(super) indices: usize,
     /// Tighter culling bounds for consecutive ranges of the original indices.

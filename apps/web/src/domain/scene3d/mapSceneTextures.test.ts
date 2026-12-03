@@ -37,3 +37,12 @@ it('uploads native BC5 or decodes its two palettes, cropped blocks and each stor
   ]));
   expect(fallback.mipmaps![1]).toMatchObject({ data: Uint8Array.from([255, 127, 0, 127]) });
 });
+
+it('requests sixteen-fold anisotropy for repeating maps and leaves atlases isotropic', () => {
+  const data = { encoding: 'rgba8' as const, mips: [{ width: 1, height: 1, data: new Uint8Array(4) }] };
+  const repeated = createTexture(data, false);
+  const atlas = createTexture(data, false, 'clamp');
+  expect([repeated.anisotropy, atlas.anisotropy]).toEqual([16, 1]);
+  repeated.dispose();
+  atlas.dispose();
+});

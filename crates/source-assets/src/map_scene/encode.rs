@@ -32,6 +32,7 @@ pub(crate) struct SceneInput {
     pub(crate) has_light_probes: bool,
     pub(crate) sky: Option<SceneSky>,
     pub(crate) backdrop: Option<SceneBackdrop>,
+    pub(crate) environment_brdf: Option<Vec<u8>>,
 }
 
 /// One level of a lightmap texture, its blocks as stored.
@@ -99,7 +100,7 @@ pub(super) fn encode(
     limit: usize,
 ) -> Result<(Vec<u8>, Stats)> {
     if limit == super::MAP_SCENE_MAX_BYTES {
-        bound_texture_detail(&scene, &mut textures, limit - 24 * 1024 * 1024);
+        bound_texture_detail(&scene, &mut textures, limit - 12 * 1024 * 1024);
     }
     let grid = position_grid(&scene.batches);
     let mut writer = Writer {
@@ -118,6 +119,7 @@ pub(super) fn encode(
             has_light_probes: scene.has_light_probes,
             sky: None,
             backdrop: None,
+            environment_brdf: None,
         },
         stats: Stats::default(),
     };
@@ -139,6 +141,10 @@ pub(super) fn encode(
     if let Some(backdrop) = scene.backdrop {
         writer.backdrop(backdrop)?;
     }
+    if let Some(brdf) = scene.environment_brdf {
+        writer.stats.texture_bytes += brdf.len();
+        writer.manifest.environment_brdf = Some(writer.view(brdf)?);
+    }
     let Writer {
         binary,
         manifest,
@@ -153,42 +159,60 @@ pub(super) fn encode(
 }
 
 /// Leave headroom for quantization splits and the manifest on dense maps.
-/// Keep high-resolution colour on the materials with the most drawn triangles.
+/// Trade one mip at a time by visible area and texture role. Losing the
+/// next octave on a texture costs four times as much as losing its first.
 fn bound_texture_detail(scene: &SceneInput, textures: &mut Textures, target: usize) {
     let mut excess = estimate(scene, textures).saturating_sub(target);
     if excess == 0 {
         return;
     }
-    let mut usage = BTreeMap::<_, usize>::new();
-    for batch in scene
-        .batches
-        .iter()
-        .chain(scene.sky.iter().flat_map(|sky| &sky.batches))
-    {
-        if let Some(name) = &batch.surface.color_texture {
-            *usage.entry(name.as_str()).or_default() += batch.triangles.len();
-        }
-    }
-    let mut eligible = textures
+    let usage = super::gather::texture_priority(
+        scene.batches.iter().map(|batch| (batch, 1.0)).chain(
+            scene
+                .sky
+                .iter()
+                .flat_map(|sky| sky.batches.iter().map(|batch| (batch, 0.05))),
+        ),
+    );
+    let mut chains = textures
         .colors
         .iter_mut()
-        .filter(|(name, chain)| {
-            usage.contains_key(name.as_str())
-                && chain.mips.len() > 1
-                && chain.mips[0].width.max(chain.mips[0].height) > 256
+        .map(|(name, chain)| (name, &mut chain.mips))
+        .chain(textures.masks.iter_mut())
+        .filter(|(_, mips)| mips.len() > 1)
+        .map(|(name, mips)| {
+            (
+                usage.get(name.as_str()).copied().unwrap_or_default(),
+                mips,
+                0,
+            )
         })
         .collect::<Vec<_>>();
-    eligible.sort_by_key(|(name, chain)| {
-        (
-            usage[name.as_str()],
-            std::cmp::Reverse(chain.mips[0].data.len()),
-        )
-    });
-    for (_, chain) in eligible {
-        excess = excess.saturating_sub(chain.mips.remove(0).data.len());
+    let mut candidates = Vec::new();
+    for (index, (area, mips, _)) in chains.iter().enumerate() {
+        for (level, mip) in mips.iter().take(mips.len() - 1).enumerate() {
+            let edge = mip.width.max(mip.height);
+            if edge <= 64 {
+                break;
+            }
+            // The byte savings are smaller at each octave. This naturally
+            // protects the lower tiers and keeps large visible surfaces sharp.
+            #[allow(clippy::cast_precision_loss, reason = "relative priority only")]
+            let benefit_per_byte = area / mip.data.len() as f64;
+            candidates.push((benefit_per_byte, index, level));
+        }
+    }
+    candidates.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2)));
+    for (_, index, level) in candidates {
+        let (_, mips, drop) = &mut chains[index];
+        excess = excess.saturating_sub(mips[level].data.len());
+        *drop = level + 1;
         if excess == 0 {
             break;
         }
+    }
+    for (_, mips, drop) in chains {
+        mips.drain(..drop);
     }
 }
 
@@ -583,6 +607,32 @@ impl Writer {
                 })
             })
             .transpose()?;
+        let detail = response
+            .detail
+            .iter()
+            .map(|detail| -> Result<_> {
+                let mut texture = |name: &Option<String>, slot| {
+                    name.as_deref()
+                        .map(|name| self.named(name, slot))
+                        .transpose()
+                };
+                Ok(super::Detail {
+                    layer: detail.layer,
+                    color: texture(&detail.color, Slot::Colour)?,
+                    normal: texture(&detail.normal, Slot::Colour)?,
+                    mask: texture(&detail.mask, Slot::ColourOrMask)?,
+                    mode: detail.mode,
+                    uv: detail.uv,
+                    uv_set: detail.uv_set,
+                    mask_uv_set: detail.mask_uv_set,
+                    strength: detail.strength,
+                    blend_factor: detail.blend_factor,
+                    blend_to_full: detail.blend_to_full,
+                    gamma22: detail.gamma22,
+                    tint: detail.tint,
+                })
+            })
+            .collect::<Result<_>>()?;
         let alpha_cutoffs =
             texture
                 .filter(|_| alpha == Alpha::Cutout)
@@ -616,6 +666,9 @@ impl Writer {
             water,
             response: super::MapMaterialResponse {
                 metalness: response.metalness,
+                reflectance: response.reflectance,
+                detail,
+                water_refraction_limit: response.water_refraction_limit,
                 metalness_texture: response.metalness_texture,
                 glass,
                 parallax,
@@ -662,20 +715,26 @@ impl Writer {
                 batch.surface.alpha,
                 AlphaMode::Opaque | AlphaMode::Cutout { .. }
             );
-        let transforms = sampled(&batch.surface);
+        let transforms = sampled(&batch.surface, &batch.response.detail);
         let top = self.manifest.materials[material]
             .texture
             .map(|texture| &self.manifest.textures[texture].mips[0]);
         #[allow(clippy::cast_precision_loss, reason = "a texture edge")]
         let [width, height] = top.map_or([0.0; 2], |top| [top.width as f32, top.height as f32]);
-        let texels = transforms.map(|set| {
+        let texels = transforms.each_ref().map(|set| {
             std::array::from_fn(|axis| {
                 set.iter()
                     .map(|rows| (width * rows[0][axis]).hypot(height * rows[1][axis]))
                     .fold(0.0, f32::max)
             })
         });
-        let rebased = rebase(&batch.surface, &batch.uvs, &batch.uvs2, &batch.triangles)?;
+        let rebased = rebase(
+            &transforms,
+            batch.surface.animation.is_none(),
+            &batch.uvs,
+            &batch.uvs2,
+            &batch.triangles,
+        )?;
         let source = Source {
             batch,
             rebased: &rebased,
@@ -813,21 +872,6 @@ impl Writer {
                 )
             })
             .transpose()?;
-        let water_depth = (!batch.water_depth.is_empty())
-            .then(|| {
-                self.view(chunk.vertices.iter().flat_map(|&vertex| {
-                    #[allow(
-                        clippy::cast_possible_truncation,
-                        clippy::cast_sign_loss,
-                        reason = "depth is clamped to the stored range"
-                    )]
-                    let depth = (batch.water_depth[vertex as usize] * 8.0)
-                        .round()
-                        .clamp(0.0, 65_535.0) as u16;
-                    depth.to_le_bytes()
-                }))
-            })
-            .transpose()?;
         let indices = self.view(chunk.indices.iter().flat_map(|index| index.to_le_bytes()))?;
         let sections = if partition {
             let quantize = |point: [f32; 3]| {
@@ -864,7 +908,6 @@ impl Writer {
             colors,
             lightmap_uvs,
             light,
-            water_depth,
             indices,
             sections,
         });

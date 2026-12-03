@@ -14,9 +14,9 @@
 use std::{num::NonZeroUsize, sync::OnceLock};
 
 use crate::{
-    MapRender, MapRenderReport, MapSceneSources, Result, SkyPackage, SourceAssetError, VpkArchive,
-    VtexMip, VtexMipChain, decode_vtex_atlas_chain, decode_vtex_mask_chain, decode_vtex_mip_chain,
-    map_render, read_compiled_resource,
+    MapRender, MapRenderReport, MapSceneSources, Resource, Result, SkyPackage, SourceAssetError,
+    VpkArchive, VtexMip, VtexMipChain, decode_vtex_atlas_chain, decode_vtex_mask_chain,
+    decode_vtex_mip_chain, map_render, read_compiled_resource,
 };
 
 mod check;
@@ -38,16 +38,16 @@ pub(crate) use format::{Encoding, SkyCamera};
 pub(crate) use shading::lut_bytes;
 pub(crate) use shading::{
     ACTOR_GRID_MAX_CELLS, ACTOR_GRID_MAX_EDGE, ActorLighting, Affine, Animation, Atmosphere, Blend,
-    BlendMask, Bloom, Border, Channel, ColorCorrection, ColorMatrix, ColorOverlay, Exposure,
-    Facing, FogLayer, Glass, HeightLayer, LayerParams, Lighting, Lightmap, LocalIbl,
-    MapMaterialResponse, MaskParams, OcclusionChannel, OverlayParams, Parallax, ParallaxLayer,
-    REFLECTION_EDGE, REFLECTION_MAX_PROBES, REFLECTION_MAX_SLICES, REFLECTION_MIPS,
+    BlendMask, Bloom, Border, Channel, ColorCorrection, ColorMatrix, ColorOverlay, Detail,
+    DetailMode, Exposure, Facing, FogLayer, Glass, HeightLayer, LayerParams, Lighting, Lightmap,
+    LocalIbl, MapMaterialResponse, MaskParams, OcclusionChannel, OverlayParams, Parallax,
+    ParallaxLayer, REFLECTION_EDGE, REFLECTION_MAX_PROBES, REFLECTION_MAX_SLICES, REFLECTION_MIPS,
     ReflectionProbe, Softness, SurfaceLayer, Tonemap, Water, WaterParams, reflection_columns,
 };
 
 /// Part of the cache key of an artifact. Raise it whenever the same packages
 /// would now give different bytes.
-pub const MAP_SCENE_REVISION: u32 = 13;
+pub const MAP_SCENE_REVISION: u32 = 14;
 /// No artifact is larger; the cache and every consumer use this bound.
 pub const MAP_SCENE_MAX_BYTES: usize = 384 * 1024 * 1024;
 // Competitive maps lose at most a few hundred triangles to unusable materials.
@@ -183,6 +183,9 @@ trait TextureSource: Sync {
     /// `atlas` admits a texture that carries a sprite sheet.
     fn color(&self, name: &str, max_edge: u32, atlas: bool) -> Result<VtexMipChain>;
     fn mask(&self, name: &str, max_edge: u32) -> Result<Vec<VtexMip>>;
+    fn environment_brdf(&self) -> Result<Option<Vec<u8>>> {
+        Ok(None)
+    }
     fn normal_roughness(&self, name: &str, max_edge: u32) -> Result<VtexMipChain> {
         self.color(name, max_edge, false)
     }
@@ -220,6 +223,30 @@ impl TextureSource for PackageTextures<'_> {
 
     fn normal_roughness(&self, name: &str, max_edge: u32) -> Result<VtexMipChain> {
         crate::vtex::decode_vtex_normal_roughness(&read_compiled_resource(self.0, name)?, max_edge)
+    }
+
+    fn environment_brdf(&self) -> Result<Option<Vec<u8>>> {
+        let bytes = match read_compiled_resource(self.0, "textures/dev/brdf_lut.vtex") {
+            Ok(bytes) => bytes,
+            Err(SourceAssetError::EntryNotFound(_)) => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        let resource = Resource::parse(&bytes)?;
+        let header = resource.required(*b"DATA")?.data;
+        let levels = &bytes[resource.declared_size()..];
+        const SLICE: usize = format::BRDF_EDGE * format::BRDF_EDGE * 8;
+        // Valve's reserved texture is three 64x64 RGBA16F layers, one mip.
+        // The middle layer is the GGX split-sum; only its first two channels
+        // are sampled. Its payload is stored verbatim in the shipped VPK.
+        if header.get(20..28) != Some(&[64, 0, 64, 0, 3, 0, 10, 1]) || levels.len() != 3 * SLICE {
+            return Err(format::invalid("unexpected Source 2 BRDF lookup texture"));
+        }
+        Ok(Some(
+            levels[SLICE..2 * SLICE]
+                .chunks_exact(8)
+                .flat_map(|rgba| rgba[..4].iter().copied())
+                .collect(),
+        ))
     }
 
     fn mask(&self, name: &str, max_edge: u32) -> Result<Vec<VtexMip>> {
@@ -263,6 +290,7 @@ fn finish(
         has_light_probes: render.has_light_probes,
         sky,
         backdrop: render.backdrop,
+        environment_brdf: source.environment_brdf()?,
     };
     report.backdrop = scene.backdrop.is_some();
     let (bytes, stats) = encode(scene, textures, limit)?;

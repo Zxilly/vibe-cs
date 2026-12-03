@@ -56,7 +56,8 @@ describe.each<[string, () => MapScene]>([['the dev mock', () => decodeMapScene(m
         expect(attributes['mapPaint'] !== undefined).toBe(water !== null || blend?.kind === 'height' || blend?.kind === 'mask');
         const needsSurfaceUv2 = map.materials[data]!.surfaceLayers.some((layer) =>
           (layer.normalRoughness !== null && layer.normalUvSet === 2) || (layer.occlusion !== null && layer.occlusionUvSet === 2));
-        expect(attributes['mapUv2'] !== undefined).toBe(blend?.kind === 'height' || blend?.kind === 'decal' || (light !== null && needsSurfaceUv2));
+        const needsDetailUv2 = map.materials[data]!.response?.detail.some((detail) => detail.uvSet === 2 || detail.maskUvSet === 2) ?? false;
+        expect(attributes['mapUv2'] !== undefined).toBe(blend?.kind === 'height' || blend?.kind === 'decal' || (light !== null && (needsSurfaceUv2 || needsDetailUv2)));
         expect(attributes['mapColor'] !== undefined).toBe(blend?.kind === 'height');
         const material = mesh.material as Material;
         owned.add(mesh.geometry).add(material);
@@ -127,7 +128,7 @@ it('omits constant white R8 occlusion and its second UV while preserving authore
   ];
   const objects = createMapSceneObjects({
     ...map, sky: null, textures: [...map.textures, tile(255), tile(254)],
-    materials: layers.map((layer) => ({ ...source, surfaceLayers: [layer] })),
+    materials: layers.map((layer) => ({ ...source, surfaceLayers: [layer], response: { ...source.response!, detail: [] } })),
     batches: layers.map((_, material) => ({ ...map.batches[0]!, material })),
   }, []);
   const [whiteOnly, withNormal, variable] = surfaces(objects.root);
@@ -288,4 +289,23 @@ it('shares position-only depth materials without changing cutout and overlay dep
   for (const material of [depth, doubleSidedDepth]) material.addEventListener('dispose', () => { releases += 1; });
   objects.dispose();
   expect(releases).toBe(2);
+});
+
+it('shares the opaque render attachments with every world water material', () => {
+  const map = decodeMapScene(mockMapScene());
+  const objects = createMapSceneObjects(map, []);
+  const index = map.batches.findIndex((batch) => map.materials[batch.material]!.water !== null);
+  const material = surfaces(objects.root)[index]!.material as Material;
+  const { uniforms, fragmentShader } = compile(material);
+  expect(material.defines).toHaveProperty('MAP_WATER_OPAQUE_SCENE');
+  for (const [name, uniform] of Object.entries(objects.waterOpaqueScene)) {
+    expect(uniforms[name]).toBe(uniform);
+  }
+  expect(uniforms['waterRefractionLimit']?.value).toBe(0.1);
+  expect(uniforms['hasOpaqueScene']?.value).toBe(false);
+  objects.waterOpaqueScene.hasOpaqueScene.value = true;
+  expect(uniforms['hasOpaqueScene']?.value).toBe(true);
+  expect(fragmentShader).toContain('opaqueWaterColumn(displaced)');
+  expect(fragmentShader).toContain('waterColumn.x / refractedCosine');
+  objects.dispose();
 });

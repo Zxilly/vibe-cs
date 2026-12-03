@@ -1,13 +1,13 @@
-# ARPL v12 · dense replay
+# ARPL v13 · dense replay
 
-ARPL v12 is the whole-match replay wire format. The application writer is
+ARPL v13 is the whole-match replay wire format. The application writer is
 `crates/application/src/replay_binary.rs`; the browser reader is
 `apps/web/src/data/replayBinary.ts`.
 `GET /api/demos/{id}/replay.bin` reads the current Demo projection;
 `GET /api/analysis-runs/{id}/replay.bin` reads the exact completed producer used
 by camera planning and preview. Both use the same extraction/cache and ARPL
 writer/reader. The separate RRPL contract retains rich per-round Agent evidence
-including economy and equipment. RRPL v3 stores a shared field dictionary and uses named MessagePack fields. Its sampling contract is version 16. Whole-match and selected-round extraction share the same motion and combat types.
+including economy and equipment. RRPL v3 stores a shared field dictionary and uses named MessagePack fields. Its sampling contract is version 17. Whole-match and selected-round extraction share the same motion and combat types.
 
 ## Source and sampling
 
@@ -23,7 +23,7 @@ ties choose the earlier packet and duplicates collapse. Larger holes fail explic
 Round sampling extends through the same capturable tail used by recording:
 the next RoundStart minus one tick, or the verified Demo end for the final round.
 The statistical RoundEnd often occurs at the winning kill and must not truncate
-preview handles or post-kill footage. The dense replay cache namespace is `replay-cache-v19`.
+preview handles or post-kill footage. The dense replay cache namespace is `replay-cache-v20`.
 
 Whole-match and selected-round extraction share the player snapshot reader,
 including pitch. A separate bounded grenade pass is necessary because the vendored
@@ -75,7 +75,7 @@ All fixed-width numbers are little endian. The 16-byte header contains:
 | Offset | Type | Value |
 |---|---|---|
 | 0 | 4 bytes | `ARPL` |
-| 4 | u16 | version 12 |
+| 4 | u16 | version 13 |
 | 6 | u16 | flags 1: zlib |
 | 8 | u32 | exact inflated payload length |
 | 12 | u32 | CRC32 of inflated payload |
@@ -189,8 +189,36 @@ An attacker index of `0xff` denotes an unavailable or world attacker.
 | Table | Fields after tick |
 |---|---|
 | Hurt | victim, attacker, u8 hitgroup, u16 health damage, u16 armor damage. Hitgroup 1 identifies a headshot. |
-| Death | victim, attacker, u16 weapon item (`0` unavailable), u8 hitgroup (`0xff` unavailable), u8 penetration count, u8 flags (headshot, noscope, through smoke). |
+| Death | victim, attacker, u16 weapon item (`0` unavailable), u8 hitgroup (`0xff` unavailable), u8 penetration count, u8 flags (bits 0–3: headshot, noscope, through smoke, ragdoll evidence). The optional ragdoll record follows immediately. |
 | Grenade throw | thrower, u8 kind and flags, optional u8 strength in 1/255 steps. Bits 0–2 identify flash, HE, smoke, molotov, decoy, or incendiary in that order. Bit 3 marks observed strength. |
+
+The ragdoll record begins with a u16 presence mask and a required f32 XYZ
+victim position. Each set bit adds a field in the order below. Vector fields
+are three little-endian f32 values. Coordinates use Source world units and
+retain packet precision.
+
+| Bit | Field | Encoding |
+|---|---|---|
+| 0 | Attacker pawn position | XYZ |
+| 1 | Ragdoll origin | XYZ |
+| 2 | Ragdoll velocity | XYZ |
+| 3 | Ragdoll force | XYZ |
+| 4 | Impact position | XYZ |
+| 5 | Force bone index | i16 |
+| 6 | Death yaw in degrees | f32 |
+| 7 | Death pose index | i16 |
+| 8 | Death frame index | i16 |
+| 9 | Force is a unit attacker-to-victim direction | No bytes |
+
+Hurt and death ticks come directly from the event stream. Death positions and
+ragdoll fields are resolved after the entity deltas at that tick. In recordings
+with pawn-based ragdolls, the fields come from `m_vRagdollServerOrigin`,
+`m_vRagdollDamageForce`, `m_vRagdollDamagePosition`, `m_nRagdollDamageBone`
+and the yaw component of `m_qDeathEyeAngles`. The record can use the last
+live pawn's velocity or the displacement between its two preceding packets.
+Hitgroup remains separate from the force bone index. Origin and velocity
+describe the start of a ragdoll, and the payload has no simulated bone
+transforms or settled-body location.
 
 Player indices and projectile identities cannot repeat within one frame. Boolean
 fields accept only 0 or 1. Projectile flag bits 0–3 mean active, masks vision,
@@ -210,7 +238,7 @@ crouch, walk, reload, fire and secondary fire; `0xffff` means input unavailable.
 
 The desktop process starts one Demo Worker per task and exchanges one MessagePack
 request and response over inherited anonymous stdin and stdout pipes. The `VCMP`
-magic and version byte 2 precede each document. The sender closes its request pipe
+magic and version byte 3 precede each document. The sender closes its request pipe
 after flushing. The desktop decodes the result while polling worker exit, then
 requires both a complete document and a successful exit. Requests have an 8 MiB
 limit and responses have a 512 MiB limit. A timeout, cancellation, or transfer
@@ -220,7 +248,7 @@ For an isolated JSON and MessagePack comparison on the same replay artifact,
 run `cargo test --release -p vibe-cs-demo-worker compare_real_replay_worker_encodings -- --ignored --nocapture`
 with `VIBE_WORKER_BENCH_REPLAY` set to the output of `replay_probe`.
 
-The runtime cache key includes the `replay-cache-v19` salt and source/analysis identity.
+The runtime cache key includes the `replay-cache-v20` salt and source/analysis identity.
 The disk cache streams bounded MessagePack and retains the 512 MiB total eviction budget.
 The worker and disk cache share the same typed `frames` representation. It has
 `smoke_fields` and `inventories` tables plus a `samples` array. Smoke effects
@@ -243,8 +271,8 @@ published URL positions and editing boundaries remain integer ticks.
 
 ## Verification
 
-The committed synthetic `apps/web/src/data/test/fixtures/replay-v12.bin` is written
-by the production Rust encoder (`export_v12_browser_fixture` with `VIBE_ARPL_FIXTURE`).
+The committed synthetic `apps/web/src/data/test/fixtures/replay-v13.bin` is written
+by the production Rust encoder (`export_v13_browser_fixture` with `VIBE_ARPL_FIXTURE`).
 It covers negative/delta coordinates, pitch, wraparound yaw, input masks, both
 sides, a null agent and side, painted and unpainted weapons, partial crouch,
 flights, effects, smoke RGB and density, inferno flames, planted bomb state, POV
@@ -252,8 +280,8 @@ motion, combat events, and fixed-tick bullet traces. Browser tests
 read it and reject every truncated prefix, old versions, corruption and bad bounds.
 
 Real files stay under ignored `artifacts/`. Opt-in tests use
-`VIBE_REPLAY_V12_BIN` for browser decoding and `VIBE_DENSE_REPLAY_JSON`,
-`VIBE_DENSE_REPLAY_BINARY` for `export_real_v12_for_browser`. The Rust test
+`VIBE_REPLAY_V13_BIN` for browser decoding and `VIBE_DENSE_REPLAY_JSON`,
+`VIBE_DENSE_REPLAY_BINARY` for `export_real_v13_for_browser`. The Rust test
 checks Cologne Mirage's flash decay, original firearm and trace digests, event
 coverage, and compressed and inflated size bounds.
 `crates/demo/examples/replay_probe.rs` runs production extraction from a Demo and

@@ -192,6 +192,7 @@ pub(crate) fn collect(
                         .unwrap_or_default(),
                     noscope: event_bool(event, "noscope").unwrap_or(false),
                     throughsmoke: event_bool(event, "thrusmoke").unwrap_or(false),
+                    ragdoll: None,
                 });
             }
             "grenade_thrown" => {

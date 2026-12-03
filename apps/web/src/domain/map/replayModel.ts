@@ -84,6 +84,7 @@ export interface ReplaySlice extends TickRange {
   readonly bulletTraces: readonly ReplayBulletTrace[];
   readonly heDetonations: readonly ReplayHeDetonation[];
   readonly hurtEvents: readonly ReplayHurtEvent[];
+  /** Original death ticks and their packet-space ragdoll evidence, independent of frame interpolation. */
   readonly deathEvents: readonly ReplayDeathEvent[];
   readonly grenadeThrowEvents: readonly ReplayGrenadeThrowEvent[];
   readonly hurtEventsByPlayer: ReadonlyMap<string, readonly ReplayHurtEvent[]>;

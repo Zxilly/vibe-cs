@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use uuid::Uuid;
 use vibe_cs_domain::{MatchAnalysis, ReplayRequest, RoundReplayRequest};
 
-const HEADER: &[u8; 5] = b"VCMP\x02";
+const HEADER: &[u8; 5] = b"VCMP\x03";
 pub const REQUEST_BYTES: u64 = 8 * 1024 * 1024;
 pub const RESPONSE_BYTES: u64 = 512 * 1024 * 1024;
 pub const BUFFER_BYTES: usize = 256 * 1024;
@@ -129,6 +129,9 @@ mod tests {
         let size = bytes.len() as u64;
         assert!(write_message(Vec::new(), size - 1, &message).is_err());
         assert!(read_message::<WorkerResponse<Vec<u32>>>(&bytes[..], size - 1).is_err());
+        let mut old = bytes.clone();
+        old[4] = 2;
+        assert!(read_message::<WorkerResponse<Vec<u32>>>(&old[..], size).is_err());
         bytes.push(0);
         assert!(read_message::<WorkerResponse<Vec<u32>>>(&bytes[..], 128).is_err());
         assert!(

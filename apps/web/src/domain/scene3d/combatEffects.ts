@@ -63,6 +63,9 @@ export interface CombatShot {
   readonly trace?: { readonly start: Point; readonly end: Point };
 }
 
+export type CombatSurface = 'concrete' | 'metal' | 'wood' | 'glass' | 'water' | 'dirt';
+export type CombatBulletTrace = ReplayBulletTrace & { readonly surface?: CombatSurface };
+
 export interface CombatImpact {
   readonly kind: 'impact';
   readonly id: number;
@@ -70,7 +73,9 @@ export interface CombatImpact {
   /** Confirmed surface contact. Unknown material draws dust without invented sparks. */
   readonly point: Point;
   readonly normal: Point;
-  readonly surface: 'unknown' | 'concrete' | 'metal';
+  readonly surface?: CombatSurface;
+  /** Incoming direction in world coordinates, for reflected metal sparks. */
+  readonly direction?: Point;
 }
 
 export interface CombatHit {
@@ -126,7 +131,7 @@ export interface CombatFrame {
 
 /** The trace table has no shooter ID. Match same-tick origins to recorded eyes. */
 export function replayCombatEvents(
-  frames: readonly ReplayFrameRecord[], traces: readonly ReplayBulletTrace[],
+  frames: readonly ReplayFrameRecord[], traces: readonly CombatBulletTrace[],
   events: PlayerReplayEvents | undefined, surface: WorldSurfaceQuery | null,
 ): CombatEvent[] {
   const result: CombatEvent[] = [];
@@ -166,9 +171,12 @@ export function replayCombatEvents(
     else if (match === undefined) result.push({ kind: 'trace', id: result.length, tick: trace.tick, start, end });
     if (surface === null) continue;
     const contact = bulletSurfaceContact(trace, surface);
-    if (contact !== null) result.push({ kind: 'impact', id: result.length, tick: trace.tick,
-      point: point(contact.position), normal: point(contact.normal),
-      surface: contact.material === 'wood' ? 'unknown' : contact.material ?? 'unknown' });
+    if (contact !== null) {
+      const material = trace.surface ?? contact.material;
+      result.push({ kind: 'impact', id: result.length, tick: trace.tick,
+        point: point(contact.position), normal: point(contact.normal), direction: end.clone().sub(start).normalize(),
+        ...(material === undefined ? {} : { surface: material }) });
+    }
   }
   for (const hurt of replayEventsBetween(events?.hurtEvents ?? [], first, last)) {
     if (hurt.damage <= 0) continue;
@@ -206,6 +214,25 @@ const COMBAT_SHEETS = ['muzzleFire', 'muzzleFlame', 'muzzleAlternate', 'muzzleSm
 type CombatSheet = typeof COMBAT_SHEETS[number];
 const COMBAT_TEXTURES = [...COMBAT_SHEETS, 'tracer'] as const;
 const FULL_IMAGE = [0, 0, 1, 1] as const;
+const STONE_CHIP = 9;
+const WOOD_SPLINTER = 10;
+const GLASS_SHARD = 11;
+const WATER_DROPLET = 12;
+const WATER_RING = 13;
+const impactDust = {
+  concrete: [0.55, 0.48, 0.39, 0.53, 0.40],
+  dirt: [0.44, 0.32, 0.20, 0.65, 0.46],
+  wood: [0.58, 0.40, 0.22, 0.33, 0.33],
+  metal: [0.47, 0.42, 0.37, 0.17, 0.25],
+  unknown: [0.47, 0.36, 0.25, 0.48, 0.40],
+} as const;
+const impactDebris = {
+  concrete: { shape: STONE_CHIP, count: 4, speed: 38, spread: 48, life: 0.23, size: 0.74, color: [0.65, 0.55, 0.43] },
+  dirt: { shape: STONE_CHIP, count: 3, speed: 33, spread: 50, life: 0.24, size: 0.6, color: [0.52, 0.35, 0.21] },
+  wood: { shape: WOOD_SPLINTER, count: 7, speed: 50, spread: 58, life: 0.29, size: 1.8, color: [0.79, 0.49, 0.24] },
+  glass: { shape: GLASS_SHARD, count: 9, speed: 62, spread: 82, life: 0.24, size: 1.4, color: [1.3, 1.55, 1.65] },
+  water: { shape: WATER_DROPLET, count: 11, speed: 36, spread: 78, life: 0.22, size: 1.15, color: [0.92, 1.04, 1.12] },
+} as const;
 type SpriteFrame = FireSequence['frames'][number];
 const PISTOLS = new Set([1, 2, 3, 4, 30, 32, 36, 61, 63, 64]);
 
@@ -229,7 +256,9 @@ function finitePoint(point: Point): boolean {
 function validEvent(event: CombatEvent): boolean {
   if (!Number.isFinite(event.tick) || !Number.isSafeInteger(event.id)) return false;
   if (event.kind === 'hit') return finitePoint(event.victimFeet) && finitePoint(event.direction) && (!event.point || finitePoint(event.point));
-  if (event.kind === 'impact') return finitePoint(event.point) && finitePoint(event.normal);
+  if (event.kind === 'impact') return finitePoint(event.point) && finitePoint(event.normal)
+    && Math.hypot(event.normal.x, event.normal.y, event.normal.z) > 0
+    && (event.direction === undefined || finitePoint(event.direction));
   if (event.kind === 'trace') return finitePoint(event.start) && finitePoint(event.end);
   return event.trace === undefined || (finitePoint(event.trace.start) && finitePoint(event.trace.end));
 }
@@ -293,6 +322,7 @@ out vec4 clipPosition;
 out vec2 spriteUv;
 out vec4 rgba;
 flat out int textureIndex;
+flat out int shapeKind;
 void main() {
   vec3 a = (modelViewMatrix * vec4(startSize.xyz, 1.0)).xyz;
   vec3 b = (modelViewMatrix * vec4(endAngle.xyz, 1.0)).xyz;
@@ -300,6 +330,7 @@ void main() {
   spriteUv = mix(spriteRect.xy, spriteRect.zw, corner);
   rgba = tint;
   textureIndex = int(style.y);
+  shapeKind = int(style.x);
   vec3 p;
   if (style.x == 3.0 || style.x == 4.0) {
     vec3 along = b - a;
@@ -308,6 +339,11 @@ void main() {
     if (dot(across, across) < 0.000001) across = vec3(1.0, 0.0, 0.0);
     float t = position.y * 0.5 + 0.5;
     p = mix(a, b, t) + normalize(across) * (position.x * startSize.w * mix(0.22, 1.0, t));
+  } else if (shapeKind == ${WATER_RING}) {
+    vec3 n = normalize(b - a);
+    vec3 axis = abs(n.y) < 0.99 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
+    vec3 tangent = normalize(cross(axis, n));
+    p = a + (tangent * position.x + cross(n, tangent) * position.y) * startSize.w;
   } else {
     float c = cos(endAngle.w), s = sin(endAngle.w);
     vec2 cornerInFrame = mix(spriteBounds.xy, spriteBounds.zw, corner);
@@ -326,15 +362,41 @@ uniform sampler2D spriteMaps[${COMBAT_TEXTURES.length}];
 in vec2 spriteUv;
 in vec4 rgba;
 flat in int textureIndex;
+flat in int shapeKind;
 out vec4 color;
 vec4 spriteColor(int index, vec2 uv) {
   // GLSL ES requires constant indices for sampler arrays.
   ${COMBAT_TEXTURES.map((_, i) => `if (index == ${i}) return texture(spriteMaps[${i}], uv);`).join('\n  ')}
   return vec4(0.0);
 }
+vec4 shapeColor(vec2 p) {
+  float edge;
+  float light = 1.0;
+  if (shapeKind == ${WATER_RING}) {
+    edge = 0.085 - abs(length(p) - 0.86);
+  } else if (shapeKind == ${WATER_DROPLET}) {
+    edge = 1.0 - length(p * vec2(2.1, 1.1));
+  } else if (shapeKind == ${GLASS_SHARD}) {
+    edge = min(0.9 - abs(p.y), 0.64 - abs(p.x + p.y * 0.24) - p.y * 0.58);
+    light = p.x + p.y * 0.35 > 0.0 ? 1.0 : 0.4;
+  } else if (shapeKind == ${WOOD_SPLINTER}) {
+    edge = min(0.92 - abs(p.y), 0.25 - abs(p.x + 0.12 * p.y) - 0.18 * p.y);
+    light = p.x > 0.0 ? 1.0 : 0.65;
+  } else {
+    edge = min(0.74 - abs(p.x + p.y * 0.22), 0.73 - abs(p.y - p.x * 0.44));
+    light = p.y < 0.0 ? 1.0 : 0.62;
+  }
+  float aa = max(fwidth(edge), 0.001);
+  return vec4(vec3(light), smoothstep(-aa, aa, edge));
+}
 void main() {
-  if (!hasNativeSprites) discard;
-  vec4 texel = spriteColor(textureIndex, spriteUv);
+  vec4 texel;
+  if (shapeKind >= ${STONE_CHIP}) {
+    texel = shapeColor(spriteUv * 2.0 - 1.0);
+  } else {
+    if (!hasNativeSprites) discard;
+    texel = spriteColor(textureIndex, spriteUv);
+  }
   float alpha = rgba.a * texel.a * combatVisibility();
   if (alpha < 0.002) discard;
   color = vec4(texel.rgb * rgba.rgb, alpha);
@@ -417,7 +479,7 @@ class CombatBillboards {
 
   begin(): void { this.count = 0; }
 
-  push(kind: number, sprite: typeof COMBAT_TEXTURES[number], start: Point, end: Point, size: number, rotation: number,
+  push(kind: number, sprite: typeof COMBAT_TEXTURES[number] | null, start: Point, end: Point, size: number, rotation: number,
     red: number, green: number, blue: number, alpha: number, frame?: SpriteFrame): void {
     if (this.count >= this.capacity || alpha <= 0) return;
     const [u, v, right, bottom] = frame?.cropped ?? FULL_IMAGE;
@@ -427,7 +489,7 @@ class CombatBillboards {
     this.start.setXYZW(i, start.x, start.y, start.z, size);
     this.end.setXYZW(i, end.x, end.y, end.z, rotation);
     this.tint.setXYZW(i, red, green, blue, alpha);
-    this.style.setXY(i, kind, COMBAT_TEXTURES.indexOf(sprite));
+    this.style.setXY(i, kind, sprite === null ? -1 : COMBAT_TEXTURES.indexOf(sprite));
     this.spriteRect.setXYZW(i, u, v, right, bottom);
     this.spriteBounds.setXYZW(i, (u - left) / (maxU - left), (v - top) / (maxV - top),
       (right - left) / (maxU - left), (bottom - top) / (maxV - top));
@@ -728,15 +790,47 @@ export class CombatEffectsRenderer {
   }
 
   private impact(event: CombatImpact, age: number): void {
-    if (age >= 0.40) return;
+    if (age >= 0.46) return;
     this.direction.copy(event.normal).normalize();
     this.origin.copy(event.point).addScaledVector(this.direction, 0.6);
-    const metal = event.surface === 'metal';
-    if (event.surface !== 'unknown' && age < 0.12) this.sparks(event.id, age, metal ? 8 : 4);
+    const surface = event.surface ?? 'unknown';
+    if (surface === 'metal' && age < 0.12) {
+      if (event.direction !== undefined) {
+        // Give grazing ricochets a small outward component so sparks clear the receiver.
+        this.b.copy(event.direction).normalize();
+        if (this.b.dot(this.direction) < 0) this.direction.lerp(this.b.reflect(this.direction), 0.78).normalize();
+      }
+      this.sparks(event.id, age, 8);
+      this.direction.copy(event.normal).normalize();
+    } else if (surface !== 'unknown' && surface !== 'metal') {
+      this.debris(event.id, age, impactDebris[surface]);
+    }
+    if (surface === 'water' && age < 0.38) {
+      this.a.copy(this.origin).add(this.direction);
+      this.worldLayer.alpha.push(WATER_RING, null, this.origin, this.a, 1.8 + 44 * age, 0,
+        0.87, 0.97, 1.05, 0.72 * (1 - age / 0.38) ** 2);
+    }
+    if (surface === 'water' || surface === 'glass') return;
+    const [red, green, blue, alpha, life] = impactDust[surface];
+    if (age >= life) return;
     this.a.copy(this.origin).addScaledVector(this.direction, 14 * age);
     this.a.y += 10 * age;
     this.worldLayer.alpha.push(5, 'impactDust', this.a, this.a, 2.2 + 24 * age, age * 3,
-      0.47, 0.36, 0.25, (metal ? 0.22 : 0.48) * (1 - age / 0.40) ** 2, this.frame('impactDust', 0, age / 0.40));
+      red, green, blue, alpha * (1 - age / life) ** 2, this.frame('impactDust', 0, age / life));
+  }
+
+  private debris(id: number, age: number, profile: typeof impactDebris[keyof typeof impactDebris]): void {
+    if (age >= profile.life) return;
+    const [red, green, blue] = profile.color;
+    const fade = 1 - age / profile.life;
+    for (let i = 0; i < profile.count; i++) {
+      this.spread(id, i, profile.speed, profile.spread);
+      this.a.copy(this.origin).addScaledVector(this.velocity, age + 0.008);
+      this.a.y -= 145 * age * age;
+      const salt = noise(id, 67 + i);
+      this.worldLayer.alpha.push(profile.shape, null, this.a, this.a, profile.size * (0.45 + salt * 0.75),
+        salt * 6.28 + age * (10 + salt * 17), red, green, blue, 0.85 * fade);
+    }
   }
 
   private sparks(id: number, age: number, count: number): void {

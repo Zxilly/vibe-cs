@@ -114,6 +114,21 @@ export function bindSurfaceMaps(
     defines['MAP_ENVIRONMENT_AO'] = '';
     uniforms['environmentAoLevels'] = { value: Array.from({ length: 3 }, (_, i) => layers[i]?.occlusion?.levels ?? [0, 1, 1]).flat() };
     uniforms['environmentAoBlend'] = { value: layers.slice(1).flatMap(({ occlusion }) => [occlusion?.combine ?? 0, occlusion?.replace ?? 1]) };
+    const hasNormal = material.surfaceLayers.some(({ normalRoughness }) => normalRoughness !== null)
+      || material.response?.detail.some(({ normal }) => normal !== null);
+    if (hasNormal && layers.some(({ surface }) => surface !== undefined)) {
+      defines['MAP_LAYER_SURFACE'] = '';
+      const upperLayers = [layers[1]?.surface, layers[2]?.surface];
+      uniforms['layerComposition'] = { value: upperLayers.flatMap((surface) => surface?.composition ?? [0, 1, 0, 1]) };
+      if (upperLayers.some((surface) => surface?.bevel !== undefined)) {
+        defines['MAP_LAYER_BEVEL'] = '';
+        const bevels = upperLayers.map((surface) => surface?.bevel);
+        uniforms['bevelShape'] = { value: bevels.flatMap((bevel) =>
+          bevel === undefined ? [0, 1, 0, 0] : [bevel.spread, bevel.softness, bevel.offset, bevel.strength]) };
+        uniforms['bevelCurveAndAmount'] = { value: bevels.flatMap((bevel) =>
+          bevel === undefined ? [0, 0, 0] : [bevel.curve, ...bevel.layerAmount]) };
+      }
+    }
   }
 
   const normalSamplers = new Map<number, string>();
@@ -225,26 +240,28 @@ vec3 mapDecodeDetailNormal(vec2 encoded) {
 `;
 
 const PROJECTED_DETAIL = `
-vec3 mapDetailPlane(sampler2D sheet, vec3 p, int axis, vec2 scale) {
+vec3 mapDetailPlane(sampler2D sheet, vec3 p, vec3 x, vec3 y, int axis, vec2 scale) {
   const vec3 U[3] = vec3[](vec3(-1, 0, 0), vec3(0, 1, 0), vec3(-1, 0, 0));
   const vec3 V[3] = vec3[](vec3(0, 0, 1), vec3(0, -1, 0), vec3(0, 0, 1));
-  ivec2 axes = axis == 0 ? ivec2(1, 2) : axis == 1 ? ivec2(0, 2) : ivec2(0, 1);
-  vec2 uv = vec2(p[axes.x], p[axes.y]) * scale;
-  vec3 x = dFdx(p), y = dFdy(p);
-  vec3 detail = mapDecodeDetailNormal(textureGrad(sheet, uv, vec2(x[axes.x], x[axes.y]) * scale,
-    vec2(y[axes.x], y[axes.y]) * scale).rg);
-  return U[axes.x] * detail.x - V[axes.y] * detail.y;
+  vec2 uv = axis == 0 ? p.yz : axis == 1 ? p.xz : p.xy;
+  vec2 dx = axis == 0 ? x.yz : axis == 1 ? x.xz : x.xy;
+  vec2 dy = axis == 0 ? y.yz : axis == 1 ? y.xz : y.xy;
+  vec3 detail = mapDecodeDetailNormal(textureGrad(sheet, uv * scale, dx * scale, dy * scale).rg);
+  return (axis == 0 ? U[1] : U[0]) * detail.x - (axis == 2 ? V[1] : V[2]) * detail.y;
 }
 vec3 mapProjectedDetail(sampler2D sheet, vec3 n, vec2 scale) {
   vec3 face = abs(vec3(n.x, -n.z, n.y));
   int major = face.x >= face.y && face.x >= face.z ? 0 : face.y >= face.z ? 1 : 2;
-  int a = (major + 1) % 3, b = (major + 2) % 3;
-  int median = face[a] >= face[b] ? a : b;
-  vec2 weights = clamp((vec2(face[major], face[median]) - 0.5773) * 2.3657441, 0.0, 1.0);
+  int median = major == 0 ? (face.y >= face.z ? 1 : 2)
+    : major == 1 ? (face.z >= face.x ? 2 : 0) : (face.x >= face.y ? 0 : 1);
+  float first = major == 0 ? face.x : major == 1 ? face.y : face.z;
+  float second = median == 0 ? face.x : median == 1 ? face.y : face.z;
+  vec2 weights = clamp((vec2(first, second) - 0.5773) * 2.3657441, 0.0, 1.0);
   weights = weights.x + weights.y > 1e-5 ? weights / (weights.x + weights.y) : vec2(1.0, 0.0);
   vec3 p = vSourcePosition * vec3(-1.0, 1.0, -1.0) / 64.0;
-  vec3 offset = mapDetailPlane(sheet, p, major, scale) * weights.x;
-  if (weights.y > 0.0) offset += mapDetailPlane(sheet, p, median, scale) * weights.y;
+  vec3 x = dFdx(p), y = dFdy(p);
+  vec3 offset = mapDetailPlane(sheet, p, x, y, major, scale) * weights.x;
+  if (weights.y > 0.0) offset += mapDetailPlane(sheet, p, x, y, median, scale) * weights.y;
   return normalize(n + vec3(offset.x, offset.z, -offset.y));
 }
 `;
@@ -265,6 +282,7 @@ export function surfaceResponseShader(defines: Readonly<Defines>): string {
   if (count === 0) return defines['MAP_PARALLAX'] === undefined ? '' : TANGENT_FRAME;
   const wet = defines['MAP_WETNESS'] !== undefined;
   const environmentAo = defines['MAP_ENVIRONMENT_AO'] !== undefined;
+  const layerSurface = defines['MAP_LAYER_SURFACE'] !== undefined;
   const declarations: string[] = [];
   const samples: string[] = [];
   const coord = (set: string | number, rows: string) => {
@@ -286,7 +304,7 @@ export function surfaceResponseShader(defines: Readonly<Defines>): string {
     const detailColor = defines[`DETAIL_COLOR_${index}`];
     const detailSet = defines[`DETAIL_UV_${index}`];
     const mode = defines[`DETAIL_MODE_${index}`];
-    if (normal !== undefined || detailNormal !== undefined) {
+    if (normal !== undefined || detailNormal !== undefined || layerSurface) {
       hasNormal = true;
       samples.push(`vec3 layerNormal${index} = normal;`);
     }
@@ -297,7 +315,13 @@ export function surfaceResponseShader(defines: Readonly<Defines>): string {
       samples.push(`
         vec2 uv${index} = ${coord(normal, `normalRows${index}`)};
         vec3 nr${index} = texture2D(${sampler}, uv${index}).rgb;
-        layerNormal${index} = mappedSurfaceNormal(nr${index}.rg, uv${index}, normal, dx, dy);
+        ${layerSurface ? `
+          vec3 encodedNormal${index} = mapDecodeDetailNormal(nr${index}.rg);
+          vec2 slope${index} = encodedNormal${index}.xy / max(abs(encodedNormal${index}.z),
+            max(abs(encodedNormal${index}.x), abs(encodedNormal${index}.y)) / 128.0);
+          layerNormal${index} = normalize(mapTangentFrame(uv${index}, normal, dx, dy) * vec3(slope${index}, 1.0));
+          layerRoughness[${index}] = nr${index}.b;` :
+          `layerNormal${index} = mappedSurfaceNormal(nr${index}.rg, uv${index}, normal, dx, dy);`}
         roughness += ${weight} * (nr${index}.b - 1.0);
         #ifdef MAP_BORDER_ROUGHNESS
           borderLayerRoughness[${index}] = nr${index}.b;
@@ -353,7 +377,7 @@ export function surfaceResponseShader(defines: Readonly<Defines>): string {
         }
       }
     }
-    if (normal !== undefined || detailNormal !== undefined) {
+    if (!layerSurface && (normal !== undefined || detailNormal !== undefined)) {
       samples.push(`mappedNormal += ${weight} * (layerNormal${index} - normal);`);
     }
     let occlusionSample: string | undefined;
@@ -375,6 +399,13 @@ export function surfaceResponseShader(defines: Readonly<Defines>): string {
       else samples.push(`occlusion = combineEnvironmentAo(occlusion, aoLayer${index}, environmentAoWeights[${index - 1}], environmentAoBlend[${index - 1}]);`);
     } else if (occlusionSample !== undefined) {
       samples.push(`occlusion += ${weight} * (${occlusionSample} - 1.0);`);
+    }
+  }
+  if (layerSurface) {
+    samples.push('mappedNormal = layerNormal0; roughness = layerRoughness.x;');
+    for (let index = 1; index < count; index += 1) {
+      samples.push(`combineLayerSurface(${index - 1}, normal, layerNormal${index}, layerRoughness[${index}],
+        mappedNormal, roughness);`);
     }
   }
   const [firstDetail, secondDetail] = lightmappedDetails;
@@ -425,8 +456,8 @@ vec2 surfaceCoord(vec2 uv, vec3 rows[2]) {
 }
 ${FOLIAGE_NORMAL_GLSL}${FOLIAGE_REFLECTION_GLSL}
 ${hasNormal || wet ? SURFACE_LIGHTING + MAP_DIRECT_SPECULAR : ''}
-${hasDetailNormal || defines['MAP_PARALLAX'] !== undefined || defines['MAP_DIRECTIONAL_LIGHTMAP'] !== undefined ? TANGENT_FRAME : ''}
-${hasDetailNormal ? DETAIL_NORMAL : ''}
+${hasDetailNormal || layerSurface || defines['MAP_PARALLAX'] !== undefined || defines['MAP_DIRECTIONAL_LIGHTMAP'] !== undefined ? TANGENT_FRAME : ''}
+${hasDetailNormal || layerSurface ? DETAIL_NORMAL : ''}
 ${hasProjectedDetail ? PROJECTED_DETAIL : ''}
 ${hasDetailColor ? DETAIL_COLOR : ''}
 #ifdef MAP_DIRECTIONAL_LIGHTMAP
@@ -448,11 +479,12 @@ vec3 shadeMappedSurface(vec3 albedo, vec3 normal, float metalness) {
   #ifdef MAP_BORDER_ROUGHNESS
     vec3 borderLayerRoughness = vec3(1.0);
   #endif
+  ${layerSurface ? 'vec3 layerRoughness = vec3(1.0);' : ''}
   ${samples.join('\n')}
   mappedNormal = dot(mappedNormal, mappedNormal) > 1e-8 ? normalize(mappedNormal) : normal;
   float reflectance = mapReflectance;
   vec3 ambientNormal = mappedNormal;
-  #if defined(MAP_BORDER_ROUGHNESS) && ${hasNormal ? '1' : '0'}
+  #if defined(MAP_BORDER_ROUGHNESS) && !defined(MAP_LAYER_SURFACE) && ${hasNormal ? '1' : '0'}
     roughness = mapBorderRoughness(borderLayerRoughness, surfaceWeights);
   #endif
   #ifdef MAP_WETNESS

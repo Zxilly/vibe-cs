@@ -41,6 +41,17 @@ export interface MapLayer {
   readonly modelTint: boolean;
   readonly vertexColorMode: 0 | 1 | 2;
   readonly occlusion?: { readonly levels: Triple; readonly combine: number; readonly replace: number };
+  readonly surface?: {
+    readonly composition: Quad;
+    readonly bevel?: {
+      readonly spread: number;
+      readonly softness: number;
+      readonly offset: number;
+      readonly strength: number;
+      readonly curve: number;
+      readonly layerAmount: Pair;
+    };
+  };
   readonly heightScale: number;
   readonly heightZero: number;
   readonly softness: number;
@@ -875,6 +886,15 @@ function decode(buffer: ArrayBuffer): DecodedMapScene {
 
   const layer = (value: unknown): MapLayer => {
     const source = object(value);
+    const occlusion = optional(source['occlusion'] ?? null, (entry) => object(entry));
+    const surface = optional(occlusion?.['surface'] ?? null, (entry) => {
+      const data = object(entry);
+      const bevel = optional(data['bevel'] ?? null, (entry) => {
+        const data = object(entry);
+        return { ...finites(data, 'spread', 'softness', 'offset', 'strength', 'curve'), layerAmount: pair(data['layerAmount']) };
+      });
+      return { composition: quad(data['composition']), ...(bevel === null ? {} : { bevel }) };
+    });
     const border = optional(source['borderRoughness'] ?? null, (entry) => {
       const data = object(entry);
       const shape = { ...finites(data, 'spread', 'softness', 'offset'),
@@ -901,10 +921,8 @@ function decode(buffer: ArrayBuffer): DecodedMapScene {
       modelTint: flag(source['modelTint']),
       vertexColorMode: within(source['vertexColorMode'], 0, 2) as 0 | 1 | 2,
       ...(source['distanceSoftness'] === undefined ? {} : finites(source, 'distanceSoftness')),
-      ...(source['occlusion'] === undefined ? {} : { occlusion: optional(source['occlusion'], (entry) => {
-        const occlusion = object(entry);
-        return { levels: triple(occlusion['levels']), ...finites(occlusion, 'combine', 'replace') };
-      })! }),
+      ...(occlusion === null ? {} : { occlusion: { levels: triple(occlusion['levels']), ...finites(occlusion, 'combine', 'replace') } }),
+      ...(surface === null ? {} : { surface }),
       ...finites(source, 'heightScale', 'heightZero', 'softness', 'maskWithHeight', 'underlying', 'colorOverlay', 'colorReplace'),
       facing: optional(source['facing'], (entry) => {
         const facing = object(entry);

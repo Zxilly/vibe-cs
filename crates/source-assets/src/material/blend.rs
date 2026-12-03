@@ -28,6 +28,62 @@ pub(crate) struct LayerOcclusion {
     pub(crate) levels: [f32; 3],
     pub(crate) combine: f32,
     pub(crate) replace: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    surface: Option<LayerSurface>,
+}
+
+/// Normal and roughness inputs evaluated alongside the layer AO.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LayerSurface {
+    /// Normal combine/replace, then roughness combine/replace.
+    composition: [f32; 4],
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    bevel: Option<LayerBevel>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LayerBevel {
+    spread: f32,
+    softness: f32,
+    offset: f32,
+    strength: f32,
+    curve: f32,
+    layer_amount: [f32; 2],
+}
+
+impl LayerSurface {
+    fn read(params: &Params<'_>, layer: usize) -> Result<Option<Self>> {
+        if layer == 1 {
+            return Ok(None);
+        }
+        let number = |name, default| layer_float(params, name, layer, default);
+        let composition = [
+            number("g_flNormalCombine", 0.0)?,
+            number("g_flNormalReplace", 1.0)?,
+            number("g_flRoughnessCombine", 0.0)?,
+            number("g_flRoughnessReplace", 1.0)?,
+        ];
+        let strength = number("g_flBevelStrength", 0.0)?;
+        let enabled = strength != 0.0
+            && (params.flag(&format!("F_BLEND_EFFECTS_{layer}"))?
+                || (layer == 2 && params.flag("F_BLEND_EFFECTS")?));
+        let bevel = if enabled {
+            Some(LayerBevel {
+                spread: number("g_flBevelSpread", 0.1)?,
+                softness: number("g_flBevelSoftness", 0.1)?,
+                offset: number("g_flBevelOffset", 0.0)?,
+                strength,
+                curve: number("g_flBevelCurve", 0.0)?,
+                layer_amount: params.pair(&format!("g_vBevelLayerAmount{layer}"), 1.0)?,
+            })
+        } else {
+            None
+        };
+        Ok((composition != [0.0, 1.0, 0.0, 1.0] || bevel.is_some())
+            .then_some(Self { composition, bevel }))
+    }
 }
 
 /// The shape shared by the roughness and color effects on a layer boundary.
@@ -428,6 +484,7 @@ pub(super) fn blend(
 fn height(params: &Params<'_>, count: usize) -> Result<Option<(Blend<String>, Vec<ColorAdjust>)>> {
     let mut layers = Vec::with_capacity(count);
     let mut adjust = Vec::with_capacity(count);
+    let new_blending = params.flag("F_USE_NEW_BLENDING")?;
     for k in 1..=count {
         let (Some(texture), Some(height)) = (
             params.texture(&format!("g_tColor{k}"))?,
@@ -496,11 +553,11 @@ fn height(params: &Params<'_>, count: usize) -> Result<Option<(Blend<String>, Ve
                         }),
                     combine: upper("g_flAOCombine", 0.0)?,
                     replace: upper("g_flAOReplace", 1.0)?,
+                    surface: LayerSurface::read(params, k)?,
                 }),
             },
         });
     }
-    let new_blending = params.flag("F_USE_NEW_BLENDING")?;
     Ok(Some((
         Blend::Height {
             new_blending,

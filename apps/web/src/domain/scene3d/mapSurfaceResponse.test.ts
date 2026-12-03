@@ -22,6 +22,33 @@ it('declares one sampler for a normal texture shared across separately mapped la
   expect(shader).not.toContain('uniform sampler2D normalRoughness1;');
 });
 
+it('binds authored environment composition and bevel on the upper layer', () => {
+  const scene = decodeMapScene(mockMapScene());
+  const batch = scene.batches.find(({ material }) => scene.materials[material]!.blend?.kind === 'height')!;
+  const base = scene.materials[batch.material]!;
+  const blend = base.blend!;
+  if (blend.kind !== 'height') throw new Error('Expected a height blend fixture');
+  const [first, second] = blend.layers;
+  const layers = [first!, {
+    ...second!,
+    occlusion: { levels: [0, 0.5, 1], combine: 0, replace: 1 },
+    surface: {
+      composition: [4.373, 0.559, 0.25, 0.95],
+      bevel: { spread: 0.3, softness: 0.1, offset: 0.12, strength: 2, curve: 1, layerAmount: [0.5, 0.7] },
+    },
+  }] as const;
+  const normal = { ...scene.materials[0]!.surfaceLayers[0]!, normalRoughness: 5 };
+  const defines = {};
+  const uniforms = bindSurfaceMaps({ ...base, blend: { ...blend, layers }, surfaceLayers: [normal, normal] },
+    batch, () => new Texture(), new Set(), defines);
+
+  expect(defines).toMatchObject({ MAP_ENVIRONMENT_AO: '', MAP_LAYER_SURFACE: '', MAP_LAYER_BEVEL: '' });
+  expect(uniforms['layerComposition']?.value).toEqual([4.373, 0.559, 0.25, 0.95, 0, 1, 0, 1]);
+  expect(uniforms['bevelShape']?.value).toEqual([0.3, 0.1, 0.12, 2, 0, 1, 0, 0]);
+  expect(uniforms['bevelCurveAndAmount']?.value).toEqual([1, 0.5, 0.7, 0, 0, 0]);
+  expect(surfaceResponseShader(defines)).toContain('combineLayerSurface(0, normal, layerNormal1');
+});
+
 it('binds linear microdetail, folds projected normals by layer, and shares a repeated detail sheet', () => {
   const scene = decodeMapScene(mockMapScene());
   const batch = scene.batches.find(({ material }) => material === 10)!;

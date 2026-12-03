@@ -1,4 +1,4 @@
-//! ARPL v13, the only whole-replay wire: shared identities/strings, a palette of
+//! ARPL v14, the only whole-replay wire: shared identities/strings, a palette of
 //! player looks (side, character, active weapon item and paint) and a bounded
 //! zlib payload. Coordinates use 1/16-unit deltas; angles use 1/128 degree;
 //! the crouch amount uses 1/255 steps. Inferno flames are deltas chained from
@@ -12,9 +12,10 @@ use axum::http::StatusCode;
 use flate2::{Compression, write::ZlibEncoder};
 use vibe_cs_domain::{
     REPLAY_MAX_EFFECT_RECORDS, REPLAY_MAX_FLAMES, REPLAY_MAX_FRAMES, REPLAY_MAX_PLAYER_RECORDS,
-    REPLAY_MAX_WEAPON_FIRES, REPLAY_MAX_WEAPON_FIRES_PER_FRAME, ReplayGrenadeKind,
-    ReplayInputState, ReplayInventory, ReplayMotion, ReplayPaint, ReplayPlayer,
-    ReplayProjectilePhase, ReplayRagdoll, ReplaySide, ReplaySmokeKeyframe,
+    REPLAY_MAX_WEAPON_FIRES, REPLAY_MAX_WEAPON_FIRES_PER_FRAME, ReplayDynamicProp,
+    ReplayDynamicPropKind, ReplayGrenadeKind, ReplayInputState, ReplayInventory, ReplayMotion,
+    ReplayPaint, ReplayPlayer, ReplayProjectilePhase, ReplayRagdoll, ReplaySide,
+    ReplaySmokeKeyframe,
 };
 
 use crate::{ApiError, ApiResult, ReplayPayload};
@@ -112,6 +113,36 @@ impl Writer {
 struct Strings<'a> {
     values: Vec<&'a str>,
     indices: HashMap<&'a str, u16>,
+}
+
+fn write_dynamic_props(
+    writer: &mut Writer,
+    props: &[ReplayDynamicProp],
+    strings: &Strings<'_>,
+) -> ApiResult<()> {
+    writer.u16(u16::try_from(props.len()).map_err(|_| invalid("dynamic prop count overflow"))?)?;
+    for prop in props {
+        let door = prop.kind == ReplayDynamicPropKind::RotatingDoor;
+        writer.push(&prop.id.to_le_bytes())?;
+        writer.u8(u8::from(door))?;
+        writer.u16(strings.optional_index(prop.name.as_deref()))?;
+        for value in prop.spawn_origin.into_iter().chain(prop.spawn_angles) {
+            writer.push(&value.to_le_bytes())?;
+        }
+        writer.count(prop.states.len())?;
+        for state in &prop.states {
+            writer.tick(u64::from(state.tick))?;
+            if door {
+                writer.u8(u8::from(state.interpolate))?;
+                for angle in state.angles {
+                    writer.push(&angle.to_le_bytes())?;
+                }
+            } else {
+                writer.u8(u8::from(state.intact))?;
+            }
+        }
+    }
+    Ok(())
 }
 impl<'a> Strings<'a> {
     fn new() -> Self {
@@ -408,8 +439,15 @@ pub(crate) async fn encode_replay_response(payload: ReplayPayload) -> ApiResult<
 }
 
 fn encode_binary_replay(payload: &ReplayPayload) -> ApiResult<Vec<u8>> {
+    let dynamic_props = payload
+        .fidelity
+        .dynamic_props
+        .as_deref()
+        .unwrap_or_default();
     if (payload.frames.is_empty()
-        && (!payload.he_detonations.is_empty() || !payload.bullet_traces.is_empty()))
+        && (!payload.he_detonations.is_empty()
+            || !payload.bullet_traces.is_empty()
+            || !dynamic_props.is_empty()))
         || payload.frames.len() > REPLAY_MAX_FRAMES
         || payload.fidelity.frame_count != payload.frames.len() as u64
         || !payload.fidelity.tick_rate.is_finite()
@@ -419,6 +457,13 @@ fn encode_binary_replay(payload: &ReplayPayload) -> ApiResult<Vec<u8>> {
         || payload.frames.last().map_or(0, |frame| frame.tick) != payload.fidelity.end_tick
     {
         return Err(invalid("replay fidelity or frame bounds are invalid"));
+    }
+    if !vibe_cs_domain::valid_replay_dynamic_props(
+        dynamic_props,
+        payload.fidelity.start_tick,
+        payload.fidelity.end_tick,
+    ) {
+        return Err(invalid("invalid replay dynamic prop table"));
     }
     let mut roster = Vec::<&ReplayPlayer>::new();
     let mut identities = HashMap::<&str, usize>::new();
@@ -513,9 +558,22 @@ fn encode_binary_replay(payload: &ReplayPayload) -> ApiResult<Vec<u8>> {
             }
         }
     }
+    for prop in dynamic_props {
+        if let Some(name) = &prop.name {
+            strings.add(name)?;
+        }
+    }
     let mut writer = Writer { bytes: Vec::new() };
     writer.json(&payload.cache)?;
-    writer.json(&payload.fidelity)?;
+    writer.json(&vibe_cs_domain::ReplayFidelityMetadata {
+        mode: payload.fidelity.mode,
+        tick_rate: payload.fidelity.tick_rate,
+        frame_count: payload.fidelity.frame_count,
+        positioned_event_count: payload.fidelity.positioned_event_count,
+        start_tick: payload.fidelity.start_tick,
+        end_tick: payload.fidelity.end_tick,
+        dynamic_props: None,
+    })?;
     writer
         .u16(u16::try_from(strings.values.len()).map_err(|_| invalid("string table overflow"))?)?;
     for value in &strings.values {
@@ -676,7 +734,8 @@ fn encode_binary_replay(payload: &ReplayPayload) -> ApiResult<Vec<u8>> {
         }
     }
     write_combat_events(&mut writer, payload, &identities)?;
-    let mut header = b"ARPL\x0d\0\x01\0".to_vec();
+    write_dynamic_props(&mut writer, dynamic_props, &strings)?;
+    let mut header = b"ARPL\x0e\0\x01\0".to_vec();
     header.extend_from_slice(
         &u32::try_from(writer.bytes.len())
             .map_err(|_| invalid("replay payload overflow"))?
@@ -696,10 +755,47 @@ fn encode_binary_replay(payload: &ReplayPayload) -> ApiResult<Vec<u8>> {
 mod tests {
     use super::*;
     use vibe_cs_domain::{
-        ReplayArtifact, ReplayBomb, ReplayDeathEvent, ReplayFidelityMetadata, ReplayFidelityMode,
-        ReplayFrame, ReplayGrenadeThrowEvent, ReplayHurtEvent, ReplayInventoryItem,
-        ReplayProjectile, ReplayWeaponFire,
+        ReplayArtifact, ReplayBomb, ReplayDeathEvent, ReplayDynamicPropState,
+        ReplayFidelityMetadata, ReplayFidelityMode, ReplayFrame, ReplayGrenadeThrowEvent,
+        ReplayHurtEvent, ReplayInventoryItem, ReplayProjectile, ReplayWeaponFire,
     };
+
+    fn fixture_dynamic_props() -> Vec<ReplayDynamicProp> {
+        let state = |tick, intact, angles, interpolate| ReplayDynamicPropState {
+            tick,
+            intact,
+            angles,
+            interpolate,
+        };
+        let breakable_angles = [0.0, -11.499_939, 0.0];
+        let door_angles = [2.0, 179.0, -4.0];
+        vec![
+            ReplayDynamicProp {
+                id: 101,
+                kind: ReplayDynamicPropKind::Breakable,
+                spawn_origin: [-1919.0, -269.84375, -72.0],
+                spawn_angles: breakable_angles,
+                name: None,
+                states: vec![
+                    state(8, true, breakable_angles, false),
+                    state(11, false, breakable_angles, false),
+                    state(24, true, breakable_angles, false),
+                ],
+            },
+            ReplayDynamicProp {
+                id: 415,
+                kind: ReplayDynamicPropKind::RotatingDoor,
+                spawn_origin: [100.0, 200.0, -100.0],
+                spawn_angles: door_angles,
+                name: Some("control_door".to_owned()),
+                states: vec![
+                    state(8, true, door_angles, false),
+                    state(12, true, [4.0, -179.0, 2.0], true),
+                    state(24, true, door_angles, false),
+                ],
+            },
+        ]
+    }
 
     fn payload(artifact: ReplayArtifact) -> ReplayPayload {
         ReplayPayload {
@@ -989,6 +1085,7 @@ mod tests {
                 },
             ],
             fidelity: ReplayFidelityMetadata {
+                dynamic_props: Some(fixture_dynamic_props()),
                 mode: ReplayFidelityMode::Hybrid,
                 tick_rate: 64.0,
                 frame_count: 3,
@@ -998,6 +1095,21 @@ mod tests {
             },
             frames,
         })
+    }
+
+    #[test]
+    fn rejects_invalid_dynamic_prop_tables() {
+        let mut source = fixture();
+        let props = source.fidelity.dynamic_props.as_mut().unwrap();
+        props[1].states[0].interpolate = true;
+        assert!(encode_binary_replay(&source).is_err());
+        let mut source = fixture();
+        let props = source.fidelity.dynamic_props.as_mut().unwrap();
+        props[1].id = props[0].id;
+        assert!(encode_binary_replay(&source).is_err());
+        let mut source = fixture();
+        source.fidelity.dynamic_props.as_mut().unwrap()[0].states[1].tick = 24;
+        assert!(encode_binary_replay(&source).is_err());
     }
 
     #[test]
@@ -1065,9 +1177,9 @@ mod tests {
     }
 
     #[test]
-    fn v13_contains_one_versioned_compressed_envelope() {
+    fn v14_contains_one_versioned_compressed_envelope() {
         let bytes = encode_binary_replay(&fixture()).unwrap();
-        assert_eq!(&bytes[..8], b"ARPL\x0d\0\x01\0");
+        assert_eq!(&bytes[..8], b"ARPL\x0e\0\x01\0");
         let expected = u32::from_le_bytes(bytes[8..12].try_into().unwrap()) as usize;
         let payload = {
             let mut out = Vec::with_capacity(expected + 1);
@@ -1177,7 +1289,7 @@ mod tests {
 
     #[test]
     #[ignore = "explicit cross-language fixture regeneration"]
-    fn export_v13_browser_fixture() {
+    fn export_v14_browser_fixture() {
         std::fs::write(
             std::env::var("VIBE_ARPL_FIXTURE").unwrap(),
             encode_binary_replay(&fixture()).unwrap(),
@@ -1187,7 +1299,7 @@ mod tests {
 
     #[test]
     #[ignore = "requires the Cologne Mirage replay_probe JSON and an output location"]
-    fn export_real_v13_for_browser() {
+    fn export_real_v14_for_browser() {
         use sha2::{Digest, Sha256};
 
         const V11_WIRE_BYTES: usize = 31_091_022;
@@ -1317,7 +1429,7 @@ mod tests {
         let bytes = encode_binary_replay(&payload(replay)).unwrap();
         let inflated = u32::from_le_bytes(bytes[8..12].try_into().unwrap());
         eprintln!(
-            "ARPL v13 wire={} inflated={inflated}; v11 wire baseline={V11_WIRE_BYTES}",
+            "ARPL v14 wire={} inflated={inflated}; v11 wire baseline={V11_WIRE_BYTES}",
             bytes.len()
         );
         assert!(bytes.len() * 100 <= V11_WIRE_BYTES * 115);

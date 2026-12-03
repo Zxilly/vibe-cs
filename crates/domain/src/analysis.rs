@@ -773,6 +773,87 @@ pub struct ReplayFidelityMetadata {
     pub positioned_event_count: u64,
     pub start_tick: u64,
     pub end_tick: u64,
+    /// Packet evidence for map placements, transmitted in its own ARPL table.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub dynamic_props: Option<Vec<ReplayDynamicProp>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum ReplayDynamicPropKind {
+    Breakable,
+    RotatingDoor,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+#[ts(export)]
+pub struct ReplayDynamicPropState {
+    pub tick: u32,
+    pub intact: bool,
+    /// Source pitch, yaw, roll in degrees.
+    pub angles: [f32; 3],
+    /// The door moved continuously from the previous keyframe to this one.
+    pub interpolate: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+#[ts(export)]
+pub struct ReplayDynamicProp {
+    /// Replay-local identity from the first recorded entity handle at this spawn.
+    pub id: u32,
+    pub kind: ReplayDynamicPropKind,
+    pub spawn_origin: [f32; 3],
+    pub spawn_angles: [f32; 3],
+    pub name: Option<String>,
+    pub states: Vec<ReplayDynamicPropState>,
+}
+
+pub const REPLAY_MAX_DYNAMIC_PROPS: usize = 4_096;
+pub const REPLAY_MAX_DYNAMIC_PROP_STATES: usize = 1_000_000;
+
+#[must_use]
+pub fn valid_replay_dynamic_props(props: &[ReplayDynamicProp], start: u64, end: u64) -> bool {
+    let valid_angles = |angles: [f32; 3]| angles.iter().all(|angle| angle.abs() <= 360.0);
+    let mut state_count = 0;
+    let mut ids = std::collections::HashSet::new();
+    props.len() <= REPLAY_MAX_DYNAMIC_PROPS
+        && props.iter().all(|prop| {
+            state_count += prop.states.len();
+            let mut previous = None::<ReplayDynamicPropState>;
+            state_count <= REPLAY_MAX_DYNAMIC_PROP_STATES
+                && ids.insert(prop.id)
+                && prop
+                    .name
+                    .as_ref()
+                    .is_none_or(|name| !name.is_empty() && name.len() <= 512)
+                && prop
+                    .spawn_origin
+                    .iter()
+                    .all(|value| value.abs() <= 1_000_000.0)
+                && valid_angles(prop.spawn_angles)
+                && !prop.states.is_empty()
+                && prop.states.iter().all(|state| {
+                    let ordered = previous.is_none_or(|prev| prev.tick < state.tick);
+                    let continuous = previous.is_some_and(|prev| prev.angles != state.angles);
+                    previous = Some(*state);
+                    (start..=end).contains(&u64::from(state.tick))
+                        && ordered
+                        && match prop.kind {
+                            ReplayDynamicPropKind::Breakable => {
+                                state.angles == prop.spawn_angles && !state.interpolate
+                            }
+                            ReplayDynamicPropKind::RotatingDoor => {
+                                valid_angles(state.angles)
+                                    && state.intact
+                                    && (!state.interpolate || continuous)
+                            }
+                        }
+                })
+        })
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -1376,6 +1457,7 @@ mod tests {
                 }),
             }],
             fidelity: ReplayFidelityMetadata {
+                dynamic_props: None,
                 mode: ReplayFidelityMode::EntitySnapshots,
                 tick_rate: 64.0,
                 frame_count: 1,

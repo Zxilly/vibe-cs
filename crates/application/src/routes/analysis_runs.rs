@@ -673,6 +673,7 @@ mod tests {
                     bomb: None,
                 }],
                 fidelity: vibe_cs_domain::ReplayFidelityMetadata {
+                    dynamic_props: None,
                     mode: vibe_cs_domain::ReplayFidelityMode::EntitySnapshots,
                     tick_rate: 64.0,
                     frame_count: 1,
@@ -861,7 +862,7 @@ mod tests {
             "application/vnd.vibe-cs.replay"
         );
         let bytes = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
-        assert_eq!(&bytes[..8], b"ARPL\x0d\0\x01\0");
+        assert_eq!(&bytes[..8], b"ARPL\x0e\0\x01\0");
         let mut decoded = Vec::new();
         std::io::Read::read_to_end(
             &mut flate2::read::ZlibDecoder::new(&bytes[16..]),

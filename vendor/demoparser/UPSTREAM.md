@@ -179,6 +179,11 @@ The following narrow changes are permitted in this snapshot:
     and `origin` vectors emit `bullet_trace` events. Fire-bullets messages can
     independently emit a finite `bullet_trace_origin` for replay correlation.
     Both event types claim from the shared event budget.
+27. Explicit requests for `replay_map_prop` assign property IDs to supported
+    map prop serializers and emit packet-tick create, update and true delete
+    observations with slot and wire serial. Leave-PVS does not emit a delete.
+    The observations use the parser's existing precise QAngle decoder, retain
+    only spawn/lifecycle fields, and claim from the shared event budget.
 
 
 Replay extraction can collect entity snapshots at explicitly requested ticks alongside game events. Event-only requests continue to skip entity snapshots.

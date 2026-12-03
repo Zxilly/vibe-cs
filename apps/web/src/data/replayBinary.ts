@@ -1,5 +1,7 @@
-/** ARPL v13 whole-replay decoder. */
+/** ARPL v14 whole-replay decoder. */
 import { t } from '@lingui/core/macro';
+import type { ReplayDynamicProp } from '../shared/desktop/generated/ReplayDynamicProp';
+import type { ReplayDynamicPropState } from '../shared/desktop/generated/ReplayDynamicPropState';
 import type { ReplayInventory } from '../shared/desktop/generated/ReplayInventory';
 import type { ReplayRagdoll } from '../shared/desktop/generated/ReplayRagdoll';
 
@@ -21,6 +23,8 @@ const maximumWeaponFiresPerFrame = 512;
 const maximumBulletTraces = 1_000_000;
 const maximumHeDetonations = 65_536;
 const maximumCombatEventsPerKind = 100_000;
+const maximumDynamicProps = 4_096;
+const maximumDynamicPropStates = 1_000_000;
 const sides: readonly (ReplaySide | null)[] = [null, 'T', 'CT'];
 const grenadeKinds: readonly ReplayGrenadeKind[] = ['flash', 'he', 'smoke', 'molotov', 'decoy', 'incendiary'];
 
@@ -89,6 +93,46 @@ class Reader {
     return [x / 16, y / 16, z / 16];
   }
   done(): boolean { return this.offset === this.bytes.length; }
+}
+
+function readDynamicProps(
+  reader: Reader, fidelity: ReplayFidelityMetadata, optionalString: (index: number) => string | null,
+): ReplayDynamicProp[] {
+  const count = reader.u16();
+  if (count > maximumDynamicProps || (count > 0 && fidelity.frame_count === 0)) invalid();
+  const ids = new Set<number>();
+  let statesRead = 0;
+  const vector = (limit: number): [number, number, number] => {
+    const values: [number, number, number] = [reader.f32(), reader.f32(), reader.f32()];
+    if (!values.every((value) => Math.abs(value) <= limit)) invalid();
+    return values;
+  };
+  return Array.from({ length: count }, () => {
+    const id = reader.u32();
+    const tag = reader.u8();
+    if (ids.has(id) || tag > 1) invalid();
+    ids.add(id);
+    const door = tag === 1;
+    const name = optionalString(reader.u16());
+    if (name === '') invalid();
+    const spawn_origin = vector(1_000_000);
+    const spawn_angles = vector(360);
+    const stateCount = reader.u32();
+    statesRead += stateCount;
+    if (stateCount === 0 || statesRead > maximumDynamicPropStates) invalid();
+    const states: ReplayDynamicPropState[] = [];
+    for (let index = 0; index < stateCount; index += 1) {
+      const tick = reader.u32();
+      const flag = reader.u8();
+      const previous = states[index - 1];
+      if (tick < fidelity.start_tick || tick > fidelity.end_tick || (previous !== undefined && tick <= previous.tick) || flag > 1) invalid();
+      const angles = door ? vector(360) : spawn_angles;
+      const interpolate = door && flag === 1;
+      if (interpolate && (previous === undefined || angles.every((value, axis) => value === previous.angles[axis]))) invalid();
+      states.push({ tick, intact: door || flag === 1, angles, interpolate });
+    }
+    return { id, kind: door ? 'rotating_door' : 'breakable', name, spawn_origin, spawn_angles, states };
+  });
 }
 
 function nullableFlag(value: number): boolean | null {
@@ -290,7 +334,7 @@ function readInventory(value: unknown): ReplayInventory | undefined {
 export async function decodeReplayBinary(buffer: ArrayBuffer): Promise<ReplayPayload> {
   if (buffer.byteLength < 16 || buffer.byteLength > MAXIMUM_BINARY_BYTES) invalid();
   const header = new DataView(buffer);
-  if (header.getUint32(0, true) !== 0x4c505241 || header.getUint16(4, true) !== 13 || header.getUint16(6, true) !== 1) throw new Error(t`不支持的二进制回放格式`);
+  if (header.getUint32(0, true) !== 0x4c505241 || header.getUint16(4, true) !== 14 || header.getUint16(6, true) !== 1) throw new Error(t`不支持的二进制回放格式`);
   const reader = new Reader(await inflateVerified(new Uint8Array(buffer, 16), header.getUint32(8, true), header.getUint32(12, true)));
   const cache = cacheMetadata(reader.json());
   const fidelity = fidelityMetadata(reader.json());
@@ -497,6 +541,7 @@ export async function decodeReplayBinary(buffer: ArrayBuffer): Promise<ReplayPay
     lastTraceTick = tick;
   }
   const combat = readCombatEvents(reader, fidelity, identities);
+  fidelity.dynamic_props = readDynamicProps(reader, fidelity, optionalString);
   if (!reader.done()) invalid();
   return { frames, cache, fidelity, he_detonations, bullet_traces, ...combat };
 }

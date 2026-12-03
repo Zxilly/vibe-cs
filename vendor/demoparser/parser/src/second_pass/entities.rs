@@ -23,6 +23,7 @@ const HUFFMAN_CODE_MAXLEN: u32 = 17;
 pub struct Entity {
     pub cls_id: u32,
     pub entity_id: i32,
+    pub serial: u32,
     pub props: AHashMap<u32, Variant>,
     pub entity_type: EntityType,
 }
@@ -64,6 +65,7 @@ impl<'a> SecondPassParser<'a> {
         let mut bitreader = Bitreader::new(msg.entity_data());
         let mut entity_id: i32 = -1;
         let mut events_to_emit = vec![];
+        let capture_map_props = self.wanted_events.iter().any(|name| name == "replay_map_prop");
         for _ in 0..msg.updated_entries() {
             let entity_delta = bitreader.read_u_bit_var()?;
             let entity_delta = i32::try_from(entity_delta).map_err(|_| DemoParserError::MalformedMessage)?;
@@ -73,7 +75,8 @@ impl<'a> SecondPassParser<'a> {
                 .filter(|id| *id >= 0 && *id <= 100_000)
                 .ok_or(DemoParserError::MalformedMessage)?;
             // Read 2 bits to know which operation should be done to the entity.
-            let cmd = match bitreader.read_nbits(2)? {
+            let command_bits = bitreader.read_nbits(2)?;
+            let cmd = match command_bits {
                 0b01 => EntityCmd::Delete,
                 0b11 => EntityCmd::Delete,
                 0b10 => EntityCmd::CreateAndUpdate,
@@ -83,6 +86,9 @@ impl<'a> SecondPassParser<'a> {
 
             match cmd {
                 EntityCmd::Delete => {
+                    if capture_map_props && command_bits == 0b11 {
+                        self.emit_replay_map_prop(entity_id, "deleted")?;
+                    }
                     self.projectiles.remove(&entity_id);
                     self.projectile_serials.remove(&entity_id);
                     self.infernos.remove(&entity_id);
@@ -93,6 +99,9 @@ impl<'a> SecondPassParser<'a> {
                 EntityCmd::CreateAndUpdate => {
                     self.create_new_entity(&mut bitreader, &entity_id, &mut events_to_emit)?;
                     self.update_entity(&mut bitreader, entity_id, false, &mut events_to_emit, is_fullpacket)?;
+                    if capture_map_props {
+                        self.emit_replay_map_prop(entity_id, "created")?;
+                    }
                 }
                 EntityCmd::Update => {
                     if msg.has_pvs_vis_bits_deprecated() != 0 {
@@ -102,6 +111,9 @@ impl<'a> SecondPassParser<'a> {
                         }
                     }
                     self.update_entity(&mut bitreader, entity_id, false, &mut events_to_emit, is_fullpacket)?;
+                    if capture_map_props {
+                        self.emit_replay_map_prop(entity_id, "updated")?;
+                    }
                 }
             }
         }
@@ -379,6 +391,7 @@ impl<'a> SecondPassParser<'a> {
         let entity = Entity {
             entity_id: *entity_id,
             cls_id,
+            serial,
             props: AHashMap::with_capacity(0),
             entity_type,
         };

@@ -53,6 +53,8 @@ import type {
   TimelineEvent,
 } from '../../shared/desktop/dto';
 import type { AnalysisWorkspace } from '../../shared/desktop/viewModels';
+import type { ReplayDynamicProp } from '../../shared/desktop/generated/ReplayDynamicProp';
+import type { ReplayDynamicPropState } from '../../shared/desktop/generated/ReplayDynamicPropState';
 
 /* ── the slice ───────────────────────────────────────────────────────────── */
 
@@ -82,6 +84,7 @@ export function roundBounds(
 export interface ReplaySlice extends TickRange {
   readonly frames: readonly ReplayFrameRecord[];
   readonly bulletTraces: readonly ReplayBulletTrace[];
+  readonly dynamicProps: readonly ReplayDynamicProp[];
   readonly heDetonations: readonly ReplayHeDetonation[];
   readonly hurtEvents: readonly ReplayHurtEvent[];
   /** Original death ticks and their packet-space ragdoll evidence, independent of frame interpolation. */
@@ -166,6 +169,7 @@ export function sliceReplay(
     frames: frames.filter((frame) => frame.tick >= startTick && frame.tick <= endTick),
     heDetonations: payload.he_detonations,
     bulletTraces: payload.bullet_traces,
+    dynamicProps: fidelity.dynamic_props ?? [],
     hurtEvents, deathEvents, grenadeThrowEvents,
     hurtEventsByPlayer: indexEventsByPlayer(hurtEvents, combatPlayers),
     deathEventsByPlayer: indexEventsByPlayer(deathEvents, combatPlayers),
@@ -269,6 +273,31 @@ export function frameAtTick(
   return index < 0 ? null : (frames[index] ?? null);
 }
 
+function interpolateAngle(left: number, right: number, fraction: number): number {
+  return left + (((right - left + 180) % 360 + 360) % 360 - 180) * fraction;
+}
+
+/** Evaluate a placement from absolute Demo ticks, including backwards seeks. */
+export function interpolateDynamicPropState(
+  prop: ReplayDynamicProp,
+  tick: number,
+): Pick<ReplayDynamicPropState, 'intact' | 'angles'> {
+  const index = frameIndexAtTick(prop.states, tick);
+  const current = prop.states[index];
+  if (current === undefined) return { intact: true, angles: prop.spawn_angles };
+  const next = prop.states[index + 1];
+  if (prop.kind === 'breakable' || !next?.interpolate || tick === current.tick) return current;
+  const fraction = (tick - current.tick) / (next.tick - current.tick);
+  return {
+    intact: true,
+    angles: [
+      interpolateAngle(current.angles[0], next.angles[0], fraction),
+      interpolateAngle(current.angles[1], next.angles[1], fraction),
+      interpolateAngle(current.angles[2], next.angles[2], fraction),
+    ],
+  };
+}
+
 const REPLAY_SAMPLE_INTERVAL_TICKS = 8;
 
 function lastRecordWithId<T extends { readonly id: string }>(records: readonly T[], id: string): T | undefined {
@@ -321,7 +350,6 @@ export function interpolateReplayFrame(frames: readonly ReplayFrameRecord[], tic
     left[1]! + (right[1]! - left[1]!) * amount,
     left[2]! + (right[2]! - left[2]!) * amount,
   ];
-  const angle = (left: number, right: number) => left + (((right - left + 180) % 360 + 360) % 360 - 180) * amount;
   const projectiles: ReplayProjectileRecord[] = [];
   for (const projectile of current.projectiles) {
     const observed = tick < projectile.end_tick + 1;
@@ -352,8 +380,8 @@ export function interpolateReplayFrame(frames: readonly ReplayFrameRecord[], tic
       return {
         ...player,
         position: point(player.position, following.position),
-        yaw: angle(player.yaw, following.yaw),
-        pitch: angle(player.pitch, following.pitch),
+        yaw: interpolateAngle(player.yaw, following.yaw, amount),
+        pitch: interpolateAngle(player.pitch, following.pitch, amount),
         duck: player.duck + (following.duck - player.duck) * amount,
         ...(motion === undefined ? {} : { motion }),
       };

@@ -478,6 +478,13 @@ fn combat_events_are_valid(
 }
 
 fn fidelity_is_valid(fidelity: &ReplayFidelityMetadata, frames: &[ReplayFrame]) -> bool {
+    if !vibe_cs_domain::valid_replay_dynamic_props(
+        fidelity.dynamic_props.as_deref().unwrap_or_default(),
+        fidelity.start_tick,
+        fidelity.end_tick,
+    ) {
+        return false;
+    }
     let Some(first) = frames.first() else {
         return false;
     };
@@ -580,7 +587,7 @@ fn normalized_sha256(value: Option<&str>) -> Option<String> {
 }
 
 fn cache_key(content_sha256: &str, analysis_sha256: &str) -> String {
-    hex_digest(format!("replay-cache-v20\0{content_sha256}\0{analysis_sha256}").as_bytes())
+    hex_digest(format!("replay-cache-v21\0{content_sha256}\0{analysis_sha256}").as_bytes())
 }
 
 fn analysis_digest(analysis: &MatchAnalysis) -> Result<String, DomainError> {
@@ -754,6 +761,7 @@ mod tests {
             grenade_throw_events: Vec::new(),
             frames: frames(),
             fidelity: ReplayFidelityMetadata {
+                dynamic_props: None,
                 mode: ReplayFidelityMode::EntitySnapshots,
                 tick_rate: 64.0,
                 frame_count: 1,
@@ -799,6 +807,7 @@ mod tests {
             death_events: Vec::new(),
             grenade_throw_events: Vec::new(),
             fidelity: ReplayFidelityMetadata {
+                dynamic_props: None,
                 mode: ReplayFidelityMode::EntitySnapshots,
                 tick_rate: 64.0,
                 frame_count: u64::try_from(replay_frames.len()).unwrap(),
@@ -856,6 +865,7 @@ mod tests {
             death_events: Vec::new(),
             grenade_throw_events: Vec::new(),
             fidelity: ReplayFidelityMetadata {
+                dynamic_props: None,
                 mode: ReplayFidelityMode::EntitySnapshots,
                 tick_rate: 64.0,
                 frame_count: u64::try_from(replay_frames.len()).unwrap(),
@@ -881,6 +891,20 @@ mod tests {
         let count = AtomicUsize::new(0);
         let mut colored = artifact();
         colored.frames[0].projectiles.push(smoke_effect());
+        let dynamic_props = vec![vibe_cs_domain::ReplayDynamicProp {
+            id: 101,
+            kind: vibe_cs_domain::ReplayDynamicPropKind::Breakable,
+            spawn_origin: [10.0, 20.0, 30.0],
+            spawn_angles: [0.0; 3],
+            name: None,
+            states: vec![vibe_cs_domain::ReplayDynamicPropState {
+                tick: 1,
+                intact: false,
+                angles: [0.0; 3],
+                interpolate: false,
+            }],
+        }];
+        colored.fidelity.dynamic_props = Some(dynamic_props.clone());
         let first = cache
             .resolve(&demo, &analysis, || async {
                 count.fetch_add(1, Ordering::SeqCst);
@@ -898,6 +922,8 @@ mod tests {
 
         assert_eq!(first.cache.state, ReplayCacheState::Generated);
         assert_eq!(second.cache.state, ReplayCacheState::Hit);
+        assert_eq!(first.fidelity.dynamic_props, Some(dynamic_props));
+        assert_eq!(second.fidelity.dynamic_props, first.fidelity.dynamic_props);
         assert_eq!(
             second.frames[0].projectiles[0].smoke_color,
             Some([180, 129, 50])

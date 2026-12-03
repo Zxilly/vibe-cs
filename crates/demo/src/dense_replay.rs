@@ -173,6 +173,7 @@ pub fn extract_replay(
                 .count() as u64,
             start_tick: frames.first().map_or(0, |frame| frame.tick),
             end_tick: frames.last().map_or(0, |frame| frame.tick),
+            dynamic_props: Some(sample.dynamic_props),
         },
         frames,
     })

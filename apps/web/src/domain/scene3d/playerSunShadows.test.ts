@@ -4,7 +4,7 @@ import {
 } from 'three';
 import { expect, it, vi } from 'vitest';
 
-import { PLAYER_SUN_SHADOW_SIZE, PlayerSunShadowPass } from './playerSunShadows';
+import { PLAYER_SUN_SHADOW_FAR_SIZE, PLAYER_SUN_SHADOW_SIZE, PlayerSunShadowPass } from './playerSunShadows';
 import { mapVisibility } from './mapSceneVisibility';
 
 function gpu() {
@@ -64,7 +64,7 @@ it('initializes the comparison atlas for both cascades before the first sunless 
   expect(pass.render(gl.renderer, camera, new Vector3())).toBe(false);
   expect(gl.initRenderTarget).toHaveBeenCalledOnce();
   const atlas = gl.initRenderTarget.mock.calls[0]![0];
-  expect([atlas.width, atlas.height]).toEqual([2 * PLAYER_SUN_SHADOW_SIZE, PLAYER_SUN_SHADOW_SIZE]);
+  expect([atlas.width, atlas.height]).toEqual([PLAYER_SUN_SHADOW_FAR_SIZE + PLAYER_SUN_SHADOW_SIZE, PLAYER_SUN_SHADOW_SIZE]);
   expect(atlas.depthTexture).toBe(pass.uniforms.playerSunShadowDepth.value);
   expect(atlas.depthTexture).toMatchObject({ compareFunction: LessEqualCompare, minFilter: LinearFilter, magFilter: LinearFilter });
   expect(pass.uniforms.playerSunShadowEnabled.value).toBe(false);
@@ -88,8 +88,8 @@ it('renders the posed POV body and visible held weapon into one reusable depth a
   pass.setCasters([{ ...local, meshes: [local.meshes[0]!, { mesh: local.weapon, depthMaterial: cutoutDepth }] }, other]);
   expect(pass.render(gl.renderer, camera, sun, local.root)).toBe(true);
   const atlas = gl.setRenderTarget.mock.calls[0]![0]!;
-  expect([atlas.width, atlas.height]).toEqual([2 * PLAYER_SUN_SHADOW_SIZE, PLAYER_SUN_SHADOW_SIZE]);
-  expect(atlas.scissor.toArray()).toEqual([0, 0, PLAYER_SUN_SHADOW_SIZE, PLAYER_SUN_SHADOW_SIZE]);
+  expect([atlas.width, atlas.height]).toEqual([PLAYER_SUN_SHADOW_FAR_SIZE + PLAYER_SUN_SHADOW_SIZE, PLAYER_SUN_SHADOW_SIZE]);
+  expect(atlas.scissor.toArray()).toEqual([0, 0, PLAYER_SUN_SHADOW_FAR_SIZE, PLAYER_SUN_SHADOW_FAR_SIZE]);
   expect(atlas.scissorTest).toBe(true);
   expect(atlas.depthTexture).toBe(pass.depthTexture);
   expect(pass.depthTexture).toMatchObject({ format: DepthFormat, type: UnsignedIntType });
@@ -206,8 +206,8 @@ it('casts from the map without actors and reuses the composed depth until it cha
   expect(gl.draws).toEqual([[map.prop], [map.prop]]);
   expect(map.setView.mock.calls).toEqual(gl.render.mock.calls.map(([, camera]) => [camera]));
   expect(gl.blitFramebuffer).toHaveBeenCalledTimes(2);
-  expect(gl.blitFramebuffer).toHaveBeenNthCalledWith(1, 0, 0, 2048, 2048, 0, 0, 2048, 2048, 0x100, 0x2600);
-  expect(gl.blitFramebuffer).toHaveBeenNthCalledWith(2, 0, 0, 2048, 2048, 2048, 0, 4096, 2048, 0x100, 0x2600);
+  expect(gl.blitFramebuffer).toHaveBeenNthCalledWith(1, 0, 0, 1024, 1024, 0, 0, 1024, 1024, 0x100, 0x2600);
+  expect(gl.blitFramebuffer).toHaveBeenNthCalledWith(2, 0, 0, 2048, 2048, 1024, 0, 3072, 2048, 0x100, 0x2600);
   expect(pass.render(gl.renderer, view(), sun)).toBe(true);
   expect(gl.render).toHaveBeenCalledTimes(2);
   expect(gl.blitFramebuffer).toHaveBeenCalledTimes(2);
@@ -336,6 +336,8 @@ it('uses the fullscreen copy for both cascades after a rejected depth blit and d
     target!.addEventListener('dispose', disposed);
   }
   const [staticWorld, combined, staticNear] = targets;
+  expect([staticWorld!.width, staticWorld!.height]).toEqual([1024, 1024]);
+  expect([staticNear!.width, staticNear!.height]).toEqual([2048, 2048]);
   expect(staticWorld!.depthTexture!.compareFunction).toBeNull();
   expect(staticNear!.depthTexture!.compareFunction).toBeNull();
   expect(combined!.depthTexture).toBe(pass.depthTexture);

@@ -57,6 +57,17 @@ describe('foliage surface programs', () => {
     expect(fragment).toContain('sampleDirectionalActorProbe(mapWorldPosition(), -normal)');
   });
 
+  it('binds authored vertex AO and height together and leaves the neutral material uniform-free', () => {
+    const vertexLighting = [0.75, 1.5, -0.2, 2] as const;
+    const surface = { ...foliage.surface!, vertexLighting };
+    const authored = compile('lightmap', { ...foliage, surface });
+    expect(authored.defines).toHaveProperty('MAP_FOLIAGE_VERTEX_LIGHTING');
+    expect(authored.uniforms['foliageVertexLighting']?.value).toBe(vertexLighting);
+    const neutral = compile('lightmap', foliage);
+    expect(neutral.defines).not.toHaveProperty('MAP_FOLIAGE_VERTEX_LIGHTING');
+    expect(neutral.uniforms).not.toHaveProperty('foliageVertexLighting');
+  });
+
   it('leaves the directional lightmap path intact on other two-sided cutouts', () => {
     const { defines } = compile('lightmap', null);
     expect(defines).toHaveProperty('MAP_DIRECTIONAL_LIGHTMAP');

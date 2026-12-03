@@ -7,6 +7,8 @@ import {
 import type { MapSceneObjects } from './mapSceneObjects';
 
 export const PLAYER_SUN_SHADOW_SIZE = 2048;
+export const PLAYER_SUN_SHADOW_FAR_SIZE = 1024;
+const atlasWidth = PLAYER_SUN_SHADOW_FAR_SIZE + PLAYER_SUN_SHADOW_SIZE;
 const receiverDistance = 700;
 const nearReceiverDistance = 144;
 const cascadeCrossfade = 32;
@@ -24,7 +26,7 @@ const vogelTaps = vogelOrder.map((index) => {
   const angle = index * Math.PI * (3 - Math.sqrt(5));
   const x = (radius * Math.cos(angle)).toFixed(6);
   const y = (radius * Math.sin(angle)).toFixed(6);
-  return `playerSunShadowTap(uvz, slope, bias, atlasOffset, disk * vec2(${x}, ${y}))`;
+  return `playerSunShadowTap(uvz, slope, bias, tile, disk * vec2(${x}, ${y}))`;
 });
 
 const clipToTexture = new Matrix4().set(
@@ -49,21 +51,22 @@ uniform vec4 playerSunShadowViewDepth;
 uniform vec2 playerSunShadowCrossfade;
 uniform float playerSunShadowPenumbra;
 
-float playerSunShadowTap(vec3 uvz, vec2 slope, float bias, float atlasOffset, vec2 offset) {
-  const float texel = 1.0 / ${PLAYER_SUN_SHADOW_SIZE}.0;
-  vec2 uv = uvz.xy + offset * texel;
-  // Keep the bilinear footprint inside this cascade at the atlas seam.
-  uv.x = clamp(uv.x, texel * 0.5, 1.0 - texel * 0.5) * 0.5 + atlasOffset;
-  return textureLod(playerSunShadowDepth, vec3(uv, uvz.z + dot(slope, offset) - bias), 0.0);
+float playerSunShadowTap(vec3 uvz, vec2 slope, float bias, vec2 tile, vec2 offset) {
+  const vec2 inverseAtlasSize = 1.0 / vec2(${atlasWidth}.0, ${PLAYER_SUN_SHADOW_SIZE}.0);
+  // Clamp the bilinear footprint to the initialized depth tile in both axes.
+  vec2 pixel = clamp(uvz.xy * tile.y + offset, 0.5, tile.y - 0.5);
+  vec2 uv = (pixel + vec2(tile.x, 0.0)) * inverseAtlasSize;
+  float referenceDepth = clamp(uvz.z + dot(slope, offset) - bias, 0.0, 1.0);
+  return textureLod(playerSunShadowDepth, vec3(uv, referenceDepth), 0.0);
 }
 
-float filterPlayerSunShadow(vec3 uvz, vec2 scale, vec2 receiverSlope, float rotation, float atlasOffset) {
+float filterPlayerSunShadow(vec3 uvz, vec2 scale, vec2 receiverSlope, vec2 rotation, vec2 tile) {
   vec2 slope = receiverSlope * scale.y;
   // The hardware compares all four bilinear neighbors at one depth. Allow for
   // their half-texel footprint as well as the receiver-plane depth at each tap.
   float bias = 0.12 * scale.y + 0.5 * dot(abs(slope), vec2(1.0));
   float radius = clamp(playerSunShadowPenumbra / scale.x, 0.85, 4.0);
-  vec2 axis = vec2(cos(rotation), sin(rotation)) * radius;
+  vec2 axis = rotation * radius;
   mat2 disk = mat2(axis, vec2(-axis.y, axis.x));
   float sum = ${vogelTaps.slice(0, 4).join(' +\n    ')};
   if (sum == 0.0 || sum == 4.0) return sum * 0.25;
@@ -85,7 +88,8 @@ float samplePlayerSunShadow(vec3 worldPos, vec3 worldNormal) {
   vec2 slope = clamp(vec2(dot(worldNormal, playerSunShadowRight), dot(worldNormal, playerSunShadowUp)) / noL, -4.0, 4.0);
   vec3 normalOffset = worldNormal * mix(0.38, 0.08, noL);
   // Keep the rotation stable across frames, including paused/replayed frames.
-  float rotation = 6.2831853 * fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+  float angle = 6.2831853 * fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+  vec2 rotation = vec2(cos(angle), sin(angle));
   float nearWeight = 0.0;
   float nearVisibility = 1.0;
   float viewDepth = dot(vec4(worldPos, 1.0), playerSunShadowViewDepth);
@@ -94,7 +98,8 @@ float samplePlayerSunShadow(vec3 worldPos, vec3 worldNormal) {
     nearWeight = (1.0 - smoothstep(playerSunShadowCrossfade.x, playerSunShadowCrossfade.y, viewDepth))
       * playerSunShadowCoverage(uvz);
     if (nearWeight > 0.0) {
-      nearVisibility = filterPlayerSunShadow(uvz, playerSunShadowNearBiasScale, slope, rotation, 0.5);
+      nearVisibility = filterPlayerSunShadow(uvz, playerSunShadowNearBiasScale, slope, rotation,
+        vec2(${PLAYER_SUN_SHADOW_FAR_SIZE}.0, ${PLAYER_SUN_SHADOW_SIZE}.0));
       if (nearWeight >= 1.0) return nearVisibility;
     }
   }
@@ -102,7 +107,8 @@ float samplePlayerSunShadow(vec3 worldPos, vec3 worldNormal) {
   float coverage = playerSunShadowCoverage(uvz);
   float visibility = 1.0;
   if (coverage > 0.0) {
-    visibility = mix(1.0, filterPlayerSunShadow(uvz, playerSunShadowBiasScale, slope, rotation, 0.0), coverage);
+    visibility = mix(1.0, filterPlayerSunShadow(uvz, playerSunShadowBiasScale, slope, rotation,
+      vec2(0.0, ${PLAYER_SUN_SHADOW_FAR_SIZE}.0)), coverage);
   }
   return mix(visibility, nearVisibility, nearWeight);
 }
@@ -144,10 +150,10 @@ function visibleFromRoot(mesh: Object3D, root: Object3D): boolean {
   return true;
 }
 
-function shadowTarget(width = PLAYER_SUN_SHADOW_SIZE): WebGLRenderTarget {
-  const depthTexture = new DepthTexture(width, PLAYER_SUN_SHADOW_SIZE, UnsignedIntType);
+function shadowTarget(width: number, height = width): WebGLRenderTarget {
+  const depthTexture = new DepthTexture(width, height, UnsignedIntType);
   depthTexture.minFilter = depthTexture.magFilter = NearestFilter;
-  return new WebGLRenderTarget(width, PLAYER_SUN_SHADOW_SIZE, {
+  return new WebGLRenderTarget(width, height, {
     format: RedFormat, minFilter: NearestFilter, magFilter: NearestFilter, depthTexture,
   });
 }
@@ -197,7 +203,7 @@ class ShadowCascade {
   staticValid = false;
   combinedIsStatic = false;
 
-  constructor(readonly atlasX: number) {}
+  constructor(readonly atlasX: number, readonly size: number) {}
 
   invalidate(): void {
     this.staticValid = this.combinedIsStatic = false;
@@ -216,9 +222,9 @@ class ShadowCascade {
  */
 export class PlayerSunShadowPass {
   // A single comparison sampler leaves texture units available to map materials.
-  private readonly combinedTarget = shadowTarget(PLAYER_SUN_SHADOW_SIZE * 2);
-  private readonly worldCascade = new ShadowCascade(0);
-  private readonly nearCascade = new ShadowCascade(PLAYER_SUN_SHADOW_SIZE);
+  private readonly combinedTarget = shadowTarget(atlasWidth, PLAYER_SUN_SHADOW_SIZE);
+  private readonly worldCascade = new ShadowCascade(0, PLAYER_SUN_SHADOW_FAR_SIZE);
+  private readonly nearCascade = new ShadowCascade(PLAYER_SUN_SHADOW_FAR_SIZE, PLAYER_SUN_SHADOW_SIZE);
   private readonly cascades = [this.worldCascade, this.nearCascade];
   private readonly right = new Vector3();
   private readonly up = new Vector3();
@@ -457,7 +463,7 @@ export class PlayerSunShadowPass {
         || !cascade.cachedReceivers.containsPoint(this.receiverMax);
       if (!redrawStatic && !hasMovingDepth && cascade.combinedIsStatic) return true;
 
-      const staticTarget = cascade.staticTarget ??= shadowTarget();
+      const staticTarget = cascade.staticTarget ??= shadowTarget(cascade.size);
       if (redrawStatic) {
         cascade.invalidate();
         this.fitShadowCamera(cascade, true);
@@ -481,7 +487,7 @@ export class PlayerSunShadowPass {
 
   private bindCascade(renderer: WebGLRenderer, cascade: ShadowCascade): void {
     const { combinedTarget: target } = this;
-    target.viewport.set(cascade.atlasX, 0, PLAYER_SUN_SHADOW_SIZE, PLAYER_SUN_SHADOW_SIZE);
+    target.viewport.set(cascade.atlasX, 0, cascade.size, cascade.size);
     target.scissor.copy(target.viewport);
     renderer.setRenderTarget(target);
   }
@@ -490,7 +496,7 @@ export class PlayerSunShadowPass {
     this.bindCascade(renderer, cascade);
     if (cascade.staticFramebuffer !== null && this.blitSupported !== false) {
       const gl = renderer.getContext() as WebGL2RenderingContext;
-      const size = PLAYER_SUN_SHADOW_SIZE;
+      const size = cascade.size;
       renderer.state.bindFramebuffer(gl.READ_FRAMEBUFFER, cascade.staticFramebuffer);
       try {
         gl.blitFramebuffer(0, 0, size, size, cascade.atlasX, 0, cascade.atlasX + size, size, gl.DEPTH_BUFFER_BIT, gl.NEAREST);
@@ -530,7 +536,7 @@ export class PlayerSunShadowPass {
     const max = withWorld ? this.receiverMax : this.casterMax;
     const span = Math.max(max.x - min.x, max.y - min.y);
     const extent = Math.ceil((span * (withWorld ? 1 + 2 * cacheMargin : 1) + 2 * padding) / extentStep) * extentStep;
-    const texel = extent / PLAYER_SUN_SHADOW_SIZE;
+    const texel = extent / cascade.size;
     const x = Math.round((min.x + max.x) * 0.5 / texel) * texel;
     const y = Math.round((min.y + max.y) * 0.5 / texel) * texel;
     const depthMargin = padding + (withWorld ? (max.z - min.z + shadowReach) * cacheMargin : 0);

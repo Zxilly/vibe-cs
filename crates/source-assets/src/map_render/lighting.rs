@@ -224,6 +224,7 @@ fn fog(entity: &Entity, cube: bool) -> Option<FogLayer> {
         color: color.map(|byte| srgb_to_linear((byte / 255.0).clamp(0.0, 1.0)) * strength.max(0.0)),
         height,
         exponent: scalar(exponent).unwrap_or(1.0).max(0.01),
+        // This coefficient acts on the distance/height amount before opacity.
         lod: scalar("cubemapfoglodbiase").unwrap_or(0.0),
     })
 }

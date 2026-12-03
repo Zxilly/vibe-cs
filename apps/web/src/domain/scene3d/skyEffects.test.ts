@@ -1,11 +1,21 @@
 import {
   AdditiveBlending, ClampToEdgeWrapping, DepthTexture, DoubleSide, FrontSide, GLSL3, Group, MirroredRepeatWrapping,
-  NoColorSpace, NormalBlending, SRGBColorSpace, Vector4, type BufferGeometry, type Mesh, type ShaderMaterial,
+  NoColorSpace, NormalBlending, SRGBColorSpace, Vector3, Vector4, type BufferGeometry, type Mesh, type ShaderMaterial,
 } from 'three';
 import { describe, expect, it, vi } from 'vitest';
 
 import type { AssetTexture } from '../../data/assetContainer';
+import { mapFogWorldToCube } from './mapAtmosphereShader';
 import { SkyEffectsRenderer, type SkyEffectLayer } from './skyEffects';
+
+it('maps Three Y to the cubemap vertical axis and combines entity yaw with material turns', () => {
+  const rotation = mapFogWorldToCube(180, 0.25);
+  expect(new Vector3(0, 1, 0).applyMatrix3(rotation).toArray()).toEqual([0, 0, 1]);
+  const forward = new Vector3(1, 0, 0).applyMatrix3(rotation);
+  expect(forward.x).toBeCloseTo(0);
+  expect(forward.y).toBeCloseTo(-1);
+  expect(forward.z).toBe(0);
+});
 
 function layer(params: Partial<SkyEffectLayer['params']> = {}): SkyEffectLayer {
   return {

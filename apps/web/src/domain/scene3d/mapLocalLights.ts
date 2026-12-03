@@ -333,13 +333,16 @@ vec3 mapCookieTexel(int layer, ivec2 pixel) {
 }
 
 vec3 mapProjectCookie(int layer, vec2 ndc) {
-  if (any(greaterThanEqual(abs(ndc), vec2(1.0)))) return vec3(0.0);
-  vec2 p = clamp((0.5 - ndc * 0.5) * ${COOKIE_EDGE}.0 - 0.5, 0.0, ${COOKIE_EDGE - 1}.0);
+  // The native projected cookie samples the light's slice at LOD 0. The
+  // packed tile stores that slice's RGB and the projection clips its volume.
+  // The authored Source basis stores left and up. Convert left to clip X.
+  vec2 projected = vec2(-ndc.x, ndc.y);
+  vec2 uv = projected * vec2(0.5, -0.5) + 0.5;
+  vec2 p = clamp(uv * ${COOKIE_EDGE}.0 - 0.5, 0.0, ${COOKIE_EDGE - 1}.0);
   ivec2 a = ivec2(p), b = min(a + 1, ivec2(${COOKIE_EDGE - 1}));
   vec2 f = fract(p);
-  vec2 edge = clamp((1.0 - abs(ndc)) * ${COOKIE_EDGE}.0, 0.0, 1.0);
   return mix(mix(mapCookieTexel(layer, a), mapCookieTexel(layer, ivec2(b.x, a.y)), f.x),
-    mix(mapCookieTexel(layer, ivec2(a.x, b.y)), mapCookieTexel(layer, b), f.x), f.y) * edge.x * edge.y;
+    mix(mapCookieTexel(layer, ivec2(a.x, b.y)), mapCookieTexel(layer, b), f.x), f.y);
 }
 
 float mapLocalBarnLight(int i, vec3 delta, vec4 axis, float range, int cookieLayer,
@@ -452,6 +455,7 @@ void mapBakedLocalLights(
         cookie = mapProjectCookie(cookieLayer, ndc);
       }
     }
+    if (all(equal(cookie, vec3(0.0)))) continue;
     float noL = clamp(dot(normal, lightDir), 0.0, 1.0);
     #ifdef MAP_WETNESS
       if ((gates & 1) != 0) {

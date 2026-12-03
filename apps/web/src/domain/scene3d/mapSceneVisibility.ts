@@ -1,15 +1,68 @@
-import { Box3, Frustum, Matrix4, Vector3, Vector4, type Camera, type Mesh, type Plane } from 'three';
+import {
+  Box3, BufferAttribute, DynamicDrawUsage, Frustum, Matrix4, Vector3, Vector4,
+  type BufferGeometry, type Camera, type Mesh, type Plane,
+} from 'three';
 
-import type { MapBatch, MapBatchSection } from '../../data/mapSceneBinary';
+import type { MapBatch, MapBatchSection, MapVisibility } from '../../data/mapSceneBinary';
 import { sourcePoint } from './sceneMath';
 
 export type VisibilitySurface = {
   readonly mesh: Mesh;
   readonly sections: readonly MapBatchSection[];
+  readonly visibilityRuns?: Uint32Array;
+  readonly pvsOnly?: boolean;
   readonly fade?: { readonly range: NonNullable<MapBatch['distanceFade']>; readonly opacity: { value: number } };
 };
 type Section = { readonly start: number; readonly count: number; readonly bounds: Box3 };
 type Group = { start: number; count: number; materialIndex: number };
+
+/** Keep render order when packing surviving ranges into a single submission.
+ * The shadow geometry retains its own binding to the immutable source index. */
+function viewIndices(geometry: BufferGeometry, capacity: number) {
+  const original = geometry.index!.array as Uint16Array;
+  const compacted = original.slice();
+  const index = new BufferAttribute(compacted, 1).setUsage(DynamicDrawUsage);
+  geometry.setIndex(index);
+  const saved = new Uint32Array(capacity * 2);
+  const group: Group = { start: 0, count: 0, materialIndex: 0 };
+  let packedCount = 0, dirtyEnd = 0;
+  const upload = (count: number) => {
+    index.clearUpdateRanges();
+    index.addUpdateRange(0, count);
+    index.needsUpdate = true;
+  };
+  return (groups: Group[], used: number, pvs: boolean): void => {
+    if (pvs && (used > 1 || (used === 1 && packedCount > 0))) {
+      let changed = used !== packedCount;
+      for (let i = 0; i < used && !changed; i++) {
+        const { start, count } = groups[i]!;
+        changed = start !== saved[i * 2] || count !== saved[i * 2 + 1];
+      }
+      if (changed) {
+        let end = 0;
+        for (let i = 0; i < used; i++) {
+          const { start, count } = groups[i]!;
+          compacted.set(original.subarray(start, start + count), end);
+          end += count;
+          saved[i * 2] = start;
+          saved[i * 2 + 1] = count;
+        }
+        group.count = end;
+        packedCount = used;
+        dirtyEnd = Math.max(dirtyEnd, end);
+        upload(end);
+      }
+      geometry.groups[0] = group;
+      geometry.groups.length = 1;
+    } else if (!pvs && packedCount > 0) {
+      // Only the packed prefix ever differs from the full original stream.
+      compacted.set(original.subarray(0, dirtyEnd));
+      upload(dirtyEnd);
+      packedCount = 0;
+      dirtyEnd = 0;
+    }
+  };
+}
 
 function worldBounds(local: Box3, world: Matrix4): Box3 {
   const box = local.clone().applyMatrix4(world);
@@ -19,7 +72,7 @@ function worldBounds(local: Box3, world: Matrix4): Box3 {
 }
 
 /** Fixed draw ranges in the same buffer and order as the source batch. */
-function prepare({ mesh, sections, fade }: VisibilitySurface) {
+function prepare({ mesh, sections, fade, visibilityRuns, pvsOnly }: VisibilitySurface) {
   const bounds = worldBounds(mesh.geometry.boundingBox!, mesh.matrixWorld);
   let start = 0;
   const ranges = sections.map(({ indexCount: count, min, max }): Section => {
@@ -28,15 +81,100 @@ function prepare({ mesh, sections, fade }: VisibilitySurface) {
     start += count;
     return section;
   });
-  const groups = ranges.map((): Group => ({ start: 0, count: 0, materialIndex: 0 }));
-  return { mesh, bounds, ranges, groups, fade: fade && {
+  const groupCount = ranges.length + (visibilityRuns?.length ?? 0) / 3;
+  const groups = Array.from({ length: groupCount }, (): Group => ({ start: 0, count: 0, materialIndex: 0 }));
+  if (ranges.length === 0 && visibilityRuns !== undefined) {
+    ranges.push({ start: 0, count: mesh.geometry.index!.count, bounds });
+  }
+  const pack = visibilityRuns !== undefined && groupCount > 1 ? viewIndices(mesh.geometry, groupCount) : null;
+  return { mesh, bounds, ranges, groups, visibilityRuns, pvsOnly, pack, fade: fade && {
     ...fade, origin: new Vector3(...sourcePoint(fade.range.origin)),
   } };
 }
 
+/** A camera cell can span multiple native clusters. Reuse a row for their union. */
+export function mapPvsQuery(visibility: MapVisibility) {
+  const { min, max, nodes, regions, masks, rows, rowBytes } = visibility;
+  const lo = [0, 0, 0], hi = [0, 0, 0], point = [0, 0, 0];
+  const union = new Uint8Array(rowBytes);
+  let lastNode = -1, lastBit = -1, lastRow: Uint8Array | null = null;
+  const octant = () => {
+    let child = 0;
+    for (let axis = 0; axis < 3; axis++) {
+      const mid = (lo[axis]! + hi[axis]!) * 0.5;
+      if (point[axis]! > mid) {
+        child |= 1 << axis;
+        lo[axis] = mid;
+      } else {
+        hi[axis] = mid;
+      }
+    }
+    return child;
+  };
+  return (x: number, y: number, z: number): Uint8Array | null => {
+    if (!(x >= min[0] && x <= max[0] && y >= min[1] && y <= max[1] && z >= min[2] && z <= max[2])) return null;
+    point[0] = x;
+    point[1] = y;
+    point[2] = z;
+    for (let axis = 0; axis < 3; axis++) {
+      lo[axis] = min[axis]!;
+      hi[axis] = max[axis]!;
+    }
+    let node = 0, first = nodes[0]!;
+    while ((first & 1) === 0) {
+      node = (first >>> 1) + octant();
+      first = nodes[node * 2]!;
+    }
+    const regionCount = nodes[node * 2 + 1]! & 255;
+    if (regionCount === 0) return null;
+    const coarse = octant(), fine = octant();
+    const bit = (coarse & 1) * 2 + (coarse & 2) * 4 + (coarse & 4) * 8
+      + (fine & 1) + (fine & 2) * 2 + (fine & 4) * 4;
+    if (node === lastNode && bit === lastBit) return lastRow;
+    lastNode = node;
+    lastBit = bit;
+    lastRow = null;
+    const start = (first >>> 1) * 2;
+    for (let at = start; at < start + 2 * regionCount; at += 2) {
+      const mask = (regions[at + 1]! >>> 8) * 2;
+      if ((masks[mask + (bit >>> 5)]! & (1 << (bit & 31))) === 0) continue;
+      const cluster = regions[at]! & 0x7fff;
+      const offset = cluster * rowBytes;
+      if (lastRow === null) {
+        lastRow = rows.subarray(offset, offset + rowBytes);
+      } else {
+        if (lastRow !== union) union.set(lastRow);
+        for (let i = 0; i < rowBytes; i++) union[i] = union[i]! | rows[offset + i]!;
+        lastRow = union;
+      }
+    }
+    return lastRow;
+  };
+}
+
+function inPvs(row: Uint8Array, memberships: Uint16Array, start: number, count: number): boolean {
+  if (count === 0) return true;
+  for (let i = start; i < start + count; i++) {
+    const cluster = memberships[i]!;
+    if (cluster === 0 || (row[cluster >>> 3]! & (1 << (cluster & 7))) !== 0) return true;
+  }
+  return false;
+}
+
 /** Cull static geometry in world space. One result serves both scene passes. */
-export function mapVisibility(surfaces: readonly VisibilitySurface[], clipping: readonly Plane[] | null) {
+export function mapVisibility(
+  surfaces: readonly VisibilitySurface[], clipping: readonly Plane[] | null, visibility?: MapVisibility,
+) {
   const draws = surfaces.map(prepare);
+  const query = visibility === undefined ? null : mapPvsQuery(visibility);
+  const world = new Box3();
+  if (query !== null) for (const { bounds } of draws) world.union(bounds);
+  const cut = () => clipping?.some(({ normal, constant }) => {
+    const x = normal.x < 0 ? world.max.x : world.min.x;
+    const y = normal.y < 0 ? world.max.y : world.min.y;
+    const z = normal.z < 0 ? world.max.z : world.min.z;
+    return normal.x * x + normal.y * y + normal.z * z + constant < 0;
+  });
   const projection = new Matrix4();
   const lastProjection = new Matrix4();
   const lastPlanes = clipping?.map(() => new Vector4(0, 0, 0, Number.NaN));
@@ -53,18 +191,36 @@ export function mapVisibility(surfaces: readonly VisibilitySurface[], clipping: 
     return true;
   };
 
-  return (camera: Camera): void => {
-    if (draws.length === 0) return;
+  let usedPvs = false;
+  return (camera: Camera): boolean => {
+    if (draws.length === 0) return false;
     camera.updateMatrixWorld();
     projection.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
     if (projection.equals(lastProjection) && (clipping === null || clipping.every(({ normal, constant }, i) => {
       const last = lastPlanes![i]!;
       return normal.x === last.x && normal.y === last.y && normal.z === last.z && constant === last.w;
-    }))) return;
+    }))) return usedPvs;
     lastProjection.copy(projection);
     clipping?.forEach(({ normal, constant }, i) => { lastPlanes![i]!.set(normal.x, normal.y, normal.z, constant); });
     frustum.setFromProjectionMatrix(projection, camera.coordinateSystem, camera.reversedDepth);
-    for (const { mesh, bounds, ranges, groups, fade } of draws) {
+    const eye = camera.matrixWorld.elements;
+    const row = query !== null && !cut() ? query(eye[12]!, -eye[14]!, eye[13]!) : null;
+    usedPvs = row !== null;
+    for (const { mesh, bounds, ranges, groups, visibilityRuns, pvsOnly, pack, fade } of draws) {
+      if (pvsOnly) {
+        mesh.frustumCulled = row === null;
+        if (row === null) {
+          mesh.visible = true;
+          const active = mesh.geometry.groups;
+          const group = groups[0]!;
+          group.start = 0;
+          group.count = mesh.geometry.index!.count;
+          active[0] = group;
+          active.length = 1;
+          pack?.(groups, 1, false);
+          continue;
+        }
+      }
       if (fade !== undefined) {
         const { start, end } = fade.range;
         const distance = fade.origin.distanceTo(camera.position);
@@ -77,20 +233,39 @@ export function mapVisibility(surfaces: readonly VisibilitySurface[], clipping: 
       // and identical streams, material, and UV transform.
       const active = mesh.geometry.groups;
       let used = 0;
-      for (const range of ranges) {
-        if (!visible(range.bounds)) continue;
+      const append = (start: number, end: number) => {
         const last = groups[used - 1];
-        if (last !== undefined && last.start + last.count === range.start) {
-          last.count += range.count;
+        if (last !== undefined && last.start + last.count === start) {
+          last.count = end - last.start;
         } else {
           const next = groups[used]!;
-          next.start = range.start;
-          next.count = range.count;
+          next.start = start;
+          next.count = end - start;
           active[used++] = next;
+        }
+      };
+      let run = 0;
+      for (const range of ranges) {
+        if (!visible(range.bounds)) continue;
+        const end = range.start + range.count;
+        if (row === null || visibilityRuns === undefined) {
+          append(range.start, end);
+          continue;
+        }
+        while (visibilityRuns[run]! <= range.start) run += 3;
+        let start = range.start;
+        while (start < end) {
+          const runEnd = visibilityRuns[run]!;
+          const next = Math.min(runEnd, end);
+          if (inPvs(row, visibility!.memberships, visibilityRuns[run + 1]!, visibilityRuns[run + 2]!)) append(start, next);
+          if (next === runEnd) run += 3;
+          start = next;
         }
       }
       active.length = used;
       mesh.visible = used > 0;
+      pack?.(groups, used, row !== null);
     }
+    return usedPvs;
   };
 }

@@ -31,7 +31,9 @@ use rayon::prelude::*;
 
 use crate::{
     Kv3Value, Resource, Result, SkipReason, SourceAssetError, VpkArchive, decode_kv3,
-    map_scene::{Blend, Lighting, LightmapImage, MapMaterialResponse, SceneBackdrop, SurfaceLayer},
+    map_scene::{
+        Blend, Lighting, LightmapImage, MapMaterialResponse, SceneBackdrop, SurfaceLayer, bounds,
+    },
     material::{self as base_material, ResolvedMaterial, SurfaceMaterial, read_compiled_resource},
 };
 
@@ -53,6 +55,7 @@ mod streams;
 #[cfg(test)]
 mod tests;
 mod vbib;
+pub(crate) mod visibility;
 mod water_depth;
 
 use entities::Entity;
@@ -77,6 +80,7 @@ pub(crate) struct MapRender {
     /// Sorted by `overlay_order`, then material path, then `overlay`, so that
     /// drawing in sequence layers decals the way the map orders them.
     pub(crate) batches: Vec<MapRenderBatch>,
+    pub(crate) visibility: Option<WorldVisibility>,
     /// What lights the batches.
     pub(crate) lighting: Lighting<LightmapImage, Vec<u8>>,
     pub(crate) actor_lighting: Option<crate::map_scene::ActorLighting<Vec<[u8; 4]>>>,
@@ -416,6 +420,20 @@ fn world(
     };
     let entities = entities::read(source, &world, &mut report)?;
     let light = lighting::load(source, &world, &entities, &mut report.lighting)?;
+    let mut visibility = if sky {
+        None
+    } else {
+        source
+            .compiled(&format!("maps/{map_name}/world_visibility.vvis"))?
+            .as_deref()
+            .map(visibility::Visibility::decode)
+            .transpose()?
+            .flatten()
+            .map(|volume| WorldVisibility {
+                volume,
+                draws: BTreeMap::new(),
+            })
+    };
     let mut assembler = Assembler {
         source,
         models: HashMap::new(),
@@ -427,7 +445,7 @@ fn world(
         report,
     };
     for node in &nodes {
-        assembler.node(node)?;
+        assembler.node_with_visibility(node, visibility.as_mut())?;
     }
     assembler.entities(&entities)?;
     let mut batches = std::mem::take(&mut assembler.batches);
@@ -466,6 +484,7 @@ fn world(
     let has_light_probes = !sky && light.probes.available();
     let render = MapRender {
         batches,
+        visibility,
         lighting: light.lighting,
         actor_lighting,
         has_light_probes,
@@ -636,6 +655,40 @@ struct Placement<'a> {
 
 type BatchKey = (i32, String, bool, bool, bool, Option<[u32; 5]>);
 
+#[derive(Debug)]
+pub(crate) struct DrawMembership {
+    pub(crate) first_vertex: u32,
+    pub(crate) end_vertex: u32,
+    pub(crate) clusters: Vec<u16>,
+}
+
+#[derive(Debug)]
+pub(crate) struct WorldVisibility {
+    pub(crate) volume: visibility::Visibility,
+    draws: BTreeMap<BatchKey, Vec<DrawMembership>>,
+}
+
+impl MapRenderBatch {
+    fn key(&self) -> BatchKey {
+        (
+            self.overlay_order,
+            self.material.clone(),
+            self.overlay,
+            matches!(self.light, BatchLight::Lightmap { .. }),
+            !self.normals.is_empty(),
+            self.distance_fade.map(|fade| fade.map(f32::to_bits)),
+        )
+    }
+}
+
+impl WorldVisibility {
+    /// Texture gathering can omit a batch. Its stable material and render key
+    /// associates each surviving stream with the original source draw ranges.
+    pub(crate) fn take_draws(&mut self, batch: &MapRenderBatch) -> Vec<DrawMembership> {
+        self.draws.remove(&batch.key()).unwrap_or_default()
+    }
+}
+
 struct Assembler<'s, S> {
     source: &'s mut S,
     models: HashMap<String, Option<Rc<Model>>>,
@@ -652,6 +705,14 @@ struct Assembler<'s, S> {
 
 impl<S: AssetSource> Assembler<'_, S> {
     fn node(&mut self, node: &Kv3Value) -> Result<()> {
+        self.node_with_visibility(node, None)
+    }
+
+    fn node_with_visibility(
+        &mut self,
+        node: &Kv3Value,
+        mut visibility: Option<&mut WorldVisibility>,
+    ) -> Result<()> {
         let layers = items(node, "m_layerNames")?
             .iter()
             .map(Kv3Value::string)
@@ -667,6 +728,11 @@ impl<S: AssetSource> Assembler<'_, S> {
         };
 
         let object_layers = items(node, "m_sceneObjectLayerIndices")?;
+        let membership = if visibility.is_some() {
+            items(node, "m_visClusterMembership")?
+        } else {
+            &[]
+        };
         let streams = streams::overrides(node)?;
         let mut overrides = HashMap::<u64, Vec<&Kv3Value>>::new();
         for replacement in items(node, "m_materialOverrides")? {
@@ -686,14 +752,20 @@ impl<S: AssetSource> Assembler<'_, S> {
             let painted = streams
                 .get(&(ordinal as u64))
                 .map_or(&[][..], Vec::as_slice);
-            self.scene_object(object, replacements, painted)?;
+            self.scene_object(
+                object,
+                replacements,
+                painted,
+                visibility.as_deref_mut(),
+                membership,
+            )?;
         }
         for aggregate in items(node, "m_aggregateSceneObjects")? {
             if hidden(aggregate.get("m_nLayer"))? {
                 self.report.hidden_layer_objects += 1;
                 continue;
             }
-            self.aggregate(aggregate)?;
+            self.aggregate(aggregate, visibility.as_deref_mut(), membership)?;
         }
         for clutter in items(node, "m_clutterSceneObjects")? {
             if hidden(clutter.get("m_nLayer"))? {
@@ -743,6 +815,8 @@ impl<S: AssetSource> Assembler<'_, S> {
         object: &Kv3Value,
         replacements: &[&Kv3Value],
         streams: &[Override],
+        visibility: Option<&mut WorldVisibility>,
+        membership: &[Kv3Value],
     ) -> Result<()> {
         let name = text(object, "m_renderableModel")?;
         if name.is_empty() {
@@ -819,7 +893,23 @@ impl<S: AssetSource> Assembler<'_, S> {
                 .map_err(|_| invalid("overlay render order"))?,
         };
         let skin = skin(&model, text(object, "m_skin")?);
-        self.place_meshes(&model, &placement, &skin, replacements, streams)
+        let clusters = if let Some(pvs) = visibility.as_deref() {
+            if let Some(clusters) = pvs.volume.members(object, membership, false)? {
+                clusters
+            } else {
+                let positions = model
+                    .meshes
+                    .iter()
+                    .filter(|mesh| mesh.shown)
+                    .flat_map(|mesh| &mesh.draws)
+                    .flat_map(|draw| &draw.positions);
+                transform_clusters(&pvs.volume, transform, positions)
+            }
+        } else {
+            Vec::new()
+        };
+        let tracked = visibility.map(|volume| (volume, clusters.as_slice()));
+        self.place_meshes(&model, &placement, &skin, replacements, streams, tracked)
     }
 
     /// Every draw call of a model at one placement. Each takes its material from
@@ -831,6 +921,7 @@ impl<S: AssetSource> Assembler<'_, S> {
         skin: &HashMap<&str, &str>,
         replacements: &[&Kv3Value],
         streams: &[Override],
+        mut visibility: Option<(&mut WorldVisibility, &[u16])>,
     ) -> Result<()> {
         for mesh in model.meshes.iter().filter(|mesh| mesh.shown) {
             for (ordinal, draw) in mesh.draws.iter().enumerate() {
@@ -841,13 +932,16 @@ impl<S: AssetSource> Assembler<'_, S> {
                         .copied()
                         .unwrap_or(&draw.material),
                 };
-                self.place(
+                self.place_with_visibility(
                     draw,
                     &Placement {
                         material,
                         ..*placement
                     },
                     &Painted::replaced(draw, streams, mesh.index, ordinal),
+                    visibility
+                        .as_mut()
+                        .map(|(world, clusters)| (&mut **world, *clusters)),
                 )?;
             }
         }
@@ -911,13 +1005,18 @@ impl<S: AssetSource> Assembler<'_, S> {
                 overlay,
                 overlay_order: 0,
             };
-            self.place_meshes(&model, &placement, &skin, &[], &[])?;
+            self.place_meshes(&model, &placement, &skin, &[], &[], None)?;
             self.report.clutter_instances += 1;
         }
         Ok(())
     }
 
-    fn aggregate(&mut self, aggregate: &Kv3Value) -> Result<()> {
+    fn aggregate(
+        &mut self,
+        aggregate: &Kv3Value,
+        mut visibility: Option<&mut WorldVisibility>,
+        membership: &[Kv3Value],
+    ) -> Result<()> {
         let name = text(aggregate, "m_renderableModel")?;
         if name.is_empty() {
             return Ok(());
@@ -988,7 +1087,16 @@ impl<S: AssetSource> Assembler<'_, S> {
                 .draws
                 .get(fragment.field("m_nDrawCallIndex")?.index()?)
                 .ok_or_else(|| invalid(format!("{name}: fragment draw call index")))?;
-            self.place(
+            let clusters = if let Some(pvs) = visibility.as_deref() {
+                pvs.volume
+                    .members(fragment, membership, true)?
+                    .unwrap_or_else(|| {
+                        transform_clusters(&pvs.volume, transform, draw.positions.iter())
+                    })
+            } else {
+                Vec::new()
+            };
+            self.place_with_visibility(
                 draw,
                 &Placement {
                     transform,
@@ -1001,6 +1109,9 @@ impl<S: AssetSource> Assembler<'_, S> {
                     overlay_order: 0,
                 },
                 &Painted::of(draw),
+                visibility
+                    .as_deref_mut()
+                    .map(|world| (world, clusters.as_slice())),
             )?;
         }
         Ok(())
@@ -1036,6 +1147,16 @@ impl<S: AssetSource> Assembler<'_, S> {
         draw: &Draw,
         placement: &Placement<'_>,
         painted: &Painted<'_>,
+    ) -> Result<()> {
+        self.place_with_visibility(draw, placement, painted, None)
+    }
+
+    fn place_with_visibility(
+        &mut self,
+        draw: &Draw,
+        placement: &Placement<'_>,
+        painted: &Painted<'_>,
+        visibility: Option<(&mut WorldVisibility, &[u16])>,
     ) -> Result<()> {
         let name = placement.material;
         if name.is_empty() || draw.triangles.is_empty() {
@@ -1238,6 +1359,21 @@ impl<S: AssetSource> Assembler<'_, S> {
                 let [b, c] = if mirrored { [c, b] } else { [b, c] };
                 [first + a, first + b, first + c]
             }));
+        if let Some((world, clusters)) =
+            visibility.filter(|(_, clusters)| !clusters.is_empty() && !clusters.contains(&0))
+        {
+            let end_vertex = u32::try_from(batch.positions.len())
+                .map_err(|_| SourceAssetError::ArithmeticOverflow("batch vertex count"))?;
+            world
+                .draws
+                .entry(batch.key())
+                .or_default()
+                .push(DrawMembership {
+                    first_vertex: first,
+                    end_vertex,
+                    clusters: clusters.to_vec(),
+                });
+        }
 
         self.report.placed_draws += 1;
         self.report.transformed_draws += usize::from(transform != Transform::IDENTITY);
@@ -1245,6 +1381,27 @@ impl<S: AssetSource> Assembler<'_, S> {
         self.report.draws_without_uv += usize::from(!has_uv);
         Ok(())
     }
+}
+
+fn transform_clusters<'a>(
+    visibility: &visibility::Visibility,
+    transform: Transform,
+    positions: impl Iterator<Item = &'a [f32; 3]>,
+) -> Vec<u16> {
+    let (low, high) = bounds(positions.copied());
+    if (0..3).any(|i| low[i] > high[i]) {
+        return Vec::new();
+    }
+    let (min, max) = bounds((0..8).map(|corner| {
+        transform.apply(std::array::from_fn(|axis| {
+            if corner & (1 << axis) == 0 {
+                low[axis]
+            } else {
+                high[axis]
+            }
+        }))
+    }));
+    visibility.clusters(min, max)
 }
 
 /// Whether a blend reads the second coordinate set besides the first.

@@ -1707,6 +1707,81 @@ fn rejects_damaged_artifacts() {
     }
 }
 
+#[test]
+fn vmsc13_validates_optional_visibility_nodes_memberships_and_main_draw_ranges() {
+    let mut decoded = Decoded::new(&golden_bytes());
+    let mut append = |bytes: &[u8]| {
+        let offset = decoded.binary.len();
+        decoded.binary.extend(bytes);
+        decoded
+            .binary
+            .resize(decoded.binary.len().next_multiple_of(4), 0);
+        offset
+    };
+    let nodes = append(&[1, 0, 0, 0, 1, 0, 0, 0]);
+    let regions = append(&[1, 0, 0, 0, 0, 0, 0, 0]);
+    let masks = append(&[255; 8]);
+    let rows = append(&[7, 3, 5, 7, 7]);
+    let memberships = append(&1_u16.to_le_bytes());
+    let runs = append(
+        &[
+            u32::try_from(decoded.manifest.batches[0].index_count).unwrap(),
+            0,
+            1,
+        ]
+        .into_iter()
+        .flat_map(u32::to_le_bytes)
+        .collect::<Vec<_>>(),
+    );
+    decoded.manifest.visibility = Some(format::Visibility {
+        min: [0.0; 3],
+        max: [4.0; 3],
+        grid_size: 1.0,
+        cluster_count: 3,
+        row_bytes: 1,
+        row_count: 5,
+        sky_cluster: 3,
+        sun_cluster: 4,
+        nodes,
+        node_count: 1,
+        regions,
+        region_count: 1,
+        masks,
+        mask_count: 1,
+        rows,
+        memberships,
+        membership_count: 1,
+    });
+    decoded.manifest.batches[0].visibility_runs = Some([runs, 1]);
+    let validates = |decoded: &Decoded| {
+        validate_map_scene(
+            &container(
+                &decoded.manifest,
+                decoded.binary.clone(),
+                MAP_SCENE_MAX_BYTES,
+            )
+            .unwrap(),
+        )
+        .is_ok()
+    };
+    assert!(validates(&decoded));
+    for (offset, damaged) in [
+        (nodes, 0),
+        (regions + 5, 1),
+        (memberships, 3),
+        (runs + 4, 1),
+    ] {
+        let original = std::mem::replace(&mut decoded.binary[offset], damaged);
+        assert!(
+            !validates(&decoded),
+            "accepted corrupted visibility byte at {offset}"
+        );
+        decoded.binary[offset] = original;
+    }
+    decoded.manifest.sky.as_mut().unwrap().batches[0].visibility_runs = Some([runs, 1]);
+    assert!(!validates(&decoded));
+}
+
 fn lightmap(manifest: &mut Manifest) -> &mut Lightmap<usize> {
     manifest.lighting.lightmap.as_mut().expect("lightmap")
 }

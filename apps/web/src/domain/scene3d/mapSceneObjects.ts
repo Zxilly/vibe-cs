@@ -84,7 +84,7 @@ function spatialBatches(map: MapScene): readonly MapBatch[] {
   const cellsZ = Math.floor(0xffff * map.step[2] / cellSize) + 1;
   const batches = map.batches.map((batch) => {
     if (batch.indices.length <= 3072 * 3 || !isStaticSolid(batch, map.materials[batch.material]!)) return batch;
-    const { positions, indices } = batch;
+    const { positions, indices, visibilityRuns } = batch;
     const buckets = new Map<number, number[]>();
     for (let i = 0; i < indices.length; i += 3) {
       const a = indices[i]! * 3, b = indices[i + 1]! * 3, c = indices[i + 2]! * 3;
@@ -94,25 +94,40 @@ function spatialBatches(map: MapScene): readonly MapBatch[] {
       const cell = (x * cellsY + y) * cellsZ + z;
       let bucket = buckets.get(cell);
       if (bucket === undefined) buckets.set(cell, bucket = []);
-      bucket.push(a, b, c);
+      bucket.push(i);
     }
     if (buckets.size === 1) return batch;
     const grouped = new Uint16Array(indices.length);
     const sections: MapBatchSection[] = [];
+    const runs: number[] = [];
     let cursor = 0;
     for (const [, bucket] of [...buckets].sort(([a], [b]) => a - b)) {
       const min: [number, number, number] = [0xffff, 0xffff, 0xffff], max: [number, number, number] = [0, 0, 0];
-      for (const offset of bucket) {
-        grouped[cursor++] = offset / 3;
-        for (let axis = 0; axis < 3; axis++) {
-          const q = positions[offset + axis]!;
-          min[axis] = Math.min(q, min[axis]!);
-          max[axis] = Math.max(q, max[axis]!);
+      let run = 0;
+      for (const triangle of bucket) {
+        for (let corner = 0; corner < 3; corner++) {
+          const index = indices[triangle + corner]!;
+          grouped[cursor++] = index;
+          for (let axis = 0; axis < 3; axis++) {
+            const q = positions[index * 3 + axis]!;
+            min[axis] = Math.min(q, min[axis]!);
+            max[axis] = Math.max(q, max[axis]!);
+          }
+        }
+        if (visibilityRuns !== undefined) {
+          while (visibilityRuns[run]! <= triangle) run += 3;
+          const start = visibilityRuns[run + 1]!, count = visibilityRuns[run + 2]!;
+          const previous = runs.length - 3;
+          if (runs[previous + 1] === start && runs[previous + 2] === count) {
+            runs[previous] = cursor;
+          } else {
+            runs.push(cursor, start, count);
+          }
         }
       }
-      sections.push({ indexCount: bucket.length, min, max });
+      sections.push({ indexCount: bucket.length * 3, min, max });
     }
-    return { ...batch, indices: grouped, sections };
+    return { ...batch, indices: grouped, sections, ...(visibilityRuns === undefined ? {} : { visibilityRuns: new Uint32Array(runs) }) };
   });
   renderBatches.set(map, batches);
   return batches;
@@ -717,7 +732,7 @@ export function createMapSceneObjects(
     }
     return depth;
   };
-  const surfaces = (batches: readonly MapBatch[], pass: SurfacePass, dynamicShadow?: Group) => {
+  const surfaces = (batches: readonly MapBatch[], pass: SurfacePass, dynamicShadow?: Group, visibility?: MapScene['visibility']) => {
     const root = new Group();
     root.matrixAutoUpdate = false;
     const grid = new Group();
@@ -744,6 +759,7 @@ export function createMapSceneObjects(
       if (batch.lightmapUvs !== null) geometry.setAttribute('mapLightmapUv', new BufferAttribute(batch.lightmapUvs, 2, true));
       if (batch.light !== null) geometry.setAttribute('mapLight', new BufferAttribute(batch.light, 4, true));
       const kind = data.water !== null ? 'water' : data.blend?.kind;
+      const visibilityRuns = visibility === undefined ? undefined : batch.visibilityRuns;
       const fade = batch.distanceFade === undefined ? undefined : { range: batch.distanceFade, opacity: { value: 1 } };
       const batchPass = fade === undefined ? pass : { ...pass, placementOpacity: fade.opacity };
       const surface = createSurfaceMaterial(batch, batchPass, gridDiagonal);
@@ -769,8 +785,9 @@ export function createMapSceneObjects(
         timed.push(surface.setTime);
         if (surface.material.depthWrite && surface.material.alphaTest > 0) depthIsStatic = false;
       }
-      if (batch.sections.length > 0) geometry.addGroup(0, batch.indices.length, 0);
-      const mesh = new Mesh(geometry, batch.sections.length > 0 ? [surface.material] : surface.material);
+      const grouped = batch.sections.length > 0 || visibilityRuns !== undefined;
+      if (grouped) geometry.addGroup(0, batch.indices.length, 0);
+      const mesh = new Mesh(geometry, grouped ? [surface.material] : surface.material);
       if (!pass.sky && !batch.overlay && data.alpha === 'opaque' && data.water === null && !animatedFoliage && fade === undefined) {
         // These surfaces write depth using only their positions and the cutaway plane.
         const depth = depthMaterial(surface.material);
@@ -805,11 +822,13 @@ export function createMapSceneObjects(
         }
       }
       if (data.water !== null && !pass.sky) waterMeshes.push(mesh);
-      if (dynamicShadow === undefined && (fade !== undefined || !batch.overlay && (!isBlended(data) || data.water !== null))) {
+      const frustumByBounds = fade !== undefined || !batch.overlay && (!isBlended(data) || data.water !== null);
+      if (dynamicShadow === undefined && (frustumByBounds || visibilityRuns !== undefined)) {
         // Three's transformed sphere grows by the largest scale axis, even
         // when the geometry is narrow on that axis. Test the actual box.
-        mesh.frustumCulled = false;
-        cullable.push({ mesh, sections: batch.sections, ...(fade === undefined ? {} : { fade }) });
+        mesh.frustumCulled = !frustumByBounds;
+        cullable.push({ mesh, sections: batch.sections, ...(fade === undefined ? {} : { fade }),
+          ...(visibilityRuns === undefined ? {} : { visibilityRuns, pvsOnly: !frustumByBounds }) });
       }
       // Over the overlays (a pool floor's caustics), under smoke and fire,
       // whatever the distance sort of map-sized sheets would say.
@@ -828,7 +847,7 @@ export function createMapSceneObjects(
       .sort((a, b) => a.order - b.order || Number(a.blended) - Number(b.blended));
     overlays.forEach(({ index }, rank) => { meshes[index]!.renderOrder = rank - overlays.length; });
     root.updateMatrixWorld(true);
-    return { root, grid, meshes, depthIsStatic, setView: mapVisibility(cullable, pass.clipping) };
+    return { root, grid, meshes, depthIsStatic, setView: mapVisibility(cullable, pass.clipping, visibility) };
   };
 
   const heightArrays = new Map<string, Texture>();
@@ -853,7 +872,7 @@ export function createMapSceneObjects(
     grid: { origin: map.origin, step: map.step }, worldScale: 1, sky: false, waterOpaqueScene,
     ...(sky?.batches.some((batch) => map.materials[batch.material]!.water !== null) ? { waterBlueNoise } : {}),
   };
-  const main = surfaces(spatialBatches(map), worldPass);
+  const main = surfaces(spatialBatches(map), worldPass, undefined, map.visibility);
   shadowRoot.updateMatrixWorld(true);
   const bounds = new Box3();
   const box = new Box3();
@@ -1004,7 +1023,10 @@ export function createMapSceneObjects(
       for (const move of timed) move(seconds);
     },
     setView: (camera) => {
-      main.setView(camera);
+      const usesPvs = main.setView(camera);
+      // The fused early-depth mesh has no source draw ranges. In a PVS view
+      // depth must come from the same surviving surfaces as color.
+      if (occluders !== null) occluders.visible = !usesPvs;
       if (localLights !== null) {
         viewProjection.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
         localLights.update(camera.position, lightFrustum.setFromProjectionMatrix(viewProjection));

@@ -250,12 +250,26 @@ in vec4 tint;
 in vec4 timingMask;
 in vec3 controlPoint;
 in vec4 visibility;
+in vec4 emissionNoise;
+in float additive;
 out vec2 corner;
 out vec4 rgba;
 flat out int mode;
 flat out float phase;
 flat out float variation;
 flat out float maskLayer;
+flat out float blendAlpha;
+
+float hash(float n) {
+  return fract(sin(n * 127.1) * 43758.5453);
+}
+
+float emissionSample(float time) {
+  float x = floor(time);
+  float t = fract(time);
+  float smoothT = t * t * t * (t * (t * 6.0 - 15.0) + 10.0);
+  return mix(hash(x), hash(x + 1.0), smoothT);
+}
 
 void main() {
   vec4 view = modelViewMatrix * vec4(sourceMode.xyz, 1.0);
@@ -274,12 +288,25 @@ void main() {
   mode = int(sourceMode.w);
   variation = shapeSeed.w;
   maskLayer = timingMask.y;
+  blendAlpha = additive;
   float activeFraction = timingMask.x;
   float life = speedLife.w;
-  phase = fract(seconds * activeFraction / life + variation) / activeFraction;
+  float clock = seconds * activeFraction / life + variation;
+  phase = fract(clock) / activeFraction;
   if (phase >= 1.0) {
     gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
     return;
+  }
+  if (emissionNoise.y > 0.0) {
+    // Evaluate the shared emission rate at birth, so a drop stays visible
+    // for its entire life and sampling after a seek gives the same result.
+    float birth = (floor(clock) - variation) * life / activeFraction;
+    float noise = emissionSample((birth + emissionNoise.w) * emissionNoise.z);
+    float rate = clamp(mix(emissionNoise.x, emissionNoise.y, noise), 0.0, 1.0);
+    if (hash(floor(clock) + variation * 993.0) >= rate) {
+      gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+      return;
+    }
   }
   float age = phase * life;
   float angle = variation * 6.2831853;
@@ -361,6 +388,7 @@ flat in int mode;
 flat in float phase;
 flat in float variation;
 flat in float maskLayer;
+flat in float blendAlpha;
 out vec4 color;
 
 float triangleWave(float x) {
@@ -411,7 +439,7 @@ void main() {
   }
   float alpha = rgba.a * falloff;
   // Premultiplied blending also supports incandescent emission in this draw.
-  color = vec4(rgba.rgb * (light * alpha), mode == ${SPARK} ? 0.0 : alpha);
+  color = vec4(rgba.rgb * (light * alpha), alpha * blendAlpha);
 }
 `;
 
@@ -430,6 +458,18 @@ interface SnapshotPoint {
   readonly radius: number;
 }
 
+interface ControlPoint {
+  readonly value: Point3;
+  readonly angles?: Point3;
+  readonly parent?: number;
+}
+
+interface ControlScalar {
+  readonly point: number;
+  readonly component: 0 | 1 | 2;
+  readonly remap?: readonly [Range, Range];
+}
+
 interface ParticleLayer {
   readonly style: ParticleStyle;
   readonly texture?: string | null;
@@ -442,6 +482,7 @@ interface ParticleLayer {
   readonly alpha?: Range | null;
   readonly life?: Range | null;
   readonly rate?: number | null;
+  readonly noise?: { readonly output: Range; readonly scale: number; readonly offset: number };
   readonly initial?: number | null;
   readonly maxParticles?: number | null;
   readonly velocity?: VectorRange | null;
@@ -450,12 +491,21 @@ interface ParticleLayer {
   readonly drawDistance?: number | null;
   readonly visibility?: { readonly distance: Range; readonly alpha: Range; readonly radius: Range } | null;
   readonly trail?: Range | null;
+  readonly spawnControlPoint?: number;
+  readonly visibilityControlPoint?: number;
+  readonly radiusControl?: ControlScalar;
+  readonly alphaControl?: ControlScalar;
+  readonly colorControl?: number;
+  readonly colorScale?: Point3;
+  readonly additive?: boolean;
+  readonly secondary?: boolean;
 }
 
 interface ParticlePlayback {
   readonly layers: readonly ParticleLayer[];
   readonly snapshot?: readonly SnapshotPoint[];
   readonly masks?: Readonly<Record<string, string>>;
+  readonly controlPoints?: Readonly<Record<number, ControlPoint>>;
 }
 
 interface ParticleProfile {
@@ -532,6 +582,15 @@ function tuplePair(value: unknown, size: number): boolean {
   return Array.isArray(value) && value.length === 2 && value.every((part) => finiteTuple(part, size));
 }
 
+function pointIndex(value: unknown): boolean {
+  return Number.isInteger(value) && Number(value) >= 0 && Number(value) < 64;
+}
+
+function validControlScalar(value: ControlScalar): boolean {
+  return value != null && pointIndex(value.point) && Number.isInteger(value.component)
+    && value.component >= 0 && value.component < 3 && (value.remap === undefined || tuplePair(value.remap, 2));
+}
+
 function validParticleLayer(layer: ParticleLayer): boolean {
   if (!layer || !Object.hasOwn(particleModes, layer.style)) return false;
   if ([layer.rate, layer.initial, layer.maxParticles, layer.drag, layer.drawDistance]
@@ -544,6 +603,11 @@ function validParticleLayer(layer: ParticleLayer): boolean {
   if (layer.visibility != null
     && [layer.visibility.distance, layer.visibility.alpha, layer.visibility.radius]
       .some((value) => !finiteTuple(value, 2))) return false;
+  if (layer.noise !== undefined && (layer.noise == null || !finiteTuple(layer.noise.output, 2)
+    || !Number.isFinite(layer.noise.scale) || !Number.isFinite(layer.noise.offset))) return false;
+  if ([layer.spawnControlPoint, layer.visibilityControlPoint, layer.colorControl].some((value) => value !== undefined && !pointIndex(value))
+    || [layer.radiusControl, layer.alphaControl].some((value) => value !== undefined && !validControlScalar(value))
+    || (layer.colorScale !== undefined && !finiteTuple(layer.colorScale, 3))) return false;
   const spawn = layer.spawn;
   if (spawn == null || spawn.shape === 'snapshot') return true;
   if (spawn.shape === 'box') return tuplePair(spawn.bounds, 3);
@@ -561,6 +625,11 @@ function playback(emitter: MapParticleEmitter): ParticlePlayback {
       const value = JSON.parse(emitter.texture!.slice(start + marker.length)) as ParticlePlayback | null;
       if (Array.isArray(value?.layers) && value.layers.length > 0
         && value.layers.every(validParticleLayer)
+        && (value.controlPoints === undefined || value.controlPoints && Object.entries(value.controlPoints).every(
+          ([index, point]) => pointIndex(Number(index)) && point && finiteTuple(point.value, 3)
+            && (point.angles === undefined || finiteTuple(point.angles, 3))
+            && (point.parent === undefined || pointIndex(point.parent)),
+        ))
         && (value.snapshot === undefined || Array.isArray(value.snapshot) && value.snapshot.every(
           (point) => point && finiteTuple(point.position, 3) && finiteTuple(point.color, 3) && Number.isFinite(point.radius),
         ))) return value;
@@ -609,20 +678,42 @@ function particleGeometry(emitters: readonly MapParticleEmitter[], wind: MapWind
   const timingMask: number[] = [];
   const controlPoint: number[] = [];
   const visibility: number[] = [];
+  const emissionNoise: number[] = [];
+  const additive: number[] = [];
   const maskIds = new Map<string, number>();
   const masks = new Array<number>(maskEdge * maskEdge).fill(255);
   const windLimit = wind === null ? 0 : Math.max(wind.max_speed, wind.gust_speed[1]);
   for (const emitter of emitters) {
     if (!emitter.start_active) continue;
-    const { layers, snapshot, masks: authoredMasks } = playback(emitter);
-    const random = generator(seedOf(`${emitter.effect_name}/${emitter.position}`));
-    const [pitch, yaw, roll] = emitter.angles;
-    const rotation = new Euler(roll * toRadians, pitch * toRadians, yaw * toRadians, 'ZYX');
+    const { layers, snapshot, masks: authoredMasks, controlPoints: pointsByIndex } = playback(emitter);
+    const seed = seedOf(`${emitter.effect_name}/${emitter.position}`);
+    const nextRandom = generator(seed);
     const scale = new Vector3(...emitter.scale);
     const radiusScale = Math.max(...emitter.scale.map(Math.abs));
-    const world = new Vector3(...emitter.position);
+    const cp0 = { value: emitter.position, angles: emitter.angles };
+    const cp = (index = 0): ControlPoint => pointsByIndex?.[index] ?? cp0;
+    const controlValue = (input: ControlScalar) => {
+      const value = cp(input.point).value[input.component];
+      if (input.remap === undefined) return value;
+      const [[from, to], [min, max]] = input.remap;
+      return lerp(min, max, from === to ? Number(value >= to) : Math.min(1, Math.max(0, (value - from) / (to - from))));
+    };
+    let samples: number[] = [];
+    let profile = profiles[layers[0]!.style];
     for (const layer of layers) {
-      const profile = profiles[layer.style];
+      if (!layer.secondary) {
+        samples = [];
+        profile = profiles[layer.style];
+      }
+      let sampleIndex = 0;
+      const random = () => {
+        if (sampleIndex === samples.length) samples.push(nextRandom());
+        return samples[sampleIndex++]!;
+      };
+      const control = cp(layer.spawnControlPoint);
+      const [pitch, yaw, roll] = control.angles ?? (control.parent === undefined ? emitter.angles : cp(control.parent).angles ?? emitter.angles);
+      const rotation = new Euler(roll * toRadians, pitch * toRadians, yaw * toRadians, 'ZYX');
+      const world = new Vector3(...control.value);
       const mode = particleModes[layer.style];
       const mask = layer.texture == null ? undefined : authoredMasks?.[layer.texture];
       let maskId = 0;
@@ -636,19 +727,29 @@ function particleGeometry(emitters: readonly MapParticleEmitter[], wind: MapWind
       }
       const lives = layer.life ?? profile.life;
       const points = layer.spawn?.shape === 'snapshot' ? snapshot : undefined;
-      const expected = layer.rate == null ? layer.initial ?? profile.count
-        : Math.max(layer.initial ?? 0, layer.rate * (lives[0] + lives[1]) * 0.5);
+      const noise = layer.noise;
+      const rate = noise === undefined ? layer.rate : Math.max(0, noise.output[1]) + (layer.rate ?? 0);
+      if (noise !== undefined && rate === 0 && !layer.initial) continue;
+      const expected = rate == null ? layer.initial ?? profile.count
+        : Math.max(layer.initial ?? 0, rate * (lives[0] + lives[1]) * 0.5);
       // Thin heavy emitters within the same draw budget while keeping one slot
       // for any live layer. Snapshot rows are all represented when possible.
       const limit = Math.max(1, Math.min(profile.limit, layer.maxParticles ?? profile.limit));
       const count = Math.min(limit, Math.max(1, points?.length ?? 0, Math.round(expected)));
       const gravity = sourcePoint(layer.gravity ?? profile.gravity);
-      const growth = layer.radiusScale ?? profile.growth;
+      const baseGrowth = layer.radiusScale ?? profile.growth;
+      const controlRadius = layer.radiusControl === undefined ? 1 : Math.max(0, controlValue(layer.radiusControl));
+      const growth = [baseGrowth[0] * controlRadius, baseGrowth[1] * controlRadius] as const;
       const trail = layer.trail ?? (layer.style === 'spark' && layer.life != null ? [0, 0] : profile.trail) ?? [0, 0];
       const velocityRange = layer.velocity ?? (layer.gravity != null ? [zero, zero] : [profile.velocity, profile.velocity]);
       const distance = Math.max(1, layer.drawDistance || profile.distance);
       const drag = Math.max(0, layer.drag ?? 0) * 8;
       const placementTint = new Color().setRGB(...emitter.tint);
+      if (layer.colorScale !== undefined) placementTint.multiply(new Color(...layer.colorScale));
+      if (layer.colorControl !== undefined) {
+        placementTint.multiply(new Color(...cp(layer.colorControl).value.map((value) => Math.min(1, Math.max(0, value / 255)))));
+      }
+      const controlAlpha = layer.alphaControl === undefined ? 1 : Math.max(0, controlValue(layer.alphaControl));
       const fade = layer.visibility;
       const densityGain = layer.style === 'rain' ? Math.min(3, Math.sqrt(Math.max(1, expected / count)))
         : layer.style === 'sand' ? Math.min(1.7, Math.sqrt(Math.max(1, expected / count))) : 1;
@@ -670,7 +771,7 @@ function particleGeometry(emitters: readonly MapParticleEmitter[], wind: MapWind
         }
         if (point !== undefined) color.multiply(new Color(...point.color));
         color.multiply(placementTint).convertSRGBToLinear();
-        const alpha = layer.alpha == null ? profile.opacity : sample(layer.alpha, random);
+        const alpha = (layer.alpha == null ? profile.opacity : sample(layer.alpha, random)) * controlAlpha;
         const maxSpeed = velocity.length() + Math.hypot(...gravity) * life;
         const padding = maxSpeed * life + 1.65 * radius * Math.max(...growth) * Math.max(...(fade?.radius ?? [1]))
           + Math.min(maxSpeed * trail[0], trail[1]) * 0.5 + 0.4 * windLimit * life + 20;
@@ -681,10 +782,16 @@ function particleGeometry(emitters: readonly MapParticleEmitter[], wind: MapWind
         appearance.push(...growth, drag, distance);
         const weightedAlpha = layer.style === 'rain' && alpha >= 0.02 ? alpha : alpha * densityGain;
         tint.push(color.r, color.g, color.b, Math.min(1, weightedAlpha));
-        const fraction = points?.length && layer.rate != null ? Math.min(1, Math.max(0.005, layer.rate * life / count)) : 1;
+        const fraction = (points?.length || noise !== undefined) && rate != null
+          ? Math.min(1, Math.max(0.005, rate * life / count)) : 1;
         timingMask.push(fraction, maskId, ...(fade?.radius ?? [1, 1]));
-        controlPoint.push(...sourcePoint(emitter.position));
+        controlPoint.push(...sourcePoint(cp(layer.visibilityControlPoint).value));
         visibility.push(...(fade?.distance ?? [0, 0]), ...(fade?.alpha ?? [1, 1]));
+        emissionNoise.push(...(noise === undefined || !rate ? [0, 0, 0, 0] : [
+          (noise.output[0] + (layer.rate ?? 0)) / rate, (noise.output[1] + (layer.rate ?? 0)) / rate,
+          noise.scale, noise.offset + seed * 4096,
+        ]));
+        additive.push(layer.additive || layer.style === 'spark' ? 0 : 1);
       }
     }
   }
@@ -693,7 +800,8 @@ function particleGeometry(emitters: readonly MapParticleEmitter[], wind: MapWind
   const geometry = new BufferGeometry().setIndex([0, 1, 2, 0, 2, 3])
     .setAttribute('position', new Float32BufferAttribute([-1, -1, 0, 1, -1, 0, 1, 1, 0, -1, 1, 0], 3));
   geometry.setAttribute('controlPoint', new InstancedBufferAttribute(new Float32Array(controlPoint), 3));
-  for (const [key, data] of Object.entries({ sourceMode, speedLife, gravityBounds, shapeSeed, appearance, tint, timingMask, visibility })) {
+  geometry.setAttribute('additive', new InstancedBufferAttribute(new Float32Array(additive), 1));
+  for (const [key, data] of Object.entries({ sourceMode, speedLife, gravityBounds, shapeSeed, appearance, tint, timingMask, visibility, emissionNoise })) {
     geometry.setAttribute(key, new InstancedBufferAttribute(new Float32Array(data), 4));
   }
   const spriteMasks = new DataArrayTexture(new Uint8Array(masks), maskEdge, maskEdge, masks.length / (maskEdge * maskEdge));

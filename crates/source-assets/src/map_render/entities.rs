@@ -58,6 +58,13 @@ impl Entity {
         number(self.get(key)?)
     }
 
+    pub(super) fn control_point_index(&self, key: &str) -> Option<u8> {
+        let index = self.number(key)?;
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let point = index as u8;
+        (point < 64 && f64::from(point) == index).then_some(point)
+    }
+
     pub(super) fn scalar(&self, key: &str, default: f32) -> f32 {
         #[allow(
             clippy::cast_possible_truncation,

@@ -8,7 +8,7 @@ mod snapshot;
 
 use std::collections::HashSet;
 
-use native::NativeSprites;
+use native::{NativeSprites, ParticleProfiles};
 use snapshot::Snapshot;
 
 use serde::{Deserialize, Serialize};
@@ -17,10 +17,11 @@ use crate::{
     Cs2AssetStore, Result, SourceAssetError, VpkArchive, VtexEncoding, VtexMip,
     container::{Encoding, Format, Mip, Texture},
     decode_vtex_mip_chain,
+    resource::Resource,
     vtex::read_vtex_archive_sprite,
 };
 
-pub const UTILITY_SPRITES_REVISION: u32 = 9;
+pub const UTILITY_SPRITES_REVISION: u32 = 10;
 pub const UTILITY_SPRITES_MAX_BYTES: usize = 32 * 1024 * 1024;
 const FORMAT: Format = Format {
     magic: *b"VSPR",
@@ -77,6 +78,8 @@ struct Manifest {
     #[serde(deserialize_with = "Option::deserialize")]
     smoke_dither: Option<NoiseImage>,
     native: NativeSprites,
+    #[serde(default, skip_serializing_if = "ParticleProfiles::is_empty")]
+    particles: ParticleProfiles,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -142,19 +145,7 @@ pub fn build_utility_sprites(store: &Cs2AssetStore) -> Result<Vec<u8>> {
         &mut pixels,
         true,
     )?;
-    // The active smoke shader samples R and G through a linear UNORM 3D view.
-    let noise = crate::vtex::read_rgba_volume(&package.read(SMOKE_NOISE)?, SMOKE_NOISE_EDGE)?;
-    let smoke_noise = NoiseImage {
-        edge: SMOKE_NOISE_EDGE,
-        offset: pixels.len(),
-    };
-    pixels.extend(
-        noise
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .flat_map(|texel| [texel[0], texel[1]]),
-    );
+    let smoke_noise = read_smoke_noise(&package.read(SMOKE_NOISE)?, &mut pixels)?;
     let incendiary_gas = read_sheet(&package, INCENDIARY_GAS_TEXTURE, ATLAS_EDGE, &mut pixels)?;
     let ct_ignition_burst =
         read_sheet(&package, CT_IGNITION_BURST, SQUARE_ATLAS_EDGE, &mut pixels)?;
@@ -170,6 +161,7 @@ pub fn build_utility_sprites(store: &Cs2AssetStore) -> Result<Vec<u8>> {
     let he_fireball_flame = read_sheet(&package, HE_FIREBALL_FLAME, FLARE_EDGE, &mut pixels)?;
     let smoke_dither = read_smoke_dither(store, &mut pixels)?;
     let native = NativeSprites::read(&package, &mut pixels)?;
+    let particles = ParticleProfiles::read(&package)?;
     let manifest = Manifest {
         fire,
         he_flare,
@@ -187,9 +179,44 @@ pub fn build_utility_sprites(store: &Cs2AssetStore) -> Result<Vec<u8>> {
         he_fireball_flame,
         smoke_dither,
         native,
+        particles,
     };
     manifest.check(&pixels)?;
     FORMAT.seal(&manifest, pixels, FORMAT.limit)
+}
+
+fn read_smoke_noise(bytes: &[u8], pixels: &mut Vec<u8>) -> Result<NoiseImage> {
+    let resource = Resource::parse(bytes)?;
+    let data = resource.required(*b"DATA")?.data;
+    let payload = &bytes[resource.declared_size()..];
+    let edge = SMOKE_NOISE_EDGE.to_le_bytes();
+    // The shipped noise has one raw RGBA8888 mip. Pack the GPU's two channels
+    // directly instead of allocating and decoding a general-purpose color volume.
+    let raw_rgba = data.get(..40).is_some_and(|header| {
+        header[..2] == [1, 0]
+            && u16::from_le_bytes([header[2], header[3]]) & 0x70 == 0x20
+            && header[20..26].as_chunks::<2>().0 == [edge; 3]
+            && header[26..28] == [4, 1]
+            && payload.len() == 4 * usize::from(SMOKE_NOISE_EDGE).pow(3)
+    });
+    let decoded;
+    let rgba = if raw_rgba {
+        payload
+    } else {
+        decoded = crate::vtex::read_rgba_volume(bytes, SMOKE_NOISE_EDGE)?;
+        &decoded
+    };
+    let noise = NoiseImage {
+        edge: SMOKE_NOISE_EDGE,
+        offset: pixels.len(),
+    };
+    pixels.extend(
+        rgba.as_chunks::<4>()
+            .0
+            .iter()
+            .flat_map(|texel| [texel[0], texel[1]]),
+    );
+    Ok(noise)
 }
 
 /// The smoke pixel shader reads only the red channel of this linear 2D texture.
@@ -281,6 +308,7 @@ pub fn validate_utility_sprites(bytes: &[u8]) -> Result<()> {
 
 impl Manifest {
     fn check(&self, pixels: &[u8]) -> Result<()> {
+        self.particles.check()?;
         let end = self.fire.check(pixels, 0, ATLAS_EDGE, Encoding::Bc3)?;
         let end = check_texture(&self.he_flare, pixels, end, FLARE_EDGE, Encoding::Bc3)?;
         if self.he_flare.mips.len() != 1
@@ -599,6 +627,7 @@ mod tests {
         };
         let mut manifest = Manifest {
             native: NativeSprites::fixture(&mut Vec::new()),
+            particles: ParticleProfiles::default(),
             smoke_noise: NoiseImage {
                 edge: 2,
                 offset: 144,

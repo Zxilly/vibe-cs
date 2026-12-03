@@ -1,5 +1,6 @@
 import { MathUtils } from 'three';
 
+import type { UtilitySpriteAtlas } from '../../data/utilitySpriteBinary';
 import type { ReplayFrameRecord, ReplayProjectileRecord } from '../../shared/desktop/dto';
 import { frameIndexAtTick } from '../map/replayModel';
 import { FIRE_MOTION_STEP as motionStep, fireCurve, fireFrameAt, fireMovement as movement, type FireCurveKey, type FireSequence } from './fireSheetAnimation';
@@ -8,9 +9,11 @@ import type { FireClimbContact } from './groundFireSurface';
 import type { groundFireOutline } from './groundFireOutline';
 import type { FireSheets } from './groundFireSprites';
 import type { Point3 } from './sceneMath';
-import { clamp01, flameSeed, generator, type Glow, seedOf, smoothstep, TAU } from './utilityParticles';
+import { clamp01, flameSeed, generator, type Glow, particleCurve, particleGrowth, particleLinearColor,
+  particleRange, seedOf, smoothstep, TAU } from './utilityParticles';
 
 const { lerp } = MathUtils;
+type AuthoredFireSheets = FireSheets & Pick<UtilitySpriteAtlas, 'particles'>;
 const flameFrames: readonly FireCurveKey[] = [[0, 0, 0.88832], [0.291066, 0.25856, 1.085867], [1, 1, 0.245378]];
 const gasFrames: readonly FireCurveKey[] = [[0, 0, 1.583555], [0.321454, 0.50904, 1.085867], [1, 1, 1.394114]];
 const forceCurve = (start: number): readonly FireCurveKey[] => [[start, 1, -4.5091], [0.492225, 0.28864, -0.577116], [0.903327, 0, 0.03677]];
@@ -56,8 +59,9 @@ export function incendiaryHeading(frames: readonly ReplayFrameRecord[], record: 
 }
 
 /** Instantaneous emitter in incendiary_explosion → molotov_explosion_child_fireball2. */
-export function incendiaryIgnitionBurst(glows: Glow[], record: ReplayProjectileRecord, age: number, sheets: FireSheets, heading: number): void {
+export function incendiaryIgnitionBurst(glows: Glow[], record: ReplayProjectileRecord, age: number, sheets: AuthoredFireSheets, heading: number): void {
   const sequences = sheets.ctIgnitionBurst;
+  const profile = sheets.particles?.fireball;
   // The native core is visible at +43 ticks and has cleared by +113 ticks.
   // Fade the visible burst independently of the authored sheet clock.
   const visibleUntil = 1.65;
@@ -75,10 +79,10 @@ export function incendiaryIgnitionBurst(glows: Glow[], record: ReplayProjectileR
     const sequence = sequences[Math.floor(random() * sequences.length)]!;
     // The standard radius bias -0.19 maps to midpoint 0.405. The lifetime's
     // exponential bias -0.105263 maps to an exponent of approximately two.
-    const radiusAtBirth = lerp(0.5, 1.5, bias(random(), 0.405));
-    const lifetime = lerp(2, 4, random() ** 2);
+    const radiusAtBirth = particleRange(profile?.radius ?? [0.5, 1.5], bias(random(), 0.405));
+    const lifetime = particleRange(profile?.life ?? [2, 4], random() ** 2);
     if (age >= lifetime) continue;
-    const fade = clamp01((lifetime - age) / lerp(0.3, 0.4, random()));
+    const fade = clamp01((lifetime - age) / particleRange(profile?.fadeOut ?? [0.3, 0.4], random()));
     const rollSign = random() < 0.5 ? -1 : 1;
     const azimuth = TAU * random();
     const vertical = 2 * random() - 1;
@@ -91,18 +95,19 @@ export function incendiaryIgnitionBurst(glows: Glow[], record: ReplayProjectileR
     const vx = 1.15 * lerp(150 * forwardX + 50, forwardX * speed + lerp(20, 80, random()), spread);
     const vy = 1.15 * lerp(150 * forwardY, forwardY * speed + lerp(-100, 100, random()), spread);
     const vz = 0.55 * lerp(80, lerp(0, 60, random()) + lerp(0, 100, random()), spread);
+    const damping = profile?.drag == null ? fillDamping : (1 - profile.drag) ** (motionStep * 30);
     const positionAt = (seconds: number): Point3 => [
-      birth[0] + movement(seconds, vx, 0, fillDamping),
-      birth[1] + movement(seconds, vy, 0, fillDamping),
-      birth[2] + movement(seconds, vz, 15, fillDamping),
+      birth[0] + movement(seconds, vx, 0, damping),
+      birth[1] + movement(seconds, vy, 0, damping),
+      birth[2] + movement(seconds, vz, profile?.gravity?.[2] ?? 15, damping),
     ];
     const position = sheets.layout.ignitionPosition(`${key}:${x},${y},${z}:${heading}`, visibleUntil, age, positionAt);
     const u = age / lifetime;
-    const size = 4.05 * lerp(1, radiusAtBirth, 0.65) * lerp(1, 21, bias(u, 0.8));
+    const size = 4.05 * lerp(1, radiusAtBirth, 0.65) * particleGrowth(profile?.growth ?? [1, 21, 0.8], u);
     glows.push({
       position, width: size, height: 0, kind: 'ctIgnitionBurst',
       intensity: 3 * fade * visibility, seed: rollSign, time: age, cover: 0.15, color: ignitionTint,
-      fireFrame: fireFrameAt(sequence, fireCurve(ignitionFrames, u)),
+      fireFrame: fireFrameAt(sequence, profile?.frameCurve ? particleCurve(profile.frameCurve, u) : fireCurve(ignitionFrames, u)),
     });
   }
 }
@@ -302,11 +307,14 @@ export function incendiaryClimbingTrails(
 
 /** incendiary_fire01 emits two independent systems at the inferno origin.
  * Its CP3.x controls duration. Fire points only drive the separate filler. */
-export function incendiaryFlames(glows: Glow[], record: ReplayProjectileRecord, age: number, life: number, sheets: FireSheets): void {
+export function incendiaryFlames(glows: Glow[], record: ReplayProjectileRecord, age: number, life: number, sheets: AuthoredFireSheets): void {
   const seed = seedOf(record.id);
   for (const gas of [false, true]) {
     const sequences = gas ? sheets.incendiaryGas : sheets.incendiaryFire;
     if (!sequences.length) continue;
+    const profile = gas ? sheets.particles?.incendiaryGas : sheets.particles?.incendiaryFlame;
+    const growth = profile?.growth ?? (gas ? [0.8, 1.2, 0.75] : [0.9, 1.25, 0.8]);
+    const damping = profile?.drag == null ? originDamping : (1 - profile.drag) ** (motionStep * 30);
     const births = gas ? gasBirths : flameBirths;
     const stop = Math.min(age, 0.9 * life);
     // The small-flame rate settles at 5/s. Gas has already stopped by then.
@@ -318,14 +326,13 @@ export function incendiaryFlames(glows: Glow[], record: ReplayProjectileRecord, 
       const elapsed = age - born;
       if (elapsed >= 1.5) continue;
       const random = generator((seed + (i + (gas ? 0.5 : 0)) * 0.61803398875) % 1);
-      const lifetime = gas ? lerp(0.75, 1.5, clamp01(born)) : lerp(0.75, 1.35, random());
+      const lifetime = gas ? particleRange(profile?.lifeCurve ?? [0.75, 1.5], clamp01(born))
+        : particleRange(profile?.life ?? [0.75, 1.35], random());
       const t = elapsed / lifetime;
       if (t >= 1) continue;
       const scale = fireCurve(gas ? gasForce : flameForce, born / life);
-      const base = (gas ? lerp(24, 55, clamp01(born / 0.65)) : lerp(28, 45, random())) * lerp(0.35, 1, scale);
-      const bias = gas ? 0.75 : 0.8;
-      const growth = t / ((1 / bias - 2) * (1 - t) + 1);
-      const radius = base * (gas ? lerp(0.8, 1.2, growth) : lerp(0.9, 1.25, growth));
+      const base = (gas ? lerp(24, 55, clamp01(born / 0.65)) : particleRange(profile?.radius ?? [28, 45], random())) * lerp(0.35, 1, scale);
+      const radius = base * particleGrowth(growth, t);
       const azimuth = TAU * random();
       // CreateWithinSphereTransform keeps the radius from a uniform unit ball
       // and projects its normalized direction onto XY via distance bias.
@@ -339,21 +346,25 @@ export function incendiaryFlames(glows: Glow[], record: ReplayProjectileRecord, 
       const initialVelocity = random() * 20;
       // The initializer stores the CP curve in scratch 27 at birth. The force
       // operator uses that stored value throughout this particle's lifetime.
-      const rise = movement(elapsed, initialVelocity, 200 * scale, originDamping);
+      const rise = movement(elapsed, initialVelocity, 200 * scale, damping);
       const sequence = sequences[Math.floor(random() * sequences.length)]!;
       const tint = random();
-      const birthAlpha = gas ? 2 * lerp(0.784314, 0.980392, random()) : lerp(0.470588, 0.588235, random());
+      const birthAlpha = (gas ? 2 : 1) * particleRange(profile?.alpha ?? (gas ? [0.784314, 0.980392] : [0.470588, 0.588235]), random());
       const alpha = gas && t < 0.5
         ? lerp(1, birthAlpha, smoothstep(0, 0.5, t))
         : birthAlpha * (1 - smoothstep(gas ? 0.5 : 0.75, 1, t));
+      const colors = profile?.color;
+      const color = colors ? particleLinearColor([
+        lerp(colors[0][0], colors[1][0], tint), lerp(colors[0][1], colors[1][1], tint), lerp(colors[0][2], colors[1][2], tint),
+      ]) : [linearColor(lerp(244, gas ? 231 : 235, tint)), linearColor(lerp(237, gas ? 215 : 172, tint)),
+        linearColor(lerp(gas ? 162 : 208, gas ? 160 : 95, tint))] as const;
       glows.push({
         position: [x, y, birthZ + rise],
         kind: gas ? 'incendiaryGas' : 'incendiaryFlame', width: gas ? 0.7 * radius : radius, height: 2 * radius,
         intensity: clamp01(alpha),
         seed: MathUtils.degToRad(lerp(-24, 24, clamp01(born))), time: age, cover: gas ? 1 : 0.5,
-        color: [linearColor(lerp(244, gas ? 231 : 235, tint)), linearColor(lerp(237, gas ? 215 : 172, tint)),
-          linearColor(lerp(gas ? 162 : 208, gas ? 160 : 95, tint))],
-        fireFrame: fireFrameAt(sequence, fireCurve(gas ? gasFrames : flameFrames, t)),
+        color,
+        fireFrame: fireFrameAt(sequence, profile?.frameCurve ? particleCurve(profile.frameCurve, t) : fireCurve(gas ? gasFrames : flameFrames, t)),
       });
     }
   }

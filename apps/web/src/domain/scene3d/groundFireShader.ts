@@ -8,6 +8,7 @@ uniform sampler2D centerAtlas;
 uniform sampler2D ignitionAtlas;
 #else
 uniform sampler2D gasAtlas;
+uniform vec4 molotovRadiance;
 #endif
 varying vec2 vFireUv;
 // Colour lookup from the primary molotov_groundfire_main_fancy sprite renderer.
@@ -83,9 +84,9 @@ void shadeGroundFire(float kind, vec3 particleTint, out vec3 colour, out float s
     vec4 gas = texture2D(gasAtlas, vFireUv);
     vec3 hot = gas.rgb * particleTint;
     #ifdef EFFECTS_BLOOM
-    colour = 4. * hot;
+    colour = molotovRadiance.w * hot;
     #else
-    colour = 3. * mix(hot, vec3(dot(hot, luma)), 0.15);
+    colour = molotovRadiance.z * mix(hot, vec3(dot(hot, luma)), 0.15);
     #endif
     strength = gas.a * spriteDepthFade(20.);
     return;
@@ -93,9 +94,9 @@ void shadeGroundFire(float kind, vec3 particleTint, out vec3 colour, out float s
   if (kind == -0.25) {
     vec4 texel = texture2D(fireAtlas, vFireUv);
     #ifdef EFFECTS_BLOOM
-    colour = 4. * texel.rgb * particleTint;
+    colour = molotovRadiance.y * texel.rgb * particleTint;
     #else
-    colour = 6. * texel.rgb * particleTint;
+    colour = molotovRadiance.x * texel.rgb * particleTint;
     #endif
     strength = texel.a * spriteDepthFade(30.);
     return;

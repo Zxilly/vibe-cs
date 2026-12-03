@@ -227,7 +227,7 @@ pub(super) fn assemble_parts(
         bones,
         ..Assembled::default()
     };
-    let mut materials = HashMap::<(&str, u32), usize>::new();
+    let mut materials = HashMap::<(&str, u32, bool), usize>::new();
     let mut textures = HashMap::new();
     for (part, mesh, edge) in parts
         .iter()
@@ -263,22 +263,6 @@ pub(super) fn assemble_parts(
             if draw.triangles.is_empty() {
                 continue;
             }
-            let material_key = (draw.material.as_str(), edge);
-            let material = if let Some(&index) = materials.get(&material_key) {
-                index
-            } else {
-                let resolved = material_of(
-                    source,
-                    &draw.material,
-                    edge,
-                    colour,
-                    &mut textures,
-                    &mut assembled.textures,
-                )?;
-                assembled.materials.push(resolved);
-                materials.insert(material_key, assembled.materials.len() - 1);
-                assembled.materials.len() - 1
-            };
             let base = u32::try_from(assembled.positions.len())
                 .map_err(|_| MODEL.invalid("vertex count"))?;
             assembled.positions.extend(&draw.positions);
@@ -310,22 +294,66 @@ pub(super) fn assemble_parts(
                 assembled.joints.push(joints);
                 assembled.weights.push(weights);
             }
-            let first = assembled.triangles.len() * 3;
-            assembled.triangles.extend(
-                draw.triangles
-                    .iter()
-                    .map(|triangle| triangle.map(|index| index + base)),
-            );
-            let count = draw.triangles.len() * 3;
-            match assembled.draws.last_mut() {
-                Some(last) if last.material == material && last.first + last.count == first => {
-                    last.count += count;
+            let decals = colour.stickers(&draw.material);
+            let decorated;
+            let undecorated;
+            let variants: [(&[[u32; 3]], &[Sticker]); 2] =
+                if decals.is_empty() || draw.second_uvs.is_empty() {
+                    [(&draw.triangles, &[]), (&[], &[])]
+                } else {
+                    // UV0 can be reused by charts with no sticker coverage in UV2.
+                    // Keep those faces on the undecorated material.
+                    (decorated, undecorated) = draw
+                        .triangles
+                        .iter()
+                        .copied()
+                        .partition::<Vec<_>, _>(|triangle| {
+                            stickers::overlaps_sticker(
+                                stickers::sticker_uvs(&draw.second_uvs, *triangle),
+                                decals,
+                            )
+                        });
+                    [(&decorated, decals), (&undecorated, &[])]
+                };
+            for (triangles, decals) in variants {
+                if triangles.is_empty() {
+                    continue;
                 }
-                _ => assembled.draws.push(Draw {
-                    first,
-                    count,
-                    material,
-                }),
+                let material_key = (draw.material.as_str(), edge, !decals.is_empty());
+                let material = if let Some(&index) = materials.get(&material_key) {
+                    index
+                } else {
+                    let resolved = material_of(
+                        source,
+                        &draw.material,
+                        edge,
+                        colour,
+                        decals,
+                        &mut textures,
+                        &mut assembled.textures,
+                    )?;
+                    let index = assembled.materials.len();
+                    assembled.materials.push(resolved);
+                    materials.insert(material_key, index);
+                    index
+                };
+                let first = assembled.triangles.len() * 3;
+                assembled.triangles.extend(
+                    triangles
+                        .iter()
+                        .map(|triangle| triangle.map(|index| index + base)),
+                );
+                let count = triangles.len() * 3;
+                match assembled.draws.last_mut() {
+                    Some(last) if last.material == material && last.first + last.count == first => {
+                        last.count += count;
+                    }
+                    _ => assembled.draws.push(Draw {
+                        first,
+                        count,
+                        material,
+                    }),
+                }
             }
         }
     }
@@ -368,6 +396,7 @@ fn material_of(
     name: &str,
     edge: u32,
     colour: &impl Colour,
+    decals: &[Sticker],
     indices: &mut HashMap<(String, TextureRole, u32), usize>,
     textures: &mut Vec<(Encoding, Vec<VtexMip>)>,
 ) -> Result<Material> {
@@ -411,7 +440,7 @@ fn material_of(
     };
     let mut bake = colour.bake(name)?;
     let decals = if surface.shader == "csgo_weapon" && alpha == Alpha::Opaque {
-        colour.stickers(name)
+        decals
     } else {
         &[]
     };
@@ -432,6 +461,7 @@ fn material_of(
         )?;
         let decals = stickers::bake(
             source,
+            name,
             surface.color_texture.as_deref(),
             layer.and_then(|layer| layer.normal_roughness.as_deref()),
             bake,
@@ -526,8 +556,12 @@ fn material_of(
         }
     } else if surface.shader == "csgo_character" {
         let normal = texture(normal_path, TextureRole::Normal, indices, textures)?;
-        let colour = baked_colour.map(|index| textures[index].1[0].data.as_slice());
-        let packed = character_surface(source.package, &data, normal_path, ao_path, colour, edge)?;
+        let packed = if let Some(surface) = painted_surface {
+            super::skins::surface_mips(edge, surface)
+        } else {
+            let colour = baked_colour.map(|index| textures[index].1[0].data.as_slice());
+            character_surface(source.package, &data, normal_path, ao_path, colour, edge)?
+        };
         let index = textures.len();
         textures.push((Encoding::Rgba8, baked_levels(packed)));
         super::format::SurfaceMaps {

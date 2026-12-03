@@ -6,12 +6,16 @@ import {
 import type { SkinnedMaterial } from '../../data/playerAssetBinary';
 import { DIRECTIONAL_ACTOR_PROBES, MAP_ACTOR_PROBES, mapActorProbeUniforms } from './mapActorProbes';
 import { DYNAMIC_POINT_LIGHT_GLSL, dynamicPointLightUniforms } from './combatEffects';
+import { MAP_BAKED_LOCAL_LIGHTS_GLSL, type createBakedLocalLightUniforms } from './mapLocalLights';
 import { mapFogUniforms, mapLocalIblUniforms, type MapSceneObjects } from './mapSceneObjects';
 import { ENVIRONMENT_BRDF, MAP_FOG_GLSL, MAP_LOCAL_IBL_GLSL, TONEMAP } from './mapSceneShaders';
 import { SURFACE_LIGHTING } from './surfaceLighting';
 
+type BakedLocalLightBindings = ReturnType<typeof createBakedLocalLightUniforms>['uniforms'];
+
 /** A separate set for each renderer, shared by its agents and weapon materials. */
 export function playerLightingUniforms(pointLights = dynamicPointLightUniforms()) {
+  const bakedLocalLights: { source: BakedLocalLightBindings | null } = { source: null };
   return {
     mapOutputLinear: { value: false },
     toneCurve: { value: new Vector4() },
@@ -22,10 +26,18 @@ export function playerLightingUniforms(pointLights = dynamicPointLightUniforms()
     hasPlayerBrdf: { value: false },
     ...mapActorProbeUniforms(),
     ...pointLights,
+    bakedLocalLights,
+    mapLocalLightData: { get value() { return bakedLocalLights.source?.mapLocalLightData.value ?? null; } },
+    mapLocalLightCount: { get value() { return bakedLocalLights.source?.mapLocalLightCount.value ?? 0; } },
     atmosphere: { ...mapLocalIblUniforms(), ...mapFogUniforms() },
   };
 }
 export type PlayerLightingUniforms = ReturnType<typeof playerLightingUniforms>;
+
+/** Bind the map's active selection for both world actors and viewmodels. */
+export function setPlayerBakedLocalLights(lighting: PlayerLightingUniforms, lights: BakedLocalLightBindings | null): void {
+  lighting.bakedLocalLights.source = lights;
+}
 
 export function setPlayerAtmosphere(lighting: PlayerLightingUniforms, map: MapSceneObjects | null): void {
   lighting.brdfLut.value = map?.environmentBrdf ?? null;
@@ -81,7 +93,7 @@ vActorPosition = (modelMatrix * vec4(transformed, 1.0)).xyz;
   vActorPosition = viewmodelToWorld * vActorPosition;
 #endif
 `;
-const FRAGMENT_PARS = `${TONEMAP}${MAP_ACTOR_PROBES}${DIRECTIONAL_ACTOR_PROBES}${MAP_LOCAL_IBL_GLSL}${MAP_FOG_GLSL}${DYNAMIC_POINT_LIGHT_GLSL}
+const FRAGMENT_PARS = `${TONEMAP}${MAP_ACTOR_PROBES}${DIRECTIONAL_ACTOR_PROBES}${MAP_LOCAL_IBL_GLSL}${MAP_FOG_GLSL}${DYNAMIC_POINT_LIGHT_GLSL}${MAP_BAKED_LOCAL_LIGHTS_GLSL}
 varying vec3 vPlayerNormal;
 varying vec3 vActorPosition;
 uniform vec3 sunDirection;
@@ -166,22 +178,21 @@ uniform sampler2D playerDiffuseFalloff;
 uniform float playerCurvatureScale;
 uniform vec3 playerNormalSoftness;
 
-vec3 playerSkinDiffuse(vec3 n, vec3 softNormal, vec3 light, float noL) {
-  vec3 dnx = dFdx(softNormal), dny = dFdy(softNormal);
+vec3 playerSkinDiffuse(vec3 n, vec3 geometricNormal, vec3 light, float noL, float mask) {
+  vec3 dnx = dFdx(geometricNormal), dny = dFdy(geometricNormal);
   vec3 dpx = dFdx(vActorPosition), dpy = dFdy(vActorPosition);
   float curvature = sqrt((dot(dnx, dnx) + dot(dny, dny)) / max(dot(dpx, dpx) + dot(dpy, dpy), 1e-10));
   curvature = clamp((curvature * playerCurvatureScale - 0.0254) / (2.54 - 0.0254), 0.0, 1.0);
-  float softNoL = dot(softNormal, light);
+  float softNoL = dot(geometricNormal, light);
   float scatter = clamp(1.0 - softNoL, 0.0, 1.0);
   vec3 softness = mix(playerNormalSoftness, vec3(1.0), scatter * scatter);
   vec3 diffuse;
   for (int axis = 0; axis < 3; axis++) {
-    diffuse[axis] = max(0.0, dot(normalize(mix(n, softNormal, softness[axis])), light));
+    diffuse[axis] = max(0.0, dot(normalize(mix(n, geometricNormal, softness[axis])), light));
   }
   vec2 warpUv = vec2(softNoL * 0.5 + 0.5, curvature);
   vec2 halfTexel = 0.5 / vec2(textureSize(playerDiffuseFalloff, 0));
   vec3 falloff = textureLod(playerDiffuseFalloff, clamp(warpUv, halfTexel, 1.0 - halfTexel), 0.0).rgb;
-  float mask = texture2D(playerSssMask, vPlayerSurfaceUv).g;
   return mix(vec3(noL), clamp(diffuse + falloff * 0.5 - 0.25, 0.0, 1.0), mask);
 }
 #endif
@@ -205,7 +216,15 @@ vec3 playerEnvironmentBrdf(vec3 f0, float noV, float roughness) {
   // The native RG16F channels are the F0=0 and F0=1 endpoints of the split sum.
   vec2 endpoints = textureLod(brdfLut, uv, 0.0).rg;
   vec2 dfg = vec2(endpoints.y - endpoints.x, endpoints.x);
-  return f0 * dfg.x + dfg.y;
+  vec3 single = f0 * dfg.x + dfg.y;
+  #ifdef PLAYER_WEAPON
+    // The rough lobe retains the energy that is lost in single scattering.
+    float missing = 1.0 - endpoints.y;
+    vec3 average = f0 + (1.0 - f0) / 21.0;
+    return single / max(1.0 - average * missing, vec3(1e-5));
+  #else
+    return single;
+  #endif
 }
 
 float computeSpecularAO(float noV, float ao, float roughness) {
@@ -302,9 +321,26 @@ float cloth = 0.0;
 vec2 roughnessAxes = vec2(playerRoughness);
 #ifdef PLAYER_ANISOTROPY
   roughnessAxes = texture2D(playerAnisotropicGloss, vPlayerSurfaceUv).rg;
-  playerRoughness = dot(roughnessAxes, vec2(0.5));
 #endif
+// Source 2 floors the authored roughness by the interpolated normal variance.
+vec3 normalDx = dFdx(geometricNormal), normalDy = dFdy(geometricNormal);
+float geometricRoughness = pow(clamp(max(dot(normalDx, normalDx), dot(normalDy, normalDy)), 0.0, 1.0), 0.333);
+roughnessAxes = max(roughnessAxes, vec2(geometricRoughness));
+playerRoughness = dot(roughnessAxes, vec2(0.5));
 vec4 probe = evaluateDirectionalActorProbe(probePosition, playerNormal);
+#ifdef PLAYER_SKIN
+  // The bare-arm mask is green only, with coverage authored on thin skin.
+  float skinMask = texture2D(playerSssMask, vPlayerSurfaceUv).g;
+  if (skinMask > 0.0) {
+    for (int channel = 0; channel < 3; channel++) {
+      float softness = skinMask * playerNormalSoftness[channel];
+      if (softness > 0.0) {
+        vec3 ambientNormal = normalize(mix(playerNormal, geometricNormal, softness));
+        probe[channel] = evaluateDirectionalActorProbe(probePosition, ambientNormal)[channel];
+      }
+    }
+  }
+#endif
 float noL = clamp(dot(playerNormal, sunDirection), 0.0, 1.0);
 vec3 view = normalize(surfaceToEye);
 float noV = clamp(dot(playerNormal, view), 0.0, 1.0);
@@ -320,7 +356,7 @@ vec3 albedo = outgoingLight;
 vec3 f0 = mix(dielectric, albedo, playerMetal);
 vec3 indirectFresnel = playerEnvironmentBrdf(f0, noV, playerRoughness);
 #ifdef PLAYER_WEAPON
-  vec3 indirect = baseDiffuse * probe.rgb * occlusion;
+  vec3 indirect = baseDiffuse * (1.0 - indirectFresnel) * probe.rgb * occlusion;
   if (mapHasLocalIbl || mapHasSky) {
     vec3 ray = mapSpecularDirection(playerNormal, view, playerRoughness);
     indirect += indirectFresnel * sampleLocalReflection(worldPosition, ray, sqrt(playerRoughness)) * occlusion;
@@ -352,11 +388,11 @@ float distribution = playerGgxDistribution(noH, playerRoughness);
 #endif
 vec3 diffuseSun = vec3(noL);
 #ifdef PLAYER_SKIN
-  diffuseSun = playerSkinDiffuse(playerNormal, geometricNormal, sunDirection, noL);
+  diffuseSun = playerSkinDiffuse(playerNormal, geometricNormal, sunDirection, noL, skinMask);
 #endif
 if (visibility > 0.0) {
   vec3 fresnel = playerFresnel(f0, clamp(dot(view, halfVector), 0.0, 1.0));
-  float ndfVis = distribution * playerGgxVisibility(noL, noV, playerRoughness);
+  float ndfVis = distribution * playerGgxVisibility(noL, noV, max(roughnessAxes.x, roughnessAxes.y));
   if (cloth > 0.0) {
     ndfVis = mix(ndfVis, playerClothNdfVis(noH, noL, noV, playerRoughness) * noL, cloth);
   }
@@ -366,13 +402,19 @@ if (visibility > 0.0) {
     float roughnessSum = roughnessAxes.x + roughnessAxes.y;
     float roughnessSum2 = roughnessSum * roughnessSum;
     vec3 compensation = 1.0 + f0 * (0.125 * roughnessSum2 * roughnessSum2 * noV);
-    direct = (baseDiffuse * diffuseSun + fresnel * ndfVis * noL * compensation) * (sunColor * visibility * occlusion);
+    direct = (baseDiffuse * diffuseSun + fresnel * ndfVis * noL * compensation * occlusion) * (sunColor * visibility);
   #else
     direct = (baseDiffuse * (1.0 - fresnel) * diffuseSun + fresnel * ndfVis * noL) * (sunColor * visibility);
   #endif
 }
 vec3 pointLight = evaluateDynamicPointLights(worldPosition, playerNormal);
-outgoingLight = indirect + direct + baseDiffuse * pointLight;
+vec3 localDiffuse, localSpecular;
+// Actors have sun visibility in their probe atlas but no local-light shadow channels.
+mapBakedLocalLights(worldPosition, playerNormal, view, playerRoughness, f0, vec4(0.0), localDiffuse, localSpecular);
+#ifdef PLAYER_WEAPON
+  localSpecular *= occlusion;
+#endif
+outgoingLight = indirect + direct + baseDiffuse * (pointLight + localDiffuse) + localSpecular;
 #ifdef PLAYER_STAT_TRAK
   // The regular module is a self-illuminated LED. The knife display is engraved.
   outgoingLight = max(outgoingLight, diffuseColor.rgb * 0.8);
@@ -441,7 +483,7 @@ export function createPlayerMaterial(
     surfaceUniforms['playerNormalSoftness'] = { value: skin.normalSoftness };
   }
   material.onBeforeCompile = (shader) => {
-    const { atmosphere, ...shared } = lighting;
+    const { atmosphere, bakedLocalLights: _bakedLocalLights, ...shared } = lighting;
     Object.assign(shader.uniforms, shared, atmosphere, display, surfaceUniforms, viewmodel);
     shader.vertexShader = VERTEX_PARS + shader.vertexShader.replace('#include <worldpos_vertex>', VERTEX_NORMAL);
     shader.fragmentShader = FRAGMENT_PARS + shader.fragmentShader

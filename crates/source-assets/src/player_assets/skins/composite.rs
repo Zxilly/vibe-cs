@@ -854,10 +854,16 @@ impl Recipe {
             self.paint(inputs, &surface, wear, [u, v]);
         let colour = mix(paint, base, exposed);
         let metal = lerp(paint_metal, base_metal, exposed);
-        let finish = inputs.paint_roughness.as_ref().map_or_else(
+        let mut finish = inputs.paint_roughness.as_ref().map_or_else(
             || self.paint_roughness.unwrap_or(base_roughness),
             |map| map.sample_clamped(u, v, [true; 2])[0],
         );
+        if self.style == Style::Custom {
+            // The native custom-paint roughness pass weathers intact paint
+            // using the grunge alpha before mixing in the exposed substrate.
+            let grunge = (1.0 - surface.ambient).powi(4) * 0.25 + 0.75 * wear;
+            finish = (finish + 0.5 * (1.0 - surface.grunge[3]) * grunge * wear * wear).min(1.0);
+        }
         let roughness = lerp(finish, base_roughness, exposed_roughness);
         let ao = inputs
             .ambient_occlusion

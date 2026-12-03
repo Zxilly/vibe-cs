@@ -1,6 +1,5 @@
-//! Third-person glove color and metalness from the installed glove compositor.
-//! The glove layer mask stores three material blend channels and an indexed
-//! palette in alpha. Cloth normals and roughness remain outside the replay bake.
+//! Glove color and textile surface response from the installed compositor.
+//! The layer mask stores three material blend channels and a palette index in alpha.
 
 use std::collections::BTreeMap;
 
@@ -56,7 +55,10 @@ pub(in crate::player_assets) fn bake_glove_paint(
         return Ok(None);
     };
     let bake = Glove::read(&source, &params, wear.clamp(0.0, 1.0), edge)?;
-    Ok(Some(PaintBake::with_mips(edge, bake.render(edge))))
+    let (colour, surface) = bake.render(edge);
+    let mut bake = PaintBake::with_mips(edge, colour);
+    bake.surface = Some(surface);
+    Ok(Some(bake))
 }
 
 struct Glove {
@@ -66,6 +68,12 @@ struct Glove {
     palette: [[f32; 3]; 8],
     metal: [f32; 4],
     damage: [f32; 4],
+    detail: [Option<Image>; 4],
+    detail_scale: [f32; 4],
+    roughness_contrast: [f32; 4],
+    roughness_brightness: [f32; 4],
+    detail_cloth: [f32; 4],
+    damage_cloth: [f32; 4],
     pattern_palette: [usize; 4],
     pattern_mode: usize,
     pattern_region: usize,
@@ -89,7 +97,7 @@ fn integer(value: f32) -> usize {
 impl Glove {
     fn read(source: &impl Source, params: &Params, wear: f32, edge: u32) -> Result<Self> {
         let scalar = |name: &str, default| vector(params, name, [default])[0];
-        let texture = |name| {
+        let texture = |name: &str| {
             params
                 .get(name)
                 .and_then(Value::text)
@@ -108,10 +116,9 @@ impl Glove {
         let palette = std::array::from_fn(|index| {
             vector(params, &format!("g_vColorTint{}", index + 1), [0.5; 3])
         });
-        let metal =
-            std::array::from_fn(|layer| scalar(&format!("g_fDetailMetalness{}", layer + 1), 0.0));
-        let damage =
-            std::array::from_fn(|layer| scalar(&format!("g_fDamageBrightness{}", layer + 1), -0.3));
+        let layer_values = |name: &str, default| {
+            std::array::from_fn(|layer| scalar(&format!("{name}{}", layer + 1), default))
+        };
         let pattern_palette = vector(params, "g_vPatternPaletteIndices", [1.0, 2.0, 3.0, 4.0])
             .map(|value| integer(value).clamp(1, 8) - 1);
         Ok(Self {
@@ -119,8 +126,19 @@ impl Glove {
             surface,
             pattern,
             palette,
-            metal,
-            damage,
+            metal: layer_values("g_fDetailMetalness", 0.0),
+            damage: layer_values("g_fDamageBrightness", -0.3),
+            detail: [
+                texture("g_tDetail1")?,
+                texture("g_tDetail2")?,
+                texture("g_tDetail3")?,
+                texture("g_tDetail4")?,
+            ],
+            detail_scale: layer_values("g_fDetailScale", 1.0),
+            roughness_contrast: layer_values("g_fDetailRoughnessContrast", 1.0),
+            roughness_brightness: layer_values("g_fDetailRoughnessBrightness", 1.0),
+            detail_cloth: layer_values("g_fDetailCloth", 0.0),
+            damage_cloth: layer_values("g_fDamageCloth", 0.0),
             pattern_palette,
             wear,
             pattern_mode: integer(scalar("g_nPatternMode", 0.0)),
@@ -135,11 +153,12 @@ impl Glove {
         })
     }
 
-    fn sample(&self, u: f32, v: f32) -> [u8; 4] {
+    fn sample(&self, u: f32, v: f32) -> ([u8; 4], [u8; 4]) {
         let mask = self.masks.sample(u, v);
+        let layer = |values: [f32; 4]| pick(values.map(|value| [value]), mask)[0];
         let region = integer(self.masks.nearest(u, v)[3] * 8.0).min(7);
         let mut colour = self.palette[region];
-        let mut metal = pick(self.metal.map(|v| [v]), mask)[0];
+        let mut metal = layer(self.metal);
         if let Some(pattern) = &self.pattern
             && (self.pattern_mode % 2 == 1 || region == self.pattern_region)
         {
@@ -161,31 +180,49 @@ impl Glove {
             .as_ref()
             .map_or([0.75, 1.0, 0.0, 0.0], |image| image.sample(u, v));
         let wear = (self.wear * (damage + 1.0 - curvature) * cavity).clamp(0.0, 1.0);
-        let brightness = lerp(
-            1.0,
-            1.0 + pick(self.damage.map(|value| [value]), mask)[0],
-            wear,
-        );
+        let brightness = lerp(1.0, 1.0 + layer(self.damage), wear);
         let colour = colour.map(|channel| channel * brightness);
-        [colour[0], colour[1], colour[2], metal].map(byte)
+        let scale = layer(self.detail_scale);
+        let gloss = layer(self.detail.each_ref().map(|image| {
+            image
+                .as_ref()
+                .map_or(0.5, |image| image.sample(u * scale, v * scale)[3])
+        }));
+        // The installed compositor blends alpha as gloss, then shapes perceptual roughness.
+        let roughness = (0.5
+            + layer(self.roughness_contrast) * (0.85 * (1.0 - gloss).powi(2) - 0.35))
+            * layer(self.roughness_brightness);
+        let cloth = lerp(layer(self.detail_cloth), layer(self.damage_cloth), wear) * (1.0 - metal);
+        (
+            [colour[0], colour[1], colour[2], metal].map(byte),
+            [roughness, metal, cavity, cloth].map(byte),
+        )
     }
 
     #[allow(
         clippy::cast_precision_loss,
         reason = "small bounded image coordinates"
     )]
-    fn render(&self, edge: u32) -> Vec<u8> {
-        let mut image = vec![0; edge as usize * edge as usize * 4];
-        image
-            .par_chunks_mut(edge as usize * 4)
+    fn render(&self, edge: u32) -> (Vec<u8>, Vec<u8>) {
+        let stride = edge as usize * 4;
+        let mut colour = vec![0; edge as usize * stride];
+        let mut surface = vec![0; colour.len()];
+        colour
+            .par_chunks_mut(stride)
+            .zip(surface.par_chunks_mut(stride))
             .enumerate()
-            .for_each(|(y, row)| {
+            .for_each(|(y, (colours, surfaces))| {
                 let v = (y as f32 + 0.5) / edge as f32;
-                for (x, texel) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-                    *texel = self.sample((x as f32 + 0.5) / edge as f32, v);
+                let pixels = colours
+                    .as_chunks_mut::<4>()
+                    .0
+                    .iter_mut()
+                    .zip(surfaces.as_chunks_mut::<4>().0);
+                for (x, (colour, surface)) in pixels.enumerate() {
+                    (*colour, *surface) = self.sample((x as f32 + 0.5) / edge as f32, v);
                 }
             });
-        image
+        (colour, surface)
     }
 }
 

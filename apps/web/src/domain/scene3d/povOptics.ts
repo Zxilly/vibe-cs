@@ -1,6 +1,6 @@
 import {
-  BufferGeometry, Float32BufferAttribute, GLSL3, Mesh, OrthographicCamera,
-  RawShaderMaterial, Scene, Vector2, Vector3, type Texture, type WebGLRenderer,
+  BufferGeometry, Float32BufferAttribute, FramebufferTexture, GLSL3, Mesh, NoBlending, OrthographicCamera,
+  RawShaderMaterial, Scene, Vector2, Vector3, Vector4, type Texture, type WebGLRenderer,
 } from 'three';
 
 import type { NativeUtilitySpriteBundle } from '../../data/utilitySprites';
@@ -175,6 +175,9 @@ export interface PovScreenOverlay {
   readonly flashMaxAlpha: number;
   /** Total duration of the current blind event in seconds, when carried by the replay. */
   readonly flashDuration?: number;
+  readonly flashOnsetTick?: number;
+  readonly flashCaptureOnsetTick?: number;
+  readonly flashViewId?: string;
   /** Demo playback defaults to observer. In-eye mode simulates the flashed player's view. */
   readonly flashMode?: 'observer' | 'in-eye';
   /** Scale of the observer overlay, from 0 (disabled) to 1. Defaults to 0.6. */
@@ -197,29 +200,68 @@ function scopeOpacity(state: PovScreenOverlay): number {
   return POV_WEAPON_ZOOM[transition.item]?.hideViewModelWhenZoomed ? zoomOpacity(transition) : 0;
 }
 
-function flashOpacity(state: PovScreenOverlay): number {
-  const { flashRemaining, flashMaxAlpha, flashDuration } = state;
-  if (state.flashMode === 'in-eye') return povFlashAlpha(flashRemaining, flashMaxAlpha, flashDuration);
-  if (!(flashRemaining > 0 && flashMaxAlpha > 0)) return 0;
-  const fadeSeconds = flashDuration !== undefined && flashDuration > 0
-    ? Math.min(flashDuration, observerFlashFadeSeconds)
-    : observerFlashFadeSeconds;
-  const remaining = clamp(flashRemaining / fadeSeconds, 0, 1);
-  return observerFlashPeak * clamp(state.observerFlashOpacity ?? observerFlashOpacity, 0, 1)
-    * clamp(flashMaxAlpha / 255, 0, 1) * remaining ** 3;
+/** Read the recorded onset and remaining duration for the current POV, including during scrubbing. */
+export function replayPovFlash(
+  frames: readonly ReplayFrameRecord[], player: ReplayPlayerRecord, tick: number, tickRate: number,
+): Pick<PovScreenOverlay, 'flashRemaining' | 'flashMaxAlpha' | 'flashDuration'
+  | 'flashOnsetTick' | 'flashCaptureOnsetTick' | 'flashViewId'> {
+  const motion = player.motion;
+  const remaining = motion?.flash_remaining ?? 0;
+  const onset = motion?.flash_onset_tick ?? undefined;
+  const next = frames[frameIndexAtTick(frames, tick) + 1]?.players.find((entry) => entry.id === player.id);
+  const nextOnset = next?.motion?.flash_onset_tick;
+  return {
+    flashViewId: player.id, flashRemaining: remaining, flashMaxAlpha: motion?.flash_max_alpha ?? 0,
+    ...(onset === undefined ? {} : { flashOnsetTick: onset, flashDuration: remaining + (tick - onset) / tickRate }),
+    ...(nextOnset != null && nextOnset > tick ? { flashCaptureOnsetTick: nextOnset } : {}),
+  };
 }
 
+export function povFlashAlphas(state: Pick<PovScreenOverlay, 'flashRemaining' | 'flashMaxAlpha'
+  | 'flashDuration' | 'flashMode' | 'observerFlashOpacity'>): readonly [flash: number, screenshot: number] {
+  const { flashRemaining, flashMaxAlpha, flashDuration } = state;
+  if (!(flashRemaining > 0 && flashMaxAlpha > 0)) return [0, 0];
+  const peak = clamp(flashMaxAlpha / 255, 0, 1);
+  const duration = flashDuration ?? Math.max(flashRemaining, observerFlashFadeSeconds);
+  if (state.flashMode === 'in-eye') {
+    return [povFlashAlpha(flashRemaining, flashMaxAlpha, flashDuration),
+      peak * smoothstep(clamp(flashRemaining / duration, 0, 1))];
+  }
+  const observer = observerFlashPeak * clamp(state.observerFlashOpacity ?? observerFlashOpacity, 0, 1) * peak;
+  const remaining = clamp(flashRemaining / Math.min(duration, observerFlashFadeSeconds), 0, 1);
+  return [observer * remaining ** 3, observer * smoothstep(clamp(flashRemaining / duration, 0, 1))];
+}
+
+// csgo_flashbang_overlay_pc_50_ps 0-0. Keep the native light contribution
+// in linear space and apply it to the already presented WebGL scene.
+const flashFragmentShader = `
+precision highp float;
+uniform sampler2D sceneFrame;
+uniform sampler2D flashFrame;
+uniform float flashAlpha;
+uniform float screenshotAlpha;
+in vec2 uv;
+out vec4 color;
+vec3 srgbEotf(vec3 c) {
+  return mix(pow(c * 0.9478673338890076 + 0.0521327033638954, vec3(2.4)),
+    c * 0.077399380505085, lessThanEqual(c, vec3(0.04045)));
+}
+vec4 flashContribution(vec3 screenshot) {
+  return vec4(4.0 * pow(clamp(screenshot, 0.0, 1.0), vec3(2.2)) * srgbEotf(vec3(screenshotAlpha))
+    + srgbEotf(vec3(flashAlpha)), 0.0);
+}
+void main() {
+  vec3 scene = textureLod(sceneFrame, uv, 0.0).rgb;
+  vec3 screenshot = screenshotAlpha > 0.0 ? textureLod(flashFrame, uv, 0.0).rgb : vec3(0.0);
+  vec3 linear = srgbEotf(scene) + flashContribution(screenshot).rgb;
+  color = vec4(mix(1.055 * pow(linear, vec3(1.0 / 2.4)) - 0.055, 12.92 * linear,
+    lessThanEqual(linear, vec3(0.0031308))), 1.0);
+}
+`;
+
 const overlayFragmentInterface = `
-uniform float flash;
 in vec2 uv;
 out vec4 color;`;
-
-const flashFragment = `
-  vec2 center = vec2(uv.x, 1.0 - uv.y) - 0.5;
-  float bloom = 1.0 - smoothstep(0.0, 1.0, dot(2.0 * center, 2.0 * center));
-  float flashAlpha = flash * mix(0.84, 0.98, bloom);
-  vec3 flashTint = mix(vec3(1.0, 0.97, 0.92), vec3(1.0, 0.996, 0.985), bloom);
-  color = vec4(flashTint * flashAlpha, flashAlpha);`;
 
 const fragmentShader = `
 precision highp float;
@@ -230,7 +272,9 @@ uniform float lineBlurWidth;${overlayFragmentInterface}
 uniform sampler2D scopeCircle;
 uniform sampler2D scopeLens;
 uniform sampler2D scopeLineBlur;
-void main() {${flashFragment}
+void main() {
+  vec2 center = vec2(uv.x, 1.0 - uv.y) - 0.5;
+  color = vec4(0.0);
   if (scope > 0.0) {
     vec2 p = center * apertureScale;
     vec2 lensUv = clamp(p + 0.5, 0.0, 1.0);
@@ -249,7 +293,7 @@ void main() {${flashFragment}
       stroke = mix(sharp, 0.70 * max(vertical, horizontal), lineBlur);
     }
     float clear = (1.0 - mask) * (1.0 - stroke);
-    color += scope * (1.0 - flashAlpha) * vec4(lens.rgb * glass * clear, 1.0 - clear * (1.0 - glass));
+    color += scope * vec4(lens.rgb * glass * clear, 1.0 - clear * (1.0 - glass));
   }
 }
 `;
@@ -260,7 +304,9 @@ uniform vec2 apertureScale;
 uniform float sightOpacity;
 uniform float sightBlur;
 uniform vec3 dotColor;${overlayFragmentInterface}
-void main() {${flashFragment}
+void main() {
+  vec2 center = vec2(uv.x, 1.0 - uv.y) - 0.5;
+  color = vec4(0.0);
   vec2 p = center * apertureScale;
   float radius = length(p);
   float rim = smoothstep(0.46, 0.50, radius) * (1.0 - smoothstep(0.53, 0.64, radius));
@@ -276,7 +322,7 @@ void main() {${flashFragment}
   float dotAlpha = mix(0.88 * core, 0.29 * blurred, sightBlur) + 0.15 * halo;
   vec3 tint = mix(dotColor, vec3(1.0), 0.27 * core * (1.0 - sightBlur));
   dotAlpha = min(dotAlpha, 1.0);
-  color += sightOpacity * (1.0 - flashAlpha) * vec4(tint * dotAlpha, dotAlpha + housing * (1.0 - dotAlpha));
+  color += sightOpacity * vec4(tint * dotAlpha, dotAlpha + housing * (1.0 - dotAlpha));
 }
 `;
 
@@ -289,7 +335,7 @@ const overlayMaterial = { glslVersion: GLSL3, vertexShader: overlayVertexShader,
 /** Blend over the tonemapped destination. The caller owns its render target and aperture/scissor. */
 export class PovScreenOverlayPass {
   private readonly uniforms = {
-    apertureScale: { value: new Vector2() }, scope: { value: 0 }, flash: { value: 0 },
+    apertureScale: { value: new Vector2() }, scope: { value: 0 },
     lineBlur: { value: 0 }, lineBlurWidth: { value: 0 },
     scopeCircle: { value: null as Texture | null },
     scopeLens: { value: null as Texture | null },
@@ -303,11 +349,23 @@ export class PovScreenOverlayPass {
   });
   private readonly rifleUniforms = {
     apertureScale: { value: new Vector2() }, sightOpacity: { value: 0 }, sightBlur: { value: 0 },
-    dotColor: { value: new Vector3() }, flash: this.uniforms.flash,
+    dotColor: { value: new Vector3() },
   };
   private readonly rifleMaterial = new RawShaderMaterial({
     ...overlayMaterial, uniforms: this.rifleUniforms, fragmentShader: rifleFragmentShader,
   });
+  private readonly flashUniforms = {
+    sceneFrame: { value: null as FramebufferTexture | null },
+    flashFrame: { value: null as FramebufferTexture | null },
+    flashAlpha: { value: 0 }, screenshotAlpha: { value: 0 },
+  };
+  private readonly flashMaterial = new RawShaderMaterial({
+    ...overlayMaterial, transparent: false, premultipliedAlpha: false, blending: NoBlending,
+    uniforms: this.flashUniforms, fragmentShader: flashFragmentShader,
+  });
+  private readonly viewport = new Vector4();
+  private readonly copyOrigin = new Vector2();
+  private flashCapture: { frame: FramebufferTexture; onset: number; viewId: string | undefined } | null = null;
   private readonly triangle = new Mesh(this.geometry, this.material);
   private readonly camera = new OrthographicCamera();
   private readonly scene = new Scene();
@@ -335,8 +393,9 @@ export class PovScreenOverlayPass {
     const sight = item === 8 || item === 39
       ? transition === undefined ? Number(state.rifleScope!.zoomLevel > 0) : zoomOpacity(transition)
       : 0;
-    const flash = flashOpacity(state);
-    if (width <= 0 || height <= 0 || (scope === 0 && sight === 0 && flash === 0)) return;
+    const [flashAlpha, screenshotAlpha] = povFlashAlphas(state);
+    if (width <= 0 || height <= 0 ||
+      (scope === 0 && sight === 0 && flashAlpha === 0 && state.flashCaptureOnsetTick === undefined)) return;
     const shortSide = Math.min(width, height);
     const movementBlur = smoothstep(clamp((state.movement - 0.25) / 0.6, 0, 1));
     const blur = Math.max(clamp(state.scopeInaccuracy, 0, 1), movementBlur);
@@ -356,17 +415,45 @@ export class PovScreenOverlayPass {
       this.uniforms.lineBlurWidth.value = (7 + 21 * blur) / 790;
       this.triangle.material = this.material;
     }
-    this.uniforms.flash.value = flash;
+
     const autoClear = renderer.autoClear;
     renderer.autoClear = false;
     try {
-      renderer.render(this.scene, this.camera);
+      if (scope > 0 || sight > 0) renderer.render(this.scene, this.camera);
+      if (flashAlpha > 0) {
+        const scene = this.copyFrame(renderer, width, height, this.flashUniforms.sceneFrame.value);
+        this.flashUniforms.sceneFrame.value = scene;
+        const capture = this.flashCapture;
+        const matches = capture !== null && capture.onset === state.flashOnsetTick && capture.viewId === state.flashViewId;
+        this.flashUniforms.flashFrame.value = matches ? capture.frame : null;
+        this.flashUniforms.flashAlpha.value = flashAlpha;
+        this.flashUniforms.screenshotAlpha.value = matches ? screenshotAlpha : 0;
+        this.triangle.material = this.flashMaterial;
+        renderer.render(this.scene, this.camera);
+      }
+      if (state.flashCaptureOnsetTick !== undefined) {
+        const frame = this.copyFrame(renderer, width, height, this.flashCapture?.frame ?? null);
+        this.flashCapture = { frame, onset: state.flashCaptureOnsetTick, viewId: state.flashViewId };
+      }
     } finally {
       renderer.autoClear = autoClear;
     }
   }
 
+  private copyFrame(renderer: WebGLRenderer, width: number, height: number, target: FramebufferTexture | null): FramebufferTexture {
+    if (target === null || target.image.width !== width || target.image.height !== height) {
+      target?.dispose();
+      target = new FramebufferTexture(width, height);
+    }
+    const { x, y } = renderer.getCurrentViewport(this.viewport);
+    renderer.copyFramebufferToTexture(target, this.copyOrigin.set(x, y));
+    return target;
+  }
+
   dispose(): void {
+    this.flashUniforms.sceneFrame.value?.dispose();
+    this.flashCapture?.frame.dispose();
+    this.flashMaterial.dispose();
     this.setNativeSprites(null);
     this.geometry.dispose();
     this.material.dispose();

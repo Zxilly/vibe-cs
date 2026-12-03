@@ -1,37 +1,27 @@
 import {
-  BufferGeometry, Float32BufferAttribute, GLSL3, Mesh, NearestFilter, NoBlending,
-  OrthographicCamera, RawShaderMaterial, Scene, Vector2, Vector4, WebGLRenderTarget,
+  BufferGeometry, Float32BufferAttribute, FloatType, GLSL3, Mesh, NearestFilter, NoBlending,
+  OrthographicCamera, RawShaderMaterial, RGFormat, Scene, Vector2, Vector4, WebGLRenderTarget,
   type DepthTexture, type PerspectiveCamera, type Texture, type WebGLRenderer,
 } from 'three';
 
 const skyDepth = 0.9999;
 const radius = 24; // Source units
-const sampleCount = 9;
-const spiral = Array.from({ length: sampleCount }, (_, i) => {
-  const angle = i * 2.39996323; // golden angle
-  const distance = (i + 0.5) / sampleCount;
-  return `vec2(${(Math.cos(angle) * distance).toFixed(8)}, ${(Math.sin(angle) * distance).toFixed(8)})`;
-}).join(', ');
+const bias = 0.55;
+const strength = 1;
 
 const depthFunctions = `
 float viewDepth(float depth, vec2 projection) {
   return projection.x / (1.0 - projection.y * depth);
 }
-// Logarithmic storage gives the RGBA8 buffer enough relative precision at both
-// weapon and map distances. R is visibility, GB is packed view depth, A is validity.
 float depthKey(float z) {
-  return clamp(log2(z) * (1.0 / 48.0) + 0.5, 0.0, 1.0);
+  return clamp(0.0002 * abs(z), 0.0, 1.0);
 }
-float unpackDepthKey(vec2 packedDepth) {
-  return dot(packedDepth, vec2(1.0, 1.0 / 255.0));
-}
-float depthWeight(vec4 sampleValue, float centerKey) {
-  float delta = abs(unpackDepthKey(sampleValue.gb) - centerKey);
-  return sampleValue.a * clamp(1.0 - delta * 850.0, 0.0, 1.0);
+float depthWeight(float tapKey, float centerKey) {
+  return max(0.0, 1.0 - 2000.0 * abs(tapKey - centerKey));
 }
 `;
 
-// McGuire, Mara and Luebke, Scalable Ambient Obscurance (HPG 2012).
+// CS2 1.42.0.1 ssao_scalable_ambient_obscurance_vulkan_50_ps 0-0.
 const estimate = `
 uniform highp sampler2D sceneDepth;
 uniform vec2 depthProjection;
@@ -39,97 +29,91 @@ uniform vec4 viewRay;
 uniform vec2 halfSize;
 out vec4 result;
 ${depthFunctions}
-const vec2 spiral[${sampleCount}] = vec2[](${spiral});
 
-float fetchDepth(ivec2 pixel, ivec2 size) {
-  return texelFetch(sceneDepth, clamp(pixel, ivec2(0), size - 1), 0).r;
-}
-vec3 positionAt(vec2 pixel, float z, vec2 size) {
-  vec2 ray = (pixel / size * 2.0 - 1.0) * viewRay.xy + viewRay.zw;
+vec3 positionAt(vec2 pixel, float z) {
+  vec2 ray = (pixel / halfSize * 2.0 - 1.0) * viewRay.xy + viewRay.zw;
   return vec3(ray, -1.0) * z;
 }
-vec3 adjacent(ivec2 pixel, ivec2 offset, ivec2 size) {
-  ivec2 neighbor = clamp(pixel + offset, ivec2(0), size - 1);
-  return positionAt(vec2(neighbor) + 0.5, viewDepth(fetchDepth(neighbor, size), depthProjection), vec2(size));
+float fetchDepth(ivec2 pixel, vec2 stride) {
+  return texelFetch(sceneDepth, ivec2((vec2(pixel) + 0.5) * stride), 0).r;
 }
-vec4 packVisibility(float visibility, float z, float valid) {
-  float key = depthKey(z) * 255.0;
-  return vec4(visibility, floor(key) / 255.0, fract(key), valid);
+
+// ssao_downsample_depth_pc_50_ps 0-0 selects one texel in each quad.
+// Its checkerboard offset alternates every mip, so a single base-depth
+// lookup yields the same sample without allocating and drawing the pyramid.
+ivec2 depthMipTexel(ivec2 tap, int level) {
+  ivec2 pixel = clamp(tap >> level, ivec2(0), max(ivec2(halfSize) >> level, ivec2(1)) - 1);
+  ivec2 parity = pixel & 1;
+  ivec2 inverted = 1 - parity.yx;
+  ivec2 lowBits = (level & 1) == 0
+    ? parity * 21 + inverted * 10 : inverted * 21 + parity * 10;
+  return min((pixel << level) | (lowBits & ((1 << level) - 1)), ivec2(halfSize) - 1);
 }
+
 void main() {
   ivec2 size = textureSize(sceneDepth, 0);
   vec2 stride = vec2(size) / halfSize;
-  ivec2 pixel = ivec2(gl_FragCoord.xy * stride);
-  float raw = fetchDepth(pixel, size);
+  ivec2 pixel = ivec2(gl_FragCoord.xy);
+  float raw = fetchDepth(pixel, stride);
   float z = viewDepth(raw, depthProjection);
-  vec3 center = positionAt(vec2(pixel) + 0.5, z, vec2(size));
-  vec3 dx = dFdx(center);
-  vec3 dy = dFdy(center);
-  float pixelRadius = min(28.0, ${radius}.0 * (0.5 * halfSize.y / viewRay.y) / z);
-  if (raw >= ${skyDepth} || pixelRadius < 1.25) {
-    result = packVisibility(1.0, z, float(raw < ${skyDepth}));
+  vec3 center = positionAt(gl_FragCoord.xy, z);
+  vec3 normalVector = cross(dFdx(center), dFdy(center));
+  float normalLength2 = dot(normalVector, normalVector);
+  float pixelRadius = abs(${radius}.0 * (0.5 * halfSize.y / viewRay.y) / z);
+  if (raw >= ${skyDepth} || pixelRadius <= 1.0 || normalLength2 == 0.0) {
+    result = vec4(1.0, depthKey(z), 0.0, 1.0);
     return;
   }
-
-  // A quad derivative crossing a silhouette borrows the inward neighbor instead.
-  float edge = max(2.0, z * 0.07);
-  if (abs(dx.z) > edge) {
-    int side = (int(gl_FragCoord.x) & 1) * 2 - 1;
-    dx = (adjacent(pixel, ivec2(side, 0), size) - center) * float(side);
-    if (abs(dx.z) > edge) dx = vec3(1.0, 0.0, 0.0);
-  }
-  if (abs(dy.z) > edge) {
-    int side = (int(gl_FragCoord.y) & 1) * 2 - 1;
-    dy = (adjacent(pixel, ivec2(0, side), size) - center) * float(side);
-    if (abs(dy.z) > edge) dy = vec3(0.0, 1.0, 0.0);
-  }
-  vec3 normal = cross(dx, dy);
-  normal *= inversesqrt(max(dot(normal, normal), 1e-12));
-  ivec2 cell = ivec2(gl_FragCoord.xy);
-  int hash = (3 * cell.x ^ (cell.y + cell.x * cell.y)) & 15;
-  float angle = float(hash) * (6.28318531 / 16.0);
-  float c = cos(angle);
-  float s = sin(angle);
-  mat2 rotation = mat2(c, s, -s, c);
+  vec3 normal = normalVector * inversesqrt(normalLength2);
+  // Source uses top-left pixel coordinates. Reflect the tap's Y into WebGL.
+  int y = int(halfSize.y) - 1 - pixel.y;
+  float pixelHash = 8.0 * float((3 * pixel.x) ^ (y + pixel.x * y));
   float sum = 0.0;
-  for (int i = 0; i < ${sampleCount}; ++i) {
-    ivec2 tap = clamp(ivec2(vec2(pixel) + 0.5 + rotation * spiral[i] * pixelRadius * stride),
-      ivec2(0), size - 1);
-    float tapDepth = texelFetch(sceneDepth, tap, 0).r;
-    vec3 v = positionAt(vec2(tap) + 0.5, viewDepth(tapDepth, depthProjection), vec2(size)) - center;
-    float distance2 = dot(v, v);
-    float falloff = max(0.0, 1.0 - distance2 / ${radius * radius}.0);
-    sum += float(tapDepth < ${skyDepth}) * falloff * falloff * max(0.0, (dot(v, normal) - 0.55) / (distance2 + 4.0));
+  for (int i = 0; i < 11; ++i) {
+    float sampleIndex = float(i) + 0.5;
+    float angle = sampleIndex * 3.996364116668701 + pixelHash;
+    angle -= 6.2831854820251465 * trunc(angle / 6.2831854820251465);
+    float sampleRadius = sampleIndex * 0.09090909361839294 * pixelRadius;
+    ivec2 tap = pixel + ivec2(vec2(cos(angle), -sin(angle)) * sampleRadius);
+    int level = clamp(int(floor(log2(sampleRadius))) - 3, 0, 5);
+    ivec2 sourceTap = ivec2(tap.x, int(halfSize.y) - 1 - tap.y);
+    ivec2 mipTap = depthMipTexel(sourceTap, level);
+    mipTap.y = int(halfSize.y) - 1 - mipTap.y;
+    float tapZ = viewDepth(fetchDepth(mipTap, stride), depthProjection);
+    vec3 v = positionAt(vec2(tap) + 0.5, tapZ) - center;
+    sum += 4.0 * max(1.0 - dot(v, v) * (1.0 / ${radius * radius}.0), 0.0)
+      * max(dot(v, normal) - ${bias}, 0.0);
   }
-  float ao = min(sum * (${radius}.0 * 2.4 / ${sampleCount}.0), 0.65) * smoothstep(1.25, 3.0, pixelRadius);
-  result = packVisibility(1.0 - ao, z, 1.0);
+  float visibility = pow(clamp(1.0 - (${strength}.0 * sum) / (11.0 * ${radius}.0), 0.0, 1.0), 1.4);
+  result = vec4(visibility, depthKey(z), 0.0, 1.0);
 }
 `;
 
+// CS2 1.42.0.1 ssao_bilateral_blur_pc_50_ps 0-0, instructions 0–85.
 const blur = `
 uniform highp sampler2D inputTexture;
 uniform ivec2 axis;
 out vec4 result;
 ${depthFunctions}
+const float weights[4] = float[4](0.444893, 0.422649, 0.392902, 0.362970);
+vec2 loadTap(ivec2 pixel, ivec2 size) {
+  return any(lessThan(pixel, ivec2(0))) || any(greaterThanEqual(pixel, size))
+    ? vec2(0.0) : texelFetch(inputTexture, pixel, 0).rg;
+}
 void main() {
   ivec2 pixel = ivec2(gl_FragCoord.xy);
-  ivec2 limit = textureSize(inputTexture, 0) - 1;
-  vec4 center = texelFetch(inputTexture, pixel, 0);
-  result = center;
-  if (center.a == 0.0) return;
-  float centerKey = unpackDepthKey(center.gb);
-  float total = 6.0;
-  float sum = 6.0 * center.r;
-  for (int i = 1; i <= 2; ++i) {
-    ivec2 offset = i * axis;
-    vec4 a = texelFetch(inputTexture, max(pixel - offset, ivec2(0)), 0);
-    vec4 b = texelFetch(inputTexture, min(pixel + offset, limit), 0);
-    float spatial = i == 1 ? 4.0 : 1.0;
-    vec2 weights = spatial * vec2(depthWeight(a, centerKey), depthWeight(b, centerKey));
-    sum += dot(weights, vec2(a.r, b.r));
-    total += weights.x + weights.y;
+  ivec2 size = textureSize(inputTexture, 0);
+  vec2 center = texelFetch(inputTexture, pixel, 0).rg;
+  float total = 0.153170;
+  float sum = 0.153170 * center.r;
+  for (int i = -4; i <= 4; ++i) {
+    if (i == 0) continue;
+    vec2 tap = loadTap(pixel + (2 * i) * axis, size);
+    float weight = weights[abs(i) - 1] * depthWeight(tap.g, center.g);
+    sum += weight * tap.r;
+    total += weight;
   }
-  result.r = sum / total;
+  result = vec4(sum / (total + 0.0001), center.g, 0.0, 1.0);
 }
 `;
 
@@ -155,7 +139,7 @@ float ambientVisibility(vec2 uv, vec3 hdr) {
   vec4 c = texelFetch(aoVisibility, clamp(base + ivec2(0, 1), ivec2(0), size - 1), 0);
   vec4 d = texelFetch(aoVisibility, clamp(base + ivec2(1), ivec2(0), size - 1), 0);
   vec4 weights = vec4((1.0-f.x)*(1.0-f.y), f.x*(1.0-f.y), (1.0-f.x)*f.y, f.x*f.y)
-    * vec4(depthWeight(a, centerKey), depthWeight(b, centerKey), depthWeight(c, centerKey), depthWeight(d, centerKey));
+    * vec4(depthWeight(a.g, centerKey), depthWeight(b.g, centerKey), depthWeight(c.g, centerKey), depthWeight(d.g, centerKey));
   float darkness = dot(weights, 1.0 - vec4(a.r, b.r, c.r, d.r)) / max(0.03, dot(weights, vec4(1.0)));
   return 1.0 - darkness * aoStrength * (1.0 - smoothstep(1.0, 2.0, peak));
 }
@@ -163,7 +147,7 @@ float ambientVisibility(vec2 uv, vec3 hdr) {
 
 function target(): WebGLRenderTarget {
   return new WebGLRenderTarget(1, 1, {
-    minFilter: NearestFilter, magFilter: NearestFilter, depthBuffer: false, generateMipmaps: false,
+    format: RGFormat, type: FloatType, minFilter: NearestFilter, magFilter: NearestFilter, depthBuffer: false, generateMipmaps: false,
   });
 }
 

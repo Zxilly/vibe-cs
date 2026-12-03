@@ -1026,7 +1026,7 @@ export class PlayerModelResources {
       if (material.texture !== null) color.add(material.texture);
       if (material.skinScattering !== undefined) color.add(material.skinScattering.diffuseFalloff);
       for (const index of [material.normal, material.roughnessMetalness, material.occlusion,
-        material.anisotropicGloss, material.skinScattering?.mask]) {
+        material.stickerFinishMaskIndex, material.anisotropicGloss, material.skinScattering?.mask]) {
         if (index != null) linear.add(index);
       }
     }
@@ -1056,8 +1056,11 @@ export class PlayerModelResources {
         linearViews.set(index, view);
       }
       const texture: PlayerTextureLookup = (index, srgb) => (srgb ? colorViews : linearViews).get(index)!;
-      const materials = model.materials.map((material) =>
-        createPlayerMaterial(material, texture, this.uniforms, undefined, this.viewmodel, model.attach !== null));
+      const materials = model.materials.map((material) => {
+        const index = material.stickerFinishMaskIndex;
+        const source = index === undefined ? material : { ...material, stickerFinishMask: texture(index, false) };
+        return createPlayerMaterial(source, texture, this.uniforms, undefined, this.viewmodel, model.attach !== null);
+      });
       resources = { geometry, materials, texture, textures: [...colorViews.values(), ...linearViews.values()], bounds: null };
     }
     this.resources.set(model, resources);

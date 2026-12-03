@@ -1,7 +1,7 @@
 //! Project installed sticker materials into the UV islands authored on the weapon.
 use std::sync::Arc;
 
-use rayon::prelude::*;
+use rayon::{iter::Either, prelude::*};
 
 use crate::{
     Kv3Value, Resource, Result, SourceAssetError, decode_kv3, map_render::model::Mesh, vtex,
@@ -26,6 +26,8 @@ pub(super) struct Sticker {
     effects: Option<Image>,
     spectrum: Option<Image>,
     glitter_normal: Option<Image>,
+    holographic: bool,
+    glitter: bool,
     metallic: bool,
     automatic_pbr: bool,
     legacy_tint: bool,
@@ -314,6 +316,8 @@ impl Sticker {
                 } else {
                     None
                 },
+                holographic: holo,
+                glitter,
                 metallic: params.enabled("g_bMetallicSticker0"),
                 automatic_pbr: number("g_bAutomaticPBRColorFittingSticker0", 1.0) != 0.0,
                 legacy_tint: params.enabled("g_bLegacyTintMultiplySticker0"),
@@ -338,6 +342,10 @@ impl Sticker {
             });
         }
         Ok(stickers)
+    }
+
+    fn has_live_finish(&self) -> bool {
+        self.holographic || self.glitter || self.metallic || self.foil_mask
     }
 
     fn uv_at(&self, position: [f32; 2]) -> Option<[f32; 2]> {
@@ -368,6 +376,19 @@ impl Sticker {
         });
         let mut metalness: f32 = if self.metallic { 1.0 } else { 0.0 };
         let glitter = 1.0 - mask[3];
+        // The native SFX texture packs holo coverage in R, spectrum
+        // coordinates in GB and inverse glitter/foil coverage in A.
+        let mut finish = [
+            if self.holographic { mask[0] } else { 0.0 },
+            if self.glitter { glitter } else { 0.0 },
+            if self.metallic {
+                1.0
+            } else if self.foil_mask {
+                glitter
+            } else {
+                0.0
+            },
+        ];
         if self.foil_mask {
             metalness = metalness.max(glitter);
         }
@@ -419,11 +440,9 @@ impl Sticker {
             let cutoff_bias = if self.paper_backing {
                 let threshold = (2.0 * erosion).min(1.0) + self.wear_bias[1] * wear;
                 let paper = lerp(0.7, 0.2 + 0.4 * scratches, wear);
-                colour = blend(
-                    [paper; 3],
-                    colour,
-                    smoothstep(threshold, threshold + 0.1, scratches),
-                );
+                let print = smoothstep(threshold, threshold + 0.1, scratches);
+                colour = blend([paper; 3], colour, print);
+                finish = finish.map(|channel| channel * print);
                 0.5
             } else {
                 f32::midpoint(
@@ -455,6 +474,7 @@ impl Sticker {
             roughness,
             metalness,
             alpha: alpha * near_alpha,
+            finish,
         }
     }
 
@@ -504,6 +524,7 @@ struct Texel {
     roughness: f32,
     metalness: f32,
     alpha: f32,
+    finish: [f32; 3],
 }
 
 fn lerp(a: f32, b: f32, weight: f32) -> f32 {
@@ -585,6 +606,7 @@ pub(super) struct Baked {
     pub(super) colour: PaintBake,
     pub(super) normal: PaintBake,
     pub(super) surface: PaintBake,
+    pub(super) finish_mask: Option<PaintBake>,
 }
 
 #[allow(clippy::cast_precision_loss, reason = "bounded texture coordinates")]
@@ -614,13 +636,22 @@ pub(super) fn bake(
     let mut albedo = vec![0; size];
     let mut normal = vec![0; size];
     let mut surface = vec![0; size];
+    let mut finish_mask = stickers
+        .iter()
+        .any(Sticker::has_live_finish)
+        .then(|| vec![0; size]);
+    let finish_pixels = match &mut finish_mask {
+        Some(pixels) => Either::Left(pixels.par_chunks_exact_mut(4).map(Some)),
+        None => Either::Right((0..size / 4).into_par_iter().map(|_| None)),
+    };
     let projection = sticker_projection(stickers, material, edge);
     albedo
         .par_chunks_exact_mut(4)
         .zip(normal.par_chunks_exact_mut(4))
         .zip(surface.par_chunks_exact_mut(4))
+        .zip(finish_pixels)
         .enumerate()
-        .for_each(|(index, ((albedo, normal), surface))| {
+        .for_each(|(index, (((albedo, normal), surface), finish_pixel))| {
             let u = ((index % edge as usize) as f32 + 0.5) / edge as f32;
             let v = ((index / edge as usize) as f32 + 0.5) / edge as f32;
             let [r, g, b, a] = colour
@@ -636,6 +667,7 @@ pub(super) fn bake(
                     sample_linear(image, u, v, [false; 2])
                 });
             let mut metalness = lerp(metalness_range[0], metalness_range[1], raw_metal);
+            let mut finish = [0.0; 3];
             if let Some(position) = projection[index] {
                 for sticker in stickers {
                     let Some(uv) = sticker.uv_at(position) else {
@@ -648,6 +680,9 @@ pub(super) fn bake(
                     rgb = blend(rgb, decal.colour.map(|c| c.clamp(0.0, 1.0)), decal.alpha);
                     roughness = lerp(roughness, decal.roughness, decal.alpha);
                     metalness = lerp(metalness, decal.metalness, decal.alpha);
+                    if finish_pixel.is_some() {
+                        finish = blend(finish, decal.finish, decal.alpha);
+                    }
                     ao = lerp(ao, ao.powf(0.75), decal.alpha);
                     let base = decode_normal(encoded);
                     let relief =
@@ -660,11 +695,18 @@ pub(super) fn bake(
             albedo.copy_from_slice(&[r, g, b, byte(a)]);
             normal.copy_from_slice(&[byte(encoded[0]), byte(encoded[1]), 0, 255]);
             surface.copy_from_slice(&[roughness, metalness, ao, cloth].map(byte));
+            if let Some(pixel) = finish_pixel {
+                let [r, g, b] = finish.map(byte);
+                pixel.copy_from_slice(&[r, g, b, 0]);
+            }
         });
     Ok(Baked {
         colour: PaintBake::with_mips(edge, albedo),
         normal: surface_mips(edge, normal),
         surface: surface_mips(edge, surface),
+        finish_mask: finish_mask
+            .filter(|pixels| pixels.iter().any(|&channel| channel != 0))
+            .map(|pixels| surface_mips(edge, pixels)),
     })
 }
 
@@ -742,6 +784,10 @@ fn sticker_projection(stickers: &[Sticker], material: &str, edge: u32) -> Vec<Op
 
 #[cfg(test)]
 mod tests {
+    use super::super::{
+        format::{MODEL, parse_model},
+        skinned::ModelManifest,
+    };
     use super::*;
 
     #[test]
@@ -749,22 +795,23 @@ mod tests {
     fn real_fire_serpent_projects_five_recorded_stickers() {
         let install = std::env::var_os("VIBE_CS2_INSTALL").expect("set VIBE_CS2_INSTALL");
         let store = crate::Cs2AssetStore::open(install).expect("CS2 install");
+        let slots = [
+            [7294, 0, 3188486988, 1037723512, 0, 3242196992, 0],
+            [8261, 3, 1047686024, 1015807328, 0, 3225419776, 0],
+            [9654, 2, 1042716654, 1014425120, 0, 0, 1060991140],
+            [9658, 3, 1043149394, 1010747424, 0, 0, 0],
+            [7595, 3, 1039489928, 1021232256, 0, 1106247680, 1054615798],
+        ]
+        .map(Some);
         super::super::with_source(&store, |source| {
             let path = "weapons/models/ak47/weapon_rif_ak47.vmdl";
             let model = super::super::read_model(source, path)?;
             let meshes = super::super::weapon_body(&model, true);
-            let slots = [
-                [7294, 0, 3188486988, 1037723512, 0, 3242196992, 0],
-                [8261, 3, 1047686024, 1015807328, 0, 3225419776, 0],
-                [9654, 2, 1042716654, 1014425120, 0, 0, 1060991140],
-                [9658, 3, 1043149394, 1010747424, 0, 0, 0],
-                [7595, 3, 1039489928, 1021232256, 0, 1106247680, 1054615798],
-            ];
-            let stickers =
-                Sticker::read(source, &source.read(path)?, &meshes, slots.map(Some), 256)?;
+            let stickers = Sticker::read(source, &source.read(path)?, &meshes, slots, 256)?;
             assert_eq!(stickers.len(), slots.len());
             let material = "materials/models/weapons/v_models/rif_ak47/ak47.vmat";
             for (slot, sticker) in stickers.iter().enumerate() {
+                assert!(!sticker.has_live_finish(), "paper sticker slot {slot}");
                 let raster = sticker_projection(std::slice::from_ref(sticker), material, 256);
                 let texels = raster
                     .into_iter()
@@ -778,6 +825,89 @@ mod tests {
             Ok(())
         })
         .expect("real Fire Serpent sticker projection");
+
+        let anchor = [1_092_993_635, 1_054_731_433, 1_081_021_402].map(f32::from_bits);
+        let bytes = store
+            .build_first_person_weapon(
+                7,
+                Some((180, 572, 0.117_184_475)),
+                slots,
+                false,
+                true,
+                Some((10, Some(anchor))),
+            )
+            .expect("FalleN's Fire Serpent");
+        let (manifest, _) = MODEL.open::<serde_json::Value>(&bytes).unwrap();
+        assert!(manifest.get("stickerFinishMasks").is_none());
+        write_weapon("weapon_7_fallen_FirstPerson.vskm", &bytes);
+    }
+
+    #[test]
+    #[ignore = "requires VIBE_CS2_INSTALL"]
+    fn real_ak47_emits_holo_glitter_and_foil_mask() {
+        let install = std::env::var_os("VIBE_CS2_INSTALL").expect("set VIBE_CS2_INSTALL");
+        let store = crate::Cs2AssetStore::open(install).expect("CS2 install");
+        let schema = store.item_schema().unwrap();
+        let mut slots = [None; 5];
+        for (slot, name) in [
+            "alyx/big_hugs_holo",
+            "antwerp2022/astr_glitter",
+            "alyx/health_foil",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let id = schema
+                .stickers
+                .iter()
+                .find_map(|(&id, path)| (path == name).then_some(id))
+                .unwrap_or_else(|| panic!("missing installed sticker {name}"));
+            slots[slot] = Some([id, 0, 0, 0, 0, 0, 0]);
+        }
+        let bytes = store
+            .build_first_person_weapon(7, Some((180, 572, 0.1172)), slots, false, false, None)
+            .unwrap();
+        let (manifest, _) = MODEL.open::<ModelManifest>(&bytes).unwrap();
+        let [slot] = manifest.sticker_finish_masks.as_slice() else {
+            panic!("expected one decorated material with a finish mask");
+        };
+        let (model, binary) = parse_model(&bytes, true).unwrap();
+        assert!(
+            model
+                .draws
+                .iter()
+                .any(|draw| draw.material == slot.material)
+        );
+        let texture = &model.textures[slot.texture];
+        assert_eq!(texture.encoding, crate::container::Encoding::Rgba8);
+        let color = model.materials[slot.material].texture.unwrap();
+        let shapes = |texture: &crate::container::Texture| {
+            texture
+                .mips
+                .iter()
+                .map(|mip| (mip.width, mip.height))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(shapes(texture), shapes(&model.textures[color]));
+        let mip = &texture.mips[0];
+        let pixels = binary[mip.offset..mip.offset + mip.length]
+            .as_chunks::<4>()
+            .0;
+        for channel in 0..3 {
+            let covered = pixels.iter().filter(|pixel| pixel[channel] > 0).count();
+            assert!(
+                covered > 0 && covered < pixels.len(),
+                "finish channel {channel}: {covered}"
+            );
+            println!("finish channel {channel}: {covered} covered texels");
+        }
+        write_weapon("weapon_7_holo_glitter_foil_FirstPerson.vskm", &bytes);
+    }
+
+    fn write_weapon(name: &str, bytes: &[u8]) {
+        if let Some(directory) = std::env::var_os("VIBE_PLAYER_OUT") {
+            std::fs::write(std::path::Path::new(&directory).join(name), bytes).unwrap();
+        }
     }
 
     #[test]
@@ -796,6 +926,7 @@ mod tests {
                 ("alyx/health_foil", "foil"),
                 ("alyx/big_hugs_holo", "holo"),
                 ("antwerp2022/astr_glitter", "glitter"),
+                ("csgo10/gotv_lenticular", "lenticular"),
             ] {
                 let id = schema.stickers.iter().find_map(|(&id, path)| (path == name).then_some(id)).unwrap();
                 let build = |wear: f32| {
@@ -809,18 +940,22 @@ mod tests {
                 let [worn] = worn.as_slice() else { panic!("authored worn layout for {name}") };
                 assert!(sticker.normal.is_some() && worn.scratches.is_some());
                 assert_eq!(sticker.metallic, matches!(finish, "foil" | "gold"));
-                assert_eq!(sticker.spectrum.is_some(), finish == "holo");
+                assert_eq!(sticker.spectrum.is_some(), matches!(finish, "holo" | "lenticular"));
                 assert_eq!(sticker.glitter_normal.is_some(), finish == "glitter");
                 let mut clean_coverage = 0.0;
                 let mut worn_coverage = 0.0;
                 let mut largest_metal = 0.0f32;
                 let mut relief = 0.0f32;
+                let mut coverage = [0.0_f32; 3];
                 for y in 0_u16..128 {
                     for x in 0_u16..128 {
                         let uv = [x, y].map(|axis| (f32::from(axis) + 0.5) / 128.0);
                         let clean = sticker.sample(uv);
                         clean_coverage += clean.alpha;
                         worn_coverage += worn.sample(uv).alpha;
+                        for (peak, value) in coverage.iter_mut().zip(clean.finish) {
+                            *peak = peak.max(value * clean.alpha);
+                        }
                         if clean.alpha > 0.9 {
                             largest_metal = largest_metal.max(clean.metalness);
                             relief = relief.max(clean.normal[0].hypot(clean.normal[1]));
@@ -828,6 +963,15 @@ mod tests {
                     }
                 }
                 assert!(clean_coverage > 0.0 && worn_coverage < clean_coverage * 0.98, "{name}");
+                assert_eq!(
+                    coverage.map(|value| value > 0.0),
+                    [
+                        matches!(finish, "holo" | "lenticular"),
+                        finish == "glitter",
+                        matches!(finish, "foil" | "gold"),
+                    ],
+                    "{name}"
+                );
                 match finish {
                     "foil" | "gold" => assert!(largest_metal > 0.99 && relief > 0.05),
                     "glitter" => assert!(largest_metal > 0.1 && relief > 0.005),

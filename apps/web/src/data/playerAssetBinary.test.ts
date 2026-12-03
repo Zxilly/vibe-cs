@@ -213,6 +213,24 @@ describe('a skinned model', () => {
     expect(materials[1]).toMatchObject({ normal: 1, normalRoughnessInBlue: true, roughnessMetalness: null, metal: 'alpha' });
   });
 
+  it('reads the optional linear RGB sticker finish texture only on a weapon body', () => {
+    expect(readSkinnedModel(weaponBytes(), 'weapon').materials[1]).not.toHaveProperty('stickerFinishMaskIndex');
+    const mask = (bytes: ArrayBuffer, texture: number, material = 1) => edited(bytes, (model) => {
+      model.stickerFinishMasks = [{ material, texture }];
+    });
+    const weapon = readSkinnedModel(mask(weaponBytes(), 1), 'weapon');
+    expect(weapon.materials[1]!.stickerFinishMaskIndex).toBe(1);
+    expect(weapon.textures[1]!.encoding).toBe('rgba8');
+    expect(() => readSkinnedModel(mask(weaponBytes(), 0), 'weapon')).toThrow();
+    expect(() => readSkinnedModel(mask(weaponBytes(), weapon.textures.length), 'weapon')).toThrow();
+    expect(() => readSkinnedModel(mask(weaponBytes(), 1, 0), 'weapon')).toThrow();
+    expect(() => readSkinnedModel(mask(weaponBytes(), 1, weapon.materials.length), 'weapon')).toThrow();
+    expect(() => readSkinnedModel(edited(mask(weaponBytes(), 1), (model) => {
+      model.stickerFinishMasks.push(model.stickerFinishMasks[0]);
+    }), 'weapon')).toThrow();
+    expect(() => readSkinnedModel(mask(agentBytes(), 1), 'agent')).toThrow();
+  });
+
   it.each<[string, (model: any) => void]>([
     ['metalness over a compressed texture', (model) => { model.materials[1].texture = 0; }],
     ['a texture that is not there', (model) => { model.materials[0].texture = model.textures.length; }],

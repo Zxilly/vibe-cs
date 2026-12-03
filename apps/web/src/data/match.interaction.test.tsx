@@ -125,7 +125,7 @@ function emptyReplayBinary(): ArrayBuffer {
   body.setUint32(next, fidelity.length, true); payload.set(fidelity, next + 4);
   const compressed = deflateSync(payload);
   const bytes = new Uint8Array(16 + compressed.length); bytes.set(encoder.encode('ARPL')); bytes.set(compressed, 16);
-  const header = new DataView(bytes.buffer); header.setUint16(4, 12, true); header.setUint16(6, 1, true); header.setUint32(8, payload.length, true); header.setUint32(12, crc32(payload), true);
+  const header = new DataView(bytes.buffer); header.setUint16(4, 13, true); header.setUint16(6, 1, true); header.setUint32(8, payload.length, true); header.setUint32(12, crc32(payload), true);
   return bytes.buffer;
 }
 

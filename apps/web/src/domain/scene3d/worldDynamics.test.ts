@@ -1,10 +1,14 @@
-import { Group, InstancedMesh, Matrix4, Mesh, type DataTexture, type PlaneGeometry, type ShaderMaterial } from 'three';
+import { BoxGeometry, Group, InstancedMesh, Matrix4, Mesh, Vector3, type DataTexture, type PlaneGeometry, type ShaderMaterial } from 'three';
 import { describe, expect, it, vi } from 'vitest';
 
+import { decodeMapScene } from '../../data/mapSceneBinary';
 import { nativeSpriteFixture } from '../../data/utilitySprites.fixture';
+import { mockMapScene } from '../../dev/mockMapScene';
 import type { ReplayBombRecord, ReplayDeathEvent, ReplayFrameRecord, ReplayMotion, ReplayPlayerRecord, ReplayProjectileRecord } from '../../shared/desktop/dto';
 import { interpolateReplayFrame } from '../map/replayModel';
-import { c4BlinkCycles, DroppedWeaponTracker, GrenadeFlightTrails, PlantedC4Visuals } from './worldDynamics';
+import { buildMapSurfaceQuery } from './mapSceneObjects';
+import type { Point3 } from './sceneMath';
+import { DroppedWeaponTracker, GrenadeFlightTrails, PlantedC4Visuals, WorldDynamicsRenderer } from './worldDynamics';
 
 const TICK_RATE = 64;
 const PLANT = 200;
@@ -23,28 +27,31 @@ function c4Snapshot(visuals: PlantedC4Visuals) {
 }
 
 describe('PlantedC4Visuals', () => {
-  it('accelerates from roughly one second per pulse to ten pulses per second', () => {
+  it.each([40, 55])('matches the native glow schedule for a %d-second timer while seeking or paused', (timer) => {
     const visuals = new PlantedC4Visuals();
-    const rises = (from: number, to: number) => {
-      const pulses: number[] = [];
-      let wasOn = false;
-      for (let ms = from; ms < to; ms += 1) {
-        visuals.update(BOMB, PLANT + TICK_RATE * ms / 1000, TICK_RATE, PLANT);
-        const on = visuals.pointLight.intensity > 0;
-        if (on && !wasOn) pulses.push(ms);
-        wasOn = on;
-      }
-      return pulses;
+    visuals.setNativeSprites(nativeSpriteFixture());
+    const at = (age: number) => {
+      visuals.update(BOMB, PLANT + TICK_RATE * age, TICK_RATE, PLANT, null, timer);
+      return c4Snapshot(visuals);
     };
-    const early = rises(0, 2_500);
-    expect(early).toHaveLength(3);
-    expect(early[1]).toBeGreaterThan(900);
-    expect(early[1]).toBeLessThan(1_000);
-    const late = rises(36_000, 37_001).slice(1);
-    expect(late.length).toBeGreaterThanOrEqual(9);
-    for (let i = 1; i < late.length; i += 1) expect(late[i]! - late[i - 1]!).toBe(100);
-    expect(c4BlinkCycles(35.001) - c4BlinkCycles(34.999)).toBeCloseTo(0.02, 5);
-    expect(c4BlinkCycles(50.5, 55) - c4BlinkCycles(50.4, 55)).toBeCloseTo(1, 8);
+    expect(at(0.999).light.intensity).toBe(0);
+    expect(at(1).light.intensity).toBeGreaterThan(0);
+    const starts: number[] = [];
+    // Reference recurrence from the client's next-glow timer.
+    for (let age = 1; age < timer - 1; age += Math.max(0.15, 0.1 + 0.9 * (timer - age) / timer)) starts.push(age);
+    expect(starts[1]! - starts[0]!).toBeCloseTo(0.1 + 0.9 * (timer - 1) / timer, 10);
+    expect(starts.at(-1)! - starts.at(-2)!).toBeCloseTo(0.15, 10);
+    const snapshots = starts.map((start) => {
+      expect(at(start - 0.002).light.intensity).toBe(0);
+      const pulse = at(start + 0.004);
+      expect(pulse.light.intensity).toBeGreaterThan(0);
+      expect(pulse.sprites[1]!.position).toEqual(pulse.light.position);
+      expect(at(start + 0.004)).toEqual(pulse);
+      return pulse;
+    });
+    expect(at(timer - 1).light.intensity).toBe(0);
+    expect(at(timer).light.intensity).toBe(0);
+    for (let i = starts.length - 1; i >= 0; i--) expect(at(starts[i]! + 0.004)).toEqual(snapshots[i]);
     visuals.dispose();
   });
 
@@ -61,7 +68,7 @@ describe('PlantedC4Visuals', () => {
     const floor = { position: [30, 40, 10] as const, normal: [0, 0, 1] as const };
     const detonation = PLANT + TICK_RATE * 39;
     const exploded = { ...BOMB, state: 'exploded' };
-    visuals.update(BOMB, PLANT, TICK_RATE, PLANT, null, 40, 90, floor);
+    visuals.update(BOMB, PLANT + TICK_RATE, TICK_RATE, PLANT, null, 40, 90, floor);
     const lit = c4Snapshot(visuals);
     expect(lit.sprites).toHaveLength(2);
     expect(lit.sprites[0]!.position).toEqual([30, 10.6, -40]);
@@ -90,7 +97,7 @@ describe('PlantedC4Visuals', () => {
     expect(c4Snapshot(visuals)).toEqual(first);
     visuals.update(exploded, detonation + 14, TICK_RATE, PLANT, detonation);
     expect(c4Snapshot(visuals)).toEqual(tail);
-    visuals.update(BOMB, PLANT, TICK_RATE, PLANT, null, 40, 90, floor);
+    visuals.update(BOMB, PLANT + TICK_RATE, TICK_RATE, PLANT, null, 40, 90, floor);
     expect(c4Snapshot(visuals)).toEqual(lit);
     visuals.update(BOMB, PLANT - 0.1, TICK_RATE, PLANT);
     expect(c4Snapshot(visuals)).toEqual(first);
@@ -218,6 +225,73 @@ function motion(entity: number, pawn: number): ReplayMotion {
     pin_pulled: false, throw_strength: null, active_weapon_ammo: null, aim_punch_pitch: 0, aim_punch_yaw: 0, view_punch: null,
     flash_max_alpha: 0, flash_onset_tick: null, eye_offset_z: null, left_handed: null, viewmodel_fov: null };
 }
+
+describe('WorldDynamicsRenderer', () => {
+  const rise = 0.4;
+  const slopeHeight = (x: number) => 4 + rise * x;
+  const normal = new Vector3(-rise, 1, 0).normalize();
+  const map = decodeMapScene(mockMapScene());
+  function queryFor(vertices: number[], origin: Point3, step: Point3) {
+    return buildMapSurfaceQuery({ origin, step, materials: [{ ...map.materials[0]!, alpha: 'opaque', water: null }],
+      batches: [{ ...map.batches[0]!, material: 0, overlay: false, positions: new Uint16Array(vertices), sections: [],
+        indices: Uint16Array.from({ length: vertices.length / 3 }, (_, i) => i) }],
+    });
+  }
+  const ramp = queryFor([0, 0, 0, 100, 0, 100, 0, 100, 0, 100, 0, 100, 100, 100, 100, 0, 100, 0], [-10, 0, 0], [1, 1, rise]);
+  const stairs = queryFor([
+    0, 0, 8, 33, 0, 8, 0, 100, 8, 33, 0, 8, 33, 100, 8, 0, 100, 8,
+    33, 0, 12, 100, 0, 12, 33, 100, 12, 100, 0, 12, 100, 100, 12, 33, 100, 12,
+    33, 0, 8, 33, 100, 8, 33, 0, 12, 33, 100, 8, 33, 100, 12, 33, 0, 12,
+  ], [0, 0, 0], [1, 1, 1]);
+
+  function box(width: number, height: number, length: number, baseAnchored: boolean) {
+    const geometry = new BoxGeometry(width, height, length);
+    if (baseAnchored) geometry.translate(0, height / 2, 0);
+    return new Mesh(geometry);
+  }
+
+  it('seats a dropped rifle flush with a ramp at the exact death-grip release tick', () => {
+    const renderer = new WorldDynamicsRenderer();
+    const sampleGround = vi.fn(ramp.sampleGround);
+    renderer.setSurfaceQuery({ ...ramp, sampleGround });
+    const victim = player('victim', 16, { motion: motion(1234, 1) });
+    const tracker = renderer.trackDrops([frame(115, [victim])], [death('victim', 116)], 100, 180, TICK_RATE);
+    const release = 116 + 0.04 * TICK_RATE;
+    expect(tracker.atTick(release - 0.0001)).toEqual([]);
+    const [drop] = tracker.atTick(release);
+    expect(sampleGround).toHaveBeenCalledWith(...victim.position, release);
+    const rifle = box(30, 2, 5, true);
+    renderer.placeDroppedWeapon(rifle, drop!);
+    expect(new Vector3(0, 1, 0).applyQuaternion(rifle.quaternion).distanceTo(normal)).toBeLessThan(1e-9);
+    for (const x of [-15, 15]) for (const z of [-2.5, 2.5]) {
+      const world = new Vector3(x, 0, z).applyQuaternion(rifle.quaternion).add(rifle.position);
+      expect(world.y).toBeCloseTo(slopeHeight(world.x), 8);
+    }
+    expect(tracker.atTick(release - 0.0001)).toEqual([]);
+    expect(tracker.atTick(release)[0]).toBe(drop);
+    rifle.geometry.dispose();
+    renderer.dispose();
+  });
+
+  it('seats a centered C4 fallback on a higher tread beneath its footprint and keeps point light attached to the keypad', () => {
+    const renderer = new WorldDynamicsRenderer();
+    const bomb = box(16, 6, 11, false);
+    renderer.setSurfaceQuery(stairs);
+    renderer.updateBomb(bomb, BOMB, PLANT + TICK_RATE, TICK_RATE, PLANT);
+    expect(bomb.position.toArray()).toEqual([30, 15, -40]);
+    expect(renderer.c4.pointLight.position.toArray()).toEqual([33.5, 18.2, -38.25]);
+    renderer.setSurfaceQuery(ramp);
+    const onRamp: ReplayBombRecord = { ...BOMB, position: [30, 40, 17] };
+    renderer.updateBomb(bomb, onRamp, PLANT + TICK_RATE, TICK_RATE, PLANT);
+    expect(new Vector3(0, 1, 0).applyQuaternion(bomb.quaternion).distanceTo(normal)).toBeLessThan(1e-9);
+    const floor = new Vector3(0, -3, 0).applyQuaternion(bomb.quaternion).add(bomb.position);
+    expect(floor.y).toBeCloseTo(slopeHeight(floor.x), 8);
+    const led = new Vector3(3.5, 6.2 - 3, 1.75).applyQuaternion(bomb.quaternion).add(bomb.position);
+    expect(renderer.c4.pointLight.position.distanceTo(led)).toBeLessThan(1e-9);
+    bomb.geometry.dispose();
+    renderer.dispose();
+  });
+});
 
 describe('DroppedWeaponTracker', () => {
   it('releases the victim’s M4A4 at 40 ms, resolves a matching pickup and restores it on rewind', () => {

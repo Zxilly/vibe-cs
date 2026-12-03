@@ -1,7 +1,7 @@
 import {
   AdditiveBlending, BufferGeometry, CylinderGeometry, DynamicDrawUsage, Float32BufferAttribute, GLSL3, Group,
   InstancedBufferAttribute, InstancedBufferGeometry, InstancedMesh, Mesh, NormalBlending, Object3D,
-  RawShaderMaterial, Vector3, Vector4, type Texture,
+  Quaternion, RawShaderMaterial, Vector3, Vector4, type Texture,
 } from 'three';
 
 import type { NativeUtilitySpriteBundle, NativeUtilitySprites } from '../../data/utilitySprites';
@@ -10,8 +10,9 @@ import { frameIndexAtTick, replayEventsBetween } from '../map/replayModel';
 import { fireCurve, fireFrameAt, fireMovement, type FireCurveKey, type FireSequence } from './fireSheetAnimation';
 import { createTexture } from './mapSceneTextures';
 import type { PlayerReplayEvents } from './playerPose';
+import type { RagdollSurfaceQuery as WorldSurfaceQuery } from './playerRagdoll';
 import { sourcePoint } from './sceneMath';
-import { bulletSurfaceContact, type WorldSurfaceQuery } from './worldDecals';
+import { bulletSurfaceContact, type WorldSurfaceQuery as BulletSurfaceQuery } from './worldDecals';
 import type { C4PointLight } from './worldDynamics';
 
 type Point = Readonly<Pick<Vector3, 'x' | 'y' | 'z'>>;
@@ -132,7 +133,7 @@ export interface CombatFrame {
 /** The trace table has no shooter ID. Match same-tick origins to recorded eyes. */
 export function replayCombatEvents(
   frames: readonly ReplayFrameRecord[], traces: readonly CombatBulletTrace[],
-  events: PlayerReplayEvents | undefined, surface: WorldSurfaceQuery | null,
+  events: PlayerReplayEvents | undefined, surface: BulletSurfaceQuery | null,
 ): CombatEvent[] {
   const result: CombatEvent[] = [];
   const point = (source: readonly [number, number, number]) => new Vector3(...sourcePoint(source));
@@ -208,9 +209,23 @@ export interface CombatOcclusion {
 }
 
 const MAX_EVENTS_PER_FRAME = 256;
-const MAX_EVENT_SECONDS = 2.1;
 const MAX_SHELL_DELAY = 0.9;
-const SHELL_SECONDS = 1.2;
+const SHELL_SECONDS = 1.8;
+const FALLBACK_SHELL_SECONDS = 1.2;
+const MAX_EVENT_SECONDS = SHELL_SECONDS + MAX_SHELL_DELAY;
+const SHELL_HZ = 60;
+const SHELL_RADIUS = 1.2;
+const SHELL_HALF_LENGTH = 0.58;
+const SHELL_BASE_RADIUS = 0.25;
+const SHELL_TIP_RADIUS = 0.21;
+const SHELL_SIDES = 7;
+const SHELL_RING = Array.from({ length: SHELL_SIDES }, (_, i) => {
+  const angle = i / SHELL_SIDES * Math.PI * 2;
+  return [Math.sin(angle), Math.cos(angle)] as const;
+});
+const SHELL_POSE_SIZE = 7;
+const SHELL_UP = new Vector3(0, 1, 0);
+const MAX_CACHED_SHELLS = 256;
 const gravity = 320;
 const clamp01 = (x: number) => Math.max(0, Math.min(1, x));
 const COMBAT_SHEETS = ['muzzleFire', 'muzzleFlame', 'muzzleAlternate', 'muzzleSmoke', 'impactSpark',
@@ -355,6 +370,102 @@ export function sampleCombatCasing(age: number, origin: Point, velocity: Point, 
   const travel = firstHit + 0.075 * (1 - Math.exp(-8 * elapsed));
   return out.set(origin.x + velocity.x * travel,
     floorY + (t < bounce ? Math.max(0, vertical * t - 0.5 * gravity * t * t) : 0), origin.z + velocity.z * travel);
+}
+
+function simulateCasing(
+  surface: WorldSurfaceQuery, origin: Vector3, launch: Vector3, seed: number, scale: number, tick: number, tickRate: number,
+): Float64Array {
+  const dt = 1 / SHELL_HZ;
+  const steps = SHELL_SECONDS * SHELL_HZ;
+  const poses = new Float64Array((steps + 1) * SHELL_POSE_SIZE);
+  const centre = origin.clone();
+  const velocity = launch.clone();
+  const spinAxis = new Vector3(1, 0.7, 1.2).normalize();
+  const rotation = new Quaternion().setFromAxisAngle(spinAxis, seed * 6.28);
+  const turn = new Quaternion();
+  const target = new Quaternion();
+  const contactNormal = new Vector3();
+  const supportNormal = new Vector3(0, 1, 0);
+  const axis = new Vector3(), tangent = new Vector3(), visible = new Vector3(), localNormal = new Vector3();
+  let spin = 10 + 14 * seed;
+  let settle = 0;
+  const write = (step: number) => {
+    const offset = step * SHELL_POSE_SIZE;
+    visible.copy(centre);
+    if (settle > 0) {
+      const { x, y, z } = localNormal.copy(supportNormal).applyQuaternion(turn.copy(rotation).invert());
+      let radial = 0;
+      for (const [sx, sz] of SHELL_RING) radial = Math.max(radial, -x * sx - z * sz);
+      const extent = scale * Math.max(SHELL_BASE_RADIUS * radial + SHELL_HALF_LENGTH * y,
+        SHELL_TIP_RADIUS * radial - SHELL_HALF_LENGTH * y);
+      visible.addScaledVector(supportNormal, settle * (extent - SHELL_RADIUS));
+    }
+    visible.toArray(poses, offset);
+    rotation.toArray(poses, offset + 3);
+  };
+  const contact = (depth: number, normal: Vector3) => {
+    centre.addScaledVector(normal, depth);
+    const normalSpeed = velocity.dot(normal);
+    if (normalSpeed >= 0) return;
+    const restitution = normal.y >= 0.65 ? normalSpeed < -14 ? 0.38 : 0 : 0.48;
+    const impulse = -(1 + restitution) * normalSpeed;
+    tangent.copy(velocity).addScaledVector(normal, -normalSpeed);
+    const friction = Math.min(tangent.length(), (normal.y >= 0.65 ? 0.42 : 0.28) * impulse);
+    velocity.addScaledVector(normal, impulse).addScaledVector(tangent.normalize(), -friction);
+    spin *= normal.y >= 0.65 ? 0.68 : 0.80;
+  };
+  write(0);
+  for (let step = 1; step <= steps; step++) {
+    velocity.y -= gravity * dt;
+    // Limit distance between overlap probes so the centre cannot cross a thin wall
+    // before the sphere sees its near face, including on faster downward steps.
+    const probes = Math.max(1, Math.ceil(velocity.length() * dt / (0.75 * SHELL_RADIUS)));
+    let supported = false;
+    for (let probe = 1; probe <= probes; probe++) {
+      const sampleTick = tick + (step - 1 + probe / probes) * dt * tickRate;
+      const previousY = centre.y;
+      centre.addScaledVector(velocity, dt / probes);
+      let floorContact = false;
+      for (let i = 0; i < 3; i++) {
+        const hit = surface.resolveCollision?.([centre.x, -centre.z, centre.y], SHELL_RADIUS, sampleTick);
+        if (hit == null) break;
+        contactNormal.fromArray(sourcePoint(hit.normal));
+        if (contactNormal.y >= 0.65) {
+          floorContact = supported = true;
+          supportNormal.copy(contactNormal);
+        }
+        contact(hit.depth + 1e-6, contactNormal);
+      }
+      const floor = surface.sampleGround(centre.x, -centre.z, centre.y, sampleTick);
+      if (!floorContact && floor !== null && previousY >= floor && centre.y < floor + SHELL_RADIUS) {
+        supported = true;
+        supportNormal.copy(SHELL_UP);
+        contact(floor + SHELL_RADIUS - centre.y, SHELL_UP);
+      }
+    }
+    settle = supported && velocity.lengthSq() < 100 ? Math.min(1, settle + dt * 12) : Math.max(0, settle - dt * 12);
+    if (settle < 1) rotation.premultiply(turn.setFromAxisAngle(spinAxis, spin * dt)).normalize();
+    spin *= 0.992;
+    if (settle > 0) {
+      axis.copy(SHELL_UP).applyQuaternion(rotation);
+      tangent.copy(axis).addScaledVector(supportNormal, -axis.dot(supportNormal));
+      if (tangent.lengthSq() < 1e-8) tangent.crossVectors(spinAxis, supportNormal);
+      target.setFromUnitVectors(axis, tangent.normalize()).multiply(rotation);
+      rotation.slerp(target, settle);
+    }
+    write(step);
+  }
+  return poses;
+}
+
+function sampleCasingPath(poses: Float64Array, age: number, pose: Object3D, position: Vector3, rotation: Quaternion): void {
+  const sample = age * SHELL_HZ;
+  const step = Math.floor(sample);
+  const first = step * SHELL_POSE_SIZE;
+  const next = Math.min(first + SHELL_POSE_SIZE, poses.length - SHELL_POSE_SIZE);
+  const blend = sample - step;
+  pose.position.fromArray(poses, first).lerp(position.fromArray(poses, next), blend);
+  pose.quaternion.fromArray(poses, first + 3).slerp(rotation.fromArray(poses, next + 3), blend);
 }
 
 const occlusionShader = `
@@ -590,7 +701,7 @@ class CombatLayer {
   readonly casingMaterial = particleMaterial(this.uniforms, casingVertex, casingFragment);
   readonly additive = new CombatBillboards(384, this.additiveMaterial, 29);
   readonly alpha = new CombatBillboards(192, this.alphaMaterial, 30);
-  readonly shellGeometry: BufferGeometry = new CylinderGeometry(0.21, 0.25, 1.16, 7);
+  readonly shellGeometry: BufferGeometry = new CylinderGeometry(SHELL_TIP_RADIUS, SHELL_BASE_RADIUS, SHELL_HALF_LENGTH * 2, SHELL_SIDES);
   readonly shells = new InstancedMesh(this.shellGeometry, this.casingMaterial, 96);
   private readonly bloom = new Mesh(this.additive.geometry, this.additiveMaterial);
   readonly shellPose = new Object3D();
@@ -669,7 +780,17 @@ export class CombatEffectsRenderer {
   private readonly sparkUp = new Vector3();
   private readonly velocity = new Vector3();
   private readonly origin = new Vector3();
+  private readonly shellRotation = new Quaternion();
+  private readonly shellPaths = new Map<number, Float64Array>();
   private events: readonly CombatEvent[] = [];
+  private surfaceQuery: WorldSurfaceQuery | null = null;
+  private shellTickRate = 0;
+
+  setSurfaceQuery(query: WorldSurfaceQuery | null): void {
+    if (this.surfaceQuery === query) return;
+    this.surfaceQuery = query;
+    this.shellPaths.clear();
+  }
 
   setNativeSprites(sprites: NativeUtilitySpriteBundle | null): void {
     if (this.sprites === sprites) return;
@@ -699,6 +820,7 @@ export class CombatEffectsRenderer {
   /** Replace the replay journal at a source cut. Registration owns sorting, outside the render loop. */
   setEvents(events: readonly CombatEvent[]): void {
     this.events = events.filter(validEvent).sort((a, b) => a.tick - b.tick || a.id - b.id);
+    this.shellPaths.clear();
     this.begin();
     this.end();
   }
@@ -711,6 +833,10 @@ export class CombatEffectsRenderer {
     this.begin();
     const { currentTick, tickRate } = frame;
     if (Number.isFinite(currentTick) && Number.isFinite(tickRate) && tickRate > 0) {
+      if (tickRate !== this.shellTickRate) {
+        this.shellTickRate = tickRate;
+        this.shellPaths.clear();
+      }
       const oldestTick = currentTick - MAX_EVENT_SECONDS * tickRate;
       const last = this.lastEventAt(currentTick);
       for (let i = last; i >= Math.max(0, last - MAX_EVENTS_PER_FRAME + 1); i--) {
@@ -764,7 +890,7 @@ export class CombatEffectsRenderer {
     const bolt = shot.weaponItem === 9 || shot.weaponItem === 40;
     const delay = Math.max(0, Math.min(MAX_SHELL_DELAY, shot.shellDelaySeconds ?? (bolt ? 0.70 : 0)));
     const shellAge = age - delay;
-    const showShell = shellAge >= 0 && shellAge < SHELL_SECONDS;
+    const showShell = shellAge >= 0 && shellAge < (this.surfaceQuery === null ? FALLBACK_SHELL_SECONDS : SHELL_SECONDS);
     const suppressed = shot.suppressed ?? (shot.weaponItem === 60 || shot.weaponItem === 61);
     const observed = shot.actorId === frame.povActorId;
     if (age < MUZZLE_ATTACHMENT_SECONDS || showShell) {
@@ -775,10 +901,16 @@ export class CombatEffectsRenderer {
         this.light(frame.cameraPosition, age, suppressed, bolt,
           rifle ? rifleRadiance[observed && frame.viewmodelVisible ? 'viewmodel' : 'world'] : null);
       }
-      if (!observed) this.weaponEffects(this.worldLayer, shot, age, shellAge, showShell, suppressed, bolt);
+      // The POV attachment is in eye space. A casing entering the map uses the
+      // posed world eject attachment and the world depth pass in either camera mode.
+      if (showShell && this.surfaceQuery !== null && (!observed || frame.viewmodelVisible)) {
+        this.casing(this.worldLayer, shot.id, shellAge, shellTick, suppressed, bolt);
+      }
+      const showLocalShell = showShell && this.surfaceQuery === null;
+      if (!observed) this.weaponEffects(this.worldLayer, shot, age, shellAge, shellTick, showLocalShell, suppressed, bolt);
       else if (frame.viewmodelVisible && this.viewLayer !== null) {
         this.resolve(frame, shot, 'viewmodel', shellTick);
-        this.weaponEffects(this.viewLayer, shot, age, shellAge, showShell, suppressed, bolt);
+        this.weaponEffects(this.viewLayer, shot, age, shellAge, shellTick, showLocalShell, suppressed, bolt);
       }
     }
     const trace = shot.trace;
@@ -801,22 +933,37 @@ export class CombatEffectsRenderer {
     frame.resolveAttachments(shot, perspective, this.pose, shellTick);
   }
 
-  private weaponEffects(layer: CombatLayer, shot: CombatShot, age: number, shellAge: number, showShell: boolean, suppressed: boolean, bolt: boolean): void {
+  private weaponEffects(layer: CombatLayer, shot: CombatShot, age: number, shellAge: number, shellTick: number,
+    showShell: boolean, suppressed: boolean, bolt: boolean): void {
     const { id, weaponItem } = shot;
-    const { shell, shellDirection, shellFloorY } = this.pose;
     if (this.pose.hasMuzzle && age < MUZZLE_ATTACHMENT_SECONDS) this.muzzle(layer, id, weaponItem, age, suppressed, bolt);
-    if (showShell && this.pose.hasShell && layer.shells.count < layer.shells.instanceMatrix.count) {
+    if (showShell) this.casing(layer, id, shellAge, shellTick, suppressed, bolt);
+  }
+
+  private casing(layer: CombatLayer, id: number, age: number, tick: number, suppressed: boolean, bolt: boolean): void {
+    if (!this.pose.hasShell || layer.shells.count === layer.shells.instanceMatrix.count) return;
+    const { shell, shellDirection, shellFloorY } = this.pose;
+    const { shellPose: pose } = layer;
+    const scale = bolt ? 1.25 : suppressed ? 0.86 : 1;
+    let path = this.shellPaths.get(id);
+    if (path === undefined) {
       const salt = noise(id, 2);
       this.velocity.copy(shellDirection).normalize().multiplyScalar(48 + 35 * salt);
       this.velocity.y += 23 + 12 * noise(id, 3);
-      const { shellPose: pose } = layer;
-      sampleCombatCasing(shellAge, shell, this.velocity, shellFloorY, pose.position);
-      const spin = Math.min(shellAge, 0.85) * (10 + 14 * salt);
-      pose.rotation.set(spin + salt, spin * 0.7, spin * 1.2 + salt * 6.28);
-      pose.scale.setScalar(bolt ? 1.25 : suppressed ? 0.86 : 1);
-      pose.updateMatrix();
-      layer.shells.setMatrixAt(layer.shells.count++, pose.matrix);
+      if (this.surfaceQuery !== null) {
+        path = simulateCasing(this.surfaceQuery, shell, this.velocity, salt, scale, tick, this.shellTickRate);
+        if (this.shellPaths.size >= MAX_CACHED_SHELLS) this.shellPaths.delete(this.shellPaths.keys().next().value!);
+        this.shellPaths.set(id, path);
+      } else {
+        sampleCombatCasing(age, shell, this.velocity, shellFloorY, pose.position);
+        const spin = Math.min(age, 0.85) * (10 + 14 * salt);
+        pose.rotation.set(spin + salt, spin * 0.7, spin * 1.2 + salt * 6.28);
+      }
     }
+    if (path !== undefined) sampleCasingPath(path, age, pose, this.origin, this.shellRotation);
+    pose.scale.setScalar(scale);
+    pose.updateMatrix();
+    layer.shells.setMatrixAt(layer.shells.count++, pose.matrix);
   }
 
   private muzzle(layer: CombatLayer, id: number, weaponItem: number, age: number, suppressed: boolean, bolt: boolean): void {

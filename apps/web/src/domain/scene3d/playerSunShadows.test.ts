@@ -1,5 +1,5 @@
 import {
-  Bone, BoxGeometry, DepthFormat, Group, LessEqualCompare, Mesh, MeshBasicMaterial, MeshDepthMaterial, PerspectiveCamera, Plane, type Camera,
+  Bone, BoxGeometry, DepthFormat, Group, LessEqualCompare, LinearFilter, Mesh, MeshBasicMaterial, MeshDepthMaterial, PerspectiveCamera, Plane, type Camera,
   Skeleton, SkinnedMesh, UnsignedIntType, Vector3, WebGLRenderTarget, type Material, type Scene, type WebGLRenderer,
 } from 'three';
 import { expect, it, vi } from 'vitest';
@@ -56,15 +56,17 @@ function actor(x = 0, z = -100) {
   return { root, torso, bone, weapon, radius: 28, height: 75, meshes: [{ mesh: torso }, { mesh: weapon }], active: true };
 }
 
-it('initializes the comparison depth attachment even on the first sunless frame', () => {
+it('initializes the comparison atlas for both cascades before the first sunless frame', () => {
   const pass = new PlayerSunShadowPass();
   const gl = gpu();
   const camera = view();
 
   expect(pass.render(gl.renderer, camera, new Vector3())).toBe(false);
   expect(gl.initRenderTarget).toHaveBeenCalledOnce();
-  expect(gl.initRenderTarget.mock.calls[0]?.[0].depthTexture).toBe(pass.uniforms.playerSunShadowDepth.value);
-  expect(pass.depthTexture.compareFunction).toBe(LessEqualCompare);
+  const atlas = gl.initRenderTarget.mock.calls[0]![0];
+  expect([atlas.width, atlas.height]).toEqual([2 * PLAYER_SUN_SHADOW_SIZE, PLAYER_SUN_SHADOW_SIZE]);
+  expect(atlas.depthTexture).toBe(pass.uniforms.playerSunShadowDepth.value);
+  expect(atlas.depthTexture).toMatchObject({ compareFunction: LessEqualCompare, minFilter: LinearFilter, magFilter: LinearFilter });
   expect(pass.uniforms.playerSunShadowEnabled.value).toBe(false);
   expect(gl.render).not.toHaveBeenCalled();
   expect(pass.render(gl.renderer, camera, new Vector3())).toBe(false);
@@ -86,7 +88,9 @@ it('renders the posed POV body and visible held weapon into one reusable depth a
   pass.setCasters([{ ...local, meshes: [local.meshes[0]!, { mesh: local.weapon, depthMaterial: cutoutDepth }] }, other]);
   expect(pass.render(gl.renderer, camera, sun, local.root)).toBe(true);
   const atlas = gl.setRenderTarget.mock.calls[0]![0]!;
-  expect([atlas.width, atlas.height]).toEqual([PLAYER_SUN_SHADOW_SIZE, PLAYER_SUN_SHADOW_SIZE]);
+  expect([atlas.width, atlas.height]).toEqual([2 * PLAYER_SUN_SHADOW_SIZE, PLAYER_SUN_SHADOW_SIZE]);
+  expect(atlas.scissor.toArray()).toEqual([0, 0, PLAYER_SUN_SHADOW_SIZE, PLAYER_SUN_SHADOW_SIZE]);
+  expect(atlas.scissorTest).toBe(true);
   expect(atlas.depthTexture).toBe(pass.depthTexture);
   expect(pass.depthTexture).toMatchObject({ format: DepthFormat, type: UnsignedIntType });
   expect(gl.clear).toHaveBeenCalledExactlyOnceWith(false, true, false);
@@ -179,15 +183,15 @@ it('composites moved and broken props without invalidating the static shadow cac
   map.dynamicRoot.add(placement);
   pass.setWorld(map);
   pass.render(gl.renderer, camera, sun);
-  expect(gl.draws).toEqual([[map.prop], [door]]);
+  expect(gl.draws).toEqual([[map.prop], [door], [map.prop], [door]]);
   placement.rotation.y = Math.PI / 2;
   pass.render(gl.renderer, camera, sun);
-  expect(gl.draws[2]).toEqual([door]);
+  expect(gl.draws.slice(4)).toEqual([[door], [door]]);
   placement.visible = false;
   pass.render(gl.renderer, camera, sun);
-  expect(gl.draws).toHaveLength(3);
-  expect(gl.blitFramebuffer).toHaveBeenCalledTimes(3);
-  expect(map.setView).toHaveBeenCalledOnce();
+  expect(gl.draws).toHaveLength(6);
+  expect(gl.blitFramebuffer).toHaveBeenCalledTimes(6);
+  expect(map.setView).toHaveBeenCalledTimes(2);
   pass.setWorld(null);
   expect(map.dynamicRoot.parent).toBeNull();
   pass.dispose();
@@ -199,12 +203,14 @@ it('casts from the map without actors and reuses the composed depth until it cha
   const map = world();
   pass.setWorld(map);
   expect(pass.render(gl.renderer, view(), sun)).toBe(true);
-  expect(gl.drawn()).toEqual([map.prop]);
-  expect(map.setView).toHaveBeenCalledExactlyOnceWith(gl.render.mock.calls[0]?.[1]);
-  expect(gl.blitFramebuffer).toHaveBeenCalledExactlyOnceWith(0, 0, 2048, 2048, 0, 0, 2048, 2048, 0x100, 0x2600);
+  expect(gl.draws).toEqual([[map.prop], [map.prop]]);
+  expect(map.setView.mock.calls).toEqual(gl.render.mock.calls.map(([, camera]) => [camera]));
+  expect(gl.blitFramebuffer).toHaveBeenCalledTimes(2);
+  expect(gl.blitFramebuffer).toHaveBeenNthCalledWith(1, 0, 0, 2048, 2048, 0, 0, 2048, 2048, 0x100, 0x2600);
+  expect(gl.blitFramebuffer).toHaveBeenNthCalledWith(2, 0, 0, 2048, 2048, 2048, 0, 4096, 2048, 0x100, 0x2600);
   expect(pass.render(gl.renderer, view(), sun)).toBe(true);
-  expect(gl.render).toHaveBeenCalledOnce();
-  expect(gl.blitFramebuffer).toHaveBeenCalledOnce();
+  expect(gl.render).toHaveBeenCalledTimes(2);
+  expect(gl.blitFramebuffer).toHaveBeenCalledTimes(2);
   pass.setWorld(null);
   expect(map.root.parent).toBeNull();
   expect(pass.render(gl.renderer, view(), sun)).toBe(false);
@@ -220,29 +226,64 @@ it('fits the static cache around camera motion and updates skinned poses without
   pass.setWorld(map);
   pass.setCasters([local]);
   expect(pass.render(gl.renderer, camera, sun)).toBe(true);
-  expect(gl.draws).toHaveLength(2);
+  expect(gl.draws).toHaveLength(3);
   expect(gl.draws[0]).toEqual([map.prop]);
   expect(gl.draws[1]?.map((mesh) => mesh.geometry)).toEqual([local.torso.geometry, local.weapon.geometry]);
-  const matrix = pass.uniforms.playerSunShadowMatrix.value.clone();
+  expect(gl.draws[2]).toEqual([map.prop]);
+  const { playerSunShadowMatrix, playerSunShadowNearMatrix, playerSunShadowNearBiasScale, playerSunShadowBiasScale,
+    playerSunShadowViewDepth, playerSunShadowCrossfade } = pass.uniforms;
+  expect(playerSunShadowNearBiasScale.value.x).toBeCloseTo(0.19, 2);
+  expect(playerSunShadowBiasScale.value.x / playerSunShadowNearBiasScale.value.x).toBeGreaterThan(4);
+  const [start, end] = playerSunShadowCrossfade.value.toArray();
+  expect(start).toBeLessThan(end);
+  const ray = camera.getWorldDirection(new Vector3());
+  const point = camera.position.clone().addScaledVector(ray, (start + end) * 0.5);
+  const depth = playerSunShadowViewDepth.value;
+  expect(point.x * depth.x + point.y * depth.y + point.z * depth.z + depth.w).toBeCloseTo((start + end) * 0.5);
+  for (const { value: matrix } of [playerSunShadowMatrix, playerSunShadowNearMatrix]) {
+    const uv = point.clone().applyMatrix4(matrix).toArray();
+    expect(uv.every((coordinate) => coordinate > 0 && coordinate < 1)).toBe(true);
+  }
+  const matrix = playerSunShadowMatrix.value.clone();
+  const near = playerSunShadowNearMatrix.value.clone();
 
   local.root.position.x = 60;
   local.bone.position.y = 12;
+  camera.position.x += playerSunShadowNearBiasScale.value.x * 0.1;
   expect(pass.render(gl.renderer, camera, sun)).toBe(true);
   expect(new Vector3().setFromMatrixPosition(local.bone.matrixWorld).toArray()).toEqual([60, 12, -100]);
-  camera.position.x += 45;
+  expect(playerSunShadowNearMatrix.value).toEqual(near);
+  camera.position.x += 90;
   camera.rotateY(0.1);
   expect(pass.render(gl.renderer, camera, sun)).toBe(true);
-  expect(gl.draws).toHaveLength(4);
-  expect(map.setView).toHaveBeenCalledOnce();
-  expect(gl.clear).toHaveBeenCalledExactlyOnceWith(false, true, false);
-  expect(gl.blitFramebuffer).toHaveBeenCalledTimes(3);
+  expect(map.setView).toHaveBeenCalledTimes(3);
+  expect(playerSunShadowNearMatrix.value).not.toEqual(near);
   expect(gl.getError).toHaveBeenCalledOnce();
-  expect(pass.uniforms.playerSunShadowMatrix.value).toEqual(matrix);
+  expect(playerSunShadowMatrix.value).toEqual(matrix);
 
   local.active = false;
   expect(pass.render(gl.renderer, camera, sun)).toBe(true);
-  expect(gl.draws).toHaveLength(4);
-  expect(gl.blitFramebuffer).toHaveBeenCalledTimes(4);
+  expect(map.setView).toHaveBeenCalledTimes(3);
+  pass.dispose();
+});
+
+it('composites a near actor into both cascades and keeps distant actors in the world cascade', () => {
+  const pass = new PlayerSunShadowPass();
+  const gl = gpu();
+  const camera = view();
+  camera.position.set(0, 64, 0);
+  camera.lookAt(0, 64, -1);
+  const near = actor(0, -40);
+  near.root.visible = false;
+  const far = actor(0, -450);
+  const map = world();
+  pass.setWorld(map);
+  pass.setCasters([near, far]);
+  expect(pass.render(gl.renderer, camera, new Vector3(0, 1, 0), near.root)).toBe(true);
+  expect(gl.draws[1]?.map((mesh) => mesh.geometry)).toEqual([
+    near.torso.geometry, near.weapon.geometry, far.torso.geometry, far.weapon.geometry,
+  ]);
+  expect(gl.draws[3]?.map((mesh) => mesh.geometry)).toEqual([near.torso.geometry, near.weapon.geometry]);
   pass.dispose();
 });
 
@@ -256,23 +297,23 @@ it('invalidates static depth on camera exit, cutaway, sun direction and map repl
   const matrix = pass.uniforms.playerSunShadowMatrix.value.clone();
   camera.position.x += 1000;
   expect(pass.render(gl.renderer, camera, sun)).toBe(true);
-  expect(map.setView).toHaveBeenCalledTimes(2);
+  expect(map.setView).toHaveBeenCalledTimes(4);
   expect(pass.uniforms.playerSunShadowMatrix.value).not.toEqual(matrix);
   map.cut.constant = 10;
   expect(pass.render(gl.renderer, camera, sun)).toBe(true);
-  expect(map.setView).toHaveBeenCalledTimes(3);
+  expect(map.setView).toHaveBeenCalledTimes(6);
   expect(pass.render(gl.renderer, camera, new Vector3(-1, 2.5, -0.7))).toBe(true);
-  expect(map.setView).toHaveBeenCalledTimes(4);
+  expect(map.setView).toHaveBeenCalledTimes(8);
   const replacement = world();
   pass.setWorld(replacement);
   expect(map.root.parent).toBeNull();
   expect(pass.render(gl.renderer, camera, sun)).toBe(true);
-  expect(replacement.setView).toHaveBeenCalledOnce();
-  expect(gl.clear).toHaveBeenCalledTimes(5);
+  expect(replacement.setView).toHaveBeenCalledTimes(2);
+  expect(gl.clear).toHaveBeenCalledTimes(10);
   pass.dispose();
 });
 
-it('uses the fullscreen copy after a rejected depth blit and disposes both targets', () => {
+it('uses the fullscreen copy for both cascades after a rejected depth blit and disposes the targets', () => {
   const pass = new PlayerSunShadowPass();
   const gl = gpu();
   const map = world();
@@ -282,28 +323,29 @@ it('uses the fullscreen copy after a rejected depth blit and disposes both targe
   const camera = view();
   expect(pass.render(gl.renderer, camera, sun)).toBe(true);
   expect(pass.render(gl.renderer, camera, sun)).toBe(true);
-  expect(gl.draws.map((meshes) => meshes.length)).toEqual([1, 1, 2, 1, 2]);
+  expect(gl.draws.map((meshes) => meshes.length)).toEqual([1, 1, 2, 1, 1, 1, 2]);
   expect(gl.blitFramebuffer).toHaveBeenCalledOnce();
   expect(gl.bindFramebuffer).toHaveBeenLastCalledWith(1, null);
   expect(gl.draws[1]?.[0]?.material).toMatchObject({ depthWrite: true, colorWrite: false });
   expect(gl.renderer.getRenderTarget()).toBe(gl.before);
   const targets = new Set(gl.setRenderTarget.mock.calls.map(([target]) => target));
   targets.delete(gl.before);
-  expect(targets.size).toBe(2);
+  expect(targets.size).toBe(3);
   const disposed = vi.fn();
   for (const target of targets) {
-    expect([target!.width, target!.height]).toEqual([PLAYER_SUN_SHADOW_SIZE, PLAYER_SUN_SHADOW_SIZE]);
     target!.addEventListener('dispose', disposed);
   }
-  const [staticTarget, combinedTarget] = targets;
-  expect(staticTarget!.depthTexture!.compareFunction).toBeNull();
-  expect(combinedTarget!.depthTexture).toBe(pass.depthTexture);
-  const quad = gl.draws[1]![0]!;
+  const [staticWorld, combined, staticNear] = targets;
+  expect(staticWorld!.depthTexture!.compareFunction).toBeNull();
+  expect(staticNear!.depthTexture!.compareFunction).toBeNull();
+  expect(combined!.depthTexture).toBe(pass.depthTexture);
   const disposedCopy = vi.fn();
-  quad.geometry.addEventListener('dispose', disposedCopy);
-  (quad.material as Material).addEventListener('dispose', disposedCopy);
+  for (const quad of [gl.draws[1]![0]!, gl.draws[4]![0]!]) {
+    quad.geometry.addEventListener('dispose', disposedCopy);
+    (quad.material as Material).addEventListener('dispose', disposedCopy);
+  }
   pass.dispose();
-  expect(disposed).toHaveBeenCalledTimes(2);
-  expect(disposedCopy).toHaveBeenCalledTimes(2);
+  expect(disposed).toHaveBeenCalledTimes(3);
+  expect(disposedCopy).toHaveBeenCalledTimes(4);
   expect(map.root.parent).toBeNull();
 });

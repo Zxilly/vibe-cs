@@ -1,19 +1,31 @@
 import {
   AlwaysDepth, AttachedBindMode, Box3, Camera, DepthTexture, DoubleSide, Frustum, Group, LessEqualCompare, LinearFilter, Matrix4, Mesh,
   MeshBasicMaterial, MeshDepthMaterial, NearestFilter, OrthographicCamera, PlaneGeometry, RedFormat, Scene, ShaderMaterial,
-  SkinnedMesh, UnsignedIntType, Vector2, Vector3, WebGLRenderTarget,
+  SkinnedMesh, UnsignedIntType, Vector2, Vector3, Vector4, WebGLRenderTarget,
   type Material, type Object3D, type PerspectiveCamera, type Plane, type WebGLRenderer,
 } from 'three';
 import type { MapSceneObjects } from './mapSceneObjects';
 
 export const PLAYER_SUN_SHADOW_SIZE = 2048;
 const receiverDistance = 700;
+const nearReceiverDistance = 144;
+const cascadeCrossfade = 32;
 const shadowReach = 650;
 const padding = 8;
 const extentStep = 32;
 const cacheMargin = 0.125;
 const xyFade = 0.035;
 const depthFade = 0.02;
+const pcfTapCount = 12;
+// Sample all four quadrants first. Continuous penumbrae take the full disk.
+const vogelOrder = [3, 1, 7, 5, 0, 2, 4, 6, 8, 9, 10, 11];
+const vogelTaps = vogelOrder.map((index) => {
+  const radius = Math.sqrt((index + 0.5) / pcfTapCount);
+  const angle = index * Math.PI * (3 - Math.sqrt(5));
+  const x = (radius * Math.cos(angle)).toFixed(6);
+  const y = (radius * Math.sin(angle)).toFixed(6);
+  return `playerSunShadowTap(uvz, slope, bias, atlasOffset, disk * vec2(${x}, ${y}))`;
+});
 
 const clipToTexture = new Matrix4().set(
   0.5, 0, 0, 0.5,
@@ -22,81 +34,77 @@ const clipToTexture = new Matrix4().set(
   0, 0, 0, 1,
 );
 
-/** GLSL declarations. Bind PlayerSunShadowPass.uniforms to the receiver material. */
-export const PLAYER_SUN_SHADOW_UNIFORMS = `
+/** Bind PlayerSunShadowPass.uniforms to the receiver material. */
+export const PLAYER_SUN_SHADOW_GLSL = `
 uniform bool playerSunShadowEnabled;
 uniform highp sampler2DShadow playerSunShadowDepth;
 uniform mat4 playerSunShadowMatrix;
+uniform mat4 playerSunShadowNearMatrix;
 uniform vec2 playerSunShadowBiasScale;
+uniform vec2 playerSunShadowNearBiasScale;
 uniform vec3 playerSunShadowDirection;
 uniform vec3 playerSunShadowRight;
 uniform vec3 playerSunShadowUp;
+uniform vec4 playerSunShadowViewDepth;
+uniform vec2 playerSunShadowCrossfade;
 uniform float playerSunShadowPenumbra;
-`;
 
-/** Complete receiver snippet, including the declarations. */
-export const PLAYER_SUN_SHADOW_GLSL = PLAYER_SUN_SHADOW_UNIFORMS + `
-float playerSunShadowTap(vec2 pixel, vec3 projected, vec2 gradient, float bias) {
-  vec2 uv = (pixel + 0.5) / ${PLAYER_SUN_SHADOW_SIZE}.0;
-  float depth = projected.z + dot(gradient, uv - projected.xy) - bias;
-  return textureLod(playerSunShadowDepth, vec3(uv, depth), 0.0);
+float playerSunShadowTap(vec3 uvz, vec2 slope, float bias, float atlasOffset, vec2 offset) {
+  const float texel = 1.0 / ${PLAYER_SUN_SHADOW_SIZE}.0;
+  vec2 uv = uvz.xy + offset * texel;
+  // Keep the bilinear footprint inside this cascade at the atlas seam.
+  uv.x = clamp(uv.x, texel * 0.5, 1.0 - texel * 0.5) * 0.5 + atlasOffset;
+  return textureLod(playerSunShadowDepth, vec3(uv, uvz.z + dot(slope, offset) - bias), 0.0);
 }
-float playerSunShadowRow(vec4 columns, float row, vec4 weights, vec3 projected, vec2 gradient, float bias) {
-  return dot(weights, vec4(
-    playerSunShadowTap(vec2(columns.x, row), projected, gradient, bias),
-    playerSunShadowTap(vec2(columns.y, row), projected, gradient, bias),
-    playerSunShadowTap(vec2(columns.z, row), projected, gradient, bias),
-    playerSunShadowTap(vec2(columns.w, row), projected, gradient, bias)
-  ));
+
+float filterPlayerSunShadow(vec3 uvz, vec2 scale, vec2 receiverSlope, float rotation, float atlasOffset) {
+  vec2 slope = receiverSlope * scale.y;
+  // The hardware compares all four bilinear neighbors at one depth. Allow for
+  // their half-texel footprint as well as the receiver-plane depth at each tap.
+  float bias = 0.12 * scale.y + 0.5 * dot(abs(slope), vec2(1.0));
+  float radius = clamp(playerSunShadowPenumbra / scale.x, 0.85, 4.0);
+  vec2 axis = vec2(cos(rotation), sin(rotation)) * radius;
+  mat2 disk = mat2(axis, vec2(-axis.y, axis.x));
+  float sum = ${vogelTaps.slice(0, 4).join(' +\n    ')};
+  if (sum == 0.0 || sum == 4.0) return sum * 0.25;
+  float edgeWeight = smoothstep(0.0, 0.75, min(sum, 4.0 - sum));
+  float coarseVisibility = sum * 0.25;
+  sum += ${vogelTaps.slice(4).join(' +\n    ')};
+  return mix(coarseVisibility, sum / ${pcfTapCount}.0, edgeWeight);
 }
+
+float playerSunShadowCoverage(vec3 uvz) {
+  vec3 edge = min(uvz, vec3(1.0) - uvz);
+  return smoothstep(0.0, ${xyFade}, min(edge.x, edge.y)) * smoothstep(0.0, ${depthFade}, edge.z);
+}
+
 float samplePlayerSunShadow(vec3 worldPos, vec3 worldNormal) {
   if (!playerSunShadowEnabled) return 1.0;
   float noL = clamp(dot(worldNormal, playerSunShadowDirection), 0.0, 1.0);
   if (noL <= 0.0) return 1.0;
-  vec3 biased = worldPos + worldNormal * playerSunShadowBiasScale.x * mix(0.25, 0.08, noL);
-  vec3 uvz = (playerSunShadowMatrix * vec4(biased, 1.0)).xyz;
-  vec3 edge = min(uvz, vec3(1.0) - uvz);
-  if (min(edge.x, min(edge.y, edge.z)) <= 0.0) return 1.0;
-  // Compare at each texel's depth on the geometric receiver plane. A single
-  // reference depth for the entire filter shadows sloped, sun-facing floors.
-  vec2 slope = vec2(dot(worldNormal, playerSunShadowRight), dot(worldNormal, playerSunShadowUp));
-  vec2 gradient = clamp(slope / noL, -4.0, 4.0) * (${PLAYER_SUN_SHADOW_SIZE}.0 * playerSunShadowBiasScale.y);
-  float bias = playerSunShadowBiasScale.y * mix(0.35, 0.12, noL);
-  vec2 coordinate = uvz.xy * ${PLAYER_SUN_SHADOW_SIZE}.0 - 0.5;
-  vec2 pixel = floor(coordinate);
-  vec2 weight = fract(coordinate);
-  float visible;
-  if (playerSunShadowPenumbra > 1.0) {
-    // A wider footprint still compares at texel centers. Filtering between
-    // centers would compare both texels at the same depth on a sloped surface.
-    vec4 offsets = vec4(-1, 0, 1, 2) * ceil(playerSunShadowPenumbra * 0.5);
-    vec4 columns = pixel.x + offsets;
-    vec4 rows = pixel.y + offsets;
-    vec4 x = max(vec4(1.0) - abs(columns - coordinate.x) / playerSunShadowPenumbra, vec4(0.0));
-    vec4 y = max(vec4(1.0) - abs(rows - coordinate.y) / playerSunShadowPenumbra, vec4(0.0));
-    x /= dot(x, vec4(1.0));
-    y /= dot(y, vec4(1.0));
-    visible = dot(y, vec4(
-      playerSunShadowRow(columns, rows.x, x, uvz, gradient, bias),
-      playerSunShadowRow(columns, rows.y, x, uvz, gradient, bias),
-      playerSunShadowRow(columns, rows.z, x, uvz, gradient, bias),
-      playerSunShadowRow(columns, rows.w, x, uvz, gradient, bias)
-    ));
-  } else if (abs(gradient.x) < 1e-6) {
-    // At constant depth along a row, the comparison sampler provides X filtering.
-    vec2 row = vec2(coordinate.x, pixel.y);
-    float low = playerSunShadowTap(row, uvz, gradient, bias);
-    float high = playerSunShadowTap(row + vec2(0, 1), uvz, gradient, bias);
-    visible = mix(low, high, weight.y);
-  } else {
-    float a = playerSunShadowTap(pixel, uvz, gradient, bias);
-    float b = playerSunShadowTap(pixel + vec2(1, 0), uvz, gradient, bias);
-    float c = playerSunShadowTap(pixel + vec2(0, 1), uvz, gradient, bias);
-    float d = playerSunShadowTap(pixel + vec2(1, 1), uvz, gradient, bias);
-    visible = mix(mix(a, b, weight.x), mix(c, d, weight.x), weight.y);
+  vec2 slope = clamp(vec2(dot(worldNormal, playerSunShadowRight), dot(worldNormal, playerSunShadowUp)) / noL, -4.0, 4.0);
+  vec3 normalOffset = worldNormal * mix(0.38, 0.08, noL);
+  // Keep the rotation stable across frames, including paused/replayed frames.
+  float rotation = 6.2831853 * fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+  float nearWeight = 0.0;
+  float nearVisibility = 1.0;
+  float viewDepth = dot(vec4(worldPos, 1.0), playerSunShadowViewDepth);
+  if (playerSunShadowCrossfade.y > 0.0 && viewDepth < playerSunShadowCrossfade.y) {
+    vec3 uvz = (playerSunShadowNearMatrix * vec4(worldPos + normalOffset * playerSunShadowNearBiasScale.x, 1.0)).xyz;
+    nearWeight = (1.0 - smoothstep(playerSunShadowCrossfade.x, playerSunShadowCrossfade.y, viewDepth))
+      * playerSunShadowCoverage(uvz);
+    if (nearWeight > 0.0) {
+      nearVisibility = filterPlayerSunShadow(uvz, playerSunShadowNearBiasScale, slope, rotation, 0.5);
+      if (nearWeight >= 1.0) return nearVisibility;
+    }
   }
-  float coverage = smoothstep(0.0, ${xyFade}, min(edge.x, edge.y)) * smoothstep(0.0, ${depthFade}, edge.z);
-  return mix(1.0, visible, coverage);
+  vec3 uvz = (playerSunShadowMatrix * vec4(worldPos + normalOffset * playerSunShadowBiasScale.x, 1.0)).xyz;
+  float coverage = playerSunShadowCoverage(uvz);
+  float visibility = 1.0;
+  if (coverage > 0.0) {
+    visibility = mix(1.0, filterPlayerSunShadow(uvz, playerSunShadowBiasScale, slope, rotation, 0.0), coverage);
+  }
+  return mix(visibility, nearVisibility, nearWeight);
 }
 `;
 
@@ -136,10 +144,10 @@ function visibleFromRoot(mesh: Object3D, root: Object3D): boolean {
   return true;
 }
 
-function shadowTarget(): WebGLRenderTarget {
-  const depthTexture = new DepthTexture(PLAYER_SUN_SHADOW_SIZE, PLAYER_SUN_SHADOW_SIZE, UnsignedIntType);
+function shadowTarget(width = PLAYER_SUN_SHADOW_SIZE): WebGLRenderTarget {
+  const depthTexture = new DepthTexture(width, PLAYER_SUN_SHADOW_SIZE, UnsignedIntType);
   depthTexture.minFilter = depthTexture.magFilter = NearestFilter;
-  return new WebGLRenderTarget(PLAYER_SUN_SHADOW_SIZE, PLAYER_SUN_SHADOW_SIZE, {
+  return new WebGLRenderTarget(width, PLAYER_SUN_SHADOW_SIZE, {
     format: RedFormat, minFilter: NearestFilter, magFilter: NearestFilter, depthTexture,
   });
 }
@@ -150,14 +158,15 @@ class ShadowDepthCopy {
   private readonly camera = new Camera();
   private readonly quad: Mesh<PlaneGeometry, ShaderMaterial>;
 
-  constructor(depth: DepthTexture) {
+  constructor(depth: DepthTexture, atlasX: number) {
     this.quad = new Mesh(new PlaneGeometry(2, 2), new ShaderMaterial({
-      uniforms: { staticDepth: { value: depth } },
+      uniforms: { staticDepth: { value: depth }, atlasX: { value: atlasX } },
       vertexShader: 'void main() { gl_Position = vec4(position.xy, 0.0, 1.0); }',
       fragmentShader: `
         uniform highp sampler2D staticDepth;
+        uniform int atlasX;
         void main() {
-          gl_FragDepth = texelFetch(staticDepth, ivec2(gl_FragCoord.xy), 0).r;
+          gl_FragDepth = texelFetch(staticDepth, ivec2(gl_FragCoord.xy) - ivec2(atlasX, 0), 0).r;
           gl_FragColor = vec4(0.0);
         }
       `,
@@ -177,43 +186,67 @@ class ShadowDepthCopy {
   }
 }
 
+class ShadowCascade {
+  readonly matrix = { value: new Matrix4() };
+  readonly biasScale = { value: new Vector2() };
+  readonly camera = new OrthographicCamera();
+  readonly cachedReceivers = new Box3();
+  staticTarget: WebGLRenderTarget | null = null;
+  staticFramebuffer: WebGLFramebuffer | null = null;
+  depthCopy: ShadowDepthCopy | null = null;
+  staticValid = false;
+  combinedIsStatic = false;
+
+  constructor(readonly atlasX: number) {}
+
+  invalidate(): void {
+    this.staticValid = this.combinedIsStatic = false;
+  }
+
+  dispose(): void {
+    this.depthCopy?.dispose();
+    this.staticTarget?.dispose();
+  }
+}
+
 /**
- * Composite cached map depth and posed actors on the same 2048² texel grid.
+ * Composite cached map depth and posed actors on two texel-snapped grids.
  * Register on actor/weapon-set changes.
  * Shadow-only meshes share skeletons and geometry and leave the color graph untouched.
  */
 export class PlayerSunShadowPass {
-  private readonly combinedTarget = shadowTarget();
+  // A single comparison sampler leaves texture units available to map materials.
+  private readonly combinedTarget = shadowTarget(PLAYER_SUN_SHADOW_SIZE * 2);
+  private readonly worldCascade = new ShadowCascade(0);
+  private readonly nearCascade = new ShadowCascade(PLAYER_SUN_SHADOW_SIZE);
+  private readonly cascades = [this.worldCascade, this.nearCascade];
+  private readonly right = new Vector3();
+  private readonly up = new Vector3();
   readonly depthTexture = this.combinedTarget.depthTexture!;
   readonly uniforms = {
     playerSunShadowEnabled: { value: false },
     playerSunShadowDepth: { value: this.depthTexture },
-    playerSunShadowMatrix: { value: new Matrix4() },
-    playerSunShadowBiasScale: { value: new Vector2() },
+    playerSunShadowMatrix: this.worldCascade.matrix,
+    playerSunShadowBiasScale: this.worldCascade.biasScale,
+    playerSunShadowNearMatrix: this.nearCascade.matrix,
+    playerSunShadowNearBiasScale: this.nearCascade.biasScale,
     playerSunShadowDirection: { value: new Vector3() },
-    playerSunShadowRight: { value: new Vector3() },
-    playerSunShadowUp: { value: new Vector3() },
-    playerSunShadowPenumbra: { value: 1 },
+    playerSunShadowRight: { value: this.right },
+    playerSunShadowUp: { value: this.up },
+    playerSunShadowViewDepth: { value: new Vector4() },
+    playerSunShadowCrossfade: { value: new Vector2() },
+    playerSunShadowPenumbra: { value: 0 },
   };
   private readonly actorScene = new Scene();
   private readonly staticScene = new Scene();
   private readonly actorMeshes = new Group();
   private world: MapSceneObjects['sunCasters'] | null = null;
-  private staticTarget: WebGLRenderTarget | null = null;
-  private staticFramebuffer: WebGLFramebuffer | null = null;
-  private depthCopy: ShadowDepthCopy | null = null;
   private blitSupported: boolean | undefined;
   private cacheRenderer: WebGLRenderer | null = null;
   private readonly cachedSun = new Vector3();
-  private readonly cachedReceivers = new Box3();
-  private staticValid = false;
-  private combinedIsStatic = false;
   private readonly cutPlanes = new Map<Plane, Plane>();
-  private readonly camera = new OrthographicCamera();
   private readonly depthMaterial = new MeshDepthMaterial({ side: DoubleSide, colorWrite: false });
   private readonly materialCache = new Map<MeshBasicMaterial, MeshDepthMaterial>();
-  private readonly right = new Vector3();
-  private readonly up = new Vector3();
   private readonly point = new Vector3();
   private readonly cornerRay = new Vector3();
   private readonly viewPoint = new Vector3();
@@ -229,11 +262,15 @@ export class PlayerSunShadowPass {
   constructor() {
     this.depthTexture.compareFunction = LessEqualCompare;
     this.depthTexture.minFilter = this.depthTexture.magFilter = LinearFilter;
+    this.combinedTarget.scissorTest = true;
     this.actorScene.add(this.actorMeshes);
+    this.setAngularDiameter(0.53);
   }
 
   setAngularDiameter(degrees: number): void {
-    this.uniforms.playerSunShadowPenumbra.value = Math.tan(degrees * Math.PI / 360) / Math.tan(0.53 * Math.PI / 360);
+    // Convert the angular radius to a world-space footprint at a representative
+    // caster distance, then convert to texels independently in each cascade.
+    this.uniforms.playerSunShadowPenumbra.value = 150 * Math.tan(degrees * Math.PI / 360);
   }
 
   setWorld(world: MapSceneObjects['sunCasters'] | null): void {
@@ -255,7 +292,7 @@ export class PlayerSunShadowPass {
       world.root.traverse(registerPlanes);
       world.dynamicRoot.traverse(registerPlanes);
     }
-    this.staticValid = this.combinedIsStatic = false;
+    for (const cascade of this.cascades) cascade.invalidate();
     this.uniforms.playerSunShadowEnabled.value = false;
   }
 
@@ -301,12 +338,14 @@ export class PlayerSunShadowPass {
   /** sunDirection points from a receiver towards the sun, in Three world space. */
   render(renderer: WebGLRenderer, camera: PerspectiveCamera, sunDirection: Vector3, povRoot: Object3D | null = null): boolean {
     if (this.cacheRenderer !== renderer) {
-      // WebGL validates active shadow samplers even when the shader skips sampling.
+      // Initialize both atlas regions before a draw that skips sun sampling.
       renderer.initRenderTarget(this.combinedTarget);
+      for (const cascade of this.cascades) {
+        cascade.staticFramebuffer = null;
+        cascade.invalidate();
+      }
       this.cacheRenderer = renderer;
-      this.staticFramebuffer = null;
       this.blitSupported = undefined;
-      this.staticValid = this.combinedIsStatic = false;
     }
     const { playerSunShadowEnabled: enabled, playerSunShadowDirection: { value: sun } } = this.uniforms;
     enabled.value = false;
@@ -318,9 +357,49 @@ export class PlayerSunShadowPass {
     this.right.cross(sun).normalize();
     this.up.crossVectors(sun, this.right);
     this.lightBasis.makeBasis(this.right, this.up, sun);
-    this.fitReceiverBounds(camera);
+    camera.updateWorldMatrix(true, false);
     this.receiverFrustum.setFromProjectionMatrix(this.viewProjection.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
+    const view = camera.matrixWorldInverse.elements;
+    this.uniforms.playerSunShadowViewDepth.value.set(-view[2]!, -view[6]!, -view[10]!, -view[14]!);
+    const split = this.world === null ? 0 : Math.min(nearReceiverDistance, camera.far);
+    this.uniforms.playerSunShadowCrossfade.value.set(Math.max(0, split - cascadeCrossfade), split);
 
+    let projectionChanged = !this.cachedSun.equals(sun);
+    for (const [plane, cached] of this.cutPlanes) {
+      if (cached.equals(plane)) continue;
+      cached.copy(plane);
+      projectionChanged = true;
+    }
+    if (projectionChanged) {
+      for (const cascade of this.cascades) cascade.invalidate();
+      this.cachedSun.copy(sun);
+    }
+    const previousTarget = renderer.getRenderTarget();
+    const previousFace = renderer.getActiveCubeFace();
+    const previousMip = renderer.getActiveMipmapLevel();
+    const autoClear = renderer.autoClear;
+    const xr = renderer.xr.enabled;
+    renderer.xr.enabled = false;
+    renderer.autoClear = false;
+    try {
+      this.fitReceiverBounds(camera, receiverDistance);
+      const hasWorldDepth = this.renderCascade(renderer, this.worldCascade, sun, povRoot);
+      if (split > 0) {
+        this.fitReceiverBounds(camera, split);
+        this.renderCascade(renderer, this.nearCascade, sun, povRoot);
+      }
+      enabled.value = hasWorldDepth;
+      return hasWorldDepth;
+    } finally {
+      if (renderer.getRenderTarget() !== previousTarget) renderer.setRenderTarget(previousTarget, previousFace, previousMip);
+      renderer.autoClear = autoClear;
+      renderer.xr.enabled = xr;
+    }
+  }
+
+  private renderCascade(
+    renderer: WebGLRenderer, cascade: ShadowCascade, sun: Vector3, povRoot: Object3D | null,
+  ): boolean {
     this.casterMin.setScalar(Infinity);
     this.casterMax.setScalar(-Infinity);
     let hasCaster = false;
@@ -366,75 +445,55 @@ export class PlayerSunShadowPass {
       this.casterMin.min(this.point.set(x - dx, y - dy, z - dz));
       this.casterMax.max(this.point.set(x + dx, y + dy, z + dz));
     }
-    if (this.world === null && !hasCaster) return false;
     const world = this.world;
+    if (world === null && !hasCaster) return false;
     const hasMovingDepth = hasCaster || (world?.dynamicRoot.children.some((prop) => prop.visible) ?? false);
-    if (world === null) this.fitShadowCamera(false);
-    const redrawStatic = world !== null && !this.canReuseStatic(sun);
-    if (world !== null && !redrawStatic && !hasMovingDepth && this.combinedIsStatic) {
-      enabled.value = true;
-      return true;
-    }
+    if (world === null) {
+      this.fitShadowCamera(cascade, false);
+      this.bindCascade(renderer, cascade);
+      renderer.clear(false, true, false);
+    } else {
+      const redrawStatic = !cascade.staticValid || !cascade.cachedReceivers.containsPoint(this.receiverMin)
+        || !cascade.cachedReceivers.containsPoint(this.receiverMax);
+      if (!redrawStatic && !hasMovingDepth && cascade.combinedIsStatic) return true;
 
-    const previousTarget = renderer.getRenderTarget();
-    const previousFace = renderer.getActiveCubeFace();
-    const previousMip = renderer.getActiveMipmapLevel();
-    const autoClear = renderer.autoClear;
-    const xr = renderer.xr.enabled;
-    renderer.xr.enabled = false;
-    renderer.autoClear = false;
-    try {
-      if (world === null) {
-        renderer.setRenderTarget(this.combinedTarget);
+      const staticTarget = cascade.staticTarget ??= shadowTarget();
+      if (redrawStatic) {
+        cascade.invalidate();
+        this.fitShadowCamera(cascade, true);
+        world.setView(cascade.camera);
+        renderer.setRenderTarget(staticTarget);
         renderer.clear(false, true, false);
-      } else {
-        const staticTarget = this.staticTarget ??= shadowTarget();
-        if (redrawStatic) {
-          this.staticValid = this.combinedIsStatic = false;
-          this.fitShadowCamera(true);
-          world.setView(this.camera);
-          renderer.setRenderTarget(staticTarget);
-          renderer.clear(false, true, false);
-          renderer.render(this.staticScene, this.camera);
-          const gl = renderer.getContext() as WebGL2RenderingContext;
-          if (this.staticFramebuffer === null && typeof gl.blitFramebuffer === 'function') {
-            this.staticFramebuffer = gl.getParameter(gl.DRAW_FRAMEBUFFER_BINDING) as WebGLFramebuffer;
-          }
-          this.cachedSun.copy(sun);
-          for (const [plane, cached] of this.cutPlanes) cached.copy(plane);
-          this.staticValid = true;
+        renderer.render(this.staticScene, cascade.camera);
+        const gl = renderer.getContext() as WebGL2RenderingContext;
+        if (cascade.staticFramebuffer === null && typeof gl.blitFramebuffer === 'function') {
+          cascade.staticFramebuffer = gl.getParameter(gl.DRAW_FRAMEBUFFER_BINDING) as WebGLFramebuffer;
         }
-        this.combinedIsStatic = false;
-        this.copyStaticDepth(renderer, staticTarget.depthTexture!);
-        this.combinedIsStatic = !hasMovingDepth;
+        cascade.staticValid = true;
       }
-      if (hasMovingDepth) renderer.render(this.actorScene, this.camera);
-    } finally {
-      renderer.setRenderTarget(previousTarget, previousFace, previousMip);
-      renderer.autoClear = autoClear;
-      renderer.xr.enabled = xr;
+      cascade.combinedIsStatic = false;
+      this.copyStaticDepth(renderer, cascade, staticTarget.depthTexture!);
+      cascade.combinedIsStatic = !hasMovingDepth;
     }
-    enabled.value = true;
+    if (hasMovingDepth) renderer.render(this.actorScene, cascade.camera);
     return true;
   }
 
-  private canReuseStatic(sun: Vector3): boolean {
-    if (!this.staticValid || !this.cachedSun.equals(sun)
-      || !this.cachedReceivers.containsPoint(this.receiverMin) || !this.cachedReceivers.containsPoint(this.receiverMax)) return false;
-    for (const [plane, cached] of this.cutPlanes) if (!cached.equals(plane)) return false;
-    return true;
+  private bindCascade(renderer: WebGLRenderer, cascade: ShadowCascade): void {
+    const { combinedTarget: target } = this;
+    target.viewport.set(cascade.atlasX, 0, PLAYER_SUN_SHADOW_SIZE, PLAYER_SUN_SHADOW_SIZE);
+    target.scissor.copy(target.viewport);
+    renderer.setRenderTarget(target);
   }
 
-  private copyStaticDepth(renderer: WebGLRenderer, depth: DepthTexture): void {
-    // Initialize the destination attachment and apply its full-size viewport/scissor.
-    renderer.setRenderTarget(this.combinedTarget);
-    if (this.staticFramebuffer === null) return;
-    if (this.blitSupported !== false) {
+  private copyStaticDepth(renderer: WebGLRenderer, cascade: ShadowCascade, depth: DepthTexture): void {
+    this.bindCascade(renderer, cascade);
+    if (cascade.staticFramebuffer !== null && this.blitSupported !== false) {
       const gl = renderer.getContext() as WebGL2RenderingContext;
       const size = PLAYER_SUN_SHADOW_SIZE;
-      renderer.state.bindFramebuffer(gl.READ_FRAMEBUFFER, this.staticFramebuffer);
+      renderer.state.bindFramebuffer(gl.READ_FRAMEBUFFER, cascade.staticFramebuffer);
       try {
-        gl.blitFramebuffer(0, 0, size, size, 0, 0, size, size, gl.DEPTH_BUFFER_BIT, gl.NEAREST);
+        gl.blitFramebuffer(0, 0, size, size, cascade.atlasX, 0, cascade.atlasX + size, size, gl.DEPTH_BUFFER_BIT, gl.NEAREST);
         // Probe this format pair once. Avoid synchronizing with the GPU on cache hits.
         this.blitSupported ??= gl.getError() === gl.NO_ERROR;
       } finally {
@@ -442,18 +501,17 @@ export class PlayerSunShadowPass {
       }
       if (this.blitSupported) return;
     }
-    (this.depthCopy ??= new ShadowDepthCopy(depth)).render(renderer);
+    (cascade.depthCopy ??= new ShadowDepthCopy(depth, cascade.atlasX)).render(renderer);
   }
 
   private toLightSpace(point: Vector3): void {
     point.set(point.dot(this.right), point.dot(this.up), point.dot(this.uniforms.playerSunShadowDirection.value));
   }
 
-  private fitReceiverBounds(camera: PerspectiveCamera): void {
-    camera.updateWorldMatrix(true, false);
+  private fitReceiverBounds(camera: PerspectiveCamera, distance: number): void {
     this.receiverMin.setScalar(Infinity);
     this.receiverMax.setScalar(-Infinity);
-    const far = Math.min(camera.far, Math.max(receiverDistance, camera.near));
+    const far = Math.min(camera.far, Math.max(distance, camera.near));
     for (let y = -1; y <= 1; y += 2) for (let x = -1; x <= 1; x += 2) {
       this.cornerRay.set(x, y, 0).applyMatrix4(camera.projectionMatrixInverse);
       for (let plane = 0; plane < 2; plane++) {
@@ -466,8 +524,8 @@ export class PlayerSunShadowPass {
     }
   }
 
-  private fitShadowCamera(withWorld: boolean): void {
-    const { camera } = this;
+  private fitShadowCamera(cascade: ShadowCascade, withWorld: boolean): void {
+    const { camera } = cascade;
     const min = withWorld ? this.receiverMin : this.casterMin;
     const max = withWorld ? this.receiverMax : this.casterMax;
     const span = Math.max(max.x - min.x, max.y - min.y);
@@ -486,18 +544,14 @@ export class PlayerSunShadowPass {
     camera.quaternion.setFromRotationMatrix(this.lightBasis);
     camera.updateProjectionMatrix();
     camera.updateMatrixWorld();
-    const shadowMatrix = this.uniforms.playerSunShadowMatrix.value;
-    shadowMatrix.copy(clipToTexture).multiply(camera.projectionMatrix).multiply(camera.matrixWorldInverse);
-    const m = shadowMatrix.elements;
-    this.uniforms.playerSunShadowRight.value.set(m[0]!, m[4]!, m[8]!).normalize();
-    this.uniforms.playerSunShadowUp.value.set(m[1]!, m[5]!, m[9]!).normalize();
-    this.uniforms.playerSunShadowBiasScale.value.set(texel, texel / (camera.far - camera.near));
+    cascade.matrix.value.copy(clipToTexture).multiply(camera.projectionMatrix).multiply(camera.matrixWorldInverse);
+    cascade.biasScale.value.set(texel, texel / (camera.far - camera.near));
     if (withWorld) {
       // Keep active receivers clear of the fade and retain the full upstream caster reach.
       const interior = extent * (0.5 - xyFade) - texel;
       const depthInset = (camera.far - camera.near) * depthFade + texel;
-      this.cachedReceivers.min.set(x - interior, y - interior, z - camera.far + depthInset);
-      this.cachedReceivers.max.set(x + interior, y + interior, z - camera.near - Math.max(shadowReach, depthInset));
+      cascade.cachedReceivers.min.set(x - interior, y - interior, z - camera.far + depthInset);
+      cascade.cachedReceivers.max.set(x + interior, y + interior, z - camera.near - Math.max(shadowReach, depthInset));
     }
   }
 
@@ -505,9 +559,7 @@ export class PlayerSunShadowPass {
     this.setWorld(null);
     this.setCasters([]);
     this.cacheRenderer = null;
-    this.staticFramebuffer = null;
-    this.depthCopy?.dispose();
-    this.staticTarget?.dispose();
+    for (const cascade of this.cascades) cascade.dispose();
     this.combinedTarget.dispose();
     this.depthMaterial.dispose();
   }

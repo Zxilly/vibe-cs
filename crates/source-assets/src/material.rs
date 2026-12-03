@@ -44,6 +44,8 @@ pub(crate) struct SelfIllumParams<T> {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct FoliageParams<T> {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) surface: Option<surface::FoliageSurface>,
     pub(crate) transmissive_texture: Option<T>,
     pub(crate) use_albedo_for_transmissive: bool,
     pub(crate) backface_ndotl: bool,
@@ -602,6 +604,7 @@ impl<'a> Params<'a> {
             }
         };
         Ok(FoliageParams {
+            surface: surface::foliage(self)?,
             transmissive_texture: self.texture_path("g_tTransmissiveColor")?,
             use_albedo_for_transmissive: self.flag("F_USE_ALBEDO_FOR_TRANSMISSIVE")?,
             backface_ndotl: self.flag("F_TRANSMISSIVE_BACKFACE_NDOTL")?,

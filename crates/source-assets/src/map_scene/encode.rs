@@ -792,6 +792,7 @@ impl Writer {
             .as_ref()
             .map(|effect| -> Result<_> {
                 Ok(FoliageParams {
+                    surface: effect.surface.clone(),
                     transmissive_texture: self
                         .optional_texture(effect.transmissive_texture.as_deref(), Slot::Colour)?,
                     use_albedo_for_transmissive: effect.use_albedo_for_transmissive,

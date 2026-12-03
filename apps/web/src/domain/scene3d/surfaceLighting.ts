@@ -4,6 +4,9 @@ export const SURFACE_LIGHTING = `
 vec3 mappedSurfaceNormal(vec2 encoded, vec2 uv, vec3 n, vec3 dx, vec3 dy) {
   vec2 hemi = vec2(encoded.x + encoded.y - 256.0 / 255.0, encoded.y - encoded.x);
   vec3 mapN = vec3(hemi, 1.0 - abs(hemi.x) - abs(hemi.y));
+  #ifdef MAP_FOLIAGE_SURFACE
+    mapN.xy *= foliageNormalRoughness.x;
+  #endif
   vec2 du = dFdx(uv);
   vec2 dv = dFdy(uv);
   float det = du.x * dv.y - du.y * dv.x;
@@ -12,7 +15,11 @@ vec3 mappedSurfaceNormal(vec2 encoded, vec2 uv, vec3 n, vec3 dx, vec3 dy) {
   if (det == 0.0 || length2 == 0.0) return n;
   // Retain handedness on mirrored islands and on the back of a two-sided face.
   tangent *= sign(det) * inversesqrt(length2);
-  vec3 bitangent = cross(n, tangent) * sign(det);
+  float handedness = sign(det);
+  #ifdef MAP_FOLIAGE_KEEP_BACKFACE_NORMAL
+    handedness *= gl_FrontFacing ? 1.0 : -1.0;
+  #endif
+  vec3 bitangent = cross(n, tangent) * handedness;
   return normalize(tangent * mapN.x + bitangent * mapN.y + n * mapN.z);
 }
 

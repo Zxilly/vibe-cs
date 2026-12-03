@@ -356,19 +356,24 @@ export function createSurfaceMaterial(batch: MapBatch, pass: SurfacePass, gridDi
   const surfaceUniforms = bindSurfaceMaps(data, batch, pass.texture, pass.whiteOcclusion, defines,
     volumes === undefined ? undefined : (index) => volumes[index]!);
   const hasNormal = Object.keys(defines).some((name) => name.startsWith('SURFACE_NORMAL_') || name.startsWith('DETAIL_NORMAL_'));
+  const foliage = 'MAP_FOLIAGE_SURFACE' in defines;
+  if (foliage && batch.lightmapUvs === null && batch.light !== null && 'actorProbeBoxCount' in pass.uniforms) {
+    define('MAP_FOLIAGE_PROBES');
+  }
   // Water and the tangent-frame shaders also use the original view-space varying.
   if (!hasNormal && parallax === null && water === null) define('MAP_WORLD_VIEW');
   if (alpha === 'cutout' && hasNormal) {
     define('MAP_SPECULAR_AA');
   }
-  if (batch.lightmapUvs !== null && 'directionalMap' in pass.uniforms && hasNormal) {
+  if (!foliage && batch.lightmapUvs !== null && 'directionalMap' in pass.uniforms && hasNormal) {
     define('MAP_DIRECTIONAL_LIGHTMAP');
   }
   // Layered terrain can fill WebGL2's 16 fragment texture units by itself.
-  if (pass.reflective && (water !== null || glass !== null || alpha === 'opaque' && !pass.sky && !batch.overlay && blend === null
+  if (pass.reflective && (water !== null || glass !== null || (alpha === 'opaque' || foliage && alpha === 'cutout')
+    && !pass.sky && !batch.overlay && blend === null
     && ('MAP_METALNESS' in defines || hasNormal))) {
     define('MAP_LOCAL_REFLECTION');
-    if (water === null && glass === null && 'mapBrdf' in pass.uniforms) define('MAP_ENVIRONMENT_BRDF');
+    if (!foliage && water === null && glass === null && 'mapBrdf' in pass.uniforms) define('MAP_ENVIRONMENT_BRDF');
   }
   const moving = base.animation !== null || base.scroll[0] !== 0 || base.scroll[1] !== 0;
   const surfaceMotion = moving && !layered && 'MAP_SURFACE_LAYERS' in defines ? new Vector4() : null;

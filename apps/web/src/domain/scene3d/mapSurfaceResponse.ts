@@ -2,6 +2,7 @@ import { RedFormat, Vector4, type Data3DTexture, type Texture } from 'three';
 
 import type { MapBatch, MapMaterial } from '../../data/mapSceneBinary';
 import type { Uniforms } from './mapSceneMaterials';
+import { bindFoliageShading, FOLIAGE_NORMAL_GLSL, FOLIAGE_REFLECTION_GLSL } from './mapFoliageShading';
 import { SURFACE_LIGHTING } from './surfaceLighting';
 
 type Defines = Record<string, string | number>;
@@ -55,15 +56,7 @@ function bindMaterialEffects(
 
   const foliage = effects.foliage;
   if (foliage == null) return;
-  if (foliage.backfaceNdotl && (batch.light !== null || batch.lightmapUvs !== null)) {
-    if (foliage.useAlbedoForTransmissive) {
-      defines['MAP_FOLIAGE_TRANSMISSIVE'] = '';
-      defines['MAP_FOLIAGE_TRANSMISSIVE_ALBEDO'] = '';
-    } else if (foliage.transmissiveTexture !== null) {
-      defines['MAP_FOLIAGE_TRANSMISSIVE'] = '';
-      uniforms['foliageTransmissiveMap'] = { value: texture(foliage.transmissiveTexture, true) };
-    }
-  }
+  bindFoliageShading(material, batch, texture, defines, uniforms);
   if (foliage.wind === null || foliage.noiseMap === null || batch.colors === null || windVolume === undefined) return;
   defines['MAP_FOLIAGE_WIND'] = '';
   uniforms['foliageWindNoise'] = { value: windVolume(foliage.noiseMap) };
@@ -385,6 +378,7 @@ vec2 surfaceCoord(vec2 uv, vec3 rows[2]) {
   #endif
   return result;
 }
+${FOLIAGE_NORMAL_GLSL}${FOLIAGE_REFLECTION_GLSL}
 ${hasNormal ? SURFACE_LIGHTING + MAP_DIRECT_SPECULAR : ''}
 ${hasDetailNormal || defines['MAP_PARALLAX'] !== undefined || defines['MAP_DIRECTIONAL_LIGHTMAP'] !== undefined ? TANGENT_FRAME : ''}
 ${hasDetailNormal ? DETAIL_NORMAL : ''}
@@ -414,6 +408,9 @@ vec3 shadeMappedSurface(vec3 albedo, vec3 normal, float metalness) {
     directional = mapDirectionalLightmap(texture2D(directionalMap, vLightmapUv).rgb, tangentNormal);
   #endif
   vec4 light = mapLighting(directional);
+  #ifdef MAP_FOLIAGE_PROBES
+    light = mapFoliageProbeLight(light, normal);
+  #endif
   float noL = max(dot(mappedNormal, sunDirection), 0.0);
   float sunVisibility = mapSunVisibility(light.a, noL, normal);
   vec3 diffuse = albedo * (1.0 - metalness);
@@ -422,7 +419,9 @@ vec3 shadeMappedSurface(vec3 albedo, vec3 normal, float metalness) {
   vec3 indirect = diffuse * light.rgb * occlusion;
   ${hasNormal ? `
   vec3 view = normalize(vMapView) * mat3(viewMatrix);
-  #ifdef MAP_SPECULAR_AA
+  #if defined(MAP_FOLIAGE_SURFACE)
+    roughness = mapFoliageRoughness(roughness, normal);
+  #elif defined(MAP_SPECULAR_AA)
     vec3 nx = dFdx(mappedNormal), ny = dFdy(mappedNormal);
     float variance = min(0.25 * (dot(nx, nx) + dot(ny, ny)), 0.18);
     roughness = sqrt(min(1.0, roughness * roughness + variance));
@@ -430,12 +429,20 @@ vec3 shadeMappedSurface(vec3 albedo, vec3 normal, float metalness) {
   roughness = clamp(roughness, 0.0, 1.0);
   roughnessForLocal = roughness;
   vec3 f0 = mix(vec3(mapReflectance), albedo, metalness);
-  direct += specularWeight * mapSunSpecular(mappedNormal, view, noL, roughness, f0);
+  #ifdef MAP_FOLIAGE_SURFACE
+    direct += occlusion * specularWeight * mapFoliageSunSpecular(mappedNormal, view, roughness, f0);
+  #else
+    direct += specularWeight * mapSunSpecular(mappedNormal, view, noL, roughness, f0);
+  #endif
   #ifdef MAP_GLASS
     mapGlassNormal = mappedNormal;
     mapPaneRoughness = mix(mapGlassRoughness, roughness, specularWeight);
   #elif defined(MAP_LOCAL_REFLECTION)
     if (specularWeight > 0.001) {
+      #ifdef MAP_FOLIAGE_SURFACE
+        indirect += occlusion * specularWeight * mapFoliageReflection(mappedNormal, view, roughness, f0,
+          sunColor * noL * sunVisibility, light.rgb);
+      #else
       #ifdef MAP_ENVIRONMENT_BRDF
         vec3 multi;
         vec3 single = mapEnvironmentBrdf(f0, dot(mappedNormal, view), roughness, multi) * specularWeight;
@@ -448,6 +455,7 @@ vec3 shadeMappedSurface(vec3 albedo, vec3 normal, float metalness) {
       #endif
       vec3 reflected = sampleSurfaceReflection(mapWorldPosition(), ray, mappedNormal, roughness, metalness, light.rgb);
       indirect = indirect * max(1.0 - single - multi, 0.0) + (single * reflected + multi * light.rgb) * occlusion;
+      #endif
     }
   #endif` : ''}
   vec3 result = indirect + direct * sunColor * (noL * sunVisibility) + diffuse * mapPointLighting(mappedNormal);

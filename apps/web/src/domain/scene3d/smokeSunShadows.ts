@@ -1,4 +1,5 @@
-import { DataArrayTexture, LinearFilter, RGFormat, Vector3 } from 'three';
+import { Box3, DataArrayTexture, Frustum, LinearFilter, MathUtils, Matrix4, RGFormat, Vector3,
+  type Camera, type Scene } from 'three';
 
 import type { SmokeFieldFrame } from './smokeField';
 import { SMOKE_CELL, SMOKE_EDGE, type SmokeVoxelRuns } from './smokeGrid';
@@ -9,6 +10,9 @@ const TILE_EDGE = 48;
 const TILE_BYTES = TILE_EDGE ** 2 * 2;
 const RECENT_PROJECTIONS = 64;
 const MAX_CASTERS = 16;
+const CAP_FADE_MARGIN = 0.25;
+const VISIBILITY_FADE = 4 * SMOKE_CELL;
+const DISTANCE_SCALE = (8 * SMOKE_CELL) ** 2;
 const CORNER_EDGE = SMOKE_EDGE + 1;
 const CORNER_PLANE = CORNER_EDGE ** 2;
 const CORE_HIT_DENSITY = 0.025;
@@ -24,6 +28,11 @@ interface ShadowProjection {
 interface ShadowTile extends ShadowProjection {
   readonly id: string;
   readonly field: SmokeFieldFrame;
+}
+
+interface Caster {
+  readonly id: string;
+  readonly volume: SmokeVolume;
 }
 
 interface CachedProjection extends ShadowProjection {
@@ -81,6 +90,26 @@ function sampleDensity(grid: Readonly<Uint32Array>, x: number, y: number, z: num
   return mix(front, back, fz) / 255;
 }
 
+/** Fractional journal voxels need scalar storage until the final atlas encode. */
+function writeBlendedGrid(grid: Float64Array, runs: SmokeVoxelRuns): void {
+  grid.fill(0);
+  for (const [start, count, density] of runs) grid.fill(density, start, start + count);
+}
+
+function sampleBlendedDensity(grid: Float64Array, x: number, y: number, z: number): number {
+  const sx = x - 0.5, sy = y - 0.5, sz = z - 0.5;
+  const ix = Math.floor(sx), iy = Math.floor(sy), iz = Math.floor(sz);
+  const clamp = (cell: number) => Math.max(0, Math.min(SMOKE_EDGE - 1, cell));
+  const x0 = clamp(ix), x1 = clamp(ix + 1), fx = sx - ix, fy = sy - iy;
+  const y0 = clamp(iy) * SMOKE_EDGE, y1 = clamp(iy + 1) * SMOKE_EDGE;
+  const z0 = clamp(iz) * SMOKE_EDGE ** 2, z1 = clamp(iz + 1) * SMOKE_EDGE ** 2;
+  const front = mix(mix(grid[z0 + y0 + x0]!, grid[z0 + y0 + x1]!, fx),
+    mix(grid[z0 + y1 + x0]!, grid[z0 + y1 + x1]!, fx), fy);
+  const back = mix(mix(grid[z1 + y0 + x0]!, grid[z1 + y0 + x1]!, fx),
+    mix(grid[z1 + y1 + x0]!, grid[z1 + y1 + x1]!, fx), fy);
+  return mix(front, back, sz - iz) / 255;
+}
+
 function fitShadowBounds(runs: SmokeVoxelRuns, basis: readonly [Vector3, Vector3, Vector3]) {
   const minimum: [number, number, number] = [Infinity, Infinity, Infinity];
   const maximum = [-Infinity, -Infinity, -Infinity];
@@ -134,17 +163,29 @@ function distanceToCellFace(at: number, direction: number, inverse: number): num
 
 function projectVoxels(
   field: SmokeFieldFrame, volume: SmokeVolume, core: Uint32Array, expanded: Uint32Array,
+  blendedCore: Float64Array, blendedExpanded: Float64Array,
   basis: readonly [Vector3, Vector3, Vector3], pixels: Uint8Array, layer: number,
 ): ShadowProjection {
   const [u, v, sun] = basis;
   const { x: sunX, y: sunY, z: sunZ } = sun;
   const bounds = fitShadowBounds(field.core, basis);
   const { minimum, maximum, minX, minY, minZ, maxX, maxY, maxZ } = bounds;
-  const history = volume.densityTexture.image.data as Uint8Array;
-  const endpoint = volume.fieldMix < 0.5 ? 0 : 1;
-  writeCornerGrid(history, endpoint + 2, core, bounds);
-  if (field.expanded === field.core) expanded = core;
-  else writeCornerGrid(history, endpoint, expanded, bounds);
+  const endpoint = volume.shadowChannel;
+  const sameChannels = field.expanded === field.core;
+  let sampleCore: (x: number, y: number, z: number) => number;
+  let sampleExpanded: typeof sampleCore;
+  if (endpoint === null) {
+    writeBlendedGrid(blendedCore, field.core);
+    if (!sameChannels) writeBlendedGrid(blendedExpanded, field.expanded);
+    sampleCore = (x, y, z) => sampleBlendedDensity(blendedCore, x, y, z);
+    sampleExpanded = sameChannels ? sampleCore : (x, y, z) => sampleBlendedDensity(blendedExpanded, x, y, z);
+  } else {
+    const history = volume.densityTexture.image.data as Uint8Array;
+    writeCornerGrid(history, endpoint + 2, core, bounds);
+    if (!sameChannels) writeCornerGrid(history, endpoint, expanded, bounds);
+    sampleCore = (x, y, z) => sampleDensity(core, x, y, z);
+    sampleExpanded = sameChannels ? sampleCore : (x, y, z) => sampleDensity(expanded, x, y, z);
+  }
   // Keep a transparent border around each tile for bilinear filtering.
   const du = (maximum[0]! - minimum[0]) / (TILE_EDGE - 2);
   const dv = (maximum[1]! - minimum[1]) / (TILE_EDGE - 2);
@@ -186,7 +227,7 @@ function projectVoxels(
       let depth = exit;
       // The native depth pass traverses from the sun to the first core hit.
       while (depth > entry) {
-        if (sampleDensity(core, originX + sunX * depth, originY + sunY * depth, originZ + sunZ * depth)
+        if (sampleCore(originX + sunX * depth, originY + sunY * depth, originZ + sunZ * depth)
           > CORE_HIT_DENSITY) break;
         if (nextX <= nextY && nextX <= nextZ) {
           depth = exit - nextX;
@@ -206,7 +247,7 @@ function projectVoxels(
       for (let tap = 0; tap < 4; tap++) {
         const at = depth - tap * BLOCKER_SAMPLE_STEP;
         if (at < entry) break;
-        density += sampleDensity(expanded, originX + sunX * at, originY + sunY * at, originZ + sunZ * at);
+        density += sampleExpanded(originX + sunX * at, originY + sunY * at, originZ + sunZ * at);
       }
       const pixel = planeStart + 2 * (x + TILE_EDGE * y);
       const weight = Math.min(1, 6 * density);
@@ -225,6 +266,8 @@ function projectVoxels(
 export class SmokeSunShadows {
   private readonly cornerGrid = new Uint32Array(CORNER_PLANE * (SMOKE_EDGE + 2));
   private readonly expandedCornerGrid = new Uint32Array(CORNER_PLANE * (SMOKE_EDGE + 2));
+  private readonly blendedCore = new Float64Array(SMOKE_EDGE ** 3);
+  private readonly blendedExpanded = new Float64Array(SMOKE_EDGE ** 3);
   private readonly tiles = Array<ShadowTile | null>(MAX_CASTERS).fill(null);
   private recentProjections = new WeakMap<SmokeVoxelRuns, CachedProjection>();
   private readonly recentSlots: CachedProjection[] = [];
@@ -234,6 +277,14 @@ export class SmokeSunShadows {
   private readonly sun = new Vector3();
   private readonly sourcePosition = new Vector3();
   private readonly basis = [this.u, this.v, this.sun] as const;
+  private readonly frustum = new Frustum();
+  private readonly viewProjection = new Matrix4();
+  private readonly eye = new Vector3();
+  private readonly bounds = new Box3();
+  private readonly point = new Vector3();
+  private readonly casters: Caster[] = [];
+  private renderScene: Scene | null = null;
+  private detachFromScene: (() => void) | undefined;
 
   readonly uniforms = {
     smokeShadowAtlas: { value: null as DataArrayTexture | null },
@@ -247,6 +298,8 @@ export class SmokeSunShadows {
 
   setSun(direction: Point3 | null): void {
     this.uniforms.smokeShadowCount.value = 0;
+    this.setRenderScene(null);
+    this.casters.length = 0;
     this.tiles.fill(null);
     this.recentProjections = new WeakMap();
     this.recentSlots.length = 0;
@@ -262,24 +315,92 @@ export class SmokeSunShadows {
   }
 
   update(volumes: ReadonlyMap<string, SmokeVolume>): void {
-    if (this.sun.lengthSq() === 0) return;
+    this.casters.length = 0;
+    const lit = this.sun.lengthSq() > 0;
+    for (const [id, volume] of volumes) {
+      volume.replayId = id;
+      if (lit && volume.object.visible && volume.hasShadowField) this.casters.push({ id, volume });
+    }
+    if (!lit) return;
+
+    // An over-budget frame needs the current camera before the map's opaque
+    // pass. On paused playback this hook also runs for camera-only movement.
+    let scene: Scene | null = null;
+    if (this.casters.length > MAX_CASTERS) {
+      let root = this.casters[0]!.volume.object;
+      while (root.parent !== null) root = root.parent;
+      if ((root as Scene).isScene) scene = root as Scene;
+    }
+    this.setRenderScene(scene);
+    if (scene === null) this.projectCasters();
+  }
+
+  private setRenderScene(scene: Scene | null): void {
+    if (scene === this.renderScene) return;
+    this.detachFromScene?.();
+    this.detachFromScene = undefined;
+    this.renderScene = scene;
+    if (scene === null) return;
+    const before = scene.onBeforeRender;
+    const render: Scene['onBeforeRender'] = (...args) => {
+      before.apply(scene, args);
+      const [, , camera] = args;
+      this.projectCasters(camera);
+    };
+    scene.onBeforeRender = render;
+    this.detachFromScene = () => {
+      if (scene.onBeforeRender === render) scene.onBeforeRender = before;
+    };
+  }
+
+  private casterScore(volume: SmokeVolume, camera: Camera | undefined): number {
+    const density = volume.opacity ** 2 * volume.shadowDensity;
+    if (camera === undefined) return density;
+    const { min, max } = volume.depthBounds(this.bounds);
+    let visibility = Infinity;
+    for (const plane of this.frustum.planes) {
+      const { x, y, z } = plane.normal;
+      const support = this.point.set(x < 0 ? min.x : max.x, y < 0 ? min.y : max.y, z < 0 ? min.z : max.z);
+      visibility = Math.min(visibility, plane.distanceToPoint(support));
+    }
+    // Offscreen smoke can still cast into the view. Weight its edge smoothly
+    // as the camera moves and favor nearby optical mass.
+    const inView = MathUtils.smoothstep(visibility, -VISIBILITY_FADE, VISIBILITY_FADE);
+    const distance = this.point.setFromMatrixPosition(volume.object.matrixWorld).distanceToSquared(this.eye);
+    return density * (0.25 + 0.75 * inView) / (1 + distance / DISTANCE_SCALE);
+  }
+
+  private projectCasters(camera?: Camera): void {
+    let selected: readonly Caster[] = this.casters;
+    let weights: ReadonlyMap<string, number> | undefined;
+    if (selected.length > MAX_CASTERS) {
+      if (camera !== undefined) {
+        this.frustum.setFromProjectionMatrix(this.viewProjection.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
+        this.eye.setFromMatrixPosition(camera.matrixWorld);
+      }
+      const ranked = selected.map(caster => ({ ...caster, score: this.casterScore(caster.volume, camera) }));
+      ranked.sort((a, b) => b.score - a.score || (a.id > b.id ? -1 : Number(a.id < b.id)));
+      const cutoff = ranked[MAX_CASTERS]!.score;
+      const top = ranked.slice(0, MAX_CASTERS);
+      // Every cloud tied at the boundary must reach zero before it can be
+      // evicted. This also covers multi-way ties and reverse seeks.
+      const capWeights = new Map(top.map(({ id, score }) => [id,
+        cutoff > 0 ? MathUtils.smoothstep(score, cutoff, cutoff * (1 + CAP_FADE_MARGIN)) : 1]));
+      weights = capWeights;
+      selected = camera === undefined ? selected.filter(({ id }) => capWeights.has(id)) : top;
+    }
     const uniforms = this.uniforms;
     let count = 0;
     let changed = false;
+    const live = new Set(selected.map(caster => caster.id));
     for (let layer = 0; layer < MAX_CASTERS; layer += 1) {
       const tile = this.tiles[layer];
-      if (tile) {
-        const volume = volumes.get(tile.id);
-        if (!volume?.object.visible || !volume.shadowField?.core.length) this.tiles[layer] = null;
-      }
+      if (tile && !live.has(tile.id)) this.tiles[layer] = null;
     }
-    for (const [id, volume] of volumes) {
-      const field = volume.shadowField;
-      if (!volume.object.visible || !field?.core.length) continue;
-      if (count === MAX_CASTERS) break;
+    for (const { id, volume } of selected) {
+      const field = volume.shadowField!;
       let layer = this.tiles.findIndex((tile) => tile?.id === id);
       if (layer === -1) layer = this.tiles.indexOf(null);
-      if (layer === -1) continue;
       const atlas = uniforms.smokeShadowAtlas.value ??= this.createAtlas();
       let tile = this.tiles[layer];
       if (tile?.field.core !== field.core || tile.field.expanded !== field.expanded) {
@@ -301,7 +422,7 @@ export class SmokeSunShadows {
       const depths = uniforms.smokeShadowDepths.value;
       depths[at] = this.sun.dot(source) + minimum[2];
       depths[at + 1] = inverseSpan[2];
-      depths[at + 2] = volume.opacity ** 2;
+      depths[at + 2] = volume.opacity ** 2 * (weights?.get(id) ?? 1);
       depths[at + 3] = layer;
       count += 1;
     }
@@ -318,7 +439,9 @@ export class SmokeSunShadows {
       return { minimum: previous.minimum, inverseSpan: previous.inverseSpan };
     }
 
-    const projection = projectVoxels(field, volume, this.cornerGrid, this.expandedCornerGrid, this.basis, pixels, layer);
+    const projection = projectVoxels(field, volume, this.cornerGrid, this.expandedCornerGrid,
+      this.blendedCore, this.blendedExpanded, this.basis, pixels, layer);
+    if (volume.shadowChannel === null) return projection;
     const slot = this.nextProjectionSlot;
     const replaced = this.recentSlots[slot];
     const discarded = replaced?.expanded.deref();

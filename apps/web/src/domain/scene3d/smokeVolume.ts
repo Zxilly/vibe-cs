@@ -6,7 +6,7 @@ import type { ReplayBulletTrace } from '../../shared/desktop/dto';
 import type { MapLightProbe } from '../../data/mapSceneBinary';
 import { smokeLightField } from './smokeLightProbe';
 import { SmokeBulletChannels, SMOKE_BULLET_LIMIT } from './smokeBulletChannels';
-import { SMOKE_BRICK_MASK_WORDS, SMOKE_CELL as CELL, SMOKE_EDGE as EDGE, writeSmokeBrickMask } from './smokeGrid';
+import { SMOKE_BRICK_MASK_WORDS, SMOKE_CELL as CELL, SMOKE_EDGE as EDGE, writeSmokeBrickMask, type SmokeVoxelRuns } from './smokeGrid';
 import type { SmokeFieldFrame, SmokeFieldSample } from './smokeField';
 import type { Point3 } from './sceneMath';
 import type { SmokeBlastLight } from './smokeBlast';
@@ -20,6 +20,47 @@ const NO_TINT: Point3 = [1, 1, 1];
 const LUMA: Point3 = [0.2125, 0.7154, 0.0721];
 const luminance = ([red, green, blue]: Point3) => red * LUMA[0] + green * LUMA[1] + blue * LUMA[2];
 const VOLUME_BRIGHTNESS = luminance(DEFAULT_VOLUME_TINT);
+const coreMass = new WeakMap<SmokeVoxelRuns, number>();
+
+function densityMass(runs: SmokeVoxelRuns): number {
+  let mass = coreMass.get(runs);
+  if (mass === undefined) {
+    mass = runs.reduce((sum, [, count, density]) => sum + count * density, 0);
+    coreMass.set(runs, mass);
+  }
+  return mass;
+}
+
+function sameRuns(a: SmokeVoxelRuns, b: SmokeVoxelRuns): boolean {
+  return a === b || a.length === b.length && a.every(([start, count, density], i) => {
+    const other = b[i]!;
+    return start === other[0] && count === other[1] && density === other[2];
+  });
+}
+
+/** Sweep run boundaries, treating gaps in either journal endpoint as zero density. */
+function blendRuns(from: SmokeVoxelRuns, to: SmokeVoxelRuns, blend: number): SmokeVoxelRuns {
+  if (from === to) return from;
+  const result: [number, number, number][] = [];
+  let i = 0, j = 0;
+  let at = Math.min(from[0]?.[0] ?? Infinity, to[0]?.[0] ?? Infinity);
+  while (at < Infinity) {
+    const a = from[i], b = to[j];
+    const aStart = a?.[0] ?? Infinity, bStart = b?.[0] ?? Infinity;
+    const aEnd = a ? aStart + a[1] : Infinity, bEnd = b ? bStart + b[1] : Infinity;
+    const next = Math.min(at < aStart ? aStart : aEnd, at < bStart ? bStart : bEnd);
+    const density = MathUtils.lerp(at < aStart ? 0 : a![2], at < bStart ? 0 : b![2], blend);
+    if (density > 0) {
+      const last = result.at(-1);
+      if (last && last[0] + last[1] === at && last[2] === density) last[1] += next - at;
+      else result.push([at, next - at, density]);
+    }
+    at = next;
+    if (at === aEnd) i++;
+    if (at === bEnd) j++;
+  }
+  return result;
+}
 
 /**
  * The installed smoke shader blends luminance-matched tint into the scattered
@@ -62,7 +103,10 @@ export class SmokeVolume {
     occupiedMax: { value: new Vector3() },
   };
   readonly object = new Object3D();
+  replayId = '';
   private sample: SmokeFieldSample | null = null;
+  private sameShadowEndpoints = false;
+  private shadowBlend: { phase: number; field: SmokeFieldFrame } | undefined;
   private previousColor: Point3 | undefined;
 
   constructor() {
@@ -91,10 +135,43 @@ export class SmokeVolume {
   }
 
   get fieldMix(): number { return this.uniform.fieldMix.value; }
+  get shadowChannel(): 0 | 1 | null {
+    const phase = Math.fround(this.fieldMix);
+    if (phase === 1) return 1;
+    return phase === 0 || this.sameShadowEndpoints ? 0 : null;
+  }
+
+  get hasShadowField(): boolean {
+    const sample = this.sample;
+    if (!sample) return false;
+    const channel = this.shadowChannel;
+    return (channel !== 1 && sample.previous.core.length > 0) || (channel !== 0 && sample.current.core.length > 0);
+  }
+
+  get shadowDensity(): number {
+    const sample = this.sample!;
+    const channel = this.shadowChannel;
+    if (channel === 0) return densityMass(sample.previous.core);
+    if (channel === 1) return densityMass(sample.current.core);
+    return MathUtils.lerp(densityMass(sample.previous.core), densityMass(sample.current.core), Math.fround(this.fieldMix));
+  }
+
   get shadowField(): SmokeFieldFrame | undefined {
-    // The shadow atlas uses a journal endpoint. The visible field can still
-    // interpolate on the GPU without a new shadow projection every frame.
-    return this.fieldMix < 0.5 ? this.sample?.previous : this.sample?.current;
+    const sample = this.sample;
+    if (!sample) return undefined;
+    const channel = this.shadowChannel;
+    if (channel !== null) return channel === 0 ? sample.previous : sample.current;
+    // Match the phase stored in the Float32 GPU record without quantizing the
+    // interpolated voxels back to bytes before projection.
+    const phase = Math.fround(this.fieldMix);
+    if (this.shadowBlend?.phase !== phase) {
+      const { previous, current } = sample;
+      const core = blendRuns(previous.core, current.core, phase);
+      const expanded = previous.core === previous.expanded && current.core === current.expanded
+        ? core : blendRuns(previous.expanded, current.expanded, phase);
+      this.shadowBlend = { phase, field: { core, expanded } };
+    }
+    return this.shadowBlend.field;
   }
 
   setBlastLight(blast: SmokeBlastLight | null): void {
@@ -143,6 +220,9 @@ export class SmokeVolume {
     if (this.sample?.previous.core === previous.core && this.sample.previous.expanded === previous.expanded
       && this.sample.current.core === current.core && this.sample.current.expanded === current.expanded) return;
     this.sample = sample;
+    this.shadowBlend = undefined;
+    this.sameShadowEndpoints = sameRuns(previous.core, current.core)
+      && (previous.expanded === previous.core && current.expanded === current.core || sameRuns(previous.expanded, current.expanded));
     this.history.fill(0);
     const channels = [previous.expanded, current.expanded, previous.core, current.core];
     for (const [channel, spans] of channels.entries()) {

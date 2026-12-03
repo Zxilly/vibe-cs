@@ -436,13 +436,6 @@ vec4 mapLighting(float directional) {
     float unbaked = probes > 0.0
       ? 1.0 - smoothstep(1.0 / 1024.0, 1.0 / 256.0, max(max(baked.r, baked.g), baked.b) / probes)
       : 0.0;
-    #ifndef MAP_WATER
-      // The lightmap has finer sun occlusion than the vertex probes. Calibrate
-      // the baked diffuse response where those probes still see the sun but
-      // the atlas places the receiver in a cast shadow.
-      float shadowed = (1.0 - smoothstep(0.0, 0.45, baked.a)) * smoothstep(0.1, 0.45, vMapLight.a);
-      baked.rgb *= mix(1.0, 0.63, shadowed);
-    #endif
     return vec4(mix(baked.rgb * directional, vMapLight.rgb, unbaked), baked.a);
   #elif defined(MAP_LIGHT_VERTEX)
     return vMapLight;

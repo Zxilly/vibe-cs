@@ -15,7 +15,7 @@ import { CombatEffectsRenderer, replayCombatEvents, type CombatShot, type Resolv
 import { buildMapSurfaceQuery, createMapSceneObjects, type MapSceneObjects } from './mapSceneObjects';
 import { PlayerFigures, type PlayerFigure, type PlayerModels } from './playerFigures';
 import { C4_ITEM, grenadeItem } from './playerLooks';
-import { setPlayerAtmosphere } from './playerMaterials';
+import { setPlayerAtmosphere, setPlayerBakedLocalLights } from './playerMaterials';
 import { PlayerSunShadowPass, type PlayerSunShadowCaster, type PlayerSunShadowMesh } from './playerSunShadows';
 import { PovScreenOverlayPass, POV_WEAPON_ZOOM, povZoomFov, solvePovCameraAngles, solvePovEyeHeight, solveViewmodelBobAndSway, type PovScreenOverlay } from './povOptics';
 import { FirstPersonViewmodelRenderer } from './viewmodelRenderer';
@@ -360,6 +360,7 @@ export class Scene3DRenderer {
     this.figures.setLighting(lighting, probes);
     this.figures.setLightProbeVolume(null);
     setPlayerAtmosphere(this.figures.uniforms, this.map);
+    setPlayerBakedLocalLights(this.figures.uniforms, this.map?.bakedLocalLights ?? null);
     this.sunDirection.set(0, 0, 0);
     if (lighting?.sunColor.some((channel) => channel > 0)) this.sunDirection.fromArray(sourcePoint(lighting.sunDirection));
     this.effects.setLighting(lighting);
@@ -620,16 +621,20 @@ export class Scene3DRenderer {
         const optics = POV_WEAPON_ZOOM[item];
         const zoom = pov.zoomLevel || (pov.scoped ? 1 : 0);
         const scoped = optics?.hideViewModelWhenZoomed === true && zoom > 0;
+        const scopeTransition = optics === undefined ? undefined : this.povZoomTransition(state, player, tick, item, zoom);
         const angles = solvePovCameraAngles(player.yaw, player.pitch, pov.aimPunchPitch, pov.aimPunchYaw);
         this.camera.position.fromArray(sourcePoint(player.position));
         this.camera.position.y += solvePovEyeHeight(player.duck, pov.eyeOffsetZ);
         this.camera.up.set(0, 1, 0);
         this.direction.fromArray(playerDirection(angles.yaw, angles.pitch));
-        this.camera.fov = verticalFov(pov.fovOverride ?? povZoomFov(item, zoom));
+        const targetFov = povZoomFov(item, zoom);
+        this.camera.fov = verticalFov(pov.fovOverride !== null && pov.fovOverride !== targetFov
+          ? pov.fovOverride : povZoomFov(item, zoom, scopeTransition));
         this.povPlayer = player;
         const speed = this.updatePovSway(state, player, tick);
         this.povOverlay = {
           hideViewModelWhenZoomed: scoped, scopeAlpha: scoped ? 1 : 0,
+          ...(scopeTransition === undefined ? {} : { scopeTransition }),
           flashRemaining: pov.flashRemaining, flashMaxAlpha: pov.flashMaxAlpha,
           scopeInaccuracy: player.motion?.airborne ? 1 : 0, movement: Math.min(1, speed / 250),
         };
@@ -652,6 +657,24 @@ export class Scene3DRenderer {
       ? cutawayHeight(player.position[2], 64 - 16 * player.duck, this.heightGrid.origin, this.heightGrid.step)
       : NO_CUTAWAY;
     return true;
+  }
+
+  private povZoomTransition(state: Scene3DState, player: ReplayPlayerRecord, tick: number, item: number, toLevel: number) {
+    const duration = POV_WEAPON_ZOOM[item]!.zoomTime[toLevel] ?? 0;
+    const earliest = tick - duration * state.tickRate;
+    for (let index = frameIndexAtTick(state.frames, tick); index > 0; index -= 1) {
+      const changeTick = state.frames[index]!.tick;
+      if (changeTick <= earliest) break;
+      const previous = state.frames[index - 1]!;
+      if (changeTick - previous.tick > duration * state.tickRate) break;
+      const before = previous.players.find((entry) => entry.id === player.id);
+      if (!before?.alive || before.weapon_item !== item || before.motion?.pawn_entity !== player.motion?.pawn_entity
+        || before.motion?.active_weapon_entity !== player.motion?.active_weapon_entity) break;
+      const pov = replayPlayerPov(before);
+      const fromLevel = pov.zoomLevel || (pov.scoped ? 1 : 0);
+      if (fromLevel !== toLevel) return { item, toLevel, fromLevel, elapsedSeconds: (tick - changeTick) / state.tickRate };
+    }
+    return undefined;
   }
 
   private updatePovSway(state: Scene3DState, player: ReplayPlayerRecord, tick: number): number {
@@ -907,7 +930,8 @@ export class Scene3DRenderer {
       if (usePost) this.post!.setAmbientOcclusionDepth(opaqueDepth, this.camera);
       if (viewmodelVisible) this.viewmodel!.render(this.renderer, width, height);
       if (usePost) this.post!.present(this.renderer, effectsBloom ? this.effects.bloomScene : null, this.camera, this.exposureStep(state, tick));
-      if (this.povOverlay !== null && (this.povOverlay.scopeAlpha > 0 || this.povOverlay.flashRemaining > 0)) {
+      if (this.povOverlay !== null && (this.povOverlay.scopeAlpha > 0 || this.povOverlay.scopeTransition !== undefined
+        || this.povOverlay.flashRemaining > 0)) {
         if (this.overlay === null) {
           this.overlay = new PovScreenOverlayPass();
           this.overlay.setNativeSprites(this.nativeSprites);

@@ -263,6 +263,7 @@ export interface MapSceneObjects {
   readonly extensions: ReadonlySet<string>;
   /** Shared GPU resources, valid for the lifetime of these map objects. */
   readonly localIbl: Uniforms;
+  readonly bakedLocalLights: ReturnType<typeof createBakedLocalLightUniforms>['uniforms'] | null;
   readonly fog: Uniforms;
   readonly environmentBrdf: Texture | null;
   /** Resolved opaque HDR color and standard perspective depth, in framebuffer pixels. */
@@ -746,6 +747,7 @@ export function createMapSceneObjects(
     background,
     extensions,
     localIbl,
+    bakedLocalLights: localLights?.uniforms ?? null,
     fog,
     environmentBrdf: brdf,
     waterOpaqueScene,

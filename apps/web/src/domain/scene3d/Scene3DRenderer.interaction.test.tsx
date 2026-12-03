@@ -7,6 +7,7 @@ import {
   type PerspectiveCamera, type Scene, type Texture, type Vector4, type WebGLProgramParametersWithUniforms, type WebGLRenderer, type WebGLRenderTarget,
 } from 'three';
 
+import { replayMotion } from '../../test/fixtures/matchAnalysis';
 import { fixedSmoke } from '../../test/fixtures/smokeField';
 import type { MapAlphaMode, MapScene, MapWater } from '../../data/mapSceneBinary';
 import { readPlayerKit, readSkinnedModel } from '../../data/playerAssetBinary';
@@ -15,6 +16,7 @@ import type { CameraSample, ReplayFrameRecord, ReplayPlayerRecord } from '../../
 import { roofClearance } from './mapRoof';
 import { PlayerFigures, type PlayerModels } from './playerFigures';
 import { Scene3DRenderer } from './Scene3DRenderer';
+import { verticalFov } from './sceneMath';
 import { SourceExposure } from './sourceExposure';
 import type { Scene3DState } from './types';
 
@@ -143,6 +145,24 @@ it('changes the real projection and restores a full viewport outside camera mode
   expect(gpu.viewport).toHaveBeenLastCalledWith(0, 0, 800, 600);
 });
 
+it('evaluates scope transitions from fractional replay ticks after forward and reverse seeks', () => {
+  const controller = create();
+  const player = { ...frames[0]!.players[0]!, weapon_item: 9 };
+  const zoomFrames = [0, 1, 0].map((zoom, index) => ({ ...frames[0]!, tick: 100 + index * 2,
+    players: [{ ...player, motion: replayMotion({ zoom_level: zoom, scoped: zoom > 0, fov_override: zoom === 1 ? 40 : null }) }] }));
+  const at = (tick: number) => {
+    controller.setState({ ...state, frames: zoomFrames, cameraSamples: null, tick });
+    frame();
+    return controller['camera'].fov;
+  };
+  expect(at(102)).toBeCloseTo(verticalFov(90));
+  expect(at(103.6)).toBeCloseTo(verticalFov(65));
+  expect(at(105.6)).toBeCloseTo(verticalFov(65));
+  expect(controller['povOverlay']?.scopeTransition).toMatchObject({ fromLevel: 1, toLevel: 0 });
+  expect(at(108)).toBeCloseTo(verticalFov(90));
+  expect(at(103.6)).toBeCloseTo(verticalFov(65));
+});
+
 it('coalesces owner time changes before drawing and reports readiness only after submission', () => {
   let tick = 100;
   const presented = vi.fn();
@@ -226,6 +246,24 @@ function mapScene(): MapScene {
     sky: null, backdrop: null, actorLighting: null, hasLightProbes: false,
   };
 }
+
+it('shares the active map lights with player materials and clears the binding on map unload', () => {
+  const controller = create();
+  const lighting = controller['figures'].uniforms;
+  controller.setMap({ ...mapScene(), bakedLocalLights: [{
+    kind: 'Omni', position: [0, 0, 64], direction: [1, 0, 0], right: [0, 1, 0], up: [0, 0, 1],
+    color: [1, 1, 1], lumens: null, range: 128, falloff: [0, 0, 0], bakedShadowIndex: null,
+    shapeSize: { width: 0, height: 0, inverseNear: 0, shear: [0, 0], softX: 0, softY: 0, skirt: 0,
+      skirtNear: 0, roundness: 0, innerAngle: 0, outerAngle: 180, angleSegmentHalfLength: 0 },
+    minRoughness: 0.04, renderDiffuse: true, renderSpecular: true, illumination: null, cookie: null,
+  }] });
+  expect(lighting.mapLocalLightData.value).toBe(controller['map']?.bakedLocalLights?.mapLocalLightData.value);
+  frame();
+  expect(lighting.mapLocalLightCount.value).toBe(1);
+  controller.setMap(null);
+  expect(lighting.mapLocalLightCount.value).toBe(0);
+  expect(lighting.mapLocalLightData.value).toBeNull();
+});
 
 it('rates exposure from presented ticks, snaps on a camera cut or seek, and holds paused redraws', () => {
   gpu.unsupported.delete('EXT_color_buffer_float');

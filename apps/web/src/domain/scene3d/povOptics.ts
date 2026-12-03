@@ -28,9 +28,23 @@ export const POV_WEAPON_ZOOM: Readonly<Partial<Record<number, PovWeaponOptics>>>
   8: ironsights, 9: awp, 11: sniper, 38: sniper, 39: ironsights, 40: sniper,
 });
 
-export function povZoomFov(item: number, level: number): number {
+export interface PovZoomTransition {
+  readonly fromLevel: number;
+  /** Seconds since the zoom change on the replay timeline. */
+  readonly elapsedSeconds: number;
+}
+
+function zoomProgress(item: number, level: number, elapsedSeconds: number): number {
+  const duration = POV_WEAPON_ZOOM[item]?.zoomTime[level] ?? 0;
+  return duration > 0 ? smoothstep(clamp(elapsedSeconds / duration, 0, 1)) : 1;
+}
+
+export function povZoomFov(item: number, level: number, transition?: PovZoomTransition): number {
   const optics = POV_WEAPON_ZOOM[item];
-  return (level === 1 ? optics?.zoom1Fov : level === 2 ? optics?.zoom2Fov : null) ?? POV_UNZOOMED_FOV;
+  const target = (level === 1 ? optics?.zoom1Fov : level === 2 ? optics?.zoom2Fov : null) ?? POV_UNZOOMED_FOV;
+  if (transition === undefined) return target;
+  const start = povZoomFov(item, transition.fromLevel);
+  return start + (target - start) * zoomProgress(item, level, transition.elapsedSeconds);
 }
 
 /** Three.js vertical degrees from Source's horizontal 4:3 angle. */
@@ -38,6 +52,10 @@ export { verticalFov as povVerticalFov };
 
 function clamp(value: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, value));
+}
+
+function smoothstep(t: number): number {
+  return t * t * (3 - 2 * t);
 }
 
 export function solvePovEyeHeight(duck: number, duckViewOffset?: number | null): number {
@@ -91,61 +109,105 @@ export function solveViewmodelBobAndSway(
   return out;
 }
 
-const flashFadeSeconds = 0.75;
-const flashExponent = 4;
-const flashNormalization = Math.expm1(flashExponent);
-
-/** Hold at peak until the final interval, then fade to zero at the blind event's end. */
-export function povFlashAlpha(flashRemaining: number, flashMaxAlpha: number): number {
+/** In-eye hold and fade. Replays with only remaining time use a fixed end-relative fade. */
+export function povFlashAlpha(flashRemaining: number, flashMaxAlpha: number, flashDuration?: number): number {
   if (!(flashRemaining > 0 && flashMaxAlpha > 0)) return 0;
-  const remaining = clamp(flashRemaining / flashFadeSeconds, 0, 1);
-  return clamp(flashMaxAlpha / 255, 0, 1) * Math.expm1(flashExponent * remaining) / flashNormalization;
+  const fadeSeconds = flashDuration !== undefined && flashDuration > 0
+    ? flashDuration - Math.min(0.5, flashDuration / 4)
+    : 0.75;
+  return clamp(flashMaxAlpha / 255, 0, 1) * smoothstep(clamp(flashRemaining / fadeSeconds, 0, 1));
 }
+
+const observerFlashOpacity = 0.6;
+// The retained legacy in-eye demo controls stay readable even with the spectator cvar at 1.
+const observerFlashPeak = 0.12;
+const observerFlashFadeSeconds = 2;
 
 export interface PovScreenOverlay {
   readonly hideViewModelWhenZoomed: boolean;
   readonly scopeAlpha: number;
+  readonly scopeTransition?: PovZoomTransition & { readonly item: number; readonly toLevel: number };
   readonly flashRemaining: number;
   readonly flashMaxAlpha: number;
+  /** Total duration of the current blind event in seconds, when carried by the replay. */
+  readonly flashDuration?: number;
+  /** Demo playback defaults to observer. In-eye mode simulates the flashed player's view. */
+  readonly flashMode?: 'observer' | 'in-eye';
+  /** Scale of the observer overlay, from 0 (disabled) to 1. Defaults to 0.6. */
+  readonly observerFlashOpacity?: number;
   /** Normalized weapon inaccuracy and player movement, respectively. */
   readonly scopeInaccuracy: number;
   readonly movement: number;
+}
+
+function scopeOpacity(state: PovScreenOverlay): number {
+  const transition = state.scopeTransition;
+  if (transition === undefined) return state.hideViewModelWhenZoomed ? clamp(state.scopeAlpha, 0, 1) : 0;
+  const { item, fromLevel, toLevel, elapsedSeconds } = transition;
+  if (!POV_WEAPON_ZOOM[item]?.hideViewModelWhenZoomed) return 0;
+  const start = Number(fromLevel > 0);
+  const target = Number(toLevel > 0);
+  return start + (target - start) * zoomProgress(item, toLevel, elapsedSeconds);
+}
+
+function flashOpacity(state: PovScreenOverlay): number {
+  const { flashRemaining, flashMaxAlpha, flashDuration } = state;
+  if (state.flashMode === 'in-eye') return povFlashAlpha(flashRemaining, flashMaxAlpha, flashDuration);
+  if (!(flashRemaining > 0 && flashMaxAlpha > 0)) return 0;
+  const fadeSeconds = flashDuration !== undefined && flashDuration > 0
+    ? Math.min(flashDuration, observerFlashFadeSeconds)
+    : observerFlashFadeSeconds;
+  const remaining = clamp(flashRemaining / fadeSeconds, 0, 1);
+  return observerFlashPeak * clamp(state.observerFlashOpacity ?? observerFlashOpacity, 0, 1)
+    * clamp(flashMaxAlpha / 255, 0, 1) * remaining ** 3;
 }
 
 const fragmentShader = `
 precision highp float;
 uniform vec2 apertureScale;
 uniform float scope;
-uniform float lineWidth;
-uniform float whiteout;
+uniform float lineBlur;
+uniform float lineBlurWidth;
+uniform float flash;
 uniform sampler2D scopeCircle;
 uniform sampler2D scopeLens;
 uniform sampler2D scopeLineBlur;
 in vec2 uv;
 out vec4 color;
 void main() {
-  vec3 premultiplied = vec3(whiteout);
-  float opacity = whiteout;
+  vec2 center = vec2(uv.x, 1.0 - uv.y) - 0.5;
+  float bloom = 1.0 - smoothstep(0.0, 1.0, dot(2.0 * center, 2.0 * center));
+  float flashAlpha = flash * mix(0.84, 0.98, bloom);
+  vec3 flashTint = mix(vec3(1.0, 0.97, 0.92), vec3(1.0, 0.996, 0.985), bloom);
+  color = vec4(flashTint * flashAlpha, flashAlpha);
   if (scope > 0.0) {
-    vec2 p = (vec2(uv.x, 1.0 - uv.y) - 0.5) * apertureScale;
+    vec2 p = center * apertureScale;
     vec2 lensUv = clamp(p + 0.5, 0.0, 1.0);
     float mask = texture(scopeCircle, lensUv).a;
     vec4 lens = texture(scopeLens, lensUv);
-    // The authored line runs vertically. Rotate the same image for the horizontal line.
-    float vertical = texture(scopeLineBlur, vec2(p.x / lineWidth + 0.5, lensUv.y)).a;
-    float horizontal = texture(scopeLineBlur, vec2(p.y / lineWidth + 0.5, lensUv.x)).a;
-    float clear = (1.0 - mask) * (1.0 - max(vertical, horizontal));
-    opacity += scope * (1.0 - clear * (1.0 - lens.a)) * (1.0 - whiteout);
-    premultiplied += scope * lens.rgb * lens.a * clear * (1.0 - whiteout);
+    // Retain the authored glass rim while leaving the central scene at its tonemapped luminance.
+    float glass = lens.a * smoothstep(0.65, 0.97, 2.0 * length(p));
+    // Coverage of a one-pixel line. At an even viewport center it straddles two pixels.
+    vec2 pixelDistance = abs(p) / fwidth(p);
+    float sharp = 0.65 * clamp(1.0 - min(pixelDistance.x, pixelDistance.y), 0.0, 1.0);
+    float stroke = sharp;
+    if (lineBlur > 0.0) {
+      // The authored line runs vertically. Rotate the same image for the horizontal line.
+      float vertical = texture(scopeLineBlur, vec2(p.x / lineBlurWidth + 0.5, lensUv.y)).a;
+      float horizontal = texture(scopeLineBlur, vec2(p.y / lineBlurWidth + 0.5, lensUv.x)).a;
+      stroke = mix(sharp, 0.70 * max(vertical, horizontal), lineBlur);
+    }
+    float clear = (1.0 - mask) * (1.0 - stroke);
+    color += scope * (1.0 - flashAlpha) * vec4(lens.rgb * glass * clear, 1.0 - clear * (1.0 - glass));
   }
-  color = vec4(premultiplied / max(opacity, 0.00001), opacity);
 }
 `;
 
 /** Blend over the tonemapped destination. The caller owns its render target and aperture/scissor. */
 export class PovScreenOverlayPass {
   private readonly uniforms = {
-    apertureScale: { value: new Vector2() }, scope: { value: 0 }, lineWidth: { value: 0 }, whiteout: { value: 0 },
+    apertureScale: { value: new Vector2() }, scope: { value: 0 }, flash: { value: 0 },
+    lineBlur: { value: 0 }, lineBlurWidth: { value: 0 },
     scopeCircle: { value: null as Texture | null },
     scopeLens: { value: null as Texture | null },
     scopeLineBlur: { value: null as Texture | null },
@@ -157,7 +219,7 @@ export class PovScreenOverlayPass {
     glslVersion: GLSL3, uniforms: this.uniforms,
     vertexShader: `precision highp float; in vec3 position; out vec2 uv;
       void main() { uv = 0.5 * (position.xy + 1.0); gl_Position = vec4(position, 1.0); }`,
-    fragmentShader, transparent: true, depthTest: false, depthWrite: false, toneMapped: false,
+    fragmentShader, transparent: true, premultipliedAlpha: true, depthTest: false, depthWrite: false, toneMapped: false,
   });
   private readonly camera = new OrthographicCamera();
   private readonly scene = new Scene();
@@ -180,16 +242,19 @@ export class PovScreenOverlayPass {
   }
 
   render(renderer: WebGLRenderer, width: number, height: number, state: PovScreenOverlay): void {
-    const scope = this.sprites !== null && state.hideViewModelWhenZoomed ? clamp(state.scopeAlpha, 0, 1) : 0;
-    const whiteout = povFlashAlpha(state.flashRemaining, state.flashMaxAlpha);
-    if (width <= 0 || height <= 0 || (scope === 0 && whiteout === 0)) return;
+    const scope = this.sprites === null ? 0 : scopeOpacity(state);
+    const flash = flashOpacity(state);
+    if (width <= 0 || height <= 0 || (scope === 0 && flash === 0)) return;
     const shortSide = Math.min(width, height);
     // At 1728 × 972, the authored circle's alpha falloff leaves 764 visible pixels.
     const lensSize = (790 / 972) * shortSide;
     this.uniforms.apertureScale.value.set(width / lensSize, height / lensSize);
     this.uniforms.scope.value = scope;
-    this.uniforms.lineWidth.value = 4 / shortSide + 0.07 * clamp(state.scopeInaccuracy + 0.55 * state.movement, 0, 1);
-    this.uniforms.whiteout.value = whiteout;
+    const movementBlur = smoothstep(clamp((state.movement - 0.25) / 0.6, 0, 1));
+    const blur = Math.max(clamp(state.scopeInaccuracy, 0, 1), movementBlur);
+    this.uniforms.lineBlur.value = blur;
+    this.uniforms.lineBlurWidth.value = (7 + 21 * blur) / 790;
+    this.uniforms.flash.value = flash;
     const autoClear = renderer.autoClear;
     renderer.autoClear = false;
     try {

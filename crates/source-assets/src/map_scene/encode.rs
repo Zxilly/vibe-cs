@@ -8,7 +8,7 @@ use super::{
     format::{
         Alpha, Backdrop, Batch, DynamicProp, Encoding, FORMAT, Level, MAX_BATCH_VERTICES, Manifest,
         Material, Mip, PositionGrid, PropGeometry, Section as BatchSection, Sky, SkyCamera,
-        Texture, Uvs, container,
+        Texture, Uvs, Visibility, container,
     },
     rebase::{Rebased, rebase, sampled},
     shading::{ActorLighting, Blend, Lighting, Lightmap, OcclusionChannel, Slot, SurfaceLayer},
@@ -18,7 +18,8 @@ use crate::{
     VtexMipChain,
     container::Section,
     map_render::{
-        ambient::MapAmbientBundle, lighting::BakedLocalLight, sky::effects::SkyEffectsBundle,
+        DrawMembership, WorldVisibility, ambient::MapAmbientBundle, lighting::BakedLocalLight,
+        sky::effects::SkyEffectsBundle, visibility,
     },
     material::srgb_to_linear,
 };
@@ -27,6 +28,115 @@ const STEPS: f64 = 65_535.0;
 const WHITE: [u8; 4] = [255; 4];
 /// What a vertex without painted weights reads as.
 const UNPAINTED: [u8; 4] = [0, 0, 0, 255];
+
+#[derive(Default)]
+struct Memberships {
+    arena: Vec<u16>,
+    offsets: HashMap<Vec<u16>, u32>,
+}
+
+impl Memberships {
+    fn slice(&mut self, clusters: &[u16]) -> Result<[u32; 2]> {
+        if clusters.is_empty() {
+            return Ok([0, 0]);
+        }
+        let length = u32::try_from(clusters.len())
+            .map_err(|_| SourceAssetError::ArithmeticOverflow("visibility membership length"))?;
+        if let Some(&offset) = self.offsets.get(clusters) {
+            return Ok([offset, length]);
+        }
+        let offset = u32::try_from(self.arena.len())
+            .map_err(|_| SourceAssetError::ArithmeticOverflow("visibility membership offset"))?;
+        self.offsets.insert(clusters.to_vec(), offset);
+        self.arena.extend(clusters);
+        Ok([offset, length])
+    }
+
+    fn runs(
+        &mut self,
+        draws: &[DrawMembership],
+        vertices: &[u32],
+        indices: &[u16],
+    ) -> Result<Vec<[u32; 3]>> {
+        if draws.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut ranges = Vec::<[u32; 3]>::new();
+        let mut last = usize::MAX;
+        let mut membership = [0, 0];
+        for (triangle, indices) in indices.as_chunks::<3>().0.iter().enumerate() {
+            let vertex = vertices[usize::from(indices[0])];
+            let previous_draw = last;
+            if last == usize::MAX
+                || vertex < draws[last].first_vertex
+                || draws
+                    .get(last + 1)
+                    .is_some_and(|next| vertex >= next.first_vertex)
+            {
+                let draw = draws.partition_point(|draw| draw.first_vertex <= vertex);
+                last = draw.checked_sub(1).unwrap_or(usize::MAX);
+            }
+            if last == usize::MAX || vertex >= draws[last].end_vertex {
+                membership = [0, 0];
+            } else if membership[1] == 0 || previous_draw != last {
+                membership = self.slice(&draws[last].clusters)?;
+            }
+            let end = u32::try_from((triangle + 1) * 3)
+                .map_err(|_| SourceAssetError::ArithmeticOverflow("visibility index range"))?;
+            let [offset, len] = membership;
+            if let Some(previous) = ranges
+                .last_mut()
+                .filter(|previous| previous[1..] == membership)
+            {
+                previous[0] = end;
+            } else {
+                ranges.push([end, offset, len]);
+            }
+        }
+        if ranges.len() == 1 && ranges[0][2] == 0 {
+            ranges.clear();
+        }
+        Ok(ranges)
+    }
+}
+
+fn write_visibility(
+    binary: &mut Section,
+    source: visibility::Visibility,
+    memberships: Memberships,
+) -> Result<Visibility> {
+    Ok(Visibility {
+        min: source.min,
+        max: source.max,
+        grid_size: source.grid_size,
+        cluster_count: source.cluster_count,
+        row_bytes: source.row_bytes,
+        row_count: source.rows.len() / source.row_bytes,
+        sky_cluster: source.sky_cluster,
+        sun_cluster: source.sun_cluster,
+        node_count: source.nodes.len(),
+        nodes: binary.view(
+            source
+                .nodes
+                .into_iter()
+                .flatten()
+                .flat_map(u32::to_le_bytes),
+        )?,
+        region_count: source.regions.len(),
+        regions: binary.view(
+            source
+                .regions
+                .into_iter()
+                .flatten()
+                .flat_map(u32::to_le_bytes),
+        )?,
+        mask_count: source.masks.len(),
+        masks: binary.view(source.masks.into_iter().flat_map(u64::to_le_bytes))?,
+        rows: binary.view(source.rows)?,
+        membership_count: memberships.arena.len(),
+        memberships: binary.view(memberships.arena.into_iter().flat_map(u16::to_le_bytes))?,
+    })
+}
 
 /// Everything one artifact holds besides the textures its materials name.
 #[derive(Debug, Default)]
@@ -119,8 +229,17 @@ pub(super) struct Stats {
 /// hundreds of MiB of geometry.
 pub(super) fn encode(
     scene: SceneInput,
+    textures: Textures,
+    limit: usize,
+) -> Result<(Vec<u8>, Stats)> {
+    encode_with_visibility(scene, textures, limit, None)
+}
+
+pub(super) fn encode_with_visibility(
+    scene: SceneInput,
     mut textures: Textures,
     limit: usize,
+    mut visibility: Option<WorldVisibility>,
 ) -> Result<(Vec<u8>, Stats)> {
     if limit == super::MAP_SCENE_MAX_BYTES {
         bound_texture_detail(&scene, &mut textures, limit - 12 * 1024 * 1024);
@@ -133,11 +252,13 @@ pub(super) fn encode(
         mask_indices: HashMap::new(),
         alpha_cutoffs: HashMap::new(),
         volume_indices: HashMap::new(),
+        memberships: Memberships::default(),
         manifest: Manifest {
             position: grid,
             textures: Vec::new(),
             materials: Vec::new(),
             batches: Vec::new(),
+            visibility: None,
             dynamic_props: Vec::new(),
             lighting: Lighting::default(),
             actor_lighting: None,
@@ -152,12 +273,20 @@ pub(super) fn encode(
         },
         stats: Stats::default(),
     };
-    let (batches, error) = writer.batches(scene.batches, grid, true)?;
+    let (batches, error) = writer.batches(scene.batches, grid, true, visibility.as_mut())?;
     writer.manifest.batches = batches;
     writer.stats.max_position_error = error;
+    if let Some(visibility) = visibility {
+        let memberships = std::mem::take(&mut writer.memberships);
+        writer.manifest.visibility = Some(write_visibility(
+            &mut writer.binary,
+            visibility.volume,
+            memberships,
+        )?);
+    }
     for prop in scene.dynamic_props {
         let position = position_grid(&prop.geometry);
-        let (batches, error) = writer.batches(prop.geometry, position, false)?;
+        let (batches, error) = writer.batches(prop.geometry, position, false, None)?;
         writer.stats.max_position_error = writer.stats.max_position_error.max(error);
         writer.manifest.dynamic_props.push(DynamicProp {
             identity: prop.identity,
@@ -474,6 +603,7 @@ struct Source<'a> {
     material: usize,
     grid: PositionGrid,
     partition: bool,
+    visibility: &'a [DrawMembership],
     /// Texels per coordinate unit of each set, to express its error in.
     texels: [[f32; 2]; 2],
 }
@@ -493,6 +623,7 @@ struct Writer {
     mask_indices: HashMap<String, usize>,
     alpha_cutoffs: HashMap<(usize, u32), Vec<f32>>,
     volume_indices: HashMap<String, usize>,
+    memberships: Memberships,
     manifest: Manifest,
     stats: Stats,
 }
@@ -876,10 +1007,14 @@ impl Writer {
         batches: Vec<MapRenderBatch>,
         grid: PositionGrid,
         world: bool,
+        mut visibility: Option<&mut WorldVisibility>,
     ) -> Result<(Vec<Batch>, f32)> {
         let mut written = Written::default();
         for batch in batches {
-            self.batch(&batch, grid, world, &mut written)?;
+            let draws = visibility
+                .as_deref_mut()
+                .map_or_else(Vec::new, |v| v.take_draws(&batch));
+            self.batch(&batch, grid, world, &draws, &mut written)?;
         }
         Ok((written.batches, written.max_position_error))
     }
@@ -889,6 +1024,7 @@ impl Writer {
         batch: &MapRenderBatch,
         grid: PositionGrid,
         world: bool,
+        visibility: &[DrawMembership],
         written: &mut Written,
     ) -> Result<()> {
         let tints = tints(batch);
@@ -929,6 +1065,7 @@ impl Writer {
             material,
             grid,
             partition,
+            visibility,
             texels,
         };
         for triangles in &rebased.groups {
@@ -1011,6 +1148,7 @@ impl Writer {
             material,
             grid,
             partition,
+            visibility,
             texels,
         } = source;
         let mut positions = Vec::with_capacity(chunk.vertices.len() * 6);
@@ -1072,6 +1210,16 @@ impl Writer {
             })
             .transpose()?;
         let indices = self.view(chunk.indices.iter().flat_map(|index| index.to_le_bytes()))?;
+        let runs = self
+            .memberships
+            .runs(visibility, &chunk.vertices, &chunk.indices)?;
+        let visibility_runs = if runs.is_empty() {
+            None
+        } else {
+            let count = runs.len();
+            let offset = self.view(runs.into_iter().flatten().flat_map(u32::to_le_bytes))?;
+            Some([offset, count])
+        };
         let sections = if partition {
             let quantize = |point: [f32; 3]| {
                 std::array::from_fn(|axis| {
@@ -1111,6 +1259,7 @@ impl Writer {
             light,
             indices,
             sections,
+            visibility_runs,
         });
         Ok(())
     }
@@ -1173,7 +1322,7 @@ impl Writer {
 
     fn sky(&mut self, sky: SceneSky) -> Result<()> {
         let position = position_grid(&sky.batches);
-        let (batches, error) = self.batches(sky.batches, position, false)?;
+        let (batches, error) = self.batches(sky.batches, position, false, None)?;
         self.stats.max_sky_position_error = error;
         let names = sky
             .effects

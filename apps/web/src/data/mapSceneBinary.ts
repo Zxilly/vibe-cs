@@ -356,6 +356,23 @@ export interface MapBatch {
   readonly indices: Uint16Array;
   /** Contiguous draw ranges with conservative bounds in the map's position grid. */
   readonly sections: readonly MapBatchSection[];
+  /** Triples of exclusive index end, membership offset, and membership length. */
+  readonly visibilityRuns?: Uint32Array;
+}
+
+export interface MapVisibility {
+  readonly min: Triple;
+  readonly max: Triple;
+  readonly gridSize: number;
+  readonly clusterCount: number;
+  readonly rowBytes: number;
+  readonly skyCluster: number;
+  readonly sunCluster: number;
+  readonly nodes: Uint32Array;
+  readonly regions: Uint32Array;
+  readonly masks: Uint32Array;
+  readonly rows: Uint8Array;
+  readonly memberships: Uint16Array;
 }
 
 export interface MapBatchSection {
@@ -556,6 +573,7 @@ export interface MapScene {
   readonly materials: readonly MapMaterial[];
   readonly batches: readonly MapBatch[];
   readonly dynamicProps?: readonly MapDynamicProp[];
+  readonly visibility?: MapVisibility;
   readonly lighting: MapLighting;
   readonly actorLighting: MapActorLighting | null;
   readonly hasLightProbes: boolean;
@@ -1162,6 +1180,36 @@ function decode(buffer: ArrayBuffer): DecodedMapScene {
     return decoded;
   });
 
+  const visibility = optional(manifest['visibility'] ?? null, (value): MapVisibility => {
+    const source = object(value);
+    const min = triple(source['min']);
+    const max = triple(source['max']);
+    const gridSize = finite(source['grid_size']);
+    const clusterCount = within(source['cluster_count'], 3, 0x8000);
+    const rowBytes = count(source['row_bytes']);
+    const rowCount = count(source['row_count']);
+    const skyCluster = within(source['sky_cluster'], 0, rowCount - 1);
+    const sunCluster = within(source['sun_cluster'], 0, rowCount - 1);
+    check(gridSize > 0 && min.every((low, i) => max[i]! > low)
+      && rowBytes >= Math.ceil(clusterCount / 8) && rowCount >= clusterCount);
+    const nodes = uint32s(source['nodes'], 2 * count(source['node_count']));
+    const regions = uint32s(source['regions'], 2 * count(source['region_count']));
+    const masks = uint32s(source['masks'], 2 * count(source['mask_count']));
+    const rows = bytes(source['rows'], rowBytes * rowCount);
+    const memberships = shorts(source['memberships'], count(source['membership_count']));
+    check(nodes.length !== 0 && memberships.every((cluster) => cluster < clusterCount));
+    for (let i = 0; i < nodes.length; i += 2) {
+      const first = nodes[i]!, offset = first >>> 1;
+      check((first & 1) !== 0
+        ? offset + (nodes[i + 1]! & 255) <= regions.length / 2
+        : offset > i / 2 && offset + 8 <= nodes.length / 2);
+    }
+    for (let i = 0; i < regions.length; i += 2) {
+      check((regions[i]! & 0x7fff) < clusterCount && (regions[i + 1]! >>> 8) < masks.length / 2);
+    }
+    return { min, max, gridSize, clusterCount, rowBytes, skyCluster, sunCluster, nodes, regions, masks, rows, memberships };
+  });
+
   const batch = (value: unknown, lightmapped: boolean, allowSections: boolean): MapBatch => {
     const source = object(value);
     const material = count(source['material']);
@@ -1197,6 +1245,19 @@ function decode(buffer: ArrayBuffer): DecodedMapScene {
       return { indexCount, min, max };
     });
     check(sections.length === 0 || covered === indices);
+    const visibilityRuns = optional(source['visibilityRuns'] ?? null, (value) => {
+      check(allowSections && visibility !== null);
+      const [offset, length] = pair(value);
+      const runs = uint32s(offset, 3 * within(length, 1, indices / 3));
+      let previous = 0;
+      for (let i = 0; i < runs.length; i += 3) {
+        const end = runs[i]!, start = runs[i + 1]!, size = runs[i + 2]!;
+        check(end > previous && end % 3 === 0 && start + size <= visibility.memberships.length);
+        previous = end;
+      }
+      check(previous === indices);
+      return runs;
+    });
     return {
       material,
       overlay,
@@ -1224,6 +1285,7 @@ function decode(buffer: ArrayBuffer): DecodedMapScene {
       light,
       indices: triangles,
       sections,
+      ...(visibilityRuns === null ? {} : { visibilityRuns }),
     };
   };
 
@@ -1301,7 +1363,7 @@ function decode(buffer: ArrayBuffer): DecodedMapScene {
   const bakedLocalLights = list(manifest['baked_local_lights']).map(readBakedLocalLight);
   const ambient = readAmbient(manifest['ambient']);
   return { ...map, textures, materials, batches, dynamicProps, lighting, actorLighting, hasLightProbes, sky, backdrop, ...fogBackdrop, environmentBrdf,
-    bakedLocalLights, ambient, foliageVolumes };
+    bakedLocalLights, ambient, foliageVolumes, ...(visibility === null ? {} : { visibility }) };
 }
 
 /** VMSC v13, written by source-assets. Vertex and index arrays are views onto the received buffer. */

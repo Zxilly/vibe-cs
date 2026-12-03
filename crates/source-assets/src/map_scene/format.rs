@@ -38,6 +38,9 @@ pub(super) struct Manifest {
     pub(super) materials: Vec<Material>,
     /// In draw order.
     pub(super) batches: Vec<Batch>,
+    /// Main-world Source 2 PVS. Absent on maps with no baked voxel visibility.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) visibility: Option<Visibility>,
     pub(super) dynamic_props: Vec<DynamicProp<PropGeometry>>,
     pub(super) lighting: Lighting<usize, usize>,
     pub(super) actor_lighting: Option<ActorLighting<usize>>,
@@ -51,6 +54,27 @@ pub(super) struct Manifest {
     pub(super) baked_local_lights: Vec<BakedLocalLight>,
     pub(super) ambient: MapAmbientBundle,
     pub(super) foliage_volumes: Vec<FoliageVolume>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub(super) struct Visibility {
+    pub(super) min: [f32; 3],
+    pub(super) max: [f32; 3],
+    pub(super) grid_size: f32,
+    pub(super) cluster_count: usize,
+    pub(super) row_bytes: usize,
+    pub(super) row_count: usize,
+    pub(super) sky_cluster: usize,
+    pub(super) sun_cluster: usize,
+    pub(super) nodes: usize,
+    pub(super) node_count: usize,
+    pub(super) regions: usize,
+    pub(super) region_count: usize,
+    pub(super) masks: usize,
+    pub(super) mask_count: usize,
+    pub(super) rows: usize,
+    pub(super) memberships: usize,
+    pub(super) membership_count: usize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -197,6 +221,10 @@ pub(super) struct Batch {
     /// Tighter culling bounds for consecutive ranges of the original indices.
     /// Empty when the whole draw is one range.
     pub(super) sections: Vec<Section>,
+    /// View offset and count of consecutive PVS ranges, three u32s per range:
+    /// exclusive end index, membership offset and membership count.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) visibility_runs: Option<[usize; 2]>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]

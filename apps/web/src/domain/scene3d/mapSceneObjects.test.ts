@@ -374,6 +374,63 @@ it('culls spatial sections and coalesces adjacent visible ranges without changin
   objects.dispose();
 });
 
+it('keeps camera PVS out of cutaways, sky and light-camera shadow draws', () => {
+  const scene = decodeMapScene(mockMapScene());
+  const batch: MapBatch = {
+    ...scene.batches[0]!, material: 0, overlay: false, light: null, lightmapUvs: null, tints: null,
+    positions: new Uint16Array([0, 0, 0, 2, 0, 0, 0, 0, 2, 3, 0, 0, 5, 0, 0, 3, 0, 2, 1, 0, 0, 3, 0, 0, 1, 0, 2]),
+    indices: new Uint16Array([0, 1, 2, 3, 4, 5, 6, 7, 8]), uvs: new Uint16Array(18), sections: [],
+    visibilityRuns: new Uint32Array([3, 0, 1, 6, 1, 1, 9, 0, 1]),
+  };
+  const map: MapScene = {
+    ...scene, origin: [0, 0, 0], step: [4, 4, 4], batches: [batch],
+    sky: { ...scene.sky!, origin: [0, 0, 0], step: [4, 4, 4], reference: [0, 0, 0],
+      camera: { origin: [0, 0, 0], scale: 1 }, batches: [batch] },
+    materials: [{ ...scene.materials[0]!, alpha: 'opaque', blend: null, water: null, noShadowCast: false }],
+    visibility: {
+      min: [0, -128, 0], max: [128, 0, 128], gridSize: 32, clusterCount: 3, rowBytes: 1, skyCluster: 3, sunCluster: 4,
+      nodes: new Uint32Array([1, 2]), regions: new Uint32Array([1, 0, 2, 1 << 8]),
+      masks: new Uint32Array([0x00ff_00ff, 0x00ff_00ff, 0xff00_ff00, 0xff00_ff00]),
+      rows: new Uint8Array([7, 3, 5, 7, 7]), memberships: new Uint16Array([1, 2]),
+    },
+  };
+  const clipping = new Plane(new Vector3(0, -1, 0), 100);
+  const objects = createMapSceneObjects(map, [clipping]);
+  const camera = new PerspectiveCamera(45, 1, 1, 1000);
+  camera.position.set(10, 4, 100);
+  camera.lookAt(10, 4, 0);
+  objects.setView(camera);
+  const mesh = surfaces(objects.root)[0]!;
+  expect(mesh.geometry.groups).toEqual([{ start: 0, count: 6, materialIndex: 0 }]);
+  expect([...mesh.geometry.index!.array.subarray(0, 6)]).toEqual([0, 1, 2, 6, 7, 8]);
+  const skyCamera = new PerspectiveCamera(45, 1, 1, 1000);
+  objects.background!.aim(camera, skyCamera);
+  const sky = surfaces(objects.background!.scene)[0]!;
+  expect(sky.visible).toBe(true);
+  expect(sky.geometry.index!.array).toBe(batch.indices);
+  expect(sky.geometry.groups).toEqual([]);
+
+  objects.sunCasters.setView(camera);
+  const caster = objects.sunCasters.root.children[0] as Mesh;
+  expect(caster.visible).toBe(true);
+  expect(caster.geometry.index!.array).toBe(batch.indices);
+  expect(caster.geometry.groups).toEqual([]);
+
+  camera.position.z = 45;
+  objects.setView(camera);
+  expect(mesh.geometry.groups).toEqual([{ start: 0, count: 3, materialIndex: 0 }]);
+  expect([...mesh.geometry.index!.array.subarray(0, 3)]).toEqual([3, 4, 5]);
+  clipping.constant = 4;
+  objects.setView(camera);
+  expect(mesh.geometry.groups).toEqual([{ start: 0, count: 9, materialIndex: 0 }]);
+  expect(mesh.geometry.index!.array).toEqual(batch.indices);
+  clipping.constant = 100;
+  camera.position.z = 129;
+  objects.setView(camera);
+  expect(mesh.geometry.groups).toEqual([{ start: 0, count: 9, materialIndex: 0 }]);
+  objects.dispose();
+});
+
 it('tightens an unsectioned opaque batch with distant triangles into cullable draws', () => {
   const scene = decodeMapScene(mockMapScene());
   const source = scene.batches[0]!;

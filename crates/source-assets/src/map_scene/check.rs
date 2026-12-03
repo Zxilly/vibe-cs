@@ -4,20 +4,26 @@
 use super::{
     cluster::MAX_SECTIONS,
     format::{
-        Alpha, Backdrop, Batch, Encoding, MAX_BATCH_VERTICES, Manifest, Material, Texture, invalid,
-        view,
+        Alpha, Backdrop, Batch, Encoding, MAX_BATCH_VERTICES, Manifest, Material, Texture,
+        Visibility, invalid, view,
     },
     shading::{
         ACTOR_GRID_MAX_CELLS, ACTOR_GRID_MAX_EDGE, Blend, REFLECTION_EDGE, REFLECTION_MAX_PROBES,
         REFLECTION_MAX_SLICES, REFLECTION_MIPS, Slot, reflection_columns,
     },
 };
-use crate::Result;
+use crate::{
+    Result,
+    map_render::visibility::{bounds_valid, node_valid, region_fields},
+};
 
 /// Larger sky faces are never shipped.
 const MAX_BACKDROP_EDGE: u32 = 512;
 
 pub(super) fn check(manifest: &Manifest, binary: &[u8]) -> Result<()> {
+    if let Some(visibility) = &manifest.visibility {
+        check_visibility(visibility, binary)?;
+    }
     if let Some(offset) = manifest.environment_brdf {
         view(binary, offset, super::format::BRDF_EDGE.pow(2) * 4)?;
     }
@@ -208,6 +214,100 @@ pub(super) fn check(manifest: &Manifest, binary: &[u8]) -> Result<()> {
         .and_then(|sky| sky.fog_backdrop.as_ref())
     {
         check_backdrop(backdrop, binary)?;
+    }
+    Ok(())
+}
+
+fn visibility_view(binary: &[u8], offset: usize, count: usize, width: usize) -> Result<&[u8]> {
+    let bytes = count
+        .checked_mul(width)
+        .ok_or_else(|| invalid("visibility view size"))?;
+    view(binary, offset, bytes)
+}
+
+fn words<const N: usize>(bytes: &[u8; N]) -> impl Iterator<Item = u32> + '_ {
+    bytes
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .copied()
+        .map(u32::from_le_bytes)
+}
+
+fn check_visibility(visibility: &Visibility, binary: &[u8]) -> Result<()> {
+    let v = visibility;
+    if !bounds_valid(v.min, v.max, v.grid_size)
+        || !(3..=0x8000).contains(&v.cluster_count)
+        || v.row_bytes < v.cluster_count.div_ceil(8)
+        || v.row_count < v.cluster_count
+        || v.sky_cluster >= v.row_count
+        || v.sun_cluster >= v.row_count
+        || v.node_count == 0
+    {
+        return Err(invalid("visibility header"));
+    }
+    let nodes = visibility_view(binary, v.nodes, v.node_count, 8)?;
+    let regions = visibility_view(binary, v.regions, v.region_count, 8)?;
+    visibility_view(binary, v.masks, v.mask_count, 8)?;
+    visibility_view(binary, v.rows, v.row_count, v.row_bytes)?;
+    let members = visibility_view(binary, v.memberships, v.membership_count, 2)?;
+    for (at, node) in nodes.as_chunks::<8>().0.iter().enumerate() {
+        let mut data = words(node);
+        if !node_valid(
+            at,
+            [data.next().unwrap(), data.next().unwrap()],
+            v.node_count,
+            v.region_count,
+        ) {
+            return Err(invalid("visibility octree node"));
+        }
+    }
+    for region in regions.as_chunks::<8>().0 {
+        let mut data = words(region);
+        let (cluster, mask) = region_fields([data.next().unwrap(), data.next().unwrap()]);
+        if usize::from(cluster) >= v.cluster_count || mask >= v.mask_count {
+            return Err(invalid("visibility octree region"));
+        }
+    }
+    if members
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .any(|&cluster| usize::from(u16::from_le_bytes(cluster)) >= v.cluster_count)
+    {
+        return Err(invalid("visibility draw membership"));
+    }
+    Ok(())
+}
+
+fn check_visibility_runs(
+    batch: &Batch,
+    manifest: &Manifest,
+    binary: &[u8],
+    world: bool,
+) -> Result<()> {
+    let Some([offset, count]) = batch.visibility_runs else {
+        return Ok(());
+    };
+    let visibility = manifest
+        .visibility
+        .as_ref()
+        .filter(|_| world)
+        .ok_or_else(|| invalid("visibility runs outside the main world"))?;
+    let runs = visibility_view(binary, offset, count, 12)?;
+    let mut previous = 0;
+    for run in runs.as_chunks::<12>().0 {
+        let mut data = words(run).map(|word| word as usize);
+        let end = data.next().unwrap();
+        let start = data.next().unwrap();
+        let length = data.next().unwrap();
+        if end <= previous || end % 3 != 0 || start + length > visibility.membership_count {
+            return Err(invalid("visibility draw range"));
+        }
+        previous = end;
+    }
+    if previous != batch.index_count {
+        return Err(invalid("visibility runs do not cover the batch"));
     }
     Ok(())
 }
@@ -469,6 +569,7 @@ fn check_batch(
     lightmapped: bool,
     world: bool,
 ) -> Result<()> {
+    check_visibility_runs(batch, manifest, binary, world)?;
     let material = manifest
         .materials
         .get(batch.material)

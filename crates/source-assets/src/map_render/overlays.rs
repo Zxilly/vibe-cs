@@ -124,13 +124,11 @@ fn clip(input: &[Vertex], output: &mut Vec<Vertex>, axis: usize, plane: f32, sig
     }
 }
 
-type BatchKey = (i32, String, bool, bool);
-
 impl<S: AssetSource> Assembler<'_, S> {
     pub(super) fn project_overlays(
         &mut self,
         nodes: &[Kv3Value],
-        batches: &mut BTreeMap<BatchKey, MapRenderBatch>,
+        batches: &mut BTreeMap<super::BatchKey, MapRenderBatch>,
     ) -> Result<()> {
         let records = nodes
             .iter()
@@ -178,7 +176,7 @@ impl<S: AssetSource> Assembler<'_, S> {
                     BatchLight::Lightmap { coordinates, .. } if !surface.unlit => Some(coordinates),
                     _ => None,
                 };
-                let key = (order, name.clone(), true, light_uvs.is_some());
+                let key = (order, name.clone(), true, light_uvs.is_some(), false);
                 for &triangle in &receiver.triangles {
                     let positions = triangle.map(|i| receiver.positions[i as usize]);
                     if (0..3).any(|i| {

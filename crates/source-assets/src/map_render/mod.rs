@@ -630,12 +630,14 @@ struct Placement<'a> {
     overlay_order: i32,
 }
 
+type BatchKey = (i32, String, bool, bool, bool);
+
 struct Assembler<'s, S> {
     source: &'s mut S,
     models: HashMap<String, Option<Rc<Model>>>,
     materials: HashMap<String, Rc<(ResolvedMaterial, MapMaterialResponse<String>)>>,
-    /// The last part of the key says whether the batch is lightmapped.
-    batches: BTreeMap<(i32, String, bool, bool), MapRenderBatch>,
+    /// Batches separate overlay state, lightmap use and authored normals.
+    batches: BTreeMap<BatchKey, MapRenderBatch>,
     triangles: usize,
     /// The scene has a lightmap that lightmapped draws can use.
     lightmapped: bool,
@@ -788,7 +790,7 @@ impl<S: AssetSource> Assembler<'_, S> {
         replacements: &[&Kv3Value],
         streams: &[Override],
     ) -> Result<()> {
-        for mesh in &model.meshes {
+        for mesh in model.meshes.iter().filter(|mesh| mesh.shown) {
             for (ordinal, draw) in mesh.draws.iter().enumerate() {
                 let material = match replacement(replacements, mesh.index, ordinal)? {
                     Some(material) => material,
@@ -890,12 +892,15 @@ impl<S: AssetSource> Assembler<'_, S> {
             self.skip_model(name, ModelSkip::NoEmbeddedMeshes, placements);
             return Ok(());
         }
-        let [mesh] = model.meshes.as_slice() else {
-            return Err(invalid(format!(
-                "{name}: aggregate model has {} meshes, expected one",
-                model.meshes.len()
-            )));
+        let mut selected = model.meshes.iter().filter(|mesh| mesh.shown);
+        let Some(mesh) = selected.next() else {
+            return Ok(());
         };
+        if selected.next().is_some() {
+            return Err(invalid(format!(
+                "{name}: aggregate model has multiple selected meshes"
+            )));
+        }
 
         // Levels are numbered within each LOD setup, so the most detailed one
         // has to be found per setup.
@@ -1028,6 +1033,8 @@ impl<S: AssetSource> Assembler<'_, S> {
         }
         let lightmapped = !surface.unlit && self.lightmapped && !draw.lightmap_uvs.is_empty();
         let unlit = surface.unlit;
+        let authored_normals = !draw.normals.is_empty()
+            && (resolved.1.effects.foliage.is_some() || draw.has_smooth_normals());
         let batch = self
             .batches
             .entry((
@@ -1035,6 +1042,7 @@ impl<S: AssetSource> Assembler<'_, S> {
                 name.to_owned(),
                 placement.overlay,
                 lightmapped,
+                authored_normals,
             ))
             .or_insert_with(|| MapRenderBatch {
                 material: name.to_owned(),
@@ -1072,17 +1080,13 @@ impl<S: AssetSource> Assembler<'_, S> {
             .map_err(|_| SourceAssetError::ArithmeticOverflow("batch vertex count"))?;
         let transform = placement.transform;
         let mirrored = transform.determinant() < 0.0;
-        if batch.response.effects.foliage.is_some() {
-            if draw.normals.is_empty() {
-                batch
-                    .normals
-                    .resize(batch.positions.len() + draw.positions.len(), [0.0; 3]);
-            } else {
-                let matrix = transform.normal_transform(mirrored);
-                batch.normals.extend(draw.normals.iter().map(|normal| {
+        if authored_normals {
+            let matrix = transform.normal_transform(mirrored);
+            batch.normals.extend(
+                draw.normals.iter().map(|normal| {
                     matrix.map(|row| row.iter().zip(normal).map(|(a, b)| a * b).sum())
-                }));
-            }
+                }),
+            );
         }
         for &position in &draw.positions {
             let mut placed = transform.apply(position);

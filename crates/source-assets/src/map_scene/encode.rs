@@ -6,8 +6,9 @@ use std::collections::{BTreeMap, HashMap};
 use super::{
     cluster,
     format::{
-        Alpha, Backdrop, Batch, Encoding, FORMAT, Level, MAX_BATCH_VERTICES, Manifest, Material,
-        Mip, PositionGrid, Section as BatchSection, Sky, SkyCamera, Texture, Uvs, container,
+        Alpha, Backdrop, Batch, DynamicProp, Encoding, FORMAT, Level, MAX_BATCH_VERTICES, Manifest,
+        Material, Mip, PositionGrid, PropGeometry, Section as BatchSection, Sky, SkyCamera,
+        Texture, Uvs, container,
     },
     rebase::{Rebased, rebase, sampled},
     shading::{ActorLighting, Blend, Lighting, Lightmap, OcclusionChannel, Slot, SurfaceLayer},
@@ -32,6 +33,7 @@ const UNPAINTED: [u8; 4] = [0, 0, 0, 255];
 pub(crate) struct SceneInput {
     /// The map, in draw order.
     pub(crate) batches: Vec<MapRenderBatch>,
+    pub(crate) dynamic_props: Vec<DynamicProp<Vec<MapRenderBatch>>>,
     pub(crate) lighting: Lighting<LightmapImage, Vec<u8>>,
     pub(crate) actor_lighting: Option<ActorLighting<Vec<[u8; 4]>>>,
     pub(crate) has_light_probes: bool,
@@ -40,6 +42,14 @@ pub(crate) struct SceneInput {
     pub(crate) environment_brdf: Option<Vec<u8>>,
     pub(crate) baked_local_lights: Vec<BakedLocalLight>,
     pub(crate) ambient: MapAmbientBundle,
+}
+
+impl SceneInput {
+    fn world_batches(&self) -> impl Iterator<Item = &MapRenderBatch> {
+        self.batches
+            .iter()
+            .chain(self.dynamic_props.iter().flat_map(|prop| &prop.geometry))
+    }
 }
 
 /// One level of a lightmap texture, its blocks as stored.
@@ -125,6 +135,7 @@ pub(super) fn encode(
             textures: Vec::new(),
             materials: Vec::new(),
             batches: Vec::new(),
+            dynamic_props: Vec::new(),
             lighting: Lighting::default(),
             actor_lighting: None,
             has_light_probes: scene.has_light_probes,
@@ -140,6 +151,15 @@ pub(super) fn encode(
     let (batches, error) = writer.batches(scene.batches, grid, true)?;
     writer.manifest.batches = batches;
     writer.stats.max_position_error = error;
+    for prop in scene.dynamic_props {
+        let position = position_grid(&prop.geometry);
+        let (batches, error) = writer.batches(prop.geometry, position, false)?;
+        writer.stats.max_position_error = writer.stats.max_position_error.max(error);
+        writer.manifest.dynamic_props.push(DynamicProp {
+            identity: prop.identity,
+            geometry: PropGeometry { position, batches },
+        });
+    }
     writer.lighting(scene.lighting)?;
     if let Some(probes) = scene.actor_lighting {
         writer.manifest.actor_lighting = Some(ActorLighting {
@@ -165,8 +185,13 @@ pub(super) fn encode(
         mut stats,
         ..
     } = writer;
-    stats.batches =
-        manifest.batches.len() + manifest.sky.as_ref().map_or(0, |sky| sky.batches.len());
+    stats.batches = manifest.batches.len()
+        + manifest
+            .dynamic_props
+            .iter()
+            .map(|prop| prop.geometry.batches.len())
+            .sum::<usize>()
+        + manifest.sky.as_ref().map_or(0, |sky| sky.batches.len());
     stats.materials = manifest.materials.len();
     stats.textures = manifest.textures.len();
     Ok((container(&manifest, binary.bytes, limit)?, stats))
@@ -181,7 +206,7 @@ fn bound_texture_detail(scene: &SceneInput, textures: &mut Textures, target: usi
         return;
     }
     let usage = super::gather::texture_priority(
-        scene.batches.iter().map(|batch| (batch, 1.0)).chain(
+        scene.world_batches().map(|batch| (batch, 1.0)).chain(
             scene
                 .sky
                 .iter()
@@ -234,8 +259,7 @@ fn bound_texture_detail(scene: &SceneInput, textures: &mut Textures, target: usi
 fn estimate(scene: &SceneInput, textures: &Textures) -> usize {
     let sky = scene.sky.iter().flat_map(|sky| &sky.batches);
     let geometry = scene
-        .batches
-        .iter()
+        .world_batches()
         .chain(sky)
         .map(|batch| {
             let optional = batch.uvs2.len() + batch.paint.len() + batch.colors.len();

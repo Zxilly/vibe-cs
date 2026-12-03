@@ -245,6 +245,7 @@ pub(super) enum LayerRead {
 /// first layer, water without debris goes without.
 pub(super) fn gather(
     render: &mut MapRender,
+    dynamic: &mut super::DynamicProps,
     source: &impl TextureSource,
     report: &mut MapSceneReport,
 ) -> Result<Textures> {
@@ -254,7 +255,17 @@ pub(super) fn gather(
         sky,
         ..
     } = render;
-    let mut worlds = vec![(batches, world)];
+    let mut worlds = vec![
+        (vec![batches], world),
+        (
+            dynamic
+                .props
+                .iter_mut()
+                .map(|prop| &mut prop.geometry)
+                .collect(),
+            &mut dynamic.report,
+        ),
+    ];
     let mut effects = BTreeMap::new();
     if let Some(sky) = sky {
         for layer in &sky.effects.layers {
@@ -265,9 +276,13 @@ pub(super) fn gather(
                     .or_insert(color);
             }
         }
-        worlds.push((&mut sky.render.batches, &mut sky.render.report));
+        worlds.push((vec![&mut sky.render.batches], &mut sky.render.report));
     }
-    let mut edges = edges(worlds.iter().flat_map(|(batches, _)| batches.iter()));
+    let mut edges = edges(
+        worlds
+            .iter()
+            .flat_map(|(lists, _)| lists.iter().flat_map(|batches| batches.iter())),
+    );
     for (name, &color) in &effects {
         let edge = edges.entry(name.clone()).or_default();
         *edge = (*edge).max(if color { COLOR_EDGE } else { DATA_EDGE });
@@ -276,7 +291,10 @@ pub(super) fn gather(
 
     // An atlas may carry a sprite sheet; any other use of one is refused.
     let mut base = BTreeMap::<String, bool>::new();
-    for batch in worlds.iter().flat_map(|(batches, _)| batches.iter()) {
+    for batch in worlds
+        .iter()
+        .flat_map(|(lists, _)| lists.iter().flat_map(|batches| batches.iter()))
+    {
         if let Some((name, _)) = base_texture(&batch.surface) {
             *base.entry(name.to_owned()).or_insert(true) &= batch.surface.animation.is_some();
         }
@@ -295,22 +313,24 @@ pub(super) fn gather(
             }
         }
     }
-    for (batches, world) in &mut worlds {
+    for (lists, world) in &mut worlds {
         let skipped = &mut world.skipped_materials;
-        batches.retain(|batch| {
-            let drawable =
-                base_texture(&batch.surface).is_none_or(|(name, _)| !failed.contains(name));
-            if !drawable {
-                let skip = skipped
-                    .entry(batch.material.clone())
-                    .or_insert(SkippedMaterial {
-                        reason: SkipReason::Texture,
-                        triangles: 0,
-                    });
-                skip.triangles = skip.triangles.saturating_add(batch.triangles.len() as u64);
-            }
-            drawable
-        });
+        for batches in lists {
+            batches.retain(|batch| {
+                let drawable =
+                    base_texture(&batch.surface).is_none_or(|(name, _)| !failed.contains(name));
+                if !drawable {
+                    let skip = skipped
+                        .entry(batch.material.clone())
+                        .or_insert(SkippedMaterial {
+                            reason: SkipReason::Texture,
+                            triangles: 0,
+                        });
+                    skip.triangles = skip.triangles.saturating_add(batch.triangles.len() as u64);
+                }
+                drawable
+            });
+        }
     }
 
     let mut further = effects
@@ -326,7 +346,10 @@ pub(super) fn gather(
             )
         })
         .collect::<BTreeMap<_, _>>();
-    for batch in worlds.iter().flat_map(|(batches, _)| batches.iter()) {
+    for batch in worlds
+        .iter()
+        .flat_map(|(lists, _)| lists.iter().flat_map(|batches| batches.iter()))
+    {
         for (name, _, slot) in further_textures(batch) {
             let held = further.entry(name.to_owned()).or_insert(slot);
             // A colour slot cannot take a single channel.
@@ -362,7 +385,7 @@ pub(super) fn gather(
     }
     for batch in worlds
         .iter_mut()
-        .flat_map(|(batches, _)| batches.iter_mut())
+        .flat_map(|(lists, _)| lists.iter_mut().flat_map(|batches| batches.iter_mut()))
     {
         drop_unread(batch, &unread);
         if let Some(glass) = &mut batch.response.glass {
@@ -382,7 +405,10 @@ pub(super) fn gather(
     // The base colour alpha or a height channel often supplies AO. Those
     // mips are already present. Read only the remaining linear maps once.
     let mut surface_maps = BTreeMap::<String, bool>::new();
-    for batch in worlds.iter().flat_map(|(batches, _)| batches.iter()) {
+    for batch in worlds
+        .iter()
+        .flat_map(|(lists, _)| lists.iter().flat_map(|batches| batches.iter()))
+    {
         let normals = batch
             .response
             .detail
@@ -437,7 +463,7 @@ pub(super) fn gather(
 
     let foliage_volumes = worlds
         .iter()
-        .flat_map(|(batches, _)| batches.iter())
+        .flat_map(|(lists, _)| lists.iter().flat_map(|batches| batches.iter()))
         .filter_map(|batch| {
             batch
                 .response
@@ -460,7 +486,7 @@ pub(super) fn gather(
 
     let tint_masks = worlds
         .iter()
-        .flat_map(|(batches, _)| batches.iter())
+        .flat_map(|(lists, _)| lists.iter().flat_map(|batches| batches.iter()))
         .filter_map(|batch| batch.surface.tint_mask.clone())
         .collect::<BTreeSet<_>>()
         .into_iter()
@@ -477,7 +503,7 @@ pub(super) fn gather(
 
     for batch in worlds
         .iter_mut()
-        .flat_map(|(batches, _)| batches.iter_mut())
+        .flat_map(|(lists, _)| lists.iter_mut().flat_map(|batches| batches.iter_mut()))
     {
         batch.response.detail.retain_mut(|detail| {
             detail.color = detail

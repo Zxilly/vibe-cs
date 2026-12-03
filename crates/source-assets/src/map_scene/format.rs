@@ -1,4 +1,4 @@
-//! The `VMSC` v12 [container](crate::container). Manifest offsets count from
+//! The `VMSC` v13 [container](crate::container). Manifest offsets count from
 //! the start of the binary section.
 use serde::{Deserialize, Serialize};
 
@@ -20,7 +20,7 @@ use crate::{
 
 pub(super) const FORMAT: Format = Format {
     magic: *b"VMSC",
-    version: 12,
+    version: 13,
     limit: MAP_SCENE_MAX_BYTES,
     label: "map scene",
     bytes_label: "map scene bytes",
@@ -38,6 +38,7 @@ pub(super) struct Manifest {
     pub(super) materials: Vec<Material>,
     /// In draw order.
     pub(super) batches: Vec<Batch>,
+    pub(super) dynamic_props: Vec<DynamicProp<PropGeometry>>,
     pub(super) lighting: Lighting<usize, usize>,
     pub(super) actor_lighting: Option<ActorLighting<usize>>,
     pub(super) has_light_probes: bool,
@@ -48,6 +49,49 @@ pub(super) struct Manifest {
     pub(super) baked_local_lights: Vec<BakedLocalLight>,
     pub(super) ambient: MapAmbientBundle,
     pub(super) foliage_volumes: Vec<FoliageVolume>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum DynamicPropKind {
+    Breakable,
+    RotatingDoor,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct DynamicProp<G> {
+    #[serde(flatten)]
+    pub(crate) identity: DynamicPropIdentity,
+    pub(crate) geometry: G,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct DynamicPropIdentity {
+    /// Ordinal in the world's entity lumps, independent of renderability.
+    pub(crate) entity_index: usize,
+    pub(crate) hammer_unique_id: Option<String>,
+    pub(crate) kind: DynamicPropKind,
+    pub(crate) classname: String,
+    pub(crate) name: Option<String>,
+    pub(crate) model: Option<String>,
+    pub(crate) pivot_origin: [f32; 3],
+    /// Source pitch, yaw, roll in degrees. Apply Rz(yaw) Ry(pitch) Rx(roll).
+    pub(crate) initial_angles: [f32; 3],
+    pub(crate) initially_visible: bool,
+    pub(crate) health: Option<f64>,
+    pub(crate) spawnflags: Option<u32>,
+    pub(crate) distance: Option<f64>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub(super) struct PropGeometry {
+    /// Local to the prop pivot, with entity scale and reference pose applied.
+    pub(super) position: PositionGrid,
+    /// Material and vertex streams shared with static batches. Probe lighting
+    /// was sampled at each vertex's spawn position in world space.
+    pub(super) batches: Vec<Batch>,
 }
 
 /// One grid for a whole batch list, so that surfaces lying on each other in

@@ -141,6 +141,27 @@ pub(super) fn check(manifest: &Manifest, binary: &[u8]) -> Result<()> {
     for batch in &manifest.batches {
         check_batch(manifest, batch, binary, lightmapped, true)?;
     }
+    let mut last_entity = None;
+    for prop in &manifest.dynamic_props {
+        let id = &prop.identity;
+        let position = &prop.geometry.position;
+        if last_entity.is_some_and(|last| last >= id.entity_index)
+            || id.classname.is_empty()
+            || id
+                .pivot_origin
+                .iter()
+                .chain(&id.initial_angles)
+                .any(|n| !n.is_finite())
+            || position.origin.iter().any(|n| !n.is_finite())
+            || position.step.iter().any(|n| !n.is_finite() || *n <= 0.0)
+        {
+            return Err(invalid("dynamic prop identity or coordinates"));
+        }
+        last_entity = Some(id.entity_index);
+        for batch in &prop.geometry.batches {
+            check_batch(manifest, batch, binary, lightmapped, false)?;
+        }
+    }
     if let Some(sky) = &manifest.sky {
         if sky.camera.scale <= 0.0 {
             return Err(invalid("sky camera scale"));

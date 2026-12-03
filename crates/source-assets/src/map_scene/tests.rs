@@ -195,7 +195,14 @@ fn render(batches: Vec<MapRenderBatch>) -> MapRender {
 }
 
 fn encoded(batches: Vec<MapRenderBatch>, textures: &Textures) -> MapScene {
-    finish(render(batches), textures, "test", MAP_SCENE_MAX_BYTES).expect("scene")
+    finish(
+        render(batches),
+        DynamicProps::default(),
+        textures,
+        "test",
+        MAP_SCENE_MAX_BYTES,
+    )
+    .expect("scene")
 }
 
 fn mip(width: u32, height: u32, data: Vec<u8>) -> VtexMip {
@@ -605,8 +612,27 @@ fn golden_scene() -> SceneInput {
 
     let mut horizon = quad("fixture/floor.vmat", surface(), -512.0, 512.0);
     horizon.light = vertex_light(4);
+    let mut door = quad("fixture/floor.vmat", surface(), -8.0, 16.0);
+    door.light = vertex_light(4);
 
     SceneInput {
+        dynamic_props: vec![DynamicProp {
+            identity: DynamicPropIdentity {
+                entity_index: 11,
+                hammer_unique_id: Some("scene:11".to_owned()),
+                kind: DynamicPropKind::RotatingDoor,
+                classname: "prop_door_rotating".to_owned(),
+                name: Some("test_door".to_owned()),
+                model: Some("fixture/door.vmdl".to_owned()),
+                pivot_origin: [1024.0, -128.0, 32.0],
+                initial_angles: [0.0, 90.0, 0.0],
+                initially_visible: true,
+                health: Some(50.0),
+                spawnflags: Some(8192),
+                distance: Some(89.0),
+            },
+            geometry: vec![door],
+        }],
         batches,
         has_light_probes: true,
         environment_brdf: Some([0, 0, 0, 60].repeat(super::format::BRDF_EDGE.pow(2))),
@@ -1215,6 +1241,7 @@ fn fails_an_artifact_over_the_limit() {
     let limited = |limit| {
         finish(
             render(fixture_batches()),
+            DynamicProps::default(),
             &fixture_textures(),
             "test",
             limit,
@@ -1320,6 +1347,7 @@ fn counts_an_unreadable_colour_texture_as_a_missing_surface() {
                 sheet("good", None, drawn),
                 sheet("materials/broken.vmat", Some("gone.vtex"), 1),
             ]),
+            DynamicProps::default(),
             &Textures::default(),
             "test",
             MAP_SCENE_MAX_BYTES,
@@ -1404,6 +1432,7 @@ fn does_not_conclude_anything_from_a_disk_failure() {
     assert!(matches!(
         finish(
             render(fixture_batches()),
+            DynamicProps::default(),
             &Failing,
             "test",
             MAP_SCENE_MAX_BYTES
@@ -1444,7 +1473,13 @@ fn reports_the_first_package_fault_in_texture_order() {
             .collect()
     };
     for _ in 0..20 {
-        match finish(render(batches()), &Failing, "test", MAP_SCENE_MAX_BYTES) {
+        match finish(
+            render(batches()),
+            DynamicProps::default(),
+            &Failing,
+            "test",
+            MAP_SCENE_MAX_BYTES,
+        ) {
             Err(SourceAssetError::Io { path, .. }) => assert_eq!(path, PathBuf::from("t040")),
             Err(error) => panic!("not the first fault: {error}"),
             Ok(_) => panic!("built over package faults"),
@@ -1475,6 +1510,7 @@ fn does_not_conclude_anything_from_a_damaged_archive() {
                 sheet("good", None, 19),
                 sheet("a", Some("materials/a.vtex"), 1),
             ]),
+            DynamicProps::default(),
             &PackageTextures(&[&archive]),
             "test",
             MAP_SCENE_MAX_BYTES,
@@ -1502,7 +1538,7 @@ fn rejects_damaged_artifacts() {
     for damaged in [
         changed(0, b'X'),
         // There is no reader for the previous version.
-        changed(4, 1),
+        changed(4, 12),
         changed(bytes.len() - 1, bytes[bytes.len() - 1] ^ 1),
         bytes[..bytes.len() - 4].to_vec(),
         bytes[..12].to_vec(),
@@ -1521,6 +1557,10 @@ fn rejects_damaged_artifacts() {
     resealed(|_| ()).expect("unchanged");
     let cases: &[fn(&mut Manifest)] = &[
         |m| m.batches[0].material = 9,
+        |m| m.dynamic_props[0].identity.classname.clear(),
+        |m| m.dynamic_props[0].geometry.position.step[0] = 0.0,
+        |m| m.dynamic_props[0].geometry.batches[0].material = 99,
+        |m| m.dynamic_props[0].geometry.batches[0].uvs = 1 << 30,
         |m| m.materials[0].texture = Some(99),
         |m| m.materials[0].texture = Some(1),
         |m| m.materials[0].tint_mask = Some(0),
@@ -1993,6 +2033,7 @@ fn water_needs_its_waves_but_not_its_debris() {
     // Six other triangles are too few to let one go missing.
     let error = finish(
         render(batches),
+        DynamicProps::default(),
         &fixture_textures(),
         "test",
         MAP_SCENE_MAX_BYTES,
@@ -2057,6 +2098,7 @@ fn reads_a_single_channel_blend_mask_and_admits_sheets_only_for_atlases() {
             triangle("blend", blended),
             triangle("flame", animated),
         ]),
+        DynamicProps::default(),
         &source,
         "test",
         MAP_SCENE_MAX_BYTES,
@@ -2130,6 +2172,7 @@ fn ships_the_skybox_on_its_own_grid_with_shared_textures() {
     let textures = with_colors(&["panel"]);
     let scene = finish(
         with_skies(vec![near], vec![far]),
+        DynamicProps::default(),
         &textures,
         "test",
         MAP_SCENE_MAX_BYTES,
@@ -2156,6 +2199,7 @@ fn leaves_out_a_skybox_that_would_have_holes() {
     let textures = with_colors(&["panel"]);
     let scene = finish(
         with_skies(vec![near], vec![far]),
+        DynamicProps::default(),
         &textures,
         "test",
         MAP_SCENE_MAX_BYTES,

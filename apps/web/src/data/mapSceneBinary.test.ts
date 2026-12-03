@@ -9,6 +9,7 @@ interface Manifest {
   textures: { encoding: string; mips: { width: number; height: number; offset: number; length: number }[] }[];
   materials: Record<string, unknown>[];
   batches: Record<string, unknown>[];
+  dynamic_props: Record<string, unknown>[];
   lighting: unknown;
   actor_lighting: unknown;
   environment_brdf: unknown;
@@ -45,6 +46,7 @@ function manifest(): Manifest {
     materials: [{ ...MATERIAL }],
     batches: [{ material: 0, overlay: true, order: 3, vertexCount: 3, indexCount: 3, sections: [], uvOrigin: [0, -1], uvStep: [0.001, 0.002],
       positions: 44, uvs: 64, uvs2: null, tints: 76, paint: null, colors: null, lightmapUvs: null, light: 76, indices: 88 }],
+    dynamic_props: [],
     lighting: structuredClone(LIGHTING),
     actor_lighting: null, environment_brdf: null,
     has_light_probes: false,
@@ -56,7 +58,7 @@ function manifest(): Manifest {
 
 const BINARY_BYTES = 96;
 
-function scene(change: (value: Manifest) => void = () => undefined, magic = 'VMSC', version = 12, extra = 0): ArrayBuffer {
+function scene(change: (value: Manifest) => void = () => undefined, magic = 'VMSC', version = 13, extra = 0): ArrayBuffer {
   const value = manifest();
   change(value);
   const text = JSON.stringify(value);
@@ -78,7 +80,7 @@ function scene(change: (value: Manifest) => void = () => undefined, magic = 'VMS
 }
 
 describe('VMSC map scene', () => {
-  it('reads v12 directional blocks, valid probe slices and fog', () => {
+  it('reads directional blocks, valid probe slices and fog', () => {
     const make = (slice: number, directionalWidth = 4) => scene((manifest) => {
       const mips = [128, 16512, 20608, 21632];
       const probe = {
@@ -95,7 +97,7 @@ describe('VMSC map scene', () => {
         height: [20, 200, 2], exponent: 1.6, lod: 0 };
       manifest.lighting = { ...LIGHTING, lightmap: { irradiance: 2, shadow: 3, directional: 4, shadowMask: [1, 0, 0, 0], uvScale: [1, 1] },
         localIbl: { slices: 1, probes: [probe], mips }, fog: { gradient, cubemap: null } };
-    }, 'VMSC', 12, 32 + 21_760);
+    }, 'VMSC', 13, 32 + 21_760);
     const bytes = make(0);
     const { lighting } = decodeMapScene(bytes);
     expect(lighting.lightmap?.directional).toBe(4);
@@ -108,7 +110,7 @@ describe('VMSC map scene', () => {
     expect(() => decodeMapScene(bytes.slice(0, -4))).toThrow();
   });
 
-  it('rejects a malformed detail slot or missing BRDF bytes in v12', () => {
+  it('rejects a malformed detail slot or missing BRDF bytes', () => {
     const detail: MapDetail = {
       layer: 0, color: 0, normal: null, mask: 1, mode: 'mod2x',
       uv: [4, 0, 0, 0, 4, 0], uvSet: 1, maskUvSet: 2,
@@ -272,7 +274,7 @@ describe('VMSC map scene', () => {
 
   it('rejects another magic or version and every truncation', () => {
     expect(() => decodeMapScene(scene(undefined, 'VMAP'))).toThrow('地图文件无效');
-    expect(() => decodeMapScene(scene(undefined, 'VMSC', 11))).toThrow('地图文件无效');
+    expect(() => decodeMapScene(scene(undefined, 'VMSC', 12))).toThrow('地图文件无效');
     const whole = scene();
     // The last two bytes are alignment padding that no view covers.
     for (let length = 0; length < whole.byteLength - 2; length += 1) expect(() => decodeMapScene(whole.slice(0, length))).toThrow();
@@ -314,6 +316,41 @@ describe('VMSC map scene', () => {
       ]);
       for (const batch of [...map.batches, ...map.sky!.batches]) {
         expect(batch.indices.every((index) => index < batch.positions.length / 3)).toBe(true);
+      }
+    });
+
+    it('decodes a separate prop-local grid and keeps the spawn lighting', () => {
+      const map = decodeMapScene(golden());
+      expect(map.dynamicProps).toHaveLength(1);
+      const prop = map.dynamicProps[0]!;
+      expect(prop).toMatchObject({
+        entityIndex: 11, hammerUniqueId: 'scene:11', kind: 'rotatingDoor',
+        classname: 'prop_door_rotating', name: 'test_door', model: 'fixture/door.vmdl',
+        pivotOrigin: [1024, -128, 32], initialAngles: [0, 90, 0], initiallyVisible: true,
+        health: 50, spawnflags: 8192, distance: 89,
+      });
+      const batch = prop.batches[0]!;
+      expect(prop.batches).toHaveLength(1);
+      expect(batch.material).toBe(map.batches[1]!.material);
+      expect(map.batches).not.toContain(batch);
+      const local = prop.origin.map((origin, axis) => origin + prop.step[axis]! * batch.positions[axis]!);
+      expect(local).toEqual([-8, 16, 0]);
+      expect(batch.light).toEqual(map.sky!.batches[0]!.light);
+      expect(batch.positions.buffer).toBe(map.batches[0]!.positions.buffer);
+    });
+
+    it('rejects invalid prop identity, transforms and batch views', () => {
+      const changes: ((value: any) => void)[] = [
+        (value) => { delete value.dynamic_props; },
+        (value) => { value.dynamic_props.push(value.dynamic_props[0]); },
+        (value) => { value.dynamic_props[0].kind = 'door'; },
+        (value) => { value.dynamic_props[0].initialAngles = [0, 0]; },
+        (value) => { value.dynamic_props[0].geometry.position.step[0] = 0; },
+        (value) => { value.dynamic_props[0].geometry.batches[0].material = 99; },
+        (value) => { value.dynamic_props[0].geometry.batches[0].uvs = 0xffff_fffc; },
+      ];
+      for (const change of changes) {
+        expect(() => decodeMapScene(edited(change))).toThrow('地图文件无效');
       }
     });
 

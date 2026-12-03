@@ -34,6 +34,7 @@ mod tests;
 pub(crate) use encode::{LightmapImage, SceneBackdrop, bounds};
 use encode::{SceneInput, SceneSky, encode};
 pub use format::validate_map_scene;
+pub(crate) use format::{DynamicProp, DynamicPropIdentity, DynamicPropKind};
 pub(crate) use format::{Encoding, SkyCamera};
 pub(crate) use shading::lut_bytes;
 pub(crate) use shading::{
@@ -48,7 +49,7 @@ pub(crate) use shading::{
 
 /// Part of the cache key of an artifact. Raise it whenever the same packages
 /// would now give different bytes.
-pub const MAP_SCENE_REVISION: u32 = 15;
+pub const MAP_SCENE_REVISION: u32 = 16;
 /// No artifact is larger; the cache and every consumer use this bound.
 pub const MAP_SCENE_MAX_BYTES: usize = 384 * 1024 * 1024;
 // Competitive maps lose at most a few hundred triangles to unusable materials.
@@ -67,6 +68,8 @@ pub struct MapScene {
 pub struct MapSceneReport {
     /// What of the world was assembled and what was left out.
     pub world: MapRenderReport,
+    /// Geometry and material diagnostics for addressable map entities.
+    pub dynamic_prop_models: MapRenderReport,
     /// The same for the 3D skybox, when the scene has one.
     pub sky: Option<MapRenderReport>,
     /// Whether the scene has a 2D sky.
@@ -112,8 +115,10 @@ fn build(sources: &MapSceneSources, limit: usize) -> Result<MapScene> {
         let opened = Opened::new(sources)?;
         let (packages, sky_packages) = opened.search_orders();
         let render = map_render::assemble_packages(&packages, &sky_packages, &sources.map_name)?;
+        let dynamic = DynamicProps::extract(&render, &packages, &sources.map_name)?;
         finish(
             render,
+            dynamic,
             &PackageTextures(&opened.texture_order()),
             &sources.map_name,
             limit,
@@ -262,16 +267,31 @@ impl TextureSource for PackageTextures<'_> {
     }
 }
 
+#[derive(Default)]
+struct DynamicProps {
+    props: Vec<DynamicProp<Vec<crate::MapRenderBatch>>>,
+    report: MapRenderReport,
+}
+
+impl DynamicProps {
+    fn extract(render: &MapRender, packages: &[&VpkArchive], map_name: &str) -> Result<Self> {
+        let mut report = MapRenderReport::default();
+        let props = render.dynamic_props(packages, map_name, &mut report)?;
+        Ok(Self { props, report })
+    }
+}
+
 /// Gather the textures of an assembled map and its 3D skybox, drop what cannot
 /// be drawn, and encode the rest.
 fn finish(
     mut render: MapRender,
+    mut dynamic: DynamicProps,
     source: &impl TextureSource,
     map_name: &str,
     limit: usize,
 ) -> Result<MapScene> {
     let mut report = MapSceneReport::default();
-    let textures = gather::gather(&mut render, source, &mut report)?;
+    let textures = gather::gather(&mut render, &mut dynamic, source, &mut report)?;
     require_drawable(map_name, &render)?;
     let mut sky = None;
     if let Some(assembled) = render.sky.take() {
@@ -295,6 +315,7 @@ fn finish(
     }
     let scene = SceneInput {
         batches: render.batches,
+        dynamic_props: dynamic.props,
         lighting: render.lighting,
         actor_lighting: render.actor_lighting,
         has_light_probes: render.has_light_probes,
@@ -310,6 +331,7 @@ fn finish(
         bytes,
         report: MapSceneReport {
             world: render.report,
+            dynamic_prop_models: dynamic.report,
             batches: stats.batches,
             materials: stats.materials,
             textures: stats.textures,

@@ -449,6 +449,28 @@ export interface MapLightProbe {
   readonly sun: Uint8Array;
 }
 
+export interface MapDynamicProp {
+  /** Ordinal in the world entity lumps. */
+  readonly entityIndex: number;
+  readonly hammerUniqueId: string | null;
+  readonly kind: 'breakable' | 'rotatingDoor';
+  readonly classname: string;
+  readonly name: string | null;
+  readonly model: string | null;
+  readonly pivotOrigin: Triple;
+  /** Source pitch, yaw and roll in degrees. Apply Rz(yaw) Ry(pitch) Rx(roll). */
+  readonly initialAngles: Triple;
+  readonly initiallyVisible: boolean;
+  readonly health: number | null;
+  readonly spawnflags: number | null;
+  readonly distance: number | null;
+  /** Quantized geometry in Source coordinates relative to the prop's pivot. */
+  readonly origin: Triple;
+  readonly step: Triple;
+  /** Includes per-vertex lighting sampled in the world-space spawn pose. */
+  readonly batches: readonly MapBatch[];
+}
+
 /** Source coordinates (Z up). Batches are listed in draw order. */
 export interface MapScene {
   readonly origin: Triple;
@@ -456,6 +478,7 @@ export interface MapScene {
   readonly textures: readonly MapTexture[];
   readonly materials: readonly MapMaterial[];
   readonly batches: readonly MapBatch[];
+  readonly dynamicProps?: readonly MapDynamicProp[];
   readonly lighting: MapLighting;
   readonly actorLighting: MapActorLighting | null;
   readonly hasLightProbes: boolean;
@@ -467,7 +490,11 @@ export interface MapScene {
   readonly foliageVolumes?: readonly MapFoliageVolume[];
 }
 
-const VERSION = 12;
+export interface DecodedMapScene extends MapScene {
+  readonly dynamicProps: readonly MapDynamicProp[];
+}
+
+const VERSION = 13;
 const MAX_BACKDROP_EDGE = 512;
 const REFLECTION_EDGE = 64;
 const REFLECTION_MIPS = 4;
@@ -624,7 +651,7 @@ function readSkyLayer(value: unknown): SkyEffectLayer {
   };
 }
 
-function decode(buffer: ArrayBuffer): MapScene {
+function decode(buffer: ArrayBuffer): DecodedMapScene {
   check(buffer.byteLength <= 384 * 1024 * 1024);
   const { manifest, bytes, uint16s: shorts, uint32s, texture } = openAssetContainer(buffer, 'VMSC', VERSION);
   const textures = list(manifest['textures']).map((value): MapTexture => texture(value, ENCODINGS));
@@ -967,7 +994,7 @@ function decode(buffer: ArrayBuffer): MapScene {
     return decoded;
   });
 
-  const batch = (value: unknown, lightmapped: boolean, sky: boolean): MapBatch => {
+  const batch = (value: unknown, lightmapped: boolean, allowSections: boolean): MapBatch => {
     const source = object(value);
     const material = count(source['material']);
     // Index 65535 restarts a primitive in WebGL2, so it cannot name a vertex.
@@ -988,7 +1015,7 @@ function decode(buffer: ArrayBuffer): MapScene {
     check(highest < vertices);
     const overlay = flag(source['overlay']);
     const ranges = list(source['sections']);
-    check(ranges.length === 0 || (ranges.length >= 2 && ranges.length <= 4 && !sky && !overlay
+    check(ranges.length === 0 || (ranges.length >= 2 && ranges.length <= 4 && allowSections && !overlay
       && surface.water === null && (surface.alpha === 'opaque' || surface.alpha === 'cutout')));
     let covered = 0;
     const sections = ranges.map((value): MapBatchSection => {
@@ -1025,7 +1052,33 @@ function decode(buffer: ArrayBuffer): MapScene {
   };
 
   const map = grid(manifest['position']);
-  const batches = list(manifest['batches']).map((value) => batch(value, lighting.lightmap !== null, false));
+  const lightmapped = lighting.lightmap !== null;
+  const batches = list(manifest['batches']).map((value) => batch(value, lightmapped, true));
+  let lastEntityIndex = -1;
+  const dynamicProps = list(manifest['dynamic_props']).map((value): MapDynamicProp => {
+    const prop = object(value);
+    const entityIndex = count(prop['entityIndex']);
+    const classname = text(prop['classname']);
+    check(entityIndex > lastEntityIndex && classname.length > 0);
+    lastEntityIndex = entityIndex;
+    const geometry = object(prop['geometry']);
+    return {
+      entityIndex,
+      hammerUniqueId: optional(prop['hammerUniqueId'], text),
+      kind: member(['breakable', 'rotatingDoor'] as const, prop['kind']),
+      classname,
+      name: optional(prop['name'], text),
+      model: optional(prop['model'], text),
+      pivotOrigin: triple(prop['pivotOrigin']),
+      initialAngles: triple(prop['initialAngles']),
+      initiallyVisible: flag(prop['initiallyVisible']),
+      health: optional(prop['health'], finite),
+      spawnflags: optional(prop['spawnflags'], (value) => within(value, 0, 0xffff_ffff)),
+      distance: optional(prop['distance'], finite),
+      ...grid(geometry['position']),
+      batches: list(geometry['batches']).map((entry) => batch(entry, lightmapped, false)),
+    };
+  });
 
   const sky = optional(manifest['sky'], (value): MapSky => {
     const source = object(value);
@@ -1043,7 +1096,7 @@ function decode(buffer: ArrayBuffer): MapScene {
       sunDirection: triple(source['sunDirection']),
       sunColor: triple(source['sunColor']),
       ...grid(source['position']),
-      batches: list(source['batches']).map((entry) => batch(entry, false, true)),
+      batches: list(source['batches']).map((entry) => batch(entry, false, false)),
     };
   });
 
@@ -1065,12 +1118,12 @@ function decode(buffer: ArrayBuffer): MapScene {
   const environmentBrdf = optional(manifest['environment_brdf'], (offset) => shorts(offset, 64 * 64 * 2));
   const bakedLocalLights = list(manifest['baked_local_lights']).map(readBakedLocalLight);
   const ambient = readAmbient(manifest['ambient']);
-  return { ...map, textures, materials, batches, lighting, actorLighting, hasLightProbes, sky, backdrop, environmentBrdf,
+  return { ...map, textures, materials, batches, dynamicProps, lighting, actorLighting, hasLightProbes, sky, backdrop, environmentBrdf,
     bakedLocalLights, ambient, foliageVolumes };
 }
 
-/** VMSC v12, written by source-assets. Vertex and index arrays are views onto the received buffer. */
-export function decodeMapScene(buffer: ArrayBuffer): MapScene {
+/** VMSC v13, written by source-assets. Vertex and index arrays are views onto the received buffer. */
+export function decodeMapScene(buffer: ArrayBuffer): DecodedMapScene {
   try {
     return decode(buffer);
   } catch {

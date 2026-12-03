@@ -521,7 +521,39 @@ fn builds_the_scenes_of_installed_maps() {
                     scene.report.sky.is_some(),
                     scene.report.backdrop
                 );
-                let (manifest, _) = format::parse(&scene.bytes).expect("v11 manifest");
+                let (manifest, _) = format::parse(&scene.bytes).expect("v13 manifest");
+                let props = &manifest.dynamic_props;
+                let breakables = props
+                    .iter()
+                    .filter(|prop| prop.identity.kind == DynamicPropKind::Breakable)
+                    .count();
+                let empty = props
+                    .iter()
+                    .filter(|prop| prop.geometry.batches.is_empty())
+                    .count();
+                let dynamic = &scene.report.dynamic_prop_models;
+                let missing = dynamic
+                    .skipped_materials
+                    .values()
+                    .filter(|skip| skip.reason.is_missing())
+                    .map(|skip| skip.triangles)
+                    .sum::<u64>();
+                println!(
+                    "DYNAMIC {map}: {} breakables, {} rotating doors, {empty} without geometry, {missing} missing-material triangles, {} draws without UVs",
+                    breakables,
+                    props.len() - breakables,
+                    dynamic.draws_without_uv,
+                );
+                if empty != 0 || missing != 0 || dynamic.draws_without_uv != 0 {
+                    println!(
+                        "dynamic model skips {:?}; material skips {:?}",
+                        dynamic.skipped_models, dynamic.skipped_materials
+                    );
+                    for prop in props.iter().filter(|prop| prop.geometry.batches.is_empty()) {
+                        println!("empty prop {:?}", prop.identity);
+                    }
+                    failures.push(map.clone());
+                }
                 report_world_response(&manifest);
                 let top = |index: usize| {
                     let mip = &manifest.textures[index].mips[0];
@@ -561,7 +593,7 @@ fn builds_the_scenes_of_installed_maps() {
                     .map(|b| b.index_count / 3)
                     .sum::<usize>();
                 println!(
-                    "V11 {map}: bytes={} 1024={} color1024={} normals1024={} normals512={} ao1024={} ao512={} detail_colors={} detail_normals={} detail_materials={} overlay_triangles={} projected={} brdf={}",
+                    "V13 {map}: bytes={} 1024={} color1024={} normals1024={} normals512={} ao1024={} ao512={} detail_colors={} detail_normals={} detail_materials={} overlay_triangles={} projected={} brdf={}",
                     scene.bytes.len(),
                     (0..manifest.textures.len())
                         .filter(|&i| top(i) == 1024)
@@ -642,7 +674,7 @@ fn report_world_response(manifest: &format::Manifest) {
         counts[2] += usize::from(material.response.parallax.is_some());
     }
     println!(
-        "VMSC v12: directional bytes {directional:?}; IBL (slices, probes, bytes) {reflection:?}; fog {:?}; water/glass/parallax {counts:?}",
+        "VMSC v13: directional bytes {directional:?}; IBL (slices, probes, bytes) {reflection:?}; fog {:?}; water/glass/parallax {counts:?}",
         manifest.lighting.fog
     );
 }
@@ -734,6 +766,7 @@ fn writes_the_scenes_of_installed_maps() {
         let (packages, sky_packages) = opened.search_orders();
         let render =
             map_render::assemble_packages(&packages, &sky_packages, &map).expect("assembly");
+        let dynamic = DynamicProps::extract(&render, &packages, &map).expect("dynamic props");
         let assembled = started.elapsed();
         report_coverage("assembled", &render.report, triangle_count(&render));
         let clipped = render
@@ -751,7 +784,7 @@ fn writes_the_scenes_of_installed_maps() {
         }
         // Sampling reads textures of its own and is not part of the time.
         let finishing = Instant::now();
-        match finish(render, &textures, &map, MAP_SCENE_MAX_BYTES) {
+        match finish(render, dynamic, &textures, &map, MAP_SCENE_MAX_BYTES) {
             Ok(scene) => {
                 let finished = finishing.elapsed();
                 println!(

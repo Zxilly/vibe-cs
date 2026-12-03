@@ -643,6 +643,89 @@ varying vec3 vVertexPaint;
 
 const vec3 LUMA = vec3(0.2125, 0.7154, 0.0721);
 
+#ifdef MAP_LAYER_SURFACE
+uniform vec4 layerComposition[2];
+vec2 layerNormalReplaceMask = vec2(1.0);
+
+#ifdef MAP_LAYER_BEVEL
+uniform vec4 bevelShape[2];
+uniform vec3 bevelCurveAndAmount[2];
+vec3 layerBevelNormal[2];
+float layerBevelWeight[2] = float[](0.0, 0.0);
+
+float bevelPaint(float paint, float scale) {
+  return clamp(paint * scale, 0.0, 1.0) * clamp((1.0 - paint) * scale, 0.0, 1.0);
+}
+
+void mapBevel(int index, vec3 normal, float lift, float amount) {
+  // DXBC differentiates the displaced Source position and combines the
+  // resulting normal with the lower layer before replacing its normal.
+  vec3 p = mapWorldPosition() + normal * lift;
+  vec3 bevel = cross(dFdx(p), dFdy(p));
+  float area = dot(bevel, bevel);
+  layerBevelNormal[index] = area > 0.0 ? normalize(bevel) : normal;
+  layerBevelWeight[index] = amount;
+}
+
+#ifdef MAP_NEW_BLENDING
+void mapNewBevel(int index, vec3 normal, float paint, float difference, float heightScale, float softness, float weight) {
+  vec4 shape = bevelShape[index];
+  if (shape.w == 0.0 || shape.x == 0.0) return;
+  vec3 curve = bevelCurveAndAmount[index];
+  float transition = bevelPaint(paint, 5.0);
+  if (transition == 0.0) return;
+  float spread = transition * shape.x * (0.5 + 0.5 * heightScale);
+  float width = transition * (softness + shape.y);
+  float position = difference + shape.z;
+  float boundary = 1.0 - smoothstep(spread - width, spread + width, abs(position));
+  float amount = boundary * (1.0 - clamp(width / shape.x * 0.01, 0.0, 1.0)) * mix(curve.y, curve.z, weight);
+  float profile = clamp(0.5 + 0.5 * position / (spread + width), 0.0, 1.0);
+  float power = 1.0 + 10.0 * curve.x * curve.x;
+  float lift = curve.x > 0.0 ? pow(profile, power) : 1.0 - pow(1.0 - profile, power);
+  mapBevel(index, normal, lift, amount * shape.w);
+}
+#else
+void mapOldBevel(int index, vec3 normal, float paint, vec3 below, vec3 above, float softness, float weight) {
+  vec4 shape = bevelShape[index];
+  if (shape.w == 0.0) return;
+  vec3 curve = bevelCurveAndAmount[index];
+  float lower = below.x * (below.y + shape.y) + below.z;
+  float upper = above.x * (above.y - shape.y) + above.z + shape.x;
+  vec2 overlap = max(vec2(lower, upper) - max(lower, upper) + softness + shape.y, 0.0);
+  float position = overlap.y / (overlap.x + overlap.y + 0.001);
+  float power = max(0.2, 2.0 * curve.x);
+  float rising = pow(smoothstep(0.0, 0.5, position), power);
+  float falling = pow(1.0 - smoothstep(0.5, 1.0, position), power);
+  float lift = (1.0 + rising - falling) * shape.w;
+  float amount = smoothstep(0.0, max(1e-6, shape.y), paint) * rising * falling * bevelPaint(paint, 10.0)
+    * mix(1.0, curve.y, weight) * mix(curve.z, 1.0, weight);
+  mapBevel(index, normal, lift, amount);
+}
+#endif
+#endif
+
+void combineLayerSurface(int index, vec3 normal, vec3 upperNormal, float upperRoughness,
+    inout vec3 lowerNormal, inout float lowerRoughness) {
+  float weight = index == 0 ? environmentAoWeights.x : environmentAoWeights.y;
+  #ifdef MAP_LAYER_BEVEL
+    if (layerBevelWeight[index] != 0.0) {
+      lowerNormal = normalize(lowerNormal + normalize(mix(normal, layerBevelNormal[index], layerBevelWeight[index])) - normal);
+    }
+  #endif
+  #ifdef MAP_BORDER_ROUGHNESS
+    vec2 border = index == 0 ? borderAmount2 : borderAmount3;
+    lowerRoughness = mix(lowerRoughness, borderShape[index].x, border.x);
+    upperRoughness = mix(upperRoughness, borderShape[index].x, border.y);
+  #endif
+  if (weight <= 0.05) return;
+  vec4 mixFactors = layerComposition[index] * weight;
+  lowerNormal = mix(lowerNormal, normalize(lowerNormal + upperNormal - normal), mixFactors.x);
+  float replaceMask = index == 0 ? layerNormalReplaceMask.x : layerNormalReplaceMask.y;
+  lowerNormal = mix(lowerNormal, upperNormal, mixFactors.y * replaceMask);
+  lowerRoughness *= 1.0 + 2.0 * mixFactors.z * (upperRoughness - lowerRoughness);
+  lowerRoughness = mix(lowerRoughness, upperRoughness, mixFactors.w);
+}
+#endif
 
 #ifdef MAP_BORDER_COLOR
 uniform vec4 borderColor[2];
@@ -866,6 +949,13 @@ vec4 blendHeightLayers() {
       Carry third = blendBand(second, paint3, height3.r, 2, softness3);
       weight3 = third.weight;
     #endif
+    #ifdef MAP_LAYER_BEVEL
+      mapNewBevel(0, world, paint2, second.difference, max(abs(heightBand[0].x), abs(heightBand[1].x)), softness2, weight2);
+      #if MAP_LAYERS == 3
+        mapNewBevel(1, world, paint3, third.difference, max(abs(mix(heightBand[0].x, heightBand[1].x, weight2)),
+          abs(heightBand[2].x)), softness3, weight3);
+      #endif
+    #endif
     #ifdef MAP_BORDER_ROUGHNESS
       borderAmount2 = mapNewBorder(0, paint2, second.difference, max(abs(heightBand[0].x), abs(heightBand[1].x)),
         softness2, weight2, mix(0.5, height2.r, heightBand[1].w), 1.0);
@@ -888,6 +978,9 @@ vec4 blendHeightLayers() {
     float above = (height2.r - zero2) * span2 + offset2;
     vec2 overlap = max(vec2(below, above) - max(below, above) + softness2, vec2(0.0));
     weight2 = clamp(overlap.y / (overlap.x + 1e-4 + overlap.y) * mix(0.5, height2.r, heightBand[1].w) * 2.0, 0.0, 1.0);
+    #ifdef MAP_LAYER_SURFACE
+      layerNormalReplaceMask.x = clamp(zero2 + above - below, 0.0, 1.0);
+    #endif
     #if MAP_LAYERS == 3
       float zero3 = heightBand[2].y + distance3 * 0.5;
       float scale3 = heightBand[2].x + softness3;
@@ -899,6 +992,18 @@ vec4 blendHeightLayers() {
       float lower = weight2 > 0.05 ? mix(below, second, weight2) : below;
       vec3 overlap3 = max(vec3(below, second + offset2, above3) - max(lower, above3) + softness3, vec3(0.0));
       weight3 = clamp(overlap3.z / (overlap3.x + 1e-4 + overlap3.y + overlap3.z) * mix(0.5, height3.r, heightBand[2].w) * 2.0, 0.0, 1.0);
+      #ifdef MAP_LAYER_SURFACE
+        layerNormalReplaceMask.y = clamp(zero3 + above3 - lower, 0.0, 1.0);
+      #endif
+    #endif
+    #ifdef MAP_LAYER_BEVEL
+      mapOldBevel(0, world, paint2, vec3(height1.r - zero1, scale1, 0.0),
+        vec3(height2.r - zero2, span2, offset2), softness2, weight2);
+      #if MAP_LAYERS == 3
+        mapOldBevel(1, world, paint3,
+          vec3(mix(height1.r - zero1, height2.r - zero2, weight2), mix(scale1, span2, weight2), weight2 > 0.05 ? offset2 * weight2 : 0.0),
+          vec3(height3.r - zero3, span3, offset3), softness3, weight3);
+      #endif
     #endif
     #ifdef MAP_BORDER_ROUGHNESS
       borderAmount2 = mapOldBorder(0, paint2, vec3(height1.r - zero1, scale1, 0.0),

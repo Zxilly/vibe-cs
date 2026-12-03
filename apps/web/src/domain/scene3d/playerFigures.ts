@@ -517,6 +517,9 @@ export class PlayerFigures {
   private readonly corpses = new Map<DeathEpisode, CorpsePose>();
   private readonly magazinePaths = new Map<MagazineDrop, MagazinePath | null>();
   private readonly magazinePools = new Map<PlayerFigure, InstancedMesh>();
+  private readonly magazineGroup = new Group();
+  private magazineTick = NaN;
+  private magazineReplay: PlayerFigures['motion'] = null;
   private readonly magazineMaterial = magazineMaterial();
   private readonly magazineMatrix = new Matrix4();
   private readonly magazineParent = new Matrix4();
@@ -535,6 +538,7 @@ export class PlayerFigures {
     private surfaceQuery?: RagdollSurfaceQuery) {
     this.uniforms = playerLightingUniforms(pointLights);
     this.resources = new PlayerModelResources(supports, this.uniforms);
+    this.magazineGroup.name = 'World reload magazines';
     this.setLighting(null);
   }
 
@@ -548,6 +552,8 @@ export class PlayerFigures {
   clearPhysicsPaths(): void {
     this.corpses.clear();
     this.magazinePaths.clear();
+    this.magazineTick = NaN;
+    for (const pool of this.magazinePools.values()) this.hideMagazinePool(pool);
   }
 
   setLighting(lighting: MapLighting | null, probes: MapActorLighting | null = null): void {
@@ -582,7 +588,7 @@ export class PlayerFigures {
   setModels(models: PlayerModels | null): void {
     if (models !== this.models) {
       this.magazinePaths.clear();
-      for (const pool of this.magazinePools.values()) pool.count = 0;
+      for (const pool of this.magazinePools.values()) this.hideMagazinePool(pool);
     }
     if (models?.kit !== this.models?.kit) {
       this.rig = models === null ? null : createPoseRig(models.kit);
@@ -721,20 +727,23 @@ export class PlayerFigures {
 
   private updateMagazines(figure: PlayerFigure, playerId: string, tick: number): void {
     const replay = this.motion;
+    if (this.magazineTick !== tick || this.magazineReplay !== replay) {
+      this.magazineTick = tick;
+      this.magazineReplay = replay;
+      for (const pool of this.magazinePools.values()) this.hideMagazinePool(pool);
+    }
     const drops = replay?.table.get(playerId)?.magazineDrops;
     let pool = this.magazinePools.get(figure);
-    if (pool !== undefined) {
-      pool.count = 0;
-      pool.visible = false;
-    }
+    if (pool !== undefined) this.hideMagazinePool(pool);
     if (replay === null || drops === undefined || drops.length === 0) return;
     const { tickRate } = replay;
     const first = latestMagazineDrop(drops, tick - MAGAZINE_LIFETIME * tickRate) + 1;
     const last = latestMagazineDrop(drops, tick);
     if (last < first) return;
-    // The renderer hides/removes the whole actor group when its replay slot is inactive.
-    // Sibling the instance pool to the skinned root so drops survive its pose or LOD changes.
-    const parent = figure.root.parent ?? figure.root;
+    // The viewer hides the actor parent in eye mode. Attach to its world instead.
+    const world = figure.root.parent?.parent;
+    if (world == null) return;
+    if (this.magazineGroup.parent !== world) world.add(this.magazineGroup);
     if (pool === undefined || pool.instanceMatrix.count < last - first + 1) {
       if (pool !== undefined) {
         pool.removeFromParent();
@@ -743,10 +752,10 @@ export class PlayerFigures {
       }
       pool = magazineInstances(Math.min(drops.length, Math.max(4, last - first + 1)), this.magazineMaterial);
       this.magazinePools.set(figure, pool);
+      this.magazineGroup.add(pool);
     }
-    if (pool.parent !== parent) parent.add(pool);
-    parent.updateWorldMatrix(true, false);
-    this.magazineParent.copy(parent.matrixWorld).invert().multiply(this.fromSource);
+    this.magazineGroup.updateWorldMatrix(true, false);
+    this.magazineParent.copy(this.magazineGroup.matrixWorld).invert().multiply(this.fromSource);
     const style = pool.geometry.getAttribute('magazineStyle');
     for (let i = first; i <= last; i++) {
       const drop = drops[i]!;
@@ -779,6 +788,11 @@ export class PlayerFigures {
     if (!pool.visible) return;
     pool.instanceMatrix.needsUpdate = true;
     style.needsUpdate = true;
+  }
+
+  private hideMagazinePool(pool: InstancedMesh): void {
+    pool.count = 0;
+    pool.visible = false;
   }
 
   private corpsePose(death: DeathEpisode, replay: NonNullable<PlayerFigures['motion']>): CorpsePose {
@@ -957,6 +971,7 @@ export class PlayerFigures {
     this.rig = null;
     this.buffers = null;
     this.motion = null;
+    this.magazineReplay = null;
     this.corpses.clear();
     this.magazinePaths.clear();
     for (const pool of this.magazinePools.values()) {
@@ -965,6 +980,7 @@ export class PlayerFigures {
       pool.dispose();
     }
     this.magazinePools.clear();
+    this.magazineGroup.removeFromParent();
     this.magazineMaterial.dispose();
   }
 }

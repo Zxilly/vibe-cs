@@ -6,26 +6,76 @@
 //! See ../licenses/ValveResourceFormat-MIT.txt. Which shaders and parameter
 //! names occur was surveyed over the installed competitive maps.
 //!
-//! Modelled: the base colour, the further layers of the blend shaders and
-//! their decal textures, water, sprite atlas animation and constant scrolling.
+//! Modelled: base colour, blend layers and their decal textures, water, sprite
+//! atlas animation and constant scrolling. The VMSC v12 effect parameters
+//! cover self-illumination, foliage transmission and wind, and foam and caustics.
 //! Not applied: detail textures, wetness, the edge effects of
 //! environment layers, vertex colours outside environment blends, the colour
 //! correction of single-layer environment and foliage materials, texture
-//! coordinate rotation outside blends, address modes, self illumination, scroll
-//! that a dynamic expression computes, the masks of effect sheets, foliage
-//! sway, the light a glass pane lets through, and the slight alpha fade of
-//! translucent overlays.
+//! coordinate rotation outside blends, address modes, scroll that a dynamic
+//! expression computes, the masks of effect sheets, the light a glass pane
+//! lets through, and the slight alpha fade of translucent overlays.
 
 use crate::{
     Kv3Value, Result, SourceAssetError, VpkArchive,
     map_scene::{Animation, Blend, SurfaceLayer, Water},
 };
+use serde::{Deserialize, Serialize};
 
 mod blend;
 mod surface;
 mod water;
 
 pub(crate) use blend::ColorAdjust;
+pub(crate) use water::{WaterFoamCausticsParams, foam_caustics as water_foam_caustics};
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct SelfIllumParams<T> {
+    pub(crate) mask_texture: Option<T>,
+    pub(crate) tint: [f32; 3],
+    pub(crate) brightness: f32,
+    pub(crate) scale: f32,
+    pub(crate) albedo_factor: f32,
+    pub(crate) scroll_speed: [f32; 2],
+    pub(crate) use_secondary_uv: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct FoliageParams<T> {
+    pub(crate) transmissive_texture: Option<T>,
+    pub(crate) use_albedo_for_transmissive: bool,
+    pub(crate) backface_ndotl: bool,
+    pub(crate) noise_map: Option<T>,
+    pub(crate) wind: Option<FoliageWind>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(
+    tag = "mode",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub(crate) enum FoliageWind {
+    Sway {
+        sway: [f32; 4],
+        flutter: [f32; 4],
+    },
+    Noise {
+        layers: [FoliageNoise; 2],
+        use_env_wind: bool,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct FoliageNoise {
+    pub(crate) scale: [f32; 3],
+    pub(crate) speed: [f32; 3],
+    pub(crate) strength: f32,
+    pub(crate) falloff: f32,
+}
 
 /// How a surface combines with what is behind it. The colour texture's alpha
 /// is opacity for every mode but [`AlphaMode::Opaque`], where it holds other
@@ -496,7 +546,7 @@ fn uv_transform(shader: &str, params: &Params<'_>) -> Result<([f32; 2], [f32; 2]
 }
 
 /// The `{ m_name, value }` lists of a material.
-struct Params<'a>(&'a Kv3Value);
+pub(crate) struct Params<'a>(pub(crate) &'a Kv3Value);
 
 /// `csgo_weapon.frag.slang` samples its roughness from the red channel of the
 /// metalness texture, and remaps its green channel to the authored range.
@@ -515,6 +565,83 @@ pub(crate) fn glass_normal_roughness(data: &Kv3Value) -> Result<Option<&str>> {
 }
 
 impl<'a> Params<'a> {
+    pub(crate) fn self_illum(&self, shader: &str) -> Result<Option<SelfIllumParams<String>>> {
+        if !matches!(shader, "csgo_complex" | "csgo_vertexlitgeneric")
+            || self.integer("m_intParams", "F_SELF_ILLUM")? != 1
+        {
+            return Ok(None);
+        }
+        Ok(Some(SelfIllumParams {
+            mask_texture: self.texture_path("g_tSelfIllumMask")?,
+            tint: self.rgb("g_vSelfIllumTint", 1.0)?.map(srgb_to_linear),
+            brightness: self.number("g_flSelfIllumBrightness", 0.0)?,
+            scale: self.number("g_flSelfIllumScale", 1.0)?,
+            albedo_factor: self.number("g_flSelfIllumAlbedoFactor", 1.0)?,
+            scroll_speed: self.pair("g_vSelfIllumScrollSpeed", 0.0)?,
+            use_secondary_uv: self.flag("g_bUseSecondaryUvForSelfIllum")?
+                || (shader == "csgo_vertexlitgeneric" && self.flag("F_FORCE_UV2")?),
+        }))
+    }
+
+    pub(crate) fn foliage(&self) -> Result<FoliageParams<String>> {
+        let animation = self.integer("m_intParams", "F_VERTEX_ANIMATION")?;
+        let wind = if self.flag("F_FOLIAGE_ANIMATION")? {
+            // Deflection has a separate vertex layout from sway and noise.
+            None
+        } else {
+            match animation {
+                1 => Some(FoliageWind::Sway {
+                    sway: self.foliage_motion("Sway")?,
+                    flutter: self.foliage_motion("Flutter")?,
+                }),
+                2 => Some(FoliageWind::Noise {
+                    layers: [self.foliage_noise(1)?, self.foliage_noise(2)?],
+                    use_env_wind: self.flag("g_bUseEnvWind")?,
+                }),
+                _ => None,
+            }
+        };
+        Ok(FoliageParams {
+            transmissive_texture: self.texture_path("g_tTransmissiveColor")?,
+            use_albedo_for_transmissive: self.flag("F_USE_ALBEDO_FOR_TRANSMISSIVE")?,
+            backface_ndotl: self.flag("F_TRANSMISSIVE_BACKFACE_NDOTL")?,
+            noise_map: self.texture_path("g_tNoiseMap")?,
+            wind,
+        })
+    }
+
+    fn foliage_motion(&self, name: &str) -> Result<[f32; 4]> {
+        Ok([
+            self.number(&format!("g_fl{name}Amount"), 0.25)?,
+            self.number(&format!("g_fl{name}Speed"), 1.0)?,
+            self.number(&format!("g_fl{name}NoiseScale"), 1.0)?,
+            self.number(&format!("g_fl{name}Falloff"), 1.0)?,
+        ])
+    }
+
+    fn foliage_noise(&self, layer: u8) -> Result<FoliageNoise> {
+        Ok(FoliageNoise {
+            scale: self.rgb(&format!("g_vNoise{layer}Scale"), 0.0)?,
+            speed: self.rgb(&format!("g_vNoise{layer}Speed"), 0.0)?,
+            strength: self.number(&format!("g_flNoise{layer}Strength"), 0.0)?,
+            falloff: self.number(&format!("g_flNoise{layer}MaskFalloff"), 1.0)?,
+        })
+    }
+
+    fn number(&self, name: &str, default: f32) -> Result<f32> {
+        Ok(self.float(name)?.unwrap_or(default))
+    }
+
+    fn rgb(&self, name: &str, default: f32) -> Result<[f32; 3]> {
+        Ok(self
+            .vector(name)?
+            .map_or([default; 3], |[r, g, b, _]| [r, g, b]))
+    }
+
+    fn texture_path(&self, name: &str) -> Result<Option<String>> {
+        Ok(self.texture(name)?.map(|path| path.replace('\\', "/")))
+    }
+
     fn find(&self, list: &str, name: &str, value: &str) -> Result<Option<&'a Kv3Value>> {
         let Some(items) = self.0.get(list) else {
             return Ok(None);

@@ -6,6 +6,7 @@ import {
 } from 'three';
 
 import type { MapLighting } from '../../data/mapSceneBinary';
+import { registerFoliageMultisampleTarget } from './mapFoliageCoverage';
 import type { WaterOpaqueSceneUniforms } from './mapSceneMaterials';
 import { tonemapCurve } from './mapSceneMath';
 import { TONEMAP } from './mapSceneShaders';
@@ -34,6 +35,7 @@ class MultisampledScene {
     (renderer as WebGLRenderer & {
       setRenderTargetFramebuffer(target: WebGLRenderTarget, framebuffer: WebGLFramebuffer): void;
     }).setRenderTargetFramebuffer(this.target, this.framebuffer);
+    registerFoliageMultisampleTarget(this.target);
   }
 
   begin(width: number, height: number, samples: number): void {

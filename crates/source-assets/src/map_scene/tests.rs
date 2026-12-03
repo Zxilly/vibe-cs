@@ -183,6 +183,7 @@ fn batch(
         colors: Vec::new(),
         light,
         positions,
+        normals: Vec::new(),
         triangles,
     }
 }
@@ -1029,6 +1030,22 @@ fn coplanar_vertices_of_different_batches_stay_coplanar() {
         assert_eq!(point[2].to_bits(), height);
     }
     assert_eq!(first[0].map(f32::to_bits), second[0].map(f32::to_bits));
+}
+
+#[test]
+fn preserves_the_authored_direction_and_marks_missing_normals() {
+    let mut mesh = batch(
+        "foliage",
+        surface(),
+        vec![[0.0, 0.0, 0.0], [16.0, 0.0, 0.0], [0.0, 16.0, 0.0]],
+        vec![[0, 1, 2]],
+    );
+    mesh.normals = vec![[0.0, 0.0, -1.0], [0.0; 3], [1.0, 0.0, 1.0]];
+    let scene = encoded(vec![mesh], &Textures::default());
+    validate_map_scene(&scene.bytes).unwrap();
+    let decoded = Decoded::new(&scene.bytes);
+    let offset = decoded.manifest.batches[0].normals.unwrap();
+    assert_eq!(decoded.view(offset, 6), &[254, 254, 255, 255, 191, 127]);
 }
 
 #[test]

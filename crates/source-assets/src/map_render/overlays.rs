@@ -266,6 +266,7 @@ fn overlay_batch(
         surface: surface.clone(),
         response: Default::default(),
         positions: Vec::new(),
+        normals: Vec::new(),
         uvs: Vec::new(),
         uvs2: Vec::new(),
         tints: Vec::new(),

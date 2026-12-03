@@ -157,6 +157,9 @@ pub(super) struct Batch {
     pub(super) uv_step: [f32; 2],
     /// Three u16 per vertex.
     pub(super) positions: usize,
+    /// Two bytes per vertex, signed octahedral normal plus a missing sentinel.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) normals: Option<usize>,
     /// Two u16 per vertex.
     pub(super) uvs: usize,
     /// The second coordinate set; absent reads as zero.

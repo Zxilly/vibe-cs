@@ -3,6 +3,7 @@ import {
   ClampToEdgeWrapping, CompressedCubeTexture, CompressedTexture, DataTexture, LinearFilter, LinearMipmapLinearFilter,
   NoColorSpace, RED_GREEN_RGTC2_Format, RED_RGTC1_Format, RedFormat, RepeatWrapping, RGB_BPTC_UNSIGNED_Format, RGB_S3TC_DXT1_Format,
   RGBFormat, RGBA_BPTC_Format, RGBA_S3TC_DXT5_Format, RGBAFormat, RGFormat, SRGBColorSpace, UnsignedInt5999Type, type Texture,
+  type WebGLRenderer,
 } from 'three';
 
 import type { AssetTexture, TextureEncoding } from '../../data/assetContainer';
@@ -10,6 +11,10 @@ import type { MapBackdrop, MapLocalIbl } from '../../data/mapSceneBinary';
 
 // Three clamps this request to capabilities.getMaxAnisotropy() at upload.
 const ANISOTROPY = 16;
+
+export function textureAnisotropy(texture: Texture, renderer: WebGLRenderer): number {
+  return Math.max(1, Math.min(texture.anisotropy, renderer.capabilities.getMaxAnisotropy()));
+}
 // BC1 is opaque colour here; its alpha variant would punch holes into walls.
 const COMPRESSED_FORMATS = {
   bc1: RGB_S3TC_DXT1_Format, bc3: RGBA_S3TC_DXT5_Format, bc4: RED_RGTC1_Format, bc5: RED_GREEN_RGTC2_Format, bc6h: RGB_BPTC_UNSIGNED_Format, bc7: RGBA_BPTC_Format,

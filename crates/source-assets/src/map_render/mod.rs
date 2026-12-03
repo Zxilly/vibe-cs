@@ -105,6 +105,8 @@ pub(crate) struct MapRenderBatch {
     /// Where decals cover each other, the higher order lies on top.
     pub(crate) overlay_order: i32,
     pub(crate) positions: Vec<[f32; 3]>,
+    /// Authored foliage normals in placement space. Zero denotes missing data.
+    pub(crate) normals: Vec<[f32; 3]>,
     /// The coordinate set the material's colour texture is laid out on, as
     /// stored, with the origin at the texture's top left.
     pub(crate) uvs: Vec<[f32; 2]>,
@@ -550,6 +552,20 @@ impl Transform {
     fn apply(&self, point: [f32; 3]) -> [f32; 3] {
         self.0
             .map(|row| row[0] * point[0] + row[1] * point[1] + row[2] * point[2] + row[3])
+    }
+
+    /// Inverse transpose up to a positive scale, including mirrored placements.
+    fn normal_transform(&self, mirrored: bool) -> [[f32; 3]; 3] {
+        let [a, b, c] = self.0;
+        let cofactor = |x: [f32; 4], y: [f32; 4]| {
+            [
+                x[1] * y[2] - x[2] * y[1],
+                x[2] * y[0] - x[0] * y[2],
+                x[0] * y[1] - x[1] * y[0],
+            ]
+            .map(|value| if mirrored { -value } else { value })
+        };
+        [cofactor(b, c), cofactor(c, a), cofactor(a, b)]
     }
 
     /// `inner` first, then `self`.
@@ -1027,6 +1043,7 @@ impl<S: AssetSource> Assembler<'_, S> {
                 overlay: placement.overlay,
                 overlay_order: placement.overlay_order,
                 positions: Vec::new(),
+                normals: Vec::new(),
                 uvs: Vec::new(),
                 tints: Vec::new(),
                 uvs2: Vec::new(),
@@ -1054,6 +1071,19 @@ impl<S: AssetSource> Assembler<'_, S> {
         let first = u32::try_from(batch.positions.len())
             .map_err(|_| SourceAssetError::ArithmeticOverflow("batch vertex count"))?;
         let transform = placement.transform;
+        let mirrored = transform.determinant() < 0.0;
+        if batch.response.effects.foliage.is_some() {
+            if draw.normals.is_empty() {
+                batch
+                    .normals
+                    .resize(batch.positions.len() + draw.positions.len(), [0.0; 3]);
+            } else {
+                let matrix = transform.normal_transform(mirrored);
+                batch.normals.extend(draw.normals.iter().map(|normal| {
+                    matrix.map(|row| row.iter().zip(normal).map(|(a, b)| a * b).sum())
+                }));
+            }
+        }
         for &position in &draw.positions {
             let mut placed = transform.apply(position);
             placed[2] += surface.lift;
@@ -1134,7 +1164,6 @@ impl<S: AssetSource> Assembler<'_, S> {
             .extend(std::iter::repeat_n(tint, draw.positions.len()));
         // A mirrored placement turns the faces inside out unless the winding is
         // reversed with it.
-        let mirrored = transform.determinant() < 0.0;
         batch
             .triangles
             .extend(draw.triangles.iter().map(|&[a, b, c]| {

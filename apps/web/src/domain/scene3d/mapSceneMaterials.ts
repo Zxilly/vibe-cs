@@ -7,11 +7,13 @@ import {
 } from 'three';
 
 import type { MapBatch, MapBlend, MapMaterial, MapScene, MapWater } from '../../data/mapSceneBinary';
+import { MAP_ALPHA_TEST, MIP_COVERAGE_GLSL, foliageCoverageAvailable, mipCoverageUniforms } from './mapFoliageCoverage';
 import { baseUvTransform, waveOctaves, waveOffsets, type Pair } from './mapSceneMath';
 import {
   FRAGMENT_ALBEDO, FRAGMENT_COMPOSITES, FRAGMENT_OUTPUT, FRAGMENT_TINT, fragmentPars, VERTEX_PARS, VERTEX_PROJECT, VERTEX_UV,
 } from './mapSceneShaders';
-import { ALPHA_COVERAGE_GLSL, PARALLAX_GLSL, bindSurfaceMaps, surfaceResponseShader } from './mapSurfaceResponse';
+import { textureAnisotropy } from './mapSceneTextures';
+import { PARALLAX_GLSL, bindSurfaceMaps, surfaceResponseShader } from './mapSurfaceResponse';
 
 export type Uniforms = Record<string, IUniform>;
 
@@ -268,6 +270,15 @@ export function createSurfaceMaterial(batch: MapBatch, pass: SurfacePass, gridDi
     polygonOffsetUnits: -4,
   });
   if (alpha === 'additive') material.blending = AdditiveBlending;
+  if (alpha === 'cutout' && response?.effects?.foliage != null && pass.uniforms['mapDepthOnly']?.value !== true) {
+    material.onBeforeRender = (renderer) => {
+      const enabled = foliageCoverageAvailable(renderer);
+      if (material.alphaToCoverage !== enabled) {
+        material.alphaToCoverage = enabled;
+        material.needsUpdate = true;
+      }
+    };
+  }
   if (alpha === 'multiply' || alpha === 'mod2x' || solidOverlay) {
     material.blending = CustomBlending;
     // A depth-writing overlay replaces the colour although it is listed as transparent.
@@ -280,6 +291,7 @@ export function createSurfaceMaterial(batch: MapBatch, pass: SurfacePass, gridDi
 
   const defines: Record<string, string | number> = {};
   const define = (name: string, value: string | number = '') => { defines[name] = value; };
+  if (batch.normals != null) define('MAP_VERTEX_NORMAL');
   if (batch.lightmapUvs !== null) {
     define('MAP_LIGHT_LIGHTMAP');
   }
@@ -379,7 +391,7 @@ export function createSurfaceMaterial(batch: MapBatch, pass: SurfacePass, gridDi
       mapParallaxFresnel: { value: parallax.emissiveFresnel },
     }),
     ...('MAP_METALNESS' in defines ? { mapMetalness: { value: response!.metalness } } : {}),
-    ...('MAP_ALPHA_MIPS' in defines ? { mapAlphaCutoffs: { value: new Float32Array(data.alphaCutoffs!) }, mapAlphaAnisotropy: { value: material.map!.anisotropy } } : {}),
+    ...('MAP_ALPHA_MIPS' in defines ? mipCoverageUniforms(colour, data.alphaCutoffs!) : {}),
     ...(surfaceMotion === null ? {} : { surfaceMotion: { value: surfaceMotion } }),
     ...(blend?.kind === 'height' || 'MAP_SURFACE_PROJECTED' in defines ? {
       gridOrigin: { value: pass.grid.origin }, gridStep: { value: pass.grid.step },
@@ -416,7 +428,7 @@ export function createSurfaceMaterial(batch: MapBatch, pass: SurfacePass, gridDi
   material.onBeforeCompile = (shader, renderer) => {
     const anisotropy = uniforms['mapAlphaAnisotropy'];
     if (anisotropy !== undefined && renderer !== null) {
-      anisotropy.value = Math.max(1, Math.min(material.map!.anisotropy, renderer.capabilities.getMaxAnisotropy()));
+      anisotropy.value = textureAnisotropy(colour, renderer);
     }
     Object.assign(shader.uniforms, uniforms);
     shader.vertexShader = VERTEX_PARS + shader.vertexShader
@@ -424,23 +436,18 @@ export function createSurfaceMaterial(batch: MapBatch, pass: SurfacePass, gridDi
       .replace('#include <project_vertex>', VERTEX_PROJECT);
     shader.fragmentShader = `uniform bool mapDepthOnly;\n${fragmentPars(defines)}` + shader.fragmentShader
       .replace('#include <clipping_planes_pars_fragment>',
-        FRAGMENT_COMPOSITES + surfaceResponseShader(defines) + PARALLAX_GLSL + ALPHA_COVERAGE_GLSL)
+        FRAGMENT_COMPOSITES + surfaceResponseShader(defines) + PARALLAX_GLSL + MIP_COVERAGE_GLSL)
       .replace('#include <map_fragment>', `
 #ifndef USE_ALPHATEST
   if (mapDepthOnly) { gl_FragColor = vec4(0.0); return; }
 #endif
 ${FRAGMENT_ALBEDO}`)
-      .replace('#include <alphatest_fragment>', `
-#if defined(USE_ALPHATEST) && defined(MAP_ALPHA_MIPS)
-  if (diffuseColor.a < mapAlphaCutoff()) discard;
-#else
-  #include <alphatest_fragment>
-#endif
-#ifdef USE_ALPHATEST
-  if (mapDepthOnly) { gl_FragColor = vec4(0.0); return; }
-#endif`)
+      .replace('#include <alphatest_fragment>', MAP_ALPHA_TEST)
       .replace('#include <color_fragment>', FRAGMENT_TINT)
-      .replace('#include <opaque_fragment>', FRAGMENT_OUTPUT);
+      .replace('#include <opaque_fragment>', `${FRAGMENT_OUTPUT}
+#if defined(USE_ALPHATEST) && defined(ALPHA_TO_COVERAGE)
+  gl_FragColor.a = mapSampleCoverage;
+#endif`);
     // Both factors scale light, but the canvas multiplies encoded values, so the
     // factor is encoded on output. The mod2x texel is the factor itself (it is
     // not sRGB decoded); the blend doubles it, which is undone after encoding.

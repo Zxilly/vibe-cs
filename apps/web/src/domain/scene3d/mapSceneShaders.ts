@@ -309,6 +309,10 @@ uniform float depthLift;
 #endif
 varying vec4 vTint;
 varying vec3 vMapView;
+#ifdef MAP_VERTEX_NORMAL
+  attribute vec2 mapVertexNormal;
+  varying vec3 vMapVertexNormal;
+#endif
 #ifdef MAP_LIGHT_LIGHTMAP
   attribute vec2 mapLightmapUv;
   uniform vec2 lightmapScale;
@@ -424,6 +428,14 @@ vTint = vec4(mix(
 // nearer depth.
 export const VERTEX_PROJECT = `
 #include <project_vertex>
+#ifdef MAP_VERTEX_NORMAL
+  vec2 oct = (mapVertexNormal - 127.0) / 127.0;
+  float normalZ = 1.0 - abs(oct.x) - abs(oct.y);
+  oct -= max(-normalZ, 0.0) * sign(oct);
+  // The stored normal is in Source units, so remove the position grid's scale.
+  mat3 placement = mat3(normalize(modelMatrix[0].xyz), normalize(modelMatrix[1].xyz), normalize(modelMatrix[2].xyz));
+  vMapVertexNormal = mapVertexNormal.x == 255.0 ? vec3(0.0) : placement * normalize(vec3(oct, normalZ));
+#endif
 #ifdef MAP_WATER_OPAQUE_SCENE
   // The extractor has applied the vertical lift. Apply the view-dependent
   // horizontal part of the fancy-water vertex displacement here.
@@ -462,14 +474,25 @@ uniform vec3 sunColor;
 #ifdef MAP_LIGHT_VERTEX
   varying vec4 vMapLight;
 #endif
-/* The flat face normal in world space, towards the viewer. */
-vec3 mapNormal() {
+/* The geometric face normal in world space, towards the viewer. */
+vec3 mapFaceNormal() {
   vec3 normal = normalize(cross(dFdx(vMapView), dFdy(vMapView)));
   #ifdef MAP_WORLD_VIEW
     return normal;
   #else
     return normal * mat3(viewMatrix);
   #endif
+}
+#ifdef MAP_VERTEX_NORMAL
+  varying vec3 vMapVertexNormal;
+#endif
+vec3 mapNormal() {
+  #ifdef MAP_VERTEX_NORMAL
+    if (dot(vMapVertexNormal, vMapVertexNormal) > 1e-6) {
+      return normalize(vMapVertexNormal) * (gl_FrontFacing ? 1.0 : -1.0);
+    }
+  #endif
+  return mapFaceNormal();
 }
 vec3 mapWorldPosition() {
   #ifdef MAP_WORLD_VIEW

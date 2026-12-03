@@ -82,13 +82,6 @@ float mapIblLane(vec4 entry, int lane) {
 }
 vec3 sampleLocalReflection(vec3 worldPos, vec3 worldReflectDir, float roughness, out vec4 normalization) {
   roughness = clamp(roughness, 0.0, 1.0);
-  #ifdef MAP_WETNESS
-    // The environment shader's wet reflection selects its mip from the
-    // square root of the surface roughness. Projection still uses roughness.
-    float probeMipRoughness = sqrt(roughness);
-  #else
-    float probeMipRoughness = roughness;
-  #endif
   vec3 result = vec3(0.0);
   normalization = vec4(0.0);
   float remaining = 1.0;
@@ -128,6 +121,9 @@ vec3 sampleLocalReflection(vec3 worldPos, vec3 worldReflectDir, float roughness,
         vec3 edge = clamp(inside * invFade, 0.0, 1.0);
         float weight = min(edge.x, min(edge.y, edge.z));
         if (weight <= 0.0) continue;
+        #ifdef MAP_WETNESS
+          weight *= weight * (3.0 - 2.0 * weight);
+        #endif
         vec3 corrected = dir;
         #ifdef MAP_LOCAL_REFLECTION
         if (roughness < 1.0) {
@@ -152,13 +148,24 @@ vec3 sampleLocalReflection(vec3 worldPos, vec3 worldReflectDir, float roughness,
           }
         }
         float slice = axisAligned ? -low.w - 1.0 : low.w;
-        result += remaining * weight * mapIblTile(slice, corrected, probeMipRoughness);
+        result += remaining * weight * mapIblTile(slice, corrected, roughness);
         normalization += remaining * weight * mapIblEntry(at + 7);
         remaining *= 1.0 - weight;
-        if (++samples == 2 || remaining < 0.01) break;
+        #ifdef MAP_WETNESS
+          if (remaining < 0.01) break;
+        #else
+          if (++samples == 2 || remaining < 0.01) break;
+        #endif
       }
     }
   }
+  #ifdef MAP_WETNESS
+    float coverage = 1.0 - remaining;
+    if (coverage > 0.0) {
+      normalization /= coverage;
+      return result / coverage;
+    }
+  #endif
   if (remaining > 0.0) result += remaining * sampleMapSky(worldReflectDir, roughness * mapSkyMaxLod);
   return result;
 }
@@ -174,7 +181,11 @@ vec3 sampleSurfaceReflection(vec3 position, vec3 ray, vec3 normal, float roughne
     // Rough dielectrics reflect the irradiance at the surface. A sharper
     // reflection keeps the probe's directional detail and takes its visibility
     // from the ratio of the lightmap to the probe's diffuse lobe.
-    float lightmapAmount = mapHasLocalIbl ? clamp((roughness - 0.2) * 10.0, 0.0, 1.0) * (1.0 - metalness) : 0.0;
+    #ifdef MAP_WETNESS
+      float lightmapAmount = 0.0;
+    #else
+      float lightmapAmount = mapHasLocalIbl ? clamp((roughness - 0.2) * 10.0, 0.0, 1.0) * (1.0 - metalness) : 0.0;
+    #endif
     if (lightmapAmount < 1.0) {
       vec4 normalization;
       result = sampleLocalReflection(position, ray, roughness, normalization);
@@ -182,7 +193,14 @@ vec3 sampleSurfaceReflection(vec3 position, vec3 ray, vec3 normal, float roughne
       if (mapHasLocalIbl) {
         float probeLuminance = normalization.w > 0.0 ? dot(vec4(mapToSource(normal), 1.0), normalization)
           : dot(sampleLocalReflection(position, normal, 1.0), luma);
-        float visibility = probeLuminance > 1e-4 ? min(1.0, dot(irradiance, luma) / probeLuminance) : 1.0;
+        #ifdef MAP_WETNESS
+          // DXBC uses an affine cap in roughness. The runtime coefficients
+          // are unavailable, so preserve unit gain at the mirror endpoint.
+          float cap = 1.0 + roughness;
+        #else
+          float cap = 1.0;
+        #endif
+        float visibility = probeLuminance > 1e-4 ? min(cap, dot(irradiance, luma) / probeLuminance) : 1.0;
         result = mix(result * visibility, irradiance, lightmapAmount);
       }
     }
@@ -646,6 +664,10 @@ const vec3 LUMA = vec3(0.2125, 0.7154, 0.0721);
 #ifdef MAP_LAYER_SURFACE
 uniform vec4 layerComposition[2];
 vec2 layerNormalReplaceMask = vec2(1.0);
+vec3 mapFacingLayerNormal0(vec3 face);
+#if MAP_LAYERS == 3
+vec3 mapFacingLayerNormal1(vec3 face);
+#endif
 
 #ifdef MAP_LAYER_BEVEL
 uniform vec4 bevelShape[2];
@@ -704,6 +726,11 @@ void mapOldBevel(int index, vec3 normal, float paint, vec3 below, vec3 above, fl
 #endif
 #endif
 
+vec3 composeLayerNormal(vec3 face, vec3 lower, vec3 upper, vec2 factors, float replaceMask) {
+  lower = mix(lower, normalize(lower + upper - face), factors.x);
+  return mix(lower, upper, factors.y * replaceMask);
+}
+
 void combineLayerSurface(int index, vec3 normal, vec3 upperNormal, float upperRoughness,
     inout vec3 lowerNormal, inout float lowerRoughness) {
   float weight = index == 0 ? environmentAoWeights.x : environmentAoWeights.y;
@@ -719,9 +746,8 @@ void combineLayerSurface(int index, vec3 normal, vec3 upperNormal, float upperRo
   #endif
   if (weight <= 0.05) return;
   vec4 mixFactors = layerComposition[index] * weight;
-  lowerNormal = mix(lowerNormal, normalize(lowerNormal + upperNormal - normal), mixFactors.x);
   float replaceMask = index == 0 ? layerNormalReplaceMask.x : layerNormalReplaceMask.y;
-  lowerNormal = mix(lowerNormal, upperNormal, mixFactors.y * replaceMask);
+  lowerNormal = composeLayerNormal(normal, lowerNormal, upperNormal, mixFactors.xy, replaceMask);
   lowerRoughness *= 1.0 + 2.0 * mixFactors.z * (upperRoughness - lowerRoughness);
   lowerRoughness = mix(lowerRoughness, upperRoughness, mixFactors.w);
 }
@@ -819,6 +845,19 @@ float facingMask(int index, vec3 normal) {
   float towards = dot(facing[index].xyz, normal);
   return clamp(((towards - 1.0) + facingRange[index].x * 2.0) / (max(facingRange[index].y, 1e-4) * 2.0) + 0.5, 0.0, 1.0);
 }
+
+#if MAP_LAYERS == 3
+float thirdLayerFacing(vec3 face, vec3 lower, float weight2) {
+  #ifdef MAP_LAYER_SURFACE
+    if (facing[1].w >= 0.5 && weight2 > 0.05) {
+      vec3 upper = mapFacingLayerNormal1(face);
+      lower = composeLayerNormal(face, lower, upper, layerComposition[0].xy * weight2, layerNormalReplaceMask.x);
+    }
+  #endif
+  lower = normalize(lower);
+  return facingMask(1, vec3(lower.x, -lower.z, lower.y));
+}
+#endif
 
 #ifdef MAP_NEW_BLENDING
 float bandWeight(float difference, float paint, float rawHeight, float softness, float maskWithHeight) {
@@ -931,14 +970,21 @@ vec4 blendHeightLayers() {
   vec3 heightWeights = normalize(vec3(max(1.0 - rawPaint2 - rawPaint3, 0.0), rawPaint2, rawPaint3));
   float distance1 = blendHeightSoftness(height1.r * heightBand[0].x, vLayerUv01.xy, 0) * heightWeights.x;
   float distance2 = distance1 + blendHeightSoftness(height2.r * heightBand[1].x, vLayerUv01.zw, 1) * heightWeights.y;
-  float paint2 = rawPaint2 * facingMask(0, normal);
+  vec3 lowerNormal = world;
+  #ifdef MAP_LAYER_SURFACE
+    #if MAP_LAYERS == 3
+      if (facing[0].w >= 0.5 || facing[1].w >= 0.5) lowerNormal = mapFacingLayerNormal0(world);
+    #else
+      if (facing[0].w >= 0.5) lowerNormal = mapFacingLayerNormal0(world);
+    #endif
+  #endif
+  float paint2 = rawPaint2 * facingMask(0, vec3(lowerNormal.x, -lowerNormal.z, lowerNormal.y));
   float baseSoftness2 = max(min(vPaint.w + heightBand[1].z, 1.0), 1e-4) + distance1;
   float softness2 = baseSoftness2 + distance2;
   float weight2;
   float weight3 = 0.0;
   #if MAP_LAYERS == 3
     float distance3 = distance2 + blendHeightSoftness(height3.r * heightBand[2].x, vLayerUv23.xy, 2) * heightWeights.z;
-    float paint3 = rawPaint3 * facingMask(1, normal);
     float softness3 = max(min(vPaint.w + heightBand[2].z, 1.0), 1e-4) + distance3;
   #endif
   #ifdef MAP_NEW_BLENDING
@@ -946,6 +992,7 @@ vec4 blendHeightLayers() {
     Carry second = blendBand(base, paint2, height2.r, 1, softness2);
     weight2 = second.weight;
     #if MAP_LAYERS == 3
+      float paint3 = rawPaint3 * thirdLayerFacing(world, lowerNormal, weight2);
       Carry third = blendBand(second, paint3, height3.r, 2, softness3);
       weight3 = third.weight;
     #endif
@@ -982,6 +1029,7 @@ vec4 blendHeightLayers() {
       layerNormalReplaceMask.x = clamp(zero2 + above - below, 0.0, 1.0);
     #endif
     #if MAP_LAYERS == 3
+      float paint3 = rawPaint3 * thirdLayerFacing(world, lowerNormal, weight2);
       float zero3 = heightBand[2].y + distance3 * 0.5;
       float scale3 = heightBand[2].x + softness3;
       float span3 = heightBand[2].x - softness3;

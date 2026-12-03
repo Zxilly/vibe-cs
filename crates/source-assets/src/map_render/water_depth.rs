@@ -1,6 +1,6 @@
-//! The median depth under each water material for offline rendering. Measure before the authored surface lift, so
-//! a solid coplanar sheet does not become a shallow bed.
-use std::collections::{BTreeMap, HashMap};
+//! Offline water column in Source units. The render pass reconstructs the actual
+//! optical column from scene depth. Measure from the source mesh before its lift.
+use std::collections::HashMap;
 
 use super::MapRenderBatch;
 use crate::AlphaMode;
@@ -23,7 +23,7 @@ fn corners(batch: &MapRenderBatch, triangle: [u32; 3]) -> Triangle {
 fn samples(triangles: &[Triangle]) -> Vec<[f32; 3]> {
     let area = |[a, b, c]: &Triangle| {
         let [u, v] = [b, c].map(|p| [p[0] - a[0], p[1] - a[1]]);
-        f64::from((u[0] * v[1] - u[1] * v[0]).abs()) * 0.5
+        f64::from(u[0] * v[1] - u[1] * v[0]).abs() * 0.5
     };
     let total = triangles.iter().map(area).sum::<f64>();
     let spacing = total / f64::from(SAMPLES);
@@ -66,43 +66,39 @@ fn cell(value: f32) -> i32 {
     (value / CELL).floor() as i32
 }
 
-/// Give each water material its median offline column depth.
+/// Measure each placed water batch. A material can be reused by pools with different beds.
 pub(super) fn measure(batches: &mut [MapRenderBatch]) {
-    let mut surfaces = BTreeMap::<String, Vec<Triangle>>::new();
-    for batch in batches.iter() {
+    let mut surfaces = Vec::new();
+    for (id, batch) in batches.iter().enumerate() {
         if batch.surface.water.is_some() {
             let lift = batch.surface.lift;
-            surfaces.entry(batch.material.clone()).or_default().extend(
-                batch
-                    .triangles
-                    .iter()
-                    .map(|&triangle| corners(batch, triangle).map(|[x, y, z]| [x, y, z - lift])),
-            );
+            let triangles = batch
+                .triangles
+                .iter()
+                .map(|&triangle| corners(batch, triangle).map(|[x, y, z]| [x, y, z - lift]))
+                .collect::<Vec<_>>();
+            surfaces.push((id, samples(&triangles)));
         }
     }
     if surfaces.is_empty() {
         return;
     }
 
-    // Every sample of every material, binned so that the map is walked once.
-    let points = surfaces
-        .values()
-        .map(|triangles| samples(triangles))
-        .collect::<Vec<_>>();
-    let mut floors = points
+    // Bin the points so the opaque geometry is walked once.
+    let mut floors = surfaces
         .iter()
-        .map(|points| vec![f32::NEG_INFINITY; points.len()])
+        .map(|(_, points)| vec![f32::NEG_INFINITY; points.len()])
         .collect::<Vec<_>>();
     let mut cells = HashMap::<[i32; 2], Vec<(usize, usize)>>::new();
     let (mut low, mut high) = ([i32::MAX; 2], [i32::MIN; 2]);
-    for (material, points) in points.iter().enumerate() {
+    for (surface, (_, points)) in surfaces.iter().enumerate() {
         for (sample, point) in points.iter().enumerate() {
             let key = [cell(point[0]), cell(point[1])];
             for axis in 0..2 {
                 low[axis] = low[axis].min(key[axis]);
                 high[axis] = high[axis].max(key[axis]);
             }
-            cells.entry(key).or_default().push((material, sample));
+            cells.entry(key).or_default().push((surface, sample));
         }
     }
 
@@ -126,9 +122,9 @@ pub(super) fn measure(batches: &mut [MapRenderBatch]) {
                 ]
             });
             let mut raise = |samples: &[(usize, usize)]| {
-                for &(material, sample) in samples {
-                    let point = points[material][sample];
-                    let floor = &mut floors[material][sample];
+                for &(surface, sample) in samples {
+                    let point = surfaces[surface].1[sample];
+                    let floor = &mut floors[surface][sample];
                     if let Some(z) = height(&triangle, point[0], point[1])
                         && z < point[2] - CLEARANCE
                         && z > *floor
@@ -161,27 +157,20 @@ pub(super) fn measure(batches: &mut [MapRenderBatch]) {
         }
     }
 
-    let depths = points
-        .iter()
-        .zip(&floors)
-        .map(|(points, floors)| {
-            let mut depths = points
-                .iter()
-                .zip(floors)
-                .filter(|(_, floor)| floor.is_finite())
-                .map(|(point, floor)| point[2] - floor)
-                .collect::<Vec<_>>();
-            depths.sort_by(f32::total_cmp);
-            depths
-                .get(depths.len() / 2)
-                .copied()
-                .unwrap_or(UNKNOWN_DEPTH)
-        })
-        .collect::<Vec<_>>();
-    let depths = surfaces.keys().zip(depths).collect::<BTreeMap<_, _>>();
-    for batch in batches {
-        if let Some(water) = &mut batch.surface.water {
-            water.params.depth = depths[&batch.material];
-        }
+    for ((id, points), floors) in surfaces.into_iter().zip(floors) {
+        let mut depths = points
+            .iter()
+            .zip(floors)
+            .filter(|(_, floor)| floor.is_finite())
+            .map(|(point, floor)| point[2] - floor)
+            .collect::<Vec<_>>();
+        let median = depths.len() / 2;
+        let measured = if depths.is_empty() {
+            UNKNOWN_DEPTH
+        } else {
+            *depths.select_nth_unstable_by(median, f32::total_cmp).1
+        };
+        let water = batches[id].surface.water.as_mut().expect("sampled water");
+        water.params.depth = measured.min(water.params.max_depth * 100.0);
     }
 }

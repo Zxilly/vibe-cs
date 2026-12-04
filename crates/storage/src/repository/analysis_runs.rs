@@ -64,12 +64,17 @@ impl Storage {
                     "analysis cannot start from the Demo's current lifecycle state".to_owned(),
                 )));
             }
-            let completed = transaction.query_row(
-                "SELECT EXISTS(SELECT 1 FROM analyses WHERE demo_id = ?1)",
-                [demo_id.to_string()],
-                |row| row.get::<_, bool>(0),
-            )?;
-            if completed {
+            let existing_analysis = transaction
+                .query_row(
+                    "SELECT document_json FROM analyses WHERE demo_id = ?1",
+                    [demo_id.to_string()],
+                    |row| row.get::<_, String>(0),
+                )
+                .optional()?;
+            if existing_analysis
+                .as_deref()
+                .is_some_and(|document| decode::<MatchAnalysis>(document).is_ok())
+            {
                 return Err(StorageError::Domain(vibe_cs_domain::DomainError::Conflict(
                     "demo analysis is already completed".to_owned(),
                 )));
@@ -419,7 +424,12 @@ impl Storage {
             transaction.execute(
                 "INSERT INTO analyses(\
                     demo_id, producer_run_id, producer_status, document_json, updated_at\
-                 ) VALUES (?1, ?2, 'completed', ?3, ?4)",
+                 ) VALUES (?1, ?2, 'completed', ?3, ?4)\
+                 ON CONFLICT(demo_id) DO UPDATE SET \
+                    producer_run_id = excluded.producer_run_id, \
+                    producer_status = excluded.producer_status, \
+                    document_json = excluded.document_json, \
+                    updated_at = excluded.updated_at",
                 params![
                     analysis.demo_id.to_string(),
                     run.id.to_string(),
@@ -2030,5 +2040,88 @@ mod tests {
             );
             assert!(storage.get_analysis(demo_id).await.unwrap().is_none());
         }
+    }
+
+    #[tokio::test]
+    async fn unreadable_stored_analysis_allows_reanalysis_and_overwrites_document() {
+        let storage = Storage::open_in_memory().await.expect("open storage");
+        let demo_id = Uuid::new_v4();
+        storage.put_demo(demo(demo_id)).await.expect("put demo");
+        let fingerprint = AnalysisInputFingerprint {
+            sha256: "a".repeat(64),
+            size: 512,
+        };
+        let first_run_id = storage.start_analysis_run(demo_id).await.unwrap().run.id;
+        storage
+            .bind_analysis_run_input(first_run_id, fingerprint.clone())
+            .await
+            .unwrap();
+        storage
+            .mark_analysis_parser_started(first_run_id)
+            .await
+            .unwrap();
+        storage
+            .mark_analysis_input_revalidation_started(first_run_id)
+            .await
+            .unwrap();
+        storage
+            .mark_analysis_projection_started(first_run_id)
+            .await
+            .unwrap();
+        storage
+            .complete_analysis_run(first_run_id, analysis(demo_id), fingerprint.clone())
+            .await
+            .unwrap();
+
+        // A valid completed analysis still rejects duplicate analysis runs.
+        let conflict = storage
+            .start_analysis_run(demo_id)
+            .await
+            .expect_err("valid completed analysis must reject duplicate runs");
+        assert!(conflict.to_string().contains("demo analysis is already completed"));
+
+        // Replace stored JSON with an unreadable/stale document.
+        storage
+            .run(move |connection| {
+                connection.execute(
+                    "UPDATE analyses SET document_json = '{\"stale\":true}' WHERE demo_id = ?1",
+                    [demo_id.to_string()],
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        assert!(storage.get_analysis(demo_id).await.is_err());
+
+        // Re-analysis must be allowed and cleanly overwrite the unreadable row.
+        let second_run_id = storage.start_analysis_run(demo_id).await.unwrap().run.id;
+        assert_ne!(second_run_id, first_run_id);
+        storage
+            .bind_analysis_run_input(second_run_id, fingerprint.clone())
+            .await
+            .unwrap();
+        storage
+            .mark_analysis_parser_started(second_run_id)
+            .await
+            .unwrap();
+        storage
+            .mark_analysis_input_revalidation_started(second_run_id)
+            .await
+            .unwrap();
+        storage
+            .mark_analysis_projection_started(second_run_id)
+            .await
+            .unwrap();
+        storage
+            .complete_analysis_run(second_run_id, analysis(demo_id), fingerprint)
+            .await
+            .unwrap();
+
+        let restored = storage
+            .get_analysis(demo_id)
+            .await
+            .expect("read overwritten analysis")
+            .expect("analysis row present");
+        assert_eq!(restored.demo_id, demo_id);
     }
 }

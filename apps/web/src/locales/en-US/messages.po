@@ -195,17 +195,17 @@ msgid "{0} 个回合的首杀无法核实，首杀与首死总数暂不可用。
 msgstr "Opening kills could not be verified in {0} rounds. Opening kill and death totals are unavailable."
 
 #. placeholder {0}: recordableClipIds.length
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:869
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:870
 msgid "{0} 个片段需要录制，录制后再检查素材状态"
 msgstr "{0} clips need recording. Check media status again after recording."
 
 #. placeholder {0}: deliveryBlockers.length
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1742
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1746
 msgid "{0} 个素材未就绪"
 msgstr "{0} assets not ready"
 
 #. placeholder {0}: deliveryBlockers.length
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:870
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:871
 msgid "{0} 个素材未就绪，点「定位未就绪片段」在时间线上找到它们"
 msgstr "{0} clips aren't ready. Use “Locate unready clips” to find them on the timeline"
 
@@ -216,27 +216,27 @@ msgid "{0} 像素/秒，{1} 像素/帧"
 msgstr "{0} px/sec, {1} px/frame"
 
 #. placeholder {0}: clip.name
-#: src/domain/editing/TimelineProgramMonitor.tsx:1104
+#: src/domain/editing/TimelineProgramMonitor.tsx:1111
 msgid "{0} 入点预览"
 msgstr "{0} In Point Preview"
 
 #. placeholder {0}: mapDisplayName(mapName) ?? demoId
-#: src/pages/analysis/match/views/ReplayView.tsx:389
+#: src/pages/analysis/match/views/ReplayView.tsx:398
 msgid "{0} 全场回放"
 msgstr "{0} full-match replay"
 
 #. placeholder {0}: clip.name
-#: src/domain/editing/TimelineProgramMonitor.tsx:1103
+#: src/domain/editing/TimelineProgramMonitor.tsx:1110
 msgid "{0} 出点预览"
 msgstr "{0} Out Point Preview"
 
 #. placeholder {0}: clip.name
-#: src/domain/editing/TimelineProgramMonitor.tsx:1105
+#: src/domain/editing/TimelineProgramMonitor.tsx:1112
 msgid "{0} 前片段出点预览"
 msgstr "{0} Previous Clip Out Point Preview"
 
 #. placeholder {0}: clip.name
-#: src/domain/editing/TimelineProgramMonitor.tsx:1108
+#: src/domain/editing/TimelineProgramMonitor.tsx:1115
 msgid "{0} 后片段入点预览"
 msgstr "{0} Next Clip In Point Preview"
 
@@ -266,17 +266,17 @@ msgid "{0} 对位 {1} 打出 {2} 比 {3}"
 msgstr "{0} went {2} to {3} against {1}"
 
 #. placeholder {0}: selected.name
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:2106
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:2110
 msgid "{0} 战术示意"
 msgstr "{0} tactical view"
 
 #. placeholder {0}: clip.name
-#: src/domain/editing/TimelineProgramMonitor.tsx:1106
+#: src/domain/editing/TimelineProgramMonitor.tsx:1113
 msgid "{0} 所选片段入点预览"
 msgstr "{0} Selected Clip In Point Preview"
 
 #. placeholder {0}: clip.name
-#: src/domain/editing/TimelineProgramMonitor.tsx:1107
+#: src/domain/editing/TimelineProgramMonitor.tsx:1114
 msgid "{0} 所选片段出点预览"
 msgstr "{0} Selected Clip Out Point Preview"
 
@@ -342,7 +342,7 @@ msgid "{0} 的道具打出 {1} 点伤害"
 msgstr "The utility of {0} dealt {1} damage"
 
 #. placeholder {0}: clip.name
-#: src/domain/editing/TimelineProgramMonitor.tsx:1109
+#: src/domain/editing/TimelineProgramMonitor.tsx:1116
 msgid "{0} 视频预览"
 msgstr "{0} video preview"
 
@@ -354,7 +354,7 @@ msgstr "{0}s"
 
 #. placeholder {0}: mapDisplayName(mapName) ?? demoId
 #. placeholder {1}: context.round
-#: src/pages/analysis/match/views/ReplayView.tsx:390
+#: src/pages/analysis/match/views/ReplayView.tsx:399
 msgid "{0} 第 {1} 回合"
 msgstr "{0} round {1}"
 
@@ -386,7 +386,7 @@ msgstr "{0} Audio"
 
 #. placeholder {0}: issue.startSeconds.toFixed(2)
 #. placeholder {1}: issue.endSeconds.toFixed(2)
-#: src/domain/editing/ClipCameraInspection.tsx:85
+#: src/domain/editing/ClipCameraInspection.tsx:90
 msgid "{0}–{1} 秒"
 msgstr "{0}–{1} s"
 
@@ -398,19 +398,19 @@ msgid "{0}，剩余 {1} 点生命，手持 {2}"
 msgstr "{0}, {1} health left, holding {2}"
 
 #. placeholder {0}: Math.round(issue.affectedFraction * 100)
-#: src/domain/editing/ClipCameraInspection.tsx:98
+#: src/domain/editing/ClipCameraInspection.tsx:103
 msgid "{0}% 的头胸视线被遮挡"
 msgstr "{0}% of head/chest sight lines are blocked"
 
 #. placeholder {0}: next.kind === 'recording' ? '录制' : '导出'
 #. placeholder {1}: next.status === 'cancelled' ? '已取消' : '失败'
 #. placeholder {2}: next.error ?? '未提供错误详情'
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:408
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:409
 msgid "{0}任务{1}：{2}。请说明影响和下一步。"
 msgstr "{0} task {1}: {2}. Explain the impact and next step."
 
 #. placeholder {0}: next.kind === 'recording' ? '录制' : '导出'
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:407
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:408
 msgid "{0}任务已完成。请重新读取作品和交付状态，然后继续。"
 msgstr "Task {0} finished. Reload the project and delivery status, then continue."
 
@@ -630,7 +630,7 @@ msgstr "2D replay"
 msgid "2D 回放定位"
 msgstr "Locate in the 2D replay"
 
-#: src/pages/analysis/match/views/ReplayView.tsx:396
+#: src/pages/analysis/match/views/ReplayView.tsx:405
 msgid "2D 地图"
 msgstr "2D map"
 
@@ -638,24 +638,24 @@ msgstr "2D map"
 msgid "32 位十六进制密钥"
 msgstr "32-character hexadecimal key"
 
-#: src/domain/scene3d/Scene3DView.tsx:169
+#: src/domain/scene3d/Scene3DView.tsx:242
 msgid "3D 回放"
 msgstr "3D replay"
 
-#: src/domain/scene3d/Scene3DView.tsx:186
+#: src/domain/scene3d/Scene3DView.tsx:259
 msgid "3D 地图：拖动旋转，右键平移，滚轮缩放；方向键可平移。"
 msgstr "3D map: drag to orbit, right-drag to pan, and scroll to zoom. Arrow keys pan."
 
-#: src/domain/scene3d/Scene3DView.tsx:134
+#: src/domain/scene3d/Scene3DView.tsx:190
 msgid "3D 渲染已中断，请重新加载视图。"
 msgstr "3D rendering was interrupted. Reload the view."
 
-#: src/pages/analysis/match/views/ReplayView.tsx:396
+#: src/pages/analysis/match/views/ReplayView.tsx:405
 msgid "3D 视图"
 msgstr "3D view"
 
-#: src/domain/scene3d/Scene3DView.tsx:172
-#: src/pages/analysis/match/views/ReplayView.tsx:493
+#: src/domain/scene3d/Scene3DView.tsx:245
+#: src/pages/analysis/match/views/ReplayView.tsx:502
 msgid "3D 视角"
 msgstr "3D camera"
 
@@ -679,9 +679,9 @@ msgid "ADR"
 msgstr "ADR"
 
 #: src/domain/editing/ProjectAgentPanel.tsx:178
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1697
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1763
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1768
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1701
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1767
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1772
 msgid "Agent"
 msgstr "Agent"
 
@@ -722,11 +722,11 @@ msgstr "Agent is replying"
 msgid "Agent 正在编辑 · 你暂时只能查看"
 msgstr "Agent is editing · View only for now"
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:857
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:858
 msgid "Agent 正在编辑，完成后再导出"
 msgstr "Agent is editing; export once it finishes"
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:846
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:847
 msgid "Agent 正在编辑，完成后再录制"
 msgstr "Agent is editing; record once it finishes"
 
@@ -738,7 +738,7 @@ msgstr "Agent is editing; the conversation continues once it finishes"
 msgid "Agent 正在编辑，完成后才能调整"
 msgstr "Agent is editing; adjust once it finishes"
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1744
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1748
 msgid "Agent 编辑中 · 只读"
 msgstr "Agent editing · Read-only"
 
@@ -768,7 +768,7 @@ msgstr "API key"
 msgid "API 密钥和私密请求头由上方的连接配置保管。"
 msgstr "API keys and private request headers are stored in the connection settings above."
 
-#: src/pages/analysis/match/views/ReplayView.tsx:454
+#: src/pages/analysis/match/views/ReplayView.tsx:463
 msgid "C4 位置"
 msgstr "C4 position"
 
@@ -851,7 +851,7 @@ msgstr "HTTPS update manifest URL. Leave blank to disable update checks."
 msgid "HUD"
 msgstr "HUD"
 
-#: src/domain/editing/TimelineProgramMonitor.tsx:1019
+#: src/domain/editing/TimelineProgramMonitor.tsx:1026
 msgid "J 反向播放"
 msgstr "J Play backward"
 
@@ -864,7 +864,7 @@ msgstr "K"
 msgid "K / D / A"
 msgstr "K / D / A"
 
-#: src/domain/editing/TimelineProgramMonitor.tsx:1027
+#: src/domain/editing/TimelineProgramMonitor.tsx:1034
 msgid "K 暂停时间轴"
 msgstr "K Pause timeline"
 
@@ -882,7 +882,7 @@ msgstr "K Pause timeline"
 msgid "K/D"
 msgstr "K/D"
 
-#: src/domain/editing/TimelineProgramMonitor.tsx:1035
+#: src/domain/editing/TimelineProgramMonitor.tsx:1042
 msgid "L 正向播放"
 msgstr "L Play forward"
 
@@ -958,7 +958,7 @@ msgstr "Steam settings"
 msgid "Steam 验证码"
 msgstr "Steam authentication code"
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1064
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1066
 msgid "Story（内嵌音频）"
 msgstr "Story (embedded audio)"
 
@@ -1014,7 +1014,7 @@ msgstr "One tap"
 msgid "上一个修改"
 msgstr "Previous change"
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:893
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:894
 msgid "上一个修改还在保存，稍后再改"
 msgstr "The previous edit is still saving. Try again in a moment."
 
@@ -1039,7 +1039,7 @@ msgstr "Previous edit point on target track"
 msgid "上一回合"
 msgstr "Previous round"
 
-#: src/domain/editing/TimelineProgramMonitor.tsx:1011
+#: src/domain/editing/TimelineProgramMonitor.tsx:1018
 #: src/domain/media/Transport.tsx:177
 msgid "上一帧"
 msgstr "Previous frame"
@@ -1103,7 +1103,7 @@ msgstr "Next edit point on target track"
 msgid "下一回合"
 msgstr "Next round"
 
-#: src/domain/editing/TimelineProgramMonitor.tsx:1043
+#: src/domain/editing/TimelineProgramMonitor.tsx:1050
 #: src/domain/media/Transport.tsx:200
 msgid "下一帧"
 msgstr "Next frame"
@@ -1203,7 +1203,7 @@ msgstr "Unavailable statistics ({0})"
 msgid "不接受符号链接根目录"
 msgstr "A symlinked root folder is not accepted"
 
-#: src/data/replayBinary.ts:122
+#: src/data/replayBinary.ts:337
 msgid "不支持的二进制回放格式"
 msgstr "Unsupported binary replay format"
 
@@ -1232,7 +1232,7 @@ msgstr "Compare with {0}"
 msgid "专业"
 msgstr "Professional"
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1849
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1853
 msgid "两个选段时长不同"
 msgstr "The two selected ranges have different durations."
 
@@ -1249,7 +1249,7 @@ msgid "为什么这条值得剪"
 msgstr "Why this one is worth cutting"
 
 #. placeholder {0}: cameraStyleLabel(inspection.effectiveStyle)
-#: src/domain/editing/ClipCameraInspection.tsx:55
+#: src/domain/editing/ClipCameraInspection.tsx:60
 msgid "为改善画面，录制将改用{0}机位。"
 msgstr "Recording will use a {0} camera to improve the shot."
 
@@ -1270,7 +1270,7 @@ msgstr "Theme"
 #: src/domain/editing/ProjectTimeline.tsx:6453
 #: src/pages/analysis/evidence/EvidenceDetail.tsx:156
 #: src/pages/analysis/match/views/RoundsView.tsx:257
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:2245
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:2249
 msgid "事件"
 msgstr "Event"
 
@@ -1281,7 +1281,7 @@ msgid "事件 {0} {1}"
 msgstr "Event {0} {1}"
 
 #. placeholder {0}: rows.length
-#: src/pages/analysis/match/views/ReplayView.tsx:785
+#: src/pages/analysis/match/views/ReplayView.tsx:803
 msgid "事件 {0} 条"
 msgstr "{0} events"
 
@@ -1289,11 +1289,11 @@ msgstr "{0} events"
 msgid "事件范围"
 msgstr "Event range"
 
-#: src/data/compressedBinary.ts:35
+#: src/data/compressedBinary.ts:37
 msgid "二进制数据不完整或校验失败，请重试。"
 msgstr "Binary data is incomplete or failed validation. Please retry."
 
-#: src/data/compressedBinary.ts:31
+#: src/data/compressedBinary.ts:33
 msgid "二进制数据解压失败，请重试。"
 msgstr "Binary data could not be decompressed. Please retry."
 
@@ -1301,7 +1301,7 @@ msgstr "Binary data could not be decompressed. Please retry."
 msgid "二进制数据超过 {maximumMebibytes} MiB 上限。"
 msgstr "Binary data exceeds the {maximumMebibytes} MiB limit."
 
-#: src/data/compressedBinary.ts:17
+#: src/data/compressedBinary.ts:19
 msgid "二进制数据超过大小限制。"
 msgstr "Binary data exceeds the size limit."
 
@@ -1339,7 +1339,7 @@ msgstr "Alive"
 msgid "仅爆头"
 msgstr "Headshots only"
 
-#: src/domain/editing/ClipCameraInspection.tsx:62
+#: src/domain/editing/ClipCameraInspection.tsx:67
 msgid "仍有镜头问题，可调整录制视角或范围后重新检查。"
 msgstr "Some camera issues remain. Adjust the camera style or capture range, then check again."
 
@@ -1371,7 +1371,7 @@ msgstr "Pick a few takes from the recordings; they are stitched into the video i
 msgid "从所选片段创建嵌套序列…"
 msgstr "Create Nested Sequence from Selected Clips…"
 
-#: src/domain/editing/TimelineProgramMonitor.tsx:437
+#: src/domain/editing/TimelineProgramMonitor.tsx:443
 msgid "从时间轴选择一个片段"
 msgstr "Select a clip from the timeline"
 
@@ -1488,7 +1488,7 @@ msgstr "Low {0}"
 msgid "作业编号"
 msgstr "Job ID"
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1727
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1731
 #: src/pages/editing/projects/ProjectsPage.tsx:50
 #: src/terminology.ts:32
 msgid "作品"
@@ -1507,13 +1507,13 @@ msgstr "Projects, timeline, recording and outputs"
 msgid "作品：{scopeLabel}"
 msgstr "Project: {scopeLabel}"
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1778
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1992
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1782
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1996
 msgid "作品任务"
 msgstr "Project tasks"
 
 #. placeholder {0}: activeExecutions.length
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1756
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1760
 msgid "作品任务 {0}"
 msgstr "Project tasks {0}"
 
@@ -1522,9 +1522,9 @@ msgid "作品可能已被修改，请在作品的修订历史里撤销。"
 msgstr "The project may have changed since. Undo it from the project's revision history."
 
 #: src/app/routeCrumb.ts:70
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:613
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:634
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:763
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:614
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:635
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:764
 msgid "作品工作区"
 msgstr "Project workspace"
 
@@ -1755,11 +1755,11 @@ msgstr "Stop this recording?"
 msgid "停用代理预览"
 msgstr "Disable proxy preview"
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1607
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1610
 msgid "允许 Agent 请求的导出操作。"
 msgstr "Allow the export requested by the Agent."
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1595
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1598
 msgid "允许 Agent 请求的录制操作。"
 msgstr "Allow the recording requested by the Agent."
 
@@ -1783,8 +1783,8 @@ msgstr "Metadata was not exported"
 msgid "先写下要调整什么"
 msgstr "Write down what to adjust first"
 
-#: src/pages/analysis/match/views/ReplayView.tsx:381
-#: src/pages/analysis/match/views/ReplayView.tsx:772
+#: src/pages/analysis/match/views/ReplayView.tsx:390
+#: src/pages/analysis/match/views/ReplayView.tsx:790
 msgid "先在回放中设置不同的入点和出点"
 msgstr "Set different In and Out points in the replay first"
 
@@ -1812,8 +1812,8 @@ msgstr "Select an event to add a note."
 msgid "先选择一个回合、选手或片段"
 msgstr "Select a round, player, or clip first"
 
-#: src/pages/analysis/match/views/ReplayView.tsx:379
-#: src/pages/analysis/match/views/ReplayView.tsx:771
+#: src/pages/analysis/match/views/ReplayView.tsx:388
+#: src/pages/analysis/match/views/ReplayView.tsx:789
 msgid "先选择这个镜头跟随的选手"
 msgstr "Select the player this shot should follow first"
 
@@ -1836,7 +1836,7 @@ msgstr "In tangent"
 msgid "入库时间"
 msgstr "Cataloged"
 
-#: src/domain/editing/TimelineProgramMonitor.tsx:708
+#: src/domain/editing/TimelineProgramMonitor.tsx:715
 msgid "入点"
 msgstr "In point"
 
@@ -1864,7 +1864,7 @@ msgstr "Select all on this page"
 
 #: src/pages/analysis/evidence/EvidenceConditions.tsx:25
 #: src/pages/analysis/match/views/HighlightsView.tsx:211
-#: src/pages/analysis/match/views/ReplayView.tsx:474
+#: src/pages/analysis/match/views/ReplayView.tsx:483
 #: src/pages/analysis/players/PlayerHeatmapPanel.tsx:27
 #: src/pages/editing/delivery/OutputsView.tsx:31
 #: src/pages/shared/library/LibraryFilters.tsx:157
@@ -2012,7 +2012,7 @@ msgstr "Keyword: {0}"
 
 #: src/app/command/CommandPalette.tsx:271
 #: src/design/layout/Inspector.tsx:268
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:2013
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:2017
 msgid "关闭"
 msgstr "Close"
 
@@ -2021,7 +2021,7 @@ msgid "关闭 Solo"
 msgstr "Disable Solo"
 
 #. placeholder {0}: item?.name ?? id
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:2043
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:2047
 msgid "关闭序列 {0}"
 msgstr "Close sequence {0}"
 
@@ -2067,7 +2067,7 @@ msgid "其他页面仍可使用。返回工作台继续操作。"
 msgstr "Other pages are still available. Return to the workbench to continue."
 
 #. placeholder {0}: inspection.issues.length - 4
-#: src/domain/editing/ClipCameraInspection.tsx:66
+#: src/domain/editing/ClipCameraInspection.tsx:71
 msgid "其余 {0} 段问题"
 msgstr "{0} more issue intervals"
 
@@ -2190,7 +2190,7 @@ msgstr "Prepare capture component"
 msgid "出切线"
 msgstr "Out cut line"
 
-#: src/domain/editing/TimelineProgramMonitor.tsx:707
+#: src/domain/editing/TimelineProgramMonitor.tsx:714
 msgid "出点"
 msgstr "Out point"
 
@@ -2232,7 +2232,7 @@ msgstr "Kill and death positions"
 msgid "击杀与目标事件 {0} 条 · 本回合共 {1} 条事件"
 msgstr "{0} kill and objective events · {1} events in this round"
 
-#: src/pages/analysis/match/views/ReplayView.tsx:440
+#: src/pages/analysis/match/views/ReplayView.tsx:449
 msgid "击杀事件"
 msgstr "Kill events"
 
@@ -2372,7 +2372,7 @@ msgstr "Switch to HH:MM:SS:FF timecode"
 msgid "切换为总帧计数"
 msgstr "Switch to total frame count"
 
-#: src/domain/editing/TimelineProgramMonitor.tsx:1138
+#: src/domain/editing/TimelineProgramMonitor.tsx:1145
 msgid "切换到摄像机 {angle} {name}"
 msgstr "Switch to camera {angle} {name}"
 
@@ -2426,7 +2426,7 @@ msgstr "Toggle Track Mute"
 msgid "切换链接选择"
 msgstr "Toggle linked selection"
 
-#: src/pages/analysis/match/views/ReplayView.tsx:801
+#: src/pages/analysis/match/views/ReplayView.tsx:819
 msgid "列表只收击杀与目标事件；伤害、购买与投掷物在证据检索里。"
 msgstr "The list holds kill and objective events only; damage, purchases and grenades live in the evidence search."
 
@@ -2572,7 +2572,7 @@ msgstr "Refresh Selected Nested Sequences"
 msgid "剃刀工具 (C)"
 msgstr "Razor Tool (C)"
 
-#: src/domain/editing/TimelineProgramMonitor.tsx:699
+#: src/domain/editing/TimelineProgramMonitor.tsx:706
 msgid "前 Out"
 msgstr "Previous Out"
 
@@ -2639,7 +2639,7 @@ msgstr "Placement"
 #: src/pages/analysis/match/views/HighlightsView.tsx:319
 #: src/pages/analysis/match/views/OverviewView.tsx:247
 #: src/pages/analysis/match/views/PlayersView.tsx:416
-#: src/pages/analysis/match/views/ReplayView.tsx:746
+#: src/pages/analysis/match/views/ReplayView.tsx:764
 msgid "加入作品"
 msgstr "Add to project"
 
@@ -2655,8 +2655,8 @@ msgstr "Resulting duration"
 msgid "加入后是未录制片段；录制完成后才能导出。"
 msgstr "Added clips start unrecorded; export becomes available once they are recorded."
 
-#: src/pages/analysis/match/views/ReplayView.tsx:713
-#: src/pages/analysis/match/views/ReplayView.tsx:759
+#: src/pages/analysis/match/views/ReplayView.tsx:731
+#: src/pages/analysis/match/views/ReplayView.tsx:777
 msgid "加入当前高光"
 msgstr "Add current highlight"
 
@@ -2673,7 +2673,7 @@ msgstr "Add to panel group"
 #: src/design/data/Skeleton.tsx:75
 #: src/design/data/Skeleton.tsx:105
 #: src/domain/editing/ProjectMediaWorkspace.tsx:830
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1562
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1565
 #: src/pages/editing/workspace/RecentDemosPanel.tsx:69
 msgid "加载中"
 msgstr "Loading"
@@ -2736,7 +2736,7 @@ msgstr "Range {0} speed percentage"
 msgid "区间速度"
 msgstr "Range speed"
 
-#: src/domain/editing/ClipCameraInspection.tsx:111
+#: src/domain/editing/ClipCameraInspection.tsx:116
 #: src/domain/editing/ClipInspector.tsx:329
 #: src/pages/shared/settings/AiAgentSection.tsx:108
 msgid "升降"
@@ -2796,7 +2796,7 @@ msgstr "Open settings"
 msgid "去设置检查 Steam 连接"
 msgstr "Check the Steam connection in Settings"
 
-#: src/pages/analysis/match/views/ReplayView.tsx:805
+#: src/pages/analysis/match/views/ReplayView.tsx:823
 msgid "去证据检索"
 msgstr "Go to the evidence search"
 
@@ -2831,7 +2831,7 @@ msgstr "Counter-Terrorists"
 msgid "发布"
 msgstr "Publish"
 
-#: src/shared/desktop/client.ts:1283
+#: src/shared/desktop/client.ts:1285
 msgid "发生未知错误，请重试。"
 msgstr "Something went wrong. Please try again."
 
@@ -3029,7 +3029,7 @@ msgstr "Name"
 msgid "名称不能为空"
 msgstr "Name can't be empty"
 
-#: src/domain/editing/TimelineProgramMonitor.tsx:702
+#: src/domain/editing/TimelineProgramMonitor.tsx:709
 msgid "后 In"
 msgstr "Next In"
 
@@ -3291,7 +3291,7 @@ msgstr "Replay & heatmap"
 msgid "回放中"
 msgstr "Playing back"
 
-#: src/pages/analysis/match/views/ReplayView.tsx:409
+#: src/pages/analysis/match/views/ReplayView.tsx:418
 msgid "回放图层"
 msgstr "Replay layers"
 
@@ -3299,15 +3299,15 @@ msgstr "Replay layers"
 msgid "回放已过期，无法下载"
 msgstr "This replay has expired and cannot be downloaded"
 
-#: src/data/replayBinary.ts:24
+#: src/data/replayBinary.ts:40
 msgid "回放数据无效或超出限制，请重新生成。"
 msgstr "Replay data is invalid or exceeds the limits. Please regenerate it."
 
-#: src/pages/analysis/match/views/ReplayView.tsx:395
+#: src/pages/analysis/match/views/ReplayView.tsx:404
 msgid "回放视图"
 msgstr "Replay view"
 
-#: src/domain/editing/ClipCameraInspection.tsx:107
+#: src/domain/editing/ClipCameraInspection.tsx:112
 #: src/pages/shared/settings/AiAgentSection.tsx:107
 msgid "固定"
 msgstr "Fixed"
@@ -3316,8 +3316,8 @@ msgstr "Fixed"
 msgid "固定机位"
 msgstr "Locked camera"
 
-#: src/pages/analysis/match/views/ReplayView.tsx:413
-#: src/pages/analysis/match/views/ReplayView.tsx:417
+#: src/pages/analysis/match/views/ReplayView.tsx:422
+#: src/pages/analysis/match/views/ReplayView.tsx:426
 msgid "图层"
 msgstr "Layers"
 
@@ -3429,7 +3429,7 @@ msgid "在源播放头添加或编辑片段标记"
 msgstr "Add or edit a clip marker at the source playhead"
 
 #. placeholder {0}: clip.name
-#: src/domain/editing/TimelineProgramMonitor.tsx:1522
+#: src/domain/editing/TimelineProgramMonitor.tsx:1529
 msgid "在节目画布中移动 {0}"
 msgstr "Move {0} in the Program canvas"
 
@@ -3464,11 +3464,15 @@ msgstr "Map: {0}"
 msgid "地图与最近比赛"
 msgstr "Maps and recent matches"
 
-#: src/pages/analysis/match/views/ReplayView.tsx:527
+#: src/domain/scene3d/Scene3DView.tsx:118
+msgid "地图光照资源不可用，无法预演此片段。"
+msgstr "Map lighting assets are unavailable, so this clip cannot be previewed."
+
+#: src/pages/analysis/match/views/ReplayView.tsx:536
 msgid "地图底图不可用，当前仅显示选手之间的相对位置。"
 msgstr "Map image unavailable. Showing relative player positions."
 
-#: src/data/mapSceneBinary.ts:589
+#: src/data/mapSceneBinary.ts:1429
 msgid "地图文件无效，请重新生成。"
 msgstr "The map file is invalid. Generate it again."
 
@@ -3476,8 +3480,8 @@ msgstr "The map file is invalid. Generate it again."
 msgid "地图暂不可用"
 msgstr "Map unavailable"
 
-#: src/domain/scene3d/Scene3DView.tsx:203
-#: src/domain/scene3d/Scene3DView.tsx:217
+#: src/domain/scene3d/Scene3DView.tsx:283
+#: src/domain/scene3d/Scene3DView.tsx:303
 msgid "地图暂不可用，当前仅显示选手与镜头。"
 msgstr "Map unavailable. Showing players and cameras only."
 
@@ -3489,7 +3493,11 @@ msgstr "Could not load map statistics: {mapsError}"
 msgid "地图缓存"
 msgstr "Map cache"
 
-#: src/pages/analysis/match/views/ReplayView.tsx:901
+#: src/domain/scene3d/Scene3DView.tsx:117
+msgid "地图资源不可用，无法预演此片段。"
+msgstr "Map assets are unavailable, so this clip cannot be previewed."
+
+#: src/pages/analysis/match/views/ReplayView.tsx:919
 msgid "地面"
 msgstr "Ground"
 
@@ -3528,8 +3536,8 @@ msgstr "Note"
 msgid "备注没有保存。重试会保存到原来的比赛。"
 msgstr "The note was not saved. Retrying will save it to the original match."
 
-#: src/domain/scene3d/Scene3DView.tsx:180
-#: src/pages/analysis/match/views/ReplayView.tsx:513
+#: src/domain/scene3d/Scene3DView.tsx:253
+#: src/pages/analysis/match/views/ReplayView.tsx:522
 msgid "复位视角"
 msgstr "Reset view"
 
@@ -3562,7 +3570,7 @@ msgstr "Appearance and language"
 msgid "外部文件"
 msgstr "External file"
 
-#: src/domain/editing/TimelineProgramMonitor.tsx:676
+#: src/domain/editing/TimelineProgramMonitor.tsx:683
 msgid "多机位视图"
 msgstr "Multicam view"
 
@@ -3641,7 +3649,7 @@ msgstr "Completed at"
 msgid "完整参数 JSON"
 msgstr "Full parameter JSON"
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1979
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1983
 msgid "完整序列"
 msgstr "Full sequence"
 
@@ -3661,7 +3669,7 @@ msgid "定位"
 msgstr "Locate"
 
 #. placeholder {0}: blockedClips.length
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1804
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1808
 msgid "定位 {0} 个未就绪片段"
 msgstr "Locate {0} unready clips"
 
@@ -3676,8 +3684,8 @@ msgstr "Locate the opening kill of round {0}"
 msgid "定位文件"
 msgstr "Locate file"
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1803
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1809
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1807
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1813
 msgid "定位未就绪片段"
 msgstr "Locate unready clips"
 
@@ -3685,7 +3693,7 @@ msgstr "Locate unready clips"
 msgid "定格当前帧"
 msgstr "Freeze current frame"
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1750
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1754
 msgid "审阅 Agent 修改"
 msgstr "Review Agent edits"
 
@@ -3779,7 +3787,7 @@ msgstr "Import Demo"
 msgid "导入 Demo 文件"
 msgstr "Import Demo files"
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1780
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1784
 msgid "导入 OTIO / XML / EDL…"
 msgstr "Import OTIO / XML / EDL…"
 
@@ -3791,7 +3799,7 @@ msgstr "Import a .dem, or add a watched folder to pick them up automatically"
 msgid "导入文件"
 msgstr "Import Files"
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:923
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:924
 msgid "导入时间轴互换文件"
 msgstr "Import Timeline Interchange File"
 
@@ -3813,7 +3821,7 @@ msgid "导入素材"
 msgstr "Imported media"
 
 #: src/domain/editing/ProjectMediaWorkspace.tsx:320
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1179
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1181
 msgid "导入项目素材"
 msgstr "Import Project Media"
 
@@ -3823,15 +3831,15 @@ msgstr "Import Project Media"
 msgid "导出"
 msgstr "Export"
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1783
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1787
 msgid "导出 CMX3600 EDL…"
 msgstr "Export CMX3600 EDL…"
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1782
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1786
 msgid "导出 Final Cut Pro XML…"
 msgstr "Export Final Cut Pro XML…"
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1781
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1785
 msgid "导出 OpenTimelineIO…"
 msgstr "Export OpenTimelineIO…"
 
@@ -3865,7 +3873,7 @@ msgid "导出已取消"
 msgstr "Export cancelled"
 
 #: src/pages/editing/delivery/OutputsView.tsx:33
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1825
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1829
 msgid "导出成片"
 msgstr "Export"
 
@@ -3877,7 +3885,7 @@ msgstr "Exporting a finished cut and analysing waveforms use it."
 msgid "导出成片需要它。录制与分析不受影响，但导不出文件。"
 msgstr "Exporting a finished cut needs it. Recording and analysis are unaffected, but nothing can be written out."
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:911
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:912
 msgid "导出时间轴互换文件"
 msgstr "Export Timeline Interchange File"
 
@@ -3885,11 +3893,11 @@ msgstr "Export Timeline Interchange File"
 msgid "导出没有完成：{exportError}"
 msgstr "The export did not finish: {exportError}"
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1971
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1975
 msgid "导出源范围"
 msgstr "Export Source Range"
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1904
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1908
 msgid "导出设置"
 msgstr "Export Settings"
 
@@ -3901,7 +3909,7 @@ msgstr "Export diagnostics"
 msgid "导出诊断包"
 msgstr "Export a diagnostics bundle"
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1958
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1962
 msgid "导出质量"
 msgstr "Export Quality"
 
@@ -4110,8 +4118,8 @@ msgstr "Applied to Timeline"
 #: src/domain/editing/ProjectMediaWorkspace.tsx:1512
 #: src/domain/editing/ProjectTimeline.tsx:4820
 #: src/domain/editing/ProjectTimeline.tsx:4826
-#: src/domain/editing/TimelineProgramMonitor.tsx:974
-#: src/domain/editing/TimelineProgramMonitor.tsx:1757
+#: src/domain/editing/TimelineProgramMonitor.tsx:981
+#: src/domain/editing/TimelineProgramMonitor.tsx:1764
 msgid "已录制"
 msgstr "Recorded"
 
@@ -4136,7 +4144,7 @@ msgstr "Rejected"
 msgid "已接受 Agent 修改"
 msgstr "Accepted Agent changes"
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1619
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1622
 msgid "已接受这组 Agent 修改。"
 msgstr "Accepted this set of Agent changes."
 
@@ -4178,11 +4186,11 @@ msgstr "Checked {0} records and removed {1} invalid records. Files on disk were 
 msgid "已检查录制范围，请在录制后确认画面。"
 msgstr "Recording ranges checked. Review the footage after recording."
 
-#: src/domain/editing/TimelineProgramMonitor.tsx:1225
+#: src/domain/editing/TimelineProgramMonitor.tsx:1232
 msgid "已渲染时间轴预览"
 msgstr "Timeline Preview Rendered"
 
-#: src/domain/editing/TimelineProgramMonitor.tsx:973
+#: src/domain/editing/TimelineProgramMonitor.tsx:980
 msgid "已渲染预览"
 msgstr "Rendered preview"
 
@@ -4222,7 +4230,7 @@ msgstr "A view with this name already exists"
 msgid "已缓存 {0} 个地图文件 · 占用 {1}"
 msgstr "{0} cached map files · {1} used"
 
-#: src/domain/editing/ClipCameraInspection.tsx:54
+#: src/domain/editing/ClipCameraInspection.tsx:59
 msgid "已自动调整机位，录制会使用调整后的路径。"
 msgstr "The camera was adjusted automatically. Recording will use the adjusted path."
 
@@ -4246,7 +4254,7 @@ msgstr "Expired"
 msgid "已过期 · Valve 不再保留"
 msgstr "Expired · Valve no longer keeps it"
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1625
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1628
 msgid "已退回这组 Agent 修改。修改意见：{feedback}"
 msgstr "Reverted this set of Agent changes. Feedback: {feedback}"
 
@@ -4326,11 +4334,11 @@ msgstr "Evidence with coordinates"
 msgid "平台"
 msgstr "Platform"
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1933
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1937
 msgid "序列"
 msgstr "Sequence"
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1981
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1985
 msgid "序列入点到出点"
 msgstr "Sequence In to Out"
 
@@ -4356,7 +4364,7 @@ msgctxt "dialog-confirm"
 msgid "应用"
 msgstr "Apply"
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1850
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1854
 msgid "应用四点编辑"
 msgstr "Apply four-point edit"
 
@@ -4393,7 +4401,7 @@ msgstr "Preparing replay"
 msgid "开始分析"
 msgstr "Start analysis"
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1905
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1909
 msgid "开始导出"
 msgstr "Start export"
 
@@ -4450,12 +4458,12 @@ msgstr "Currently using {conversation}"
 msgid "当前只显示这一状态的后台任务。"
 msgstr "Only background tasks in this state are shown."
 
-#: src/data/replayBinary.ts:72
-#: src/data/replayBinary.ts:79
+#: src/data/replayBinary.ts:287
+#: src/data/replayBinary.ts:294
 msgid "当前回放缓存字段无效"
 msgstr "The current replay cache field is invalid"
 
-#: src/domain/scene3d/Scene3DView.tsx:200
+#: src/domain/scene3d/Scene3DView.tsx:271
 msgid "当前时刻缺少选手位置，无法预演第一人称画面。"
 msgstr "Player position is unavailable at this time, so the first-person view cannot be previewed."
 
@@ -4485,11 +4493,11 @@ msgid "当前片段只读，请先结束 Agent 编辑或解锁轨道。"
 msgstr "This clip is read-only. End the Agent editing session or unlock the track first."
 
 #. placeholder {0}: context.round
-#: src/pages/analysis/match/views/ReplayView.tsx:635
+#: src/pages/analysis/match/views/ReplayView.tsx:650
 msgid "当前统计：第 {0} 回合的位置事件。"
 msgstr "Current count: the position events of round {0}."
 
-#: src/pages/analysis/match/views/ReplayView.tsx:633
+#: src/pages/analysis/match/views/ReplayView.tsx:648
 msgid "当前统计：这场比赛的全部位置事件。"
 msgstr "Current count: every position event of this match."
 
@@ -4604,8 +4612,8 @@ msgstr "Recordings"
 msgid "录制结果、导出成片和应用自己的数据都放在这里。"
 msgstr "Recordings, finished cuts and the app's own data all live here."
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1790
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1797
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1794
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1801
 #: src/pages/editing/editor/RecordingConfirmDialog.tsx:60
 msgid "录制缺失片段"
 msgstr "Record missing clips"
@@ -4645,11 +4653,11 @@ msgstr "Footage to cut"
 msgid "待处理"
 msgstr "Pending"
 
-#: src/domain/editing/TimelineProgramMonitor.tsx:969
+#: src/domain/editing/TimelineProgramMonitor.tsx:976
 msgid "待录制"
 msgstr "Not recorded"
 
-#: src/domain/editing/TimelineProgramMonitor.tsx:967
+#: src/domain/editing/TimelineProgramMonitor.tsx:974
 msgid "待录制 · 3D 预演"
 msgstr "Not recorded · 3D preview"
 
@@ -4679,11 +4687,11 @@ msgstr "Loop"
 msgid "必填"
 msgstr "Required"
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1866
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1870
 msgid "忽略时间线入点"
 msgstr "Ignore timeline In point"
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1867
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1871
 msgid "忽略时间线出点"
 msgstr "Ignore timeline Out point"
 
@@ -4778,11 +4786,11 @@ msgstr "Keeps the radar in the finished picture."
 msgid "成片画面里保留游戏的 HUD 界面元素。"
 msgstr "Keeps the game's HUD in the finished picture."
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1692
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1696
 msgid "成片预览"
 msgstr "Program monitor"
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1633
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1636
 msgid "我已接管这组 Agent 修改，改为手动编辑。"
 msgstr "I've taken over this set of Agent changes and switched to manual editing."
 
@@ -4791,15 +4799,15 @@ msgstr "I've taken over this set of Agent changes and switched to manual editing
 msgid "我的注释"
 msgstr "My notes"
 
-#: src/data/replayBinary.ts:69
-#: src/data/replayBinary.ts:84
-#: src/data/replayBinary.ts:93
+#: src/data/replayBinary.ts:284
+#: src/data/replayBinary.ts:299
+#: src/data/replayBinary.ts:308
 msgid "战术回放缓存元数据无效"
 msgstr "The tactical replay cache metadata is invalid"
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1694
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:2184
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:2186
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1698
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:2188
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:2190
 msgid "战术示意"
 msgstr "Tactical view"
 
@@ -4807,11 +4815,11 @@ msgstr "Tactical view"
 msgid "所有记录都能找到文件"
 msgstr "Every record can find its file"
 
-#: src/domain/editing/TimelineProgramMonitor.tsx:700
+#: src/domain/editing/TimelineProgramMonitor.tsx:707
 msgid "所选 In"
 msgstr "Selected In"
 
-#: src/domain/editing/TimelineProgramMonitor.tsx:701
+#: src/domain/editing/TimelineProgramMonitor.tsx:708
 msgid "所选 Out"
 msgstr "Selected Out"
 
@@ -4935,7 +4943,7 @@ msgstr "Open match history"
 msgid "打开比赛工作区"
 msgstr "Open match workspace"
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:2033
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:2037
 msgid "打开的序列"
 msgstr "Open sequences"
 
@@ -5007,7 +5015,7 @@ msgstr "Move the data directory here?"
 msgid "把每个片段前面留 1 秒缓冲"
 msgstr "Leave a 1-second buffer before every clip"
 
-#: src/pages/analysis/match/views/ReplayView.tsx:768
+#: src/pages/analysis/match/views/ReplayView.tsx:786
 #: src/pages/analysis/match/views/RoundsView.tsx:671
 msgid "把这个回合加入作品"
 msgstr "Add this round to a project"
@@ -5023,7 +5031,7 @@ msgstr "Add this player to a project"
 msgid "把这条高光加入作品"
 msgstr "Add this highlight to a project"
 
-#: src/pages/analysis/match/views/ReplayView.tsx:711
+#: src/pages/analysis/match/views/ReplayView.tsx:729
 msgid "把选段加入作品"
 msgstr "Add selection to project"
 
@@ -5035,7 +5043,7 @@ msgstr "Thrown"
 
 #: src/domain/map/ReplayCanvas.tsx:287
 #: src/domain/map/ReplayCanvas.tsx:474
-#: src/pages/analysis/match/views/ReplayView.tsx:451
+#: src/pages/analysis/match/views/ReplayView.tsx:460
 msgid "投掷物与范围示意"
 msgstr "Grenades and approximate effect areas"
 
@@ -5094,7 +5102,7 @@ msgstr "Bomb defused"
 msgid "拒绝"
 msgstr "Reject"
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1614
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1617
 msgid "拒绝这次外部执行请求。"
 msgstr "Decline this external execution request."
 
@@ -5192,7 +5200,7 @@ msgstr "Queued"
 msgid "排队等待解析"
 msgstr "Queued for parsing"
 
-#: src/domain/editing/ClipCameraInspection.tsx:112
+#: src/domain/editing/ClipCameraInspection.tsx:117
 #: src/domain/editing/ClipInspector.tsx:330
 msgid "掠过"
 msgstr "Skip"
@@ -5205,7 +5213,7 @@ msgstr "Accept changes"
 msgid "接口格式"
 msgstr "API format"
 
-#: src/domain/editing/ClipCameraInspection.tsx:109
+#: src/domain/editing/ClipCameraInspection.tsx:114
 #: src/domain/editing/ClipInspector.tsx:327
 #: src/pages/shared/settings/AiAgentSection.tsx:106
 msgid "推轨"
@@ -5335,7 +5343,7 @@ msgstr "Play sequence (Space)"
 msgid "播放控制"
 msgstr "Transport controls"
 
-#: src/domain/editing/TimelineProgramMonitor.tsx:1027
+#: src/domain/editing/TimelineProgramMonitor.tsx:1034
 msgid "播放时间轴"
 msgstr "Play Timeline"
 
@@ -5373,7 +5381,7 @@ msgstr "Operation incomplete — view error details"
 msgid "操作未完成，请重新检查后重试。"
 msgstr "The operation did not finish. Run the checks again, then retry."
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:2015
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:2019
 msgid "操作没有完成"
 msgstr "The operation didn't complete"
 
@@ -5438,7 +5446,7 @@ msgstr "Effects"
 msgid "数据目录"
 msgstr "Data directory"
 
-#: src/pages/analysis/match/views/ReplayView.tsx:780
+#: src/pages/analysis/match/views/ReplayView.tsx:798
 msgid "整场 · 事件"
 msgstr "Whole match · events"
 
@@ -5525,7 +5533,7 @@ msgid "文字颜色"
 msgstr "Text color"
 
 #: src/domain/project/createDemoProject.ts:58
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:419
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:420
 #: src/pages/editing/projects/ProjectsPage.tsx:32
 msgid "新作品"
 msgstr "New project"
@@ -5555,7 +5563,7 @@ msgstr "Create and add"
 msgid "新建面板分组"
 msgstr "New panel group"
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1065
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1067
 msgid "新建音频轨道"
 msgstr "New audio track"
 
@@ -5577,7 +5585,7 @@ msgid "旋转"
 msgstr "Rotation"
 
 #. placeholder {0}: clip.name
-#: src/domain/editing/TimelineProgramMonitor.tsx:1589
+#: src/domain/editing/TimelineProgramMonitor.tsx:1596
 msgid "旋转节目画面 {0}"
 msgstr "Rotate Program view {0}"
 
@@ -5615,7 +5623,7 @@ msgstr "Could not load the heatmap: {0}"
 msgid "无法加载选手目录：{error}"
 msgstr "Could not load the player directory: {error}"
 
-#: src/domain/scene3d/Scene3DView.tsx:149
+#: src/domain/scene3d/Scene3DView.tsx:209
 msgid "无法启动 3D 渲染。请检查显卡驱动或重新加载视图。"
 msgstr "Unable to start 3D rendering. Check your graphics driver or reload the view."
 
@@ -5627,7 +5635,7 @@ msgstr "This link cannot be opened safely"
 msgid "无法定位这个文件。"
 msgstr "Could not locate this file."
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:768
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:769
 msgid "无法打开作品"
 msgstr "Could not open the project"
 
@@ -5663,11 +5671,11 @@ msgstr "Could not check video encoders. Try again."
 msgid "无法访问剪贴板，请选择上方完整路径手动复制。"
 msgstr "Clipboard access failed. Select and copy the full path above manually."
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:2002
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:2006
 msgid "无法读取作品任务。"
 msgstr "Unable to load project tasks."
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:769
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:770
 msgid "无法读取作品数据，请重新加载。"
 msgstr "Could not read the project data. Reload to try again."
 
@@ -5748,7 +5756,7 @@ msgstr "Duration unknown"
 msgid "时间"
 msgstr "Time"
 
-#: src/domain/editing/ClipCameraInspection.tsx:70
+#: src/domain/editing/ClipCameraInspection.tsx:75
 msgid "时间相对录制开始。"
 msgstr "Times are relative to the start of recording."
 
@@ -5769,8 +5777,8 @@ msgstr "Unrecorded clips, recorded clips and imported media on the timeline all 
 msgid "时间线仍有未就绪素材；先录制、重录或重新链接后才能允许导出。"
 msgstr "The timeline still has clips that aren't ready. Record, re-record, or relink them before exporting."
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:865
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1740
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:866
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1744
 msgid "时间线还没有片段"
 msgstr "The timeline has no clips yet"
 
@@ -5780,25 +5788,25 @@ msgstr "Time expired"
 
 #: src/domain/editing/ProjectTimeline.tsx:1829
 #: src/domain/editing/ProjectTimeline.tsx:2236
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1695
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1699
 msgid "时间轴"
 msgstr "Timeline"
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1780
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1784
 msgid "时间轴互换文件导入失败"
 msgstr "Failed to import timeline interchange file"
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1781
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1782
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1783
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1785
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1786
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1787
 msgid "时间轴互换文件导出失败"
 msgstr "Failed to export timeline interchange file"
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:944
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:945
 msgid "时间轴互换文件已导入"
 msgstr "Timeline interchange file imported"
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:916
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:917
 msgid "时间轴互换文件已导出"
 msgstr "Timeline interchange file exported"
 
@@ -5898,7 +5906,7 @@ msgstr "Show all types"
 msgid "暂不支持重新定位 Demo 文件"
 msgstr "Relocating a demo file is not supported yet"
 
-#: src/domain/editing/TimelineProgramMonitor.tsx:1064
+#: src/domain/editing/TimelineProgramMonitor.tsx:1071
 #: src/domain/media/Transport.tsx:188
 msgid "暂停"
 msgstr "Pause"
@@ -5947,7 +5955,7 @@ msgstr "Can't type right now: {disabledReason}"
 msgid "暂时无法读取缓存占用。"
 msgstr "Cache usage is temporarily unavailable."
 
-#: src/domain/editing/ClipCameraInspection.tsx:59
+#: src/domain/editing/ClipCameraInspection.tsx:64
 msgid "暂未发现镜头问题。"
 msgstr "No camera issues found so far."
 
@@ -5955,7 +5963,7 @@ msgstr "No camera issues found so far."
 msgid "更多"
 msgstr "More"
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1772
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1776
 msgid "更多作品操作"
 msgstr "More project actions"
 
@@ -6001,7 +6009,7 @@ msgstr "Changes apply to future recordings."
 msgid "更改后仅影响新文件，已有文件保持原位。"
 msgstr "Changes apply to new files only. Existing files stay in place."
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1863
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1867
 msgid "更改片段速度（Fit to Fill）"
 msgstr "Change clip speed (Fit to Fill)"
 
@@ -6086,8 +6094,8 @@ msgstr "No team"
 #: src/domain/editing/ProjectTimeline.tsx:4820
 #: src/domain/editing/ProjectTimeline.tsx:4826
 #: src/domain/editing/ProjectTimeline.tsx:4868
-#: src/domain/editing/TimelineProgramMonitor.tsx:1754
-#: src/domain/editing/TimelineProgramMonitor.tsx:1757
+#: src/domain/editing/TimelineProgramMonitor.tsx:1761
+#: src/domain/editing/TimelineProgramMonitor.tsx:1764
 msgid "未录制"
 msgstr "Unrecorded"
 
@@ -6123,7 +6131,7 @@ msgstr "Unknown player"
 msgid "未能保存这次对话，请重试。{detail}"
 msgstr "Could not save this message. Please try again. {detail}"
 
-#: src/domain/editing/ClipCameraInspection.tsx:43
+#: src/domain/editing/ClipCameraInspection.tsx:48
 msgid "未能检查地图遮挡。可在设置中准备地图后重试。"
 msgstr "Map occlusion could not be checked. Prepare the map in Settings, then try again."
 
@@ -6199,16 +6207,16 @@ msgstr "{0} not downloaded on this page"
 msgid "本页没有可选项目"
 msgstr "No selectable items on this page"
 
-#: src/domain/scene3d/Scene3DView.tsx:175
-#: src/domain/scene3d/Scene3DView.tsx:186
+#: src/domain/scene3d/Scene3DView.tsx:248
+#: src/domain/scene3d/Scene3DView.tsx:259
 msgid "机位视角"
 msgstr "Planned camera"
 
-#: src/domain/editing/ClipCameraInspection.tsx:96
+#: src/domain/editing/ClipCameraInspection.tsx:101
 msgid "机位距离墙面不足 16 单位"
 msgstr "Camera is less than 16 units from a surface"
 
-#: src/domain/editing/ClipCameraInspection.tsx:97
+#: src/domain/editing/ClipCameraInspection.tsx:102
 msgid "机位路径穿过地图表面"
 msgstr "Camera path crosses a map surface"
 
@@ -6284,8 +6292,9 @@ msgstr "View latest match"
 msgid "查看分析进度"
 msgstr "View analysis progress"
 
-#: src/domain/editing/ClipCameraInspection.tsx:45
-#: src/domain/scene3d/Scene3DView.tsx:221
+#: src/domain/editing/ClipCameraInspection.tsx:50
+#: src/domain/scene3d/Scene3DView.tsx:230
+#: src/domain/scene3d/Scene3DView.tsx:307
 msgid "查看原因"
 msgstr "Show reason"
 
@@ -6303,7 +6312,7 @@ msgstr "View tool details"
 
 #: src/domain/editing/ProjectExecutionCard.tsx:48
 #: src/domain/task/useTaskActions.tsx:218
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1779
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1783
 msgid "查看成品"
 msgstr "View finished file"
 
@@ -6396,7 +6405,7 @@ msgstr "Mark source Out point"
 msgid "校验输入"
 msgstr "Validating input"
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1931
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1935
 msgid "格式"
 msgstr "Format"
 
@@ -6414,7 +6423,7 @@ msgstr "Profile"
 msgid "检查交付状态"
 msgstr "Check delivery status"
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:2012
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:2016
 msgid "检查作品版本、录制环境和交付状态后重试。"
 msgstr "Check the project version, recording environment, and delivery status, then try again."
 
@@ -6428,7 +6437,7 @@ msgstr "Check the video encoders available on this computer."
 msgid "检查源片段"
 msgstr "Inspect source clip"
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1734
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1738
 msgid "检查素材"
 msgstr "Checking media"
 
@@ -6453,8 +6462,8 @@ msgstr "The search did not finish: {0}"
 msgid "检索证据"
 msgstr "Search evidence"
 
-#: src/pages/analysis/match/views/ReplayView.tsx:465
-#: src/pages/analysis/match/views/ReplayView.tsx:470
+#: src/pages/analysis/match/views/ReplayView.tsx:474
+#: src/pages/analysis/match/views/ReplayView.tsx:479
 msgid "楼层"
 msgstr "Floor"
 
@@ -6536,7 +6545,7 @@ msgstr "Preparing {0}"
 msgid "正在准备编辑…"
 msgstr "Preparing the edit…"
 
-#: src/domain/editing/ClipCameraInspection.tsx:36
+#: src/domain/editing/ClipCameraInspection.tsx:41
 msgid "正在准备镜头预演…"
 msgstr "Preparing camera preview…"
 
@@ -6544,7 +6553,7 @@ msgstr "Preparing camera preview…"
 msgid "正在创建…"
 msgstr "Creating…"
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:632
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:633
 msgid "正在创建作品…"
 msgstr "Creating project…"
 
@@ -6569,18 +6578,18 @@ msgid "正在加载…"
 msgstr "Loading…"
 
 #: src/pages/editing/delivery/OutputsView.tsx:92
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:632
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:633
 #: src/pages/editing/projects/ProjectsPage.tsx:81
 #: src/pages/editing/workspace/ActiveProjectsPanel.tsx:29
 msgid "正在加载作品…"
 msgstr "Loading projects…"
 
-#: src/pages/analysis/match/views/ReplayView.tsx:373
+#: src/pages/analysis/match/views/ReplayView.tsx:382
 msgid "正在加载回放数据"
 msgstr "Loading replay data"
 
-#: src/domain/scene3d/Scene3DView.tsx:166
-#: src/domain/scene3d/Scene3DView.tsx:213
+#: src/domain/scene3d/Scene3DView.tsx:237
+#: src/domain/scene3d/Scene3DView.tsx:299
 msgid "正在加载地图…"
 msgstr "Loading map…"
 
@@ -6588,12 +6597,20 @@ msgstr "Loading map…"
 msgid "正在加载成品文件…"
 msgstr "Loading output files…"
 
-#: src/domain/scene3d/Scene3DView.tsx:162
+#: src/domain/scene3d/Scene3DView.tsx:240
+msgid "正在加载第一人称模型…"
+msgstr "Loading first-person models…"
+
+#: src/domain/scene3d/Scene3DView.tsx:223
 msgid "正在加载选手模型…"
 msgstr "Loading player models…"
 
-#: src/domain/editing/PooledCameraPreview.tsx:86
-#: src/domain/scene3d/CameraPreviewViewport.tsx:49
+#: src/domain/scene3d/Scene3DView.tsx:239
+msgid "正在加载道具特效…"
+msgstr "Loading utility effects…"
+
+#: src/domain/editing/PooledCameraPreview.tsx:94
+#: src/domain/scene3d/CameraPreviewViewport.tsx:56
 msgid "正在加载预演…"
 msgstr "Loading preview…"
 
@@ -6613,7 +6630,7 @@ msgstr "This task is being cancelled"
 msgid "正在同步…"
 msgstr "Syncing…"
 
-#: src/domain/scene3d/Scene3DView.tsx:165
+#: src/domain/scene3d/Scene3DView.tsx:236
 msgid "正在启动 3D 视图…"
 msgstr "Starting the 3D view…"
 
@@ -6637,7 +6654,7 @@ msgstr "Working…"
 msgid "正在处理上一次操作"
 msgstr "The previous action is still running"
 
-#: src/domain/editing/TimelineProgramMonitor.tsx:721
+#: src/domain/editing/TimelineProgramMonitor.tsx:728
 msgid "正在定位帧"
 msgstr "Locating frame"
 
@@ -6645,11 +6662,11 @@ msgstr "Locating frame"
 msgid "正在导出"
 msgstr "Exporting"
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:861
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:862
 msgid "正在开始导出"
 msgstr "Starting the export"
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:850
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:851
 msgid "正在开始录制"
 msgstr "Starting the recording"
 
@@ -6686,7 +6703,7 @@ msgstr "Creating the project"
 msgid "正在更新作品…"
 msgstr "Updating the project…"
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:2238
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:2242
 msgid "正在更新战术图"
 msgstr "Updating tactical map"
 
@@ -6716,8 +6733,8 @@ msgstr "Checking"
 msgid "正在检查主轨道…"
 msgstr "Checking the main track…"
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:848
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:859
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:849
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:860
 msgid "正在检查交付状态"
 msgstr "Checking delivery status"
 
@@ -6785,7 +6802,7 @@ msgstr "Loading the profile for {0}"
 msgid "正在读取下载任务"
 msgstr "Loading download tasks"
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:2003
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:2007
 msgid "正在读取任务…"
 msgstr "Loading tasks…"
 
@@ -6809,7 +6826,7 @@ msgstr "Loading conversation storage"
 msgid "正在读取恢复状态"
 msgstr "Loading recovery status"
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:2217
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:2221
 msgid "正在读取战术图"
 msgstr "Loading tactical view"
 
@@ -6866,7 +6883,7 @@ msgstr "Reading camera path and tactical context…"
 msgid "正在重新分析，完成后这里会自动刷新"
 msgstr "Re-analysing; this view refreshes when it finishes"
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:2003
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:2007
 msgid "此作品尚无录制或导出任务。"
 msgstr "This project has no recording or export tasks yet."
 
@@ -6896,6 +6913,10 @@ msgstr "Weapon, e.g. AK-47"
 #: src/pages/analysis/evidence/EvidenceConditions.tsx:90
 msgid "武器：{0}"
 msgstr "Weapon: {0}"
+
+#: src/domain/scene3d/Scene3DView.tsx:224
+msgid "武器外观加载失败，正在显示原版武器。"
+msgstr "Weapon skins failed to load. Showing default weapons."
 
 #: src/pages/analysis/match/views/PlayersView.tsx:180
 #: src/pages/analysis/match/views/PlayersView.tsx:181
@@ -7088,7 +7109,7 @@ msgid "水平缩放"
 msgstr "Horizontal zoom"
 
 #. placeholder {0}: mapName ?? ''
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:2127
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:2131
 msgid "没有 {0} 的雷达图"
 msgstr "No radar image for {0}"
 
@@ -7108,7 +7129,7 @@ msgstr "No unlocked Story clips with editable adjacent clips"
 msgid "没有创建任何作品。"
 msgstr "No project was created."
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:618
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:619
 msgid "没有创建作品"
 msgstr "Could not create project"
 
@@ -7168,7 +7189,7 @@ msgstr "No unlocked adjacent clips to roll edit"
 msgid "没有可用的对位数据"
 msgstr "No matchup data available"
 
-#: src/domain/scene3d/Scene3DView.tsx:209
+#: src/domain/scene3d/Scene3DView.tsx:295
 msgid "没有可用的选手位置数据。"
 msgstr "No player position data is available."
 
@@ -7243,7 +7264,7 @@ msgstr "No tasks in progress"
 msgid "没有选手数据，请重新分析比赛。"
 msgstr "No player data. Analyze the match again."
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:854
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:855
 msgid "没有需要录制的片段"
 msgstr "No clips need recording"
 
@@ -7273,8 +7294,8 @@ msgstr "Could not open this folder"
 msgid "没能撤销加入"
 msgstr "Could not undo the addition"
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:852
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:863
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:853
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:864
 msgid "没能检查交付状态"
 msgstr "Could not check delivery status"
 
@@ -7619,12 +7640,12 @@ msgstr "Source playhead"
 msgid "源素材预览"
 msgstr "Source preview"
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1969
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1973
 msgid "源范围"
 msgstr "Source range"
 
 #: src/domain/editing/ProjectMediaWorkspace.tsx:488
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1693
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1697
 msgid "源预览"
 msgstr "Source preview"
 
@@ -7641,7 +7662,7 @@ msgstr "Slide {0}"
 msgid "滑动工具 (U)"
 msgstr "Slide tool (U)"
 
-#: src/domain/editing/TimelineProgramMonitor.tsx:430
+#: src/domain/editing/TimelineProgramMonitor.tsx:436
 msgid "滑动编辑预览"
 msgstr "Slide edit preview"
 
@@ -7664,7 +7685,7 @@ msgstr "Rolling edit {0} / {1}"
 msgid "滚动编辑工具 (N)"
 msgstr "Rolling edit tool (N)"
 
-#: src/domain/editing/TimelineProgramMonitor.tsx:430
+#: src/domain/editing/TimelineProgramMonitor.tsx:436
 msgid "滚动编辑预览"
 msgstr "Rolling edit preview"
 
@@ -7678,7 +7699,7 @@ msgstr "Rolling edit preview {0}"
 msgid "炸弹引爆"
 msgstr "Bomb exploded"
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:2244
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:2248
 msgid "炸弹点"
 msgstr "Bombsite"
 
@@ -7708,8 +7729,8 @@ msgstr "Click to zoom in, Alt-click to zoom out; zooms around the click point"
 msgid "点评语气"
 msgstr "Commentary tone"
 
-#: src/domain/scene3d/Scene3DView.tsx:182
-#: src/pages/analysis/match/views/ReplayView.tsx:492
+#: src/domain/scene3d/Scene3DView.tsx:244
+#: src/pages/analysis/match/views/ReplayView.tsx:498
 msgid "烟雾与火焰根据回放和地图光照重建。雾、光束、部分悬挂电线和植被动画仍与游戏画面有差异。"
 msgstr "Smoke and fire use replay data and map lighting. Fog, light shafts, some hanging wires and foliage animation still differ from the game."
 
@@ -7719,7 +7740,7 @@ msgid "烟雾弹"
 msgstr "Smoke grenade"
 
 #: src/domain/map/ReplayCanvas.tsx:285
-#: src/pages/analysis/match/views/ReplayView.tsx:447
+#: src/pages/analysis/match/views/ReplayView.tsx:456
 msgid "热力叠加"
 msgstr "Heatmap overlay"
 
@@ -7739,7 +7760,7 @@ msgstr "Heatmap overlay: {subject}, {sampleCount} samples, {maxWeight} hits in t
 msgid "热力叠加：没有位置数据"
 msgstr "Heat overlay: no position data"
 
-#: src/pages/analysis/match/views/ReplayView.tsx:627
+#: src/pages/analysis/match/views/ReplayView.tsx:642
 msgid "热力图图例"
 msgstr "Heatmap legend"
 
@@ -7802,8 +7823,8 @@ msgstr "Inside clip"
 msgid "片段名称"
 msgstr "Clip name"
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1660
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1696
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1663
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1700
 msgid "片段属性"
 msgstr "Clip properties"
 
@@ -7863,7 +7884,7 @@ msgctxt "match-view"
 msgid "玩家"
 msgstr "Players"
 
-#: src/data/playerAssetBinary.ts:367
+#: src/data/playerAssetBinary.ts:759
 msgid "玩家模型文件无效，请重新生成。"
 msgstr "The player model file is invalid. Generate it again."
 
@@ -7875,7 +7896,7 @@ msgstr "Players view"
 msgid "环境检查"
 msgstr "Requirements check"
 
-#: src/domain/editing/ClipCameraInspection.tsx:110
+#: src/domain/editing/ClipCameraInspection.tsx:115
 #: src/domain/editing/ClipInspector.tsx:328
 #: src/pages/shared/settings/AiAgentSection.tsx:105
 msgid "环绕"
@@ -8016,7 +8037,7 @@ msgstr "The folder is large, so only part of it was scanned"
 msgid "目标："
 msgstr "Target:"
 
-#: src/domain/editing/ClipCameraInspection.tsx:99
+#: src/domain/editing/ClipCameraInspection.tsx:104
 msgid "目标不在画面内"
 msgstr "Target is outside the frame"
 
@@ -8063,8 +8084,8 @@ msgstr "See the round detail"
 msgid "看对位"
 msgstr "See the matchups"
 
-#: src/pages/analysis/match/views/ReplayView.tsx:587
-#: src/pages/analysis/match/views/ReplayView.tsx:809
+#: src/pages/analysis/match/views/ReplayView.tsx:596
+#: src/pages/analysis/match/views/ReplayView.tsx:827
 msgid "看整场"
 msgstr "See the whole match"
 
@@ -8134,8 +8155,8 @@ msgstr "Video thumbnails: Continuous frames"
 msgid "视频转场"
 msgstr "Video transition"
 
-#: src/domain/editing/TimelineProgramMonitor.tsx:407
-#: src/domain/editing/TimelineProgramMonitor.tsx:430
+#: src/domain/editing/TimelineProgramMonitor.tsx:413
+#: src/domain/editing/TimelineProgramMonitor.tsx:436
 msgid "视频预览"
 msgstr "Video preview"
 
@@ -8179,7 +8200,7 @@ msgstr "Move the edit point between adjacent clips without changing their total 
 
 #: src/domain/map/PathLayer.tsx:109
 #: src/domain/map/ReplayCanvas.tsx:279
-#: src/pages/analysis/match/views/ReplayView.tsx:433
+#: src/pages/analysis/match/views/ReplayView.tsx:442
 msgid "移动路线"
 msgstr "Movement paths"
 
@@ -8293,12 +8314,12 @@ msgid "第 {0} 回合 · {1} 条证据"
 msgstr "Round {0} · {1} evidence rows"
 
 #. placeholder {0}: context.round
-#: src/pages/analysis/match/views/ReplayView.tsx:780
+#: src/pages/analysis/match/views/ReplayView.tsx:798
 msgid "第 {0} 回合 · 事件"
 msgstr "Round {0} · events"
 
 #. placeholder {0}: context.round
-#: src/pages/analysis/match/views/ReplayView.tsx:573
+#: src/pages/analysis/match/views/ReplayView.tsx:582
 msgid "第 {0} 回合的位置事件"
 msgstr "the position events of round {0}"
 
@@ -8308,7 +8329,7 @@ msgid "第 {0} 回合的击杀与目标事件"
 msgstr "The kill and objective events of round {0}"
 
 #. placeholder {0}: context.round
-#: src/pages/analysis/match/views/ReplayView.tsx:581
+#: src/pages/analysis/match/views/ReplayView.tsx:590
 msgid "第 {0} 回合落在回放流的范围之外。"
 msgstr "Round {0} falls outside the range of the replay stream."
 
@@ -8324,12 +8345,12 @@ msgstr "2D replay of the round {0} highlight"
 
 #. placeholder {0}: current.revision
 #. placeholder {0}: project.revision
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1732
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1736
 #: src/pages/editing/projects/ProjectsPage.tsx:178
 msgid "第 {0} 版"
 msgstr "Version {0}"
 
-#: src/pages/analysis/match/views/ReplayView.tsx:903
+#: src/pages/analysis/match/views/ReplayView.tsx:921
 msgid "第 {floor} 层"
 msgstr "Floor {floor}"
 
@@ -8355,15 +8376,23 @@ msgstr "Page {slot}"
 msgid "第 {version} 版"
 msgstr "Version {version}"
 
-#: src/domain/editing/ClipCameraInspection.tsx:106
+#: src/domain/editing/ClipCameraInspection.tsx:111
 #: src/domain/editing/ClipInspector.tsx:324
 #: src/pages/shared/settings/AiAgentSection.tsx:103
 msgid "第一人称"
 msgstr "First person"
 
-#: src/domain/scene3d/Scene3DView.tsx:175
-#: src/domain/scene3d/Scene3DView.tsx:186
-#: src/pages/analysis/match/views/ReplayView.tsx:499
+#: src/domain/scene3d/Scene3DView.tsx:120
+msgid "第一人称模型不可用，无法预演此片段。"
+msgstr "First-person models are unavailable, so this clip cannot be previewed."
+
+#: src/domain/scene3d/Scene3DView.tsx:225
+msgid "第一人称模型不可用。"
+msgstr "First-person models are unavailable."
+
+#: src/domain/scene3d/Scene3DView.tsx:248
+#: src/domain/scene3d/Scene3DView.tsx:259
+#: src/pages/analysis/match/views/ReplayView.tsx:508
 msgid "第一人称视角"
 msgstr "First-person view"
 
@@ -8409,7 +8438,7 @@ msgstr "Paste transition at selected edit points"
 msgid "系统"
 msgstr "System"
 
-#: src/domain/scene3d/Scene3DView.tsx:229
+#: src/domain/scene3d/Scene3DView.tsx:315
 msgid "红色路径标出了需要检查的镜头位置。"
 msgstr "Red sections mark camera positions that need review."
 
@@ -8421,11 +8450,11 @@ msgstr "About {minutes} min"
 msgid "素材"
 msgstr "Media"
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1738
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1742
 msgid "素材就绪"
 msgstr "Media ready"
 
-#: src/domain/editing/TimelineProgramMonitor.tsx:694
+#: src/domain/editing/TimelineProgramMonitor.tsx:701
 msgid "素材未就绪 · 当前显示可用帧"
 msgstr "Media not ready · showing available frames"
 
@@ -8433,7 +8462,7 @@ msgstr "Media not ready · showing available frames"
 msgid "素材状态待更新"
 msgstr "Media status needs updating"
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1736
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1740
 #: src/pages/editing/projects/ProjectsPage.tsx:192
 msgid "素材状态暂时不可用"
 msgstr "Media status is unavailable"
@@ -8443,7 +8472,7 @@ msgstr "Media status is unavailable"
 msgid "素材落点 {0}"
 msgstr "Drop point {0}"
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1860
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1864
 msgid "素材选段与时间线选段长度不同，请选择处理方式。"
 msgstr "The source and timeline selections differ in length. Choose how to fit them."
 
@@ -8531,8 +8560,8 @@ msgstr "Some cached files could not be cleared. Please try again."
 msgid "编码"
 msgstr "Encode"
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1937
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1939
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1941
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1943
 msgid "编码性能"
 msgstr "Encoding performance"
 
@@ -8574,7 +8603,7 @@ msgid "缩放至所选片段"
 msgstr "Zoom to selected clips"
 
 #. placeholder {0}: clip.name
-#: src/domain/editing/TimelineProgramMonitor.tsx:1653
+#: src/domain/editing/TimelineProgramMonitor.tsx:1660
 msgid "缩放节目画面 {0}"
 msgstr "Zoom Program view {0}"
 
@@ -8591,7 +8620,7 @@ msgstr "Missing"
 msgid "缺失片段已排好录制任务。确认后才会启动 CS2 和采集组件。"
 msgstr "Recording tasks are queued for the missing clips. CS2 and the capture component won't start until you confirm."
 
-#: src/domain/editing/ClipCameraInspection.tsx:100
+#: src/domain/editing/ClipCameraInspection.tsx:105
 msgid "缺少目标位置，无法检查"
 msgstr "Target position is missing; unable to check"
 
@@ -8615,7 +8644,7 @@ msgstr "Winner"
 msgid "胜方未知"
 msgstr "Unknown winner"
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1946
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1950
 msgid "自动（硬件优先，软件回退）"
 msgstr "Auto (hardware first, software fallback)"
 
@@ -8646,8 +8675,8 @@ msgstr "Automatic insights"
 msgid "自定义指令"
 msgstr "Custom instructions"
 
-#: src/domain/scene3d/Scene3DView.tsx:173
-#: src/pages/analysis/match/views/ReplayView.tsx:497
+#: src/domain/scene3d/Scene3DView.tsx:246
+#: src/pages/analysis/match/views/ReplayView.tsx:506
 msgid "自由视角"
 msgstr "Free view"
 
@@ -8676,7 +8705,7 @@ msgstr "Blind time"
 msgid "节目化"
 msgstr "Broadcast"
 
-#: src/domain/editing/TimelineProgramMonitor.tsx:464
+#: src/domain/editing/TimelineProgramMonitor.tsx:470
 msgid "节目画布"
 msgstr "Program canvas"
 
@@ -8714,11 +8743,11 @@ msgctxt "duel-column"
 msgid "被击杀"
 msgstr "Victim"
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1864
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1868
 msgid "裁切片段头部（左侧）"
 msgstr "Trim clip head (left)"
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1865
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1869
 msgid "裁切片段尾部（右侧）"
 msgstr "Trim clip tail (right)"
 
@@ -8738,7 +8767,7 @@ msgstr "Equipment value"
 msgid "装备差额"
 msgstr "Equipment difference"
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1987
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1991
 msgid "要导出部分序列，请先在时间轴上用 I 和 O 设置入点、出点。"
 msgstr "To export part of the sequence, set In and Out points on the timeline using I and O."
 
@@ -8793,11 +8822,11 @@ msgstr "The record was removed; the file on disk is unchanged."
 msgid "设为目标轨道 {label}"
 msgstr "Set as target track {label}"
 
-#: src/pages/analysis/match/views/ReplayView.tsx:684
+#: src/pages/analysis/match/views/ReplayView.tsx:702
 msgid "设入点"
 msgstr "Set In"
 
-#: src/pages/analysis/match/views/ReplayView.tsx:693
+#: src/pages/analysis/match/views/ReplayView.tsx:711
 msgid "设出点"
 msgstr "Set Out"
 
@@ -9067,7 +9096,7 @@ msgstr "Could not read the state"
 msgid "读不到环境自检：{error}"
 msgstr "Could not read the environment self-check: {error}"
 
-#: src/pages/analysis/match/views/ReplayView.tsx:576
+#: src/pages/analysis/match/views/ReplayView.tsx:585
 msgid "读不到这场比赛的回放：{replayError}"
 msgstr "The replay of this match could not be read: {replayError}"
 
@@ -9149,11 +9178,11 @@ msgstr "Resize panel"
 msgid "警告"
 msgstr "Warning"
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1951
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1955
 msgid "质量"
 msgstr "Quality"
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1988
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1992
 msgid "质量越高，画质越好，文件通常越大。"
 msgstr "Higher quality improves the image and usually increases file size."
 
@@ -9223,13 +9252,13 @@ msgstr "Trend metric"
 msgid "距离 {metres}m"
 msgstr "Distance {metres}m"
 
-#: src/domain/editing/ClipCameraInspection.tsx:108
+#: src/domain/editing/ClipCameraInspection.tsx:113
 #: src/domain/editing/ClipInspector.tsx:326
 #: src/pages/shared/settings/AiAgentSection.tsx:104
 msgid "跟随"
 msgstr "Follow"
 
-#: src/pages/analysis/match/views/ReplayView.tsx:484
+#: src/pages/analysis/match/views/ReplayView.tsx:493
 msgid "跟随所选选手"
 msgstr "Follow selected player"
 
@@ -9237,8 +9266,8 @@ msgstr "Follow selected player"
 msgid "跟随系统"
 msgstr "System"
 
-#: src/domain/scene3d/Scene3DView.tsx:174
-#: src/pages/analysis/match/views/ReplayView.tsx:498
+#: src/domain/scene3d/Scene3DView.tsx:247
+#: src/pages/analysis/match/views/ReplayView.tsx:507
 msgid "跟随选手"
 msgstr "Follow player"
 
@@ -9313,7 +9342,7 @@ msgstr "Track Volume {0}"
 msgid "转场"
 msgstr "Transition"
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1947
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1951
 msgid "软件编码"
 msgstr "Software Encoding"
 
@@ -9329,8 +9358,8 @@ msgstr "App status"
 msgid "近 {RECENT_WINDOW_DAYS} 天"
 msgstr "Last {RECENT_WINDOW_DAYS} days"
 
-#: src/domain/scene3d/Scene3DView.tsx:171
-#: src/pages/analysis/match/views/ReplayView.tsx:489
+#: src/domain/scene3d/Scene3DView.tsx:244
+#: src/pages/analysis/match/views/ReplayView.tsx:498
 msgid "近似画面"
 msgstr "Approximate rendering"
 
@@ -9343,9 +9372,9 @@ msgstr "Back to Demo library"
 msgid "返回「{name}」"
 msgstr "Back to “{name}”"
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:623
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:773
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1722
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:624
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:774
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1726
 msgid "返回作品列表"
 msgstr "Back to projects"
 
@@ -9526,7 +9555,7 @@ msgstr "The highlights of this match"
 msgid "这一步未完成，展开详情查看原因。"
 msgstr "This step did not complete. Expand the details to see why."
 
-#: src/pages/analysis/match/views/ReplayView.tsx:800
+#: src/pages/analysis/match/views/ReplayView.tsx:818
 #: src/pages/analysis/match/views/RoundsView.tsx:590
 msgid "这一段没有可列出的事件"
 msgstr "No event to list in this stretch"
@@ -9572,7 +9601,7 @@ msgstr "This clip has no media to preview yet"
 msgid "这个页面没能打开"
 msgstr "This page failed to open"
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:854
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:855
 msgid "这些片段不能录制，点「定位未就绪片段」逐个检查素材"
 msgstr "These clips can't be recorded. Use “Locate unready clips” to check each one"
 
@@ -9645,7 +9674,7 @@ msgstr "This player is not in the match. Select another player."
 msgid "这场比赛的分析结果没能打开"
 msgstr "The analysis result for this match could not be opened"
 
-#: src/pages/analysis/match/views/ReplayView.tsx:579
+#: src/pages/analysis/match/views/ReplayView.tsx:588
 msgid "这场比赛还没有可用的回放帧。"
 msgstr "This match has no replay frames available yet."
 
@@ -9720,12 +9749,12 @@ msgstr "No replay frames are available for this range."
 msgid "这段点评没有回引证据。"
 msgstr "This commentary cites no evidence back."
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:2131
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:2135
 msgid "这段素材在 Demo 里没有可用的回放数据"
 msgstr "The Demo has no replay data for this clip"
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:2125
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:2190
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:2129
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:2194
 msgid "这段素材没有可用的地图上下文"
 msgstr "This clip has no available map context"
 
@@ -9788,7 +9817,7 @@ msgstr "Exit Trim Mode"
 msgid "退回修改"
 msgstr "Request changes"
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1627
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1630
 msgid "退回修改意见：{feedback}"
 msgstr "Change request: {feedback}"
 
@@ -9855,7 +9884,7 @@ msgstr "Selection detail"
 #: src/pages/analysis/match/views/HighlightsView.tsx:422
 #: src/pages/analysis/match/views/PlayersView.tsx:133
 #: src/pages/analysis/match/views/PlayersView.tsx:134
-#: src/pages/analysis/match/views/ReplayView.tsx:398
+#: src/pages/analysis/match/views/ReplayView.tsx:407
 #: src/pages/analysis/match/views/TeamsView.tsx:128
 #: src/pages/analysis/match/views/UtilityView.tsx:72
 #: src/pages/analysis/match/views/UtilityView.tsx:73
@@ -9886,7 +9915,7 @@ msgstr "Player: {0}"
 
 #: src/domain/map/ReplayCanvas.tsx:106
 #: src/domain/map/ReplayCanvas.tsx:276
-#: src/pages/analysis/match/views/ReplayView.tsx:425
+#: src/pages/analysis/match/views/ReplayView.tsx:434
 msgid "选手位置"
 msgstr "Player positions"
 
@@ -9906,9 +9935,13 @@ msgctxt "palette-hint"
 msgid "选手档案"
 msgstr "Player profile"
 
-#: src/domain/scene3d/Scene3DView.tsx:161
+#: src/domain/scene3d/Scene3DView.tsx:222
 msgid "选手模型不可用，当前仅显示位置与朝向。"
 msgstr "Player models are unavailable. Showing positions and facing only."
+
+#: src/domain/scene3d/Scene3DView.tsx:121
+msgid "选手模型不可用，无法预演此片段。"
+msgstr "Player models are unavailable, so this clip cannot be previewed."
 
 #: src/app/command/commandRegistry.ts:185
 #: src/app/shell/navigation.tsx:84
@@ -9992,7 +10025,7 @@ msgstr "Selects the clip at the click and all clips to its right; hold Shift to 
 msgid "选择点击位置及其左侧的片段；按 Shift 跨所有轨道"
 msgstr "Selects the clip at the click and all clips to its left; hold Shift to select across all tracks"
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:2190
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:2194
 msgid "选择片段后显示路径与事件"
 msgstr "Select a clip to show paths and events"
 
@@ -10034,7 +10067,7 @@ msgstr "Choose folders to watch"
 msgid "选择这条高光"
 msgstr "Select this highlight"
 
-#: src/pages/analysis/match/views/ReplayView.tsx:400
+#: src/pages/analysis/match/views/ReplayView.tsx:409
 msgid "选择选手"
 msgstr "Select player"
 
@@ -10062,7 +10095,7 @@ msgstr "Selecting clips"
 msgid "选材目标作品"
 msgstr "Target project for collected clips"
 
-#: src/pages/analysis/match/views/ReplayView.tsx:672
+#: src/pages/analysis/match/views/ReplayView.tsx:690
 msgid "选段"
 msgstr "Selection"
 
@@ -10118,6 +10151,10 @@ msgstr "Utility damage attribution unavailable"
 #: src/pages/analysis/match/views/ReviewView.tsx:388
 msgid "道具投掷统计不可用"
 msgstr "Utility throw statistics unavailable"
+
+#: src/domain/scene3d/Scene3DView.tsx:119
+msgid "道具特效资源不可用，无法预演此片段。"
+msgstr "Utility effects are unavailable, so this clip cannot be previewed."
 
 #: src/pages/editing/workspace/EnvironmentNotice.tsx:39
 msgid "部分功能需要配置"
@@ -10204,8 +10241,8 @@ msgstr "Re-analyse"
 #: src/domain/task/TaskActivityList.tsx:56
 #: src/domain/task/TaskDetail.tsx:291
 #: src/pages/editing/delivery/OutputsView.tsx:165
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:772
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:2002
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:773
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:2006
 #: src/pages/editing/projects/ProjectsPage.tsx:69
 #: src/pages/editing/workspace/ActiveProjectsPanel.tsx:22
 #: src/pages/editing/workspace/RecentDemosPanel.tsx:97
@@ -10213,7 +10250,7 @@ msgstr "Re-analyse"
 msgid "重新加载"
 msgstr "Reload"
 
-#: src/domain/scene3d/Scene3DView.tsx:190
+#: src/domain/scene3d/Scene3DView.tsx:263
 msgid "重新加载 3D"
 msgstr "Reload 3D"
 
@@ -10227,7 +10264,7 @@ msgid "重新定位"
 msgstr "Relink"
 
 #. placeholder {0}: asset.name
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1184
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1186
 msgid "重新定位 {0}"
 msgstr "Relocate {0}"
 
@@ -10259,7 +10296,7 @@ msgstr "Reopen"
 msgid "重新扫描"
 msgstr "Rescan"
 
-#: src/domain/editing/ClipCameraInspection.tsx:26
+#: src/domain/editing/ClipCameraInspection.tsx:30
 #: src/pages/shared/onboarding/GuidePage.tsx:118
 #: src/pages/shared/settings/AdvancedSection.tsx:180
 #: src/pages/shared/settings/GameSection.tsx:306
@@ -10293,13 +10330,13 @@ msgid "重置筛选"
 msgstr "Reset filters"
 
 #: src/app/boundary/RouteBoundary.tsx:140
-#: src/domain/editing/PooledCameraPreview.tsx:80
+#: src/domain/editing/PooledCameraPreview.tsx:88
 #: src/domain/editing/ProjectWorkspaceDock.tsx:133
 #: src/domain/match/MatchContextBar.tsx:355
 #: src/domain/match/RoundTimeline.tsx:202
 #: src/domain/project/AddToProjectDialog.tsx:122
-#: src/domain/scene3d/CameraPreviewViewport.tsx:43
-#: src/domain/scene3d/Scene3DView.tsx:218
+#: src/domain/scene3d/CameraPreviewViewport.tsx:50
+#: src/domain/scene3d/Scene3DView.tsx:304
 #: src/domain/task/TaskDetail.tsx:176
 #: src/domain/task/useTaskActions.tsx:181
 #: src/pages/analysis/evidence/EvidenceAnnotations.tsx:72
@@ -10322,7 +10359,7 @@ msgstr "Reset filters"
 #: src/pages/analysis/players/PlayerTrend.tsx:107
 #: src/pages/editing/delivery/DeleteOutputDialog.tsx:55
 #: src/pages/editing/delivery/DeliveryPage.tsx:68
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:622
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:623
 #: src/pages/editing/projects/ProjectsPage.tsx:74
 #: src/pages/shared/library/AddWatchDirectoryDialog.tsx:149
 #: src/pages/shared/library/DeleteDemosDialog.tsx:89
@@ -10388,16 +10425,16 @@ msgstr "Linked clips can currently be selected independently"
 msgid "错误"
 msgstr "Error"
 
-#: src/domain/editing/ClipCameraInspection.tsx:22
-#: src/domain/editing/ClipCameraInspection.tsx:24
+#: src/domain/editing/ClipCameraInspection.tsx:26
+#: src/domain/editing/ClipCameraInspection.tsx:28
 msgid "镜头检查"
 msgstr "Camera inspection"
 
-#: src/domain/editing/ClipCameraInspection.tsx:40
+#: src/domain/editing/ClipCameraInspection.tsx:45
 msgid "镜头检查失败，请重试。"
 msgstr "Camera inspection failed. Try again."
 
-#: src/domain/editing/ClipCameraInspection.tsx:95
+#: src/domain/editing/ClipCameraInspection.tsx:100
 msgid "镜头进入了墙体或地形"
 msgstr "Camera intersects a wall or terrain"
 
@@ -10492,8 +10529,8 @@ msgstr "Hide other panels"
 msgid "隐藏右侧面板"
 msgstr "Hide panels to the right"
 
-#: src/domain/scene3d/Scene3DView.tsx:178
-#: src/pages/analysis/match/views/ReplayView.tsx:503
+#: src/domain/scene3d/Scene3DView.tsx:251
+#: src/pages/analysis/match/views/ReplayView.tsx:512
 msgid "隐藏屋顶"
 msgstr "Hide roofs"
 
@@ -10510,7 +10547,7 @@ msgstr "Hide panel"
 msgid "雷达"
 msgstr "Radar"
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:2129
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:2133
 msgid "雷达图没能加载"
 msgstr "The radar image failed to load"
 
@@ -10539,9 +10576,9 @@ msgstr "Setup required"
 #: src/domain/editing/ProjectMediaWorkspace.tsx:1511
 #: src/domain/editing/ProjectTimeline.tsx:4820
 #: src/domain/editing/ProjectTimeline.tsx:4826
-#: src/domain/editing/TimelineProgramMonitor.tsx:971
-#: src/domain/editing/TimelineProgramMonitor.tsx:1753
-#: src/domain/editing/TimelineProgramMonitor.tsx:1756
+#: src/domain/editing/TimelineProgramMonitor.tsx:978
+#: src/domain/editing/TimelineProgramMonitor.tsx:1760
+#: src/domain/editing/TimelineProgramMonitor.tsx:1763
 msgid "需要重录"
 msgstr "Re-record needed"
 
@@ -10553,7 +10590,7 @@ msgstr "Needs relinking"
 msgid "静态图片没有可播放的画面"
 msgstr "A still image has nothing to play"
 
-#: src/domain/editing/ClipCameraInspection.tsx:73
+#: src/domain/editing/ClipCameraInspection.tsx:78
 msgid "静态地图检查不包含烟雾，仅作提示，不阻止录制。"
 msgstr "Static map checks exclude smoke. These are advisory and do not block recording."
 
@@ -10572,7 +10609,7 @@ msgstr "Panel failed to render"
 
 #: src/domain/editing/AudioTrackMixer.tsx:43
 #: src/domain/editing/AudioTrackMixer.tsx:44
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1698
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1702
 msgid "音轨混音器"
 msgstr "Audio track mixer"
 
@@ -10622,7 +10659,7 @@ msgid "音频自动化"
 msgstr "Audio Automation"
 
 #. placeholder {0}: current.document.tracks.filter((candidate) => candidate.kind === 'audio').length + 1
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1131
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1133
 msgid "音频轨道 {0}"
 msgstr "Audio Track {0}"
 
@@ -10649,7 +10686,7 @@ msgid "页面根节点 #root 不存在，应用无法启动"
 msgstr "The page root node #root is missing, so the app cannot start"
 
 #: src/domain/editing/ProjectMediaWorkspace.tsx:300
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1691
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:1695
 msgid "项目素材"
 msgstr "Project Media"
 
@@ -10669,17 +10706,17 @@ msgstr "Project Media Order"
 msgid "项目还没有素材"
 msgstr "No media in this project yet"
 
-#: src/domain/scene3d/CameraPreviewViewport.tsx:39
+#: src/domain/scene3d/CameraPreviewViewport.tsx:46
 msgid "预演"
 msgstr "Preview"
 
-#: src/domain/scene3d/CameraPreviewViewport.tsx:61
-#: src/domain/scene3d/CameraPreviewViewport.tsx:62
+#: src/domain/scene3d/CameraPreviewViewport.tsx:71
+#: src/domain/scene3d/CameraPreviewViewport.tsx:72
 msgid "预演位置"
 msgstr "Preview position"
 
-#: src/domain/editing/PooledCameraPreview.tsx:79
-#: src/domain/scene3d/CameraPreviewViewport.tsx:42
+#: src/domain/editing/PooledCameraPreview.tsx:87
+#: src/domain/scene3d/CameraPreviewViewport.tsx:49
 msgid "预演暂时不可用，请重试。"
 msgstr "Preview is temporarily unavailable. Please try again."
 
@@ -10803,7 +10840,7 @@ msgstr "Highlight kind"
 msgid "高光预览"
 msgstr "Highlight preview"
 
-#: src/pages/analysis/match/views/ReplayView.tsx:902
+#: src/pages/analysis/match/views/ReplayView.tsx:920
 msgid "高层"
 msgstr "Upper"
 

@@ -7,7 +7,10 @@ use super::{
     Assembler, AssetSource, BatchLight, MapRenderBatch, Transform, items, material,
     too_many_triangles,
 };
-use crate::{AlphaMode, Kv3Value, Result, SurfaceMaterial, map_scene::bounds};
+use crate::{
+    AlphaMode, Kv3Value, Result, SurfaceMaterial,
+    map_scene::{MapMaterialResponse, bounds},
+};
 
 type Vec3 = [f32; 3];
 
@@ -263,7 +266,7 @@ fn overlay_batch(
         distance_fade: None,
         material: name.to_owned(),
         surface: surface.clone(),
-        response: Default::default(),
+        response: MapMaterialResponse::default(),
         positions: Vec::new(),
         normals: Vec::new(),
         uvs: Vec::new(),

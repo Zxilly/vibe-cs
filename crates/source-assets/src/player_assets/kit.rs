@@ -444,10 +444,10 @@ pub(super) fn build(source: &Source) -> Result<Vec<u8>> {
             .package
             .entries()
             .map(crate::VpkEntry::path)
-            .filter_map(|path| {
-                (path.starts_with("animation/skeletons/weapons/") && path.ends_with(".vnmskel_c"))
-                    .then(|| path.strip_suffix("_c").expect("compiled skeleton"))
-            }),
+            .filter(|path| {
+                path.starts_with("animation/skeletons/weapons/") && path.ends_with(".vnmskel_c")
+            })
+            .map(|path| path.strip_suffix("_c").expect("compiled skeleton")),
     );
     let mut rigs = vec![
         (SKELETON.to_owned(), skeleton),
@@ -474,8 +474,8 @@ pub(super) fn build(source: &Source) -> Result<Vec<u8>> {
         })
         .collect::<Result<_>>()?;
     encode(KitInput {
-        clips,
         rigs,
+        clips,
         deltas,
         actions,
         weapons,

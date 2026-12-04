@@ -2078,7 +2078,11 @@ mod tests {
             .start_analysis_run(demo_id)
             .await
             .expect_err("valid completed analysis must reject duplicate runs");
-        assert!(conflict.to_string().contains("demo analysis is already completed"));
+        assert!(
+            conflict
+                .to_string()
+                .contains("demo analysis is already completed")
+        );
 
         // Replace stored JSON with an unreadable/stale document.
         storage

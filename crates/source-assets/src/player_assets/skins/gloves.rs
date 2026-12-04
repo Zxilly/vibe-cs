@@ -215,7 +215,7 @@ impl Glove {
         for y in -1_i16..=1 {
             for x in -1_i16..=1 {
                 let region = region_at(u + f32::from(x) * blur, v + f32::from(y) * blur);
-                let weight = kernel[(x.abs() + y.abs()) as usize];
+                let weight = kernel[usize::from(x.unsigned_abs() + y.unsigned_abs())];
                 for (out, tint) in colour.iter_mut().zip(self.palette[region]) {
                     *out += weight * tint;
                 }

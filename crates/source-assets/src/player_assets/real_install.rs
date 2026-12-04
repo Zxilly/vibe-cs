@@ -412,7 +412,7 @@ fn first_person_agents_and_weapon_surface_maps() {
                 Some(index)
             })
             .collect::<Vec<_>>();
-        assert!(!packed.is_empty());
+        assert_ne!(packed, [] as [usize; 0]);
         if role == ModelRole::FirstPerson {
             assert_first_person_surface(&bytes, true, item == AK);
         }

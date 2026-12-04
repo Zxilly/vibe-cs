@@ -9,7 +9,10 @@
 //!
 //! Entity inputs and map scripts are not run, nothing moves afterwards, and
 //! `holdanimation`, body group choices and model states are not read.
-use std::{collections::HashMap, rc::Rc};
+use std::{
+    collections::{BTreeMap, HashMap},
+    rc::Rc,
+};
 
 use super::{
     Assembler, AssetSource, MapRender, MapRenderBatch, MapRenderReport, ModelSkip, Packages,
@@ -74,10 +77,10 @@ impl<S: AssetSource> Assembler<'_, S> {
                 self.undrawn_entity(entity);
             } else if hidden(entity) {
                 self.report.hidden_entities += 1;
-            } else if let Some(model) = self.entity_model(entity, &name)? {
-                if let Some(transform) = self.entity_transform(entity) {
-                    self.entity(entity, &model, transform)?;
-                }
+            } else if let Some(model) = self.entity_model(entity, &name)?
+                && let Some(transform) = self.entity_transform(entity)
+            {
+                self.entity(entity, &model, transform)?;
             }
         }
         Ok(())
@@ -243,7 +246,7 @@ impl<S: AssetSource> Assembler<'_, S> {
     }
 }
 
-/// MapBuilder can emit a physics-only VMDL for a brush in a drawn entity
+/// `MapBuilder` can emit a physics-only VMDL for a brush in a drawn entity
 /// class, even with normal render settings. Check its mesh declarations and
 /// embedded physics before classifying an empty model as a collider.
 fn collision_only_brush(source: &mut impl AssetSource, name: &str) -> Result<bool> {
@@ -301,9 +304,9 @@ impl MapRender {
         )?;
         let mut assembler = Assembler {
             source: &mut source,
-            models: Default::default(),
-            materials: Default::default(),
-            batches: Default::default(),
+            models: HashMap::default(),
+            materials: HashMap::default(),
+            batches: BTreeMap::default(),
             triangles: 0,
             lightmapped: self.lighting.lightmap.is_some(),
             sky: false,
@@ -316,7 +319,7 @@ impl MapRender {
 }
 
 /// Source 2 also authors breakable windows, shutters and vent covers as
-/// prop_dynamic models with a break list or break commands in their model data.
+/// `prop_dynamic` models with a break list or break commands in their model data.
 fn prop_kinds(
     source: &mut impl AssetSource,
     entities: &[Entity],

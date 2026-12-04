@@ -355,6 +355,19 @@ impl AssetSource for EffectsSource<'_> {
     }
 }
 
+impl SkyEffectParams {
+    pub(crate) fn texture_paths(&self) -> impl Iterator<Item = (&str, bool)> {
+        std::iter::once((self.color_texture.as_str(), true))
+            .chain(
+                self.masks
+                    .iter()
+                    .filter_map(|mask| mask.texture.as_deref())
+                    .map(|name| (name, false)),
+            )
+            .chain(self.tint_mask.as_deref().map(|name| (name, false)))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -642,18 +655,5 @@ mod tests {
                 );
             });
         }
-    }
-}
-
-impl SkyEffectParams {
-    pub(crate) fn texture_paths(&self) -> impl Iterator<Item = (&str, bool)> {
-        std::iter::once((self.color_texture.as_str(), true))
-            .chain(
-                self.masks
-                    .iter()
-                    .filter_map(|mask| mask.texture.as_deref())
-                    .map(|name| (name, false)),
-            )
-            .chain(self.tint_mask.as_deref().map(|name| (name, false)))
     }
 }

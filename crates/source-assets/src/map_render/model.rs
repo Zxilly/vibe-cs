@@ -152,19 +152,19 @@ impl Draw {
             return false;
         }
         self.triangles.iter().any(|&triangle| {
-            let [a, b, c] = triangle.map(|index| self.positions[index as usize]);
-            let u: [f32; 3] = std::array::from_fn(|axis| b[axis] - a[axis]);
-            let v: [f32; 3] = std::array::from_fn(|axis| c[axis] - a[axis]);
+            let [first, second, third] = triangle.map(|index| self.positions[index as usize]);
+            let base: [f32; 3] = std::array::from_fn(|axis| second[axis] - first[axis]);
+            let side: [f32; 3] = std::array::from_fn(|axis| third[axis] - first[axis]);
             let face = std::array::from_fn::<_, 3, _>(|axis| {
                 let j = (axis + 1) % 3;
                 let k = (axis + 2) % 3;
-                u[j] * v[k] - u[k] * v[j]
+                base[j] * side[k] - base[k] * side[j]
             });
             let length = face.iter().map(|value| value * value).sum::<f32>().sqrt();
             length > 0.0
                 && triangle.iter().any(|&index| {
                     let normal = self.normals[index as usize];
-                    normal != [0.0; 3]
+                    normal.iter().any(|&component| component != 0.0)
                         && face.iter().zip(normal).map(|(a, b)| a * b).sum::<f32>()
                             < length * COS_THREE_DEGREES
                 })

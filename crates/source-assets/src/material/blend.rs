@@ -54,6 +54,10 @@ struct LayerBevel {
 }
 
 impl LayerSurface {
+    #[expect(
+        clippy::float_cmp,
+        reason = "only the exact default composition is omitted"
+    )]
     fn read(params: &Params<'_>, layer: usize) -> Result<Option<Self>> {
         if layer == 1 {
             return Ok(None);
@@ -364,7 +368,7 @@ pub(super) fn two_texture(
     }))
 }
 
-/// VfxEval's float literals followed by a float2 constructor.
+/// `VfxEval`'s float literals followed by a float2 constructor.
 fn vector_constant(code: &[u8]) -> Option<([f32; 2], &[u8])> {
     fn literal(code: &[u8]) -> Option<(f32, &[u8])> {
         let [0x07, a, b, c, d, rest @ ..] = code else {

@@ -58,6 +58,10 @@ impl Entity {
         number(self.get(key)?)
     }
 
+    #[expect(
+        clippy::float_cmp,
+        reason = "fractional control point indices are invalid"
+    )]
     pub(super) fn control_point_index(&self, key: &str) -> Option<u8> {
         let index = self.number(key)?;
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]

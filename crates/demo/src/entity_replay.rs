@@ -828,7 +828,10 @@ mod tests {
 
         impl Observer for Audit {
             fn interests(&self) -> Interests {
-                Interests::DEMO_MESSAGE | Interests::ENTITY_STATE | Interests::ENTITY_EVENTS | Interests::TICK_END
+                Interests::DEMO_MESSAGE
+                    | Interests::ENTITY_STATE
+                    | Interests::ENTITY_EVENTS
+                    | Interests::TICK_END
             }
 
             fn on_demo_command(
@@ -845,10 +848,17 @@ mod tests {
                     assert!(prefix < length);
                     data = &data[prefix..];
                     let flattened = CSvcMsgFlattenedSerializer::decode(data)?;
-                    self.serializers = flattened.serializers.iter().filter_map(|serializer| {
-                        let name = &flattened.symbols[usize::try_from(serializer.serializer_name_sym?).ok()?];
-                        name.to_ascii_lowercase().contains("ragdoll").then(|| name.clone())
-                    }).collect();
+                    self.serializers = flattened
+                        .serializers
+                        .iter()
+                        .filter_map(|serializer| {
+                            let name = &flattened.symbols
+                                [usize::try_from(serializer.serializer_name_sym?).ok()?];
+                            name.to_ascii_lowercase()
+                                .contains("ragdoll")
+                                .then(|| name.clone())
+                        })
+                        .collect();
                 }
                 Ok(())
             }
@@ -868,15 +878,24 @@ mod tests {
                             .into_iter()
                             .map(|field| (field.name, field.field_type, field.value))
                             .collect();
-                        println!("tick={} {class} {:?} handle={} {fields:?}", context.tick(), event, entity.handle());
+                        println!(
+                            "tick={} {class} {:?} handle={} {fields:?}",
+                            context.tick(),
+                            event,
+                            entity.handle()
+                        );
                     }
                 }
                 if class == "CCSPlayerPawn" && self.pawn_fields.is_none() {
                     self.pawn_fields = Some(
-                        entity.fields().into_iter()
+                        entity
+                            .fields()
+                            .into_iter()
                             .filter(|field| {
                                 let name = field.name.to_ascii_lowercase();
-                                ["ragdoll", "death", "velocity", "rotation"].iter().any(|key| name.contains(key))
+                                ["ragdoll", "death", "velocity", "rotation"]
+                                    .iter()
+                                    .any(|key| name.contains(key))
                             })
                             .map(|field| (field.name, field.field_type))
                             .collect(),
@@ -886,25 +905,40 @@ mod tests {
             }
 
             fn on_tick_end(&mut self, context: &Context) -> ObserverResult {
-                if self.classes.is_none() && context.classes().get_by_name("CCSPlayerPawn").is_ok() {
-                    self.classes = Some(context.classes().iter().filter_map(|class| {
-                        class.name().to_ascii_lowercase().contains("ragdoll").then(|| class.name().to_owned())
-                    }).collect());
+                if self.classes.is_none() && context.classes().get_by_name("CCSPlayerPawn").is_ok()
+                {
+                    self.classes = Some(
+                        context
+                            .classes()
+                            .iter()
+                            .filter(|class| class.name().to_ascii_lowercase().contains("ragdoll"))
+                            .map(|class| class.name().to_owned())
+                            .collect(),
+                    );
                 }
                 Ok(())
             }
         }
 
-        let directory = std::path::PathBuf::from(std::env::var_os("VIBE_CS_REAL_DEMO_DIR").unwrap());
+        let directory =
+            std::path::PathBuf::from(std::env::var_os("VIBE_CS_REAL_DEMO_DIR").unwrap());
         let bytes = std::fs::read(directory.join("furia-vs-falcons-m1-mirage.dem")).unwrap();
         let mut parser = Parser::new(&bytes).unwrap();
         let audit = parser.add_observer(Audit::default());
         parser.run_to_end().unwrap();
         let audit = audit.borrow();
-        println!("ragdoll sendtable classes={:?}, packet updates={:?}", audit.classes, audit.entity_updates);
+        println!(
+            "ragdoll sendtable classes={:?}, packet updates={:?}",
+            audit.classes, audit.entity_updates
+        );
         println!("ragdoll serializers={:?}", audit.serializers);
         println!("pawn fields={:?}", audit.pawn_fields);
-        assert!(audit.classes.as_ref().is_some_and(|classes| !classes.iter().any(|name| name == "CCSRagdoll")));
+        assert!(
+            audit
+                .classes
+                .as_ref()
+                .is_some_and(|classes| !classes.iter().any(|name| name == "CCSRagdoll"))
+        );
         assert!(!audit.serializers.iter().any(|name| name == "CCSRagdoll"));
         assert!(audit.pawn_fields.is_some());
         assert!(audit.entity_updates.is_empty());

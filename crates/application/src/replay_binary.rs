@@ -343,9 +343,13 @@ fn write_ragdoll(writer: &mut Writer, ragdoll: &ReplayRagdoll) -> ApiResult<()> 
         ragdoll.ragdoll_force,
         ragdoll.impact_position,
     ];
-    let flags = vectors.iter().enumerate().fold(0, |flags, (index, vector)| {
-        flags | (u16::from(vector.is_some()) << index)
-    }) | (u16::from(ragdoll.force_bone.is_some()) << 5)
+    let flags = vectors
+        .iter()
+        .enumerate()
+        .fold(0, |flags, (index, vector)| {
+            flags | (u16::from(vector.is_some()) << index)
+        })
+        | (u16::from(ragdoll.force_bone.is_some()) << 5)
         | (u16::from(ragdoll.death_yaw.is_some()) << 6)
         | (u16::from(ragdoll.death_pose.is_some()) << 7)
         | (u16::from(ragdoll.death_frame.is_some()) << 8)
@@ -362,7 +366,10 @@ fn write_ragdoll(writer: &mut Writer, ragdoll: &ReplayRagdoll) -> ApiResult<()> 
     if let Some(yaw) = ragdoll.death_yaw {
         writer.push(&yaw.to_le_bytes())?;
     }
-    for pose in [ragdoll.death_pose, ragdoll.death_frame].into_iter().flatten() {
+    for pose in [ragdoll.death_pose, ragdoll.death_frame]
+        .into_iter()
+        .flatten()
+    {
         writer.push(&pose.to_le_bytes())?;
     }
     Ok(())
@@ -1036,7 +1043,7 @@ mod tests {
                 noscope: false,
                 throughsmoke: true,
                 ragdoll: Some(ReplayRagdoll {
-                    victim_position: [42.03125, -12.015625, 64.125],
+                    victim_position: [42.03125, -12.015_625, 64.125],
                     attacker_position: Some([40.25, -10.5, 64.]),
                     ragdoll_origin: Some([42.125, -12., 63.]),
                     ragdoll_velocity: Some([120., 3., -36.]),
@@ -1156,7 +1163,11 @@ mod tests {
         evidence.force_is_direction = true;
         assert!(encode_binary_replay(&replay).is_err());
 
-        replay.death_events[0].ragdoll.as_mut().unwrap().ragdoll_force = Some([1., 0., 0.]);
+        replay.death_events[0]
+            .ragdoll
+            .as_mut()
+            .unwrap()
+            .ragdoll_force = Some([1., 0., 0.]);
         assert!(encode_binary_replay(&replay).is_ok());
         replay.death_events[0].attacker_player_id = None;
         assert!(encode_binary_replay(&replay).is_err());

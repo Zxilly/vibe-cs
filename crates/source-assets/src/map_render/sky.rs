@@ -249,6 +249,10 @@ fn resolve_fog_backdrop(
     }
 }
 
+#[expect(
+    clippy::float_cmp,
+    reason = "only the exact neutral gain omits shader parameters"
+)]
 fn sky_backdrop(
     source: &mut impl AssetSource,
     name: &str,

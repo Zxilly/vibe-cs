@@ -230,13 +230,17 @@ fn real_dynamic_prop_audit() {
             .context()
             .string_tables()
             .iter()
-            .map(|t| t.name())
+            .map(source2_demo::StringTable::name)
             .collect::<Vec<_>>()
     );
 }
 
 #[test]
 #[ignore = "requires VIBE_DYNAMIC_PROP_DEMO pointing to the Cologne final Mirage demo"]
+#[expect(
+    clippy::float_cmp,
+    reason = "the fixture identifies props by their exact packet coordinates"
+)]
 fn mirage_dynamic_prop_replay_preserves_native_break_and_reset_ticks() {
     use crate::{ParseCancellation, replay_snapshots::read_player_snapshots};
     use vibe_cs_domain::{ReplayDynamicPropKind, valid_replay_dynamic_props};
@@ -291,6 +295,10 @@ fn mirage_dynamic_prop_replay_preserves_native_break_and_reset_ticks() {
 
 #[test]
 #[ignore = "requires VIBE_DYNAMIC_PROP_DEMO pointing to the Cologne final Mirage demo"]
+#[expect(
+    clippy::float_cmp,
+    reason = "the fixture identifies props by their exact packet coordinates"
+)]
 fn mirage_round_one_snapshot_props_preserve_exact_shatter_ticks() {
     const ROUND: [u64; 2] = [1, 4041];
     let bytes = std::fs::read(std::env::var_os("VIBE_DYNAMIC_PROP_DEMO").unwrap()).unwrap();

@@ -1,4 +1,4 @@
-//! CS2 1.42.0.1 water material bindings from csgo_water_fancy 5c-2 and csgo_water 19-4.
+//! CS2 1.42.0.1 water material bindings from `csgo_water_fancy` 5c-2 and `csgo_water` 19-4.
 use serde::{Deserialize, Serialize};
 
 use super::{Params, srgb_to_linear};
@@ -299,7 +299,9 @@ mod tests {
     use super::*;
     use crate::Kv3Value as Kv;
 
-    fn params(groups: &[(&str, &str, &[(&str, Kv)])]) -> Kv {
+    type ParameterGroup<'a> = (&'a str, &'a str, &'a [(&'a str, Kv)]);
+
+    fn params(groups: &[ParameterGroup<'_>]) -> Kv {
         Kv::Object(
             groups
                 .iter()

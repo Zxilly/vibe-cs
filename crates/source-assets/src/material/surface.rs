@@ -23,6 +23,10 @@ pub(crate) struct FoliageSurface {
     pub(crate) disable_transmissive_shadows: bool,
 }
 
+#[expect(
+    clippy::float_cmp,
+    reason = "only the exact default normal and roughness can be omitted"
+)]
 pub(super) fn foliage(params: &Params<'_>) -> Result<Option<FoliageSurface>> {
     let vertex_ao = params.number("g_flVertexAmbientOcclusionAmount", 0.0)?;
     let height_gradient = params.number("g_flHeightGradientAmount", 0.0)?;
@@ -242,6 +246,8 @@ fn generic(shader: &str, params: &Params<'_>, base: Affine) -> Result<SurfaceLay
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+
     use super::*;
     use crate::Kv3Value;
 
@@ -301,7 +307,7 @@ mod tests {
             })
         );
         assert_eq!(
-            foliage(&Params(&Kv3Value::Object(Default::default()))).unwrap(),
+            foliage(&Params(&Kv3Value::Object(BTreeMap::default()))).unwrap(),
             None
         );
     }

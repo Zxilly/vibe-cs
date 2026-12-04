@@ -1,5 +1,5 @@
 //! CS2's mask-octree VXVS layout. The packed node, region and mask fields
-//! follow ValveResourceFormat's VoxelVisibility.cs (MIT).
+//! follow `ValveResourceFormat`'s VoxelVisibility.cs (MIT).
 use crate::{Kv3Value, Resource, Result, decode_kv3};
 
 use super::{invalid, word};
@@ -145,7 +145,7 @@ impl Visibility {
             || !tree_valid(&nodes, regions.len())
             || nodes.iter().any(|node| {
                 let list = node[1] >> 8;
-                list != 0xffffff && list as usize >= enclosed_lists.len()
+                list != 0x00ff_ffff && list as usize >= enclosed_lists.len()
             })
             || enclosed_lists
                 .iter()
@@ -279,7 +279,7 @@ impl BoxQuery<'_> {
         let [first, second] = self.visibility.nodes[at];
         let offset = (first >> 1) as usize;
         let enclosed = (second >> 8) as usize;
-        if self.large && enclosed != 0xffffff {
+        if self.large && enclosed != 0x00ff_ffff {
             let [start, count] = self.visibility.enclosed_lists[enclosed].map(|v| v as usize);
             self.clusters
                 .extend_from_slice(&self.visibility.enclosed_clusters[start..start + count]);
@@ -364,9 +364,9 @@ mod tests {
         assert_eq!(visibility.clusters([3.2; 3], [3.7; 3]), [2]);
         assert_eq!(visibility.clusters([2.2, 1.2, 2.2], [2.7, 1.7, 2.7]), [3]);
         assert_eq!(visibility.clusters([2.2, 1.2, 2.2], [3.7; 3]), [2, 3]);
-        assert!(visibility.clusters([1.2; 3], [1.7; 3]).is_empty());
-        assert!(visibility.clusters([-4.0; 3], [-1.0; 3]).is_empty());
-        assert!(visibility.clusters([-4.0; 3], [5.0; 3]).is_empty());
+        assert_eq!(visibility.clusters([1.2; 3], [1.7; 3]), [] as [u16; 0]);
+        assert_eq!(visibility.clusters([-4.0; 3], [-1.0; 3]), [] as [u16; 0]);
+        assert_eq!(visibility.clusters([-4.0; 3], [5.0; 3]), [] as [u16; 0]);
     }
 
     #[test]
@@ -472,7 +472,7 @@ mod tests {
                 let mut descend = || {
                     let mut octant = 0;
                     for axis in 0..3 {
-                        let mid = (min[axis] + max[axis]) * 0.5;
+                        let mid = f32::midpoint(min[axis], max[axis]);
                         if eye[axis] > mid {
                             octant |= 1 << axis;
                             min[axis] = mid;
@@ -519,7 +519,7 @@ mod tests {
                     bark,
                     visible(&bark)
                 );
-                assert!(!eyes.is_empty());
+                assert_ne!(eyes, [] as [usize; 0]);
                 assert!(!left.is_empty() && !visible(&left));
                 assert!(!bark.is_empty() && !visible(&bark));
             }

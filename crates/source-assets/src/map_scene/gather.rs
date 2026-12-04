@@ -206,11 +206,14 @@ pub(super) fn texture_priority<'a>(
             .triangles
             .iter()
             .map(|indices| {
-                let [a, b, c] = indices.map(|i| batch.positions[i as usize].map(f64::from));
-                let u = std::array::from_fn::<_, 3, _>(|i| b[i] - a[i]);
-                let v = std::array::from_fn::<_, 3, _>(|i| c[i] - a[i]);
-                let cross = std::array::from_fn::<_, 3, _>(|i| {
-                    u[(i + 1) % 3] * v[(i + 2) % 3] - u[(i + 2) % 3] * v[(i + 1) % 3]
+                let [first, second, third] =
+                    indices.map(|index| batch.positions[index as usize].map(f64::from));
+                let base = std::array::from_fn::<_, 3, _>(|axis| second[axis] - first[axis]);
+                let side = std::array::from_fn::<_, 3, _>(|axis| third[axis] - first[axis]);
+                let cross = std::array::from_fn::<_, 3, _>(|axis| {
+                    let next = (axis + 1) % 3;
+                    let last = (axis + 2) % 3;
+                    base[next] * side[last] - base[last] * side[next]
                 });
                 cross.iter().map(|x| x * x).sum::<f64>().sqrt() * 0.5
             })

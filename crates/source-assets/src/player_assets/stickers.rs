@@ -595,9 +595,9 @@ pub(super) fn decode_normal([r, g]: [f32; 2]) -> [f32; 3] {
 
 pub(super) fn encode_normal([x, y, z]: [f32; 3]) -> [u8; 4] {
     let sum = x.abs() + y.abs() + z.abs();
-    let r = (x - y) / (2.0 * sum) + 128.0 / 255.0;
-    let g = (x + y) / (2.0 * sum) + 128.0 / 255.0;
-    [byte(r), byte(g), 0, 255]
+    let red = (x - y) / (2.0 * sum) + 128.0 / 255.0;
+    let green = (x + y) / (2.0 * sum) + 128.0 / 255.0;
+    [byte(red), byte(green), 0, 255]
 }
 
 #[allow(
@@ -627,6 +627,10 @@ struct LiveFinish<'a> {
 }
 
 #[allow(clippy::cast_precision_loss, reason = "bounded texture coordinates")]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the bake combines paint, decal, and projection inputs for one material"
+)]
 pub(super) fn bake(
     source: &Source,
     material: &str,
@@ -713,10 +717,10 @@ pub(super) fn bake(
         .for_each(|(index, (((albedo, normal), surface), finish_pixel))| {
             let u = ((index % edge as usize) as f32 + 0.5) / edge as f32;
             let v = ((index / edge as usize) as f32 + 0.5) / edge as f32;
-            let [r, g, b, a] = colour
+            let [red, green, blue, alpha] = colour
                 .as_ref()
                 .map_or([1.0; 4], |image| image.sample_srgb(u, v, [false; 2]));
-            let mut rgb = [r, g, b];
+            let mut rgb = [red, green, blue];
             let mut encoded = base_normal.as_ref().map_or([128.0 / 255.0; 2], |image| {
                 let [r, g, ..] = sample_linear(image, u, v, [false; 2]);
                 [r, g]
@@ -742,13 +746,19 @@ pub(super) fn bake(
                     if finish_pixel.is_some() {
                         for (effect, pixel) in live.iter().zip(&mut finish) {
                             if effect.sticker == slot {
-                                let [r, g, b, a] = decal.finish[effect.channel];
-                                let weight = r * decal.alpha;
-                                *pixel = [weight, g * weight, b * weight, a * weight];
+                                let [mask, horizontal, vertical, effect_alpha] =
+                                    decal.finish[effect.channel];
+                                let weight = mask * decal.alpha;
+                                *pixel = [
+                                    weight,
+                                    horizontal * weight,
+                                    vertical * weight,
+                                    effect_alpha * weight,
+                                ];
                             } else {
-                                pixel
-                                    .iter_mut()
-                                    .for_each(|channel| *channel *= 1.0 - decal.alpha);
+                                for channel in pixel.iter_mut() {
+                                    *channel *= 1.0 - decal.alpha;
+                                }
                             }
                         }
                     }
@@ -760,12 +770,12 @@ pub(super) fn bake(
                     encoded = [f32::from(r) / 255.0, f32::from(g) / 255.0];
                 }
             }
-            let [r, g, b] = rgb.map(|channel| byte(linear_to_srgb(channel)));
-            albedo.copy_from_slice(&[r, g, b, byte(a)]);
+            let [red, green, blue] = rgb.map(|channel| byte(linear_to_srgb(channel)));
+            albedo.copy_from_slice(&[red, green, blue, byte(alpha)]);
             normal.copy_from_slice(&[byte(encoded[0]), byte(encoded[1]), 0, 255]);
             surface.copy_from_slice(&[roughness, metalness, ao, cloth].map(byte));
             if let Some(pixel) = finish_pixel {
-                for (dst, effect) in pixel.chunks_exact_mut(4).zip(finish) {
+                for (dst, effect) in pixel.as_chunks_mut::<4>().0.iter_mut().zip(finish) {
                     dst.copy_from_slice(&effect.map(byte));
                 }
             }
@@ -778,7 +788,7 @@ pub(super) fn bake(
             .chunks_exact(stride)
             .flat_map(|pixel| pixel[offset..offset + 4].iter().copied())
             .collect();
-        if !pixels.chunks_exact(4).any(|pixel| pixel[0] != 0) {
+        if !pixels.as_chunks::<4>().0.iter().any(|pixel| pixel[0] != 0) {
             continue;
         }
         descriptions.extend(live.parameters.into_iter().flat_map(f32::to_le_bytes));
@@ -898,11 +908,19 @@ mod tests {
         let install = std::env::var_os("VIBE_CS2_INSTALL").expect("set VIBE_CS2_INSTALL");
         let store = crate::Cs2AssetStore::open(install).expect("CS2 install");
         let slots = [
-            [7294, 0, 3188486988, 1037723512, 0, 3242196992, 0],
-            [8261, 3, 1047686024, 1015807328, 0, 3225419776, 0],
-            [9654, 2, 1042716654, 1014425120, 0, 0, 1060991140],
-            [9658, 3, 1043149394, 1010747424, 0, 0, 0],
-            [7595, 3, 1039489928, 1021232256, 0, 1106247680, 1054615798],
+            [7294, 0, 3_188_486_988, 1_037_723_512, 0, 3_242_196_992, 0],
+            [8261, 3, 1_047_686_024, 1_015_807_328, 0, 3_225_419_776, 0],
+            [9654, 2, 1_042_716_654, 1_014_425_120, 0, 0, 1_060_991_140],
+            [9658, 3, 1_043_149_394, 1_010_747_424, 0, 0, 0],
+            [
+                7595,
+                3,
+                1_039_489_928,
+                1_021_232_256,
+                0,
+                1_106_247_680,
+                1_054_615_798,
+            ],
         ]
         .map(Some);
         super::super::with_source(&store, |source| {

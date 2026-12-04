@@ -3,7 +3,10 @@ use super::{
     super::lighting::tests::{Source, entity, numbers, text},
     *,
 };
-use crate::{Kv3Value, SurfaceMaterial, material::AlphaMode, test_support::light_texture};
+use crate::{
+    Kv3Value, SurfaceMaterial, map_scene::MapMaterialResponse, material::AlphaMode,
+    test_support::light_texture,
+};
 
 const VOLUME: u16 = 1 << 5;
 const IRRADIANCE: &str = "atlas.vtex";
@@ -492,7 +495,7 @@ fn bakes_each_vertex_with_the_area_weighted_normal_of_its_faces() {
             distance_fade: None,
             material: String::new(),
             surface: surface(),
-            response: Default::default(),
+            response: MapMaterialResponse::default(),
             overlay: false,
             overlay_order: 0,
             positions: positions[..3].to_vec(),

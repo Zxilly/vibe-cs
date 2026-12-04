@@ -36,7 +36,7 @@ struct Track {
 struct Tracks {
     spawns: HashMap<Spawn, usize>,
     handles: HashMap<Handle, usize>,
-    tracks: Vec<Track>,
+    entries: Vec<Track>,
 }
 
 fn text<'a>(event: &'a GameEvent, key: &str) -> Option<&'a str> {
@@ -87,6 +87,10 @@ fn kind(class: &str) -> (ReplayDynamicPropKind, bool) {
 }
 
 impl Track {
+    #[expect(
+        clippy::float_cmp,
+        reason = "identical decoded angles are redundant keyframes"
+    )]
     fn record(&mut self, state: ReplayDynamicPropState) {
         let states = &mut self.prop.states;
         if states.last().is_some_and(|last| last.tick == state.tick) {
@@ -102,6 +106,10 @@ impl Track {
 }
 
 impl Tracks {
+    #[expect(
+        clippy::float_cmp,
+        reason = "an exact repeated network pose anchors the next swing"
+    )]
     fn observe(
         &mut self,
         event: &GameEvent,
@@ -124,7 +132,7 @@ impl Tracks {
         let handle = (slot, serial);
         if operation == "deleted" {
             if let Some(index) = self.handles.remove(&handle) {
-                let track = &mut self.tracks[index];
+                let track = &mut self.entries[index];
                 if track.handle == handle && track.prop.kind == ReplayDynamicPropKind::Breakable {
                     // A linked brush can be removed by an authored Kill input
                     // without broadcasting entity_killed for the target.
@@ -143,60 +151,59 @@ impl Tracks {
 
         let angles = vector(event, "m_angRotation")
             .filter(|angles| angles.iter().all(|angle| angle.abs() <= 360.0));
-        let (index, recreated) = match self.handles.get(&handle).copied() {
-            Some(index) => (index, false),
-            None => {
-                if operation != "created" {
-                    return Ok(());
-                }
-                let Some(origin) = origin(event) else {
-                    return Ok(());
-                };
-                let Some(class) = text(event, "class") else {
-                    return Ok(());
-                };
-                let (kind, qualified) = kind(class);
-                let model = match event_field(event, "m_hModel") {
-                    Some(Variant::U64(value)) => Some(*value),
-                    _ => event_unsigned(event, "m_nModelIndex").map(u64::from),
-                };
-                let spawn = Spawn {
-                    kind,
-                    origin: origin.map(f32::to_bits),
-                    model,
-                };
-                let next_index = self.tracks.len();
-                let index = *self.spawns.entry(spawn).or_insert(next_index);
-                if index == next_index {
-                    if next_index >= REPLAY_MAX_DYNAMIC_PROPS {
-                        return Err(DemoError::ParserResourceLimit {
-                            resource: "replay_dynamic_props".to_owned(),
-                            limit: REPLAY_MAX_DYNAMIC_PROPS,
-                            actual: next_index + 1,
-                        });
-                    }
-                    self.tracks.push(Track {
-                        prop: ReplayDynamicProp {
-                            id: (serial << 14) | slot,
-                            kind,
-                            spawn_origin: origin,
-                            spawn_angles: angles.unwrap_or([0.0; 3]),
-                            name: text(event, "name").map(str::to_owned),
-                            states: Vec::new(),
-                        },
-                        handle,
-                        qualified,
-                        health: None,
-                        life: None,
-                        is_brush: class == "CFuncBrush",
-                        door_hold_tick: None,
+        let (index, recreated) = if let Some(index) = self.handles.get(&handle).copied() {
+            (index, false)
+        } else {
+            if operation != "created" {
+                return Ok(());
+            }
+            let Some(origin) = origin(event) else {
+                return Ok(());
+            };
+            let Some(class) = text(event, "class") else {
+                return Ok(());
+            };
+            let (kind, qualified) = kind(class);
+            let model = match event_field(event, "m_hModel") {
+                Some(Variant::U64(value)) => Some(*value),
+                _ => event_unsigned(event, "m_nModelIndex").map(u64::from),
+            };
+            let spawn = Spawn {
+                kind,
+                origin: origin.map(f32::to_bits),
+                model,
+            };
+            let next_index = self.entries.len();
+            let index = *self.spawns.entry(spawn).or_insert(next_index);
+            if index == next_index {
+                if next_index >= REPLAY_MAX_DYNAMIC_PROPS {
+                    return Err(DemoError::ParserResourceLimit {
+                        resource: "replay_dynamic_props".to_owned(),
+                        limit: REPLAY_MAX_DYNAMIC_PROPS,
+                        actual: next_index + 1,
                     });
                 }
-                self.handles.insert(handle, index);
-                (index, true)
+                self.entries.push(Track {
+                    prop: ReplayDynamicProp {
+                        id: (serial << 14) | slot,
+                        kind,
+                        spawn_origin: origin,
+                        spawn_angles: angles.unwrap_or([0.0; 3]),
+                        name: text(event, "name").map(str::to_owned),
+                        states: Vec::new(),
+                    },
+                    handle,
+                    qualified,
+                    health: None,
+                    life: None,
+                    is_brush: class == "CFuncBrush",
+                    door_hold_tick: None,
+                });
             }
+            self.handles.insert(handle, index);
+            (index, true)
         };
-        let track = &mut self.tracks[index];
+        let track = &mut self.entries[index];
         if track.handle != handle && operation != "created" {
             return Ok(());
         }
@@ -286,6 +293,10 @@ impl Tracks {
 
 /// Select the state at the replay start plus the changes in its tick range.
 /// A door swing crossing the range edge keeps its pose at that boundary.
+#[expect(
+    clippy::float_cmp,
+    reason = "an exactly unchanged boundary pose needs no extra keyframe"
+)]
 fn clip_states(
     states: &[ReplayDynamicPropState],
     start: u32,
@@ -380,7 +391,7 @@ pub(crate) fn collect(
         }
     }
     Ok(tracks
-        .tracks
+        .entries
         .into_iter()
         .filter_map(|mut track| {
             track.prop.states = clip_states(&track.prop.states, start, end);
@@ -455,7 +466,7 @@ mod tests {
         ];
         let props = collect(&packets, [12, 30]).unwrap();
         assert_eq!(props.len(), 1);
-        assert_eq!(props[0].id, (2 << 14) | 19);
+        assert_eq!(props[0].id, (2 << 14) | 0x13);
         assert_eq!(state_ticks(&props[0]), [(12, false), (20, true)]);
     }
 
@@ -471,7 +482,10 @@ mod tests {
             10,
             [("entindex_killed", Variant::U32(20))],
         ));
-        assert!(collect(&packets, [1, 12]).unwrap().is_empty());
+        assert_eq!(
+            collect(&packets, [1, 12]).unwrap(),
+            [] as [ReplayDynamicProp; 0]
+        );
         packets.push(event(
             "entity_killed",
             10,

@@ -418,15 +418,14 @@ pub(super) fn assemble_parts(
                     cached
                 } else {
                     let index = assembled.materials.len();
-                    let paint = match shared_paint.take() {
-                        Some(paint) => paint,
-                        None => {
-                            let paint = colour.bake(&draw.material)?;
-                            if variant == 1 {
-                                shared_paint = Some(paint.clone());
-                            }
-                            paint
+                    let paint = if let Some(paint) = shared_paint.take() {
+                        paint
+                    } else {
+                        let paint = colour.bake(&draw.material)?;
+                        if variant == 1 {
+                            shared_paint = Some(paint.clone());
                         }
+                        paint
                     };
                     let (resolved, finish_mask, uv) = material_of(
                         source,
@@ -587,6 +586,14 @@ fn ironsight_opacity(data: &Kv3Value) -> Result<Option<Opacity>> {
     Ok(None)
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one material bake shares the caller's texture index and output"
+)]
+#[expect(
+    clippy::float_cmp,
+    reason = "only exact full opacity needs no opacity override"
+)]
 fn material_of(
     source: &Source,
     name: &str,

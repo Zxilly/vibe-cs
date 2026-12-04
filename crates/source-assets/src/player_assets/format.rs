@@ -569,14 +569,14 @@ impl PackedPose {
         bones: usize,
         mut channel: impl FnMut(usize, usize, f32, f32, &[u8]),
     ) -> Result<()> {
-        let invalid = || KIT.invalid("packed pose");
-        let mut data = KIT.view(binary, self.offset, self.length)?;
         fn float(data: &mut &[u8]) -> Option<f32> {
             let (bytes, rest) = data.split_first_chunk::<4>()?;
             *data = rest;
             let value = f32::from_le_bytes(*bytes);
             value.is_finite().then_some(value)
         }
+        let invalid = || KIT.invalid("packed pose");
+        let mut data = KIT.view(binary, self.offset, self.length)?;
         for bone in 0..bones {
             let (&flags, rest) = data.split_first().ok_or_else(invalid)?;
             data = rest;
@@ -778,6 +778,10 @@ pub(super) fn parse_kit(bytes: &[u8]) -> Result<(Kit, &[u8])> {
 
 /// The manifest and binary section of a skinned model whose views and
 /// references hold, an agent's when `weapon` is false.
+#[expect(
+    clippy::case_sensitive_file_extension_comparisons,
+    reason = "bundle paths use canonical lowercase Source resource suffixes"
+)]
 pub(super) fn parse_model(bytes: &[u8], weapon: bool) -> Result<(SkinnedModel, &[u8])> {
     let (
         ModelManifest {
@@ -933,7 +937,11 @@ pub(super) fn parse_model(bytes: &[u8], weapon: bool) -> Result<(SkinnedModel, &
             return Err(invalid("sticker finish descriptor"));
         }
         let mut next_texture = slot.texture + 1;
-        for row in MODEL.view(binary, mip.offset, mip.length)?.chunks_exact(32) {
+        for row in MODEL
+            .view(binary, mip.offset, mip.length)?
+            .as_chunks::<32>()
+            .0
+        {
             let values = row.as_chunks::<4>().0;
             let types = match f32::from_le_bytes(values[0]) {
                 0.0 => 2,

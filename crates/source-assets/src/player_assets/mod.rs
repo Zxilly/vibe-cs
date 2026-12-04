@@ -408,7 +408,7 @@ fn model_metadata(
         matches.then(|| path.to_owned())
     });
     assembled.role = role;
-    assembled.model_path = path.to_owned();
+    path.clone_into(&mut assembled.model_path);
     assembled.rig = rig;
     assembled.attachments = decorations::selected_attachments(&resource, meshes, &assembled.bones)?;
     Ok(())

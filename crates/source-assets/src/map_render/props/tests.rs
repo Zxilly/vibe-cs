@@ -137,7 +137,10 @@ fn audit_entity_mesh_references(source: &mut Packages<'_>, map: &VpkArchive) -> 
                 .field("values")
                 .unwrap();
             let name = Entity::new(values.object().unwrap()).path("model");
-            if name.ends_with(".vmdl") {
+            if std::path::Path::new(&name)
+                .extension()
+                .is_some_and(|extension| extension.eq_ignore_ascii_case("vmdl"))
+            {
                 names.insert(name);
             }
         }
@@ -179,7 +182,11 @@ fn audit_entity_mesh_references(source: &mut Packages<'_>, map: &VpkArchive) -> 
 
 fn has_mesh_path(value: &Kv3Value) -> bool {
     match value {
-        Kv3Value::String(path) => path.ends_with(".vmesh") || path.ends_with(".vmesh_c"),
+        Kv3Value::String(path) => std::path::Path::new(path)
+            .extension()
+            .is_some_and(|extension| {
+                extension.eq_ignore_ascii_case("vmesh") || extension.eq_ignore_ascii_case("vmesh_c")
+            }),
         Kv3Value::Object(fields) => fields.values().any(has_mesh_path),
         Kv3Value::Array(values) => values.iter().any(has_mesh_path),
         _ => false,
@@ -353,9 +360,9 @@ fn extract_props(
     let probes = Probes::load(assets, &entities, None, &mut report.lighting).unwrap();
     let mut assembler = Assembler {
         source: assets,
-        models: Default::default(),
-        materials: Default::default(),
-        batches: Default::default(),
+        models: HashMap::default(),
+        materials: HashMap::default(),
+        batches: BTreeMap::default(),
         triangles: 0,
         lightmapped: false,
         sky: false,
@@ -675,9 +682,9 @@ fn physics_only_button_and_train_are_undrawn_entities() {
         .collect::<Vec<_>>();
     let mut assembler = Assembler {
         source: &mut Packages(&[&package]),
-        models: Default::default(),
-        materials: Default::default(),
-        batches: Default::default(),
+        models: HashMap::default(),
+        materials: HashMap::default(),
+        batches: BTreeMap::default(),
         triangles: 0,
         lightmapped: false,
         sky: false,

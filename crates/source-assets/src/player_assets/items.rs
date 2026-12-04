@@ -210,11 +210,6 @@ fn viewmodel_graph(weapon: &Weapon) -> String {
 /// Native branch names exposed by the kit. A numbered take keeps its number
 /// after the first take. Empty, silencer and staged reloads stay distinct.
 fn viewmodel_action(path: &str) -> Option<&str> {
-    let file = path
-        .strip_prefix(VIEW_CLIPS)?
-        .rsplit('/')
-        .next()?
-        .strip_suffix(".vnmclip")?;
     const ACTIONS: &[&str] = &[
         "idle_slide_back",
         "shoot_empty",
@@ -249,6 +244,11 @@ fn viewmodel_action(path: &str) -> Option<&str> {
         "plant",
         "inject",
     ];
+    let file = path
+        .strip_prefix(VIEW_CLIPS)?
+        .rsplit('/')
+        .next()?
+        .strip_suffix(".vnmclip")?;
     if file.starts_with("idle_from_activity") {
         return None;
     }

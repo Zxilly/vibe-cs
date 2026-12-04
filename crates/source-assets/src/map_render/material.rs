@@ -1,5 +1,5 @@
 //! World surface response from CS2 VMAT parameters. The texture roles and
-//! offsets follow ValveResourceFormat's CS2 glass and 3-layer parallax shaders.
+//! offsets follow `ValveResourceFormat`'s CS2 glass and 3-layer parallax shaders.
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -85,7 +85,7 @@ fn detail(params: &Params<'_>, surface: &SurfaceMaterial) -> Vec<Detail<String>>
             Some(Blend::Height { layers, .. }) => layers.len(),
             _ => 1,
         };
-        return (0..layers as u8)
+        return (0..u8::try_from(layers).expect("height blend layer count fits u8"))
             .filter_map(|layer| {
                 let k = layer + 1;
                 let requested_set = params.integer(&format!("g_nDetailUVSet{k}"), -1);

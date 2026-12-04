@@ -2,7 +2,10 @@
 //!
 //! `VIBE_WRITE_FIXTURE=1 cargo test -p vibe-cs-source-assets player_fixtures`
 //! rewrites the shared fixtures after a deliberate change of the format.
-use std::path::PathBuf;
+use std::{
+    collections::{BTreeMap, HashMap},
+    path::PathBuf,
+};
 
 use super::{
     format::{
@@ -271,7 +274,7 @@ fn synthetic_skeleton() -> nm::Skeleton {
             .map(str::to_owned)
             .to_vec(),
         parents: vec![None, Some(0), Some(1), Some(1), Some(1)],
-        secondary_mounts: Default::default(),
+        secondary_mounts: BTreeMap::default(),
         bind: vec![
             Motion::IDENTITY,
             motion([0.0, 0.0, 40.0], [0.0, 0.0, 0.0, 1.0]),
@@ -315,7 +318,7 @@ fn synthetic_kit() -> Vec<u8> {
         names: ["weapon", "bolt", "clip"].map(str::to_owned).to_vec(),
         parents: vec![None, Some(0), Some(0)],
         bind: vec![Motion::IDENTITY; 3],
-        secondary_mounts: Default::default(),
+        secondary_mounts: BTreeMap::default(),
     };
     let mut clips = Vec::new();
     for class in PoseClass::ALL {
@@ -428,7 +431,7 @@ fn synthetic_kit() -> Vec<u8> {
                     stand: "reload_ak".to_owned(),
                     crouch: "reload_crouch_ak".to_owned(),
                 }),
-                world_actions: Default::default(),
+                world_actions: BTreeMap::default(),
                 viewmodel_actions: [("reload".to_owned(), pov_reload_name.to_owned())].into(),
                 model: "weapons/models/ak47/weapon_rif_ak47.vmdl".to_owned(),
             },
@@ -439,8 +442,8 @@ fn synthetic_kit() -> Vec<u8> {
                 delta: None,
                 fire: None,
                 reload: None,
-                world_actions: Default::default(),
-                viewmodel_actions: Default::default(),
+                world_actions: BTreeMap::default(),
+                viewmodel_actions: BTreeMap::default(),
                 model: "weapons/models/deagle/weapon_pist_deagle.vmdl".to_owned(),
             },
         ],
@@ -518,7 +521,7 @@ fn synthetic_model(weapon: bool) -> Vec<u8> {
         ]
         .concat(),
         triangles: vec![[0, 1, 2], [0, 2, 3], [4, 5, 6], [4, 6, 7]],
-        texture_bases: Default::default(),
+        texture_bases: HashMap::default(),
         draws: vec![
             super::format::Draw {
                 first: 0,

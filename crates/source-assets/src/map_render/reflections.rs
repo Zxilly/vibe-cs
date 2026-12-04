@@ -33,7 +33,8 @@ pub(super) fn load(
     };
     let bytes = compiled(source, &name)?;
     let texture = BakedTexture::read(&bytes, Shape::Reflections)?;
-    if texture.width != texture.height || texture.levels < REFLECTION_MIPS as u8 {
+    let mip_count = u8::try_from(REFLECTION_MIPS).expect("reflection mip count fits u8");
+    if texture.width != texture.height || texture.levels < mip_count {
         return Err(unusable("reflection cube faces or mip count"));
     }
     let mut probes = entities
@@ -67,10 +68,10 @@ pub(super) fn load(
             .then_with(|| volume(a).total_cmp(&volume(b)))
     });
     let columns = reflection_columns(texture.slices);
-    let mips = (0..REFLECTION_MIPS)
+    let mips = (0..mip_count)
         .map(|level| {
             // Use the full roughness span even though the output has fewer mips.
-            let source_level = (level as u8) * (texture.levels - 1) / (REFLECTION_MIPS as u8 - 1);
+            let source_level = level * (texture.levels - 1) / (mip_count - 1);
             let edge = usize::from((texture.width >> source_level).max(1));
             Ok(atlas(
                 &texture.level(source_level)?,
@@ -223,8 +224,8 @@ fn octahedron(
                 })
             });
             let (side, uv) = cube_face(direction);
-            let position =
-                uv.map(|v| ((v + 1.0) * 0.5 * face as f32 - 0.5).clamp(0.0, (face - 1) as f32));
+            let position = uv
+                .map(|v| (f32::midpoint(v, 1.0) * face as f32 - 0.5).clamp(0.0, (face - 1) as f32));
             let low = position.map(|v| v.floor() as usize);
             let high = low.map(|v| (v + 1).min(face - 1));
             let t = position.map(f32::fract);
@@ -271,23 +272,23 @@ fn from_oct(mut x: f32, mut y: f32) -> [f32; 3] {
 
 /// The same GL face selection and orientation as the uploaded sky cube.
 fn cube_face([x, y, z]: [f32; 3]) -> (usize, [f32; 2]) {
-    let [a, b, c] = [x.abs(), y.abs(), z.abs()];
-    if a >= b && a >= c {
+    let [abs_x, abs_y, abs_z] = [x.abs(), y.abs(), z.abs()];
+    if abs_x >= abs_y && abs_x >= abs_z {
         if x > 0.0 {
-            (0, [-z / a, -y / a])
+            (0, [-z / abs_x, -y / abs_x])
         } else {
-            (1, [z / a, -y / a])
+            (1, [z / abs_x, -y / abs_x])
         }
-    } else if b >= c {
+    } else if abs_y >= abs_z {
         if y > 0.0 {
-            (2, [x / b, z / b])
+            (2, [x / abs_y, z / abs_y])
         } else {
-            (3, [x / b, -z / b])
+            (3, [x / abs_y, -z / abs_y])
         }
     } else if z > 0.0 {
-        (4, [x / c, -y / c])
+        (4, [x / abs_z, -y / abs_z])
     } else {
-        (5, [-x / c, -y / c])
+        (5, [-x / abs_z, -y / abs_z])
     }
 }
 

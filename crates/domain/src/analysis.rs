@@ -701,7 +701,9 @@ fn valid_ragdoll(ragdoll: &ReplayRagdoll, has_attacker: bool) -> bool {
     let coordinate = |point: [f32; 3]| point.into_iter().all(|axis| axis.abs() <= 1_000_000.0);
     let finite = |vector: [f32; 3]| vector.into_iter().all(f32::is_finite);
     coordinate(ragdoll.victim_position)
-        && ragdoll.attacker_position.is_none_or(|point| has_attacker && coordinate(point))
+        && ragdoll
+            .attacker_position
+            .is_none_or(|point| has_attacker && coordinate(point))
         && ragdoll.ragdoll_origin.is_none_or(coordinate)
         && ragdoll.impact_position.is_none_or(coordinate)
         && ragdoll.ragdoll_velocity.is_none_or(finite)
@@ -738,10 +740,9 @@ pub fn valid_replay_combat_events(
                 && event
                     .weapon_item
                     .is_none_or(|item| item != 0 && item != u16::MAX)
-                && event
-                    .ragdoll
-                    .as_ref()
-                    .is_none_or(|ragdoll| valid_ragdoll(ragdoll, event.attacker_player_id.is_some()))
+                && event.ragdoll.as_ref().is_none_or(|ragdoll| {
+                    valid_ragdoll(ragdoll, event.attacker_player_id.is_some())
+                })
         })
         && throws.iter().all(|event| {
             has_player(&event.player_id)
@@ -816,6 +817,10 @@ pub const REPLAY_MAX_DYNAMIC_PROPS: usize = 4_096;
 pub const REPLAY_MAX_DYNAMIC_PROP_STATES: usize = 1_000_000;
 
 #[must_use]
+#[expect(
+    clippy::float_cmp,
+    reason = "replay flags and spawn poses require exact decoded values"
+)]
 pub fn valid_replay_dynamic_props(props: &[ReplayDynamicProp], start: u64, end: u64) -> bool {
     let valid_angles = |angles: [f32; 3]| angles.iter().all(|angle| angle.abs() <= 360.0);
     let mut state_count = 0;

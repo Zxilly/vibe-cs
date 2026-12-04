@@ -138,11 +138,11 @@ pub(super) fn read_entities(
         };
         let effect = &effects[&emitter.effect_name];
         let control_points = control_points(entity, &named);
-        if let Some(control) = control_points.get(&0) {
-            if let Some(angles) = control.angles {
-                emitter.angles = angles;
-                emitter.position = control.value;
-            }
+        if let Some(control) = control_points.get(&0)
+            && let Some(angles) = control.angles
+        {
+            emitter.angles = angles;
+            emitter.position = control.value;
         }
         if effect.layers.is_empty() {
             bundle.emitters.push(emitter);
@@ -241,6 +241,10 @@ fn cable_material(source: &mut impl AssetSource, path: &str) -> Result<Option<[f
         }
         decode_vtex_linear_chain(&bytes, 1).map_or(1.0, |chain| channels(chain)[0])
     });
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "the render material stores f32 parameters"
+    )]
     let reflectance = param("m_floatParams", "g_flReflectance")
         .and_then(|value| value.get("m_flValue")?.float().ok())
         .unwrap_or(0.04) as f32;
@@ -273,16 +277,17 @@ fn cable_bc7_mip(bytes: Option<Vec<u8>>) -> Result<Option<[f32; 4]>> {
     )
     .map_err(|error| crate::SourceAssetError::TextureDecompression(error.into()))?;
     let mut sum = [0_u16; 4];
-    let count = (level.width * level.height) as usize;
-    for texel in &texels[..count] {
+    let count =
+        u8::try_from(level.width * level.height).expect("one BC7 block has at most 16 texels");
+    for texel in &texels[..usize::from(count)] {
         let [b, g, r, a] = texel.to_le_bytes();
         for (sum, byte) in sum.iter_mut().zip([r, g, b, a]) {
             *sum += u16::from(byte);
         }
     }
-    Ok(Some(
-        sum.map(|value| f32::from(value) / (255.0 * count as f32)),
-    ))
+    Ok(Some(sum.map(|value| {
+        f32::from(value) / (255.0 * f32::from(count))
+    })))
 }
 
 fn load_effect(
@@ -547,6 +552,10 @@ fn is_billboard(renderer: &Kv3Value) -> bool {
     ) && !flag(renderer, "m_bDisableOperator")
 }
 
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "Serde's skip predicate takes a reference"
+)]
 fn is_false(value: &bool) -> bool {
     !value
 }
@@ -1413,10 +1422,7 @@ fn named_path(entity: &Entity, named: &NamedEntities<'_>) -> Vec<Point> {
     let mut nodes = Vec::new();
     let mut visited = BTreeSet::new();
     let mut current = entity;
-    loop {
-        let Some(point) = current.vector("origin") else {
-            break;
-        };
+    while let Some(point) = current.vector("origin") {
         nodes.push(point);
         if !std::ptr::eq(current, entity) && current.class() == "path_particle_rope_clientside" {
             // That rope owns its outgoing span.

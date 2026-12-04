@@ -19,7 +19,7 @@ use super::{
 use crate::{
     AlphaMode, BatchLight, ColorAdjust, MapRenderBatch, SkipReason, SkippedMaterial,
     SurfaceMaterial, VtexEncoding, VtexMip,
-    map_render::SkyRender,
+    map_render::{SkyRender, ambient::MapAmbientBundle, sky::effects::SkyEffectsBundle},
     test_support::{TestEntry, TestLocation, write_vpk},
 };
 
@@ -179,7 +179,7 @@ fn batch(
         distance_fade: None,
         material: material.to_owned(),
         surface,
-        response: Default::default(),
+        response: MapMaterialResponse::default(),
         overlay: false,
         overlay_order: 0,
         uvs: vec![[0.0; 2]; positions.len()],
@@ -662,7 +662,7 @@ fn golden_scene() -> SceneInput {
         lighting: Lighting {
             wet_weather: None,
             local_ibl: None,
-            fog: Default::default(),
+            fog: Atmosphere::default(),
             sun_direction: [-0.36, 0.48, 0.8],
             sun_color: [3.0, 2.25, 1.375],
             sun_shadow: None,
@@ -743,8 +743,8 @@ fn golden_scene() -> SceneInput {
             fog: None,
             fog_backdrop: None,
             batches: vec![horizon],
-            effects: Default::default(),
-            ambient: Default::default(),
+            effects: SkyEffectsBundle::default(),
+            ambient: MapAmbientBundle::default(),
         }),
         backdrop: Some(SceneBackdrop {
             shader: None,
@@ -2262,7 +2262,7 @@ fn with_skies(map: Vec<MapRenderBatch>, sky: Vec<MapRenderBatch>) -> MapRender {
                 origin: [4.0, 5.0, 6.0],
                 scale: 16.0,
             },
-            effects: Default::default(),
+            effects: SkyEffectsBundle::default(),
             render: MapRender {
                 lighting: Lighting {
                     sun_color: [2.0; 3],

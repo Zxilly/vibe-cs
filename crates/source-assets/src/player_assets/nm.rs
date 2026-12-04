@@ -128,7 +128,7 @@ pub(crate) struct Clip {
     pub(crate) events: Vec<ClipEvent>,
 }
 
-/// Authored normalized timing and the named fields of one AnimGraph2 event.
+/// Authored normalized timing and the named fields of one `AnimGraph2` event.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ClipEvent {

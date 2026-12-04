@@ -239,6 +239,7 @@ impl TextureSource for PackageTextures<'_> {
     }
 
     fn environment_brdf(&self) -> Result<Option<Vec<u8>>> {
+        const SLICE: usize = format::BRDF_EDGE * format::BRDF_EDGE * 8;
         let bytes = match read_compiled_resource(self.0, "textures/dev/brdf_lut.vtex") {
             Ok(bytes) => bytes,
             Err(SourceAssetError::EntryNotFound(_)) => return Ok(None),
@@ -247,7 +248,6 @@ impl TextureSource for PackageTextures<'_> {
         let resource = Resource::parse(&bytes)?;
         let header = resource.required(*b"DATA")?.data;
         let levels = &bytes[resource.declared_size()..];
-        const SLICE: usize = format::BRDF_EDGE * format::BRDF_EDGE * 8;
         // Valve's reserved texture is three 64x64 RGBA16F layers, one mip.
         // The middle layer is the GGX split-sum; only its first two channels
         // are sampled. Its payload is stored verbatim in the shipped VPK.
@@ -256,7 +256,9 @@ impl TextureSource for PackageTextures<'_> {
         }
         Ok(Some(
             levels[SLICE..2 * SLICE]
-                .chunks_exact(8)
+                .as_chunks::<8>()
+                .0
+                .iter()
                 .flat_map(|rgba| rgba[..4].iter().copied())
                 .collect(),
         ))

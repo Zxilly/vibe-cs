@@ -169,6 +169,10 @@ pub(super) fn fog_entity<'a>(
     clippy::cast_possible_truncation,
     reason = "entity fog values are authored in single precision"
 )]
+#[expect(
+    clippy::float_cmp,
+    reason = "only coincident heights make this fog interval degenerate"
+)]
 fn fog(entity: &Entity, cube: bool) -> Option<FogLayer> {
     let scalar = |name| entity.number(name).map(|value| value as f32);
     let (start, end, opacity, exponent, use_height, height_start, height_end, height_exponent) =
@@ -369,7 +373,10 @@ fn resolve_light_cookies(
 }
 
 fn cookie_texels(path: &str, bytes: &[u8]) -> Result<String> {
-    let level = read_vtex_level(bytes, COOKIE_EDGE as u32)?;
+    let level = read_vtex_level(
+        bytes,
+        u32::try_from(COOKIE_EDGE).expect("cookie edge fits u32"),
+    )?;
     let (width, height) = (level.width as usize, level.height as usize);
     if width.max(height) > 1024 {
         return Err(unusable("light cookie has no usable mip"));
@@ -635,12 +642,12 @@ fn sun(entities: &[Entity]) -> Option<Sun> {
     let channel = light
         .number("bakedshadowindex")
         .or_else(|| light.number("bakelightindex"));
-    #[allow(
+    let cast_shadows = !light.has("castshadows") || light.flag("castshadows");
+    #[expect(
         clippy::cast_possible_truncation,
         clippy::cast_sign_loss,
         reason = "checked to be one of four channels"
     )]
-    let cast_shadows = !light.has("castshadows") || light.flag("castshadows");
     let channel = channel
         .filter(|channel| cast_shadows && (0.0..4.0).contains(channel))
         .map(|channel| channel as usize);

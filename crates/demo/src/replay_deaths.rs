@@ -284,8 +284,10 @@ fn death_evidence(
     let dead_pawn =
         (property(victim, "m_lifeState").and_then(unsigned) != Some(0)).then_some(victim);
     let pawn_vector = |name| dead_pawn.and_then(|pawn| finite_vector(pawn, name));
-    let native_force = recorded("m_vecForce")
-        .or_else(|| pawn_vector("m_vRagdollDamageForce").filter(|force| *force != [0.0; 3]));
+    let nonzero_pawn_vector =
+        |name| pawn_vector(name).filter(|vector| vector.iter().any(|&component| component != 0.0));
+    let native_force =
+        recorded("m_vecForce").or_else(|| nonzero_pawn_vector("m_vRagdollDamageForce"));
     let direction = attacker_position
         .filter(|_| native_force.is_none())
         .and_then(|attacker| shot_direction(attacker, victim_position));
@@ -294,13 +296,12 @@ fn death_evidence(
         attacker_position,
         ragdoll_origin: recorded("m_vecRagdollOrigin")
             .or_else(|| recorded("m_vecOrigin"))
-            .or_else(|| pawn_vector("m_vRagdollServerOrigin").filter(|origin| *origin != [0.0; 3])),
+            .or_else(|| nonzero_pawn_vector("m_vRagdollServerOrigin")),
         ragdoll_velocity: recorded("m_vecRagdollVelocity")
             .or_else(|| prior_velocity(victim.handle(), previous, tick_rate)),
         ragdoll_force: native_force.or(direction),
         force_is_direction: direction.is_some(),
-        impact_position: pawn_vector("m_vRagdollDamagePosition")
-            .filter(|position| *position != [0.0; 3]),
+        impact_position: nonzero_pawn_vector("m_vRagdollDamagePosition"),
         force_bone: recorded_int("m_nForceBone")
             .or_else(|| recorded_int("m_vecForceBone"))
             .or_else(|| dead_pawn.and_then(|pawn| integer(pawn, "m_nRagdollDamageBone"))),

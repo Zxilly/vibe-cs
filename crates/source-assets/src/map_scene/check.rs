@@ -20,6 +20,10 @@ use crate::{
 /// Larger sky faces are never shipped.
 const MAX_BACKDROP_EDGE: u32 = 512;
 
+#[expect(
+    clippy::float_cmp,
+    reason = "only coincident heights make a fog interval invalid"
+)]
 pub(super) fn check(manifest: &Manifest, binary: &[u8]) -> Result<()> {
     if let Some(visibility) = &manifest.visibility {
         check_visibility(visibility, binary)?;

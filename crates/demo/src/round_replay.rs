@@ -29,7 +29,7 @@ pub fn extract_round_replay(
     request: &RoundReplayRequest,
     cancellation: &ParseCancellation,
 ) -> DemoResult<RoundReplayArtifact> {
-    validate_request(request)?;
+    let roster = validate_request(request)?;
     let requested_ticks = requested_ticks(request)?;
     let (validated, bytes) = read_validated_demo(path, ValidationLimits::default(), cancellation)?;
     if validated.sha256 != request.input_sha256 || validated.size != request.input_size {
@@ -87,12 +87,7 @@ pub fn extract_round_replay(
         MAXIMUM_ROUND_REPLAY_FRAMES * 64,
         tick_rate,
     )?;
-    let mut frames = materialize_frames(players, request, &requested_ticks)?;
-    let roster = request
-        .roster
-        .iter()
-        .map(|player| player.steam_id.parse::<u64>().expect("validated Steam64"))
-        .collect::<Vec<_>>();
+    let mut frames = materialize_frames(players, request, &roster, &requested_ticks)?;
     crate::replay_weapon_fire::bucket(
         fires,
         &[[request.start_tick, request.end_tick]],
@@ -190,17 +185,13 @@ pub fn extract_round_replay(
 fn materialize_frames(
     snapshots: Vec<crate::replay_snapshots::PlayerSnapshot>,
     request: &RoundReplayRequest,
+    roster_ids: &[u64],
     requested_ticks: &[u64],
 ) -> DemoResult<Vec<RoundReplayFrame>> {
-    let roster = request
-        .roster
+    let roster = roster_ids
         .iter()
-        .map(|player| {
-            (
-                player.steam_id.parse::<u64>().expect("validated Steam64"),
-                player,
-            )
-        })
+        .copied()
+        .zip(&request.roster)
         .collect::<HashMap<_, _>>();
     let mut by_tick = requested_ticks
         .iter()
@@ -266,7 +257,7 @@ fn materialize_frames(
         .collect()
 }
 
-fn validate_request(request: &RoundReplayRequest) -> DemoResult<()> {
+fn validate_request(request: &RoundReplayRequest) -> DemoResult<Vec<u64>> {
     if request.producer_run_id.is_nil()
         || request.demo_id.is_nil()
         || request.input_size == 0
@@ -290,12 +281,10 @@ fn validate_request(request: &RoundReplayRequest) -> DemoResult<()> {
             "selected-round replay event tick is outside the exact round".to_owned(),
         ));
     }
-    validate_roster(request)?;
-    let _ = requested_ticks(request)?;
-    Ok(())
+    validate_roster(request)
 }
 
-fn validate_roster(request: &RoundReplayRequest) -> DemoResult<()> {
+fn validate_roster(request: &RoundReplayRequest) -> DemoResult<Vec<u64>> {
     if request.roster.len() != 10 {
         return Err(DemoError::Parse(
             "selected-round replay roster must contain exactly ten players".to_owned(),
@@ -305,9 +294,14 @@ fn validate_roster(request: &RoundReplayRequest) -> DemoResult<()> {
     let mut team_counts = HashMap::<&str, usize>::new();
     let mut side_counts = HashMap::<&str, usize>::new();
     let mut team_sides = HashMap::<&str, &str>::new();
+    let mut roster = Vec::with_capacity(request.roster.len());
     for player in &request.roster {
-        if !is_steam_id(&player.steam_id)
-            || !identities.insert(player.steam_id.as_str())
+        let Some(steam_id) = parse_steam_id(&player.steam_id) else {
+            return Err(DemoError::Parse(
+                "selected-round replay roster contains a noncanonical player".to_owned(),
+            ));
+        };
+        if !identities.insert(steam_id)
             || !is_bounded_text(&player.name, 128)
             || !matches!(player.team.as_str(), "A" | "B")
             || !matches!(player.side.as_str(), "T" | "CT")
@@ -316,6 +310,7 @@ fn validate_roster(request: &RoundReplayRequest) -> DemoResult<()> {
                 "selected-round replay roster contains a noncanonical player".to_owned(),
             ));
         }
+        roster.push(steam_id);
         *team_counts.entry(&player.team).or_default() += 1;
         *side_counts.entry(&player.side).or_default() += 1;
         if team_sides
@@ -337,7 +332,7 @@ fn validate_roster(request: &RoundReplayRequest) -> DemoResult<()> {
             "selected-round replay roster is not one verified 5v5 Team A/B mapping".to_owned(),
         ));
     }
-    Ok(())
+    Ok(roster)
 }
 
 fn requested_ticks(request: &RoundReplayRequest) -> DemoResult<Vec<u64>> {
@@ -371,18 +366,16 @@ fn is_sha256(value: &str) -> bool {
         && value.bytes().all(|byte| !byte.is_ascii_uppercase())
 }
 
-fn is_steam_id(value: &str) -> bool {
+fn parse_steam_id(value: &str) -> Option<u64> {
     if value.len() != 17 || !value.bytes().all(|byte| byte.is_ascii_digit()) {
-        return false;
+        return None;
     }
-    let Ok(steam_id) = value.parse::<u64>() else {
-        return false;
-    };
+    let steam_id = value.parse::<u64>().ok()?;
     let universe = (steam_id >> 56) & 0xff;
     let account_type = (steam_id >> 52) & 0x0f;
     let instance = (steam_id >> 32) & 0x000f_ffff;
     let account_id = steam_id & u64::from(u32::MAX);
-    universe == 1 && account_type == 1 && instance == 1 && account_id != 0
+    (universe == 1 && account_type == 1 && instance == 1 && account_id != 0).then_some(steam_id)
 }
 
 fn is_bounded_text(value: &str, maximum_chars: usize) -> bool {
@@ -514,7 +507,10 @@ mod tests {
                 .any(|frame| !frame.projectiles.is_empty())
         );
         assert_eq!(artifact.frames.len(), 636);
-        assert!(!artifact.dynamic_props.is_empty());
+        assert_ne!(
+            artifact.dynamic_props,
+            [] as [vibe_cs_domain::ReplayDynamicProp; 0]
+        );
         assert!(vibe_cs_domain::valid_replay_dynamic_props(
             &artifact.dynamic_props,
             artifact.frames.first().unwrap().tick,

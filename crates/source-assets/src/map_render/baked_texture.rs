@@ -13,6 +13,7 @@ pub(super) struct BakedTexture<'a> {
     sizes: Vec<(usize, usize)>,
 }
 
+#[derive(Clone, Copy)]
 pub(super) enum Shape {
     Directional,
     Reflections,

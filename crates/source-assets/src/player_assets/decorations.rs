@@ -431,7 +431,7 @@ mod tests {
                 128,
                 &mut target,
             )?;
-            assert!(target.positions.is_empty());
+            assert_eq!(target.positions, [] as [[f32; 3]; 0]);
             assert_eq!(
                 serde_json::to_value(&diagnostics).unwrap(),
                 serde_json::json!([
@@ -481,7 +481,7 @@ mod tests {
                 128,
                 &mut weapon,
             )?;
-            assert!(diagnostics.is_empty());
+            assert_eq!(diagnostics, [] as [AccessoryDiagnostic; 0]);
             let distance = |a: [f32; 3], b: [f32; 3]| {
                 a.into_iter().zip(b).map(|(a,b)| (a-b).powi(2)).sum::<f32>().sqrt()
             };
@@ -558,7 +558,7 @@ mod tests {
                     WEAPON_EDGE,
                     &mut weapon,
                 )?;
-                assert!(diagnostics.is_empty());
+                assert_eq!(diagnostics, [] as [AccessoryDiagnostic; 0]);
                 let additional = weapon.triangles.len() - base;
                 assert!(additional > 0, "{label} had no triangles");
                 let expected = match label {

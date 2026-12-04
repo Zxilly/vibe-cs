@@ -57,6 +57,19 @@ export default defineConfig({
             // Scene3DView's dynamic import and can be cached across renderer edits.
             { name: 'three-core', test: /\/node_modules\/three\/build\/three\.core\.js$/, priority: 20 },
             { name: 'three-webgl', test: /\/node_modules\/three\/build\/three\.module\.js$/, priority: 10 },
+            // Split closed acyclic Scene3DRenderer subgraphs so every chunk stays under the 500 KB budget.
+            {
+              name: 'scene3d-glsl',
+              test: /\/src\/domain\/scene3d\/(?:mapWaterShader|mapGlassShader|mapAtmosphereShader|mapFoliageCoverage|mapFoliageWindShader|surfaceLighting)\.ts$/,
+              priority: 5,
+              includeDependenciesRecursively: false,
+            },
+            {
+              name: 'scene3d-world-fx',
+              test: /\/src\/domain\/scene3d\/(?:combatEffects|fireSheetAnimation|groundFireLayout|groundFireSurface|mapActorProbes|mapAmbientEffects|mapBatchBounds|mapSceneTextures|playerPose|playerRagdoll|povOptics|sceneMath|utilityParticles|worldDecals|worldDynamics)\.ts$/,
+              priority: 5,
+              includeDependenciesRecursively: false,
+            },
           ],
         },
       },

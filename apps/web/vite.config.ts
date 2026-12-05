@@ -60,7 +60,13 @@ export default defineConfig({
             // Split closed acyclic Scene3DRenderer subgraphs so every chunk stays under the 500 KB budget.
             {
               name: 'scene3d-glsl',
-              test: /\/src\/domain\/scene3d\/(?:mapWaterShader|mapGlassShader|mapAtmosphereShader|mapFoliageCoverage|mapFoliageWindShader|surfaceLighting)\.ts$/,
+              test: /\/src\/domain\/scene3d\/(?:mapWaterShader|mapGlassShader|mapAtmosphereShader|mapFoliageCoverage|mapFoliageWindShader|mapFoliageShading|mapWetness|mapSurfaceResponse|surfaceLighting|playerSunShadows|smokeGrid|smokeSunShadows|groundFireShader)\.ts$/,
+              priority: 5,
+              includeDependenciesRecursively: false,
+            },
+            {
+              name: 'scene3d-map-shaders',
+              test: /\/src\/domain\/scene3d\/(?:mapSceneShaders|skyEffects|mapLocalLights)\.ts$/,
               priority: 5,
               includeDependenciesRecursively: false,
             },

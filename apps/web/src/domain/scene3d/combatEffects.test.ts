@@ -1,4 +1,4 @@
-import { InstancedBufferGeometry, InstancedMesh, Matrix4, Mesh, RawShaderMaterial, Texture, Vector3, type BufferGeometry, type CompressedTexture, type Group } from 'three';
+import { type InstancedBufferGeometry, type InstancedMesh, Matrix4, type Mesh, type RawShaderMaterial, Texture, Vector3, type BufferGeometry, type CompressedTexture, type Group } from 'three';
 import { expect, it, vi } from 'vitest';
 
 import { nativeSpriteFixture } from '../../data/utilitySprites.fixture';
@@ -230,7 +230,7 @@ function casingPlayback(height: number, perspective: CombatPerspective = 'world'
   combat.setEvents([shot]);
   const world = batches(combat.world).casings;
   const viewmodel = batches(combat.viewmodel).casings;
-  return { combat, geometry: world.geometry, at(age: number, layer: CombatPerspective = 'world') {
+  return { combat, geometry: world.geometry, at: (age: number, layer: CombatPerspective = 'world') => {
     combat.update({ ...frame, currentTick: shot.tick + age * frame.tickRate,
       povActorId: perspective === 'viewmodel' ? shot.actorId : null, viewmodelVisible: perspective === 'viewmodel',
       resolveAttachments(_shot, attachmentLayer, pose) {
@@ -268,7 +268,7 @@ it.each(['world', 'viewmodel'] as const)('uses world BVH contacts in the %s came
   combat.setSurfaceQuery({ ...query, resolveCollision });
   const forward = [0.07, 0.12, 0.22, 0.40, 1.31].map((age) => at(age).toArray());
   expect(forward[1]![12]).toBeLessThanOrEqual(8 - 1.2 + 0.001);
-  expect(forward[2]![12]).toBeLessThan(forward[1]![12]!);
+  expect(forward[2]![12]).toBeLessThan(forward[1]![12]);
   expect(resolveCollision.mock.calls.some(([point, , tick]) => point[0] > 6 && tick! > shot.tick)).toBe(true);
   const probes = resolveCollision.mock.calls.length;
   expect(at(0.40).toArray()).toEqual(forward[3]);
@@ -292,7 +292,7 @@ it('tumbles down real BVH stairs and settles with the side of its cylinder on th
   const sampleGround = vi.fn(query.sampleGround);
   combat.setSurfaceQuery({ ...query, sampleGround });
   const poses = Array.from({ length: 211 }, (_, i) => at(i / 120));
-  expect(poses.some(({ elements }) => elements[12]! > 12 && elements[12]! < 16)).toBe(true);
+  expect(poses.some(({ elements }) => elements[12] > 12 && elements[12] < 16)).toBe(true);
   const stairHeight = (x: number) => x < 12 ? 5 : x < 16 ? 2 : 0;
   for (const pose of poses) expect(casingClearance(geometry, pose, stairHeight)).toBeGreaterThanOrEqual(-0.001);
   const settled = poses.at(-1)!;
@@ -380,14 +380,7 @@ it('preserves contacted wood and explicit trace material without creating unconf
   expect(impact(trace, { ...query, trace: () => null })).toBeUndefined();
 });
 
-it.each([
-  ['concrete', 0, [9, 9, 9, 9, 5]],
-  ['dirt', 0, [9, 9, 9, 5]],
-  ['wood', 0, [10, 10, 10, 10, 10, 10, 10, 5]],
-  ['metal', 8, [5]],
-  ['glass', 0, Array(9).fill(11)],
-  ['water', 0, [...Array(11).fill(12), 13]],
-] satisfies [CombatSurface, number, number[]][])('renders the %s burst deterministically', (surface, sparkCount, shapes) => {
+function impactBurst(surface: CombatSurface) {
   const combat = new CombatEffectsRenderer();
   combat.setNativeSprites(nativeSpriteFixture());
   const { additive, alpha } = batches(combat.world);
@@ -397,23 +390,45 @@ it.each([
   const snapshot = () => [additive, alpha].map((batch) => [
     ...values(batch, 'startSize', 4), ...values(batch, 'endAngle', 4), ...values(batch, 'tint', 4)]);
   combat.update({ ...frame, currentTick: 66 });
+  const before = snapshot();
+  const expectSeekRestoresBurst = () => {
+    combat.update({ ...frame, currentTick: 96 });
+    expect(snapshot()).toEqual([[], []]);
+    combat.update({ ...frame, currentTick: 66 });
+    expect(snapshot()).toEqual(before);
+  };
+  return { combat, additive, alpha, expectSeekRestoresBurst };
+}
+
+it.each([
+  ['concrete', 0, [9, 9, 9, 9, 5]],
+  ['dirt', 0, [9, 9, 9, 5]],
+  ['wood', 0, [10, 10, 10, 10, 10, 10, 10, 5]],
+  ['metal', 8, [5]],
+  ['glass', 0, Array(9).fill(11)],
+  ['water', 0, [...Array(11).fill(12), 13]],
+] satisfies [CombatSurface, number, number[]][])('renders the %s burst deterministically', (surface, sparkCount, shapes) => {
+  const { combat, additive, alpha, expectSeekRestoresBurst } = impactBurst(surface);
   expect(kinds(alpha)).toEqual(shapes);
   expect(kinds(additive)).toEqual(Array(sparkCount).fill(4));
-  const before = snapshot();
-  if (surface === 'metal') {
-    expect(values(additive, 'endAngle', 4)[0]).toBeGreaterThan(0);
-    expect(values(additive, 'style', 2)[1]).toBe(4);
-  }
-  if (surface === 'water') {
-    const ring = values(alpha, 'startSize', 4).at(-1)!;
-    combat.update({ ...frame, currentTick: 72 });
-    expect(values(alpha, 'startSize', 4).at(-1)).toBeGreaterThan(ring);
-    expect(values(alpha, 'endAngle', 4).at(-3)! - values(alpha, 'startSize', 4).at(-3)!).toBeCloseTo(1);
-  }
-  combat.update({ ...frame, currentTick: 96 });
-  expect(snapshot()).toEqual([[], []]);
-  combat.update({ ...frame, currentTick: 66 });
-  expect(snapshot()).toEqual(before);
+  expectSeekRestoresBurst();
+  combat.dispose();
+});
+
+it('angles the metal sparks and draws them in the spark style', () => {
+  const { combat, additive } = impactBurst('metal');
+  expect(values(additive, 'endAngle', 4)[0]).toBeGreaterThan(0);
+  expect(values(additive, 'style', 2)[1]).toBe(4);
+  combat.dispose();
+});
+
+it('grows the water ring after the splash and seeks back to the same burst', () => {
+  const { combat, alpha, expectSeekRestoresBurst } = impactBurst('water');
+  const ring = values(alpha, 'startSize', 4).at(-1)!;
+  combat.update({ ...frame, currentTick: 72 });
+  expect(values(alpha, 'startSize', 4).at(-1)).toBeGreaterThan(ring);
+  expect(values(alpha, 'endAngle', 4).at(-3)! - values(alpha, 'startSize', 4).at(-3)!).toBeCloseTo(1);
+  expectSeekRestoresBurst();
   combat.dispose();
 });
 

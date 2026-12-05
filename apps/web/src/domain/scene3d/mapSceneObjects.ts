@@ -6,7 +6,7 @@
 import {
   BackSide, Box3, BoxGeometry, BufferAttribute, BufferGeometry, Data3DTexture, DataTexture, DataUtils, DoubleSide, FloatType, FrontSide, Frustum,
   Euler, Group, HalfFloatType, LinearFilter, Matrix4, Mesh, Quaternion, RepeatWrapping, RGFormat,
-  MeshBasicMaterial, PerspectiveCamera, Ray, RGBAFormat, Scene, ShaderMaterial, Sphere, Triangle, Vector2, Vector3, Vector4,
+  MeshBasicMaterial, type PerspectiveCamera, Ray, RGBAFormat, Scene, ShaderMaterial, Sphere, Triangle, Vector2, Vector3, Vector4,
   type Camera, type Material, type Plane, type Texture,
 } from 'three';
 
@@ -102,7 +102,7 @@ function spatialBatches(map: MapScene): readonly MapBatch[] {
     const sections: MapBatchSection[] = [];
     const runs: number[] = [];
     let cursor = 0;
-    for (const [, bucket] of [...buckets].sort(([a], [b]) => a - b)) {
+    for (const [, bucket] of [...buckets].toSorted(([a], [b]) => a - b)) {
       const min: [number, number, number] = [0xffff, 0xffff, 0xffff], max: [number, number, number] = [0, 0, 0];
       let run = 0;
       for (const triangle of bucket) {
@@ -385,6 +385,9 @@ function dynamicSurfaceQuery(map: MapScene, props: readonly MapDynamicProp[], ma
     },
   };
 }
+
+/** The shader program a map surface's material shares with the others, numbered per map; 0 for anything else. */
+export const surfaceProgram = (material: Material): number => (material.userData['program'] as number | undefined) ?? 0;
 
 export interface MapSceneObjects {
   readonly root: Group;
@@ -727,6 +730,15 @@ export function createMapSceneObjects(
   const depthMaterials = new Map<Material['side'], { surface: MeshBasicMaterial; group: MeshBasicMaterial[] }>();
   const opaqueDepth: { mesh: Mesh; colour: Material | Material[]; depth: Material | Material[] }[] = [];
   const waterMeshes: Mesh[] = [];
+  // Every surface is one shader source; Three keys its programs by these. A key that differs from Three's
+  // costs program switches, never a wrong draw.
+  const programs = new Map<string, number>();
+  const numberProgram = (material: MeshBasicMaterial) => {
+    const key = `${JSON.stringify(material.defines)}|${material.side}|${material.alphaTest > 0}|${material.clippingPlanes?.length ?? 0}`;
+    let program = programs.get(key);
+    if (program === undefined) programs.set(key, program = programs.size + 1);
+    material.userData['program'] = program;
+  };
   const depthMaterial = ({ side, clippingPlanes }: MeshBasicMaterial) => {
     let depth = depthMaterials.get(side);
     if (depth === undefined) {
@@ -783,8 +795,9 @@ export function createMapSceneObjects(
       if (animatedFoliage && surface.material.depthWrite) depthIsStatic = false;
       geometry.setIndex(new BufferAttribute(batch.indices, 1));
       geometry.boundingBox = mapBatchBounds(batch.positions).clone();
-      geometry.boundingSphere = geometry.boundingBox!.getBoundingSphere(new Sphere());
+      geometry.boundingSphere = geometry.boundingBox.getBoundingSphere(new Sphere());
       own(surface.material);
+      numberProgram(surface.material);
       if (!pass.sky && !surface.material.depthWrite) colourOnly.push(surface.material);
       if (surface.setTime !== null) {
         timed.push(surface.setTime);
@@ -811,6 +824,7 @@ export function createMapSceneObjects(
           // Retain authored alpha coverage without sampling the atlas being written.
           const caster = createSurfaceMaterial(batch, { ...batchPass, uniforms: shadowUniforms }, gridDiagonal);
           material = own(caster.material);
+          numberProgram(material);
           material.colorWrite = false;
           if (caster.setTime !== null) timed.push(caster.setTime);
         }
@@ -849,7 +863,7 @@ export function createMapSceneObjects(
     const overlays = batches
       .map(({ overlay, order, material }, index) => ({ overlay, order, index, blended: isBlended(map.materials[material]!) }))
       .filter((batch) => batch.overlay)
-      .sort((a, b) => a.order - b.order || Number(a.blended) - Number(b.blended));
+      .toSorted((a, b) => a.order - b.order || Number(a.blended) - Number(b.blended));
     overlays.forEach(({ index }, rank) => { meshes[index]!.renderOrder = rank - overlays.length; });
     root.updateMatrixWorld(true);
     return { root, grid, meshes, depthIsStatic, setView: mapVisibility(cullable, pass.clipping, visibility) };

@@ -366,7 +366,7 @@ export class PlayerSunShadowPass {
     camera.updateWorldMatrix(true, false);
     this.receiverFrustum.setFromProjectionMatrix(this.viewProjection.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
     const view = camera.matrixWorldInverse.elements;
-    this.uniforms.playerSunShadowViewDepth.value.set(-view[2]!, -view[6]!, -view[10]!, -view[14]!);
+    this.uniforms.playerSunShadowViewDepth.value.set(-view[2], -view[6], -view[10], -view[14]);
     const split = this.world === null ? 0 : Math.min(nearReceiverDistance, camera.far);
     this.uniforms.playerSunShadowCrossfade.value.set(Math.max(0, split - cascadeCrossfade), split);
 

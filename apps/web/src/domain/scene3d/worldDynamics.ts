@@ -602,7 +602,7 @@ export class WorldDynamicsRenderer {
       const geometry = object.geometry;
       if (geometry.boundingBox === null) geometry.computeBoundingBox();
       this.transform.multiplyMatrices(this.inverse, object.matrixWorld);
-      bounds.union(this.localBounds.copy(geometry.boundingBox!).applyMatrix4(this.transform));
+      bounds.union(this.localBounds.copy(geometry.boundingBox).applyMatrix4(this.transform));
     });
     this.propBounds.set(body, bounds);
     return bounds;

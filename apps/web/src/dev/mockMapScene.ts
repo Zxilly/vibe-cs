@@ -229,7 +229,7 @@ const LIGHTING = {
   sunDirection: [-0.372, 0.335, 0.866].map((value, _, all) => value / Math.hypot(...all)),
   sunColor: [3, 2.21, 1.35],
   colorCorrection: null,
-  exposure: { enabled: false, min: 0.8, max: 0.8, speedUp: 1, speedDown: 2, biasScale: 1, metering: null },
+  exposure: { enabled: false, min: 0.8, max: 0.8, speedUp: 1, speedDown: 2, biasScale: 1, compensation: 1, metering: null },
   bloom: { addStrength: 0, screenStrength: 0.1261, blurStrength: 0,
     threshold: 1.055, thresholdWidth: 1.661, weights: [0.151085, 0.151085, 0.151085, 0.151085, 0.395662],
     tints: Array.from({ length: 5 }, () => [1, 1, 1]) },

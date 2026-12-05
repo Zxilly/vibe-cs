@@ -1,8 +1,8 @@
 /** Loaded only by the mounted 3D viewport. No React or independent playback clock. */
 import {
-  BoxGeometry, BufferAttribute, BufferGeometry, CameraHelper, CapsuleGeometry,
+  BoxGeometry, BufferAttribute, BufferGeometry, type Camera, CameraHelper, CapsuleGeometry,
   Color, Euler, Group, Line, LineBasicMaterial, LineSegments, Matrix4, Mesh,
-  MeshBasicMaterial, type Object3D, PerspectiveCamera, Plane, Quaternion, Raycaster, Scene,
+  type Material, MeshBasicMaterial, type Object3D, PerspectiveCamera, Plane, Quaternion, Raycaster, type RenderItem, Scene,
   SphereGeometry, TorusGeometry, Vector2, Vector3, Vector4, type DepthTexture, type Texture, WebGLRenderer,
 } from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
@@ -12,7 +12,7 @@ import type { UtilitySpriteAtlas } from '../../data/utilitySpriteBinary';
 import type { ReplayFrameRecord, ReplayPlayerRecord } from '../../shared/desktop/dto';
 import { bombPhase, frameIndexAtTick, interpolateReplayFrame, replayPlayerPov, type TickRange } from '../map/replayModel';
 import { CombatEffectsRenderer, replayCombatEvents, SHELL_SECONDS, type CombatShot, type ResolveCombatAttachments } from './combatEffects';
-import { createMapSceneObjects, type MapSceneObjects } from './mapSceneObjects';
+import { createMapSceneObjects, surfaceProgram, type MapSceneObjects } from './mapSceneObjects';
 import { PlayerFigures, type PlayerFigure, type PlayerModels } from './playerFigures';
 import { C4_ITEM, grenadeItem } from './playerLooks';
 import { setPlayerAtmosphere, setPlayerBakedLocalLights } from './playerMaterials';
@@ -42,6 +42,8 @@ const hullHeight = (duck: number) => BODY_HEIGHT - 18 * duck;
 const BOMB_SIZE = [16, 6, 11] as const;
 /** Above every map. The plane stays attached so toggling never recompiles. */
 const NO_CUTAWAY = 1e7;
+// Three's materials have an id; its types leave it out.
+const materialId = (material: Material): number => (material as Material & { readonly id: number }).id;
 
 interface Actor {
   readonly group: Group;
@@ -143,6 +145,9 @@ export class Scene3DRenderer {
   private readonly themeObserver: MutationObserver;
   private readonly darkMode = matchMedia('(prefers-color-scheme: dark)');
   private map: MapSceneObjects | null = null;
+  /** `map` while its programs link: it is not drawn yet, and the last frame stays. */
+  private staging: MapSceneObjects | null = null;
+  private readonly linkChecked = new WeakSet<WebGLProgram>();
   /** Height axis of the current map's position grid. */
   private heightGrid = { origin: 0, step: 1 };
   private path: LineSegments<BufferGeometry, LineBasicMaterial> | null = null;
@@ -176,6 +181,15 @@ export class Scene3DRenderer {
     this.renderer = new WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
     this.renderer.setPixelRatio(this.pixelRatio);
     this.renderer.localClippingEnabled = true;
+    // Reading every program's logs at its first use waits on each link in turn. Development builds keep
+    // Three's check; the others read each program's link status once (reportLinkFailures).
+    this.renderer.debug.checkShaderErrors = import.meta.env.DEV;
+    // Three's painterSortStable with the map surface's program before the material, of which every batch has
+    // its own: VRF orders opaque draws by program, then material (RenderMaterial.SortId). The material id
+    // already came before depth. Everything else is program 0 and keeps Three's order.
+    this.renderer.setOpaqueSort((a: RenderItem, b: RenderItem) => a.groupOrder - b.groupOrder || a.renderOrder - b.renderOrder
+      || surfaceProgram(a.material) - surfaceProgram(b.material) || materialId(a.material) - materialId(b.material)
+      || a.materialVariant - b.materialVariant || a.z - b.z || a.id - b.id);
     this.scene.matrixAutoUpdate = false;
     // A frame is several passes over one cleared target.
     this.renderer.autoClear = false;
@@ -331,8 +345,9 @@ export class Scene3DRenderer {
   }
 
   /**
-   * Geometry and textures arrive together, so the next frame is complete. False
-   * when this GPU cannot sample the map's textures: then it is drawn without one.
+   * Geometry and textures arrive together. The map is drawn once its programs
+   * have linked; until then the last frame stays. False when this GPU cannot
+   * sample the map's textures: then it is drawn without one.
    */
   setMap(map: MapScene | null): boolean {
     this.dirty = true;
@@ -344,6 +359,7 @@ export class Scene3DRenderer {
     this.post = null;
     this.map?.dispose();
     this.map = null;
+    this.staging = null;
     this.surface = null;
     this.round = null;
     this.playerShadows.uniforms.playerSunShadowEnabled.value = false;
@@ -358,7 +374,6 @@ export class Scene3DRenderer {
         this.playerShadows.setWorld(objects.sunCasters);
         this.surface = new MapDecalSurface(map);
         this.heightGrid = { origin: map.origin[2], step: map.step[2] };
-        this.scene.add(objects.root);
       } else objects.dispose();
     }
     const surfaceQuery = this.map?.surfaceQuery;
@@ -383,7 +398,71 @@ export class Scene3DRenderer {
     this.effects.setLighting(lighting);
     this.effects.setMap(this.map === null ? null : map);
     this.updateBackground();
+    // A lost context links nothing, and draws nothing either.
+    if (this.map !== null && !this.stopped) {
+      this.staging = this.map;
+      void this.stage(this.map);
+    }
     return drawable;
+  }
+
+  /** Links the staged map's programs in parallel (KHR_parallel_shader_compile), off the frame that first draws it. */
+  private async stage(objects: MapSceneObjects): Promise<void> {
+    // Three keys programs by the bound target's colour space: link them for the target they are drawn into.
+    // Its size keys nothing; the first frame sizes it.
+    const lighting = this.postLighting;
+    if (lighting !== null) {
+      this.post = new ScenePostProcess(lighting, this.renderer);
+      this.post.begin(this.renderer, 1, 1);
+    }
+    const linked = [this.compileAsDrawn(objects.root, this.camera, this.scene)];
+    const { background, occluders } = objects;
+    if (background !== null) linked.push(this.compileAsDrawn(background.scene, this.skyCamera, background.scene));
+    if (lighting !== null) {
+      if (background?.feathered != null) linked.push(this.compileAsDrawn(background.feathered, this.skyCamera, background.feathered));
+      if (occluders !== null) linked.push(this.compileAsDrawn(occluders, this.camera, occluders));
+      this.renderer.setRenderTarget(null);
+    }
+    // Disposing a replaced map's materials ends the wait for its programs.
+    await Promise.all(linked);
+    if (this.staging !== objects) return;
+    this.staging = null;
+    this.reportLinkFailures();
+    this.scene.add(objects.root);
+    this.dirty = true;
+  }
+
+  /**
+   * compile() skips the draw-time material hooks, so a key a hook sets (foliage alpha-to-coverage follows the bound
+   * target) would link one program here and another on the first draw.
+   */
+  private compileAsDrawn(objects: Object3D, camera: Camera, scene: Scene): Promise<Object3D> {
+    objects.traverse((mesh) => {
+      if (!(mesh instanceof Mesh)) return;
+      for (const material of [mesh.material].flat()) {
+        // Three passes a null group for a mesh drawn whole.
+        material.onBeforeRender(this.renderer, scene, camera, mesh.geometry, mesh, null);
+      }
+    });
+    return this.renderer.compileAsync(objects, camera, scene);
+  }
+
+  /**
+   * Without Three's shader check a program that fails to link draws nothing, silently. Each program's status is
+   * read once, after compileAsync has waited out the parallel link, so the read does not stall.
+   */
+  private reportLinkFailures(): void {
+    if (this.renderer.debug.checkShaderErrors) return;
+    const gl = this.renderer.getContext();
+    for (const { program, cacheKey } of this.renderer.info.programs ?? []) {
+      const linked = program as WebGLProgram;
+      if (this.linkChecked.has(linked)) continue;
+      this.linkChecked.add(linked);
+      if (gl.getProgramParameter(linked, gl.LINK_STATUS) === false) {
+        const logs = [gl.getProgramInfoLog(linked), ...(gl.getAttachedShaders(linked) ?? []).map((shader) => gl.getShaderInfoLog(shader))];
+        console.error(`THREE.WebGLProgram: a program did not link (${cacheKey.slice(0, 160)}): ${logs.filter(Boolean).join('\n')}`);
+      }
+    }
   }
 
   /** Clear colour behind a map's sky; the dark media surface when only players are shown. */
@@ -747,7 +826,7 @@ export class Scene3DRenderer {
     let saved = null;
     if (pose !== null) {
       const e = pose.elements;
-      const floor = this.surface?.ground([e[12]!, -e[14]!, e[13]!], 110);
+      const floor = this.surface?.ground([e[12], -e[14], e[13]], 110);
       saved = { matrix: pose.clone(), floorY: floor?.position[2] ?? -Infinity };
     }
     if (this.worldShells.size >= 256) this.worldShells.delete(this.worldShells.keys().next().value!);
@@ -832,7 +911,8 @@ export class Scene3DRenderer {
     if (this.stopped) return;
     this.raf = requestAnimationFrame(this.draw);
     const state = this.state;
-    if (state === null || this.width === 0 || this.height === 0 || !this.visible || this.presentationHeld || document.hidden) return;
+    if (state === null || this.width === 0 || this.height === 0 || !this.visible || this.presentationHeld
+      || this.staging !== null || document.hidden) return;
     const tick = state.readTick?.() ?? state.tick;
     if (tick !== this.lastTick) {
       this.dirty = true;
@@ -983,7 +1063,12 @@ export class Scene3DRenderer {
     if (hit !== undefined) this.onSelect(String(hit.object.userData['playerId']));
   };
 
-  private readonly contextLost = (event: Event): void => { event.preventDefault(); this.stopped = true; cancelAnimationFrame(this.raf); this.onContextLost(); };
+  private readonly contextLost = (event: Event): void => {
+    event.preventDefault(); this.stopped = true; cancelAnimationFrame(this.raf);
+    // Links never complete on a lost context: compileAsync would wait on them until the map is disposed.
+    if (this.staging !== null) this.setMap(null);
+    this.onContextLost();
+  };
 
   dispose(): void {
     this.stopped = true; cancelAnimationFrame(this.raf);
@@ -995,7 +1080,7 @@ export class Scene3DRenderer {
     this.controls.removeEventListener('change', this.invalidate);
     this.controls.dispose();
     this.frustum.dispose();
-    this.map?.dispose(); this.map = null; this.path?.geometry.dispose();
+    this.map?.dispose(); this.map = null; this.staging = null; this.path?.geometry.dispose();
     this.figures.dispose(); this.selectedRingGeometry.dispose(); this.selectedA.dispose(); this.selectedB.dispose();
     for (const actor of this.actors.values()) actor.heading.geometry.dispose();
     this.playerShadows.dispose();

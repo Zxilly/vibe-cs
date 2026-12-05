@@ -507,11 +507,12 @@ interface FlyingVisual { readonly object: Object3D; readonly scale: Vector3 }
 /** Puffs ordered by distance from a world (Three) point, farthest first. */
 function farToNear(puffs: readonly Puff[], eye: Vector3): readonly Puff[] {
   const distance = ({ position: [x, y, z] }: Puff) => (x - eye.x) ** 2 + (z - eye.y) ** 2 + (-y - eye.z) ** 2;
-  return puffs.map((puff) => ({ puff, away: distance(puff) })).sort((a, b) => b.away - a.away).map(({ puff }) => puff);
+  return puffs.map((puff) => ({ puff, away: distance(puff) })).toSorted((a, b) => b.away - a.away).map(({ puff }) => puff);
 }
 
 /** Source positions are Z-up. The same order feeds both fire targets. */
 function sortIncendiary(glows: Glow[], forward: Vector3): Glow[] {
+  // oxlint-disable-next-line unicorn/no-array-sort -- callers pass a copy or the effect's own stored order, which is re-sorted in place on camera turns
   return glows.sort((a, b) => {
     const discOrder = Number(b.kind === 'ground') - Number(a.kind === 'ground');
     if (discOrder) return discOrder;
@@ -521,6 +522,7 @@ function sortIncendiary(glows: Glow[], forward: Vector3): Glow[] {
 }
 
 function sortHe(glows: Glow[], forward: Vector3): Glow[] {
+  // oxlint-disable-next-line unicorn/no-array-sort -- prepare() reorders the stored he glows in place on camera turns
   return glows.sort((a, b) => {
     const layer = Number(b.kind === 'heFireball') - Number(a.kind === 'heFireball');
     if (layer) return layer;

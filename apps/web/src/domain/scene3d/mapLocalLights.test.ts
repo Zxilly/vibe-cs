@@ -100,10 +100,10 @@ describe('baked local light bindings', () => {
     const data = mapLocalLightData.value.image.data!;
     expect(mapLocalLightCount.value).toBe(2);
     expect([width, height]).toEqual([12, 16]);
-    expect([...data.slice(0, 4)]).toEqual([5, 10, -30, 5]);
-    expect([...data.slice(4, 8)]).toEqual([...new Float32Array([0.01, 0.02, 0.04]), 3]);
+    expect([...data.subarray(0, 4)]).toEqual([5, 10, -30, 5]);
+    expect([...data.subarray(4, 8)]).toEqual([...new Float32Array([0.01, 0.02, 0.04]), 3]);
     expect(data[47]).toBe(1);
-    expect([...data.slice(52, 56)]).toEqual([100, 200, 400, -1]);
+    expect([...data.subarray(52, 56)]).toEqual([100, 200, 400, -1]);
     binding.dispose();
   });
 
@@ -158,7 +158,7 @@ describe('baked local light bindings', () => {
     const { data, height } = binding.uniforms.mapLocalLightData.value.image;
     expect(height).toBe(16 + Math.ceil(32 * 32 / 12));
     expect([data![47], data![95], data![143]]).toEqual([7, 7, 3]);
-    expect([...data!.slice(16 * 48, 16 * 48 + 3)]).toEqual([1, expect.closeTo(0.216, 3), 0]);
+    expect([...data!.subarray(16 * 48, 16 * 48 + 3)]).toEqual([1, expect.closeTo(0.216, 3), 0]);
     binding.dispose();
   });
 });

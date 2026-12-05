@@ -31,7 +31,7 @@ export interface SurfacePass {
   readonly textures: MapScene['textures'];
   readonly materials: MapScene['materials'];
   /** This renderer's upload of a scene texture. */
-  texture(index: number, srgb: boolean): Texture;
+  readonly texture: (index: number, srgb: boolean) => Texture;
   heightArray?(indices: readonly number[]): Texture;
   readonly white: Texture;
   readonly fullMask: Texture;
@@ -294,7 +294,10 @@ export function createSurfaceMaterial(batch: MapBatch, pass: SurfacePass, gridDi
   if (batch.lightmapUvs !== null) {
     define('MAP_LIGHT_LIGHTMAP');
   }
-  if (!pass.sky && !data.unlit && water === null && (!blended || batch.lightmapUvs !== null)
+  // Blended surfaces and water take the lights only where the lightmap holds their shadow mask.
+  // The flow water shader has no local-light term.
+  if (!pass.sky && !data.unlit && water?.shader.kind !== 'flow'
+    && (batch.lightmapUvs !== null || (water === null && !blended))
     && 'mapLocalLightData' in pass.uniforms) {
     define('MAP_BAKED_LOCAL_LIGHTS');
   }
@@ -374,8 +377,10 @@ export function createSurfaceMaterial(batch: MapBatch, pass: SurfacePass, gridDi
   }
   const hasNormal = Object.keys(defines).some((name) => name.startsWith('SURFACE_NORMAL_') || name.startsWith('DETAIL_NORMAL_'));
   const foliage = 'MAP_FOLIAGE_SURFACE' in defines;
-  if (foliage && batch.lightmapUvs === null && batch.light !== null && 'actorProbeBoxCount' in pass.uniforms) {
-    define('MAP_FOLIAGE_PROBES');
+  // Vertex light is baked along the front normal, so a two-sided back face samples the probes on its own side.
+  if ((foliage || data.twoSided) && batch.lightmapUvs === null && batch.light !== null
+    && 'actorProbeBoxCount' in pass.uniforms) {
+    define('MAP_PIXEL_PROBES');
   }
   // Water and the tangent-frame shaders also use the original view-space varying.
   if (!hasNormal && !wet && parallax === null && water === null) define('MAP_WORLD_VIEW');

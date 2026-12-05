@@ -178,9 +178,9 @@ export function bindSurfaceMaps(
       defines[`SURFACE_AO_MAP_${index}`] = sampler;
       defines[`SURFACE_AO_CHANNEL_${index}`] = layer.occlusionChannel;
     }
-    const sets = [layer.normalRoughness === null ? null : layer.normalUvSet, sampleAo ? layer.occlusionUvSet : null];
-    if (sets.includes(0)) defines['MAP_SURFACE_PROJECTED'] = '';
-    if (sets.includes(2)) defines['MAP_SECOND_UV'] = '';
+    const sets = new Set([layer.normalRoughness === null ? null : layer.normalUvSet, sampleAo ? layer.occlusionUvSet : null]);
+    if (sets.has(0)) defines['MAP_SURFACE_PROJECTED'] = '';
+    if (sets.has(2)) defines['MAP_SECOND_UV'] = '';
   }
   const detailTextures = new Map<number, string>();
   const detailModes = { environment: 0, mod2x: 1, overlay: 2, normal: 2, overlayNormal: 2, lightmapped: 3 } as const;
@@ -526,8 +526,8 @@ vec3 shadeMappedSurface(vec3 albedo, vec3 normal, float metalness) {
     directional = mapDirectionalLightmap(texture2D(directionalMap, vLightmapUv).rgb, tangentNormal);
   #endif
   vec4 light = mapLighting(directional);
-  #ifdef MAP_FOLIAGE_PROBES
-    light = mapFoliageProbeLight(light, normal);
+  #ifdef MAP_PIXEL_PROBES
+    light = mapPixelProbeLight(light, normal);
   #endif
   float noL = max(dot(mappedNormal, sunDirection), 0.0);
   float sunVisibility = mapSunVisibility(light.a, noL, normal);
@@ -591,15 +591,21 @@ vec3 shadeMappedSurface(vec3 albedo, vec3 normal, float metalness) {
   #ifdef MAP_WETNESS
     result += diffuse * sunColor * sunVisibility * (mapPuddleDiffuse(ambientNormal, mappedNormal, sunDirection, puddleScattering) - noL);
   #endif
+  #ifdef MAP_FOLIAGE_TRANSMISSIVE
+    vec3 localTransmitted = vec3(0.0);
+  #endif
   #ifdef MAP_BAKED_LOCAL_LIGHTS
     result += mapLocalContribution(mappedNormal, roughnessForLocal, mix(vec3(reflectance), albedo, metalness), diffuse
       #ifdef MAP_WETNESS
         , ambientNormal, puddleScattering
       #endif
+      #ifdef MAP_FOLIAGE_TRANSMISSIVE
+        , normal, localTransmitted
+      #endif
     );
   #endif
   #ifdef MAP_FOLIAGE_TRANSMISSIVE
-    result += mapFoliageTransmission(albedo, normal, light.a);
+    result += mapFoliageTransmission(albedo, normal, light.a, localTransmitted);
   #endif
   return result;
 }

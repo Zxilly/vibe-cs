@@ -23,7 +23,7 @@ it('collects every agent and weapon artifact of every frame once, dead players i
     frame(0, [{ side: 'T', weapon_item: 7, weapon_paint: { kit: 724, seed: 1, wear: 0.121 } }, { side: 'CT', weapon_item: 7, alive: false }]),
     frame(16, [{ side: 'CT', character: 5100, weapon_item: 7, weapon_paint: { kit: 724, seed: 1, wear: 0.119 } }, { weapon_item: null }]),
   ]);
-  expect([...needs.characters].sort()).toEqual([5036, 5037, 5100]);
+  expect([...needs.characters].toSorted((a, b) => a - b)).toEqual([5036, 5037, 5100]);
   // Wear is built in hundredths: both paints are one artifact.
   expect([...needs.weapons]).toEqual([{ item: 7, paint: { kit: 724, seed: 1, wear: 0.121 }, role: 'firstperson' }, { item: 7, paint: null }]);
 });

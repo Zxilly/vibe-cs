@@ -547,6 +547,7 @@ class ViewmodelSunShadow {
       this.bounds.union(this.meshBounds.copy(source.geometry.boundingBox!).applyMatrix4(transform));
       return;
     }
+    // oxlint-disable-next-line typescript/no-unsafe-class-instance-assignment -- skin bounds are only recorded for SkinnedMesh sources in the caster constructor
     const skinned = source as SkinnedMesh;
     // Joint support boxes bound weighted vertices without deforming the mesh on the CPU.
     this.meshBounds.makeEmpty();

@@ -4,7 +4,7 @@ import { FloatType, RedFormat, RGBAIntegerFormat, Texture, UnsignedIntType, WebG
 
 import { SourceExposure } from './sourceExposure';
 
-const settings = { enabled: true, min: 0.7, max: 1.8, speedUp: 1.25, speedDown: 2, biasScale: 1 };
+const settings = { enabled: true, min: 0.7, max: 1.8, speedUp: 1.25, speedDown: 2, biasScale: 1, compensation: 0.5 };
 
 function gpu() {
   const backbuffer = new WebGLRenderTarget(2, 2);
@@ -38,6 +38,10 @@ it('reduces every HDR texel through 16×16 integer tile and group sums and adapt
   expect(draws[2]!.material.uniforms['pixelCount']?.value).toBe(257 * 73);
   expect(draws[2]!.material.uniforms['bounds']?.value.toArray()).toEqual([0.7, 1.8]);
   expect(draws[2]!.material.uniforms['rates']?.value.toArray()).toEqual([1.25, 2]);
+  // Compensation scales the clamped target, including the value a reset holds.
+  expect(draws[2]!.material.uniforms['compensation']?.value).toBe(0.5);
+  expect(draws[2]!.material.fragmentShader).toContain('clamp(0.18 / luminance, bounds.x, bounds.y) * compensation');
+  expect(draws[2]!.material.fragmentShader).toContain('clamp(1.0, bounds.x, bounds.y) * compensation');
   expect(draws[2]).toMatchObject({ reset: true, previous: null, seconds: 0 });
   expect(draws[5]).toMatchObject({ reset: false, previous: first, seconds: 1 / 64 });
   expect(second).toBe(draws[5]!.target.texture);

@@ -1,4 +1,4 @@
-import { Camera, Color, Group, InstancedMesh, Mesh, Scene, Vector4, type BufferGeometry, type RawShaderMaterial, type WebGLRenderer } from 'three';
+import { Camera, Color, Group, InstancedMesh, type Mesh, Scene, Vector4, type BufferGeometry, type RawShaderMaterial, type WebGLRenderer } from 'three';
 import { expect, it, vi } from 'vitest';
 
 import {
@@ -24,7 +24,7 @@ const rain: MapParticleEmitter = {
 
 type RopeMesh = Mesh<BufferGeometry, RawShaderMaterial>;
 type ParticleMesh = InstancedMesh<BufferGeometry, RawShaderMaterial>;
-const arrays = (mesh: Mesh<BufferGeometry>) =>
+const arrays = (mesh: Mesh) =>
   Object.fromEntries(Object.entries(mesh.geometry.attributes).map(([key, attribute]) => [key, Array.from(attribute.array)]));
 const modes = (mesh: ParticleMesh) => new Set(arrays(mesh)['sourceMode']!.filter((_, index) => index % 4 === 3));
 const styled = (style: string, fields: Record<string, unknown> = {}): MapParticleEmitter => ({
@@ -51,6 +51,7 @@ it('batches spans with Source-space endpoints, radius scales and bounded indices
     rope, { ...rope, start: [20, 2, 8], end: [20, 2, 80], subdivisions: 1 },
     { ...rope, end: rope.start },
   ] });
+  // oxlint-disable-next-line typescript/no-unsafe-class-instance-assignment -- renderer.root only holds the rope mesh MapAmbientEffectsRenderer builds; downcast from Object3D to inspect it
   const [mesh] = renderer.root.children as RopeMesh[];
   expect(renderer.root.children).toHaveLength(1);
   const position = mesh!.geometry.getAttribute('position');
@@ -76,6 +77,7 @@ it('calibrates Mirage wires separately from authored heavy cables and uses the c
     ...rope, width: 1, radius_scales: [[1, 1], [4, 0.1]], color: [1, 1, 1], node_colors: [[1, 1, 1], [1, 1, 1]],
     material: 'materials/cable/csgo_placeholder_cable.vmat',
   }] });
+  // oxlint-disable-next-line typescript/no-unsafe-class-instance-assignment -- renderer.root only holds the rope mesh MapAmbientEffectsRenderer builds; downcast from Object3D to inspect it
   const [mesh] = renderer.root.children as [RopeMesh];
   const data = mesh.geometry.getAttribute('cable');
   expect(data.getX(0)).toBeCloseTo(0.425);
@@ -94,6 +96,7 @@ it('calibrates Mirage wires separately from authored heavy cables and uses the c
   expect(mesh.material.vertexShader).toContain('min(radiusPx, 0.65)');
   expect(mesh.material.fragmentShader).toContain('diffuse + specular, coverage');
   const viewport = new Vector4(6, 8, 1728, 972);
+  // oxlint-disable-next-line typescript/no-unsafe-class-instance-assignment -- test double implements getCurrentViewport, the only WebGLRenderer member the rope onBeforeRender hook reads
   const webgl = { getCurrentViewport: (out: Vector4) => out.copy(viewport) } as WebGLRenderer;
   const scene = new Scene(), camera = new Camera();
   const group = new Group();
@@ -139,6 +142,7 @@ it('uses authored bounds, density, radius, gravity, color and coverage through t
     layers: [layer], masks: { [sprite]: 'd'.repeat(256) },
   }) };
   const renderer = new MapAmbientEffectsRenderer({ wind, ropes: [], emitters: [emitter] });
+  // oxlint-disable-next-line typescript/no-unsafe-class-instance-assignment -- renderer.root only holds the particle mesh MapAmbientEffectsRenderer builds; downcast from Object3D to inspect it
   const [mesh] = renderer.root.children as [ParticleMesh];
   const { sourceMode, speedLife, gravityBounds, shapeSeed, appearance, tint, timingMask } = arrays(mesh);
   expect(mesh.count).toBe(2);
@@ -170,6 +174,7 @@ it('places sparse steam on every snapshot row and falls back visibly for unknown
   const unknown = { ...rain, kind: 'other' as const, texture: '#vpcf1={"layers":[{"style":"dust","radius":{}}]}',
     effect_name: 'particles/custom/unknown.vpcf' };
   const renderer = new MapAmbientEffectsRenderer({ ropes: [], wind, emitters: [emitter, unknown] });
+  // oxlint-disable-next-line typescript/no-unsafe-class-instance-assignment -- renderer.root only holds the particle mesh MapAmbientEffectsRenderer builds; downcast from Object3D to inspect it
   const [mesh] = renderer.root.children as [ParticleMesh];
   const { sourceMode, shapeSeed, timingMask } = arrays(mesh);
   expect(sourceMode!.slice(0, 8)).toEqual([1, 3, -2, 4, 9, 5, -7, 4]);
@@ -196,6 +201,7 @@ it('shares births across renderers and uses referenced control points instead of
     controlPoints: { 2: { value: [10, 20, 30], angles: [0, 0, 0] }, 3: { value: [255, 128, 0] }, 4: { value: [0.25, 2, 0] } },
   }) };
   const renderer = new MapAmbientEffectsRenderer({ wind: null, ropes: [], emitters: [emitter] });
+  // oxlint-disable-next-line typescript/no-unsafe-class-instance-assignment -- renderer.root only holds the particle mesh MapAmbientEffectsRenderer builds; downcast from Object3D to inspect it
   const [mesh] = renderer.root.children as [ParticleMesh];
   const { sourceMode, controlPoint, shapeSeed, appearance, tint, emissionNoise, additive } = arrays(mesh);
   expect(mesh.count).toBe(2);
@@ -245,6 +251,7 @@ it('detaches and disposes the two draw resources and gracefully handles an empty
   const ambient = new MapAmbientEffectsRenderer({ wind, ropes: [rope], emitters: [rain] });
   parent.add(ambient.root);
   const disposed = vi.fn();
+  // oxlint-disable-next-line typescript/no-unsafe-class-instance-assignment -- ambient.root only holds the rope meshes MapAmbientEffectsRenderer builds; downcast from Object3D to observe their disposal
   for (const mesh of ambient.root.children as RopeMesh[]) {
     mesh.geometry.addEventListener('dispose', disposed);
     mesh.material.addEventListener('dispose', disposed);

@@ -1,5 +1,5 @@
 import {
-  AdditiveBlending, BufferGeometry, CylinderGeometry, DynamicDrawUsage, Float32BufferAttribute, GLSL3, Group,
+  AdditiveBlending, type BufferGeometry, CylinderGeometry, DynamicDrawUsage, Float32BufferAttribute, GLSL3, Group,
   InstancedBufferAttribute, InstancedBufferGeometry, InstancedMesh, Mesh, NormalBlending, Object3D,
   Quaternion, RawShaderMaterial, Vector3, Vector4, type Texture,
 } from 'three';
@@ -872,7 +872,7 @@ export class CombatEffectsRenderer {
 
   /** Replace the replay journal at a source cut. Registration owns sorting, outside the render loop. */
   setEvents(events: readonly CombatEvent[]): void {
-    this.events = events.filter(validEvent).sort((a, b) => a.tick - b.tick || a.id - b.id);
+    this.events = events.filter(validEvent).toSorted((a, b) => a.tick - b.tick || a.id - b.id);
     this.shellPaths.clear();
     this.begin();
     this.end();
@@ -1180,11 +1180,11 @@ export class CombatEffectsRenderer {
     const gravity = profile?.gravity?.[2] ?? -500;
     for (let i = 0; i < 4; i++) {
       const salt = 100 + 5 * i;
-      const speed = lerp(velocities[0]![0]!, velocities[1]![0]!, noise(id, salt));
+      const speed = lerp(velocities[0][0], velocities[1][0], noise(id, salt));
       const t = age + lerp(0.008, 0.020, noise(id, salt + 1));
       this.velocity.copy(muzzleDirection).multiplyScalar(speed)
-        .addScaledVector(this.direction, lerp(velocities[0]![1]!, velocities[1]![1]!, noise(id, salt + 2)))
-        .addScaledVector(this.sparkUp, lerp(velocities[0]![2]!, velocities[1]![2]!, noise(id, salt + 3)));
+        .addScaledVector(this.direction, lerp(velocities[0][1], velocities[1][1], noise(id, salt + 2)))
+        .addScaledVector(this.sparkUp, lerp(velocities[0][2], velocities[1][2], noise(id, salt + 3)));
       const tail = profile?.trailTime ? t - particleRange(profile.trailTime, 0.5) : t - 0.006;
       const place = (target: Vector3, seconds: number) => {
         const travel = damping === 1 ? seconds : fireMovement(seconds, 1, 0, damping);

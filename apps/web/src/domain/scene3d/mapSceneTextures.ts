@@ -43,7 +43,7 @@ export function createBc7TextureArray(layers: readonly AssetTexture<'bc7'>[]): T
     layers.forEach((layer, index) => data.set(layer.mips[level]!.data, index * mip.data.length));
     return { width: mip.width, height: mip.height, data };
   });
-  const array = new CompressedArrayTexture(mips as unknown as ImageData[], width, height, layers.length, COMPRESSED_FORMATS.bc7);
+  const array = new CompressedArrayTexture(mips, width, height, layers.length, COMPRESSED_FORMATS.bc7);
   return configureTexture(array, mips.length, false, 'repeat');
 }
 
@@ -55,12 +55,12 @@ export function createTexture({ encoding, mips }: AssetTexture, srgb: boolean, w
   const { width, height, data } = mips[0]!;
   let texture: Texture;
   if (encoding === 'rgba8' || encoding === 'r8') {
-    const raw = new DataTexture(data as Uint8Array<ArrayBuffer>, width, height, encoding === 'r8' ? RedFormat : RGBAFormat);
+    const raw = new DataTexture(data, width, height, encoding === 'r8' ? RedFormat : RGBAFormat);
     // Includes the base level, and is exactly the storage Three allocates.
-    raw.mipmaps = [...mips] as unknown as DataTexture['mipmaps'];
+    raw.mipmaps = [...mips];
     texture = raw;
   } else {
-    texture = new CompressedTexture([...mips] as unknown as ImageData[], width, height, COMPRESSED_FORMATS[encoding]);
+    texture = new CompressedTexture([...mips], width, height, COMPRESSED_FORMATS[encoding]);
   }
   return configureTexture(texture, mips.length, srgb, wrap);
 }
@@ -81,7 +81,7 @@ function configureTexture(texture: Texture, levels: number, srgb: boolean, wrap:
 export function createReflectionTexture({ mips }: MapLocalIbl): Texture {
   const { edge, data } = mips[0]!;
   const atlas = new DataTexture(data, edge, edge, RGBFormat, UnsignedInt5999Type);
-  atlas.mipmaps = mips.map((mip) => ({ width: mip.edge, height: mip.edge, data: mip.data })) as unknown as DataTexture['mipmaps'];
+  atlas.mipmaps = mips.map((mip) => ({ width: mip.edge, height: mip.edge, data: mip.data }));
   return configureTexture(atlas, mips.length, false, 'clamp');
 }
 
@@ -126,7 +126,7 @@ export function createBc5Fallback(texture: AssetTexture): DataTexture {
   });
   const base = mips[0]!;
   const raw = new DataTexture(base.data, base.width, base.height, RGFormat);
-  raw.mipmaps = mips as unknown as DataTexture['mipmaps'];
+  raw.mipmaps = mips;
   configureTexture(raw, mips.length, false, 'repeat');
   return raw;
 }
@@ -142,7 +142,7 @@ export function createCubeTexture({ size, mips }: MapBackdrop): Texture {
       return { width: edge, height: edge, data: level.subarray(face * bytes, (face + 1) * bytes) };
     }),
   }));
-  const texture = new CompressedCubeTexture(faces as unknown as CompressedTexture[], RGB_BPTC_UNSIGNED_Format);
+  const texture = new CompressedCubeTexture(faces, RGB_BPTC_UNSIGNED_Format);
   texture.colorSpace = NoColorSpace;
   texture.magFilter = LinearFilter;
   texture.minFilter = mips.length > 1 ? LinearMipmapLinearFilter : LinearFilter;

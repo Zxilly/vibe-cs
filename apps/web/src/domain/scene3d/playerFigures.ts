@@ -100,7 +100,7 @@ export class SkinnedPlayerFigure {
         this.skin.set(matrix.elements, index * 16);
       }
     }
-    this.mesh.frustumCulled = updateSkinSphere(this.mesh.boundingSphere!, this.bounds, this.skin);
+    this.mesh.frustumCulled = updateSkinSphere(this.mesh.boundingSphere, this.bounds, this.skin);
   }
 
   dispose(): void {
@@ -658,7 +658,7 @@ export class PlayerFigures {
     }
     if (this.motion?.frames !== frames || this.motion.tickRate !== tickRate || this.motion.events !== events) {
       const table = playerMotion(this.rig, frames, tickRate, events);
-      const deaths = [...table.values()].flatMap((track) => track.deaths).sort((a, b) => a.tick - b.tick || a.player.id.localeCompare(b.player.id));
+      const deaths = [...table.values()].flatMap((track) => track.deaths).toSorted((a, b) => a.tick - b.tick || a.player.id.localeCompare(b.player.id));
       this.motion = { frames, tickRate, events, table, deaths };
       this.corpses.clear();
       this.magazinePaths.clear();

@@ -322,7 +322,7 @@ function indexBreaks(props: readonly MapDynamicProp[], assets: ReadonlyMap<MapDy
       else if (track.states[i - 1]?.intact ?? true) events.push(createBurst(asset, track.id, state.tick, reset));
     }
   }
-  return events.sort((a, b) => a.tick - b.tick || a.asset.prop.entityIndex - b.asset.prop.entityIndex);
+  return events.toSorted((a, b) => a.tick - b.tick || a.asset.prop.entityIndex - b.asset.prop.entityIndex);
 }
 
 type MutablePoint = [number, number, number];

@@ -329,6 +329,7 @@ export class SmokeSunShadows {
     if (this.casters.length > MAX_CASTERS) {
       let root = this.casters[0]!.volume.object;
       while (root.parent !== null) root = root.parent;
+      // oxlint-disable-next-line typescript/no-unsafe-class-instance-assignment -- three.js isScene flag identifies the Scene root
       if ((root as Scene).isScene) scene = root as Scene;
     }
     this.setRenderScene(scene);
@@ -341,6 +342,7 @@ export class SmokeSunShadows {
     this.detachFromScene = undefined;
     this.renderScene = scene;
     if (scene === null) return;
+    // oxlint-disable-next-line typescript/unbound-method -- kept unbound so detach restores the exact original hook; it is called with apply(scene)
     const before = scene.onBeforeRender;
     const render: Scene['onBeforeRender'] = (...args) => {
       before.apply(scene, args);

@@ -28,6 +28,7 @@ const record = (overrides: Partial<ReplayProjectileRecord>): ReplayProjectileRec
   position: [100, 200, 30], active: true, radius: 144, masks_vision: true, flames: [], ...overrides,
 });
 const at = (seconds: number) => 1_000 + seconds * RATE;
+// oxlint-disable-next-line typescript/no-unsafe-class-instance-assignment -- getObjectsByProperty('type', 'Mesh') returns only the instanced meshes UtilityEffects builds, typed as Object3D
 const meshes = (effects: UtilityEffects) => effects.root.getObjectsByProperty('type', 'Mesh') as Mesh<InstancedBufferGeometry>[];
 
 const clouds = (effects: UtilityEffects) => [...effects.smokeInputs.clouds];
@@ -131,7 +132,7 @@ describe('installed utility sprites', () => {
     expect(incendiaryHeading([{ ...prior, tick: fire.start_tick - RATE }], fire, RATE)).toBe(0);
   });
 
-  it.each(['molotov', 'incendiary'] as const)('draws both %s sheets and restores the same trails on seek', (kind) => {
+  const fireSheets = (kind: 'molotov' | 'incendiary') => {
     const effects = new UtilityEffects(() => new Object3D());
     const fire = record({ kind, end_tick: at(7), flames: [[60, 40, -168], [80, 20, -223]] });
     const sample = (seconds: number) => {
@@ -141,16 +142,25 @@ describe('installed utility sprites', () => {
       return { material: mesh.material as ShaderMaterial, kinds: Array.from({ length: mesh.geometry.instanceCount }, (_, i) => shape.getZ(i)) };
     };
     effects.setUtilitySprites(atlas);
+    return { effects, sample };
+  };
+
+  it('binds the incendiary gas sheet and emits the incendiary-only glow shapes', () => {
+    const { effects, sample } = fireSheets('incendiary');
+    const first = sample(3);
+    expect(first.material.uniforms['fireAtlas']!.value.mipmaps[0].data).toBe(atlas.incendiaryGas.texture.mips[0]!.data);
+    expect(first.kinds).toContain(0.25);
+    expect(first.kinds).toContain(-0.5);
+    effects.dispose();
+  });
+
+  it.each(['molotov', 'incendiary'] as const)('draws both %s sheets and restores the same trails on seek', (kind) => {
+    const { effects, sample } = fireSheets(kind);
     const first = sample(3);
     const source = kind === 'molotov' ? atlas.molotovOutline : atlas.incendiaryOutline;
     expect(first.material.uniforms['outlineAtlas']!.value.mipmaps[0].data).toBe(source.texture.mips[0]!.data);
     expect(first.kinds).toContain(-2);
     expect(first.kinds.includes(0)).toBe(kind === 'molotov');
-    if (kind === 'incendiary') {
-      expect(first.material.uniforms['fireAtlas']!.value.mipmaps[0].data).toBe(atlas.incendiaryGas.texture.mips[0]!.data);
-      expect(first.kinds).toContain(0.25);
-      expect(first.kinds).toContain(-0.5);
-    }
     expect(Array.from({ length: 20 }, (_, i) => sample(5.8 + i / 32).kinds).flat()).toContain(-1);
     expect(sample(3).kinds).toEqual(first.kinds);
 
@@ -194,7 +204,7 @@ describe('installed utility sprites', () => {
       const centres = geometry.getAttribute('glowCentre');
       const depths = Array.from({ length: geometry.instanceCount - 1 }, (_, i) => direction * centres.getX(i + 1));
       expect(depths.length).toBeGreaterThan(6);
-      expect(depths).toEqual([...depths].sort((a, b) => b - a));
+      expect(depths).toEqual(depths.toSorted((a, b) => b - a));
     }
     effects.dispose();
   });
@@ -294,8 +304,8 @@ describe('installed utility sprites', () => {
     expect(flare.mipmaps[0].data).toBe(atlas.heFlare.mips[0]!.data);
     const dispose = vi.spyOn(flare, 'dispose');
     const shapes = () => Array.from({ length: mesh.geometry.instanceCount }, (_, index) => mesh.geometry.getAttribute('glowShape').getZ(index));
-    const initialShapes = shapes();
-    expect(initialShapes.sort()).toEqual([3, 4, 5, 5, 5, 5, 5]);
+    const initialShapes = shapes().toSorted((a, b) => a - b);
+    expect(initialShapes).toEqual([3, 4, 5, 5, 5, 5, 5]);
     expect(mesh.geometry.hasAttribute('heSmokeCrop')).toBe(true);
     for (const [uniform, sheet] of [['heHeat', atlas.heFireballHeat], ['heFlame', atlas.heFireballFlame], ['heSmoke', atlas.heFireballSmoke]] as const) {
       expect(material.uniforms[uniform]!.value.mipmaps[0].data).toBe(sheet.texture.mips[0]!.data);
@@ -304,7 +314,7 @@ describe('installed utility sprites', () => {
     expect(shapes()).toEqual([5, 5, 5, 5, 5, 5]);
     expect(bloom.visible).toBe(false);
     effects.update([he], at(0.0625), RATE);
-    expect(shapes().sort()).toEqual(initialShapes);
+    expect(shapes().toSorted((a, b) => a - b)).toEqual(initialShapes);
     expect(bloom.visible).toBe(true);
     effects.dispose();
     expect(dispose).toHaveBeenCalledExactlyOnceWith();
@@ -604,7 +614,7 @@ describe('effect objects', () => {
 
   const lighting: MapLighting = {
     sunDirection: [0, 0, 1], sunColor: [1, 1, 1], lightmap: null, bloom: null, colorCorrection: null,
-    exposure: { enabled: false, min: 1, max: 1, speedUp: 1, speedDown: 2, biasScale: 1 },
+    exposure: { enabled: false, min: 1, max: 1, speedUp: 1, speedDown: 2, biasScale: 1, compensation: 1 },
     tonemap: { scale: 1, shoulder: 0.15, linearStrength: 0.5, linearAngle: 0.1,
       toeStrength: 0.2, toeNum: 0.02, toeDen: 0.3, white: 4 },
   };
@@ -944,8 +954,8 @@ describe('effect objects', () => {
     expect(second!.object.position.toArray()).toEqual(first!.object.position.toArray());
     // Cells (16,16,16) and (17,16,16) are centered at Source offsets
     // (10,10,10) and (30,10,10). Include half a voxel for filtering.
-    expect([...cloudRecord(first!).slice(4, 7)]).toEqual([-10, -10, -30]);
-    expect([...cloudRecord(first!).slice(8, 11)]).toEqual([50, 30, 10]);
+    expect(Array.from(cloudRecord(first!).slice(4, 7))).toEqual([-10, -10, -30]);
+    expect(Array.from(cloudRecord(first!).slice(8, 11))).toEqual([50, 30, 10]);
     expect(cloudRecord(first!)[13]).toBe(4);
     const initial = effects.smokeInputs.noise!;
     expect(initial.volume.image.width).toBe(1);
@@ -1002,7 +1012,7 @@ describe('effect objects', () => {
       const camera = new PerspectiveCamera();
       camera.position.fromArray(position);
       const away = distances(camera);
-      expect(away).toEqual([...away].sort((a, b) => b - a));
+      expect(away).toEqual(away.toSorted((a, b) => b - a));
     }
     effects.dispose();
   });

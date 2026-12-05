@@ -752,7 +752,7 @@ function infernoFootprints(replay: DecalReplay, start: number, end: number, surf
   }
   const burns: BurnDecal[] = [];
   for (const site of sites.values()) for (const patch of site.patches) burns.push({ ...patch, extinguishedTick: site.end + 1 });
-  return burns.sort((a, b) => a.tick - b.tick);
+  return burns.toSorted((a, b) => a.tick - b.tick);
 }
 
 function bulletMarks(replay: DecalReplay, start: number, end: number, surface: WorldSurfaceQuery): BulletDecal[] {
@@ -958,7 +958,7 @@ function bloodMarks(replay: DecalReplay, start: number, end: number, surface: De
   const vertices: BloodVertices = { position: [], uv: [], style: [], births: [], projection: [], normals: [], tangents: [] };
   const ranges: BloodDrawRange[] = [];
   const previousWallHits = new Map<string, { tick: number; position: Vector3 }>();
-  for (const [key, event] of [...events].sort(([, a], [, b]) => a.tick - b.tick)) {
+  for (const [key, event] of [...events].toSorted(([, a], [, b]) => a.tick - b.tick)) {
     const impact = bloodImpact(replay, start, event);
     if (impact === null) continue;
     const { position, direction, feet } = impact;

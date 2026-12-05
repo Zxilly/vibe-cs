@@ -395,7 +395,7 @@ export function fireGlows(
     }
   } else {
     const floors: Point3[][] = [];
-    for (const flame of [...flames].sort((a, b) => a[2] - b[2])) {
+    for (const flame of flames.toSorted((a, b) => a[2] - b[2])) {
       const floor = floors.at(-1);
       if (floor && flame[2] - floor[0]![2] <= FIRE_FLOOR_TOLERANCE) floor.push(flame);
       else floors.push([flame]);

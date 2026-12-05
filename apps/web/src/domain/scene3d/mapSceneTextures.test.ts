@@ -27,7 +27,7 @@ it('uploads native BC5 or decodes its two palettes, cropped blocks and each stor
   const native = createTexture(source, false);
   expect(textureExtension('bc5', false)).toBe('EXT_texture_compression_rgtc');
   expect(native.format).toBe(RED_GREEN_RGTC2_Format);
-  expect(native.mipmaps![0]).toBe(source.mips[0]);
+  expect(native.mipmaps[0]).toBe(source.mips[0]);
   const fallback = createBc5Fallback(source);
   expect([fallback.format, fallback.colorSpace, fallback.minFilter]).toEqual([RGFormat, NoColorSpace, LinearMipmapLinearFilter]);
   expect(fallback.image.data).toEqual(Uint8Array.from([
@@ -35,7 +35,7 @@ it('uploads native BC5 or decodes its two palettes, cropped blocks and each stor
     120, 70, 90, 90, 60, 0, 30, 255, 146, 127,
     210, 10, 0, 110, 180, 30, 150, 50, 255, 127,
   ]));
-  expect(fallback.mipmaps![1]).toMatchObject({ data: Uint8Array.from([255, 127, 0, 127]) });
+  expect(fallback.mipmaps[1]).toMatchObject({ data: Uint8Array.from([255, 127, 0, 127]) });
 });
 
 it('requests sixteen-fold anisotropy for repeating maps and leaves atlases isotropic', () => {

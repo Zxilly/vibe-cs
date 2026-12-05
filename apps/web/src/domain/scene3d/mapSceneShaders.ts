@@ -1159,7 +1159,13 @@ vec3 mapLocalContribution(vec3 normal, float roughness, vec3 f0, vec3 albedo
   #ifdef MAP_WETNESS
     , vec3 ambientNormal, float puddleScattering
   #endif
+  #ifdef MAP_FOLIAGE_TRANSMISSIVE
+    , vec3 transmissiveNormal, out vec3 transmitted
+  #endif
 ) {
+  #ifdef MAP_FOLIAGE_TRANSMISSIVE
+    transmitted = vec3(0.0);
+  #endif
   if (mapLocalLightCount == 0) return vec3(0.0);
   vec3 diffuse, specular;
   vec3 view = mapViewDirection();
@@ -1173,7 +1179,11 @@ vec3 mapLocalContribution(vec3 normal, float roughness, vec3 f0, vec3 albedo
     #ifdef MAP_WETNESS
       ambientNormal, puddleScattering,
     #endif
-    shadow, diffuse, specular);
+    shadow, diffuse, specular
+    #ifdef MAP_FOLIAGE_TRANSMISSIVE
+      , transmissiveNormal, transmitted
+    #endif
+  );
   return albedo * diffuse + specular;
 }
 ` : ''}
@@ -1182,7 +1192,22 @@ ${has('MAP_LOCAL_REFLECTION') ? MAP_LOCAL_IBL_GLSL : ''}${has('MAP_FOG') ? MAP_F
 ${has('MAP_ENVIRONMENT_BRDF') ? ENVIRONMENT_BRDF : ''}
 ${has('MAP_PLAYER_SHADOWS') ? PLAYER_SUN_SHADOW_GLSL : ''}
 ${has('MAP_DYNAMIC_LIGHTS') ? DYNAMIC_POINT_LIGHT_GLSL : ''}
-${has('MAP_FOLIAGE_PROBES') ? MAP_ACTOR_PROBES + DIRECTIONAL_ACTOR_PROBES : ''}
+${has('MAP_PIXEL_PROBES') ? MAP_ACTOR_PROBES + DIRECTIONAL_ACTOR_PROBES + `
+// Foliage samples both sides. Elsewhere the front face keeps the vertex light baked along its normal.
+vec4 mapPixelProbeLight(vec4 baked, vec3 normal) {
+  #ifndef MAP_FOLIAGE_SURFACE
+    if (gl_FrontFacing) return baked;
+  #endif
+  return actorProbeBoxCount > 0 ? sampleDirectionalActorProbe(mapWorldPosition(), normal) : baked;
+}
+` : ''}
+vec4 mapSurfaceLighting(vec3 normal) {
+  #ifdef MAP_PIXEL_PROBES
+    return mapPixelProbeLight(mapLighting(), normal);
+  #else
+    return mapLighting();
+  #endif
+}
 float mapSunVisibility(float baked, float noL, vec3 geometricNormal) {
   if (noL <= 0.0 || baked <= 0.001) return baked;
   #ifdef MAP_PLAYER_SHADOWS
@@ -1247,7 +1272,7 @@ ${MAP_GLASS_GLSL}
 vec3 glassSunReflection(vec3 n, vec3 view, float noV) {
   float noL = dot(n, sunDirection);
   if (noL <= 0.0 || noV <= 0.0) return vec3(0.0);
-  float visible = mapSunVisibility(mapLighting().a, noL, n);
+  float visible = mapSunVisibility(mapSurfaceLighting(n).a, noL, n);
   if (visible <= 0.0) return vec3(0.0);
   vec3 halfVector = normalize(sunDirection + view);
   float noH = clamp(dot(n, halfVector), 0.0, 1.0);
@@ -1271,7 +1296,7 @@ vec4 shadeGlass(vec3 dust, vec3 face, float facingOpacity) {
   vec3 surface = facingOpacity * dust + glassSunReflection(n, view, noV)
     + glassAdditiveTint(tint, transmitted.rgb, facingOpacity, dust);
   #ifdef MAP_LOCAL_REFLECTION
-    surface += f * sampleSurfaceReflection(mapWorldPosition(), reflect(-view, n), n, mapPaneRoughness, 0.0, mapLighting().rgb);
+    surface += f * sampleSurfaceReflection(mapWorldPosition(), reflect(-view, n), n, mapPaneRoughness, 0.0, mapSurfaceLighting(n).rgb);
   #endif
   #ifdef MAP_FOG
     vec4 fog = mapFogTransfer(mapWorldPosition(), cameraPosition);
@@ -1358,10 +1383,7 @@ export const FRAGMENT_OUTPUT = `
       #ifdef MAP_SURFACE_LAYERS
         outgoingLight = shadeMappedSurface(outgoingLight, normal, metalness);
       #else
-        vec4 light = mapLighting();
-        #ifdef MAP_FOLIAGE_PROBES
-          light = mapFoliageProbeLight(light, normal);
-        #endif
+        vec4 light = mapSurfaceLighting(normal);
         #ifdef MAP_FOLIAGE_SURFACE
           vec2 foliageLighting = mapFoliageVertexResponse();
           light.rgb *= foliageLighting.x;
@@ -1389,16 +1411,23 @@ export const FRAGMENT_OUTPUT = `
         #else
           outgoingLight *= light.rgb + sunColor * lambert * sunVisibility + pointLight;
         #endif
+        #ifdef MAP_FOLIAGE_TRANSMISSIVE
+          vec3 localTransmitted = vec3(0.0);
+        #endif
         #ifdef MAP_BAKED_LOCAL_LIGHTS
           vec3 localDiffuse = diffuseColor.rgb * (1.0 - metalness);
           #ifdef MAP_FOLIAGE_SURFACE
             localDiffuse *= foliageLighting.y;
           #endif
           outgoingLight += mapLocalContribution(normal, 0.5, mix(vec3(mapReflectance), diffuseColor.rgb, metalness),
-            localDiffuse);
+            localDiffuse
+            #ifdef MAP_FOLIAGE_TRANSMISSIVE
+              , normal, localTransmitted
+            #endif
+          );
         #endif
         #ifdef MAP_FOLIAGE_TRANSMISSIVE
-          outgoingLight += mapFoliageTransmission(diffuseColor.rgb, normal, light.a);
+          outgoingLight += mapFoliageTransmission(diffuseColor.rgb, normal, light.a, localTransmitted);
         #endif
       #endif
     #endif

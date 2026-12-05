@@ -12,7 +12,7 @@ const foliage: NonNullable<MapMaterialEffects['foliage']> = {
   surface: { normalRoughness: [1.2, 1.24, 1.5], flipBackfaceNormals: false, disableTransmissiveShadows: true },
 };
 
-function compile(lighting: 'lightmap' | 'probe', effect: NonNullable<MapMaterialEffects['foliage']> | null) {
+function compile(lighting: 'lightmap' | 'probe', effect: NonNullable<MapMaterialEffects['foliage']> | null, twoSided = true) {
   const scene = decodeMapScene(mockMapScene());
   const batch = { ...scene.batches[0]!, material: 0, overlay: false,
     light: new Uint8Array(4), lightmapUvs: lighting === 'lightmap' ? new Uint16Array(2) : null };
@@ -21,12 +21,13 @@ function compile(lighting: 'lightmap' | 'probe', effect: NonNullable<MapMaterial
   const texture = vi.fn(() => white);
   const source = scene.materials[0]!;
   const pass: SurfacePass = {
-    textures: scene.textures, materials: [{ ...source, blend: null, twoSided: true, alpha: 'cutout',
+    textures: scene.textures, materials: [{ ...source, blend: null, twoSided, alpha: 'cutout',
       surfaceLayers: [{ normalRoughness: 0, normalUv: [1, 0, 0, 0, 1, 0], normalUvSet: 1,
         occlusion: null, occlusionChannel: 'r', occlusionUv: [1, 0, 0, 0, 1, 0], occlusionUvSet: 1 }],
       response: { ...source.response!, effects: { foliage: effect } } }],
     texture, white, fullMask: white, whiteOcclusion: new Set(),
-    uniforms: { ...bindFoliageProbes(probes), directionalMap: { value: white }, mapBrdf: { value: white } },
+    uniforms: { ...bindFoliageProbes(probes), directionalMap: { value: white }, mapBrdf: { value: white },
+      mapLocalLightData: { value: white } },
     reflective: true, clipping: null, grid: { origin: [0, 0, 0], step: [1, 1, 1] }, worldScale: 1, sky: false,
   };
   const { material } = createSurfaceMaterial(batch, pass, 0);
@@ -44,7 +45,7 @@ describe('foliage surface programs', () => {
       MAP_FOLIAGE_TRANSMISSIVE: '', MAP_LOCAL_REFLECTION: '' });
     expect(defines).not.toHaveProperty('MAP_ENVIRONMENT_BRDF');
     expect(defines).not.toHaveProperty('MAP_DIRECTIONAL_LIGHTMAP');
-    expect(defines).not.toHaveProperty('MAP_FOLIAGE_PROBES');
+    expect(defines).not.toHaveProperty('MAP_PIXEL_PROBES');
     expect(uniforms['foliageNormalRoughness']?.value).toEqual([1.2, 1.24, 1.5]);
     expect(texture).toHaveBeenCalledWith(0, false);
     expect(texture).toHaveBeenCalledWith(1, true);
@@ -52,9 +53,33 @@ describe('foliage surface programs', () => {
 
   it('shares the renderer’s directional probe uniforms on probe-lit foliage', () => {
     const { defines, uniforms, fragment, probes } = compile('probe', foliage);
-    expect(defines).toHaveProperty('MAP_FOLIAGE_PROBES');
+    expect(defines).toHaveProperty('MAP_PIXEL_PROBES');
     expect(uniforms['actorProbeBoxCount']).toBe(probes.actorProbeBoxCount);
     expect(fragment).toContain('sampleDirectionalActorProbe(mapWorldPosition(), -normal)');
+  });
+
+  it('samples the probes along the reversed normal on back faces of other two-sided probe-lit surfaces', () => {
+    const { defines, fragment } = compile('probe', null);
+    expect(defines).toHaveProperty('MAP_PIXEL_PROBES');
+    expect(defines).not.toHaveProperty('MAP_FOLIAGE_SURFACE');
+    const sampler = fragment.indexOf('vec4 sampleDirectionalActorProbe(');
+    const probeLight = fragment.indexOf('vec4 mapPixelProbeLight(');
+    expect(sampler).toBeGreaterThan(-1);
+    expect(probeLight).toBeGreaterThan(sampler);
+    expect(fragment.indexOf('if (gl_FrontFacing) return baked;', probeLight)).toBeGreaterThan(probeLight);
+    expect(fragment).toContain('return mapPixelProbeLight(mapLighting(), normal);');
+    expect(fragment).toContain('vec4 light = mapSurfaceLighting(normal);');
+    expect(compile('probe', null, false).defines).not.toHaveProperty('MAP_PIXEL_PROBES');
+  });
+
+  it('passes the run-time lights’ transmitted light into the foliage transmission', () => {
+    const { defines, fragment } = compile('lightmap', foliage);
+    expect(defines).toHaveProperty('MAP_FOLIAGE_TRANSMISSIVE');
+    expect(defines).toHaveProperty('MAP_BAKED_LOCAL_LIGHTS');
+    const localLights = fragment.indexOf('void mapBakedLocalLights(');
+    expect(localLights).toBeGreaterThan(-1);
+    expect(fragment.indexOf('transmitted += colour.rgb * cookie', localLights)).toBeGreaterThan(localLights);
+    expect(fragment).toContain('mapFoliageTransmission(albedo, normal, light.a, localTransmitted)');
   });
 
   it('binds authored vertex AO and height together and leaves the neutral material uniform-free', () => {

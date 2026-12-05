@@ -23,7 +23,7 @@ export type MapColorMatrix = readonly number[];
 /** 0 biplanar, 1 the first coordinate set, 2 the second. */
 export type MapUvSet = 0 | 1 | 2;
 
-export type MapTexture = AssetTexture<MapTextureEncoding>;
+export type MapTexture = AssetTexture;
 
 export interface MapLayer {
   readonly distanceSoftness?: number;
@@ -474,6 +474,8 @@ export interface MapExposure {
   readonly speedUp: number;
   readonly speedDown: number;
   readonly biasScale: number;
+  /** Linear factor on the clamped automatic exposure target. */
+  readonly compensation: number;
 }
 
 export interface MapReflectionProbe {
@@ -805,6 +807,7 @@ function readSkyLayer(value: unknown): SkyEffectLayer {
 
 function decode(buffer: ArrayBuffer): DecodedMapScene {
   check(buffer.byteLength <= 384 * 1024 * 1024);
+  // oxlint-disable-next-line typescript/unbound-method -- openAssetContainer returns arrow-function closures over the buffer that never read `this`
   const { manifest, bytes, uint16s: shorts, uint32s, texture } = openAssetContainer(buffer, 'VMSC', VERSION);
   const textures = list(manifest['textures']).map((value): MapTexture => texture(value, ENCODINGS));
 
@@ -822,9 +825,9 @@ function decode(buffer: ArrayBuffer): DecodedMapScene {
       'scale', 'shoulder', 'linearStrength', 'linearAngle', 'toeStrength', 'toeNum', 'toeDen', 'white');
     const exposure = object(source['exposure']);
     const enabled = exposure['enabled'];
-    const range = finites(exposure, 'min', 'max', 'speedUp', 'speedDown', 'biasScale');
+    const range = finites(exposure, 'min', 'max', 'speedUp', 'speedDown', 'biasScale', 'compensation');
     check(typeof enabled === 'boolean' && range.min > 0 && range.max >= range.min
-      && range.speedUp >= 0 && range.speedDown >= 0 && range.biasScale > 0);
+      && range.speedUp >= 0 && range.speedDown >= 0 && range.biasScale > 0 && range.compensation > 0);
     const fog = object(source['fog']);
     return {
       sunDirection: triple(source['sunDirection']),
@@ -1432,6 +1435,7 @@ export function decodeMapScene(buffer: ArrayBuffer): DecodedMapScene {
 
 export function decodeMapLightProbes(buffer: ArrayBuffer): readonly MapLightProbe[] {
   check(buffer.byteLength <= 128 * 1024 * 1024);
+  // oxlint-disable-next-line typescript/unbound-method -- openAssetContainer returns arrow-function closures over the buffer that never read `this`
   const { manifest, bytes, uint32s, at } = openAssetContainer(buffer, 'VLPV', 1);
   let offset = 0;
   const rawProbes = list(manifest['volumes']);

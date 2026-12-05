@@ -211,7 +211,7 @@ it('loads the shared particle textures when a visible replay needs them and deli
   expect(load).toHaveBeenCalledTimes(1);
 });
 
-it.each(['loaded', 'failed'] as const)('gates pooled camera presentation until the utility atlas has %s', async (outcome) => {
+async function heldCameraUntilAtlas() {
   const resource = deferred();
   const client = {
     getMapSceneBinary: vi.fn().mockResolvedValue(mockMapScene()),
@@ -234,27 +234,33 @@ it.each(['loaded', 'failed'] as const)('gates pooled camera presentation until t
   rendered(100);
   expect(presented).not.toHaveBeenCalled();
   expect(renderer.setPresentationHeld).toHaveBeenLastCalledWith(true);
-  if (outcome === 'failed') {
-    await act(async () => resource.reject(new Error('decode failed')));
-    expect((await screen.findByRole('alert')).textContent).toContain('道具特效资源不可用');
-    rendered(100);
-    expect(presented).not.toHaveBeenCalled();
-    expect(renderer.setPresentationHeld).toHaveBeenLastCalledWith(true);
-  } else {
-    await act(async () => resource.resolve(mockUtilitySprites()));
-    await waitFor(() => expect(renderer.setUtilitySprites).toHaveBeenLastCalledWith(expect.objectContaining({ heFlare: expect.anything() })));
-    await waitFor(() => expect(renderer.setPresentationHeld).toHaveBeenLastCalledWith(false));
-    const reMeter = renderer.setState.mock.lastCall![0].seekRevision as number;
-    expect(reMeter).toBeGreaterThan(revision);
-    rendered(100);
-    expect(presented).toHaveBeenCalledExactlyOnceWith(100);
-    view.rerender(tree(true, 1));
-    expect(renderer.setState.mock.lastCall![0].seekRevision).toBeGreaterThan(reMeter);
-    view.rerender(tree(false, 1));
-    expect(renderer.setPresentationHeld).toHaveBeenLastCalledWith(true);
-    rendered(100);
-    expect(presented).toHaveBeenCalledTimes(1);
-  }
+  return { resource, presented, tree, view, rendered, revision };
+}
+
+it('gates pooled camera presentation until the utility atlas has failed', async () => {
+  const { resource, presented, rendered } = await heldCameraUntilAtlas();
+  await act(async () => resource.reject(new Error('decode failed')));
+  expect((await screen.findByRole('alert')).textContent).toContain('道具特效资源不可用');
+  rendered(100);
+  expect(presented).not.toHaveBeenCalled();
+  expect(renderer.setPresentationHeld).toHaveBeenLastCalledWith(true);
+});
+
+it('gates pooled camera presentation until the utility atlas has loaded', async () => {
+  const { resource, presented, tree, view, rendered, revision } = await heldCameraUntilAtlas();
+  await act(async () => resource.resolve(mockUtilitySprites()));
+  await waitFor(() => expect(renderer.setUtilitySprites).toHaveBeenLastCalledWith(expect.objectContaining({ heFlare: expect.anything() })));
+  await waitFor(() => expect(renderer.setPresentationHeld).toHaveBeenLastCalledWith(false));
+  const reMeter = renderer.setState.mock.lastCall![0].seekRevision as number;
+  expect(reMeter).toBeGreaterThan(revision);
+  rendered(100);
+  expect(presented).toHaveBeenCalledExactlyOnceWith(100);
+  view.rerender(tree(true, 1));
+  expect(renderer.setState.mock.lastCall![0].seekRevision).toBeGreaterThan(reMeter);
+  view.rerender(tree(false, 1));
+  expect(renderer.setPresentationHeld).toHaveBeenLastCalledWith(true);
+  rendered(100);
+  expect(presented).toHaveBeenCalledTimes(1);
 });
 
 it('ends an unavailable camera pose or unsupported map with an alert', async () => {
@@ -293,7 +299,7 @@ it('loads every agent of the replay before presenting a frame, and asks for ever
   </DesktopClientProvider>);
   await waitFor(() => expect(renderer.create).toHaveBeenCalledTimes(1));
   // The side's default agents, the named one, and each weapon with the paint the server builds.
-  await waitFor(() => expect(client.getAgentModelBinary.mock.calls.map(([character]) => character).sort()).toEqual([5036, 5037, 5100]));
+  await waitFor(() => expect(client.getAgentModelBinary.mock.calls.map(([character]) => character).toSorted((a, b) => a - b)).toEqual([5036, 5037, 5100]));
   expect(client.getWeaponModelBinary.mock.calls.map(([item, paint]) => [item, paint])).toEqual([
     [9, null], [7, { kit: 724, seed: 512, wear: 0.12, role: 'firstperson' }],
   ]);
@@ -348,7 +354,7 @@ it('keeps the models it has while the next agents load, adds weapons as they arr
   expect(await screen.findByText('选手模型不可用，当前仅显示位置与朝向。')).toBeTruthy();
 });
 
-it.each([true, false])('settles a strict POV preview after the stock request completes (available: %s)', async (available) => {
+async function strictPovPreview() {
   const stock = deferred();
   const client = {
     getMapSceneBinary: vi.fn(async () => mockMapScene()),
@@ -375,25 +381,32 @@ it.each([true, false])('settles a strict POV preview after the stock request com
   const rendered = renderer.create.mock.calls[0]![0] as (tick: number) => void;
   rendered(100);
   expect(presented).not.toHaveBeenCalled();
+  return { stock, presented, rendered };
+}
 
-  if (available) {
-    await act(async () => stock.resolve(mockWeaponModel(7, 'firstperson')));
-    expect(await screen.findByText('武器外观加载失败，正在显示原版武器。')).toBeTruthy();
-    expect(renderer.setPresentationHeld).toHaveBeenLastCalledWith(false);
-    expect(renderer.setPlayerModels).toHaveBeenLastCalledWith(expect.objectContaining({
-      weapons: expect.any(Map),
-    }));
-    const models = renderer.setPlayerModels.mock.lastCall![0];
-    expect(models.weapons.get('firstperson/7:724:512:0.12')?.role).toBe('firstperson');
-    rendered(100);
-    expect(presented).toHaveBeenCalledExactlyOnceWith(100);
-  } else {
-    await act(async () => stock.reject(new Error('stock build failed')));
-    expect((await screen.findByRole('alert')).textContent).toContain('第一人称模型不可用');
-    expect(screen.getByText('stock build failed')).toBeTruthy();
-    rendered(100);
-    expect(presented).not.toHaveBeenCalled();
-  }
+it('settles a strict POV preview after the stock request completes (available: true)', async () => {
+  const { stock, presented, rendered } = await strictPovPreview();
+  await act(async () => stock.resolve(mockWeaponModel(7, 'firstperson')));
+  expect(await screen.findByText('武器外观加载失败，正在显示原版武器。')).toBeTruthy();
+  expect(renderer.setPresentationHeld).toHaveBeenLastCalledWith(false);
+  expect(renderer.setPlayerModels).toHaveBeenLastCalledWith(expect.objectContaining({
+    weapons: expect.any(Map),
+  }));
+  const models = renderer.setPlayerModels.mock.lastCall![0];
+  expect(models.weapons.get('firstperson/7:724:512:0.12')?.role).toBe('firstperson');
+  rendered(100);
+  expect(presented).toHaveBeenCalledExactlyOnceWith(100);
+  expect(screen.queryByText('正在加载第一人称模型…')).toBeNull();
+  expect(screen.getByText('economy build failed')).toBeTruthy();
+});
+
+it('settles a strict POV preview after the stock request completes (available: false)', async () => {
+  const { stock, presented, rendered } = await strictPovPreview();
+  await act(async () => stock.reject(new Error('stock build failed')));
+  expect((await screen.findByRole('alert')).textContent).toContain('第一人称模型不可用');
+  expect(screen.getByText('stock build failed')).toBeTruthy();
+  rendered(100);
+  expect(presented).not.toHaveBeenCalled();
   expect(screen.queryByText('正在加载第一人称模型…')).toBeNull();
   expect(screen.getByText('economy build failed')).toBeTruthy();
 });

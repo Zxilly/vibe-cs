@@ -260,7 +260,7 @@ function ropeGeometry(ropes: readonly MapRopeSegment[]): BufferGeometry {
     if (length < 0.001) continue;
     const { q, offset, scale } = ropeCatenary(Math.hypot(delta.x, delta.z), delta.y, rope.slack);
     const subdivisions = Math.max(1, Math.min(64, rope.subdivisions));
-    const phase = seedOf(`${from}/${to}`) * TAU;
+    const phase = seedOf(`${from.join(',')}/${to.join(',')}`) * TAU;
     const sway = Math.min(8, length * 0.018) * Math.min(1, rope.slack);
     const radius = rope.width * 0.5;
     const material = cableMaterial(rope.material);
@@ -768,12 +768,12 @@ function particleGeometry(emitters: readonly MapParticleEmitter[], wind: MapWind
   const emissionNoise: number[] = [];
   const additive: number[] = [];
   const maskIds = new Map<string, number>();
-  const masks = new Array<number>(maskEdge * maskEdge).fill(255);
+  const masks = Array.from({ length: maskEdge * maskEdge }, () => 255);
   const windLimit = wind === null ? 0 : Math.max(wind.max_speed, wind.gust_speed[1]);
   for (const emitter of emitters) {
     if (!emitter.start_active) continue;
     const { layers, snapshot, masks: authoredMasks, controlPoints: pointsByIndex } = playback(emitter);
-    const seed = seedOf(`${emitter.effect_name}/${emitter.position}`);
+    const seed = seedOf(`${emitter.effect_name}/${emitter.position.join(',')}`);
     const nextRandom = generator(seed);
     const scale = new Vector3(...emitter.scale);
     const radiusScale = Math.max(...emitter.scale.map(Math.abs));
@@ -931,6 +931,7 @@ export class MapAmbientEffectsRenderer {
         const sun = bundle === lighting.map.sky?.ambient ? lighting.map.sky : lighting.map.lighting;
         sunDirection.set(...sourcePoint(sun.sunDirection));
         sunColor.set(...sun.sunColor);
+        // oxlint-disable-next-line typescript/no-unsafe-class-instance-assignment -- onBeforeRender receives this rope mesh's own RawShaderMaterial
         Object.assign((material as RawShaderMaterial).uniforms, lighting.uniforms);
       };
       this.root.add(this.ropes);

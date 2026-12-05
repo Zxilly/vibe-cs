@@ -158,7 +158,7 @@ export class GroundFireLayout {
 
   groundAt(origin: Point3, x: number, y: number): number | null {
     if (!this.surface) return origin[2];
-    const key = `${origin},${x},${y}`;
+    const key = `${origin.join(',')},${x},${y}`;
     const cached = this.contacts.get(key);
     if (cached !== undefined) return cached;
     const floor = this.surface.land(origin, x, y);

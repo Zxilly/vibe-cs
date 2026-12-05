@@ -50,7 +50,7 @@ function pool(renderer: DynamicPropEffectsRenderer, material = 'wood'): DebrisMe
 }
 
 function draws(renderer: DynamicPropEffectsRenderer): number {
-  return renderer.group.visible ? renderer.group.children.filter((child) => child.visible && (child as InstancedMesh).count > 0).length : 0;
+  return renderer.group.visible ? renderer.group.children.filter((child) => child.visible && child instanceof InstancedMesh && child.count > 0).length : 0;
 }
 
 function pieces(mesh: DebrisMesh): number[][] {

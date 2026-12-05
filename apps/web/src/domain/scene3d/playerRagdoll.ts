@@ -112,7 +112,7 @@ export function createRagdollRig(names: ReadonlyMap<string, number>, bind: Array
   limbLimits.push({ a: CHEST, b: HEAD, min: length(CHEST, HEAD) * 0.87, max: Infinity, weight: 0.65 });
   // Bend before the hard links. Project shorter joints last because a small
   // contact correction is proportionally larger on those links.
-  const distances = links.sort((a, b) => b.min - a.min);
+  const distances = links.toSorted((a, b) => b.min - a.min);
   for (const [knee, ankle, hand] of [[KNEE_L, ANKLE_L, HAND_L], [KNEE_R, ANKLE_R, HAND_R]] as const) {
     restingLimits.push(minimum(CHEST, knee, length(CHEST, knee) * 0.78, 0.45),
       minimum(CHEST, ankle, length(CHEST, ankle) * 0.82, 0.45), minimum(CHEST, hand, 15, 0.45));
@@ -277,7 +277,7 @@ function collide(p: Float64Array, contact: Float64Array, normal: Float64Array, s
     contact[o + 2] = contact[o + 2]! + nz * depth;
     normal[o] = nx; normal[o + 1] = ny; normal[o + 2] = nz;
     if (refresh && (nx !== 0 || ny !== 0) && p[o + 2]! <= anchor + radius + SUPPORT_STEP_HEIGHT) {
-      const height = surface.sampleGround(p[o]!, p[o + 1]!, Math.max(anchor, Math.min(p[o + 2]!, anchor + SUPPORT_STEP_HEIGHT)), tick);
+      const height = surface.sampleGround(p[o], p[o + 1]!, Math.max(anchor, Math.min(p[o + 2]!, anchor + SUPPORT_STEP_HEIGHT)), tick);
       floors[node] = height ?? -Infinity;
       if (height !== null) {
         floorAnchors[node] = height;

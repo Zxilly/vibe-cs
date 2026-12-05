@@ -111,7 +111,7 @@ describe('first-person charm', () => {
       { frames: still, fires: frame(108, subject, 108).weapon_fires, axis: 'x' },
     ] as const;
     for (const stimulus of stimuli) {
-      const track = { weaponFires: 'fires' in stimulus ? stimulus.fires! : [] };
+      const track = { weaponFires: 'fires' in stimulus ? stimulus.fires : [] };
       const out = new Vector3();
       const sample = (tick: number) => charmInertia(stimulus.frames, track, subject, tick, TICK_RATE, out).clone();
       expect(sample(108).length()).toBe(0);
@@ -131,6 +131,7 @@ describe('first-person charm', () => {
     const run = (y: number) => [frame(100), frame(104), frame(108, player({ position: [100, y, 5] }))];
     const sample = (tick: number, cameraToWorld = CAMERA) => {
       expect(viewmodel.update({ player: subject, tick, cameraToWorld })).toBe(true);
+      // oxlint-disable-next-line typescript/no-unsafe-class-instance-assignment -- getObjectsByProperty(isMesh, true) returns only Mesh instances behind an Object3D[] signature
       const mesh = (viewmodel.scene.getObjectsByProperty('isMesh', true) as Mesh[]).at(-1)!;
       const first = mesh.geometry.getAttribute('position').count - 3;
       expect(mesh instanceof SkinnedMesh).toBe(animated);
@@ -237,6 +238,7 @@ describe('first-person viewmodel pass', () => {
     expect(viewmodel.lighting.viewmodelSunBias.value).toBeGreaterThan(0);
     const sunInEyeSpace = light.sunDirection.value.clone().transformDirection(CAMERA.clone().invert());
     expect(new Vector3(0, 0, 1).applyQuaternion(camera.quaternion).dot(sunInEyeSpace)).toBeCloseTo(1);
+    // oxlint-disable-next-line typescript/no-unsafe-class-instance-assignment -- getObjectsByProperty(isMesh, true) returns only Mesh instances behind an Object3D[] signature
     for (const mesh of viewmodel.scene.getObjectsByProperty('isMesh', true) as Mesh[]) {
       const count = mesh.geometry.getAttribute('position').count;
       for (let i = 0; i < count; i++) {
@@ -249,6 +251,7 @@ describe('first-person viewmodel pass', () => {
     expect(viewmodel.lighting.viewmodelSunShadow.value).toBeNull();
   });
 
+  // oxlint-disable-next-line vitest/expect-expect -- assertions live in the expectWeaponPlacement helper
   it('projects the right-handed weapon to the lower right and mirrors the recorded left-handed pose', () => {
     const { viewmodel, models } = setup();
     const subject = player({ motion: replayMotion({ active_weapon_entity: 10, left_handed: true }) });
@@ -276,6 +279,7 @@ describe('first-person viewmodel pass', () => {
     expect(meshes).toHaveLength(2);
     const material = (meshes[0]!.material as MeshBasicMaterial[])[0]!;
     const shader = { ...ShaderLib.basic, uniforms: {} } as WebGLProgramParametersWithUniforms;
+    // oxlint-disable-next-line typescript/no-unsafe-class-instance-assignment -- onBeforeCompile only patches shader source and uniforms; the renderer argument is an unused stub
     material.onBeforeCompile(shader, {} as WebGLRenderer);
     expect(material.defines?.['PLAYER_VIEWMODEL']).toBe('');
     expect(shader.uniforms['actorProbes']).toBe(light.actorProbes);
@@ -303,6 +307,7 @@ describe('first-person viewmodel pass', () => {
       viewmodel.update({ ...input, ...overrides });
       const attachment = origin(viewmodel.getMuzzleAttachment()!);
       viewmodel.scene.updateMatrixWorld();
+      // oxlint-disable-next-line typescript/no-unsafe-class-instance-assignment -- getObjectsByProperty(isMesh, true) returns only Mesh instances behind an Object3D[] signature
       const meshes = viewmodel.scene.getObjectsByProperty('isMesh', true) as Mesh[];
       const weapon = meshes.find((mesh) => mesh.geometry.getAttribute('position').array === gun.positions)!;
       const arms = meshes.find((mesh) => mesh !== weapon)!;
@@ -365,10 +370,10 @@ describe('first-person viewmodel pass', () => {
     const half = at(120);
     // Half of both 4 units of primary motion and 2 of secondary, despite the
     // secondary having a different sample rate and duration.
-    expect(half[14]).toBeCloseTo(idle[14]! + 3);
+    expect(half[14]).toBeCloseTo(idle[14] + 3);
     expect(at(160)).toEqual(idle);
     expect(at(120)).toEqual(half);
-    expect(at(109.25)[14]).toBeGreaterThan(idle[14]!);
+    expect(at(109.25)[14]).toBeGreaterThan(idle[14]);
     expect(at(120)).toEqual(half);
     viewmodel.dispose();
   });

@@ -11,6 +11,7 @@ const opaque: MapMaterial = {
 };
 const water: MapMaterial = {
   ...opaque,
+  alpha: 'blend',
   water: {
     shader: {
       kind: 'fancy', wavesHeightOffset: 1.5, wavesNormalJitter: 0.1, reflectionDistanceEffect: 0.25,
@@ -24,6 +25,18 @@ const water: MapMaterial = {
     roughness: [0, 0], debrisRange: [0, 0], debrisScale: 1, debrisSharpness: 1, debrisReflectance: 0,
     debrisTint: [0, 0, 0], reflectance: 0, fresnelExponent: 1, specularPower: 1,
     waveScale: [1, 1], direction: 0, speed: 0,
+  },
+};
+const flowWater: MapMaterial = {
+  ...water,
+  water: {
+    ...water.water!,
+    shader: {
+      kind: 'flow', worldPositionScale: 1, worldUvScale: 1, normalUvScale: 1, noiseUvScale: 1, timeScale: 1,
+      phaseInterval: 1, scrollDistance: 1, lerpExponent: 1, noiseStrength: 1, bumpStrength: 1, refractionAmount: 1,
+      clipAdjustment: 0, depthStart: 0, depthEnd: 1, reflectionPower: 1, flowMap: 0, noiseMap: 0,
+      refractionTint: [1, 1, 1], reflectionDirection: [0, 0, 1], reflectionColor: [1, 1, 1],
+    },
   },
 };
 
@@ -50,7 +63,10 @@ describe('baked local light receivers', () => {
     { light: 'none', material: { ...opaque, unlit: true }, sky: false, receives: false },
     { light: 'none', material: { ...opaque, alpha: 'additive' }, sky: false, receives: false },
     { light: 'lightmap', material: opaque, sky: true, receives: false },
-    { light: 'lightmap', material: water, sky: false, receives: false },
+    { light: 'lightmap', material: water, sky: false, receives: true },
+    { light: 'vertex', material: water, sky: false, receives: false },
+    { light: 'lightmap', material: water, sky: true, receives: false },
+    { light: 'lightmap', material: flowWater, sky: false, receives: false },
   ])('binds the receiver for a $light surface with sky=$sky, receives=$receives', ({ light, material, sky, receives }) => {
     const white = new Texture();
     const batch: MapBatch = {
@@ -75,6 +91,21 @@ describe('baked local light receivers', () => {
     material.dispose();
     white.dispose();
   });
+});
+
+it('lights lightmapped fancy water with the baked local lights it declares first', () => {
+  const white = new Texture();
+  const batch = { ...emptyBatch, lightmapUvs: new Uint16Array(2), light: new Uint8Array(4) };
+  const { material } = createSurfaceMaterial(batch, surfacePass(water, white), 0);
+  const shader = { ...ShaderLib.basic, uniforms: {} } as WebGLProgramParametersWithUniforms;
+  material.onBeforeCompile(shader, null as unknown as WebGLRenderer);
+  const declared = shader.fragmentShader.indexOf('void mapBakedLocalLights(');
+  const shade = shader.fragmentShader.indexOf('vec4 shadeWater()');
+  expect(declared).toBeGreaterThan(-1);
+  expect(shade).toBeGreaterThan(declared);
+  expect(shader.fragmentShader.indexOf('total += localDiffuse;', shade)).toBeGreaterThan(shade);
+  material.dispose();
+  white.dispose();
 });
 
 it('binds a tint sampler only when the material authors a mask', () => {

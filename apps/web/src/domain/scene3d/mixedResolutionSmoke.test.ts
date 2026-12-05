@@ -87,6 +87,7 @@ describe('mixed-resolution smoke targets', () => {
     camera.updateMatrixWorld();
     const width = 65, height = 63;
     const depth = new DepthTexture(width, height);
+    // oxlint-disable-next-line typescript/no-unsafe-class-instance-assignment -- CPU packing test only needs a present noise handle; its textures are copied into uniforms and never sampled
     const noise = {} as SmokeNoiseTextures;
     const cloud = (id: string, x: number, z: number) => {
       const volume = new SmokeVolume();
@@ -111,7 +112,7 @@ describe('mixed-resolution smoke targets', () => {
       const data = material.uniforms['cloudTiles']!.value.image.data as Int32Array;
       const centreTile = 2 * (Math.floor(width / 2 / SMOKE_TILE)
         + Math.ceil(width / SMOKE_TILE) * Math.floor(height / 2 / SMOKE_TILE));
-      const indices = data.slice(data[centreTile]!, data[centreTile + 1]!);
+      const indices = data.slice(data[centreTile], data[centreTile + 1]);
       return [...indices].map(index => {
         const offset = index * 4 * records.width;
         const record = records.data.slice(offset, offset + 64) as Float32Array;
@@ -121,7 +122,7 @@ describe('mixed-resolution smoke targets', () => {
     };
     const expected = [[0, -85], [0, -60], [1, -60], [0, -15]];
     expect(packed(clouds)).toEqual(expected);
-    expect(packed([...clouds].reverse())).toEqual(expected);
+    expect(packed(clouds.toReversed())).toEqual(expected);
     for (const volume of clouds) volume.dispose();
     smoke.dispose();
     depth.dispose();

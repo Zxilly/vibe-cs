@@ -1,6 +1,6 @@
 import {
   BufferGeometry, Color, Data3DTexture, DepthTexture, Float32BufferAttribute, Group, HalfFloatType, LinearFilter, LinearSRGBColorSpace,
-  Mesh, MeshBasicMaterial, NoBlending, OrthographicCamera, RGBAFormat, Scene, ShaderMaterial, SRGBColorSpace, Texture,
+  Mesh, MeshBasicMaterial, NoBlending, OrthographicCamera, RGBAFormat, Scene, ShaderMaterial, SRGBColorSpace, type Texture,
   UnsignedIntType, Vector2, Vector3, Vector4, WebGLRenderTarget, type Camera,
   type PerspectiveCamera, type WebGLRenderer,
 } from 'three';
@@ -357,6 +357,7 @@ export class ScenePostProcess {
       renderer.render(scene, camera);
     } finally {
       this.captureGroup.removeFromParent();
+      // oxlint-disable-next-line typescript/unbound-method -- restores the inherited no-op hook as the property, never called unbound here
       this.depthCapture.onBeforeRender = Mesh.prototype.onBeforeRender;
       smoke.layers.mask = smokeLayers;
     }

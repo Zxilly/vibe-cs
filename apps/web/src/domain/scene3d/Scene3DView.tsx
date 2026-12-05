@@ -196,6 +196,7 @@ export function Scene3DView({ mapName, frames, heDetonations, bulletTraces, dyna
       instance.setState(inputs.current);
       instance.setPlayerModels(models.current);
       instance.setUtilitySprites(sprites.current);
+      // oxlint-disable-next-line typescript/no-unnecessary-boolean-literal-compare -- only an explicit false marks a map unsupported; the interaction test doubles of setMap return undefined
       unsupported.current = instance.setMap(map.current) === false;
       setMapUnsupported(unsupported.current);
       instance.setLightProbes(probes.current);

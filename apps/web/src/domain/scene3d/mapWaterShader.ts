@@ -236,6 +236,13 @@ vec3 waterCaustics(vec3 bedColor, vec3 bed, vec3 surface, vec3 bedNormal,
 }
 #endif
 
+// The cube, sky and SSR reflections use a 6x wave normal stretched along view-space Y and Z,
+// which draws the reflections out into vertical streaks.
+vec3 waterReflectionNormal(vec3 n) {
+  vec3 normal = mat3(viewMatrix) * normalize(vec3(n.x * 6.0, n.y, n.z * 6.0));
+  return normalize(normal * vec3(1.0, 2.0, 2.0)) * mat3(viewMatrix);
+}
+
 #if defined(MAP_WATER_SSR) && defined(MAP_WATER_OPAQUE_SCENE)
 uniform int waterSSRSteps;
 uniform vec4 waterSSRTrace; // initial step (Source), jitter, thickness, brightness
@@ -255,8 +262,7 @@ vec3 waterSSR(vec3 fallback, vec3 surface, vec3 n, float noV, float distanceFact
   float thickness = waterSSRTrace.z + jitter;
   float stepSize = (waterSSRTrace.x + jitter) / (1.0 + 2.0 * distanceFactor)
     * mix(20.0, 1.0, noV) / waterBody.z;
-  vec3 normal = mat3(viewMatrix) * normalize(vec3(n.x * 6.0, n.y, n.z * 6.0));
-  vec3 ray = normalize(reflect(normalize(position), normalize(normal * vec3(1.0, 2.0, 2.0))));
+  vec3 ray = normalize(reflect(normalize(position), mat3(viewMatrix) * waterReflectionNormal(n)));
   vec2 previousUv = waterProject(position);
   float previousGap = 0.0;
   for (int i = 1; i <= stepCount; i++) {
@@ -311,7 +317,12 @@ vec4 shadeWater() {
   bool scene = false;
   vec3 unshifted = vec3(0.0);
   float columnAdjustment = 0.0;
-  float column = waterColumn.x * 0.01;
+  #ifdef MAP_WATER_SKY_COPY
+    // CS2 sees no scene behind 3D-skybox water and gives it a fixed 100-unit column.
+    float column = 1.0;
+  #else
+    float column = waterColumn.x * 0.01;
+  #endif
   vec3 bedNormal = vec3(0.0, 1.0, 0.0);
   float edgeShape = waterWaveOptics.w;
   #ifdef MAP_WATER_OPAQUE_SCENE
@@ -457,6 +468,15 @@ vec4 shadeWater() {
   float noL = max(dot(n, sunDirection), 0.0);
   float sunVisible = mapSunVisibility(baked.a, noL, n);
   vec3 total = baked.rgb + mapPointLighting(n) + sunColor * (sunVisible * noL);
+  #ifdef MAP_BAKED_LOCAL_LIGHTS
+    // The barn lights add to the diffuse light only; csgo_water_fancy overwrites their specular.
+    if (mapLocalLightCount > 0) {
+      vec3 localDiffuse, localSpecular;
+      mapBakedLocalLights(world, n, view, roughness, vec3(0.0), texture2D(shadowMap, vLightmapUv),
+        localDiffuse, localSpecular);
+      total += localDiffuse;
+    }
+  #endif
   vec3 albedo = mix(mix(body * fog * waterBody.x, foamColor, foam), debrisColor, waterSat(debrisCover - submerged));
   vec3 colour = mix(total * albedo, transmitted * decay, through);
   colour = mix(colour, body * 4.0 * baked.rgb,
@@ -472,7 +492,7 @@ vec4 shadeWater() {
   float cubeMip = sqrt(dot(mix(waterCubeRoughness, vec2(1.0), clamp(distanceFactor, 0.0, 0.35)), vec2(0.5))) * 6.0;
   vec3 reflected = baked.rgb;
   #ifdef MAP_LOCAL_REFLECTION
-    vec3 direction = reflect(-view, n);
+    vec3 direction = reflect(-view, waterReflectionNormal(n));
     reflected = sampleLocalReflection(world, direction, cubeMip / 6.0);
     if (mapHasSky && direction.y > 0.0) {
       vec3 sky = sampleMapSky(direction, cubeMip * (mapSkyMaxLod / 6.0)) / max(skyIntensity, vec3(1.0));
@@ -512,9 +532,14 @@ vec4 shadeWater() {
     float shoreline = waterSat(waterSurface.x * depth + waterSat(foam) + edgeNoise - 0.5);
     return vec4(mapTonemap(mix(unshifted, colour, shoreline)), 1.0);
   }
-  float keep = waterSat(through * waterBody.y * dot(decay, waterLuma) * (1.0 - waterSat(mirror)));
-  float alpha = 1.0 - keep;
-  return vec4(mapTonemap(colour / max(alpha, 0.001)), mapOutputLinear ? alpha : 1.0 - pow(keep, 1.0 / 2.2));
+  #ifdef MAP_WATER_SKY_COPY
+    // Nothing shows through 3D-skybox water: CS2 refracts black there and writes alpha 1.
+    return vec4(mapTonemap(colour), 1.0);
+  #else
+    float keep = waterSat(through * waterBody.y * dot(decay, waterLuma) * (1.0 - waterSat(mirror)));
+    float alpha = 1.0 - keep;
+    return vec4(mapTonemap(colour / max(alpha, 0.001)), mapOutputLinear ? alpha : 1.0 - pow(keep, 1.0 / 2.2));
+  #endif
 }
 #endif
 `;

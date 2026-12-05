@@ -47,7 +47,7 @@ describe('smoke sunlight atlas', () => {
     const coverage = tiles.map(tile => tile[pixel]!);
     expect(coverage.slice(1).every((value, i) => value > coverage[i]!)).toBe(true);
     expect(Math.abs(sample(previous, current, 0.499)[pixel]! - sample(previous, current, 0.501)[pixel]!)).toBeLessThanOrEqual(1);
-    expect([...blends].reverse().map(blend => sample(previous, current, blend))).toEqual([...tiles].reverse());
+    expect(blends.toReversed().map(blend => sample(previous, current, blend))).toEqual(tiles.toReversed());
 
     const atlas = shadows.uniforms.smokeShadowAtlas.value!;
     const version = atlas.version;
@@ -95,9 +95,10 @@ describe('smoke sunlight atlas', () => {
     shadows.setSun([0, 0, 1]);
 
     const snapshot = (reversed: boolean) => {
-      shadows.update(new Map(reversed ? [...entries].reverse() : entries));
+      shadows.update(new Map(reversed ? entries.toReversed() : entries));
       scene.updateMatrixWorld();
       camera.updateMatrixWorld();
+      // oxlint-disable-next-line typescript/unbound-method, typescript/no-unsafe-class-instance-assignment -- Reflect.apply invokes the installed hook with scene as this, as three.js does; the hook forwards but never reads the renderer argument
       Reflect.apply(scene.onBeforeRender, scene, [{} as WebGLRenderer, scene, camera, null]);
       const { smokeShadowCount, smokeShadowRects, smokeShadowDepths } = shadows.uniforms;
       expect(smokeShadowCount.value).toBe(16);
@@ -124,6 +125,7 @@ describe('smoke sunlight atlas', () => {
     const left = volume(80, -125, -900), right = volume(80, 125, -900);
     const entries: [string, SmokeVolume][] = [...strong, ['left', left], ['right', right]];
     scene.add(...entries.map(([, smoke]) => smoke.object));
+    // oxlint-disable-next-line typescript/unbound-method -- captured only to assert by identity that dispose restores the original hook
     const before = scene.onBeforeRender;
     shadows.setSun([0, 0, 1]);
     shadows.update(new Map(entries));
@@ -132,6 +134,7 @@ describe('smoke sunlight atlas', () => {
     const at = (x: number) => {
       camera.position.x = x;
       camera.updateMatrixWorld();
+      // oxlint-disable-next-line typescript/unbound-method, typescript/no-unsafe-class-instance-assignment -- Reflect.apply invokes the installed hook with scene as this, as three.js does; the hook forwards but never reads the renderer argument
       Reflect.apply(scene.onBeforeRender, scene, [{} as WebGLRenderer, scene, camera, null]);
       const { smokeShadowRects, smokeShadowDepths } = shadows.uniforms;
       return { side: Math.sign(smokeShadowRects.value[61]!), weight: smokeShadowDepths.value[62]! };
@@ -143,8 +146,9 @@ describe('smoke sunlight atlas', () => {
     expect(samples[3]!.weight).toBeLessThan(1e-5);
     expect(samples[0]!.weight).toBeGreaterThan(samples[1]!.weight);
     expect(samples[4]!.weight).toBeGreaterThan(samples[3]!.weight);
-    expect([60, 0.1, 0, -0.1, -60].map(at)).toEqual([...samples].reverse());
+    expect([60, 0.1, 0, -0.1, -60].map(at)).toEqual(samples.toReversed());
     shadows.dispose();
+    // oxlint-disable-next-line typescript/unbound-method -- compared by identity to assert dispose restored the original hook
     expect(scene.onBeforeRender).toBe(before);
     for (const [, smoke] of entries) smoke.dispose();
   });

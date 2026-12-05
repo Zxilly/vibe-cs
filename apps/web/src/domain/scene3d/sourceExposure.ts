@@ -77,6 +77,8 @@ uniform highp sampler2D previous;
 uniform uint pixelCount;
 uniform vec2 bounds;
 uniform vec2 rates;
+// Applied after the clamp, as VRF's PostProcessRenderer applies the volume's compensation.
+uniform float compensation;
 uniform float seconds;
 uniform bool reset;
 uniform bool boundedMetering;
@@ -88,13 +90,13 @@ void main() {
   if (boundedMetering) {
     vec2 metered = uintBitsToFloat(sum.gb);
     if (metered.y < 1e-4) {
-      float held = reset ? clamp(1.0, bounds.x, bounds.y) : texelFetch(previous, ivec2(0), 0).r;
+      float held = reset ? clamp(1.0, bounds.x, bounds.y) * compensation : texelFetch(previous, ivec2(0), 0).r;
       outputSum = vec4(held, 0.0, 0.0, 1.0);
       return;
     }
     luminance *= exp2((metered.x / metered.y - meanBin) * (${logRange}.0 / 255.0));
   }
-  float target = clamp(0.18 / luminance, bounds.x, bounds.y);
+  float target = clamp(0.18 / luminance, bounds.x, bounds.y) * compensation;
   if (!reset && rates.x > 0.0) {
     float current = texelFetch(previous, ivec2(0), 0).r;
     float currentEv = log2(current);
@@ -165,6 +167,7 @@ export class SourceExposure {
       tiles: { value: this.groups.texture }, previous: { value: null as Texture | null },
       bounds: { value: new Vector2(settings.min, settings.max) },
       rates: { value: new Vector2(settings.speedUp, settings.speedDown) },
+      compensation: { value: settings.compensation },
       seconds: { value: 0 }, reset: { value: true }, pixelCount: { value: 0 }, boundedMetering,
     });
     this.triangle = new Mesh(this.geometry, this.meter);

@@ -204,7 +204,7 @@ export function mapVisibility(
     clipping?.forEach(({ normal, constant }, i) => { lastPlanes![i]!.set(normal.x, normal.y, normal.z, constant); });
     frustum.setFromProjectionMatrix(projection, camera.coordinateSystem, camera.reversedDepth);
     const eye = camera.matrixWorld.elements;
-    const row = query !== null && !cut() ? query(eye[12]!, -eye[14]!, eye[13]!) : null;
+    const row = query !== null && !cut() ? query(eye[12], -eye[14], eye[13]) : null;
     usedPvs = row !== null;
     for (const { mesh, bounds, ranges, groups, visibilityRuns, pvsOnly, pack, fade } of draws) {
       if (pvsOnly) {

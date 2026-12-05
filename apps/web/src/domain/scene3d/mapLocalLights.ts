@@ -109,7 +109,8 @@ function rankLights(
   const { bounds, indices, priorities, coverage, lights, positions } = selection;
   const authoredPriority = (index: number) => lights[index]!.priority ?? 0;
   let count = 0;
-  for (let i = 0; i < bounds.length && limit > 0; i += 1) {
+  if (!(limit > 0)) return 0;
+  for (let i = 0; i < bounds.length; i += 1) {
     const { center, radius } = bounds[i]!;
     const x = center[0];
     const y = center[1];
@@ -171,7 +172,7 @@ export function selectActiveLocalLights(
   if (!selection) {
     selection = {
       ...createLightSelection(lights),
-      results: Array.from({ length: MAX_BAKED_LOCAL_LIGHTS + 1 }, (_, count) => new Array<BakedLocalLight>(count)),
+      results: Array.from({ length: MAX_BAKED_LOCAL_LIGHTS + 1 }, (_, count) => Array.from<BakedLocalLight>({ length: count })),
     };
     lightSelections.set(lights, selection);
   }
@@ -415,9 +416,15 @@ void mapBakedLocalLights(
     vec3 ambientNormal, float puddleScattering,
   #endif
   vec4 directShadowMask, out vec3 diffuse, out vec3 specular
+  #ifdef MAP_FOLIAGE_TRANSMISSIVE
+    , vec3 transmissiveNormal, out vec3 transmitted
+  #endif
 ) {
   diffuse = vec3(0.0);
   specular = vec3(0.0);
+  #ifdef MAP_FOLIAGE_TRANSMISSIVE
+    transmitted = vec3(0.0);
+  #endif
   float noV = clamp(dot(normal, viewDirection), 0.0, 1.0);
   for (int i = 0; i < ${MAX_BAKED_LOCAL_LIGHTS}; ++i) {
     if (i >= mapLocalLightCount) break;
@@ -457,6 +464,11 @@ void mapBakedLocalLights(
     }
     if (all(equal(cookie, vec3(0.0)))) continue;
     float noL = clamp(dot(normal, lightDir), 0.0, 1.0);
+    #ifdef MAP_FOLIAGE_TRANSMISSIVE
+      // AddTransmissiveLight runs for every light and is not under the diffuse gate.
+      transmitted += colour.rgb * cookie
+        * (attenuation * visibility * weight * clamp(-dot(transmissiveNormal, lightDir), 0.0, 1.0));
+    #endif
     #ifdef MAP_WETNESS
       if ((gates & 1) != 0) {
         float diffuseNoL = mapPuddleDiffuse(ambientNormal, normal, lightDir, puddleScattering);

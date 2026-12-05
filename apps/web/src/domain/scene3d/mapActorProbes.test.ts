@@ -25,15 +25,15 @@ it('uploads all six RGB9_E5 faces at the same voxel and preserves volume selecti
   const data = cube.image.data as Uint32Array;
   const boxes = uniforms.actorProbeBoxes.value!.image.data as Float32Array;
   const [x, y, z] = boxes.slice(16, 19) as unknown as [number, number, number];
-  expect([...boxes.slice(0, 4)]).toEqual([0, 0.25, 0, -5.5]);
-  expect([...boxes.slice(20, 23)]).toEqual(inner.dimensions);
+  expect([...boxes.subarray(0, 4)]).toEqual([0, 0.25, 0, -5.5]);
+  expect([...boxes.subarray(20, 23)]).toEqual(inner.dimensions);
   for (let face = 0; face < 6; face++) {
     const at = x + (face % 3) * width + 3 * width * (y + height * (Math.floor(face / 3) + 2 * z));
     expect([data[at], data[at + 1]]).toEqual([inner.irradiance[face], inner.irradiance[6 + face]]);
   }
   const sun = uniforms.actorProbeSun.value!.image.data as Uint8Array;
   const offset = x + width * (y + height * z);
-  expect([...sun.slice(offset, offset + 2)]).toEqual([0, 255]);
+  expect([...sun.subarray(offset, offset + 2)]).toEqual([0, 255]);
   const dispose = vi.spyOn(cube, 'dispose');
   setActorLightProbeVolume(uniforms, source);
   expect(uniforms.actorProbeCube.value).toBe(cube);

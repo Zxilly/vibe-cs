@@ -71,7 +71,7 @@ describe('ground fire snapshot layout', () => {
     const layout = new GroundFireLayout(snapshot, filler);
     const site: Point3 = [60, 40, 0];
     const single = layout.at([site]);
-    expect(single.filler.map((a) => a.radius).sort((a, b) => a - b)).toEqual([10, 15, 20, 25]);
+    expect(single.filler.map((a) => a.radius).toSorted((a, b) => a - b)).toEqual([10, 15, 20, 25]);
     expect(layout.at([site, site])).toEqual(single);
     const floors = layout.at([site, [site[0], site[1], 60]]);
     expect(floors.edge).toHaveLength(single.edge.length * 2);

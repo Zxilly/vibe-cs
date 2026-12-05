@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 
 import {
   Box3, BufferAttribute, ClampToEdgeWrapping, Group, LinearFilter, NoColorSpace, PerspectiveCamera, Plane, ShaderLib, Vector3,
-  type BufferGeometry, type Material, type Mesh, type Object3D, type Texture, type WebGLProgramParametersWithUniforms, type WebGLRenderer,
+  type BufferGeometry, type Material, Mesh, type Object3D, type Texture, type WebGLProgramParametersWithUniforms, type WebGLRenderer,
 } from 'three';
 import { describe, expect, it } from 'vitest';
 
@@ -76,7 +76,7 @@ describe('map ragdoll collision', () => {
 function surfaces(root: Object3D): Mesh[] {
   const meshes: Mesh[] = [];
   root.traverse((object) => {
-    if ((object as Mesh).isMesh && (object as Mesh).geometry.getAttribute('tint') !== undefined) meshes.push(object as Mesh);
+    if (object instanceof Mesh && object.geometry.getAttribute('tint') !== undefined) meshes.push(object);
   });
   return meshes;
 }
@@ -470,6 +470,7 @@ it('uses only large static solid triangles in the depth prepass', () => {
     batches: [batch, { ...batch, overlay: true }, { ...batch, material: 1 }],
     materials: [solid, { ...solid, alpha: 'cutout' }],
   }, clipping);
+  // oxlint-disable-next-line typescript/no-unsafe-class-instance-assignment -- createMapSceneObjects builds occluders from Mesh children only; Object3D[] is wider than the real children
   const [mesh] = objects.occluders!.children as Mesh<BufferGeometry, Material>[];
   expect(objects.occluders!.children).toHaveLength(1);
   expect(mesh!.geometry.getAttribute('position').count).toBe(3);

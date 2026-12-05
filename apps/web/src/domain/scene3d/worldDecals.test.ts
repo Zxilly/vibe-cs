@@ -1,4 +1,4 @@
-import { CustomBlending, DstColorFactor, Group, InstancedMesh, Matrix4, Vector3, type BufferGeometry,
+import { CustomBlending, DstColorFactor, Group, type InstancedMesh, Matrix4, Vector3, type BufferGeometry,
   type CompressedTexture, type Mesh, type ShaderMaterial } from 'three';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -50,6 +50,7 @@ function replay(data: Partial<Replay> = {}): Replay {
 type DecalMesh = InstancedMesh<InstancedMesh['geometry'], ShaderMaterial>;
 
 function batches(renderer: WorldDecalRenderer): DecalMesh[] {
+  // oxlint-disable-next-line typescript/no-unsafe-class-instance-assignment -- WorldDecalRenderer adds its three decal batches as InstancedMesh children first; Object3D[] is wider than the real children
   return renderer.root.children.slice(0, 3) as DecalMesh[];
 }
 
@@ -61,9 +62,9 @@ function bloodSnapshot(renderer: WorldDecalRenderer) {
   const { geometry } = bloodMesh(renderer);
   const count = geometry.drawRange.count;
   return {
-    positions: [...geometry.getAttribute('position').array.slice(0, count * 3)],
-    uv: [...geometry.getAttribute('uv').array.slice(0, count * 2)],
-    style: [...geometry.getAttribute('decalStyle').array.slice(0, count * 2)],
+    positions: [...geometry.getAttribute('position').array.subarray(0, count * 3)],
+    uv: [...geometry.getAttribute('uv').array.subarray(0, count * 2)],
+    style: [...geometry.getAttribute('decalStyle').array.subarray(0, count * 2)],
   };
 }
 
@@ -84,8 +85,8 @@ function instance(mesh: DecalMesh, index = 0) {
 
 function snapshot(renderer: WorldDecalRenderer) {
   return batches(renderer).map((mesh) => ({ visible: mesh.visible,
-    matrix: [...mesh.instanceMatrix.array.slice(0, mesh.count * 16)],
-    style: [...mesh.geometry.getAttribute('decalStyle').array.slice(0, mesh.count * 2)] }));
+    matrix: [...mesh.instanceMatrix.array.subarray(0, mesh.count * 16)],
+    style: [...mesh.geometry.getAttribute('decalStyle').array.subarray(0, mesh.count * 2)] }));
 }
 
 const floor: WorldSurfaceQuery['ground'] = ([x, y, z], maxDrop) => z <= maxDrop ? { position: [x, y, 0], normal: [0, 0, 1] } : null;
@@ -109,7 +110,7 @@ function mapWith(quads?: Point3[][]): ReceiverMap {
     batches: quads.map((points) => quad(points)) };
   return { origin: [100, -100, 20], step: [2, 1, 0.5], materials: [opaque, { ...opaque, alpha: 'blend' }],
     batches: [quad(floorQuad(0), { sections: [] }), quad(floorQuad(4), { overlay: true }), quad(floorQuad(8), { material: 1 }),
-      quad(floorQuad(16).reverse()), quad(floorQuad(96)), quad(wallQuad(64))] };
+      quad(floorQuad(16).toReversed()), quad(floorQuad(96)), quad(wallQuad(64))] };
 }
 
 describe('MapDecalSurface', () => {

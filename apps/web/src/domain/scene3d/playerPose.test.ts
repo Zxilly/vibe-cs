@@ -1,4 +1,4 @@
-import { Box3, Group, InstancedMesh, Matrix4, MeshBasicMaterial, ShaderLib, SkinnedMesh, Vector3, type WebGLProgramParametersWithUniforms, type WebGLRenderer } from 'three';
+import { Box3, Group, InstancedMesh, Matrix4, type MeshBasicMaterial, ShaderLib, SkinnedMesh, Vector3, type WebGLProgramParametersWithUniforms, type WebGLRenderer } from 'three';
 import { describe, expect, it, vi } from 'vitest';
 
 import {
@@ -185,6 +185,7 @@ const cologneDeaths: readonly ReplayDeathEvent[] = [
   { tick: 47281, victim_player_id: 'FalleN', attacker_player_id: 'awp', weapon_item: 9, hitgroup: 2,
     headshot: false, penetrated: 0, noscope: false, throughsmoke: false, ragdoll: {
       victim_position: [-700.097900390625, -1296.160888671875, -167.96875],
+      // oxlint-disable-next-line eslint/no-loss-of-precision -- false positive: the float32-derived literal round-trips exactly through String()
       attacker_position: [-825.5654907226562, -2527.035888671875, -35.96875],
       ragdoll_origin: [-698.9576416015625, -1291.5755615234375, -167.96875],
       ragdoll_velocity: [-56.390625, -167.078125, 0], ragdoll_force: [2980.421142578125, 27641.63671875, -3325.212646484375],
@@ -205,6 +206,7 @@ const cologneDeaths: readonly ReplayDeathEvent[] = [
       victim_position: [-501.0086669921875, -1327.139404296875, -159.96875],
       attacker_position: [-688.67822265625, -1267.53173828125, -167.96875],
       ragdoll_origin: [-500.1593322753906, -1324.3193359375, -159.96875],
+      // oxlint-disable-next-line eslint/no-loss-of-precision -- false positive: the float32-derived literal round-trips exactly through String()
       ragdoll_velocity: [-20.484375, -65.640625, 0], ragdoll_force: [29854.6640625, -9045.921875, 557.0420532226562],
       impact_position: [-510.427001953125, -1321.5416259765625, -100.67411041259766],
       force_bone: 7, death_yaw: 159.96875, force_is_direction: false, death_pose: null, death_frame: null,
@@ -247,7 +249,7 @@ it('launches the three Cologne deaths from the packet, relaxes them on the floor
   const times = [0, 0.0125, 0.04, 0.12, 0.4, 0.84, 1.5, 7.653125];
   for (const [i, corpse] of first.entries()) {
     const forward = times.map((time) => at(corpse, time));
-    for (const [j, time] of [...times.entries()].reverse()) {
+    for (const [j, time] of [...times.entries()].toReversed()) {
       expect(at(second[i]!, time)).toEqual(forward[j]);
       expect(at(corpse, time)).toEqual(forward[j]);
     }
@@ -351,9 +353,9 @@ describe('discarded reload magazines', () => {
       expect(at(release - 0.001)).toBeNull();
       const launch = at(release)!;
       expect(launch.matrix[13]).toBeGreaterThan(10);
-      let fell = false, bounced = false, previous = launch.matrix[13]!;
+      let fell = false, bounced = false, previous = launch.matrix[13];
       for (let i = 1; i <= 120; i++) {
-        const y = at(release + i * TICK_RATE / 120)!.matrix[13]!;
+        const y = at(release + i * TICK_RATE / 120)!.matrix[13];
         fell ||= y < previous - 0.05;
         bounced ||= fell && y > previous + 0.1;
         previous = y;
@@ -590,7 +592,7 @@ describe('third-person weapon poses', () => {
     const heldBase = [...transforms];
     const firing = { ...base, weaponAction: { kind: 'fire', age: 0.25 } } satisfies PoseInput;
     posePlayer(buffers, firing);
-    expect([...buffers.t.slice(0, 6)]).toEqual(idle.slice(0, 6));
+    expect(Array.from(buffers.t.slice(0, 6))).toEqual(idle.slice(0, 6));
     expect(buffers.t[6]).toBeCloseTo(idle[6]! - 4);
     multiply(idleRotation, about([0, 1, 0], -1)).forEach((value, index) => expect(buffers.q[8 + index]).toBeCloseTo(value));
     weaponMatrix(buffers, bind, transforms);
@@ -608,7 +610,7 @@ describe('third-person weapon poses', () => {
     const gait = posed(rig, base);
     const reloading = { ...base, weaponAction: { kind: 'reload', age: 0.25, remaining: 0.25 } } satisfies PoseInput;
     const overlay = posed(rig, reloading);
-    expect([...overlay.t.slice(0, 6)]).toEqual([...gait.t.slice(0, 6)]);
+    expect(Array.from(overlay.t.slice(0, 6))).toEqual(Array.from(gait.t.slice(0, 6)));
     expect(overlay.t[6]).toBeCloseTo(13.125);
     expect(overlay.t[9]).toBeCloseTo(13.125);
     const cancelling = posed(rig, { ...reloading, weaponAction: { kind: 'reload', age: 0.25, remaining: 0.125 } });
@@ -874,6 +876,7 @@ it('animates a held weapon joint and its muzzle attachment from the same world s
   const rest = at(103);
   expect(rest.elements[12]).toBeGreaterThan(100);
   const half = at(120);
+  // oxlint-disable-next-line typescript/no-unsafe-class-instance-assignment -- the mock weapon model is skinned, so PlayerFigures builds this weapon mesh as a SkinnedMesh
   const mesh = figure.weapon!.mesh as SkinnedMesh;
   expect(mesh.skeleton.bones[1]!.matrixWorld.elements[12]).toBeCloseTo(3);
   expect(new Vector3().setFromMatrixPosition(half).distanceTo(new Vector3().setFromMatrixPosition(rest))).toBeCloseTo(3);
@@ -1115,17 +1118,18 @@ it('poses the two pistols independently and moves a holstered weapon in and out 
   const frames: ReplayFrameRecord[] = [2, 7].map((item, index) =>
     ({ tick: index * 8, projectiles: [], bomb: null, players: [withInventory(item)] }));
   figures.update(figure, frames[0]!.players[0]!, frames, TICK_RATE, 0);
+  // oxlint-disable-next-line typescript/no-unsafe-class-instance-assignment -- the mock dual weapon model is skinned, so PlayerFigures builds this weapon mesh as a SkinnedMesh
   const dual = figure.weapon!.mesh as SkinnedMesh;
   expect(dual).toBeInstanceOf(SkinnedMesh);
   const [, left, right] = dual.skeleton.bones;
-  expect(left!.matrixWorld.elements[13]).toBeGreaterThan(right!.matrixWorld.elements[13]!);
+  expect(left!.matrixWorld.elements[13]).toBeGreaterThan(right!.matrixWorld.elements[13]);
   const attachment = figures.getActorWeaponAttachments('p')!;
   expect(attachment.muzzleFlash!.elements[12]).toBeGreaterThan(100);
   expect(attachment.muzzleFlash!.elements[14]).not.toEqual(attachment.muzzleFlash2!.elements[14]);
   expect(dual.frustumCulled).toBe(true);
   const posedVertex = new Vector3();
   for (let vertex = 0; vertex < dual.geometry.getAttribute('position').count; vertex += 1) {
-    expect(dual.boundingSphere!.containsPoint(dual.getVertexPosition(vertex, posedVertex))).toBe(true);
+    expect(dual.boundingSphere.containsPoint(dual.getVertexPosition(vertex, posedVertex))).toBe(true);
   }
   expect(figure.mounted.has('primary')).toBe(true);
   figures.update(figure, frames[1]!.players[0]!, frames, TICK_RATE, 8);

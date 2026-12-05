@@ -1,4 +1,4 @@
-import { BoxGeometry, Group, InstancedMesh, Matrix4, Mesh, Vector3, type DataTexture, type PlaneGeometry, type ShaderMaterial } from 'three';
+import { BoxGeometry, Group, type InstancedMesh, Matrix4, Mesh, Vector3, type DataTexture, type PlaneGeometry, type ShaderMaterial } from 'three';
 import { describe, expect, it, vi } from 'vitest';
 
 import { decodeMapScene } from '../../data/mapSceneBinary';
@@ -17,6 +17,7 @@ const BOMB: ReplayBombRecord = { position: [30, 40, 11], state: 'planted', carri
 function c4Snapshot(visuals: PlantedC4Visuals) {
   const { position, color, radius, intensity } = visuals.pointLight;
   const sprites = visuals.root.visible ? visuals.root.children.filter((child) => child.visible).map((child) => {
+    // oxlint-disable-next-line typescript/no-unsafe-class-instance-assignment -- PlantedC4Visuals root children are its sprite Meshes; Object3D is wider than the real child type
     const mesh = child as Mesh<PlaneGeometry, ShaderMaterial>;
     return {
       position: mesh.position.toArray(), rotation: mesh.quaternion.toArray(), scale: mesh.scale.toArray(),
@@ -91,7 +92,7 @@ describe('PlantedC4Visuals', () => {
     expect(peak.light.radius).toBeGreaterThan(lit.light.radius);
     visuals.update(exploded, detonation + 14, TICK_RATE, PLANT, detonation);
     const tail = c4Snapshot(visuals);
-    expect(tail.sprites[0]!.scale[0]).toBeGreaterThan(peak.sprites[0]!.scale[0]!);
+    expect(tail.sprites[0]!.scale[0]).toBeGreaterThan(peak.sprites[0]!.scale[0]);
     expect(tail.light.intensity).toBeLessThan(peak.light.intensity);
     visuals.update(exploded, detonation + 42, TICK_RATE, PLANT, detonation);
     expect(c4Snapshot(visuals)).toEqual(first);
@@ -115,6 +116,7 @@ function frame(tick: number, players: ReplayPlayerRecord[] = [], projectiles: Re
 }
 
 function trailMeshes(trails: GrenadeFlightTrails): InstancedMesh[] {
+  // oxlint-disable-next-line typescript/no-unsafe-class-instance-assignment -- GrenadeFlightTrails root holds only InstancedMesh trail batches; Object3D[] is wider than the real children
   return trails.root.children as InstancedMesh[];
 }
 
@@ -149,8 +151,8 @@ describe('GrenadeFlightTrails', () => {
     let earliestX = Infinity;
     for (let i = 0; i < embers!.count; i += 1) {
       embers!.getMatrixAt(i, matrix);
-      lowest = Math.min(lowest, matrix.elements[13]!);
-      earliestX = Math.min(earliestX, matrix.elements[12]!);
+      lowest = Math.min(lowest, matrix.elements[13]);
+      earliestX = Math.min(earliestX, matrix.elements[12]);
     }
     expect(lowest).toBeLessThan(12);
     expect(earliestX).toBeGreaterThan(24);

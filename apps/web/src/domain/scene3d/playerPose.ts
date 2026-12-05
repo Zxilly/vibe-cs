@@ -191,9 +191,9 @@ export function createPoseRig(kit: NativePlayerKit): PoseRig {
   const aimChain = ([
     ['spine_0', 0.30, 0.40], ['spine_1', 0.22, 0.25], ['spine_2', 0.18, 0.20], ['spine_3', 0.12, 0.15],
     ['neck_0', 0.10, 0.08], ['head_0', 0.08, 0.06],
-  ] as const).flatMap(([name, pitch, yaw]) => {
+  ] satisfies readonly (readonly [string, number, number])[]).flatMap(([name, pitch, yaw]) => {
     const bone = index.get(name);
-    return bone === undefined ? [] : [{ bone, pitch: Number(pitch), yaw: Number(yaw) }];
+    return bone === undefined ? [] : [{ bone, pitch, yaw }];
   });
   // The arms inherit the spine chain, while the neck and head track independently above it.
   if (aimChain.length === 1) aimChain[0] = { bone: aimChain[0]!.bone, pitch: 0.82, yaw: 1 };
@@ -551,7 +551,7 @@ export function playerMotion(rig: PoseRig, frames: readonly ReplayFrameRecord[],
     for (const player of frame.players) {
       if (player.weapon_item !== null) items.add(player.weapon_item);
       let own = samples.get(player.id);
-      if (own === undefined) { own = new Array(count); samples.set(player.id, own); }
+      if (own === undefined) { own = Array.from<ReplayPlayerRecord | undefined>({ length: count }); samples.set(player.id, own); }
       own[index] = player;
     }
     for (const fire of frame.weapon_fires ?? []) {
@@ -1427,6 +1427,7 @@ export interface WeaponTracks {
 }
 
 function decodeTrack(track: PlayerPoseTrack): void {
+  // oxlint-disable-next-line typescript/no-meaningless-void-operator -- reading the lazy pose getter decodes the track ahead of playback
   void track.pose;
   for (const child of track.secondary) decodeTrack(child);
 }
@@ -1694,7 +1695,7 @@ export function posePlayer(buffers: PoseBuffers, input: PoseInput): void {
   const speed = Math.hypot(vx, vy);
   const moving = smoothstep(MOVE_START, MOVE_FULL, speed);
   const running = runningWeight(clips, speed);
-  const actionCover = useAction(buffers, clips, input.action ?? null, poseClass, duck);
+  const actionCover = layerAction(buffers, clips, input.action ?? null, poseClass, duck);
   const base = 1 - actionCover;
   let standing = (1 - duck) * (1 - moving);
   let crouching = duck * (1 - moving);
@@ -1749,7 +1750,7 @@ const CROUCHED_ACTIONS = {
   jump: 'jumpCrouch', plant: 'plantCrouch', defuse: 'defuseCrouch',
 } as const;
 
-function useAction(buffers: PoseBuffers, clips: ClassClips, action: ActionSample | null, poseClass: PoseClass, duck: number): number {
+function layerAction(buffers: PoseBuffers, clips: ClassClips, action: ActionSample | null, poseClass: PoseClass, duck: number): number {
   if (action === null) return 0;
   const { kind, age } = action;
   // Blindness is recorded in the replay, but the full-body flash clip

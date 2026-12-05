@@ -26,6 +26,23 @@ describe('csgo_water_fancy 5c-2', () => {
     expect(MAP_WATER_GLSL).toContain('return mix(fallback, hit * waterSSRTrace.w, confidence)');
     expect(MAP_WATER_GLSL).toContain('clamp(distanceFactor, 0.0, 0.35)), vec2(0.5))) * 6.0');
   });
+
+  it('reflects the cube, sky and SSR about the same stretched wave normal', () => {
+    const helper = MAP_WATER_GLSL.indexOf('vec3 waterReflectionNormal(vec3 n)');
+    expect(helper).toBeGreaterThan(MAP_WATER_GLSL.indexOf('#else'));
+    expect(helper).toBeLessThan(MAP_WATER_GLSL.indexOf('#if defined(MAP_WATER_SSR) && defined(MAP_WATER_OPAQUE_SCENE)'));
+    expect(MAP_WATER_GLSL).toContain('reflect(normalize(position), mat3(viewMatrix) * waterReflectionNormal(n))');
+    expect(MAP_WATER_GLSL).toContain('vec3 direction = reflect(-view, waterReflectionNormal(n));');
+  });
+
+  it('draws 3D-skybox water opaque over a fixed column', () => {
+    const column = MAP_WATER_GLSL.indexOf('float column = 1.0;');
+    const opened = MAP_WATER_GLSL.lastIndexOf('#ifdef MAP_WATER_SKY_COPY', column);
+    expect(opened).toBeGreaterThan(-1);
+    expect(MAP_WATER_GLSL.slice(opened, column)).not.toMatch(/#(?:else|endif)/u);
+    const tail = MAP_WATER_GLSL.lastIndexOf('#ifdef MAP_WATER_SKY_COPY');
+    expect(MAP_WATER_GLSL.indexOf('return vec4(mapTonemap(colour), 1.0);', tail)).toBeGreaterThan(tail);
+  });
 });
 
 describe('csgo_water flow normals 19-4', () => {

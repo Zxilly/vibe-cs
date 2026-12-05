@@ -2,8 +2,8 @@
 // The fullscreen programs come from the CS2 1.42.0.1 PC pixel shaders.
 import {
   BufferGeometry, Float32BufferAttribute, GLSL3, HalfFloatType, LinearFilter,
-  Mesh, NoBlending, OrthographicCamera, RawShaderMaterial, Scene, Texture,
-  Vector2, Vector3, WebGLRenderer, WebGLRenderTarget,
+  Mesh, NoBlending, OrthographicCamera, RawShaderMaterial, Scene, type Texture,
+  Vector2, Vector3, type WebGLRenderer, WebGLRenderTarget,
 } from 'three';
 import type { MapBloom } from '../../data/mapSceneBinary';
 import { bloomFilterShader, bloomThresholdShader } from './sourceBloomShader';

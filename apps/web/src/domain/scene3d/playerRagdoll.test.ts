@@ -97,7 +97,7 @@ describe('articulated ragdoll', () => {
     const ticks = [0, 0.0125, 0.2, 0.83, 1.4, 1.5, 25];
     const forward = ticks.map((time) => sample(first, time));
     const scratch = new Float64Array(positions.length);
-    for (const time of [...ticks].reverse()) {
+    for (const time of ticks.toReversed()) {
       sampleRagdoll(second, time, scratch);
       expect(scratch).toEqual(forward[ticks.indexOf(time)]);
     }
@@ -124,7 +124,7 @@ describe('articulated ragdoll', () => {
       const start = performance.now();
       simulateRagdoll(rig, launch);
       return performance.now() - start;
-    }).sort((a, b) => a - b);
+    }).toSorted((a, b) => a - b);
     expect(samples[30]!).toBeLessThanOrEqual(2);
   });
 });

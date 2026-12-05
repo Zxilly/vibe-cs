@@ -31,7 +31,7 @@ const MATERIAL = {
 const LIGHTING = {
   sunDirection: [0, 0, 1], sunColor: [3, 2, 1], lightmap: null, bloom: null, colorCorrection: null,
   localIbl: null, fog: { gradient: null, cubemap: null },
-  exposure: { enabled: true, min: 0.7, max: 1.8, speedUp: 1.25, speedDown: 2, biasScale: 2, metering: null },
+  exposure: { enabled: true, min: 0.7, max: 1.8, speedUp: 1.25, speedDown: 2, biasScale: 2, compensation: 1, metering: null },
   tonemap: { scale: 2, shoulder: 0.15, linearStrength: 0.5, linearAngle: 0.1, toeStrength: 0.2, toeNum: 0.02, toeDen: 0.3, white: 4 },
 };
 
@@ -85,7 +85,7 @@ describe('VMSC map scene', () => {
     const data = scene((manifest) => { manifest.batches[0]!['normals'] = BINARY_BYTES; }, 'VMSC', 13, 8);
     new Uint8Array(data).set([254, 254, 255, 255, 191, 127], data.byteLength - 8);
     expect([...decodeMapScene(data).batches[0]!.normals!]).toEqual([254, 254, 255, 255, 191, 127]);
-    expect(() => decodeMapScene(data.slice(0, -3))).toThrow();
+    expect(() => decodeMapScene(data.slice(0, -3))).toThrow('地图文件无效');
   });
 
   it('reads directional blocks, valid probe slices and fog', () => {
@@ -113,9 +113,9 @@ describe('VMSC map scene', () => {
     expect(lighting.localIbl?.mips.map(({ edge }) => edge)).toEqual([64, 32, 16, 8]);
     expect(lighting.localIbl?.mips[0]?.data.buffer).toBe(bytes);
     expect(lighting.fog?.gradient?.height).toEqual([20, 200, 2]);
-    expect(() => decodeMapScene(make(1))).toThrow();
-    expect(() => decodeMapScene(make(0, 2))).toThrow();
-    expect(() => decodeMapScene(bytes.slice(0, -4))).toThrow();
+    expect(() => decodeMapScene(make(1))).toThrow('地图文件无效');
+    expect(() => decodeMapScene(make(0, 2))).toThrow('地图文件无效');
+    expect(() => decodeMapScene(bytes.slice(0, -4))).toThrow('地图文件无效');
   });
 
   it('rejects a malformed detail slot or missing BRDF bytes', () => {
@@ -128,9 +128,9 @@ describe('VMSC map scene', () => {
       value.materials[0]!['response'] = { ...MATERIAL.response, detail: [{ ...detail, ...change }] };
     });
     expect(decodeMapScene(withDetail({})).materials[0]!.response?.detail).toEqual([detail]);
-    expect(() => decodeMapScene(withDetail({ normal: 1 }))).toThrow();
-    expect(() => decodeMapScene(withDetail({ layer: 1 }))).toThrow();
-    expect(() => decodeMapScene(scene((value) => { value.environment_brdf = 88; }))).toThrow();
+    expect(() => decodeMapScene(withDetail({ normal: 1 }))).toThrow('地图文件无效');
+    expect(() => decodeMapScene(withDetail({ layer: 1 }))).toThrow('地图文件无效');
+    expect(() => decodeMapScene(scene((value) => { value.environment_brdf = 88; }))).toThrow('地图文件无效');
   });
 
   it('reads the irradiance cube faces and sunlight directly from the Rust sidecar', () => {
@@ -144,14 +144,14 @@ describe('VMSC map scene', () => {
     const changed = text.replace(/"sun":(\d+)/, (_, offset: string) => '"sun":' + '0'.padEnd(offset.length));
     expect(changed).not.toBe(text);
     manifest.set(new TextEncoder().encode(changed));
-    expect(() => decodeMapLightProbes(aliased)).toThrow();
+    expect(() => decodeMapLightProbes(aliased)).toThrow('Invalid asset container');
     const extended = new Uint8Array(buffer.byteLength + 4);
     extended.set(new Uint8Array(buffer));
-    expect(() => decodeMapLightProbes(extended.buffer)).toThrow();
+    expect(() => decodeMapLightProbes(extended.buffer)).toThrow('Invalid asset container');
     expect(volume!.sun.buffer).toBe(buffer);
     expect(volume!.irradiance.buffer).toBe(buffer);
     expect(volume!.irradiance.length).toBe(6 * volume!.dimensions.reduce((a, b) => a * b, 1));
-    expect(() => decodeMapLightProbes(buffer.slice(0, buffer.byteLength - 8))).toThrow();
+    expect(() => decodeMapLightProbes(buffer.slice(0, buffer.byteLength - 8))).toThrow('Invalid asset container');
   });
 
   it('keeps the normal and AO coordinates independent and validates their channels', () => {
@@ -169,20 +169,21 @@ describe('VMSC map scene', () => {
 
   it('requires the five weights and linear RGB tints of authored bloom', () => {
     const params = { addStrength: 0, screenStrength: 0.125, blurStrength: 0,
-      threshold: 1, thresholdWidth: 0, weights: [0.1, 0.1, 0.2, 0.2, 0.4], tints: Array(5).fill([1, 1, 1]) };
+      threshold: 1, thresholdWidth: 0, weights: [0.1, 0.1, 0.2, 0.2, 0.4], tints: Array.from({ length: 5 }, () => [1, 1, 1]) };
     const read = (bloom: unknown) => decodeMapScene(scene((value) => { value.lighting = { ...LIGHTING, bloom }; })).lighting.bloom;
     expect(read(null)).toBeNull();
     expect(read(params)).toEqual(params);
-    for (const change of [{ weights: [1, 1, 1, 1] }, { tints: [[1, 1, 1]] }, { tints: Array(5).fill([1, 1]) },
-      { threshold: null }]) expect(() => read({ ...params, ...change })).toThrow();
+    for (const change of [{ weights: [1, 1, 1, 1] }, { tints: [[1, 1, 1]] }, { tints: Array.from({ length: 5 }, () => [1, 1]) },
+      { threshold: null }]) expect(() => read({ ...params, ...change })).toThrow('地图文件无效');
   });
 
   it('requires an authored exposure descriptor with ordered positive bounds and valid rates', () => {
     const read = (exposure: unknown) => decodeMapScene(scene((value) => { value.lighting = { ...LIGHTING, exposure }; })).lighting.exposure;
     expect(read(LIGHTING.exposure)).toEqual(LIGHTING.exposure);
-    expect(() => read(undefined)).toThrow();
-    for (const change of [{ enabled: 1 }, { min: 0 }, { max: 0.6 }, { speedUp: -1 }, { speedDown: null }, { biasScale: 0 }]) {
-      expect(() => read({ ...LIGHTING.exposure, ...change })).toThrow();
+    expect(() => read(undefined)).toThrow('地图文件无效');
+    for (const change of [{ enabled: 1 }, { min: 0 }, { max: 0.6 }, { speedUp: -1 }, { speedDown: null }, { biasScale: 0 },
+      { compensation: 0 }, { compensation: undefined }]) {
+      expect(() => read({ ...LIGHTING.exposure, ...change })).toThrow('地图文件无效');
     }
   });
 
@@ -191,7 +192,7 @@ describe('VMSC map scene', () => {
       value.lighting = { ...LIGHTING, colorCorrection: { size, data } };
     }));
     for (const [size, offset] of [[0, 0], [2.5, 0], [32, 0], [1, 1], [1, 256]] as const)
-      expect(() => read(size, offset)).toThrow();
+      expect(() => read(size, offset)).toThrow('地图文件无效');
   });
 
   it('decodes contiguous opaque sections and rejects gaps, overlays, or invalid bounds', () => {
@@ -285,7 +286,7 @@ describe('VMSC map scene', () => {
     expect(() => decodeMapScene(scene(undefined, 'VMSC', 12))).toThrow('地图文件无效');
     const whole = scene();
     // The last two bytes are alignment padding that no view covers.
-    for (let length = 0; length < whole.byteLength - 2; length += 1) expect(() => decodeMapScene(whole.slice(0, length))).toThrow();
+    for (let length = 0; length < whole.byteLength - 2; length += 1) expect(() => decodeMapScene(whole.slice(0, length))).toThrow('地图文件无效');
     const oversized = scene();
     new DataView(oversized).setUint32(8, 0xfffffffc, true);
     expect(() => decodeMapScene(oversized)).toThrow('地图文件无效');
@@ -295,8 +296,11 @@ describe('VMSC map scene', () => {
     const path = new URL('../../../../crates/source-assets/tests/fixtures/map_scene.vmsc', import.meta.url);
     const golden = () => Uint8Array.from(readFileSync(path)).buffer;
 
+    // oxlint-disable-next-line typescript/no-explicit-any -- each case rewrites a deep member of the parsed golden manifest JSON in place; the decoder under test is what validates it
+    type GoldenEdit = (value: any) => void;
+
     /** The golden artifact with its manifest edited; the binary section is untouched. */
-    function edited(change: (value: any) => void): ArrayBuffer {
+    function edited(change: GoldenEdit): ArrayBuffer {
       const source = new Uint8Array(golden());
       const length = new DataView(source.buffer).getUint32(8, true);
       const value = JSON.parse(new TextDecoder().decode(source.subarray(16, 16 + length))) as unknown;
@@ -348,7 +352,7 @@ describe('VMSC map scene', () => {
     });
 
     it('rejects invalid prop identity, transforms and batch views', () => {
-      const changes: ((value: any) => void)[] = [
+      const changes: GoldenEdit[] = [
         (value) => { delete value.dynamic_props; },
         (value) => { value.dynamic_props.push(value.dynamic_props[0]); },
         (value) => { value.dynamic_props[0].kind = 'door'; },
@@ -405,7 +409,7 @@ describe('VMSC map scene', () => {
       expect(lighting.colorCorrection?.size).toBe(2);
       expect(lighting.colorCorrection?.data).toEqual(Uint8Array.from({ length: 32 }, (_, i) => i));
       expect(lighting.colorCorrection?.data.buffer).toBe(buffer);
-      expect(lighting.exposure).toEqual({ enabled: true, min: 0.5, max: 1.8, speedUp: 1.25, speedDown: 2, biasScale: 2, metering: null });
+      expect(lighting.exposure).toEqual({ enabled: true, min: 0.5, max: 1.8, speedUp: 1.25, speedDown: 2, biasScale: 2, compensation: 0.5, metering: null });
       expect(lighting.bloom).toEqual({ addStrength: 0.25, screenStrength: 0.5, blurStrength: 0.125,
         threshold: 1, thresholdWidth: 1.5, weights: [0.1, 0.2, 0.3, 0.15, 0.25],
         tints: [[1, 0.75, 0.5], [0.5, 0.75, 1], [1, 1, 1], [1, 1, 1], [1, 1, 1]] });
@@ -426,7 +430,7 @@ describe('VMSC map scene', () => {
       }
     });
 
-    it.each<[string, (value: any) => void]>([
+    it.each<[string, GoldenEdit]>([
       ['a lightmap of the wrong encoding', (value) => { value.lighting.lightmap.irradiance = 0; }],
       ['a shadow that is not BC4 or BC7', (value) => { value.lighting.lightmap.shadow = value.lighting.lightmap.irradiance; }],
       ['a lightmap with two levels', (value) => {

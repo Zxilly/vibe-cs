@@ -135,7 +135,7 @@ export function incendiaryIgnitionSpray(glows: Glow[], record: ReplayProjectileR
       birth[1] + movement(seconds, vy, 0, sprayDamping),
       birth[2] + movement(seconds, vz, accel, sprayDamping),
     ];
-    const contactKey = `${key}:${record.position}:${heading}`;
+    const contactKey = `${key}:${record.position.join(',')}:${heading}`;
     const position = sheets.layout.ignitionPosition(contactKey, 1, age, positionAt);
     const previous = sheets.layout.ignitionPosition(contactKey, 1, Math.max(0, age - 0.125), positionAt);
     const dx = position[0] - previous[0], dy = position[1] - previous[1], dz = position[2] - previous[2];

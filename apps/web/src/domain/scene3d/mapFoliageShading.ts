@@ -83,18 +83,12 @@ vec2 mapFoliageVertexResponse() {
 `;
 
 export const FOLIAGE_TRANSMISSION_GLSL = `
-#ifdef MAP_FOLIAGE_PROBES
-vec4 mapFoliageProbeLight(vec4 baked, vec3 normal) {
-  vec4 light = baked;
-  if (actorProbeBoxCount > 0) light = sampleDirectionalActorProbe(mapWorldPosition(), normal);
-  return light;
-}
-#endif
 #ifdef MAP_FOLIAGE_TRANSMISSIVE
   #ifndef MAP_FOLIAGE_TRANSMISSIVE_ALBEDO
     uniform sampler2D foliageTransmissiveMap;
   #endif
-vec3 mapFoliageTransmission(vec3 albedo, vec3 normal, float bakedSun) {
+// localLight is the run-time lights' transmitted irradiance from mapLocalContribution.
+vec3 mapFoliageTransmission(vec3 albedo, vec3 normal, float bakedSun, vec3 localLight) {
   #ifdef MAP_FOLIAGE_TRANSMISSIVE_ALBEDO
     vec3 transmissiveColor = albedo;
   #else
@@ -104,8 +98,8 @@ vec3 mapFoliageTransmission(vec3 albedo, vec3 normal, float bakedSun) {
   #ifndef MAP_FOLIAGE_BAKED_TRANSMISSIVE_SHADOWS
     bakedSun = mapSunVisibility(bakedSun, backlit, normal);
   #endif
-  vec3 light = backlit * sunColor * bakedSun;
-  #ifdef MAP_FOLIAGE_PROBES
+  vec3 light = backlit * sunColor * bakedSun + localLight;
+  #ifdef MAP_PIXEL_PROBES
     if (actorProbeBoxCount > 0) light += sampleDirectionalActorProbe(mapWorldPosition(), -normal).rgb;
   #endif
   return light * transmissiveColor;

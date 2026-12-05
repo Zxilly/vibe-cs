@@ -9,7 +9,7 @@ import { SourceExposure } from './sourceExposure';
 
 const lighting: MapLighting = {
   sunColor: [1, 1, 1], sunDirection: [0, 1, 0], colorCorrection: null, bloom: null, lightmap: null,
-  exposure: { enabled: false, min: 1, max: 1, speedUp: 0, speedDown: 0, biasScale: 1 },
+  exposure: { enabled: false, min: 1, max: 1, speedUp: 0, speedDown: 0, biasScale: 1, compensation: 1 },
   tonemap: { scale: 2.8, shoulder: 0.15, linearStrength: 0.5, linearAngle: 0.1,
     toeStrength: 0.2, toeNum: 0.02, toeDen: 0.3, white: 4 },
 };
@@ -78,7 +78,7 @@ it('shares one opaque color and depth resolve between water and the other depth 
   const prepareTransparency = vi.fn();
   post.begin(renderer, 8, 6);
   const drawTarget = renderer.getRenderTarget();
-  vi.mocked(renderer.render).mockImplementationOnce(() => {
+  vi.mocked(renderer).render.mockImplementationOnce(() => {
     const capture = scene.getObjectByName('Opaque scene capture') as Mesh<BufferGeometry, MeshBasicMaterial>;
     capture.onBeforeRender(renderer, scene, camera, capture.geometry, capture.material, new Group());
   });
@@ -157,7 +157,7 @@ it('runs AO once before metering and bloom and keeps their original HDR input', 
   expect(draws).toHaveBeenCalledTimes(4);
   expect([estimate, horizontal, vertical, exposure.mock.invocationCallOrder[0],
     bloom.mock.invocationCallOrder[0], composite]).toEqual(
-    [...draws.mock.invocationCallOrder, ...exposure.mock.invocationCallOrder, ...bloom.mock.invocationCallOrder].sort((a, b) => a - b),
+    [...draws.mock.invocationCallOrder, ...exposure.mock.invocationCallOrder, ...bloom.mock.invocationCallOrder].toSorted((a, b) => a - b),
   );
   expect(exposure.mock.calls[0]?.[1]).toBe(source);
   expect(bloom.mock.calls[0]?.[1]).toBe(source);

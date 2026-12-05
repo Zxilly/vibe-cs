@@ -28,7 +28,7 @@ type Placement = { x: number; y: number; z: number; index: number; probe: MapLig
  * to the outer texel centres isolates neighboring volumes without gutters. */
 function packBoxes(probes: readonly MapLightProbe[]) {
   const sorted = probes.map((probe, index) => ({ probe, index }))
-    .sort((a, b) => b.probe.dimensions[2] - a.probe.dimensions[2] || b.probe.dimensions[1] - a.probe.dimensions[1]);
+    .toSorted((a, b) => b.probe.dimensions[2] - a.probe.dimensions[2] || b.probe.dimensions[1] - a.probe.dimensions[1]);
   const width = Math.max(...probes.map(({ dimensions }) => dimensions[0]));
   const height = Math.max(...probes.map(({ dimensions }) => dimensions[1]));
   let best: { size: [number, number, number]; cells: number; placements: Placement[] } | undefined;

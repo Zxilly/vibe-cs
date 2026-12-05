@@ -20,6 +20,7 @@ it('binds changing map light selections to compiled world and viewmodel shaders'
   const variants = [undefined, viewmodelLightingUniforms()].map((viewmodel) => {
     const actor = createPlayerMaterial(material, () => new Texture(), world, undefined, viewmodel);
     const shader = { ...ShaderLib.basic, uniforms: {} } as WebGLProgramParametersWithUniforms;
+    // oxlint-disable-next-line typescript/no-unsafe-class-instance-assignment -- onBeforeCompile only patches shader source and uniforms; the renderer argument is an unused stub
     actor.onBeforeCompile(shader, {} as WebGLRenderer);
     expect(shader.uniforms['mapLocalLightCount']!.value).toBe(0);
     expect(shader.uniforms['uDynamicPointCount']).toBe(world.uDynamicPointCount);
@@ -47,6 +48,7 @@ it('shares directional probes and samples the packed roughness, metalness, AO an
   const lookup = vi.fn(() => new Texture());
   const native = createPlayerMaterial(material, lookup, world, undefined, eye);
   const shader = { ...ShaderLib.basic, uniforms: {} } as WebGLProgramParametersWithUniforms;
+  // oxlint-disable-next-line typescript/no-unsafe-class-instance-assignment -- onBeforeCompile only patches shader source and uniforms; the renderer argument is an unused stub
   native.onBeforeCompile(shader, {} as WebGLRenderer);
   expect(lookup.mock.calls).toEqual([[0, true], [1, false], [2, false]]);
   expect(native.defines?.['PLAYER_PACKED_SURFACE']).toBe('');
@@ -67,6 +69,7 @@ it('uses the authored weapon metalness transition and the map BRDF lookup', () =
   const weapon = createPlayerMaterial({ ...material, metalnessTransitionBias: 1.332 }, () => new Texture(),
     world, undefined, undefined, true);
   const shader = { ...ShaderLib.basic, uniforms: {} } as WebGLProgramParametersWithUniforms;
+  // oxlint-disable-next-line typescript/no-unsafe-class-instance-assignment -- onBeforeCompile only patches shader source and uniforms; the renderer argument is an unused stub
   weapon.onBeforeCompile(shader, {} as WebGLRenderer);
   expect(weapon.defines?.['PLAYER_WEAPON']).toBe('');
   expect(shader.uniforms['playerMetalnessTransitionBias']!.value).toBe(1.332);
@@ -95,6 +98,7 @@ it('binds authored holo spectra before evaluating the weapon BRDF', () => {
   const compile = (source: Parameters<typeof createPlayerMaterial>[0], weapon: boolean) => {
     const actor = createPlayerMaterial(source, () => new Texture(), lighting, undefined, undefined, weapon);
     const shader = { ...ShaderLib.basic, uniforms: {} } as WebGLProgramParametersWithUniforms;
+    // oxlint-disable-next-line typescript/no-unsafe-class-instance-assignment -- onBeforeCompile only patches shader source and uniforms; the renderer argument is an unused stub
     actor.onBeforeCompile(shader, {} as WebGLRenderer);
     return { actor, shader };
   };
@@ -128,6 +132,7 @@ it('uses both authored gloss axes and applies masked skin diffuse independently 
     skinScattering: { mask: 4, diffuseFalloff: 5, curvatureScale: 1.5, normalSoftness: [0.4, 0.3, 0.2] },
   }, lookup, playerLightingUniforms());
   const shader = { ...ShaderLib.basic, uniforms: {} } as WebGLProgramParametersWithUniforms;
+  // oxlint-disable-next-line typescript/no-unsafe-class-instance-assignment -- onBeforeCompile only patches shader source and uniforms; the renderer argument is an unused stub
   native.onBeforeCompile(shader, {} as WebGLRenderer);
   expect(lookup.mock.calls).toEqual([[0, true], [1, false], [2, false], [3, false], [4, false], [5, true]]);
   expect(shader.uniforms['playerCurvatureScale']!.value).toBe(1.5);

@@ -1,7 +1,9 @@
 use std::{
-    fs::{self, File, OpenOptions},
+    fs::{self, File, Metadata, OpenOptions},
     io::Read,
+    ops::Deref,
     path::{Path, PathBuf},
+    time::SystemTime,
 };
 
 use same_file::Handle;
@@ -168,8 +170,9 @@ pub struct MapSceneSources {
     pub map_name: String,
     /// Search order: each resource comes from the first package that holds it.
     pub packages: Vec<PathBuf>,
-    /// The package of the world that is the map's 3D skybox, searched before
-    /// `packages` for the skies.
+    /// The world the map's entities name as its 3D skybox.
+    pub sky_map: Option<String>,
+    /// The package of that world, searched before `packages` for the skies.
     pub sky: Option<SkyPackage>,
 }
 
@@ -200,7 +203,32 @@ pub struct Cs2AssetStore {
     installation_root: PathBuf,
     content_root: PathBuf,
     package: Option<VpkArchive>,
+    /// The length and modification time `package` had when it was read.
+    package_stamp: Option<Stamp>,
     limits: VpkLimits,
+}
+
+type Stamp = (u64, SystemTime);
+
+fn stamp(metadata: &Metadata) -> Option<Stamp> {
+    Some((metadata.len(), metadata.modified().ok()?))
+}
+
+/// A package a build reads from: the store's own, or one opened for it.
+pub(crate) enum Package<'a> {
+    Store(&'a VpkArchive),
+    Opened(Box<VpkArchive>),
+}
+
+impl Deref for Package<'_> {
+    type Target = VpkArchive;
+
+    fn deref(&self) -> &VpkArchive {
+        match self {
+            Self::Store(package) => package,
+            Self::Opened(package) => package,
+        }
+    }
 }
 
 impl Cs2AssetStore {
@@ -218,8 +246,11 @@ impl Cs2AssetStore {
         let content_root = find_content_root(&installation_root)
             .ok_or(SourceAssetError::Cs2ContentNotFound(requested_root))?;
         let package_path = content_root.join("pak01_dir.vpk");
+        let mut package_stamp = None;
         let package = match fs::metadata(&package_path) {
             Ok(metadata) if metadata.is_file() => {
+                // Taken before the read: a change in between reads as a change.
+                package_stamp = stamp(&metadata);
                 Some(VpkArchive::open_with_limits(&package_path, limits)?)
             }
             Ok(_) => {
@@ -238,6 +269,7 @@ impl Cs2AssetStore {
             installation_root,
             content_root,
             package,
+            package_stamp,
             limits,
         })
     }
@@ -269,16 +301,59 @@ impl Cs2AssetStore {
         self.package.as_ref()
     }
 
+    /// The package at `path`. The shared game package is not read again while
+    /// its file is as the store read it: CS2 rewrites the directory with every
+    /// update of its archives, and a stale one would read wrong bytes where no
+    /// checksum is checked.
+    pub(crate) fn open_package(&self, path: &Path) -> Result<Package<'_>> {
+        if let Some(package) = &self.package
+            && package.directory_path() == path
+            && self
+                .package_stamp
+                .is_some_and(|read| fs::metadata(path).ok().as_ref().and_then(stamp) == Some(read))
+        {
+            return Ok(Package::Store(package));
+        }
+        let package = VpkArchive::open_with_limits(path, self.limits)?;
+        Ok(Package::Opened(Box::new(package)))
+    }
+
     /// What a map's scene is read from. The map's own package must exist; the
     /// others are listed when they do. Opens the map package, whose entities
     /// name the 3D skybox.
     pub fn map_scene_sources(&self, map_name: &str) -> Result<MapSceneSources> {
         let map_name = normalize_map_name(map_name)?;
         let packages = self.map_scene_package_paths(&map_name)?;
-        let sky = self.sky_package(&packages, &map_name)?;
+        let map_package = self.open_package(&packages[0])?;
+        let sky_map = {
+            let _held = map_package.hold_files();
+            map_render::sky_map_name(&[&*map_package], &map_name)?
+        };
+        self.locate_sources(map_name, packages, sky_map)
+    }
+
+    /// `sources` as they are now, without reading the map package's entities
+    /// again: its skybox is the one they named then. Only an update of the map
+    /// package could name another, and that changes its own fingerprint.
+    pub fn relist_map_scene_sources(&self, sources: &MapSceneSources) -> Result<MapSceneSources> {
+        let packages = self.map_scene_package_paths(&sources.map_name)?;
+        self.locate_sources(sources.map_name.clone(), packages, sources.sky_map.clone())
+    }
+
+    fn locate_sources(
+        &self,
+        map_name: String,
+        packages: Vec<PathBuf>,
+        sky_map: Option<String>,
+    ) -> Result<MapSceneSources> {
+        let sky = match &sky_map {
+            Some(sky) => self.locate_sky(&packages, sky)?,
+            None => None,
+        };
         Ok(MapSceneSources {
             map_name,
             packages,
+            sky_map,
             sky,
         })
     }
@@ -312,21 +387,10 @@ impl Cs2AssetStore {
         Ok(paths)
     }
 
-    /// The 3D skybox is a map of its own: a loose package below the content
-    /// folder for the shipped maps, an entry of the addon package for
-    /// community ones. `None` when the map refers to none or it is not there.
-    fn sky_package(&self, packages: &[PathBuf], map_name: &str) -> Result<Option<SkyPackage>> {
-        let Some(map_package) = packages.first() else {
-            return Ok(None);
-        };
-        let map_package = VpkArchive::open_with_limits(map_package, self.limits)?;
-        let Some(sky) = map_render::sky_map_name(&[&map_package], map_name)? else {
-            return Ok(None);
-        };
-        self.locate_sky(packages, &sky)
-    }
-
-    /// The package of the world filed as `sky`.
+    /// The package of the world filed as `sky`. The 3D skybox is a map of its
+    /// own: a loose package below the content folder for the shipped maps, an
+    /// entry of the addon package for community ones. `None` when it is not
+    /// there.
     fn locate_sky(&self, packages: &[PathBuf], sky: &str) -> Result<Option<SkyPackage>> {
         let entry = format!("maps/{sky}.vpk");
         let loose = entry
@@ -343,10 +407,7 @@ impl Cs2AssetStore {
             Err(error) => return Err(SourceAssetError::io(&loose, error)),
         }
         for (package, path) in packages.iter().enumerate() {
-            if VpkArchive::open_with_limits(path, self.limits)?
-                .entry(&entry)?
-                .is_some()
-            {
+            if self.open_package(path)?.entry(&entry)?.is_some() {
                 return Ok(Some(SkyPackage::Nested { package, entry }));
             }
         }
@@ -681,7 +742,7 @@ mod tests {
     use super::*;
     use crate::{
         SourceAssetError,
-        test_support::{TestEntry, TestLocation, write_vpk},
+        test_support::{TestEntry, TestLocation, build_vpk, write_vpk},
     };
 
     #[test]
@@ -728,12 +789,58 @@ mod tests {
         let sources = MapSceneSources {
             map_name: "de_x".to_owned(),
             packages: packages.to_vec(),
+            sky_map: Some("de_x_skybox".to_owned()),
             sky: found,
         };
         assert_eq!(
             sources.files().collect::<Vec<_>>(),
             [packages[0].as_path(), expected.as_path()]
         );
+
+        // Listed again, the skybox it named is found where it is now. With the
+        // skybox loose, the map package, which is no package here, is not opened.
+        let relisted = store
+            .relist_map_scene_sources(&MapSceneSources {
+                sky: None,
+                ..sources
+            })
+            .expect("relisted");
+        assert_eq!(relisted.sky, Some(SkyPackage::Loose(expected)));
+        assert_eq!(
+            relisted.packages[0],
+            fs::canonicalize(&map).expect("canonical")
+        );
+    }
+
+    #[test]
+    fn reuses_its_game_package_until_the_file_changes() {
+        let root = tempdir().expect("temporary install");
+        let content = root.path().join("game/csgo");
+        fs::create_dir_all(content.join("maps")).expect("directories");
+        let entry = |name| [TestEntry::new(name, b"", b"x", TestLocation::Inline)];
+        write_vpk(&content.join("pak01_dir.vpk"), &entry("a.txt"));
+        fs::write(
+            content.join("maps/de_x.vpk"),
+            build_vpk(&entry("b.txt")).directory,
+        )
+        .expect("map");
+        let store = Cs2AssetStore::open(root.path()).expect("store");
+        let shared = fs::canonicalize(content.join("pak01_dir.vpk")).expect("canonical");
+        let map = store.map_package_path("de_x").expect("map");
+        assert!(matches!(
+            store.open_package(&shared).expect("shared"),
+            Package::Store(_)
+        ));
+        assert!(matches!(
+            store.open_package(&map).expect("map"),
+            Package::Opened(_)
+        ));
+
+        // An update rewrites the directory: what the store read is stale.
+        write_vpk(&content.join("pak01_dir.vpk"), &entry("longer.txt"));
+        let updated = store.open_package(&shared).expect("updated");
+        assert!(matches!(updated, Package::Opened(_)));
+        assert!(updated.entry("longer.txt").expect("path").is_some());
     }
 
     #[test]
@@ -818,6 +925,8 @@ mod tests {
                 .bytes,
             b"VTEXcompiled"
         );
+        // The game's archives are not kept open against its updater.
+        assert_eq!(store.package().expect("game package").open_files(), 0);
     }
 
     #[test]

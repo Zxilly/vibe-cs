@@ -11,10 +11,10 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use super::super::ResolvedMaterial;
+use super::super::{Params, ResolvedMaterial, read_compiled_resource};
 use crate::{
     AlphaMode, Cs2AssetStore, Kv3Value, Resource, SourceAssetError, SurfaceMaterial, VpkArchive,
-    VtexEncoding, VtexMipChain, decode_kv3, decode_vtex_mip_chain, read_compiled_resource,
+    VtexEncoding, VtexMipChain, decode_kv3, decode_vtex_mip_chain,
 };
 
 /// The material as map assembly resolves it.
@@ -185,6 +185,54 @@ fn dump_samples(
     }
 }
 
+/// The colour that light from behind an `F_TRANSMISSIVE_BACKFACE_NDOTL`
+/// surface takes: its base colour only under `F_USE_ALBEDO_FOR_TRANSMISSIVE`,
+/// otherwise its own texture (VRF `surface_material.slang`
+/// `ApplyTransmissiveColor`). Prints how it is read, its flags, and both
+/// textures' linear averages.
+fn report_transmissive(packages: &[&VpkArchive], surfaces: &BTreeMap<String, SurfaceMaterial>) {
+    let average = |texture: Option<&str>| {
+        texture.and_then(|name| {
+            read_compiled_resource(packages, name)
+                .and_then(|bytes| decode_vtex_mip_chain(&bytes, 64))
+                .ok()
+                .map(|chain| chain.reflectivity)
+        })
+    };
+    println!(
+        "F_TRANSMISSIVE_BACKFACE_NDOTL materials (as read, albedo flag, colour correction, base texture and average, transmissive texture and average):"
+    );
+    for (material, surface) in surfaces {
+        let bytes = read_compiled_resource(packages, material).expect("material");
+        let data = decode_kv3(
+            Resource::parse(&bytes)
+                .expect("material container")
+                .required(*b"DATA")
+                .expect("DATA")
+                .data,
+        )
+        .expect("material DATA");
+        let params = Params(&data);
+        if !params.flag("F_TRANSMISSIVE_BACKFACE_NDOTL").expect("flag") {
+            continue;
+        }
+        let texture = params
+            .texture("g_tTransmissiveColor")
+            .expect("texture parameter");
+        println!(
+            "  {material}: {:?} {} {} {:?} {:?} {texture:?} {:?}",
+            surface.transmissive,
+            params.flag("F_USE_ALBEDO_FOR_TRANSMISSIVE").expect("flag"),
+            params
+                .flag("g_bApplyColorCorrectionToTransmissiveColor")
+                .expect("flag"),
+            surface.color_texture,
+            average(surface.color_texture.as_deref()),
+            average(texture),
+        );
+    }
+}
+
 #[derive(Default)]
 struct TextureTotals {
     textures: usize,
@@ -230,8 +278,8 @@ fn cover_map(root: &Path, name: &str) {
                     ("tinted", surface.tint.iter().any(|channel| *channel < 1.0)),
                     (
                         "transformed coordinates",
-                        surface.uv_scale.map(f32::to_bits) != [1.0_f32.to_bits(); 2]
-                            || surface.uv_offset.map(f32::to_bits) != [0; 2],
+                        surface.uv.map(f32::to_bits)
+                            != [1.0_f32, 0.0, 0.0, 0.0, 1.0, 0.0].map(f32::to_bits),
                     ),
                     ("partial opacity", surface.opacity < 1.0),
                 ] {
@@ -254,6 +302,7 @@ fn cover_map(root: &Path, name: &str) {
     alphas.print("alpha modes");
     traits.print("surface traits");
     println!("material failures: {failures:#?}");
+    report_transmissive(&packages, &surfaces);
 
     let textures = surfaces
         .values()

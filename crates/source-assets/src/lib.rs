@@ -1,8 +1,12 @@
 //! Bounded, read-only access to locally installed Source 2 assets.
 //!
 //! The crate parses the documented VPK version 2 directory format without
-//! invoking game tools. Every archive offset, path, allocation, and checksum
-//! is validated before bytes are returned to callers. A bounded two-dimensional
+//! invoking game tools. Every archive offset, path and allocation is validated
+//! before bytes are returned to callers, and so is the checksum of every entry
+//! read whole; a map's textures and lightmaps are read only as far as their kept
+//! levels, which a checksum of the whole entry cannot cover. One of them that
+//! cannot be decoded is read whole after all, so that damage is told from a
+//! texture that cannot be used. A bounded two-dimensional
 //! compiled-texture subset converts verified radar assets into browser images;
 //! unsupported texture formats are reported instead of guessed.
 //! [`build_map_scene`] turns a map's render geometry, entity props, materials,
@@ -28,6 +32,7 @@ mod material;
 mod meshopt;
 mod overview;
 mod resource;
+mod vector;
 mod vpk;
 mod vtex;
 
@@ -50,12 +55,15 @@ pub use map_scene::{
 #[cfg(test)]
 use material::ColorAdjust;
 pub use material::SkipReason;
-use material::{AlphaMode, SurfaceMaterial, read_compiled_resource};
+use material::{AlphaMode, SurfaceMaterial};
 pub use overview::*;
 use resource::Resource;
 pub use vpk::*;
 pub use vtex::*;
-use vtex::{decode_vtex_atlas_chain, read_vtex_cube};
+use vtex::{
+    VtexCubeFormat, decode_vtex_atlas_chain, decode_vtex_mask_chain, decode_vtex_mip_chain,
+    read_vtex_cube,
+};
 
 #[cfg(test)]
 mod test_support;

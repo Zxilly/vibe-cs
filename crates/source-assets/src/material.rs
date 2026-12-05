@@ -6,25 +6,35 @@
 //! See ../licenses/ValveResourceFormat-MIT.txt. Which shaders and parameter
 //! names occur was surveyed over the installed competitive maps.
 //!
-//! Modelled: the base colour, the further layers of the blend shaders and
-//! their decal textures, water, sprite atlas animation and constant scrolling.
-//! Not applied: detail textures, normal maps, wetness, the edge effects of
-//! environment layers, vertex colours outside environment blends, the colour
-//! correction of single-layer environment and foliage materials, texture
-//! coordinate rotation outside blends, address modes, self illumination, scroll
-//! that a dynamic expression computes, the masks of effect sheets, foliage
-//! sway, the light a glass pane lets through, and the slight alpha fade of
-//! translucent overlays.
+//! Modelled: the base colour and its coordinate transform, the further layers
+//! of the blend shaders and their decal textures, single-layer environment
+//! materials as one height layer, water, sprite atlas animation and constant
+//! scrolling, self illumination, the colour boost of effect sheets, the texture
+//! colour adjustment of static overlays and foliage, the light foliage and
+//! cloth let through from behind, the vertex fade of opaque surfaces and the
+//! depth state. Not applied: detail textures, normal maps, wetness, vertex
+//! colours outside environment materials, address modes, self illumination on
+//! the second coordinate set,
+//! scroll that a dynamic expression computes, the masks, fresnel and distance
+//! fade of effect sheets, foliage sway, the light a glass pane lets through,
+//! and the slight alpha fade of translucent overlays.
+
+use serde::{Deserialize, Serialize};
 
 use crate::{
-    Kv3Value, Result, SourceAssetError, VpkArchive,
-    map_scene::{Animation, Blend, Water},
+    Kv3Value, Result, SourceAssetError,
+    map_scene::{Affine, Animation, Blend, ColorMatrix, SelfIllum, Water},
 };
 
 mod blend;
+mod compiled;
 mod water;
 
 pub(crate) use blend::ColorAdjust;
+pub(crate) use compiled::{decode_compiled_texture, read_compiled_resource};
+
+/// The shader of effect sheets, such as haze and glow cards.
+const EFFECTS: &str = "csgo_effects";
 
 /// How a surface combines with what is behind it. The colour texture's alpha
 /// is opacity for every mode but [`AlphaMode::Opaque`], where it holds other
@@ -45,6 +55,27 @@ pub(crate) enum AlphaMode {
     /// `2 * destination * mix(0.5, colour, alpha)` with the colour left sRGB
     /// encoded, so that mid grey changes nothing.
     Mod2x,
+}
+
+/// How fog meets a surface: each shader picks it, whatever its blend
+/// (VRF `common/surface_shading.slang` `FinishSurface`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum FogMode {
+    /// The colour takes the fog's colour, before the blend mode mixes it by
+    /// alpha.
+    Tint,
+    /// The colour keeps; the alpha fades by what the fog lets through.
+    Fade,
+    /// A mod2x factor fades towards its neutral grey (`ApplyFogMod2x`).
+    Mod2x,
+    /// A mod2x factor is mixed towards its neutral grey by alpha first, then
+    /// takes the fog's colour, and the blend mode mixes nothing more
+    /// (`csgo_unlitgeneric` blend mode 3).
+    Premixed,
+    /// A glass pane: its colour is tinted and the light it lets through fades
+    /// (`FogGlass`).
+    Glass,
 }
 
 /// Why a material's surfaces are left out of the picture.
@@ -109,18 +140,35 @@ pub(crate) struct SurfaceMaterial {
     /// it. Sampled with the base coordinates; materials that move the mask to
     /// the second set are not told apart.
     pub(crate) tint_mask: Option<String>,
+    /// The tint mask has a channel per layer of a mask blend: red tints layer
+    /// 1 and green layer 2, each before the two are blended
+    /// (`csgo_simple_2way_blend` with `F_ENABLE_TINT_MASKS`).
+    pub(crate) layer_tint_mask: bool,
+    /// The vertex alpha is raised to this power (`g_flFadeExponent`) before an
+    /// opaque surface fades out by it.
+    pub(crate) fade_exponent: f32,
     pub(crate) alpha: AlphaMode,
+    pub(crate) fog: FogMode,
     /// Multiplier of the texture alpha in the blending modes.
     pub(crate) opacity: f32,
     pub(crate) two_sided: bool,
+    /// A two-sided lit surface whose back faces keep the normal of the front
+    /// (`F_DONT_FLIP_BACKFACE_NORMALS`); CS2 otherwise turns it towards the
+    /// viewer.
+    pub(crate) keep_back_normals: bool,
+    /// The light behind a lit surface that passes through it, as through
+    /// foliage cards and cloth.
+    pub(crate) transmissive: Option<Transmissive>,
     /// Lies on another surface, so it needs a depth bias.
     pub(crate) overlay: bool,
-    /// The colour texture is laid out on the mesh's second coordinate set.
-    /// The assembled batch's coordinates already hold that set.
-    pub(crate) second_uv_set: bool,
-    /// The colour texture is sampled at `uv * uv_scale + uv_offset`.
-    pub(crate) uv_scale: [f32; 2],
-    pub(crate) uv_offset: [f32; 2],
+    /// Where the colour texture is laid out: 1 and 2 are the mesh's
+    /// coordinate sets, 0 a projection along the world axes. The assembled
+    /// batch's coordinates hold set 2 in place of set 1. Blends lay out each
+    /// layer themselves and keep 1.
+    pub(crate) uv_set: u8,
+    /// The colour texture's coordinates as an affine of the set's, the
+    /// identity for blends. A projection only scales.
+    pub(crate) uv: Affine,
     /// No lighting applies: the surface shows its colour, or acts on pixels
     /// that are already lit.
     pub(crate) unlit: bool,
@@ -131,31 +179,116 @@ pub(crate) struct SurfaceMaterial {
     /// Blend materials keep the raw coordinate sets on the mesh and transform
     /// them per layer.
     pub(crate) blend: Option<Box<Blend<String>>>,
-    /// One per layer of a height blend. Its colour matrices hold the identity
-    /// until the layer textures, whose average colours they need, are read.
+    /// One per layer of a height blend, or the one of a static overlay. A
+    /// layer's colour matrices hold the identity until the layer textures,
+    /// whose average colours they need, are read.
     pub(crate) color_adjust: Vec<ColorAdjust>,
+    /// The texture colour matrix of a static overlay or foliage
+    /// (`g_mTextureColorAdjust`), made from its `color_adjust` once the colour
+    /// texture is read. Applied before the tint when the surface is unlit,
+    /// after it when lit.
+    pub(crate) texture_adjust: Option<ColorMatrix>,
+    /// Light the lit surface emits, its mask named by source path.
+    pub(crate) self_illum: Option<SelfIllum<String>>,
+    /// Multiplier of an effect sheet's colour (`g_flColorBoost`).
+    pub(crate) color_boost: f32,
+    /// Always for opaque and cut out surfaces; of the blended ones only
+    /// translucent `csgo_complex` that lies on nothing.
+    pub(crate) depth_write: bool,
+    /// `F_DISABLE_Z_BUFFERING` draws the surface over everything.
+    pub(crate) depth_test: bool,
     pub(crate) water: Option<Box<Water<String>>>,
     /// How far the surface is raised above its mesh, as water is.
     pub(crate) lift: f32,
 }
 
+/// Light from behind that passes through a lit surface in a colour of its own
+/// (`F_TRANSMISSIVE_BACKFACE_NDOTL`; VRF `pbr.slang` `AddTransmissiveLight`,
+/// `surface_material.slang` `ApplyTransmissiveColor`): the sun's and the
+/// lights' share from behind the face, and the probes' light off its back,
+/// times that colour, add to the front's light times the albedo.
 #[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Transmissive {
+    /// Source path of the sRGB colour of the light let through
+    /// (`g_tTransmissiveColor`), on the colour texture's coordinates and times
+    /// the whole vertex tint; `None` where it is the albedo, tinted and colour
+    /// adjusted (`F_USE_ALBEDO_FOR_TRANSMISSIVE`).
+    pub(crate) texture: Option<String>,
+    /// The texture takes the material's texture colour adjustment, made around
+    /// its own average, before the tint
+    /// (`g_bApplyColorCorrectionToTransmissiveColor`).
+    pub(crate) corrected: bool,
+    /// That adjustment, made from `color_adjust` once the texture is read.
+    pub(crate) adjust: Option<ColorMatrix>,
+}
+
+/// A plain opaque lit surface: white, untinted by its material, on the first
+/// coordinate set as stored, with no further layers or effects.
+impl Default for SurfaceMaterial {
+    fn default() -> Self {
+        Self {
+            shader: String::new(),
+            color_texture: None,
+            tint: [1.0; 3],
+            model_tint_amount: 1.0,
+            tint_mask: None,
+            layer_tint_mask: false,
+            fade_exponent: 1.0,
+            alpha: AlphaMode::Opaque,
+            fog: FogMode::Tint,
+            opacity: 1.0,
+            two_sided: false,
+            keep_back_normals: false,
+            transmissive: None,
+            overlay: false,
+            uv_set: 1,
+            uv: blend::IDENTITY,
+            unlit: false,
+            scroll: [0.0; 2],
+            animation: None,
+            blend: None,
+            color_adjust: Vec::new(),
+            texture_adjust: None,
+            self_illum: None,
+            color_boost: 1.0,
+            depth_write: true,
+            depth_test: true,
+            water: None,
+            lift: 0.0,
+        }
+    }
+}
+
+impl SurfaceMaterial {
+    pub(crate) fn is_effect_sheet(&self) -> bool {
+        self.shader == EFFECTS
+    }
+
+    /// Takes the probes' light off its back where it is probe lit: through it,
+    /// when transmissive, and on its back faces, which a two-sided surface
+    /// shades with the reversed normal (VRF `texturing.slang` flips the
+    /// geometric normal, which the probes are sampled along). Only a lit
+    /// surface without a layer blend, water or projection.
+    pub(crate) fn lit_from_behind(&self) -> bool {
+        let plain = !matches!(
+            self.blend.as_deref(),
+            Some(Blend::Height { .. } | Blend::Mask { .. })
+        ) && self.water.is_none()
+            && self.uv_set != 0;
+        !self.unlit
+            && plain
+            && (self.transmissive.is_some() || (self.two_sided && !self.keep_back_normals))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+#[allow(
+    clippy::large_enum_variant,
+    reason = "resolved once per material name and nearly always a surface"
+)]
 pub(crate) enum ResolvedMaterial {
     Surface(SurfaceMaterial),
     Skip(SkipReason),
-}
-
-/// The compiled form of a source resource name such as a material or texture
-/// path, from the first package that holds it. Pass the map package before the
-/// game package.
-pub(crate) fn read_compiled_resource(packages: &[&VpkArchive], name: &str) -> Result<Vec<u8>> {
-    let compiled = format!("{name}_c");
-    for package in packages {
-        if package.entry(&compiled)?.is_some() {
-            return package.read(&compiled);
-        }
-    }
-    Err(SourceAssetError::EntryNotFound(compiled))
 }
 
 /// How to draw a draw call's material, such as `materials/a/b.vmat`: `data` is
@@ -199,20 +332,30 @@ fn classify(data: &Kv3Value) -> Result<ResolvedMaterial> {
     let layered = matches!(blend, Some(Blend::Height { .. } | Blend::Mask { .. }));
 
     let alpha = alpha_mode(shader, &params)?;
-    let opacity = match alpha {
-        AlphaMode::Opaque | AlphaMode::Cutout { .. } => 1.0,
+    let fog = fog_mode(shader, &params, alpha)?;
+    // A premixed mod2x sheet draws as an opaque one would, which the scale
+    // does not reach (VRF `csgo_unlitgeneric`, `options.BlendMode` 0).
+    let opacity = match (alpha, fog) {
+        (AlphaMode::Opaque | AlphaMode::Cutout { .. }, _) | (_, FogMode::Premixed) => 1.0,
         _ => params.float("g_flOpacityScale")?.unwrap_or(1.0),
     };
     let color_texture = match &blend {
         Some(Blend::Height { layers, .. }) => layers.first().map(|layer| layer.texture.clone()),
         _ => color_texture(shader, &params)?,
     };
-    let (uv_scale, uv_offset) = if layered {
-        ([1.0; 2], [0.0; 2])
+    let (uv_set, uv) = if layered {
+        (1, blend::IDENTITY)
     } else {
-        uv_transform(shader, &params)?
+        base_uv(shader, &params, animation.is_some())?
     };
-    let model_tint_amount = if params.flag("F_NOTINT")? || shader == "csgo_glass" {
+    // surface_base_vs drops both tints under F_NOTINT; the effect and height
+    // layer vertex shaders read neither switch.
+    let notint = params.flag("F_NOTINT")?
+        && !matches!(
+            shader,
+            EFFECTS | "csgo_environment" | "csgo_environment_blend"
+        );
+    let model_tint_amount = if notint || shader == "csgo_glass" {
         0.0
     } else {
         params.float("g_flModelTintAmount")?.unwrap_or(1.0)
@@ -229,44 +372,122 @@ fn classify(data: &Kv3Value) -> Result<ResolvedMaterial> {
         }
         _ => [0.0; 2],
     };
-    let tint_mask = match blend {
-        Some(Blend::Height { .. }) => None,
-        _ => tint_mask(shader, &params)?,
+    let (tint_mask, layer_tint_mask) = match blend {
+        Some(Blend::Height { .. }) => (None, false),
+        _ => match tint_mask(shader, &params)? {
+            // The layers to tint apart are only there as a mask blend.
+            Some((mask, layers)) => (
+                Some(mask),
+                layers && matches!(blend, Some(Blend::Mask { .. })),
+            ),
+            None => (None, false),
+        },
+    };
+
+    // These shaders include no lighting, and neither does an overlay without
+    // F_LIT. The blend mode does not decide it: a lit overlay shades its
+    // multiply or mod2x factor before the fog and the mix by coverage, and an
+    // additive csgo_complex adds its lit colour (VRF RenderSurface).
+    let unlit = matches!(
+        shader,
+        "csgo_unlitgeneric" | EFFECTS | "csgo_black_unlit" | "csgo_decalmodulate"
+    ) || (shader == "csgo_static_overlay" && !params.flag("F_LIT")?);
+    let two_sided = params.flag("F_RENDER_BACKFACES")?;
+    let overlay = matches!(shader, "csgo_static_overlay" | "csgo_decalmodulate")
+        || params.flag("F_OVERLAY")?
+        || params.flag("F_DEPTH_BIAS")?
+        || params.flag("F_DEPTHBIAS")?;
+    let depth_test = !params.flag("F_DISABLE_Z_BUFFERING")?;
+    // VRF's guess from known shaders (ShaderDataProvider.cs
+    // GetTranslucentDepthWrite, RenderMaterial.cs): a blended csgo_complex
+    // writes depth unless it is an overlay or ignores depth.
+    let depth_write = match alpha {
+        AlphaMode::Opaque | AlphaMode::Cutout { .. } => true,
+        AlphaMode::Blend | AlphaMode::Additive => {
+            shader == "csgo_complex" && !overlay && depth_test
+        }
+        AlphaMode::Multiply | AlphaMode::Mod2x => false,
+    };
+    let color_adjust = match (color_adjust, texture_adjust(shader, &params)?) {
+        (Some(layers), _) => layers,
+        (None, Some(overlay)) => vec![overlay],
+        (None, None) => Vec::new(),
+    };
+    let transmissive = if unlit {
+        None
+    } else {
+        transmissive(shader, &params)?
     };
 
     Ok(ResolvedMaterial::Surface(SurfaceMaterial {
-        tint: tint(shader, &params, layered)?,
+        tint: tint(shader, &params, layered, notint)?,
         shader: shader.to_owned(),
         color_texture,
         model_tint_amount,
         tint_mask,
-        second_uv_set: blend.is_none()
-            && matches!(shader, "csgo_environment" | "csgo_environment_blend")
-            && params.integer("m_intParams", "g_nUVSet1")? == 2,
+        layer_tint_mask,
+        fade_exponent: if shader == EFFECTS {
+            1.0
+        } else {
+            params.float("g_flFadeExponent")?.unwrap_or(1.0)
+        },
+        uv_set,
         alpha,
+        fog,
         opacity,
-        two_sided: params.flag("F_RENDER_BACKFACES")?,
-        overlay: matches!(shader, "csgo_static_overlay" | "csgo_decalmodulate")
-            || params.flag("F_OVERLAY")?
-            || params.flag("F_DEPTH_BIAS")?
-            || params.flag("F_DEPTHBIAS")?,
-        uv_scale,
-        uv_offset,
-        // These shaders include no lighting; the other modes act on pixels that
-        // are lit already.
-        unlit: matches!(
-            shader,
-            "csgo_unlitgeneric" | "csgo_effects" | "csgo_black_unlit"
-        ) || matches!(
-            alpha,
-            AlphaMode::Additive | AlphaMode::Multiply | AlphaMode::Mod2x
-        ),
+        two_sided,
+        keep_back_normals: two_sided && !unlit && params.flag("F_DONT_FLIP_BACKFACE_NORMALS")?,
+        transmissive,
+        overlay,
+        uv,
+        unlit,
         scroll,
         animation,
+        self_illum: if unlit || layered {
+            None
+        } else {
+            self_illum(shader, &params)?
+        },
+        color_boost: if shader == EFFECTS {
+            params.float("g_flColorBoost")?.unwrap_or(1.0).max(0.0)
+        } else {
+            1.0
+        },
+        depth_write,
+        depth_test,
         blend: blend.map(Box::new),
-        color_adjust: color_adjust.unwrap_or_default(),
+        color_adjust,
+        texture_adjust: None,
         water: None,
         lift: 0.0,
+    }))
+}
+
+/// The light a lit foliage or `csgo_complex` surface lets through from behind.
+/// The other shaders that read the switch do not have it
+/// (`csgo_simple_3layer_parallax` masks its albedo instead, which is not read).
+/// Only foliage colour-adjusts its texture (`csgo_foliage.frag.slang`).
+fn transmissive(shader: &str, params: &Params<'_>) -> Result<Option<Transmissive>> {
+    if !matches!(shader, "csgo_foliage" | "csgo_complex")
+        || !params.flag("F_TRANSMISSIVE_BACKFACE_NDOTL")?
+    {
+        return Ok(None);
+    }
+    if params.flag("F_USE_ALBEDO_FOR_TRANSMISSIVE")? {
+        return Ok(Some(Transmissive {
+            texture: None,
+            corrected: false,
+            adjust: None,
+        }));
+    }
+    let Some(texture) = params.texture("g_tTransmissiveColor")? else {
+        return Ok(None);
+    };
+    Ok(Some(Transmissive {
+        texture: Some(texture.to_owned()),
+        corrected: shader == "csgo_foliage"
+            && params.flag("g_bApplyColorCorrectionToTransmissiveColor")?,
+        adjust: None,
     }))
 }
 
@@ -275,24 +496,12 @@ fn water_surface(shader: &str, params: &Params<'_>) -> Result<SurfaceMaterial> {
     let (water, lift) = water::water(params)?;
     Ok(SurfaceMaterial {
         shader: shader.to_owned(),
-        color_texture: None,
-        tint: [1.0; 3],
         model_tint_amount: 0.0,
-        tint_mask: None,
         alpha: AlphaMode::Blend,
-        opacity: 1.0,
-        two_sided: false,
-        overlay: false,
-        second_uv_set: false,
-        uv_scale: [1.0; 2],
-        uv_offset: [0.0; 2],
-        unlit: false,
-        scroll: [0.0; 2],
-        animation: None,
-        blend: None,
-        color_adjust: Vec::new(),
+        depth_write: false,
         water: Some(Box::new(water)),
         lift,
+        ..SurfaceMaterial::default()
     })
 }
 
@@ -376,12 +585,32 @@ fn alpha_mode(shader: &str, params: &Params<'_>) -> Result<AlphaMode> {
     }
     Ok(if params.flag("F_ADDITIVE_BLEND")? {
         AlphaMode::Additive
-    } else if matches!(shader, "csgo_glass" | "csgo_effects") || params.flag("F_TRANSLUCENT")? {
+    } else if matches!(shader, "csgo_glass" | EFFECTS) || params.flag("F_TRANSLUCENT")? {
         AlphaMode::Blend
     } else if params.flag("F_ALPHA_TEST")? {
         cutout()?
     } else {
         AlphaMode::Opaque
+    })
+}
+
+/// The shaders that set VRF's `FogMod2x` or `FogFadesAlpha`, or mix their
+/// colour by alpha before the fog; every other one tints. A blend mode does not
+/// decide it: the overlay's additive and multiply modes and the modulating
+/// decals are tinted.
+fn fog_mode(shader: &str, params: &Params<'_>, alpha: AlphaMode) -> Result<FogMode> {
+    Ok(match shader {
+        "csgo_static_overlay" if params.integer("m_intParams", "F_BLEND_MODE")? == 3 => {
+            FogMode::Mod2x
+        }
+        "csgo_unlitgeneric" => match params.integer("m_intParams", "F_BLEND_MODE")? {
+            1 | 4.. => FogMode::Fade,
+            3 => FogMode::Premixed,
+            _ => FogMode::Tint,
+        },
+        "csgo_complex" | EFFECTS if params.flag("F_ADDITIVE_BLEND")? => FogMode::Fade,
+        "csgo_glass" if alpha == AlphaMode::Blend => FogMode::Glass,
+        _ => FogMode::Tint,
     })
 }
 
@@ -404,22 +633,32 @@ fn color_texture(shader: &str, params: &Params<'_>) -> Result<Option<String>> {
     )))
 }
 
-fn tint_mask(shader: &str, params: &Params<'_>) -> Result<Option<String>> {
-    // On overlays, vertex paint takes the place of the masked tint.
-    let painted = shader == "csgo_static_overlay" && params.flag("F_PAINT_VERTEX_COLORS")?;
-    if painted || !params.flag("F_TINT_MASK")? {
+/// The tint mask, and whether it tints the layers of a 2-way blend apart.
+fn tint_mask(shader: &str, params: &Params<'_>) -> Result<Option<(String, bool)>> {
+    let (switch, layers) = match shader {
+        "csgo_simple_2way_blend" => ("F_ENABLE_TINT_MASKS", true),
+        // On overlays, vertex paint takes the place of the masked tint.
+        "csgo_static_overlay" if params.flag("F_PAINT_VERTEX_COLORS")? => return Ok(None),
+        _ => ("F_TINT_MASK", false),
+    };
+    if !params.flag(switch)? {
         return Ok(None);
     }
-    Ok(params.texture("g_tTintMask")?.map(str::to_owned))
+    Ok(params
+        .texture("g_tTintMask")?
+        .map(|mask| (mask.to_owned(), layers)))
 }
 
-/// `layered` blends carry their layer tints themselves.
-fn tint(shader: &str, params: &Params<'_>, layered: bool) -> Result<[f32; 3]> {
+/// `layered` blends carry their layer tints themselves. `notint` drops
+/// `g_vColorTint` but not the layer 1 tint, which the fragment shader applies.
+fn tint(shader: &str, params: &Params<'_>, layered: bool, notint: bool) -> Result<[f32; 3]> {
     let names: &[&str] = match shader {
         "csgo_black_unlit" => return Ok([0.0; 3]),
         // Vertex tint applies to transmitted light, not to the dust.
         "csgo_glass" => &[],
+        "csgo_lightmappedgeneric" if !layered && notint => &["g_vLayer1Tint"],
         "csgo_lightmappedgeneric" if !layered => &["g_vColorTint", "g_vLayer1Tint"],
+        _ if notint => &[],
         _ => &["g_vColorTint"],
     };
     let mut tint = [1.0_f32; 3];
@@ -433,6 +672,83 @@ fn tint(shader: &str, params: &Params<'_>, layered: bool) -> Result<[f32; 3]> {
     Ok(tint)
 }
 
+/// The light a lit surface emits where its mask is set (VRF
+/// `features/self_illum_ps.slang`, `GetSelfIllumination`). Both lit paths of
+/// the overlay shader always have it, on the base coordinates, the others
+/// behind `F_SELF_ILLUM`. Left out where the mask is on the second coordinate
+/// set, which only blends ship, and where it is zero. The second set is read
+/// only where the shader has it (`GetUvSet` under `F_SECONDARY_UV`, which
+/// `csgo_vertexlitgeneric` derives from `F_FORCE_UV2 || F_DECAL_TEXTURE`).
+fn self_illum(shader: &str, params: &Params<'_>) -> Result<Option<SelfIllum<String>>> {
+    let second = params.flag("g_bUseSecondaryUvForSelfIllum")?;
+    let enabled = match shader {
+        "csgo_complex" => {
+            params.flag("F_SELF_ILLUM")? && !(second && params.flag("F_SECONDARY_UV")?)
+        }
+        "csgo_vertexlitgeneric" => {
+            params.flag("F_SELF_ILLUM")?
+                && !params.flag("F_FORCE_UV2")?
+                && !(second && params.flag("F_DECAL_TEXTURE")?)
+        }
+        "csgo_static_overlay" => true,
+        _ => false,
+    };
+    if !enabled {
+        return Ok(None);
+    }
+    let Some(mask) = params.texture("g_tSelfIllumMask")? else {
+        return Ok(None);
+    };
+    let strength = params
+        .float("g_flSelfIllumBrightness")?
+        .unwrap_or(0.0)
+        .exp2()
+        * params.float("g_flSelfIllumScale")?.unwrap_or(1.0);
+    let tint = params
+        .vector("g_vSelfIllumTint")?
+        .map_or([1.0; 3], |tint| [tint[0], tint[1], tint[2]]);
+    let scale = tint.map(|encoded| (strength * srgb_to_linear(encoded.max(0.0))).max(0.0));
+    if scale.iter().all(|&channel| channel <= 0.0) {
+        return Ok(None);
+    }
+    Ok(Some(SelfIllum {
+        mask: mask.to_owned(),
+        scale,
+        albedo_factor: params.float("g_flSelfIllumAlbedoFactor")?.unwrap_or(1.0),
+        scroll: params.pair("g_vSelfIllumScrollSpeed", 0.0)?,
+    }))
+}
+
+/// The texture colour adjustment of a static overlay or foliage (VRF
+/// `csgo_static_overlay` and `csgo_foliage` `TextureColorAdjust`: contrast,
+/// saturation and brightness around the texture's average, then the tint),
+/// absent where it changes nothing. The lit path of an overlay's referenced
+/// material's layer does not apply it.
+fn texture_adjust(shader: &str, params: &Params<'_>) -> Result<Option<ColorAdjust>> {
+    let applies = match shader {
+        "csgo_static_overlay" => !(params.flag("F_LIT")? && params.flag("F_MATERIAL_REFERENCE")?),
+        "csgo_foliage" => true,
+        _ => false,
+    };
+    if !applies {
+        return Ok(None);
+    }
+    let adjust = ColorAdjust {
+        contrast: params.float("g_fTextureColorContrast")?.unwrap_or(1.0),
+        saturation: params.float("g_fTextureColorSaturation")?.unwrap_or(1.0),
+        brightness: params.float("g_fTextureColorBrightness")?.unwrap_or(1.0),
+        tint: params
+            .vector("g_vTextureColorCorrectionTint")?
+            .map_or([1.0; 3], |tint| [tint[0], tint[1], tint[2]]),
+        correct_untinted: false,
+        tint_texture: true,
+    };
+    #[allow(clippy::float_cmp, reason = "the shader's defaults, as stored")]
+    let unchanged = [adjust.contrast, adjust.saturation, adjust.brightness] == [1.0; 3]
+        && adjust.tint == [1.0; 3];
+    Ok((!unchanged).then_some(adjust))
+}
+
 pub(crate) fn srgb_to_linear(encoded: f32) -> f32 {
     if encoded <= 0.040_45 {
         encoded / 12.92
@@ -441,30 +757,35 @@ pub(crate) fn srgb_to_linear(encoded: f32) -> f32 {
     }
 }
 
-fn uv_transform(shader: &str, params: &Params<'_>) -> Result<([f32; 2], [f32; 2])> {
-    let pair = |name: &str, default: f32| params.pair(name, default);
+pub(crate) fn linear_to_srgb(linear: f32) -> f32 {
+    if linear <= 0.003_130_8 {
+        linear * 12.92
+    } else {
+        1.055 * linear.powf(1.0 / 2.4) - 0.055
+    }
+}
+
+/// The coordinate set and transform of an unblended colour texture. An atlas
+/// cell cannot be projected.
+fn base_uv(shader: &str, params: &Params<'_>, animated: bool) -> Result<(u8, Affine)> {
     Ok(match shader {
-        "csgo_environment" | "csgo_environment_blend" => (
-            pair("g_vTexCoordScale1", 1.0)?,
-            pair("g_vTexCoordOffset1", 0.0)?,
-        ),
-        "csgo_lightmappedgeneric" => {
-            if params.flag("F_TEXTURETRANSFORMS")? {
-                let scale = pair("g_vLayer1TexCoordScale", 1.0)?;
-                let offset = pair("g_vLayer1TexCoordOffset", 0.0)?;
-                // This shader scales about a centre point.
-                let center = pair("g_vLayer1TexCoordCenter", 0.5)?;
-                (
-                    scale,
-                    std::array::from_fn(|axis| offset[axis] + center[axis] * (1.0 - scale[axis])),
-                )
-            } else {
-                ([1.0; 2], [0.0; 2])
-            }
+        // An environment material whose layer could not be built: its one
+        // layer as an ordinary surface.
+        "csgo_environment" | "csgo_environment_blend" => {
+            let set = match blend::uv_set(params.integer_or("g_nUVSet1", 1)?) {
+                0 if animated => 1,
+                set => set,
+            };
+            (set, blend::layer_transform(params, set, &blend::LAYER1)?)
         }
+        "csgo_lightmappedgeneric" if params.flag("F_TEXTURETRANSFORMS")? => (
+            1,
+            blend::transform(params, &blend::LIGHTMAPPED_LAYER1, blend::Pivot::Secondary)?,
+        ),
+        "csgo_lightmappedgeneric" => (1, blend::IDENTITY),
         _ => (
-            pair("g_vTexCoordScale", 1.0)?,
-            pair("g_vTexCoordOffset", 0.0)?,
+            1,
+            blend::transform(params, &blend::GENERIC, blend::Pivot::Primary)?,
         ),
     })
 }
@@ -554,698 +875,4 @@ fn finite<const N: usize>(name: &str, values: [f32; N]) -> Result<[f32; N]> {
 }
 
 #[cfg(test)]
-mod tests {
-    mod real_map;
-
-    use super::*;
-    use crate::map_scene::{Channel, Softness};
-
-    fn object(members: Vec<(&str, Kv3Value)>) -> Kv3Value {
-        Kv3Value::Object(
-            members
-                .into_iter()
-                .map(|(name, value)| (name.to_owned(), value))
-                .collect(),
-        )
-    }
-
-    #[derive(Default)]
-    struct Fixture {
-        ints: Vec<(&'static str, i64)>,
-        attributes: Vec<(&'static str, i64)>,
-        floats: Vec<(&'static str, f64)>,
-        vectors: Vec<(&'static str, [f64; 4])>,
-        textures: Vec<(&'static str, &'static str)>,
-    }
-
-    impl Fixture {
-        fn classify(self, shader: &str) -> Result<ResolvedMaterial> {
-            fn list<T>(
-                items: Vec<(&str, T)>,
-                key: &str,
-                value: impl Fn(T) -> Kv3Value,
-            ) -> Kv3Value {
-                Kv3Value::Array(
-                    items
-                        .into_iter()
-                        .map(|(name, item)| {
-                            object(vec![
-                                ("m_name", Kv3Value::String(name.to_owned())),
-                                (key, value(item)),
-                            ])
-                        })
-                        .collect(),
-                )
-            }
-            classify(&object(vec![
-                ("m_shaderName", Kv3Value::String(format!("{shader}.vfx"))),
-                (
-                    "m_intParams",
-                    list(self.ints, "m_nValue", Kv3Value::Integer),
-                ),
-                (
-                    "m_intAttributes",
-                    list(self.attributes, "m_nValue", Kv3Value::Integer),
-                ),
-                (
-                    "m_floatParams",
-                    list(self.floats, "m_flValue", Kv3Value::Float),
-                ),
-                (
-                    "m_vectorParams",
-                    list(self.vectors, "m_value", |value| {
-                        Kv3Value::Array(value.into_iter().map(Kv3Value::Float).collect())
-                    }),
-                ),
-                (
-                    "m_textureParams",
-                    list(self.textures, "m_pValue", |path: &str| {
-                        Kv3Value::String(path.to_owned())
-                    }),
-                ),
-            ]))
-        }
-
-        fn surface(self, shader: &str) -> SurfaceMaterial {
-            match self.classify(shader).expect("classify") {
-                ResolvedMaterial::Surface(surface) => surface,
-                ResolvedMaterial::Skip(reason) => panic!("skipped: {reason:?}"),
-            }
-        }
-    }
-
-    fn colored(ints: &[(&'static str, i64)]) -> Fixture {
-        Fixture {
-            ints: ints.to_vec(),
-            textures: vec![("g_tColor", "materials/a.vtex")],
-            ..Fixture::default()
-        }
-    }
-
-    #[test]
-    fn opaque_material_ignores_a_stored_alpha_reference() {
-        let surface = Fixture {
-            floats: vec![("g_flAlphaTestReference", 0.25), ("g_flOpacityScale", 0.5)],
-            ..colored(&[])
-        }
-        .surface("csgo_vertexlitgeneric");
-        assert_eq!(
-            surface,
-            SurfaceMaterial {
-                shader: "csgo_vertexlitgeneric".to_owned(),
-                color_texture: Some("materials/a.vtex".to_owned()),
-                tint: [1.0; 3],
-                model_tint_amount: 1.0,
-                tint_mask: None,
-                alpha: AlphaMode::Opaque,
-                opacity: 1.0,
-                two_sided: false,
-                overlay: false,
-                second_uv_set: false,
-                uv_scale: [1.0; 2],
-                uv_offset: [0.0; 2],
-                unlit: false,
-                scroll: [0.0; 2],
-                animation: None,
-                blend: None,
-                color_adjust: Vec::new(),
-                water: None,
-                lift: 0.0,
-            }
-        );
-    }
-
-    #[test]
-    fn switches_select_cutout_translucency_and_blend_modes() {
-        let cutout = Fixture {
-            floats: vec![("g_flAlphaTestReference", 0.25)],
-            ..colored(&[("F_ALPHA_TEST", 1), ("F_RENDER_BACKFACES", 1)])
-        }
-        .surface("csgo_foliage");
-        assert_eq!(cutout.alpha, AlphaMode::Cutout { reference: 0.25 });
-        assert!(cutout.two_sided);
-        assert_eq!(
-            colored(&[("F_ALPHA_TEST", 1)])
-                .surface("csgo_complex")
-                .alpha,
-            AlphaMode::Cutout { reference: 0.5 }
-        );
-
-        let overlay = Fixture {
-            floats: vec![("g_flAlphaTestReference", 0.01), ("g_flOpacityScale", 0.5)],
-            ..colored(&[("F_TRANSLUCENT", 1), ("F_OVERLAY", 1)])
-        }
-        .surface("csgo_lightmappedgeneric");
-        assert_eq!(
-            (overlay.alpha, overlay.opacity, overlay.overlay),
-            (AlphaMode::Blend, 0.5, true)
-        );
-        assert_eq!(
-            colored(&[("F_ADDITIVE_BLEND", 1), ("F_TRANSLUCENT", 1)])
-                .surface("csgo_complex")
-                .alpha,
-            AlphaMode::Additive
-        );
-
-        for (mode, expected) in [
-            (0, AlphaMode::Opaque),
-            (1, AlphaMode::Blend),
-            (2, AlphaMode::Cutout { reference: 0.5 }),
-            (3, AlphaMode::Mod2x),
-            (4, AlphaMode::Additive),
-            (5, AlphaMode::Multiply),
-            (6, AlphaMode::Multiply),
-        ] {
-            let surface = colored(&[("F_BLEND_MODE", mode)]).surface("csgo_static_overlay");
-            assert_eq!(surface.alpha, expected, "mode {mode}");
-            assert!(surface.overlay);
-        }
-        assert!(
-            colored(&[("F_BLEND_MODE", 7)])
-                .classify("csgo_static_overlay")
-                .is_err()
-        );
-    }
-
-    #[test]
-    fn tints_multiply_in_linear_space() {
-        let surface = Fixture {
-            vectors: vec![
-                ("g_vColorTint", [0.5, 1.0, 0.0, 0.0]),
-                ("g_vLayer1Tint", [0.5, 0.5, 1.0, 0.0]),
-            ],
-            floats: vec![("g_flModelTintAmount", 0.25)],
-            ..colored(&[])
-        }
-        .surface("csgo_lightmappedgeneric");
-        let half = srgb_to_linear(0.5);
-        assert!((half - 0.214).abs() < 0.001);
-        for (actual, expected) in surface.tint.into_iter().zip([half * half, half, 0.0]) {
-            assert!((actual - expected).abs() < 1e-6);
-        }
-        assert!((surface.model_tint_amount - 0.25).abs() < f32::EPSILON);
-        assert!(
-            colored(&[("F_NOTINT", 1)])
-                .surface("csgo_vertexlitgeneric")
-                .model_tint_amount
-                .abs()
-                < f32::EPSILON
-        );
-    }
-
-    #[test]
-    fn layered_shaders_use_their_first_layer_and_its_transform() {
-        let environment = Fixture {
-            textures: vec![("g_tColor1", "one.vtex"), ("g_tColor2", "two.vtex")],
-            vectors: vec![("g_vTexCoordScale1", [2.0, 3.0, 0.0, 0.0])],
-            ..Fixture::default()
-        }
-        .surface("csgo_environment_blend");
-        assert_eq!(environment.color_texture.as_deref(), Some("one.vtex"));
-        assert_eq!(
-            environment.uv_scale.map(f32::to_bits),
-            [2.0_f32, 3.0].map(f32::to_bits)
-        );
-
-        let transformed = Fixture {
-            vectors: vec![("g_vLayer1TexCoordScale", [2.0, 4.0, 0.0, 0.0])],
-            ..colored(&[("F_TEXTURETRANSFORMS", 1)])
-        }
-        .surface("csgo_lightmappedgeneric");
-        assert_eq!(
-            transformed.uv_offset.map(f32::to_bits),
-            [-0.5_f32, -1.5].map(f32::to_bits)
-        );
-    }
-
-    #[test]
-    fn glass_draws_its_dust_and_black_surfaces_need_no_texture() {
-        let glass = Fixture {
-            textures: vec![
-                ("g_tGlassTintColor", "tint.vtex"),
-                ("g_tGlassDust", "dust.vtex"),
-            ],
-            ..Fixture::default()
-        }
-        .surface("csgo_glass");
-        assert_eq!(glass.color_texture.as_deref(), Some("dust.vtex"));
-        assert_eq!(glass.alpha, AlphaMode::Blend);
-
-        let black = Fixture::default().surface("csgo_black_unlit");
-        assert_eq!(black.color_texture, None);
-        assert_eq!(black.tint.map(f32::to_bits), [0; 3]);
-
-        assert!(Fixture::default().classify("csgo_unknown").is_err());
-    }
-
-    #[test]
-    fn skips_surfaces_that_are_not_drawn() {
-        let tool = Fixture {
-            attributes: vec![("tools.toolsmaterial", 1)],
-            ..Fixture::default()
-        };
-        for (fixture, shader, reason) in [
-            (tool, "csgo_unlitgeneric", SkipReason::Tool),
-            (Fixture::default(), "sky", SkipReason::Sky),
-            (
-                colored(&[("F_DEPTH_FEATHER", 1)]),
-                "csgo_effects",
-                SkipReason::DepthFeather,
-            ),
-            // A mode that does not step through the material's own grid.
-            (
-                colored(&[("F_TEXTURE_ANIMATION", 1), ("F_TEXTURE_ANIMATION_MODE", 1)]),
-                "csgo_static_overlay",
-                SkipReason::Animated,
-            ),
-        ] {
-            assert_eq!(
-                fixture.classify(shader).expect("classify"),
-                ResolvedMaterial::Skip(reason)
-            );
-        }
-    }
-
-    #[test]
-    fn missing_materials_are_skips_and_tools_need_not_ship() {
-        for (name, reason) in [
-            ("materials/tools/toolsclip.vmat", SkipReason::Tool),
-            ("materials/de_x/wall.vmat", SkipReason::NotInstalled),
-        ] {
-            assert_eq!(
-                resolve(name, None).expect("resolve"),
-                ResolvedMaterial::Skip(reason)
-            );
-        }
-    }
-
-    #[test]
-    fn unlit_shaders_and_modes_that_act_on_lit_pixels_take_no_light() {
-        for shader in ["csgo_unlitgeneric", "csgo_effects"] {
-            assert!(colored(&[]).surface(shader).unlit, "{shader}");
-        }
-        assert!(Fixture::default().surface("csgo_black_unlit").unlit);
-        assert!(!colored(&[]).surface("csgo_complex").unlit);
-        assert!(
-            !colored(&[("F_TRANSLUCENT", 1)])
-                .surface("csgo_complex")
-                .unlit
-        );
-        for switch in [("F_ADDITIVE_BLEND", 1), ("F_BLEND_MODE", 3)] {
-            let shader = if switch.0 == "F_BLEND_MODE" {
-                "csgo_static_overlay"
-            } else {
-                "csgo_complex"
-            };
-            assert!(colored(&[switch]).surface(shader).unlit, "{switch:?}");
-        }
-    }
-
-    #[test]
-    fn effect_sheets_blend_without_a_translucency_switch() {
-        assert_eq!(colored(&[]).surface("csgo_effects").alpha, AlphaMode::Blend);
-        assert_eq!(
-            colored(&[("F_ADDITIVE_BLEND", 1)])
-                .surface("csgo_effects")
-                .alpha,
-            AlphaMode::Additive
-        );
-    }
-
-    #[test]
-    fn names_the_tint_mask_only_when_its_switch_is_on() {
-        let mask = |shader: &str, ints: &[(&'static str, i64)]| {
-            Fixture {
-                textures: vec![("g_tColor", "a.vtex"), ("g_tTintMask", "mask.vtex")],
-                ..colored(ints)
-            }
-            .surface(shader)
-            .tint_mask
-        };
-        let on = [("F_TINT_MASK", 1)];
-        assert_eq!(
-            mask("csgo_vertexlitgeneric", &on).as_deref(),
-            Some("mask.vtex")
-        );
-        assert_eq!(mask("csgo_vertexlitgeneric", &[]), None);
-        let painted = [("F_TINT_MASK", 1), ("F_PAINT_VERTEX_COLORS", 1)];
-        assert_eq!(mask("csgo_static_overlay", &painted), None);
-    }
-
-    fn near<const N: usize>(actual: [f32; N], expected: [f32; N]) {
-        for (a, e) in actual.iter().zip(expected) {
-            assert!((a - e).abs() < 1e-5, "{actual:?} {expected:?}");
-        }
-    }
-
-    #[test]
-    fn water_takes_its_parameters_and_the_shader_defaults() {
-        let water = Fixture {
-            ints: vec![("g_nWaveIterations", 7)],
-            floats: vec![
-                ("g_flWaterFogStrength", 2.0),
-                ("g_flWaterPlaneOffset", 2.5),
-                ("g_flDebrisMin", 0.25),
-            ],
-            vectors: vec![
-                ("g_vWaterFogColor", [0.5, 1.0, 0.0, 1.0]),
-                ("g_vWaterDecayColor", [0.5, 0.25, 1.0, 1.0]),
-                ("g_vWaveScale", [20.0, 15.0, 0.0, 0.0]),
-            ],
-            textures: vec![("g_tWavesNormalHeight", "waves.vtex")],
-            ..Fixture::default()
-        }
-        .surface("csgo_water_fancy");
-        assert_eq!(
-            (water.color_texture.as_deref(), water.alpha, water.unlit),
-            (None, AlphaMode::Blend, false)
-        );
-        assert_eq!((water.two_sided, water.overlay), (false, false));
-        assert_eq!(water.lift.to_bits(), 2.5_f32.to_bits());
-        let water = water.water.expect("water");
-        assert_eq!(
-            (water.waves.as_str(), water.debris.as_deref()),
-            ("waves.vtex", None)
-        );
-        let params = water.params;
-        near(params.fog_color, [srgb_to_linear(0.5), 1.0, 0.0]);
-        // The decay colour is used as stored.
-        near(params.decay_color, [0.5, 0.25, 1.0]);
-        near(params.wave_scale, [20.0, 15.0]);
-        near(params.debris_range, [0.25, 1.0]);
-        near(params.debris_tint, [srgb_to_linear(0.7); 3]);
-        near(
-            [
-                params.fog_strength,
-                params.max_depth,
-                params.decay_strength,
-                params.phase_offset,
-                params.specular_power,
-                params.depth,
-            ],
-            [2.0, 100.0, 8.0, 0.4, 300.0, 0.0],
-        );
-        assert_eq!(params.iterations, 4);
-        // Without a wave texture there is nothing to shade it with.
-        assert!(Fixture::default().classify("csgo_water_fancy").is_err());
-    }
-
-    #[test]
-    fn atlases_step_through_their_own_grid_and_scroll_moves_plain_surfaces() {
-        let atlas = |cells: i64, seconds: f64| {
-            Fixture {
-                ints: vec![("F_TEXTURE_ANIMATION", 1), ("g_nNumAnimationCells", cells)],
-                floats: vec![("g_flAnimationTimePerFrame", seconds)],
-                vectors: vec![("g_vAnimationGrid", [8.0, 4.0, 0.0, 0.0])],
-                textures: vec![("g_tColor", "flame.vtex")],
-                ..Fixture::default()
-            }
-            .classify("csgo_complex")
-            .expect("classify")
-        };
-        let ResolvedMaterial::Surface(surface) = atlas(25, 0.05) else {
-            panic!("skipped");
-        };
-        assert_eq!(
-            surface.animation,
-            Some(Animation {
-                grid: [8, 4],
-                frames: 25,
-                frame_seconds: 0.05,
-                offset_seconds: 0.0,
-            })
-        );
-        for (cells, seconds) in [(0, 0.05), (33, 0.05), (25, 0.0)] {
-            assert_eq!(
-                atlas(cells, seconds),
-                ResolvedMaterial::Skip(SkipReason::Animated),
-                "{cells} {seconds}"
-            );
-        }
-
-        let scrolling = |shader: &str| {
-            Fixture {
-                vectors: vec![("g_vTexCoordScrollSpeed", [0.5, -0.25, 0.0, 0.0])],
-                ..colored(&[])
-            }
-            .surface(shader)
-            .scroll
-        };
-        near(scrolling("csgo_vertexlitgeneric"), [0.5, -0.25]);
-        near(scrolling("csgo_effects"), [0.0; 2]);
-    }
-
-    #[test]
-    fn layered_lightmapped_materials_compose_their_transforms_on_the_first() {
-        let surface = Fixture {
-            ints: vec![
-                ("F_LAYERS", 1),
-                ("F_FANCY_BLENDING", 2),
-                ("F_TEXTURETRANSFORMS", 1),
-            ],
-            floats: vec![("g_flLayerBorderOffset", 0.125)],
-            vectors: vec![
-                ("g_vColorTint", [0.5, 1.0, 1.0, 0.0]),
-                ("g_vLayer1Tint", [1.0, 0.5, 1.0, 0.0]),
-                ("g_vLayer1TexCoordScale", [2.0, 2.0, 0.0, 0.0]),
-                ("g_vLayer2TexCoordScale", [3.0, 1.0, 0.0, 0.0]),
-                ("g_vLayer2TexCoordOffset", [0.25, 0.0, 0.0, 0.0]),
-            ],
-            textures: vec![
-                ("g_tColor", "one.vtex"),
-                ("g_tLayer2Color", "two.vtex"),
-                ("g_tBlendModulation", "mask.vtex"),
-            ],
-            ..Fixture::default()
-        }
-        .surface("csgo_lightmappedgeneric");
-        // The first layer's tint is the blend's, not the surface's.
-        near(surface.tint, [srgb_to_linear(0.5), 1.0, 1.0]);
-        near(surface.uv_scale, [1.0; 2]);
-        near(surface.uv_offset, [0.0; 2]);
-        let Some(Blend::Mask {
-            layer2,
-            layer1_uv,
-            layer2_uv,
-            tint1,
-            tint2,
-            mask: Some(mask),
-        }) = surface.blend.as_deref()
-        else {
-            panic!("{:?}", surface.blend);
-        };
-        assert_eq!(layer2, "two.vtex");
-        near(*tint1, [1.0, srgb_to_linear(0.5), 1.0]);
-        near(*tint2, [1.0; 3]);
-        // Each scales about the centre; the second applies after the first.
-        near(*layer1_uv, [2.0, 0.0, -0.5, 0.0, 2.0, -0.5]);
-        near(*layer2_uv, [6.0, 0.0, -2.25, 0.0, 2.0, -0.5]);
-        near(mask.params.uv, *layer1_uv);
-        assert_eq!(mask.params.channel, Channel::G);
-        assert_eq!(mask.params.softness, Softness::Constant { value: 0.5 });
-        let border = mask.params.border.expect("border");
-        near(
-            [border.offset, border.softness, border.strength],
-            [0.125, 0.5, 0.5],
-        );
-
-        let mode = |fancy: i64| {
-            let surface = Fixture {
-                ints: vec![("F_LAYERS", 1), ("F_FANCY_BLENDING", fancy)],
-                textures: vec![
-                    ("g_tColor", "one.vtex"),
-                    ("g_tLayer2Color", "two.vtex"),
-                    ("g_tBlendModulation", "mask.vtex"),
-                ],
-                ..Fixture::default()
-            }
-            .surface("csgo_lightmappedgeneric");
-            let Some(Blend::Mask { mask, .. }) = surface.blend.as_deref() else {
-                panic!("{:?}", surface.blend);
-            };
-            mask.as_ref().map(|mask| {
-                (
-                    mask.params.channel,
-                    mask.params.softness,
-                    mask.params.border.is_some(),
-                )
-            })
-        };
-        assert_eq!(mode(0), None);
-        assert_eq!(mode(1), Some((Channel::G, Softness::MaskRed, false)));
-        assert_eq!(
-            mode(3),
-            Some((Channel::A, Softness::Constant { value: 0.5 }, true))
-        );
-    }
-
-    #[test]
-    fn two_way_blends_scale_the_second_layer_and_soften_by_paint() {
-        let surface = Fixture {
-            vectors: vec![
-                ("g_vTexCoordScale", [2.0, 2.0, 0.0, 0.0]),
-                ("g_vTexCoordScale2", [0.5, 4.0, 0.0, 0.0]),
-            ],
-            textures: vec![
-                ("g_tColorA", "a.vtex"),
-                ("g_tColorB", "b.vtex"),
-                ("g_tMask", "mask.vtex"),
-            ],
-            ..Fixture::default()
-        }
-        .surface("csgo_simple_2way_blend");
-        assert_eq!(surface.color_texture.as_deref(), Some("a.vtex"));
-        let Some(Blend::Mask {
-            layer1_uv,
-            layer2_uv,
-            mask: Some(mask),
-            ..
-        }) = surface.blend.as_deref()
-        else {
-            panic!("{:?}", surface.blend);
-        };
-        near(*layer1_uv, [2.0, 0.0, 0.0, 0.0, 2.0, 0.0]);
-        near(*layer2_uv, [1.0, 0.0, 0.0, 0.0, 8.0, 0.0]);
-        near(mask.params.uv, *layer2_uv);
-        assert_eq!(
-            (mask.params.channel, mask.params.softness),
-            (Channel::R, Softness::PaintAlpha)
-        );
-    }
-
-    #[test]
-    fn decal_textures_lie_over_an_ordinary_base_on_the_second_set() {
-        let decal = |ints: &[(&'static str, i64)]| {
-            Fixture {
-                ints: ints.to_vec(),
-                vectors: vec![("g_vTexCoordScale", [2.0, 2.0, 0.0, 0.0])],
-                textures: vec![("g_tColor", "a.vtex"), ("g_tDecal", "decal.vtex")],
-                ..Fixture::default()
-            }
-            .surface("csgo_vertexlitgeneric")
-        };
-        let surface = decal(&[("F_DECAL_TEXTURE", 1), ("F_DECAL_BLEND_MODE", 1)]);
-        assert_eq!(
-            surface.blend.as_deref(),
-            Some(&Blend::Decal {
-                texture: "decal.vtex".to_owned(),
-                multiply: true,
-            })
-        );
-        near(surface.uv_scale, [2.0; 2]);
-        assert!(decal(&[]).blend.is_none());
-        let first_set = [("F_DECAL_TEXTURE", 1), ("g_bUseSecondaryUvForDecal", 0)];
-        assert!(decal(&first_set).blend.is_none());
-    }
-
-    #[test]
-    fn environment_blends_read_layers_with_the_shader_defaults() {
-        let surface = Fixture {
-            ints: vec![
-                ("F_ENABLE_LAYER_3", 1),
-                ("F_SHARED_COLOR_OVERLAY", 1),
-                ("F_BLEND_BY_FACING_DIRECTION_3", 2),
-                ("g_nUVSet2", 2),
-                ("g_nUVSet3", 0),
-                ("g_bModelTint2", 0),
-                ("g_nVertexColorMode3", 2),
-                ("g_nColorOverlayMode", 2),
-                ("g_nColorOverlayTintMask", 4),
-            ],
-            floats: vec![
-                ("g_flTexCoordRotation2", 90.0),
-                ("g_flBlendSoftness2", 0.25),
-            ],
-            vectors: vec![
-                ("g_vTexCoordScale1", [2.0, 3.0, 0.0, 0.0]),
-                ("g_vTexCoordOffset1", [0.5, 0.0, 0.0, 0.0]),
-                ("g_vTexCoordScale2", [1.25, 1.25, 0.0, 0.0]),
-                ("g_vTexCoordScale3", [0.5, 0.5, 0.0, 0.0]),
-                ("g_vColorTint", [0.5, 1.0, 1.0, 0.0]),
-            ],
-            textures: vec![
-                ("g_tColor1", "c1.vtex"),
-                ("g_tColor2", "c2.vtex"),
-                ("g_tColor3", "c3.vtex"),
-                ("g_tHeight1", "h1.vtex"),
-                ("g_tHeight2", "h2.vtex"),
-                ("g_tHeight3", "h3.vtex"),
-                ("g_tSharedColorOverlay", "overlay.vtex"),
-                ("g_tTintMask", "mask.vtex"),
-            ],
-            ..Fixture::default()
-        }
-        .surface("csgo_environment_blend");
-        assert_eq!(surface.color_texture.as_deref(), Some("c1.vtex"));
-        assert_eq!(
-            (surface.tint_mask.as_deref(), surface.second_uv_set),
-            (None, false)
-        );
-        near(surface.uv_scale, [1.0; 2]);
-        assert_eq!(surface.color_adjust.len(), 3);
-        let Some(Blend::Height {
-            new_blending,
-            color_tint,
-            model_tint_amount,
-            layers,
-            overlay: Some(overlay),
-        }) = surface.blend.as_deref()
-        else {
-            panic!("{:?}", surface.blend);
-        };
-        assert!(!new_blending);
-        near(*color_tint, [srgb_to_linear(0.5), 1.0, 1.0]);
-        near([*model_tint_amount], [1.0]);
-        let [first, second, third] = layers.as_slice() else {
-            panic!("{layers:?}");
-        };
-        // The layers turn about their centre but scale about the origin.
-        near(first.params.uv, [2.0, 0.0, 0.5, 0.0, 3.0, 0.0]);
-        near(second.params.uv, [0.0, -1.25, 1.0, 1.25, 0.0, 0.0]);
-        // A projected layer only scales.
-        near(third.params.uv, [0.5, 0.0, 0.0, 0.0, 0.5, 0.0]);
-        assert_eq!(
-            [first, second, third].map(|layer| (
-                layer.params.uv_set,
-                layer.params.model_tint,
-                layer.params.vertex_color_mode
-            )),
-            [(1, true, 0), (2, false, 0), (0, true, 2)]
-        );
-        near(
-            [
-                second.params.softness,
-                third.params.softness,
-                second.params.height_scale,
-                second.params.height_zero,
-                second.params.underlying,
-                second.params.color_replace,
-            ],
-            [0.25, 0.01, 1.0, 0.5, 1.0, 1.0],
-        );
-        assert!(second.params.facing.is_none());
-        let facing = third.params.facing.expect("facing");
-        near(facing.direction, [0.0, 0.0, 1.0]);
-        near([facing.spread, facing.softness], [0.5, 0.1]);
-        // The older blend's overlay names one layer and one masked layer.
-        assert_eq!(overlay.params.uv_set, 2);
-        near(overlay.params.layer_strength, [0.0, 1.0, 0.0]);
-        near(overlay.params.mask_strength, [0.0; 3]);
-    }
-
-    #[test]
-    fn environment_layers_may_use_the_second_coordinate_set() {
-        let second = |shader: &str, set: i64| {
-            Fixture {
-                ints: vec![("g_nUVSet1", set)],
-                textures: vec![("g_tColor", "a.vtex"), ("g_tColor1", "b.vtex")],
-                ..Fixture::default()
-            }
-            .surface(shader)
-            .second_uv_set
-        };
-        assert!(second("csgo_environment_blend", 2));
-        assert!(!second("csgo_environment_blend", 1));
-        assert!(!second("csgo_complex", 2));
-    }
-}
+mod tests;

@@ -188,3 +188,6 @@ pub(super) fn measure(batches: &mut [MapRenderBatch]) {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -603,7 +603,7 @@ pub struct MapGeometryCacheSummary {
 pub trait SourceAssetPort: Send + Sync + std::fmt::Debug {
     async fn radar_overview(&self, map_name: String) -> Result<RadarOverviewData, DomainError>;
     /// The textured scene of a map as one `VMSC` artifact. A first call for a
-    /// map may take tens of seconds.
+    /// map may take several seconds.
     async fn map_scene(&self, map_name: String) -> Result<Vec<u8>, DomainError>;
     /// The game's own HUD icons as SVG text, keyed `group/name`.
     async fn hud_icons(&self) -> Result<BTreeMap<String, String>, DomainError>;

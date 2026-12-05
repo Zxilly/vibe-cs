@@ -4,14 +4,18 @@ use std::collections::BTreeMap;
 use super::{
     super::{
         assemble,
-        tests::{
-            Assets, IDENTITY, draw_call, floats, int, list, model, node, object, scene_object,
-            string, surface, with,
-        },
+        tests::{Assets, IDENTITY, draw_call, model, node, scene_object, surface},
     },
     *,
 };
-use crate::{SkipReason, test_support::light_texture};
+use crate::{
+    Kv3Value, SkipReason, SourceAssetError,
+    map_scene::Encoding,
+    test_support::{
+        kv3::{floats, int, list, object, string, with},
+        light_texture,
+    },
+};
 
 const SKY: &str = "prefabs/x/sky";
 
@@ -85,28 +89,6 @@ fn views_the_sky_from_its_camera_or_its_origin_at_one_to_one() {
     assert_eq!(seen(&huge), ([0.0; 3], 1.0));
     let absent = camera(&[]);
     assert_eq!((absent.origin, absent.scale), ([0.0; 3], 1.0));
-}
-
-#[test]
-fn shows_the_last_enabled_sky_of_the_skybox_before_the_maps() {
-    let sky = |name: &str, extra: &[(&str, Kv3Value)]| {
-        let mut values = vec![("skyname", string(name))];
-        values.extend_from_slice(extra);
-        entity("env_sky", &values)
-    };
-    let map = [sky("a", &[]), sky("b", &[])];
-    let skybox = [
-        sky("c", &[("enabled", Kv3Value::Bool(true))]),
-        sky("d", &[("startdisabled", string("1"))]),
-        sky("e", &[("enabled", string("0"))]),
-        sky("", &[]),
-        sky("f", &[("enabled", string("false"))]),
-    ];
-    let name =
-        |sky: &[Entity], map: &[Entity]| shown(sky, map).map(|entity| entity.path("skyname"));
-    assert_eq!(name(&skybox, &map).as_deref(), Some("c"));
-    assert_eq!(name(&skybox[1..], &map).as_deref(), Some("b"));
-    assert_eq!(name(&[], &[]), None);
 }
 
 /// A sky cube of one level, 4 texels a face.
@@ -239,9 +221,10 @@ fn assembles_the_skybox_with_its_own_light_and_the_sky_behind_it() {
         "{:?}",
         lightmapped.light
     );
-    // Without probes, an irradiance of one half: sqrt(0.5 / 4) of a byte.
+    // Without probes, the sky's light: from a white sky one above, the sun
+    // overhead bouncing none onto an upward face, sqrt(1 / 4) of a byte.
     assert!(
-        matches!(&probed.light, BatchLight::Vertex(light) if *light == [[90, 90, 90, 255]; 3]),
+        matches!(&probed.light, BatchLight::Vertex(light) if *light == [[128, 128, 128, 255]; 3]),
         "{:?}",
         probed.light
     );
@@ -261,11 +244,72 @@ fn assembles_the_skybox_with_its_own_light_and_the_sky_behind_it() {
     );
 
     let backdrop = render.backdrop.expect("a 2D sky");
-    assert_eq!(backdrop.size, 4);
-    assert_eq!(backdrop.levels, [vec![7; 96]]);
+    assert_eq!(
+        (backdrop.cube.name.as_str(), backdrop.cube.encoding),
+        ("sky/cube.vtex", Encoding::Bc6h)
+    );
+    assert_eq!((backdrop.cube.source_size, backdrop.cube.size), (4, 4));
+    assert_eq!(backdrop.cube.levels, [vec![7; 96]]);
     // Twice by the exposure bias, half by the entity; no blue.
     assert_eq!(backdrop.intensity, [1.0, 1.0, 0.0]);
     assert_eq!(backdrop.yaw, 90.0);
+}
+
+#[test]
+fn lends_the_maps_sun_to_a_skybox_without_one() {
+    let mut sky = skybox();
+    sky.place_entities(SKY, vec![values("sky_camera", &[("scale", int(16))])]);
+    let mut map = map();
+    map.place_entities(
+        "de_test",
+        vec![
+            pointing(&format!("maps/{SKY}.vmap")),
+            values(
+                "light_environment",
+                &[
+                    ("angles", floats([90.0, 0.0, 0.0])),
+                    ("color", floats([255.0, 0.0, 0.0])),
+                    ("brightness", Kv3Value::Float(2.0)),
+                    ("skycolor", floats([0.0, 0.0, 255.0])),
+                    ("bakedshadowindex", int(0)),
+                ],
+            ),
+        ],
+    );
+    let render = assemble(&mut map, &mut sky, "de_test").unwrap();
+    let sky = render.sky.as_ref().expect("a 3D skybox");
+    assert_eq!(sky.render.lighting.sun_color, render.lighting.sun_color);
+    assert_eq!(sky.render.lighting.sun_color, [2.0, 0.0, 0.0]);
+    assert_eq!(
+        sky.render.lighting.sun_direction,
+        render.lighting.sun_direction
+    );
+    assert!(
+        !sky.render
+            .report
+            .lighting
+            .fallbacks
+            .contains_key(&LightingFallback::Sun)
+    );
+    // Its lightmap has no sun baked in, so nothing shadows the borrowed one;
+    // what the probes would light, the map's blue sky does.
+    for batch in &sky.render.batches {
+        let BatchLight::Vertex(light) = &batch.light else {
+            panic!("{:?}", batch.light);
+        };
+        assert!(light.iter().all(|light| light[3] == 255), "{light:?}");
+    }
+    let probed = sky
+        .render
+        .batches
+        .iter()
+        .find(|batch| batch.material == "b.vmat")
+        .expect("a batch");
+    assert!(
+        matches!(&probed.light, BatchLight::Vertex(light) if *light == [[0, 0, 128, 255]; 3]),
+        "{:?}",
+        probed.light
+    );
 }
 
 #[test]

@@ -18,10 +18,11 @@ use std::{
     time::{Duration, Instant},
 };
 
-use super::*;
+use super::{nodes::word, *};
 use crate::{
-    Cs2AssetStore, MapGeometry, decode_vtex_atlas_chain, decode_vtex_mask_chain,
+    Cs2AssetStore, MapGeometry, SurfaceMaterial, decode_vtex_atlas_chain, decode_vtex_mask_chain,
     decode_vtex_mip_chain, extract_world_geometry,
+    vector::{cross, dot, sub},
 };
 
 type Point = [f32; 3];
@@ -41,22 +42,6 @@ fn open(map: &str) -> Vec<VpkArchive> {
         .iter()
         .map(|path| VpkArchive::open(path).expect("package"))
         .collect()
-}
-
-fn sub(a: Point, b: Point) -> Point {
-    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
-}
-
-fn dot(a: Point, b: Point) -> f32 {
-    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-}
-
-fn cross(a: Point, b: Point) -> Point {
-    [
-        a[1] * b[2] - a[2] * b[1],
-        a[2] * b[0] - a[0] * b[2],
-        a[0] * b[1] - a[1] * b[0],
-    ]
 }
 
 /// Unit normal and twice the area.
@@ -611,7 +596,7 @@ fn check_textures(render: &MapRender, packages: &[&VpkArchive]) {
         match read_compiled_resource(packages, name)
             .and_then(|bytes| decode_vtex_mask_chain(&bytes, 512))
         {
-            Ok(mips) => mask_bytes += mips.iter().map(|mip| mip.data.len()).sum::<usize>(),
+            Ok(chain) => mask_bytes += chain.mips.iter().map(|mip| mip.data.len()).sum::<usize>(),
             Err(error) => failures.push(format!("{name}: {error}")),
         }
     }
@@ -914,6 +899,13 @@ impl AssetSource for Measured<'_> {
         self.timed_read(name)
     }
 
+    fn lightmap(&mut self, name: &str, max_edge: u32) -> Result<Option<VtexBlocks>> {
+        let started = Instant::now();
+        let blocks = self.packages.lightmap(name, max_edge);
+        self.reading += started.elapsed();
+        blocks
+    }
+
     fn data(&mut self, name: &str) -> Result<Option<Kv3Value>> {
         let Some(bytes) = self.timed_read(name)? else {
             return Ok(None);
@@ -987,8 +979,8 @@ fn summarize(render: &MapRender) {
     println!(
         "material traits (triangles): tint mask {}, second UV set {}, csgo_effects {}; ordered overlay batches {}",
         where_material(|surface| surface.tint_mask.is_some()),
-        where_material(|surface| surface.second_uv_set),
-        where_material(|surface| surface.shader == "csgo_effects"),
+        where_material(|surface| surface.uv_set == 2),
+        where_material(SurfaceMaterial::is_effect_sheet),
         render
             .batches
             .iter()
@@ -1298,4 +1290,72 @@ fn poses_entity_models_like_their_collision() {
             );
         }
     }
+}
+
+/// Which two-sided lit materials keep the front's normal on back faces. CS2
+/// turns the normal of a back face towards the viewer unless the material sets
+/// `F_DONT_FLIP_BACKFACE_NORMALS` (VRF `texturing.slang`), which
+/// `SurfaceMaterial::keep_back_normals` carries.
+#[test]
+#[ignore = "requires VIBE_CS2_INSTALL pointing at a real CS2 installation"]
+fn surveys_back_face_normal_flags() {
+    let maps = std::env::var("VIBE_CS2_MAPS").unwrap_or_else(|_| {
+        "de_mirage,de_ancient,de_overpass,de_nuke,cs_office,de_vertigo".to_owned()
+    });
+    let int_param = |material: &Kv3Value, name: &str| {
+        material
+            .get("m_intParams")
+            .and_then(|params| params.array().ok())
+            .into_iter()
+            .flatten()
+            .find(|param| param.get("m_name").and_then(|name| name.string().ok()) == Some(name))
+            .and_then(|param| param.get("m_nValue")?.integer().ok())
+            .unwrap_or(0)
+    };
+    let mut flagged = BTreeSet::new();
+    for name in maps.split(',') {
+        let opened = open(name);
+        let packages = opened.iter().collect::<Vec<_>>();
+        let render = assemble_packages(&packages, &packages, name).expect("assembled");
+        let batches = render
+            .batches
+            .iter()
+            .chain(render.sky.iter().flat_map(|sky| &sky.render.batches));
+        let mut lit_two_sided = BTreeSet::new();
+        let mut materials = BTreeSet::new();
+        for batch in batches {
+            materials.insert(&batch.material);
+            if batch.surface.two_sided && !batch.surface.unlit {
+                lit_two_sided.insert(&batch.material);
+            }
+        }
+        let mut source = Packages(&packages);
+        let mut kept = Vec::new();
+        for material in &materials {
+            let Some(data) = source.data(material).expect("material") else {
+                continue;
+            };
+            if int_param(&data, "F_DONT_FLIP_BACKFACE_NORMALS") != 0 {
+                kept.push((
+                    lit_two_sided.contains(material),
+                    data.get("m_shaderName")
+                        .and_then(|shader| shader.string().ok())
+                        .unwrap_or_default()
+                        .to_owned(),
+                    (*material).clone(),
+                ));
+            }
+        }
+        println!(
+            "{name}: {} materials, {} two-sided and lit; keeping back-face normals: {kept:?}",
+            materials.len(),
+            lit_two_sided.len(),
+        );
+        flagged.extend(
+            kept.into_iter()
+                .filter(|row| row.0)
+                .map(|row| (name.to_owned(), row.2)),
+        );
+    }
+    println!("two-sided lit materials keeping back-face normals: {flagged:#?}");
 }

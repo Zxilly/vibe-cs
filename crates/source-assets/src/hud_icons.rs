@@ -94,10 +94,13 @@ mod tests {
             "panorama/images/hud/deathnotice/icon_headshot.vsvg_c",
             "panorama/images/icons/ui/settings.vsvg_c",
         ]
-        .map(|name| TestEntry::new(name, b"", &icon, TestLocation::Inline));
+        .map(|name| TestEntry::new(name, b"", &icon, TestLocation::External(0)));
         write_vpk(&path, &entries);
 
-        let icons = read_hud_icons(&VpkArchive::open(&path).unwrap()).unwrap();
+        let package = VpkArchive::open(&path).unwrap();
+        let icons = read_hud_icons(&package).unwrap();
+        // The game's archives are not kept open against its updater.
+        assert_eq!(package.open_files(), 0);
 
         assert_eq!(
             icons.keys().map(String::as_str).collect::<Vec<_>>(),

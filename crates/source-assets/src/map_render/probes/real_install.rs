@@ -11,7 +11,7 @@
 //! must agree worse with the normal turned around. That holds only if the BC6H
 //! decoder, the atlas addressing, the cube's face order and the lightmap
 //! coordinates are all right.
-use std::path::PathBuf;
+use std::{path::PathBuf, time::Instant};
 
 use super::*;
 use crate::{
@@ -20,6 +20,7 @@ use crate::{
         AssetSource, MapRender, MapRenderReport, Packages, assemble_packages, entities, lighting,
     },
     map_scene::Encoding,
+    vector::{cross, sub},
 };
 
 /// Sampled triangles are every this many of the lightmapped ones.
@@ -31,14 +32,6 @@ fn maps() -> Vec<String> {
         .split(',')
         .map(str::to_owned)
         .collect()
-}
-
-fn sub(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
-    std::array::from_fn(|i| a[i] - b[i])
-}
-
-fn dot3(a: [f32; 3], b: [f32; 3]) -> f32 {
-    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 
 #[allow(clippy::cast_precision_loss, reason = "counts for printing")]
@@ -89,17 +82,22 @@ impl Irradiance {
     }
 }
 
-/// One byte per texel of the shipped shadow channel; 255 means shadowed.
-fn shadow_channel(level: &crate::VtexMip, encoding: Encoding, mask: [f32; 4]) -> Vec<u8> {
+/// One byte per texel of the sun's channel of the shipped shadows; 255 means shadowed.
+fn shadow_channel(level: &crate::VtexMip, encoding: Encoding, channel: Option<u8>) -> Vec<u8> {
     let (width, height) = (level.width as usize, level.height as usize);
+    let Some(channel) = channel else {
+        return vec![0; width * height];
+    };
     let mut words = vec![0_u32; width * height];
     match encoding {
         Encoding::Bc4 => texture2ddecoder::decode_bc4(&level.data, width, height, &mut words),
-        _ => texture2ddecoder::decode_bc7(&level.data, width, height, &mut words),
+        Encoding::Bc5 => texture2ddecoder::decode_bc5(&level.data, width, height, &mut words),
+        Encoding::Bc7 => texture2ddecoder::decode_bc7(&level.data, width, height, &mut words),
+        other => panic!("{other:?} shadows"),
     }
     .expect("shadow blocks");
-    let channel = mask.iter().position(|&weight| weight > 0.0).unwrap_or(0);
-    let byte = [2, 1, 0, 3][channel];
+    // The words are BGRA.
+    let byte = [2, 1, 0, 3][usize::from(channel)];
     words
         .into_iter()
         .map(|word| word.to_le_bytes()[byte])
@@ -131,7 +129,7 @@ fn compare(pairs: &[(f32, f32)]) -> (f32, f64) {
 }
 
 /// What the probes say about lightmapped spots against what the lightmap says.
-fn agreement(render: &MapRender, probes: &mut Probes) {
+fn agreement(render: &MapRender, probes: &Probes) {
     let Some(lightmap) = &render.lighting.lightmap else {
         println!("no lightmap to compare with");
         return;
@@ -140,7 +138,7 @@ fn agreement(render: &MapRender, probes: &mut Probes) {
     let shadows = shadow_channel(
         &lightmap.shadow.level,
         lightmap.shadow.encoding,
-        lightmap.shadow_mask,
+        lightmap.sun_channel,
     );
     let shadow_size = (
         lightmap.shadow.level.width as usize,
@@ -163,6 +161,7 @@ fn agreement(render: &MapRender, probes: &mut Probes) {
         percent(black, irradiance.texels.len())
     );
 
+    let mut probes = probes.sampler();
     let mut pairs = [Vec::new(), Vec::new()];
     let (mut agree, mut lit, mut sunlit) = (0, 0, 0);
     for batch in &render.batches {
@@ -174,18 +173,12 @@ fn agreement(render: &MapRender, probes: &mut Probes) {
         }
         for triangle in batch.triangles.iter().step_by(STRIDE) {
             let corners = triangle.map(|index| batch.positions[index as usize]);
-            let along = sub(corners[1], corners[0]);
-            let across = sub(corners[2], corners[0]);
-            let cross = [
-                along[1] * across[2] - along[2] * across[1],
-                along[2] * across[0] - along[0] * across[2],
-                along[0] * across[1] - along[1] * across[0],
-            ];
-            let length = dot3(cross, cross).sqrt();
+            let face = cross(sub(corners[1], corners[0]), sub(corners[2], corners[0]));
+            let length = dot(face, face).sqrt();
             if length < 200.0 {
                 continue;
             }
-            let normal = cross.map(|part| part / length);
+            let normal = face.map(|part| part / length);
             let point = std::array::from_fn(|i| {
                 let centre: f32 = corners.iter().map(|corner| corner[i]).sum::<f32>() / 3.0;
                 centre + 8.0 * normal[i]
@@ -199,12 +192,12 @@ fn agreement(render: &MapRender, probes: &mut Probes) {
             });
             let reference = log_luminance(irradiance.at(uv));
             for (side, sign) in [1.0_f32, -1.0].into_iter().enumerate() {
-                let (sample, inside) = probes.sample(point, normal.map(|part| part * sign));
+                let (sample, inside) = probes.sample(point, normal.map(|part| part * sign), true);
                 if !inside {
                     continue;
                 }
                 pairs[side].push((reference, log_luminance(sample.irradiance)));
-                if side == 0 && dot3(normal, render.lighting.sun_direction) > 0.2 {
+                if side == 0 && dot(normal, render.lighting.sun_direction) > 0.2 {
                     #[allow(
                         clippy::cast_possible_truncation,
                         clippy::cast_sign_loss,
@@ -238,6 +231,39 @@ fn agreement(render: &MapRender, probes: &mut Probes) {
     );
 }
 
+/// How many lit vertices, every fifth, the volumes leave uncovered, wholly or in
+/// part, by how the batch is lit.
+fn coverage(render: &MapRender, probes: &Probes) {
+    let mut sampler = probes.sampler();
+    // Vertex lit, then lightmapped: sampled, wholly uncovered, partly covered.
+    let mut counts = [[0_usize; 3]; 2];
+    for batch in &render.batches {
+        let kind = match batch.light {
+            BatchLight::None => continue,
+            BatchLight::Vertex(_) | BatchLight::Stream(_) => 0,
+            BatchLight::Lightmap { .. } => 1,
+        };
+        for (position, normal) in batch.positions.iter().zip(&batch.normals).step_by(5) {
+            let point = std::array::from_fn(|i| position[i] + PROBE_LIFT * normal[i]);
+            let (_, covered) = sampler.sample(point, *normal, true);
+            let touched = probes
+                .volumes
+                .iter()
+                .any(|volume| volume.weight(point).is_some());
+            counts[kind][0] += 1;
+            counts[kind][1] += usize::from(!touched);
+            counts[kind][2] += usize::from(touched && !covered);
+        }
+    }
+    for (label, [sampled, none, part]) in ["vertex lit", "lightmapped"].iter().zip(counts) {
+        println!(
+            "{label}: {sampled} sampled, {:.2}% outside every volume, {:.2}% partly covered",
+            percent(none, sampled),
+            percent(part, sampled)
+        );
+    }
+}
+
 /// The share of probe lit vertices whose irradiance is clipped by the byte form.
 fn report_vertex_range(render: &MapRender) {
     let (mut clipped, mut count) = (0, 0);
@@ -268,6 +294,92 @@ fn report_vertex_range(render: &MapRender) {
     );
 }
 
+/// The keys of the entities that the lighting reads, as the map authors them.
+#[allow(clippy::float_cmp, reason = "an authored unit scale is exactly one")]
+fn print_keys(entities: &[entities::Entity]) {
+    let keys: &[(&str, &[&str])] = &[
+        (
+            "light_environment",
+            &[
+                "enabled",
+                "brightness",
+                "brightnessscale",
+                "skycolor",
+                "skyintensity",
+                "skyambientbounce",
+                "lower_hemisphere_is_black",
+            ],
+        ),
+        (
+            "post_processing_volume",
+            &[
+                "master",
+                "enableexposure",
+                "minexposure",
+                "maxexposure",
+                "minlogexposure",
+                "maxlogexposure",
+                "exposurecompensation",
+            ],
+        ),
+        (
+            "env_tonemap_controller",
+            &["master", "minexposure", "maxexposure"],
+        ),
+    ];
+    for (class, names) in keys {
+        for entity in entities.iter().filter(|entity| entity.class() == *class) {
+            let values = names
+                .iter()
+                .filter(|name| entity.has(name))
+                .map(|name| {
+                    format!(
+                        "{name}={:?}",
+                        entity
+                            .vector::<4>(name)
+                            .map(|v| format!("{v:?}"))
+                            .or_else(|| entity.vector::<3>(name).map(|v| format!("{v:?}")))
+                            .or_else(|| entity.number(name).map(|n| n.to_string()))
+                            .unwrap_or_else(|| entity.text(name).to_owned())
+                    )
+                })
+                .collect::<Vec<_>>();
+            println!("{class}: {}", values.join(" "));
+        }
+    }
+    let mut scaled = 0;
+    let mut fading = 0;
+    let mut volumes = 0;
+    for entity in entities.iter().filter(|entity| {
+        matches!(
+            entity.class(),
+            "env_combined_light_probe_volume" | "env_light_probe_volume"
+        )
+    }) {
+        volumes += 1;
+        scaled += usize::from(
+            entity
+                .vector::<3>("scales")
+                .is_some_and(|scales| scales != [1.0; 3]),
+        );
+        fading += usize::from(
+            entity.class() == "env_combined_light_probe_volume"
+                && entity
+                    .vector::<3>("edge_fade_dists")
+                    .is_some_and(|fades| fades.iter().any(|&fade| fade > 0.0)),
+        );
+    }
+    println!("probe volumes: {volumes}, {scaled} scaled, {fading} fading at their edges");
+    let mut fades = entities
+        .iter()
+        .filter_map(|entity| entity.vector::<3>("edge_fade_dists"))
+        .map(|fades| format!("{fades:?}"))
+        .collect::<Vec<_>>();
+    fades.sort();
+    fades.dedup();
+    println!("edge fade distances: {}", fades.join(" "));
+}
+
 #[test]
 #[ignore = "requires VIBE_CS2_INSTALL pointing at a real CS2 installation"]
 fn probes_agree_with_the_lightmaps_of_installed_maps() {
@@ -283,21 +395,22 @@ fn probes_agree_with_the_lightmaps_of_installed_maps() {
             .map(|path| VpkArchive::open(path).expect("package"))
             .collect::<Vec<_>>();
         let packages = opened.iter().collect::<Vec<_>>();
-        let render = assemble_packages(&packages, &packages, &map).expect("assembly");
+        let started = Instant::now();
+        let mut render = assemble_packages(&packages, &packages, &map).expect("assembly");
+        let assembled = started.elapsed();
         let lit = &render.lighting;
         println!(
             "sun direction {:?} colour {:?}\ntonemap {:?}",
-            lit.sun_direction, lit.sun_color, lit.tonemap
+            lit.sun_direction, lit.sun_color, render.post.tonemap
         );
         match &lit.lightmap {
             Some(lightmap) => println!(
-                "lightmap: irradiance {}x{}, shadow {:?} {}x{} mask {:?}, uv scale {:?}",
+                "lightmap: irradiance {}x{}, shadow {:?} {}x{}, uv scale {:?}",
                 lightmap.irradiance.level.width,
                 lightmap.irradiance.level.height,
                 lightmap.shadow.encoding,
                 lightmap.shadow.level.width,
                 lightmap.shadow.level.height,
-                lightmap.shadow_mask,
                 lightmap.uv_scale
             ),
             None => println!("lightmap: none"),
@@ -312,14 +425,45 @@ fn probes_agree_with_the_lightmaps_of_installed_maps() {
             .expect("installed");
         let mut report = MapRenderReport::default();
         let entities = entities::read(&mut source, &world, &mut report).expect("entities");
-        let mut light =
-            lighting::load(&mut source, &world, &entities, &mut report.lighting).expect("lighting");
+        let started = Instant::now();
+        let light = lighting::load(
+            &mut source,
+            &world,
+            &entities,
+            None,
+            true,
+            &mut report.lighting,
+        )
+        .expect("lighting");
+        println!(
+            "lighting read in {:.2?}, the sun's shadows among it",
+            started.elapsed()
+        );
+        print_keys(&entities);
+        if let Some(sun) = lighting::sun(&entities) {
+            println!(
+                "sky ambient up {:?} down {:?}",
+                sun.ambient.at([0.0, 0.0, 1.0]),
+                sun.ambient.at([0.0, 0.0, -1.0])
+            );
+        }
         let atlases = light.probes.irradiance.iter().chain(&light.probes.shadows);
         println!(
             "probe atlases hold {} MiB of the {} allowed",
             atlases.map(|atlas| atlas.blocks.len()).sum::<usize>() >> 20,
             ATLAS_BUDGET >> 20
         );
-        agreement(&render, &mut light.probes);
+        agreement(&render, &light.probes);
+        coverage(&render, &light.probes);
+        // The bake again, alone: it rewrites the same light.
+        let started = Instant::now();
+        light.probes.bake(
+            &mut render.batches,
+            render.report.lighting.shadowed_lights > 0,
+        );
+        println!(
+            "probe bake {:.2?} of the {assembled:.2?} assembly",
+            started.elapsed()
+        );
     }
 }

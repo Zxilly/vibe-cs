@@ -1,6 +1,7 @@
 //! Vertex streams a world node binds to single draw calls of its scene objects,
-//! such as paint a map author applied to one placement. Each replaces the
-//! model's stream of the same semantic.
+//! such as paint a map author applied to one placement, or the light the
+//! baker left in each vertex. Each replaces the model's stream of the same
+//! semantic.
 //!
 //! Follows `ValveResourceFormat` `WorldNode.cs` and `WorldNodeLoader.cs`,
 //! revision de4b5fd2bcd5897e56ac887f71e3ea8333281d86 (MIT).
@@ -13,7 +14,7 @@ use std::{
 
 use super::{
     invalid, items,
-    model::{Draw, Model, painted, semantic},
+    model::{Draw, Model, lighting_stream, painted, semantic, vertex_lighting},
 };
 use crate::{Kv3Value, Result};
 
@@ -23,6 +24,7 @@ struct Elements {
     count: usize,
     paint: Option<Vec<[u8; 4]>>,
     colors: Option<Vec<[u8; 4]>>,
+    lighting: Option<Vec<[u8; 4]>>,
 }
 
 /// A stream bound to one draw call of one scene object.
@@ -30,6 +32,8 @@ struct Elements {
 pub(super) struct Override {
     mesh: u64,
     draw: u64,
+    /// The draw takes its light from the stream.
+    lighting: bool,
     /// `None` when the binding starts inside the stream, which is not read.
     elements: Option<Rc<Elements>>,
 }
@@ -75,6 +79,7 @@ pub(super) fn overrides(node: &Kv3Value) -> Result<HashMap<u64, Vec<Override>>> 
             .push(Override {
                 mesh: entry.field("m_nSubSceneObject")?.unsigned()?,
                 draw: entry.field("m_nDrawCallIndex")?.unsigned()?,
+                lighting: vertex_lighting(entry.get("m_nAdditionalMeshDrawPrimitiveFlags"))?,
                 elements,
             });
     }
@@ -104,12 +109,14 @@ fn elements(stream: &Kv3Value) -> Result<Elements> {
         ..Elements::default()
     };
     for field in items(stream, "m_inputLayoutFields")? {
-        let (paint, color) = painted(
+        let (semantic, index, format) = (
             semantic(field)?,
             field.field("m_nSemanticIndex")?.unsigned()?,
             field.field("m_Format")?.unsigned()?,
         );
-        if !paint && !color {
+        let (paint, color) = painted(semantic, index, format);
+        let lighting = lighting_stream(semantic, index, format);
+        if !paint && !color && !lighting {
             continue;
         }
         let offset = field.field("m_nOffset")?.index()?;
@@ -122,8 +129,10 @@ fn elements(stream: &Kv3Value) -> Result<Elements> {
             .collect();
         if paint {
             elements.paint = Some(values);
-        } else {
+        } else if color {
             elements.colors = Some(values);
+        } else {
+            elements.lighting = Some(values);
         }
     }
     Ok(elements)
@@ -155,6 +164,13 @@ pub(super) fn tally(overrides: &[Override], model: Option<&Model>, tally: &mut T
 pub(super) struct Painted<'a> {
     pub(super) paint: Cow<'a, [[u8; 4]]>,
     pub(super) colors: Cow<'a, [[u8; 4]]>,
+    /// The baked light of each vertex in the scene format's light bytes
+    /// ([`baked_light`]): the model's when its draw is lit from a stream, or an
+    /// override's. Empty when the draw has none.
+    pub(super) lighting: Vec<[u8; 4]>,
+    /// An override marked its stream as the draw's light, which then wins over
+    /// the lightmap too (`RenderableMesh.UseBakedLightingFromVertexStream`).
+    pub(super) forced: bool,
 }
 
 impl<'a> Painted<'a> {
@@ -162,6 +178,8 @@ impl<'a> Painted<'a> {
         Self {
             paint: Cow::Borrowed(&draw.paint),
             colors: Cow::Borrowed(&draw.colors),
+            lighting: draw.lighting.iter().copied().map(baked_light).collect(),
+            forced: false,
         }
     }
 
@@ -195,7 +213,27 @@ impl<'a> Painted<'a> {
             if let Some(values) = &elements.colors {
                 painted.colors = Cow::Owned(pick(values));
             }
+            if let Some(values) = elements
+                .lighting
+                .as_ref()
+                .filter(|_| entry.lighting || draw.stream_lit)
+            {
+                painted.lighting = pick(values).into_iter().map(baked_light).collect();
+                painted.forced |= entry.lighting;
+            }
         }
         painted
     }
+}
+
+/// A baked light byte quad as the game stores it, irradiance
+/// `(rgb / 255 * 6 * a / 255)^2`, in the scene format's, `(rgb / 255)^2 * 4`.
+/// The sun's share is whole: the game samples no baked shadows for a draw lit
+/// from a stream (`SampleBakedLightShadows` in `lighting.slang`).
+pub(super) fn baked_light([r, g, b, a]: [u8; 4]) -> [u8; 4] {
+    // sqrt(E / 4) * 255 = rgb * a * 3 / 255.
+    let byte = |value: u8| {
+        u8::try_from((u32::from(value) * u32::from(a) * 3 + 127) / 255).unwrap_or(u8::MAX)
+    };
+    [byte(r), byte(g), byte(b), u8::MAX]
 }

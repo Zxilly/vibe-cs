@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use crate::{
     Result, SourceAssetError, SurfaceMaterial,
-    map_scene::shading::{Affine, Blend},
+    map_scene::blend::{Affine, Blend},
 };
 
 // Coordinates are quantised over the range a batch spans, so range costs
@@ -31,11 +31,12 @@ fn linear([a, b, _, c, d, _]: Affine) -> Matrix {
     [[a, b], [c, d]]
 }
 
-/// The transforms that sample the first and the second coordinate set.
+/// The transforms that sample the first and the second coordinate set. A
+/// projected colour texture samples neither.
 pub(super) fn sampled(surface: &SurfaceMaterial) -> [Vec<Matrix>; 2] {
-    let [u, v] = surface.uv_scale;
-    let own = [[u, 0.0], [0.0, v]];
+    let own = linear(surface.uv);
     match surface.blend.as_deref() {
+        None if surface.uv_set == 0 => [Vec::new(), Vec::new()],
         None => [vec![own], Vec::new()],
         Some(Blend::Decal { .. }) => [vec![own], vec![[[1.0, 0.0], [0.0, 1.0]]]],
         Some(Blend::Mask {
@@ -262,3 +263,6 @@ fn move_back(
     }
     uvs
 }
+
+#[cfg(test)]
+mod tests;

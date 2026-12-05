@@ -20,7 +20,7 @@ use std::{
 use serde_json::json;
 
 use super::{tests::Decoded, *};
-use crate::{Cs2AssetStore, MapRenderBatch};
+use crate::{Cs2AssetStore, Kv3Value, MapRenderBatch, Resource};
 
 fn install() -> Cs2AssetStore {
     let root = std::env::var_os("VIBE_CS2_INSTALL").expect("VIBE_CS2_INSTALL");
@@ -173,7 +173,10 @@ fn sample(batch: &MapRenderBatch, triangle: [u32; 3]) -> serde_json::Value {
         "overlay": batch.overlay || surface.overlay,
         "order": batch.overlay_order,
         "twoSided": surface.two_sided,
-        "uvScale": surface.uv_scale,
+        "keepBackNormals": surface.keep_back_normals,
+        "transmissive": surface.transmissive.is_some(),
+        "uv": surface.uv,
+        "uvSet": surface.uv_set,
         "positions": corners.map(|index| batch.positions[index]),
         "uvs": corners.map(|index| batch.uvs[index]),
         "instanceTints": corners.map(|index| batch.tints[index]),
@@ -181,10 +184,10 @@ fn sample(batch: &MapRenderBatch, triangle: [u32; 3]) -> serde_json::Value {
 }
 
 /// The transforms that sample the first and the second set of a material.
-fn transforms(material: &format::Material) -> [Vec<[f32; 6]>; 2] {
-    let [u, v] = material.uv_scale;
-    let own = [u, 0.0, 0.0, 0.0, v, 0.0];
+fn transforms(material: &material::Material) -> [Vec<[f32; 6]>; 2] {
+    let own = material.uv;
     match &material.blend {
+        None if material.projected => [Vec::new(), Vec::new()],
         None => [vec![own], Vec::new()],
         Some(Blend::Decal { .. }) => [vec![own], vec![[1.0, 0.0, 0.0, 0.0, 1.0, 0.0]]],
         Some(Blend::Mask {
@@ -401,6 +404,79 @@ fn report_assembled_layers(render: &MapRender) {
     }
 }
 
+/// The parameters of a material named by draw calls of the map or its 3D
+/// skybox that decide its light from behind and its fog, as stored.
+fn material_switches(packages: &[&VpkArchive], name: &str) -> String {
+    const NAMES: [&str; 10] = [
+        "F_TRANSMISSIVE_BACKFACE_NDOTL",
+        "F_USE_ALBEDO_FOR_TRANSMISSIVE",
+        "g_bApplyColorCorrectionToTransmissiveColor",
+        "g_tTransmissiveColor",
+        "g_fTextureColorContrast",
+        "g_fTextureColorSaturation",
+        "g_fTextureColorBrightness",
+        "g_vTextureColorCorrectionTint",
+        "F_BLEND_MODE",
+        "F_ADDITIVE_BLEND",
+    ];
+    let Ok(bytes) = crate::material::read_compiled_resource(packages, name) else {
+        return "unreadable".to_owned();
+    };
+    let data = Resource::parse(&bytes)
+        .and_then(|resource| crate::kv3::decode_kv3(resource.required(*b"DATA")?.data))
+        .expect("material DATA");
+    let mut found = Vec::new();
+    for (list, value) in [
+        ("m_intParams", "m_nValue"),
+        ("m_floatParams", "m_flValue"),
+        ("m_vectorParams", "m_value"),
+        ("m_textureParams", "m_pValue"),
+    ] {
+        for item in data
+            .get(list)
+            .map_or(&[][..], |items| items.array().expect("list"))
+        {
+            let param = item
+                .field("m_name")
+                .and_then(Kv3Value::string)
+                .expect("name");
+            if NAMES.contains(&param) {
+                found.push(format!("{param}={:?}", item.field(value).expect("value")));
+            }
+        }
+    }
+    found.join(" ")
+}
+
+/// How many materials take each fog treatment, and every material whose light
+/// from behind passes through it, of the map and its 3D skybox.
+fn report_materials(render: &MapRender, packages: &[&VpkArchive]) {
+    let mut seen = BTreeMap::<&str, &MapRenderBatch>::new();
+    let mut triangles = BTreeMap::<&str, usize>::new();
+    let sky = render.sky.iter().flat_map(|sky| &sky.render.batches);
+    for batch in render.batches.iter().chain(sky) {
+        seen.entry(&batch.material).or_insert(batch);
+        *triangles.entry(&batch.material).or_default() += batch.triangles.len();
+    }
+    let mut fogs = BTreeMap::<String, usize>::new();
+    for batch in seen.values() {
+        let surface = &batch.surface;
+        *fogs
+            .entry(format!("{:?} {}", surface.fog, surface.shader))
+            .or_default() += 1;
+    }
+    println!("fog treatments (materials): {fogs:?}");
+    for (name, batch) in &seen {
+        let switches = material_switches(packages, name);
+        if switches.contains("F_TRANSMISSIVE_BACKFACE_NDOTL") {
+            println!(
+                "transmissive {name} ({}, {} triangles): {:?}; {switches}",
+                batch.surface.shader, triangles[name], batch.surface.transmissive
+            );
+        }
+    }
+}
+
 fn report_scene(scene: &MapScene) {
     let report = &scene.report;
     println!(
@@ -480,16 +556,45 @@ fn report_entities_and_skies(scene: &MapScene) {
         }
         _ => println!("no skybox: {:?}", report.world.sky_fallback),
     }
+    for (index, cube) in manifest.cubes.iter().enumerate() {
+        println!(
+            "cube {index}: {:?}, {} of {} texels a face, {} levels, {:.2} MiB",
+            cube.encoding,
+            cube.size,
+            cube.source_size,
+            cube.mips.len(),
+            mib(cube.mips.iter().map(|mip| mip.length).sum()),
+        );
+    }
     match &manifest.backdrop {
         Some(backdrop) => println!(
-            "backdrop: {} texels a face, {} levels, {:.2} MiB, intensity {:?}, yaw {}",
-            backdrop.size,
-            backdrop.mips.len(),
-            mib(backdrop.mips.iter().map(|mip| mip.length).sum()),
-            backdrop.intensity,
-            backdrop.yaw
+            "backdrop: cube {}, intensity {:?}, yaw {}",
+            backdrop.cube, backdrop.intensity, backdrop.yaw
         ),
         None => println!("no backdrop: {:?}", report.world.backdrop_fallback),
+    }
+    println!(
+        "fog: gradient {:?}, cubemap {:?}, skybox gradient {:?}, not drawn {:?}",
+        manifest.fog.gradient,
+        manifest.fog.cubemap,
+        manifest.sky.as_ref().and_then(|sky| sky.gradient),
+        report.world.fog_fallback
+    );
+    for water in manifest
+        .materials
+        .iter()
+        .filter_map(|material| material.water.as_ref())
+    {
+        println!(
+            "water: reflection type {}, environment brightness {}, glossiness {}, capture {:?}",
+            water.params.reflection_type,
+            water.params.environment_brightness,
+            water.params.glossiness,
+            water.capture
+        );
+    }
+    if let Some(problem) = &report.world.capture_fallback {
+        println!("environment maps not reflected: {problem}");
     }
 }
 
@@ -506,7 +611,7 @@ fn builds_the_scenes_of_installed_maps() {
         let started = Instant::now();
         let built = store
             .map_scene_sources(&map)
-            .and_then(|sources| build_map_scene(&sources).map(|scene| (sources, scene)));
+            .and_then(|sources| build_map_scene(&store, &sources).map(|scene| (sources, scene)));
         let elapsed = started.elapsed();
         match built {
             Ok((sources, scene)) => {
@@ -523,8 +628,14 @@ fn builds_the_scenes_of_installed_maps() {
                 );
                 let world = &scene.report.world;
                 println!(
-                    "lighting fallbacks: {:?}; unread layer textures {:?}; unread tint masks {:?}",
+                    "lighting fallbacks: {:?}; lights {} ({} shadowed, {} left out); vertex-lit draws {} ({} flagged, {} of them without a stream); unread layer textures {:?}; unread tint masks {:?}",
                     world.lighting.fallbacks,
+                    world.lighting.lights,
+                    world.lighting.shadowed_lights,
+                    world.lighting.lights_left_out,
+                    world.lighting.vertex_lit_draws,
+                    world.lighting.flagged_vertex_light_draws,
+                    world.lighting.unread_vertex_light_draws,
                     scene.report.unread_layer_textures,
                     scene.report.unread_tint_masks
                 );
@@ -536,7 +647,7 @@ fn builds_the_scenes_of_installed_maps() {
                 ..
             }) => {
                 let sources = store.map_scene_sources(&map).expect("sources");
-                let scene = build(&sources, usize::MAX).expect("an unbounded build");
+                let scene = build(&store, &sources, usize::MAX).expect("an unbounded build");
                 println!(
                     "RESULT {map}: OVER THE LIMIT at {:.1} MiB",
                     mib(scene.bytes.len())
@@ -597,20 +708,20 @@ fn report_lighting(report: &crate::LightingReport, manifest: &format::Manifest) 
         vertices(true)
     );
     println!(
-        "lit before splitting: {} lightmapped, {} probe lit, {} unlit; {} volumes ({} unread), {} vertices outside all, {} draws without lightmap coordinates",
+        "lit before splitting: {} lightmapped, {} probe lit, {} unlit; {} volumes ({} unread), {} lit vertices not wholly covered by them, {} draws without lightmap coordinates",
         report.lightmapped_vertices,
         report.probe_lit_vertices,
         report.unlit_vertices,
         report.probe_volumes,
         report.unread_probe_volumes,
-        report.outside_probe_vertices,
+        report.uncovered_probe_vertices,
         report.draws_without_lightmap_uv
     );
     println!(
         "sun {:?}, tone scale {}, white {}; fallbacks: {:?}",
         manifest.lighting.sun_color,
-        manifest.lighting.tonemap.scale,
-        manifest.lighting.tonemap.white,
+        manifest.post.tonemap.scale,
+        manifest.post.tonemap.white,
         report.fallbacks
     );
 }
@@ -635,7 +746,7 @@ fn writes_the_scenes_of_installed_maps() {
             sources.sky
         );
         let started = Instant::now();
-        let opened = Opened::new(&sources).expect("packages");
+        let opened = Opened::new(&store, &sources).expect("packages");
         let (packages, sky_packages) = opened.search_orders();
         let render =
             map_render::assemble_packages(&packages, &sky_packages, &map).expect("assembly");
@@ -649,6 +760,7 @@ fn writes_the_scenes_of_installed_maps() {
             .sum::<usize>();
         println!("triangles whose material tint exceeds 1 and is clipped: {clipped}");
         report_assembled_layers(&render);
+        report_materials(&render, &sky_packages);
         let texture_order = opened.texture_order();
         let mut textures = PackageTextures(&texture_order);
         if std::env::var_os("VIBE_SCENE_SAMPLES").is_some() {

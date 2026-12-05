@@ -3,7 +3,8 @@ use std::path::{Path, PathBuf};
 use sha2::{Digest, Sha256};
 use vibe_cs_domain::DomainError;
 use vibe_cs_source_assets::{
-    Cs2AssetStore, VpkArchive, decode_map_geometry, encode_map_geometry, extract_world_geometry,
+    Cs2AssetStore, MAP_GEOMETRY_REVISION, VpkArchive, decode_map_geometry, encode_map_geometry,
+    extract_world_geometry,
 };
 
 use super::{
@@ -20,9 +21,8 @@ pub(super) struct GeometrySource {
 
 fn fingerprint(path: &Path) -> Result<String, DomainError> {
     let mut hash = Sha256::new();
-    // Revision covers both extraction policy and VMAP format. Rebuilding a
-    // changed extractor bumps this number; obsolete files are discarded locally.
-    hash.update(b"vibe-map-geometry-4\0");
+    hash.update(b"vibe-map-geometry\0");
+    hash.update(MAP_GEOMETRY_REVISION.to_le_bytes());
     cache::hash_package(&mut hash, path)?;
     Ok(hex::encode(hash.finalize()))
 }
@@ -46,23 +46,18 @@ impl GeometrySource {
     }
 
     pub(super) fn load(&self) -> Result<Vec<u8>, DomainError> {
-        if let Some(bytes) = self
-            .entry
-            .read(|bytes| decode_map_geometry(bytes).is_ok())?
-        {
-            return Ok(bytes);
-        }
-        let package = VpkArchive::open(&self.package).map_err(map_source_asset_error)?;
-        let resource = package
-            .read(&format!("maps/{}/world_physics.vmdl_c", self.map_name))
-            .map_err(map_source_asset_error)?;
-        let geometry = extract_world_geometry(&resource).map_err(map_source_asset_error)?;
-        let bytes = encode_map_geometry(&geometry).map_err(map_source_asset_error)?;
-        if fingerprint(&self.package)? != self.entry.key {
-            return Err(DomainError::Conflict("CS2 updated this map while geometry was being prepared; retry with the new package".to_owned()));
-        }
-        self.entry.publish(&bytes)?;
-        Ok(bytes)
+        self.entry.read_or_publish(
+            |bytes| decode_map_geometry(bytes).is_ok(),
+            || {
+                let package = VpkArchive::open(&self.package).map_err(map_source_asset_error)?;
+                let resource = package
+                    .read(&format!("maps/{}/world_physics.vmdl_c", self.map_name))
+                    .map_err(map_source_asset_error)?;
+                let geometry = extract_world_geometry(&resource).map_err(map_source_asset_error)?;
+                encode_map_geometry(&geometry).map_err(map_source_asset_error)
+            },
+            || fingerprint(&self.package),
+        )
     }
 }
 

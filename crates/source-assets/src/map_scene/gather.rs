@@ -3,14 +3,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::{
-    Blend, Channel, MapSceneReport, TextureSource,
-    encode::Textures,
-    shading::{Affine, Slot},
+    Blend, Channel, ColourOrMask, MapSceneReport, SelfIllum, TextureSource,
+    texture::{Slot, Textures},
 };
-use crate::{
-    MapRender, MapRenderBatch, Result, SkipReason, SkippedMaterial, SourceAssetError,
-    SurfaceMaterial,
-};
+use crate::{MapRender, MapRenderBatch, Result, SkipReason, SurfaceMaterial};
 
 /// Largest shipped level of textures that are seen as colour.
 const COLOR_EDGE: u32 = 512;
@@ -28,6 +24,16 @@ fn colour(name: &str, edge: u32) -> Further<'_> {
 /// The further textures of a surface.
 fn layer_textures(surface: &SurfaceMaterial) -> Vec<Further<'_>> {
     let mut textures = Vec::new();
+    if let Some(illum) = &surface.self_illum {
+        textures.push(colour(&illum.mask, COLOR_EDGE));
+    }
+    if let Some(texture) = surface
+        .transmissive
+        .as_ref()
+        .and_then(|transmissive| transmissive.texture.as_deref())
+    {
+        textures.push(colour(texture, COLOR_EDGE));
+    }
     match surface.blend.as_deref() {
         Some(Blend::Height {
             layers, overlay, ..
@@ -91,7 +97,9 @@ fn edges<'a>(batches: impl Iterator<Item = &'a MapRenderBatch>) -> BTreeMap<Stri
 /// Decode every texture of the map and its 3D skybox once. Batches whose base
 /// texture fails move to the skipped materials of their world: nothing right
 /// could be drawn in its place. A blend that lacks a further texture shows its
-/// first layer, water without debris goes without.
+/// first layer, water without debris goes without, a surface without its self
+/// illumination mask emits nothing, and one without its transmissive texture
+/// lets no light through.
 pub(super) fn gather(
     render: &mut MapRender,
     source: &mut impl TextureSource,
@@ -130,18 +138,15 @@ pub(super) fn gather(
         }
     }
     for (batches, world) in &mut worlds {
-        let skipped = &mut world.skipped_materials;
         batches.retain(|batch| {
             let drawable =
                 base_texture(&batch.surface).is_none_or(|(name, _)| !failed.contains(name));
             if !drawable {
-                let skip = skipped
-                    .entry(batch.material.clone())
-                    .or_insert(SkippedMaterial {
-                        reason: SkipReason::Texture,
-                        triangles: 0,
-                    });
-                skip.triangles = skip.triangles.saturating_add(batch.triangles.len() as u64);
+                world.skip_material(
+                    &batch.material,
+                    SkipReason::Texture,
+                    batch.triangles.len() as u64,
+                );
             }
             drawable
         });
@@ -163,24 +168,18 @@ pub(super) fn gather(
             continue;
         }
         let edge = edges[&name];
-        match source.color(&name, edge, false) {
-            Ok(chain) => {
+        let read = match slot {
+            Slot::ColourOrMask => source.colour_or_mask(&name, edge),
+            Slot::Colour => source.color(&name, edge, false).map(ColourOrMask::Colour),
+        };
+        match read {
+            Ok(ColourOrMask::Colour(chain)) => {
                 textures.colors.insert(name, chain);
             }
-            Err(error) if error.is_package_fault() => return Err(error),
-            Err(SourceAssetError::UnsupportedCompiledTextureFormat(_))
-                if slot == Slot::ColourOrMask =>
-            {
-                match source.mask(&name, edge) {
-                    Ok(mips) => {
-                        textures.masks.insert(name, mips);
-                    }
-                    Err(error) if error.is_package_fault() => return Err(error),
-                    Err(_) => {
-                        unread.insert(name);
-                    }
-                }
+            Ok(ColourOrMask::Mask(chain)) => {
+                textures.masks.insert(name, chain);
             }
+            Err(error) if error.is_package_fault() => return Err(error),
             Err(_) => {
                 unread.insert(name);
             }
@@ -204,8 +203,8 @@ pub(super) fn gather(
             continue;
         }
         match source.mask(&name, edges[&name]) {
-            Ok(mips) => {
-                textures.masks.insert(name, mips);
+            Ok(chain) => {
+                textures.masks.insert(name, chain);
             }
             Err(error) if error.is_package_fault() => return Err(error),
             Err(_) => report.unread_tint_masks.push(name),
@@ -216,13 +215,44 @@ pub(super) fn gather(
         .iter_mut()
         .flat_map(|(batches, _)| batches.iter_mut())
     {
-        adjust_colors(&mut batch.surface, &textures);
+        let surface = &mut batch.surface;
+        // Every lit static overlay names the default mask, which is black: the
+        // compiler's average colour of a mask that emits nothing is zero.
+        let dark = |illum: &SelfIllum<String>| {
+            let average = textures.colors[&illum.mask].reflectivity;
+            average.iter().all(|&channel| channel <= 0.0)
+        };
+        if surface.self_illum.as_ref().is_some_and(dark) {
+            surface.self_illum = None;
+        }
+        adjust_colors(surface, &textures);
     }
     Ok(textures)
 }
 
-/// Make the colour matrices of a height blend from its layers' average colours.
+/// Make the colour matrices of a height blend from its layers' average colours,
+/// and note how far below the full texture each shipped height starts; make a
+/// static overlay's or foliage's from its colour texture's, and from its
+/// transmissive texture's where that is corrected too.
 fn adjust_colors(surface: &mut SurfaceMaterial, textures: &Textures) {
+    if surface.blend.is_none() {
+        let Some(adjust) = surface.color_adjust.first() else {
+            return;
+        };
+        let around = |name: &str| adjust.matrices(textures.colors[name].reflectivity).1;
+        if let Some(name) = surface.color_texture.as_deref() {
+            surface.texture_adjust = Some(around(name));
+        }
+        if let Some(transmissive) = surface
+            .transmissive
+            .as_mut()
+            .filter(|transmissive| transmissive.corrected)
+            && let Some(name) = transmissive.texture.as_deref()
+        {
+            transmissive.adjust = Some(around(name));
+        }
+        return;
+    }
     let Some(Blend::Height { layers, .. }) = surface.blend.as_deref_mut() else {
         return;
     };
@@ -230,10 +260,31 @@ fn adjust_colors(surface: &mut SurfaceMaterial, textures: &Textures) {
         // Every layer of a blend that is still there was read.
         let average = textures.colors[&layer.texture].reflectivity;
         (layer.params.correct, layer.params.tinted) = adjust.matrices(average);
+        layer.params.height_lod_bias = textures.colors[&layer.height].first_level;
     }
 }
 
 fn drop_unread(batch: &mut MapRenderBatch, unread: &BTreeSet<String>) {
+    let surface = &mut batch.surface;
+    if surface
+        .self_illum
+        .as_ref()
+        .is_some_and(|illum| unread.contains(&illum.mask))
+    {
+        surface.self_illum = None;
+    }
+    if surface
+        .transmissive
+        .as_ref()
+        .and_then(|transmissive| transmissive.texture.as_ref())
+        .is_some_and(|texture| unread.contains(texture))
+    {
+        surface.transmissive = None;
+        // A two-sided surface's back faces still take the light off its back.
+        if !surface.lit_from_behind() {
+            batch.back_light.clear();
+        }
+    }
     let lost = layer_textures(&batch.surface)
         .iter()
         .any(|(name, _, _)| unread.contains(*name));
@@ -250,32 +301,28 @@ fn drop_unread(batch: &mut MapRenderBatch, unread: &BTreeSet<String>) {
 /// Turn a blend into its first layer alone, drawn as an ordinary surface.
 fn flatten(batch: &mut MapRenderBatch) {
     let surface = &mut batch.surface;
-    // An ordinary surface has a scale and an offset only.
-    let own = |surface: &mut SurfaceMaterial, [u, _, tu, _, v, tv]: Affine| {
-        surface.uv_scale = [u, v];
-        surface.uv_offset = [tu, tv];
-    };
     match surface.blend.take().map(|blend| *blend) {
         Some(Blend::Mask {
             layer1_uv, tint1, ..
         }) => {
-            own(surface, layer1_uv);
+            surface.uv = layer1_uv;
             for (channel, layer) in surface.tint.iter_mut().zip(tint1) {
                 *channel *= layer;
             }
         }
         Some(Blend::Height { layers, .. }) => {
-            if let Some(first) = layers.first() {
-                own(surface, first.params.uv);
-                if first.params.uv_set == 2 && !batch.uvs2.is_empty() {
-                    batch.uvs = std::mem::take(&mut batch.uvs2);
-                }
+            let first = &layers[0].params;
+            surface.uv = first.uv;
+            surface.uv_set = first.uv_set;
+            if first.uv_set == 2 && !batch.uvs2.is_empty() {
+                batch.uvs = std::mem::take(&mut batch.uvs2);
             }
         }
         // The base layer of a decal material is already ordinary.
         Some(Blend::Decal { .. }) | None => {}
     }
     surface.color_adjust.clear();
+    surface.layer_tint_mask = false;
     batch.uvs2.clear();
     batch.paint.clear();
     batch.colors.clear();

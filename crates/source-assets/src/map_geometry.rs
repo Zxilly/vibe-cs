@@ -4,8 +4,15 @@
 //! See ../licenses/ValveResourceFormat-MIT.txt.
 use std::collections::HashMap;
 
-use crate::{Kv3Value, Result, SourceAssetError, closed_triangle_components, decode_physics_kv3};
+use crate::{
+    Kv3Value, Result, SourceAssetError, closed_triangle_components, decode_physics_kv3,
+    vector::{cross, dot},
+};
 
+/// Part of the cache key of extracted geometry, covering this extraction and
+/// its `VMAP` encoding. Raise it whenever the same package would now give
+/// different bytes.
+pub const MAP_GEOMETRY_REVISION: u32 = 4;
 // Current Inferno has more than two million opaque collision triangles.
 const MAX_TRIANGLES: usize = 4_000_000;
 const QUANTIZATION: f32 = 16.0;
@@ -445,27 +452,14 @@ impl Builder {
     }
 }
 
-fn dot(a: [f32; 3], b: [f32; 3]) -> f32 {
-    a.into_iter().zip(b).map(|(left, right)| left * right).sum()
-}
-
-fn cross(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
-    [
-        a[1] * b[2] - a[2] * b[1],
-        a[2] * b[0] - a[0] * b[2],
-        a[0] * b[1] - a[1] * b[0],
-    ]
-}
-
 #[cfg(test)]
 #[path = "../examples/support/ground_alignment.rs"]
 mod alignment;
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
-
     use super::*;
+    use crate::test_support::kv3::object;
 
     #[test]
     fn mesh_membership_survives_unrelated_welded_surfaces_but_never_seals_an_open_source() {
@@ -554,15 +548,6 @@ mod tests {
             "map={map} samples={} recovered={recovered} maximum_support_error={maximum:.6}",
             samples.len()
         );
-    }
-
-    fn object(fields: impl IntoIterator<Item = (&'static str, Kv3Value)>) -> Kv3Value {
-        Kv3Value::Object(
-            fields
-                .into_iter()
-                .map(|(key, value)| (key.to_owned(), value))
-                .collect::<BTreeMap<_, _>>(),
-        )
     }
 
     fn attribute(tags: &[&str]) -> Kv3Value {

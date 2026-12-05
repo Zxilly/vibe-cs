@@ -4,8 +4,8 @@ VMAP is the local cache of Vibe CS's simplified Source 2 world geometry, read
 by the Rust camera diagnostics only. The implementation is
 `crates/source-assets/src/geometry_binary.rs`. It contains locally extracted
 collision geometry, never bundled game assets. The 3D preview does not use it:
-it draws the textured `VMSC` map scene
-(`crates/source-assets/src/map_scene/format.rs`).
+it draws the textured `VMSC` map scene, described in
+[map-scene/README.md](map-scene/README.md).
 
 Coordinates remain Source game units, with Z up. Each component is rounded to
 1/16 unit before welding. Decoding restores `f32` vertices and `u32` triangle
@@ -75,10 +75,11 @@ one surface index per triangle; otherwise the descriptor's surface applies.
 Indices and table lengths are checked before use. Closed-shell membership is
 computed after filtering so removed tool faces cannot seal an interior.
 
-Extraction revision `vibe-map-geometry-4` invalidates earlier cached filtering
-results; the wire format remains VMAP v3. This is static collision-based
-previsualization: it does not reconstruct material alpha, individual grate
-holes, moving doors, breakable-state changes or rendered smoke opacity.
+Extraction revision 4 (`MAP_GEOMETRY_REVISION`, part of the cache key)
+invalidates earlier cached filtering results; the wire format remains VMAP v3.
+This is static collision-based previsualization: it does not reconstruct
+material alpha, individual grate holes, moving doors, breakable-state changes
+or rendered smoke opacity.
 
 For a reproducible local export and persisted round-trip check:
 
@@ -113,7 +114,7 @@ These are internal application-dispatcher routes, carried through Tauri IPC:
 - `GET /api/source-assets/map-geometry`: generated cache file count and total
   bytes, independent of the current CS2 installation.
 - `GET /api/source-assets/map-scene/<map>`: a verified `VMSC` scene of at most
-  384 MiB, generated when missing or stale; the first generation can take tens of
+  384 MiB, generated when missing or stale; the first generation can take several
   seconds. MIME is `application/vnd.vibe-cs.map-scene`; `no-store` prevents a
   browser HTTP cache from hiding package updates. A map whose installed content
   cannot give a scene, or whose scene would exceed the limit, answers 503.

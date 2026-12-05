@@ -141,6 +141,30 @@ impl CacheEntry {
         Ok(Some(bytes))
     }
 
+    /// The published artifact, or else the one `build` gives, published unless
+    /// `current_key`, the key of the sources once it is built, is no longer
+    /// this entry's: what changed while it was built would be cached under the
+    /// key of what was there before.
+    pub(super) fn read_or_publish(
+        &self,
+        valid: impl FnOnce(&[u8]) -> bool,
+        build: impl FnOnce() -> Result<Vec<u8>, DomainError>,
+        current_key: impl FnOnce() -> Result<String, DomainError>,
+    ) -> Result<Vec<u8>, DomainError> {
+        if let Some(bytes) = self.read(valid)? {
+            return Ok(bytes);
+        }
+        let bytes = build()?;
+        if current_key()? != self.key {
+            return Err(DomainError::Conflict(
+                "CS2 updated this map while it was being prepared; retry with the new packages"
+                    .to_owned(),
+            ));
+        }
+        self.publish(&bytes)?;
+        Ok(bytes)
+    }
+
     /// Publish atomically, then retire this map's older artifacts of the same
     /// kind. The last good one survives until its replacement is in place.
     pub(super) fn publish(&self, bytes: &[u8]) -> Result<(), DomainError> {

@@ -1,8 +1,10 @@
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, btree_map},
     fs::{self, File},
     io::{Read, Seek, SeekFrom},
+    ops::Range,
     path::{Path, PathBuf},
+    sync::{Mutex, MutexGuard, PoisonError},
 };
 
 use crate::{Result, SourceAssetError};
@@ -47,7 +49,7 @@ pub struct VpkHeader {
     pub signature_section_size: u32,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum VpkArchiveLocation {
     Inline,
     External(u16),
@@ -104,6 +106,40 @@ pub struct VpkArchive {
     data_section_offset: u64,
     entries: BTreeMap<String, VpkEntry>,
     limits: VpkLimits,
+    files: Mutex<OpenFiles>,
+}
+
+/// The files entries are read from. While the archive is held they stay open,
+/// each opened once: on network storage an open costs more than reading a
+/// texture. Otherwise every read opens its file and closes it again, so an
+/// archive that lives as long as the app does not keep the game's files open
+/// against its updater.
+#[derive(Debug, Default)]
+struct OpenFiles {
+    holds: usize,
+    sources: BTreeMap<VpkArchiveLocation, Source>,
+}
+
+/// Keeps the files an archive reads from open until it is dropped.
+#[must_use]
+pub(crate) struct HeldFiles<'a>(&'a VpkArchive);
+
+impl Drop for HeldFiles<'_> {
+    fn drop(&mut self) {
+        let mut files = self.0.files();
+        files.holds -= 1;
+        if files.holds == 0 {
+            files.sources.clear();
+        }
+    }
+}
+
+/// A file that holds entries' bytes, and its length when it was opened.
+#[derive(Debug)]
+struct Source {
+    path: PathBuf,
+    length: u64,
+    file: File,
 }
 
 impl VpkArchive {
@@ -128,10 +164,10 @@ impl VpkArchive {
         let Some(entry) = self.entry(virtual_path)? else {
             return Ok(None);
         };
-        let (source, start) = self.location(entry)?;
-        let length = fs::metadata(&source)
-            .map_err(|error| SourceAssetError::io(&source, error))?
-            .len();
+        let _held = self.hold_files();
+        let start = self.body_offset(entry)?;
+        let (source, length) =
+            self.with_source(entry, |source| Ok((source.path.clone(), source.length)))?;
         // Preloaded bytes would split the package in two.
         if !entry.preload.is_empty()
             || start
@@ -144,7 +180,7 @@ impl VpkArchive {
         }
         // The tree inside has no checksum of its own: damage to it would read
         // as entries that were never there.
-        verify_body(&source, start, entry)?;
+        self.verify_body(entry)?;
         let nested = Self::read_directory(source, start, entry.data_length, self.limits)?;
         if nested
             .entries
@@ -259,6 +295,7 @@ impl VpkArchive {
             data_section_offset,
             entries,
             limits,
+            files: Mutex::default(),
         })
     }
 
@@ -288,79 +325,147 @@ impl VpkArchive {
     }
 
     pub fn read(&self, virtual_path: &str) -> Result<Vec<u8>> {
-        let key = normalize_virtual_path(virtual_path, self.limits.max_path_length)?;
-        let entry = self
-            .entries
-            .get(&key)
-            .ok_or_else(|| SourceAssetError::EntryNotFound(key.clone()))?;
-        self.read_validated_entry(entry)
+        let entry = self.require(virtual_path)?;
+        let data = self.read_range(entry, 0..entry_size(entry)?)?;
+        check_crc(entry, crc32fast::hash(&data))?;
+        Ok(data)
     }
 
-    fn read_validated_entry(&self, entry: &VpkEntry) -> Result<Vec<u8>> {
-        enforce_limit("VPK entry", entry.total_size(), self.limits.max_entry_size)?;
-        let capacity = usize::try_from(entry.total_size())
-            .map_err(|_| SourceAssetError::ArithmeticOverflow("entry allocation"))?;
-        let mut data = Vec::with_capacity(capacity);
-        data.extend_from_slice(&entry.preload);
+    /// Bytes `range` of an entry, for a large entry of which only a part is
+    /// used, such as the smaller levels of a texture. The CRC covers the whole
+    /// entry, so a part goes unchecked; its bounds are still checked.
+    pub(crate) fn read_part(&self, virtual_path: &str, range: Range<usize>) -> Result<Vec<u8>> {
+        self.read_range(self.require(virtual_path)?, range)
+    }
 
-        if entry.data_length > 0 {
-            let (source_path, source_offset) = self.location(entry)?;
-            let mut source = File::open(&source_path)
-                .map_err(|error| SourceAssetError::io(&source_path, error))?;
-            let source_length = source
-                .metadata()
-                .map_err(|error| SourceAssetError::io(&source_path, error))?
-                .len();
-            let source_end = source_offset
-                .checked_add(entry.data_length)
-                .ok_or(SourceAssetError::ArithmeticOverflow("entry data range"))?;
-            if source_end > source_length {
-                return Err(SourceAssetError::EntryOutOfBounds {
-                    path: entry.path.clone(),
-                });
-            }
-            source
-                .seek(SeekFrom::Start(source_offset))
-                .map_err(|error| SourceAssetError::io(&source_path, error))?;
-            let body_length = usize::try_from(entry.data_length)
-                .map_err(|_| SourceAssetError::ArithmeticOverflow("entry body allocation"))?;
-            let body_start = data.len();
-            data.resize(
-                body_start
-                    .checked_add(body_length)
-                    .ok_or(SourceAssetError::ArithmeticOverflow("entry allocation"))?,
-                0,
-            );
-            source
-                .read_exact(&mut data[body_start..])
-                .map_err(|error| SourceAssetError::io(&source_path, error))?;
-        }
+    fn require(&self, virtual_path: &str) -> Result<&VpkEntry> {
+        let key = normalize_virtual_path(virtual_path, self.limits.max_path_length)?;
+        self.entries
+            .get(&key)
+            .ok_or(SourceAssetError::EntryNotFound(key))
+    }
 
-        let actual = crc32fast::hash(&data);
-        if actual != entry.crc32 {
-            return Err(SourceAssetError::CrcMismatch {
-                path: entry.path.clone(),
-                expected: entry.crc32,
-                actual,
-            });
+    /// Bytes `range` of an entry: its preload, then its body.
+    fn read_range(&self, entry: &VpkEntry, range: Range<usize>) -> Result<Vec<u8>> {
+        let preload = entry.preload.len();
+        let mut data = Vec::with_capacity(range.len());
+        data.extend_from_slice(&entry.preload[range.start.min(preload)..range.end.min(preload)]);
+        let body = range.start.saturating_sub(preload)..range.end.saturating_sub(preload);
+        if !body.is_empty() {
+            let filled = data.len();
+            data.resize(filled + body.len(), 0);
+            self.read_body(entry, body.start as u64, &mut data[filled..])?;
         }
         Ok(data)
     }
 
-    /// The file that holds an entry's bytes, and where they start in it.
-    fn location(&self, entry: &VpkEntry) -> Result<(PathBuf, u64)> {
-        Ok(match entry.archive {
-            VpkArchiveLocation::Inline => (
-                self.directory_path.clone(),
-                self.data_section_offset
-                    .checked_add(entry.offset)
-                    .ok_or(SourceAssetError::ArithmeticOverflow("inline entry offset"))?,
-            ),
-            VpkArchiveLocation::External(index) => (
-                self.external_archive_path(index, &entry.path)?,
-                entry.offset,
-            ),
+    /// Fill `into` from an entry's body, `from` bytes in.
+    fn read_body(&self, entry: &VpkEntry, from: u64, into: &mut [u8]) -> Result<()> {
+        let start = self
+            .body_offset(entry)?
+            .checked_add(from)
+            .ok_or(SourceAssetError::ArithmeticOverflow("entry data range"))?;
+        self.with_source(entry, |source| {
+            let read = into.len() as u64;
+            let end = start
+                .checked_add(read)
+                .ok_or(SourceAssetError::ArithmeticOverflow("entry data range"))?;
+            if from.saturating_add(read) > entry.data_length || end > source.length {
+                return Err(SourceAssetError::EntryOutOfBounds {
+                    path: entry.path.clone(),
+                });
+            }
+            let failed = |error| SourceAssetError::io(&source.path, error);
+            source.file.seek(SeekFrom::Start(start)).map_err(failed)?;
+            // A file cut short after it was opened.
+            source
+                .file
+                .read_exact(into)
+                .map_err(|error| match error.kind() {
+                    std::io::ErrorKind::UnexpectedEof => SourceAssetError::EntryOutOfBounds {
+                        path: entry.path.clone(),
+                    },
+                    _ => failed(error),
+                })
         })
+    }
+
+    /// Check the CRC of an entry without preload, without holding its bytes.
+    fn verify_body(&self, entry: &VpkEntry) -> Result<()> {
+        let mut hash = crc32fast::Hasher::new();
+        let mut chunk = vec![0; 1 << 20];
+        let mut done = 0;
+        while done < entry.data_length {
+            let left = entry.data_length - done;
+            let length = usize::try_from(left).map_or(chunk.len(), |left| left.min(chunk.len()));
+            self.read_body(entry, done, &mut chunk[..length])?;
+            hash.update(&chunk[..length]);
+            done += length as u64;
+        }
+        check_crc(entry, hash.finalize())
+    }
+
+    /// Where an entry's body starts in its file.
+    fn body_offset(&self, entry: &VpkEntry) -> Result<u64> {
+        match entry.archive {
+            VpkArchiveLocation::Inline => self
+                .data_section_offset
+                .checked_add(entry.offset)
+                .ok_or(SourceAssetError::ArithmeticOverflow("inline entry offset")),
+            VpkArchiveLocation::External(_) => Ok(entry.offset),
+        }
+    }
+
+    /// Keep the files this archive reads from open for a unit of work, such as
+    /// a build, that reads many entries.
+    pub(crate) fn hold_files(&self) -> HeldFiles<'_> {
+        self.files().holds += 1;
+        HeldFiles(self)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn open_files(&self) -> usize {
+        self.files().sources.len()
+    }
+
+    fn files(&self) -> MutexGuard<'_, OpenFiles> {
+        self.files.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Run `use_source` on the file that holds an entry's body, opened for it
+    /// or, while the archive is held, kept open from an earlier read.
+    fn with_source<T>(
+        &self,
+        entry: &VpkEntry,
+        use_source: impl FnOnce(&mut Source) -> Result<T>,
+    ) -> Result<T> {
+        let mut files = self.files();
+        if files.holds == 0 {
+            drop(files);
+            return use_source(&mut self.open_source(entry)?);
+        }
+        // Every read seeks first, so a panic cannot leave a file in a state
+        // that matters.
+        let source = match files.sources.entry(entry.archive) {
+            btree_map::Entry::Occupied(source) => source.into_mut(),
+            btree_map::Entry::Vacant(slot) => slot.insert(self.open_source(entry)?),
+        };
+        use_source(source)
+    }
+
+    fn open_source(&self, entry: &VpkEntry) -> Result<Source> {
+        let path = match entry.archive {
+            VpkArchiveLocation::Inline => self.directory_path.clone(),
+            VpkArchiveLocation::External(index) => {
+                self.external_archive_path(index, &entry.path)?
+            }
+        };
+        let file = File::open(&path).map_err(|error| SourceAssetError::io(&path, error))?;
+        let length = file
+            .metadata()
+            .map_err(|error| SourceAssetError::io(&path, error))?
+            .len();
+        Ok(Source { path, length, file })
     }
 
     fn external_archive_path(&self, index: u16, entry: &str) -> Result<PathBuf> {
@@ -378,22 +483,12 @@ impl VpkArchive {
     }
 }
 
-/// Check the CRC of an entry without preload, whose bytes start at `start` of
-/// `path`, without holding them all.
-fn verify_body(path: &Path, start: u64, entry: &VpkEntry) -> Result<()> {
-    let failed = |error| SourceAssetError::io(path, error);
-    let mut file = File::open(path).map_err(failed)?;
-    file.seek(SeekFrom::Start(start)).map_err(failed)?;
-    let mut hash = crc32fast::Hasher::new();
-    let mut chunk = vec![0; 1 << 20];
-    let mut left = entry.data_length;
-    while left > 0 {
-        let length = usize::try_from(left).map_or(chunk.len(), |left| left.min(chunk.len()));
-        file.read_exact(&mut chunk[..length]).map_err(failed)?;
-        hash.update(&chunk[..length]);
-        left -= length as u64;
-    }
-    let actual = hash.finalize();
+fn entry_size(entry: &VpkEntry) -> Result<usize> {
+    usize::try_from(entry.total_size())
+        .map_err(|_| SourceAssetError::ArithmeticOverflow("entry allocation"))
+}
+
+fn check_crc(entry: &VpkEntry, actual: u32) -> Result<()> {
     if actual != entry.crc32 {
         return Err(SourceAssetError::CrcMismatch {
             path: entry.path.clone(),
@@ -893,6 +988,7 @@ mod tests {
             outer.open_nested("maps/sky.vpk"),
             Err(SourceAssetError::CrcMismatch { .. })
         ));
+        assert_eq!(outer.open_files(), 0);
     }
 
     #[test]
@@ -911,6 +1007,7 @@ mod tests {
         let chunk = directory.path().join("pak01_000.vpk");
         fs::write(&chunk, b"xxxxxxx").expect("corrupt chunk");
         let archive = VpkArchive::open(&vpk_path).expect("open VPK");
+        let held = archive.hold_files();
         assert!(matches!(
             archive.read("resource/overviews/de_safe.txt"),
             Err(SourceAssetError::CrcMismatch { .. })
@@ -922,10 +1019,102 @@ mod tests {
             .expect("open chunk")
             .set_len(2)
             .expect("truncate chunk");
+        // Cut short after it was opened, and when it is opened again.
         assert!(matches!(
             archive.read("resource/overviews/de_safe.txt"),
             Err(SourceAssetError::EntryOutOfBounds { .. })
         ));
+        drop(held);
+        assert!(matches!(
+            archive.read("resource/overviews/de_safe.txt"),
+            Err(SourceAssetError::EntryOutOfBounds { .. })
+        ));
+    }
+
+    #[test]
+    fn keeps_its_files_open_only_while_held() {
+        let directory = tempdir().expect("create temp directory");
+        let vpk_path = directory.path().join("pak01_dir.vpk");
+        write_vpk(
+            &vpk_path,
+            &[
+                TestEntry::new("a.txt", b"", b"a", TestLocation::Inline),
+                TestEntry::new("b.txt", b"", b"b", TestLocation::External(0)),
+            ],
+        );
+        let archive = VpkArchive::open(&vpk_path).expect("open VPK");
+        let read_both = || {
+            assert_eq!(archive.read("a.txt").expect("inline"), b"a");
+            assert_eq!(archive.read("b.txt").expect("external"), b"b");
+        };
+        read_both();
+        assert_eq!(archive.open_files(), 0);
+
+        let first = archive.hold_files();
+        read_both();
+        assert_eq!(archive.open_files(), 2);
+        let second = archive.hold_files();
+        drop(first);
+        read_both();
+        assert_eq!(archive.open_files(), 2);
+        drop(second);
+        assert_eq!(archive.open_files(), 0);
+    }
+
+    #[test]
+    fn reads_parts_of_entries_across_preload_and_body() {
+        let directory = tempdir().expect("create temp directory");
+        let vpk_path = directory.path().join("pak01_dir.vpk");
+        let name = "materials/a/b.vtex_c";
+        write_vpk(
+            &vpk_path,
+            &[TestEntry::new(
+                name,
+                b"head",
+                b"0123456789",
+                TestLocation::External(1),
+            )],
+        );
+        let archive = VpkArchive::open(&vpk_path).expect("open VPK");
+        for (range, expected) in [
+            (0..2, &b"he"[..]),
+            (2..7, b"ad012"),
+            (5..9, b"1234"),
+            (0..14, b"head0123456789"),
+            (3..3, b""),
+        ] {
+            assert_eq!(
+                archive.read_part(name, range.clone()).expect("part"),
+                expected,
+                "{range:?}"
+            );
+        }
+        assert!(matches!(
+            archive.read_part(name, 10..15),
+            Err(SourceAssetError::EntryOutOfBounds { .. })
+        ));
+        assert!(matches!(
+            archive.read_part("materials/a/c.vtex_c", 0..1),
+            Err(SourceAssetError::EntryNotFound(_))
+        ));
+
+        // A part is not checked against the entry's CRC; the whole is.
+        let chunk = directory.path().join("pak01_001.vpk");
+        let mut damaged = fs::read(&chunk).expect("chunk");
+        *damaged.last_mut().expect("body") ^= 1;
+        fs::write(&chunk, damaged).expect("damage");
+        let archive = VpkArchive::open(&vpk_path).expect("open VPK");
+        assert_eq!(archive.read_part(name, 0..6).expect("part"), b"head01");
+        assert!(matches!(
+            archive.read(name),
+            Err(SourceAssetError::CrcMismatch { .. })
+        ));
+    }
+
+    #[test]
+    fn shares_an_archive_between_threads() {
+        fn shared<T: Send + Sync>() {}
+        shared::<VpkArchive>();
     }
 
     #[test]

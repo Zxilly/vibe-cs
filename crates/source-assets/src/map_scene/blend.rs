@@ -1,24 +1,16 @@
-//! What a scene says about shading beyond one base colour: blended layers,
-//! water, atlas animation and baked lighting. Each type is written into the
-//! manifest as it stands. `T` stands for a texture: what the encoder is given
-//! (a source path, or the pixels of a lightmap) on the way in, an index into the
-//! manifest's textures on the way out.
+//! Blended materials: the further layers over a material's own colour, as
+//! height, mask or decal blends. `T` stands for a texture: its source path on
+//! the way in, an index into the manifest's textures on the way out.
 use serde::{Deserialize, Serialize};
+
+use super::{format::invalid, material::Material, texture::Slot};
+use crate::SourceAssetError;
 
 /// `[a, b, tx, c, d, ty]`: `u' = a*u + b*v + tx`, `v' = c*u + d*v + ty`, applied
 /// to the raw coordinate set.
 pub(crate) type Affine = [f32; 6];
 /// Three rows of four: `out.r = m0*r + m1*g + m2*b + m3`, and so on.
 pub(crate) type ColorMatrix = [f32; 12];
-
-/// What a texture of a blend or water material may be.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Slot {
-    /// BC1, BC3, BC7 or RGBA.
-    Colour,
-    /// Also a single channel, which some blend masks are.
-    ColourOrMask,
-}
 
 /// A second (and third) layer over the material's own colour, which is layer 1.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -28,13 +20,17 @@ pub(crate) enum Slot {
     rename_all_fields = "camelCase"
 )]
 pub(crate) enum Blend<T> {
-    /// Layers weighted by their height maps and the vertex paint.
+    /// Layers weighted by their height maps and the vertex paint. One layer
+    /// alone is `csgo_environment`: no weighting, only its tinting.
     Height {
         new_blending: bool,
         /// Linear; what vertex paint colour is mixed into.
         color_tint: [f32; 3],
         model_tint_amount: f32,
-        /// Two or three, layer 1 first.
+        /// How much the blend softens with the mip level of the heights
+        /// (`g_flBlendSoftnessDistanceModifierStrength`).
+        softness_at_range: f32,
+        /// One to three, layer 1 first.
         layers: Vec<HeightLayer<T>>,
         overlay: Option<ColorOverlay<T>>,
     },
@@ -77,12 +73,68 @@ pub(crate) struct LayerParams {
     pub(crate) vertex_color_mode: u8,
     pub(crate) height_scale: f32,
     pub(crate) height_zero: f32,
+    /// Mip levels the shipped height texture lies below the game's full one;
+    /// the softness at range counts levels of the full texture.
+    pub(crate) height_lod_bias: u8,
     pub(crate) softness: f32,
     pub(crate) mask_with_height: f32,
     pub(crate) underlying: f32,
     pub(crate) color_overlay: f32,
     pub(crate) color_replace: f32,
+    /// How far the layer's flat normal replaces the bevels below it where it
+    /// lies.
+    pub(crate) normal_replace: f32,
     pub(crate) facing: Option<Facing>,
+    /// The seam decoration of layers 2 and 3 (`F_BLEND_EFFECTS_k`).
+    pub(crate) effects: Option<SeamEffects>,
+}
+
+/// What is drawn where a layer meets the layers below it.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub(crate) struct SeamEffects {
+    pub(crate) border: SeamBorder,
+    pub(crate) bevel: SeamBevel,
+}
+
+/// A band of colour along the seam.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct SeamBorder {
+    pub(crate) spread: f32,
+    pub(crate) softness: f32,
+    pub(crate) offset: f32,
+    /// Linear.
+    pub(crate) tint: [f32; 3],
+    /// How much of the band the lower and the upper side take.
+    pub(crate) layer_amount: [f32; 2],
+    /// Only inside the tint mask of the layers it joins.
+    pub(crate) tint_mask: bool,
+    pub(crate) mode: BorderMode,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum BorderMode {
+    Multiply,
+    Replace,
+    /// Multiply by twice the tint.
+    Mod2x,
+    /// Take the tint's hue, keep the luminance.
+    Colorize,
+}
+
+/// A rounded edge along the seam, which bends the shading normal.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct SeamBevel {
+    pub(crate) spread: f32,
+    pub(crate) softness: f32,
+    pub(crate) offset: f32,
+    /// -1 .. 1: the ramp height in Source units on the old blending path, and
+    /// how far the normal tilts toward the ramp on the new one; zero is none.
+    pub(crate) strength: f32,
+    pub(crate) curve: f32,
+    pub(crate) layer_amount: [f32; 2],
 }
 
 /// Limits a layer to surfaces that face a direction.
@@ -166,12 +218,14 @@ impl<T> Blend<T> {
                 new_blending,
                 color_tint,
                 model_tint_amount,
+                softness_at_range,
                 layers,
                 overlay,
             } => Blend::Height {
                 new_blending: *new_blending,
                 color_tint: *color_tint,
                 model_tint_amount: *model_tint_amount,
+                softness_at_range: *softness_at_range,
                 layers: layers
                     .iter()
                     .map(|layer| {
@@ -223,150 +277,31 @@ impl<T> Blend<T> {
     }
 }
 
-/// A water surface. Its colour comes from these, not from a base texture.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub(crate) struct Water<T> {
-    /// Normal and height of the waves, linear.
-    pub(crate) waves: T,
-    /// Floating debris, with its height in alpha.
-    pub(crate) debris: Option<T>,
-    #[serde(flatten)]
-    pub(crate) params: WaterParams,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct WaterParams {
-    /// Median measured depth, in Source units.
-    pub(crate) depth: f32,
-    /// In hundreds of units.
-    pub(crate) max_depth: f32,
-    /// Linear.
-    pub(crate) fog_color: [f32; 3],
-    pub(crate) fog_strength: f32,
-    /// As stored.
-    pub(crate) decay_color: [f32; 3],
-    pub(crate) decay_strength: f32,
-    pub(crate) fog_shadow_strength: f32,
-    pub(crate) darkening: f32,
-    pub(crate) wave_scale: [f32; 2],
-    pub(crate) direction: f32,
-    pub(crate) speed: f32,
-    /// 1 to 4 wave octaves.
-    pub(crate) iterations: u8,
-    pub(crate) frequency_weights: [f32; 3],
-    pub(crate) phase_offset: f32,
-    pub(crate) sharpness: f32,
-    pub(crate) normal_strength: f32,
-    pub(crate) roughness: [f32; 2],
-    pub(crate) debris_range: [f32; 2],
-    pub(crate) debris_scale: f32,
-    pub(crate) debris_sharpness: f32,
-    pub(crate) debris_reflectance: f32,
-    /// Linear.
-    pub(crate) debris_tint: [f32; 3],
-    pub(crate) reflectance: f32,
-    pub(crate) fresnel_exponent: f32,
-    pub(crate) specular_power: f32,
-}
-
-impl<T> Water<T> {
-    pub(crate) fn try_map<'a, U, E>(
-        &'a self,
-        mut f: impl FnMut(&'a T, Slot) -> Result<U, E>,
-    ) -> Result<Water<U>, E> {
-        Ok(Water {
-            waves: f(&self.waves, Slot::Colour)?,
-            debris: self
-                .debris
-                .as_ref()
-                .map(|debris| f(debris, Slot::Colour))
-                .transpose()?,
-            params: self.params,
-        })
-    }
-}
-
-/// A sprite atlas stepped through in time.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct Animation {
-    /// Columns and rows.
-    pub(crate) grid: [u32; 2],
-    pub(crate) frames: u32,
-    pub(crate) frame_seconds: f32,
-    pub(crate) offset_seconds: f32,
-}
-
-/// The baked lighting of a map.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct Lighting<T> {
-    /// Source space, unit length, toward the sun.
-    pub(crate) sun_direction: [f32; 3],
-    /// Linear with the brightness applied; zero is no sun.
-    pub(crate) sun_color: [f32; 3],
-    pub(crate) tonemap: Tonemap,
-    /// Absent when every lit batch carries its light per vertex.
-    pub(crate) lightmap: Option<Lightmap<T>>,
-}
-
-/// What stands in for a map without lighting data: no sun, a nearly linear
-/// curve and no lightmap.
-impl<T> Default for Lighting<T> {
-    fn default() -> Self {
-        Self {
-            sun_direction: [0.0, 0.0, 1.0],
-            sun_color: [0.0; 3],
-            tonemap: Tonemap::linear(1.0),
-            lightmap: None,
+/// What a height blend must hold for its shader to draw it.
+pub(super) fn check(material: &Material, blend: &Blend<usize>) -> Result<(), SourceAssetError> {
+    if let Blend::Height {
+        layers, overlay, ..
+    } = blend
+    {
+        // The shader is chosen by these, and layer 1 is the material's own.
+        // Layer 1 has no seam, and one layer alone has no overlay either.
+        let sets_hold = layers
+            .iter()
+            .map(|layer| layer.params.uv_set)
+            .chain(overlay.iter().map(|overlay| overlay.params.uv_set))
+            .all(|set| set <= 2);
+        if !(1..=3).contains(&layers.len())
+            || !sets_hold
+            || layers
+                .iter()
+                .any(|layer| layer.params.vertex_color_mode > 2)
+            || layers[0].params.effects.is_some()
+            || (layers.len() == 1 && overlay.is_some())
+            || material.texture != Some(layers[0].texture)
+            || material.tint_mask.is_some()
+        {
+            return Err(invalid("height blend"));
         }
     }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct Tonemap {
-    /// Exposure and the fixed factor of the curve together.
-    pub(crate) scale: f32,
-    pub(crate) shoulder: f32,
-    pub(crate) linear_strength: f32,
-    pub(crate) linear_angle: f32,
-    pub(crate) toe_strength: f32,
-    pub(crate) toe_num: f32,
-    pub(crate) toe_den: f32,
-    /// Linear white point.
-    pub(crate) white: f32,
-}
-
-impl Tonemap {
-    /// The factor the game applies to the exposed scene before the curve.
-    pub(crate) const PRE_SCALE: f32 = 2.8;
-
-    /// The nearly straight curve used where no post processing gives one.
-    pub(crate) fn linear(exposure: f32) -> Self {
-        Self {
-            scale: Self::PRE_SCALE * exposure,
-            shoulder: 0.0,
-            linear_strength: 0.001,
-            linear_angle: 0.001,
-            toe_strength: 1.0,
-            toe_num: 1.0,
-            toe_den: 1.0,
-            white: 1.5_f32.exp2(),
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct Lightmap<T> {
-    /// BC6H, one level.
-    pub(crate) irradiance: T,
-    /// BC4 or BC7, one level; one in a channel means shadowed.
-    pub(crate) shadow: T,
-    /// Picks the sun's channel of `shadow`.
-    pub(crate) shadow_mask: [f32; 4],
-    /// `atlas uv = stored lightmap uv * uv_scale`.
-    pub(crate) uv_scale: [f32; 2],
+    Ok(())
 }

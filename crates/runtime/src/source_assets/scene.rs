@@ -16,71 +16,73 @@ use super::{
 };
 
 #[derive(Debug)]
-pub(super) struct SceneSource<'a> {
-    store: &'a Cs2AssetStore,
+pub(super) struct SceneSource {
     sources: MapSceneSources,
     pub entry: CacheEntry,
 }
 
-/// What a map's scene is read from, and the key of the scene that gives.
-/// Updating, adding or removing any of those packages changes the key, as does
-/// a change of the builder.
-fn sources_and_key(
-    store: &Cs2AssetStore,
-    map_name: &str,
-) -> Result<(MapSceneSources, String), DomainError> {
-    let sources = store.map_scene_sources(map_name).map_err(map_scene_error)?;
+/// The key of the scene `sources` give. Updating, adding or removing any of
+/// those packages changes it, as does a change of the builder.
+fn key(sources: &MapSceneSources) -> Result<String, DomainError> {
     let mut hash = Sha256::new();
     hash.update(b"vibe-map-scene\0");
     hash.update(MAP_SCENE_REVISION.to_le_bytes());
     for package in sources.files() {
         cache::hash_package(&mut hash, package)?;
     }
-    Ok((sources, hex::encode(hash.finalize())))
+    Ok(hex::encode(hash.finalize()))
 }
 
-impl<'a> SceneSource<'a> {
+fn valid(bytes: &[u8]) -> bool {
+    validate_map_scene(bytes).is_ok()
+}
+
+impl SceneSource {
+    /// Lists what the map's scene is read from, which reads its entities.
     pub(super) fn open(
-        store: &'a Cs2AssetStore,
+        store: &Cs2AssetStore,
         root: &Path,
         map_name: &str,
     ) -> Result<Self, DomainError> {
         // Listing the sources validates the name before it names a directory.
-        let (sources, key) = sources_and_key(store, map_name)?;
-        let entry = CacheEntry::open(root, &sources.map_name, &cache::SCENE, key)?;
-        Ok(Self {
-            store,
-            sources,
-            entry,
-        })
+        let sources = store.map_scene_sources(map_name).map_err(map_scene_error)?;
+        let entry = CacheEntry::open(root, &sources.map_name, &cache::SCENE, key(&sources)?)?;
+        Ok(Self { sources, entry })
     }
 
-    /// The cached scene, or a newly built one. Building takes tens of seconds
+    /// The published scene, unless there is none that is whole.
+    pub(super) fn cached(&self) -> Result<Option<Vec<u8>>, DomainError> {
+        self.entry.read(valid)
+    }
+
+    /// The cached scene, or a newly built one. Building takes several seconds
     /// and several hundred MiB.
-    pub(super) fn load(&self) -> Result<Vec<u8>, DomainError> {
-        self.load_with(build_scene)
+    pub(super) fn load(&self, store: &Cs2AssetStore) -> Result<Vec<u8>, DomainError> {
+        self.load_with(store, |sources| build_scene(store, sources))
     }
 
     fn load_with(
         &self,
+        store: &Cs2AssetStore,
         build: impl FnOnce(&MapSceneSources) -> Result<Vec<u8>, DomainError>,
     ) -> Result<Vec<u8>, DomainError> {
-        if let Some(bytes) = self.entry.read(|bytes| validate_map_scene(bytes).is_ok())? {
-            return Ok(bytes);
-        }
-        let bytes = build(&self.sources)?;
-        // The sources are read again too: an addon installed meanwhile counts.
-        if sources_and_key(self.store, &self.sources.map_name)?.1 != self.entry.key {
-            return Err(DomainError::Conflict("CS2 updated this map while its scene was being prepared; retry with the new packages".to_owned()));
-        }
-        self.entry.publish(&bytes)?;
-        Ok(bytes)
+        self.entry.read_or_publish(
+            valid,
+            || build(&self.sources),
+            // The sources are listed again too: an addon installed meanwhile counts.
+            || {
+                let sources = store
+                    .relist_map_scene_sources(&self.sources)
+                    .map_err(map_scene_error)?;
+                key(&sources)
+            },
+        )
     }
 }
 
-fn build_scene(sources: &MapSceneSources) -> Result<Vec<u8>, DomainError> {
+fn build_scene(store: &Cs2AssetStore, sources: &MapSceneSources) -> Result<Vec<u8>, DomainError> {
     let map_name = sources.map_name.as_str();
-    let scene = build_map_scene(sources).map_err(|error| {
+    let scene = build_map_scene(store, sources).map_err(|error| {
         tracing::warn!(%error, map_name, "unable to build map scene");
         map_scene_error(error)
     })?;
@@ -185,7 +187,7 @@ mod tests {
         let source = SceneSource::open(&store, &root.path().join("cache"), "DE_FIXTURE").unwrap();
         assert_eq!(
             source
-                .load_with(|sources| {
+                .load_with(&store, |sources| {
                     assert_eq!(sources.map_name, "de_fixture");
                     assert_eq!((sources.packages.len(), &sources.sky), (1, &None));
                     built(sources)
@@ -195,12 +197,12 @@ mod tests {
         );
         assert_eq!(fs::read(&source.entry.path).unwrap(), SCENE);
         assert_eq!(source.entry.path.extension().unwrap(), "vmsc");
-        assert_eq!(source.load_with(not_rebuilt).unwrap(), SCENE);
+        assert_eq!(source.load_with(&store, not_rebuilt).unwrap(), SCENE);
 
         let mut damaged = SCENE.to_vec();
         *damaged.last_mut().unwrap() ^= 1;
         fs::write(&source.entry.path, &damaged).unwrap();
-        assert_eq!(source.load_with(built).unwrap(), SCENE);
+        assert_eq!(source.load_with(&store, built).unwrap(), SCENE);
 
         fs::File::options()
             .write(true)
@@ -208,7 +210,7 @@ mod tests {
             .unwrap()
             .set_len(cache::SCENE.max_bytes + 1)
             .unwrap();
-        assert_eq!(source.load_with(built).unwrap(), SCENE);
+        assert_eq!(source.load_with(&store, built).unwrap(), SCENE);
         assert_eq!(fs::read(&source.entry.path).unwrap(), SCENE);
     }
 
@@ -218,14 +220,14 @@ mod tests {
         let cache = root.path().join("cache");
         let open = || SceneSource::open(&store, &cache, "de_fixture").unwrap();
         let mut previous = open();
-        previous.load_with(built).unwrap();
+        previous.load_with(&store, built).unwrap();
         for (index, package) in PACKAGES.into_iter().enumerate() {
             if index > 0 {
                 write_package(root.path(), package, b"package");
                 let added = open();
                 assert_ne!(added.entry.key, previous.entry.key, "added {package}");
                 assert_eq!(added.sources.packages.len(), index + 1);
-                added.load_with(built).unwrap();
+                added.load_with(&store, built).unwrap();
                 assert!(!previous.entry.path.exists(), "retired after publication");
                 previous = added;
             }
@@ -233,7 +235,7 @@ mod tests {
             let updated = open();
             assert_ne!(updated.entry.key, previous.entry.key, "updated {package}");
             assert!(previous.entry.path.exists(), "kept until replaced");
-            updated.load_with(built).unwrap();
+            updated.load_with(&store, built).unwrap();
             assert!(!previous.entry.path.exists());
             previous = updated;
         }
@@ -249,7 +251,7 @@ mod tests {
         }];
         for change in changes {
             let source = SceneSource::open(&store, &cache, "de_fixture").unwrap();
-            let result = source.load_with(|sources| {
+            let result = source.load_with(&store, |sources| {
                 change();
                 built(sources)
             });
@@ -270,7 +272,7 @@ mod tests {
         let (root, store) = fixture();
         let cache = root.path().join("cache");
         let scene = SceneSource::open(&store, &cache, "de_fixture").unwrap();
-        scene.load_with(built).unwrap();
+        scene.load_with(&store, built).unwrap();
         let geometry = GeometrySource::open(&store, &cache, "de_fixture").unwrap();
         let vmap = geometry.load().unwrap();
         assert!(scene.entry.path.exists(), "a VMAP publication retired it");
@@ -279,7 +281,7 @@ mod tests {
         let obsolete = scene.entry.map_dir.join(format!("{}.vmsc", "a".repeat(64)));
         fs::write(&obsolete, b"old scene").unwrap();
         fs::remove_file(&scene.entry.path).unwrap();
-        scene.load_with(built).unwrap();
+        scene.load_with(&store, built).unwrap();
         assert!(!obsolete.exists());
         assert!(
             geometry.entry.path.exists(),
@@ -310,7 +312,7 @@ mod tests {
         let (root, store) = fixture();
         let cache = root.path().join("cache");
         let source = SceneSource::open(&store, &cache, "de_fixture").unwrap();
-        source.load_with(built).unwrap();
+        source.load_with(&store, built).unwrap();
         // Stands in for a file that a publication beside the summary is retiring.
         let blocked = source
             .entry
@@ -329,7 +331,7 @@ mod tests {
         // The fixture package holds collision only: there is no world to draw.
         let source = SceneSource::open(&store, &cache, "de_fixture").unwrap();
         assert!(matches!(
-            source.load(),
+            source.load(&store),
             Err(DomainError::DependencyUnavailable(_))
         ));
         assert!(!source.entry.path.exists());

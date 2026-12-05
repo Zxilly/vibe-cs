@@ -193,6 +193,49 @@ pub(crate) fn light_texture(
     resource
 }
 
+/// An array of `cubes` BC6H cubes of one 4x4 level, each block filled with
+/// its cube's number, and the radiance coefficients `radiance`.
+pub(crate) fn environment_maps(cubes: u16, radiance: &[f32]) -> Vec<u8> {
+    let mut data = Vec::new();
+    data.extend_from_slice(&1_u16.to_le_bytes());
+    data.extend_from_slice(&(1_u16 << 4 | 1 << 6).to_le_bytes());
+    data.extend_from_slice(&[0; 16]);
+    for edge in [4, 4, cubes] {
+        data.extend_from_slice(&edge.to_le_bytes());
+    }
+    data.extend_from_slice(&[19, 1, 0, 0, 0, 0]);
+    // Cube and array flags above; one extra entry of radiance coefficients
+    // (type 5) right after the header, its payload after it.
+    for word in [8_u32, 1, 5, 8] {
+        data.extend_from_slice(&word.to_le_bytes());
+    }
+    let count = u32::try_from(radiance.len()).expect("coefficients");
+    for word in [8 + 4 * count, 8, count] {
+        data.extend_from_slice(&word.to_le_bytes());
+    }
+    for value in radiance {
+        data.extend_from_slice(&value.to_le_bytes());
+    }
+    let payload = (0..cubes)
+        .flat_map(|cube| vec![u8::try_from(cube).expect("cube"); 6 * 16])
+        .collect::<Vec<_>>();
+    let length = u32::try_from(data.len()).expect("header");
+    let mut resource = (28 + length).to_le_bytes().to_vec();
+    for half in [12_u16, 1] {
+        resource.extend_from_slice(&half.to_le_bytes());
+    }
+    for word in [8_u32, 1] {
+        resource.extend_from_slice(&word.to_le_bytes());
+    }
+    resource.extend_from_slice(b"DATA");
+    for word in [8, length] {
+        resource.extend_from_slice(&word.to_le_bytes());
+    }
+    resource.extend_from_slice(&data);
+    resource.extend_from_slice(&payload);
+    resource
+}
+
 /// One buffer of a binary mesh block: element count, element size with its
 /// flags, `(semantic, index, format, offset)` inputs and the stored bytes.
 pub(crate) type MbufEntry<'a> = (u32, u32, &'a [(&'a str, u32, u32, u32)], &'a [u8]);
@@ -240,4 +283,78 @@ pub(crate) fn mbuf(vertex: &[MbufEntry<'_>], index: &[MbufEntry<'_>]) -> Vec<u8>
     }
     block.extend(tail);
     block
+}
+
+/// A BC6H block of one colour: mode bits `00011` (one region of 10-bit
+/// endpoints, mode 11 as D3D numbers them), both endpoints equal, every index
+/// zero. An endpoint of 495 decodes to about 1.0.
+pub(crate) fn bc6h_block(rgb: [u16; 3]) -> [u8; 16] {
+    let mut bits = 0x03_u128;
+    for (i, value) in (0_u32..).zip(rgb.into_iter().chain(rgb)) {
+        bits |= u128::from(value) << (5 + 10 * i);
+    }
+    bits.to_le_bytes()
+}
+
+/// A BC4 block of one value.
+pub(crate) fn bc4_block(value: u8) -> [u8; 8] {
+    [value, value, 0, 0, 0, 0, 0, 0]
+}
+
+/// A BC7 block of one value in every channel but `channel`, which holds
+/// `value`: mode 6, both endpoints equal, every index zero. Odd values only, as
+/// the shared low bit is one.
+pub(crate) fn bc7_block(channel: usize, value: u8) -> [u8; 16] {
+    let mut bits = 1_u128 << 6;
+    for i in 0..4_u32 {
+        let stored = if i as usize == channel { value } else { 1 };
+        for end in 0..2 {
+            bits |= u128::from(stored >> 1) << (7 + 14 * i + 7 * end);
+        }
+    }
+    bits |= 0b11 << 63;
+    bits.to_le_bytes()
+}
+
+/// Builders of KV3 trees.
+pub(crate) mod kv3 {
+    use crate::Kv3Value;
+
+    pub(crate) fn object<'a>(fields: impl IntoIterator<Item = (&'a str, Kv3Value)>) -> Kv3Value {
+        Kv3Value::Object(
+            fields
+                .into_iter()
+                .map(|(name, value)| (name.to_owned(), value))
+                .collect(),
+        )
+    }
+
+    pub(crate) fn list(values: impl IntoIterator<Item = Kv3Value>) -> Kv3Value {
+        Kv3Value::Array(values.into_iter().collect())
+    }
+
+    pub(crate) fn int(value: i64) -> Kv3Value {
+        Kv3Value::Integer(value)
+    }
+
+    pub(crate) fn string(value: &str) -> Kv3Value {
+        Kv3Value::String(value.to_owned())
+    }
+
+    pub(crate) fn floats<const N: usize>(values: [f32; N]) -> Kv3Value {
+        list(
+            values
+                .into_iter()
+                .map(|value| Kv3Value::Float(value.into())),
+        )
+    }
+
+    /// Replace one member of an object.
+    pub(crate) fn with(mut value: Kv3Value, name: &str, member: Kv3Value) -> Kv3Value {
+        let Kv3Value::Object(fields) = &mut value else {
+            panic!("object fixture");
+        };
+        fields.insert(name.to_owned(), member);
+        value
+    }
 }

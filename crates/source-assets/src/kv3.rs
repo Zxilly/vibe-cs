@@ -699,6 +699,7 @@ impl<'a> Context<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::kv3::object;
 
     fn words(values: impl IntoIterator<Item = u32>) -> Vec<u8> {
         values.into_iter().flat_map(u32::to_le_bytes).collect()
@@ -706,15 +707,6 @@ mod tests {
 
     fn size(bytes: &[u8]) -> u32 {
         u32::try_from(bytes.len()).unwrap()
-    }
-
-    fn object(fields: impl IntoIterator<Item = (&'static str, Kv3Value)>) -> Kv3Value {
-        Kv3Value::Object(
-            fields
-                .into_iter()
-                .map(|(key, value)| (key.to_owned(), value))
-                .collect(),
-        )
     }
 
     // A PHYS object with one named binary blob. The format is assembled here

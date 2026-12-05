@@ -1,9 +1,9 @@
 //! The further layers of a material: how they are laid out, weighted and
-//! colour corrected.
+//! colour corrected, and the texture coordinate transforms of the shaders.
 //!
 //! Parameter names, defaults and formulas follow `ValveResourceFormat`
-//! (`csgo_environment_blend`, `csgo_lightmappedgeneric` and
-//! `csgo_simple_2way_blend` shaders, `utils.slang` texture coordinate
+//! (`csgo_environment`, `csgo_environment_blend`, `csgo_lightmappedgeneric`
+//! and `csgo_simple_2way_blend` shaders, `utils.slang` texture coordinate
 //! transforms and `VfxEvalFunctions.cs`), revision
 //! de4b5fd2bcd5897e56ac887f71e3ea8333281d86 (MIT).
 //! See ../../licenses/ValveResourceFormat-MIT.txt.
@@ -12,12 +12,14 @@ use super::{Params, srgb_to_linear};
 use crate::{
     Result,
     map_scene::{
-        Affine, Blend, BlendMask, Border, Channel, ColorMatrix, ColorOverlay, Facing, HeightLayer,
-        LayerParams, MaskParams, OverlayParams, Softness,
+        Affine, Blend, BlendMask, Border, BorderMode, Channel, ColorMatrix, ColorOverlay, Facing,
+        HeightLayer, LayerParams, MaskParams, OverlayParams, SeamBevel, SeamBorder, SeamEffects,
+        Softness,
     },
+    vector::dot,
 };
 
-const IDENTITY: Affine = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0];
+pub(super) const IDENTITY: Affine = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0];
 const SAME_COLOR: ColorMatrix = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0];
 // Rec. 709 weights, as the shaders' colour adjustment uses them.
 const LUMINANCE: [f32; 3] = [0.2125, 0.7154, 0.0721];
@@ -34,6 +36,10 @@ pub(crate) struct ColorAdjust {
     pub(crate) tint: [f32; 3],
     /// The correction also applies where the tint mask is zero.
     pub(crate) correct_untinted: bool,
+    /// Inside the tint mask the correction and the tint apply. A
+    /// `csgo_environment` material leaves those texels as they are unless it
+    /// sets `F_MATERIAL_REFERENCE` (VRF `csgo_environment.frag.slang`).
+    pub(crate) tint_texture: bool,
 }
 
 impl ColorAdjust {
@@ -43,7 +49,11 @@ impl ColorAdjust {
         let correction = self.correction(average);
         (
             (self.correct_untinted && correction != SAME_COLOR).then_some(correction),
-            then(correction, self.tinting()),
+            if self.tint_texture {
+                then(correction, self.tinting())
+            } else {
+                SAME_COLOR
+            },
         )
     }
 
@@ -101,10 +111,6 @@ fn normalised_square(weights: [f32; 3]) -> [f32; 3] {
     squares.map(|square| square / total)
 }
 
-fn dot(a: [f32; 3], b: [f32; 3]) -> f32 {
-    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-}
-
 /// The colour matrix that applies `first`, then `second`.
 fn then(first: ColorMatrix, second: ColorMatrix) -> ColorMatrix {
     let mut matrix = [0.0; 12];
@@ -135,7 +141,7 @@ fn compose(first: Affine, second: Affine) -> Affine {
 
 /// Which of the two coordinate transforms of the shaders a parameter set feeds.
 #[derive(Clone, Copy)]
-enum Pivot {
+pub(super) enum Pivot {
     /// Scale about the origin, rotate about the centre (`TexCoordXform`).
     Primary,
     /// Scale and rotate about the centre (`SecondaryTexCoordXform`). The v
@@ -145,14 +151,42 @@ enum Pivot {
 }
 
 /// The parameter names of one texture coordinate transform.
-struct TransformNames<'a> {
+pub(super) struct TransformNames<'a> {
     rotation: &'a str,
     scale: &'a str,
     center: &'a str,
     offset: &'a str,
 }
 
-fn transform(params: &Params<'_>, names: &TransformNames<'_>, pivot: Pivot) -> Result<Affine> {
+/// The colour texture of the shaders built on `surface_base_vs`.
+pub(super) const GENERIC: TransformNames<'static> = TransformNames {
+    rotation: "g_flTexCoordRotation",
+    scale: "g_vTexCoordScale",
+    center: "g_vTexCoordCenter",
+    offset: "g_vTexCoordOffset",
+};
+
+/// Layer 1 of the environment shaders.
+pub(super) const LAYER1: TransformNames<'static> = TransformNames {
+    rotation: "g_flTexCoordRotation1",
+    scale: "g_vTexCoordScale1",
+    center: "g_vTexCoordCenter1",
+    offset: "g_vTexCoordOffset1",
+};
+
+/// Layer 1 of `csgo_lightmappedgeneric` under `F_TEXTURETRANSFORMS`.
+pub(super) const LIGHTMAPPED_LAYER1: TransformNames<'static> = TransformNames {
+    rotation: "g_flLayer1TexCoordRotation",
+    scale: "g_vLayer1TexCoordScale",
+    center: "g_vLayer1TexCoordCenter",
+    offset: "g_vLayer1TexCoordOffset",
+};
+
+pub(super) fn transform(
+    params: &Params<'_>,
+    names: &TransformNames<'_>,
+    pivot: Pivot,
+) -> Result<Affine> {
     let [sx, sy] = params.pair(names.scale, 1.0)?;
     let [cx, cy] = params.pair(names.center, 0.5)?;
     let [ox, oy] = params.pair(names.offset, 0.0)?;
@@ -199,7 +233,8 @@ pub(super) fn blend(
     params: &Params<'_>,
 ) -> Result<Option<(Blend<String>, Vec<ColorAdjust>)>> {
     Ok(match shader {
-        "csgo_environment_blend" => height(params)?,
+        "csgo_environment" => height(params, true)?,
+        "csgo_environment_blend" => height(params, false)?,
         "csgo_lightmappedgeneric" if params.integer("m_intParams", "F_LAYERS")? > 0 => {
             layered(params)?.map(|blend| (blend, Vec::new()))
         }
@@ -229,8 +264,12 @@ pub(super) fn blend(
 }
 
 /// `csgo_environment_blend`: two or three layers weighted by their heights.
-fn height(params: &Params<'_>) -> Result<Option<(Blend<String>, Vec<ColorAdjust>)>> {
-    let count = if params.flag("F_ENABLE_LAYER_3")? {
+/// `single`: `csgo_environment`, whose one layer is sampled and tinted the same
+/// way, its tint mask in the height texture's green.
+fn height(params: &Params<'_>, single: bool) -> Result<Option<(Blend<String>, Vec<ColorAdjust>)>> {
+    let count = if single {
+        1
+    } else if params.flag("F_ENABLE_LAYER_3")? {
         3
     } else {
         2
@@ -268,6 +307,7 @@ fn height(params: &Params<'_>) -> Result<Option<(Blend<String>, Vec<ColorAdjust>
             correct_untinted: params
                 .integer("m_intParams", &format!("g_nColorCorrectionMode{k}"))?
                 == 1,
+            tint_texture: !single || params.flag("F_MATERIAL_REFERENCE")?,
         });
         // The first layer is never laid over another.
         let upper = |name: &str, default: f32| -> Result<f32> {
@@ -279,6 +319,11 @@ fn height(params: &Params<'_>) -> Result<Option<(Blend<String>, Vec<ColorAdjust>
         };
         let facing = if k > 1 && params.flag(&format!("F_BLEND_BY_FACING_DIRECTION_{k}"))? {
             Some(facing(params, k)?)
+        } else {
+            None
+        };
+        let effects = if k > 1 && params.flag(&format!("F_BLEND_EFFECTS_{k}"))? {
+            Some(effects(params, k)?)
         } else {
             None
         };
@@ -295,9 +340,12 @@ fn height(params: &Params<'_>) -> Result<Option<(Blend<String>, Vec<ColorAdjust>
                     number("g_fTintMaskBrightness", 1.0)?,
                 ],
                 model_tint: params.integer_or(&format!("g_bModelTint{k}"), 1)? != 0,
+                // A single layer always masks the vertex colour by its tint
+                // mask; the shader has no mode.
                 vertex_color_mode: match params
                     .integer("m_intParams", &format!("g_nVertexColorMode{k}"))?
                 {
+                    _ if single => 0,
                     0 => 0,
                     2 => 2,
                     // Any other mode behaves as the unmasked one.
@@ -305,16 +353,20 @@ fn height(params: &Params<'_>) -> Result<Option<(Blend<String>, Vec<ColorAdjust>
                 },
                 height_scale: number("g_flHeightMapScale", 1.0)?,
                 height_zero: number("g_flHeightMapZeroPoint", 0.5)?,
+                // Known once the height texture has been read.
+                height_lod_bias: 0,
                 softness: upper("g_flBlendSoftness", 0.01)?,
                 mask_with_height: upper("g_flMaskWithHeight", 0.0)?,
                 underlying: upper("g_flUnderlyingHeightMapInfluence", 1.0)?,
                 color_overlay: upper("g_flColorOverlay", 0.0)?,
                 color_replace: upper("g_flColorReplace", 1.0)?,
+                normal_replace: upper("g_flNormalReplace", 1.0)?,
                 facing,
+                effects,
             },
         });
     }
-    let new_blending = params.flag("F_USE_NEW_BLENDING")?;
+    let new_blending = !single && params.flag("F_USE_NEW_BLENDING")?;
     Ok(Some((
         Blend::Height {
             new_blending,
@@ -324,16 +376,61 @@ fn height(params: &Params<'_>) -> Result<Option<(Blend<String>, Vec<ColorAdjust>
             } else {
                 params.float("g_flModelTintAmount")?.unwrap_or(1.0)
             },
+            softness_at_range: params
+                .float("g_flBlendSoftnessDistanceModifierStrength")?
+                .unwrap_or(1.0),
             layers,
-            overlay: overlay(params, new_blending)?,
+            overlay: if single {
+                None
+            } else {
+                overlay(params, new_blending)?
+            },
         },
         adjust,
     )))
 }
 
+/// The border and bevel along the seam of layer `k`, with the shader's
+/// defaults.
+fn effects(params: &Params<'_>, k: usize) -> Result<SeamEffects> {
+    let number = |name: &str, default: f32| -> Result<f32> {
+        Ok(params.float(&format!("{name}{k}"))?.unwrap_or(default))
+    };
+    let amounts = |name: &str, default: [f32; 2]| -> Result<[f32; 2]> {
+        Ok(params
+            .vector(&format!("{name}{k}"))?
+            .map_or(default, |[lower, upper, ..]| [lower, upper]))
+    };
+    Ok(SeamEffects {
+        border: SeamBorder {
+            spread: number("g_flBorderSpread", 0.1)?,
+            softness: number("g_flBorderSoftness", 0.1)?,
+            offset: number("g_flBorderOffset", 0.0)?,
+            tint: linear_color(params, &format!("g_vBorderTint{k}"), 1.0)?,
+            layer_amount: amounts("g_vBorderLayerAmount", [1.0, 0.0])?,
+            tint_mask: params.flag(&format!("g_bBorderTintMask{k}"))?,
+            // The shader multiplies for any mode it does not name.
+            mode: match params.integer("m_intParams", &format!("F_BORDER_BLEND_MODE_{k}"))? {
+                1 => BorderMode::Replace,
+                2 => BorderMode::Mod2x,
+                3 => BorderMode::Colorize,
+                _ => BorderMode::Multiply,
+            },
+        },
+        bevel: SeamBevel {
+            spread: number("g_flBevelSpread", 0.1)?,
+            softness: number("g_flBevelSoftness", 0.1)?,
+            offset: number("g_flBevelOffset", 0.0)?,
+            strength: number("g_flBevelStrength", 0.0)?,
+            curve: number("g_flBevelCurve", 0.0)?,
+            layer_amount: amounts("g_vBevelLayerAmount", [1.0; 2])?,
+        },
+    })
+}
+
 /// 0 is a projection along the world axes, 2 the second set, anything else the
 /// first.
-fn uv_set(value: i64) -> u8 {
+pub(super) fn uv_set(value: i64) -> u8 {
     match value {
         0 => 0,
         2 => 2,
@@ -342,7 +439,11 @@ fn uv_set(value: i64) -> u8 {
 }
 
 /// The transform of a height layer's set. A projected layer only scales.
-fn layer_transform(params: &Params<'_>, set: u8, names: &TransformNames<'_>) -> Result<Affine> {
+pub(super) fn layer_transform(
+    params: &Params<'_>,
+    set: u8,
+    names: &TransformNames<'_>,
+) -> Result<Affine> {
     if set == 0 {
         let [u, v] = params.pair(names.scale, 1.0)?;
         return Ok([u, 0.0, 0.0, 0.0, v, 0.0]);
@@ -442,12 +543,7 @@ fn layered(params: &Params<'_>) -> Result<Option<Blend<String>>> {
             Ok(IDENTITY)
         }
     };
-    let layer1_uv = named(&TransformNames {
-        rotation: "g_flLayer1TexCoordRotation",
-        scale: "g_vLayer1TexCoordScale",
-        center: "g_vLayer1TexCoordCenter",
-        offset: "g_vLayer1TexCoordOffset",
-    })?;
+    let layer1_uv = named(&LIGHTMAPPED_LAYER1)?;
     let layer2_uv = compose(
         layer1_uv,
         named(&TransformNames {
@@ -520,16 +616,7 @@ fn two_way(params: &Params<'_>) -> Result<Option<Blend<String>>> {
     else {
         return Ok(None);
     };
-    let layer1_uv = transform(
-        params,
-        &TransformNames {
-            rotation: "g_flTexCoordRotation",
-            scale: "g_vTexCoordScale",
-            center: "g_vTexCoordCenter",
-            offset: "g_vTexCoordOffset",
-        },
-        Pivot::Primary,
-    )?;
+    let layer1_uv = transform(params, &GENERIC, Pivot::Primary)?;
     let [u, v] = params.pair("g_vTexCoordScale2", 1.0)?;
     let layer2_uv = compose(layer1_uv, [u, 0.0, 0.0, 0.0, v, 0.0]);
     Ok(Some(Blend::Mask {
@@ -578,6 +665,7 @@ mod tests {
             brightness: 1.8,
             tint: [0.9, 0.6, 0.3],
             correct_untinted: true,
+            tint_texture: true,
         };
         let average = [0.2, 0.3, 0.1];
         let color = [0.5, 0.25, 0.75];
@@ -601,6 +689,7 @@ mod tests {
             brightness: 1.0,
             tint: [1.0; 3],
             correct_untinted: true,
+            tint_texture: true,
         };
         let (correct, tinted) = untouched.matrices(average);
         assert_eq!(correct, None);

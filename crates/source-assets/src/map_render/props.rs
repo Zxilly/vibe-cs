@@ -14,11 +14,11 @@ use std::rc::Rc;
 use super::{
     Assembler, AssetSource, ModelSkip, Placement, Transform,
     entities::Entity,
-    lighting::basis,
     model::Model,
+    nodes::skin,
     pose::{Pose, Rig},
-    skin,
     streams::Painted,
+    transform::basis,
 };
 use crate::Result;
 
@@ -176,16 +176,7 @@ fn placed(entity: &Entity) -> Option<Transform> {
     let scales = read("scales", [1.0; 3])?;
     // Forward, left and up: the images of the three axes.
     let axes = basis(read("angles", [0.0; 3])?);
-    Transform(std::array::from_fn(|row| {
-        [
-            axes[0][row] * scales[0],
-            axes[1][row] * scales[1],
-            axes[2][row] * scales[2],
-            origin[row],
-        ]
-    }))
-    .finite()
-    .ok()
+    Transform::from_columns(axes, scales, origin).ok()
 }
 
 /// `rendercolor` as sRGB bytes and `renderamt` as opacity.

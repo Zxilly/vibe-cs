@@ -1,6 +1,7 @@
-//! The LOD 0 triangle draws of a compiled model, reduced to positions, the two
-//! texture coordinate sets a material samples, the painted blend weights and
-//! colours, and the lightmap coordinates of draws that have them. Newer models
+//! The LOD 0 triangle draws of a compiled model, reduced to positions, normals,
+//! the two texture coordinate sets a material samples, the painted blend
+//! weights and colours, the lightmap coordinates of draws that have them, and
+//! the baked light of draws lit from a vertex stream. Newer models
 //! describe their buffers in KV3, older ones in a binary block
 //! ([`vbib`](super::vbib)).
 //!
@@ -15,12 +16,15 @@ use crate::{
     Kv3Value, Resource, Result,
     bc6h::half_to_f32,
     decode_kv3,
+    material::linear_to_srgb,
     meshopt::{decode_meshopt_index_buffer, decode_meshopt_vertex_buffer},
 };
 
-// DXGI formats observed for these semantics in the shipped maps.
+// DXGI formats observed for these semantics in the shipped maps, and those
+// `ValveResourceFormat` `VBIB.cs` decodes for them.
 const R32G32B32_FLOAT: u64 = 6;
 const R32G32_FLOAT: u64 = 16;
+const R32_UINT: u64 = 42;
 const R16G16_FLOAT: u64 = 34;
 const R16G16_UNORM: u64 = 35;
 const R16G16_SNORM: u64 = 37;
@@ -78,6 +82,10 @@ pub(super) struct Draw {
     pub(super) tint: [f32; 4],
     /// Only the vertices the indices reach, in model space.
     pub(super) positions: Vec<[f32; 3]>,
+    /// Parallel to `positions`, unit length in model space; empty when the
+    /// draw binds no normal in a layout that is read, or one that is no
+    /// direction.
+    pub(super) normals: Vec<[f32; 3]>,
     /// Parallel to `positions`; zero when the draw binds no base coordinate.
     pub(super) uvs: Vec<[f32; 2]>,
     pub(super) has_uv: bool,
@@ -91,6 +99,13 @@ pub(super) struct Draw {
     /// Parallel to `positions`, or empty when the draw binds none.
     pub(super) paint: Vec<[u8; 4]>,
     pub(super) colors: Vec<[u8; 4]>,
+    /// The draw takes its light from a vertex stream, its own or one a world
+    /// node binds to it ([`streams`](super::streams)), unless it is
+    /// lightmapped.
+    pub(super) stream_lit: bool,
+    /// Parallel to `positions` and as stored (`vPerVertexLighting`), or empty
+    /// unless the draw is `stream_lit` and binds one itself.
+    pub(super) lighting: Vec<[u8; 4]>,
     /// The index value each vertex was read at, which a stream that replaces
     /// one of the above is addressed by.
     pub(super) sources: Vec<u32>,
@@ -337,10 +352,11 @@ impl Buffer {
                 };
                 decode(block, count, stride)?
             }
-            Packing::Raw if block.len() == length => block.to_vec(),
+            // Stored bytes past the elements are padding, as VRF `VBIB.cs` reads them.
+            Packing::Raw if block.len() >= length => block[..length].to_vec(),
             Packing::Raw => {
                 return Err(invalid(format!(
-                    "raw mesh buffer holds {} bytes, expected {length}",
+                    "raw mesh buffer holds {} bytes, needs at least {length}",
                     block.len()
                 )));
             }
@@ -364,6 +380,68 @@ impl Buffer {
             .try_into()
             .expect("range has N bytes"))
     }
+
+    fn position(&self, attribute: Attribute, vertex: usize) -> Result<[f32; 3]> {
+        let bytes: [u8; 12] = self.element(vertex, attribute.offset)?;
+        let point = std::array::from_fn(|axis| {
+            f32::from_le_bytes(bytes[axis * 4..][..4].try_into().expect("four bytes"))
+        });
+        if point.iter().any(|value: &f32| !value.is_finite()) {
+            return Err(invalid("non-finite vertex position"));
+        }
+        Ok(point)
+    }
+
+    fn uv(&self, attribute: Attribute, vertex: usize) -> Result<[f32; 2]> {
+        let uv = match attribute.format {
+            R32G32_FLOAT => {
+                let bytes: [u8; 8] = self.element(vertex, attribute.offset)?;
+                [0, 4].map(|at| f32::from_le_bytes(bytes[at..][..4].try_into().expect("four")))
+            }
+            R16G16_FLOAT | R16G16_SNORM | R16G16_UNORM => {
+                let bytes: [u8; 4] = self.element(vertex, attribute.offset)?;
+                [[bytes[0], bytes[1]], [bytes[2], bytes[3]]].map(|pair| match attribute.format {
+                    R16G16_FLOAT => half_to_f32(u16::from_le_bytes(pair)),
+                    R16G16_SNORM => f32::from(i16::from_le_bytes(pair)) / 32767.0,
+                    _ => f32::from(u16::from_le_bytes(pair)) / 65535.0,
+                })
+            }
+            format => return Err(invalid(format!("TEXCOORD format {format}"))),
+        };
+        // A stray non-finite coordinate only smears one triangle's texture.
+        Ok(uv.map(|value| if value.is_finite() { value } else { 0.0 }))
+    }
+
+    /// A unit normal in one of the layouts `attributes` keeps, `None`
+    /// where three stored floats are no direction.
+    fn normal(&self, attribute: Attribute, vertex: usize) -> Result<Option<[f32; 3]>> {
+        Ok(match attribute.format {
+            R32G32B32_FLOAT => {
+                let bytes: [u8; 12] = self.element(vertex, attribute.offset)?;
+                let normal: [f32; 3] = std::array::from_fn(|axis| {
+                    f32::from_le_bytes(bytes[axis * 4..][..4].try_into().expect("four bytes"))
+                });
+                let length = normal.iter().map(|part| part * part).sum::<f32>().sqrt();
+                (length.is_finite() && length > 1e-6).then(|| normal.map(|part| part / length))
+            }
+            R32_UINT => Some(normal_tangent_2(u32::from_le_bytes(
+                self.element(vertex, attribute.offset)?,
+            ))),
+            _ => {
+                let [x, y, ..] = self.bytes4(attribute, vertex)?;
+                Some(normal_1(x, y))
+            }
+        })
+    }
+
+    fn bytes4(&self, attribute: Attribute, vertex: usize) -> Result<[u8; 4]> {
+        self.element(vertex, attribute.offset)
+    }
+
+    fn lightmap_uv(&self, attribute: Attribute, vertex: usize) -> Result<[u16; 2]> {
+        let bytes: [u8; 4] = self.element(vertex, attribute.offset)?;
+        Ok([[bytes[0], bytes[1]], [bytes[2], bytes[3]]].map(u16::from_le_bytes))
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -375,11 +453,13 @@ struct Attribute {
 
 struct Attributes {
     position: Attribute,
+    normal: Option<Attribute>,
     uv: Option<Attribute>,
     second_uv: Option<Attribute>,
     lightmap_uv: Option<Attribute>,
     paint: Option<Attribute>,
     color: Option<Attribute>,
+    lighting: Option<Attribute>,
 }
 
 /// Whether an input layout field is the painted blend weights or the painted
@@ -390,6 +470,25 @@ pub(super) fn painted(semantic: &str, index: u64, format: u64) -> (bool, bool) {
         bytes && index == PAINT_SET && semantic.eq_ignore_ascii_case("TEXCOORD"),
         bytes && index == 0 && semantic.eq_ignore_ascii_case("COLOR"),
     )
+}
+
+/// Whether an input layout field is the baked light of each vertex
+/// (`vPerVertexLighting`).
+pub(super) fn lighting_stream(semantic: &str, index: u64, format: u64) -> bool {
+    format == R8G8B8A8_UNORM && index == 1 && semantic.eq_ignore_ascii_case("COLOR")
+}
+
+/// Whether draw flags, a number or their names, say the light comes from a
+/// vertex stream (`Mesh.HasVertexLightingFlag`).
+pub(super) fn vertex_lighting(flags: Option<&Kv3Value>) -> Result<bool> {
+    const FROM_VERTEX_STREAM: i64 = 0x10;
+    Ok(match flags {
+        None => false,
+        Some(Kv3Value::String(names)) => {
+            names.contains("MESH_DRAW_FLAGS_USE_COMPRESSED_PER_VERTEX_LIGHTING")
+        }
+        Some(flags) => flags.integer()? & FROM_VERTEX_STREAM != 0,
+    })
 }
 
 /// The buffers of one embedded mesh, each decoded once and only if drawn from.
@@ -445,14 +544,16 @@ impl<'a> Buffers<'a> {
     }
 
     /// Position and texture coordinates, wherever in the draw call's streams
-    /// they live.
-    fn attributes(&mut self, call: &Kv3Value) -> Result<Attributes> {
+    /// they live; the baked light of each vertex only when `stream_lit`.
+    fn attributes(&mut self, call: &Kv3Value, stream_lit: bool) -> Result<Attributes> {
         let mut position = None;
+        let mut normal = None;
         let mut uv = None;
         let mut second_uv = None;
         let mut lightmap_uv = None;
         let mut paint = None;
         let mut color = None;
+        let mut lighting = None;
         for stream in call.field("m_vertexBuffers")?.array()? {
             let handle = binding(stream)?;
             // Decoded here, which also checks that the record exists.
@@ -469,8 +570,12 @@ impl<'a> Buffers<'a> {
                     &mut paint
                 } else if is_color {
                     &mut color
+                } else if stream_lit && lighting_stream(semantic, index, format) {
+                    &mut lighting
                 } else if index == 0 && semantic.eq_ignore_ascii_case("POSITION") {
                     &mut position
+                } else if index == 0 && semantic.eq_ignore_ascii_case("NORMAL") {
+                    &mut normal
                 } else if index == 0 && semantic.eq_ignore_ascii_case("TEXCOORD") {
                     &mut uv
                 } else if index == 1 && semantic.eq_ignore_ascii_case("TEXCOORD") {
@@ -504,64 +609,28 @@ impl<'a> Buffers<'a> {
         // Few materials sample the second set, so one in another layout is left
         // alone rather than failing the map.
         let second_uv = second_uv.filter(|attribute| {
-            matches!(attribute.format, R32G32_FLOAT | R16G16_FLOAT | R16G16_SNORM)
+            matches!(
+                attribute.format,
+                R32G32_FLOAT | R16G16_FLOAT | R16G16_SNORM | R16G16_UNORM
+            )
+        });
+        // Without a normal it can read, a draw is lit by its face normals.
+        let normal = normal.filter(|attribute| {
+            matches!(
+                attribute.format,
+                R32G32B32_FLOAT | R8G8B8A8_UNORM | R32_UINT
+            )
         });
         Ok(Attributes {
             position,
+            normal,
             uv,
             second_uv,
             lightmap_uv: lightmap_uv.filter(|attribute| attribute.format == R16G16_UNORM),
             paint,
             color,
+            lighting,
         })
-    }
-
-    fn position(&mut self, attribute: Attribute, vertex: usize) -> Result<[f32; 3]> {
-        let bytes: [u8; 12] = self
-            .vertex(attribute.buffer)?
-            .element(vertex, attribute.offset)?;
-        let point = std::array::from_fn(|axis| {
-            f32::from_le_bytes(bytes[axis * 4..][..4].try_into().expect("four bytes"))
-        });
-        if point.iter().any(|value: &f32| !value.is_finite()) {
-            return Err(invalid("non-finite vertex position"));
-        }
-        Ok(point)
-    }
-
-    fn uv(&mut self, attribute: Attribute, vertex: usize) -> Result<[f32; 2]> {
-        let buffer = self.vertex(attribute.buffer)?;
-        let uv = match attribute.format {
-            R32G32_FLOAT => {
-                let bytes: [u8; 8] = buffer.element(vertex, attribute.offset)?;
-                [0, 4].map(|at| f32::from_le_bytes(bytes[at..][..4].try_into().expect("four")))
-            }
-            R16G16_FLOAT | R16G16_SNORM => {
-                let bytes: [u8; 4] = buffer.element(vertex, attribute.offset)?;
-                [[bytes[0], bytes[1]], [bytes[2], bytes[3]]].map(|pair| {
-                    if attribute.format == R16G16_FLOAT {
-                        half_to_f32(u16::from_le_bytes(pair))
-                    } else {
-                        f32::from(i16::from_le_bytes(pair)) / 32767.0
-                    }
-                })
-            }
-            format => return Err(invalid(format!("TEXCOORD format {format}"))),
-        };
-        // A stray non-finite coordinate only smears one triangle's texture.
-        Ok(uv.map(|value| if value.is_finite() { value } else { 0.0 }))
-    }
-
-    fn bytes4(&mut self, attribute: Attribute, vertex: usize) -> Result<[u8; 4]> {
-        self.vertex(attribute.buffer)?
-            .element(vertex, attribute.offset)
-    }
-
-    fn lightmap_uv(&mut self, attribute: Attribute, vertex: usize) -> Result<[u16; 2]> {
-        let bytes: [u8; 4] = self
-            .vertex(attribute.buffer)?
-            .element(vertex, attribute.offset)?;
-        Ok([[bytes[0], bytes[1]], [bytes[2], bytes[3]]].map(u16::from_le_bytes))
     }
 
     fn draw(&mut self, call: &Kv3Value) -> Result<Draw> {
@@ -586,14 +655,22 @@ impl<'a> Buffers<'a> {
             tint[3] = alpha;
         }
 
+        // `Mesh.HasBakedLightingFromVertexStream`.
+        let stream_lit = if call.get("m_bHasBakedLightingFromVertexStream").is_some() {
+            flag(call, "m_bHasBakedLightingFromVertexStream")?
+        } else {
+            vertex_lighting(call.get("m_nFlags"))?
+        };
         let Attributes {
             position,
+            normal,
             uv,
             second_uv,
             lightmap_uv,
             paint,
             color,
-        } = self.attributes(call)?;
+            lighting,
+        } = self.attributes(call, stream_lit)?;
         // The stream alone does not say whether the baker filled it.
         let baked = flag(call, "m_bHasBakedLightingFromLightMap")?;
         let lightmap_uv = lightmap_uv.filter(|_| baked);
@@ -631,11 +708,19 @@ impl<'a> Buffers<'a> {
         {
             return Err(invalid("draw call vertex range"));
         }
+        // `attributes` decoded every bound buffer.
+        let bound = |attribute: Attribute| (&self.vertex[&attribute.buffer], attribute);
+        let (positions, position) = bound(position);
+        let [normal, uv, second_uv, lightmap_uv, paint, color, lighting] =
+            [normal, uv, second_uv, lightmap_uv, paint, color, lighting]
+                .map(|attribute| attribute.map(bound));
+        let mut directions = normal.is_some();
         let mut remap = vec![u32::MAX; vertex_count];
         let mut draw = Draw {
             material,
             tint,
             positions: Vec::new(),
+            normals: Vec::new(),
             uvs: Vec::new(),
             has_uv: uv.is_some(),
             second_uvs: Vec::new(),
@@ -643,6 +728,8 @@ impl<'a> Buffers<'a> {
             unread_lightmap_uvs: baked && lightmap_uv.is_none(),
             paint: Vec::new(),
             colors: Vec::new(),
+            stream_lit,
+            lighting: Vec::new(),
             sources: Vec::new(),
             vertex_count,
             triangles: Vec::with_capacity(count / 3),
@@ -655,21 +742,31 @@ impl<'a> Buffers<'a> {
             if *slot == u32::MAX {
                 *slot = u32::try_from(draw.positions.len())
                     .map_err(|_| invalid("draw call vertex count"))?;
-                draw.positions.push(self.position(position, base + index)?);
-                let coordinate = uv.map(|uv| self.uv(uv, base + index)).transpose()?;
+                let vertex = base + index;
+                draw.positions.push(positions.position(position, vertex)?);
+                if let Some((buffer, normal)) = normal.filter(|_| directions) {
+                    match buffer.normal(normal, vertex)? {
+                        Some(normal) => draw.normals.push(normal),
+                        None => directions = false,
+                    }
+                }
+                let coordinate = uv.map(|(buffer, uv)| buffer.uv(uv, vertex)).transpose()?;
                 draw.uvs.push(coordinate.unwrap_or_default());
-                if let Some(second_uv) = second_uv {
-                    draw.second_uvs.push(self.uv(second_uv, base + index)?);
+                if let Some((buffer, second_uv)) = second_uv {
+                    draw.second_uvs.push(buffer.uv(second_uv, vertex)?);
                 }
-                if let Some(lightmap_uv) = lightmap_uv {
+                if let Some((buffer, lightmap_uv)) = lightmap_uv {
                     draw.lightmap_uvs
-                        .push(self.lightmap_uv(lightmap_uv, base + index)?);
+                        .push(buffer.lightmap_uv(lightmap_uv, vertex)?);
                 }
-                if let Some(paint) = paint {
-                    draw.paint.push(self.bytes4(paint, base + index)?);
+                if let Some((buffer, paint)) = paint {
+                    draw.paint.push(buffer.bytes4(paint, vertex)?);
                 }
-                if let Some(color) = color {
-                    draw.colors.push(self.bytes4(color, base + index)?);
+                if let Some((buffer, color)) = color {
+                    draw.colors.push(buffer.bytes4(color, vertex)?);
+                }
+                if let Some((buffer, lighting)) = lighting {
+                    draw.lighting.push(buffer.bytes4(lighting, vertex)?);
                 }
                 draw.sources
                     .push(u32::try_from(index).map_err(|_| invalid("draw call vertex index"))?);
@@ -679,29 +776,48 @@ impl<'a> Buffers<'a> {
                 draw.triangles.push(corners);
             }
         }
+        if !directions {
+            draw.normals = Vec::new();
+        }
         Ok(draw)
     }
 }
 
-fn linear_to_srgb(value: f32) -> f32 {
-    if value <= 0.003_130_8 {
-        value * 12.92
-    } else {
-        1.055 * value.powf(1.0 / 2.4) - 0.055
-    }
+/// A version 1 compressed normal from the first two bytes of its `R8G8B8A8`
+/// frame: the signs of z and of the bitangent in the top bits, those of x and
+/// y next, and `|x|`, `|y|` in six bits each, `|z| = 1 - |x| - |y|` before
+/// normalising. Ported from VRF `VBIB.cs` `DecompressNormal`.
+fn normal_1(x: u8, y: u8) -> [f32; 3] {
+    let (x, y) = (f32::from(x) - 128.0, f32::from(y) - 128.0);
+    let z_sign = if x < 0.0 { -1.0 } else { 1.0 };
+    let t_sign = if y < 0.0 { -1.0 } else { 1.0 };
+    // 0..=127, then -64..=63.
+    let x = x * z_sign - f32::from(u8::from(x < 0.0)) - 64.0;
+    let y = y * t_sign - f32::from(u8::from(y < 0.0)) - 64.0;
+    let x_sign = if x < 0.0 { -1.0 } else { 1.0 };
+    let y_sign = if y < 0.0 { -1.0 } else { 1.0 };
+    let x = (x * x_sign - f32::from(u8::from(x < 0.0))) / 63.0;
+    let y = (y * y_sign - f32::from(u8::from(y < 0.0))) / 63.0;
+    let z = 1.0 - x - y;
+    let length = (x * x + y * y + z * z).sqrt();
+    [x * x_sign, y * y_sign, z * z_sign].map(|part| part / length)
+}
+
+/// A version 2 compressed normal, the CS2 layout: bits 12-21 and 22-31 hold x
+/// and y of an octahedral encoding, the rest the tangent's rotation and sign.
+/// Ported from VRF `VBIB.cs` `DecompressNormalTangents2`.
+fn normal_tangent_2(frame: u32) -> [f32; 3] {
+    #[allow(clippy::cast_precision_loss, reason = "ten bits")]
+    let unpack = |shift: u32| ((frame >> shift) & 0x3ff) as f32 / 1023.0 * 2.0 - 1.0;
+    let (mut x, mut y) = (unpack(12), unpack(22));
+    let z = 1.0 - x.abs() - y.abs();
+    // Where z is negative, x and y were pushed outwards by as much.
+    let fold = (-z).clamp(0.0, 1.0);
+    x += if x >= 0.0 { -fold } else { fold };
+    y += if y >= 0.0 { -fold } else { fold };
+    let length = (x * x + y * y + z * z).sqrt();
+    [x, y, z].map(|part| part / length)
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn picks_the_most_detailed_populated_level() {
-        assert!(in_lowest_level(1, 0b111));
-        assert!(!in_lowest_level(0b110, 0b111));
-        // An empty level 0 makes level 1 the most detailed one.
-        assert!(in_lowest_level(0b010, 0b110));
-        assert!(!in_lowest_level(0b100, 0b110));
-        assert!(in_lowest_level(255, 255));
-    }
-}
+mod tests;

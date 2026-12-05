@@ -1,5 +1,6 @@
 //! Skeletons and animations built in code: no game bytes are involved.
 use super::*;
+use crate::test_support::kv3::{floats, int, list, object, string};
 
 const DECODERS: [&str; 6] = [
     "CCompressedStaticQuaternion",
@@ -9,35 +10,6 @@ const DECODERS: [&str; 6] = [
     "CCompressedStaticFloat",
     "CCompressedFancyNewThing",
 ];
-
-fn object(members: Vec<(&str, Kv3Value)>) -> Kv3Value {
-    Kv3Value::Object(
-        members
-            .into_iter()
-            .map(|(name, value)| (name.to_owned(), value))
-            .collect(),
-    )
-}
-
-fn list(values: impl IntoIterator<Item = Kv3Value>) -> Kv3Value {
-    Kv3Value::Array(values.into_iter().collect())
-}
-
-fn string(value: &str) -> Kv3Value {
-    Kv3Value::String(value.to_owned())
-}
-
-fn int(value: i64) -> Kv3Value {
-    Kv3Value::Integer(value)
-}
-
-fn floats<const N: usize>(values: [f32; N]) -> Kv3Value {
-    list(
-        values
-            .into_iter()
-            .map(|value| Kv3Value::Float(value.into())),
-    )
-}
 
 fn bytes(values: &[f32]) -> Vec<u8> {
     values

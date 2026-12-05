@@ -5,7 +5,7 @@
 //! See ../../licenses/ValveResourceFormat-MIT.txt.
 //!
 //! Foam, ripples, refraction, screen-space reflection and caustics are not
-//! modelled.
+//! modelled; water of reflection type 2 reflects its environment map alone.
 
 use super::{Params, srgb_to_linear};
 use crate::{
@@ -30,6 +30,8 @@ pub(super) fn water(params: &Params<'_>) -> Result<(Water<String>, f32)> {
     let water = Water {
         waves: waves.to_owned(),
         debris: params.texture("g_tDebris")?.map(str::to_owned),
+        // Picked where the surface is placed.
+        capture: None,
         params: WaterParams {
             depth: 0.0,
             max_depth: number("g_flWaterMaxDepth", 100.0)?,
@@ -65,6 +67,19 @@ pub(super) fn water(params: &Params<'_>) -> Result<(Water<String>, f32)> {
             reflectance: number("g_flReflectance", 0.2)?,
             fresnel_exponent: number("g_flFresnelExponent", 5.0)?,
             specular_power: number("g_flSpecularPower", 300.0)?,
+            specular_normal_multiple: number("g_flSpecularNormalMultiple", 2.0)?,
+            bloom_boost_strength: number("g_flSpecularBloomBoostStrength", 100.0)?,
+            bloom_boost_threshold: number("g_flSpecularBloomBoostThreshold", 0.7)?,
+            reflection_type: u8::try_from(
+                params
+                    .integer("m_intParams", "F_REFLECTION_TYPE")?
+                    .clamp(0, 2),
+            )
+            .expect("clamped to 0..=2"),
+            simple_sky_reflection: linear(color("g_vSimpleSkyReflectionColor", 1.0)?),
+            environment_brightness: number("g_flEnvironmentMapBrightness", 1.0)?,
+            glossiness: number("g_flGlossiness", 0.75)?,
+            reflection_distance: number("g_flReflectionDistanceEffect", 0.5)?,
         },
     };
     Ok((water, number("g_flWaterPlaneOffset", 0.0)?))

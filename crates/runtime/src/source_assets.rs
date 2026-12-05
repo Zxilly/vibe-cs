@@ -45,8 +45,9 @@ pub struct RuntimeSourceAssetPort {
     /// Holds the `.vmap` and `.vmsc` files of every map.
     map_cache_root: PathBuf,
     geometry_generation: Arc<Mutex<()>>,
-    /// Apart from the geometry lock: a first scene build takes tens of seconds,
-    /// which camera queries must not wait out.
+    /// Apart from the geometry lock: a first scene build takes several seconds,
+    /// which camera queries must not wait out. Only builds take it; a published
+    /// scene is served beside a build.
     scene_generation: Arc<Mutex<()>>,
     camera_geometry: Arc<Mutex<Option<CachedCameraGeometry>>>,
 }
@@ -204,14 +205,28 @@ impl RuntimeSourceAssetPort {
 #[async_trait]
 impl SourceAssetPort for RuntimeSourceAssetPort {
     async fn map_scene(&self, map_name: String) -> Result<Vec<u8>, DomainError> {
-        // Builds queue: one can use several hundred MiB.
-        let generation = Arc::clone(&self.scene_generation).lock_owned().await;
         let store = self.asset_store().await?;
         let root = self.map_cache_root.clone();
+        let opening = Arc::clone(&store);
+        let (source, cached) = tokio::task::spawn_blocking(move || {
+            let source = scene::SceneSource::open(&opening, &root, &map_name)?;
+            // Unlocked, the read can race a publication or a clear; a failed
+            // one is retried under the lock, where real I/O errors surface.
+            let cached = source.cached().ok().flatten();
+            Ok::<_, DomainError>((source, cached))
+        })
+        .await
+        .map_err(|error| DomainError::Internal(format!("map scene task failed: {error}")))??;
+        if let Some(bytes) = cached {
+            return Ok(bytes);
+        }
+        // Builds queue: one can use several hundred MiB. Loading looks for the
+        // scene again, which a build this one waited for may have published.
+        let generation = Arc::clone(&self.scene_generation).lock_owned().await;
         tokio::task::spawn_blocking(move || {
             // A closing view must not release the lock while extraction still writes.
             let _generation = generation;
-            scene::SceneSource::open(&store, &root, &map_name)?.load()
+            source.load(&store)
         })
         .await
         .map_err(|error| DomainError::Internal(format!("map scene task failed: {error}")))?
@@ -529,6 +544,25 @@ mod tests {
             port.map_geometry_cache().await.unwrap(),
             MapGeometryCacheSummary::default()
         );
+    }
+
+    #[tokio::test]
+    async fn a_published_scene_is_served_beside_a_build() {
+        use std::time::Duration;
+        use tokio::time::timeout;
+
+        let (root, _, port) = map_port().await;
+        publish_scene(root.path());
+        // Stands for the build of another map.
+        let _building = Arc::clone(&port.scene_generation).lock_owned().await;
+        let served = timeout(
+            Duration::from_secs(30),
+            port.map_scene("de_fixture".to_owned()),
+        )
+        .await
+        .expect("a cached scene waited for a build")
+        .unwrap();
+        assert_eq!(served, SCENE);
     }
 
     #[tokio::test]

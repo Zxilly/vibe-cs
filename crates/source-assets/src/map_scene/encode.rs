@@ -1,25 +1,19 @@
-//! Assembled geometry and decoded textures to the `VMSC` binary form: tints
-//! resolved to one colour per vertex, coordinates quantised to 16 bits and
-//! batches split to 16-bit indices.
-use std::collections::{BTreeMap, HashMap};
+//! Assembled geometry and decoded textures to the `VMSC` binary form. The
+//! [`Writer`] appends views and builds the manifest; each section module adds
+//! the `impl Writer` block that writes its part.
+use std::collections::HashMap;
 
 use super::{
-    format::{
-        Alpha, Backdrop, Batch, Encoding, Level, MAX_BATCH_VERTICES, Manifest, Material, Mip,
-        PositionGrid, Sky, SkyCamera, Texture, Uvs, container, too_large,
-    },
-    rebase::{Rebased, rebase, sampled},
-    shading::{Blend, Lighting, Lightmap, Slot},
+    backdrop::{SceneBackdrop, SceneCube},
+    fog::{Fog, SceneFog},
+    format::{Manifest, container, invalid, too_large},
+    geometry::position_grid,
+    lighting::{Lighting, LightmapImage},
+    post::{ColorLut, Post},
+    sky::SceneSky,
+    texture::Textures,
 };
-use crate::{
-    AlphaMode, BatchLight, MapRenderBatch, Result, SourceAssetError, SurfaceMaterial, VtexEncoding,
-    VtexMip, VtexMipChain, material::srgb_to_linear,
-};
-
-const STEPS: f64 = 65_535.0;
-const WHITE: [u8; 4] = [255; 4];
-/// What a vertex without painted weights reads as.
-const UNPAINTED: [u8; 4] = [0, 0, 0, 255];
+use crate::{BatchLight, MapRenderBatch, Result};
 
 /// Everything one artifact holds besides the textures its materials name.
 #[derive(Debug, Default)]
@@ -27,46 +21,12 @@ pub(crate) struct SceneInput {
     /// The map, in draw order.
     pub(crate) batches: Vec<MapRenderBatch>,
     pub(crate) lighting: Lighting<LightmapImage>,
+    pub(crate) post: Post<ColorLut>,
     pub(crate) sky: Option<SceneSky>,
     pub(crate) backdrop: Option<SceneBackdrop>,
-}
-
-/// One level of a lightmap texture, its blocks as stored.
-#[derive(Debug, PartialEq)]
-pub(crate) struct LightmapImage {
-    pub(crate) encoding: Encoding,
-    pub(crate) level: VtexMip,
-}
-
-/// The 3D skybox. Its batches name textures of the same [`Textures`] as the
-/// map's, and are lit per vertex if at all.
-#[derive(Debug)]
-pub(crate) struct SceneSky {
-    pub(crate) reference: [f32; 3],
-    pub(crate) camera: SkyCamera,
-    pub(crate) sun_direction: [f32; 3],
-    pub(crate) sun_color: [f32; 3],
-    /// In sky space, in draw order.
-    pub(crate) batches: Vec<MapRenderBatch>,
-}
-
-/// The 2D sky cube, its blocks as stored.
-#[derive(Debug, PartialEq)]
-pub(crate) struct SceneBackdrop {
-    /// Face edge of the first level.
-    pub(crate) size: u32,
-    /// Largest first; each holds six unsigned BC6H faces, +X -X +Y -Y +Z -Z.
-    pub(crate) levels: Vec<Vec<u8>>,
-    pub(crate) intensity: [f32; 3],
-    pub(crate) yaw: f32,
-}
-
-/// The decoded textures the materials name, by the names they use.
-#[derive(Debug, Default)]
-pub(super) struct Textures {
-    pub(super) colors: BTreeMap<String, VtexMipChain>,
-    /// A tint mask that a batch names but this does not hold is left out.
-    pub(super) masks: BTreeMap<String, Vec<VtexMip>>,
+    pub(crate) fog: SceneFog,
+    /// The cubes water captures name, by index.
+    pub(crate) captures: Vec<SceneCube>,
 }
 
 #[derive(Debug, Default)]
@@ -102,27 +62,39 @@ pub(super) fn encode(
         source: textures,
         color_indices: HashMap::new(),
         mask_indices: HashMap::new(),
+        cube_indices: HashMap::new(),
         manifest: Manifest {
             position: grid,
             textures: Vec::new(),
             materials: Vec::new(),
             batches: Vec::new(),
             lighting: Lighting::default(),
+            post: Post::default(),
             sky: None,
+            cubes: Vec::new(),
             backdrop: None,
+            fog: Fog::default(),
         },
         stats: Stats::default(),
     };
+    // First, so that the cubes keep the indices the water captures hold.
+    for (index, cube) in scene.captures.into_iter().enumerate() {
+        if writer.cube(cube)? != index {
+            return Err(invalid("water captures share a cube"));
+        }
+    }
     let (batches, error) = writer.batches(scene.batches, grid)?;
     writer.manifest.batches = batches;
     writer.stats.max_position_error = error;
     writer.lighting(scene.lighting)?;
+    writer.post(scene.post)?;
     if let Some(sky) = scene.sky {
         writer.sky(sky)?;
     }
     if let Some(backdrop) = scene.backdrop {
         writer.backdrop(backdrop)?;
     }
+    writer.fog(scene.fog)?;
     let Writer {
         binary,
         manifest,
@@ -136,7 +108,10 @@ pub(super) fn encode(
     Ok((container(&manifest, binary, limit)?, stats))
 }
 
-/// Roughly the binary size, to allocate it once.
+/// About the size of the artifact, to allocate it once. Every source vertex is
+/// counted once and with a tint, although a vertex that two chunks share is
+/// written twice and one that no triangle names, or an untinted chunk's tint,
+/// not at all.
 fn estimate(scene: &SceneInput, textures: &Textures) -> usize {
     let sky = scene.sky.iter().flat_map(|sky| &sky.batches);
     let geometry = scene
@@ -144,13 +119,24 @@ fn estimate(scene: &SceneInput, textures: &Textures) -> usize {
         .iter()
         .chain(sky)
         .map(|batch| {
-            let optional = batch.uvs2.len() + batch.paint.len() + batch.colors.len();
-            // Ten bytes of position and coordinate, tint and light.
-            batch.positions.len() * 18 + optional * 4 + batch.triangles.len() * 6
+            // Position and normal 8, coordinates 4 and tint 4 bytes a vertex,
+            // then 4 for the light of a lit vertex, 4 for its lightmap
+            // coordinates and 4 for each further stream the batch has.
+            let light = match &batch.light {
+                BatchLight::None => 0,
+                BatchLight::Vertex(_) | BatchLight::Stream(_) => 4,
+                BatchLight::Lightmap { .. } => 8,
+            };
+            let streams = batch.uvs2.len()
+                + batch.paint.len()
+                + batch.colors.len()
+                + batch.shadows.len()
+                + batch.back_light.len();
+            batch.positions.len() * (16 + light) + streams * 4 + batch.triangles.len() * 6
         })
         .sum::<usize>();
     let colors = textures.colors.values().flat_map(|chain| &chain.mips);
-    let masks = textures.masks.values().flatten();
+    let masks = textures.masks.values().flat_map(|chain| &chain.mips);
     let lightmaps = scene
         .lighting
         .lightmap
@@ -161,198 +147,45 @@ fn estimate(scene: &SceneInput, textures: &Textures) -> usize {
         .chain(lightmaps)
         .map(|mip| mip.data.len())
         .sum::<usize>();
-    let backdrop = scene
+    let cubes = scene
         .backdrop
         .iter()
-        .flat_map(|backdrop| &backdrop.levels)
+        .map(|backdrop| &backdrop.cube)
+        .chain(scene.fog.cubemap.iter().map(|fog| &fog.cube))
+        .chain(&scene.captures)
+        .flat_map(|cube| &cube.levels)
         .map(Vec::len)
         .sum::<usize>();
+    let lut = scene
+        .post
+        .color_correction
+        .as_ref()
+        .map_or(0, |lut| lut.texels.len());
     // Room for the header and manifest that end up in front.
-    geometry + texels + backdrop + (1 << 20)
+    geometry + texels + cubes + lut + (1 << 20)
 }
 
-/// The smallest and the 65535th step of a grid that spans `low..=high`.
-fn axis(low: f32, high: f32) -> (f32, f32) {
-    if low > high {
-        return (0.0, 1.0);
-    }
-    #[allow(clippy::cast_possible_truncation, reason = "the step is stored as f32")]
-    let step = ((f64::from(high) - f64::from(low)) / STEPS) as f32;
-    // A flat axis needs no steps, but a zero one cannot be divided by.
-    (low, if step > 0.0 { step } else { 1.0 })
-}
-
-fn bounds<const N: usize>(values: impl Iterator<Item = [f32; N]>) -> ([f32; N], [f32; N]) {
-    values.fold(
-        ([f32::INFINITY; N], [f32::NEG_INFINITY; N]),
-        |(low, high), value| {
-            (
-                std::array::from_fn(|i| low[i].min(value[i])),
-                std::array::from_fn(|i| high[i].max(value[i])),
-            )
-        },
-    )
-}
-
-fn position_grid(batches: &[MapRenderBatch]) -> PositionGrid {
-    let (low, high) = bounds(
-        batches
-            .iter()
-            .flat_map(|batch| batch.positions.iter().copied()),
-    );
-    let axes: [(f32, f32); 3] = std::array::from_fn(|i| axis(low[i], high[i]));
-    PositionGrid {
-        origin: axes.map(|(origin, _)| origin),
-        step: axes.map(|(_, step)| step),
-    }
-}
-
-#[allow(
-    clippy::cast_possible_truncation,
-    clippy::cast_sign_loss,
-    reason = "clamped to the u16 range first"
-)]
-fn quantise(value: f32, origin: f32, step: f32) -> u16 {
-    ((f64::from(value) - f64::from(origin)) / f64::from(step))
-        .round()
-        .clamp(0.0, STEPS) as u16
-}
-
-fn error(value: f32, q: u16, origin: f32, step: f32) -> f32 {
-    #[allow(clippy::cast_possible_truncation, reason = "a small difference")]
-    let error =
-        (f64::from(origin) + f64::from(q) * f64::from(step) - f64::from(value)).abs() as f32;
-    error
-}
-
-fn linear_to_srgb(linear: f32) -> f32 {
-    if linear <= 0.003_130_8 {
-        linear * 12.92
-    } else {
-        1.055 * linear.powf(1.0 / 2.4) - 0.055
-    }
-}
-
-/// Per channel and instance byte, the sRGB byte of the vertex's whole tint:
-/// `material tint * mix(1, linear(instance), model tint amount)`.
-fn tint_table(surface: &SurfaceMaterial) -> [[u8; 256]; 3] {
-    let amount = surface.model_tint_amount;
-    surface.tint.map(|material| {
-        std::array::from_fn(|byte| {
-            #[allow(clippy::cast_precision_loss, reason = "a byte value")]
-            let instance = srgb_to_linear(byte as f32 / 255.0);
-            let total = material * ((1.0 - amount) + instance * amount);
-            #[allow(
-                clippy::cast_possible_truncation,
-                clippy::cast_sign_loss,
-                reason = "clamped to the byte range first"
-            )]
-            let encoded = (linear_to_srgb(total.clamp(0.0, 1.0)) * 255.0).round() as u8;
-            encoded
-        })
-    })
-}
-
-/// What a batch's vertices say about their tint.
-fn tints(batch: &MapRenderBatch) -> Vec<[u8; 4]> {
-    // Height blending tints each layer its own way, from the instance's colour.
-    if matches!(batch.surface.blend.as_deref(), Some(Blend::Height { .. })) {
-        return batch.tints.clone();
-    }
-    let table = tint_table(&batch.surface);
-    batch
-        .tints
-        .iter()
-        .map(|&[r, g, b, a]| {
-            [
-                table[0][usize::from(r)],
-                table[1][usize::from(g)],
-                table[2][usize::from(b)],
-                a,
-            ]
-        })
-        .collect()
-}
-
-/// The source vertices and local indices of one batch of at most 65535 vertices.
-#[derive(Debug, Default)]
-pub(super) struct Chunk {
-    pub(super) vertices: Vec<u32>,
-    pub(super) indices: Vec<u16>,
-}
-
-/// Cut a batch into chunks of 16-bit indices, keeping the triangle order. A
-/// vertex that triangles of two chunks share is copied into both.
-pub(super) fn split(
-    vertex_count: usize,
-    triangles: &[[u32; 3]],
-    mut emit: impl FnMut(&Chunk) -> Result<()>,
-) -> Result<()> {
-    const UNUSED: u16 = u16::MAX;
-    let mut local = vec![UNUSED; vertex_count];
-    let mut chunk = Chunk::default();
-    for triangle in triangles {
-        let new = triangle
-            .iter()
-            .filter(|&&vertex| local[vertex as usize] == UNUSED)
-            .count();
-        if chunk.vertices.len() + new > MAX_BATCH_VERTICES {
-            emit(&chunk)?;
-            for &vertex in &chunk.vertices {
-                local[vertex as usize] = UNUSED;
-            }
-            chunk.vertices.clear();
-            chunk.indices.clear();
-        }
-        for &vertex in triangle {
-            let slot = &mut local[vertex as usize];
-            if *slot == UNUSED {
-                *slot = u16::try_from(chunk.vertices.len())
-                    .map_err(|_| SourceAssetError::ArithmeticOverflow("batch vertex"))?;
-                chunk.vertices.push(vertex);
-            }
-            chunk.indices.push(*slot);
-        }
-    }
-    if !chunk.indices.is_empty() {
-        emit(&chunk)?;
-    }
-    Ok(())
-}
-
-/// What the chunks of one source batch share.
-struct Source<'a> {
-    batch: &'a MapRenderBatch,
-    rebased: &'a Rebased,
-    /// The tint of each vertex as stored.
-    tints: &'a [[u8; 4]],
-    material: usize,
-    grid: PositionGrid,
-    /// Texels per coordinate unit of each set, to express its error in.
-    texels: [[f32; 2]; 2],
-}
-
-/// The chunks written for one batch list.
-#[derive(Default)]
-struct Written {
-    batches: Vec<Batch>,
-    max_position_error: f32,
-}
-
-struct Writer {
-    binary: Vec<u8>,
-    limit: usize,
-    source: Textures,
+/// Appends the views of one artifact and builds its manifest. The section
+/// modules add what they write: [`texture`](super::texture),
+/// [`geometry`](super::geometry), [`material`](super::material),
+/// [`lighting`](super::lighting), [`post`](super::post), [`sky`](super::sky),
+/// [`backdrop`](super::backdrop) and [`fog`](super::fog).
+pub(super) struct Writer {
+    pub(super) binary: Vec<u8>,
+    pub(super) limit: usize,
+    pub(super) source: Textures,
     /// Shared textures are stored once. A name may be read both ways.
-    color_indices: HashMap<String, usize>,
-    mask_indices: HashMap<String, usize>,
-    manifest: Manifest,
-    stats: Stats,
+    pub(super) color_indices: HashMap<String, usize>,
+    pub(super) mask_indices: HashMap<String, usize>,
+    /// Sky cubes by texture name.
+    pub(super) cube_indices: HashMap<String, usize>,
+    pub(super) manifest: Manifest,
+    pub(super) stats: Stats,
 }
 
 impl Writer {
     /// Append one view, keeping the next one aligned.
-    fn view(&mut self, bytes: impl IntoIterator<Item = u8>) -> Result<usize> {
+    pub(super) fn view(&mut self, bytes: impl IntoIterator<Item = u8>) -> Result<usize> {
         let offset = self.binary.len();
         self.binary.extend(bytes);
         self.binary.resize(self.binary.len().next_multiple_of(4), 0);
@@ -360,367 +193,5 @@ impl Writer {
             return Err(too_large(self.binary.len(), self.limit));
         }
         Ok(offset)
-    }
-
-    fn texture(&mut self, encoding: Encoding, mips: Vec<VtexMip>) -> Result<usize> {
-        let mips = mips
-            .into_iter()
-            .map(|mip| {
-                let length = mip.data.len();
-                self.stats.texture_bytes += length;
-                Ok(Mip {
-                    width: mip.width,
-                    height: mip.height,
-                    offset: self.view(mip.data)?,
-                    length,
-                })
-            })
-            .collect::<Result<Vec<_>>>()?;
-        self.manifest.textures.push(Texture { encoding, mips });
-        Ok(self.manifest.textures.len() - 1)
-    }
-
-    fn color(&mut self, name: &str) -> Result<usize> {
-        if let Some(&index) = self.color_indices.get(name) {
-            return Ok(index);
-        }
-        let chain = self
-            .source
-            .colors
-            .remove(name)
-            .ok_or_else(|| SourceAssetError::EntryNotFound(name.to_owned()))?;
-        let encoding = match chain.encoding {
-            VtexEncoding::Bc1 => Encoding::Bc1,
-            VtexEncoding::Bc3 => Encoding::Bc3,
-            VtexEncoding::Bc7 => Encoding::Bc7,
-            VtexEncoding::Rgba8 => Encoding::Rgba8,
-        };
-        let index = self.texture(encoding, chain.mips)?;
-        self.color_indices.insert(name.to_owned(), index);
-        Ok(index)
-    }
-
-    fn mask(&mut self, name: &str) -> Result<Option<usize>> {
-        if let Some(&index) = self.mask_indices.get(name) {
-            return Ok(Some(index));
-        }
-        let Some(mips) = self.source.masks.remove(name) else {
-            return Ok(None);
-        };
-        let index = self.texture(Encoding::R8, mips)?;
-        self.mask_indices.insert(name.to_owned(), index);
-        Ok(Some(index))
-    }
-
-    /// A texture that a blend or water material names.
-    fn named(&mut self, name: &str, slot: Slot) -> Result<usize> {
-        let held_as_colour =
-            self.color_indices.contains_key(name) || self.source.colors.contains_key(name);
-        if slot == Slot::ColourOrMask && !held_as_colour {
-            return self
-                .mask(name)?
-                .ok_or_else(|| SourceAssetError::EntryNotFound(name.to_owned()));
-        }
-        self.color(name)
-    }
-
-    /// The index of the material record `surface` needs; equal records are
-    /// shared. A mask is only shipped for surfaces that are tinted at all.
-    fn material(&mut self, surface: &SurfaceMaterial, tinted: bool) -> Result<usize> {
-        let texture = surface
-            .color_texture
-            .as_deref()
-            .map(|name| self.color(name))
-            .transpose()?;
-        let tint_mask = match surface.tint_mask.as_deref().filter(|_| tinted) {
-            Some(name) => self.mask(name)?,
-            None => None,
-        };
-        let blend = surface
-            .blend
-            .as_ref()
-            .map(|blend| blend.try_map(|name, slot| self.named(name, slot)))
-            .transpose()?;
-        let water = surface
-            .water
-            .as_ref()
-            .map(|water| water.try_map(|name, slot| self.named(name, slot)))
-            .transpose()?;
-        let (alpha, alpha_cutoff) = match surface.alpha {
-            AlphaMode::Opaque => (Alpha::Opaque, 0.0),
-            AlphaMode::Cutout { reference } => (Alpha::Cutout, reference),
-            AlphaMode::Blend => (Alpha::Blend, 0.0),
-            AlphaMode::Additive => (Alpha::Additive, 0.0),
-            AlphaMode::Multiply => (Alpha::Multiply, 0.0),
-            AlphaMode::Mod2x => (Alpha::Mod2x, 0.0),
-        };
-        let material = Material {
-            texture,
-            tint_mask,
-            alpha,
-            alpha_cutoff,
-            opacity: surface.opacity,
-            two_sided: surface.two_sided,
-            uv_scale: surface.uv_scale,
-            uv_offset: surface.uv_offset,
-            unlit: surface.unlit,
-            scroll: surface.scroll,
-            animation: surface.animation,
-            blend,
-            water,
-        };
-        let materials = &mut self.manifest.materials;
-        Ok(materials
-            .iter()
-            .position(|known| *known == material)
-            .unwrap_or_else(|| {
-                materials.push(material);
-                materials.len() - 1
-            }))
-    }
-
-    fn batches(
-        &mut self,
-        batches: Vec<MapRenderBatch>,
-        grid: PositionGrid,
-    ) -> Result<(Vec<Batch>, f32)> {
-        let mut written = Written::default();
-        for batch in batches {
-            self.batch(&batch, grid, &mut written)?;
-        }
-        Ok((written.batches, written.max_position_error))
-    }
-
-    fn batch(
-        &mut self,
-        batch: &MapRenderBatch,
-        grid: PositionGrid,
-        written: &mut Written,
-    ) -> Result<()> {
-        let tints = tints(batch);
-        let tinted = tints.iter().any(|&tint| tint != WHITE);
-        let material = self.material(&batch.surface, tinted)?;
-        let transforms = sampled(&batch.surface);
-        let top = self.manifest.materials[material]
-            .texture
-            .map(|texture| &self.manifest.textures[texture].mips[0]);
-        #[allow(clippy::cast_precision_loss, reason = "a texture edge")]
-        let [width, height] = top.map_or([0.0; 2], |top| [top.width as f32, top.height as f32]);
-        let texels = transforms.map(|set| {
-            std::array::from_fn(|axis| {
-                set.iter()
-                    .map(|rows| (width * rows[0][axis]).hypot(height * rows[1][axis]))
-                    .fold(0.0, f32::max)
-            })
-        });
-        let rebased = rebase(&batch.surface, &batch.uvs, &batch.uvs2, &batch.triangles)?;
-        let source = Source {
-            batch,
-            rebased: &rebased,
-            tints: &tints,
-            material,
-            grid,
-            texels,
-        };
-        for triangles in &rebased.groups {
-            split(batch.positions.len(), triangles, |chunk| {
-                self.chunk(&source, chunk, written)
-            })?;
-        }
-        Ok(())
-    }
-
-    /// One coordinate set of a chunk, on a grid of its own.
-    fn coordinates(
-        &mut self,
-        coordinates: &[[f32; 2]],
-        texels: [f32; 2],
-        chunk: &Chunk,
-    ) -> Result<Uvs> {
-        let coordinate = |vertex: u32| coordinates[vertex as usize];
-        let (low, high) = bounds(chunk.vertices.iter().map(|&vertex| coordinate(vertex)));
-        let axes: [(f32, f32); 2] = std::array::from_fn(|i| axis(low[i], high[i]));
-        let mut quantised = Vec::with_capacity(chunk.vertices.len() * 4);
-        for &vertex in &chunk.vertices {
-            let uv = coordinate(vertex);
-            for i in 0..2 {
-                let (origin, step) = axes[i];
-                let q = quantise(uv[i], origin, step);
-                quantised.extend_from_slice(&q.to_le_bytes());
-                self.stats.max_uv_error_texels = self
-                    .stats
-                    .max_uv_error_texels
-                    .max(error(uv[i], q, origin, step) * texels[i]);
-            }
-        }
-        Ok(Uvs {
-            origin: axes.map(|(origin, _)| origin),
-            step: axes.map(|(_, step)| step),
-            offset: self.view(quantised)?,
-        })
-    }
-
-    /// Four bytes per vertex of a chunk, left out when there are none or every
-    /// vertex holds what an absent view reads as.
-    fn stream(
-        &mut self,
-        values: &[[u8; 4]],
-        absent: [u8; 4],
-        chunk: &Chunk,
-    ) -> Result<Option<usize>> {
-        if values.is_empty()
-            || chunk
-                .vertices
-                .iter()
-                .all(|&vertex| values[vertex as usize] == absent)
-        {
-            return Ok(None);
-        }
-        self.view(
-            chunk
-                .vertices
-                .iter()
-                .flat_map(|&vertex| values[vertex as usize]),
-        )
-        .map(Some)
-    }
-
-    fn chunk(&mut self, source: &Source<'_>, chunk: &Chunk, written: &mut Written) -> Result<()> {
-        let &Source {
-            batch,
-            rebased,
-            tints,
-            material,
-            grid,
-            texels,
-        } = source;
-        let mut positions = Vec::with_capacity(chunk.vertices.len() * 6);
-        for &vertex in &chunk.vertices {
-            let position = batch.positions[vertex as usize];
-            for (i, value) in position.into_iter().enumerate() {
-                let (origin, step) = (grid.origin[i], grid.step[i]);
-                let q = quantise(value, origin, step);
-                positions.extend_from_slice(&q.to_le_bytes());
-                written.max_position_error = written
-                    .max_position_error
-                    .max(error(value, q, origin, step));
-            }
-        }
-
-        let positions = self.view(positions)?;
-        let uvs = self.coordinates(&rebased.uvs, texels[0], chunk)?;
-        let uvs2 = (!rebased.uvs2.is_empty())
-            .then(|| self.coordinates(&rebased.uvs2, texels[1], chunk))
-            .transpose()?;
-        let tints = self.stream(tints, WHITE, chunk)?;
-        let paint = self.stream(&batch.paint, UNPAINTED, chunk)?;
-        let colors = self.stream(&batch.colors, WHITE, chunk)?;
-        // Light is never left out: every lit batch has its probe light, and a
-        // lightmapped one its lightmap coordinates as well.
-        let (coordinates, light) = match &batch.light {
-            BatchLight::None => (None, None),
-            BatchLight::Lightmap { coordinates, light } => (Some(coordinates), Some(light)),
-            BatchLight::Vertex(light) => (None, Some(light)),
-        };
-        let lightmap_uvs = coordinates
-            .map(|coordinates| {
-                self.view(chunk.vertices.iter().flat_map(|&vertex| {
-                    let [u, v] = coordinates[vertex as usize].map(u16::to_le_bytes);
-                    [u[0], u[1], v[0], v[1]]
-                }))
-            })
-            .transpose()?;
-        let light = light
-            .map(|light| {
-                self.view(
-                    chunk
-                        .vertices
-                        .iter()
-                        .flat_map(|&vertex| light[vertex as usize]),
-                )
-            })
-            .transpose()?;
-        let indices = self.view(chunk.indices.iter().flat_map(|index| index.to_le_bytes()))?;
-        self.stats.vertices += chunk.vertices.len() as u64;
-        self.stats.triangles += chunk.indices.len() as u64 / 3;
-        written.batches.push(Batch {
-            material,
-            overlay: batch.overlay || batch.surface.overlay,
-            order: batch.overlay_order,
-            vertex_count: chunk.vertices.len(),
-            index_count: chunk.indices.len(),
-            uv_origin: uvs.origin,
-            uv_step: uvs.step,
-            positions,
-            uvs: uvs.offset,
-            uvs2,
-            tints,
-            paint,
-            colors,
-            lightmap_uvs,
-            light,
-            indices,
-        });
-        Ok(())
-    }
-
-    fn lighting(&mut self, lighting: Lighting<LightmapImage>) -> Result<()> {
-        let lightmap = lighting
-            .lightmap
-            .map(|lightmap| -> Result<_> {
-                let mut level =
-                    |image: LightmapImage| self.texture(image.encoding, vec![image.level]);
-                Ok(Lightmap {
-                    irradiance: level(lightmap.irradiance)?,
-                    shadow: level(lightmap.shadow)?,
-                    shadow_mask: lightmap.shadow_mask,
-                    uv_scale: lightmap.uv_scale,
-                })
-            })
-            .transpose()?;
-        self.manifest.lighting = Lighting {
-            sun_direction: lighting.sun_direction,
-            sun_color: lighting.sun_color,
-            tonemap: lighting.tonemap,
-            lightmap,
-        };
-        Ok(())
-    }
-
-    fn sky(&mut self, sky: SceneSky) -> Result<()> {
-        let position = position_grid(&sky.batches);
-        let (batches, error) = self.batches(sky.batches, position)?;
-        self.stats.max_sky_position_error = error;
-        self.manifest.sky = Some(Sky {
-            reference: sky.reference,
-            camera: sky.camera,
-            sun_direction: sky.sun_direction,
-            sun_color: sky.sun_color,
-            position,
-            batches,
-        });
-        Ok(())
-    }
-
-    fn backdrop(&mut self, backdrop: SceneBackdrop) -> Result<()> {
-        let mips = backdrop
-            .levels
-            .into_iter()
-            .map(|level| {
-                let length = level.len();
-                self.stats.texture_bytes += length;
-                Ok(Level {
-                    offset: self.view(level)?,
-                    length,
-                })
-            })
-            .collect::<Result<_>>()?;
-        self.manifest.backdrop = Some(Backdrop {
-            size: backdrop.size,
-            mips,
-            intensity: backdrop.intensity,
-            yaw: backdrop.yaw,
-        });
-        Ok(())
     }
 }

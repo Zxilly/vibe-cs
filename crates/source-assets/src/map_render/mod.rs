@@ -6,10 +6,11 @@
 //! revision de4b5fd2bcd5897e56ac887f71e3ea8333281d86 (MIT).
 //! See ../../licenses/ValveResourceFormat-MIT.txt.
 //!
-//! Assembled are what the world nodes place (scene objects, aggregate fragments
-//! and clutter, with the vertex paint the nodes bind to single draw calls), the
-//! models of the entities shown at the start of a round ([`props`]), the 3D
-//! skybox as a second world, and the 2D sky ([`sky`]). Not assembled, and not
+//! Assembled are what the world nodes place ([`nodes`]: scene objects,
+//! aggregate fragments and clutter, with the vertex paint the nodes bind to
+//! single draw calls), the models of the entities shown at the start of a round
+//! ([`props`]), the 3D skybox as a second world ([`sky`]), and the 2D sky
+//! ([`backdrop`]). Not assembled, and not
 //! counted in [`MapRenderReport`]: the projected decals of `m_infoOverlays`,
 //! and the hanging wires of `path_particle_rope_clientside`, which name no model.
 //! Materials, models and layers that are left out are counted there. A material
@@ -28,40 +29,48 @@ use std::{
 };
 
 use crate::{
-    Kv3Value, Resource, Result, SkipReason, SourceAssetError, VpkArchive, decode_kv3,
-    map_scene::{Blend, Lighting, LightmapImage, SceneBackdrop},
-    material::{self, ResolvedMaterial, SurfaceMaterial, read_compiled_resource},
+    Kv3Value, Resource, Result, SourceAssetError, VpkArchive, VtexBlocks, decode_kv3,
+    map_scene::{
+        ColorLut, GradientFog, Lighting, LightmapImage, Post, SceneBackdrop, SceneCube, SceneFog,
+    },
+    material::{ResolvedMaterial, decode_compiled_texture, read_compiled_resource},
+    read_vtex_lightmap,
 };
 
+mod backdrop;
+mod batch;
 mod entities;
+mod envmap;
+mod fog;
 mod lighting;
 mod model;
+mod nodes;
 mod pose;
+mod post;
 mod probes;
 mod props;
 #[cfg(test)]
 mod real_map;
+mod report;
 mod sky;
 mod streams;
 #[cfg(test)]
 mod tests;
+mod transform;
 mod vbib;
 mod water_depth;
 
+pub(crate) use batch::{BatchLight, MapRenderBatch};
 use entities::Entity;
-use model::{Draw, Model, in_lowest_level};
+pub use lighting::{LightingFallback, LightingReport};
+use model::Model;
+pub use report::{MapRenderReport, ModelSkip, SkippedMaterial, SkippedModel};
 pub(crate) use sky::SkyRender;
-use streams::{Override, Painted, Tally};
+use transform::Transform;
 
 // Shipped maps differ widely: Mirage draws 1.2 million world triangles and
 // Ancient 9.4 million.
 const MAX_TRIANGLES: usize = 16_000_000;
-// Layers other than this one are toggled by game logic.
-const BASE_LAYER: &str = "world_layer_base";
-const OVERLAY_FLAG: u64 = 0x2000;
-const OVERLAY_NAME: &str = "OBJECT_TYPE_OVERLAY";
-/// What a vertex without painted weights reads as.
-const UNPAINTED: [u8; 4] = [0, 0, 0, 255];
 
 #[derive(Debug, Default)]
 pub(crate) struct MapRender {
@@ -70,175 +79,20 @@ pub(crate) struct MapRender {
     pub(crate) batches: Vec<MapRenderBatch>,
     /// What lights the batches.
     pub(crate) lighting: Lighting<LightmapImage>,
+    /// How the light is shown; the map's alone is drawn.
+    pub(crate) post: Post<ColorLut>,
     /// The 3D skybox, a world of its own; it has no skies.
     pub(crate) sky: Option<Box<SkyRender>>,
     /// The 2D sky.
     pub(crate) backdrop: Option<SceneBackdrop>,
+    /// The fog of the map's view.
+    pub(crate) fog: SceneFog,
+    /// The 3D skybox's own gradient fog, which its view takes over the map's.
+    pub(crate) sky_gradient: Option<GradientFog>,
+    /// The environment maps that the map's water reflects, which its
+    /// captures index.
+    pub(crate) captures: Vec<SceneCube>,
     pub(crate) report: MapRenderReport,
-}
-
-/// Triangles sharing one material, already placed in the world.
-#[derive(Debug)]
-pub(crate) struct MapRenderBatch {
-    /// Source resource name (`materials/....vmat`); the compiled entry appends
-    /// `_c`. Placement overrides and skins are already applied.
-    pub(crate) material: String,
-    /// How to draw that material.
-    pub(crate) surface: SurfaceMaterial,
-    /// The placement is a decal lying on other geometry, so it needs a depth
-    /// offset to win against the surface under it.
-    pub(crate) overlay: bool,
-    /// Where decals cover each other, the higher order lies on top.
-    pub(crate) overlay_order: i32,
-    pub(crate) positions: Vec<[f32; 3]>,
-    /// The coordinate set the material's colour texture is laid out on, as
-    /// stored, with the origin at the texture's top left.
-    pub(crate) uvs: Vec<[f32; 2]>,
-    /// Per-vertex placement tint: sRGB colour, linear alpha. The material's own
-    /// colour parameters are not included.
-    pub(crate) tints: Vec<[u8; 4]>,
-    /// The second coordinate set, for materials that sample it as well; `uvs`
-    /// then holds the first one. This and
-    /// the two streams below are empty or hold one value per vertex: a draw
-    /// without the stream inside a batch that has it is filled with what an
-    /// absent stream reads as.
-    pub(crate) uvs2: Vec<[f32; 2]>,
-    /// Linear weights whose meaning the material kind gives; absent is
-    /// `(0, 0, 0, 255)`.
-    pub(crate) paint: Vec<[u8; 4]>,
-    /// Painted vertex colour as stored; absent is white.
-    pub(crate) colors: Vec<[u8; 4]>,
-    pub(crate) light: BatchLight,
-    /// Counter-clockwise front faces.
-    pub(crate) triangles: Vec<[u32; 3]>,
-}
-
-/// The baked light of a batch's vertices. Every vertex of a lit material has
-/// the light of the probes around it, and where the draw is lightmapped its
-/// lightmap coordinates as well; a batch of an unlit material has neither.
-#[derive(Debug, Default)]
-pub(crate) enum BatchLight {
-    #[default]
-    None,
-    /// Lightmap coordinates as stored, unsigned normalised, and the probe
-    /// light, whose irradiance stands in wherever the baker left the lightmap
-    /// unlit ([`probes::unbaked`]); all zero without probe volumes.
-    Lightmap {
-        coordinates: Vec<[u16; 2]>,
-        light: Vec<[u8; 4]>,
-    },
-    /// Irradiance as `(rgb / 255)^2 * 4` and the visible share of the sun.
-    Vertex(Vec<[u8; 4]>),
-}
-
-/// How the vertices were lit, and what stood in for missing lighting data.
-#[derive(Debug, Default, PartialEq, Eq)]
-pub struct LightingReport {
-    pub lightmapped_vertices: u64,
-    pub probe_lit_vertices: u64,
-    pub unlit_vertices: u64,
-    pub probe_volumes: usize,
-    /// Volumes left out because their box or atlas cannot be read.
-    pub unread_probe_volumes: usize,
-    /// Probe lit vertices that no volume contains; the nearest one lit them.
-    pub outside_probe_vertices: u64,
-    /// Lit draws that say they are lightmapped but bind no lightmap coordinates
-    /// that can be read. The probes light them.
-    pub draws_without_lightmap_uv: usize,
-    /// What could not be had from the map, and why.
-    pub fallbacks: BTreeMap<LightingFallback, String>,
-}
-
-/// A part of a map's lighting and what is drawn when it cannot be read.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum LightingFallback {
-    /// An entity lump cannot be read, and what it holds is missing: its sun,
-    /// tone mapping volume, light probes, entity models or skies.
-    Entities,
-    /// No sun.
-    Sun,
-    /// A nearly linear tone curve at exposure one.
-    Tonemap,
-    /// Every lit vertex takes its light from the probes.
-    Lightmap,
-    /// Volumes that cannot be read are left out. With none at all, an even
-    /// irradiance of one half and the full sun.
-    Probes,
-}
-
-/// What was assembled, and what was left out and why.
-#[derive(Debug, Default, PartialEq, Eq)]
-pub struct MapRenderReport {
-    pub world_nodes: usize,
-    /// Draw calls emitted, counting each placement.
-    pub placed_draws: usize,
-    /// Of those, placements that move, rotate or scale their model.
-    pub transformed_draws: usize,
-    pub mirrored_draws: usize,
-    /// Emitted draws without the coordinate set their material samples; their
-    /// UVs are zero, or the base set when only the second one is missing.
-    pub draws_without_uv: usize,
-    /// Clutter instances placed, such as grass and litter.
-    pub clutter_instances: usize,
-    /// Entity models placed, such as doors and other props.
-    pub entity_models: usize,
-    /// Entities left out because their key values, or where they stand, cannot
-    /// be read.
-    pub unreadable_entities: usize,
-    /// Entities that start out unseen: disabled, or drawn with no opacity.
-    pub hidden_entities: usize,
-    /// Entities that name a model but are of a class that is not drawn.
-    pub undrawn_entity_classes: BTreeMap<String, usize>,
-    /// Entity models whose skinned meshes their spawn animation moved.
-    pub posed_entities: usize,
-    /// Entity models whose spawn animation cannot be applied; their meshes
-    /// keep the shape the model stores.
-    pub unposed_entities: usize,
-    /// Why the 3D skybox that the map refers to is not drawn.
-    pub sky_fallback: Option<String>,
-    /// Why the 2D sky that the map names is not drawn.
-    pub backdrop_fallback: Option<String>,
-    /// Vertex streams that world nodes bind to single draw calls of the scene
-    /// objects placed here: used, painted for another vertex count, and bound
-    /// to a draw call that is not read.
-    pub applied_vertex_streams: usize,
-    pub mismatched_vertex_streams: usize,
-    pub unmatched_vertex_streams: usize,
-    /// Triangles of blend materials whose draws bind no blend paint; only the
-    /// first layer shows on them.
-    pub unpainted_blend_triangles: u64,
-    pub lighting: LightingReport,
-    /// Scene objects, aggregates and clutter on layers that game logic toggles.
-    pub hidden_layer_objects: usize,
-    /// Aggregate fragments of coarser levels of detail.
-    pub lod_fragments: usize,
-    /// Placements whose transform collapses them to nothing.
-    pub degenerate_placements: usize,
-    pub skipped_materials: BTreeMap<String, SkippedMaterial>,
-    pub skipped_models: BTreeMap<String, SkippedModel>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct SkippedMaterial {
-    pub reason: SkipReason,
-    pub triangles: u64,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ModelSkip {
-    NotInstalled,
-    /// An entity's model that cannot be read or decoded.
-    Unreadable,
-    /// Keeps its meshes in separate resources, which is not read.
-    NoEmbeddedMeshes,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct SkippedModel {
-    pub reason: ModelSkip,
-    /// Scene objects, aggregate fragments, clutter instances and entities
-    /// that name the model.
-    pub placements: u64,
 }
 
 /// Assemble `map_name`, taking each resource from the first package that holds
@@ -281,6 +135,8 @@ trait AssetSource {
     fn model(&mut self, name: &str) -> Result<Option<Model>>;
     /// A compiled resource as it is stored, such as a texture.
     fn compiled(&mut self, name: &str) -> Result<Option<Vec<u8>>>;
+    /// The largest level of a lightmap within `max_edge`, read no further.
+    fn lightmap(&mut self, name: &str, max_edge: u32) -> Result<Option<VtexBlocks>>;
 }
 
 struct Packages<'a>(&'a [&'a VpkArchive]);
@@ -289,6 +145,16 @@ impl AssetSource for Packages<'_> {
     fn compiled(&mut self, name: &str) -> Result<Option<Vec<u8>>> {
         match read_compiled_resource(self.0, name) {
             Ok(bytes) => Ok(Some(bytes)),
+            Err(SourceAssetError::EntryNotFound(_)) => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    fn lightmap(&mut self, name: &str, max_edge: u32) -> Result<Option<VtexBlocks>> {
+        match decode_compiled_texture(self.0, name, |texture| {
+            read_vtex_lightmap(texture, max_edge)
+        }) {
+            Ok(blocks) => Ok(Some(blocks)),
             Err(SourceAssetError::EntryNotFound(_)) => Ok(None),
             Err(error) => Err(error),
         }
@@ -335,23 +201,38 @@ fn text<'a>(value: &'a Kv3Value, name: &str) -> Result<&'a str> {
     value.get(name).map_or(Ok(""), Kv3Value::string)
 }
 
+fn compiled(source: &mut impl AssetSource, name: &str) -> Result<Vec<u8>> {
+    source
+        .compiled(name)?
+        .ok_or_else(|| SourceAssetError::EntryNotFound(format!("{name}_c")))
+}
+
 fn assemble(
     source: &mut impl AssetSource,
     sky_source: &mut impl AssetSource,
     map_name: &str,
 ) -> Result<MapRender> {
-    let (mut render, entities) = world(source, map_name, false)?;
+    let (mut render, entities) = world(source, map_name, WorldKind::Map)?;
     let sky_entities = sky::add_world(&mut render, sky_source, &entities)?;
-    sky::add_backdrop(&mut render, sky_source, &sky_entities, &entities)?;
+    backdrop::add_backdrop(&mut render, sky_source, &sky_entities, &entities)?;
+    fog::add_fog(&mut render, sky_source, &sky_entities, &entities)?;
+    envmap::add_captures(&mut render, source, &entities)?;
     Ok(render)
 }
 
-/// One world, without its skies, and its entities. `sky` says that it is a 3D
-/// skybox.
+/// Which world is assembled.
+#[derive(Clone, Copy)]
+enum WorldKind<'a> {
+    Map,
+    /// A 3D skybox, and the map's sun for it to borrow.
+    Sky(Option<&'a lighting::Sun>),
+}
+
+/// One world, without its skies, and its entities.
 fn world(
     source: &mut impl AssetSource,
     map_name: &str,
-    sky: bool,
+    kind: WorldKind<'_>,
 ) -> Result<(MapRender, Vec<Entity>)> {
     let mut required = |name: String| {
         source
@@ -374,7 +255,13 @@ fn world(
         ..MapRenderReport::default()
     };
     let entities = entities::read(source, &world, &mut report)?;
-    let mut light = lighting::load(source, &world, &entities, &mut report.lighting)?;
+    let donor = match kind {
+        WorldKind::Map => None,
+        WorldKind::Sky(donor) => donor,
+    };
+    let lit = matches!(kind, WorldKind::Map);
+    let light = lighting::load(source, &world, &entities, donor, lit, &mut report.lighting)?;
+    drop(world);
     let mut assembler = Assembler {
         source,
         models: HashMap::new(),
@@ -382,167 +269,42 @@ fn world(
         batches: BTreeMap::new(),
         triangles: 0,
         lightmapped: light.lighting.lightmap.is_some(),
-        sky,
+        sky: matches!(kind, WorldKind::Sky(_)),
         report,
     };
     for node in &nodes {
         assembler.node(node)?;
     }
+    drop(nodes);
     assembler.entities(&entities)?;
-    let mut report = assembler.report;
-    let mut batches = assembler.batches.into_values().collect::<Vec<_>>();
+    // The models, materials and node trees are let go before the light is baked.
+    let (mut batches, mut report) = assembler.finish();
     water_depth::measure(&mut batches);
-    for batch in &mut batches {
-        let outside = light.probes.bake(batch);
+    let uncovered = light
+        .probes
+        .bake(&mut batches, report.lighting.shadowed_lights > 0);
+    let counts = &mut report.lighting;
+    counts.uncovered_probe_vertices += uncovered;
+    for batch in &batches {
         let vertices = batch.positions.len() as u64;
-        let counts = &mut report.lighting;
-        counts.outside_probe_vertices += outside;
         match batch.light {
             BatchLight::None => counts.unlit_vertices += vertices,
             BatchLight::Lightmap { .. } => counts.lightmapped_vertices += vertices,
-            BatchLight::Vertex(_) => counts.probe_lit_vertices += vertices,
+            BatchLight::Vertex(_) | BatchLight::Stream(_) => counts.probe_lit_vertices += vertices,
         }
     }
     let render = MapRender {
         batches,
         lighting: light.lighting,
+        post: light.post,
         sky: None,
         backdrop: None,
+        fog: SceneFog::default(),
+        sky_gradient: None,
+        captures: Vec::new(),
         report,
     };
     Ok((render, entities))
-}
-
-/// A row-major 3x4 placement applied to column vectors: `p' = R p + t`, with
-/// the translation in the last element of each row.
-#[derive(Debug, Clone, Copy, PartialEq)]
-struct Transform([[f32; 4]; 3]);
-
-impl Transform {
-    const IDENTITY: Self = Self([
-        [1.0, 0.0, 0.0, 0.0],
-        [0.0, 1.0, 0.0, 0.0],
-        [0.0, 0.0, 1.0, 0.0],
-    ]);
-
-    /// Scene objects store three rows, aggregate fragments twelve flat numbers.
-    fn read(value: &Kv3Value) -> Result<Self> {
-        let parts = value.array()?;
-        let mut rows = [[0.0; 4]; 3];
-        if parts.len() == 3 {
-            for (row, part) in rows.iter_mut().zip(parts) {
-                *row = part.vector::<4>()?;
-            }
-        } else {
-            let flat = value.vector::<12>()?;
-            rows.as_flattened_mut().copy_from_slice(&flat);
-        }
-        Self(rows).finite()
-    }
-
-    /// A clutter instance: uniform scale, then rotation, then position. The
-    /// rotation is a quaternion packed into 32 bits, `x` in bits 0-10, `y` in
-    /// 11-20, `z` in 21-30, each mapped from `0..=1` to `-1..=1`; `w` follows
-    /// from unit length and is negative when bit 31 is set.
-    #[allow(clippy::many_single_char_names, reason = "quaternion and matrix terms")]
-    fn instance(position: [f32; 3], packed: u32, scale: f32) -> Result<Self> {
-        let part = |shift: u32, most: u16| {
-            #[allow(clippy::cast_possible_truncation, reason = "masked to eleven bits")]
-            let bits = ((packed >> shift) & u32::from(most)) as u16;
-            f32::from(bits) * (2.0 / f32::from(most)) - 1.0
-        };
-        let (x, y, z) = (part(0, 0x7ff), part(11, 0x3ff), part(21, 0x3ff));
-        let length = (x * x + y * y + z * z).min(0.999_999);
-        let sign = if packed >> 31 == 0 { 1.0 } else { -1.0 };
-        let w = sign * (1.0 - length).sqrt();
-        let rotation = [
-            [
-                1.0 - 2.0 * (y * y + z * z),
-                2.0 * (x * y - z * w),
-                2.0 * (x * z + y * w),
-            ],
-            [
-                2.0 * (x * y + z * w),
-                1.0 - 2.0 * (x * x + z * z),
-                2.0 * (y * z - x * w),
-            ],
-            [
-                2.0 * (x * z - y * w),
-                2.0 * (y * z + x * w),
-                1.0 - 2.0 * (x * x + y * y),
-            ],
-        ];
-        Self(std::array::from_fn(|row| {
-            let [a, b, c] = rotation[row].map(|value| value * scale);
-            [a, b, c, position[row]]
-        }))
-        .finite()
-    }
-
-    fn finite(self) -> Result<Self> {
-        if self.0.iter().flatten().any(|element| !element.is_finite()) {
-            return Err(invalid("non-finite placement transform"));
-        }
-        Ok(self)
-    }
-
-    fn apply(&self, point: [f32; 3]) -> [f32; 3] {
-        self.0
-            .map(|row| row[0] * point[0] + row[1] * point[1] + row[2] * point[2] + row[3])
-    }
-
-    /// `inner` first, then `self`.
-    fn after(&self, inner: &Self) -> Self {
-        Self(std::array::from_fn(|row| {
-            let own = self.0[row];
-            std::array::from_fn(|column| {
-                let turned = (0..3)
-                    .map(|axis| own[axis] * inner.0[axis][column])
-                    .sum::<f32>();
-                if column == 3 { turned + own[3] } else { turned }
-            })
-        }))
-    }
-
-    /// Of the linear part: negative mirrors the model, zero collapses it.
-    fn determinant(&self) -> f32 {
-        let [a, b, c] = self.0;
-        a[0] * (b[1] * c[2] - b[2] * c[1]) - a[1] * (b[0] * c[2] - b[2] * c[0])
-            + a[2] * (b[0] * c[1] - b[1] * c[0])
-    }
-}
-
-/// Object flags are a bit set, or the enum name when only one bit is set.
-fn is_overlay(flags: Option<&Kv3Value>) -> Result<bool> {
-    Ok(match flags {
-        None => false,
-        Some(Kv3Value::String(names)) => names.split('|').any(|name| name.trim() == OVERLAY_NAME),
-        Some(bits) => bits.unsigned()? & OVERLAY_FLAG != 0,
-    })
-}
-
-/// The 32 bits of a word that is stored as a signed number when its top bit is
-/// set, and as an unsigned one in other files.
-fn word(value: i64) -> Result<u32> {
-    u32::try_from(value)
-        .or_else(|_| i32::try_from(value).map(i32::cast_unsigned))
-        .map_err(|_| invalid("value outside 32 bits"))
-}
-
-/// A tint stored as bytes. Some maps store a fourth one, which the reference
-/// ignores.
-fn byte_tint(color: &Kv3Value) -> Result<[f32; 4]> {
-    let channels = color.array()?;
-    if channels.len() < 3 {
-        return Err(invalid("placement tint with under three channels"));
-    }
-    let mut tint = [1.0; 4];
-    for (slot, channel) in tint[..3].iter_mut().zip(channels) {
-        #[allow(clippy::cast_possible_truncation, reason = "a byte value")]
-        let channel = channel.float()? as f32;
-        *slot = channel / 255.0;
-    }
-    Ok(tint)
 }
 
 struct Placement<'a> {
@@ -557,8 +319,7 @@ struct Assembler<'s, S> {
     source: &'s mut S,
     models: HashMap<String, Option<Rc<Model>>>,
     materials: HashMap<String, Rc<ResolvedMaterial>>,
-    /// The last part of the key says whether the batch is lightmapped.
-    batches: BTreeMap<(i32, String, bool, bool), MapRenderBatch>,
+    batches: BTreeMap<batch::BatchKey, MapRenderBatch>,
     triangles: usize,
     /// The scene has a lightmap that lightmapped draws can use.
     lightmapped: bool,
@@ -568,58 +329,8 @@ struct Assembler<'s, S> {
 }
 
 impl<S: AssetSource> Assembler<'_, S> {
-    fn node(&mut self, node: &Kv3Value) -> Result<()> {
-        let layers = items(node, "m_layerNames")?
-            .iter()
-            .map(Kv3Value::string)
-            .collect::<Result<Vec<_>>>()?;
-        let hidden = |layer: Option<&Kv3Value>| -> Result<bool> {
-            let Some(layer) = layer else {
-                return Ok(false);
-            };
-            let name = layers
-                .get(layer.index()?)
-                .ok_or_else(|| invalid("layer index outside the layer names"))?;
-            Ok(*name != BASE_LAYER)
-        };
-
-        let object_layers = items(node, "m_sceneObjectLayerIndices")?;
-        let streams = streams::overrides(node)?;
-        let mut overrides = HashMap::<u64, Vec<&Kv3Value>>::new();
-        for replacement in items(node, "m_materialOverrides")? {
-            overrides
-                .entry(replacement.field("m_nSceneObjectIndex")?.unsigned()?)
-                .or_default()
-                .push(replacement);
-        }
-        for (ordinal, object) in items(node, "m_sceneObjects")?.iter().enumerate() {
-            if hidden(object_layers.get(ordinal))? {
-                self.report.hidden_layer_objects += 1;
-                continue;
-            }
-            let replacements = overrides
-                .get(&(ordinal as u64))
-                .map_or(&[][..], Vec::as_slice);
-            let painted = streams
-                .get(&(ordinal as u64))
-                .map_or(&[][..], Vec::as_slice);
-            self.scene_object(object, replacements, painted)?;
-        }
-        for aggregate in items(node, "m_aggregateSceneObjects")? {
-            if hidden(aggregate.get("m_nLayer"))? {
-                self.report.hidden_layer_objects += 1;
-                continue;
-            }
-            self.aggregate(aggregate)?;
-        }
-        for clutter in items(node, "m_clutterSceneObjects")? {
-            if hidden(clutter.get("m_nLayer"))? {
-                self.report.hidden_layer_objects += 1;
-                continue;
-            }
-            self.clutter(clutter)?;
-        }
-        Ok(())
+    fn finish(self) -> (Vec<MapRenderBatch>, MapRenderReport) {
+        (self.batches.into_values().collect(), self.report)
     }
 
     fn model(&mut self, name: &str) -> Result<Option<Rc<Model>>> {
@@ -654,471 +365,4 @@ impl<S: AssetSource> Assembler<'_, S> {
         }
         Ok(Some(model))
     }
-
-    fn scene_object(
-        &mut self,
-        object: &Kv3Value,
-        replacements: &[&Kv3Value],
-        streams: &[Override],
-    ) -> Result<()> {
-        let name = text(object, "m_renderableModel")?;
-        if name.is_empty() {
-            return Ok(());
-        }
-        let model = self.placed_model(name, 1)?;
-        let mut tally = Tally::default();
-        streams::tally(streams, model.as_deref(), &mut tally);
-        self.report.applied_vertex_streams += tally.applied;
-        self.report.mismatched_vertex_streams += tally.mismatched;
-        self.report.unmatched_vertex_streams += tally.unmatched;
-        let Some(model) = model else {
-            return Ok(());
-        };
-        let transform = Transform::read(object.field("m_vTransform")?)?;
-        if transform.determinant() == 0.0 {
-            self.report.degenerate_placements += 1;
-            return Ok(());
-        }
-        let mut tint = object
-            .get("m_vTintColor")
-            .map_or(Ok([1.0; 4]), Kv3Value::vector::<4>)?;
-        // Zero alpha marks a tint that was never set.
-        if tint[3] == 0.0 {
-            tint = [1.0; 4];
-        }
-        let overlay_order = object
-            .get("m_nOverlayRenderOrder")
-            .map_or(Ok(0), Kv3Value::integer)?;
-        let placement = Placement {
-            transform,
-            tint,
-            material: "",
-            overlay: is_overlay(object.get("m_nObjectTypeFlags"))?,
-            overlay_order: i32::try_from(overlay_order)
-                .map_err(|_| invalid("overlay render order"))?,
-        };
-        let skin = skin(&model, text(object, "m_skin")?);
-        self.place_meshes(&model, &placement, &skin, replacements, streams)
-    }
-
-    /// Every draw call of a model at one placement. Each takes its material from
-    /// the world node's replacements, else the skin, else itself.
-    fn place_meshes(
-        &mut self,
-        model: &Model,
-        placement: &Placement<'_>,
-        skin: &HashMap<&str, &str>,
-        replacements: &[&Kv3Value],
-        streams: &[Override],
-    ) -> Result<()> {
-        for mesh in &model.meshes {
-            for (ordinal, draw) in mesh.draws.iter().enumerate() {
-                let material = match replacement(replacements, mesh.index, ordinal)? {
-                    Some(material) => material,
-                    None => skin
-                        .get(draw.material.as_str())
-                        .copied()
-                        .unwrap_or(&draw.material),
-                };
-                self.place(
-                    draw,
-                    &Placement {
-                        material,
-                        ..*placement
-                    },
-                    &Painted::replaced(draw, streams, mesh.index, ordinal),
-                )?;
-            }
-        }
-        Ok(())
-    }
-
-    fn clutter(&mut self, clutter: &Kv3Value) -> Result<()> {
-        let name = text(clutter, "m_renderableModel")?;
-        if name.is_empty() {
-            return Ok(());
-        }
-        let positions = clutter.field("m_instancePositions")?.array()?;
-        let scales = clutter.field("m_instanceScales")?.array()?;
-        let rotations = clutter.field("m_InstanceOrientations32")?.array()?;
-        let tints = clutter.field("m_instanceTintSrgb")?.array()?;
-        // Only instances that a tile covers are drawn. The last index of a tile
-        // is one past its last instance.
-        let mut tiles = Vec::new();
-        let mut placements = 0_u64;
-        for tile in items(clutter, "m_tiles")? {
-            let first = tile.field("m_nFirstInstance")?.index()?;
-            let end = tile.field("m_nLastInstance")?.index()?;
-            if first > end || end > positions.len() {
-                return Err(invalid(format!("{name}: clutter tile range")));
-            }
-            placements = placements.saturating_add((end - first) as u64);
-            tiles.push(first..end);
-        }
-        // Tiles partition the instances, so together they cannot hold more.
-        if placements > positions.len() as u64 {
-            return Err(invalid(format!("{name}: clutter tiles overlap")));
-        }
-        let Some(model) = self.placed_model(name, placements)? else {
-            return Ok(());
-        };
-        let skin = skin(&model, text(clutter, "m_materialGroup")?);
-        let overlay = is_overlay(clutter.get("m_flags"))?;
-        let instance = |values: &'_ [Kv3Value], index: usize| {
-            values
-                .get(index)
-                .cloned()
-                .ok_or_else(|| invalid(format!("{name}: missing clutter instance value")))
-        };
-        for index in tiles.into_iter().flatten() {
-            #[allow(clippy::cast_possible_truncation, reason = "a model scale")]
-            let scale = instance(scales, index)?.float()? as f32;
-            let transform = Transform::instance(
-                instance(positions, index)?.vector::<3>()?,
-                word(instance(rotations, index)?.integer()?)?,
-                scale,
-            )?;
-            if transform.determinant() == 0.0 {
-                self.report.degenerate_placements += 1;
-                continue;
-            }
-            let placement = Placement {
-                transform,
-                tint: byte_tint(&instance(tints, index)?)?,
-                material: "",
-                overlay,
-                overlay_order: 0,
-            };
-            self.place_meshes(&model, &placement, &skin, &[], &[])?;
-            self.report.clutter_instances += 1;
-        }
-        Ok(())
-    }
-
-    fn aggregate(&mut self, aggregate: &Kv3Value) -> Result<()> {
-        let name = text(aggregate, "m_renderableModel")?;
-        if name.is_empty() {
-            return Ok(());
-        }
-        let fragments = aggregate.field("m_aggregateMeshes")?.array()?;
-        let placements = fragments.len() as u64;
-        let Some(model) = self.model(name)? else {
-            self.skip_model(name, ModelSkip::NotInstalled, placements);
-            return Ok(());
-        };
-        // An aggregate's model is merged for it alone and by far the largest
-        // kind, so it is not kept for later placements.
-        self.models.remove(name);
-        if model.meshes.is_empty() {
-            self.skip_model(name, ModelSkip::NoEmbeddedMeshes, placements);
-            return Ok(());
-        }
-        let [mesh] = model.meshes.as_slice() else {
-            return Err(invalid(format!(
-                "{name}: aggregate model has {} meshes, expected one",
-                model.meshes.len()
-            )));
-        };
-
-        // Levels are numbered within each LOD setup, so the most detailed one
-        // has to be found per setup.
-        let setup = |fragment: &Kv3Value| {
-            fragment
-                .get("m_nLODSetupIndex")
-                .map_or(Ok(-1), Kv3Value::integer)
-        };
-        let mask = |fragment: &Kv3Value| {
-            fragment
-                .get("m_nLODGroupMask")
-                .map_or(Ok(0), Kv3Value::unsigned)
-        };
-        let mut combined = HashMap::<i64, u64>::new();
-        for fragment in fragments {
-            *combined.entry(setup(fragment)?).or_default() |= mask(fragment)?;
-        }
-
-        let mut transforms = items(aggregate, "m_fragmentTransforms")?.iter();
-        for fragment in fragments {
-            // Transforms are consumed in order, including by fragments that are
-            // then not drawn.
-            let transform = if fragment.field("m_bHasTransform")?.boolean()? {
-                Transform::read(
-                    transforms
-                        .next()
-                        .ok_or_else(|| invalid(format!("{name}: missing fragment transform")))?,
-                )?
-            } else {
-                Transform::IDENTITY
-            };
-            if transform.determinant() == 0.0 {
-                self.report.degenerate_placements += 1;
-                continue;
-            }
-            let levels = mask(fragment)?;
-            if levels != 0 && !in_lowest_level(levels, combined[&setup(fragment)?]) {
-                self.report.lod_fragments += 1;
-                continue;
-            }
-            let draw = mesh
-                .draws
-                .get(fragment.field("m_nDrawCallIndex")?.index()?)
-                .ok_or_else(|| invalid(format!("{name}: fragment draw call index")))?;
-            self.place(
-                draw,
-                &Placement {
-                    transform,
-                    tint: fragment
-                        .get("m_vTintColor")
-                        .map_or(Ok([1.0; 4]), byte_tint)?,
-                    material: &draw.material,
-                    overlay: is_overlay(fragment.get("m_objectFlags"))?,
-                    overlay_order: 0,
-                },
-                &Painted::of(draw),
-            )?;
-        }
-        Ok(())
-    }
-
-    fn material(&mut self, name: &str) -> Result<Rc<ResolvedMaterial>> {
-        if let Some(material) = self.materials.get(name) {
-            return Ok(Rc::clone(material));
-        }
-        let resolved = match self.source.data(name) {
-            Ok(data) => material::resolve(name, data.as_ref())
-                .unwrap_or(ResolvedMaterial::Skip(SkipReason::Unsupported)),
-            Err(error) if error.is_package_fault() => return Err(error),
-            Err(_) => ResolvedMaterial::Skip(SkipReason::Unreadable),
-        };
-        let resolved = Rc::new(resolved);
-        self.materials.insert(name.to_owned(), Rc::clone(&resolved));
-        Ok(resolved)
-    }
-
-    fn place(
-        &mut self,
-        draw: &Draw,
-        placement: &Placement<'_>,
-        painted: &Painted<'_>,
-    ) -> Result<()> {
-        let name = placement.material;
-        if name.is_empty() || draw.triangles.is_empty() {
-            return Ok(());
-        }
-        let resolved = self.material(name)?;
-        let surface = match resolved.as_ref() {
-            ResolvedMaterial::Surface(surface)
-                if !(self.sky && surface.shader == "csgo_effects") =>
-            {
-                Ok(surface)
-            }
-            // The sky's effect sheets are haze and glow cards: drawn without
-            // their masks and fades they turn the upper sky grey.
-            ResolvedMaterial::Surface(_) => Err(SkipReason::SkyHaze),
-            &ResolvedMaterial::Skip(reason) => Err(reason),
-        };
-        let surface = match surface {
-            Ok(surface) => surface,
-            Err(reason) => {
-                let skipped = self
-                    .report
-                    .skipped_materials
-                    .entry(name.to_owned())
-                    .or_insert(SkippedMaterial {
-                        reason,
-                        triangles: 0,
-                    });
-                skipped.triangles = skipped
-                    .triangles
-                    .saturating_add(draw.triangles.len() as u64);
-                return Ok(());
-            }
-        };
-
-        self.triangles += draw.triangles.len();
-        if self.triangles > MAX_TRIANGLES {
-            return Err(too_many_triangles(self.triangles as u64));
-        }
-        let lightmapped = !surface.unlit && self.lightmapped && !draw.lightmap_uvs.is_empty();
-        let unlit = surface.unlit;
-        let batch = self
-            .batches
-            .entry((
-                placement.overlay_order,
-                name.to_owned(),
-                placement.overlay,
-                lightmapped,
-            ))
-            .or_insert_with(|| MapRenderBatch {
-                material: name.to_owned(),
-                surface: surface.clone(),
-                overlay: placement.overlay,
-                overlay_order: placement.overlay_order,
-                positions: Vec::new(),
-                uvs: Vec::new(),
-                tints: Vec::new(),
-                uvs2: Vec::new(),
-                paint: Vec::new(),
-                colors: Vec::new(),
-                light: if unlit {
-                    BatchLight::None
-                } else if lightmapped {
-                    // Its light is baked like the vertex light below.
-                    BatchLight::Lightmap {
-                        coordinates: Vec::new(),
-                        light: Vec::new(),
-                    }
-                } else {
-                    // Baked once everything is placed.
-                    BatchLight::Vertex(Vec::new())
-                },
-                triangles: Vec::new(),
-            });
-        if let BatchLight::Lightmap { coordinates, .. } = &mut batch.light {
-            coordinates.extend_from_slice(&draw.lightmap_uvs);
-        }
-        self.report.lighting.draws_without_lightmap_uv +=
-            usize::from(!unlit && draw.unread_lightmap_uvs);
-        let first = u32::try_from(batch.positions.len())
-            .map_err(|_| SourceAssetError::ArithmeticOverflow("batch vertex count"))?;
-        let transform = placement.transform;
-        for &position in &draw.positions {
-            let mut placed = transform.apply(position);
-            placed[2] += surface.lift;
-            if placed.iter().any(|value| !value.is_finite()) {
-                return Err(invalid("placed vertex is not finite"));
-            }
-            batch.positions.push(placed);
-        }
-        let second = surface.second_uv_set && !draw.second_uvs.is_empty();
-        batch
-            .uvs
-            .extend_from_slice(if second { &draw.second_uvs } else { &draw.uvs });
-        let mut has_uv = if surface.water.is_some() {
-            true
-        } else if surface.second_uv_set {
-            second
-        } else {
-            draw.has_uv
-        };
-        // Streams are only kept for the materials that sample them, and every
-        // draw of such a batch fills them.
-        let vertices = draw.positions.len();
-        let blend = surface.blend.as_deref();
-        if blend.is_some_and(samples_second_set) {
-            has_uv &= !draw.second_uvs.is_empty();
-            extend(&mut batch.uvs2, &draw.second_uvs, [0.0; 2], vertices);
-        }
-        let layered = matches!(blend, Some(Blend::Height { .. } | Blend::Mask { .. }));
-        if layered || surface.water.is_some() {
-            extend(&mut batch.paint, &painted.paint, UNPAINTED, vertices);
-        }
-        if matches!(blend, Some(Blend::Height { .. })) {
-            extend(&mut batch.colors, &painted.colors, [255; 4], vertices);
-        }
-        if layered && painted.paint.is_empty() {
-            self.report.unpainted_blend_triangles += draw.triangles.len() as u64;
-        }
-        let tint = std::array::from_fn(|channel| {
-            #[allow(
-                clippy::cast_possible_truncation,
-                clippy::cast_sign_loss,
-                reason = "clamped to the byte range first"
-            )]
-            let byte = (placement.tint[channel] * draw.tint[channel] * 255.0)
-                .round()
-                .clamp(0.0, 255.0) as u8;
-            byte
-        });
-        batch
-            .tints
-            .extend(std::iter::repeat_n(tint, draw.positions.len()));
-        // A mirrored placement turns the faces inside out unless the winding is
-        // reversed with it.
-        let mirrored = transform.determinant() < 0.0;
-        batch
-            .triangles
-            .extend(draw.triangles.iter().map(|&[a, b, c]| {
-                let [b, c] = if mirrored { [c, b] } else { [b, c] };
-                [first + a, first + b, first + c]
-            }));
-
-        self.report.placed_draws += 1;
-        self.report.transformed_draws += usize::from(transform != Transform::IDENTITY);
-        self.report.mirrored_draws += usize::from(mirrored);
-        self.report.draws_without_uv += usize::from(!has_uv);
-        Ok(())
-    }
-}
-
-/// Whether a blend reads the second coordinate set besides the first.
-fn samples_second_set(blend: &Blend<String>) -> bool {
-    match blend {
-        Blend::Mask { .. } => false,
-        Blend::Decal { .. } => true,
-        Blend::Height {
-            layers, overlay, ..
-        } => {
-            layers.iter().any(|layer| layer.params.uv_set == 2)
-                || overlay.as_ref().is_some_and(|o| o.params.uv_set == 2)
-        }
-    }
-}
-
-/// Append a draw's values of a stream, or what an absent stream reads as.
-fn extend<T: Copy>(stream: &mut Vec<T>, values: &[T], absent: T, vertices: usize) {
-    if values.is_empty() {
-        stream.extend(std::iter::repeat_n(absent, vertices));
-    } else {
-        stream.extend_from_slice(values);
-    }
-}
-
-/// The material replacements a named skin makes. Unknown names, like the
-/// default ones, keep the model's own materials.
-fn skin<'a>(model: &'a Model, name: &str) -> HashMap<&'a str, &'a str> {
-    if matches!(name, "" | "0" | "default") {
-        return HashMap::new();
-    }
-    let Some((default, others)) = model.material_groups.split_first() else {
-        return HashMap::new();
-    };
-    others
-        .iter()
-        .find(|(group, _)| group == name)
-        .map(|(_, materials)| {
-            default
-                .1
-                .iter()
-                .map(String::as_str)
-                .zip(materials.iter().map(String::as_str))
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
-/// The world node's replacement material for one draw call of a scene object. A
-/// replacement for every draw call wins over single ones.
-fn replacement<'a>(
-    replacements: &[&'a Kv3Value],
-    mesh: usize,
-    draw: usize,
-) -> Result<Option<&'a str>> {
-    let mut single = None;
-    for &replacement in replacements {
-        let material = text(replacement, "m_pMaterial")?;
-        if material.is_empty() {
-            continue;
-        }
-        let target = replacement.field("m_nDrawCallIndex")?.unsigned()?;
-        if target == u64::from(u32::MAX) {
-            return Ok(Some(material));
-        }
-        if target == draw as u64
-            && replacement.field("m_nSubSceneObject")?.unsigned()? == mesh as u64
-        {
-            single = Some(material);
-        }
-    }
-    Ok(single)
 }

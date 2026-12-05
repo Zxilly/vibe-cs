@@ -5,13 +5,14 @@ use super::{
     super::{
         MapRender, SkippedModel,
         pose::tests::{QUARTER_TURN, skeleton},
-        tests::{
-            Assets, CORNERS, draw_call, floats, int, list, model, near, node, object, string, with,
-        },
+        tests::{Assets, CORNERS, draw_call, model, near, node},
     },
     *,
 };
-use crate::Kv3Value;
+use crate::{
+    Kv3Value,
+    test_support::kv3::{floats, int, list, object, string, with},
+};
 
 /// Key values of an entity that shows `m.vmdl` at the origin.
 fn prop(class: &str, extra: &[(&str, Kv3Value)]) -> Kv3Value {

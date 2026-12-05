@@ -379,17 +379,12 @@ impl Motion {
     }
 
     fn matrix(self) -> Result<Transform> {
-        let columns = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]
-            .map(|axis| rotate(self.rotation, axis).map(|value| value * self.scale));
-        Transform(std::array::from_fn(|row| {
-            [
-                columns[0][row],
-                columns[1][row],
-                columns[2][row],
-                self.translation[row],
-            ]
-        }))
-        .finite()
+        Transform::from_columns(
+            [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]
+                .map(|axis| rotate(self.rotation, axis)),
+            [self.scale; 3],
+            self.translation,
+        )
     }
 }
 

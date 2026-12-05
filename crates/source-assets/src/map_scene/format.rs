@@ -1,4 +1,4 @@
-//! The `VMSC` v2 container, little endian: `"VMSC"`, u32 version, u32 JSON
+//! The `VMSC` v8 container, little endian: `"VMSC"`, u32 version, u32 JSON
 //! length, u32 CRC32 of everything from byte 16 on, the JSON manifest padded
 //! with spaces to a multiple of four bytes, then the binary section. Nothing is
 //! compressed, so a browser builds typed arrays straight onto the received
@@ -9,16 +9,21 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     MAP_SCENE_MAX_BYTES,
-    check::check,
-    shading::{Animation, Blend, Lighting, Water},
+    backdrop::{self, Backdrop, Cube},
+    fog::{self, Fog},
+    geometry::{self, Batch, PositionGrid},
+    lighting::{self, Lighting},
+    material::{self, Material},
+    post::{self, LutView, Post},
+    sky::{self, Sky},
+    texture::{self, Texture},
+    water,
 };
 use crate::{Result, SourceAssetError};
 
 const MAGIC: [u8; 4] = *b"VMSC";
-const VERSION: u32 = 2;
+const VERSION: u32 = 8;
 const HEADER: usize = 16;
-/// Index 65535 restarts a primitive in WebGL2, so it cannot name a vertex.
-pub(super) const MAX_BATCH_VERTICES: usize = 65_535;
 
 #[derive(Debug, Serialize, Deserialize)]
 pub(super) struct Manifest {
@@ -30,177 +35,13 @@ pub(super) struct Manifest {
     /// In draw order.
     pub(super) batches: Vec<Batch>,
     pub(super) lighting: Lighting<usize>,
+    pub(super) post: Post<LutView>,
     pub(super) sky: Option<Sky>,
+    /// The cubes of the 2D sky, the cubemap fog and the environment maps water reflects; each
+    /// names its cube by index.
+    pub(super) cubes: Vec<Cube>,
     pub(super) backdrop: Option<Backdrop>,
-}
-
-/// One grid for a whole batch list, so that surfaces lying on each other in
-/// different batches are quantised identically: `p = origin + q * step`, in
-/// Source units with Z up.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
-pub(super) struct PositionGrid {
-    pub(super) origin: [f32; 3],
-    pub(super) step: [f32; 3],
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub(crate) enum Encoding {
-    Bc1,
-    Bc3,
-    Bc7,
-    Rgba8,
-    /// One linear byte per texel.
-    R8,
-    /// One linear channel in blocks; lightmap shadows only.
-    Bc4,
-    /// Unsigned HDR; lightmap irradiance only.
-    Bc6h,
-}
-
-impl Encoding {
-    /// Whether a material can name a texture of this encoding as a colour.
-    pub(super) const fn is_colour(self) -> bool {
-        matches!(self, Self::Bc1 | Self::Bc3 | Self::Bc7 | Self::Rgba8)
-    }
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-pub(super) struct Texture {
-    pub(super) encoding: Encoding,
-    /// Largest first, uploaded exactly as listed.
-    pub(super) mips: Vec<Mip>,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-pub(super) struct Mip {
-    pub(super) width: u32,
-    pub(super) height: u32,
-    pub(super) offset: usize,
-    pub(super) length: usize,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub(super) enum Alpha {
-    Opaque,
-    Cutout,
-    Blend,
-    Additive,
-    Multiply,
-    Mod2x,
-}
-
-#[derive(Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(super) struct Material {
-    /// sRGB base colour, layer 1 of a blend; absent means white, the colour
-    /// coming from the tints.
-    pub(super) texture: Option<usize>,
-    /// An `r8` texture: where it is zero the tint does not apply.
-    pub(super) tint_mask: Option<usize>,
-    pub(super) alpha: Alpha,
-    /// Zero unless `alpha` is `cutout`.
-    pub(super) alpha_cutoff: f32,
-    pub(super) opacity: f32,
-    pub(super) two_sided: bool,
-    pub(super) uv_scale: [f32; 2],
-    pub(super) uv_offset: [f32; 2],
-    /// No lighting applies, and its batches carry no light.
-    pub(super) unlit: bool,
-    /// Coordinate units per second.
-    pub(super) scroll: [f32; 2],
-    pub(super) animation: Option<Animation>,
-    pub(super) blend: Option<Blend<usize>>,
-    pub(super) water: Option<Water<usize>>,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(super) struct Batch {
-    pub(super) material: usize,
-    /// Lies on other geometry, so it needs a depth offset.
-    pub(super) overlay: bool,
-    /// Where overlays cover each other, the higher order lies on top.
-    pub(super) order: i32,
-    pub(super) vertex_count: usize,
-    pub(super) index_count: usize,
-    /// `uv = uv_origin + q * uv_step`.
-    pub(super) uv_origin: [f32; 2],
-    pub(super) uv_step: [f32; 2],
-    /// Three u16 per vertex.
-    pub(super) positions: usize,
-    /// Two u16 per vertex.
-    pub(super) uvs: usize,
-    /// The second coordinate set; absent reads as zero.
-    pub(super) uvs2: Option<Uvs>,
-    /// Four bytes per vertex, sRGB colour and linear alpha; absent when every
-    /// vertex is untinted.
-    pub(super) tints: Option<usize>,
-    /// Four linear bytes per vertex whose meaning the material kind gives;
-    /// absent is `(0, 0, 0, 255)`.
-    pub(super) paint: Option<usize>,
-    /// Four bytes per vertex of painted colour; absent is white.
-    pub(super) colors: Option<usize>,
-    /// Two u16 per vertex, unsigned normalised lightmap coordinates.
-    pub(super) lightmap_uvs: Option<usize>,
-    /// Four bytes per vertex: the probes' irradiance as `(rgb / 255)^2 * 4` and
-    /// the share of the sun that reaches it. Present on every lit batch; where
-    /// the batch is lightmapped its irradiance stands in for the lightmap where
-    /// the baker left that unlit, the share of the sun is unused, and it is
-    /// zero when the world has no probe volume.
-    pub(super) light: Option<usize>,
-    /// u16, counter-clockwise front faces.
-    pub(super) indices: usize,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-pub(super) struct Uvs {
-    pub(super) origin: [f32; 2],
-    pub(super) step: [f32; 2],
-    /// Two u16 per vertex.
-    pub(super) offset: usize,
-}
-
-/// The 3D skybox: a small world drawn behind the map with a scaled camera.
-#[derive(Debug, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(super) struct Sky {
-    /// Where the map places it, in map space.
-    pub(super) reference: [f32; 3],
-    pub(super) camera: SkyCamera,
-    pub(super) sun_direction: [f32; 3],
-    pub(super) sun_color: [f32; 3],
-    /// The grid of `batches`, in sky space.
-    pub(super) position: PositionGrid,
-    /// In draw order; never lit by the map's lightmap.
-    pub(super) batches: Vec<Batch>,
-}
-
-/// `sky position = (camera position - reference) / scale + origin`.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
-pub(crate) struct SkyCamera {
-    pub(crate) origin: [f32; 3],
-    pub(crate) scale: f32,
-}
-
-/// The 2D sky: a cube of unsigned BC6H levels behind everything.
-#[derive(Debug, Serialize, Deserialize)]
-pub(super) struct Backdrop {
-    /// Face edge of the first level.
-    pub(super) size: u32,
-    /// Level `i` has the edge `size >> i` and holds +X -X +Y -Y +Z -Z.
-    pub(super) mips: Vec<Level>,
-    /// Linear multiplier.
-    pub(super) intensity: [f32; 3],
-    /// Degrees about the vertical axis.
-    pub(super) yaw: f32,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-pub(super) struct Level {
-    pub(super) offset: usize,
-    pub(super) length: usize,
+    pub(super) fog: Fog,
 }
 
 pub(super) fn invalid(message: impl std::fmt::Display) -> SourceAssetError {
@@ -233,6 +74,9 @@ pub(super) fn container(manifest: &Manifest, mut binary: Vec<u8>, limit: usize) 
     prefix.extend_from_slice(&json_length.to_le_bytes());
     prefix.extend_from_slice(&[0; 4]);
     prefix.append(&mut json);
+    // Grow by exactly the prefix if the reserved room ran out, rather than
+    // doubling a buffer of hundreds of MiB.
+    binary.reserve_exact(prefix.len());
     binary.splice(0..0, prefix);
     let crc = crc32fast::hash(&binary[HEADER..]);
     binary[12..HEADER].copy_from_slice(&crc.to_le_bytes());
@@ -260,7 +104,7 @@ pub(super) fn parse(bytes: &[u8]) -> Result<(Manifest, &[u8])> {
         .ok_or_else(|| invalid("shorter than its header"))?;
     let word = |at: usize| u32::from_le_bytes(std::array::from_fn(|byte| header[at + byte]));
     if header[..4] != MAGIC || word(4) != VERSION {
-        return Err(invalid("not a VMSC version 2 artifact"));
+        return Err(invalid(format!("not a VMSC version {VERSION} artifact")));
     }
     if crc32fast::hash(&bytes[HEADER..]) != word(12) {
         return Err(invalid("checksum mismatch"));
@@ -282,4 +126,30 @@ pub(super) fn view(binary: &[u8], offset: usize, length: usize) -> Result<&[u8]>
         .filter(|_| offset.is_multiple_of(4))
         .and_then(|end| binary.get(offset..end))
         .ok_or_else(|| invalid("view outside the binary section or unaligned"))
+}
+
+/// Whether a manifest can be drawn from its binary section: every view inside
+/// it, every reference in range and of a kind its slot takes, and each batch lit
+/// in exactly the way its material and the scene's lighting call for.
+fn check(manifest: &Manifest, binary: &[u8]) -> Result<()> {
+    geometry::check_grid(manifest.position)?;
+    texture::check_levels(&manifest.textures, binary)?;
+    let lightmapped = lighting::check_lighting(manifest)?;
+    post::check(&manifest.post, binary)?;
+    for material in &manifest.materials {
+        material::check(material, &manifest.textures)?;
+    }
+    for batch in &manifest.batches {
+        geometry::check_batch(manifest, batch, binary, lightmapped)?;
+    }
+    if let Some(sky) = &manifest.sky {
+        sky::check(manifest, sky, binary)?;
+    }
+    backdrop::check_cubes(&manifest.cubes, binary)?;
+    if let Some(backdrop) = &manifest.backdrop {
+        backdrop::check(backdrop, &manifest.cubes)?;
+    }
+    fog::check(&manifest.fog, &manifest.cubes)?;
+    water::check_captures(&manifest.materials, &manifest.cubes)?;
+    Ok(())
 }

@@ -3,48 +3,47 @@
  * depends on time, so that the shaders never see seconds, and the tonemap
  * coefficients, whose differences cancel in single precision. No Three imports.
  */
-import type { MapMaterial, MapTonemap, MapWater } from '../../data/mapSceneBinary';
+import type { MapAffine, Pair } from '../../data/vmsc/fields';
+import type { MapMaterial } from '../../data/vmsc/materials';
+import type { MapTonemap } from '../../data/vmsc/post';
+import type { MapWater } from '../../data/vmsc/water';
 
-export type Pair = readonly [number, number];
 export type Quad = [number, number, number, number];
 
 const fract = (value: number): number => value - Math.floor(value);
 
 /**
- * `uv = quantised * xy + zw` of a batch's base colour and tint mask at a time:
- * the coordinate grid, the material's transform, an atlas cell and the scroll.
+ * The two rows that take a batch's quantised coordinates to its base colour and
+ * tint mask coordinates at a time: the coordinate grid, the material's affine,
+ * an atlas cell and the scroll, in the order VRF's `GetAnimatedUVs` applies them.
  */
 export function baseUvTransform(
   uvOrigin: Pair,
   uvStep: Pair,
-  material: Pick<MapMaterial, 'uvScale' | 'uvOffset' | 'scroll' | 'animation'>,
+  material: Pick<MapMaterial, 'uv' | 'scroll' | 'animation'>,
   /** Texels of the shipped top level. */
   size: Pair,
   seconds: number,
-): Quad {
-  const { uvScale, uvOffset, scroll, animation } = material;
-  const transform: Quad = [
-    uvStep[0] * uvScale[0], uvStep[1] * uvScale[1],
-    uvOrigin[0] * uvScale[0] + uvOffset[0], uvOrigin[1] * uvScale[1] + uvOffset[1],
+): MapAffine {
+  const { uv: [a, b, tx, c, d, ty], scroll, animation } = material;
+  const u = [a * uvStep[0], b * uvStep[1], a * uvOrigin[0] + b * uvOrigin[1] + tx] as const;
+  const v = [c * uvStep[0], d * uvStep[1], c * uvOrigin[0] + d * uvOrigin[1] + ty] as const;
+  // An atlas cell, then the scroll, which is wrapped so that a long replay does not use up the coordinates' precision.
+  const place = (row: readonly [number, number, number], span: number, start: number, scrolled: number) =>
+    [row[0] * span, row[1] * span, row[2] * span + start + fract(scrolled * seconds)] as const;
+  if (animation === null) return [...place(u, 1, 0, scroll[0]), ...place(v, 1, 0, scroll[1])];
+  const { grid: [columns, gridRows], frames, frameSeconds, offsetSeconds } = animation;
+  const count = Math.floor((offsetSeconds + seconds) / frameSeconds) % frames;
+  const frame = count < 0 ? count + frames : count;
+  // Half a texel in from the cell's edges, so filtering stays inside it.
+  return [
+    ...place(u, 1 / columns - 1 / size[0], (frame % columns) / columns + 0.5 / size[0], scroll[0]),
+    ...place(v, 1 / gridRows - 1 / size[1], Math.floor(frame / columns) / gridRows + 0.5 / size[1], scroll[1]),
   ];
-  if (animation !== null) {
-    const { grid: [columns, rows], frames, frameSeconds, offsetSeconds } = animation;
-    const count = Math.floor((offsetSeconds + seconds) / frameSeconds) % frames;
-    const frame = count < 0 ? count + frames : count;
-    const cell = [frame % columns, Math.floor(frame / columns)] as const;
-    for (const axis of [0, 1] as const) {
-      const cells = animation.grid[axis];
-      // Half a texel in from the cell's edges, so filtering stays inside it.
-      const span = 1 / cells - 1 / size[axis];
-      transform[axis] *= span;
-      transform[axis === 0 ? 2 : 3] = transform[axis === 0 ? 2 : 3] * span + cell[axis] / [columns, rows][axis]! + 0.5 / size[axis];
-    }
-  }
-  // Wrapped, so a long replay does not use up the coordinates' precision.
-  transform[2] += fract(scroll[0] * seconds);
-  transform[3] += fract(scroll[1] * seconds);
-  return transform;
 }
+
+/** How far a texture scrolling `scroll` per second has moved, wrapped to one repeat. */
+export const scrollOffset = (scroll: Pair, seconds: number): Pair => [fract(scroll[0] * seconds), fract(scroll[1] * seconds)];
 
 /** Wave texture lookups per octave: [scale u, scale v, low-to-medium weight, share of the high weight]. */
 export function waveOctaves(water: MapWater): readonly Quad[] {

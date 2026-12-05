@@ -1,24 +1,35 @@
 import { describe, expect, it } from 'vitest';
 
-import type { MapTonemap, MapWater } from '../../data/mapSceneBinary';
+import type { MapTonemap } from '../../data/vmsc/post';
+import type { MapWater } from '../../data/vmsc/water';
 import { baseUvTransform, tonemapCurve, waveOctaves, waveOffsets } from './mapSceneMath';
 
-const still = { uvScale: [2, 4] as const, uvOffset: [0.25, 0.5] as const, scroll: [0, 0] as const, animation: null };
+const still = { uv: [2, 0, 0.25, 0, 4, 0.5] as const, scroll: [0, 0] as const, animation: null };
 const at = (material: Parameters<typeof baseUvTransform>[2], seconds: number) =>
   baseUvTransform([1, 2], [0.1, 0.2], material, [64, 32], seconds);
 
 describe('base coordinates at a time', () => {
   it('folds the grid and the material transform, which time leaves alone', () => {
-    expect(at(still, 0)).toEqual([0.2, 0.8, 2.25, 8.5]);
-    expect(at(still, 1234.5)).toEqual([0.2, 0.8, 2.25, 8.5]);
+    expect(at(still, 0)).toEqual([0.2, 0, 2.25, 0, 0.8, 8.5]);
+    expect(at(still, 1234.5)).toEqual([0.2, 0, 2.25, 0, 0.8, 8.5]);
+  });
+
+  it('keeps a turn of the material transform', () => {
+    // A quarter turn as VRF's TexCoordXform builds it: scale (2, 3), offset (0.25, 0).
+    const turned = { ...still, uv: [0, -3, 1.25, 2, 0, 0] as const };
+    const [a, b, tx, c, d, ty] = at(turned, 0);
+    const quantised = [7, 11] as const;
+    const raw = [1 + quantised[0] * 0.1, 2 + quantised[1] * 0.2] as const;
+    expect(a * quantised[0] + b * quantised[1] + tx).toBeCloseTo(-3 * raw[1] + 1.25);
+    expect(c * quantised[0] + d * quantised[1] + ty).toBeCloseTo(2 * raw[0]);
   });
 
   it('steps through the atlas cells, half a texel inside each', () => {
-    const animated = { uvScale: [1, 1] as const, uvOffset: [0, 0] as const, scroll: [0, 0] as const,
+    const animated = { uv: [1, 0, 0, 0, 1, 0] as const, scroll: [0, 0] as const,
       animation: { grid: [4, 2] as const, frames: 6, frameSeconds: 0.5, offsetSeconds: 0.25 } };
     // A unit coordinate covers one cell, less half a texel on either side.
     const cell = (seconds: number) => {
-      const [u, v, s, t] = baseUvTransform([0, 0], [1, 1], animated, [64, 32], seconds);
+      const [u, , s, , v, t] = baseUvTransform([0, 0], [1, 1], animated, [64, 32], seconds);
       expect(u).toBeCloseTo(1 / 4 - 1 / 64);
       expect(v).toBeCloseTo(1 / 2 - 1 / 32);
       return [(s - 0.5 / 64) * 4, (t - 0.5 / 32) * 2].map(Math.round);
@@ -34,9 +45,9 @@ describe('base coordinates at a time', () => {
 
   it('wraps the scroll to one repeat, in either direction', () => {
     const scrolling = { ...still, scroll: [0.25, -0.5] as const };
-    expect(at(scrolling, 1)).toEqual([0.2, 0.8, 2.5, 9]);
-    expect(at(scrolling, 4)).toEqual([0.2, 0.8, 2.25, 8.5]);
-    expect(at(scrolling, 4_000_001)).toEqual([0.2, 0.8, 2.5, 9]);
+    expect(at(scrolling, 1)).toEqual([0.2, 0, 2.5, 0, 0.8, 9]);
+    expect(at(scrolling, 4)).toEqual([0.2, 0, 2.25, 0, 0.8, 8.5]);
+    expect(at(scrolling, 4_000_001)).toEqual([0.2, 0, 2.5, 0, 0.8, 9]);
   });
 });
 

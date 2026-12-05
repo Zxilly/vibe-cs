@@ -109,7 +109,7 @@ export function Scene3DView({ mapName, frames, tick, tickRate, selectedPlayerId,
         if (!disposed && !mapPending.current) presentedCallback.current?.(presentedTick);
       });
       instance.setState(inputs.current);
-      setMapUnsupported(instance.setMap(map.current) === false);
+      setMapUnsupported(!instance.setMap(map.current));
       instance.setPresentationHeld(held.current);
       controller.current = instance;
       setRendererReady(true);
@@ -136,7 +136,7 @@ export function Scene3DView({ mapName, frames, tick, tickRate, selectedPlayerId,
   return (
     <section className={cn('flex min-h-0 min-w-0 flex-col text-on-media', presented ? 'bg-media' : 'bg-transparent', className)} aria-label={t`3D 回放`} aria-hidden={!presented && !active}>
       {renderTopBar && <div className="flex flex-wrap items-center gap-2 border-b border-media-divider bg-surface-chrome px-3 py-2 text-text">
-        <span className="mr-auto text-xs text-neutral-600" title={t`不绘制法线与高光细节、雾和光束等效果，也不绘制部分悬挂电线；道具与植被保持静止，画面与游戏内有差异。`}><Trans>近似画面</Trans></span>
+        <span className="mr-auto text-xs text-neutral-600" title={t`不绘制法线与高光细节、光束等效果，也不绘制部分悬挂电线；道具与植被保持静止，画面与游戏内有差异。`}><Trans>近似画面</Trans></span>
         <NativeSelect size="sm" className="w-auto min-w-0" aria-label={t`3D 视角`} value={mode} onChange={(event) => setMode(event.currentTarget.value as Scene3DMode)}>
           <option value="free"><Trans>自由视角</Trans></option>
           <option value="follow" disabled={!hasTarget}><Trans>跟随选手</Trans></option>

@@ -4,13 +4,17 @@ import {
   Color, DoubleSide, Group, Line, LineBasicMaterial, LineSegments, Mesh,
   MeshBasicMaterial, PerspectiveCamera, Plane, Raycaster, Scene,
   SphereGeometry, TorusGeometry, Vector2, Vector3, WebGLRenderer,
+  type Material, type RenderItem,
 } from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 
 import type { MapScene } from '../../data/mapSceneBinary';
+import type { MapPost } from '../../data/vmsc/post';
 import type { ReplayFrameRecord, ReplayPlayerRecord } from '../../shared/desktop/dto';
 import { bombPhase, interpolateReplayFrame, projectileTrails } from '../map/replayModel';
+import { surfaceProgram } from './mapSceneMaterials';
 import { createMapSceneObjects, type MapSceneObjects } from './mapSceneObjects';
+import { MapScenePost } from './mapScenePost';
 import { cameraPathSegments, cameraPoseHasIssue, cameraSampleAtTick, cameraView, cameraViewport, cutawayHeight, playerDirection, sourcePoint, verticalFov } from './sceneMath';
 import type { Scene3DState } from './types';
 
@@ -20,6 +24,14 @@ const BODY_HEIGHT = 64;
 const BOMB_SIZE = [16, 6, 11] as const;
 /** Above every map. The plane stays attached so toggling never recompiles. */
 const NO_CUTAWAY = 1e7;
+/** Main-thread time per task for the first draws of a staged map. */
+const WARM_BUDGET_MS = 8;
+
+/** Three numbers materials in order of creation; its types leave the number out. */
+const materialId = (material: Material): number => (material as Material & { readonly id: number }).id;
+
+/** Yields the main thread to the browser, which can present other frames in between. */
+const nextTask = () => new Promise<void>((resolve) => { setTimeout(resolve, 0); });
 
 interface Actor {
   readonly group: Group;
@@ -35,7 +47,12 @@ interface Utility {
 
 export class Scene3DRenderer {
   private readonly renderer: WebGLRenderer;
+  /** The map, drawn in linear light into the post pass's target. */
+  private readonly mapScene = new Scene();
+  /** Players, utilities and camera aids: display colours over the tonemapped map. */
   private readonly scene = new Scene();
+  private readonly post = new MapScenePost();
+  private readonly bufferSize = new Vector2();
   private readonly camera = new PerspectiveCamera(55, 1, 2, 50_000);
   // The game's own range in skybox units: twice the map's half diagonal.
   private readonly skyCamera = new PerspectiveCamera(55, 1, 2, 56_756);
@@ -57,7 +74,6 @@ export class Scene3DRenderer {
   private readonly issueColor = new Color();
   private readonly mediaColor = new Color();
   private readonly skyColor = new Color();
-  private readonly background = new Color();
   private readonly capsule = new CapsuleGeometry(BODY_RADIUS, BODY_HEIGHT - BODY_RADIUS * 2, 4, 8);
   private readonly ringGeometry = new TorusGeometry(18, 1.8, 4, 24);
   private readonly sphere = new SphereGeometry(1, 16, 10);
@@ -71,6 +87,7 @@ export class Scene3DRenderer {
   private readonly trails = new Map<string, Line<BufferGeometry, LineBasicMaterial>>();
   private readonly cutPlane = new Plane(new Vector3(0, -1, 0), NO_CUTAWAY);
   private readonly mapClipping = [this.cutPlane];
+  private readonly skyClipping = [new Plane(new Vector3(0, -1, 0), NO_CUTAWAY)];
   private readonly ray = new Raycaster();
   private readonly mouse = new Vector2();
   private readonly position = new Vector3();
@@ -81,6 +98,8 @@ export class Scene3DRenderer {
   private readonly themeObserver: MutationObserver;
   private readonly darkMode = matchMedia('(prefers-color-scheme: dark)');
   private map: MapSceneObjects | null = null;
+  /** A map whose programs and textures are still being prepared; nothing is drawn meanwhile. */
+  private staging: MapSceneObjects | null = null;
   /** Height axis of the current map's position grid. */
   private heightGrid = { origin: 0, step: 1 };
   private path: LineSegments<BufferGeometry, LineBasicMaterial> | null = null;
@@ -95,6 +114,7 @@ export class Scene3DRenderer {
   private drawnWidth = 0;
   private drawnHeight = 0;
   private presentationHeld = false;
+  private readonly linkChecked = new WeakSet<WebGLProgram>();
   private raf = 0;
   private stopped = false;
   private dirty = true;
@@ -107,11 +127,25 @@ export class Scene3DRenderer {
     private readonly onContextLost: () => void,
     private readonly onFramePresented: (tick: number) => void,
   ) {
+    // The map has its own samples in the post pass's target; the canvas's smooth the overlays.
     this.renderer = new WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
     this.renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5));
     this.renderer.localClippingEnabled = true;
+    // Reading every program's logs at its first draw costs a map of 21-28 programs 140-300 ms (9-18%) of its first
+    // frame on ANGLE's Direct3D backend. Development builds, which the render check runs, keep Three's check; the
+    // others read each program's link status once (reportLinkFailures).
+    this.renderer.debug.checkShaderErrors = import.meta.env.DEV;
     // A frame is several passes over one cleared target.
     this.renderer.autoClear = false;
+    // Counts a whole frame, not its last pass.
+    this.renderer.info.autoReset = false;
+    // Three's painterSortStable with the surfaces' shader variant before the material, which is one per batch: a
+    // program switch costs more than a depth order saves. VRF orders opaque draws by program, then material
+    // (RenderMaterial.SortId). Which of two coplanar opaque surfaces wins is unspecified: it follows the variants'
+    // numbering, which any change to a scene's define sets reorders.
+    this.renderer.setOpaqueSort((a: RenderItem, b: RenderItem) => a.groupOrder - b.groupOrder || a.renderOrder - b.renderOrder
+      || surfaceProgram(a.material) - surfaceProgram(b.material) || materialId(a.material) - materialId(b.material)
+      || a.materialVariant - b.materialVariant || a.z - b.z || a.id - b.id);
     this.bombRing.rotation.x = Math.PI / 2;
     this.bombRing.scale.setScalar(2.5);
     this.bombBody.visible = this.bombRing.visible = false;
@@ -190,32 +224,103 @@ export class Scene3DRenderer {
   }
 
   /**
-   * Geometry and textures arrive together, so the next frame is complete. False
-   * when this GPU cannot sample the map's textures: then it is drawn without one.
+   * False when this GPU cannot sample the map's textures or render its light:
+   * then it is drawn without one. A map is drawn once its programs are linked and
+   * each of its meshes has been drawn once; until then the last frame stays.
    */
   setMap(map: MapScene | null): boolean {
     this.dirty = true;
     this.lastTick = NaN;
     this.map?.dispose();
     this.map = null;
-    let drawable = true;
-    if (map !== null) {
-      // Nothing is uploaded yet, so a scene that cannot be drawn costs nothing.
-      const objects = createMapSceneObjects(map, this.mapClipping);
-      drawable = [...objects.extensions].every((name) => this.renderer.extensions.has(name));
-      if (drawable) {
-        this.map = objects;
-        this.heightGrid = { origin: map.origin[2], step: map.step[2] };
-        this.scene.add(objects.root);
-      } else objects.dispose();
+    this.staging?.dispose();
+    this.staging = null;
+    // A lost context links nothing: staging would wait on it until disposed.
+    if (map === null || this.stopped) return true;
+    // Nothing is uploaded yet, so a scene that cannot be drawn costs nothing.
+    const objects = createMapSceneObjects(map, this.mapClipping, this.skyClipping);
+    const has = (name: string) => this.renderer.extensions.has(name);
+    if (![...objects.extensions].every(has) || !MapScenePost.supported(has)) {
+      objects.dispose();
+      return false;
     }
-    this.updateBackground();
-    return drawable;
+    this.staging = objects;
+    void this.stage(objects, { origin: map.origin[2], step: map.step[2] }, map.post);
+    return true;
   }
 
-  /** Clear colour behind a map's sky; the dark media surface when only players are shown. */
-  private updateBackground(): void {
-    this.background.copy(this.map === null ? this.mediaColor : this.skyColor);
+  /**
+   * Readies a map off the critical path: its programs link in parallel
+   * (KHR_parallel_shader_compile), then every mesh is drawn once, a few per task.
+   */
+  private async stage(objects: MapSceneObjects, heightGrid: Scene3DRenderer['heightGrid'], post: MapPost): Promise<void> {
+    // Nothing is drawn while a map stages, so its post processing can be set now, and its passes linked with it.
+    this.post.setPost(post);
+    const linked: Promise<unknown>[] = [];
+    this.post.inWarmTarget(this.renderer, () => {
+      linked.push(this.renderer.compileAsync(objects.root, this.camera, this.mapScene));
+      if (objects.background !== null) linked.push(this.renderer.compileAsync(objects.background.scene, this.skyCamera));
+    });
+    linked.push(this.post.compile(this.renderer));
+    await Promise.all(linked);
+    this.reportLinkFailures();
+    if (this.staging !== objects) return;
+    this.mapScene.add(objects.root);
+    if (!await this.warm(objects, this.mapScene, this.camera)) return;
+    if (objects.background !== null && !await this.warm(objects, objects.background.scene, this.skyCamera)) return;
+    // A warm-up that never yielded resumes here after a replacement too.
+    if (this.staging !== objects) return;
+    this.staging = null;
+    this.map = objects;
+    this.heightGrid = heightGrid;
+    this.dirty = true;
+  }
+
+  /**
+   * Without Three's shader check a program that fails to link draws nothing, silently. Its status is read once per
+   * program, after compileAsync has waited out the parallel link, so the read does not stall.
+   */
+  private reportLinkFailures(): void {
+    if (this.renderer.debug.checkShaderErrors) return;
+    const gl = this.renderer.getContext();
+    for (const { program, cacheKey } of this.renderer.info.programs ?? []) {
+      const linked = program as WebGLProgram;
+      if (this.linkChecked.has(linked)) continue;
+      this.linkChecked.add(linked);
+      if (gl.getProgramParameter(linked, gl.LINK_STATUS) === false) {
+        const logs = [gl.getProgramInfoLog(linked), ...(gl.getAttachedShaders(linked) ?? []).map((shader) => gl.getShaderInfoLog(shader))];
+        console.error(`THREE.WebGLProgram: a program did not link (${cacheKey.slice(0, 160)}): ${logs.filter(Boolean).join('\n')}`);
+      }
+    }
+  }
+
+  /**
+   * Draws each mesh of a staged scene once into one pixel of the target's format. Its
+   * buffers and textures upload at that draw, and ANGLE's Direct3D backend
+   * builds a program's shaders for the target's format and the vertex layout
+   * only at a draw too. False when the map was replaced meanwhile.
+   */
+  private async warm(objects: MapSceneObjects, scene: Scene, camera: PerspectiveCamera): Promise<boolean> {
+    if (this.staging !== objects) return false;
+    const meshes: Mesh[] = [];
+    scene.traverse((object) => { if (object instanceof Mesh) meshes.push(object); });
+    for (const mesh of meshes) mesh.visible = false;
+    let started = performance.now();
+    for (const mesh of meshes) {
+      if (performance.now() - started > WARM_BUDGET_MS) {
+        await nextTask();
+        if (this.staging !== objects) return false;
+        started = performance.now();
+      }
+      const culled = mesh.frustumCulled;
+      mesh.visible = true;
+      mesh.frustumCulled = false;
+      this.post.inWarmTarget(this.renderer, () => this.renderer.render(scene, camera));
+      mesh.visible = false;
+      mesh.frustumCulled = culled;
+    }
+    for (const mesh of meshes) mesh.visible = true;
+    return true;
   }
 
   resetView(): void {
@@ -245,7 +350,6 @@ export class Scene3DRenderer {
     const color = (name: string) => new Color(styles.getPropertyValue(name).trim());
     this.mediaColor.copy(color('--color-media'));
     this.skyColor.copy(color('--color-map-sky'));
-    this.updateBackground();
     this.bodyA.color.copy(color('--color-accent'));
     this.bodyB.color.copy(color('--color-team-b'));
     this.marker.color.copy(color('--color-on-media'));
@@ -432,7 +536,8 @@ export class Scene3DRenderer {
     if (this.stopped) return;
     this.raf = requestAnimationFrame(this.draw);
     const state = this.state;
-    if (state === null || this.width === 0 || this.height === 0 || !this.visible || this.presentationHeld || document.hidden) return;
+    if (state === null || this.width === 0 || this.height === 0 || !this.visible || this.presentationHeld || document.hidden
+      || this.staging !== null) return;
     const tick = state.readTick?.() ?? state.tick;
     if (tick !== this.lastTick) {
       this.dirty = true;
@@ -451,8 +556,11 @@ export class Scene3DRenderer {
       // the same animation frame that submits their replacement image.
       if (this.drawnWidth !== this.width || this.drawnHeight !== this.height) {
         this.renderer.setSize(this.width, this.height, false);
+        const size = this.renderer.getDrawingBufferSize(this.bufferSize);
+        this.post.setSize(size.x, size.y);
         this.drawnWidth = this.width; this.drawnHeight = this.height;
       }
+      this.renderer.info.reset();
       const viewport = cameraViewport(this.width, this.height, state.mode === 'camera' ? state.cameraAspectRatio : null);
       const aspect = viewport.width / viewport.height;
       if (this.camera.aspect !== aspect) {
@@ -470,14 +578,25 @@ export class Scene3DRenderer {
       this.renderer.setViewport(viewport.x, viewport.y, viewport.width, viewport.height);
       this.renderer.setScissor(viewport.x, viewport.y, viewport.width, viewport.height);
       this.renderer.setScissorTest(true);
-      this.renderer.setClearColor(this.background);
-      this.renderer.clear();
-      const behind = this.map?.background ?? null;
-      if (behind !== null) {
-        behind.aim(this.camera, this.skyCamera);
-        this.renderer.render(behind.scene, this.skyCamera);
-        // The skybox is scaled down: only depth says it is behind the map.
-        this.renderer.clearDepth();
+      // Floors the aperture to drawing-buffer pixels, as every pass of the frame then has it (setViewport rounds).
+      this.renderer.setRenderTarget(null);
+      if (this.map === null) {
+        this.renderer.setClearColor(this.mediaColor);
+        this.renderer.clear();
+      } else {
+        this.post.begin(this.renderer);
+        // Where no sky covers, in the map's light like everything in the target.
+        this.renderer.setClearColor(this.skyColor);
+        this.renderer.clear();
+        const behind = this.map.background;
+        if (behind !== null) {
+          behind.aim(this.camera, this.skyCamera);
+          this.post.renderUnresolved(this.renderer, behind.scene, this.skyCamera);
+          // The skybox is scaled down: only depth says it is behind the map.
+          this.renderer.clearDepth();
+        }
+        this.renderer.render(this.mapScene, this.camera);
+        this.post.present(this.renderer);
       }
       this.renderer.render(this.scene, this.camera);
       this.dirty = false;
@@ -504,7 +623,12 @@ export class Scene3DRenderer {
     if (hit !== undefined) this.onSelect(String(hit.object.userData['playerId']));
   };
 
-  private readonly contextLost = (event: Event): void => { event.preventDefault(); this.stopped = true; cancelAnimationFrame(this.raf); this.onContextLost(); };
+  private readonly contextLost = (event: Event): void => {
+    event.preventDefault(); this.stopped = true; cancelAnimationFrame(this.raf);
+    // A lost context never reports a program linked; disposed, a material is no longer awaited.
+    this.staging?.dispose(); this.staging = null; this.post.loseContext();
+    this.onContextLost();
+  };
 
   dispose(): void {
     this.stopped = true; cancelAnimationFrame(this.raf);
@@ -516,12 +640,13 @@ export class Scene3DRenderer {
     this.controls.removeEventListener('change', this.invalidate);
     this.controls.dispose();
     this.frustum.dispose();
-    this.map?.dispose(); this.map = null; this.path?.geometry.dispose();
+    this.map?.dispose(); this.map = null; this.staging?.dispose(); this.staging = null; this.path?.geometry.dispose();
+    this.post.dispose();
     for (const actor of this.actors.values()) actor.heading.geometry.dispose();
     for (const trail of this.trails.values()) trail.geometry.dispose();
     for (const geometry of [this.capsule, this.ringGeometry, this.sphere, this.disc, this.box]) geometry.dispose();
     for (const material of [this.bodyA, this.bodyB, this.marker, this.flying, this.smoke, this.fire, this.headingMaterial, this.trailMaterial, this.pathMaterial, ...Object.values(this.bombMaterials)]) material.dispose();
-    this.scene.clear(); this.actors.clear(); this.utilities.clear(); this.trails.clear();
+    this.scene.clear(); this.mapScene.clear(); this.actors.clear(); this.utilities.clear(); this.trails.clear();
     this.renderer.dispose(); this.renderer.forceContextLoss();
   }
 }

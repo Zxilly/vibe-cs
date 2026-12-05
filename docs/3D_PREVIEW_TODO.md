@@ -373,6 +373,26 @@ RTX 5060 Ti、WebView2 的 1740×1050 帧缓冲中，重建的 VMSC v3 和 v4 �
 
 试验过跳过零密度样本和用带遮罩的 4 个采样组跳跃，两种方式都保持原有步进和遮挡。同一 WebView2、地图资产和转动机位中，分组跳跃只将首次烟雾绘制的 GPU 中位数在 Anubis 从 0.134 降到 0.117 毫秒、Inferno 从 0.168 降到 0.157 毫秒。整帧收益不稳定，保留原来的采样循环。
 
+### 地图着色待办（2026-12-05）
+
+`feat/textured-map-preview` 按 Source 2 Viewer（VRF）实现的地图渲染已与 main 逐项对照，main 缺少或与 CS2 不符的 12 项已移植（提交 `395ee52d`、`807c5bd9`）。以下是对照后仍未处理的项目。VRF 是第三方重写，与反汇编不一致时以反汇编为准。
+
+- [ ] 贴花、半透明批次和动态道具不走精确包围盒剔除，仍由 Three.js 按包围球剔除。`mapSceneObjects.ts` 用网格单位的包围盒求包围球，再按最大的网格步长缩放，高瘦批次的球偏大。改为按各轴步长换算包围盒尺寸后取半径，只影响剔除。
+- [ ] 透光参数只为 `csgo_foliage` 解码。VRF 的 `csgo_complex` 也支持 `TRANSMISSIVE_GEOMETRIC_NORMAL`。先在本机安装中统计六张图里带透光参数的 `csgo_complex` 材质，例如 Mirage 的挂布和 cs_office 的遮阳篷。有实际材质再把透光贴图、`useAlbedoForTransmissive` 和背面 N·L 移到两种着色器共用的字段，同时升级 `MAP_SCENE_REVISION`。
+- [ ] `F_DONT_FLIP_BACKFACE_NORMALS` 只在植被上生效，其他双面材质的背面法线总是翻转。先统计使用该标志的非植被材质。
+- [ ] 水面阳光高光：VRF 的 `SpecularDirect` 包含 N·L，太阳颜色乘了两次；`mapWaterShader.ts` 不含 N·L，太阳颜色只乘一次，并注明来自 csgo_water_fancy 5c-2 反汇编。对照反汇编再确认一次。
+- [ ] mod2x 贴花在雾中按两层雾的透过率线性回到中性色，即 VRF `ApplyFogMod2x` 在指数 1、饱和度 0 时的形式。VRF 的指数只在接近黑色的雾中明显偏离 1，色相补偿按雾饱和度加权。约 20 个贴花受影响，分布在四张图。确认已发布地图的雾色后再决定是否补齐。
+- [ ] 后处理体积的暗角（vignette）尚未读取。VRF 只绘制强度为负、使画面变暗的暗角，本机六张图都没有。出现使用它的地图再接入，同时升级 `MAP_SCENE_REVISION`。
+- [ ] 最终合成没有 ±1/255 蓝噪声抖动。VRF 有，main 引用的 `post_process_vulkan_50_ps` 变体没有。暗部出现色带时再对照。
+- [ ] 不透明批次按着色程序排序后的绘制耗时尚未测量。用回归基准交错对照。
+- [ ] 部分读取的贴图不做归档 CRC 校验。仍能解码的轻微损坏不会报错。
+- [ ] 渲染检查脚本不播放回放，选手、烟雾和第一人称武器的着色程序还没有在 GPU 上链接过。
+- [ ] 本机安装测试 `installed_baked_local_lights_and_shadow_channels` 在 de_nuke 的实体解析中失败（`baked_shadow_index` 为空）。在移植前的提交上复测，确认是否早已存在。
+- [ ] `Scene3DRenderer` 分块为 494.7 kB，上限为 500 kB。
+- [ ] 文档仍写旧版本：`docs/MAP_GEOMETRY_FORMAT.md` 的场景缓存修订号是 `12`，`crates/source-assets/tests/fixtures/README.md` 是 VMSC 版本 9。
+
+对照后不采用：位置与八面体法线合为一个 4×u16 顶点流。没有测量证明它在 ANGLE 上更快，无光照批次每个顶点会从 6 字节增至 8 字节。用 uniform 替换部分 define 以减少着色程序：分支的常驻备用采样器会挤占 16 个纹理单元，需要先统计哪些材质只差一个开关。
+
 ## 回归基准
 
 [真实回放渲染基准](../apps/web/bench/replay-renderer/README.md) 使用生产渲染器加载本地 VMSC、ARPL 和角色资产。同一份清单在相同的回放 tick 序列上交替运行固定与移动机位，输出每帧 CPU 提交、GPU 时间、绘制调用和三角形数。结果记录源代码与资产的 SHA-256、相机参数和参考帧哈希。对照时保留同一环境与清单，本机安装和比赛素材留在仓库外。

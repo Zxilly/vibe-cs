@@ -601,6 +601,9 @@ pub(crate) struct Exposure {
     pub(crate) speed_up: f32,
     pub(crate) speed_down: f32,
     pub(crate) bias_scale: f32,
+    /// Linear factor on an enabled volume's exposure, fixed or adapted, from
+    /// the volume's base-two exposure compensation.
+    pub(crate) compensation: f32,
     pub(crate) metering: Option<ExposureMetering>,
 }
 
@@ -639,18 +642,30 @@ impl Default for Exposure {
             speed_up: 1.0,
             speed_down: 2.0,
             bias_scale: 1.0,
+            compensation: 1.0,
             metering: None,
         }
     }
 }
 
 impl Exposure {
+    /// The exposure without metering: the lower bound, moved by the
+    /// compensation that VRF applies to every enabled volume, locked or not.
+    pub(crate) fn fixed(self) -> f32 {
+        if self.enabled {
+            self.min * self.compensation
+        } else {
+            self.min
+        }
+    }
+
     pub(crate) fn valid(self) -> bool {
         self.min > 0.0
             && self.max >= self.min
             && self.speed_up >= 0.0
             && self.speed_down >= 0.0
             && self.bias_scale > 0.0
+            && self.compensation > 0.0
             && self.metering.is_none_or(ExposureMetering::valid)
             && [
                 self.min,
@@ -658,6 +673,7 @@ impl Exposure {
                 self.speed_up,
                 self.speed_down,
                 self.bias_scale,
+                self.compensation,
             ]
             .into_iter()
             .all(f32::is_finite)

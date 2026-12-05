@@ -72,8 +72,8 @@ pub use utility_sprites::{
     validate_utility_sprites,
 };
 pub use vpk::*;
+use vtex::read_vtex_cube;
 pub use vtex::*;
-use vtex::{decode_vtex_atlas_chain, read_vtex_cube};
 
 #[cfg(test)]
 mod test_support;

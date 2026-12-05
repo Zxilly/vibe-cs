@@ -121,10 +121,14 @@ compiled VPOST in the installed map's search path.
 [VRF bloom parameters](https://github.com/ValveResourceFormat/ValveResourceFormat/blob/eae48c065659747a133cb01eab331981c9f29894/Renderer/Renderer/SceneEnvironment/ScenePostProcessVolume.cs#L346-L377)
 
 `lighting.exposure` stores the master volume's enable flag, ordered linear
-bounds, adaptation rates in EV per second, and `biasScale` from the VPOST's
-base-two exposure bias. `tonemap.scale` includes the lower bound, the bias and
-the game curve's fixed 2.8 multiplier for direct rendering when HDR
-postprocessing is unavailable. In the HDR path, GPU passes meter the scene
+bounds, adaptation rates in EV per second, `biasScale` from the VPOST's
+base-two exposure bias, and `compensation`, two to the power of the volume's
+`exposurecompensation` (1 when absent). As in VRF's post-processing renderer,
+compensation applies whenever exposure is enabled, locked range included:
+automatic exposure multiplies its clamped target by it. `tonemap.scale`
+includes the fixed exposure (the lower bound, times `compensation` when
+exposure is enabled), the bias and the game curve's fixed 2.8 multiplier for
+direct rendering when HDR postprocessing is unavailable. In the HDR path, GPU passes meter the scene
 and share the adapted exposure between bloom and the final composite.
 
 A master volume with color correction also supplies `lighting.colorCorrection`.

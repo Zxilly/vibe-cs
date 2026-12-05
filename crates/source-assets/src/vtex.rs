@@ -1,3 +1,5 @@
+use std::{borrow::Cow, ops::Range};
+
 use crate::{Kv3Value, Resource, Result, SourceAssetError, VpkArchive, decode_kv3};
 
 const EXTRA_ENTRY_LENGTH: usize = 12;
@@ -73,7 +75,7 @@ struct TextureMetadata {
     mip_levels: u8,
     compressed_mips: Option<Vec<usize>>,
     compressed: bool,
-    sprite_sheet: Option<std::ops::Range<usize>>,
+    sprite_sheet: Option<Range<usize>>,
     payload_offset: usize,
 }
 
@@ -140,25 +142,40 @@ impl VtexMipChain {
 /// rectangle is 1x1, because texture coordinates span the stored texture.
 /// Sprite sheets are refused: drawn whole they would show every frame at once.
 pub fn decode_vtex_mip_chain(bytes: &[u8], max_edge: u32) -> Result<VtexMipChain> {
-    material_chain(bytes, max_edge, TextureUse::Colour, false)
+    material_chain(
+        bytes,
+        bytes.len(),
+        whole(bytes),
+        max_edge,
+        TextureUse::Colour,
+        false,
+    )
 }
 
 /// [`decode_vtex_mip_chain`] for the atlas of a material that steps through it
 /// on its own grid, which may carry a sprite sheet. The sheet is not read.
 pub(crate) fn decode_vtex_atlas_chain(bytes: &[u8], max_edge: u32) -> Result<VtexMipChain> {
-    material_chain(bytes, max_edge, TextureUse::Atlas, false)
-}
-
-/// Keep the authored RG hemi-octahedral normal and its linear B roughness, so
-/// the GPU filters the encoded channels before decoding the tangent normal.
-pub(crate) fn decode_vtex_normal_roughness(bytes: &[u8], max_edge: u32) -> Result<VtexMipChain> {
-    material_chain(bytes, max_edge, TextureUse::NormalRoughness, false)
+    material_chain(
+        bytes,
+        bytes.len(),
+        whole(bytes),
+        max_edge,
+        TextureUse::Atlas,
+        false,
+    )
 }
 
 /// A mask or packed set of linear material channels. Unlike base colour,
 /// authored mips too large for the preview can be box-filtered in byte space.
 pub(crate) fn decode_vtex_linear_chain(bytes: &[u8], max_edge: u32) -> Result<VtexMipChain> {
-    material_chain(bytes, max_edge, TextureUse::LinearData, false)
+    material_chain(
+        bytes,
+        bytes.len(),
+        whole(bytes),
+        max_edge,
+        TextureUse::LinearData,
+        false,
+    )
 }
 
 /// VSKM preserves RGTC blocks for both the `HemiOct` normal and linear R/G
@@ -168,7 +185,7 @@ pub(crate) fn decode_model_rg(
     max_edge: u32,
     usage: TextureUse,
 ) -> Result<VtexMipChain> {
-    material_chain(bytes, max_edge, usage, true)
+    material_chain(bytes, bytes.len(), whole(bytes), max_edge, usage, true)
 }
 
 /// The sampler semantics determine which compiler conversions are meaningful.
@@ -176,20 +193,30 @@ pub(crate) fn decode_model_rg(
 pub(crate) enum TextureUse {
     Colour,
     Atlas,
+    /// The authored RG hemi-octahedral normal and its linear B roughness, kept
+    /// so the GPU filters the encoded channels before decoding the normal.
     NormalRoughness,
     LinearData,
 }
 
-fn material_chain(
-    bytes: &[u8],
+/// The material chain of a texture of `length` bytes that starts with `head`,
+/// which holds at least its resource blocks. The payload stores the smallest
+/// level first, so `read` is asked at most once, for the start of the texture
+/// up to the largest level kept, and larger levels are never read.
+pub(crate) fn material_chain(
+    head: &[u8],
+    length: usize,
+    read: impl FnOnce(Range<usize>) -> Result<Vec<u8>>,
     max_edge: u32,
     usage: TextureUse,
     keep_bc5: bool,
 ) -> Result<VtexMipChain> {
-    let (texture, base) = open_material_texture(bytes, max_edge, usage, |format| {
+    let (texture, base) = open_material_texture(head, length, max_edge, usage, |format| {
         matches!(format, 1..=4 | 20 | 22 | 28)
             || (format == 21 && (usage == TextureUse::NormalRoughness || keep_bc5))
     })?;
+    let bytes = texture_prefix(head, mip_range(&texture, base)?.end, read)?;
+    let bytes = bytes.as_ref();
 
     let (width, height) = level_size(&texture, base);
     if width.max(height) > max_edge {
@@ -251,10 +278,22 @@ fn material_chain(
 /// are compiled) whose larger edge is at most `max_edge`, one byte per texel.
 /// The values are linear.
 pub fn decode_vtex_mask_chain(bytes: &[u8], max_edge: u32) -> Result<Vec<VtexMip>> {
+    mask_chain(bytes, bytes.len(), whole(bytes), max_edge)
+}
+
+/// [`decode_vtex_mask_chain`] read as [`material_chain`] is.
+pub(crate) fn mask_chain(
+    head: &[u8],
+    length: usize,
+    read: impl FnOnce(Range<usize>) -> Result<Vec<u8>>,
+    max_edge: u32,
+) -> Result<Vec<VtexMip>> {
     let (texture, base) =
-        open_material_texture(bytes, max_edge, TextureUse::LinearData, |format| {
+        open_material_texture(head, length, max_edge, TextureUse::LinearData, |format| {
             format == 27
         })?;
+    let bytes = texture_prefix(head, mip_range(&texture, base)?.end, read)?;
+    let bytes = bytes.as_ref();
     let read = |level| {
         let (width, height) = level_size(&texture, level);
         let stored = read_mip(bytes, &texture, level)?;
@@ -360,7 +399,17 @@ pub(crate) struct VtexBlocks {
 /// Larger levels are not unpacked: shipped lightmaps declare 8192 texels a
 /// side.
 pub(crate) fn read_vtex_lightmap(bytes: &[u8], max_edge: u32) -> Result<VtexBlocks> {
-    read_light_blocks(bytes, Shape::OneLayer, usize::MAX, |texture| {
+    lightmap_level(bytes, bytes.len(), whole(bytes), max_edge)
+}
+
+/// [`read_vtex_lightmap`] read as [`material_chain`] is.
+pub(crate) fn lightmap_level(
+    head: &[u8],
+    length: usize,
+    read: impl FnOnce(Range<usize>) -> Result<Vec<u8>>,
+    max_edge: u32,
+) -> Result<VtexBlocks> {
+    read_light_blocks(head, length, read, Shape::OneLayer, usize::MAX, |texture| {
         let edge = |level| {
             let (width, height) = level_size(texture, level);
             width.max(height)
@@ -440,7 +489,14 @@ pub(crate) fn read_vtex_cube(bytes: &[u8], max_edge: u32) -> Result<VtexCube> {
 /// atlas. One that takes more than `max_bytes` is refused before it is
 /// unpacked.
 pub(crate) fn read_vtex_volume(bytes: &[u8], max_bytes: usize) -> Result<VtexBlocks> {
-    read_light_blocks(bytes, Shape::Volume, max_bytes, |_| Ok(0))
+    read_light_blocks(
+        bytes,
+        bytes.len(),
+        whole(bytes),
+        Shape::Volume,
+        max_bytes,
+        |_| Ok(0),
+    )
 }
 
 /// Read the base level of an RGBA8888 volume with known cubic dimensions.
@@ -493,19 +549,17 @@ pub(crate) fn read_color_volume(bytes: &[u8], max_edge: u16) -> Result<([u32; 3]
 }
 
 fn read_light_blocks(
-    bytes: &[u8],
+    head: &[u8],
+    length: usize,
+    read: impl FnOnce(Range<usize>) -> Result<Vec<u8>>,
     shape: Shape,
     max_level_bytes: usize,
     choose: impl Fn(&TextureMetadata) -> Result<u8>,
 ) -> Result<VtexBlocks> {
     let limits = VtexDecodeLimits::default();
-    enforce_limit(
-        "compiled texture input",
-        bytes.len(),
-        limits.max_resource_size,
-    )?;
-    let data = parse_resource(bytes, limits)?;
-    let texture = parse_texture_metadata(bytes, data, limits, shape)?;
+    enforce_limit("compiled texture input", length, limits.max_resource_size)?;
+    let data = parse_resource(head, limits)?;
+    let texture = parse_texture_metadata(head, data, limits, shape)?;
     let format = match texture.format {
         19 => VtexBlockFormat::Bc6h,
         20 => VtexBlockFormat::Bc7,
@@ -527,7 +581,7 @@ fn read_light_blocks(
             limit: u64::from(limits.max_dimension),
         });
     }
-    validate_payload_length(bytes.len(), &texture)?;
+    validate_payload_length(length, &texture)?;
     let level = choose(&texture)?;
     enforce_limit(
         "light texture level",
@@ -535,12 +589,14 @@ fn read_light_blocks(
         limits.max_resource_size.min(max_level_bytes),
     )?;
     let (width, height) = level_size(&texture, level);
+    let range = mip_range(&texture, level)?;
+    let bytes = texture_prefix(head, range.end, read)?;
     Ok(VtexBlocks {
         format,
         width,
         height,
         depth: level_depth(&texture, level),
-        data: read_mip(bytes, &texture, level)?,
+        data: read_mip(&bytes, &texture, level)?,
     })
 }
 
@@ -571,7 +627,7 @@ pub(crate) fn read_vtex_archive_level(
     })
 }
 
-fn archive_texture_header<'a>(
+pub(crate) fn archive_texture_header<'a>(
     archive: &'a VpkArchive,
     path: &str,
 ) -> Result<(&'a crate::VpkEntry, Vec<u8>, usize)> {
@@ -671,16 +727,32 @@ pub(crate) fn read_vtex_archive_rgba_level(
 }
 
 pub(crate) fn read_vtex_level(bytes: &[u8], min_edge: u32) -> Result<VtexLevel> {
-    read_flat_level(bytes, bytes.len(), min_edge, |range| {
-        Ok(require_range(bytes, range.start, range.len())?.to_vec())
-    })
+    read_flat_level(bytes, bytes.len(), min_edge, whole(bytes))
+}
+
+/// The reader of a texture that is at hand whole.
+fn whole(bytes: &[u8]) -> impl FnOnce(Range<usize>) -> Result<Vec<u8>> + '_ {
+    |range| Ok(require_range(bytes, range.start, range.len())?.to_vec())
+}
+
+/// The first `end` bytes of a texture that starts with `head`. They are read
+/// from the start, so a package checks a texture used whole against its CRC.
+fn texture_prefix(
+    head: &[u8],
+    end: usize,
+    read: impl FnOnce(Range<usize>) -> Result<Vec<u8>>,
+) -> Result<Cow<'_, [u8]>> {
+    match head.get(..end) {
+        Some(bytes) => Ok(Cow::Borrowed(bytes)),
+        None => read(0..end).map(Cow::Owned),
+    }
 }
 
 fn read_flat_level(
     bytes: &[u8],
     length: usize,
     min_edge: u32,
-    read: impl FnOnce(std::ops::Range<usize>) -> Result<Vec<u8>>,
+    read: impl FnOnce(Range<usize>) -> Result<Vec<u8>>,
 ) -> Result<VtexLevel> {
     let limits = VtexDecodeLimits::default();
     enforce_limit("compiled texture input", length, limits.max_resource_size)?;
@@ -709,26 +781,23 @@ fn read_flat_level(
 /// The checked header and the first level within the budget, or the smallest
 /// authored mip for linear formats that we can filter accurately.
 fn open_material_texture(
-    bytes: &[u8],
+    head: &[u8],
+    length: usize,
     max_edge: u32,
     usage: TextureUse,
     readable: impl Fn(u8) -> bool,
 ) -> Result<(TextureMetadata, u8)> {
     let limits = VtexDecodeLimits::default();
-    enforce_limit(
-        "compiled texture input",
-        bytes.len(),
-        limits.max_resource_size,
-    )?;
-    let data = parse_resource(bytes, limits)?;
-    let texture = parse_texture_metadata(bytes, data, limits, Shape::Flat)?;
+    enforce_limit("compiled texture input", length, limits.max_resource_size)?;
+    let data = parse_resource(head, limits)?;
+    let texture = parse_texture_metadata(head, data, limits, Shape::Flat)?;
     validate_texture_shape(&texture, limits)?;
     if !readable(texture.format) {
         return Err(SourceAssetError::UnsupportedCompiledTextureFormat(
             texture.format,
         ));
     }
-    validate_material_texture(bytes, &texture, usage, bytes.len())?;
+    validate_material_texture(head, &texture, usage, length)?;
 
     let edge = |level: u8| {
         let (width, height) = level_size(&texture, level);
@@ -1194,7 +1263,7 @@ fn read_mip(bytes: &[u8], texture: &TextureMetadata, level: u8) -> Result<Vec<u8
     unpack_mip(stored, texture, level, range.start)
 }
 
-fn mip_range(texture: &TextureMetadata, level: u8) -> Result<std::ops::Range<usize>> {
+fn mip_range(texture: &TextureMetadata, level: u8) -> Result<Range<usize>> {
     let mut cursor = texture.payload_offset;
     for smaller in (level + 1..texture.mip_levels).rev() {
         let stored_size = stored_mip_size(texture, smaller)?;
@@ -1505,6 +1574,17 @@ mod tests {
     }
     use crate::test_support::light_texture;
 
+    fn decode_vtex_normal_roughness(bytes: &[u8], max_edge: u32) -> Result<VtexMipChain> {
+        material_chain(
+            bytes,
+            bytes.len(),
+            whole(bytes),
+            max_edge,
+            TextureUse::NormalRoughness,
+            false,
+        )
+    }
+
     #[test]
     fn decodes_bgra_texture_and_preserves_rgba_pixels() {
         let resource = build_resource(
@@ -1794,6 +1874,123 @@ mod tests {
         ));
         let cube = shaped_header([4, 4, 1], 19, 1, FLAG_CUBE_TEXTURE);
         assert!(read_vtex_lightmap(&build_resource(&cube, &[0; 16]), 4096).is_err());
+    }
+
+    /// Serves `resource` and fails the test when asked for a byte past `end`.
+    fn strict(resource: &[u8], end: usize) -> impl FnOnce(Range<usize>) -> Result<Vec<u8>> + '_ {
+        move |range| {
+            assert!(range.end <= end, "read {range:?} past the levels kept");
+            Ok(resource[range].to_vec())
+        }
+    }
+
+    #[test]
+    fn reads_no_level_larger_than_the_one_kept() {
+        // Stored smallest first: the 8x2 BC7 level, then the 16x4 one.
+        let payload = [[9_u8; 32].as_slice(), &(0..64).collect::<Vec<u8>>()].concat();
+        let resource = build_resource(&texture_header(16, 4, 20, 2, &[]), &payload);
+        let offset = resource.len() - payload.len();
+        let head = &resource[..offset];
+        for (max_edge, end) in [(8, offset + 32), (16, resource.len())] {
+            assert_eq!(
+                material_chain(
+                    head,
+                    resource.len(),
+                    strict(&resource, end),
+                    max_edge,
+                    TextureUse::Colour,
+                    false,
+                )
+                .unwrap(),
+                decode_vtex_mip_chain(&resource, max_edge).unwrap()
+            );
+        }
+
+        let low = [200, 10, 0x49, 0x92, 0x24, 0x49, 0x92, 0x24];
+        let payload = [low.as_slice(), &[0; 32]].concat();
+        let resource = build_resource(&texture_header(8, 8, 27, 2, &[]), &payload);
+        let offset = resource.len() - payload.len();
+        assert_eq!(
+            mask_chain(
+                &resource[..offset],
+                resource.len(),
+                strict(&resource, offset + 8),
+                4
+            )
+            .unwrap(),
+            decode_vtex_mask_chain(&resource, 4).unwrap()
+        );
+
+        let payload = [(100..116).collect::<Vec<u8>>(), (0..64).collect()].concat();
+        let header = shaped_header([8, 8, 1], 19, 2, FLAG_TEXTURE_ARRAY);
+        let resource = build_resource(&header, &payload);
+        let offset = resource.len() - payload.len();
+        assert_eq!(
+            lightmap_level(
+                &resource[..offset],
+                resource.len(),
+                strict(&resource, offset + 16),
+                7
+            )
+            .unwrap(),
+            read_vtex_lightmap(&resource, 7).unwrap()
+        );
+    }
+
+    #[test]
+    fn a_packaged_texture_is_read_in_part_but_damage_that_stops_it_still_fails() {
+        use crate::{
+            material::decode_compiled_texture,
+            test_support::{TestEntry, TestLocation, write_vpk},
+        };
+
+        // A 128x128 BC7 texture whose 64x64 level ends past the first read.
+        let payload = [vec![1_u8; 4096], vec![2; 16384]].concat();
+        let resource = build_resource(&texture_header(128, 128, 20, 2, &[]), &payload);
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("pak01_dir.vpk");
+        write_vpk(
+            &path,
+            &[TestEntry::new(
+                "materials/t.vtex_c",
+                &[],
+                &resource,
+                TestLocation::Inline,
+            )],
+        );
+        let decode = |max_edge| {
+            let archive = VpkArchive::open(&path).unwrap();
+            decode_compiled_texture(&[&archive], "materials/t.vtex", |head, length, read| {
+                material_chain(head, length, read, max_edge, TextureUse::Colour, false)
+            })
+        };
+        let kept = decode(64).unwrap();
+        assert_eq!((kept.mips[0].width, kept.mips[0].data.len()), (64, 4096));
+        assert_eq!(decode(128).unwrap().mips.len(), 2);
+
+        let mut package = std::fs::read(&path).unwrap();
+        let start = package.len() - resource.len();
+        // Damage to a level that is not read goes unseen; read whole, it fails.
+        package[start + resource.len() - 1] ^= 1;
+        std::fs::write(&path, &package).unwrap();
+        assert_eq!(decode(64).unwrap(), kept);
+        assert!(matches!(
+            decode(128),
+            Err(SourceAssetError::CrcMismatch { .. })
+        ));
+        // Damage that stops a part from decoding is reported as the package's.
+        // The format code, 26 bytes into the DATA block at 28.
+        package[start + 54] = 99;
+        std::fs::write(&path, &package).unwrap();
+        assert!(matches!(
+            decode(64),
+            Err(SourceAssetError::CrcMismatch { .. })
+        ));
+        let archive = VpkArchive::open(&path).unwrap();
+        assert!(matches!(
+            decode_compiled_texture(&[&archive], "materials/missing.vtex", |_, _, _| Ok(())),
+            Err(SourceAssetError::EntryNotFound(_))
+        ));
     }
 
     #[test]

@@ -15,8 +15,10 @@ use std::{num::NonZeroUsize, sync::OnceLock};
 
 use crate::{
     MapRender, MapRenderReport, MapSceneSources, Resource, Result, SkyPackage, SourceAssetError,
-    VpkArchive, VtexMip, VtexMipChain, decode_vtex_atlas_chain, decode_vtex_mask_chain,
-    decode_vtex_mip_chain, map_render, read_compiled_resource,
+    VpkArchive, VtexMip, VtexMipChain, map_render,
+    material::decode_compiled_texture,
+    read_compiled_resource,
+    vtex::{TextureUse, mask_chain, material_chain},
 };
 
 mod check;
@@ -49,7 +51,7 @@ pub(crate) use shading::{
 
 /// Part of the cache key of an artifact. Raise it whenever the same packages
 /// would now give different bytes.
-pub const MAP_SCENE_REVISION: u32 = 21;
+pub const MAP_SCENE_REVISION: u32 = 22;
 /// No artifact is larger; the cache and every consumer use this bound.
 pub const MAP_SCENE_MAX_BYTES: usize = 384 * 1024 * 1024;
 // Competitive maps lose at most a few hundred triangles to unusable materials.
@@ -215,27 +217,42 @@ impl TextureSource for PackageTextures<'_> {
         crate::vtex::read_color_volume(&read_compiled_resource(self.0, name)?, 256)
     }
 
+    // Textures are read only up to the largest level kept: shipped ones often
+    // store levels above the preview's edge.
     fn color(&self, name: &str, max_edge: u32, atlas: bool) -> Result<VtexMipChain> {
-        let bytes = read_compiled_resource(self.0, name)?;
-        if atlas {
-            decode_vtex_atlas_chain(&bytes, max_edge)
+        let usage = if atlas {
+            TextureUse::Atlas
         } else {
-            decode_vtex_mip_chain(&bytes, max_edge)
-        }
+            TextureUse::Colour
+        };
+        decode_compiled_texture(self.0, name, |head, length, read| {
+            material_chain(head, length, read, max_edge, usage, false)
+        })
     }
 
     fn colour_or_mask(&self, name: &str, max_edge: u32) -> Result<gather::LayerRead> {
-        let bytes = read_compiled_resource(self.0, name)?;
-        match crate::vtex::decode_vtex_linear_chain(&bytes, max_edge) {
-            Err(SourceAssetError::UnsupportedCompiledTextureFormat(_)) => {
-                decode_vtex_mask_chain(&bytes, max_edge).map(gather::LayerRead::Mask)
+        decode_compiled_texture(self.0, name, |head, length, read| {
+            let linear = TextureUse::LinearData;
+            match material_chain(head, length, &mut *read, max_edge, linear, false) {
+                Err(SourceAssetError::UnsupportedCompiledTextureFormat(_)) => {
+                    mask_chain(head, length, read, max_edge).map(gather::LayerRead::Mask)
+                }
+                result => result.map(gather::LayerRead::Colour),
             }
-            result => result.map(gather::LayerRead::Colour),
-        }
+        })
     }
 
     fn normal_roughness(&self, name: &str, max_edge: u32) -> Result<VtexMipChain> {
-        crate::vtex::decode_vtex_normal_roughness(&read_compiled_resource(self.0, name)?, max_edge)
+        decode_compiled_texture(self.0, name, |head, length, read| {
+            material_chain(
+                head,
+                length,
+                read,
+                max_edge,
+                TextureUse::NormalRoughness,
+                false,
+            )
+        })
     }
 
     fn environment_brdf(&self) -> Result<Option<Vec<u8>>> {
@@ -265,7 +282,9 @@ impl TextureSource for PackageTextures<'_> {
     }
 
     fn mask(&self, name: &str, max_edge: u32) -> Result<Vec<VtexMip>> {
-        decode_vtex_mask_chain(&read_compiled_resource(self.0, name)?, max_edge)
+        decode_compiled_texture(self.0, name, |head, length, read| {
+            mask_chain(head, length, read, max_edge)
+        })
     }
 }
 

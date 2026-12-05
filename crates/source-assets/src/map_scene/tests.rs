@@ -673,6 +673,7 @@ fn golden_scene() -> SceneInput {
                 speed_up: 1.25,
                 speed_down: 2.0,
                 bias_scale: 2.0,
+                compensation: 0.5,
                 metering: None,
             },
             color_correction: Some(super::ColorCorrection {

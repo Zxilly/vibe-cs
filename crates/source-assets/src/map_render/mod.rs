@@ -34,7 +34,11 @@ use crate::{
     map_scene::{
         Blend, Lighting, LightmapImage, MapMaterialResponse, SceneBackdrop, SurfaceLayer, bounds,
     },
-    material::{self as base_material, ResolvedMaterial, SurfaceMaterial, read_compiled_resource},
+    material::{
+        self as base_material, ResolvedMaterial, SurfaceMaterial, decode_compiled_texture,
+        read_compiled_resource,
+    },
+    vtex::{VtexBlocks, read_vtex_lightmap},
 };
 
 pub(crate) mod ambient;
@@ -323,11 +327,31 @@ trait AssetSource {
     fn model(&mut self, name: &str) -> Result<Option<Model>>;
     /// A compiled resource as it is stored, such as a texture.
     fn compiled(&mut self, name: &str) -> Result<Option<Vec<u8>>>;
+    /// The largest stored level of a lightmap whose edges are at most
+    /// `max_edge`, `None` when not installed.
+    fn lightmap(&mut self, name: &str, max_edge: u32) -> Result<Option<VtexBlocks>> {
+        self.compiled(name)?
+            .map(|bytes| read_vtex_lightmap(&bytes, max_edge))
+            .transpose()
+    }
 }
 
 struct Packages<'a>(&'a [&'a VpkArchive]);
 
 impl AssetSource for Packages<'_> {
+    // Shipped lightmaps declare a level larger than the one kept, which makes
+    // up most of the file and is not read.
+    fn lightmap(&mut self, name: &str, max_edge: u32) -> Result<Option<VtexBlocks>> {
+        let level = decode_compiled_texture(self.0, name, |head, length, read| {
+            crate::vtex::lightmap_level(head, length, read, max_edge)
+        });
+        match level {
+            Ok(level) => Ok(Some(level)),
+            Err(SourceAssetError::EntryNotFound(_)) => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
     fn compiled(&mut self, name: &str) -> Result<Option<Vec<u8>>> {
         match read_compiled_resource(self.0, name) {
             Ok(bytes) => Ok(Some(bytes)),

@@ -87,7 +87,6 @@ pub(super) fn layers(
         "csgo_environment" | "csgo_environment_blend" => environment(params, blend)?,
         "csgo_lightmappedgeneric" => lightmapped(params, blend)?,
         "csgo_simple_2way_blend" => two_way(params, blend, base)?,
-        "csgo_static_overlay" if !params.flag("F_LIT")? => Vec::new(),
         "csgo_static_overlay" if params.flag("F_MATERIAL_REFERENCE")? => {
             vec![layer(
                 params.texture("g_tNormal1")?,

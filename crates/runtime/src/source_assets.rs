@@ -221,10 +221,30 @@ impl SourceAssetPort for RuntimeSourceAssetPort {
         map_name: String,
         request: MapAssetRequest,
     ) -> Result<Vec<u8>, DomainError> {
-        let queue = Arc::clone(&self.scene_builds).lock_owned().await;
-        let generation = Arc::clone(&self.build_generation).read_owned().await;
         let store = self.asset_store().await?;
         let root = self.map_cache_root.clone();
+        // A published artifact does not wait out another map's build, only a cache clear.
+        let generation = Arc::clone(&self.build_generation).read_owned().await;
+        let cached = tokio::task::spawn_blocking({
+            let (store, root, map_name) = (Arc::clone(&store), root.clone(), map_name.clone());
+            move || {
+                let _generation = generation;
+                // A read fault is left to the queued path, which reports it.
+                scene::SceneSource::open(&store, &root, &map_name, request)
+                    .and_then(|source| source.cached())
+                    .ok()
+                    .flatten()
+            }
+        })
+        .await
+        .map_err(|error| DomainError::Internal(format!("map asset task failed: {error}")))?;
+        if let Some(bytes) = cached {
+            return Ok(bytes);
+        }
+        // The generation is released above: a clear takes it exclusively, and
+        // holding it while queueing behind a build could deadlock with that clear.
+        let queue = Arc::clone(&self.scene_builds).lock_owned().await;
+        let generation = Arc::clone(&self.build_generation).read_owned().await;
         tokio::task::spawn_blocking(move || {
             // A closing view must not release the locks while extraction still writes.
             let _locks = (queue, generation);
@@ -541,6 +561,59 @@ mod tests {
                 .await,
             Err(DomainError::DependencyUnavailable(_))
         ));
+    }
+
+    #[tokio::test]
+    async fn a_published_scene_is_served_beside_a_build_but_not_beside_a_clear() {
+        use std::time::Duration;
+        use tokio::time::timeout;
+
+        const PROBES: &[u8] =
+            include_bytes!("../../source-assets/tests/fixtures/map_light_probes.vlpv");
+        let (root, _, port) = map_port().await;
+        publish_scene(root.path());
+        let store = Cs2AssetStore::open(root.path()).unwrap();
+        scene::SceneSource::open(
+            &store,
+            &root.path().join("cache"),
+            "de_fixture",
+            MapAssetRequest::LightProbes,
+        )
+        .unwrap()
+        .entry
+        .publish(PROBES)
+        .unwrap();
+        // Stands for another map's build in progress.
+        let building = Arc::clone(&port.scene_builds).lock_owned().await;
+        let generation = Arc::clone(&port.build_generation).read_owned().await;
+        for (request, published) in [
+            (MapAssetRequest::Scene, SCENE),
+            (MapAssetRequest::LightProbes, PROBES),
+        ] {
+            assert_eq!(
+                timeout(
+                    Duration::from_secs(30),
+                    port.map_asset("de_fixture".to_owned(), request)
+                )
+                .await
+                .expect("a published artifact waited out another build")
+                .unwrap(),
+                published
+            );
+        }
+        drop((building, generation));
+        // Stands for a cache clear in progress.
+        let clearing = Arc::clone(&port.build_generation).write_owned().await;
+        assert!(
+            timeout(
+                Duration::from_millis(200),
+                port.map_asset("de_fixture".to_owned(), MapAssetRequest::Scene)
+            )
+            .await
+            .is_err(),
+            "a scene was served while the cache was cleared"
+        );
+        drop(clearing);
     }
 
     #[tokio::test]

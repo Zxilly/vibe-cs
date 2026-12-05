@@ -16,9 +16,12 @@
 //! expression computes, the masks of effect sheets, the light a glass pane
 //! lets through, and the slight alpha fade of translucent overlays.
 
+use std::ops::Range;
+
 use crate::{
     Kv3Value, Result, SourceAssetError, VpkArchive,
     map_scene::{Animation, Blend, SurfaceLayer, Water},
+    vtex::archive_texture_header,
 };
 use serde::{Deserialize, Serialize};
 
@@ -222,6 +225,41 @@ pub(crate) fn read_compiled_resource(packages: &[&VpkArchive], name: &str) -> Re
     Err(SourceAssetError::EntryNotFound(compiled))
 }
 
+/// `decode` run on the compiled form of the texture `name`, found as
+/// [`read_compiled_resource`] finds it, and handed its start (at least its
+/// resource blocks), its length and a reader, so that it is read only as far
+/// as it is decoded. Only a texture read whole is checked against the
+/// package's CRC, so one that fails to decode from a part is read whole after
+/// all: damage then fails as a package fault rather than leaving a hole that
+/// would be cached.
+pub(crate) fn decode_compiled_texture<T>(
+    packages: &[&VpkArchive],
+    name: &str,
+    decode: impl FnOnce(&[u8], usize, &mut dyn FnMut(Range<usize>) -> Result<Vec<u8>>) -> Result<T>,
+) -> Result<T> {
+    let compiled = format!("{name}_c");
+    for package in packages {
+        if package.entry(&compiled)?.is_some() {
+            let mut checked = false;
+            let decoded =
+                archive_texture_header(package, &compiled).and_then(|(entry, head, length)| {
+                    decode(&head, length, &mut |range: Range<usize>| {
+                        checked |= range == (0..length);
+                        package.read_range(entry, range)
+                    })
+                });
+            return match decoded {
+                Err(error) if !error.is_package_fault() && !checked => {
+                    package.read(&compiled)?;
+                    Err(error)
+                }
+                decoded => decoded,
+            };
+        }
+    }
+    Err(SourceAssetError::EntryNotFound(compiled))
+}
+
 /// How to draw a draw call's material, such as `materials/a/b.vmat`: `data` is
 /// its `DATA` tree, `None` when it is not installed.
 pub(crate) fn resolve(name: &str, data: Option<&Kv3Value>) -> Result<ResolvedMaterial> {
@@ -326,13 +364,16 @@ fn classify(data: &Kv3Value) -> Result<ResolvedMaterial> {
         _ => tint_mask(shader, &params)?,
     };
 
+    // An overlay is lit only with F_LIT, whatever its blend mode (VRF
+    // csgo_static_overlay: RenderUnlitSurface otherwise).
     let unlit = matches!(
         shader,
         "csgo_unlitgeneric" | "csgo_effects" | "csgo_black_unlit"
-    ) || matches!(
-        alpha,
-        AlphaMode::Additive | AlphaMode::Multiply | AlphaMode::Mod2x
-    );
+    ) || (shader == "csgo_static_overlay" && !params.flag("F_LIT")?)
+        || matches!(
+            alpha,
+            AlphaMode::Additive | AlphaMode::Multiply | AlphaMode::Mod2x
+        );
     let surface_layers = if unlit {
         Vec::new()
     } else {
@@ -1135,6 +1176,11 @@ mod tests {
             };
             assert!(colored(&[switch]).surface(shader).unlit, "{switch:?}");
         }
+        // An overlay takes light only when it asks for it, in any blend mode.
+        let overlay =
+            |lit| colored(&[("F_LIT", lit), ("F_BLEND_MODE", 1)]).surface("csgo_static_overlay");
+        assert!(overlay(0).unlit);
+        assert!(!overlay(1).unlit);
     }
 
     #[test]

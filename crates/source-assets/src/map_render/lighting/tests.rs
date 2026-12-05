@@ -478,6 +478,7 @@ fn reads_enabled_exposure_and_asymmetric_rates_from_the_volume() {
             ("maxexposure", number(1.75)),
             ("exposurespeedup", number(1.25)),
             ("exposurespeeddown", number(0.5)),
+            ("exposurecompensation", number(-1.0)),
         ],
     );
     assert_eq!(
@@ -489,9 +490,41 @@ fn reads_enabled_exposure_and_asymmetric_rates_from_the_volume() {
             speed_up: 1.25,
             speed_down: 0.5,
             bias_scale: 1.0,
+            compensation: 0.5,
             metering: None,
         }
     );
+    let uncompensated = entity("post_processing_volume", &[]);
+    assert!((exposure(&uncompensated).compensation - 1.0).abs() < f32::EPSILON);
+}
+
+#[test]
+fn compensates_the_fixed_exposure_only_of_an_enabled_volume() {
+    let mut source = Source::default();
+    source.data.insert("post.vpost".to_owned(), vpost(true));
+    let mut scale = |enabled: bool, max: f64| {
+        let volume = entity(
+            "post_processing_volume",
+            &[
+                ("master", Kv3Value::Bool(true)),
+                ("enableexposure", Kv3Value::Bool(enabled)),
+                ("minexposure", number(0.5)),
+                ("maxexposure", number(max)),
+                ("exposurecompensation", number(-1.0)),
+                ("postprocessing", text("post.vpost")),
+            ],
+        );
+        let mut report = LightingReport::default();
+        load(&mut source, &object([]), &[volume], &mut report)
+            .expect("lighting")
+            .lighting
+            .tonemap
+            .scale
+    };
+    // A locked range never meters, so only the fixed exposure can carry it.
+    assert_close(&[scale(true, 0.5)], &[2.8 * 2.0 * 0.5 * 0.5]);
+    assert_close(&[scale(true, 2.0)], &[2.8 * 2.0 * 0.5 * 0.5]);
+    assert_close(&[scale(false, 0.5)], &[2.8 * 2.0 * 0.5]);
 }
 
 /// A world with version 8.2 lightmaps of these names.

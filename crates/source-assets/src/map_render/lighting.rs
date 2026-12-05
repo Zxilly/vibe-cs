@@ -27,7 +27,7 @@ use crate::{
         LightmapImage, Tonemap,
     },
     material::srgb_to_linear,
-    read_vtex_level, read_vtex_lightmap,
+    read_vtex_level,
 };
 
 /// Larger lightmap levels are not shipped.
@@ -67,11 +67,11 @@ pub(super) fn load(
         fallbacks,
     )? {
         let (tonemap, bias_scale) = recover(
-            tonemap(&data, f64::from(exposure.min)),
+            tonemap(&data, f64::from(exposure.fixed())),
             LightingFallback::Tonemap,
             fallbacks,
         )?
-        .unwrap_or_else(|| (Tonemap::linear(exposure.min), 1.0));
+        .unwrap_or_else(|| (Tonemap::linear(exposure.fixed()), 1.0));
         exposure.bias_scale = bias_scale;
         let bloom = recover(bloom(&data), LightingFallback::Bloom, fallbacks)?.flatten();
         let color_correction = recover(
@@ -708,6 +708,12 @@ fn exposure(volume: &Entity) -> Exposure {
             .filter(|&value| value >= 0.0)
             .map_or(default, |value| value as f32)
     };
+    // Scales the clamped target, as VRF's PostProcessRenderer does.
+    let compensation = volume
+        .number("exposurecompensation")
+        .map(|value| value.exp2() as f32)
+        .filter(|value| value.is_finite() && *value > 0.0)
+        .unwrap_or(1.0);
     Exposure {
         enabled,
         min: min.min(max),
@@ -715,6 +721,7 @@ fn exposure(volume: &Entity) -> Exposure {
         speed_up: rate("exposurespeedup", 1.0),
         speed_down: rate("exposurespeeddown", 2.0),
         bias_scale: 1.0,
+        compensation,
         metering: None,
     }
 }
@@ -890,14 +897,11 @@ fn lightmap(
         )));
     }
     let names = items(info, "m_lightMaps")?;
-    let irradiance = read_vtex_lightmap(
-        &lightmap_texture(source, names, "irradiance.vtex")?,
-        MAX_LIGHTMAP_EDGE,
-    )?;
+    let irradiance = lightmap_texture(source, names, "irradiance.vtex")?;
     if irradiance.format != VtexBlockFormat::Bc6h {
         return Err(unusable("irradiance lightmap is not BC6H"));
     }
-    let direct_shadows = read_direct_shadow_atlas(&lightmap_texture(
+    let direct_shadows = read_direct_shadow_atlas(lightmap_texture(
         source,
         names,
         "direct_light_shadows.vtex",
@@ -917,19 +921,21 @@ fn lightmap_texture(
     source: &mut impl AssetSource,
     names: &[Kv3Value],
     file: &str,
-) -> Result<Vec<u8>> {
+) -> Result<VtexBlocks> {
     let name = names
         .iter()
         .filter_map(|name| name.string().ok())
         .find(|name| name.rsplit(['/', '\\']).next() == Some(file))
-        .ok_or_else(|| unusable(format!("the world names no {file}")))?;
-    compiled(source, &name.replace('\\', "/"))
+        .ok_or_else(|| unusable(format!("the world names no {file}")))?
+        .replace('\\', "/");
+    source
+        .lightmap(&name, MAX_LIGHTMAP_EDGE)?
+        .ok_or_else(|| SourceAssetError::EntryNotFound(format!("{name}_c")))
 }
 
 /// The scene-resolution mip, in native compressed blocks. The channel order
 /// stays R for BC4, RG for BC5, and RGBA for BC7. Each channel stores occlusion.
-pub(super) fn read_direct_shadow_atlas(bytes: &[u8]) -> Result<VtexBlocks> {
-    let blocks = read_vtex_lightmap(bytes, MAX_LIGHTMAP_EDGE)?;
+pub(super) fn read_direct_shadow_atlas(blocks: VtexBlocks) -> Result<VtexBlocks> {
     if blocks.format == VtexBlockFormat::Bc6h {
         return Err(unusable("shadow lightmap holds colour"));
     }
@@ -1158,12 +1164,16 @@ mod baked_local_light_tests {
             assert_eq!((barn, omni), (expected_barn, expected_omni), "{map}");
             assert_eq!(probe_sun_channel(&entities), Some(0), "{map}");
 
-            let bytes = compiled(
-                &mut source,
-                &format!("maps/{map}/lightmaps/direct_light_shadows.vtex"),
+            let atlas = read_direct_shadow_atlas(
+                source
+                    .lightmap(
+                        &format!("maps/{map}/lightmaps/direct_light_shadows.vtex"),
+                        MAX_LIGHTMAP_EDGE,
+                    )
+                    .unwrap()
+                    .unwrap(),
             )
             .unwrap();
-            let atlas = read_direct_shadow_atlas(&bytes).unwrap();
             assert_eq!(atlas.format, format, "{map}");
             assert_eq!(
                 (atlas.width, atlas.height, atlas.depth),

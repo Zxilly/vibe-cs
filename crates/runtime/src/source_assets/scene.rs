@@ -82,15 +82,20 @@ impl<'a> SceneSource<'a> {
         }
     }
 
-    fn load_with(
-        &self,
-        build: impl FnOnce(&MapSceneSources) -> Result<Vec<u8>, DomainError>,
-    ) -> Result<Vec<u8>, DomainError> {
+    /// The published artifact, if one is there and still valid.
+    pub(super) fn cached(&self) -> Result<Option<Vec<u8>>, DomainError> {
         let validate = match self.request {
             MapAssetRequest::Scene => validate_map_scene,
             MapAssetRequest::LightProbes => validate_map_light_probes,
         };
-        if let Some(bytes) = self.entry.read(|bytes| validate(bytes).is_ok())? {
+        self.entry.read(|bytes| validate(bytes).is_ok())
+    }
+
+    fn load_with(
+        &self,
+        build: impl FnOnce(&MapSceneSources) -> Result<Vec<u8>, DomainError>,
+    ) -> Result<Vec<u8>, DomainError> {
+        if let Some(bytes) = self.cached()? {
             return Ok(bytes);
         }
         let bytes = build(&self.sources)?;

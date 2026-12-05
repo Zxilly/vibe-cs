@@ -450,6 +450,7 @@ fn surface() -> SurfaceMaterial {
         alpha: AlphaMode::Opaque,
         opacity: 1.0,
         two_sided: false,
+        dont_flip_backface_normals: false,
         no_shadow_cast: false,
         alpha_edge_strength: None,
         uv_model_scale_axes: [None; 2],

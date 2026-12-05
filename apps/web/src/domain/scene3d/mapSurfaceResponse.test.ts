@@ -135,8 +135,10 @@ it('uses foliage albedo without uploading a transmission sheet and binds authore
   const batch = { ...scene.batches[0]!, colors: new Uint8Array([255, 128, 255, 255]) };
   const base = { ...scene.materials[0]!, surfaceLayers: [] };
   const effects: MapMaterialEffects = {
-    foliage: { transmissiveTexture: 12, useAlbedoForTransmissive: true, backfaceNdotl: true,
-      noiseMap: 13, wind: { mode: 'sway', sway: [0.25, 1, 1, 1], flutter: [0.25, 1, 1, 1] } },
+    foliage: {
+      noiseMap: 13, wind: { mode: 'sway', sway: [0.25, 1, 1, 1], flutter: [0.25, 1, 1, 1] },
+    },
+    transmissive: { texture: 12, useAlbedo: true },
   };
   const defines = {};
   const uploaded: number[] = [];
@@ -146,7 +148,7 @@ it('uses foliage albedo without uploading a transmission sheet and binds authore
     new Set(), defines, (index) => { uploaded.push(index); return volume; });
   expect(uploaded).toEqual([13]);
   expect(defines).toMatchObject({
-    MAP_FOLIAGE_TRANSMISSIVE: '', MAP_FOLIAGE_TRANSMISSIVE_ALBEDO: '', MAP_FOLIAGE_WIND: '', MAP_FOLIAGE_SWAY: '',
+    MAP_TRANSMISSIVE: '', MAP_TRANSMISSIVE_ALBEDO: '', MAP_FOLIAGE_WIND: '', MAP_FOLIAGE_SWAY: '',
   });
   expect(uniforms['foliageWindNoise']?.value).toBe(volume);
   const defaultDefines = {};

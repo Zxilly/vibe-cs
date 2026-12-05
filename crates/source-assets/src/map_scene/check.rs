@@ -378,9 +378,9 @@ fn check_material(material: &Material, textures: &[Texture], lightmaps: &[usize]
         slot(&index, Slot::ColourOrMask)?;
     }
     if let Some(index) = effects
-        .foliage
+        .transmissive
         .as_ref()
-        .and_then(|effect| effect.transmissive_texture)
+        .and_then(|effect| effect.texture)
     {
         slot(&index, Slot::Colour)?;
     }

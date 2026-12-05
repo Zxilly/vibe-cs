@@ -142,6 +142,10 @@ pub(super) enum Alpha {
 
 #[derive(Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent material switches"
+)]
 pub(super) struct Material {
     /// sRGB base colour, layer 1 of a blend; absent means white, the colour
     /// coming from the tints.
@@ -156,6 +160,8 @@ pub(super) struct Material {
     pub(super) alpha_cutoffs: Vec<f32>,
     pub(super) opacity: f32,
     pub(super) two_sided: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(super) dont_flip_backface_normals: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(super) no_shadow_cast: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]

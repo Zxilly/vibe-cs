@@ -54,9 +54,9 @@ function bindMaterialEffects(
     uniforms['selfIllumScroll'] = { value: emission.scrollSpeed };
   }
 
+  bindFoliageShading(material, batch, texture, defines, uniforms);
   const foliage = effects.foliage;
   if (foliage == null) return;
-  bindFoliageShading(material, batch, texture, defines, uniforms);
   if (foliage.wind === null || foliage.noiseMap === null || batch.colors === null || windVolume === undefined) return;
   defines['MAP_FOLIAGE_WIND'] = '';
   uniforms['foliageWindNoise'] = { value: windVolume(foliage.noiseMap) };
@@ -591,7 +591,7 @@ vec3 shadeMappedSurface(vec3 albedo, vec3 normal, float metalness) {
   #ifdef MAP_WETNESS
     result += diffuse * sunColor * sunVisibility * (mapPuddleDiffuse(ambientNormal, mappedNormal, sunDirection, puddleScattering) - noL);
   #endif
-  #ifdef MAP_FOLIAGE_TRANSMISSIVE
+  #ifdef MAP_TRANSMISSIVE
     vec3 localTransmitted = vec3(0.0);
   #endif
   #ifdef MAP_BAKED_LOCAL_LIGHTS
@@ -599,12 +599,12 @@ vec3 shadeMappedSurface(vec3 albedo, vec3 normal, float metalness) {
       #ifdef MAP_WETNESS
         , ambientNormal, puddleScattering
       #endif
-      #ifdef MAP_FOLIAGE_TRANSMISSIVE
+      #ifdef MAP_TRANSMISSIVE
         , normal, localTransmitted
       #endif
     );
   #endif
-  #ifdef MAP_FOLIAGE_TRANSMISSIVE
+  #ifdef MAP_TRANSMISSIVE
     result += mapFoliageTransmission(albedo, normal, light.a, localTransmitted);
   #endif
   return result;

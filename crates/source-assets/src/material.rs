@@ -51,12 +51,18 @@ pub(crate) struct SelfIllumParams<T> {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub(crate) struct TransmissiveParams<T> {
+    pub(crate) texture: Option<T>,
+    pub(crate) use_albedo: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) disable_shadows: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub(crate) struct FoliageParams<T> {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) surface: Option<surface::FoliageSurface>,
-    pub(crate) transmissive_texture: Option<T>,
-    pub(crate) use_albedo_for_transmissive: bool,
-    pub(crate) backface_ndotl: bool,
     pub(crate) noise_map: Option<T>,
     pub(crate) wind: Option<FoliageWind>,
 }
@@ -175,6 +181,7 @@ pub(crate) struct SurfaceMaterial {
     /// Multiplier of the texture alpha in the blending modes.
     pub(crate) opacity: f32,
     pub(crate) two_sided: bool,
+    pub(crate) dont_flip_backface_normals: bool,
     pub(crate) no_shadow_cast: bool,
     pub(crate) alpha_edge_strength: Option<f32>,
     pub(crate) uv_model_scale_axes: [Option<usize>; 2],
@@ -379,6 +386,7 @@ fn classify(data: &Kv3Value) -> Result<ResolvedMaterial> {
     } else {
         surface::layers(shader, &params, blend.as_ref(), uv_scale, uv_offset)?
     };
+    let two_sided = params.flag("F_RENDER_BACKFACES")?;
     Ok(ResolvedMaterial::Surface(Box::new(SurfaceMaterial {
         surface_layers,
         tint: tint(shader, &params, layered)?,
@@ -391,7 +399,8 @@ fn classify(data: &Kv3Value) -> Result<ResolvedMaterial> {
             && params.integer("m_intParams", "g_nUVSet1")? == 2,
         alpha,
         opacity,
-        two_sided: params.flag("F_RENDER_BACKFACES")?,
+        two_sided,
+        dont_flip_backface_normals: two_sided && params.flag("F_DONT_FLIP_BACKFACE_NORMALS")?,
         no_shadow_cast: params.flag("F_DO_NOT_CAST_SHADOWS")?,
         alpha_edge_strength,
         uv_model_scale_axes,
@@ -432,6 +441,7 @@ fn water_surface(shader: &str, params: &Params<'_>) -> Result<SurfaceMaterial> {
         alpha: AlphaMode::Blend,
         opacity: 1.0,
         two_sided: false,
+        dont_flip_backface_normals: false,
         no_shadow_cast: false,
         alpha_edge_strength: None,
         uv_model_scale_axes: [None; 2],
@@ -676,6 +686,24 @@ impl<'a> Params<'a> {
         }))
     }
 
+    pub(crate) fn transmissive(&self, shader: &str) -> Result<Option<TransmissiveParams<String>>> {
+        if !matches!(shader, "csgo_foliage" | "csgo_complex")
+            || !self.flag("F_TRANSMISSIVE_BACKFACE_NDOTL")?
+        {
+            return Ok(None);
+        }
+        let use_albedo = self.flag("F_USE_ALBEDO_FOR_TRANSMISSIVE")?;
+        let texture = self.texture_path("g_tTransmissiveColor")?;
+        if !use_albedo && texture.is_none() {
+            return Ok(None);
+        }
+        Ok(Some(TransmissiveParams {
+            texture,
+            use_albedo,
+            disable_shadows: self.flag("F_DISABLE_TRANSMISSIVE_SHADOWS")?,
+        }))
+    }
+
     pub(crate) fn foliage(&self) -> Result<FoliageParams<String>> {
         let animation = self.integer("m_intParams", "F_VERTEX_ANIMATION")?;
         let wind = if self.flag("F_FOLIAGE_ANIMATION")? {
@@ -696,9 +724,6 @@ impl<'a> Params<'a> {
         };
         Ok(FoliageParams {
             surface: surface::foliage(self)?,
-            transmissive_texture: self.texture_path("g_tTransmissiveColor")?,
-            use_albedo_for_transmissive: self.flag("F_USE_ALBEDO_FOR_TRANSMISSIVE")?,
-            backface_ndotl: self.flag("F_TRANSMISSIVE_BACKFACE_NDOTL")?,
             noise_map: self.texture_path("g_tNoiseMap")?,
             wind,
         })
@@ -972,6 +997,7 @@ mod tests {
                 alpha: AlphaMode::Opaque,
                 opacity: 1.0,
                 two_sided: false,
+                dont_flip_backface_normals: false,
                 no_shadow_cast: false,
                 alpha_edge_strength: None,
                 uv_model_scale_axes: [None; 2],

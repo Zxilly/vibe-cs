@@ -8,11 +8,23 @@ import { bindFoliageProbes } from './mapFoliageShading';
 import { createSurfaceMaterial, type SurfacePass } from './mapSceneMaterials';
 
 const foliage: NonNullable<MapMaterialEffects['foliage']> = {
-  transmissiveTexture: 1, useAlbedoForTransmissive: false, backfaceNdotl: true, noiseMap: null, wind: null,
-  surface: { normalRoughness: [1.2, 1.24, 1.5], flipBackfaceNormals: false, disableTransmissiveShadows: true },
+  noiseMap: null, wind: null,
+  surface: { normalRoughness: [1.2, 1.24, 1.5] },
 };
 
-function compile(lighting: 'lightmap' | 'probe', effect: NonNullable<MapMaterialEffects['foliage']> | null, twoSided = true) {
+const transmissive: NonNullable<MapMaterialEffects['transmissive']> = {
+  texture: 1, useAlbedo: false, disableShadows: true,
+};
+
+function compile(
+  lighting: 'lightmap' | 'probe',
+  effect: NonNullable<MapMaterialEffects['foliage']> | null,
+  twoSided = true,
+  options: {
+    readonly transmissive?: NonNullable<MapMaterialEffects['transmissive']> | null;
+    readonly dontFlipBackfaceNormals?: boolean;
+  } = {},
+) {
   const scene = decodeMapScene(mockMapScene());
   const batch = { ...scene.batches[0]!, material: 0, overlay: false,
     light: new Uint8Array(4), lightmapUvs: lighting === 'lightmap' ? new Uint16Array(2) : null };
@@ -20,11 +32,13 @@ function compile(lighting: 'lightmap' | 'probe', effect: NonNullable<MapMaterial
   const probes = mapActorProbeUniforms();
   const texture = vi.fn(() => white);
   const source = scene.materials[0]!;
+  const transmissiveEffect = options.transmissive !== undefined ? options.transmissive : (effect === null ? null : transmissive);
+  const dontFlipBackfaceNormals = options.dontFlipBackfaceNormals ?? (effect !== null);
   const pass: SurfacePass = {
-    textures: scene.textures, materials: [{ ...source, blend: null, twoSided, alpha: 'cutout',
+    textures: scene.textures, materials: [{ ...source, blend: null, twoSided, dontFlipBackfaceNormals, alpha: 'cutout',
       surfaceLayers: [{ normalRoughness: 0, normalUv: [1, 0, 0, 0, 1, 0], normalUvSet: 1,
         occlusion: null, occlusionChannel: 'r', occlusionUv: [1, 0, 0, 0, 1, 0], occlusionUvSet: 1 }],
-      response: { ...source.response!, effects: { foliage: effect } } }],
+      response: { ...source.response!, effects: { foliage: effect, transmissive: transmissiveEffect } } }],
     texture, white, fullMask: white, whiteOcclusion: new Set(),
     uniforms: { ...bindFoliageProbes(probes), directionalMap: { value: white }, mapBrdf: { value: white },
       mapLocalLightData: { value: white } },
@@ -41,14 +55,28 @@ function compile(lighting: 'lightmap' | 'probe', effect: NonNullable<MapMaterial
 describe('foliage surface programs', () => {
   it('binds the authored response and analytic environment lobe on lightmapped cutouts', () => {
     const { defines, uniforms, texture } = compile('lightmap', foliage);
-    expect(defines).toMatchObject({ MAP_FOLIAGE_KEEP_BACKFACE_NORMAL: '', MAP_FOLIAGE_BAKED_TRANSMISSIVE_SHADOWS: '',
-      MAP_FOLIAGE_TRANSMISSIVE: '', MAP_LOCAL_REFLECTION: '' });
+    expect(defines).toMatchObject({ MAP_KEEP_BACKFACE_NORMAL: '', MAP_BAKED_TRANSMISSIVE_SHADOWS: '',
+      MAP_TRANSMISSIVE: '', MAP_LOCAL_REFLECTION: '' });
     expect(defines).not.toHaveProperty('MAP_ENVIRONMENT_BRDF');
     expect(defines).not.toHaveProperty('MAP_DIRECTIONAL_LIGHTMAP');
     expect(defines).not.toHaveProperty('MAP_PIXEL_PROBES');
     expect(uniforms['foliageNormalRoughness']?.value).toEqual([1.2, 1.24, 1.5]);
     expect(texture).toHaveBeenCalledWith(0, false);
     expect(texture).toHaveBeenCalledWith(1, true);
+  });
+
+  it('supports shared transmissive shading and non-flipped backface normals on non-foliage materials', () => {
+    const complex = compile('probe', null, true, { transmissive, dontFlipBackfaceNormals: true });
+    expect(complex.defines).toMatchObject({
+      MAP_KEEP_BACKFACE_NORMAL: '', MAP_TRANSMISSIVE: '', MAP_BAKED_TRANSMISSIVE_SHADOWS: '', MAP_PIXEL_PROBES: '',
+    });
+    expect(complex.defines).not.toHaveProperty('MAP_FOLIAGE_SURFACE');
+    expect(complex.fragment).toContain('sampleDirectionalActorProbe(mapWorldPosition(), -normal)');
+    expect(complex.fragment).toContain('mapFoliageTransmission(albedo, normal, light.a, localTransmitted)');
+    // A non-foliage two-sided surface that keeps its front normal without transmission keeps baked vertex light.
+    const keepNormal = compile('probe', null, true, { transmissive: null, dontFlipBackfaceNormals: true });
+    expect(keepNormal.defines).toHaveProperty('MAP_KEEP_BACKFACE_NORMAL');
+    expect(keepNormal.defines).not.toHaveProperty('MAP_PIXEL_PROBES');
   });
 
   it('shares the renderer’s directional probe uniforms on probe-lit foliage', () => {
@@ -74,7 +102,7 @@ describe('foliage surface programs', () => {
 
   it('passes the run-time lights’ transmitted light into the foliage transmission', () => {
     const { defines, fragment } = compile('lightmap', foliage);
-    expect(defines).toHaveProperty('MAP_FOLIAGE_TRANSMISSIVE');
+    expect(defines).toHaveProperty('MAP_TRANSMISSIVE');
     expect(defines).toHaveProperty('MAP_BAKED_LOCAL_LIGHTS');
     const localLights = fragment.indexOf('void mapBakedLocalLights(');
     expect(localLights).toBeGreaterThan(-1);

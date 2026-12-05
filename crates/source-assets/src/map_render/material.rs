@@ -8,10 +8,14 @@ use crate::{
         Affine, Blend, Detail, DetailMode, Glass, MapMaterialResponse, Parallax, ParallaxLayer,
     },
     material::{
-        FoliageParams, Params as VmatParams, SelfIllumParams, WaterFoamCausticsParams,
-        water_foam_caustics,
+        FoliageParams, Params as VmatParams, SelfIllumParams, TransmissiveParams,
+        WaterFoamCausticsParams, water_foam_caustics,
     },
 };
+
+fn none<T>() -> Option<T> {
+    None
+}
 
 /// Additional Source 2 material responses and their texture slots.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -19,6 +23,8 @@ use crate::{
 pub(crate) struct MapMaterialEffects<T> {
     pub(crate) self_illum: Option<SelfIllumParams<T>>,
     pub(crate) foliage: Option<FoliageParams<T>>,
+    #[serde(default = "none", skip_serializing_if = "Option::is_none")]
+    pub(crate) transmissive: Option<TransmissiveParams<T>>,
     pub(crate) water_foam_caustics: Option<WaterFoamCausticsParams<T>>,
 }
 
@@ -30,6 +36,7 @@ impl MapMaterialEffects<String> {
             foliage: (shader == "csgo_foliage")
                 .then(|| params.foliage())
                 .transpose()?,
+            transmissive: params.transmissive(shader)?,
             water_foam_caustics: (shader == "csgo_water_fancy")
                 .then(|| water_foam_caustics(&params))
                 .transpose()?,
@@ -358,6 +365,7 @@ pub(super) fn projected(data: &Kv3Value) -> Option<(SurfaceMaterial, Option<[f32
             alpha,
             opacity: 1.0,
             two_sided: false,
+            dont_flip_backface_normals: false,
             no_shadow_cast: false,
             alpha_edge_strength: None,
             uv_model_scale_axes: [None; 2],
@@ -519,20 +527,28 @@ mod tests {
             println!("{path}: {effects:?}");
         }
         let tarp_path = "materials/models/props/de_mirage/bomb_site_tarp/bomb_site_tarp.vmat_c";
-        let tarp = read(tarp_path, &[&mirage, &game]).foliage.unwrap();
-        assert!(tarp.backface_ndotl && tarp.use_albedo_for_transmissive);
-        has_texture(&tarp.transmissive_texture, &[&mirage, &game]);
+        let tarp_effects = read(tarp_path, &[&mirage, &game]);
+        let tarp = tarp_effects.transmissive.unwrap();
+        assert!(tarp.use_albedo);
+        has_texture(&tarp.texture, &[&mirage, &game]);
         println!("{tarp_path}: {tarp:?}");
 
+        let cloth_path = "materials/models/props/de_mirage/hanging_cloth_a/hanging_cloth_a.vmat_c";
+        let cloth = read(cloth_path, &[&mirage, &game]).transmissive.unwrap();
+        assert!(cloth.use_albedo || cloth.texture.is_some());
+        println!("{cloth_path}: {cloth:?}");
+
         let palm_path = "materials/anubis/models/foliage/palm_frond.vmat_c";
-        let palm = read(palm_path, &[&anubis, &game]).foliage.unwrap();
-        assert!(palm.backface_ndotl && !palm.use_albedo_for_transmissive);
+        let palm_effects = read(palm_path, &[&anubis, &game]);
+        let palm = palm_effects.foliage.unwrap();
+        let palm_transmissive = palm_effects.transmissive.unwrap();
+        assert!(!palm_transmissive.use_albedo);
         assert!(matches!(
             palm.wind,
             Some(crate::material::FoliageWind::Sway { .. })
         ));
         has_texture(&palm.noise_map, &[&anubis, &game]);
-        has_texture(&palm.transmissive_texture, &[&anubis, &game]);
+        has_texture(&palm_transmissive.texture, &[&anubis, &game]);
         println!("{palm_path}: {palm:?}");
 
         let path = "materials/anubis/anubis_water_canal.vmat_c";

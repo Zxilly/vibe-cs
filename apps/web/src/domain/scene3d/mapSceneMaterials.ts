@@ -377,8 +377,13 @@ export function createSurfaceMaterial(batch: MapBatch, pass: SurfacePass, gridDi
   }
   const hasNormal = Object.keys(defines).some((name) => name.startsWith('SURFACE_NORMAL_') || name.startsWith('DETAIL_NORMAL_'));
   const foliage = 'MAP_FOLIAGE_SURFACE' in defines;
-  // Vertex light is baked along the front normal, so a two-sided back face samples the probes on its own side.
-  if ((foliage || data.twoSided) && batch.lightmapUvs === null && batch.light !== null
+  const transmissive = 'MAP_TRANSMISSIVE' in defines;
+  if (data.twoSided && data.dontFlipBackfaceNormals === true) {
+    define('MAP_KEEP_BACKFACE_NORMAL');
+  }
+  // Vertex light is baked along the front normal, so a two-sided back face (or transmissive back side) samples the probes.
+  if ((foliage || transmissive || (data.twoSided && data.dontFlipBackfaceNormals !== true))
+    && batch.lightmapUvs === null && batch.light !== null
     && 'actorProbeBoxCount' in pass.uniforms) {
     define('MAP_PIXEL_PROBES');
   }

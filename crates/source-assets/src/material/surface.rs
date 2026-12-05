@@ -19,8 +19,6 @@ pub(crate) struct FoliageSurface {
     pub(crate) normal_roughness: [f32; 3],
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) vertex_lighting: Option<[f32; 4]>,
-    pub(crate) flip_backface_normals: bool,
-    pub(crate) disable_transmissive_shadows: bool,
 }
 
 #[expect(
@@ -47,14 +45,11 @@ pub(super) fn foliage(params: &Params<'_>) -> Result<Option<FoliageSurface>> {
             params.number("g_fTextureRoughnessContrast", 1.0)?,
             params.number("g_fTextureRoughnessBrightness", 1.0)?,
         ],
-        flip_backface_normals: !params.flag("F_DONT_FLIP_BACKFACE_NORMALS")?,
-        disable_transmissive_shadows: params.flag("F_DISABLE_TRANSMISSIVE_SHADOWS")?,
     };
-    Ok((surface.normal_roughness != [1.0; 3]
-        || surface.vertex_lighting.is_some()
-        || !surface.flip_backface_normals
-        || surface.disable_transmissive_shadows)
-        .then_some(surface))
+    Ok(
+        (surface.normal_roughness != [1.0; 3] || surface.vertex_lighting.is_some())
+            .then_some(surface),
+    )
 }
 
 fn layer(
@@ -301,8 +296,6 @@ mod tests {
             Some(FoliageSurface {
                 vertex_lighting: None,
                 normal_roughness: [1.0, 1.242, 1.511],
-                flip_backface_normals: false,
-                disable_transmissive_shadows: true,
             })
         );
         assert_eq!(

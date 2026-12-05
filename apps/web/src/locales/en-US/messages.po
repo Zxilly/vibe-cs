@@ -3472,7 +3472,7 @@ msgstr "Map lighting assets are unavailable, so this clip cannot be previewed."
 msgid "地图底图不可用，当前仅显示选手之间的相对位置。"
 msgstr "Map image unavailable. Showing relative player positions."
 
-#: src/data/mapSceneBinary.ts:1432
+#: src/data/mapSceneBinary.ts:1439
 msgid "地图文件无效，请重新生成。"
 msgstr "The map file is invalid. Generate it again."
 

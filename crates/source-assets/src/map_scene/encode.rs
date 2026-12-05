@@ -887,6 +887,7 @@ impl Writer {
             alpha_cutoffs,
             opacity: surface.opacity,
             two_sided: surface.two_sided,
+            dont_flip_backface_normals: surface.dont_flip_backface_normals,
             no_shadow_cast: surface.no_shadow_cast,
             alpha_edge_strength: surface.alpha_edge_strength,
             two_texture,
@@ -924,7 +925,9 @@ impl Writer {
     ) -> Result<crate::map_render::material::MapMaterialEffects<usize>> {
         use crate::{
             map_render::material::MapMaterialEffects,
-            material::{FoliageParams, SelfIllumParams, WaterFoamCausticsParams},
+            material::{
+                FoliageParams, SelfIllumParams, TransmissiveParams, WaterFoamCausticsParams,
+            },
         };
         let self_illum = effects
             .self_illum
@@ -948,10 +951,6 @@ impl Writer {
             .map(|effect| -> Result<_> {
                 Ok(FoliageParams {
                     surface: effect.surface.clone(),
-                    transmissive_texture: self
-                        .optional_texture(effect.transmissive_texture.as_deref(), Slot::Colour)?,
-                    use_albedo_for_transmissive: effect.use_albedo_for_transmissive,
-                    backface_ndotl: effect.backface_ndotl,
                     noise_map: effect
                         .noise_map
                         .as_deref()
@@ -959,6 +958,17 @@ impl Writer {
                         .transpose()?
                         .flatten(),
                     wind: effect.wind.clone(),
+                })
+            })
+            .transpose()?;
+        let transmissive = effects
+            .transmissive
+            .as_ref()
+            .map(|effect| -> Result<_> {
+                Ok(TransmissiveParams {
+                    texture: self.optional_texture(effect.texture.as_deref(), Slot::Colour)?,
+                    use_albedo: effect.use_albedo,
+                    disable_shadows: effect.disable_shadows,
                 })
             })
             .transpose()?;
@@ -991,6 +1001,7 @@ impl Writer {
         Ok(MapMaterialEffects {
             self_illum,
             foliage,
+            transmissive,
             water_foam_caustics,
         })
     }

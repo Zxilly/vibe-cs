@@ -16,7 +16,7 @@ vec3 mappedSurfaceNormal(vec2 encoded, vec2 uv, vec3 n, vec3 dx, vec3 dy) {
   // Retain handedness on mirrored islands and on the back of a two-sided face.
   tangent *= sign(det) * inversesqrt(length2);
   float handedness = sign(det);
-  #ifdef MAP_FOLIAGE_KEEP_BACKFACE_NORMAL
+  #ifdef MAP_KEEP_BACKFACE_NORMAL
     handedness *= gl_FrontFacing ? 1.0 : -1.0;
   #endif
   vec3 bitangent = cross(n, tangent) * handedness;

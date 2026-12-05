@@ -11,27 +11,27 @@ export function bindFoliageShading(
   material: MapMaterial, batch: MapBatch, texture: (index: number, srgb: boolean) => Texture,
   defines: Record<string, string | number>, uniforms: Uniforms,
 ): void {
-  const foliage = material.response?.effects?.foliage;
-  if (foliage == null) return;
-  defines['MAP_FOLIAGE_SURFACE'] = '';
-  uniforms['foliageNormalRoughness'] = { value: foliage.surface?.normalRoughness ?? [1, 1, 1] };
-  const surface: FoliageSurface | undefined = foliage.surface ?? undefined;
-  const authored = surface?.vertexLighting;
-  if (authored !== undefined && (authored[0] !== 0 || authored[2] !== 0)) {
-    defines['MAP_FOLIAGE_VERTEX_LIGHTING'] = '';
-    uniforms['foliageVertexLighting'] = { value: authored };
+  const effects = material.response?.effects;
+  const foliage = effects?.foliage;
+  if (foliage != null) {
+    defines['MAP_FOLIAGE_SURFACE'] = '';
+    uniforms['foliageNormalRoughness'] = { value: foliage.surface?.normalRoughness ?? [1, 1, 1] };
+    const surface: FoliageSurface | undefined = foliage.surface ?? undefined;
+    const authored = surface?.vertexLighting;
+    if (authored !== undefined && (authored[0] !== 0 || authored[2] !== 0)) {
+      defines['MAP_FOLIAGE_VERTEX_LIGHTING'] = '';
+      uniforms['foliageVertexLighting'] = { value: authored };
+    }
   }
-  if (material.twoSided && foliage.surface?.flipBackfaceNormals === false) {
-    defines['MAP_FOLIAGE_KEEP_BACKFACE_NORMAL'] = '';
-  }
-  if (!foliage.backfaceNdotl || batch.light === null && batch.lightmapUvs === null) return;
-  if (foliage.useAlbedoForTransmissive) {
-    defines['MAP_FOLIAGE_TRANSMISSIVE_ALBEDO'] = '';
-  } else if (foliage.transmissiveTexture !== null) {
-    uniforms['foliageTransmissiveMap'] = { value: texture(foliage.transmissiveTexture, true) };
+  const transmissive = effects?.transmissive;
+  if (transmissive == null || batch.light === null && batch.lightmapUvs === null) return;
+  if (transmissive.useAlbedo) {
+    defines['MAP_TRANSMISSIVE_ALBEDO'] = '';
+  } else if (transmissive.texture !== null) {
+    uniforms['transmissiveMap'] = { value: texture(transmissive.texture, true) };
   } else return;
-  defines['MAP_FOLIAGE_TRANSMISSIVE'] = '';
-  if (foliage.surface?.disableTransmissiveShadows) defines['MAP_FOLIAGE_BAKED_TRANSMISSIVE_SHADOWS'] = '';
+  defines['MAP_TRANSMISSIVE'] = '';
+  if (transmissive.disableShadows) defines['MAP_BAKED_TRANSMISSIVE_SHADOWS'] = '';
 }
 
 /** Lightmapped foliage reads isotropic irradiance. Probe-lit foliage can sample both sides. */
@@ -46,13 +46,6 @@ export function bindFoliageProbes(probes: MapActorProbeUniforms): Uniforms {
 export const FOLIAGE_NORMAL_GLSL = `
 #ifdef MAP_FOLIAGE_SURFACE
 uniform vec3 foliageNormalRoughness;
-vec3 mapFoliageNormal(vec3 facedNormal) {
-  #ifdef MAP_FOLIAGE_KEEP_BACKFACE_NORMAL
-    return facedNormal * (gl_FrontFacing ? 1.0 : -1.0);
-  #else
-    return facedNormal;
-  #endif
-}
 vec2 mapFoliageRoughness(vec2 roughness, vec3 geometricNormal) {
   vec3 x = dFdx(geometricNormal), y = dFdy(geometricNormal);
   float geometricRoughness = pow(clamp(max(dot(x, x), dot(y, y)), 0.0, 1.0), 0.333);
@@ -83,19 +76,19 @@ vec2 mapFoliageVertexResponse() {
 `;
 
 export const FOLIAGE_TRANSMISSION_GLSL = `
-#ifdef MAP_FOLIAGE_TRANSMISSIVE
-  #ifndef MAP_FOLIAGE_TRANSMISSIVE_ALBEDO
-    uniform sampler2D foliageTransmissiveMap;
+#ifdef MAP_TRANSMISSIVE
+  #ifndef MAP_TRANSMISSIVE_ALBEDO
+    uniform sampler2D transmissiveMap;
   #endif
 // localLight is the run-time lights' transmitted irradiance from mapLocalContribution.
 vec3 mapFoliageTransmission(vec3 albedo, vec3 normal, float bakedSun, vec3 localLight) {
-  #ifdef MAP_FOLIAGE_TRANSMISSIVE_ALBEDO
+  #ifdef MAP_TRANSMISSIVE_ALBEDO
     vec3 transmissiveColor = albedo;
   #else
-    vec3 transmissiveColor = texture2D(foliageTransmissiveMap, vMapUv).rgb * vTint.rgb;
+    vec3 transmissiveColor = texture2D(transmissiveMap, vMapUv).rgb * vTint.rgb;
   #endif
   float backlit = max(0.0, dot(-normal, sunDirection));
-  #ifndef MAP_FOLIAGE_BAKED_TRANSMISSIVE_SHADOWS
+  #ifndef MAP_BAKED_TRANSMISSIVE_SHADOWS
     bakedSun = mapSunVisibility(bakedSun, backlit, normal);
   #endif
   vec3 light = backlit * sunColor * bakedSun + localLight;

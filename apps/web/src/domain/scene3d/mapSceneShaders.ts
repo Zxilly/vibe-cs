@@ -461,10 +461,18 @@ vec3 mapFaceNormal() {
 vec3 mapNormal() {
   #ifdef MAP_VERTEX_NORMAL
     if (dot(vMapVertexNormal, vMapVertexNormal) > 1e-6) {
-      return normalize(vMapVertexNormal) * (gl_FrontFacing ? 1.0 : -1.0);
+      #ifdef MAP_KEEP_BACKFACE_NORMAL
+        return normalize(vMapVertexNormal);
+      #else
+        return normalize(vMapVertexNormal) * (gl_FrontFacing ? 1.0 : -1.0);
+      #endif
     }
   #endif
-  return mapFaceNormal();
+  #ifdef MAP_KEEP_BACKFACE_NORMAL
+    return mapFaceNormal() * (gl_FrontFacing ? 1.0 : -1.0);
+  #else
+    return mapFaceNormal();
+  #endif
 }
 vec3 mapWorldPosition() {
   #ifdef MAP_WORLD_VIEW
@@ -1159,11 +1167,11 @@ vec3 mapLocalContribution(vec3 normal, float roughness, vec3 f0, vec3 albedo
   #ifdef MAP_WETNESS
     , vec3 ambientNormal, float puddleScattering
   #endif
-  #ifdef MAP_FOLIAGE_TRANSMISSIVE
+  #ifdef MAP_TRANSMISSIVE
     , vec3 transmissiveNormal, out vec3 transmitted
   #endif
 ) {
-  #ifdef MAP_FOLIAGE_TRANSMISSIVE
+  #ifdef MAP_TRANSMISSIVE
     transmitted = vec3(0.0);
   #endif
   if (mapLocalLightCount == 0) return vec3(0.0);
@@ -1180,7 +1188,7 @@ vec3 mapLocalContribution(vec3 normal, float roughness, vec3 f0, vec3 albedo
       ambientNormal, puddleScattering,
     #endif
     shadow, diffuse, specular
-    #ifdef MAP_FOLIAGE_TRANSMISSIVE
+    #ifdef MAP_TRANSMISSIVE
       , transmissiveNormal, transmitted
     #endif
   );
@@ -1366,9 +1374,6 @@ export const FRAGMENT_OUTPUT = `
       #else
         vec3 normal = mapNormal();
       #endif
-      #ifdef MAP_FOLIAGE_SURFACE
-        normal = mapFoliageNormal(normal);
-      #endif
       float metalness = 0.0;
       #ifdef MAP_METALNESS
         #ifdef MAP_METALNESS_TEXTURE
@@ -1411,7 +1416,7 @@ export const FRAGMENT_OUTPUT = `
         #else
           outgoingLight *= light.rgb + sunColor * lambert * sunVisibility + pointLight;
         #endif
-        #ifdef MAP_FOLIAGE_TRANSMISSIVE
+        #ifdef MAP_TRANSMISSIVE
           vec3 localTransmitted = vec3(0.0);
         #endif
         #ifdef MAP_BAKED_LOCAL_LIGHTS
@@ -1421,12 +1426,12 @@ export const FRAGMENT_OUTPUT = `
           #endif
           outgoingLight += mapLocalContribution(normal, 0.5, mix(vec3(mapReflectance), diffuseColor.rgb, metalness),
             localDiffuse
-            #ifdef MAP_FOLIAGE_TRANSMISSIVE
+            #ifdef MAP_TRANSMISSIVE
               , normal, localTransmitted
             #endif
           );
         #endif
-        #ifdef MAP_FOLIAGE_TRANSMISSIVE
+        #ifdef MAP_TRANSMISSIVE
           outgoingLight += mapFoliageTransmission(diffuseColor.rgb, normal, light.a, localTransmitted);
         #endif
       #endif

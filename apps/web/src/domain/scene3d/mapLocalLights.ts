@@ -416,13 +416,13 @@ void mapBakedLocalLights(
     vec3 ambientNormal, float puddleScattering,
   #endif
   vec4 directShadowMask, out vec3 diffuse, out vec3 specular
-  #ifdef MAP_FOLIAGE_TRANSMISSIVE
+  #ifdef MAP_TRANSMISSIVE
     , vec3 transmissiveNormal, out vec3 transmitted
   #endif
 ) {
   diffuse = vec3(0.0);
   specular = vec3(0.0);
-  #ifdef MAP_FOLIAGE_TRANSMISSIVE
+  #ifdef MAP_TRANSMISSIVE
     transmitted = vec3(0.0);
   #endif
   float noV = clamp(dot(normal, viewDirection), 0.0, 1.0);
@@ -464,7 +464,7 @@ void mapBakedLocalLights(
     }
     if (all(equal(cookie, vec3(0.0)))) continue;
     float noL = clamp(dot(normal, lightDir), 0.0, 1.0);
-    #ifdef MAP_FOLIAGE_TRANSMISSIVE
+    #ifdef MAP_TRANSMISSIVE
       // AddTransmissiveLight runs for every light and is not under the diffuse gate.
       transmitted += colour.rgb * cookie
         * (attenuation * visibility * weight * clamp(-dot(transmissiveNormal, lightDir), 0.0, 1.0));

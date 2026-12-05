@@ -244,16 +244,16 @@ export interface MapMaterialEffects {
     readonly surface?: {
       readonly normalRoughness: Triple;
       readonly vertexLighting?: Quad;
-      readonly flipBackfaceNormals: boolean;
-      readonly disableTransmissiveShadows: boolean;
     } | null;
-    readonly transmissiveTexture: number | null;
-    readonly useAlbedoForTransmissive: boolean;
-    readonly backfaceNdotl: boolean;
     readonly noiseMap: number | null;
     readonly wind: { readonly mode: 'sway'; readonly sway: Quad; readonly flutter: Quad }
       | { readonly mode: 'noise'; readonly layers: readonly [FoliageNoise, FoliageNoise]; readonly useEnvWind: boolean }
       | null;
+  } | null;
+  readonly transmissive?: {
+    readonly texture: number | null;
+    readonly useAlbedo: boolean;
+    readonly disableShadows?: boolean;
   } | null;
   readonly waterFoamCaustics?: {
     readonly foamTexture: number | null;
@@ -350,6 +350,7 @@ export interface MapMaterial {
   readonly alphaCutoffs?: readonly number[];
   readonly opacity: number;
   readonly twoSided: boolean;
+  readonly dontFlipBackfaceNormals?: boolean;
   readonly noShadowCast?: boolean;
   readonly alphaEdgeStrength?: number;
   readonly twoTexture?: { readonly texture: number; readonly primaryUv: MapAffine; readonly secondaryUv: MapAffine; readonly offsetRate: Pair | null };
@@ -1089,14 +1090,9 @@ function decode(buffer: ArrayBuffer): DecodedMapScene {
           surface: optional(foliage['surface'] ?? null, (entry) => {
             const surface = object(entry);
             return { normalRoughness: triple(surface['normalRoughness']),
-              ...(surface['vertexLighting'] == null ? {} : { vertexLighting: quad(surface['vertexLighting']) }),
-              flipBackfaceNormals: flag(surface['flipBackfaceNormals']),
-              disableTransmissiveShadows: flag(surface['disableTransmissiveShadows']) };
+              ...(surface['vertexLighting'] == null ? {} : { vertexLighting: quad(surface['vertexLighting']) }) };
           }),
-          transmissiveTexture: optional(foliage['transmissiveTexture'], colourIndex),
           noiseMap: optional(foliage['noiseMap'], (index) => within(index, 0, foliageVolumes.length - 1)),
-          useAlbedoForTransmissive: flag(foliage['useAlbedoForTransmissive']),
-          backfaceNdotl: flag(foliage['backfaceNdotl']),
           wind: optional(foliage['wind'], (entry) => {
             const wind = object(entry);
             const mode = member(['sway', 'noise'] as const, wind['mode']);
@@ -1107,6 +1103,16 @@ function decode(buffer: ArrayBuffer): DecodedMapScene {
             }) };
           }),
         };
+      }),
+      ...(effects['transmissive'] === undefined ? {} : {
+        transmissive: optional(effects['transmissive'], (entry) => {
+          const transmissive = object(entry);
+          return {
+            texture: optional(transmissive['texture'] ?? null, colourIndex),
+            useAlbedo: flag(transmissive['useAlbedo']),
+            ...(transmissive['disableShadows'] === undefined ? {} : { disableShadows: flag(transmissive['disableShadows']) }),
+          };
+        }),
       }),
       waterFoamCaustics: optional(effects['waterFoamCaustics'], (entry) => {
         const effect = object(entry);
@@ -1178,6 +1184,7 @@ function decode(buffer: ArrayBuffer): DecodedMapScene {
       alphaCutoffs,
       opacity: finite(material['opacity']),
       twoSided: flag(material['twoSided']),
+      ...(material['dontFlipBackfaceNormals'] === undefined ? {} : { dontFlipBackfaceNormals: flag(material['dontFlipBackfaceNormals']) }),
       ...(material['noShadowCast'] === undefined ? {} : { noShadowCast: flag(material['noShadowCast']) }),
       ...(material['alphaEdgeStrength'] === undefined ? {} : finites(material, 'alphaEdgeStrength')),
       ...(material['twoTexture'] === undefined ? {} : { twoTexture: (() => {

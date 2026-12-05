@@ -94,9 +94,9 @@ fn further_textures(batch: &MapRenderBatch) -> impl Iterator<Item = Further<'_>>
         .filter_map(|effect| effect.mask_texture.as_deref())
         .map(|name| (name, DATA_EDGE, Slot::ColourOrMask));
     let transmission = effects
-        .foliage
+        .transmissive
         .iter()
-        .filter_map(|effect| effect.transmissive_texture.as_deref())
+        .filter_map(|effect| effect.texture.as_deref())
         .map(|name| colour(name, DATA_EDGE));
     layer_textures(&batch.surface)
         .into_iter()

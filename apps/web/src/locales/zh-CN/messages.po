@@ -3471,7 +3471,7 @@ msgstr "地图光照资源不可用，无法预演此片段。"
 msgid "地图底图不可用，当前仅显示选手之间的相对位置。"
 msgstr "地图底图不可用，当前仅显示选手之间的相对位置。"
 
-#: src/data/mapSceneBinary.ts:1432
+#: src/data/mapSceneBinary.ts:1439
 msgid "地图文件无效，请重新生成。"
 msgstr "地图文件无效，请重新生成。"
 

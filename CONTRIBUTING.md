@@ -4,7 +4,7 @@ Keep changes focused on one vertical capability and preserve the dependency dire
 
 ## Expectations
 
-- Run `scripts/check.ps1` before opening a change for review.
+- Run `pnpm check` before opening a change for review.
 - Add behavior tests with production changes; long-running integrations must have a deterministic fake adapter.
 - Do not invoke a shell to run external tools. Build a program and argument list explicitly.
 - Never log access tokens, API keys, passwords, or complete signed URLs.
@@ -56,7 +56,7 @@ continue to shape the generated TypeScript. It also enables `no-serde-warnings`:
 deserializers and strict `deny_unknown_fields` validation do not change the TypeScript shape, and
 `ts-rs` otherwise prints compiler-like diagnostics for those unsupported attributes. Do not remove
 the Serde validation attributes to silence the generator. Run
-`scripts/check-ts-binding-config.ps1` to verify that every binding-producing crate resolves the
+`pnpm check:ts-bindings` to verify that every binding-producing crate resolves the
 shared quiet configuration; the full local check and CI both enforce it.
 
 ## Commit messages

@@ -28,18 +28,18 @@ jobs:
           cache: pnpm
       - uses: Swatinem/rust-cache@v2.9.3
       - run: pnpm install --frozen-lockfile
-      - run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/bootstrap-ffmpeg-sdk.ps1
+      - run: node scripts/bootstrap-ffmpeg-sdk.mjs
       - run: powershell -NoProfile -ExecutionPolicy Bypass -File vendor/demoparser/verify-manifest.ps1
       - run: cargo test --manifest-path vendor/demoparser/parser/Cargo.toml --lib
       - run: cargo test --manifest-path vendor/demoparser/csgoproto/Cargo.toml
       - run: cargo check --manifest-path vendor/demoparser/parser/Cargo.toml --all-targets
         env:
           RUSTFLAGS: -D warnings
-      - run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/check-rust-format.ps1
+      - run: node scripts/check-rust-format.mjs
       - name: ts-rs binding configuration is accurate and quiet
-        run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/check-ts-binding-config.ps1
+        run: node scripts/check-ts-binding-config.mjs
       - name: generate TypeScript bindings with one Windows writer
-        run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/generate-ts-bindings.ps1
+        run: node scripts/generate-ts-bindings.mjs
       - name: wire types are in step with the Rust
         shell: bash
         run: |
@@ -82,7 +82,7 @@ jobs:
           node-version: 26.12.1
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/bootstrap-ffmpeg-sdk.ps1
+      - run: node scripts/bootstrap-ffmpeg-sdk.mjs
       - run: cargo test -p vibe-cs-agent
       - run: pnpm demo-worker:sidecar
       - run: cargo test -p vibe-cs-desktop published_demo_worker_matches_the_build_manifest -- --ignored --nocapture

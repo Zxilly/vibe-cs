@@ -27,13 +27,13 @@ crates/
 
 ## Development
 
-Development uses Rust 1.99.1, Node.js 26.12.1, pnpm 12.15.0, and PowerShell on Windows.
+Development uses Rust 1.99.1, Node.js 26.12.1, and pnpm 12.15.0 on Windows.
 Install the Tauri platform prerequisites before starting the desktop host.
 
-```powershell
+```bash
 corepack pnpm install
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts/bootstrap-ffmpeg-sdk.ps1
-pnpm demo-worker:sidecar
+corepack pnpm ffmpeg:bootstrap
+corepack pnpm demo-worker:sidecar
 ```
 
 Start the native desktop development host, or build an installer:
@@ -92,8 +92,8 @@ only returns a validated download page; it never downloads or executes an update
 
 ## Quality gates
 
-```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts/check-rust-format.ps1
+```bash
+corepack pnpm check:rust-format
 cargo check --workspace --all-targets
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace

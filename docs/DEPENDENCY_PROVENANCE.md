@@ -64,7 +64,7 @@ The desktop build links the LGPL shared FFmpeg 8.1.3 SDK from
 - reported version: `n8.1.3-9-g29e619e767-20260930`
 - SHA-256: `3e47bda1607740550141e37c0e49d1e5182b34699f15adfd137ee266d346811a`
 
-`scripts/bootstrap-ffmpeg-sdk.ps1` verifies the archive against the release's
+`scripts/bootstrap-ffmpeg-sdk.mjs` verifies the archive against the release's
 checksum manifest, installs its headers and import/shared libraries under
 `.deps/ffmpeg`, and removes the bundled command-line executables. BtbN retains
 month-end builds for two years; ordinary daily build tags expire after 14 days.

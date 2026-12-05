@@ -8,7 +8,6 @@ default = []
 upstream-fixture-tests = []
 
 [dependencies]
-bitter = "0.9.1"
 prost = "0.14.4"
 snap = "1.1.2"
 ahash = "0.8.12"

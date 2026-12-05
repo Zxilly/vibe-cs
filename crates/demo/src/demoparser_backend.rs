@@ -115,6 +115,8 @@ pub(crate) fn analyze_fast(
         parse_ents: true,
         parse_projectiles: false,
         parse_grenades: false,
+        parse_weapons: false,
+        vector_props_as_lists: false,
         only_header: true,
         only_convars: false,
         huffman_lookup_table: &huffman,
@@ -244,6 +246,8 @@ fn attach_selected_tick_rosters(
         parse_ents: true,
         parse_projectiles: false,
         parse_grenades: false,
+        parse_weapons: false,
+        vector_props_as_lists: false,
         only_header: true,
         only_convars: false,
         huffman_lookup_table: huffman,
@@ -728,6 +732,8 @@ fn variant_to_json(value: Variant) -> Value {
         Variant::Stickers(value) => serde_json::to_value(value).unwrap_or(Value::Null),
         Variant::InputHistory(value) => serde_json::to_value(value).unwrap_or(Value::Null),
         Variant::UserCmdSubtickMoves(value) => serde_json::to_value(value).unwrap_or(Value::Null),
+        Variant::List(value) => Value::Array(value.into_iter().map(variant_to_json).collect()),
+        Variant::Bytes(value) => Value::Array(value.into_iter().map(Value::from).collect()),
     }
 }
 

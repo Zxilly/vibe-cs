@@ -7,7 +7,7 @@ use crate::first_pass::read_bits::DemoParserError;
 use crate::first_pass::sendtables::Serializer;
 use crate::first_pass::stringtables::StringTable;
 use crate::first_pass::stringtables::UserInfo;
-use crate::first_pass::stringtables::{bounded_string_table_bytes, parse_userinfo};
+use crate::first_pass::stringtables::apply_full_packet_string_tables;
 use crate::maps::demo_cmd_type_from_int;
 
 use crate::second_pass::decoder::QfMapper;
@@ -296,26 +296,16 @@ impl<'a> FirstPassParser<'a> {
             Ok(list) => list,
             Err(_) => return Err(DemoParserError::MalformedMessage),
         };
-        if let Some(string_table) = full_packet.string_table {
-            for item in &string_table.tables {
-                if item.table_name() == "instancebaseline" {
-                    for i in &item.items {
-                        let k = i.str().parse::<u32>().unwrap_or(u32::MAX);
-                        let retained = bounded_string_table_bytes(i.data(), self.max_decompressed_frame_bytes, &self.string_table_budget)?;
-                        self.baselines.insert(k, retained);
-                    }
-                }
-                if item.table_name() == "userinfo" {
-                    for i in &item.items {
-                        let retained = bounded_string_table_bytes(i.data(), self.max_decompressed_frame_bytes, &self.string_table_budget)?;
-                        if let Ok(player) = parse_userinfo(&retained) {
-                            if player.steamid != 0 {
-                                self.stringtable_players.insert(player.userid, player);
-                            }
-                        }
-                    }
-                }
-            }
+        if let Some(snapshot) = &full_packet.string_table {
+            apply_full_packet_string_tables(
+                snapshot,
+                &mut self.string_tables,
+                &mut self.baselines,
+                &mut self.stringtable_players,
+                Some(&mut self.player_userids),
+                self.max_decompressed_frame_bytes,
+                &self.string_table_budget,
+            )?;
         }
         Ok(())
     }

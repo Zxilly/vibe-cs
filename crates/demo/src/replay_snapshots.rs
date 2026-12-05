@@ -186,6 +186,8 @@ pub(crate) fn read_player_snapshots(
         parse_ents: true,
         parse_projectiles: false,
         parse_grenades: false,
+        parse_weapons: false,
+        vector_props_as_lists: false,
         only_header: true,
         only_convars: false,
         huffman_lookup_table: &huffman,
@@ -812,6 +814,9 @@ pub(crate) fn finite_at(column: Option<&PropColumn>, index: usize) -> DemoResult
 pub(crate) fn string_at(column: Option<&PropColumn>, index: usize) -> Option<&str> {
     match column.and_then(|column| column.data.as_ref()) {
         Some(VarVec::String(values)) => values.get(index)?.as_deref(),
+        Some(VarVec::StrDict(dict)) => (index < dict.codes.len())
+            .then(|| dict.get(index))
+            .flatten(),
         _ => None,
     }
 }

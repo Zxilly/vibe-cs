@@ -4,21 +4,26 @@ This directory is a source-pinned vendor snapshot. It is not generated from the
 current upstream branch during a Vibe CS build.
 
 - Repository: <https://github.com/LaihoE/demoparser>
-- Audited commit: `45ca85aeac8fb0de9d385124d2c7fe0e7b8ff0c8` (2026-10-05)
-- Audit date: 2026-10-22
-- Latest published Python package: `demoparser2` 0.42.0 (2026-08-08). This source
-  snapshot includes ten subsequent upstream commits; it is not a newer published
-  package release.
+- Audited commit: `0f587c692e781d9aa4244660025c62d70e86d045` (2026-11-29)
+- Audit date: 2026-12-06
+- Latest published Python package: `demoparser2` 0.42.2 (2026-11-12). This source
+  snapshot includes twelve subsequent upstream commits; it is not a newer
+  published package release.
 - Vendored Rust package versions: `parser` 0.1.1 and `csgoproto` 0.1.5
 - License: MIT; see `LICENSE`. The upstream license text at the pinned commit
   retains placeholder copyright fields, so release/legal review is still
   required before redistribution.
 
-The upstream update corrects 14-bit network entity handles, sparse UserCmd delta
-baselines and button states, event-key decoding, and velocity sampling with tick
-filters. It also refreshes the committed protocol and cosmetic lookup tables.
-The previous `266a831f08b0264dd722b017a5c05d765206a7ed` source manifest was fully
-verified before the re-import; existing local resource guards were reapplied.
+The upstream update adds `fixed8` encoder decoding (CS2 build 14197), 64-bit
+`ResourceId_t` decoding, trailer-offset framing for cut-off recordings,
+persistent string-table tracking and entry decoding across FullPackets,
+post-FullPacket UserCmd delta-chain preservation, needed-props entity decoding
+(removing the `bitter` crate), dictionary-encoded string columns (`StrDict`),
+respawn/sparse-tick velocity fixes, `stamina` / `duck_override` / viewmodel
+mappings, `parse_weapons`, and opt-in `vector_props_as_lists`. The previous
+`45ca85aeac8fb0de9d385124d2c7fe0e7b8ff0c8` source manifest was verified before
+the re-import; existing local resource guards, fail-closed bit/skip checks,
+`EntityNames` string-table tracking, and replay patches were reapplied.
 
 ## Local replay flash capture
 
@@ -45,12 +50,12 @@ itself to avoid a circular digest.
 Run the checked-in verifier from the repository root before accepting or
 shipping a vendor change:
 
-```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File .\vendor\demoparser\verify-manifest.ps1
+```bash
+node vendor/demoparser/verify-manifest.mjs
 ```
 
 After reviewing an intentional change, regenerate the manifest with the same
-script and `-Update`. The script hashes every non-ignored regular file, including
+script and `--update`. The script hashes every non-ignored regular file, including
 itself, sorts complete `<sha256>  <slash-separated-path>` records using ordinal
 comparison, and hashes their UTF-8 (no BOM), LF-terminated body for
 `TREE_SHA256`. `MANIFEST.sha256`, any `Cargo.lock`, and any `target` directory
@@ -136,11 +141,14 @@ The following narrow changes are permitted in this snapshot:
     clear repeated baselines and restore nested interpolation/vector defaults;
     merging an empty protobuf message would otherwise retain the old values.
 18. Direct dependency requirements were updated to the stable crates.io versions
-    available on the audit date. Unused `bit_reverse`, `bytes`, `derive_more`,
-    `libc`, `proc-macro2`, and `rand` parser dependencies were removed. Atomic
-    budget operations use the Rust 1.99 `try_update` name. The obsolete velocity
-    column scans and cache wrappers were removed after upstream introduced its
-    per-player position history.
+    available on the audit date. Unused `bit_reverse`, `bitter`, `bytes`,
+    `derive_more`, `libc`, `proc-macro2`, and `rand` parser dependencies were
+    removed. Atomic budget operations use the Rust 1.99 `try_update` name.
+    `Bitreader::skip`, `Bitreader::skip_varint`, and `parse_paths_bounded`
+    enforce checked end-of-input bounds without `unsafe`, and needed-props
+    `compute_needed` includes local replay equipment, planting, flash, map-prop,
+    smoke-journal, and inferno fields. `StringTable` tracking also retains
+    `EntityNames` under the shared aggregate string-table budget.
 19. Velocity history retains only the identities sampled in the current player
     set. Replaced and disconnected identities are retired, so filtered event
     passes cannot accumulate a new cache entry for every historical SteamID.

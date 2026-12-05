@@ -18,11 +18,12 @@ the [official Three.js cleanup guide](https://threejs.org/manual/en/cleanup.html
 
 Vibe CS vendors the Rust parser packages from
 [`LaihoE/demoparser`](https://github.com/LaihoE/demoparser) at the immutable Git
-commit `45ca85aeac8fb0de9d385124d2c7fe0e7b8ff0c8`. The imported packages are
+commit `0f587c692e781d9aa4244660025c62d70e86d045`. The imported packages are
 `parser` 0.1.1 and `csgoproto` 0.1.5. This source revision follows the latest
-published Python release, `demoparser2` 0.42.0, and includes the subsequent CS2
-entity-handle, protocol, UTF-8 event and sparse UserCmd fixes. It is not a new
-published Python package version.
+published Python release, `demoparser2` 0.42.2, and includes the subsequent CS2
+`fixed8` / `ResourceId_t` decoding, cut-recording trailer framing, FullPacket
+string-table and UserCmd delta-chain fixes, and needed-props/dictionary-column
+optimizations. It is not a new published Python package version.
 
 The source is stored in `vendor/demoparser`. The import contains the required
 Rust sources, generated protocol/map modules, build metadata, documentation, and

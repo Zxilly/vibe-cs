@@ -1131,15 +1131,15 @@ mod baked_local_light_tests {
 
         type DecodeBlock = fn(&[u8], &mut [u32]);
         let store = Cs2AssetStore::open(std::env::var_os("VIBE_CS2_INSTALL").unwrap()).unwrap();
-        for (map, format, expected_barn, expected_omni) in [
-            ("de_train", Bc7, [16, 14, 4], [0; 3]),
-            ("de_nuke", Bc7, [7, 4, 3], [0; 3]),
-            ("de_overpass", Bc7, [6, 4, 2], [5, 3, 0]),
-            ("de_inferno", Bc5, [5, 0, 0], [1, 0, 0]),
-            ("de_ancient", Bc7, [5, 1, 0], [0; 3]),
-            ("de_anubis", Bc5, [1, 0, 0], [0; 3]),
-            ("de_mirage", Bc4, [0; 3], [0; 3]),
-            ("de_dust2", Bc7, [1, 1, 0], [0; 3]),
+        for (map, format, expected_barn, expected_omni, expected_unshadowed_barn) in [
+            ("de_train", Bc7, [16, 14, 4], [0; 3], 0),
+            ("de_nuke", Bc7, [7, 4, 3], [0; 3], 1),
+            ("de_overpass", Bc7, [6, 4, 2], [5, 3, 0], 0),
+            ("de_inferno", Bc5, [5, 0, 0], [1, 0, 0], 0),
+            ("de_ancient", Bc7, [5, 1, 0], [0; 3], 0),
+            ("de_anubis", Bc5, [1, 0, 0], [0; 3], 0),
+            ("de_mirage", Bc4, [0; 3], [0; 3], 0),
+            ("de_dust2", Bc7, [1, 1, 0], [0; 3], 0),
         ] {
             let package = VpkArchive::open(store.map_package_path(map).unwrap()).unwrap();
             let mut source = super::super::Packages(&[&package]);
@@ -1152,16 +1152,29 @@ mod baked_local_light_tests {
             let lights = baked_local_lights(&entities);
             let mut barn = [0; 3];
             let mut omni = [0; 3];
+            let mut unshadowed_barn = 0;
             for light in &lights {
-                let slot = usize::from(light.baked_shadow_index.unwrap() - 1);
-                match light.kind {
-                    BakedLocalLightKind::Barn => barn[slot] += 1,
-                    BakedLocalLightKind::Omni => omni[slot] += 1,
-                    other => panic!("{map}: unexpected {other:?}"),
+                match light.baked_shadow_index {
+                    Some(index) => {
+                        let slot = usize::from(index - 1);
+                        match light.kind {
+                            BakedLocalLightKind::Barn => barn[slot] += 1,
+                            BakedLocalLightKind::Omni => omni[slot] += 1,
+                            other => panic!("{map}: unexpected {other:?}"),
+                        }
+                    }
+                    None => match light.kind {
+                        BakedLocalLightKind::Barn => unshadowed_barn += 1,
+                        other => panic!("{map}: unexpected unshadowed {other:?}"),
+                    },
                 }
                 assert!(light.illumination.is_some(), "{map}: missing baked bounds");
             }
-            assert_eq!((barn, omni), (expected_barn, expected_omni), "{map}");
+            assert_eq!(
+                (barn, omni, unshadowed_barn),
+                (expected_barn, expected_omni, expected_unshadowed_barn),
+                "{map}"
+            );
             assert_eq!(probe_sun_channel(&entities), Some(0), "{map}");
 
             let atlas = read_direct_shadow_atlas(

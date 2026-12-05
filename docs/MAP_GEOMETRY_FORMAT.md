@@ -4,7 +4,7 @@ VMAP is the local cache of Vibe CS's simplified Source 2 world geometry, read
 by the Rust camera diagnostics only. The implementation is
 `crates/source-assets/src/geometry_binary.rs`. It contains locally extracted
 collision geometry, never bundled game assets. The 3D preview draws the textured
-`VMSC` v9 map scene (`crates/source-assets/src/map_scene/format.rs`). The optional
+`VMSC` v13 map scene (`crates/source-assets/src/map_scene/format.rs`). The optional
 actor lighting grid samples the installed map's ambient probes and direct-sun visibility in
 Source coordinates. Player and weapon shaders sample this grid separately
 from the static world's lightmaps. Its four-byte cells store three irradiance
@@ -111,7 +111,7 @@ The renderer transforms the bounds to world space once and uses the same
 visibility result for colour rendering and the utility depth prepass. Adjacent
 visible sections are submitted together, so an entirely visible batch is still
 one draw. Sectioning preserves the original vertex and index streams, material
-and triangle order. The scene cache revision is `12`.
+and triangle order. The scene cache revision is `23`.
 
 The lighting manifest includes the enabled master post-processing volume's
 `bloom`, or null when the volume has no usable bloom parameters. It stores the

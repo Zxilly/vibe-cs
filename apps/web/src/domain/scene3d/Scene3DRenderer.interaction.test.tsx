@@ -996,21 +996,31 @@ it('releases a map whose programs were linking when the context is lost', async 
   expect(staged.root.parent).toBeNull();
 });
 
-it('reports each program that did not link once, where Three does not check', async () => {
+it('reports each program that did not link once, where Three does not check, including programs compiled after staging', async () => {
   const error = vi.spyOn(console, 'error').mockImplementation(() => {});
   try {
     const controller = create();
     const renderer = controller['renderer'];
     const broken = {};
+    const lateBroken = {};
     renderer.debug.checkShaderErrors = false;
-    (renderer.info as { programs: unknown[] }).programs = [{ program: broken, cacheKey: 'map-scene' }, { program: {}, cacheKey: 'basic' }];
-    gpu.linked.mockImplementation((program) => program !== broken);
+    (renderer.info as { programs: unknown[] }).programs = [
+      { program: null, cacheKey: 'null-program' },
+      { program: broken, cacheKey: 'map-scene' },
+      { program: {}, cacheKey: 'basic' },
+    ];
+    gpu.linked.mockImplementation((program) => program !== broken && program !== lateBroken);
     controller.setMap(mapScene());
     await linked();
     controller.setMap(mapScene());
     await linked();
     expect(error).toHaveBeenCalledOnce();
     expect(error.mock.calls[0]![0]).toMatch(/map-scene.*link failed/s);
+    // Programs compiled after staging (players, smoke, viewmodel) are also checked on draw.
+    (renderer.info as { programs: unknown[] }).programs.push({ program: lateBroken, cacheKey: 'player-skin' });
+    frame();
+    expect(error).toHaveBeenCalledTimes(2);
+    expect(error.mock.calls[1]![0]).toMatch(/player-skin.*link failed/s);
   } finally { error.mockRestore(); }
 });
 

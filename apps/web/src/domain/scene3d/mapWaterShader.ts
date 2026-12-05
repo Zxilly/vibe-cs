@@ -236,13 +236,6 @@ vec3 waterCaustics(vec3 bedColor, vec3 bed, vec3 surface, vec3 bedNormal,
 }
 #endif
 
-// The cube, sky and SSR reflections use a 6x wave normal stretched along view-space Y and Z,
-// which draws the reflections out into vertical streaks.
-vec3 waterReflectionNormal(vec3 n) {
-  vec3 normal = mat3(viewMatrix) * normalize(vec3(n.x * 6.0, n.y, n.z * 6.0));
-  return normalize(normal * vec3(1.0, 2.0, 2.0)) * mat3(viewMatrix);
-}
-
 #if defined(MAP_WATER_SSR) && defined(MAP_WATER_OPAQUE_SCENE)
 uniform int waterSSRSteps;
 uniform vec4 waterSSRTrace; // initial step (Source), jitter, thickness, brightness
@@ -262,7 +255,9 @@ vec3 waterSSR(vec3 fallback, vec3 surface, vec3 n, float noV, float distanceFact
   float thickness = waterSSRTrace.z + jitter;
   float stepSize = (waterSSRTrace.x + jitter) / (1.0 + 2.0 * distanceFactor)
     * mix(20.0, 1.0, noV) / waterBody.z;
-  vec3 ray = normalize(reflect(normalize(position), mat3(viewMatrix) * waterReflectionNormal(n)));
+  // CS2 5c-2 stretches the wave normal 6x in XY and 2x in view-space Y/Z for SSR only.
+  vec3 normal = mat3(viewMatrix) * normalize(vec3(n.x * 6.0, n.y, n.z * 6.0));
+  vec3 ray = normalize(reflect(normalize(position), normalize(normal * vec3(1.0, 2.0, 2.0))));
   vec2 previousUv = waterProject(position);
   float previousGap = 0.0;
   for (int i = 1; i <= stepCount; i++) {
@@ -467,16 +462,17 @@ vec4 shadeWater() {
   vec4 baked = mapLighting();
   float noL = max(dot(n, sunDirection), 0.0);
   float sunVisible = mapSunVisibility(baked.a, noL, n);
-  vec3 total = baked.rgb + mapPointLighting(n) + sunColor * (sunVisible * noL);
+  vec3 direct = sunColor * (sunVisible * noL);
   #ifdef MAP_BAKED_LOCAL_LIGHTS
-    // The barn lights add to the diffuse light only; csgo_water_fancy overwrites their specular.
+    // The barn lights add to the direct diffuse sum; csgo_water_fancy overwrites their specular.
     if (mapLocalLightCount > 0) {
       vec3 localDiffuse, localSpecular;
       mapBakedLocalLights(world, n, view, roughness, vec3(0.0), texture2D(shadowMap, vLightmapUv),
         localDiffuse, localSpecular);
-      total += localDiffuse;
+      direct += localDiffuse;
     }
   #endif
+  vec3 total = baked.rgb + mapPointLighting(n) + direct;
   vec3 albedo = mix(mix(body * fog * waterBody.x, foamColor, foam), debrisColor, waterSat(debrisCover - submerged));
   vec3 colour = mix(total * albedo, transmitted * decay, through);
   colour = mix(colour, body * 4.0 * baked.rgb,
@@ -487,12 +483,12 @@ vec4 shadeWater() {
   float alignment = waterSat(dot(reflect(-view, specularNormal), sunDirection));
   float glint = pow(alignment, specular) * 0.1 + pow(alignment, specular * 10.0);
   glint += max(0.0, glint - (1.0 - waterSpecular.y)) * waterSpecular.z;
-  colour += sunColor * sunVisible * glint * mix(1.0, waterGlint.w * 0.05, debrisCover) * mirror;
+  colour += direct * sunColor * glint * mix(1.0, waterGlint.w * 0.05, debrisCover) * mirror;
 
   float cubeMip = sqrt(dot(mix(waterCubeRoughness, vec2(1.0), clamp(distanceFactor, 0.0, 0.35)), vec2(0.5))) * 6.0;
   vec3 reflected = baked.rgb;
   #ifdef MAP_LOCAL_REFLECTION
-    vec3 direction = reflect(-view, waterReflectionNormal(n));
+    vec3 direction = reflect(-view, n);
     reflected = sampleLocalReflection(world, direction, cubeMip / 6.0);
     if (mapHasSky && direction.y > 0.0) {
       vec3 sky = sampleMapSky(direction, cubeMip * (mapSkyMaxLod / 6.0)) / max(skyIntensity, vec3(1.0));

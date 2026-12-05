@@ -759,7 +759,9 @@ export function createMapSceneObjects(
     grid.updateMatrix();
     grid.matrixAutoUpdate = false;
     root.add(grid);
-    const gridDiagonal = Math.hypot(...pass.grid.step);
+    const [sx, sy, sz] = pass.grid.step;
+    const maxStep = Math.max(sx, sy, sz);
+    const gridDiagonal = Math.hypot(sx, sy, sz);
     const cullable: VisibilitySurface[] = [];
     let depthIsStatic = true;
     const shadowUniforms: Uniforms = { ...pass.uniforms, mapDepthOnly: { value: true } };
@@ -795,7 +797,20 @@ export function createMapSceneObjects(
       if (animatedFoliage && surface.material.depthWrite) depthIsStatic = false;
       geometry.setIndex(new BufferAttribute(batch.indices, 1));
       geometry.boundingBox = mapBatchBounds(batch.positions).clone();
-      geometry.boundingSphere = geometry.boundingBox.getBoundingSphere(new Sphere());
+      // Three scales a mesh's bounding sphere by the largest grid step. Convert the
+      // true world-space half-diagonal back into that scale so tall/narrow batches
+      // (decals, translucent panels, dynamic props) keep a tight frustum sphere.
+      const sphere = new Sphere();
+      if (geometry.boundingBox.isEmpty()) {
+        sphere.makeEmpty();
+      } else {
+        geometry.boundingBox.getCenter(sphere.center);
+        const { min, max } = geometry.boundingBox;
+        sphere.radius = maxStep > 0
+          ? 0.5 * Math.hypot((max.x - min.x) * sx, (max.y - min.y) * sy, (max.z - min.z) * sz) / maxStep
+          : 0;
+      }
+      geometry.boundingSphere = sphere;
       own(surface.material);
       numberProgram(surface.material);
       if (!pass.sky && !surface.material.depthWrite) colourOnly.push(surface.material);

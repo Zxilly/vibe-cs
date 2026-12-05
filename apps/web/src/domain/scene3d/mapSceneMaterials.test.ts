@@ -103,7 +103,7 @@ it('lights lightmapped fancy water with the baked local lights it declares first
   const shade = shader.fragmentShader.indexOf('vec4 shadeWater()');
   expect(declared).toBeGreaterThan(-1);
   expect(shade).toBeGreaterThan(declared);
-  expect(shader.fragmentShader.indexOf('total += localDiffuse;', shade)).toBeGreaterThan(shade);
+  expect(shader.fragmentShader.indexOf('direct += localDiffuse;', shade)).toBeGreaterThan(shade);
   material.dispose();
   white.dispose();
 });

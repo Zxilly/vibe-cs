@@ -27,12 +27,15 @@ describe('csgo_water_fancy 5c-2', () => {
     expect(MAP_WATER_GLSL).toContain('clamp(distanceFactor, 0.0, 0.35)), vec2(0.5))) * 6.0');
   });
 
-  it('reflects the cube, sky and SSR about the same stretched wave normal', () => {
-    const helper = MAP_WATER_GLSL.indexOf('vec3 waterReflectionNormal(vec3 n)');
-    expect(helper).toBeGreaterThan(MAP_WATER_GLSL.indexOf('#else'));
-    expect(helper).toBeLessThan(MAP_WATER_GLSL.indexOf('#if defined(MAP_WATER_SSR) && defined(MAP_WATER_OPAQUE_SCENE)'));
-    expect(MAP_WATER_GLSL).toContain('reflect(normalize(position), mat3(viewMatrix) * waterReflectionNormal(n))');
-    expect(MAP_WATER_GLSL).toContain('vec3 direction = reflect(-view, waterReflectionNormal(n));');
+  it('stretches the wave normal for SSR only and keeps cube/sky reflections on the unstretched normal', () => {
+    expect(MAP_WATER_GLSL).toContain('vec3 normal = mat3(viewMatrix) * normalize(vec3(n.x * 6.0, n.y, n.z * 6.0));');
+    expect(MAP_WATER_GLSL).toContain('reflect(normalize(position), normalize(normal * vec3(1.0, 2.0, 2.0)))');
+    expect(MAP_WATER_GLSL).toContain('vec3 direction = reflect(-view, n);');
+  });
+
+  it('weights sun specular by direct light (N·L and local lights) and sunColor as in 5c-2', () => {
+    expect(MAP_WATER_GLSL).toContain('vec3 direct = sunColor * (sunVisible * noL);');
+    expect(MAP_WATER_GLSL).toContain('colour += direct * sunColor * glint * mix(1.0, waterGlint.w * 0.05, debrisCover) * mirror;');
   });
 
   it('draws 3D-skybox water opaque over a fixed column', () => {

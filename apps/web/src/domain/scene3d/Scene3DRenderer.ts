@@ -148,6 +148,7 @@ export class Scene3DRenderer {
   /** `map` while its programs link: it is not drawn yet, and the last frame stays. */
   private staging: MapSceneObjects | null = null;
   private readonly linkChecked = new WeakSet<WebGLProgram>();
+  private checkedProgramCount = 0;
   /** Height axis of the current map's position grid. */
   private heightGrid = { origin: 0, step: 1 };
   private path: LineSegments<BufferGeometry, LineBasicMaterial> | null = null;
@@ -424,7 +425,15 @@ export class Scene3DRenderer {
       this.renderer.setRenderTarget(null);
     }
     // Disposing a replaced map's materials ends the wait for its programs.
-    await Promise.all(linked);
+    try {
+      await Promise.all(linked);
+    } catch (error) {
+      if (this.staging === objects) {
+        this.staging = null;
+        console.error('THREE.WebGLProgram: failed to pre-link map programs:', error);
+      }
+      return;
+    }
     if (this.staging !== objects) return;
     this.staging = null;
     this.reportLinkFailures();
@@ -453,10 +462,12 @@ export class Scene3DRenderer {
    */
   private reportLinkFailures(): void {
     if (this.renderer.debug.checkShaderErrors) return;
+    const programs = this.renderer.info.programs ?? [];
+    this.checkedProgramCount = programs.length;
     const gl = this.renderer.getContext();
-    for (const { program, cacheKey } of this.renderer.info.programs ?? []) {
-      const linked = program as WebGLProgram;
-      if (this.linkChecked.has(linked)) continue;
+    for (const { program, cacheKey } of programs) {
+      const linked = program as WebGLProgram | null | undefined;
+      if (linked == null || this.linkChecked.has(linked)) continue;
       this.linkChecked.add(linked);
       if (gl.getProgramParameter(linked, gl.LINK_STATUS) === false) {
         const logs = [gl.getProgramInfoLog(linked), ...(gl.getAttachedShaders(linked) ?? []).map((shader) => gl.getShaderInfoLog(shader))];
@@ -1037,6 +1048,10 @@ export class Scene3DRenderer {
           this.overlay.setNativeSprites(this.nativeSprites);
         }
         this.overlay.render(this.renderer, width, height, this.povOverlay);
+      }
+      if (!this.renderer.debug.checkShaderErrors
+        && (this.renderer.info.programs?.length ?? 0) !== this.checkedProgramCount) {
+        this.reportLinkFailures();
       }
       this.dirty = false;
       this.onFramePresented(tick);

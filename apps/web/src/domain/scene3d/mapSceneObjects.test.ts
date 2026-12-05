@@ -549,3 +549,29 @@ it('shares the opaque render attachments with every world water material', () =>
   expect(fragmentShader).toContain('waterColumn.x * 0.01');
   objects.dispose();
 });
+
+it('keeps world-space bounding spheres tight on anisotropic position grids', () => {
+  const scene = decodeMapScene(mockMapScene());
+  const decal: MapBatch = {
+    ...scene.batches[0]!, material: 0, overlay: true, light: null, lightmapUvs: null, tints: null,
+    // Tall in Z (1000 grid steps) and narrow in X/Y (10 grid steps), on a grid whose X/Y step is 10x its Z step.
+    positions: new Uint16Array([0, 0, 0, 10, 0, 0, 10, 10, 1000]),
+    indices: new Uint16Array([0, 1, 2]), uvs: new Uint16Array(6), sections: [],
+  };
+  const map: MapScene = {
+    ...scene, origin: [0, 0, 0], step: [0.2, 0.2, 0.02], sky: null, batches: [decal],
+    materials: [{ ...scene.materials[0]!, alpha: 'blend', blend: null, water: null }],
+  };
+  const objects = createMapSceneObjects(map, []);
+  const mesh = surfaces(objects.root)[0]!;
+  const worldSphere = mesh.geometry.boundingSphere!.clone().applyMatrix4(mesh.matrixWorld);
+  // World extents are (2, 2, 20), so the true half-diagonal is 0.5 * hypot(2, 2, 20) ≈ 10.1,
+  // not 0.5 * hypot(10, 10, 1000) * 0.2 ≈ 100.
+  expect(worldSphere.radius).toBeCloseTo(0.5 * Math.hypot(2, 2, 20), 4);
+  const corners = [new Vector3(0, 0, 0), new Vector3(10, 0, 0), new Vector3(10, 10, 1000)]
+    .map((p) => p.applyMatrix4(mesh.matrixWorld));
+  for (const corner of corners) {
+    expect(worldSphere.distanceToPoint(corner)).toBeLessThanOrEqual(1e-4);
+  }
+  objects.dispose();
+});

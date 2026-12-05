@@ -37,7 +37,7 @@ export function upsertClipKeyframe(
     : clip.keyframes.map((candidate) => candidate.id === existing.id ? keyframe : candidate);
   return {
     ...clip,
-    keyframes: keyframes.sort((left, right) => left.time - right.time || left.property.localeCompare(right.property)),
+    keyframes: keyframes.toSorted((left, right) => left.time - right.time || left.property.localeCompare(right.property)),
   };
 }
 
@@ -132,7 +132,7 @@ export function evaluateEditorKeyframes(
 ): number {
   const points = keyframes
     .filter((keyframe) => keyframe.property === property)
-    .sort((left, right) => left.time - right.time);
+    .toSorted((left, right) => left.time - right.time);
   const first = points[0];
   if (first === undefined) return fallback;
   if (time <= first.time) return first.value;

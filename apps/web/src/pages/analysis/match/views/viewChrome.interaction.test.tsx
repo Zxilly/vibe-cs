@@ -12,13 +12,14 @@ import { fireEvent, screen } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import type * as DemoData from '../../../../data/demos';
 import { useDemo, useStartDemoAnalysis } from '../../../../data/demos';
 import { DEMO_ID } from '../../../../test/fixtures/matchAnalysis';
 import { AnalysisFailure, NotAnalysedState } from './viewChrome';
 import { mutationResult, queryResult, renderView } from './test/renderView';
 
 vi.mock('../../../../data/demos', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../../../../data/demos')>();
+  const actual = await importOriginal<typeof DemoData>();
   return { ...actual, useDemo: vi.fn(), useStartDemoAnalysis: vi.fn() };
 });
 
@@ -92,7 +93,7 @@ describe('AnalysisFailure', () => {
       <AnalysisFailure view="rounds" title="回合" demoId={DEMO_ID} error={READ_ERROR} onRetry={onRetry} />,
     );
 
-    const again = screen.getByRole('button', { name: '重新分析' }) as HTMLButtonElement;
+    const again = screen.getByRole<HTMLButtonElement>('button', { name: '重新分析' });
     expect(again.disabled).toBe(true);
     expect(document.body.textContent).toContain('正在重新分析，完成后这里会自动刷新');
     expect(screen.getByRole('link', { name: '查看分析进度' }).getAttribute('href')).toBe(`/tasks?demo=${DEMO_ID}`);

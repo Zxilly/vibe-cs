@@ -137,7 +137,7 @@ function parseCoverage(value: unknown): PlayerProjectionCoverage {
     || !nonnegativeInteger(value.projected_demos)
     || !nonnegativeInteger(value.total_analyses)
     || typeof value.projection_complete !== 'boolean'
-    || Number(value.projected_demos) > Number(value.total_analyses)
+    || value.projected_demos > value.total_analyses
     || value.projection_complete !== (value.projected_demos === value.total_analyses)
   ) return invalid();
   return value as PlayerProjectionCoverage;
@@ -218,7 +218,7 @@ function parseHeatmapPoint(value: unknown, steamId: string): PlayerHeatmapPoint 
     || !boundedText(value.evidence_id, 512)
     || !value.evidence_id.startsWith(`demo:${value.demo_id}/event:`)
     || !nonnegativeInteger(value.round)
-    || Number(value.round) < 1
+    || value.round < 1
     || !nonnegativeInteger(value.tick)
     || !(value.kind === 'kills' || value.kind === 'deaths')
     || !finiteNumber(value.x)
@@ -243,7 +243,7 @@ function parseSteam(value: unknown): PlayerSteamProfile {
     || !nullableString(value.country_code)
     || !(value.persona_state === null || (
       nonnegativeInteger(value.persona_state)
-      && Number(value.persona_state) <= 255
+      && value.persona_state <= 255
     ))
     || !nullableDateTime(value.last_logoff)
     || !nullableDateTime(value.created_at)
@@ -285,8 +285,8 @@ function parseDirectoryItem(value: unknown): PlayerDirectoryItem {
     || new Set(value.aliases).size !== value.aliases.length
     || value.aliases.includes(value.name)
     || !nonnegativeInteger(value.aliases_total)
-    || Number(value.aliases_total) < value.aliases.length
-    || (Number(value.aliases_total) === 0) !== (value.aliases.length === 0)
+    || value.aliases_total < value.aliases.length
+    || (value.aliases_total === 0) !== (value.aliases.length === 0)
     || !nullableString(value.last_team)
     || !nullableDateTime(value.last_match_date)
     || !dateTime(value.last_cataloged_at)
@@ -313,23 +313,23 @@ export function parsePlayerDirectoryPage(value: unknown): PlayerDirectoryPage {
     || !Array.isArray(value.items)
     || !nonnegativeInteger(value.total)
     || !nonnegativeInteger(value.page)
-    || Number(value.page) < 1
-    || Number(value.page) > maximumPage
+    || value.page < 1
+    || value.page > maximumPage
     || !nonnegativeInteger(value.page_size)
-    || Number(value.page_size) < 1
-    || Number(value.page_size) > 100
+    || value.page_size < 1
+    || value.page_size > 100
   ) return invalid();
   const items = value.items.map(parseDirectoryItem);
   if (
-    items.length > Number(value.page_size)
-    || items.length > Number(value.total)
+    items.length > value.page_size
+    || items.length > value.total
     || new Set(items.map((item) => item.steam_id)).size !== items.length
   ) return invalid();
   return {
     items,
-    total: Number(value.total),
-    page: Number(value.page),
-    page_size: Number(value.page_size),
+    total: value.total,
+    page: value.page,
+    page_size: value.page_size,
     coverage: parseCoverage(value.coverage),
   };
 }
@@ -362,24 +362,24 @@ export function parsePlayerMatchPage(value: unknown): PlayerMatchPage {
     || !Array.isArray(value.items)
     || !nonnegativeInteger(value.total)
     || !nonnegativeInteger(value.page)
-    || Number(value.page) < 1
-    || Number(value.page) > maximumPage
+    || value.page < 1
+    || value.page > maximumPage
     || !nonnegativeInteger(value.page_size)
-    || Number(value.page_size) < 1
-    || Number(value.page_size) > 100
+    || value.page_size < 1
+    || value.page_size > 100
   ) return invalid();
   const items = value.items.map(parseMatch);
   if (
-    items.length > Number(value.page_size)
-    || items.length > Number(value.total)
+    items.length > value.page_size
+    || items.length > value.total
     || new Set(items.map((item) => item.demo_id)).size !== items.length
   ) return invalid();
   return {
     steam_id: value.steam_id,
     items,
-    total: Number(value.total),
-    page: Number(value.page),
-    page_size: Number(value.page_size),
+    total: value.total,
+    page: value.page,
+    page_size: value.page_size,
     coverage: parseCoverage(value.coverage),
   };
 }
@@ -391,24 +391,24 @@ export function parsePlayerMapPage(value: unknown): PlayerMapPage {
     || !Array.isArray(value.items)
     || !nonnegativeInteger(value.total)
     || !nonnegativeInteger(value.page)
-    || Number(value.page) < 1
-    || Number(value.page) > maximumPage
+    || value.page < 1
+    || value.page > maximumPage
     || !nonnegativeInteger(value.page_size)
-    || Number(value.page_size) < 1
-    || Number(value.page_size) > 100
+    || value.page_size < 1
+    || value.page_size > 100
   ) return invalid();
   const items = value.items.map(parseMapItem);
   if (
-    items.length > Number(value.page_size)
-    || items.length > Number(value.total)
+    items.length > value.page_size
+    || items.length > value.total
     || new Set(items.map((item) => item.map_name)).size !== items.length
   ) return invalid();
   return {
     steam_id: value.steam_id,
     items,
-    total: Number(value.total),
-    page: Number(value.page),
-    page_size: Number(value.page_size),
+    total: value.total,
+    page: value.page,
+    page_size: value.page_size,
     coverage: parseCoverage(value.coverage),
   };
 }
@@ -422,15 +422,15 @@ export function parsePlayerHeatmap(value: unknown): PlayerHeatmap {
     || !Array.isArray(value.points)
     || !nonnegativeInteger(value.total)
     || !nonnegativeInteger(value.maximum_points)
-    || Number(value.maximum_points) < 1
+    || value.maximum_points < 1
     || typeof value.complete !== 'boolean'
   ) return invalid();
   const steamId = value.steam_id;
   const points = value.points.map((point) => parseHeatmapPoint(point, steamId));
-  const complete = Number(value.total) <= Number(value.maximum_points);
+  const complete = value.total <= value.maximum_points;
   if (
     value.complete !== complete
-    || (complete && points.length !== Number(value.total))
+    || (complete && points.length !== value.total)
     || (!complete && points.length !== 0)
     || new Set(points.map((point) => `${point.kind}:${point.evidence_id}`)).size !== points.length
   ) return invalid();
@@ -438,8 +438,8 @@ export function parsePlayerHeatmap(value: unknown): PlayerHeatmap {
     steam_id: value.steam_id,
     map_name: value.map_name,
     points,
-    total: Number(value.total),
-    maximum_points: Number(value.maximum_points),
+    total: value.total,
+    maximum_points: value.maximum_points,
     complete: value.complete,
     coverage: parseCoverage(value.coverage),
   };

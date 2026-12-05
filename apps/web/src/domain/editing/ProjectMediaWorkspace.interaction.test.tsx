@@ -48,7 +48,7 @@ it('keeps a used source reusable for a second In/Out edit without duplicating it
   renderInteractive(<WorkspaceHarness {...props} />);
   fireEvent.click(screen.getByRole('option', {name: '选择素材 Reusable source'}));
   openSourcePreview();
-  expect((screen.getByRole('button', {name: '在播放头插入 Reusable source'}) as HTMLButtonElement).disabled).toBe(false);
+  expect(screen.getByRole<HTMLButtonElement>('button', {name: '在播放头插入 Reusable source'}).disabled).toBe(false);
   fireEvent.keyDown(window, {key: ','});
   expect(onInsert).toHaveBeenCalledTimes(1);
   cleanup();
@@ -61,7 +61,7 @@ it('keeps a used source reusable for a second In/Out edit without duplicating it
   openSourcePreview();
   expect(screen.getAllByRole('option', {name: '选择素材 Reusable source'})).toHaveLength(1);
   expect(screen.queryByRole('button', {name: '从项目移除素材 Reusable source'})).toBeNull();
-  expect((screen.getByRole('button', {name: '在播放头插入 Reusable source'}) as HTMLButtonElement).disabled).toBe(false);
+  expect(screen.getByRole<HTMLButtonElement>('button', {name: '在播放头插入 Reusable source'}).disabled).toBe(false);
   expect(screen.getByRole('option', {name: '选择素材 Reusable source'}).draggable).toBe(true);
   fireEvent.change(screen.getByRole('slider', {name: '源素材播放头'}), {target: {value: 6}});
   fireEvent.click(screen.getByRole('button', {name: '标记源入点'}));
@@ -76,7 +76,7 @@ it('keeps a used source reusable for a second In/Out edit without duplicating it
   renderInteractive(<WorkspaceHarness {...props} timelineTracks={[track]} readOnly />);
   fireEvent.click(screen.getByRole('option', {name: '选择素材 Reusable source'}));
   openSourcePreview();
-  expect((screen.getByRole('button', {name: '在播放头插入 Reusable source'}) as HTMLButtonElement).disabled).toBe(true);
+  expect(screen.getByRole<HTMLButtonElement>('button', {name: '在播放头插入 Reusable source'}).disabled).toBe(true);
   fireEvent.keyDown(window, {key: ','});
   expect(onInsert).not.toHaveBeenCalled();
 });
@@ -159,7 +159,7 @@ it('uses actual file paths to distinguish imports with the same basename', () =>
 it('opens the source monitor only on request and preserves the source edit when the project panel disappears', () => {
   const props = panelProps({assets: [ASSET]});
   const {rerender} = renderInteractive(<WorkspaceHarness {...props} />);
-  expect((screen.getByRole('button', {name: '检查源片段'}) as HTMLButtonElement).disabled).toBe(true);
+  expect(screen.getByRole<HTMLButtonElement>('button', {name: '检查源片段'}).disabled).toBe(true);
   fireEvent.click(screen.getByRole('option', {name: '选择素材 Reusable source'}));
   expect(props.onShowSource).not.toHaveBeenCalled();
   expect(screen.queryByRole('region', {name: '源预览'})).toBeNull();
@@ -217,7 +217,7 @@ it('opens the selected source frame from the explicit timeline match-frame comma
   const props = panelProps({assets: [ASSET], timelineTracks: [storyTrack([clip])], matchedSourceFrame: {clipId: clip.id, sourceTime: 4.5}});
   renderInteractive(<WorkspaceHarness {...props} />);
   expect(props.onShowSource).toHaveBeenCalledOnce();
-  expect((within(screen.getByRole('region', {name: '源预览'})).getByRole('slider', {name: '源素材播放头'}) as HTMLInputElement).value).toBe('4.5');
+  expect(within(screen.getByRole('region', {name: '源预览'})).getByRole<HTMLInputElement>('slider', {name: '源素材播放头'}).value).toBe('4.5');
   expect(screen.getByRole('option', {name: '选择素材 Reusable source'}).getAttribute('aria-selected')).toBe('true');
 });
 

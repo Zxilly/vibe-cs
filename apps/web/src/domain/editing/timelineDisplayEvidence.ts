@@ -1,7 +1,7 @@
 import type { TimelineClip } from '../../shared/desktop/dto';
 
 export function timelineThroughEditCuts(clips: readonly TimelineClip[], fps: number): number[] {
-  const ordered = [...clips].sort((left, right) => left.placement.start - right.placement.start);
+  const ordered = clips.toSorted((left, right) => left.placement.start - right.placement.start);
   const tolerance = 0.5 / Math.max(1, fps);
   const cuts: number[] = [];
   for (let index = 0; index < ordered.length - 1; index += 1) {

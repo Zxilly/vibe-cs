@@ -72,8 +72,8 @@ export function visibleColumns<T extends ColumnConfigEntry>(
 }
 
 /** The rows of the 列配置 dialog: every column the user is allowed to hide. */
-export function columnConfigOptions<T extends ColumnConfigEntry>(
-  columns: readonly T[],
+export function columnConfigOptions(
+  columns: readonly ColumnConfigEntry[],
   hidden: ReadonlySet<string> = new Set(),
 ): readonly { readonly id: string; readonly label: string; readonly visible: boolean }[] {
   return columns

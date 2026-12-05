@@ -90,7 +90,7 @@ export function openingEvidence(
   return {
     a, b, rounds: counted, unattributed,
     complete: counted > 0 && unattributed === 0,
-    duels: duels.sort((left, right) => left.round - right.round),
+    duels: duels.toSorted((left, right) => left.round - right.round),
     tallies,
   };
 }

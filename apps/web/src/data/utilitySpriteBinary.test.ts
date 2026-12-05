@@ -45,9 +45,9 @@ it('reads the v6 utility sprites and cropped animations from the Rust fixture', 
   expect(fireFiller.opacity.buffer).toBe(buffer);
   const corrupt = buffer.slice(0);
   new DataView(corrupt).setFloat32(fireFiller.opacity.byteOffset, Number.NaN, true);
-  expect(() => readUtilitySprites(corrupt)).toThrow();
+  expect(() => readUtilitySprites(corrupt)).toThrow('Invalid asset container');
   const old = buffer.slice(0);
   new DataView(old).setUint32(4, 5, true);
-  expect(() => readUtilitySprites(old)).toThrow();
-  expect(() => readUtilitySprites(buffer.slice(0, -1))).toThrow();
+  expect(() => readUtilitySprites(old)).toThrow('Invalid asset container');
+  expect(() => readUtilitySprites(buffer.slice(0, -1))).toThrow('Invalid asset container');
 });

@@ -48,7 +48,7 @@ describe('shellStore', () => {
     const values = Object.entries(useShellStore.getState())
       .filter(([, value]) => typeof value !== 'function')
       .map(([key]) => key)
-      .sort();
+      .toSorted();
     expect(values).toEqual(['mode', 'navCollapsed', 'onboardingComplete']);
   });
 

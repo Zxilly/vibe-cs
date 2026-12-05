@@ -12,7 +12,8 @@ beforeEach(() => {
   resetShellStore();
 });
 
-function stubAdapter(overrides: Partial<DesktopWindowAdapter> = {}): DesktopWindowAdapter {
+/** The adapter's mocks as plain properties, so a test can assert on them directly. */
+function stubWindow() {
   return {
     minimize: vi.fn(async () => undefined),
     toggleMaximize: vi.fn(async () => undefined),
@@ -20,8 +21,11 @@ function stubAdapter(overrides: Partial<DesktopWindowAdapter> = {}): DesktopWind
     startDragging: vi.fn(async () => undefined),
     isMaximized: vi.fn(async () => false),
     onResized: vi.fn(async () => () => undefined),
-    ...overrides,
-  };
+  } satisfies DesktopWindowAdapter;
+}
+
+function stubAdapter(overrides: Partial<DesktopWindowAdapter> = {}): DesktopWindowAdapter {
+  return { ...stubWindow(), ...overrides };
 }
 
 describe('WindowTitleBar', () => {
@@ -132,7 +136,7 @@ describe('WindowTitleBar controller', () => {
   });
 
   it('forwards minimize, maximize, close, and drag to the desktop window', async () => {
-    const adapter = stubAdapter();
+    const adapter = stubWindow();
     const controller = createWindowTitleBarController(adapter, () => undefined);
 
     await controller.minimize();
@@ -163,7 +167,7 @@ describe('WindowTitleBar controller', () => {
   });
 
   it('double-click toggles maximize without starting a drag', async () => {
-    const adapter = stubAdapter();
+    const adapter = stubWindow();
     const controller = createWindowTitleBarController(adapter, () => undefined);
 
     await controller.handlePointerDown({ button: 0, doubleClick: true });
@@ -173,7 +177,7 @@ describe('WindowTitleBar controller', () => {
   });
 
   it('ignores secondary-button pointer gestures', async () => {
-    const adapter = stubAdapter();
+    const adapter = stubWindow();
     const controller = createWindowTitleBarController(adapter, () => undefined);
 
     await controller.handlePointerDown({ button: 2, doubleClick: false });

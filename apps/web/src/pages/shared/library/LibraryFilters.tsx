@@ -112,7 +112,7 @@ export function LibraryFilters({
 }: LibraryFiltersProps) {
   const { i18n } = useLingui();
   const searchInput = useRef<HTMLInputElement>(null);
-  const currentView = [...savedViews].reverse().find((view) => (
+  const currentView = savedViews.toReversed().find((view) => (
     (Object.keys(address) as (keyof LibraryAddress)[]).every((field) => field === 'page' || address[field] === view.address[field])
     && view.hiddenColumns.length === hiddenColumns.size
     && view.hiddenColumns.every((column) => hiddenColumns.has(column))
@@ -120,7 +120,7 @@ export function LibraryFilters({
 
   // The selected map stays listed while the catalogue is still loading, so a
   // pasted `?map=` address can be cleared before the list arrives.
-  const maps = [...new Set([...mapNames, ...(address.map === '' ? [] : [address.map])])].sort();
+  const maps = [...new Set([...mapNames, ...(address.map === '' ? [] : [address.map])])].toSorted();
 
   const mapItems = withAll(
     address.map,

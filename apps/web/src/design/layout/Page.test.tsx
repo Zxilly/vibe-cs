@@ -25,7 +25,7 @@ describe('Page', () => {
     const order = ['data-page-toolbar', 'data-page-bar', 'data-page-body', 'data-page-footer'];
     const positions = order.map((marker) => html.indexOf(marker));
     expect(positions.every((position) => position > -1)).toBe(true);
-    expect([...positions].sort((a, b) => a - b)).toEqual(positions);
+    expect(positions.toSorted((a, b) => a - b)).toEqual(positions);
   });
 
   it('omits the slots a page does not use', () => {

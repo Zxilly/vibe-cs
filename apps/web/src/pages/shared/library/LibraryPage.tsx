@@ -95,6 +95,8 @@ import {
 } from './libraryQuery';
 import { HistoryWorkspace } from './history/HistoryPage';
 
+const NO_DEMOS: readonly DemoSummary[] = [];
+
 /** One overlay at a time — five dialogs and one drawer. */
 type LibraryOverlay = 'import' | 'watch' | 'watch-add' | 'columns' | 'save-view' | 'delete' | null;
 
@@ -139,6 +141,7 @@ function DemoLibraryPage() {
   const revealPath = useRevealPath();
 
   const address = readLibraryAddress(params);
+  // oxlint-disable-next-line react-hooks/exhaustive-deps -- the deps name the address fields the query reads; `address` is rebuilt every render
   const query = useMemo(() => libraryDemoQuery(address), [
     address.search, address.map, address.status, address.source, address.tagId,
     address.sort, address.page,
@@ -162,7 +165,7 @@ function DemoLibraryPage() {
   const activeDetail = useDemo(activeDemoId);
   const activeMetadata = useDemoMetadata(activeDemoId);
 
-  const rows = list.data?.items ?? [];
+  const rows = list.data?.items ?? NO_DEMOS;
   const activeRow = rows.find((demo) => demo.id === activeDemoId);
   const activeDemo = activeDetail.data ?? activeRow;
   const selectedDemos = rows.filter((demo) => selectedIds.has(demo.id));
@@ -171,6 +174,7 @@ function DemoLibraryPage() {
   // Batch actions belong to this query. A new filter or page must not keep
   // invisible records selected, including when the user later returns.
   useEffect(() => {
+    // oxlint-disable-next-line react/set-state-in-effect -- clears the batch selection for a new query
     setSelected(new Set<string>());
   }, [query]);
 
@@ -180,6 +184,7 @@ function DemoLibraryPage() {
   useEffect(() => {
     const next = rows[0]?.id ?? null;
     if (activeDemoId === null || !rows.some((demo) => demo.id === activeDemoId)) {
+      // oxlint-disable-next-line react/set-state-in-effect -- moves the active row to the first row when it leaves the page
       setActiveDemoId(next);
     }
   }, [activeDemoId, rows]);
@@ -274,6 +279,7 @@ function DemoLibraryPage() {
             : `${target}?${new URLSearchParams({ view: 'replay', project: preferredProjectId }).toString()}`;
         },
       }),
+    // oxlint-disable-next-line react-hooks/exhaustive-deps -- the callbacks reach stable `mutate` functions; the pending flags are what the columns draw
     [demoProject.pending, preferredProjectId, startAnalysis.isPending],
   );
 

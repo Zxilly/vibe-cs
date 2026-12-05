@@ -69,12 +69,14 @@ function Field({ label, children }: { readonly label: ReactNode; readonly childr
   );
 }
 
+const NO_NOTES: readonly EvidenceAnnotation[] = [];
+
 export function EvidenceDetail({
   row,
   onOpenWorkspace,
   onLocate,
   onAddToVideo,
-  notes = [],
+  notes = NO_NOTES,
   notesLoading = false,
   notesReadError,
   onCreateNote,

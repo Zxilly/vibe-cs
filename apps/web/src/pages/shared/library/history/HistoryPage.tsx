@@ -82,6 +82,7 @@ export function HistoryWorkspace({ embedded = false }: { readonly embedded?: boo
 
   useDownloadCompletion(activeCount, () => void invalidateAfterMatchDownload(queryClient));
 
+  // oxlint-disable-next-line react/purity -- relative dates read the clock at render, as they always have
   const stateOptions = { now: new Date() };
   const counts = matchHistoryCounts(rows, stateOptions);
   const syncedAt = latestSyncedAt(rows);
@@ -331,6 +332,7 @@ function useDownloadCompletion(activeCount: number, onDrained: () => void): void
      fresh closure on every render, and the effect must run when the *count*
      changes, not when the page re-renders for an unrelated reason. */
   const handler = useRef(onDrained);
+  // oxlint-disable-next-line react/refs -- latest-value ref for handlers and effects; render does not read it
   handler.current = onDrained;
 
   useEffect(() => {

@@ -144,7 +144,7 @@ export function openingKillInsight(analysis: AnalysisWorkspace | undefined): Ope
   for (const round of analysis.rounds) {
     const kills = round.events
       .filter((event) => event.kind === 'kill' && event.actor !== null)
-      .sort((a, b) => a.tick - b.tick);
+      .toSorted((a, b) => a.tick - b.tick);
     const first = kills[0];
     if (first === undefined || first.actor === null) continue;
     roundsWithOpening += 1;

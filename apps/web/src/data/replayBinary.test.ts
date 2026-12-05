@@ -7,6 +7,7 @@ import { crc32 } from './compressedBinary';
 import { decodeReplayBinary } from './replayBinary';
 
 const fixture = (): ArrayBuffer => Uint8Array.from(readFileSync(new URL('./test/fixtures/replay-v14.bin', import.meta.url))).buffer;
+const INVALID = '回放数据无效或超出限制，请重新生成。';
 
 function rewrite(mutate: (payload: Uint8Array) => Uint8Array | void): ArrayBuffer {
   const bytes = new Uint8Array(fixture());
@@ -128,9 +129,9 @@ describe('ARPL v14 replay', () => {
       (data: DataView) => data.setUint8(91, 1),
     ]) {
       const binary = rewrite((bytes) => { mutate(new DataView(bytes.buffer, dynamicPropTableOffset(bytes))); });
-      await expect(decodeReplayBinary(binary)).rejects.toThrow();
+      await expect(decodeReplayBinary(binary)).rejects.toThrow(INVALID);
     }
-    await expect(decodeReplayBinary(rewrite((bytes) => bytes.slice(0, -1)))).rejects.toThrow();
+    await expect(decodeReplayBinary(rewrite((bytes) => bytes.slice(0, -1)))).rejects.toThrow(INVALID);
   });
 
   it('shares immutable input combinations without sharing mutable player poses', async () => {
@@ -166,12 +167,12 @@ describe('ARPL v14 replay', () => {
     ['an overflowing final group', [0xff, 0xff, 0xff, 0xff, 0x10]],
   ] as const)('rejects a position delta with %s', async (_label, encoding) => {
     const binary = rewrite((payload) => firstXDelta(payload, encoding));
-    await expect(decodeReplayBinary(binary)).rejects.toThrow();
+    await expect(decodeReplayBinary(binary)).rejects.toThrow(INVALID);
   });
 
   it('rejects a truncated delta in a valid compression envelope', async () => {
     const binary = rewrite((payload) => payload.slice(0, firstPlayerOffset(payload) + 2));
-    await expect(decodeReplayBinary(binary)).rejects.toThrow();
+    await expect(decodeReplayBinary(binary)).rejects.toThrow(INVALID);
   });
 
   it('rejects a duplicate roster index within a frame', async () => {
@@ -181,7 +182,7 @@ describe('ARPL v14 replay', () => {
       expect([payload[first], payload[second]]).toEqual([0, 1]);
       payload[second] = payload[first]!;
     });
-    await expect(decodeReplayBinary(binary)).rejects.toThrow();
+    await expect(decodeReplayBinary(binary)).rejects.toThrow(INVALID);
   });
 
   it('decodes per-sample side, agent, crouch, active weapon and paint through the shared look palette', async () => {
@@ -231,7 +232,7 @@ describe('ARPL v14 replay', () => {
       (view: DataView) => view.setUint8(1, view.getUint8(1) | 0xc0),
       (view: DataView) => { view.setUint16(7, 0xffff, true); view.setUint8(9, 0xff); },
       (view: DataView) => view.setUint32(19, 9, true),
-    ]) await expect(decodeReplayBinary(rewrite((bytes) => { mutate(motion(bytes)); }))).rejects.toThrow();
+    ]) await expect(decodeReplayBinary(rewrite((bytes) => { mutate(motion(bytes)); }))).rejects.toThrow(INVALID);
   });
 
   it('reads consecutive keyframes with an empty field and a full-grid span', async () => {
@@ -277,7 +278,7 @@ describe('ARPL v14 replay', () => {
       view.setUint32(end + 4, 986, true);
       return result;
     });
-    await expect(decodeReplayBinary(binary)).rejects.toThrow();
+    await expect(decodeReplayBinary(binary)).rejects.toThrow(INVALID);
   });
 
   it.each([
@@ -293,7 +294,7 @@ describe('ARPL v14 replay', () => {
       if (offset === 4) view.setUint8(runs + offset, value);
       else view.setUint16(runs + offset, value, true);
     });
-    await expect(decodeReplayBinary(invalid)).rejects.toThrow();
+    await expect(decodeReplayBinary(invalid)).rejects.toThrow(INVALID);
   });
 
   it('carries native RGB only on smoke effects and validates the presence flag', async () => {
@@ -311,20 +312,20 @@ describe('ARPL v14 replay', () => {
         // Clear effect phase, then set an unknown reserved bit.
         payload[offset] = invalidFlag;
       });
-      await expect(decodeReplayBinary(wrongFlags)).rejects.toThrow();
+      await expect(decodeReplayBinary(wrongFlags)).rejects.toThrow(INVALID);
     }
   });
 
   it('rejects a look palette entry with an unknown side, a zero paint kit or an out-of-range wear', async () => {
     const side = rewrite((payload) => { payload[lookPaletteOffset(payload) + 2] = 3; });
-    await expect(decodeReplayBinary(side)).rejects.toThrow();
+    await expect(decodeReplayBinary(side)).rejects.toThrow(INVALID);
     // The first look is the painted AK: side u8, character u16, item u16, painted u8, kit u32, seed u32, wear f32.
     const kit = rewrite((payload) => new DataView(payload.buffer).setUint32(lookPaletteOffset(payload) + 2 + 6, 0, true));
-    await expect(decodeReplayBinary(kit)).rejects.toThrow();
+    await expect(decodeReplayBinary(kit)).rejects.toThrow(INVALID);
     const wear = rewrite((payload) => new DataView(payload.buffer).setFloat32(lookPaletteOffset(payload) + 2 + 14, 1.5, true));
-    await expect(decodeReplayBinary(wear)).rejects.toThrow();
+    await expect(decodeReplayBinary(wear)).rejects.toThrow(INVALID);
     const count = rewrite((payload) => new DataView(payload.buffer).setUint16(lookPaletteOffset(payload), 0, true));
-    await expect(decodeReplayBinary(count)).rejects.toThrow();
+    await expect(decodeReplayBinary(count)).rejects.toThrow(INVALID);
   });
 
   it('decodes exact off-sample and simultaneous shot ticks plus nullable reload state', async () => {
@@ -343,10 +344,10 @@ describe('ARPL v14 replay', () => {
   it('rejects invalid shot order, roster and item references', async () => {
     const shots = (bytes: Uint8Array) => new DataView(bytes.buffer,
       bytes.byteOffset + detonationTableOffset(bytes) - 30, 30);
-    await expect(decodeReplayBinary(rewrite((payload) => shots(payload).setUint32(11, 9, true)))).rejects.toThrow();
-    await expect(decodeReplayBinary(rewrite((payload) => shots(payload).setUint8(4, 64)))).rejects.toThrow();
-    await expect(decodeReplayBinary(rewrite((payload) => shots(payload).setUint16(5, 0, true)))).rejects.toThrow();
-    await expect(decodeReplayBinary(rewrite((payload) => shots(payload).setUint8(7, 4)))).rejects.toThrow();
+    await expect(decodeReplayBinary(rewrite((payload) => shots(payload).setUint32(11, 9, true)))).rejects.toThrow(INVALID);
+    await expect(decodeReplayBinary(rewrite((payload) => shots(payload).setUint8(4, 64)))).rejects.toThrow(INVALID);
+    await expect(decodeReplayBinary(rewrite((payload) => shots(payload).setUint16(5, 0, true)))).rejects.toThrow(INVALID);
+    await expect(decodeReplayBinary(rewrite((payload) => shots(payload).setUint8(7, 4)))).rejects.toThrow(INVALID);
   });
 
   it('decodes the HE prefix and exact position without adding an extra frame', async () => {
@@ -368,7 +369,7 @@ describe('ARPL v14 replay', () => {
       rewriteTable((view) => { view.setUint32(24, 4, true); view.setUint32(28, 148, true); }),
       rewriteTable((view) => view.setFloat32(12, Infinity, true)),
       rewrite((bytes) => bytes.subarray(0, bytes.length - 1)),
-    ]) await expect(decodeReplayBinary(invalid)).rejects.toThrow();
+    ]) await expect(decodeReplayBinary(invalid)).rejects.toThrow(INVALID);
   });
 
   it('restores exact finite Demo rays, including a pre-window hit and multiple rays on one tick', async () => {
@@ -384,7 +385,7 @@ describe('ARPL v14 replay', () => {
       (data: DataView) => data.setUint32(32, 3, true),
       (data: DataView) => data.setFloat32(20, NaN, true),
       (data: DataView) => { for (const at of [8, 12, 16]) data.setFloat32(at + 12, data.getFloat32(at, true), true); },
-    ]) await expect(decodeReplayBinary(rewrite((bytes) => { mutate(table(bytes)); }))).rejects.toThrow();
+    ]) await expect(decodeReplayBinary(rewrite((bytes) => { mutate(table(bytes)); }))).rejects.toThrow(INVALID);
   });
 
   it('preserves combat identities and off-stride ticks and rejects invalid references and counts', async () => {
@@ -414,25 +415,26 @@ describe('ARPL v14 replay', () => {
       (data: DataView) => data.setUint16(30, 0x3ff, true),
       (data: DataView) => data.setFloat32(32, NaN, true),
       (data: DataView) => data.setUint8(data.byteLength - 2, 0xff),
-    ]) await expect(decodeReplayBinary(rewrite((bytes) => { mutate(table(bytes)); }))).rejects.toThrow();
+    ]) await expect(decodeReplayBinary(rewrite((bytes) => { mutate(table(bytes)); }))).rejects.toThrow(INVALID);
   });
 
   it('rejects old versions and every truncated prefix instead of returning a partial replay', async () => {
     const bytes = fixture();
-    for (let length = 0; length < bytes.byteLength; length += 1) await expect(decodeReplayBinary(bytes.slice(0, length))).rejects.toThrow();
+    for (let length = 0; length < 16; length += 1) await expect(decodeReplayBinary(bytes.slice(0, length))).rejects.toThrow(INVALID);
+    for (let length = 16; length < bytes.byteLength; length += 1) await expect(decodeReplayBinary(bytes.slice(0, length))).rejects.toThrow('二进制数据解压失败，请重试。');
     const old = fixture(); new DataView(old).setUint16(4, 13, true);
-    await expect(decodeReplayBinary(old)).rejects.toThrow();
+    await expect(decodeReplayBinary(old)).rejects.toThrow('不支持的二进制回放格式');
     const extra = new Uint8Array(bytes.byteLength + 1); extra.set(new Uint8Array(bytes));
-    await expect(decodeReplayBinary(extra.buffer)).rejects.toThrow();
+    await expect(decodeReplayBinary(extra.buffer)).rejects.toThrow('二进制数据解压失败，请重试。');
   });
 
   it('rejects allocation bombs, CRC corruption and oversized shared tables', async () => {
-    for (const offset of [8, 12]) {
+    for (const [offset, message] of [[8, '二进制数据超过大小限制。'], [12, '二进制数据不完整或校验失败，请重试。']] as const) {
       const bytes = fixture(); new DataView(bytes).setUint32(offset, 0xffffffff, true);
-      await expect(decodeReplayBinary(bytes)).rejects.toThrow();
+      await expect(decodeReplayBinary(bytes)).rejects.toThrow(message);
     }
     const badTable = rewrite((bytes) => new DataView(bytes.buffer).setUint16(stringTableOffset(bytes), 0xffff, true));
-    await expect(decodeReplayBinary(badTable)).rejects.toThrow();
+    await expect(decodeReplayBinary(badTable)).rejects.toThrow(INVALID);
   });
 
   it.runIf(process.env.VIBE_REPLAY_V14_BIN !== undefined)('decodes the real dense demo and keeps all measured records', async () => {

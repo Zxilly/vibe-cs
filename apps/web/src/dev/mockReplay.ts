@@ -123,7 +123,7 @@ export async function mockReplayBinary(source: ReplaySource): Promise<ArrayBuffe
     for (const tick of utilityTimes(round, source.tick_rate).bursts) if (tick < round.end_tick) tickSet.add(tick);
   }
   for (const highlight of source.highlights) { for (let tick = highlight.start_tick; tick < highlight.end_tick; tick += 8) tickSet.add(tick); tickSet.add(highlight.end_tick); }
-  const ticks = [...tickSet].sort((a, b) => a - b);
+  const ticks = [...tickSet].toSorted((a, b) => a - b);
   const strings: string[] = [];
   const lookup = new Map<string, number>();
   const intern = (text: string): number => {

@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 
 import { levelBytes, openAssetContainer } from './assetContainer';
 
+const INVALID = 'Invalid asset container';
+
 /** A container as source-assets frames one; the checksum is not read here. */
 function container(manifest: unknown, binary: Uint8Array, magic = 'TEST', version = 1): ArrayBuffer {
   let json = new TextEncoder().encode(JSON.stringify(manifest));
@@ -31,16 +33,16 @@ describe('openAssetContainer', () => {
   });
 
   it('refuses another kind, another version, and views outside or unaligned', () => {
-    expect(() => openAssetContainer(container({}, binary, 'OTHR'), 'TEST', 1)).toThrow();
-    expect(() => openAssetContainer(container({}, binary, 'TEST', 2), 'TEST', 1)).toThrow();
-    expect(() => openAssetContainer(container([], binary), 'TEST', 1)).toThrow();
+    expect(() => openAssetContainer(container({}, binary, 'OTHR'), 'TEST', 1)).toThrow(INVALID);
+    expect(() => openAssetContainer(container({}, binary, 'TEST', 2), 'TEST', 1)).toThrow(INVALID);
+    expect(() => openAssetContainer(container([], binary), 'TEST', 1)).toThrow(INVALID);
     const opened = openAssetContainer(container({}, binary), 'TEST', 1);
-    expect(() => opened.float32s(2, 1)).toThrow();
-    expect(() => opened.float32s(12, 2)).toThrow();
-    expect(() => opened.texture({ encoding: 'rgba8', mips: [{ width: 2, height: 1, offset: 0, length: 4 }] }, ['rgba8'] as const)).toThrow();
-    expect(() => opened.texture({ encoding: 'bc1', mips: [{ width: 4, height: 4, offset: 0, length: 8 }] }, ['rgba8'] as const)).toThrow();
+    expect(() => opened.float32s(2, 1)).toThrow(INVALID);
+    expect(() => opened.float32s(12, 2)).toThrow(INVALID);
+    expect(() => opened.texture({ encoding: 'rgba8', mips: [{ width: 2, height: 1, offset: 0, length: 4 }] }, ['rgba8'] as const)).toThrow(INVALID);
+    expect(() => opened.texture({ encoding: 'bc1', mips: [{ width: 4, height: 4, offset: 0, length: 8 }] }, ['rgba8'] as const)).toThrow(INVALID);
     const whole = container({}, binary);
-    for (let length = 0; length < 16; length += 1) expect(() => openAssetContainer(whole.slice(0, length), 'TEST', 1)).toThrow();
+    for (let length = 0; length < 16; length += 1) expect(() => openAssetContainer(whole.slice(0, length), 'TEST', 1)).toThrow(INVALID);
   });
 
   it('sizes texture levels', () => {

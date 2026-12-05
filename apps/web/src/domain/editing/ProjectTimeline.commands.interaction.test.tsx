@@ -1,8 +1,9 @@
 import { fireEvent, screen, within } from '@testing-library/react';
+import { useState } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { toast } from '../../design/feedback';
-import type { TimelineClip } from '../../shared/desktop/dto';
+import type { EditorTransitionKind, TimelineClip } from '../../shared/desktop/dto';
 import { renderPage } from '../../test/renderPage';
 import { ProjectTimeline, type ProjectTimelineProps } from './ProjectTimeline';
 
@@ -201,7 +202,7 @@ describe('Project Timeline command hierarchy', () => {
     expect(props.selection.onInspectClip).toHaveBeenCalledWith(CLIP.id);
 
     fireEvent.click(within(context).getByRole('button', { name: '缩放至所选片段' }));
-    const zoom = screen.getByRole('slider', { name: '时间轴缩放' }) as HTMLInputElement;
+    const zoom = screen.getByRole<HTMLInputElement>('slider', { name: '时间轴缩放' });
     expect(Number(zoom.value)).toBeGreaterThan(0);
     fireEvent.click(screen.getByRole('button', { name: '适应' }));
     expect(Number(zoom.value)).toBe(0);
@@ -212,14 +213,14 @@ describe('Project Timeline command hierarchy', () => {
   it('explains the read-only edit boundary while keeping playback and inspection available', async () => {
     const props = timelineProps(true);
     renderPage({ element: <ProjectTimeline {...props} />, client: {} });
-    const split = screen.getByRole('button', { name: '在播放头分割 (Ctrl/Cmd+K)' }) as HTMLButtonElement;
+    const split = screen.getByRole<HTMLButtonElement>('button', { name: '在播放头分割 (Ctrl/Cmd+K)' });
     expect(split.disabled).toBe(true);
     fireEvent.focus(split.parentElement as HTMLElement);
     expect((await screen.findByRole('tooltip')).textContent).toBe('时间轴当前只读');
     fireEvent.blur(split.parentElement as HTMLElement);
     fireEvent.keyDown(screen.getByRole('region', { name: '时间轴' }), { key: 'k', ctrlKey: true });
     expect(props.editing.onReplaceTrackClipGroups).not.toHaveBeenCalled();
-    expect((screen.getByRole('button', { name: '撤销上一次剪辑' }) as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: '撤销上一次剪辑' }).disabled).toBe(true);
 
     openMenu('高级工具');
     const razor = screen.getByRole('menuitem', { name: /剃刀工具 \(C\)/u });
@@ -288,7 +289,7 @@ describe('Project Timeline command hierarchy', () => {
     expect(info).toHaveBeenLastCalledWith('把播放头移到未锁定的片段内再分割');
     expect(props.editing.onReplaceTrackClipGroups).not.toHaveBeenCalled();
 
-    const split = screen.getByRole('button', { name: '在播放头分割 (Ctrl/Cmd+K)' }) as HTMLButtonElement;
+    const split = screen.getByRole<HTMLButtonElement>('button', { name: '在播放头分割 (Ctrl/Cmd+K)' });
     expect(split.disabled).toBe(true);
     fireEvent.focus(split.parentElement as HTMLElement);
     expect((await screen.findByRole('tooltip')).textContent).toBe('把播放头移到未锁定的目标轨片段内再分割');
@@ -324,5 +325,29 @@ describe('Project Timeline command hierarchy', () => {
 
     // Three quarters into a 6 s clip that starts at 6 s — inside it, not on its head.
     expect(props.transport.onSeek).toHaveBeenCalledWith(10.5);
+  });
+
+  it('redraws a transition handle when only its kind changes', () => {
+    const props = timelineProps();
+    function KindSwap() {
+      const [kind, setKind] = useState<EditorTransitionKind>('fade');
+      const clip: TimelineClip = { ...CLIP, transitions: { ...CLIP.transitions, video_out: { kind, duration_seconds: 0.5 } } };
+      const [story] = props.project.document.tracks;
+      return (
+        <>
+          <button type="button" onClick={() => setKind('wipe')}>wipe</button>
+          <ProjectTimeline
+            {...props}
+            project={{ ...props.project, document: { ...props.project.document, tracks: [{ ...story!, clips: [clip] }] } }}
+          />
+        </>
+      );
+    }
+    renderPage({ element: <KindSwap />, client: {} });
+    const handle = screen.getByRole('slider', { name: `视频出场转场 ${CLIP.name}` });
+    expect(handle.getAttribute('aria-valuetext')).toBe('fade 0.500s');
+
+    fireEvent.click(screen.getByRole('button', { name: 'wipe' }));
+    expect(screen.getByRole('slider', { name: `视频出场转场 ${CLIP.name}` }).getAttribute('aria-valuetext')).toBe('wipe 0.500s');
   });
 });

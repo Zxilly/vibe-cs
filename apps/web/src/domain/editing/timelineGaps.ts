@@ -9,7 +9,7 @@ export interface TimelineGap {
 export function timelineGaps(clips: readonly TimelineClip[]): TimelineGap[] {
   const ordered = [...clips]
     .filter((clip) => clip.placement.enabled)
-    .sort((left, right) => left.placement.start - right.placement.start);
+    .toSorted((left, right) => left.placement.start - right.placement.start);
   const gaps: TimelineGap[] = [];
   let cursor = 0;
   for (const clip of ordered) {
@@ -28,7 +28,7 @@ export function closeTimelineGap(clips: readonly TimelineClip[], gap: TimelineGa
 }
 
 export function closeAllTimelineGaps(clips: readonly TimelineClip[]): TimelineClip[] {
-  const ordered = [...clips].sort((left, right) => left.placement.start - right.placement.start);
+  const ordered = clips.toSorted((left, right) => left.placement.start - right.placement.start);
   let cursor = 0;
   return ordered.map((clip) => {
     if (!clip.placement.enabled) return clip;

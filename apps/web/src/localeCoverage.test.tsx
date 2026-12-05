@@ -106,6 +106,7 @@ beforeAll(() => {
   // unified Project rewrite deliberately removed the duplicate Agent, Plan,
   // Montage, Editor, and Recording surfaces, so the current full catalog is
   // smaller than the old multi-product catalog.
+  // oxlint-disable-next-line vitest/no-standalone-expect -- a failed parse must fail every test in this file
   expect(Object.keys(messages).length).toBeGreaterThan(1300);
   i18n.loadAndActivate({ locale: 'en-US', messages });
 });

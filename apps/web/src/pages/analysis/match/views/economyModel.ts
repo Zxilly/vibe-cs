@@ -43,8 +43,7 @@ export function sideEconomyRows(analysis: AnalysisWorkspace): readonly SideEcono
   const economy = new Map<number, RoundEconomyInsightRecord>();
   for (const entry of analysis.insights?.round_economy ?? []) economy.set(entry.round, entry);
 
-  return [...analysis.rounds]
-    .sort((left, right) => left.number - right.number)
+  return analysis.rounds.toSorted((left, right) => left.number - right.number)
     .map((round) => rowFor(round, economy.get(round.number)));
 }
 

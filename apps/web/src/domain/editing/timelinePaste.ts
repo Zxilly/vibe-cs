@@ -50,7 +50,7 @@ export function resolveTimelinePasteTargets(
 ): readonly TimelineTrack[] | null {
   const orderedTargets = tracks
     .filter((track) => targetTrackIds.has(track.id) && !track.locked)
-    .sort((left, right) => left.order - right.order);
+    .toSorted((left, right) => left.order - right.order);
   const targetByKind = new Map<TimelineTrack['kind'], TimelineTrack[]>();
   for (const track of orderedTargets) {
     const sameKind = targetByKind.get(track.kind) ?? [];
@@ -119,7 +119,7 @@ export function planTimelinePasteInsert({
   if (destinations === null) return null;
   const { pastedByTrack, pastedClipIds } = createPastedByTrack(clipboard, destinations, timelineTime, createId);
 
-  const destinationIds = new Set(destinations.map((track) => track!.id));
+  const destinationIds = new Set(destinations.map((track) => track.id));
   const cutPlan = planTimelineAddEdit({
     tracks,
     targetTrackIds: destinationIds,
@@ -170,7 +170,7 @@ function normalizeExistingLinkGroups(
       }
     }
     let retainedOriginal = false;
-    for (const [, bucket] of [...buckets].sort(([left], [right]) => left.localeCompare(right))) {
+    for (const [, bucket] of [...buckets].toSorted(([left], [right]) => left.localeCompare(right))) {
       const nextLinkId = bucket.length < 2 ? null : retainedOriginal ? createId() : linkId;
       if (nextLinkId !== null) retainedOriginal = true;
       for (const { clip } of bucket) assignments.set(clip.id, nextLinkId);
@@ -213,7 +213,7 @@ export function planTimelinePasteOverwrite({
   const updatedByTrack = new Map<string, readonly TimelineClip[]>();
   for (const destination of destinations) {
     let clips = [...destination.clips];
-    for (const pasted of [...(pastedByTrack.get(destination.id) ?? [])].sort((left, right) => (
+    for (const pasted of [...(pastedByTrack.get(destination.id) ?? [])].toSorted((left, right) => (
       left.placement.start - right.placement.start
     ))) {
       clips = overwriteClipsAtTime(clips, pasted, pasted.placement.start, createId());

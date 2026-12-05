@@ -152,6 +152,7 @@ export function CommandPalette({
   // than relying on a fresh mount.
   useEffect(() => {
     if (!open) return;
+    // oxlint-disable-next-line react/set-state-in-effect -- clears the last session's query on each open; the palette stays mounted
     setQuery('');
     setSelected(0);
     onQueryChange?.('');
@@ -284,6 +285,7 @@ export function CommandPalette({
             </p>
             {COMMAND_LOADING_ROWS.map((row, index) => (
               <div
+                // oxlint-disable-next-line react/no-array-index-key -- a static, never-reordered list; the position is the identity
                 key={index}
                 aria-hidden="true"
                 className="flex h-[var(--h-row-compact)] items-center justify-between gap-3 px-4"

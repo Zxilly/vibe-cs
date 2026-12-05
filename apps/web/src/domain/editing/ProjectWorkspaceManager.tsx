@@ -25,14 +25,14 @@ interface WorkspaceLayoutContextValue {
   readonly openPanels: ReadonlySet<ProjectWorkspacePanel>;
   readonly visiblePanels: ReadonlySet<ProjectWorkspacePanel>;
   readonly persistenceFailed: boolean;
-  showPanel(panel: ProjectWorkspacePanel): void;
-  hidePanel(panel: ProjectWorkspacePanel): void;
-  chooseLayout(id: string): void;
-  restoreLayout(): void;
-  saveAs(name: string): boolean;
-  saveCurrent(): boolean;
-  renameCurrent(name: string): boolean;
-  deleteCurrent(): boolean;
+  readonly showPanel: (panel: ProjectWorkspacePanel) => void;
+  readonly hidePanel: (panel: ProjectWorkspacePanel) => void;
+  readonly chooseLayout: (id: string) => void;
+  readonly restoreLayout: () => void;
+  readonly saveAs: (name: string) => boolean;
+  readonly saveCurrent: () => boolean;
+  readonly renameCurrent: (name: string) => boolean;
+  readonly deleteCurrent: () => boolean;
 }
 
 const WorkspaceLayoutContext = createContext<WorkspaceLayoutContextValue | null>(null);
@@ -102,7 +102,9 @@ export function ProjectWorkspaceLayoutProvider({
   };
   const value = {
     model, revision, choice, saved, persistenceFailed,
+    // oxlint-disable-next-line react-hooks/exhaustive-deps -- `revision` versions the mutable flexlayout model these read
     openPanels: useMemo(() => openProjectWorkspacePanels(model), [model, revision]),
+    // oxlint-disable-next-line react-hooks/exhaustive-deps -- `revision` versions the mutable flexlayout model these read
     visiblePanels: useMemo(() => visibleProjectWorkspacePanels(model), [model, revision]),
     showPanel: (panel: ProjectWorkspacePanel) => showProjectWorkspacePanel(modelRef.current, panel),
     hidePanel: (panel: ProjectWorkspacePanel) => hideProjectWorkspacePanel(modelRef.current, panel),
@@ -133,6 +135,7 @@ export function ProjectWorkspaceLayoutProvider({
     },
   } satisfies WorkspaceLayoutContextValue;
 
+  // oxlint-disable-next-line react/jsx-no-constructed-context-values -- the value carries the mutable flexlayout model, so consumers follow every provider render
   return <WorkspaceLayoutContext.Provider value={value}>{children}</WorkspaceLayoutContext.Provider>;
 }
 

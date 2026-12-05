@@ -124,8 +124,8 @@ export function rosters(players: readonly PlayerAnalysis[]): Rosters {
     right.kills - left.kills || right.adr - left.adr || left.name.localeCompare(right.name);
 
   return {
-    a: players.filter((player) => player.team === 'A').sort(byImpact),
-    b: players.filter((player) => player.team === 'B').sort(byImpact),
+    a: players.filter((player) => player.team === 'A').toSorted(byImpact),
+    b: players.filter((player) => player.team === 'B').toSorted(byImpact),
   };
 }
 
@@ -295,8 +295,7 @@ export function rankedHighlights(
   highlights: readonly Highlight[],
   limit: number,
 ): readonly Highlight[] {
-  return [...highlights]
-    .sort(
+  return highlights.toSorted(
       (left, right) =>
         right.confidence - left.confidence ||
         right.round - left.round ||

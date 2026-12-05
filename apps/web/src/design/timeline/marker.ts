@@ -11,7 +11,7 @@ export function clusterTimelinePins<T>(
   spacing = 32,
 ): { left: number; items: T[] }[] {
   const groups: { left: number; items: T[] }[] = [];
-  for (const item of [...items].sort((a, b) => timeOf(a) - timeOf(b))) {
+  for (const item of items.toSorted((a, b) => timeOf(a) - timeOf(b))) {
     const left = timeToPx(scale, timeOf(item));
     const previous = groups.at(-1);
     if (previous && left - previous.left < spacing) previous.items.push(item);

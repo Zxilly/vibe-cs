@@ -31,9 +31,12 @@ export function useOverlayReturnFocus(open: boolean): (event: Event) => void {
   const restoreTo = useRef<HTMLElement | null>(null);
   const wasOpen = useRef(false);
 
+  // oxlint-disable-next-line react/refs -- captures the focus owner in the opening render, as documented above
   if (open && !wasOpen.current) {
+    // oxlint-disable-next-line react/refs -- captures the focus owner in the opening render, as documented above
     restoreTo.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   }
+  // oxlint-disable-next-line react/refs -- captures the focus owner in the opening render, as documented above
   wasOpen.current = open;
 
   return useCallback((event: Event) => {

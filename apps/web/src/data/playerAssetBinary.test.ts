@@ -31,8 +31,11 @@ it.skipIf(process.env['VIBE_PLAYER_OUT'] === undefined)('decodes the exported as
   expect(agent.rig).toBe(kit.viewmodelSkeleton.path);
 });
 
+// oxlint-disable-next-line typescript/no-explicit-any -- each case rewrites a deep member of the parsed manifest JSON in place; the reader under test is what validates it
+type ManifestEdit = (value: any) => void;
+
 /** The artifact with its manifest edited; the binary section is untouched. */
-function edited(source: ArrayBuffer, change: (value: any) => void): ArrayBuffer {
+function edited(source: ArrayBuffer, change: ManifestEdit): ArrayBuffer {
   const bytes = new Uint8Array(source);
   const length = new DataView(source).getUint32(8, true);
   const value = JSON.parse(new TextDecoder().decode(bytes.subarray(16, 16 + length))) as unknown;
@@ -98,7 +101,7 @@ describe('the player kit', () => {
     expect(reload.events[0]!.start).toBeCloseTo(0.24657534);
   });
 
-  it.each<[string, (kit: any) => void]>([
+  it.each<[string, ManifestEdit]>([
     ['a stance with a direction', (kit) => { kit.clips[0].direction = 'n'; }],
     ['a gait without a speed', (kit) => { kit.clips[6].speed = null; }],
     ['a clip without frames', (kit) => { kit.clips[0].frames = 0; }],
@@ -127,17 +130,17 @@ describe('the player kit', () => {
   });
 
   it('rejects a weapon class without both stances', () => {
-    const kit = edited(kitBytes(), (value) => { value.clips = value.clips.filter((clip: any) => clip.name !== 'idle_crouch_pistol'); });
-    expect(() => readPlayerKit(kit)).toThrow();
+    const kit = edited(kitBytes(), (value) => { value.clips = value.clips.filter((clip: { name: string }) => clip.name !== 'idle_crouch_pistol'); });
+    expect(() => readPlayerKit(kit)).toThrow('玩家模型文件无效');
   });
 
   it('rejects every truncation, another kind and another version', () => {
     const whole = kitBytes();
-    for (let length = 0; length < whole.byteLength; length += 97) expect(() => readPlayerKit(whole.slice(0, length))).toThrow();
-    expect(() => readPlayerKit(agentBytes())).toThrow();
+    for (let length = 0; length < whole.byteLength; length += 97) expect(() => readPlayerKit(whole.slice(0, length))).toThrow('玩家模型文件无效');
+    expect(() => readPlayerKit(agentBytes())).toThrow('玩家模型文件无效');
     const newer = whole.slice(0);
     new DataView(newer).setUint32(4, 2, true);
-    expect(() => readPlayerKit(newer)).toThrow();
+    expect(() => readPlayerKit(newer)).toThrow('玩家模型文件无效');
   });
 });
 
@@ -173,12 +176,12 @@ describe('a skinned model', () => {
     });
     expect(readSkinnedModel(appearance, 'agent').materials[0]).toMatchObject({ anisotropicGloss: 1, skinScattering });
     const invalid = edited(appearance, (model) => { model.materials[0].skinScattering.diffuseFalloff = 2; });
-    expect(() => readSkinnedModel(invalid, 'agent')).toThrow();
+    expect(() => readSkinnedModel(invalid, 'agent')).toThrow('玩家模型文件无效');
   });
 
   it('decodes authored eye, cloth, distance and scope responses in a VSKM v5 draw', () => {
     const eyes = { albedo: 0, mask: 1, radius: 0.6, irisSize: 1.026, pupilSize: 0.156,
-      hueShift: 3.141, saturation: 1, walleye: [4.578, -5], pointAtTarget: true };
+      hueShift: 2.5, saturation: 1, walleye: [4.578, -5], pointAtTarget: true };
     const sheen = [1, 0.75, 0.5, 0.667];
     const distanceContrast = { exposure: 0.79, averageAlbedo: [0.17, 0.11, 0.07] };
     const opacity = { mode: 'ironsightPower', exponent: 0.5 };
@@ -189,8 +192,8 @@ describe('a skinned model', () => {
     const decoded = readSkinnedModel(appearance, 'agent');
     expect(decoded.materials[0]).toMatchObject({ eyes, sheen, distanceContrast });
     expect(decoded.materials[1]).toMatchObject({ alpha: 'blend', opacity, unlit: true });
-    expect(() => readSkinnedModel(edited(appearance, (model) => { model.materials[0].eyes.mask = 99; }), 'agent')).toThrow();
-    expect(() => readSkinnedModel(edited(appearance, (model) => { model.materials[1].alpha = 'opaque'; }), 'agent')).toThrow();
+    expect(() => readSkinnedModel(edited(appearance, (model) => { model.materials[0].eyes.mask = 99; }), 'agent')).toThrow('玩家模型文件无效');
+    expect(() => readSkinnedModel(edited(appearance, (model) => { model.materials[1].alpha = 'opaque'; }), 'agent')).toThrow('玩家模型文件无效');
   });
 
   it('reads the weapon with its attachment, and tells the two kinds apart', () => {
@@ -208,12 +211,12 @@ describe('a skinned model', () => {
       model.rig = 'animation/skeletons/characters/viewmodel.vnmskel';
     });
     expect(readSkinnedModel(firstPerson, 'agent', 'firstperson').role).toBe('firstperson');
-    expect(() => readSkinnedModel(firstPerson, 'agent')).toThrow();
-    expect(() => readSkinnedModel(edited(firstPerson, (model) => { model.rig = null; }), 'agent', 'firstperson')).toThrow();
-    expect(() => readSkinnedModel(edited(weaponBytes(), (model) => { model.attachments[0].boneIndex = 99; }), 'weapon')).toThrow();
+    expect(() => readSkinnedModel(firstPerson, 'agent')).toThrow('玩家模型文件无效');
+    expect(() => readSkinnedModel(edited(firstPerson, (model) => { model.rig = null; }), 'agent', 'firstperson')).toThrow('玩家模型文件无效');
+    expect(() => readSkinnedModel(edited(weaponBytes(), (model) => { model.attachments[0].boneIndex = 99; }), 'weapon')).toThrow('玩家模型文件无效');
     const previous = agentBytes();
     new DataView(previous).setUint32(4, 4, true);
-    expect(() => readSkinnedModel(previous, 'agent')).toThrow();
+    expect(() => readSkinnedModel(previous, 'agent')).toThrow('玩家模型文件无效');
   });
 
   it('expands a lossless baked mip and rejects malformed compressed texture data', () => {
@@ -232,9 +235,9 @@ describe('a skinned model', () => {
       model.textures.push({ ...texture, mips: [{ ...texture.mips[0], xorTexture: base }] });
     });
     expect(readSkinnedModel(delta(1), 'weapon').textures[2]!.mips[0]!.data).toEqual(new Uint8Array(64));
-    expect(() => readSkinnedModel(delta(2), 'weapon')).toThrow();
-    expect(() => readSkinnedModel(patched(bytes, offset + 2, 0), 'weapon')).toThrow();
-    expect(() => readSkinnedModel(patched(bytes, offset + 4, 40), 'weapon')).toThrow();
+    expect(() => readSkinnedModel(delta(2), 'weapon')).toThrow('玩家模型文件无效');
+    expect(() => readSkinnedModel(patched(bytes, offset + 2, 0), 'weapon')).toThrow('玩家模型文件无效');
+    expect(() => readSkinnedModel(patched(bytes, offset + 4, 40), 'weapon')).toThrow('玩家模型文件无效');
   });
 
   it('keeps weapon surface channels separate, including single-channel AO and packed glass roughness', () => {
@@ -259,17 +262,17 @@ describe('a skinned model', () => {
     const weapon = readSkinnedModel(mask(weaponBytes(), 1), 'weapon');
     expect(weapon.materials[1]!.stickerFinishMaskIndex).toBe(1);
     expect(weapon.textures[1]!.encoding).toBe('rgba8');
-    expect(() => readSkinnedModel(mask(weaponBytes(), 0), 'weapon')).toThrow();
-    expect(() => readSkinnedModel(mask(weaponBytes(), weapon.textures.length), 'weapon')).toThrow();
-    expect(() => readSkinnedModel(mask(weaponBytes(), 1, 0), 'weapon')).toThrow();
-    expect(() => readSkinnedModel(mask(weaponBytes(), 1, weapon.materials.length), 'weapon')).toThrow();
+    expect(() => readSkinnedModel(mask(weaponBytes(), 0), 'weapon')).toThrow('玩家模型文件无效');
+    expect(() => readSkinnedModel(mask(weaponBytes(), weapon.textures.length), 'weapon')).toThrow('玩家模型文件无效');
+    expect(() => readSkinnedModel(mask(weaponBytes(), 1, 0), 'weapon')).toThrow('玩家模型文件无效');
+    expect(() => readSkinnedModel(mask(weaponBytes(), 1, weapon.materials.length), 'weapon')).toThrow('玩家模型文件无效');
     expect(() => readSkinnedModel(edited(mask(weaponBytes(), 1), (model) => {
       model.stickerFinishMasks.push(model.stickerFinishMasks[0]);
-    }), 'weapon')).toThrow();
-    expect(() => readSkinnedModel(mask(agentBytes(), 1), 'agent')).toThrow();
+    }), 'weapon')).toThrow('玩家模型文件无效');
+    expect(() => readSkinnedModel(mask(agentBytes(), 1), 'agent')).toThrow('玩家模型文件无效');
   });
 
-  it.each<[string, (model: any) => void]>([
+  it.each<[string, ManifestEdit]>([
     ['metalness over a compressed texture', (model) => { model.materials[1].texture = 0; }],
     ['a texture that is not there', (model) => { model.materials[0].texture = model.textures.length; }],
     ['an absent normal texture', (model) => { model.materials[0].normal = model.textures.length; }],
@@ -299,8 +302,8 @@ describe('a skinned model', () => {
   it('rejects a joint outside the skeleton and an index past the vertices', () => {
     const joints = 448;
     const indices = 512;
-    expect(() => readSkinnedModel(patched(agentBytes(), joints, 2), 'agent')).toThrow();
-    expect(() => readSkinnedModel(patched(agentBytes(), indices, 8), 'agent')).toThrow();
+    expect(() => readSkinnedModel(patched(agentBytes(), joints, 2), 'agent')).toThrow('玩家模型文件无效');
+    expect(() => readSkinnedModel(patched(agentBytes(), indices, 8), 'agent')).toThrow('玩家模型文件无效');
     expect(() => readSkinnedModel(patched(agentBytes(), joints, 1), 'agent')).not.toThrow();
   });
 });

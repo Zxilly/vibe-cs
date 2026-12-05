@@ -40,6 +40,7 @@ export function RecordingConfirmDialog({
   const [previewSelection, setPreviewSelection] = useState<{ clipId: string; seconds: number } | null>(null);
 
   useEffect(() => {
+    // oxlint-disable-next-line react/set-state-in-effect -- resets the scope and preview on each open
     if (open) { setScope('all'); setPreviewSelection(null); }
   }, [open]);
 

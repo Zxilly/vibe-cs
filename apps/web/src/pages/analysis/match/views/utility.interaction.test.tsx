@@ -2,7 +2,6 @@ import { fireEvent, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type { AnalysisWorkspace } from '../../../../shared/desktop/viewModels';
-import type { DesktopClient } from '../../../../data/desktopClient';
 import { stubMatchMedia, type MatchMediaStub } from '../../../../design/layout/collapse.testing';
 import { DEMO } from '../test/fixtures';
 import { renderWorkspace } from '../test/renderWorkspace';
@@ -33,7 +32,7 @@ function open(query = '', analysis: AnalysisWorkspace = equipmentAnalysis) {
     client: {
       getDemo: vi.fn(() => Promise.resolve(DEMO)),
       getAnalysis: vi.fn(() => Promise.resolve(analysis)),
-    } as Partial<DesktopClient>,
+    },
   });
 }
 const address = () => document.querySelector('[data-address]')?.textContent ?? '';

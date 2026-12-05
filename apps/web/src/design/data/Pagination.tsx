@@ -93,6 +93,7 @@ export function Pagination({
           slot === 'ellipsis' ? (
             // The two ellipses have no identity of their own; the slot index is
             // the only stable key, and the run length never changes anyway.
+            // oxlint-disable-next-line react/no-array-index-key -- a static, never-reordered list; the position is the identity
             <span key={`ellipsis-${index}`} aria-hidden="true" className="px-2 text-xs text-neutral-500">
               …
             </span>

@@ -283,8 +283,8 @@ function validateSmokeSpans(cells: Uint8Array): void {
 function cacheMetadata(value: unknown): ReplayCacheMetadata {
   if (!value || typeof value !== 'object') throw new Error(t`战术回放缓存元数据无效`);
   const record = value as Record<string, unknown>;
-  const expected = ['state', 'key', 'bytes', 'generated_at', 'repaired', 'reason'];
-  if (Object.keys(record).some((key) => !expected.includes(key))) throw new Error(t`当前回放缓存字段无效`);
+  const expected = new Set(['state', 'key', 'bytes', 'generated_at', 'repaired', 'reason']);
+  if (Object.keys(record).some((key) => !expected.has(key))) throw new Error(t`当前回放缓存字段无效`);
   const cache = record as ReplayCacheMetadata;
   if (!['hit', 'generated', 'bypassed'].includes(cache.state)
       || !(typeof cache.key === 'string' || cache.key === null)

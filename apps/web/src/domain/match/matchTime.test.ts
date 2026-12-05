@@ -60,7 +60,7 @@ describe('tickToSeconds / secondsToTick', () => {
   it('rounds a seek to the nearest whole tick, never to a fraction of one', () => {
     expect(secondsToTick(1.001)).toBe(64);
     expect(secondsToTick(1.008)).toBe(65);
-    expect(Number.isInteger(secondsToTick(3.14159))).toBe(true);
+    expect(Number.isInteger(secondsToTick(Math.PI))).toBe(true);
   });
 
   it('answers 0 for a non-finite input instead of propagating NaN', () => {

@@ -34,7 +34,7 @@ describe('the roster', () => {
 
   it('indexes every player of both sides', () => {
     const index = rosterIndex(ANALYSIS);
-    expect([...index.keys()].sort()).toEqual(['corvin', 'kael', 'rhea', 'sable']);
+    expect([...index.keys()].toSorted()).toEqual(['corvin', 'kael', 'rhea', 'sable']);
     expect(index.get('sable')?.team).toBe('B');
   });
 });

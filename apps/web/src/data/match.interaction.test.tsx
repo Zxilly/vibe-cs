@@ -133,7 +133,7 @@ describe('useMatchAnalysis — the document eight views share', () => {
   it('reads one demo and forwards the abort signal', async () => {
     const analysis = countingStub(ANALYSIS);
     const { result } = renderDataHook(() => useMatchAnalysis(DEMO_ID), {
-      client: { getAnalysis: analysis.call as never },
+      client: { getAnalysis: analysis.call },
     });
 
     await waitFor(() => expect(result.current.data).toEqual(ANALYSIS));
@@ -145,7 +145,7 @@ describe('useMatchAnalysis — the document eight views share', () => {
     const analysis = countingStub(ANALYSIS);
     const { result } = renderDataHook(
       () => [useMatchAnalysis(DEMO_ID), useMatchAnalysis(DEMO_ID), useMatchAnalysis(DEMO_ID)],
-      { client: { getAnalysis: analysis.call as never } },
+      { client: { getAnalysis: analysis.call } },
     );
 
     await waitFor(() => expect(result.current[0]?.data).toEqual(ANALYSIS));
@@ -155,7 +155,7 @@ describe('useMatchAnalysis — the document eight views share', () => {
   it('does not read at all without a demo', () => {
     const analysis = countingStub(ANALYSIS);
     renderDataHook(() => useMatchAnalysis(null), {
-      client: { getAnalysis: analysis.call as never },
+      client: { getAnalysis: analysis.call },
     });
     expect(analysis.calls()).toBe(0);
   });
@@ -164,7 +164,7 @@ describe('useMatchAnalysis — the document eight views share', () => {
     const analysis = countingStub(ANALYSIS);
     analysis.fail(new Error('解析结果不可用'));
     const { result } = renderDataHook(() => useMatchAnalysis(DEMO_ID), {
-      client: { getAnalysis: analysis.call as never },
+      client: { getAnalysis: analysis.call },
     });
 
     await waitFor(() => expect(result.current.isError).toBe(true));
@@ -193,9 +193,9 @@ describe('invalidateMatch — one call reaches everything about one match', () =
       }),
       {
         client: {
-          getAnalysis: analysis.call as never,
-          getHeatmap: heat.call as never,
-          getRadarOverview: radar.call as never,
+          getAnalysis: analysis.call,
+          getHeatmap: heat.call,
+          getRadarOverview: radar.call,
         },
       },
     );
@@ -218,7 +218,7 @@ describe('invalidateMatch — one call reaches everything about one match', () =
     const analysis = countingStub(ANALYSIS);
     const { result, queryClient } = renderDataHook(
       () => useMatchAnalysis('other-demo'),
-      { client: { getAnalysis: analysis.call as never } },
+      { client: { getAnalysis: analysis.call } },
     );
 
     await waitFor(() => expect(result.current.data).toEqual(ANALYSIS));
@@ -234,7 +234,7 @@ describe('the replay view’s reads', () => {
     const radar = countingStub(RADAR);
     const { result } = renderDataHook(
       () => [useMapRadarOverview('de_mirage'), useMapRadarOverview('de_nuke')],
-      { client: { getRadarOverview: radar.call as never } },
+      { client: { getRadarOverview: radar.call } },
     );
 
     await waitFor(() => expect(result.current[0]?.data).toEqual(RADAR));
@@ -244,7 +244,7 @@ describe('the replay view’s reads', () => {
   it('asks for no radar without a map name', () => {
     const radar = countingStub(RADAR);
     renderDataHook(() => useMapRadarOverview(''), {
-      client: { getRadarOverview: radar.call as never },
+      client: { getRadarOverview: radar.call },
     });
     expect(radar.calls()).toBe(0);
   });
@@ -252,7 +252,7 @@ describe('the replay view’s reads', () => {
   it('does not fetch the replay until a view asks for it', () => {
     const replay = countingStub(emptyReplayBinary());
     renderDataHook(() => useMatchReplay(DEMO_ID), {
-      client: { getReplayBinary: replay.call as never },
+      client: { getReplayBinary: replay.call },
     });
     // Seven of the nine views never want megabytes of frames.
     expect(replay.calls()).toBe(0);
@@ -261,7 +261,7 @@ describe('the replay view’s reads', () => {
   it('decodes the binary once enabled', async () => {
     const replay = countingStub(emptyReplayBinary());
     const { result } = renderDataHook(() => useMatchReplay(DEMO_ID, { enabled: true }), {
-      client: { getReplayBinary: replay.call as never },
+      client: { getReplayBinary: replay.call },
     });
 
     await waitFor(() => expect(result.current.data?.fidelity.tick_rate).toBe(64));
@@ -276,7 +276,7 @@ describe('the replay view’s reads', () => {
     const source = { demoId: DEMO_ID, producerRunId: 'exact-run' };
     let enabled = false;
     const { result, rerender } = renderDataHook(() => useCameraReplay(enabled ? source : null), {
-      client: { getAnalysisRunReplayBinary: round.call as never, getAnalysisRunResult: analysis.call as never, getReplayBinary: latest.call as never },
+      client: { getAnalysisRunReplayBinary: round.call, getAnalysisRunResult: analysis.call as never, getReplayBinary: latest.call },
     });
     expect(round.calls()).toBe(0);
     enabled = true;
@@ -294,7 +294,7 @@ describe('round review — the note on a round', () => {
   it('reads one round and nothing when none is selected', async () => {
     const review = countingStub(ROUND_REVIEW);
     const { result, rerender } = renderDataHook(() => useRoundReview(DEMO_ID, 21), {
-      client: { getRoundReviewMetadata: review.call as never },
+      client: { getRoundReviewMetadata: review.call },
     });
 
     await waitFor(() => expect(result.current.data).toEqual(ROUND_REVIEW));
@@ -306,7 +306,7 @@ describe('round review — the note on a round', () => {
   it('is not read at all with no round selected', () => {
     const review = countingStub(ROUND_REVIEW);
     renderDataHook(() => useRoundReview(DEMO_ID, null), {
-      client: { getRoundReviewMetadata: review.call as never },
+      client: { getRoundReviewMetadata: review.call },
     });
     expect(review.calls()).toBe(0);
   });
@@ -326,10 +326,10 @@ describe('round review — the note on a round', () => {
       }),
       {
         client: {
-          getAnalysis: analysis.call as never,
+          getAnalysis: analysis.call,
           getRoundReviewMetadata: ((_demo: string, round: number) =>
-            round === 21 ? review.call() : other.call()) as never,
-          updateRoundReviewMetadata: write.call as never,
+            round === 21 ? review.call() : other.call()),
+          updateRoundReviewMetadata: write.call,
         },
       },
     );
@@ -369,7 +369,7 @@ describe('evidence, scoped to the match', () => {
     });
 
     const { result } = renderDataHook(() => useMatchEvidence(DEMO_ID, { round: 21 }), {
-      client: { searchEvidence: search.call as never },
+      client: { searchEvidence: search.call },
     });
 
     await waitFor(() => expect(result.current.isSuccess).toBe(true));
@@ -402,9 +402,9 @@ describe('evidence, scoped to the match', () => {
       }),
       {
         client: {
-          searchEvidence: search.call as never,
-          listEvidenceAnnotations: annotations.call as never,
-          createEvidenceAnnotation: create.call as never,
+          searchEvidence: search.call,
+          listEvidenceAnnotations: annotations.call,
+          createEvidenceAnnotation: create.call,
         },
       },
     );
@@ -451,7 +451,7 @@ describe('AI commentary', () => {
 
     const { result } = renderDataHook(
       () => ({ analysis: useMatchAnalysis(DEMO_ID), review: useGenerateMatchReview() }),
-      { client: { getAnalysis: analysis.call as never, reviewDemo: review.call as never } },
+      { client: { getAnalysis: analysis.call, reviewDemo: review.call } },
     );
 
     await waitFor(() => expect(result.current.analysis.data).toEqual(ANALYSIS));

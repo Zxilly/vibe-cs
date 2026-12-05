@@ -19,8 +19,10 @@ import { CommandPalette } from './CommandPalette';
 import type { CommandDefinition } from './commandRegistry';
 import { useCommandPalette } from './useCommandPalette';
 
+const NOOP = () => {};
+
 function Harness({
-  navigate = () => {},
+  navigate = NOOP,
   commands,
 }: {
   navigate?: (to: string) => void;

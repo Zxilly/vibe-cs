@@ -32,7 +32,7 @@ function open(query = '', analysis = ANALYSIS) {
     client: {
       getDemo: vi.fn(() => Promise.resolve(DEMO)),
       getAnalysis: vi.fn(() => Promise.resolve(analysis)),
-    } satisfies Partial<DesktopClient> as Partial<DesktopClient>,
+    } satisfies Partial<DesktopClient>,
   });
 }
 

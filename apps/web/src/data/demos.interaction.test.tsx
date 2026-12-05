@@ -241,7 +241,7 @@ describe('useImportDemoPaths', () => {
 
     const { result } = renderDataHook(
       () => ({ list: useDemoList({}), importer: useImportDemoPaths() }),
-      { client: { listDemos: list.call, importDemoPaths: importer.call } as never },
+      { client: { listDemos: list.call, importDemoPaths: importer.call } },
     );
 
     await waitFor(() => {
@@ -270,7 +270,7 @@ describe('useImportDemoPaths', () => {
 
     const { result } = renderDataHook(
       () => ({ list: useDemoList({}), importer: useImportDemoPaths() }),
-      { client: { listDemos: list.call, importDemoPaths: importer.call } as never },
+      { client: { listDemos: list.call, importDemoPaths: importer.call } },
     );
 
     await waitFor(() => {
@@ -312,7 +312,7 @@ describe('useDeleteDemos', () => {
           listDemos: list.call,
           deleteDemo: remove.call,
           storageStatus: storage.call,
-        } as never,
+        },
       },
     );
 
@@ -343,7 +343,7 @@ describe('useDeleteDemos', () => {
 
     const { result } = renderDataHook(
       () => ({ list: useDemoList({}), remove: useDeleteDemos() }),
-      { client: { listDemos: list.call, deleteDemo: remove.call } as never },
+      { client: { listDemos: list.call, deleteDemo: remove.call } },
     );
 
     await waitFor(() => {
@@ -469,7 +469,7 @@ describe('useUpdateDemo', () => {
 
     const { result } = renderDataHook(
       () => ({ list: useDemoList({}), update: useUpdateDemo() }),
-      { client: { listDemos: list.call, updateDemo: update.call } as never },
+      { client: { listDemos: list.call, updateDemo: update.call } },
     );
 
     await waitFor(() => {

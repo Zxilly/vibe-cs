@@ -110,7 +110,7 @@ const KILL_MARKS: Readonly<Record<KillMark, { readonly icon: string; readonly la
 };
 const MARK_ORDER = Object.keys(KILL_MARKS) as readonly KillMark[];
 /** The game draws these two before the attacker's weapon, the rest after it. */
-const BEFORE_WEAPON: readonly KillMark[] = ['blind', 'airborne'];
+const BEFORE_WEAPON: ReadonlySet<KillMark> = new Set(['blind', 'airborne']);
 
 interface DrawnKill {
   readonly weapon: HudIcon;
@@ -157,7 +157,7 @@ export function EvidenceRow({
   const badged = kill === null || evidence.kind === 'death';
   const badgeIcon = evidence.gameIcon === undefined ? undefined : icons.get(evidence.gameIcon);
   const markIcons = (before: boolean) => kill?.marks
-    .filter(({ mark }) => BEFORE_WEAPON.includes(mark) === before)
+    .filter(({ mark }) => BEFORE_WEAPON.has(mark) === before)
     .map(({ mark, icon }) => <GameIcon key={mark} icon={icon} height={15} label={i18n._(KILL_MARKS[mark].label)} />);
 
   const body = (

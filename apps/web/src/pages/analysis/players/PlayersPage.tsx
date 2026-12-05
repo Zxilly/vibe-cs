@@ -149,7 +149,7 @@ function directoryColumns(): readonly DataTableColumn<PlayerDirectoryItem>[] {
 
 export function PlayersPage() {
   // See `players/PlayerMapTable.tsx` for why the deps are empty.
-  const columns = useMemo(directoryColumns, []);
+  const columns = useMemo(() => directoryColumns(), []);
   const [params, setParams] = useSearchParams();
   const collapsed = useCollapsed(undefined);
   const tablePaneRef = useRef<HTMLDivElement>(null);
@@ -200,6 +200,7 @@ export function PlayersPage() {
     return () => window.clearTimeout(timer);
     // `commitSearch` closes over `state`, which is derived from `params` — the
     // dependency that decides what the timer would write.
+    // oxlint-disable-next-line react-hooks/exhaustive-deps -- `params` stands for `commitSearch` and `state`, as above
   }, [composing, pending, params]);
 
   const rows = directory.data?.items ?? [];

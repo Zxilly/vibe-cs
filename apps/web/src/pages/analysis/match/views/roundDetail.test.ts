@@ -32,10 +32,8 @@ describe('building a round', () => {
     // a 30-row table cannot hold, and 道具与经济 owns the throw lifecycle.
     expect(round?.events.some((event) => event.kind === 'purchase')).toBe(true);
     const kept = new Set(detail?.moments.map((moment) => moment.id));
-    for (const event of round?.events ?? []) {
-      if (event.kind === 'purchase' || event.kind === 'damage') {
-        expect(kept.has(event.id)).toBe(false);
-      }
+    for (const event of (round?.events ?? []).filter((entry) => entry.kind === 'purchase' || entry.kind === 'damage')) {
+      expect(kept.has(event.id)).toBe(false);
     }
     expect(detail?.moments.every((moment) => moment.kind === 'kill')).toBe(true);
   });
@@ -48,7 +46,7 @@ describe('building a round', () => {
 
   it('sorts by tick, because the wire promises no order', () => {
     const ticks = detail?.moments.map((moment) => moment.tick) ?? [];
-    expect([...ticks].sort((left, right) => left - right)).toEqual(ticks);
+    expect(ticks.toSorted((left, right) => left - right)).toEqual(ticks);
   });
 
   it('resolves an actor named by id and one named by name alike', () => {

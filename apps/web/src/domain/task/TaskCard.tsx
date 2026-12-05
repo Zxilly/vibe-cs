@@ -315,6 +315,7 @@ function Separated({ items }: { items: readonly ReactNode[] }) {
       {items.map((item, index) => (
         // The index is the identity here: these are positional fragments of one
         // sentence, not a list of things that can be reordered.
+        // oxlint-disable-next-line react/no-array-index-key -- a static, never-reordered list; the position is the identity
         <span key={index}>
           {index === 0 ? null : ' · '}
           {item}

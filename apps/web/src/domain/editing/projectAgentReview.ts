@@ -6,7 +6,7 @@ export function pendingDeliveryGroup(
   session: AgentSession | null,
 ): ProjectChangeGroup | null {
   if (session === null) return null;
-  const latestUserAt = [...session.entries].reverse().find((entry) => entry.kind === 'user')?.at ?? null;
+  const latestUserAt = session.entries.toReversed().find((entry) => entry.kind === 'user')?.at ?? null;
   if (latestUserAt === null) return null;
   const decidedGroupIds = new Set(session.entries.flatMap((entry) => {
     const groupId = deliveryDecisionChangeGroupId(entry);

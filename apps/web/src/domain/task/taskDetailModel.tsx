@@ -49,7 +49,7 @@ import { analysisStageLabels, RECORDING_STAGE_BY_MESSAGE } from './taskModel';
 
 /* ── the address ─────────────────────────────────────────────────────────── */
 
-const ACTIVITY_KINDS: readonly ActivityKind[] = ['recording', 'export', 'download', 'analysis'];
+const ACTIVITY_KINDS: ReadonlySet<ActivityKind> = new Set(['recording', 'export', 'download', 'analysis']);
 
 export interface TaskLocator {
   readonly kind: ActivityKind;
@@ -62,7 +62,7 @@ export function parseTaskLocator(taskId: string): TaskLocator | null {
 
   const kind = taskId.slice(0, separator);
   const jobId = taskId.slice(separator + 1);
-  if (jobId === '' || !ACTIVITY_KINDS.includes(kind as ActivityKind)) return null;
+  if (jobId === '' || !ACTIVITY_KINDS.has(kind as ActivityKind)) return null;
 
   return { kind: kind as ActivityKind, jobId };
 }

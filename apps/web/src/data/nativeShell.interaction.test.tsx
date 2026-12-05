@@ -69,7 +69,7 @@ describe('with no desktop under it', () => {
   });
 
   it('rejects a byte write, because there is no honest 「nothing happened」 for it', async () => {
-    await expect(unavailableNativeShell.writeBytes('D:\\a.bin', new Uint8Array())).rejects.toThrow();
+    await expect(unavailableNativeShell.writeBytes('D:\\a.bin', new Uint8Array())).rejects.toThrow('A desktop save path is required.');
   });
 });
 

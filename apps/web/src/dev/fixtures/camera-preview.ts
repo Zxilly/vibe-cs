@@ -88,6 +88,7 @@ export default {
           "targetInView": true,
           "tick": 110.66666666666667,
           "timeSeconds": 0.16666666666666666,
+          // oxlint-disable-next-line eslint/no-loss-of-precision -- false positive: String(literal) round-trips exactly
           "wallDistance": 74.95840454101562
         },
         {
@@ -264,6 +265,7 @@ export default {
           "targetInView": true,
           "tick": 144.8,
           "timeSeconds": 0.7,
+          // oxlint-disable-next-line eslint/no-loss-of-precision -- false positive: String(literal) round-trips exactly
           "wallDistance": 69.54824829101562
         },
         {
@@ -345,6 +347,7 @@ export default {
           "targetInView": false,
           "tick": 108.53333333333333,
           "timeSeconds": 0.13333333333333333,
+          // oxlint-disable-next-line eslint/no-loss-of-precision -- false positive: String(literal) round-trips exactly
           "wallDistance": 79.22586059570312
         },
         {

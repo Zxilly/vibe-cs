@@ -97,9 +97,6 @@ describe('AppShell — the assembled frame', () => {
   it('renders no command palette until it is opened', () => {
     expect(renderShell('/')).not.toContain('command-palette');
   });
-
-  it('renders no offline banner while the probe has not answered', () => {
-  });
 });
 
 describe('AppShell — the title bar crumb', () => {

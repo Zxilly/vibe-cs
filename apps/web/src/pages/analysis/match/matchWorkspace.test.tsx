@@ -47,7 +47,7 @@ describe('the nine views', () => {
   it('each have a label and an icon', () => {
     for (const id of MATCH_VIEW_IDS) {
       const meta = MATCH_VIEW[id];
-      expect(`${id}:${String(meta.id)}`).toBe(`${id}:${id}`);
+      expect(`${id}:${meta.id}`).toBe(`${id}:${id}`);
       expect(`${id}:${typeof meta.label.id}`).toBe(`${id}:string`);
       expect(`${id}:${typeof meta.icon}`).toBe(`${id}:object`);
     }

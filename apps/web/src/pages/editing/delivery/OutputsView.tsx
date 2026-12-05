@@ -83,6 +83,7 @@ export function OutputsView({ now }: OutputsViewProps) {
   useEffect(() => {
     if (!outputs.isSuccess) return;
     const nextPage = clampPage(page, outputs.data.total, OUTPUT_PAGE_SIZE);
+    // oxlint-disable-next-line react/set-state-in-effect -- clamps the page to the list's latest total
     if (nextPage !== page) setPage(nextPage);
   }, [outputs.isSuccess, outputs.data?.total, page]);
 

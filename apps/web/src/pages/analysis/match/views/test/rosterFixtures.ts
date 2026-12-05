@@ -384,7 +384,7 @@ export function densityAnalysis(rounds: number, kills: number): AnalysisWorkspac
   const players = DENSITY_NAMES.map((name, index) => ({
     id: name.toLowerCase(),
     name,
-    team: (index < 5 ? 'A' : 'B') as 'A' | 'B',
+    team: index < 5 ? 'A' as const : 'B' as const,
     kills: 30 - index,
     deaths: 12 + index,
     assists: index,

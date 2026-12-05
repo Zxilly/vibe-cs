@@ -57,7 +57,7 @@ function AddressProbe() {
     <>
       <output data-testid="address">{`${location.pathname}${location.search}`}</output>
       {/* The sidebar's 「选手目录」: the same route with its query dropped. */}
-      <button type="button" data-testid="reset" onClick={() => navigate('/players')}>
+      <button type="button" data-testid="reset" onClick={() => { void navigate('/players'); }}>
         reset
       </button>
     </>
@@ -357,7 +357,7 @@ describe('search', () => {
   it('filters as you type, a debounce after the last keystroke', async () => {
     mount();
     await rowCheckboxes();
-    const box = screen.getByLabelText('搜索选手或别名') as HTMLInputElement;
+    const box = screen.getByLabelText<HTMLInputElement>('搜索选手或别名');
 
     fireEvent.change(box, { target: { value: 'z' } });
     fireEvent.change(box, { target: { value: 'zy' } });
@@ -373,7 +373,7 @@ describe('search', () => {
   it('commits on Enter at once', async () => {
     mount();
     await rowCheckboxes();
-    const box = screen.getByLabelText('搜索选手或别名') as HTMLInputElement;
+    const box = screen.getByLabelText<HTMLInputElement>('搜索选手或别名');
 
     fireEvent.change(box, { target: { value: 'kael' } });
     fireEvent.keyDown(box, { key: 'Enter' });
@@ -383,7 +383,7 @@ describe('search', () => {
   it('follows the address when the query is reset under it, so the box never shows a stale filter', async () => {
     mount('/players?q=abc');
     await screen.findByText('没有匹配的选手');
-    const box = screen.getByLabelText('搜索选手或别名') as HTMLInputElement;
+    const box = screen.getByLabelText<HTMLInputElement>('搜索选手或别名');
     expect(box.value).toBe('abc');
 
     fireEvent.click(screen.getByTestId('reset'));

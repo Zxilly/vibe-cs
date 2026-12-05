@@ -266,7 +266,7 @@ describe('useRetryTask', () => {
     const { result } = renderDataHook(() => useRetryTask(), { client: {} });
 
     await act(async () => {
-      await expect(result.current.mutateAsync({ kind: 'analysis', jobId: 'run-1' })).rejects.toThrow();
+      await expect(result.current.mutateAsync({ kind: 'analysis', jobId: 'run-1' })).rejects.toThrow('这条后台任务没有可重试的来源。');
     });
   });
 
@@ -276,7 +276,7 @@ describe('useRetryTask', () => {
     await act(async () => {
       await expect(
         result.current.mutateAsync({ kind: 'export', jobId: 'job-1', contextId: 'project-1' }),
-      ).rejects.toThrow();
+      ).rejects.toThrow('此任务类型请从对应工作区重新发起。');
     });
   });
 });

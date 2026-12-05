@@ -55,6 +55,7 @@ export function ColumnConfigDialog({
   // The draft is seeded on every open, not once: a dialog reopened after a
   // cancel must show what the table is doing now, not the abandoned edit.
   useEffect(() => {
+    // oxlint-disable-next-line react/set-state-in-effect -- seeds the draft from the table's columns on each open
     if (open) setDraft(hidden);
   }, [open, hidden]);
 

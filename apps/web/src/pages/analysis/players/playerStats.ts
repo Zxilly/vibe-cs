@@ -75,6 +75,7 @@ export function formatMonthDay(matchDate: string | null): string {
 export function nameInitial(name: string): string {
   const trimmed = name.trim();
   if (trimmed === '') return '?';
+  // oxlint-disable-next-line typescript/no-misused-spread -- the first code point is the documented intent
   return [...trimmed][0] ?? '?';
 }
 

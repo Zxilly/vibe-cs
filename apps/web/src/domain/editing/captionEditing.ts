@@ -7,7 +7,7 @@ export function timelineCaptionClips(tracks: readonly TimelineTrack[]): Timeline
     .filter((track) => track.kind === 'caption' && !track.hidden)
     .flatMap((track) => track.clips)
     .filter((clip) => clip.placement.enabled && clip.text !== null)
-    .sort((left, right) => (
+    .toSorted((left, right) => (
       left.placement.start - right.placement.start || left.id.localeCompare(right.id)
     ));
 }
@@ -17,7 +17,7 @@ export function adjacentCaptionClip(
   timelineTime: number,
   direction: -1 | 1,
 ): TimelineClip | null {
-  const sorted = [...clips].sort((left, right) => (
+  const sorted = clips.toSorted((left, right) => (
     left.placement.start - right.placement.start || left.id.localeCompare(right.id)
   ));
   if (direction > 0) {

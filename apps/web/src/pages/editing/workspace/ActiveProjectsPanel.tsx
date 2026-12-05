@@ -13,7 +13,7 @@ const SHOWN = 3;
 export function ActiveProjectsPanel() {
   const projects = useProjects();
   const rows = [...(projects.data ?? [])]
-    .sort((a, b) => b.updated_at.localeCompare(a.updated_at))
+    .toSorted((a, b) => b.updated_at.localeCompare(a.updated_at))
     .slice(0, SHOWN);
 
   return (

@@ -65,10 +65,10 @@ describe('the tables are total', () => {
   });
 
   it('lists every key the table declares, so a new member cannot hide', () => {
-    expect([...TEAM_SIDES].sort()).toEqual(Object.keys(TEAM_SIDE).sort());
-    expect([...ROUND_END_REASONS].sort()).toEqual(Object.keys(ROUND_END_REASON).sort());
-    expect([...EVIDENCE_KINDS].sort()).toEqual(Object.keys(EVIDENCE_KIND).sort());
-    expect([...HIGHLIGHT_KINDS].sort()).toEqual(Object.keys(HIGHLIGHT_KIND).sort());
+    expect(TEAM_SIDES.toSorted()).toEqual(Object.keys(TEAM_SIDE).toSorted());
+    expect(ROUND_END_REASONS.toSorted()).toEqual(Object.keys(ROUND_END_REASON).toSorted());
+    expect(EVIDENCE_KINDS.toSorted()).toEqual(Object.keys(EVIDENCE_KIND).toSorted());
+    expect(HIGHLIGHT_KINDS.toSorted()).toEqual(Object.keys(HIGHLIGHT_KIND).toSorted());
   });
 
   it('names the key-round marker in words as well as with a star', () => {

@@ -261,7 +261,7 @@ function collect(needs: PlayerAssetNeeds): Requests {
     if (!weapons.has(key)) weapons.set(key, { key, item: need.item, paint, role, ...(decorations === undefined ? {} : { decorations }) });
   }
   return {
-    agents: [...agents.values()].sort((a, b) => a.character - b.character || String(a.key).localeCompare(String(b.key))),
-    weapons: [...weapons.values()].sort((a, b) => a.key < b.key ? -1 : a.key > b.key ? 1 : 0),
+    agents: [...agents.values()].toSorted((a, b) => a.character - b.character || String(a.key).localeCompare(String(b.key))),
+    weapons: [...weapons.values()].toSorted((a, b) => a.key < b.key ? -1 : a.key > b.key ? 1 : 0),
   };
 }

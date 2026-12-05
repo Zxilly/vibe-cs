@@ -10,8 +10,8 @@ import {
   Sparkles,
   Square,
 } from 'lucide-react';
-import { memo, useEffect, useRef, useState, type ReactNode } from 'react';
-import ReactMarkdown from 'react-markdown';
+import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import ReactMarkdown, { type Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 
 import { Empty } from '../../design/data';
@@ -145,7 +145,7 @@ export const AgentPanel = memo(function AgentPanel({
   const hasEditReview = !chat.streaming
     && pendingConfirmationToolCallId === null
     && reviewGroup !== null
-    && [...entries].reverse().some((entry) => entry.kind === 'assistant' && entry.status === 'completed');
+    && entries.toReversed().some((entry) => entry.kind === 'assistant' && entry.status === 'completed');
   const submit = () => {
     const next = message.trim();
     if (next === '' || chat.streaming || creatingSession || readOnly || !agentReady) return;
@@ -164,6 +164,7 @@ export const AgentPanel = memo(function AgentPanel({
   };
   useEffect(() => {
     if (returningChangeGroupId !== null && reviewGroup?.id !== returningChangeGroupId) {
+      // oxlint-disable-next-line react/set-state-in-effect -- drops the returning marker once the review group it waited for is gone
       setReturningChangeGroupId(null);
     }
   }, [returningChangeGroupId, reviewGroup?.id]);
@@ -422,6 +423,18 @@ function ConversationEntry({
   );
 }
 
+/** Markdown elements in the panel's type scale. Module-level, so a streamed draft re-renders them in place. */
+const MARKDOWN_ELEMENTS = {
+  p: ({ children: content }) => <p className="mb-2 whitespace-pre-wrap text-base last:mb-0">{content}</p>,
+  ul: ({ children: content }) => <ul className="mb-2 list-disc space-y-1 pl-4 text-base last:mb-0">{content}</ul>,
+  ol: ({ children: content }) => <ol className="mb-2 list-decimal space-y-1 pl-4 text-base last:mb-0">{content}</ol>,
+  strong: ({ children: content }) => <strong className="font-semibold text-text">{content}</strong>,
+  code: ({ children: content }) => <code className="rounded-sm bg-neutral-100 px-1 font-mono text-xs">{content}</code>,
+  table: ({ children: content }) => <div className="mb-2 overflow-x-auto last:mb-0"><table className="w-full border-collapse text-left text-xs leading-5">{content}</table></div>,
+  th: ({ children: content }) => <th className="border border-divider bg-neutral-50 px-2 py-1.5 font-semibold text-text">{content}</th>,
+  td: ({ children: content }) => <td className="border border-divider px-2 py-1.5 align-top text-neutral-700">{content}</td>,
+} satisfies Components;
+
 function AgentMarkdown({
   children,
   onOpenExternalUrl,
@@ -429,41 +442,32 @@ function AgentMarkdown({
   readonly children: string;
   readonly onOpenExternalUrl: (url: string) => Promise<boolean>;
 }) {
+  const components = useMemo<Components>(() => ({
+    ...MARKDOWN_ELEMENTS,
+    // oxlint-disable-next-line react/no-unstable-nested-components -- memoized on the one callback it closes over
+    a: ({ children: content, href }) => (
+      <a
+        className="text-accent-700 underline underline-offset-2 hover:text-accent-700"
+        href={href}
+        rel="noreferrer"
+        onClick={(event) => {
+          event.preventDefault();
+          const target = href ?? '';
+          void onOpenExternalUrl(target).then((opened) => {
+            if (!opened) toast.error(t`无法安全打开这个链接`, { description: target });
+          }).catch(() => toast.error(t`无法打开这个链接`, { description: target }));
+        }}
+      >
+        {content}
+      </a>
+    ),
+  }), [onOpenExternalUrl]);
   return (
-    <ReactMarkdown
-      remarkPlugins={[remarkGfm]}
-      components={{
-        p: ({ children: content }) => <p className="mb-2 whitespace-pre-wrap text-base last:mb-0">{content}</p>,
-        ul: ({ children: content }) => <ul className="mb-2 list-disc space-y-1 pl-4 text-base last:mb-0">{content}</ul>,
-        ol: ({ children: content }) => <ol className="mb-2 list-decimal space-y-1 pl-4 text-base last:mb-0">{content}</ol>,
-        strong: ({ children: content }) => <strong className="font-semibold text-text">{content}</strong>,
-        code: ({ children: content }) => <code className="rounded-sm bg-neutral-100 px-1 font-mono text-xs">{content}</code>,
-        table: ({ children: content }) => <div className="mb-2 overflow-x-auto last:mb-0"><table className="w-full border-collapse text-left text-xs leading-5">{content}</table></div>,
-        th: ({ children: content }) => <th className="border border-divider bg-neutral-50 px-2 py-1.5 font-semibold text-text">{content}</th>,
-        td: ({ children: content }) => <td className="border border-divider px-2 py-1.5 align-top text-neutral-700">{content}</td>,
-        a: ({ children: content, href }) => (
-          <a
-            className="text-accent-700 underline underline-offset-2 hover:text-accent-700"
-            href={href}
-            rel="noreferrer"
-            onClick={(event) => {
-              event.preventDefault();
-              const target = href ?? '';
-              void onOpenExternalUrl(target).then((opened) => {
-                if (!opened) toast.error(t`无法安全打开这个链接`, { description: target });
-              }).catch(() => toast.error(t`无法打开这个链接`, { description: target }));
-            }}
-          >
-            {content}
-          </a>
-        ),
-      }}
-    >
+    <ReactMarkdown remarkPlugins={[remarkGfm]} components={components}>
       {children}
     </ReactMarkdown>
   );
 }
-
 
 function ConversationShell({
   actor,
@@ -613,7 +617,7 @@ function pendingConfirmationToolCall(entries: readonly AgentSessionEntry[]): str
   for (let index = entries.length - 1; index >= 0; index -= 1) {
     const entry = entries[index]!;
     if (entry.kind !== 'assistant') continue;
-    const call = [...entry.tool_calls].reverse().find((candidate) =>
+    const call = entry.tool_calls.toReversed().find((candidate) =>
       confirmationOf(candidate) !== null && !decided.has(candidate.id));
     if (call !== undefined) return call.id;
   }

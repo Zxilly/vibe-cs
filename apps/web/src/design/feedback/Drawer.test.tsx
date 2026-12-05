@@ -22,7 +22,7 @@ function evidenceAnnotation() {
 describe('Drawer', () => {
   it('renders nothing while closed', () => {
     // The portal has nothing in it, so nothing reaches the document.
-    const markup = renderMarkup(<Drawer open={false} title="会话" onClose={noop} children={null} />);
+    const markup = renderMarkup(<Drawer open={false} title="会话" onClose={noop}>{null}</Drawer>);
     expect(markup).not.toContain('role="dialog"');
     expect(markup).not.toContain('会话');
   });

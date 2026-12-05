@@ -17,6 +17,7 @@ export function usePreviewVideoSeek({
   readonly onReady?: (() => void) | undefined;
 }): void {
   const latest = useRef({ sourceTime, fps, seekEnabled, onReady });
+  // oxlint-disable-next-line react/refs -- latest-value ref for handlers and effects; render does not read it
   latest.current = { sourceTime, fps, seekEnabled, onReady };
   const synchronize = useCallback(() => {
     const video = videoRef.current;

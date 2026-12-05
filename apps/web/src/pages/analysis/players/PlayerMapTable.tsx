@@ -77,7 +77,7 @@ export function PlayerMapTable({ rows, loading = false }: PlayerMapTableProps) {
   // Empty deps: the locale is fixed for the life of the process (a language
   // change is stored and applies at next launch), so the only thing this has
   // to avoid is being built before `boot.ts` activates it.
-  const columns = useMemo(mapColumns, []);
+  const columns = useMemo(() => mapColumns(), []);
 
   return (
     <section className="flex min-h-48 flex-none flex-col overflow-hidden rounded-lg border border-divider bg-bg" data-player-maps="">

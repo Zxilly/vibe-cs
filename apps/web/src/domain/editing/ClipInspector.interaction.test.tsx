@@ -76,7 +76,7 @@ function renderInspector(props: Omit<Parameters<typeof Harness>[0], 'onReplace'>
 }
 
 function field(name: string): HTMLInputElement {
-  return screen.getByRole(name === '播放速度（倍）' ? 'spinbutton' : 'textbox', { name }) as HTMLInputElement;
+  return screen.getByRole<HTMLInputElement>(name === '播放速度（倍）' ? 'spinbutton' : 'textbox', { name });
 }
 
 describe('ClipInspector direct edits', () => {
@@ -227,7 +227,7 @@ describe('ClipInspector direct edits', () => {
     fireEvent.click(screen.getByRole('button', { name: '在播放头添加 位置 X 关键帧' }));
     fireEvent.click(screen.getByRole('button', { name: '在播放头添加 音量 关键帧' }));
     rerender(<Harness onReplace={onReplace} time={1} />);
-    expect((screen.getByRole('spinbutton', { name: '位置 X' }) as HTMLInputElement).value).toBe('100');
+    expect(screen.getByRole<HTMLInputElement>('spinbutton', { name: '位置 X' }).value).toBe('100');
     fireEvent.change(screen.getByRole('spinbutton', { name: '位置 X' }), { target: { value: '200' } });
     fireEvent.blur(screen.getByRole('spinbutton', { name: '位置 X' }));
     fireEvent.change(screen.getByRole('spinbutton', { name: '音量' }), { target: { value: '2' } });
@@ -294,6 +294,6 @@ describe('ClipInspector direct edits', () => {
       placement: expect.objectContaining({ duration: 4, reverse: false, frame_hold_source_time: 3 }),
     }));
     expect(field('源入点').disabled).toBe(true);
-    expect((screen.getByRole('button', { name: '启用' }) as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: '启用' }).disabled).toBe(true);
   });
 });

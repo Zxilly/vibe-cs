@@ -67,8 +67,10 @@ export function usePlaybackClock({ playing, onAdvance, onFrame, stepMs = STEP_MS
      which is what a closure over the playhead is — does not tear the loop down
      and build it back up sixty times a second. */
   const advance = useRef(onAdvance);
+  // oxlint-disable-next-line react/refs -- latest-value ref for handlers and effects; render does not read it
   advance.current = onAdvance;
   const frame = useRef(onFrame);
+  // oxlint-disable-next-line react/refs -- latest-value ref for handlers and effects; render does not read it
   frame.current = onFrame;
 
   useEffect(() => {

@@ -175,14 +175,14 @@ function preloadRadarImage(src: string): Promise<void> {
   if (existing !== undefined) return existing;
   const pending = new Promise<void>((resolve, reject) => {
     const image = new Image();
-    image.onload = () => {
+    image.addEventListener('load', () => {
       if (typeof image.decode !== 'function') {
         resolve();
         return;
       }
       void image.decode().then(resolve, resolve);
-    };
-    image.onerror = () => reject(new Error('radar image failed to preload'));
+    });
+    image.addEventListener('error', () => reject(new Error('radar image failed to preload')));
     image.src = src;
   });
   radarImageReadiness.set(src, pending);
@@ -300,13 +300,15 @@ export function ProjectWorkspacePage() {
   const restoredAgentSessionId = useMemo(() => canonicalId === null
     ? null
     : readTimelineWorkspaceSession(canonicalId, globalThis.localStorage)?.agentSessionId ?? null,
+  // oxlint-disable-next-line react-hooks/exhaustive-deps -- a changed `?session=` re-reads the saved session for this Project
   [canonicalId, explicitAgentSessionId]);
   const agentSessionId = explicitAgentSessionId ?? restoredAgentSessionId;
+  const loadedProjectId = project.data?.id;
   useEffect(() => {
-    if (project.data !== undefined && explicitAgentSessionId !== null) {
+    if (loadedProjectId !== undefined && explicitAgentSessionId !== null) {
       workspaceDock.current?.showPanel('agent');
     }
-  }, [explicitAgentSessionId, project.data?.id]);
+  }, [explicitAgentSessionId, loadedProjectId]);
   const persistedAgentSessionRef = useRef<{ readonly projectId: string; readonly sessionId: string } | null>(null);
   const agentSession = useAgentSession(agentSessionId);
   const createAgentSession = useCreateAgentSession();
@@ -315,6 +317,7 @@ export function ProjectWorkspacePage() {
     sessionId: agentSessionId,
   });
   const agentStatus = useAgentStatus();
+  const loadedDurationSeconds = project.data?.document.duration_seconds;
   const agentWorkspaceContext = useMemo(() => ({
     projectId: project.data?.id ?? projectId,
     lens,
@@ -322,12 +325,12 @@ export function ProjectWorkspacePage() {
     selectedClipIds: [...selectedClipIds],
     targetTrackId,
     targetTrackIds: targetTrackIdList,
-    playheadSeconds: project.data === undefined
+    playheadSeconds: loadedDurationSeconds === undefined
       ? null
-      : Math.min(project.data.document.duration_seconds, Math.max(0, timelineTimeSeconds)),
+      : Math.min(loadedDurationSeconds, Math.max(0, timelineTimeSeconds)),
     rangeInSeconds,
     rangeOutSeconds,
-  }), [project.data?.id, project.data?.document.duration_seconds, projectId, lens,
+  }), [project.data?.id, loadedDurationSeconds, projectId, lens,
     selectedClipId, selectedClipIds, targetTrackId, targetTrackIdList,
     timelineTimeSeconds, rangeInSeconds, rangeOutSeconds]);
   const projectTasks = useTaskFeed(
@@ -340,7 +343,7 @@ export function ProjectWorkspacePage() {
   const exportTask = useTask('export', startedExportId ?? projectTasks.data?.items.find((item) => item.kind === 'export')?.job_id ?? null, { pollWhileActiveMs: 1_000 });
   const externalExecutions = [recordingTask.data, exportTask.data]
     .filter((item): item is ActivityItem => item !== undefined)
-    .sort((a, b) => Number(activityIsActive(b)) - Number(activityIsActive(a)) || b.updated_at.localeCompare(a.updated_at));
+    .toSorted((a, b) => Number(activityIsActive(b)) - Number(activityIsActive(a)) || b.updated_at.localeCompare(a.updated_at));
   const reportedExecutionIds = useRef(new Set<string>());
   const refreshedRecordingJobs = useRef(new Set<string>());
   const nestedSequenceStatusKey = (nestedSequenceMedia.data ?? [])
@@ -349,6 +352,7 @@ export function ProjectWorkspacePage() {
 
   useEffect(() => {
     if (canonicalId === null) return;
+    // oxlint-disable-next-line react/set-state-in-effect -- opens the routed Project as a sequence tab and persists the tab list
     setSequenceTabIds((current) => {
       const next = openSequenceTab(current, canonicalId);
       writeSequenceTabs(globalThis.localStorage, next);
@@ -360,6 +364,7 @@ export function ProjectWorkspacePage() {
     if (projects.data === undefined) return;
     const availableProjectIds = new Set(projects.data.map((item) => item.id));
     if (canonicalId !== null) availableProjectIds.add(canonicalId);
+    // oxlint-disable-next-line react/set-state-in-effect -- prunes sequence tabs whose Project no longer exists
     setSequenceTabIds((current) => {
       const next = retainAvailableSequenceTabs(current, availableProjectIds);
       if (next.length === current.length && next.every((item, index) => item === current[index])) {
@@ -373,6 +378,7 @@ export function ProjectWorkspacePage() {
   useEffect(() => {
     if (nestedSequenceMedia.data === undefined) return;
     void deliveryGate.refetch();
+  // oxlint-disable-next-line react-hooks/exhaustive-deps -- the status key is the trigger; TanStack Query keeps `refetch` stable
   }, [nestedSequenceStatusKey]);
 
   useEffect(() => {
@@ -390,18 +396,18 @@ export function ProjectWorkspacePage() {
       project.refetch().then(() => deliveryGate.refetch({ cancelRefetch: true })),
       mediaAssets.refetch(),
     ]);
+  // oxlint-disable-next-line react-hooks/exhaustive-deps -- TanStack Query keeps each `refetch` stable; the deps name them directly
   }, [deliveryGate.refetch, mediaAssets.refetch, project.refetch, recordingTask.data]);
 
   useEffect(() => {
     const projectId = project.data?.id;
     if (projectId === undefined || agentSessionId === null || agentChat.streaming) return;
-    const terminal = [recordingTask.data, exportTask.data].filter(
+    const next = [recordingTask.data, exportTask.data].find(
       (item): item is ActivityItem => item !== undefined
         && (item.job_id === startedRecordingId || item.job_id === startedExportId)
         && (item.status === 'completed' || item.status === 'failed' || item.status === 'cancelled')
         && !reportedExecutionIds.current.has(item.id),
     );
-    const next = terminal[0];
     if (next === undefined) return;
     reportedExecutionIds.current.add(next.id);
     const outcome = next.status === 'completed'
@@ -420,6 +426,7 @@ export function ProjectWorkspacePage() {
       { name: t`新作品`, width: 1920, height: 1080, fps: 60, source_demo_ids: [] },
       { onSuccess: (created) => void navigate(`/projects/${encodeURIComponent(created.id)}`, { replace: true }) },
     );
+  // oxlint-disable-next-line react-hooks/exhaustive-deps -- TanStack Query keeps `mutate` stable; the mutation object changes every render
   }, [create.mutate, navigate]);
 
   useEffect(() => {
@@ -437,6 +444,7 @@ export function ProjectWorkspacePage() {
       createNewProject();
     });
     return () => { cancelled = true; };
+  // oxlint-disable-next-line react-hooks/exhaustive-deps -- TanStack Query keeps `reset` stable; the mutation object changes every render
   }, [create.isIdle, create.reset, createNewProject, projectId]);
 
   useLayoutEffect(() => {
@@ -449,11 +457,12 @@ export function ProjectWorkspacePage() {
       const allTrackIds = new Set(loaded.document.tracks.map((track) => track.id));
       const targets = session.targetTrackIds.filter((trackId) => editableTrackIds.has(trackId));
       const targetTracks = targets.map((trackId) => loaded.document.tracks.find((track) => track.id === trackId)!);
+      // oxlint-disable-next-line react/set-state-in-effect -- restores the saved workspace session once the Project loads
       setLinkedSelectionEnabled(session.linkedSelectionEnabled);
       setSelectedClipIds(session.selectedClipIds.filter((clipId) => allClipIds.has(clipId)));
       setTargetTrackIds(new Set(targets));
       setTargetTrackId(targets.at(-1) ?? null);
-      const reversedTargetTracks = [...targetTracks].reverse();
+      const reversedTargetTracks = targetTracks.toReversed();
       setMediaTargetTrackIds({
         video: reversedTargetTracks.find((track) => track.kind === 'video')?.id ?? null,
         audio: reversedTargetTracks.find((track) => track.kind === 'audio')?.id ?? null,
@@ -533,7 +542,8 @@ export function ProjectWorkspacePage() {
 
   useEffect(() => {
     if (!linkedSelectionEnabled || project.data === undefined) return;
-    setSelectedClipIds((currentSelection) => expandClipSelection(project.data!, currentSelection, true));
+    // oxlint-disable-next-line react/set-state-in-effect -- expands the selection to linked clips when linking is on or the document changes
+    setSelectedClipIds((currentSelection) => expandClipSelection(project.data, currentSelection, true));
   }, [linkedSelectionEnabled, project.data]);
 
   useEffect(() => {
@@ -553,6 +563,7 @@ export function ProjectWorkspacePage() {
     }
     if (targetTrackId === null) return;
     const target = loaded.document.tracks.find((track) => track.id === targetTrackId);
+    // oxlint-disable-next-line react/set-state-in-effect -- drops target tracks that were removed or locked
     if (target === undefined || target.locked) setTargetTrackId(null);
     setTargetTrackIds((currentTargets) => {
       const next = new Set([...currentTargets].filter((trackId) => (
@@ -600,10 +611,12 @@ export function ProjectWorkspacePage() {
   useEffect(() => {
     const duration = project.data?.document.duration_seconds;
     if (duration === undefined) return;
+    // oxlint-disable-next-line react/set-state-in-effect -- clamps the playhead to the document's new duration
     setTimelineTimeSeconds((time) => Math.min(duration, Math.max(0, time)));
   }, [project.data?.document.duration_seconds]);
 
   useEffect(() => {
+    // oxlint-disable-next-line react/set-state-in-effect -- drops gesture previews once a new revision or trim range arrives
     setTimelinePreviewClips([]);
     if (trimPlaybackRange === null) setTimelineRollingPreview(null);
     setTimelineSlidePreview(null);
@@ -907,6 +920,8 @@ export function ProjectWorkspacePage() {
   const exportInterchange = async (format: TimelineInterchangeFormat) => {
     if (!nativeShell.available || readOnly) return;
     const result = exportTimelineInterchange(current, mediaAssets.data?.items ?? [], format);
+    // Windows forbids these characters, the C0 controls included, in file names.
+    // oxlint-disable-next-line eslint/no-control-regex -- the control range is the point of the pattern
     const baseName = current.name.trim().replace(/[<>:"/\\|?*\u0000-\u001F]/gu, '-').slice(0, 100) || 'timeline';
     const path = await nativeShell.saveBytes({
       title: t`导出时间轴互换文件`,
@@ -1391,7 +1406,7 @@ export function ProjectWorkspacePage() {
           });
           setTargetTrackId((currentTarget) => enable
             ? trackId
-            : currentTarget === trackId ? [...targetTrackIds].filter((id) => id !== trackId).at(-1) ?? null : currentTarget);
+            : currentTarget === trackId ? [...targetTrackIds].findLast((id) => id !== trackId) ?? null : currentTarget);
           if (enable && (kind === 'video' || kind === 'audio')) {
             setMediaTargetTrackIds((targets) => ({
               ...targets,
@@ -2138,6 +2153,7 @@ const TacticalPreview = memo(function TacticalPreview({ selected, timelineTimeSe
   const readyRadarSourcesRef = useRef(new Set<string>());
   const pendingRadarScenesRef = useRef(new Map<string, TacticalScene>());
   const selectedSceneKeyRef = useRef(candidate?.sceneKey ?? null);
+  // oxlint-disable-next-line react/refs -- latest-value ref for handlers and effects; render does not read it
   selectedSceneKeyRef.current = candidate?.sceneKey ?? null;
 
   useLayoutEffect(() => {
@@ -2150,6 +2166,7 @@ const TacticalPreview = memo(function TacticalPreview({ selected, timelineTimeSe
 
   useEffect(() => {
     if (selected === null || intent === null) {
+      // oxlint-disable-next-line react/set-state-in-effect -- clears the displayed scene when nothing is selected
       setDisplayed(null);
       return undefined;
     }

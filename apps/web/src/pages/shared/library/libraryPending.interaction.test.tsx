@@ -1,12 +1,13 @@
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type * as DesktopDialog from '../../../shared/desktop/dialog';
 
 import type { AppConfig, ScanResult } from '../../../shared/desktop/dto';
 import { CONFIG_FIXTURE, DEMO_FIXTURE, WATCH_FIXTURE, demoPage, renderLibrary } from './test/renderLibrary';
 
 const nativeFiles = vi.hoisted(() => ({ choose: vi.fn(), subscribe: vi.fn() }));
 vi.mock('../../../shared/desktop/dialog', async (original) => ({
-  ...await original<typeof import('../../../shared/desktop/dialog')>(),
+  ...await original<typeof DesktopDialog>(),
   chooseLocalFiles: nativeFiles.choose,
   subscribeLocalFileDrop: nativeFiles.subscribe,
 }));

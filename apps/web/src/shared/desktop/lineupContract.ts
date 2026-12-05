@@ -18,7 +18,7 @@ function date(value: unknown): value is string { return typeof value === 'string
 function lineupId(value: unknown): value is string { return typeof value === 'string' && hex64.test(value); }
 function members(value: unknown): value is [string, string, string, string, string] {
   return Array.isArray(value) && value.length === 5 && value.every(isCanonicalSteamId) && new Set(value).size === 5
-    && [...value].sort().every((member, index) => member === value[index]);
+    && value.toSorted().every((member, index) => member === value[index]);
 }
 function coverage(value: unknown): LineupProjectionCoverage {
   if (!exact(value, ['evaluated_demos', 'verified_demos', 'total_analyses', 'projection_complete'])

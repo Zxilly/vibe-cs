@@ -10,6 +10,7 @@
 import { fireEvent, screen, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import type * as MatchData from '../../../../data/match';
 import { useMatchAnalysis } from '../../../../data/match';
 import type { MatchContextPatch } from '../workspaceContext';
 import type { MatchViewProps } from '../viewContract';
@@ -18,7 +19,7 @@ import { ANALYSIS } from '../../../../test/fixtures/matchAnalysis';
 import { queryResult, renderView, viewProps } from './test/renderView';
 
 vi.mock('../../../../data/match', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../../../../data/match')>();
+  const actual = await importOriginal<typeof MatchData>();
   return { ...actual, useMatchAnalysis: vi.fn() };
 });
 

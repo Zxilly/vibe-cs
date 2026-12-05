@@ -101,7 +101,7 @@ describe('the IPC query', () => {
   it('omits an absent condition rather than sending undefined', () => {
     // `{ q: undefined }` and `{}` are two different cache entries — data/keys.ts.
     const query = toEvidenceQuery(EMPTY_EVIDENCE_SEARCH);
-    expect(Object.keys(query).sort()).toEqual(['page', 'page_size']);
+    expect(Object.keys(query).toSorted()).toEqual(['page', 'page_size']);
   });
 
   it('never sends the synthetic `all` family', () => {

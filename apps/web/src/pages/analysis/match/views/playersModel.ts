@@ -61,7 +61,7 @@ export function formatPercent(fraction: number | null | undefined): string {
 }
 
 /**
- * 「1 246」 — a no-break space every three digits, matching the artboard's tiles.
+ * 「1\u202f246」 — a narrow no-break space every three digits, matching the artboard's tiles.
  *
  * The separator is `domain/match`'s `TICK_GROUP_SEPARATOR` rather than a space
  * typed here: `formatTickCount` already groups digits for the mono tick column,
@@ -168,7 +168,7 @@ export function scoreboardRows(analysis: AnalysisWorkspace | undefined): readonl
         highlights: highlights.get(player.id) ?? 0,
       };
     })
-    .sort(
+    .toSorted(
       (left, right) =>
         left.team.localeCompare(right.team) ||
         right.kills - left.kills ||
@@ -229,7 +229,7 @@ export function sortScoreboardRows(
   if (id === undefined) return rows;
 
   const sign = sort.direction === 'asc' ? 1 : -1;
-  return rows.slice().sort((left, right) => {
+  return rows.toSorted((left, right) => {
     const a = sortValue(left, id);
     const b = sortValue(right, id);
     const order = typeof a === 'string' && typeof b === 'string' ? a.localeCompare(b) : Number(a) - Number(b);
@@ -280,7 +280,7 @@ export function weaponBreakdown(
 
   const ordered = [...counts.entries()]
     .map(([weapon, kills]) => ({ weapon, kills }))
-    .sort((left, right) => right.kills - left.kills || left.weapon.localeCompare(right.weapon));
+    .toSorted((left, right) => right.kills - left.kills || left.weapon.localeCompare(right.weapon));
 
   const entries = ordered.slice(0, Math.max(0, limit));
   const other = ordered.slice(Math.max(0, limit)).reduce((sum, entry) => sum + entry.kills, 0);
@@ -323,5 +323,5 @@ export function playerHighlights(
   return (analysis?.highlights ?? [])
     .filter((highlight) => highlight.player_id === playerId)
     .slice()
-    .sort((left, right) => left.round - right.round || left.start_tick - right.start_tick);
+    .toSorted((left, right) => left.round - right.round || left.start_tick - right.start_tick);
 }

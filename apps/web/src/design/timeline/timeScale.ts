@@ -141,7 +141,7 @@ export function nextZoom(zoom: number, direction: 1 | -1): number {
     const up = ZOOM_STEPS.find((step) => step > current + TIME_EPSILON);
     return up ?? MAX_ZOOM;
   }
-  const down = [...ZOOM_STEPS].reverse().find((step) => step < current - TIME_EPSILON);
+  const down = ZOOM_STEPS.toReversed().find((step) => step < current - TIME_EPSILON);
   return down ?? MIN_ZOOM;
 }
 

@@ -838,7 +838,7 @@ export function heatFloors(points: readonly HeatPointRecord[] | undefined): read
   for (const point of points) {
     if (Number.isInteger(point.floor)) floors.add(point.floor);
   }
-  return [...floors].sort((a, b) => a - b);
+  return [...floors].toSorted((a, b) => a - b);
 }
 
 /* ── shared bits ─────────────────────────────────────────────────────────── */

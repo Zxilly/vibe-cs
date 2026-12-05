@@ -58,13 +58,12 @@ export function planAutomateToSequence({
       cursor += clip.placement.duration;
     }
   } else {
-    const markerTimes = [...document.markers]
-      .sort((left, right) => left.time - right.time)
+    const markerTimes = document.markers.toSorted((left, right) => left.time - right.time)
       .slice(0, inserted.length)
       .map((marker) => marker.time);
     if (markerTimes.length < inserted.length) return null;
     const placements = inserted.map((clip, index) => ({ clip, time: markerTimes[index]! }));
-    const ordered = method === 'insert' ? [...placements].reverse() : placements;
+    const ordered = method === 'insert' ? placements.toReversed() : placements;
     for (const item of ordered) {
       storyClips = method === 'insert'
         ? insertRippleClipAtTime(storyClips, item.clip, item.time, createId())

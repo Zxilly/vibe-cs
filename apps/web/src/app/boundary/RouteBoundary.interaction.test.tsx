@@ -148,7 +148,7 @@ describe('RouteBoundary — 错误边界', () => {
 
     fireEvent.click(getByRole('button', { name: '导出诊断' }));
     expect(exported).toHaveBeenCalledTimes(1);
-    expect((exported.mock.calls[0]?.[0] as Error).message).toBe('分析工作区加载失败');
+    expect((exported.mock.calls[0]![0] as Error).message).toBe('分析工作区加载失败');
   });
 
   it('routes 返回工作台 through the shell when it supplies a handler', () => {

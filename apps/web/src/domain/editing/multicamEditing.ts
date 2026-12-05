@@ -25,7 +25,7 @@ export function multicamAnglesAtTime(project: Project, timelineTime: number): Mu
   const groupId = candidates.find((candidate) => candidate.active)?.groupId ?? candidates[0]!.groupId;
   return candidates
     .filter((candidate) => candidate.groupId === groupId)
-    .sort((left, right) => left.angle - right.angle);
+    .toSorted((left, right) => left.angle - right.angle);
 }
 
 function multicamClipMetadata(clip: TimelineClip): Omit<MulticamAngleView, 'active' | 'clip' | 'track'> | null {

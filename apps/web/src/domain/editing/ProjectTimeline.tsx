@@ -324,6 +324,8 @@ const MAX_TRACK_HEIGHT = 180;
 const EMPTY_DELIVERY_STATES = new Map<string, TimelineClipMaterializationState>();
 const EMPTY_SOURCE_MARKERS = new Map<string, readonly EditorMarker[]>();
 const EMPTY_NESTED_SEQUENCE_MEDIA = new Map<string, NestedSequenceMedia>();
+const NO_RENDER_PREVIEWS: readonly ExportJobRecord[] = [];
+const NO_CLIPS: readonly TimelineClip[] = [];
 
 function defaultTrackHeight(track: RenderedTrack): number {
   if (track.kind === 'video') return 84;
@@ -348,7 +350,7 @@ export function ProjectTimeline({
   evidence: {
     deliveryStateByClipId = EMPTY_DELIVERY_STATES,
     sourceMarkersByAssetId = EMPTY_SOURCE_MARKERS,
-    renderPreviews = [],
+    renderPreviews = NO_RENDER_PREVIEWS,
     renderPreviewPending = false,
     nestedSequenceMediaByClipId = EMPTY_NESTED_SEQUENCE_MEDIA,
     nestedSequencePending = false,
@@ -452,10 +454,13 @@ export function ProjectTimeline({
   const [selectedEditPoint, setSelectedEditPoint] = useState<{ readonly clipId: string; readonly edge: 'start' | 'end' } | null>(null);
   const [trimModeEdit, setTrimModeEdit] = useState<{ readonly trackId: string; readonly leftClipId: string; readonly rightClipId: string; readonly editTime: number } | null>(null);
   const [additionalTrimModeEdits, setAdditionalTrimModeEdits] = useState<readonly { readonly trackId: string; readonly leftClipId: string; readonly rightClipId: string; readonly editTime: number }[]>([]);
-  const activeTrimModeEdits = trimModeEdit === null ? [] : [trimModeEdit, ...additionalTrimModeEdits];
+  const activeTrimModeEdits = useMemo(
+    () => trimModeEdit === null ? [] : [trimModeEdit, ...additionalTrimModeEdits],
+    [additionalTrimModeEdits, trimModeEdit],
+  );
   const selectedTrimModeEditKeys = useMemo(() => new Set(activeTrimModeEdits.map((edit) => (
     `${edit.trackId}:${edit.leftClipId}:${edit.rightClipId}`
-  ))), [additionalTrimModeEdits, trimModeEdit]);
+  ))), [activeTrimModeEdits]);
   const [textDraft, setTextDraft] = useState<{
     readonly kind: 'text' | 'caption';
     readonly start: number;
@@ -508,7 +513,9 @@ export function ProjectTimeline({
   });
   const [clipboardSessionProjectId, setClipboardSessionProjectId] = useState<string | null>(null);
   useEffect(() => {
+    // oxlint-disable-next-line react/set-state-in-effect, react/no-deriving-state-in-effects -- reads this Project's clipboard from localStorage when the Project changes
     setClipboard(readTimelineClipboard(projectId, globalThis.localStorage));
+    // oxlint-disable-next-line react/no-deriving-state-in-effects -- marks the clipboard read above as done for this Project
     setClipboardSessionProjectId(projectId);
   }, [projectId]);
   useEffect(() => {
@@ -517,6 +524,7 @@ export function ProjectTimeline({
   }, [clipboard, clipboardSessionProjectId, projectId]);
   useEffect(() => {
     if (selectedMarkerId !== null && !document.markers.some((marker) => marker.id === selectedMarkerId)) {
+      // oxlint-disable-next-line react/set-state-in-effect -- drops a selected marker the document no longer has
       setSelectedMarkerId(null);
     }
   }, [document.markers, selectedMarkerId]);
@@ -524,12 +532,13 @@ export function ProjectTimeline({
   const queuedSeekRef = useRef<number | null>(null);
   const pendingZoomScrollRef = useRef<number | null>(null);
   const timelineScrollLeftRef = useRef(scrollLeft);
+  // oxlint-disable-next-line react/refs -- latest-value ref for handlers and effects; render does not read it
   timelineScrollLeftRef.current = scrollLeft;
   const dragPointerXRef = useRef<number | null>(null);
   const dragScrollFrameRef = useRef<number | null>(null);
   const dragScrollUpdateRef = useRef<((scrollLeft: number) => void) | null>(null);
   const story = document.tracks.find((track) => track.id === document.story_track_id) ?? null;
-  const clips = story?.clips ?? [];
+  const clips = story?.clips ?? NO_CLIPS;
   const selectedClip = document.tracks
     .flatMap((track) => track.clips)
     .find((clip) => clip.id === selectedClipId) ?? null;
@@ -555,6 +564,7 @@ export function ProjectTimeline({
     if (track === undefined
       || !selectedClipIds.includes(selectedTransition.clipId)
       || !track.clips.some((clip) => clip.id === selectedTransition.clipId)) {
+      // oxlint-disable-next-line react/set-state-in-effect -- drops a selected transition whose clip is gone or deselected
       setSelectedTransition(null);
     }
   }, [document.tracks, selectedClipIds, selectedTransition]);
@@ -563,6 +573,7 @@ export function ProjectTimeline({
     const exists = selectedGapTrack !== null && timelineGaps(selectedGapTrack.clips).some((gap) => (
       Math.abs(gap.start - selectedGap.start) <= 1e-6 && Math.abs(gap.end - selectedGap.end) <= 1e-6
     ));
+    // oxlint-disable-next-line react/set-state-in-effect -- drops a selected gap the track no longer has
     if (!exists) setSelectedGap(null);
   }, [selectedGap, selectedGapTrack]);
   const targetTrackIdSet = useMemo(() => new Set(targetTrackIds), [targetTrackIds]);
@@ -601,6 +612,7 @@ export function ProjectTimeline({
   );
   const editPlayheadSeconds = snapTimeToFrame(playheadSeconds, document.fps);
   const playheadSecondsRef = useRef(playheadSeconds);
+  // oxlint-disable-next-line react/refs -- latest-value ref for handlers and effects; render does not read it
   playheadSecondsRef.current = playheadSeconds;
   /**
    * A plain click on a clip brings the playhead into it through the same seek
@@ -637,7 +649,7 @@ export function ProjectTimeline({
   const renderedTracks = useMemo(() => buildRenderedTracks(document), [document]);
   const nonStoryTrackIds = useMemo(() => [...document.tracks]
     .filter((track) => track.id !== document.story_track_id)
-    .sort((left, right) => left.order - right.order)
+    .toSorted((left, right) => left.order - right.order)
     .map((track) => track.id), [document.story_track_id, document.tracks]);
   const recordedCount = clips.filter((clip) => (
     timelineClipMaterialState(clip, deliveryStateByClipId.get(clip.id)) === 'recorded'
@@ -652,9 +664,9 @@ export function ProjectTimeline({
     [changeProjection.changes],
   );
   const selectedChange = directChanges.find((change) => change.clipId === selectedClipId) ?? null;
-  const displayedChanges = changeFilter === 'selected'
+  const displayedChanges = useMemo(() => changeFilter === 'selected'
     ? selectedChange === null ? [] : [selectedChange]
-    : directChanges;
+    : directChanges, [changeFilter, directChanges, selectedChange]);
   const changeByClipId = useMemo(
     () => new Map(displayedChanges
       .filter((change) => change.current !== null)
@@ -796,6 +808,7 @@ export function ProjectTimeline({
     const horizontalDelta = Math.abs(deltaX) > Math.abs(deltaY) ? deltaX : deltaY;
     setTimelineScroll(viewport.scrollLeft + horizontalDelta);
   };
+  // oxlint-disable-next-line react/refs -- latest-value ref for handlers and effects; render does not read it
   timelineWheelHandlerRef.current = handleTimelineWheel;
   useEffect(() => {
     const panel = timelinePanelRef.current;
@@ -824,6 +837,7 @@ export function ProjectTimeline({
         });
     if (Math.abs(next - viewport.scrollLeft) <= 0.01) return;
     setTimelineScroll(next);
+  // oxlint-disable-next-line react-hooks/exhaustive-deps -- follows the playhead on its own inputs; `setTimelineScroll` is recreated every render
   }, [contentWidth, playheadSeconds, scale, smoothScrollEnabled, transportPlaying]);
   const rowTemplate = [
     ...renderedTracks.map((track) => `${collapsedTrackRows.has(track.id)
@@ -923,8 +937,7 @@ export function ProjectTimeline({
     onSelectClip(next.current.id);
     onSeek(next.current.placement.start);
   };
-  const matchFrameClip = [...targetedTracks]
-    .sort((left, right) => right.order - left.order)
+  const matchFrameClip = targetedTracks.toSorted((left, right) => right.order - left.order)
     .flatMap((track) => track.clips)
     .find((clip) => editPlayheadSeconds >= clip.placement.start
       && editPlayheadSeconds < clip.placement.start + clip.placement.duration) ?? null;
@@ -1060,7 +1073,7 @@ export function ProjectTimeline({
         ? point.left.id === selectedEditPoint.clipId
         : point.right.id === selectedEditPoint.clipId
     ));
-    const point = selectedPoint ?? [...points].sort((left, right) => (
+    const point = selectedPoint ?? points.toSorted((left, right) => (
       Math.abs(left.left.placement.start + left.left.placement.duration - editPlayheadSeconds)
       - Math.abs(right.left.placement.start + right.left.placement.duration - editPlayheadSeconds)
     ))[0];
@@ -1435,7 +1448,7 @@ export function ProjectTimeline({
       }, document.tracks.length);
       onTargetTrack(trackId, textDraft.kind);
     } else {
-      onReplaceTrackClips(existing.id, [...existing.clips, clip].sort((left, right) => (
+      onReplaceTrackClips(existing.id, [...existing.clips, clip].toSorted((left, right) => (
         left.placement.start - right.placement.start || left.id.localeCompare(right.id)
       )));
       onTargetTrack(existing.id, textDraft.kind);
@@ -3220,6 +3233,7 @@ function TimelineTimecodeControl({ seconds, durationSeconds, fps, mode, onModeCh
   const cancelCommitRef = useRef(false);
   const gesture = useRef<{ readonly pointerId: number; readonly clientX: number; readonly seconds: number } | null>(null);
   useEffect(() => {
+    // oxlint-disable-next-line react/set-state-in-effect -- shows the formatted value again whenever the field is not being edited
     if (!editing) setDraft(formatted);
   }, [editing, formatted]);
   const commit = () => {
@@ -3638,15 +3652,19 @@ const TimelineTrackRow = memo(function TimelineTrackRow({ track, scale, contentW
   const throughEditCuts = useMemo(() => timelineThroughEditCuts(track.track.clips, fps), [fps, track.track.clips]);
   const compactLabels = useMemo(() => timelineClipCompactLabels(track.clips), [track.clips]);
   useEffect(() => {
+    // oxlint-disable-next-line react/set-state-in-effect -- discards the ripple drafts when another edit tool is chosen
     if (editTool !== 'ripple' && rippleDrafts.size > 0) setRippleDrafts(new Map());
   }, [editTool, rippleDrafts.size]);
   useEffect(() => {
+    // oxlint-disable-next-line react/set-state-in-effect -- discards the rolling drafts when another edit tool is chosen
     if (editTool !== 'rolling' && rollingDrafts.size > 0) setRollingDrafts(new Map());
   }, [editTool, rollingDrafts.size]);
   useEffect(() => {
+    // oxlint-disable-next-line react/set-state-in-effect -- discards the rate drafts when another edit tool is chosen
     if (editTool !== 'rate' && rateDrafts.size > 0) setRateDrafts(new Map());
   }, [editTool, rateDrafts.size]);
   useEffect(() => {
+    // oxlint-disable-next-line react/set-state-in-effect -- discards the slide drafts when another edit tool is chosen
     if (editTool !== 'slide' && slideDrafts.size > 0) setSlideDrafts(new Map());
   }, [editTool, slideDrafts.size]);
   const previewSlip = (clip: TimelineClip, requestedSourceDelta: number) => {
@@ -4128,7 +4146,7 @@ interface RollingEditPoint {
 }
 
 function rollingEditPoints(clips: readonly TimelineClip[], fps: number): RollingEditPoint[] {
-  const ordered = [...clips].sort((left, right) => left.placement.start - right.placement.start);
+  const ordered = clips.toSorted((left, right) => left.placement.start - right.placement.start);
   const points: RollingEditPoint[] = [];
   for (let index = 0; index < ordered.length - 1; index += 1) {
     const left = ordered[index]!;
@@ -4145,7 +4163,7 @@ interface SlideEditTriple {
 }
 
 function slideEditTriples(clips: readonly TimelineClip[], fps: number): SlideEditTriple[] {
-  const ordered = [...clips].sort((left, right) => left.placement.start - right.placement.start);
+  const ordered = clips.toSorted((left, right) => left.placement.start - right.placement.start);
   const triples: SlideEditTriple[] = [];
   for (let index = 1; index < ordered.length - 1; index += 1) {
     const previous = ordered[index - 1]!;
@@ -4178,6 +4196,7 @@ function TimelineRollingHandle({ left, right, scale, fps, readOnly, selected, se
   const boundary = left.placement.start + left.placement.duration;
   const [draft, setDraft] = useState<NonNullable<ReturnType<typeof rollTimelineEdit>> | null>(null);
   const draftRef = useRef(draft);
+  // oxlint-disable-next-line react/refs -- latest-value ref for handlers and effects; render does not read it
   draftRef.current = draft;
   const gesture = useRef<{
     readonly pointerId: number;
@@ -4390,7 +4409,7 @@ const TimelineClipCell = memo(function TimelineClipCell({ clip, compactLabel, ki
   const keyframeGroups = useMemo(() => {
     const groups = new Map<number, number>();
     for (const keyframe of clip.keyframes) groups.set(keyframe.time, (groups.get(keyframe.time) ?? 0) + 1);
-    return [...groups.entries()].sort((left, right) => left[0] - right[0]);
+    return [...groups.entries()].toSorted((left, right) => left[0] - right[0]);
   }, [clip.keyframes]);
   const clipMarkers = sourceMarkers.flatMap((marker) => {
     const markerEnd = marker.time + marker.duration;
@@ -4401,6 +4420,7 @@ const TimelineClipCell = memo(function TimelineClipCell({ clip, compactLabel, ki
   });
   const [visualClip, setVisualClip] = useState(clip);
   const visualClipRef = useRef(visualClip);
+  // oxlint-disable-next-line react/refs -- latest-value ref for handlers and effects; render does not read it
   visualClipRef.current = visualClip;
   const windowMouseUpRef = useRef<(() => void) | null>(null);
   const lastGestureWasDragRef = useRef(false);
@@ -4418,6 +4438,7 @@ const TimelineClipCell = memo(function TimelineClipCell({ clip, compactLabel, ki
     readonly pressFraction: number;
   } | null>(null);
   useEffect(() => {
+    // oxlint-disable-next-line react/set-state-in-effect -- adopts the committed clip after a commit or undo; a gesture writes the same state
     setVisualClip(clip);
     visualClipRef.current = clip;
   }, [clip]);
@@ -4473,9 +4494,13 @@ const TimelineClipCell = memo(function TimelineClipCell({ clip, compactLabel, ki
   const stripLabel = timelineClipStripLabel(clip, compactLabel, visualWidth);
   const canSlip = kind !== 'text' && kind !== 'caption' && canSlipTimelineClip(clip, fps);
   const canRateStretch = kind !== 'text' && kind !== 'caption' && canRateStretchTimelineClip(clip);
+  // oxlint-disable-next-line react/refs -- the base clip of the gesture in flight; each visual update of it re-renders
   const gestureBaseClip = gesture.current?.clip ?? clip;
+  // oxlint-disable-next-line react/refs -- the delta of the gesture in flight; updateVisualGesture re-renders each step
   const slipDelta = visualClip.placement.source_in - gestureBaseClip.placement.source_in;
+  // oxlint-disable-next-line react/refs -- the delta of the gesture in flight; updateVisualGesture re-renders each step
   const slideDelta = visualClip.placement.start - gestureBaseClip.placement.start;
+  // oxlint-disable-next-line react/refs -- the delta of the gesture in flight; updateVisualGesture re-renders each step
   const rateStretching = Math.abs(visualClip.placement.speed - gestureBaseClip.placement.speed) > 1e-9;
   const updateVisualGesture = (
     active: NonNullable<typeof gesture.current>,
@@ -5142,6 +5167,7 @@ function TimelineSpeedBand({ clip, scale, fps, interactive, onCommit }: {
   const bandRef = useRef<HTMLSpanElement>(null);
   const [draft, setDraft] = useState<{ readonly clip: TimelineClip; readonly segmentId: string } | null>(null);
   const draftRef = useRef(draft);
+  // oxlint-disable-next-line react/refs -- latest-value ref for handlers and effects; render does not read it
   draftRef.current = draft;
   const gesture = useRef<{
     readonly pointerId: number;
@@ -5151,6 +5177,7 @@ function TimelineSpeedBand({ clip, scale, fps, interactive, onCommit }: {
     readonly speed: number;
   } | null>(null);
   useEffect(() => {
+    // oxlint-disable-next-line react/set-state-in-effect -- drops the speed draft and gesture when the committed clip changes
     setDraft(null);
     draftRef.current = null;
     gesture.current = null;
@@ -5266,6 +5293,7 @@ function TimelineGainControl({ clip, trackHeight, readOnly, selected, localTime,
   const [visualVolume, setVisualVolume] = useState(persistedVolume);
   const [active, setActive] = useState(false);
   const visualVolumeRef = useRef(visualVolume);
+  // oxlint-disable-next-line react/refs -- latest-value ref for handlers and effects; render does not read it
   visualVolumeRef.current = visualVolume;
   const gesture = useRef<{
     readonly pointerId: number;
@@ -5273,6 +5301,7 @@ function TimelineGainControl({ clip, trackHeight, readOnly, selected, localTime,
     readonly volume: number;
   } | null>(null);
   useEffect(() => {
+    // oxlint-disable-next-line react/set-state-in-effect -- follows the persisted volume after a commit or undo; a drag writes the same state
     setVisualVolume(persistedVolume);
     visualVolumeRef.current = persistedVolume;
   }, [persistedVolume]);
@@ -5422,6 +5451,7 @@ function TimelineTransitionItem({ clip, channel, edge, scale, fps, readOnly, sel
   const [visualDuration, setVisualDuration] = useState(persistedDuration);
   const [active, setActive] = useState(false);
   const visualDurationRef = useRef(visualDuration);
+  // oxlint-disable-next-line react/refs -- latest-value ref for handlers and effects; render does not read it
   visualDurationRef.current = visualDuration;
   const draftClipRef = useRef(clip);
   const gesture = useRef<{
@@ -5432,9 +5462,9 @@ function TimelineTransitionItem({ clip, channel, edge, scale, fps, readOnly, sel
     lastClientX: number;
   } | null>(null);
   useEffect(() => {
+    // oxlint-disable-next-line react/set-state-in-effect -- follows the persisted duration after a commit or undo; a drag writes the same state
     setVisualDuration(persistedDuration);
     visualDurationRef.current = persistedDuration;
-    draftClipRef.current = clip;
   }, [persistedDuration]);
   const update = (clientX: number, currentScrollLeft: number) => {
     const current = gesture.current;
@@ -5470,7 +5500,8 @@ function TimelineTransitionItem({ clip, channel, edge, scale, fps, readOnly, sel
   const label = channel === 'video'
     ? edge === 'in' ? t`视频入场转场` : t`视频出场转场`
     : edge === 'in' ? t`音频入场转场` : t`音频出场转场`;
-  const kind = timelineTransition(draftClipRef.current, channel, edge)?.kind ?? null;
+  // oxlint-disable-next-line react/refs -- the draft of the gesture in flight; update() re-renders each step
+  const kind = timelineTransition(active ? draftClipRef.current : clip, channel, edge)?.kind ?? null;
   return (
     <span
       role="slider"
@@ -5927,13 +5958,14 @@ function TimelineTrackAutomation({ track, property, scale, contentWidth, height,
 }) {
   const [draft, setDraft] = useState<{ readonly id: string; readonly time: number; readonly value: number } | null>(null);
   const draftRef = useRef(draft);
+  // oxlint-disable-next-line react/refs -- latest-value ref for handlers and effects; render does not read it
   draftRef.current = draft;
   const gesture = useRef<{ readonly pointerId: number; readonly id: string } | null>(null);
   const endTime = pxToTime(scale, contentWidth);
   const keyframes = track.keyframes
     .filter((keyframe) => keyframe.property === property)
     .map((keyframe) => keyframe.id === draft?.id ? { ...keyframe, time: draft.time, value: draft.value } : keyframe)
-    .sort((left, right) => left.time - right.time);
+    .toSorted((left, right) => left.time - right.time);
   const yForValue = (value: number) => (property === 'volume'
     ? gainToTrackPercent(value)
     : (1 - Math.min(1, Math.max(-1, value))) * 50) / 100 * Math.max(1, height - 8) + 4;
@@ -6233,7 +6265,7 @@ const TimelineMarkerRow = memo(function TimelineMarkerRow({ markers, selectedMar
   readonly onMoveMarker: (markerId: string, time: number) => void;
 }) {
   const ordered = useMemo(
-    () => [...markers].sort((left, right) => left.time - right.time),
+    () => markers.toSorted((left, right) => left.time - right.time),
     [markers],
   );
   return (

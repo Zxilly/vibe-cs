@@ -24,7 +24,7 @@ function date(value: unknown): value is string {
   const match = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(Z|[+-](\d{2}):(\d{2}))$/.exec(value);
   if (!match) return false;
   const [year, month, day, hour, minute, second] = match.slice(1, 7).map(Number);
-  const instant = new Date(Date.UTC(year!, month! - 1, day!, hour!, minute!, second!));
+  const instant = new Date(Date.UTC(year!, month! - 1, day, hour, minute, second));
   const calendarValid = instant.getUTCFullYear() === year
     && instant.getUTCMonth() === month! - 1
     && instant.getUTCDate() === day
@@ -37,6 +37,7 @@ function date(value: unknown): value is string {
 }
 
 function comment(value: unknown): value is string {
+  // oxlint-disable-next-line typescript/no-misused-spread -- counts Unicode scalar values, as the Rust validator counts chars()
   return typeof value === 'string' && [...value].length <= 4_000 && !value.includes('\0');
 }
 
@@ -44,7 +45,9 @@ export function parseReviewTag(value: unknown): ReviewTag {
   if (!exact(value, ['id', 'name', 'color', 'created_at', 'updated_at'])
     || typeof value.id !== 'string' || !uuid.test(value.id)
     || typeof value.name !== 'string' || value.name.trim() !== value.name
+    // oxlint-disable-next-line typescript/no-misused-spread -- counts Unicode scalar values, as the Rust validator counts chars()
     || [...value.name].length < 1 || [...value.name].length > 64
+    // oxlint-disable-next-line typescript/no-misused-spread -- counts Unicode scalar values, as the Rust validator counts chars()
     || [...value.name].some((character) => /[\p{Cc}\p{Cf}]/u.test(character))
     || typeof value.color !== 'string' || !color.test(value.color)
     || !date(value.created_at) || !date(value.updated_at)) invalid();

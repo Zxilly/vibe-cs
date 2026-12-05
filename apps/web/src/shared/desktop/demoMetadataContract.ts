@@ -31,6 +31,7 @@ export function parseDemoMetadata(value: unknown, expectedDemoId: string): DemoM
     || value.demo_id !== expectedDemoId
     || !(value.match_source === null
       || (typeof value.match_source === 'string' && sources.has(value.match_source as DemoMatchSource)))
+    // oxlint-disable-next-line typescript/no-misused-spread -- counts Unicode scalar values, as the Rust validator counts chars()
     || typeof value.comment !== 'string' || [...value.comment].length > 4_000 || value.comment.includes('\0')
     || !Array.isArray(value.tags) || value.tags.length > 32
     || !date(value.updated_at)) invalid();

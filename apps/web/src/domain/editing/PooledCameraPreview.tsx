@@ -36,8 +36,11 @@ export function PooledCameraPreview({ entry, target, presented, timelineTimeSeco
   const frozenPreview = useRef<CameraPreview | undefined>(undefined);
   const lastLocalTime = useRef(0);
   const active = target && !query.isError;
+  // oxlint-disable-next-line react/refs -- a presented slot that lost the target keeps its last decoded preview until the replacement is ready; freezing it must not schedule a render
   const preview = active ? query.data?.preview : presented ? frozenPreview.current : undefined;
+  // oxlint-disable-next-line react/refs -- the frozen slot keeps the local time of its last presented frame, written by reportReady without a render
   const localTime = active ? timelineTimeSeconds - entry.clip.placement.start : lastLocalTime.current;
+  // oxlint-disable-next-line react-hooks/exhaustive-deps -- an identity token: each listed input invalidates the in-flight frame report, so the deps are the point
   const request = useMemo(() => ({}), [entry.key, preview, active, seekRevision]);
   const owner = useRef<{ request: object; active: boolean; presented: boolean; readTimelineTime: () => number; onReady: () => void } | null>(null);
   useLayoutEffect(() => {
@@ -49,6 +52,7 @@ export function PooledCameraPreview({ entry, target, presented, timelineTimeSeco
       owner.current.readTimelineTime() - entry.clip.placement.start);
     return frozenTime.current;
   }, [entry.clip]);
+  // oxlint-disable-next-line react/refs -- the frozen slot holds the source time of its last presented frame, written by reportReady without a render
   const time = active ? clipSourceTimeAtLocalTime(entry.clip, localTime) : frozenTime.current;
   const transform = evaluatePreviewTransform(entry.clip, localTime);
   const transition = evaluatePreviewTransition(entry.clip, localTime, projectWidth);
@@ -70,6 +74,7 @@ export function PooledCameraPreview({ entry, target, presented, timelineTimeSeco
     <div className="absolute inset-0" style={{ pointerEvents: target ? 'auto' : 'none', zIndex: target ? 1 : 0 }}
       data-camera-pool-key={entry.key} data-camera-clip-id={entry.clip.id} data-camera-target={target}
       data-camera-presented={presented} aria-hidden={!target && !presented}>
+      {/* oxlint-disable-next-line react/refs -- renders the frozen last-presented preview until the replacement is ready */}
       {preview !== undefined && (target || presented) && (
         <CameraPreviewViewport preview={preview} sourceTimeSeconds={time} readSourceTime={readSourceTime}
           playing={active && playing} seekRevision={seekRevision}
@@ -82,11 +87,13 @@ export function PooledCameraPreview({ entry, target, presented, timelineTimeSeco
           }}
           onFramePresented={reportReady} showControls={false} presented={presented} active={active} className="h-full" />
       )}
+      {/* oxlint-disable-next-line react/refs -- its loading branch tests whether a live or frozen preview exists */}
       {target && (query.isError ? (
         <div role="alert" className="absolute inset-x-3 top-1/2 flex -translate-y-1/2 flex-col items-center gap-3 rounded-md border border-media-divider bg-media/90 p-4 text-center text-sm text-on-media">
           <p>{dataErrorMessage(query.error) ?? t`预演暂时不可用，请重试。`}</p>
           <Button size="sm" variant="secondary" onClick={() => void query.refetch()}><Trans>重试</Trans></Button>
         </div>
+      // oxlint-disable-next-line react/refs -- the loading state is shown only while neither a live nor a frozen preview exists
       ) : preview === undefined && (
         <div role="status" aria-busy="true" className="absolute inset-0 grid place-items-center p-4">
           <span className="inline-flex items-center gap-2 rounded-full border border-media-divider bg-media/90 px-3 py-1.5 text-xs text-on-media">

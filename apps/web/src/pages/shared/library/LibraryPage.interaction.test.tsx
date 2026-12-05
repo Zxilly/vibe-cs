@@ -114,14 +114,14 @@ describe('library acquisition and layout views', () => {
         triggerResize = (width: number) => {
           this.#cb(
             [{ target, contentRect: { width } as DOMRectReadOnly } as ResizeObserverEntry],
-            this as unknown as ResizeObserver,
+            this,
           );
         };
       }
       unobserve() {}
       disconnect() {}
     }
-    globalThis.ResizeObserver = MockResizeObserver as unknown as typeof ResizeObserver;
+    globalThis.ResizeObserver = MockResizeObserver;
     try {
       renderLibrary({ seed: ONLINE });
       expect(screen.getByRole('columnheader', { name: '来源' })).toBeTruthy();
@@ -298,7 +298,7 @@ describe('the Inspector', () => {
     const reveal = recorder(true);
     renderLibrary({
       seed: { ...ONLINE, detail: DEMO_FIXTURE },
-      shell: { available: true, reveal: reveal.call as (path: string) => Promise<boolean> },
+      shell: { available: true, reveal: reveal.call },
     });
     fireEvent.click(await screen.findByRole('button', { name: '定位文件' }));
     await waitFor(() => {
@@ -412,13 +412,13 @@ describe('the filter strip', () => {
   });
 
   it('exports the current query through the shell’s save dialog', async () => {
-    const exportDemos = recorder(new TextEncoder().encode('{"demos":[]}').buffer as ArrayBuffer);
+    const exportDemos = recorder(new TextEncoder().encode('{"demos":[]}').buffer);
     const saveBytes = recorder('D:\\exports\\demo-library.json');
     renderLibrary({
       at: '/library?map=de_mirage',
       seed: ONLINE,
       client: { exportDemos: exportDemos.call, listDemos: () => Promise.resolve(demoPage([])) },
-      shell: { available: true, saveBytes: saveBytes.call as never },
+      shell: { available: true, saveBytes: saveBytes.call },
     });
 
     fireEvent.click(screen.getByRole('button', { name: '导出元数据' }));
@@ -433,7 +433,7 @@ describe('the filter strip', () => {
 
   it('disables 导出元数据 with its reason where there is no shell to save a file', () => {
     renderLibrary({ seed: ONLINE });
-    const button = screen.getByRole('button', { name: '导出元数据' }) as HTMLButtonElement;
+    const button = screen.getByRole<HTMLButtonElement>('button', { name: '导出元数据' });
     expect(button.disabled).toBe(true);
     expect(document.body.textContent).toContain('这个动作需要桌面应用');
     expect(document.body.textContent).not.toContain('暂不支持');

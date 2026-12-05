@@ -445,7 +445,7 @@ export function RoundsPanels({
   const teamAName = names.a === '' ? <Trans>队伍 A</Trans> : names.a;
   const teamBName = names.b === '' ? <Trans>队伍 B</Trans> : names.b;
 
-  const firstRound = [...analysis.rounds].sort((left, right) => left.number - right.number)[0];
+  const firstRound = analysis.rounds.toSorted((left, right) => left.number - right.number)[0];
   const effectiveRound = selectedRound ?? defaultRoundNumber(analysis);
   const detail = effectiveRound === null ? null : buildRoundDetail(analysis, effectiveRound);
   const neighbours = roundNeighbours(analysis.rounds, effectiveRound);

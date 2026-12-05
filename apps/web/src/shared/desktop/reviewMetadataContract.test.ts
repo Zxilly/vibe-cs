@@ -6,6 +6,8 @@ import {
   parseRoundReviewMetadata,
 } from './reviewMetadataContract';
 
+const CONTRACT_MISMATCH = 'Review metadata response does not match the current contract.';
+
 const tag = {
   id: '11111111-1111-4111-8111-111111111111',
   name: 'Retake',
@@ -49,9 +51,9 @@ describe('review metadata contract', () => {
       tags: [tag],
       updated_at: '2026-08-14T12:01:00Z',
     };
-    expect(() => parsePlayerReviewMetadata({ ...player, steam_id: '76561197960690196' }, player.steam_id)).toThrow();
-    expect(() => parsePlayerReviewMetadata({ ...player, tags: [tag, tag] }, player.steam_id)).toThrow();
-    expect(() => parsePlayerReviewMetadata({ ...player, extra: true }, player.steam_id)).toThrow();
+    expect(() => parsePlayerReviewMetadata({ ...player, steam_id: '76561197960690196' }, player.steam_id)).toThrow(CONTRACT_MISMATCH);
+    expect(() => parsePlayerReviewMetadata({ ...player, tags: [tag, tag] }, player.steam_id)).toThrow(CONTRACT_MISMATCH);
+    expect(() => parsePlayerReviewMetadata({ ...player, extra: true }, player.steam_id)).toThrow(CONTRACT_MISMATCH);
 
     const round = {
       demo_id: '22222222-2222-4222-8222-222222222222',
@@ -61,8 +63,8 @@ describe('review metadata contract', () => {
       tags: [],
       updated_at: '2026-08-14T12:01:00Z',
     };
-    expect(() => parseRoundReviewMetadata({ ...round, source_sha256: 'A'.repeat(64) }, round.demo_id, 13)).toThrow();
-    expect(() => parseRoundReviewMetadata({ ...round, round: 14 }, round.demo_id, 13)).toThrow();
-    expect(() => parseRoundReviewMetadata({ ...round, updated_at: '2026-02-30T00:00:00Z' }, round.demo_id, 13)).toThrow();
+    expect(() => parseRoundReviewMetadata({ ...round, source_sha256: 'A'.repeat(64) }, round.demo_id, 13)).toThrow(CONTRACT_MISMATCH);
+    expect(() => parseRoundReviewMetadata({ ...round, round: 14 }, round.demo_id, 13)).toThrow(CONTRACT_MISMATCH);
+    expect(() => parseRoundReviewMetadata({ ...round, updated_at: '2026-02-30T00:00:00Z' }, round.demo_id, 13)).toThrow(CONTRACT_MISMATCH);
   });
 });

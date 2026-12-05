@@ -198,7 +198,7 @@ describe('应用', () => {
       .mockRejectedValueOnce(new Error('disk is full'))
       .mockImplementation((config: AppConfig) => Promise.resolve(config));
     render(<AppSection />, { updateConfig });
-    const input = await screen.findByLabelText('更新源地址') as HTMLInputElement;
+    const input = await screen.findByLabelText<HTMLInputElement>('更新源地址');
     fireEvent.change(input, { target: { value: 'https://example.com/manifest.json' } });
     fireEvent.blur(input);
 
@@ -447,12 +447,12 @@ describe('高级与诊断', () => {
         version: '0.4.2',
         runtime_session: 'idle',
         active_recording_job: null,
-        data_dir: 'D:\CS2',
+        data_dir: 'D:\\CS2',
       }),
     getHlaeStatus: () =>
       Promise.resolve({
         available: true,
-        executable: 'D:\hlae\HLAE.exe',
+        executable: 'D:\\hlae\\HLAE.exe',
         messages: [],
         automatic_launch_enabled: false,
       }),

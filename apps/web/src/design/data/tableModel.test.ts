@@ -119,7 +119,7 @@ describe('selection', () => {
     const selected = new Set(['z']);
 
     const all = toggleAllSelection(page, selected);
-    expect([...all].sort()).toEqual(['a', 'b', 'z']);
+    expect([...all].toSorted()).toEqual(['a', 'b', 'z']);
 
     expect([...toggleAllSelection(page, all)]).toEqual(['z']);
   });

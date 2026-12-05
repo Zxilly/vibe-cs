@@ -65,6 +65,8 @@ type PreviewSlot = 'left' | 'right' | 'slide-previous' | 'slide-in' | 'slide-out
 const EMPTY_DELIVERY_STATES = new Map<string, TimelineClipMaterializationState>();
 const EMPTY_MEDIA_ASSETS = new Map<string, MediaAsset>();
 const EMPTY_NESTED_SEQUENCE_MEDIA = new Map<string, NestedSequenceMedia>();
+const EMPTY_RENDER_PREVIEWS: readonly ExportJobRecord[] = [];
+const EMPTY_CLIPS: readonly TimelineClip[] = [];
 
 export interface TimelineProgramMonitorProps {
   readonly showHeader?: boolean;
@@ -109,7 +111,7 @@ export function TimelineProgramMonitor({
   deliveryStateByClipId = EMPTY_DELIVERY_STATES,
   mediaAssetsById = EMPTY_MEDIA_ASSETS,
   useMediaProxies = false,
-  renderPreviews = [],
+  renderPreviews = EMPTY_RENDER_PREVIEWS,
   nestedSequenceMediaByClipId = EMPTY_NESTED_SEQUENCE_MEDIA,
   timelineTimeSeconds,
   timeDisplayMode,
@@ -132,7 +134,7 @@ export function TimelineProgramMonitor({
 }: TimelineProgramMonitorProps) {
   const shell = useNativeShell();
   const story = project.document.tracks.find((track) => track.id === project.document.story_track_id) ?? null;
-  const clips = story?.clips ?? [];
+  const clips = story?.clips ?? EMPTY_CLIPS;
   const storyOutputEnabled = story !== null && !story.hidden;
   const targetTimelineTime = Math.min(
     project.document.duration_seconds,
@@ -157,6 +159,7 @@ export function TimelineProgramMonitor({
   const activeRenderPreviewId = activeRenderPreview?.job.id ?? null;
   useLayoutEffect(() => {
     // A decoded frame belongs to the mounted video, even when the same job is revisited.
+    // oxlint-disable-next-line react/set-state-in-effect -- the presented flag belongs to the mounted video element, so a job change must clear it before the next decoded frame reports
     setPresentedRenderPreviewId(null);
   }, [activeRenderPreviewId]);
   const renderPreviewPresented = activeRenderPreview !== null
@@ -251,6 +254,7 @@ export function TimelineProgramMonitor({
     return () => { targetCameraKeyRef.current = null; };
   }, [activeCameraKey]);
   useEffect(() => {
+    // oxlint-disable-next-line react/set-state-in-effect -- keeps the previous source of each clip mounted beside its new source so the last presented frame survives until the replacement decodes
     setMountedStorySources((current) => {
       let changed = false;
       const next = new Map<string, readonly string[]>();
@@ -287,11 +291,13 @@ export function TimelineProgramMonitor({
   const timelineTimeRef = useRef(targetTimelineTime);
   const onTimelineTimeChangeRef = useRef(onTimelineTimeChange);
   const onPlaybackEndRef = useRef(onPlaybackEnd);
+  // oxlint-disable-next-line react/refs -- the transport time is published during render so readTimelineTime and the playback loop see it before any child effect runs
   timelineTimeRef.current = targetTimelineTime;
   const readTimelineTime = useCallback(() => timelineTimeRef.current, []);
+  // oxlint-disable-next-line react/refs -- latest-callback ref read by the playback frame loop, which must not restart when the parent callback changes
   onTimelineTimeChangeRef.current = onTimelineTimeChange;
+  // oxlint-disable-next-line react/refs -- latest-callback ref read by the playback frame loop, which must not restart when the parent callback changes
   onPlaybackEndRef.current = onPlaybackEnd;
-  const previewStreamPath = (assetId: string) => programPreviewStreamPath(assetId, mediaAssetsById, useMediaProxies);
 
   const pooledMedia = useMemo(() => media.flatMap((item) => [
     { ...item, role: 'program' as const },
@@ -314,7 +320,7 @@ export function TimelineProgramMonitor({
         }
         const assetId = resolveTimelineMaterial(clip.material).streamAssetId;
         if (assetId === null) continue;
-        const src = shell.mediaSrc(previewStreamPath(assetId));
+        const src = shell.mediaSrc(programPreviewStreamPath(assetId, mediaAssetsById, useMediaProxies));
         if (src !== null) result.push({
           track,
           clip,
@@ -332,7 +338,7 @@ export function TimelineProgramMonitor({
         if (!clip.placement.enabled || !isStillImageTimelineClip(clip)) continue;
         const assetId = resolveTimelineMaterial(clip.material).streamAssetId;
         if (assetId === null) continue;
-        const src = shell.mediaSrc(previewStreamPath(assetId));
+        const src = shell.mediaSrc(programPreviewStreamPath(assetId, mediaAssetsById, useMediaProxies));
         if (src !== null) result.push({
           trackId: track.id,
           layer: track.id === project.document.story_track_id ? 0 : 1 + track.order,
@@ -359,6 +365,7 @@ export function TimelineProgramMonitor({
 
   useEffect(() => {
     if (targetMediaKey === null && targetCameraKey === null) {
+      // oxlint-disable-next-line react/set-state-in-effect -- releases the retained media, camera and presentation once the transport has nothing left to present
       setPresentedMediaKey(null);
       setRetainedVideo(null);
       setPresentedCamera(null);
@@ -1188,6 +1195,7 @@ const RenderPreviewVideo = memo(function RenderPreviewVideo({
   const videoRef = useRef<HTMLVideoElement>(null);
   const desiredTime = Math.min(rangeEnd - rangeStart, Math.max(0, timelineTime - rangeStart));
   const onTimelineTimeChangeRef = useRef(onTimelineTimeChange);
+  // oxlint-disable-next-line react/refs -- latest-callback ref so the video timeupdate and ended handlers report through the current parent callback without rebinding
   onTimelineTimeChangeRef.current = onTimelineTimeChange;
   const playingForward = playing && playbackRate > 0 && presented;
 
@@ -1298,18 +1306,21 @@ const PooledPreviewVideo = memo(function PooledPreviewVideo({
   useLayoutEffect(() => {
     if (target) lastPresentedOffset.current = requestedOffsetSeconds;
   }, [target, requestedOffsetSeconds]);
+  // oxlint-disable-next-line react/refs -- a presented non-target slot keeps showing its last decoded offset until the replacement is ready; freezing it must not schedule a render
   const offsetSeconds = !target && presented ? lastPresentedOffset.current : requestedOffsetSeconds;
   const videoRef = useRef<HTMLVideoElement>(null);
   const outputMuted = forceMuted || poolRole === 'trim' || !presented;
   useMediaAudioOutput(videoRef, audioGain, clipPan, trackPan, outputMuted);
   const desiredSourceTime = clipSourceTimeAtLocalTime(clip, offsetSeconds);
   const onTimelineTimeChangeRef = useRef(onTimelineTimeChange);
+  // oxlint-disable-next-line react/refs -- latest-callback ref so the video timeupdate handler reports through the current parent callback without rebinding
   onTimelineTimeChangeRef.current = onTimelineTimeChange;
   const evaluatedTransform = evaluatePreviewTransform(clip, offsetSeconds);
   const clipCanonicalVolume = evaluateClipKeyframeProperty(clip, 'volume', offsetSeconds, clip.placement.volume);
   const clipFadeFactor = clipAudioFadeFactor(clip, offsetSeconds);
   const [draftTransform, setDraftTransform] = useState<typeof evaluatedTransform | null>(null);
   const draftTransformRef = useRef(draftTransform);
+  // oxlint-disable-next-line react/refs -- latest-value ref: gesture and keyboard handlers write the in-flight transform synchronously and read it before React re-renders
   draftTransformRef.current = draftTransform;
   const moveGesture = useRef<{
     readonly pointerId: number;

@@ -112,7 +112,7 @@ describe('COMMAND_GROUP_ORDER', () => {
   });
 
   it('labels every group exactly once', () => {
-    expect(Object.keys(COMMAND_GROUP_LABEL).sort()).toEqual([...COMMAND_GROUP_ORDER].sort());
+    expect(Object.keys(COMMAND_GROUP_LABEL).toSorted()).toEqual(COMMAND_GROUP_ORDER.toSorted());
   });
 });
 
@@ -162,7 +162,7 @@ describe('resolveCommands', () => {
   });
 
   it('turns an absent hint or shortcut into null rather than undefined', () => {
-    const resolved = resolveCommands([stubCommand('bare')], (descriptor) => String(descriptor.id));
+    const resolved = resolveCommands([stubCommand('bare')], (descriptor) => descriptor.id);
     expect(resolved[0]?.hint).toBeNull();
     expect(resolved[0]?.shortcut).toBeNull();
   });
@@ -170,7 +170,7 @@ describe('resolveCommands', () => {
   it('passes a shortcut through untouched — it is a key name, not copy', () => {
     const resolved = resolveCommands(
       [stubCommand('with-shortcut', { shortcut: 'CTRL I' })],
-      (descriptor) => String(descriptor.id),
+      (descriptor) => descriptor.id,
     );
     expect(resolved[0]?.shortcut).toBe('CTRL I');
   });

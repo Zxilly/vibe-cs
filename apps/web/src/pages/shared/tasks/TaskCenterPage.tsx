@@ -72,6 +72,7 @@ export function TaskCenterPage() {
   const validPage = feed.isSuccess ? clampPage(page, feed.data.total, 20) : page;
   useEffect(() => {
     if (validPage === page) return;
+    // oxlint-disable-next-line react/set-state-in-effect -- clamps the page to the feed's latest total and drops the selection
     setPage(validPage);
     setSelectedId(null);
   }, [page, validPage]);

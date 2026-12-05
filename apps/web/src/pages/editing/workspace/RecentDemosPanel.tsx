@@ -102,8 +102,7 @@ export function RecentDemosPanel({ loading = false }: RecentDemosPanelProps = {}
   }
   if (items.length === 0) return null;
 
-  const sorted = [...items]
-    .sort((left, right) => (
+  const sorted = items.toSorted((left, right) => (
       demoStatusPriority(left.status) - demoStatusPriority(right.status)
       || right.updated_at.localeCompare(left.updated_at)
     ))

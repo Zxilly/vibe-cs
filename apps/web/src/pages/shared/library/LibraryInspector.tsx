@@ -127,6 +127,7 @@ export function LibraryInspector({
   // is active, and a stale draft belonging to a different match would be worse
   // than losing an unsaved word.
   useEffect(() => {
+    // oxlint-disable-next-line react/set-state-in-effect -- follows the active demo's saved remark
     setRemark(demo?.remark ?? '');
   }, [demo?.id, demo?.remark]);
 
@@ -147,6 +148,7 @@ export function LibraryInspector({
             <Skeleton width="4.5rem" className="h-5 rounded-sm" />
             <div className="flex flex-col gap-2.5">
               {INSPECTOR_SKELETON_ROWS.map((valueWidth, index) => (
+                // oxlint-disable-next-line react/no-array-index-key -- a static, never-reordered list; the position is the identity
                 <div key={index} className="grid grid-cols-[5rem_minmax(0,1fr)] items-center gap-3">
                   <Skeleton width="3.5rem" />
                   <Skeleton width={valueWidth} />

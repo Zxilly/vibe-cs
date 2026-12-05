@@ -112,5 +112,5 @@ function constrainTrackAudioValue(property: TrackAudioProperty, value: number): 
 }
 
 function sortTrackAudioKeyframes(keyframes: readonly EditorKeyframe[]): EditorKeyframe[] {
-  return [...keyframes].sort((left, right) => left.time - right.time || left.property.localeCompare(right.property));
+  return keyframes.toSorted((left, right) => left.time - right.time || left.property.localeCompare(right.property));
 }

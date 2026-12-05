@@ -61,6 +61,8 @@ import { openingEvidence, type OpeningDuel } from './openingEvidence';
 import { formatFixed, NO_VALUE, teamNames } from './playersModel';
 import { SelectedRoundLine, useAnalysisGate, ViewFrame, ViewPanel } from './viewChrome';
 
+const NO_ROUNDS: AnalysisWorkspace['rounds'] = [];
+
 /* ── pieces ──────────────────────────────────────────────────────────────── */
 
 /**
@@ -514,7 +516,7 @@ function DuelsBody({ demoId, context, updateContext }: MatchViewProps) {
   const rowTeam = context.player === null ? 'A' : (index.get(context.player)?.team ?? 'A');
   const matrix = useMemo(() => duelMatrix(gate.analysis, rowTeam), [gate.analysis, rowTeam]);
   const defaultPair = useMemo(() => strongestMatrixPair(matrix), [matrix]);
-  const rounds = gate.analysis?.rounds ?? [];
+  const rounds = gate.analysis?.rounds ?? NO_ROUNDS;
   const opening = useMemo(() => openingEvidence(rounds, gate.analysis?.players ?? []), [rounds, gate.analysis?.players]);
   const duels = opening.duels;
 

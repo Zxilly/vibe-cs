@@ -33,7 +33,7 @@ function takeSuffix(index: number): string {
  * appears once keeps the bare token.
  */
 export function timelineClipCompactLabels(clips: readonly TimelineClip[]): ReadonlyMap<string, TimelineClipCompactLabel> {
-  const ordered = [...clips].sort((left, right) => left.placement.start - right.placement.start);
+  const ordered = clips.toSorted((left, right) => left.placement.start - right.placement.start);
   const tokens = ordered.map(clipRoundToken);
   const counts = new Map<string, number>();
   for (const token of tokens) if (token !== null) counts.set(token, (counts.get(token) ?? 0) + 1);

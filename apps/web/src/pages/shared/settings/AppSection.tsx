@@ -57,9 +57,10 @@ export function AppSection() {
   const blockedReason = blocked ? t`正在保存` : undefined;
   const write = (next: AppConfig) => void update.mutateAsync(next).catch(() => undefined);
 
+  const currentTheme = current?.theme;
   useEffect(() => {
-    if (current !== undefined) applyAppTheme(current.theme);
-  }, [current?.theme]);
+    if (currentTheme !== undefined) applyAppTheme(currentTheme);
+  }, [currentTheme]);
 
   const applyAndSaveTheme = (theme: AppTheme) => {
     if (current === undefined) return;

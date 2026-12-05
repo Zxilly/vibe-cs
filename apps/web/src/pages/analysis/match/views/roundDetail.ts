@@ -128,7 +128,7 @@ export interface RoundDetail {
  * falling back to the earliest round when every round is empty.
  */
 export function defaultRoundNumber(analysis: AnalysisWorkspace): number | null {
-  const ordered = [...analysis.rounds].sort((left, right) => left.number - right.number);
+  const ordered = analysis.rounds.toSorted((left, right) => left.number - right.number);
   const firstWithEvents = ordered.find((round) => round.events.some(isAxisEvent));
   return firstWithEvents?.number ?? ordered[0]?.number ?? null;
 }
@@ -209,7 +209,7 @@ export function buildRoundDetail(
 function axisEvents(round: WireRound): readonly AxisEvent[] {
   return round.events
     .filter(isAxisEvent)
-    .sort((left, right) => left.tick - right.tick || left.id.localeCompare(right.id));
+    .toSorted((left, right) => left.tick - right.tick || left.id.localeCompare(right.id));
 }
 
 function displayName(
@@ -307,7 +307,7 @@ export function roundNeighbours(
   current: number | null,
 ): RoundNeighbours {
   if (current === null) return { previous: null, next: null };
-  const ordered = [...rounds].sort((left, right) => left.number - right.number);
+  const ordered = rounds.toSorted((left, right) => left.number - right.number);
   const index = ordered.findIndex((round) => round.number === current);
   if (index < 0) return { previous: null, next: null };
 

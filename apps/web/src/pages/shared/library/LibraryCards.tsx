@@ -101,6 +101,7 @@ export function LibraryCards({
               )}
             >
               {CARD_SKELETON_WIDTHS.map((titleWidth, index) => (
+                // oxlint-disable-next-line react/no-array-index-key -- a static, never-reordered list; the position is the identity
                 <DemoCardSkeleton key={index} titleWidth={titleWidth} />
               ))}
             </div>

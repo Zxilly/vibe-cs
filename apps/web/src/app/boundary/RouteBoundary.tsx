@@ -232,6 +232,7 @@ export class RouteBoundary extends Component<RouteBoundaryProps, RouteBoundarySt
 
   override componentDidUpdate(previous: RouteBoundaryProps): void {
     if (previous.resetKey !== this.props.resetKey && this.state.caught !== null) {
+      // oxlint-disable-next-line react/no-did-update-set-state -- a changed resetKey clears the caught error, the error-boundary reset
       this.setState({ caught: null });
     }
   }

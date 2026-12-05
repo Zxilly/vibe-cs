@@ -22,6 +22,7 @@
 
 import { describe, expect, it, vi } from 'vitest';
 
+import type * as MatchData from '../../../../data/match';
 import {
   useCreateMatchAnnotation,
   useDeleteMatchAnnotation,
@@ -46,7 +47,7 @@ import { ANALYSIS, ANALYSIS_WITHOUT_INSIGHTS, ANNOTATIONS, HIGHLIGHTS } from '..
 import { markupView, mutationResult, queryResult, viewProps } from './test/renderView';
 
 vi.mock('../../../../data/match', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../../../../data/match')>();
+  const actual = await importOriginal<typeof MatchData>();
   return {
     ...actual,
     useMatchAnalysis: vi.fn(),

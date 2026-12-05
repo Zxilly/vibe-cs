@@ -250,6 +250,7 @@ function ReplayBody({ demoId, context, updateContext, addToVideo }: MatchViewPro
   const readLiveTick = useCallback(() => liveTick.current ?? 0, []);
   // Reset only for a changed data slice or an explicit seek. The 30 Hz React
   // publication must not overwrite a newer animation-frame sample of this clock.
+  // oxlint-disable-next-line react-hooks/exhaustive-deps -- resets only for a changed slice, as the comment above says
   useLayoutEffect(() => { liveTick.current = effectiveTick; }, [slice]);
   const frameIndex = slice === null || effectiveTick === null ? -1 : frameIndexAtTick(slice.frames, effectiveTick);
 
@@ -298,18 +299,21 @@ function ReplayBody({ demoId, context, updateContext, addToVideo }: MatchViewPro
       liveTick.current = slice === null ? context.tick : clampTick(context.tick, slice);
       setPlayhead(context.tick);
     }
+  // oxlint-disable-next-line react-hooks/exhaustive-deps -- only a changed `?tick=` seeks, as the comment above says
   }, [context.tick]);
 
   /* A different round is a different slice; the playhead from the old one is
      meaningless in it. The shell already dropped `?tick=` (workspaceContext), so
      this only has to drop the local copy. */
   useEffect(() => {
+    // oxlint-disable-next-line react/set-state-in-effect -- drops the old round's playhead and stops playback for a new round
     setPlayhead(null);
     liveTick.current = context.tick ?? slice?.startTick ?? null;
     setPlaying(false);
     setClipInTick(null);
     setClipOutTick(null);
     written.current = null;
+  // oxlint-disable-next-line react-hooks/exhaustive-deps -- only a different round or Demo resets, as the comment above says
   }, [context.round, demoId]);
 
   const publishTick = (tick: number, immediate: boolean) => {
@@ -409,7 +413,7 @@ function ReplayBody({ demoId, context, updateContext, addToVideo }: MatchViewPro
         )}
         {show3D && (
           <div className="ml-auto flex flex-wrap items-center gap-2" data-replay-3d-controls="">
-            <span className="hidden text-xs text-neutral-600 lg:inline" title={t`不绘制法线与高光细节、雾和光束等效果，也不绘制部分悬挂电线；道具与植被保持静止，画面与游戏内有差异。`}><Trans>近似画面</Trans></span>
+            <span className="hidden text-xs text-neutral-600 lg:inline" title={t`不绘制法线与高光细节、光束等效果，也不绘制部分悬挂电线；道具与植被保持静止，画面与游戏内有差异。`}><Trans>近似画面</Trans></span>
             <NativeSelect
               size="sm"
               className="w-auto min-w-0"

@@ -107,6 +107,7 @@ export function WatchDirectoriesDrawer({
             <div aria-hidden="true" className="flex flex-col">
               {WATCH_SKELETON_WIDTHS.map((pathWidth, index) => (
                 <div
+                  // oxlint-disable-next-line react/no-array-index-key -- a static, never-reordered list; the position is the identity
                   key={index}
                   className="flex min-h-[var(--h-row)] items-center gap-3 border-b border-divider py-2"
                 >

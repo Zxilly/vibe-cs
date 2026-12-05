@@ -154,9 +154,11 @@ export interface PlayerComparePanelProps {
   readonly onClear?: (() => void) | undefined;
 }
 
+const NO_PENDING_PLAYERS: NonNullable<PlayerComparePanelProps['pendingPlayers']> = [];
+
 export function PlayerComparePanel({
   players,
-  pendingPlayers = [],
+  pendingPlayers = NO_PENDING_PLAYERS,
   focusedPlayer,
   onComparePlayer,
   limit,

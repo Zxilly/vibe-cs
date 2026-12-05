@@ -29,6 +29,7 @@ export function SaveViewDialog({ open, onClose, existingNames, onSave }: SaveVie
   const [name, setName] = useState('');
 
   useEffect(() => {
+    // oxlint-disable-next-line react/set-state-in-effect -- clears the name on each open
     if (open) setName('');
   }, [open]);
 

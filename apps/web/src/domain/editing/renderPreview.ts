@@ -23,7 +23,7 @@ export function projectRenderPreviewSegments(
       state: previewState(record, projectRevision),
       progress: record.job.progress,
     }))
-    .sort((left, right) => left.start - right.start || left.end - right.end || left.id.localeCompare(right.id));
+    .toSorted((left, right) => left.start - right.start || left.end - right.end || left.id.localeCompare(right.id));
 }
 
 export function activeProjectRenderPreview(
@@ -37,7 +37,7 @@ export function activeProjectRenderPreview(
       && record.job.project_revision === projectRevision
       && timelineTime >= record.job.range_start_seconds
       && timelineTime < record.job.range_end_seconds)
-    .sort((left, right) => right.job.updated_at.localeCompare(left.job.updated_at))[0] ?? null;
+    .toSorted((left, right) => right.job.updated_at.localeCompare(left.job.updated_at))[0] ?? null;
 }
 
 export function projectRenderPreviewStreamPath(jobId: string): string {

@@ -185,6 +185,7 @@ export function WindowTitleBar({
 
   useEffect(() => {
     if (adapter !== undefined) {
+      // oxlint-disable-next-line react/set-state-in-effect -- adopts the injected adapter; the resolved one arrives asynchronously below
       setDesktopWindow(adapter);
       return undefined;
     }
@@ -217,6 +218,7 @@ export function WindowTitleBar({
 
   useEffect(() => {
     if (desktopWindow === null) {
+      // oxlint-disable-next-line react/set-state-in-effect -- no window means not maximized; the real state arrives from the listener below
       setMaximized(false);
       return undefined;
     }

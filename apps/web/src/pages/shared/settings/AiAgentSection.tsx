@@ -489,6 +489,7 @@ function ModelBlock({
           </div>
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             {MODEL_SKELETON_LABELS.map((labelWidth, index) => (
+              // oxlint-disable-next-line react/no-array-index-key -- a static, never-reordered list; the position is the identity
               <div key={index} className="flex flex-col gap-1.5">
                 <Skeleton width={labelWidth} className="h-3.5" />
                 <Skeleton width="100%" className="h-[var(--h-ctl-md)] rounded-md" />

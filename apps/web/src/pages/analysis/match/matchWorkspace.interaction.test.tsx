@@ -361,7 +361,7 @@ describe('加入作品', () => {
     });
 
     expect(await screen.findByText('正在为作品选材')).toBeTruthy();
-    expect((screen.getByLabelText('选材目标作品') as HTMLSelectElement).value).toBe(existing.id);
+    expect(screen.getByLabelText<HTMLSelectElement>('选材目标作品').value).toBe(existing.id);
     fireEvent.click(await screen.findByRole('button', { name: '把这个回合加入作品' }));
     expect(await screen.findByText('本次已加入 1 个')).toBeTruthy();
     expect(screen.queryByRole('dialog')).toBeNull();

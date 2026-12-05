@@ -14,7 +14,7 @@ export interface EquipmentRound {
 
 export function equipmentRounds(analysis: AnalysisWorkspace): readonly EquipmentRound[] {
   const byRound = new Map(analysis.insights?.round_economy.map((row) => [row.round, row]));
-  return [...analysis.rounds].sort((a, b) => a.number - b.number).map((round) => {
+  return analysis.rounds.toSorted((a, b) => a.number - b.number).map((round) => {
     const record = byRound.get(round.number);
     const a = record?.team_equipment.find((team) => team.team === 'A');
     const b = record?.team_equipment.find((team) => team.team === 'B');

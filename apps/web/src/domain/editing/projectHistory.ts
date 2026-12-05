@@ -24,7 +24,7 @@ export function projectHistoryCommands(
     // Interrupted turns retain committed edits and participate in the same history.
     .filter((group) => group.operations.length > 0
       && group.author.kind !== 'system')
-    .sort((left, right) => left.to_revision - right.to_revision);
+    .toSorted((left, right) => left.to_revision - right.to_revision);
   const rootIdByGroupId = new Map<string, string>();
   const roots = new Map<string, HistoryRoot>();
   const undoStack: string[] = [];

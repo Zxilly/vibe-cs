@@ -190,7 +190,7 @@ describe('/projects', () => {
     expect(visibleIds()).toEqual(['recent', 'older']);
     fireEvent.change(screen.getByRole('combobox', { name: '作品排序' }), { target: { value: 'name' } });
     expect(visibleIds()).toEqual(['older', 'recent']);
-    expect((screen.getByRole('searchbox', { name: '搜索作品' }) as HTMLInputElement).value).toBe('Mirage');
+    expect(screen.getByRole<HTMLInputElement>('searchbox', { name: '搜索作品' }).value).toBe('Mirage');
     fireEvent.change(screen.getByRole('combobox', { name: '作品排序' }), { target: { value: 'updated' } });
     expect(visibleIds()).toEqual(['recent', 'older']);
   });

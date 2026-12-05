@@ -88,9 +88,11 @@ describe('approved Figma theme contract', () => {
       if (token === undefined || token === '--color-transparent') continue;
       const light = typeof binding.light === 'number' ? `${binding.light}px` : binding.light;
       expect(themeTokens.get(token), binding.name).toBe(light);
-      if (binding.name.startsWith('color/')) {
-        expect(darkAttrTokens.get(token), binding.name).toBe(binding.dark);
-      }
+    }
+    for (const binding of FIGMA_BINDINGS.filter((candidate) => candidate.name.startsWith('color/'))) {
+      const token = /^var\((--[^)]+)\)$/.exec(binding.css)?.[1];
+      if (token === undefined || token === '--color-transparent') continue;
+      expect(darkAttrTokens.get(token), binding.name).toBe(binding.dark);
     }
   });
 
@@ -141,7 +143,7 @@ describe('dark theme guards', () => {
     || token.startsWith('--shadow-'));
 
   it('overrides the complete visual set, identically for OS and explicit theme selection', () => {
-    expect([...darkAttrTokens.keys()].sort()).toEqual(themed.sort());
+    expect([...darkAttrTokens.keys()].toSorted()).toEqual(themed.toSorted());
     expect(Object.fromEntries(darkAttrTokens)).toEqual(Object.fromEntries(darkMediaTokens));
     for (const [token, values] of Object.entries(COLOR_TOKENS)) {
       expect(darkAttrTokens.get(token), token).toBe(values.dark);

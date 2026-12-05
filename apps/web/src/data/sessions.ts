@@ -26,6 +26,7 @@ import type {
   AgentSessionQuery,
   AgentSessionRetention,
   AgentWorkspaceSettings,
+  JsonValue,
 } from '../shared/desktop/dto';
 import { useDesktopClient } from './desktopClient';
 import { qk } from './keys';
@@ -271,8 +272,8 @@ export interface AgentChatStream {
 export interface AgentToolActivity {
   readonly id: string;
   readonly name: string;
-  readonly input: import('../shared/desktop/dto').JsonValue;
-  readonly output: import('../shared/desktop/dto').JsonValue | null;
+  readonly input: JsonValue;
+  readonly output: JsonValue | null;
   readonly status: AgentToolCallStatus | 'running';
 }
 
@@ -453,8 +454,7 @@ function buildChatInput(
 }
 
 function createRequestId(): string {
-  const uuid = globalThis.crypto?.randomUUID;
-  if (typeof uuid === 'function') return globalThis.crypto.randomUUID();
+  if (typeof globalThis.crypto?.randomUUID === 'function') return globalThis.crypto.randomUUID();
   const hex = (length: number): string =>
     Array.from({ length }, () => Math.floor(Math.random() * 16).toString(16)).join('');
   return `${hex(8)}-${hex(4)}-4${hex(3)}-a${hex(3)}-${hex(12)}`;

@@ -144,7 +144,7 @@ export function utilityRows(
         items: record.items,
       };
     })
-    .sort(
+    .toSorted(
       (left, right) =>
         right.throws - left.throws ||
         right.damage - left.damage ||
@@ -156,7 +156,7 @@ export function utilityRows(
 export function utilityItems(row: UtilityRow | undefined): readonly CountedItemRecord[] {
   return (row?.items ?? [])
     .slice()
-    .sort((left, right) => right.count - left.count || left.name.localeCompare(right.name));
+    .toSorted((left, right) => right.count - left.count || left.name.localeCompare(right.name));
 }
 
 /* ── the 经济 half ───────────────────────────────────────────────────────── */
@@ -204,7 +204,7 @@ export function economyRows(
       unattributed: record.unattributed_purchase_count,
       winner: winners.get(record.round) ?? null,
     }))
-    .sort((left, right) => left.round - right.round);
+    .toSorted((left, right) => left.round - right.round);
 }
 
 /** The sides the economy table draws a column pair for, in the artboard's order. */

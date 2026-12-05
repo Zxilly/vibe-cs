@@ -86,6 +86,6 @@ if (!('matchMedia' in globalThis)) {
         addEventListener: () => undefined,
         removeEventListener: () => undefined,
         dispatchEvent: () => false,
-      }) as unknown as MediaQueryList,
+      }),
   });
 }

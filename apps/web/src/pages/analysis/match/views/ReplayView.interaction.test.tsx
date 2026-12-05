@@ -18,6 +18,7 @@
 import { act, fireEvent, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import type * as MatchData from '../../../../data/match';
 import {
   useMapRadarOverview,
   useMatchAnalysis,
@@ -31,7 +32,7 @@ import { ANALYSIS, HEAT_POINTS, RADAR, REPLAY } from '../../../../test/fixtures/
 import { queryResult, renderView, viewProps } from './test/renderView';
 
 vi.mock('../../../../data/match', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../../../../data/match')>();
+  const actual = await importOriginal<typeof MatchData>();
   return {
     ...actual,
     useMatchAnalysis: vi.fn(),
@@ -65,11 +66,11 @@ function stubAnimationFrame(): FrameQueue {
     nextHandle += 1;
     queue.set(handle, callback);
     return handle;
-  }) as typeof window.requestAnimationFrame;
+  });
 
   window.cancelAnimationFrame = ((handle: number) => {
     queue.delete(handle);
-  }) as typeof window.cancelAnimationFrame;
+  });
 
   return {
     pending: () => queue.size,
@@ -105,7 +106,7 @@ it('keeps every returned floor available in one compact control and applies its 
   renderView(<ReplayView.Body {...viewProps()} />);
   fireEvent.click(screen.getByRole('button', { name: '图层' }));
   fireEvent.click(screen.getByRole('checkbox', { name: '热力叠加' }));
-  const floor = screen.getByRole('combobox', { name: '楼层' }) as HTMLSelectElement;
+  const floor = screen.getByRole<HTMLSelectElement>('combobox', { name: '楼层' });
   expect([...floor.options].map((option) => option.value)).toEqual(['all', '-2', '-1', '0', '1', '2', '3']);
   fireEvent.change(floor, { target: { value: '3' } });
   expect(floor.value).toBe('3');
@@ -268,8 +269,8 @@ describe('selection', () => {
 
     // No `?player=`: the rail follows Kael by default, yet without a round,
     // highlight, or In/Out range neither CTA may submit a zero-length clip.
-    expect((screen.getByRole('combobox', { name: '选手' }) as HTMLSelectElement).value).toBe('kael');
-    const createClip = screen.getByRole('button', { name: '把选段加入作品' }) as HTMLButtonElement;
+    expect(screen.getByRole<HTMLSelectElement>('combobox', { name: '选手' }).value).toBe('kael');
+    const createClip = screen.getByRole<HTMLButtonElement>('button', { name: '把选段加入作品' });
     const add = document.querySelector('[data-match-add-to-video]') as HTMLButtonElement;
     expect(createClip.disabled).toBe(true);
     expect(add.disabled).toBe(true);
@@ -279,7 +280,7 @@ describe('selection', () => {
     fireEvent.click(screen.getByRole('button', { name: '设入点' }));
     fireEvent.click(screen.getByRole('button', { name: '下一帧' }));
     fireEvent.click(screen.getByRole('button', { name: '设出点' }));
-    const enabledCreateClip = screen.getByRole('button', { name: '把选段加入作品' }) as HTMLButtonElement;
+    const enabledCreateClip = screen.getByRole<HTMLButtonElement>('button', { name: '把选段加入作品' });
     const enabledAdd = document.querySelector('[data-match-add-to-video]') as HTMLButtonElement;
     expect(enabledCreateClip.disabled).toBe(false);
     expect(enabledAdd.disabled).toBe(false);

@@ -109,7 +109,7 @@ describe('model connection feedback', () => {
 describe('默认成片时长', () => {
   it('shows the stored value itself, whatever it is', async () => {
     render();
-    const field = await screen.findByLabelText('默认成片时长') as HTMLInputElement;
+    const field = await screen.findByLabelText<HTMLInputElement>('默认成片时长');
     expect(field.value).toBe('180');
     expect(document.body.textContent).not.toContain('不在上面这几档里');
   });
@@ -128,7 +128,7 @@ describe('默认成片时长', () => {
 
   it('refuses a length outside the service range at the field and keeps the draft', async () => {
     const { written } = render();
-    const field = await screen.findByLabelText('默认成片时长') as HTMLInputElement;
+    const field = await screen.findByLabelText<HTMLInputElement>('默认成片时长');
 
     fireEvent.change(field, { target: { value: '4000' } });
     fireEvent.blur(field);

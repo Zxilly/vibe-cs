@@ -24,7 +24,7 @@ describe('TASK_STAGE_IDS', () => {
 
   it('covers every kind', () => {
     const kinds: readonly TaskKind[] = ['analysis', 'recording', 'montage', 'export', 'download'];
-    expect(Object.keys(TASK_STAGE_IDS).sort()).toEqual([...kinds].sort());
+    expect(Object.keys(TASK_STAGE_IDS).toSorted()).toEqual(kinds.toSorted());
   });
 });
 

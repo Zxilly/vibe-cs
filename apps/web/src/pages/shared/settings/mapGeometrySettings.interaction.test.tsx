@@ -16,11 +16,11 @@ describe('map geometry cache settings', () => {
     await screen.findByText(/已缓存 2 个地图文件/);
     fireEvent.click(screen.getByRole('button', { name: '清理缓存' }));
     await waitFor(() => expect(clear).toHaveBeenCalledTimes(1));
-    expect((screen.getByRole('button', { name: '正在清理…' }) as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: '正在清理…' }).disabled).toBe(true);
     summary = { files: 0, bytes: 0 };
     finish();
     await screen.findByText('暂无地图缓存');
-    expect((screen.getByRole('button', { name: '清理缓存' }) as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: '清理缓存' }).disabled).toBe(true);
     expect(generate).not.toHaveBeenCalled();
     expect(screen.queryByRole('button', { name: /生成/ })).toBeNull();
   });
@@ -42,7 +42,7 @@ describe('map geometry cache settings', () => {
     await screen.findByText(/已缓存 1 个地图文件/);
     fireEvent.click(screen.getByRole('button', { name: '清理缓存' }));
     await screen.findByText(/缓存未能完全清理/);
-    await waitFor(() => expect((screen.getByRole('button', { name: '清理缓存' }) as HTMLButtonElement).disabled).toBe(false));
+    await waitFor(() => expect(screen.getByRole<HTMLButtonElement>('button', { name: '清理缓存' }).disabled).toBe(false));
     fireEvent.click(screen.getByRole('button', { name: '清理缓存' }));
     await waitFor(() => expect(clear).toHaveBeenCalledTimes(2));
   });

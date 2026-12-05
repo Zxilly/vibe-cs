@@ -97,6 +97,7 @@ export function ImportDemoDialog({ open, onClose, onImport, importing, error }: 
           <Alert variant="warning" action={{ label: <Trans>重新选择</Trans>, onAction: () => { void choose(); } }}>
             <p><Trans>导入未全部完成，成功的文件已保留。</Trans></p>
             <ul className="mt-2 max-h-48 overflow-auto break-all">
+              {/* oxlint-disable-next-line react/no-array-index-key -- error messages can repeat and never reorder */}
               {result.errors.map((message, index) => <li key={index}>{message}</li>)}
             </ul>
           </Alert>

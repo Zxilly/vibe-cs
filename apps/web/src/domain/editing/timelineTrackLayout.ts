@@ -9,7 +9,7 @@ export interface TimelineTrackLayoutRow {
 }
 
 export function timelineTrackLayout(document: EditingDocument): TimelineTrackLayoutRow[] {
-  const tracks = [...document.tracks].sort((left, right) => left.order - right.order);
+  const tracks = document.tracks.toSorted((left, right) => left.order - right.order);
   const rows: TimelineTrackLayoutRow[] = [];
   let videoIndex = 0;
   let audioIndex = 0;
@@ -41,9 +41,9 @@ export function timelineTrackLayout(document: EditingDocument): TimelineTrackLay
   }
 
   return [
-    ...rows.filter((row) => row.kind === 'caption').reverse(),
-    ...rows.filter((row) => row.kind === 'text').reverse(),
-    ...rows.filter((row) => row.kind === 'video').reverse(),
+    ...rows.filter((row) => row.kind === 'caption').toReversed(),
+    ...rows.filter((row) => row.kind === 'text').toReversed(),
+    ...rows.filter((row) => row.kind === 'video').toReversed(),
     ...rows.filter((row) => row.kind === 'audio'),
   ];
 }

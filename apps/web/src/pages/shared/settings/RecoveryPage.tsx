@@ -179,7 +179,7 @@ export function RecoveryPage() {
               data-recovery-action="config"
               disabled={blocked || status.isError || status.data?.recovery_required !== true}
               disabledReason={
-                status.isPending ? t`正在读取恢复状态` : status.isError ? t`请先重试读取恢复状态` : status.data?.recovery_required === false
+                status.isPending ? t`正在读取恢复状态` : status.isError ? t`请先重试读取恢复状态` : !status.data.recovery_required
                   ? t`当前配置完整，备份恢复保持关闭`
                   : blockedReason
               }

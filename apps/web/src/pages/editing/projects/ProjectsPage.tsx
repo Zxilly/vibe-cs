@@ -23,7 +23,7 @@ export function ProjectsPage() {
   const [sort, setSort] = useState<'updated' | 'name'>('updated');
   const rows = useMemo(() => [...(projects.data ?? [])]
     .filter((project) => project.name.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()))
-    .sort((a, b) => sort === 'name'
+    .toSorted((a, b) => sort === 'name'
       ? a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' })
       : b.updated_at.localeCompare(a.updated_at)), [projects.data, query, sort]);
 
@@ -201,6 +201,7 @@ function ProjectCard({ project }: { readonly project: Project }) {
       )}
     </div>
     <div className="mt-auto flex flex-wrap items-center justify-between gap-2 border-t border-divider pt-3">
+      {/* oxlint-disable-next-line react/purity -- relative dates read the clock at render, as they always have */}
       <time dateTime={project.updated_at} title={t`最近更新`} className="text-xs tabular-nums text-neutral-600">{formatTaskClock(project.updated_at, { now: new Date() })}</time>
       <div className="flex items-center gap-2">
         <ProjectOutputLink projectId={project.id} inline className="relative z-10" />

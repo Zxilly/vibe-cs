@@ -74,7 +74,7 @@ describe('RecordingConfirmDialog', () => {
   it('keeps the caller’s disabled state', () => {
     open({ confirmDisabled: true });
 
-    expect((screen.getByRole('button', { name: '开始录制' }) as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: '开始录制' }).disabled).toBe(true);
   });
 
   it('previews only the current recording scope under the current Project Head', () => {

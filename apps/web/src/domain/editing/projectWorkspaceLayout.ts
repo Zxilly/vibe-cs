@@ -257,7 +257,7 @@ export function projectWorkspaceSnapshot(model: Model): IJsonModel {
   const snapshot = model.toJson();
   const clearMaximize = (node: IJsonRowNode): void => {
     for (const child of node.children ?? []) {
-      if (child.type === 'row') clearMaximize(child as IJsonRowNode);
+      if (child.type === 'row') clearMaximize(child);
       else delete (child as { maximized?: boolean }).maximized;
     }
   };
@@ -346,7 +346,7 @@ function visitJsonTabs(layout: IJsonModel, visit: (tab: IJsonTabNode) => void): 
   const walk = (value: unknown): void => {
     if (value === null || typeof value !== 'object' || Array.isArray(value)) return;
     const node = value as { type?: unknown; children?: unknown };
-    if (node.type === 'tab') visit(value as IJsonTabNode);
+    if (node.type === 'tab') visit(value);
     else if (Array.isArray(node.children)) node.children.forEach(walk);
   };
   walk(layout.layout);

@@ -98,7 +98,7 @@ describe('TASK_DURATION_KIND', () => {
   });
 
   it('covers every status — a new one cannot slip through untyped', () => {
-    expect(Object.keys(TASK_DURATION_KIND).sort()).toEqual([...UNFINISHED, ...FINISHED].sort());
+    expect(Object.keys(TASK_DURATION_KIND).toSorted()).toEqual([...UNFINISHED, ...FINISHED].toSorted());
   });
 });
 

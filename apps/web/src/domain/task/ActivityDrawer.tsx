@@ -45,6 +45,7 @@ export function ActivityDrawer({ open, onClose, onUnreadChange }: ActivityDrawer
   }, [onUnreadChange, unread]);
 
   useEffect(() => {
+    // oxlint-disable-next-line react/set-state-in-effect -- clears the selected activity when the drawer closes
     if (!open) setSelectedId(null);
   }, [open]);
 

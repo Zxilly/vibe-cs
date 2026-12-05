@@ -77,6 +77,7 @@ export function HighlightPreview({
   const slice = useMemo(() => sliceReplay(replay.data, bounds), [replay.data, bounds]);
 
   const [tick, setTick] = useState<number | null>(null);
+  // oxlint-disable-next-line react/set-state-in-effect -- restarts the preview at the slice start for a new highlight
   useEffect(() => setTick(null), [highlight.id]);
 
   const current = slice === null ? null : clampTick(tick ?? slice.startTick, slice);

@@ -198,16 +198,19 @@ export function ProjectMediaWorkspace({
   }, [items]);
 
   useEffect(() => {
+    // oxlint-disable-next-line react/set-state-in-effect -- follows the timeline's selected clip into the media list
     if (selectedTimelineClipId !== null) setSelectedKey(`clip:${selectedTimelineClipId}`);
   }, [selectedTimelineClipId]);
   useEffect(() => {
     if (matchedSourceFrame === null) return;
     onShowSource();
     const key = `clip:${matchedSourceFrame.clipId}`;
+    // oxlint-disable-next-line react/set-state-in-effect -- selects the clip a match-frame request names and seeks it to that frame
     setSelectedKey(key);
     setSourceTimes((current) => ({ ...current, [key]: matchedSourceFrame.sourceTime }));
   }, [matchedSourceFrame, onShowSource]);
   useEffect(() => {
+    // oxlint-disable-next-line react/set-state-in-effect -- drops a selection whose item left the list
     if (selectedKey !== null && !items.some((item) => item.key === selectedKey)) setSelectedKey(null);
   }, [items, selectedKey]);
 
@@ -560,7 +563,7 @@ export function ProjectMediaWorkspace({
                   onClick={() => setSelectedSourcePatch({ ...selectedSourcePatch, video: !selectedSourcePatch.video })}
                 >V</button>
               ) : null}
-              {selectedSourceAsset?.has_audio === true ? (
+              {selectedSourceAsset.has_audio ? (
                 <button
                   type="button"
                   className={cn(
@@ -1093,10 +1096,12 @@ function SourceMonitor({ active, item, fps, sourceTime, sourceRange, readOnly, b
   const mediaRefs = useRef(new Map<string, HTMLMediaElement>());
   const previewAssetId = item?.previewAssetId ?? null;
   const playbackTargetRef = useRef({active, assetId: previewAssetId});
+  // oxlint-disable-next-line react/refs -- latest-value ref for handlers and effects; render does not read it
   playbackTargetRef.current = {active, assetId: previewAssetId};
   useEffect(() => {
     if (active) return;
     for (const media of mediaRefs.current.values()) media.pause();
+    // oxlint-disable-next-line react/set-state-in-effect -- stops playback when the workspace goes inactive, alongside pausing the media elements
     setPlaying(false);
   }, [active]);
   const duration = Math.max(0, item?.durationSeconds ?? 0);
@@ -1107,6 +1112,7 @@ function SourceMonitor({ active, item, fps, sourceTime, sourceRange, readOnly, b
     for (const media of mediaRefs.current.values()) {
       if (!media.paused) media.pause();
     }
+    // oxlint-disable-next-line react/set-state-in-effect -- keeps the asset-keyed preview pool in step with the previewed asset
     setMountedAssets([]);
     setDisplayedAssetId(null);
     setPlaying(false);
@@ -1114,6 +1120,7 @@ function SourceMonitor({ active, item, fps, sourceTime, sourceRange, readOnly, b
 
   useEffect(() => {
     if (previewAssetId === null) return;
+    // oxlint-disable-next-line react/set-state-in-effect -- keeps the asset-keyed preview pool in step with the previewed asset
     setMountedAssets((current) => current.some((asset) => asset.id === previewAssetId)
       ? current
       : [
@@ -1130,6 +1137,7 @@ function SourceMonitor({ active, item, fps, sourceTime, sourceRange, readOnly, b
     for (const [assetId, media] of mediaRefs.current) {
       if (assetId !== previewAssetId) media.pause();
     }
+    // oxlint-disable-next-line react/set-state-in-effect -- stops playback when the previewed asset changes, alongside pausing the other media elements
     setPlaying(false);
   }, [previewAssetId]);
 

@@ -225,6 +225,7 @@ export function EvidencePage() {
           <EvidenceConditions
             state={state}
             onChange={commit}
+            // oxlint-disable-next-line react/purity -- relative dates read the clock at render, as they always have
             recentFrom={isoDaysAgo(new Date(), RECENT_WINDOW_DAYS)}
             {...(dateGap === undefined
               ? {}

@@ -197,7 +197,7 @@ describe('searchCommands', () => {
     ];
     const groups = searchCommands(scoped, 'alpha');
     expect(ids(groups[0]?.commands ?? [])).toEqual(['first', 'second']);
-    expect(ids(searchCommands([...scoped].reverse(), 'alpha')[0]?.commands ?? [])).toEqual([
+    expect(ids(searchCommands(scoped.toReversed(), 'alpha')[0]?.commands ?? [])).toEqual([
       'second',
       'first',
     ]);

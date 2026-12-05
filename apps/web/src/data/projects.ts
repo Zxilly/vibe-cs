@@ -7,6 +7,7 @@ import {
 } from '@tanstack/react-query';
 
 import type {
+  CreateMulticamRequest,
   CreateProjectRequest,
   ProjectChangeGroup,
   ProjectPatch,
@@ -258,7 +259,7 @@ export function useCreateMulticam(projectId: string) {
   const client = useDesktopClient();
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: (request: import('../shared/desktop/dto').CreateMulticamRequest) =>
+    mutationFn: (request: CreateMulticamRequest) =>
       client.createMulticam(projectId, request),
     onSuccess: ({ project, change_group: changeGroup }) => {
       queryClient.setQueryData(qk.projects.detail(project.id), project);

@@ -33,7 +33,7 @@ describe('missingRootError', () => {
   it('resolves at call time, not at import time', () => {
     i18n.loadAndActivate({
       locale: 'en-US',
-      messages: { [MISSING_ROOT.id as string]: 'The #root element is missing' },
+      messages: { [MISSING_ROOT.id]: 'The #root element is missing' },
     });
     expect(missingRootError().message).toBe('The #root element is missing');
 

@@ -186,7 +186,7 @@ function cutContext(
   edge: 'in' | 'out',
   fps: number,
 ): { readonly left: TimelineClip | null; readonly right: TimelineClip | null } | null {
-  const ordered = [...track.clips].sort((left, right) => left.placement.start - right.placement.start);
+  const ordered = track.clips.toSorted((left, right) => left.placement.start - right.placement.start);
   const index = ordered.findIndex((clip) => clip.id === clipId);
   if (index < 0) return null;
   const left = edge === 'out' ? ordered[index]! : ordered[index - 1] ?? null;
@@ -226,7 +226,7 @@ export function planDefaultTimelineTransitions({
     if (track.locked
       || !compatibleTrack(track, channel, storyTrackId)
       || (mode === 'at_playhead' && !targetTrackIds.has(track.id))) return [];
-    const ordered = [...track.clips].sort((left, right) => left.placement.start - right.placement.start);
+    const ordered = track.clips.toSorted((left, right) => left.placement.start - right.placement.start);
     const replacements = new Map<string, TimelineClip>();
     if (mode === 'selection') {
       for (let index = 0; index < ordered.length - 1; index += 1) {
@@ -240,7 +240,7 @@ export function planDefaultTimelineTransitions({
         replacements.set(right.id, setTimelineTransitionDuration(right, channel, 'in', defaultDurationSeconds / 2, fps));
       }
     } else {
-      const left = [...ordered].reverse().find((clip) => (
+      const left = ordered.toReversed().find((clip) => (
         Math.abs(clip.placement.start + clip.placement.duration - timelineTime) <= tolerance
       ));
       const right = ordered.find((clip) => Math.abs(clip.placement.start - timelineTime) <= tolerance);

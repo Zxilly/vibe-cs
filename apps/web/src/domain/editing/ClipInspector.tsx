@@ -92,9 +92,9 @@ export function ClipInspector({
   };
   const timingLocked = clip.speed_segments.length > 0 || clip.placement.frame_hold_source_time !== null;
   const localTime = clipLocalTimeAtTimeline(clip, timelineTimeSeconds, fps);
-  const keyframeTimes = [...new Set(clip.keyframes.map((keyframe) => keyframe.time))].sort((left, right) => left - right);
+  const keyframeTimes = [...new Set(clip.keyframes.map((keyframe) => keyframe.time))].toSorted((left, right) => left - right);
   const currentFrameKeyframes = clip.keyframes.filter((keyframe) => Math.abs(keyframe.time - localTime) <= 0.5 / fps);
-  const previousKeyframeTime = [...keyframeTimes].reverse().find((time) => time < localTime - 0.5 / fps);
+  const previousKeyframeTime = keyframeTimes.toReversed().find((time) => time < localTime - 0.5 / fps);
   const nextKeyframeTime = keyframeTimes.find((time) => time > localTime + 0.5 / fps);
   const visualProperties: Array<{
     readonly property: Exclude<EditorKeyframeProperty, 'volume' | 'pan'>;

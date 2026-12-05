@@ -28,7 +28,7 @@ function Harness({ shell }: { readonly shell: NativeShell }) {
 function Open() {
   const openDirectory = useOpenDirectory();
   return (
-    <button type="button" onClick={() => openDirectory('D:\CS2\outputs')}>
+    <button type="button" onClick={() => openDirectory('D:\\CS2\\outputs')}>
       打开目录
     </button>
   );
@@ -44,7 +44,7 @@ describe('useOpenDirectory', () => {
 
     expect(await findByText('没能打开这个目录')).not.toBeNull();
     // The path, because 「没能打开」 without one is not actionable.
-    expect(await findByText('D:\CS2\outputs')).not.toBeNull();
+    expect(await findByText('D:\\CS2\\outputs')).not.toBeNull();
   });
 
   it('says nothing when it worked', async () => {

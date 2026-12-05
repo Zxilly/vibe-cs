@@ -83,7 +83,7 @@ function ReviewBody({ demoId, context, updateContext }: MatchViewProps) {
           size="sm"
           aria-label={t`Review 分区`}
           value={tab}
-          onChange={(value) => setTab(value as ReviewTab)}
+          onChange={(value) => setTab(value)}
           options={[
             { value: 'conclusions', label: <Trans>结论</Trans> },
             {

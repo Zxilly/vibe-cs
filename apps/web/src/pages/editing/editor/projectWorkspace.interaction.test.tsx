@@ -1,6 +1,7 @@
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { StrictMode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type * as FlexLayout from 'flexlayout-react';
 
 import type { AgentSession, AgentSessionEntryDraft, ExportJobRecord, MediaAsset, Project, ProjectChangeGroup, ProjectDeliveryGate, ProjectEditLease, ProjectPatch, ProjectPatchResult, TimelineClip, TimelineTrack } from '../../../shared/desktop/dto';
 import { unavailableNativeShell, type NativeShell } from '../../../data/nativeShell';
@@ -9,7 +10,7 @@ import { stubMatchMedia } from '../../../design/layout/collapse.testing';
 import { ProjectWorkspacePage } from './ProjectWorkspacePage';
 import type { ActivityItem } from '../../../shared/desktop/viewModels';
 vi.mock('flexlayout-react', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('flexlayout-react')>();
+  const actual = await importOriginal<typeof FlexLayout>();
   const React = await import('react');
   const panelIds = ['project-panel', 'program-panel', 'source-panel', 'tactical-panel', 'timeline-panel', 'inspector-panel', 'agent-panel', 'mixer-panel'];
   return {
@@ -18,14 +19,14 @@ vi.mock('flexlayout-react', async (importOriginal) => {
       'div',
       { className: 'flexlayout__layout', 'data-testid': 'flexlayout-test-host' },
       panelIds.map((id) => {
-        const node = model.getNodeById(id) as import('flexlayout-react').TabNode;
+        const node = model.getNodeById(id) as FlexLayout.TabNode;
         if (node === undefined) return null;
-        const values = { content: node.getName() } as import('flexlayout-react').ITabRenderValues;
+        const values = { content: node.getName() } as FlexLayout.ITabRenderValues;
         onRenderTab?.(node, values);
         let parent = node.getParent();
         while (parent !== undefined && !(parent instanceof actual.TabSetNode) && !(parent instanceof actual.BorderNode)) parent = parent.getParent();
         const open = parent instanceof actual.TabSetNode || (parent instanceof actual.BorderNode && parent.isShowing());
-        const applyAction = (action: import('flexlayout-react').Action) => {
+        const applyAction = (action: FlexLayout.Action) => {
           const accepted = onAction === undefined ? action : onAction(action);
           if (accepted !== undefined) model.doAction(accepted);
         };
@@ -794,9 +795,9 @@ describe('unified project workspace', () => {
       fireEvent.click(screen.getByRole('button', {name: '隐藏面板 Agent'}));
       await waitFor(() => expect(screen.queryByRole('complementary', {name: 'Agent 面板'})).toBeNull());
       fireEvent.click(screen.getByRole('button', { name: 'Agent' }));
-      expect((await screen.findByPlaceholderText('告诉 Agent 要调整什么…') as HTMLInputElement).value).toBe('保留尚未发送的想法');
+      expect((await screen.findByPlaceholderText<HTMLInputElement>('告诉 Agent 要调整什么…')).value).toBe('保留尚未发送的想法');
       act(() => viewport.setWidth(1440));
-      await waitFor(() => expect((screen.getByPlaceholderText('告诉 Agent 要调整什么…') as HTMLInputElement).value).toBe('保留尚未发送的想法'));
+      await waitFor(() => expect(screen.getByPlaceholderText<HTMLInputElement>('告诉 Agent 要调整什么…').value).toBe('保留尚未发送的想法'));
     } finally {
       viewport.restore();
     }
@@ -946,10 +947,10 @@ describe('unified project workspace', () => {
     showWorkspacePanel('音轨混音器');
     const mixer = await screen.findByRole('region', { name: '音轨混音器' });
     const story = within(mixer).getByLabelText('混音轨 Story');
-    expect((within(story).getByRole('slider', { name: '轨道音量 Story' }) as HTMLInputElement).disabled).toBe(true);
+    expect(within(story).getByRole<HTMLInputElement>('slider', { name: '轨道音量 Story' }).disabled).toBe(true);
     fireEvent.change(within(story).getByRole('combobox', { name: '自动化模式 Story' }), { target: { value: 'touch' } });
     // Leaving Read mode drops the disabled-reason tooltip wrapper, so the fader is a fresh node.
-    const volume = within(story).getByRole('slider', { name: '轨道音量 Story' }) as HTMLInputElement;
+    const volume = within(story).getByRole<HTMLInputElement>('slider', { name: '轨道音量 Story' });
     expect(volume.disabled).toBe(false);
     fireEvent.change(volume, { target: { value: '2' } });
 
@@ -1001,10 +1002,10 @@ describe('unified project workspace', () => {
 
     expect(await screen.findByRole('button', { name: /B 5\.0s · 需要重录/u })).toBeTruthy();
     expect(screen.getByText('2 个素材未就绪')).toBeTruthy();
-    const exportButton = screen.getByRole('button', { name: '导出成片' }) as HTMLButtonElement;
+    const exportButton = screen.getByRole<HTMLButtonElement>('button', { name: '导出成片' });
     expect(exportButton.disabled).toBe(true);
     expect(document.getElementById(exportButton.getAttribute('aria-describedby')!)?.textContent).toContain('2 个素材未就绪，点「定位未就绪片段」在时间线上找到它们');
-    const record = screen.getByRole('button', { name: '录制缺失片段' }) as HTMLButtonElement;
+    const record = screen.getByRole<HTMLButtonElement>('button', { name: '录制缺失片段' });
     expect(record.disabled).toBe(true);
     expect(document.getElementById(record.getAttribute('aria-describedby')!)?.textContent).toContain('这些片段不能录制，点「定位未就绪片段」逐个检查素材');
     fireEvent.click(screen.getByRole('button', { name: '定位 2 个未就绪片段' }));
@@ -1022,10 +1023,10 @@ describe('unified project workspace', () => {
 
   it('explains why the header actions are disabled and calls out an empty sequence', async () => {
     renderWorkspace({ project: RECORDED_PROJECT });
-    const record = await screen.findByRole('button', { name: '录制缺失片段' }) as HTMLButtonElement;
+    const record = await screen.findByRole<HTMLButtonElement>('button', { name: '录制缺失片段' });
     expect(record.disabled).toBe(true);
     expect(document.getElementById(record.getAttribute('aria-describedby')!)?.textContent).toContain('没有需要录制的片段');
-    const exportButton = screen.getByRole('button', { name: '导出成片' }) as HTMLButtonElement;
+    const exportButton = screen.getByRole<HTMLButtonElement>('button', { name: '导出成片' });
     expect(exportButton.disabled).toBe(false);
     expect(exportButton.getAttribute('aria-describedby')).toBeNull();
     expect(screen.getByText('素材就绪')).toBeTruthy();
@@ -1043,7 +1044,7 @@ describe('unified project workspace', () => {
     renderWorkspace({ project: empty });
     expect(await screen.findByText('时间线还没有片段')).toBeTruthy();
     expect(screen.queryByText('素材就绪')).toBeNull();
-    const exportButton = screen.getByRole('button', { name: '导出成片' }) as HTMLButtonElement;
+    const exportButton = screen.getByRole<HTMLButtonElement>('button', { name: '导出成片' });
     expect(exportButton.disabled).toBe(true);
     expect(document.getElementById(exportButton.getAttribute('aria-describedby')!)?.textContent).toContain('时间线还没有片段');
   });
@@ -1135,10 +1136,10 @@ describe('unified project workspace', () => {
     fireEvent.click(screen.getByRole('button', { name: '开始录制' }));
     await waitFor(() => expect(getProject.mock.calls.length).toBeGreaterThanOrEqual(3));
     const gateReadsBeforeHead = getProjectDeliveryGate.mock.calls.length;
-    expect((screen.getByRole('button', { name: '导出成片' }) as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: '导出成片' }).disabled).toBe(true);
     await act(async () => completeHeadRead());
     await screen.findByRole('button', { name: /A 5\.0s · 已录制/u });
-    await waitFor(() => expect((screen.getByRole('button', { name: '导出成片' }) as HTMLButtonElement).disabled).toBe(false));
+    await waitFor(() => expect(screen.getByRole<HTMLButtonElement>('button', { name: '导出成片' }).disabled).toBe(false));
     expect(getProjectDeliveryGate.mock.calls.length).toBeGreaterThan(gateReadsBeforeHead);
     expect(screen.queryByText('检查素材')).toBeNull();
     expect(listMediaAssets.mock.calls.length).toBeGreaterThanOrEqual(2);
@@ -1222,7 +1223,7 @@ describe('unified project workspace', () => {
     runMarkerCommand('在播放头标记出点');
 
     fireEvent.click(screen.getByRole('button', { name: '导出成片' }));
-    expect((screen.getByRole('combobox', { name: '导出源范围' }) as HTMLSelectElement).value).toBe('in_out');
+    expect(screen.getByRole<HTMLSelectElement>('combobox', { name: '导出源范围' }).value).toBe('in_out');
     fireEvent.change(screen.getByRole('combobox', { name: '编码性能' }), { target: { value: 'libopenh264' } });
     fireEvent.change(screen.getByRole('slider', { name: '导出质量' }), { target: { value: '65' } });
     fireEvent.click(screen.getByRole('button', { name: '开始导出' }));
@@ -1714,7 +1715,7 @@ describe('unified project workspace', () => {
     expect(screen.getByRole('menuitem', { name: '波纹裁切片段起点到播放头' }).getAttribute('aria-disabled')).toBe('true');
     expect(screen.getByRole('menuitem', { name: '波纹裁切播放头到片段终点' }).getAttribute('aria-disabled')).toBe('true');
     fireEvent.keyDown(screen.getByRole('menu', { name: '剪辑操作' }), { key: 'Escape' });
-    expect((within(screen.getByRole('group', { name: 'Story' })).getByRole('button', { name: '切换轨道锁定' }) as HTMLButtonElement).disabled).toBe(false);
+    expect(within(screen.getByRole('group', { name: 'Story' })).getByRole<HTMLButtonElement>('button', { name: '切换轨道锁定' }).disabled).toBe(false);
 
     const timeline = screen.getByRole('region', { name: '时间轴' });
     fireEvent.keyDown(timeline, { key: 's' });
@@ -1835,7 +1836,7 @@ describe('unified project workspace', () => {
     vi.spyOn(viewport, 'getBoundingClientRect').mockReturnValue({
       x: 0, y: 0, top: 0, right: 1_000, bottom: 400, left: 0, width: 1_000, height: 400, toJSON: () => ({}),
     });
-    const timelineZoom = screen.getByRole('slider', { name: '时间轴缩放' }) as HTMLInputElement;
+    const timelineZoom = screen.getByRole<HTMLInputElement>('slider', { name: '时间轴缩放' });
     fireEvent.change(timelineZoom, { target: { value: timelineZoom.max } });
     const startHandle = screen.getByRole('separator', { name: '裁切片段起点' });
     fireEvent.pointerDown(startHandle, { pointerId: 81, button: 0, clientX: 900 });
@@ -2830,7 +2831,7 @@ describe('unified project workspace', () => {
     };
     renderWorkspace({ project: lockedProject });
 
-    const storyTarget = await screen.findByRole('button', { name: '设为目标轨道 Story' }) as HTMLButtonElement;
+    const storyTarget = await screen.findByRole<HTMLButtonElement>('button', { name: '设为目标轨道 Story' });
     expect(storyTarget.disabled).toBe(true);
     expect(storyTarget.getAttribute('aria-pressed')).toBe('false');
     expect(screen.getByText('目标：—')).toBeTruthy();
@@ -2933,7 +2934,7 @@ describe('unified project workspace', () => {
 
     await screen.findByRole('button', { name: /B 5\.0s · 已录制/u });
     stepTimelineSeconds(screen.getByRole('slider', { name: '时间轴播放头' }), 5);
-    const preview = await screen.findByLabelText('B 视频预览') as HTMLVideoElement;
+    const preview = await screen.findByLabelText<HTMLVideoElement>('B 视频预览');
     expect(preview.getAttribute('src')).toBe('vibe-cs-media://localhost/media/assets/asset-b/stream');
   });
 
@@ -2970,7 +2971,7 @@ describe('unified project workspace', () => {
     expect(videos).toHaveLength(4);
     expect([...videos].every((video) => !video.controls)).toBe(true);
     expect([...videos].every((video) => video.classList.contains('object-contain') && !video.classList.contains('object-cover'))).toBe(true);
-    const first = screen.getByLabelText('A 视频预览') as HTMLVideoElement;
+    const first = screen.getByLabelText<HTMLVideoElement>('A 视频预览');
     const play = vi.fn(() => Promise.resolve());
     const pause = vi.fn();
     Object.defineProperties(first, {
@@ -2984,7 +2985,7 @@ describe('unified project workspace', () => {
     fireEvent.click(screen.getByRole('button', { name: 'K 暂停时间轴' }));
 
     stepTimelineSeconds(screen.getByRole('slider', { name: '时间轴播放头' }), 5);
-    const target = await screen.findByLabelText('B 视频预览') as HTMLVideoElement;
+    const target = await screen.findByLabelText<HTMLVideoElement>('B 视频预览');
     Object.defineProperty(target, 'readyState', { configurable: true, value: HTMLMediaElement.HAVE_ENOUGH_DATA });
     fireEvent.loadedData(target);
     await waitFor(() => {
@@ -3004,7 +3005,7 @@ describe('unified project workspace', () => {
       },
     });
 
-    const preview = await screen.findByLabelText('A 视频预览') as HTMLVideoElement;
+    const preview = await screen.findByLabelText<HTMLVideoElement>('A 视频预览');
     let simulatedTime = 0;
     const seekWrites: number[] = [];
     const play = vi.fn(() => Promise.resolve());
@@ -3048,7 +3049,7 @@ describe('unified project workspace', () => {
       },
     });
 
-    const preview = await screen.findByLabelText('A 视频预览') as HTMLVideoElement;
+    const preview = await screen.findByLabelText<HTMLVideoElement>('A 视频预览');
     const requestVideoFrameCallback = vi.fn((_callback: VideoFrameRequestCallback) => (
       requestVideoFrameCallback.mock.calls.length
     ));
@@ -3135,7 +3136,7 @@ describe('unified project workspace', () => {
       },
     });
 
-    const preview = await screen.findByLabelText('A 视频预览') as HTMLVideoElement;
+    const preview = await screen.findByLabelText<HTMLVideoElement>('A 视频预览');
     Object.defineProperties(preview, {
       currentTime: { configurable: true, writable: true, value: 2 },
       seeking: { configurable: true, value: false },
@@ -3157,7 +3158,7 @@ describe('unified project workspace', () => {
     const playhead = await screen.findByRole('slider', { name: '时间轴播放头' });
     stepTimelineSeconds(playhead, 1);
     expect(Number(playhead.getAttribute('aria-valuenow'))).toBe(1);
-    const preview = screen.getByLabelText('A 视频预览') as HTMLVideoElement;
+    const preview = screen.getByLabelText<HTMLVideoElement>('A 视频预览');
     Object.defineProperties(preview, {
       currentTime: { configurable: true, writable: true, value: 1.000_001 },
       seeking: { configurable: true, value: false },
@@ -3193,7 +3194,7 @@ describe('unified project workspace', () => {
       },
     });
 
-    const preview = await screen.findByLabelText('A 视频预览') as HTMLVideoElement;
+    const preview = await screen.findByLabelText<HTMLVideoElement>('A 视频预览');
     expect(preview.dataset.previewTransformX).toBe('96');
     expect(preview.dataset.previewTransformY).toBe('54');
     expect(preview.dataset.previewScaleX).toBe('1.2');
@@ -3204,7 +3205,7 @@ describe('unified project workspace', () => {
     expect(preview.style.opacity).toBe('0.5');
 
     stepTimelineSeconds(screen.getByRole('slider', { name: '时间轴播放头' }), 1);
-    await waitFor(() => expect((screen.getByLabelText('A 视频预览') as HTMLVideoElement).dataset.previewTransformX).toBe('192'));
+    await waitFor(() => expect(screen.getByLabelText<HTMLVideoElement>('A 视频预览').dataset.previewTransformX).toBe('192'));
     expect(screen.getByRole('region', { name: '视频预览' }).querySelectorAll('video')).toHaveLength(4);
   });
 
@@ -3271,10 +3272,10 @@ describe('unified project workspace', () => {
     fireEvent.doubleClick(screen.getByRole('button', { name: /Title 5\.0s · 已生成/u }));
     expect(await screen.findByRole('region', { name: '片段属性' })).toBeTruthy();
     const textStyle = screen.getByRole('region', { name: '文字样式' });
-    expect((within(textStyle).getByLabelText('文字内容') as HTMLTextAreaElement).value).toBe('NiKo');
-    expect((within(textStyle).getByLabelText('字体') as HTMLInputElement).value).toBe('Arial');
-    expect((within(textStyle).getByLabelText('字号') as HTMLInputElement).value).toBe('72');
-    expect((within(textStyle).getByLabelText('对齐') as HTMLSelectElement).value).toBe('center');
+    expect(within(textStyle).getByLabelText<HTMLTextAreaElement>('文字内容').value).toBe('NiKo');
+    expect(within(textStyle).getByLabelText<HTMLInputElement>('字体').value).toBe('Arial');
+    expect(within(textStyle).getByLabelText<HTMLInputElement>('字号').value).toBe('72');
+    expect(within(textStyle).getByLabelText<HTMLSelectElement>('对齐').value).toBe('center');
     expect(within(textStyle).getByRole('checkbox', { name: '启用文字背景' }).getAttribute('aria-checked')).toBe('true');
     expect(screen.queryByLabelText('入场转场')).toBeNull();
     expect(screen.queryByLabelText('出场转场')).toBeNull();
@@ -3419,14 +3420,14 @@ describe('unified project workspace', () => {
       },
     });
 
-    const preview = await screen.findByLabelText('A 视频预览') as HTMLVideoElement;
+    const preview = await screen.findByLabelText<HTMLVideoElement>('A 视频预览');
     await waitFor(() => expect(preview.dataset.previewCanonicalVolume).toBe('0.5'));
     expect(preview.dataset.previewFadeFactor).toBe('0');
     expect(preview.dataset.previewOutputVolume).toBe('0');
     expect(preview.volume).toBe(0);
 
     stepTimelineSeconds(screen.getByRole('slider', { name: '时间轴播放头' }), 1);
-    await waitFor(() => expect((screen.getByLabelText('A 视频预览') as HTMLVideoElement).dataset.previewCanonicalVolume).toBe('1'));
+    await waitFor(() => expect(screen.getByLabelText<HTMLVideoElement>('A 视频预览').dataset.previewCanonicalVolume).toBe('1'));
     expect(preview.dataset.previewFadeFactor).toBe('1');
     expect(preview.dataset.previewOutputVolume).toBe('1');
     expect(preview.volume).toBe(1);
@@ -3459,7 +3460,7 @@ describe('unified project workspace', () => {
       },
     });
 
-    const preview = await screen.findByLabelText('A 视频预览') as HTMLVideoElement;
+    const preview = await screen.findByLabelText<HTMLVideoElement>('A 视频预览');
     expect(preview.dataset.previewEffects).toBe('color_adjust,grayscale,blur');
     expect(preview.style.filter).toContain('brightness(1.2) contrast(1.5) saturate(0.8) grayscale(1) blur(');
     expect(screen.getByLabelText('已启用 3 个效果')).toBeTruthy();
@@ -3492,7 +3493,7 @@ describe('unified project workspace', () => {
       },
     });
 
-    const preview = await screen.findByLabelText('A 视频预览') as HTMLVideoElement;
+    const preview = await screen.findByLabelText<HTMLVideoElement>('A 视频预览');
     expect(preview.dataset.previewTransition).toBe('zoom');
     expect(preview.dataset.previewTransitionProgress).toBe('0');
     expect(preview.style.transform).toContain('scale(1.18, 1.18)');
@@ -3534,7 +3535,7 @@ describe('unified project workspace', () => {
     });
     fireEvent.pointerDown(overlay, { pointerId: 101, button: 0, clientX: 100, clientY: 100 });
     fireEvent.pointerMove(overlay, { pointerId: 101, clientX: 196, clientY: 154 });
-    await waitFor(() => expect((screen.getByLabelText('A 视频预览') as HTMLVideoElement).dataset.previewTransformX).toBe('288'));
+    await waitFor(() => expect(screen.getByLabelText<HTMLVideoElement>('A 视频预览').dataset.previewTransformX).toBe('288'));
     expect(applyProjectPatch).not.toHaveBeenCalled();
     fireEvent.pointerUp(overlay, { pointerId: 101, clientX: 196, clientY: 154 });
 
@@ -3569,7 +3570,7 @@ describe('unified project workspace', () => {
     const scale = screen.getByRole('slider', { name: '缩放节目画面 A' });
     fireEvent.pointerDown(scale, { pointerId: 102, button: 0, clientX: 900, clientY: 500 });
     fireEvent.pointerMove(scale, { pointerId: 102, clientX: 942, clientY: 526 });
-    await waitFor(() => expect(Number((screen.getByLabelText('A 视频预览') as HTMLVideoElement).dataset.previewScaleX)).toBeGreaterThan(1.09));
+    await waitFor(() => expect(Number(screen.getByLabelText<HTMLVideoElement>('A 视频预览').dataset.previewScaleX)).toBeGreaterThan(1.09));
     expect(scalePatch).not.toHaveBeenCalled();
     fireEvent.pointerUp(scale, { pointerId: 102, clientX: 942, clientY: 526 });
     await waitFor(() => expect(scalePatch).toHaveBeenCalledTimes(1));
@@ -3592,7 +3593,7 @@ describe('unified project workspace', () => {
     const rotation = screen.getByRole('slider', { name: '旋转节目画面 A' });
     fireEvent.pointerDown(rotation, { pointerId: 103, button: 0, clientX: 800, clientY: 270 });
     fireEvent.pointerMove(rotation, { pointerId: 103, clientX: 480, clientY: 500 });
-    await waitFor(() => expect(Number((screen.getByLabelText('A 视频预览') as HTMLVideoElement).dataset.previewRotation)).toBeCloseTo(90));
+    await waitFor(() => expect(Number(screen.getByLabelText<HTMLVideoElement>('A 视频预览').dataset.previewRotation)).toBeCloseTo(90));
     expect(rotationPatch).not.toHaveBeenCalled();
     fireEvent.pointerUp(rotation, { pointerId: 103, clientX: 480, clientY: 500 });
     await waitFor(() => expect(rotationPatch).toHaveBeenCalledTimes(1));
@@ -3639,7 +3640,7 @@ describe('unified project workspace', () => {
       },
     });
 
-    const preview = await screen.findByLabelText('A 视频预览') as HTMLVideoElement;
+    const preview = await screen.findByLabelText<HTMLVideoElement>('A 视频预览');
     const play = vi.fn(() => Promise.resolve());
     const pause = vi.fn();
     Object.defineProperties(preview, {
@@ -3691,7 +3692,7 @@ describe('unified project workspace', () => {
     vi.spyOn(viewport, 'getBoundingClientRect').mockReturnValue({
       x: 0, y: 0, top: 0, right: 1_000, bottom: 300, left: 0, width: 1_000, height: 300, toJSON: () => ({}),
     });
-    const zoom = screen.getByRole('slider', { name: '时间轴缩放' }) as HTMLInputElement;
+    const zoom = screen.getByRole<HTMLInputElement>('slider', { name: '时间轴缩放' });
     fireEvent.change(zoom, { target: { value: '2' } });
     const grid = screen.getByRole('group', { name: '时间轴轨道网格' });
 
@@ -3754,7 +3755,7 @@ describe('unified project workspace', () => {
     expect((timecode as HTMLInputElement).value).toBe('00:00:04:30');
 
     fireEvent.click(screen.getByRole('button', { name: '切换时间显示模式' }));
-    expect((screen.getByRole('textbox', { name: '播放头帧计数' }) as HTMLInputElement).value).toBe('270');
+    expect(screen.getByRole<HTMLInputElement>('textbox', { name: '播放头帧计数' }).value).toBe('270');
     expect(monitor.textContent).toContain('270');
     expect(monitor.textContent).not.toContain('00:00:04:30');
   });
@@ -3785,7 +3786,7 @@ describe('unified project workspace', () => {
     fireEvent.keyDown(timeline, { key: 'f' });
 
     await waitFor(() => expect(clipB.className).toContain('after:border-accent'));
-    expect((screen.getByRole('slider', { name: '源素材播放头' }) as HTMLInputElement).value).toBe('2');
+    expect(screen.getByRole<HTMLInputElement>('slider', { name: '源素材播放头' }).value).toBe('2');
   });
 
   it('lets Space activate a focused Timeline button without also toggling transport', async () => {
@@ -3830,7 +3831,7 @@ describe('unified project workspace', () => {
     await screen.findByLabelText('A 视频预览');
     const viewport = screen.getByRole('region', { name: '时间轴内容' });
     viewport.style.setProperty('--w-track-head', '200px');
-    const timelineZoom = screen.getByRole('slider', { name: '时间轴缩放' }) as HTMLInputElement;
+    const timelineZoom = screen.getByRole<HTMLInputElement>('slider', { name: '时间轴缩放' });
     fireEvent.change(timelineZoom, { target: { value: timelineZoom.max } });
     const playhead = screen.getByRole('slider', { name: '时间轴播放头' });
     fireEvent.keyDown(playhead, { key: 'ArrowDown' });
@@ -3862,7 +3863,7 @@ describe('unified project workspace', () => {
     expect(Number(playhead.getAttribute('aria-valuenow'))).toBe(5);
     expect(viewport.scrollLeft).toBe(0);
 
-    const timelineZoom = screen.getByRole('slider', { name: '时间轴缩放' }) as HTMLInputElement;
+    const timelineZoom = screen.getByRole<HTMLInputElement>('slider', { name: '时间轴缩放' });
     fireEvent.change(timelineZoom, { target: { value: timelineZoom.max } });
     await waitFor(() => expect(viewport.scrollLeft).toBeGreaterThan(0));
     expect(playhead.parentElement?.style.left).toBe('500px');
@@ -3883,7 +3884,7 @@ describe('unified project workspace', () => {
     vi.spyOn(viewport, 'getBoundingClientRect').mockReturnValue({
       x: 0, y: 0, top: 0, right: 1_000, bottom: 300, left: 0, width: 1_000, height: 300, toJSON: () => ({}),
     });
-    const zoom = screen.getByRole('slider', { name: '时间轴缩放' }) as HTMLInputElement;
+    const zoom = screen.getByRole<HTMLInputElement>('slider', { name: '时间轴缩放' });
     const beforePixelsPerSecond = Number(zoom.dataset.timelinePixelsPerSecond);
     const anchorViewportPx = 400;
     const anchorTime = anchorViewportPx / beforePixelsPerSecond;
@@ -3921,7 +3922,7 @@ describe('unified project workspace', () => {
         set: (value: number) => { verticalPosition = Math.min(400, Math.max(0, value)); },
       },
     });
-    const zoom = screen.getByRole('slider', { name: '时间轴缩放' }) as HTMLInputElement;
+    const zoom = screen.getByRole<HTMLInputElement>('slider', { name: '时间轴缩放' });
     fireEvent.change(zoom, { target: { value: zoom.max } });
     viewport.scrollLeft = 120;
     fireEvent.scroll(viewport);
@@ -3948,7 +3949,7 @@ describe('unified project workspace', () => {
 
     const viewport = await screen.findByRole('region', { name: '时间轴内容' });
     viewport.style.setProperty('--w-track-head', '200px');
-    const zoom = screen.getByRole('slider', { name: '时间轴缩放' }) as HTMLInputElement;
+    const zoom = screen.getByRole<HTMLInputElement>('slider', { name: '时间轴缩放' });
     fireEvent.change(zoom, { target: { value: zoom.max } });
     const ruler = screen.getByLabelText('时间轴标尺');
     fireEvent.wheel(ruler, { deltaY: 120, deltaMode: WheelEvent.DOM_DELTA_PIXEL });
@@ -3965,7 +3966,7 @@ describe('unified project workspace', () => {
     const timeline = await screen.findByRole('region', { name: '时间轴' });
     const viewport = screen.getByRole('region', { name: '时间轴内容' });
     viewport.style.setProperty('--w-track-head', '200px');
-    const zoom = screen.getByRole('slider', { name: '时间轴缩放' }) as HTMLInputElement;
+    const zoom = screen.getByRole<HTMLInputElement>('slider', { name: '时间轴缩放' });
     fireEvent.change(zoom, { target: { value: zoom.max } });
     await waitFor(() => expect(Number(zoom.value)).toBeCloseTo(Number(zoom.max)));
 
@@ -3986,7 +3987,7 @@ describe('unified project workspace', () => {
 
     const viewport = await screen.findByRole('region', { name: '时间轴内容' });
     viewport.style.setProperty('--w-track-head', '200px');
-    const zoom = screen.getByRole('slider', { name: '时间轴缩放' }) as HTMLInputElement;
+    const zoom = screen.getByRole<HTMLInputElement>('slider', { name: '时间轴缩放' });
     fireEvent.change(zoom, { target: { value: zoom.max } });
     const navigator = screen.getByRole('scrollbar', { name: '时间轴可视范围' });
     vi.spyOn(navigator, 'getBoundingClientRect').mockReturnValue({
@@ -4038,7 +4039,7 @@ describe('unified project workspace', () => {
 
     const viewport = await screen.findByRole('region', { name: '时间轴内容' });
     const storyRow = screen.getByRole('group', { name: 'Story' });
-    const zoom = screen.getByRole('slider', { name: '时间轴缩放' }) as HTMLInputElement;
+    const zoom = screen.getByRole<HTMLInputElement>('slider', { name: '时间轴缩放' });
     const firstSelection = within(storyRow).getByRole('button', { name: 'Moment 15 6.0s · 未录制' });
     expect(Number.parseFloat(firstSelection.style.width)).toBeCloseTo(20);
     fireEvent.click(firstSelection);
@@ -4048,8 +4049,8 @@ describe('unified project workspace', () => {
     expect(Number.parseFloat(firstSelection.style.left)).toBeCloseTo(280);
     fireEvent.click(within(context).getByRole('button', {name: '查看片段详情 Moment 15'}));
     const inspector = screen.getByRole('region', {name: '片段属性'});
-    expect((within(inspector).getByRole('textbox', {name: '源入点'}) as HTMLInputElement).value).toBe('00:00:12:00');
-    expect((within(inspector).getByRole('textbox', {name: '源出点'}) as HTMLInputElement).value).toBe('00:00:18:00');
+    expect(within(inspector).getByRole<HTMLInputElement>('textbox', {name: '源入点'}).value).toBe('00:00:12:00');
+    expect(within(inspector).getByRole<HTMLInputElement>('textbox', {name: '源出点'}).value).toBe('00:00:18:00');
     const playhead = screen.getByRole('slider', { name: '时间轴播放头' });
     const selectedTime = playhead.getAttribute('aria-valuenow');
 
@@ -4110,7 +4111,7 @@ describe('unified project workspace', () => {
     };
     renderWorkspace({ project: longProject, applyProjectPatch });
 
-    const zoom = await screen.findByRole('slider', { name: '时间轴缩放' }) as HTMLInputElement;
+    const zoom = await screen.findByRole<HTMLInputElement>('slider', { name: '时间轴缩放' });
     expect(zoom.step).toBe('any');
     fireEvent.change(zoom, { target: { value: zoom.max } });
     const timelineClip = document.querySelector<HTMLElement>(`[data-timeline-clip-id="${CLIP_A}"]`);
@@ -4132,7 +4133,7 @@ describe('unified project workspace', () => {
       },
     });
 
-    const preview = await screen.findByLabelText('A 视频预览') as HTMLVideoElement;
+    const preview = await screen.findByLabelText<HTMLVideoElement>('A 视频预览');
     Object.defineProperties(preview, {
       readyState: { configurable: true, value: HTMLMediaElement.HAVE_ENOUGH_DATA },
       currentTime: { configurable: true, writable: true, value: 1.007 },
@@ -4336,7 +4337,7 @@ describe('unified project workspace', () => {
     fireEvent.keyDown(timeline, { key: 'g', ctrlKey: true });
 
     await waitFor(() => expect(applyProjectPatch).toHaveBeenCalled());
-    const operations = (applyProjectPatch.mock.calls[0]?.[0] as ProjectPatch).operations;
+    const operations = (applyProjectPatch.mock.calls[0]![0] as ProjectPatch).operations;
     expect(operations).toHaveLength(2);
     expect(operations.every((operation) => operation.op === 'replace_clip' && operation.clip.group_id !== null)).toBe(true);
     const groupIds = operations.flatMap((operation) => operation.op === 'replace_clip' ? [operation.clip.group_id] : []);
@@ -4685,7 +4686,7 @@ describe('unified project workspace', () => {
     expect(screen.getByRole('button', { name: '滑移工具 (Y)' }).getAttribute('aria-pressed')).toBe('true');
     expect(screen.queryByRole('separator', { name: '裁切片段起点' })).toBeNull();
 
-    const preview = await screen.findByLabelText('B 视频预览') as HTMLVideoElement;
+    const preview = await screen.findByLabelText<HTMLVideoElement>('B 视频预览');
     expect(Number(preview.dataset.previewSourceTime)).toBeCloseTo(1);
     fireEvent.pointerDown(clipB, { pointerId: 111, button: 0, clientX: 400 });
     fireEvent.pointerMove(clipB, { pointerId: 111, clientX: 500 });
@@ -4798,7 +4799,7 @@ describe('unified project workspace', () => {
     expect(Number(clipA.dataset.sourceOut)).toBeCloseTo(4.5);
     expect(Number(clipB.dataset.sourceIn)).toBeCloseTo(0.5);
     expect(Number(screen.getByRole('slider', { name: '时间轴播放头' }).getAttribute('aria-valuenow'))).toBeCloseTo(4.5);
-    expect((screen.getByRole('textbox', { name: '播放头时间码' }) as HTMLInputElement).value).toBe('00:00:04:30');
+    expect(screen.getByRole<HTMLInputElement>('textbox', { name: '播放头时间码' }).value).toBe('00:00:04:30');
     expect(applyProjectPatch).not.toHaveBeenCalled();
 
     const monitor = screen.getByRole('region', { name: '视频预览' });
@@ -4811,8 +4812,8 @@ describe('unified project workspace', () => {
       video.currentTime = Number(video.dataset.previewSourceTime);
       fireEvent.seeked(video);
     });
-    await waitFor(() => expect(targetVideos.map((video) => video.dataset.previewSide).sort()).toEqual(['left', 'right']));
-    expect(targetVideos.map((video) => video.closest<HTMLElement>('[data-preview-slot]')?.dataset.previewSlot).sort()).toEqual(['left', 'right']);
+    await waitFor(() => expect(targetVideos.map((video) => video.dataset.previewSide ?? '').toSorted()).toEqual(['left', 'right']));
+    expect(targetVideos.map((video) => video.closest<HTMLElement>('[data-preview-slot]')?.dataset.previewSlot ?? '').toSorted()).toEqual(['left', 'right']);
     expect(targetVideos.every((video) => video.closest('[data-preview-slot]')?.className.includes('overflow-hidden'))).toBe(true);
     expect(monitor.querySelectorAll('video')).toHaveLength(4);
 
@@ -4922,7 +4923,7 @@ describe('unified project workspace', () => {
     expect(screen.getByLabelText('比率伸缩 125.0%')).toBeTruthy();
     expect(clipB.style.left).toBe('400px');
     expect(screen.getByText('00:09.000')).toBeTruthy();
-    expect(Number((screen.getByLabelText('A 视频预览') as HTMLVideoElement).dataset.previewClipSpeed)).toBeCloseTo(1.25);
+    expect(Number(screen.getByLabelText<HTMLVideoElement>('A 视频预览').dataset.previewClipSpeed)).toBeCloseTo(1.25);
     const monitor = screen.getByRole('region', { name: '视频预览' });
     expect(Number(monitor.dataset.monitorDuration)).toBe(9);
     expect(monitor.querySelectorAll('video')).toHaveLength(4);
@@ -5261,7 +5262,7 @@ describe('unified project workspace', () => {
       kind: 'tool_decision', tool_call_id: `delivery:${group.id}`, decision: 'rejected',
     })));
     const inspector = await screen.findByRole('region', { name: '片段属性' });
-    expect((within(inspector).getByLabelText('名称') as HTMLInputElement).disabled).toBe(true);
+    expect(within(inspector).getByLabelText<HTMLInputElement>('名称').disabled).toBe(true);
     expect(within(inspector).getByText('当前片段只读，请先结束 Agent 编辑或解锁轨道。')).toBeTruthy();
   });
 
@@ -5408,7 +5409,7 @@ describe('unified project workspace', () => {
       video.currentTime = Number(video.dataset.previewSourceTime);
       fireEvent.seeked(video);
     });
-    await waitFor(() => expect(targets.map((video) => video.dataset.previewSide).sort()).toEqual([
+    await waitFor(() => expect(targets.map((video) => video.dataset.previewSide ?? '').toSorted()).toEqual([
       'slide-in',
       'slide-next',
       'slide-out',
@@ -5537,7 +5538,7 @@ describe('unified project workspace', () => {
     vi.spyOn(viewport, 'getBoundingClientRect').mockReturnValue({
       x: 0, y: 0, top: 0, right: 1_000, bottom: 300, left: 0, width: 1_000, height: 300, toJSON: () => ({}),
     });
-    const timelineZoom = screen.getByRole('slider', { name: '时间轴缩放' }) as HTMLInputElement;
+    const timelineZoom = screen.getByRole<HTMLInputElement>('slider', { name: '时间轴缩放' });
     fireEvent.change(timelineZoom, { target: { value: timelineZoom.max } });
     fireEvent.pointerDown(grid, { pointerId: 64, button: 0, clientX: 500, clientY: 100 });
     fireEvent.pointerMove(grid, { pointerId: 64, clientX: 990, clientY: 295 });
@@ -6114,6 +6115,7 @@ describe('unified project workspace', () => {
         clips: [expect.objectContaining({ placement: expect.objectContaining({ start: 9 }) })],
       }), ...(rippleMarkers ? [{
         op: 'replace_markers',
+        // oxlint-disable-next-line vitest/no-conditional-expect -- the case parameter selects the expected operation list
         markers: [expect.objectContaining({ id: 'downstream', time: 11 })],
       }] : [])],
     })));
@@ -6139,7 +6141,7 @@ describe('unified project workspace', () => {
     fireEvent.click(screen.getByRole('button', { name: '在播放头插入 Fit source' }));
 
     const dialog = screen.getByRole('dialog', { name: '两个选段时长不同' });
-    expect((within(dialog).getByRole('radio', { name: '更改片段速度（Fit to Fill）' }) as HTMLInputElement).checked).toBe(true);
+    expect(within(dialog).getByRole<HTMLInputElement>('radio', { name: '更改片段速度（Fit to Fill）' }).checked).toBe(true);
     fireEvent.click(within(dialog).getByRole('button', { name: '应用四点编辑' }));
     await waitFor(() => expect(applyProjectPatch).toHaveBeenCalledWith(expect.objectContaining({
       operations: expect.arrayContaining([expect.objectContaining({
@@ -7254,7 +7256,7 @@ describe('unified project workspace', () => {
     };
     renderWorkspace({ session });
 
-    const allow = await screen.findByRole('button', { name: '允许导出' }) as HTMLButtonElement;
+    const allow = await screen.findByRole<HTMLButtonElement>('button', { name: '允许导出' });
     expect(allow.disabled).toBe(true);
     expect(screen.getByText('时间线仍有未就绪素材；先录制、重录或重新链接后才能允许导出。')).toBeTruthy();
     expect(screen.queryByText('你 · 确认')).toBeNull();
@@ -7284,7 +7286,7 @@ describe('unified project workspace', () => {
     renderWorkspace({ project: RECORDED_PROJECT, session });
 
     expect(await screen.findByText('作品版本已变化，这次请求已经过期。请拒绝后让 Agent 重新请求。')).toBeTruthy();
-    expect((screen.getByRole('button', { name: '允许导出' }) as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: '允许导出' }).disabled).toBe(true);
   });
 
   it('shows an Agent tool error instead of claiming that the edit was committed', async () => {
@@ -7428,7 +7430,7 @@ describe('unified project workspace', () => {
     fireEvent.click(await screen.findByRole('button', {name: 'Agent'}));
     expect(await screen.findByText('还没配置 Agent 模型')).toBeTruthy();
     expect(screen.getByRole('button', { name: '打开模型设置' })).toBeTruthy();
-    expect((screen.getByPlaceholderText('先配置 Agent 模型') as HTMLInputElement).disabled).toBe(true);
+    expect(screen.getByPlaceholderText<HTMLInputElement>('先配置 Agent 模型').disabled).toBe(true);
   });
 
   it('offers delivery only for a change made by the current session after its latest instruction', async () => {
@@ -7742,9 +7744,9 @@ describe('unified project workspace', () => {
     });
 
     expect(await screen.findByText('Agent 正在编辑 · 你暂时只能查看')).toBeTruthy();
-    expect((screen.getByPlaceholderText('告诉 Agent 要调整什么…') as HTMLInputElement).disabled).toBe(true);
-    expect((within(screen.getByRole('group', { name: 'Story' })).getByRole('button', { name: '切换轨道锁定' }) as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByPlaceholderText<HTMLInputElement>('告诉 Agent 要调整什么…').disabled).toBe(true);
+    expect(within(screen.getByRole('group', { name: 'Story' })).getByRole<HTMLButtonElement>('button', { name: '切换轨道锁定' }).disabled).toBe(true);
     fireEvent.doubleClick(screen.getByRole('button', { name: /A 5\.0s · 未录制/u }));
-    expect((await screen.findByRole('textbox', { name: '名称' }) as HTMLInputElement).disabled).toBe(true);
+    expect((await screen.findByRole<HTMLInputElement>('textbox', { name: '名称' })).disabled).toBe(true);
   });
 });

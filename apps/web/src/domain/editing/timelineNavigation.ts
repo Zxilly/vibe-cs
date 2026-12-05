@@ -20,7 +20,7 @@ export function timelineEditPoints({
         clip.placement.start,
         clip.placement.start + clip.placement.duration,
       ])),
-  ])].sort((left, right) => left - right);
+  ])].toSorted((left, right) => left - right);
 }
 
 export function adjacentTimelineTime(
@@ -32,7 +32,7 @@ export function adjacentTimelineTime(
   const threshold = 0.5 / Math.max(1, fps);
   const next = direction > 0
     ? times.find((time) => time > currentTime + threshold)
-    : [...times].reverse().find((time) => time < currentTime - threshold);
+    : times.toReversed().find((time) => time < currentTime - threshold);
   return next ?? null;
 }
 
@@ -42,9 +42,9 @@ export function adjacentMarker(
   direction: -1 | 1,
   fps: number,
 ): EditorMarker | null {
-  const ordered = [...markers].sort((left, right) => left.time - right.time);
+  const ordered = markers.toSorted((left, right) => left.time - right.time);
   const threshold = 0.5 / Math.max(1, fps);
   return direction > 0
     ? ordered.find((marker) => marker.time > currentTime + threshold) ?? null
-    : [...ordered].reverse().find((marker) => marker.time < currentTime - threshold) ?? null;
+    : ordered.toReversed().find((marker) => marker.time < currentTime - threshold) ?? null;
 }

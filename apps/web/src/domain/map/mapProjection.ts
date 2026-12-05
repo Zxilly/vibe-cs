@@ -191,7 +191,7 @@ export function fitWorldBounds(
 export function createMapProjection(
   calibration: MapCalibration,
   viewport: MapViewport,
-  requestedFocus?: MapFocusWindow | undefined,
+  requestedFocus?: MapFocusWindow,
 ): MapProjection {
   if (!isUsableCalibration(calibration)) {
     // The guard narrows the argument to `never` here, so the name is read back

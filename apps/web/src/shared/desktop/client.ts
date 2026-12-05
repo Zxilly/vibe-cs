@@ -485,6 +485,7 @@ export const commands = {
   cancelAgentChat: (requestId: string) => invoke<boolean>('agent_cancel', { requestId }),
   streamAgentChat: async (input: AgentChatInput, onEvent: (event: AgentEvent) => void) => {
     const channel = new Channel<AgentEvent>();
+    // oxlint-disable-next-line unicorn/prefer-add-event-listener -- a Tauri Channel is not an EventTarget
     channel.onmessage = onEvent;
     try {
       return await invoke<AgentChatResult>('agent_chat', { input, onEvent: channel });
@@ -991,7 +992,7 @@ export const commands = {
     requestBinary(`/demos/${encodeURIComponent(id)}/replay.bin`, signal),
   mapGeometryCache: (signal?: AbortSignal) => request<MapGeometryCacheSummary>('/source-assets/map-geometry', { signal, timeoutMs: null }),
   // The first request extracts the map from the game install, which can take
-  // tens of seconds; textured maps are also larger than other binaries.
+  // several seconds; textured maps are also larger than other binaries.
   getMapSceneBinary: (mapName: string, signal?: AbortSignal) => requestBinary(`/source-assets/map-scene/${encodeURIComponent(mapName)}`, signal,
     { timeoutMs: 5 * 60_000, maximumMebibytes: 384 }),
   clearMapGeometryCache: () => request<void>('/source-assets/map-geometry', { method: 'DELETE', timeoutMs: null }),

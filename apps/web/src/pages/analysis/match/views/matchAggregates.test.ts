@@ -65,7 +65,7 @@ describe('rosters', () => {
     expect(split.b).toHaveLength(5);
     expect(split.a.map((player) => player.name)[0]).toBe('Kael');
     const kills = split.a.map((player) => player.kills);
-    expect([...kills].sort((left, right) => right - left)).toEqual(kills);
+    expect(kills.toSorted((left, right) => right - left)).toEqual(kills);
   });
 });
 
@@ -162,7 +162,7 @@ describe('highlights', () => {
   it('ranks by confidence and breaks every tie, so the order is total', () => {
     const flat = ANALYSIS.highlights.map((entry) => ({ ...entry, confidence: 0.5 }));
     const once = rankedHighlights(flat, 5).map((entry) => entry.id);
-    const twice = rankedHighlights([...flat].reverse(), 5).map((entry) => entry.id);
+    const twice = rankedHighlights(flat.toReversed(), 5).map((entry) => entry.id);
     expect(once).toEqual(twice);
   });
 

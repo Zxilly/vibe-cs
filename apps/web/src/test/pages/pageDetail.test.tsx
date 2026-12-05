@@ -59,8 +59,11 @@ describe('the §7 queries', () => {
   it.each(SETTINGS_SECTIONS)('/settings?section=%s', (section) => {
     const html = at('/settings', `/settings?section=${section}`, <SettingsPage />);
     expect(html).toContain('设置与诊断');
-    // The fifth-round rename: the fourth section is 「AI 与 Agent」, not 「AI」.
-    if (section === 'ai') expect(html).toContain('AI 与 Agent');
+  });
+
+  // The fifth-round rename: the fourth section is 「AI 与 Agent」, not 「AI」.
+  it('/settings?section=ai names the fourth section AI 与 Agent', () => {
+    expect(at('/settings', '/settings?section=ai', <SettingsPage />)).toContain('AI 与 Agent');
   });
 
   it.each(MATCH_VIEW_IDS)('/match/:demoId?view=%s', (view) => {

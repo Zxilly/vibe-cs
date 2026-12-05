@@ -112,6 +112,7 @@ function HighlightsBody({ demoId, context, updateContext, addToVideo }: MatchVie
   useEffect(() => {
     if (current === null) return;
     const index = visible.findIndex((highlight) => highlight.id === current);
+    // oxlint-disable-next-line react/set-state-in-effect -- follows the current highlight to its page
     if (index >= 0) setPage(Math.floor(index / HIGHLIGHT_PAGE_SIZE) + 1);
   }, [current, visible]);
 
@@ -120,6 +121,7 @@ function HighlightsBody({ demoId, context, updateContext, addToVideo }: MatchVie
      and start the preview, Space plays or pauses it, A adds the current one,
      X ticks it for the batch. */
   const keys = useRef({ visible, focusedCurrent, previewPlaying, addToVideo, updateContext });
+  // oxlint-disable-next-line react/refs -- latest-value ref for handlers and effects; render does not read it
   keys.current = { visible, focusedCurrent, previewPlaying, addToVideo, updateContext };
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -204,7 +206,7 @@ function HighlightsBody({ demoId, context, updateContext, addToVideo }: MatchVie
           aria-label={t`高光类型`}
           value={filter}
           onChange={(value) => {
-            setFilter(value as FilterValue);
+            setFilter(value);
             setPage(1);
           }}
           options={[

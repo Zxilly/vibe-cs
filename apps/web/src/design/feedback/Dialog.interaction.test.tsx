@@ -10,7 +10,9 @@ import { Dialog } from './Dialog';
  * A trigger plus the dialog it opens — the only way to observe 「关闭后焦点归位」,
  * which needs somewhere for focus to return to.
  */
-function DeleteRecords({ onConfirm = () => {} }: { onConfirm?: () => void }) {
+const NOOP = () => {};
+
+function DeleteRecords({ onConfirm = NOOP }: { onConfirm?: () => void }) {
   const [open, setOpen] = useState(false);
 
   return (

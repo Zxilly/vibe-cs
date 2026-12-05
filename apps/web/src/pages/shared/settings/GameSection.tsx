@@ -80,7 +80,7 @@ const ROLL_STEP = 0.5;
  * new kind will not silently fall out of this block, because adding one to the
  * enum without deciding whether it belongs here is a decision, not an accident.
  */
-const ENCODER_CHECK_KINDS: readonly DependencyKind[] = ['encoder'];
+const ENCODER_CHECK_KINDS: ReadonlySet<DependencyKind> = new Set(['encoder']);
 
 export function GameSection() {
   const config = useAppConfig();
@@ -323,7 +323,7 @@ const VOICE_CHOICES: ReadonlyArray<{ value: RecordingVoicePolicy; label: React.R
 ];
 
 function encoderChecks(checks: readonly DependencyCheck[]): DependencyCheck[] {
-  return checks.filter((check) => ENCODER_CHECK_KINDS.includes(check.kind));
+  return checks.filter((check) => ENCODER_CHECK_KINDS.has(check.kind));
 }
 
 /**

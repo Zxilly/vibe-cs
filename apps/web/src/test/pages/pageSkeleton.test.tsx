@@ -170,14 +170,11 @@ describe.each(PAGES)('$at', ({ pattern, at, Component, title, chrome }) => {
   });
 
   it('carries its title in the bar the artboard gives it', () => {
-    if ((chrome ?? 'toolbar') === 'toolbar') {
-      expect(html).toContain('data-toolbar=');
-      expect(html).toContain(`data-toolbar-title="true"`);
-    } else {
-      expect(html).toContain('data-match-context-bar=');
+    const bar = (chrome ?? 'toolbar') === 'toolbar'
+      ? ['data-toolbar=', `data-toolbar-title="true"`]
       // The workspace's own heading is the rail entry that is current.
-      expect(html).toContain('aria-current="page"');
-    }
+      : ['data-match-context-bar=', 'aria-current="page"'];
+    for (const marker of bar) expect(html).toContain(marker);
     expect(html).toContain(title);
   });
 

@@ -154,6 +154,7 @@ export function FilmStrip({
         );
 
         return (
+          // oxlint-disable-next-line react/no-array-index-key -- frame times can repeat; the strip never reorders
           <li key={`${frame.time}-${index}`} className="flex-none">
             {interactive ? (
               <button

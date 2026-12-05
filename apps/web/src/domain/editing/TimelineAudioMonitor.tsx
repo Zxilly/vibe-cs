@@ -90,10 +90,10 @@ export function timelineAudioPool(project: Project, timelineTimeSeconds: number)
   for (const track of project.document.tracks.filter((candidate) => candidate.kind === 'audio' && !candidate.hidden)) {
     const clips = [...track.clips]
       .filter((clip) => clip.placement.enabled && resolveTimelineMaterial(clip.material).streamAssetId !== null)
-      .sort((left, right) => left.placement.start - right.placement.start);
+      .toSorted((left, right) => left.placement.start - right.placement.start);
     const activeClips = clips.filter((clip) => isClipActive(clip, timelineTimeSeconds));
     for (const clip of activeClips) add(active, track, clip, true);
-    const previous = [...clips].reverse().find((clip) => (
+    const previous = clips.toReversed().find((clip) => (
       clip.placement.start + clip.placement.duration <= timelineTimeSeconds
     ));
     const next = clips.find((clip) => clip.placement.start > timelineTimeSeconds);
@@ -132,6 +132,7 @@ function PooledTimelineAudio({
   const desiredSourceTime = clipSourceTimeAtLocalTime(clip, localTime);
   const playbackSpeed = clipPlaybackSpeedAtLocalTime(clip, localTime);
   const desiredTimeRef = useRef(desiredSourceTime);
+  // oxlint-disable-next-line react/refs -- latest-value ref for handlers and effects; render does not read it
   desiredTimeRef.current = desiredSourceTime;
   const output = evaluateTimelineAudioMix(track, clip, timelineTimeSeconds);
   const canPlay = active

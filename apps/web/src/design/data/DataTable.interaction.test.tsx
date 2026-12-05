@@ -152,7 +152,7 @@ describe('DataTable row activation', () => {
 
     fireEvent.click(getAllByRole('checkbox')[0] as HTMLElement);
     expect(onSelectedChange).toHaveBeenCalledTimes(1);
-    expect([...(onSelectedChange.mock.calls[0]?.[0] as Set<string>)]).toEqual(['m1']);
+    expect([...(onSelectedChange.mock.calls[0]![0] as Set<string>)]).toEqual(['m1']);
     expect(onRowActivate).not.toHaveBeenCalled();
   });
 
@@ -175,7 +175,7 @@ describe('DataTable row activation', () => {
     const cell = container.querySelector('tr[data-row-id="m2"] [data-selection-cell]') as HTMLElement;
     fireEvent.click(cell);
     expect(onSelectedChange).toHaveBeenCalledTimes(1);
-    expect([...(onSelectedChange.mock.calls[0]?.[0] as Set<string>)]).toEqual(['m2']);
+    expect([...(onSelectedChange.mock.calls[0]![0] as Set<string>)]).toEqual(['m2']);
     // A cell click ticks; it never moves the Inspector.
     expect(onRowActivate).not.toHaveBeenCalled();
   });

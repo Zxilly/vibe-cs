@@ -172,7 +172,7 @@ interface RecoveryInput {
   readonly project: string | null;
   readonly restartable: boolean;
   readonly run: () => void;
-  readonly navigate: (to: string) => void;
+  readonly navigate: (to: string) => void | Promise<void>;
 }
 
 function recoveryFor({ item, project, restartable, run, navigate }: RecoveryInput) {

@@ -148,6 +148,7 @@ export function HighlightRow({
       {highlight.tags === undefined || highlight.tags.length === 0 || density === 'compact' ? null : (
         <span data-highlight-tags="" className="flex flex-none items-center gap-1.5">
           {highlight.tags.map((tag, index) => (
+            // oxlint-disable-next-line react/no-array-index-key -- tags can repeat and never reorder
             <Badge key={index} variant="neutral">
               {tag}
             </Badge>

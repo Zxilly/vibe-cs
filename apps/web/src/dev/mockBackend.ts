@@ -892,7 +892,7 @@ function playerHeatmap(steamId: string, mapName: string): PlayerHeatmap {
  * the workspace's tables, timeline and radar are being looked at for.
  */
 function analysisOf(demoId: string): MatchAnalysisRecord {
-  const source = DEMOS.find((demo) => demo.id === demoId) ?? (DEMOS[0] as DemoRecord);
+  const source = DEMOS.find((demo) => demo.id === demoId) ?? DEMOS[0]!;
   const teamA = ['s1mple', 'b1t', 'Aleksib', 'jL', 'iM'];
   const teamB = ['ropz', 'karrigan', 'rain', 'frozen', 'broky'];
   const tickRate = 64;
@@ -1297,7 +1297,7 @@ const ROUTES: Array<[string, string, Handler]> = [
     return paged(items);
   }],
   ['GET', '/demos/maps', () =>
-    [...new Set(DEMOS.map((demo) => demo.map_name).filter((name): name is string => name !== null))].sort()],
+    [...new Set(DEMOS.map((demo) => demo.map_name).filter((name): name is string => name !== null))].toSorted()],
   ['GET', '/demos/watch/status', () => ({
     running: true,
     roots: [{ path: 'D:\\CS2\\demos', state: 'watching', message: null }],
@@ -1446,7 +1446,7 @@ const ROUTES: Array<[string, string, Handler]> = [
     ready_to_launch: true,
     gsi_ready: false,
     warnings: [],
-  } as unknown as DemoPlaybackStatus)],
+  } satisfies DemoPlaybackStatus)],
   ['GET', '/hlae/status', () => HLAE],
   ['GET', '/recording/jobs/:id', () => RECORDING_JOB_DETAIL],
   ['POST', '/recording/jobs/:id/cancel', () => ({ ...RECORDING_JOB_DETAIL, status: 'cancelling' as const })],

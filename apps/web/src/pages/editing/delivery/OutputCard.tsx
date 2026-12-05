@@ -49,6 +49,14 @@ export function OutputCard({ output, project, showMediaColumn = true, onReveal, 
   const version = output.project_revision;
   const currentVersion = project !== undefined && version === project.revision;
   const shownPath = displayOutputPath(output.path);
+  const copyPath = async () => {
+    try {
+      await navigator.clipboard.writeText(shownPath);
+      setCopyNotice(t`已复制完整路径`);
+    } catch {
+      setCopyNotice(t`无法访问剪贴板，请选择上方完整路径手动复制。`);
+    }
+  };
   const pathParts = splitDisplayOutputPath(output.path);
   const removesFile = outputDeletionRemovesFile(output);
   const openDetails = () => { setPreviewOpen(false); setCopyNotice(null); setDetailsOpen(true); };
@@ -157,14 +165,7 @@ export function OutputCard({ output, project, showMediaColumn = true, onReveal, 
           {usable ? null : <p className="text-base text-neutral-700"><Trans>文件已不在原位，记录仍然保留。</Trans></p>}
           <div className="flex flex-wrap gap-2">
             {usable ? <Button size="sm" variant="secondary" onClick={() => onReveal(output)}><Trans>打开所在文件夹</Trans></Button> : null}
-            <Button size="sm" variant="secondary" onClick={async () => {
-              try {
-                await navigator.clipboard.writeText(shownPath);
-                setCopyNotice(t`已复制完整路径`);
-              } catch {
-                setCopyNotice(t`无法访问剪贴板，请选择上方完整路径手动复制。`);
-              }
-            }}><Trans>复制完整路径</Trans></Button>
+            <Button size="sm" variant="secondary" onClick={() => void copyPath()}><Trans>复制完整路径</Trans></Button>
           </div>
           {copyNotice === null ? null : <p role="status" className="text-base text-neutral-700">{copyNotice}</p>}
         </div>

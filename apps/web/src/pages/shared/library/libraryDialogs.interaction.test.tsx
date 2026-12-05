@@ -15,10 +15,11 @@
 
 import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type * as DesktopDialog from '../../../shared/desktop/dialog';
 
 const nativeFiles = vi.hoisted(() => ({ choose: vi.fn(), subscribe: vi.fn() }));
 vi.mock('../../../shared/desktop/dialog', async (original) => ({
-  ...await original<typeof import('../../../shared/desktop/dialog')>(),
+  ...await original<typeof DesktopDialog>(),
   chooseLocalFiles: nativeFiles.choose,
   subscribeLocalFileDrop: nativeFiles.subscribe,
 }));
@@ -140,7 +141,7 @@ describe('添加监听目录', () => {
 
     expect(within(dialog()).getByText('这个目录已经在监听中')).toBeTruthy();
     expect(
-      (within(dialog()).getByRole('button', { name: '开始监听' }) as HTMLButtonElement).disabled,
+      within(dialog()).getByRole<HTMLButtonElement>('button', { name: '开始监听' }).disabled,
     ).toBe(true);
   });
 
@@ -166,21 +167,21 @@ describe('添加监听目录', () => {
     const choose = recorder(['G:\\picked\\demos']);
     renderLibrary({
       seed: ONLINE,
-      shell: { available: true, chooseDirectories: choose.call as never },
+      shell: { available: true, chooseDirectories: choose.call },
     });
 
     fireEvent.click(screen.getByRole('button', { name: '监听目录' }));
     fireEvent.click(await screen.findByRole('button', { name: /添加目录/u }));
     fireEvent.click(within(dialog()).getByRole('button', { name: '浏览…' }));
 
-    const field = within(dialog()).getByLabelText('目录') as HTMLInputElement;
+    const field = within(dialog()).getByLabelText<HTMLInputElement>('目录');
     await waitFor(() => {
       expect(field.value).toBe('G:\\picked\\demos');
     });
     expect(choose.lastArgs()[0]).toMatchObject({ multiple: false });
     expect(field.disabled).toBe(false);
     expect(
-      (within(dialog()).getByRole('button', { name: '开始监听' }) as HTMLButtonElement).disabled,
+      within(dialog()).getByRole<HTMLButtonElement>('button', { name: '开始监听' }).disabled,
     ).toBe(false);
   });
 
@@ -190,10 +191,10 @@ describe('添加监听目录', () => {
     fireEvent.click(screen.getByRole('button', { name: '监听目录' }));
     fireEvent.click(await screen.findByRole('button', { name: /添加目录/u }));
 
-    const browse = within(dialog()).getByRole('button', { name: '浏览…' }) as HTMLButtonElement;
+    const browse = within(dialog()).getByRole<HTMLButtonElement>('button', { name: '浏览…' });
     expect(browse.disabled).toBe(true);
     expect(dialog().textContent).toContain('这个动作需要桌面应用');
-    expect((within(dialog()).getByLabelText('目录') as HTMLInputElement).disabled).toBe(false);
+    expect(within(dialog()).getByLabelText<HTMLInputElement>('目录').disabled).toBe(false);
   });
 
   it('states the recursion rule instead of offering a toggle with no wire', async () => {
@@ -202,7 +203,7 @@ describe('添加监听目录', () => {
     fireEvent.click(screen.getByRole('button', { name: '监听目录' }));
     fireEvent.click(await screen.findByRole('button', { name: /添加目录/u }));
 
-    const box = within(dialog()).getByRole('checkbox', { name: '包含子目录' }) as HTMLButtonElement;
+    const box = within(dialog()).getByRole<HTMLButtonElement>('checkbox', { name: '包含子目录' });
     expect(box.getAttribute('aria-checked')).toBe('true');
     expect(box.disabled).toBe(true);
     expect(within(dialog()).getByText('服务当前按目录递归监听，子目录会一同纳入')).toBeTruthy();
@@ -307,7 +308,7 @@ describe('保存为视图', () => {
     renderLibrary({ seed: ONLINE });
 
     fireEvent.click(screen.getByRole('button', { name: '保存为视图' }));
-    const confirm = within(dialog()).getByRole('button', { name: '保存' }) as HTMLButtonElement;
+    const confirm = within(dialog()).getByRole<HTMLButtonElement>('button', { name: '保存' });
 
     expect(confirm.disabled).toBe(true);
     fireEvent.change(within(dialog()).getByLabelText('名称'), { target: { value: '   ' } });

@@ -10,7 +10,7 @@ function luminance(hex: string): number {
 }
 
 function contrast(a: string, b: string): number {
-  const values = [luminance(a), luminance(b)].sort((x, y) => x - y);
+  const values = [luminance(a), luminance(b)].toSorted((x, y) => x - y);
   return ((values[1] ?? 0) + 0.05) / ((values[0] ?? 0) + 0.05);
 }
 
@@ -19,8 +19,7 @@ describe('unified visual roles', () => {
     const seen = new Map<string, readonly [string | number, string | number]>();
     for (const binding of FIGMA_BINDINGS) {
       const value = [binding.light, binding.dark] as const;
-      const previous = seen.get(binding.css);
-      if (previous !== undefined) expect(value, binding.css).toEqual(previous);
+      expect(value, binding.css).toEqual(seen.get(binding.css) ?? value);
       seen.set(binding.css, value);
     }
   });
@@ -49,6 +48,6 @@ describe('unified visual roles', () => {
   it('uses a strictly increasing type ramp without an unreadable metadata tier', () => {
     const sizes = Object.values(TYPE_ROLES).map(([size]) => size);
     expect(sizes[0]).toBe(12);
-    expect(sizes).toEqual([...new Set(sizes)].sort((a, b) => a - b));
+    expect(sizes).toEqual([...new Set(sizes)].toSorted((a, b) => a - b));
   });
 });

@@ -74,8 +74,8 @@ export function renderView(node: ReactElement): RenderResult {
  * would be a hundred fields of lies, and the cast is confined to this one
  * helper instead of appearing in every test file.
  */
-export function queryResult<T>(
-  data: T | undefined,
+export function queryResult(
+  data: unknown,
   overrides: { readonly isPending?: boolean; readonly error?: unknown } = {},
 ): unknown {
   return {

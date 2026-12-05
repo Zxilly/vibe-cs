@@ -150,7 +150,7 @@ export function matchHighlights(
   const rows = analysis.highlights.map((highlight) =>
     toHighlightCandidate(highlight, names, analysis.tick_rate),
   );
-  return [...rows].sort((a, b) => (a.round === b.round ? a.startTick - b.startTick : b.round - a.round));
+  return rows.toSorted((a, b) => (a.round === b.round ? a.startTick - b.startTick : b.round - a.round));
 }
 
 /* ── the type filter ─────────────────────────────────────────────────────── */
@@ -238,7 +238,9 @@ export function highlightSelection(highlight: HighlightCandidate): MatchVideoSel
     startTick: highlight.startTick,
     endTick: highlight.endTick,
     ...(highlight.tickRate === undefined ? {} : { tickRate: highlight.tickRate }),
-    label: [highlight.subject, highlight.label].filter(Boolean).join(' · '),
+    label: [highlight.subject, highlight.label]
+      .filter((part): part is string => typeof part === 'string' && part !== '')
+      .join(' · '),
   };
 }
 

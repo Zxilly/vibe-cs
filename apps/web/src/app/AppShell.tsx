@@ -85,6 +85,7 @@ export function AppShell({ collapsed, adapter, badges }: AppShellProps) {
   /* A link inside the task drawer (查看成品, 打开作品) is a way out of it:
      the drawer closes when the page underneath changes. */
   useEffect(() => {
+    // oxlint-disable-next-line react/set-state-in-effect -- closes the drawer in response to navigation
     setActivityOpen(false);
   }, [location.pathname, location.search]);
 

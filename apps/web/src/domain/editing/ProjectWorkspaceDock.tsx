@@ -7,7 +7,7 @@ import {
   I18nLabelDefaults,
   Layout as FlexLayout,
   type ITabRenderValues,
-  type TabNode,
+  TabNode,
   PopupMenu,
   type PopupMenuEntry,
 } from 'flexlayout-react';
@@ -49,10 +49,9 @@ export function ProjectWorkspaceDock({ panels, labels, ref, onPanelVisibilityCha
   useEffect(() => { onPanelVisibilityChange?.(visiblePanels); }, [onPanelVisibilityChange, visiblePanels]);
   useEffect(() => {
     model.visitNodes((node) => {
-      if (node.getType() !== 'tab') return;
-      const tab = node as TabNode;
-      const panel = tab.getComponent();
-      if (isProjectWorkspacePanel(panel) && tab.getName() !== labels[panel]) model.doAction(Actions.renameTab(tab.getId(), labels[panel]));
+      if (!(node instanceof TabNode)) return;
+      const panel = node.getComponent();
+      if (isProjectWorkspacePanel(panel) && node.getName() !== labels[panel]) model.doAction(Actions.renameTab(node.getId(), labels[panel]));
     });
   }, [model, labels]);
   const factory = useCallback((node: TabNode) => {
@@ -89,7 +88,7 @@ export function ProjectWorkspaceDock({ panels, labels, ref, onPanelVisibilityCha
           setContextMenu({
             anchor: { x: event.clientX, y: event.clientY },
             items,
-            target: event.currentTarget as HTMLElement,
+            target: event.currentTarget,
           });
         }}
         realtimeResize
@@ -105,6 +104,7 @@ export function ProjectWorkspaceDock({ panels, labels, ref, onPanelVisibilityCha
 }
 
 function projectWorkspaceLabel(label: string): string {
+  /* oxlint-disable typescript/no-unsafe-enum-comparison -- flexlayout passes its I18nLabel keys as plain strings */
   switch (label) {
     case I18nLabel.Maximize: return t`最大化面板`;
     case I18nLabel.Restore: return t`恢复面板`;
@@ -133,4 +133,5 @@ function projectWorkspaceLabel(label: string): string {
     case I18nLabel.Error_rendering_component_retry: return t`重试`;
     default: return I18nLabelDefaults[label] ?? label;
   }
+  /* oxlint-enable typescript/no-unsafe-enum-comparison */
 }

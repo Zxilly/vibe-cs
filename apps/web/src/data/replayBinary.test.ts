@@ -51,20 +51,21 @@ describe('ARPL v2 replay', () => {
 
   it('rejects old versions and every truncated prefix instead of returning a partial replay', async () => {
     const bytes = fixture();
-    for (let length = 0; length < bytes.byteLength; length += 1) await expect(decodeReplayBinary(bytes.slice(0, length))).rejects.toThrow();
+    // A prefix shorter than the header is invalid; a longer one fails to inflate.
+    for (let length = 0; length < bytes.byteLength; length += 1) await expect(decodeReplayBinary(bytes.slice(0, length))).rejects.toThrow(/^(?:回放数据无效或超出限制，请重新生成。|二进制数据解压失败，请重试。)$/u);
     const old = fixture(); new DataView(old).setUint16(4, 1, true);
-    await expect(decodeReplayBinary(old)).rejects.toThrow();
+    await expect(decodeReplayBinary(old)).rejects.toThrow('不支持的二进制回放格式');
     const extra = new Uint8Array(bytes.byteLength + 1); extra.set(new Uint8Array(bytes));
-    await expect(decodeReplayBinary(extra.buffer)).rejects.toThrow();
+    await expect(decodeReplayBinary(extra.buffer)).rejects.toThrow('二进制数据解压失败，请重试。');
   });
 
   it('rejects allocation bombs, CRC corruption and oversized shared tables', async () => {
-    for (const offset of [8, 12]) {
+    for (const [offset, message] of [[8, '二进制数据超过大小限制。'], [12, '二进制数据不完整或校验失败，请重试。']] as const) {
       const bytes = fixture(); new DataView(bytes).setUint32(offset, 0xffffffff, true);
-      await expect(decodeReplayBinary(bytes)).rejects.toThrow();
+      await expect(decodeReplayBinary(bytes)).rejects.toThrow(message);
     }
     const badTable = rewrite((bytes) => new DataView(bytes.buffer).setUint16(stringTableOffset(bytes), 0xffff, true));
-    await expect(decodeReplayBinary(badTable)).rejects.toThrow();
+    await expect(decodeReplayBinary(badTable)).rejects.toThrow('回放数据无效或超出限制，请重新生成。');
   });
 
   it.runIf(process.env.VIBE_REPLAY_V2_BIN !== undefined)('decodes the real dense demo and keeps all measured records', async () => {

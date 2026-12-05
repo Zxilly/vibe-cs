@@ -40,7 +40,7 @@ describe('capabilityGaps', () => {
   });
 
   it('covers the six the wire declares', () => {
-    expect([...INSIGHT_CAPABILITY_IDS].sort()).toEqual([
+    expect(INSIGHT_CAPABILITY_IDS.toSorted()).toEqual([
       'flash_effects',
       'matchups',
       'purchase_events',

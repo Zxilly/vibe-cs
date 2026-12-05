@@ -121,6 +121,7 @@ export function RoundTimeline({
 
   useEffect(() => {
     if (availableWidthPx !== undefined) {
+      // oxlint-disable-next-line react/set-state-in-effect -- drops the self-measured width once the parent supplies one
       setMeasuredWidth(undefined);
       return undefined;
     }

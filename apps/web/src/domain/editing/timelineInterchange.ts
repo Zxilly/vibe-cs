@@ -84,11 +84,11 @@ function exportOtio(project: Project, assets: readonly MediaAsset[]): TimelineIn
   const warnings: string[] = [];
   const tracks = [...project.document.tracks]
     .filter((track) => !track.hidden)
-    .sort((left, right) => left.order - right.order)
+    .toSorted((left, right) => left.order - right.order)
     .map((track) => {
       let cursor = 0;
       const children: unknown[] = [];
-      for (const clip of [...track.clips].filter((item) => item.placement.enabled).sort(byTimelineStart)) {
+      for (const clip of [...track.clips].filter((item) => item.placement.enabled).toSorted(byTimelineStart)) {
         if (clip.placement.start > cursor + 1e-6) {
           children.push({
             OTIO_SCHEMA: 'Gap.1',
@@ -164,7 +164,7 @@ function exportFcpXml(project: Project, assets: readonly MediaAsset[]): Timeline
   const story = storyTrack(project.document);
   const assetsById = new Map(assets.map((asset) => [asset.id, asset] as const));
   const fps = project.document.fps;
-  const clips = story.clips.filter((clip) => clip.placement.enabled).sort(byTimelineStart);
+  const clips = story.clips.filter((clip) => clip.placement.enabled).toSorted(byTimelineStart);
   const warnings = nonStoryWarnings(project.document, 'Final Cut Pro XML');
   const clipItems = clips.map((clip, index) => {
     const assetId = clipAssetId(clip);
@@ -184,7 +184,7 @@ function exportCmxEdl(project: Project, assets: readonly MediaAsset[]): Timeline
   const fps = project.document.fps;
   const warnings = nonStoryWarnings(project.document, 'CMX3600 EDL');
   const events: string[] = [`TITLE: ${project.name}`, 'FCM: NON-DROP FRAME', ''];
-  story.clips.filter((clip) => clip.placement.enabled).sort(byTimelineStart).forEach((clip, index) => {
+  story.clips.filter((clip) => clip.placement.enabled).toSorted(byTimelineStart).forEach((clip, index) => {
     const assetId = clipAssetId(clip);
     const asset = assetId === null ? null : assetsById.get(assetId) ?? null;
     const reel = reelName(asset?.name ?? clip.name);
@@ -220,7 +220,7 @@ function importOtio(text: string): { tracks: ImportedTrack[]; warnings: string[]
         continue;
       }
       if (typeof child.OTIO_SCHEMA !== 'string' || !child.OTIO_SCHEMA.startsWith('Clip.')) {
-        warnings.push(`Track ${String(rawTrack.name ?? '')}: unsupported OTIO child was skipped.`);
+        warnings.push(`Track ${typeof rawTrack.name === 'string' ? rawTrack.name : ''}: unsupported OTIO child was skipped.`);
         continue;
       }
       const source = otioRange(child.source_range);

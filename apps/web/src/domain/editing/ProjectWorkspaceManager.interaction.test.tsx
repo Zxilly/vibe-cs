@@ -41,6 +41,7 @@ function StatefulPanel({ panel }: { panel: ProjectWorkspacePanel }) {
 }
 
 function WorkspaceContents() {
+  // oxlint-disable-next-line react/globals -- the test drives the layout API through this module binding
   workspace = useProjectWorkspaceLayout();
   const panels = Object.fromEntries(PROJECT_WORKSPACE_PANELS.map((panel) => [panel, <StatefulPanel key={panel} panel={panel} />])) as Record<ProjectWorkspacePanel, React.ReactNode>;
   return <>
@@ -147,7 +148,7 @@ describe('Workspace layout editing through the real Dock', () => {
     act(() => dock.current!.showPanel('source'));
     expect(await screen.findByRole('textbox', { name: 'source local state' })).toBe(input);
 
-    act(() => workspace.model.doAction(Actions.moveNode('source-panel', 'program-group', DockLocation.LEFT, -1, true)));
+    act(() => { workspace.model.doAction(Actions.moveNode('source-panel', 'program-group', DockLocation.LEFT, -1, true)); });
     expect(screen.getByRole('textbox', { name: 'source local state' })).toBe(input);
     await menuAction('不含源面板');
     expect(workspace.openPanels.has('source')).toBe(false);
@@ -202,7 +203,7 @@ describe('Workspace layout editing through the real Dock', () => {
     expect(screen.getByRole('textbox', { name: 'program local state' })).toBe(programInput);
     expect(storage.setItem).toHaveBeenCalledTimes(1);
 
-    act(() => workspace.model.doAction(Actions.updateNodeAttributes(support.getId(), { weight: 280 })));
+    act(() => { workspace.model.doAction(Actions.updateNodeAttributes(support.getId(), { weight: 280 })); });
     const programWeight = program.getWeight();
     fireEvent.click(screen.getByRole('button', { name: '显示 片段属性' }));
     await screen.findByRole('textbox', { name: 'inspector local state' });
@@ -222,8 +223,8 @@ describe('Workspace layout editing through the real Dock', () => {
     const sourceInput = await screen.findByRole('textbox', { name: 'source local state' });
     const media = screen.getByTestId('source-media');
     const sourceTabset = screen.getByRole('tab', { name: '源预览' }).closest('.flexlayout__tabset');
-    act(() => workspace.model.doAction(projectWorkspaceDockAction(workspace.model,
-      Actions.moveNode('source-panel', 'program-group', DockLocation.CENTER, -1, true))));
+    act(() => { workspace.model.doAction(projectWorkspaceDockAction(workspace.model,
+      Actions.moveNode('source-panel', 'program-group', DockLocation.CENTER, -1, true))); });
     expect(workspace.model.getNodeById('source-group')).toBeUndefined();
     expect(sourceTabset?.isConnected).toBe(false);
     expect(workspace.model.getNodeById('workspace-upper')!.getChildren()).toHaveLength(2);
@@ -232,9 +233,9 @@ describe('Workspace layout editing through the real Dock', () => {
     expect(storage.getItem(projectWorkspaceLayoutKey('project-one'))).not.toContain('source-group');
 
     await menuAction('对照预览');
-    act(() => workspace.model.doAction(Actions.updateNodeAttributes('source-group', { enableDeleteWhenEmpty: false })));
-    act(() => workspace.model.doAction(projectWorkspaceDockAction(workspace.model,
-      Actions.moveNode('source-panel', 'program-group', DockLocation.CENTER, -1, true))));
+    act(() => { workspace.model.doAction(Actions.updateNodeAttributes('source-group', { enableDeleteWhenEmpty: false })); });
+    act(() => { workspace.model.doAction(projectWorkspaceDockAction(workspace.model,
+      Actions.moveNode('source-panel', 'program-group', DockLocation.CENTER, -1, true))); });
     expect(workspace.model.getNodeById('source-group')?.getChildren()).toEqual([]);
     expect(screen.getByTestId('source-media')).toBe(media);
   });
@@ -244,9 +245,9 @@ describe('Workspace layout editing through the real Dock', () => {
     mountWorkspace(storage);
     await screen.findByRole('textbox', { name: 'project local state' });
     storage.setItem.mockClear();
-    act(() => workspace.model.doAction(Actions.adjustWeights('workspace-root', [61, 39]).setAdjusting(true)));
+    act(() => { workspace.model.doAction(Actions.adjustWeights('workspace-root', [61, 39]).setAdjusting(true)); });
     expect(storage.setItem).not.toHaveBeenCalled();
-    act(() => workspace.model.doAction(Actions.adjustWeights('workspace-root', [61, 39])));
+    act(() => { workspace.model.doAction(Actions.adjustWeights('workspace-root', [61, 39])); });
     expect(storage.setItem).toHaveBeenCalledTimes(1);
     const saved = JSON.parse(storage.getItem(projectWorkspaceLayoutKey('project-one'))!) as IJsonModel;
     expect(saved.layout.children?.map((child) => child.weight)).toEqual([61, 39]);

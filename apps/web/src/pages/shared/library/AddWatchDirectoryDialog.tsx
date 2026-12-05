@@ -60,6 +60,7 @@ export function AddWatchDirectoryDialog({
   // remembered a failure it did not.
   useEffect(() => {
     if (open) {
+      // oxlint-disable-next-line react/set-state-in-effect -- clears the last attempt's path and error on each open
       setPath('');
       setPickerError(null);
     }

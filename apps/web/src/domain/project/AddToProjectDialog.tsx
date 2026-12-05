@@ -9,6 +9,7 @@ import { formatMillisecondTimecode } from '../../design/timeline';
 import { CAPTURE_POST_ROLL_SECONDS, CAPTURE_PRE_ROLL_SECONDS, collectedClipRange, collectedClipsPatch, collectedClipsStart, type ProjectCollectedClip } from './collectedClip';
 
 const NEW_PROJECT = '__new__';
+const NO_PROJECTS: NonNullable<ReturnType<typeof useProjects>['data']> = [];
 
 export interface AddedProjectTarget {
   readonly id: string;
@@ -33,17 +34,20 @@ export function AddToProjectDialog({
   const apply = useApplyProjectPatch();
   const [selected, setSelected] = useState<string | null>(null);
   const clip = clips[0] ?? null;
-  const rows = projects.data ?? [];
+  const rows = projects.data ?? NO_PROJECTS;
 
   useEffect(() => {
     if (!open) return;
+    // oxlint-disable-next-line react/set-state-in-effect -- clears the last choice and mutation state on each open
     setSelected(null);
     create.reset();
     apply.reset();
+  // oxlint-disable-next-line react-hooks/exhaustive-deps -- resets once per opening; the mutation objects change identity every render
   }, [open]);
 
   useEffect(() => {
     if (!open || selected !== null || projects.isPending) return;
+    // oxlint-disable-next-line react/set-state-in-effect -- preselects the preferred or first Project once the list has loaded
     setSelected(rows.some((project) => project.id === preferredProjectId)
       ? preferredProjectId ?? NEW_PROJECT : rows[0]?.id ?? NEW_PROJECT);
   }, [open, selected, preferredProjectId, projects.isPending, rows]);

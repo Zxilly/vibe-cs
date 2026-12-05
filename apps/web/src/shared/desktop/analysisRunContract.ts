@@ -104,7 +104,7 @@ export function parseAnalysisRun(value: unknown): AnalysisRun {
   const fingerprintBound = value.input_sha256 !== null && value.input_size !== null;
   const expectsFingerprint = [
     'parser_queued', 'parser_running', 'verifying_input_after_parse', 'projecting', 'completed',
-  ].includes(stage as AnalysisRunStage);
+  ].includes(stage);
   const expectsError = status === 'failed' || status === 'interrupted';
   if (
     (value.input_sha256 === null) !== (value.input_size === null)

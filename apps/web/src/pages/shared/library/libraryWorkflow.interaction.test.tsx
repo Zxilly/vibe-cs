@@ -128,9 +128,9 @@ describe('library action recovery', () => {
     fireEvent.change(await screen.findByRole('textbox', { name: '备注' }), { target: { value: 'Keep this round' } });
     fireEvent.click(screen.getByRole('button', { name: '保存备注' }));
     expect(await screen.findByText('remark storage unavailable')).toBeTruthy();
-    expect((screen.getByRole('textbox', { name: '备注' }) as HTMLInputElement).value).toBe('Keep this round');
+    expect(screen.getByRole<HTMLInputElement>('textbox', { name: '备注' }).value).toBe('Keep this round');
     fireEvent.click(document.querySelector(`[data-row-id="${second.id}"]`) as HTMLElement);
-    await waitFor(() => expect((screen.getByRole('textbox', { name: '备注' }) as HTMLInputElement).value).toBe(''));
+    await waitFor(() => expect(screen.getByRole<HTMLInputElement>('textbox', { name: '备注' }).value).toBe(''));
     fireEvent.click(screen.getByRole('button', { name: '重试保存备注' }));
     await waitFor(() => expect(updateDemo).toHaveBeenCalledTimes(2));
     expect(updateDemo.mock.calls).toEqual([[first.id, { remark: 'Keep this round' }], [first.id, { remark: 'Keep this round' }]]);

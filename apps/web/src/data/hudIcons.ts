@@ -40,6 +40,7 @@ export function useHudIcons(): ReadonlyMap<string, HudIcon> {
       url: URL.createObjectURL(new Blob([svg], { type: 'image/svg+xml' })),
       ratio: iconRatio(svg),
     }]));
+    // oxlint-disable-next-line react/set-state-in-effect -- publishes object URLs this effect creates and revokes
     setIcons(next.size === 0 ? NONE : next);
     return () => {
       for (const icon of next.values()) URL.revokeObjectURL(icon.url);

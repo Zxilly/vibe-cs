@@ -9,13 +9,14 @@
 
 import { describe, expect, it, vi } from 'vitest';
 
+import type * as MatchData from '../../../../data/match';
 import { useMatchAnalysis } from '../../../../data/match';
 import { HighlightsView } from './HighlightsView';
 import { ANALYSIS } from '../../../../test/fixtures/matchAnalysis';
 import { markupView, queryResult, viewProps } from './test/renderView';
 
 vi.mock('../../../../data/match', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../../../../data/match')>();
+  const actual = await importOriginal<typeof MatchData>();
   return { ...actual, useMatchAnalysis: vi.fn() };
 });
 
@@ -45,7 +46,7 @@ describe('the list', () => {
       html.indexOf(`data-highlight-row="${id}"`),
     );
     expect(order.every((index) => index >= 0)).toBe(true);
-    expect([...order].sort((a, b) => a - b)).toEqual(order);
+    expect(order.toSorted((a, b) => a - b)).toEqual(order);
   });
 
   it('prints the analyser’s own label rather than the folded kind', () => {

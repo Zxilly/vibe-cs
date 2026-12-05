@@ -93,12 +93,14 @@ export interface TaskDetailProps {
   readonly compact?: boolean | undefined;
 }
 
+const READY_EMPTY_LOG: TaskLogState = { status: 'ready', entries: [] };
+
 export function TaskDetail({
   task,
   title,
   showId = true,
   stages,
-  log = { status: 'ready', entries: [] },
+  log = READY_EMPTY_LOG,
   facts,
   artifacts,
   links,

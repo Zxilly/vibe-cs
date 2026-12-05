@@ -130,7 +130,7 @@ export function moveFreeClipGroup(
   const delta = Math.max(requestedDelta, -minimumStart);
   return clips.map((clip) => clipIds.has(clip.id)
     ? { ...clip, placement: { ...clip.placement, start: clip.placement.start + delta } }
-    : clip).sort((left, right) => left.placement.start - right.placement.start);
+    : clip).toSorted((left, right) => left.placement.start - right.placement.start);
 }
 
 export interface TimelineCrossTrackMovePlan {
@@ -154,7 +154,7 @@ function movedCrossTrackClips(
   return moving.map((clip) => ({
     ...clip,
     placement: { ...clip.placement, start: Math.round((clip.placement.start + delta) * safeFps) / safeFps },
-  })).sort((left, right) => left.placement.start - right.placement.start);
+  })).toSorted((left, right) => left.placement.start - right.placement.start);
 }
 
 /** Move one selection across compatible tracks using Story compound semantics. */
@@ -357,7 +357,7 @@ export function rippleTrimTrackClip(
     if (clip.id === current.id) return anchored;
     if (clip.placement.start < currentEnd - TIME_EPSILON) return clip;
     return { ...clip, placement: { ...clip.placement, start: clip.placement.start + durationDelta } };
-  }).sort((left, right) => left.placement.start - right.placement.start);
+  }).toSorted((left, right) => left.placement.start - right.placement.start);
 }
 
 function trimClipGroup(
@@ -510,7 +510,7 @@ export function placeFreeClipAtTime(
   return [...clips, {
     ...inserted,
     placement: { ...inserted.placement, start: timelineTime },
-  }].sort((left, right) => left.placement.start - right.placement.start);
+  }].toSorted((left, right) => left.placement.start - right.placement.start);
 }
 
 export function overwriteClipsAtTime(
@@ -547,7 +547,7 @@ export function overwriteClipsAtTime(
     ...inserted,
     placement: { ...inserted.placement, start: timelineTime },
   });
-  return next.sort((left, right) => left.placement.start - right.placement.start);
+  return next.toSorted((left, right) => left.placement.start - right.placement.start);
 }
 
 export function timelineClipsInRange(
@@ -600,7 +600,7 @@ function cutTimelineRange(
       ));
     }
   }
-  return next.sort((left, right) => left.placement.start - right.placement.start);
+  return next.toSorted((left, right) => left.placement.start - right.placement.start);
 }
 
 export function liftTimelineRange(

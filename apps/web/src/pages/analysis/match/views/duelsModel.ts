@@ -62,7 +62,7 @@ export function roster(
   return analysis.players
     .filter((player) => player.team === team)
     .slice()
-    .sort((left, right) => right.kills - left.kills || left.name.localeCompare(right.name))
+    .toSorted((left, right) => right.kills - left.kills || left.name.localeCompare(right.name))
     .map((player) => ({ id: player.id, name: player.name, team }));
 }
 
@@ -216,7 +216,7 @@ export function pairKills(
       });
     }
   }
-  return kills.sort((left, right) => left.tick - right.tick);
+  return kills.toSorted((left, right) => left.tick - right.tick);
 }
 
 /**
@@ -242,7 +242,7 @@ export function matchupsAgainst(
       return opponent === undefined || team === undefined || opponent.team !== team;
     })
     .slice()
-    .sort(
+    .toSorted(
       (left, right) =>
         right.kills - left.kills ||
         right.damage_dealt - left.damage_dealt ||

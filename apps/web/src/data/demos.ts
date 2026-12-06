@@ -386,7 +386,6 @@ export function useEnsureDemoAnalysis() {
         invalidateDemos(queryClient),
         queryClient.invalidateQueries({ queryKey: qk.tasks.all }),
         queryClient.invalidateQueries({ queryKey: qk.match.workspace(demoId) }),
-        queryClient.invalidateQueries({ queryKey: qk.evidence.all }),
         queryClient.invalidateQueries({ queryKey: qk.players.all }),
       ]);
     },

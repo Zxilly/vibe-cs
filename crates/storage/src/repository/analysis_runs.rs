@@ -437,11 +437,6 @@ impl Storage {
                     completed_at.to_rfc3339(),
                 ],
             )?;
-            super::replace_evidence_projection(
-                &transaction,
-                &analysis,
-                &completed_at.to_rfc3339(),
-            )?;
             super::players::replace_player_match_projection(
                 &transaction,
                 &analysis,

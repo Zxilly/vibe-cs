@@ -189,7 +189,7 @@ export function MatchWorkspacePage() {
                 <Button
                   variant="secondary"
                   size="sm"
-                  onClick={() => updateContext({ view: 'review', tab: 'conclusions' })}
+                  onClick={() => updateContext({ view: 'review' })}
                 >
                   <Trans>AI 点评</Trans>
                 </Button>

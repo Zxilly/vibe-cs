@@ -30,7 +30,7 @@
  *                      round boundaries the frame stream is sliced on
  *   高光 highlights    `useMatchAnalysis` (`highlights`)
  *   Review review      `useMatchAnalysis` (`insights.availability`) +
- *                      `useMatchAnnotations` + `useGenerateMatchReview`
+ *                      `useGenerateMatchReview`
  *   队伍 teams         `useMatchAnalysis` (`teams`, `insights.round_economy`)
  *
  * Eight of the nine share one query, so mounting your view costs nothing after

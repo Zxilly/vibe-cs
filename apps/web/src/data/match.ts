@@ -31,11 +31,7 @@
  *   useMapRadarOverview     replay          ← world→image transform, not an image
  *   useMatchReplay          replay          ← decoded frames; see the warning
  *   useRoundReview          rounds review   ← one round's note and tags
- *   useMatchEvidence        rounds duels utility replay highlights review
- *   useMatchAnnotations     review          ← 「我的注释」
  *   useUpdateRoundReview    rounds review
- *   useCreateMatchAnnotation / useUpdateMatchAnnotation / useDeleteMatchAnnotation
- *                           review
  *   useGenerateMatchReview  review          ← 「生成 AI 点评」
  *
  * The context bar's identity (map, date, team names, score before analysis)
@@ -47,15 +43,15 @@
  * ## Invalidation
  *
  * The only event that changes any of this is **an analysis run completing**:
- * it rewrites the analysis document, the heat points, the replay and the
- * evidence index at once. That is `invalidateMatch(client, demoId)` plus
- * `invalidateEvidence`. Nothing else here invalidates the analysis — a rename
- * in the library moves no number in a parsed match, which is why the match keys
- * are their own namespace and not sub-resources of `demos` (see `keys.ts`).
+ * it rewrites the analysis document, the heat points, and the replay at once.
+ * That is `invalidateMatch(client, demoId)`. Nothing else here invalidates the
+ * analysis — a rename in the library moves no number in a parsed match, which
+ * is why the match keys are their own namespace and not sub-resources of
+ * `demos` (see `keys.ts`).
  *
- * Round review notes and evidence annotations are the exception: they are
- * user-authored, they change without an analysis, and they invalidate only
- * their own key (`qk.match.roundReview`, `qk.evidence.annotationsAll`).
+ * Round review notes are the exception: they are user-authored, they change
+ * without an analysis, and they invalidate only their own key
+ * (`qk.match.roundReview`).
  *
  * ## Backend gaps this file deliberately does not paper over
  *
@@ -91,17 +87,11 @@ import {
 import { decodeReplayBinary } from './replayBinary';
 import type {
   CameraReplaySource,
-  CreateEvidenceAnnotation,
-  EvidenceAnnotationQuery,
-  EvidenceAnnotationReviewState,
-  EvidenceSearchQuery,
   LlmReviewRequest,
   ReplayPayload,
   ReviewMetadataUpdate,
-  UpdateEvidenceAnnotation,
 } from '../shared/desktop/dto';
 import { useDesktopClient } from './desktopClient';
-import { invalidateEvidenceAnnotations, useEvidenceAnnotations, useEvidenceSearch } from './evidence';
 import { qk } from './keys';
 import { resolveQueryTuning, type DataQueryTuning } from './queryTuning';
 
@@ -260,13 +250,9 @@ export function useCameraReplay(source: CameraReplaySource | null, tuning: DataQ
  * One round's note and review tags — the artboard's 「注释 · 第 2 杀的穿墙点可作为
  * 教学素材」 block in the workspace Inspector.
  *
- * This is *round* metadata (`/demos/:id/rounds/:n/metadata`), which is a
- * different thing from an evidence annotation: it hangs off the round, it holds
- * one comment plus tags from the shared review-tag vocabulary, and there is
- * exactly one of it per round. Evidence annotations hang off a single tick-level
- * fact, there can be many, and they are searchable across matches from
- * `/evidence`. The workspace shows both, in different blocks, because they
- * answer different questions.
+ * This is *round* metadata (`/demos/:id/rounds/:n/metadata`): it hangs off the
+ * round, holds one comment plus tags from the shared review-tag vocabulary, and
+ * there is exactly one record per round.
  *
  * Serves: 回合, Review 与注释.
  */
@@ -310,109 +296,6 @@ export function useUpdateRoundReview() {
     onSuccess: async (_result, { demoId, round }) => {
       await queryClient.invalidateQueries({ queryKey: qk.match.roundReview(demoId, round) });
     },
-  });
-}
-
-/* ── evidence, scoped to this match ──────────────────────────────────────── */
-
-/**
- * The evidence index, filtered to one demo.
- *
- * A thin wrapper over `data/evidence.ts`'s `useEvidenceSearch` rather than a
- * second read: the key is the same `qk.evidence.search(query)`, so the
- * workspace and `/evidence` share a cache entry whenever they ask the same
- * question. What the wrapper adds is that `demo_id` cannot be forgotten — nine
- * views assembling their own query object is nine chances to leak another
- * match's evidence into this one.
- *
- * Serves: 回合 (round events), 对位 (a duel's kills), 道具与经济 (utility
- * throws), 回放 (the list-view alternative the artboard insists on), 高光,
- * Review.
- */
-export function useMatchEvidence(
-  demoId: string | null,
-  query: Omit<EvidenceSearchQuery, 'demo_id'> = {},
-  tuning: DataQueryTuning = {},
-) {
-  return useEvidenceSearch(
-    { ...query, demo_id: demoId ?? '' },
-    { ...tuning, enabled: (tuning.enabled ?? true) && demoId !== null },
-  );
-}
-
-/**
- * The annotations written against this match — 「我的注释 3」 on the Review view.
- *
- * Same wrapper reasoning as `useMatchEvidence`.
- *
- * Serves: Review 与注释.
- */
-export function useMatchAnnotations(
-  demoId: string | null,
-  query: Omit<EvidenceAnnotationQuery, 'demo_id'> = {},
-  tuning: DataQueryTuning = {},
-) {
-  return useEvidenceAnnotations(
-    { ...query, demo_id: demoId ?? '' },
-    { ...tuning, enabled: (tuning.enabled ?? true) && demoId !== null },
-  );
-}
-
-/**
- * Creates an annotation on one piece of evidence.
- *
- * §10.4 gap 16 recorded that `DesktopClient` carried no evidence writes, so
- * `/evidence` shipped with its annotate buttons disabled. The `Pick` is widened
- * for this round, and the three writes live *here* rather than in
- * `data/evidence.ts` because this phase owns this file and not that one. They
- * invalidate `invalidateEvidenceAnnotations` — the target `data/evidence.ts`
- * already declared for exactly this — so `/evidence` picks up a note written in
- * the workspace without either file knowing about the other.
- *
- * Deliberately **not** invalidating `qk.evidence.all`: a note does not change
- * the search index, and re-running every open search after each keystroke-sized
- * write is a cost with no answer behind it.
- */
-export function useCreateMatchAnnotation() {
-  const client = useDesktopClient();
-  const queryClient = useQueryClient();
-  return useMutation({
-    mutationFn: (body: CreateEvidenceAnnotation) => client.createEvidenceAnnotation(body),
-    onSuccess: () => invalidateEvidenceAnnotations(queryClient),
-  });
-}
-
-export interface AnnotationUpdate {
-  readonly id: string;
-  readonly body: string;
-  readonly tags: readonly string[];
-  readonly reviewState: EvidenceAnnotationReviewState;
-}
-
-/** Edits an annotation's text, tags or 「待处理 / 已处理」 state. */
-export function useUpdateMatchAnnotation() {
-  const client = useDesktopClient();
-  const queryClient = useQueryClient();
-  return useMutation({
-    mutationFn: ({ id, body, tags, reviewState }: AnnotationUpdate) => {
-      const update: UpdateEvidenceAnnotation = {
-        body,
-        tags: [...tags],
-        review_state: reviewState,
-      };
-      return client.updateEvidenceAnnotation(id, update);
-    },
-    onSuccess: () => invalidateEvidenceAnnotations(queryClient),
-  });
-}
-
-/** Deletes an annotation. */
-export function useDeleteMatchAnnotation() {
-  const client = useDesktopClient();
-  const queryClient = useQueryClient();
-  return useMutation({
-    mutationFn: (id: string) => client.deleteEvidenceAnnotation(id),
-    onSuccess: () => invalidateEvidenceAnnotations(queryClient),
   });
 }
 

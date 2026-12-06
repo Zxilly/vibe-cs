@@ -59,7 +59,6 @@ import type {
   CosmeticPlan,
   CosmeticRewriteRequest,
   CosmeticRewriteResponse,
-  CreateEvidenceAnnotation,
   DeleteOutputResult,
   DemoMetadata,
   DemoMetadataBatchUpdate,
@@ -74,10 +73,6 @@ import type {
   DemoUpdate,
   DemoWatchStatus,
   DetectedPaths,
-  EvidenceAnnotation,
-  EvidenceAnnotationQuery,
-  EvidenceSearchQuery,
-  EvidenceSearchResponse,
   ExportJobRecord,
   HeatPointRecord,
   HlaeStatus,
@@ -132,7 +127,6 @@ import type {
   RuntimeState,
   ScanResult,
   StorageStatus,
-  UpdateEvidenceAnnotation,
   WaveformResponse,
 } from './dto';
 import type { DiagnosticExport } from './product';
@@ -911,44 +905,6 @@ export const commands = {
     );
     return normalizeAnalysis(record);
   },
-  searchEvidence: (query: EvidenceSearchQuery = {}, signal?: AbortSignal) => {
-    const parameters = new URLSearchParams();
-    Object.entries(query).forEach(([key, value]) => {
-      if (typeof value === 'string') {
-        const normalized = value.trim();
-        if (normalized) parameters.set(key, normalized);
-      } else if (value !== undefined) {
-        parameters.set(key, String(value));
-      }
-    });
-    const suffix = parameters.size > 0 ? `?${parameters.toString()}` : '';
-    return request<EvidenceSearchResponse>(`/evidence/search${suffix}`, { signal });
-  },
-  listEvidenceAnnotations: (
-    query: EvidenceAnnotationQuery = {},
-    signal?: AbortSignal,
-  ) => request<Paginated<EvidenceAnnotation>>(
-    `/evidence/annotations${queryString({
-      q: query.q?.trim(),
-      tag: query.tag?.trim(),
-      demo_id: query.demo_id,
-      evidence_id: query.evidence_id?.trim(),
-      state: query.state,
-      page: query.page,
-      page_size: query.page_size,
-    })}`,
-    { signal },
-  ),
-  createEvidenceAnnotation: (body: CreateEvidenceAnnotation) =>
-    request<EvidenceAnnotation>('/evidence/annotations', { method: 'POST', body }),
-  updateEvidenceAnnotation: (id: string, body: UpdateEvidenceAnnotation) =>
-    request<EvidenceAnnotation>(`/evidence/annotations/${encodeURIComponent(id)}`, {
-      method: 'PATCH', body,
-    }),
-  deleteEvidenceAnnotation: (id: string) => request<void>(
-    `/evidence/annotations/${encodeURIComponent(id)}`,
-    { method: 'DELETE' },
-  ),
   reviewDemo: async (id: string, body: LlmReviewRequest, signal?: AbortSignal) => {
     const result = await request<LlmReviewResult>(`/demos/${encodeURIComponent(id)}/review`, {
       method: 'POST',

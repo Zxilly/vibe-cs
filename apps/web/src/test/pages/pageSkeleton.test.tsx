@@ -33,7 +33,6 @@ import { describe, expect, it } from 'vitest';
 import { renderMarkup } from '../render';
 import { LEGACY_UI_TERMS } from '../../terminology';
 import { DeliveryPage } from '../../pages/editing/delivery/DeliveryPage';
-import { EvidencePage } from '../../pages/analysis/evidence/EvidencePage';
 import { GuidePage } from '../../pages/shared/onboarding/GuidePage';
 import { HomePage } from '../../pages/editing/workspace/HomePage';
 import { LibraryPage } from '../../pages/shared/library/LibraryPage';
@@ -92,12 +91,6 @@ const PAGES: readonly PageCase[] = [
     at: '/players/kael',
     Component: PlayerProfilePage,
     title: '选手档案',
-  },
-  {
-    pattern: '/evidence',
-    at: '/evidence',
-    Component: EvidencePage,
-    title: '证据检索',
   },
   {
     pattern: '/match/:demoId',
@@ -216,7 +209,7 @@ describe('the page table', () => {
        cross-check lives in `src/routes.test.tsx`, which is the composition
        root and is allowed to see both sides; it is what catches a route added
        without a page. */
-    expect(PAGES).toHaveLength(13);
+    expect(PAGES).toHaveLength(12);
     expect(new Set(PAGES.map((entry) => entry.pattern)).size).toBe(PAGES.length);
     expect(new Set(PAGES.map((entry) => entry.Component)).size).toBe(PAGES.length);
   });

@@ -183,12 +183,6 @@ export const PAGE_COMMANDS: readonly CommandDefinition[] = [
     keywords: ['history', 'steam', '下载', '历史'],
   }),
   pageCommand({ id: 'players', title: msg`选手目录`, to: '/players', keywords: ['players', '玩家', '选手'] }),
-  pageCommand({
-    id: 'evidence',
-    title: msg`证据检索`,
-    to: '/evidence',
-    keywords: ['evidence', '证据', '检索', '标注'],
-  }),
   pageCommand({ id: 'projects', title: UI_TERMINOLOGY.project.current, to: '/projects', keywords: ['projects', '作品', '视频'] }),
   pageCommand({
     id: 'agent',

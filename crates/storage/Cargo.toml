@@ -17,7 +17,6 @@ thiserror.workspace = true
 tokio.workspace = true
 ts-rs.workspace = true
 uuid.workspace = true
-url.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 vibe-cs-platform-windows = { path = "../platform-windows" }

@@ -20,7 +20,6 @@ const PlayersPage = lazy(async () => ({ default: (await import('./pages/analysis
 const PlayerProfilePage = lazy(async () => ({
   default: (await import('./pages/analysis/players/PlayerProfilePage')).PlayerProfilePage,
 }));
-const EvidencePage = lazy(async () => ({ default: (await import('./pages/analysis/evidence/EvidencePage')).EvidencePage }));
 const MatchWorkspacePage = lazy(async () => ({
   default: (await import('./pages/analysis/match/MatchWorkspacePage')).MatchWorkspacePage,
 }));
@@ -44,7 +43,6 @@ export const APP_PAGES = {
   library: <LibraryPage />,
   players: <PlayersPage />,
   playerProfile: <PlayerProfilePage />,
-  evidence: <EvidencePage />,
   match: <MatchWorkspacePage />,
   projects: <ProjectsPage />,
   projectWorkspace: <ProjectWorkspacePage />,
@@ -61,7 +59,6 @@ export const ROUTE_PATHS = [
   '/library',
   '/players',
   '/players/:playerId',
-  '/evidence',
   '/match/:demoId',
   '/projects',
   '/projects/:projectId',
@@ -84,7 +81,6 @@ export const appRoutes: RouteObject[] = [
       { id: 'library', path: 'library', element: APP_PAGES.library },
       { id: 'players', path: 'players', element: APP_PAGES.players },
       { id: 'player-profile', path: 'players/:playerId', element: APP_PAGES.playerProfile },
-      { id: 'evidence', path: 'evidence', element: APP_PAGES.evidence },
       { id: 'match', path: 'match/:demoId', element: APP_PAGES.match },
       { id: 'projects', path: 'projects', element: APP_PAGES.projects },
       { id: 'project-workspace', path: 'projects/:projectId', element: APP_PAGES.projectWorkspace },

@@ -19,7 +19,6 @@ import { act, waitFor } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 
 import type {
-  EvidenceAnnotation,
   HeatPointRecord,
   LlmReviewResult,
   RadarOverviewRecord,
@@ -29,12 +28,9 @@ import type { AnalysisWorkspace } from '../shared/desktop/viewModels';
 import {
   analysisIsMissing,
   invalidateMatch,
-  useCreateMatchAnnotation,
   useGenerateMatchReview,
   useMapRadarOverview,
   useMatchAnalysis,
-  useMatchAnnotations,
-  useMatchEvidence,
   useMatchHeatPoints,
   useMatchReplay,
   useCameraReplay,
@@ -89,21 +85,6 @@ const ROUND_REVIEW: RoundReviewMetadata = {
   round: 21,
   comment: '第 2 杀的穿墙点可作为教学素材。',
   tags: [],
-  updated_at: '2026-08-15T10:00:00.000Z',
-};
-
-const ANNOTATION: EvidenceAnnotation = {
-  id: 'a-1',
-  demo_id: DEMO_ID,
-  demo_display_name: 'Aurora vs Meridian',
-  map_name: 'de_mirage',
-  evidence_id: 'e-9',
-  round: 21,
-  tick: 149_380,
-  body: '穿墙点可做教学',
-  tags: [],
-  review_state: 'open',
-  created_at: '2026-08-15T10:00:00.000Z',
   updated_at: '2026-08-15T10:00:00.000Z',
 };
 
@@ -348,85 +329,6 @@ describe('round review — the note on a round', () => {
     await waitFor(() => expect(review.calls()).toBe(2));
     expect(other.calls()).toBe(1);
     expect(analysis.calls()).toBe(1);
-  });
-});
-
-describe('evidence, scoped to the match', () => {
-  it('pins demo_id so a view cannot leak another match’s evidence in', async () => {
-    const search = countingStub({
-      items: [],
-      total: 0,
-      page: 1,
-      page_size: 20,
-      availability: {
-        indexed_items: 0,
-        indexed_demos: 0,
-        total_analyses: 0,
-        scan_complete: true,
-        match_date: { available: true, indexed_items: 0, reason: null },
-        source: { available: true, indexed_items: 0, reason: null },
-      },
-    });
-
-    const { result } = renderDataHook(() => useMatchEvidence(DEMO_ID, { round: 21 }), {
-      client: { searchEvidence: search.call },
-    });
-
-    await waitFor(() => expect(result.current.isSuccess).toBe(true));
-    expect(search.lastArgs()[0]).toEqual({ round: 21, demo_id: DEMO_ID });
-  });
-
-  it('a note refreshes notes, not the search index', async () => {
-    const search = countingStub({
-      items: [],
-      total: 0,
-      page: 1,
-      page_size: 20,
-      availability: {
-        indexed_items: 0,
-        indexed_demos: 0,
-        total_analyses: 0,
-        scan_complete: true,
-        match_date: { available: true, indexed_items: 0, reason: null },
-        source: { available: true, indexed_items: 0, reason: null },
-      },
-    });
-    const annotations = countingStub({ items: [ANNOTATION], total: 1, page: 1, page_size: 20 });
-    const create = countingStub(ANNOTATION);
-
-    const { result } = renderDataHook(
-      () => ({
-        search: useMatchEvidence(DEMO_ID),
-        notes: useMatchAnnotations(DEMO_ID),
-        create: useCreateMatchAnnotation(),
-      }),
-      {
-        client: {
-          searchEvidence: search.call,
-          listEvidenceAnnotations: annotations.call,
-          createEvidenceAnnotation: create.call,
-        },
-      },
-    );
-
-    await waitFor(() => expect(result.current.notes.data?.total).toBe(1));
-    expect([search.calls(), annotations.calls()]).toEqual([1, 1]);
-
-    await act(async () => {
-      await result.current.create.mutateAsync({
-        demo_id: DEMO_ID,
-        evidence_id: 'e-9',
-        round: 21,
-        tick: 149_380,
-        body: '穿墙点可做教学',
-        tags: [],
-      });
-    });
-
-    await waitFor(() => expect(annotations.calls()).toBe(2));
-    // Re-running every open search after each note is a cost with no answer
-    // behind it: an annotation does not change what the index contains.
-    expect(search.calls()).toBe(1);
   });
 });
 

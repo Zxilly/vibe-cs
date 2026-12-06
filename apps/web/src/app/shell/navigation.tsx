@@ -7,7 +7,6 @@ import {
   Clapperboard,
   Folder,
   Home,
-  Search,
   Settings,
   UsersRound,
   type LucideIcon,
@@ -19,7 +18,6 @@ export type ShellNavItemId =
   | 'home'
   | 'library'
   | 'players'
-  | 'evidence'
   | 'projects'
   | 'outputs'
   | 'settings';
@@ -82,7 +80,6 @@ const ANALYSIS_NAV_GROUPS: readonly ShellNavGroup[] = [
     label: msg`分析`,
     items: [
       { id: 'players', label: msg`选手目录`, icon: UsersRound, to: '/players' },
-      { id: 'evidence', label: msg`证据检索`, icon: Search, to: '/evidence' },
     ],
   },
 ];
@@ -113,7 +110,7 @@ const NAV_ITEM_BY_ID = new Map(
 );
 
 export const SHELL_NAV_ITEMS: readonly ShellNavItem[] = [
-  ...(['home', 'library', 'players', 'evidence', 'projects', 'outputs'] as const)
+  ...(['home', 'library', 'players', 'projects', 'outputs'] as const)
     .map((id) => NAV_ITEM_BY_ID.get(id))
     .filter((item): item is ShellNavItem => item !== undefined),
   SHELL_NAV_FOOTER_ITEM,
@@ -138,7 +135,7 @@ export function workspaceModeForPath(pathname: string, search = ''): WorkspaceMo
   if (path === '/match' || path.startsWith('/match/')) {
     return new URLSearchParams(search).has('project') ? 'edit' : null;
   }
-  if (path === '/players' || path.startsWith('/players/') || path === '/evidence' || path.startsWith('/evidence/')) {
+  if (path === '/players' || path.startsWith('/players/')) {
     return 'analysis';
   }
   return null;
@@ -153,7 +150,6 @@ const PREFIX_RULES: readonly (readonly [string, ShellNavItemId])[] = [
   ['/match', 'library'],
   ['/history', 'library'],
   ['/players', 'players'],
-  ['/evidence', 'evidence'],
   ['/projects', 'projects'],
   ['/settings', 'settings'],
   ['/recovery', 'settings'],

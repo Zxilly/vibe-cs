@@ -1,11 +1,9 @@
 mod activity;
 mod agent_sessions;
 mod analysis_runs;
-mod annotations;
 mod camera;
 mod cosmetics;
 mod demos;
-mod evidence;
 mod integrations;
 mod lineups;
 mod media;
@@ -33,11 +31,9 @@ pub(crate) fn router() -> Router<AppState> {
         .merge(agent_sessions::router())
         .merge(analysis_runs::router())
         .merge(camera::router())
-        .merge(annotations::router())
         .merge(system::router())
         .merge(cosmetics::router())
         .merge(demos::router())
-        .merge(evidence::router())
         .merge(recording::router())
         .merge(review::router())
         .merge(source_assets::router())

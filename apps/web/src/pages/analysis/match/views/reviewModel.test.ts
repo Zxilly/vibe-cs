@@ -14,7 +14,6 @@ import { describe, expect, it } from 'vitest';
 
 import {
   INSIGHT_CAPABILITY_IDS,
-  annotationTally,
   capabilityGaps,
   displayName,
   localiseCapabilityReason,
@@ -23,7 +22,7 @@ import {
   resolveCitations,
   utilityInsight,
 } from './reviewModel';
-import { ANALYSIS, ANALYSIS_WITHOUT_INSIGHTS, ANNOTATIONS, REVIEW_RESULT } from '../../../../test/fixtures/matchAnalysis';
+import { ANALYSIS, ANALYSIS_WITHOUT_INSIGHTS, REVIEW_RESULT } from '../../../../test/fixtures/matchAnalysis';
 
 describe('capabilityGaps', () => {
   it('lists only the capabilities the service declined, with its own words', () => {
@@ -173,16 +172,6 @@ describe('resolveCitations', () => {
   it('shows every id it was given, because the claim is that all of them are shown', () => {
     const citations = resolveCitations(['nope'], undefined);
     expect(citations).toEqual([{ kind: 'unknown', id: 'nope' }]);
-  });
-});
-
-describe('annotationTally', () => {
-  it('splits 待处理 from 已处理', () => {
-    expect(annotationTally(ANNOTATIONS.items)).toEqual({ total: 2, open: 1, resolved: 1 });
-  });
-
-  it('is all zeroes while the read is in flight', () => {
-    expect(annotationTally(undefined)).toEqual({ total: 0, open: 0, resolved: 0 });
   });
 });
 

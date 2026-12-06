@@ -7444,7 +7444,6 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "ts-rs",
- "url",
  "uuid",
  "vibe-cs-domain",
  "vibe-cs-platform-windows",

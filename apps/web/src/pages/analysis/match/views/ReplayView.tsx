@@ -75,7 +75,6 @@ import type { MatchVideoAction, MatchVideoSelection, MatchViewModule, MatchViewP
 import { ReplayCanvas, type ReplayLayerVisibility } from '../../../../domain/map/ReplayCanvas';
 import { Scene3DView } from '../../../../domain/scene3d/Scene3DView';
 import type { Scene3DMode } from '../../../../domain/scene3d/types';
-import { RouteLink } from '../../../shared/navigation/RouteLink';
 import {
   buildEngagements,
   buildPlayerTracks,
@@ -968,8 +967,6 @@ function ReplayInspector({ demoId, context, updateContext, addToVideo, collapsed
   const title =
     context.round === null ? <Trans>整场 · 事件</Trans> : <Trans>第 {context.round} 回合 · 事件</Trans>;
 
-  const selectedEventRow = rows.find((row) => row.id === (context.evidence ?? current)) ?? null;
-
   return (
     <MatchInspectorPanel
       title={title}
@@ -978,22 +975,6 @@ function ReplayInspector({ demoId, context, updateContext, addToVideo, collapsed
       addLabel={inspectorAddLabel}
       {...(inspectorSelection === undefined ? {} : { selection: inspectorSelection })}
       hideSummaryAddAction
-      secondaryActions={selectedEventRow === null ? undefined : (
-        <Button
-          variant="secondary"
-          size="sm"
-          grow
-          onClick={() => updateContext({
-            view: 'review',
-            round: selectedEventRow.round,
-            tick: selectedEventRow.tick,
-            evidence: selectedEventRow.id,
-            tab: 'annotations',
-          })}
-        >
-          <Trans>为所选事件加注释</Trans>
-        </Button>
-      )}
       collapsed={collapsed}
     >
       <div className="flex min-h-0 flex-col">
@@ -1006,13 +987,8 @@ function ReplayInspector({ demoId, context, updateContext, addToVideo, collapsed
         ) : rows.length === 0 ? (
           <Empty
             title={<Trans>这一段没有可列出的事件</Trans>}
-            description={<Trans>列表只收击杀与目标事件；伤害、购买与投掷物在证据检索里。</Trans>}
             actions={
-              context.round === null ? (
-                <RouteLink to="/evidence">
-                  <Trans>去证据检索</Trans>
-                </RouteLink>
-              ) : (
+              context.round === null ? undefined : (
                 <Button variant="secondary" onClick={() => updateContext({ round: null })}>
                   <Trans>看整场</Trans>
                 </Button>

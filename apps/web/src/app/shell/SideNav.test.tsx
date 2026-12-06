@@ -116,7 +116,7 @@ describe('SideNav, collapsed', () => {
       'home', 'library', 'projects', 'outputs', 'settings',
     ]);
     expect(railOrder(nav({ collapsed: true, mode: 'analysis' }))).toEqual([
-      'library', 'players', 'evidence', 'settings',
+      'library', 'players', 'settings',
     ]);
   });
 
@@ -156,7 +156,7 @@ describe('SideNav modes', () => {
 
   it('shows analysis destinations in analysis mode', () => {
     const html = nav({ mode: 'analysis' }, '/players');
-    expect(railOrder(html)).toEqual(['library', 'players', 'evidence', 'settings']);
+    expect(railOrder(html)).toEqual(['library', 'players', 'settings']);
     expect(currentIds(html)).toEqual(['players']);
   });
 });

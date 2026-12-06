@@ -11,18 +11,13 @@ import { describe, expect, it, vi } from 'vitest';
 
 import type * as MatchData from '../../../../data/match';
 import {
-  useCreateMatchAnnotation,
-  useDeleteMatchAnnotation,
   useGenerateMatchReview,
   useMatchAnalysis,
-  useMatchAnnotations,
-  useUpdateMatchAnnotation,
 } from '../../../../data/match';
 import { ReviewView } from './ReviewView';
 import {
   ANALYSIS,
   ANALYSIS_WITHOUT_INSIGHTS,
-  ANNOTATIONS,
   REVIEW_RESULT,
 } from '../../../../test/fixtures/matchAnalysis';
 import { markupView, mutationResult, queryResult, viewProps } from './test/renderView';
@@ -32,11 +27,7 @@ vi.mock('../../../../data/match', async (importOriginal) => {
   return {
     ...actual,
     useMatchAnalysis: vi.fn(),
-    useMatchAnnotations: vi.fn(),
     useGenerateMatchReview: vi.fn(),
-    useCreateMatchAnnotation: vi.fn(),
-    useUpdateMatchAnnotation: vi.fn(),
-    useDeleteMatchAnnotation: vi.fn(),
   };
 });
 
@@ -56,18 +47,12 @@ function scene(options: SceneOptions = {}) {
       ...(analysisError === undefined ? {} : { error: analysisError }),
     }) as never,
   );
-  vi.mocked(useMatchAnnotations).mockReturnValue(
-    queryResult(pending ? undefined : ANNOTATIONS, { isPending: pending }) as never,
-  );
   vi.mocked(useGenerateMatchReview).mockReturnValue(
     mutationResult({
       data: reviewData,
       error: reviewError ?? null,
     }) as never,
   );
-  vi.mocked(useCreateMatchAnnotation).mockReturnValue(mutationResult() as never);
-  vi.mocked(useUpdateMatchAnnotation).mockReturnValue(mutationResult() as never);
-  vi.mocked(useDeleteMatchAnnotation).mockReturnValue(mutationResult() as never);
 }
 
 const Inspector = ReviewView.Inspector!;
@@ -152,16 +137,6 @@ describe('AI 点评', () => {
   });
 });
 
-describe('我的注释', () => {
-  it('counts them on the tab and previews them beside the prose', () => {
-    scene();
-    const html = markupView(<ReviewView.Body {...viewProps()} />);
-    expect(html).toContain('R21 的穿墙点可做教学');
-    expect(html).toContain('待处理');
-    expect(html).toContain('已处理');
-  });
-});
-
 describe('the Inspector', () => {
   it('uses the first rule-derived conclusion as default context', () => {
     scene();
@@ -171,12 +146,10 @@ describe('the Inspector', () => {
     expect(html).toContain('首杀指每回合的第一次击杀');
   });
 
-  it('changes its sentence once the address carries an anchor', () => {
-    scene();
-    const html = markupView(
-      <Inspector {...viewProps({ context: { evidence: 'e-kill-sable', round: 21, tick: 149_128 } })} />,
-    );
-    expect(html).toContain('已选中事件');
+  it('shows the empty conclusion state when no opening kill is available', () => {
+    scene({ analysis: ANALYSIS_WITHOUT_INSIGHTS });
+    const html = markupView(<Inspector {...viewProps()} />);
+    expect(html).toContain('这场还推不出结论');
   });
 });
 

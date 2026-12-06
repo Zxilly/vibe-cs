@@ -8,8 +8,8 @@ pub use error::{Result, StorageError};
 pub use repository::{
     ActivityKind, ActivityPage, ActivityQuery, ActivitySource, ActivityState, ActivitySummary,
     AnalysisReplaySource, AnalysisRunClaim, ContentAddressedDemoPut, DemoCatalogIdentity,
-    DemoContentIdentity, DemoContentRecovery, EvidenceAnnotationCreate, ExportJobRecord,
-    LineupDirectoryItem, LineupDirectoryPage, LineupDirectoryQuery, LineupMapItem, LineupMapPage,
+    DemoContentIdentity, DemoContentRecovery, ExportJobRecord, LineupDirectoryItem,
+    LineupDirectoryPage, LineupDirectoryQuery, LineupMapItem, LineupMapPage,
     LineupProjectionCoverage, MatchDownloadClaim, MediaAssetUpdate, MediaProxyCleanupPlan,
     PlayerAggregateStats, PlayerComparisonProjection, PlayerDirectoryPage, PlayerDirectoryQuery,
     PlayerDirectorySort, PlayerHeatmapKind, PlayerHeatmapProjection, PlayerHeatmapQuery,

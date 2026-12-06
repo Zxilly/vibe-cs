@@ -37,8 +37,6 @@ import type {
   AgentSessionQuery,
   AudioAnalysisOptions,
   DemoQuery,
-  EvidenceAnnotationQuery,
-  EvidenceSearchQuery,
   OutputQuery,
 } from '../shared/desktop/dto';
 
@@ -112,7 +110,6 @@ export const QUERY_NAMESPACE = {
   match: 'match',
   history: 'history',
   players: 'players',
-  evidence: 'evidence',
   tasks: 'tasks',
   outputs: 'outputs',
   projects: 'projects',
@@ -230,20 +227,6 @@ export const qk = {
       [QUERY_NAMESPACE.players, DETAIL, steamId, 'maps', page] as const,
     heatmap: (steamId: string, query: PlayerHeatmapQuery) =>
       [QUERY_NAMESPACE.players, DETAIL, steamId, 'heatmap', query] as const,
-  },
-
-  /**
-   * Evidence search and annotations. Written by: annotation create / update /
-   * delete → invalidate `qk.evidence.annotationsAll`. The search index itself
-   * changes only when an analysis completes, which invalidates
-   * `qk.evidence.all`.
-   */
-  evidence: {
-    all: [QUERY_NAMESPACE.evidence] as const,
-    search: (query: EvidenceSearchQuery) => [QUERY_NAMESPACE.evidence, 'search', query] as const,
-    annotationsAll: [QUERY_NAMESPACE.evidence, 'annotations'] as const,
-    annotations: (query: EvidenceAnnotationQuery) =>
-      [QUERY_NAMESPACE.evidence, 'annotations', query] as const,
   },
 
   /**

@@ -10,7 +10,6 @@ Page ownership follows the Figma groups **剪辑模式**, **分析模式**, and 
 | Editing | `editing/delivery` | Finished files and recorded media |
 | Analysis | `analysis/match` | Match overview, rounds, players, duels, utility/economy, replay, highlights and review |
 | Analysis | `analysis/players` | Player directory, comparisons and profile |
-| Analysis | `analysis/evidence` | Cross-match evidence and annotations |
 | Shared | `shared/library` | Demo import, library and Steam match history |
 | Shared | `shared/tasks` | Task center and task detail |
 | Shared | `shared/settings` | Configuration, diagnostics and recovery |

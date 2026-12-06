@@ -759,22 +759,13 @@ function RoundsInspector({ demoId, context, updateContext, addToVideo, collapsed
       } : undefined}
       collapsed={collapsed}
       secondaryActions={
-        <>
-          <Button
-            variant="secondary"
-            size="sm"
-            onClick={() => updateContext({ view: 'replay', round: detail.number, tick: context.tick ?? detail.startTick })}
-          >
-            <Trans>2D 回放</Trans>
-          </Button>
-          <Button
-            variant="secondary"
-            size="sm"
-            onClick={() => updateContext({ view: 'review', round: detail.number, tab: 'annotations' })}
-          >
-            <Trans>全部注释</Trans>
-          </Button>
-        </>
+        <Button
+          variant="secondary"
+          size="sm"
+          onClick={() => updateContext({ view: 'replay', round: detail.number, tick: context.tick ?? detail.startTick })}
+        >
+          <Trans>2D 回放</Trans>
+        </Button>
       }
     >
       <RoundInspectorBody

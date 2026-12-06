@@ -44,7 +44,6 @@ describe('the nav table mirrors Frame.dc.html', () => {
       'home',
       'library',
       'players',
-      'evidence',
       'projects',
       'outputs',
       'settings',
@@ -53,7 +52,6 @@ describe('the nav table mirrors Frame.dc.html', () => {
       '/',
       '/library',
       '/players',
-      '/evidence',
       '/projects',
       '/delivery?view=outputs',
       '/settings',
@@ -72,7 +70,7 @@ describe('the nav table mirrors Frame.dc.html', () => {
       'home', 'library', 'projects', 'outputs',
     ]);
     expect(shellNavGroups('analysis').flatMap((group) => group.items).map((item) => item.id)).toEqual([
-      'library', 'players', 'evidence',
+      'library', 'players',
     ]);
   });
 });
@@ -83,7 +81,6 @@ describe('workspaceModeForPath', () => {
     expect(workspaceModeForPath('/projects/p-1')).toBe('edit');
     expect(workspaceModeForPath('/delivery')).toBe('edit');
     expect(workspaceModeForPath('/players/kael')).toBe('analysis');
-    expect(workspaceModeForPath('/evidence')).toBe('analysis');
   });
 
   it('leaves shared library and settings routes in the chosen mode', () => {

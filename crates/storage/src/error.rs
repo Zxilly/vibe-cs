@@ -9,8 +9,6 @@ pub enum StorageError {
     Serialization(#[from] serde_json::Error),
     #[error("stored domain data is invalid: {0}")]
     Domain(#[from] vibe_cs_domain::DomainError),
-    #[error("evidence search projection is invalid: {0}")]
-    EvidenceProjection(String),
     #[error("activity projection is invalid: {0}")]
     ActivityProjection(String),
     #[error("player match projection is invalid: {0}")]
@@ -64,7 +62,6 @@ impl StorageError {
             | Self::LockPoisoned
             | Self::Serialization(_)
             | Self::Domain(_)
-            | Self::EvidenceProjection(_)
             | Self::ActivityProjection(_)
             | Self::PlayerProjection(_)
             | Self::LineupProjection(_)

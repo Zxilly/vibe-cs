@@ -307,27 +307,6 @@ describe('desktop command client', () => {
     });
   });
 
-  it('sends a deterministic cross-match evidence query through the local dispatcher', async () => {
-    invokeMock.mockResolvedValue({ items: [], total: 0, page: 1, page_size: 50, availability: {} });
-
-    await commands.searchEvidence({
-      q: ' FalleN ',
-      event_family: 'kill',
-      player: '76561198000000001',
-      headshot: false,
-      round: 20,
-      page: 1,
-      page_size: 50,
-    });
-
-    expect(invokeMock).toHaveBeenCalledWith('desktop_call', {
-      call: {
-        method: 'get',
-        path: '/evidence/search?q=FalleN&event_family=kill&player=76561198000000001&headshot=false&round=20&page=1&page_size=50',
-      },
-    });
-  });
-
   it('sends the exact scanned-directory player sort before pagination', async () => {
     invokeMock.mockResolvedValue({
       items: [], total: 0, page: 2, page_size: 24,
@@ -529,51 +508,6 @@ describe('desktop command client', () => {
       '76561198000000001',
       { page: 1, page_size: 20 },
     )).rejects.toThrow(/current contract/i);
-  });
-
-  it('persists annotations against an exact canonical evidence locator', async () => {
-    invokeMock.mockResolvedValue({ id: 'annotation-1' });
-
-    await commands.createEvidenceAnnotation({
-      demo_id: 'demo-1',
-      evidence_id: 'demo:demo-1/event:kill-7',
-      round: 7,
-      tick: 42_000,
-      body: 'Hold the crossfire',
-      tags: ['retake'],
-    });
-
-    expect(invokeMock).toHaveBeenCalledWith('desktop_call', {
-      call: {
-        method: 'post',
-        path: '/evidence/annotations',
-        body: {
-          demo_id: 'demo-1', evidence_id: 'demo:demo-1/event:kill-7',
-          round: 7, tick: 42_000, body: 'Hold the crossfire', tags: ['retake'],
-        },
-      },
-    });
-  });
-
-  it('sends the current annotation filters through one server-side page request', async () => {
-    invokeMock.mockResolvedValue({ items: [], total: 0, page: 2, page_size: 25 });
-
-    await commands.listEvidenceAnnotations({
-      q: '  late retake  ',
-      tag: ' Utility ',
-      demo_id: 'demo-1',
-      evidence_id: ' demo:demo-1/event:kill-7 ',
-      state: 'resolved',
-      page: 2,
-      page_size: 25,
-    });
-
-    expect(invokeMock).toHaveBeenCalledWith('desktop_call', {
-      call: {
-        method: 'get',
-        path: '/evidence/annotations?q=late+retake&tag=Utility&demo_id=demo-1&evidence_id=demo%3Ademo-1%2Fevent%3Akill-7&state=resolved&page=2&page_size=25',
-      },
-    });
   });
 
   it('restores persisted active Match History downloads through the local dispatcher', async () => {

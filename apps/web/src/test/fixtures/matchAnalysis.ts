@@ -20,11 +20,9 @@
  */
 
 import type {
-  EvidenceAnnotation,
   HeatPointRecord,
   LlmReviewResult,
   ReplayMotion,
-  Paginated,
   RadarOverviewRecord,
   ReplayFrameRecord,
   ReplayPayload,
@@ -346,34 +344,6 @@ export const RADAR: RadarOverviewRecord = {
 };
 
 /* ── review ──────────────────────────────────────────────────────────────── */
-
-function annotation(
-  id: string,
-  body: string,
-  state: EvidenceAnnotation['review_state'],
-): EvidenceAnnotation {
-  return {
-    id,
-    demo_id: DEMO_ID,
-    demo_display_name: 'Aurora vs Meridian',
-    map_name: 'de_mirage',
-    evidence_id: 'e-kill-sable',
-    round: 21,
-    tick: 149_128,
-    body,
-    tags: [],
-    review_state: state,
-    created_at: '2026-08-15T10:00:00.000Z',
-    updated_at: '2026-08-15T10:00:00.000Z',
-  };
-}
-
-export const ANNOTATIONS: Paginated<EvidenceAnnotation> = {
-  items: [annotation('a-1', 'R21 的穿墙点可做教学', 'open'), annotation('a-2', 'R19 Rhea 的站位要改', 'resolved')],
-  total: 2,
-  page: 1,
-  page_size: 20,
-};
 
 export const REVIEW_RESULT: LlmReviewResult = {
   demo_id: DEMO_ID,

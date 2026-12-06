@@ -55,7 +55,6 @@ describe('PAGE_COMMANDS', () => {
       '/library',
       '/library?view=steam',
       '/players',
-      '/evidence',
       '/projects',
       '/projects/new',
       '/delivery?view=outputs',

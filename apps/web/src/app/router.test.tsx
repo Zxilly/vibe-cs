@@ -33,7 +33,7 @@ describe('application routes', () => {
   });
 
   it('declares the current destinations and one catch-all inside the shell', () => {
-    expect(ROUTE_PATHS).toHaveLength(14);
+    expect(ROUTE_PATHS).toHaveLength(13);
 
     const shell = appRoutes.find((route) => route.id === 'app-shell');
     expect(shell?.children?.some((child) => child.id === 'not-found')).toBe(true);

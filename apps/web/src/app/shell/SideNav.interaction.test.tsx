@@ -80,15 +80,15 @@ describe('collapsing and expanding the rail', () => {
 describe('the collapsed rail flyout', () => {
   it('floats the group heading and the label out on hover', () => {
     const { container, queryByText } = mount({ collapsed: true, mode: 'analysis' });
-    const evidence = container.querySelector('[data-nav-item="evidence"]') as HTMLElement;
-    const item = evidence.closest('li') as HTMLElement;
+    const players = container.querySelector('[data-nav-item="players"]') as HTMLElement;
+    const item = players.closest('li') as HTMLElement;
 
     expect(container.querySelector('[data-nav-flyout]')).toBeNull();
 
     fireEvent.pointerEnter(item);
-    const flyout = container.querySelector('[data-nav-flyout="evidence"]') as HTMLElement;
+    const flyout = container.querySelector('[data-nav-flyout="players"]') as HTMLElement;
     expect(flyout).not.toBeNull();
-    expect(flyout.textContent).toBe('分析证据检索');
+    expect(flyout.textContent).toBe('分析选手目录');
 
     fireEvent.pointerLeave(item);
     expect(container.querySelector('[data-nav-flyout]')).toBeNull();
@@ -125,7 +125,7 @@ describe('the collapsed rail flyout', () => {
   it('keeps every entry named for assistive technology while collapsed', () => {
     const { getByRole } = mount({ collapsed: true, mode: 'analysis' });
 
-    expect(getByRole('link', { name: '证据检索' })).not.toBeNull();
+    expect(getByRole('link', { name: '选手目录' })).not.toBeNull();
     expect(getByRole('link', { name: '设置与诊断' })).not.toBeNull();
   });
 });

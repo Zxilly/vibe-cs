@@ -82,7 +82,7 @@ describe('CommandPalette markup', () => {
 
   it('shows all built-in pages when the query is empty', () => {
     const full = render();
-    expect(full.match(/role="option"/gu) ?? []).toHaveLength(12);
+    expect(full.match(/role="option"/gu) ?? []).toHaveLength(11);
     expect(full).toContain('data-command-id="page.home"');
     expect(full).toContain('data-command-id="page.settings"');
     expect(full).not.toContain('data-command-expand=');
@@ -95,7 +95,7 @@ describe('CommandPalette markup', () => {
     expect(capped).toContain('data-command-id="page.players"');
     expect(capped).not.toContain('data-command-id="page.settings"');
     expect(capped).toContain('data-command-expand="page"');
-    expect(capped).toContain('还有 8 条');
+    expect(capped).toContain('还有 7 条');
   });
 
   it('draws the header chip and the keyboard hint row from the artboard', () => {

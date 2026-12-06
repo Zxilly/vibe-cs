@@ -135,21 +135,6 @@ export type { DemoMetadataBatchUpdate } from './generated/DemoMetadataBatchUpdat
 export type { PlayerReviewMetadata } from './generated/PlayerReviewMetadata';
 export type { RoundReviewMetadata } from './generated/RoundReviewMetadata';
 
-/* ── evidence search and annotations ──────────────────────────────────────── */
-
-export type { EvidenceEventFamily as EvidenceSearchEventFamily } from './generated/EvidenceEventFamily';
-export type { EvidenceSourceKind as EvidenceSearchSourceKind } from './generated/EvidenceSourceKind';
-export type { EvidenceSearchQuery } from './generated/EvidenceSearchQuery';
-export type { EvidenceSearchItem } from './generated/EvidenceSearchItem';
-export type { EvidenceSearchCapability } from './generated/EvidenceSearchCapability';
-export type { EvidenceSearchAvailability } from './generated/EvidenceSearchAvailability';
-export type { EvidenceSearchPage as EvidenceSearchResponse } from './generated/EvidenceSearchPage';
-export type { EvidenceAnnotationReviewState } from './generated/EvidenceAnnotationReviewState';
-export type { EvidenceAnnotation } from './generated/EvidenceAnnotation';
-export type { CreateEvidenceAnnotation } from './generated/CreateEvidenceAnnotation';
-export type { UpdateEvidenceAnnotation } from './generated/UpdateEvidenceAnnotation';
-export type { EvidenceAnnotationQuery } from './generated/EvidenceAnnotationQuery';
-
 /* ── cosmetics ────────────────────────────────────────────────────────────── */
 
 export type { CosmeticField } from './generated/CosmeticField';

@@ -179,8 +179,8 @@ describe('CommandPalette selection', () => {
       <CommandPalette open onClose={NOOP} navigate={NOOP} limitPerGroup={4} />,
     );
     expect(getAllByRole('option')).toHaveLength(4);
-    fireEvent.click(getByRole('button', { name: /还有 8 条/u }));
-    expect(getAllByRole('option')).toHaveLength(12);
+    fireEvent.click(getByRole('button', { name: /还有 7 条/u }));
+    expect(getAllByRole('option')).toHaveLength(11);
     expect(document.activeElement).toBe(searchBox(getByRole));
   });
 

@@ -16,7 +16,6 @@ import { describe, expect, it } from 'vitest';
 
 import { renderMarkup } from '../render';
 import { DeliveryPage } from '../../pages/editing/delivery/DeliveryPage';
-import { EvidencePage } from '../../pages/analysis/evidence/EvidencePage';
 import { LibraryPage } from '../../pages/shared/library/LibraryPage';
 import { MatchWorkspacePage } from '../../pages/analysis/match/MatchWorkspacePage';
 import { MATCH_VIEW_IDS } from '../../pages/analysis/match/viewContract';
@@ -41,11 +40,6 @@ describe('the §7 queries', () => {
     expect(at('/library', '/library', <LibraryPage />)).toContain('表格视图');
     expect(at('/library', '/library?view=card', <LibraryPage />)).toContain('卡片视图');
     expect(at('/library', '/library?view=grid', <LibraryPage />)).toContain('表格视图');
-  });
-
-  it('/evidence?view=evidence|annotations', () => {
-    expect(at('/evidence', '/evidence?view=annotations', <EvidencePage />)).toContain('注释');
-    expect(at('/evidence', '/evidence', <EvidencePage />)).toContain('证据检索');
   });
 
   it('separates shared tasks from finished files', () => {

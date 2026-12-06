@@ -298,65 +298,6 @@ const CURRENT_SCHEMA: &str = r"
         FOREIGN KEY (demo_id) REFERENCES demos(id) ON DELETE CASCADE
     );
 
-    CREATE TABLE evidence_search_items (
-        evidence_id TEXT PRIMARY KEY NOT NULL,
-        demo_id TEXT NOT NULL,
-        source_kind TEXT NOT NULL CHECK(source_kind IN ('event', 'highlight')),
-        source_id TEXT NOT NULL,
-        event_family TEXT,
-        event_type TEXT NOT NULL,
-        map_name TEXT NOT NULL,
-        map_key TEXT NOT NULL,
-        round INTEGER NOT NULL CHECK(round >= 0),
-        tick INTEGER NOT NULL CHECK(tick >= 0),
-        end_tick INTEGER NOT NULL CHECK(end_tick >= tick),
-        actor_id TEXT,
-        actor_name TEXT,
-        actor_id_key TEXT,
-        actor_name_key TEXT,
-        target_id TEXT,
-        target_name TEXT,
-        target_id_key TEXT,
-        target_name_key TEXT,
-        actor_x REAL,
-        actor_y REAL,
-        actor_z REAL,
-        target_x REAL,
-        target_y REAL,
-        target_z REAL,
-        weapon TEXT,
-        weapon_key TEXT,
-        headshot INTEGER CHECK(headshot IS NULL OR headshot IN (0, 1)),
-        penetrated INTEGER CHECK(penetrated IS NULL OR penetrated IN (0, 1)),
-        attributes_json TEXT NOT NULL,
-        search_text TEXT NOT NULL,
-        FOREIGN KEY (demo_id) REFERENCES analyses(demo_id) ON DELETE CASCADE,
-        UNIQUE(demo_id, source_kind, source_id),
-        CHECK((actor_x IS NULL AND actor_y IS NULL AND actor_z IS NULL)
-           OR (actor_x IS NOT NULL AND actor_y IS NOT NULL AND actor_z IS NOT NULL)),
-        CHECK((target_x IS NULL AND target_y IS NULL AND target_z IS NULL)
-           OR (target_x IS NOT NULL AND target_y IS NOT NULL AND target_z IS NOT NULL))
-    );
-
-    CREATE TABLE evidence_search_victims (
-        evidence_id TEXT NOT NULL,
-        position INTEGER NOT NULL CHECK(position >= 0),
-        victim_id TEXT NOT NULL,
-        victim_name TEXT,
-        victim_id_key TEXT NOT NULL,
-        victim_name_key TEXT,
-        PRIMARY KEY(evidence_id, position),
-        FOREIGN KEY (evidence_id) REFERENCES evidence_search_items(evidence_id)
-            ON DELETE CASCADE
-    );
-
-    CREATE TABLE evidence_search_projection_state (
-        demo_id TEXT PRIMARY KEY NOT NULL,
-        analysis_updated_at TEXT NOT NULL,
-        indexed_items INTEGER NOT NULL CHECK(indexed_items >= 0),
-        FOREIGN KEY (demo_id) REFERENCES analyses(demo_id) ON DELETE CASCADE
-    );
-
     CREATE TABLE player_match_items (
         demo_id TEXT NOT NULL,
         steam_id TEXT NOT NULL,
@@ -418,19 +359,6 @@ const CURRENT_SCHEMA: &str = r"
             ON DELETE CASCADE,
         FOREIGN KEY (demo_id, steam_id) REFERENCES player_match_items(demo_id, steam_id)
             ON DELETE CASCADE
-    );
-
-    CREATE TABLE evidence_annotations (
-        id TEXT PRIMARY KEY NOT NULL,
-        demo_id TEXT NOT NULL,
-        evidence_id TEXT NOT NULL,
-        round INTEGER NOT NULL CHECK(round >= 1),
-        tick INTEGER NOT NULL CHECK(tick >= 0),
-        review_state TEXT NOT NULL CHECK(review_state IN ('open', 'resolved')),
-        created_at TEXT NOT NULL,
-        updated_at TEXT NOT NULL,
-        document_json TEXT NOT NULL,
-        FOREIGN KEY (demo_id) REFERENCES demos(id) ON DELETE CASCADE
     );
 
     CREATE TABLE agent_sessions (
@@ -497,26 +425,6 @@ const CURRENT_SCHEMA: &str = r"
     CREATE INDEX cosmetic_plans_demo_idx ON cosmetic_plans(demo_id, updated_at DESC);
     CREATE UNIQUE INDEX demos_content_sha256_unique
         ON demos(content_sha256) WHERE content_sha256 IS NOT NULL;
-    CREATE INDEX evidence_search_demo_idx
-        ON evidence_search_items(demo_id, round, tick);
-    CREATE INDEX evidence_search_family_idx
-        ON evidence_search_items(event_family, tick);
-    CREATE INDEX evidence_search_actor_idx
-        ON evidence_search_items(actor_id_key, actor_name_key);
-    CREATE INDEX evidence_search_target_idx
-        ON evidence_search_items(target_id_key, target_name_key);
-    CREATE INDEX evidence_search_weapon_idx ON evidence_search_items(weapon_key);
-    CREATE INDEX evidence_search_map_idx ON evidence_search_items(map_key);
-    CREATE INDEX evidence_search_player_kills_idx
-        ON evidence_search_items(map_name, event_type, actor_id);
-    CREATE INDEX evidence_search_player_deaths_idx
-        ON evidence_search_items(map_name, event_type, target_id);
-    CREATE INDEX evidence_search_victim_idx
-        ON evidence_search_victims(victim_id_key, victim_name_key);
-    CREATE INDEX evidence_annotations_evidence_idx
-        ON evidence_annotations(evidence_id, updated_at DESC);
-    CREATE INDEX evidence_annotations_demo_idx
-        ON evidence_annotations(demo_id, updated_at DESC);
     CREATE INDEX player_match_player_idx
         ON player_match_items(steam_id, demo_id);
     CREATE INDEX player_match_name_idx

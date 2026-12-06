@@ -44,9 +44,6 @@ export type DesktopClient = Pick<
   | 'listPlayerMatches'
   | 'listPlayerMaps'
   | 'getPlayerHeatmap'
-  // evidence
-  | 'searchEvidence'
-  | 'listEvidenceAnnotations'
   // tasks
   | 'listActivities'
   | 'getActivity'
@@ -127,8 +124,7 @@ export type DesktopClient = Pick<
   | 'analyzeAudioAsset'
   /* ── match workspace (data/match.ts) ──
      Added in phase 3c. `getAnalysis` is the one read all nine §7 views share;
-     the rest are the reads a single view needs, plus the three annotation
-     writes §10.4 gap 16 left disabled once this `Pick` was widened. */
+     the rest are the reads a single view needs. */
   | 'getAnalysis'
   | 'getHeatmap'
   | 'getRadarOverview'
@@ -137,9 +133,6 @@ export type DesktopClient = Pick<
   | 'getAnalysisRunReplayBinary'
   | 'getRoundReviewMetadata'
   | 'updateRoundReviewMetadata'
-  | 'createEvidenceAnnotation'
-  | 'updateEvidenceAnnotation'
-  | 'deleteEvidenceAnnotation'
   | 'reviewDemo'
   /* ── Agent sessions (data/sessions.ts) ──
      Added in phase 3e. These are the §4.6 contract routes, which landed on the

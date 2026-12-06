@@ -3,9 +3,9 @@ use std::collections::HashSet;
 use chrono::{DateTime, Utc};
 use rusqlite::{Connection, OptionalExtension as _, Transaction, params};
 use uuid::Uuid;
-use vibe_cs_domain::{DomainError, MatchAnalysis};
+use vibe_cs_domain::{DomainError, EventKind, MatchAnalysis, TimelineEvent};
 
-use super::{Storage, row_u64, sql_u64};
+use super::{Storage, decode, row_u64, sql_u64};
 use crate::{Result, StorageError};
 
 const MAXIMUM_PLAYER_MATCH_PAGE: u32 = 10_000;
@@ -27,29 +27,6 @@ macro_rules! valid_player_projections_cte {
              AND state.projected_players = (\
                  SELECT COUNT(*) FROM player_match_items AS counted \
                   WHERE counted.demo_id = analysis.demo_id\
-             )\
-)"
-    };
-}
-
-macro_rules! valid_player_heatmap_projections_cte {
-    () => {
-        "valid_player_heatmap_projections AS (\
-    SELECT analysis.demo_id \
-      FROM analyses AS analysis \
-      INNER JOIN player_match_projection_state AS player_state \
-              ON player_state.demo_id = analysis.demo_id \
-             AND player_state.analysis_updated_at = analysis.updated_at \
-             AND player_state.projected_players = (\
-                 SELECT COUNT(*) FROM player_match_items AS counted_player \
-                  WHERE counted_player.demo_id = analysis.demo_id\
-             ) \
-      INNER JOIN evidence_search_projection_state AS evidence_state \
-              ON evidence_state.demo_id = analysis.demo_id \
-             AND evidence_state.analysis_updated_at = analysis.updated_at \
-             AND evidence_state.indexed_items = (\
-                 SELECT COUNT(*) FROM evidence_search_items AS counted_evidence \
-                  WHERE counted_evidence.demo_id = analysis.demo_id\
              )\
 )"
     };
@@ -223,37 +200,17 @@ const PLAYER_PROJECTION_COVERAGE_SQL: &str = concat!(
     (SELECT COUNT(*) FROM analyses)"
 );
 
-const PLAYER_HEATMAP_CTE: &str = concat!(
+const PLAYER_HEATMAP_ANALYSES_SQL: &str = concat!(
     "WITH ",
-    valid_player_heatmap_projections_cte!(),
-    ", points AS (\
-        SELECT item.demo_id, item.evidence_id, item.round, item.tick, \
-               'kills' AS kind, item.actor_x AS x, item.actor_y AS y, item.actor_z AS z \
-          FROM evidence_search_items AS item \
-          INNER JOIN valid_player_heatmap_projections AS projection \
-                  ON projection.demo_id = item.demo_id \
-         WHERE item.source_kind = 'event' AND item.event_type = 'kill' \
-           AND item.actor_id = ?1 AND item.map_name = ?2 \
-           AND item.actor_x IS NOT NULL \
-        UNION ALL \
-        SELECT item.demo_id, item.evidence_id, item.round, item.tick, \
-               'deaths' AS kind, item.target_x AS x, item.target_y AS y, item.target_z AS z \
-          FROM evidence_search_items AS item \
-          INNER JOIN valid_player_heatmap_projections AS projection \
-                  ON projection.demo_id = item.demo_id \
-         WHERE item.source_kind = 'event' AND item.event_type = 'kill' \
-           AND item.target_id = ?1 AND item.map_name = ?2 \
-           AND item.target_x IS NOT NULL\
-    ), filtered_points AS (\
-        SELECT * FROM points WHERE ?3 = 'all' OR kind = ?3\
-    )"
-);
-
-const PLAYER_HEATMAP_COVERAGE_SQL: &str = concat!(
-    "WITH ",
-    valid_player_heatmap_projections_cte!(),
-    " SELECT (SELECT COUNT(*) FROM valid_player_heatmap_projections), \
-             (SELECT COUNT(*) FROM analyses)"
+    valid_player_projections_cte!(),
+    " SELECT analysis.document_json \
+        FROM player_match_items AS item \
+        INNER JOIN valid_player_projections AS projection ON projection.demo_id = item.demo_id \
+        INNER JOIN analyses AS analysis ON analysis.demo_id = item.demo_id \
+        INNER JOIN demos AS demo ON demo.id = item.demo_id \
+       WHERE item.steam_id = ?1 \
+         AND demo.map_name = ?2 \
+       ORDER BY item.demo_id ASC"
 );
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -400,16 +357,6 @@ pub enum PlayerHeatmapKind {
     All,
     Kills,
     Deaths,
-}
-
-impl PlayerHeatmapKind {
-    const fn as_sql(self) -> &'static str {
-        match self {
-            Self::All => "all",
-            Self::Kills => "kills",
-            Self::Deaths => "deaths",
-        }
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -581,38 +528,46 @@ impl Storage {
         validate_steam_id(&query.steam_id)?;
         let map_name = bounded_text(&query.map_name, 128)
             .ok_or_else(|| StorageError::PlayerProjection("invalid heatmap map name".to_owned()))?;
-        let kind = query.kind.as_sql();
+        let kind = query.kind;
         self.run(move |connection| {
             let transaction = connection.transaction()?;
-            let coverage = player_heatmap_coverage(&transaction)?;
-            let count_sql = format!("{PLAYER_HEATMAP_CTE} SELECT COUNT(*) FROM filtered_points");
-            let total = transaction.query_row(
-                &count_sql,
-                params![query.steam_id, map_name, kind],
-                |row| row_u64(row, 0),
-            )?;
-            let complete = total <= MAXIMUM_PLAYER_HEATMAP_POINTS;
-            let points = if complete {
-                let points_sql = format!(
-                    "{PLAYER_HEATMAP_CTE} \
-                     SELECT demo_id, evidence_id, round, tick, kind, x, y, z \
-                       FROM filtered_points \
-                      ORDER BY CASE kind WHEN 'kills' THEN 0 ELSE 1 END, \
-                               demo_id ASC, evidence_id ASC"
+            let coverage = player_projection_coverage(&transaction)?;
+            let mut statement = transaction.prepare(PLAYER_HEATMAP_ANALYSES_SQL)?;
+            let mut rows = statement.query(params![query.steam_id, map_name])?;
+            let mut points = Vec::new();
+            let mut total = 0_u64;
+            while let Some(row) = rows.next()? {
+                let analysis: MatchAnalysis = decode(&row.get::<_, String>(0)?)?;
+                if analysis.map_name != map_name {
+                    continue;
+                }
+                collect_player_heatmap_points(
+                    &analysis,
+                    &query.steam_id,
+                    kind,
+                    &mut points,
+                    &mut total,
                 );
-                let mut statement = transaction.prepare(&points_sql)?;
-                let points = statement
-                    .query_map(
-                        params![query.steam_id, map_name, kind],
-                        projected_player_heat_point,
-                    )?
-                    .collect::<rusqlite::Result<Vec<_>>>()?;
-                drop(statement);
-                points
-            } else {
-                Vec::new()
-            };
+            }
+            drop(rows);
+            drop(statement);
             transaction.commit()?;
+            let complete = total <= MAXIMUM_PLAYER_HEATMAP_POINTS;
+            if complete {
+                points.sort_by(|left, right| {
+                    let kind_rank = |value: PlayerHeatmapKind| match value {
+                        PlayerHeatmapKind::Kills => 0_u8,
+                        PlayerHeatmapKind::Deaths => 1_u8,
+                        PlayerHeatmapKind::All => 2_u8,
+                    };
+                    kind_rank(left.kind)
+                        .cmp(&kind_rank(right.kind))
+                        .then_with(|| left.demo_id.to_string().cmp(&right.demo_id.to_string()))
+                        .then_with(|| left.evidence_id.cmp(&right.evidence_id))
+                });
+            } else {
+                points.clear();
+            }
             Ok(PlayerHeatmapProjection {
                 steam_id: query.steam_id,
                 map_name,
@@ -873,16 +828,98 @@ fn player_projection_coverage(connection: &Connection) -> Result<PlayerProjectio
     })
 }
 
-fn player_heatmap_coverage(connection: &Connection) -> Result<PlayerProjectionCoverage> {
-    let (projected_demos, total_analyses) =
-        connection.query_row(PLAYER_HEATMAP_COVERAGE_SQL, [], |row| {
-            Ok((row_u64(row, 0)?, row_u64(row, 1)?))
-        })?;
-    Ok(PlayerProjectionCoverage {
-        projected_demos,
-        total_analyses,
-        projection_complete: projected_demos == total_analyses,
+fn collect_player_heatmap_points(
+    analysis: &MatchAnalysis,
+    steam_id: &str,
+    filter: PlayerHeatmapKind,
+    points: &mut Vec<ProjectedPlayerHeatPoint>,
+    total: &mut u64,
+) {
+    let include_kills = matches!(filter, PlayerHeatmapKind::All | PlayerHeatmapKind::Kills);
+    let include_deaths = matches!(filter, PlayerHeatmapKind::All | PlayerHeatmapKind::Deaths);
+    for round in &analysis.rounds {
+        for event in &round.events {
+            if event.kind != EventKind::Kill {
+                continue;
+            }
+            if include_kills
+                && event.actor.as_deref() == Some(steam_id)
+                && let Some(position) = kill_detail_position(event, "attacker")
+            {
+                *total = total.saturating_add(1);
+                if *total <= MAXIMUM_PLAYER_HEATMAP_POINTS {
+                    points.push(make_player_heat_point(
+                        analysis.demo_id,
+                        round.number,
+                        event,
+                        PlayerHeatmapKind::Kills,
+                        position,
+                    ));
+                }
+            }
+            if include_deaths
+                && event.target.as_deref() == Some(steam_id)
+                && let Some(position) = kill_victim_position(event)
+            {
+                *total = total.saturating_add(1);
+                if *total <= MAXIMUM_PLAYER_HEATMAP_POINTS {
+                    points.push(make_player_heat_point(
+                        analysis.demo_id,
+                        round.number,
+                        event,
+                        PlayerHeatmapKind::Deaths,
+                        position,
+                    ));
+                }
+            }
+        }
+    }
+}
+
+fn make_player_heat_point(
+    demo_id: Uuid,
+    round: u32,
+    event: &TimelineEvent,
+    kind: PlayerHeatmapKind,
+    position: [f64; 3],
+) -> ProjectedPlayerHeatPoint {
+    #[allow(clippy::cast_possible_truncation)]
+    let floor = (position[2] / 256.0)
+        .floor()
+        .clamp(f64::from(i32::MIN), f64::from(i32::MAX)) as i32;
+    ProjectedPlayerHeatPoint {
+        demo_id,
+        evidence_id: format!("demo:{demo_id}/event:{}", event.id),
+        round,
+        tick: event.tick,
+        kind,
+        x: position[0],
+        y: position[1],
+        floor,
+    }
+}
+
+fn kill_victim_position(event: &TimelineEvent) -> Option<[f64; 3]> {
+    kill_detail_position(event, "user").or_else(|| {
+        let has_attacker_position = ["attacker_X", "attacker_Y", "attacker_Z"]
+            .into_iter()
+            .any(|key| event.detail.get(key).is_some());
+        (!has_attacker_position)
+            .then_some(event.position)
+            .flatten()
+            .filter(|position| position.iter().all(|coordinate| coordinate.is_finite()))
     })
+}
+
+fn kill_detail_position(event: &TimelineEvent, role: &str) -> Option<[f64; 3]> {
+    let coordinate = |axis: char| {
+        event
+            .detail
+            .get(format!("{role}_{axis}"))
+            .and_then(serde_json::Value::as_f64)
+            .filter(|value| value.is_finite())
+    };
+    Some([coordinate('X')?, coordinate('Y')?, coordinate('Z')?])
 }
 
 fn projected_player_match(row: &rusqlite::Row<'_>) -> rusqlite::Result<ProjectedPlayerMatch> {
@@ -917,38 +954,6 @@ fn projected_player_map(row: &rusqlite::Row<'_>) -> rusqlite::Result<ProjectedPl
             average_adr: row.get(7)?,
             average_kill_death_ratio: row.get(8)?,
         },
-    })
-}
-
-fn projected_player_heat_point(
-    row: &rusqlite::Row<'_>,
-) -> rusqlite::Result<ProjectedPlayerHeatPoint> {
-    let demo_id = row.get::<_, String>(0)?;
-    let kind = match row.get::<_, String>(4)?.as_str() {
-        "kills" => PlayerHeatmapKind::Kills,
-        "deaths" => PlayerHeatmapKind::Deaths,
-        value => {
-            return Err(rusqlite::Error::FromSqlConversionFailure(
-                4,
-                rusqlite::types::Type::Text,
-                format!("invalid player heatmap kind {value}").into(),
-            ));
-        }
-    };
-    let z = row.get::<_, f64>(7)?;
-    #[allow(clippy::cast_possible_truncation)]
-    let floor = (z / 256.0)
-        .floor()
-        .clamp(f64::from(i32::MIN), f64::from(i32::MAX)) as i32;
-    Ok(ProjectedPlayerHeatPoint {
-        demo_id: parse_uuid(&demo_id, 0)?,
-        evidence_id: row.get(1)?,
-        round: row_u32(row, 2)?,
-        tick: row_u64(row, 3)?,
-        kind,
-        x: row.get(5)?,
-        y: row.get(6)?,
-        floor,
     })
 }
 

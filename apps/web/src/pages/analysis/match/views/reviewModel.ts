@@ -340,24 +340,6 @@ export function resolveCitations(
   });
 }
 
-/* ── annotations ─────────────────────────────────────────────────────────── */
-
-export interface AnnotationTally {
-  readonly total: number;
-  readonly open: number;
-  readonly resolved: number;
-}
-
-/** 「我的注释 3」 — and the split the artboard's two tags imply. */
-export function annotationTally(
-  rows: readonly { readonly review_state: 'open' | 'resolved' }[] | undefined,
-): AnnotationTally {
-  if (rows === undefined) return { total: 0, open: 0, resolved: 0 };
-  let open = 0;
-  for (const row of rows) if (row.review_state === 'open') open += 1;
-  return { total: rows.length, open, resolved: rows.length - open };
-}
-
 /* ── shared ──────────────────────────────────────────────────────────────── */
 
 /**

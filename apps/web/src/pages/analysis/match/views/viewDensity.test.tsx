@@ -24,12 +24,8 @@ import { describe, expect, it, vi } from 'vitest';
 
 import type * as MatchData from '../../../../data/match';
 import {
-  useCreateMatchAnnotation,
-  useDeleteMatchAnnotation,
   useGenerateMatchReview,
   useMatchAnalysis,
-  useMatchAnnotations,
-  useUpdateMatchAnnotation,
 } from '../../../../data/match';
 import { DEFAULT_HEAT_GRID_SIZE, binWorldSamples, resolveMapCalibration } from '../../../../domain/map';
 import {
@@ -43,7 +39,7 @@ import { HighlightsView } from './HighlightsView';
 import { ReplayCanvas } from '../../../../domain/map/ReplayCanvas';
 import { ReviewView } from './ReviewView';
 import { PATH_SAMPLE_LIMIT, buildPlayerTracks, playerMarkers } from '../../../../domain/map/replayModel';
-import { ANALYSIS, ANALYSIS_WITHOUT_INSIGHTS, ANNOTATIONS, HIGHLIGHTS } from '../../../../test/fixtures/matchAnalysis';
+import { ANALYSIS, ANALYSIS_WITHOUT_INSIGHTS, HIGHLIGHTS } from '../../../../test/fixtures/matchAnalysis';
 import { markupView, mutationResult, queryResult, viewProps } from './test/renderView';
 
 vi.mock('../../../../data/match', async (importOriginal) => {
@@ -51,11 +47,7 @@ vi.mock('../../../../data/match', async (importOriginal) => {
   return {
     ...actual,
     useMatchAnalysis: vi.fn(),
-    useMatchAnnotations: vi.fn(),
     useGenerateMatchReview: vi.fn(),
-    useCreateMatchAnnotation: vi.fn(),
-    useUpdateMatchAnnotation: vi.fn(),
-    useDeleteMatchAnnotation: vi.fn(),
   };
 });
 
@@ -190,11 +182,7 @@ describe('density · 高光 with a full match of candidates', () => {
 describe('density · Review with every capability refused', () => {
   it('gives each column its own scroll so the header cannot be pushed off', () => {
     vi.mocked(useMatchAnalysis).mockReturnValue(queryResult(ANALYSIS_WITHOUT_INSIGHTS) as never);
-    vi.mocked(useMatchAnnotations).mockReturnValue(queryResult(ANNOTATIONS) as never);
     vi.mocked(useGenerateMatchReview).mockReturnValue(mutationResult() as never);
-    vi.mocked(useCreateMatchAnnotation).mockReturnValue(mutationResult() as never);
-    vi.mocked(useUpdateMatchAnnotation).mockReturnValue(mutationResult() as never);
-    vi.mocked(useDeleteMatchAnnotation).mockReturnValue(mutationResult() as never);
 
     const html = markupView(<ReviewView.Body {...viewProps()} />);
     expect(html.split('data-insight-gap=').length - 1).toBe(6);

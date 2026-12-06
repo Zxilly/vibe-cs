@@ -209,10 +209,9 @@ export function highlightPage<T>(
 /**
  * The row the address points at.
  *
- * A highlight is addressed as 「its round, at its first tick」 rather than
- * through `?evidence=`: §4.4 gives `evidence` the meaning
- * `EvidenceSearchItem.evidence_id`, and a highlight id is a different
- * namespace. Round plus start tick is already in the address, already survives
+ * A highlight is addressed as 「its round, at its first tick」 (or via
+ * `?highlight=`) rather than through `?evidence=`, which addresses timeline
+ * events. Round plus start tick is already in the address, already survives
  * a copy, and is what every other view means by 「定位」.
  */
 export function currentHighlightId(

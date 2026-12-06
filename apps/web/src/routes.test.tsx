@@ -18,7 +18,6 @@ const pageRouteIds = [
   'library',
   'players',
   'player-profile',
-  'evidence',
   'match',
   'projects',
   'project-workspace',

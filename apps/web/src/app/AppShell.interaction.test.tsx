@@ -67,7 +67,6 @@ function shellRouter(initial = '/library', client?: DesktopClientStub) {
           { index: true, element: <span data-page="home">工作台内容</span> },
           { path: 'library', element: <span data-page="library">资料库内容</span> },
           { path: 'players', element: <span data-page="players">玩家内容</span> },
-          { path: 'evidence', element: <span data-page="evidence">证据内容</span> },
           { path: 'tasks', element: <span data-page="tasks">任务内容</span> },
           { path: 'settings', element: <span data-page="settings">设置内容</span> },
           { path: 'projects/:projectId', element: <span data-page="project">作品内容</span> },
@@ -394,7 +393,7 @@ describe('AppShell — work modes', () => {
     fireEvent.click(getByRole('menuitemradio', { name: /^分析模式/u }));
 
     await waitFor(() => expect(router.state.location.pathname).toBe('/library'));
-    expect(rail()).toEqual(['library', 'players', 'evidence', 'settings']);
+    expect(rail()).toEqual(['library', 'players', 'settings']);
 
     fireEvent.pointerDown(getByRole('button', { name: /切换工作模式/u }), {
       button: 0,
@@ -425,7 +424,7 @@ describe('AppShell — work modes', () => {
     const links = () => [...container.querySelectorAll('[data-shell-nav] [data-nav-item]')];
     const originalLinks = links();
 
-    for (const destination of ['evidence', 'library', 'settings', 'players']) {
+    for (const destination of ['library', 'settings', 'players']) {
       fireEvent.click(container.querySelector(`[data-nav-item="${destination}"]`) as HTMLElement);
       await waitFor(() => expect(router.state.location.pathname).toBe(`/${destination}`));
       expect(useShellStore.getState().mode).toBe('analysis');

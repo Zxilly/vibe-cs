@@ -7256,6 +7256,7 @@ dependencies = [
  "vibe-cs-agent",
  "vibe-cs-application",
  "vibe-cs-domain",
+ "vibe-cs-hlae",
  "vibe-cs-runtime",
  "vibe-cs-storage",
 ]

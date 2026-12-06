@@ -45,7 +45,6 @@ import { Badge, Button, cn } from '../../../design/primitives';
 import {
   useExportDiagnostics,
   useHlaeStatus,
-  usePrepareManagedHlae,
   useQuickCheck,
   useRuntimeState,
 } from '../../../data/config';
@@ -61,7 +60,6 @@ export function AdvancedSection() {
   const runtime = useRuntimeState();
   const checks = useQuickCheck();
   const hlae = useHlaeStatus();
-  const prepareHlae = usePrepareManagedHlae();
   const exportDiagnostics = useExportDiagnostics();
   const revealPath = useRevealPath();
   const shellAction = useNativeShellAction();
@@ -198,7 +196,7 @@ export function AdvancedSection() {
         id="capture"
         layout="stacked"
         title={<Trans>采集组件</Trans>}
-        description={<Trans>安装和检查录制所需组件。</Trans>}
+        description={<Trans>内置录制组件的版本与校验状态。</Trans>}
       >
         {hlaeError !== null ? (
           <Alert variant="danger" action={{ label: <Trans>重试</Trans>, onAction: () => void hlae.refetch() }}>
@@ -222,9 +220,16 @@ export function AdvancedSection() {
                 )}
               >
                 <StatusDot status={hlae.data.available ? 'ok' : 'fail'} size="sm" />
-                {hlae.data.available ? <Trans>就绪</Trans> : <Trans>不可用</Trans>}
+                {hlae.data.available ? <Trans>就绪</Trans> : <Trans>缺失</Trans>}
               </Badge>
             </SettingsRow>
+            {hlae.data.managed_release?.version ? (
+              <SettingsRow label={<Trans>内置版本</Trans>}>
+                <span className="font-mono text-xs tabular-nums text-neutral-700" data-hlae-version="">
+                  {hlae.data.managed_release.version}
+                </span>
+              </SettingsRow>
+            ) : null}
             <SettingsRow
               label={<Trans>启动方式</Trans>}
             >
@@ -239,32 +244,6 @@ export function AdvancedSection() {
                 />
                 <PathReadout path={hlae.data.executable} empty={null} />
               </>
-            )}
-            {hlae.data.available ? null : (
-              <div className="flex flex-col items-start gap-2">
-                <Button
-                  variant="primary"
-                  size="sm"
-                  disabled={prepareHlae.isPending}
-                  {...(prepareHlae.isPending
-                    ? { disabledReason: t`正在下载并校验采集组件` }
-                    : {})}
-                  onClick={() => prepareHlae.mutate()}
-                >
-                  {prepareHlae.isPending ? <Trans>正在准备</Trans> : <Trans>准备采集组件</Trans>}
-                </Button>
-                <p className="text-sm leading-normal text-neutral-600">
-                  <Trans>下载并安装录制所需组件。</Trans>
-                </p>
-              </div>
-            )}
-            {prepareHlae.error == null ? null : (
-              <Alert
-                variant="danger"
-                action={{ label: <Trans>重试</Trans>, onAction: () => prepareHlae.mutate() }}
-              >
-                <Trans>采集组件未能安装，请重试。</Trans>
-              </Alert>
             )}
           </>
         )}

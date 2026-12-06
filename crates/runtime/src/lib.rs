@@ -70,18 +70,21 @@ pub async fn build_app_state(
     storage: vibe_cs_storage::Storage,
     data_dir: PathBuf,
 ) -> vibe_cs_storage::Result<vibe_cs_application::AppState> {
-    build_app_state_with_demo_worker(storage, data_dir, None).await
+    let hlae_root = data_dir.join("runtimes").join("hlae");
+    build_app_state_with_bundled_runtime(storage, data_dir, hlae_root, None).await
 }
 
-/// Composes the desktop runtime with an optional integrity-pinned analysis worker.
+/// Composes the desktop runtime with its bundled HLAE root and an optional integrity-pinned
+/// analysis worker.
 ///
 /// # Errors
 ///
 /// Returns a storage error when durable analysis recovery cannot be completed. The host must not
 /// accept requests while a persisted active attempt has no recovered owner.
-pub async fn build_app_state_with_demo_worker(
+pub async fn build_app_state_with_bundled_runtime(
     storage: vibe_cs_storage::Storage,
     data_dir: PathBuf,
+    hlae_root: PathBuf,
     demo_worker: Option<DemoWorkerSidecar>,
 ) -> vibe_cs_storage::Result<vibe_cs_application::AppState> {
     if let Err(error) = tokio::fs::create_dir_all(&data_dir).await {
@@ -162,13 +165,15 @@ pub async fn build_app_state_with_demo_worker(
             storage.clone(),
             Arc::new(HlaeRecordingBackend::new(
                 data_dir.clone(),
+                hlae_root.clone(),
                 source_assets.clone(),
             )),
         )
         .with_analysis(analysis.clone()),
     );
     recording.recover_orphaned_jobs().await;
-    let state = vibe_cs_application::AppState::new(storage.clone(), data_dir);
+    let state =
+        vibe_cs_application::AppState::new(storage.clone(), data_dir).with_hlae_root(hlae_root);
     state.recover_recording_materializations().await?;
     // §10.1 gap 2 / §10.5: retention is enforced by the runtime on a clock, not
     // by the renderer at startup. See `session_retention`.

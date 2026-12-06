@@ -250,10 +250,10 @@ pub struct AppState {
     /// invalidates it.
     pub(crate) output_media_cache: OutputMediaCache,
     pub(crate) output_mutations: Arc<Mutex<()>>,
-    pub(crate) hlae_preparation: Arc<Mutex<()>>,
     pub(crate) gsi_last_timestamp: Arc<Mutex<Option<i64>>>,
     gsi_token: Arc<str>,
     data_dir: Arc<PathBuf>,
+    hlae_root: Arc<PathBuf>,
 }
 
 impl std::fmt::Debug for AppState {
@@ -275,6 +275,7 @@ impl std::fmt::Debug for AppState {
             .field("events", &self.events)
             .field("started_at", &self.started_at)
             .field("data_dir", &self.data_dir)
+            .field("hlae_root", &self.hlae_root)
             .finish_non_exhaustive()
     }
 }
@@ -282,6 +283,7 @@ impl std::fmt::Debug for AppState {
 impl AppState {
     pub fn new(storage: vibe_cs_storage::Storage, data_dir: PathBuf) -> Self {
         let gsi_token = load_or_create_gsi_token(&data_dir);
+        let hlae_root = data_dir.join("runtimes").join("hlae");
         Self {
             storage,
             camera_preview: Arc::new(crate::DisabledCameraPreviewPort),
@@ -304,10 +306,10 @@ impl AppState {
             recording_plans: Arc::new(Mutex::new(HashMap::new())),
             output_media_cache: Arc::new(Mutex::new(HashMap::new())),
             output_mutations: Arc::new(Mutex::new(())),
-            hlae_preparation: Arc::new(Mutex::new(())),
             gsi_last_timestamp: Arc::new(Mutex::new(None)),
             gsi_token: Arc::from(gsi_token),
             data_dir: Arc::new(data_dir),
+            hlae_root: Arc::new(hlae_root),
         }
     }
 
@@ -378,12 +380,23 @@ impl AppState {
     }
 
     #[must_use]
+    pub fn with_hlae_root(mut self, hlae_root: PathBuf) -> Self {
+        self.hlae_root = Arc::new(hlae_root);
+        self
+    }
+
+    #[must_use]
     pub fn storage(&self) -> &vibe_cs_storage::Storage {
         &self.storage
     }
 
     pub fn data_dir(&self) -> &PathBuf {
         &self.data_dir
+    }
+
+    #[must_use]
+    pub fn hlae_root(&self) -> &PathBuf {
+        &self.hlae_root
     }
 
     /// Starts the Take attachment owners after runtime recording recovery.

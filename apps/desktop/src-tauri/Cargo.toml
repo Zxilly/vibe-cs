@@ -14,6 +14,7 @@ async-trait.workspace = true
 vibe-cs-application = { path = "../../../crates/application" }
 vibe-cs-agent = { path = "../../../crates/agent" }
 vibe-cs-domain = { path = "../../../crates/domain" }
+vibe-cs-hlae = { path = "../../../crates/hlae" }
 vibe-cs-runtime = { path = "../../../crates/runtime" }
 vibe-cs-storage = { path = "../../../crates/storage" }
 axum.workspace = true

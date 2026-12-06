@@ -1616,7 +1616,7 @@ impl HlaeEncoderCapabilityProbe for AvailableHlaeEncoderCapabilityProbe {
 
 #[derive(Debug, Clone)]
 struct SystemHlaeLaunchEnvironment {
-    data_dir: PathBuf,
+    hlae_root: PathBuf,
 }
 
 impl HlaeLaunchEnvironment for SystemHlaeLaunchEnvironment {
@@ -1630,10 +1630,11 @@ impl HlaeLaunchEnvironment for SystemHlaeLaunchEnvironment {
                 "managed HLAE movie capture is supported only on Windows".to_owned(),
             ));
         }
-        let discovery = discover_managed_hlae(&self.data_dir.join("runtimes").join("hlae"));
+        let discovery = discover_managed_hlae(&self.hlae_root);
         let installation = discovery.installation.ok_or_else(|| {
             DomainError::DependencyUnavailable(
-                "prepare the app-managed movie engine before recording".to_owned(),
+                "the bundled HLAE movie engine is missing or failed integrity verification"
+                    .to_owned(),
             )
         })?;
         if installation.source != HlaeDiscoverySource::Managed {
@@ -1735,12 +1736,14 @@ impl fmt::Debug for HlaeRecordingBackend {
 
 impl HlaeRecordingBackend {
     #[must_use]
-    pub fn new(data_dir: PathBuf, source_assets: Arc<crate::RuntimeSourceAssetPort>) -> Self {
+    pub fn new(
+        data_dir: PathBuf,
+        hlae_root: PathBuf,
+        source_assets: Arc<crate::RuntimeSourceAssetPort>,
+    ) -> Self {
         Self {
             source_assets: Some(source_assets),
-            launch_environment: Arc::new(SystemHlaeLaunchEnvironment {
-                data_dir: data_dir.clone(),
-            }),
+            launch_environment: Arc::new(SystemHlaeLaunchEnvironment { hlae_root }),
             data_dir,
             session_runner: Arc::new(PersistentRuntimeHlaeSessionRunner::default()),
             encoder_capability_probe: Arc::new(SystemHlaeEncoderCapabilityProbe),

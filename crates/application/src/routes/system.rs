@@ -11,7 +11,7 @@ use axum::{
     routing::{get, post},
 };
 use chrono::Utc;
-use futures_util::{StreamExt as _, stream};
+use futures_util::stream;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use url::Url;
@@ -19,8 +19,8 @@ use vibe_cs_domain::{
     AppConfig, DependencyStatus, HlaeStatus, ManagedHlaeReleaseStatus, SetupStatus,
 };
 use vibe_cs_hlae::{
-    HlaeBundleLaunchInputs, HlaeError, LaunchResolution, ManagedHlaeRelease,
-    build_hlae_launch_profile, install_managed_hlae_archive, verify_managed_hlae_installation,
+    HlaeBundleLaunchInputs, LaunchResolution, ManagedHlaeRelease, build_hlae_launch_profile,
+    verify_managed_hlae_installation,
 };
 use vibe_cs_integrations::discover_paths;
 use walkdir::WalkDir;
@@ -35,7 +35,6 @@ pub(crate) fn router() -> Router<AppState> {
         .route("/api/config/detect-paths", post(detect_paths))
         .route("/api/config/quick-check", get(quick_check))
         .route("/api/hlae/status", get(hlae_status))
-        .route("/api/hlae/managed/prepare", post(prepare_managed_hlae))
         .route("/api/storage/status", get(storage_status))
         .route("/api/status/setup", get(setup_status))
 }
@@ -205,7 +204,7 @@ async fn hlae_status(State(state): State<AppState>) -> ApiResult<Json<ManagedHla
 pub(super) async fn current_hlae_status(state: &AppState) -> ApiResult<HlaeStatus> {
     let config = state.storage.get_config().await?.unwrap_or_default();
     let profile_root = state.data_dir().join("hlae-plans");
-    let managed_root = managed_hlae_root(state);
+    let managed_root = state.hlae_root().clone();
     let status = tokio::task::spawn_blocking(move || {
         let config = config_with_discovered_game_paths(config);
         build_hlae_status(&config, &profile_root, &managed_root)
@@ -304,7 +303,7 @@ fn build_hlae_status(config: &AppConfig, profile_root: &Path, managed_root: &Pat
         "Recording jobs launch a fresh managed HLAE and CS2 process for offline Demo playback with -insecure; proposal exports remain process-free"
             .to_owned()
     } else {
-        "Automatic recording launch requires the integrity-verified app-managed HLAE release"
+        "Automatic recording launch requires the integrity-verified bundled HLAE release"
             .to_owned()
     });
     HlaeStatus {
@@ -334,121 +333,6 @@ fn build_hlae_status(config: &AppConfig, profile_root: &Path, managed_root: &Pat
         vac_servers_prohibited: true,
         demo_playback_only: true,
     }
-}
-
-fn managed_hlae_root(state: &AppState) -> PathBuf {
-    state.data_dir().join("runtimes/hlae")
-}
-
-async fn prepare_managed_hlae(
-    State(state): State<AppState>,
-) -> ApiResult<Json<ManagedHlaeStatusDto>> {
-    if !cfg!(windows) {
-        return Err(ApiError::new(
-            axum::http::StatusCode::BAD_REQUEST,
-            "hlae_unsupported_platform",
-            "HLAE is supported only on Windows",
-        ));
-    }
-    let _preparation = state.hlae_preparation.lock().await;
-    let config = state.storage.get_config().await?.unwrap_or_default();
-    let profile_root = state.data_dir().join("hlae-plans");
-    let managed_root = managed_hlae_root(&state);
-    let existing = build_hlae_status(&config, &profile_root, &managed_root);
-    if existing.managed_release.prepared {
-        return Ok(Json(existing.into()));
-    }
-
-    let release = ManagedHlaeRelease::current();
-    let archive = download_managed_hlae_archive(&release).await?;
-    let install_root = managed_root.clone();
-    tokio::task::spawn_blocking(move || install_managed_hlae_archive(&archive, &install_root))
-        .await
-        .map_err(|error| {
-            ApiError::new(
-                axum::http::StatusCode::INTERNAL_SERVER_ERROR,
-                "hlae_prepare_failed",
-                format!("managed HLAE preparation task failed: {error}"),
-            )
-        })?
-        .map_err(|error| hlae_api_error(&error))?;
-    Ok(Json(
-        build_hlae_status(&config, &profile_root, &managed_root).into(),
-    ))
-}
-
-async fn download_managed_hlae_archive(release: &ManagedHlaeRelease) -> ApiResult<Vec<u8>> {
-    let client = reqwest::Client::builder()
-        .connect_timeout(std::time::Duration::from_secs(15))
-        .timeout(std::time::Duration::from_secs(120))
-        .build()
-        .map_err(|_| managed_download_error("unable to initialize the HTTPS client"))?;
-    let response = client
-        .get(&release.archive_url)
-        .header(reqwest::header::ACCEPT, "application/zip")
-        .send()
-        .await
-        .map_err(|_| managed_download_error("official HLAE release download failed"))?
-        .error_for_status()
-        .map_err(|_| managed_download_error("official HLAE release returned an error"))?;
-    if response
-        .content_length()
-        .is_some_and(|length| length != release.archive_size)
-    {
-        return Err(managed_download_error(
-            "official HLAE release reported an unexpected size",
-        ));
-    }
-    let capacity = usize::try_from(release.archive_size).map_err(|_| {
-        managed_download_error("reviewed HLAE release size is unsupported on this system")
-    })?;
-    let mut archive = Vec::with_capacity(capacity);
-    let mut stream = response.bytes_stream();
-    while let Some(chunk) = stream.next().await {
-        let chunk =
-            chunk.map_err(|_| managed_download_error("HLAE release download was interrupted"))?;
-        let total = archive
-            .len()
-            .checked_add(chunk.len())
-            .ok_or_else(|| managed_download_error("HLAE release download size overflow"))?;
-        if total > capacity {
-            return Err(managed_download_error(
-                "HLAE release exceeded the reviewed archive size",
-            ));
-        }
-        archive.extend_from_slice(&chunk);
-    }
-    if archive.len() != capacity {
-        return Err(managed_download_error(
-            "HLAE release download ended before the reviewed archive size",
-        ));
-    }
-    Ok(archive)
-}
-
-fn managed_download_error(message: &'static str) -> ApiError {
-    ApiError::new(
-        axum::http::StatusCode::BAD_GATEWAY,
-        "hlae_download_failed",
-        message,
-    )
-}
-
-fn hlae_api_error(error: &HlaeError) -> ApiError {
-    let (status, code) = match error {
-        HlaeError::ArtifactBundleExists(_) | HlaeError::ArtifactBundleConflict { .. } => {
-            (axum::http::StatusCode::CONFLICT, "hlae_prepare_conflict")
-        }
-        HlaeError::InvalidInstallation(_) | HlaeError::UnsafePath { .. } => (
-            axum::http::StatusCode::UNPROCESSABLE_ENTITY,
-            "hlae_integrity_failed",
-        ),
-        _ => (
-            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
-            "hlae_prepare_failed",
-        ),
-    };
-    ApiError::new(status, code, error.to_string())
 }
 
 fn lossy_path(path: Option<&Path>) -> Option<String> {
@@ -1058,7 +942,7 @@ mod tests {
                 signing_fingerprint: "reviewed-fingerprint".to_owned(),
                 prepared: false,
             },
-            messages: vec!["prepare the managed movie engine".to_owned()],
+            messages: vec!["bundled HLAE movie engine is unavailable".to_owned()],
             cs2_executable: None,
             launch_profile_ready: false,
             automatic_launch_enabled: false,
@@ -1410,5 +1294,192 @@ mod tests {
         assert!(!usage.complete);
         assert_eq!(usage.files, 0);
         assert_eq!(usage.directories, 1);
+    }
+
+    #[tokio::test]
+    async fn custom_bundled_hlae_root_drives_status_and_quick_check_and_prepare_route_is_gone() {
+        use axum::{
+            body::{Body, to_bytes},
+            http::{Method, Request, StatusCode},
+        };
+        use tower::ServiceExt as _;
+
+        let directory = tempfile::tempdir().expect("temporary directory");
+        let custom_hlae_root = directory.path().join("bundled-hlae");
+        std::fs::create_dir_all(&custom_hlae_root).expect("custom hlae root");
+        // Put a regular file at the expected version directory so verification
+        // reports a distinct message that proves `state.hlae_root()` was inspected
+        // rather than `data_dir/runtimes/hlae`.
+        std::fs::write(
+            custom_hlae_root.join(vibe_cs_hlae::HLAE_MANAGED_RELEASE_VERSION),
+            b"not-a-directory",
+        )
+        .expect("sentinel file");
+
+        let storage = vibe_cs_storage::Storage::open_in_memory()
+            .await
+            .expect("storage");
+        let state = AppState::new(storage, directory.path().join("data"))
+            .with_hlae_root(custom_hlae_root.clone());
+        assert_eq!(state.hlae_root(), &custom_hlae_root);
+
+        let dispatcher = crate::build_dispatcher(state);
+
+        let prepare_response = dispatcher
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/api/hlae/managed/prepare")
+                    .header(axum::http::header::CONTENT_TYPE, "application/json")
+                    .body(Body::from("{}"))
+                    .expect("prepare request"),
+            )
+            .await
+            .expect("prepare response");
+        assert_eq!(prepare_response.status(), StatusCode::NOT_FOUND);
+
+        let status_response = dispatcher
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::GET)
+                    .uri("/api/hlae/status")
+                    .body(Body::empty())
+                    .expect("status request"),
+            )
+            .await
+            .expect("status response");
+        assert_eq!(status_response.status(), StatusCode::OK);
+        let status_body = to_bytes(status_response.into_body(), 1024 * 1024)
+            .await
+            .expect("status body");
+        let status_json: serde_json::Value =
+            serde_json::from_slice(&status_body).expect("status json");
+        assert_eq!(status_json["available"], serde_json::json!(false));
+        assert!(
+            status_json["messages"]
+                .as_array()
+                .expect("messages array")
+                .iter()
+                .any(|message| {
+                    message
+                        .as_str()
+                        .is_some_and(|text| text.contains("regular directory"))
+                }),
+            "expected status to inspect the configured custom hlae_root, got {status_json}"
+        );
+
+        let quick_response = dispatcher
+            .oneshot(
+                Request::builder()
+                    .method(Method::GET)
+                    .uri("/api/config/quick-check")
+                    .body(Body::empty())
+                    .expect("quick-check request"),
+            )
+            .await
+            .expect("quick-check response");
+        assert_eq!(quick_response.status(), StatusCode::OK);
+        let quick_body = to_bytes(quick_response.into_body(), 1024 * 1024)
+            .await
+            .expect("quick-check body");
+        let quick_json: serde_json::Value =
+            serde_json::from_slice(&quick_body).expect("quick-check json");
+        let hlae_check = quick_json["checks"]
+            .as_array()
+            .expect("checks array")
+            .iter()
+            .find(|check| check["kind"] == "hlae")
+            .expect("hlae check");
+        assert_eq!(hlae_check["state"], serde_json::json!("missing"));
+        assert!(
+            hlae_check["detail"]
+                .as_str()
+                .is_some_and(|detail| detail.contains("regular directory")),
+            "expected quick-check to inspect the configured custom hlae_root, got {hlae_check}"
+        );
+    }
+
+    #[tokio::test]
+    async fn bootstrapped_workspace_hlae_root_reports_ready_in_status_and_quick_check() {
+        use axum::{
+            body::{Body, to_bytes},
+            http::{Method, Request, StatusCode},
+        };
+        use tower::ServiceExt as _;
+
+        let workspace_hlae = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .ancestors()
+            .nth(2)
+            .expect("workspace root")
+            .join(".deps")
+            .join("hlae");
+        if !workspace_hlae
+            .join(vibe_cs_hlae::HLAE_MANAGED_RELEASE_VERSION)
+            .is_dir()
+        {
+            return;
+        }
+
+        let directory = tempfile::tempdir().expect("temporary directory");
+        let storage = vibe_cs_storage::Storage::open_in_memory()
+            .await
+            .expect("storage");
+        let state = AppState::new(storage, directory.path().join("empty-data"))
+            .with_hlae_root(workspace_hlae);
+        let dispatcher = crate::build_dispatcher(state);
+
+        let status_response = dispatcher
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::GET)
+                    .uri("/api/hlae/status")
+                    .body(Body::empty())
+                    .expect("status request"),
+            )
+            .await
+            .expect("status response");
+        assert_eq!(status_response.status(), StatusCode::OK);
+        let status_body = to_bytes(status_response.into_body(), 1024 * 1024)
+            .await
+            .expect("status body");
+        let status_json: serde_json::Value =
+            serde_json::from_slice(&status_body).expect("status json");
+        assert_eq!(status_json["available"], serde_json::json!(true));
+        assert_eq!(
+            status_json["managed_release"]["prepared"],
+            serde_json::json!(true)
+        );
+        assert!(
+            status_json["executable"]
+                .as_str()
+                .is_some_and(|path| path.ends_with("HLAE.exe"))
+        );
+
+        let quick_response = dispatcher
+            .oneshot(
+                Request::builder()
+                    .method(Method::GET)
+                    .uri("/api/config/quick-check")
+                    .body(Body::empty())
+                    .expect("quick-check request"),
+            )
+            .await
+            .expect("quick-check response");
+        assert_eq!(quick_response.status(), StatusCode::OK);
+        let quick_body = to_bytes(quick_response.into_body(), 1024 * 1024)
+            .await
+            .expect("quick-check body");
+        let quick_json: serde_json::Value =
+            serde_json::from_slice(&quick_body).expect("quick-check json");
+        let hlae_check = quick_json["checks"]
+            .as_array()
+            .expect("checks array")
+            .iter()
+            .find(|check| check["kind"] == "hlae")
+            .expect("hlae check");
+        assert_eq!(hlae_check["state"], serde_json::json!("ready"));
     }
 }

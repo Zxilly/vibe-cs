@@ -613,19 +613,16 @@ describe('desktop command client', () => {
     invokeMock.mockReturnValue(new Promise(() => undefined));
     let planSettled = false;
     let executeSettled = false;
-    let preparationSettled = false;
     let analysisCancelSettled = false;
 
     void commands.createProjectRecordingPlan('project-1', 1).finally(() => { planSettled = true; });
     void commands.executeRecordingPlan('project-1', 'plan-1').finally(() => { executeSettled = true; });
-    void commands.prepareManagedHlae().finally(() => { preparationSettled = true; });
     void commands.cancelAnalysisRun('run-1').finally(() => { analysisCancelSettled = true; });
 
     await vi.advanceTimersByTimeAsync(15 * 60_000 + 1);
 
     expect(planSettled).toBe(false);
     expect(executeSettled).toBe(false);
-    expect(preparationSettled).toBe(false);
     expect(analysisCancelSettled).toBe(false);
     vi.clearAllTimers();
     vi.useRealTimers();
@@ -938,16 +935,6 @@ describe('desktop command client', () => {
     }]);
     expect(invokeMock.mock.calls[1]).toEqual(['desktop_call', {
       call: { method: 'post', path: '/playback/stop', body: {} },
-    }]);
-  });
-
-  it('keeps managed HLAE preparation behind the desktop command seam', async () => {
-    invokeMock.mockResolvedValue([]);
-
-    await commands.prepareManagedHlae();
-
-    expect(invokeMock.mock.calls[0]).toEqual(['desktop_call', {
-      call: { method: 'post', path: '/hlae/managed/prepare', body: {} },
     }]);
   });
 });

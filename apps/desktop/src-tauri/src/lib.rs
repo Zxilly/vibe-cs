@@ -2,7 +2,12 @@ mod agent;
 mod agent_context;
 mod bridge;
 
-use std::{ffi::OsStr, io, path::PathBuf, sync::Arc};
+use std::{
+    ffi::OsStr,
+    io,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use tauri::Manager;
 use tokio::sync::OnceCell;
@@ -107,8 +112,14 @@ pub fn run() {
                 .compact()
                 .init();
             app.manage(LogGuard { _guard: guard });
-            let application =
-                tauri::async_runtime::block_on(build_application(data_dir, agent_dispatcher))?;
+            let hlae_root =
+                resolve_bundled_hlae_root(app.path().resource_dir().ok(), cfg!(debug_assertions));
+            tracing::info!(hlae_root = %hlae_root.display(), "resolved bundled HLAE root");
+            let application = tauri::async_runtime::block_on(build_application(
+                data_dir,
+                hlae_root,
+                agent_dispatcher,
+            ))?;
             app.manage(application.agent_bridge.clone());
             setup_router
                 .set(application.dispatcher)
@@ -155,14 +166,20 @@ struct DesktopApplication {
 
 async fn build_application(
     data_dir: PathBuf,
+    hlae_root: PathBuf,
     agent_dispatcher: bridge::DesktopBridge,
 ) -> Result<DesktopApplication, Box<dyn std::error::Error>> {
     tokio::fs::create_dir_all(&data_dir).await?;
     let storage = vibe_cs_storage::Storage::open(data_dir.join("vibe-cs.db")).await?;
     let agent_bridge = agent::AgentBridge::new(storage.clone(), agent_dispatcher);
     let demo_worker = bundled_demo_worker()?;
-    let state =
-        vibe_cs_runtime::build_app_state_with_demo_worker(storage, data_dir, demo_worker).await?;
+    let state = vibe_cs_runtime::build_app_state_with_bundled_runtime(
+        storage,
+        data_dir,
+        hlae_root,
+        demo_worker,
+    )
+    .await?;
     let gsi_listener = tokio::net::TcpListener::bind(GSI_RECEIVER_ADDRESS).await?;
     tracing::info!(address = GSI_RECEIVER_ADDRESS, "CS2 GSI receiver ready");
     Ok(DesktopApplication {
@@ -171,6 +188,24 @@ async fn build_application(
         gsi_listener,
         agent_bridge,
     })
+}
+
+fn resolve_bundled_hlae_root(resource_dir: Option<PathBuf>, debug_build: bool) -> PathBuf {
+    let bundled = resource_dir.map(|dir| dir.join("runtimes").join("hlae"));
+    if let Some(candidate) = bundled.as_ref()
+        && vibe_cs_hlae::verify_managed_hlae_installation(candidate).is_ok()
+    {
+        return candidate.clone();
+    }
+    if debug_build
+        && let Some(workspace_root) = Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(3)
+    {
+        let workspace_candidate = workspace_root.join(".deps").join("hlae");
+        if vibe_cs_hlae::verify_managed_hlae_installation(&workspace_candidate).is_ok() {
+            return workspace_candidate;
+        }
+    }
+    bundled.unwrap_or_else(|| PathBuf::from("runtimes").join("hlae"))
 }
 
 fn bundled_demo_worker()
@@ -269,5 +304,34 @@ mod desktop_window_tests {
                 "unexpectedly accepted {value:?}"
             );
         }
+    }
+
+    #[test]
+    fn release_builds_keep_resource_dir_as_bundled_hlae_root() {
+        let resource_dir = tempfile::tempdir().expect("resource dir");
+        let resolved =
+            super::resolve_bundled_hlae_root(Some(resource_dir.path().to_path_buf()), false);
+        assert_eq!(resolved, resource_dir.path().join("runtimes").join("hlae"));
+    }
+
+    #[test]
+    fn debug_builds_fall_back_to_bootstrapped_workspace_hlae_root() {
+        let workspace_hlae = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .ancestors()
+            .nth(3)
+            .expect("workspace root")
+            .join(".deps")
+            .join("hlae");
+        if !workspace_hlae
+            .join(vibe_cs_hlae::HLAE_MANAGED_RELEASE_VERSION)
+            .is_dir()
+        {
+            return;
+        }
+        let empty_resource_dir = tempfile::tempdir().expect("resource dir");
+        let resolved =
+            super::resolve_bundled_hlae_root(Some(empty_resource_dir.path().to_path_buf()), true);
+        assert_eq!(resolved, workspace_hlae);
+        assert!(vibe_cs_hlae::verify_managed_hlae_installation(&resolved).is_ok());
     }
 }

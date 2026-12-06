@@ -44,7 +44,8 @@
       "../../../.deps/ffmpeg/bin/swresample-6.dll": "swresample-6.dll",
       "../../../.deps/ffmpeg/bin/swscale-9.dll": "swscale-9.dll",
       "../../../.deps/ffmpeg/LICENSE.txt": "licenses/ffmpeg-LGPL.txt",
-      "../../../crates/demo/licenses/MPL-2.0.txt": "licenses/cs2parser-MPL-2.0.txt"
+      "../../../crates/demo/licenses/MPL-2.0.txt": "licenses/cs2parser-MPL-2.0.txt",
+      "../../../.deps/hlae/v2.192.8/": "runtimes/hlae/v2.192.8/"
     },
     "publisher": "Vibe CS contributors",
     "copyright": "Copyright © 2026 Vibe CS contributors",

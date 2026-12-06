@@ -513,30 +513,28 @@ describe('高级与诊断', () => {
     expect(document.querySelectorAll('[data-settings-layout="stacked"]')).toHaveLength(5);
   });
 
-  it('prepares a missing managed capture component and refreshes its status', async () => {
-    let prepared = false;
-    const prepareManagedHlae = vi.fn(() => {
-      prepared = true;
-      return Promise.resolve({ available: true, messages: [] });
-    });
+  it('renders bundled capture component version and missing state as a read-only readout', async () => {
     render(<AdvancedSection />, {
       ...DIAGNOSTIC_STUBS,
       getHlaeStatus: () => Promise.resolve({
-        available: prepared,
-        executable: prepared ? String.raw`D:\hlae\HLAE.exe` : null,
-        messages: prepared ? [] : ['managed HLAE is missing'],
-        automatic_launch_enabled: prepared,
+        available: false,
+        executable: null,
+        managed_release: {
+          version: 'v2.192.8',
+          archive_sha256: 'a'.repeat(64),
+          signing_fingerprint: '7707F418',
+          prepared: false,
+        },
+        messages: ['bundled HLAE is missing'],
+        automatic_launch_enabled: false,
       }),
-      prepareManagedHlae,
     });
 
-    fireEvent.click(await screen.findByRole('button', { name: '准备采集组件' }));
-
-    await waitFor(() => expect(prepareManagedHlae).toHaveBeenCalledTimes(1));
     await waitFor(() => {
-      expect(document.body.textContent).toContain('自动启动');
-      expect(screen.queryByRole('button', { name: '准备采集组件' })).toBeNull();
+      expect(document.querySelector('[data-hlae-version]')?.textContent).toBe('v2.192.8');
     });
+    expect(document.querySelector('[data-setting-item="capture"]')?.textContent).toContain('缺失');
+    expect(screen.queryByRole('button', { name: '准备采集组件' })).toBeNull();
   });
 
   it('writes a report and offers to locate it', async () => {

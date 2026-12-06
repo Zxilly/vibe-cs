@@ -1,6 +1,7 @@
-/** Prepare FFmpeg SDK and demo-worker sidecar, then launch Tauri dev or build. */
+/** Prepare FFmpeg SDK, bundled HLAE, and demo-worker sidecar, then launch Tauri dev or build. */
 import process from 'node:process';
 import { bootstrapFfmpegSdk } from './bootstrap-ffmpeg-sdk.mjs';
+import { bootstrapHlae } from './bootstrap-hlae.mjs';
 import { buildDemoWorkerSidecar } from './build-demo-worker-sidecar.mjs';
 import { runPnpm } from './rust-env.mjs';
 
@@ -10,5 +11,6 @@ if (mode !== 'dev' && mode !== 'build') {
 }
 
 bootstrapFfmpegSdk();
+bootstrapHlae();
 buildDemoWorkerSidecar();
 runPnpm(['--filter', '@vibe-cs/desktop', mode, ...process.argv.slice(3)]);

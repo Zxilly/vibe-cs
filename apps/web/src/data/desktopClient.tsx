@@ -71,7 +71,6 @@ export type DesktopClient = Pick<
   | 'getAgentModelBinary'
   | 'getWeaponModelBinary'
   | 'clearMapGeometryCache'
-  | 'prepareManagedHlae'
   | 'recoveryStatus'
   | 'runtimeState'
   /* ── writes ──

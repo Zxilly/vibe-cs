@@ -29,6 +29,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2.9.3
       - run: pnpm install --frozen-lockfile
       - run: node scripts/bootstrap-ffmpeg-sdk.mjs
+      - run: node scripts/bootstrap-hlae.mjs
       - run: cargo test --manifest-path vendor/demoparser/parser/Cargo.toml --lib
       - run: cargo test --manifest-path vendor/demoparser/csgoproto/Cargo.toml
       - run: cargo check --manifest-path vendor/demoparser/parser/Cargo.toml --all-targets
@@ -82,6 +83,7 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: node scripts/bootstrap-ffmpeg-sdk.mjs
+      - run: node scripts/bootstrap-hlae.mjs
       - run: cargo test -p vibe-cs-agent
       - run: pnpm demo-worker:sidecar
       - run: cargo test -p vibe-cs-desktop published_demo_worker_matches_the_build_manifest -- --ignored --nocapture

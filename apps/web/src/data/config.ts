@@ -82,10 +82,9 @@ export function useStorageStatus(tuning: DataQueryTuning = {}) {
 }
 
 /**
- * HLAE install state for settings·游戏.
+ * Bundled HLAE status for settings·高级与诊断.
  *
- * Invalidated by: `prepareManagedHlae` (3g) → `invalidateConfig`, and by a
- * config write that moves the CS2 path.
+ * Invalidated by a config write that moves the CS2 path.
  */
 export function useHlaeStatus(tuning: DataQueryTuning = {}) {
   const client = useDesktopClient();
@@ -93,17 +92,6 @@ export function useHlaeStatus(tuning: DataQueryTuning = {}) {
     queryKey: qk.config.hlae(),
     queryFn: ({ signal }) => client.getHlaeStatus(signal),
     ...resolveQueryTuning(tuning),
-  });
-}
-
-/** Downloads, verifies and atomically publishes the one reviewed HLAE build. */
-export function usePrepareManagedHlae() {
-  const client = useDesktopClient();
-  const queryClient = useQueryClient();
-
-  return useMutation({
-    mutationFn: () => client.prepareManagedHlae(),
-    onSuccess: () => invalidateConfig(queryClient),
   });
 }
 

@@ -192,6 +192,7 @@ for (const scene of scenes) {
     let presented = 0;
     let lost = false;
     const view = new Scene3DRenderer(canvas, () => {}, () => { lost = true; }, () => { presented += 1; });
+    await view.init();
     view.setState({
       frames: [], bulletTraces: [], heDetonations: [], tick: 0, readTick: null, tickRate: 64, selectedPlayerId: null, mode: 'free',
       cameraSamples: null, cameraAspectRatio: null, cameraDiagnostics: null,
@@ -200,7 +201,7 @@ for (const scene of scenes) {
     await nextFrame();
     // Private members are reached on purpose: this is a diagnostic harness.
     const internals = view;
-    const renderer = internals.renderer;
+    const renderer = internals.pipeline.renderer;
     const gl = renderer.getContext();
     const stageStarted = performance.now();
     // Nothing is presented while the map stages, and its first frame can come in the same animation frame as the end of staging.
@@ -208,15 +209,15 @@ for (const scene of scenes) {
     const drawable = view.setMap(map);
     view.setLightProbes(probes);
     // The renderer links the map's programs (compileAsync) before it attaches the map; until then it draws nothing new.
-    const staged = drawable && await until(() => internals.staging === null || lost, 600);
+    const staged = drawable && await until(() => internals.worldStage.staging === null || lost, 600);
     if (drawable && !staged) harnessProblems.push('the map\'s programs did not finish linking within 600 s');
     const linkMs = performance.now() - stageStarted;
     if (staged && !await until(() => presented > presentedBefore || lost, 60)) {
-      const { width, height, visible, presentationHeld, dirty, stopped, framed } = internals;
-      harnessProblems.push(`no frame was presented after the map was staged ${JSON.stringify({ width, height, visible, presentationHeld, dirty, stopped, framed, hidden: document.hidden })}`);
+      const { width, height, visible, isDirty } = internals.host;
+      harnessProblems.push(`no frame was presented after the map was staged ${JSON.stringify({ width, height, visible, presentationHeld: internals.presentationHeld, dirty: isDirty, stopped: internals.stopped, framed: internals.cameraRig.isFramed, hidden: document.hidden })}`);
     }
     const firstFrameMs = performance.now() - stageStarted;
-    const objects = internals.map;
+    const objects = internals.worldStage.map;
     if (drawable && objects?.root.parent == null) harnessProblems.push('the map was not attached to the scene');
 
     renderer.info.autoReset = false;
@@ -227,18 +228,17 @@ for (const scene of scenes) {
       let calls = 0;
       let triangles = 0;
       let image = '';
-      internals.dirty = true;
+      internals.host.markDirty();
       const shown = presented;
       await until(() => presented > shown || lost, 30);
       for (let index = 0; index < frames; index += 1) {
         // The context-lost callback sets it between frames.
         if (lost) break;
-        // draw() schedules its own next frame first: cancel the pending one so the loops do not multiply.
-        cancelAnimationFrame(internals.raf);
-        internals.dirty = true;
+        internals.host.stop();
+        internals.host.markDirty();
         renderer.info.reset();
         const started = performance.now();
-        internals.draw();
+        internals.stepFrame(1 / 60);
         gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
         times.push(performance.now() - started);
         calls = renderer.info.render.calls;
@@ -247,6 +247,7 @@ for (const scene of scenes) {
         if (index === frames - 1) image = canvas.toDataURL('image/png');
         if (index < frames - 1) await nextFrame();
       }
+      internals.host.start();
       times.sort((a, b) => a - b);
       views.push({
         label,
@@ -257,9 +258,8 @@ for (const scene of scenes) {
       });
     };
     const pose = (fixed) => {
-      internals.camera.position.fromArray(fixed.position);
-      internals.controls.target.fromArray(fixed.target);
-      internals.controls.update();
+      void internals.cameraRig.controls.setLookAt(...fixed.position, ...fixed.target, false);
+      internals.cameraRig.controls.update(0);
     };
     const root = objects?.root;
     const bounds = objects?.bounds;
@@ -290,30 +290,34 @@ for (const scene of scenes) {
     let fixedViews = givenViews;
     if (fixedViews === null) {
       fixedViews = [];
-      internals.resetView();
-      internals.controls.update();
-      fixedViews.push({ label: 'overview', position: internals.camera.position.toArray(), target: internals.controls.target.toArray() });
+      internals.cameraRig.resetView(undefined, null, bounds ?? null, false);
+      fixedViews.push({
+        label: 'overview',
+        position: internals.cameraRig.camera.position.toArray(),
+        target: internals.cameraRig.controls.getTarget(internals.cameraRig.position.clone()).toArray(),
+      });
       if (root !== undefined && bounds !== undefined) {
         // Eye-height views: floor points on a grid over the map's middle, each looking
         // along its longest open sight line; the three most open are kept.
-        const size = bounds.getSize(internals.position.clone());
-        const down = internals.direction.clone().set(0, -1, 0);
+        const size = bounds.getSize(internals.cameraRig.position.clone());
+        const down = internals.cameraRig.direction.clone().set(0, -1, 0);
+        const ray = internals.actorStage.raycaster;
         const candidates = [];
         for (let gx = 0; gx < 4; gx += 1) for (let gz = 0; gz < 4; gz += 1) {
           const x = bounds.min.x + size.x * (0.2 + 0.2 * gx);
           const z = bounds.min.z + size.z * (0.2 + 0.2 * gz);
-          internals.ray.far = Infinity;
-          internals.ray.set(internals.position.clone().set(x, bounds.max.y + 1, z), down);
-          const floor = internals.ray.intersectObject(root, true)[0]?.point;
+          ray.far = Infinity;
+          ray.set(internals.cameraRig.position.clone().set(x, bounds.max.y + 1, z), down);
+          const floor = ray.intersectObject(root, true)[0]?.point;
           if (floor === undefined) continue;
           const eye = floor.clone().setY(floor.y + 64);
           let best = { distance: 0, direction: null };
           for (let turn = 0; turn < 8; turn += 1) {
             const angle = (turn / 8) * Math.PI * 2;
             const direction = down.clone().set(Math.cos(angle), 0, Math.sin(angle));
-            internals.ray.set(eye, direction);
-            internals.ray.far = 6000;
-            const hit = internals.ray.intersectObject(root, true)[0];
+            ray.set(eye, direction);
+            ray.far = 6000;
+            const hit = ray.intersectObject(root, true)[0];
             const distance = hit?.distance ?? 6000;
             if (distance > best.distance) best = { distance, direction };
           }
@@ -325,7 +329,7 @@ for (const scene of scenes) {
           position: candidate.eye.toArray(),
           target: candidate.eye.clone().addScaledVector(candidate.direction, 400).setY(candidate.eye.y - 16).toArray(),
         }));
-        internals.ray.far = Infinity;
+        ray.far = Infinity;
       }
       // Water draws through the opaque-scene pass only while a surface is in view; under it, its fog applies.
       const water = largestSection((material) => material.water !== null);

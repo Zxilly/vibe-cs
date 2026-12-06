@@ -28,7 +28,7 @@ import { SourceExposure } from './sourceExposure';
 import type { Scene3DState } from './types';
 import { WorldDynamicsRenderer } from './worldDynamics';
 
-// Keep the real scene graph, camera projection and OrbitControls. Only the GPU
+// Keep the real scene graph, camera projection and camera-controls. Only the GPU
 // boundary is replaced; the browser acceptance separately exercises WebGPU/Edge.
 const gpu = vi.hoisted(() => ({ init: vi.fn(() => Promise.resolve()), render: vi.fn(), viewport: vi.fn(), size: vi.fn(), dispose: vi.fn(() => Promise.resolve()), clearColor: vi.fn(),
   clear: vi.fn(), clearDepth: vi.fn(), copyDepth: vi.fn(), copyColor: vi.fn(),
@@ -158,7 +158,9 @@ async function create(presented = vi.fn(), select = vi.fn(), contextLost = vi.fn
 const linked = () => new Promise<void>((resolve) => { setTimeout(resolve, 0); });
 
 function frame() {
-  const [id, callback] = callbacks.entries().next().value!;
+  const entry = callbacks.entries().next().value;
+  if (entry === undefined) return;
+  const [id, callback] = entry;
   callbacks.delete(id);
   callback(id * 16);
 }
@@ -195,12 +197,12 @@ it('evaluates scope transitions from fractional replay ticks after forward and r
   const at = (tick: number) => {
     controller.setState({ ...state, frames: zoomFrames, cameraSamples: null, tick });
     frame();
-    return controller['camera'].fov;
+    return controller['cameraRig'].camera.fov;
   };
   expect(at(102)).toBeCloseTo(verticalFov(90));
   expect(at(103.6)).toBeCloseTo(verticalFov(65));
   expect(at(105.6)).toBeCloseTo(verticalFov(65));
-  expect(controller['povOverlay']?.scopeTransition).toMatchObject({ fromLevel: 1, toLevel: 0 });
+  expect(controller['firstPerson'].povOverlay?.scopeTransition).toMatchObject({ fromLevel: 1, toLevel: 0 });
   expect(at(108)).toBeCloseTo(verticalFov(90));
   expect(at(103.6)).toBeCloseTo(verticalFov(65));
 });
@@ -291,7 +293,7 @@ function mapScene(): MapScene {
 
 it('shares the active map lights with player materials and clears the binding on map unload', async () => {
   const controller = await create();
-  const lighting = controller['figures'].uniforms;
+  const lighting = controller['actorStage'].figures.uniforms;
   controller.setMap({ ...mapScene(), bakedLocalLights: [{
     kind: 'Omni', position: [0, 0, 64], direction: [1, 0, 0], right: [0, 1, 0], up: [0, 0, 1],
     color: [1, 1, 1], lumens: null, range: 128, falloff: [0, 0, 0], bakedShadowIndex: null,
@@ -299,7 +301,7 @@ it('shares the active map lights with player materials and clears the binding on
       skirtNear: 0, roundness: 0, innerAngle: 0, outerAngle: 180, angleSegmentHalfLength: 0 },
     minRoughness: 0.04, renderDiffuse: true, renderSpecular: true, illumination: null, cookie: null,
   }] });
-  expect(lighting.mapLocalLightData.value).toBe(controller['map']?.bakedLocalLights?.mapLocalLightData.value);
+  expect(lighting.mapLocalLightData.value).toBe(controller['worldStage'].map?.bakedLocalLights?.mapLocalLightData.value);
   await linked();
   frame();
   expect(lighting.mapLocalLightCount.value).toBe(1);
@@ -554,9 +556,9 @@ it('wires Scene3DQualitySettings across post-process, local shadows, map POM, an
     dynamicShadows: 'sun',
     parallaxOcclusion: 'medium',
   });
-  expect(controller['localShadows'].isEnabled).toBe(false);
-  expect(controller['map']!.mapPomStrength.value).toBeCloseTo(0.65);
-  expect(controller['decals'].parallaxOcclusionStrength).toBeCloseTo(0.65);
+  expect(controller['pipeline'].localShadows.isEnabled).toBe(false);
+  expect(controller['worldStage'].map!.mapPomStrength.value).toBeCloseTo(0.65);
+  expect(controller['worldStage'].decals.parallaxOcclusionStrength).toBeCloseTo(0.65);
   frame();
   const hdr = gpu.renderTarget.mock.calls.flat().find((target) => target?.texture?.type === HalfFloatType && target.depthTexture);
   expect([hdr?.width, hdr?.height]).toEqual([400, 225]);
@@ -565,9 +567,9 @@ it('wires Scene3DQualitySettings across post-process, local shadows, map POM, an
     dynamicShadows: 'all',
     parallaxOcclusion: 'off',
   });
-  expect(controller['localShadows'].isEnabled).toBe(true);
-  expect(controller['map']!.mapPomStrength.value).toBe(0);
-  expect(controller['decals'].parallaxOcclusionStrength).toBe(0);
+  expect(controller['pipeline'].localShadows.isEnabled).toBe(true);
+  expect(controller['worldStage'].map!.mapPomStrength.value).toBe(0);
+  expect(controller['worldStage'].decals.parallaxOcclusionStrength).toBe(0);
 });
 
 it('rebuilds the grenade flight instances from replay time in both camera modes', async () => {
@@ -798,9 +800,9 @@ it('draws the sky behind the map in its own pass with a scaled camera', async ()
   const backdrop = behind.children[0] as Mesh;
   expect(backdrop.renderOrder).toBeLessThan(-1e9);
   expect((backdrop.material as MeshBasicNodeMaterial).isNodeMaterial).toBe(true);
-  const faces = controller['map']!.localIbl.skyCube.value.image as { mipmaps: unknown[] }[];
+  const faces = controller['worldStage'].map!.localIbl.skyCube.value.image as { mipmaps: unknown[] }[];
   expect(faces.map((face) => face.mipmaps.length)).toEqual([2, 2, 2, 2, 2, 2]);
-  expect(controller['map']!.localIbl.skyYaw.value.y).toBe(1);
+  expect(controller['worldStage'].map!.localIbl.skyYaw.value.y).toBe(1);
 });
 
 it('draws a sky cube without a 3D skybox, and one pass without either', async () => {
@@ -929,7 +931,7 @@ it('draws a map only once its pipelines compile, for the target it is drawn into
   });
   gpu.render.mockClear();
   controller.setMap(skyScene());
-  const objects = controller['map']!;
+  const objects = controller['worldStage'].map!;
   expect(gpu.compile.mock.calls.map(([scene, camera]) => [scene, camera.far])).toEqual([
     [objects.root, 50_000], [objects.background!.scene, 56_756], [objects.occluders, 50_000],
   ]);
@@ -975,13 +977,13 @@ it('discards a map replaced or released while its pipelines compile', async () =
   const controller = await create();
   controller.setState(free);
   controller.setMap(mapScene());
-  const replaced = controller['map']!;
+  const replaced = controller['worldStage'].map!;
   const disposed = vi.fn();
   material(mapMeshes(replaced.root)[0]!).addEventListener('dispose', disposed);
   gpu.compile.mockImplementation(() => Promise.resolve());
   controller.setMap(mapScene());
   expect(disposed).toHaveBeenCalledOnce();
-  const current = controller['map']!;
+  const current = controller['worldStage'].map!;
   await linked();
   frame();
   pending.forEach((resolve) => resolve());
@@ -992,7 +994,7 @@ it('discards a map replaced or released while its pipelines compile', async () =
   // Released: the frame without a map is drawn at once.
   gpu.compile.mockImplementation(() => new Promise((resolve) => { pending.push(() => resolve(undefined)); }));
   controller.setMap(mapScene());
-  const released = controller['map']!;
+  const released = controller['worldStage'].map!;
   controller.setMap(null);
   gpu.render.mockClear();
   frame();
@@ -1004,7 +1006,7 @@ it('discards a map replaced or released while its pipelines compile', async () =
 
   // Disposed: nothing is attached afterwards.
   controller.setMap(mapScene());
-  const orphan = controller['map']!;
+  const orphan = controller['worldStage'].map!;
   controller.dispose();
   pending.forEach((resolve) => resolve());
   await linked();
@@ -1017,11 +1019,11 @@ it('releases a map whose pipelines were compiling when the GPU device is lost', 
   const lost = vi.fn();
   const controller = await create(vi.fn(), vi.fn(), lost);
   controller.setMap(mapScene());
-  const staged = controller['map']!;
+  const staged = controller['worldStage'].map!;
   const disposed = vi.fn();
   material(mapMeshes(staged.root)[0]!).addEventListener('dispose', disposed);
   gpu.lastDeviceLost?.();
-  expect([lost.mock.calls.length, disposed.mock.calls.length, controller['map']]).toEqual([1, 1, null]);
+  expect([lost.mock.calls.length, disposed.mock.calls.length, controller['worldStage'].map]).toEqual([1, 1, null]);
   pending.forEach((resolve) => resolve());
   await linked();
   expect(staged.root.parent).toBeNull();
@@ -1036,7 +1038,7 @@ it('logs an error and clears staging when compileAsync rejects', async () => {
     await linked();
     expect(error).toHaveBeenCalledOnce();
     expect(String(error.mock.calls[0]![0])).toContain('failed to pre-compile map pipelines');
-    expect(controller['staging']).toBeNull();
+    expect(controller['worldStage'].staging).toBeNull();
   } finally { error.mockRestore(); }
 });
 
@@ -1045,7 +1047,7 @@ it('draws opaque map surfaces grouped by program, after anything else of the sam
   const map = mapScene();
   controller.setMap({ ...map, batches: [map.batches[0]!, map.batches[1]!, map.batches[0]!] });
   await linked();
-  const [first, cutout, second] = mapMeshes(controller['map']!.root).map(material);
+  const [first, cutout, second] = mapMeshes(controller['worldStage'].map!.root).map(material);
   const sort = gpu.opaqueSort.mock.calls[0]![0] as (a: unknown, b: unknown) => number;
   const item = (material: Material, renderOrder = 0, z = 0) => ({ id: 0, groupOrder: 0, renderOrder, material, z });
   const player = new MeshBasicNodeMaterial();

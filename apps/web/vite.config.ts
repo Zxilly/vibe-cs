@@ -83,6 +83,12 @@ export default defineConfig({
               includeDependenciesRecursively: false,
             },
             {
+              name: 'camera-controls',
+              test: /\/node_modules\/camera-controls\//,
+              priority: 20,
+              includeDependenciesRecursively: false,
+            },
+            {
               name: 'pmndrs-upscaler',
               test: /\/node_modules\/@pmndrs\/(?:upscaler|downsampler)\//,
               priority: 15,

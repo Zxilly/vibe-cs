@@ -1,7 +1,14 @@
 import {
-  AdditiveBlending, Box3, Color, DoubleSide, DynamicDrawUsage, Group, InstancedBufferAttribute, InstancedMesh,
-  Matrix4, Mesh, PlaneGeometry, Quaternion, ShaderMaterial, Vector3, type Object3D, type Plane, type Texture,
+  AdditiveBlending, Box3, Color, DataTexture, DoubleSide, DynamicDrawUsage, Group, InstancedBufferAttribute, InstancedMesh,
+  Matrix4, Mesh, PlaneGeometry, Quaternion, RGBAFormat, UnsignedByteType, Vector3, Vector4,
+  type Object3D, type Plane, type Texture,
 } from 'three';
+import {
+  Fn, atan, attribute, cameraProjectionMatrix, cos, dot, exp, float, instancedBufferAttribute, length,
+  mix, modelViewMatrix, modelWorldMatrix, positionGeometry, select, sin, smoothstep, texture, uniform, uv,
+  varyingProperty, vec2, vec3, vec4,
+} from 'three/tsl';
+import { MeshBasicNodeMaterial, NodeUpdateType, type Node, type TextureNode, type UniformNode } from 'three/webgpu';
 
 import type { NativeUtilitySpriteBundle } from '../../data/utilitySprites';
 import type { ReplayBombRecord, ReplayDeathEvent, ReplayFrameRecord, ReplayPlayerRecord, ReplayProjectileRecord } from '../../shared/desktop/dto';
@@ -10,7 +17,8 @@ import { bombPhase, frameIndexAtTick } from '../map/replayModel';
 import { createTexture } from './mapSceneTextures';
 import { inventoryItemPaint, playerWeaponKey } from './playerLooks';
 import { sourcePoint, type Point3 } from './sceneMath';
-import { clamp01, seedOf, smoothstep, TAU } from './utilityParticles';
+import { tslClipPlaneDiscard } from './tslCommon';
+import { clamp01, seedOf, smoothstep as cpuSmoothstep, TAU } from './utilityParticles';
 import type { WorldSurfaceContact, WorldSurfaceQuery as DecalSurfaceQuery } from './worldDecals';
 
 const C4_TIMER = 40;
@@ -37,44 +45,73 @@ function c4GlowPhase(elapsed: number, timerSeconds: number): number {
   return cycles - Math.floor(cycles);
 }
 
-const GLOW_VERTEX = /* glsl */ `
-  uniform bool billboard;
-  varying vec2 glowUv;
-  #include <clipping_planes_pars_vertex>
-  void main() {
-    glowUv = uv;
-    vec4 mvPosition = modelViewMatrix * vec4(position, 1.0);
+const FALLBACK_SPRITE_TEXTURE = new DataTexture(new Uint8Array([0, 0, 0, 0]), 1, 1, RGBAFormat, UnsignedByteType);
+FALLBACK_SPRITE_TEXTURE.needsUpdate = true;
+
+function syncClipPlaneUniform(clippingPlanes: readonly Plane[]): Node<'vec4'> {
+  const value = new Vector4(0, -1, 0, 1e7);
+  const node = uniform(value);
+  node.onUpdate(() => {
+    const plane = clippingPlanes[0];
+    if (plane !== undefined) value.set(plane.normal.x, plane.normal.y, plane.normal.z, plane.constant);
+    else value.set(0, -1, 0, 1e7);
+  }, NodeUpdateType.RENDER);
+  return node;
+}
+
+export interface GlowSpriteUniforms {
+  readonly tint: UniformNode<Color>;
+  readonly energy: UniformNode<number>;
+  readonly sprite: TextureNode;
+  assignedSprite: Texture | null;
+}
+
+type GlowMaterial = MeshBasicNodeMaterial & { readonly glowUniforms: GlowSpriteUniforms };
+
+function glow(geometry: PlaneGeometry, billboard: boolean, clippingPlanes: Plane[] | null): Mesh<PlaneGeometry, GlowMaterial> {
+  const tint = uniform(new Color());
+  const energy = uniform(0);
+  const sprite = texture(FALLBACK_SPRITE_TEXTURE);
+  const clipPlane = clippingPlanes === null ? null : syncClipPlaneUniform(clippingPlanes);
+
+  const glowUniforms: GlowSpriteUniforms = { tint, energy, sprite, assignedSprite: null };
+  const material = Object.assign(
+    new MeshBasicNodeMaterial({
+      blending: AdditiveBlending,
+      transparent: true,
+      depthWrite: false,
+      toneMapped: false,
+      side: DoubleSide,
+      forceSinglePass: true,
+    }),
+    { glowUniforms },
+  );
+  if (clippingPlanes !== null) material.clippingPlanes = clippingPlanes;
+
+  const vGlowUv = varyingProperty('vec2', 'vC4GlowUv');
+  const vWorldPos = varyingProperty('vec3', 'vC4GlowWorldPos');
+
+  material.vertexNode = Fn(() => {
+    vGlowUv.assign(uv());
     if (billboard) {
-      mvPosition = modelViewMatrix * vec4(0.0, 0.0, 0.0, 1.0);
-      mvPosition.xy += position.xy * length(modelViewMatrix[0].xyz);
+      const origin = vec4(0.0, 0.0, 0.0, 1.0);
+      const mvOrigin = modelViewMatrix.mul(origin);
+      const scale = length(modelViewMatrix.element(0).xyz);
+      const mvPos = vec4(mvOrigin.xy.add(positionGeometry.xy.mul(scale)), mvOrigin.z, mvOrigin.w);
+      vWorldPos.assign(modelWorldMatrix.mul(origin).xyz);
+      return cameraProjectionMatrix.mul(mvPos);
     }
-    gl_Position = projectionMatrix * mvPosition;
-    #include <clipping_planes_vertex>
-  }
-`;
+    const localPos = vec4(positionGeometry, 1.0);
+    vWorldPos.assign(modelWorldMatrix.mul(localPos).xyz);
+    return cameraProjectionMatrix.mul(modelViewMatrix.mul(localPos));
+  })();
 
-const GLOW_FRAGMENT = /* glsl */ `
-  uniform vec3 tint;
-  uniform float energy;
-  uniform sampler2D sprite;
-  varying vec2 glowUv;
-  #include <clipping_planes_pars_fragment>
-  void main() {
-    #include <clipping_planes_fragment>
-    vec4 texel = texture2D(sprite, vec2(glowUv.x, 1.0 - glowUv.y));
-    gl_FragColor = vec4(texel.rgb * tint * energy * texel.a, 1.0);
-    #include <colorspace_fragment>
-  }
-`;
+  material.colorNode = Fn(() => {
+    if (clipPlane !== null) tslClipPlaneDiscard(vWorldPos, clipPlane);
+    const texel = sprite.sample(vec2(vGlowUv.x, float(1.0).sub(vGlowUv.y)));
+    return vec4(texel.rgb.mul(tint).mul(energy).mul(texel.a), 1.0);
+  })();
 
-function glow(geometry: PlaneGeometry, billboard: boolean, clippingPlanes: Plane[] | null) {
-  const material = new ShaderMaterial({
-    uniforms: { billboard: { value: billboard }, tint: { value: new Color() },
-      energy: { value: 0 }, sprite: { value: null as Texture | null } },
-    vertexShader: GLOW_VERTEX, fragmentShader: GLOW_FRAGMENT,
-    blending: AdditiveBlending, transparent: true, depthWrite: false, toneMapped: false,
-    side: DoubleSide, forceSinglePass: true, clipping: clippingPlanes !== null, clippingPlanes,
-  });
   const mesh = new Mesh(geometry, material);
   // The shader billboards an XY quad, so the CPU's planar bounds aren't authoritative.
   mesh.frustumCulled = false;
@@ -83,11 +120,16 @@ function glow(geometry: PlaneGeometry, billboard: boolean, clippingPlanes: Plane
   return mesh;
 }
 
-function drawGlow(mesh: Mesh<PlaneGeometry, ShaderMaterial>, size: number, color: Color, intensity: number): void {
-  mesh.visible = intensity > 0 && mesh.material.uniforms.sprite!.value !== null;
+function setGlowSprite(mesh: Mesh<PlaneGeometry, GlowMaterial>, next: Texture | null): void {
+  mesh.material.glowUniforms.assignedSprite = next;
+  mesh.material.glowUniforms.sprite.value = next ?? FALLBACK_SPRITE_TEXTURE;
+}
+
+function drawGlow(mesh: Mesh<PlaneGeometry, GlowMaterial>, size: number, color: Color, intensity: number): void {
+  mesh.visible = intensity > 0 && mesh.material.glowUniforms.assignedSprite !== null;
   mesh.scale.setScalar(size);
-  mesh.material.uniforms.tint!.value.copy(color);
-  mesh.material.uniforms.energy!.value = intensity;
+  mesh.material.glowUniforms.tint.value.copy(color);
+  mesh.material.glowUniforms.energy.value = intensity;
 }
 
 export interface C4PointLight {
@@ -126,16 +168,16 @@ export class PlantedC4Visuals {
   setNativeSprites(sprites: NativeUtilitySpriteBundle | null): void {
     if (this.sprites === sprites) return;
     this.sprites = sprites;
-    const led = this.led.material.uniforms.sprite!;
-    const bounce = this.bounce.material.uniforms.sprite!;
-    const flash = this.flash.material.uniforms.sprite!;
-    led.value?.dispose();
-    bounce.value?.dispose();
-    flash.value?.dispose();
-    led.value = sprites === null ? null : createTexture(sprites.native.textures.c4Led, false, 'clamp');
-    bounce.value = sprites === null ? null : createTexture(sprites.native.textures.c4Cookie, false, 'clamp');
-    flash.value = sprites === null ? null : createTexture(sprites.heFlare, false, 'clamp');
-    this.groundFlash.material.uniforms.sprite!.value = flash.value;
+    this.led.material.glowUniforms.assignedSprite?.dispose();
+    this.bounce.material.glowUniforms.assignedSprite?.dispose();
+    this.flash.material.glowUniforms.assignedSprite?.dispose();
+    const ledTexture = sprites === null ? null : createTexture(sprites.native.textures.c4Led, false, 'clamp');
+    const bounceTexture = sprites === null ? null : createTexture(sprites.native.textures.c4Cookie, false, 'clamp');
+    const flashTexture = sprites === null ? null : createTexture(sprites.heFlare, false, 'clamp');
+    setGlowSprite(this.led, ledTexture);
+    setGlowSprite(this.bounce, bounceTexture);
+    setGlowSprite(this.flash, flashTexture);
+    setGlowSprite(this.groundFlash, flashTexture);
     if (sprites === null) this.led.visible = this.bounce.visible = this.flash.visible = this.groundFlash.visible = false;
   }
 
@@ -160,7 +202,7 @@ export class PlantedC4Visuals {
       const age = terminalTick === null ? elapsed - timerSeconds : (currentTick - terminalTick) / tickRate;
       if (age < 0 || age >= C4_DETONATION_SECONDS) return;
       const life = age / C4_DETONATION_SECONDS;
-      const peak = Math.exp(-age * 19) * (1 - smoothstep(0.6, 1, life));
+      const peak = Math.exp(-age * 19) * (1 - cpuSmoothstep(0.6, 1, life));
       this.placeFloor(this.groundFlash, bomb.position, floor);
       this.flash.position.set(x, z + 18, -y);
       drawGlow(this.flash, 94 + 130 * life, C4_FLASH, 12 * peak);
@@ -168,7 +210,7 @@ export class PlantedC4Visuals {
       this.led.visible = this.bounce.visible = false;
       this.setLight(this.flash.position, C4_FLASH, 560, 12 * peak);
     } else if (state === 'planted' && elapsed >= 1 && timerSeconds - elapsed > 1) {
-      const pulse = 1 - smoothstep(0.055, 0.32, c4GlowPhase(elapsed, timerSeconds));
+      const pulse = 1 - cpuSmoothstep(0.055, 0.32, c4GlowPhase(elapsed, timerSeconds));
       if (seat === undefined) {
         const angle = yaw * Math.PI / 180;
         const cos = Math.cos(angle), sin = Math.sin(angle);
@@ -209,49 +251,6 @@ export class PlantedC4Visuals {
   }
 }
 
-const TRAIL_VERTEX = /* glsl */ `
-  attribute vec4 trailStyle;
-  attribute vec3 flightDirection;
-  varying vec2 trailUv;
-  varying vec2 lightAndOpacity;
-  #include <clipping_planes_pars_vertex>
-  void main() {
-    trailUv = uv;
-    lightAndOpacity = trailStyle.xy;
-    vec4 mvPosition = modelViewMatrix * instanceMatrix * vec4(0.0, 0.0, 0.0, 1.0);
-    vec2 direction = (modelViewMatrix * vec4(flightDirection, 0.0)).xy;
-    float heading = dot(direction, direction) > 0.001 ? atan(direction.y, direction.x) : 0.0;
-    float angle = heading + trailStyle.z;
-    vec2 axis = vec2(cos(angle), sin(angle));
-    vec2 offset = position.xy * vec2(trailStyle.w, instanceMatrix[0][0]);
-    mvPosition.xy += axis * offset.x + vec2(-axis.y, axis.x) * offset.y;
-    gl_Position = projectionMatrix * mvPosition;
-    #include <clipping_planes_vertex>
-  }
-`;
-
-const TRAIL_FRAGMENT = /* glsl */ `
-  varying vec2 trailUv;
-  varying vec2 lightAndOpacity;
-  #include <clipping_planes_pars_fragment>
-  void main() {
-    #include <clipping_planes_fragment>
-    vec2 p = trailUv * 2.0 - 1.0;
-    float r2 = dot(p, p);
-    float fade = (1.0 - smoothstep(0.20, 1.0, r2)) * exp(-3.3 * r2);
-    #ifdef EMBER
-      vec3 tint = mix(vec3(0.59, 0.57, 0.52), vec3(1.0, 0.25, 0.019), lightAndOpacity.x);
-      tint += lightAndOpacity.x * exp(-18.0 * r2) * vec3(0.28, 0.55, 0.10);
-      gl_FragColor = vec4(tint * lightAndOpacity.y * fade, 1.0);
-    #else
-      float rag = sin(p.x * 11.0 + p.y * 7.0) * sin(p.y * 13.0 - p.x * 3.0);
-      vec3 tint = mix(vec3(0.105, 0.102, 0.096), vec3(0.068, 0.038, 0.022), lightAndOpacity.x);
-      gl_FragColor = vec4(tint, lightAndOpacity.y * fade * (0.8 + 0.2 * rag));
-    #endif
-    #include <colorspace_fragment>
-  }
-`;
-
 const FLIGHT_CAPACITY = 192;
 const FIRE_TRAIL_SECONDS = 0.25;
 const GLINT_TRAIL_SECONDS = 0.085;
@@ -261,21 +260,64 @@ class FlightBatch {
   private readonly direction = new InstancedBufferAttribute(new Float32Array(FLIGHT_CAPACITY * 3), 3).setUsage(DynamicDrawUsage);
   private readonly geometry = new PlaneGeometry(1, 1);
   private readonly matrix = new Matrix4();
-  readonly mesh: InstancedMesh<PlaneGeometry, ShaderMaterial>;
+  readonly mesh: InstancedMesh<PlaneGeometry, MeshBasicNodeMaterial>;
 
   constructor(emissive: boolean, clippingPlanes: Plane[] | null) {
     this.geometry.setAttribute('trailStyle', this.style);
     this.geometry.setAttribute('flightDirection', this.direction);
-    this.mesh = new InstancedMesh(this.geometry, new ShaderMaterial({
-      defines: emissive ? { EMBER: 1 } : {}, vertexShader: TRAIL_VERTEX, fragmentShader: TRAIL_FRAGMENT,
+    const clipPlane = clippingPlanes === null ? null : syncClipPlaneUniform(clippingPlanes);
+    const material = new MeshBasicNodeMaterial({
       ...(emissive ? { blending: AdditiveBlending } : {}),
-      clipping: clippingPlanes !== null, clippingPlanes, transparent: true, depthWrite: false, toneMapped: false,
-    }), FLIGHT_CAPACITY);
+      transparent: true,
+      depthWrite: false,
+      toneMapped: false,
+    });
+    if (clippingPlanes !== null) material.clippingPlanes = clippingPlanes;
+
+    this.mesh = new InstancedMesh(this.geometry, material, FLIGHT_CAPACITY);
     this.mesh.instanceMatrix.setUsage(DynamicDrawUsage);
     this.mesh.count = 0;
     this.mesh.visible = false;
     this.mesh.frustumCulled = false;
     this.mesh.renderOrder = emissive ? 27 : 26;
+
+    const vTrailUv = varyingProperty('vec2', 'vTrailUv');
+    const vLightAndOpacity = varyingProperty('vec2', 'vTrailLightOpacity');
+    const vWorldPos = varyingProperty('vec3', 'vTrailWorldPos');
+
+    const instMatrix = instancedBufferAttribute(this.mesh.instanceMatrix);
+    const trailStyle = attribute('trailStyle', 'vec4');
+    const flightDirection = attribute('flightDirection', 'vec3');
+
+    material.vertexNode = Fn(() => {
+      vTrailUv.assign(uv());
+      vLightAndOpacity.assign(trailStyle.xy);
+      const localOrigin = instMatrix.mul(vec4(0.0, 0.0, 0.0, 1.0));
+      const mvOrigin = modelViewMatrix.mul(localOrigin);
+      const dir = modelViewMatrix.mul(vec4(flightDirection, 0.0)).xy;
+      const heading = select(dot(dir, dir).greaterThan(0.001), atan(dir.y, dir.x), float(0.0));
+      const angle = heading.add(trailStyle.z);
+      const axis = vec2(cos(angle), sin(angle));
+      const offset = positionGeometry.xy.mul(vec2(trailStyle.w, instMatrix.element(0).x));
+      const shifted = mvOrigin.xy.add(axis.mul(offset.x)).add(vec2(axis.y.negate(), axis.x).mul(offset.y));
+      vWorldPos.assign(modelWorldMatrix.mul(localOrigin).xyz);
+      return cameraProjectionMatrix.mul(vec4(shifted, mvOrigin.z, mvOrigin.w));
+    })();
+
+    material.colorNode = Fn(() => {
+      if (clipPlane !== null) tslClipPlaneDiscard(vWorldPos, clipPlane);
+      const p = vTrailUv.mul(2.0).sub(1.0);
+      const r2 = dot(p, p);
+      const fade = float(1.0).sub(smoothstep(0.20, 1.0, r2)).mul(exp(r2.mul(-3.3)));
+      if (emissive) {
+        const base = mix(vec3(0.59, 0.57, 0.52), vec3(1.0, 0.25, 0.019), vLightAndOpacity.x);
+        const core = vLightAndOpacity.x.mul(exp(r2.mul(-18.0))).mul(vec3(0.28, 0.55, 0.10));
+        return vec4(base.add(core).mul(vLightAndOpacity.y).mul(fade), 1.0);
+      }
+      const rag = sin(p.x.mul(11.0).add(p.y.mul(7.0))).mul(sin(p.y.mul(13.0).sub(p.x.mul(3.0))));
+      const tint = mix(vec3(0.105, 0.102, 0.096), vec3(0.068, 0.038, 0.022), vLightAndOpacity.x);
+      return vec4(tint, vLightAndOpacity.y.mul(fade).mul(float(0.8).add(rag.mul(0.2))));
+    })();
   }
 
   add(position: Vector3, direction: Vector3, width: number, length: number, heat: number, power: number, angle: number): void {

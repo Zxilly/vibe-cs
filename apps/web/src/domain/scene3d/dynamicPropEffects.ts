@@ -1,14 +1,21 @@
 import {
   BufferGeometry, Color, DoubleSide, DynamicDrawUsage, Euler, Float32BufferAttribute, Group,
-  InstancedBufferAttribute, InstancedMesh, Matrix4, type Plane, Quaternion, ShaderMaterial, Vector3,
+  InstancedBufferAttribute, InstancedMesh, Matrix4, type Plane, Quaternion, Vector3, Vector4,
 } from 'three';
+import {
+  Fn, If, attribute, cameraProjectionMatrix, cameraViewMatrix, dot, faceDirection, float,
+  instancedBufferAttribute, mat3, max, modelNormalMatrix, modelViewMatrix, modelWorldMatrix,
+  normalGeometry, normalize, positionGeometry, pow, reflect, smoothstep, uniform, varyingProperty, vec3, vec4,
+} from 'three/tsl';
+import { MeshBasicNodeMaterial, NodeUpdateType } from 'three/webgpu';
 
 import type { MapDynamicProp, MapLighting } from '../../data/mapSceneBinary';
 import type { ReplayDynamicProp } from '../../shared/desktop/generated/ReplayDynamicProp';
 import { frameIndexAtTick } from '../map/replayModel';
 import { mapBatchBounds } from './mapBatchBounds';
 import type { RagdollSurfaceQuery as WorldSurfaceQuery } from './playerRagdoll';
-import { generator, seedOf, smoothstep, TAU } from './utilityParticles';
+import { tslClipPlaneDiscard } from './tslCommon';
+import { generator, seedOf, smoothstep as cpuSmoothstep, TAU } from './utilityParticles';
 
 type DebrisMaterial = 'glass' | 'wood' | 'metal';
 type MaterialMetadata = Pick<MapDynamicProp, 'classname' | 'name' | 'model'> & {
@@ -79,70 +86,24 @@ const FACETS = {
   ],
 };
 
-const VERTEX = /* glsl */ `
-  attribute vec3 burstStyle;
-  attribute vec2 dustCorner;
-  varying vec3 vStyle;
-  varying vec2 vDust;
-  varying vec3 vNormal;
-  varying vec3 vEye;
-  #include <clipping_planes_pars_vertex>
+function syncClipPlaneUniform(planes: readonly Plane[]): ReturnType<typeof uniform<Vector4>> {
+  const value = new Vector4(0, -1, 0, 1e7);
+  const node = uniform(value);
+  node.onUpdate(() => {
+    const plane = planes[0];
+    if (plane !== undefined) value.set(plane.normal.x, plane.normal.y, plane.normal.z, plane.constant);
+    else value.set(0, -1, 0, 1e7);
+  }, NodeUpdateType.RENDER);
+  return node;
+}
 
-  void main() {
-    vStyle = burstStyle;
-    vDust = dustCorner;
-    vec4 mvPosition;
-    if (burstStyle.z > 0.5) {
-      mvPosition = modelViewMatrix * instanceMatrix[3];
-      mvPosition.xy += dustCorner * instanceMatrix[0].x;
-      vNormal = vec3(0.0, 0.0, 1.0);
-    } else {
-      mat3 basis = mat3(instanceMatrix);
-      vec3 scale2 = vec3(dot(basis[0], basis[0]), dot(basis[1], basis[1]), dot(basis[2], basis[2]));
-      vNormal = normalMatrix * (basis * (normal / scale2));
-      mvPosition = modelViewMatrix * instanceMatrix * vec4(position, 1.0);
-    }
-    vEye = -mvPosition.xyz;
-    gl_Position = projectionMatrix * mvPosition;
-    #include <clipping_planes_vertex>
-  }
-`;
-
-const FRAGMENT = /* glsl */ `
-  uniform vec3 pieceTint;
-  uniform vec3 dustTint;
-  uniform float shine;
-  uniform vec3 sunDirection;
-  uniform vec3 sunColor;
-  varying vec3 vStyle;
-  varying vec2 vDust;
-  varying vec3 vNormal;
-  varying vec3 vEye;
-  #include <clipping_planes_pars_fragment>
-
-  void main() {
-    #include <clipping_planes_fragment>
-    if (vStyle.z > 0.5) {
-      float radius2 = dot(vDust, vDust);
-      float cover = (1.0 - smoothstep(0.0, 1.0, radius2));
-      gl_FragColor = vec4(dustTint * vStyle.y, vStyle.x * cover * cover);
-    } else {
-      vec3 n = normalize(vNormal) * (gl_FrontFacing ? 1.0 : -1.0);
-      vec3 eye = normalize(vEye);
-      vec3 sun = mat3(viewMatrix) * sunDirection;
-      float diffuse = max(dot(n, sun), 0.0);
-      float edge = 1.0 - max(dot(n, eye), 0.0);
-      float specular = pow(max(dot(reflect(-sun, n), eye), 0.0), 32.0);
-      vec3 lit = pieceTint * vStyle.y * (0.52 + sunColor * diffuse * 0.48);
-      lit += shine * (sunColor * specular + pieceTint * edge * edge * 0.22);
-      gl_FragColor = vec4(lit, vStyle.x);
-    }
-    #include <tonemapping_fragment>
-    #include <colorspace_fragment>
-  }
-`;
-
-function createPool(kind: DebrisMaterial, capacity: number) {
+function createPool(
+  kind: DebrisMaterial,
+  capacity: number,
+  sunDirection: Vector3,
+  sunColor: Vector3,
+  clippingPlanes: Plane[],
+) {
   const geometry = new BufferGeometry();
   const vertices = FACETS[kind];
   geometry.setAttribute('position', new Float32BufferAttribute(vertices, 3));
@@ -154,20 +115,91 @@ function createPool(kind: DebrisMaterial, capacity: number) {
   const styles = new InstancedBufferAttribute(new Float32Array(capacity * 3), 3).setUsage(DynamicDrawUsage);
   geometry.setAttribute('burstStyle', styles);
   const look = LOOK[kind];
-  const material = new ShaderMaterial({
-    uniforms: {
-      pieceTint: { value: new Color(look.piece) }, dustTint: { value: new Color(look.dust) },
-      sunDirection: { value: new Vector3() }, sunColor: { value: new Vector3() }, shine: { value: look.shine },
-    },
-    vertexShader: VERTEX, fragmentShader: FRAGMENT, transparent: true, depthWrite: false,
-    side: DoubleSide, forceSinglePass: true,
+  const pieceTintUniform = uniform(new Color(look.piece));
+  const dustTintUniform = uniform(new Color(look.dust));
+  const shineUniform = uniform(look.shine);
+  const sunDirectionUniform = uniform(sunDirection);
+  const sunColorUniform = uniform(sunColor);
+  const clipPlaneUniform = syncClipPlaneUniform(clippingPlanes);
+
+  const material = new MeshBasicNodeMaterial({
+    transparent: true,
+    depthWrite: false,
+    side: DoubleSide,
+    forceSinglePass: true,
   });
+  material.clippingPlanes = clippingPlanes;
+
   const mesh = new InstancedMesh(geometry, material, capacity);
   mesh.name = `dynamic-prop-effects:${kind}`;
   mesh.frustumCulled = false;
   mesh.instanceMatrix.setUsage(DynamicDrawUsage);
   mesh.count = 0;
   mesh.visible = false;
+
+  const vStyle = varyingProperty('vec3', 'vDebrisStyle');
+  const vDust = varyingProperty('vec2', 'vDebrisDust');
+  const vNormal = varyingProperty('vec3', 'vDebrisNormal');
+  const vEye = varyingProperty('vec3', 'vDebrisEye');
+  const vWorldPos = varyingProperty('vec3', 'vDebrisWorldPos');
+
+  const instMatrix = instancedBufferAttribute(mesh.instanceMatrix);
+  const burstStyle = attribute('burstStyle', 'vec3');
+  const dustCorner = attribute('dustCorner', 'vec2');
+
+  material.vertexNode = Fn(() => {
+    vStyle.assign(burstStyle);
+    vDust.assign(dustCorner);
+
+    const mvPosition = vec4(0.0).toVar();
+    const worldPosition = vec3(0.0).toVar();
+    const normalOut = vec3(0.0, 0.0, 1.0).toVar();
+
+    If(burstStyle.z.greaterThan(0.5), () => {
+      const origin = instMatrix.element(3);
+      const mvOrigin = modelViewMatrix.mul(origin);
+      mvPosition.assign(vec4(mvOrigin.xy.add(dustCorner.mul(instMatrix.element(0).x)), mvOrigin.z, mvOrigin.w));
+      worldPosition.assign(modelWorldMatrix.mul(origin).xyz);
+      normalOut.assign(vec3(0.0, 0.0, 1.0));
+    }).Else(() => {
+      const b0 = instMatrix.element(0).xyz;
+      const b1 = instMatrix.element(1).xyz;
+      const b2 = instMatrix.element(2).xyz;
+      const basis = mat3(b0, b1, b2);
+      const scale2 = max(vec3(dot(b0, b0), dot(b1, b1), dot(b2, b2)), vec3(1e-8));
+      normalOut.assign(modelNormalMatrix.mul(basis.mul(normalGeometry.div(scale2))));
+      const localPos = instMatrix.mul(vec4(positionGeometry, 1.0));
+      mvPosition.assign(modelViewMatrix.mul(localPos));
+      worldPosition.assign(modelWorldMatrix.mul(localPos).xyz);
+    });
+
+    vNormal.assign(normalOut);
+    vEye.assign(mvPosition.xyz.negate());
+    vWorldPos.assign(worldPosition);
+    return cameraProjectionMatrix.mul(mvPosition);
+  })();
+
+  material.colorNode = Fn(() => {
+    tslClipPlaneDiscard(vWorldPos, clipPlaneUniform);
+    const result = vec4(0.0).toVar();
+    If(vStyle.z.greaterThan(0.5), () => {
+      const radius2 = dot(vDust, vDust);
+      const cover = float(1.0).sub(smoothstep(0.0, 1.0, radius2));
+      result.assign(vec4(dustTintUniform.mul(vStyle.y), vStyle.x.mul(cover).mul(cover)));
+    }).Else(() => {
+      const n = normalize(vNormal).mul(faceDirection);
+      const eye = normalize(vEye);
+      const sun = cameraViewMatrix.mul(vec4(sunDirectionUniform, 0.0)).xyz;
+      const diffuse = max(dot(n, sun), 0.0);
+      const edge = float(1.0).sub(max(dot(n, eye), 0.0));
+      const specular = pow(max(dot(reflect(sun.negate(), n), eye), 0.0), 32.0);
+      const lit = pieceTintUniform.mul(vStyle.y).mul(vec3(0.52).add(sunColorUniform.mul(diffuse.mul(0.48))))
+        .add(shineUniform.mul(sunColorUniform.mul(specular).add(pieceTintUniform.mul(edge.mul(edge).mul(0.22)))));
+      result.assign(vec4(lit, vStyle.x));
+    });
+    return result;
+  })();
+
   return { mesh, styles, capacity, count: 0, matricesRange: { start: 0, count: 0 }, stylesRange: { start: 0, count: 0 } };
 }
 
@@ -402,7 +434,7 @@ function upload(pool: Pool): void {
 /** Samples short Source-space break bursts into world-space instanced draws. */
 export class DynamicPropEffectsRenderer {
   readonly group = new Group();
-  private readonly pools = { glass: createPool('glass', 1), wood: createPool('wood', 1), metal: createPool('metal', 1) };
+  private readonly pools: Record<DebrisMaterial, Pool>;
   private props: readonly MapDynamicProp[] = [];
   private readonly assets = new Map<MapDynamicProp, BoundProp>();
   private tracks: readonly ReplayDynamicProp[] | null = null;
@@ -422,6 +454,11 @@ export class DynamicPropEffectsRenderer {
   constructor(private readonly clippingPlanes: Plane[] = []) {
     this.group.name = 'dynamic-prop-effects';
     this.group.visible = false;
+    this.pools = {
+      glass: createPool('glass', 1, this.sunDirection, this.sunColor, this.clippingPlanes),
+      wood: createPool('wood', 1, this.sunDirection, this.sunColor, this.clippingPlanes),
+      metal: createPool('metal', 1, this.sunDirection, this.sunColor, this.clippingPlanes),
+    };
     for (const kind of MATERIALS) this.attach(this.pools[kind]);
     this.setLighting(null);
   }
@@ -443,7 +480,7 @@ export class DynamicPropEffectsRenderer {
       const capacity = counts[kind] * (MAX_PIECES + DUST_COUNT);
       if (capacity > pool.capacity) {
         disposePool(pool);
-        this.pools[kind] = createPool(kind, capacity);
+        this.pools[kind] = createPool(kind, capacity, this.sunDirection, this.sunColor, this.clippingPlanes);
         this.attach(this.pools[kind]);
       }
     }
@@ -508,10 +545,6 @@ export class DynamicPropEffectsRenderer {
   }
 
   private attach(pool: Pool): void {
-    pool.mesh.material.clipping = true;
-    pool.mesh.material.clippingPlanes = this.clippingPlanes;
-    pool.mesh.material.uniforms.sunDirection!.value = this.sunDirection;
-    pool.mesh.material.uniforms.sunColor!.value = this.sunColor;
     this.group.add(pool.mesh);
   }
 
@@ -532,7 +565,7 @@ export class DynamicPropEffectsRenderer {
     if (surface !== null && asset.baked !== event) bakePaths(event, surface, tickRate, this.point);
 
     if (age < DUST_LIFE) {
-      const opacity = 0.25 * (1 - smoothstep(0.06, DUST_LIFE, age));
+      const opacity = 0.25 * (1 - cpuSmoothstep(0.06, DUST_LIFE, age));
       const drift = age * (1 - age * 0.7);
       for (let i = 0; i < dust.length; i += 1) {
         const puff = dust[i]!;
@@ -544,7 +577,7 @@ export class DynamicPropEffectsRenderer {
       }
     }
 
-    const opacity = LOOK[asset.kind].opacity * (1 - smoothstep(LIFE - FADE, LIFE, age));
+    const opacity = LOOK[asset.kind].opacity * (1 - cpuSmoothstep(LIFE - FADE, LIFE, age));
     const sample = Math.min(SAMPLES - 1, age * PHYSICS_HZ);
     const sampleIndex = Math.min(SAMPLES - 2, Math.floor(sample));
     const fraction = sample - sampleIndex;

@@ -1,4 +1,5 @@
-import { Group, InstancedMesh, type BufferGeometry, type ShaderMaterial } from 'three';
+import { Group, InstancedMesh, PerspectiveCamera, Plane, Vector3, type BufferGeometry } from 'three';
+import { type MeshBasicNodeMaterial, WGSLNodeBuilder, WebGPURenderer } from 'three/webgpu';
 import { describe, expect, it, vi } from 'vitest';
 
 import type { MapBatch, MapDynamicProp } from '../../data/mapSceneBinary';
@@ -41,7 +42,7 @@ function start(prop = asset(), query: WorldSurfaceQuery | null = null) {
   return { renderer, seek: (tick: number) => renderer.update(replay, tick, RATE) };
 }
 
-type DebrisMesh = InstancedMesh<BufferGeometry, ShaderMaterial>;
+type DebrisMesh = InstancedMesh<BufferGeometry, MeshBasicNodeMaterial>;
 
 function pool(renderer: DynamicPropEffectsRenderer, material = 'wood'): DebrisMesh {
   const mesh = renderer.group.getObjectByName(`dynamic-prop-effects:${material}`);
@@ -297,5 +298,31 @@ describe('DynamicPropEffectsRenderer', () => {
     expect(freedMesh).toHaveBeenCalledOnce();
     expect(freedGeometry).toHaveBeenCalledOnce();
     expect(freedMaterial).toHaveBeenCalledOnce();
+  });
+
+  it('compiles all debris TSL NodeMaterials cleanly to WGSL', () => {
+    const clip = [new Plane(new Vector3(0, -1, 0), 256)];
+    const renderer = new DynamicPropEffectsRenderer(clip);
+    const gpu = new WebGPURenderer({ canvas: { width: 1, height: 1, style: {} } as unknown as HTMLCanvasElement });
+    (gpu as unknown as { hasCompatibility(): boolean; hasFeature(): boolean }).hasCompatibility = () => true;
+    (gpu as unknown as { hasCompatibility(): boolean; hasFeature(): boolean }).hasFeature = () => true;
+    const backend = gpu.backend as unknown as { renderer: unknown; device: unknown };
+    backend.renderer = gpu;
+    backend.device = { limits: { maxStorageBufferBindingSize: 134_217_728, maxUniformBufferBindingSize: 65_536 } };
+
+    for (const kind of ['glass', 'wood', 'metal'] as const) {
+      const mesh = pool(renderer, kind);
+      const builder = new WGSLNodeBuilder(mesh, gpu) as unknown as {
+        camera: PerspectiveCamera;
+        build(): void;
+        vertexShader: string;
+        fragmentShader: string;
+      };
+      builder.camera = new PerspectiveCamera();
+      builder.build();
+      expect(builder.vertexShader).toContain('instanceIndex');
+      expect(builder.fragmentShader).toContain('discard');
+    }
+    renderer.dispose();
   });
 });

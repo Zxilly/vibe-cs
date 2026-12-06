@@ -1,4 +1,8 @@
-import { BoxGeometry, Group, type InstancedMesh, Matrix4, Mesh, Vector3, type DataTexture, type PlaneGeometry, type ShaderMaterial } from 'three';
+import {
+  BoxGeometry, Group, type InstancedMesh, Matrix4, Mesh, PerspectiveCamera, Plane, Vector3,
+  type DataTexture, type PlaneGeometry,
+} from 'three';
+import { type MeshBasicNodeMaterial, WGSLNodeBuilder, WebGPURenderer } from 'three/webgpu';
 import { describe, expect, it, vi } from 'vitest';
 
 import { decodeMapScene } from '../../data/mapSceneBinary';
@@ -8,7 +12,22 @@ import type { ReplayBombRecord, ReplayDeathEvent, ReplayFrameRecord, ReplayMotio
 import { interpolateReplayFrame } from '../map/replayModel';
 import { buildMapSurfaceQuery } from './mapSceneObjects';
 import type { Point3 } from './sceneMath';
-import { DroppedWeaponTracker, GrenadeFlightTrails, PlantedC4Visuals, WorldDynamicsRenderer } from './worldDynamics';
+import {
+  DroppedWeaponTracker, GrenadeFlightTrails, PlantedC4Visuals, WorldDynamicsRenderer,
+  type GlowSpriteUniforms,
+} from './worldDynamics';
+
+type GlowNodeMaterial = MeshBasicNodeMaterial & { readonly glowUniforms: GlowSpriteUniforms };
+
+function wgslRenderer(): WebGPURenderer {
+  const gpu = new WebGPURenderer({ canvas: { width: 1, height: 1, style: {} } as unknown as HTMLCanvasElement });
+  (gpu as unknown as { hasCompatibility(): boolean; hasFeature(): boolean }).hasCompatibility = () => true;
+  (gpu as unknown as { hasCompatibility(): boolean; hasFeature(): boolean }).hasFeature = () => true;
+  const backend = gpu.backend as unknown as { renderer: unknown; device: unknown };
+  backend.renderer = gpu;
+  backend.device = { limits: { maxStorageBufferBindingSize: 134_217_728, maxUniformBufferBindingSize: 65_536 } };
+  return gpu;
+}
 
 const TICK_RATE = 64;
 const PLANT = 200;
@@ -18,10 +37,10 @@ function c4Snapshot(visuals: PlantedC4Visuals) {
   const { position, color, radius, intensity } = visuals.pointLight;
   const sprites = visuals.root.visible ? visuals.root.children.filter((child) => child.visible).map((child) => {
     // oxlint-disable-next-line typescript/no-unsafe-class-instance-assignment -- PlantedC4Visuals root children are its sprite Meshes; Object3D is wider than the real child type
-    const mesh = child as Mesh<PlaneGeometry, ShaderMaterial>;
+    const mesh = child as Mesh<PlaneGeometry, GlowNodeMaterial>;
     return {
       position: mesh.position.toArray(), rotation: mesh.quaternion.toArray(), scale: mesh.scale.toArray(),
-      energy: mesh.material.uniforms.energy!.value,
+      energy: mesh.material.glowUniforms.energy.value,
     };
   }) : [];
   return { sprites, light: { position: position.toArray(), color: color.toArray(), radius, intensity } };
@@ -61,8 +80,8 @@ describe('PlantedC4Visuals', () => {
     const sprites = nativeSpriteFixture();
     visuals.setNativeSprites(sprites);
     for (const [i, id] of [[0, 'c4Cookie'], [2, 'c4Led']] as const) {
-      const mesh = visuals.root.children[i] as Mesh<PlaneGeometry, ShaderMaterial>;
-      const texture = mesh.material.uniforms.sprite!.value as DataTexture;
+      const mesh = visuals.root.children[i] as Mesh<PlaneGeometry, GlowNodeMaterial>;
+      const texture = mesh.material.glowUniforms.assignedSprite as DataTexture;
       expect(texture.image.data).toBe(sprites.native.textures[id].mips[0]!.data);
     }
     const first = c4Snapshot(visuals);
@@ -102,6 +121,22 @@ describe('PlantedC4Visuals', () => {
     expect(c4Snapshot(visuals)).toEqual(lit);
     visuals.update(BOMB, PLANT - 0.1, TICK_RATE, PLANT);
     expect(c4Snapshot(visuals)).toEqual(first);
+    visuals.dispose();
+  });
+
+  it('compiles all C4 glow NodeMaterials cleanly to WGSL', () => {
+    const visuals = new PlantedC4Visuals([new Plane(new Vector3(0, -1, 0), 256)]);
+    const gpu = wgslRenderer();
+    for (const child of visuals.root.children) {
+      const builder = new WGSLNodeBuilder(child, gpu) as unknown as {
+        camera: PerspectiveCamera;
+        build(): void;
+        fragmentShader: string;
+      };
+      builder.camera = new PerspectiveCamera();
+      builder.build();
+      expect(builder.fragmentShader).toContain('discard');
+    }
     visuals.dispose();
   });
 });
@@ -195,13 +230,26 @@ describe('GrenadeFlightTrails', () => {
   });
 
   it('disposes each instance buffer, geometry and material and detaches the group', () => {
-    const trails = new GrenadeFlightTrails();
+    const trails = new GrenadeFlightTrails([new Plane(new Vector3(0, -1, 0), 256)]);
+    const gpu = wgslRenderer();
+    for (const mesh of trailMeshes(trails)) {
+      const builder = new WGSLNodeBuilder(mesh, gpu) as unknown as {
+        camera: PerspectiveCamera;
+        build(): void;
+        vertexShader: string;
+        fragmentShader: string;
+      };
+      builder.camera = new PerspectiveCamera();
+      builder.build();
+      expect(builder.vertexShader).toContain('instanceIndex');
+      expect(builder.fragmentShader).toContain('discard');
+    }
     const parent = new Group().add(trails.root);
     const dispose = vi.fn();
     for (const mesh of trailMeshes(trails)) {
       mesh.addEventListener('dispose', dispose);
       mesh.geometry.addEventListener('dispose', dispose);
-      (mesh.material as ShaderMaterial).addEventListener('dispose', dispose);
+      (mesh.material as MeshBasicNodeMaterial).addEventListener('dispose', dispose);
     }
     trails.dispose();
     expect(parent.children).toHaveLength(0);

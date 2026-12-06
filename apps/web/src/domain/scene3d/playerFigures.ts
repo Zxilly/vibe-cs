@@ -6,10 +6,12 @@
  */
 import {
   Bone, BoxGeometry, BufferAttribute, BufferGeometry, Data3DTexture, DataArrayTexture, DetachedBindMode, DynamicDrawUsage, Group,
-  InstancedBufferAttribute, InstancedMesh, LinearFilter, LinearMipmapLinearFilter, Matrix4, Mesh, MeshBasicMaterial, Quaternion,
+  InstancedBufferAttribute, InstancedMesh, LinearFilter, LinearMipmapLinearFilter, Matrix4, Mesh, Quaternion,
   RepeatWrapping, Skeleton, SkinnedMesh, Sphere, SRGBColorSpace, Vector3,
   type Object3D, type Texture,
 } from 'three';
+import { Fn, attribute, instancedBufferAttribute, positionGeometry, vec3, vec4 } from 'three/tsl';
+import { MeshBasicNodeMaterial } from 'three/webgpu';
 
 import type { MapActorLighting, MapLighting, MapLightProbe } from '../../data/mapSceneBinary';
 import { weaponAssetKey, type AgentAssetKey } from '../../data/playerAssets';
@@ -22,8 +24,8 @@ import type { DynamicPointLightUniforms } from './combatEffects';
 import { createBc5Fallback, createTexture, textureExtension } from './mapSceneTextures';
 import { activeInventoryItem, inventoryWeaponKey, playerAgentKey, playerWeaponKey } from './playerLooks';
 import {
-  createPlayerMaterial, playerEyeRig, playerLightingUniforms, type PlayerLightingUniforms, type PlayerStickerFinish,
-  type PlayerStickerLayers, type PlayerTextureLookup, type ViewmodelLightingUniforms,
+  createPlayerMaterial, playerEyeRig, playerLightingUniforms, type PlayerLightingUniforms, type PlayerNodeMaterial,
+  type PlayerStickerFinish, type PlayerStickerLayers, type PlayerTextureLookup, type ViewmodelLightingUniforms,
 } from './playerMaterials';
 import {
   bonePosition, ClipSkeletonPose, createPoseRig, figureMotionAt, FigureMotionScratch, latestMagazineDrop, MAGAZINE_LIFETIME, motionAt, playerMotion, PoseBuffers, posedBoneMatrix, posePlayer,
@@ -52,7 +54,7 @@ export interface PlayerModels {
 /** One model's upload: shared by every figure that shows it. */
 interface ModelResources {
   readonly geometry: BufferGeometry;
-  readonly materials: MeshBasicMaterial[];
+  readonly materials: PlayerNodeMaterial[];
   readonly texture: PlayerTextureLookup;
   readonly textures: readonly Texture[];
   bounds: SkinBounds | null;
@@ -408,7 +410,7 @@ function bakeMagazine(drop: MagazineDrop, position: Vector3, rotation: Quaternio
   return { frames, last: end };
 }
 
-function magazineInstances(capacity: number, material: MeshBasicMaterial): InstancedMesh {
+function magazineInstances(capacity: number, material: MeshBasicNodeMaterial): InstancedMesh {
   const geometry = new BoxGeometry(1, 1, 1, 1, 1, 4);
   const normals = geometry.getAttribute('normal');
   const colors = new Float32Array(normals.count * 3);
@@ -426,17 +428,19 @@ function magazineInstances(capacity: number, material: MeshBasicMaterial): Insta
   return mesh;
 }
 
-function magazineMaterial(): MeshBasicMaterial {
-  const material = new MeshBasicMaterial({ color: 0x464950, vertexColors: true, alphaHash: true });
-  material.onBeforeCompile = (shader) => {
-    shader.vertexShader = 'attribute vec2 magazineStyle; varying float magazineOpacity;\n' + shader.vertexShader.replace(
-      '#include <begin_vertex>',
-      '#include <begin_vertex>\nfloat t = position.z + 0.5; transformed.x += magazineStyle.x * t * t; magazineOpacity = magazineStyle.y;',
-    );
-    shader.fragmentShader = 'varying float magazineOpacity;\n' + shader.fragmentShader.replace(
-      '#include <alphahash_fragment>', 'diffuseColor.a *= magazineOpacity;\n#include <alphahash_fragment>',
-    );
-  };
+export function createMagazineMaterial(): MeshBasicNodeMaterial {
+  const material = new MeshBasicNodeMaterial({ color: 0x464950, vertexColors: true, alphaHash: true });
+  const style = attribute('magazineStyle', 'vec2');
+  material.positionNode = Fn((_, builder) => {
+    const t = positionGeometry.z.add(0.5);
+    const bent = vec3(positionGeometry.x.add(style.x.mul(t).mul(t)), positionGeometry.y, positionGeometry.z);
+    const object = builder.object;
+    if (object instanceof InstancedMesh) {
+      return instancedBufferAttribute(object.instanceMatrix).mul(vec4(bent, 1.0)).xyz;
+    }
+    return bent;
+  })();
+  material.opacityNode = style.y;
   return material;
 }
 
@@ -522,7 +526,7 @@ export class PlayerFigures {
   private readonly magazineGroup = new Group();
   private magazineTick = NaN;
   private magazineReplay: PlayerFigures['motion'] = null;
-  private readonly magazineMaterial = magazineMaterial();
+  private readonly magazineMaterial = createMagazineMaterial();
   private readonly magazineMatrix = new Matrix4();
   private readonly magazineParent = new Matrix4();
   private readonly magazinePosition = new Vector3();

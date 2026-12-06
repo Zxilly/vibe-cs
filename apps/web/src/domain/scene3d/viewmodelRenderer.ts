@@ -1,16 +1,19 @@
 import {
-  Box3, DepthTexture, DoubleSide, Euler, Group, LessEqualCompare, MathUtils, Matrix3, Matrix4, Mesh, MeshBasicMaterial,
-  LinearFilter, MeshDepthMaterial, OrthographicCamera, PerspectiveCamera, Plane, Quaternion, Scene, SkinnedMesh,
-  Triangle, UnsignedIntType, Vector3, WebGLRenderTarget,
-  type Material, type WebGLRenderer,
+  Box3, DepthTexture, DoubleSide, Euler, Group, LessEqualCompare, MathUtils, Matrix3, Matrix4, Mesh,
+  LinearFilter, OrthographicCamera, PerspectiveCamera, Plane, Quaternion, Scene, SkinnedMesh,
+  Triangle, UnsignedIntType, Vector3, WebGLCoordinateSystem, WebGPUCoordinateSystem,
+  type Material, type Texture,
 } from 'three';
+import { MeshBasicNodeMaterial, RenderTarget, type WebGPURenderer } from 'three/webgpu';
 
 import type { NativePlayerKit, SkinnedModel } from '../../data/playerAssetBinary';
 import type { ReplayFrameRecord, ReplayPlayerRecord } from '../../shared/desktop/dto';
 import { frameIndexAtTick } from '../map/replayModel';
 import { HeldWeaponFigure, PlayerModelResources, SkinnedPlayerFigure, type PlayerModels } from './playerFigures';
 import { activeInventoryItem, playerAgentKey, playerWeaponKey } from './playerLooks';
-import { viewmodelLightingUniforms, type PlayerLightingUniforms, type ViewmodelLightingUniforms } from './playerMaterials';
+import {
+  viewmodelLightingUniforms, type PlayerLightingUniforms, type PlayerNodeMaterial, type ViewmodelLightingUniforms,
+} from './playerMaterials';
 import {
   ClipSkeletonPose, createPoseRig, playerDeadAt, playerMotion, prepareViewmodelActions, setViewmodelTracks, viewmodelMotionAt, weaponMatrix,
   type PlayerMotion, type PlayerReplayEvents, type PlayerTrack, type PoseRig, type ViewmodelAction, type WeaponTracks,
@@ -400,7 +403,7 @@ export class FirstPersonViewmodelRenderer {
         this.charm.update(frame.cameraToWorld, this.inertialAcceleration);
       }
       updateWeaponDisplay(weapon.display, activeInventoryItem(player));
-      const materials = weapon.mesh.material as MeshBasicMaterial[];
+      const materials = weapon.mesh.material as PlayerNodeMaterial[];
       const ironsight = povIronsight(this.frames, player, tick, this.tickRate);
       for (const [index, source] of weapon.model.materials.entries()) {
         if (source.opacity !== undefined && source.opacity.mode !== 'constant') {
@@ -413,7 +416,7 @@ export class FirstPersonViewmodelRenderer {
   }
 
   /** The world pass already bound the aperture and the linear color target. */
-  render(renderer: WebGLRenderer, width: number, height: number): void {
+  render(renderer: WebGPURenderer, width: number, height: number): void {
     if (!this.visible) return;
     const aspect = width / height;
     if (this.camera.aspect !== aspect) {
@@ -473,15 +476,20 @@ interface ViewmodelCaster {
   readonly source: Mesh;
   readonly proxy: Mesh;
   readonly bounds: SkinBounds | null;
-  readonly materials: readonly MeshDepthMaterial[];
+  readonly materials: readonly MeshBasicNodeMaterial[];
+}
+
+function materialMap(material: Material): Texture | null {
+  const candidate = material as Material & { readonly map?: Texture | null };
+  return candidate.map ?? null;
 }
 
 class ViewmodelSunShadow {
   private readonly camera = new OrthographicCamera();
   private readonly scene = new Scene();
   private readonly depth = new DepthTexture(SHADOW_EDGE, SHADOW_EDGE, UnsignedIntType);
-  private readonly target = new WebGLRenderTarget(SHADOW_EDGE, SHADOW_EDGE, { depthTexture: this.depth });
-  private readonly opaque = new MeshDepthMaterial({ colorWrite: false, side: DoubleSide });
+  private readonly target = new RenderTarget(SHADOW_EDGE, SHADOW_EDGE, { depthTexture: this.depth });
+  private readonly opaque = new MeshBasicNodeMaterial({ colorWrite: false, side: DoubleSide });
   private arms: ViewmodelCaster | null = null;
   private weapon: ViewmodelCaster | null = null;
   private readonly worldToEye = new Matrix3();
@@ -511,10 +519,15 @@ class ViewmodelSunShadow {
     if (figure === null) return null;
 
     const source = figure.mesh;
-    const materials: MeshDepthMaterial[] = [];
-    const depthMaterial = (material: Material): MeshDepthMaterial => {
-      if (!(material instanceof MeshBasicMaterial) || (!material.transparent && material.alphaTest === 0)) return this.opaque;
-      const depth = new MeshDepthMaterial({ colorWrite: false, side: DoubleSide, map: material.map, alphaTest: material.alphaTest });
+    const materials: MeshBasicNodeMaterial[] = [];
+    const depthMaterial = (material: Material): MeshBasicNodeMaterial => {
+      if (!material.transparent && material.alphaTest === 0) return this.opaque;
+      const depth = new MeshBasicNodeMaterial({
+        colorWrite: false,
+        side: DoubleSide,
+        map: materialMap(material),
+        alphaTest: material.alphaTest,
+      });
       depth.visible = !material.transparent;
       materials.push(depth);
       return depth;
@@ -567,7 +580,7 @@ class ViewmodelSunShadow {
     this.bounds.union(this.meshBounds.translate(this.translation));
   }
 
-  render(renderer: WebGLRenderer, arms: SkinnedPlayerFigure, weapon: HeldWeaponFigure | null, world: PlayerLightingUniforms): void {
+  render(renderer: WebGPURenderer, arms: SkinnedPlayerFigure, weapon: HeldWeaponFigure | null, world: PlayerLightingUniforms): void {
     this.lighting.hasViewmodelSunShadow.value = false;
     if (world.sunDirection.value.lengthSq() === 0 || world.sunColor.value.lengthSq() === 0) return;
     this.arms = this.caster(this.arms, arms);
@@ -586,6 +599,8 @@ class ViewmodelSunShadow {
 
     const { min, max } = this.bounds;
     const camera = this.camera;
+    const coordinateSystem = renderer.coordinateSystem ?? WebGLCoordinateSystem;
+    camera.coordinateSystem = coordinateSystem;
     // Quantize the extent and snap origin in the fixed light basis.
     const { x: width, y: height } = this.bounds.getSize(this.size).addScalar(1).ceil();
     const texelX = width / SHADOW_EDGE, texelY = height / SHADOW_EDGE;
@@ -603,6 +618,8 @@ class ViewmodelSunShadow {
     camera.updateMatrixWorld();
     this.lighting.viewmodelSunMatrix.value.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
     this.lighting.viewmodelSunBias.value = Math.max(texelX, texelY) / (camera.far - camera.near);
+    if (coordinateSystem === WebGPUCoordinateSystem) this.lighting.viewmodelSunDepthRemap.value.set(1, 0);
+    else this.lighting.viewmodelSunDepthRemap.value.set(0.5, 0.5);
 
     const previous = renderer.getRenderTarget();
     const face = renderer.getActiveCubeFace();

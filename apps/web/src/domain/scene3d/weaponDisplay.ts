@@ -1,22 +1,26 @@
-import { CanvasTexture, SRGBColorSpace, type IUniform, type Mesh, type MeshBasicMaterial } from 'three';
+import { CanvasTexture, DataTexture, RGBAFormat, SRGBColorSpace, UnsignedByteType, type Mesh } from 'three';
+import { texture, uniform } from 'three/tsl';
 
 import type { SkinnedModel } from '../../data/playerAssetBinary';
 import type { ReplayInventoryItem } from '../../shared/desktop/generated/ReplayInventoryItem';
 import { STAT_TRAK_COUNT_ATTRIBUTE } from './playerLooks';
-import { createPlayerMaterial, type PlayerLightingUniforms, type PlayerTextureLookup, type ViewmodelLightingUniforms } from './playerMaterials';
+import {
+  createPlayerMaterial, type PlayerLightingUniforms, type PlayerNodeMaterial, type PlayerTextureLookup,
+  type ViewmodelLightingUniforms, type WeaponDisplayUniformNodes,
+} from './playerMaterials';
+
+const FALLBACK_NAMETAG_TEXTURE = new DataTexture(new Uint8Array([0, 0, 0, 0]), 1, 1, RGBAFormat, UnsignedByteType);
+FALLBACK_NAMETAG_TEXTURE.needsUpdate = true;
 
 interface DisplayResources {
-  readonly materials: readonly MeshBasicMaterial[];
+  readonly materials: readonly PlayerNodeMaterial[];
   readonly texture: PlayerTextureLookup;
 }
 
 export interface WeaponDisplay {
-  readonly uniforms: {
-    readonly statTrakCount: IUniform<number>;
-    readonly nameTagText: IUniform<CanvasTexture | null>;
-    readonly hasNameTagText: IUniform<boolean>;
-  };
-  readonly materials: readonly MeshBasicMaterial[];
+  readonly uniforms: WeaponDisplayUniformNodes;
+  readonly materials: readonly PlayerNodeMaterial[];
+  canvasTexture: CanvasTexture | null;
   text: string | null;
 }
 
@@ -25,19 +29,19 @@ export function attachWeaponDisplay(
   viewmodel?: ViewmodelLightingUniforms,
 ): WeaponDisplay | null {
   if (!model.materials.some((material) => material.label !== null)) return null;
-  const uniforms: WeaponDisplay['uniforms'] = {
-    statTrakCount: { value: 0 },
-    nameTagText: { value: null },
-    hasNameTagText: { value: false },
+  const uniforms: WeaponDisplayUniformNodes = {
+    statTrakCount: uniform(0),
+    nameTagText: texture(FALLBACK_NAMETAG_TEXTURE),
+    hasNameTagText: uniform(false),
   };
-  const materials: MeshBasicMaterial[] = [];
+  const materials: PlayerNodeMaterial[] = [];
   mesh.material = model.materials.map((material, index) => {
     if (material.label === null) return resources.materials[index]!;
     const displayMaterial = createPlayerMaterial(material, resources.texture, lighting, uniforms, viewmodel, true);
     materials.push(displayMaterial);
     return displayMaterial;
   });
-  return { uniforms, materials, text: null };
+  return { uniforms, materials, canvasTexture: null, text: null };
 }
 
 export function updateWeaponDisplay(display: WeaponDisplay | null, item: ReplayInventoryItem | undefined): void {
@@ -50,8 +54,8 @@ export function updateWeaponDisplay(display: WeaponDisplay | null, item: ReplayI
   display.text = text;
   hasNameTagText.value = false;
   if (text === null) return;
-  let texture = nameTagText.value;
-  const canvas: HTMLCanvasElement = texture === null ? document.createElement('canvas') : texture.image;
+  let canvasTex = display.canvasTexture;
+  const canvas: HTMLCanvasElement = canvasTex === null ? document.createElement('canvas') : canvasTex.image;
   canvas.width = 512;
   canvas.height = 512;
   const context = canvas.getContext('2d');
@@ -63,18 +67,22 @@ export function updateWeaponDisplay(display: WeaponDisplay | null, item: ReplayI
   context.textAlign = 'center';
   context.textBaseline = 'middle';
   context.fillText(text, 256, 43, 448);
-  if (texture === null) {
-    texture = new CanvasTexture(canvas);
-    texture.flipY = false;
-    texture.colorSpace = SRGBColorSpace;
-    nameTagText.value = texture;
+  if (canvasTex === null) {
+    canvasTex = new CanvasTexture(canvas);
+    canvasTex.flipY = false;
+    canvasTex.colorSpace = SRGBColorSpace;
+    display.canvasTexture = canvasTex;
+    nameTagText.value = canvasTex;
   }
-  texture.needsUpdate = true;
+  canvasTex.needsUpdate = true;
   hasNameTagText.value = true;
 }
 
 export function disposeWeaponDisplay(display: WeaponDisplay | null): void {
   if (display === null) return;
   for (const material of display.materials) material.dispose();
-  display.uniforms.nameTagText.value?.dispose();
+  display.canvasTexture?.dispose();
+  display.canvasTexture = null;
+  display.uniforms.nameTagText.value = FALLBACK_NAMETAG_TEXTURE;
+  display.uniforms.hasNameTagText.value = false;
 }

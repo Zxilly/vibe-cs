@@ -1,8 +1,8 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-import { LinearFilter, Matrix4, Mesh, OrthographicCamera, ShaderLib, SkinnedMesh, Vector3, Vector4, WebGLRenderTarget,
-  type MeshBasicMaterial, type WebGLProgramParametersWithUniforms, type WebGLRenderer } from 'three';
+import { LinearFilter, Matrix4, Mesh, OrthographicCamera, PerspectiveCamera, SkinnedMesh, Vector3, Vector4 } from 'three';
+import { RenderTarget, WGSLNodeBuilder, WebGPURenderer } from 'three/webgpu';
 import { describe, expect, it, vi } from 'vitest';
 
 import { readPlayerKit, readSkinnedModel, type NativeActionClip, type PlayerPose, type SkinnedModel } from '../../data/playerAssetBinary';
@@ -11,8 +11,9 @@ import type { ReplayFrameRecord, ReplayPlayerRecord } from '../../shared/desktop
 import { replayMotion } from '../../test/fixtures/matchAnalysis';
 import { frameIndexAtTick } from '../map/replayModel';
 import { playerAgentKey, playerWeaponKey, viewmodelAssetNeeds } from './playerLooks';
-import { playerLightingUniforms } from './playerMaterials';
+import { playerLightingUniforms, type PlayerNodeMaterial } from './playerMaterials';
 import { createPoseRig, playerMotion, viewmodelMotionAt, type PlayerReplayEvents, type ViewmodelAction } from './playerPose';
+import { isNodeMaterial } from './tslCommon';
 import { charmInertia, CLASSIC_VIEWMODEL_PROFILE, FirstPersonViewmodelRenderer, type ViewmodelFrame } from './viewmodelRenderer';
 
 const TICK_RATE = 64;
@@ -199,7 +200,7 @@ describe('first-person viewmodel pass', () => {
     viewmodel.update({ player: player(), tick: 100, cameraToWorld: CAMERA });
     const { renderer } = apertureRenderer();
     renderer.autoClear = false;
-    viewmodel.render(renderer as unknown as WebGLRenderer, 1600, 900);
+    viewmodel.render(renderer as unknown as WebGPURenderer, 1600, 900);
     expect(viewmodel.camera.aspect).toBe(16 / 9);
     expect(Math.tan(viewmodel.camera.fov * Math.PI / 360) * (4 / 3)).toBeCloseTo(Math.tan(68 * Math.PI / 360), 10);
     expect([viewmodel.camera.near, viewmodel.camera.far]).toEqual([0.5, 128]);
@@ -221,13 +222,13 @@ describe('first-person viewmodel pass', () => {
     viewmodel.setReplay([frame(100)], TICK_RATE);
     viewmodel.update({ player: player(), tick: 100, cameraToWorld: CAMERA, leftHanded: true });
     const { renderer, target } = apertureRenderer();
-    viewmodel.render(renderer as unknown as WebGLRenderer, 1728, 972);
+    viewmodel.render(renderer as unknown as WebGPURenderer, 1728, 972);
     expect(renderer.render).toHaveBeenCalledTimes(2);
     const [shadowScene, camera] = renderer.render.mock.calls[0]!;
     expect(camera).toBeInstanceOf(OrthographicCamera);
     expect(shadowScene.children).toHaveLength(2);
     const [shadowTarget] = renderer.setRenderTarget.mock.calls[0]!;
-    expect(shadowTarget).toBeInstanceOf(WebGLRenderTarget);
+    expect(shadowTarget).toBeInstanceOf(RenderTarget);
     expect([shadowTarget.width, shadowTarget.height]).toEqual([2048, 2048]);
     expect(shadowTarget.depthTexture?.minFilter).toBe(LinearFilter);
     expect(shadowTarget.depthTexture?.magFilter).toBe(LinearFilter);
@@ -259,7 +260,7 @@ describe('first-person viewmodel pass', () => {
     viewmodel.setReplay([frame(100, subject)], TICK_RATE);
     viewmodel.update({ player: subject, tick: 100, cameraToWorld: CAMERA, leftHanded: false });
     const { renderer } = apertureRenderer();
-    viewmodel.render(renderer as unknown as WebGLRenderer, 1728, 972);
+    viewmodel.render(renderer as unknown as WebGPURenderer, 1728, 972);
     const right = weaponCentroid(viewmodel, gun.positions);
     viewmodel.update({ player: subject, tick: 100, cameraToWorld: CAMERA });
     expectWeaponPlacement(right, weaponCentroid(viewmodel, gun.positions));
@@ -277,15 +278,30 @@ describe('first-person viewmodel pass', () => {
     const meshes: SkinnedMesh[] = [];
     viewmodel.scene.traverse((object) => { if (object instanceof SkinnedMesh) meshes.push(object); });
     expect(meshes).toHaveLength(2);
-    const material = (meshes[0]!.material as MeshBasicMaterial[])[0]!;
-    const shader = { ...ShaderLib.basic, uniforms: {} } as WebGLProgramParametersWithUniforms;
-    // oxlint-disable-next-line typescript/no-unsafe-class-instance-assignment -- onBeforeCompile only patches shader source and uniforms; the renderer argument is an unused stub
-    material.onBeforeCompile(shader, {} as WebGLRenderer);
-    expect(material.defines?.['PLAYER_VIEWMODEL']).toBe('');
-    expect(shader.uniforms['actorProbes']).toBe(light.actorProbes);
-    expect(shader.uniforms['mapOutputLinear']).toBe(light.mapOutputLinear);
-    expect(shader.uniforms['sunColor']).toBe(light.sunColor);
-    expect(shader.uniforms['viewmodelToWorld']).toBe(viewmodel.lighting.viewmodelToWorld);
+    const material = (meshes[0]!.material as PlayerNodeMaterial[])[0]!;
+    expect(isNodeMaterial(material)).toBe(true);
+    expect(material.playerFeatures.viewmodel).toBe(true);
+    expect(material.playerLighting).toBe(light);
+    expect(material.playerViewmodel).toBe(viewmodel.lighting);
+
+    const gpu = new WebGPURenderer({ canvas: { width: 1, height: 1, style: {} } as unknown as HTMLCanvasElement });
+    (gpu as unknown as { hasCompatibility(): boolean; hasFeature(): boolean }).hasCompatibility = () => true;
+    (gpu as unknown as { hasCompatibility(): boolean; hasFeature(): boolean }).hasFeature = () => true;
+    const backend = gpu.backend as unknown as { renderer: unknown; device: unknown };
+    backend.renderer = gpu;
+    backend.device = { limits: { maxStorageBufferBindingSize: 134_217_728, maxUniformBufferBindingSize: 65_536 } };
+    const probeMesh = new SkinnedMesh(meshes[0]!.geometry, material);
+    probeMesh.bind(meshes[0]!.skeleton);
+    const builder = new WGSLNodeBuilder(probeMesh, gpu) as unknown as {
+      camera: PerspectiveCamera;
+      build(): void;
+      vertexShader: string;
+      fragmentShader: string;
+    };
+    builder.camera = new PerspectiveCamera();
+    builder.build();
+    expect(builder.vertexShader).toContain('skinIndex');
+    expect(builder.fragmentShader).toContain('textureSampleCompare');
     viewmodel.update({ player: player(), tick: 100, cameraToWorld: CAMERA, leftHanded: true,
       bobSway: new Matrix4().makeTranslation(1, 2, 3) });
     const left = viewmodel.getMuzzleAttachment()!;
@@ -428,7 +444,7 @@ it.skipIf(process.env['VIBE_PLAYER_OUT'] === undefined)('poses installed AK and 
     };
     const idle = at(103);
     const { renderer } = apertureRenderer();
-    viewmodel.render(renderer as unknown as WebGLRenderer, 1728, 972);
+    viewmodel.render(renderer as unknown as WebGPURenderer, 1728, 972);
     const centroid = (leftHanded: boolean) => {
       viewmodel.update({ player: subject, tick: 103, cameraToWorld: CAMERA, leftHanded });
       return weaponCentroid(viewmodel, gun.positions);

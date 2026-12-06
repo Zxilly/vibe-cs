@@ -631,19 +631,19 @@ msgstr "2D map"
 msgid "32 位十六进制密钥"
 msgstr "32-character hexadecimal key"
 
-#: src/domain/scene3d/Scene3DView.tsx:260
+#: src/domain/scene3d/Scene3DView.tsx:294
 msgid "3D 回放"
 msgstr "3D replay"
 
-#: src/domain/scene3d/Scene3DView.tsx:278
+#: src/domain/scene3d/Scene3DView.tsx:322
 msgid "3D 地图：拖动旋转，右键平移，滚轮缩放；方向键可平移。"
 msgstr "3D map: drag to orbit, right-drag to pan, and scroll to zoom. Arrow keys pan."
 
-#: src/domain/scene3d/Scene3DView.tsx:200
+#: src/domain/scene3d/Scene3DView.tsx:234
 msgid "3D 渲染已中断，请重新加载视图。"
 msgstr "3D rendering was interrupted. Reload the view."
 
-#: src/domain/scene3d/Scene3DQualityPopover.tsx:59
+#: src/domain/scene3d/Scene3DQualityPopover.tsx:58
 msgid "3D 画质"
 msgstr "3D quality"
 
@@ -655,7 +655,7 @@ msgstr "3D view"
 msgid "3D 视图加载完成后可复位视角"
 msgstr "Reset camera is available once the 3D view finishes loading"
 
-#: src/domain/scene3d/Scene3DView.tsx:263
+#: src/domain/scene3d/Scene3DView.tsx:300
 #: src/pages/analysis/match/views/ReplayView.tsx:560
 msgid "3D 视角"
 msgstr "3D camera"
@@ -1288,8 +1288,8 @@ msgstr "How each team won its rounds"
 msgid "两队逐回合装备价值"
 msgstr "Team equipment value by round"
 
-#: src/domain/scene3d/Scene3DQualityPopover.tsx:188
-#: src/domain/scene3d/Scene3DQualityPopover.tsx:207
+#: src/domain/scene3d/Scene3DQualityPopover.tsx:196
+#: src/domain/scene3d/Scene3DQualityPopover.tsx:216
 msgid "中"
 msgstr "Medium"
 
@@ -1385,7 +1385,7 @@ msgstr "Brightness"
 msgid "人数"
 msgstr "Alive"
 
-#: src/domain/scene3d/Scene3DQualityPopover.tsx:169
+#: src/domain/scene3d/Scene3DQualityPopover.tsx:176
 msgid "仅太阳"
 msgstr "Sun only"
 
@@ -2006,7 +2006,7 @@ msgstr "Full buy"
 msgid "全选本页"
 msgstr "Select all on this page"
 
-#: src/domain/scene3d/Scene3DQualityPopover.tsx:170
+#: src/domain/scene3d/Scene3DQualityPopover.tsx:177
 #: src/pages/analysis/match/views/HighlightsView.tsx:227
 #: src/pages/analysis/match/views/ReplayView.tsx:535
 #: src/pages/analysis/players/PlayerHeatmapPanel.tsx:28
@@ -2139,9 +2139,9 @@ msgstr "Critical moment · Round {0}"
 #: src/app/command/CommandPalette.tsx:280
 #: src/design/layout/Inspector.tsx:232
 #: src/domain/scene3d/Scene3DQualityPopover.tsx:113
-#: src/domain/scene3d/Scene3DQualityPopover.tsx:150
-#: src/domain/scene3d/Scene3DQualityPopover.tsx:187
-#: src/domain/scene3d/Scene3DQualityPopover.tsx:206
+#: src/domain/scene3d/Scene3DQualityPopover.tsx:156
+#: src/domain/scene3d/Scene3DQualityPopover.tsx:195
+#: src/domain/scene3d/Scene3DQualityPopover.tsx:215
 msgid "关闭"
 msgstr "Close"
 
@@ -2866,7 +2866,7 @@ msgctxt "palette-group"
 msgid "动作"
 msgstr "Actions"
 
-#: src/domain/scene3d/Scene3DQualityPopover.tsx:157
+#: src/domain/scene3d/Scene3DQualityPopover.tsx:163
 msgid "动态阴影"
 msgstr "Dynamic shadows"
 
@@ -3375,7 +3375,7 @@ msgstr "Commands"
 msgid "命令面板"
 msgstr "Command palette"
 
-#: src/domain/scene3d/Scene3DQualityPopover.tsx:132
+#: src/domain/scene3d/Scene3DQualityPopover.tsx:135
 msgid "品质 (67%)"
 msgstr "Quality (67%)"
 
@@ -3658,7 +3658,7 @@ msgstr "Map"
 msgid "地图与最近比赛"
 msgstr "Maps and recent matches"
 
-#: src/domain/scene3d/Scene3DView.tsx:121
+#: src/domain/scene3d/Scene3DView.tsx:155
 msgid "地图光照资源不可用，无法预演此片段。"
 msgstr "Map lighting assets are unavailable, so this clip cannot be previewed."
 
@@ -3674,8 +3674,8 @@ msgstr "The map file is invalid. Generate it again."
 msgid "地图暂不可用"
 msgstr "Map unavailable"
 
-#: src/domain/scene3d/Scene3DView.tsx:302
-#: src/domain/scene3d/Scene3DView.tsx:322
+#: src/domain/scene3d/Scene3DView.tsx:346
+#: src/domain/scene3d/Scene3DView.tsx:366
 msgid "地图暂不可用，当前仅显示选手与镜头。"
 msgstr "Map unavailable. Showing players and cameras only."
 
@@ -3687,7 +3687,7 @@ msgstr "Could not load map statistics: {mapsError}"
 msgid "地图缓存"
 msgstr "Map cache"
 
-#: src/domain/scene3d/Scene3DView.tsx:120
+#: src/domain/scene3d/Scene3DView.tsx:154
 msgid "地图资源不可用，无法预演此片段。"
 msgstr "Map assets are unavailable, so this clip cannot be previewed."
 
@@ -3732,7 +3732,7 @@ msgstr "Note"
 msgid "备注没有保存。重试会保存到原来的比赛。"
 msgstr "The note was not saved. Retrying will save it to the original match."
 
-#: src/domain/scene3d/Scene3DView.tsx:271
+#: src/domain/scene3d/Scene3DView.tsx:314
 #: src/pages/analysis/match/views/ReplayView.tsx:587
 msgid "复位视角"
 msgstr "Reset view"
@@ -3790,7 +3790,7 @@ msgstr "Multicam view"
 msgid "多杀"
 msgstr "Multi-kill"
 
-#: src/domain/scene3d/Scene3DQualityPopover.tsx:140
+#: src/domain/scene3d/Scene3DQualityPopover.tsx:143
 msgid "多重采样抗锯齿"
 msgstr "MSAA"
 
@@ -4720,11 +4720,11 @@ msgstr "Evidence with coordinates"
 msgid "平台"
 msgstr "Platform"
 
-#: src/domain/scene3d/Scene3DQualityPopover.tsx:87
+#: src/domain/scene3d/Scene3DQualityPopover.tsx:86
 msgid "平衡"
 msgstr "Balanced"
 
-#: src/domain/scene3d/Scene3DQualityPopover.tsx:133
+#: src/domain/scene3d/Scene3DQualityPopover.tsx:136
 msgid "平衡 (59%)"
 msgstr "Balanced (59%)"
 
@@ -4877,7 +4877,7 @@ msgstr "Selected player not found in this frame; cannot hide roofs"
 msgid "当前帧已定格；取消定格后可重新编辑入出点与速度。"
 msgstr "Current frame is frozen; remove freeze frame to edit In/Out points and speed again."
 
-#: src/domain/scene3d/Scene3DView.tsx:290
+#: src/domain/scene3d/Scene3DView.tsx:334
 msgid "当前时刻缺少选手位置，无法预演第一人称画面。"
 msgstr "Player position is unavailable at this time, so the first-person view cannot be previewed."
 
@@ -5129,11 +5129,11 @@ msgstr "Ignore timeline In point"
 msgid "忽略时间线出点"
 msgstr "Ignore timeline Out point"
 
-#: src/domain/scene3d/Scene3DQualityPopover.tsx:88
+#: src/domain/scene3d/Scene3DQualityPopover.tsx:87
 msgid "性能"
 msgstr "Performance"
 
-#: src/domain/scene3d/Scene3DQualityPopover.tsx:134
+#: src/domain/scene3d/Scene3DQualityPopover.tsx:137
 msgid "性能 (50%)"
 msgstr "Performance (50%)"
 
@@ -5191,7 +5191,7 @@ msgstr "Failed to restore settings. Try again."
 msgid "恢复面板"
 msgstr "Restore panel"
 
-#: src/domain/scene3d/Scene3DQualityPopover.tsx:67
+#: src/domain/scene3d/Scene3DQualityPopover.tsx:66
 #: src/pages/shared/library/ColumnConfigDialog.tsx:100
 msgid "恢复默认"
 msgstr "Reset to default"
@@ -6160,7 +6160,7 @@ msgstr "Could not load the heatmap: {0}"
 msgid "无法加载选手目录：{error}"
 msgstr "Could not load the player directory: {error}"
 
-#: src/domain/scene3d/Scene3DView.tsx:227
+#: src/domain/scene3d/Scene3DView.tsx:261
 msgid "无法启动 3D 渲染。请检查显卡驱动或重新加载视图。"
 msgstr "Unable to start 3D rendering. Check your graphics driver or reload the view."
 
@@ -6781,8 +6781,8 @@ msgstr "{0} not downloaded on this page"
 msgid "本页没有可选项目"
 msgstr "No selectable items on this page"
 
-#: src/domain/scene3d/Scene3DView.tsx:266
-#: src/domain/scene3d/Scene3DView.tsx:278
+#: src/domain/scene3d/Scene3DView.tsx:309
+#: src/domain/scene3d/Scene3DView.tsx:322
 msgid "机位视角"
 msgstr "Planned camera"
 
@@ -6866,8 +6866,8 @@ msgid "查看分析进度"
 msgstr "View analysis progress"
 
 #: src/domain/editing/ClipCameraInspection.tsx:50
-#: src/domain/scene3d/Scene3DView.tsx:248
-#: src/domain/scene3d/Scene3DView.tsx:326
+#: src/domain/scene3d/Scene3DView.tsx:282
+#: src/domain/scene3d/Scene3DView.tsx:370
 msgid "查看原因"
 msgstr "Show reason"
 
@@ -7219,8 +7219,8 @@ msgstr "Loading projects…"
 msgid "正在加载回放数据"
 msgstr "Loading replay data"
 
-#: src/domain/scene3d/Scene3DView.tsx:255
-#: src/domain/scene3d/Scene3DView.tsx:318
+#: src/domain/scene3d/Scene3DView.tsx:289
+#: src/domain/scene3d/Scene3DView.tsx:362
 msgid "正在加载地图…"
 msgstr "Loading map…"
 
@@ -7228,20 +7228,20 @@ msgstr "Loading map…"
 msgid "正在加载成品文件…"
 msgstr "Loading output files…"
 
-#: src/domain/scene3d/Scene3DView.tsx:258
+#: src/domain/scene3d/Scene3DView.tsx:292
 msgid "正在加载第一人称模型…"
 msgstr "Loading first-person models…"
 
-#: src/domain/scene3d/Scene3DView.tsx:241
+#: src/domain/scene3d/Scene3DView.tsx:275
 msgid "正在加载选手模型…"
 msgstr "Loading player models…"
 
-#: src/domain/scene3d/Scene3DView.tsx:257
+#: src/domain/scene3d/Scene3DView.tsx:291
 msgid "正在加载道具特效…"
 msgstr "Loading utility effects…"
 
 #: src/domain/editing/PooledCameraPreview.tsx:106
-#: src/domain/scene3d/CameraPreviewViewport.tsx:61
+#: src/domain/scene3d/CameraPreviewViewport.tsx:70
 msgid "正在加载预演…"
 msgstr "Loading preview…"
 
@@ -7262,7 +7262,7 @@ msgstr "This task is being cancelled"
 msgid "正在同步…"
 msgstr "Syncing…"
 
-#: src/domain/scene3d/Scene3DView.tsx:254
+#: src/domain/scene3d/Scene3DView.tsx:288
 msgid "正在启动 3D 视图…"
 msgstr "Starting the 3D view…"
 
@@ -7590,7 +7590,7 @@ msgstr "This device cannot save the layout right now. You can keep using the cur
 msgid "武器"
 msgstr "Weapon"
 
-#: src/domain/scene3d/Scene3DView.tsx:242
+#: src/domain/scene3d/Scene3DView.tsx:276
 msgid "武器外观加载失败，正在显示原版武器。"
 msgstr "Weapon skins failed to load. Showing default weapons."
 
@@ -7868,7 +7868,7 @@ msgstr "No matchup data available"
 msgid "没有可用的未锁定目标轨道"
 msgstr "No unlocked target track available"
 
-#: src/domain/scene3d/Scene3DView.tsx:314
+#: src/domain/scene3d/Scene3DView.tsx:358
 msgid "没有可用的选手位置数据。"
 msgstr "No player position data is available."
 
@@ -8451,7 +8451,7 @@ msgstr "Click “Record missing clips” at the top to capture again."
 msgid "点评语气"
 msgstr "Commentary tone"
 
-#: src/domain/scene3d/Scene3DView.tsx:262
+#: src/domain/scene3d/Scene3DView.tsx:296
 #: src/pages/analysis/match/views/ReplayView.tsx:556
 msgid "烟雾与火焰根据回放和地图光照重建。雾、光束、部分悬挂电线和植被动画仍与游戏画面有差异。"
 msgstr "Smoke and fire use replay data and map lighting. Fog, light shafts, some hanging wires and foliage animation still differ from the game."
@@ -8622,7 +8622,7 @@ msgstr "The player model file is invalid. Generate it again."
 msgid "玩家视图"
 msgstr "Players view"
 
-#: src/domain/scene3d/Scene3DQualityPopover.tsx:175
+#: src/domain/scene3d/Scene3DQualityPopover.tsx:182
 msgid "环境光遮蔽"
 msgstr "Ambient occlusion"
 
@@ -8716,15 +8716,15 @@ msgstr "New project from this match"
 msgid "由 {0} 的 {1} 生成。"
 msgstr "Generated by {1} from {0}."
 
-#: src/domain/scene3d/Scene3DQualityPopover.tsx:53
+#: src/domain/scene3d/Scene3DQualityPopover.tsx:52
 msgid "画质"
 msgstr "Quality"
 
-#: src/domain/scene3d/Scene3DQualityPopover.tsx:45
+#: src/domain/scene3d/Scene3DQualityPopover.tsx:44
 msgid "画质设置"
 msgstr "Quality settings"
 
-#: src/domain/scene3d/Scene3DQualityPopover.tsx:72
+#: src/domain/scene3d/Scene3DQualityPopover.tsx:71
 msgid "画质预设"
 msgstr "Quality preset"
 
@@ -8855,7 +8855,7 @@ msgstr "Not enough disk space"
 msgid "视图"
 msgstr "View"
 
-#: src/domain/scene3d/Scene3DQualityPopover.tsx:194
+#: src/domain/scene3d/Scene3DQualityPopover.tsx:202
 msgid "视差遮蔽映射"
 msgstr "Parallax occlusion"
 
@@ -9130,16 +9130,16 @@ msgstr "Version {version}"
 msgid "第一人称"
 msgstr "First person"
 
-#: src/domain/scene3d/Scene3DView.tsx:123
+#: src/domain/scene3d/Scene3DView.tsx:157
 msgid "第一人称模型不可用，无法预演此片段。"
 msgstr "First-person models are unavailable, so this clip cannot be previewed."
 
-#: src/domain/scene3d/Scene3DView.tsx:243
+#: src/domain/scene3d/Scene3DView.tsx:277
 msgid "第一人称模型不可用。"
 msgstr "First-person models are unavailable."
 
-#: src/domain/scene3d/Scene3DView.tsx:266
-#: src/domain/scene3d/Scene3DView.tsx:278
+#: src/domain/scene3d/Scene3DView.tsx:309
+#: src/domain/scene3d/Scene3DView.tsx:322
 #: src/pages/analysis/match/views/ReplayView.tsx:566
 msgid "第一人称视角"
 msgstr "First-person view"
@@ -9186,7 +9186,7 @@ msgstr "Paste transition at selected edit points"
 msgid "系统"
 msgstr "System"
 
-#: src/domain/scene3d/Scene3DView.tsx:334
+#: src/domain/scene3d/Scene3DView.tsx:378
 msgid "红色路径标出了需要检查的镜头位置。"
 msgstr "Red sections mark camera positions that need review."
 
@@ -9429,7 +9429,7 @@ msgstr "Detected automatically"
 msgid "自动洞察"
 msgstr "Automatic insights"
 
-#: src/domain/scene3d/Scene3DQualityPopover.tsx:89
+#: src/domain/scene3d/Scene3DQualityPopover.tsx:88
 msgid "自定义"
 msgstr "Custom"
 
@@ -9437,7 +9437,7 @@ msgstr "Custom"
 msgid "自定义指令"
 msgstr "Custom instructions"
 
-#: src/domain/scene3d/Scene3DView.tsx:264
+#: src/domain/scene3d/Scene3DView.tsx:307
 #: src/pages/analysis/match/views/ReplayView.tsx:564
 msgid "自由视角"
 msgstr "Free view"
@@ -10086,15 +10086,15 @@ msgstr "Beyond the source media"
 msgid "超分档位"
 msgstr "Upscaling quality"
 
-#: src/domain/scene3d/Scene3DQualityPopover.tsx:94
+#: src/domain/scene3d/Scene3DQualityPopover.tsx:93
 msgid "超级分辨率"
 msgstr "Super resolution"
 
-#: src/domain/scene3d/Scene3DQualityPopover.tsx:85
+#: src/domain/scene3d/Scene3DQualityPopover.tsx:84
 msgid "超高"
 msgstr "Ultra"
 
-#: src/domain/scene3d/Scene3DQualityPopover.tsx:131
+#: src/domain/scene3d/Scene3DQualityPopover.tsx:134
 msgid "超高品质 (77%)"
 msgstr "Ultra Quality (77%)"
 
@@ -10120,7 +10120,7 @@ msgstr "Follow selected player"
 msgid "跟随系统"
 msgstr "System"
 
-#: src/domain/scene3d/Scene3DView.tsx:265
+#: src/domain/scene3d/Scene3DView.tsx:308
 #: src/pages/analysis/match/views/ReplayView.tsx:565
 msgid "跟随选手"
 msgstr "Follow player"
@@ -10225,7 +10225,7 @@ msgstr "Enter tag name, press Enter to create"
 msgid "运行状态"
 msgstr "App status"
 
-#: src/domain/scene3d/Scene3DView.tsx:262
+#: src/domain/scene3d/Scene3DView.tsx:296
 #: src/pages/analysis/match/views/ReplayView.tsx:556
 msgid "近似画面"
 msgstr "Approximate rendering"
@@ -10782,11 +10782,11 @@ msgctxt "palette-hint"
 msgid "选手档案"
 msgstr "Player profile"
 
-#: src/domain/scene3d/Scene3DView.tsx:240
+#: src/domain/scene3d/Scene3DView.tsx:274
 msgid "选手模型不可用，当前仅显示位置与朝向。"
 msgstr "Player models are unavailable. Showing positions and facing only."
 
-#: src/domain/scene3d/Scene3DView.tsx:124
+#: src/domain/scene3d/Scene3DView.tsx:158
 msgid "选手模型不可用，无法预演此片段。"
 msgstr "Player models are unavailable, so this clip cannot be previewed."
 
@@ -10997,7 +10997,7 @@ msgstr "Utility damage attribution unavailable"
 msgid "道具投掷统计不可用"
 msgstr "Utility throw statistics unavailable"
 
-#: src/domain/scene3d/Scene3DView.tsx:122
+#: src/domain/scene3d/Scene3DView.tsx:156
 msgid "道具特效资源不可用，无法预演此片段。"
 msgstr "Utility effects are unavailable, so this clip cannot be previewed."
 
@@ -11152,7 +11152,7 @@ msgstr "Re-analysis did not finish. View task details or retry."
 msgid "重新加载"
 msgstr "Reload"
 
-#: src/domain/scene3d/Scene3DView.tsx:282
+#: src/domain/scene3d/Scene3DView.tsx:326
 msgid "重新加载 3D"
 msgstr "Reload 3D"
 
@@ -11246,8 +11246,8 @@ msgstr "Reset filters"
 #: src/domain/match/MatchContextBar.tsx:360
 #: src/domain/match/RoundTimeline.tsx:203
 #: src/domain/project/AddToProjectDialog.tsx:149
-#: src/domain/scene3d/CameraPreviewViewport.tsx:55
-#: src/domain/scene3d/Scene3DView.tsx:323
+#: src/domain/scene3d/CameraPreviewViewport.tsx:64
+#: src/domain/scene3d/Scene3DView.tsx:367
 #: src/domain/task/TaskCancelButton.tsx:144
 #: src/domain/task/TaskDetail.tsx:211
 #: src/domain/task/useTaskActions.tsx:231
@@ -11450,7 +11450,7 @@ msgstr "Hide other panels"
 msgid "隐藏右侧面板"
 msgstr "Hide panels to the right"
 
-#: src/domain/scene3d/Scene3DView.tsx:269
+#: src/domain/scene3d/Scene3DView.tsx:312
 #: src/pages/analysis/match/views/ReplayView.tsx:576
 msgid "隐藏屋顶"
 msgstr "Hide roofs"
@@ -11636,17 +11636,17 @@ msgstr "Project Media Order"
 msgid "项目还没有素材"
 msgstr "No media in this project yet"
 
-#: src/domain/scene3d/CameraPreviewViewport.tsx:46
+#: src/domain/scene3d/CameraPreviewViewport.tsx:55
 msgid "预演"
 msgstr "Preview"
 
-#: src/domain/scene3d/CameraPreviewViewport.tsx:76
-#: src/domain/scene3d/CameraPreviewViewport.tsx:77
+#: src/domain/scene3d/CameraPreviewViewport.tsx:85
+#: src/domain/scene3d/CameraPreviewViewport.tsx:86
 msgid "预演位置"
 msgstr "Preview position"
 
 #: src/domain/editing/PooledCameraPreview.tsx:93
-#: src/domain/scene3d/CameraPreviewViewport.tsx:49
+#: src/domain/scene3d/CameraPreviewViewport.tsx:58
 msgid "预演暂时不可用，请重试。"
 msgstr "Preview is temporarily unavailable. Please try again."
 
@@ -11744,9 +11744,9 @@ msgstr "API key is required for initial setup"
 msgid "首次配置需要填写密钥。"
 msgstr "A key is required for the first setup."
 
-#: src/domain/scene3d/Scene3DQualityPopover.tsx:86
-#: src/domain/scene3d/Scene3DQualityPopover.tsx:189
-#: src/domain/scene3d/Scene3DQualityPopover.tsx:208
+#: src/domain/scene3d/Scene3DQualityPopover.tsx:85
+#: src/domain/scene3d/Scene3DQualityPopover.tsx:197
+#: src/domain/scene3d/Scene3DQualityPopover.tsx:217
 msgid "高"
 msgstr "High"
 

@@ -20,6 +20,7 @@
 - Story Track move, trim, split, and delete use ripple semantics and close gaps. Other tracks remain free-positioned unless a real product requirement adds ripple there. Space, S, Delete, and Ctrl/Cmd+Z must invoke the same transport/edit Interfaces as their visible controls.
 - Keep one Agent runtime and one Agent Conversation Projection. Do not add CopilotKit/AG-UI beside the Rust Agent loop, Tauri Channel, AgentSession, Edit Lease, or HITL state. A future assistant-ui experiment is allowed only as a replaceable presentation Adapter over those authorities and must pass the deletion test.
 - Avoid meaningless defensive programming. Validate untrusted input and external side effects at their seams, but rely on internal types, constructors, and established invariants instead of repeating impossible-state checks throughout the implementation.
+- Never mutate or write back to the user's global Steam CS2 configuration (`userdata/<account>/730/local/cfg` or `730/remote`), and never use snapshot-and-restore over user config files. Every automated or ad-hoc CS2 launch for rendering, capture, or native reference verification must isolate itself upfront through HLAE with `-afxDisableSteamStorage` and a dedicated `USRLOCALCSGO` copy so CS2 never touches global config.
 - Once the status is changed to `RELEASED`, treat persisted and public contracts as compatibility-sensitive from that commit forward; do not infer compatibility requirements retroactively.
 
 ## Git Commit Style

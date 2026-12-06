@@ -1,8 +1,8 @@
 import {
   AttachedBindMode, DepthTexture, DoubleSide, Group, LessEqualCompare, LinearFilter, Matrix4, Mesh,
-  NearestFilter, PerspectiveCamera, RedFormat, Scene, SkinnedMesh, UnsignedIntType, Vector3, Vector4,
+  NearestFilter, PerspectiveCamera, RedFormat, Scene, SkinnedMesh, Texture, UnsignedIntType, Vector3, Vector4,
   WebGLCoordinateSystem, WebGPUCoordinateSystem,
-  type Material, type Object3D, type Texture,
+  type Material, type Object3D,
 } from 'three';
 import {
   Fn, If, Loop, clamp, float, int, min, mix, select, smoothstep, texture, uniform, uniformArray, vec2, vec3, vec4,
@@ -20,19 +20,61 @@ export const PLAYER_LOCAL_SHADOW_TILE = 512;
 export const PLAYER_LOCAL_SHADOW_ATLAS_SIZE = 1024;
 export const MAX_LOCAL_DYNAMIC_SHADOWS = 4;
 
-const OMNI_FOV_DEGREES = 95;
-const RECT_FOV_DEGREES = 110;
-const DEPTH_BIAS = 0.0015;
-const NORMAL_OFFSET = 1.5;
-const EDGE_FADE = 0.04;
-const DEPTH_FADE = 0.02;
+const LIGHT_KIND = {
+  omni: 'Omni',
+  rect: 'Rect',
+  spot: 'Spot',
+  barn: 'Barn',
+} as const satisfies Record<string, BakedLocalLight['kind']>;
 
-const PCF_OFFSETS: readonly (readonly [number, number])[] = [
-  [-0.75, -0.25],
-  [0.25, -0.75],
-  [0.75, 0.25],
-  [-0.25, 0.75],
-];
+const LOCAL_SHADOW_CONFIG = {
+  tileSize: PLAYER_LOCAL_SHADOW_TILE,
+  atlasSize: PLAYER_LOCAL_SHADOW_ATLAS_SIZE,
+  maxSlots: MAX_LOCAL_DYNAMIC_SHADOWS,
+  emptySlot: -1,
+  fov: {
+    omniDeg: 95,
+    rectDeg: 110,
+    spotDefaultDeg: 90,
+    spotMinDeg: 20,
+    spotMaxDeg: 150,
+    barnMinDeg: 30,
+    barnMaxDeg: 140,
+    spotCullMaxDeg: 179,
+    fullConeDeg: 180,
+  },
+  camera: {
+    aspect: 1,
+    minNear: 4,
+    maxNear: 16,
+    nearRangeScale: 0.02,
+    minFarMargin: 16,
+    defaultFar: 512,
+    upPoleThreshold: 0.98,
+    dirLengthSqEpsilon: 1e-6,
+    selectDirLengthSqEpsilon: 1e-8,
+    minRange: 1,
+  },
+  shading: {
+    depthBias: 0.0015,
+    normalOffset: 1.5,
+    edgeFade: 0.04,
+    depthFade: 0.02,
+    clipWEpsilon: 1e-5,
+  },
+  pcfOffsets: [
+    [-0.75, -0.25],
+    [0.25, -0.75],
+    [0.75, 0.25],
+    [-0.25, 0.75],
+  ] as const satisfies readonly (readonly [number, number])[],
+  atlasTiles: [
+    [0, 0, 0.5, 0.5],
+    [0.5, 0, 0.5, 0.5],
+    [0, 0.5, 0.5, 0.5],
+    [0.5, 0.5, 0.5, 0.5],
+  ] as const satisfies readonly (readonly [number, number, number, number])[],
+} as const;
 
 const clipToTextureWebGl = new Matrix4().set(
   0.5, 0, 0, 0.5,
@@ -47,13 +89,6 @@ const clipToTextureWebGpu = new Matrix4().set(
   0, 0, 1, 0,
   0, 0, 0, 1,
 );
-
-const ATLAS_TILES: readonly (readonly [number, number, number, number])[] = [
-  [0, 0, 0.5, 0.5],
-  [0.5, 0, 0.5, 0.5],
-  [0, 0.5, 0.5, 0.5],
-  [0.5, 0.5, 0.5, 0.5],
-];
 
 export interface PlayerLocalShadowUniforms {
   readonly mapLocalShadowCount: UniformNode<'int', number>;
@@ -74,8 +109,10 @@ export function tslLocalDynamicShadowVisibility(
   normalNode: Node<'vec3'>,
   localShadowUniforms: PlayerLocalShadowUniforms,
 ): Node<'float'> {
-  const invAtlas = float(1 / PLAYER_LOCAL_SHADOW_ATLAS_SIZE);
-  const halfTexel = float(0.5 / PLAYER_LOCAL_SHADOW_ATLAS_SIZE);
+  const invAtlas = float(1 / LOCAL_SHADOW_CONFIG.atlasSize);
+  const halfTexel = float(0.5 / LOCAL_SHADOW_CONFIG.atlasSize);
+  const { depthBias, normalOffset, edgeFade, depthFade, clipWEpsilon } = LOCAL_SHADOW_CONFIG.shading;
+  const pcfWeight = 1 / LOCAL_SHADOW_CONFIG.pcfOffsets.length;
 
   const evaluate = Fn(
     ([lightIndex, worldPos, worldNormal]: [Node<'int'>, Node<'vec3'>, Node<'vec3'>]): Node<'float'> => {
@@ -83,7 +120,7 @@ export function tslLocalDynamicShadowVisibility(
       If(localShadowUniforms.mapLocalShadowCount.greaterThan(0), () => {
         const target = float(lightIndex);
         const slots = localShadowUniforms.mapLocalShadowSlots;
-        Loop({ start: int(0), end: int(MAX_LOCAL_DYNAMIC_SHADOWS), type: 'int', condition: '<' }, ({ i }) => {
+        Loop({ start: int(0), end: int(LOCAL_SHADOW_CONFIG.maxSlots), type: 'int', condition: '<' }, ({ i }) => {
           If(i.lessThan(localShadowUniforms.mapLocalShadowCount), () => {
             const slotIndex = select(
               i.equal(0),
@@ -91,9 +128,9 @@ export function tslLocalDynamicShadowVisibility(
               select(i.equal(1), slots.y, select(i.equal(2), slots.z, slots.w)),
             );
             If(slotIndex.equal(target), () => {
-              const biasedPos = worldPos.add(worldNormal.mul(NORMAL_OFFSET));
+              const biasedPos = worldPos.add(worldNormal.mul(normalOffset));
               const clip = localShadowUniforms.mapLocalShadowMatrices.element(i).mul(vec4(biasedPos, 1.0));
-              If(clip.w.greaterThan(1e-5), () => {
+              If(clip.w.greaterThan(clipWEpsilon), () => {
                 const uvz = clip.xyz.div(clip.w);
                 const edge = min(uvz, vec3(1.0).sub(uvz));
                 const inside = min(edge.x, min(edge.y, edge.z));
@@ -102,15 +139,15 @@ export function tslLocalDynamicShadowVisibility(
                   const tileMin = tile.xy.add(halfTexel);
                   const tileMax = tile.xy.add(tile.zw).sub(halfTexel);
                   const baseUv = uvz.xy.mul(tile.zw).add(tile.xy);
-                  const refDepth = clamp(uvz.z.sub(DEPTH_BIAS), 0.0, 1.0);
+                  const refDepth = clamp(uvz.z.sub(depthBias), 0.0, 1.0);
                   const sum = float(0.0).toVar();
-                  for (const [ox, oy] of PCF_OFFSETS) {
+                  for (const [ox, oy] of LOCAL_SHADOW_CONFIG.pcfOffsets) {
                     const tapUv = clamp(baseUv.add(vec2(ox, oy).mul(invAtlas)), tileMin, tileMax);
                     sum.addAssign(localShadowUniforms.mapLocalShadowDepth.sample(tapUv).compare(refDepth));
                   }
-                  const fade = smoothstep(0.0, EDGE_FADE, min(edge.x, edge.y))
-                    .mul(smoothstep(0.0, DEPTH_FADE, edge.z));
-                  visibility.assign(mix(float(1.0), sum.mul(0.25), fade));
+                  const fade = smoothstep(0.0, edgeFade, min(edge.x, edge.y))
+                    .mul(smoothstep(0.0, depthFade, edge.z));
+                  visibility.assign(mix(float(1.0), sum.mul(pcfWeight), fade));
                 });
               });
             });
@@ -160,15 +197,14 @@ function visibleFromRoot(mesh: Object3D, root: Object3D): boolean {
 }
 
 function materialMap(material: Material): Texture | null {
-  const candidate = material as Material & { readonly map?: Texture | null };
-  return candidate.map ?? null;
+  return 'map' in material && material.map instanceof Texture ? material.map : null;
 }
 
 function createAtlasTarget(): RenderTarget {
-  const depthTexture = new DepthTexture(PLAYER_LOCAL_SHADOW_ATLAS_SIZE, PLAYER_LOCAL_SHADOW_ATLAS_SIZE, UnsignedIntType);
+  const depthTexture = new DepthTexture(LOCAL_SHADOW_CONFIG.atlasSize, LOCAL_SHADOW_CONFIG.atlasSize, UnsignedIntType);
   depthTexture.compareFunction = LessEqualCompare;
   depthTexture.minFilter = depthTexture.magFilter = LinearFilter;
-  const target = new RenderTarget(PLAYER_LOCAL_SHADOW_ATLAS_SIZE, PLAYER_LOCAL_SHADOW_ATLAS_SIZE, {
+  const target = new RenderTarget(LOCAL_SHADOW_CONFIG.atlasSize, LOCAL_SHADOW_CONFIG.atlasSize, {
     format: RedFormat,
     minFilter: NearestFilter,
     magFilter: NearestFilter,
@@ -179,11 +215,12 @@ function createAtlasTarget(): RenderTarget {
 }
 
 function lightFovDegrees(light: BakedLocalLight): number {
-  if (light.kind === 'Omni') return OMNI_FOV_DEGREES;
-  if (light.kind === 'Rect') return RECT_FOV_DEGREES;
-  if (light.kind === 'Spot') {
+  const { fov } = LOCAL_SHADOW_CONFIG;
+  if (light.kind === LIGHT_KIND.omni) return fov.omniDeg;
+  if (light.kind === LIGHT_KIND.rect) return fov.rectDeg;
+  if (light.kind === LIGHT_KIND.spot) {
     const outer = light.shapeSize.outerAngle;
-    return Math.min(150, Math.max(20, outer > 0 ? outer * 2 : 90));
+    return Math.min(fov.spotMaxDeg, Math.max(fov.spotMinDeg, outer > 0 ? outer * 2 : fov.spotDefaultDeg));
   }
   // Barn light frustum half-angle from width/height + projection spread + shear.
   const shape = light.shapeSize;
@@ -191,8 +228,8 @@ function lightFovDegrees(light: BakedLocalLight): number {
   const halfW = shape.width * 0.5 * scale + Math.abs(shape.shear[0]);
   const halfH = shape.height * 0.5 * scale + Math.abs(shape.shear[1]);
   const halfSpan = Math.max(halfW, halfH);
-  if (halfSpan <= 0 || light.range <= 0) return OMNI_FOV_DEGREES;
-  return Math.min(140, Math.max(30, (2 * Math.atan(halfSpan / light.range) * 180) / Math.PI));
+  if (halfSpan <= 0 || light.range <= 0) return fov.omniDeg;
+  return Math.min(fov.barnMaxDeg, Math.max(fov.barnMinDeg, (2 * Math.atan(halfSpan / light.range) * 180) / Math.PI));
 }
 
 /**
@@ -202,13 +239,18 @@ function lightFovDegrees(light: BakedLocalLight): number {
 export class PlayerLocalShadowPass {
   private readonly atlasTarget = createAtlasTarget();
   readonly depthTexture = this.atlasTarget.depthTexture!;
-  private readonly matrices = Array.from({ length: MAX_LOCAL_DYNAMIC_SHADOWS }, () => new Matrix4());
-  private readonly tiles = ATLAS_TILES.map(([x, y, z, w]) => new Vector4(x, y, z, w));
+  private readonly matrices = Array.from({ length: LOCAL_SHADOW_CONFIG.maxSlots }, () => new Matrix4());
+  private readonly tiles = LOCAL_SHADOW_CONFIG.atlasTiles.map(([x, y, z, w]) => new Vector4(x, y, z, w));
   readonly uniforms: PlayerLocalShadowUniforms;
 
   private readonly actorScene = new Scene();
   private readonly actorMeshes = new Group();
-  private readonly shadowCamera = new PerspectiveCamera(OMNI_FOV_DEGREES, 1, 4, 512);
+  private readonly shadowCamera = new PerspectiveCamera(
+    LOCAL_SHADOW_CONFIG.fov.omniDeg,
+    LOCAL_SHADOW_CONFIG.camera.aspect,
+    LOCAL_SHADOW_CONFIG.camera.minNear,
+    LOCAL_SHADOW_CONFIG.camera.defaultFar,
+  );
   private readonly depthMaterial = new MeshBasicNodeMaterial({ side: DoubleSide, colorWrite: false });
   private readonly materialCache = new Map<Material, MeshBasicNodeMaterial>();
   private casters: readonly LocalShadowCaster[] = [];
@@ -220,11 +262,12 @@ export class PlayerLocalShadowPass {
   private readonly lookTarget = new Vector3();
 
   constructor() {
+    const empty = LOCAL_SHADOW_CONFIG.emptySlot;
     this.uniforms = {
       mapLocalShadowCount: uniform(0, 'int'),
       mapLocalShadowDepth: texture(this.depthTexture),
       mapLocalShadowMatrices: uniformArray(this.matrices, 'mat4'),
-      mapLocalShadowSlots: uniform(new Vector4(-1, -1, -1, -1)),
+      mapLocalShadowSlots: uniform(new Vector4(empty, empty, empty, empty)),
       mapLocalShadowTiles: uniformArray(this.tiles, 'vec4'),
     };
     this.actorScene.add(this.actorMeshes);
@@ -324,7 +367,8 @@ export class PlayerLocalShadowPass {
     renderer.autoClear = false;
     if (previousMrt !== null) renderer.setMRT?.(null);
 
-    const slotIndices: [number, number, number, number] = [-1, -1, -1, -1];
+    const empty = LOCAL_SHADOW_CONFIG.emptySlot;
+    const slotIndices: [number, number, number, number] = [empty, empty, empty, empty];
     let renderedCount = 0;
 
     try {
@@ -342,12 +386,8 @@ export class PlayerLocalShadowPass {
 
         const col = renderedCount & 1;
         const row = renderedCount >> 1;
-        this.atlasTarget.viewport.set(
-          col * PLAYER_LOCAL_SHADOW_TILE,
-          row * PLAYER_LOCAL_SHADOW_TILE,
-          PLAYER_LOCAL_SHADOW_TILE,
-          PLAYER_LOCAL_SHADOW_TILE,
-        );
+        const tile = LOCAL_SHADOW_CONFIG.tileSize;
+        this.atlasTarget.viewport.set(col * tile, row * tile, tile, tile);
         this.atlasTarget.scissor.copy(this.atlasTarget.viewport);
         renderer.setRenderTarget(this.atlasTarget);
         renderer.clear(false, true, false);
@@ -379,27 +419,29 @@ export class PlayerLocalShadowPass {
   }
 
   private clearUniforms(): void {
+    const empty = LOCAL_SHADOW_CONFIG.emptySlot;
     this.uniforms.mapLocalShadowCount.value = 0;
-    this.uniforms.mapLocalShadowSlots.value.set(-1, -1, -1, -1);
+    this.uniforms.mapLocalShadowSlots.value.set(empty, empty, empty, empty);
   }
 
   private selectCandidates(
     activeLights: readonly BakedLocalLight[],
     activeCasters: readonly ActiveCasterSample[],
   ): LightCandidate[] {
+    const { camera, fov } = LOCAL_SHADOW_CONFIG;
     const candidates: LightCandidate[] = [];
     for (let i = 0; i < activeLights.length; i += 1) {
       const light = activeLights[i]!;
-      if (!(light.range > 1)) continue;
+      if (!(light.range > camera.minRange)) continue;
       const position = new Vector3(...sourcePoint(light.position));
-      const isDirectional = light.kind !== 'Omni';
+      const isDirectional = light.kind !== LIGHT_KIND.omni;
       if (isDirectional) {
         this.lightDir.set(...sourcePoint(light.direction));
-        if (this.lightDir.lengthSq() < 1e-8) continue;
+        if (this.lightDir.lengthSq() < camera.selectDirLengthSqEpsilon) continue;
         this.lightDir.normalize();
       }
-      const spotCos = light.kind === 'Spot' && light.shapeSize.outerAngle < 180
-        ? Math.cos((Math.min(179, light.shapeSize.outerAngle) * Math.PI) / 180)
+      const spotCos = light.kind === LIGHT_KIND.spot && light.shapeSize.outerAngle < fov.fullConeDeg
+        ? Math.cos((Math.min(fov.spotCullMaxDeg, light.shapeSize.outerAngle) * Math.PI) / 180)
         : -1;
 
       let minDistanceSq = Infinity;
@@ -492,24 +534,25 @@ export class PlayerLocalShadowPass {
     coordinateSystem: typeof WebGLCoordinateSystem | typeof WebGPUCoordinateSystem,
   ): void {
     const { light, position, centroid } = candidate;
+    const { camera: cfg } = LOCAL_SHADOW_CONFIG;
     const camera = this.shadowCamera;
     camera.coordinateSystem = coordinateSystem;
     camera.fov = lightFovDegrees(light);
-    camera.aspect = 1;
-    camera.near = Math.max(4, Math.min(16, light.range * 0.02));
-    camera.far = Math.max(camera.near + 16, light.range);
+    camera.aspect = cfg.aspect;
+    camera.near = Math.max(cfg.minNear, Math.min(cfg.maxNear, light.range * cfg.nearRangeScale));
+    camera.far = Math.max(camera.near + cfg.minFarMargin, light.range);
 
-    if (light.kind === 'Omni') {
+    if (light.kind === LIGHT_KIND.omni) {
       this.lightDir.subVectors(centroid, position);
-      if (this.lightDir.lengthSq() < 1e-6) this.lightDir.set(0, -1, 0);
+      if (this.lightDir.lengthSq() < cfg.dirLengthSqEpsilon) this.lightDir.set(0, -1, 0);
       else this.lightDir.normalize();
     } else {
       this.lightDir.set(...sourcePoint(light.direction));
-      if (this.lightDir.lengthSq() < 1e-6) this.lightDir.set(0, -1, 0);
+      if (this.lightDir.lengthSq() < cfg.dirLengthSqEpsilon) this.lightDir.set(0, -1, 0);
       else this.lightDir.normalize();
     }
 
-    if (Math.abs(this.lightDir.y) > 0.98) camera.up.set(1, 0, 0);
+    if (Math.abs(this.lightDir.y) > cfg.upPoleThreshold) camera.up.set(1, 0, 0);
     else camera.up.set(0, 1, 0);
     camera.position.copy(position);
     this.lookTarget.copy(position).add(this.lightDir);

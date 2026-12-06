@@ -23,27 +23,103 @@ type MaterialMetadata = Pick<MapDynamicProp, 'classname' | 'name' | 'model'> & {
 };
 
 const MATERIALS = ['glass', 'wood', 'metal'] as const;
-const LIFE = 1.1;
-const FADE = 0.25;
-const DUST_LIFE = 0.46;
-const DUST_COUNT = 6;
-const MAX_PIECES = 22;
-const GRAVITY = 800;
-const PHYSICS_HZ = 90;
-const STEP = 1 / PHYSICS_HZ;
-const SAMPLES = Math.round(LIFE * PHYSICS_HZ) + 1;
-// Source x, y, z and the elapsed angular motion after impact damping.
-const PATH_STRIDE = SAMPLES * 4;
+
+const DEBRIS_PROP_KIND = {
+  breakable: 'breakable',
+  shatterglass: 'func_shatterglass',
+  breakableSurf: 'func_breakable_surf',
+} as const;
+
+const DEBRIS_ATTRIBUTES = {
+  position: 'position',
+  dustCorner: 'dustCorner',
+  burstStyle: 'burstStyle',
+} as const;
+
+const DEBRIS_MATERIAL_PATTERNS = {
+  glass: /glass|glazing|windscreen/i,
+  wood: /shutter|wood|plank|timber|splinter/i,
+  metal: /metal|steel|alumini?um|(?:^|[^a-z])(?:vents?|grates?|ducts?)(?=$|[^a-z])/i,
+  window: /window|pane/i,
+} as const;
+
+const DEBRIS_CONFIG = {
+  lifeSeconds: 1.1,
+  fadeSeconds: 0.25,
+  dustLifeSeconds: 0.46,
+  dustFadeStartSeconds: 0.06,
+  dustCount: 6,
+  maxPieces: 22,
+  gravity: 800,
+  physicsHz: 90,
+  stepSeconds: 1 / 90,
+  samples: Math.round(1.1 * 90) + 1,
+  // Source x, y, z and the elapsed angular motion after impact damping.
+  sampleStride: 4,
+  pathStride: (Math.round(1.1 * 90) + 1) * 4,
+  clipPlaneDisabled: [0, -1, 0, 1e7] as const,
+  defaultBoundsMin: [-6, -3, -6] as const,
+  defaultBoundsMax: [6, 3, 6] as const,
+  matchTolerance: 8,
+  burst: {
+    minUnit: 1.4,
+    maxUnit: 6.5,
+    widthDivisor: 12,
+    minPieces: 14,
+    pieceVariance: 9,
+    sizeMin: 0.55,
+    spreadSpeed: 145,
+    kickMin: 45,
+    kickVariance: 95,
+    upwardMin: 25,
+    upwardVariance: 85,
+    tintMin: 0.64,
+    tintVariance: 0.63,
+    dustVelocityScale: 0.27,
+    spinMin: 7,
+    spinVariance: 20,
+    minRadius: 1.5,
+    radiusScale: 0.64,
+  },
+  physics: {
+    tickResetEpsilon: 0.000001,
+    floorHorizontalDamping: 0.63,
+    floorAngularDamping: 0.60,
+    bounceStopSpeed: 14,
+    collisionSlop: 0.02,
+    wallTangentialDamping: 0.7,
+    wallAngularDamping: 0.6,
+  },
+  dustVisual: {
+    maxOpacity: 0.25,
+    driftDrag: 0.7,
+    baseScale: 0.9,
+    growthRate: 4.8,
+  },
+  shading: {
+    specularPower: 32.0,
+    ambientFactor: 0.52,
+    diffuseFactor: 0.48,
+    fresnelFactor: 0.22,
+  },
+  defaultLighting: {
+    sunDirection: [0.42, 0.82, 0.37] as const,
+    sunColor: [1, 0.97, 0.92] as const,
+  },
+  matrixFloats: 16,
+  styleFloats: 3,
+} as const;
+
 const NO_TRACKS: readonly ReplayDynamicProp[] = [];
 
 export function classifyBreakableMaterial(prop: MaterialMetadata): DebrisMaterial | null {
   const identify = (name: string): DebrisMaterial | null => {
-    if (/glass|glazing|windscreen/i.test(name)) return 'glass';
-    if (/shutter|wood|plank|timber|splinter/i.test(name)) return 'wood';
-    if (/metal|steel|alumini?um|(?:^|[^a-z])(?:vents?|grates?|ducts?)(?=$|[^a-z])/i.test(name)) return 'metal';
+    if (DEBRIS_MATERIAL_PATTERNS.glass.test(name)) return 'glass';
+    if (DEBRIS_MATERIAL_PATTERNS.wood.test(name)) return 'wood';
+    if (DEBRIS_MATERIAL_PATTERNS.metal.test(name)) return 'metal';
     return null;
   };
-  if (prop.classname === 'func_shatterglass') return 'glass';
+  if (prop.classname === DEBRIS_PROP_KIND.shatterglass) return 'glass';
   const label = `${prop.model ?? ''} ${prop.name ?? ''}`;
   const named = identify(label);
   if (named !== null) return named;
@@ -54,14 +130,23 @@ export function classifyBreakableMaterial(prop: MaterialMetadata): DebrisMateria
       if (material !== null) return material;
     }
   }
-  return prop.classname === 'func_breakable_surf' || /window|pane/i.test(label) ? 'glass' : null;
+  return prop.classname === DEBRIS_PROP_KIND.breakableSurf || DEBRIS_MATERIAL_PATTERNS.window.test(label) ? 'glass' : null;
+}
+
+interface DebrisLook {
+  readonly piece: number;
+  readonly dust: number;
+  readonly opacity: number;
+  readonly shine: number;
+  readonly bounce: number;
+  readonly shape: readonly [number, number, number];
 }
 
 const LOOK = {
   glass: { piece: 0xc1e0e8, dust: 0xe1edf0, opacity: 0.60, shine: 1.15, bounce: 0.37, shape: [1.12, 0.95, 0.18] },
   wood: { piece: 0xb28250, dust: 0xcba270, opacity: 0.96, shine: 0.05, bounce: 0.31, shape: [1.75, 0.49, 0.29] },
   metal: { piece: 0x6f777d, dust: 0xb4b8b8, opacity: 0.96, shine: 0.68, bounce: 0.28, shape: [1.45, 0.67, 0.27] },
-} as const;
+} as const satisfies Record<DebrisMaterial, DebrisLook>;
 
 // Non-indexed facets give the thin shard, pointed splinter and bent slat different silhouettes.
 const FACETS = {
@@ -84,15 +169,16 @@ const FACETS = {
     -0.12, -0.47, 0.22, 0.57, -0.44, -0.15, 0.04, 0.50, 0.35,
     0.04, 0.50, 0.35, 0.57, -0.44, -0.15, 0.46, 0.32, -0.24,
   ],
-};
+} as const satisfies Record<DebrisMaterial, readonly number[]>;
 
 function syncClipPlaneUniform(planes: readonly Plane[]): UniformNode<'vec4', Vector4> {
-  const value = new Vector4(0, -1, 0, 1e7);
+  const [dx, dy, dz, dw] = DEBRIS_CONFIG.clipPlaneDisabled;
+  const value = new Vector4(dx, dy, dz, dw);
   const node = uniform(value);
   node.onUpdate(() => {
     const plane = planes[0];
     if (plane !== undefined) value.set(plane.normal.x, plane.normal.y, plane.normal.z, plane.constant);
-    else value.set(0, -1, 0, 1e7);
+    else value.set(dx, dy, dz, dw);
   }, NodeUpdateType.RENDER);
   return node;
 }
@@ -106,14 +192,14 @@ function createPool(
 ) {
   const geometry = new BufferGeometry();
   const vertices = FACETS[kind];
-  geometry.setAttribute('position', new Float32BufferAttribute(vertices, 3));
+  geometry.setAttribute(DEBRIS_ATTRIBUTES.position, new Float32BufferAttribute(vertices, 3));
   geometry.computeVertexNormals();
   // Dust uses only the first two triangles. The other facets collapse to its centre.
   const corners = new Float32Array(vertices.length / 3 * 2);
   corners.set([-1, -1, 1, -1, 1, 1, -1, -1, 1, 1, -1, 1]);
-  geometry.setAttribute('dustCorner', new Float32BufferAttribute(corners, 2));
-  const styles = new InstancedBufferAttribute(new Float32Array(capacity * 3), 3).setUsage(DynamicDrawUsage);
-  geometry.setAttribute('burstStyle', styles);
+  geometry.setAttribute(DEBRIS_ATTRIBUTES.dustCorner, new Float32BufferAttribute(corners, 2));
+  const styles = new InstancedBufferAttribute(new Float32Array(capacity * DEBRIS_CONFIG.styleFloats), DEBRIS_CONFIG.styleFloats).setUsage(DynamicDrawUsage);
+  geometry.setAttribute(DEBRIS_ATTRIBUTES.burstStyle, styles);
   const look = LOOK[kind];
   const pieceTintUniform = uniform(new Color(look.piece));
   const dustTintUniform = uniform(new Color(look.dust));
@@ -144,8 +230,8 @@ function createPool(
   const vWorldPos = varyingProperty('vec3', 'vDebrisWorldPos');
 
   const instMatrix = instancedBufferAttribute<'mat4'>(mesh.instanceMatrix, 'mat4');
-  const burstStyle = attribute('burstStyle', 'vec3');
-  const dustCorner = attribute('dustCorner', 'vec2');
+  const burstStyle = attribute(DEBRIS_ATTRIBUTES.burstStyle, 'vec3');
+  const dustCorner = attribute(DEBRIS_ATTRIBUTES.dustCorner, 'vec2');
 
   material.vertexNode = Fn(() => {
     vStyle.assign(burstStyle);
@@ -188,14 +274,15 @@ function createPool(
       const cover = float(1.0).sub(smoothstep(0.0, 1.0, radius2));
       result.assign(vec4(dustTintUniform.mul(vStyle.y), vStyle.x.mul(cover).mul(cover)));
     }).Else(() => {
+      const { specularPower, ambientFactor, diffuseFactor, fresnelFactor } = DEBRIS_CONFIG.shading;
       const n = normalize(vNormal).mul(faceDirection);
       const eye = normalize(vEye);
       const sun = cameraViewMatrix.mul(vec4(sunDirectionUniform, 0.0)).xyz;
       const diffuse = max(dot(n, sun), 0.0);
       const edge = float(1.0).sub(max(dot(n, eye), 0.0));
-      const specular = pow(max(dot(reflect(sun.negate(), n), eye), 0.0), 32.0);
-      const lit = pieceTintUniform.mul(vStyle.y).mul(vec3(0.52).add(sunColorUniform.mul(diffuse.mul(0.48))))
-        .add(shineUniform.mul(sunColorUniform.mul(specular).add(pieceTintUniform.mul(edge.mul(edge).mul(0.22)))));
+      const specular = pow(max(dot(reflect(sun.negate(), n), eye), 0.0), specularPower);
+      const lit = pieceTintUniform.mul(vStyle.y).mul(vec3(ambientFactor).add(sunColorUniform.mul(diffuse.mul(diffuseFactor))))
+        .add(shineUniform.mul(sunColorUniform.mul(specular).add(pieceTintUniform.mul(edge.mul(edge).mul(fresnelFactor)))));
       result.assign(vec4(lit, vStyle.x));
     });
     return result;
@@ -256,8 +343,8 @@ function bindProp(prop: MapDynamicProp, kind: DebrisMaterial): BoundProp {
     max.max(bounds.max);
   }
   if (min.x === Infinity) {
-    min.set(-6, -3, -6);
-    max.set(6, 3, 6);
+    min.set(...DEBRIS_CONFIG.defaultBoundsMin);
+    max.set(...DEBRIS_CONFIG.defaultBoundsMax);
   } else {
     const origin = new Vector3(...prop.origin);
     const step = new Vector3(...prop.step);
@@ -269,12 +356,12 @@ function bindProp(prop: MapDynamicProp, kind: DebrisMaterial): BoundProp {
   const rotation = new Quaternion().setFromEuler(new Euler(roll * radians, pitch * radians, yaw * radians, 'ZYX'));
   return {
     prop, kind, min, size: max.sub(min), rotation, pivot: new Vector3(...prop.pivotOrigin),
-    paths: new Float32Array(MAX_PIECES * PATH_STRIDE), baked: null,
+    paths: new Float32Array(DEBRIS_CONFIG.maxPieces * DEBRIS_CONFIG.pathStride), baked: null,
   };
 }
 
 function matchTracks(props: readonly MapDynamicProp[], tracks: readonly ReplayDynamicProp[]) {
-  const breakables = tracks.filter((track) => track.kind === 'breakable');
+  const breakables = tracks.filter((track) => track.kind === DEBRIS_PROP_KIND.breakable);
   const candidates = [];
   // Mirror the intact placement's name, spawn tolerance and tie-breaking order.
   for (const prop of props) {
@@ -283,7 +370,7 @@ function matchTracks(props: readonly MapDynamicProp[], tracks: readonly ReplayDy
       const [x, y, z] = track.spawn_origin;
       const distance = Math.hypot(pivotOrigin[0] - x, pivotOrigin[1] - y, pivotOrigin[2] - z);
       const named = name !== null && name === track.name;
-      if (distance <= 8) candidates.push({ prop, track, distance, priority: named ? 0 : 1 });
+      if (distance <= DEBRIS_CONFIG.matchTolerance) candidates.push({ prop, track, distance, priority: named ? 0 : 1 });
       else if (named && props.filter((other) => other.name === name).length === 1
         && breakables.filter((other) => other.name === name).length === 1) {
         candidates.push({ prop, track, distance, priority: 2 });
@@ -303,38 +390,39 @@ function matchTracks(props: readonly MapDynamicProp[], tracks: readonly ReplayDy
 }
 
 function createBurst(asset: BoundProp, id: number, tick: number, reset: number): BreakEvent {
+  const { burst, dustCount } = DEBRIS_CONFIG;
   const random = generator(seedOf(`${id}:${tick}`));
   const { kind, min, size, rotation, pivot } = asset;
   const centre = min.clone().addScaledVector(size, 0.5);
   const narrow = size.x <= size.y && size.x <= size.z ? 0 : size.y <= size.z ? 1 : 2;
   const wide = size.x >= size.y && size.x >= size.z ? 0 : size.y >= size.z ? 1 : 2;
-  const unit = Math.max(1.4, Math.min(6.5, size.getComponent(wide) / 12));
-  const count = 14 + Math.floor(random() * 9);
+  const unit = Math.max(burst.minUnit, Math.min(burst.maxUnit, size.getComponent(wide) / burst.widthDivisor));
+  const count = burst.minPieces + Math.floor(random() * burst.pieceVariance);
   const pieces: Piece[] = [];
   const dust: Particle[] = [];
 
-  for (let i = 0; i < count + DUST_COUNT; i += 1) {
+  for (let i = 0; i < count + dustCount; i += 1) {
     const isDust = i >= count;
-    const sizeFactor = 0.55 + random();
+    const sizeFactor = burst.sizeMin + random();
     const fraction = new Vector3(random(), random(), random());
     if (!isDust) fraction.setComponent(wide, (i + fraction.getComponent(wide)) / count);
     const local = fraction.multiply(size).add(min);
-    const velocity = local.clone().sub(centre).divideScalar(Math.max(1, size.getComponent(wide))).multiplyScalar(145);
-    const kick = (random() < 0.5 ? -1 : 1) * (45 + random() * 95);
+    const velocity = local.clone().sub(centre).divideScalar(Math.max(1, size.getComponent(wide))).multiplyScalar(burst.spreadSpeed);
+    const kick = (random() < 0.5 ? -1 : 1) * (burst.kickMin + random() * burst.kickVariance);
     velocity.setComponent(narrow, velocity.getComponent(narrow) + kick);
     velocity.applyQuaternion(rotation);
-    velocity.z += 25 + random() * 85;
+    velocity.z += burst.upwardMin + random() * burst.upwardVariance;
 
     const origin = local.applyQuaternion(rotation).add(pivot);
-    const tint = 0.64 + random() * 0.63;
+    const tint = burst.tintMin + random() * burst.tintVariance;
     if (isDust) {
-      dust.push({ origin, velocity: velocity.multiplyScalar(0.27), scale: new Vector3().setScalar(unit * sizeFactor), tint });
+      dust.push({ origin, velocity: velocity.multiplyScalar(burst.dustVelocityScale), scale: new Vector3().setScalar(unit * sizeFactor), tint });
     } else {
       const scale = new Vector3(...LOOK[kind].shape).multiplyScalar(unit * sizeFactor);
       const axis = new Vector3(random() - 0.5, random() - 0.5, random() - 0.5).normalize();
       pieces.push({
-        origin, velocity, scale, tint, axis, angle: random() * TAU, spin: 7 + random() * 20,
-        radius: Math.max(1.5, scale.x * 0.64),
+        origin, velocity, scale, tint, axis, angle: random() * TAU, spin: burst.spinMin + random() * burst.spinVariance,
+        radius: Math.max(burst.minRadius, scale.x * burst.radiusScale),
       });
     }
   }
@@ -361,16 +449,17 @@ function indexBreaks(props: readonly MapDynamicProp[], assets: ReadonlyMap<MapDy
 type MutablePoint = [number, number, number];
 
 function bakePaths(event: BreakEvent, surface: WorldSurfaceQuery, tickRate: number, point: MutablePoint): void {
+  const { samples, physicsHz, stepSeconds, gravity, pathStride, sampleStride, physics } = DEBRIS_CONFIG;
   const { asset, pieces } = event;
   const { paths } = asset;
-  const lastStep = Math.min(SAMPLES - 1, Math.ceil((event.reset - event.tick) / tickRate * PHYSICS_HZ));
+  const lastStep = Math.min(samples - 1, Math.ceil((event.reset - event.tick) / tickRate * physicsHz));
   for (let i = 0; i < pieces.length; i += 1) {
     const { origin, velocity, radius } = pieces[i]!;
     let { x, y, z } = origin;
     let vx = velocity.x, vy = velocity.y, vz = velocity.z;
     let angularTime = 0, angularSpeed = 1;
-    let offset = i * PATH_STRIDE;
-    for (let step = 0; step <= lastStep; step += 1, offset += 4) {
+    let offset = i * pathStride;
+    for (let step = 0; step <= lastStep; step += 1, offset += sampleStride) {
       paths[offset] = x;
       paths[offset + 1] = y;
       paths[offset + 2] = z;
@@ -378,22 +467,22 @@ function bakePaths(event: BreakEvent, surface: WorldSurfaceQuery, tickRate: numb
       if (step === lastStep) break;
 
       const previousZ = z;
-      const tick = Math.min(event.reset - 0.000001, event.tick + (step + 1) / PHYSICS_HZ * tickRate);
-      x += vx * STEP;
-      y += vy * STEP;
-      z += (vz - GRAVITY * STEP * 0.5) * STEP;
-      vz -= GRAVITY * STEP;
-      angularTime += angularSpeed * STEP;
+      const tick = Math.min(event.reset - physics.tickResetEpsilon, event.tick + (step + 1) / physicsHz * tickRate);
+      x += vx * stepSeconds;
+      y += vy * stepSeconds;
+      z += (vz - gravity * stepSeconds * 0.5) * stepSeconds;
+      vz -= gravity * stepSeconds;
+      angularTime += angularSpeed * stepSeconds;
 
       // Probe from the previous height so fast descending shards cannot tunnel through the floor.
       const floor = vz < 0 ? surface.sampleGround(x, y, previousZ, tick) : null;
       if (floor !== null && z < floor + radius) {
         z = floor + radius;
         vz = -vz * LOOK[asset.kind].bounce;
-        vx *= 0.63;
-        vy *= 0.63;
-        angularSpeed *= 0.60;
-        if (vz < 14) vz = 0;
+        vx *= physics.floorHorizontalDamping;
+        vy *= physics.floorHorizontalDamping;
+        angularSpeed *= physics.floorAngularDamping;
+        if (vz < physics.bounceStopSpeed) vz = 0;
       }
 
       point[0] = x;
@@ -402,17 +491,17 @@ function bakePaths(event: BreakEvent, surface: WorldSurfaceQuery, tickRate: numb
       const hit = surface.resolveCollision?.(point, radius, tick);
       if (hit == null) continue;
       const nx = hit.normal[0], ny = hit.normal[1], nz = hit.normal[2];
-      const push = hit.depth + 0.02;
+      const push = hit.depth + physics.collisionSlop;
       x += nx * push;
       y += ny * push;
       z += nz * push;
       const inward = vx * nx + vy * ny + vz * nz;
       if (inward >= 0) continue;
-      const response = (0.7 + LOOK[asset.kind].bounce) * inward;
-      vx = vx * 0.7 - nx * response;
-      vy = vy * 0.7 - ny * response;
-      vz = vz * 0.7 - nz * response;
-      angularSpeed *= 0.6;
+      const response = (physics.wallTangentialDamping + LOOK[asset.kind].bounce) * inward;
+      vx = vx * physics.wallTangentialDamping - nx * response;
+      vy = vy * physics.wallTangentialDamping - ny * response;
+      vz = vz * physics.wallTangentialDamping - nz * response;
+      angularSpeed *= physics.wallAngularDamping;
     }
   }
   asset.baked = event;
@@ -424,8 +513,8 @@ function upload(pool: Pool): void {
   mesh.visible = count > 0;
   if (count === 0) return;
 
-  matricesRange.count = count * 16;
-  stylesRange.count = count * 3;
+  matricesRange.count = count * DEBRIS_CONFIG.matrixFloats;
+  stylesRange.count = count * DEBRIS_CONFIG.styleFloats;
   mesh.instanceMatrix.updateRanges[0] = matricesRange;
   styles.updateRanges[0] = stylesRange;
   mesh.instanceMatrix.needsUpdate = true;
@@ -465,7 +554,7 @@ export class DynamicPropEffectsRenderer {
   }
 
   setDynamicProps(props: readonly (MapDynamicProp & MaterialMetadata)[] | undefined): void {
-    this.props = props?.filter((prop) => prop.kind === 'breakable') ?? [];
+    this.props = props?.filter((prop) => prop.kind === DEBRIS_PROP_KIND.breakable) ?? [];
     this.assets.clear();
     const counts = { glass: 0, wood: 0, metal: 0 };
     for (const prop of this.props) {
@@ -478,7 +567,7 @@ export class DynamicPropEffectsRenderer {
     this.events = [];
     for (const kind of MATERIALS) {
       const pool = this.pools[kind];
-      const capacity = counts[kind] * (MAX_PIECES + DUST_COUNT);
+      const capacity = counts[kind] * (DEBRIS_CONFIG.maxPieces + DEBRIS_CONFIG.dustCount);
       if (capacity > pool.capacity) {
         disposePool(pool);
         this.pools[kind] = createPool(kind, capacity, this.sunDirection, this.sunColor, this.clippingPlanes);
@@ -497,8 +586,8 @@ export class DynamicPropEffectsRenderer {
 
   setLighting(lighting: MapLighting | null): void {
     if (lighting === null) {
-      this.sunDirection.set(0.42, 0.82, 0.37).normalize();
-      this.sunColor.set(1, 0.97, 0.92);
+      this.sunDirection.set(...DEBRIS_CONFIG.defaultLighting.sunDirection).normalize();
+      this.sunColor.set(...DEBRIS_CONFIG.defaultLighting.sunColor);
       return;
     }
     const [x, y, z] = lighting.sunDirection;
@@ -528,7 +617,7 @@ export class DynamicPropEffectsRenderer {
     const latest = frameIndexAtTick(events, tick);
     for (let i = latest; i >= 0; i -= 1) {
       const event = events[i]!;
-      if (tick >= event.tick + LIFE * tickRate) break;
+      if (tick >= event.tick + DEBRIS_CONFIG.lifeSeconds * tickRate) break;
       if (tick < event.reset) this.renderBurst(event, (tick - event.tick) / tickRate, tickRate);
     }
     for (let i = 0; i < MATERIALS.length; i += 1) upload(this.pools[MATERIALS[i]!]);
@@ -560,38 +649,42 @@ export class DynamicPropEffectsRenderer {
   }
 
   private renderBurst(event: BreakEvent, age: number, tickRate: number): void {
+    const {
+      dustLifeSeconds, dustFadeStartSeconds, dustVisual, lifeSeconds, fadeSeconds,
+      samples, physicsHz, gravity, pathStride, sampleStride,
+    } = DEBRIS_CONFIG;
     const { asset, pieces, dust } = event;
     const pool = this.pools[asset.kind];
     const surface = this.surface;
     if (surface !== null && asset.baked !== event) bakePaths(event, surface, tickRate, this.point);
 
-    if (age < DUST_LIFE) {
-      const opacity = 0.25 * (1 - cpuSmoothstep(0.06, DUST_LIFE, age));
-      const drift = age * (1 - age * 0.7);
+    if (age < dustLifeSeconds) {
+      const opacity = dustVisual.maxOpacity * (1 - cpuSmoothstep(dustFadeStartSeconds, dustLifeSeconds, age));
+      const drift = age * (1 - age * dustVisual.driftDrag);
       for (let i = 0; i < dust.length; i += 1) {
         const puff = dust[i]!;
         const { origin, velocity } = puff;
         this.position.set(origin.x + velocity.x * drift, origin.z + velocity.z * drift, -origin.y - velocity.y * drift);
-        this.dustScale.setScalar(puff.scale.x * (0.9 + 4.8 * age));
+        this.dustScale.setScalar(puff.scale.x * (dustVisual.baseScale + dustVisual.growthRate * age));
         this.matrix.compose(this.position, this.identity, this.dustScale);
         this.write(pool, opacity, puff.tint, 1);
       }
     }
 
-    const opacity = LOOK[asset.kind].opacity * (1 - cpuSmoothstep(LIFE - FADE, LIFE, age));
-    const sample = Math.min(SAMPLES - 1, age * PHYSICS_HZ);
-    const sampleIndex = Math.min(SAMPLES - 2, Math.floor(sample));
+    const opacity = LOOK[asset.kind].opacity * (1 - cpuSmoothstep(lifeSeconds - fadeSeconds, lifeSeconds, age));
+    const sample = Math.min(samples - 1, age * physicsHz);
+    const sampleIndex = Math.min(samples - 2, Math.floor(sample));
     const fraction = sample - sampleIndex;
     for (let i = 0; i < pieces.length; i += 1) {
       const piece = pieces[i]!;
       let angularTime = age;
       if (surface === null) {
         const { origin, velocity } = piece;
-        this.position.set(origin.x + velocity.x * age, origin.z + velocity.z * age - 0.5 * GRAVITY * age ** 2,
+        this.position.set(origin.x + velocity.x * age, origin.z + velocity.z * age - 0.5 * gravity * age ** 2,
           -origin.y - velocity.y * age);
       } else {
         const paths = asset.paths;
-        const offset = i * PATH_STRIDE + sampleIndex * 4;
+        const offset = i * pathStride + sampleIndex * sampleStride;
         const x = paths[offset]!, y = paths[offset + 1]!, z = paths[offset + 2]!, a = paths[offset + 3]!;
         this.position.set(x + (paths[offset + 4]! - x) * fraction,
           z + (paths[offset + 6]! - z) * fraction, -y - (paths[offset + 5]! - y) * fraction);

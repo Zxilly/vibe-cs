@@ -1,8 +1,8 @@
 import {
   Box3, DepthTexture, DoubleSide, Euler, Group, LessEqualCompare, MathUtils, Matrix3, Matrix4, Mesh,
-  LinearFilter, OrthographicCamera, PerspectiveCamera, Plane, Quaternion, Scene, SkinnedMesh,
+  LinearFilter, OrthographicCamera, PerspectiveCamera, Plane, Quaternion, Scene, SkinnedMesh, Texture,
   Triangle, UnsignedIntType, Vector3, WebGLCoordinateSystem, WebGPUCoordinateSystem,
-  type Material, type Texture,
+  type Material,
 } from 'three';
 import { MeshBasicNodeMaterial, RenderTarget, type WebGPURenderer } from 'three/webgpu';
 
@@ -12,7 +12,7 @@ import { frameIndexAtTick } from '../map/replayModel';
 import { HeldWeaponFigure, PlayerModelResources, SkinnedPlayerFigure, type PlayerModels } from './playerFigures';
 import { activeInventoryItem, playerAgentKey, playerWeaponKey } from './playerLooks';
 import {
-  viewmodelLightingUniforms, type PlayerLightingUniforms, type PlayerNodeMaterial, type ViewmodelLightingUniforms,
+  viewmodelLightingUniforms, type PlayerLightingUniforms, type ViewmodelLightingUniforms,
 } from './playerMaterials';
 import {
   ClipSkeletonPose, createPoseRig, playerDeadAt, playerMotion, prepareViewmodelActions, setViewmodelTracks, viewmodelMotionAt, weaponMatrix,
@@ -23,21 +23,77 @@ import { skinBounds, type SkinBounds } from './skinBounds';
 import { updateWeaponDisplay } from './weaponDisplay';
 import { povIronsight, povIronsightOpacity } from './povOptics';
 
-const SHADOW_EDGE = 2048;
 const RADIANS = Math.PI / 180;
-const CHARM_SWING = 'vibe_charm_swing';
-const CHARM_LIMIT = 28 * RADIANS;
-const CHARM_HISTORY_SECONDS = 1.4;
+
+const VIEWMODEL_CONFIG = {
+  shadowEdge: 2048,
+  defaultTickRate: 64,
+  camera: {
+    aspect: 4 / 3,
+    near: 0.5,
+    far: 128,
+    minFov: 0,
+    maxFov: 180,
+  },
+  bones: {
+    weaponMount: 'wpn',
+  },
+  roles: {
+    firstperson: 'firstperson',
+  },
+  keyPrefixPattern: /^firstperson\/(\d+)/u,
+  charm: {
+    swingAttachment: 'vibe_charm_swing',
+    limitRadians: 28 * RADIANS,
+    historySeconds: 1.4,
+    springDecay: 6,
+    springFrequency: 18,
+    boundaryFadeSeconds: 0.25,
+    maxDtSeconds: 0.25,
+    maxYawRateDegPerSec: 480,
+    lateralGain: 0.035,
+    maxPitchRateDegPerSec: 320,
+    forwardGain: 0.018,
+    teleportSpeedThreshold: 900,
+    accelClamp: 350,
+    accelGain: 0.004,
+    recoilGain: 0.48,
+    protectedRingRadius: 0.35,
+    mountPlaneMaxDist: 0.75,
+    mountClearanceEps: 0.005,
+    minGravityY: -0.4,
+    clearanceBisectionSteps: 10,
+  },
+  shadow: {
+    upPoleThreshold: 0.99,
+    boundsPadding: 1,
+    cameraZOffset: 1,
+    cameraNear: 0.5,
+    cameraFarPadding: 2,
+    webGpuDepthRemap: [1, 0] as const,
+    webGlDepthRemap: [0.5, 0.5] as const,
+    boneMatrixStride: 16,
+    positionStride: 3,
+    jointStride: 4,
+    axes: ['x', 'y', 'z'] as const,
+  },
+} as const;
 
 function charmSpring(age: number): number {
+  const { springDecay, springFrequency, historySeconds, boundaryFadeSeconds } = VIEWMODEL_CONFIG.charm;
   // Impulse response of an underdamped spring, faded at the history boundary.
-  return Math.exp(-6 * age) * Math.sin(18 * age) * Math.min(1, (CHARM_HISTORY_SECONDS - age) / 0.25);
+  return Math.exp(-springDecay * age) * Math.sin(springFrequency * age)
+    * Math.min(1, (historySeconds - age) / boundaryFadeSeconds);
 }
 
 /** Effective acceleration in scene axes. Every impulse is reconstructed from replay ticks. */
 export function charmInertia(frames: readonly ReplayFrameRecord[], track: Pick<PlayerTrack, 'weaponFires'>,
   player: ReplayPlayerRecord, tick: number, tickRate: number, out: Vector3): Vector3 {
-  const oldest = tick - CHARM_HISTORY_SECONDS * tickRate;
+  const {
+    historySeconds, maxDtSeconds, maxYawRateDegPerSec, lateralGain, maxPitchRateDegPerSec,
+    forwardGain, teleportSpeedThreshold, accelClamp, accelGain, recoilGain,
+  } = VIEWMODEL_CONFIG.charm;
+  const oldest = tick - historySeconds * tickRate;
   const sample = (index: number) => frames[index]?.players.find((entry) => entry.id === player.id);
   const equipped = (entry: ReplayPlayerRecord | undefined): entry is ReplayPlayerRecord =>
     entry?.alive === true && entry.weapon_item === player.weapon_item
@@ -51,24 +107,24 @@ export function charmInertia(frames: readonly ReplayFrameRecord[], track: Pick<P
     const age = (tick - current.tick) / tickRate;
     const dt = (current.tick - previous.tick) / tickRate;
     const a = sample(index - 1), b = sample(index);
-    if (current.tick <= oldest || dt <= 0 || dt > 0.25 || !equipped(a) || !equipped(b)) break;
+    if (current.tick <= oldest || dt <= 0 || dt > maxDtSeconds || !equipped(a) || !equipped(b)) break;
     first = index - 1;
     const response = charmSpring(age);
     const yaw = b.yaw * RADIANS;
     const turn = MathUtils.euclideanModulo(b.yaw - a.yaw + 180, 360) - 180;
-    const lateral = MathUtils.clamp(turn, -480 * dt, 480 * dt) * 0.035;
-    const forward = MathUtils.clamp(b.pitch - a.pitch, -320 * dt, 320 * dt) * 0.018;
+    const lateral = MathUtils.clamp(turn, -maxYawRateDegPerSec * dt, maxYawRateDegPerSec * dt) * lateralGain;
+    const forward = MathUtils.clamp(b.pitch - a.pitch, -maxPitchRateDegPerSec * dt, maxPitchRateDegPerSec * dt) * forwardGain;
     out.x += response * (lateral * Math.sin(yaw) + forward * Math.cos(yaw));
     out.z += response * (lateral * Math.cos(yaw) - forward * Math.sin(yaw));
     const c = sample(index - 2);
     const previousDt = (previous.tick - (frames[index - 2]?.tick ?? previous.tick)) / tickRate;
-    if (!equipped(c) || previousDt <= 0 || previousDt > 0.25) continue;
+    if (!equipped(c) || previousDt <= 0 || previousDt > maxDtSeconds) continue;
     const change = (axis: 0 | 1 | 2) => {
       const velocity = (b.position[axis] - a.position[axis]) / dt;
       const before = (a.position[axis] - c.position[axis]) / previousDt;
       // Ignore discontinuous position samples such as a teleport.
-      if (Math.max(Math.abs(velocity), Math.abs(before)) > 900) return 0;
-      return MathUtils.clamp(velocity - before, -350, 350) * 0.004 * response;
+      if (Math.max(Math.abs(velocity), Math.abs(before)) > teleportSpeedThreshold) return 0;
+      return MathUtils.clamp(velocity - before, -accelClamp, accelClamp) * accelGain * response;
     };
     out.x -= change(0);
     out.y -= change(2);
@@ -81,7 +137,7 @@ export function charmInertia(frames: readonly ReplayFrameRecord[], track: Pick<P
     if (shot.weapon_item !== player.weapon_item || (shot.weapon_entity !== null
       && player.motion?.active_weapon_entity != null && shot.weapon_entity !== player.motion.active_weapon_entity)) continue;
     const yaw = (sample(frameIndexAtTick(frames, shot.tick))?.yaw ?? player.yaw) * RADIANS;
-    const recoil = 0.48 * charmSpring((tick - shot.tick) / tickRate);
+    const recoil = recoilGain * charmSpring((tick - shot.tick) / tickRate);
     out.x += recoil * Math.cos(yaw);
     out.z -= recoil * Math.sin(yaw);
   }
@@ -106,20 +162,22 @@ class ViewmodelCharm {
   private readonly parent: number;
 
   constructor(private readonly weapon: HeldWeaponFigure, private readonly bone: number) {
+    const { boneMatrixStride, jointStride, positionStride } = VIEWMODEL_CONFIG.shadow;
+    const { protectedRingRadius } = VIEWMODEL_CONFIG.charm;
     const { model, mesh } = weapon;
     this.parent = model.skeleton.parents[bone]!;
-    const bind = new Matrix4().fromArray(model.inverseBinds, bone * 16).invert();
+    const bind = new Matrix4().fromArray(model.inverseBinds, bone * boneMatrixStride).invert();
     this.anchor = new Vector3().setFromMatrixPosition(bind);
     this.rest = new Vector3(0, 0, -1).transformDirection(bind);
     for (let vertex = 0; vertex < model.vertexCount; vertex++) {
-      if (model.joints[vertex * 4] === bone) this.vertices.push(vertex);
+      if (model.joints[vertex * jointStride] === bone) this.vertices.push(vertex);
     }
     this.clearance = this.mountPlane(model);
     // The root ring meets the mount. Only the chain and pendant outboard
     // of the ring must stay clear of the receiver side of the mount plane.
     this.protectedVertices = this.vertices.filter((vertex) => {
-      this.point.fromArray(model.positions, vertex * 3);
-      return this.point.distanceToSquared(this.anchor) > 0.35 ** 2;
+      this.point.fromArray(model.positions, vertex * positionStride);
+      return this.point.distanceToSquared(this.anchor) > protectedRingRadius ** 2;
     });
     // Animated weapons share geometry and move the charm joint. Rigid
     // weapons have no Three skeleton and use the same transform on the vertices.
@@ -128,24 +186,27 @@ class ViewmodelCharm {
       mesh.geometry = this.staticGeometry;
       mesh.geometry.computeBoundingBox();
       const radius = this.vertices.reduce((max, vertex) =>
-        Math.max(max, this.point.fromArray(model.positions, vertex * 3).distanceTo(this.anchor)), 0);
+        Math.max(max, this.point.fromArray(model.positions, vertex * positionStride).distanceTo(this.anchor)), 0);
       mesh.geometry.boundingBox!.expandByPoint(this.point.copy(this.anchor).addScalar(radius));
       mesh.geometry.boundingBox!.expandByPoint(this.point.copy(this.anchor).addScalar(-radius));
     }
   }
 
   private mountPlane(model: SkinnedModel): Plane | null {
+    const { mountPlaneMaxDist } = VIEWMODEL_CONFIG.charm;
+    const { jointStride, positionStride } = VIEWMODEL_CONFIG.shadow;
+    const maxDistSq = mountPlaneMaxDist ** 2;
     const triangle = new Triangle();
     const hit = new Vector3();
     const normal = new Vector3();
     const plane = new Plane();
-    let nearest = 0.75 ** 2;
-    for (let index = 0; index < model.indices.length; index += 3) {
+    let nearest = maxDistSq;
+    for (let index = 0; index < model.indices.length; index += positionStride) {
       const vertex = model.indices[index]!;
-      if (model.joints[vertex * 4] === this.bone) continue;
-      triangle.a.fromArray(model.positions, vertex * 3);
-      triangle.b.fromArray(model.positions, model.indices[index + 1]! * 3);
-      triangle.c.fromArray(model.positions, model.indices[index + 2]! * 3);
+      if (model.joints[vertex * jointStride] === this.bone) continue;
+      triangle.a.fromArray(model.positions, vertex * positionStride);
+      triangle.b.fromArray(model.positions, model.indices[index + 1]! * positionStride);
+      triangle.c.fromArray(model.positions, model.indices[index + 2]! * positionStride);
       triangle.getNormal(normal);
       if (normal.lengthSq() === 0) continue;
       triangle.closestPointToPoint(this.anchor, hit);
@@ -154,35 +215,39 @@ class ViewmodelCharm {
       nearest = distance;
       plane.setFromNormalAndCoplanarPoint(normal, hit);
     }
-    return nearest < 0.75 ** 2 ? plane : null;
+    return nearest < maxDistSq ? plane : null;
   }
 
   private clearsMount(rotation: Quaternion): boolean {
+    const { mountClearanceEps } = VIEWMODEL_CONFIG.charm;
+    const { positionStride } = VIEWMODEL_CONFIG.shadow;
     const plane = this.clearance!;
     const { positions } = this.weapon.model;
     for (const vertex of this.protectedVertices) {
-      this.point.fromArray(positions, vertex * 3);
+      this.point.fromArray(positions, vertex * positionStride);
       const bindDistance = plane.distanceToPoint(this.point);
       this.point.sub(this.anchor).applyQuaternion(rotation).add(this.anchor);
-      if (plane.distanceToPoint(this.point) < Math.min(bindDistance, 0) - 0.005) return false;
+      if (plane.distanceToPoint(this.point) < Math.min(bindDistance, 0) - mountClearanceEps) return false;
     }
     return true;
   }
 
   update(cameraToWorld: Matrix4, inertia: Vector3): void {
+    const { limitRadians, minGravityY, clearanceBisectionSteps } = VIEWMODEL_CONFIG.charm;
+    const { positionStride } = VIEWMODEL_CONFIG.shadow;
     const { mesh, model } = this.weapon;
     mesh.updateWorldMatrix(true, false);
     if (mesh instanceof SkinnedMesh) this.skin.copy(mesh.skeleton.bones[this.parent]!.matrixWorld);
     this.worldToBind.copy(cameraToWorld).multiply(mesh.matrixWorld).multiply(this.skin).invert();
     this.gravity.copy(inertia);
-    this.gravity.y = Math.min(-0.4, this.gravity.y - 1);
+    this.gravity.y = Math.min(minGravityY, this.gravity.y - 1);
     this.desired.copy(this.gravity).transformDirection(this.worldToBind);
     this.swing.setFromUnitVectors(this.rest, this.desired);
     const angle = this.swing.angleTo(this.rotation.identity());
-    if (angle > CHARM_LIMIT) this.swing.slerp(this.rotation, 1 - CHARM_LIMIT / angle);
+    if (angle > limitRadians) this.swing.slerp(this.rotation, 1 - limitRadians / angle);
     if (this.clearance !== null && !this.clearsMount(this.swing)) {
       let lo = 0, hi = 1;
-      for (let iteration = 0; iteration < 10; iteration++) {
+      for (let iteration = 0; iteration < clearanceBisectionSteps; iteration++) {
         const mid = (lo + hi) * 0.5;
         if (this.clearsMount(this.rotation.identity().slerp(this.swing, mid))) lo = mid;
         else hi = mid;
@@ -197,9 +262,9 @@ class ViewmodelCharm {
       const positions = mesh.geometry.getAttribute('position');
       const normals = mesh.geometry.getAttribute('normal');
       for (const vertex of this.vertices) {
-        this.point.fromArray(model.positions, vertex * 3).applyMatrix4(this.delta);
+        this.point.fromArray(model.positions, vertex * positionStride).applyMatrix4(this.delta);
         positions.setXYZ(vertex, this.point.x, this.point.y, this.point.z);
-        this.point.fromArray(model.normals, vertex * 3).applyQuaternion(this.swing);
+        this.point.fromArray(model.normals, vertex * positionStride).applyQuaternion(this.swing);
         normals.setXYZ(vertex, this.point.x, this.point.y, this.point.z);
       }
       positions.needsUpdate = normals.needsUpdate = true;
@@ -237,7 +302,12 @@ export interface ViewmodelFrame {
 /** Owns the depth-separated in-eye pass and borrows the world figures' map lighting. */
 export class FirstPersonViewmodelRenderer {
   readonly scene = new Scene();
-  readonly camera = new PerspectiveCamera(verticalFov(CLASSIC_VIEWMODEL_PROFILE.fov), 4 / 3, 0.5, 128);
+  readonly camera = new PerspectiveCamera(
+    verticalFov(CLASSIC_VIEWMODEL_PROFILE.fov),
+    VIEWMODEL_CONFIG.camera.aspect,
+    VIEWMODEL_CONFIG.camera.near,
+    VIEWMODEL_CONFIG.camera.far,
+  );
   readonly lighting = viewmodelLightingUniforms();
 
   private readonly mirror = new Group();
@@ -247,7 +317,7 @@ export class FirstPersonViewmodelRenderer {
   private readonly profileOffset = new Vector3();
   private readonly resources: PlayerModelResources;
   private readonly shadows = new ViewmodelSunShadow(this.lighting);
-  private readonly placement = new Float32Array(16);
+  private readonly placement = new Float32Array(VIEWMODEL_CONFIG.shadow.boneMatrixStride);
   private readonly inertialAcceleration = new Vector3();
   private readonly action: ViewmodelAction = { clip: null, idle: null, age: 0, idleAge: 0 };
   private readonly tracks: WeaponTracks = { first: null, second: null, phase: 0, secondPhase: 0, weight: 0, secondWeight: 0 };
@@ -261,7 +331,7 @@ export class FirstPersonViewmodelRenderer {
   private weapon: HeldWeaponFigure | null = null;
   private charm: ViewmodelCharm | null = null;
   private frames: readonly ReplayFrameRecord[] = [];
-  private tickRate = 64;
+  private tickRate: number = VIEWMODEL_CONFIG.defaultTickRate;
   private events: PlayerReplayEvents | undefined;
   private motion: PlayerMotion | null = null;
   private visible = false;
@@ -306,13 +376,13 @@ export class FirstPersonViewmodelRenderer {
       this.kit = kit;
       this.rig = kit === null ? null : createPoseRig(kit);
       this.primary = kit === null ? null : new ClipSkeletonPose(kit.viewmodelSkeleton);
-      this.wpn = kit?.viewmodelSkeleton.bones.findIndex((name) => name.toLowerCase() === 'wpn') ?? -1;
+      this.wpn = kit?.viewmodelSkeleton.bones.findIndex((name) => name.toLowerCase() === VIEWMODEL_CONFIG.bones.weaponMount) ?? -1;
       this.preparedItems.clear();
       this.motion = this.rig === null ? null : playerMotion(this.rig, this.frames, this.tickRate, this.events);
     }
     const kept = new Set<SkinnedModel>();
-    for (const model of models?.agents.values() ?? []) if (model?.role === 'firstperson') kept.add(model);
-    for (const model of models?.weapons.values() ?? []) if (model?.role === 'firstperson') kept.add(model);
+    for (const model of models?.agents.values() ?? []) if (model?.role === VIEWMODEL_CONFIG.roles.firstperson) kept.add(model);
+    for (const model of models?.weapons.values() ?? []) if (model?.role === VIEWMODEL_CONFIG.roles.firstperson) kept.add(model);
     if (this.arms !== null && !kept.has(this.arms.model)) this.dropArms();
     if (this.weapon !== null && !kept.has(this.weapon.model)) this.dropWeapon();
     this.resources.retain(kept);
@@ -328,13 +398,14 @@ export class FirstPersonViewmodelRenderer {
     if (player === null || !player.alive || frame.hideViewModel) return true;
     if (rig === null || primary === null || kit === null || models === null || motion === null) return false;
     if (playerDeadAt(motion, this.frames, player.id, tick)) return true;
-    const agentKey = playerAgentKey(player, 'firstperson');
-    const weaponKey = playerWeaponKey(player, 'firstperson');
+    const firstperson = VIEWMODEL_CONFIG.roles.firstperson;
+    const agentKey = playerAgentKey(player, firstperson);
+    const weaponKey = playerWeaponKey(player, firstperson);
     const arms = agentKey === null ? null : models.agents.get(agentKey) ?? null;
     const held = weaponKey === null ? null : models.weapons.get(weaponKey) ?? null;
     if (this.arms?.model !== arms) {
       this.dropArms();
-      if (arms?.role === 'firstperson') {
+      if (arms?.role === firstperson) {
         const resources = this.resources.upload(arms);
         if (resources !== null) {
           this.arms = new SkinnedPlayerFigure(arms, resources, kit.viewmodelSkeleton);
@@ -344,11 +415,11 @@ export class FirstPersonViewmodelRenderer {
     }
     if (this.weapon?.model !== held) {
       this.dropWeapon();
-      if (held?.role === 'firstperson') {
+      if (held?.role === firstperson) {
         const resources = this.resources.upload(held);
         if (resources !== null) {
           this.weapon = new HeldWeaponFigure(held, resources, kit, this.worldLighting, this.lighting);
-          const anchor = held.attachments.get(CHARM_SWING);
+          const anchor = held.attachments.get(VIEWMODEL_CONFIG.charm.swingAttachment);
           if (anchor !== undefined) this.charm = new ViewmodelCharm(this.weapon, anchor.boneIndex);
           this.source.add(this.weapon.mesh);
         }
@@ -380,7 +451,8 @@ export class FirstPersonViewmodelRenderer {
     // Weapon attachments sample the chain before Three traverses the scene.
     this.source.matrixWorldNeedsUpdate = true;
     const horizontal = frame.profile?.fov ?? player.motion?.viewmodel_fov ?? profile.fov;
-    const fov = verticalFov(horizontal > 0 && horizontal < 180 ? horizontal : CLASSIC_VIEWMODEL_PROFILE.fov);
+    const { minFov, maxFov } = VIEWMODEL_CONFIG.camera;
+    const fov = verticalFov(horizontal > minFov && horizontal < maxFov ? horizontal : CLASSIC_VIEWMODEL_PROFILE.fov);
     if (fov !== this.camera.fov) {
       this.camera.fov = fov;
       this.camera.updateProjectionMatrix();
@@ -403,7 +475,7 @@ export class FirstPersonViewmodelRenderer {
         this.charm.update(frame.cameraToWorld, this.inertialAcceleration);
       }
       updateWeaponDisplay(weapon.display, activeInventoryItem(player));
-      const materials = weapon.mesh.material as PlayerNodeMaterial[];
+      const materials = Array.isArray(weapon.mesh.material) ? weapon.mesh.material : [weapon.mesh.material];
       const ironsight = povIronsight(this.frames, player, tick, this.tickRate);
       for (const [index, source] of weapon.model.materials.entries()) {
         if (source.opacity !== undefined && source.opacity.mode !== 'constant') {
@@ -442,15 +514,15 @@ export class FirstPersonViewmodelRenderer {
     this.shadows.dispose();
     this.setModels(null);
     this.resources.dispose();
-    this.setReplay([], 64);
+    this.setReplay([], VIEWMODEL_CONFIG.defaultTickRate);
   }
 
   private prewarm(): void {
     if (this.rig === null || this.models === null) return;
     for (const [key, model] of this.models.weapons) {
-      if (model?.role !== 'firstperson') continue;
+      if (model?.role !== VIEWMODEL_CONFIG.roles.firstperson) continue;
       // First-person keys prefix the item definition before economy fields.
-      const item = Number(/^firstperson\/(\d+)/u.exec(key)?.[1]);
+      const item = Number(VIEWMODEL_CONFIG.keyPrefixPattern.exec(key)?.[1]);
       if (!Number.isInteger(item) || this.preparedItems.has(item)) continue;
       prepareViewmodelActions(this.rig, item);
       this.preparedItems.add(item);
@@ -472,23 +544,31 @@ export class FirstPersonViewmodelRenderer {
 
 type ShadowFigure = SkinnedPlayerFigure | HeldWeaponFigure;
 
-interface ViewmodelCaster {
-  readonly source: Mesh;
-  readonly proxy: Mesh;
-  readonly bounds: SkinBounds | null;
-  readonly materials: readonly MeshBasicNodeMaterial[];
-}
+type ViewmodelCaster =
+  | {
+    readonly kind: 'skinned';
+    readonly source: SkinnedMesh;
+    readonly proxy: SkinnedMesh;
+    readonly bounds: SkinBounds;
+    readonly materials: readonly MeshBasicNodeMaterial[];
+  }
+  | {
+    readonly kind: 'rigid';
+    readonly source: Mesh;
+    readonly proxy: Mesh;
+    readonly bounds: null;
+    readonly materials: readonly MeshBasicNodeMaterial[];
+  };
 
 function materialMap(material: Material): Texture | null {
-  const candidate = material as Material & { readonly map?: Texture | null };
-  return candidate.map ?? null;
+  return 'map' in material && material.map instanceof Texture ? material.map : null;
 }
 
 class ViewmodelSunShadow {
   private readonly camera = new OrthographicCamera();
   private readonly scene = new Scene();
-  private readonly depth = new DepthTexture(SHADOW_EDGE, SHADOW_EDGE, UnsignedIntType);
-  private readonly target = new RenderTarget(SHADOW_EDGE, SHADOW_EDGE, { depthTexture: this.depth });
+  private readonly depth = new DepthTexture(VIEWMODEL_CONFIG.shadowEdge, VIEWMODEL_CONFIG.shadowEdge, UnsignedIntType);
+  private readonly target = new RenderTarget(VIEWMODEL_CONFIG.shadowEdge, VIEWMODEL_CONFIG.shadowEdge, { depthTexture: this.depth });
   private readonly opaque = new MeshBasicNodeMaterial({ colorWrite: false, side: DoubleSide });
   private arms: ViewmodelCaster | null = null;
   private weapon: ViewmodelCaster | null = null;
@@ -534,46 +614,45 @@ class ViewmodelSunShadow {
     };
     const depths = Array.isArray(source.material) ? source.material.map(depthMaterial) : [depthMaterial(source.material)];
     const material = depths.every((depth) => depth === this.opaque) ? this.opaque : depths;
-    let proxy: Mesh;
-    let bounds: SkinBounds | null = null;
     if (source instanceof SkinnedMesh) {
-      const skinned = new SkinnedMesh(source.geometry, material);
-      skinned.bindMode = source.bindMode;
-      skinned.bind(source.skeleton, source.bindMatrix);
-      proxy = skinned;
-      bounds = skinBounds(figure.model);
-    } else {
-      proxy = new Mesh(source.geometry, material);
-      if (source.geometry.boundingBox === null) source.geometry.computeBoundingBox();
+      const proxy = new SkinnedMesh(source.geometry, material);
+      proxy.bindMode = source.bindMode;
+      proxy.bind(source.skeleton, source.bindMatrix);
+      proxy.matrixWorldAutoUpdate = false;
+      proxy.frustumCulled = false;
+      this.scene.add(proxy);
+      return { kind: 'skinned', source, proxy, materials, bounds: skinBounds(figure.model) };
     }
+    const proxy = new Mesh(source.geometry, material);
+    if (source.geometry.boundingBox === null) source.geometry.computeBoundingBox();
     proxy.matrixWorldAutoUpdate = false;
     proxy.frustumCulled = false;
     this.scene.add(proxy);
-    return { source, proxy, materials, bounds };
+    return { kind: 'rigid', source, proxy, materials, bounds: null };
   }
 
-  private includeCaster({ source, proxy, bounds }: ViewmodelCaster): void {
-    source.updateWorldMatrix(true, false);
-    proxy.matrixWorld.copy(source.matrixWorld);
-    const transform = this.modelToLight.multiplyMatrices(this.eyeToLight, source.matrixWorld);
-    if (bounds === null) {
-      this.bounds.union(this.meshBounds.copy(source.geometry.boundingBox!).applyMatrix4(transform));
+  private includeCaster(caster: ViewmodelCaster): void {
+    const { boneMatrixStride, axes } = VIEWMODEL_CONFIG.shadow;
+    caster.source.updateWorldMatrix(true, false);
+    caster.proxy.matrixWorld.copy(caster.source.matrixWorld);
+    const transform = this.modelToLight.multiplyMatrices(this.eyeToLight, caster.source.matrixWorld);
+    if (caster.kind === 'rigid') {
+      this.bounds.union(this.meshBounds.copy(caster.source.geometry.boundingBox!).applyMatrix4(transform));
       return;
     }
-    // oxlint-disable-next-line typescript/no-unsafe-class-instance-assignment -- skin bounds are only recorded for SkinnedMesh sources in the caster constructor
-    const skinned = source as SkinnedMesh;
+    const { source: skinned, bounds } = caster;
     // Joint support boxes bound weighted vertices without deforming the mesh on the CPU.
     this.meshBounds.makeEmpty();
     this.translation.setFromMatrixPosition(transform);
     transform.setPosition(0, 0, 0);
     for (const { offset, centre, halfSize } of bounds.support) {
-      this.boneToLight.multiplyMatrices(transform, skinned.skeleton.bones[offset / 16]!.matrixWorld);
+      this.boneToLight.multiplyMatrices(transform, skinned.skeleton.bones[offset / boneMatrixStride]!.matrixWorld);
       this.jointBox.min.copy(centre).sub(halfSize);
       this.jointBox.max.copy(centre).add(halfSize);
       this.meshBounds.union(this.jointBox.applyMatrix4(this.boneToLight));
     }
     const { min, max } = this.meshBounds;
-    for (const axis of ['x', 'y', 'z'] as const) {
+    for (const axis of axes) {
       min[axis] *= min[axis] < 0 ? bounds.maximumWeight : bounds.minimumWeight;
       max[axis] *= max[axis] > 0 ? bounds.maximumWeight : bounds.minimumWeight;
     }
@@ -581,6 +660,7 @@ class ViewmodelSunShadow {
   }
 
   render(renderer: WebGPURenderer, arms: SkinnedPlayerFigure, weapon: HeldWeaponFigure | null, world: PlayerLightingUniforms): void {
+    const { shadowEdge, shadow: shadowCfg } = VIEWMODEL_CONFIG;
     this.lighting.hasViewmodelSunShadow.value = false;
     if (world.sunDirection.value.lengthSq() === 0 || world.sunColor.value.lengthSq() === 0) return;
     this.arms = this.caster(this.arms, arms);
@@ -588,7 +668,7 @@ class ViewmodelSunShadow {
     this.worldToEye.copy(this.lighting.viewmodelToWorld.value).transpose();
     this.sun.copy(world.sunDirection.value).applyMatrix3(this.worldToEye).normalize();
     this.right.set(0, 1, 0);
-    if (Math.abs(this.sun.y) > 0.99) this.right.set(1, 0, 0);
+    if (Math.abs(this.sun.y) > shadowCfg.upPoleThreshold) this.right.set(1, 0, 0);
     this.right.cross(this.sun).normalize();
     this.up.crossVectors(this.sun, this.right);
     this.lightToEye.makeBasis(this.right, this.up, this.sun);
@@ -602,24 +682,24 @@ class ViewmodelSunShadow {
     const coordinateSystem = renderer.coordinateSystem ?? WebGLCoordinateSystem;
     camera.coordinateSystem = coordinateSystem;
     // Quantize the extent and snap origin in the fixed light basis.
-    const { x: width, y: height } = this.bounds.getSize(this.size).addScalar(1).ceil();
-    const texelX = width / SHADOW_EDGE, texelY = height / SHADOW_EDGE;
+    const { x: width, y: height } = this.bounds.getSize(this.size).addScalar(shadowCfg.boundsPadding).ceil();
+    const texelX = width / shadowEdge, texelY = height / shadowEdge;
     const x = Math.round((min.x + max.x) * 0.5 / texelX) * texelX;
     const y = Math.round((min.y + max.y) * 0.5 / texelY) * texelY;
-    camera.position.set(x, y, max.z + 1).applyMatrix4(this.lightToEye);
+    camera.position.set(x, y, max.z + shadowCfg.cameraZOffset).applyMatrix4(this.lightToEye);
     camera.quaternion.setFromRotationMatrix(this.lightToEye);
     camera.left = -width * 0.5;
     camera.right = width * 0.5;
     camera.bottom = -height * 0.5;
     camera.top = height * 0.5;
-    camera.near = 0.5;
-    camera.far = max.z - min.z + 2;
+    camera.near = shadowCfg.cameraNear;
+    camera.far = max.z - min.z + shadowCfg.cameraFarPadding;
     camera.updateProjectionMatrix();
     camera.updateMatrixWorld();
     this.lighting.viewmodelSunMatrix.value.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
     this.lighting.viewmodelSunBias.value = Math.max(texelX, texelY) / (camera.far - camera.near);
-    if (coordinateSystem === WebGPUCoordinateSystem) this.lighting.viewmodelSunDepthRemap.value.set(1, 0);
-    else this.lighting.viewmodelSunDepthRemap.value.set(0.5, 0.5);
+    if (coordinateSystem === WebGPUCoordinateSystem) this.lighting.viewmodelSunDepthRemap.value.set(...shadowCfg.webGpuDepthRemap);
+    else this.lighting.viewmodelSunDepthRemap.value.set(...shadowCfg.webGlDepthRemap);
 
     const previous = renderer.getRenderTarget();
     const face = renderer.getActiveCubeFace();

@@ -21,27 +21,134 @@ import { tslClipPlaneDiscard } from './tslCommon';
 import { clamp01, seedOf, smoothstep as cpuSmoothstep, TAU } from './utilityParticles';
 import type { WorldSurfaceContact, WorldSurfaceQuery as DecalSurfaceQuery } from './worldDecals';
 
-const C4_TIMER = 40;
-const C4_DETONATION_SECONDS = 0.65;
-const C4_LED: Point3 = [3.5, -1.75, 6.2];
-const C4_RED = new Color(1, 0.014, 0.003);
-const C4_FLASH = new Color(1, 0.44, 0.16);
+const C4_CONFIG = {
+  timerSeconds: 40,
+  detonationSeconds: 0.65,
+  ledOffset: [3.5, -1.75, 6.2] as const satisfies Point3,
+  redRgb: [1, 0.014, 0.003] as const,
+  flashRgb: [1, 0.44, 0.16] as const,
+  detonationFloorOffset: 0.6,
+  glowRenderOrder: 25,
+  groundSupportMaxDrop: 32,
+  clipPlaneDisabled: [0, -1, 0, 1e7] as const,
+  beep: {
+    startDelaySeconds: 1,
+    quietEndSeconds: 1,
+    minIntervalSeconds: 0.15,
+    rampScale: 0.9,
+    pulseFadeStart: 0.055,
+    pulseFadeEnd: 0.32,
+  },
+  led: {
+    size: 14,
+    energy: 5.3,
+    bounceSize: 62,
+    bounceEnergy: 0.21,
+    lightRadius: 112,
+    lightIntensity: 2.2,
+  },
+  detonation: {
+    flashHeight: 18,
+    flashDecay: 19,
+    flashFadeStart: 0.6,
+    flashBaseSize: 94,
+    flashGrowth: 130,
+    flashEnergy: 12,
+    groundBaseSize: 56,
+    groundGrowth: 515,
+    groundEnergy: 1.15,
+    groundDecay: 5,
+    lightRadius: 560,
+  },
+} as const;
+
+const GRENADE_TRAIL_CONFIG = {
+  capacity: 192,
+  emberRenderOrder: 27,
+  wispRenderOrder: 26,
+  maxFrameGapSeconds: 0.20,
+  goldenRatio: 0.618033988749895,
+  attributes: {
+    trailStyle: 'trailStyle',
+    flightDirection: 'flightDirection',
+  },
+  fire: {
+    lifeSeconds: 0.25,
+    sampleHz: 48,
+    minSpeed: 16,
+    driftSpeed: 17,
+    liftBase: 1.6,
+    liftRate: 20,
+    emberBaseSize: 1.1,
+    emberSizeJitter: 1.6,
+    emberLengthScale: 2.4,
+    emberPowerBase: 0.95,
+    emberPowerJitter: 1.6,
+    wispBaseWidth: 4,
+    wispWidthGrowth: 12,
+    wispLengthScale: 1.45,
+    wispOpacity: 0.22,
+  },
+  glint: {
+    lifeSeconds: 0.085,
+    sampleHz: 30,
+    minSpeed: 420,
+    emberWidth: 1.1,
+    emberLength: 6.5,
+    emberPower: 0.14,
+    wispBaseWidth: 3.5,
+    wispWidthGrowth: 5,
+    wispLengthScale: 1.6,
+    wispOpacity: 0.095,
+  },
+  shader: {
+    headingEpsilon: 0.001,
+    fadeStart: 0.20,
+    radialDecay: -3.3,
+    coreDecay: -18.0,
+    coolEmberRgb: [0.59, 0.57, 0.52] as const,
+    hotEmberRgb: [1.0, 0.25, 0.019] as const,
+    coreRgb: [0.28, 0.55, 0.10] as const,
+    coolWispRgb: [0.105, 0.102, 0.096] as const,
+    hotWispRgb: [0.068, 0.038, 0.022] as const,
+    ragFreqA: [11.0, 7.0] as const,
+    ragFreqB: [13.0, 3.0] as const,
+    ragBase: 0.8,
+    ragAmp: 0.2,
+  },
+} as const;
+
+const DROP_CONFIG = {
+  pickupDistance: 72,
+  floorOffset: 1.25,
+  supportProbeHeight: 0.125,
+  minFloorNormalZ: 0.65,
+  maxDropProbe: 96,
+  footprintStep: 4,
+  footprintRise: 18,
+  footprintProbeInset: 3,
+  continuousObservationMaxSeconds: 0.5,
+  wearTolerance: 0.001,
+} as const;
+
+const C4_RED = new Color(...C4_CONFIG.redRgb);
+const C4_FLASH = new Color(...C4_CONFIG.flashRgb);
 const UP = new Vector3(0, 0, 1);
 const WORLD_UP = new Vector3(0, 1, 0);
-const DETONATION_OFFSET = 0.6;
 
 // CS2 client build 27045800 starts the glow at plant + 1 s and schedules each
 // next glow after max(0.15, 0.1 + 0.9 * timeLeft / timer). The LED skips the final second.
 function c4GlowPhase(elapsed: number, timerSeconds: number): number {
-  const age = elapsed - 1;
-  const acceleration = 0.9 / timerSeconds;
+  const { startDelaySeconds, rampScale, minIntervalSeconds } = C4_CONFIG.beep;
+  const age = elapsed - startDelaySeconds;
+  const acceleration = rampScale / timerSeconds;
   const firstInterval = 1 - acceleration;
   const decay = Math.log1p(-acceleration);
-  const acceleratingPulses = Math.ceil(Math.log(0.15 / firstInterval) / decay);
+  const acceleratingPulses = Math.ceil(Math.log(minIntervalSeconds / firstInterval) / decay);
   // The interval shrinks by a fixed ratio per pulse until it reaches the 150 ms floor.
   const rampEnd = -firstInterval * Math.expm1(acceleratingPulses * decay) / acceleration;
   const cycles = age < rampEnd ? Math.log1p(-age * acceleration / firstInterval) / decay
-    : acceleratingPulses + (age - rampEnd) / 0.15;
+    : acceleratingPulses + (age - rampEnd) / minIntervalSeconds;
   return cycles - Math.floor(cycles);
 }
 
@@ -49,12 +156,13 @@ const FALLBACK_SPRITE_TEXTURE = new DataTexture(new Uint8Array([0, 0, 0, 0]), 1,
 FALLBACK_SPRITE_TEXTURE.needsUpdate = true;
 
 function syncClipPlaneUniform(clippingPlanes: readonly Plane[]): Node<'vec4'> {
-  const value = new Vector4(0, -1, 0, 1e7);
+  const [dx, dy, dz, dw] = C4_CONFIG.clipPlaneDisabled;
+  const value = new Vector4(dx, dy, dz, dw);
   const node = uniform(value);
   node.onUpdate(() => {
     const plane = clippingPlanes[0];
     if (plane !== undefined) value.set(plane.normal.x, plane.normal.y, plane.normal.z, plane.constant);
-    else value.set(0, -1, 0, 1e7);
+    else value.set(dx, dy, dz, dw);
   }, NodeUpdateType.RENDER);
   return node;
 }
@@ -115,7 +223,7 @@ function glow(geometry: PlaneGeometry, billboard: boolean, clippingPlanes: Plane
   const mesh = new Mesh(geometry, material);
   // The shader billboards an XY quad, so the CPU's planar bounds aren't authoritative.
   mesh.frustumCulled = false;
-  mesh.renderOrder = 25;
+  mesh.renderOrder = C4_CONFIG.glowRenderOrder;
   mesh.visible = false;
   return mesh;
 }
@@ -185,8 +293,8 @@ export class PlantedC4Visuals {
    * The optional floor contact and keypad offset are Source coordinates. Yaw is in degrees. */
   update(
     bomb: ReplayBombRecord | null, currentTick: number, tickRate: number, plantTick: number,
-    terminalTick: number | null = null, timerSeconds = C4_TIMER, yaw = 0,
-    floor?: WorldSurfaceContact | null, keypad: Point3 = C4_LED, seat?: C4Seat,
+    terminalTick: number | null = null, timerSeconds: number = C4_CONFIG.timerSeconds, yaw = 0,
+    floor?: WorldSurfaceContact | null, keypad: Point3 = C4_CONFIG.ledOffset, seat?: C4Seat,
   ): void {
     this.root.visible = false;
     this.pointLight.intensity = this.pointLight.radius = 0;
@@ -196,21 +304,27 @@ export class PlantedC4Visuals {
     const state = bombPhase(bomb.state);
     const elapsed = (currentTick - plantTick) / tickRate;
     const [x, y, z] = bomb.position;
+    const { detonationSeconds, beep, led, detonation } = C4_CONFIG;
 
     // Terminal ARPL snapshots can be held across a fractional tick. Use the event boundary.
     if (state === 'exploded') {
       const age = terminalTick === null ? elapsed - timerSeconds : (currentTick - terminalTick) / tickRate;
-      if (age < 0 || age >= C4_DETONATION_SECONDS) return;
-      const life = age / C4_DETONATION_SECONDS;
-      const peak = Math.exp(-age * 19) * (1 - cpuSmoothstep(0.6, 1, life));
+      if (age < 0 || age >= detonationSeconds) return;
+      const life = age / detonationSeconds;
+      const peak = Math.exp(-age * detonation.flashDecay) * (1 - cpuSmoothstep(detonation.flashFadeStart, 1, life));
       this.placeFloor(this.groundFlash, bomb.position, floor);
-      this.flash.position.set(x, z + 18, -y);
-      drawGlow(this.flash, 94 + 130 * life, C4_FLASH, 12 * peak);
-      drawGlow(this.groundFlash, 56 + 515 * life, C4_FLASH, floor === null ? 0 : 1.15 * Math.exp(-age * 5) * (1 - life));
+      this.flash.position.set(x, z + detonation.flashHeight, -y);
+      drawGlow(this.flash, detonation.flashBaseSize + detonation.flashGrowth * life, C4_FLASH, detonation.flashEnergy * peak);
+      drawGlow(
+        this.groundFlash,
+        detonation.groundBaseSize + detonation.groundGrowth * life,
+        C4_FLASH,
+        floor === null ? 0 : detonation.groundEnergy * Math.exp(-age * detonation.groundDecay) * (1 - life),
+      );
       this.led.visible = this.bounce.visible = false;
-      this.setLight(this.flash.position, C4_FLASH, 560, 12 * peak);
-    } else if (state === 'planted' && elapsed >= 1 && timerSeconds - elapsed > 1) {
-      const pulse = 1 - cpuSmoothstep(0.055, 0.32, c4GlowPhase(elapsed, timerSeconds));
+      this.setLight(this.flash.position, C4_FLASH, detonation.lightRadius, detonation.flashEnergy * peak);
+    } else if (state === 'planted' && elapsed >= beep.startDelaySeconds && timerSeconds - elapsed > beep.quietEndSeconds) {
+      const pulse = 1 - cpuSmoothstep(beep.pulseFadeStart, beep.pulseFadeEnd, c4GlowPhase(elapsed, timerSeconds));
       if (seat === undefined) {
         const angle = yaw * Math.PI / 180;
         const cos = Math.cos(angle), sin = Math.sin(angle);
@@ -218,10 +332,10 @@ export class PlantedC4Visuals {
           -(y + keypad[0] * sin + keypad[1] * cos));
       } else this.led.position.fromArray(sourcePoint(keypad)).applyQuaternion(seat.rotation).add(seat.position);
       this.placeFloor(this.bounce, bomb.position, floor);
-      drawGlow(this.led, 14, C4_RED, 5.3 * pulse);
-      drawGlow(this.bounce, 62, C4_RED, floor === null ? 0 : 0.21 * pulse);
+      drawGlow(this.led, led.size, C4_RED, led.energy * pulse);
+      drawGlow(this.bounce, led.bounceSize, C4_RED, floor === null ? 0 : led.bounceEnergy * pulse);
       this.flash.visible = this.groundFlash.visible = false;
-      this.setLight(this.led.position, C4_RED, 112, 2.2 * pulse);
+      this.setLight(this.led.position, C4_RED, led.lightRadius, led.lightIntensity * pulse);
     } else return;
     this.root.visible = this.pointLight.intensity > 0 || this.groundFlash.visible;
   }
@@ -246,25 +360,22 @@ export class PlantedC4Visuals {
     const normal = floor?.normal;
     if (normal === undefined) this.floorNormal.set(0, 1, 0);
     else this.floorNormal.set(normal[0], normal[2], -normal[1]).normalize();
-    mesh.position.set(x, z, -y).addScaledVector(this.floorNormal, DETONATION_OFFSET);
+    mesh.position.set(x, z, -y).addScaledVector(this.floorNormal, C4_CONFIG.detonationFloorOffset);
     mesh.quaternion.setFromUnitVectors(UP, this.floorNormal);
   }
 }
 
-const FLIGHT_CAPACITY = 192;
-const FIRE_TRAIL_SECONDS = 0.25;
-const GLINT_TRAIL_SECONDS = 0.085;
-
 class FlightBatch {
-  private readonly style = new InstancedBufferAttribute(new Float32Array(FLIGHT_CAPACITY * 4), 4).setUsage(DynamicDrawUsage);
-  private readonly direction = new InstancedBufferAttribute(new Float32Array(FLIGHT_CAPACITY * 3), 3).setUsage(DynamicDrawUsage);
+  private readonly style = new InstancedBufferAttribute(new Float32Array(GRENADE_TRAIL_CONFIG.capacity * 4), 4).setUsage(DynamicDrawUsage);
+  private readonly direction = new InstancedBufferAttribute(new Float32Array(GRENADE_TRAIL_CONFIG.capacity * 3), 3).setUsage(DynamicDrawUsage);
   private readonly geometry = new PlaneGeometry(1, 1);
   private readonly matrix = new Matrix4();
   readonly mesh: InstancedMesh<PlaneGeometry, MeshBasicNodeMaterial>;
 
   constructor(emissive: boolean, clippingPlanes: Plane[] | null) {
-    this.geometry.setAttribute('trailStyle', this.style);
-    this.geometry.setAttribute('flightDirection', this.direction);
+    const { attributes, capacity, emberRenderOrder, wispRenderOrder, shader } = GRENADE_TRAIL_CONFIG;
+    this.geometry.setAttribute(attributes.trailStyle, this.style);
+    this.geometry.setAttribute(attributes.flightDirection, this.direction);
     const clipPlane = clippingPlanes === null ? null : syncClipPlaneUniform(clippingPlanes);
     const material = new MeshBasicNodeMaterial({
       ...(emissive ? { blending: AdditiveBlending } : {}),
@@ -274,20 +385,20 @@ class FlightBatch {
     });
     if (clippingPlanes !== null) material.clippingPlanes = clippingPlanes;
 
-    this.mesh = new InstancedMesh(this.geometry, material, FLIGHT_CAPACITY);
+    this.mesh = new InstancedMesh(this.geometry, material, capacity);
     this.mesh.instanceMatrix.setUsage(DynamicDrawUsage);
     this.mesh.count = 0;
     this.mesh.visible = false;
     this.mesh.frustumCulled = false;
-    this.mesh.renderOrder = emissive ? 27 : 26;
+    this.mesh.renderOrder = emissive ? emberRenderOrder : wispRenderOrder;
 
     const vTrailUv = varyingProperty('vec2', 'vTrailUv');
     const vLightAndOpacity = varyingProperty('vec2', 'vTrailLightOpacity');
     const vWorldPos = varyingProperty('vec3', 'vTrailWorldPos');
 
     const instMatrix = instancedBufferAttribute<'mat4'>(this.mesh.instanceMatrix, 'mat4');
-    const trailStyle = attribute('trailStyle', 'vec4');
-    const flightDirection = attribute('flightDirection', 'vec3');
+    const trailStyle = attribute(attributes.trailStyle, 'vec4');
+    const flightDirection = attribute(attributes.flightDirection, 'vec3');
 
     material.vertexNode = Fn(() => {
       vTrailUv.assign(uv());
@@ -295,7 +406,7 @@ class FlightBatch {
       const localOrigin = instMatrix.mul(vec4(0.0, 0.0, 0.0, 1.0));
       const mvOrigin = modelViewMatrix.mul(localOrigin);
       const dir = modelViewMatrix.mul(vec4(flightDirection, 0.0)).xy;
-      const heading = select(dot(dir, dir).greaterThan(0.001), atan(dir.y, dir.x), float(0.0));
+      const heading = select(dot(dir, dir).greaterThan(shader.headingEpsilon), atan(dir.y, dir.x), float(0.0));
       const angle = heading.add(trailStyle.z);
       const axis = vec2(cos(angle), sin(angle));
       const offset = positionGeometry.xy.mul(vec2(trailStyle.w, instMatrix.mul(vec4(1.0, 0.0, 0.0, 0.0)).x));
@@ -308,21 +419,22 @@ class FlightBatch {
       if (clipPlane !== null) tslClipPlaneDiscard(vWorldPos, clipPlane);
       const p = vTrailUv.mul(2.0).sub(1.0);
       const r2 = dot(p, p);
-      const fade = float(1.0).sub(smoothstep(0.20, 1.0, r2)).mul(exp(r2.mul(-3.3)));
+      const fade = float(1.0).sub(smoothstep(shader.fadeStart, 1.0, r2)).mul(exp(r2.mul(shader.radialDecay)));
       if (emissive) {
-        const base = mix(vec3(0.59, 0.57, 0.52), vec3(1.0, 0.25, 0.019), vLightAndOpacity.x);
-        const core = vLightAndOpacity.x.mul(exp(r2.mul(-18.0))).mul(vec3(0.28, 0.55, 0.10));
+        const base = mix(vec3(...shader.coolEmberRgb), vec3(...shader.hotEmberRgb), vLightAndOpacity.x);
+        const core = vLightAndOpacity.x.mul(exp(r2.mul(shader.coreDecay))).mul(vec3(...shader.coreRgb));
         return vec4(base.add(core).mul(vLightAndOpacity.y).mul(fade), 1.0);
       }
-      const rag = sin(p.x.mul(11.0).add(p.y.mul(7.0))).mul(sin(p.y.mul(13.0).sub(p.x.mul(3.0))));
-      const tint = mix(vec3(0.105, 0.102, 0.096), vec3(0.068, 0.038, 0.022), vLightAndOpacity.x);
-      return vec4(tint, vLightAndOpacity.y.mul(fade).mul(float(0.8).add(rag.mul(0.2))));
+      const rag = sin(p.x.mul(shader.ragFreqA[0]).add(p.y.mul(shader.ragFreqA[1])))
+        .mul(sin(p.y.mul(shader.ragFreqB[0]).sub(p.x.mul(shader.ragFreqB[1]))));
+      const tint = mix(vec3(...shader.coolWispRgb), vec3(...shader.hotWispRgb), vLightAndOpacity.x);
+      return vec4(tint, vLightAndOpacity.y.mul(fade).mul(float(shader.ragBase).add(rag.mul(shader.ragAmp))));
     })();
   }
 
   add(position: Vector3, direction: Vector3, width: number, length: number, heat: number, power: number, angle: number): void {
     const i = this.mesh.count;
-    if (i === FLIGHT_CAPACITY) return;
+    if (i === GRENADE_TRAIL_CONFIG.capacity) return;
     this.mesh.count += 1;
     this.mesh.setMatrixAt(i, this.matrix.makeScale(width, width, width).setPosition(position));
     this.style.setXYZW(i, heat, power, angle, length);
@@ -374,8 +486,9 @@ export class GrenadeFlightTrails {
   }
 
   private trace(flight: ReplayProjectileRecord, frames: readonly ReplayFrameRecord[], index: number, tick: number, tickRate: number, fire: boolean): void {
-    const life = fire ? FIRE_TRAIL_SECONDS : GLINT_TRAIL_SECONDS;
-    const step = tickRate / (fire ? 48 : 30);
+    const { fire: fireCfg, glint: glintCfg, maxFrameGapSeconds, goldenRatio } = GRENADE_TRAIL_CONFIG;
+    const life = fire ? fireCfg.lifeSeconds : glintCfg.lifeSeconds;
+    const step = tickRate / (fire ? fireCfg.sampleHz : glintCfg.sampleHz);
     const oldest = Math.max(flight.start_tick, tick - tickRate * life);
     const seed = seedOf(flight.id);
     let slot = Math.floor((tick - flight.start_tick) / step);
@@ -384,7 +497,7 @@ export class GrenadeFlightTrails {
     let right = flight.position;
     for (let frameIndex = index; frameIndex >= 0 && sampleTick >= oldest; frameIndex -= 1) {
       const frame = frames[frameIndex]!;
-      if (frame.tick < flight.start_tick || rightTick - frame.tick > tickRate * 0.20) break;
+      if (frame.tick < flight.start_tick || rightTick - frame.tick > tickRate * maxFrameGapSeconds) break;
       const left = flightAt(frame.projectiles, flight.id);
       if (left === undefined) break;
       const duration = rightTick - frame.tick;
@@ -393,11 +506,11 @@ export class GrenadeFlightTrails {
       const speed = Math.hypot(dx, dy, dz) * tickRate / duration;
       this.direction.set(dx, dz, -dy).normalize();
       while (sampleTick >= Math.max(oldest, frame.tick)) {
-        if (speed >= (fire ? 16 : 420)) {
+        if (speed >= (fire ? fireCfg.minSpeed : glintCfg.minSpeed)) {
           const f = clamp01((sampleTick - frame.tick) / duration);
           const age = (tick - sampleTick) / tickRate;
           this.position.set(left.position[0] + dx * f, left.position[2] + dz * f, -left.position[1] - dy * f);
-          const scatter = seed + slot * 0.618033988749895;
+          const scatter = seed + slot * goldenRatio;
           this.emit(flight.kind, fire, age, age / life, scatter - Math.floor(scatter), slot);
         }
         slot -= 1;
@@ -408,24 +521,33 @@ export class GrenadeFlightTrails {
     }
   }
 
-  private emit(kind: string, fire: boolean, age: number, life: number, jitter: number, slot: number): void {
+  private emit(kind: ReplayProjectileRecord['kind'], fire: boolean, age: number, life: number, jitter: number, slot: number): void {
+    const { fire: fireCfg, glint: glintCfg } = GRENADE_TRAIL_CONFIG;
     const fade = (1 - life) ** 2;
     if (fire) {
-      const drift = age * 17;
+      const drift = age * fireCfg.driftSpeed;
       this.position.x += Math.sin(jitter * TAU) * drift;
       this.position.z += Math.cos(jitter * TAU) * drift;
-      this.position.y += 1.6 + age * 20 * jitter;
-      const size = 1.1 + 1.6 * jitter;
-      this.embers.add(this.position, this.direction, size, 2.4 * size, 1, (0.95 + jitter * 1.6) * fade, jitter - 0.5);
+      this.position.y += fireCfg.liftBase + age * fireCfg.liftRate * jitter;
+      const size = fireCfg.emberBaseSize + fireCfg.emberSizeJitter * jitter;
+      this.embers.add(
+        this.position,
+        this.direction,
+        size,
+        fireCfg.emberLengthScale * size,
+        1,
+        (fireCfg.emberPowerBase + jitter * fireCfg.emberPowerJitter) * fade,
+        jitter - 0.5,
+      );
       if (slot % 2 === 0) {
-        const width = 4 + 12 * life;
-        this.wisps.add(this.position, this.direction, width, width * 1.45, 1, 0.22 * (1 - life), jitter * TAU);
+        const width = fireCfg.wispBaseWidth + fireCfg.wispWidthGrowth * life;
+        this.wisps.add(this.position, this.direction, width, width * fireCfg.wispLengthScale, 1, fireCfg.wispOpacity * (1 - life), jitter * TAU);
       }
     } else {
-      this.embers.add(this.position, this.direction, 1.1, 6.5, 0, 0.14 * fade, 0);
+      this.embers.add(this.position, this.direction, glintCfg.emberWidth, glintCfg.emberLength, 0, glintCfg.emberPower * fade, 0);
       if (kind === 'smoke' || (kind === 'he' && slot % 2 === 0)) {
-        const width = 3.5 + 5 * life;
-        this.wisps.add(this.position, this.direction, width, width * 1.6, 0, 0.095 * (1 - life), jitter - 0.5);
+        const width = glintCfg.wispBaseWidth + glintCfg.wispWidthGrowth * life;
+        this.wisps.add(this.position, this.direction, width, width * glintCfg.wispLengthScale, 0, glintCfg.wispOpacity * (1 - life), jitter - 0.5);
       }
     }
   }
@@ -440,20 +562,16 @@ function flightAt(projectiles: readonly ReplayProjectileRecord[], id: string): R
 }
 
 // Current CS2 item definition indices for the primary and pistol slots, including the Zeus.
-const DROP_ITEMS = new Set([1, 2, 3, 4, 7, 8, 9, 10, 11, 13, 14, 16, 17, 19, 23, 24, 25, 26, 27, 28, 29,
+const DROP_ITEMS: ReadonlySet<number> = new Set([1, 2, 3, 4, 7, 8, 9, 10, 11, 13, 14, 16, 17, 19, 23, 24, 25, 26, 27, 28, 29,
   30, 31, 32, 33, 34, 35, 36, 38, 39, 40, 60, 61, 63, 64]);
-const PICKUP_DISTANCE = 72;
-const DROP_FLOOR_OFFSET = 1.25;
-const SUPPORT_PROBE_HEIGHT = 0.125;
-const FOOTPRINT_STEP = 4;
-const FOOTPRINT_RISE = 18;
 
 function samplePropSupport(surface: WorldSurfaceQuery, origin: Point3, maxDrop: number, tick: number): WorldSurfaceContact | null {
+  const { supportProbeHeight, minFloorNormalZ } = DROP_CONFIG;
   const [x, y, z] = origin;
   const height = surface.sampleGround(x, y, z, tick);
   if (height === null || z - height > maxDrop) return null;
-  const hit = surface.resolveCollision?.([x, y, height + SUPPORT_PROBE_HEIGHT], 2 * SUPPORT_PROBE_HEIGHT, tick);
-  return { position: [x, y, height], normal: hit != null && hit.normal[2] >= 0.65 ? hit.normal : [0, 0, 1] };
+  const hit = surface.resolveCollision?.([x, y, height + supportProbeHeight], 2 * supportProbeHeight, tick);
+  return { position: [x, y, height], normal: hit != null && hit.normal[2] >= minFloorNormalZ ? hit.normal : [0, 0, 1] };
 }
 
 export interface DroppedWeaponPlacement {
@@ -513,7 +631,7 @@ export class DroppedWeaponTracker {
           previous.set(player.id, observation);
           if (!player.alive) continue;
           lastAlive.set(player.id, observation);
-          if (before !== undefined && before.player.alive && tick - before.tick <= tickRate * 0.5
+          if (before !== undefined && before.player.alive && tick - before.tick <= tickRate * DROP_CONFIG.continuousObservationMaxSeconds
             && before.player.motion?.pawn_entity === player.motion?.pawn_entity) {
             changed = collectPickups(active, player, before, tick) || changed;
           }
@@ -549,13 +667,15 @@ function placeDrop(player: ReplayPlayerRecord, tick: number, tickRate: number, s
   if (item === null || !DROP_ITEMS.has(item)) return null;
   const releaseTick = deathGripReleaseTick(tick, tickRate);
   const hasBvh = surface !== undefined && 'sampleGround' in surface;
-  const floor = hasBvh ? samplePropSupport(surface, player.position, 96, releaseTick) : surface?.ground(player.position, 96);
+  const floor = hasBvh
+    ? samplePropSupport(surface, player.position, DROP_CONFIG.maxDropProbe, releaseTick)
+    : surface?.ground(player.position, DROP_CONFIG.maxDropProbe);
   if (floor === null || (floor === undefined && player.motion?.airborne === true)) return null;
   const [x, y, z] = floor?.position ?? player.position;
   const id = `drop:${tick}:${player.id}:${item}`;
   return { tick, releaseTick, holder: player.id, entity: player.motion?.active_weapon_entity ?? null,
     placement: { id, item, paint: player.weapon_paint, weaponKey: playerWeaponKey(player)!,
-      position: [x, y, z + (hasBvh ? 0 : DROP_FLOOR_OFFSET)], yaw: seedOf(id) * 360,
+      position: [x, y, z + (hasBvh ? 0 : DROP_CONFIG.floorOffset)], yaw: seedOf(id) * 360,
       ...(hasBvh && floor !== undefined ? { support: { contact: floor, tick: releaseTick } } : {}),
     } };
 }
@@ -594,8 +714,8 @@ export class WorldDynamicsRenderer {
   }
 
   updateBomb(body: Object3D, bomb: ReplayBombRecord | null, tick: number, tickRate: number, plantTick: number,
-    terminalTick: number | null = null, timerSeconds = C4_TIMER, yaw = 0, keypad: Point3 = C4_LED): void {
-    const floor = bomb === null ? null : this.surface === null ? undefined : samplePropSupport(this.surface, bomb.position, 32, tick);
+    terminalTick: number | null = null, timerSeconds: number = C4_CONFIG.timerSeconds, yaw = 0, keypad: Point3 = C4_CONFIG.ledOffset): void {
+    const floor = bomb === null ? null : this.surface === null ? undefined : samplePropSupport(this.surface, bomb.position, C4_CONFIG.groundSupportMaxDrop, tick);
     body.visible = bomb !== null && bombPhase(bomb.state) === 'planted';
     if (bomb !== null && body.visible) this.placeProp(body, bomb.position, floor ?? null, yaw, tick);
     this.c4.update(bomb, tick, tickRate, plantTick, terminalTick, timerSeconds, yaw, floor, keypad, body.visible ? this.seat : undefined);
@@ -606,6 +726,7 @@ export class WorldDynamicsRenderer {
   }
 
   private placeProp(body: Object3D, origin: Point3, floor: WorldSurfaceContact | null, yaw: number, tick: number): void {
+    const { footprintStep, footprintRise, footprintProbeInset } = DROP_CONFIG;
     const { position, rotation } = this.seat;
     const bounds = this.boundsFor(body);
     const base = bounds.isEmpty() ? 0 : bounds.min.y;
@@ -617,14 +738,14 @@ export class WorldDynamicsRenderer {
     const surface = this.surface;
     if (floor !== null && surface !== null && !bounds.isEmpty()) {
       // A rigid prop touching two treads is supported by the higher tread under its underside.
-      const nx = Math.max(1, Math.ceil((bounds.max.x - bounds.min.x) / FOOTPRINT_STEP));
-      const nz = Math.max(1, Math.ceil((bounds.max.z - bounds.min.z) / FOOTPRINT_STEP));
+      const nx = Math.max(1, Math.ceil((bounds.max.x - bounds.min.x) / footprintStep));
+      const nz = Math.max(1, Math.ceil((bounds.max.z - bounds.min.z) / footprintStep));
       let raise = 0;
       for (let ix = 0; ix <= nx; ix++) for (let iz = 0; iz <= nz; iz++) {
         this.point.set(bounds.min.x + (bounds.max.x - bounds.min.x) * ix / nx, 0,
           bounds.min.z + (bounds.max.z - bounds.min.z) * iz / nz).applyQuaternion(rotation).add(position);
         const { x, y, z } = this.point;
-        const height = surface.sampleGround(x, -z, y + FOOTPRINT_RISE - 3, tick);
+        const height = surface.sampleGround(x, -z, y + footprintRise - footprintProbeInset, tick);
         if (height !== null) raise = Math.max(raise, height - y);
       }
       position.y += raise;
@@ -664,7 +785,7 @@ function collectPickups(active: PendingDrop[], player: ReplayPlayerRecord, befor
   for (const acquired of currentItems) {
     if ((exact >= 0 && acquired.active) || previousItems.some((entry) => entry.item === acquired.item)) continue;
     const paint = acquired.active ? player.weapon_paint : inventoryItemPaint(acquired);
-    let nearest = PICKUP_DISTANCE;
+    let nearest: number = DROP_CONFIG.pickupDistance;
     let inferred = -1;
     for (let i = 0; i < active.length; i += 1) {
       const drop = active[i]!;
@@ -680,5 +801,5 @@ function collectPickups(active: PendingDrop[], player: ReplayPlayerRecord, befor
 }
 
 function samePaint(a: ReplayPlayerRecord['weapon_paint'], b: ReplayPlayerRecord['weapon_paint']): boolean {
-  return a === b || (a !== null && b !== null && a.kit === b.kit && a.seed === b.seed && Math.abs(a.wear - b.wear) < 0.001);
+  return a === b || (a !== null && b !== null && a.kit === b.kit && a.seed === b.seed && Math.abs(a.wear - b.wear) < DROP_CONFIG.wearTolerance);
 }

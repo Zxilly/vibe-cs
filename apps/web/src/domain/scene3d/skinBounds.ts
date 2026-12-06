@@ -2,6 +2,16 @@ import { Box3, Vector3, type Sphere } from 'three';
 
 import type { SkinnedModel } from '../../data/playerAssetBinary';
 
+const SKIN_BOUNDS_CONFIG = {
+  positionStride: 3,
+  influencesPerVertex: 4,
+  maxWeightByte: 255,
+  matrixStride: 16,
+  emptySphereRadius: 0.01,
+  float32ErrorMargin: 1e-5,
+  sphereRadiusPadding: 0.01,
+} as const;
+
 interface JointSupport {
   readonly offset: number;
   readonly centre: Vector3;
@@ -17,14 +27,16 @@ export interface SkinBounds {
 
 /** Model-space vertices affected by each joint. Shared by instances of the same model. */
 export function skinBounds({ positions, joints, weights }: Pick<SkinnedModel, 'positions' | 'joints' | 'weights'>): SkinBounds {
+  const { positionStride, influencesPerVertex, maxWeightByte, matrixStride } = SKIN_BOUNDS_CONFIG;
   const boxes: (Box3 | undefined)[] = [];
   const point = new Vector3();
-  let minimumWeight = 255 * 4;
+  let minimumWeight = maxWeightByte * influencesPerVertex;
   let maximumWeight = 0;
-  for (let vertex = 0; vertex < positions.length / 3; vertex += 1) {
-    point.fromArray(positions, vertex * 3);
+  for (let vertex = 0; vertex < positions.length / positionStride; vertex += 1) {
+    point.fromArray(positions, vertex * positionStride);
     let total = 0;
-    for (let slot = vertex * 4; slot < vertex * 4 + 4; slot += 1) {
+    const firstSlot = vertex * influencesPerVertex;
+    for (let slot = firstSlot; slot < firstSlot + influencesPerVertex; slot += 1) {
       const weight = weights[slot]!;
       total += weight;
       if (weight !== 0) (boxes[joints[slot]!] ??= new Box3()).expandByPoint(point);
@@ -36,7 +48,7 @@ export function skinBounds({ positions, joints, weights }: Pick<SkinnedModel, 'p
   for (const [bone, box] of boxes.entries()) {
     if (box === undefined) continue;
     support.push({
-      offset: bone * 16,
+      offset: bone * matrixStride,
       centre: box.getCenter(new Vector3()),
       halfSize: box.getSize(new Vector3()).multiplyScalar(0.5),
       maxCoordinate: Math.max(
@@ -45,14 +57,14 @@ export function skinBounds({ positions, joints, weights }: Pick<SkinnedModel, 'p
       ),
     });
   }
-  return { support, minimumWeight: minimumWeight / 255, maximumWeight: maximumWeight / 255 };
+  return { support, minimumWeight: minimumWeight / maxWeightByte, maximumWeight: maximumWeight / maxWeightByte };
 }
 
 /** Updates a detached-bind mesh's local sphere from the same matrices sent to the skinning shader. */
 export function updateSkinSphere(sphere: Sphere, { support, minimumWeight, maximumWeight }: SkinBounds, matrices: Float32Array): boolean {
   if (support.length === 0) {
     sphere.center.set(0, 0, 0);
-    sphere.radius = 0.01;
+    sphere.radius = SKIN_BOUNDS_CONFIG.emptySphereRadius;
     return true;
   }
   let minX = Infinity, minY = Infinity, minZ = Infinity;
@@ -90,7 +102,9 @@ export function updateSkinSphere(sphere: Sphere, { support, minimumWeight, maxim
   maxZ *= maxZ > 0 ? maximumWeight : minimumWeight;
 
   // Use the affine term size before cancellation to cover float32 shader math.
-  const radius = Math.hypot(maxX - minX, maxY - minY, maxZ - minZ) * 0.5 + magnitude * maximumWeight * 1e-5 + 0.01;
+  const radius = Math.hypot(maxX - minX, maxY - minY, maxZ - minZ) * 0.5
+    + magnitude * maximumWeight * SKIN_BOUNDS_CONFIG.float32ErrorMargin
+    + SKIN_BOUNDS_CONFIG.sphereRadiusPadding;
   if (!Number.isFinite(radius)) return false;
   sphere.center.set((minX + maxX) * 0.5, (minY + maxY) * 0.5, (minZ + maxZ) * 0.5);
   sphere.radius = radius;

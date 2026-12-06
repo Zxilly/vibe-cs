@@ -11,13 +11,68 @@ import { utilityLook } from './utilityLook';
 
 /** The default agents of each side, which the game draws when a controller reports none. */
 const SIDE_AGENT = { T: 5036, CT: 5037 } as const;
+
+const MODEL_ROLE = {
+  firstperson: 'firstperson',
+  thirdperson: 'thirdperson',
+} as const satisfies Record<PlayerModelRole, PlayerModelRole>;
+
+const VIEWMODEL_STATUS = {
+  ready: 'ready',
+  pending: 'pending',
+  stock: 'stock',
+  unavailable: 'unavailable',
+} as const;
+
+const PROJECTILE_PHASE = {
+  flying: 'flying',
+} as const;
+
+const UTILITY_EFFECT = {
+  smoke: 'smoke',
+  fire: 'fire',
+  he: 'he',
+} as const;
+
+/** Economy attribute definition indices from CS2 items_game. */
+const ITEM_ATTRIBUTE = {
+  paintKit: 6,
+  paintSeed: 7,
+  paintWear: 8,
+  statTrakCount: 80,
+  stickerSlotCount: 5,
+  stickerIdBase: 113,
+  stickerStride: 4,
+  stickerWearOffset: 1,
+  stickerScaleOffset: 2,
+  stickerRotationOffset: 3,
+  stickerOffsetXBase: 278,
+  stickerOffsetYBase: 279,
+  stickerOffsetStride: 2,
+  stickerSchemaBase: 290,
+  charmId: 299,
+  charmSeed: 300,
+  charmOffsetX: 301,
+  charmOffsetY: 302,
+} as const;
+
+const WEAPON_ITEM_IDS = {
+  flashbang: 43,
+  heGrenade: 44,
+  smokeGrenade: 45,
+  molotov: 46,
+  decoy: 47,
+  incendiary: 48,
+  c4: 49,
+} as const;
+
 type Inventory = NonNullable<ReplayPlayerRecord['inventory']>;
 type Paint = ReplayPlayerRecord['weapon_paint'];
 
 // The first-person request selects the full-resolution texture tier. Held,
 // holstered and dropped cosmetics all use that same artifact and query key.
 function weaponRole(paint: Paint, decorations: WeaponDecorations | undefined, requested: PlayerModelRole): PlayerModelRole {
-  return (paint !== null && paint.kit !== 0) || decorations !== undefined ? 'firstperson' : requested;
+  return (paint !== null && paint.kit !== 0) || decorations !== undefined ? MODEL_ROLE.firstperson : requested;
 }
 
 // ARPL shares immutable inventories and paints across the samples of a look.
@@ -31,18 +86,18 @@ export function playerCharacter(player: ReplayPlayerRecord): number | null {
   return player.character ?? (player.side === null ? null : SIDE_AGENT[player.side]);
 }
 
-function playerAgent(character: number, inventory?: Inventory, role: PlayerModelRole = 'thirdperson'): AgentNeed {
+function playerAgent(character: number, inventory?: Inventory, role: PlayerModelRole = MODEL_ROLE.thirdperson): AgentNeed {
   const item = inventory?.glove;
-  const meshGroupMask = role === 'thirdperson' ? inventory?.mesh_group_mask ?? null : null;
+  const meshGroupMask = role === MODEL_ROLE.thirdperson ? inventory?.mesh_group_mask ?? null : null;
   return { character, meshGroupMask, glove: item == null ? null : { item: item.item, paint: inventoryItemPaint(item) },
-    ...(role === 'firstperson' ? { role } : {}) };
+    ...(role === MODEL_ROLE.firstperson ? { role } : {}) };
 }
 
-export function playerAgentKey(player: ReplayPlayerRecord, role: PlayerModelRole = 'thirdperson'): AgentAssetKey | null {
+export function playerAgentKey(player: ReplayPlayerRecord, role: PlayerModelRole = MODEL_ROLE.thirdperson): AgentAssetKey | null {
   const character = playerCharacter(player);
   const { inventory } = player;
   if (character === null) return null;
-  if (inventory === undefined) return role === 'thirdperson' ? character : agentAssetKey(playerAgent(character, undefined, role));
+  if (inventory === undefined) return role === MODEL_ROLE.thirdperson ? character : agentAssetKey(playerAgent(character, undefined, role));
   let keys = agentKeys[role].get(inventory);
   if (keys === undefined) {
     keys = new Map();
@@ -57,7 +112,7 @@ export function playerAgentKey(player: ReplayPlayerRecord, role: PlayerModelRole
 }
 
 /** The weapon artifact a player holds, by `weaponAssetKey`; null for empty hands. */
-export function playerWeaponKey(player: ReplayPlayerRecord, role: PlayerModelRole = 'thirdperson'): string | null {
+export function playerWeaponKey(player: ReplayPlayerRecord, role: PlayerModelRole = MODEL_ROLE.thirdperson): string | null {
   const { weapon_item: item, weapon_paint: paint, inventory } = player;
   if (item === null) return null;
   if (inventory === undefined) return weaponAssetKey(item, paint, undefined, weaponRole(paint, undefined, role));
@@ -98,11 +153,11 @@ export function viewmodelAssetNeeds(player: ReplayPlayerRecord, next?: ReplayPla
   const weapons: WeaponNeed[] = [];
   for (const subject of next === undefined ? [player] : [player, next]) {
     const character = playerCharacter(subject);
-    if (character !== null) appearances.push(playerAgent(character, subject.inventory, 'firstperson'));
+    if (character !== null) appearances.push(playerAgent(character, subject.inventory, MODEL_ROLE.firstperson));
     if (subject.weapon_item !== null) {
       const active = activeInventoryItem(subject);
       const decorations = itemDecorations(active);
-      weapons.push({ item: subject.weapon_item, paint: activeWeaponPaint(subject.weapon_paint, active), role: 'firstperson',
+      weapons.push({ item: subject.weapon_item, paint: activeWeaponPaint(subject.weapon_paint, active), role: MODEL_ROLE.firstperson,
         ...(decorations === undefined ? {} : { decorations }) });
     }
   }
@@ -115,23 +170,23 @@ export type ViewmodelAppearanceStatus =
 
 /** Resolve the selected look from the same keys as the renderer. An empty hand requires only the arms. */
 export function viewmodelAppearanceStatus(assets: PlayerAssets, player: ReplayPlayerRecord): ViewmodelAppearanceStatus {
-  if (!assets.settled) return { state: 'pending' };
-  const agentKey = playerAgentKey(player, 'firstperson');
-  const weaponKey = playerWeaponKey(player, 'firstperson');
+  if (!assets.settled) return { state: VIEWMODEL_STATUS.pending };
+  const agentKey = playerAgentKey(player, MODEL_ROLE.firstperson);
+  const weaponKey = playerWeaponKey(player, MODEL_ROLE.firstperson);
   const arms = agentKey === null ? null : assets.agents.get(agentKey);
   const weapon = weaponKey === null ? null : assets.weapons.get(weaponKey);
   const agentFailure = agentKey === null ? undefined : assets.povDiagnostics.get(agentKey);
   const weaponFailure = weaponKey === null ? undefined : assets.povDiagnostics.get(weaponKey);
   if (assets.unavailable || arms === null || (weaponKey !== null && weapon === null)) {
-    return { state: 'unavailable', errors: [agentFailure?.error, weaponFailure?.error, weaponFailure?.stock?.error] };
+    return { state: VIEWMODEL_STATUS.unavailable, errors: [agentFailure?.error, weaponFailure?.error, weaponFailure?.stock?.error] };
   }
-  if (arms === undefined || weapon === undefined) return { state: 'pending' };
-  return weaponFailure === undefined ? { state: 'ready' } : { state: 'stock', errors: [weaponFailure.error] };
+  if (arms === undefined || weapon === undefined) return { state: VIEWMODEL_STATUS.pending };
+  return weaponFailure === undefined ? { state: VIEWMODEL_STATUS.ready } : { state: VIEWMODEL_STATUS.stock, errors: [weaponFailure.error] };
 }
 
 const attributeBuffer = new DataView(new ArrayBuffer(4));
 
-export const STAT_TRAK_COUNT_ATTRIBUTE = 80;
+export const STAT_TRAK_COUNT_ATTRIBUTE = ITEM_ATTRIBUTE.statTrakCount;
 
 export function inventoryItemPaint(item: ReplayInventoryItem): ReplayPaint | null {
   const read = (id: number) => {
@@ -140,9 +195,9 @@ export function inventoryItemPaint(item: ReplayInventoryItem): ReplayPaint | nul
     attributeBuffer.setUint32(0, raw, true);
     return attributeBuffer.getFloat32(0, true);
   };
-  const kit = read(6);
-  const seed = read(7) ?? 0;
-  const wear = read(8);
+  const kit = read(ITEM_ATTRIBUTE.paintKit);
+  const seed = read(ITEM_ATTRIBUTE.paintSeed) ?? 0;
+  const wear = read(ITEM_ATTRIBUTE.paintWear);
   if (kit === null || !Number.isInteger(kit) || kit <= 0 || !Number.isFinite(seed)
     || wear === null || !(wear >= 0 && wear <= 1)) return null;
   return { kit, seed: Math.max(0, Math.floor(seed)), wear };
@@ -152,16 +207,29 @@ export function inventoryItemPaint(item: ReplayInventoryItem): ReplayPaint | nul
 function itemDecorations(item: ReplayInventoryItem | undefined): WeaponDecorations | undefined {
   if (item === undefined) return undefined;
   const raw = new Map(item.attributes);
-  const stickers = Array.from({ length: 5 }, (_, slot): WeaponDecorations['stickers'][number] => {
-    const definition = 113 + slot * 4;
+  const stickers = Array.from({ length: ITEM_ATTRIBUTE.stickerSlotCount }, (_, slot): WeaponDecorations['stickers'][number] => {
+    const definition = ITEM_ATTRIBUTE.stickerIdBase + slot * ITEM_ATTRIBUTE.stickerStride;
     const id = raw.get(definition);
     if (!id) return null;
-    return [id, raw.get(290 + slot) ?? 0, raw.get(278 + slot * 2) ?? 0,
-      raw.get(279 + slot * 2) ?? 0, raw.get(definition + 2) ?? 0,
-      raw.get(definition + 3) ?? 0, raw.get(definition + 1) ?? 0];
+    return [
+      id,
+      raw.get(ITEM_ATTRIBUTE.stickerSchemaBase + slot) ?? 0,
+      raw.get(ITEM_ATTRIBUTE.stickerOffsetXBase + slot * ITEM_ATTRIBUTE.stickerOffsetStride) ?? 0,
+      raw.get(ITEM_ATTRIBUTE.stickerOffsetYBase + slot * ITEM_ATTRIBUTE.stickerOffsetStride) ?? 0,
+      raw.get(definition + ITEM_ATTRIBUTE.stickerScaleOffset) ?? 0,
+      raw.get(definition + ITEM_ATTRIBUTE.stickerRotationOffset) ?? 0,
+      raw.get(definition + ITEM_ATTRIBUTE.stickerWearOffset) ?? 0,
+    ];
   });
-  const id = raw.get(299);
-  const charm = id ? [id, raw.get(300) ?? 0, raw.get(301) ?? 0, raw.get(302) ?? 0] as const : null;
+  const id = raw.get(ITEM_ATTRIBUTE.charmId);
+  const charm = id
+    ? [
+      id,
+      raw.get(ITEM_ATTRIBUTE.charmSeed) ?? 0,
+      raw.get(ITEM_ATTRIBUTE.charmOffsetX) ?? 0,
+      raw.get(ITEM_ATTRIBUTE.charmOffsetY) ?? 0,
+    ] as const
+    : null;
   const stattrak = raw.has(STAT_TRAK_COUNT_ATTRIBUTE);
   const name_tag = item.name !== null;
   return !stattrak && !name_tag && charm === null && stickers.every((sticker) => sticker === null)
@@ -173,26 +241,31 @@ export function inventoryWeaponKey(item: ReplayInventoryItem): string {
   if (key === undefined) {
     const paint = inventoryItemPaint(item);
     const decorations = itemDecorations(item);
-    key = weaponAssetKey(item.item, paint, decorations, weaponRole(paint, decorations, 'thirdperson'));
+    key = weaponAssetKey(item.item, paint, decorations, weaponRole(paint, decorations, MODEL_ROLE.thirdperson));
     mountedKeys.set(item, key);
   }
   return key;
 }
 
-/** `weapon_hegrenade`: the projectile classes the parser does not name. */
-const HE_GRENADE = 44;
 /**
  * The item a flying projectile is drawn as, by its recorded kind.
  */
-const GRENADE_ITEMS: Readonly<Record<string, number>> = { smoke: 45, flash: 43, he: HE_GRENADE, molotov: 46, incendiary: 48, decoy: 47 };
+const GRENADE_ITEMS: Readonly<Record<string, number>> = {
+  smoke: WEAPON_ITEM_IDS.smokeGrenade,
+  flash: WEAPON_ITEM_IDS.flashbang,
+  he: WEAPON_ITEM_IDS.heGrenade,
+  molotov: WEAPON_ITEM_IDS.molotov,
+  incendiary: WEAPON_ITEM_IDS.incendiary,
+  decoy: WEAPON_ITEM_IDS.decoy,
+};
 
 /** The weapon item a grenade in flight is drawn as, unskinned. */
 export function grenadeItem(projectile: ReplayProjectileRecord): number {
-  return GRENADE_ITEMS[projectile.kind] ?? HE_GRENADE;
+  return GRENADE_ITEMS[projectile.kind] ?? WEAPON_ITEM_IDS.heGrenade;
 }
 
 /** `weapon_c4`, drawn where the bomb lies. */
-export const C4_ITEM = 49;
+export const C4_ITEM = WEAPON_ITEM_IDS.c4;
 
 /** Every drawable agent, held or mounted weapon, flying grenade and planted bomb in the replay. */
 export function playerAssetNeeds(frames: readonly ReplayFrameRecord[]): PlayerAssetNeeds & { readonly utilitySprites: boolean; readonly smokeLighting: boolean } {
@@ -203,10 +276,10 @@ export function playerAssetNeeds(frames: readonly ReplayFrameRecord[]): PlayerAs
   const weapons = new Map<string, WeaponNeed>();
   const inventories = new Map<Inventory | undefined, { characters: Set<number>; held: Map<number, Set<Paint>> }>();
   const need = (item: number, paint: WeaponNeed['paint'], decorations?: WeaponDecorations) => {
-    const role = weaponRole(paint, decorations, 'thirdperson');
+    const role = weaponRole(paint, decorations, MODEL_ROLE.thirdperson);
     const key = weaponAssetKey(item, paint, decorations, role);
     if (!weapons.has(key)) weapons.set(key, { item, paint, ...(decorations === undefined ? {} : { decorations }),
-      ...(role === 'firstperson' ? { role } : {}) });
+      ...(role === MODEL_ROLE.firstperson ? { role } : {}) });
   };
   for (const frame of frames) {
     for (const player of frame.players) {
@@ -246,11 +319,11 @@ export function playerAssetNeeds(frames: readonly ReplayFrameRecord[]): PlayerAs
       }
     }
     for (const projectile of frame.projectiles) {
-      if (projectile.phase === 'flying') need(grenadeItem(projectile), null);
+      if (projectile.phase === PROJECTILE_PHASE.flying) need(grenadeItem(projectile), null);
       else if (!smokeLighting) {
         const effect = utilityLook(projectile.kind);
-        smokeLighting = effect === 'smoke' && projectile.smoke_field !== undefined;
-        utilitySprites ||= smokeLighting || effect === 'fire' || effect === 'he';
+        smokeLighting = effect === UTILITY_EFFECT.smoke && projectile.smoke_field !== undefined;
+        utilitySprites ||= smokeLighting || effect === UTILITY_EFFECT.fire || effect === UTILITY_EFFECT.he;
       }
     }
     if (frame.bomb !== null) need(C4_ITEM, null);

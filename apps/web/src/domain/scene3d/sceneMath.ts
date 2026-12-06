@@ -2,6 +2,18 @@ import type { CameraPoseDiagnostic, CameraSample } from '../../shared/desktop/dt
 
 export type Point3 = readonly [number, number, number];
 
+const SCENE_MATH_CONFIG = {
+  degToRad: Math.PI / 180,
+  radToDeg: 180 / Math.PI,
+  /** HLAE/Source horizontal FOV is referenced to a 4:3 aperture. */
+  sourceFovAspectRatio: 3 / 4,
+  /** Clearance above head height before snapping to a quantisation midpoint. */
+  cutawayHeadClearance: 8,
+  cutawayGridHalfStep: 0.5,
+  vertexComponents: 3,
+  segmentComponents: 6,
+} as const;
+
 /** Fit the recording aperture without cropping or stretching its projection. */
 export function cameraViewport(width: number, height: number, aspectRatio: number | null) {
   const fittedWidth = aspectRatio === null ? width : Math.min(width, height * aspectRatio);
@@ -16,13 +28,14 @@ export function cameraPoseHasIssue(pose: CameraPoseDiagnostic | undefined): bool
 
 /** Connect only the supplied Rust samples; diagnostics color those exact segments. */
 export function cameraPathSegments(samples: readonly CameraSample[], diagnostics: readonly CameraPoseDiagnostic[]) {
+  const { segmentComponents, vertexComponents } = SCENE_MATH_CONFIG;
   const count = Math.max(0, samples.length - 1);
-  const positions = new Float32Array(count * 6);
+  const positions = new Float32Array(count * segmentComponents);
   const problems: boolean[] = [];
   for (let index = 0; index < count; index += 1) {
     for (let end = 0; end < 2; end += 1) {
       const point = samples[index + end]!.position;
-      positions.set(sourcePoint([point.x, point.y, point.z]), index * 6 + end * 3);
+      positions.set(sourcePoint([point.x, point.y, point.z]), index * segmentComponents + end * vertexComponents);
     }
     problems.push(cameraPoseHasIssue(diagnostics[index]) || cameraPoseHasIssue(diagnostics[index + 1]));
   }
@@ -35,14 +48,15 @@ export function sourcePoint(point: Point3): [number, number, number] {
 }
 
 export function playerDirection(yaw: number, pitch: number): [number, number, number] {
-  const horizontal = yaw * Math.PI / 180;
-  const vertical = pitch * Math.PI / 180;
+  const horizontal = yaw * SCENE_MATH_CONFIG.degToRad;
+  const vertical = pitch * SCENE_MATH_CONFIG.degToRad;
   return sourcePoint([Math.cos(vertical) * Math.cos(horizontal), Math.cos(vertical) * Math.sin(horizontal), -Math.sin(vertical)]);
 }
 
 /** HLAE/Source FOV is horizontal at 4:3; Three expects a vertical angle. */
 export function verticalFov(sourceFov: number): number {
-  return 2 * Math.atan(Math.tan(sourceFov * Math.PI / 360) * 3 / 4) * 180 / Math.PI;
+  const halfAngle = sourceFov * 0.5 * SCENE_MATH_CONFIG.degToRad;
+  return 2 * Math.atan(Math.tan(halfAngle) * SCENE_MATH_CONFIG.sourceFovAspectRatio) * SCENE_MATH_CONFIG.radToDeg;
 }
 
 /**
@@ -50,7 +64,8 @@ export function verticalFov(sourceFov: number): number {
  * halfway between two levels so that none of them is bisected into noise.
  */
 export function cutawayHeight(footHeight: number, headHeight: number, gridOrigin: number, gridStep: number): number {
-  return gridOrigin + (Math.floor((footHeight + headHeight + 8 - gridOrigin) / gridStep) - 0.5) * gridStep;
+  const level = Math.floor((footHeight + headHeight + SCENE_MATH_CONFIG.cutawayHeadClearance - gridOrigin) / gridStep);
+  return gridOrigin + (level - SCENE_MATH_CONFIG.cutawayGridHalfStep) * gridStep;
 }
 
 /** Converts a supplied Rust pose. No campath interpolation occurs in the browser. */

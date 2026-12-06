@@ -22,7 +22,7 @@ import { tonemapCurve } from './mapSceneMath';
 import { setActorLightProbeVolume } from './mapActorProbes';
 import type { DynamicPointLightUniforms } from './combatEffects';
 import { createBc5Fallback, createTexture, textureExtension } from './mapSceneTextures';
-import { activeInventoryItem, inventoryWeaponKey, playerAgentKey, playerWeaponKey } from './playerLooks';
+import { activeInventoryItem, C4_ITEM, inventoryWeaponKey, playerAgentKey, playerWeaponKey } from './playerLooks';
 import {
   createPlayerMaterial, playerEyeRig, playerLightingUniforms, type PlayerLightingUniforms, type PlayerNodeMaterial,
   type PlayerStickerFinish, type PlayerStickerLayers, type PlayerTextureLookup, type ViewmodelLightingUniforms,
@@ -38,11 +38,97 @@ import { sourcePoint } from './sceneMath';
 import { skinBounds, updateSkinSphere, type SkinBounds } from './skinBounds';
 import { attachWeaponDisplay, disposeWeaponDisplay, updateWeaponDisplay, type WeaponDisplay } from './weaponDisplay';
 
-/** Without a map: a sun from above and behind the default view, no tone curve. */
-const DEFAULT_SUN_DIRECTION = [-0.45, 0.35, 0.82] as const;
-const DEFAULT_SUN_COLOR = [0.8, 0.78, 0.74] as const;
-/** Let the last live grip follow the hands through the initial recoil. */
-const C4_ITEM = 49;
+const PLAYER_FIGURES_CONFIG = {
+  /** Without a map: a sun from above and behind the default view, no tone curve. */
+  defaultSunDirection: [-0.45, 0.35, 0.82] as const,
+  defaultSunColor: [0.8, 0.78, 0.74] as const,
+  identityToneCurve: [0, 1, 0, 0] as const,
+  identityToneRange: [1, 1, 1e6, 1] as const,
+  matrixStride: 16,
+  corpseObstacleMaxHorizDist: 256,
+  corpseObstacleMaxVertDist: 96,
+  corpseLaunchTickEpsilon: 0.0001,
+  minMagazinePoolCapacity: 4,
+  dualBerettasItemId: 2,
+  grenadeItemRange: { min: 43, max: 48 },
+  rgtcExtension: 'EXT_texture_compression_rgtc',
+  magazineStyleAttribute: 'magazineStyle',
+  magazineBonePattern: /^(clip|magazine|ammobox|mag_drop)(_[lr])?$/,
+  c4WeaponName: 'weapon_c4',
+  bayonetWeaponName: 'weapon_bayonet',
+  knifeNameFragment: 'knife',
+} as const;
+
+const PLAYER_BONES = {
+  weaponHandL: 'weapon_hand_l',
+  weaponHandR: 'weapon_hand_r',
+  wpnHandL: 'wpnhand_l',
+  wpnHandR: 'wpnhand_r',
+  handL: 'hand_l',
+  spine0: 'spine_0',
+  spine1: 'spine_1',
+  legUpperR: 'leg_upper_r',
+  pelvis: 'pelvis',
+  jigglePrimary: 'jiggle_primary',
+  jiggleHolster: 'jiggle_holster',
+} as const;
+
+const WEAPON_ATTACHMENT_NAMES = {
+  muzzleFlash: 'muzzle_flash',
+  muzzleFlash2: 'muzzle_flash2',
+  shellEject: 'shell_eject',
+} as const;
+
+const WEAPON_RIG_PATHS = {
+  molotov: 'animation/skeletons/weapons/molotov.vnmskel',
+  heGrenade: 'animation/skeletons/weapons/hegrenade.vnmskel',
+  sharedGrenades: new Set(
+    ['flashbang', 'smokegrenade', 'molotov', 'decoy', 'incendiary'].map((name) => `animation/skeletons/weapons/${name}.vnmskel`),
+  ),
+} as const;
+
+const MAGAZINE_PHYSICS_CONFIG = {
+  hz: 120,
+  stride: 7,
+  clearance: 0.002,
+  terminalFallSpeed: 420,
+  gravity: 800,
+  outwardSpeed: 36,
+  inheritVelocityScale: 0.45,
+  initialDropSpeed: -42,
+  initialSpinAxis: [1, 0.82, 0.3] as const,
+  initialSpinSpeed: 8,
+  speedPadding: 7,
+  collisionPasses: 3,
+  bounceThreshold: -24,
+  bounceRestitution: 0.28,
+  velocityDamping: 0.69,
+  spinDamping: 0.64,
+  spinTorqueScale: 0.027,
+  spinTorqueMax: 2,
+  supportNormalZ: 0.65,
+  quietFrames: 5,
+  quietSpeedSq: 36,
+  settlePasses: 6,
+  forwardEpsSq: 1e-5,
+  meshColor: 0x464950,
+  shadeBase: 0.58,
+  shadeWeight: 0.42,
+  shadeLightDir: [0.45, 0.7, 0.3] as const,
+  boxDepthSegments: 4,
+} as const;
+
+const STICKER_FINISH_CONFIG = {
+  descriptorWidth: 8,
+  maxFinishes: 10,
+  kindHolo: 0,
+  kindGlitter: 1,
+  glitterScaleFirstperson: 2.5,
+  glitterScaleThirdperson: 1.75,
+  textureAnisotropy: 16,
+  bytesPerFloat: 4,
+  rgbaChannels: 4,
+} as const;
 
 /** Everything a settled `usePlayerAssets` loaded; a null model failed to load. */
 export interface PlayerModels {
@@ -126,8 +212,8 @@ interface DualGrip {
 /** World models of Dual Berettas have separate joints for each pistol and magazine. */
 function dualGrip(model: SkinnedModel): DualGrip | null {
   const names = model.skeleton.bones.map((name) => name.toLowerCase());
-  const left = names.indexOf('weapon_hand_l');
-  const right = names.indexOf('weapon_hand_r');
+  const left = names.indexOf(PLAYER_BONES.weaponHandL);
+  const right = names.indexOf(PLAYER_BONES.weaponHandR);
   if (left < 0 || right < 0) return null;
   const sides: number[] = [];
   for (let bone = 0; bone < names.length; bone += 1) {
@@ -185,13 +271,13 @@ export class HeldWeaponFigure {
     if (this.skinned === null) skinMatrices(null, this.target, new Float32Array(model.skeleton.bones.length * 16));
     this.mesh.matrixAutoUpdate = false;
     this.display = attachWeaponDisplay(model, this.mesh, resources, lighting, viewmodel);
-    const muzzle = prepareAttachment(model.attachments.get('muzzle_flash'));
-    const muzzle2 = prepareAttachment(model.attachments.get('muzzle_flash2'));
-    const shell = prepareAttachment(model.attachments.get('shell_eject'));
+    const muzzle = prepareAttachment(model.attachments.get(WEAPON_ATTACHMENT_NAMES.muzzleFlash));
+    const muzzle2 = prepareAttachment(model.attachments.get(WEAPON_ATTACHMENT_NAMES.muzzleFlash2));
+    const shell = prepareAttachment(model.attachments.get(WEAPON_ATTACHMENT_NAMES.shellEject));
     this.attachmentList = [muzzle, muzzle2, shell].filter((attachment) => attachment !== null);
     this.attachments = { muzzleFlash: muzzle?.posed ?? null, muzzleFlash2: muzzle2?.posed ?? null, shellEject: shell?.posed ?? null };
     this.magazineBones = new Map(model.skeleton.bones.flatMap((name, index) =>
-      /^(clip|magazine|ammobox|mag_drop)(_[lr])?$/.test(name.toLowerCase()) ? [[name.toLowerCase(), index]] : []));
+      PLAYER_FIGURES_CONFIG.magazineBonePattern.test(name.toLowerCase()) ? [[name.toLowerCase(), index]] : []));
   }
 
   mountBone(skeleton: PlayerKitSkeleton, fallback: number): number {
@@ -262,18 +348,14 @@ function animatedWeaponRig(kit: NativePlayerKit, model: SkinnedModel, world: boo
   }
   const rigs = roles[world ? 0 : 1];
   return kit.skeletons.find((skeleton) => skeleton.path === model.rig
-    && (rigs.has(skeleton.id) || world && model.rig === MOLOTOV_RIG && roles[1].has(skeleton.id))) ?? null;
+    && (rigs.has(skeleton.id) || world && model.rig === WEAPON_RIG_PATHS.molotov && roles[1].has(skeleton.id))) ?? null;
 }
 
-const MOLOTOV_RIG = 'animation/skeletons/weapons/molotov.vnmskel';
-const SHARED_GRENADE_RIGS = new Set(['flashbang', 'smokegrenade', 'molotov', 'decoy', 'incendiary']
-  .map((name) => `animation/skeletons/weapons/${name}.vnmskel`));
-
 function sharedGrenadeRig(kit: NativePlayerKit, model: SkinnedModel): PlayerKitSkeleton | null {
-  if (model.rig === null || !SHARED_GRENADE_RIGS.has(model.rig)) return null;
+  if (model.rig === null || !WEAPON_RIG_PATHS.sharedGrenades.has(model.rig)) return null;
   // Shared world throws are authored against the HE rig. Retarget common
   // bones by name, leaving model-only bones on their bind hierarchy.
-  return kit.skeletons.find((rig) => rig.path === 'animation/skeletons/weapons/hegrenade.vnmskel') ?? null;
+  return kit.skeletons.find((rig) => rig.path === WEAPON_RIG_PATHS.heGrenade) ?? null;
 }
 
 interface Mount {
@@ -284,29 +366,25 @@ interface Mount {
   readonly yaw: number;
 }
 const MOUNTS = {
-  primary: { bone: 'spine_1', modelBone: 'jiggle_primary', position: [-3, 1, 2], pitch: -0.98, yaw: 2.6 },
-  pistol: { bone: 'leg_upper_r', modelBone: 'jiggle_holster', position: [1, -5, -2], pitch: 1.46, yaw: 0.1 },
-  knife: { bone: 'pelvis', position: [-3, 9, -1], pitch: 1.22, yaw: -0.5 },
-  bomb: { bone: 'spine_0', position: [-9, 0, 1], pitch: 0, yaw: Math.PI },
-  grenadeLeft: { bone: 'pelvis', position: [4, 8, -2], pitch: 1.35, yaw: 0 },
-  grenadeCenter: { bone: 'pelvis', position: [6, 1, -2], pitch: 1.35, yaw: 0 },
-  grenadeRight: { bone: 'pelvis', position: [3, -7, -3], pitch: 1.35, yaw: 0 },
-} satisfies Record<string, Mount>;
+  primary: { bone: PLAYER_BONES.spine1, modelBone: PLAYER_BONES.jigglePrimary, position: [-3, 1, 2], pitch: -0.98, yaw: 2.6 },
+  pistol: { bone: PLAYER_BONES.legUpperR, modelBone: PLAYER_BONES.jiggleHolster, position: [1, -5, -2], pitch: 1.46, yaw: 0.1 },
+  knife: { bone: PLAYER_BONES.pelvis, position: [-3, 9, -1], pitch: 1.22, yaw: -0.5 },
+  bomb: { bone: PLAYER_BONES.spine0, position: [-9, 0, 1], pitch: 0, yaw: Math.PI },
+  grenadeLeft: { bone: PLAYER_BONES.pelvis, position: [4, 8, -2], pitch: 1.35, yaw: 0 },
+  grenadeCenter: { bone: PLAYER_BONES.pelvis, position: [6, 1, -2], pitch: 1.35, yaw: 0 },
+  grenadeRight: { bone: PLAYER_BONES.pelvis, position: [3, -7, -3], pitch: 1.35, yaw: 0 },
+} as const satisfies Record<string, Mount>;
 type MountSlot = keyof typeof MOUNTS;
 const GRENADE_MOUNTS = ['grenadeLeft', 'grenadeCenter', 'grenadeRight'] as const;
 
-const MAGAZINE_SHAPES: Record<MagazineKind, readonly [width: number, thickness: number, length: number, curve: number]> = {
+const MAGAZINE_SHAPES = {
   rifle: [2.55, 1.05, 5.7, 0.47],
   pistol: [1.3, 0.85, 3.7, 0],
   smg: [1.4, 1, 5.4, 0],
   sniper: [3.1, 1.25, 2.8, 0],
   box: [4.3, 3.3, 3.9, 0],
   p90: [1.65, 0.95, 9, 0],
-};
-const MAGAZINE_HZ = 120;
-const MAGAZINE_STRIDE = 7;
-const MAGAZINE_CLEARANCE = 0.002;
-const MAGAZINE_TERMINAL_FALL_SPEED = 420;
+} as const satisfies Record<MagazineKind, readonly [width: number, thickness: number, length: number, curve: number]>;
 
 interface MagazinePath {
   readonly frames: Float32Array;
@@ -315,6 +393,7 @@ interface MagazinePath {
 
 function bakeMagazine(drop: MagazineDrop, position: Vector3, rotation: Quaternion, outward: Vector3,
   vx: number, vy: number, floor: number, surface: RagdollSurfaceQuery | undefined, tickRate: number): MagazinePath {
+  const cfg = MAGAZINE_PHYSICS_CONFIG;
   const [width, thickness, length, curve] = MAGAZINE_SHAPES[drop.kind];
   const radius = Math.min(width, thickness, length) / 2;
   const probes: Vector3[] = [];
@@ -322,8 +401,9 @@ function bakeMagazine(drop: MagazineDrop, position: Vector3, rotation: Quaternio
     const bend = width * curve * (z / length + 0.5) ** 2;
     for (const side of [-1, 1]) probes.push(new Vector3(bend + side * (width / 2 - radius), 0, z));
   }
-  const velocity = outward.multiplyScalar(36).add(new Vector3(vx * 0.45, vy * 0.45, -42));
-  const spin = new Vector3(1, 0.82, 0.3).applyQuaternion(rotation).normalize().multiplyScalar(8);
+  const velocity = outward.multiplyScalar(cfg.outwardSpeed)
+    .add(new Vector3(vx * cfg.inheritVelocityScale, vy * cfg.inheritVelocityScale, cfg.initialDropSpeed));
+  const spin = new Vector3(...cfg.initialSpinAxis).applyQuaternion(rotation).normalize().multiplyScalar(cfg.initialSpinSpeed);
   const offset = new Vector3(), lever = new Vector3(), forward = new Vector3(), right = new Vector3(), normal = new Vector3();
   const turn = new Quaternion(), basis = new Matrix4();
   const point: [number, number, number] = [0, 0, 0];
@@ -353,73 +433,80 @@ function bakeMagazine(drop: MagazineDrop, position: Vector3, rotation: Quaternio
       plane = support;
     }
   };
-  const end = MAGAZINE_HZ * MAGAZINE_LIFETIME;
-  const frames = new Float32Array((end + 1) * MAGAZINE_STRIDE);
+  const end = cfg.hz * MAGAZINE_LIFETIME;
+  const frames = new Float32Array((end + 1) * cfg.stride);
   let quiet = 0;
   const save = (frame: number) => {
-    const at = frame * MAGAZINE_STRIDE;
+    const at = frame * cfg.stride;
     position.toArray(frames, at);
     rotation.toArray(frames, at + 3);
   };
   save(0);
   for (let frame = 1; frame <= end; frame++) {
     // Bound travel by the contact radius to retain thin walls and stair risers.
-    const speed = velocity.length() + spin.length() * length / 2 + 7;
-    const steps = Math.ceil(speed / (MAGAZINE_HZ * radius));
-    const dt = 1 / (MAGAZINE_HZ * steps);
+    const speed = velocity.length() + spin.length() * length / 2 + cfg.speedPadding;
+    const steps = Math.ceil(speed / (cfg.hz * radius));
+    const dt = 1 / (cfg.hz * steps);
     let supported = false;
     for (let step = 0; step < steps; step++) {
-      const tick = drop.tick + ((frame - 1) / MAGAZINE_HZ + (step + 1) * dt) * tickRate;
-      velocity.z = Math.max(-MAGAZINE_TERMINAL_FALL_SPEED, velocity.z - 800 * dt);
+      const tick = drop.tick + ((frame - 1) / cfg.hz + (step + 1) * dt) * tickRate;
+      velocity.z = Math.max(-cfg.terminalFallSpeed, velocity.z - cfg.gravity * dt);
       position.addScaledVector(velocity, dt);
       const angularSpeed = spin.length();
       if (angularSpeed > 0) rotation.premultiply(turn.setFromAxisAngle(forward.copy(spin).divideScalar(angularSpeed), angularSpeed * dt)).normalize();
       const travel = speed * dt;
-      for (let pass = 0; pass < 3; pass++) {
+      for (let pass = 0; pass < cfg.collisionPasses; pass++) {
         collide(travel, tick);
         if (depth === 0) break;
-        position.addScaledVector(normal, depth + MAGAZINE_CLEARANCE);
+        position.addScaledVector(normal, depth + cfg.clearance);
         const inward = velocity.dot(normal);
         if (inward < 0) {
-          const bounce = inward < -24 ? 0.28 : 0;
-          velocity.addScaledVector(normal, -inward).multiplyScalar(0.69).addScaledVector(normal, -inward * bounce);
-          spin.multiplyScalar(0.64).addScaledVector(lever.cross(normal), Math.min(2, -inward * 0.027) / length);
+          const bounce = inward < cfg.bounceThreshold ? cfg.bounceRestitution : 0;
+          velocity.addScaledVector(normal, -inward).multiplyScalar(cfg.velocityDamping).addScaledVector(normal, -inward * bounce);
+          spin.multiplyScalar(cfg.spinDamping).addScaledVector(lever.cross(normal), Math.min(cfg.spinTorqueMax, -inward * cfg.spinTorqueScale) / length);
         }
-        if (normal.z <= 0.65) continue;
+        if (normal.z <= cfg.supportNormalZ) continue;
         supported = true;
-        if (quiet < 5 || velocity.lengthSq() >= 36) continue;
+        if (quiet < cfg.quietFrames || velocity.lengthSq() >= cfg.quietSpeedSq) continue;
         // Lay the broad face onto the contact plane and retain its heading.
         forward.set(0, 0, 1).applyQuaternion(rotation).addScaledVector(normal, -forward.dot(normal));
-        if (forward.lengthSq() < 1e-5) forward.set(1, 0, 0).applyQuaternion(rotation).addScaledVector(normal, -forward.dot(normal));
+        if (forward.lengthSq() < cfg.forwardEpsSq) forward.set(1, 0, 0).applyQuaternion(rotation).addScaledVector(normal, -forward.dot(normal));
         forward.normalize();
         right.crossVectors(normal, forward);
         rotation.setFromRotationMatrix(basis.makeBasis(right, normal, forward));
-        position.addScaledVector(normal, plane + thickness / 2 + MAGAZINE_CLEARANCE - position.dot(normal));
-        for (let settle = 0; settle < 6; settle++) {
+        position.addScaledVector(normal, plane + thickness / 2 + cfg.clearance - position.dot(normal));
+        for (let settle = 0; settle < cfg.settlePasses; settle++) {
           collide(travel, tick);
           if (depth === 0) break;
-          position.addScaledVector(normal, depth + MAGAZINE_CLEARANCE);
+          position.addScaledVector(normal, depth + cfg.clearance);
         }
         save(frame);
-        return { frames: frames.slice(0, (frame + 1) * MAGAZINE_STRIDE), last: frame };
+        return { frames: frames.slice(0, (frame + 1) * cfg.stride), last: frame };
       }
     }
-    quiet = supported && velocity.lengthSq() < 36 ? quiet + 1 : 0;
+    quiet = supported && velocity.lengthSq() < cfg.quietSpeedSq ? quiet + 1 : 0;
     save(frame);
   }
   return { frames, last: end };
 }
 
 function magazineInstances(capacity: number, material: MeshBasicNodeMaterial): InstancedMesh {
-  const geometry = new BoxGeometry(1, 1, 1, 1, 1, 4);
+  const { boxDepthSegments, shadeBase, shadeWeight, shadeLightDir } = MAGAZINE_PHYSICS_CONFIG;
+  const geometry = new BoxGeometry(1, 1, 1, 1, 1, boxDepthSegments);
   const normals = geometry.getAttribute('normal');
   const colors = new Float32Array(normals.count * 3);
   for (let vertex = 0; vertex < normals.count; vertex++) {
-    const shade = 0.58 + 0.42 * Math.max(0, normals.getY(vertex) * 0.7 + normals.getZ(vertex) * 0.3 + normals.getX(vertex) * 0.45);
+    const shade = shadeBase + shadeWeight * Math.max(
+      0,
+      normals.getY(vertex) * shadeLightDir[1] + normals.getZ(vertex) * shadeLightDir[2] + normals.getX(vertex) * shadeLightDir[0],
+    );
     colors.fill(shade, vertex * 3, vertex * 3 + 3);
   }
   geometry.setAttribute('color', new BufferAttribute(colors, 3));
-  geometry.setAttribute('magazineStyle', new InstancedBufferAttribute(new Float32Array(capacity * 2), 2).setUsage(DynamicDrawUsage));
+  geometry.setAttribute(
+    PLAYER_FIGURES_CONFIG.magazineStyleAttribute,
+    new InstancedBufferAttribute(new Float32Array(capacity * 2), 2).setUsage(DynamicDrawUsage),
+  );
   const mesh = new InstancedMesh(geometry, material, capacity);
   mesh.name = 'Discarded reload magazines';
   mesh.instanceMatrix.setUsage(DynamicDrawUsage);
@@ -429,8 +516,8 @@ function magazineInstances(capacity: number, material: MeshBasicNodeMaterial): I
 }
 
 export function createMagazineMaterial(): MeshBasicNodeMaterial {
-  const material = new MeshBasicNodeMaterial({ color: 0x464950, vertexColors: true, alphaHash: true });
-  const style = attribute('magazineStyle', 'vec2');
+  const material = new MeshBasicNodeMaterial({ color: MAGAZINE_PHYSICS_CONFIG.meshColor, vertexColors: true, alphaHash: true });
+  const style = attribute(PLAYER_FIGURES_CONFIG.magazineStyleAttribute, 'vec2');
   material.positionNode = Fn((builder) => {
     const t = positionGeometry.z.add(0.5);
     const bent = vec3(positionGeometry.x.add(style.x.mul(t).mul(t)), positionGeometry.y, positionGeometry.z);
@@ -570,11 +657,15 @@ export class PlayerFigures {
 
   setLighting(lighting: MapLighting | null, probes: MapActorLighting | null = null): void {
     const curve = lighting === null ? null : tonemapCurve(lighting.tonemap);
-    this.uniforms.toneCurve.value.set(...(curve === null ? [0, 1, 0, 0] as const : [curve.p, curve.q, curve.r, curve.s] as const));
-    this.uniforms.toneRange.value.set(...(curve === null ? [1, 1, 1e6, 1] as const : [curve.u, curve.scale, curve.white, curve.gain] as const));
-    const direction = lighting?.sunDirection ?? DEFAULT_SUN_DIRECTION;
+    this.uniforms.toneCurve.value.set(
+      ...(curve === null ? PLAYER_FIGURES_CONFIG.identityToneCurve : [curve.p, curve.q, curve.r, curve.s] as const),
+    );
+    this.uniforms.toneRange.value.set(
+      ...(curve === null ? PLAYER_FIGURES_CONFIG.identityToneRange : [curve.u, curve.scale, curve.white, curve.gain] as const),
+    );
+    const direction = lighting?.sunDirection ?? PLAYER_FIGURES_CONFIG.defaultSunDirection;
     this.uniforms.sunDirection.value.set(...sourcePoint(direction)).normalize();
-    this.uniforms.sunColor.value.set(...(lighting?.sunColor ?? DEFAULT_SUN_COLOR));
+    this.uniforms.sunColor.value.set(...(lighting?.sunColor ?? PLAYER_FIGURES_CONFIG.defaultSunColor));
     if (this.probes === probes) return;
     this.probes = probes;
     this.probeTexture?.dispose();
@@ -724,7 +815,7 @@ export class PlayerFigures {
     const grip = new Matrix4();
     if (sample.weapon?.magazineMatrix(drop.bone, grip) !== true) {
       const buffers = this.buffers!;
-      const hand = buffers.rig.index.get('hand_l') ?? buffers.rig.wpn;
+      const hand = buffers.rig.index.get(PLAYER_BONES.handL) ?? buffers.rig.wpn;
       if (!weaponMatrix(buffers, this.unit, this.placement, hand)) return null;
       sample.root.updateWorldMatrix(true, false);
       grip.fromArray(this.placement).premultiply(this.fromSource).premultiply(sample.root.matrixWorld);
@@ -762,13 +853,16 @@ export class PlayerFigures {
         pool.geometry.dispose();
         pool.dispose();
       }
-      pool = magazineInstances(Math.min(drops.length, Math.max(4, last - first + 1)), this.magazineMaterial);
+      pool = magazineInstances(
+        Math.min(drops.length, Math.max(PLAYER_FIGURES_CONFIG.minMagazinePoolCapacity, last - first + 1)),
+        this.magazineMaterial,
+      );
       this.magazinePools.set(figure, pool);
       this.magazineGroup.add(pool);
     }
     this.magazineGroup.updateWorldMatrix(true, false);
     this.magazineParent.copy(this.magazineGroup.matrixWorld).invert().multiply(this.fromSource);
-    const style = pool.geometry.getAttribute('magazineStyle');
+    const style = pool.geometry.getAttribute(PLAYER_FIGURES_CONFIG.magazineStyleAttribute);
     for (let i = first; i <= last; i++) {
       const drop = drops[i]!;
       let path = this.magazinePaths.get(drop);
@@ -778,9 +872,10 @@ export class PlayerFigures {
       }
       if (path === null) continue;
       const age = (tick - drop.tick) / tickRate;
-      const phase = Math.min(age * MAGAZINE_HZ, path.last);
+      const phase = Math.min(age * MAGAZINE_PHYSICS_CONFIG.hz, path.last);
       const frame = Math.floor(phase);
-      const a = frame * MAGAZINE_STRIDE, b = Math.min(frame + 1, path.last) * MAGAZINE_STRIDE;
+      const a = frame * MAGAZINE_PHYSICS_CONFIG.stride;
+      const b = Math.min(frame + 1, path.last) * MAGAZINE_PHYSICS_CONFIG.stride;
       const { frames } = path, mix = phase - frame;
       this.magazinePosition.set(
         frames[a]! + (frames[b]! - frames[a]!) * mix,
@@ -813,7 +908,7 @@ export class PlayerFigures {
     const { frames, tickRate, table } = replay;
     const { player, launchFrame, origin, impulse, velocityZ, ragdoll } = death;
     const rig = this.rig!;
-    const launchTick = Math.min(frames[launchFrame]!.tick, death.tick - 0.0001);
+    const launchTick = Math.min(frames[launchFrame]!.tick, death.tick - PLAYER_FIGURES_CONFIG.corpseLaunchTickEpsilon);
     const live = figureMotionAt(table, frames, player.id, launchTick, tickRate, player.yaw);
     const motion = motionAt(table, frames, player.id, frames[launchFrame]!.tick);
     const track = table.get(player.id)!;
@@ -826,7 +921,10 @@ export class PlayerFigures {
       if (previous === death) break;
       if (previous.player.id === player.id || table.get(previous.player.id)!.episodeStart[launchFrame]! > previous.tick) continue;
       const [x, y, z] = previous.origin;
-      if (Math.hypot(x - origin[0], y - origin[1]) > 256 || Math.abs(z - origin[2]) > 96) continue;
+      if (
+        Math.hypot(x - origin[0], y - origin[1]) > PLAYER_FIGURES_CONFIG.corpseObstacleMaxHorizDist
+        || Math.abs(z - origin[2]) > PLAYER_FIGURES_CONFIG.corpseObstacleMaxVertDist
+      ) continue;
       // Only earlier bakes can supply obstacles, so a direct seek and drawing the round in order agree.
       const obstacle = settledCorpse(this.corpsePose(previous, replay), (death.tick - previous.tick) / tickRate);
       if (obstacle !== null) obstacles.push(obstacle);
@@ -888,11 +986,12 @@ export class PlayerFigures {
 
   private calibrateGrips(): void {
     const buffers = this.buffers;
-    if (buffers === null || !buffers.rig.kit.weapons.has(2)) return;
-    posePlayer(buffers, { item: 2, duck: 0, yaw: 0, motion: { vx: 0, vy: 0, cycles: 0 } });
+    const dualItem = PLAYER_FIGURES_CONFIG.dualBerettasItemId;
+    if (buffers === null || !buffers.rig.kit.weapons.has(dualItem)) return;
+    posePlayer(buffers, { item: dualItem, duck: 0, yaw: 0, motion: { vx: 0, vy: 0, cycles: 0 } });
     weaponMatrix(buffers, this.unit, this.placement);
     const facing = new Matrix4().extractRotation(this.itemTransform.fromArray(this.placement));
-    for (const [index, name] of ['wpnhand_l', 'wpnhand_r'].entries()) {
+    for (const [index, name] of [PLAYER_BONES.wpnHandL, PLAYER_BONES.wpnHandR].entries()) {
       const grip = buffers.rig.index.get(name);
       const adjustment = this.gripAdjustment[index]!;
       adjustment.identity();
@@ -919,8 +1018,8 @@ export class PlayerFigures {
     body.fromArray(this.placement);
     left.copy(body);
     right.copy(body);
-    this.placeHand(dual.left, 'wpnhand_l', this.gripAdjustment[0], model.inverseBinds, left);
-    this.placeHand(dual.right, 'wpnhand_r', this.gripAdjustment[1], model.inverseBinds, right);
+    this.placeHand(dual.left, PLAYER_BONES.wpnHandL, this.gripAdjustment[0], model.inverseBinds, left);
+    this.placeHand(dual.right, PLAYER_BONES.wpnHandR, this.gripAdjustment[1], model.inverseBinds, right);
     held.evaluate(buffers.weaponTracks, null, 0, this.sideTransform);
   }
 
@@ -929,13 +1028,14 @@ export class PlayerFigures {
     const index = buffers.rig.index.get(name);
     if (index === undefined) return;
     weaponMatrix(buffers, this.unit, this.placement, index);
-    out.fromArray(this.placement).multiply(adjustment).multiply(this.itemTransform.fromArray(inverse, attach * 16));
+    out.fromArray(this.placement).multiply(adjustment).multiply(this.itemTransform.fromArray(inverse, attach * PLAYER_FIGURES_CONFIG.matrixStride));
   }
 
   private readonly usedMounts = new Set<MountSlot>();
   private readonly mountPosition = new Float64Array(3);
 
   private updateMounts(figure: PlayerFigure, player: ReplayPlayerRecord, alive: boolean): void {
+    const { c4WeaponName, grenadeItemRange, knifeNameFragment, bayonetWeaponName } = PLAYER_FIGURES_CONFIG;
     const used = this.usedMounts;
     used.clear();
     if (alive && player.inventory !== undefined) {
@@ -944,12 +1044,12 @@ export class PlayerFigures {
         const weapon = this.rig!.kit.weapons.get(item.item);
         if (weapon === undefined) continue;
         let slot: MountSlot | undefined;
-        if (weapon.name === 'weapon_c4') slot = 'bomb';
-        else if (item.item >= 43 && item.item <= 48) {
+        if (weapon.name === c4WeaponName) slot = 'bomb';
+        else if (item.item >= grenadeItemRange.min && item.item <= grenadeItemRange.max) {
           for (const key of GRENADE_MOUNTS) if (!used.has(key)) { slot = key; break; }
         } else if (weapon.poseClass === 'rifle') slot = 'primary';
         else if (weapon.poseClass === 'pistol') slot = 'pistol';
-        else if (weapon.name.includes('knife') || weapon.name === 'weapon_bayonet') slot = 'knife';
+        else if (weapon.name.includes(knifeNameFragment) || weapon.name === bayonetWeaponName) slot = 'knife';
         if (slot === undefined || used.has(slot)) continue;
         const model = this.models?.weapons.get(inventoryWeaponKey(item)) ?? null;
         if (model === null) continue;
@@ -1060,7 +1160,7 @@ export class PlayerModelResources {
       for (const index of color) colorViews.set(index, createTexture(model.textures[index]!, true));
       for (const index of linear) {
         const source = model.textures[index]!;
-        const view = source.encoding === 'bc5' && !this.supports('EXT_texture_compression_rgtc')
+        const view = source.encoding === 'bc5' && !this.supports(PLAYER_FIGURES_CONFIG.rgtcExtension)
           ? createBc5Fallback(source) : createTexture(source, false);
         linearViews.set(index, view);
       }
@@ -1086,8 +1186,9 @@ export class PlayerModelResources {
 type StickerMip = SkinnedModel['textures'][number]['mips'][number];
 
 function uploadStickerLayers(model: SkinnedModel, descriptor: number, textures: Texture[]): PlayerStickerLayers {
+  const cfg = STICKER_FINISH_CONFIG;
   const { data, width, height } = model.textures[descriptor]!.mips[0]!;
-  if (width !== 8 || height > 10) throw new Error('Invalid VSKM sticker finish descriptor');
+  if (width !== cfg.descriptorWidth || height > cfg.maxFinishes) throw new Error('Invalid VSKM sticker finish descriptor');
   const parameters = new DataView(data.buffer, data.byteOffset, data.byteLength);
   let index = descriptor + 1;
   const nextLevel = (): StickerMip => {
@@ -1097,24 +1198,25 @@ function uploadStickerLayers(model: SkinnedModel, descriptor: number, textures: 
   };
   const projections: StickerMip[] = [], colours: StickerMip[] = [], flakes: StickerMip[] = [];
   const finishes = Array.from({ length: height }, (_, row): PlayerStickerFinish => {
-    const read = (lane: number) => parameters.getFloat32((row * width + lane) * 4, true);
+    const read = (lane: number) => parameters.getFloat32((row * width + lane) * cfg.bytesPerFloat, true);
     const kind = read(0);
     const boost = read(1), lo = read(2), exponent = read(3), hi = read(4);
     const levelsBoost = [lo, exponent, hi, boost] as const;
     projections.push(nextLevel());
     const authored = nextLevel();
-    if (kind === 0) {
+    if (kind === cfg.kindHolo) {
       colours.push(authored);
       return { kind: 'holo', levelsBoost, sizeAndFit: [authored.width, authored.height, 1 / read(5), read(6)] };
     }
-    if (kind === 1) {
+    if (kind === cfg.kindGlitter) {
       const colour = nextLevel();
       const flakeLayer = height + flakes.length;
       flakes.push(authored);
       colours.push(colour);
+      const glitterScale = model.role === 'firstperson' ? cfg.glitterScaleFirstperson : cfg.glitterScaleThirdperson;
       return {
         kind: 'glitter', flakeLayer, levelsBoost, colourSize: [colour.width, colour.height],
-        sizeAndFit: [authored.width, authored.height, (model.role === 'firstperson' ? 2.5 : 1.75) * read(6), read(7)],
+        sizeAndFit: [authored.width, authored.height, glitterScale * read(6), read(7)],
       };
     }
     throw new Error('Unknown VSKM sticker finish type');
@@ -1129,15 +1231,16 @@ function uploadStickerLayers(model: SkinnedModel, descriptor: number, textures: 
 // Preserve source texels and repeat a shorter layer into its padding. The
 // shader scales each lookup to the authored extent, including its derivatives.
 function stickerTextureArray(layers: readonly StickerMip[]): DataArrayTexture {
+  const { rgbaChannels, textureAnisotropy } = STICKER_FINISH_CONFIG;
   const width = Math.max(...layers.map((layer) => layer.width));
   const height = Math.max(...layers.map((layer) => layer.height));
-  const data = new Uint8Array(width * height * layers.length * 4);
+  const data = new Uint8Array(width * height * layers.length * rgbaChannels);
   layers.forEach((layer, index) => {
     for (let y = 0; y < height; y++) {
-      const row = (y % layer.height) * layer.width * 4;
+      const row = (y % layer.height) * layer.width * rgbaChannels;
       for (let x = 0; x < width; x += layer.width) {
-        const length = Math.min(layer.width, width - x) * 4;
-        data.set(layer.data.subarray(row, row + length), ((index * height + y) * width + x) * 4);
+        const length = Math.min(layer.width, width - x) * rgbaChannels;
+        data.set(layer.data.subarray(row, row + length), ((index * height + y) * width + x) * rgbaChannels);
       }
     }
   });
@@ -1145,7 +1248,7 @@ function stickerTextureArray(layers: readonly StickerMip[]): DataArrayTexture {
   texture.wrapS = texture.wrapT = RepeatWrapping;
   texture.magFilter = LinearFilter;
   texture.minFilter = LinearMipmapLinearFilter;
-  texture.anisotropy = 16;
+  texture.anisotropy = textureAnisotropy;
   texture.generateMipmaps = true;
   texture.needsUpdate = true;
   return texture;

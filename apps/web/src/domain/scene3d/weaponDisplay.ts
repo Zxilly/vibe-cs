@@ -9,6 +9,20 @@ import {
   type ViewmodelLightingUniforms, type WeaponDisplayUniformNodes,
 } from './playerMaterials';
 
+const WEAPON_DISPLAY_CONFIG = {
+  maxStatTrakCount: 999_999,
+  nameTag: {
+    canvasSize: 512,
+    textColor: 'rgb(230, 219, 197)',
+    font: '600 34px sans-serif',
+    textAlign: 'center',
+    textBaseline: 'middle',
+    centerX: 256,
+    baselineY: 43,
+    maxWidth: 448,
+  },
+} as const;
+
 const FALLBACK_NAMETAG_TEXTURE = new DataTexture(new Uint8Array([0, 0, 0, 0]), 1, 1, RGBAFormat, UnsignedByteType);
 FALLBACK_NAMETAG_TEXTURE.needsUpdate = true;
 
@@ -48,25 +62,26 @@ export function updateWeaponDisplay(display: WeaponDisplay | null, item: ReplayI
   if (display === null) return;
   const { statTrakCount, nameTagText, hasNameTagText } = display.uniforms;
   const count = item?.attributes.find(([attribute]) => attribute === STAT_TRAK_COUNT_ATTRIBUTE)?.[1] ?? 0;
-  statTrakCount.value = Math.min(999_999, count);
+  statTrakCount.value = Math.min(WEAPON_DISPLAY_CONFIG.maxStatTrakCount, count);
   const text = item?.name ?? null;
   if (text === display.text) return;
   display.text = text;
   hasNameTagText.value = false;
   if (text === null) return;
+  const { nameTag } = WEAPON_DISPLAY_CONFIG;
   let canvasTex = display.canvasTexture;
   const canvas: HTMLCanvasElement = canvasTex === null ? document.createElement('canvas') : canvasTex.image;
-  canvas.width = 512;
-  canvas.height = 512;
+  canvas.width = nameTag.canvasSize;
+  canvas.height = nameTag.canvasSize;
   const context = canvas.getContext('2d');
   if (context === null) return;
   // The installed plaque's color atlas has a blank strip above the printed
   // serial and a shared UV layout for both weapon body variants.
-  context.fillStyle = 'rgb(230, 219, 197)';
-  context.font = '600 34px sans-serif';
-  context.textAlign = 'center';
-  context.textBaseline = 'middle';
-  context.fillText(text, 256, 43, 448);
+  context.fillStyle = nameTag.textColor;
+  context.font = nameTag.font;
+  context.textAlign = nameTag.textAlign;
+  context.textBaseline = nameTag.textBaseline;
+  context.fillText(text, nameTag.centerX, nameTag.baselineY, nameTag.maxWidth);
   if (canvasTex === null) {
     canvasTex = new CanvasTexture(canvas);
     canvasTex.flipY = false;

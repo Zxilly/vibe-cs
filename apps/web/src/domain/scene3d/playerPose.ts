@@ -35,14 +35,204 @@ import {
 
 type Gait = 'walk' | 'run' | 'crouch';
 const DIRECTIONS = ['n', 'ne', 'e', 'se', 's', 'sw', 'w', 'nw'] as const;
-/** Horizontal speeds in units per second: standing below the first, only the gait from the second. */
-const MOVE_START = 10;
-const MOVE_FULL = 50;
-/** Neighbouring frames further apart are a teleport, as `interpolateReplayFrame` treats them. */
-const MAX_STEP = 512;
-/** Held when a weapon is unknown or the hands are empty. */
-const EMPTY_HANDED: PoseClass = 'knife';
 const GAITS = ['walk', 'run', 'crouch'] as const;
+
+const POSE_BONES = {
+  wpn: 'wpn',
+  wpnPrefix: 'wpn',
+  pelvis: 'pelvis',
+  spine0: 'spine_0',
+  spine1: 'spine_1',
+  spine2: 'spine_2',
+  spine3: 'spine_3',
+  neck0: 'neck_0',
+  head0: 'head_0',
+  armUpperL: 'arm_upper_l',
+  armLowerL: 'arm_lower_l',
+  handL: 'hand_l',
+  armUpperR: 'arm_upper_r',
+  armLowerR: 'arm_lower_r',
+  handR: 'hand_r',
+  legUpperL: 'leg_upper_l',
+  legLowerL: 'leg_lower_l',
+  ankleL: 'ankle_l',
+  legUpperR: 'leg_upper_r',
+  legLowerR: 'leg_lower_r',
+  ankleR: 'ankle_r',
+} as const;
+
+const POSE_ITEM_IDS = {
+  dualBerettas: 2,
+  aug: 8,
+  awp: 9,
+  g3sg1: 11,
+  m249: 14,
+  mac10: 17,
+  p90: 19,
+  mp5sd: 23,
+  ump45: 24,
+  xm1014: 25,
+  bizon: 26,
+  negev: 28,
+  sawedOff: 29,
+  mp7: 33,
+  mp9: 34,
+  nova: 35,
+  scar20: 38,
+  sg553: 39,
+  ssg08: 40,
+  knifeGold: 41,
+  knifeCt: 42,
+  flashbang: 43,
+  heGrenade: 44,
+  smokeGrenade: 45,
+  molotov: 46,
+  decoy: 47,
+  incendiary: 48,
+  c4: 49,
+  healthshot: 57,
+  knifeT: 59,
+  revolver: 64,
+  customKnifeMin: 500,
+  customKnifeMax: 600,
+} as const;
+
+const WEAPON_CLIP_BRANCH = {
+  idle: 'idle',
+  idleSlideBack: 'idle_slide_back',
+  ironsightFidget: 'ironsight_fidget',
+  ironsightShoot: 'ironsight_shoot',
+  shoot: 'shoot',
+  shootAlt: 'shoot_alt',
+  shootEmpty: 'shoot_empty',
+  prepareShoot: 'prepare_shoot',
+  inject: 'inject',
+  draw: 'draw',
+  drawCrouch: 'draw_crouch',
+  boltAction: 'bolt_action',
+  reload: 'reload',
+  reloadEmpty: 'reload_empty',
+  reloadEmptyCrouch: 'reload_empty_crouch',
+  reloadSilent: 'reload_silent',
+  reloadStart: 'reload_start',
+  reloadLoop: 'reload_loop',
+  reloadEnd: 'reload_end',
+  silencerAttach: 'silencer_attach',
+  silencerDetach: 'silencer_detach',
+  plant: 'plant',
+  pullpin: 'pullpin',
+  pullpinCrouch: 'pullpin_crouch',
+  throwOverhand: 'throw_overhand',
+  throwUnderhand: 'throw_underhand',
+  crouchThrowFar: 'crouch_throw_far',
+  crouchThrowNear: 'crouch_throw_near',
+  throwChargeLow: 'throwcharge_low',
+  throwChargeMid: 'throwcharge_mid',
+  throwChargeHigh: 'throwcharge_high',
+  backstab: 'backstab',
+  frontstab: 'frontstab',
+  frontswing: 'frontswing',
+  backstabCrouching: 'backstab_crouching',
+  frontstabCrouching: 'frontstab_crouching',
+  heavyBackstab: 'heavy_backstab',
+  heavyHit: 'heavy_hit',
+  heavyMiss: 'heavy_miss',
+  lightHit: 'light_hit',
+  lightMiss: 'light_miss',
+} as const;
+
+const CLIP_EVENT_NAME = {
+  dropMag: 'WPN_DROP_MAG',
+  addAmmo: 'WPN_RELOAD_ADD_AMMO',
+  reloadLoop: 'WPN_RELOAD_LOOP',
+  reloadMaxLoop: 'WPN_RELOAD_MAX_LOOP',
+  reloadOutro: 'WPN_RELOAD_OUTRO',
+  reloadStageEnd: 'WPN_RELOAD_STAGE_END',
+  secondaryIdKey: 'm_secondaryID',
+  attachmentPoint0Key: 'm_attachmentPoint0',
+  shellEjectAttachment: 'shell_eject',
+} as const;
+
+const POSE_CONFIG = {
+  /** Horizontal speeds in units per second: standing below the first, only the gait from the second. */
+  moveStart: 10,
+  moveFull: 50,
+  /** Neighbouring frames further apart are a teleport, as `interpolateReplayFrame` treats them. */
+  maxStep: 512,
+  /** Held when a weapon is unknown or the hands are empty. */
+  emptyHanded: 'knife' as PoseClass,
+  magazineLifetime: 10,
+  rifleSightProfileCancel: { y: 2.5, z: 1.5 },
+  flashThreshold: 0.1,
+  airborneRiseThreshold: 140,
+  crouchThreshold: 0.5,
+  hitDirection: {
+    frontDeg: 45,
+    rearDeg: 135,
+  },
+  hitgroup: {
+    head: 1,
+    stomach: 3,
+    leftLeg: 6,
+    rightLeg: 7,
+  },
+  knife: {
+    heavyDamageThreshold: 55,
+    hurtWindowSeconds: 0.1,
+  },
+  death: {
+    observedMaxDistance: 128,
+    headImpulseStrength: 115,
+    bodyImpulseStrength: 82,
+    headImpulseUpZ: 12,
+    fallbackBackwardImpulse: -60,
+    impactDirMinLength: 0.01,
+    airborneFloorDrop: 40,
+    corpseOverlapBufferSeconds: 0.25,
+  },
+  bodyYaw: {
+    standingDeadzoneDeg: 2,
+    standingTurnThresholdDeg: 32,
+    standingFollowDegPerSec: 220,
+    movingFollowDegPerSec: 480,
+    maxLeadDeg: 55,
+  },
+  ladder: {
+    cycleDistance: 64,
+    fastSpeedThreshold: 100,
+    enterStartSeconds: -0.02,
+    enterEndSeconds: 0.10,
+    branches: ['facing_slow', 'facing_fast', 'facing_crouch', 'back_slow', 'back_fast', 'back_crouch'] as const,
+  },
+  stance: {
+    enterStartSeconds: -0.04,
+    enterEndSeconds: 0.12,
+    jumpHoldPhase: 0.82,
+  },
+  flinchMaxAgeSeconds: 1,
+  aim: {
+    maxPitchDeg: 70,
+    singleBonePitchWeight: 0.82,
+    gripPitchScale: 0.82,
+    chain: [
+      [POSE_BONES.spine0, 0.30, 0.40],
+      [POSE_BONES.spine1, 0.22, 0.25],
+      [POSE_BONES.spine2, 0.18, 0.20],
+      [POSE_BONES.spine3, 0.12, 0.15],
+      [POSE_BONES.neck0, 0.10, 0.08],
+      [POSE_BONES.head0, 0.08, 0.06],
+    ] as const satisfies readonly (readonly [string, number, number])[],
+  },
+  reload: {
+    fallbackPistolDropPhase: 0.16,
+    fallbackRifleDropPhase: 0.24,
+    defaultBoltOffsetPhase: 0.375,
+  },
+  throwCharge: {
+    lowThreshold: 0.25,
+    midThreshold: 0.75,
+  },
+} as const;
 
 interface ClassClips {
   readonly idle: PlayerClip;
@@ -95,18 +285,25 @@ interface StancedReload {
 
 // Model-space WPN displacement from native idle to ironsight_fidget in the installed clips.
 const RIFLE_SIGHT_SHIFT = {
-  8: [1.3662, 3.6318, 0.0043],
-  39: [0.0699, 5.2019, 1.1901],
+  [POSE_ITEM_IDS.aug]: [1.3662, 3.6318, 0.0043],
+  [POSE_ITEM_IDS.sg553]: [0.0699, 5.2019, 1.1901],
 } as const;
 
-function bindRifleSight(view: Map<string, NativeActionClip>, skeleton: PlayerKitSkeleton, item: 8 | 39): void {
-  for (const [branch, source] of [['ironsight_fidget', 'idle'], ['ironsight_shoot', 'shoot']] as const) {
+type SightRifleItem = keyof typeof RIFLE_SIGHT_SHIFT;
+
+function bindRifleSight(view: Map<string, NativeActionClip>, skeleton: PlayerKitSkeleton, item: SightRifleItem): void {
+  const branches = [
+    [WEAPON_CLIP_BRANCH.ironsightFidget, WEAPON_CLIP_BRANCH.idle],
+    [WEAPON_CLIP_BRANCH.ironsightShoot, WEAPON_CLIP_BRANCH.shoot],
+  ] as const;
+  for (const [branch, source] of branches) {
     const clip = view.get(source);
     if (view.has(branch) || clip === undefined || clip.additive) continue;
     // VPKT v3 currently contains the hip clips. Move the whole grip together,
     // including both arms, while retaining authored movement of weapon joints.
     const translations = clip.pose.translations.slice();
     const [x, y, z] = RIFLE_SIGHT_SHIFT[item];
+    const { y: cancelY, z: cancelZ } = POSE_CONFIG.rifleSightProfileCancel;
     const bones = skeleton.parents.length;
     for (let frame = 0; frame < clip.frames; frame++) {
       for (let bone = 0; bone < bones; bone++) {
@@ -114,8 +311,8 @@ function bindRifleSight(view: Map<string, NativeActionClip>, skeleton: PlayerKit
         const at = (frame * bones + bone) * 3;
         // Cancel the classic profile's +2.5 right and -1.5 up in eye space.
         translations[at] = translations[at]! + x;
-        translations[at + 1] = translations[at + 1]! + y + 2.5;
-        translations[at + 2] = translations[at + 2]! + z + 1.5;
+        translations[at + 1] = translations[at + 1]! + y + cancelY;
+        translations[at + 2] = translations[at + 2]! + z + cancelZ;
       }
     }
     view.set(branch, { ...clip, name: `${clip.name}#${branch}`, pose: { ...clip.pose, translations } });
@@ -132,9 +329,9 @@ export function createPoseRig(kit: NativePlayerKit): PoseRig {
   names.forEach((name, bone) => {
     const lower = name.toLowerCase();
     const parent = parents[bone]!;
-    armedFlinch[bone] = lower === 'neck_0' || lower === 'head_0' || armedFlinch[parent] === 1 ? 1 : 0;
-    inSpine[bone] = lower === 'spine_0' || inSpine[parent] === 1 ? 1 : 0;
-    upper[bone] = inSpine[bone] === 1 || lower.startsWith('wpn') || upper[parent] === 1 ? 1 : 0;
+    armedFlinch[bone] = lower === POSE_BONES.neck0 || lower === POSE_BONES.head0 || armedFlinch[parent] === 1 ? 1 : 0;
+    inSpine[bone] = lower === POSE_BONES.spine0 || inSpine[parent] === 1 ? 1 : 0;
+    upper[bone] = inSpine[bone] === 1 || lower.startsWith(POSE_BONES.wpnPrefix) || upper[parent] === 1 ? 1 : 0;
     if (upper[bone] === 1 && inSpine[bone] === 0) detachedWeaponBones.push(bone);
   });
   const classes = new Map<PoseClass, ClassClips>();
@@ -160,8 +357,7 @@ export function createPoseRig(kit: NativePlayerKit): PoseRig {
       strides: { walk: stride(walk), run: stride(run), crouch: stride(crouch) },
       takeoff: nativeActions.get(`jump_additive_start_${poseClass}`) ?? nativeActions.get('jump_additive_start'),
       land: nativeActions.get(`jump_additive_land_${poseClass}`) ?? nativeActions.get('jump_additive_land'),
-      ladder: ['facing_slow', 'facing_fast', 'facing_crouch', 'back_slow', 'back_fast', 'back_crouch']
-        .map((branch) => nativeActions.get(`ladder_${branch}_${poseClass}`)),
+      ladder: POSE_CONFIG.ladder.branches.map((branch) => nativeActions.get(`ladder_${branch}_${poseClass}`)),
     });
   }
   const actions = new Map<PoseClass, Map<ClipMotion, PlayerClip>>();
@@ -179,8 +375,8 @@ export function createPoseRig(kit: NativePlayerKit): PoseRig {
   });
   for (const [item, { fire, reload, poseClass, delta, worldActions, viewmodelActions }] of kit.weapons) {
     const world = bind(worldActions), view = bind(viewmodelActions);
-    if (item === 46) bindMolotovThrowTracks(world, view);
-    if (item === 8 || item === 39) bindRifleSight(view, kit.viewmodelSkeleton, item);
+    if (item === POSE_ITEM_IDS.molotov) bindMolotovThrowTracks(world, view);
+    if (item === POSE_ITEM_IDS.aug || item === POSE_ITEM_IDS.sg553) bindRifleSight(view, kit.viewmodelSkeleton, item);
     weaponActions.set(item, {
       fire: fire === null ? null : nativeActions.get(fire)!,
       reload: reload === null ? null : { stand: nativeActions.get(reload.stand)!, crouch: nativeActions.get(reload.crouch)! },
@@ -188,28 +384,33 @@ export function createPoseRig(kit: NativePlayerKit): PoseRig {
     });
     held.set(item, stash(poseClass, delta));
   }
-  const aimChain = ([
-    ['spine_0', 0.30, 0.40], ['spine_1', 0.22, 0.25], ['spine_2', 0.18, 0.20], ['spine_3', 0.12, 0.15],
-    ['neck_0', 0.10, 0.08], ['head_0', 0.08, 0.06],
-  ] satisfies readonly (readonly [string, number, number])[]).flatMap(([name, pitch, yaw]) => {
+  const aimChain: { bone: number; pitch: number; yaw: number }[] = POSE_CONFIG.aim.chain.flatMap(([name, pitch, yaw]) => {
     const bone = index.get(name);
     return bone === undefined ? [] : [{ bone, pitch, yaw }];
   });
   // The arms inherit the spine chain, while the neck and head track independently above it.
-  if (aimChain.length === 1) aimChain[0] = { bone: aimChain[0]!.bone, pitch: 0.82, yaw: 1 };
+  if (aimChain.length === 1) aimChain[0] = { bone: aimChain[0]!.bone, pitch: POSE_CONFIG.aim.singleBonePitchWeight, yaw: 1 };
   const bindPose = new SkeletonPose(kit.skeleton);
   bindPose.t.set(kit.skeleton.bind.translations);
   bindPose.q.set(kit.skeleton.bind.rotations);
   bindPose.s.set(kit.skeleton.bind.scales);
   bindPose.compose();
   const ragdoll = createRagdollRig(index, bindPose.wt);
-  return { kit, bones: names.length, parents, index, upper, armedFlinch, detachedWeaponBones, wpn: index.get('wpn') ?? -1, classes,
-    actions, nativeActions, weaponActions, held, empty: stash(EMPTY_HANDED, null), aimChain, ragdoll };
+  return {
+    kit, bones: names.length, parents, index, upper, armedFlinch, detachedWeaponBones,
+    wpn: index.get(POSE_BONES.wpn) ?? -1, classes, actions, nativeActions, weaponActions, held,
+    empty: stash(POSE_CONFIG.emptyHanded, null), aimChain, ragdoll,
+  };
 }
 
 function bindMolotovThrowTracks(world: Map<string, NativeActionClip>, view: ReadonlyMap<string, NativeActionClip>): void {
-  for (const [branch, stance] of [['throw_overhand', 'throw_overhand'], ['throw_underhand', 'throw_underhand'],
-    ['crouch_throw_far', 'throw_overhand'], ['crouch_throw_near', 'throw_underhand']] as const) {
+  const branches = [
+    [WEAPON_CLIP_BRANCH.throwOverhand, WEAPON_CLIP_BRANCH.throwOverhand],
+    [WEAPON_CLIP_BRANCH.throwUnderhand, WEAPON_CLIP_BRANCH.throwUnderhand],
+    [WEAPON_CLIP_BRANCH.crouchThrowFar, WEAPON_CLIP_BRANCH.throwOverhand],
+    [WEAPON_CLIP_BRANCH.crouchThrowNear, WEAPON_CLIP_BRANCH.throwUnderhand],
+  ] as const;
+  for (const [branch, stance] of branches) {
     const primary = world.get(branch);
     if (primary === undefined) continue;
     // The bottle/lighter hierarchy shares no moving joints with the HE. Use
@@ -306,9 +507,13 @@ export interface MagazineDrop {
   readonly bone: string | undefined;
 }
 
-export const MAGAZINE_LIFETIME = 10;
-const SMG_MAGAZINES = new Set([17, 23, 24, 26, 33, 34]);
-const SNIPER_MAGAZINES = new Set([9, 11, 38, 40]);
+export const MAGAZINE_LIFETIME = POSE_CONFIG.magazineLifetime;
+const SMG_MAGAZINES: ReadonlySet<number> = new Set([
+  POSE_ITEM_IDS.mac10, POSE_ITEM_IDS.mp5sd, POSE_ITEM_IDS.ump45, POSE_ITEM_IDS.bizon, POSE_ITEM_IDS.mp7, POSE_ITEM_IDS.mp9,
+]);
+const SNIPER_MAGAZINES: ReadonlySet<number> = new Set([
+  POSE_ITEM_IDS.awp, POSE_ITEM_IDS.g3sg1, POSE_ITEM_IDS.scar20, POSE_ITEM_IDS.ssg08,
+]);
 
 export interface MotionSample {
   vx: number;
@@ -356,9 +561,17 @@ export interface DeathEpisode {
 }
 interface ThrowCue { readonly tick: number; readonly item: number; readonly strength: number | null }
 interface KnifeCue { readonly tick: number; readonly item: number; readonly heavy: boolean; readonly hit: boolean; readonly back: boolean }
-const THROW_ITEMS = { flash: 43, he: 44, smoke: 45, molotov: 46, decoy: 47, incendiary: 48 };
-const isKnife = (item: number) => item === 41 || item === 42 || item === 59 || item >= 500 && item < 600;
-const isGrenade = (item: number) => item >= 43 && item <= 48;
+const THROW_ITEMS = {
+  flash: POSE_ITEM_IDS.flashbang,
+  he: POSE_ITEM_IDS.heGrenade,
+  smoke: POSE_ITEM_IDS.smokeGrenade,
+  molotov: POSE_ITEM_IDS.molotov,
+  decoy: POSE_ITEM_IDS.decoy,
+  incendiary: POSE_ITEM_IDS.incendiary,
+} as const;
+const isKnife = (item: number) => item === POSE_ITEM_IDS.knifeGold || item === POSE_ITEM_IDS.knifeCt
+  || item === POSE_ITEM_IDS.knifeT || (item >= POSE_ITEM_IDS.customKnifeMin && item < POSE_ITEM_IDS.customKnifeMax);
+const isGrenade = (item: number) => item >= POSE_ITEM_IDS.flashbang && item <= POSE_ITEM_IDS.incendiary;
 
 interface WeaponState {
   readonly tick: number;
@@ -396,18 +609,18 @@ function actionOf(player: ReplayFrameRecord['players'][number], turn: number, ri
   if (motion?.on_ladder) return 'ladder';
   if (motion?.defusing) return 'defuse';
   if (motion?.planting) return 'plant';
-  if ((motion?.flash_remaining ?? 0) > 0.1) return 'flashed';
+  if ((motion?.flash_remaining ?? 0) > POSE_CONFIG.flashThreshold) return 'flashed';
   // New replays carry the grounded flag. When the packet omitted it use only
   // a fast rise, so ordinary steps and slopes do not become jump poses.
-  if (motion?.airborne ?? rise > 140) return 'jump';
+  if (motion?.airborne ?? rise > POSE_CONFIG.airborneRiseThreshold) return 'jump';
   return turn === 0 ? null : turn > 0 ? 'turnLeft' : 'turnRight';
 }
 
 function withinStep(dx: number, dy: number, dz: number): boolean {
   // A displacement within half the radius on every axis is inside the sphere.
-  const half = MAX_STEP / 2;
+  const half = POSE_CONFIG.maxStep / 2;
   return (Math.abs(dx) <= half && Math.abs(dy) <= half && Math.abs(dz) <= half) ||
-    Math.hypot(dx, dy, dz) <= MAX_STEP;
+    Math.hypot(dx, dy, dz) <= POSE_CONFIG.maxStep;
 }
 
 function appendEvent<T>(index: Map<string, T[]>, id: string, event: T): void {
@@ -420,8 +633,8 @@ function hitDirection(victim: ReplayFrameRecord['players'][number] | undefined, 
   if (victim === undefined || attacker === undefined || victim.id === attacker.id) return 'front';
   const azimuth = Math.atan2(attacker.position[1] - victim.position[1], attacker.position[0] - victim.position[0]) * 180 / Math.PI;
   const direction = angleDelta(victim.yaw, azimuth);
-  if (Math.abs(direction) <= 45) return 'front';
-  if (Math.abs(direction) >= 135) return 'rear';
+  if (Math.abs(direction) <= POSE_CONFIG.hitDirection.frontDeg) return 'front';
+  if (Math.abs(direction) >= POSE_CONFIG.hitDirection.rearDeg) return 'rear';
   return direction > 0 ? 'left' : 'right';
 }
 
@@ -447,8 +660,9 @@ function indexCombat(
     const victim = players.get(event.victim_player_id)?.[frame];
     const attacker = hitSource(event, frame);
     const direction = hitDirection(victim, attacker);
-    const region = event.headshot || event.hitgroup === 1 ? 'head'
-      : event.hitgroup === 3 || event.hitgroup === 6 || event.hitgroup === 7 ? 'stomach' : 'chest';
+    const { hitgroup, knife } = POSE_CONFIG;
+    const region = event.headshot || event.hitgroup === hitgroup.head ? 'head'
+      : event.hitgroup === hitgroup.stomach || event.hitgroup === hitgroup.leftLeg || event.hitgroup === hitgroup.rightLeg ? 'stomach' : 'chest';
     const variant = direction === 'front' || region === 'stomach' && direction !== 'rear' ? '' : `_${direction}`;
     appendEvent(hurts, event.victim_player_id, { tick: event.tick, clip: `flinch_${region}${variant}` });
     const id = event.attacker_player_id;
@@ -460,8 +674,8 @@ function indexCombat(
     const back = direction === 'rear';
     // Secondary attack is available only for some recordings. Large damage
     // without that input is evidence of a heavy hit, including a backstab.
-    const heavy = attacker?.input?.secondary_fire === true || event.damage >= 55;
-    if (shot?.item === item && event.tick - shot.tick <= tickRate * 0.1) {
+    const heavy = attacker?.input?.secondary_fire === true || event.damage >= knife.heavyDamageThreshold;
+    if (shot?.item === item && event.tick - shot.tick <= tickRate * knife.hurtWindowSeconds) {
       cues![index] = { ...shot, heavy, hit: true, back };
     } else {
       // The current producer filters knife weapon_fire. A hurt with a
@@ -494,8 +708,9 @@ function deathEpisodes(
     const dt = (tick - frames[launchFrame]!.tick) / tickRate;
     const interpolation = moving[launchFrame] === 1 ? players[launchFrame + 1] : undefined;
     let origin: RagdollPoint = player.position;
+    const { death: deathCfg, hitgroup } = POSE_CONFIG;
     if (observed !== undefined && !observed.alive
-      && Math.hypot(observed.position[0] - x, observed.position[1] - y, observed.position[2] - z) <= 128) {
+      && Math.hypot(observed.position[0] - x, observed.position[1] - y, observed.position[2] - z) <= deathCfg.observedMaxDistance) {
       origin = observed.position;
     } else if (interpolation !== undefined) {
       const t = clamp01(dt * tickRate / (frames[launchFrame + 1]!.tick - frames[launchFrame]!.tick));
@@ -504,21 +719,22 @@ function deathEpisodes(
     }
     const ragdoll = event?.ragdoll ?? undefined;
     origin = ragdoll?.ragdoll_origin ?? ragdoll?.victim_position ?? origin;
-    const hitZone = event?.headshot || event?.hitgroup === 1 ? 'head' : event?.hitgroup === 3 ? 'stomach' : 'chest';
+    const hitZone = event?.headshot || event?.hitgroup === hitgroup.head ? 'head' : event?.hitgroup === hitgroup.stomach ? 'stomach' : 'chest';
     const attacker = event?.attacker_player_id == null ? undefined : allPlayers.get(event.attacker_player_id)?.[frame];
     const from = ragdoll?.attacker_position ?? attacker?.position ?? origin;
     const to = ragdoll?.impact_position ?? origin;
     const dx = to[0] - from[0], dy = to[1] - from[1];
     const length = Math.hypot(dx, dy);
-    const strength = hitZone === 'head' ? 115 : 82;
+    const strength = hitZone === 'head' ? deathCfg.headImpulseStrength : deathCfg.bodyImpulseStrength;
     const yaw = player.yaw * Math.PI / 180;
-    const impulse: RagdollPoint = length > 0.01 ? [strength * dx / length, strength * dy / length, hitZone === 'head' ? 12 : 0]
-      : [-60 * Math.cos(yaw), -60 * Math.sin(yaw), 0];
+    const impulse: RagdollPoint = length > deathCfg.impactDirMinLength
+      ? [strength * dx / length, strength * dy / length, hitZone === 'head' ? deathCfg.headImpulseUpZ : 0]
+      : [deathCfg.fallbackBackwardImpulse * Math.cos(yaw), deathCfg.fallbackBackwardImpulse * Math.sin(yaw), 0];
     const previous = moving[launchFrame - 1] === 1 ? players[launchFrame - 1] : undefined;
     const velocityZ = previous !== undefined && player.motion?.airborne === true
       ? (z - previous.position[2]) * tickRate / (frames[launchFrame]!.tick - frames[launchFrame - 1]!.tick) : 0;
     const floor = player.motion?.airborne !== true ? origin[2]
-      : grounded >= 0 && tick - frames[grounded]!.tick <= tickRate ? players[grounded]!.position[2] : origin[2] - 40;
+      : grounded >= 0 && tick - frames[grounded]!.tick <= tickRate ? players[grounded]!.position[2] : origin[2] - deathCfg.airborneFloorDrop;
     deaths.push({ tick, launchFrame, player, origin, groundZ: floor, hitZone, impulse, velocityZ, ragdoll });
   };
   for (let frame = 0; frame < frames.length; frame++) {
@@ -566,7 +782,7 @@ export function playerMotion(rig: PoseRig, frames: readonly ReplayFrameRecord[],
   for (let i = 1; i < count; i += 1) secondsBetween[i] = (frames[i]!.tick - frames[i - 1]!.tick) / tickRate;
   const segmentX = new Float64Array(count);
   const segmentY = new Float64Array(count);
-  const emptyClips = clipsForClass(rig, EMPTY_HANDED);
+  const emptyClips = clipsForClass(rig, POSE_CONFIG.emptyHanded);
   const combat = indexCombat(frames, samples, weaponFires, tickRate, events);
   for (const [id, players] of samples) {
     const cycles = new Float64Array(count);
@@ -594,7 +810,7 @@ export function playerMotion(rig: PoseRig, frames: readonly ReplayFrameRecord[],
       if (dx === 0 && dy === 0) continue;
       if (item !== player.weapon_item) {
         item = player.weapon_item;
-        clips = item === null ? emptyClips : clipsForClass(rig, rig.kit.weapons.get(item)?.poseClass ?? EMPTY_HANDED);
+        clips = item === null ? emptyClips : clipsForClass(rig, rig.kit.weapons.get(item)?.poseClass ?? POSE_CONFIG.emptyHanded);
       }
       const distance = Math.hypot(dx, dy);
       const duck = smoothstep(0, 1, (Math.fround(player.duck) + Math.fround(next.duck)) / 2);
@@ -633,10 +849,10 @@ export function playerMotion(rig: PoseRig, frames: readonly ReplayFrameRecord[],
       const ammo = player?.motion?.active_weapon_ammo ?? null;
       const observedSilencer = player?.motion?.silencer_on ?? null;
       const bolt = player?.motion?.needs_bolt_action === true;
-      const planting = currentItem === 49 && player?.motion?.planting === true;
+      const planting = currentItem === POSE_ITEM_IDS.c4 && player?.motion?.planting === true;
       const knife = currentItem !== null && isKnife(currentItem);
-      const firePressed = (currentItem === 57 || currentItem === 64 || knife) && player?.input?.fire === true;
-      const secondaryFire = (currentItem === 64 || knife) && player?.input?.secondary_fire === true;
+      const firePressed = (currentItem === POSE_ITEM_IDS.healthshot || currentItem === POSE_ITEM_IDS.revolver || knife) && player?.input?.fire === true;
+      const secondaryFire = (currentItem === POSE_ITEM_IDS.revolver || knife) && player?.input?.secondary_fire === true;
       const pin = player?.motion?.pin_pulled === true;
       const strength = player?.motion?.throw_strength ?? null;
       const reloading = currentItem !== null && player?.motion?.reloading === true;
@@ -675,17 +891,18 @@ export function playerMotion(rig: PoseRig, frames: readonly ReplayFrameRecord[],
       } else if (!player.alive) {
         bodyYaw[index] = bodyYaw[index - 1]!;
       } else {
+        const { standingDeadzoneDeg, standingTurnThresholdDeg, standingFollowDegPerSec, movingFollowDegPerSec, maxLeadDeg } = POSE_CONFIG.bodyYaw;
         const last = bodyYaw[index - 1]!;
         const delta = angleDelta(last, player.yaw);
-        const standing = Math.hypot(vx[index]!, vy[index]!) < MOVE_START;
+        const standing = Math.hypot(vx[index]!, vy[index]!) < POSE_CONFIG.moveStart;
         if (standing) {
-          turn = Math.abs(delta) < 2 ? 0 : Math.abs(delta) > 32 || turn !== 0 ? Math.sign(delta) : 0;
+          turn = Math.abs(delta) < standingDeadzoneDeg ? 0 : Math.abs(delta) > standingTurnThresholdDeg || turn !== 0 ? Math.sign(delta) : 0;
         } else {
           turn = 0;
         }
-        const follow = standing ? (turn === 0 ? 0 : 220) : 480;
+        const follow = standing ? (turn === 0 ? 0 : standingFollowDegPerSec) : movingFollowDegPerSec;
         const maxStep = follow * dt;
-        bodyYaw[index] = player.yaw - Math.max(-55, Math.min(55, delta - Math.max(-maxStep, Math.min(maxStep, delta))));
+        bodyYaw[index] = player.yaw - Math.max(-maxLeadDeg, Math.min(maxLeadDeg, delta - Math.max(-maxStep, Math.min(maxStep, delta))));
       }
       const rise = continuous && moving[index - 1] === 1 ? (player.position[2] - previous!.position[2]) / dt : 0;
       let action = actionOf(player, turn, rise);
@@ -754,18 +971,18 @@ export function figureMotionAt(motion: PlayerMotion, frames: readonly ReplayFram
     if (kind === 'ladder' && !dead) {
       const speed = track.ladderSpeed[index]!;
       action.speed = speed;
-      action.phase = (track.ladderDistance[index]! + speed * (tick - start) / tickRate) / 64;
+      action.phase = (track.ladderDistance[index]! + speed * (tick - start) / tickRate) / POSE_CONFIG.ladder.cycleDistance;
     }
   }
   if (kind === 'ladder' && !dead && track.moving[index] !== 1) {
     action.speed = track.ladderSpeed[index - 1] ?? 0;
-    action.phase = track.ladderDistance[index]! / 64;
+    action.phase = track.ladderDistance[index]! / POSE_CONFIG.ladder.cycleDistance;
   }
   result.death = deathCue;
   if (deathCue !== undefined) result.bodyYaw = track.bodyYaw[deathCue.launchFrame]!;
   const hurt = track.hurts[latestAtTick(track.hurts, tick)];
   const hurtAge = hurt === undefined ? Infinity : (tick - hurt.tick) / tickRate;
-  if (!dead && hurt !== undefined && hurt.tick >= track.episodeStart[index]! && hurtAge <= 1) {
+  if (!dead && hurt !== undefined && hurt.tick >= track.episodeStart[index]! && hurtAge <= POSE_CONFIG.flinchMaxAgeSeconds) {
     flinch.clip = hurt.clip;
     flinch.age = hurtAge;
     result.flinch = flinch;
@@ -802,8 +1019,10 @@ export function weaponMotionAt(
   }
   const knife = knifeSince(track, state, tick);
   if (knife !== undefined) {
-    const key = knife.heavy ? knife.back ? 'backstab' : 'frontstab' : 'frontswing';
-    const crouch = duck >= 0.5 && knife.heavy ? clips.world.get(knife.back ? 'backstab_crouching' : 'frontstab_crouching') : undefined;
+    const key = knife.heavy ? knife.back ? WEAPON_CLIP_BRANCH.backstab : WEAPON_CLIP_BRANCH.frontstab : WEAPON_CLIP_BRANCH.frontswing;
+    const crouch = duck >= POSE_CONFIG.crouchThreshold && knife.heavy
+      ? clips.world.get(knife.back ? WEAPON_CLIP_BRANCH.backstabCrouching : WEAPON_CLIP_BRANCH.frontstabCrouching)
+      : undefined;
     return nativeSample(out, crouch ?? clips.world.get(key), knife.tick, tick, tickRate);
   }
   const fireIndex = latestAtTick(track.weaponFires, tick);
@@ -811,7 +1030,7 @@ export function weaponMotionAt(
   const fire = matchesShot(latestFire, state) ? latestFire : undefined;
   if (fire !== undefined && fire.tick >= (state.silencerStart ?? -Infinity)) {
     const age = (tick - fire.tick) / tickRate;
-    if (item === 2) {
+    if (item === POSE_ITEM_IDS.dualBerettas) {
       const branch = eliteBranch(track, state, fireIndex, isLastRound(track, fire));
       const elite = worldOrWeapon(out, clips, branch, fire.tick, tick, tickRate);
       if (elite !== null) return elite;
@@ -819,7 +1038,7 @@ export function weaponMotionAt(
     if (clips.fire !== null && age <= clips.fire.duration) return weaponSample(out, 'fire', age);
   }
   if (state.boltStart !== null) {
-    const dedicated = clips.world.get('bolt_action');
+    const dedicated = clips.world.get(WEAPON_CLIP_BRANCH.boltAction);
     const cycle = dedicated ?? clips.fire;
     if (cycle !== null && (fire === undefined || fire.tick + (clips.fire?.duration ?? 0) * tickRate < state.boltStart)) {
       const bolt = nativeSample(out, cycle, state.boltStart - (dedicated === undefined ? boltOffset(cycle) * tickRate : 0), tick, tickRate);
@@ -827,7 +1046,7 @@ export function weaponMotionAt(
     }
   }
   if (isGrenade(item) && state.pinStart !== null) {
-    return nativeSample(out, stancedClip(clips.world, 'pullpin', 'pullpin_crouch', duck),
+    return nativeSample(out, stancedClip(clips.world, WEAPON_CLIP_BRANCH.pullpin, WEAPON_CLIP_BRANCH.pullpinCrouch, duck),
       state.pinStart, tick, tickRate, Infinity, true);
   }
   if (state.reloadStart !== null && fire === undefined) {
@@ -840,14 +1059,21 @@ export function weaponMotionAt(
     }
   }
   if (state.silencerStart !== null && (fire === undefined || fire.tick < state.silencerStart)) {
-    const toggle = worldOrWeapon(out, clips, state.silencer ? 'silencer_attach' : 'silencer_detach', state.silencerStart, tick, tickRate);
+    const toggle = worldOrWeapon(
+      out,
+      clips,
+      state.silencer ? WEAPON_CLIP_BRANCH.silencerAttach : WEAPON_CLIP_BRANCH.silencerDetach,
+      state.silencerStart,
+      tick,
+      tickRate,
+    );
     if (toggle !== null) return toggle;
   }
   if (state.drawStart !== null && fire === undefined) {
-    const draw = nativeSample(out, stancedClip(clips.world, 'draw', 'draw_crouch', duck), state.drawStart, tick, tickRate);
+    const draw = nativeSample(out, stancedClip(clips.world, WEAPON_CLIP_BRANCH.draw, WEAPON_CLIP_BRANCH.drawCrouch, duck), state.drawStart, tick, tickRate);
     if (draw !== null) return draw;
   }
-  return state.ammo === 0 ? worldOrWeapon(out, clips, 'idle_slide_back', state.tick, tick, tickRate, true) : null;
+  return state.ammo === 0 ? worldOrWeapon(out, clips, WEAPON_CLIP_BRANCH.idleSlideBack, state.tick, tick, tickRate, true) : null;
 }
 
 function worldOrWeapon(out: WeaponActionSample, actions: WeaponActions, branch: string, start: number, tick: number,
@@ -889,17 +1115,20 @@ function eliteBranch(track: PlayerTrack, state: WeaponState, fireIndex: number, 
   return `shoot_${side}${lastRound ? 'last' : ''}`;
 }
 
-const SHOTGUNS_WITH_STAGED_RELOAD = new Set([25, 29, 35]);
+const SHOTGUNS_WITH_STAGED_RELOAD: ReadonlySet<number> = new Set([
+  POSE_ITEM_IDS.xm1014, POSE_ITEM_IDS.sawedOff, POSE_ITEM_IDS.nova,
+]);
 
 function viewReloadClip(clips: WeaponActions['view'], state: WeaponState): NativeActionClip | undefined {
-  return (state.reloadEmpty ? clips.get('reload_empty') : undefined)
-    ?? (state.silencer === true ? clips.get('reload_silent') : undefined) ?? clips.get('reload');
+  return (state.reloadEmpty ? clips.get(WEAPON_CLIP_BRANCH.reloadEmpty) : undefined)
+    ?? (state.silencer === true ? clips.get(WEAPON_CLIP_BRANCH.reloadSilent) : undefined)
+    ?? clips.get(WEAPON_CLIP_BRANCH.reload);
 }
 
 function worldReload(actions: WeaponActions, state: WeaponState): StancedReload | null {
-  const stand = state.reloadEmpty ? actions.world.get('reload_empty') : undefined;
+  const stand = state.reloadEmpty ? actions.world.get(WEAPON_CLIP_BRANCH.reloadEmpty) : undefined;
   if (stand === undefined) return actions.reload;
-  return { stand, crouch: actions.world.get('reload_empty_crouch') ?? stand };
+  return { stand, crouch: actions.world.get(WEAPON_CLIP_BRANCH.reloadEmptyCrouch) ?? stand };
 }
 
 function magazineDrops(rig: PoseRig, track: Pick<PlayerTrack, 'weaponStates' | 'weaponFires' | 'deaths'>,
@@ -908,29 +1137,33 @@ function magazineDrops(rig: PoseRig, track: Pick<PlayerTrack, 'weaponStates' | '
   const drops: MagazineDrop[] = [];
   for (const [index, state] of track.weaponStates.entries()) {
     const { item, tick } = state;
-    if (state.reloadStart !== tick || item === null || item === 64 || SHOTGUNS_WITH_STAGED_RELOAD.has(item)) continue;
+    if (state.reloadStart !== tick || item === null || item === POSE_ITEM_IDS.revolver || SHOTGUNS_WITH_STAGED_RELOAD.has(item)) continue;
     const actions = rig.weaponActions.get(item);
     if (actions === undefined) continue;
-    const crouched = (players[frameIndexAtTick(frames, tick)]?.duck ?? 0) >= 0.5;
+    const crouched = (players[frameIndexAtTick(frames, tick)]?.duck ?? 0) >= POSE_CONFIG.crouchThreshold;
     const reload = worldReload(actions, state);
     const world = crouched ? reload?.crouch : reload?.stand;
     const view = viewReloadClip(actions.view, state);
-    const worldEvent = world?.events.find((event) => event.name === 'WPN_DROP_MAG');
-    const viewEvent = view?.events.find((event) => event.name === 'WPN_DROP_MAG');
+    const worldEvent = world?.events.find((event) => event.name === CLIP_EVENT_NAME.dropMag);
+    const viewEvent = view?.events.find((event) => event.name === CLIP_EVENT_NAME.dropMag);
     const clip = worldEvent !== undefined ? world : viewEvent !== undefined ? view : world ?? view;
     if (clip === undefined) continue;
     const event = worldEvent ?? viewEvent;
-    const kind = item === 14 || item === 28 ? 'box' : item === 19 ? 'p90'
-      : SNIPER_MAGAZINES.has(item) ? 'sniper' : SMG_MAGAZINES.has(item) ? 'smg'
-        : rig.kit.weapons.get(item)?.poseClass === 'pistol' ? 'pistol' : 'rifle';
-    const insert = clip.events.find((marker) => marker.name === 'WPN_RELOAD_ADD_AMMO');
-    const phase = event?.start ?? (insert === undefined ? kind === 'pistol' ? 0.16 : 0.24 : insert.start * 0.5);
+    const kind = item === POSE_ITEM_IDS.m249 || item === POSE_ITEM_IDS.negev ? 'box'
+      : item === POSE_ITEM_IDS.p90 ? 'p90'
+        : SNIPER_MAGAZINES.has(item) ? 'sniper'
+          : SMG_MAGAZINES.has(item) ? 'smg'
+            : rig.kit.weapons.get(item)?.poseClass === 'pistol' ? 'pistol' : 'rifle';
+    const insert = clip.events.find((marker) => marker.name === CLIP_EVENT_NAME.addAmmo);
+    const phase = event?.start ?? (insert === undefined
+      ? (kind === 'pistol' ? POSE_CONFIG.reload.fallbackPistolDropPhase : POSE_CONFIG.reload.fallbackRifleDropPhase)
+      : insert.start * 0.5);
     const releaseTick = tick + phase * clip.duration * tickRate;
     const shotIndex = latestAtTick(track.weaponFires, tick);
     const deathIndex = latestAtTick(track.deaths, tick);
     if (matchesShot(track.weaponFires[shotIndex], state) || track.deaths[deathIndex]?.tick === tick
       || releaseTick >= Math.min(reloadEnd(track, state, index, shotIndex), track.deaths[deathIndex + 1]?.tick ?? Infinity)) continue;
-    drops.push({ tick: releaseTick, item, kind, bone: event?.strings['m_secondaryID'] });
+    drops.push({ tick: releaseTick, item, kind, bone: event?.strings[CLIP_EVENT_NAME.secondaryIdKey] });
   }
   return drops;
 }
@@ -946,16 +1179,18 @@ function viewmodelReload(clips: WeaponActions['view'], track: PlayerTrack, state
   const generic = viewReloadClip(clips, state);
   if (generic !== undefined && !SHOTGUNS_WITH_STAGED_RELOAD.has(state.item!)) return { clip: generic, age: elapsed };
 
-  const intro = clips.get('reload_start'), loop = clips.get('reload_loop'), outro = clips.get('reload_end');
+  const intro = clips.get(WEAPON_CLIP_BRANCH.reloadStart);
+  const loop = clips.get(WEAPON_CLIP_BRANCH.reloadLoop);
+  const outro = clips.get(WEAPON_CLIP_BRANCH.reloadEnd);
   const marker = (name: string) => generic?.events.find((event) => event.name === name)?.start;
-  const loopPhase = marker('WPN_RELOAD_LOOP') ?? marker('WPN_RELOAD_MAX_LOOP');
-  const outroPhase = marker('WPN_RELOAD_OUTRO');
+  const loopPhase = marker(CLIP_EVENT_NAME.reloadLoop) ?? marker(CLIP_EVENT_NAME.reloadMaxLoop);
+  const outroPhase = marker(CLIP_EVENT_NAME.reloadOutro);
   const embedded = generic !== undefined && loopPhase !== undefined && outroPhase !== undefined && loopPhase < outroPhase;
   if (loop === undefined && !embedded) return { clip: generic, age: elapsed };
   const introDuration = intro?.duration ?? (embedded ? loopPhase * generic.duration : 0);
   const loopStart = loop !== undefined || !embedded ? 0 : loopPhase * generic.duration;
   const loopEnd = loop?.duration ?? (embedded
-    ? (generic.events.find((event) => event.name === 'WPN_RELOAD_STAGE_END' && event.start > loopPhase)?.start ?? outroPhase) * generic.duration
+    ? (generic.events.find((event) => event.name === CLIP_EVENT_NAME.reloadStageEnd && event.start > loopPhase)?.start ?? outroPhase) * generic.duration
     : 0);
   const outroStart = outro !== undefined || !embedded ? 0 : outroPhase * generic.duration;
   const outroDuration = outro?.duration ?? (embedded ? generic.duration - outroStart : 0);
@@ -984,14 +1219,15 @@ function viewmodelReload(clips: WeaponActions['view'], track: PlayerTrack, state
   // An ammo increment is an observed shell insertion. Align its recorded edge
   // with the authored add-ammo marker and loop the insertion while reloading.
   let phase = elapsed - introDuration;
-  const insertion = (loop ?? generic)?.events.find((event) => event.name === 'WPN_RELOAD_ADD_AMMO');
+  const insertion = (loop ?? generic)?.events.find((event) => event.name === CLIP_EVENT_NAME.addAmmo);
   if (insertion !== undefined && Number.isFinite(sampledInsert)) {
     phase = (tick - sampledInsert) / tickRate + insertion.start * (loop ?? generic)!.duration - loopStart;
   }
   return { clip: loop ?? generic, age: loopStart + (loopEnd > loopStart ? Math.max(0, phase) % (loopEnd - loopStart) : 0) };
 }
 
-const boltOffset = (clip: NativeActionClip) => clip.duration * (clip.events.find(isShellEvent)?.start ?? 0.375);
+const boltOffset = (clip: NativeActionClip) =>
+  clip.duration * (clip.events.find(isShellEvent)?.start ?? POSE_CONFIG.reload.defaultBoltOffsetPhase);
 
 function throwSince(track: PlayerTrack, state: WeaponState, tick: number): ThrowCue | undefined {
   const thrown = track.throws[latestAtTick(track.throws, tick)];
@@ -1008,13 +1244,13 @@ function knifeSince(track: PlayerTrack, state: WeaponState, tick: number): Knife
 }
 
 function throwBranch(strength: number | null, duck: number): string {
-  const weak = strength !== null && strength < 0.5;
-  if (duck >= 0.5) return weak ? 'crouch_throw_near' : 'crouch_throw_far';
-  return weak ? 'throw_underhand' : 'throw_overhand';
+  const weak = strength !== null && strength < POSE_CONFIG.crouchThreshold;
+  if (duck >= POSE_CONFIG.crouchThreshold) return weak ? WEAPON_CLIP_BRANCH.crouchThrowNear : WEAPON_CLIP_BRANCH.crouchThrowFar;
+  return weak ? WEAPON_CLIP_BRANCH.throwUnderhand : WEAPON_CLIP_BRANCH.throwOverhand;
 }
 
 function stancedClip(clips: ReadonlyMap<string, NativeActionClip>, standing: string, crouching: string, duck: number) {
-  return (duck >= 0.5 ? clips.get(crouching) : undefined) ?? clips.get(standing);
+  return (duck >= POSE_CONFIG.crouchThreshold ? clips.get(crouching) : undefined) ?? clips.get(standing);
 }
 
 function nativeSample(out: WeaponActionSample, clip: NativeActionClip | undefined, start: number, tick: number, tickRate: number,
@@ -1048,16 +1284,17 @@ export function viewmodelMotionAt(rig: PoseRig, motion: PlayerMotion, player: Re
   const item = player.weapon_item;
   const clips = item === null ? undefined : rig.weaponActions.get(item)?.view;
   const track = motion.get(player.id);
-  out.idle = clips?.get('idle') ?? null;
+  out.idle = clips?.get(WEAPON_CLIP_BRANCH.idle) ?? null;
   out.clip = out.idle;
   out.age = out.idleAge = 0;
   if (clips === undefined || track === undefined || item === null || !player.alive) return;
   const index = latestAtTick(track.weaponStates, tick);
   const state = track.weaponStates[index];
   if (state?.item !== item) return;
-  const sight = (item === 8 || item === 39) && (player.motion?.scoped === true || (player.motion?.zoom_level ?? 0) > 0);
-  if (sight) out.idle = clips.get('ironsight_fidget') ?? out.idle;
-  else if (state.ammo === 0) out.idle = clips.get('idle_slide_back') ?? out.idle;
+  const sight = (item === POSE_ITEM_IDS.aug || item === POSE_ITEM_IDS.sg553)
+    && (player.motion?.scoped === true || (player.motion?.zoom_level ?? 0) > 0);
+  if (sight) out.idle = clips.get(WEAPON_CLIP_BRANCH.ironsightFidget) ?? out.idle;
+  else if (state.ammo === 0) out.idle = clips.get(WEAPON_CLIP_BRANCH.idleSlideBack) ?? out.idle;
   out.clip = out.idle;
   if (!sight && out.idle !== null && out.idle.duration > 0) {
     out.idleAge = ((tick - (state.drawStart ?? state.fireSince)) / tickRate) % out.idle.duration;
@@ -1072,66 +1309,75 @@ export function viewmodelMotionAt(rig: PoseRig, motion: PlayerMotion, player: Re
   let clip: NativeActionClip | undefined;
   let age = 0;
   if (state.plantStart !== null) {
-    clip = clips.get('plant');
+    clip = clips.get(WEAPON_CLIP_BRANCH.plant);
     age = Math.min((tick - state.plantStart) / tickRate, clip?.duration ?? 0);
   } else if (thrown !== undefined) {
     clip = clips.get(throwBranch(thrown.strength ?? state.strength, 0));
     age = (tick - thrown.tick) / tickRate;
   } else if (state.pinStart !== null) {
-    clip = clips.get('pullpin');
+    clip = clips.get(WEAPON_CLIP_BRANCH.pullpin);
     age = (tick - state.pinStart) / tickRate;
     if (age >= (clip?.duration ?? 0)) {
       const strength = state.strength ?? 1;
-      const charge = clips.get(strength < 0.25 ? 'throwcharge_low' : strength < 0.75 ? 'throwcharge_mid' : 'throwcharge_high');
+      const { lowThreshold, midThreshold } = POSE_CONFIG.throwCharge;
+      const chargeBranch = strength < lowThreshold
+        ? WEAPON_CLIP_BRANCH.throwChargeLow
+        : strength < midThreshold ? WEAPON_CLIP_BRANCH.throwChargeMid : WEAPON_CLIP_BRANCH.throwChargeHigh;
+      const charge = clips.get(chargeBranch);
       age = charge === undefined ? clip?.duration ?? 0 : Math.min(charge.duration, age - (clip?.duration ?? 0));
       clip = charge ?? clip;
     }
   } else if (knife !== undefined) {
-    clip = knife.back && knife.heavy ? clips.get('heavy_backstab') : undefined;
-    clip ??= clips.get(knife.heavy ? knife.hit ? 'heavy_hit' : 'heavy_miss' : knife.hit ? 'light_hit' : 'light_miss');
-    clip ??= (knife.heavy ? clips.get('shoot_alt') : undefined) ?? clips.get('shoot');
+    clip = knife.back && knife.heavy ? clips.get(WEAPON_CLIP_BRANCH.heavyBackstab) : undefined;
+    clip ??= clips.get(
+      knife.heavy
+        ? (knife.hit ? WEAPON_CLIP_BRANCH.heavyHit : WEAPON_CLIP_BRANCH.heavyMiss)
+        : (knife.hit ? WEAPON_CLIP_BRANCH.lightHit : WEAPON_CLIP_BRANCH.lightMiss),
+    );
+    clip ??= (knife.heavy ? clips.get(WEAPON_CLIP_BRANCH.shootAlt) : undefined) ?? clips.get(WEAPON_CLIP_BRANCH.shoot);
     age = (tick - knife.tick) / tickRate;
   } else if (shot !== undefined && shot.tick >= (state.silencerStart ?? -Infinity)) {
     const lastRound = isLastRound(track, shot);
-    if (item === 2) {
+    if (item === POSE_ITEM_IDS.dualBerettas) {
       const branch = eliteBranch(track, state, fireIndex, lastRound);
       clip = clips.get(branch) ?? clips.get(branch.replace(/last$/, ''));
     }
     const firingState = track.weaponStates[latestAtTick(track.weaponStates, shot.tick)];
-    if (firingState?.secondaryFire) clip ??= clips.get('shoot_alt');
-    if (item === 57) clip ??= clips.get('inject');
-    if (sight) clip ??= clips.get('ironsight_shoot');
-    clip ??= (lastRound ? clips.get('shoot_empty') : undefined) ?? clips.get('shoot');
+    if (firingState?.secondaryFire) clip ??= clips.get(WEAPON_CLIP_BRANCH.shootAlt);
+    if (item === POSE_ITEM_IDS.healthshot) clip ??= clips.get(WEAPON_CLIP_BRANCH.inject);
+    if (sight) clip ??= clips.get(WEAPON_CLIP_BRANCH.ironsightShoot);
+    clip ??= (lastRound ? clips.get(WEAPON_CLIP_BRANCH.shootEmpty) : undefined) ?? clips.get(WEAPON_CLIP_BRANCH.shoot);
     age = shotAge;
   } else if (state.reloadStart !== null) {
     ({ clip, age } = viewmodelReload(clips, track, state, index, fireIndex, tick, tickRate));
   } else if (state.silencerStart !== null) {
-    clip = clips.get(state.silencer ? 'silencer_attach' : 'silencer_detach');
+    clip = clips.get(state.silencer ? WEAPON_CLIP_BRANCH.silencerAttach : WEAPON_CLIP_BRANCH.silencerDetach);
     age = (tick - state.silencerStart) / tickRate;
   }
-  if ((clip === undefined || age > clip.duration) && (item === 57 || item === 64 && state.firePressed)
+  if ((clip === undefined || age > clip.duration) && (item === POSE_ITEM_IDS.healthshot || item === POSE_ITEM_IDS.revolver && state.firePressed)
     && state.fireStart !== null && (shot === undefined || shot.tick < state.fireStart)
     && state.reloadStart === null) {
-    clip = clips.get(item === 57 ? 'inject' : 'prepare_shoot');
+    clip = clips.get(item === POSE_ITEM_IDS.healthshot ? WEAPON_CLIP_BRANCH.inject : WEAPON_CLIP_BRANCH.prepareShoot);
     age = (tick - state.fireStart) / tickRate;
   }
   if (state.boltStart !== null && (shot === undefined || shotAge > (clip?.duration ?? 0))) {
     // The native AWP fire clip contains the bolt cycle. Seed it at the
     // authored ejection window if the recording opens with a pending bolt.
-    const bolt = clips.get('shoot');
+    const bolt = clips.get(WEAPON_CLIP_BRANCH.shoot);
     clip = bolt;
     age = (tick - state.boltStart) / tickRate + (bolt === undefined ? 0 : boltOffset(bolt));
   }
   if ((clip === undefined || age > clip.duration) && state.drawStart !== null
     && (shot === undefined || shot.tick < state.drawStart) && state.reloadStart === null && state.silencerStart === null) {
-    clip = clips.get('draw');
+    clip = clips.get(WEAPON_CLIP_BRANCH.draw);
     age = (tick - state.drawStart) / tickRate;
   }
   if (clip !== undefined && age <= clip.duration) { out.clip = clip; out.age = age; }
 }
 
 function isShellEvent(event: PlayerPoseTrack['events'][number]): boolean {
-  return event.strings['m_attachmentPoint0'] === 'shell_eject' || event.name.toLowerCase().includes('shell');
+  return event.strings[CLIP_EVENT_NAME.attachmentPoint0Key] === CLIP_EVENT_NAME.shellEjectAttachment
+    || event.name.toLowerCase().includes('shell');
 }
 
 function latestAtTick(entries: readonly { readonly tick: number }[], tick: number): number {
@@ -1241,22 +1487,22 @@ export interface CorpsePose {
 
 type AimBone = readonly [string, string];
 const nodeDirections: Readonly<Record<string, { primary: AimBone; lateral?: AimBone; carrier?: string }>> = {
-  pelvis: { primary: ['pelvis', 'spine_2'], lateral: ['leg_upper_r', 'leg_upper_l'] },
-  spine_2: { primary: ['spine_2', 'neck_0'], lateral: ['arm_upper_r', 'arm_upper_l'] },
-  neck_0: { primary: ['neck_0', 'head_0'], lateral: ['arm_upper_r', 'arm_upper_l'] },
-  head_0: { primary: ['neck_0', 'head_0'], carrier: 'neck_0' },
-  arm_upper_l: { primary: ['arm_upper_l', 'arm_lower_l'], carrier: 'spine_2' },
-  arm_lower_l: { primary: ['arm_lower_l', 'hand_l'], carrier: 'arm_upper_l' },
-  hand_l: { primary: ['arm_lower_l', 'hand_l'], carrier: 'arm_lower_l' },
-  arm_upper_r: { primary: ['arm_upper_r', 'arm_lower_r'], carrier: 'spine_2' },
-  arm_lower_r: { primary: ['arm_lower_r', 'hand_r'], carrier: 'arm_upper_r' },
-  hand_r: { primary: ['arm_lower_r', 'hand_r'], carrier: 'arm_lower_r' },
-  leg_upper_l: { primary: ['leg_upper_l', 'leg_lower_l'], carrier: 'pelvis' },
-  leg_lower_l: { primary: ['leg_lower_l', 'ankle_l'], carrier: 'leg_upper_l' },
-  ankle_l: { primary: ['leg_lower_l', 'ankle_l'], carrier: 'leg_lower_l' },
-  leg_upper_r: { primary: ['leg_upper_r', 'leg_lower_r'], carrier: 'pelvis' },
-  leg_lower_r: { primary: ['leg_lower_r', 'ankle_r'], carrier: 'leg_upper_r' },
-  ankle_r: { primary: ['leg_lower_r', 'ankle_r'], carrier: 'leg_lower_r' },
+  [POSE_BONES.pelvis]: { primary: [POSE_BONES.pelvis, POSE_BONES.spine2], lateral: [POSE_BONES.legUpperR, POSE_BONES.legUpperL] },
+  [POSE_BONES.spine2]: { primary: [POSE_BONES.spine2, POSE_BONES.neck0], lateral: [POSE_BONES.armUpperR, POSE_BONES.armUpperL] },
+  [POSE_BONES.neck0]: { primary: [POSE_BONES.neck0, POSE_BONES.head0], lateral: [POSE_BONES.armUpperR, POSE_BONES.armUpperL] },
+  [POSE_BONES.head0]: { primary: [POSE_BONES.neck0, POSE_BONES.head0], carrier: POSE_BONES.neck0 },
+  [POSE_BONES.armUpperL]: { primary: [POSE_BONES.armUpperL, POSE_BONES.armLowerL], carrier: POSE_BONES.spine2 },
+  [POSE_BONES.armLowerL]: { primary: [POSE_BONES.armLowerL, POSE_BONES.handL], carrier: POSE_BONES.armUpperL },
+  [POSE_BONES.handL]: { primary: [POSE_BONES.armLowerL, POSE_BONES.handL], carrier: POSE_BONES.armLowerL },
+  [POSE_BONES.armUpperR]: { primary: [POSE_BONES.armUpperR, POSE_BONES.armLowerR], carrier: POSE_BONES.spine2 },
+  [POSE_BONES.armLowerR]: { primary: [POSE_BONES.armLowerR, POSE_BONES.handR], carrier: POSE_BONES.armUpperR },
+  [POSE_BONES.handR]: { primary: [POSE_BONES.armLowerR, POSE_BONES.handR], carrier: POSE_BONES.armLowerR },
+  [POSE_BONES.legUpperL]: { primary: [POSE_BONES.legUpperL, POSE_BONES.legLowerL], carrier: POSE_BONES.pelvis },
+  [POSE_BONES.legLowerL]: { primary: [POSE_BONES.legLowerL, POSE_BONES.ankleL], carrier: POSE_BONES.legUpperL },
+  [POSE_BONES.ankleL]: { primary: [POSE_BONES.legLowerL, POSE_BONES.ankleL], carrier: POSE_BONES.legLowerL },
+  [POSE_BONES.legUpperR]: { primary: [POSE_BONES.legUpperR, POSE_BONES.legLowerR], carrier: POSE_BONES.pelvis },
+  [POSE_BONES.legLowerR]: { primary: [POSE_BONES.legLowerR, POSE_BONES.ankleR], carrier: POSE_BONES.legUpperR },
+  [POSE_BONES.ankleR]: { primary: [POSE_BONES.legLowerR, POSE_BONES.ankleR], carrier: POSE_BONES.legLowerR },
 };
 
 /** Called once per indexed death, with the last live pose and any recorded ragdoll overrides. */
@@ -1288,11 +1534,13 @@ export function prepareCorpsePose(rig: PoseRig, input: PoseInput, groundZ: numbe
   const force = evidence?.ragdoll_force;
   const directionOnly = evidence?.force_is_direction === true;
   const forceBone = resolveForceBone(rig.ragdoll, launch, world, evidence) ?? input.forceBone;
+  const { death: deathCfg } = POSE_CONFIG;
   const trajectory = simulateRagdoll(rig.ragdoll, {
     positions: world, yaw, groundZ, hitZone, surface, clock, settledCorpses, forceBone,
     velocity: evidence?.ragdoll_velocity ?? input.ragdollVelocity ?? [input.motion.vx, input.motion.vy, 0],
-    impulse: force == null ? input.ragdollImpulse ?? [-60 * c, -60 * s, 0]
-      : ragdollImpact(force, directionOnly, hitZone === 'head' ? 115 : 82),
+    impulse: force == null
+      ? input.ragdollImpulse ?? [deathCfg.fallbackBackwardImpulse * c, deathCfg.fallbackBackwardImpulse * s, 0]
+      : ragdollImpact(force, directionOnly, hitZone === 'head' ? deathCfg.headImpulseStrength : deathCfg.bodyImpulseStrength),
     nativeImpact: force != null && !directionOnly,
   });
   return { origin, yaw, launch, skin: { launchPoints, drives, driven, trajectory } };
@@ -1322,7 +1570,10 @@ export function settledCorpse(pose: CorpsePose, launchDelay: number): SettledCor
   sampleRagdoll(pose.skin.trajectory, RAGDOLL_SECONDS, points);
   // Nearly simultaneous deaths still need time to resolve overlap before
   // reaching the last baked frame, even if one reaches the settle cap.
-  return { points, activeAfter: Math.min(pose.skin.trajectory.settledAt - launchDelay, RAGDOLL_SECONDS - 0.25) };
+  return {
+    points,
+    activeAfter: Math.min(pose.skin.trajectory.settledAt - launchDelay, RAGDOLL_SECONDS - POSE_CONFIG.death.corpseOverlapBufferSeconds),
+  };
 }
 
 const difference = (p: ArrayLike<number>, [from, to]: Drives): Vec =>
@@ -1388,7 +1639,7 @@ function poseCorpse(buffers: PoseBuffers, corpse: CorpsePose, age: number): void
     turns[i] = turn;
     multiplyQuaternion(...turn, ...readQuat(launch.wq, bone * 4), wq, bone * 4);
   }
-  const hand = rig.index.get('hand_r')!;
+  const hand = rig.index.get(POSE_BONES.handR)!;
   const delta = readQuat(wq, hand * 4);
   multiplyQuaternion(...delta, ...invert(readQuat(launch.wq, hand * 4)), delta, 0);
   const [hx, hy, hz] = readVec(wt, hand * 3), [lx, ly, lz] = readVec(launch.wt, hand * 3);
@@ -1693,7 +1944,7 @@ export function posePlayer(buffers: PoseBuffers, input: PoseInput): void {
   const duck = smoothstep(0, 1, input.duck);
   const { vx, vy, cycles } = input.motion;
   const speed = Math.hypot(vx, vy);
-  const moving = smoothstep(MOVE_START, MOVE_FULL, speed);
+  const moving = smoothstep(POSE_CONFIG.moveStart, POSE_CONFIG.moveFull, speed);
   const running = runningWeight(clips, speed);
   const actionCover = layerAction(buffers, clips, input.action ?? null, poseClass, duck);
   const base = 1 - actionCover;
@@ -1746,9 +1997,11 @@ function applyLocalClip(buffers: PoseBuffers, clip: NativeActionClip | undefined
   mergePose(buffers, buffers.weapon, weight, clip.additive, mask);
 }
 
-const CROUCHED_ACTIONS = {
-  jump: 'jumpCrouch', plant: 'plantCrouch', defuse: 'defuseCrouch',
-} as const;
+const CROUCHED_ACTIONS: Readonly<Partial<Record<Action, ClipMotion>>> = {
+  jump: 'jumpCrouch',
+  plant: 'plantCrouch',
+  defuse: 'defuseCrouch',
+};
 
 function layerAction(buffers: PoseBuffers, clips: ClassClips, action: ActionSample | null, poseClass: PoseClass, duck: number): number {
   if (action === null) return 0;
@@ -1757,22 +2010,23 @@ function layerAction(buffers: PoseBuffers, clips: ClassClips, action: ActionSamp
   // replaces the two-handed grip. Keep the weapon stance and its actions.
   if (kind === 'land' || kind === 'death' || kind === 'flashed') return 0;
   if (kind === 'ladder') {
+    const { fastSpeedThreshold, enterStartSeconds, enterEndSeconds } = POSE_CONFIG.ladder;
     const speed = action.speed ?? 0;
-    const branch = duck > 0.5 ? 2 : Math.abs(speed) > 100 ? 1 : 0;
+    const branch = duck > POSE_CONFIG.crouchThreshold ? 2 : Math.abs(speed) > fastSpeedThreshold ? 1 : 0;
     const clip = clips.ladder[branch + (speed < 0 ? 3 : 0)] ?? clips.ladder[branch] ?? clips.ladder[0];
     if (clip === undefined) return 0;
     const cycles = action.phase ?? 0;
-    const enter = smoothstep(-0.02, 0.10, age);
+    const enter = smoothstep(enterStartSeconds, enterEndSeconds, age);
     accumulate(buffers, clip.pose, (cycles - Math.floor(cycles)) * (clip.frames - 1), enter);
     return enter;
   }
   const own = buffers.rig.actions.get(poseClass);
-  const shared = buffers.rig.actions.get('knife');
+  const shared = buffers.rig.actions.get(POSE_CONFIG.emptyHanded);
   const standing = own?.get(kind) ?? shared?.get(kind);
-  const crouchedKind = CROUCHED_ACTIONS[kind as keyof typeof CROUCHED_ACTIONS];
+  const crouchedKind = CROUCHED_ACTIONS[kind];
   const crouching = crouchedKind === undefined ? undefined : own?.get(crouchedKind) ?? shared?.get(crouchedKind);
   if (standing === undefined && crouching === undefined) return 0;
-  const enter = smoothstep(-0.04, 0.12, age);
+  const enter = smoothstep(POSE_CONFIG.stance.enterStartSeconds, POSE_CONFIG.stance.enterEndSeconds, age);
   const share = standing === undefined ? 1 : crouching === undefined ? 0 : duck;
   if (standing !== undefined) accumulateStance(buffers, standing, kind, age, (1 - share) * enter);
   if (crouching !== undefined) accumulateStance(buffers, crouching, kind, age, share * enter);
@@ -1782,7 +2036,7 @@ function layerAction(buffers: PoseBuffers, clips: ClassClips, action: ActionSamp
 function accumulateStance(buffers: PoseBuffers, clip: PlayerClip | NativeActionClip, kind: Action, age: number, weight: number): void {
   // Defuse loops, while the airborne pose holds before the clip's endpoint.
   const phase = clip.duration > 0 ? age / clip.duration : 0;
-  const time = kind === 'defuse' ? phase % 1 : Math.min(phase, kind === 'jump' ? 0.82 : 1);
+  const time = kind === 'defuse' ? phase % 1 : Math.min(phase, kind === 'jump' ? POSE_CONFIG.stance.jumpHoldPhase : 1);
   accumulate(buffers, clip.pose, time * (clip.pose.frames - 1), weight);
 }
 
@@ -1791,9 +2045,10 @@ function aim(buffers: PoseBuffers, pitch: number, yaw: number): void {
   const { rig, wq, wt } = buffers;
   const spine = rig.aimChain[0]?.bone;
   if (spine === undefined || (pitch === 0 && yaw === 0)) return;
+  const { maxPitchDeg, gripPitchScale } = POSE_CONFIG.aim;
   const radians = Math.PI / 180;
   // Positive game pitch points toward the ground; the body's forward axis is +X.
-  const down = Math.max(-70, Math.min(70, pitch)) * radians;
+  const down = Math.max(-maxPitchDeg, Math.min(maxPitchDeg, pitch)) * radians;
   const turn = yaw * radians;
   for (const joint of rig.aimChain) {
     rotateLocalAim(buffers, joint.bone, 1, 0, down * joint.pitch);
@@ -1803,7 +2058,7 @@ function aim(buffers: PoseBuffers, pitch: number, yaw: number): void {
   // The CS2 weapon transform branches off at the pelvis. Follow the same
   // aim rotation about the torso even when the rig does not parent it there.
   const sx = wt[spine * 3]!; const sy = wt[spine * 3 + 1]!; const sz = wt[spine * 3 + 2]!;
-  const gripPitch = down * 0.82;
+  const gripPitch = down * gripPitchScale;
   const cd = Math.cos(gripPitch); const sd = Math.sin(gripPitch);
   const ct = Math.cos(turn); const st = Math.sin(turn);
   const dp = Math.sin(gripPitch / 2); const dw = Math.cos(gripPitch / 2);

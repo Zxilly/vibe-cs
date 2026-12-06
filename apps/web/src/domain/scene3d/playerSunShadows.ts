@@ -1,8 +1,8 @@
 import {
   AlwaysDepth, AttachedBindMode, Box3, DepthTexture, DoubleSide, Frustum, Group, LessEqualCompare, LinearFilter,
-  Matrix4, Mesh, NearestFilter, OrthographicCamera, PlaneGeometry, RedFormat, Scene, SkinnedMesh, UnsignedIntType,
-  Vector2, Vector3, Vector4, WebGLCoordinateSystem, WebGPUCoordinateSystem,
-  type Material, type Object3D, type PerspectiveCamera, type Plane, type Texture,
+  Matrix4, Mesh, NearestFilter, OrthographicCamera, PlaneGeometry, RedFormat, Scene, SkinnedMesh, Texture,
+  UnsignedIntType, Vector2, Vector3, Vector4, WebGLCoordinateSystem, WebGPUCoordinateSystem,
+  type Material, type Object3D, type PerspectiveCamera, type Plane,
 } from 'three';
 import {
   Fn, If, abs, clamp, cos, dot, float, fract, mat2, max, min, mix, positionGeometry, screenCoordinate, sin, smoothstep,
@@ -15,22 +15,48 @@ import type { MapSceneObjects } from './mapSceneObjects';
 
 export const PLAYER_SUN_SHADOW_SIZE = 2048;
 export const PLAYER_SUN_SHADOW_FAR_SIZE = 1024;
-const atlasWidth = PLAYER_SUN_SHADOW_FAR_SIZE + PLAYER_SUN_SHADOW_SIZE;
-const receiverDistance = 700;
-const nearReceiverDistance = 144;
-const cascadeCrossfade = 32;
-const shadowReach = 650;
-const padding = 8;
-const extentStep = 32;
-const cacheMargin = 0.125;
-const xyFade = 0.035;
-const depthFade = 0.02;
-const pcfTapCount = 12;
 
-// Sample all four quadrants first. Continuous penumbrae take the full disk.
-const vogelOrder = [3, 1, 7, 5, 0, 2, 4, 6, 8, 9, 10, 11] as const;
-const vogelOffsets: readonly (readonly [number, number])[] = vogelOrder.map((index) => {
-  const radius = Math.sqrt((index + 0.5) / pcfTapCount);
+const SUN_SHADOW_CONFIG = {
+  nearSize: PLAYER_SUN_SHADOW_SIZE,
+  farSize: PLAYER_SUN_SHADOW_FAR_SIZE,
+  atlasWidth: PLAYER_SUN_SHADOW_FAR_SIZE + PLAYER_SUN_SHADOW_SIZE,
+  receiverDistance: 700,
+  nearReceiverDistance: 144,
+  cascadeCrossfade: 32,
+  shadowReach: 650,
+  padding: 8,
+  extentStep: 32,
+  cacheMargin: 0.125,
+  xyFade: 0.035,
+  depthFade: 0.02,
+  pcfTapCount: 12,
+  coarseTapCount: 4,
+  coarseEdgeSmoothMax: 0.75,
+  // Sample all four quadrants first. Continuous penumbrae take the full disk.
+  vogelOrder: [3, 1, 7, 5, 0, 2, 4, 6, 8, 9, 10, 11] as const,
+  slopeBiasScale: 0.12,
+  slopeDepthScale: 0.5,
+  slopeClamp: 4.0,
+  normalOffsetGrazing: 0.38,
+  normalOffsetDirect: 0.08,
+  penumbraMinTexels: 0.85,
+  penumbraMaxTexels: 4.0,
+  penumbraCasterDistance: 150,
+  defaultAngularDiameterDeg: 0.53,
+  sunUpPoleThreshold: 0.99,
+  sunLengthSqEpsilon: 1e-8,
+  cameraNear: 1,
+  scaleEpsilon: 1e-6,
+  ign: {
+    tau: 6.2831853,
+    multiplier: 52.9829189,
+    dotX: 0.06711056,
+    dotY: 0.00583715,
+  },
+} as const;
+
+const VOGEL_OFFSETS: readonly (readonly [number, number])[] = SUN_SHADOW_CONFIG.vogelOrder.map((index) => {
+  const radius = Math.sqrt((index + 0.5) / SUN_SHADOW_CONFIG.pcfTapCount);
   const angle = index * Math.PI * (3 - Math.sqrt(5));
   return [radius * Math.cos(angle), radius * Math.sin(angle)] as const;
 });
@@ -66,7 +92,8 @@ export interface PlayerSunShadowUniforms {
 
 const tslSunShadowCoverage = Fn(([uvz]: [Node<'vec3'>]): Node<'float'> => {
   const edge = min(uvz, vec3(1.0).sub(uvz));
-  return smoothstep(0.0, xyFade, min(edge.x, edge.y)).mul(smoothstep(0.0, depthFade, edge.z));
+  return smoothstep(0.0, SUN_SHADOW_CONFIG.xyFade, min(edge.x, edge.y))
+    .mul(smoothstep(0.0, SUN_SHADOW_CONFIG.depthFade, edge.z));
 });
 
 /**
@@ -78,7 +105,7 @@ export function tslPlayerSunShadowVisibility(
   normalNode: Node<'vec3'>,
   sunShadowUniforms: PlayerSunShadowUniforms,
 ): Node<'float'> {
-  const inverseAtlasSize = vec2(1 / atlasWidth, 1 / PLAYER_SUN_SHADOW_SIZE);
+  const inverseAtlasSize = vec2(1 / SUN_SHADOW_CONFIG.atlasWidth, 1 / SUN_SHADOW_CONFIG.nearSize);
 
   const shadowTap = Fn(
     ([uvz, slope, bias, tile, offset]: [Node<'vec3'>, Node<'vec2'>, Node<'float'>, Node<'vec2'>, Node<'vec2'>]): Node<'float'> => {
@@ -93,25 +120,35 @@ export function tslPlayerSunShadowVisibility(
   const filterCascade = Fn(
     ([uvz, scale, receiverSlope, rotation, tile]: [Node<'vec3'>, Node<'vec2'>, Node<'vec2'>, Node<'vec2'>, Node<'vec2'>]): Node<'float'> => {
       const slope = receiverSlope.mul(scale.y);
-      const bias = float(0.12).mul(scale.y).add(float(0.5).mul(dot(abs(slope), vec2(1.0))));
-      const radius = clamp(sunShadowUniforms.playerSunShadowPenumbra.div(max(scale.x, 1e-6)), 0.85, 4.0);
+      const bias = float(SUN_SHADOW_CONFIG.slopeBiasScale).mul(scale.y)
+        .add(float(SUN_SHADOW_CONFIG.slopeDepthScale).mul(dot(abs(slope), vec2(1.0))));
+      const radius = clamp(
+        sunShadowUniforms.playerSunShadowPenumbra.div(max(scale.x, SUN_SHADOW_CONFIG.scaleEpsilon)),
+        SUN_SHADOW_CONFIG.penumbraMinTexels,
+        SUN_SHADOW_CONFIG.penumbraMaxTexels,
+      );
       const axis = rotation.mul(radius);
       const disk = mat2(axis, vec2(axis.y.negate(), axis.x));
 
       const sum = float(0.0).toVar();
-      for (let i = 0; i < 4; i += 1) {
-        const [ox, oy] = vogelOffsets[i]!;
+      for (let i = 0; i < SUN_SHADOW_CONFIG.coarseTapCount; i += 1) {
+        const [ox, oy] = VOGEL_OFFSETS[i]!;
         sum.addAssign(shadowTap(uvz, slope, bias, tile, disk.mul(vec2(ox, oy))));
       }
-      const result = sum.mul(0.25).toVar();
-      If(sum.greaterThan(0.0).and(sum.lessThan(4.0)), () => {
-        const edgeWeight = smoothstep(0.0, 0.75, min(sum, float(4.0).sub(sum)));
-        const coarseVisibility = sum.mul(0.25);
-        for (let i = 4; i < pcfTapCount; i += 1) {
-          const [ox, oy] = vogelOffsets[i]!;
+      const coarseScale = 1 / SUN_SHADOW_CONFIG.coarseTapCount;
+      const result = sum.mul(coarseScale).toVar();
+      If(sum.greaterThan(0.0).and(sum.lessThan(SUN_SHADOW_CONFIG.coarseTapCount)), () => {
+        const edgeWeight = smoothstep(
+          0.0,
+          SUN_SHADOW_CONFIG.coarseEdgeSmoothMax,
+          min(sum, float(SUN_SHADOW_CONFIG.coarseTapCount).sub(sum)),
+        );
+        const coarseVisibility = sum.mul(coarseScale);
+        for (let i = SUN_SHADOW_CONFIG.coarseTapCount; i < SUN_SHADOW_CONFIG.pcfTapCount; i += 1) {
+          const [ox, oy] = VOGEL_OFFSETS[i]!;
           sum.addAssign(shadowTap(uvz, slope, bias, tile, disk.mul(vec2(ox, oy))));
         }
-        result.assign(mix(coarseVisibility, sum.div(pcfTapCount), edgeWeight));
+        result.assign(mix(coarseVisibility, sum.div(SUN_SHADOW_CONFIG.pcfTapCount), edgeWeight));
       });
       return result;
     },
@@ -127,12 +164,15 @@ export function tslPlayerSunShadowVisibility(
             dot(worldNormal, sunShadowUniforms.playerSunShadowRight),
             dot(worldNormal, sunShadowUniforms.playerSunShadowUp),
           ).div(noL),
-          -4.0,
-          4.0,
+          -SUN_SHADOW_CONFIG.slopeClamp,
+          SUN_SHADOW_CONFIG.slopeClamp,
         );
-        const normalOffset = worldNormal.mul(mix(0.38, 0.08, noL));
-        const angle = float(6.2831853).mul(
-          fract(float(52.9829189).mul(fract(dot(screenCoordinate.xy, vec2(0.06711056, 0.00583715))))),
+        const normalOffset = worldNormal.mul(
+          mix(SUN_SHADOW_CONFIG.normalOffsetGrazing, SUN_SHADOW_CONFIG.normalOffsetDirect, noL),
+        );
+        const { ign } = SUN_SHADOW_CONFIG;
+        const angle = float(ign.tau).mul(
+          fract(float(ign.multiplier).mul(fract(dot(screenCoordinate.xy, vec2(ign.dotX, ign.dotY))))),
         );
         const rotation = vec2(cos(angle), sin(angle));
 
@@ -295,8 +335,7 @@ class ShadowCascade {
 }
 
 function materialMap(material: Material): Texture | null {
-  const candidate = material as Material & { readonly map?: Texture | null };
-  return candidate.map ?? null;
+  return 'map' in material && material.map instanceof Texture ? material.map : null;
 }
 
 /**
@@ -306,9 +345,9 @@ function materialMap(material: Material): Texture | null {
  */
 export class PlayerSunShadowPass {
   // A single comparison sampler leaves texture units available to map materials.
-  private readonly combinedTarget = shadowTarget(atlasWidth, PLAYER_SUN_SHADOW_SIZE);
-  private readonly worldCascade = new ShadowCascade(0, PLAYER_SUN_SHADOW_FAR_SIZE);
-  private readonly nearCascade = new ShadowCascade(PLAYER_SUN_SHADOW_FAR_SIZE, PLAYER_SUN_SHADOW_SIZE);
+  private readonly combinedTarget = shadowTarget(SUN_SHADOW_CONFIG.atlasWidth, SUN_SHADOW_CONFIG.nearSize);
+  private readonly worldCascade = new ShadowCascade(0, SUN_SHADOW_CONFIG.farSize);
+  private readonly nearCascade = new ShadowCascade(SUN_SHADOW_CONFIG.farSize, SUN_SHADOW_CONFIG.nearSize);
   private readonly cascades = [this.worldCascade, this.nearCascade];
   private readonly right = new Vector3();
   private readonly up = new Vector3();
@@ -354,13 +393,13 @@ export class PlayerSunShadowPass {
     };
     this.combinedTarget.scissorTest = true;
     this.actorScene.add(this.actorMeshes);
-    this.setAngularDiameter(0.53);
+    this.setAngularDiameter(SUN_SHADOW_CONFIG.defaultAngularDiameterDeg);
   }
 
   setAngularDiameter(degrees: number): void {
     // Convert the angular radius to a world-space footprint at a representative
     // caster distance, then convert to texels independently in each cascade.
-    this.uniforms.playerSunShadowPenumbra.value = 150 * Math.tan(degrees * Math.PI / 360);
+    this.uniforms.playerSunShadowPenumbra.value = SUN_SHADOW_CONFIG.penumbraCasterDistance * Math.tan(degrees * Math.PI / 360);
   }
 
   setWorld(world: MapSceneObjects['sunCasters'] | null): void {
@@ -446,9 +485,10 @@ export class PlayerSunShadowPass {
     const { playerSunShadowEnabled: enabled, playerSunShadowDirection: { value: sun } } = this.uniforms;
     enabled.value = false;
     const lengthSq = sunDirection.lengthSq();
-    if (!Number.isFinite(lengthSq) || lengthSq < 1e-8 || (this.world === null && !this.casters.some(({ source }) => source.active))) return false;
+    if (!Number.isFinite(lengthSq) || lengthSq < SUN_SHADOW_CONFIG.sunLengthSqEpsilon
+      || (this.world === null && !this.casters.some(({ source }) => source.active))) return false;
     sun.copy(sunDirection).multiplyScalar(1 / Math.sqrt(lengthSq));
-    if (Math.abs(sun.y) > 0.99) this.right.set(1, 0, 0);
+    if (Math.abs(sun.y) > SUN_SHADOW_CONFIG.sunUpPoleThreshold) this.right.set(1, 0, 0);
     else this.right.set(0, 1, 0);
     this.right.cross(sun).normalize();
     this.up.crossVectors(sun, this.right);
@@ -460,8 +500,8 @@ export class PlayerSunShadowPass {
     );
     const view = camera.matrixWorldInverse.elements;
     this.uniforms.playerSunShadowViewDepth.value.set(-view[2], -view[6], -view[10], -view[14]);
-    const split = this.world === null ? 0 : Math.min(nearReceiverDistance, camera.far);
-    this.uniforms.playerSunShadowCrossfade.value.set(Math.max(0, split - cascadeCrossfade), split);
+    const split = this.world === null ? 0 : Math.min(SUN_SHADOW_CONFIG.nearReceiverDistance, camera.far);
+    this.uniforms.playerSunShadowCrossfade.value.set(Math.max(0, split - SUN_SHADOW_CONFIG.cascadeCrossfade), split);
 
     let projectionChanged = !this.cachedSun.equals(sun);
     for (const [plane, cached] of this.cutPlanes) {
@@ -483,7 +523,7 @@ export class PlayerSunShadowPass {
     renderer.autoClear = false;
     if (previousMrt !== null) renderer.setMRT?.(null);
     try {
-      this.fitReceiverBounds(camera, receiverDistance);
+      this.fitReceiverBounds(camera, SUN_SHADOW_CONFIG.receiverDistance);
       const hasWorldDepth = this.renderCascade(renderer, this.worldCascade, sun, povRoot);
       if (split > 0) {
         this.fitReceiverBounds(camera, split);
@@ -516,7 +556,7 @@ export class PlayerSunShadowPass {
         eligible = root === povRoot || this.receiverFrustum.planes.every((plane) => {
           const { normal } = plane;
           const support = Math.hypot(normal.x, normal.z) * radius + Math.abs(normal.y) * height * 0.5;
-          return plane.distanceToPoint(this.point) + support + Math.max(0, -normal.dot(sun) * shadowReach) >= 0;
+          return plane.distanceToPoint(this.point) + support + Math.max(0, -normal.dot(sun) * SUN_SHADOW_CONFIG.shadowReach) >= 0;
         });
         this.toLightSpace(this.point);
       }
@@ -526,7 +566,7 @@ export class PlayerSunShadowPass {
       const { x, y, z } = this.point;
       eligible &&= x + dx >= this.receiverMin.x && x - dx <= this.receiverMax.x
         && y + dy >= this.receiverMin.y && y - dy <= this.receiverMax.y
-        && z + dz >= this.receiverMin.z && z - dz - shadowReach <= this.receiverMax.z;
+        && z + dz >= this.receiverMin.z && z - dz - SUN_SHADOW_CONFIG.shadowReach <= this.receiverMax.z;
       let draws = false;
       for (let j = 0; j < caster.meshes.length; j++) {
         const { source, proxy } = caster.meshes[j]!;
@@ -620,6 +660,7 @@ export class PlayerSunShadowPass {
     const { camera } = cascade;
     const minPt = withWorld ? this.receiverMin : this.casterMin;
     const maxPt = withWorld ? this.receiverMax : this.casterMax;
+    const { cacheMargin, padding, extentStep, shadowReach, cameraNear, xyFade, depthFade } = SUN_SHADOW_CONFIG;
     const span = Math.max(maxPt.x - minPt.x, maxPt.y - minPt.y);
     const extent = Math.ceil((span * (withWorld ? 1 + 2 * cacheMargin : 1) + 2 * padding) / extentStep) * extentStep;
     const texel = extent / cascade.size;
@@ -631,7 +672,7 @@ export class PlayerSunShadowPass {
     camera.coordinateSystem = coordinateSystem;
     camera.left = camera.bottom = -extent * 0.5;
     camera.right = camera.top = extent * 0.5;
-    camera.near = 1;
+    camera.near = cameraNear;
     camera.far = z - receiverDepth + depthMargin;
     camera.position.set(x, y, z).applyMatrix4(this.lightBasis);
     camera.quaternion.setFromRotationMatrix(this.lightBasis);

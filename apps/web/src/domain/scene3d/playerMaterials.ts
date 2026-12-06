@@ -26,16 +26,128 @@ import { tslMapTonemap } from './tslCommon';
 
 type BakedLocalLightBindings = ReturnType<typeof createBakedLocalLightUniforms>['uniforms'];
 
-const LIGHT_TEXELS = 12;
-const COOKIE_EDGE = 32;
-const COOKIE_ROWS = Math.ceil(COOKIE_EDGE ** 2 / LIGHT_TEXELS);
+const LOCAL_LIGHT_TABLE_CONFIG = {
+  texelsPerLight: 12,
+  cookieEdge: 32,
+  cookieRows: Math.ceil(32 ** 2 / 12),
+  maxActorProbeBoxes: 64,
+  maxLocalIblProbes: 16,
+  iblLookupRowMask: 1023,
+  iblLookupRowShift: 10,
+  iblProbeStride: 8,
+  iblMaxSamples: 2,
+  iblRemainingCutoff: 0.01,
+  iblParallaxMaxRoughness: 0.8,
+  iblParallaxBlendStart: 0.65,
+  iblAtlasLodScale: 3.0,
+  lightType: {
+    barn: 0.0,
+    rect: 2.0,
+    linearFalloff: 3.0,
+  },
+  gate: {
+    diffuse: 1,
+    specular: 2,
+    cookieShift: 2,
+  },
+  minRoughness: 0.04,
+} as const;
 
-const VIEWMODEL_PCF_TAPS = 12;
-const VIEWMODEL_VOGEL: readonly (readonly [number, number])[] = Array.from({ length: VIEWMODEL_PCF_TAPS }, (_, index) => {
-  const radius = Math.sqrt((index + 0.5) / VIEWMODEL_PCF_TAPS);
-  const angle = index * Math.PI * (3 - Math.sqrt(5));
-  return [radius * Math.cos(angle), radius * Math.sin(angle)] as const;
-});
+const VIEWMODEL_SHADOW_CONFIG = {
+  pcfTaps: 12,
+  slopeLimitMultiplier: 4.0,
+  biasScale: 0.12,
+  slopeBiasScale: 0.5,
+  diskRadius: 2.5,
+  depthRemapWebGl: [0.5, 0.5] as const,
+  ign: {
+    tau: 6.2831853,
+    multiplier: 52.9829189,
+    dotX: 0.06711056,
+    dotY: 0.00583715,
+  },
+} as const;
+
+const PLAYER_SHADING_CONFIG = {
+  defaultRoughness: 0.75,
+  weaponDielectricF0: 0.02,
+  characterDielectricF0: 0.04,
+  defaultSheenScale: 0.667,
+  lumaRec709: [0.2126, 0.7152, 0.0722] as const,
+  stickerLuma: [0.2125, 0.7154, 0.0721] as const,
+  ggxMaxD: 453.5,
+  clothInvTwoPi: 0.12499991804361343,
+  clothNoVOffset: 0.001,
+  octahedronUvScale: 0.375,
+  brdfLutScale: 0.984375,
+  brdfLutBias: 0.0078125,
+  brdfMultiScatterFactor: 0.0476190485060215,
+  geometricRoughnessExponent: 0.333,
+  specularAoExpScale: -16.0,
+  normalEncodeBias: 256 / 255,
+  pointLightAttenuationScale: 0.002,
+  pointLightMinDistSq: 0.01,
+  sticker: {
+    minRgb: 0.0003,
+    hueScale: 1.06,
+    minLumaScale: 1.732,
+    flakeBias: 1.003921627998352,
+    glintFreq: 12.0,
+    glintPeakThreshold: 0.9900000095367432,
+    glintPeakScale: 100.0000991821289,
+    glintDarkPow: 4.0,
+    glintMidOffset: 0.1499999761581421,
+    glintMidScale: 0.25,
+    glintPeakBoost: 3.0,
+  },
+  eye: {
+    bones: ['eyeball_l', 'eyeball_r', 'eye_target'] as const,
+    textureLodBias: -0.5,
+    grayAxis: 0.577350269,
+    pupilEdgeWidth: 0.03,
+    facingMin: 0.1,
+    facingMax: 0.3,
+    corneaNormalFlatten: 0.5,
+    boneMatrixStride: 16,
+  },
+  skin: {
+    curvatureMin: 0.0254,
+    curvatureMax: 2.54,
+    falloffScale: 0.5,
+    falloffBias: 0.25,
+  },
+  statTrak: {
+    maxDigitExponent: 5.0,
+    digitBase: 10.0,
+    atlasColumns: 16.0,
+    selfIllumFloor: 0.8,
+  },
+  distanceContrast: {
+    nearDistance: 400.0,
+    farDistance: 1400.0,
+    chromaMin: 0.45,
+    chromaMax: 0.55,
+    ambientRange: 0.5,
+    lumaOffsetMax: 0.15,
+    blendWeight: 0.8,
+  },
+  viewmodelIbl: {
+    roughnessMin: 0.2,
+    roughnessSpan: 0.8,
+    minGain: 1.0,
+    maxGain: 3.0,
+    minCapturedLuma: 0.01,
+  },
+} as const;
+
+const VIEWMODEL_VOGEL: readonly (readonly [number, number])[] = Array.from(
+  { length: VIEWMODEL_SHADOW_CONFIG.pcfTaps },
+  (_, index) => {
+    const radius = Math.sqrt((index + 0.5) / VIEWMODEL_SHADOW_CONFIG.pcfTaps);
+    const angle = index * Math.PI * (3 - Math.sqrt(5));
+    return [radius * Math.cos(angle), radius * Math.sin(angle)] as const;
+  },
+);
 
 // Shared 1x1 fallback textures keep WebGPU texture bindings typed when optional
 // map resources are not yet loaded. Every read is gated by its enable uniform.
@@ -293,7 +405,7 @@ export function setPlayerAtmosphere(lighting: PlayerLightingUniforms, map: MapSc
   lighting.hasPlayerBrdf.value = lighting.brdfLut.value !== null;
   const combined = { ...mapLocalIblUniforms(map), ...mapFogUniforms(map) };
   for (const key of Object.keys(combined) as (keyof typeof combined)[]) {
-    (lighting.atmosphere[key] as { value: unknown }).value = combined[key].value;
+    Object.assign(lighting.atmosphere[key], { value: combined[key].value });
   }
   const { nodes, atmosphere } = lighting;
   nodes.skyCube.value = atmosphere.skyCube.value ?? FALLBACK_CUBE;
@@ -335,7 +447,7 @@ export function viewmodelLightingUniforms() {
   const viewmodelSunBias = uniform(0);
   const hasViewmodelSunShadow = uniform(false);
   // Maps clip-space Z into [0, 1]: (0.5, 0.5) on WebGL, (1, 0) on WebGPU.
-  const viewmodelSunDepthRemap = uniform(new Vector2(0.5, 0.5));
+  const viewmodelSunDepthRemap = uniform(new Vector2(...VIEWMODEL_SHADOW_CONFIG.depthRemapWebGl));
   const viewmodelSunShadowNode = texture<'float'>(FALLBACK_DEPTH);
   let sunShadowValue: DepthTexture | null = null;
 
@@ -375,7 +487,7 @@ const tslMapToSource = Fn(([world]: [Node<'vec3'>]): Node<'vec3'> => vec3(world.
 
 const tslMappedSurfaceNormal = Fn(
   ([encoded, surfaceUv, n, dx, dy]: [Node<'vec2'>, Node<'vec2'>, Node<'vec3'>, Node<'vec3'>, Node<'vec3'>]): Node<'vec3'> => {
-    const hemi = vec2(encoded.x.add(encoded.y).sub(256 / 255), encoded.y.sub(encoded.x));
+    const hemi = vec2(encoded.x.add(encoded.y).sub(PLAYER_SHADING_CONFIG.normalEncodeBias), encoded.y.sub(encoded.x));
     const mapN = vec3(hemi, float(1.0).sub(abs(hemi.x)).sub(abs(hemi.y)));
     const du = dFdx(surfaceUv);
     const dv = dFdy(surfaceUv);
@@ -400,7 +512,7 @@ const tslOctahedronUv = Fn(([direction]: [Node<'vec3'>]): Node<'vec2'> => {
   );
   const folded = vec2(1.0).sub(abs(p.yx)).mul(signs);
   const oct = select(p.z.lessThan(0.0), folded, p.xy);
-  return oct.mul(0.375).add(0.5);
+  return oct.mul(PLAYER_SHADING_CONFIG.octahedronUvScale).add(0.5);
 });
 
 const tslPlayerFresnel = Fn(([f0, cosine]: [Node<'vec3'>, Node<'float'>]): Node<'vec3'> => {
@@ -425,19 +537,19 @@ const tslMapSpecularDirection = Fn(
 
 const tslComputeSpecularAO = Fn(
   ([noV, ao, roughness]: [Node<'float'>, Node<'float'>, Node<'float'>]): Node<'float'> => {
-    return clamp(pow(max(noV.add(ao), 0.0), exp2(roughness.mul(-16.0).sub(1.0))).sub(1.0).add(ao), 0.0, 1.0);
+    return clamp(pow(max(noV.add(ao), 0.0), exp2(roughness.mul(PLAYER_SHADING_CONFIG.specularAoExpScale).sub(1.0))).sub(1.0).add(ao), 0.0, 1.0);
   },
 );
 
 const tslPlayerDirectCloth = Fn(
   ([noH, noL, noV, roughness]: [Node<'float'>, Node<'float'>, Node<'float'>, Node<'float'>]): Node<'float'> => {
     const roughnessTerm = max(roughness.mul(roughness), 1e-5);
-    const cosine = clamp(noV.add(0.001), 0.0, 1.0);
+    const cosine = clamp(noV.add(PLAYER_SHADING_CONFIG.clothNoVOffset), 0.0, 1.0);
     return float(2.0)
       .add(float(1.0).div(roughnessTerm))
       .mul(pow(max(0.0, float(1.0).sub(noH.mul(noH))), float(0.5).div(roughnessTerm)))
       .div(noL.add(cosine).sub(noL.mul(cosine)))
-      .mul(0.12499991804361343)
+      .mul(PLAYER_SHADING_CONFIG.clothInvTwoPi)
       .mul(noL);
   },
 );
@@ -445,7 +557,7 @@ const tslPlayerDirectCloth = Fn(
 const tslPlayerGgxDistribution = Fn(([noH, roughness]: [Node<'float'>, Node<'float'>]): Node<'float'> => {
   const alpha = max(roughness.mul(roughness), 1e-4);
   const a = noH.mul(alpha);
-  const d = min(alpha.div(float(1.0).sub(noH.mul(noH)).add(a.mul(a))), 453.5);
+  const d = min(alpha.div(float(1.0).sub(noH.mul(noH)).add(a.mul(a))), PLAYER_SHADING_CONFIG.ggxMaxD);
   return d.mul(d);
 });
 
@@ -485,33 +597,35 @@ const tslLocalLightSoftEdge = Fn(
   },
 );
 
-const STICKER_LUMA = vec3(0.2125, 0.7154, 0.0721);
+const STICKER_LUMA = vec3(...PLAYER_SHADING_CONFIG.stickerLuma);
 
 const tslStickerFit = Fn(
   ([rgb, levels, boost, boostFactor]: [Node<'vec3'>, Node<'vec3'>, Node<'float'>, Node<'float'>]): Node<'vec3'> => {
+    const { minRgb, hueScale, minLumaScale } = PLAYER_SHADING_CONFIG.sticker;
     const luma = dot(clamp(rgb.mul(boost), 0.0, 1.0), STICKER_LUMA);
-    const hue = normalize(max(vec3(0.0003), rgb)).mul(1.06);
+    const hue = normalize(max(vec3(minRgb), rgb)).mul(hueScale);
     const brightness = pow(max(rgb.x, max(rgb.y, rgb.z)).mul(boost), levels.y);
-    const minLuma = hue.mul(levels.x.mul(1.732).div(max(length(hue).mul(dot(hue, STICKER_LUMA)), 1e-6)));
+    const minLuma = hue.mul(levels.x.mul(minLumaScale).div(max(length(hue).mul(dot(hue, STICKER_LUMA)), 1e-6)));
     const fitted = max(minLuma, hue.mul(mix(levels.x, levels.z, clamp(brightness, 0.0, 1.0)))).toVar();
     fitted.assign(
       mix(fitted, min(vec3(levels.z), fitted.add(luma.mul(boost))), max(0.0, boost.sub(1.0)).mul(boostFactor)),
     );
-    return mix(vec3(levels.x), fitted, sqrt(smoothstep(0.0003, levels.x, luma)));
+    return mix(vec3(levels.x), fitted, sqrt(smoothstep(minRgb, levels.x, luma)));
   },
 );
 
 const tslStickerFlakeNormal = Fn(([rg]: [Node<'vec2'>]): Node<'vec3'> => {
-  const xy = vec2(rg.x.add(rg.y).sub(1.003921627998352), rg.x.sub(rg.y));
+  const xy = vec2(rg.x.add(rg.y).sub(PLAYER_SHADING_CONFIG.sticker.flakeBias), rg.x.sub(rg.y));
   return normalize(vec3(xy, float(1.0).sub(abs(xy.x)).sub(abs(xy.y))));
 });
 
 const tslStickerGlint = Fn(([view, n]: [Node<'vec3'>, Node<'vec3'>]): Node<'vec3'> => {
-  const wave = sin(reflect(view, n).mul(12.0));
-  const peak = max(vec3(0.0), wave.sub(0.9900000095367432)).mul(100.0000991821289);
-  const dark = pow(dot(clamp(wave.negate(), 0.0, 1.0), STICKER_LUMA), 4.0);
-  const middle = dot(clamp(vec3(0.1499999761581421).sub(wave), 0.0, 1.0), STICKER_LUMA).mul(0.25);
-  return vec3(dark.add(middle)).add(peak.add(pow(peak.yzx, vec3(4.0))).mul(3.0));
+  const { glintFreq, glintPeakThreshold, glintPeakScale, glintDarkPow, glintMidOffset, glintMidScale, glintPeakBoost } = PLAYER_SHADING_CONFIG.sticker;
+  const wave = sin(reflect(view, n).mul(glintFreq));
+  const peak = max(vec3(0.0), wave.sub(glintPeakThreshold)).mul(glintPeakScale);
+  const dark = pow(dot(clamp(wave.negate(), 0.0, 1.0), STICKER_LUMA), glintDarkPow);
+  const middle = dot(clamp(vec3(glintMidOffset).sub(wave), 0.0, 1.0), STICKER_LUMA).mul(glintMidScale);
+  return vec3(dark.add(middle)).add(peak.add(pow(peak.yzx, vec3(glintDarkPow))).mul(glintPeakBoost));
 });
 
 function buildDirectionalActorProbe(nodes: PlayerLightingNodes) {
@@ -525,7 +639,7 @@ function buildDirectionalActorProbe(nodes: PlayerLightingNodes) {
       const selected = int(0).toVar();
       const boxUv = vec3(0.0).toVar();
       const nearest = float(1e30).toVar();
-      Loop({ start: int(0), end: int(64), type: 'int', condition: '<' }, ({ i }) => {
+      Loop({ start: int(0), end: int(LOCAL_LIGHT_TABLE_CONFIG.maxActorProbeBoxes), type: 'int', condition: '<' }, ({ i }) => {
         If(i.greaterThanEqual(nodes.actorProbeBoxCount), () => {
           Break();
         });
@@ -574,8 +688,9 @@ function buildDirectionalActorProbe(nodes: PlayerLightingNodes) {
 }
 
 function buildLocalReflection(nodes: PlayerLightingNodes) {
+  const cfg = LOCAL_LIGHT_TABLE_CONFIG;
   const iblEntry = (index: Node<'int'>): Node<'vec4'> =>
-    nodes.mapIblLookup.load(ivec2(bitAnd(index, 1023), shiftRight(index, 10)));
+    nodes.mapIblLookup.load(ivec2(bitAnd(index, cfg.iblLookupRowMask), shiftRight(index, cfg.iblLookupRowShift)));
 
   const sampleSky = Fn(([direction, lod]: [Node<'vec3'>, Node<'float'>]): Node<'vec3'> => {
     const out = vec3(0.0).toVar();
@@ -614,7 +729,7 @@ function buildLocalReflection(nodes: PlayerLightingNodes) {
         const samples = int(0).toVar();
         const count = int(header.x);
 
-        Loop({ start: int(0), end: int(16), type: 'int', condition: '<' }, ({ i }) => {
+        Loop({ start: int(0), end: int(cfg.maxLocalIblProbes), type: 'int', condition: '<' }, ({ i }) => {
           If(i.greaterThanEqual(count), () => {
             Break();
           });
@@ -634,7 +749,7 @@ function buildLocalReflection(nodes: PlayerLightingNodes) {
             probe.assign(int(laneVal));
           });
 
-          const at = nodes.mapIblFirstProbe.add(probe.mul(8));
+          const at = nodes.mapIblFirstProbe.add(probe.mul(cfg.iblProbeStride));
           const low = iblEntry(at.add(3));
           const high = iblEntry(at.add(4));
           const axisAligned = low.w.lessThan(0.0);
@@ -666,7 +781,7 @@ function buildLocalReflection(nodes: PlayerLightingNodes) {
           });
 
           const corrected = dir.toVar();
-          If(roughness.lessThan(0.8), () => {
+          If(roughness.lessThan(cfg.iblParallaxMaxRoughness), () => {
             const ray = select(axisAligned, dir, worldToBox.mul(dir));
             const invSign = vec3(
               select(ray.x.greaterThanEqual(0.0), float(1.0), float(-1.0)),
@@ -684,8 +799,8 @@ function buildLocalReflection(nodes: PlayerLightingNodes) {
               If(dot(hit, hit).greaterThan(1e-5), () => {
                 const hitDir = select(axisAligned, hit, transpose(worldToBox).mul(hit));
                 const blend = select(
-                  roughness.greaterThan(0.65),
-                  mix(normalize(hitDir), dir, smoothstep(0.65, 0.8, roughness)),
+                  roughness.greaterThan(cfg.iblParallaxBlendStart),
+                  mix(normalize(hitDir), dir, smoothstep(cfg.iblParallaxBlendStart, cfg.iblParallaxMaxRoughness, roughness)),
                   hitDir,
                 );
                 corrected.assign(blend);
@@ -697,12 +812,12 @@ function buildLocalReflection(nodes: PlayerLightingNodes) {
           const cols = max(nodes.mapIblColumns, 1.0);
           const tile = vec2(mod(slice, cols), floor(slice.div(cols)));
           const atlasUv = tile.add(tslOctahedronUv(corrected)).div(cols);
-          const sampleColor = nodes.mapIblAtlas.sample(atlasUv).level(roughness.mul(3.0)).rgb;
+          const sampleColor = nodes.mapIblAtlas.sample(atlasUv).level(roughness.mul(cfg.iblAtlasLodScale)).rgb;
 
           result.addAssign(remaining.mul(weight).mul(sampleColor));
           remaining.mulAssign(float(1.0).sub(weight));
           samples.addAssign(1);
-          If(samples.equal(2).or(remaining.lessThan(0.01)), () => {
+          If(samples.equal(cfg.iblMaxSamples).or(remaining.lessThan(cfg.iblRemainingCutoff)), () => {
             Break();
           });
         });
@@ -765,8 +880,10 @@ function buildDynamicPointLights(nodes: PlayerLightingNodes) {
       If(d2.lessThan(r2), () => {
         const ci = nodes.dynamicPointColorIntensity.element(i);
         const radial = max(0.0, float(1.0).sub(d2.div(max(r2, 1e-6))));
-        const facing = max(0.0, dot(worldNormal, toLight).mul(inverseSqrt(max(d2, 0.01))));
-        light.addAssign(ci.rgb.mul(ci.w.mul(facing).mul(radial).mul(radial).div(float(1.0).add(d2.mul(0.002)))));
+        const facing = max(0.0, dot(worldNormal, toLight).mul(inverseSqrt(max(d2, PLAYER_SHADING_CONFIG.pointLightMinDistSq))));
+        light.addAssign(
+          ci.rgb.mul(ci.w.mul(facing).mul(radial).mul(radial).div(float(1.0).add(d2.mul(PLAYER_SHADING_CONFIG.pointLightAttenuationScale)))),
+        );
       });
     });
     return light;
@@ -774,22 +891,23 @@ function buildDynamicPointLights(nodes: PlayerLightingNodes) {
 }
 
 function buildBakedLocalLights(nodes: PlayerLightingNodes) {
+  const { texelsPerLight, cookieEdge, cookieRows, lightType, gate, minRoughness } = LOCAL_LIGHT_TABLE_CONFIG;
   const lightTexel = (light: Node<'int'>, field: number): Node<'vec4'> =>
     nodes.localLightData.load(ivec2(int(field), light));
 
   const cookieTexel = (layer: Node<'int'>, px: Node<'int'>, py: Node<'int'>): Node<'vec3'> => {
-    const texel = px.add(py.mul(COOKIE_EDGE));
-    const col = texel.mod(LIGHT_TEXELS);
-    const row = int(MAX_BAKED_LOCAL_LIGHTS).add(layer.sub(1).mul(COOKIE_ROWS)).add(texel.div(LIGHT_TEXELS));
+    const texel = px.add(py.mul(cookieEdge));
+    const col = texel.mod(texelsPerLight);
+    const row = int(MAX_BAKED_LOCAL_LIGHTS).add(layer.sub(1).mul(cookieRows)).add(texel.div(texelsPerLight));
     return nodes.localLightData.load(ivec2(col, row)).rgb;
   };
 
   const projectCookie = Fn(([layer, ndc]: [Node<'int'>, Node<'vec2'>]): Node<'vec3'> => {
     const projected = vec2(ndc.x.negate(), ndc.y);
     const uvCoord = projected.mul(vec2(0.5, -0.5)).add(0.5);
-    const p = clamp(uvCoord.mul(COOKIE_EDGE).sub(0.5), 0.0, COOKIE_EDGE - 1);
+    const p = clamp(uvCoord.mul(cookieEdge).sub(0.5), 0.0, cookieEdge - 1);
     const a = ivec2(p);
-    const b = ivec2(min(floor(p).add(vec2(1.0)), vec2(COOKIE_EDGE - 1)));
+    const b = ivec2(min(floor(p).add(vec2(1.0)), vec2(cookieEdge - 1)));
     const f = fract(p);
     const c00 = cookieTexel(layer, a.x, a.y);
     const c10 = cookieTexel(layer, b.x, a.y);
@@ -835,13 +953,13 @@ function buildBakedLocalLights(nodes: PlayerLightingNodes) {
         const delta = worldPosition.sub(origin.xyz);
         const flags = lightTexel(i, 11);
         const gates = int(flags.w);
-        const cookieLayer = shiftRight(gates, 2);
+        const cookieLayer = shiftRight(gates, gate.cookieShift);
 
         const lightDir = vec3(0.0).toVar();
         const cookie = vec3(1.0).toVar();
         const attenuation = float(0.0).toVar();
 
-        If(axis.w.equal(0.0), () => {
+        If(axis.w.equal(lightType.barn), () => {
           // Barn light
           const depthVal = dot(delta, axis.xyz);
           If(depthVal.greaterThan(0.0).and(depthVal.lessThan(origin.w)), () => {
@@ -900,7 +1018,7 @@ function buildBakedLocalLights(nodes: PlayerLightingNodes) {
               });
               angle.assign(clamp(cone.x.add(cone.y.mul(dot(axis.xyz, axisRay)).mul(inverseSqrt(max(dot(axisRay, axisRay), 1e-8)))), 0.0, 1.0));
             });
-            If(axis.w.equal(3.0), () => {
+            If(axis.w.equal(lightType.linearFalloff), () => {
               const clampedDist = max(dist, 1.0);
               attenuation.assign(angle.div(max(dot(flags.xyz, vec3(1.0, clampedDist, clampedDist.mul(clampedDist))), 1.0)));
             }).Else(() => {
@@ -917,7 +1035,7 @@ function buildBakedLocalLights(nodes: PlayerLightingNodes) {
 
         // Rect cookie projection
         const rectRejected = float(0.0).toVar();
-        If(axis.w.equal(2.0).and(cookieLayer.greaterThan(0)), () => {
+        If(axis.w.equal(lightType.rect).and(cookieLayer.greaterThan(0)), () => {
           const right = lightTexel(i, 3);
           const up = lightTexel(i, 4);
           If(right.w.greaterThan(0.0).and(up.w.greaterThan(0.0)), () => {
@@ -939,17 +1057,17 @@ function buildBakedLocalLights(nodes: PlayerLightingNodes) {
         });
 
         const incident = colour.rgb.mul(cookie).mul(attenuation.mul(noL).mul(weight));
-        If(bitAnd(gates, 1).notEqual(0), () => {
+        If(bitAnd(gates, gate.diffuse).notEqual(0), () => {
           totalDiffuse.addAssign(incident);
         });
-        If(bitAnd(gates, 2).notEqual(0), () => {
+        If(bitAnd(gates, gate.specular).notEqual(0), () => {
           const halfSum = lightDir.add(viewDirection);
           const halfVector = halfSum.mul(inverseSqrt(max(dot(halfSum, halfSum), 1e-8)));
           const noH = clamp(dot(normal, halfVector), 0.0, 1.0);
           const voH = clamp(dot(viewDirection, halfVector), 0.0, 1.0);
-          const perceptual = clamp(max(roughness, lightTexel(i, 7).w), 0.04, 1.0);
+          const perceptual = clamp(max(roughness, lightTexel(i, 7).w), minRoughness, 1.0);
           const alpha = perceptual.mul(perceptual);
-          const k = min(alpha.div(float(1.0).sub(noH.mul(noH)).add(alpha.mul(alpha).mul(noH).mul(noH))), 453.5);
+          const k = min(alpha.div(float(1.0).sub(noH.mul(noH)).add(alpha.mul(alpha).mul(noH).mul(noH))), PLAYER_SHADING_CONFIG.ggxMaxD);
           const g = perceptual.add(1.0).mul(perceptual.add(1.0)).mul(0.125);
           const smith = float(0.25).div(max(mix(g, 1.0, noL).mul(mix(g, 1.0, noV)), 0.0001));
           const edge = float(1.0).sub(voH);
@@ -965,6 +1083,7 @@ function buildBakedLocalLights(nodes: PlayerLightingNodes) {
 }
 
 function buildViewmodelSunVisibility(viewmodel: ViewmodelLightingUniforms) {
+  const { pcfTaps, slopeLimitMultiplier, biasScale, slopeBiasScale, diskRadius, ign } = VIEWMODEL_SHADOW_CONFIG;
   return Fn(([sunClip, geometricNoL]: [Node<'vec4'>, Node<'float'>]): Node<'float'> => {
     const visibility = float(1.0).toVar();
     If(viewmodel.hasViewmodelSunShadow.and(geometricNoL.greaterThan(0.0)), () => {
@@ -983,13 +1102,13 @@ function buildViewmodelSunVisibility(viewmodel: ViewmodelLightingUniforms) {
         const depthGradient = select(abs(det).greaterThan(1e-10), rawGrad.div(det), vec2(0.0));
         const shadowSize = textureSize2D(viewmodel.viewmodelSunShadowNode);
         const texel = vec2(1.0).div(max(shadowSize, vec2(1.0)));
-        const slopeLimit = vec2(viewmodel.viewmodelSunBias.mul(4.0));
+        const slopeLimit = vec2(viewmodel.viewmodelSunBias.mul(slopeLimitMultiplier));
         const slope = clamp(depthGradient.mul(texel), slopeLimit.negate(), slopeLimit);
-        const bias = viewmodel.viewmodelSunBias.mul(0.12).add(dot(abs(slope), vec2(1.0)).mul(0.5));
-        const rotation = float(6.2831853).mul(
-          fract(float(52.9829189).mul(fract(dot(screenCoordinate.xy, vec2(0.06711056, 0.00583715))))),
+        const bias = viewmodel.viewmodelSunBias.mul(biasScale).add(dot(abs(slope), vec2(1.0)).mul(slopeBiasScale));
+        const rotation = float(ign.tau).mul(
+          fract(float(ign.multiplier).mul(fract(dot(screenCoordinate.xy, vec2(ign.dotX, ign.dotY))))),
         );
-        const axis = vec2(cos(rotation), sin(rotation)).mul(2.5);
+        const axis = vec2(cos(rotation), sin(rotation)).mul(diskRadius);
         const disk = mat2(axis, vec2(axis.y.negate(), axis.x));
 
         const sum = float(0.0).toVar();
@@ -999,7 +1118,7 @@ function buildViewmodelSunVisibility(viewmodel: ViewmodelLightingUniforms) {
           const refDepth = clamp(uvz.z.add(dot(slope, offset)).sub(bias), 0.0, 1.0);
           sum.addAssign(viewmodel.viewmodelSunShadowNode.sample(tapUv).compare(refDepth));
         }
-        visibility.assign(sum.div(VIEWMODEL_PCF_TAPS));
+        visibility.assign(sum.div(pcfTaps));
       });
     });
     return visibility;
@@ -1054,9 +1173,12 @@ type PlayerMaterialSource = SkinnedMaterial & { readonly stickerLayers?: PlayerS
 
 export function playerEyeRig(model: SkinnedModel) {
   if (!model.materials.some((material) => material.eyes !== undefined)) return undefined;
-  const bones = ['eyeball_l', 'eyeball_r', 'eye_target'].map((name) => model.skeleton.bones.indexOf(name));
+  const { bones: eyeBoneNames, boneMatrixStride } = PLAYER_SHADING_CONFIG.eye;
+  const bones = eyeBoneNames.map((name) => model.skeleton.bones.indexOf(name));
   if (bones[0]! < 0 || bones[1]! < 0) return undefined;
-  const bind = bones.map((bone) => (bone < 0 ? new Matrix4() : new Matrix4().fromArray(model.inverseBinds, bone * 16).invert()));
+  const bind = bones.map((bone) => (
+    bone < 0 ? new Matrix4() : new Matrix4().fromArray(model.inverseBinds, bone * boneMatrixStride).invert()
+  ));
   return { bones, bind };
 }
 
@@ -1126,9 +1248,10 @@ export function createPlayerMaterial(
     const diffuse = vec4(tintColor, materialOpacity).toVar();
     if (baseMapNode !== null) {
       if (display !== undefined && (label === 'statTrak' || label === 'statTrakKnife')) {
+        const { maxDigitExponent, digitBase, atlasColumns } = PLAYER_SHADING_CONFIG.statTrak;
         const slot = floor(surfaceUv.x).sub(1.0);
-        const digit = mod(floor(display.statTrakCount.div(pow(float(10.0), float(5.0).sub(slot)))), 10.0);
-        const digitUv = vec2(fract(surfaceUv.x).add(digit.add(1.0).sub(slot).div(16.0)), fract(surfaceUv.y));
+        const digit = mod(floor(display.statTrakCount.div(pow(float(digitBase), float(maxDigitExponent).sub(slot)))), digitBase);
+        const digitUv = vec2(fract(surfaceUv.x).add(digit.add(1.0).sub(slot).div(atlasColumns)), fract(surfaceUv.y));
         diffuse.mulAssign(baseMapNode.sample(digitUv));
       } else {
         diffuse.mulAssign(baseMapNode.sample(surfaceUv));
@@ -1300,7 +1423,7 @@ export function createPlayerMaterial(
       occlusion.assign(source.occlusionChannel === 'r' ? occTexel.r : occTexel.b);
     }
 
-    const playerRoughness = float(0.75).toVar();
+    const playerRoughness = float(PLAYER_SHADING_CONFIG.defaultRoughness).toVar();
     const cloth = float(0.0).toVar();
     if (rmMapNode !== null) {
       const rm = rmMapNode.sample(surfaceUv);
@@ -1422,7 +1545,8 @@ export function createPlayerMaterial(
       const eyeForward = normalize(viewmodel !== undefined ? viewmodel.viewmodelToWorld.mul(eyeForwardRaw) : eyeForwardRaw);
       const eyeUp = normalize(viewmodel !== undefined ? viewmodel.viewmodelToWorld.mul(eyeUpRaw) : eyeUpRaw);
 
-      const eyeMask = eyeNodes.mask.sample(surfaceUv).bias(float(-0.5)).g;
+      const { textureLodBias, grayAxis: grayAxisScalar, pupilEdgeWidth, facingMin, facingMax, corneaNormalFlatten } = PLAYER_SHADING_CONFIG.eye;
+      const eyeMask = eyeNodes.mask.sample(surfaceUv).bias(float(textureLodBias)).g;
       const eyeOffset = rawActorPos.add(surfaceToEye).sub(eyeCenter);
       const eyeRadius = eyeNodes.shape.x.mul(eyeScale);
       const projection = dot(eyeOffset, view);
@@ -1434,8 +1558,8 @@ export function createPlayerMaterial(
         const rawIris = vec2(dot(sphereNormal, eyeRight), dot(sphereNormal, eyeUp).negate());
         const radial = length(rawIris);
         const iris = rawIris.mul(mix(float(2.0).sub(eyeNodes.shape.y), float(1.0), radial));
-        const eyeTexel = eyeNodes.albedo.sample(iris.mul(0.5).add(0.5)).bias(float(-0.5));
-        const grayAxis = vec3(0.577350269);
+        const eyeTexel = eyeNodes.albedo.sample(iris.mul(0.5).add(0.5)).bias(float(textureLodBias));
+        const grayAxis = vec3(grayAxisScalar);
         const hueAngle = eyeNodes.shape.w;
         const cosH = cos(hueAngle);
         const rotated = eyeTexel.rgb.mul(cosH)
@@ -1444,11 +1568,11 @@ export function createPlayerMaterial(
         const irisColor = mix(eyeTexel.rgb, rotated, eyeTexel.a).toVar();
         const gray = dot(irisColor, STICKER_LUMA);
         irisColor.assign(mix(irisColor, mix(vec3(gray), irisColor, eyeNodes.saturation), eyeTexel.a));
-        const pupil = smoothstep(eyeNodes.shape.z, eyeNodes.shape.z.add(0.03), radial);
+        const pupil = smoothstep(eyeNodes.shape.z, eyeNodes.shape.z.add(pupilEdgeWidth), radial);
         const facing = dot(eyeForward, sphereNormal);
-        const coverage = eyeMask.mul(smoothstep(0.1, 0.3, facing));
+        const coverage = eyeMask.mul(smoothstep(facingMin, facingMax, facing));
         albedo.assign(mix(albedo, irisColor.mul(pupil).mul(max(facing, 0.0)), coverage));
-        const cornea = normalize(sphereNormal.sub(eyeForward.mul(0.5)));
+        const cornea = normalize(sphereNormal.sub(eyeForward.mul(corneaNormalFlatten)));
         const eyeNormal = normalize(mix(sphereNormal, cornea, eyeTexel.a));
         playerNormal.assign(normalize(mix(playerNormal, eyeNormal, sqrt(max(coverage, 0.0)))));
       });
@@ -1460,7 +1584,10 @@ export function createPlayerMaterial(
       : vec2(playerRoughness, playerRoughness)).toVar();
     const normalDx = dFdx(geometricNormal);
     const normalDy = dFdy(geometricNormal);
-    const geometricRoughness = pow(clamp(max(dot(normalDx, normalDx), dot(normalDy, normalDy)), 0.0, 1.0), 0.333);
+    const geometricRoughness = pow(
+      clamp(max(dot(normalDx, normalDx), dot(normalDy, normalDy)), 0.0, 1.0),
+      PLAYER_SHADING_CONFIG.geometricRoughnessExponent,
+    );
     roughnessAxes.assign(max(roughnessAxes, vec2(geometricRoughness)));
     playerRoughness.assign(dot(roughnessAxes, vec2(0.5, 0.5)));
 
@@ -1486,13 +1613,13 @@ export function createPlayerMaterial(
     let dielectric: Node<'vec3'>;
     if (isWeaponShader && metalnessBiasUniform !== null) {
       baseDiffuse = albedo.mul(pow(max(float(1.0).sub(playerMetal), 0.0), metalnessBiasUniform));
-      dielectric = vec3(0.02);
+      dielectric = vec3(PLAYER_SHADING_CONFIG.weaponDielectricF0);
     } else {
       baseDiffuse = albedo.mul(float(1.0).sub(playerMetal));
       const sheen = sheenUniform !== null
         ? clamp(sqrt(max(albedo, vec3(0.0))).mul(sheenUniform.rgb).mul(sheenUniform.a), 0.0, 1.0)
-        : min(sqrt(max(albedo, vec3(0.0))).mul(0.667), vec3(1.0));
-      dielectric = mix(vec3(0.04), sheen, cloth);
+        : min(sqrt(max(albedo, vec3(0.0))).mul(PLAYER_SHADING_CONFIG.defaultSheenScale), vec3(1.0));
+      dielectric = mix(vec3(PLAYER_SHADING_CONFIG.characterDielectricF0), sheen, cloth);
     }
     const f0 = mix(dielectric, albedo, playerMetal);
 
@@ -1500,7 +1627,9 @@ export function createPlayerMaterial(
     const indirectFresnel = vec3(0.0).toVar();
     const diffuseWeight = vec3(1.0).toVar();
     If(nodes.hasPlayerBrdf, () => {
-      const lutUv = vec2(playerRoughness, sqrt(max(float(1.0).sub(noV), 0.0))).mul(0.984375).add(0.0078125);
+      const lutUv = vec2(playerRoughness, sqrt(max(float(1.0).sub(noV), 0.0)))
+        .mul(PLAYER_SHADING_CONFIG.brdfLutScale)
+        .add(PLAYER_SHADING_CONFIG.brdfLutBias);
       const endpoints = nodes.brdfLut.sample(lutUv).level(float(0)).rg;
       const single = mix(vec3(endpoints.x), vec3(endpoints.y), f0).toVar();
       If(cloth.greaterThan(0.0), () => {
@@ -1508,11 +1637,11 @@ export function createPlayerMaterial(
         const rTerm = max(playerRoughness.mul(playerRoughness), 1e-5);
         const clothEnv = float(2.0).add(float(1.0).div(rTerm))
           .mul(pow(max(0.0, float(1.0).sub(clothNoH.mul(clothNoH))), float(0.5).div(rTerm)))
-          .mul(0.12499991804361343);
+          .mul(PLAYER_SHADING_CONFIG.clothInvTwoPi);
         single.assign(mix(single, f0.mul(clothEnv), cloth));
       });
       const missing = float(1.0).sub(endpoints.y);
-      const average = f0.add(vec3(1.0).sub(f0).mul(0.0476190485060215));
+      const average = f0.add(vec3(1.0).sub(f0).mul(PLAYER_SHADING_CONFIG.brdfMultiScatterFactor));
       const multiple = single.mul(average).div(max(vec3(1.0).sub(average.mul(missing)), vec3(1e-5))).mul(missing);
       diffuseWeight.assign(mix(vec3(1.0), vec3(1.0).sub(single.add(multiple)), float(1.0).sub(cloth)));
       indirectFresnel.assign(single.add(multiple.mul(float(1.0).sub(cloth))));
@@ -1530,11 +1659,12 @@ export function createPlayerMaterial(
         const radiance = sampleLocalReflection(worldPosition, ray, sqrt(playerRoughness)).toVar();
         if (viewmodel !== undefined) {
           If(nodes.mapHasLocalIbl.and(nodes.actorProbeBoxCount.greaterThan(0)), () => {
-            const luma = vec3(0.2126, 0.7152, 0.0722);
+            const { roughnessMin, roughnessSpan, minGain, maxGain: maxGainLimit, minCapturedLuma } = PLAYER_SHADING_CONFIG.viewmodelIbl;
+            const luma = vec3(...PLAYER_SHADING_CONFIG.lumaRec709);
             const captured = dot(sampleLocalReflection(worldPosition, playerNormal, float(1.0)), luma);
             const directional = dot(probe.rgb, luma);
-            const maxGain = mix(1.0, 3.0, clamp(playerRoughness.sub(0.2).div(0.8), 0.0, 1.0));
-            radiance.mulAssign(min(directional.div(max(captured, 0.01)), maxGain));
+            const maxGain = mix(minGain, maxGainLimit, clamp(playerRoughness.sub(roughnessMin).div(roughnessSpan), 0.0, 1.0));
+            radiance.mulAssign(min(directional.div(max(captured, minCapturedLuma)), maxGain));
           });
         }
         indirect.addAssign(indirectFresnel.mul(radiance).mul(occlusion));
@@ -1584,6 +1714,7 @@ export function createPlayerMaterial(
 
     const diffuseSun = vec3(noL).toVar();
     if (skinSssMaskNode !== null && skinFalloffNode !== null && skinCurvatureScale !== null && skinNormalSoftness !== null) {
+      const { curvatureMin, curvatureMax, falloffScale, falloffBias } = PLAYER_SHADING_CONFIG.skin;
       const dnx = dFdx(geometricNormal);
       const dny = dFdy(geometricNormal);
       const dpx = dFdx(rawActorPos);
@@ -1591,7 +1722,7 @@ export function createPlayerMaterial(
       const curvatureRaw = sqrt(
         dot(dnx, dnx).add(dot(dny, dny)).div(max(dot(dpx, dpx).add(dot(dpy, dpy)), 1e-10)),
       );
-      const curvature = clamp(curvatureRaw.mul(skinCurvatureScale).sub(0.0254).div(2.54 - 0.0254), 0.0, 1.0);
+      const curvature = clamp(curvatureRaw.mul(skinCurvatureScale).sub(curvatureMin).div(curvatureMax - curvatureMin), 0.0, 1.0);
       const softNoL = dot(geometricNormal, nodes.sunDirection);
       const scatter = clamp(float(1.0).sub(softNoL), 0.0, 1.0);
       const softness = mix(skinNormalSoftness, vec3(1.0), scatter.mul(scatter));
@@ -1601,7 +1732,9 @@ export function createPlayerMaterial(
       const warpUv = vec2(softNoL.mul(0.5).add(0.5), curvature);
       const halfTexel = vec2(0.5).div(max(textureSize2D(skinFalloffNode), vec2(1.0)));
       const falloff = skinFalloffNode.sample(clamp(warpUv, halfTexel, vec2(1.0).sub(halfTexel))).level(float(0)).rgb;
-      diffuseSun.assign(mix(vec3(noL), clamp(vec3(diffR, diffG, diffB).add(falloff.mul(0.5)).sub(0.25), 0.0, 1.0), skinMask));
+      diffuseSun.assign(
+        mix(vec3(noL), clamp(vec3(diffR, diffG, diffB).add(falloff.mul(falloffScale)).sub(falloffBias), 0.0, 1.0), skinMask),
+      );
     }
 
     const direct = vec3(0.0).toVar();
@@ -1652,7 +1785,8 @@ export function createPlayerMaterial(
 
     // Character distance contrast boost (400..1400 Source units, world actors only)
     if (distanceContrastUniform !== null) {
-      const distanceWeight = smoothstep(400.0, 1400.0, length(surfaceToEye));
+      const { nearDistance, farDistance, chromaMin, chromaMax, ambientRange, lumaOffsetMax, blendWeight } = PLAYER_SHADING_CONFIG.distanceContrast;
+      const distanceWeight = smoothstep(nearDistance, farDistance, length(surfaceToEye));
       if (blended) {
         outgoing.mulAssign(mix(1.0, distanceContrastUniform.a, distanceWeight));
       } else {
@@ -1661,21 +1795,21 @@ export function createPlayerMaterial(
           const baseHue = distanceContrastUniform.rgb.div(exposure);
           const dark = min(baseHue.r, min(baseHue.g, baseHue.b));
           const bright = max(baseHue.r, max(baseHue.g, baseHue.b));
-          const hue = mix(baseHue, vec3(1.0), smoothstep(0.45, 0.55, bright.sub(dark).div(max(bright.add(dark), 0.001))));
+          const hue = mix(baseHue, vec3(1.0), smoothstep(chromaMin, chromaMax, bright.sub(dark).div(max(bright.add(dark), 0.001))));
           const ambient = clamp(dot(probe.rgb, STICKER_LUMA), 0.0, 1.0);
           const baseLuma = dot(albedo, STICKER_LUMA);
-          const gain = float(2.0).add(float(1.0).sub(smoothstep(0.0, 0.5, abs(ambient.mul(exposure).sub(baseLuma)))))
+          const gain = float(2.0).add(float(1.0).sub(smoothstep(0.0, ambientRange, abs(ambient.mul(exposure).sub(baseLuma)))))
             .mul(0.5)
-            .mul(smoothstep(0.0, 1.0, baseLuma.div(exposure)).add(smoothstep(0.0, 0.15, baseLuma.sub(exposure))));
+            .mul(smoothstep(0.0, 1.0, baseLuma.div(exposure)).add(smoothstep(0.0, lumaOffsetMax, baseLuma.sub(exposure))));
           const contrasted = min(outgoing.mul(hue).mul(gain), vec3(1.0))
             .add(max(outgoing.sub(1.0), vec3(0.0)).mul(distanceContrastUniform.a));
-          outgoing.assign(mix(outgoing, contrasted, distanceWeight.mul(0.8)));
+          outgoing.assign(mix(outgoing, contrasted, distanceWeight.mul(blendWeight)));
         });
       }
     }
 
     if (label === 'statTrak') {
-      outgoing.assign(max(outgoing, diffuseSample.rgb.mul(0.8)));
+      outgoing.assign(max(outgoing, diffuseSample.rgb.mul(PLAYER_SHADING_CONFIG.statTrak.selfIllumFloor)));
     }
     if (viewmodel === undefined) {
       outgoing.assign(applyMapFog(outgoing, worldPosition, cameraPosition));

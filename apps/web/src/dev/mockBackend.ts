@@ -1453,8 +1453,26 @@ const ROUTES: Array<[string, string, Handler]> = [
   ['POST', '/recording/jobs/:id/cancel', () => ({ ...RECORDING_JOB_DETAIL, status: 'cancelling' as const })],
 
   /* editing and delivery */
-  ['GET', '/projects', () => (noProjectsScenario() ? [] : [mockProject()])],
-  ['GET', '/projects/:id', () => mockProject()],
+  ['GET', '/projects', () => (
+    noProjectsScenario()
+      ? []
+      : [mockProject()].filter((project) => !DELETED_PROJECT_IDS.has(project.id))
+  )],
+  ['GET', '/projects/:id', ({ params }) => {
+    const project = mockProject();
+    if (params['id'] && DELETED_PROJECT_IDS.has(params['id'])) {
+      throw { status: 404, code: 'not_found', message: 'project was not found' };
+    }
+    return project;
+  }],
+  ['DELETE', '/projects/:id', ({ params }) => {
+    const id = params['id'];
+    if (id && DELETED_PROJECT_IDS.has(id)) {
+      throw { status: 404, code: 'not_found', message: 'project was not found' };
+    }
+    if (id) DELETED_PROJECT_IDS.add(id);
+    return undefined;
+  }],
   ['POST', '/projects/:id/clips/:clip/camera-preview', ({ params, body }) => {
     const clip = mockProject().document.tracks.flatMap((track) => track.clips).find((clip) => clip.id === params['clip']);
     const pov = clip?.capture_intent?.camera_style === 'pov';
@@ -1609,3 +1627,6 @@ export async function handleCommand(command: string, args: unknown): Promise<unk
 
 /** Bytes per map that has been asked for, as the settings cache summary reports. */
 const GEOMETRY_CACHE = new Map<string, number>();
+
+/** Project ids deleted during a browser dev session. */
+const DELETED_PROJECT_IDS = new Set<string>();

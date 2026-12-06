@@ -1124,6 +1124,19 @@ describe('wire normalization', () => {
     expect(normalizeSide(wire)).toBe(expected);
   });
 
+  it('deletes one exact project through the local dispatcher', async () => {
+    invokeMock.mockResolvedValue(undefined);
+
+    await commands.deleteProject('project/unsafe id');
+
+    expect(invokeMock).toHaveBeenCalledWith('desktop_call', {
+      call: {
+        method: 'delete',
+        path: '/projects/project%2Funsafe%20id',
+      },
+    });
+  });
+
   it('does not guess an unknown team side', () => {
     expect(normalizeSide('spectator')).toBeNull();
   });

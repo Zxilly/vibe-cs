@@ -529,6 +529,8 @@ export const commands = {
     request<ProjectDeliveryGate>(`/projects/${encodeURIComponent(projectId)}/delivery-gate`, { signal }),
   createProject: (requestBody: CreateProjectRequest) =>
     request<Project>('/projects', { method: 'POST', body: requestBody }),
+  deleteProject: (projectId: string) =>
+    request<void>(`/projects/${encodeURIComponent(projectId)}`, { method: 'DELETE' }),
   createProjectRecordingPlan: (projectId: string, expectedRevision: number, clipIds: string[] = []) =>
     request<RecordingPlanResponse>(
       `/projects/${encodeURIComponent(projectId)}/recording-plan`,

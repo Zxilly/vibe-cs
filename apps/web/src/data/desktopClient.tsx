@@ -172,6 +172,7 @@ export type DesktopClient = Pick<
   | 'getProjectDeliveryGate'
   | 'getProjectCameraPreview'
   | 'createProject'
+  | 'deleteProject'
   | 'createProjectRecordingPlan'
   | 'exportProject'
   | 'listProjectRenderPreviews'

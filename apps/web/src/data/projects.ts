@@ -13,7 +13,7 @@ import type {
   ProjectPatch,
 } from '../shared/desktop/dto';
 import { useDesktopClient } from './desktopClient';
-import { qk } from './keys';
+import { isKeyPrefixOf, qk } from './keys';
 import { resolveQueryTuning, type DataQueryTuning } from './queryTuning';
 
 export function useProjects(tuning: DataQueryTuning = {}) {
@@ -86,6 +86,26 @@ export function useCreateProject() {
     onSuccess: (project) => {
       queryClient.setQueryData(qk.projects.detail(project.id), project);
       return invalidateProjects(queryClient);
+    },
+  });
+}
+
+export function useDeleteProject() {
+  const client = useDesktopClient();
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (projectId: string) => client.deleteProject(projectId),
+    onSuccess: async (_result, projectId) => {
+      const detailKey = qk.projects.detail(projectId);
+      await Promise.all([
+        queryClient.invalidateQueries({
+          queryKey: qk.projects.all,
+          predicate: (query) => !isKeyPrefixOf(detailKey, query.queryKey),
+        }),
+        queryClient.invalidateQueries({ queryKey: qk.tasks.all }),
+        queryClient.invalidateQueries({ queryKey: qk.media.assetsAll }),
+      ]);
+      queryClient.removeQueries({ queryKey: detailKey });
     },
   });
 }

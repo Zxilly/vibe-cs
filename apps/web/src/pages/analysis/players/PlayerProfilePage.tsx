@@ -95,13 +95,23 @@ export function PlayerProfilePage() {
             </div>
           }
           title={
-            profile.isPending
-              ? <Skeleton width="120px" className="h-5" />
-              : player === undefined ? <Trans>选手档案</Trans> : player.name
+            profile.isPending ? (
+              <span className="inline-flex items-center gap-2">
+                <span className="sr-only"><Trans>选手档案</Trans></span>
+                <Skeleton width="120px" className="h-5" />
+              </span>
+            ) : player === undefined ? (
+              <Trans>选手档案</Trans>
+            ) : (
+              player.name
+            )
           }
           meta={
             profile.isPending ? (
-              <Skeleton width="180px" className="h-3.5" />
+              <span className="inline-flex items-center gap-2">
+                <span>{playerId}</span>
+                <Skeleton width="120px" className="h-3.5" />
+              </span>
             ) : player === undefined ? (
               playerId
             ) : (

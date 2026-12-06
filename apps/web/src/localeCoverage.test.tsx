@@ -35,6 +35,7 @@ import { prerenderToNodeStream } from 'react-dom/static';
 import { MemoryRouter } from 'react-router-dom';
 import { beforeAll, describe, expect, it } from 'vitest';
 
+import { TooltipProvider } from './design/feedback/Tooltip';
 import { APP_PAGES } from './routes';
 
 const han = /\p{Script=Han}/u;
@@ -124,7 +125,9 @@ async function markupFor(id: string): Promise<string> {
   const { prelude } = await prerenderToNodeStream(
     <I18nProvider i18n={i18n}>
       <QueryClientProvider client={client}>
-        <MemoryRouter>{APP_PAGES[id as keyof typeof APP_PAGES]}</MemoryRouter>
+        <TooltipProvider>
+          <MemoryRouter>{APP_PAGES[id as keyof typeof APP_PAGES]}</MemoryRouter>
+        </TooltipProvider>
       </QueryClientProvider>
     </I18nProvider>,
   );

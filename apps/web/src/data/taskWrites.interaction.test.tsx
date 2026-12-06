@@ -29,6 +29,8 @@ import {
   activityIsActive,
   feedHasActiveTask,
   useCancelTask,
+  useClearActivities,
+  useDismissActivity,
   useRetryTask,
   useTaskFeed,
 } from './tasks';
@@ -320,5 +322,66 @@ describe('pollWhileActiveMs', () => {
     });
 
     expect(feed.calls()).toBe(after);
+  });
+});
+
+describe('useDismissActivity & useClearActivities', () => {
+  it('dismisses one terminal activity and invalidates the task feed', async () => {
+    const feed = countingStub(feedOf([{ ...RUNNING, status: 'failed' }], 0));
+    const dismiss = countingStub(undefined);
+    const client: DesktopClientStub = {
+      listActivities: feed.call,
+      dismissActivity: dismiss.call,
+    };
+
+    const { result } = renderDataHook(
+      () => ({ feed: useTaskFeed({ page: 1 }), dismiss: useDismissActivity() }),
+      { client },
+    );
+
+    await waitFor(() => {
+      expect(result.current.feed.isSuccess).toBe(true);
+    });
+    const before = feed.calls();
+
+    await act(async () => {
+      await result.current.dismiss.mutateAsync({ kind: 'recording', jobId: 'job-1' });
+    });
+
+    expect(dismiss.calls()).toBe(1);
+    expect(dismiss.lastArgs()).toEqual(['recording', 'job-1']);
+    await waitFor(() => {
+      expect(feed.calls()).toBeGreaterThan(before);
+    });
+  });
+
+  it('clears terminal activities with an optional state filter and invalidates the task feed', async () => {
+    const feed = countingStub(feedOf([{ ...RUNNING, status: 'failed' }], 0));
+    const clear = countingStub({ cleared: 2 });
+    const client: DesktopClientStub = {
+      listActivities: feed.call,
+      clearActivities: clear.call,
+    };
+
+    const { result } = renderDataHook(
+      () => ({ feed: useTaskFeed({ page: 1 }), clear: useClearActivities() }),
+      { client },
+    );
+
+    await waitFor(() => {
+      expect(result.current.feed.isSuccess).toBe(true);
+    });
+    const before = feed.calls();
+
+    await act(async () => {
+      const response = await result.current.clear.mutateAsync('failed');
+      expect(response).toEqual({ cleared: 2 });
+    });
+
+    expect(clear.calls()).toBe(1);
+    expect(clear.lastArgs()).toEqual(['failed']);
+    await waitFor(() => {
+      expect(feed.calls()).toBeGreaterThan(before);
+    });
   });
 });

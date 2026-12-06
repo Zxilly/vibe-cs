@@ -224,8 +224,8 @@ fn snapshot_hlae_take(
     {
         return capture_invalid("HLAE take must be a regular non-link directory");
     }
-    let managed_output_root = fs::canonicalize(managed_output_root).map_err(capture_io)?;
-    let take_directory = fs::canonicalize(take_directory).map_err(capture_io)?;
+    let managed_output_root = dunce::canonicalize(managed_output_root).map_err(capture_io)?;
+    let take_directory = dunce::canonicalize(take_directory).map_err(capture_io)?;
     if take_directory == managed_output_root || !take_directory.starts_with(&managed_output_root) {
         return capture_invalid("take directory must be a strict descendant of the managed root");
     }
@@ -585,13 +585,13 @@ impl RuntimeHlaeSequenceEncoder {
         )?;
         let mut summary = writer.finish(cancellation)?;
         let published_identity =
-            fs::canonicalize(&summary.output_path).map_err(|error| PlatformError::Io {
+            dunce::canonicalize(&summary.output_path).map_err(|error| PlatformError::Io {
                 operation: "canonicalizing native HLAE MP4 output",
                 path: summary.output_path.clone(),
                 source: error,
             })?;
         let requested_identity =
-            fs::canonicalize(&request.output_path).map_err(|error| PlatformError::Io {
+            dunce::canonicalize(&request.output_path).map_err(|error| PlatformError::Io {
                 operation: "canonicalizing requested HLAE MP4 output",
                 path: request.output_path.clone(),
                 source: error,
@@ -676,7 +676,7 @@ fn canonical_expected_cs2_executable(path: &Path) -> Result<PathBuf, PlatformErr
             "managed HLAE launch expects an existing absolute cs2.exe".to_owned(),
         ));
     }
-    let canonical = std::fs::canonicalize(path).map_err(|error| {
+    let canonical = dunce::canonicalize(path).map_err(|error| {
         PlatformError::InvalidInput(format!(
             "managed HLAE expected cs2.exe could not be canonicalized: {error}"
         ))
@@ -1444,7 +1444,7 @@ mod tests {
 
         assert_eq!(
             inventory.frames,
-            vec![std::fs::canonicalize(frame).expect("canonical test frame")]
+            vec![dunce::canonicalize(frame).expect("canonical test frame")]
         );
     }
 

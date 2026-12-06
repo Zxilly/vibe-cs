@@ -177,13 +177,25 @@ async fn settle_analysis_run(
                         Err(error) => {
                             // The parse succeeded and the write did not.
                             let code = error.failure_code();
-                            terminalize_owner_failure(state, run_id, error.to_string(), code).await;
+                            terminalize_owner_failure(
+                                state,
+                                run_id,
+                                crate::sanitize_verbatim_paths(&error.to_string()),
+                                code,
+                            )
+                            .await;
                         }
                     }
                 }
                 Err(error) => {
                     let code = JobFailureCode::from(&error);
-                    terminalize_owner_failure(state, run_id, error.to_string(), code).await;
+                    terminalize_owner_failure(
+                        state,
+                        run_id,
+                        crate::sanitize_verbatim_paths(&error.to_string()),
+                        code,
+                    )
+                    .await;
                 }
             }
             owner.finish_terminal();
@@ -433,8 +445,21 @@ async fn cancel_analysis_run(
         .storage
         .get_analysis_run(run_id)
         .await?
+        .map(sanitize_analysis_run_detail)
         .map(Json)
         .ok_or_else(|| ApiError::not_found("analysis run"))
+}
+
+fn sanitize_analysis_run_detail(mut detail: AnalysisRunDetail) -> AnalysisRunDetail {
+    if let Some(error) = detail.run.error.as_mut() {
+        *error = crate::sanitize_verbatim_paths(error);
+    }
+    for event in &mut detail.events {
+        if let Some(text) = event.detail.as_mut() {
+            *text = crate::sanitize_verbatim_paths(text);
+        }
+    }
+    detail
 }
 
 async fn get_analysis_run(
@@ -446,6 +471,7 @@ async fn get_analysis_run(
         .storage
         .get_analysis_run(run_id)
         .await?
+        .map(sanitize_analysis_run_detail)
         .map(Json)
         .ok_or_else(|| ApiError::not_found("analysis run"))
 }
@@ -459,6 +485,7 @@ async fn get_active_analysis_run(
         .storage
         .get_active_analysis_run(demo_id)
         .await?
+        .map(sanitize_analysis_run_detail)
         .map(Json)
         .ok_or_else(|| ApiError::not_found("active analysis run"))
 }

@@ -2081,6 +2081,7 @@ async fn import_downloaded_demo_replacing(
 ) -> Result<DemoRecord, DomainError> {
     let canonical = tokio::fs::canonicalize(path)
         .await
+        .map(|resolved| dunce::simplified(&resolved).to_path_buf())
         .map_err(|error| io_error("resolve downloaded demo", &error))?;
     let validation_path = canonical.clone();
     let validated = tokio::task::spawn_blocking(move || {
@@ -2324,10 +2325,10 @@ fn build_playback_command(
             "demo path must be absolute".to_owned(),
         ));
     }
-    let canonical_path = std::fs::canonicalize(&path).map_err(|error| {
+    let canonical_path = dunce::canonicalize(&path).map_err(|error| {
         DomainError::DependencyUnavailable(format!(
             "demo file is unavailable at {}: {error}",
-            path.display()
+            dunce::simplified(&path).display()
         ))
     })?;
     let mut command = build_cs2_launch_command(
@@ -2432,7 +2433,7 @@ fn open_playback_data_directory(data_path: &Path) -> Result<PlaybackDataCapabili
         data_path,
         "managed playback data directory changed while it was opened",
     )?;
-    let absolute_path = fs::canonicalize(data_path)
+    let absolute_path = dunce::canonicalize(data_path)
         .map_err(|error| playback_cache_io("resolve playback data directory", &error))?;
     if !absolute_path.is_absolute() {
         return Err(DomainError::Internal(

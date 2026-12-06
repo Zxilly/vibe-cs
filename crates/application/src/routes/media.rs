@@ -890,6 +890,7 @@ async fn relink_asset_path(
         .ok_or_else(|| ApiError::not_found("media asset"))?;
     let path = tokio::fs::canonicalize(&request.path)
         .await
+        .map(|path| dunce::simplified(&path).to_path_buf())
         .map_err(|error| {
             if error.kind() == std::io::ErrorKind::NotFound {
                 ApiError::not_found("replacement media file")
@@ -1528,6 +1529,7 @@ async fn import_asset(
 ) -> ApiResult<(StatusCode, Json<MediaAsset>)> {
     let path = tokio::fs::canonicalize(&request.path)
         .await
+        .map(|path| dunce::simplified(&path).to_path_buf())
         .map_err(|error| {
             if error.kind() == std::io::ErrorKind::NotFound {
                 ApiError::not_found("media file")

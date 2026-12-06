@@ -459,6 +459,13 @@ const CURRENT_SCHEMA: &str = r"
         FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
     );
 
+    CREATE TABLE IF NOT EXISTS dismissed_activities (
+        kind TEXT NOT NULL,
+        id TEXT NOT NULL,
+        dismissed_at TEXT NOT NULL,
+        PRIMARY KEY (kind, id)
+    );
+
     CREATE INDEX demos_status_idx ON demos(status);
     CREATE INDEX demos_activity_status_idx ON demos(status, updated_at DESC, id);
     CREATE INDEX demos_map_idx ON demos(map_name);

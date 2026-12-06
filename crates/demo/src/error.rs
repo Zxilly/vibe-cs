@@ -69,8 +69,9 @@ pub enum DemoError {
 pub type DemoResult<T> = Result<T, DemoError>;
 
 pub(crate) fn io_error(path: impl Into<PathBuf>, source: std::io::Error) -> DemoError {
+    let path = path.into();
     DemoError::Io {
-        path: path.into(),
+        path: dunce::simplified(&path).to_path_buf(),
         source,
     }
 }

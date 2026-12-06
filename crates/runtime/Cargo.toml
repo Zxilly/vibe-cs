@@ -20,6 +20,7 @@ vibe-cs-storage = { path = "../storage" }
 async-trait.workspace = true
 cap-std.workspace = true
 chrono.workspace = true
+dunce.workspace = true
 futures-util.workspace = true
 hex.workspace = true
 serde.workspace = true

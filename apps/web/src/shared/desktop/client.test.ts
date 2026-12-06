@@ -1140,4 +1140,67 @@ describe('wire normalization', () => {
   it('does not guess an unknown team side', () => {
     expect(normalizeSide('spectator')).toBeNull();
   });
+
+  it('dismisses one terminal activity through DELETE /activities/:kind/:id', async () => {
+    invokeMock.mockResolvedValue(undefined);
+
+    await commands.dismissActivity('analysis', '11111111-2222-4333-8444-555555555555');
+
+    expect(invokeMock).toHaveBeenCalledWith('desktop_call', {
+      call: {
+        method: 'delete',
+        path: '/activities/analysis/11111111-2222-4333-8444-555555555555',
+      },
+    });
+  });
+
+  it('clears terminal activities with or without a state filter', async () => {
+    invokeMock.mockResolvedValue({ cleared: 3 });
+
+    const allResult = await commands.clearActivities();
+    expect(allResult).toEqual({ cleared: 3 });
+    expect(invokeMock).toHaveBeenLastCalledWith('desktop_call', {
+      call: {
+        method: 'post',
+        path: '/activities/clear',
+        body: {},
+      },
+    });
+
+    invokeMock.mockResolvedValue({ cleared: 2 });
+    const failedResult = await commands.clearActivities('failed');
+    expect(failedResult).toEqual({ cleared: 2 });
+    expect(invokeMock).toHaveBeenLastCalledWith('desktop_call', {
+      call: {
+        method: 'post',
+        path: '/activities/clear',
+        body: { state: 'failed' },
+      },
+    });
+  });
+
+  it('normalizes missing evidence_ids on reviewDemo responses to an empty array', async () => {
+    invokeMock.mockResolvedValue({
+      demo_id: 'demo-1',
+      scope: 'match',
+      player_id: null,
+      tone: 'analytical',
+      commentary: '复盘结论',
+      evidence_sha256: 'a'.repeat(64),
+      provider: 'openai',
+      model: 'gpt-test',
+      generated_at: '2026-08-15T10:00:00Z',
+      cached: false,
+    });
+
+    const result = await commands.reviewDemo('demo-1', {
+      scope: 'match',
+      player_id: null,
+      highlight_ids: [],
+      tone: 'analytical',
+    });
+
+    expect(result.evidence_ids).toEqual([]);
+    expect(result.highlight_ids).toEqual([]);
+  });
 });

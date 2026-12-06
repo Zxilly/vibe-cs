@@ -319,7 +319,7 @@ async fn configure_roots(
                 Some("watch root is not a directory".to_owned()),
                 previous_root,
             ),
-            Ok(_) => match std::fs::canonicalize(&path) {
+            Ok(_) => match dunce::canonicalize(&path) {
                 Ok(canonical) => {
                     let identity = canonical.to_string_lossy().to_lowercase();
                     if !identities.insert(identity) {
@@ -477,40 +477,40 @@ async fn scan_roots(
             std::fs::symlink_metadata(root)
                 .is_ok_and(|metadata| metadata.is_dir() && !metadata.file_type().is_symlink())
         });
-    let discovery = tokio::task::spawn_blocking(move || {
-        let mut paths = Vec::new();
-        let mut errors = Vec::new();
-        for root in roots_for_discovery {
-            if paths.len() == MAXIMUM_DISCOVERED_DEMOS {
-                errors.push(format!(
-                    "discovery stopped after {MAXIMUM_DISCOVERED_DEMOS} demos"
-                ));
-                break;
-            }
-            match vibe_cs_demo::discover_demos(
-                &root,
-                DiscoveryOptions {
-                    recursive: true,
-                    maximum_files: MAXIMUM_DISCOVERED_DEMOS - paths.len(),
-                },
-            ) {
-                Ok(report) => {
-                    paths.extend(report.demos);
-                    errors.extend(
-                        report
-                            .errors
-                            .into_iter()
-                            .map(|error| format!("{}: {error}", root.display())),
-                    );
+    let discovery =
+        tokio::task::spawn_blocking(move || {
+            let mut paths = Vec::new();
+            let mut errors = Vec::new();
+            for root in roots_for_discovery {
+                if paths.len() == MAXIMUM_DISCOVERED_DEMOS {
+                    errors.push(format!(
+                        "discovery stopped after {MAXIMUM_DISCOVERED_DEMOS} demos"
+                    ));
+                    break;
                 }
-                Err(error) => errors.push(format!("{}: {error}", root.display())),
+                match vibe_cs_demo::discover_demos(
+                    &root,
+                    DiscoveryOptions {
+                        recursive: true,
+                        maximum_files: MAXIMUM_DISCOVERED_DEMOS - paths.len(),
+                    },
+                ) {
+                    Ok(report) => {
+                        paths.extend(report.demos);
+                        errors.extend(report.errors.into_iter().map(|error| {
+                            format!("{}: {error}", dunce::simplified(&root).display())
+                        }));
+                    }
+                    Err(error) => {
+                        errors.push(format!("{}: {error}", dunce::simplified(&root).display()));
+                    }
+                }
             }
-        }
-        paths.sort_unstable();
-        paths.dedup();
-        (paths, errors)
-    })
-    .await;
+            paths.sort_unstable();
+            paths.dedup();
+            (paths, errors)
+        })
+        .await;
     let (paths, discovery_errors) = match discovery {
         Ok(result) => result,
         Err(error) => {
@@ -558,7 +558,9 @@ async fn scan_roots(
             .map(|path| {
                 let result =
                     vibe_cs_demo::validate_demo(&path, ValidationLimits::default(), &cancellation)
-                        .map_err(|error| format!("{}: {error}", path.display()));
+                        .map_err(|error| {
+                            format!("{}: {error}", dunce::simplified(&path).display())
+                        });
                 (path, result)
             })
             .collect::<Vec<_>>()

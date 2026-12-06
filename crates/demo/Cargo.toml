@@ -8,6 +8,7 @@ license = "MIT AND MPL-2.0"
 [dependencies]
 ahash.workspace = true
 demoparser = { package = "parser", path = "../../vendor/demoparser/parser" }
+dunce.workspace = true
 vibe-cs-domain = { path = "../domain" }
 rayon.workspace = true
 serde.workspace = true

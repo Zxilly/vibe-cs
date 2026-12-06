@@ -445,7 +445,18 @@ export interface MatchReviewRequest {
 export function useGenerateMatchReview() {
   const client = useDesktopClient();
   return useMutation({
-    mutationFn: ({ demoId, request }: MatchReviewRequest) => client.reviewDemo(demoId, request),
+    mutationFn: async ({ demoId, request }: MatchReviewRequest) => {
+      const result = await client.reviewDemo(demoId, request);
+      return {
+        ...result,
+        evidence_ids: Array.isArray(result.evidence_ids)
+          ? result.evidence_ids.filter((item): item is string => typeof item === 'string')
+          : [],
+        highlight_ids: Array.isArray(result.highlight_ids)
+          ? result.highlight_ids.filter((item): item is string => typeof item === 'string')
+          : [],
+      };
+    },
   });
 }
 

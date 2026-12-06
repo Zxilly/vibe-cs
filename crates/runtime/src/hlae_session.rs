@@ -2019,13 +2019,13 @@ fn snapshot_cs2_user_config(
         .into());
     }
     let canonical_source =
-        fs::canonicalize(source).map_err(|source_error| RuntimeHlaeSessionError::Io {
+        dunce::canonicalize(source).map_err(|source_error| RuntimeHlaeSessionError::Io {
             operation: "canonicalizing Steam user config snapshot source at",
             path: source.to_path_buf(),
             source: source_error,
         })?;
     let canonical_destination =
-        fs::canonicalize(destination).map_err(|source_error| RuntimeHlaeSessionError::Io {
+        dunce::canonicalize(destination).map_err(|source_error| RuntimeHlaeSessionError::Io {
             operation: "canonicalizing managed user config snapshot destination at",
             path: destination.to_path_buf(),
             source: source_error,
@@ -2140,8 +2140,8 @@ fn snapshot_cs2_user_config(
         )
         .into());
     }
-    if fs::canonicalize(source).ok().as_deref() != Some(canonical_source.as_path())
-        || fs::canonicalize(destination).ok().as_deref() != Some(canonical_destination.as_path())
+    if dunce::canonicalize(source).ok().as_deref() != Some(canonical_source.as_path())
+        || dunce::canonicalize(destination).ok().as_deref() != Some(canonical_destination.as_path())
     {
         return Err(HlaeError::InvalidPlan(
             "CS2 user config snapshot endpoint changed during publication".to_owned(),
@@ -2209,13 +2209,13 @@ fn remove_user_config_snapshot(
         .into());
     }
     let canonical_job =
-        fs::canonicalize(job_root).map_err(|source| RuntimeHlaeSessionError::Io {
+        dunce::canonicalize(job_root).map_err(|source| RuntimeHlaeSessionError::Io {
             operation: "canonicalizing managed job before user config cleanup at",
             path: job_root.to_path_buf(),
             source,
         })?;
     let canonical_config =
-        fs::canonicalize(&config_directory).map_err(|source| RuntimeHlaeSessionError::Io {
+        dunce::canonicalize(&config_directory).map_err(|source| RuntimeHlaeSessionError::Io {
             operation: "canonicalizing isolated user config before cleanup at",
             path: config_directory.clone(),
             source,
@@ -2268,12 +2268,12 @@ async fn cleanup_failed_session(
             .parent()
             .ok_or_else(|| HlaeError::InvalidPlan("managed job root lost its parent".to_owned()))?;
         let canonical_parent =
-            fs::canonicalize(parent).map_err(|source| RuntimeHlaeSessionError::Io {
+            dunce::canonicalize(parent).map_err(|source| RuntimeHlaeSessionError::Io {
                 operation: "canonicalizing managed job parent at",
                 path: parent.to_path_buf(),
                 source,
             })?;
-        let canonical_job = fs::canonicalize(&request.managed_job_root).map_err(|source| {
+        let canonical_job = dunce::canonicalize(&request.managed_job_root).map_err(|source| {
             RuntimeHlaeSessionError::Io {
                 operation: "canonicalizing failed managed job at",
                 path: request.managed_job_root.clone(),
@@ -2386,13 +2386,13 @@ fn publish_staged_output(
         .into());
     }
     let canonical_job =
-        fs::canonicalize(job_root).map_err(|source| RuntimeHlaeSessionError::Io {
+        dunce::canonicalize(job_root).map_err(|source| RuntimeHlaeSessionError::Io {
             operation: "canonicalizing managed job before MP4 publication at",
             path: job_root.to_path_buf(),
             source,
         })?;
     let canonical_staged =
-        fs::canonicalize(staged_output).map_err(|source| RuntimeHlaeSessionError::Io {
+        dunce::canonicalize(staged_output).map_err(|source| RuntimeHlaeSessionError::Io {
             operation: "canonicalizing staged MP4 before publication at",
             path: staged_output.to_path_buf(),
             source,
@@ -2462,25 +2462,25 @@ fn remove_successful_capture_tree(
         }
     }
     let canonical_job =
-        fs::canonicalize(job_root).map_err(|source| RuntimeHlaeSessionError::Io {
+        dunce::canonicalize(job_root).map_err(|source| RuntimeHlaeSessionError::Io {
             operation: "canonicalizing successful managed job at",
             path: job_root.to_path_buf(),
             source,
         })?;
     let canonical_capture =
-        fs::canonicalize(&capture_directory).map_err(|source| RuntimeHlaeSessionError::Io {
+        dunce::canonicalize(&capture_directory).map_err(|source| RuntimeHlaeSessionError::Io {
             operation: "canonicalizing successful capture directory at",
             path: capture_directory.clone(),
             source,
         })?;
     let canonical_take =
-        fs::canonicalize(take_directory).map_err(|source| RuntimeHlaeSessionError::Io {
+        dunce::canonicalize(take_directory).map_err(|source| RuntimeHlaeSessionError::Io {
             operation: "canonicalizing successful HLAE take at",
             path: take_directory.to_path_buf(),
             source,
         })?;
     let canonical_output =
-        fs::canonicalize(published_output).map_err(|source| RuntimeHlaeSessionError::Io {
+        dunce::canonicalize(published_output).map_err(|source| RuntimeHlaeSessionError::Io {
             operation: "canonicalizing published MP4 at",
             path: published_output.to_path_buf(),
             source,
@@ -2524,12 +2524,13 @@ fn remove_successful_capture_tree(
             )
             .into());
         }
-        let canonical_entry =
-            fs::canonicalize(take_entry.path()).map_err(|source| RuntimeHlaeSessionError::Io {
+        let canonical_entry = dunce::canonicalize(take_entry.path()).map_err(|source| {
+            RuntimeHlaeSessionError::Io {
                 operation: "canonicalizing successful capture entry at",
                 path: take_entry.path(),
                 source,
-            })?;
+            }
+        })?;
         if canonical_entry.parent() != Some(canonical_capture.as_path()) {
             return Err(HlaeError::InvalidPlan(
                 "successful capture take escaped its managed directory".to_owned(),

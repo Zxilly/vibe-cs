@@ -48,9 +48,11 @@ import type {
   AgentSessionStorageStats,
   AgentStatus,
   AgentWorkspaceSettings,
+  AnalysisRunDetail,
   AppConfig,
   AvatarCacheStatus,
   DeleteOutputResult,
+  DemoMetadata,
   DemoRecord,
   DemoPlaybackStatus,
   DemoWatchStatus,
@@ -58,6 +60,8 @@ import type {
   EvidenceSearchResponse,
   HlaeStatus,
   LineupDirectoryPage,
+  LlmReviewRequest,
+  LlmReviewResult,
   MatchAnalysisRecord,
   MatchHistoryItem,
   MediaAsset,
@@ -69,6 +73,7 @@ import type {
   PlayerMatchPage,
   PlayerProfile,
   QuickCheckResponse,
+  RadarOverviewRecord,
   RecordedClipRecord,
   RecordingJob,
   CleanupMissingOutputsResult,
@@ -77,6 +82,7 @@ import type {
   RecoveryStatus,
   ReplayCacheStatus,
   ReviewTag,
+  RoundReviewMetadata,
   RuntimeState,
   StorageStatus,
   ExportJobRecord,
@@ -385,9 +391,9 @@ const DEMOS: DemoRecord[] = [
 ];
 
 const REVIEW_TAGS: ReviewTag[] = [
-  { id: 'tag-entry', name: '突破', color: '#3d6b8c', created_at: NOW, updated_at: NOW },
-  { id: 'tag-clutch', name: '残局', color: '#a8622c', created_at: NOW, updated_at: NOW },
-  { id: 'tag-utility', name: '道具', color: '#4f7a4a', created_at: NOW, updated_at: NOW },
+  { id: '11111111-1111-4111-8111-111111111101', name: '突破', color: '#3d6b8c', created_at: NOW, updated_at: NOW },
+  { id: '11111111-1111-4111-8111-111111111102', name: '残局', color: '#a8622c', created_at: NOW, updated_at: NOW },
+  { id: '11111111-1111-4111-8111-111111111103', name: '道具', color: '#4f7a4a', created_at: NOW, updated_at: NOW },
 ];
 
 /* ── activities, outputs ──────────────────────────────────────────────────── */
@@ -563,6 +569,250 @@ const ACTIVITIES: ActivityFeed = {
   page_size: 20,
   summary: { total: 7, active: 2, failed: 3, completed: 2, cancelled: 0 },
 };
+
+const TERMINAL_ACTIVITY_STATUSES = new Set(['completed', 'failed', 'cancelled']);
+
+function computeActivitySummary(items: readonly ActivityFeed['items'][number][]): ActivityFeed['summary'] {
+  let active = 0;
+  let failed = 0;
+  let completed = 0;
+  let cancelled = 0;
+  for (const item of items) {
+    if (item.status === 'failed') failed += 1;
+    else if (item.status === 'completed') completed += 1;
+    else if (item.status === 'cancelled') cancelled += 1;
+    else active += 1;
+  }
+  return { total: items.length, active, failed, completed, cancelled };
+}
+
+const MOCK_SHA256 = 'a'.repeat(64);
+
+const ANALYSIS_RUN_DETAILS: Record<string, AnalysisRunDetail> = {
+  [ANALYSIS_RUN]: {
+    run: {
+      id: ANALYSIS_RUN,
+      demo_id: '5b81e4c7-22d4-4a6e-9d21-6b0f1a2c3d42',
+      input_sha256: MOCK_SHA256,
+      input_size: 248_512_000,
+      status: 'running',
+      stage: 'parser_running',
+      error: null,
+      error_code: null,
+      created_at: '2026-08-15T09:05:00Z',
+      updated_at: '2026-08-15T09:39:00Z',
+    },
+    events: [
+      {
+        run_id: ANALYSIS_RUN,
+        sequence: 0,
+        stage: 'validating_input',
+        message_code: 'input_validation_started',
+        detail: null,
+        created_at: '2026-08-15T09:05:00Z',
+      },
+      {
+        run_id: ANALYSIS_RUN,
+        sequence: 1,
+        stage: 'parser_queued',
+        message_code: 'input_verified',
+        detail: null,
+        created_at: '2026-08-15T09:05:02Z',
+      },
+      {
+        run_id: ANALYSIS_RUN,
+        sequence: 2,
+        stage: 'parser_running',
+        message_code: 'parser_started',
+        detail: null,
+        created_at: '2026-08-15T09:05:05Z',
+      },
+    ],
+    result_available: false,
+  },
+  [FAILED_ANALYSIS_RUN]: {
+    run: {
+      id: FAILED_ANALYSIS_RUN,
+      demo_id: FACEIT_DEMO,
+      input_sha256: MOCK_SHA256,
+      input_size: 96_468_992,
+      status: 'failed',
+      stage: 'failed',
+      error: 'Demo 解析器在第 14 回合读到损坏的数据包，分析已停止。',
+      error_code: 'dependency_failed',
+      created_at: '2026-08-10T07:55:00Z',
+      updated_at: '2026-08-10T08:02:00Z',
+    },
+    events: [
+      {
+        run_id: FAILED_ANALYSIS_RUN,
+        sequence: 0,
+        stage: 'validating_input',
+        message_code: 'input_validation_started',
+        detail: null,
+        created_at: '2026-08-10T07:55:00Z',
+      },
+      {
+        run_id: FAILED_ANALYSIS_RUN,
+        sequence: 1,
+        stage: 'parser_queued',
+        message_code: 'input_verified',
+        detail: null,
+        created_at: '2026-08-10T07:55:02Z',
+      },
+      {
+        run_id: FAILED_ANALYSIS_RUN,
+        sequence: 2,
+        stage: 'parser_running',
+        message_code: 'parser_started',
+        detail: null,
+        created_at: '2026-08-10T07:55:06Z',
+      },
+      {
+        run_id: FAILED_ANALYSIS_RUN,
+        sequence: 3,
+        stage: 'failed',
+        message_code: 'failed',
+        detail: 'Demo 解析器在第 14 回合读到损坏的数据包，分析已停止。',
+        created_at: '2026-08-10T08:02:00Z',
+      },
+    ],
+    result_available: false,
+  },
+  [COMPLETED_ANALYSIS_RUN]: {
+    run: {
+      id: COMPLETED_ANALYSIS_RUN,
+      demo_id: NAVI_DEMO,
+      input_sha256: MOCK_SHA256,
+      input_size: 214_884_352,
+      status: 'completed',
+      stage: 'completed',
+      error: null,
+      error_code: null,
+      created_at: '2026-08-11T18:40:00Z',
+      updated_at: '2026-08-11T18:52:00Z',
+    },
+    events: [
+      {
+        run_id: COMPLETED_ANALYSIS_RUN,
+        sequence: 0,
+        stage: 'validating_input',
+        message_code: 'input_validation_started',
+        detail: null,
+        created_at: '2026-08-11T18:40:00Z',
+      },
+      {
+        run_id: COMPLETED_ANALYSIS_RUN,
+        sequence: 1,
+        stage: 'parser_queued',
+        message_code: 'input_verified',
+        detail: null,
+        created_at: '2026-08-11T18:40:02Z',
+      },
+      {
+        run_id: COMPLETED_ANALYSIS_RUN,
+        sequence: 2,
+        stage: 'parser_running',
+        message_code: 'parser_started',
+        detail: null,
+        created_at: '2026-08-11T18:40:06Z',
+      },
+      {
+        run_id: COMPLETED_ANALYSIS_RUN,
+        sequence: 3,
+        stage: 'verifying_input_after_parse',
+        message_code: 'input_revalidation_started',
+        detail: null,
+        created_at: '2026-08-11T18:49:10Z',
+      },
+      {
+        run_id: COMPLETED_ANALYSIS_RUN,
+        sequence: 4,
+        stage: 'projecting',
+        message_code: 'projection_started',
+        detail: null,
+        created_at: '2026-08-11T18:49:15Z',
+      },
+      {
+        run_id: COMPLETED_ANALYSIS_RUN,
+        sequence: 5,
+        stage: 'completed',
+        message_code: 'completed',
+        detail: null,
+        created_at: '2026-08-11T18:52:00Z',
+      },
+    ],
+    result_available: true,
+  },
+};
+
+function demoMetadataOf(demoId: string): DemoMetadata {
+  const demo = DEMOS.find((item) => item.id === demoId);
+  return {
+    demo_id: demoId,
+    match_source: demo?.id === FACEIT_DEMO ? 'faceit' : 'valve',
+    comment: demo?.remark ?? '',
+    tags: demo?.id === NAVI_DEMO ? [REVIEW_TAGS[1]!] : [],
+    updated_at: demo?.updated_at ?? NOW,
+  };
+}
+
+function roundMetadataOf(demoId: string, round: number): RoundReviewMetadata {
+  return {
+    demo_id: demoId,
+    source_sha256: MOCK_SHA256,
+    round,
+    comment: round === 19 ? 'A 点残局三次卡位，最后穿墙完成收尾。' : '',
+    tags: round === 19 ? [REVIEW_TAGS[1]!] : [],
+    updated_at: NOW,
+  };
+}
+
+function radarMetadataOf(mapName: string): RadarOverviewRecord {
+  const transforms: Record<string, RadarOverviewRecord['transform']> = {
+    de_mirage: { pos_x: -3230, pos_y: 1713, scale: 5, rotate: false, zoom: null },
+    de_inferno: { pos_x: -2087, pos_y: 3870, scale: 4.9, rotate: false, zoom: null },
+    de_ancient: { pos_x: -2953, pos_y: 2164, scale: 5, rotate: false, zoom: null },
+    de_nuke: { pos_x: -3453, pos_y: 2887, scale: 7, rotate: false, zoom: null },
+    de_dust2: { pos_x: -2476, pos_y: 3239, scale: 4.4, rotate: false, zoom: null },
+  };
+  return {
+    map_name: mapName,
+    transform: transforms[mapName] ?? { pos_x: -3230, pos_y: 1713, scale: 5, rotate: false, zoom: null },
+    image_url: null,
+    image_mime: null,
+    browser_displayable: false,
+  };
+}
+
+function matchReviewOf(demoId: string, rawBody: unknown): LlmReviewResult {
+  const request = (rawBody ?? {}) as Partial<LlmReviewRequest>;
+  const analysis = analysisOf(demoId);
+  const demoEvidenceIds = EVIDENCE_ROWS
+    .filter((row) => row.demo_id === analysis.demo_id)
+    .slice(0, 4)
+    .map((row) => row.evidence_id);
+  const highlightIds = Array.isArray(request.highlight_ids) && request.highlight_ids.length > 0
+    ? request.highlight_ids
+    : analysis.highlights.map((item) => item.id);
+  const evidenceIds = demoEvidenceIds.length > 0
+    ? demoEvidenceIds
+    : highlightIds.map((highlightId) => `demo:${analysis.demo_id}/highlight:${highlightId}`);
+  return {
+    demo_id: analysis.demo_id,
+    scope: request.scope ?? 'match',
+    player_id: request.player_id ?? null,
+    highlight_ids: highlightIds,
+    tone: request.tone ?? 'analytical',
+    commentary: '本场前半段在中路控图与道具衔接上偏慢，第 19 回合残局后经济与补枪节奏明显改善。建议重点复盘手枪局与下半场关键长枪回合的交叉架枪站位。',
+    evidence_ids: evidenceIds,
+    evidence_sha256: MOCK_SHA256,
+    provider: CONFIG.llm.provider,
+    model: CONFIG.llm.model,
+    generated_at: NOW,
+    cached: false,
+  };
+}
 
 /* The service's `search_text` for each row, close enough for the fixture: the
    locator, kind, ids, status, stage, error and subject. An analysis row carries
@@ -1248,7 +1498,7 @@ const ROUTES: Array<[string, string, Handler]> = [
   ['GET', '/app/runtime-state', () => ({
     version: '0.1.0-dev',
     data_dir: DATA_DIR,
-    active_recording_job: 'job-771',
+    active_recording_job: RECORDING_JOB,
     runtime_session: 'recording',
   } satisfies RuntimeState)],
   ['GET', '/config/quick-check', () => ({
@@ -1320,27 +1570,80 @@ const ROUTES: Array<[string, string, Handler]> = [
     missing: 0,
   } satisfies DemoWatchStatus)],
   ['GET', '/demos/:id', ({ params }) => DEMOS.find((demo) => demo.id === params.id) ?? DEMOS[0]],
+  ['GET', '/demos/:id/metadata', ({ params }) => demoMetadataOf(params.id ?? NAVI_DEMO)],
+  ['GET', '/demos/:id/rounds/:round/metadata', ({ params }) =>
+    roundMetadataOf(params.id ?? NAVI_DEMO, Math.max(1, Number(params.round ?? 1)))],
   ['GET', '/demos/:id/analysis', ({ params }) => analysisOf(params.id ?? '')],
+  ['GET', '/demos/:id/analysis-runs/active', ({ params }) =>
+    params.id === '5b81e4c7-22d4-4a6e-9d21-6b0f1a2c3d42' ? ANALYSIS_RUN_DETAILS[ANALYSIS_RUN] : null],
+  ['POST', '/demos/:id/review', ({ params, body }) => matchReviewOf(params.id ?? NAVI_DEMO, body)],
   ['GET', '/demos/:id/heatmap', () => []],
+  ['GET', '/maps/:map/radar/metadata', ({ params }) => radarMetadataOf(params.map ?? 'de_mirage')],
+  ['GET', '/analysis-runs/:id', ({ params }) => {
+    const detail = params.id ? ANALYSIS_RUN_DETAILS[params.id] : undefined;
+    if (!detail) {
+      throw { status: 404, code: 'not_found', message: 'analysis run was not found' };
+    }
+    return detail;
+  }],
   ['GET', '/review-tags', () => REVIEW_TAGS],
 
   /* activity, outputs */
+  ['POST', '/activities/clear', ({ body }) => {
+    const state = (body as { state?: string } | null | undefined)?.state;
+    let cleared = 0;
+    for (const item of ACTIVITIES.items) {
+      if (DISMISSED_ACTIVITY_IDS.has(item.id)) continue;
+      if (!TERMINAL_ACTIVITY_STATUSES.has(item.status)) continue;
+      if (state !== undefined && item.status !== state) continue;
+      DISMISSED_ACTIVITY_IDS.add(item.id);
+      cleared += 1;
+    }
+    return { cleared };
+  }],
   ['GET', '/activities', ({ query }) => {
     const projectId = query.get('project_id');
     const state = query.get('state');
     const kind = query.get('kind');
     const search = query.get('search')?.toLowerCase() ?? null;
-    const scoped = ACTIVITIES.items.filter((item) => (projectId === null || item.project_id === projectId)
-      && (kind === null || item.kind === kind)
+    const visible = ACTIVITIES.items.filter((item) => !DISMISSED_ACTIVITY_IDS.has(item.id));
+    const summaryScope = projectId === null
+      ? visible
+      : visible.filter((item) => item.project_id === projectId);
+    const scoped = summaryScope.filter((item) =>
+      (kind === null || item.kind === kind)
       && (search === null || activitySearchText(item).includes(search)));
     const filtered = scoped.filter((item) => state === null || (state === 'active'
-      ? !['completed', 'failed', 'cancelled'].includes(item.status) : item.status === state));
+      ? !TERMINAL_ACTIVITY_STATUSES.has(item.status) : item.status === state));
     const page = Math.max(1, Number(query.get('page') ?? 1));
     const pageSize = Math.max(1, Number(query.get('page_size') ?? 20));
-    return { ...ACTIVITIES, items: filtered.slice((page - 1) * pageSize, page * pageSize), total: filtered.length, page, page_size: pageSize };
+    return {
+      items: filtered.slice((page - 1) * pageSize, page * pageSize),
+      total: filtered.length,
+      page,
+      page_size: pageSize,
+      summary: computeActivitySummary(summaryScope),
+    };
   }],
-  ['GET', '/activities/:kind/:id', ({ params }) =>
-    ACTIVITIES.items.find((item) => item.id === `${params.kind}:${params.id}`) ?? ACTIVITIES.items[0]],
+  ['GET', '/activities/:kind/:id', ({ params }) => {
+    const exact = ACTIVITIES.items.find((item) => item.id === `${params.kind}:${params.id}`);
+    if (!exact) {
+      throw { status: 404, code: 'not_found', message: 'activity was not found' };
+    }
+    return exact;
+  }],
+  ['DELETE', '/activities/:kind/:id', ({ params }) => {
+    const key = `${params.kind}:${params.id}`;
+    const exact = ACTIVITIES.items.find((item) => item.id === key);
+    if (!exact) {
+      throw { status: 404, code: 'not_found', message: 'activity was not found' };
+    }
+    if (!TERMINAL_ACTIVITY_STATUSES.has(exact.status)) {
+      throw { status: 409, code: 'conflict', message: 'active activities cannot be dismissed' };
+    }
+    DISMISSED_ACTIVITY_IDS.add(key);
+    return undefined;
+  }],
   /* Deleting answers with the service's own result shape, so the page prints
      what happened to the file rather than reading `null` as a warning. */
   ['DELETE', '/outputs/:kind/:id', ({ params, query }) => {
@@ -1630,3 +1933,6 @@ const GEOMETRY_CACHE = new Map<string, number>();
 
 /** Project ids deleted during a browser dev session. */
 const DELETED_PROJECT_IDS = new Set<string>();
+
+/** Activity ids dismissed during a browser dev session. */
+const DISMISSED_ACTIVITY_IDS = new Set<string>();

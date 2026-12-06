@@ -162,18 +162,24 @@ struct ManagedRoots {
 
 impl ManagedRoots {
     async fn discover(data_dir: &FilePath) -> ApiResult<Self> {
-        let data = fs::canonicalize(data_dir).await.map_err(|error| {
-            tracing::error!(%error, path = %data_dir.display(), "unable to resolve data directory");
-            ApiError::new(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "data_directory_unavailable",
-                "The managed data directory is unavailable",
-            )
-        })?;
+        let data = fs::canonicalize(data_dir)
+            .await
+            .map(|path| dunce::simplified(&path).to_path_buf())
+            .map_err(|error| {
+                tracing::error!(%error, path = %data_dir.display(), "unable to resolve data directory");
+                ApiError::new(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "data_directory_unavailable",
+                    "The managed data directory is unavailable",
+                )
+            })?;
         let mut output_directories = Vec::with_capacity(3);
         for name in [RECORDINGS_DIRECTORY, EXPORTS_DIRECTORY, PREVIEWS_DIRECTORY] {
             let directory = data_dir.join(name);
-            match fs::canonicalize(&directory).await {
+            match fs::canonicalize(&directory)
+                .await
+                .map(|path| dunce::simplified(&path).to_path_buf())
+            {
                 Ok(directory) if directory.starts_with(&data) => output_directories.push(directory),
                 Ok(directory) => {
                     tracing::warn!(path = %directory.display(), "managed output directory escaped data root");
@@ -237,7 +243,10 @@ async fn inspect_output_path(path: &str, roots: &ManagedRoots) -> OutputPathStat
                 size_bytes: None,
             }
         }
-        Ok(metadata) => match fs::canonicalize(&requested).await {
+        Ok(metadata) => match fs::canonicalize(&requested)
+            .await
+            .map(|path| dunce::simplified(&path).to_path_buf())
+        {
             Ok(canonical_path) => OutputPathState {
                 availability: OutputAvailability::Present,
                 managed: roots.contains(&canonical_path),
@@ -256,7 +265,7 @@ async fn inspect_output_path(path: &str, roots: &ManagedRoots) -> OutputPathStat
         },
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             let managed = requested.parent().is_some_and(|parent| {
-                std::fs::canonicalize(parent)
+                dunce::canonicalize(parent)
                     .is_ok_and(|parent| roots.contains(&parent.join("missing-output-placeholder")))
             });
             OutputPathState {
@@ -329,7 +338,7 @@ impl StoredOutput {
 
     async fn into_dto(self, roots: &ManagedRoots) -> OutputItemDto {
         let path_state = inspect_output_path(self.path(), roots).await;
-        let path = self.path().to_owned();
+        let path = crate::sanitize_verbatim_paths(self.path());
         let file_name = FilePath::new(&path)
             .file_name()
             .and_then(|name| name.to_str())
@@ -381,7 +390,11 @@ impl StoredOutput {
                     project_id: Some(record.job.project_id),
                     project_revision: Some(record.job.project_revision),
                     demo_id: None,
-                    error: record.job.error,
+                    error: record
+                        .job
+                        .error
+                        .as_deref()
+                        .map(crate::sanitize_verbatim_paths),
                     created_at: record.job.created_at,
                     updated_at: record.job.updated_at,
                 }
@@ -1115,7 +1128,9 @@ async fn managed_trash_directory(
     if metadata.file_type().is_symlink() || !metadata.is_dir() {
         return Err(conflict("The output quarantine directory is unsafe"));
     }
-    let trash = fs::canonicalize(&requested).await?;
+    let trash = fs::canonicalize(&requested)
+        .await
+        .map(|path| dunce::simplified(&path).to_path_buf())?;
     if !trash.starts_with(&roots.data) || trash == roots.data {
         return Err(conflict("The output quarantine directory is unsafe"));
     }

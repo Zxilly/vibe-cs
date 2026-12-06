@@ -18,6 +18,17 @@ pub enum ActivityKind {
     Analysis,
 }
 
+impl ActivityKind {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Recording => "recording",
+            Self::Export => "export",
+            Self::Download => "download",
+            Self::Analysis => "analysis",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ActivityState {
     Active,
@@ -167,7 +178,11 @@ fn decode_persisted_activity(persisted: PersistedActivity) -> Result<ActivitySou
 }
 
 const ACTIVITY_FILTER_SQL: &str = "
-    WHERE (
+    WHERE NOT EXISTS (
+        SELECT 1 FROM dismissed_activities AS dismissed
+        WHERE dismissed.kind = source_kind AND dismissed.id = source_id
+    )
+      AND (
         :state IS NULL
         OR (:state = 'active' AND status NOT IN ('completed', 'failed', 'cancelled'))
         OR (:state = 'failed' AND status = 'failed')
@@ -255,6 +270,10 @@ const ACTIVITY_SUMMARY_SQL: &str = "
             COALESCE(SUM(status = 'completed'), 0) AS completed,
             COALESCE(SUM(status = 'cancelled'), 0) AS cancelled
         FROM recording_jobs
+        WHERE NOT EXISTS (
+            SELECT 1 FROM dismissed_activities AS dismissed
+            WHERE dismissed.kind = 'recording' AND dismissed.id = recording_jobs.id
+        )
         UNION ALL
         SELECT
             COUNT(*),
@@ -263,6 +282,10 @@ const ACTIVITY_SUMMARY_SQL: &str = "
             COALESCE(SUM(status = 'completed'), 0),
             COALESCE(SUM(status = 'cancelled'), 0)
         FROM export_jobs
+        WHERE NOT EXISTS (
+            SELECT 1 FROM dismissed_activities AS dismissed
+            WHERE dismissed.kind = 'export' AND dismissed.id = export_jobs.id
+        )
         UNION ALL
         SELECT
             COUNT(*),
@@ -271,6 +294,10 @@ const ACTIVITY_SUMMARY_SQL: &str = "
             COALESCE(SUM(status = 'completed'), 0),
             COALESCE(SUM(status = 'cancelled'), 0)
         FROM match_download_jobs
+        WHERE NOT EXISTS (
+            SELECT 1 FROM dismissed_activities AS dismissed
+            WHERE dismissed.kind = 'download' AND dismissed.id = match_download_jobs.id
+        )
         UNION ALL
         SELECT
             COUNT(*),
@@ -279,6 +306,10 @@ const ACTIVITY_SUMMARY_SQL: &str = "
             COALESCE(SUM(status = 'completed'), 0),
             COALESCE(SUM(status = 'cancelled'), 0)
         FROM analysis_runs
+        WHERE NOT EXISTS (
+            SELECT 1 FROM dismissed_activities AS dismissed
+            WHERE dismissed.kind = 'analysis' AND dismissed.id = analysis_runs.id
+        )
     )";
 
 const DOWNLOAD_RETRYABILITY_SQL: &str = "
@@ -778,6 +809,108 @@ impl Storage {
                 page_size: query.page_size,
                 summary,
             })
+        })
+        .await
+    }
+
+    /// Marks one terminal activity as dismissed so it is hidden from the activity
+    /// feed and badge summary without deleting its authoritative job row.
+    ///
+    /// Returns `Ok(false)` when no matching activity exists and returns
+    /// `DomainError::Conflict` when the activity is still active.
+    pub async fn dismiss_activity(&self, kind: &str, id: uuid::Uuid) -> Result<bool> {
+        let query = match kind {
+            "recording" => "SELECT status FROM recording_jobs WHERE id = ?1",
+            "export" => "SELECT status FROM export_jobs WHERE id = ?1",
+            "download" => "SELECT status FROM match_download_jobs WHERE id = ?1",
+            "analysis" => "SELECT status FROM analysis_runs WHERE id = ?1",
+            _ => {
+                return Err(vibe_cs_domain::DomainError::InvalidInput(format!(
+                    "unknown activity kind {kind:?}"
+                ))
+                .into());
+            }
+        };
+        let kind = kind.to_owned();
+        let id_str = id.to_string();
+        let dismissed_at = chrono::Utc::now().to_rfc3339();
+        self.run(move |connection| {
+            let transaction = connection.transaction()?;
+            let status: Option<String> = transaction
+                .query_row(query, [&id_str], |row| row.get(0))
+                .optional()?;
+            let Some(status) = status else {
+                transaction.commit()?;
+                return Ok(false);
+            };
+            let is_terminal = if kind == "analysis" {
+                matches!(
+                    status.as_str(),
+                    "completed" | "failed" | "interrupted" | "cancelled"
+                )
+            } else {
+                matches!(status.as_str(), "completed" | "failed" | "cancelled")
+            };
+            if !is_terminal {
+                return Err(vibe_cs_domain::DomainError::Conflict(
+                    "active activities cannot be dismissed".to_owned(),
+                )
+                .into());
+            }
+            transaction.execute(
+                "INSERT OR IGNORE INTO dismissed_activities(kind, id, dismissed_at) \
+                 VALUES (?1, ?2, ?3)",
+                rusqlite::params![kind, id_str, dismissed_at],
+            )?;
+            transaction.commit()?;
+            Ok(true)
+        })
+        .await
+    }
+
+    /// Dismisses all non-dismissed terminal activities, optionally narrowed to
+    /// `failed`, `completed`, or `cancelled`. Active rows and authoritative job
+    /// records are never modified or deleted.
+    pub async fn clear_terminal_activities(&self, state_filter: Option<&str>) -> Result<u64> {
+        let (job_condition, analysis_condition) = match state_filter {
+            None => (
+                "status IN ('completed', 'failed', 'cancelled')",
+                "status IN ('completed', 'failed', 'interrupted', 'cancelled')",
+            ),
+            Some("failed") => ("status = 'failed'", "status IN ('failed', 'interrupted')"),
+            Some("completed") => ("status = 'completed'", "status = 'completed'"),
+            Some("cancelled") => ("status = 'cancelled'", "status = 'cancelled'"),
+            Some(other) => {
+                return Err(vibe_cs_domain::DomainError::InvalidInput(format!(
+                    "clearable activity state must be failed, completed, or cancelled, got {other:?}"
+                ))
+                .into());
+            }
+        };
+        let dismissed_at = chrono::Utc::now().to_rfc3339();
+        self.run(move |connection| {
+            let transaction = connection.transaction()?;
+            let mut cleared = 0_u64;
+            for (kind, table, condition) in [
+                ("recording", "recording_jobs", job_condition),
+                ("export", "export_jobs", job_condition),
+                ("download", "match_download_jobs", job_condition),
+                ("analysis", "analysis_runs", analysis_condition),
+            ] {
+                let sql = format!(
+                    "INSERT OR IGNORE INTO dismissed_activities(kind, id, dismissed_at) \
+                     SELECT '{kind}', id, ?1 FROM {table} \
+                     WHERE {condition} \
+                       AND NOT EXISTS ( \
+                           SELECT 1 FROM dismissed_activities AS dismissed \
+                           WHERE dismissed.kind = '{kind}' AND dismissed.id = {table}.id \
+                       )"
+                );
+                let inserted = transaction.execute(&sql, [&dismissed_at])?;
+                cleared = cleared.saturating_add(u64::try_from(inserted).unwrap_or(u64::MAX));
+            }
+            transaction.commit()?;
+            Ok(cleared)
         })
         .await
     }
@@ -1889,5 +2022,161 @@ mod tests {
                 ))
             ));
         }
+    }
+
+    #[tokio::test]
+    async fn dismiss_and_clear_terminal_activities_hide_history_without_breaking_direct_links() {
+        let storage = Storage::open_in_memory().await.expect("open storage");
+        let now = chrono::Utc::now();
+        let project_id = create_export_project(&storage).await;
+
+        let active_export_id = uuid::Uuid::new_v4();
+        let failed_export_id = uuid::Uuid::new_v4();
+        let completed_export_id = uuid::Uuid::new_v4();
+        for (id, status) in [
+            (active_export_id, vibe_cs_domain::JobStatus::Running),
+            (failed_export_id, vibe_cs_domain::JobStatus::Failed),
+            (completed_export_id, vibe_cs_domain::JobStatus::Completed),
+        ] {
+            storage
+                .put_export_job(ExportJobRecord {
+                    kind: "project".to_owned(),
+                    job: vibe_cs_domain::ExportJob {
+                        id,
+                        project_id,
+                        project_revision: 1,
+                        range_start_seconds: 0.0,
+                        range_end_seconds: 2.0,
+                        status,
+                        progress: if status == vibe_cs_domain::JobStatus::Completed {
+                            1.0
+                        } else {
+                            0.2
+                        },
+                        output_path: format!("C:/exports/{id}.mp4"),
+                        error: (status == vibe_cs_domain::JobStatus::Failed)
+                            .then(|| "export failed".to_owned()),
+                        error_code: None,
+                        created_at: now,
+                        updated_at: now,
+                    },
+                })
+                .await
+                .expect("put export job");
+        }
+
+        let demo_id = uuid::Uuid::new_v4();
+        storage
+            .put_demo(analysis_demo(demo_id, vibe_cs_domain::DemoStatus::Ready))
+            .await
+            .expect("put demo");
+        let interrupted_run_id = storage
+            .start_analysis_run(demo_id)
+            .await
+            .expect("start run")
+            .run
+            .id;
+        storage
+            .recover_orphaned_analysis_runs()
+            .await
+            .expect("interrupt run");
+
+        // Missing activity returns Ok(false).
+        assert!(
+            !storage
+                .dismiss_activity("export", uuid::Uuid::new_v4())
+                .await
+                .expect("dismiss missing")
+        );
+
+        // Active activity cannot be dismissed.
+        assert!(matches!(
+            storage.dismiss_activity("export", active_export_id).await,
+            Err(StorageError::Domain(vibe_cs_domain::DomainError::Conflict(
+                _
+            )))
+        ));
+
+        // Dismiss one failed export: disappears from feed and summary, still readable via get_activity.
+        assert!(
+            storage
+                .dismiss_activity("export", failed_export_id)
+                .await
+                .expect("dismiss failed export")
+        );
+        assert!(
+            storage
+                .get_activity(ActivityKind::Export, failed_export_id)
+                .await
+                .expect("get dismissed export")
+                .is_some()
+        );
+
+        let after_dismiss = storage
+            .query_activities(ActivityQuery {
+                project_id: None,
+                search: None,
+                kind: None,
+                state: None,
+                page: 1,
+                page_size: 20,
+            })
+            .await
+            .expect("query after dismiss");
+        assert_eq!(after_dismiss.total, 3);
+        assert_eq!(after_dismiss.summary.total, 3);
+        assert_eq!(after_dismiss.summary.active, 1);
+        assert_eq!(after_dismiss.summary.failed, 1);
+        assert_eq!(after_dismiss.summary.completed, 1);
+
+        // Clear failed activities: hides the interrupted analysis run (mapped to failed), keeps completed + active.
+        let cleared_failed = storage
+            .clear_terminal_activities(Some("failed"))
+            .await
+            .expect("clear failed");
+        assert_eq!(cleared_failed, 1);
+
+        let after_clear_failed = storage
+            .query_activities(ActivityQuery {
+                project_id: None,
+                search: None,
+                kind: None,
+                state: None,
+                page: 1,
+                page_size: 20,
+            })
+            .await
+            .expect("query after clear failed");
+        assert_eq!(after_clear_failed.summary.failed, 0);
+        assert_eq!(after_clear_failed.summary.completed, 1);
+        assert_eq!(after_clear_failed.summary.active, 1);
+        assert!(
+            storage
+                .get_activity(ActivityKind::Analysis, interrupted_run_id)
+                .await
+                .expect("direct link to interrupted analysis")
+                .is_some()
+        );
+
+        // Clear all remaining terminal activities: leaves only the active export.
+        let cleared_all = storage
+            .clear_terminal_activities(None)
+            .await
+            .expect("clear all terminal");
+        assert_eq!(cleared_all, 1);
+        let after_clear_all = storage
+            .query_activities(ActivityQuery {
+                project_id: Some(project_id),
+                search: None,
+                kind: None,
+                state: None,
+                page: 1,
+                page_size: 20,
+            })
+            .await
+            .expect("query project scoped after clear all");
+        assert_eq!(after_clear_all.summary.total, 1);
+        assert_eq!(after_clear_all.summary.active, 1);
+        assert_eq!(after_clear_all.summary.completed, 0);
     }
 }

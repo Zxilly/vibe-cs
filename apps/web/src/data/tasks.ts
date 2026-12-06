@@ -346,6 +346,32 @@ export function useRetryTask() {
   });
 }
 
+export type ClearableActivityState = 'failed' | 'completed' | 'cancelled';
+
+/** Dismisses one terminal activity record from the feed and badge summary. */
+export function useDismissActivity() {
+  const client = useDesktopClient();
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: ({ kind, jobId }: Pick<TaskLocator, 'kind' | 'jobId'>): Promise<void> =>
+      client.dismissActivity(kind, jobId),
+    onSuccess: () => invalidateTasks(queryClient),
+  });
+}
+
+/** Dismisses all terminal activity records (optionally narrowed to one terminal state). */
+export function useClearActivities() {
+  const client = useDesktopClient();
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: (state?: ClearableActivityState): Promise<{ cleared: number }> =>
+      client.clearActivities(state),
+    onSuccess: () => invalidateTasks(queryClient),
+  });
+}
+
 /* ── invalidation ────────────────────────────────────────────────────────── */
 
 /** Feed, every task detail and every job record. The default for any write

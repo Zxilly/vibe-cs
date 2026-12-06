@@ -100,6 +100,8 @@ export type DesktopClient = Pick<
   | 'cancelExportJob'
   | 'cancelAnalysisRun'
   | 'cancelMatchDownload'
+  | 'dismissActivity'
+  | 'clearActivities'
   | 'startAnalysisRun'
   | 'downloadMatchDemo'
   // outputs (data/outputs.ts)

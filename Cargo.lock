@@ -7199,6 +7199,7 @@ name = "vibe-cs-demo"
 version = "0.1.0"
 dependencies = [
  "ahash",
+ "dunce",
  "hex",
  "parser",
  "rayon",
@@ -7378,6 +7379,7 @@ dependencies = [
  "bzip2",
  "cap-std",
  "chrono",
+ "dunce",
  "futures-util",
  "hex",
  "notify",

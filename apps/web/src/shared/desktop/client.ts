@@ -949,13 +949,23 @@ export const commands = {
     `/evidence/annotations/${encodeURIComponent(id)}`,
     { method: 'DELETE' },
   ),
-  reviewDemo: (id: string, body: LlmReviewRequest, signal?: AbortSignal) =>
-    request<LlmReviewResult>(`/demos/${encodeURIComponent(id)}/review`, {
+  reviewDemo: async (id: string, body: LlmReviewRequest, signal?: AbortSignal) => {
+    const result = await request<LlmReviewResult>(`/demos/${encodeURIComponent(id)}/review`, {
       method: 'POST',
       body,
       signal,
       timeoutMs: 60_000,
-    }),
+    });
+    return {
+      ...result,
+      evidence_ids: Array.isArray(result.evidence_ids)
+        ? result.evidence_ids.filter((item): item is string => typeof item === 'string')
+        : [],
+      highlight_ids: Array.isArray(result.highlight_ids)
+        ? result.highlight_ids.filter((item): item is string => typeof item === 'string')
+        : [],
+    };
+  },
   inspectCosmetics: (id: string, signal?: AbortSignal) =>
     request<CosmeticInspectionReport>(`/demos/${encodeURIComponent(id)}/cosmetics`, {
       signal,
@@ -1080,6 +1090,15 @@ export const commands = {
     }
     return item;
   },
+  dismissActivity: (kind: ActivityKind, id: string) =>
+    request<void>(`/activities/${encodeURIComponent(kind)}/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }),
+  clearActivities: (state?: 'failed' | 'completed' | 'cancelled') =>
+    request<{ cleared: number }>('/activities/clear', {
+      method: 'POST',
+      body: state === undefined ? {} : { state },
+    }),
   runtimeState: (signal?: AbortSignal) => request<RuntimeState>('/app/runtime-state', { signal }),
   abortRecording: () => request<void>('/recording/abort', { method: 'POST', body: {} }),
   listRecordedClips: async (signal?: AbortSignal) => {

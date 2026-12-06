@@ -1,7 +1,9 @@
 use axum::{
     Json, Router,
+    body::Bytes,
     extract::{Path, State},
-    routing::get,
+    http::StatusCode,
+    routing::{get, post},
 };
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -26,7 +28,11 @@ const MAXIMUM_PAGE: u32 = 10_000;
 pub(crate) fn router() -> Router<AppState> {
     Router::new()
         .route("/api/activities", get(list_activities))
-        .route("/api/activities/{kind}/{id}", get(get_activity))
+        .route("/api/activities/clear", post(clear_activities))
+        .route(
+            "/api/activities/{kind}/{id}",
+            get(get_activity).delete(dismiss_activity),
+        )
 }
 
 #[derive(Debug, Serialize, TS)]
@@ -161,6 +167,40 @@ enum ActivityAction {
     OpenLibrary,
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+enum ClearableActivityState {
+    Failed,
+    Completed,
+    Cancelled,
+}
+
+impl ClearableActivityState {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Failed => "failed",
+            Self::Completed => "completed",
+            Self::Cancelled => "cancelled",
+        }
+    }
+}
+
+#[derive(Debug, Default, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+#[ts(export)]
+struct ClearActivitiesRequest {
+    #[serde(default)]
+    #[ts(optional)]
+    state: Option<ClearableActivityState>,
+}
+
+#[derive(Debug, Serialize, TS)]
+#[ts(export)]
+struct ClearActivitiesResponse {
+    cleared: u64,
+}
+
 #[derive(Debug, Serialize, TS)]
 #[ts(export)]
 struct ActivityItem {
@@ -278,6 +318,49 @@ async fn get_activity(
     )))
 }
 
+async fn dismiss_activity(
+    State(state): State<AppState>,
+    Path((kind, id)): Path<(String, String)>,
+) -> ApiResult<StatusCode> {
+    let parsed_kind = parse_activity_kind(&kind)?;
+    let parsed_id =
+        Uuid::parse_str(&id).map_err(|_| ApiError::invalid("activity job id must be a UUID"))?;
+    if parsed_id.to_string() != id {
+        return Err(ApiError::invalid(
+            "activity job id must be a canonical lowercase UUID",
+        ));
+    }
+    let dismissed = state
+        .storage
+        .dismiss_activity(parsed_kind.as_str(), parsed_id)
+        .await?;
+    if !dismissed {
+        return Err(ApiError::not_found("activity"));
+    }
+    state
+        .events
+        .publish("activity", "dismissed", Some(parsed_id));
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn clear_activities(
+    State(state): State<AppState>,
+    body: Bytes,
+) -> ApiResult<Json<ClearActivitiesResponse>> {
+    let request = if body.iter().all(u8::is_ascii_whitespace) {
+        ClearActivitiesRequest::default()
+    } else {
+        serde_json::from_slice::<ClearActivitiesRequest>(&body)
+            .map_err(|error| ApiError::invalid(error.to_string()))?
+    };
+    let cleared = state
+        .storage
+        .clear_terminal_activities(request.state.map(ClearableActivityState::as_str))
+        .await?;
+    state.events.publish("activity", "cleared", None);
+    Ok(Json(ClearActivitiesResponse { cleared }))
+}
+
 fn parse_activity_kind(value: &str) -> ApiResult<StoredActivityKind> {
     match value {
         "recording" => Ok(StoredActivityKind::Recording),
@@ -377,7 +460,8 @@ fn recording_activity(
     retryable: bool,
     project_id: Option<Uuid>,
 ) -> ActivityItem {
-    let message = (!job.message.trim().is_empty()).then(|| job.message.trim().to_owned());
+    let message = (!job.message.trim().is_empty())
+        .then(|| crate::sanitize_verbatim_paths(job.message.trim()));
     let completed_units = message.as_deref().and_then(recording_stage_ordinal);
     let error = (job.status == JobStatus::Failed)
         .then(|| message.clone())
@@ -452,7 +536,7 @@ fn export_activity(record: ExportJobRecord, project_name: &str) -> ActivityItem 
         total_units: None,
         unit: None,
         failure: ActivityFailure::of(job.error_code),
-        error: job.error,
+        error: job.error.as_deref().map(crate::sanitize_verbatim_paths),
         created_at: job.created_at,
         updated_at: job.updated_at,
         available_actions,
@@ -491,7 +575,7 @@ fn download_activity(job: MatchDownloadJob, retryable: bool) -> ActivityItem {
         total_units: job.total_bytes,
         unit: Some(ActivityUnit::Bytes),
         failure: ActivityFailure::of(job.error_code),
-        error: job.error,
+        error: job.error.as_deref().map(crate::sanitize_verbatim_paths),
         created_at: job.created_at,
         updated_at: job.updated_at,
         available_actions,
@@ -528,7 +612,9 @@ fn analysis_activity(
         total_units: None,
         unit: None,
         failure: ActivityFailure::of(run.error_code),
-        error: run.error,
+        error: run
+            .error
+            .map(|error| crate::sanitize_verbatim_paths(&error)),
         created_at: run.created_at,
         updated_at: run.updated_at,
         available_actions,
@@ -1216,5 +1302,152 @@ mod tests {
             active.available_actions,
             [ActivityAction::Cancel, ActivityAction::OpenLibrary]
         );
+    }
+
+    #[tokio::test]
+    async fn dismiss_and_clear_activity_routes_update_feed_and_sanitize_errors() {
+        let directory = tempfile::tempdir().expect("temporary directory");
+        let storage = vibe_cs_storage::Storage::open_in_memory()
+            .await
+            .expect("storage");
+        let now = Utc::now();
+        let project_id = create_export_project(&storage).await;
+        let failed_id = Uuid::new_v4();
+        let completed_id = Uuid::new_v4();
+        let active_id = Uuid::new_v4();
+        for (id, status, error) in [
+            (
+                failed_id,
+                JobStatus::Failed,
+                Some(r"cannot open \\?\C:\Users\alice\demo.dem".to_owned()),
+            ),
+            (completed_id, JobStatus::Completed, None),
+            (active_id, JobStatus::Running, None),
+        ] {
+            storage
+                .put_export_job(ExportJobRecord {
+                    kind: "project".to_owned(),
+                    job: vibe_cs_domain::ExportJob {
+                        id,
+                        project_id,
+                        project_revision: 1,
+                        range_start_seconds: 0.0,
+                        range_end_seconds: 1.0,
+                        status,
+                        progress: if status == JobStatus::Completed {
+                            1.0
+                        } else {
+                            0.1
+                        },
+                        output_path: format!("C:/exports/{id}.mp4"),
+                        error,
+                        error_code: None,
+                        created_at: now,
+                        updated_at: now,
+                    },
+                })
+                .await
+                .expect("export job");
+        }
+
+        let state = AppState::new(storage, directory.path().to_path_buf());
+        let app = router().with_state(state.clone());
+
+        // Stored verbatim paths are sanitized in activity responses.
+        let exact = get_activity(
+            State(state.clone()),
+            Path(("export".to_owned(), failed_id.to_string())),
+        )
+        .await
+        .expect("get failed export")
+        .0;
+        assert_eq!(
+            exact.error.as_deref(),
+            Some(r"cannot open C:\Users\alice\demo.dem")
+        );
+
+        // Dismiss missing -> 404.
+        let missing_response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("DELETE")
+                    .uri(format!("/api/activities/export/{}", Uuid::new_v4()))
+                    .body(Body::empty())
+                    .expect("request"),
+            )
+            .await
+            .expect("response");
+        assert_eq!(missing_response.status(), StatusCode::NOT_FOUND);
+
+        // Dismiss active -> 409.
+        let conflict_response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("DELETE")
+                    .uri(format!("/api/activities/export/{active_id}"))
+                    .body(Body::empty())
+                    .expect("request"),
+            )
+            .await
+            .expect("response");
+        assert_eq!(conflict_response.status(), StatusCode::CONFLICT);
+
+        // Dismiss failed -> 204.
+        let dismiss_response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("DELETE")
+                    .uri(format!("/api/activities/export/{failed_id}"))
+                    .body(Body::empty())
+                    .expect("request"),
+            )
+            .await
+            .expect("response");
+        assert_eq!(dismiss_response.status(), StatusCode::NO_CONTENT);
+
+        // Clear completed -> 200 { cleared: 1 }.
+        let clear_response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/activities/clear")
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"state":"completed"}"#))
+                    .expect("request"),
+            )
+            .await
+            .expect("response");
+        assert_eq!(clear_response.status(), StatusCode::OK);
+        let clear_bytes = to_bytes(clear_response.into_body(), 1024 * 64)
+            .await
+            .expect("body");
+        let clear_json: serde_json::Value =
+            serde_json::from_slice(&clear_bytes).expect("clear json");
+        assert_eq!(clear_json["cleared"], 1);
+
+        // Feed summary now only counts the active export.
+        let feed_response = app
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri("/api/activities")
+                    .body(Body::empty())
+                    .expect("request"),
+            )
+            .await
+            .expect("response");
+        assert_eq!(feed_response.status(), StatusCode::OK);
+        let feed_bytes = to_bytes(feed_response.into_body(), 1024 * 64)
+            .await
+            .expect("body");
+        let feed_json: serde_json::Value = serde_json::from_slice(&feed_bytes).expect("feed json");
+        assert_eq!(feed_json["summary"]["total"], 1);
+        assert_eq!(feed_json["summary"]["active"], 1);
+        assert_eq!(feed_json["summary"]["failed"], 0);
+        assert_eq!(feed_json["summary"]["completed"], 0);
     }
 }

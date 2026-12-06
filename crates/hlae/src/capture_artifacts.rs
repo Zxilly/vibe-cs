@@ -236,8 +236,8 @@ pub fn inspect_hlae_take(
     expectation: HlaeTakeExpectation,
 ) -> Result<HlaeTakeInventory, HlaeCaptureArtifactError> {
     validate_expectation(expectation)?;
-    let managed_output_root = fs::canonicalize(managed_output_root)?;
-    let take_directory = fs::canonicalize(reported_take_directory)?;
+    let managed_output_root = dunce::canonicalize(managed_output_root)?;
+    let take_directory = dunce::canonicalize(reported_take_directory)?;
     if !managed_output_root.is_dir()
         || !take_directory.is_dir()
         || take_directory == managed_output_root
@@ -581,7 +581,7 @@ mod tests {
         assert_eq!(inventory.frames.len(), 2);
         assert_eq!(
             inventory.audio_wav,
-            Some(fs::canonicalize(take.join("audio.wav")).unwrap())
+            Some(dunce::canonicalize(take.join("audio.wav")).unwrap())
         );
         assert_eq!(
             decode_hlae_tga_bgra(&inventory.frames[0], 2, 1).unwrap(),

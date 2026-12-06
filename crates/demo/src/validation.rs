@@ -90,23 +90,26 @@ fn validate_contents(
     mut retained: Option<&mut Vec<u8>>,
 ) -> DemoResult<ValidatedDemo> {
     cancellation.check()?;
-    if path
+    let simplified = dunce::simplified(path);
+    if simplified
         .extension()
         .and_then(|value| value.to_str())
         .is_none_or(|value| !value.eq_ignore_ascii_case("dem"))
     {
-        return Err(DemoError::UnsupportedExtension(path.to_path_buf()));
+        return Err(DemoError::UnsupportedExtension(simplified.to_path_buf()));
     }
     let file = File::open(path).map_err(|error| {
         if error.kind() == std::io::ErrorKind::NotFound {
-            DemoError::NotFound(path.to_path_buf())
+            DemoError::NotFound(simplified.to_path_buf())
         } else {
-            io_error(path, error)
+            io_error(simplified, error)
         }
     })?;
-    let metadata = file.metadata().map_err(|error| io_error(path, error))?;
+    let metadata = file
+        .metadata()
+        .map_err(|error| io_error(simplified, error))?;
     if !metadata.is_file() {
-        return Err(DemoError::NotAFile(path.to_path_buf()));
+        return Err(DemoError::NotAFile(simplified.to_path_buf()));
     }
     if metadata.len() < limits.minimum_bytes {
         return Err(DemoError::TooSmall {

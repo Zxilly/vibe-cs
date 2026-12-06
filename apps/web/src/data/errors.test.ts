@@ -18,9 +18,23 @@ describe('dataErrorMessage', () => {
     );
   });
 
-  it('reads a plain Error, which is what the contract parsers throw', () => {
+  it('maps contract-mismatch parser errors to a friendly localized message', () => {
     expect(dataErrorMessage(new Error('Demo response does not match the current contract.'))).toBe(
-      'Demo response does not match the current contract.',
+      '服务返回的数据格式异常，请刷新重试。',
+    );
+    expect(
+      dataErrorMessage(new Error('Activity response does not match the requested exact locator.')),
+    ).toBe('服务返回的数据格式异常，请刷新重试。');
+  });
+
+  it('strips Windows verbatim path prefixes from user-facing error messages', () => {
+    expect(
+      dataErrorMessage(
+        new DesktopError('无法读取 \\\\?\\C:\\Users\\alice\\demo.dem', 500, 'IO_ERROR'),
+      ),
+    ).toBe('无法读取 C:\\Users\\alice\\demo.dem');
+    expect(dataErrorMessage(new Error('missing \\\\?\\UNC\\nas\\demos\\match.dem'))).toBe(
+      'missing \\\\nas\\demos\\match.dem',
     );
   });
 

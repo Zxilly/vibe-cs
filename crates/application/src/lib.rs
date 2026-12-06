@@ -17,7 +17,7 @@ pub(crate) use extract::{ApiJson, ApiMultipart, ApiQuery};
 use axum::Router;
 
 pub use camera::*;
-pub use error::{ApiError, ApiResult};
+pub use error::{ApiError, ApiResult, sanitize_verbatim_paths};
 pub use player::*;
 pub use ports::{
     AgentAppearance, AnalysisCancellation, AnalysisCancellationSource, AnalysisPort,

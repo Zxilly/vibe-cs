@@ -81,7 +81,7 @@ fn storage_snapshot(data_dir: &Path) -> io::Result<StorageStatusResponse> {
     std::fs::create_dir_all(data_dir)?;
     let usage = directory_usage(data_dir, MAXIMUM_STORAGE_SCAN_ENTRIES);
     Ok(StorageStatusResponse {
-        data_dir: data_dir.to_string_lossy().into_owned(),
+        data_dir: dunce::simplified(data_dir).to_string_lossy().into_owned(),
         directory_bytes: usage.bytes,
         filesystem_total_bytes: fs4::total_space(data_dir)?,
         filesystem_available_bytes: fs4::available_space(data_dir)?,
@@ -231,10 +231,10 @@ fn apply_discovered_game_paths(
     paths: vibe_cs_integrations::DiscoveredPaths,
 ) -> AppConfig {
     if let Some(path) = paths.cs2 {
-        config.cs2_path = path.to_string_lossy().into_owned();
+        config.cs2_path = dunce::simplified(&path).to_string_lossy().into_owned();
     }
     if let Some(path) = paths.steam {
-        config.steam_path = path.to_string_lossy().into_owned();
+        config.steam_path = dunce::simplified(&path).to_string_lossy().into_owned();
     }
     config
 }
@@ -309,8 +309,16 @@ fn build_hlae_status(config: &AppConfig, profile_root: &Path, managed_root: &Pat
     });
     HlaeStatus {
         available: installation.is_some(),
-        executable: installation.map(|value| value.executable.to_string_lossy().into_owned()),
-        source2_hook: installation.map(|value| value.source2_hook.to_string_lossy().into_owned()),
+        executable: installation.map(|value| {
+            dunce::simplified(&value.executable)
+                .to_string_lossy()
+                .into_owned()
+        }),
+        source2_hook: installation.map(|value| {
+            dunce::simplified(&value.source2_hook)
+                .to_string_lossy()
+                .into_owned()
+        }),
         source: installation.map(|_| "managed".to_owned()),
         managed_release: ManagedHlaeReleaseStatus {
             version: ManagedHlaeRelease::current().version,
@@ -319,7 +327,7 @@ fn build_hlae_status(config: &AppConfig, profile_root: &Path, managed_root: &Pat
             prepared: installation.is_some(),
         },
         messages,
-        cs2_executable: cs2.map(|path| path.to_string_lossy().into_owned()),
+        cs2_executable: cs2.map(|path| dunce::simplified(path).to_string_lossy().into_owned()),
         launch_profile_ready,
         automatic_launch_enabled,
         insecure_mode_required: true,
@@ -444,7 +452,7 @@ fn hlae_api_error(error: &HlaeError) -> ApiError {
 }
 
 fn lossy_path(path: Option<&Path>) -> Option<String> {
-    path.map(|path| path.to_string_lossy().into_owned())
+    path.map(|path| dunce::simplified(path).to_string_lossy().into_owned())
 }
 
 #[derive(Debug, Serialize, TS)]
@@ -460,7 +468,9 @@ async fn runtime_state(State(state): State<AppState>) -> Json<RuntimeStateRespon
     let (runtime_session, active_recording_job) = state.runtime_session_snapshot().await;
     Json(RuntimeStateResponse {
         version: env!("CARGO_PKG_VERSION"),
-        data_dir: state.data_dir().to_string_lossy().into_owned(),
+        data_dir: dunce::simplified(state.data_dir())
+            .to_string_lossy()
+            .into_owned(),
         active_recording_job,
         runtime_session,
     })
@@ -919,7 +929,7 @@ fn check_discovered_path(
         label,
         detail: path.map_or_else(
             || format!("{label} was not found"),
-            |path| path.to_string_lossy().into_owned(),
+            |path| dunce::simplified(path).to_string_lossy().into_owned(),
         ),
         action_path,
     }
@@ -949,7 +959,7 @@ fn dependency(name: &str, path: Option<&Path>) -> DependencyStatus {
         name: name.to_owned(),
         available,
         version: None,
-        path: path.map(|path| path.to_string_lossy().into_owned()),
+        path: path.map(|path| dunce::simplified(path).to_string_lossy().into_owned()),
         message: (!available).then(|| format!("{name} executable was not found")),
     }
 }

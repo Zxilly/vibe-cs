@@ -11,13 +11,23 @@ pub struct ApiError {
 
 pub type ApiResult<T> = Result<T, ApiError>;
 
+/// Strips Windows verbatim path prefixes (`\\?\UNC\` to `\\`, and `\\?\` removed)
+/// from user-facing error sentences and stored diagnostic fields.
+pub fn sanitize_verbatim_paths(text: &str) -> String {
+    if !text.contains(r"\\?\") {
+        return text.to_owned();
+    }
+    text.replace(r"\\?\UNC\", r"\\").replace(r"\\?\", "")
+}
+
 impl ApiError {
     pub fn new(status: StatusCode, code: impl Into<String>, message: impl Into<String>) -> Self {
+        let message = sanitize_verbatim_paths(&message.into());
         Self {
             status,
             body: ErrorBody {
                 code: code.into(),
-                message: message.into(),
+                message,
                 detail: None,
             },
         }
@@ -87,9 +97,11 @@ impl From<DomainError> for ApiError {
                 StatusCode::INTERNAL_SERVER_ERROR
             }
         };
-        Self {
-            status,
-            body: error.body(),
+        let mut body = error.body();
+        body.message = sanitize_verbatim_paths(&body.message);
+        if let Some(detail) = body.detail.as_mut() {
+            *detail = sanitize_verbatim_paths(detail);
         }
+        Self { status, body }
     }
 }

@@ -159,13 +159,13 @@ impl ManagedRecordingRoots {
             ));
         }
 
-        let expected_identity = fs::canonicalize(expected).map_err(|error| {
+        let expected_identity = dunce::canonicalize(expected).map_err(|error| {
             managed_path_error(format!(
                 "unable to resolve managed recording output {}: {error}",
                 expected.display()
             ))
         })?;
-        let reported_identity = fs::canonicalize(reported).map_err(|error| {
+        let reported_identity = dunce::canonicalize(reported).map_err(|error| {
             managed_path_error(format!(
                 "unable to resolve HLAE session output {}: {error}",
                 reported.display()
@@ -933,7 +933,7 @@ fn canonical_plain_directory(path: &Path, label: &str) -> Result<PathBuf, Domain
             "{label} must be a regular non-link directory"
         )));
     }
-    let canonical = fs::canonicalize(path).map_err(|error| {
+    let canonical = dunce::canonicalize(path).map_err(|error| {
         managed_path_error(format!(
             "unable to resolve {label} {}: {error}",
             path.display()
@@ -1070,7 +1070,7 @@ pub(crate) fn validate_managed_hlae_clip_path(clip: &RecordedClip) -> Result<(),
             "managed recorded clip must be a regular non-link file",
         ));
     }
-    let canonical_output = fs::canonicalize(expected).map_err(|error| {
+    let canonical_output = dunce::canonicalize(expected).map_err(|error| {
         managed_path_error(format!(
             "unable to resolve managed recorded clip {}: {error}",
             expected.display()
@@ -1123,7 +1123,7 @@ pub(crate) async fn remove_managed_hlae_unpublished_clip(
             "refusing to remove an unpublished managed clip that is not a regular non-link file",
         )));
     }
-    let canonical_output = match fs::canonicalize(expected) {
+    let canonical_output = match dunce::canonicalize(expected) {
         Ok(path) => path,
         Err(error) => {
             return Some(Err(managed_path_error(format!(
@@ -1829,7 +1829,7 @@ impl HlaeRecordingBackend {
                 "refusing to remove an unpublished output that is not a regular non-link file",
             ));
         }
-        let identity = fs::canonicalize(expected).map_err(|error| {
+        let identity = dunce::canonicalize(expected).map_err(|error| {
             managed_path_error(format!(
                 "unable to resolve unpublished recording output {}: {error}",
                 expected.display()

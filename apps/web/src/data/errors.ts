@@ -15,7 +15,19 @@
  * Pure and dependency-free, so it is asserted in the `unit` project.
  */
 
+import { stripVerbatimPaths } from '../shared/desktop/pathDisplay';
+
 const RUNTIME_FAULTS = [TypeError, ReferenceError, RangeError, SyntaxError] as const;
+
+const CONTRACT_MISMATCH_PATTERN =
+  /^.+ does not match the (?:current contract|requested exact .+)\.$/u;
+const CONTRACT_MISMATCH_MESSAGE = '服务返回的数据格式异常，请刷新重试。';
+
+function sanitizeErrorMessage(raw: string): string | null {
+  if (raw === '') return null;
+  if (CONTRACT_MISMATCH_PATTERN.test(raw)) return CONTRACT_MISMATCH_MESSAGE;
+  return stripVerbatimPaths(raw);
+}
 
 export interface DataError {
   /** Ready to render. Never empty — `fallback` fills in when nothing readable
@@ -34,16 +46,16 @@ export interface DataError {
  */
 export function dataErrorMessage(error: unknown): string | null {
   if (error === null || error === undefined) return null;
-  if (typeof error === 'string') return error === '' ? null : error;
+  if (typeof error === 'string') return sanitizeErrorMessage(error);
   /* A JavaScript runtime fault (「Cannot read properties of undefined」) is a
      defect report, not something the user can act on: the caller's own
      localized fallback reads better than the engine's English. */
   if (RUNTIME_FAULTS.some((fault) => error instanceof fault)) return null;
-  if (error instanceof Error) return error.message === '' ? null : error.message;
+  if (error instanceof Error) return sanitizeErrorMessage(error.message);
 
   const record = asRecord(error);
   if (record !== null && typeof record['message'] === 'string' && record['message'] !== '') {
-    return record['message'];
+    return sanitizeErrorMessage(record['message']);
   }
   return null;
 }

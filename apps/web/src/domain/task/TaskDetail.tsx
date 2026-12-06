@@ -125,6 +125,7 @@ export function TaskDetail({
   compact = false,
 }: TaskDetailProps) {
   const kindLabel = taskKindLabels()[task.kind];
+  const hasMainBody = (stages !== undefined && stages.length > 0) || task.status === 'failed' || log !== undefined;
 
   return (
     <section
@@ -213,65 +214,67 @@ export function TaskDetail({
         </div>
       </header>
 
-      <div className={cn('flex min-h-0 flex-1 flex-col overflow-y-auto', !compact && 'lg:flex-row lg:overflow-hidden')}>
+      <div className={cn('flex min-h-0 flex-1 flex-col overflow-y-auto', !compact && hasMainBody && 'lg:flex-row lg:overflow-hidden')}>
         {/* `lg:min-h-0 lg:flex-1` so the stage log's own scroll engages on wide
             split layouts while narrow stacked layouts scroll as one body without
             compressing the top pane underneath 任务概览. */}
-        <div className={cn('flex min-w-0 flex-col gap-3 p-4', !compact && 'lg:min-h-0 lg:flex-1 lg:border-r lg:border-divider')}>
-          <StageTimeline
-            label={t`任务阶段`}
-            stages={stages ?? []}
-            {...(timeZone === undefined ? {} : { timeZone })}
-          />
+        {hasMainBody ? (
+          <div className={cn('flex min-w-0 flex-col gap-3 p-4', !compact && 'lg:min-h-0 lg:flex-1 lg:border-r lg:border-divider')}>
+            <StageTimeline
+              label={t`任务阶段`}
+              stages={stages ?? []}
+              {...(timeZone === undefined ? {} : { timeZone })}
+            />
 
-          {task.status === 'failed' ? (
-            task.failure.recovery.navigatesToDetail === true ? (
-              <div
-                role="alert"
-                className="flex items-start gap-2.5 rounded-md border border-fail-border bg-fail-surface px-3.5 py-2.5 text-fail-text"
-              >
-                <TriangleAlert size={18} strokeWidth={1.5} aria-hidden className="mt-0.5 flex-none text-fail" />
-                <div className="flex min-w-0 flex-1 flex-col gap-0.5 text-sm">
-                  <span className="font-medium">{taskFailureLabels()[task.failure.reason]}</span>
-                  {task.failure.detail === undefined ? null : (
-                    <span className="break-words text-xs leading-relaxed text-fail-text [overflow-wrap:anywhere]">
-                      {task.failure.detail}
-                    </span>
-                  )}
-                  {task.failure.impact === undefined ? null : (
-                    <span className="text-xs leading-relaxed text-fail-text">{task.failure.impact}</span>
-                  )}
+            {task.status === 'failed' ? (
+              task.failure.recovery.navigatesToDetail === true ? (
+                <div
+                  role="alert"
+                  className="flex items-start gap-2.5 rounded-md border border-fail-border bg-fail-surface px-3.5 py-2.5 text-fail-text"
+                >
+                  <TriangleAlert size={18} strokeWidth={1.5} aria-hidden className="mt-0.5 flex-none text-fail" />
+                  <div className="flex min-w-0 flex-1 flex-col gap-0.5 text-sm">
+                    <span className="font-medium">{taskFailureLabels()[task.failure.reason]}</span>
+                    {task.failure.detail === undefined ? null : (
+                      <span className="break-words text-xs leading-relaxed text-fail-text [overflow-wrap:anywhere]">
+                        {task.failure.detail}
+                      </span>
+                    )}
+                    {task.failure.impact === undefined ? null : (
+                      <span className="text-xs leading-relaxed text-fail-text">{task.failure.impact}</span>
+                    )}
+                  </div>
                 </div>
-              </div>
-            ) : (
-              <Alert
-                variant="danger"
-                className="rounded-md"
-                action={{
-                  label: <span className="whitespace-nowrap font-medium">{task.failure.recovery.label}</span>,
-                  onAction: task.failure.recovery.onAction,
-                  ...(task.failure.recovery.disabled === undefined
-                    ? {}
-                    : { disabled: task.failure.recovery.disabled }),
-                }}
-                {...(task.failure.impact === undefined ? {} : { detail: task.failure.impact })}
-              >
-                <div className="flex flex-col gap-0.5 text-sm">
-                  <span className="font-medium">{taskFailureLabels()[task.failure.reason]}</span>
-                  {task.failure.detail === undefined ? null : (
-                    <span className="break-words text-xs leading-relaxed text-fail-text [overflow-wrap:anywhere]">
-                      {task.failure.detail}
-                    </span>
-                  )}
-                </div>
-              </Alert>
-            )
-          ) : null}
+              ) : (
+                <Alert
+                  variant="danger"
+                  className="rounded-md"
+                  action={{
+                    label: <span className="whitespace-nowrap font-medium">{task.failure.recovery.label}</span>,
+                    onAction: task.failure.recovery.onAction,
+                    ...(task.failure.recovery.disabled === undefined
+                      ? {}
+                      : { disabled: task.failure.recovery.disabled }),
+                  }}
+                  {...(task.failure.impact === undefined ? {} : { detail: task.failure.impact })}
+                >
+                  <div className="flex flex-col gap-0.5 text-sm">
+                    <span className="font-medium">{taskFailureLabels()[task.failure.reason]}</span>
+                    {task.failure.detail === undefined ? null : (
+                      <span className="break-words text-xs leading-relaxed text-fail-text [overflow-wrap:anywhere]">
+                        {task.failure.detail}
+                      </span>
+                    )}
+                  </div>
+                </Alert>
+              )
+            ) : null}
 
-          {log === undefined ? null : <StageLog log={log} {...(timeZone === undefined ? {} : { timeZone })} />}
-        </div>
+            {log === undefined ? null : <StageLog log={log} {...(timeZone === undefined ? {} : { timeZone })} />}
+          </div>
+        ) : null}
 
-        <div className={cn('flex w-full flex-none flex-col gap-3 p-4', !compact && 'lg:min-h-0 lg:w-[var(--w-inspector-wide)] lg:overflow-y-auto')}>
+        <div className={cn('flex w-full flex-none flex-col gap-3 p-4', !compact && hasMainBody && 'lg:min-h-0 lg:w-[var(--w-inspector-wide)] lg:overflow-y-auto')}>
           {facts === undefined || facts.length === 0 ? null : (
             <section className="flex flex-col gap-3 rounded-md border border-divider bg-bg p-3.5">
               <h3 className="font-heading text-sm font-medium text-text"><Trans>任务概览</Trans></h3>

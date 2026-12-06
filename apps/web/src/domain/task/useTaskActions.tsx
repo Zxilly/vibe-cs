@@ -187,8 +187,8 @@ export function useTaskActions({ now }: TaskActionsOptions = {}) {
           ? () => dismiss.mutateAsync(
               { kind: item.kind, jobId },
               {
-                onSuccess: () => toast.info(t`已移除任务记录`),
-                onError: (error) => toast.error(t`移除任务记录失败`, {
+                onSuccess: () => toast.info(t`已移除记录`),
+                onError: (error) => toast.error(t`移除记录失败`, {
                   description: dataErrorMessage(error) ?? t`请稍后重试。`,
                 }),
               },

@@ -465,19 +465,19 @@ export function ProjectMediaWorkspace({
             size="sm"
             variant="secondary"
             title={t`Demo 选材`}
-            className="gap-1.5 @max-[300px]:size-[var(--h-ctl-sm)] @max-[300px]:px-0"
+            className="gap-1.5 @max-[380px]:size-[var(--h-ctl-sm)] @max-[380px]:px-0"
             disabled={readOnly}
             {...(readOnly ? { disabledReason: t`Agent 操作期间项目素材为只读` } : {})}
             onClick={onCreateFromDemo}
           >
             <FileVideo2 className="size-3.5 shrink-0" aria-hidden="true" />
-            <span className="@max-[300px]:sr-only"><Trans>Demo 选材</Trans></span>
+            <span className="@max-[380px]:sr-only"><Trans>Demo 选材</Trans></span>
           </Button>
           <Button
             size="sm"
             variant="secondary"
             title={t`导入项目素材`}
-            className="gap-1.5 @max-[300px]:size-[var(--h-ctl-sm)] @max-[300px]:px-0"
+            className="gap-1.5 @max-[380px]:size-[var(--h-ctl-sm)] @max-[380px]:px-0"
             disabled={!importAvailable || importing}
             disabledReason={importDisabledReason}
             aria-busy={importing}
@@ -485,12 +485,12 @@ export function ProjectMediaWorkspace({
             onClick={onImport}
           >
             <FolderInput className="size-3.5 shrink-0" aria-hidden="true" />
-            <span className="@max-[300px]:sr-only">{importing ? <Trans>正在导入…</Trans> : <Trans>导入</Trans>}</span>
+            <span className="@max-[380px]:sr-only">{importing ? <Trans>正在导入…</Trans> : <Trans>导入</Trans>}</span>
           </Button>
           <Button
             size="sm"
             variant="ghost"
-            className="gap-1.5 @max-[380px]:size-[var(--h-ctl-sm)] @max-[380px]:px-0"
+            className="gap-1.5 @max-[480px]:size-[var(--h-ctl-sm)] @max-[480px]:px-0"
             aria-label={t`检查源片段`}
             title={t`检查源片段`}
             disabled={selected === null}
@@ -498,7 +498,7 @@ export function ProjectMediaWorkspace({
             onClick={onShowSource}
           >
             <MonitorPlay className="size-3.5 shrink-0" aria-hidden="true" />
-            <span className="@max-[380px]:sr-only"><Trans>检查源片段</Trans></span>
+            <span className="@max-[480px]:sr-only"><Trans>检查源片段</Trans></span>
           </Button>
           <Seg<ProjectMediaView>
             className="project-media-view-toggle ml-auto flex-none gap-1 overflow-visible border-0 [&_[role=radio]]:w-[var(--h-ctl-sm)] [&_[role=radio]]:justify-center [&_[role=radio]]:rounded-md [&_[role=radio]]:border [&_[role=radio]]:border-neutral-400 [&_[role=radio]]:px-0 [&_[role=radio][data-state=checked]]:border-accent"

@@ -132,6 +132,7 @@ describe('density · TaskDetail with a full stage log', () => {
     const html = renderMarkup(
       <TaskDetail
         task={task}
+        stages={recordingTaskStages([{ state: 'active' }])}
         facts={[{ id: 'source', label: '来源 Demo', value: 'D:\\CS2\\replays\\一个很长的文件名.dem' }]}
         technicalDetails={[{ id: 'encoder', label: '编码参数', value: 'libx264 crf=18 preset=slow tune=film' }]}
       />,

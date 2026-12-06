@@ -577,7 +577,7 @@ describe('成品 › 后台任务', () => {
     renderActivity(client);
 
     expect((await screen.findByText('parser failed')).closest('[data-task-density]')?.getAttribute('data-task-density')).toBe('compact');
-    expect(document.querySelector('[data-activity-focused="true"]')).not.toBeNull();
+    expect(document.querySelector('[data-activity-focused="true"]')).toBeNull();
     fireEvent.click(await screen.findByRole('button', { name: '重试' }));
     await waitFor(() => expect(started).toEqual(['demo-1']));
   });
@@ -603,10 +603,10 @@ describe('成品 › 后台任务', () => {
     const { client } = stubs();
     renderActivity(client);
 
-    // This record has 3/5 stages; the bar is the service's number, not a
-    // percentage derived from the stage index.
+    // Recording backend reports 5 pre-publish ordinals while the drawn stage
+    // bar has 6 stages including 发布; the bar aligns the denominator to 6.
     const bar = await screen.findByRole('progressbar');
-    expect(bar.getAttribute('aria-valuemax')).toBe('5');
+    expect(bar.getAttribute('aria-valuemax')).toBe('6');
     expect(bar.getAttribute('aria-valuenow')).toBe('3');
   });
 });

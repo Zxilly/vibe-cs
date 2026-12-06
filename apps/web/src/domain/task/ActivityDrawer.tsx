@@ -80,10 +80,10 @@ export function ActivityDrawer({ open, onClose, onUnreadChange }: ActivityDrawer
               onClick={() => {
                 clearActivities.mutate(undefined, {
                   onSuccess: ({ cleared }) => {
-                    toast.success(t`已清空 ${cleared} 条任务记录`);
+                    toast.success(t`已清空 ${cleared} 条记录`);
                   },
                   onError: (error) => {
-                    toast.error(t`清空任务记录失败`, {
+                    toast.error(t`清空记录失败`, {
                       description: dataErrorMessage(error) ?? t`请稍后重试。`,
                     });
                   },

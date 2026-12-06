@@ -2,7 +2,7 @@ import { t } from '@lingui/core/macro';
 import { Trans } from '@lingui/react/macro';
 import { CheckCircle2, CircleAlert, CircleSlash, LoaderCircle } from 'lucide-react';
 
-import { Button } from '../../design/primitives';
+import { Button, Surface } from '../../design/primitives';
 import type { ActivityItem } from '../../shared/desktop/viewModels';
 import { TaskCancelButton } from '../task/TaskCancelButton';
 import { toTaskSummary } from '../task/taskModel';
@@ -36,7 +36,8 @@ export function ProjectExecutionCard({ execution, pending, onCancel, onOpenOutpu
     ? null
     : toTaskSummary(execution, { recovery: { label: '', onAction: () => undefined } });
   return (
-    <section className="min-w-0 space-y-3 rounded-sm border border-divider bg-bg p-4" aria-label={executionStatusLabel(execution)} data-project-execution={execution.id}>
+    <Surface asChild padding="md">
+      <section className="min-w-0 space-y-3 rounded-sm" aria-label={executionStatusLabel(execution)} data-project-execution={execution.id}>
       <div className="flex flex-wrap items-center gap-2 text-sm font-medium" role="status">
         {completed ? <CheckCircle2 className="size-4 flex-none text-ok" aria-hidden="true" />
           : failed ? <CircleAlert className="size-4 flex-none text-fail-text" aria-hidden="true" />
@@ -72,6 +73,7 @@ export function ProjectExecutionCard({ execution, pending, onCancel, onOpenOutpu
           </Button>
         )}
       </div>
-    </section>
+      </section>
+    </Surface>
   );
 }

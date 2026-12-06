@@ -26,7 +26,7 @@ import { useNativeShell } from '../../data/nativeShell';
 import { Empty, Skeleton } from '../../design/data';
 import { OverflowMenu, type OverflowMenuItem } from '../../design/layout';
 import { Alert, Dialog, Drawer, Tooltip } from '../../design/feedback';
-import { Button, Checkbox, Input, NativeSelect, Seg, cn } from '../../design/primitives';
+import { Button, Checkbox, Input, NativeSelect, Seg, Surface, cn } from '../../design/primitives';
 import type { EditorMarker, MediaAsset, MulticamSyncMethod, TimelineClip, TimelineClipMaterializationState, TimelineTrack } from '../../shared/desktop/dto';
 import { DEFAULT_TIMELINE_MARKER_COLOR, formatTimecode } from '../../design/timeline';
 import {
@@ -742,28 +742,34 @@ export function ProjectMediaWorkspace({
           <div>
             <div className="mb-0.5 flex min-w-0 items-center gap-0.5">
               {selected?.kind === 'video' ? (
-                <button
-                  type="button"
+                <Button
+                  size="xs"
+                  variant="secondary"
                   className={cn(
-                    'h-6 min-w-6 rounded-sm border px-1 font-mono text-xs font-semibold',
-                    selectedSourcePatch.video ? 'border-accent-500 bg-accent-100 text-accent-700' : 'border-divider text-neutral-600',
+                    'min-w-6 rounded-sm px-1 font-mono font-semibold',
+                    selectedSourcePatch.video
+                      ? 'border-accent-500 bg-accent-100 text-accent-700 hover:not-disabled:bg-accent-100'
+                      : 'border-divider text-neutral-600',
                   )}
                   aria-label={t`包含源视频`}
                   aria-pressed={selectedSourcePatch.video}
                   onClick={() => setSelectedSourcePatch({ ...selectedSourcePatch, video: !selectedSourcePatch.video })}
-                >V</button>
+                >V</Button>
               ) : null}
               {selectedSourceAsset.has_audio ? (
-                <button
-                  type="button"
+                <Button
+                  size="xs"
+                  variant="secondary"
                   className={cn(
-                    'h-6 min-w-6 rounded-sm border px-1 font-mono text-xs font-semibold',
-                    selectedSourcePatch.audio ? 'border-accent-500 bg-accent-100 text-accent-700' : 'border-divider text-neutral-600',
+                    'min-w-6 rounded-sm px-1 font-mono font-semibold',
+                    selectedSourcePatch.audio
+                      ? 'border-accent-500 bg-accent-100 text-accent-700 hover:not-disabled:bg-accent-100'
+                      : 'border-divider text-neutral-600',
                   )}
                   aria-label={t`包含源音频`}
                   aria-pressed={selectedSourcePatch.audio}
                   onClick={() => setSelectedSourcePatch({ ...selectedSourcePatch, audio: !selectedSourcePatch.audio })}
-                >A</button>
+                >A</Button>
               ) : null}
               <p className="min-w-0 flex-1 truncate text-xs text-neutral-500">
                 {selectedSourcePatch.video ? `V → ${selectedSourcePatchTargets.video ?? t`无视频目标`}` : null}
@@ -1044,11 +1050,11 @@ function ProjectMediaSkeleton({ view }: { readonly view: ProjectMediaView }) {
       {view === 'icon' ? (
         <div className="grid grid-cols-1 gap-2 p-2 @min-[220px]:grid-cols-2">
           {[0, 1, 2, 3].map((index) => (
-            <div key={index} aria-hidden="true" className="overflow-hidden rounded-md border border-divider bg-bg p-1.5">
+            <Surface key={index} aria-hidden="true" className="overflow-hidden rounded-md p-1.5">
               <Skeleton className="mb-1.5 aspect-video h-auto w-full rounded-sm" />
               <Skeleton width={index % 2 === 0 ? '78%' : '62%'} className="h-3.5" />
               <Skeleton width="42%" className="mt-1 h-3" />
-            </div>
+            </Surface>
           ))}
         </div>
       ) : (
@@ -1121,33 +1127,20 @@ function MediaItemSection({
             ? shell.mediaSrc(mediaAssetThumbnailPath(item.previewAssetId, sourceTime))
             : null;
           const actions = getItemActions(item);
-          return (
-            <div
-              key={item.key}
-              className={cn(
-                'group/media-row relative min-w-0 transition-colors',
-                view === 'icon'
-                  ? cn(
-                      'overflow-hidden rounded-md border bg-bg',
-                      selected ? 'border-accent-300 bg-accent-100 ring-1 ring-inset ring-accent-300' : 'border-divider hover:bg-neutral-100',
-                    )
-                  : cn(
-                      'flex h-[var(--h-row-compact)] items-center border-l-2 pr-1',
-                      selected ? 'border-l-accent bg-accent-100 hover:bg-accent-100' : 'border-l-transparent hover:bg-neutral-100',
-                    ),
-              )}
-            >
-              <button
-                type="button"
+          const mediaRow = (
+            <>
+              <Button
+                variant="ghost"
+                size="xs"
                 role="option"
                 aria-selected={selected}
                 aria-label={t`选择素材 ${item.name}`}
                 aria-description={description}
                 title={sourceDetail === null ? item.name : `${item.name} · ${sourceDetail}`}
                 className={cn(
-                  'min-w-0 text-left outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-accent-500',
+                  'h-auto min-w-0 justify-start border-0 text-left font-normal text-inherit hover:not-disabled:bg-transparent active:not-disabled:bg-transparent outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-accent-500',
                   view === 'icon'
-                    ? 'block w-full p-1.5'
+                    ? 'block w-full rounded-none p-1.5'
                     : 'grid h-full min-w-0 flex-1 grid-cols-[16px_minmax(0,1fr)_auto] items-center gap-x-2 rounded-none pl-3 pr-1 py-0',
                   draggableAsset !== null && item.durationSeconds !== null && item.durationSeconds > 0
                     ? 'cursor-grab active:cursor-grabbing'
@@ -1225,7 +1218,7 @@ function MediaItemSection({
                   {item.sourceAsset?.proxy_status.status === 'generating' ? <span className="text-warn-text"><Trans>代理生成中</Trans></span> : null}
                   {item.sourceAsset?.proxy_status.status === 'failed' ? <span className="text-fail-text"><Trans>代理失败</Trans></span> : null}
                 </span>
-              </button>
+              </Button>
               <div className={cn(
                 'flex-none',
                 view === 'icon' ? 'absolute right-2 top-2 z-[1]' : 'ml-0.5',
@@ -1244,6 +1237,32 @@ function MediaItemSection({
                   items={actions}
                 />
               </div>
+            </>
+          );
+          if (view === 'icon') {
+            return (
+              <Surface
+                key={item.key}
+                interactive
+                selected={selected}
+                className={cn(
+                  'group/media-row relative min-w-0 overflow-hidden rounded-md',
+                  selected && 'ring-1 ring-inset ring-accent-300',
+                )}
+              >
+                {mediaRow}
+              </Surface>
+            );
+          }
+          return (
+            <div
+              key={item.key}
+              className={cn(
+                'group/media-row relative flex h-[var(--h-row-compact)] min-w-0 items-center border-l-2 pr-1 transition-colors',
+                selected ? 'border-l-accent bg-accent-100 hover:bg-accent-100' : 'border-l-transparent hover:bg-neutral-100',
+              )}
+            >
+              {mediaRow}
             </div>
           );
         })}
@@ -1583,16 +1602,16 @@ function SourceMonitor({ active, item, fps, sourceTime, sourceRange, readOnly, b
       </div>
       <div className="border-t border-media-divider bg-media text-on-media">
         <div className="flex min-h-7 flex-wrap items-center justify-center gap-1">
-          <button type="button" className="grid size-6 place-items-center disabled:opacity-45" aria-label={t`源素材上一帧`} disabled={item === null} onClick={() => stepFrame(-1)}><ChevronLeft className="size-3.5" aria-hidden="true" /></button>
+          <Button variant="media" size="xs" icon className="border-transparent bg-transparent" aria-label={t`源素材上一帧`} disabled={item === null} onClick={() => stepFrame(-1)}><ChevronLeft className="size-3.5" aria-hidden="true" /></Button>
           <Tooltip content={playDisabledReason} wrap wrapFocusable={playDisabledReason !== undefined} wrapClassName="flex-none">
-            <button type="button" className="grid size-6 place-items-center disabled:opacity-45" aria-label={playing ? t`暂停源素材` : t`播放源素材`} disabled={playDisabledReason !== undefined} onClick={togglePlayback}>{playing ? <Pause className="size-3.5" aria-hidden="true" /> : <Play className="size-3.5" aria-hidden="true" />}</button>
+            <Button variant="media" size="xs" icon className="border-transparent bg-transparent" aria-label={playing ? t`暂停源素材` : t`播放源素材`} disabled={playDisabledReason !== undefined} onClick={togglePlayback}>{playing ? <Pause className="size-3.5" aria-hidden="true" /> : <Play className="size-3.5" aria-hidden="true" />}</Button>
           </Tooltip>
-          <button type="button" className="grid size-6 place-items-center disabled:opacity-45" aria-label={t`源素材下一帧`} disabled={item === null} onClick={() => stepFrame(1)}><ChevronRight className="size-3.5" aria-hidden="true" /></button>
+          <Button variant="media" size="xs" icon className="border-transparent bg-transparent" aria-label={t`源素材下一帧`} disabled={item === null} onClick={() => stepFrame(1)}><ChevronRight className="size-3.5" aria-hidden="true" /></Button>
           <span className="ml-1 whitespace-nowrap font-mono text-xs">{formatSourceTime(sourceTime)}</span>
-          <button type="button" className="ml-auto grid size-6 place-items-center disabled:opacity-45" aria-label={t`在源播放头添加或编辑片段标记`} disabled={sourceAsset === null || readOnly || busy || duration <= 0} onClick={editSourceMarker}><BookmarkPlus className="size-3.5" aria-hidden="true" /></button>
-          <button type="button" className="h-6 px-1.5 font-mono text-xs disabled:opacity-45" aria-label={t`标记源入点`} disabled={!canMarkSourceRange} onClick={markSourceIn}>I</button>
-          <button type="button" className="h-6 px-1.5 font-mono text-xs disabled:opacity-45" aria-label={t`标记源出点`} disabled={!canMarkSourceRange} onClick={markSourceOut}>O</button>
-          <button type="button" className="mr-1 h-6 px-1.5 text-xs disabled:opacity-45" aria-label={t`清除源入出点`} disabled={item === null} onClick={() => onSourceRangeChange({ sourceIn: 0, sourceOut: duration })}>×</button>
+          <Button variant="media" size="xs" icon className="ml-auto border-transparent bg-transparent" aria-label={t`在源播放头添加或编辑片段标记`} disabled={sourceAsset === null || readOnly || busy || duration <= 0} onClick={editSourceMarker}><BookmarkPlus className="size-3.5" aria-hidden="true" /></Button>
+          <Button variant="media" size="xs" className="border-transparent bg-transparent px-1.5 font-mono" aria-label={t`标记源入点`} disabled={!canMarkSourceRange} onClick={markSourceIn}>I</Button>
+          <Button variant="media" size="xs" className="border-transparent bg-transparent px-1.5 font-mono" aria-label={t`标记源出点`} disabled={!canMarkSourceRange} onClick={markSourceOut}>O</Button>
+          <Button variant="media" size="xs" className="mr-1 border-transparent bg-transparent px-1.5" aria-label={t`清除源入出点`} disabled={item === null} onClick={() => onSourceRangeChange({ sourceIn: 0, sourceOut: duration })}>×</Button>
         </div>
         <div className="relative h-6">
           <div className="pointer-events-none absolute inset-x-2 top-2 h-2 overflow-visible bg-neutral-700">
@@ -1609,10 +1628,11 @@ function SourceMonitor({ active, item, fps, sourceTime, sourceRange, readOnly, b
             />
           </div>
           {sourceMarkers.map((marker) => (
-            <button
+            <Button
               key={marker.id}
-              type="button"
-              className="absolute top-0 z-20 h-3 min-w-0 border border-neutral-950/60"
+              variant="media"
+              size="xs"
+              className="absolute top-0 z-20 h-3 min-w-0 rounded-none border border-neutral-950/60 p-0"
               style={{
                 left: `${duration <= 0 ? 0 : marker.time / duration * 100}%`,
                 width: marker.duration > 0

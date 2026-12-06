@@ -9,7 +9,7 @@ import { useApplyProjectPatch, useCreateProject, useDeleteProject, useProjects, 
 import { Empty, Skeleton } from '../../../design/data';
 import { Alert, Dialog, StatusDot, toast, type StatusDotStatus } from '../../../design/feedback';
 import { OverflowMenu, Page, Toolbar } from '../../../design/layout';
-import { Button, Input, InputGroup, InputGroupAddon, InputGroupInput, NativeSelect, cn } from '../../../design/primitives';
+import { Button, Input, InputGroup, InputGroupAddon, InputGroupInput, NativeSelect, Surface, cn } from '../../../design/primitives';
 import { formatTimecode } from '../../../design/timeline';
 import type { Project, ProjectDeliveryGate } from '../../../shared/desktop/dto';
 import { ProjectOutputLink } from '../../../domain/project/ProjectOutputLink';
@@ -261,29 +261,31 @@ function nextStep(project: Project, gate: ProjectDeliveryGate): { readonly statu
 
 function ProjectCardSkeleton() {
   return (
-    <article
-      aria-hidden="true"
-      className="flex min-w-0 flex-col gap-3.5 rounded-lg border border-divider bg-bg p-4"
-    >
-      <div className="flex min-w-0 items-start gap-3">
-        <Skeleton className="size-9 flex-none rounded-md" />
-        <div className="flex min-w-0 flex-1 flex-col gap-2 py-0.5">
-          <Skeleton width="62%" className="h-4" />
-          <Skeleton width="48%" className="h-3" />
+    <Surface asChild padding="md">
+      <article
+        aria-hidden="true"
+        className="flex min-w-0 flex-col gap-3.5"
+      >
+        <div className="flex min-w-0 items-start gap-3">
+          <Skeleton className="size-9 flex-none rounded-md" />
+          <div className="flex min-w-0 flex-1 flex-col gap-2 py-0.5">
+            <Skeleton width="62%" className="h-4" />
+            <Skeleton width="48%" className="h-3" />
+          </div>
         </div>
-      </div>
-      <div className="flex items-center justify-between gap-2 rounded-md border border-divider/70 bg-surface-chrome/60 px-3 py-2">
-        <div className="flex items-center gap-3">
-          <Skeleton width="4rem" className="h-3" />
-          <Skeleton width="2.75rem" className="h-3" />
+        <Surface tone="chrome" className="flex items-center justify-between gap-2 rounded-md border-divider/70 bg-surface-chrome/60 px-3 py-2">
+          <div className="flex items-center gap-3">
+            <Skeleton width="4rem" className="h-3" />
+            <Skeleton width="2.75rem" className="h-3" />
+          </div>
+          <Skeleton width="5.5rem" className="h-5 rounded-sm" />
+        </Surface>
+        <div className="mt-auto flex items-center justify-between gap-2 border-t border-divider pt-3">
+          <Skeleton width="4.5rem" className="h-3" />
+          <Skeleton width="5.5rem" className="h-[var(--h-ctl-sm)] rounded-md" />
         </div>
-        <Skeleton width="5.5rem" className="h-5 rounded-sm" />
-      </div>
-      <div className="mt-auto flex items-center justify-between gap-2 border-t border-divider pt-3">
-        <Skeleton width="4.5rem" className="h-3" />
-        <Skeleton width="5.5rem" className="h-[var(--h-ctl-sm)] rounded-md" />
-      </div>
-    </article>
+      </article>
+    </Surface>
   );
 }
 
@@ -308,7 +310,8 @@ function ProjectCard({ project, onRename, onDelete }: {
    * ring all stay the anchor's, and nothing is nested inside it. 继续剪辑 and
    * the 成片 link are lifted above that layer so they still take their own click.
    */
-  return <article className="group relative flex min-w-0 flex-col gap-3.5 rounded-lg border border-divider bg-bg p-4 transition-colors hover:border-neutral-500 hover:shadow-[var(--shadow-sm)] focus-within:border-accent" data-project-card={project.id}>
+  return <Surface asChild interactive padding="md">
+    <article className="group relative flex min-w-0 flex-col gap-3.5 hover:border-neutral-500 hover:bg-bg hover:shadow-[var(--shadow-sm)] focus-within:border-accent" data-project-card={project.id}>
     <div className="flex min-w-0 items-start gap-3">
       <span className="grid size-9 flex-none place-items-center rounded-md border border-divider bg-surface-chrome text-neutral-600 transition-colors group-hover:border-accent-300 group-hover:bg-accent-100 group-hover:text-accent-700" aria-hidden="true">
         <FileVideo2 size={18} strokeWidth={1.6} aria-hidden="true" />
@@ -335,7 +338,7 @@ function ProjectCard({ project, onRename, onDelete }: {
         />
       </div>
     </div>
-    <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-divider/70 bg-surface-chrome/60 px-3 py-2 text-xs text-neutral-700">
+    <Surface tone="chrome" className="flex flex-wrap items-center justify-between gap-2 rounded-md border-divider/70 bg-surface-chrome/60 px-3 py-2 text-xs text-neutral-700">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
         <span className="font-medium text-text">
           {clips.length === 0 ? <Trans>还没有素材</Trans> : <Plural value={clips.length} other="# 段素材" />}
@@ -353,7 +356,7 @@ function ProjectCard({ project, onRename, onDelete }: {
           <span className="min-w-0 truncate">{step.text}</span>
         </span>
       )}
-    </div>
+    </Surface>
     <div className="mt-auto flex flex-wrap items-center justify-between gap-2 border-t border-divider pt-3">
       {/* oxlint-disable-next-line react/purity -- relative dates read the clock at render, as they always have */}
       <time dateTime={project.updated_at} title={t`最近更新`} className="text-xs tabular-nums text-neutral-600">{formatTaskClock(project.updated_at, { now: new Date() })}</time>
@@ -367,5 +370,6 @@ function ProjectCard({ project, onRename, onDelete }: {
         </Button>
       </div>
     </div>
-  </article>;
+    </article>
+  </Surface>;
 }

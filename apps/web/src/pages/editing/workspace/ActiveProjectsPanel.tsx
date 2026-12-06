@@ -3,6 +3,7 @@ import { ArrowUpRight, FileVideo2 } from 'lucide-react';
 
 import { Skeleton } from '../../../design/data';
 import { Alert } from '../../../design/feedback';
+import { Surface } from '../../../design/primitives';
 import { formatTimecode } from '../../../design/timeline';
 import { useProjects } from '../../../data/projects';
 import { formatTaskClock } from '../../../domain/task';
@@ -27,24 +28,27 @@ export function ActiveProjectsPanel() {
       {projects.isPending ? (
         <div role="status" aria-busy="true" className="flex flex-col gap-2.5">
           <p className="text-sm text-neutral-600"><Trans>正在加载作品…</Trans></p>
-          <ul
-            aria-hidden="true"
-            className="flex flex-none flex-col divide-y divide-divider overflow-hidden rounded-lg border border-divider bg-bg"
-          >
-            {[0, 1].map((index) => (
-              <li key={index} className="flex min-h-[var(--h-row-task)] items-center gap-3.5 px-4 py-3">
-                <Skeleton className="size-9 flex-none rounded-md" />
-                <div className="flex min-w-0 flex-1 flex-col gap-2">
-                  <Skeleton width={index === 0 ? '42%' : '34%'} className="h-4" />
-                  <Skeleton width={index === 0 ? '58%' : '48%'} className="h-3" />
-                </div>
-                <Skeleton width="4.5rem" className="h-7 flex-none rounded-md" />
-              </li>
-            ))}
-          </ul>
+          <Surface asChild>
+            <ul
+              aria-hidden="true"
+              className="flex flex-none flex-col divide-y divide-divider overflow-hidden"
+            >
+              {[0, 1].map((index) => (
+                <li key={index} className="flex min-h-[var(--h-row-task)] items-center gap-3.5 px-4 py-3">
+                  <Skeleton className="size-9 flex-none rounded-md" />
+                  <div className="flex min-w-0 flex-1 flex-col gap-2">
+                    <Skeleton width={index === 0 ? '42%' : '34%'} className="h-4" />
+                    <Skeleton width={index === 0 ? '58%' : '48%'} className="h-3" />
+                  </div>
+                  <Skeleton width="4.5rem" className="h-7 flex-none rounded-md" />
+                </li>
+              ))}
+            </ul>
+          </Surface>
         </div>
       ) : projects.isError && projects.data === undefined ? null : rows.length === 0 ? null /* no 作品: the workbench leaves 继续 out */ : (
-        <ul className="flex flex-none flex-col divide-y divide-divider overflow-hidden rounded-lg border border-divider bg-bg">
+        <Surface asChild>
+          <ul className="flex flex-none flex-col divide-y divide-divider overflow-hidden">
           {rows.map((project) => {
             const clipCount = project.document.tracks.reduce(
               (total, track) => total + track.clips.length,
@@ -83,7 +87,8 @@ export function ActiveProjectsPanel() {
               </li>
             );
           })}
-        </ul>
+          </ul>
+        </Surface>
       )}
     </div>
   );

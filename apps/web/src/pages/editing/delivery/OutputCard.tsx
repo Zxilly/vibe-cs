@@ -7,7 +7,7 @@ import { useNativeShell } from '../../../data/nativeShell';
 import { Skeleton } from '../../../design/data';
 import { Drawer } from '../../../design/feedback';
 import { Blueprint, OverflowMenu } from '../../../design/layout';
-import { Button, cn } from '../../../design/primitives';
+import { Button, Surface, cn } from '../../../design/primitives';
 import { formatTaskClock } from '../../../domain/task';
 import type { OutputItem, Project } from '../../../shared/desktop/dto';
 import { RouteLink } from '../../shared/navigation/RouteLink';
@@ -81,13 +81,13 @@ export function OutputCard({ output, project, showMediaColumn = true, onReveal, 
           className,
         )}>
         <div className="flex items-center justify-center px-4 py-2.5">
-          <button
-            type="button"
+          <Button
+            variant={usable ? 'media' : 'ghost'}
             className={cn(
-              'relative grid aspect-video w-[var(--w-output-preview)] flex-none place-items-center overflow-hidden rounded-md border transition-colors',
+              'relative grid aspect-video h-auto w-[var(--w-output-preview)] flex-none place-items-center overflow-hidden rounded-md border p-0 font-normal',
               usable
-                ? 'border-divider bg-media text-on-media hover:border-accent-400'
-                : 'border-dashed border-divider bg-surface-chrome text-neutral-500',
+                ? 'border-divider bg-media text-on-media hover:not-disabled:border-accent-400 hover:not-disabled:bg-media'
+                : 'border-dashed border-divider bg-surface-chrome text-neutral-500 disabled:opacity-100',
             )}
             aria-label={t`预览 ${title}`}
             disabled={!usable}
@@ -115,18 +115,32 @@ export function OutputCard({ output, project, showMediaColumn = true, onReveal, 
                 <span><Trans>文件不在原位</Trans></span>
               </span>
             )}
-          </button>
+          </Button>
         </div>
         <div className="flex min-w-0 flex-col justify-center gap-1 border-l border-divider px-4 py-2.5">
           <h2 className={cn('min-w-0 text-base font-medium', !usable && 'text-neutral-700')}>
-            <button type="button" className="block max-w-full break-words text-left hover:underline" onClick={openDetails}>{title}</button>
+            <Button
+              variant="ghost"
+              size="xs"
+              className="block h-auto max-w-full justify-start whitespace-normal break-words border-0 px-0 text-left text-base font-medium text-inherit hover:not-disabled:bg-transparent hover:underline active:not-disabled:bg-transparent"
+              onClick={openDetails}
+            >
+              {title}
+            </Button>
           </h2>
           {version === null ? null : <p className={cn('text-xs tabular-nums', currentVersion ? 'text-ok-text' : 'text-neutral-600')}>
             <Trans>第 {version} 版</Trans>{project === undefined ? null : <> · {currentVersion ? <Trans>当前作品版本</Trans> : <Trans>旧版本</Trans>}</>}
           </p>}
-          <button type="button" className="min-w-0 max-w-full truncate text-left font-mono text-xs text-neutral-600 hover:text-text hover:underline" title={shownPath} aria-label={t`查看 ${title} 的完整路径`} onClick={openDetails}>
-            <span data-output-file-name>{pathParts.fileName}</span>
-          </button>
+          <Button
+            variant="ghost"
+            size="xs"
+            className="h-auto min-w-0 max-w-full justify-start border-0 px-0 text-left font-mono text-xs font-normal text-neutral-600 hover:not-disabled:bg-transparent hover:text-text hover:underline active:not-disabled:bg-transparent"
+            title={shownPath}
+            aria-label={t`查看 ${title} 的完整路径`}
+            onClick={openDetails}
+          >
+            <span data-output-file-name className="truncate">{pathParts.fileName}</span>
+          </Button>
           {failed ? (
             <p className="line-clamp-2 text-xs text-fail-text" title={failureDetail ?? undefined}>
               {failureDetail ?? failedLabel}
@@ -225,9 +239,9 @@ export function OutputCard({ output, project, showMediaColumn = true, onReveal, 
 
 export function OutputCardSkeleton() {
   return (
-    <div
+    <Surface
       aria-hidden="true"
-      className="flex min-h-24 flex-wrap items-center gap-4 rounded-lg border border-divider bg-bg px-4 py-2.5 sm:flex-nowrap"
+      className="flex min-h-24 flex-wrap items-center gap-4 px-4 py-2.5 sm:flex-nowrap"
     >
       <Skeleton className="aspect-video h-auto w-[var(--w-output-preview)] flex-none rounded-md" />
       <div className="flex min-w-0 flex-1 flex-col justify-center gap-2">
@@ -244,6 +258,6 @@ export function OutputCardSkeleton() {
         <Skeleton width="2rem" className="h-[var(--h-ctl-sm)] rounded-md" />
         <Skeleton width="2rem" className="h-[var(--h-ctl-sm)] rounded-md" />
       </div>
-    </div>
+    </Surface>
   );
 }

@@ -20,7 +20,7 @@ import { Empty } from '../../design/data';
 import { Drawer, toast } from '../../design/feedback';
 import { ProjectExecutionCard } from './ProjectExecutionCard';
 import { pendingDeliveryGroup } from './projectAgentReview';
-import { Button, Textarea, cn } from '../../design/primitives';
+import { Button, Surface, Textarea, cn } from '../../design/primitives';
 import type {
   AgentSession,
   AgentSessionEntry,
@@ -246,17 +246,18 @@ export const AgentPanel = memo(function AgentPanel({
                   actions={
                     <div className="flex w-full flex-wrap justify-center gap-1.5">
                       {examplePrompts.map((example) => (
-                        <button
+                        <Button
                           key={example}
-                          type="button"
-                          className="rounded-md border border-divider bg-bg px-2.5 py-1 text-left text-xs font-medium text-text transition-colors hover:border-neutral-400 hover:bg-neutral-100"
+                          variant="secondary"
+                          size="xs"
+                          className="h-auto whitespace-normal border-divider bg-bg px-2.5 py-1 text-left font-medium text-text hover:not-disabled:border-neutral-400"
                           onClick={() => {
                             setMessage(example);
                             messageInput.current?.focus();
                           }}
                         >
                           {example}
-                        </button>
+                        </Button>
                       ))}
                     </div>
                   }
@@ -620,10 +621,11 @@ function ToolCallCard({
     && confirmation?.action === 'export'
     && (deliveryGatePending || !deliveryReady);
   return (
-    <article className={cn(
-      'mt-2 min-w-0 border bg-bg px-3 py-2 text-xs',
-      awaitingDecision ? 'border-warn-border' : 'border-divider',
-    )} data-tool-call-id={call.id} data-tool-call-status={decision?.decision ?? call.status} data-tool-call-decision={decision?.decision}>
+    <Surface asChild>
+      <article className={cn(
+        'mt-2 min-w-0 rounded-md px-3 py-2 text-xs',
+        awaitingDecision && 'border-warn-border',
+      )} data-tool-call-id={call.id} data-tool-call-status={decision?.decision ?? call.status} data-tool-call-decision={decision?.decision}>
       <details className="group">
         <summary className="flex cursor-pointer list-none select-none items-center gap-2 [&>svg]:shrink-0 [&::-webkit-details-marker]:hidden" title={t`查看工具详情`}>
           {rejected
@@ -703,7 +705,8 @@ function ToolCallCard({
           </div>
         </div>
       )}
-    </article>
+      </article>
+    </Surface>
   );
 }
 

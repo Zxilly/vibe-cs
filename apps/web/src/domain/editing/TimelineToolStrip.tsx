@@ -17,7 +17,7 @@ import { useLayoutEffect, useRef, useState, type RefObject } from 'react';
 
 import { Tooltip } from '../../design/feedback';
 import { OverflowMenu } from '../../design/layout';
-import { cn } from '../../design/primitives';
+import { Button, cn } from '../../design/primitives';
 
 export type TimelineEditTool =
   | 'selection'
@@ -56,9 +56,7 @@ function useToolSlots(rail: RefObject<HTMLElement | null>): number | null {
   return slots;
 }
 
-const TOOL_BUTTON_CLASS =
-  'grid size-[var(--h-ctl-sm)] place-items-center rounded-sm text-neutral-600 hover:bg-neutral-100 hover:text-text disabled:text-neutral-300';
-const TOOL_PRESSED_CLASS = 'bg-accent-100 text-accent-700';
+const TOOL_PRESSED_CLASS = 'bg-accent-100 text-accent-700 hover:not-disabled:bg-accent-100';
 
 export function TimelineToolStrip({
   editTool,
@@ -205,16 +203,21 @@ export function TimelineToolStrip({
             wrapFocusable={!tool.enabled}
             wrapClassName="flex-none"
           >
-            <button
-              type="button"
-              className={cn(TOOL_BUTTON_CLASS, tool.pressed && TOOL_PRESSED_CLASS)}
+            <Button
+              variant="ghost"
+              size="sm"
+              icon
+              className={cn(
+                'rounded-sm text-neutral-600 hover:not-disabled:text-text',
+                tool.pressed && TOOL_PRESSED_CLASS,
+              )}
               aria-label={tool.label}
               aria-pressed={tool.pressed}
               disabled={!tool.enabled}
               onClick={tool.action}
             >
               {tool.icon}
-            </button>
+            </Button>
           </Tooltip>
         );
       })}

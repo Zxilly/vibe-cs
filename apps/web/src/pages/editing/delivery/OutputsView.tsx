@@ -12,7 +12,7 @@ import { useProjects } from '../../../data/projects';
 import { clampPage, Empty, Pagination } from '../../../design/data';
 import { Alert, toast } from '../../../design/feedback';
 import { Toolbar } from '../../../design/layout';
-import { Badge, Button, Seg } from '../../../design/primitives';
+import { Button, Seg, Surface, badgeVariants } from '../../../design/primitives';
 import type { DeleteOutputResult, OutputItem, OutputQuery } from '../../../shared/desktop/dto';
 import { RouteLink } from '../../shared/navigation/RouteLink';
 import { DeleteOutputDialog } from './DeleteOutputDialog';
@@ -131,18 +131,20 @@ export function OutputsView({ now, banner }: OutputsViewProps) {
           }}
         />
         {scopeLabel === null ? null : (
-          <Badge variant="accent" asChild>
-            <button
-              type="button"
-              data-output-scope={projectId}
-              className="max-w-full gap-1.5 hover:bg-accent-200"
-              aria-label={t`清除作品筛选：${scopeLabel}`}
-              onClick={() => void navigate('/delivery')}
-            >
-              <span className="truncate"><Trans>作品：{scopeLabel}</Trans></span>
-              <X className="size-3 flex-none" strokeWidth={2} aria-hidden="true" />
-            </button>
-          </Badge>
+          <Button
+            variant="ghost"
+            size="xs"
+            data-output-scope={projectId}
+            className={cn(
+              badgeVariants({ variant: 'accent' }),
+              'h-auto max-w-full gap-1.5 font-normal hover:not-disabled:bg-accent-200 active:not-disabled:bg-accent-200',
+            )}
+            aria-label={t`清除作品筛选：${scopeLabel}`}
+            onClick={() => void navigate('/delivery')}
+          >
+            <span className="truncate"><Trans>作品：{scopeLabel}</Trans></span>
+            <X className="size-3 flex-none" strokeWidth={2} aria-hidden="true" />
+          </Button>
         )}
         {/* A scoped list is reached from one Project's workspace; finding the
             finished video must not strand the user away from that Project. */}
@@ -214,7 +216,7 @@ export function OutputsView({ now, banner }: OutputsViewProps) {
             const showMediaColumn = items.some((output) => formatOutputMedia(output.media).length > 0);
             const columnsClass = showMediaColumn ? OUTPUT_ROW_COLUMNS : OUTPUT_ROW_COLUMNS_COMPACT;
             return (
-              <div className="@container/outputs flex-none overflow-hidden rounded-lg border border-divider bg-bg">
+              <Surface className="@container/outputs flex-none overflow-hidden">
                 <div
                   className={cn('grid h-10 border-b border-divider bg-surface-chrome text-xs font-medium text-neutral-700', columnsClass)}
                   aria-hidden="true"
@@ -239,7 +241,7 @@ export function OutputsView({ now, banner }: OutputsViewProps) {
                     {...(now === undefined ? {} : { now })}
                   />
                 ))}
-              </div>
+              </Surface>
             );
           })()
         )}

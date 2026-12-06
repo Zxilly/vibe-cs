@@ -39,7 +39,7 @@ export function MarkerEditorFields({ marker, durationSeconds, fps, onChange }: {
         <Trans>颜色</Trans>
         <input
           type="color"
-          className="h-7 w-10 cursor-pointer rounded-sm border border-neutral-400 bg-bg p-0.5"
+          className="h-7 w-10 cursor-pointer rounded-sm border border-neutral-400 bg-bg p-0.5 transition-colors hover:not-disabled:border-neutral-600 disabled:cursor-not-allowed disabled:opacity-45"
           value={marker.color}
           onChange={(event) => onChange({ ...marker, color: event.currentTarget.value.toUpperCase() })}
         />

@@ -117,5 +117,14 @@ export function CommitColorInput({
     input.addEventListener('change', listener);
     return () => input.removeEventListener('change', listener);
   }, [onCommit]);
-  return <input ref={ref} type="color" aria-label={label} disabled={disabled} defaultValue={value} />;
+  return (
+    <input
+      ref={ref}
+      type="color"
+      className="h-7 w-10 cursor-pointer rounded-sm border border-neutral-400 bg-bg p-0.5 transition-colors hover:not-disabled:border-neutral-600 disabled:cursor-not-allowed disabled:opacity-45"
+      aria-label={label}
+      disabled={disabled}
+      defaultValue={value}
+    />
+  );
 }

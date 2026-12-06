@@ -4,7 +4,7 @@ import { useRef, useState } from 'react';
 
 import { useAssetWaveform } from '../../data/mediaAssets';
 import { Tooltip } from '../../design/feedback';
-import { Button, NativeSelect, cn } from '../../design/primitives';
+import { Button, NativeSelect, Slider, cn } from '../../design/primitives';
 import type { TimelineTrack } from '../../shared/desktop/dto';
 import { clipSourceTimeAtLocalTime } from './timelineInteraction';
 import { evaluateTrackAudioProperty, type TrackAudioProperty, upsertTrackAudioKeyframe } from './trackAudioEditing';
@@ -103,14 +103,17 @@ function AudioMixerStrip({ track, timelineTimeSeconds, durationSeconds, fps, pla
     draftRef.current = { ...draftRef.current, [property]: value };
     setDraft(draftRef.current);
   };
-  const commitDraft = (property: TrackAudioProperty) => {
-    const pending = draftRef.current[property];
-    if (pending === undefined) return;
+  const commitValue = (property: TrackAudioProperty, value: number) => {
     const next = { ...draftRef.current };
     delete next[property];
     draftRef.current = next;
     setDraft(next);
-    replaceProperty(property, pending);
+    replaceProperty(property, value);
+  };
+  const commitDraft = (property: TrackAudioProperty) => {
+    const pending = draftRef.current[property];
+    if (pending === undefined) return;
+    commitValue(property, pending);
   };
   const stripReadOnly = readOnly || track.locked;
   const stripDisabledReason = readOnly
@@ -143,7 +146,7 @@ function AudioMixerStrip({ track, timelineTimeSeconds, durationSeconds, fps, pla
             value={displayedVolume}
             disabled={faderDisabledReason !== undefined}
             aria-label={t`轨道音量 ${track.name}`}
-            className="m-auto h-full [direction:rtl] [writing-mode:vertical-lr] disabled:pointer-events-none disabled:opacity-45"
+            className="m-auto h-full accent-accent [direction:rtl] [writing-mode:vertical-lr] disabled:pointer-events-none disabled:opacity-45"
             onChange={(event) => updateDraft('volume', event.currentTarget.valueAsNumber)}
             onPointerUp={() => commitDraft('volume')}
             onKeyUp={() => commitDraft('volume')}
@@ -155,19 +158,15 @@ function AudioMixerStrip({ track, timelineTimeSeconds, durationSeconds, fps, pla
         </div>
       </div>
       <Tooltip content={faderDisabledReason} wrap wrapFocusable={faderDisabledReason !== undefined} wrapClassName="grid">
-        <input
-          type="range"
+        <Slider
           min={-1}
           max={1}
           step={0.01}
           value={displayedPan}
           disabled={faderDisabledReason !== undefined}
           aria-label={t`轨道声像 ${track.name}`}
-          className="disabled:pointer-events-none disabled:opacity-45"
-          onChange={(event) => updateDraft('pan', event.currentTarget.valueAsNumber)}
-          onPointerUp={() => commitDraft('pan')}
-          onKeyUp={() => commitDraft('pan')}
-          onBlur={() => commitDraft('pan')}
+          onChange={(value) => updateDraft('pan', value)}
+          onCommit={(value) => commitValue('pan', value)}
         />
       </Tooltip>
       <div className="grid grid-cols-2 gap-1">

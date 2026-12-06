@@ -7,7 +7,7 @@ import { ArrowRight, Crosshair } from 'lucide-react';
 import { useDemoList } from '../../../data/demos';
 import { Skeleton } from '../../../design/data';
 import { Alert } from '../../../design/feedback';
-import { Badge, cn } from '../../../design/primitives';
+import { Badge, Surface, cn } from '../../../design/primitives';
 import { formatTaskClock } from '../../../domain/task';
 import { taskCenterPath } from '../../../domain/task/useTaskActions';
 import type { DemoDisplayStatus } from '../../../shared/desktop/viewModels';
@@ -72,10 +72,10 @@ export function RecentDemosPanel({ loading = false }: RecentDemosPanelProps = {}
         data-home-block="recent-demos-skeleton"
       >
         {[0, 1, 2, 3].map((index) => (
-          <div
+          <Surface
             key={index}
             aria-hidden="true"
-            className="flex items-center gap-3 rounded-lg border border-divider bg-bg px-3.5 py-2.5"
+            className="flex items-center gap-3 px-3.5 py-2.5"
           >
             <Skeleton className="size-8 flex-none rounded-md" />
             <div className="flex min-w-0 flex-1 flex-col gap-1.5">
@@ -83,7 +83,7 @@ export function RecentDemosPanel({ loading = false }: RecentDemosPanelProps = {}
               <Skeleton width={index % 2 === 0 ? '48%' : '40%'} className="h-3" />
             </div>
             <Skeleton width="3.5rem" className="h-5 flex-none rounded-sm" />
-          </div>
+          </Surface>
         ))}
       </div>
     );
@@ -129,41 +129,40 @@ export function RecentDemosPanel({ loading = false }: RecentDemosPanelProps = {}
         const stamp = demo.match_date ?? demo.updated_at;
 
         return (
-          <li
-            key={demo.id}
-            className="group relative flex items-center gap-3 rounded-lg border border-divider bg-bg px-3.5 py-2.5 text-sm transition-colors hover:border-neutral-500 hover:bg-neutral-100 focus-within:border-accent"
-          >
-            <span
-              className="grid size-8 flex-none place-items-center rounded-md border border-divider bg-surface-chrome text-neutral-600 transition-colors group-hover:border-accent-300 group-hover:bg-accent-100 group-hover:text-accent-700"
-              aria-hidden="true"
-            >
-              <Crosshair className="size-4" strokeWidth={1.6} aria-hidden="true" />
-            </span>
-            <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-              <RouteLink
-                to={target}
-                title={demo.display_name}
-                className="truncate font-medium text-text no-underline after:absolute after:inset-0"
+          <Surface asChild interactive key={demo.id}>
+            <li className="group relative flex items-center gap-3 px-3.5 py-2.5 text-sm hover:border-neutral-500 focus-within:border-accent">
+              <span
+                className="grid size-8 flex-none place-items-center rounded-md border border-divider bg-surface-chrome text-neutral-600 transition-colors group-hover:border-accent-300 group-hover:bg-accent-100 group-hover:text-accent-700"
+                aria-hidden="true"
               >
-                {demo.display_name}
-              </RouteLink>
-              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs tabular-nums text-neutral-600">
-                {map === null ? null : <span>{map}</span>}
-                {score === null ? null : <span className="font-mono">{score}</span>}
-                {stamp ? <time dateTime={stamp}>{formatTaskClock(stamp, { now: new Date() })}</time> : null}
+                <Crosshair className="size-4" strokeWidth={1.6} aria-hidden="true" />
+              </span>
+              <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+                <RouteLink
+                  to={target}
+                  title={demo.display_name}
+                  className="truncate font-medium text-text no-underline after:absolute after:inset-0"
+                >
+                  {demo.display_name}
+                </RouteLink>
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs tabular-nums text-neutral-600">
+                  {map === null ? null : <span>{map}</span>}
+                  {score === null ? null : <span className="font-mono">{score}</span>}
+                  {stamp ? <time dateTime={stamp}>{formatTaskClock(stamp, { now: new Date() })}</time> : null}
+                </div>
               </div>
-            </div>
-            <div className="flex flex-none items-center gap-2">
-              <Badge
-                size="sm"
-                variant={ready ? 'accent' : 'neutral'}
-                className={cn('rounded-sm', failed && 'border-fail-border bg-fail-surface text-fail-text')}
-              >
-                <DemoStatusLabel status={demo.status} />
-              </Badge>
-              <ArrowRight className="size-3.5 text-neutral-500 transition-colors group-hover:text-accent-700" aria-hidden="true" />
-            </div>
-          </li>
+              <div className="flex flex-none items-center gap-2">
+                <Badge
+                  size="sm"
+                  variant={ready ? 'accent' : 'neutral'}
+                  className={cn('rounded-sm', failed && 'border-fail-border bg-fail-surface text-fail-text')}
+                >
+                  <DemoStatusLabel status={demo.status} />
+                </Badge>
+                <ArrowRight className="size-3.5 text-neutral-500 transition-colors group-hover:text-accent-700" aria-hidden="true" />
+              </div>
+            </li>
+          </Surface>
         );
       })}
     </ul>

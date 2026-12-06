@@ -4,7 +4,7 @@ import { ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Diamond, Plus, Trash
 import { useState, type ReactNode } from 'react';
 
 import { toast } from '../../design/feedback';
-import { Button, Checkbox, NativeSelect, cn } from '../../design/primitives';
+import { Button, Checkbox, NativeSelect, Surface, cn } from '../../design/primitives';
 import {
   DEFAULT_EDITOR_TEXT_BACKGROUND,
   DEFAULT_EDITOR_TEXT_COLOR,
@@ -294,41 +294,44 @@ export function ClipInspector({
               </Button>
               <ol className="mt-2 list-none space-y-1.5">
                 {clip.speed_segments.map((segment, index) => (
-                  <li
-                    key={segment.id}
-                    className="grid grid-cols-[minmax(0,1fr)_90px_28px] items-center gap-2 border border-divider bg-neutral-50 px-2 py-1.5"
-                    data-speed-segment-id={segment.id}
-                  >
-                    <span className="min-w-0 truncate font-mono text-xs text-neutral-600">
-                      {segment.start.toFixed(3)}–{segment.end.toFixed(3)}s
-                    </span>
-                    <label className="flex min-w-0 items-center gap-1 text-xs">
-                      <span className="sr-only"><Trans>区间速度</Trans></span>
-                      <CommitInput
-                        type="number"
-                        min={MIN_TIMELINE_CLIP_SPEED * 100}
-                        max={MAX_TIMELINE_CLIP_SPEED * 100}
-                        step={1}
-                        mono
-                        ground="bg"
-                        className="flex-1 px-1.5 text-right"
-                        aria-label={t`区间 ${index + 1} 速度百分比`}
-                        disabled={readOnly}
-                        value={Number((segment.speed * 100).toFixed(3))}
-                        onCommit={commitNumber((value) => setClipSpeedSegmentSpeed(clip, segment.id, value / 100, fps))}
-                      />
-                      <span>%</span>
-                    </label>
-                    <button
-                      type="button"
-                      className="grid size-7 place-items-center rounded-sm text-fail-text hover:bg-fail-surface disabled:text-neutral-300"
-                      aria-label={t`删除区间 ${index + 1} 前的速度关键帧`}
-                      disabled={readOnly || index === 0}
-                      onClick={() => commit(removeClipSpeedBoundary(clip, segment.id))}
+                  <Surface asChild tone="subtle" key={segment.id}>
+                    <li
+                      className="grid grid-cols-[minmax(0,1fr)_90px_28px] items-center gap-2 rounded-sm px-2 py-1.5"
+                      data-speed-segment-id={segment.id}
                     >
-                      <Trash2 className="size-3.5" aria-hidden="true" />
-                    </button>
-                  </li>
+                      <span className="min-w-0 truncate font-mono text-xs text-neutral-600">
+                        {segment.start.toFixed(3)}–{segment.end.toFixed(3)}s
+                      </span>
+                      <label className="flex min-w-0 items-center gap-1 text-xs">
+                        <span className="sr-only"><Trans>区间速度</Trans></span>
+                        <CommitInput
+                          type="number"
+                          min={MIN_TIMELINE_CLIP_SPEED * 100}
+                          max={MAX_TIMELINE_CLIP_SPEED * 100}
+                          step={1}
+                          mono
+                          ground="bg"
+                          className="flex-1 px-1.5 text-right"
+                          aria-label={t`区间 ${index + 1} 速度百分比`}
+                          disabled={readOnly}
+                          value={Number((segment.speed * 100).toFixed(3))}
+                          onCommit={commitNumber((value) => setClipSpeedSegmentSpeed(clip, segment.id, value / 100, fps))}
+                        />
+                        <span>%</span>
+                      </label>
+                      <Button
+                        variant="ghost"
+                        size="xs"
+                        icon
+                        className="size-7 rounded-sm text-fail-text hover:not-disabled:bg-fail-surface disabled:text-neutral-300"
+                        aria-label={t`删除区间 ${index + 1} 前的速度关键帧`}
+                        disabled={readOnly || index === 0}
+                        onClick={() => commit(removeClipSpeedBoundary(clip, segment.id))}
+                      >
+                        <Trash2 className="size-3.5" aria-hidden="true" />
+                      </Button>
+                    </li>
+                  </Surface>
                 ))}
               </ol>
               <p className="mt-2 text-base text-neutral-500"><Trans>调整速度会改变片段时长，后续片段将随之移动。</Trans></p>
@@ -531,11 +534,13 @@ export function ClipInspector({
                     ? setClipVolumeAtTime(clip, localTime, next, fps, globalThis.crypto.randomUUID())
                     : setClipPanAtTime(clip, localTime, next, fps, globalThis.crypto.randomUUID()))}
                 />
-                <button
-                  type="button"
+                <Button
+                  variant="secondary"
+                  size="xs"
+                  icon
                   className={cn(
-                    'grid size-7 place-items-center rounded-sm border border-divider hover:bg-neutral-100 disabled:text-neutral-300',
-                    current !== null && 'border-accent-300 bg-accent-100 text-accent-700',
+                    'size-7 rounded-sm border-divider',
+                    current !== null && 'border-accent-300 bg-accent-100 text-accent-700 hover:not-disabled:bg-accent-100',
                   )}
                   disabled={readOnly}
                   aria-label={current === null ? t`在播放头添加 ${label} 关键帧` : t`删除播放头的 ${label} 关键帧`}
@@ -544,7 +549,7 @@ export function ClipInspector({
                     : removeClipKeyframe(clip, property, localTime, fps))}
                 >
                   <Diamond className="size-3" fill={current === null ? 'none' : 'currentColor'} aria-hidden="true" />
-                </button>
+                </Button>
               </div>;
             })}
           </section>
@@ -615,20 +620,24 @@ export function ClipInspector({
           <div className="mb-2 flex items-center gap-2">
             <h2 className="text-xs font-semibold"><Trans>变换</Trans></h2>
             <span className="flex items-center overflow-hidden rounded-sm border border-divider">
-              <button
-                type="button"
-                className="grid size-6 place-items-center hover:bg-neutral-100 disabled:text-neutral-300"
+              <Button
+                variant="ghost"
+                size="xs"
+                icon
+                className="rounded-none border-0"
                 aria-label={t`上一个关键帧`}
                 disabled={previousKeyframeTime === undefined}
                 onClick={() => previousKeyframeTime === undefined ? undefined : onSeek(clip.placement.start + previousKeyframeTime)}
-              ><ChevronLeft className="size-3" aria-hidden="true" /></button>
-              <button
-                type="button"
-                className="grid size-6 place-items-center border-l border-divider hover:bg-neutral-100 disabled:text-neutral-300"
+              ><ChevronLeft className="size-3" aria-hidden="true" /></Button>
+              <Button
+                variant="ghost"
+                size="xs"
+                icon
+                className="rounded-none border-0 border-l border-divider"
                 aria-label={t`下一个关键帧`}
                 disabled={nextKeyframeTime === undefined}
                 onClick={() => nextKeyframeTime === undefined ? undefined : onSeek(clip.placement.start + nextKeyframeTime)}
-              ><ChevronRight className="size-3" aria-hidden="true" /></button>
+              ><ChevronRight className="size-3" aria-hidden="true" /></Button>
             </span>
             <span className="ml-auto font-mono text-xs text-neutral-500"><Trans>片段内</Trans> {localTime.toFixed(3)}s</span>
           </div>
@@ -655,11 +664,13 @@ export function ClipInspector({
                     : upsertClipKeyframe(clip, property, localTime, nextValue, globalThis.crypto.randomUUID(), fps))}
                   aria-label={label}
                 />
-                <button
-                  type="button"
+                <Button
+                  variant="secondary"
+                  size="xs"
+                  icon
                   className={cn(
-                    'grid size-7 place-items-center rounded-sm border border-divider hover:bg-neutral-100 disabled:text-neutral-300',
-                    current !== null && 'border-accent-300 bg-accent-100 text-accent-700',
+                    'size-7 rounded-sm border-divider',
+                    current !== null && 'border-accent-300 bg-accent-100 text-accent-700 hover:not-disabled:bg-accent-100',
                   )}
                   disabled={readOnly || (current === null && !animationAllowed)}
                   aria-label={current === null ? t`在播放头添加 ${label} 关键帧` : t`删除播放头的 ${label} 关键帧`}
@@ -668,7 +679,7 @@ export function ClipInspector({
                     : removeClipKeyframe(clip, property, localTime, fps))}
                 >
                   <Diamond className="size-3" fill={current === null ? 'none' : 'currentColor'} aria-hidden="true" />
-                </button>
+                </Button>
               </div>
             );
           })}
@@ -693,63 +704,67 @@ export function ClipInspector({
               <option value="grayscale"><Trans>黑白</Trans></option>
               <option value="blur"><Trans>模糊</Trans></option>
             </NativeSelect>
-            <button
-              type="button"
-              className="grid size-7 place-items-center rounded-sm border border-divider transition-colors hover:bg-neutral-100 disabled:text-neutral-300"
+            <Button
+              variant="secondary"
+              size="xs"
+              icon
+              className="size-7 rounded-sm border-divider"
               aria-label={t`添加效果`}
               disabled={readOnly}
               onClick={() => commit({ ...clip, effects: [...clip.effects, createEditorEffect(effectKind, globalThis.crypto.randomUUID())] })}
-            ><Plus className="size-3.5" aria-hidden="true" /></button>
+            ><Plus className="size-3.5" aria-hidden="true" /></Button>
           </div>
           <ol className="mt-2 list-none space-y-2">
             {clip.effects.map((effect, index) => {
               const supportedKind = isSupportedEditorEffectKind(effect.kind) ? effect.kind : null;
               const schema = supportedKind === null ? [] : EDITOR_EFFECT_SCHEMAS[supportedKind];
               return (
-                <li key={effect.id} className="rounded-md border border-divider bg-neutral-100/50 p-2">
-                  <div className="flex items-center gap-2">
-                    <Checkbox
-                      size="sm"
-                      aria-label={t`启用效果 ${effectLabel(effect.kind)}`}
-                      disabled={readOnly}
-                      checked={effect.enabled}
-                      onChange={(enabled) => commit({
-                        ...clip,
-                        effects: clip.effects.map((candidate) => candidate.id === effect.id
-                          ? { ...candidate, enabled }
-                          : candidate),
-                      })}
-                    />
-                    <span className="min-w-0 flex-1 truncate text-xs font-medium">{effectLabel(effect.kind)}</span>
-                    <button type="button" className="grid size-6 place-items-center hover:bg-neutral-200 disabled:text-neutral-300" aria-label={t`上移效果 ${effectLabel(effect.kind)}`} disabled={readOnly || index === 0} onClick={() => commit({ ...clip, effects: moveEditorEffect(clip.effects, effect.id, -1) })}><ChevronUp className="size-3" aria-hidden="true" /></button>
-                    <button type="button" className="grid size-6 place-items-center hover:bg-neutral-200 disabled:text-neutral-300" aria-label={t`下移效果 ${effectLabel(effect.kind)}`} disabled={readOnly || index === clip.effects.length - 1} onClick={() => commit({ ...clip, effects: moveEditorEffect(clip.effects, effect.id, 1) })}><ChevronDown className="size-3" aria-hidden="true" /></button>
-                    <button type="button" className="grid size-6 place-items-center text-fail-text hover:bg-fail-surface disabled:text-neutral-300" aria-label={t`删除效果 ${effectLabel(effect.kind)}`} disabled={readOnly} onClick={() => commit({ ...clip, effects: clip.effects.filter((candidate) => candidate.id !== effect.id) })}><Trash2 className="size-3" aria-hidden="true" /></button>
-                  </div>
-                  {supportedKind === null ? <p className="mt-1 text-base text-fail-text"><Trans>该效果不受当前渲染器支持，请禁用或删除。</Trans></p> : null}
-                  {schema.map((parameter) => (
-                    <label key={parameter.key} className="mt-2 grid grid-cols-[minmax(0,1fr)_88px] items-center gap-2 text-xs">
-                      <span>{effectParameterLabel(parameter.key)}</span>
-                      <CommitInput
-                        type="number"
-                        min={parameter.minimum}
-                        max={parameter.maximum}
-                        step={parameter.step}
-                        mono
-                        ground="bg"
-                        className="px-2"
-                        aria-label={`${effectLabel(effect.kind)} ${effectParameterLabel(parameter.key)}`}
-                        disabled={readOnly || !effect.enabled}
-                        value={editorEffectParameter(effect, parameter)}
-                        onCommit={commitNumber((value) => ({
+                <Surface asChild tone="subtle" key={effect.id}>
+                  <li className="rounded-md p-2">
+                    <div className="flex items-center gap-2">
+                      <Checkbox
+                        size="sm"
+                        aria-label={t`启用效果 ${effectLabel(effect.kind)}`}
+                        disabled={readOnly}
+                        checked={effect.enabled}
+                        onChange={(enabled) => commit({
                           ...clip,
                           effects: clip.effects.map((candidate) => candidate.id === effect.id
-                            ? setEditorEffectParameter(candidate, parameter, value)
+                            ? { ...candidate, enabled }
                             : candidate),
-                        }))}
+                        })}
                       />
-                    </label>
-                  ))}
-                </li>
+                      <span className="min-w-0 flex-1 truncate text-xs font-medium">{effectLabel(effect.kind)}</span>
+                      <Button variant="ghost" size="xs" icon className="rounded-sm hover:not-disabled:bg-neutral-200" aria-label={t`上移效果 ${effectLabel(effect.kind)}`} disabled={readOnly || index === 0} onClick={() => commit({ ...clip, effects: moveEditorEffect(clip.effects, effect.id, -1) })}><ChevronUp className="size-3" aria-hidden="true" /></Button>
+                      <Button variant="ghost" size="xs" icon className="rounded-sm hover:not-disabled:bg-neutral-200" aria-label={t`下移效果 ${effectLabel(effect.kind)}`} disabled={readOnly || index === clip.effects.length - 1} onClick={() => commit({ ...clip, effects: moveEditorEffect(clip.effects, effect.id, 1) })}><ChevronDown className="size-3" aria-hidden="true" /></Button>
+                      <Button variant="ghost" size="xs" icon className="rounded-sm text-fail-text hover:not-disabled:bg-fail-surface" aria-label={t`删除效果 ${effectLabel(effect.kind)}`} disabled={readOnly} onClick={() => commit({ ...clip, effects: clip.effects.filter((candidate) => candidate.id !== effect.id) })}><Trash2 className="size-3" aria-hidden="true" /></Button>
+                    </div>
+                    {supportedKind === null ? <p className="mt-1 text-base text-fail-text"><Trans>该效果不受当前渲染器支持，请禁用或删除。</Trans></p> : null}
+                    {schema.map((parameter) => (
+                      <label key={parameter.key} className="mt-2 grid grid-cols-[minmax(0,1fr)_88px] items-center gap-2 text-xs">
+                        <span>{effectParameterLabel(parameter.key)}</span>
+                        <CommitInput
+                          type="number"
+                          min={parameter.minimum}
+                          max={parameter.maximum}
+                          step={parameter.step}
+                          mono
+                          ground="bg"
+                          className="px-2"
+                          aria-label={`${effectLabel(effect.kind)} ${effectParameterLabel(parameter.key)}`}
+                          disabled={readOnly || !effect.enabled}
+                          value={editorEffectParameter(effect, parameter)}
+                          onCommit={commitNumber((value) => ({
+                            ...clip,
+                            effects: clip.effects.map((candidate) => candidate.id === effect.id
+                              ? setEditorEffectParameter(candidate, parameter, value)
+                              : candidate),
+                          }))}
+                        />
+                      </label>
+                    ))}
+                  </li>
+                </Surface>
               );
             })}
           </ol>

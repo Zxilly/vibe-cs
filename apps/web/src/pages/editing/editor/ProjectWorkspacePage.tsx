@@ -62,7 +62,7 @@ import {
 import { Empty, Skeleton } from '../../../design/data';
 import { Alert, Dialog, Drawer, toast } from '../../../design/feedback';
 import { OverflowMenu, Page, Toolbar } from '../../../design/layout';
-import { Button, Input, NativeSelect, cn } from '../../../design/primitives';
+import { Button, Input, NativeSelect, Surface, cn } from '../../../design/primitives';
 import { formatMillisecondTimecode } from '../../../design/timeline/timeScale';
 import type { TimelineTimeDisplayMode } from '../../../design/timeline';
 import { ClipInspector } from '../../../domain/editing/ClipInspector';
@@ -2010,16 +2010,17 @@ export function ProjectWorkspacePage() {
           </Button>
           <div className="min-w-0 flex-1">
             <h1 title={current.name} className="truncate text-md font-medium leading-5">
-              <button
-                type="button"
+              <Button
+                variant="ghost"
+                size="xs"
                 data-window-no-drag
                 disabled={readOnly}
                 title={readOnly ? t`Agent 正在编辑，完成后才能重命名` : t`点击重命名作品`}
-                className="max-w-full truncate rounded-sm text-left hover:underline disabled:no-underline"
+                className="h-auto max-w-full justify-start truncate rounded-sm border-0 px-0 text-left text-md font-medium leading-5 text-inherit hover:not-disabled:bg-transparent hover:underline active:not-disabled:bg-transparent disabled:no-underline"
                 onClick={openRenameProject}
               >
                 {current.name}
-              </button>
+              </Button>
             </h1>
             <div className="flex items-center gap-x-2.5 overflow-hidden text-xs tabular-nums text-neutral-600">
               <span className="flex-none whitespace-nowrap"><Trans>第 {current.revision} 版</Trans></span>
@@ -2217,10 +2218,42 @@ export function ProjectWorkspacePage() {
                 mediaDuration: mediaAssetEditDuration(pendingFitEdit.asset) ?? 0,
                 mode,
               }) !== null;
-            return <label key={mode} className="flex items-center gap-2 rounded-sm border border-divider px-3 py-2 text-xs">
-              <input type="radio" name="source-fit-mode" value={mode} checked={sourceFitMode === mode} disabled={!available} onChange={() => setSourceFitMode(mode)} />
-              <span>{label}</span>
-            </label>;
+            const selected = sourceFitMode === mode;
+            return (
+              <Surface
+                key={mode}
+                asChild
+                interactive={available}
+                selected={selected}
+              >
+                <label
+                  className={cn(
+                    'flex items-center gap-2 rounded-sm px-3 py-2 text-xs focus-within:outline focus-within:outline-2 focus-within:outline-accent',
+                    !available && 'cursor-not-allowed opacity-45',
+                  )}
+                >
+                  <input
+                    type="radio"
+                    name="source-fit-mode"
+                    value={mode}
+                    checked={selected}
+                    disabled={!available}
+                    className="sr-only"
+                    onChange={() => setSourceFitMode(mode)}
+                  />
+                  <span
+                    aria-hidden="true"
+                    className={cn(
+                      'grid size-3.5 flex-none place-items-center rounded-full border',
+                      selected ? 'border-accent' : 'border-neutral-400',
+                    )}
+                  >
+                    {selected ? <span className="size-2 rounded-full bg-accent" /> : null}
+                  </span>
+                  <span>{label}</span>
+                </label>
+              </Surface>
+            );
           })}
         </div>
       </Dialog>
@@ -2513,8 +2546,26 @@ function ProjectSequenceTabs({ ids, activeId, projects, onOpen, onClose }: {
             'flex h-7 min-w-28 max-w-56 items-center border-x border-t px-2 text-xs',
             active ? 'border-divider bg-bg font-semibold text-text' : 'border-transparent text-neutral-500 hover:bg-neutral-100',
           )}>
-            <button type="button" title={item?.name ?? id} className="h-full min-w-0 flex-1 truncate text-left" aria-current={active ? 'page' : undefined} onClick={() => onOpen(id)}>{item?.name ?? id}</button>
-            <button type="button" className="ml-1 grid size-6 flex-none place-items-center rounded-sm hover:bg-neutral-200" aria-label={t`关闭序列 ${item?.name ?? id}`} onClick={() => onClose(id)}><X className="size-3" aria-hidden="true" /></button>
+            <Button
+              variant="ghost"
+              size="xs"
+              title={item?.name ?? id}
+              className="h-full min-w-0 flex-1 justify-start rounded-none border-0 px-0 text-left text-inherit hover:not-disabled:bg-transparent active:not-disabled:bg-transparent"
+              aria-current={active ? 'page' : undefined}
+              onClick={() => onOpen(id)}
+            >
+              <span className="truncate">{item?.name ?? id}</span>
+            </Button>
+            <Button
+              variant="ghost"
+              size="xs"
+              icon
+              className="ml-1 rounded-sm hover:not-disabled:bg-neutral-200"
+              aria-label={t`关闭序列 ${item?.name ?? id}`}
+              onClick={() => onClose(id)}
+            >
+              <X className="size-3" aria-hidden="true" />
+            </Button>
           </span>
         );
       })}

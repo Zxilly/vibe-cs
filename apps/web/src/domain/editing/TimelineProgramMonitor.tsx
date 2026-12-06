@@ -5,6 +5,7 @@ import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useStat
 
 import { mediaAssetProxyStreamPath, mediaAssetStreamPath } from '../../data/mediaAssets';
 import { useNativeShell } from '../../data/nativeShell';
+import { Button, cn } from '../../design/primitives';
 import { formatTimelinePosition, type TimelineTimeDisplayMode } from '../../design/timeline';
 import type { ExportJobRecord, MediaAsset, NestedSequenceMedia, Project, TimelineClip, TimelineClipMaterializationState, TimelineTrack } from '../../shared/desktop/dto';
 import { evaluateClipKeyframeProperty, setClipTransformAtTime } from './keyframeEditing';
@@ -1019,46 +1020,56 @@ function ProgramTransportBar({
       className="flex min-h-[var(--h-panel-head)] flex-none flex-wrap items-center justify-between gap-x-2 gap-y-1 border-t border-divider bg-bg px-2.5 py-1 text-xs text-text @min-[420px]/program:flex-nowrap @min-[420px]/program:px-3 @min-[420px]/program:py-0"
     >
       <div className="flex flex-none items-center gap-0.5">
-        <button
-          type="button"
-          className="grid size-[var(--h-ctl-sm)] flex-none place-items-center rounded-sm text-neutral-700 transition-colors hover:bg-neutral-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent-400"
+        <Button
+          variant="ghost"
+          size="sm"
+          icon
+          className="rounded-sm"
           aria-label={t`上一帧`}
           onClick={() => onStepFrame(-1)}
         >
           <ChevronLeft className="size-4" aria-hidden="true" />
-        </button>
-        <button
-          type="button"
-          className="hidden size-[var(--h-ctl-sm)] flex-none place-items-center rounded-sm text-neutral-700 transition-colors hover:bg-neutral-100 @min-[380px]/program:grid"
+        </Button>
+        <Button
+          variant="ghost"
+          size="sm"
+          icon
+          className="hidden rounded-sm @min-[380px]/program:inline-flex"
           aria-label={t`J 反向播放`}
           onClick={() => onShuttle(-1)}
         >
           <ChevronsLeft className="size-4" aria-hidden="true" />
-        </button>
-        <button
-          type="button"
-          className="grid size-[var(--h-ctl-sm)] flex-none place-items-center rounded-sm text-neutral-700 transition-colors hover:bg-neutral-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent-400"
+        </Button>
+        <Button
+          variant="ghost"
+          size="sm"
+          icon
+          className="rounded-sm"
           aria-label={playing ? t`K 暂停时间轴` : t`播放时间轴`}
           onClick={playing ? () => onShuttle(0) : onTogglePlayback}
         >
           {playing ? <Pause className="size-4" aria-hidden="true" /> : <Play className="size-4" aria-hidden="true" />}
-        </button>
-        <button
-          type="button"
-          className="hidden size-[var(--h-ctl-sm)] flex-none place-items-center rounded-sm text-neutral-700 transition-colors hover:bg-neutral-100 @min-[380px]/program:grid"
+        </Button>
+        <Button
+          variant="ghost"
+          size="sm"
+          icon
+          className="hidden rounded-sm @min-[380px]/program:inline-flex"
           aria-label={t`L 正向播放`}
           onClick={() => onShuttle(1)}
         >
           <ChevronsRight className="size-4" aria-hidden="true" />
-        </button>
-        <button
-          type="button"
-          className="grid size-[var(--h-ctl-sm)] flex-none place-items-center rounded-sm text-neutral-700 transition-colors hover:bg-neutral-100"
+        </Button>
+        <Button
+          variant="ghost"
+          size="sm"
+          icon
+          className="rounded-sm"
           aria-label={t`下一帧`}
           onClick={() => onStepFrame(1)}
         >
           <ChevronRight className="size-4" aria-hidden="true" />
-        </button>
+        </Button>
       </div>
       <span
         className="hidden min-w-0 flex-1 truncate font-medium @min-[480px]/program:block"
@@ -1146,9 +1157,15 @@ const MulticamAnglePreviewVideo = memo(function MulticamAnglePreviewVideo({
   const videoRef = useRef<HTMLVideoElement>(null);
   usePreviewVideoSeek({ videoRef, sourceTime, fps, seekEnabled: true });
   return (
-    <button
-      type="button"
-      className={active ? 'relative min-h-0 overflow-hidden border-2 border-ok' : 'relative min-h-0 overflow-hidden border border-neutral-600 opacity-80 hover:opacity-100'}
+    <Button
+      variant="media"
+      size="xs"
+      className={cn(
+        'relative block h-auto min-h-0 overflow-hidden rounded-none p-0',
+        active
+          ? 'border-2 border-ok hover:not-disabled:border-ok'
+          : 'border-neutral-600 opacity-80 hover:not-disabled:opacity-100',
+      )}
       aria-label={t`切换到摄像机 ${angle} ${name}`}
       aria-pressed={active}
       disabled={disabled}
@@ -1165,7 +1182,7 @@ const MulticamAnglePreviewVideo = memo(function MulticamAnglePreviewVideo({
       <span className="pointer-events-none absolute inset-x-0 bottom-0 flex items-center gap-1 bg-media/80 px-1 py-0.5 text-left text-xs text-on-media">
         <strong className="font-mono">{angle}</strong><span className="truncate">{name}</span>
       </span>
-    </button>
+    </Button>
   );
 });
 

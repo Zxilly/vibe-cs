@@ -1121,7 +1121,7 @@ msgid "上次扫描导入 {0} 个 · 更新 {1} 个 · 缺失 {2} 个"
 msgstr "Last scan: {0} imported · {1} updated · {2} missing"
 
 #. placeholder {0}: new Date(checks.data.checked_at).toLocaleString()
-#: src/pages/shared/settings/AdvancedSection.tsx:180
+#: src/pages/shared/settings/AdvancedSection.tsx:178
 #: src/pages/shared/settings/GameSection.tsx:325
 msgid "上次检查 {0}"
 msgstr "Last checked {0}"
@@ -1215,10 +1215,6 @@ msgstr "Could not load the download task. Retry in the task center."
 msgid "下载失败"
 msgstr "Download failed"
 
-#: src/pages/shared/settings/AdvancedSection.tsx:257
-msgid "下载并安装录制所需组件。"
-msgstr "Download and install recording components."
-
 #. placeholder {0}: downloadFailures[0]!.reason
 #: src/pages/shared/library/history/HistoryPage.tsx:350
 msgid "下载没有成功：{0}"
@@ -1242,7 +1238,6 @@ msgid "不再显示"
 msgstr "Don't show again"
 
 #: src/domain/editing/ProjectMediaWorkspace.tsx:1222
-#: src/pages/shared/settings/AdvancedSection.tsx:225
 msgid "不可用"
 msgstr "Unavailable"
 
@@ -1679,7 +1674,7 @@ msgstr "Maps are cached automatically when needed and regenerated after game upd
 #: src/app/command/commandRegistry.ts:222
 #: src/app/routeCrumb.ts:74
 #: src/pages/shared/onboarding/GuidePage.tsx:42
-#: src/pages/shared/settings/AdvancedSection.tsx:342
+#: src/pages/shared/settings/AdvancedSection.tsx:321
 msgid "使用引导"
 msgstr "Getting started"
 
@@ -1691,7 +1686,7 @@ msgstr "Use provider defaults"
 msgid "例如：残局、待剪素材"
 msgstr "e.g. Clutch, To edit"
 
-#: src/pages/shared/settings/AdvancedSection.tsx:135
+#: src/pages/shared/settings/AdvancedSection.tsx:133
 msgid "依赖检查"
 msgstr "Dependency checks"
 
@@ -1816,7 +1811,7 @@ msgstr "The retention policy was not applied"
 msgid "修剪模式"
 msgstr "Trim mode"
 
-#: src/pages/shared/settings/AdvancedSection.tsx:335
+#: src/pages/shared/settings/AdvancedSection.tsx:314
 msgid "修复配置或清理残留文件。"
 msgstr "Repair settings or clean up leftover files."
 
@@ -2201,6 +2196,14 @@ msgstr "{0} more issue intervals"
 msgid "其余类型仍然有 {0} 条。"
 msgstr "The other kinds still hold {0}."
 
+#: src/pages/shared/settings/AdvancedSection.tsx:199
+msgid "内置录制组件的版本与校验状态。"
+msgstr "Version and verification status of the bundled capture component."
+
+#: src/pages/shared/settings/AdvancedSection.tsx:227
+msgid "内置版本"
+msgstr "Bundled version"
+
 #: src/pages/analysis/players/PlayerComparePanel.tsx:340
 msgid "再选择一名选手进行比较。"
 msgstr "Select one more player to compare."
@@ -2286,10 +2289,6 @@ msgstr "Equipment at freeze end ($)"
 #: src/domain/task/taskModel.tsx:178
 msgid "准备回放"
 msgstr "Preparing replay"
-
-#: src/pages/shared/settings/AdvancedSection.tsx:254
-msgid "准备采集组件"
-msgstr "Prepare capture component"
 
 #: src/domain/editing/ClipInspector.tsx:584
 msgid "出切线"
@@ -3005,7 +3004,7 @@ msgstr "Counter-Terrorists"
 msgid "发布"
 msgstr "Publish"
 
-#: src/shared/desktop/client.ts:1263
+#: src/shared/desktop/client.ts:1260
 msgid "发生未知错误，请重试。"
 msgstr "Something went wrong. Please try again."
 
@@ -3154,7 +3153,7 @@ msgstr "Follow progress and results in Project tasks."
 msgid "可填写 1 到 100 场。"
 msgstr "Enter a value from 1 to 100 matches."
 
-#: src/pages/shared/settings/AdvancedSection.tsx:238
+#: src/pages/shared/settings/AdvancedSection.tsx:243
 msgid "可执行文件"
 msgstr "Executable"
 
@@ -3164,7 +3163,7 @@ msgstr "Executable"
 msgid "可按 Ctrl/Cmd+Z 撤销。"
 msgstr "Press Ctrl/Cmd+Z to undo."
 
-#: src/pages/shared/settings/AdvancedSection.tsx:212
+#: src/pages/shared/settings/AdvancedSection.tsx:210
 msgid "可用性"
 msgstr "Availability"
 
@@ -3316,7 +3315,7 @@ msgstr "Failed to start recording"
 msgid "启动录制失败，请检查录制环境后重试。"
 msgstr "Failed to start recording. Check the recording environment and try again."
 
-#: src/pages/shared/settings/AdvancedSection.tsx:229
+#: src/pages/shared/settings/AdvancedSection.tsx:234
 msgid "启动方式"
 msgstr "Launch"
 
@@ -3484,7 +3483,7 @@ msgctxt "match-view"
 msgid "回放与热力图"
 msgstr "Replay & heatmap"
 
-#: src/pages/shared/settings/AdvancedSection.tsx:367
+#: src/pages/shared/settings/AdvancedSection.tsx:346
 msgid "回放中"
 msgstr "Playing back"
 
@@ -3534,7 +3533,7 @@ msgstr "Icon view"
 msgid "在 2D 回放里查看"
 msgstr "View in the 2D replay"
 
-#: src/pages/shared/settings/AdvancedSection.tsx:122
+#: src/pages/shared/settings/AdvancedSection.tsx:120
 msgid "在<0>文件与资料库</0>中更改保存位置。"
 msgstr "Change the save location in <0>Files and library</0>."
 
@@ -3850,10 +3849,6 @@ msgctxt "task-progress"
 msgid "字节"
 msgstr "Bytes"
 
-#: src/pages/shared/settings/AdvancedSection.tsx:201
-msgid "安装和检查录制所需组件。"
-msgstr "Install and check recording components."
-
 #: src/pages/editing/delivery/OutputCard.tsx:176
 msgid "完成时间"
 msgstr "Completed at"
@@ -3894,7 +3889,7 @@ msgstr "Locate the opening kill of round {0}"
 #: src/app/AppShell.tsx:140
 #: src/pages/shared/library/libraryColumns.tsx:101
 #: src/pages/shared/library/LibraryInspector.tsx:263
-#: src/pages/shared/settings/AdvancedSection.tsx:299
+#: src/pages/shared/settings/AdvancedSection.tsx:278
 #: src/pages/shared/settings/AiAgentSection.tsx:1278
 msgid "定位文件"
 msgstr "Locate file"
@@ -4044,7 +4039,7 @@ msgstr "Some files could not be imported. Successfully imported files have been 
 msgid "导入比赛、创建作品，检查录制与导出环境"
 msgstr "Import matches, create a project, and check recording and export requirements"
 
-#: src/pages/shared/settings/AdvancedSection.tsx:343
+#: src/pages/shared/settings/AdvancedSection.tsx:322
 msgid "导入比赛、创建作品，检查录制与导出环境。"
 msgstr "Import matches, create a project, and check recording and export requirements."
 
@@ -4064,7 +4059,7 @@ msgid "导入项目素材失败"
 msgstr "Failed to import project media"
 
 #: src/domain/task/taskVocabulary.tsx:30
-#: src/pages/shared/settings/AdvancedSection.tsx:290
+#: src/pages/shared/settings/AdvancedSection.tsx:269
 #: src/pages/shared/settings/AiAgentSection.tsx:1316
 msgid "导出"
 msgstr "Export"
@@ -4161,7 +4156,7 @@ msgstr "Export Settings"
 msgid "导出诊断"
 msgstr "Export diagnostics"
 
-#: src/pages/shared/settings/AdvancedSection.tsx:279
+#: src/pages/shared/settings/AdvancedSection.tsx:258
 msgid "导出诊断包"
 msgstr "Export a diagnostics bundle"
 
@@ -4242,8 +4237,8 @@ msgid "尚未设置监听目录。"
 msgstr "No watch folders configured."
 
 #: src/pages/shared/onboarding/GuidePage.tsx:153
-#: src/pages/shared/settings/AdvancedSection.tsx:166
-#: src/pages/shared/settings/AdvancedSection.tsx:225
+#: src/pages/shared/settings/AdvancedSection.tsx:164
+#: src/pages/shared/settings/AdvancedSection.tsx:223
 #: src/pages/shared/settings/GameSection.tsx:307
 msgid "就绪"
 msgstr "Ready"
@@ -4940,7 +4935,7 @@ msgstr "Focused: {0}"
 msgid "当前轨道自动化值 {label}"
 msgstr "Current track automation value {label}"
 
-#: src/pages/shared/settings/AdvancedSection.tsx:95
+#: src/pages/shared/settings/AdvancedSection.tsx:93
 msgid "当前运行状态"
 msgstr "Current runtime state"
 
@@ -4960,7 +4955,7 @@ msgstr "Recordings, exports, downloads and analyses appear here once they start.
 msgid "录制不可用"
 msgstr "Recording unavailable"
 
-#: src/pages/shared/settings/AdvancedSection.tsx:371
+#: src/pages/shared/settings/AdvancedSection.tsx:350
 msgid "录制中"
 msgstr "Recording"
 
@@ -5015,7 +5010,7 @@ msgstr "Recorded length"
 msgid "录制期间 CS2 会占用屏幕和声音，请不要操作电脑。进度和结果可以在「作品任务」里查看。"
 msgstr "CS2 takes over the screen and sound while recording, so leave the computer alone. Follow progress and results in Project tasks."
 
-#: src/pages/shared/settings/AdvancedSection.tsx:97
+#: src/pages/shared/settings/AdvancedSection.tsx:95
 msgid "录制期间无法同时回放。"
 msgstr "Replay is unavailable while recording."
 
@@ -5149,13 +5144,13 @@ msgstr "Terrorists"
 msgid "恒定功率"
 msgstr "Constant power"
 
-#: src/pages/shared/settings/AdvancedSection.tsx:331
+#: src/pages/shared/settings/AdvancedSection.tsx:310
 msgid "恢复与引导"
 msgstr "Recovery and guide"
 
 #: src/app/command/commandRegistry.ts:216
 #: src/app/routeCrumb.ts:73
-#: src/pages/shared/settings/AdvancedSection.tsx:334
+#: src/pages/shared/settings/AdvancedSection.tsx:313
 #: src/pages/shared/settings/RecoveryPage.tsx:97
 msgid "恢复中心"
 msgstr "Recovery center"
@@ -5293,7 +5288,7 @@ msgstr "Selected media includes video without audio, so waveform sync is unavail
 msgid "所选素材中包含无音轨视频，请改用时间码或标记同步"
 msgstr "Selected media includes video without audio; use timecode or marker sync instead"
 
-#: src/pages/shared/settings/AdvancedSection.tsx:232
+#: src/pages/shared/settings/AdvancedSection.tsx:237
 msgid "手动启动"
 msgstr "Manual"
 
@@ -5358,7 +5353,7 @@ msgctxt "palette-hint"
 msgid "打开作品"
 msgstr "Open project"
 
-#: src/pages/shared/settings/AdvancedSection.tsx:346
+#: src/pages/shared/settings/AdvancedSection.tsx:325
 msgid "打开使用引导"
 msgstr "Open getting started"
 
@@ -5379,7 +5374,7 @@ msgctxt "palette-hint"
 msgid "打开工作区"
 msgstr "Open workspace"
 
-#: src/pages/shared/settings/AdvancedSection.tsx:338
+#: src/pages/shared/settings/AdvancedSection.tsx:317
 msgid "打开恢复中心"
 msgstr "Open recovery center"
 
@@ -5542,15 +5537,15 @@ msgstr "Collapse track {label}"
 msgid "折叠面板分组"
 msgstr "Collapse panel group"
 
-#: src/pages/shared/settings/AdvancedSection.tsx:311
+#: src/pages/shared/settings/AdvancedSection.tsx:290
 msgid "报告已写入 {reportPath}。"
 msgstr "Report written to {reportPath}."
 
-#: src/pages/shared/settings/AdvancedSection.tsx:280
+#: src/pages/shared/settings/AdvancedSection.tsx:259
 msgid "报告问题时可以附上的一份运行记录。"
 msgstr "A run log you can attach to a bug report."
 
-#: src/pages/shared/settings/AdvancedSection.tsx:89
+#: src/pages/shared/settings/AdvancedSection.tsx:87
 msgid "报告问题时附上这个号码。"
 msgstr "Quote this number in a bug report."
 
@@ -5934,7 +5929,7 @@ msgstr "Glitch"
 msgid "效果"
 msgstr "Effects"
 
-#: src/pages/shared/settings/AdvancedSection.tsx:120
+#: src/pages/shared/settings/AdvancedSection.tsx:118
 #: src/pages/shared/settings/FilesSection.tsx:168
 msgid "数据目录"
 msgstr "Data directory"
@@ -6244,7 +6239,7 @@ msgstr "Unable to load target projects."
 msgid "无法读取设置，请重试。"
 msgstr "Could not load settings. Try again."
 
-#: src/pages/shared/settings/AdvancedSection.tsx:83
+#: src/pages/shared/settings/AdvancedSection.tsx:81
 msgid "无法读取运行状态：{runtimeError}"
 msgstr "Could not load app status: {runtimeError}"
 
@@ -6264,7 +6259,7 @@ msgstr "No video target"
 msgid "无音频目标"
 msgstr "No audio target"
 
-#: src/pages/shared/settings/AdvancedSection.tsx:276
+#: src/pages/shared/settings/AdvancedSection.tsx:255
 msgid "日志与诊断包"
 msgstr "Logs and diagnostics"
 
@@ -7101,10 +7096,6 @@ msgstr "Blur"
 msgid "正在下载"
 msgstr "Downloading"
 
-#: src/pages/shared/settings/AdvancedSection.tsx:250
-msgid "正在下载并校验采集组件"
-msgstr "Downloading and verifying the capture component"
-
 #: src/domain/project/quickAdd.tsx:134
 msgid "正在为作品选材"
 msgstr "Collecting clips for"
@@ -7123,17 +7114,13 @@ msgstr "Collecting clips for"
 msgid "正在保存"
 msgstr "Saving"
 
-#: src/pages/shared/settings/AdvancedSection.tsx:369
+#: src/pages/shared/settings/AdvancedSection.tsx:348
 msgid "正在停止回放"
 msgstr "Stopping playback"
 
-#: src/pages/shared/settings/AdvancedSection.tsx:287
+#: src/pages/shared/settings/AdvancedSection.tsx:266
 msgid "正在写入报告"
 msgstr "Writing the report"
-
-#: src/pages/shared/settings/AdvancedSection.tsx:254
-msgid "正在准备"
-msgstr "Preparing"
 
 #. placeholder {0}: item.name
 #: src/domain/editing/ProjectMediaWorkspace.tsx:1574
@@ -7268,7 +7255,7 @@ msgstr "Starting the 3D view…"
 
 #: src/pages/shared/library/LibraryInspector.tsx:258
 #: src/pages/shared/library/LibraryPage.tsx:287
-#: src/pages/shared/settings/AdvancedSection.tsx:365
+#: src/pages/shared/settings/AdvancedSection.tsx:344
 msgid "正在启动回放"
 msgstr "Starting playback"
 
@@ -7321,7 +7308,7 @@ msgid "正在开始录制"
 msgstr "Starting the recording"
 
 #: src/domain/editing/ProjectExecutionCard.tsx:18
-#: src/pages/shared/settings/AdvancedSection.tsx:108
+#: src/pages/shared/settings/AdvancedSection.tsx:106
 msgid "正在录制"
 msgstr "Recording"
 
@@ -7391,7 +7378,7 @@ msgid "正在查看比赛事件…"
 msgstr "Reading match events…"
 
 #: src/pages/shared/onboarding/GuidePage.tsx:115
-#: src/pages/shared/settings/AdvancedSection.tsx:187
+#: src/pages/shared/settings/AdvancedSection.tsx:185
 #: src/pages/shared/settings/GameSection.tsx:332
 msgid "正在检查"
 msgstr "Checking"
@@ -7917,7 +7904,7 @@ msgstr "The media was not added to the project: {failure}"
 msgid "没有收到环境检查结果。请重新检查后确认回放、录制和导出是否可用。"
 msgstr "No environment check results were received. Run the check again to verify replay, recording and export availability."
 
-#: src/pages/shared/settings/AdvancedSection.tsx:127
+#: src/pages/shared/settings/AdvancedSection.tsx:125
 msgid "没有数据目录"
 msgstr "No data directory"
 
@@ -8579,11 +8566,11 @@ msgstr "Clip details"
 msgid "片段顺序，共 {count} 段，合计 {total}"
 msgstr "Clip order, {count} clips, {total} total"
 
-#: src/pages/shared/settings/AdvancedSection.tsx:89
+#: src/pages/shared/settings/AdvancedSection.tsx:87
 msgid "版本"
 msgstr "Version"
 
-#: src/pages/shared/settings/AdvancedSection.tsx:79
+#: src/pages/shared/settings/AdvancedSection.tsx:77
 msgid "版本、数据目录和当前录制占用。"
 msgstr "Version, data directory, and current recording occupancy."
 
@@ -8999,7 +8986,7 @@ msgstr "Airborne kill"
 msgid "空格"
 msgstr "Space"
 
-#: src/pages/shared/settings/AdvancedSection.tsx:363
+#: src/pages/shared/settings/AdvancedSection.tsx:342
 msgid "空闲"
 msgstr "Idle"
 
@@ -9369,7 +9356,8 @@ msgstr "Zoom Program view {0}"
 msgid "缩略图条，共 {0} 帧"
 msgstr "Film strip, {0} frames"
 
-#: src/pages/shared/settings/AdvancedSection.tsx:166
+#: src/pages/shared/settings/AdvancedSection.tsx:164
+#: src/pages/shared/settings/AdvancedSection.tsx:223
 msgid "缺失"
 msgstr "Missing"
 
@@ -9410,7 +9398,7 @@ msgstr "Auto (hardware first, software fallback)"
 msgid "自动化模式 {0}"
 msgstr "Automation mode {0}"
 
-#: src/pages/shared/settings/AdvancedSection.tsx:232
+#: src/pages/shared/settings/AdvancedSection.tsx:237
 msgid "自动启动"
 msgstr "Automatic"
 
@@ -9634,7 +9622,7 @@ msgstr "Evidence"
 msgid "评论"
 msgstr "Comment"
 
-#: src/pages/shared/settings/AdvancedSection.tsx:323
+#: src/pages/shared/settings/AdvancedSection.tsx:302
 msgid "诊断包未能导出，请重试。"
 msgstr "Could not export the diagnostics package. Try again."
 
@@ -9891,9 +9879,9 @@ msgstr "Run the check again to confirm what can be cleaned up."
 #: src/pages/analysis/players/PlayerProfilePage.tsx:66
 #: src/pages/analysis/players/PlayersPage.tsx:219
 #: src/pages/analysis/players/PlayersPage.tsx:245
+#: src/pages/shared/settings/AdvancedSection.tsx:67
+#: src/pages/shared/settings/AdvancedSection.tsx:68
 #: src/pages/shared/settings/AdvancedSection.tsx:69
-#: src/pages/shared/settings/AdvancedSection.tsx:70
-#: src/pages/shared/settings/AdvancedSection.tsx:71
 #: src/pages/shared/settings/AiAgentSection.tsx:150
 #: src/pages/shared/settings/AiAgentSection.tsx:260
 #: src/pages/shared/settings/AiAgentSection.tsx:354
@@ -9912,7 +9900,7 @@ msgstr "Try again. If it still fails, check the Steam connection settings."
 msgid "读不到 Agent 的对话设置：{settingsError}"
 msgstr "Couldn't read the Agent's conversation settings: {settingsError}"
 
-#: src/pages/shared/settings/AdvancedSection.tsx:140
+#: src/pages/shared/settings/AdvancedSection.tsx:138
 msgid "读不到依赖检查：{checksError}"
 msgstr "Could not read the dependency checks: {checksError}"
 
@@ -9947,7 +9935,7 @@ msgstr "Could not read the environment self-check: {error}"
 msgid "读不到这场比赛的回放：{replayError}"
 msgstr "The replay of this match could not be read: {replayError}"
 
-#: src/pages/shared/settings/AdvancedSection.tsx:205
+#: src/pages/shared/settings/AdvancedSection.tsx:203
 msgid "读不到采集组件状态：{hlaeError}"
 msgstr "Could not read the capture component state: {hlaeError}"
 
@@ -10125,7 +10113,7 @@ msgstr "System"
 msgid "跟随选手"
 msgstr "Follow player"
 
-#: src/pages/shared/settings/AdvancedSection.tsx:136
+#: src/pages/shared/settings/AdvancedSection.tsx:134
 msgid "路径、进程与编码器的逐项检查。"
 msgstr "Per-item checks of paths, processes and encoders."
 
@@ -10221,7 +10209,7 @@ msgstr "Input file validated"
 msgid "输入标签名，按 Enter 创建"
 msgstr "Enter tag name, press Enter to create"
 
-#: src/pages/shared/settings/AdvancedSection.tsx:78
+#: src/pages/shared/settings/AdvancedSection.tsx:76
 msgid "运行状态"
 msgstr "App status"
 
@@ -10591,7 +10579,7 @@ msgstr "This task could not be opened"
 msgid "这次操作没有成功：{writeError}"
 msgstr "That action did not succeed: {writeError}"
 
-#: src/pages/shared/settings/AdvancedSection.tsx:174
+#: src/pages/shared/settings/AdvancedSection.tsx:172
 msgid "这次检查没有返回任何项。"
 msgstr "This check returned nothing."
 
@@ -10628,7 +10616,7 @@ msgstr "This footage has no peaks analyzed yet, or it simply carries no audio."
 msgid "这组修改已应用到时间线，请检查效果。"
 msgstr "These changes have been applied to the timeline. Review the result."
 
-#: src/pages/shared/settings/AdvancedSection.tsx:109
+#: src/pages/shared/settings/AdvancedSection.tsx:107
 msgid "这项任务结束前，其它录制与回放都会被拒绝。"
 msgstr "Until this task finishes, other recordings and playbacks are refused."
 
@@ -11034,13 +11022,9 @@ msgstr "Configuration is still loading. Try again shortly."
 msgid "采集"
 msgstr "Capture"
 
-#: src/pages/shared/settings/AdvancedSection.tsx:200
+#: src/pages/shared/settings/AdvancedSection.tsx:198
 msgid "采集组件"
 msgstr "Capture component"
-
-#: src/pages/shared/settings/AdvancedSection.tsx:266
-msgid "采集组件未能安装，请重试。"
-msgstr "Could not install the capture component. Try again."
 
 #: src/pages/editing/workspace/HomeFailureNotice.tsx:35
 msgid "采集组件没能启动。打开任务详情查看原因。"
@@ -11210,7 +11194,7 @@ msgstr "Rescan"
 
 #: src/domain/editing/ClipCameraInspection.tsx:30
 #: src/pages/shared/onboarding/GuidePage.tsx:118
-#: src/pages/shared/settings/AdvancedSection.tsx:190
+#: src/pages/shared/settings/AdvancedSection.tsx:188
 #: src/pages/shared/settings/GameSection.tsx:335
 #: src/pages/shared/settings/RecoveryPage.tsx:102
 #: src/pages/shared/settings/RecoveryPage.tsx:106
@@ -11285,11 +11269,10 @@ msgstr "Reset filters"
 #: src/pages/shared/library/LibraryTable.tsx:143
 #: src/pages/shared/library/WatchDirectoriesDrawer.tsx:104
 #: src/pages/shared/onboarding/GuidePage.tsx:124
-#: src/pages/shared/settings/AdvancedSection.tsx:82
-#: src/pages/shared/settings/AdvancedSection.tsx:139
-#: src/pages/shared/settings/AdvancedSection.tsx:204
-#: src/pages/shared/settings/AdvancedSection.tsx:264
-#: src/pages/shared/settings/AdvancedSection.tsx:319
+#: src/pages/shared/settings/AdvancedSection.tsx:80
+#: src/pages/shared/settings/AdvancedSection.tsx:137
+#: src/pages/shared/settings/AdvancedSection.tsx:202
+#: src/pages/shared/settings/AdvancedSection.tsx:298
 #: src/pages/shared/settings/AiAgentSection.tsx:323
 #: src/pages/shared/settings/AiAgentSection.tsx:641
 #: src/pages/shared/settings/AiAgentSection.tsx:793

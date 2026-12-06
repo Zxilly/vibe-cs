@@ -97,7 +97,7 @@ export default defineConfig({
             // Split closed acyclic Scene3DRenderer subgraphs so every chunk stays under the 500 KB budget.
             {
               name: 'scene3d-leaf',
-              test: /\/src\/domain\/scene3d\/(?:tslCommon|sceneMath|mapBatchBounds|mapSceneMath|mapSceneTextures|utilityParticles|fireSheetAnimation|smokeGrid|smokeField|groundFireLayout|groundFireSurface|playerPose|playerRagdoll|skinBounds)\.ts$/,
+              test: /\/src\/domain\/scene3d\/(?:scene3dConstants|tslCommon|sceneMath|mapBatchBounds|mapRoof|mapSceneMath|mapSceneTextures|utilityParticles|fireSheetAnimation|smokeGrid|smokeField|smokeBlast|smokeBulletChannels|smokeNoiseShader|smokeNoiseTexture|groundFireLayout|groundFireOutline|groundFireSurface|playerPose|playerRagdoll|skinBounds)\.ts$/,
               priority: 8,
               includeDependenciesRecursively: false,
             },

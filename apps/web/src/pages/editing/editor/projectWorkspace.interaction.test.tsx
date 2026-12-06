@@ -947,12 +947,17 @@ describe('unified project workspace', () => {
     showWorkspacePanel('音轨混音器');
     const mixer = await screen.findByRole('region', { name: '音轨混音器' });
     const story = within(mixer).getByLabelText('混音轨 Story');
+    // Tracks without keyframes default to Off so volume/pan are immediately editable.
+    expect(within(story).getByRole<HTMLInputElement>('slider', { name: '轨道音量 Story' }).disabled).toBe(false);
+    fireEvent.change(within(story).getByRole('combobox', { name: '自动化模式 Story' }), { target: { value: 'read' } });
     expect(within(story).getByRole<HTMLInputElement>('slider', { name: '轨道音量 Story' }).disabled).toBe(true);
     fireEvent.change(within(story).getByRole('combobox', { name: '自动化模式 Story' }), { target: { value: 'touch' } });
-    // Leaving Read mode drops the disabled-reason tooltip wrapper, so the fader is a fresh node.
     const volume = within(story).getByRole<HTMLInputElement>('slider', { name: '轨道音量 Story' });
     expect(volume.disabled).toBe(false);
+    fireEvent.change(volume, { target: { value: '1.5' } });
     fireEvent.change(volume, { target: { value: '2' } });
+    expect(applyProjectPatch).not.toHaveBeenCalled();
+    fireEvent.pointerUp(volume);
 
     await waitFor(() => expect(applyProjectPatch).toHaveBeenCalledWith(expect.objectContaining({
       operations: [{
@@ -1057,9 +1062,10 @@ describe('unified project workspace', () => {
     fireEvent.click(await screen.findByRole('button', { name: '录制缺失片段' }));
     fireEvent.click(screen.getByRole('button', { name: '开始录制' }));
 
-    const alert = (await screen.findByText('操作没有完成')).closest('[role="alert"]');
-    expect(alert?.textContent).toContain('操作没有完成');
-    expect(alert?.textContent).toContain('this shot needs at least four spatial replay samples for camera movement');
+    const dialog = screen.getByRole('dialog', { name: '录制缺失片段' });
+    expect(
+      await within(dialog).findByText(/this shot needs at least four spatial replay samples for camera movement/u),
+    ).toBeTruthy();
   });
 
   it('refreshes the Project Head and media library when a recording reaches a terminal state', async () => {
@@ -1201,6 +1207,8 @@ describe('unified project workspace', () => {
     expect(await screen.findByRole('button', { name: '取消导出任务' })).toBeTruthy();
     expect(screen.getByRole('button', { name: '查看成品' })).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: '取消导出任务' }));
+    const confirmDialog = await screen.findByRole('dialog', { name: '停止这次导出？' });
+    fireEvent.click(within(confirmDialog).getByRole('button', { name: '停止导出' }));
     await waitFor(() => expect(cancelExportJob).toHaveBeenCalledWith(jobId));
   });
 
@@ -6838,6 +6846,8 @@ describe('unified project workspace', () => {
     expect(document.querySelector('[data-render-preview-state="ready"]')).toBeTruthy();
     openDisplayCommands();
     fireEvent.click(screen.getByRole('menuitem', { name: '删除预览文件' }));
+    const clearDialog = await screen.findByRole('dialog', { name: '删除已渲染预览文件？' });
+    fireEvent.click(within(clearDialog).getByRole('button', { name: '删除预览文件' }));
     await waitFor(() => expect(clearProjectRenderPreviews).toHaveBeenCalledWith(PROJECT.id));
     first.unmount();
 
@@ -7748,5 +7758,67 @@ describe('unified project workspace', () => {
     expect(within(screen.getByRole('group', { name: 'Story' })).getByRole<HTMLButtonElement>('button', { name: '切换轨道锁定' }).disabled).toBe(true);
     fireEvent.doubleClick(screen.getByRole('button', { name: /A 5\.0s · 未录制/u }));
     expect((await screen.findByRole<HTMLInputElement>('textbox', { name: '名称' })).disabled).toBe(true);
+  });
+
+  it('lets query alerts be dismissed and opens a right-click clip context menu', async () => {
+    renderWorkspace({
+      getProjectDeliveryGate: vi.fn(() => Promise.reject(new Error('gate unavailable'))),
+    });
+
+    expect(await screen.findByText(/gate unavailable/u)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '关闭提示' }));
+    await waitFor(() => expect(screen.queryByText(/gate unavailable/u)).toBeNull());
+
+    const clipButton = screen.getByRole('button', { name: /A 5\.0s · 未录制/u });
+    fireEvent.contextMenu(clipButton, { clientX: 120, clientY: 160 });
+    const menu = await screen.findByRole('menu', { name: '片段右键菜单' });
+    expect(within(menu).getByRole('menuitem', { name: '删除所选片段' })).toBeTruthy();
+  });
+
+  it('does not trigger an unsolicited agent message when a manual toolbar recording finishes', async () => {
+    const streamAgentChat = vi.fn();
+    const getActivity = vi.fn(() => Promise.resolve({
+      id: 'recording:job-manual',
+      kind: 'recording',
+      subtype: null,
+      job_id: 'job-manual',
+      context_id: PROJECT.id,
+      project_id: PROJECT.id,
+      subject: PROJECT.name,
+      status: 'completed',
+      stage: null,
+      progress_percent: 100,
+      completed_units: 1,
+      total_units: 1,
+      unit: 'clips',
+      error: null,
+      failure: null,
+      created_at: PROJECT.created_at,
+      updated_at: PROJECT.updated_at,
+      available_actions: [],
+    }));
+    const createProjectRecordingPlan = vi.fn(() => Promise.resolve({ plan_id: 'plan-manual' }));
+    const executeRecordingPlan = vi.fn(() => Promise.resolve({ job_id: 'job-manual', status: 'running' }));
+
+    renderWorkspace({
+      project: RECORDABLE_PROJECT,
+      session: {
+        id: 'session-saved-1',
+        title: '历史对话',
+        entries: [],
+        created_at: '2026-08-28T09:00:00Z',
+        updated_at: '2026-08-28T09:00:00Z',
+      },
+      streamAgentChat,
+      createProjectRecordingPlan,
+      executeRecordingPlan,
+      getActivity,
+    });
+
+    fireEvent.click(await screen.findByRole('button', { name: '录制缺失片段' }));
+    fireEvent.click(screen.getByRole('button', { name: '开始录制' }));
+    await waitFor(() => expect(executeRecordingPlan).toHaveBeenCalled());
+    await waitFor(() => expect(getActivity).toHaveBeenCalled());
+    expect(streamAgentChat).not.toHaveBeenCalled();
   });
 });

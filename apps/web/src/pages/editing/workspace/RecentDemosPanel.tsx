@@ -7,8 +7,9 @@ import { ArrowRight, Crosshair } from 'lucide-react';
 import { useDemoList } from '../../../data/demos';
 import { Skeleton } from '../../../design/data';
 import { Alert } from '../../../design/feedback';
-import { Badge } from '../../../design/primitives';
+import { Badge, cn } from '../../../design/primitives';
 import { formatTaskClock } from '../../../domain/task';
+import { taskCenterPath } from '../../../domain/task/useTaskActions';
 import type { DemoDisplayStatus } from '../../../shared/desktop/viewModels';
 import { RouteLink } from '../../shared/navigation/RouteLink';
 
@@ -115,11 +116,16 @@ export function RecentDemosPanel({ loading = false }: RecentDemosPanelProps = {}
     >
       {sorted.map((demo) => {
         const ready = demo.status === 'ready';
+        const failed = demo.status === 'error';
         const map = displayMapName(demo.map_name);
         const score = demo.score_team_a !== null && demo.score_team_b !== null
           ? `${demo.score_team_a}:${demo.score_team_b}`
           : null;
-        const target = ready ? `/match/${encodeURIComponent(demo.id)}` : '/library';
+        const target = ready
+          ? `/match/${encodeURIComponent(demo.id)}`
+          : failed
+            ? taskCenterPath({ state: 'failed', demoId: demo.id })
+            : '/library';
         const stamp = demo.match_date ?? demo.updated_at;
 
         return (
@@ -148,7 +154,11 @@ export function RecentDemosPanel({ loading = false }: RecentDemosPanelProps = {}
               </div>
             </div>
             <div className="flex flex-none items-center gap-2">
-              <Badge size="sm" variant={ready ? 'accent' : 'neutral'} className="rounded-sm">
+              <Badge
+                size="sm"
+                variant={ready ? 'accent' : 'neutral'}
+                className={cn('rounded-sm', failed && 'border-fail-border bg-fail-surface text-fail-text')}
+              >
                 <DemoStatusLabel status={demo.status} />
               </Badge>
               <ArrowRight className="size-3.5 text-neutral-500 transition-colors group-hover:text-accent-700" aria-hidden="true" />

@@ -1,14 +1,15 @@
 import { t } from '@lingui/core/macro';
-import { ArrowRight, FileVideo2, Plus, Search } from 'lucide-react';
+import { ArrowRight, Ellipsis, FileVideo2, Plus, Search } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { Plural, Trans } from '@lingui/react/macro';
 import { useHref, useNavigate } from 'react-router-dom';
 
-import { useCreateProject, useProjects, useProjectDeliveryGate } from '../../../data/projects';
+import { dataErrorMessage } from '../../../data/errors';
+import { useApplyProjectPatch, useCreateProject, useDeleteProject, useProjects, useProjectDeliveryGate } from '../../../data/projects';
 import { Empty, Skeleton } from '../../../design/data';
-import { Alert, StatusDot, type StatusDotStatus } from '../../../design/feedback';
-import { Page, Toolbar } from '../../../design/layout';
-import { Button, InputGroup, InputGroupAddon, InputGroupInput, NativeSelect, cn } from '../../../design/primitives';
+import { Alert, Dialog, StatusDot, toast, type StatusDotStatus } from '../../../design/feedback';
+import { OverflowMenu, Page, Toolbar } from '../../../design/layout';
+import { Button, Input, InputGroup, InputGroupAddon, InputGroupInput, NativeSelect, cn } from '../../../design/primitives';
 import { formatTimecode } from '../../../design/timeline';
 import type { Project, ProjectDeliveryGate } from '../../../shared/desktop/dto';
 import { ProjectOutputLink } from '../../../domain/project/ProjectOutputLink';
@@ -19,8 +20,13 @@ export function ProjectsPage() {
   const navigate = useNavigate();
   const projects = useProjects();
   const create = useCreateProject();
+  const applyPatch = useApplyProjectPatch();
+  const deleteProject = useDeleteProject();
   const [query, setQuery] = useState('');
   const [sort, setSort] = useState<'updated' | 'name'>('updated');
+  const [renameTarget, setRenameTarget] = useState<Project | null>(null);
+  const [renameValue, setRenameValue] = useState('');
+  const [deleteTarget, setDeleteTarget] = useState<Project | null>(null);
   const rows = useMemo(() => [...(projects.data ?? [])]
     .filter((project) => project.name.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()))
     .toSorted((a, b) => sort === 'name'
@@ -42,6 +48,62 @@ export function ProjectsPage() {
 
   const search = query.trim();
   const searching = search !== '';
+  const trimmedRename = renameValue.trim();
+  const renameDisabledReason = renameTarget === null
+    ? undefined
+    : trimmedRename === ''
+      ? t`请输入作品名称`
+      : trimmedRename === renameTarget.name
+        ? t`名称没有变化`
+        : undefined;
+
+  const openRename = (project: Project) => {
+    applyPatch.reset();
+    setRenameTarget(project);
+    setRenameValue(project.name);
+  };
+  const closeRename = () => {
+    if (applyPatch.isPending) return;
+    setRenameTarget(null);
+    setRenameValue('');
+    applyPatch.reset();
+  };
+  const confirmRename = () => {
+    if (renameTarget === null || renameDisabledReason !== undefined || applyPatch.isPending) return;
+    const target = renameTarget;
+    const nextName = trimmedRename;
+    void applyPatch.mutateAsync({
+      project_id: target.id,
+      base_revision: target.revision,
+      scope: { kind: 'project' },
+      author: { kind: 'human' },
+      reverts_change_group_id: null,
+      summary: t`重命名作品为 ${nextName}`,
+      operations: [{ op: 'rename_project', name: nextName }],
+    }).then(() => {
+      toast.success(t`已重命名为「${nextName}」`);
+      setRenameTarget(null);
+      setRenameValue('');
+    }, () => undefined);
+  };
+
+  const openDelete = (project: Project) => {
+    deleteProject.reset();
+    setDeleteTarget(project);
+  };
+  const closeDelete = () => {
+    if (deleteProject.isPending) return;
+    setDeleteTarget(null);
+    deleteProject.reset();
+  };
+  const confirmDelete = () => {
+    if (deleteTarget === null || deleteProject.isPending) return;
+    const target = deleteTarget;
+    void deleteProject.mutateAsync(target.id).then(() => {
+      toast.success(t`已删除作品「${target.name}」`);
+      setDeleteTarget(null);
+    }, () => undefined);
+  };
 
   return (
     <Page
@@ -99,9 +161,84 @@ export function ProjectsPage() {
         ) : (
           <Empty headingLevel={2} title={<Trans>还没有作品</Trans>} description={<Trans>新建作品后，添加素材开始剪辑。</Trans>} actions={newProject} />
         ) : (
-          <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">{rows.map((project) => <ProjectCard key={project.id} project={project} />)}</div>
+          <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
+            {rows.map((project) => (
+              <ProjectCard
+                key={project.id}
+                project={project}
+                onRename={openRename}
+                onDelete={openDelete}
+              />
+            ))}
+          </div>
         )}
       </div>
+
+      <Dialog
+        open={renameTarget !== null}
+        title={<Trans>重命名作品</Trans>}
+        confirmLabel={<Trans>保存名称</Trans>}
+        busy={applyPatch.isPending}
+        confirmDisabled={renameTarget === null || renameDisabledReason !== undefined}
+        confirmDisabledReason={renameDisabledReason}
+        onConfirm={confirmRename}
+        onClose={closeRename}
+      >
+        <div className="flex flex-col gap-3">
+          <label className="flex flex-col gap-1.5 text-sm">
+            <span className="text-xs text-neutral-600"><Trans>作品名称</Trans></span>
+            <Input
+              autoFocus
+              size="md"
+              ground="bg"
+              maxLength={120}
+              disabled={applyPatch.isPending}
+              aria-label={t`作品名称`}
+              value={renameValue}
+              onChange={(event) => setRenameValue(event.currentTarget.value)}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
+                  event.preventDefault();
+                  confirmRename();
+                }
+              }}
+            />
+          </label>
+          {applyPatch.error === null ? null : (
+            <Alert
+              variant="danger"
+              action={{ label: <Trans>重试</Trans>, onAction: confirmRename, disabled: applyPatch.isPending }}
+            >
+              {dataErrorMessage(applyPatch.error) ?? t`没能重命名作品，请重试。`}
+            </Alert>
+          )}
+        </div>
+      </Dialog>
+
+      <Dialog
+        open={deleteTarget !== null}
+        tone="destructive"
+        title={<Trans>删除这个作品？</Trans>}
+        confirmLabel={<Trans>删除作品</Trans>}
+        busy={deleteProject.isPending}
+        confirmDisabled={deleteTarget === null}
+        onConfirm={confirmDelete}
+        onClose={closeDelete}
+      >
+        <div className="flex flex-col gap-3">
+          <p className="break-words leading-normal">
+            <Trans>「{deleteTarget?.name ?? ''}」及其时间轴编辑记录会被永久删除，无法恢复。原始 Demo 文件和已导出的成片不会删除。</Trans>
+          </p>
+          {deleteProject.error === null ? null : (
+            <Alert
+              variant="danger"
+              action={{ label: <Trans>重试</Trans>, onAction: confirmDelete, disabled: deleteProject.isPending }}
+            >
+              {dataErrorMessage(deleteProject.error) ?? t`没能删除作品，请重试。`}
+            </Alert>
+          )}
+        </div>
+      </Dialog>
     </Page>
   );
 }
@@ -150,7 +287,11 @@ function ProjectCardSkeleton() {
   );
 }
 
-function ProjectCard({ project }: { readonly project: Project }) {
+function ProjectCard({ project, onRename, onDelete }: {
+  readonly project: Project;
+  readonly onRename: (project: Project) => void;
+  readonly onDelete: (project: Project) => void;
+}) {
   const gate = useProjectDeliveryGate(project.id);
   const editorHref = useHref(`/projects/${encodeURIComponent(project.id)}`);
   const clips = project.document.tracks.flatMap((track) => track.clips).filter((clip) => clip.placement.enabled && clip.text === null);
@@ -179,6 +320,19 @@ function ProjectCard({ project }: { readonly project: Project }) {
           <span aria-hidden="true">·</span>
           <span>{project.document.width} × {project.document.height} · {project.document.fps} fps</span>
         </p>
+      </div>
+      <div className="relative z-10 flex-none">
+        <OverflowMenu
+          label={t`${project.name} 的更多操作`}
+          triggerLabel={<Ellipsis className="size-4" aria-hidden="true" />}
+          iconOnly
+          align="end"
+          triggerClassName="rounded-md"
+          items={[
+            { id: 'rename', label: t`重命名作品…`, onSelect: () => onRename(project) },
+            { id: 'delete', label: t`删除作品…`, tone: 'destructive', separatorBefore: true, onSelect: () => onDelete(project) },
+          ]}
+        />
       </div>
     </div>
     <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-divider/70 bg-surface-chrome/60 px-3 py-2 text-xs text-neutral-700">

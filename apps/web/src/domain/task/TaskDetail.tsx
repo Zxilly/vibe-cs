@@ -85,7 +85,8 @@ export interface TaskDetailProps {
   /** Export details expose their output path immediately; other kinds stay compact. */
   readonly technicalDetailsExpanded?: boolean | undefined;
   readonly onRetry?: (() => void) | undefined;
-  readonly onCancel?: (() => void) | undefined;
+  readonly retryPending?: boolean | undefined;
+  readonly onCancel?: (() => void | Promise<unknown>) | undefined;
   /** The cancel request is in flight; 取消 waits instead of firing twice. */
   readonly cancelPending?: boolean | undefined;
   readonly timeZone?: string | undefined;
@@ -107,6 +108,7 @@ export function TaskDetail({
   technicalDetails,
   technicalDetailsExpanded = false,
   onRetry,
+  retryPending = false,
   onCancel,
   cancelPending = false,
   timeZone,
@@ -174,7 +176,13 @@ export function TaskDetail({
             <TaskCancelButton task={task} onConfirm={onCancel} pending={cancelPending} variant="secondary" />
           ) : null}
           {onRetry !== undefined ? (
-            <Button variant="primary" size="sm" onClick={onRetry}>
+            <Button
+              variant="primary"
+              size="sm"
+              disabled={retryPending}
+              {...(retryPending ? { disabledReason: t`正在重新发起这条任务` } : {})}
+              onClick={onRetry}
+            >
               {task.status === 'cancelled' ? <Trans>重新发起</Trans> : <Trans>重试</Trans>}
             </Button>
           ) : null}

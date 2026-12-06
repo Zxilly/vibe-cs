@@ -18,6 +18,7 @@ import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import {
   useApplyProjectPatch,
   useCreateProject,
+  useDeleteProject,
   useProjects,
   useNestedSequenceMedia,
   useCreateNestedSequence,
@@ -61,7 +62,7 @@ import {
 import { Empty, Skeleton } from '../../../design/data';
 import { Alert, Dialog, Drawer, toast } from '../../../design/feedback';
 import { OverflowMenu, Page, Toolbar } from '../../../design/layout';
-import { Button, NativeSelect, cn } from '../../../design/primitives';
+import { Button, Input, NativeSelect, cn } from '../../../design/primitives';
 import { formatMillisecondTimecode } from '../../../design/timeline/timeScale';
 import type { TimelineTimeDisplayMode } from '../../../design/timeline';
 import { ClipInspector } from '../../../domain/editing/ClipInspector';
@@ -96,6 +97,7 @@ import {
   type SourceMediaFitMode,
 } from '../../../domain/editing/sourceMediaEditing';
 import {
+  deleteRippleClips,
   sameTimelineClip,
   trimRippleClip,
   type TimelineCrossTrackMovePlan,
@@ -195,6 +197,7 @@ export function ProjectWorkspacePage() {
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const create = useCreateProject();
+  const deleteProject = useDeleteProject();
   const newProjectRequested = useRef(false);
   const canonicalId = projectId === 'new' ? null : projectId;
   const projects = useProjects();
@@ -289,6 +292,11 @@ export function ProjectWorkspacePage() {
   const [mediaPanelEpoch, setMediaPanelEpoch] = useState(0);
   const [matchedSourceFrame, setMatchedSourceFrame] = useState<{ readonly clipId: string; readonly sourceTime: number } | null>(null);
   const [externalConfirm, setExternalConfirm] = useState<ExternalConfirmation | null>(null);
+  const [renameDialogOpen, setRenameDialogOpen] = useState(false);
+  const [renameDraft, setRenameDraft] = useState('');
+  const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
+  const [dismissedQueryErrorKey, setDismissedQueryErrorKey] = useState<string | null>(null);
+  const [agentSessionClearedEpoch, setAgentSessionClearedEpoch] = useState(0);
   const [pendingFitEdit, setPendingFitEdit] = useState<{
     readonly asset: MediaAsset;
     readonly mode: 'insert' | 'overwrite';
@@ -300,8 +308,8 @@ export function ProjectWorkspacePage() {
   const restoredAgentSessionId = useMemo(() => canonicalId === null
     ? null
     : readTimelineWorkspaceSession(canonicalId, globalThis.localStorage)?.agentSessionId ?? null,
-  // oxlint-disable-next-line react-hooks/exhaustive-deps -- a changed `?session=` re-reads the saved session for this Project
-  [canonicalId, explicitAgentSessionId]);
+  // oxlint-disable-next-line react-hooks/exhaustive-deps -- a changed `?session=` or session reset re-reads the saved session for this Project
+  [canonicalId, explicitAgentSessionId, agentSessionClearedEpoch]);
   const agentSessionId = explicitAgentSessionId ?? restoredAgentSessionId;
   const loadedProjectId = project.data?.id;
   useEffect(() => {
@@ -341,9 +349,21 @@ export function ProjectWorkspacePage() {
   const startedExportId = exportProject.variables?.projectId === canonicalId ? exportProject.data?.job_id : undefined;
   const recordingTask = useTask('recording', startedRecordingId ?? projectTasks.data?.items.find((item) => item.kind === 'recording')?.job_id ?? null, { pollWhileActiveMs: 1_000 });
   const exportTask = useTask('export', startedExportId ?? projectTasks.data?.items.find((item) => item.kind === 'export')?.job_id ?? null, { pollWhileActiveMs: 1_000 });
-  const externalExecutions = [recordingTask.data, exportTask.data]
+  const externalExecutions = useMemo(() => {
+    const byId = new Map<string, ActivityItem>();
+    for (const item of projectTasks.data?.items ?? []) {
+      if (item.kind === 'recording' || item.kind === 'export') byId.set(item.id, item);
+    }
+    if (recordingTask.data !== undefined) byId.set(recordingTask.data.id, recordingTask.data);
+    if (exportTask.data !== undefined) byId.set(exportTask.data.id, exportTask.data);
+    return [...byId.values()].toSorted(
+      (a, b) => Number(activityIsActive(b)) - Number(activityIsActive(a)) || b.updated_at.localeCompare(a.updated_at),
+    );
+  }, [exportTask.data, projectTasks.data?.items, recordingTask.data]);
+  const agentExternalExecutions = useMemo(() => [recordingTask.data, exportTask.data]
     .filter((item): item is ActivityItem => item !== undefined)
-    .toSorted((a, b) => Number(activityIsActive(b)) - Number(activityIsActive(a)) || b.updated_at.localeCompare(a.updated_at));
+    .toSorted((a, b) => Number(activityIsActive(b)) - Number(activityIsActive(a)) || b.updated_at.localeCompare(a.updated_at)), [exportTask.data, recordingTask.data]);
+  const agentInitiatedJobIds = useRef(new Set<string>());
   const reportedExecutionIds = useRef(new Set<string>());
   const refreshedRecordingJobs = useRef(new Set<string>());
   const nestedSequenceStatusKey = (nestedSequenceMedia.data ?? [])
@@ -404,7 +424,8 @@ export function ProjectWorkspacePage() {
     if (projectId === undefined || agentSessionId === null || agentChat.streaming) return;
     const next = [recordingTask.data, exportTask.data].find(
       (item): item is ActivityItem => item !== undefined
-        && (item.job_id === startedRecordingId || item.job_id === startedExportId)
+        && item.job_id !== null
+        && agentInitiatedJobIds.current.has(item.job_id)
         && (item.status === 'completed' || item.status === 'failed' || item.status === 'cancelled')
         && !reportedExecutionIds.current.has(item.id),
     );
@@ -419,7 +440,7 @@ export function ProjectWorkspacePage() {
       message: outcome,
       workspaceContext: agentWorkspaceContext,
     }).catch(() => reportedExecutionIds.current.delete(next.id));
-  }, [agentChat, agentSessionId, agentWorkspaceContext, exportTask.data, project.data?.id, recordingTask.data, startedRecordingId, startedExportId]);
+  }, [agentChat, agentSessionId, agentWorkspaceContext, exportTask.data, project.data?.id, recordingTask.data]);
 
   const createNewProject = useCallback(() => {
     create.mutate(
@@ -621,6 +642,50 @@ export function ProjectWorkspacePage() {
     if (trimPlaybackRange === null) setTimelineRollingPreview(null);
     setTimelineSlidePreview(null);
   }, [project.data?.revision, trimPlaybackRange]);
+
+  const shortcutStateRef = useRef<{
+    readonly readOnly: boolean;
+    readonly canUndo: boolean;
+    readonly canRedo: boolean;
+    readonly togglePlayback: () => void;
+    readonly undo: () => void;
+    readonly redo: () => void;
+  }>({
+    readOnly: true,
+    canUndo: false,
+    canRedo: false,
+    togglePlayback: () => undefined,
+    undo: () => undefined,
+    redo: () => undefined,
+  });
+
+  useEffect(() => {
+    const handleGlobalKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented) return;
+      if (isWorkspaceTextEditingTarget(event.target)) return;
+      if (globalThis.document.querySelector('[data-overlay="dialog-backdrop"], [data-overlay="drawer"]') !== null) return;
+      const state = shortcutStateRef.current;
+      if (event.key === ' ' && !event.ctrlKey && !event.metaKey && !event.altKey) {
+        if (event.target instanceof HTMLButtonElement || event.target instanceof HTMLAnchorElement) return;
+        event.preventDefault();
+        state.togglePlayback();
+        return;
+      }
+      if (event.key.toLowerCase() === 'z' && (event.ctrlKey || event.metaKey) && !event.altKey && !state.readOnly) {
+        if (event.shiftKey) {
+          if (!state.canRedo) return;
+          event.preventDefault();
+          state.redo();
+        } else {
+          if (!state.canUndo) return;
+          event.preventDefault();
+          state.undo();
+        }
+      }
+    };
+    globalThis.addEventListener('keydown', handleGlobalKeyDown);
+    return () => globalThis.removeEventListener('keydown', handleGlobalKeyDown);
+  }, []);
 
   if (projectId === 'new' && create.isError) {
     return (
@@ -1193,15 +1258,37 @@ export function ProjectWorkspacePage() {
   };
   const importProjectMedia = async () => {
     if (!nativeShell.available) return;
-    const paths = await nativeShell.chooseFiles({ title: t`导入项目素材` });
-    await Promise.all(paths.map((path) => importMedia.mutateAsync({ path, projectId: current.id })));
+    try {
+      const paths = await nativeShell.chooseFiles({ title: t`导入项目素材` });
+      if (paths.length === 0) return;
+      const results = await Promise.allSettled(
+        paths.map((path) => importMedia.mutateAsync({ path, projectId: current.id })),
+      );
+      const succeeded = results.filter((entry) => entry.status === 'fulfilled').length;
+      const failed = results.length - succeeded;
+      if (succeeded > 0 && failed === 0) {
+        toast.success(t`已导入 ${succeeded} 个项目素材`);
+      } else if (succeeded > 0 && failed > 0) {
+        toast.info(t`已导入 ${succeeded} 个素材，${failed} 个导入失败`);
+      } else if (failed > 0) {
+        const firstRejected = results.find((entry): entry is PromiseRejectedResult => entry.status === 'rejected');
+        toast.error(t`导入项目素材失败`, { description: dataErrorMessage(firstRejected?.reason) ?? undefined });
+      }
+    } catch (cause: unknown) {
+      toast.error(t`未能打开素材选择器`, { description: dataErrorMessage(cause) ?? undefined });
+    }
   };
   const relinkProjectMedia = async (asset: MediaAsset) => {
     if (!nativeShell.available) return;
-    const [path] = await nativeShell.chooseFiles({ title: t`重新定位 ${asset.name}` });
-    if (path === undefined) return;
-    await relinkMedia.mutateAsync({ id: asset.id, path });
-    setMediaPanelEpoch((epoch) => epoch + 1);
+    try {
+      const [path] = await nativeShell.chooseFiles({ title: t`重新定位 ${asset.name}` });
+      if (path === undefined) return;
+      await relinkMedia.mutateAsync({ id: asset.id, path });
+      setMediaPanelEpoch((epoch) => epoch + 1);
+      toast.success(t`已重新定位「${asset.name}」`);
+    } catch (cause: unknown) {
+      toast.error(t`重新定位素材失败`, { description: dataErrorMessage(cause) ?? undefined });
+    }
   };
   const sendToAgent = async (message: string, agentSelectedClipId: string | null) => {
     let sessionId = agentSessionId;
@@ -1229,15 +1316,12 @@ export function ProjectWorkspacePage() {
     });
   };
   const mutationError = [
-    deliveryGate.error,
     apply.error,
     revertChange.error,
     startRecording.error,
     exportProject.error,
-    renderPreviews.error,
     renderPreview.error,
     clearRenderPreviews.error,
-    nestedSequenceMedia.error,
     createNestedSequence.error,
     refreshNestedSequence.error,
     createMulticam.error,
@@ -1249,8 +1333,174 @@ export function ProjectWorkspacePage() {
     replaceAssetMarkers.error,
     generateMediaProxy.error,
     cleanupMediaProxies.error,
+    appendAgentEntry.error,
   ].find((error) => error !== null) ?? null;
-  const mutationErrorDetail = dataErrorMessage(mutationError);
+  const resetAllMutationErrors = () => {
+    apply.reset();
+    revertChange.reset();
+    startRecording.reset();
+    exportProject.reset();
+    renderPreview.reset();
+    clearRenderPreviews.reset();
+    createNestedSequence.reset();
+    refreshNestedSequence.reset();
+    createMulticam.reset();
+    switchMulticamAngle.reset();
+    cancelTask.reset();
+    importMedia.reset();
+    relinkMedia.reset();
+    deleteMedia.reset();
+    replaceAssetMarkers.reset();
+    generateMediaProxy.reset();
+    cleanupMediaProxies.reset();
+    appendAgentEntry.reset();
+  };
+  const queryError = [
+    deliveryGate.error,
+    renderPreviews.error,
+    nestedSequenceMedia.error,
+  ].find((error) => error !== null) ?? null;
+  const queryErrorKey = queryError === null
+    ? null
+    : `${deliveryGate.errorUpdatedAt}:${renderPreviews.errorUpdatedAt}:${nestedSequenceMedia.errorUpdatedAt}`;
+  const visibleQueryError = queryError !== null && queryErrorKey !== dismissedQueryErrorKey ? queryError : null;
+  const retryFailedQueries = () => {
+    if (deliveryGate.error !== null) void deliveryGate.refetch();
+    if (renderPreviews.error !== null) void renderPreviews.refetch();
+    if (nestedSequenceMedia.error !== null) void nestedSequenceMedia.refetch();
+  };
+  const suppressDialogMutationBanner = (externalConfirm?.kind === 'recording' && startRecording.error !== null)
+    || (externalConfirm?.kind === 'export' && exportProject.error !== null)
+    || (renameDialogOpen && apply.error !== null)
+    || (deleteDialogOpen && deleteProject.error !== null);
+  const visibleMutationError = suppressDialogMutationBanner ? null : mutationError;
+  const mutationErrorDetail = dataErrorMessage(visibleMutationError);
+  const queryErrorDetail = dataErrorMessage(visibleQueryError);
+  const undoEdit = () => {
+    if (historyCommands.undo === null || readOnly) return;
+    revertChange.mutate({
+      changeGroupId: historyCommands.undo.id,
+      expectedRevision: current.revision,
+    });
+  };
+  const redoEdit = () => {
+    if (historyCommands.redo === null || readOnly) return;
+    revertChange.mutate({
+      changeGroupId: historyCommands.redo.id,
+      expectedRevision: current.revision,
+    });
+  };
+  const revertAgentReview = () => {
+    if (latestAgentChangeGroup === null || readOnly) return;
+    revertChange.mutate({
+      changeGroupId: latestAgentChangeGroup.id,
+      expectedRevision: current.revision,
+    });
+  };
+  // oxlint-disable-next-line react/refs -- latest-value ref read only by the global keydown listener
+  shortcutStateRef.current = {
+    readOnly: readOnly || apply.isPending || revertChange.isPending,
+    canUndo: historyCommands.undo !== null,
+    canRedo: historyCommands.redo !== null,
+    togglePlayback,
+    undo: undoEdit,
+    redo: redoEdit,
+  };
+  const cancelExecution = (execution: ActivityItem): Promise<void> | undefined => {
+    if (execution.job_id === null || !execution.available_actions.includes('cancel')) return undefined;
+    return cancelTask.mutateAsync(
+      { kind: execution.kind, jobId: execution.job_id },
+      {
+        onSuccess: () => toast.info(t`已发送取消请求`),
+        onError: (error) => toast.error(t`没能取消任务`, { description: dataErrorMessage(error) ?? undefined }),
+      },
+    );
+  };
+  const retryExecution = (execution: ActivityItem) => {
+    setTaskDetailsOpen(false);
+    startRecording.reset();
+    exportProject.reset();
+    setExternalConfirm(execution.kind === 'recording'
+      ? { kind: 'recording', clipIds: recordableClipIds }
+      : { kind: 'export', draft: { encoder: 'auto', quality: 80, sourceRange: hasExportRange ? 'in_out' : 'sequence' } });
+  };
+  const isRetryExecutionDisabled = (execution: ActivityItem) => (
+    readOnly || deliveryGatePending || (execution.kind === 'recording' ? recordableClipIds.length === 0 : currentDeliveryGate?.ready !== true)
+  );
+  const startNewAgentSession = () => {
+    if (agentChat.streaming || readOnly || createAgentSession.isPending) return;
+    persistedAgentSessionRef.current = null;
+    writeTimelineWorkspaceSession(current.id, globalThis.localStorage, {
+      agentSessionId: null,
+      selectedClipIds,
+      targetTrackIds: [...targetTrackIds],
+      syncLockedTrackIds: [...syncLockedTrackIds],
+      linkedSelectionEnabled,
+      timelineTimeSeconds,
+      rangeInSeconds,
+      rangeOutSeconds,
+      loopPlaybackEnabled,
+    });
+    if (searchParams.has('session')) {
+      const next = new URLSearchParams(searchParams);
+      next.delete('session');
+      setSearchParams(next, { replace: true });
+    }
+    setAgentSessionClearedEpoch((epoch) => epoch + 1);
+    setAgentDraft('');
+    toast.info(t`已开始新的 Agent 对话`);
+  };
+  const deleteClipById = (clipId: string) => {
+    if (readOnly) return;
+    const found = findClip(current, clipId);
+    if (found === null || found.track.locked) return;
+    const ids = new Set([clipId]);
+    const nextClips = found.track.id === current.document.story_track_id
+      ? deleteRippleClips(found.track.clips, ids)
+      : found.track.clips.filter((clip) => !ids.has(clip.id));
+    mutateTrackClipUpdates([{ trackId: found.track.id, clips: nextClips }]);
+    const nextClip = allClips.find((clip) => clip.id !== clipId);
+    setSelectedClipIds(nextClip === undefined ? [] : [nextClip.id]);
+  };
+  const openRenameProject = () => {
+    if (readOnly) return;
+    apply.reset();
+    setRenameDraft(current.name);
+    setRenameDialogOpen(true);
+  };
+  const trimmedProjectName = renameDraft.trim();
+  const renameProjectDisabledReason = trimmedProjectName === ''
+    ? t`请输入作品名称`
+    : trimmedProjectName === current.name
+      ? t`名称没有变化`
+      : readOnly
+        ? t`Agent 正在编辑，完成后才能重命名`
+        : undefined;
+  const confirmRenameProject = () => {
+    if (renameProjectDisabledReason !== undefined || apply.isPending) return;
+    const nextName = trimmedProjectName;
+    void apply.mutateAsync({
+      project_id: current.id,
+      base_revision: current.revision,
+      scope: { kind: 'project' },
+      author: { kind: 'human' },
+      reverts_change_group_id: null,
+      summary: t`重命名作品为 ${nextName}`,
+      operations: [{ op: 'rename_project', name: nextName }],
+    }).then(() => {
+      setRenameDialogOpen(false);
+      toast.success(t`已重命名为「${nextName}」`);
+    }, () => undefined);
+  };
+  const confirmDeleteProject = () => {
+    if (deleteProject.isPending) return;
+    const deletedName = current.name;
+    void deleteProject.mutateAsync(current.id).then(() => {
+      setDeleteDialogOpen(false);
+      toast.success(t`已删除作品「${deletedName}」`);
+      void navigate('/projects', { replace: true });
+    }, () => undefined);
+  };
   const renderMediaWorkspace = (children: ProjectMediaWorkspaceProps['children']) => (
     <ProjectMediaWorkspace
       previewEpoch={mediaPanelEpoch}
@@ -1280,17 +1530,26 @@ export function ProjectWorkspacePage() {
         setSelectedClipIds([clipId]);
         seekTimeline(startSeconds);
       }}
-      onRequestRecording={(clipId) => setExternalConfirm({ kind: 'recording', clipIds: [clipId] })}
+      onRequestRecording={(clipId) => {
+        startRecording.reset();
+        setExternalConfirm({ kind: 'recording', clipIds: [clipId] });
+      }}
       onImport={() => void importProjectMedia()}
       onInsert={(asset, sourceRange, sourcePatch) => addMediaAsset(asset, 'insert', undefined, sourceRange, sourcePatch)}
       onOverwrite={(asset, sourceRange, sourcePatch) => addMediaAsset(asset, 'overwrite', undefined, sourceRange, sourcePatch)}
       canReplace={(asset, sourceRange) => replacementClipForAsset(asset, sourceRange) !== null}
       onReplace={replaceSelectedClipSource}
       onRelink={(asset) => void relinkProjectMedia(asset)}
-      onDelete={(asset) => deleteMedia.mutate(asset.id)}
+      onDelete={(asset) => deleteMedia.mutateAsync(asset.id).then(() => {
+        toast.success(t`已从项目移除「${asset.name}」`);
+      })}
       onReplaceAssetMarkers={(asset, markers) => replaceAssetMarkers.mutate({ id: asset.id, markers })}
-      onGenerateProxy={(asset) => generateMediaProxy.mutate(asset.id)}
-      onCleanupProxies={() => cleanupMediaProxies.mutate()}
+      onGenerateProxy={(asset) => generateMediaProxy.mutate(asset.id, {
+        onSuccess: () => toast.success(t`已开始或完成「${asset.name}」的代理生成`),
+      })}
+      onCleanupProxies={() => cleanupMediaProxies.mutate(undefined, {
+        onSuccess: () => toast.success(t`代理媒体已清理`),
+      })}
       onToggleProxies={() => mutate(
         `切换代理预览`,
         { kind: 'project' },
@@ -1324,6 +1583,8 @@ export function ProjectWorkspacePage() {
         sync_method: request.syncMethod,
         marker_label: request.markerLabel,
         switch_audio: request.switchAudio,
+      }, {
+        onSuccess: () => toast.success(t`多机位源序列已创建`),
       })}
     >{children}</ProjectMediaWorkspace>
   );
@@ -1532,46 +1793,37 @@ export function ProjectWorkspacePage() {
         onRenderPreview: (start, end) => renderPreview.mutate({
           rangeStartSeconds: start,
           rangeEndSeconds: end,
+        }, {
+          onSuccess: () => toast.info(t`已开始渲染入点到出点预览`),
         }),
-        onClearRenderPreviews: () => clearRenderPreviews.mutate(),
+        onClearRenderPreviews: () => clearRenderPreviews.mutate(undefined, {
+          onSuccess: () => toast.success(t`时间轴预览文件已删除`),
+        }),
         onCreateNestedSequence: (clipIds, name) => createNestedSequence.mutate({
           baseRevision: current.revision,
           name,
           clipIds,
         }, {
-          onSuccess: ({ nested_project: nested }) => openSequenceWorkspace(nested.id),
+          onSuccess: ({ nested_project: nested }) => {
+            toast.success(t`已创建嵌套序列「${nested.name}」`);
+            openSequenceWorkspace(nested.id);
+          },
         }),
         onOpenNestedSequence: openSequenceWorkspace,
         onRefreshNestedSequence: (clipId) => refreshNestedSequence.mutate({
           clipId,
           baseRevision: current.revision,
+        }, {
+          onSuccess: () => toast.info(t`已开始刷新嵌套序列`),
         }),
       }}
       history={{
         canRevertReview: latestAgentChangeGroup !== null && latestAgentChangeGroup.operations.length > 0,
-        onRevertReview: () => {
-          if (latestAgentChangeGroup === null || readOnly) return;
-          revertChange.mutate({
-            changeGroupId: latestAgentChangeGroup.id,
-            expectedRevision: current.revision,
-          });
-        },
+        onRevertReview: revertAgentReview,
         canUndo: historyCommands.undo !== null,
-        onUndo: () => {
-          if (historyCommands.undo === null || readOnly) return;
-          revertChange.mutate({
-            changeGroupId: historyCommands.undo.id,
-            expectedRevision: current.revision,
-          });
-        },
+        onUndo: undoEdit,
         canRedo: historyCommands.redo !== null,
-        onRedo: () => {
-          if (historyCommands.redo === null || readOnly) return;
-          revertChange.mutate({
-            changeGroupId: historyCommands.redo.id,
-            expectedRevision: current.revision,
-          });
-        },
+        onRedo: redoEdit,
       }}
     />
   );
@@ -1596,25 +1848,31 @@ export function ProjectWorkspacePage() {
       agentStatusPending={agentStatus.isPending}
       deliveryReady={currentDeliveryGate?.ready === true}
       deliveryGatePending={deliveryGatePending}
-      externalExecutions={externalExecutions}
+      externalExecutions={agentExternalExecutions}
       executionActionPending={cancelTask.isPending}
-      onCancelExecution={(execution) => {
-        if (execution.job_id === null || !execution.available_actions.includes('cancel')) return;
-        cancelTask.mutate({ kind: execution.kind, jobId: execution.job_id });
-      }}
+      onCancelExecution={cancelExecution}
+      onRetryExecution={retryExecution}
+      retryExecutionDisabled={isRetryExecutionDisabled}
       onOpenOutputs={() => void navigate(`/delivery?project=${encodeURIComponent(current.id)}`)}
       onOpenAgentSettings={() => void navigate('/settings?section=ai&item=model')}
       onOpenExternalUrl={nativeShell.openExternalUrl}
       confirming={appendAgentEntry.isPending || startRecording.isPending || exportProject.isPending}
       projectId={current.id}
       projectRevision={current.revision}
+      canRevertReview={latestAgentChangeGroup !== null && latestAgentChangeGroup.operations.length > 0}
+      onRevertReview={revertAgentReview}
+      onNewSession={startNewAgentSession}
       onConfirmRecording={async (toolCallId, confirmation) => {
         if (confirmation.projectId !== current.id || confirmation.baseRevision !== current.revision) return;
-        await appendToolDecision(toolCallId, 'approved', t`允许 Agent 请求的录制操作。`);
-        await startRecording.mutateAsync({
+        const job = await startRecording.mutateAsync({
           projectId: confirmation.projectId,
           expectedRevision: confirmation.baseRevision,
           clipIds: confirmation.clipIds,
+        });
+        agentInitiatedJobIds.current.add(job.job_id);
+        await appendToolDecision(toolCallId, 'approved', t`允许 Agent 请求的录制操作。`);
+        toast.success(t`录制任务已启动`, {
+          action: { label: <Trans>查看任务</Trans>, onAction: () => setTaskDetailsOpen(true) },
         });
       }}
       onConfirmExport={async (toolCallId, confirmation) => {
@@ -1622,10 +1880,14 @@ export function ProjectWorkspacePage() {
           || confirmation.baseRevision !== current.revision
           || deliveryGatePending
           || currentDeliveryGate?.ready !== true) return;
-        await appendToolDecision(toolCallId, 'approved', t`允许 Agent 请求的导出操作。`);
-        await exportProject.mutateAsync({
+        const job = await exportProject.mutateAsync({
           projectId: confirmation.projectId,
           expectedRevision: confirmation.baseRevision,
+        });
+        agentInitiatedJobIds.current.add(job.job_id);
+        await appendToolDecision(toolCallId, 'approved', t`允许 Agent 请求的导出操作。`);
+        toast.success(t`导出任务已启动`, {
+          action: { label: <Trans>查看任务</Trans>, onAction: () => setTaskDetailsOpen(true) },
         });
       }}
       onRejectConfirmation={async (toolCallId) => {
@@ -1645,14 +1907,14 @@ export function ProjectWorkspacePage() {
         await sendToAgent(t`退回修改意见：${feedback}`, agentSelectedClipId);
       }}
       onDirectEdit={(groupId, agentSelectedClipId) => {
-        void appendToolDecision(
+        const clipId = agentSelectedClipId ?? allClips[0]?.id ?? null;
+        setSelectedClipIds(clipId === null ? [] : [clipId]);
+        if (clipId !== null) workspaceDock.current?.showPanel('inspector');
+        return appendToolDecision(
           deliveryDecisionToolCallId(groupId),
           'rejected',
           t`我已接管这组 Agent 修改，改为手动编辑。`,
         );
-        const clipId = agentSelectedClipId ?? allClips[0]?.id ?? null;
-        setSelectedClipIds(clipId === null ? [] : [clipId]);
-        if (clipId !== null) workspaceDock.current?.showPanel('inspector');
       }}
     />
     </Suspense>
@@ -1689,6 +1951,7 @@ export function ProjectWorkspacePage() {
           timelineTimeSeconds={transportTimeSeconds}
           fps={current.document.fps}
           onSeek={seekTimeline}
+          onDelete={deleteClipById}
           onReplace={(clip) => {
             const track = selected?.track ?? null;
             const currentClip = track?.clips.find((candidate) => candidate.id === clip.id);
@@ -1746,7 +2009,18 @@ export function ProjectWorkspacePage() {
             <span className="max-lg:sr-only"><Trans>作品</Trans></span>
           </Button>
           <div className="min-w-0 flex-1">
-            <h1 title={current.name} className="truncate text-md font-medium leading-5">{current.name}</h1>
+            <h1 title={current.name} className="truncate text-md font-medium leading-5">
+              <button
+                type="button"
+                data-window-no-drag
+                disabled={readOnly}
+                title={readOnly ? t`Agent 正在编辑，完成后才能重命名` : t`点击重命名作品`}
+                className="max-w-full truncate rounded-sm text-left hover:underline disabled:no-underline"
+                onClick={openRenameProject}
+              >
+                {current.name}
+              </button>
+            </h1>
             <div className="flex items-center gap-x-2.5 overflow-hidden text-xs tabular-nums text-neutral-600">
               <span className="flex-none whitespace-nowrap"><Trans>第 {current.revision} 版</Trans></span>
               {deliveryGatePending ? (
@@ -1796,10 +2070,55 @@ export function ProjectWorkspacePage() {
                 items={[
                   { id: 'tasks', label: t`作品任务`, onSelect: () => setTaskDetailsOpen(true) },
                   { id: 'outputs', label: t`查看成品`, onSelect: () => void navigate(`/delivery?project=${encodeURIComponent(current.id)}`) },
-                  { id: 'import', label: t`导入 OTIO / XML / EDL…`, disabled: readOnly || !nativeShell.available, onSelect: () => void importInterchange().catch((error: unknown) => toast.error(t`时间轴互换文件导入失败`, { description: dataErrorMessage(error) ?? undefined })) },
-                  { id: 'export-otio', label: t`导出 OpenTimelineIO…`, disabled: readOnly || !nativeShell.available, onSelect: () => void exportInterchange('otio').catch((error: unknown) => toast.error(t`时间轴互换文件导出失败`, { description: dataErrorMessage(error) ?? undefined })) },
-                  { id: 'export-xml', label: t`导出 Final Cut Pro XML…`, disabled: readOnly || !nativeShell.available, onSelect: () => void exportInterchange('xml').catch((error: unknown) => toast.error(t`时间轴互换文件导出失败`, { description: dataErrorMessage(error) ?? undefined })) },
-                  { id: 'export-edl', label: t`导出 CMX3600 EDL…`, disabled: readOnly || !nativeShell.available, onSelect: () => void exportInterchange('edl').catch((error: unknown) => toast.error(t`时间轴互换文件导出失败`, { description: dataErrorMessage(error) ?? undefined })) },
+                  {
+                    id: 'rename',
+                    label: t`重命名作品…`,
+                    separatorBefore: true,
+                    disabled: readOnly,
+                    disabledReason: readOnly ? t`Agent 正在编辑` : undefined,
+                    onSelect: openRenameProject,
+                  },
+                  {
+                    id: 'import',
+                    label: t`导入 OTIO / XML / EDL…`,
+                    separatorBefore: true,
+                    disabled: readOnly || !nativeShell.available,
+                    disabledReason: readOnly ? t`Agent 正在编辑` : !nativeShell.available ? t`仅桌面端支持` : undefined,
+                    onSelect: () => void importInterchange().catch((error: unknown) => toast.error(t`时间轴互换文件导入失败`, { description: dataErrorMessage(error) ?? undefined })),
+                  },
+                  {
+                    id: 'export-otio',
+                    label: t`导出 OpenTimelineIO…`,
+                    disabled: readOnly || !nativeShell.available,
+                    disabledReason: readOnly ? t`Agent 正在编辑` : !nativeShell.available ? t`仅桌面端支持` : undefined,
+                    onSelect: () => void exportInterchange('otio').catch((error: unknown) => toast.error(t`时间轴互换文件导出失败`, { description: dataErrorMessage(error) ?? undefined })),
+                  },
+                  {
+                    id: 'export-xml',
+                    label: t`导出 Final Cut Pro XML…`,
+                    disabled: readOnly || !nativeShell.available,
+                    disabledReason: readOnly ? t`Agent 正在编辑` : !nativeShell.available ? t`仅桌面端支持` : undefined,
+                    onSelect: () => void exportInterchange('xml').catch((error: unknown) => toast.error(t`时间轴互换文件导出失败`, { description: dataErrorMessage(error) ?? undefined })),
+                  },
+                  {
+                    id: 'export-edl',
+                    label: t`导出 CMX3600 EDL…`,
+                    disabled: readOnly || !nativeShell.available,
+                    disabledReason: readOnly ? t`Agent 正在编辑` : !nativeShell.available ? t`仅桌面端支持` : undefined,
+                    onSelect: () => void exportInterchange('edl').catch((error: unknown) => toast.error(t`时间轴互换文件导出失败`, { description: dataErrorMessage(error) ?? undefined })),
+                  },
+                  {
+                    id: 'delete-project',
+                    label: t`删除作品…`,
+                    tone: 'destructive',
+                    separatorBefore: true,
+                    disabled: readOnly || deleteProject.isPending,
+                    disabledReason: readOnly ? t`Agent 正在编辑` : undefined,
+                    onSelect: () => {
+                      deleteProject.reset();
+                      setDeleteDialogOpen(true);
+                    },
+                  },
                 ]}
               />
             </span>
@@ -1810,7 +2129,10 @@ export function ProjectWorkspacePage() {
               className="gap-1.5 max-sm:px-2"
               disabled={recordDisabledReason !== undefined}
               disabledReason={recordDisabledReason}
-              onClick={() => setExternalConfirm({ kind: 'recording', clipIds: recordableClipIds })}
+              onClick={() => {
+                startRecording.reset();
+                setExternalConfirm({ kind: 'recording', clipIds: recordableClipIds });
+              }}
             >
               <Video className="size-4" aria-hidden="true" />
               <span className="max-sm:sr-only"><Trans>录制缺失片段</Trans></span>
@@ -1835,10 +2157,13 @@ export function ProjectWorkspacePage() {
               className="gap-1.5"
               disabled={exportDisabledReason !== undefined}
               disabledReason={exportDisabledReason}
-              onClick={() => setExternalConfirm({
-                kind: 'export',
-                draft: { encoder: 'auto', quality: 80, sourceRange: hasExportRange ? 'in_out' : 'sequence' },
-              })}
+              onClick={() => {
+                exportProject.reset();
+                setExternalConfirm({
+                  kind: 'export',
+                  draft: { encoder: 'auto', quality: 80, sourceRange: hasExportRange ? 'in_out' : 'sequence' },
+                });
+              }}
             >
               <Download className="size-4" aria-hidden="true" />
               <Trans>导出成片</Trans>
@@ -1907,32 +2232,52 @@ export function ProjectWorkspacePage() {
           ? externalConfirm.clipIds.flatMap((clipId) => clipById.get(clipId) ?? [])
           : []}
         selectedClipIds={selectedClipIds}
+        busy={startRecording.isPending}
+        error={startRecording.error === null ? null : dataErrorMessage(startRecording.error) ?? t`启动录制失败，请检查录制环境后重试。`}
         confirmDisabled={deliveryGatePending
           || externalConfirm?.kind !== 'recording'
           || externalConfirm.clipIds.some((clipId) => !recordableClipIds.includes(clipId))
           || startRecording.isPending}
+        confirmDisabledReason={deliveryGatePending ? t`正在检查交付状态` : undefined}
         onConfirm={(clipIds) => {
-          if (deliveryGatePending || clipIds.some((clipId) => !recordableClipIds.includes(clipId))) return;
-          setExternalConfirm(null);
-          startRecording.mutate({ projectId: current.id, expectedRevision: current.revision, clipIds: [...clipIds] });
+          if (deliveryGatePending || startRecording.isPending || clipIds.some((clipId) => !recordableClipIds.includes(clipId))) return;
+          void startRecording.mutateAsync({ projectId: current.id, expectedRevision: current.revision, clipIds: [...clipIds] })
+            .then(() => {
+              setExternalConfirm(null);
+              toast.success(t`录制任务已启动`, {
+                description: t`可在「作品任务」里查看进度与结果。`,
+                action: { label: <Trans>查看任务</Trans>, onAction: () => setTaskDetailsOpen(true) },
+              });
+            }, () => undefined);
         }}
-        onClose={() => setExternalConfirm(null)}
+        onClose={() => {
+          if (startRecording.isPending) return;
+          startRecording.reset();
+          setExternalConfirm(null);
+        }}
       />
       <Dialog
         open={externalConfirm?.kind === 'export'}
         title={<Trans>导出设置</Trans>}
         confirmLabel={<Trans>开始导出</Trans>}
+        busy={exportProject.isPending}
         confirmDisabled={deliveryGatePending
           || currentDeliveryGate?.ready !== true
           || externalConfirm?.kind !== 'export'
           || (externalConfirm.draft.sourceRange === 'in_out' && !hasExportRange)
           || exportProject.isPending}
+        confirmDisabledReason={deliveryGatePending
+          ? t`正在检查交付状态`
+          : currentDeliveryGate?.ready !== true
+            ? t`时间线仍有未就绪素材`
+            : externalConfirm?.kind === 'export' && externalConfirm.draft.sourceRange === 'in_out' && !hasExportRange
+              ? t`请先在时间轴上设置有效的入点和出点`
+              : undefined}
         onConfirm={() => {
-          if (deliveryGatePending || currentDeliveryGate?.ready !== true || externalConfirm?.kind !== 'export') return;
+          if (deliveryGatePending || exportProject.isPending || currentDeliveryGate?.ready !== true || externalConfirm?.kind !== 'export') return;
           const draft = externalConfirm.draft;
           if (draft.sourceRange === 'in_out' && !hasExportRange) return;
-          setExternalConfirm(null);
-          exportProject.mutate({
+          void exportProject.mutateAsync({
             projectId: current.id,
             expectedRevision: current.revision,
             encoder: draft.encoder,
@@ -1940,9 +2285,19 @@ export function ProjectWorkspacePage() {
             ...(draft.sourceRange === 'in_out' && exportRangeStart !== null && exportRangeEnd !== null
               ? { rangeStartSeconds: exportRangeStart, rangeEndSeconds: exportRangeEnd }
               : {}),
-          });
+          }).then(() => {
+            setExternalConfirm(null);
+            toast.success(t`导出任务已启动`, {
+              description: t`可在「作品任务」里查看进度，完成后可在成品文件中查看。`,
+              action: { label: <Trans>查看任务</Trans>, onAction: () => setTaskDetailsOpen(true) },
+            });
+          }, () => undefined);
         }}
-        onClose={() => setExternalConfirm(null)}
+        onClose={() => {
+          if (exportProject.isPending) return;
+          exportProject.reset();
+          setExternalConfirm(null);
+        }}
       >
         {externalConfirm?.kind !== 'export' ? <span /> : (
           <div className="space-y-4 text-sm">
@@ -1956,6 +2311,7 @@ export function ProjectWorkspacePage() {
               <Trans>编码性能</Trans>
               <NativeSelect
                 aria-label={t`编码性能`}
+                disabled={exportProject.isPending}
                 value={externalConfirm.draft.encoder}
                 onChange={(event) => setExternalConfirm({
                   kind: 'export',
@@ -1973,6 +2329,7 @@ export function ProjectWorkspacePage() {
                 min={1}
                 max={100}
                 step={1}
+                disabled={exportProject.isPending}
                 className="min-w-0 accent-accent"
                 aria-label={t`导出质量`}
                 aria-describedby="export-quality-help"
@@ -1989,6 +2346,7 @@ export function ProjectWorkspacePage() {
               <NativeSelect
                 aria-label={t`导出源范围`}
                 aria-describedby={!hasExportRange ? 'export-range-help' : undefined}
+                disabled={exportProject.isPending}
                 value={externalConfirm.draft.sourceRange}
                 onChange={(event) => setExternalConfirm({
                   kind: 'export',
@@ -2005,33 +2363,131 @@ export function ProjectWorkspacePage() {
             </label>
             {!hasExportRange ? <p id="export-range-help" className="text-base text-neutral-600"><Trans>要导出部分序列，请先在时间轴上用 I 和 O 设置入点、出点。</Trans></p> : null}
             <p id="export-quality-help" className="text-base text-neutral-600"><Trans>质量越高，画质越好，文件通常越大。</Trans></p>
+            {exportProject.error === null ? null : (
+              <Alert variant="danger" onDismiss={() => exportProject.reset()}>
+                {dataErrorMessage(exportProject.error) ?? t`启动导出失败，请检查编码环境和交付状态后重试。`}
+              </Alert>
+            )}
           </div>
         )}
       </Dialog>
-      <Drawer open={taskDetailsOpen} title={<Trans>作品任务</Trans>} description={current.name} width="standard" onClose={() => setTaskDetailsOpen(false)}>
+      <Dialog
+        open={renameDialogOpen}
+        title={<Trans>重命名作品</Trans>}
+        confirmLabel={<Trans>保存名称</Trans>}
+        busy={apply.isPending}
+        confirmDisabled={renameProjectDisabledReason !== undefined}
+        confirmDisabledReason={renameProjectDisabledReason}
+        onConfirm={confirmRenameProject}
+        onClose={() => {
+          if (apply.isPending) return;
+          setRenameDialogOpen(false);
+        }}
+      >
+        <div className="flex flex-col gap-3">
+          <label className="flex flex-col gap-1.5 text-sm">
+            <span className="text-xs text-neutral-600"><Trans>作品名称</Trans></span>
+            <Input
+              autoFocus
+              size="md"
+              ground="bg"
+              maxLength={120}
+              disabled={apply.isPending}
+              aria-label={t`作品名称`}
+              value={renameDraft}
+              onChange={(event) => setRenameDraft(event.currentTarget.value)}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
+                  event.preventDefault();
+                  confirmRenameProject();
+                }
+              }}
+            />
+          </label>
+          {apply.error === null ? null : (
+            <Alert variant="danger" action={{ label: <Trans>重试</Trans>, onAction: confirmRenameProject, disabled: apply.isPending }}>
+              {dataErrorMessage(apply.error) ?? t`没能重命名作品，请重试。`}
+            </Alert>
+          )}
+        </div>
+      </Dialog>
+      <Dialog
+        open={deleteDialogOpen}
+        tone="destructive"
+        title={<Trans>删除这个作品？</Trans>}
+        confirmLabel={<Trans>删除作品</Trans>}
+        busy={deleteProject.isPending}
+        onConfirm={confirmDeleteProject}
+        onClose={() => {
+          if (deleteProject.isPending) return;
+          deleteProject.reset();
+          setDeleteDialogOpen(false);
+        }}
+      >
+        <div className="flex flex-col gap-3">
+          <p className="break-words leading-normal">
+            <Trans>「{current.name}」及其时间轴编辑记录会被永久删除，无法恢复。原始 Demo 文件和已导出的成片不会删除。</Trans>
+          </p>
+          {deleteProject.error === null ? null : (
+            <Alert variant="danger" action={{ label: <Trans>重试</Trans>, onAction: confirmDeleteProject, disabled: deleteProject.isPending }}>
+              {dataErrorMessage(deleteProject.error) ?? t`没能删除作品，请重试。`}
+            </Alert>
+          )}
+        </div>
+      </Dialog>
+      <Drawer
+        open={taskDetailsOpen}
+        title={<Trans>作品任务</Trans>}
+        description={current.name}
+        width="standard"
+        onClose={() => setTaskDetailsOpen(false)}
+        footer={
+          <Button asChild variant="secondary" size="sm" block>
+            <RouteLink to="/tasks" className="no-underline" onClick={() => setTaskDetailsOpen(false)}>
+              <Trans>查看全部任务</Trans>
+            </RouteLink>
+          </Button>
+        }
+      >
         <div className="space-y-4">
-          {externalExecutions.map((execution) => <ProjectExecutionCard key={execution.id} execution={execution} pending={cancelTask.isPending}
-            onCancel={(item) => { if (item.job_id !== null) cancelTask.mutate({ kind: item.kind, jobId: item.job_id }); }}
-            onOpenOutputs={() => void navigate(`/delivery?project=${encodeURIComponent(current.id)}`)}
-            retryDisabled={readOnly || deliveryGatePending || (execution.kind === 'recording' ? recordableClipIds.length === 0 : currentDeliveryGate?.ready !== true)}
-            onRetry={(item) => {
-              setTaskDetailsOpen(false);
-              setExternalConfirm(item.kind === 'recording' ? { kind: 'recording', clipIds: recordableClipIds } : { kind: 'export', draft: { encoder: 'auto', quality: 80, sourceRange: 'sequence' } });
-            }} />)}
+          {externalExecutions.map((execution) => (
+            <ProjectExecutionCard
+              key={execution.id}
+              execution={execution}
+              pending={cancelTask.isPending}
+              onCancel={cancelExecution}
+              onOpenOutputs={() => void navigate(`/delivery?project=${encodeURIComponent(current.id)}`)}
+              retryDisabled={isRetryExecutionDisabled(execution)}
+              retryDisabledReason={execution.kind === 'recording' ? recordDisabledReason : exportDisabledReason}
+              onRetry={retryExecution}
+            />
+          ))}
           {projectTasks.isError ? <Alert variant="danger" action={{ label: <Trans>重新加载</Trans>, onAction: () => void projectTasks.refetch() }}><Trans>无法读取作品任务。</Trans></Alert>
             : externalExecutions.length === 0 ? <p className="text-sm text-neutral-600">{projectTasks.isPending ? <Trans>正在读取任务…</Trans> : <Trans>此作品尚无录制或导出任务。</Trans>}</p> : null}
         </div>
       </Drawer>
-      {mutationError === null ? null : (
+      {visibleMutationError === null ? null : (
         <Alert
           /* Floats over the dock so a failed edit never reflows the timeline
              the user is working in. */
           className="fixed left-1/2 top-[calc(var(--h-titlebar)+var(--h-topbar)+0.5rem)] z-30 w-[min(40rem,calc(100%-2rem))] -translate-x-1/2 shadow-[var(--shadow-lg)]"
           variant="danger"
           detail={mutationErrorDetail ?? <Trans>检查作品版本、录制环境和交付状态后重试。</Trans>}
-          action={{ label: <Trans>关闭</Trans>, onAction: () => { apply.reset(); revertChange.reset(); startRecording.reset(); exportProject.reset(); renderPreview.reset(); clearRenderPreviews.reset(); createNestedSequence.reset(); refreshNestedSequence.reset(); createMulticam.reset(); switchMulticamAngle.reset(); cancelTask.reset(); importMedia.reset(); relinkMedia.reset(); deleteMedia.reset(); } }}
+          action={{ label: <Trans>关闭</Trans>, onAction: resetAllMutationErrors }}
+          onDismiss={resetAllMutationErrors}
         >
           <Trans>操作没有完成</Trans>
+        </Alert>
+      )}
+      {visibleMutationError !== null || visibleQueryError === null ? null : (
+        <Alert
+          className="fixed left-1/2 top-[calc(var(--h-titlebar)+var(--h-topbar)+0.5rem)] z-30 w-[min(40rem,calc(100%-2rem))] -translate-x-1/2 shadow-[var(--shadow-lg)]"
+          variant="warning"
+          detail={queryErrorDetail ?? <Trans>部分作品状态暂时无法读取，可以重试加载。</Trans>}
+          action={{ label: <Trans>重新加载</Trans>, onAction: retryFailedQueries }}
+          onDismiss={() => setDismissedQueryErrorKey(queryErrorKey)}
+        >
+          <Trans>作品状态读取失败</Trans>
         </Alert>
       )}
     </Page>
@@ -2299,6 +2755,11 @@ function findClip(project: Project, clipId: string | null) {
     if (clip !== undefined) return { track, clip };
   }
   return null;
+}
+
+function isWorkspaceTextEditingTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  return target.isContentEditable || target.matches('input, textarea, select, [role="textbox"]');
 }
 
 function expandClipSelection(project: Project, clipIds: readonly string[], includeLinks: boolean): readonly string[] {

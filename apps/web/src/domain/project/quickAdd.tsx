@@ -54,7 +54,10 @@ export function useQuickAddToProject(preferredProjectId: string | null): QuickAd
   const add = (clips: readonly ProjectCollectedClip[]): boolean => {
     if (target === null || clips.length === 0) return false;
     if (clips.some((clip) => clip.startTick !== null && clip.endTick !== null && clip.endTick <= clip.startTick)) return false;
-    if (apply.isPending) return true;
+    if (apply.isPending) {
+      toast.info(t`上一个片段正在加入，请稍候`);
+      return true;
+    }
     const name = target.name;
     apply.mutate(collectedClipsPatch(target, clips), {
       onSuccess: ({ project, change_group: group }) => {

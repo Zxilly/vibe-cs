@@ -330,6 +330,38 @@ describe('成品 › 成品文件', () => {
     expect(await screen.findByRole('dialog', { name: '移除这条记录？' })).toBeTruthy();
   });
 
+  it('exposes project link and delete inside output details and keeps details accessible for missing files', async () => {
+    const { client } = stubs();
+    renderPage({
+      element: <DeliveryPage />, route: '/delivery',
+      client: {
+        ...client,
+        listOutputs: () => Promise.resolve({
+          ...OUTPUTS,
+          items: [
+            { ...OUTPUT, id: 'out-1', project_id: 'proj-42', title: 'Kael 1v3' },
+            { ...OUTPUT, id: 'out-missing', title: 'Missing Clip', availability: 'missing' },
+          ],
+        }),
+      },
+    });
+
+    await screen.findByRole('heading', { name: 'Kael 1v3' });
+    fireEvent.click(screen.getByRole('button', { name: '播放' }));
+    const drawer = await screen.findByRole('dialog', { name: 'Kael 1v3' });
+    expect(within(drawer).getByRole('link', { name: '打开作品' }).getAttribute('href')).toContain('/projects/proj-42');
+    fireEvent.click(within(drawer).getByRole('button', { name: '删除文件' }));
+    expect(await screen.findByRole('dialog', { name: '删除这个成品文件？' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '取消' }));
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: '删除这个成品文件？' })).toBeNull());
+    fireEvent.keyDown(drawer, { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Kael 1v3' })).toBeNull());
+
+    const missingRow = document.querySelector<HTMLElement>('[data-output="out-missing"]')!;
+    fireEvent.click(within(missingRow).getByRole('button', { name: '查看详情' }));
+    expect(await screen.findByRole('dialog', { name: 'Missing Clip' })).toBeTruthy();
+  });
+
   it('collapses the empty media metadata column when no outputs on the page have probed metadata', async () => {
     const { client } = stubs();
     renderPage({

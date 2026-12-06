@@ -98,7 +98,7 @@ export function TaskDetailBody({ item, now, compact = false }: TaskDetailBodyPro
        * three lines below it.
        */
       {...(bound.restart?.label === 'restart'
-        ? { onRetry: bound.restart.run }
+        ? { onRetry: bound.restart.run, retryPending: bound.retryPending }
         : {})}
     />
   );

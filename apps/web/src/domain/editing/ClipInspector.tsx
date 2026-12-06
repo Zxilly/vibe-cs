@@ -3,6 +3,7 @@ import { Trans } from '@lingui/react/macro';
 import { ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Diamond, Plus, Trash2 } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
 
+import { toast } from '../../design/feedback';
 import { Button, Checkbox, NativeSelect, cn } from '../../design/primitives';
 import {
   DEFAULT_EDITOR_TEXT_BACKGROUND,
@@ -61,6 +62,7 @@ export function ClipInspector({
   fps,
   onSeek,
   onReplace,
+  onDelete,
   cameraPreview,
 }: {
   readonly selected: { readonly track: TimelineTrack; readonly clip: TimelineClip } | null;
@@ -69,6 +71,7 @@ export function ClipInspector({
   readonly fps: number;
   readonly onSeek: (seconds: number) => void;
   readonly onReplace: (clip: TimelineClip) => void;
+  readonly onDelete?: ((clipId: string) => void) | undefined;
   readonly cameraPreview: ReactNode;
 }) {
   const [effectKind, setEffectKind] = useState<SupportedEditorEffectKind>('color_adjust');
@@ -131,6 +134,21 @@ export function ClipInspector({
   const speedBoundaryAtPlayhead = clip.speed_segments.some((segment) => (
     Math.abs(segment.start - localTime) <= 0.5 / fps || Math.abs(segment.end - localTime) <= 0.5 / fps
   ));
+  const readOnlyReason = readOnly ? t`当前片段只读，请先结束 Agent 编辑或解锁轨道` : undefined;
+  const frameHoldDisabledReason = readOnlyReason
+    ?? (clip.speed_segments.length > 0 ? t`请先在时间重映射中恢复恒定速度` : undefined);
+  const enableTimeRemapDisabledReason = readOnlyReason
+    ?? (clip.placement.reverse
+      ? t`反向播放时不能启用时间重映射`
+      : clip.placement.frame_hold_source_time !== null
+        ? t`取消定格当前帧后才能启用时间重映射`
+        : undefined);
+  const addSpeedKeyframeDisabledReason = readOnlyReason
+    ?? (localTime <= 0.5 / fps || localTime >= clip.placement.duration - 0.5 / fps
+      ? t`请将播放头移至片段内部（避开首尾边缘）`
+      : speedBoundaryAtPlayhead
+        ? t`播放头位置已有速度关键帧`
+        : undefined);
   return (
     <div key={clip.id} className="@container/clip-inspector min-h-0">
       {readOnly ? <p role="status" className="mb-3 text-base text-neutral-600"><Trans>当前片段只读，请先结束 Agent 编辑或解锁轨道。</Trans></p> : null}
@@ -186,7 +204,7 @@ export function ClipInspector({
         <span className="font-mono text-text">{formatTimelinePosition(clip.placement.duration, fps, 'timecode')}</span>
       </p>
       {clip.text !== null || selected.track.kind === 'text' || selected.track.kind === 'caption' ? null : (
-        <div className="mt-3 grid grid-cols-2 items-center gap-2">
+        <div className={cn('mt-3 grid items-center gap-2', selected.track.kind === 'audio' ? 'grid-cols-1' : 'grid-cols-2')}>
           <Checkbox
             size="sm"
             className="text-xs"
@@ -196,25 +214,35 @@ export function ClipInspector({
           >
             <Trans>反向播放</Trans>
           </Checkbox>
-          <Button
-            size="sm"
-            variant={clip.placement.frame_hold_source_time === null ? 'secondary' : 'primary'}
-            disabled={readOnly || clip.speed_segments.length > 0 || selected.track.kind === 'audio'}
-            onClick={() => commit({
-              ...clip,
-              placement: {
-                ...clip.placement,
-                reverse: false,
-                frame_hold_source_time: clip.placement.frame_hold_source_time === null
-                  ? clipSourceTimeAtLocalTime(clip, localTime)
-                  : null,
-              },
-            })}
-          >
-            {clip.placement.frame_hold_source_time === null ? <Trans>定格当前帧</Trans> : <Trans>取消定格</Trans>}
-          </Button>
+          {selected.track.kind === 'audio' ? null : (
+            <Button
+              size="sm"
+              variant={clip.placement.frame_hold_source_time === null ? 'secondary' : 'primary'}
+              disabled={frameHoldDisabledReason !== undefined}
+              disabledReason={frameHoldDisabledReason}
+              onClick={() => commit({
+                ...clip,
+                placement: {
+                  ...clip.placement,
+                  reverse: false,
+                  frame_hold_source_time: clip.placement.frame_hold_source_time === null
+                    ? clipSourceTimeAtLocalTime(clip, localTime)
+                    : null,
+                },
+              })}
+            >
+              {clip.placement.frame_hold_source_time === null ? <Trans>定格当前帧</Trans> : <Trans>取消定格</Trans>}
+            </Button>
+          )}
         </div>
       )}
+      {timingLocked ? (
+        <p className="mt-1.5 text-xs text-neutral-500">
+          {clip.speed_segments.length > 0
+            ? <Trans>时间重映射已接管速度与入出点；恢复恒定速度后可重新编辑。</Trans>
+            : <Trans>当前帧已定格；取消定格后可重新编辑入出点与速度。</Trans>}
+        </p>
+      ) : null}
       {!canTimeRemap ? null : (
         <section className="mt-4 border-t border-divider pt-3" aria-label={t`时间重映射`}>
           <div className="flex items-center gap-2">
@@ -224,7 +252,8 @@ export function ClipInspector({
                 className="ml-auto"
                 size="sm"
                 variant="secondary"
-                disabled={readOnly || clip.placement.reverse || clip.placement.frame_hold_source_time !== null}
+                disabled={enableTimeRemapDisabledReason !== undefined}
+                disabledReason={enableTimeRemapDisabledReason}
                 onClick={() => commit(enableClipTimeRemapping(clip, globalThis.crypto.randomUUID()))}
               >
                 <Trans>启用</Trans>
@@ -235,6 +264,7 @@ export function ClipInspector({
                 size="sm"
                 variant="ghost"
                 disabled={readOnly}
+                disabledReason={readOnlyReason}
                 onClick={() => commit(disableClipTimeRemapping(clip))}
               >
                 <Trans>恢复恒定速度</Trans>
@@ -247,12 +277,11 @@ export function ClipInspector({
             <>
               <Button
                 className="mt-2 w-full"
+                block
                 size="sm"
                 variant="secondary"
-                disabled={readOnly
-                  || localTime <= 0.5 / fps
-                  || localTime >= clip.placement.duration - 0.5 / fps
-                  || speedBoundaryAtPlayhead}
+                disabled={addSpeedKeyframeDisabledReason !== undefined}
+                disabledReason={addSpeedKeyframeDisabledReason}
                 onClick={() => commit(splitClipSpeedSegment(
                   clip,
                   localTime,
@@ -331,8 +360,36 @@ export function ClipInspector({
             </NativeSelect>
           </label>
           <div className="mt-2 grid grid-cols-2 gap-2">
-            <CaptureIntentNumberField label={t`开始 tick`} value={clip.capture_intent.start_tick} step={1} readOnly={readOnly} onCommit={commitNumber((value) => updateCaptureIntent(clip, { start_tick: Math.max(0, Math.trunc(value)) }))} />
-            <CaptureIntentNumberField label={t`结束 tick`} value={clip.capture_intent.end_tick} step={1} readOnly={readOnly} onCommit={commitNumber((value) => updateCaptureIntent(clip, { end_tick: Math.max(0, Math.trunc(value)) }))} />
+            <CaptureIntentNumberField
+              label={t`开始 tick`}
+              value={clip.capture_intent.start_tick}
+              step={1}
+              readOnly={readOnly}
+              onCommit={(text) => {
+                const parsed = parseInspectorNumber(text);
+                if (parsed === null) return t`请输入数字`;
+                const nextStart = Math.max(0, Math.trunc(parsed));
+                if (clip.capture_intent !== null && nextStart >= clip.capture_intent.end_tick) {
+                  return t`开始 tick 须小于结束 tick`;
+                }
+                return commit(updateCaptureIntent(clip, { start_tick: nextStart }));
+              }}
+            />
+            <CaptureIntentNumberField
+              label={t`结束 tick`}
+              value={clip.capture_intent.end_tick}
+              step={1}
+              readOnly={readOnly}
+              onCommit={(text) => {
+                const parsed = parseInspectorNumber(text);
+                if (parsed === null) return t`请输入数字`;
+                const nextEnd = Math.max(0, Math.trunc(parsed));
+                if (clip.capture_intent !== null && nextEnd <= clip.capture_intent.start_tick) {
+                  return t`结束 tick 须大于开始 tick`;
+                }
+                return commit(updateCaptureIntent(clip, { end_tick: nextEnd }));
+              }}
+            />
             <CaptureIntentNumberField label={t`前留白（秒）`} value={clip.capture_intent.pre_roll_seconds} step={0.1} readOnly={readOnly} onCommit={commitNumber((value) => updateCaptureIntent(clip, { pre_roll_seconds: Math.max(0, value) }))} />
             <CaptureIntentNumberField label={t`后留白（秒）`} value={clip.capture_intent.post_roll_seconds} step={0.1} readOnly={readOnly} onCommit={commitNumber((value) => updateCaptureIntent(clip, { post_roll_seconds: Math.max(0, value) }))} />
           </div>
@@ -340,10 +397,19 @@ export function ClipInspector({
           {clip.material.kind === 'planned' ? null : (
             <Button
               className="mt-2 w-full"
+              block
               size="sm"
               variant="secondary"
               disabled={readOnly}
-              onClick={() => commit({ ...clip, material: { kind: 'planned' } })}
+              disabledReason={readOnlyReason}
+              onClick={() => {
+                const updated = commit({ ...clip, material: { kind: 'planned' } });
+                if (updated === true) {
+                  toast.info(t`已标记「${clip.name}」为待重录`, {
+                    description: t`点击顶部「录制缺失片段」即可重新采集；旧录制文件已保留。`,
+                  });
+                }
+              }}
             >
               <Trans>重新录制（保留旧文件）</Trans>
             </Button>
@@ -487,12 +553,14 @@ export function ClipInspector({
       {currentFrameKeyframes.length === 0 ? null : (
         <section className="mt-4 border-t border-divider pt-3" aria-label={t`关键帧插值`}>
           <h2 className="mb-2 text-xs font-semibold"><Trans>关键帧插值</Trans></h2>
-          {currentFrameKeyframes.map((keyframe) => (
+          {currentFrameKeyframes.map((keyframe) => {
+            const propLabel = keyframePropertyLabel(keyframe.property);
+            return (
             <div key={keyframe.id} className="mt-2 grid grid-cols-[minmax(0,1fr)_110px] items-center gap-2 text-xs">
-              <span className="truncate font-mono text-xs">{keyframe.property}</span>
+              <span className="truncate text-xs font-medium">{propLabel}</span>
               <NativeSelect
                 size="sm"
-                aria-label={t`${keyframe.property} 插值`}
+                aria-label={t`${propLabel} 插值`}
                 disabled={readOnly}
                 value={keyframe.interpolation}
                 onChange={(event) => {
@@ -523,7 +591,7 @@ export function ClipInspector({
                         mono
                         ground="bg"
                         className="w-20 px-2"
-                        aria-label={t`${keyframe.property} ${label}`}
+                        aria-label={t`${propLabel} ${label}`}
                         disabled={readOnly}
                         value={keyframe[field]}
                         onCommit={commitNumber((value) => ({
@@ -538,7 +606,8 @@ export function ClipInspector({
                 </div>
               )}
             </div>
-          ))}
+            );
+          })}
         </section>
       )}
       {visualProperties.length === 0 ? null : (
@@ -777,6 +846,21 @@ export function ClipInspector({
       >
         <Trans>启用片段</Trans>
       </Checkbox>
+      {onDelete === undefined ? null : (
+        <div className="mt-4 border-t border-divider pt-3">
+          <Button
+            block
+            size="sm"
+            variant="danger"
+            disabled={readOnly}
+            disabledReason={readOnlyReason}
+            onClick={() => onDelete(clip.id)}
+          >
+            <Trash2 className="size-3.5" aria-hidden="true" />
+            <Trans>删除片段</Trans>
+          </Button>
+        </div>
+      )}
     </div>
   );
 }
@@ -879,6 +963,19 @@ function effectLabel(kind: string): string {
     case 'grayscale': return t`黑白`;
     case 'blur': return t`模糊`;
     default: return kind;
+  }
+}
+
+function keyframePropertyLabel(property: EditorKeyframeProperty): string {
+  switch (property) {
+    case 'x': return t`位置 X`;
+    case 'y': return t`位置 Y`;
+    case 'scale_x': return t`水平缩放`;
+    case 'scale_y': return t`垂直缩放`;
+    case 'rotation': return t`旋转`;
+    case 'opacity': return t`透明度`;
+    case 'volume': return t`音量`;
+    case 'pan': return t`声像`;
   }
 }
 

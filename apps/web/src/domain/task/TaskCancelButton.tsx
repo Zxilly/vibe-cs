@@ -18,17 +18,18 @@ import { t } from '@lingui/core/macro';
 import { Trans } from '@lingui/react/macro';
 import { useState, type ReactNode } from 'react';
 
-import { Dialog } from '../../design/feedback';
+import { Alert, Dialog } from '../../design/feedback';
 import { Button } from '../../design/primitives';
 import type { TaskKind, TaskSummary } from './types';
 
 export interface TaskCancelButtonProps {
   readonly task: TaskSummary;
   /** Sends the cancel request. Called once the reader has confirmed. */
-  readonly onConfirm: () => void;
+  readonly onConfirm: () => void | Promise<unknown>;
   /** The request is still in flight. */
   readonly pending?: boolean | undefined;
   readonly variant?: 'ghost' | 'secondary' | undefined;
+  readonly ariaLabel?: string | undefined;
   readonly className?: string | undefined;
 }
 
@@ -74,11 +75,37 @@ export function TaskCancelButton({
   onConfirm,
   pending = false,
   variant = 'ghost',
+  ariaLabel,
   className,
 }: TaskCancelButtonProps) {
   const [confirming, setConfirming] = useState(false);
-  const busy = pending || task.status === 'cancelling';
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const busy = pending || submitting || task.status === 'cancelling';
   const copy = cancelCopy()[task.kind];
+
+  const handleConfirm = () => {
+    if (submitting) return;
+    setError(null);
+    const result = onConfirm();
+    if (result !== null && typeof result === 'object' && 'then' in result && typeof result.then === 'function') {
+      setSubmitting(true);
+      void result.then(
+        () => {
+          setSubmitting(false);
+          setConfirming(false);
+        },
+        (cause: unknown) => {
+          setSubmitting(false);
+          setError(cause instanceof Error && cause.message.trim() !== ''
+            ? cause.message
+            : t`没能取消这条任务，请重试。`);
+        },
+      );
+      return;
+    }
+    setConfirming(false);
+  };
 
   return (
     <>
@@ -87,7 +114,11 @@ export function TaskCancelButton({
         size="sm"
         disabled={busy}
         {...(busy ? { disabledReason: t`正在取消这条任务` } : {})}
-        onClick={() => setConfirming(true)}
+        {...(ariaLabel === undefined ? {} : { 'aria-label': ariaLabel })}
+        onClick={() => {
+          setError(null);
+          setConfirming(true);
+        }}
         {...(className === undefined ? {} : { className })}
       >
         <Trans>取消</Trans>
@@ -97,13 +128,25 @@ export function TaskCancelButton({
         tone="destructive"
         title={copy.title}
         confirmLabel={copy.confirm}
-        onConfirm={() => {
+        busy={submitting || pending}
+        onConfirm={handleConfirm}
+        onClose={() => {
+          if (submitting || pending) return;
+          setError(null);
           setConfirming(false);
-          onConfirm();
         }}
-        onClose={() => setConfirming(false)}
       >
-        {copy.body}
+        <div className="flex flex-col gap-3">
+          <p>{copy.body}</p>
+          {error === null ? null : (
+            <Alert
+              variant="danger"
+              action={{ label: <Trans>重试</Trans>, onAction: handleConfirm, disabled: submitting || pending }}
+            >
+              {error}
+            </Alert>
+          )}
+        </div>
       </Dialog>
     </>
   );

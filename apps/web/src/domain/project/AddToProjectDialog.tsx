@@ -1,10 +1,11 @@
+import { t } from '@lingui/core/macro';
 import { Trans } from '@lingui/react/macro';
 import { useEffect, useState } from 'react';
 
 import { dataErrorMessage } from '../../data/errors';
 import { useApplyProjectPatch, useCreateProject, useProjects } from '../../data/projects';
 import { Alert, Dialog } from '../../design/feedback';
-import { NativeSelect } from '../../design/primitives';
+import { Input, NativeSelect } from '../../design/primitives';
 import { formatMillisecondTimecode } from '../../design/timeline';
 import { CAPTURE_POST_ROLL_SECONDS, CAPTURE_PRE_ROLL_SECONDS, collectedClipRange, collectedClipsPatch, collectedClipsStart, type ProjectCollectedClip } from './collectedClip';
 
@@ -33,13 +34,18 @@ export function AddToProjectDialog({
   const create = useCreateProject();
   const apply = useApplyProjectPatch();
   const [selected, setSelected] = useState<string | null>(null);
+  const [newProjectName, setNewProjectName] = useState('');
   const clip = clips[0] ?? null;
   const rows = projects.data ?? NO_PROJECTS;
+  const availableRows = create.data !== undefined && !rows.some((entry) => entry.id === create.data.id)
+    ? [...rows, create.data]
+    : rows;
 
   useEffect(() => {
     if (!open) return;
     // oxlint-disable-next-line react/set-state-in-effect -- clears the last choice and mutation state on each open
     setSelected(null);
+    setNewProjectName('');
     create.reset();
     apply.reset();
   // oxlint-disable-next-line react-hooks/exhaustive-deps -- resets once per opening; the mutation objects change identity every render
@@ -54,25 +60,27 @@ export function AddToProjectDialog({
 
   const busy = create.isPending || apply.isPending;
   const invalidRange = clips.some((entry) => entry.startTick !== null && entry.endTick !== null && entry.endTick <= entry.startTick);
-  const target = rows.find((entry) => entry.id === selected);
+  const target = availableRows.find((entry) => entry.id === selected);
   const start = target === undefined ? 0 : collectedClipsStart(target);
   const knownDuration = clips.every((entry) => entry.durationSeconds !== null);
   const duration = clips.reduce((total, entry) => total + (entry.durationSeconds ?? 0), 0);
   const range = clip === null ? null : collectedClipRange(clip);
+  const defaultNewProjectName = clip === null ? t`新作品` : t`${clip.matchLabel} · 新作品`;
 
   const confirm = () => {
     if (clip === null || selected === null || invalidRange || busy) return;
     void (async () => {
       const project = selected === NEW_PROJECT
         ? create.data ?? await create.mutateAsync({
-          name: `${clip.matchLabel} · 新作品`,
+          name: newProjectName.trim() || defaultNewProjectName,
           width: 1920,
           height: 1080,
           fps: 60,
           source_demo_ids: [...new Set(clips.map((entry) => entry.demoId))],
         })
-        : rows.find((entry) => entry.id === selected);
+        : availableRows.find((entry) => entry.id === selected);
       if (project === undefined) return;
+      if (selected === NEW_PROJECT) setSelected(project.id);
       const result = await apply.mutateAsync(collectedClipsPatch(project, clips));
       onAdded({ id: result.project.id, name: result.project.name });
       onClose();
@@ -109,12 +117,27 @@ export function AddToProjectDialog({
       <label className="flex flex-col gap-2">
         <span className="text-xs text-neutral-600"><Trans>目标作品</Trans></span>
         <NativeSelect value={selected ?? ''} disabled={busy || projects.isPending} onChange={(event) => setSelected(event.currentTarget.value)}>
-          {rows.map((project) => (
+          {availableRows.map((project) => (
             <option key={project.id} value={project.id}>{project.name}</option>
           ))}
           <option value={NEW_PROJECT}><Trans>＋ 新建作品</Trans></option>
         </NativeSelect>
       </label>
+      {selected !== NEW_PROJECT ? null : (
+        <label className="mt-3 flex flex-col gap-1.5">
+          <span className="text-xs text-neutral-600"><Trans>新作品名称（可选）</Trans></span>
+          <Input
+            size="sm"
+            ground="bg"
+            maxLength={120}
+            disabled={busy}
+            placeholder={defaultNewProjectName}
+            aria-label={t`新作品名称`}
+            value={newProjectName}
+            onChange={(event) => setNewProjectName(event.currentTarget.value)}
+          />
+        </label>
+      )}
       {target === undefined ? null : <p className="mt-2 break-words text-sm text-neutral-700">{target.name}</p>}
       <dl className="my-4 grid grid-cols-[7rem_minmax(0,1fr)] gap-y-3 text-sm">
         <dt className="text-neutral-600"><Trans>加入位置</Trans></dt><dd>Story · {formatMillisecondTimecode(start)}</dd>

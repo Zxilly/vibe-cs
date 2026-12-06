@@ -5,7 +5,7 @@ import { Trans } from '@lingui/react/macro';
 import { CircleAlert } from 'lucide-react';
 import { useEffect, useState } from 'react';
 
-import { Dialog } from '../../../design/feedback';
+import { Alert, Dialog } from '../../../design/feedback';
 import { NativeSelect, Seg } from '../../../design/primitives';
 import { ClipCameraInspection } from '../../../domain/editing/ClipCameraInspection';
 import type { TimelineClip } from '../../../shared/desktop/dto';
@@ -22,6 +22,9 @@ export interface RecordingConfirmDialogProps {
   /** The Timeline selection; a narrower scope is offered when it holds some, not all, of `clips`. */
   readonly selectedClipIds: readonly string[];
   readonly confirmDisabled: boolean;
+  readonly confirmDisabledReason?: string | undefined;
+  readonly busy?: boolean | undefined;
+  readonly error?: string | null | undefined;
   readonly onConfirm: (clipIds: readonly string[]) => void;
   readonly onClose: () => void;
 }
@@ -33,6 +36,9 @@ export function RecordingConfirmDialog({
   clips,
   selectedClipIds,
   confirmDisabled,
+  confirmDisabledReason,
+  busy = false,
+  error = null,
   onConfirm,
   onClose,
 }: RecordingConfirmDialogProps) {
@@ -60,7 +66,9 @@ export function RecordingConfirmDialog({
       className="w-[min(64rem,calc(100vw-2rem))]"
       title={<Trans>录制缺失片段</Trans>}
       confirmLabel={<Trans>开始录制</Trans>}
+      busy={busy}
       confirmDisabled={confirmDisabled || count === 0}
+      confirmDisabledReason={confirmDisabledReason ?? (count === 0 ? t`没有需要录制的片段` : undefined)}
       onConfirm={() => onConfirm(scopedClips.map((clip) => clip.id))}
       onClose={onClose}
     >
@@ -93,6 +101,14 @@ export function RecordingConfirmDialog({
             <CircleAlert className="mt-0.5 size-4 flex-none" aria-hidden="true" />
             <span><Trans>录制期间 CS2 会占用屏幕和声音，请不要操作电脑。进度和结果可以在「作品任务」里查看。</Trans></span>
           </p>
+          {error === null ? null : (
+            <Alert
+              variant="danger"
+              action={{ label: <Trans>重试</Trans>, onAction: () => onConfirm(scopedClips.map((clip) => clip.id)), disabled: busy || confirmDisabled || count === 0 }}
+            >
+              {error}
+            </Alert>
+          )}
         </div>
         {open && previewClip !== undefined && (
           <div className="min-w-0">

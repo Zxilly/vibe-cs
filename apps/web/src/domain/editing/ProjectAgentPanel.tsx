@@ -6,9 +6,11 @@ import {
   CircleAlert,
   CircleX,
   LoaderCircle,
+  MessageSquarePlus,
   Send,
   Sparkles,
   Square,
+  Undo2,
 } from 'lucide-react';
 import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import ReactMarkdown, { type Components } from 'react-markdown';
@@ -63,13 +65,18 @@ export interface AgentPanelProps {
   readonly deliveryGatePending: boolean;
   readonly externalExecutions: readonly ActivityItem[];
   readonly executionActionPending: boolean;
-  readonly onCancelExecution: (execution: ActivityItem) => void;
+  readonly onCancelExecution: (execution: ActivityItem) => void | Promise<unknown>;
+  readonly onRetryExecution?: ((execution: ActivityItem) => void) | undefined;
+  readonly retryExecutionDisabled?: ((execution: ActivityItem) => boolean) | undefined;
   readonly onOpenOutputs: () => void;
   readonly onOpenAgentSettings: () => void;
   readonly onOpenExternalUrl: (url: string) => Promise<boolean>;
   readonly confirming: boolean;
   readonly projectId: string;
   readonly projectRevision: number;
+  readonly canRevertReview?: boolean | undefined;
+  readonly onRevertReview?: (() => void) | undefined;
+  readonly onNewSession?: (() => void) | undefined;
   readonly onConfirmRecording: (toolCallId: string, confirmation: ExternalExecutionConfirmation) => Promise<void>;
   readonly onConfirmExport: (toolCallId: string, confirmation: ExternalExecutionConfirmation) => Promise<void>;
   readonly onRejectConfirmation: (toolCallId: string) => Promise<void>;
@@ -79,7 +86,7 @@ export interface AgentPanelProps {
     feedback: string,
     selectedClipId: string | null,
   ) => Promise<void>;
-  readonly onDirectEdit: (changeGroupId: string, selectedClipId: string | null) => void;
+  readonly onDirectEdit: (changeGroupId: string, selectedClipId: string | null) => void | Promise<void>;
 }
 
 export const AgentPanel = memo(function AgentPanel({
@@ -100,12 +107,17 @@ export const AgentPanel = memo(function AgentPanel({
   externalExecutions,
   executionActionPending,
   onCancelExecution,
+  onRetryExecution,
+  retryExecutionDisabled,
   onOpenOutputs,
   onOpenAgentSettings,
   onOpenExternalUrl,
   confirming,
   projectId,
   projectRevision,
+  canRevertReview = false,
+  onRevertReview,
+  onNewSession,
   onConfirmRecording,
   onConfirmExport,
   onRejectConfirmation,
@@ -172,12 +184,45 @@ export const AgentPanel = memo(function AgentPanel({
     if (conversationEmpty) return;
     conversationEnd.current?.scrollIntoView({ block: 'end' });
   }, [conversationEmpty, session?.id, entries.length, chat.draft, chat.activity?.length]);
+  const reportActionError = (title: string) => (cause: unknown) => {
+    const detail = cause instanceof Error && cause.message.trim() !== '' ? cause.message : String(cause);
+    toast.error(title, { description: detail });
+  };
+  const canStartNewSession = onNewSession !== undefined && session !== null;
+  const newSessionDisabledReason = chat.streaming
+    ? t`请先停止当前回复后再新建对话`
+    : readOnly
+      ? t`Agent 正在编辑，完成后才能新建对话`
+      : creatingSession
+        ? t`正在创建对话`
+        : undefined;
   return (
     <aside className={cn('flex min-h-0 min-w-0 flex-col bg-bg', showHeader && 'border-l border-divider')} aria-label={t`Agent 面板`}>
-      {showHeader ? <header className="flex h-[var(--h-panel-head)] flex-none items-center gap-2 border-b border-divider bg-surface-chrome px-3">
-        <Sparkles className="size-3.5 text-neutral-500" aria-hidden="true" />
-        <h2 className="text-xs font-semibold"><Trans>Agent</Trans></h2>
-      </header> : null}
+      {showHeader || canStartNewSession ? (
+        <header className="flex h-[var(--h-panel-head)] flex-none items-center gap-2 border-b border-divider bg-surface-chrome px-3">
+          {showHeader ? (
+            <>
+              <Sparkles className="size-3.5 text-neutral-500" aria-hidden="true" />
+              <h2 className="text-xs font-semibold"><Trans>Agent</Trans></h2>
+            </>
+          ) : (
+            <span className="truncate text-xs text-neutral-600"><Trans>当前对话</Trans></span>
+          )}
+          {canStartNewSession ? (
+            <Button
+              size="sm"
+              variant="ghost"
+              className="ml-auto gap-1"
+              disabled={newSessionDisabledReason !== undefined}
+              disabledReason={newSessionDisabledReason}
+              onClick={onNewSession}
+            >
+              <MessageSquarePlus className="size-3.5" aria-hidden="true" />
+              <Trans>新建对话</Trans>
+            </Button>
+          ) : null}
+        </header>
+      ) : null}
       <div className="min-h-0 flex-1 overflow-y-auto px-3 py-3">
         <ol className="flex list-none flex-col gap-3">
             {!agentStatusPending && !agentReady ? (
@@ -246,7 +291,15 @@ export const AgentPanel = memo(function AgentPanel({
               </ConversationShell>
             ))}
             {externalExecutions.map((execution) => (
-              <ProjectExecutionCard key={execution.id} execution={execution} pending={executionActionPending} onCancel={onCancelExecution} onOpenOutputs={onOpenOutputs} />
+              <ProjectExecutionCard
+                key={execution.id}
+                execution={execution}
+                pending={executionActionPending}
+                onCancel={onCancelExecution}
+                onOpenOutputs={onOpenOutputs}
+                onRetry={onRetryExecution}
+                retryDisabled={retryExecutionDisabled?.(execution) ?? false}
+              />
             ))}
             {readOnly ? (
               <ConversationShell actor="Agent" tone="status">
@@ -263,18 +316,43 @@ export const AgentPanel = memo(function AgentPanel({
                 <div className="mt-2 grid gap-1.5">
                   <Button className="w-full" size="sm" variant="primary" disabled={confirming} onClick={() => {
                     setReturningChangeGroupId(null);
-                    if (reviewGroup !== null) void onAcceptDelivery(reviewGroup.id);
+                    if (reviewGroup !== null) {
+                      void onAcceptDelivery(reviewGroup.id).catch(reportActionError(t`没能记录接受修改`));
+                    }
                   }}><Trans>接受修改</Trans></Button>
                   <div className="flex flex-wrap gap-1.5">
-                  <Button className="flex-1" size="sm" variant="ghost" disabled={confirming} onClick={() => {
-                    if (reviewGroup === null) return;
-                    setReturningChangeGroupId(reviewGroup.id);
-                    globalThis.setTimeout(() => messageInput.current?.focus(), 0);
-                  }}><Trans>退回修改</Trans></Button>
-                  <Button className="flex-1" size="sm" variant="ghost" disabled={readOnly || confirming} onClick={() => {
-                    setReturningChangeGroupId(null);
-                    if (reviewGroup !== null) onDirectEdit(reviewGroup.id, selectedClipId);
-                  }}><Trans>直接修改</Trans></Button>
+                    <Button className="flex-1" size="sm" variant="ghost" disabled={confirming} onClick={() => {
+                      if (reviewGroup === null) return;
+                      setReturningChangeGroupId(reviewGroup.id);
+                      globalThis.setTimeout(() => messageInput.current?.focus(), 0);
+                    }}><Trans>退回修改</Trans></Button>
+                    <Button className="flex-1" size="sm" variant="ghost" disabled={readOnly || confirming} onClick={() => {
+                      setReturningChangeGroupId(null);
+                      if (reviewGroup !== null) {
+                        void Promise.resolve(onDirectEdit(reviewGroup.id, selectedClipId))
+                          .catch(reportActionError(t`没能记录接管编辑`));
+                      }
+                    }}><Trans>直接修改</Trans></Button>
+                    {onRevertReview === undefined ? null : (
+                      <Button
+                        className="flex-1 gap-1"
+                        size="sm"
+                        variant="secondary"
+                        disabled={readOnly || confirming || !canRevertReview}
+                        disabledReason={readOnly
+                          ? t`Agent 正在编辑`
+                          : !canRevertReview
+                            ? t`没有可撤销的时间线修改`
+                            : undefined}
+                        onClick={() => {
+                          setReturningChangeGroupId(null);
+                          onRevertReview();
+                        }}
+                      >
+                        <Undo2 className="size-3.5" aria-hidden="true" />
+                        <Trans>撤销修改</Trans>
+                      </Button>
+                    )}
                   </div>
                 </div>
               </ConversationShell>
@@ -289,7 +367,6 @@ export const AgentPanel = memo(function AgentPanel({
             <span><Trans>说明需要 Agent 修改什么</Trans></span>
             <Button className="ml-auto" size="sm" variant="ghost" onClick={() => {
               setReturningChangeGroupId(null);
-              setMessage('');
             }}><Trans>取消</Trans></Button>
           </div>
         )}
@@ -596,13 +673,33 @@ function ToolCallCard({
               size="sm"
               variant="primary"
               disabled={confirming || exportBlocked || confirmationStale}
+              disabledReason={confirmationStale
+                ? t`作品版本已变化，请拒绝后让 Agent 重新请求`
+                : exportBlocked
+                  ? (deliveryGatePending ? t`正在检查交付状态` : t`时间线仍有未就绪素材`)
+                  : confirming
+                    ? t`正在处理确认请求`
+                    : undefined}
               onClick={() => void (confirmation.action === 'recording'
                 ? onConfirmRecording?.(call.id, confirmation)
-                : onConfirmExport?.(call.id, confirmation))}
+                : onConfirmExport?.(call.id, confirmation))?.catch((cause: unknown) => {
+                  const detail = cause instanceof Error && cause.message.trim() !== '' ? cause.message : String(cause);
+                  toast.error(confirmation.action === 'recording' ? t`启动录制失败` : t`启动导出失败`, { description: detail });
+                })}
             >
               {confirmation.action === 'recording' ? <Trans>允许录制</Trans> : <Trans>允许导出</Trans>}
             </Button>
-            <Button size="sm" variant="ghost" disabled={confirming} onClick={() => void onRejectConfirmation?.(call.id)}><Trans>拒绝</Trans></Button>
+            <Button
+              size="sm"
+              variant="ghost"
+              disabled={confirming}
+              onClick={() => void onRejectConfirmation?.(call.id)?.catch((cause: unknown) => {
+                const detail = cause instanceof Error && cause.message.trim() !== '' ? cause.message : String(cause);
+                toast.error(t`没能记录拒绝决定`, { description: detail });
+              })}
+            >
+              <Trans>拒绝</Trans>
+            </Button>
           </div>
         </div>
       )}

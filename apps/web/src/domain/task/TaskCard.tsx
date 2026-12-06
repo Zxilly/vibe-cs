@@ -86,7 +86,7 @@ export interface TaskCardProps {
   /** 「来源任务 #A-2481」「打开工程」 — navigation, not actions. */
   readonly links?: readonly TaskLink[] | undefined;
   /** 「取消」/「停止」. Rendered only while the task can still be stopped. */
-  readonly onCancel?: (() => void) | undefined;
+  readonly onCancel?: (() => void | Promise<unknown>) | undefined;
   /** The cancel request is in flight; 取消 waits instead of firing twice. */
   readonly cancelPending?: boolean | undefined;
   /** 「查看详情」 — selects this task in the surface that lists it. */

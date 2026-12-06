@@ -10,7 +10,7 @@ import { dataErrorMessage } from '../../../data/errors';
 import { useDeleteOutput, useOutputList, useRevealOutput } from '../../../data/outputs';
 import { useProjects } from '../../../data/projects';
 import { clampPage, Empty, Pagination } from '../../../design/data';
-import { Alert } from '../../../design/feedback';
+import { Alert, toast } from '../../../design/feedback';
 import { Toolbar } from '../../../design/layout';
 import { Badge, Button, Seg } from '../../../design/primitives';
 import type { DeleteOutputResult, OutputItem, OutputQuery } from '../../../shared/desktop/dto';
@@ -95,9 +95,11 @@ export function OutputsView({ now }: OutputsViewProps) {
   const onReveal = (output: OutputItem): void => {
     reveal.mutate(output.path, {
       onSuccess: (revealed) => {
-        setNotice(revealed ? null : t`只有桌面端能在文件管理器里定位文件。`);
+        if (!revealed) toast.info(t`只有桌面端能在文件管理器里定位文件。`);
       },
-      onError: (error) => setNotice(dataErrorMessage(error) ?? t`无法定位这个文件。`),
+      onError: (error) => toast.error(t`无法定位这个文件`, {
+        description: dataErrorMessage(error) ?? undefined,
+      }),
     });
   };
 
@@ -154,7 +156,7 @@ export function OutputsView({ now }: OutputsViewProps) {
         {notice === null ? null : (
           <Alert
             variant="info"
-            action={{ label: <Trans>知道了</Trans>, onAction: () => setNotice(null) }}
+            onDismiss={() => setNotice(null)}
           >
             {notice}
           </Alert>

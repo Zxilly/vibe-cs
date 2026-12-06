@@ -257,9 +257,9 @@ describe('ClipInspector direct edits', () => {
       },
     });
 
-    fireEvent.change(screen.getByRole('combobox', { name: 'x 插值' }), { target: { value: 'bezier' } });
-    fireEvent.change(screen.getByRole('spinbutton', { name: 'x 出切线' }), { target: { value: '2' } });
-    fireEvent.blur(screen.getByRole('spinbutton', { name: 'x 出切线' }));
+    fireEvent.change(screen.getByRole('combobox', { name: '位置 X 插值' }), { target: { value: 'bezier' } });
+    fireEvent.change(screen.getByRole('spinbutton', { name: '位置 X 出切线' }), { target: { value: '2' } });
+    fireEvent.blur(screen.getByRole('spinbutton', { name: '位置 X 出切线' }));
 
     expect(onReplace).toHaveBeenCalledTimes(2);
     expect(onReplace).toHaveBeenLastCalledWith(expect.objectContaining({
@@ -295,5 +295,39 @@ describe('ClipInspector direct edits', () => {
     }));
     expect(field('源入点').disabled).toBe(true);
     expect(screen.getByRole<HTMLButtonElement>('button', { name: '启用' }).disabled).toBe(true);
+  });
+
+  it('validates capture tick ordering and exposes delete clip action when wired', () => {
+    const onDelete = vi.fn();
+    const onReplace = vi.fn();
+    const captureClip: TimelineClip = {
+      ...CLIP,
+      capture_intent: {
+        demo_id: 'demo-1', highlight_id: null, player_id: 'p-1',
+        start_tick: 1000, end_tick: 2000, pre_roll_seconds: 1, post_roll_seconds: 1,
+        victim_pov: false, camera_style: 'pov', presentation: null,
+      },
+    };
+    renderInteractive(
+      <ClipInspector
+        cameraPreview={null}
+        selected={{ track: { ...TRACK, clips: [captureClip] }, clip: captureClip }}
+        readOnly={false}
+        timelineTimeSeconds={0}
+        fps={FPS}
+        onSeek={() => undefined}
+        onReplace={onReplace}
+        onDelete={onDelete}
+      />,
+    );
+
+    const endTick = screen.getByRole<HTMLInputElement>('spinbutton', { name: '结束 tick' });
+    fireEvent.change(endTick, { target: { value: '900' } });
+    fireEvent.blur(endTick);
+    expect(screen.getByRole('alert').textContent).toBe('结束 tick 须大于开始 tick');
+    expect(onReplace).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole('button', { name: '删除片段' }));
+    expect(onDelete).toHaveBeenCalledExactlyOnceWith(captureClip.id);
   });
 });

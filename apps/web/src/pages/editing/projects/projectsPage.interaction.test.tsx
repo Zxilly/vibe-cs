@@ -233,4 +233,44 @@ describe('/projects', () => {
     expect(createProject).toHaveBeenCalledTimes(1);
     await act(async () => completeCreate(PROJECT));
   });
+
+  it('renames and deletes a project from its card overflow menu', async () => {
+    const applyProjectPatch = vi.fn(() => Promise.resolve({
+      project: { ...PROJECT, name: 'Mirage 决赛', revision: PROJECT.revision + 1 },
+      change_group: {
+        id: 'cg-1', project_id: PROJECT.id, from_revision: PROJECT.revision, to_revision: PROJECT.revision + 1,
+        author: { kind: 'human' }, status: 'completed', summary: '重命名作品', reverts_change_group_id: null,
+        operations: [], inverse_operations: [], created_at: PROJECT.updated_at, completed_at: PROJECT.updated_at,
+      },
+    }));
+    const deleteProject = vi.fn(() => Promise.resolve(undefined));
+    renderPage({
+      element: <ProjectsPage />,
+      client: {
+        listProjects: () => Promise.resolve([PROJECT]),
+        applyProjectPatch,
+        deleteProject,
+      },
+      route: '/projects',
+    });
+
+    await screen.findByRole('link', { name: 'Mirage 残局' });
+    fireEvent.pointerDown(screen.getByRole('button', { name: 'Mirage 残局 的更多操作' }), { button: 0, ctrlKey: false });
+    fireEvent.click(await screen.findByRole('menuitem', { name: '重命名作品…' }));
+    const renameDialog = await screen.findByRole('dialog', { name: '重命名作品' });
+    fireEvent.change(within(renameDialog).getByRole('textbox', { name: '作品名称' }), { target: { value: 'Mirage 决赛' } });
+    fireEvent.click(within(renameDialog).getByRole('button', { name: '保存名称' }));
+    await waitFor(() => expect(applyProjectPatch).toHaveBeenCalledWith(expect.objectContaining({
+      project_id: PROJECT.id,
+      operations: [{ op: 'rename_project', name: 'Mirage 决赛' }],
+    })));
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: '重命名作品' })).toBeNull());
+
+    fireEvent.pointerDown(screen.getByRole('button', { name: 'Mirage 残局 的更多操作' }), { button: 0, ctrlKey: false });
+    fireEvent.click(await screen.findByRole('menuitem', { name: '删除作品…' }));
+    const deleteDialog = await screen.findByRole('dialog', { name: '删除这个作品？' });
+    fireEvent.click(within(deleteDialog).getByRole('button', { name: '删除作品' }));
+    await waitFor(() => expect(deleteProject).toHaveBeenCalledWith(PROJECT.id));
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: '删除这个作品？' })).toBeNull());
+  });
 });

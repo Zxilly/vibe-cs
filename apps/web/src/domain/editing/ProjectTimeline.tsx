@@ -19,9 +19,11 @@ import {
   MoveRight,
   Pause,
   Play,
+  Redo2,
   Repeat2,
   SquarePlus,
   Star,
+  Trash2,
   Type,
   Scissors,
   SlidersHorizontal,
@@ -469,6 +471,16 @@ export function ProjectTimeline({
     readonly duration: number;
   } | null>(null);
   const [nestedSequenceName, setNestedSequenceName] = useState<string | null>(null);
+  const [clipContextMenu, setClipContextMenu] = useState<{
+    readonly clipId: string;
+    readonly x: number;
+    readonly y: number;
+  } | null>(null);
+  const [pendingDestructive, setPendingDestructive] = useState<
+    | { readonly kind: 'remove_track'; readonly track: TimelineTrack }
+    | { readonly kind: 'clear_render_previews'; readonly count: number }
+    | null
+  >(null);
   const [crossTrackTargetId, setCrossTrackTargetId] = useState<string | null>(null);
   const [trackHeights, setTrackHeights] = useState<Readonly<Record<string, number>>>({});
   const [collapsedTrackRows, setCollapsedTrackRows] = useState<ReadonlySet<string>>(new Set());
@@ -1497,6 +1509,11 @@ export function ProjectTimeline({
       defaultFileName: 'captions.srt',
       filters: [{ name: 'SubRip', extensions: ['srt'] }],
       bytes,
+    }).then((path) => {
+      if (path !== null) toast.success(t`字幕文件已导出`, { description: path });
+    }).catch((cause: unknown) => {
+      const detail = cause instanceof Error && cause.message.trim() !== '' ? cause.message : String(cause);
+      toast.error(t`导出字幕失败`, { description: detail });
     });
   };
   const addMarker = () => {
@@ -1530,8 +1547,25 @@ export function ProjectTimeline({
   };
   const clearMarkers = () => {
     if (readOnly || document.markers.length === 0) return;
+    const count = document.markers.length;
     onReplaceMarkers([]);
     setSelectedMarkerId(null);
+    toast.info(t`已清除 ${count} 个标记`, {
+      description: t`可按 Ctrl/Cmd+Z 撤销。`,
+      action: { label: <Trans>撤销</Trans>, onAction: onUndo },
+    });
+  };
+  const requestRemoveTrack = (trackId: string) => {
+    const track = document.tracks.find((candidate) => candidate.id === trackId);
+    if (track === undefined || readOnly || track.locked || track.id === document.story_track_id) return;
+    if (track.clips.length > 0) {
+      setPendingDestructive({ kind: 'remove_track', track });
+      return;
+    }
+    onRemoveTrack(track.id);
+    toast.info(t`已删除轨道「${track.name}」`, {
+      description: t`可按 Ctrl/Cmd+Z 撤销。`,
+    });
   };
   const editTargetedRange = (mode: 'lift' | 'extract') => {
     if (!canEditRange || rangeStart === null || rangeEnd === null) return;
@@ -1834,6 +1868,27 @@ export function ProjectTimeline({
     dragScrollFrameRef.current = requestAnimationFrame(tick);
   };
 
+  useEffect(() => {
+    if (clipContextMenu === null) return undefined;
+    const close = () => setClipContextMenu(null);
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') close();
+    };
+    window.addEventListener('pointerdown', close);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('pointerdown', close);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [clipContextMenu]);
+
+  const canRazorTool = !readOnly && document.tracks.some((track) => !track.locked && track.clips.length > 0);
+  const canRippleTool = !readOnly && document.tracks.some((track) => !track.locked && track.clips.length > 0);
+  const canSlipTool = !readOnly && document.tracks.some((track) => !track.locked && track.clips.some((clip) => canSlipTimelineClip(clip, document.fps)));
+  const canRollTool = !readOnly && document.tracks.some((track) => !track.locked && rollingEditPoints(track.clips, document.fps).length > 0);
+  const canRateTool = !readOnly && document.tracks.some((track) => !track.locked && track.clips.some(canRateStretchTimelineClip));
+  const canSlideTool = !readOnly && document.tracks.some((track) => !track.locked && slideEditTriples(track.clips, document.fps).length > 0);
+
   const playheadViewportPx = timeToPx(scale, rollingPreviewTime ?? slidePreviewTime ?? playheadSeconds) - scrollLeft;
   return (
     <div ref={timelinePanelRef} className="contents">
@@ -1963,6 +2018,10 @@ export function ProjectTimeline({
         }
         if (event.key.toLowerCase() === 'y' && !event.ctrlKey && !event.metaKey && !event.altKey && !readOnly) {
           event.preventDefault();
+          if (!canSlipTool) {
+            toast.info(t`没有可滑移的未锁定媒体片段`);
+            return;
+          }
           onShuttle(0);
           setEditTool('slip');
           onPreviewClips([]);
@@ -1975,6 +2034,10 @@ export function ProjectTimeline({
         }
         if (event.key.toLowerCase() === 'b' && !event.ctrlKey && !event.metaKey && !event.altKey && !readOnly) {
           event.preventDefault();
+          if (!canRippleTool) {
+            toast.info(t`没有可波纹裁切的未锁定片段`);
+            return;
+          }
           onShuttle(0);
           setEditTool('ripple');
           onPreviewClips([]);
@@ -1987,6 +2050,10 @@ export function ProjectTimeline({
         }
         if (event.key.toLowerCase() === 'n' && !event.ctrlKey && !event.metaKey && !event.altKey && !readOnly) {
           event.preventDefault();
+          if (!canRollTool) {
+            toast.info(t`没有可滚动编辑的未锁定相邻片段`);
+            return;
+          }
           onShuttle(0);
           setEditTool('rolling');
           onPreviewClips([]);
@@ -1999,6 +2066,10 @@ export function ProjectTimeline({
         }
         if (event.key.toLowerCase() === 'r' && !event.ctrlKey && !event.metaKey && !event.altKey && !readOnly) {
           event.preventDefault();
+          if (!canRateTool) {
+            toast.info(t`没有可比率伸缩的未锁定媒体片段`);
+            return;
+          }
           onShuttle(0);
           setEditTool('rate');
           onPreviewClips([]);
@@ -2011,6 +2082,10 @@ export function ProjectTimeline({
         }
         if (event.key.toLowerCase() === 'u' && !event.ctrlKey && !event.metaKey && !event.altKey && !readOnly) {
           event.preventDefault();
+          if (!canSlideTool) {
+            toast.info(t`没有具备可编辑相邻片段的未锁定 Story 片段`);
+            return;
+          }
           onShuttle(0);
           setEditTool('slide');
           onPreviewClips([]);
@@ -2023,6 +2098,10 @@ export function ProjectTimeline({
         }
         if (event.key.toLowerCase() === 'c' && !event.ctrlKey && !event.metaKey && !event.altKey && !readOnly) {
           event.preventDefault();
+          if (!canRazorTool) {
+            toast.info(t`没有可分割的未锁定片段`);
+            return;
+          }
           onShuttle(0);
           setEditTool('razor');
           onPreviewClips([]);
@@ -2260,20 +2339,38 @@ export function ProjectTimeline({
         <Tooltip content={canAddEdit ? t`在播放头分割 (Ctrl/Cmd+K)` : addEditUnavailableReason} side="bottom" wrap wrapFocusable={!canAddEdit}>
           <button
             type="button"
-            className="flex h-[var(--h-ctl-sm)] items-center gap-1.5 rounded-sm px-2 text-xs hover:bg-neutral-100 disabled:text-neutral-300"
+            className="flex h-[var(--h-ctl-sm)] items-center gap-1.5 rounded-sm px-2 text-xs hover:bg-neutral-100 disabled:pointer-events-none disabled:text-neutral-300"
             aria-label={t`在播放头分割 (Ctrl/Cmd+K)`}
             disabled={!canAddEdit}
             onClick={addEdit}
           ><Scissors className="size-3.5" aria-hidden="true" /><Trans>分割</Trans></button>
         </Tooltip>
-        <Tooltip content={readOnly ? t`时间轴当前只读` : canUndo ? t`撤销上一次剪辑` : t`当前没有可撤销的剪辑`} side="bottom" wrap wrapFocusable={!canUndo || readOnly}>
+        <Tooltip content={readOnly ? t`时间轴当前只读` : canDelete ? t`删除所选片段 (Delete)` : t`先选中可编辑的片段`} side="bottom" wrap wrapFocusable={!canDelete || readOnly}>
           <button
             type="button"
-            className="grid size-[var(--h-ctl-sm)] place-items-center rounded-sm hover:bg-neutral-100 disabled:text-neutral-300"
+            className="flex h-[var(--h-ctl-sm)] items-center gap-1.5 rounded-sm px-2 text-xs text-fail-text hover:bg-fail-surface disabled:pointer-events-none disabled:text-neutral-300"
+            aria-label={t`删除所选片段 (Delete)`}
+            disabled={!canDelete}
+            onClick={deleteSelected}
+          ><Trash2 className="size-3.5" aria-hidden="true" /><Trans>删除</Trans></button>
+        </Tooltip>
+        <Tooltip content={readOnly ? t`时间轴当前只读` : canUndo ? t`撤销上一次剪辑 (Ctrl/Cmd+Z)` : t`当前没有可撤销的剪辑`} side="bottom" wrap wrapFocusable={!canUndo || readOnly}>
+          <button
+            type="button"
+            className="grid size-[var(--h-ctl-sm)] place-items-center rounded-sm hover:bg-neutral-100 disabled:pointer-events-none disabled:text-neutral-300"
             aria-label={t`撤销上一次剪辑`}
             disabled={!canUndo || readOnly}
             onClick={onUndo}
           ><Undo2 className="size-3.5" aria-hidden="true" /></button>
+        </Tooltip>
+        <Tooltip content={readOnly ? t`时间轴当前只读` : canRedo ? t`重做上一次剪辑 (Ctrl/Cmd+Shift+Z)` : t`当前没有可重做的剪辑`} side="bottom" wrap wrapFocusable={!canRedo || readOnly}>
+          <button
+            type="button"
+            className="grid size-[var(--h-ctl-sm)] place-items-center rounded-sm hover:bg-neutral-100 disabled:pointer-events-none disabled:text-neutral-300"
+            aria-label={t`重做上一次剪辑`}
+            disabled={!canRedo || readOnly}
+            onClick={onRedo}
+          ><Redo2 className="size-3.5" aria-hidden="true" /></button>
         </Tooltip>
         <Tooltip content={snapEnabled ? t`吸附已开启 (S)` : t`吸附已关闭 (S)`} side="bottom">
           <button
@@ -2353,28 +2450,28 @@ export function ProjectTimeline({
             ]}
           />
           {captions.length === 0 ? null : <span className="flex h-[var(--h-ctl-sm)] items-center overflow-hidden rounded-sm border border-divider">
-            <Tooltip content={t`上一个字幕`} side="bottom">
+            <Tooltip content={t`上一个字幕`} side="bottom" wrap wrapFocusable={adjacentCaptionClip(captions, playheadSeconds, -1) === null}>
               <button
                 type="button"
-                className="grid size-[var(--h-ctl-sm)] place-items-center hover:bg-neutral-100 disabled:text-neutral-300"
+                className="grid size-[var(--h-ctl-sm)] place-items-center hover:bg-neutral-100 disabled:pointer-events-none disabled:text-neutral-300"
                 aria-label={t`上一个字幕`}
                 disabled={adjacentCaptionClip(captions, playheadSeconds, -1) === null}
                 onClick={() => navigateCaption(-1)}
               ><ChevronLeft className="size-3.5" aria-hidden="true" /></button>
             </Tooltip>
-            <Tooltip content={t`下一个字幕`} side="bottom">
+            <Tooltip content={t`下一个字幕`} side="bottom" wrap wrapFocusable={adjacentCaptionClip(captions, playheadSeconds, 1) === null}>
               <button
                 type="button"
-                className="grid size-[var(--h-ctl-sm)] place-items-center border-l border-divider hover:bg-neutral-100 disabled:text-neutral-300"
+                className="grid size-[var(--h-ctl-sm)] place-items-center border-l border-divider hover:bg-neutral-100 disabled:pointer-events-none disabled:text-neutral-300"
                 aria-label={t`下一个字幕`}
                 disabled={adjacentCaptionClip(captions, playheadSeconds, 1) === null}
                 onClick={() => navigateCaption(1)}
               ><ChevronRight className="size-3.5" aria-hidden="true" /></button>
             </Tooltip>
-            <Tooltip content={nativeShell.available ? t`导出 SRT 字幕` : t`需要桌面应用才能导出 SRT`} side="bottom">
+            <Tooltip content={nativeShell.available ? t`导出 SRT 字幕` : t`需要桌面应用才能导出 SRT`} side="bottom" wrap wrapFocusable={captions.length === 0 || !nativeShell.available}>
               <button
                 type="button"
-                className="grid size-[var(--h-ctl-sm)] place-items-center border-l border-divider hover:bg-neutral-100 disabled:text-neutral-300"
+                className="grid size-[var(--h-ctl-sm)] place-items-center border-l border-divider hover:bg-neutral-100 disabled:pointer-events-none disabled:text-neutral-300"
                 aria-label={t`导出 SRT 字幕`}
                 disabled={captions.length === 0 || !nativeShell.available}
                 onClick={exportCaptions}
@@ -2427,7 +2524,7 @@ export function ProjectTimeline({
               { id: 'paste-insert', label: t`在播放头插入粘贴`, disabled: !canPaste, onSelect: () => pasteClipboard('insert') },
               { id: 'paste-transition', label: t`粘贴转场到所选剪辑点`, disabled: !canPasteTransition, onSelect: pasteSelectedTransition },
               { id: 'paste-attributes', label: t`选择性粘贴属性`, disabled: !canPasteAttributes, onSelect: () => setPasteAttributesOpen(true) },
-              { id: 'delete', label: t`删除所选片段并闭合间隙`, disabled: !canDelete, onSelect: deleteSelected },
+              { id: 'delete', label: t`删除所选片段并闭合间隙`, tone: 'destructive', separatorBefore: true, disabled: !canDelete, onSelect: deleteSelected },
               { id: 'close-gap', label: t`波纹删除所选间隙`, disabled: !canCloseSelectedGap, onSelect: closeSelectedGap },
               { id: 'close-all-gaps', label: t`关闭目标轨全部间隙`, disabled: !canCloseAllGaps, onSelect: closeAllTargetGaps },
               { id: 'undo', label: t`撤销上一次剪辑`, disabled: !canUndo || readOnly, onSelect: onUndo },
@@ -2452,8 +2549,8 @@ export function ProjectTimeline({
               { id: 'previous', label: t`上一个标记`, disabled: adjacentMarker(document.markers, playheadSeconds, -1, document.fps) === null, onSelect: () => navigateMarker(-1) },
               { id: 'next', label: t`下一个标记`, disabled: adjacentMarker(document.markers, playheadSeconds, 1, document.fps) === null, onSelect: () => navigateMarker(1) },
               { id: 'edit', label: t`编辑所选标记`, disabled: selectedMarker === null, onSelect: editSelectedMarker },
-              { id: 'delete', label: t`删除所选标记`, disabled: readOnly || selectedMarker === null, onSelect: deleteSelectedMarker },
-              { id: 'clear', label: t`清除全部标记`, disabled: readOnly || document.markers.length === 0, onSelect: clearMarkers },
+              { id: 'delete', label: t`删除所选标记`, tone: 'destructive', separatorBefore: true, disabled: readOnly || selectedMarker === null, onSelect: deleteSelectedMarker },
+              { id: 'clear', label: t`清除全部标记`, tone: 'destructive', disabled: readOnly || document.markers.length === 0, onSelect: clearMarkers },
               {
                 id: 'ripple-sequence-markers',
                 label: `${document.settings.ripple_sequence_markers ? '✓ ' : ''}${t`波纹移动序列标记`}`,
@@ -2514,8 +2611,10 @@ export function ProjectTimeline({
               {
                 id: 'clear-render-previews',
                 label: t`删除预览文件`,
+                tone: 'destructive',
+                separatorBefore: true,
                 disabled: readOnly || renderPreviewPending || renderPreviews.length === 0,
-                onSelect: () => onClearRenderPreviews?.(),
+                onSelect: () => setPendingDestructive({ kind: 'clear_render_previews', count: renderPreviews.length }),
               },
             ]}
           />
@@ -2567,12 +2666,12 @@ export function ProjectTimeline({
 
       <TimelineToolStrip
         editTool={editTool}
-        canRazorTool={!readOnly && document.tracks.some((track) => !track.locked && track.clips.length > 0)}
-        canRippleTool={!readOnly && document.tracks.some((track) => !track.locked && track.clips.length > 0)}
-        canSlipTool={!readOnly && document.tracks.some((track) => !track.locked && track.clips.some((clip) => canSlipTimelineClip(clip, document.fps)))}
-        canRollTool={!readOnly && document.tracks.some((track) => !track.locked && rollingEditPoints(track.clips, document.fps).length > 0)}
-        canRateTool={!readOnly && document.tracks.some((track) => !track.locked && track.clips.some(canRateStretchTimelineClip))}
-        canSlideTool={!readOnly && document.tracks.some((track) => !track.locked && slideEditTriples(track.clips, document.fps).length > 0)}
+        canRazorTool={canRazorTool}
+        canRippleTool={canRippleTool}
+        canSlipTool={canSlipTool}
+        canRollTool={canRollTool}
+        canRateTool={canRateTool}
+        canSlideTool={canSlideTool}
         onChangeTool={(tool) => {
           if (trimModeEdit !== null) exitTrimMode();
           if (tool === 'slip') onShuttle(0);
@@ -2684,6 +2783,16 @@ export function ProjectTimeline({
           role="group"
           aria-label={t`时间轴轨道网格`}
           style={{ minWidth: `calc(var(--w-track-head) + ${contentWidth}px)`, gridTemplateRows: rowTemplate }}
+          onContextMenu={(event) => {
+            if (!(event.target instanceof Element)) return;
+            const clipElement = event.target.closest<HTMLElement>('[data-timeline-clip-id]');
+            const clipId = clipElement?.dataset.timelineClipId;
+            if (clipId === undefined) return;
+            event.preventDefault();
+            event.stopPropagation();
+            if (!selectedClipIdSet.has(clipId)) onSelectClip(clipId, false, false);
+            setClipContextMenu({ clipId, x: event.clientX, y: event.clientY });
+          }}
           onPointerDownCapture={(event) => {
             if (event.button !== 0) return;
             const viewport = viewportRef.current;
@@ -2838,7 +2947,7 @@ export function ProjectTimeline({
               onReplaceClip={onReplaceClip}
               onReplaceTrack={onReplaceTrack}
               onReplaceTrackClips={onReplaceTrackClips}
-              onRemoveTrack={onRemoveTrack}
+              onRemoveTrack={requestRemoveTrack}
               storyTrackId={document.story_track_id}
               changeByClipId={changeByClipId}
               ghostChanges={ghostChanges}
@@ -3023,6 +3132,18 @@ export function ProjectTimeline({
               <ZoomIn className="size-3.5" aria-hidden="true" />
               <Trans>缩放所选</Trans>
             </button>
+            <Tooltip content={readOnly ? t`时间轴当前只读` : canDelete ? t`删除所选片段 (Delete)` : t`所选片段位于锁定轨道`} side="top" wrap wrapFocusable={!canDelete}>
+              <button
+                type="button"
+                className="flex h-[var(--h-ctl-sm)] flex-none items-center gap-1 rounded-sm px-2 text-xs text-fail-text hover:bg-fail-surface disabled:pointer-events-none disabled:text-neutral-300"
+                aria-label={t`删除所选片段`}
+                disabled={!canDelete}
+                onClick={deleteSelected}
+              >
+                <Trash2 className="size-3.5" aria-hidden="true" />
+                <Trans>删除</Trans>
+              </button>
+            </Tooltip>
           </div>
         )}
         <TimelineZoomNavigator
@@ -3166,6 +3287,122 @@ export function ProjectTimeline({
           </div>
         )}
       </Drawer>
+      {clipContextMenu === null ? null : (
+        <div
+          role="menu"
+          aria-label={t`片段右键菜单`}
+          className="fixed z-[55] flex min-w-44 flex-col rounded-md border border-divider bg-bg py-1 shadow-[var(--shadow-md)]"
+          style={{
+            left: Math.min(clipContextMenu.x, Math.max(8, (globalThis.innerWidth || 1024) - 200)),
+            top: Math.min(clipContextMenu.y, Math.max(8, (globalThis.innerHeight || 768) - 260)),
+          }}
+          onPointerDown={(event) => event.stopPropagation()}
+        >
+          <button
+            type="button"
+            role="menuitem"
+            className="flex h-[var(--h-row-compact)] w-full items-center px-3 text-left text-sm text-text hover:bg-accent-100"
+            onClick={() => {
+              const targetId = clipContextMenu.clipId;
+              setClipContextMenu(null);
+              onInspectClip(targetId);
+            }}
+          >
+            <Trans>查看片段详情</Trans>
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            disabled={!canAddEdit}
+            className="flex h-[var(--h-row-compact)] w-full items-center px-3 text-left text-sm text-text hover:bg-accent-100 disabled:cursor-not-allowed disabled:opacity-45"
+            onClick={() => {
+              setClipContextMenu(null);
+              addEdit();
+            }}
+          >
+            <Trans>在播放头分割</Trans>
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            disabled={!canCopy}
+            className="flex h-[var(--h-row-compact)] w-full items-center px-3 text-left text-sm text-text hover:bg-accent-100 disabled:cursor-not-allowed disabled:opacity-45"
+            onClick={() => {
+              setClipContextMenu(null);
+              copySelected();
+            }}
+          >
+            <Trans>复制片段</Trans>
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            disabled={!canDuplicate}
+            className="flex h-[var(--h-row-compact)] w-full items-center px-3 text-left text-sm text-text hover:bg-accent-100 disabled:cursor-not-allowed disabled:opacity-45"
+            onClick={() => {
+              setClipContextMenu(null);
+              duplicateSelected();
+            }}
+          >
+            <Trans>在播放头复制</Trans>
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            disabled={!canToggleClipEnabled}
+            className="flex h-[var(--h-row-compact)] w-full items-center px-3 text-left text-sm text-text hover:bg-accent-100 disabled:cursor-not-allowed disabled:opacity-45"
+            onClick={() => {
+              setClipContextMenu(null);
+              toggleSelectedClipEnabled();
+            }}
+          >
+            {selectedClips.some((clip) => !clip.placement.enabled) ? <Trans>启用片段</Trans> : <Trans>禁用片段</Trans>}
+          </button>
+          <div role="separator" className="my-1 h-px bg-divider" />
+          <button
+            type="button"
+            role="menuitem"
+            disabled={!canDelete}
+            className="flex h-[var(--h-row-compact)] w-full items-center px-3 text-left text-sm text-fail-text hover:bg-fail-surface disabled:cursor-not-allowed disabled:opacity-45"
+            onClick={() => {
+              setClipContextMenu(null);
+              deleteSelected();
+            }}
+          >
+            <Trans>删除所选片段</Trans>
+          </button>
+        </div>
+      )}
+      <Dialog
+        open={pendingDestructive !== null}
+        tone="destructive"
+        title={pendingDestructive?.kind === 'remove_track'
+          ? <Trans>删除轨道「{pendingDestructive.track.name}」？</Trans>
+          : <Trans>删除已渲染预览文件？</Trans>}
+        confirmLabel={pendingDestructive?.kind === 'remove_track' ? <Trans>删除轨道</Trans> : <Trans>删除预览文件</Trans>}
+        onConfirm={() => {
+          if (pendingDestructive === null) return;
+          const action = pendingDestructive;
+          setPendingDestructive(null);
+          if (action.kind === 'remove_track') {
+            onRemoveTrack(action.track.id);
+            toast.info(t`已删除轨道「${action.track.name}」`, {
+              description: t`可按 Ctrl/Cmd+Z 撤销。`,
+            });
+          } else {
+            onClearRenderPreviews?.();
+          }
+        }}
+        onClose={() => setPendingDestructive(null)}
+      >
+        <p>
+          {pendingDestructive?.kind === 'remove_track' ? (
+            <Trans>轨道内包含 {pendingDestructive.track.clips.length} 个片段，会随轨道一起移除。删除后可按 Ctrl/Cmd+Z 撤销。</Trans>
+          ) : (
+            <Trans>将删除 {pendingDestructive?.count ?? 0} 个时间轴预览缓存文件以释放空间，不影响原始素材和已导出成片。</Trans>
+          )}
+        </p>
+      </Dialog>
       <Drawer
         open={markerDraft !== null}
         title={<Trans>编辑标记</Trans>}
@@ -5922,17 +6159,17 @@ function TimelineTrackAudioControls({ track, timelineTimeSeconds, fps, property,
           onClick={() => onPropertyChange(property === 'volume' ? 'pan' : 'volume')}
         >{property === 'volume' ? 'V' : 'P'}</button>
       </Tooltip>
-      <Tooltip content={property === 'volume' ? t`降低轨道音量` : t`向左调整声像`} side="top">
-        <button type="button" className="grid size-5 place-items-center rounded-sm hover:bg-neutral-100" disabled={readOnly} onClick={() => adjust(-1)}>−</button>
+      <Tooltip content={property === 'volume' ? t`降低轨道音量` : t`向左调整声像`} side="top" wrap wrapFocusable={readOnly}>
+        <button type="button" className="grid size-5 place-items-center rounded-sm hover:bg-neutral-100 disabled:pointer-events-none disabled:text-neutral-300" disabled={readOnly} onClick={() => adjust(-1)}>−</button>
       </Tooltip>
       <span className="w-9 whitespace-nowrap text-center font-mono text-xs text-text" aria-label={t`当前轨道自动化值 ${label}`}>{property === 'volume' ? linearGainToDb(value).toFixed(1) : label}</span>
-      <Tooltip content={property === 'volume' ? t`提高轨道音量` : t`向右调整声像`} side="top">
-        <button type="button" className="grid size-5 place-items-center rounded-sm hover:bg-neutral-100" disabled={readOnly} onClick={() => adjust(1)}>+</button>
+      <Tooltip content={property === 'volume' ? t`提高轨道音量` : t`向右调整声像`} side="top" wrap wrapFocusable={readOnly}>
+        <button type="button" className="grid size-5 place-items-center rounded-sm hover:bg-neutral-100 disabled:pointer-events-none disabled:text-neutral-300" disabled={readOnly} onClick={() => adjust(1)}>+</button>
       </Tooltip>
-      <Tooltip content={current === null ? t`在播放头添加轨道关键帧` : t`删除播放头的轨道关键帧`} side="top">
+      <Tooltip content={current === null ? t`在播放头添加轨道关键帧` : t`删除播放头的轨道关键帧`} side="top" wrap wrapFocusable={readOnly}>
         <button
           type="button"
-          className={cn('grid size-5 place-items-center rounded-sm hover:bg-neutral-100', current !== null && 'text-accent-700')}
+          className={cn('grid size-5 place-items-center rounded-sm hover:bg-neutral-100 disabled:pointer-events-none disabled:text-neutral-300', current !== null && 'text-accent-700')}
           aria-label={current === null ? t`添加轨道关键帧` : t`删除轨道关键帧`}
           disabled={readOnly}
           onClick={() => onReplaceTrack(current === null
@@ -6142,10 +6379,10 @@ function TimelineTrackHead({ icon, targetLabel = '', label, controls, track, rea
           }}
         />
       ) : renamable && track !== undefined ? (
-        <Tooltip content={readOnly || track.locked ? t`轨道当前只读` : t`双击、Enter 或 F2 重命名轨道`} side="top">
+        <Tooltip content={readOnly || track.locked ? t`轨道当前只读` : t`双击、Enter 或 F2 重命名轨道`} side="top" wrap wrapFocusable={readOnly || track.locked} wrapClassName="min-w-0 flex-1">
           <button
             type="button"
-            className="min-w-0 flex-1 truncate text-left outline-none focus-visible:ring-1 focus-visible:ring-accent-500"
+            className="w-full min-w-0 truncate text-left outline-none focus-visible:ring-1 focus-visible:ring-accent-500 disabled:pointer-events-none"
             aria-label={t`重命名轨道 ${track.name}`}
             disabled={readOnly || track.locked}
             onDoubleClick={() => setNameDraft(track.name)}
@@ -6196,10 +6433,10 @@ function TimelineTrackHead({ icon, targetLabel = '', label, controls, track, rea
             </button>
           )}
           {controls !== 'audio' ? null : (
-            <Tooltip content={track.solo ? t`关闭 Solo` : t`Solo：只监听所有已 Solo 的音频轨`} side="top">
+            <Tooltip content={track.solo ? t`关闭 Solo` : t`Solo：只监听所有已 Solo 的音频轨`} side="top" wrap wrapFocusable={readOnly}>
               <button
                 type="button"
-                className={cn('grid size-5 place-items-center rounded-sm font-mono text-xs hover:bg-neutral-100', track.solo && 'bg-accent-100 text-accent-700')}
+                className={cn('grid size-5 place-items-center rounded-sm font-mono text-xs hover:bg-neutral-100 disabled:pointer-events-none disabled:text-neutral-300', track.solo && 'bg-accent-100 text-accent-700')}
                 aria-label={t`切换 Solo ${track.name}`}
                 aria-pressed={track.solo}
                 disabled={readOnly}
@@ -6226,7 +6463,7 @@ function TimelineTrackHead({ icon, targetLabel = '', label, controls, track, rea
               items={[
                 { id: 'move-up', label: t`上移轨道`, disabled: readOnly || track.locked || !canMoveUp, onSelect: () => onMoveTrack?.(track.id, -1) },
                 { id: 'move-down', label: t`下移轨道`, disabled: readOnly || track.locked || !canMoveDown, onSelect: () => onMoveTrack?.(track.id, 1) },
-                { id: 'delete', label: t`删除轨道`, disabled: readOnly || track.locked, onSelect: () => onRemoveTrack?.(track.id) },
+                { id: 'delete', label: t`删除轨道`, tone: 'destructive', separatorBefore: true, disabled: readOnly || track.locked, onSelect: () => onRemoveTrack?.(track.id) },
               ]}
             />
           ) : null}

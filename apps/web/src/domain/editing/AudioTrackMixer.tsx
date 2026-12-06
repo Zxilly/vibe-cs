@@ -1,6 +1,6 @@
 import { t } from '@lingui/core/macro';
 import { Trans } from '@lingui/react/macro';
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 
 import { useAssetWaveform } from '../../data/mediaAssets';
 import { Tooltip } from '../../design/feedback';
@@ -52,7 +52,7 @@ export function AudioTrackMixer({ tracks, storyTrackId, timelineTimeSeconds, dur
             fps={fps}
             playing={playing}
             readOnly={readOnly}
-            mode={modes[track.id] ?? 'read'}
+            mode={modes[track.id] ?? (track.keyframes.length > 0 ? 'read' : 'off')}
             onModeChange={(mode) => setModes((current) => ({ ...current, [track.id]: mode }))}
             onReplaceTrack={onReplaceTrack}
           />
@@ -82,9 +82,13 @@ function AudioMixerStrip({ track, timelineTimeSeconds, durationSeconds, fps, pla
   const mediaDuration = clip?.material.kind === 'planned' ? 0 : clip?.material.media_duration_seconds ?? 0;
   const peaks = waveform.data?.waveform ?? [];
   const peakIndex = peaks.length === 0 || mediaDuration <= 0 ? 0 : Math.min(peaks.length - 1, Math.floor(sourceTime / mediaDuration * peaks.length));
+  const [draft, setDraft] = useState<Partial<Record<TrackAudioProperty, number>>>({});
+  const draftRef = useRef<Partial<Record<TrackAudioProperty, number>>>({});
   const volume = mode === 'off' ? track.volume : evaluateTrackAudioProperty(track, 'volume', timelineTimeSeconds);
   const pan = mode === 'off' ? track.pan : evaluateTrackAudioProperty(track, 'pan', timelineTimeSeconds);
-  const peak = playing && !track.muted ? Math.min(1, Math.max(0, peaks[peakIndex] ?? 0) * Math.min(1, volume)) : 0;
+  const displayedVolume = draft.volume ?? volume;
+  const displayedPan = draft.pan ?? pan;
+  const peak = playing && !track.muted ? Math.min(1, Math.max(0, peaks[peakIndex] ?? 0) * Math.min(1, displayedVolume)) : 0;
   const replaceProperty = (property: TrackAudioProperty, value: number) => onReplaceTrack(applyMixerAutomation(
     track,
     mode,
@@ -95,15 +99,38 @@ function AudioMixerStrip({ track, timelineTimeSeconds, durationSeconds, fps, pla
     fps,
     () => globalThis.crypto.randomUUID(),
   ));
-  const faderDisabledReason = readOnly
+  const updateDraft = (property: TrackAudioProperty, value: number) => {
+    draftRef.current = { ...draftRef.current, [property]: value };
+    setDraft(draftRef.current);
+  };
+  const commitDraft = (property: TrackAudioProperty) => {
+    const pending = draftRef.current[property];
+    if (pending === undefined) return;
+    const next = { ...draftRef.current };
+    delete next[property];
+    draftRef.current = next;
+    setDraft(next);
+    replaceProperty(property, pending);
+  };
+  const stripReadOnly = readOnly || track.locked;
+  const stripDisabledReason = readOnly
     ? t`Agent 正在编辑，完成后才能调整`
-    : mode === 'read'
-      ? t`「读取」模式只回放自动化；切到「关」或「写入」后才能手动调整`
+    : track.locked
+      ? t`轨道已锁定，解锁后才能调整`
       : undefined;
+  const faderDisabledReason = stripDisabledReason
+    ?? (mode === 'read'
+      ? t`「读取」模式只回放自动化；切到「关」或「写入」后才能手动调整`
+      : undefined);
   return (
     <div className="grid w-28 flex-none grid-rows-[auto_auto_1fr_auto_auto] gap-2 border-r border-divider px-2 pb-2 last:border-r-0" aria-label={t`混音轨 ${track.name}`}>
       <strong className="truncate text-center text-xs">{track.name}</strong>
-      <NativeSelect aria-label={t`自动化模式 ${track.name}`} value={mode} onChange={(event) => onModeChange(event.currentTarget.value as MixerAutomationMode)}>
+      <NativeSelect
+        aria-label={t`自动化模式 ${track.name}`}
+        disabled={stripReadOnly}
+        value={mode}
+        onChange={(event) => onModeChange(event.currentTarget.value as MixerAutomationMode)}
+      >
         {AUTOMATION_MODES.map((option) => <option key={option} value={option}>{automationModeLabel(option)}</option>)}
       </NativeSelect>
       <div className="grid min-h-0 grid-cols-[1fr_10px] gap-2">
@@ -113,11 +140,14 @@ function AudioMixerStrip({ track, timelineTimeSeconds, durationSeconds, fps, pla
             min={0}
             max={4}
             step={0.01}
-            value={volume}
+            value={displayedVolume}
             disabled={faderDisabledReason !== undefined}
             aria-label={t`轨道音量 ${track.name}`}
-            className="m-auto h-full [direction:rtl] [writing-mode:vertical-lr] disabled:opacity-45"
-            onChange={(event) => replaceProperty('volume', event.currentTarget.valueAsNumber)}
+            className="m-auto h-full [direction:rtl] [writing-mode:vertical-lr] disabled:pointer-events-none disabled:opacity-45"
+            onChange={(event) => updateDraft('volume', event.currentTarget.valueAsNumber)}
+            onPointerUp={() => commitDraft('volume')}
+            onKeyUp={() => commitDraft('volume')}
+            onBlur={() => commitDraft('volume')}
           />
         </Tooltip>
         <div className="relative min-h-0 overflow-hidden bg-neutral-200" aria-label={t`峰值 ${track.name} ${Math.round(peak * 100)}%`} role="meter" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(peak * 100)}>
@@ -125,11 +155,40 @@ function AudioMixerStrip({ track, timelineTimeSeconds, durationSeconds, fps, pla
         </div>
       </div>
       <Tooltip content={faderDisabledReason} wrap wrapFocusable={faderDisabledReason !== undefined} wrapClassName="grid">
-        <input type="range" min={-1} max={1} step={0.01} value={pan} disabled={faderDisabledReason !== undefined} aria-label={t`轨道声像 ${track.name}`} className="disabled:opacity-45" onChange={(event) => replaceProperty('pan', event.currentTarget.valueAsNumber)} />
+        <input
+          type="range"
+          min={-1}
+          max={1}
+          step={0.01}
+          value={displayedPan}
+          disabled={faderDisabledReason !== undefined}
+          aria-label={t`轨道声像 ${track.name}`}
+          className="disabled:pointer-events-none disabled:opacity-45"
+          onChange={(event) => updateDraft('pan', event.currentTarget.valueAsNumber)}
+          onPointerUp={() => commitDraft('pan')}
+          onKeyUp={() => commitDraft('pan')}
+          onBlur={() => commitDraft('pan')}
+        />
       </Tooltip>
       <div className="grid grid-cols-2 gap-1">
-        <Button size="sm" variant={track.muted ? 'primary' : 'ghost'} aria-label={t`静音 ${track.name}`} aria-pressed={track.muted} disabled={readOnly} onClick={() => onReplaceTrack({ ...track, muted: !track.muted })}>M</Button>
-        <Button size="sm" variant={track.solo ? 'primary' : 'ghost'} aria-label={t`独奏 ${track.name}`} aria-pressed={track.solo} disabled={readOnly} onClick={() => onReplaceTrack({ ...track, solo: !track.solo })}>S</Button>
+        <Button
+          size="sm"
+          variant={track.muted ? 'primary' : 'ghost'}
+          aria-label={t`静音 ${track.name}`}
+          aria-pressed={track.muted}
+          disabled={stripReadOnly}
+          disabledReason={stripDisabledReason}
+          onClick={() => onReplaceTrack({ ...track, muted: !track.muted })}
+        >M</Button>
+        <Button
+          size="sm"
+          variant={track.solo ? 'primary' : 'ghost'}
+          aria-label={t`独奏 ${track.name}`}
+          aria-pressed={track.solo}
+          disabled={stripReadOnly}
+          disabledReason={stripDisabledReason}
+          onClick={() => onReplaceTrack({ ...track, solo: !track.solo })}
+        >S</Button>
       </div>
       <span className={cn('text-center text-xs', peak >= 0.95 ? 'text-fail-text' : 'text-neutral-500')}><Trans>峰值</Trans> <span className="font-mono">{Math.round(peak * 100)}%</span></span>
     </div>

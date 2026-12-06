@@ -26,11 +26,14 @@
  * button that reruns nothing.
  */
 
+import { t } from '@lingui/core/macro';
 import { Trans } from '@lingui/react/macro';
 import type { ReactNode } from 'react';
 import { useHref, useNavigate } from 'react-router-dom';
 
+import { dataErrorMessage } from '../../data/errors';
 import { useCancelTask, useRetryTask } from '../../data/tasks';
+import { toast } from '../../design/feedback';
 import type { TaskLink, TaskSummary } from '.';
 import type { ActivityAction, ActivityStateFilter } from '../../shared/desktop/dto';
 import type { ActivityItem } from '../../shared/desktop/viewModels';
@@ -71,9 +74,11 @@ export interface TaskCardBindings {
   readonly summary: TaskSummary;
   readonly links: readonly TaskLink[];
   /** 「取消」, present only when the returned record offers it. */
-  readonly onCancel: (() => void) | undefined;
+  readonly onCancel: (() => Promise<void>) | undefined;
   /** The cancel request for *this* record is still in flight. */
   readonly cancelPending: boolean;
+  /** The retry request for *this* record is still in flight. */
+  readonly retryPending: boolean;
   /** Present only when the returned record offers a supported retry action. */
   readonly restart:
     | {
@@ -121,22 +126,32 @@ export function useTaskActions({ now }: TaskActionsOptions = {}) {
     const restartable = jobId !== null && retryAction !== null
       && (retryAction !== 'retry_recording' || project !== null);
 
+    const retryPending = retry.isPending && retry.variables.jobId === jobId;
+
     const run = (): void => {
-      if (jobId === null || retryAction === null) return;
+      if (jobId === null || retryAction === null || retryPending) return;
       if (retryAction === 'retry_recording') {
         if (project !== null) void navigate(project);
         return;
       }
-      retry.mutate({
-        kind: item.kind,
-        jobId,
-        ...(item.context_id === null ? {} : { contextId: item.context_id }),
-      });
+      retry.mutate(
+        {
+          kind: item.kind,
+          jobId,
+          ...(item.context_id === null ? {} : { contextId: item.context_id }),
+        },
+        {
+          onSuccess: () => toast.success(t`已重新发起任务`),
+          onError: (error) => toast.error(t`重新发起任务失败`, {
+            description: dataErrorMessage(error) ?? t`请稍后重试。`,
+          }),
+        },
+      );
     };
 
     const summary = toTaskSummary(item, {
       ...(now === undefined ? {} : { now }),
-      recovery: recoveryFor({ item, project, restartable, run, navigate }),
+      recovery: recoveryFor({ item, project, restartable, retryPending, run, navigate }),
       ...(status === 'cancelled' && restartable ? { note: <Trans>可重新发起</Trans> } : {}),
     });
 
@@ -145,9 +160,18 @@ export function useTaskActions({ now }: TaskActionsOptions = {}) {
       links: linksFor(item, project, restartable && status === 'failed', routeHref),
       onCancel:
         cancellable && jobId !== null
-          ? () => cancel.mutate({ kind: item.kind, jobId })
+          ? () => cancel.mutateAsync(
+              { kind: item.kind, jobId },
+              {
+                onSuccess: () => toast.info(t`已发送取消请求`),
+                onError: (error) => toast.error(t`没能取消任务`, {
+                  description: dataErrorMessage(error) ?? t`请稍后重试。`,
+                }),
+              },
+            )
           : undefined,
       cancelPending: cancel.isPending && cancel.variables.jobId === jobId,
+      retryPending,
       restart:
         restartable
           ? {
@@ -171,15 +195,17 @@ interface RecoveryInput {
   readonly item: ActivityItem;
   readonly project: string | null;
   readonly restartable: boolean;
+  readonly retryPending: boolean;
   readonly run: () => void;
   readonly navigate: (to: string) => void | Promise<void>;
 }
 
-function recoveryFor({ item, project, restartable, run, navigate }: RecoveryInput) {
+function recoveryFor({ item, project, restartable, retryPending, run, navigate }: RecoveryInput) {
   if (restartable) {
     return {
       label: item.kind === 'recording' ? <Trans>在作品中重新录制</Trans> : <Trans>重试</Trans>,
       onAction: run,
+      ...(retryPending ? { disabled: true } : {}),
     };
   }
 

@@ -144,10 +144,13 @@ export function OutputCard({ output, project, showMediaColumn = true, onReveal, 
               triggerClassName="rounded-md"
               items={[
                 { id: 'details', label: t`查看详情`, onSelect: openDetails },
-                { id: 'delete', label: <span className={cn(removesFile && 'text-fail-text')}>{removeLabel}</span>, onSelect: () => onDelete(output) },
+                { id: 'delete', label: removeLabel, tone: removesFile ? 'destructive' : 'default', separatorBefore: true, onSelect: () => onDelete(output) },
               ]}
             />
-          </> : <Button variant="secondary" size="sm" onClick={() => onDelete(output)}>{removeLabel}</Button>}
+          </> : <>
+            <Button variant="ghost" size="sm" onClick={openDetails}><Trans>查看详情</Trans></Button>
+            <Button variant="secondary" size="sm" onClick={() => onDelete(output)}>{removeLabel}</Button>
+          </>}
         </div>
       </Blueprint>
       <Drawer open={detailsOpen} title={title} description={version === null ? undefined : t`第 ${version} 版`} width="wide" onClose={() => setDetailsOpen(false)}>
@@ -160,12 +163,30 @@ export function OutputCard({ output, project, showMediaColumn = true, onReveal, 
             <dt className="text-neutral-600"><Trans>文件参数</Trans></dt><dd>{facts.join(' · ') || t`参数不可读取`}</dd>
             <dt className="text-neutral-600"><Trans>文件类型</Trans></dt><dd>{output.managed ? <Trans>受管文件</Trans> : <Trans>外部文件</Trans>}</dd>
             <dt className="text-neutral-600"><Trans>完整路径</Trans></dt><dd className="break-all font-mono text-xs">{shownPath}</dd>
+            {output.project_id === null ? null : (
+              <>
+                <dt className="text-neutral-600"><Trans>所属作品</Trans></dt>
+                <dd>
+                  <RouteLink to={`/projects/${encodeURIComponent(output.project_id)}`} size="sm">
+                    {project?.name ?? <Trans>打开作品</Trans>}
+                  </RouteLink>
+                </dd>
+              </>
+            )}
             {sourceTaskId === null ? null : <><dt className="text-neutral-600"><Trans>来源任务</Trans></dt><dd><RouteLink to={`/tasks/${encodeURIComponent(sourceTaskId)}`} size="sm"><Trans>查看任务</Trans></RouteLink></dd></>}
           </dl>
           {usable ? null : <p className="text-base text-neutral-700"><Trans>文件已不在原位，记录仍然保留。</Trans></p>}
-          <div className="flex flex-wrap gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             {usable ? <Button size="sm" variant="secondary" onClick={() => onReveal(output)}><Trans>打开所在文件夹</Trans></Button> : null}
             <Button size="sm" variant="secondary" onClick={() => void copyPath()}><Trans>复制完整路径</Trans></Button>
+            <Button
+              size="sm"
+              variant={removesFile ? 'danger' : 'secondary'}
+              className="ml-auto"
+              onClick={() => onDelete(output)}
+            >
+              {removeLabel}
+            </Button>
           </div>
           {copyNotice === null ? null : <p role="status" className="text-base text-neutral-700">{copyNotice}</p>}
         </div>

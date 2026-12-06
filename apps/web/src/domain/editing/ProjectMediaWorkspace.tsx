@@ -24,8 +24,8 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { mediaAssetStreamPath, mediaAssetThumbnailPath } from '../../data/mediaAssets';
 import { useNativeShell } from '../../data/nativeShell';
 import { Empty, Skeleton } from '../../design/data';
-import { OverflowMenu } from '../../design/layout';
-import { Dialog, Drawer, Tooltip } from '../../design/feedback';
+import { OverflowMenu, type OverflowMenuItem } from '../../design/layout';
+import { Alert, Dialog, Drawer, Tooltip } from '../../design/feedback';
 import { Button, Checkbox, Input, NativeSelect, Seg, cn } from '../../design/primitives';
 import type { EditorMarker, MediaAsset, MulticamSyncMethod, TimelineClip, TimelineClipMaterializationState, TimelineTrack } from '../../shared/desktop/dto';
 import { DEFAULT_TIMELINE_MARKER_COLOR, formatTimecode } from '../../design/timeline';
@@ -69,7 +69,7 @@ export interface ProjectMediaWorkspaceProps {
   readonly canReplace: (asset: MediaAsset, sourceRange: ProjectSourceRange) => boolean;
   readonly onReplace: (asset: MediaAsset, sourceRange: ProjectSourceRange) => void;
   readonly onRelink: (asset: MediaAsset) => void;
-  readonly onDelete: (asset: MediaAsset) => void;
+  readonly onDelete: (asset: MediaAsset) => void | Promise<unknown>;
   readonly onReplaceAssetMarkers: (asset: MediaAsset, markers: readonly EditorMarker[]) => void;
   readonly proxiesEnabled: boolean;
   readonly generatingProxyAssetId: string | null;
@@ -172,6 +172,8 @@ export function ProjectMediaWorkspace({
   const [sourceRanges, setSourceRanges] = useState<Readonly<Record<string, ProjectSourceRange>>>({});
   const [sourcePatches, setSourcePatches] = useState<Readonly<Record<string, ProjectSourcePatch>>>({});
   const [deleteCandidate, setDeleteCandidate] = useState<MediaAsset | null>(null);
+  const [deleteSubmitting, setDeleteSubmitting] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
   const [automateOpen, setAutomateOpen] = useState(false);
   const [automateSelection, setAutomateSelection] = useState<readonly string[]>([]);
   const [automateOrdering, setAutomateOrdering] = useState<'project' | 'selection'>('project');
@@ -269,18 +271,173 @@ export function ProjectMediaWorkspace({
     if (selected === null) return;
     setSourcePatches((current) => ({ ...current, [selected.key]: sourcePatch }));
   };
-  const canEditSource = selectedSourceAsset !== null
-    && selectedSourceAsset.metadata_status.status === 'ready'
-    && mediaAssetEditDuration(selectedSourceAsset) !== null
-    && !readOnly
-    && !busy
-    && (selectedSourcePatch.video || selectedSourcePatch.audio)
-    && canEditAsset(selectedSourceAsset, selectedSourcePatch);
+  const sourceEditDisabledReason = readOnly
+    ? t`Agent 正在编辑，完成后才能插入或覆盖`
+    : busy
+      ? t`上一个操作还在进行，请稍候`
+      : selectedSourceAsset === null
+        ? t`请选择可用素材`
+        : selectedSourceAsset.metadata_status.status !== 'ready' || mediaAssetEditDuration(selectedSourceAsset) === null
+          ? t`素材尚未就绪`
+          : !selectedSourcePatch.video && !selectedSourcePatch.audio
+            ? t`请至少启用 V 或 A 源声道`
+            : !canEditAsset(selectedSourceAsset, selectedSourcePatch)
+              ? t`没有可用的未锁定目标轨道`
+              : undefined;
+  const canEditSource = sourceEditDisabledReason === undefined;
+  const importDisabledReason = !importAvailable
+    ? t`仅桌面端支持导入本地素材`
+    : importing
+      ? t`正在导入素材…`
+      : undefined;
+  const relinkDisabledReason = !relinkAvailable
+    ? t`仅桌面端支持重新定位源文件`
+    : busy
+      ? t`上一个操作还在进行，请稍候`
+      : undefined;
   const canReplaceSource = selectedSourceAsset !== null
     && selectedSourceAsset.metadata_status.status === 'ready'
     && !readOnly
     && !busy
     && canReplace(selectedSourceAsset, selectedSourceRange);
+  const multicamMissingAudio = multicamSyncMethod === 'audio'
+    && multicamSelection.some((id) => automateAssets.find((asset) => asset.id === id)?.has_audio !== true);
+  const multicamDisabledReason = multicamSelection.length < 2
+    ? t`请至少选择 2 个摄像机角度`
+    : multicamSyncMethod === 'marker' && multicamMarkerLabel.trim() === ''
+      ? t`请输入用于同步的标记名称`
+      : multicamMissingAudio
+        ? t`所选素材中包含无音轨视频，请改用时间码或标记同步`
+        : undefined;
+  const openDeleteDialog = (asset: MediaAsset) => {
+    setDeleteError(null);
+    setDeleteCandidate(asset);
+  };
+  const closeDeleteDialog = () => {
+    if (deleteSubmitting || busy) return;
+    setDeleteError(null);
+    setDeleteCandidate(null);
+  };
+  const confirmDeleteAsset = () => {
+    if (deleteCandidate === null || deleteSubmitting || busy) return;
+    const candidate = deleteCandidate;
+    setDeleteError(null);
+    const result = onDelete(candidate);
+    if (result !== null && typeof result === 'object' && 'then' in result && typeof result.then === 'function') {
+      setDeleteSubmitting(true);
+      void result.then(
+        () => {
+          setDeleteSubmitting(false);
+          setDeleteCandidate(null);
+        },
+        (cause: unknown) => {
+          setDeleteSubmitting(false);
+          setDeleteError(cause instanceof Error && cause.message.trim() !== ''
+            ? cause.message
+            : t`没能移除素材，请重试。`);
+        },
+      );
+      return;
+    }
+    setDeleteCandidate(null);
+  };
+  const buildItemActions = (item: ProjectMediaItem): readonly OverflowMenuItem[] => {
+    const asset = item.sourceAsset;
+    const itemsList: OverflowMenuItem[] = [
+      {
+        id: 'inspect-source',
+        label: t`检查源片段`,
+        onSelect: () => {
+          setSelectedKey(item.key);
+          if (item.timelineClip !== null) {
+            onSelectTimelineClip(item.timelineClip.id, item.timelineClip.placement.start);
+          }
+          onShowSource();
+        },
+      },
+    ];
+    if ((item.state === 'planned' || item.state === 'stale') && item.timelineClip !== null) {
+      const clipId = item.timelineClip.id;
+      itemsList.push({
+        id: 'record',
+        label: t`录制此片段`,
+        disabled: readOnly || busy,
+        disabledReason: readOnly ? t`Agent 正在编辑` : busy ? t`请稍候` : undefined,
+        onSelect: () => onRequestRecording(clipId),
+      });
+    }
+    if (asset !== null) {
+      const itemDuration = item.durationSeconds ?? 0;
+      const range = item.timelineClip === null
+        ? { sourceIn: 0, sourceOut: itemDuration }
+        : { sourceIn: item.timelineClip.placement.source_in, sourceOut: item.timelineClip.placement.source_out };
+      const patch: ProjectSourcePatch = sourcePatches[item.key] ?? {
+        video: item.kind === 'video',
+        audio: asset.has_audio,
+      };
+      const editBlocked = readOnly
+        ? t`Agent 正在编辑`
+        : busy
+          ? t`请稍候`
+          : asset.metadata_status.status !== 'ready' || mediaAssetEditDuration(asset) === null
+            ? t`素材尚未就绪`
+            : !canEditAsset(asset, patch)
+              ? t`无可用目标轨道`
+              : undefined;
+      const proxySupported = projectMediaAssetKind(asset) === 'video' && !isStillImageMediaAsset(asset);
+      const proxyGenerating = generatingProxyAssetId === asset.id || asset.proxy_status.status === 'generating';
+      itemsList.push(
+        {
+          id: 'insert',
+          label: t`在播放头插入`,
+          disabled: editBlocked !== undefined,
+          disabledReason: editBlocked,
+          onSelect: () => onInsert(asset, range, patch),
+        },
+        {
+          id: 'overwrite',
+          label: t`在播放头覆盖`,
+          disabled: editBlocked !== undefined,
+          disabledReason: editBlocked,
+          onSelect: () => onOverwrite(asset, range, patch),
+        },
+        {
+          id: 'relink',
+          label: t`重新定位源文件…`,
+          disabled: !relinkAvailable || busy,
+          disabledReason: relinkDisabledReason,
+          onSelect: () => onRelink(asset),
+        },
+        {
+          id: 'proxy',
+          label: asset.proxy_status.status === 'ready' ? t`重新生成代理` : t`生成代理`,
+          disabled: !proxySupported || busy || proxyGenerating,
+          disabledReason: !proxySupported
+            ? t`仅视频素材支持`
+            : proxyGenerating
+              ? t`正在生成代理`
+              : busy
+                ? t`请稍候`
+                : undefined,
+          onSelect: () => onGenerateProxy(asset),
+        },
+        {
+          id: 'delete',
+          label: t`从项目移除`,
+          tone: 'destructive',
+          separatorBefore: true,
+          disabled: item.timelineClip !== null || busy,
+          disabledReason: item.timelineClip !== null
+            ? t`时间线上正在使用`
+            : busy
+              ? t`请稍候`
+              : undefined,
+          onSelect: () => openDeleteDialog(asset),
+        },
+      );
+    }
+    return itemsList;
+  };
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
@@ -320,11 +477,13 @@ export function ProjectMediaWorkspace({
             variant="secondary"
             className="@max-[280px]:px-2"
             disabled={!importAvailable || importing}
+            disabledReason={importDisabledReason}
+            aria-busy={importing}
             aria-label={t`导入项目素材`}
             onClick={onImport}
           >
             <FolderInput className="size-3.5" aria-hidden="true" />
-            <Trans>导入</Trans>
+            {importing ? <Trans>正在导入…</Trans> : <Trans>导入</Trans>}
           </Button>
         </div>
         <div className="mt-2 flex min-w-0 flex-wrap items-center gap-2">
@@ -380,6 +539,11 @@ export function ProjectMediaWorkspace({
                 id: 'automate-sequence',
                 label: t`批量组接到序列`,
                 disabled: readOnly || busy || automateAssets.length === 0,
+                disabledReason: readOnly
+                  ? t`Agent 正在编辑`
+                  : automateAssets.length === 0
+                    ? t`需要至少 1 个就绪视频素材`
+                    : undefined,
                 onSelect: () => {
                   setAutomateSelection(automateAssets.map((asset) => asset.id));
                   setAutomateOpen(true);
@@ -389,6 +553,11 @@ export function ProjectMediaWorkspace({
                 id: 'multicam-sequence',
                 label: t`创建多机位序列`,
                 disabled: readOnly || busy || automateAssets.length < 2,
+                disabledReason: readOnly
+                  ? t`Agent 正在编辑`
+                  : automateAssets.length < 2
+                    ? t`需要至少 2 个就绪视频素材`
+                    : undefined,
                 onSelect: () => {
                   setMulticamSelection(automateAssets.map((asset) => asset.id));
                   setMulticamOpen(true);
@@ -438,6 +607,7 @@ export function ProjectMediaWorkspace({
               view={view}
               selectedKey={selectedKey}
               repeatedNames={repeatedNames}
+              getItemActions={buildItemActions}
               onSelect={(item) => {
                 setSelectedKey(item.key);
                 if (item.timelineClip !== null) {
@@ -451,6 +621,7 @@ export function ProjectMediaWorkspace({
               view={view}
               selectedKey={selectedKey}
               repeatedNames={repeatedNames}
+              getItemActions={buildItemActions}
               onSelect={(item) => {
                 setSelectedKey(item.key);
                 if (item.timelineClip !== null) {
@@ -464,6 +635,7 @@ export function ProjectMediaWorkspace({
               view={view}
               selectedKey={selectedKey}
               repeatedNames={repeatedNames}
+              getItemActions={buildItemActions}
               onSelect={(item) => setSelectedKey(item.key)}
             />
           </div>
@@ -475,9 +647,27 @@ export function ProjectMediaWorkspace({
             description={normalizedQuery === '' && stateFilter === 'all'
               ? <Trans>时间线上未录制的片段、已录制的片段和导入素材都会显示在这里。</Trans>
               : <Trans>调整搜索词或素材状态筛选。</Trans>}
-            actions={normalizedQuery !== '' || stateFilter !== 'all' ? undefined : (
-              <Button size="sm" variant="secondary" disabled={!importAvailable || importing} onClick={onImport}>
-                <Trans>导入文件</Trans>
+            actions={normalizedQuery !== '' || stateFilter !== 'all' ? (
+              <Button
+                size="sm"
+                variant="secondary"
+                onClick={() => {
+                  setQuery('');
+                  setStateFilter('all');
+                }}
+              >
+                <Trans>清空筛选</Trans>
+              </Button>
+            ) : (
+              <Button
+                size="sm"
+                variant="secondary"
+                disabled={!importAvailable || importing}
+                disabledReason={importDisabledReason}
+                aria-busy={importing}
+                onClick={onImport}
+              >
+                {importing ? <Trans>正在导入…</Trans> : <Trans>导入文件</Trans>}
               </Button>
             )}
           />
@@ -581,28 +771,32 @@ export function ProjectMediaWorkspace({
                 {selectedSourcePatch.audio ? `A → ${selectedSourcePatchTargets.audio ?? t`无音频目标`}` : null}
                 {!selectedSourcePatch.video && !selectedSourcePatch.audio ? t`未启用源声道` : null}
               </p>
-              <Button
-                size="sm"
-                icon
-                variant="ghost"
-                disabled={!relinkAvailable || busy}
-                aria-label={t`重新定位素材 ${selectedSourceAsset.name}`}
-                onClick={() => onRelink(selectedSourceAsset)}
-              >
-                <Link2 className="size-3.5" aria-hidden="true" />
-              </Button>
-              {selected?.timelineClip !== null ? null : (
+              <Tooltip content={relinkDisabledReason ?? t`重新定位源文件`} side="top" wrap wrapFocusable={!relinkAvailable || busy}>
                 <Button
-                  className="text-fail-text"
                   size="sm"
                   icon
                   variant="ghost"
-                  disabled={busy}
-                  aria-label={t`从项目移除素材 ${selectedSourceAsset.name}`}
-                  onClick={() => setDeleteCandidate(selectedSourceAsset)}
+                  disabled={!relinkAvailable || busy}
+                  aria-label={t`重新定位素材 ${selectedSourceAsset.name}`}
+                  onClick={() => onRelink(selectedSourceAsset)}
                 >
-                  <Trash2 className="size-3.5" aria-hidden="true" />
+                  <Link2 className="size-3.5" aria-hidden="true" />
                 </Button>
+              </Tooltip>
+              {selected?.timelineClip !== null ? null : (
+                <Tooltip content={busy ? t`上一个操作还在进行，请稍候` : t`从项目移除素材`} side="top" wrap wrapFocusable={busy}>
+                  <Button
+                    className="text-fail-text"
+                    size="sm"
+                    icon
+                    variant="ghost"
+                    disabled={busy}
+                    aria-label={t`从项目移除素材 ${selectedSourceAsset.name}`}
+                    onClick={() => openDeleteDialog(selectedSourceAsset)}
+                  >
+                    <Trash2 className="size-3.5" aria-hidden="true" />
+                  </Button>
+                </Tooltip>
               )}
               <AssetProxyButton
                 asset={selectedSourceAsset}
@@ -615,9 +809,11 @@ export function ProjectMediaWorkspace({
             <div className="flex items-center gap-1.5">
               <Button
                 className="flex-1"
+                grow
                 size="sm"
                 variant="secondary"
                 disabled={!canEditSource}
+                disabledReason={sourceEditDisabledReason}
                 aria-label={t`在播放头插入 ${selectedSourceAsset.name}`}
                 onClick={() => onInsert(selectedSourceAsset, selectedSourceRange, selectedSourcePatch)}
               >
@@ -626,9 +822,11 @@ export function ProjectMediaWorkspace({
               </Button>
               <Button
                 className="flex-1"
+                grow
                 size="sm"
                 variant="ghost"
                 disabled={!canEditSource}
+                disabledReason={sourceEditDisabledReason}
                 aria-label={t`在播放头覆盖 ${selectedSourceAsset.name}`}
                 onClick={() => onOverwrite(selectedSourceAsset, selectedSourceRange, selectedSourcePatch)}
               >
@@ -743,9 +941,8 @@ export function ProjectMediaWorkspace({
         open={multicamOpen}
         title={<Trans>创建多机位源序列</Trans>}
         confirmLabel={<Trans>同步并创建</Trans>}
-        confirmDisabled={multicamSelection.length < 2
-          || (multicamSyncMethod === 'marker' && multicamMarkerLabel.trim() === '')
-          || (multicamSyncMethod === 'audio' && multicamSelection.some((id) => automateAssets.find((asset) => asset.id === id)?.has_audio !== true))}
+        confirmDisabled={multicamDisabledReason !== undefined}
+        confirmDisabledReason={multicamDisabledReason}
         onConfirm={() => {
           const selected = multicamSelection.flatMap((id) => automateAssets.find((asset) => asset.id === id) ?? []);
           onCreateMulticam({
@@ -801,6 +998,11 @@ export function ProjectMediaWorkspace({
           >
             <Trans>音频随摄像机切换；关闭时固定使用角度 1 音频</Trans>
           </Checkbox>
+          {multicamMissingAudio ? (
+            <p className="text-fail-text">
+              <Trans>所选素材中包含无音轨的视频，无法按音频波形同步；请改用「嵌入源时间码」或「同名片段标记」。</Trans>
+            </p>
+          ) : null}
           <p className="text-warn-text"><Trans>创建后，同步好的多机位轨道会替换当前时间轴。整个操作可以一次撤销。</Trans></p>
         </div>
       </Dialog>
@@ -810,16 +1012,22 @@ export function ProjectMediaWorkspace({
         title={<Trans>从项目移除素材？</Trans>}
         confirmLabel={<Trans>移除素材</Trans>}
         tone="destructive"
-        confirmDisabled={busy}
-        onConfirm={() => {
-          if (deleteCandidate === null) return;
-          const candidate = deleteCandidate;
-          setDeleteCandidate(null);
-          onDelete(candidate);
-        }}
-        onClose={() => setDeleteCandidate(null)}
+        busy={deleteSubmitting || busy}
+        confirmDisabled={deleteCandidate === null}
+        onConfirm={confirmDeleteAsset}
+        onClose={closeDeleteDialog}
       >
-        <p><Trans>只移除项目中的素材记录；磁盘上的源文件不会删除。</Trans></p>
+        <div className="flex flex-col gap-3">
+          <p><Trans>只移除项目中的素材记录；磁盘上的源文件不会删除。</Trans></p>
+          {deleteError === null ? null : (
+            <Alert
+              variant="danger"
+              action={{ label: <Trans>重试</Trans>, onAction: confirmDeleteAsset, disabled: deleteSubmitting || busy }}
+            >
+              {deleteError}
+            </Alert>
+          )}
+        </div>
       </Dialog>
     </>
   );
@@ -868,6 +1076,7 @@ function MediaItemSection({
   view,
   selectedKey,
   repeatedNames,
+  getItemActions,
   onSelect,
 }: {
   readonly label: string;
@@ -875,6 +1084,7 @@ function MediaItemSection({
   readonly view: ProjectMediaView;
   readonly selectedKey: string | null;
   readonly repeatedNames: ReadonlySet<string>;
+  readonly getItemActions: (item: ProjectMediaItem) => readonly OverflowMenuItem[];
   readonly onSelect: (item: ProjectMediaItem) => void;
 }) {
   const shell = useNativeShell();
@@ -910,100 +1120,131 @@ function MediaItemSection({
           const thumbnail = item.kind === 'video' && item.previewAssetId !== null
             ? shell.mediaSrc(mediaAssetThumbnailPath(item.previewAssetId, sourceTime))
             : null;
+          const actions = getItemActions(item);
           return (
-            <button
+            <div
               key={item.key}
-              type="button"
-              role="option"
-              aria-selected={selected}
-              aria-label={t`选择素材 ${item.name}`}
-              aria-description={description}
-              title={sourceDetail === null ? item.name : `${item.name} · ${sourceDetail}`}
               className={cn(
-                'min-w-0 text-left transition-colors hover:bg-neutral-100',
+                'group/media-row relative min-w-0 transition-colors',
                 view === 'icon'
-                  ? 'overflow-hidden rounded-md border border-divider bg-bg p-1.5'
-                  : 'grid h-[var(--h-row-compact)] w-full grid-cols-[16px_minmax(0,1fr)_auto] items-center gap-x-2 rounded-none border-l-2 border-l-transparent px-3 py-0',
-                draggableAsset !== null && item.durationSeconds !== null && item.durationSeconds > 0
-                  ? 'cursor-grab active:cursor-grabbing'
-                  : 'cursor-default',
-                selected && (view === 'icon'
-                  ? 'border-accent-300 bg-accent-100 ring-1 ring-inset ring-accent-300'
-                  : 'border-l-accent bg-accent-100 hover:bg-accent-100'),
+                  ? cn(
+                      'overflow-hidden rounded-md border bg-bg',
+                      selected ? 'border-accent-300 bg-accent-100 ring-1 ring-inset ring-accent-300' : 'border-divider hover:bg-neutral-100',
+                    )
+                  : cn(
+                      'flex h-[var(--h-row-compact)] items-center border-l-2 pr-1',
+                      selected ? 'border-l-accent bg-accent-100 hover:bg-accent-100' : 'border-l-transparent hover:bg-neutral-100',
+                    ),
               )}
-              draggable={draggableAsset !== null && item.durationSeconds !== null && item.durationSeconds > 0}
-              onClick={() => onSelect(item)}
-              onDragStart={(event) => {
-                if (draggableAsset === null || writeProjectMediaDrag(event.dataTransfer, draggableAsset) === null) {
-                  event.preventDefault();
-                  return;
-                }
-                onSelect(item);
-              }}
-              onDragEnd={clearProjectMediaDrag}
             >
-              {view === 'icon' ? (
-                <span className="relative mb-1.5 grid aspect-video w-full place-items-center overflow-hidden rounded-sm bg-media text-on-media-muted">
-                  {thumbnail === null ? (
-                    <Icon className="size-6" aria-hidden="true" />
-                  ) : (
-                    <>
-                      <Icon className="absolute size-6" aria-hidden="true" />
-                      <img
-                        className="relative size-full object-cover"
-                        src={thumbnail}
-                        alt=""
-                        loading="lazy"
-                        decoding="async"
-                        draggable={false}
-                        aria-hidden="true"
-                        onLoad={(event) => { event.currentTarget.style.visibility = 'visible'; }}
-                        onError={(event) => { event.currentTarget.style.visibility = 'hidden'; }}
-                      />
-                    </>
-                  )}
-                  <span className="absolute bottom-1 right-1 rounded-sm bg-media/80 px-1 font-mono text-xs tabular-nums text-on-media">
-                    {formatDuration(item.durationSeconds)}
-                  </span>
-                </span>
-              ) : (
-                <span className="grid size-4 place-items-center text-neutral-500">
-                  <Icon className="size-3.5" aria-hidden="true" />
-                </span>
-              )}
-              <span className={cn('min-w-0', view === 'list' && 'flex items-baseline gap-1.5')}>
-                <span className="block truncate text-sm font-medium text-text" title={item.name}>{item.name}</span>
-                {disambiguator === null ? null : (
-                  <span
-                    data-media-disambiguator
-                    className={cn(
-                      'font-mono text-xs tabular-nums text-neutral-500',
-                      view === 'list' ? 'shrink-0' : 'block truncate',
+              <button
+                type="button"
+                role="option"
+                aria-selected={selected}
+                aria-label={t`选择素材 ${item.name}`}
+                aria-description={description}
+                title={sourceDetail === null ? item.name : `${item.name} · ${sourceDetail}`}
+                className={cn(
+                  'min-w-0 text-left outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-accent-500',
+                  view === 'icon'
+                    ? 'block w-full p-1.5'
+                    : 'grid h-full min-w-0 flex-1 grid-cols-[16px_minmax(0,1fr)_auto] items-center gap-x-2 rounded-none pl-3 pr-1 py-0',
+                  draggableAsset !== null && item.durationSeconds !== null && item.durationSeconds > 0
+                    ? 'cursor-grab active:cursor-grabbing'
+                    : 'cursor-default',
+                )}
+                draggable={draggableAsset !== null && item.durationSeconds !== null && item.durationSeconds > 0}
+                onClick={() => onSelect(item)}
+                onDragStart={(event) => {
+                  if (draggableAsset === null || writeProjectMediaDrag(event.dataTransfer, draggableAsset) === null) {
+                    event.preventDefault();
+                    return;
+                  }
+                  onSelect(item);
+                }}
+                onDragEnd={clearProjectMediaDrag}
+              >
+                {view === 'icon' ? (
+                  <span className="relative mb-1.5 grid aspect-video w-full place-items-center overflow-hidden rounded-sm bg-media text-on-media-muted">
+                    {thumbnail === null ? (
+                      <Icon className="size-6" aria-hidden="true" />
+                    ) : (
+                      <>
+                        <Icon className="absolute size-6" aria-hidden="true" />
+                        <img
+                          className="relative size-full object-cover"
+                          src={thumbnail}
+                          alt=""
+                          loading="lazy"
+                          decoding="async"
+                          draggable={false}
+                          aria-hidden="true"
+                          onLoad={(event) => { event.currentTarget.style.visibility = 'visible'; }}
+                          onError={(event) => { event.currentTarget.style.visibility = 'hidden'; }}
+                        />
+                      </>
                     )}
-                  >
-                    {disambiguator}
+                    <span className="absolute bottom-1 right-1 rounded-sm bg-media/80 px-1 font-mono text-xs tabular-nums text-on-media">
+                      {formatDuration(item.durationSeconds)}
+                    </span>
+                  </span>
+                ) : (
+                  <span className="grid size-4 place-items-center text-neutral-500">
+                    <Icon className="size-3.5" aria-hidden="true" />
                   </span>
                 )}
-              </span>
-              <span className={cn(
-                'flex min-w-0 items-center gap-1.5 text-xs text-neutral-500',
-                view === 'icon' ? 'mt-0.5 flex-wrap' : 'justify-end whitespace-nowrap',
+                <span className={cn('min-w-0', view === 'list' && 'flex items-baseline gap-1.5')}>
+                  <span className="block truncate text-sm font-medium text-text" title={item.name}>{item.name}</span>
+                  {disambiguator === null ? null : (
+                    <span
+                      data-media-disambiguator
+                      className={cn(
+                        'font-mono text-xs tabular-nums text-neutral-500',
+                        view === 'list' ? 'shrink-0' : 'block truncate',
+                      )}
+                    >
+                      {disambiguator}
+                    </span>
+                  )}
+                </span>
+                <span className={cn(
+                  'flex min-w-0 items-center gap-1.5 text-xs text-neutral-500',
+                  view === 'icon' ? 'mt-0.5 flex-wrap' : 'justify-end whitespace-nowrap',
+                )}>
+                  {view === 'icon' ? null : <span className="font-mono tabular-nums" title={formatDuration(item.durationSeconds)}>
+                    {item.durationSeconds === null ? '—' : `${Number(item.durationSeconds.toFixed(1))}s`}
+                  </span>}
+                  {item.state !== 'stale' ? null : <span className="inline-flex items-center gap-1">
+                    <span className="size-1.5 flex-none rounded-full bg-fail-text" aria-hidden="true" />
+                    <span>{stateLabel(item.state)}</span>
+                  </span>}
+                  {item.sourceAsset?.metadata_status.status === 'unavailable' ? (
+                    <span className="text-fail-text"><Trans>不可用</Trans></span>
+                  ) : null}
+                  {item.sourceAsset?.proxy_status.status === 'ready' ? <span className="text-ok-text"><Trans>代理就绪</Trans></span> : null}
+                  {item.sourceAsset?.proxy_status.status === 'generating' ? <span className="text-warn-text"><Trans>代理生成中</Trans></span> : null}
+                  {item.sourceAsset?.proxy_status.status === 'failed' ? <span className="text-fail-text"><Trans>代理失败</Trans></span> : null}
+                </span>
+              </button>
+              <div className={cn(
+                'flex-none',
+                view === 'icon' ? 'absolute right-2 top-2 z-10' : 'ml-0.5',
               )}>
-                {view === 'icon' ? null : <span className="font-mono tabular-nums" title={formatDuration(item.durationSeconds)}>
-                  {item.durationSeconds === null ? '—' : `${Number(item.durationSeconds.toFixed(1))}s`}
-                </span>}
-                {item.state !== 'stale' ? null : <span className="inline-flex items-center gap-1">
-                  <span className="size-1.5 flex-none rounded-full bg-fail-text" aria-hidden="true" />
-                  <span>{stateLabel(item.state)}</span>
-                </span>}
-                {item.sourceAsset?.metadata_status.status === 'unavailable' ? (
-                  <span className="text-fail-text"><Trans>不可用</Trans></span>
-                ) : null}
-                {item.sourceAsset?.proxy_status.status === 'ready' ? <span className="text-ok-text"><Trans>代理就绪</Trans></span> : null}
-                {item.sourceAsset?.proxy_status.status === 'generating' ? <span className="text-warn-text"><Trans>代理生成中</Trans></span> : null}
-                {item.sourceAsset?.proxy_status.status === 'failed' ? <span className="text-fail-text"><Trans>代理失败</Trans></span> : null}
-              </span>
-            </button>
+                <OverflowMenu
+                  label={t`${item.name} 的更多操作`}
+                  triggerLabel={<Ellipsis className="size-3.5" aria-hidden="true" />}
+                  iconOnly
+                  align="end"
+                  triggerClassName={cn(
+                    'size-6 rounded-sm p-0',
+                    view === 'icon'
+                      ? 'bg-media/75 text-on-media hover:bg-media hover:text-on-media'
+                      : 'text-neutral-500 hover:bg-neutral-200/70 hover:text-text',
+                  )}
+                  items={actions}
+                />
+              </div>
+            </div>
           );
         })}
       </div>

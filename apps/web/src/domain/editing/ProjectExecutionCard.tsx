@@ -4,6 +4,8 @@ import { CheckCircle2, CircleAlert, CircleSlash, LoaderCircle } from 'lucide-rea
 
 import { Button } from '../../design/primitives';
 import type { ActivityItem } from '../../shared/desktop/viewModels';
+import { TaskCancelButton } from '../task/TaskCancelButton';
+import { toTaskSummary } from '../task/taskModel';
 
 export function executionStatusLabel(execution: ActivityItem): string {
   const recording = execution.kind === 'recording';
@@ -18,17 +20,21 @@ export function executionStatusLabel(execution: ActivityItem): string {
 }
 
 /** One presentation of the host task, shared by the toolbar and conversation. */
-export function ProjectExecutionCard({ execution, pending, onCancel, onOpenOutputs, onRetry, retryDisabled = false }: {
+export function ProjectExecutionCard({ execution, pending, onCancel, onOpenOutputs, onRetry, retryDisabled = false, retryDisabledReason }: {
   readonly execution: ActivityItem;
   readonly pending: boolean;
-  readonly onCancel: (execution: ActivityItem) => void;
+  readonly onCancel: (execution: ActivityItem) => void | Promise<unknown>;
   readonly onOpenOutputs: () => void;
   readonly onRetry?: ((execution: ActivityItem) => void) | undefined;
   readonly retryDisabled?: boolean;
+  readonly retryDisabledReason?: string | undefined;
 }) {
   const failed = execution.status === 'failed';
   const completed = execution.status === 'completed';
   const cancelled = execution.status === 'cancelled';
+  const cancelTaskSummary = execution.job_id === null || !execution.available_actions.includes('cancel')
+    ? null
+    : toTaskSummary(execution, { recovery: { label: '', onAction: () => undefined } });
   return (
     <section className="min-w-0 space-y-3 rounded-sm border border-divider bg-bg p-4" aria-label={executionStatusLabel(execution)} data-project-execution={execution.id}>
       <div className="flex flex-wrap items-center gap-2 text-sm font-medium" role="status">
@@ -44,9 +50,27 @@ export function ProjectExecutionCard({ execution, pending, onCancel, onOpenOutpu
         : <p className="break-words text-base">{execution.subject}</p>}
       {execution.error === null ? null : <p className="break-words text-base text-fail-text">{execution.error}</p>}
       <div className="flex flex-wrap gap-2">
-        {execution.job_id === null || !execution.available_actions.includes('cancel') ? null : <Button size="sm" variant="secondary" disabled={pending} aria-label={execution.kind === 'recording' ? t`取消录制任务` : t`取消导出任务`} onClick={() => onCancel(execution)}><Trans>取消</Trans></Button>}
+        {cancelTaskSummary === null ? null : (
+          <TaskCancelButton
+            task={cancelTaskSummary}
+            variant="secondary"
+            pending={pending}
+            ariaLabel={execution.kind === 'recording' ? t`取消录制任务` : t`取消导出任务`}
+            onConfirm={() => onCancel(execution)}
+          />
+        )}
         {!execution.available_actions.includes('open_outputs') ? null : <Button size="sm" variant="secondary" onClick={onOpenOutputs}><Trans>查看成品</Trans></Button>}
-        {onRetry === undefined || (!failed && !cancelled) ? null : <Button size="sm" variant="secondary" disabled={retryDisabled || pending} onClick={() => onRetry(execution)}>{execution.kind === 'recording' ? <Trans>重新录制</Trans> : <Trans>返回导出设置</Trans>}</Button>}
+        {onRetry === undefined || (!failed && !cancelled) ? null : (
+          <Button
+            size="sm"
+            variant="secondary"
+            disabled={retryDisabled || pending}
+            disabledReason={pending ? t`正在处理上一个请求` : retryDisabledReason}
+            onClick={() => onRetry(execution)}
+          >
+            {execution.kind === 'recording' ? <Trans>重新录制</Trans> : <Trans>返回导出设置</Trans>}
+          </Button>
+        )}
       </div>
     </section>
   );

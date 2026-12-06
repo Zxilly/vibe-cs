@@ -139,16 +139,20 @@ function waterDepthAt(opaqueScene: WaterOpaqueSceneUniforms, uv: Node<'vec2'>): 
   return waterViewDepth(opaqueScene.tOpaqueDepth.sample(uv).level(float(0)).r, opaqueScene.uCameraNearFar);
 }
 
+function mat4Col(matrix: Node<'mat4'>, index: number): Node<'vec4'> {
+  return (matrix as unknown as { element(i: number): Node<'vec4'> }).element(index);
+}
+
 function waterBed(uv: Node<'vec2'>, depth: Node<'float'>): Node<'vec3'> {
   // WebGPU screen UV has (0,0) at top-left; map back to clip NDC where +Y is up.
   const proj = cameraProjectionMatrix;
-  const proj2 = proj.element(2);
+  const proj2 = mat4Col(proj, 2);
   const ndc = vec2(uv.x.mul(2.0).sub(1.0), float(1.0).sub(uv.y.mul(2.0))).add(proj2.xy);
-  const ray = vec3(ndc.div(vec2(proj.element(0).x, proj.element(1).y)), -1.0);
+  const ray = vec3(ndc.div(vec2(mat4Col(proj, 0).x, mat4Col(proj, 1).y)), -1.0);
   // row-vector * mat3(viewMatrix) === transpose(mat3(viewMatrix)) * ray (view -> world)
-  const v0 = cameraViewMatrix.element(0).xyz;
-  const v1 = cameraViewMatrix.element(1).xyz;
-  const v2 = cameraViewMatrix.element(2).xyz;
+  const v0 = mat4Col(cameraViewMatrix, 0).xyz;
+  const v1 = mat4Col(cameraViewMatrix, 1).xyz;
+  const v2 = mat4Col(cameraViewMatrix, 2).xyz;
   const worldRay = vec3(dot(ray, v0), dot(ray, v1), dot(ray, v2));
   return cameraPosition.add(worldRay.mul(depth));
 }
@@ -240,7 +244,10 @@ function tslWaterNoise(
   blueNoise: TextureNode,
   screenSize: Node<'vec2'> | null,
 ): Node<'vec2'> {
-  const size = max(textureSize(blueNoise, 0), ivec2(1, 1));
+  const size = (max as unknown as (a: Node<'uvec2'>, b: Node<'ivec2'>) => Node<'ivec2'>)(
+    textureSize(blueNoise, int(0)) as unknown as Node<'uvec2'>,
+    ivec2(1, 1),
+  );
   const rawX = screenCoordinate.x.toInt();
   const rawY = screenSize !== null
     ? screenSize.y.toInt().sub(int(1)).sub(screenCoordinate.y.toInt())
@@ -357,7 +364,7 @@ export function tslWaterSSR(
 
   const result = fallback.toVar();
   const position = cameraViewMatrix.mul(vec4(surface, 1.0)).xyz.toVar();
-  const cameraPitch = cameraViewMatrix.element(1).z;
+  const cameraPitch = mat4Col(cameraViewMatrix, 1).z;
   const pitchWeight = waterSat(float(0.75).sub(cameraPitch).mul(4.0));
   const stepCount = float(ssr.waterSSRSteps).mul(pitchWeight).toInt();
   const jitter = noise.sub(0.5).mul(2.0).mul(ssr.waterSSRTrace.y);

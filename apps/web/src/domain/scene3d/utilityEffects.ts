@@ -16,7 +16,7 @@ import {
   Vector2, Vector3, Vector4,
 } from 'three';
 import { texture, uniform } from 'three/tsl';
-import type { NodeMaterial } from 'three/webgpu';
+import type { NodeMaterial, TextureNode } from 'three/webgpu';
 
 import type { MapLightProbe, MapLighting, MapScene } from '../../data/mapSceneBinary';
 import type { ParticleProfile, ParticleProfiles, UtilitySpriteAtlas } from '../../data/utilitySpriteBinary';
@@ -28,7 +28,7 @@ import { molotovSiteBirths } from './groundFireLayout';
 import { GroundFireSurface } from './groundFireSurface';
 import { fireGlows, type FireSheets, groundFireSheets } from './groundFireSprites';
 import { incendiaryHeading } from './incendiaryFlames';
-import { mapActorProbeUniforms, setActorLightProbeVolume } from './mapActorProbes';
+import { createDirectionalActorProbeUniforms, setActorLightProbeVolume } from './mapActorProbes';
 import { effectLighting } from './mapAmbientEffects';
 import { tonemapCurve } from './mapSceneMath';
 import { createTexture } from './mapSceneTextures';
@@ -572,7 +572,7 @@ function createPlaceholderSprite(): DataTexture {
 }
 
 interface TextureSlot {
-  readonly node: ReturnType<typeof texture>;
+  readonly node: TextureNode;
   current: Texture | null;
 }
 
@@ -636,7 +636,9 @@ export class UtilityEffects {
   private fireSheets: (FireSheets & Pick<UtilitySpriteAtlas, 'particles'>) | undefined;
   private replayFrames: readonly ReplayFrameRecord[] = [];
   private readonly molotovBirths = new Map<string, ReadonlyMap<string, number>>();
-  private readonly effectProbes = mapActorProbeUniforms();
+  private readonly effectProbes = createDirectionalActorProbeUniforms();
+  private readonly placeholderActorProbes = this.effectProbes.actorProbes.value;
+  private actorProbeTexture: Data3DTexture | null = null;
   private readonly incendiaryHeadings = new Map<string, number>();
 
   private readonly molotovCenterSlot = this.makeSlot();
@@ -893,9 +895,10 @@ export class UtilityEffects {
     if (this.map?.ambient) effectLighting.delete(this.map.ambient);
     if (this.map?.sky?.ambient) effectLighting.delete(this.map.sky.ambient);
     const uniforms = this.effectProbes;
-    uniforms.actorProbes.value?.dispose();
+    this.actorProbeTexture?.dispose();
+    this.actorProbeTexture = null;
     const probeGrid = map?.actorLighting;
-    uniforms.actorProbes.value = null;
+    uniforms.actorProbes.value = this.placeholderActorProbes;
     uniforms.hasActorProbes.value = probeGrid != null;
     if (probeGrid != null) {
       const texture = new Data3DTexture(probeGrid.data, ...probeGrid.dimensions);
@@ -905,6 +908,7 @@ export class UtilityEffects {
       uniforms.probeOrigin.value.set(...probeGrid.origin);
       uniforms.probeHalfTexel.value.set(0.5 / width, 0.5 / height, 0.5 / depth);
       uniforms.probeInvSize.value.copy(uniforms.probeHalfTexel.value).multiplyScalar(2 / probeGrid.step);
+      this.actorProbeTexture = texture;
       uniforms.actorProbes.value = texture;
     }
     if (map !== null) {

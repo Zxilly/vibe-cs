@@ -22,6 +22,10 @@ import { sourcePoint, type Point3 } from './sceneMath';
 import { tslOctahedralNormal } from './tslCommon';
 import { generator, seedOf, TAU } from './utilityParticles';
 
+function mat4Col(matrix: Node<'mat4'>, index: number): Node<'vec4'> {
+  return (matrix as unknown as { element(i: number): Node<'vec4'> }).element(index);
+}
+
 export type MapParticleKind = 'rain' | 'waterfall' | 'steam' | 'dust_motes' | 'dust_fog' | 'paper_devil' | 'other';
 
 /** Decoded VENTS and VPCF fields. Spatial fields are in Source coordinates. */
@@ -202,7 +206,7 @@ function createRopeMaterial(
     const perpendicular = vec2(direction.y.negate(), direction.x).mul(inverseSqrt(max(dot(direction, direction), float(1e-10))));
     const crossView = normalize(cross(mvAlong, normalize(view.xyz)));
     const halfWidth = length(vec2(dot(crossView, mvSide).mul(cable.x), dot(crossView, mvUp).mul(cable.y)));
-    const rawRadiusPx = halfWidth.mul(cameraProjectionMatrix.element(1).y).mul(0.5).mul(viewportSize.y).div(max(centre.w, float(0.01)));
+    const rawRadiusPx = halfWidth.mul(mat4Col(cameraProjectionMatrix, 1).y).mul(0.5).mul(viewportSize.y).div(max(centre.w, float(0.01)));
     const radiusPx = select(cableParameters.y.greaterThan(0.5), min(rawRadiusPx, float(WIRE_HALF_PIXELS)), rawRadiusPx);
     const outer = radiusPx.add(0.65);
     const edgeSign = select(cable.x.lessThan(0.0), float(-1.0), float(1.0));
@@ -221,7 +225,7 @@ function createRopeMaterial(
     return centre;
   })();
 
-  material.fragmentNode = Fn(() => {
+  material.outputNode = Fn(() => {
     // Integrate the stripe across one pixel, including subpixel wires.
     const x = vRibbon.x;
     const radius = vRibbon.y;
@@ -418,8 +422,8 @@ function createParticleMaterial(
     const distanceLimit = appearance.w;
     const envelope = gravityBounds.w;
     const anchor = cameraProjectionMatrix.mul(view);
-    const projDiag = abs(vec2(cameraProjectionMatrix.element(0).x, cameraProjectionMatrix.element(1).y));
-    const projShift = abs(cameraProjectionMatrix.element(2).xy);
+    const projDiag = abs(vec2(mat4Col(cameraProjectionMatrix, 0).x, mat4Col(cameraProjectionMatrix, 1).y));
+    const projShift = abs(mat4Col(cameraProjectionMatrix, 2).xy);
     const clipPadding = vec2(1.0).add(projDiag).add(projShift).mul(envelope);
 
     const culledFrustum = view.z.lessThan(distanceLimit.negate().sub(envelope))
@@ -508,7 +512,7 @@ function createParticleMaterial(
               float(0.16),
               select(mode.equal(int(FOAM)).or(mode.equal(int(SAND))), float(0.18), float(0.24)),
             );
-            const projectedLimit = screenRadius.mul(view.z.negate()).div(max(cameraProjectionMatrix.element(1).y, float(1e-5)));
+            const projectedLimit = screenRadius.mul(view.z.negate()).div(max(mat4Col(cameraProjectionMatrix, 1).y, float(1e-5)));
             size.mulAssign(min(float(1.0), projectedLimit.div(max(float(0.001), max(size.x, size.y)))));
           });
 
@@ -544,7 +548,7 @@ function createParticleMaterial(
     return outPos;
   })();
 
-  material.fragmentNode = Fn(() => {
+  material.outputNode = Fn(() => {
     const mode = vMode.toInt();
     const r2 = dot(vCorner, vCorner);
     const oval = max(float(0.0), float(1.0).sub(r2));

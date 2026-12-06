@@ -7,7 +7,7 @@ import {
   instancedBufferAttribute, mat3, max, modelNormalMatrix, modelViewMatrix, modelWorldMatrix,
   normalGeometry, normalize, positionGeometry, pow, reflect, smoothstep, uniform, varyingProperty, vec3, vec4,
 } from 'three/tsl';
-import { MeshBasicNodeMaterial, NodeUpdateType } from 'three/webgpu';
+import { MeshBasicNodeMaterial, NodeUpdateType, type UniformNode } from 'three/webgpu';
 
 import type { MapDynamicProp, MapLighting } from '../../data/mapSceneBinary';
 import type { ReplayDynamicProp } from '../../shared/desktop/generated/ReplayDynamicProp';
@@ -86,7 +86,7 @@ const FACETS = {
   ],
 };
 
-function syncClipPlaneUniform(planes: readonly Plane[]): ReturnType<typeof uniform<Vector4>> {
+function syncClipPlaneUniform(planes: readonly Plane[]): UniformNode<'vec4', Vector4> {
   const value = new Vector4(0, -1, 0, 1e7);
   const node = uniform(value);
   node.onUpdate(() => {
@@ -143,7 +143,7 @@ function createPool(
   const vEye = varyingProperty('vec3', 'vDebrisEye');
   const vWorldPos = varyingProperty('vec3', 'vDebrisWorldPos');
 
-  const instMatrix = instancedBufferAttribute(mesh.instanceMatrix);
+  const instMatrix = instancedBufferAttribute<'mat4'>(mesh.instanceMatrix, 'mat4');
   const burstStyle = attribute('burstStyle', 'vec3');
   const dustCorner = attribute('dustCorner', 'vec2');
 
@@ -156,15 +156,16 @@ function createPool(
     const normalOut = vec3(0.0, 0.0, 1.0).toVar();
 
     If(burstStyle.z.greaterThan(0.5), () => {
-      const origin = instMatrix.element(3);
+      const origin = instMatrix.mul(vec4(0.0, 0.0, 0.0, 1.0));
       const mvOrigin = modelViewMatrix.mul(origin);
-      mvPosition.assign(vec4(mvOrigin.xy.add(dustCorner.mul(instMatrix.element(0).x)), mvOrigin.z, mvOrigin.w));
+      const scaleX = instMatrix.mul(vec4(1.0, 0.0, 0.0, 0.0)).x;
+      mvPosition.assign(vec4(mvOrigin.xy.add(dustCorner.mul(scaleX)), mvOrigin.z, mvOrigin.w));
       worldPosition.assign(modelWorldMatrix.mul(origin).xyz);
       normalOut.assign(vec3(0.0, 0.0, 1.0));
     }).Else(() => {
-      const b0 = instMatrix.element(0).xyz;
-      const b1 = instMatrix.element(1).xyz;
-      const b2 = instMatrix.element(2).xyz;
+      const b0 = instMatrix.mul(vec4(1.0, 0.0, 0.0, 0.0)).xyz;
+      const b1 = instMatrix.mul(vec4(0.0, 1.0, 0.0, 0.0)).xyz;
+      const b2 = instMatrix.mul(vec4(0.0, 0.0, 1.0, 0.0)).xyz;
       const basis = mat3(b0, b1, b2);
       const scale2 = max(vec3(dot(b0, b0), dot(b1, b1), dot(b2, b2)), vec3(1e-8));
       normalOut.assign(modelNormalMatrix.mul(basis.mul(normalGeometry.div(scale2))));

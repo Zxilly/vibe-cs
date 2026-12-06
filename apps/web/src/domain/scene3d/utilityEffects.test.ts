@@ -609,16 +609,16 @@ describe('effect objects', () => {
       data: new Uint8Array([64, 96, 128, 0, 128, 192, 254, 255]),
     };
     const { actorProbes, hasActorProbes, probeOrigin, probeInvSize, probeHalfTexel } = smoke.probeBindings;
-    expect(actorProbes.value).toBeNull();
+    const defaultTexture = actorProbes.value;
     expect(hasActorProbes.value).toBe(false);
     figures.setLighting(null, probes);
     expect(actorProbes).toBe(figures.uniforms.actorProbes);
-    expect(actorProbes.value!.image.data).toBe(probes.data);
+    expect((actorProbes.value.image as { data: Uint8Array }).data).toBe(probes.data);
     expect(probeOrigin.value.toArray()).toEqual(probes.origin);
     expect(probeInvSize.value.toArray()).toEqual([1 / 192, 1 / 96, 1 / 96]);
     expect(probeHalfTexel.value.toArray()).toEqual([0.25, 0.5, 0.5]);
     figures.setLighting(null);
-    expect(actorProbes.value).toBeNull();
+    expect(actorProbes.value).toBe(defaultTexture);
     expect(hasActorProbes.value).toBe(false);
     smoke.dispose();
     effects.dispose();

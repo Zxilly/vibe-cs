@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import {
-  DepthTexture, Group, Mesh, PerspectiveCamera, Scene, Texture, Vector2,
+  DepthTexture, Group, Mesh, PerspectiveCamera, Scene, Texture,
   type BufferGeometry, type RenderTarget,
 } from 'three';
 import {
@@ -9,6 +9,7 @@ import {
 import { Upscaler } from '@pmndrs/upscaler';
 
 import type { MapLighting } from '../../data/mapSceneBinary';
+import { createWaterOpaqueSceneUniforms } from './mapWaterShader';
 import { SCENE3D_QUALITY_PRESETS } from './scene3dQuality';
 import { ScenePostProcess, fsrQualityMode } from './scenePostProcess';
 import { SourceBloom, sourceEffectsOnlyBloom } from './sourceBloom';
@@ -138,13 +139,7 @@ it('shares one opaque color and depth snapshot between water and transparency co
   const post = new ScenePostProcess(lighting, renderer);
   const scene = new Scene();
   const camera = new PerspectiveCamera(60, 1, 2, 500);
-  const water = {
-    tOpaqueColor: { value: null as Texture | null },
-    tOpaqueDepth: { value: null as DepthTexture | null },
-    uScreenSize: { value: new Vector2() },
-    uCameraNearFar: { value: new Vector2() },
-    hasOpaqueScene: { value: false },
-  };
+  const water = createWaterOpaqueSceneUniforms();
   const prepareTransparency = vi.fn();
   post.begin(renderer, 8, 6);
   const drawTarget = renderer.getRenderTarget();

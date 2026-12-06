@@ -371,10 +371,10 @@ export class PovScreenOverlayPass {
     // in linear space and apply it to the already presented scene.
     const flashNode = Fn((): Node<'vec4'> => {
       const coord = uv();
-      const scene = texture(this.sceneFrameNode, coord).level(0).rgb.toConst();
+      const scene = texture(this.sceneFrameNode, coord).level(float(0)).rgb.toConst();
       const screenshot = vec3(0.0).toVar();
       If(this.screenshotAlphaUniform.greaterThan(0.0), () => {
-        screenshot.assign(texture(this.flashFrameNode, coord).level(0).rgb);
+        screenshot.assign(texture(this.flashFrameNode, coord).level(float(0)).rgb);
       });
       const flashContribution = pow(tslClamp(screenshot, 0.0, 1.0), vec3(2.2))
         .mul(4.0)

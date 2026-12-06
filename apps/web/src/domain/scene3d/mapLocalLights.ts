@@ -403,7 +403,10 @@ function tslProjectCookie(
   const uv = projected.mul(vec2(0.5, -0.5)).add(0.5);
   const p = clamp(uv.mul(float(COOKIE_EDGE)).sub(0.5), 0.0, float(COOKIE_EDGE - 1));
   const a = ivec2(p.x.toInt(), p.y.toInt());
-  const b = min(a.add(ivec2(1, 1)), ivec2(COOKIE_EDGE - 1, COOKIE_EDGE - 1));
+  const b = (min as unknown as (a: Node<'ivec2'>, b: Node<'ivec2'>) => Node<'ivec2'>)(
+    a.add(ivec2(1, 1)),
+    ivec2(COOKIE_EDGE - 1, COOKIE_EDGE - 1),
+  );
   const f = fract(p);
   const row0 = mix(cookieTexel(a), cookieTexel(ivec2(b.x, a.y)), f.x);
   const row1 = mix(cookieTexel(ivec2(a.x, b.y)), cookieTexel(b), f.x);

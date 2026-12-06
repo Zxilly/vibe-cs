@@ -55,10 +55,8 @@ import {
   vec2,
   vec3,
   vec4,
-  type TextureNode,
-  type UniformNode,
 } from 'three/tsl';
-import { NodeMaterial, type Node } from 'three/webgpu';
+import { NodeMaterial, type Node, type TextureNode, type UniformNode } from 'three/webgpu';
 
 import type { NativeUtilitySpriteBundle, NativeUtilitySprites } from '../../data/utilitySprites';
 import type { UtilitySpriteAtlas } from '../../data/utilitySpriteBinary';
@@ -83,11 +81,11 @@ export function dynamicPointLightUniforms() {
   const posRadius = Array.from({ length: MUZZLE_LIGHT_SLOTS }, () => new Vector4(0, 0, 0, 0));
   const colorIntensity = Array.from({ length: MUZZLE_LIGHT_SLOTS }, () => new Vector4(0, 0, 0, 0));
   return {
-    uDynamicPointCount: uniform(0),
+    uDynamicPointCount: uniform(0, 'int'),
     uDynamicPointPosRadius: { value: posRadius },
     uDynamicPointColorIntensity: { value: colorIntensity },
-    tslPosRadius: uniformArray(posRadius),
-    tslColorIntensity: uniformArray(colorIntensity),
+    tslPosRadius: uniformArray<'vec4'>(posRadius, 'vec4'),
+    tslColorIntensity: uniformArray<'vec4'>(colorIntensity, 'vec4'),
   };
 }
 
@@ -437,7 +435,7 @@ function disposeCombatPlaceholders(p: CombatPlaceholders): void {
 interface CombatSpriteUniforms {
   readonly maps: TextureNode[];
   readonly textures: (Texture | null)[];
-  readonly hasNativeSprites: UniformNode<number>;
+  readonly hasNativeSprites: UniformNode<'float', number>;
 }
 
 function createSpriteUniforms(placeholder: DataTexture): CombatSpriteUniforms {
@@ -596,8 +594,8 @@ function sampleCasingPath(poses: Float64Array, age: number, pose: Object3D, posi
 interface CombatOcclusionUniforms {
   readonly opaqueDepth: TextureNode;
   readonly smoke: TextureNode;
-  readonly hasOpaqueDepth: UniformNode<number>;
-  readonly hasSmoke: UniformNode<number>;
+  readonly hasOpaqueDepth: UniformNode<'float', number>;
+  readonly hasSmoke: UniformNode<'float', number>;
   currentOpaqueDepth: Texture | null;
   currentSmoke: Texture | null;
 }
@@ -633,19 +631,19 @@ function tslCombatVisibility(clipPos: Node<'vec4'>, occlusion: CombatOcclusionUn
 
 interface CasingProbeUniforms {
   readonly actorProbes: ReturnType<typeof texture3D>;
-  readonly probeOrigin: UniformNode<Vector3>;
-  readonly probeInvSize: UniformNode<Vector3>;
-  readonly probeHalfTexel: UniformNode<Vector3>;
-  readonly hasActorProbes: UniformNode<number>;
+  readonly probeOrigin: UniformNode<'vec3', Vector3>;
+  readonly probeInvSize: UniformNode<'vec3', Vector3>;
+  readonly probeHalfTexel: UniformNode<'vec3', Vector3>;
+  readonly hasActorProbes: UniformNode<'float', number>;
   readonly actorProbeCube: ReturnType<typeof texture3D>;
   readonly actorProbeSun: ReturnType<typeof texture3D>;
   readonly actorProbeBoxes: TextureNode;
-  readonly actorProbeFaceSize: UniformNode<Vector3>;
-  readonly actorProbeBoxCount: UniformNode<number>;
-  readonly sunDirection: UniformNode<Vector3>;
-  readonly sunColor: UniformNode<Vector3>;
-  readonly probePosition: UniformNode<Vector3>;
-  readonly inEye: UniformNode<number>;
+  readonly actorProbeFaceSize: UniformNode<'vec3', Vector3>;
+  readonly actorProbeBoxCount: UniformNode<'int', number>;
+  readonly sunDirection: UniformNode<'vec3', Vector3>;
+  readonly sunColor: UniformNode<'vec3', Vector3>;
+  readonly probePosition: UniformNode<'vec3', Vector3>;
+  readonly inEye: UniformNode<'float', number>;
 }
 
 function createCasingUniforms(placeholders: CombatPlaceholders, inEye: boolean): CasingProbeUniforms {
@@ -659,7 +657,7 @@ function createCasingUniforms(placeholders: CombatPlaceholders, inEye: boolean):
     actorProbeSun: texture3D(placeholders.volumeRed),
     actorProbeBoxes: texture(placeholders.floatRGBA),
     actorProbeFaceSize: uniform(new Vector3(1, 1, 1)),
-    actorProbeBoxCount: uniform(0),
+    actorProbeBoxCount: uniform(0, 'int'),
     sunDirection: uniform(new Vector3(0, 1, 0)),
     sunColor: uniform(new Vector3()),
     probePosition: uniform(new Vector3()),
@@ -720,14 +718,14 @@ function evaluateDirectionalProbe(
     const negY = select(n.y.lessThan(0.0), u.actorProbeFaceSize.y, float(0.0));
     const negZ = select(n.z.lessThan(0.0), u.actorProbeFaceSize.y, float(0.0));
     const invSize = vec3(1.0).div(u.actorProbeFaceSize.mul(vec3(3.0, 2.0, 1.0)));
-    const cx = u.actorProbeCube.sample(texel.add(vec3(0.0, negX, 0.0)).mul(invSize)).level(0).rgb;
-    const cy = u.actorProbeCube.sample(texel.add(vec3(u.actorProbeFaceSize.x, negY, 0.0)).mul(invSize)).level(0).rgb;
-    const cz = u.actorProbeCube.sample(texel.add(vec3(u.actorProbeFaceSize.x.mul(2.0), negZ, 0.0)).mul(invSize)).level(0).rgb;
-    const sun = u.actorProbeSun.sample(texel.div(u.actorProbeFaceSize)).level(0).r;
+    const cx = u.actorProbeCube.sample(texel.add(vec3(0.0, negX, 0.0)).mul(invSize)).level(float(0)).rgb;
+    const cy = u.actorProbeCube.sample(texel.add(vec3(u.actorProbeFaceSize.x, negY, 0.0)).mul(invSize)).level(float(0)).rgb;
+    const cz = u.actorProbeCube.sample(texel.add(vec3(u.actorProbeFaceSize.x.mul(2.0), negZ, 0.0)).mul(invSize)).level(float(0)).rgb;
+    const sun = u.actorProbeSun.sample(texel.div(u.actorProbeFaceSize)).level(float(0)).r;
     lighting.assign(vec4(cx.mul(n.x.mul(n.x)).add(cy.mul(n.y.mul(n.y))).add(cz.mul(n.z.mul(n.z))), sun));
   }).ElseIf(u.hasActorProbes.greaterThan(0.5), () => {
     const source = vec3(worldPos.x, worldPos.z.negate(), worldPos.y);
-    const probe = u.actorProbes.sample(source.sub(u.probeOrigin).mul(u.probeInvSize).add(u.probeHalfTexel)).level(0);
+    const probe = u.actorProbes.sample(source.sub(u.probeOrigin).mul(u.probeInvSize).add(u.probeHalfTexel)).level(float(0));
     lighting.assign(vec4(probe.rgb.mul(probe.rgb).mul(4.0), probe.a));
   });
   return lighting;
@@ -803,7 +801,7 @@ function createBillboardMaterial(
     return clip;
   })();
 
-  material.fragmentNode = Fn(() => {
+  material.outputNode = Fn(() => {
     const shapeKind = floor(vStyle.x.add(0.5));
     const texIndex = floor(vStyle.y.add(0.5));
     const texel = vec4(0.0).toVar();
@@ -866,7 +864,7 @@ function createCasingMaterial(occlusion: CombatOcclusionUniforms, u: CasingProbe
 
   const vClip = varying(cameraProjectionMatrix.mul(cameraViewMatrix.mul(vec4(positionWorld, 1.0))), 'vCasingClip');
 
-  material.fragmentNode = Fn(() => {
+  material.outputNode = Fn(() => {
     const visibility = tslCombatVisibility(vClip, occlusion);
     If(visibility.lessThan(0.002), () => {
       Discard();

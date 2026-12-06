@@ -14,9 +14,11 @@ import { fixedSmoke } from '../../test/fixtures/smokeField';
 import { renderInteractive } from '../../test/render';
 import { Scene3DView } from './Scene3DView';
 
-const renderer = vi.hoisted(() => ({ create: vi.fn(), setState: vi.fn(), setMap: vi.fn(), setLightProbes: vi.fn(), setPlayerModels: vi.fn(), setUtilitySprites: vi.fn(), setPresentationHeld: vi.fn(), resetView: vi.fn(), dispose: vi.fn() }));
+const renderer = vi.hoisted(() => ({ create: vi.fn(), init: vi.fn(() => Promise.resolve()), setQuality: vi.fn(), setState: vi.fn(), setMap: vi.fn(), setLightProbes: vi.fn(), setPlayerModels: vi.fn(), setUtilitySprites: vi.fn(), setPresentationHeld: vi.fn(), resetView: vi.fn(), dispose: vi.fn() }));
 vi.mock('./Scene3DRenderer', () => ({ Scene3DRenderer: class {
   constructor(_canvas: HTMLCanvasElement, _select: unknown, _lost: unknown, presented: (tick: number) => void) { renderer.create(presented); }
+  init = renderer.init;
+  setQuality = renderer.setQuality;
   setState = renderer.setState;
   setPresentationHeld = renderer.setPresentationHeld;
   setMap = renderer.setMap;
@@ -32,7 +34,10 @@ const FRAMES: ReplayFrameRecord[] = [{ tick: 100, projectiles: [], bomb: null, p
   health: 100, armor: 100, alive: true, weapon: 'ak47', input: null, side: null, character: null, duck: 0, weapon_item: null, weapon_paint: null,
 }] }];
 
-beforeEach(() => vi.resetAllMocks());
+beforeEach(() => {
+  vi.resetAllMocks();
+  renderer.init.mockImplementation(() => Promise.resolve());
+});
 afterEach(cleanup);
 
 function tree(tick = 100, cameraAspectRatio: number | null = null) {
@@ -437,4 +442,28 @@ it('says so over a preview without a status bar too', async () => {
   </DesktopClientProvider>);
   expect(await screen.findByText('选手模型不可用，当前仅显示位置与朝向。')).toBeTruthy();
   expect(screen.queryByText('地图暂不可用，当前仅显示选手与镜头。')).toBeNull();
+});
+
+it('disposes cleanly when unmounted while WebGPURenderer init is still pending', async () => {
+  let resolveInit!: () => void;
+  renderer.init.mockImplementationOnce(() => new Promise<void>((resolve) => { resolveInit = resolve; }));
+  const view = renderInteractive(tree());
+  await waitFor(() => expect(renderer.init).toHaveBeenCalledTimes(1));
+  view.unmount();
+  await act(async () => resolveInit());
+  expect(renderer.dispose).toHaveBeenCalled();
+  expect(renderer.setState).not.toHaveBeenCalled();
+});
+
+it('renders the quality popover in the top bar and propagates quality changes to the renderer', async () => {
+  renderInteractive(tree());
+  await waitFor(() => expect(renderer.setQuality).toHaveBeenCalledTimes(1));
+  fireEvent.click(screen.getByRole('button', { name: '画质' }));
+  const presetSelect = await screen.findByLabelText('画质预设');
+  fireEvent.change(presetSelect, { target: { value: 'performance' } });
+  await waitFor(() => expect(renderer.setQuality).toHaveBeenLastCalledWith(expect.objectContaining({
+    fsr: 'balanced',
+    msaa: 'off',
+    dynamicShadows: 'sun',
+  })));
 });

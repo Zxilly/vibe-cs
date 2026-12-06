@@ -31,6 +31,15 @@ export default defineConfig({
     lingui({ macroTransform: true }),
     tailwindcss(),
   ],
+  resolve: {
+    alias: [
+      // Import Three's modular ES sources so WebGPU, WebGL2 fallback, TSL nodes,
+      // and core primitives tree-shake and split cleanly under the 500 KB chunk limit.
+      { find: /^three$/, replacement: 'three/src/Three.js' },
+      { find: /^three\/webgpu$/, replacement: 'three/src/Three.WebGPU.js' },
+      { find: /^three\/tsl$/, replacement: 'three/src/nodes/TSL.js' },
+    ],
+  },
   clearScreen: false,
   server: {
     host: '127.0.0.1',
@@ -53,29 +62,42 @@ export default defineConfig({
             { name: 'i18n', test: /\/node_modules\/@lingui\//, priority: 30 },
             { name: 'state', test: /\/node_modules\/zustand\//, priority: 30 },
             { name: 'editor-layout', test: /\/node_modules\/flexlayout-react\//, priority: 20 },
-            // Keep Three's core independent of its WebGL/WebGPU renderers and TSL runtime.
-            // All stay behind Scene3DView's dynamic import and can be cached across renderer edits.
-            { name: 'three-core', test: /\/node_modules\/three\/build\/three\.core\.js$/, priority: 20 },
-            { name: 'three-tsl', test: /\/node_modules\/three\/build\/three\.tsl\.js$/, priority: 20 },
-            { name: 'three-webgpu', test: /\/node_modules\/three\/build\/three\.webgpu\.js$/, priority: 15 },
-            { name: 'three-webgl', test: /\/node_modules\/three\/build\/three\.module\.js$/, priority: 10 },
-            { name: 'pmndrs-upscaler', test: /\/node_modules\/@pmndrs\/(?:upscaler|downsampler)\//, priority: 15 },
+            // Keep Three's core, TSL/common runtime, and WebGPU/WebGL2 backends cleanly separated
+            // in an acyclic DAG behind Scene3DView's dynamic import so every chunk stays under 500 KB.
+            {
+              name: 'three-core',
+              test: /\/node_modules\/three\/src\/(?!renderers\/(?:common|webgpu|webgl-fallback)\/|nodes\/|materials\/nodes\/|Three\.WebGPU\.js$)/,
+              priority: 20,
+              includeDependenciesRecursively: false,
+            },
+            {
+              name: 'three-nodes',
+              test: /\/node_modules\/three\/src\/(?:nodes\/|materials\/nodes\/|renderers\/common\/)/,
+              priority: 20,
+              includeDependenciesRecursively: false,
+            },
+            {
+              name: 'three-webgpu',
+              test: /\/node_modules\/three\/src\/(?:renderers\/(?:webgpu|webgl-fallback)\/|Three\.WebGPU\.js$)/,
+              priority: 20,
+              includeDependenciesRecursively: false,
+            },
+            {
+              name: 'pmndrs-upscaler',
+              test: /\/node_modules\/@pmndrs\/(?:upscaler|downsampler)\//,
+              priority: 15,
+              includeDependenciesRecursively: false,
+            },
             // Split closed acyclic Scene3DRenderer subgraphs so every chunk stays under the 500 KB budget.
             {
-              name: 'scene3d-glsl',
-              test: /\/src\/domain\/scene3d\/(?:mapWaterShader|mapGlassShader|mapAtmosphereShader|mapFoliageCoverage|mapFoliageWindShader|mapFoliageShading|mapWetness|mapSurfaceResponse|surfaceLighting|playerSunShadows|smokeGrid|smokeSunShadows|groundFireShader)\.ts$/,
-              priority: 5,
+              name: 'scene3d-leaf',
+              test: /\/src\/domain\/scene3d\/(?:tslCommon|sceneMath|mapBatchBounds|mapSceneMath|mapSceneTextures|utilityParticles|fireSheetAnimation|smokeGrid|smokeField|groundFireLayout|groundFireSurface|playerPose|playerRagdoll|skinBounds)\.ts$/,
+              priority: 8,
               includeDependenciesRecursively: false,
             },
             {
               name: 'scene3d-map-shaders',
-              test: /\/src\/domain\/scene3d\/(?:mapSceneShaders|skyEffects|mapLocalLights)\.ts$/,
-              priority: 5,
-              includeDependenciesRecursively: false,
-            },
-            {
-              name: 'scene3d-world-fx',
-              test: /\/src\/domain\/scene3d\/(?:combatEffects|fireSheetAnimation|groundFireLayout|groundFireSurface|mapActorProbes|mapAmbientEffects|mapBatchBounds|mapSceneTextures|playerPose|playerRagdoll|povOptics|sceneMath|utilityParticles|worldDecals|worldDynamics)\.ts$/,
+              test: /\/src\/domain\/scene3d\/(?:mapWaterShader|mapGlassShader|mapAtmosphereShader|mapFoliageCoverage|mapFoliageWindShader|mapFoliageShading|mapWetness|mapSurfaceResponse|surfaceLighting|mapLocalLights|mapActorProbes|mapSceneShaders|skyEffects|mapAmbientEffects|groundFireShader)\.ts$/,
               priority: 5,
               includeDependenciesRecursively: false,
             },

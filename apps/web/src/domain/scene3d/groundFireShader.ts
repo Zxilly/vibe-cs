@@ -21,16 +21,21 @@ import {
   vec2,
   vec3,
   vec4,
-  type TextureNode,
-  type UniformNode,
 } from 'three/tsl';
-import { NodeMaterial, type Node } from 'three/webgpu';
-import type { uniformArray } from 'three/tsl';
+import {
+  NodeMaterial,
+  type Node,
+  type TextureNode,
+  type UniformArrayNode,
+  type UniformNode,
+} from 'three/webgpu';
 
 export const INFERNO_MAX_SITES = 64;
 
 const LUMA = vec3(0.2125, 0.7154, 0.0721);
 const RGB_ALPHA_LUMA = vec3(0.299, 0.587, 0.114);
+const toLinear = (color: Node<'vec3'>): Node<'vec3'> => sRGBTransferEOTF(color) as Node<'vec3'>;
+const toSrgb = (color: Node<'vec3'>): Node<'vec3'> => sRGBTransferOETF(color) as Node<'vec3'>;
 
 function fireGradient(x: Node<'float'>, incendiaryFlame: boolean): Node<'vec3'> {
   const s0 = incendiaryFlame ? 0.330749 : 0.064599;
@@ -48,7 +53,7 @@ function fireGradient(x: Node<'float'>, incendiaryFlame: boolean): Node<'vec3'> 
   if (incendiaryFlame) {
     color = mix(color, vec3(9.0, 0.0, 0.0), clamp(x.sub(0.97416).div(1.0 - 0.97416), 0.0, 1.0));
   }
-  return sRGBTransferEOTF(color.div(255.0));
+  return toLinear(color.div(255.0));
 }
 
 function outlineGradient(x: Node<'float'>, incendiary: boolean): Node<'vec3'> {
@@ -56,7 +61,7 @@ function outlineGradient(x: Node<'float'>, incendiary: boolean): Node<'vec3'> {
     let color = mix(vec3(0.0), vec3(0.0, 255.0, 255.0), clamp(x.div(0.400517), 0.0, 1.0));
     color = mix(color, vec3(222.0, 199.0, 109.0), clamp(x.sub(0.400517).div(0.751938 - 0.400517), 0.0, 1.0));
     color = mix(color, vec3(255.0, 255.0, 189.0), clamp(x.sub(0.751938).div(1.0 - 0.751938), 0.0, 1.0));
-    return sRGBTransferEOTF(color.div(255.0));
+    return toLinear(color.div(255.0));
   }
   let color = mix(vec3(0.0), vec3(21.0, 21.0, 199.0), clamp(x.sub(0.038760).div(0.395349 - 0.038760), 0.0, 1.0));
   color = mix(color, vec3(108.0, 10.0, 128.0), clamp(x.sub(0.395349).div(0.496124 - 0.395349), 0.0, 1.0));
@@ -66,7 +71,7 @@ function outlineGradient(x: Node<'float'>, incendiary: boolean): Node<'vec3'> {
   color = mix(color, vec3(255.0, 235.0, 201.0), clamp(x.sub(0.803618).div(0.927649 - 0.803618), 0.0, 1.0));
   color = mix(color, vec3(255.0, 241.0, 218.0), clamp(x.sub(0.927649).div(0.950904 - 0.927649), 0.0, 1.0));
   color = mix(color, vec3(255.0), clamp(x.sub(0.950904).div(1.0 - 0.950904), 0.0, 1.0));
-  return sRGBTransferEOTF(color.div(255.0));
+  return toLinear(color.div(255.0));
 }
 
 export interface GroundFireShadeInputs {
@@ -75,9 +80,9 @@ export interface GroundFireShadeInputs {
   readonly fireAtlas: TextureNode;
   readonly outlineAtlas: TextureNode;
   readonly centerAtlas: TextureNode;
-  readonly ignitionAtlas?: TextureNode;
-  readonly gasAtlas?: TextureNode;
-  readonly molotovRadiance?: UniformNode<Vector4>;
+  readonly ignitionAtlas?: TextureNode | undefined;
+  readonly gasAtlas?: TextureNode | undefined;
+  readonly molotovRadiance?: UniformNode<'vec4', Vector4> | undefined;
   readonly fireUv: Node<'vec2'>;
   readonly kind: Node<'float'>;
   readonly particleTint: Node<'vec3'>;
@@ -105,7 +110,7 @@ export function buildGroundFireShade(
         ? dot(texel.rgb, RGB_ALPHA_LUMA)
         : texel.a;
       if (bloom) {
-        const tint = sRGBTransferEOTF(vec3(248.0, 135.0, 109.0).div(255.0));
+        const tint = toLinear(vec3(248.0, 135.0, 109.0).div(255.0));
         outColour.assign(texel.rgb.mul(tint).mul(particleTint).mul(16.0));
       } else {
         outColour.assign(texel.rgb.mul(particleTint).mul(2.0));
@@ -151,7 +156,7 @@ export function buildGroundFireShade(
       const texAlpha = incendiary
         ? clamp(dot(texel.rgb, RGB_ALPHA_LUMA), 0.0, 1.0)
         : texel.a;
-      const ramp = dot(sRGBTransferOETF(max(texel.rgb.mul(texAlpha), vec3(0.0))), LUMA);
+      const ramp = dot(toSrgb(max(texel.rgb.mul(texAlpha), vec3(0.0))), LUMA);
       if (incendiary) {
         outColour.assign(outlineGradient(ramp, true).mul(particleTint));
         outStrength.assign(texAlpha.mul(spriteDepthFade(3.0)));
@@ -177,7 +182,7 @@ export function buildGroundFireShade(
         }).ElseIf(kind.equal(-0.5), () => {
           const texel = centerAtlas.sample(fireUv).rgb;
           const alpha = clamp(dot(texel, RGB_ALPHA_LUMA), 0.0, 1.0);
-          const ramp = dot(sRGBTransferOETF(max(texel.mul(alpha), vec3(0.0))), LUMA);
+          const ramp = dot(toSrgb(max(texel.mul(alpha), vec3(0.0))), LUMA);
           const hot = texel.mul(particleTint).mul(mix(vec3(1.0), fireGradient(ramp, true), 0.5));
           outColour.assign(mix(hot, vec3(dot(hot, LUMA)), bloom ? 0.2 : 0.3).mul(bloom ? 2.0 : 3.0));
           outStrength.assign(alpha.mul(spriteDepthFade(30.0)));
@@ -188,15 +193,15 @@ export function buildGroundFireShade(
         const isCenter = kind.lessThan(-0.5);
         const centerSample = centerAtlas.sample(fireUv);
         const fireSample = fireAtlas.sample(fireUv);
-        const texel = select(isCenter, centerSample, fireSample);
-        const lum = dot(sRGBTransferOETF(max(texel.rgb.mul(texel.a), vec3(0.0))), LUMA);
+        const texel = select<'vec4'>(isCenter, centerSample, fireSample);
+        const lum = dot(toSrgb(max(texel.rgb.mul(texel.a), vec3(0.0))), LUMA);
         const tint = fireGradient(lum, false).toVar();
         if (incendiary) {
           If(isCenter, () => {
             let ramp = mix(vec3(0.0), vec3(32.0, 203.0, 183.0), clamp(lum.div(0.400517), 0.0, 1.0));
             ramp = mix(ramp, vec3(222.0, 199.0, 109.0), clamp(lum.sub(0.400517).div(0.751938 - 0.400517), 0.0, 1.0));
             ramp = mix(ramp, vec3(255.0, 255.0, 189.0), clamp(lum.sub(0.751938).div(1.0 - 0.751938), 0.0, 1.0));
-            tint.assign(sRGBTransferEOTF(ramp.div(255.0)));
+            tint.assign(toLinear(ramp.div(255.0)));
           });
         }
         const fire = particleTint.mul(texel.rgb).mul(mix(vec3(1.0), tint, 0.5));
@@ -220,12 +225,12 @@ export function buildGroundFireShade(
 export interface InfernoFieldUniforms {
   readonly sceneDepth: TextureNode;
   readonly noiseVolume: ReturnType<typeof texture3D>;
-  readonly inverseViewProjection: UniformNode<Matrix4>;
-  readonly sites: ReturnType<typeof uniformArray>;
-  readonly siteCount: UniformNode<number>;
-  readonly fireAge: UniformNode<number>;
-  readonly tint: UniformNode<Vector3>;
-  readonly strength: UniformNode<number>;
+  readonly inverseViewProjection: UniformNode<'mat4', Matrix4>;
+  readonly sites: UniformArrayNode<unknown>;
+  readonly siteCount: UniformNode<'float', number>;
+  readonly fireAge: UniformNode<'float', number>;
+  readonly tint: UniformNode<'vec3', Vector3>;
+  readonly strength: UniformNode<'float', number>;
 }
 
 const tslSmoothRange = Fn(([lo, hi, x]: [Node<'float'>, Node<'float'>, Node<'float'>]): Node<'float'> => {
@@ -245,7 +250,7 @@ export function createInfernoFieldMaterial(uniforms: InfernoFieldUniforms): Node
   material.depthTest = false;
   material.toneMapped = false;
 
-  material.fragmentNode = Fn(() => {
+  material.outputNode = Fn(() => {
     const uv = screenUV;
     const depth = uniforms.sceneDepth.sample(uv).r;
     If(depth.greaterThanEqual(1.0), () => {
@@ -255,12 +260,13 @@ export function createInfernoFieldMaterial(uniforms: InfernoFieldUniforms): Node
     const world = uniforms.inverseViewProjection.mul(vec4(ndc.x, ndc.y, depth, 1.0));
     const receiver = world.xyz.div(world.w);
 
+    const sites = uniforms.sites as UniformArrayNode<'vec4'>;
     const fieldAlpha = float(0.0).toVar();
     Loop({ start: int(0), end: int(INFERNO_MAX_SITES), type: 'int', condition: '<' }, ({ i }) => {
-      If(i.greaterThanEqual(uniforms.siteCount), () => {
+      If(i.greaterThanEqual(uniforms.siteCount.toInt()), () => {
         Continue();
       });
-      const site = uniforms.sites.element(i);
+      const site = sites.element(i);
       const rawDelta = receiver.sub(site.xyz);
       const delta = vec3(rawDelta.x, rawDelta.y.mul(2.0), rawDelta.z);
       const siteAge = uniforms.fireAge.sub(site.w);
@@ -278,7 +284,7 @@ export function createInfernoFieldMaterial(uniforms: InfernoFieldUniforms): Node
     If(fieldAlpha.greaterThan(0.0), () => {
       const noiseZ = receiver.y.add(tslSmoothRange(float(7.0), float(0.0), uniforms.fireAge).mul(100.0));
       const noisePosition = vec3(receiver.x, receiver.z.negate(), noiseZ);
-      const noise = uniforms.noiseVolume.sample(noisePosition.mul(0.007)).level(0).rg;
+      const noise = uniforms.noiseVolume.sample(noisePosition.mul(0.007)).level(float(0)).rg;
       fieldAlpha.assign(
         clamp(noise.y.add(fieldAlpha).mul(fieldAlpha), 0.0, 1.0)
           .mul(float(0.85).add(noise.x.mul(0.1))),

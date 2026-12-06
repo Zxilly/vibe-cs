@@ -73,6 +73,7 @@ import { NotAnalysedState } from './viewChrome';
 import { mapDisplayName } from '../matchModel';
 import type { MatchVideoAction, MatchVideoSelection, MatchViewModule, MatchViewProps } from '../viewContract';
 import { ReplayCanvas, type ReplayLayerVisibility } from '../../../../domain/map/ReplayCanvas';
+import { Scene3DQualityPopover } from '../../../../domain/scene3d/Scene3DQualityPopover';
 import { Scene3DView } from '../../../../domain/scene3d/Scene3DView';
 import type { Scene3DMode } from '../../../../domain/scene3d/types';
 import {
@@ -586,6 +587,7 @@ function ReplayBody({ demoId, context, updateContext, addToVideo }: MatchViewPro
                 <Trans>复位视角</Trans>
               </Button>
             )}
+            <Scene3DQualityPopover />
           </div>
         )}
       </div>

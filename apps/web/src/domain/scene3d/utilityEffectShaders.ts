@@ -41,10 +41,8 @@ import {
   vec2,
   vec3,
   vec4,
-  type TextureNode,
-  type UniformNode,
 } from 'three/tsl';
-import { NodeMaterial, type Node } from 'three/webgpu';
+import { NodeMaterial, type Node, type TextureNode, type UniformNode } from 'three/webgpu';
 
 import { tslFireBloomTransmission, type FireBloomSmokeUniforms } from './fireBloomSmoke';
 import { buildGroundFireShade } from './groundFireShader';
@@ -56,16 +54,16 @@ const HE_LENS_DIRECT_SECONDS = 0.04;
 export const SPRITE_PULL = 40;
 
 export interface UtilityLightingUniforms {
-  readonly mapOutputLinear: UniformNode<number>;
-  readonly toneCurve: UniformNode<Vector4>;
-  readonly toneRange: UniformNode<Vector4>;
-  readonly sunDirection: UniformNode<Vector3>;
-  readonly sunColor: UniformNode<Vector3>;
-  readonly ambientColor: UniformNode<Vector3>;
+  readonly mapOutputLinear: UniformNode<'float', number>;
+  readonly toneCurve: UniformNode<'vec4', Vector4>;
+  readonly toneRange: UniformNode<'vec4', Vector4>;
+  readonly sunDirection: UniformNode<'vec3', Vector3>;
+  readonly sunColor: UniformNode<'vec3', Vector3>;
+  readonly ambientColor: UniformNode<'vec3', Vector3>;
   readonly noiseMap: TextureNode;
   readonly sceneDepth: TextureNode;
-  readonly hasSceneDepth: UniformNode<number>;
-  readonly depthRange: UniformNode<Vector2>;
+  readonly hasSceneDepth: UniformNode<'float', number>;
+  readonly depthRange: UniformNode<'vec2', Vector2>;
 }
 
 function cameraRight(): Node<'vec3'> {
@@ -126,7 +124,7 @@ export function createPuffMaterial(lighting: UtilityLightingUniforms): NodeMater
     return clipPos;
   })();
 
-  material.fragmentNode = Fn(() => {
+  material.outputNode = Fn(() => {
     const r2 = dot(vCorner, vCorner);
     If(r2.greaterThanEqual(1.0), () => {
       Discard();
@@ -191,7 +189,7 @@ export interface GlowMaterialOptions {
   readonly outlineTex?: TextureNode;
   readonly gasTex?: TextureNode;
   readonly ignitionTex?: TextureNode;
-  readonly molotovRadiance?: UniformNode<Vector4>;
+  readonly molotovRadiance?: UniformNode<'vec4', Vector4>;
   readonly heFlareTex?: TextureNode;
   readonly heLensTex?: TextureNode;
   readonly heHeatTex?: TextureNode;
@@ -269,7 +267,7 @@ export function createGlowMaterial(options: GlowMaterialOptions): NodeMaterial {
       .and(uv.x.lessThanEqual(1.0))
       .and(uv.y.lessThanEqual(1.0));
     const sampleUv = clamp(uv, 0.0, 1.0);
-    const raw = lighting.sceneDepth.sample(sampleUv).level(0).r;
+    const raw = lighting.sceneDepth.sample(sampleUv).level(float(0)).r;
     const surface = perspectiveDepthToViewZ(raw, lighting.depthRange.x, lighting.depthRange.y).negate();
     return select(inBounds, smoothstep(-8.0, 8.0, surface.sub(depth)), float(0.0));
   };
@@ -515,7 +513,7 @@ export function createGlowMaterial(options: GlowMaterialOptions): NodeMaterial {
     return select(lighting.hasSceneDepth.greaterThan(0.5), smoothstep(0.0, width, gap), float(1.0));
   };
 
-  material.fragmentNode = Fn(() => {
+  material.outputNode = Fn(() => {
     if (flashSprite && options.flashMap) {
       const uv = vec2(vCorner.x.mul(0.5).add(0.5), vCorner.y.mul(-0.5).add(0.5));
       const luma = dot(options.flashMap.sample(uv).rgb, vec3(0.2126, 0.7152, 0.0722));

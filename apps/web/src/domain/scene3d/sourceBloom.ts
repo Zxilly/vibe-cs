@@ -114,8 +114,9 @@ export class SourceBloom {
 
   constructor() {
     // CS2 1.42.0.1 core/pc downsample_bloomthreshold 0-9.
+    const clampIvec2 = clamp as unknown as (v: Node<'ivec2'>, lo: Node<'ivec2'>, hi: Node<'ivec2'>) => Node<'ivec2'>;
     const thresholdNode = Fn((): Node<'vec4'> => {
-      const texel = vec2(1.0).div(vec2(textureSize(this.inputTextureNode))).toConst();
+      const texel = vec2(1.0).div(vec2(textureSize(this.inputTextureNode) as unknown as Node<'uvec2'>)).toConst();
       const baseUv = screenCoordinate.mul(4.0).mul(texel).toConst();
       const color = vec3(0.0).toVar();
 
@@ -124,9 +125,9 @@ export class SourceBloom {
         const accumulated = vec3(0.0).toVar();
         for (const [dx, dy, tapWeight] of JIMENEZ_TAPS) {
           const tap = baseUv.add(vec2(dx, dy).mul(texel)).toConst();
-          const sampleColor = texture(this.inputTextureNode, tap).level(0).rgb.toVar();
+          const sampleColor = texture(this.inputTextureNode, tap).level(float(0)).rgb.toVar();
           If(this.skyboxStrengthUniform.notEqual(1.0), () => {
-            const depthSample = texture(this.sceneDepthNode, tap).level(0).r;
+            const depthSample = texture(this.sceneDepthNode, tap).level(float(0)).r;
             If(depthSample.equal(1.0), () => {
               sampleColor.mulAssign(this.skyboxStrengthUniform);
             });
@@ -143,8 +144,8 @@ export class SourceBloom {
       });
 
       If(this.hasEffectsUniform, () => {
-        const effectsSize = ivec2(textureSize(this.effectsNode)).toConst();
-        const coord = clamp(ivec2(screenCoordinate), ivec2(0), effectsSize.sub(1));
+        const effectsSize = ivec2(textureSize(this.effectsNode) as unknown as Node<'uvec2'>).toConst();
+        const coord = clampIvec2(ivec2(screenCoordinate), ivec2(0), effectsSize.sub(1));
         color.addAssign(textureLoad(this.effectsNode, coord, 0).rgb);
       });
 
@@ -153,7 +154,7 @@ export class SourceBloom {
 
     // csgo/pc gaussian_bloom_blur pass 0 (downsample).
     const downsampleNode = Fn((): Node<'vec4'> => {
-      const texel = vec2(1.0).div(vec2(textureSize(this.downsampleSourceNode))).toConst();
+      const texel = vec2(1.0).div(vec2(textureSize(this.downsampleSourceNode) as unknown as Node<'uvec2'>)).toConst();
       const color = clamp(
         texture(this.downsampleSourceNode, screenCoordinate.mul(2.0).mul(texel)).rgb,
         0.0,
@@ -165,7 +166,7 @@ export class SourceBloom {
     // csgo/pc gaussian_bloom_blur pass 1 (separable 4-tap gaussian blur).
     const blurNode = Fn((): Node<'vec4'> => {
       const pixel = screenCoordinate.toConst();
-      const texel = vec2(1.0).div(vec2(textureSize(this.blurSourceNode))).toConst();
+      const texel = vec2(1.0).div(vec2(textureSize(this.blurSourceNode) as unknown as Node<'uvec2'>)).toConst();
       const color = vec3(0.0).toVar();
       for (const [offset, weight] of BLUR_TAPS) {
         const tapUv = pixel.add(this.blurAxisUniform.mul(offset)).mul(texel);

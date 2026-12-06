@@ -1,4 +1,5 @@
-import { Box3, Group, InstancedMesh, Matrix4, type MeshBasicMaterial, ShaderLib, SkinnedMesh, Vector3, type WebGLProgramParametersWithUniforms, type WebGLRenderer } from 'three';
+import { Box3, Group, InstancedMesh, Matrix4, SkinnedMesh, Vector3 } from 'three';
+import { MeshBasicNodeMaterial } from 'three/webgpu';
 import { describe, expect, it, vi } from 'vitest';
 
 import {
@@ -12,6 +13,7 @@ import type { ReplayDeathEvent, ReplayFrameRecord, ReplayGrenadeKind, ReplayInpu
 import { replayMotion } from '../../test/fixtures/matchAnalysis';
 import { frameIndexAtTick } from '../map/replayModel';
 import { PlayerFigures } from './playerFigures';
+import type { PlayerNodeMaterial } from './playerMaterials';
 import { buildMapSurfaceQuery } from './mapSceneObjects';
 import { inventoryWeaponKey } from './playerLooks';
 import {
@@ -1163,23 +1165,18 @@ it('puts recorded count and text on the mounted display materials and updates th
       players: [player('painted', [0, 0, 0], { inventory: { weapons: [makeItem(kills)], glove: null, mesh_group_mask: null } })],
     }));
     figures.update(figure, frames[0]!.players[0]!, frames, TICK_RATE, 0);
-    const display = figure.weapon!.mesh.material as MeshBasicMaterial[];
-    const uniforms = (slot: number) => {
-      const shader = { ...ShaderLib.basic, uniforms: {} } as WebGLProgramParametersWithUniforms;
-      display[slot]!.onBeforeCompile(shader, null as unknown as WebGLRenderer);
-      return shader;
-    };
-    const counter = uniforms(0);
-    const plaque = uniforms(1);
-    expect(display[0]!.defines?.['PLAYER_STAT_TRAK']).toBe('');
-    expect(display[1]!.defines?.['PLAYER_NAME_TAG']).toBe('');
-    expect(counter.uniforms['statTrakCount']!.value).toBe(413);
-    expect(counter.fragmentShader).toContain('diffuseColor *= texture2D(map, digitUV)');
-    expect(plaque.uniforms['hasNameTagText']!.value).toBe(true);
-    expect(plaque.uniforms['nameTagText']!.value.image).toBe(canvas);
+    const display = figure.weapon!.mesh.material as PlayerNodeMaterial[];
+    const weaponDisplay = figure.weapon!.display!;
+    expect(display[0]!).toBeInstanceOf(MeshBasicNodeMaterial);
+    expect(display[1]!).toBeInstanceOf(MeshBasicNodeMaterial);
+    expect(display[0]!.playerFeatures.label).toBe('statTrak');
+    expect(display[1]!.playerFeatures.label).toBe('nameTag');
+    expect(weaponDisplay.uniforms.statTrakCount.value).toBe(413);
+    expect(weaponDisplay.uniforms.hasNameTagText.value).toBe(true);
+    expect(weaponDisplay.uniforms.nameTagText.value.image).toBe(canvas);
     expect(paintText).toHaveBeenCalledWith('REPLAY', 256, 43, 448);
     figures.update(figure, frames[1]!.players[0]!, frames, TICK_RATE, 8);
-    expect(counter.uniforms['statTrakCount']!.value).toBe(492);
+    expect(weaponDisplay.uniforms.statTrakCount.value).toBe(492);
     expect(paintText).toHaveBeenCalledTimes(1);
   } finally {
     figures.dispose();

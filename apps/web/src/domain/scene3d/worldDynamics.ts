@@ -60,8 +60,8 @@ function syncClipPlaneUniform(clippingPlanes: readonly Plane[]): Node<'vec4'> {
 }
 
 export interface GlowSpriteUniforms {
-  readonly tint: UniformNode<Color>;
-  readonly energy: UniformNode<number>;
+  readonly tint: UniformNode<'color', Color>;
+  readonly energy: UniformNode<'float', number>;
   readonly sprite: TextureNode;
   assignedSprite: Texture | null;
 }
@@ -96,7 +96,7 @@ function glow(geometry: PlaneGeometry, billboard: boolean, clippingPlanes: Plane
     if (billboard) {
       const origin = vec4(0.0, 0.0, 0.0, 1.0);
       const mvOrigin = modelViewMatrix.mul(origin);
-      const scale = length(modelViewMatrix.element(0).xyz);
+      const scale = length(modelViewMatrix.mul(vec4(1.0, 0.0, 0.0, 0.0)).xyz);
       const mvPos = vec4(mvOrigin.xy.add(positionGeometry.xy.mul(scale)), mvOrigin.z, mvOrigin.w);
       vWorldPos.assign(modelWorldMatrix.mul(origin).xyz);
       return cameraProjectionMatrix.mul(mvPos);
@@ -285,7 +285,7 @@ class FlightBatch {
     const vLightAndOpacity = varyingProperty('vec2', 'vTrailLightOpacity');
     const vWorldPos = varyingProperty('vec3', 'vTrailWorldPos');
 
-    const instMatrix = instancedBufferAttribute(this.mesh.instanceMatrix);
+    const instMatrix = instancedBufferAttribute<'mat4'>(this.mesh.instanceMatrix, 'mat4');
     const trailStyle = attribute('trailStyle', 'vec4');
     const flightDirection = attribute('flightDirection', 'vec3');
 
@@ -298,7 +298,7 @@ class FlightBatch {
       const heading = select(dot(dir, dir).greaterThan(0.001), atan(dir.y, dir.x), float(0.0));
       const angle = heading.add(trailStyle.z);
       const axis = vec2(cos(angle), sin(angle));
-      const offset = positionGeometry.xy.mul(vec2(trailStyle.w, instMatrix.element(0).x));
+      const offset = positionGeometry.xy.mul(vec2(trailStyle.w, instMatrix.mul(vec4(1.0, 0.0, 0.0, 0.0)).x));
       const shifted = mvOrigin.xy.add(axis.mul(offset.x)).add(vec2(axis.y.negate(), axis.x).mul(offset.y));
       vWorldPos.assign(modelWorldMatrix.mul(localOrigin).xyz);
       return cameraProjectionMatrix.mul(vec4(shifted, mvOrigin.z, mvOrigin.w));

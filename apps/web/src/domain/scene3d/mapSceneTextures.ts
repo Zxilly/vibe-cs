@@ -174,6 +174,15 @@ export function createCubeTexture({ size, mips }: MapBackdrop): Texture {
     }),
   }));
   const texture = new CompressedCubeTexture(faces, RGB_BPTC_UNSIGNED_Format);
+  // Three's CompressedCubeTexture stores faces on `.image` (without CubeTexture's
+  // `.images` getter) and leaves `.mipmaps` undefined; WebGPURenderer reads both
+  // `.images[0]` (for dimensions) and `.mipmaps` (for compressed uploads, adding 1 level).
+  (texture as unknown as { images: typeof faces }).images = faces;
+  const maxMipmaps = Math.max(1, Math.floor(Math.log2(Math.max(2, size))));
+  texture.mipmaps = mips.slice(0, maxMipmaps).map((level, index) => {
+    const edge = Math.max(1, size >> index);
+    return { width: edge, height: edge, data: level };
+  });
   texture.colorSpace = NoColorSpace;
   texture.magFilter = LinearFilter;
   texture.minFilter = mips.length > 1 ? LinearMipmapLinearFilter : LinearFilter;

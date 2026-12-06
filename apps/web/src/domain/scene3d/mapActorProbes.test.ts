@@ -26,8 +26,8 @@ it('uploads all six RGB9_E5 faces at the same voxel, preserves volume selection 
   expect(cube.format).toBe(RGBFormat);
   expect(cube.type).toBe(UnsignedInt5999Type);
   const [width, height] = uniforms.actorProbeFaceSize.value.toArray();
-  const data = cube.image.data as Uint32Array;
-  const boxes = uniforms.actorProbeBoxes.value.image.data as Float32Array;
+  const data = (cube.image as { data: Uint32Array }).data;
+  const boxes = (uniforms.actorProbeBoxes.value.image as { data: Float32Array }).data;
   const [x, y, z] = boxes.slice(16, 19) as unknown as [number, number, number];
   expect([...boxes.subarray(0, 4)]).toEqual([0, 0.25, 0, -5.5]);
   expect([...boxes.subarray(20, 23)]).toEqual(inner.dimensions);
@@ -35,7 +35,7 @@ it('uploads all six RGB9_E5 faces at the same voxel, preserves volume selection 
     const at = x + (face % 3) * width + 3 * width * (y + height * (Math.floor(face / 3) + 2 * z));
     expect([data[at], data[at + 1]]).toEqual([inner.irradiance[face], inner.irradiance[6 + face]]);
   }
-  const sun = uniforms.actorProbeSun.value.image.data as Uint8Array;
+  const sun = (uniforms.actorProbeSun.value.image as { data: Uint8Array }).data;
   const offset = x + width * (y + height * z);
   expect([...sun.subarray(offset, offset + 2)]).toEqual([0, 255]);
 

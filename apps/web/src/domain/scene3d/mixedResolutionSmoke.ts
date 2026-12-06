@@ -118,16 +118,20 @@ export class SmokeTargets {
   }
 }
 
-export interface SmokeMomentFeatureSource {
-  readonly backend?: {
-    readonly device?: { readonly features?: { has(name: string): boolean } };
-  };
-  hasFeature?(feature: string): boolean;
+interface SmokeMomentBackend {
+  readonly device?: { readonly features?: { has(name: string): boolean } };
 }
+
+export type SmokeMomentFeatureSource =
+  | WebGPURenderer
+  | {
+      readonly backend?: SmokeMomentBackend;
+      hasFeature?(feature: string): boolean;
+    };
 
 /** Mixed-resolution Hamburger moment accumulation requires FP32 render-target blending. */
 export function supportsSmokeMoments(renderer: SmokeMomentFeatureSource): boolean {
-  const deviceFeatures = renderer.backend?.device?.features;
+  const deviceFeatures = (renderer.backend as SmokeMomentBackend | undefined)?.device?.features;
   if (deviceFeatures) return deviceFeatures.has('float32-blendable');
   try {
     return typeof renderer.hasFeature === 'function' && renderer.hasFeature('float32-blendable');
@@ -193,7 +197,7 @@ export class MixedResolutionSmoke {
 
   readonly cloudRecordsNode;
   readonly cloudTilesNode;
-  private readonly tilesWide = uniform(0);
+  private readonly tilesWide = uniform(0, 'int');
   private readonly historyAtlasNode;
   private readonly lightAtlasNode;
   private readonly invAtlasSize = uniform(new Vector3(1, 1, 1));

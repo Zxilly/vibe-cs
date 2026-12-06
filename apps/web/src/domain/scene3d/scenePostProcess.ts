@@ -153,16 +153,17 @@ class SpatialFsr1Pass {
     };
 
     // EASU: 12-tap cross edge-adaptive Lanczos2 spatial upsample.
+    const clampIvec2 = clamp as unknown as (v: Node<'ivec2'>, lo: Node<'ivec2'>, hi: Node<'ivec2'>) => Node<'ivec2'>;
     const easuNode = Fn((): Node<'vec4'> => {
       const targetUv = uv();
-      const sizeInt = ivec2(textureSize(this.inputNode)).toConst();
+      const sizeInt = ivec2(textureSize(this.inputNode) as unknown as Node<'uvec2'>).toConst();
       const maxCoord = sizeInt.sub(1).toConst();
       const pp = targetUv.mul(vec2(sizeInt)).sub(0.5).toConst();
       const fp = floor(pp).toConst();
       const f = fract(pp).toConst();
       const ifp = ivec2(int(fp.x), int(fp.y)).toConst();
       const tap = (dx: number, dy: number) =>
-        textureLoad(this.inputNode, clamp(ifp.add(ivec2(dx, dy)), ivec2(0), maxCoord), 0).toConst();
+        textureLoad(this.inputNode, clampIvec2(ifp.add(ivec2(dx, dy)), ivec2(0), maxCoord), 0).toConst();
 
       const sB = tap(0, -1);
       const sC = tap(1, -1);
@@ -252,11 +253,11 @@ class SpatialFsr1Pass {
     };
 
     const rcasNode = Fn((): Node<'vec4'> => {
-      const sizeInt = ivec2(textureSize(this.easuTextureNode)).toConst();
+      const sizeInt = ivec2(textureSize(this.easuTextureNode) as unknown as Node<'uvec2'>).toConst();
       const maxCoord = sizeInt.sub(1).toConst();
-      const p = clamp(ivec2(floor(uv().mul(vec2(sizeInt)))), ivec2(0), maxCoord).toConst();
+      const p = clampIvec2(ivec2(floor(uv().mul(vec2(sizeInt)))), ivec2(0), maxCoord).toConst();
       const load = (dx: number, dy: number) =>
-        textureLoad(this.easuTextureNode, clamp(p.add(ivec2(dx, dy)), ivec2(0), maxCoord), 0).toConst();
+        textureLoad(this.easuTextureNode, clampIvec2(p.add(ivec2(dx, dy)), ivec2(0), maxCoord), 0).toConst();
 
       const e = load(0, 0);
       const b = compressHdr(load(0, -1).rgb).toConst();
@@ -414,7 +415,7 @@ export class ScenePostProcess {
   private upscaler: Upscaler | null = null;
   private upscalerConfigKey = '';
   private spatialFsr1: SpatialFsr1Pass | null = null;
-  private readonly velocityMrt = mrt({ output, velocity: vec2(velocity) });
+  private readonly velocityMrt = mrt({ output, velocity: vec2(velocity as unknown as Node<'vec2'>) });
   private frameJitterCamera: PerspectiveCamera | OrthographicCamera | null = null;
   private pendingHistoryReset = false;
   private resized = true;
@@ -804,28 +805,34 @@ export class ScenePostProcess {
     // quad joins that list now; its layer mask is checked again at draw time.
     smoke.visible = true;
     this.depthCapture.onBeforeRender = () => {
-      if (water === null) {
-        depth = this.sampleSceneDepth(renderer, true);
-      } else {
-        const snapshot = this.opaqueScene ??= new RenderTarget(1, 1, {
-          type: HalfFloatType,
-          colorSpace: LinearSRGBColorSpace,
-          depthBuffer: false,
-        });
-        snapshot.setSize(width, height);
-        depth = this.sampleSceneDepth(renderer, true);
-        renderer.initRenderTarget?.(snapshot);
-        renderer.setRenderTarget(null);
-        renderer.copyTextureToTexture(this.sceneColor.texture, snapshot.texture);
-        water.tOpaqueColor.value = snapshot.texture;
-        water.tOpaqueDepth.value = depth;
-        water.uScreenSize.value.set(width, height);
-        water.uCameraNearFar.value.set(camera.near, camera.far);
-        water.hasOpaqueScene.value = true;
+      const previousMrt = renderer.getMRT?.() ?? null;
+      if (previousMrt !== null) renderer.setMRT?.(null);
+      try {
+        if (water === null) {
+          depth = this.sampleSceneDepth(renderer, true);
+        } else {
+          const snapshot = this.opaqueScene ??= new RenderTarget(1, 1, {
+            type: HalfFloatType,
+            colorSpace: LinearSRGBColorSpace,
+            depthBuffer: false,
+          });
+          snapshot.setSize(width, height);
+          depth = this.sampleSceneDepth(renderer, true);
+          renderer.initRenderTarget?.(snapshot);
+          renderer.setRenderTarget(null);
+          renderer.copyTextureToTexture(this.sceneColor.texture, snapshot.texture);
+          water.tOpaqueColor.value = snapshot.texture;
+          water.tOpaqueDepth.value = depth;
+          water.uScreenSize.value.set(width, height);
+          water.uCameraNearFar.value.set(camera.near, camera.far);
+          water.hasOpaqueScene.value = true;
+        }
+        prepareTransparency(depth);
+        if (!smoke.visible) smoke.layers.disableAll();
+      } finally {
+        if (previousMrt !== null) renderer.setMRT?.(previousMrt);
+        renderer.setRenderTarget(this.sceneColor);
       }
-      prepareTransparency(depth);
-      if (!smoke.visible) smoke.layers.disableAll();
-      renderer.setRenderTarget(this.sceneColor);
     };
     scene.add(this.captureGroup);
     try {
@@ -917,13 +924,15 @@ export class ScenePostProcess {
       const temporal = this.isTemporalUpscaling;
       const reset = this.pendingHistoryReset || seconds === null || seconds < 0;
       this.pendingHistoryReset = false;
+      const depthTexture = this.sceneColor.depthTexture;
+      const velocityTexture = this.sceneColor.textures[1];
       this.upscaler.dispatch(
         {
           color: this.sceneColor.textures[0]!,
           ...(temporal
             ? {
-                depth: this.sceneColor.depthTexture ?? undefined,
-                velocity: this.sceneColor.textures[1],
+                ...(depthTexture === null ? {} : { depth: depthTexture }),
+                ...(velocityTexture === undefined ? {} : { velocity: velocityTexture }),
                 reset,
                 deltaTime: seconds !== null && seconds > 0 ? seconds : 1 / 60,
               }
@@ -987,6 +996,7 @@ export class ScenePostProcess {
     if (this.frameJitterCamera !== null) {
       this.endFrame(this.frameJitterCamera);
     }
+    this.renderer.setMRT?.(null);
     this.upscaler?.dispose();
     this.upscaler = null;
     this.spatialFsr1?.dispose();

@@ -3,7 +3,7 @@ import { Box3, DataArrayTexture, Frustum, LinearFilter, MathUtils, Matrix4, RGFo
 import {
   Break, Continue, Fn, If, Loop, clamp, dot, float, int, min, texture, uniform, uniformArray, vec2, vec3,
 } from 'three/tsl';
-import type { Node } from 'three/webgpu';
+import type { Node, TextureNode, UniformArrayNode, UniformNode } from 'three/webgpu';
 
 import type { SmokeFieldFrame } from './smokeField';
 import { SMOKE_CELL, SMOKE_EDGE, type SmokeVoxelRuns } from './smokeGrid';
@@ -303,15 +303,15 @@ export class SmokeSunShadows {
     this.fallbackAtlas = fallback;
     this.uniforms = {
       smokeShadowAtlas: { value: null as DataArrayTexture | null },
-      smokeShadowCount: uniform(0),
+      smokeShadowCount: uniform(0, 'int'),
       smokeShadowU: uniform(this.u),
       smokeShadowV: uniform(this.v),
       smokeShadowSun: uniform(this.sun),
       smokeShadowRects: { value: new Float32Array(MAX_CASTERS * 4) },
       smokeShadowDepths: { value: new Float32Array(MAX_CASTERS * 4) },
       tslAtlas: texture(fallback),
-      tslRects: uniformArray(this.rectVectors),
-      tslDepths: uniformArray(this.depthVectors),
+      tslRects: uniformArray(this.rectVectors, 'vec4'),
+      tslDepths: uniformArray(this.depthVectors, 'vec4'),
     };
   }
 
@@ -506,15 +506,15 @@ export class SmokeSunShadows {
 
 export interface SmokeSunShadowUniforms {
   readonly smokeShadowAtlas: { value: DataArrayTexture | null };
-  readonly smokeShadowCount: ReturnType<typeof uniform<number>>;
-  readonly smokeShadowU: ReturnType<typeof uniform<Vector3>>;
-  readonly smokeShadowV: ReturnType<typeof uniform<Vector3>>;
-  readonly smokeShadowSun: ReturnType<typeof uniform<Vector3>>;
+  readonly smokeShadowCount: UniformNode<'int', number>;
+  readonly smokeShadowU: UniformNode<'vec3', Vector3>;
+  readonly smokeShadowV: UniformNode<'vec3', Vector3>;
+  readonly smokeShadowSun: UniformNode<'vec3', Vector3>;
   readonly smokeShadowRects: { value: Float32Array };
   readonly smokeShadowDepths: { value: Float32Array };
-  readonly tslAtlas: ReturnType<typeof texture>;
-  readonly tslRects: ReturnType<typeof uniformArray>;
-  readonly tslDepths: ReturnType<typeof uniformArray>;
+  readonly tslAtlas: TextureNode;
+  readonly tslRects: UniformArrayNode<'vec4'>;
+  readonly tslDepths: UniformArrayNode<'vec4'>;
 }
 
 /**
@@ -550,7 +550,7 @@ export function tslSmokeSunShadowVisibility(
       If(receiver.greaterThanEqual(1.0), () => {
         Continue();
       });
-      const column = smokeShadowUniforms.tslAtlas.sample(uv).depth(interval.w.toInt()).level(0).rg;
+      const column = smokeShadowUniforms.tslAtlas.sample(uv).depth(interval.w.toInt()).level(float(0)).rg;
       // Expected coverage of the depth pass's uniform stochastic discard at full fade weight.
       If(column.x.lessThanEqual(0.425), () => {
         Continue();

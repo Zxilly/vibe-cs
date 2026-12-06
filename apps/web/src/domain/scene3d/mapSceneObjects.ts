@@ -651,7 +651,7 @@ function createDepthOnlyNodeMaterial(
   });
   if (clipping !== null) {
     mat.clippingPlanes = clipping;
-    mat.fragmentNode = Fn(() => {
+    mat.outputNode = Fn(() => {
       tslClipPlaneDiscard(positionWorld, mapClipPlane);
       return vec4(0.0, 0.0, 0.0, 1.0);
     })();
@@ -1017,7 +1017,7 @@ export function createMapSceneObjects(
     worldScale: 1,
     sky: false,
     waterOpaqueScene,
-    waterBlueNoise: options.waterBlueNoise,
+    ...(options.waterBlueNoise === undefined ? {} : { waterBlueNoise: options.waterBlueNoise }),
   };
 
   const main = surfaces(spatialBatches(map), worldPass, undefined, map.visibility);
@@ -1094,7 +1094,7 @@ export function createMapSceneObjects(
         toneMapped: false,
       }));
       material.vertexNode = backdropNodes.vertexNode;
-      material.fragmentNode = backdropNodes.fragmentNode;
+      material.outputNode = backdropNodes.fragmentNode;
       const mesh = new Mesh(geometry, material);
       mesh.frustumCulled = false;
       mesh.renderOrder = -Number.MAX_SAFE_INTEGER;

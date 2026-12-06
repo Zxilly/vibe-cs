@@ -1,31 +1,41 @@
 /** Loaded only by the mounted 3D viewport. No React or independent playback clock. */
 import {
   BoxGeometry, BufferAttribute, BufferGeometry, type Camera, CameraHelper, CapsuleGeometry,
-  Color, Euler, Group, Line, LineBasicMaterial, LineSegments, Matrix4, Mesh,
-  type Material, MeshBasicMaterial, type Object3D, PerspectiveCamera, Plane, Quaternion, Raycaster, type RenderItem, Scene,
-  SphereGeometry, TorusGeometry, Vector2, Vector3, Vector4, type DepthTexture, type Texture, WebGLRenderer,
+  Color, DataTexture, Euler, Group, Line, LineSegments, Matrix4, Mesh,
+  type Material, type Object3D, PerspectiveCamera, Plane, Quaternion, Raycaster, Scene,
+  SphereGeometry, TorusGeometry, Vector2, Vector3, Vector4, type DepthTexture,
 } from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { texture, uniform } from 'three/tsl';
+import {
+  LineBasicNodeMaterial, MeshBasicNodeMaterial, WebGPURenderer,
+} from 'three/webgpu';
 
 import type { MapLightProbe, MapLighting, MapScene } from '../../data/mapSceneBinary';
 import type { UtilitySpriteAtlas } from '../../data/utilitySpriteBinary';
 import type { ReplayFrameRecord, ReplayPlayerRecord } from '../../shared/desktop/dto';
 import { bombPhase, frameIndexAtTick, interpolateReplayFrame, replayPlayerPov, type TickRange } from '../map/replayModel';
-import { CombatEffectsRenderer, replayCombatEvents, SHELL_SECONDS, type CombatShot, type ResolveCombatAttachments } from './combatEffects';
+import { CombatEffectsRenderer, replayCombatEvents, SHELL_SECONDS, tslEvaluateDynamicPointLights, type CombatShot, type ResolveCombatAttachments } from './combatEffects';
 import { createMapSceneObjects, surfaceProgram, type MapSceneObjects } from './mapSceneObjects';
+import type { MapShadowHooks } from './mapSceneShaders';
+import { hasBptcSupport } from './mapSceneTextures';
 import { PlayerFigures, type PlayerFigure, type PlayerModels } from './playerFigures';
 import { C4_ITEM, grenadeItem } from './playerLooks';
 import { setPlayerAtmosphere, setPlayerBakedLocalLights } from './playerMaterials';
-import { PlayerSunShadowPass, type PlayerSunShadowCaster, type PlayerSunShadowMesh } from './playerSunShadows';
+import { PlayerLocalShadowPass, tslLocalDynamicShadowVisibility } from './playerLocalShadows';
+import { PlayerSunShadowPass, tslPlayerSunShadowVisibility, type PlayerSunShadowCaster, type PlayerSunShadowMesh } from './playerSunShadows';
 import { DynamicPropEffectsRenderer } from './dynamicPropEffects';
 import { PovScreenOverlayPass, POV_WEAPON_ZOOM, povZoomFov, replayPovFlash, solvePovCameraAngles, solvePovEyeHeight, solveViewmodelBobAndSway, type PovScreenOverlay } from './povOptics';
+import { DEFAULT_SCENE3D_QUALITY, pomStrengthForLevel, type Scene3DQualitySettings } from './scene3dQuality';
 import { FirstPersonViewmodelRenderer } from './viewmodelRenderer';
 import { GrenadeFlightTrails, WorldDynamicsRenderer, type DroppedWeaponTracker, type DroppedWeaponPlacement } from './worldDynamics';
 import { MapDecalSurface, WorldDecalRenderer } from './worldDecals';
 import { SMOKE_BLAST_LIGHT_SECONDS } from './smokeBlast';
 import { SMOKE_BULLET_SECONDS } from './smokeBulletChannels';
+import { tslSmokeSunShadowVisibility } from './smokeSunShadows';
 import { ScenePostProcess } from './scenePostProcess';
 import { MixedResolutionSmoke } from './mixedResolutionSmoke';
+import { isWebGpuBackend } from './tslCommon';
 import { UtilityDepthPass } from './utilityDepthPass';
 import { UtilityEffects } from './utilityEffects';
 import { cameraPathSegments, cameraPoseHasIssue, cameraSampleAtTick, cameraView, cameraViewport, cutawayHeight, playerDirection, sourcePoint, verticalFov } from './sceneMath';
@@ -48,23 +58,27 @@ const materialId = (material: Material): number => (material as Material & { rea
 interface Actor {
   readonly group: Group;
   /** Never drawn: what a click on the player hits. */
-  readonly proxy: Mesh<CapsuleGeometry, MeshBasicMaterial>;
+  readonly proxy: Mesh<CapsuleGeometry, MeshBasicNodeMaterial>;
   readonly figure: PlayerFigure;
-  readonly heading: Line<BufferGeometry, LineBasicMaterial>;
-  readonly ring: Mesh<TorusGeometry, MeshBasicMaterial>;
+  readonly heading: Line<BufferGeometry, LineBasicNodeMaterial>;
+  readonly ring: Mesh<TorusGeometry, MeshBasicNodeMaterial>;
   readonly shadow: PlayerSunShadowCaster & { meshes: PlayerSunShadowMesh[] };
   selectable: boolean;
 }
 
 export class Scene3DRenderer {
-  private readonly renderer: WebGLRenderer;
+  private readonly renderer: WebGPURenderer;
+  private initialized = false;
+  private initPromise: Promise<void> | null = null;
+  private quality: Scene3DQualitySettings = DEFAULT_SCENE3D_QUALITY;
   private readonly pixelRatio = Math.min(devicePixelRatio, 1.5);
   private readonly utilityDepth: UtilityDepthPass;
   private readonly playerShadows = new PlayerSunShadowPass();
+  private readonly localShadows = new PlayerLocalShadowPass();
   private readonly sunDirection = new Vector3();
   private shadowMeshesChanged = false;
   private readonly combat = new CombatEffectsRenderer();
-  private readonly smoke: MixedResolutionSmoke;
+  private smoke: MixedResolutionSmoke | null = null;
   private readonly scene = new Scene();
   private post: ScenePostProcess | null = null;
   private postLighting: MapLighting | null = null;
@@ -77,15 +91,19 @@ export class Scene3DRenderer {
   private readonly frustum = new CameraHelper(this.plannedCamera);
   private readonly controls: OrbitControls;
   /** Team colours of the ground rings. */
-  private readonly bodyA = new MeshBasicMaterial();
-  private readonly bodyB = new MeshBasicMaterial();
-  private readonly selectedA = new MeshBasicMaterial();
-  private readonly selectedB = new MeshBasicMaterial();
-  private readonly marker = new MeshBasicMaterial();
-  private readonly flying = new MeshBasicMaterial();
-  private readonly bombMaterials = { planted: new MeshBasicMaterial(), defused: new MeshBasicMaterial(), exploded: new MeshBasicMaterial() };
-  private readonly headingMaterial = new LineBasicMaterial({ transparent: true, opacity: 0.8 });
-  private readonly pathMaterial = new LineBasicMaterial({ vertexColors: true });
+  private readonly bodyA = new MeshBasicNodeMaterial();
+  private readonly bodyB = new MeshBasicNodeMaterial();
+  private readonly selectedA = new MeshBasicNodeMaterial();
+  private readonly selectedB = new MeshBasicNodeMaterial();
+  private readonly marker = new MeshBasicNodeMaterial();
+  private readonly flying = new MeshBasicNodeMaterial();
+  private readonly bombMaterials = {
+    planted: new MeshBasicNodeMaterial(),
+    defused: new MeshBasicNodeMaterial(),
+    exploded: new MeshBasicNodeMaterial(),
+  };
+  private readonly headingMaterial = new LineBasicNodeMaterial({ transparent: true, opacity: 0.8 });
+  private readonly pathMaterial = new LineBasicNodeMaterial({ vertexColors: true });
   private readonly pathColor = new Color();
   private readonly issueColor = new Color();
   private readonly mediaColor = new Color();
@@ -101,7 +119,7 @@ export class Scene3DRenderer {
   private bombModel: Object3D | null = null;
   /** Finds the device from an overview camera; never part of the shot itself. */
   private readonly bombRing = new Mesh(this.ringGeometry, this.bombMaterials.planted);
-  private readonly figures = new PlayerFigures((extension) => this.renderer.extensions.has(extension), this.combat.pointLights);
+  private readonly figures = new PlayerFigures((extension) => this.supportsCapability(extension), this.combat.pointLights);
   private models: PlayerModels | null = null;
   private viewmodel: FirstPersonViewmodelRenderer | null = null;
   private overlay: PovScreenOverlayPass | null = null;
@@ -124,10 +142,19 @@ export class Scene3DRenderer {
   });
   private readonly cutPlane = new Plane(new Vector3(0, -1, 0), NO_CUTAWAY);
   private readonly mapClipping = [this.cutPlane];
+  private readonly mapOutputLinear = uniform(false);
+  private readonly mapPomStrength = uniform(pomStrengthForLevel(DEFAULT_SCENE3D_QUALITY.parallaxOcclusion));
+  private readonly waterBlueNoisePlaceholder = new DataTexture(new Uint8Array([128, 128, 128, 255]), 1, 1);
+  private readonly waterBlueNoise = texture(this.waterBlueNoisePlaceholder);
+  private readonly shadowHooks: MapShadowHooks = {
+    sunShadowVisibility: (worldPos, normal) => tslPlayerSunShadowVisibility(worldPos, normal, this.playerShadows.uniforms),
+    smokeShadowVisibility: (worldPos) => tslSmokeSunShadowVisibility(worldPos, this.effects.smokeShadows),
+    localShadowVisibility: (lightIndex, worldPos, normal) => tslLocalDynamicShadowVisibility(lightIndex, worldPos, normal, this.localShadows.uniforms),
+    dynamicPointLighting: (worldPos, normal) => tslEvaluateDynamicPointLights(worldPos, normal, this.combat.pointLights),
+  };
   private readonly trails = new GrenadeFlightTrails(this.mapClipping);
   private readonly dynamics = new WorldDynamicsRenderer(this.mapClipping);
   private readonly propEffects = new DynamicPropEffectsRenderer(this.mapClipping);
-  private readonly waterBlueNoise = { value: null as Texture | null };
   private readonly decals = new WorldDecalRenderer(this.mapClipping);
   private readonly drops = new Group();
   private dropped: DroppedWeaponTracker | null = null;
@@ -145,13 +172,11 @@ export class Scene3DRenderer {
   private readonly themeObserver: MutationObserver;
   private readonly darkMode = matchMedia('(prefers-color-scheme: dark)');
   private map: MapSceneObjects | null = null;
-  /** `map` while its programs link: it is not drawn yet, and the last frame stays. */
+  /** `map` while its pipelines compile: it is not drawn yet, and the last frame stays. */
   private staging: MapSceneObjects | null = null;
-  private readonly linkChecked = new WeakSet<WebGLProgram>();
-  private checkedProgramCount = 0;
   /** Height axis of the current map's position grid. */
   private heightGrid = { origin: 0, step: 1 };
-  private path: LineSegments<BufferGeometry, LineBasicMaterial> | null = null;
+  private path: LineSegments<BufferGeometry, LineBasicNodeMaterial> | null = null;
   private pathProblems: readonly boolean[] = [];
   private state: Scene3DState | null = null;
   private frame: ReplayFrameRecord | null = null;
@@ -169,6 +194,7 @@ export class Scene3DRenderer {
   private presentationHeld = false;
   private raf = 0;
   private stopped = false;
+  private disposed = false;
   private dirty = true;
   private visible = true;
   private pointerStart: [number, number] | null = null;
@@ -179,24 +205,26 @@ export class Scene3DRenderer {
     private readonly onContextLost: () => void,
     private readonly onFramePresented: (tick: number) => void,
   ) {
-    this.renderer = new WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
+    this.renderer = new WebGPURenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
     this.renderer.setPixelRatio(this.pixelRatio);
-    this.renderer.localClippingEnabled = true;
-    // Reading every program's logs at its first use waits on each link in turn. Development builds keep
-    // Three's check; the others read each program's link status once (reportLinkFailures).
-    this.renderer.debug.checkShaderErrors = import.meta.env.DEV;
+    this.renderer.onDeviceLost = () => {
+      if (!this.stopped) this.handleDeviceLost();
+    };
     // Three's painterSortStable with the map surface's program before the material, of which every batch has
     // its own: VRF orders opaque draws by program, then material (RenderMaterial.SortId). The material id
     // already came before depth. Everything else is program 0 and keeps Three's order.
-    this.renderer.setOpaqueSort((a: RenderItem, b: RenderItem) => a.groupOrder - b.groupOrder || a.renderOrder - b.renderOrder
-      || surfaceProgram(a.material) - surfaceProgram(b.material) || materialId(a.material) - materialId(b.material)
-      || a.materialVariant - b.materialVariant || a.z - b.z || a.id - b.id);
+    this.renderer.setOpaqueSort((a, b) => (a.groupOrder ?? 0) - (b.groupOrder ?? 0)
+      || (a.renderOrder ?? 0) - (b.renderOrder ?? 0)
+      || (a.material === null ? 0 : surfaceProgram(a.material)) - (b.material === null ? 0 : surfaceProgram(b.material))
+      || (a.material === null ? 0 : materialId(a.material)) - (b.material === null ? 0 : materialId(b.material))
+      || (a.z ?? 0) - (b.z ?? 0)
+      || (a.id ?? 0) - (b.id ?? 0));
     this.scene.matrixAutoUpdate = false;
     // A frame is several passes over one cleared target.
     this.renderer.autoClear = false;
     this.utilityDepth = new UtilityDepthPass(this.renderer, this.scene);
-    this.smoke = new MixedResolutionSmoke(this.renderer, this.effects.smokeLight, this.figures.uniforms);
-    this.effects.root.add(this.smoke.composite);
+    this.localShadows.setEnabled(this.quality.dynamicShadows === 'all');
+    this.decals.setParallaxOcclusionStrength(pomStrengthForLevel(this.quality.parallaxOcclusion));
     this.bombRing.rotation.x = Math.PI / 2;
     this.bombRing.scale.setScalar(2.5);
     this.bombBody.visible = this.bombRing.visible = false;
@@ -233,7 +261,76 @@ export class Scene3DRenderer {
     canvas.addEventListener('pointerdown', this.pointerDown);
     canvas.addEventListener('pointerup', this.pointerUp);
     canvas.addEventListener('webglcontextlost', this.contextLost);
-    this.raf = requestAnimationFrame(this.draw);
+  }
+
+  async init(): Promise<void> {
+    if (this.stopped || this.initialized) return;
+    if (this.initPromise !== null) return this.initPromise;
+    this.initPromise = (async () => {
+      await this.renderer.init();
+      if (this.stopped) {
+        void this.renderer.dispose();
+        return;
+      }
+      this.initialized = true;
+      this.smoke = new MixedResolutionSmoke(this.renderer, this.effects.smokeLight, this.figures.uniforms);
+      this.effects.root.add(this.smoke.composite);
+      if (this.post !== null) {
+        await this.post.prepareUpscaler().catch(() => undefined);
+        if (this.stopped) {
+          void this.renderer.dispose();
+          return;
+        }
+      }
+      if (this.staging !== null) {
+        void this.stage(this.staging);
+      }
+      this.dirty = true;
+      this.raf = requestAnimationFrame(this.draw);
+    })();
+    return this.initPromise;
+  }
+
+  private readonly supportsCapability = (name: string): boolean => {
+    if (!this.initialized) return false;
+    if (name === 'texture-compression-bc' || name === 'EXT_texture_compression_bptc') {
+      return hasBptcSupport(this.renderer);
+    }
+    if (name === 'WEBGL_compressed_texture_s3tc' || name === 'WEBGL_compressed_texture_s3tc_srgb' || name === 'texture-compression-s3tc') {
+      if (isWebGpuBackend(this.renderer)) return this.renderer.hasFeature('texture-compression-bc');
+      const backend = this.renderer.backend as { readonly extensions?: { has(ext: string): boolean } } | undefined;
+      if (backend?.extensions !== undefined) {
+        return backend.extensions.has(name === 'texture-compression-s3tc' ? 'WEBGL_compressed_texture_s3tc' : name);
+      }
+      return this.renderer.hasFeature('texture-compression-s3tc') || this.renderer.hasFeature('texture-compression-bc') || this.renderer.hasFeature(name);
+    }
+    if (name === 'EXT_texture_compression_rgtc') {
+      if (isWebGpuBackend(this.renderer)) return this.renderer.hasFeature('texture-compression-bc');
+      const backend = this.renderer.backend as { readonly extensions?: { has(ext: string): boolean } } | undefined;
+      if (backend?.extensions !== undefined) return backend.extensions.has(name);
+      return this.renderer.hasFeature(name) || this.renderer.hasFeature('texture-compression-bc');
+    }
+    return this.renderer.hasFeature(name);
+  };
+
+  private supportsHdrRenderTargets(): boolean {
+    if (!this.initialized) return false;
+    if (isWebGpuBackend(this.renderer)) return true;
+    const backend = this.renderer.backend as { readonly extensions?: { has(ext: string): boolean } } | undefined;
+    if (backend?.extensions !== undefined) return backend.extensions.has('EXT_color_buffer_float');
+    return this.renderer.hasFeature('EXT_color_buffer_float') || this.renderer.hasFeature('rg11b10ufloat-renderable');
+  }
+
+  setQuality(quality: Scene3DQualitySettings): void {
+    this.quality = quality;
+    // Do not dispose/rebuild sceneColor while compileAsync() holds references to its attachments.
+    if (this.staging === null) this.post?.setQuality(quality);
+    this.localShadows.setEnabled(quality.dynamicShadows === 'all');
+    const pomStrength = pomStrengthForLevel(quality.parallaxOcclusion);
+    this.mapPomStrength.value = pomStrength;
+    if (this.map !== null) this.map.mapPomStrength.value = pomStrength;
+    this.decals.setParallaxOcclusionStrength(pomStrength);
+    this.dirty = true;
   }
 
   setState(state: Scene3DState): void {
@@ -247,6 +344,7 @@ export class Scene3DRenderer {
       || previous.cameraSamples !== state.cameraSamples || previous.cameraAspectRatio !== state.cameraAspectRatio
       || previous.cutaway !== state.cutaway || previous.tickRate !== state.tickRate || previous.seekRevision !== state.seekRevision) {
       this.exposureTick = NaN;
+      this.post?.resetHistory();
       this.dirty = true;
     }
     if (previous?.frames !== state.frames || previous.mode !== state.mode || previous.selectedPlayerId !== state.selectedPlayerId
@@ -302,6 +400,7 @@ export class Scene3DRenderer {
     this.presentationHeld = held;
     if (!held) {
       this.exposureTick = NaN;
+      this.post?.resetHistory();
       this.dirty = true;
     }
   }
@@ -324,15 +423,15 @@ export class Scene3DRenderer {
   }
 
   setUtilitySprites(atlas: UtilitySpriteAtlas | null): void {
-    const { extensions } = this.renderer;
-    const sprites = atlas !== null && extensions.has('WEBGL_compressed_texture_s3tc_srgb') ? atlas : null;
-    const linearSprites = atlas !== null && extensions.has('WEBGL_compressed_texture_s3tc') ? atlas : null;
-    this.effects.setUtilitySprites(sprites, sprites !== null && extensions.has('EXT_texture_compression_bptc'));
-    this.waterBlueNoise.value = this.effects.blueNoise;
+    const supportsBptc = this.initialized && hasBptcSupport(this.renderer);
+    const sprites = atlas !== null && this.supportsCapability('WEBGL_compressed_texture_s3tc_srgb') ? atlas : null;
+    const linearSprites = atlas !== null && this.supportsCapability('WEBGL_compressed_texture_s3tc') ? atlas : null;
+    this.effects.setUtilitySprites(sprites, sprites !== null && supportsBptc);
+    this.waterBlueNoise.value = this.effects.blueNoise ?? this.waterBlueNoisePlaceholder;
     this.nativeSprites = atlas;
     this.overlay?.setNativeSprites(atlas);
     this.combat.setNativeSprites(linearSprites);
-    this.decals.setNativeSprites(atlas !== null && extensions.has('EXT_texture_compression_bptc') ? atlas : null);
+    this.decals.setNativeSprites(atlas !== null && supportsBptc ? atlas : null);
     this.dynamics.c4.setNativeSprites(linearSprites);
     this.lastTick = NaN;
     this.dirty = true;
@@ -346,8 +445,8 @@ export class Scene3DRenderer {
   }
 
   /**
-   * Geometry and textures arrive together. The map is drawn once its programs
-   * have linked; until then the last frame stays. False when this GPU cannot
+   * Geometry and textures arrive together. The map is drawn once its pipelines
+   * have compiled; until then the last frame stays. False when this GPU cannot
    * sample the map's textures: then it is drawn without one.
    */
   setMap(map: MapScene | null): boolean {
@@ -358,6 +457,10 @@ export class Scene3DRenderer {
     this.playerShadows.setWorld(null);
     this.post?.dispose();
     this.post = null;
+    if (this.staging !== null && this.initialized) {
+      this.renderer.setMRT(null);
+      this.renderer.setRenderTarget(null);
+    }
     this.map?.dispose();
     this.map = null;
     this.staging = null;
@@ -367,11 +470,17 @@ export class Scene3DRenderer {
     let drawable = true;
     if (map !== null) {
       // Nothing is uploaded yet, so a scene that cannot be drawn costs nothing.
-      const objects = createMapSceneObjects(map, this.mapClipping, this.effects.smokeShadows, this.effects.linearOutput,
-        this.playerShadows.uniforms, this.combat.pointLights, this.waterBlueNoise, this.figures.uniforms);
-      drawable = [...objects.extensions].every((name) => this.renderer.extensions.has(name));
+      const objects = createMapSceneObjects(map, this.mapClipping, {
+        mapOutputLinear: this.mapOutputLinear,
+        mapPomStrength: this.mapPomStrength,
+        waterBlueNoise: this.waterBlueNoise,
+        lightProbes: this.figures.uniforms,
+        shadowHooks: this.shadowHooks,
+      });
+      drawable = [...objects.extensions].every((name) => this.supportsCapability(name));
       if (drawable) {
         this.map = objects;
+        this.map.mapPomStrength.value = pomStrengthForLevel(this.quality.parallaxOcclusion);
         this.playerShadows.setWorld(objects.sunCasters);
         this.surface = new MapDecalSurface(map);
         this.heightGrid = { origin: map.origin[2], step: map.step[2] };
@@ -386,7 +495,7 @@ export class Scene3DRenderer {
     const lighting = this.map === null ? null : map!.lighting;
     this.propEffects.setLighting(lighting);
     const probes = this.map === null ? null : map!.actorLighting;
-    this.postLighting = this.renderer.extensions.has('EXT_color_buffer_float') ? lighting : null;
+    this.postLighting = this.supportsHdrRenderTargets() ? lighting : null;
     this.figures.setLighting(lighting, probes);
     this.figures.setLightProbeVolume(null);
     setPlayerAtmosphere(this.figures.uniforms, this.map);
@@ -399,53 +508,58 @@ export class Scene3DRenderer {
     this.effects.setLighting(lighting);
     this.effects.setMap(this.map === null ? null : map);
     this.updateBackground();
-    // A lost context links nothing, and draws nothing either.
+    // A lost context compiles nothing, and draws nothing either.
     if (this.map !== null && !this.stopped) {
       this.staging = this.map;
-      void this.stage(this.map);
+      if (this.initialized) void this.stage(this.map);
     }
     return drawable;
   }
 
-  /** Links the staged map's programs in parallel (KHR_parallel_shader_compile), off the frame that first draws it. */
+  /** Pre-compiles the staged map's TSL pipelines off the frame that first draws it. */
   private async stage(objects: MapSceneObjects): Promise<void> {
-    // Three keys programs by the bound target's colour space: link them for the target they are drawn into.
+    // Three keys pipelines by the bound target's colour space: compile them for the target they are drawn into.
     // Its size keys nothing; the first frame sizes it.
     const lighting = this.postLighting;
     if (lighting !== null) {
-      this.post = new ScenePostProcess(lighting, this.renderer);
+      this.post = new ScenePostProcess(lighting, this.renderer, this.quality);
       this.post.begin(this.renderer, 1, 1);
     }
-    const linked = [this.compileAsDrawn(objects.root, this.camera, this.scene)];
+    const linked: Promise<unknown>[] = [this.compileAsDrawn(objects.root, this.camera, this.scene)];
+    if (this.post !== null) linked.push(this.post.prepareUpscaler().catch(() => undefined));
     const { background, occluders } = objects;
     if (background !== null) linked.push(this.compileAsDrawn(background.scene, this.skyCamera, background.scene));
     if (lighting !== null) {
       if (background?.feathered != null) linked.push(this.compileAsDrawn(background.feathered, this.skyCamera, background.feathered));
       if (occluders !== null) linked.push(this.compileAsDrawn(occluders, this.camera, occluders));
-      this.renderer.setRenderTarget(null);
     }
-    // Disposing a replaced map's materials ends the wait for its programs.
+    // Disposing a replaced map's materials ends the wait for its pipelines.
     try {
       await Promise.all(linked);
     } catch (error) {
       if (this.staging === objects) {
         this.staging = null;
-        console.error('THREE.WebGLProgram: failed to pre-link map programs:', error);
+        console.error('THREE.WebGPURenderer: failed to pre-compile map pipelines:', error);
       }
       return;
+    } finally {
+      if (lighting !== null && this.initialized && (this.staging === objects || this.staging === null)) {
+        this.renderer.setMRT(null);
+        this.renderer.setRenderTarget(null);
+      }
     }
     if (this.staging !== objects) return;
     this.staging = null;
-    this.reportLinkFailures();
+    this.post?.setQuality(this.quality);
     this.scene.add(objects.root);
     this.dirty = true;
   }
 
   /**
-   * compile() skips the draw-time material hooks, so a key a hook sets (foliage alpha-to-coverage follows the bound
-   * target) would link one program here and another on the first draw.
+   * compileAsync() skips draw-time material hooks, so a key a hook sets (foliage alpha-to-coverage follows the bound
+   * target) would compile one pipeline here and another on the first draw.
    */
-  private compileAsDrawn(objects: Object3D, camera: Camera, scene: Scene): Promise<Object3D> {
+  private compileAsDrawn(objects: Object3D, camera: Camera, scene: Scene): Promise<void> {
     objects.traverse((mesh) => {
       if (!(mesh instanceof Mesh)) return;
       for (const material of [mesh.material].flat()) {
@@ -456,26 +570,6 @@ export class Scene3DRenderer {
     return this.renderer.compileAsync(objects, camera, scene);
   }
 
-  /**
-   * Without Three's shader check a program that fails to link draws nothing, silently. Each program's status is
-   * read once, after compileAsync has waited out the parallel link, so the read does not stall.
-   */
-  private reportLinkFailures(): void {
-    if (this.renderer.debug.checkShaderErrors) return;
-    const programs = this.renderer.info.programs ?? [];
-    this.checkedProgramCount = programs.length;
-    const gl = this.renderer.getContext();
-    for (const { program, cacheKey } of programs) {
-      const linked = program as WebGLProgram | null | undefined;
-      if (linked == null || this.linkChecked.has(linked)) continue;
-      this.linkChecked.add(linked);
-      if (gl.getProgramParameter(linked, gl.LINK_STATUS) === false) {
-        const logs = [gl.getProgramInfoLog(linked), ...(gl.getAttachedShaders(linked) ?? []).map((shader) => gl.getShaderInfoLog(shader))];
-        console.error(`THREE.WebGLProgram: a program did not link (${cacheKey.slice(0, 160)}): ${logs.filter(Boolean).join('\n')}`);
-      }
-    }
-  }
-
   /** Clear colour behind a map's sky; the dark media surface when only players are shown. */
   private updateBackground(): void {
     this.background.copy(this.map === null ? this.mediaColor : this.skyColor);
@@ -483,6 +577,7 @@ export class Scene3DRenderer {
 
   resetView(): void {
     this.exposureTick = NaN;
+    this.post?.resetHistory();
     this.dirty = true;
     const player = this.selectedPlayer();
     if (player !== undefined) this.controls.target.fromArray(sourcePoint(player.position)).add(new Vector3(0, 32, 0));
@@ -811,7 +906,7 @@ export class Scene3DRenderer {
     const player = this.povPlayer;
     if (player === null || !state.showPlayers || this.models === null) return false;
     if (this.viewmodel === null) {
-      this.viewmodel = new FirstPersonViewmodelRenderer((name) => this.renderer.extensions.has(name), this.figures.uniforms);
+      this.viewmodel = new FirstPersonViewmodelRenderer((name) => this.supportsCapability(name), this.figures.uniforms);
       this.viewmodel.scene.add(this.combat.viewmodel);
       this.viewmodel.setModels(this.models);
       this.viewmodel.setReplay(state.frames, state.tickRate, state.replayEvents);
@@ -919,7 +1014,7 @@ export class Scene3DRenderer {
   }
 
   private readonly draw = (): void => {
-    if (this.stopped) return;
+    if (this.stopped || !this.initialized) return;
     this.raf = requestAnimationFrame(this.draw);
     const state = this.state;
     if (state === null || this.width === 0 || this.height === 0 || !this.visible || this.presentationHeld
@@ -967,7 +1062,9 @@ export class Scene3DRenderer {
       this.map?.setView(this.camera);
       const hiddenPov = this.povPlayer === null ? null : this.actors.get(this.povPlayer.id)?.group ?? null;
       if (this.shadowMeshesChanged) {
-        this.playerShadows.setCasters([...this.actors.values()].map((actor) => actor.shadow));
+        const casters = [...this.actors.values()].map((actor) => actor.shadow);
+        this.playerShadows.setCasters(casters);
+        this.localShadows.setCasters(casters);
         this.shadowMeshesChanged = false;
       }
       const viewmodelVisible = this.prepareViewmodel(state, tick);
@@ -981,19 +1078,25 @@ export class Scene3DRenderer {
       const effectsBloom = usePost && this.effects.hasVisibleBloom(this.camera);
       const water = this.map?.visibleWater ? this.map.waterOpaqueScene : null;
       const sharedOpaque = usePost && (water !== null || this.effects.needsSceneDepth(this.camera));
-      this.effects.linearOutput.value = this.figures.uniforms.mapOutputLinear.value = usePost;
-      const prepareTransparency = (depth: DepthTexture | null) => {
-        this.effects.setSceneDepth(depth, this.camera.near, this.camera.far);
-        this.smoke.prepare(this.camera, this.effects.smokeInputs, depth, width, height);
-      };
+      this.mapOutputLinear.value = this.effects.linearOutput.value = this.figures.uniforms.mapOutputLinear.value = usePost;
       // Finish pose, particle and visibility work before submitting the first GPU pass.
       this.playerShadows.render(this.renderer, this.camera, this.sunDirection, hiddenPov);
+      this.localShadows.render(this.renderer, this.map?.bakedLocalLightBinding?.activeLights ?? [], hiddenPov);
+      if (usePost) {
+        this.post ??= new ScenePostProcess(lighting, this.renderer, this.quality);
+      }
+      let renderW = width;
+      let renderH = height;
+      const prepareTransparency = (depth: DepthTexture | null) => {
+        this.effects.setSceneDepth(depth, this.camera.near, this.camera.far);
+        this.smoke?.prepare(this.camera, this.effects.smokeInputs, depth, renderW, renderH);
+      };
       if (!usePost) {
         this.combat.world.visible = false;
         const depth = this.prepareUtilityDepth(width, height);
         this.combat.world.visible = true;
         prepareTransparency(depth);
-      } else if (!sharedOpaque) prepareTransparency(null);
+      }
       // Clear the entire canvas first so resizing/mode changes cannot leave a
       // previous image in the letterbox. Scissor limits the later clears too.
       this.renderer.setScissorTest(false);
@@ -1012,34 +1115,44 @@ export class Scene3DRenderer {
       this.renderer.setScissor(...aperture);
       this.renderer.setScissorTest(true);
       if (usePost) {
-        this.post ??= new ScenePostProcess(lighting, this.renderer);
-        this.post.begin(this.renderer, width, height);
+        this.post!.begin(this.renderer, width, height);
+        renderW = this.post!.renderWidth;
+        renderH = this.post!.renderHeight;
+        if (!sharedOpaque) prepareTransparency(null);
       }
       this.renderer.setClearColor(this.background);
       this.renderer.clear();
-      const behind = this.map?.background ?? null;
-      if (behind !== null) {
-        behind.aim(this.camera, this.skyCamera);
-        this.renderer.render(behind.scene, this.skyCamera);
-        if (usePost && behind.feathered !== null && behind.effects!.needsOpaqueDepth(this.skyCamera)) {
-          behind.effects!.setOpaqueDepth({
-            texture: this.post!.sampleSceneDepth(this.renderer, true), viewport: this.skyViewport.set(0, 0, width, height),
-          });
-          this.renderer.render(behind.feathered, this.skyCamera);
+      if (usePost) this.post!.beginFrame(this.camera);
+      try {
+        const behind = this.map?.background ?? null;
+        if (behind !== null) {
+          behind.aim(this.camera, this.skyCamera);
+          this.renderer.render(behind.scene, this.skyCamera);
+          if (usePost && behind.feathered !== null && behind.effects!.needsOpaqueDepth(this.skyCamera)) {
+            behind.effects!.setOpaqueDepth({
+              texture: this.post!.sampleSceneDepth(this.renderer, true), viewport: this.skyViewport.set(0, 0, renderW, renderH),
+            });
+            this.renderer.render(behind.feathered, this.skyCamera);
+          }
+          // The skybox is scaled down: only depth says it is behind the map.
+          this.renderer.clearDepth();
         }
-        // The skybox is scaled down: only depth says it is behind the map.
-        this.renderer.clearDepth();
+        if (usePost && this.map?.occluders) this.renderer.render(this.map.occluders, this.camera);
+        let opaqueDepth: DepthTexture | null;
+        if (sharedOpaque && this.smoke !== null) {
+          opaqueDepth = this.post!.renderWithOpaqueScene(this.renderer, this.scene, this.camera, water, this.smoke.composite, prepareTransparency);
+        } else {
+          this.renderer.render(this.scene, this.camera);
+          opaqueDepth = usePost ? this.post!.sampleSceneDepth(this.renderer, viewmodelVisible) : null;
+        }
+        if (usePost) this.post!.setAmbientOcclusionDepth(opaqueDepth, this.camera);
+        if (viewmodelVisible) this.viewmodel!.render(this.renderer, renderW, renderH);
+      } finally {
+        if (usePost) {
+          this.post!.endFrame(this.camera);
+          this.renderer.setMRT(null);
+        }
       }
-      if (usePost && this.map?.occluders) this.renderer.render(this.map.occluders, this.camera);
-      let opaqueDepth: DepthTexture | null;
-      if (sharedOpaque) {
-        opaqueDepth = this.post!.renderWithOpaqueScene(this.renderer, this.scene, this.camera, water, this.smoke.composite, prepareTransparency);
-      } else {
-        this.renderer.render(this.scene, this.camera);
-        opaqueDepth = usePost ? this.post!.sampleSceneDepth(this.renderer, viewmodelVisible) : null;
-      }
-      if (usePost) this.post!.setAmbientOcclusionDepth(opaqueDepth, this.camera);
-      if (viewmodelVisible) this.viewmodel!.render(this.renderer, width, height);
       if (usePost) this.post!.present(this.renderer, effectsBloom ? this.effects.bloomScene : null, this.camera, this.exposureStep(state, tick));
       if (this.povOverlay !== null && (this.povOverlay.scopeAlpha > 0 || this.povOverlay.scopeTransition !== undefined || this.povOverlay.rifleScope !== undefined
         || this.povOverlay.flashRemaining > 0 || this.povOverlay.flashCaptureOnsetTick !== undefined)) {
@@ -1048,10 +1161,6 @@ export class Scene3DRenderer {
           this.overlay.setNativeSprites(this.nativeSprites);
         }
         this.overlay.render(this.renderer, width, height, this.povOverlay);
-      }
-      if (!this.renderer.debug.checkShaderErrors
-        && (this.renderer.info.programs?.length ?? 0) !== this.checkedProgramCount) {
-        this.reportLinkFailures();
       }
       this.dirty = false;
       this.onFramePresented(tick);
@@ -1078,14 +1187,23 @@ export class Scene3DRenderer {
     if (hit !== undefined) this.onSelect(String(hit.object.userData['playerId']));
   };
 
-  private readonly contextLost = (event: Event): void => {
-    event.preventDefault(); this.stopped = true; cancelAnimationFrame(this.raf);
-    // Links never complete on a lost context: compileAsync would wait on them until the map is disposed.
+  private handleDeviceLost(): void {
+    if (this.stopped) return;
+    this.stopped = true;
+    cancelAnimationFrame(this.raf);
+    // Pipelines never finish compiling on a lost device: compileAsync would wait until the map is disposed.
     if (this.staging !== null) this.setMap(null);
     this.onContextLost();
+  }
+
+  private readonly contextLost = (event: Event): void => {
+    event.preventDefault();
+    this.handleDeviceLost();
   };
 
   dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
     this.stopped = true; cancelAnimationFrame(this.raf);
     this.resizeObserver.disconnect(); this.visibilityObserver.disconnect(); this.themeObserver.disconnect();
     this.darkMode.removeEventListener('change', this.theme);
@@ -1099,6 +1217,7 @@ export class Scene3DRenderer {
     this.figures.dispose(); this.selectedRingGeometry.dispose(); this.selectedA.dispose(); this.selectedB.dispose();
     for (const actor of this.actors.values()) actor.heading.geometry.dispose();
     this.playerShadows.dispose();
+    this.localShadows.dispose();
     this.viewmodel?.dispose();
     this.overlay?.dispose();
     this.combat.dispose();
@@ -1108,11 +1227,16 @@ export class Scene3DRenderer {
     this.decals.dispose();
     this.effects.dispose();
     this.utilityDepth.dispose();
-    this.smoke.dispose();
+    this.smoke?.dispose();
+    this.smoke = null;
+    this.waterBlueNoisePlaceholder.dispose();
     this.post?.dispose();
     for (const geometry of [this.capsule, this.ringGeometry, this.sphere, this.box]) geometry.dispose();
     for (const material of [this.bodyA, this.bodyB, this.marker, this.flying, this.headingMaterial, this.pathMaterial, ...Object.values(this.bombMaterials)]) material.dispose();
     this.scene.clear(); this.actors.clear();
-    this.renderer.dispose(); this.renderer.forceContextLoss();
+    if (this.initialized) {
+      this.initialized = false;
+      void this.renderer.dispose();
+    }
   }
 }

@@ -51,12 +51,12 @@ export class FireBloomSmoke {
   private readonly maxArray = Array.from({ length: MAX_SMOKE }, () => new Vector3());
 
   readonly uniforms = {
-    bloomSmokeCount: uniform(0),
+    bloomSmokeCount: uniform(0, 'int'),
     bloomSmokeGrid: Array.from({ length: MAX_SMOKE }, () => texture3D(this.emptyVolume)),
-    bloomSmokeFieldMix: uniformArray(this.fieldMixArray, 'float'),
-    bloomSmokeOrigin: uniformArray(this.originArray),
-    bloomSmokeMin: uniformArray(this.minArray),
-    bloomSmokeMax: uniformArray(this.maxArray),
+    bloomSmokeFieldMix: uniformArray<'float'>(this.fieldMixArray, 'float'),
+    bloomSmokeOrigin: uniformArray<'vec4'>(this.originArray, 'vec4'),
+    bloomSmokeMin: uniformArray<'vec3'>(this.minArray, 'vec3'),
+    bloomSmokeMax: uniformArray<'vec3'>(this.maxArray, 'vec3'),
   };
 
   private readonly bounds = new Box3();
@@ -140,7 +140,7 @@ export function tslFireBloomTransmission(
                 const dist = first.add(fi.add(0.5).mul(stepLength));
                 const p = cameraPosition.sub(origin.xyz).add(ray.mul(dist));
                 const uvw = vec3(p.x, p.z.negate(), p.y).div(SPAN).add(0.5);
-                const history = uniforms.bloomSmokeGrid[slot]!.sample(uvw).level(0);
+                const history = uniforms.bloomSmokeGrid[slot]!.sample(uvw).level(float(0));
                 const core = mix(history.z, history.w, phase);
                 const expanded = mix(history.x, history.y, phase);
                 const contact = smoothstep(10.0, 40.0, last.sub(first).sub(fi.add(0.5).mul(stepLength)));

@@ -9,21 +9,32 @@ import type { Node, Texture3DNode, TextureNode, UniformNode } from 'three/webgpu
 
 import type { MapLightProbe } from '../../data/mapSceneBinary';
 
-const PLACEHOLDER_ACTOR_PROBES = new Data3DTexture(new Uint8Array([0, 0, 0, 255]), 1, 1, 1);
+const PLACEHOLDER_ACTOR_PROBES = (() => {
+  const tex = new Data3DTexture(new Uint8Array([0, 0, 0, 255]), 1, 1, 1);
+  tex.minFilter = tex.magFilter = LinearFilter;
+  tex.needsUpdate = true;
+  return tex;
+})();
 const PLACEHOLDER_PROBE_CUBE = (() => {
   const tex = new Data3DTexture(new Uint32Array([0]), 1, 1, 1);
   tex.format = RGBFormat;
   tex.type = UnsignedInt5999Type;
   tex.minFilter = tex.magFilter = LinearFilter;
+  tex.needsUpdate = true;
   return tex;
 })();
 const PLACEHOLDER_PROBE_SUN = (() => {
   const tex = new Data3DTexture(new Uint8Array([255]), 1, 1, 1);
   tex.format = RedFormat;
   tex.minFilter = tex.magFilter = LinearFilter;
+  tex.needsUpdate = true;
   return tex;
 })();
-const PLACEHOLDER_PROBE_BOXES = new DataTexture(new Float32Array(24), 6, 1, RGBAFormat, FloatType);
+const PLACEHOLDER_PROBE_BOXES = (() => {
+  const tex = new DataTexture(new Float32Array(24), 6, 1, RGBAFormat, FloatType);
+  tex.needsUpdate = true;
+  return tex;
+})();
 
 export interface DirectionalActorProbeUniforms {
   readonly actorProbes: Texture3DNode;

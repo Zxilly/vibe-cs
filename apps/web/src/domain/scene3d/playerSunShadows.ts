@@ -1,5 +1,5 @@
 import {
-  AlwaysDepth, AttachedBindMode, Box3, Camera, DepthTexture, DoubleSide, Frustum, Group, LessEqualCompare, LinearFilter,
+  AlwaysDepth, AttachedBindMode, Box3, DepthTexture, DoubleSide, Frustum, Group, LessEqualCompare, LinearFilter,
   Matrix4, Mesh, NearestFilter, OrthographicCamera, PlaneGeometry, RedFormat, Scene, SkinnedMesh, UnsignedIntType,
   Vector2, Vector3, Vector4, WebGLCoordinateSystem, WebGPUCoordinateSystem,
   type Material, type Object3D, type PerspectiveCamera, type Plane, type Texture,
@@ -50,18 +50,18 @@ const clipToTextureWebGpu = new Matrix4().set(
 );
 
 export interface PlayerSunShadowUniforms {
-  readonly playerSunShadowEnabled: UniformNode<boolean>;
-  readonly playerSunShadowDepth: TextureNode;
-  readonly playerSunShadowMatrix: UniformNode<Matrix4>;
-  readonly playerSunShadowBiasScale: UniformNode<Vector2>;
-  readonly playerSunShadowNearMatrix: UniformNode<Matrix4>;
-  readonly playerSunShadowNearBiasScale: UniformNode<Vector2>;
-  readonly playerSunShadowDirection: UniformNode<Vector3>;
-  readonly playerSunShadowRight: UniformNode<Vector3>;
-  readonly playerSunShadowUp: UniformNode<Vector3>;
-  readonly playerSunShadowViewDepth: UniformNode<Vector4>;
-  readonly playerSunShadowCrossfade: UniformNode<Vector2>;
-  readonly playerSunShadowPenumbra: UniformNode<number>;
+  readonly playerSunShadowEnabled: UniformNode<'bool', boolean>;
+  readonly playerSunShadowDepth: TextureNode<'float'>;
+  readonly playerSunShadowMatrix: UniformNode<'mat4', Matrix4>;
+  readonly playerSunShadowBiasScale: UniformNode<'vec2', Vector2>;
+  readonly playerSunShadowNearMatrix: UniformNode<'mat4', Matrix4>;
+  readonly playerSunShadowNearBiasScale: UniformNode<'vec2', Vector2>;
+  readonly playerSunShadowDirection: UniformNode<'vec3', Vector3>;
+  readonly playerSunShadowRight: UniformNode<'vec3', Vector3>;
+  readonly playerSunShadowUp: UniformNode<'vec3', Vector3>;
+  readonly playerSunShadowViewDepth: UniformNode<'vec4', Vector4>;
+  readonly playerSunShadowCrossfade: UniformNode<'vec2', Vector2>;
+  readonly playerSunShadowPenumbra: UniformNode<'float', number>;
 }
 
 const tslSunShadowCoverage = Fn(([uvz]: [Node<'vec3'>]): Node<'float'> => {
@@ -245,7 +245,7 @@ function shadowTarget(width: number, height = width): RenderTarget {
 /** Fullscreen TSL depth-only copy from a cached static cascade into its atlas viewport. */
 class ShadowDepthCopy {
   private readonly scene = new Scene();
-  private readonly camera = new Camera();
+  private readonly camera = new OrthographicCamera(-1, 1, 1, -1, 0, 1);
   private readonly quad: Mesh<PlaneGeometry, MeshBasicNodeMaterial>;
 
   constructor(depth: DepthTexture) {
@@ -340,7 +340,7 @@ export class PlayerSunShadowPass {
     this.depthTexture.minFilter = this.depthTexture.magFilter = LinearFilter;
     this.uniforms = {
       playerSunShadowEnabled: uniform(false),
-      playerSunShadowDepth: texture(this.depthTexture),
+      playerSunShadowDepth: texture<'float'>(this.depthTexture),
       playerSunShadowMatrix: this.worldCascade.matrix,
       playerSunShadowBiasScale: this.worldCascade.biasScale,
       playerSunShadowNearMatrix: this.nearCascade.matrix,
@@ -476,10 +476,12 @@ export class PlayerSunShadowPass {
     const previousTarget = renderer.getRenderTarget();
     const previousFace = renderer.getActiveCubeFace();
     const previousMip = renderer.getActiveMipmapLevel();
+    const previousMrt = renderer.getMRT?.() ?? null;
     const autoClear = renderer.autoClear;
     const xr = renderer.xr.enabled;
     renderer.xr.enabled = false;
     renderer.autoClear = false;
+    if (previousMrt !== null) renderer.setMRT?.(null);
     try {
       this.fitReceiverBounds(camera, receiverDistance);
       const hasWorldDepth = this.renderCascade(renderer, this.worldCascade, sun, povRoot);
@@ -490,6 +492,7 @@ export class PlayerSunShadowPass {
       enabled.value = hasWorldDepth;
       return hasWorldDepth;
     } finally {
+      if (previousMrt !== null) renderer.setMRT?.(previousMrt);
       if (renderer.getRenderTarget() !== previousTarget) renderer.setRenderTarget(previousTarget, previousFace, previousMip);
       renderer.autoClear = autoClear;
       renderer.xr.enabled = xr;

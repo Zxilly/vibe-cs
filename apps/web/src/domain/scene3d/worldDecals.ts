@@ -43,10 +43,8 @@ import {
   vec2,
   vec3,
   vec4,
-  type TextureNode,
-  type UniformNode,
 } from 'three/tsl';
-import { NodeMaterial, type Node } from 'three/webgpu';
+import { NodeMaterial, type Node, type TextureNode, type UniformNode } from 'three/webgpu';
 
 import type { MapBatch, MapMaterial, MapScene } from '../../data/mapSceneBinary';
 import type { NativeUtilitySpriteBundle } from '../../data/utilitySprites';
@@ -318,34 +316,34 @@ function disposeDecalPlaceholders(p: DecalPlaceholders): void {
 }
 
 interface DecalSharedUniforms {
-  readonly hasDecals: UniformNode<number>;
-  readonly clipPlane: UniformNode<Vector4>;
-  readonly decalPomStrength: UniformNode<number>;
+  readonly hasDecals: UniformNode<'float', number>;
+  readonly clipPlane: UniformNode<'vec4', Vector4>;
+  readonly decalPomStrength: UniformNode<'float', number>;
   readonly textures: Record<DecalTextureKey, TextureNode>;
 }
 
 interface BloodDecalUniforms {
-  readonly decalTime: UniformNode<number>;
-  readonly sunDirection: UniformNode<Vector3>;
-  readonly sunColor: UniformNode<Vector3>;
+  readonly decalTime: UniformNode<'float', number>;
+  readonly sunDirection: UniformNode<'vec3', Vector3>;
+  readonly sunColor: UniformNode<'vec3', Vector3>;
   readonly bloodNormalAtlas: TextureNode;
-  readonly hasBloodNormal: UniformNode<number>;
+  readonly hasBloodNormal: UniformNode<'float', number>;
   readonly actorProbes: ReturnType<typeof texture3D>;
-  readonly probeOrigin: UniformNode<Vector3>;
-  readonly probeInvSize: UniformNode<Vector3>;
-  readonly probeHalfTexel: UniformNode<Vector3>;
-  readonly hasActorProbes: UniformNode<number>;
+  readonly probeOrigin: UniformNode<'vec3', Vector3>;
+  readonly probeInvSize: UniformNode<'vec3', Vector3>;
+  readonly probeHalfTexel: UniformNode<'vec3', Vector3>;
+  readonly hasActorProbes: UniformNode<'float', number>;
   readonly actorProbeCube: ReturnType<typeof texture3D>;
   readonly actorProbeSun: ReturnType<typeof texture3D>;
   readonly actorProbeBoxes: TextureNode;
-  readonly actorProbeFaceSize: UniformNode<Vector3>;
-  readonly actorProbeBoxCount: UniformNode<number>;
+  readonly actorProbeFaceSize: UniformNode<'vec3', Vector3>;
+  readonly actorProbeBoxCount: UniformNode<'int', number>;
 }
 
 interface ProjectedScorchUniforms {
   readonly projectionDepth: TextureNode;
-  readonly hasProjectionDepth: UniformNode<number>;
-  readonly inverseViewProjection: UniformNode<Matrix4>;
+  readonly hasProjectionDepth: UniformNode<'float', number>;
+  readonly inverseViewProjection: UniformNode<'mat4', Matrix4>;
 }
 
 function syncBloodProbeUniforms(target: BloodDecalUniforms, source: MapActorProbeUniforms, placeholders: DecalPlaceholders): void {
@@ -401,14 +399,14 @@ function evaluateBloodDirectionalProbe(
     const negY = select(n.y.lessThan(0.0), u.actorProbeFaceSize.y, float(0.0));
     const negZ = select(n.z.lessThan(0.0), u.actorProbeFaceSize.y, float(0.0));
     const invSize = vec3(1.0).div(u.actorProbeFaceSize.mul(vec3(3.0, 2.0, 1.0)));
-    const cx = u.actorProbeCube.sample(texel.add(vec3(0.0, negX, 0.0)).mul(invSize)).level(0).rgb;
-    const cy = u.actorProbeCube.sample(texel.add(vec3(u.actorProbeFaceSize.x, negY, 0.0)).mul(invSize)).level(0).rgb;
-    const cz = u.actorProbeCube.sample(texel.add(vec3(u.actorProbeFaceSize.x.mul(2.0), negZ, 0.0)).mul(invSize)).level(0).rgb;
-    const sun = u.actorProbeSun.sample(texel.div(u.actorProbeFaceSize)).level(0).r;
+    const cx = u.actorProbeCube.sample(texel.add(vec3(0.0, negX, 0.0)).mul(invSize)).level(float(0)).rgb;
+    const cy = u.actorProbeCube.sample(texel.add(vec3(u.actorProbeFaceSize.x, negY, 0.0)).mul(invSize)).level(float(0)).rgb;
+    const cz = u.actorProbeCube.sample(texel.add(vec3(u.actorProbeFaceSize.x.mul(2.0), negZ, 0.0)).mul(invSize)).level(float(0)).rgb;
+    const sun = u.actorProbeSun.sample(texel.div(u.actorProbeFaceSize)).level(float(0)).r;
     lighting.assign(vec4(cx.mul(n.x.mul(n.x)).add(cy.mul(n.y.mul(n.y))).add(cz.mul(n.z.mul(n.z))), sun));
   }).ElseIf(u.hasActorProbes.greaterThan(0.5), () => {
     const source = vec3(worldPos.x, worldPos.z.negate(), worldPos.y);
-    const probe = u.actorProbes.sample(source.sub(u.probeOrigin).mul(u.probeInvSize).add(u.probeHalfTexel)).level(0);
+    const probe = u.actorProbes.sample(source.sub(u.probeOrigin).mul(u.probeInvSize).add(u.probeHalfTexel)).level(float(0));
     lighting.assign(vec4(probe.rgb.mul(probe.rgb).mul(4.0), probe.a));
   });
   return lighting;
@@ -426,7 +424,7 @@ export function tslBulletCraterPom(
   projectorX: Node<'vec3'>,
   projectorY: Node<'vec3'>,
   projectorZ: Node<'vec3'>,
-  pomStrength: UniformNode<number>,
+  pomStrength: UniformNode<'float', number>,
 ): { readonly uv: Node<'vec2'>; readonly selfShadow: Node<'float'> } {
   const outUv = baseUv.toVar();
   const selfShadow = float(1.0).toVar();
@@ -480,7 +478,7 @@ export function tslBulletCraterPom(
   return { uv: outUv, selfShadow };
 }
 
-function applyCutawayClip(clipPlane: UniformNode<Vector4>, enableClip: boolean): void {
+function applyCutawayClip(clipPlane: UniformNode<'vec4', Vector4>, enableClip: boolean): void {
   if (enableClip) {
     tslClipPlaneDiscard(positionWorld, clipPlane);
   }
@@ -516,7 +514,7 @@ function createSurfaceDecalMaterial(
     ? varying(modelWorldMatrix.mul(vec4(attribute('projectorZ', 'vec3'), 0.0)).xyz, 'vBulletProjZ')
     : null;
 
-  material.fragmentNode = Fn(() => {
+  material.outputNode = Fn(() => {
     applyCutawayClip(shared.clipPlane, options.clipping);
     If(shared.hasDecals.lessThan(0.5), () => {
       Discard();
@@ -586,7 +584,7 @@ function createProjectedScorchMaterial(shared: DecalSharedUniforms, proj: Projec
     return world.xyz.div(world.w);
   };
 
-  material.fragmentNode = Fn(() => {
+  material.outputNode = Fn(() => {
     If(shared.hasDecals.lessThan(0.5).or(proj.hasProjectionDepth.lessThan(0.5)), () => {
       Discard();
     });
@@ -606,7 +604,8 @@ function createProjectedScorchMaterial(shared: DecalSharedUniforms, proj: Projec
       },
     );
 
-    const stepUv = vec2(1.0).div(textureSize(proj.projectionDepth, int(0)).toVec2());
+    const depthSize = textureSize(proj.projectionDepth, int(0)) as unknown as Node<'ivec2'>;
+    const stepUv = vec2(1.0).div(depthSize.toVec2());
     const left = receiver.sub(reconstructReceiver(screen.sub(vec2(stepUv.x, 0.0))));
     const right = reconstructReceiver(screen.add(vec2(stepUv.x, 0.0))).sub(receiver);
     const down = receiver.sub(reconstructReceiver(screen.sub(vec2(0.0, stepUv.y))));
@@ -651,7 +650,7 @@ function createBloodDecalMaterial(
     return vec2(p.x.add(tile).mul(0.5), p.y);
   };
 
-  material.fragmentNode = Fn(() => {
+  material.outputNode = Fn(() => {
     applyCutawayClip(shared.clipPlane, clipping);
     If(shared.hasDecals.lessThan(0.5), () => {
       Discard();
@@ -950,7 +949,7 @@ export class WorldDecalRenderer {
       actorProbeSun: texture3D(this.placeholders.volumeRed),
       actorProbeBoxes: texture(this.placeholders.floatRGBA),
       actorProbeFaceSize: uniform(new Vector3(1, 1, 1)),
-      actorProbeBoxCount: uniform(0),
+      actorProbeBoxCount: uniform(0, 'int'),
     };
 
     const clipping = clippingPlanes !== null;

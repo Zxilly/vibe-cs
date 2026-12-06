@@ -102,8 +102,7 @@ describe('baked local light bindings and TSL node', () => {
     expect(returned).toEqual([barn, point]);
     expect(binding.activeLights).toBe(returned);
     const { mapLocalLightCount, mapLocalLightData } = binding.uniforms;
-    const { width, height } = mapLocalLightData.value.image;
-    const data = mapLocalLightData.value.image.data as Float32Array;
+    const { width, height, data } = mapLocalLightData.value.image as { width: number; height: number; data: Float32Array };
     expect(mapLocalLightCount.value).toBe(2);
     expect([width, height]).toEqual([12, 16]);
     expect([...data.subarray(0, 4)]).toEqual([5, 10, -30, 5]);
@@ -127,7 +126,7 @@ describe('baked local light bindings and TSL node', () => {
     expect(binding.update(camera)).toEqual([second, first]);
     expect(tex.version).toBe(uploaded + 1);
     expect(binding.uniforms.mapLocalLightData.value).toBe(tex);
-    expect((tex.image.data as Float32Array)[7]).toBe(2);
+    expect((tex.image as { data: Float32Array }).data[7]).toBe(2);
     binding.dispose();
   });
 
@@ -140,7 +139,7 @@ describe('baked local light bindings and TSL node', () => {
     const last = MAX_BAKED_LOCAL_LIGHTS - 1;
     const read = (x: number) => {
       binding.update(new Vector3(x, 0, 0));
-      return [(mapLocalLightData.value.image.data as Float32Array)[last * 48 + 7], weights[last]!];
+      return [(mapLocalLightData.value.image as { data: Float32Array }).data[last * 48 + 7], weights[last]!];
     };
     expect(read(-80)).toEqual([1, expect.closeTo(0.998, 2)]);
     expect(read(-1)).toEqual([1, expect.closeTo(0, 3)]);

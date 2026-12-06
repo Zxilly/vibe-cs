@@ -21,6 +21,10 @@ import { sourcePoint, type Point3 } from './sceneMath';
 
 const PLACEHOLDER_SKY_DEPTH = new DepthTexture(1, 1);
 
+function mat4Col(matrix: Node<'mat4'>, index: number): Node<'vec4'> {
+  return (matrix as unknown as { element(i: number): Node<'vec4'> }).element(index);
+}
+
 export interface SkyBackdropUniforms {
   readonly skyCube: CubeTextureNode;
   readonly skyIntensity: UniformNode<'vec3', Vector3>;
@@ -312,7 +316,7 @@ export class SkyEffectsRenderer {
       return clip;
     })();
 
-    material.fragmentNode = Fn(() => {
+    material.outputNode = Fn(() => {
       const baseColor = colorTexture.node.sample(vEffectUv);
       const coverage = float(1.0).toVar();
       if (!mask1.unitMask) {
@@ -325,12 +329,15 @@ export class SkyEffectsRenderer {
         coverage.mulAssign(mask3.node.sample(vEffectUv.mul(maskScales[2]).add(maskPans[2].mul(this.time))).r);
       }
 
-      const eyePos = cameraViewMatrix.element(3).xyz.negate();
+      const v0 = mat4Col(cameraViewMatrix, 0);
+      const v1 = mat4Col(cameraViewMatrix, 1);
+      const v2 = mat4Col(cameraViewMatrix, 2);
+      const eyePos = mat4Col(cameraViewMatrix, 3).xyz.negate();
       // Derive camera world position from inverse view / cameraPosition node
       const viewRay = vec3(
-        cameraViewMatrix.element(0).x.mul(eyePos.x).add(cameraViewMatrix.element(0).y.mul(eyePos.y)).add(cameraViewMatrix.element(0).z.mul(eyePos.z)),
-        cameraViewMatrix.element(1).x.mul(eyePos.x).add(cameraViewMatrix.element(1).y.mul(eyePos.y)).add(cameraViewMatrix.element(1).z.mul(eyePos.z)),
-        cameraViewMatrix.element(2).x.mul(eyePos.x).add(cameraViewMatrix.element(2).y.mul(eyePos.y)).add(cameraViewMatrix.element(2).z.mul(eyePos.z)),
+        v0.x.mul(eyePos.x).add(v0.y.mul(eyePos.y)).add(v0.z.mul(eyePos.z)),
+        v1.x.mul(eyePos.x).add(v1.y.mul(eyePos.y)).add(v1.z.mul(eyePos.z)),
+        v2.x.mul(eyePos.x).add(v2.y.mul(eyePos.y)).add(v2.z.mul(eyePos.z)),
       ).sub(vSkyPos);
 
       const rawNormal = normalize(vSkyNormal);
@@ -374,7 +381,7 @@ export class SkyEffectsRenderer {
         alpha.mulAssign(featherFactor);
       }
 
-      const baseTint = vPlacementTint.rgb.mul(vec3(colorTint));
+      const baseTint = vPlacementTint.rgb.mul(colorTint.rgb);
       const tint = !tintMask.unitMask
         ? mix(vec3(1.0), baseTint, tintMask.node.sample(vEffectUv).r)
         : baseTint;

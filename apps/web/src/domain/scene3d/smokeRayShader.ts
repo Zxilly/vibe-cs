@@ -46,11 +46,9 @@ import {
   vec2,
   vec3,
   vec4,
-  type TextureNode,
-  type UniformNode,
 } from 'three/tsl';
 import type { Matrix4, Vector2, Vector3, Vector4 } from 'three';
-import type { Node } from 'three/webgpu';
+import type { ArrayNode, Node, TextureNode, UniformNode } from 'three/webgpu';
 
 import { SMOKE_BULLET_LIMIT } from './smokeBulletChannels';
 import { SMOKE_BRICK_MASK_WORDS, SMOKE_BRICKS_PER_AXIS, SMOKE_CELL, SMOKE_EDGE } from './smokeGrid';
@@ -70,24 +68,24 @@ export const SMOKE_TILE = 32;
 export interface SmokeRayContext {
   readonly cloudRecords: TextureNode;
   readonly cloudTiles: TextureNode;
-  readonly tilesWide: UniformNode<number>;
-  readonly fullSize: UniformNode<Vector2>;
-  readonly inverseProjection: UniformNode<Matrix4>;
+  readonly tilesWide: UniformNode<'int', number>;
+  readonly fullSize: UniformNode<'vec2', Vector2>;
+  readonly inverseProjection: UniformNode<'mat4', Matrix4>;
   readonly historyAtlas: ReturnType<typeof texture3D>;
   readonly lightAtlas: ReturnType<typeof texture3D>;
-  readonly invAtlasSize: UniformNode<Vector3>;
+  readonly invAtlasSize: UniformNode<'vec3', Vector3>;
   readonly smokeNoise: ReturnType<typeof texture3D>;
   readonly smokeDither: TextureNode;
-  readonly sunDirection: UniformNode<Vector3>;
-  readonly sunColor: UniformNode<Vector3>;
-  readonly toneCurve: UniformNode<Vector4>;
-  readonly toneRange: UniformNode<Vector4>;
-  readonly mapOutputLinear: UniformNode<number>;
+  readonly sunDirection: UniformNode<'vec3', Vector3>;
+  readonly sunColor: UniformNode<'vec3', Vector3>;
+  readonly toneCurve: UniformNode<'vec4', Vector4>;
+  readonly toneRange: UniformNode<'vec4', Vector4>;
+  readonly mapOutputLinear: UniformNode<'float', number>;
   readonly actorProbes: ReturnType<typeof texture3D>;
-  readonly probeOrigin: UniformNode<Vector3>;
-  readonly probeInvSize: UniformNode<Vector3>;
-  readonly probeHalfTexel: UniformNode<Vector3>;
-  readonly hasActorProbes: UniformNode<number>;
+  readonly probeOrigin: UniformNode<'vec3', Vector3>;
+  readonly probeInvSize: UniformNode<'vec3', Vector3>;
+  readonly probeHalfTexel: UniformNode<'vec3', Vector3>;
+  readonly hasActorProbes: UniformNode<'float', number>;
   readonly tileCapacity: number;
 }
 
@@ -110,6 +108,18 @@ interface SmokeFactorNodes {
   readonly off2: Node<'float'>;
   readonly invPivot: Node<'vec3'>;
 }
+
+function arrayVar<TNodeType extends 'float' | 'int' | 'uint' | 'vec2' | 'vec3' | 'vec4'>(
+  values: Node<TNodeType>[],
+): ArrayNode<TNodeType> {
+  return (array(values) as unknown as Node<'float'>).toVar() as unknown as ArrayNode<TNodeType>;
+}
+
+const textureSize2D = (tex: TextureNode): Node<'ivec2'> => textureSize(tex, int(0)) as unknown as Node<'ivec2'>;
+const clampIVec2 = (v: Node<'ivec2'>, lo: Node<'ivec2'>, hi: Node<'ivec2'>): Node<'ivec2'> =>
+  (clamp as unknown as (a: Node<'ivec2'>, b: Node<'ivec2'>, c: Node<'ivec2'>) => Node<'ivec2'>)(v, lo, hi);
+const clampIVec3 = (v: Node<'ivec3'>, lo: Node<'ivec3'>, hi: Node<'ivec3'>): Node<'ivec3'> =>
+  (clamp as unknown as (a: Node<'ivec3'>, b: Node<'ivec3'>, c: Node<'ivec3'>) => Node<'ivec3'>)(v, lo, hi);
 
 function smokeSourceAxes(p: Node<'vec3'>): Node<'vec3'> {
   return vec3(p.x, p.z.negate(), p.y);
@@ -328,7 +338,7 @@ export function createSmokeRayHelpers(ctx: SmokeRayContext) {
     textureLoad(ctx.cloudRecords, ivec2(column, id), int(0));
 
   const tileIndex = (index: Node<'int'>): Node<'int'> => {
-    const width = textureSize(ctx.cloudTiles, int(0)).x;
+    const width = textureSize2D(ctx.cloudTiles).x;
     const row = index.div(width);
     const col = index.sub(row.mul(width));
     return textureLoad(ctx.cloudTiles, ivec2(col, row), int(0)).x.toInt();
@@ -338,8 +348,8 @@ export function createSmokeRayHelpers(ctx: SmokeRayContext) {
   const cloudRange = (topDownUv: Node<'vec2'>): Node<'ivec2'> => {
     const bottomUpUv = vec2(topDownUv.x, float(1.0).sub(topDownUv.y));
     const maxPx = ctx.fullSize.toIVec2().sub(ivec2(1, 1));
-    const clampedPx = min(bottomUpUv.mul(ctx.fullSize).toIVec2(), maxPx);
-    const tile = max(clampedPx, ivec2(0, 0)).div(int(SMOKE_TILE));
+    const clampedPx = clampIVec2(bottomUpUv.mul(ctx.fullSize).toIVec2(), ivec2(0, 0), maxPx);
+    const tile = clampedPx.div(int(SMOKE_TILE));
     const index = tile.x.add(tile.y.mul(ctx.tilesWide)).mul(int(2));
     return ivec2(tileIndex(index), tileIndex(index.add(int(1))));
   };
@@ -355,7 +365,7 @@ export function createSmokeRayHelpers(ctx: SmokeRayContext) {
     slot.add(1.0).add(clamp(uvw, 0.0, 1.0).mul(SMOKE_EDGE)).mul(ctx.invAtlasSize);
 
   const fieldDensity = (slot: Node<'vec3'>, phase: Node<'float'>, uvw: Node<'vec3'>, edgeWeight: Node<'float'>): Node<'float'> => {
-    const history = ctx.historyAtlas.sample(atlasUv(slot, uvw)).level(0);
+    const history = ctx.historyAtlas.sample(atlasUv(slot, uvw)).level(float(0));
     const core = mix(history.z, history.w, phase);
     const expanded = mix(history.x, history.y, phase);
     return mix(core, max(expanded, core), edgeWeight);
@@ -363,7 +373,7 @@ export function createSmokeRayHelpers(ctx: SmokeRayContext) {
 
   const brickAt = (origin: Node<'vec3'>, ray: Node<'vec3'>, t: Node<'float'>): Node<'ivec3'> => {
     const uvw = smokeSourceAxes(origin.add(ray.mul(t))).div(SPAN).add(0.5);
-    return clamp(floor(uvw.mul(SMOKE_BRICKS_PER_AXIS)).toIVec3(), ivec3(0, 0, 0), ivec3(SMOKE_BRICKS_PER_AXIS - 1));
+    return clampIVec3(floor(uvw.mul(SMOKE_BRICKS_PER_AXIS)).toIVec3(), ivec3(0, 0, 0), ivec3(SMOKE_BRICKS_PER_AXIS - 1));
   };
 
   const emptyBrick = (cloudId: Node<'int'>, b: Node<'ivec3'>): Node<'bool'> => {
@@ -379,7 +389,7 @@ export function createSmokeRayHelpers(ctx: SmokeRayContext) {
   };
 
   const rayJitter = (pixel: Node<'ivec2'>, clock: Node<'float'>, entry: Node<'float'>): Node<'float'> => {
-    const mask = textureSize(ctx.smokeDither, int(0)).sub(ivec2(1, 1));
+    const mask = textureSize2D(ctx.smokeDither).sub(ivec2(1, 1));
     const wrapped = ivec2(bitAnd(pixel.x, mask.x), bitAnd(pixel.y, mask.y));
     const blueSample = textureLoad(ctx.smokeDither, wrapped, int(0)).x;
     const blue = select(mask.x.equal(int(0)), float(0.5), fract(blueSample.add(clock.mul(0.618034))));
@@ -431,7 +441,7 @@ export function createSmokeRayHelpers(ctx: SmokeRayContext) {
   };
 
   const smokeNoiseHeight = (uv3: Node<'vec3'>): Node<'float'> =>
-    dot(ctx.smokeNoise.sample(uv3).level(0).rg, vec2(1.0, 0.95)).mul(4.6 * 1.05);
+    dot(ctx.smokeNoise.sample(uv3).level(float(0)).rg, vec2(1.0, 0.95)).mul(4.6 * 1.05);
 
   const turbulenceAt = (
     uvw: Node<'vec3'>,
@@ -502,12 +512,11 @@ export function createSmokeRayHelpers(ctx: SmokeRayContext) {
 
   const sampleActorProbe = (worldPos: Node<'vec3'>): Node<'vec4'> => {
     const source = smokeSourceAxes(worldPos);
-    return ctx.actorProbes.sample(source.sub(ctx.probeOrigin).mul(ctx.probeInvSize).add(ctx.probeHalfTexel)).level(0).rgba;
+    return ctx.actorProbes.sample(source.sub(ctx.probeOrigin).mul(ctx.probeInvSize).add(ctx.probeHalfTexel)).level(float(0)).rgba;
   };
 
   const readInterval = (
     id: Node<'int'>,
-    ray: Node<'vec3'>,
     invRay: Node<'vec3'>,
     limit: Node<'float'>,
     nearT: Node<'float'>,
@@ -559,15 +568,16 @@ export function createSmokeRayHelpers(ctx: SmokeRayContext) {
     const found = float(0.0).equal(1.0).toVar();
     Loop({ start: range.x, end: range.y, type: 'int', condition: '<' }, ({ i }) => {
       const id = tileIndex(i);
-      const cloud = readInterval(id, ray, invRay, farthestOpaque, nearT, ivec2(0, 0), false);
+      const cloud = readInterval(id, invRay, farthestOpaque, nearT, ivec2(0, 0), false);
       If(cloud.last.lessThanEqual(nearestOpaque), () => { Continue(); });
       const clippedLast = min(cloud.last, limit);
       If(clippedLast.lessThanEqual(cloud.first), () => { Continue(); });
       const sum = vec4(0.0).toVar();
       const t = cloud.first.toVar();
-      Loop(t.lessThanEqual(clippedLast), () => {
+      Loop(() => {
+        If(t.greaterThan(clippedLast), () => { Break(); });
         const uvw = smokeSourceAxes(cloud.origin.add(ray.mul(t))).div(SPAN).add(0.5);
-        sum.addAssign(ctx.historyAtlas.sample(atlasUv(cloud.slot, uvw)).level(0).rgba);
+        sum.addAssign(ctx.historyAtlas.sample(atlasUv(cloud.slot, uvw)).level(float(0)).rgba);
         If(
           sum.x.greaterThan(0.14)
             .or(sum.y.greaterThan(0.14))
@@ -600,24 +610,24 @@ export function createSmokeRayHelpers(ctx: SmokeRayContext) {
     const nearT = nearZ.div(alongZ);
     const limit = opaqueZ.div(alongZ).sub(2.0);
 
-    const cloudOrigins = array(Array.from({ length: cap }, () => vec3(0.0))).toVar();
-    const cloudSlots = array(Array.from({ length: cap }, () => vec3(0.0))).toVar();
-    const cloudFirstLast = array(Array.from({ length: cap }, () => vec2(0.0))).toVar();
-    const cloudState = array(Array.from({ length: cap }, () => vec4(0.0))).toVar();
-    const cloudTint = array(Array.from({ length: cap }, () => vec4(0.0))).toVar();
-    const cloudDye = array(Array.from({ length: cap }, () => vec4(0.0))).toVar();
-    const cloudBlast = array(Array.from({ length: cap }, () => vec4(0.0))).toVar();
-    const cloudOptics = array(Array.from({ length: cap }, () => vec4(0.0))).toVar();
-    const cloudIds = array(Array.from({ length: cap }, () => int(0))).toVar();
-    const cloudShots = array(Array.from({ length: cap }, () => uint(0))).toVar();
+    const cloudOrigins = arrayVar(Array.from({ length: cap }, () => vec3(0.0)));
+    const cloudSlots = arrayVar(Array.from({ length: cap }, () => vec3(0.0)));
+    const cloudFirstLast = arrayVar(Array.from({ length: cap }, () => vec2(0.0)));
+    const cloudState = arrayVar(Array.from({ length: cap }, () => vec4(0.0)));
+    const cloudTint = arrayVar(Array.from({ length: cap }, () => vec4(0.0)));
+    const cloudDye = arrayVar(Array.from({ length: cap }, () => vec4(0.0)));
+    const cloudBlast = arrayVar(Array.from({ length: cap }, () => vec4(0.0)));
+    const cloudOptics = arrayVar(Array.from({ length: cap }, () => vec4(0.0)));
+    const cloudIds = arrayVar(Array.from({ length: cap }, () => int(0)));
+    const cloudShots = arrayVar(Array.from({ length: cap }, () => uint(0)));
 
-    const sampleSource = array(Array.from({ length: cap }, () => vec3(0.0))).toVar();
-    const sampleDirect = array(Array.from({ length: cap }, () => vec3(0.0))).toVar();
-    const sampleExtinction = array(Array.from({ length: cap }, () => float(0.0))).toVar();
-    const radiance = array(Array.from({ length: cap }, () => vec3(0.0))).toVar();
-    const directAccum = array(Array.from({ length: cap }, () => vec3(0.0))).toVar();
-    const visible = array(Array.from({ length: cap }, () => vec2(0.0))).toVar();
-    const skipThrough = array(Array.from({ length: cap }, () => float(0.0))).toVar();
+    const sampleSource = arrayVar(Array.from({ length: cap }, () => vec3(0.0)));
+    const sampleDirect = arrayVar(Array.from({ length: cap }, () => vec3(0.0)));
+    const sampleExtinction = arrayVar(Array.from({ length: cap }, () => float(0.0)));
+    const radiance = arrayVar(Array.from({ length: cap }, () => vec3(0.0)));
+    const directAccum = arrayVar(Array.from({ length: cap }, () => vec3(0.0)));
+    const visible = arrayVar(Array.from({ length: cap }, () => vec2(0.0)));
+    const skipThrough = arrayVar(Array.from({ length: cap }, () => float(0.0)));
 
     const count = int(0).toVar();
     const t = limit.toVar();
@@ -627,7 +637,7 @@ export function createSmokeRayHelpers(ctx: SmokeRayContext) {
     Loop({ start: range.x, end: range.y, type: 'int', condition: '<' }, ({ i }) => {
       If(count.greaterThanEqual(int(cap)), () => { Break(); });
       const id = tileIndex(i);
-      const cloud = readInterval(id, ray, invRay, limit, nearT, pixel, true);
+      const cloud = readInterval(id, invRay, limit, nearT, pixel, true);
       If(cloud.last.lessThanEqual(cloud.first), () => { Continue(); });
       const shots = smokeBulletRayMask(cloud.origin, ray, id, cloud.shotCount);
       cloudOrigins.element(count).assign(cloud.origin);
@@ -660,7 +670,8 @@ export function createSmokeRayHelpers(ctx: SmokeRayContext) {
     const cameraUp = smokeSourceAxes(cameraUpWorld());
     const cameraRight = smokeSourceAxes(cameraRightWorld());
 
-    Loop(t.lessThan(end), () => {
+    Loop(() => {
+      If(t.greaterThanEqual(end), () => { Break(); });
       const next = end.toVar();
       const totalExtinction = float(0.0).toVar();
       const nextSample = end.toVar();
@@ -754,7 +765,7 @@ export function createSmokeRayHelpers(ctx: SmokeRayContext) {
                   sampleDirect.element(i).assign(vec3(0.0));
                 });
               }).Else(() => {
-                const lpv = ctx.lightAtlas.sample(atlasUv(cSlot, lightUv)).level(0);
+                const lpv = ctx.lightAtlas.sample(atlasUv(cSlot, lightUv)).level(float(0));
                 const radial = normalize(uvw.sub(0.5).add(vec3(1e-8)));
                 const incidence = dot(mix(radial, lightNormal, 0.5), sourceSun);
                 const broad = pow(clamp(incidence.mul(0.8).add(0.2), 0.0, 1.0), float(1.5));

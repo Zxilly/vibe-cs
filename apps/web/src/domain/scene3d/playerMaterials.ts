@@ -1,5 +1,5 @@
 import {
-  AdditiveBlending, Color, CubeTexture, Data3DTexture, DataTexture, DepthTexture, DoubleSide, FloatType, FrontSide,
+  AdditiveBlending, Color, CubeTexture, DataTexture, DepthTexture, DoubleSide, FloatType, FrontSide,
   LessEqualCompare, LinearFilter, Matrix3, Matrix4, NearestFilter, NormalBlending, RGBAFormat, SkinnedMesh,
   UnsignedByteType, UnsignedIntType, Vector2, Vector3, Vector4,
   type Texture,
@@ -8,7 +8,7 @@ import {
   Break, Continue, Fn, If, Loop, abs, bitAnd, cameraPosition, clamp, cos, cross, cubeTexture, dFdx, dFdy, dot,
   exp2, faceDirection, float, floor, fract, int, inverseSqrt, ivec2, length, mat2, mat3, materialOpacity,
   max, min, mix, mod, modelWorldMatrix, normalLocal, normalWorld, normalize, positionGeometry, positionWorld, pow,
-  reflect, screenCoordinate, select, shiftRight, sign, sin, smoothstep, sqrt, texture, texture3D, transpose, uniform,
+  reflect, screenCoordinate, select, shiftRight, sign, sin, smoothstep, sqrt, texture, transpose, uniform,
   uniformArray, uv, varying, vec2, vec3, vec4,
 } from 'three/tsl';
 import {
@@ -17,7 +17,7 @@ import {
 } from 'three/webgpu';
 
 import type { SkinnedMaterial, SkinnedModel } from '../../data/playerAssetBinary';
-import { mapActorProbeUniforms } from './mapActorProbes';
+import { createDirectionalActorProbeUniforms } from './mapActorProbes';
 import { dynamicPointLightUniforms, MUZZLE_LIGHT_SLOTS } from './combatEffects';
 import { MAX_BAKED_LOCAL_LIGHTS, type createBakedLocalLightUniforms } from './mapLocalLights';
 import { mapFogUniforms, mapLocalIblUniforms, type MapSceneObjects } from './mapSceneObjects';
@@ -45,10 +45,6 @@ FALLBACK_2D.needsUpdate = true;
 const FALLBACK_FLOAT_2D = new DataTexture(new Float32Array(4), 1, 1, RGBAFormat, FloatType);
 FALLBACK_FLOAT_2D.minFilter = FALLBACK_FLOAT_2D.magFilter = NearestFilter;
 FALLBACK_FLOAT_2D.needsUpdate = true;
-
-const FALLBACK_3D = new Data3DTexture(new Uint8Array([128, 128, 128, 255]), 1, 1, 1);
-FALLBACK_3D.minFilter = FALLBACK_3D.magFilter = LinearFilter;
-FALLBACK_3D.needsUpdate = true;
 
 const FALLBACK_CUBE = new CubeTexture();
 
@@ -78,66 +74,66 @@ function readMatrix3(value: unknown, target: Matrix3): void {
 }
 
 interface PlayerLightingNodes {
-  readonly mapOutputLinear: UniformNode<boolean>;
-  readonly toneCurve: UniformNode<Vector4>;
-  readonly toneRange: UniformNode<Vector4>;
-  readonly sunDirection: UniformNode<Vector3>;
-  readonly sunColor: UniformNode<Vector3>;
+  readonly mapOutputLinear: UniformNode<'bool', boolean>;
+  readonly toneCurve: UniformNode<'vec4', Vector4>;
+  readonly toneRange: UniformNode<'vec4', Vector4>;
+  readonly sunDirection: UniformNode<'vec3', Vector3>;
+  readonly sunColor: UniformNode<'vec3', Vector3>;
   readonly brdfLut: TextureNode;
-  readonly hasPlayerBrdf: UniformNode<boolean>;
+  readonly hasPlayerBrdf: UniformNode<'bool', boolean>;
   // Actor probes
   readonly actorProbes: Texture3DNode;
-  readonly probeOrigin: UniformNode<Vector3>;
-  readonly probeInvSize: UniformNode<Vector3>;
-  readonly probeHalfTexel: UniformNode<Vector3>;
-  readonly hasActorProbes: UniformNode<boolean>;
+  readonly probeOrigin: UniformNode<'vec3', Vector3>;
+  readonly probeInvSize: UniformNode<'vec3', Vector3>;
+  readonly probeHalfTexel: UniformNode<'vec3', Vector3>;
+  readonly hasActorProbes: UniformNode<'bool', boolean>;
   readonly actorProbeCube: Texture3DNode;
   readonly actorProbeSun: Texture3DNode;
   readonly actorProbeBoxes: TextureNode;
-  readonly actorProbeFaceSize: UniformNode<Vector3>;
-  readonly actorProbeBoxCount: UniformNode<number>;
+  readonly actorProbeFaceSize: UniformNode<'vec3', Vector3>;
+  readonly actorProbeBoxCount: UniformNode<'int', number>;
   // Sky & Local IBL
   readonly skyCube: CubeTextureNode;
-  readonly skyIntensity: UniformNode<Vector3>;
-  readonly skyYaw: UniformNode<Vector2>;
-  readonly mapSkyMaxLod: UniformNode<number>;
-  readonly mapHasSky: UniformNode<boolean>;
-  readonly mapHasLocalIbl: UniformNode<boolean>;
+  readonly skyIntensity: UniformNode<'vec3', Vector3>;
+  readonly skyYaw: UniformNode<'vec2', Vector2>;
+  readonly mapSkyMaxLod: UniformNode<'float', number>;
+  readonly mapHasSky: UniformNode<'bool', boolean>;
+  readonly mapHasLocalIbl: UniformNode<'bool', boolean>;
   readonly mapIblAtlas: TextureNode;
   readonly mapIblLookup: TextureNode;
-  readonly mapIblGrid: UniformNode<Vector3>;
-  readonly mapIblOrigin: UniformNode<Vector3>;
-  readonly mapIblCell: UniformNode<number>;
-  readonly mapIblFirstProbe: UniformNode<number>;
-  readonly mapIblColumns: UniformNode<number>;
+  readonly mapIblGrid: UniformNode<'vec3', Vector3>;
+  readonly mapIblOrigin: UniformNode<'vec3', Vector3>;
+  readonly mapIblCell: UniformNode<'float', number>;
+  readonly mapIblFirstProbe: UniformNode<'int', number>;
+  readonly mapIblColumns: UniformNode<'float', number>;
   // Fog
-  readonly mapGradientFog: UniformNode<Vector4>;
-  readonly mapGradientFogHeight: UniformNode<Vector3>;
-  readonly mapGradientFogColor: UniformNode<Vector3>;
-  readonly mapCubemapFog: UniformNode<Vector3>;
-  readonly mapCubemapFogAlpha: UniformNode<number>;
-  readonly mapCubemapFogHeight: UniformNode<Vector3>;
-  readonly mapCubemapFogLod: UniformNode<number>;
+  readonly mapGradientFog: UniformNode<'vec4', Vector4>;
+  readonly mapGradientFogHeight: UniformNode<'vec3', Vector3>;
+  readonly mapGradientFogColor: UniformNode<'vec3', Vector3>;
+  readonly mapCubemapFog: UniformNode<'vec3', Vector3>;
+  readonly mapCubemapFogAlpha: UniformNode<'float', number>;
+  readonly mapCubemapFogHeight: UniformNode<'vec3', Vector3>;
+  readonly mapCubemapFogLod: UniformNode<'float', number>;
   readonly mapFogCube: CubeTextureNode;
-  readonly mapFogWorldToCube: UniformNode<Matrix3>;
-  readonly mapFogCubeIntensity: UniformNode<Vector3>;
-  readonly mapFogCubeMaxLod: UniformNode<number>;
-  readonly mapFogWorldOrigin: UniformNode<Vector3>;
-  readonly mapFogWorldScale: UniformNode<number>;
+  readonly mapFogWorldToCube: UniformNode<'mat3', Matrix3>;
+  readonly mapFogCubeIntensity: UniformNode<'vec3', Vector3>;
+  readonly mapFogCubeMaxLod: UniformNode<'float', number>;
+  readonly mapFogWorldOrigin: UniformNode<'vec3', Vector3>;
+  readonly mapFogWorldScale: UniformNode<'float', number>;
   // Dynamic point lights
-  readonly dynamicPointCount: UniformNode<number>;
-  readonly dynamicPointPosRadius: UniformArrayNode;
-  readonly dynamicPointColorIntensity: UniformArrayNode;
+  readonly dynamicPointCount: UniformNode<'int', number>;
+  readonly dynamicPointPosRadius: UniformArrayNode<'vec4'>;
+  readonly dynamicPointColorIntensity: UniformArrayNode<'vec4'>;
   // Baked local lights
   readonly localLightData: TextureNode;
-  readonly localLightCount: UniformNode<number>;
-  readonly localLightWeight: UniformArrayNode;
+  readonly localLightCount: UniformNode<'int', number>;
+  readonly localLightWeight: UniformArrayNode<'float'>;
 }
 
 /** A separate set for each renderer, shared by its agents and weapon materials. */
 export function playerLightingUniforms(pointLights = dynamicPointLightUniforms()) {
   const bakedLocalLights: { source: BakedLocalLightBindings | null } = { source: null };
-  const probeBindings = mapActorProbeUniforms();
+  const probeBindings = createDirectionalActorProbeUniforms();
   const atmosphere = { ...mapLocalIblUniforms(), ...mapFogUniforms() };
 
   const mapOutputLinear = uniform(false);
@@ -148,28 +144,6 @@ export function playerLightingUniforms(pointLights = dynamicPointLightUniforms()
   const hasPlayerBrdf = uniform(false);
   const brdfLutNode = texture(FALLBACK_2D);
   let brdfLutValue: Texture | null = null;
-
-  // Actor probe TSL nodes synced from `probeBindings` each render so existing
-  // callers (`setActorLightProbeVolume`, `PlayerFigures.setLighting`) work directly.
-  const actorProbesNode = texture3D(FALLBACK_3D);
-  const probeOriginNode = uniform(probeBindings.probeOrigin.value);
-  const probeInvSizeNode = uniform(probeBindings.probeInvSize.value);
-  const probeHalfTexelNode = uniform(probeBindings.probeHalfTexel.value);
-  const hasActorProbesNode = uniform(false);
-  const actorProbeCubeNode = texture3D(FALLBACK_3D);
-  const actorProbeSunNode = texture3D(FALLBACK_3D);
-  const actorProbeBoxesNode = texture(FALLBACK_FLOAT_2D);
-  const actorProbeFaceSizeNode = uniform(probeBindings.actorProbeFaceSize.value);
-  const actorProbeBoxCountNode = uniform(0);
-
-  hasActorProbesNode.onUpdate(() => {
-    hasActorProbesNode.value = probeBindings.hasActorProbes.value;
-    actorProbesNode.value = probeBindings.actorProbes.value ?? FALLBACK_3D;
-    actorProbeCubeNode.value = probeBindings.actorProbeCube.value ?? FALLBACK_3D;
-    actorProbeSunNode.value = probeBindings.actorProbeSun.value ?? FALLBACK_3D;
-    actorProbeBoxesNode.value = probeBindings.actorProbeBoxes.value ?? FALLBACK_FLOAT_2D;
-    actorProbeBoxCountNode.value = probeBindings.actorProbeBoxCount.value;
-  }, NodeUpdateType.RENDER);
 
   // Sky / IBL / Fog TSL nodes updated in `setPlayerAtmosphere`.
   const skyCubeNode = cubeTexture(FALLBACK_CUBE);
@@ -183,7 +157,7 @@ export function playerLightingUniforms(pointLights = dynamicPointLightUniforms()
   const mapIblGridNode = uniform(new Vector3());
   const mapIblOriginNode = uniform(new Vector3());
   const mapIblCellNode = uniform(1);
-  const mapIblFirstProbeNode = uniform(0);
+  const mapIblFirstProbeNode = uniform(0, 'int');
   const mapIblColumnsNode = uniform(1);
 
   const mapGradientFogNode = uniform(new Vector4());
@@ -203,9 +177,9 @@ export function playerLightingUniforms(pointLights = dynamicPointLightUniforms()
   // Dynamic point lights synced from `pointLights` every render.
   const pointPosArray = Array.from({ length: MUZZLE_LIGHT_SLOTS }, () => new Vector4());
   const pointColArray = Array.from({ length: MUZZLE_LIGHT_SLOTS }, () => new Vector4());
-  const dynamicPointCountNode = uniform(0);
-  const dynamicPointPosRadiusNode = uniformArray(pointPosArray, 'vec4');
-  const dynamicPointColorIntensityNode = uniformArray(pointColArray, 'vec4');
+  const dynamicPointCountNode = uniform(0, 'int');
+  const dynamicPointPosRadiusNode = uniformArray<'vec4'>(pointPosArray, 'vec4');
+  const dynamicPointColorIntensityNode = uniformArray<'vec4'>(pointColArray, 'vec4');
 
   dynamicPointCountNode.onUpdate(() => {
     const countVal = pointLights.uDynamicPointCount.value;
@@ -221,8 +195,8 @@ export function playerLightingUniforms(pointLights = dynamicPointLightUniforms()
   // Baked local lights synced from `bakedLocalLights.source` every render.
   const localWeightArray = Array.from({ length: MAX_BAKED_LOCAL_LIGHTS }, () => 0);
   const localLightDataNode = texture(FALLBACK_FLOAT_2D);
-  const localLightCountNode = uniform(0);
-  const localLightWeightNode = uniformArray(localWeightArray, 'float');
+  const localLightCountNode = uniform(0, 'int');
+  const localLightWeightNode = uniformArray<'float'>(localWeightArray, 'float');
 
   localLightCountNode.onUpdate(() => {
     const source = bakedLocalLights.source;
@@ -235,7 +209,7 @@ export function playerLightingUniforms(pointLights = dynamicPointLightUniforms()
     localLightDataNode.value = source.mapLocalLightData.value ?? FALLBACK_FLOAT_2D;
     const weights = source.mapLocalLightWeight.value;
     for (let i = 0; i < MAX_BAKED_LOCAL_LIGHTS; i += 1) {
-      localWeightArray[i] = weights[i] ?? 0;
+      localWeightArray[i] = Number(weights[i] ?? 0);
     }
   }, NodeUpdateType.RENDER);
 
@@ -247,16 +221,7 @@ export function playerLightingUniforms(pointLights = dynamicPointLightUniforms()
     sunColor,
     brdfLut: brdfLutNode,
     hasPlayerBrdf,
-    actorProbes: actorProbesNode,
-    probeOrigin: probeOriginNode,
-    probeInvSize: probeInvSizeNode,
-    probeHalfTexel: probeHalfTexelNode,
-    hasActorProbes: hasActorProbesNode,
-    actorProbeCube: actorProbeCubeNode,
-    actorProbeSun: actorProbeSunNode,
-    actorProbeBoxes: actorProbeBoxesNode,
-    actorProbeFaceSize: actorProbeFaceSizeNode,
-    actorProbeBoxCount: actorProbeBoxCountNode,
+    ...probeBindings,
     skyCube: skyCubeNode,
     skyIntensity: skyIntensityNode,
     skyYaw: skyYawNode,
@@ -327,39 +292,38 @@ export function setPlayerAtmosphere(lighting: PlayerLightingUniforms, map: MapSc
   lighting.brdfLut.value = map?.environmentBrdf ?? null;
   lighting.hasPlayerBrdf.value = lighting.brdfLut.value !== null;
   const combined = { ...mapLocalIblUniforms(map), ...mapFogUniforms(map) };
-  for (const [name, entry] of Object.entries(combined)) {
-    const slot = lighting.atmosphere[name];
-    if (slot !== undefined) slot.value = entry.value;
+  for (const key of Object.keys(combined) as (keyof typeof combined)[]) {
+    (lighting.atmosphere[key] as { value: unknown }).value = combined[key].value;
   }
   const { nodes, atmosphere } = lighting;
-  nodes.skyCube.value = (atmosphere['skyCube']?.value as CubeTexture | null | undefined) ?? FALLBACK_CUBE;
-  readVector3(atmosphere['skyIntensity']?.value, nodes.skyIntensity.value);
-  readVector2(atmosphere['skyYaw']?.value, nodes.skyYaw.value);
-  nodes.mapSkyMaxLod.value = Number(atmosphere['mapSkyMaxLod']?.value ?? 0);
-  nodes.mapHasSky.value = Boolean(atmosphere['mapHasSky']?.value);
+  nodes.skyCube.value = atmosphere.skyCube.value ?? FALLBACK_CUBE;
+  readVector3(atmosphere.skyIntensity.value, nodes.skyIntensity.value);
+  readVector2(atmosphere.skyYaw.value, nodes.skyYaw.value);
+  nodes.mapSkyMaxLod.value = atmosphere.mapSkyMaxLod.value;
+  nodes.mapHasSky.value = atmosphere.mapHasSky.value;
 
-  nodes.mapHasLocalIbl.value = Boolean(atmosphere['mapHasLocalIbl']?.value);
-  nodes.mapIblAtlas.value = (atmosphere['mapIblAtlas']?.value as Texture | null | undefined) ?? FALLBACK_2D;
-  nodes.mapIblLookup.value = (atmosphere['mapIblLookup']?.value as Texture | null | undefined) ?? FALLBACK_FLOAT_2D;
-  readVector3(atmosphere['mapIblGrid']?.value, nodes.mapIblGrid.value);
-  readVector3(atmosphere['mapIblOrigin']?.value, nodes.mapIblOrigin.value);
-  nodes.mapIblCell.value = Number(atmosphere['mapIblCell']?.value ?? 1);
-  nodes.mapIblFirstProbe.value = Number(atmosphere['mapIblFirstProbe']?.value ?? 0);
-  nodes.mapIblColumns.value = Number(atmosphere['mapIblColumns']?.value ?? 1);
+  nodes.mapHasLocalIbl.value = atmosphere.mapHasLocalIbl.value;
+  nodes.mapIblAtlas.value = atmosphere.mapIblAtlas.value ?? FALLBACK_2D;
+  nodes.mapIblLookup.value = atmosphere.mapIblLookup.value ?? FALLBACK_FLOAT_2D;
+  readVector3(atmosphere.mapIblGrid.value, nodes.mapIblGrid.value);
+  readVector3(atmosphere.mapIblOrigin.value, nodes.mapIblOrigin.value);
+  nodes.mapIblCell.value = atmosphere.mapIblCell.value;
+  nodes.mapIblFirstProbe.value = atmosphere.mapIblFirstProbe.value;
+  nodes.mapIblColumns.value = atmosphere.mapIblColumns.value;
 
-  readVector4(atmosphere['mapGradientFog']?.value, nodes.mapGradientFog.value);
-  readVector3(atmosphere['mapGradientFogHeight']?.value, nodes.mapGradientFogHeight.value);
-  readVector3(atmosphere['mapGradientFogColor']?.value, nodes.mapGradientFogColor.value);
-  readVector3(atmosphere['mapCubemapFog']?.value, nodes.mapCubemapFog.value);
-  nodes.mapCubemapFogAlpha.value = Number(atmosphere['mapCubemapFogAlpha']?.value ?? 0);
-  readVector3(atmosphere['mapCubemapFogHeight']?.value, nodes.mapCubemapFogHeight.value);
-  nodes.mapCubemapFogLod.value = Number(atmosphere['mapCubemapFogLod']?.value ?? 0);
-  nodes.mapFogCube.value = (atmosphere['mapFogCube']?.value as CubeTexture | null | undefined) ?? FALLBACK_CUBE;
-  readMatrix3(atmosphere['mapFogWorldToCube']?.value, nodes.mapFogWorldToCube.value);
-  readVector3(atmosphere['mapFogCubeIntensity']?.value, nodes.mapFogCubeIntensity.value);
-  nodes.mapFogCubeMaxLod.value = Number(atmosphere['mapFogCubeMaxLod']?.value ?? 0);
-  readVector3(atmosphere['mapFogWorldOrigin']?.value, nodes.mapFogWorldOrigin.value);
-  nodes.mapFogWorldScale.value = Number(atmosphere['mapFogWorldScale']?.value ?? 1);
+  readVector4(atmosphere.mapGradientFog.value, nodes.mapGradientFog.value);
+  readVector3(atmosphere.mapGradientFogHeight.value, nodes.mapGradientFogHeight.value);
+  readVector3(atmosphere.mapGradientFogColor.value, nodes.mapGradientFogColor.value);
+  readVector3(atmosphere.mapCubemapFog.value, nodes.mapCubemapFog.value);
+  nodes.mapCubemapFogAlpha.value = atmosphere.mapCubemapFogAlpha.value;
+  readVector3(atmosphere.mapCubemapFogHeight.value, nodes.mapCubemapFogHeight.value);
+  nodes.mapCubemapFogLod.value = atmosphere.mapCubemapFogLod.value;
+  nodes.mapFogCube.value = atmosphere.mapFogCube.value ?? FALLBACK_CUBE;
+  readMatrix3(atmosphere.mapFogWorldToCube.value, nodes.mapFogWorldToCube.value);
+  readVector3(atmosphere.mapFogCubeIntensity.value, nodes.mapFogCubeIntensity.value);
+  nodes.mapFogCubeMaxLod.value = atmosphere.mapFogCubeMaxLod.value;
+  readVector3(atmosphere.mapFogWorldOrigin.value, nodes.mapFogWorldOrigin.value);
+  nodes.mapFogWorldScale.value = atmosphere.mapFogWorldScale.value;
 }
 
 /** The viewmodel renders in eye space but evaluates lighting in map space. */
@@ -372,7 +336,7 @@ export function viewmodelLightingUniforms() {
   const hasViewmodelSunShadow = uniform(false);
   // Maps clip-space Z into [0, 1]: (0.5, 0.5) on WebGL, (1, 0) on WebGPU.
   const viewmodelSunDepthRemap = uniform(new Vector2(0.5, 0.5));
-  const viewmodelSunShadowNode = texture(FALLBACK_DEPTH);
+  const viewmodelSunShadowNode = texture<'float'>(FALLBACK_DEPTH);
   let sunShadowValue: DepthTexture | null = null;
 
   return {
@@ -396,9 +360,13 @@ export function viewmodelLightingUniforms() {
 export type ViewmodelLightingUniforms = ReturnType<typeof viewmodelLightingUniforms>;
 
 export interface WeaponDisplayUniformNodes {
-  readonly statTrakCount: UniformNode<number>;
+  readonly statTrakCount: UniformNode<'float', number>;
   readonly nameTagText: TextureNode;
-  readonly hasNameTagText: UniformNode<boolean>;
+  readonly hasNameTagText: UniformNode<'bool', boolean>;
+}
+
+function textureSize2D(node: TextureNode | TextureNode<'float'>): Node<'vec2'> {
+  return vec2(node.size(int(0)) as Node<'uvec2'>);
 }
 
 /* ── Reusable TSL shading functions ─────────────────────────────────────── */
@@ -426,7 +394,10 @@ const tslMappedSurfaceNormal = Fn(
 const tslOctahedronUv = Fn(([direction]: [Node<'vec3'>]): Node<'vec2'> => {
   const denom = max(dot(abs(direction), vec3(1.0)), 1e-5);
   const p = direction.div(denom);
-  const signs = select(p.xy.greaterThanEqual(0.0), vec2(1.0), vec2(-1.0));
+  const signs = vec2(
+    select(p.x.greaterThanEqual(0.0), float(1.0), float(-1.0)),
+    select(p.y.greaterThanEqual(0.0), float(1.0), float(-1.0)),
+  );
   const folded = vec2(1.0).sub(abs(p.yx)).mul(signs);
   const oct = select(p.z.lessThan(0.0), folded, p.xy);
   return oct.mul(0.375).add(0.5);
@@ -583,11 +554,13 @@ function buildDirectionalActorProbe(nodes: PlayerLightingNodes) {
       const texel = actorProbeBox(selected, 4).xyz.add(clamp(boxUv.mul(size), vec3(0.5), size.sub(0.5)));
       const n = vec3(worldNormal.x, worldNormal.z.negate(), worldNormal.y);
       const faceSize = nodes.actorProbeFaceSize;
-      const negY = select(n.lessThan(0.0), vec3(faceSize.y), vec3(0.0));
+      const negX = select(n.x.lessThan(0.0), faceSize.y, float(0.0));
+      const negY = select(n.y.lessThan(0.0), faceSize.y, float(0.0));
+      const negZ = select(n.z.lessThan(0.0), faceSize.y, float(0.0));
       const invSize = vec3(1.0).div(max(faceSize.mul(vec3(3.0, 2.0, 1.0)), vec3(1.0)));
-      const cx = nodes.actorProbeCube.sample(texel.add(vec3(0.0, negY.x, 0.0)).mul(invSize)).rgb;
-      const cy = nodes.actorProbeCube.sample(texel.add(vec3(faceSize.x, negY.y, 0.0)).mul(invSize)).rgb;
-      const cz = nodes.actorProbeCube.sample(texel.add(vec3(faceSize.x.mul(2.0), negY.z, 0.0)).mul(invSize)).rgb;
+      const cx = nodes.actorProbeCube.sample(texel.add(vec3(0.0, negX, 0.0)).mul(invSize)).rgb;
+      const cy = nodes.actorProbeCube.sample(texel.add(vec3(faceSize.x, negY, 0.0)).mul(invSize)).rgb;
+      const cz = nodes.actorProbeCube.sample(texel.add(vec3(faceSize.x.mul(2.0), negZ, 0.0)).mul(invSize)).rgb;
       const sun = nodes.actorProbeSun.sample(texel.div(max(faceSize, vec3(1.0)))).r;
       lighting.assign(vec4(cx.mul(n.x).mul(n.x).add(cy.mul(n.y).mul(n.y)).add(cz.mul(n.z).mul(n.z)), sun));
     }).ElseIf(nodes.hasActorProbes, () => {
@@ -695,7 +668,11 @@ function buildLocalReflection(nodes: PlayerLightingNodes) {
           const corrected = dir.toVar();
           If(roughness.lessThan(0.8), () => {
             const ray = select(axisAligned, dir, worldToBox.mul(dir));
-            const invSign = select(ray.greaterThanEqual(0.0), vec3(1.0), vec3(-1.0));
+            const invSign = vec3(
+              select(ray.x.greaterThanEqual(0.0), float(1.0), float(-1.0)),
+              select(ray.y.greaterThanEqual(0.0), float(1.0), float(-1.0)),
+              select(ray.z.greaterThanEqual(0.0), float(1.0), float(-1.0)),
+            );
             const inv = invSign.div(max(abs(ray), vec3(1e-5)));
             const a = boxMin.xyz.sub(q).mul(inv);
             const b = boxMax.xyz.sub(q).mul(inv);
@@ -812,7 +789,7 @@ function buildBakedLocalLights(nodes: PlayerLightingNodes) {
     const uvCoord = projected.mul(vec2(0.5, -0.5)).add(0.5);
     const p = clamp(uvCoord.mul(COOKIE_EDGE).sub(0.5), 0.0, COOKIE_EDGE - 1);
     const a = ivec2(p);
-    const b = min(a.add(ivec2(1, 1)), ivec2(COOKIE_EDGE - 1, COOKIE_EDGE - 1));
+    const b = ivec2(min(floor(p).add(vec2(1.0)), vec2(COOKIE_EDGE - 1)));
     const f = fract(p);
     const c00 = cookieTexel(layer, a.x, a.y);
     const c10 = cookieTexel(layer, b.x, a.y);
@@ -1004,7 +981,7 @@ function buildViewmodelSunVisibility(viewmodel: ViewmodelLightingUniforms) {
         const det = dx.x.mul(dy.y).sub(dx.y.mul(dy.x));
         const rawGrad = vec2(dx.z.mul(dy.y).sub(dx.y.mul(dy.z)), dx.x.mul(dy.z).sub(dx.z.mul(dy.x)));
         const depthGradient = select(abs(det).greaterThan(1e-10), rawGrad.div(det), vec2(0.0));
-        const shadowSize = vec2(viewmodel.viewmodelSunShadowNode.size(0));
+        const shadowSize = textureSize2D(viewmodel.viewmodelSunShadowNode);
         const texel = vec2(1.0).div(max(shadowSize, vec2(1.0)));
         const slopeLimit = vec2(viewmodel.viewmodelSunBias.mul(4.0));
         const slope = clamp(depthGradient.mul(texel), slopeLimit.negate(), slopeLimit);
@@ -1212,14 +1189,14 @@ export function createPlayerMaterial(
   interface EyeRigNodes {
     readonly albedo: TextureNode;
     readonly mask: TextureNode;
-    readonly shape: UniformNode<Vector4>;
-    readonly saturation: UniformNode<number>;
-    readonly walleye: UniformNode<Vector2>;
-    readonly leftBindPos: UniformNode<Vector3>;
-    readonly rightBindPos: UniformNode<Vector3>;
-    readonly leftWorld: UniformNode<Matrix4>;
-    readonly rightWorld: UniformNode<Matrix4>;
-    readonly targetPos: UniformNode<Vector3>;
+    readonly shape: UniformNode<'vec4', Vector4>;
+    readonly saturation: UniformNode<'float', number>;
+    readonly walleye: UniformNode<'vec2', Vector2>;
+    readonly leftBindPos: UniformNode<'vec3', Vector3>;
+    readonly rightBindPos: UniformNode<'vec3', Vector3>;
+    readonly leftWorld: UniformNode<'mat4', Matrix4>;
+    readonly rightWorld: UniformNode<'mat4', Matrix4>;
+    readonly targetPos: UniformNode<'vec3', Vector3>;
     readonly hasTarget: boolean;
   }
   let eyeNodes: EyeRigNodes | null = null;
@@ -1320,14 +1297,7 @@ export function createPlayerMaterial(
     const occlusion = float(1.0).toVar();
     if (occlusionMapNode !== null) {
       const occTexel = occlusionMapNode.sample(surfaceUv);
-      const occVal = source.occlusionChannel === 'r'
-        ? occTexel.r
-        : source.occlusionChannel === 'g'
-          ? occTexel.g
-          : source.occlusionChannel === 'a'
-            ? occTexel.a
-            : occTexel.b;
-      occlusion.assign(occVal);
+      occlusion.assign(source.occlusionChannel === 'r' ? occTexel.r : occTexel.b);
     }
 
     const playerRoughness = float(0.75).toVar();
@@ -1358,8 +1328,8 @@ export function createPlayerMaterial(
 
     // Weapon sticker holo & glitter layers
     if (stickerDataNode !== null && stickerColourNode !== null && stickerProjectionSize !== null && finishes.length > 0) {
-      const dataArrSize = vec2(stickerDataNode.size(0));
-      const colourArrSize = vec2(stickerColourNode.size(0));
+      const dataArrSize = textureSize2D(stickerDataNode);
+      const colourArrSize = textureSize2D(stickerColourNode);
       const projScale = stickerProjectionSize.div(max(dataArrSize, vec2(1.0)));
 
       finishes.forEach((finish, index) => {
@@ -1404,9 +1374,9 @@ export function createPlayerMaterial(
           const flakeSize = sizeAndFit.xy;
           const first = stickerDataNode.load(ivec2(fract(stickerUv.mul(scale)).mul(flakeSize))).depth(flakeLayerInt);
           const secondUv = fract(stickerUv.add(0.5).mul(scale)).mul(flakeSize).div(max(dataArrSize, vec2(1.0)));
-          const second = stickerDataNode.sample(secondUv).depth(flakeLayerInt).level(0);
+          const second = stickerDataNode.sample(secondUv).depth(flakeLayerInt).level(float(0));
           const colourUv = stickerUv.mul(colourSize).div(max(colourArrSize, vec2(1.0)));
-          const rawRgb = stickerColourNode.sample(colourUv).depth(layerInt).bias(-1.0).rgb.toVar();
+          const rawRgb = stickerColourNode.sample(colourUv).depth(layerInt).bias(float(-1.0)).rgb.toVar();
           const dxUv = dFdx(stickerUv);
           const dyUv = dFdy(stickerUv);
           const rawTangent = dFdx(rawActorPos).mul(dyUv.y).sub(dFdy(rawActorPos).mul(dxUv.y));
@@ -1435,10 +1405,11 @@ export function createPlayerMaterial(
       const fromRight = positionGeometry.sub(eyeNodes.rightBindPos);
       const leftEye = dot(fromLeft, fromLeft).lessThanEqual(dot(fromRight, fromRight));
       const eyeMatrix = select(leftEye, eyeNodes.leftWorld, eyeNodes.rightWorld);
-      const eyeCenterRaw = eyeMatrix.element(3).xyz;
-      const eyeScale = length(eyeMatrix.element(0).xyz);
-      const eyeForwardRaw = normalize(eyeMatrix.element(0).xyz).toVar();
-      const eyeUpRaw = normalize(eyeMatrix.element(2).xyz).toVar();
+      const eyeCenterRaw = eyeMatrix.mul(vec4(0.0, 0.0, 0.0, 1.0)).xyz;
+      const eyeCol0 = eyeMatrix.mul(vec4(1.0, 0.0, 0.0, 0.0)).xyz;
+      const eyeScale = length(eyeCol0);
+      const eyeForwardRaw = normalize(eyeCol0).toVar();
+      const eyeUpRaw = normalize(eyeMatrix.mul(vec4(0.0, 0.0, 1.0, 0.0)).xyz).toVar();
       if (eyeNodes.hasTarget) {
         const walleyeAngle = select(leftEye, eyeNodes.walleye.x, eyeNodes.walleye.y).mul(Math.PI / 180);
         const baseGaze = normalize(eyeNodes.targetPos.sub(eyeCenterRaw));
@@ -1451,7 +1422,7 @@ export function createPlayerMaterial(
       const eyeForward = normalize(viewmodel !== undefined ? viewmodel.viewmodelToWorld.mul(eyeForwardRaw) : eyeForwardRaw);
       const eyeUp = normalize(viewmodel !== undefined ? viewmodel.viewmodelToWorld.mul(eyeUpRaw) : eyeUpRaw);
 
-      const eyeMask = eyeNodes.mask.sample(surfaceUv).bias(-0.5).g;
+      const eyeMask = eyeNodes.mask.sample(surfaceUv).bias(float(-0.5)).g;
       const eyeOffset = rawActorPos.add(surfaceToEye).sub(eyeCenter);
       const eyeRadius = eyeNodes.shape.x.mul(eyeScale);
       const projection = dot(eyeOffset, view);
@@ -1463,7 +1434,7 @@ export function createPlayerMaterial(
         const rawIris = vec2(dot(sphereNormal, eyeRight), dot(sphereNormal, eyeUp).negate());
         const radial = length(rawIris);
         const iris = rawIris.mul(mix(float(2.0).sub(eyeNodes.shape.y), float(1.0), radial));
-        const eyeTexel = eyeNodes.albedo.sample(iris.mul(0.5).add(0.5)).bias(-0.5);
+        const eyeTexel = eyeNodes.albedo.sample(iris.mul(0.5).add(0.5)).bias(float(-0.5));
         const grayAxis = vec3(0.577350269);
         const hueAngle = eyeNodes.shape.w;
         const cosH = cos(hueAngle);
@@ -1530,7 +1501,7 @@ export function createPlayerMaterial(
     const diffuseWeight = vec3(1.0).toVar();
     If(nodes.hasPlayerBrdf, () => {
       const lutUv = vec2(playerRoughness, sqrt(max(float(1.0).sub(noV), 0.0))).mul(0.984375).add(0.0078125);
-      const endpoints = nodes.brdfLut.sample(lutUv).level(0).rg;
+      const endpoints = nodes.brdfLut.sample(lutUv).level(float(0)).rg;
       const single = mix(vec3(endpoints.x), vec3(endpoints.y), f0).toVar();
       If(cloth.greaterThan(0.0), () => {
         const clothNoH = dot(normalize(view.add(playerNormal)), view);
@@ -1628,8 +1599,8 @@ export function createPlayerMaterial(
       const diffG = max(0.0, dot(normalize(mix(playerNormal, geometricNormal, softness.y)), nodes.sunDirection));
       const diffB = max(0.0, dot(normalize(mix(playerNormal, geometricNormal, softness.z)), nodes.sunDirection));
       const warpUv = vec2(softNoL.mul(0.5).add(0.5), curvature);
-      const halfTexel = vec2(0.5).div(max(vec2(skinFalloffNode.size(0)), vec2(1.0)));
-      const falloff = skinFalloffNode.sample(clamp(warpUv, halfTexel, vec2(1.0).sub(halfTexel))).level(0).rgb;
+      const halfTexel = vec2(0.5).div(max(textureSize2D(skinFalloffNode), vec2(1.0)));
+      const falloff = skinFalloffNode.sample(clamp(warpUv, halfTexel, vec2(1.0).sub(halfTexel))).level(float(0)).rgb;
       diffuseSun.assign(mix(vec3(noL), clamp(vec3(diffR, diffG, diffB).add(falloff.mul(0.5)).sub(0.25), 0.0, 1.0), skinMask));
     }
 

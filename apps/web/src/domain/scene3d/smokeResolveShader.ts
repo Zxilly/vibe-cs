@@ -36,10 +36,8 @@ import {
   vec2,
   vec4,
   viewportCoordinate,
-  type TextureNode,
-  type UniformNode,
 } from 'three/tsl';
-import { NodeMaterial, type Node } from 'three/webgpu';
+import { NodeMaterial, type Node, type TextureNode, type UniformNode } from 'three/webgpu';
 
 import {
   buildSmokeMoments,
@@ -57,6 +55,12 @@ const SMOKE_FAR = 25735.92773438;
 const INV_SMOKE_NEAR = 1 / SMOKE_NEAR;
 const INV_SMOKE_SPAN = 1 / (1 / SMOKE_NEAR - 1 / SMOKE_FAR);
 
+const textureSize2D = (tex: TextureNode): Node<'ivec2'> => textureSize(tex, int(0)) as unknown as Node<'ivec2'>;
+const minIVec2 = (a: Node<'ivec2'>, b: Node<'ivec2'>): Node<'ivec2'> =>
+  (min as unknown as (x: Node<'ivec2'>, y: Node<'ivec2'>) => Node<'ivec2'>)(a, b);
+const clampIVec2 = (v: Node<'ivec2'>, lo: Node<'ivec2'>, hi: Node<'ivec2'>): Node<'ivec2'> =>
+  (clamp as unknown as (a: Node<'ivec2'>, b: Node<'ivec2'>, c: Node<'ivec2'>) => Node<'ivec2'>)(v, lo, hi);
+
 export interface SmokeReprojectInputs {
   readonly coarseDepth: TextureNode;
   readonly quarterDepth: TextureNode;
@@ -64,17 +68,17 @@ export interface SmokeReprojectInputs {
   readonly coarseColour: TextureNode;
   readonly coarseBounds: TextureNode;
   readonly coarseCoverage: TextureNode;
-  readonly coarseRect: UniformNode<Vector4>;
+  readonly coarseRect: UniformNode<'vec4', Vector4>;
 }
 
-function smokeVertexNode(clipRect: UniformNode<Vector4>) {
+function smokeVertexNode(clipRect: UniformNode<'vec4', Vector4>) {
   return Fn(() => {
     const xy = mix(clipRect.xy, clipRect.zw, positionLocal.xy);
     return vec4(xy.x, xy.y, 0.0, 1.0);
   })();
 }
 
-function baseSmokeMaterial(clipRect: UniformNode<Vector4>): NodeMaterial {
+function baseSmokeMaterial(clipRect: UniformNode<'vec4', Vector4>): NodeMaterial {
   const mat = new NodeMaterial();
   mat.vertexNode = smokeVertexNode(clipRect);
   mat.depthWrite = false;
@@ -83,7 +87,7 @@ function baseSmokeMaterial(clipRect: UniformNode<Vector4>): NodeMaterial {
   return mat;
 }
 
-function viewDepthFromRaw(raw: Node<'float'>, depthRange: UniformNode<Vector2>): Node<'float'> {
+function viewDepthFromRaw(raw: Node<'float'>, depthRange: UniformNode<'vec2', Vector2>): Node<'float'> {
   return depthRange.x.mul(depthRange.y).div(mix(depthRange.y, depthRange.x, raw));
 }
 
@@ -101,7 +105,7 @@ interface SmokeTapNodes {
 
 function readSmokeTap(
   inputs: SmokeReprojectInputs,
-  depthRange: UniformNode<Vector2>,
+  depthRange: UniformNode<'vec2', Vector2>,
   tap: Node<'ivec2'>,
   d: Node<'float'>,
   bound: Node<'vec2'>,
@@ -135,11 +139,11 @@ interface SmokeResolveNodes {
 
 function resolveSmoke(
   inputs: SmokeReprojectInputs,
-  depthRange: UniformNode<Vector2>,
+  depthRange: UniformNode<'vec2', Vector2>,
   uv: Node<'vec2'>,
   dstZ: Node<'float'>,
 ): SmokeResolveNodes {
-  const size = textureSize(inputs.coarseDepth, int(0));
+  const size = textureSize2D(inputs.coarseDepth);
   const pos = uv.mul(size.toVec2()).sub(0.5);
   const loRaw = floor(pos).toIVec2();
   const a = fract(pos);
@@ -148,8 +152,8 @@ function resolveSmoke(
   const bound = vec2(1.0, -1.0).toVar();
   const d = bilateralDepth(dstZ);
   const maxTap = size.sub(ivec2(1, 1));
-  const hi = clamp(loRaw.add(ivec2(1, 1)), ivec2(0, 0), maxTap);
-  const lo = clamp(loRaw, ivec2(0, 0), maxTap);
+  const hi = clampIVec2(loRaw.add(ivec2(1, 1)), ivec2(0, 0), maxTap);
+  const lo = clampIVec2(loRaw, ivec2(0, 0), maxTap);
 
   const t00 = readSmokeTap(inputs, depthRange, lo, d, bound);
   const t10 = readSmokeTap(inputs, depthRange, ivec2(hi.x, lo.y), d, bound);
@@ -246,13 +250,13 @@ function resolveSmoke(
 
 /** 2x2 max depth reduction pass (`halfDepth`, `quarterDepth`). */
 export function createSmokeDepthReductionMaterial(
-  clipRect: UniformNode<Vector4>,
+  clipRect: UniformNode<'vec4', Vector4>,
   sourceDepth: TextureNode,
 ): NodeMaterial {
   const mat = baseSmokeMaterial(clipRect);
   mat.fragmentNode = Fn(() => {
     const lo = screenCoordinate.xy.toIVec2().mul(int(2));
-    const hi = min(lo.add(ivec2(1, 1)), textureSize(sourceDepth, int(0)).sub(ivec2(1, 1)));
+    const hi = minIVec2(lo.add(ivec2(1, 1)), textureSize2D(sourceDepth).sub(ivec2(1, 1)));
     const d00 = textureLoad(sourceDepth, lo, int(0)).x;
     const d10 = textureLoad(sourceDepth, ivec2(hi.x, lo.y), int(0)).x;
     const d01 = textureLoad(sourceDepth, ivec2(lo.x, hi.y), int(0)).x;
@@ -266,10 +270,10 @@ export function createSmokeDepthReductionMaterial(
 /** Quarter-resolution smoke raymarch MRT pass (`rayPacket`, `rayBounds`, `rayCoverage`). */
 export function createSmokePacketMaterial(
   ctx: SmokeRayContext,
-  clipRect: UniformNode<Vector4>,
+  clipRect: UniformNode<'vec4', Vector4>,
   sceneDepth: TextureNode,
-  levelSize: UniformNode<Vector2>,
-  depthRange: UniformNode<Vector2>,
+  levelSize: UniformNode<'vec2', Vector2>,
+  depthRange: UniformNode<'vec2', Vector2>,
 ): NodeMaterial {
   const mat = baseSmokeMaterial(clipRect);
   const helpers = createSmokeRayHelpers(ctx);
@@ -297,7 +301,7 @@ export function createSmokePacketMaterial(
 
 /** Quarter-resolution Hamburger moment accumulation MRT pass (`tau`, `lower`, `upper`). */
 export function createSmokeMomentMaterial(
-  clipRect: UniformNode<Vector4>,
+  clipRect: UniformNode<'vec4', Vector4>,
   rayPacket: TextureNode,
   rayBounds: TextureNode,
 ): NodeMaterial {
@@ -332,7 +336,7 @@ export function createSmokeMomentMaterial(
 
 /** Quarter-resolution weighted smoke colour pass. */
 export function createSmokeColourMaterial(
-  clipRect: UniformNode<Vector4>,
+  clipRect: UniformNode<'vec4', Vector4>,
   rayPacket: TextureNode,
   rayBounds: TextureNode,
   opticalDepth: TextureNode,
@@ -359,10 +363,10 @@ export function createSmokeColourMaterial(
 
 /** Half-resolution bilateral reconstruction MRT pass (`tau`, `weighted`, `bounds`, `rayCoverage`). */
 export function createSmokeHalfMaterial(
-  clipRect: UniformNode<Vector4>,
+  clipRect: UniformNode<'vec4', Vector4>,
   sceneDepth: TextureNode,
-  levelSize: UniformNode<Vector2>,
-  depthRange: UniformNode<Vector2>,
+  levelSize: UniformNode<'vec2', Vector2>,
+  depthRange: UniformNode<'vec2', Vector2>,
   reproject: SmokeReprojectInputs,
 ): NodeMaterial {
   const mat = baseSmokeMaterial(clipRect);
@@ -391,13 +395,13 @@ export function createSmokeHalfMaterial(
 /** Full-resolution stencil mask marking depth-discontinuity edge pixels that need fine rerays. */
 export function createSmokeEdgeMaskMaterial(
   ctx: SmokeRayContext,
-  clipRect: UniformNode<Vector4>,
+  clipRect: UniformNode<'vec4', Vector4>,
   sceneDepth: TextureNode,
-  levelSize: UniformNode<Vector2>,
-  depthRange: UniformNode<Vector2>,
+  levelSize: UniformNode<'vec2', Vector2>,
+  depthRange: UniformNode<'vec2', Vector2>,
   reproject: SmokeReprojectInputs,
   quarterCoverage: TextureNode,
-  quarterRect: UniformNode<Vector4>,
+  quarterRect: UniformNode<'vec4', Vector4>,
 ): NodeMaterial {
   const mat = baseSmokeMaterial(clipRect);
   mat.colorWrite = false;
@@ -412,11 +416,11 @@ export function createSmokeEdgeMaskMaterial(
     const uv = screenCoordinate.xy.div(levelSize);
     const dstZ = viewDepthFromRaw(textureLoad(sceneDepth, pixel, int(0)).x, depthRange);
 
-    const size = textureSize(reproject.coarseDepth, int(0));
-    const nearest = min(uv.mul(size.toVec2()).toIVec2(), size.sub(ivec2(1, 1)));
+    const size = textureSize2D(reproject.coarseDepth);
+    const nearest = minIVec2(uv.mul(size.toVec2()).toIVec2(), size.sub(ivec2(1, 1)));
     const nearestZ = viewDepthFromRaw(textureLoad(reproject.coarseDepth, nearest, int(0)).x, depthRange);
-    const qSize = textureSize(reproject.quarterDepth, int(0));
-    const q = min(uv.mul(qSize.toVec2()).toIVec2(), qSize.sub(ivec2(1, 1)));
+    const qSize = textureSize2D(reproject.quarterDepth);
+    const q = minIVec2(uv.mul(qSize.toVec2()).toIVec2(), qSize.sub(ivec2(1, 1)));
     const quarterZ = viewDepthFromRaw(textureLoad(reproject.quarterDepth, q, int(0)).x, depthRange);
     const delta = max(abs(dstZ.sub(nearestZ)), abs(dstZ.sub(quarterZ)));
     const minimumZ = min(dstZ, min(nearestZ, quarterZ));
@@ -478,10 +482,10 @@ export function createSmokeEdgeMaskMaterial(
 /** Full-resolution stencil-masked reray MRT pass (`fineTau`, `fineColour`). */
 export function createSmokeEdgeRayMaterial(
   ctx: SmokeRayContext,
-  clipRect: UniformNode<Vector4>,
+  clipRect: UniformNode<'vec4', Vector4>,
   sceneDepth: TextureNode,
-  levelSize: UniformNode<Vector2>,
-  depthRange: UniformNode<Vector2>,
+  levelSize: UniformNode<'vec2', Vector2>,
+  depthRange: UniformNode<'vec2', Vector2>,
 ): NodeMaterial {
   const mat = baseSmokeMaterial(clipRect);
   mat.stencilWrite = true;
@@ -513,10 +517,10 @@ export function createSmokeEdgeRayMaterial(
 /** Final smoke composite onto the transparent scene queue (mixed-resolution or direct fallback). */
 export function createSmokeCompositeMaterial(
   ctx: SmokeRayContext,
-  clipRect: UniformNode<Vector4>,
+  clipRect: UniformNode<'vec4', Vector4>,
   sceneDepth: TextureNode,
-  levelSize: UniformNode<Vector2>,
-  depthRange: UniformNode<Vector2>,
+  levelSize: UniformNode<'vec2', Vector2>,
+  depthRange: UniformNode<'vec2', Vector2>,
   direct: boolean,
   reproject?: SmokeReprojectInputs,
   fineTau?: TextureNode,
@@ -531,7 +535,7 @@ export function createSmokeCompositeMaterial(
   mat.blendDst = OneMinusSrcAlphaFactor;
 
   const helpers = createSmokeRayHelpers(ctx);
-  mat.fragmentNode = Fn(() => {
+  mat.outputNode = Fn(() => {
     const pixel = viewportCoordinate.xy.toIVec2();
     const uv = pixel.toVec2().add(0.5).div(levelSize);
     const rgba = vec4(0.0).toVar();

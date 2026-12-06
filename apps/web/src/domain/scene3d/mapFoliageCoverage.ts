@@ -46,7 +46,7 @@ export function tslMapAlphaCutoff(
   mipUniforms: MipCoverageUniforms | null,
 ): Node<'float'> {
   if (mipUniforms === null || mipUniforms.cutoffCount <= 1) return alphaTestNode;
-  const size = vec2(textureSize(mapTexNode, 0));
+  const size = vec2(textureSize(mapTexNode, int(0)) as unknown as Node<'uvec2'>);
   const x = dFdx(uvNode).mul(size);
   const y = dFdy(uvNode).mul(size);
   const axes = vec2(dot(x, x), dot(y, y));
@@ -55,7 +55,7 @@ export function tslMapAlphaCutoff(
   const maxIndex = mipUniforms.cutoffCount - 1;
   const lod = clamp(log2(max(footprint, float(1.0))).mul(0.5), 0.0, float(maxIndex));
   const low = lod.toInt();
-  const high = min(low.add(int(1)), int(maxIndex));
+  const high = (min as unknown as (a: Node<'int'>, b: Node<'int'>) => Node<'int'>)(low.add(int(1)), int(maxIndex));
   const cLow = mipUniforms.mapAlphaCutoffs.element(low);
   const cHigh = mipUniforms.mapAlphaCutoffs.element(high);
   return mix(cLow, cHigh, fract(lod));

@@ -3,7 +3,7 @@ import {
   type PerspectiveCamera, type Texture,
 } from 'three';
 import {
-  Fn, If, Loop, Return, abs, array, bitAnd, bitOr, bitXor, clamp, cos, cross, dFdx, dFdy, dot, float, floor, fract, int,
+  Fn, If, Loop, abs, array, bitAnd, bitOr, bitXor, clamp, cos, cross, dFdx, dFdy, dot, float, floor, fract, int,
   inverseSqrt, ivec2, log2, max, min, pow, screenCoordinate, select, shiftLeft, shiftRight, sin, smoothstep, texture,
   textureLoad, textureSize, trunc, uint, uniform, uv, uvec2, vec2, vec3, vec4,
 } from 'three/tsl';
@@ -27,14 +27,24 @@ const tslDepthWeight = Fn(([tapKey, centerKey]: [Node<'float'>, Node<'float'>]):
   return max(float(0.0), float(1.0).sub(abs(tapKey.sub(centerKey)).mul(2000.0)));
 });
 
+const minIvec2 = min as unknown as (a: Node<'ivec2'>, b: Node<'ivec2'>) => Node<'ivec2'>;
+const maxIvec2 = max as unknown as (a: Node<'ivec2'>, b: Node<'ivec2'>) => Node<'ivec2'>;
+const clampIvec2 = clamp as unknown as (v: Node<'ivec2'>, lo: Node<'ivec2'>, hi: Node<'ivec2'>) => Node<'ivec2'>;
+const clampInt = clamp as unknown as (v: Node<'int'>, lo: Node<'int'>, hi: Node<'int'>) => Node<'int'>;
+const shiftRightIvec2 = shiftRight as unknown as (a: Node<'ivec2'>, b: Node<'uvec2'>) => Node<'ivec2'>;
+const shiftLeftIvec2 = shiftLeft as unknown as (a: Node<'ivec2'>, b: Node<'uvec2'>) => Node<'ivec2'>;
+const shiftLeftIntUint = shiftLeft as unknown as (a: Node<'int'>, b: Node<'uint'>) => Node<'int'>;
+const bitAndIvec2 = bitAnd as unknown as (a: Node<'ivec2'>, b: Node<'ivec2'>) => Node<'ivec2'>;
+const bitOrIvec2 = bitOr as unknown as (a: Node<'ivec2'>, b: Node<'ivec2'>) => Node<'ivec2'>;
+
 // ssao_downsample_depth_pc_50_ps 0-0 selects one texel in each quad.
 // Its checkerboard offset alternates every mip, so a single base-depth
 // lookup yields the same sample without allocating and drawing the pyramid.
 const tslDepthMipTexel = Fn(([tap, level, halfSizeInt]: [Node<'ivec2'>, Node<'int'>, Node<'ivec2'>]): Node<'ivec2'> => {
   const shift = uvec2(uint(level));
-  const maxPixel = max(shiftRight(halfSizeInt, shift), ivec2(1)).sub(1);
-  const pixel = clamp(shiftRight(tap, shift), ivec2(0), maxPixel).toConst();
-  const parity = bitAnd(pixel, ivec2(1)).toConst();
+  const maxPixel = maxIvec2(shiftRightIvec2(halfSizeInt, shift), ivec2(1)).sub(1);
+  const pixel = clampIvec2(shiftRightIvec2(tap, shift), ivec2(0), maxPixel).toConst();
+  const parity = bitAndIvec2(pixel, ivec2(1)).toConst();
   const inverted = ivec2(1).sub(parity.yx).toConst();
   const isEvenLevel = bitAnd(level, int(1)).equal(int(0));
   const lowBits = select(
@@ -42,15 +52,15 @@ const tslDepthMipTexel = Fn(([tap, level, halfSizeInt]: [Node<'ivec2'>, Node<'in
     parity.mul(21).add(inverted.mul(10)),
     inverted.mul(21).add(parity.mul(10)),
   ).toConst();
-  const lowMask = shiftLeft(int(1), uint(level)).sub(1);
-  return min(bitOr(shiftLeft(pixel, shift), bitAnd(lowBits, ivec2(lowMask))), halfSizeInt.sub(1));
+  const lowMask = shiftLeftIntUint(int(1), uint(level)).sub(1);
+  return minIvec2(bitOrIvec2(shiftLeftIvec2(pixel, shift), bitAndIvec2(lowBits, ivec2(lowMask))), halfSizeInt.sub(1));
 });
 
 export interface AmbientOcclusionCompositeUniforms {
   readonly aoDepth: TextureNode;
   readonly aoVisibility: TextureNode;
-  readonly aoProjection: UniformNode<Vector2>;
-  readonly aoStrength: UniformNode<number>;
+  readonly aoProjection: UniformNode<'vec2', Vector2>;
+  readonly aoStrength: UniformNode<'float', number>;
 }
 
 export function createAmbientOcclusionCompositeUniforms(): AmbientOcclusionCompositeUniforms {
@@ -72,44 +82,39 @@ export function tslAmbientOcclusionVisibility(
   uniforms: AmbientOcclusionCompositeUniforms,
 ): Node<'float'> {
   return Fn((): Node<'float'> => {
-    If(uniforms.aoStrength.lessThanEqual(0.0), () => {
-      Return(float(1.0));
-    });
+    const out = float(1.0).toVar();
     const peak = max(max(hdrNode.r, hdrNode.g), hdrNode.b).toConst();
-    If(peak.greaterThanEqual(2.0), () => {
-      Return(float(1.0));
-    });
     const raw = texture(uniforms.aoDepth, uvNode).r.toConst();
-    If(raw.greaterThanEqual(skyDepth), () => {
-      Return(float(1.0));
+    If(uniforms.aoStrength.greaterThan(0.0).and(peak.lessThan(2.0)).and(raw.lessThan(skyDepth)), () => {
+      const centerKey = tslDepthKey(tslViewDepth(raw, uniforms.aoProjection)).toConst();
+      const size = ivec2(textureSize(uniforms.aoVisibility) as unknown as Node<'uvec2'>).toConst();
+      const maxCoord = size.sub(1).toConst();
+      const coord = uvNode.mul(vec2(size)).sub(0.5).toConst();
+      const base = ivec2(floor(coord)).toConst();
+      const f = fract(coord).toConst();
+
+      const a = textureLoad(uniforms.aoVisibility, clampIvec2(base, ivec2(0), maxCoord), 0).toConst();
+      const b = textureLoad(uniforms.aoVisibility, clampIvec2(base.add(ivec2(1, 0)), ivec2(0), maxCoord), 0).toConst();
+      const c = textureLoad(uniforms.aoVisibility, clampIvec2(base.add(ivec2(0, 1)), ivec2(0), maxCoord), 0).toConst();
+      const d = textureLoad(uniforms.aoVisibility, clampIvec2(base.add(ivec2(1, 1)), ivec2(0), maxCoord), 0).toConst();
+
+      const bilinear = vec4(
+        float(1.0).sub(f.x).mul(float(1.0).sub(f.y)),
+        f.x.mul(float(1.0).sub(f.y)),
+        float(1.0).sub(f.x).mul(f.y),
+        f.x.mul(f.y),
+      );
+      const weights = bilinear.mul(vec4(
+        tslDepthWeight(a.g, centerKey),
+        tslDepthWeight(b.g, centerKey),
+        tslDepthWeight(c.g, centerKey),
+        tslDepthWeight(d.g, centerKey),
+      )).toConst();
+      const darkness = dot(weights, vec4(1.0).sub(vec4(a.r, b.r, c.r, d.r)))
+        .div(max(float(0.03), dot(weights, vec4(1.0))));
+      out.assign(float(1.0).sub(darkness.mul(uniforms.aoStrength).mul(float(1.0).sub(smoothstep(1.0, 2.0, peak)))));
     });
-    const centerKey = tslDepthKey(tslViewDepth(raw, uniforms.aoProjection)).toConst();
-    const size = ivec2(textureSize(uniforms.aoVisibility)).toConst();
-    const maxCoord = size.sub(1).toConst();
-    const coord = uvNode.mul(vec2(size)).sub(0.5).toConst();
-    const base = ivec2(floor(coord)).toConst();
-    const f = fract(coord).toConst();
-
-    const a = textureLoad(uniforms.aoVisibility, clamp(base, ivec2(0), maxCoord), 0).toConst();
-    const b = textureLoad(uniforms.aoVisibility, clamp(base.add(ivec2(1, 0)), ivec2(0), maxCoord), 0).toConst();
-    const c = textureLoad(uniforms.aoVisibility, clamp(base.add(ivec2(0, 1)), ivec2(0), maxCoord), 0).toConst();
-    const d = textureLoad(uniforms.aoVisibility, clamp(base.add(ivec2(1, 1)), ivec2(0), maxCoord), 0).toConst();
-
-    const bilinear = vec4(
-      float(1.0).sub(f.x).mul(float(1.0).sub(f.y)),
-      f.x.mul(float(1.0).sub(f.y)),
-      float(1.0).sub(f.x).mul(f.y),
-      f.x.mul(f.y),
-    );
-    const weights = bilinear.mul(vec4(
-      tslDepthWeight(a.g, centerKey),
-      tslDepthWeight(b.g, centerKey),
-      tslDepthWeight(c.g, centerKey),
-      tslDepthWeight(d.g, centerKey),
-    )).toConst();
-    const darkness = dot(weights, vec4(1.0).sub(vec4(a.r, b.r, c.r, d.r)))
-      .div(max(float(0.03), dot(weights, vec4(1.0))));
-    return float(1.0).sub(darkness.mul(uniforms.aoStrength).mul(float(1.0).sub(smoothstep(1.0, 2.0, peak))));
+    return out;
   })();
 }
 
@@ -154,7 +159,7 @@ export class SourceAmbientOcclusionPass {
   constructor() {
     // CS2 1.42.0.1 ssao_scalable_ambient_obscurance_vulkan_50_ps 0-0.
     const estimateNode = Fn((): Node<'vec4'> => {
-      const size = ivec2(textureSize(this.sceneDepthNode)).toConst();
+      const size = ivec2(textureSize(this.sceneDepthNode) as unknown as Node<'uvec2'>).toConst();
       const halfSize = this.halfSizeUniform;
       const halfSizeInt = ivec2(halfSize).toConst();
       const stride = vec2(size).div(halfSize).toConst();
@@ -169,7 +174,7 @@ export class SourceAmbientOcclusionPass {
       };
 
       const fetchDepth = (p: Node<'ivec2'>): Node<'float'> => {
-        const clamped = clamp(ivec2(vec2(p).add(0.5).mul(stride)), ivec2(0), size.sub(1));
+        const clamped = clampIvec2(ivec2(vec2(p).add(0.5).mul(stride)), ivec2(0), size.sub(1));
         return textureLoad(this.sceneDepthNode, clamped, 0).r;
       };
 
@@ -182,46 +187,46 @@ export class SourceAmbientOcclusionPass {
         float(radius).mul(halfSize.y.mul(0.5).div(this.viewRayUniform.y)).div(z),
       ).toConst();
       const centerKey = tslDepthKey(z).toConst();
+      const visibility = float(1.0).toVar();
 
-      If(raw.greaterThanEqual(skyDepth).or(pixelRadius.lessThanEqual(1.0)).or(normalLength2.equal(0.0)), () => {
-        Return(vec4(1.0, centerKey, 0.0, 1.0));
+      If(raw.lessThan(skyDepth).and(pixelRadius.greaterThan(1.0)).and(normalLength2.greaterThan(0.0)), () => {
+        const normal = normalVector.mul(inverseSqrt(normalLength2)).toConst();
+        // screenCoordinate is already top-left origin (matching Source's pixel space).
+        const pixelHash = float(
+          bitXor(pixel.x.mul(3), pixel.y.add(pixel.x.mul(pixel.y))),
+        ).mul(8.0).toConst();
+
+        const sum = float(0.0).toVar();
+        Loop({ start: int(0), end: int(11), type: 'int', condition: '<' }, ({ i }) => {
+          const sampleIndex = float(i).add(0.5).toConst();
+          const rawAngle = sampleIndex.mul(3.996364116668701).add(pixelHash).toConst();
+          const angle = rawAngle.sub(trunc(rawAngle.div(6.2831854820251465)).mul(6.2831854820251465)).toConst();
+          const sampleRadius = sampleIndex.mul(0.09090909361839294).mul(pixelRadius).toConst();
+          const tap = pixel.add(ivec2(vec2(cos(angle), sin(angle)).mul(sampleRadius))).toConst();
+          const level = clampInt(int(floor(log2(sampleRadius))).sub(3), int(0), int(5)).toConst();
+          const mipTap = tslDepthMipTexel(tap, level, halfSizeInt).toConst();
+          const tapZ = tslViewDepth(fetchDepth(mipTap), this.depthProjectionUniform).toConst();
+          const v = positionAt(vec2(tap).add(0.5), tapZ).sub(center).toConst();
+          const falloff = max(float(1.0).sub(dot(v, v).mul(1.0 / (radius * radius))), float(0.0));
+          const horizon = max(dot(v, normal).sub(bias), float(0.0));
+          sum.addAssign(falloff.mul(horizon).mul(4.0));
+        });
+
+        visibility.assign(pow(
+          clamp(float(1.0).sub(sum.mul(strength).div(11.0 * radius)), 0.0, 1.0),
+          1.4,
+        ));
       });
 
-      const normal = normalVector.mul(inverseSqrt(normalLength2)).toConst();
-      // screenCoordinate is already top-left origin (matching Source's pixel space).
-      const pixelHash = float(
-        bitXor(pixel.x.mul(3), pixel.y.add(pixel.x.mul(pixel.y))),
-      ).mul(8.0).toConst();
-
-      const sum = float(0.0).toVar();
-      Loop({ start: int(0), end: int(11), type: 'int', condition: '<' }, ({ i }) => {
-        const sampleIndex = float(i).add(0.5).toConst();
-        const rawAngle = sampleIndex.mul(3.996364116668701).add(pixelHash).toConst();
-        const angle = rawAngle.sub(trunc(rawAngle.div(6.2831854820251465)).mul(6.2831854820251465)).toConst();
-        const sampleRadius = sampleIndex.mul(0.09090909361839294).mul(pixelRadius).toConst();
-        const tap = pixel.add(ivec2(vec2(cos(angle), sin(angle)).mul(sampleRadius))).toConst();
-        const level = clamp(int(floor(log2(sampleRadius))).sub(3), int(0), int(5)).toConst();
-        const mipTap = tslDepthMipTexel(tap, level, halfSizeInt).toConst();
-        const tapZ = tslViewDepth(fetchDepth(mipTap), this.depthProjectionUniform).toConst();
-        const v = positionAt(vec2(tap).add(0.5), tapZ).sub(center).toConst();
-        const falloff = max(float(1.0).sub(dot(v, v).mul(1.0 / (radius * radius))), float(0.0));
-        const horizon = max(dot(v, normal).sub(bias), float(0.0));
-        sum.addAssign(falloff.mul(horizon).mul(4.0));
-      });
-
-      const visibility = pow(
-        clamp(float(1.0).sub(sum.mul(strength).div(11.0 * radius)), 0.0, 1.0),
-        1.4,
-      );
       return vec4(visibility, centerKey, 0.0, 1.0);
     })();
 
     // CS2 1.42.0.1 ssao_bilateral_blur_pc_50_ps 0-0, instructions 0–85.
-    const blurWeights = array([0.444893, 0.422649, 0.392902, 0.362970]);
+    const blurWeights = array([float(0.444893), float(0.422649), float(0.392902), float(0.362970)]);
     const blurNode = Fn((): Node<'vec4'> => {
       const pixel = ivec2(screenCoordinate).toConst();
-      const size = ivec2(textureSize(this.blurInputNode)).toConst();
-      const center = textureLoad(this.blurInputNode, clamp(pixel, ivec2(0), size.sub(1)), 0).rg.toConst();
+      const size = ivec2(textureSize(this.blurInputNode) as unknown as Node<'uvec2'>).toConst();
+      const center = textureLoad(this.blurInputNode, clampIvec2(pixel, ivec2(0), size.sub(1)), 0).rg.toConst();
       const axis = ivec2(this.blurAxisUniform).toConst();
       const total = float(0.153170).toVar();
       const sum = center.r.mul(0.153170).toVar();
@@ -235,7 +240,7 @@ export class SourceAmbientOcclusionPass {
             .and(tapPixel.y.lessThan(size.y));
           const tap = select(
             inBounds,
-            textureLoad(this.blurInputNode, clamp(tapPixel, ivec2(0), size.sub(1)), 0).rg,
+            textureLoad(this.blurInputNode, clampIvec2(tapPixel, ivec2(0), size.sub(1)), 0).rg,
             vec2(0.0),
           ).toConst();
           const weightIndex = abs(i).sub(1);

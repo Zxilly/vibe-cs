@@ -969,8 +969,9 @@ export function tslShadeMappedSurface(params: ShadeMappedSurfaceParams): ShadeMa
         layerNormal.assign(normalize(frame.mul(vec3(slope, 1.0))));
         layerRoughnessArr[index] = nr.b;
       } else {
+        const foliageNormalScale = surface.foliageShading.normalRoughness?.x;
         layerNormal.assign(tslMappedSurfaceNormal(nr.rg, uvCoord, normal, dx, dy, {
-          foliageNormalScale: surface.foliageShading.normalRoughness?.x,
+          ...(foliageNormalScale === undefined ? {} : { foliageNormalScale }),
           keepBackfaceNormal,
         }));
       }
@@ -1016,7 +1017,7 @@ export function tslShadeMappedSurface(params: ShadeMappedSurfaceParams): ShadeMa
               vec2(detail.row0.x, detail.row1.y),
             )
             : tslMappedSurfaceNormal(detail.normalNode.sample(detailUv).rg, detailUv, normal, dx, dy, {
-              foliageNormalScale: surface.foliageShading.normalRoughness?.x,
+              ...(surface.foliageShading.normalRoughness === null ? {} : { foliageNormalScale: surface.foliageShading.normalRoughness.x }),
               keepBackfaceNormal,
             });
           const detailWorld = normalize(mix(normal, detailDir, detail.blend.z));

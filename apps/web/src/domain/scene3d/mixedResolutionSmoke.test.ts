@@ -143,7 +143,7 @@ describe('mixed-resolution smoke targets', () => {
       const indices = data.slice(data[centreTile], data[centreTile + 1]);
       return [...indices].map((index) => {
         const offset = index * 4 * records.width;
-        const record = records.data.slice(offset, offset + 64) as Float32Array;
+        const record = records.data!.slice(offset, offset + 64) as Float32Array;
         expect(record.every(Number.isFinite)).toBe(true);
         return [record[0], record[2]];
       });

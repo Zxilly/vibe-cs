@@ -431,12 +431,12 @@ function magazineInstances(capacity: number, material: MeshBasicNodeMaterial): I
 export function createMagazineMaterial(): MeshBasicNodeMaterial {
   const material = new MeshBasicNodeMaterial({ color: 0x464950, vertexColors: true, alphaHash: true });
   const style = attribute('magazineStyle', 'vec2');
-  material.positionNode = Fn((_, builder) => {
+  material.positionNode = Fn((builder) => {
     const t = positionGeometry.z.add(0.5);
     const bent = vec3(positionGeometry.x.add(style.x.mul(t).mul(t)), positionGeometry.y, positionGeometry.z);
     const object = builder.object;
     if (object instanceof InstancedMesh) {
-      return instancedBufferAttribute(object.instanceMatrix).mul(vec4(bent, 1.0)).xyz;
+      return instancedBufferAttribute<'mat4'>(object.instanceMatrix, 'mat4').mul(vec4(bent, 1.0)).xyz;
     }
     return bent;
   })();
@@ -508,6 +508,7 @@ export class PlayerFigure {
 export class PlayerFigures {
   /** Sun, tone curve and actor probe texture shared by every player material. */
   readonly uniforms: PlayerLightingUniforms;
+  private readonly defaultActorProbes: Texture;
   private probes: MapActorLighting | null = null;
   private probeTexture: Data3DTexture | null = null;
   private models: PlayerModels | null = null;
@@ -543,6 +544,7 @@ export class PlayerFigures {
   constructor(supports: (extension: string) => boolean, pointLights?: DynamicPointLightUniforms,
     private surfaceQuery?: RagdollSurfaceQuery) {
     this.uniforms = playerLightingUniforms(pointLights);
+    this.defaultActorProbes = this.uniforms.actorProbes.value;
     this.resources = new PlayerModelResources(supports, this.uniforms);
     this.magazineGroup.name = 'World reload magazines';
     this.setLighting(null);
@@ -586,7 +588,7 @@ export class PlayerFigures {
       this.uniforms.probeHalfTexel.value.set(0.5 / width, 0.5 / height, 0.5 / depth);
       this.uniforms.probeInvSize.value.copy(this.uniforms.probeHalfTexel.value).multiplyScalar(2 / probes.step);
     }
-    this.uniforms.actorProbes.value = this.probeTexture;
+    this.uniforms.actorProbes.value = this.probeTexture ?? this.defaultActorProbes;
     this.uniforms.hasActorProbes.value = this.probeTexture !== null;
   }
 

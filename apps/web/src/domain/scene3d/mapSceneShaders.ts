@@ -456,7 +456,7 @@ export function tslMapEnvironmentBrdf(
   if (source.kind === 'packed') {
     const p = coord.mul(63.0);
     const a = ivec2(p.x.toInt(), p.y.toInt());
-    const b = min(a.add(ivec2(1, 1)), ivec2(63, 63));
+    const b = (min as unknown as (x: Node<'ivec2'>, y: Node<'ivec2'>) => Node<'ivec2'>)(a.add(ivec2(1, 1)), ivec2(63, 63));
     const f = fract(p);
     const readBrdf = (pt: Node<'ivec2'>) =>
       tslMapIblEntry(source.lookup, source.start.add(pt.y.mul(int(64))).add(pt.x)).rg;
@@ -707,9 +707,11 @@ export function tslBuildMapSurfaceMaterialNodes(config: MapSurfaceShaderConfig):
       const octRaw = packed.sub(127.0).div(127.0);
       const normalZ = float(1.0).sub(abs(octRaw.x)).sub(abs(octRaw.y));
       const oct = octRaw.sub(sign(octRaw).mul(max(normalZ.negate(), float(0.0))));
-      const c0 = normalize(modelWorldMatrix.element(0).xyz);
-      const c1 = normalize(modelWorldMatrix.element(1).xyz);
-      const c2 = normalize(modelWorldMatrix.element(2).xyz);
+      const matCol = (i: number): Node<'vec4'> =>
+        (modelWorldMatrix as unknown as { element(index: number): Node<'vec4'> }).element(i);
+      const c0 = normalize(matCol(0).xyz);
+      const c1 = normalize(matCol(1).xyz);
+      const c2 = normalize(matCol(2).xyz);
       const decoded = normalize(vec3(oct, normalZ));
       const rotated = c0.mul(decoded.x).add(c1.mul(decoded.y)).add(c2.mul(decoded.z));
       vMapVertexNormal.assign(select(packed.x.equal(255.0), vec3(0.0), rotated));
@@ -749,12 +751,13 @@ export function tslBuildMapSurfaceMaterialNodes(config: MapSurfaceShaderConfig):
     }
 
     // 2. Placement distance-fade dither discard
-    if (config.placementOpacity !== null) {
-      If(config.placementOpacity.lessThan(1.0), () => {
+    const placementOpacity = config.placementOpacity;
+    if (placementOpacity !== null) {
+      If(placementOpacity.lessThan(1.0), () => {
         const threshold = fract(
           fract(dot(floor(screenCoordinate.xy), vec2(0.06711056, 0.00583715))).mul(52.9829189),
         );
-        If(config.placementOpacity.lessThanEqual(threshold), () => {
+        If(placementOpacity.lessThanEqual(threshold), () => {
           Discard();
         });
       });
@@ -875,7 +878,7 @@ export function tslBuildMapSurfaceMaterialNodes(config: MapSurfaceShaderConfig):
         sunVisibilityFn: mapSunVisibility,
         pointLightingFn: mapPointLighting,
         localLights: config.receivesLocalLights ? shared.localLights : null,
-        localShadowVisibility: shared.shadowHooks.localShadowVisibility,
+        ...(shared.shadowHooks.localShadowVisibility === undefined ? {} : { localShadowVisibility: shared.shadowHooks.localShadowVisibility }),
         localReflection: config.hasLocalReflection ? {
           sampleLocalReflection: (wp, dir, r) => tslSampleLocalReflection(wp, dir, r, shared.localIbl, { isMapSurface: true }),
           sampleMapSky: (dir, lod) => tslSampleMapSky(dir, lod, shared.localIbl),
@@ -1775,7 +1778,7 @@ export function tslBuildMapSurfaceMaterialNodes(config: MapSurfaceShaderConfig):
             localReflection: localReflectionCallbacks,
             localLights: config.receivesLocalLights ? shared.localLights : null,
             shadowMapSample,
-            localShadowVisibility: shared.shadowHooks.localShadowVisibility,
+            ...(shared.shadowHooks.localShadowVisibility === undefined ? {} : { localShadowVisibility: shared.shadowHooks.localShadowVisibility }),
           });
           outgoingLight.assign(shaded.color);
           glassNormal.assign(shaded.glassNormal);
@@ -1823,8 +1826,9 @@ export function tslBuildMapSurfaceMaterialNodes(config: MapSurfaceShaderConfig):
           }
 
           const localTransmitted = vec3(0.0).toVar();
-          if (config.receivesLocalLights && shared.localLights !== null) {
-            If(shared.localLights.mapLocalLightCount.greaterThan(int(0)), () => {
+          const activeLocalLights = shared.localLights;
+          if (config.receivesLocalLights && activeLocalLights !== null) {
+            If(activeLocalLights.mapLocalLightCount.greaterThan(int(0)), () => {
               const localDiffuseBase = diffuseColor.rgb.mul(float(1.0).sub(metalness));
               const localDiffuse = foliageLighting !== null ? localDiffuseBase.mul(foliageLighting.y) : localDiffuseBase;
               const f0 = mix(vec3(config.mapReflectance), diffuseColor.rgb, metalness);
@@ -1833,7 +1837,7 @@ export function tslBuildMapSurfaceMaterialNodes(config: MapSurfaceShaderConfig):
                 baseNormal,
                 float(0.5),
                 f0,
-                shared.localLights,
+                activeLocalLights,
                 shared.shadowHooks.localShadowVisibility,
                 {
                   viewDirectionNode: viewDir,

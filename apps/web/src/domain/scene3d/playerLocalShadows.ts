@@ -56,11 +56,11 @@ const ATLAS_TILES: readonly (readonly [number, number, number, number])[] = [
 ];
 
 export interface PlayerLocalShadowUniforms {
-  readonly mapLocalShadowCount: UniformNode<number>;
+  readonly mapLocalShadowCount: UniformNode<'int', number>;
   readonly mapLocalShadowDepth: TextureNode;
-  readonly mapLocalShadowMatrices: UniformArrayNode;
-  readonly mapLocalShadowSlots: UniformNode<Vector4>;
-  readonly mapLocalShadowTiles: UniformArrayNode;
+  readonly mapLocalShadowMatrices: UniformArrayNode<'mat4'>;
+  readonly mapLocalShadowSlots: UniformNode<'vec4', Vector4>;
+  readonly mapLocalShadowTiles: UniformArrayNode<'vec4'>;
 }
 
 /**
@@ -221,7 +221,7 @@ export class PlayerLocalShadowPass {
 
   constructor() {
     this.uniforms = {
-      mapLocalShadowCount: uniform(0),
+      mapLocalShadowCount: uniform(0, 'int'),
       mapLocalShadowDepth: texture(this.depthTexture),
       mapLocalShadowMatrices: uniformArray(this.matrices, 'mat4'),
       mapLocalShadowSlots: uniform(new Vector4(-1, -1, -1, -1)),
@@ -317,10 +317,12 @@ export class PlayerLocalShadowPass {
     const previousTarget = renderer.getRenderTarget();
     const previousFace = renderer.getActiveCubeFace();
     const previousMip = renderer.getActiveMipmapLevel();
+    const previousMrt = renderer.getMRT?.() ?? null;
     const autoClear = renderer.autoClear;
     const xr = renderer.xr.enabled;
     renderer.xr.enabled = false;
     renderer.autoClear = false;
+    if (previousMrt !== null) renderer.setMRT?.(null);
 
     const slotIndices: [number, number, number, number] = [-1, -1, -1, -1];
     let renderedCount = 0;
@@ -360,6 +362,7 @@ export class PlayerLocalShadowPass {
       this.clearUniforms();
       throw error;
     } finally {
+      if (previousMrt !== null) renderer.setMRT?.(previousMrt);
       if (renderer.getRenderTarget() !== previousTarget) {
         renderer.setRenderTarget(previousTarget, previousFace, previousMip);
       }

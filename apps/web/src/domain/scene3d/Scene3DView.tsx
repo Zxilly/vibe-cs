@@ -14,7 +14,9 @@ import { frameIndexAtTick, type TickRange } from '../map/replayModel';
 import type { PlayerModels } from './playerFigures';
 import { playerAssetNeeds, playerWeaponKey, viewmodelAppearanceStatus, viewmodelAssetNeeds } from './playerLooks';
 import type { PlayerReplayEvents } from './playerPose';
+import { Scene3DQualityPopover } from './Scene3DQualityPopover';
 import type { Scene3DRenderer } from './Scene3DRenderer';
+import { useScene3DQuality } from './scene3dQuality';
 import type { Scene3DMode, Scene3DState } from './types';
 
 export function Scene3DView({ mapName, frames, heDetonations, bulletTraces, dynamicProps, replayEvents, rounds, tick, tickRate, selectedPlayerId, onSelectPlayer,
@@ -58,6 +60,7 @@ export function Scene3DView({ mapName, frames, heDetonations, bulletTraces, dyna
   readonly frameStyle?: CSSProperties | undefined;
 }) {
   const mapScene = useMapScene(mapName);
+  const quality = useScene3DQuality();
   const [internalMode, setInternalMode] = useState<Scene3DMode>(initialMode);
   const [internalCutaway, setInternalCutaway] = useState(false);
   const mode = controlledMode ?? internalMode;
@@ -131,6 +134,12 @@ export function Scene3DView({ mapName, frames, heDetonations, bulletTraces, dyna
   const models = useRef(playerModels ?? null);
   const sprites = useRef(utilitySprites);
   const probes = useRef(lightProbes);
+  const qualityRef = useRef(quality);
+
+  useLayoutEffect(() => {
+    qualityRef.current = quality;
+    controller.current?.setQuality(quality);
+  }, [quality]);
 
   useLayoutEffect(() => {
     select.current = onSelectPlayer;
@@ -184,7 +193,8 @@ export function Scene3DView({ mapName, frames, heDetonations, bulletTraces, dyna
     setRendererReady(false);
     setRendererError(null);
     // This is the only value import of the renderer/Three graph in the UI.
-    void import('./Scene3DRenderer').then(({ Scene3DRenderer: Renderer }) => {
+    void (async () => {
+      const { Scene3DRenderer: Renderer } = await import('./Scene3DRenderer');
       if (disposed) return;
       instance = new Renderer(element, (playerId) => select.current?.(playerId), () => {
         if (!disposed) setRendererError(t`3D 渲染已中断，请重新加载视图。`);
@@ -193,6 +203,13 @@ export function Scene3DView({ mapName, frames, heDetonations, bulletTraces, dyna
         if (!disposed && !current.presentationHeld && !current.assetsPending
           && !(current.strictPresentation && unsupported.current)) presentedCallback.current?.(presentedTick);
       });
+      await instance.init();
+      if (disposed) {
+        instance.dispose();
+        instance = null;
+        return;
+      }
+      instance.setQuality(qualityRef.current);
       instance.setState(inputs.current);
       instance.setPlayerModels(models.current);
       instance.setUtilitySprites(sprites.current);
@@ -203,7 +220,7 @@ export function Scene3DView({ mapName, frames, heDetonations, bulletTraces, dyna
       instance.setPresentationHeld(gate.current.presentationHeld || (gate.current.strictPresentation && unsupported.current));
       controller.current = instance;
       setRendererReady(true);
-    }).catch(() => {
+    })().catch(() => {
       instance?.dispose();
       if (controller.current === instance) controller.current = null;
       instance = null;
@@ -252,6 +269,7 @@ export function Scene3DView({ mapName, frames, heDetonations, bulletTraces, dyna
           <Checkbox size="sm" checked={cutaway} disabled={!hasTarget} onChange={setCutaway}><Trans>隐藏屋顶</Trans></Checkbox>
         )}
         {mode !== 'camera' && <Button size="sm" variant="ghost" disabled={!rendererReady} onClick={() => controller.current?.resetView()}><Trans>复位视角</Trans></Button>}
+        <Scene3DQualityPopover />
       </div>}
       <div className="relative min-h-0 flex-1 overflow-hidden">
         <canvas key={attempt} ref={canvas} className={cn('absolute inset-0 size-full touch-none object-contain outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent', !presented && 'pointer-events-none opacity-0')}

@@ -431,7 +431,7 @@ export function createSurfaceMaterial(batch: MapBatch, pass: SurfacePass, gridDi
 
   const volumes = pass.foliageVolumes;
   const surface = bindSurfaceMaps(data, batch, pass.texture, pass.whiteOcclusion, {
-    windVolume: volumes === undefined ? undefined : (index) => volumes[index]!,
+    ...(volumes === undefined ? {} : { windVolume: (index: number) => volumes[index]! }),
     materialTime: shared.mapMaterialTime,
     windDirection: shared.foliageWindDirection,
     windStrength: shared.foliageWindStrength,
@@ -650,7 +650,7 @@ export function createSurfaceMaterial(batch: MapBatch, pass: SurfacePass, gridDi
 
   const initialNodes = buildNodes(false);
   material.vertexNode = initialNodes.vertexNode;
-  material.fragmentNode = initialNodes.fragmentNode;
+  material.outputNode = initialNodes.fragmentNode;
 
   if (wantsAlphaToCoverage || mipCoverage !== null) {
     material.onBeforeRender = (renderer) => {
@@ -664,7 +664,7 @@ export function createSurfaceMaterial(batch: MapBatch, pass: SurfacePass, gridDi
           material.alphaToCoverage = enabled;
           const updated = buildNodes(enabled);
           material.vertexNode = updated.vertexNode;
-          material.fragmentNode = updated.fragmentNode;
+          material.outputNode = updated.fragmentNode;
           material.needsUpdate = true;
         }
       }

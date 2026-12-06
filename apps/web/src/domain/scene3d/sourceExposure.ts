@@ -3,7 +3,7 @@ import {
   UnsignedIntType, Vector2, Vector4, type Texture,
 } from 'three';
 import {
-  Fn, If, Loop, Return, abs, clamp, dot, exp2, float, floatBitsToUint, int, ivec2, log2, max, min, not,
+  Fn, If, Loop, abs, bool, clamp, dot, exp2, float, floatBitsToUint, int, ivec2, log2, max, min, not,
   screenCoordinate, select, sign, texture, textureLoad, textureSize, uint, uintBitsToFloat, uniform, uv, uvec3, uvec4,
   vec2, vec3, vec4,
 } from 'three/tsl';
@@ -27,10 +27,12 @@ placeholderExposure.magFilter = NearestFilter;
 placeholderExposure.generateMipmaps = false;
 placeholderExposure.needsUpdate = true;
 
+const minIvec2 = min as unknown as (a: Node<'ivec2'>, b: Node<'ivec2'>) => Node<'ivec2'>;
+
 export interface SceneExposureUniforms {
   readonly exposureTexture: TextureNode;
-  readonly hasAutoExposure: UniformNode<boolean>;
-  readonly fixedExposure: UniformNode<number>;
+  readonly hasAutoExposure: UniformNode<'bool', boolean>;
+  readonly fixedExposure: UniformNode<'float', number>;
 }
 
 export function createSceneExposureUniforms(fixedExposure = 1): SceneExposureUniforms {
@@ -79,12 +81,19 @@ function sumTilesNode(tilesNode: TextureNode, base: Node<'ivec2'>, count: Node<'
   const metered = vec2(0.0).toVar();
   Loop({ start: int(0), end: count.y, type: 'int', condition: '<' }, ({ i: y }) => {
     Loop({ start: int(0), end: count.x, type: 'int', condition: '<' }, ({ i: x }) => {
-      const tile = textureLoad(tilesNode, base.add(ivec2(x, y)), 0).toConst();
+      const tile = (textureLoad(tilesNode, base.add(ivec2(x, y)), 0) as unknown as Node<'uvec4'>).toConst();
       sum.addAssign(tile.r);
-      metered.addAssign(vec2(uintBitsToFloat(tile.g), uintBitsToFloat(tile.b)));
+      metered.addAssign(vec2(
+        uintBitsToFloat(tile.g) as unknown as Node<'float'>,
+        uintBitsToFloat(tile.b) as unknown as Node<'float'>,
+      ));
     });
   });
-  return uvec3(sum, floatBitsToUint(metered.x), floatBitsToUint(metered.y));
+  return uvec3(
+    sum,
+    floatBitsToUint(metered.x) as unknown as Node<'uint'>,
+    floatBitsToUint(metered.y) as unknown as Node<'uint'>,
+  );
 }
 
 export class SourceExposure {
@@ -100,12 +109,12 @@ export class SourceExposure {
   private readonly groupsInputNode = texture(this.groups.texture, uv());
   private readonly previousNode = texture(placeholderExposure, uv());
 
-  private readonly boundedMeteringUniform: UniformNode<boolean>;
-  private readonly meteringBoundsUniform: UniformNode<Vector4>;
-  private readonly meteringBiasUniform: UniformNode<Vector2>;
-  private readonly boundsUniform: UniformNode<Vector2>;
-  private readonly ratesUniform: UniformNode<Vector2>;
-  private readonly compensationUniform: UniformNode<number>;
+  private readonly boundedMeteringUniform: UniformNode<'bool', boolean>;
+  private readonly meteringBoundsUniform: UniformNode<'vec4', Vector4>;
+  private readonly meteringBiasUniform: UniformNode<'vec2', Vector2>;
+  private readonly boundsUniform: UniformNode<'vec2', Vector2>;
+  private readonly ratesUniform: UniformNode<'vec2', Vector2>;
+  private readonly compensationUniform: UniformNode<'float', number>;
   private readonly secondsUniform = uniform(0);
   private readonly resetUniform = uniform(true);
   private readonly pixelCountUniform = uniform(0, 'uint');
@@ -143,8 +152,8 @@ export class SourceExposure {
     // indices.
     const meterNode = Fn((): Node<'uvec4'> => {
       const base = ivec2(screenCoordinate).mul(tileSize).toConst();
-      const sourceSize = ivec2(textureSize(this.sceneColorNode)).toConst();
-      const remaining = min(sourceSize.sub(base), ivec2(tileSize)).toConst();
+      const sourceSize = ivec2(textureSize(this.sceneColorNode) as unknown as Node<'uvec2'>).toConst();
+      const remaining = minIvec2(sourceSize.sub(base), ivec2(tileSize)).toConst();
       const sum = uint(0).toVar();
       const metered = vec2(0.0).toVar();
       Loop({ start: int(0), end: remaining.y, type: 'int', condition: '<' }, ({ i: y }) => {
@@ -175,54 +184,70 @@ export class SourceExposure {
         });
       });
       // RGBA32UI keeps the bin sum exact and carries both float statistics losslessly.
-      return uvec4(sum, floatBitsToUint(metered.x), floatBitsToUint(metered.y), uint(1));
+      return uvec4(
+        sum,
+        floatBitsToUint(metered.x) as unknown as Node<'uint'>,
+        floatBitsToUint(metered.y) as unknown as Node<'uint'>,
+        uint(1),
+      );
     })();
 
     const reduceNode = Fn((): Node<'uvec4'> => {
       const base = ivec2(screenCoordinate).mul(tileSize).toConst();
-      const tileDims = ivec2(textureSize(this.tilesInputNode)).toConst();
-      const count = min(tileDims.sub(base), ivec2(tileSize)).toConst();
+      const tileDims = ivec2(textureSize(this.tilesInputNode) as unknown as Node<'uvec2'>).toConst();
+      const count = minIvec2(tileDims.sub(base), ivec2(tileSize)).toConst();
       const totals = sumTilesNode(this.tilesInputNode, base, count);
       return uvec4(totals, uint(1));
     })();
 
     const adaptNode = Fn((): Node<'vec4'> => {
-      const groupDims = ivec2(textureSize(this.groupsInputNode)).toConst();
+      const groupDims = ivec2(textureSize(this.groupsInputNode) as unknown as Node<'uvec2'>).toConst();
       const sum = sumTilesNode(this.groupsInputNode, ivec2(0, 0), groupDims).toConst();
       const meanBin = float(sum.r).div(max(float(1.0), float(this.pixelCountUniform))).toConst();
       const luminance = exp2(meanBin.mul(logRange / 255.0).add(logMin)).toVar();
+      const useHeld = bool(false).toVar();
+      const heldValue = float(1.0).toVar();
 
       If(this.boundedMeteringUniform, () => {
-        const metered = vec2(uintBitsToFloat(sum.g), uintBitsToFloat(sum.b)).toConst();
+        const metered = vec2(
+          uintBitsToFloat(sum.g) as unknown as Node<'float'>,
+          uintBitsToFloat(sum.b) as unknown as Node<'float'>,
+        ).toConst();
         If(metered.y.lessThan(1e-4), () => {
-          const held = select(
+          heldValue.assign(select(
             this.resetUniform,
             clamp(float(1.0), this.boundsUniform.x, this.boundsUniform.y).mul(this.compensationUniform),
             textureLoad(this.previousNode, ivec2(0, 0), 0).r,
-          );
-          Return(vec4(held, 0.0, 0.0, 1.0));
-        });
-        luminance.mulAssign(exp2(metered.x.div(metered.y).sub(meanBin).mul(logRange / 255.0)));
-      });
-
-      const target = clamp(
-        float(0.18).div(luminance),
-        this.boundsUniform.x,
-        this.boundsUniform.y,
-      ).mul(this.compensationUniform).toVar();
-
-      If(not(this.resetUniform).and(this.ratesUniform.x.greaterThan(0.0)), () => {
-        const current = textureLoad(this.previousNode, ivec2(0, 0), 0).r.toConst();
-        const currentEv = log2(current).toConst();
-        const delta = log2(target).sub(currentEv).toConst();
-        const stepSize = select(delta.greaterThan(0.0), this.ratesUniform.x, this.ratesUniform.y)
-          .mul(this.secondsUniform).toConst();
-        If(abs(delta).greaterThan(stepSize), () => {
-          target.assign(exp2(currentEv.add(sign(delta).mul(stepSize))));
+          ));
+          useHeld.assign(true);
+        }).Else(() => {
+          luminance.mulAssign(exp2(metered.x.div(metered.y).sub(meanBin).mul(logRange / 255.0)));
         });
       });
 
-      return vec4(target, 0.0, 0.0, 1.0);
+      const outExposure = heldValue.toVar();
+      If(not(useHeld), () => {
+        const target = clamp(
+          float(0.18).div(luminance),
+          this.boundsUniform.x,
+          this.boundsUniform.y,
+        ).mul(this.compensationUniform).toVar();
+
+        If(not(this.resetUniform).and(this.ratesUniform.x.greaterThan(0.0)), () => {
+          const current = textureLoad(this.previousNode, ivec2(0, 0), 0).r.toConst();
+          const currentEv = log2(current).toConst();
+          const delta = log2(target).sub(currentEv).toConst();
+          const stepSize = select(delta.greaterThan(0.0), this.ratesUniform.x, this.ratesUniform.y)
+            .mul(this.secondsUniform).toConst();
+          If(abs(delta).greaterThan(stepSize), () => {
+            target.assign(exp2(currentEv.add(sign(delta).mul(stepSize))));
+          });
+        });
+
+        outExposure.assign(target);
+      });
+
+      return vec4(outExposure, 0.0, 0.0, 1.0);
     })();
 
     this.meterMaterial = createFullscreenMaterial(meterNode);

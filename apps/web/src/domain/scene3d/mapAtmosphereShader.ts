@@ -4,11 +4,18 @@ import {
 } from 'three/tsl';
 import type { CubeTextureNode, Node, UniformNode } from 'three/webgpu';
 
+const MAP_FOG_CONFIG = {
+  degreesToRadians: Math.PI / 180,
+  turnsToRadians: Math.PI * 2,
+  minHeightExponent: 1e-6,
+  defaultWorldScale: 1,
+} as const;
+
 const PLACEHOLDER_CUBE = new CubeTexture();
 
 /** Three world vectors to the Source cube, including the authored sky yaw. */
 export function mapFogWorldToCube(yawDegrees: number, materialTurns: number): Matrix3 {
-  const angle = yawDegrees * Math.PI / 180 - materialTurns * 2 * Math.PI;
+  const angle = yawDegrees * MAP_FOG_CONFIG.degreesToRadians - materialTurns * MAP_FOG_CONFIG.turnsToRadians;
   const c = Math.cos(angle), s = Math.sin(angle);
   return new Matrix3().set(c, 0, -s, -s, 0, -c, 0, 1, 0);
 }
@@ -46,7 +53,7 @@ export function createNeutralMapFogUniforms(): MapFogUniforms {
     mapFogCubeMaxLod: uniform(0),
     mapHorizonFogDistance: uniform(0),
     mapFogWorldOrigin: uniform(new Vector3(0, 0, 0)),
-    mapFogWorldScale: uniform(1),
+    mapFogWorldScale: uniform(MAP_FOG_CONFIG.defaultWorldScale),
     mapSkyAtmosphereEye: uniform(new Vector3(0, 0, 0)),
   };
 }
@@ -58,7 +65,7 @@ export function bindCubeTextureNode(tex: Texture | null): CubeTextureNode {
 /** Evaluates CS2 height-band attenuation for gradient or cubemap fog. */
 export function tslMapFogHeightAmount(heightNode: Node<'vec3'>, altitudeNode: Node<'float'>): Node<'float'> {
   const base = max(heightNode.x.add(heightNode.y.mul(altitudeNode)), float(0.0));
-  const shaped = clamp(pow(base, max(heightNode.z, float(1e-6))), 0.0, 1.0);
+  const shaped = clamp(pow(base, max(heightNode.z, float(MAP_FOG_CONFIG.minHeightExponent))), 0.0, 1.0);
   return select(heightNode.z.greaterThan(0.0), shaped, float(1.0));
 }
 

@@ -8,6 +8,13 @@ import type { MapMaterial, MapTonemap, MapWater } from '../../data/mapSceneBinar
 export type Pair = readonly [number, number];
 export type Quad = [number, number, number, number];
 
+const MAP_MATH_CONFIG = {
+  waveOctaveCount: 4,
+  waveOctaveTurnRadians: 3.5,
+  waveSpeedScale: 0.5,
+  atlasHalfTexelInset: 0.5,
+} as const;
+
 const fract = (value: number): number => value - Math.floor(value);
 
 /**
@@ -28,7 +35,7 @@ export function baseUvTransform(
     uvOrigin[0] * uvScale[0] + uvOffset[0], uvOrigin[1] * uvScale[1] + uvOffset[1],
   ];
   if (animation !== null) {
-    const { grid: [columns, rows], frames, frameSeconds, offsetSeconds } = animation;
+    const { grid: [columns], frames, frameSeconds, offsetSeconds } = animation;
     const count = Math.floor((offsetSeconds + seconds) / frameSeconds) % frames;
     const frame = count < 0 ? count + frames : count;
     const cell = [frame % columns, Math.floor(frame / columns)] as const;
@@ -37,7 +44,9 @@ export function baseUvTransform(
       // Half a texel in from the cell's edges, so filtering stays inside it.
       const span = 1 / cells - 1 / size[axis];
       transform[axis] *= span;
-      transform[axis === 0 ? 2 : 3] = transform[axis === 0 ? 2 : 3] * span + cell[axis] / [columns, rows][axis]! + 0.5 / size[axis];
+      transform[axis === 0 ? 2 : 3] = transform[axis === 0 ? 2 : 3] * span
+        + cell[axis] / animation.grid[axis]
+        + MAP_MATH_CONFIG.atlasHalfTexelInset / size[axis];
     }
   }
   // Wrapped, so a long replay does not use up the coordinates' precision.
@@ -49,7 +58,7 @@ export function baseUvTransform(
 /** Wave texture lookups per octave: [scale u, scale v, low-to-medium weight, share of the high weight]. */
 export function waveOctaves(water: MapWater): readonly Quad[] {
   const [low, medium] = water.frequencyWeights;
-  return Array.from({ length: 4 }, (_, octave): Quad => {
+  return Array.from({ length: MAP_MATH_CONFIG.waveOctaveCount }, (_, octave): Quad => {
     const progress = water.iterations > 1 ? octave / (water.iterations - 1) : 0;
     const first = Math.min(1, progress * 2);
     const second = Math.max(0, Math.min(1, progress * 2 - 1));
@@ -62,10 +71,10 @@ export function waveOctaves(water: MapWater): readonly Quad[] {
 export function waveOffsets(water: MapWater, seconds: number): readonly Pair[] {
   let angle = water.direction;
   return waveOctaves(water).map(([u, v], octave): Pair => {
-    const travelled = seconds * water.speed * 0.5;
+    const travelled = seconds * water.speed * MAP_MATH_CONFIG.waveSpeedScale;
     const offset = [fract(Math.sin(angle) * travelled / Math.sqrt(u)), fract(Math.cos(angle) * travelled / Math.sqrt(v))] as const;
     // Each octave turns, so that the repeats do not line up.
-    angle += 3.5 / (octave + 1);
+    angle += MAP_MATH_CONFIG.waveOctaveTurnRadians / (octave + 1);
     return offset;
   });
 }

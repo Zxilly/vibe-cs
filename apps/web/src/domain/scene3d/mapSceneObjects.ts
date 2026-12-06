@@ -36,12 +36,13 @@ import {
 } from './mapSceneMaterials';
 import { tonemapCurve } from './mapSceneMath';
 import {
-  createNeutralLocalIblUniforms, tslBuildBackdropMaterialNodes,
+  createNeutralLocalIblUniforms, IBL_PROBE_OFFSET, MAP_ALPHA_MODE, MAP_ATTRIBUTE,
+  MAP_BLEND_KIND, MAP_IBL_LAYOUT, tslBuildBackdropMaterialNodes,
   type MapLocalIblUniforms, type MapShadowHooks, type MapSharedPassUniforms, type MapSkyUniforms,
 } from './mapSceneShaders';
 import {
   createBc7TextureArray, createCubeTexture, createReflectionTexture, createTexture,
-  CUBE_EXTENSION, textureExtension,
+  CUBE_EXTENSION, TEXTURE_WRAP_MODE, textureExtension, type TextureWrapMode,
 } from './mapSceneTextures';
 import { mapVisibility, type VisibilitySurface } from './mapSceneVisibility';
 import { createWaterOpaqueSceneUniforms, type WaterOpaqueSceneUniforms } from './mapWaterShader';
@@ -57,6 +58,40 @@ type CollisionNode = { readonly bounds: Box3 } & (
 type CollisionGrid = Pick<MapScene, 'origin' | 'step' | 'batches'>;
 type CollisionMap = CollisionGrid & Pick<MapScene, 'materials'>;
 type SurfaceIndex = Required<RagdollSurfaceQuery> & { groundAlong(ray: Ray): number | null };
+const MAP_SCENE_CONFIG = {
+  occluderMinArea: 1000,
+  spatialCellSize: 1024,
+  spatialSplitTriangleThreshold: 3072,
+  quantizedMax: 0xffff,
+  defaultVertexAttributeCount: 65_535,
+  bvhMaxLeafTriangles: 12,
+  walkableMinNormalZ: 0.65,
+  groundProbeLiftZ: 3,
+  dynamicPropMatchTolerance: 8,
+  iblMinCellSize: 128,
+  iblAxisCellTarget: 128,
+  iblMaxGridCells: 65_536,
+  iblAxisAlignedCosThreshold: 0.999_999,
+  iblAxisAlignedOffAxisEpsilon: 1e-5,
+  iblMinEdgeFade: 0.01,
+  fogMinRangeSpan: 0.01,
+  depthOnlyPolygonOffsetUnits: 2,
+  whiteOcclusionMaxEdge: 4,
+  whiteByte: 255,
+  defaultFoliageWindStrength: 0.5,
+  foliageWindSpeedDivisor: 100,
+  defaultFoliageWindDirection: [0, -1, 0] as const,
+  translucentSurfaceRenderOrder: -0.5,
+  backdropBoxSize: 2,
+  programUserDataKey: 'program',
+} as const;
+
+const DYNAMIC_PROP_KIND = {
+  rotatingDoor: 'rotatingDoor',
+  replayRotatingDoor: 'rotating_door',
+  breakable: 'breakable',
+} as const;
+
 const collisionSurfaces = new WeakMap<CollisionGrid, SurfaceIndex>();
 const renderBatches = new WeakMap<MapScene, readonly MapBatch[]>();
 const occluderPositions = new WeakMap<MapScene, readonly Float32Array[]>();
@@ -73,7 +108,7 @@ function syncClipPlane(target: UniformNode<'vec4', Vector4>, clipping: readonly 
 }
 
 function isStaticSolid(batch: MapBatch, { alpha, water, blend, response }: MapMaterial): boolean {
-  return !batch.overlay && alpha === 'opaque' && water === null && blend?.kind !== 'decal'
+  return !batch.overlay && alpha === MAP_ALPHA_MODE.opaque && water === null && blend?.kind !== MAP_BLEND_KIND.decal
     && response?.glass == null && response?.effects?.foliage == null;
 }
 
@@ -83,7 +118,7 @@ function mapOccluders(map: MapScene): readonly Float32Array[] {
   if (existing !== undefined) return existing;
   const positions: [number[], number[]] = [[], []];
   const [sx, sy, sz] = map.step;
-  const minDoubleAreaSquared = (2 * 1000) ** 2;
+  const minDoubleAreaSquared = (2 * MAP_SCENE_CONFIG.occluderMinArea) ** 2;
   for (const batch of map.batches) {
     const material = map.materials[batch.material]!;
     if (!isStaticSolid(batch, material)) continue;
@@ -107,12 +142,12 @@ function mapOccluders(map: MapScene): readonly Float32Array[] {
 function spatialBatches(map: MapScene): readonly MapBatch[] {
   const cached = renderBatches.get(map);
   if (cached !== undefined) return cached;
-  const cellSize = 1024;
+  const { spatialCellSize: cellSize, spatialSplitTriangleThreshold, quantizedMax } = MAP_SCENE_CONFIG;
   const grid = map.step.map((step) => step / (3 * cellSize));
-  const cellsY = Math.floor(0xffff * map.step[1] / cellSize) + 1;
-  const cellsZ = Math.floor(0xffff * map.step[2] / cellSize) + 1;
+  const cellsY = Math.floor(quantizedMax * map.step[1] / cellSize) + 1;
+  const cellsZ = Math.floor(quantizedMax * map.step[2] / cellSize) + 1;
   const batches = map.batches.map((batch) => {
-    if (batch.indices.length <= 3072 * 3 || !isStaticSolid(batch, map.materials[batch.material]!)) return batch;
+    if (batch.indices.length <= spatialSplitTriangleThreshold * 3 || !isStaticSolid(batch, map.materials[batch.material]!)) return batch;
     const { positions, indices, visibilityRuns } = batch;
     const buckets = new Map<number, number[]>();
     for (let i = 0; i < indices.length; i += 3) {
@@ -131,7 +166,7 @@ function spatialBatches(map: MapScene): readonly MapBatch[] {
     const runs: number[] = [];
     let cursor = 0;
     for (const [, bucket] of [...buckets].toSorted(([a], [b]) => a - b)) {
-      const min: [number, number, number] = [0xffff, 0xffff, 0xffff], max: [number, number, number] = [0, 0, 0];
+      const min: [number, number, number] = [quantizedMax, quantizedMax, quantizedMax], max: [number, number, number] = [0, 0, 0];
       let run = 0;
       for (const triangle of bucket) {
         for (let corner = 0; corner < 3; corner++) {
@@ -215,7 +250,7 @@ function surfaceIndex(grid: CollisionGrid, solidBatch: (batch: MapBatch) => bool
         }
       }
       const bounds = new Box3(point(min[0]!, min[1]!, min[2]!), point(max[0]!, max[1]!, max[2]!));
-      if (end - first <= 12) return { bounds, first, end };
+      if (end - first <= MAP_SCENE_CONFIG.bvhMaxLeafTriangles) return { bounds, first, end };
       let axis = 0;
       let span = 0;
       for (let i = 0; i < 3; i++) {
@@ -261,7 +296,7 @@ function surfaceIndex(grid: CollisionGrid, solidBatch: (batch: MapBatch) => bool
     for (let i = node.first; i < node.end; i++) {
       readTriangle(i);
       if (down.intersectTriangle(triangle.a, triangle.b, triangle.c, true, hit) !== null && hit.z > floor
-        && triangle.getNormal(normal).z >= 0.65) floor = hit.z;
+        && triangle.getNormal(normal).z >= MAP_SCENE_CONFIG.walkableMinNormalZ) floor = hit.z;
     }
   };
   let rayDistance = Infinity;
@@ -271,7 +306,7 @@ function surfaceIndex(grid: CollisionGrid, solidBatch: (batch: MapBatch) => bool
     for (let i = node.first; i < node.end; i++) {
       readTriangle(i);
       if (ray.intersectTriangle(triangle.a, triangle.b, triangle.c, true, hit) === null
-        || triangle.getNormal(normal).dot(ray.direction) > -0.65) continue;
+        || triangle.getNormal(normal).dot(ray.direction) > -MAP_SCENE_CONFIG.walkableMinNormalZ) continue;
       rayDistance = Math.min(rayDistance, ray.origin.distanceTo(hit));
     }
   };
@@ -297,7 +332,7 @@ function surfaceIndex(grid: CollisionGrid, solidBatch: (batch: MapBatch) => bool
   const query: SurfaceIndex = {
     sampleGround(x, y, z) {
       floor = -Infinity;
-      down.origin.set(x, y, z + 3);
+      down.origin.set(x, y, z + MAP_SCENE_CONFIG.groundProbeLiftZ);
       if (root !== null) ground(root);
       return floor === -Infinity ? null : floor;
     },
@@ -320,9 +355,9 @@ function surfaceIndex(grid: CollisionGrid, solidBatch: (batch: MapBatch) => bool
 
 /** Prefer a matching targetname within the spawn tolerance. A unique name also survives a moved pivot. */
 function matchDynamicProps(props: readonly MapDynamicProp[], tracks: readonly ReplayDynamicProp[]): Map<MapDynamicProp, ReplayDynamicProp> {
-  const tolerance = 8;
+  const tolerance = MAP_SCENE_CONFIG.dynamicPropMatchTolerance;
   const candidates = props.flatMap((prop) => tracks.flatMap((track) => {
-    const kind = prop.kind === 'rotatingDoor' ? 'rotating_door' : prop.kind;
+    const kind = prop.kind === DYNAMIC_PROP_KIND.rotatingDoor ? DYNAMIC_PROP_KIND.replayRotatingDoor : prop.kind;
     if (track.kind !== kind) return [];
     const distance = Math.hypot(...prop.pivotOrigin.map((value, i) => value - track.spawn_origin[i]!));
     const named = prop.name !== null && prop.name === track.name;
@@ -348,8 +383,8 @@ function matchDynamicProps(props: readonly MapDynamicProp[], tracks: readonly Re
 function propPose(prop: MapDynamicProp, track: ReplayDynamicProp | undefined, tick: number) {
   const state = track === undefined ? undefined : interpolateDynamicPropState(track, tick);
   return {
-    visible: prop.kind === 'breakable' ? state?.intact ?? prop.initiallyVisible : prop.initiallyVisible,
-    angles: prop.kind === 'rotatingDoor' ? state?.angles ?? prop.initialAngles : prop.initialAngles,
+    visible: prop.kind === DYNAMIC_PROP_KIND.breakable ? state?.intact ?? prop.initiallyVisible : prop.initiallyVisible,
+    angles: prop.kind === DYNAMIC_PROP_KIND.rotatingDoor ? state?.angles ?? prop.initialAngles : prop.initialAngles,
   };
 }
 
@@ -390,10 +425,10 @@ function dynamicSurfaceQuery(map: MapScene, props: readonly MapDynamicProp[], ma
       let floor = world.sampleGround(x, y, z);
       for (const { pivot, inverse, index, visible } of colliders) {
         if (!visible) continue;
-        ray.origin.set(x, y, z + 3).sub(pivot).applyQuaternion(inverse);
+        ray.origin.set(x, y, z + MAP_SCENE_CONFIG.groundProbeLiftZ).sub(pivot).applyQuaternion(inverse);
         ray.direction.set(0, 0, -1).applyQuaternion(inverse);
         const distance = index.groundAlong(ray);
-        if (distance !== null) floor = Math.max(floor ?? -Infinity, z + 3 - distance);
+        if (distance !== null) floor = Math.max(floor ?? -Infinity, z + MAP_SCENE_CONFIG.groundProbeLiftZ - distance);
       }
       return floor;
     },
@@ -414,7 +449,10 @@ function dynamicSurfaceQuery(map: MapScene, props: readonly MapDynamicProp[], ma
 }
 
 /** The shader program a map surface's material shares with the others, numbered per map; 0 for anything else. */
-export const surfaceProgram = (material: Material): number => (material.userData['program'] as number | undefined) ?? 0;
+export const surfaceProgram = (material: Material): number => {
+  const value: unknown = material.userData[MAP_SCENE_CONFIG.programUserDataKey];
+  return typeof value === 'number' ? value : 0;
+};
 
 export interface CreateMapSceneObjectsOptions {
   readonly mapOutputLinear?: UniformNode<'bool', boolean>;
@@ -490,9 +528,19 @@ function buildSkyUniforms(backdrop: MapScene['backdrop'], cube: Texture | null):
 
 /** One nearest-filtered table for cell heads, candidate lists and probe records. */
 function reflectionLookup(ibl: MapLocalIbl, brdf: Uint16Array | null | undefined, waves: MapScene['textures'][number] | undefined) {
+  const {
+    iblMinCellSize, iblAxisCellTarget, iblMaxGridCells,
+    iblAxisAlignedCosThreshold, iblAxisAlignedOffAxisEpsilon, iblMinEdgeFade, whiteByte,
+  } = MAP_SCENE_CONFIG;
+  const { lookupWidth, probeStride } = MAP_IBL_LAYOUT;
   const boundsOf = ({ origin, rows }: MapReflectionProbe, mins: readonly number[], maxs: readonly number[]) => {
-    const extent = (bound: typeof Math.min) => new Vector3(...[0, 1, 2].map((axis) => origin[axis]!
-      + rows.reduce((sum, row, i) => sum + bound(row[axis]! * mins[i]!, row[axis]! * maxs[i]!), 0)) as [number, number, number]);
+    const axisBound = (axis: 0 | 1 | 2, bound: typeof Math.min) => origin[axis]
+      + rows.reduce((sum, row, i) => sum + bound(row[axis] * mins[i]!, row[axis] * maxs[i]!), 0);
+    const extent = (bound: typeof Math.min) => new Vector3(
+      axisBound(0, bound),
+      axisBound(1, bound),
+      axisBound(2, bound),
+    );
     return new Box3(extent(Math.min), extent(Math.max));
   };
   const boxes = ibl.probes.map((probe) => boundsOf(probe, probe.mins, probe.maxs));
@@ -500,11 +548,11 @@ function reflectionLookup(ibl: MapLocalIbl, brdf: Uint16Array | null | undefined
   for (const box of boxes) bounds.union(box);
   const origin = bounds.min;
   const extent = bounds.getSize(new Vector3());
-  let cellSize = Math.max(128, Math.max(extent.x, extent.y, extent.z) / 128);
+  let cellSize = Math.max(iblMinCellSize, Math.max(extent.x, extent.y, extent.z) / iblAxisCellTarget);
   const dimensions = new Vector3();
   const resize = () => dimensions.copy(extent).divideScalar(cellSize).ceil().max(new Vector3(1, 1, 1));
   resize();
-  while (dimensions.x * dimensions.y * dimensions.z > 65_536) {
+  while (dimensions.x * dimensions.y * dimensions.z > iblMaxGridCells) {
     cellSize *= 2;
     resize();
   }
@@ -533,12 +581,11 @@ function reflectionLookup(ibl: MapLocalIbl, brdf: Uint16Array | null | undefined
     headers.set([probes.length, offset, probes[0] ?? 0, probes[1] ?? 0], i * 4);
   });
   const firstProbe = cells.length + lists.length / 4;
-  const brdfStart = firstProbe + 8 * ibl.probes.length;
+  const brdfStart = firstProbe + probeStride * ibl.probes.length;
   const wavesStart = brdfStart + (brdf?.length ?? 0) / 2;
   const waveMip = waves?.encoding === 'rgba8' && waves.mips.length === 1 ? waves.mips[0] : undefined;
-  const width = 1024;
-  const height = Math.ceil((wavesStart + (waveMip?.data.length ?? 0) / 4) / width);
-  const data = new Float32Array(width * height * 4);
+  const height = Math.ceil((wavesStart + (waveMip?.data.length ?? 0) / 4) / lookupWidth);
+  const data = new Float32Array(lookupWidth * height * 4);
   data.set(headers);
   data.set(lists, headers.length);
   if (brdf) {
@@ -549,28 +596,32 @@ function reflectionLookup(ibl: MapLocalIbl, brdf: Uint16Array | null | undefined
     }
   }
   if (waveMip) {
-    for (const [idx, byte] of waveMip.data.entries()) data[wavesStart * 4 + idx] = byte / 255;
+    for (const [idx, byte] of waveMip.data.entries()) data[wavesStart * 4 + idx] = byte / whiteByte;
   }
   ibl.probes.forEach((probe, i) => {
     const { rows, origin: probeOrigin, slice, mins, maxs, projectionMins, projectionMaxs, edgeFade } = probe;
-    const inverseFade = edgeFade.map((distance) => 1 / Math.max(distance, 0.01));
-    const at = (firstProbe + 8 * i) * 4;
-    if (probe.normalization !== undefined) data.set(probe.normalization, at + 28);
-    const axes = [0, 1, 2].map((axis) => rows.findIndex((row) => Math.abs(row[axis]!) > 0.999_999
-      && row.every((value, idx) => idx === axis || Math.abs(value) < 1e-5)));
+    const inverseFade = edgeFade.map((distance) => 1 / Math.max(distance, iblMinEdgeFade));
+    const at = (firstProbe + probeStride * i) * 4;
+    if (probe.normalization !== undefined) data.set(probe.normalization, at + IBL_PROBE_OFFSET.normalization * 4);
+    const axes = [0, 1, 2].map((axis) => rows.findIndex((row) => Math.abs(row[axis]!) > iblAxisAlignedCosThreshold
+      && row.every((value, idx) => idx === axis || Math.abs(value) < iblAxisAlignedOffAxisEpsilon)));
     if (axes.every((axis) => axis >= 0)) {
       const box = boxes[i]!;
       const sameProjection = mins.every((min, axis) => min === projectionMins[axis] && maxs[axis] === projectionMaxs[axis]);
       const projected = sameProjection ? box : boundsOf(probe, projectionMins, projectionMaxs);
       data.set([...probeOrigin, Number(sameProjection), ...axes.map((axis) => inverseFade[axis]!), 0], at);
-      data.set([...box.min.toArray(), -slice - 1, ...box.max.toArray(), 0,
-        ...projected.min.toArray(), 0, ...projected.max.toArray(), 0], at + 12);
+      data.set([
+        ...box.min.toArray(), -slice - 1,
+        ...box.max.toArray(), 0,
+        ...projected.min.toArray(), 0,
+        ...projected.max.toArray(), 0,
+      ], at + IBL_PROBE_OFFSET.minsSlice * 4);
     } else {
       const angle = rows.flatMap((row) => [...row, -row.reduce((sum, value, axis) => sum + value * probeOrigin[axis]!, 0)]);
       data.set([...angle, ...mins, slice, ...maxs, inverseFade[0]!, ...projectionMins, inverseFade[1]!, ...projectionMaxs, inverseFade[2]!], at);
     }
   });
-  const tex = new DataTexture(data, width, height, RGBAFormat, FloatType);
+  const tex = new DataTexture(data, lookupWidth, height, RGBAFormat, FloatType);
   tex.needsUpdate = true;
   const wetWavesRegion = waveMip === undefined ? null : new Vector3(wavesStart, waveMip.width, waveMip.height);
   return { texture: tex, origin, dimensions, cellSize, firstProbe, brdfStart, wetWavesRegion };
@@ -607,7 +658,7 @@ function buildFogUniforms(fog?: MapAtmosphere, backdrop?: MapScene['backdrop'], 
   const gradient = fog?.gradient, cube = fog?.cubemap;
   const range = (layer: MapFogLayer | null | undefined) => {
     if (!layer?.enabled) return new Vector4(0, 0, 0, 0);
-    const scale = 1 / Math.max(layer.end - layer.start, 0.01);
+    const scale = 1 / Math.max(layer.end - layer.start, MAP_SCENE_CONFIG.fogMinRangeSpan);
     return new Vector4(-layer.start * scale, scale, layer.maxOpacity, layer.exponent);
   };
   const height = (layer: MapFogLayer | null | undefined) => {
@@ -647,7 +698,7 @@ function createDepthOnlyNodeMaterial(
     colorWrite: false,
     depthWrite: true,
     toneMapped: false,
-    ...(polygonOffset ? { polygonOffset: true, polygonOffsetUnits: 2 } : {}),
+    ...(polygonOffset ? { polygonOffset: true, polygonOffsetUnits: MAP_SCENE_CONFIG.depthOnlyPolygonOffsetUnits } : {}),
   });
   if (clipping !== null) {
     mat.clippingPlanes = clipping;
@@ -669,7 +720,7 @@ export function createMapSceneObjects(
 
   const textures = new Map<string, Texture>();
   const extensions = new Set<string>();
-  const loadTexture = (index: number, srgb: boolean, wrap: 'repeat' | 'clamp' = 'repeat'): Texture => {
+  const loadTexture = (index: number, srgb: boolean, wrap: TextureWrapMode = TEXTURE_WRAP_MODE.repeat): Texture => {
     srgb = srgb && map.textures[index]!.encoding !== 'r8';
     const key = `${index}:${srgb}:${wrap}`;
     let existing = textures.get(key);
@@ -681,11 +732,12 @@ export function createMapSceneObjects(
     }
     return existing;
   };
-  const white = own(createTexture({ encoding: 'rgba8', mips: [{ width: 1, height: 1, data: new Uint8Array([255, 255, 255, 255]) }] }, true));
-  const fullMask = own(createTexture({ encoding: 'r8', mips: [{ width: 1, height: 1, data: new Uint8Array([255]) }] }, false));
-  const whiteVertices = new BufferAttribute(new Uint8Array(65_535 * 4).fill(255), 4, true);
-  const unpainted = new BufferAttribute(Uint8Array.from({ length: 65_535 * 4 }, (_, index) => index % 4 === 3 ? 255 : 0), 4, true);
-  const zeroUvs = new BufferAttribute(new Uint16Array(65_535 * 2), 2);
+  const { whiteByte, defaultVertexAttributeCount } = MAP_SCENE_CONFIG;
+  const white = own(createTexture({ encoding: 'rgba8', mips: [{ width: 1, height: 1, data: new Uint8Array([whiteByte, whiteByte, whiteByte, whiteByte]) }] }, true));
+  const fullMask = own(createTexture({ encoding: 'r8', mips: [{ width: 1, height: 1, data: new Uint8Array([whiteByte]) }] }, false));
+  const whiteVertices = new BufferAttribute(new Uint8Array(defaultVertexAttributeCount * 4).fill(whiteByte), 4, true);
+  const unpainted = new BufferAttribute(Uint8Array.from({ length: defaultVertexAttributeCount * 4 }, (_, index) => index % 4 === 3 ? whiteByte : 0), 4, true);
+  const zeroUvs = new BufferAttribute(new Uint16Array(defaultVertexAttributeCount * 2), 2);
 
   const { lighting, backdrop, sky } = map;
   const localLights = map.bakedLocalLights?.length ? own(createBakedLocalLightUniforms(map.bakedLocalLights)) : null;
@@ -715,18 +767,22 @@ export function createMapSceneObjects(
   };
   const buildWind = (ambient: MapAmbientBundle | undefined) => {
     const authored = ambient?.wind ?? null;
-    const strength = uniform(0.5);
-    if (authored !== null) timed.push((seconds) => { strength.value = sampleMapWind(authored, seconds) / 100; });
+    const strength = uniform(MAP_SCENE_CONFIG.defaultFoliageWindStrength);
+    if (authored !== null) {
+      timed.push((seconds) => { strength.value = sampleMapWind(authored, seconds) / MAP_SCENE_CONFIG.foliageWindSpeedDivisor; });
+    }
     return {
-      foliageWindDirection: uniform(new Vector3(...(authored?.direction ?? [0, -1, 0]))),
+      foliageWindDirection: uniform(new Vector3(...(authored?.direction ?? MAP_SCENE_CONFIG.defaultFoliageWindDirection))),
       foliageWindStrength: strength,
     };
   };
 
   const whiteOcclusion = new Set<number>();
   map.textures.forEach(({ encoding, mips }, index) => {
-    if (encoding === 'r8' && mips[0]!.width <= 4 && mips[0]!.height <= 4
-      && mips.every((mip) => mip.data.every((texel) => texel === 255))) whiteOcclusion.add(index);
+    if (encoding === 'r8'
+      && mips[0]!.width <= MAP_SCENE_CONFIG.whiteOcclusionMaxEdge
+      && mips[0]!.height <= MAP_SCENE_CONFIG.whiteOcclusionMaxEdge
+      && mips.every((mip) => mip.data.every((texel) => texel === whiteByte))) whiteOcclusion.add(index);
   });
 
   const curve = tonemapCurve(lighting.tonemap);
@@ -750,7 +806,9 @@ export function createMapSceneObjects(
 
   const cube = acquireCube(backdrop);
   const skyLight = buildSkyUniforms(backdrop, cube);
-  const brdf = map.environmentBrdf == null ? null : own(new DataTexture(map.environmentBrdf, 64, 64, RGFormat, HalfFloatType));
+  const brdf = map.environmentBrdf == null
+    ? null
+    : own(new DataTexture(map.environmentBrdf, MAP_IBL_LAYOUT.brdfEdge, MAP_IBL_LAYOUT.brdfEdge, RGFormat, HalfFloatType));
   if (brdf !== null) {
     brdf.magFilter = brdf.minFilter = LinearFilter;
     brdf.needsUpdate = true;
@@ -786,13 +844,13 @@ export function createMapSceneObjects(
   };
 
   const lightmap = lighting.lightmap === null ? null : {
-    irradianceMap: texture(loadTexture(lighting.lightmap.irradiance, false, 'clamp')),
-    shadowMap: texture(loadTexture(lighting.lightmap.shadow, false, 'clamp')),
+    irradianceMap: texture(loadTexture(lighting.lightmap.irradiance, false, TEXTURE_WRAP_MODE.clamp)),
+    shadowMap: texture(loadTexture(lighting.lightmap.shadow, false, TEXTURE_WRAP_MODE.clamp)),
     shadowMask: uniform(new Vector4(...lighting.lightmap.shadowMask)),
     lightmapScale: uniform(new Vector2(lighting.lightmap.uvScale[0], lighting.lightmap.uvScale[1])),
     directionalMap: lighting.lightmap.directional == null
       ? null
-      : texture(loadTexture(lighting.lightmap.directional, false, 'clamp')),
+      : texture(loadTexture(lighting.lightmap.directional, false, TEXTURE_WRAP_MODE.clamp)),
   };
 
   const buildSun = (direction: readonly [number, number, number], color: readonly [number, number, number]) => ({
@@ -813,7 +871,7 @@ export function createMapSceneObjects(
   const numberProgram = (material: MeshBasicNodeMaterial, key: string) => {
     let program = programs.get(key);
     if (program === undefined) programs.set(key, program = programs.size + 1);
-    material.userData['program'] = program;
+    material.userData[MAP_SCENE_CONFIG.programUserDataKey] = program;
   };
 
   const getDepthMaterial = (side: Material['side']) => {
@@ -852,12 +910,12 @@ export function createMapSceneObjects(
     const meshes = batches.map((batch) => {
       const data = map.materials[batch.material]!;
       const geometry = own(new BufferGeometry());
-      geometry.setAttribute('position', new BufferAttribute(batch.positions, 3));
-      if (batch.normals != null) geometry.setAttribute('mapVertexNormal', new BufferAttribute(batch.normals, 2));
-      geometry.setAttribute('uv', new BufferAttribute(batch.uvs, 2));
-      geometry.setAttribute('tint', batch.tints === null ? whiteVertices : new BufferAttribute(batch.tints, 4, true));
-      if (batch.lightmapUvs !== null) geometry.setAttribute('mapLightmapUv', new BufferAttribute(batch.lightmapUvs, 2, true));
-      if (batch.light !== null) geometry.setAttribute('mapLight', new BufferAttribute(batch.light, 4, true));
+      geometry.setAttribute(MAP_ATTRIBUTE.position, new BufferAttribute(batch.positions, 3));
+      if (batch.normals != null) geometry.setAttribute(MAP_ATTRIBUTE.mapVertexNormal, new BufferAttribute(batch.normals, 2));
+      geometry.setAttribute(MAP_ATTRIBUTE.uv, new BufferAttribute(batch.uvs, 2));
+      geometry.setAttribute(MAP_ATTRIBUTE.tint, batch.tints === null ? whiteVertices : new BufferAttribute(batch.tints, 4, true));
+      if (batch.lightmapUvs !== null) geometry.setAttribute(MAP_ATTRIBUTE.mapLightmapUv, new BufferAttribute(batch.lightmapUvs, 2, true));
+      if (batch.light !== null) geometry.setAttribute(MAP_ATTRIBUTE.mapLight, new BufferAttribute(batch.light, 4, true));
 
       const kind = data.water !== null ? 'water' : data.blend?.kind;
       const visibilityRuns = visibility === undefined ? undefined : batch.visibilityRuns;
@@ -867,14 +925,14 @@ export function createMapSceneObjects(
 
       if (fade !== undefined && surface.material.depthWrite) depthIsStatic = false;
       if (surface.needsPaint) {
-        geometry.setAttribute('mapPaint', batch.paint === null ? unpainted : new BufferAttribute(batch.paint, 4, true));
+        geometry.setAttribute(MAP_ATTRIBUTE.mapPaint, batch.paint === null ? unpainted : new BufferAttribute(batch.paint, 4, true));
       }
       if (surface.needsSecondUv) {
-        geometry.setAttribute('mapUv2', batch.uvs2 === null ? zeroUvs : new BufferAttribute(batch.uvs2.data, 2));
+        geometry.setAttribute(MAP_ATTRIBUTE.mapUv2, batch.uvs2 === null ? zeroUvs : new BufferAttribute(batch.uvs2.data, 2));
       }
       if (surface.needsColor) {
-        geometry.setAttribute('mapColor', batch.colors === null
-          ? (kind === 'height' || surface.foliageVertexLighting ? whiteVertices : unpainted)
+        geometry.setAttribute(MAP_ATTRIBUTE.mapColor, batch.colors === null
+          ? (kind === MAP_BLEND_KIND.height || surface.foliageVertexLighting ? whiteVertices : unpainted)
           : new BufferAttribute(batch.colors, 4, true));
       }
       if (surface.animatedFoliage && surface.material.depthWrite) depthIsStatic = false;
@@ -903,7 +961,7 @@ export function createMapSceneObjects(
       if (grouped) geometry.addGroup(0, batch.indices.length, 0);
       const mesh = new Mesh(geometry, grouped ? [surface.material] : surface.material);
 
-      if (!pass.sky && !batch.overlay && data.alpha === 'opaque' && data.water === null && !surface.animatedFoliage && fade === undefined) {
+      if (!pass.sky && !batch.overlay && data.alpha === MAP_ALPHA_MODE.opaque && data.water === null && !surface.animatedFoliage && fade === undefined) {
         const depth = getDepthMaterial(surface.material.side);
         const colour = mesh.material;
         opaqueDepth.push({ mesh, colour, depth: Array.isArray(colour) ? depth.group : depth.surface });
@@ -915,7 +973,7 @@ export function createMapSceneObjects(
         shadowGeometry.boundingBox = geometry.boundingBox;
         shadowGeometry.boundingSphere = geometry.boundingSphere;
         let casterMaterial: MeshBasicNodeMaterial = getDepthMaterial(surface.material.side).surface;
-        if (data.alpha === 'cutout' || fade !== undefined) {
+        if (data.alpha === MAP_ALPHA_MODE.cutout || fade !== undefined) {
           const caster = createSurfaceMaterial(batch, { ...batchPass, shared: shadowShared }, gridDiagonal);
           casterMaterial = own(caster.material);
           numberProgram(casterMaterial, caster.programKey);
@@ -945,7 +1003,7 @@ export function createMapSceneObjects(
           ...(visibilityRuns === undefined ? {} : { visibilityRuns, pvsOnly: !frustumByBounds }),
         });
       }
-      if (kind === 'water' || data.response?.glass != null) mesh.renderOrder = -0.5;
+      if (kind === 'water' || data.response?.glass != null) mesh.renderOrder = MAP_SCENE_CONFIG.translucentSurfaceRenderOrder;
       mesh.matrixAutoUpdate = false;
       grid.add(mesh);
       return mesh;
@@ -1067,7 +1125,7 @@ export function createMapSceneObjects(
   let occluders: Scene | null = null;
   for (const [side, positions] of mapOccluders(map).entries()) {
     if (positions.length === 0) continue;
-    const geometry = own(new BufferGeometry().setAttribute('position', new BufferAttribute(positions, 3)));
+    const geometry = own(new BufferGeometry().setAttribute(MAP_ATTRIBUTE.position, new BufferAttribute(positions, 3)));
     const material = own(createDepthOnlyNodeMaterial(side === 0 ? FrontSide : DoubleSide, clipping, mapClipPlane, true));
     const mesh = new Mesh(geometry, material);
     mesh.matrixAutoUpdate = false;
@@ -1081,7 +1139,8 @@ export function createMapSceneObjects(
   if (backdrop !== null || sky !== null) {
     const scene = new Scene();
     if (backdrop !== null) {
-      const geometry = own(new BoxGeometry(2, 2, 2));
+      const boxEdge = MAP_SCENE_CONFIG.backdropBoxSize;
+      const geometry = own(new BoxGeometry(boxEdge, boxEdge, boxEdge));
       const backdropNodes = tslBuildBackdropMaterialNodes(
         tonemap,
         skyLight,

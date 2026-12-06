@@ -9,8 +9,31 @@ import type { Node, Texture3DNode, TextureNode, UniformNode } from 'three/webgpu
 
 import type { MapLightProbe } from '../../data/mapSceneBinary';
 
+const ACTOR_PROBE_BOX_TEXEL = {
+  axisRow0: 0,
+  axisRow1: 1,
+  axisRow2: 2,
+  extents: 3,
+  atlasOffset: 4,
+  dimensions: 5,
+} as const;
+
+const ACTOR_PROBE_CONFIG = {
+  cubeFaceCount: 6,
+  cubeGridColumns: 3,
+  cubeGridRows: 2,
+  boxTexels: 6,
+  floatsPerTexel: 4,
+  floatsPerBox: 6 * 4,
+  packSearchGrid: [1, 2, 3, 4] as const,
+  legacyIrradianceScale: 4.0,
+  fallbackIrradiance: 0.5,
+  initialNearestDistanceSq: 1e30,
+  opaqueByte: 255,
+} as const;
+
 const PLACEHOLDER_ACTOR_PROBES = (() => {
-  const tex = new Data3DTexture(new Uint8Array([0, 0, 0, 255]), 1, 1, 1);
+  const tex = new Data3DTexture(new Uint8Array([0, 0, 0, ACTOR_PROBE_CONFIG.opaqueByte]), 1, 1, 1);
   tex.minFilter = tex.magFilter = LinearFilter;
   tex.needsUpdate = true;
   return tex;
@@ -24,14 +47,20 @@ const PLACEHOLDER_PROBE_CUBE = (() => {
   return tex;
 })();
 const PLACEHOLDER_PROBE_SUN = (() => {
-  const tex = new Data3DTexture(new Uint8Array([255]), 1, 1, 1);
+  const tex = new Data3DTexture(new Uint8Array([ACTOR_PROBE_CONFIG.opaqueByte]), 1, 1, 1);
   tex.format = RedFormat;
   tex.minFilter = tex.magFilter = LinearFilter;
   tex.needsUpdate = true;
   return tex;
 })();
 const PLACEHOLDER_PROBE_BOXES = (() => {
-  const tex = new DataTexture(new Float32Array(24), 6, 1, RGBAFormat, FloatType);
+  const tex = new DataTexture(
+    new Float32Array(ACTOR_PROBE_CONFIG.floatsPerBox),
+    ACTOR_PROBE_CONFIG.boxTexels,
+    1,
+    RGBAFormat,
+    FloatType,
+  );
   tex.needsUpdate = true;
   return tex;
 })();
@@ -79,7 +108,7 @@ function packBoxes(probes: readonly MapLightProbe[]) {
   const width = Math.max(...probes.map(({ dimensions }) => dimensions[0]));
   const height = Math.max(...probes.map(({ dimensions }) => dimensions[1]));
   let best: { size: [number, number, number]; cells: number; placements: Placement[] } | undefined;
-  for (const columns of [1, 2, 3, 4]) for (const rows of [1, 2, 3, 4]) {
+  for (const columns of ACTOR_PROBE_CONFIG.packSearchGrid) for (const rows of ACTOR_PROBE_CONFIG.packSearchGrid) {
     let x = 0, y = 0, z = 0, shelf = 0, layer = 0, usedX = 0, usedY = 0;
     const placements: Placement[] = [];
     for (const { probe, index } of sorted) {
@@ -128,34 +157,40 @@ export function setActorLightProbeVolume(
   loadedVolumes.delete(uniforms);
   if (!probes?.length) return;
 
+  const { cubeFaceCount, cubeGridColumns, cubeGridRows, boxTexels, floatsPerTexel, floatsPerBox } = ACTOR_PROBE_CONFIG;
   const { size: [width, height, depth], cells, placements } = packBoxes(probes);
-  const cube = new Uint32Array(cells * 6);
+  const cube = new Uint32Array(cells * cubeFaceCount);
   const sun = new Uint8Array(cells);
-  const boxes = new Float32Array(probes.length * 24);
+  const boxes = new Float32Array(probes.length * floatsPerBox);
   for (const { x, y, z, index, probe } of placements) {
     const [nx, ny, nz] = probe.dimensions;
-    const offset = index * 24;
+    const offset = index * floatsPerBox;
     for (const [axis, row] of probe.rows.entries()) {
       const min = probe.mins[axis]! * probe.scales[axis]!;
       const extent = (probe.maxs[axis]! - probe.mins[axis]!) * probe.scales[axis]!;
       const origin = row[0] * probe.origin[0] + row[1] * probe.origin[1] + row[2] * probe.origin[2];
-      boxes.set([row[0] / extent, row[1] / extent, row[2] / extent, -(min + origin) / extent], offset + axis * 4);
-      boxes[offset + 12 + axis] = Math.abs(extent);
+      boxes.set(
+        [row[0] / extent, row[1] / extent, row[2] / extent, -(min + origin) / extent],
+        offset + (ACTOR_PROBE_BOX_TEXEL.axisRow0 + axis) * floatsPerTexel,
+      );
+      boxes[offset + ACTOR_PROBE_BOX_TEXEL.extents * floatsPerTexel + axis] = Math.abs(extent);
     }
-    boxes.set([x, y, z], offset + 16);
-    boxes.set([nx, ny, nz], offset + 20);
+    boxes.set([x, y, z], offset + ACTOR_PROBE_BOX_TEXEL.atlasOffset * floatsPerTexel);
+    boxes.set([nx, ny, nz], offset + ACTOR_PROBE_BOX_TEXEL.dimensions * floatsPerTexel);
     for (let k = 0; k < nz; k++) for (let j = 0; j < ny; j++) {
       const row = x + width * (y + j + height * (z + k));
       const from = nx * (j + ny * k);
       if (probe.sun.length === 1) sun.fill(probe.sun[0]!, row, row + nx);
       else sun.set(probe.sun.subarray(from, from + nx), row);
-      for (let face = 0; face < 6; face++) {
-        const dest = x + (face % 3) * width + 3 * width * (y + j + ((face >= 3 ? 1 : 0) + 2 * (z + k)) * height);
-        for (let i = 0; i < nx; i++) cube[dest + i] = probe.irradiance[(from + i) * 6 + face]!;
+      for (let face = 0; face < cubeFaceCount; face++) {
+        const dest = x
+          + (face % cubeGridColumns) * width
+          + cubeGridColumns * width * (y + j + ((face >= cubeGridColumns ? 1 : 0) + cubeGridRows * (z + k)) * height);
+        for (let i = 0; i < nx; i++) cube[dest + i] = probe.irradiance[(from + i) * cubeFaceCount + face]!;
       }
     }
   }
-  const irradiance = new Data3DTexture(cube, width * 3, height * 2, depth);
+  const irradiance = new Data3DTexture(cube, width * cubeGridColumns, height * cubeGridRows, depth);
   irradiance.format = RGBFormat;
   irradiance.type = UnsignedInt5999Type;
   const visibility = new Data3DTexture(sun, width, height, depth);
@@ -164,7 +199,7 @@ export function setActorLightProbeVolume(
     tex.minFilter = tex.magFilter = LinearFilter;
     tex.needsUpdate = true;
   }
-  const metadata = new DataTexture(boxes, 6, probes.length, RGBAFormat, FloatType);
+  const metadata = new DataTexture(boxes, boxTexels, probes.length, RGBAFormat, FloatType);
   metadata.needsUpdate = true;
   uniforms.actorProbeFaceSize.value.set(width, height, depth);
   uniforms.actorProbeCube.value = irradiance;
@@ -186,7 +221,7 @@ export function tslSampleActorProbe(
 
 /** Decodes legacy actor probe RGB to linear irradiance. */
 export function tslActorProbeIrradiance(probeNode: Node<'vec4'>): Node<'vec3'> {
-  return probeNode.rgb.mul(probeNode.rgb).mul(4.0);
+  return probeNode.rgb.mul(probeNode.rgb).mul(ACTOR_PROBE_CONFIG.legacyIrradianceScale);
 }
 
 /**
@@ -204,13 +239,13 @@ export function tslSampleDirectionalActorProbe(
   const p = vec4(worldPosNode.x, worldPosNode.z.negate(), worldPosNode.y, 1.0);
   const selected = int(0).toVar();
   const boxUv = vec3(0.0).toVar();
-  const nearest = float(1e30).toVar();
+  const nearest = float(ACTOR_PROBE_CONFIG.initialNearestDistanceSq).toVar();
 
   Loop({ start: int(0), end: uniforms.actorProbeBoxCount, type: 'int', condition: '<' }, ({ i }) => {
     const q = vec3(
-      dot(p, boxTexel(i, 0)),
-      dot(p, boxTexel(i, 1)),
-      dot(p, boxTexel(i, 2)),
+      dot(p, boxTexel(i, ACTOR_PROBE_BOX_TEXEL.axisRow0)),
+      dot(p, boxTexel(i, ACTOR_PROBE_BOX_TEXEL.axisRow1)),
+      dot(p, boxTexel(i, ACTOR_PROBE_BOX_TEXEL.axisRow2)),
     );
     const outside = q.sub(clamp(q, 0.0, 1.0)).toVar();
     If(all(equal(outside, vec3(0.0))), () => {
@@ -218,7 +253,7 @@ export function tslSampleDirectionalActorProbe(
       boxUv.assign(q);
       Break();
     });
-    outside.mulAssign(boxTexel(i, 3).xyz);
+    outside.mulAssign(boxTexel(i, ACTOR_PROBE_BOX_TEXEL.extents).xyz);
     const distanceSquared = dot(outside, outside);
     If(distanceSquared.lessThan(nearest), () => {
       nearest.assign(distanceSquared);
@@ -227,8 +262,8 @@ export function tslSampleDirectionalActorProbe(
     });
   });
 
-  const size = boxTexel(selected, 5).xyz;
-  const texel = boxTexel(selected, 4).xyz.add(clamp(boxUv.mul(size), vec3(0.5), size.sub(0.5)));
+  const size = boxTexel(selected, ACTOR_PROBE_BOX_TEXEL.dimensions).xyz;
+  const texel = boxTexel(selected, ACTOR_PROBE_BOX_TEXEL.atlasOffset).xyz.add(clamp(boxUv.mul(size), vec3(0.5), size.sub(0.5)));
   const n = vec3(worldNormalNode.x, worldNormalNode.z.negate(), worldNormalNode.y);
   const faceSize = uniforms.actorProbeFaceSize;
   const negative = vec3(
@@ -236,7 +271,7 @@ export function tslSampleDirectionalActorProbe(
     select(n.y.lessThan(0.0), faceSize.y, float(0.0)),
     select(n.z.lessThan(0.0), faceSize.y, float(0.0)),
   );
-  const invSize = vec3(1.0).div(faceSize.mul(vec3(3.0, 2.0, 1.0)));
+  const invSize = vec3(1.0).div(faceSize.mul(vec3(ACTOR_PROBE_CONFIG.cubeGridColumns, ACTOR_PROBE_CONFIG.cubeGridRows, 1.0)));
   const cx = uniforms.actorProbeCube.sample(texel.add(vec3(0.0, negative.x, 0.0)).mul(invSize)).level(float(0)).rgb;
   const cy = uniforms.actorProbeCube.sample(texel.add(vec3(faceSize.x, negative.y, 0.0)).mul(invSize)).level(float(0)).rgb;
   const cz = uniforms.actorProbeCube.sample(texel.add(vec3(faceSize.x.mul(2.0), negative.z, 0.0)).mul(invSize)).level(float(0)).rgb;
@@ -254,7 +289,8 @@ export function tslEvaluateDirectionalActorProbe(
   worldNormalNode: Node<'vec3'>,
   uniforms: DirectionalActorProbeUniforms,
 ): Node<'vec4'> {
-  const lighting = vec4(0.5, 0.5, 0.5, 1.0).toVar();
+  const { fallbackIrradiance } = ACTOR_PROBE_CONFIG;
+  const lighting = vec4(fallbackIrradiance, fallbackIrradiance, fallbackIrradiance, 1.0).toVar();
   If(uniforms.actorProbeBoxCount.greaterThan(int(0)), () => {
     lighting.assign(tslSampleDirectionalActorProbe(worldPosNode, worldNormalNode, uniforms));
   }).ElseIf(uniforms.hasActorProbes, () => {

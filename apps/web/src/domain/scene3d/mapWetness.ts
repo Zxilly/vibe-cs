@@ -7,12 +7,103 @@ import type { Node, TextureNode, UniformNode } from 'three/webgpu';
 
 import type { MapLayer, MapTexture, MapWetness, MapWetWeather } from '../../data/mapSceneBinary';
 
+const WETNESS_CONFIG = {
+  heightArrayEncoding: 'bc7',
+  defaultWeather: { coverage: 1, drying: 0, rain: 1, ripples: 1, direction: 0 },
+  legacyHorizonPower: 32.0,
+  turnsToRadians: 6.28318530718,
+  puddle: {
+    overflowThreshold: 0.75,
+    overflowScale: 4.0,
+    fadeSlope: 20.0,
+    mottleUvScale: 0.006,
+    mottleUpSlope: 20.0,
+    newBlendDepthBias: 0.65,
+    newBlendSedimentScale: 12.0,
+    minSoftness: 0.001,
+    legacyEdgeHeightFactor: 0.8,
+    legacyNormalMixScale: 4.0,
+    reflectance: 0.035,
+    scatterBase: 0.2,
+    scatterFoamScale: 0.15,
+  },
+  darkening: {
+    colorExponent: 0.25,
+    roughnessScale: 8.0,
+    darkenExponent: 1.3,
+    darkenScale: 0.8,
+    legacyPoolScale: 1.5,
+    sparkleAddScale: 0.1,
+  },
+  ripples: {
+    baseFlow: [-1.0, 0.2] as const,
+    dryPhaseOffset: 80.0,
+    acrossPhaseFactor: 0.1,
+    coarseZFactor: 8.0,
+    fineZFactor: 5.0,
+    coarseUvScale: [0.02, 0.011] as const,
+    fineUvScale: [0.036, 0.0162] as const,
+    coarseTimeSpeed: 0.2,
+    fineTimeSpeed: 0.15,
+    fineWarpFactor: 0.05,
+    blurSlope: 10.0,
+    roughnessScale: 0.04,
+    coarseOffsetScale: [0.1, 0.05] as const,
+    fineOffsetScale: [0.052, 0.026] as const,
+    blurAttenuation: 0.3,
+  },
+  rain: {
+    uvScale: 0.12,
+    timeScale: 6.5,
+    uvTimeDrift: 0.02,
+    dryRingRadiusScale: 3.0,
+    coreRadiusScale: 6.0,
+    cellHashDivisor: 0.1,
+    cellHashMultiplier: 10.0,
+    cellPhaseYBias: 0.2,
+    cellPhaseScale: 8.0,
+    puddlePulseFreq: 4.0,
+    pulseThresholdScale: 0.2,
+    dryPulseFactor: 0.25,
+    waveRingFreq: 40.0,
+    waveTimeFreq: 65.0,
+    sparklePhaseOffset: 4.0,
+    sparkleHeightFreq: 60.0,
+    sparkleHeightAmp: 0.25,
+    sparkleThresholdScale: 0.02,
+    sparkleGain: 28.0,
+    ringBlurSlope: 20.0,
+    ringBlurMin: 0.25,
+    dryWaveScale: 16.0,
+    puddleWaveScale: 2.0,
+    layers: [
+      { r00: 0.9713, r01: -0.2377, r10: 0.2377, r11: 0.9713, scale: 0.6, timeOffset: 0 },
+      { r00: 0.7518, r01: -0.6594, r10: 0.6594, r11: 0.7518, scale: 0.6661, timeOffset: 0.3167 },
+      { r00: 0.3624, r01: -0.9320, r10: 0.9320, r11: 0.3624, scale: 0.7322, timeOffset: 0.6334 },
+    ] as const,
+  },
+  puddleDiffuse: {
+    normalMixFactor: 10.0,
+    wrapBias: 0.2,
+    wrapSlope: 4.0,
+  },
+  border: {
+    legacyPaintScale: 10.0,
+    newPaintScale: 5.0,
+    overlapEpsilon: 0.001,
+    widthAttenuation: 0.01,
+    newTransitionMax: 4.0,
+  },
+} as const;
+
+type RainLayerConfig = (typeof WETNESS_CONFIG.rain.layers)[number];
+
 /** Matching height maps can share one sampler without transcoding or changing their UVs. */
 export function heightArrayLayers(layers: readonly MapLayer[], textures: readonly MapTexture[]): readonly number[] {
   const groups = new Map<string, number[]>();
   for (const [index, { height }] of layers.entries()) {
     const tex = textures[height]!;
-    if (tex?.encoding !== 'bc7') continue;
+    if (tex?.encoding !== WETNESS_CONFIG.heightArrayEncoding) continue;
     const key = tex.mips.map(({ width, height: h }) => `${width}x${h}`).join('/');
     const group = groups.get(key);
     if (group) group.push(index);
@@ -89,7 +180,8 @@ export function bindWetness(
   existingSurfaceTextures?: ReadonlyMap<Texture, TextureNode>,
   packedWavesIndex?: number,
 ): WetnessBindings | null {
-  if (!wetness || (weather?.coverage ?? 1) <= 0 || (weather?.drying ?? 0) >= 1) return null;
+  const defaults = WETNESS_CONFIG.defaultWeather;
+  if (!wetness || (weather?.coverage ?? defaults.coverage) <= 0 || (weather?.drying ?? defaults.drying) >= 1) return null;
 
   let height: WetnessHeightBinding | null = null;
   if (wetness.height !== null) {
@@ -115,8 +207,13 @@ export function bindWetness(
     wetWaves: wavesTex === null ? null : texture(wavesTex),
     wavesTextureIndex: wetness.waves,
     height,
-    wetWeather: uniform(new Vector4(weather?.coverage ?? 1, weather?.drying ?? 0, weather?.rain ?? 1, weather?.ripples ?? 1)),
-    wetWindDirection: uniform(weather?.direction ?? 0),
+    wetWeather: uniform(new Vector4(
+      weather?.coverage ?? defaults.coverage,
+      weather?.drying ?? defaults.drying,
+      weather?.rain ?? defaults.rain,
+      weather?.ripples ?? defaults.ripples,
+    )),
+    wetWindDirection: uniform(weather?.direction ?? defaults.direction),
     wetDarkening: uniform(new Vector3(...wetness.darkening)),
     wetSediment: uniform(new Vector4(...wetness.sedimentTint, wetness.sedimentOpacity)),
     wetPuddle: uniform(new Vector4(wetness.puddleHeight, wetness.puddleStrength, wetness.puddleSoftness, wetness.puddleRoughness)),
@@ -207,34 +304,35 @@ function tslWetRainLayer(
   puddle: Node<'float'>,
   strength: Node<'float'>,
   materialTime: Node<'float'>,
-  r00: number, r01: number, r10: number, r11: number,
-  scale: number,
+  layer: RainLayerConfig,
   time: Node<'float'>,
 ): Node<'vec3'> {
+  const rc = WETNESS_CONFIG.rain;
+  const { r00, r01, r10, r11, scale } = layer;
   const rot = (v: Node<'vec2'>): Node<'vec2'> =>
     vec2(v.x.mul(r00).add(v.y.mul(r10)), v.x.mul(r01).add(v.y.mul(r11)));
   const strengthSq = max(strength.mul(strength), float(1e-6));
-  const uvCoord = rot(base).mul(scale).add(time.mul(0.02));
+  const uvCoord = rot(base).mul(scale).add(time.mul(rc.uvTimeDrift));
   const cell = rot(fract(uvCoord).mul(2.0).sub(1.0));
   const radius = length(cell);
-  const ring = wetSat(float(1.0).sub(radius.mul(mix(float(3.0), float(1.0), puddle))));
-  const core = wetSat(float(1.0).sub(radius.mul(6.0)));
-  const index = floor(fract(uvCoord.mul(0.1)).mul(10.0));
-  const phase = time.add(index.x.add(index.y.mul(float(0.2).add(index.x))).mul(8.0));
+  const ring = wetSat(float(1.0).sub(radius.mul(mix(float(rc.dryRingRadiusScale), float(1.0), puddle))));
+  const core = wetSat(float(1.0).sub(radius.mul(rc.coreRadiusScale)));
+  const index = floor(fract(uvCoord.mul(rc.cellHashDivisor)).mul(rc.cellHashMultiplier));
+  const phase = time.add(index.x.add(index.y.mul(float(rc.cellPhaseYBias).add(index.x))).mul(rc.cellPhaseScale));
   const pulse = wetSat(
-    sin(ring.mul(mix(float(1.0), float(4.0), puddle)).add(phase).mul(strength))
-      .sub(float(1.0).sub(strengthSq.mul(0.2).mul(mix(float(0.25), float(1.0), puddle))))
+    sin(ring.mul(mix(float(1.0), float(rc.puddlePulseFreq), puddle)).add(phase).mul(strength))
+      .sub(float(1.0).sub(strengthSq.mul(rc.pulseThresholdScale).mul(mix(float(rc.dryPulseFactor), float(1.0), puddle))))
       .mul(2.0),
   ).mul(ring).div(strengthSq);
   const wave = cell.div(max(radius, float(1e-5)))
-    .mul(cos(mix(float(1.0), ring.mul(40.0).add(materialTime.mul(65.0)), puddle)));
+    .mul(cos(mix(float(1.0), ring.mul(rc.waveRingFreq).add(materialTime.mul(rc.waveTimeFreq)), puddle)));
   const sparkle = wetSat(
-    sin(core.add(phase).add(4.0).add(sin(height.mul(60.0)).mul(0.25)).mul(strength))
-      .sub(float(1.0).sub(strengthSq.mul(0.02)))
+    sin(core.add(phase).add(rc.sparklePhaseOffset).add(sin(height.mul(rc.sparkleHeightFreq)).mul(rc.sparkleHeightAmp)).mul(strength))
+      .sub(float(1.0).sub(strengthSq.mul(rc.sparkleThresholdScale)))
       .mul(2.0),
-  ).mul(core).mul(28.0).div(strengthSq);
-  const ringBlur = mix(float(2.0), float(0.25), wetSat(fwidth(ring).mul(20.0)));
-  const waveScale = ring.mul(ring).mul(ringBlur).mul(pulse).mul(mix(float(16.0), float(2.0), puddle));
+  ).mul(core).mul(rc.sparkleGain).div(strengthSq);
+  const ringBlur = mix(float(2.0), float(rc.ringBlurMin), wetSat(fwidth(ring).mul(rc.ringBlurSlope)));
+  const waveScale = ring.mul(ring).mul(ringBlur).mul(pulse).mul(mix(float(rc.dryWaveScale), float(rc.puddleWaveScale), puddle));
   return vec3(wave.mul(waveScale).negate(), sparkle);
 }
 
@@ -251,6 +349,7 @@ export function tslApplyMapWetness(params: ApplyMapWetnessParams): ApplyMapWetne
     wetWeather, wetWindDirection, wetSediment, wetPuddle, wetEdge,
     wetHeightShape, wetAnimation, wetVerticalPuddles,
   } = wetness;
+  const { puddle: puddleCfg, darkening: darkeningCfg, ripples: rippleCfg, rain: rainCfg } = WETNESS_CONFIG;
 
   const outAlbedo = params.albedo.toVar();
   const outNormal = params.normal.toVar();
@@ -269,16 +368,16 @@ export function tslApplyMapWetness(params: ApplyMapWetnessParams): ApplyMapWetne
   // Sample waves and compute derivatives outside any conditional return if needed,
   // using WGSL-safe structure with uniform derivatives disabled via diagnostic.
   const sourceFace = vec3(faceNormal.x, faceNormal.z.negate(), faceNormal.y);
-  const horizon = newBlending ? wetHeightShape.x : float(32.0);
+  const horizon = newBlending ? wetHeightShape.x : float(WETNESS_CONFIG.legacyHorizonPower);
   const up = pow(max(sourceFace.z, float(0.0)), horizon);
   const drying = wetSat(wetWeather.y.mul(2.0));
   const coverage = min(min(paintAmount, wetSat(wetWeather.x)), float(1.0).sub(wetSat(wetWeather.y.sub(0.5)).mul(2.0)));
-  const overflow = wetSat(coverage.sub(0.75));
-  const level = coverage.add(overflow.mul(overflow).mul(4.0));
-  const fade = wetSat(level.mul(20.0));
-  const mottle = sampleWaves(sourcePosition.xy.mul(0.006)).a;
+  const overflow = wetSat(coverage.sub(puddleCfg.overflowThreshold));
+  const level = coverage.add(overflow.mul(overflow).mul(puddleCfg.overflowScale));
+  const fade = wetSat(level.mul(puddleCfg.fadeSlope));
+  const mottle = sampleWaves(sourcePosition.xy.mul(puddleCfg.mottleUvScale)).a;
   const sheenBase = wetSat(
-    level.mul(2.0).sub(mix(float(0.5), mottle, wetSat(up.mul(20.0))).mul(0.5))
+    level.mul(2.0).sub(mix(float(0.5), mottle, wetSat(up.mul(puddleCfg.mottleUpSlope))).mul(0.5))
       .sub(wetHeight.mul(0.5)).add(0.25),
   ).mul(wetEdge.w).mul(fade);
 
@@ -292,28 +391,28 @@ export function tslApplyMapWetness(params: ApplyMapWetnessParams): ApplyMapWetne
   const sheen = sheenBase.toVar();
 
   if (newBlending) {
-    depth.assign(coverage.sub(wetHeight).sub(0.65).add(wetPuddle.x));
+    depth.assign(coverage.sub(wetHeight).sub(puddleCfg.newBlendDepthBias).add(wetPuddle.x));
     puddle.assign(wetSat(depth.div(max(wetPuddle.z, float(1e-4))).add(0.5)).mul(up).mul(fade));
     edge.assign(wetSat(depth.add(wetEdge.x).div(max(wetEdge.y, float(1e-4))).add(0.5)).mul(wetEdge.z).mul(fade));
     amount.assign(max(max(sheen.mul(float(1.0).sub(drying)), puddle), edge));
-    sediment.assign(puddle.mul(wetSat(depth.mul(puddle).mul(wetSediment.a).mul(12.0))));
+    sediment.assign(puddle.mul(wetSat(depth.mul(puddle).mul(wetSediment.a).mul(puddleCfg.newBlendSedimentScale))));
     normalMix.assign(puddle);
   } else {
     const puddleLevel = max(float(0.0), level.mul(select(wetVerticalPuddles, float(1.0), up)).sub(wetEdge.x));
     If(wetVerticalPuddles, () => {
       waterNormalSrc.assign(sourceFace);
     });
-    const softness = max(float(0.001), wetPuddle.z);
+    const softness = max(float(puddleCfg.minSoftness), wetPuddle.z);
     puddle.assign(
       float(1.0).sub(smoothstep(
-        puddleLevel.sub(max(paint.w, float(0.001)).add(softness.mul(2.0))),
+        puddleLevel.sub(max(paint.w, float(puddleCfg.minSoftness)).add(softness.mul(2.0))),
         puddleLevel.add(softness),
         wetHeight,
       )).mul(fade),
     );
     edge.assign(
       max(
-        float(1.0).sub(smoothstep(level.mul(0.8).sub(wetEdge.x), coverage, wetHeight)).mul(wetEdge.z).mul(fade),
+        float(1.0).sub(smoothstep(level.mul(puddleCfg.legacyEdgeHeightFactor).sub(wetEdge.x), coverage, wetHeight)).mul(wetEdge.z).mul(fade),
         puddle,
       ).mul(wetPuddle.y),
     );
@@ -321,7 +420,7 @@ export function tslApplyMapWetness(params: ApplyMapWetnessParams): ApplyMapWetne
     sediment.assign(wetSat(depth.add(wetHeightShape.z)).mul(wetSediment.a).mul(puddle));
     sheen.assign(wetSat(sheen.add(puddle)));
     amount.assign(max(sheen.mul(float(1.0).sub(drying)), edge));
-    normalMix.assign(wetSat(puddle.mul(wetPuddle.y).mul(4.0)));
+    normalMix.assign(wetSat(puddle.mul(wetPuddle.y).mul(puddleCfg.legacyNormalMixScale)));
   }
 
   const rainStrength = wetAnimation.x.mul(wetWeather.z).mul(wetWeather.z);
@@ -337,43 +436,44 @@ export function tslApplyMapWetness(params: ApplyMapWetnessParams): ApplyMapWetne
     : animated;
 
   If(rippleStrength.greaterThan(0.0), () => {
-    const angle = wetWindDirection.mul(6.28318530718);
+    const angle = wetWindDirection.mul(WETNESS_CONFIG.turnsToRadians);
     const c = cos(angle);
     const s = sin(angle);
-    const baseFlow = normalize(vec2(-1.0, 0.2));
+    const baseFlow = normalize(vec2(...rippleCfg.baseFlow));
     // GLSL mat2(c, s, -s, c) * v -> (c*vx - s*vy, s*vx + c*vy)
     const flow = vec2(c.mul(baseFlow.x).sub(s.mul(baseFlow.y)), s.mul(baseFlow.x).add(c.mul(baseFlow.y)));
     const side = cross(vec3(flow, 0.0), sourceFace).negate();
     const across = dot(sourcePosition, side);
     const dry = float(1.0).sub(paintAmount);
-    const phaseBase = dot(sourcePosition.xy, flow).sub(dry.mul(dry).mul(80.0));
+    const phaseBase = dot(sourcePosition.xy, flow).sub(dry.mul(dry).mul(rippleCfg.dryPhaseOffset));
     const phase = vec2(
-      phaseBase.add(across.mul(0.1)).add(sourcePosition.z.mul(8.0)),
-      phaseBase.sub(across.mul(0.1)).add(sourcePosition.z.mul(5.0)),
+      phaseBase.add(across.mul(rippleCfg.acrossPhaseFactor)).add(sourcePosition.z.mul(rippleCfg.coarseZFactor)),
+      phaseBase.sub(across.mul(rippleCfg.acrossPhaseFactor)).add(sourcePosition.z.mul(rippleCfg.fineZFactor)),
     );
-    const coarseUv = vec2(phase.x, across).mul(vec2(0.02, 0.011));
-    const coarseTexel = sampleWaves(coarseUv.add(vec2(materialTime.mul(0.2), 0.0))).xyz;
+    const coarseUv = vec2(phase.x, across).mul(vec2(...rippleCfg.coarseUvScale));
+    const coarseTexel = sampleWaves(coarseUv.add(vec2(materialTime.mul(rippleCfg.coarseTimeSpeed), 0.0))).xyz;
     const coarse = coarseTexel.xy.mul(2.0).sub(1.0);
-    const coarseBlur = wetSat(length(fwidth(coarseUv)).mul(10.0));
-    const fineUv = vec2(phase.y, across).mul(vec2(0.036, 0.0162)).add(coarse.mul(0.05));
-    const fineTexel = sampleWaves(fineUv.add(vec2(materialTime.mul(0.15), 0.0))).xyz;
+    const coarseBlur = wetSat(length(fwidth(coarseUv)).mul(rippleCfg.blurSlope));
+    const fineUv = vec2(phase.y, across).mul(vec2(...rippleCfg.fineUvScale)).add(coarse.mul(rippleCfg.fineWarpFactor));
+    const fineTexel = sampleWaves(fineUv.add(vec2(materialTime.mul(rippleCfg.fineTimeSpeed), 0.0))).xyz;
     const fine = fineTexel.xy.mul(2.0).sub(1.0);
-    const fineBlur = wetSat(length(fwidth(fineUv)).mul(10.0));
-    rippleRoughness.assign(rippleStrength.mul(0.04).mul(coarseBlur.add(fineBlur)).mul(rippling));
+    const fineBlur = wetSat(length(fwidth(fineUv)).mul(rippleCfg.blurSlope));
+    rippleRoughness.assign(rippleStrength.mul(rippleCfg.roughnessScale).mul(coarseBlur.add(fineBlur)).mul(rippling));
     foam.assign(paintAmount.mul(coarseTexel.z.add(fineTexel.z)).mul(up).mul(rippleStrength).mul(rippling));
-    const offset = coarse.mul(vec2(0.1, 0.05)).mul(mix(float(1.0), float(0.3), coarseBlur))
-      .add(fine.mul(vec2(0.052, 0.026)).mul(mix(float(1.0), float(0.3), fineBlur)));
+    const offset = coarse.mul(vec2(...rippleCfg.coarseOffsetScale)).mul(mix(float(1.0), float(rippleCfg.blurAttenuation), coarseBlur))
+      .add(fine.mul(vec2(...rippleCfg.fineOffsetScale)).mul(mix(float(1.0), float(rippleCfg.blurAttenuation), fineBlur)));
     const rippleXY = vec2(dot(flow, offset), dot(side.xy, offset)).mul(paintAmount.mul(rippleStrength)).mul(up.mul(rippling));
     waterNormalSrc.x.addAssign(rippleXY.x);
     waterNormalSrc.y.addAssign(rippleXY.y);
   });
 
   If(rainStrength.greaterThan(0.0), () => {
-    const base = sourcePosition.xy.mul(0.12);
-    const time = materialTime.mul(6.5);
-    const rainSum = tslWetRainLayer(base, wetHeight, puddle, rainStrength, materialTime, 0.9713, -0.2377, 0.2377, 0.9713, 0.6, time)
-      .add(tslWetRainLayer(base, wetHeight, puddle, rainStrength, materialTime, 0.7518, -0.6594, 0.6594, 0.7518, 0.6661, time.add(0.3167)))
-      .add(tslWetRainLayer(base, wetHeight, puddle, rainStrength, materialTime, 0.3624, -0.9320, 0.9320, 0.3624, 0.7322, time.add(0.6334)));
+    const base = sourcePosition.xy.mul(rainCfg.uvScale);
+    const time = materialTime.mul(rainCfg.timeScale);
+    const [layer0, layer1, layer2] = rainCfg.layers;
+    const rainSum = tslWetRainLayer(base, wetHeight, puddle, rainStrength, materialTime, layer0, time)
+      .add(tslWetRainLayer(base, wetHeight, puddle, rainStrength, materialTime, layer1, time.add(layer1.timeOffset)))
+      .add(tslWetRainLayer(base, wetHeight, puddle, rainStrength, materialTime, layer2, time.add(layer2.timeOffset)));
     const impact = rainSum.mul(up.mul(animated));
     waterNormalSrc.x.addAssign(impact.x);
     waterNormalSrc.y.addAssign(impact.y);
@@ -386,9 +486,12 @@ export function tslApplyMapWetness(params: ApplyMapWetnessParams): ApplyMapWetne
 
   If(enabledCond, () => {
     const dryColor = max(outAlbedo, vec3(0.0));
-    const darkenFactor = clamp(pow(dryColor, vec3(0.25)).mul(amount.mul(outRoughness).mul(8.0)), 0.0, 1.0)
-      .mul(wetDarkeningStrength);
-    const darkened = mix(outAlbedo, pow(dryColor, vec3(1.3)).mul(0.8), darkenFactor);
+    const darkenFactor = clamp(
+      pow(dryColor, vec3(darkeningCfg.colorExponent)).mul(amount.mul(outRoughness).mul(darkeningCfg.roughnessScale)),
+      0.0,
+      1.0,
+    ).mul(wetDarkeningStrength);
+    const darkened = mix(outAlbedo, pow(dryColor, vec3(darkeningCfg.darkenExponent)).mul(darkeningCfg.darkenScale), darkenFactor);
     const smoothAmount = float(0.0).toVar();
     if (newBlending) {
       outAlbedo.assign(mix(darkened.mul(mix(float(1.0), outAo, puddle)), wetSediment.rgb, sediment));
@@ -396,7 +499,7 @@ export function tslApplyMapWetness(params: ApplyMapWetnessParams): ApplyMapWetne
       smoothAmount.assign(max(puddle, float(1.0).sub(outRoughness.mul(outRoughness)).mul(amount)));
     } else {
       const pooled = darkened
-        .mul(mix(float(1.0), float(0.5), wetSat(puddle.mul(1.5))))
+        .mul(mix(float(1.0), float(0.5), wetSat(puddle.mul(darkeningCfg.legacyPoolScale))))
         .mul(mix(float(1.0), outAo, edge))
         .mul(mix(float(1.0), float(1.0).sub(depth), sediment));
       const maskedSediment = sediment.mul(edge);
@@ -405,12 +508,12 @@ export function tslApplyMapWetness(params: ApplyMapWetnessParams): ApplyMapWetne
       smoothAmount.assign(amount);
       sediment.assign(maskedSediment);
     }
-    outAlbedo.assign(outAlbedo.mul(float(1.0).add(sparkle)).add(sparkle.mul(0.1)));
+    outAlbedo.assign(outAlbedo.mul(float(1.0).add(sparkle)).add(sparkle.mul(darkeningCfg.sparkleAddScale)));
     outRoughness.assign(wetSat(mix(outRoughness, wetPuddle.w, smoothAmount).add(rippleRoughness).add(aliasing)));
-    outReflectance.assign(mix(outReflectance, float(0.035), amount));
+    outReflectance.assign(mix(outReflectance, float(puddleCfg.reflectance), amount));
     outAmbientNormal.assign(normalize(mix(outNormal, waterNormal, sediment)));
     outNormal.assign(wetNormal);
-    const scatterBase = puddle.mul(float(0.2).add(foam.mul(foam).mul(foam).mul(0.15)));
+    const scatterBase = puddle.mul(float(puddleCfg.scatterBase).add(foam.mul(foam).mul(foam).mul(puddleCfg.scatterFoamScale)));
     outScattering.assign(newBlending ? scatterBase : scatterBase.mul(wetPuddle.y));
     outAmount.assign(amount);
   });
@@ -437,14 +540,15 @@ export function tslPuddleDiffuse(
   light: Node<'vec3'>,
   scattering: Node<'float'>,
 ): Node<'float'> {
+  const pd = WETNESS_CONFIG.puddleDiffuse;
   const diffuse = max(dot(ambientNormal, light), float(0.0));
   const noL = dot(wetNormal, light);
   const amount = clamp(scattering, 0.0, 1.0);
   const grazing = float(1.0).sub(clamp(noL, 0.0, 1.0));
   const rim = grazing.mul(grazing);
-  const transmission = clamp(mix(dot(mix(ambientNormal, wetNormal, float(10.0)), light), float(1.0), amount), 0.0, 1.0);
+  const transmission = clamp(mix(dot(mix(ambientNormal, wetNormal, float(pd.normalMixFactor)), light), float(1.0), amount), 0.0, 1.0);
   const water = float(0.5).add(diffuse.mul(0.5)).add(rim.mul(rim))
-    .mul(clamp(noL.add(0.2).mul(4.0), 0.0, 1.0))
+    .mul(clamp(noL.add(pd.wrapBias).mul(pd.wrapSlope), 0.0, 1.0))
     .mul(transmission);
   return select(scattering.greaterThan(0.0), mix(diffuse, water, amount), diffuse);
 }
@@ -464,7 +568,8 @@ export function tslOldBorder(
   mask: Node<'float'>,
   tint: Node<'float'>,
 ): Node<'vec2'> {
-  const transition = tslBorderPaint(paint, 10.0);
+  const { legacyPaintScale, overlapEpsilon } = WETNESS_CONFIG.border;
+  const transition = tslBorderPaint(paint, legacyPaintScale);
   const lower = below.x.mul(below.y.add(shape.z)).add(below.z);
   const upper = above.x.mul(above.y.sub(shape.z)).add(above.z).sub(shape.z);
   const upperGrown = upper.add(shape.y.add(shape.w).mul(transition));
@@ -472,8 +577,8 @@ export function tslOldBorder(
   const width = softness.add(shape.z);
   const upperOverlap = max(vec2(lower, upperGrown).sub(max(lower, upperGrown)).add(width), vec2(0.0));
   const lowerOverlap = max(vec2(lowerGrown, upper).sub(max(lowerGrown, upper)).add(width), vec2(0.0));
-  const amount = upperOverlap.y.div(upperOverlap.x.add(upperOverlap.y).add(0.001))
-    .mul(lowerOverlap.x.add(0.001).div(lowerOverlap.x.add(lowerOverlap.y).add(0.001)));
+  const amount = upperOverlap.y.div(upperOverlap.x.add(upperOverlap.y).add(overlapEpsilon))
+    .mul(lowerOverlap.x.add(overlapEpsilon).div(lowerOverlap.x.add(lowerOverlap.y).add(overlapEpsilon)));
   const scaled = clamp(layer.xy.mul(mask).mul(2.0), 0.0, 1.0).mul(mix(float(1.0), tint, layer.z)).mul(amount);
   return select(layer.w.equal(0.0), vec2(0.0), scaled);
 }
@@ -490,15 +595,16 @@ export function tslNewBorder(
   mask: Node<'float'>,
   tint: Node<'float'>,
 ): Node<'vec2'> {
-  const transition = tslBorderPaint(paint, 5.0);
+  const { newPaintScale, widthAttenuation, newTransitionMax } = WETNESS_CONFIG.border;
+  const transition = tslBorderPaint(paint, newPaintScale);
   const spread = shape.y.mul(float(0.5).add(heightScale.mul(0.5))).mul(transition);
   const width = softness.add(shape.z);
   const band = float(1.0)
     .sub(smoothstep(spread.sub(width), spread.add(width), abs(difference.add(shape.w))))
-    .mul(float(1.0).sub(clamp(width.div(max(shape.y, float(1e-5))).mul(0.01), 0.0, 1.0)));
+    .mul(float(1.0).sub(clamp(width.div(max(shape.y, float(1e-5))).mul(widthAttenuation), 0.0, 1.0)));
   const layerAmount = clamp(layer.xy.mul(mask).mul(2.0), 0.0, 1.0);
   const amount = band
-    .mul(clamp(transition.mul(mix(float(4.0), float(1.0), clamp(width.mul(0.5), 0.0, 1.0))), 0.0, 1.0))
+    .mul(clamp(transition.mul(mix(float(newTransitionMax), float(1.0), clamp(width.mul(0.5), 0.0, 1.0))), 0.0, 1.0))
     .mul(mix(layerAmount.x, layerAmount.y, weight))
     .mul(mix(float(1.0), tint, layer.z));
   return select(shape.y.lessThanEqual(0.0), vec2(0.0), vec2(amount));

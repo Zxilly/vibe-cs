@@ -19,6 +19,37 @@ import { tslMapFogTransfer, type MapFogUniforms } from './mapAtmosphereShader';
 import { createTexture } from './mapSceneTextures';
 import { sourcePoint, type Point3 } from './sceneMath';
 
+const SKY_EFFECT_CONFIG = {
+  turnsToRadians: 6.2831854820251465,
+  unitMaskEncoding: 'r8',
+  unitMaskMaxBytes: 16,
+  whiteByte: 255,
+  srgbThreshold: 0.04045,
+  srgbSlope: 12.92,
+  srgbOffset: 0.055,
+  srgbScale: 1.055,
+  srgbExponent: 2.4,
+  epsilon: 1e-6,
+  userDataKey: 'skyEffect',
+} as const;
+
+const SKY_TEXTURE_ROLE = {
+  color: 'color',
+  mask: 'mask',
+} as const;
+
+const SKY_BLEND_MODE = {
+  translucent: 'translucent',
+  additive: 'additive',
+} as const;
+
+const SKY_ATTRIBUTE = {
+  position: 'position',
+  normal: 'normal',
+  uv: 'uv',
+  effectTint: 'effectTint',
+} as const;
+
 const PLACEHOLDER_SKY_DEPTH = new DepthTexture(1, 1);
 
 function mat4Col(matrix: Node<'mat4'>, index: number): Node<'vec4'> {
@@ -44,7 +75,7 @@ export function tslSkyBackdropRadiance(
     sourceDir.z,
   );
   const ray = normalize(rotated);
-  const angle = sky.skyBackdrop.x.mul(6.2831854820251465);
+  const angle = sky.skyBackdrop.x.mul(SKY_EFFECT_CONFIG.turnsToRadians);
   const s = sin(angle);
   const c = cos(angle);
   const lookup = normalize(vec3(
@@ -83,7 +114,7 @@ export interface SkyEffectLayer {
     readonly fade: Fade;
     readonly fadeDistance: number;
     readonly fogEnabled: boolean;
-    readonly blend: 'translucent' | 'additive';
+    readonly blend: (typeof SKY_BLEND_MODE)[keyof typeof SKY_BLEND_MODE];
     readonly twoSided: boolean;
     readonly flipBackfaceNormals: boolean;
     readonly depthTest: boolean;
@@ -95,7 +126,7 @@ export interface SkyEffectsBundle {
   readonly layers: readonly SkyEffectLayer[];
 }
 
-type TextureRole = 'color' | 'mask';
+type TextureRole = (typeof SKY_TEXTURE_ROLE)[keyof typeof SKY_TEXTURE_ROLE];
 type SkyTexture = { readonly texture: Texture; readonly node: TextureNode; readonly unitMask: boolean };
 
 export interface SkyEffectsOptions {
@@ -149,15 +180,19 @@ export interface SkyEffectLayerMeta {
   };
 }
 
-const WRAP = { repeat: RepeatWrapping, mirror: MirroredRepeatWrapping, clamp: ClampToEdgeWrapping };
+const WRAP = {
+  repeat: RepeatWrapping,
+  mirror: MirroredRepeatWrapping,
+  clamp: ClampToEdgeWrapping,
+} as const satisfies Record<Address, number>;
 
 function geometryFor(layer: SkyEffectLayer): BufferGeometry {
   return new BufferGeometry()
     .setIndex(layer.triangles.flat())
-    .setAttribute('position', new Float32BufferAttribute(layer.positions.flatMap(sourcePoint), 3))
-    .setAttribute('normal', new Float32BufferAttribute(layer.normals.flatMap(sourcePoint), 3))
-    .setAttribute('uv', new Float32BufferAttribute(layer.uvs.flat(), 2))
-    .setAttribute('effectTint', new BufferAttribute(new Uint8Array(layer.tints.flat()), 4, true));
+    .setAttribute(SKY_ATTRIBUTE.position, new Float32BufferAttribute(layer.positions.flatMap(sourcePoint), 3))
+    .setAttribute(SKY_ATTRIBUTE.normal, new Float32BufferAttribute(layer.normals.flatMap(sourcePoint), 3))
+    .setAttribute(SKY_ATTRIBUTE.uv, new Float32BufferAttribute(layer.uvs.flat(), 2))
+    .setAttribute(SKY_ATTRIBUTE.effectTint, new BufferAttribute(new Uint8Array(layer.tints.flat()), 4, true));
 }
 
 /** Add root to the 3D sky scene and render with its camera into the linear HDR target. */
@@ -232,16 +267,17 @@ export class SkyEffectsRenderer {
     const existing = this.textures.get(key);
     if (existing) return existing;
     const source = path === null ? null : load(path, role);
+    const { whiteByte, unitMaskEncoding, unitMaskMaxBytes } = SKY_EFFECT_CONFIG;
     const tex = source === null
-      ? new DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1)
-      : createTexture(source, role === 'color');
+      ? new DataTexture(new Uint8Array([whiteByte, whiteByte, whiteByte, whiteByte]), 1, 1)
+      : createTexture(source, role === SKY_TEXTURE_ROLE.color);
     tex.wrapS = WRAP[address[0]];
     tex.wrapT = WRAP[address[1]];
     tex.needsUpdate = true;
     // Source's default mask is a single white r8 block. Missing masks also
     // contribute one. Drop those texture taps when building the TSL graph.
-    const unitMask = source === null || (source.encoding === 'r8' && source.mips.every(
-      ({ data }) => data.length <= 16 && data.every((value) => value === 255),
+    const unitMask = source === null || (source.encoding === unitMaskEncoding && source.mips.every(
+      ({ data }) => data.length <= unitMaskMaxBytes && data.every((value) => value === whiteByte),
     ));
     const entry: SkyTexture = { texture: tex, node: texture(tex), unitMask };
     this.textures.set(key, entry);
@@ -251,12 +287,12 @@ export class SkyEffectsRenderer {
   private addLayer(layer: SkyEffectLayer, options: SkyEffectsOptions): void {
     const p = layer.params;
     const loadTex = (path: string | null, role: TextureRole) => this.texture(path, role, p.address, options.texture);
-    const colorTexture = loadTex(p.colorTexture, 'color');
-    const mask1 = loadTex(p.masks[0].texture, 'mask');
-    const mask2 = loadTex(p.masks[1].texture, 'mask');
-    const mask3 = loadTex(p.masks[2].texture, 'mask');
-    const tintMask = loadTex(p.tintMask, 'mask');
-    const additive = p.blend === 'additive';
+    const colorTexture = loadTex(p.colorTexture, SKY_TEXTURE_ROLE.color);
+    const mask1 = loadTex(p.masks[0].texture, SKY_TEXTURE_ROLE.mask);
+    const mask2 = loadTex(p.masks[1].texture, SKY_TEXTURE_ROLE.mask);
+    const mask3 = loadTex(p.masks[2].texture, SKY_TEXTURE_ROLE.mask);
+    const tintMask = loadTex(p.tintMask, SKY_TEXTURE_ROLE.mask);
+    const additive = p.blend === SKY_BLEND_MODE.additive;
     const useFog = p.fogEnabled && options.fog !== undefined;
     const useDepthFeather = p.depthFeather !== null;
     const useFeatherFalloff = p.depthFeather !== null && p.depthFeather.falloff !== 1;
@@ -305,11 +341,11 @@ export class SkyEffectsRenderer {
       const worldPos = modelWorldMatrix.mul(vec4(positionLocal, 1.0)).xyz;
       vSkyPos.assign(worldPos);
       vSkyNormal.assign(modelWorldMatrix.mul(vec4(normalLocal, 0.0)).xyz);
-      const rawTint = attribute('effectTint', 'vec4');
+      const rawTint = attribute(SKY_ATTRIBUTE.effectTint, 'vec4');
       const rgb = rawTint.rgb;
-      const high = pow(max(rgb.add(0.055).div(1.055), vec3(0.0)), vec3(2.4));
-      const low = rgb.div(12.92);
-      const linearRgb = mix(high, low, rgb.lessThanEqual(0.04045).toVec3());
+      const high = pow(max(rgb.add(SKY_EFFECT_CONFIG.srgbOffset).div(SKY_EFFECT_CONFIG.srgbScale), vec3(0.0)), vec3(SKY_EFFECT_CONFIG.srgbExponent));
+      const low = rgb.div(SKY_EFFECT_CONFIG.srgbSlope);
+      const linearRgb = mix(high, low, rgb.lessThanEqual(SKY_EFFECT_CONFIG.srgbThreshold).toVec3());
       vPlacementTint.assign(vec4(linearRgb, rawTint.a));
       const clip = cameraProjectionMatrix.mul(cameraViewMatrix.mul(vec4(worldPos, 1.0)));
       vClipZW.assign(vec2(clip.z, clip.w));
@@ -348,7 +384,7 @@ export class SkyEffectsRenderer {
       const angle = clamp(pow(nDotV, fresnelExponent).mul(fresnel.z), 0.0, 1.0);
 
       const fadeBase = useDistanceFade
-        ? max(float(0.0), mix(distanceFade.x, distanceFade.y, clamp(length(viewRay).div(max(float(Math.abs(p.fadeDistance)), float(1e-6))), 0.0, 1.0)))
+        ? max(float(0.0), mix(distanceFade.x, distanceFade.y, clamp(length(viewRay).div(max(float(Math.abs(p.fadeDistance)), float(SKY_EFFECT_CONFIG.epsilon))), 0.0, 1.0)))
         : max(float(0.0), distanceFade.y);
       const fade = useDistanceFalloff ? pow(fadeBase, distanceFade.z) : fadeBase;
 
@@ -371,11 +407,11 @@ export class SkyEffectsRenderer {
           );
           const unproject = (d: Node<'float'>): Node<'vec3'> => {
             const pt = this.inverseProjection.mul(vec4(ndc, d, 1.0));
-            return pt.xyz.div(max(abs(pt.w), float(1e-6)));
+            return pt.xyz.div(max(abs(pt.w), float(SKY_EFFECT_CONFIG.epsilon)));
           };
-          const fragZ = vClipZW.x.div(max(vClipZW.y, float(1e-6)));
+          const fragZ = vClipZW.x.div(max(vClipZW.y, float(SKY_EFFECT_CONFIG.epsilon)));
           const separation = distance(unproject(sceneDepth), unproject(fragZ));
-          const factor = clamp(separation.div(max(depthFeatherUniform.x, float(1e-6))), 0.0, 1.0);
+          const factor = clamp(separation.div(max(depthFeatherUniform.x, float(SKY_EFFECT_CONFIG.epsilon))), 0.0, 1.0);
           featherFactor.assign(useFeatherFalloff ? pow(factor, depthFeatherUniform.y) : factor);
         });
         alpha.mulAssign(featherFactor);
@@ -434,7 +470,7 @@ export class SkyEffectsRenderer {
         tintMask: !tintMask.unitMask,
       },
     };
-    material.userData['skyEffect'] = meta;
+    material.userData[SKY_EFFECT_CONFIG.userDataKey] = meta;
 
     const mesh = new Mesh(geometryFor(layer), material);
     mesh.name = layer.material;

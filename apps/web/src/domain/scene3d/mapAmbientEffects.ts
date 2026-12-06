@@ -10,7 +10,7 @@ import {
   smoothstep, sqrt, texture, uniform, varying, varyingProperty, vec2, vec3, vec4,
 } from 'three/tsl';
 import {
-  MeshBasicNodeMaterial, type Node, type TextureNode, type UniformNode, type WebGPURenderer,
+  MeshBasicNodeMaterial, type Node, type TextureNode, type UniformNode,
 } from 'three/webgpu';
 
 import type { MapScene } from '../../data/mapSceneBinary';
@@ -26,7 +26,16 @@ function mat4Col(matrix: Node<'mat4'>, index: number): Node<'vec4'> {
   return (matrix as unknown as { element(i: number): Node<'vec4'> }).element(index);
 }
 
-export type MapParticleKind = 'rain' | 'waterfall' | 'steam' | 'dust_motes' | 'dust_fog' | 'paper_devil' | 'other';
+export const MAP_PARTICLE_KIND = {
+  rain: 'rain',
+  waterfall: 'waterfall',
+  steam: 'steam',
+  dust_motes: 'dust_motes',
+  dust_fog: 'dust_fog',
+  paper_devil: 'paper_devil',
+  other: 'other',
+} as const;
+export type MapParticleKind = (typeof MAP_PARTICLE_KIND)[keyof typeof MAP_PARTICLE_KIND];
 
 /** Decoded VENTS and VPCF fields. Spatial fields are in Source coordinates. */
 export interface MapParticleEmitter {
@@ -80,21 +89,134 @@ export interface EffectLighting {
 // different scene branches. Their bindings are scoped to that map/scene.
 export const effectLighting = new WeakMap<object, EffectLighting>();
 
+const AMBIENT_ATTRIBUTE = {
+  position: 'position',
+  span: 'span',
+  curve: 'curve',
+  cable: 'cable',
+  cableColor: 'cableColor',
+  cableNormal: 'cableNormal',
+  cableParameters: 'cableParameters',
+  sourceMode: 'sourceMode',
+  speedLife: 'speedLife',
+  gravityBounds: 'gravityBounds',
+  shapeSeed: 'shapeSeed',
+  appearance: 'appearance',
+  tint: 'tint',
+  timingMask: 'timingMask',
+  controlPoint: 'controlPoint',
+  visibility: 'visibility',
+  emissionNoise: 'emissionNoise',
+  additive: 'additive',
+} as const;
+
+const AMBIENT_USER_DATA_KEY = {
+  rope: 'ambientRope',
+  particles: 'ambientParticles',
+} as const;
+
+const SPAWN_SHAPE = {
+  box: 'box',
+  sphere: 'sphere',
+  ring: 'ring',
+  snapshot: 'snapshot',
+} as const;
+
+const ROPE_CONFIG = {
+  wireRadiusRange: [0.35, 0.65] as const,
+  wireHalfPixels: 0.65,
+  wireCalibreScale: 0.85,
+  cableMaterialTag: '#cables=',
+  placeholderCableMaterial: 'materials/cable/csgo_placeholder_cable.vmat',
+  placeholderGreyByte: 129,
+  neutralNormalByte: 128,
+  channelCount: 9,
+  defaultReflectance: 0.04,
+  minHorizontalSpan: 0.01,
+  minLength: 0.001,
+  maxSlack: 3,
+  slackArcFactor: 0.014,
+  catenaryHighBound: 8,
+  catenaryIterations: 24,
+  minSubdivisions: 1,
+  maxSubdivisions: 64,
+  maxSway: 8,
+  swayLengthFactor: 0.018,
+  windSwayScale: 0.025,
+  maxWindGust: 2.0,
+  swayBase: 0.60,
+  swayOscAmp: 0.40,
+  swayOscFreq: 1.52,
+  coverageDiscardThreshold: 0.002,
+  roughnessDerivativePower: 0.333,
+  smithRoughnessScale: 0.125,
+  fresnelExponent: 5.0,
+} as const;
+
+const WIND_CONFIG = {
+  minPeriod: 0.01,
+  baseOscFreq: 0.49,
+  gustSeedStep: 2.39996,
+} as const;
+
+const PARTICLE_CONFIG = {
+  vpcfMarker: '#vpcf1=',
+  maskEdge: 16,
+  maskHexLength: 256,
+  maxMaskLayers: 255,
+  maskNibbleToByte: 17,
+  maxControlPoints: 64,
+  renderOrder: 27,
+  rootName: 'Map ambient effects',
+  rainVolumeNames: ['rain_volume.vpcf', 'rain_volume.vpcf_c'] as const,
+  rainVolumeInitial: 64,
+  rainVolumeLife: [0.25, 0.5] as const,
+  dragMultiplier: 8,
+  minLife: 0.06,
+  minRadius: 0.035,
+  rainDensityGainCap: 3,
+  sandDensityGainCap: 1.7,
+  rainAlphaThreshold: 0.02,
+  minActiveFraction: 0.005,
+  noiseSeedStride: 4096,
+  envelopeBasePadding: 20,
+  envelopeRadiusScale: 1.65,
+  envelopeWindScale: 0.4,
+  seedJitter: 0.85,
+  hashScale: 127.1,
+  hashMultiplier: 43758.5453,
+  birthHashSpread: 993.0,
+  minOpacity: 0.0002,
+  nearClipZ: -0.02,
+  fadeInStreak: 0.04,
+  fadeInDefault: 0.17,
+  fadeOutCloud: 0.32,
+  fadeOutDefault: 0.64,
+  distFadeStartRatio: 0.72,
+  screenRadiusSpray: 0.16,
+  screenRadiusFoamSand: 0.18,
+  screenRadiusDefault: 0.24,
+} as const;
+
+const MASK_HEX_PATTERN = /^[0-9a-f]{256}$/;
 const toRadians = Math.PI / 180;
 const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
-const WIRE_RADIUS = [0.35, 0.65] as const;
-const WIRE_HALF_PIXELS = 0.65;
-const CABLE_MATERIAL_TAG = '#cables=';
 
 /** Color/AO/normal values for the cable shader, in texture channel order. */
 function cableMaterial(path: string | null) {
-  const [name, data] = (path ?? '').split(CABLE_MATERIAL_TAG, 2);
-  const wire = name === 'materials/cable/csgo_placeholder_cable.vmat';
+  const {
+    cableMaterialTag, placeholderCableMaterial, placeholderGreyByte,
+    neutralNormalByte, channelCount, defaultReflectance,
+  } = ROPE_CONFIG;
+  const [name, data] = (path ?? '').split(cableMaterialTag, 2);
+  const wire = name === placeholderCableMaterial;
   const channels = data?.split(',').map(Number);
   // The placeholder's color VTEX is a constant grey with zero metalness.
-  const grey = wire ? 129 / 255 : 1;
-  const [r, g, b, metalness, nx, ny, roughness, reflectance, ao] = channels?.length === 9 && channels.every(Number.isFinite)
-    ? channels : [grey, grey, grey, 0, 128 / 255, 128 / 255, wire ? 1 : 0.5, 0.04, 1];
+  const grey = wire ? placeholderGreyByte / 255 : 1;
+  const neutralNormal = neutralNormalByte / 255;
+  const [r, g, b, metalness, nx, ny, roughness, reflectance, ao] = channels?.length === channelCount && channels.every(Number.isFinite)
+    ? channels
+    : [grey, grey, grey, 0, neutralNormal, neutralNormal, wire ? 1 : 0.5, defaultReflectance, 1];
   return {
     wire, metalness: metalness!, ao: ao!,
     color: new Color(r!, g!, b!).convertSRGBToLinear(),
@@ -104,15 +226,16 @@ function cableMaterial(path: string | null) {
 
 /** Fit a catenary to a span in Three coordinates using its arc length. */
 export function ropeCatenary(horizontal: number, rise: number, slack: number) {
-  if (horizontal < 0.01 || slack <= 0) return { q: 0, offset: 0, scale: 0 };
+  const { minHorizontalSpan, maxSlack, slackArcFactor, catenaryHighBound, catenaryIterations } = ROPE_CONFIG;
+  if (horizontal < minHorizontalSpan || slack <= 0) return { q: 0, offset: 0, scale: 0 };
   const chord = Math.hypot(horizontal, rise);
   // The authored slack is a spring parameter. Map it to added arc length for
   // an analytic cable. Limit excess length on near-vertical drops.
-  const arc = chord + horizontal * Math.min(slack, 3) * 0.014;
+  const arc = chord + horizontal * Math.min(slack, maxSlack) * slackArcFactor;
   const ratio = Math.sqrt((arc - rise) * (arc + rise)) / horizontal;
   let low = 0;
-  let high = 8;
-  for (let step = 0; step < 24; step++) {
+  let high: number = catenaryHighBound;
+  for (let step = 0; step < catenaryIterations; step++) {
     const q = (low + high) * 0.5;
     if (Math.sinh(q) / q < ratio) low = q;
     else high = q;
@@ -124,14 +247,15 @@ export function ropeCatenary(horizontal: number, rise: number, slack: number) {
 /** Evaluate gusts directly from replay time. Adjacent gusts alternate delays. */
 export function sampleMapWind(wind: MapWind | null, seconds: number): number {
   if (wind === null) return 0;
+  const { minPeriod, baseOscFreq, gustSeedStep } = WIND_CONFIG;
   const [short, long] = wind.gust_interval;
   const duration = wind.gust_duration;
-  const period = Math.max(0.01, short + long + 2 * duration);
+  const period = Math.max(minPeriod, short + long + 2 * duration);
   const phase = seconds - Math.floor(seconds / period) * period;
   const gustTime = phase < short + duration ? phase - short : phase - short - duration - long;
-  const base = lerp(wind.min_speed, wind.max_speed, 0.5 + 0.5 * Math.sin(seconds * 0.49));
+  const base = lerp(wind.min_speed, wind.max_speed, 0.5 + 0.5 * Math.sin(seconds * baseOscFreq));
   if (duration <= 0 || gustTime <= 0 || gustTime >= duration) return base;
-  const peak = lerp(wind.gust_speed[0], wind.gust_speed[1], 0.5 + 0.5 * Math.sin(Math.floor(seconds / period) * 2.39996));
+  const peak = lerp(wind.gust_speed[0], wind.gust_speed[1], 0.5 + 0.5 * Math.sin(Math.floor(seconds / period) * gustSeedStep));
   return lerp(base, peak, Math.sin(Math.PI * gustTime / duration) ** 2);
 }
 
@@ -162,12 +286,12 @@ function createRopeMaterial(
   });
 
   material.vertexNode = Fn(() => {
-    const span = attribute('span', 'vec3');
-    const curve = attribute('curve', 'vec4');
-    const cable = attribute('cable', 'vec4');
-    const cableColor = attribute('cableColor', 'vec4');
-    const cableNormal = attribute('cableNormal', 'vec4');
-    const cableParameters = attribute('cableParameters', 'vec2');
+    const span = attribute(AMBIENT_ATTRIBUTE.span, 'vec3');
+    const curve = attribute(AMBIENT_ATTRIBUTE.curve, 'vec4');
+    const cable = attribute(AMBIENT_ATTRIBUTE.cable, 'vec4');
+    const cableColor = attribute(AMBIENT_ATTRIBUTE.cableColor, 'vec4');
+    const cableNormal = attribute(AMBIENT_ATTRIBUTE.cableNormal, 'vec4');
+    const cableParameters = attribute(AMBIENT_ATTRIBUTE.cableParameters, 'vec2');
 
     const t = curve.x;
     const q = curve.y;
@@ -183,12 +307,14 @@ function createRopeMaterial(
     });
 
     const across = select(
-      horizontal.greaterThan(0.001),
-      vec3(span.z.negate(), 0.0, span.x).div(max(horizontal, float(0.001))),
+      horizontal.greaterThan(ROPE_CONFIG.minLength),
+      vec3(span.z.negate(), 0.0, span.x).div(max(horizontal, float(ROPE_CONFIG.minLength))),
       vec3(1.0, 0.0, 0.0),
     );
-    const gust = dot(across, sharedUniforms.windDirection).mul(cable.z).mul(clamp(sharedUniforms.windSpeed.mul(0.025), 0.0, 2.0));
-    const sway = gust.mul(float(0.60).add(sin(sharedUniforms.seconds.mul(1.52).add(cable.w)).mul(0.40)));
+    const gust = dot(across, sharedUniforms.windDirection)
+      .mul(cable.z)
+      .mul(clamp(sharedUniforms.windSpeed.mul(ROPE_CONFIG.windSwayScale), 0.0, ROPE_CONFIG.maxWindGust));
+    const sway = gust.mul(float(ROPE_CONFIG.swayBase).add(sin(sharedUniforms.seconds.mul(ROPE_CONFIG.swayOscFreq).add(cable.w)).mul(ROPE_CONFIG.swayOscAmp)));
     p.addAssign(across.mul(sway.mul(4.0).mul(t).mul(float(1.0).sub(t))));
     tangent.addAssign(across.mul(sway.mul(4.0).mul(float(1.0).sub(t.mul(2.0)))));
 
@@ -207,8 +333,8 @@ function createRopeMaterial(
     const crossView = normalize(cross(mvAlong, normalize(view.xyz)));
     const halfWidth = length(vec2(dot(crossView, mvSide).mul(cable.x), dot(crossView, mvUp).mul(cable.y)));
     const rawRadiusPx = halfWidth.mul(mat4Col(cameraProjectionMatrix, 1).y).mul(0.5).mul(viewportSize.y).div(max(centre.w, float(0.01)));
-    const radiusPx = select(cableParameters.y.greaterThan(0.5), min(rawRadiusPx, float(WIRE_HALF_PIXELS)), rawRadiusPx);
-    const outer = radiusPx.add(0.65);
+    const radiusPx = select(cableParameters.y.greaterThan(0.5), min(rawRadiusPx, float(ROPE_CONFIG.wireHalfPixels)), rawRadiusPx);
+    const outer = radiusPx.add(ROPE_CONFIG.wireHalfPixels);
     const edgeSign = select(cable.x.lessThan(0.0), float(-1.0), float(1.0));
     const ribbon = vec2(edgeSign.mul(outer), radiusPx);
 
@@ -230,7 +356,7 @@ function createRopeMaterial(
     const x = vRibbon.x;
     const radius = vRibbon.y;
     const coverage = clamp(radius.sub(x).add(0.5), 0.0, 1.0).sub(clamp(radius.negate().sub(x).add(0.5), 0.0, 1.0));
-    If(coverage.lessThan(0.002), () => {
+    If(coverage.lessThan(ROPE_CONFIG.coverageDiscardThreshold), () => {
       Discard();
     });
 
@@ -251,7 +377,7 @@ function createRopeMaterial(
     const f0 = mix(vec3(vMaterialNormal.w), vLitColor.rgb, vLitColor.a);
     const dx = dFdx(front);
     const dy = dFdy(front);
-    const roughness = max(vMaterialNormal.z, pow(clamp(max(dot(dx, dx), dot(dy, dy)), 0.0, 1.0), float(0.333)));
+    const roughness = max(vMaterialNormal.z, pow(clamp(max(dot(dx, dx), dot(dy, dy)), 0.0, 1.0), float(ROPE_CONFIG.roughnessDerivativePower)));
     const probe = tslEvaluateDirectionalActorProbe(vWorldCenter, n, probes);
     const nl = max(dot(n, sunDirection), float(0.0));
     const direct = sunColor.mul(nl.mul(probe.a));
@@ -262,9 +388,9 @@ function createRopeMaterial(
       const nh = dot(n, h);
       const r2 = roughness.mul(roughness);
       const d = r2.div(max(float(1e-6), nh.mul(nh).mul(r2.mul(r2).sub(1.0)).add(1.0)));
-      const k = roughness.add(1.0).mul(roughness.add(1.0)).mul(0.125);
+      const k = roughness.add(1.0).mul(roughness.add(1.0)).mul(ROPE_CONFIG.smithRoughnessScale);
       const lh = max(float(0.0), dot(sunDirection, h));
-      const fresnel = f0.add(vec3(1.0).sub(f0).mul(pow(max(float(1e-6), float(1.0).sub(lh)), float(5.0))));
+      const fresnel = f0.add(vec3(1.0).sub(f0).mul(pow(max(float(1e-6), float(1.0).sub(lh)), float(ROPE_CONFIG.fresnelExponent))));
       const denom = mix(nl, float(1.0), k).mul(mix(max(dot(n, v), float(0.0)), float(1.0), k)).mul(4.0);
       specular.assign(direct.mul(fresnel).mul(d.mul(d)).div(max(denom, float(1e-6))));
     });
@@ -273,7 +399,7 @@ function createRopeMaterial(
     return vec4(diffuse.add(specular), coverage);
   })();
 
-  material.userData['ambientRope'] = {
+  material.userData[AMBIENT_USER_DATA_KEY.rope] = {
     seconds: sharedUniforms.seconds,
     windSpeed: sharedUniforms.windSpeed,
     windDirection: sharedUniforms.windDirection,
@@ -286,6 +412,10 @@ function createRopeMaterial(
 }
 
 function ropeGeometry(ropes: readonly MapRopeSegment[]): BufferGeometry {
+  const {
+    minLength, minSubdivisions, maxSubdivisions, maxSway, swayLengthFactor,
+    wireRadiusRange, wireCalibreScale,
+  } = ROPE_CONFIG;
   const position: number[] = [];
   const span: number[] = [];
   const curve: number[] = [];
@@ -299,15 +429,17 @@ function ropeGeometry(ropes: readonly MapRopeSegment[]): BufferGeometry {
     const to = sourcePoint(rope.end);
     const delta = new Vector3(...to).sub(new Vector3(...from));
     const length = delta.length();
-    if (length < 0.001) continue;
+    if (length < minLength) continue;
     const { q, offset, scale } = ropeCatenary(Math.hypot(delta.x, delta.z), delta.y, rope.slack);
-    const subdivisions = Math.max(1, Math.min(64, rope.subdivisions));
+    const subdivisions = Math.max(minSubdivisions, Math.min(maxSubdivisions, rope.subdivisions));
     const phase = seedOf(`${from.join(',')}/${to.join(',')}`) * TAU;
-    const sway = Math.min(8, length * 0.018) * Math.min(1, rope.slack);
+    const sway = Math.min(maxSway, length * swayLengthFactor) * Math.min(1, rope.slack);
     const radius = rope.width * 0.5;
     const material = cableMaterial(rope.material);
     const { wire } = material;
-    const calibre = (value: number) => wire ? Math.max(WIRE_RADIUS[0], Math.min(WIRE_RADIUS[1], value * 0.85)) : value;
+    const calibre = (value: number) => wire
+      ? Math.max(wireRadiusRange[0], Math.min(wireRadiusRange[1], value * wireCalibreScale))
+      : value;
     const maxRadius = calibre(radius * Math.max(...rope.radius_scales[0], ...rope.radius_scales[1]));
     const base = position.length / 3;
     const tint = new Color().setRGB(...rope.color).convertSRGBToLinear().multiply(material.color);
@@ -344,13 +476,13 @@ function ropeGeometry(ropes: readonly MapRopeSegment[]): BufferGeometry {
       Math.max(from[2], to[2]) + padding));
   }
   const geometry = new BufferGeometry().setIndex(indices)
-    .setAttribute('position', new Float32BufferAttribute(position, 3))
-    .setAttribute('span', new Float32BufferAttribute(span, 3))
-    .setAttribute('curve', new Float32BufferAttribute(curve, 4))
-    .setAttribute('cable', new Float32BufferAttribute(cable, 4))
-    .setAttribute('cableColor', new Float32BufferAttribute(cableColor, 4))
-    .setAttribute('cableNormal', new Float32BufferAttribute(cableNormal, 4))
-    .setAttribute('cableParameters', new Float32BufferAttribute(cableParameters, 2));
+    .setAttribute(AMBIENT_ATTRIBUTE.position, new Float32BufferAttribute(position, 3))
+    .setAttribute(AMBIENT_ATTRIBUTE.span, new Float32BufferAttribute(span, 3))
+    .setAttribute(AMBIENT_ATTRIBUTE.curve, new Float32BufferAttribute(curve, 4))
+    .setAttribute(AMBIENT_ATTRIBUTE.cable, new Float32BufferAttribute(cable, 4))
+    .setAttribute(AMBIENT_ATTRIBUTE.cableColor, new Float32BufferAttribute(cableColor, 4))
+    .setAttribute(AMBIENT_ATTRIBUTE.cableNormal, new Float32BufferAttribute(cableNormal, 4))
+    .setAttribute(AMBIENT_ATTRIBUTE.cableParameters, new Float32BufferAttribute(cableParameters, 2));
   geometry.boundingSphere = bounds.getBoundingSphere(new Sphere());
   return geometry;
 }
@@ -377,9 +509,9 @@ function createParticleMaterial(
   const vVariation = varyingProperty('float', 'vParticleVariation');
   const vMaskLayer = varyingProperty('float', 'vParticleMaskLayer');
   const vBlendAlpha = varyingProperty('float', 'vParticleBlendAlpha');
-  const vMode = varying(attribute('sourceMode', 'vec4').w, 'vParticleMode').setInterpolation('flat');
+  const vMode = varying(attribute(AMBIENT_ATTRIBUTE.sourceMode, 'vec4').w, 'vParticleMode').setInterpolation('flat');
 
-  const hash = (n: Node<'float'>): Node<'float'> => fract(sin(n.mul(127.1)).mul(43758.5453));
+  const hash = (n: Node<'float'>): Node<'float'> => fract(sin(n.mul(PARTICLE_CONFIG.hashScale)).mul(PARTICLE_CONFIG.hashMultiplier));
   const emissionSample = (time: Node<'float'>): Node<'float'> => {
     const x = floor(time);
     const t = fract(time);
@@ -398,17 +530,17 @@ function createParticleMaterial(
   });
 
   material.vertexNode = Fn(() => {
-    const sourceMode = attribute('sourceMode', 'vec4');
-    const speedLife = attribute('speedLife', 'vec4');
-    const gravityBounds = attribute('gravityBounds', 'vec4');
-    const shapeSeed = attribute('shapeSeed', 'vec4');
-    const appearance = attribute('appearance', 'vec4');
-    const tint = attribute('tint', 'vec4');
-    const timingMask = attribute('timingMask', 'vec4');
-    const controlPoint = attribute('controlPoint', 'vec3');
-    const visibility = attribute('visibility', 'vec4');
-    const emissionNoise = attribute('emissionNoise', 'vec4');
-    const additiveAttr = attribute('additive', 'float');
+    const sourceMode = attribute(AMBIENT_ATTRIBUTE.sourceMode, 'vec4');
+    const speedLife = attribute(AMBIENT_ATTRIBUTE.speedLife, 'vec4');
+    const gravityBounds = attribute(AMBIENT_ATTRIBUTE.gravityBounds, 'vec4');
+    const shapeSeed = attribute(AMBIENT_ATTRIBUTE.shapeSeed, 'vec4');
+    const appearance = attribute(AMBIENT_ATTRIBUTE.appearance, 'vec4');
+    const tint = attribute(AMBIENT_ATTRIBUTE.tint, 'vec4');
+    const timingMask = attribute(AMBIENT_ATTRIBUTE.timingMask, 'vec4');
+    const controlPoint = attribute(AMBIENT_ATTRIBUTE.controlPoint, 'vec3');
+    const visibility = attribute(AMBIENT_ATTRIBUTE.visibility, 'vec4');
+    const emissionNoise = attribute(AMBIENT_ATTRIBUTE.emissionNoise, 'vec4');
+    const additiveAttr = attribute(AMBIENT_ATTRIBUTE.additive, 'float');
 
     const outPos = vec4(2.0, 2.0, 2.0, 1.0).toVar();
     vCorner.assign(positionLocal.xy);
@@ -444,7 +576,7 @@ function createParticleMaterial(
         const birth = floor(clock).sub(variation).mul(life).div(activeFraction);
         const noise = emissionSample(birth.add(emissionNoise.w).mul(emissionNoise.z));
         const rate = clamp(mix(emissionNoise.x, emissionNoise.y, noise), 0.0, 1.0);
-        If(hash(floor(clock).add(variation.mul(993.0))).greaterThanEqual(rate), () => {
+        If(hash(floor(clock).add(variation.mul(PARTICLE_CONFIG.birthHashSpread))).greaterThanEqual(rate), () => {
           alive.assign(false);
         });
       });
@@ -500,17 +632,17 @@ function createParticleMaterial(
         view.y.addAssign(mvTravel.y);
         view.z.addAssign(mvTravel.z);
 
-        const fadeIn = smoothstep(float(0.0), select(streak, float(0.04), float(0.17)), phase);
-        const fadeOut = float(1.0).sub(smoothstep(select(cloud, float(0.32), float(0.64)), float(1.0), phase));
-        const distOut = float(1.0).sub(smoothstep(distanceLimit.mul(0.72), distanceLimit, view.z.negate()));
+        const fadeIn = smoothstep(float(0.0), select(streak, float(PARTICLE_CONFIG.fadeInStreak), float(PARTICLE_CONFIG.fadeInDefault)), phase);
+        const fadeOut = float(1.0).sub(smoothstep(select(cloud, float(PARTICLE_CONFIG.fadeOutCloud), float(PARTICLE_CONFIG.fadeOutDefault)), float(1.0), phase));
+        const distOut = float(1.0).sub(smoothstep(distanceLimit.mul(PARTICLE_CONFIG.distFadeStartRatio), distanceLimit, view.z.negate()));
         const opacity = tint.a.mul(distanceFade).mul(fadeIn).mul(fadeOut).mul(distOut);
 
-        If(opacity.greaterThanEqual(0.0002).and(view.z.lessThanEqual(-0.02)), () => {
+        If(opacity.greaterThanEqual(PARTICLE_CONFIG.minOpacity).and(view.z.lessThanEqual(PARTICLE_CONFIG.nearClipZ)), () => {
           If(cloud.or(mode.greaterThanEqual(int(RIPPLE)).and(mode.lessThanEqual(int(SPRAY)))), () => {
             const screenRadius = select(
               mode.equal(int(SPRAY)),
-              float(0.16),
-              select(mode.equal(int(FOAM)).or(mode.equal(int(SAND))), float(0.18), float(0.24)),
+              float(PARTICLE_CONFIG.screenRadiusSpray),
+              select(mode.equal(int(FOAM)).or(mode.equal(int(SAND))), float(PARTICLE_CONFIG.screenRadiusFoamSand), float(PARTICLE_CONFIG.screenRadiusDefault)),
             );
             const projectedLimit = screenRadius.mul(view.z.negate()).div(max(mat4Col(cameraProjectionMatrix, 1).y, float(1e-5)));
             size.mulAssign(min(float(1.0), projectedLimit.div(max(float(0.001), max(size.x, size.y)))));
@@ -598,7 +730,7 @@ function createParticleMaterial(
     return vec4(vRgba.rgb.mul(light.mul(alpha)), alpha.mul(vBlendAlpha));
   })();
 
-  material.userData['ambientParticles'] = {
+  material.userData[AMBIENT_USER_DATA_KEY.particles] = {
     seconds: sharedUniforms.seconds,
     windSpeed: sharedUniforms.windSpeed,
     windDirection: sharedUniforms.windDirection,
@@ -611,10 +743,10 @@ type Range = readonly [number, number];
 type VectorRange = readonly [Point3, Point3];
 type ColorRange = readonly [readonly [number, number, number, number], readonly [number, number, number, number]];
 type Spawn =
-  | { readonly shape: 'box'; readonly bounds: VectorRange }
-  | { readonly shape: 'sphere'; readonly radius: Range; readonly bias: Point3; readonly hemisphere: Point3 }
-  | { readonly shape: 'ring'; readonly radius: Range }
-  | { readonly shape: 'snapshot' };
+  | { readonly shape: typeof SPAWN_SHAPE.box; readonly bounds: VectorRange }
+  | { readonly shape: typeof SPAWN_SHAPE.sphere; readonly radius: Range; readonly bias: Point3; readonly hemisphere: Point3 }
+  | { readonly shape: typeof SPAWN_SHAPE.ring; readonly radius: Range }
+  | { readonly shape: typeof SPAWN_SHAPE.snapshot };
 
 interface SnapshotPoint {
   readonly position: Point3;
@@ -729,13 +861,13 @@ function fallbackLayers(emitter: MapParticleEmitter): ParticleLayer[] {
   else if (/moths?|insects?|firefl|flies/.test(name)) style = 'insect';
   else if (/fog|sand|haze/.test(name)) style = 'sand';
   else if (/smoke/.test(name) || emitter.texture?.includes('/smoke')) style = 'smoke';
-  const spawn = emitter.bounds === null ? null : { shape: 'box', bounds: emitter.bounds } as const;
+  const spawn = emitter.bounds === null ? null : { shape: SPAWN_SHAPE.box, bounds: emitter.bounds } as const;
   const velocity = emitter.velocity === null ? null : [emitter.velocity, emitter.velocity] as const;
   const layer = { style, spawn, velocity };
-  if (name === 'rain_volume.vpcf' || name === 'rain_volume.vpcf_c') {
-    return [{ ...layer, initial: 64, life: [0.25, 0.5] }];
+  if (PARTICLE_CONFIG.rainVolumeNames.some((candidate) => candidate === name)) {
+    return [{ ...layer, initial: PARTICLE_CONFIG.rainVolumeInitial, life: PARTICLE_CONFIG.rainVolumeLife }];
   }
-  return emitter.kind === 'waterfall' ? [{ style: 'foam' }, layer] : [layer];
+  return emitter.kind === MAP_PARTICLE_KIND.waterfall ? [{ style: 'foam' }, layer] : [layer];
 }
 
 function finiteTuple(value: unknown, size: number): boolean {
@@ -747,7 +879,7 @@ function tuplePair(value: unknown, size: number): boolean {
 }
 
 function pointIndex(value: unknown): boolean {
-  return Number.isInteger(value) && Number(value) >= 0 && Number(value) < 64;
+  return Number.isInteger(value) && Number(value) >= 0 && Number(value) < PARTICLE_CONFIG.maxControlPoints;
 }
 
 function validControlScalar(value: ControlScalar): boolean {
@@ -773,15 +905,15 @@ function validParticleLayer(layer: ParticleLayer): boolean {
     || [layer.radiusControl, layer.alphaControl].some((value) => value !== undefined && !validControlScalar(value))
     || (layer.colorScale !== undefined && !finiteTuple(layer.colorScale, 3))) return false;
   const spawn = layer.spawn;
-  if (spawn == null || spawn.shape === 'snapshot') return true;
-  if (spawn.shape === 'box') return tuplePair(spawn.bounds, 3);
-  if (spawn.shape === 'ring') return finiteTuple(spawn.radius, 2);
-  return spawn.shape === 'sphere' && finiteTuple(spawn.radius, 2)
+  if (spawn == null || spawn.shape === SPAWN_SHAPE.snapshot) return true;
+  if (spawn.shape === SPAWN_SHAPE.box) return tuplePair(spawn.bounds, 3);
+  if (spawn.shape === SPAWN_SHAPE.ring) return finiteTuple(spawn.radius, 2);
+  return spawn.shape === SPAWN_SHAPE.sphere && finiteTuple(spawn.radius, 2)
     && finiteTuple(spawn.bias, 3) && finiteTuple(spawn.hemisphere, 3);
 }
 
 function playback(emitter: MapParticleEmitter): ParticlePlayback {
-  const marker = '#vpcf1=';
+  const marker = PARTICLE_CONFIG.vpcfMarker;
   const start = emitter.texture?.indexOf(marker) ?? -1;
   if (start !== -1) {
     try {
@@ -804,17 +936,16 @@ function playback(emitter: MapParticleEmitter): ParticlePlayback {
 }
 
 const zero: Point3 = [0, 0, 0];
-const maskEdge = 16;
 const sample = (range: Range, random: () => number) => lerp(range[0], range[1], random());
 function sampleVector([lo, hi]: VectorRange, random: () => number): Vector3 {
   return new Vector3(lerp(lo[0], hi[0], random()), lerp(lo[1], hi[1], random()), lerp(lo[2], hi[2], random()));
 }
 
 function spawnPoint(spawn: Spawn | null | undefined, extent: Point3, random: () => number) {
-  if (spawn?.shape === 'snapshot') return new Vector3();
-  if (spawn?.shape === 'sphere' || spawn?.shape === 'ring') {
+  if (spawn?.shape === SPAWN_SHAPE.snapshot) return new Vector3();
+  if (spawn?.shape === SPAWN_SHAPE.sphere || spawn?.shape === SPAWN_SHAPE.ring) {
     const angle = TAU * random();
-    if (spawn.shape === 'ring') {
+    if (spawn.shape === SPAWN_SHAPE.ring) {
       const radius = sample(spawn.radius, random);
       return new Vector3(radius * Math.cos(angle), radius * Math.sin(angle), 0);
     }
@@ -832,6 +963,12 @@ function spawnPoint(spawn: Spawn | null | undefined, extent: Point3, random: () 
 }
 
 function particleGeometry(emitters: readonly MapParticleEmitter[], wind: MapWind | null) {
+  const {
+    maskEdge, maxMaskLayers, maskNibbleToByte, dragMultiplier, minLife, minRadius,
+    rainDensityGainCap, sandDensityGainCap, rainAlphaThreshold, minActiveFraction,
+    noiseSeedStride, envelopeBasePadding, envelopeRadiusScale, envelopeWindScale, seedJitter,
+  } = PARTICLE_CONFIG;
+  const maskTexels = maskEdge * maskEdge;
   const sourceMode: number[] = [];
   const speedLife: number[] = [];
   const gravityBounds: number[] = [];
@@ -844,7 +981,7 @@ function particleGeometry(emitters: readonly MapParticleEmitter[], wind: MapWind
   const emissionNoise: number[] = [];
   const additive: number[] = [];
   const maskIds = new Map<string, number>();
-  const masks = Array.from({ length: maskEdge * maskEdge }, () => 255);
+  const masks = Array.from({ length: maskTexels }, () => 255);
   const windLimit = wind === null ? 0 : Math.max(wind.max_speed, wind.gust_speed[1]);
   for (const emitter of emitters) {
     if (!emitter.start_active) continue;
@@ -880,16 +1017,16 @@ function particleGeometry(emitters: readonly MapParticleEmitter[], wind: MapWind
       const mode = particleModes[layer.style];
       const mask = layer.texture == null ? undefined : authoredMasks?.[layer.texture];
       let maskId = 0;
-      if (typeof mask === 'string' && /^[0-9a-f]{256}$/.test(mask)
-        && (maskIds.has(mask) || maskIds.size < 255)) {
-        maskId = maskIds.get(mask) ?? masks.length / (maskEdge * maskEdge);
+      if (typeof mask === 'string' && MASK_HEX_PATTERN.test(mask)
+        && (maskIds.has(mask) || maskIds.size < maxMaskLayers)) {
+        maskId = maskIds.get(mask) ?? masks.length / maskTexels;
         if (!maskIds.has(mask)) {
-          for (const coverage of mask) masks.push(parseInt(coverage, 16) * 17);
+          for (const coverage of mask) masks.push(parseInt(coverage, 16) * maskNibbleToByte);
           maskIds.set(mask, maskId);
         }
       }
       const lives = layer.life ?? profile.life;
-      const points = layer.spawn?.shape === 'snapshot' ? snapshot : undefined;
+      const points = layer.spawn?.shape === SPAWN_SHAPE.snapshot ? snapshot : undefined;
       const noise = layer.noise;
       const rate = noise === undefined ? layer.rate : Math.max(0, noise.output[1]) + (layer.rate ?? 0);
       if (noise !== undefined && rate === 0 && !layer.initial) continue;
@@ -904,7 +1041,7 @@ function particleGeometry(emitters: readonly MapParticleEmitter[], wind: MapWind
       const trail = layer.trail ?? (layer.style === 'spark' && layer.life != null ? [0, 0] : profile.trail) ?? [0, 0];
       const velocityRange = layer.velocity ?? (layer.gravity != null ? [zero, zero] : [profile.velocity, profile.velocity]);
       const distance = Math.max(1, layer.drawDistance || profile.distance);
-      const drag = Math.max(0, layer.drag ?? 0) * 8;
+      const drag = Math.max(0, layer.drag ?? 0) * dragMultiplier;
       const placementTint = new Color().setRGB(...emitter.tint);
       if (layer.colorScale !== undefined) placementTint.multiply(new Color(...layer.colorScale));
       if (layer.colorControl !== undefined) {
@@ -912,8 +1049,8 @@ function particleGeometry(emitters: readonly MapParticleEmitter[], wind: MapWind
       }
       const controlAlpha = layer.alphaControl === undefined ? 1 : Math.max(0, controlValue(layer.alphaControl));
       const fade = layer.visibility;
-      const densityGain = layer.style === 'rain' ? Math.min(3, Math.sqrt(Math.max(1, expected / count)))
-        : layer.style === 'sand' ? Math.min(1.7, Math.sqrt(Math.max(1, expected / count))) : 1;
+      const densityGain = layer.style === 'rain' ? Math.min(rainDensityGainCap, Math.sqrt(Math.max(1, expected / count)))
+        : layer.style === 'sand' ? Math.min(sandDensityGainCap, Math.sqrt(Math.max(1, expected / count))) : 1;
       for (let index = 0; index < count; index++) {
         const point = points?.length ? points[index % points.length] : undefined;
         const position = point === undefined ? spawnPoint(layer.spawn, profile.extent, random) : new Vector3(...point.position);
@@ -922,8 +1059,8 @@ function particleGeometry(emitters: readonly MapParticleEmitter[], wind: MapWind
         position.multiply(scale).applyEuler(rotation).add(world);
         if (!layer.localOffset) position.add(offset);
         const velocity = sampleVector(velocityRange, random).applyEuler(rotation);
-        const life = Math.max(0.06, sample(lives, random));
-        const radius = Math.max(0.035, (point?.radius || sample(layer.radius ?? profile.radius, random)) * radiusScale);
+        const life = Math.max(minLife, sample(lives, random));
+        const radius = Math.max(minRadius, (point?.radius || sample(layer.radius ?? profile.radius, random)) * radiusScale);
         const color = new Color(...profile.color);
         if (layer.color != null) {
           const [a, b] = layer.color;
@@ -934,23 +1071,23 @@ function particleGeometry(emitters: readonly MapParticleEmitter[], wind: MapWind
         color.multiply(placementTint).convertSRGBToLinear();
         const alpha = (layer.alpha == null ? profile.opacity : sample(layer.alpha, random)) * controlAlpha;
         const maxSpeed = velocity.length() + Math.hypot(...gravity) * life;
-        const padding = maxSpeed * life + 1.65 * radius * Math.max(...growth) * Math.max(...(fade?.radius ?? [1]))
-          + Math.min(maxSpeed * trail[0], trail[1]) * 0.5 + 0.4 * windLimit * life + 20;
+        const padding = maxSpeed * life + envelopeRadiusScale * radius * Math.max(...growth) * Math.max(...(fade?.radius ?? [1]))
+          + Math.min(maxSpeed * trail[0], trail[1]) * 0.5 + envelopeWindScale * windLimit * life + envelopeBasePadding;
         sourceMode.push(...sourcePoint(position.toArray()), mode);
         speedLife.push(...sourcePoint(velocity.toArray()), life);
         gravityBounds.push(...gravity, padding);
-        shapeSeed.push(radius, trail[0], trail[1], (index + random() * 0.85) / count);
+        shapeSeed.push(radius, trail[0], trail[1], (index + random() * seedJitter) / count);
         appearance.push(...growth, drag, distance);
-        const weightedAlpha = layer.style === 'rain' && alpha >= 0.02 ? alpha : alpha * densityGain;
+        const weightedAlpha = layer.style === 'rain' && alpha >= rainAlphaThreshold ? alpha : alpha * densityGain;
         tint.push(color.r, color.g, color.b, Math.min(1, weightedAlpha));
         const fraction = (points?.length || noise !== undefined) && rate != null
-          ? Math.min(1, Math.max(0.005, rate * life / count)) : 1;
+          ? Math.min(1, Math.max(minActiveFraction, rate * life / count)) : 1;
         timingMask.push(fraction, maskId, ...(fade?.radius ?? [1, 1]));
         controlPoint.push(...sourcePoint(cp(layer.visibilityControlPoint).value));
         visibility.push(...(fade?.distance ?? [0, 0]), ...(fade?.alpha ?? [1, 1]));
         emissionNoise.push(...(noise === undefined || !rate ? [0, 0, 0, 0] : [
           (noise.output[0] + (layer.rate ?? 0)) / rate, (noise.output[1] + (layer.rate ?? 0)) / rate,
-          noise.scale, noise.offset + seed * 4096,
+          noise.scale, noise.offset + seed * noiseSeedStride,
         ]));
         additive.push(layer.additive || layer.style === 'spark' ? 0 : 1);
       }
@@ -959,17 +1096,41 @@ function particleGeometry(emitters: readonly MapParticleEmitter[], wind: MapWind
   const count = sourceMode.length / 4;
   if (count === 0) return null;
   const geometry = new BufferGeometry().setIndex([0, 1, 2, 0, 2, 3])
-    .setAttribute('position', new Float32BufferAttribute([-1, -1, 0, 1, -1, 0, 1, 1, 0, -1, 1, 0], 3));
-  geometry.setAttribute('controlPoint', new InstancedBufferAttribute(new Float32Array(controlPoint), 3));
-  geometry.setAttribute('additive', new InstancedBufferAttribute(new Float32Array(additive), 1));
-  for (const [key, data] of Object.entries({ sourceMode, speedLife, gravityBounds, shapeSeed, appearance, tint, timingMask, visibility, emissionNoise })) {
+    .setAttribute(AMBIENT_ATTRIBUTE.position, new Float32BufferAttribute([-1, -1, 0, 1, -1, 0, 1, 1, 0, -1, 1, 0], 3));
+  geometry.setAttribute(AMBIENT_ATTRIBUTE.controlPoint, new InstancedBufferAttribute(new Float32Array(controlPoint), 3));
+  geometry.setAttribute(AMBIENT_ATTRIBUTE.additive, new InstancedBufferAttribute(new Float32Array(additive), 1));
+  const vec4Attributes = [
+    [AMBIENT_ATTRIBUTE.sourceMode, sourceMode],
+    [AMBIENT_ATTRIBUTE.speedLife, speedLife],
+    [AMBIENT_ATTRIBUTE.gravityBounds, gravityBounds],
+    [AMBIENT_ATTRIBUTE.shapeSeed, shapeSeed],
+    [AMBIENT_ATTRIBUTE.appearance, appearance],
+    [AMBIENT_ATTRIBUTE.tint, tint],
+    [AMBIENT_ATTRIBUTE.timingMask, timingMask],
+    [AMBIENT_ATTRIBUTE.visibility, visibility],
+    [AMBIENT_ATTRIBUTE.emissionNoise, emissionNoise],
+  ] as const;
+  for (const [key, data] of vec4Attributes) {
     geometry.setAttribute(key, new InstancedBufferAttribute(new Float32Array(data), 4));
   }
-  const spriteMasks = new DataArrayTexture(new Uint8Array(masks), maskEdge, maskEdge, masks.length / (maskEdge * maskEdge));
+  const spriteMasks = new DataArrayTexture(new Uint8Array(masks), maskEdge, maskEdge, masks.length / maskTexels);
   spriteMasks.format = RedFormat;
   spriteMasks.minFilter = spriteMasks.magFilter = LinearFilter;
   spriteMasks.needsUpdate = true;
   return { geometry, count, spriteMasks };
+}
+
+function readRendererViewport(renderer: unknown, target: Vector4): boolean {
+  if (typeof renderer !== 'object' || renderer === null) return false;
+  if ('getViewport' in renderer && typeof renderer.getViewport === 'function') {
+    renderer.getViewport(target);
+    return true;
+  }
+  if ('getCurrentViewport' in renderer && typeof renderer.getCurrentViewport === 'function') {
+    renderer.getCurrentViewport(target);
+    return true;
+  }
+  return false;
 }
 
 function syncProbeUniforms(target: MapActorProbeUniforms, source: MapActorProbeUniforms): void {
@@ -998,7 +1159,7 @@ export class MapAmbientEffectsRenderer {
   private readonly spriteMasks: DataArrayTexture | null;
 
   constructor(private readonly bundle: MapAmbientBundle) {
-    this.root.name = 'Map ambient effects';
+    this.root.name = PARTICLE_CONFIG.rootName;
     if (bundle.wind !== null) this.uniforms.windDirection.value.set(...sourcePoint(bundle.wind.direction));
     const viewportSize = uniform(new Vector2(1, 1));
     const sunDirection = uniform(new Vector3(0, 1, 0));
@@ -1014,14 +1175,7 @@ export class MapAmbientEffectsRenderer {
     if (this.ropes !== null) {
       const viewport = new Vector4();
       this.ropes.onBeforeRender = (renderer, scene) => {
-        const gpuRenderer = renderer as unknown as Partial<Pick<WebGPURenderer, 'getViewport'>> & {
-          getCurrentViewport?(target: Vector4): void;
-        };
-        if (typeof gpuRenderer.getViewport === 'function') {
-          gpuRenderer.getViewport(viewport);
-          viewportSize.value.set(viewport.z, viewport.w);
-        } else if (typeof gpuRenderer.getCurrentViewport === 'function') {
-          gpuRenderer.getCurrentViewport(viewport);
+        if (readRendererViewport(renderer, viewport)) {
           viewportSize.value.set(viewport.z, viewport.w);
         }
         const lighting = effectLighting.get(bundle) ?? effectLighting.get(scene);
@@ -1045,7 +1199,7 @@ export class MapAmbientEffectsRenderer {
       );
     if (this.particles !== null) {
       this.particles.frustumCulled = false; // The TSL vertex node places the instances.
-      this.particles.renderOrder = 27;
+      this.particles.renderOrder = PARTICLE_CONFIG.renderOrder;
       this.root.add(this.particles);
     }
     this.update(0);

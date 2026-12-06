@@ -10,6 +10,20 @@ import {
   tslSampleDirectionalActorProbe, type DirectionalActorProbeUniforms,
 } from './mapActorProbes';
 
+const FOLIAGE_SHADING_CONFIG = {
+  defaultNormalRoughness: [1, 1, 1] as const,
+  defaultVertexLighting: [0, 1, 0, 1] as const,
+  geometricRoughnessExponent: 0.333,
+  minPaintValue: 0.001,
+  envBrdfFitSlope: [-1.0, -0.0275, -0.572, 0.022] as const,
+  envBrdfFitBias: [1.0, 0.0425, 1.04, -0.04] as const,
+  envBrdfExpFactor: -9.28,
+  envBrdfScale: [-1.04, 1.04] as const,
+  maxReflectionVisibility: 1.75,
+  directionEpsilon: 0.001,
+  bounceTintWeight: 0.5,
+} as const;
+
 type Foliage = NonNullable<NonNullable<NonNullable<MapMaterial['response']>['effects']>['foliage']>;
 type FoliageSurface = NonNullable<Foliage['surface']> & { readonly vertexLighting?: readonly number[] };
 
@@ -44,14 +58,20 @@ export function bindFoliageShading(
 
   if (foliage != null) {
     isFoliage = true;
-    const nr = foliage.surface?.normalRoughness ?? [1, 1, 1] as const;
+    const nr = foliage.surface?.normalRoughness ?? FOLIAGE_SHADING_CONFIG.defaultNormalRoughness;
     normalRoughnessValues = [nr[0], nr[1], nr[2]];
     normalRoughness = uniform(new Vector3(nr[0], nr[1], nr[2]));
     const surface: FoliageSurface | undefined = foliage.surface ?? undefined;
     const authored = surface?.vertexLighting;
     if (authored !== undefined && (authored[0] !== 0 || authored[2] !== 0)) {
+      const defaults = FOLIAGE_SHADING_CONFIG.defaultVertexLighting;
       vertexLightingValues = authored;
-      vertexLighting = uniform(new Vector4(authored[0] ?? 0, authored[1] ?? 1, authored[2] ?? 0, authored[3] ?? 1));
+      vertexLighting = uniform(new Vector4(
+        authored[0] ?? defaults[0],
+        authored[1] ?? defaults[1],
+        authored[2] ?? defaults[2],
+        authored[3] ?? defaults[3],
+      ));
     }
   }
 
@@ -102,7 +122,7 @@ export function tslFoliageRoughness(
 ): Node<'vec2'> {
   const x = dFdx(geometricNormal);
   const y = dFdy(geometricNormal);
-  const geometricRoughness = pow(clamp(max(dot(x, x), dot(y, y)), 0.0, 1.0), float(0.333));
+  const geometricRoughness = pow(clamp(max(dot(x, x), dot(y, y)), 0.0, 1.0), float(FOLIAGE_SHADING_CONFIG.geometricRoughnessExponent));
   const authored = roughnessVec2.sub(vec2(0.5)).mul(foliageNormalRoughness.y).add(vec2(0.5)).mul(foliageNormalRoughness.z);
   return max(vec2(geometricRoughness), clamp(authored, 0.0, 1.0));
 }
@@ -115,7 +135,7 @@ export function tslFoliageVertexResponse(
   if (heightAlphaNode === null || foliageVertexLighting === null) {
     return vec2(1.0, 1.0);
   }
-  const paint = clamp(heightAlphaNode, vec2(0.001), vec2(1.0));
+  const paint = clamp(heightAlphaNode, vec2(FOLIAGE_SHADING_CONFIG.minPaintValue), vec2(1.0));
   const ao = mix(float(1.0), pow(paint.y, foliageVertexLighting.y), foliageVertexLighting.x);
   const height = float(1.0).add(foliageVertexLighting.z.mul(pow(paint.x, foliageVertexLighting.w)));
   return vec2(ao, height);
@@ -193,13 +213,20 @@ export function tslFoliageReflection(
   sampleLocalReflection: (worldPos: Node<'vec3'>, ray: Node<'vec3'>, roughness: Node<'float'>) => Node<'vec3'>,
   specularDirection: (normal: Node<'vec3'>, view: Node<'vec3'>, roughness: Node<'float'>) => Node<'vec3'>,
 ): Node<'vec3'> {
-  const fit = vec4(-1.0, -0.0275, -0.572, 0.022).mul(roughness).add(vec4(1.0, 0.0425, 1.04, -0.04));
-  const a004 = min(fit.x.mul(fit.x), exp2(max(float(0.0), dot(normal, view)).mul(-9.28))).mul(fit.x).add(fit.y);
-  const ab = vec2(-1.04, 1.04).mul(a004).add(fit.zw);
+  const fit = vec4(...FOLIAGE_SHADING_CONFIG.envBrdfFitSlope)
+    .mul(roughness)
+    .add(vec4(...FOLIAGE_SHADING_CONFIG.envBrdfFitBias));
+  const a004 = min(fit.x.mul(fit.x), exp2(max(float(0.0), dot(normal, view)).mul(FOLIAGE_SHADING_CONFIG.envBrdfExpFactor)))
+    .mul(fit.x)
+    .add(fit.y);
+  const ab = vec2(...FOLIAGE_SHADING_CONFIG.envBrdfScale).mul(a004).add(fit.zw);
   const reflectance = f0.mul(ab.x).add(ab.y);
   const total = direct.add(baked);
-  const visibility = normalize(total.add(0.001)).mul(min(length(total), float(1.75)));
-  const bounceTint = vec3(1.0).add(normalize(baked.add(0.001)).mul(0.5));
+  const visibility = normalize(total.add(FOLIAGE_SHADING_CONFIG.directionEpsilon))
+    .mul(min(length(total), float(FOLIAGE_SHADING_CONFIG.maxReflectionVisibility)));
+  const bounceTint = vec3(1.0).add(
+    normalize(baked.add(FOLIAGE_SHADING_CONFIG.directionEpsilon)).mul(FOLIAGE_SHADING_CONFIG.bounceTintWeight),
+  );
   const ray = specularDirection(normal, view, roughness);
   return reflectance.mul(sampleLocalReflection(worldPos, ray, roughness)).mul(visibility).mul(bounceTint);
 }

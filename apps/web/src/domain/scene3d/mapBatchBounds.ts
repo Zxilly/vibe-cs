@@ -1,5 +1,7 @@
 import { Box3, Vector3 } from 'three';
 
+const POSITION_STRIDE = 3;
+
 // The positions are immutable. Geometries clone the shared result before use.
 const boundsByPositions = new WeakMap<Uint16Array, Box3>();
 
@@ -9,7 +11,7 @@ export function mapBatchBounds(positions: Uint16Array): Readonly<Box3> {
 
   let minX = Infinity, minY = Infinity, minZ = Infinity;
   let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
-  for (let i = 0; i < positions.length; i += 3) {
+  for (let i = 0; i < positions.length; i += POSITION_STRIDE) {
     const x = positions[i]!, y = positions[i + 1]!, z = positions[i + 2]!;
     minX = Math.min(minX, x);
     minY = Math.min(minY, y);

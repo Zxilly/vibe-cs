@@ -11,6 +11,7 @@ import type {
   CubeTextureNode, Node, TextureNode, UniformArrayNode, UniformNode,
 } from 'three/webgpu';
 
+import type { MapAlphaMode } from '../../data/mapSceneBinary';
 import {
   tslSampleDirectionalActorProbe, type DirectionalActorProbeUniforms,
 } from './mapActorProbes';
@@ -23,12 +24,12 @@ import {
   tslBakedLocalLightsDetailed, type BakedLocalLightUniforms, type LocalShadowVisibilityFn,
 } from './mapLocalLights';
 import {
-  tslDecodeDetailNormal, tslHeightmapPom, tslMapParallax, tslSelfIllumination,
-  tslShadeMappedSurface, tslSurfaceCoord,
+  selectVec4Channel, SURFACE_OCCLUSION_SOURCE, tslDecodeDetailNormal, tslHeightmapPom,
+  tslMapParallax, tslSelfIllumination, tslShadeMappedSurface, tslSurfaceCoord,
   type MapParallaxUniforms, type SurfaceResponseBindings,
 } from './mapSurfaceResponse';
 import {
-  tslShadeWater, type WaterOpaqueSceneUniforms, type WaterShaderUniforms,
+  tslShadeWater, WATER_SHADER_KIND, type WaterOpaqueSceneUniforms, type WaterShaderUniforms,
 } from './mapWaterShader';
 import {
   tslNewBorder, tslOldBorder, tslSamplePackedWetWaves, tslWetLayerHeight,
@@ -39,7 +40,107 @@ import {
   tslClipPlaneDiscard, tslLinearToSrgb, tslMapTonemap, tslTangentFrame,
 } from './tslCommon';
 
-const LUMA = vec3(0.2125, 0.7154, 0.0721);
+export const MAP_ALPHA_MODE = {
+  opaque: 'opaque',
+  cutout: 'cutout',
+  blend: 'blend',
+  additive: 'additive',
+  multiply: 'multiply',
+  mod2x: 'mod2x',
+} as const satisfies Record<MapAlphaMode, MapAlphaMode>;
+
+export const MAP_BLEND_KIND = {
+  height: 'height',
+  mask: 'mask',
+  decal: 'decal',
+} as const;
+export type MapBlendKind = (typeof MAP_BLEND_KIND)[keyof typeof MAP_BLEND_KIND];
+
+export const MAP_ATTRIBUTE = {
+  position: 'position',
+  uv: 'uv',
+  tint: 'tint',
+  mapVertexNormal: 'mapVertexNormal',
+  mapLightmapUv: 'mapLightmapUv',
+  mapLight: 'mapLight',
+  mapPaint: 'mapPaint',
+  mapUv2: 'mapUv2',
+  mapColor: 'mapColor',
+} as const;
+
+export const MAP_IBL_LAYOUT = {
+  lookupWidth: 1024,
+  lookupColMask: 1023,
+  lookupRowShift: 10,
+  probeStride: 8,
+  maxCellProbes: 16,
+  maxSamples: 2,
+  brdfEdge: 64,
+  brdfMaxIndex: 63,
+} as const;
+
+export const IBL_PROBE_OFFSET = {
+  captureOrRow0: 0,
+  fadeOrRow1: 1,
+  row2: 2,
+  minsSlice: 3,
+  maxsFade0: 4,
+  projMinsFade1: 5,
+  projMaxsFade2: 6,
+  normalization: 7,
+} as const;
+
+const MAP_BRDF_SOURCE_KIND = {
+  texture: 'texture',
+  packed: 'packed',
+} as const;
+
+const MAP_SHADER_CONFIG = {
+  luma: [0.2125, 0.7154, 0.0721] as const,
+  iblOctahedronScale: 0.375,
+  iblAtlasMaxMip: 3.0,
+  iblRemainingCutoff: 0.01,
+  iblActorMaxParallaxRoughness: 0.8,
+  iblActorParallaxFadeStart: 0.65,
+  iblLightmapRoughnessStart: 0.2,
+  iblLightmapRoughnessSlope: 10.0,
+  iblMinProbeLum: 1e-4,
+  brdfMultiScatterDivisor: 21.0,
+  vertexNormalCenter: 127.0,
+  vertexNormalMissingByte: 255.0,
+  vertexLightScale: 4.0,
+  ditherDot: [0.06711056, 0.00583715] as const,
+  ditherMultiplier: 52.9829189,
+  unbakedProbeRange: [1.0 / 1024.0, 1.0 / 256.0] as const,
+  waterParallaxScale: 0.7,
+  waterParallaxMaxRatio: 20.0,
+  projectedWorldScale: 64.0,
+  heightBlendWeightCutoff: 0.05,
+  paintRemapScale: 1.1,
+  paintRemapBias: 0.05,
+  heightSoftnessBias: 0.0125,
+  heightSoftnessGain: 0.02,
+  newBevelPaintScale: 5.0,
+  oldBevelPaintScale: 10.0,
+  bevelCurvePowerScale: 10.0,
+  bevelWidthAttenuation: 0.01,
+  oldBevelMinPower: 0.2,
+  srgbThreshold: 0.04045,
+  srgbLinearScale: 0.9478672986,
+  srgbLinearBias: 0.0521327014,
+  srgbLowScale: 0.0773993808,
+  srgbExponent: 2.4,
+  glassDielectricF0: 0.04,
+  glassFresnelExponent: 5.0,
+  srgbInvGamma: 1.0 / 2.2,
+  defaultSimpleRoughness: 0.5,
+  maskSoftnessMinPaintAlpha: 0.1,
+  borderTintMode: { multiply: 0, replace: 1, mod2x: 2, hue: 3 },
+  minSunVisibility: 0.001,
+  foliageWindMinPaint: 0.001,
+} as const;
+
+const LUMA = vec3(...MAP_SHADER_CONFIG.luma);
 const PLACEHOLDER_CUBE = new CubeTexture();
 const PLACEHOLDER_ATLAS = new DataTexture(new Uint8Array([0, 0, 0, 255]), 1, 1);
 const PLACEHOLDER_LOOKUP = new DataTexture(new Float32Array(4), 1, 1, RGBAFormat, FloatType);
@@ -176,8 +277,8 @@ export function tslSampleMapSky(
 
 /** Reads an entry from the 1024-wide float lookup table `mapIblLookup`. */
 export function tslMapIblEntry(lookup: TextureNode, index: Node<'int'>): Node<'vec4'> {
-  const col = bitAnd(index, int(1023));
-  const row = shiftRight(index, int(10));
+  const col = bitAnd(index, int(MAP_IBL_LAYOUT.lookupColMask));
+  const row = shiftRight(index, int(MAP_IBL_LAYOUT.lookupRowShift));
   return textureLoad(lookup, ivec2(col, row), int(0));
 }
 
@@ -189,7 +290,7 @@ function tslMapOctahedron(direction: Node<'vec3'>): Node<'vec2'> {
   );
   const folded = vec2(1.0).sub(abs(vec2(p.y, p.x))).mul(signs);
   const oct = select(p.z.lessThan(0.0), folded, p.xy);
-  return oct.mul(0.375).add(0.5);
+  return oct.mul(MAP_SHADER_CONFIG.iblOctahedronScale).add(0.5);
 }
 
 /** Evaluates CS2 local cubemap reflection grid + box parallax + sky fallback in pure TSL. */
@@ -214,7 +315,7 @@ export function tslSampleLocalReflectionDetailed(
     const r = isMapSurface ? sqrt(roughness) : roughness;
     return ibl.mapIblAtlas
       .sample(tile.add(tslMapOctahedron(dir)).div(ibl.mapIblColumns))
-      .level(r.mul(3.0)).rgb;
+      .level(r.mul(MAP_SHADER_CONFIG.iblAtlasMaxMip)).rgb;
   };
 
   If(ibl.mapHasLocalIbl, () => {
@@ -228,7 +329,7 @@ export function tslSampleLocalReflectionDetailed(
       const samples = int(0).toVar();
       const probeCount = header.x.toInt();
 
-      Loop({ start: int(0), end: int(16), type: 'int', condition: '<' }, ({ i }) => {
+      Loop({ start: int(0), end: int(MAP_IBL_LAYOUT.maxCellProbes), type: 'int', condition: '<' }, ({ i }) => {
         If(i.greaterThanEqual(probeCount), () => {
           Break();
         });
@@ -249,9 +350,9 @@ export function tslSampleLocalReflectionDetailed(
           probe.assign(laneVal.toInt());
         });
 
-        const at = ibl.mapIblFirstProbe.add(probe.mul(int(8)));
-        const low = readEntry(at.add(int(3)));
-        const high = readEntry(at.add(int(4)));
+        const at = ibl.mapIblFirstProbe.add(probe.mul(int(MAP_IBL_LAYOUT.probeStride)));
+        const low = readEntry(at.add(int(IBL_PROBE_OFFSET.minsSlice)));
+        const high = readEntry(at.add(int(IBL_PROBE_OFFSET.maxsFade0)));
         const axisAligned = low.w.lessThan(0.0);
         const q = p.toVar();
         const rowX = vec3(1.0, 0.0, 0.0).toVar();
@@ -259,9 +360,9 @@ export function tslSampleLocalReflectionDetailed(
         const rowZ = vec3(0.0, 0.0, 1.0).toVar();
 
         If(axisAligned.not(), () => {
-          const rx = readEntry(at);
-          const ry = readEntry(at.add(int(1)));
-          const rz = readEntry(at.add(int(2)));
+          const rx = readEntry(at.add(int(IBL_PROBE_OFFSET.captureOrRow0)));
+          const ry = readEntry(at.add(int(IBL_PROBE_OFFSET.fadeOrRow1)));
+          const rz = readEntry(at.add(int(IBL_PROBE_OFFSET.row2)));
           rowX.assign(rx.xyz);
           rowY.assign(ry.xyz);
           rowZ.assign(rz.xyz);
@@ -273,11 +374,11 @@ export function tslSampleLocalReflectionDetailed(
           Continue();
         });
 
-        const capture = select(axisAligned, readEntry(at), vec4(0.0));
+        const capture = select(axisAligned, readEntry(at.add(int(IBL_PROBE_OFFSET.captureOrRow0))), vec4(0.0));
         const separateProjection = capture.w.equal(0.0);
-        const boxMin = select(separateProjection, readEntry(at.add(int(5))), low);
-        const boxMax = select(separateProjection, readEntry(at.add(int(6))), high);
-        const invFade = select(axisAligned, readEntry(at.add(int(1))).xyz, vec3(high.w, boxMin.w, boxMax.w));
+        const boxMin = select(separateProjection, readEntry(at.add(int(IBL_PROBE_OFFSET.projMinsFade1))), low);
+        const boxMax = select(separateProjection, readEntry(at.add(int(IBL_PROBE_OFFSET.projMaxsFade2))), high);
+        const invFade = select(axisAligned, readEntry(at.add(int(IBL_PROBE_OFFSET.fadeOrRow1))).xyz, vec3(high.w, boxMin.w, boxMax.w));
         const edge = clamp(inside.mul(invFade), 0.0, 1.0);
         const weight = min(edge.x, min(edge.y, edge.z)).toVar();
         If(weight.lessThanEqual(0.0), () => {
@@ -288,7 +389,7 @@ export function tslSampleLocalReflectionDetailed(
         }
 
         const corrected = dir.toVar();
-        const maxParallaxRoughness = isMapSurface ? 1.0 : 0.8;
+        const maxParallaxRoughness = isMapSurface ? 1.0 : MAP_SHADER_CONFIG.iblActorMaxParallaxRoughness;
         If(roughness.lessThan(maxParallaxRoughness), () => {
           const ray = select(
             axisAligned,
@@ -319,8 +420,8 @@ export function tslSampleLocalReflectionDetailed(
                 corrected.assign(mix(normHit, dir, roughness));
               } else {
                 corrected.assign(select(
-                  roughness.greaterThan(0.65),
-                  mix(normHit, dir, smoothstep(0.65, 0.8, roughness)),
+                  roughness.greaterThan(MAP_SHADER_CONFIG.iblActorParallaxFadeStart),
+                  mix(normHit, dir, smoothstep(MAP_SHADER_CONFIG.iblActorParallaxFadeStart, MAP_SHADER_CONFIG.iblActorMaxParallaxRoughness, roughness)),
                   normHit,
                 ));
               }
@@ -330,16 +431,16 @@ export function tslSampleLocalReflectionDetailed(
 
         const slice = select(axisAligned, low.w.negate().sub(1.0), low.w);
         result.addAssign(sampleTile(slice, corrected).mul(remaining.mul(weight)));
-        normalization.addAssign(readEntry(at.add(int(7))).mul(remaining.mul(weight)));
+        normalization.addAssign(readEntry(at.add(int(IBL_PROBE_OFFSET.normalization))).mul(remaining.mul(weight)));
         remaining.mulAssign(float(1.0).sub(weight));
 
         if (isWet) {
-          If(remaining.lessThan(0.01), () => {
+          If(remaining.lessThan(MAP_SHADER_CONFIG.iblRemainingCutoff), () => {
             Break();
           });
         } else {
           samples.addAssign(int(1));
-          If(samples.equal(int(2)).or(remaining.lessThan(0.01)), () => {
+          If(samples.equal(int(MAP_IBL_LAYOUT.maxSamples)).or(remaining.lessThan(MAP_SHADER_CONFIG.iblRemainingCutoff)), () => {
             Break();
           });
         }
@@ -391,7 +492,8 @@ export function tslSampleSurfaceReflection(
     ? float(0.0)
     : select(
       ibl.mapHasLocalIbl,
-      clamp(roughness.sub(0.2).mul(10.0), 0.0, 1.0).mul(float(1.0).sub(metalness)),
+      clamp(roughness.sub(MAP_SHADER_CONFIG.iblLightmapRoughnessStart).mul(MAP_SHADER_CONFIG.iblLightmapRoughnessSlope), 0.0, 1.0)
+        .mul(float(1.0).sub(metalness)),
       float(0.0),
     );
   If(lightmapAmount.lessThan(1.0), () => {
@@ -412,8 +514,8 @@ export function tslSampleSurfaceReflection(
       });
       const cap = options.wetness ? float(1.0).add(roughness) : float(1.0);
       const visibility = select(
-        probeLum.greaterThan(1e-4),
-        min(cap, dot(irradiance, LUMA).div(max(probeLum, float(1e-4)))),
+        probeLum.greaterThan(MAP_SHADER_CONFIG.iblMinProbeLum),
+        min(cap, dot(irradiance, LUMA).div(max(probeLum, float(MAP_SHADER_CONFIG.iblMinProbeLum)))),
         float(1.0),
       );
       result.assign(mix(result.mul(visibility), irradiance, lightmapAmount));
@@ -448,27 +550,31 @@ export function tslMapEnvironmentBrdf(
   noV: Node<'float'>,
   roughness: Node<'float'>,
   source:
-    | { readonly kind: 'texture'; readonly mapBrdf: TextureNode }
-    | { readonly kind: 'packed'; readonly lookup: TextureNode; readonly start: Node<'int'> },
+    | { readonly kind: typeof MAP_BRDF_SOURCE_KIND.texture; readonly mapBrdf: TextureNode }
+    | { readonly kind: typeof MAP_BRDF_SOURCE_KIND.packed; readonly lookup: TextureNode; readonly start: Node<'int'> },
 ): { readonly single: Node<'vec3'>; readonly multi: Node<'vec3'> } {
+  const { brdfEdge, brdfMaxIndex } = MAP_IBL_LAYOUT;
   const coord = vec2(roughness, sqrt(float(1.0).sub(clamp(noV, 0.0, 1.0))));
   let brdf: Node<'vec2'>;
-  if (source.kind === 'packed') {
-    const p = coord.mul(63.0);
+  if (source.kind === MAP_BRDF_SOURCE_KIND.packed) {
+    const p = coord.mul(brdfMaxIndex);
     const a = ivec2(p.x.toInt(), p.y.toInt());
-    const b = (min as unknown as (x: Node<'ivec2'>, y: Node<'ivec2'>) => Node<'ivec2'>)(a.add(ivec2(1, 1)), ivec2(63, 63));
+    const b = (min as unknown as (x: Node<'ivec2'>, y: Node<'ivec2'>) => Node<'ivec2'>)(
+      a.add(ivec2(1, 1)),
+      ivec2(brdfMaxIndex, brdfMaxIndex),
+    );
     const f = fract(p);
     const readBrdf = (pt: Node<'ivec2'>) =>
-      tslMapIblEntry(source.lookup, source.start.add(pt.y.mul(int(64))).add(pt.x)).rg;
+      tslMapIblEntry(source.lookup, source.start.add(pt.y.mul(int(brdfEdge))).add(pt.x)).rg;
     const row0 = mix(readBrdf(a), readBrdf(ivec2(b.x, a.y)), f.x);
     const row1 = mix(readBrdf(ivec2(a.x, b.y)), readBrdf(b), f.x);
     brdf = mix(row0, row1, f.y);
   } else {
-    brdf = source.mapBrdf.sample(coord.mul(63.0 / 64.0).add(0.5 / 64.0)).level(float(0)).rg;
+    brdf = source.mapBrdf.sample(coord.mul(brdfMaxIndex / brdfEdge).add(0.5 / brdfEdge)).level(float(0)).rg;
   }
   const single = mix(vec3(brdf.x), vec3(brdf.y), f0);
   const missing = float(1.0).sub(brdf.y);
-  const average = f0.add(vec3(1.0).sub(f0).div(21.0));
+  const average = f0.add(vec3(1.0).sub(f0).div(MAP_SHADER_CONFIG.brdfMultiScatterDivisor));
   const multi = single.mul(average).mul(missing).div(max(vec3(1.0).sub(average.mul(missing)), vec3(1e-5)));
   return { single, multi };
 }
@@ -476,7 +582,7 @@ export function tslMapEnvironmentBrdf(
 /* ── Height & Mask Blend Config ─────────────────────────────────────────── */
 
 export interface HeightBlendBindings {
-  readonly kind: 'height';
+  readonly kind: typeof MAP_BLEND_KIND.height;
   readonly layerCount: number;
   readonly newBlending: boolean;
   readonly layerColors: readonly (TextureNode | null)[]; // index 0 uses primary map
@@ -506,7 +612,7 @@ export interface HeightBlendBindings {
 }
 
 export interface MaskBlendBindings {
-  readonly kind: 'mask';
+  readonly kind: typeof MAP_BLEND_KIND.mask;
   readonly layerColor2: TextureNode;
   readonly tint1: UniformNode<'vec3', Vector3>;
   readonly tint2: UniformNode<'vec3', Vector3>;
@@ -522,7 +628,7 @@ export interface MaskBlendBindings {
 }
 
 export interface DecalBlendBindings {
-  readonly kind: 'decal';
+  readonly kind: typeof MAP_BLEND_KIND.decal;
   readonly decalMap: TextureNode;
   readonly decalMultiply: UniformNode<'float', number>;
 }
@@ -543,7 +649,7 @@ export interface GlassBindings {
 export interface MapSurfaceShaderConfig {
   readonly shared: MapSharedPassUniforms;
   readonly mapTex: TextureNode;
-  readonly alpha: 'opaque' | 'cutout' | 'blend' | 'additive' | 'multiply' | 'mod2x';
+  readonly alpha: MapAlphaMode;
   readonly alphaTest: UniformNode<'float', number>;
   readonly opacity: UniformNode<'float', number>;
   readonly alphaToCoverage: boolean;
@@ -595,13 +701,13 @@ export function tslBuildMapSurfaceMaterialNodes(config: MapSurfaceShaderConfig):
   readonly fragmentNode: Node<'vec4'>;
 } {
   const { shared } = config;
-  const isModulate = config.alpha === 'multiply' || config.alpha === 'mod2x';
-  const modulateNeutral = config.alpha === 'mod2x' ? 0.5 : 1.0;
-  const isBlended = config.alpha !== 'opaque' && config.alpha !== 'cutout';
-  const isAdditiveFog = config.alpha === 'additive' && config.hasFog;
-  const isHeight = config.blend?.kind === 'height';
-  const isMask = config.blend?.kind === 'mask';
-  const isDecal = config.blend?.kind === 'decal';
+  const isModulate = config.alpha === MAP_ALPHA_MODE.multiply || config.alpha === MAP_ALPHA_MODE.mod2x;
+  const modulateNeutral = config.alpha === MAP_ALPHA_MODE.mod2x ? 0.5 : 1.0;
+  const isBlended = config.alpha !== MAP_ALPHA_MODE.opaque && config.alpha !== MAP_ALPHA_MODE.cutout;
+  const isAdditiveFog = config.alpha === MAP_ALPHA_MODE.additive && config.hasFog;
+  const isHeight = config.blend?.kind === MAP_BLEND_KIND.height;
+  const isMask = config.blend?.kind === MAP_BLEND_KIND.mask;
+  const isDecal = config.blend?.kind === MAP_BLEND_KIND.decal;
   const hasLayerUvs = isHeight || isMask || config.twoTexture !== null;
   const needsSourcePos = isHeight || config.surface.needsProjected || config.wetness !== null;
 
@@ -626,7 +732,7 @@ export function tslBuildMapSurfaceMaterialNodes(config: MapSurfaceShaderConfig):
 
   // Centroid varying for lightmap UVs so triangle edges never sample neighbouring charts.
   const vLightmapUv = config.hasLightmap && shared.lightmap !== null
-    ? varying(attribute('mapLightmapUv', 'vec2').mul(shared.lightmap.lightmapScale), 'vMapLightmapUv')
+    ? varying(attribute(MAP_ATTRIBUTE.mapLightmapUv, 'vec2').mul(shared.lightmap.lightmapScale), 'vMapLightmapUv')
       .setInterpolation('perspective', 'centroid')
     : null;
 
@@ -635,21 +741,24 @@ export function tslBuildMapSurfaceMaterialNodes(config: MapSurfaceShaderConfig):
     const mapUv = rawUv.mul(config.uvTransform.xy).add(config.uvTransform.zw);
     vMapUv.assign(mapUv);
 
-    const rawTint = attribute('tint', 'vec4');
-    const tintHigh = pow(max(rawTint.rgb.mul(0.9478672986).add(0.0521327014), vec3(0.0)), vec3(2.4));
-    const tintLow = rawTint.rgb.mul(0.0773993808);
-    vTint.assign(vec4(mix(tintHigh, tintLow, rawTint.rgb.lessThanEqual(0.04045).toVec3()), rawTint.a));
+    const rawTint = attribute(MAP_ATTRIBUTE.tint, 'vec4');
+    const tintHigh = pow(
+      max(rawTint.rgb.mul(MAP_SHADER_CONFIG.srgbLinearScale).add(MAP_SHADER_CONFIG.srgbLinearBias), vec3(0.0)),
+      vec3(MAP_SHADER_CONFIG.srgbExponent),
+    );
+    const tintLow = rawTint.rgb.mul(MAP_SHADER_CONFIG.srgbLowScale);
+    vTint.assign(vec4(mix(tintHigh, tintLow, rawTint.rgb.lessThanEqual(MAP_SHADER_CONFIG.srgbThreshold).toVec3()), rawTint.a));
 
     if (vMapLight !== null) {
-      const ml = attribute('mapLight', 'vec4');
-      vMapLight.assign(vec4(ml.rgb.mul(ml.rgb).mul(4.0), ml.a));
+      const ml = attribute(MAP_ATTRIBUTE.mapLight, 'vec4');
+      vMapLight.assign(vec4(ml.rgb.mul(ml.rgb).mul(MAP_SHADER_CONFIG.vertexLightScale), ml.a));
     }
     if (vPaint !== null) {
-      vPaint.assign(attribute('mapPaint', 'vec4'));
+      vPaint.assign(attribute(MAP_ATTRIBUTE.mapPaint, 'vec4'));
     }
 
     const secondUv = config.hasSecondUv
-      ? attribute('mapUv2', 'vec2').mul(config.uv2Transform.xy).add(config.uv2Transform.zw)
+      ? attribute(MAP_ATTRIBUTE.mapUv2, 'vec2').mul(config.uv2Transform.xy).add(config.uv2Transform.zw)
       : vec2(0.0);
 
     if (vSelfIllumUv !== null) {
@@ -665,7 +774,7 @@ export function tslBuildMapSurfaceMaterialNodes(config: MapSurfaceShaderConfig):
       vSurfaceUv.assign(vec4(primarySurfaceUv, secondUv));
     }
 
-    if (config.blend?.kind === 'height' && vLayerUv01 !== null && vLayerUv23 !== null) {
+    if (config.blend?.kind === MAP_BLEND_KIND.height && vLayerUv01 !== null && vLayerUv23 !== null) {
       const hb = config.blend;
       const computeLayerUv = (idx: 0 | 1 | 2 | 3) => {
         const src = vec3(config.hasSecondUv && hb.layerSet[idx] > 1.5 ? secondUv : mapUv, 1.0);
@@ -673,7 +782,7 @@ export function tslBuildMapSurfaceMaterialNodes(config: MapSurfaceShaderConfig):
       };
       vLayerUv01.assign(vec4(computeLayerUv(0), computeLayerUv(1)));
       vLayerUv23.assign(vec4(computeLayerUv(2), computeLayerUv(3)));
-    } else if (config.blend?.kind === 'mask' && vLayerUv01 !== null && vLayerUv23 !== null) {
+    } else if (config.blend?.kind === MAP_BLEND_KIND.mask && vLayerUv01 !== null && vLayerUv23 !== null) {
       const mb = config.blend;
       const src = vec3(mapUv, 1.0);
       const u0 = vec2(dot(mb.layerRowU[0], src), dot(mb.layerRowV[0], src));
@@ -691,8 +800,8 @@ export function tslBuildMapSurfaceMaterialNodes(config: MapSurfaceShaderConfig):
     }
 
     const needsMapColor = isHeight || config.surface.foliageWind !== null || vFoliageHeightAlpha !== null;
-    const mapColorAttr = needsMapColor ? attribute('mapColor', 'vec4') : null;
-    if (config.blend?.kind === 'height' && vVertexPaint !== null && mapColorAttr !== null) {
+    const mapColorAttr = needsMapColor ? attribute(MAP_ATTRIBUTE.mapColor, 'vec4') : null;
+    if (config.blend?.kind === MAP_BLEND_KIND.height && vVertexPaint !== null && mapColorAttr !== null) {
       vVertexPaint.assign(config.blend.colorTint.mul(mix(vec3(1.0), mapColorAttr.rgb, mapColorAttr.a)));
     }
     if (vFoliageHeightAlpha !== null && mapColorAttr !== null) {
@@ -703,8 +812,8 @@ export function tslBuildMapSurfaceMaterialNodes(config: MapSurfaceShaderConfig):
     }
 
     if (vMapVertexNormal !== null) {
-      const packed = attribute('mapVertexNormal', 'vec2');
-      const octRaw = packed.sub(127.0).div(127.0);
+      const packed = attribute(MAP_ATTRIBUTE.mapVertexNormal, 'vec2');
+      const octRaw = packed.sub(MAP_SHADER_CONFIG.vertexNormalCenter).div(MAP_SHADER_CONFIG.vertexNormalCenter);
       const normalZ = float(1.0).sub(abs(octRaw.x)).sub(abs(octRaw.y));
       const oct = octRaw.sub(sign(octRaw).mul(max(normalZ.negate(), float(0.0))));
       const matCol = (i: number): Node<'vec4'> =>
@@ -714,25 +823,31 @@ export function tslBuildMapSurfaceMaterialNodes(config: MapSurfaceShaderConfig):
       const c2 = normalize(matCol(2).xyz);
       const decoded = normalize(vec3(oct, normalZ));
       const rotated = c0.mul(decoded.x).add(c1.mul(decoded.y)).add(c2.mul(decoded.z));
-      vMapVertexNormal.assign(select(packed.x.equal(255.0), vec3(0.0), rotated));
+      vMapVertexNormal.assign(select(packed.x.equal(MAP_SHADER_CONFIG.vertexNormalMissingByte), vec3(0.0), rotated));
     }
 
     const worldPos = modelWorldMatrix.mul(vec4(positionLocal, 1.0)).xyz.toVar();
 
-    if (config.water !== null && config.water.kind === 'fancy' && config.waterOpaqueScene !== null && config.waterOptics !== null) {
+    if (config.water !== null && config.water.kind === WATER_SHADER_KIND.fancy && config.waterOpaqueScene !== null && config.waterOptics !== null) {
       const waterView = cameraPosition.sub(worldPos).toVar();
       waterView.y.addAssign(config.waterOptics.x);
       const rawParallax = waterView.xz
-        .mul(float(0.7).div(max(abs(waterView.y), float(1e-4))))
+        .mul(float(MAP_SHADER_CONFIG.waterParallaxScale).div(max(abs(waterView.y), float(1e-4))))
         .mul(sign(waterView.y));
-      const parallax = rawParallax.mul(config.waterOptics.x.mul(min(float(1.0), float(20.0).div(max(length(rawParallax), float(1e-4))))));
+      const parallax = rawParallax.mul(
+        config.waterOptics.x.mul(min(float(1.0), float(MAP_SHADER_CONFIG.waterParallaxMaxRatio).div(max(length(rawParallax), float(1e-4))))),
+      );
       worldPos.x.addAssign(parallax.x);
       worldPos.z.addAssign(parallax.y);
     }
 
     if (config.surface.foliageWind !== null && mapColorAttr !== null) {
       const srcPos = tslMapToSource(worldPos);
-      const windOffset = tslFoliageWindOffset(srcPos, clamp(mapColorAttr, vec4(0.001), vec4(1.0)), config.surface.foliageWind);
+      const windOffset = tslFoliageWindOffset(
+        srcPos,
+        clamp(mapColorAttr, vec4(MAP_SHADER_CONFIG.foliageWindMinPaint), vec4(1.0)),
+        config.surface.foliageWind,
+      );
       worldPos.addAssign(vec3(windOffset.x, windOffset.z, windOffset.y.negate()));
     }
 
@@ -755,7 +870,7 @@ export function tslBuildMapSurfaceMaterialNodes(config: MapSurfaceShaderConfig):
     if (placementOpacity !== null) {
       If(placementOpacity.lessThan(1.0), () => {
         const threshold = fract(
-          fract(dot(floor(screenCoordinate.xy), vec2(0.06711056, 0.00583715))).mul(52.9829189),
+          fract(dot(floor(screenCoordinate.xy), vec2(...MAP_SHADER_CONFIG.ditherDot))).mul(MAP_SHADER_CONFIG.ditherMultiplier),
         );
         If(placementOpacity.lessThanEqual(threshold), () => {
           Discard();
@@ -796,7 +911,11 @@ export function tslBuildMapSurfaceMaterialNodes(config: MapSurfaceShaderConfig):
           const bakedMax = max(max(bakedRgb.r, bakedRgb.g), bakedRgb.b);
           const unbaked = select(
             probes.greaterThan(0.0),
-            float(1.0).sub(smoothstep(1.0 / 1024.0, 1.0 / 256.0, bakedMax.div(max(probes, float(1e-6))))),
+            float(1.0).sub(smoothstep(
+              MAP_SHADER_CONFIG.unbakedProbeRange[0],
+              MAP_SHADER_CONFIG.unbakedProbeRange[1],
+              bakedMax.div(max(probes, float(1e-6))),
+            )),
             float(0.0),
           );
           return vec4(mix(bakedRgb.mul(directional), vMapLight.rgb, unbaked), bakedSun);
@@ -830,7 +949,7 @@ export function tslBuildMapSurfaceMaterialNodes(config: MapSurfaceShaderConfig):
       const hasAnyShadowHook = shared.receivesSun
         && (shared.shadowHooks.sunShadowVisibility !== undefined || shared.shadowHooks.smokeShadowVisibility !== undefined);
       if (hasAnyShadowHook) {
-        If(noL.greaterThan(0.0).and(vis.greaterThan(0.001)), () => {
+        If(noL.greaterThan(0.0).and(vis.greaterThan(MAP_SHADER_CONFIG.minSunVisibility)), () => {
           if (shared.shadowHooks.sunShadowVisibility !== undefined && !isBlended && config.water === null) {
             vis.assign(min(vis, shared.shadowHooks.sunShadowVisibility(vWorldPos, geometricNormal)));
           }
@@ -895,7 +1014,7 @@ export function tslBuildMapSurfaceMaterialNodes(config: MapSurfaceShaderConfig):
 
     // 4. Non-cutout depth-only fast exit
     const outFinal = vec4(0.0, 0.0, 0.0, 1.0).toVar();
-    if (config.alpha !== 'cutout') {
+    if (config.alpha !== MAP_ALPHA_MODE.cutout) {
       If(shared.mapDepthOnly, () => {
         // Leave outFinal = vec4(0)
       });
@@ -928,7 +1047,7 @@ export function tslBuildMapSurfaceMaterialNodes(config: MapSurfaceShaderConfig):
       }
       const srcPos = vSourcePosition ?? tslMapToSource(vWorldPos);
       const axis = abs(tslMapToSource(face));
-      const p = srcPos.mul(vec3(-1.0, 1.0, -1.0)).div(64.0);
+      const p = srcPos.mul(vec3(-1.0, 1.0, -1.0)).div(MAP_SHADER_CONFIG.projectedWorldScale);
       const projUv = select(
         axis.x.greaterThan(axis.y).and(axis.x.greaterThan(axis.z)),
         p.yz,
@@ -951,14 +1070,14 @@ export function tslBuildMapSurfaceMaterialNodes(config: MapSurfaceShaderConfig):
       return mix(blended, upper, factors.y.mul(replaceMask));
     };
 
-    if (config.blend?.kind === 'height' && vLayerUv01 !== null && vLayerUv23 !== null && vSourcePosition !== null && vVertexPaint !== null) {
+    if (config.blend?.kind === MAP_BLEND_KIND.height && vLayerUv01 !== null && vLayerUv23 !== null && vSourcePosition !== null && vVertexPaint !== null) {
       const hb = config.blend;
       const srcDx = dFdx(vSourcePosition);
       const srcDy = dFdy(vSourcePosition);
       const sourceNormal = tslMapToSource(baseNormal);
 
       const projectedUvAndGrad = (layerIdx: 0 | 1 | 2 | 3) => {
-        const toPlane = vec3(-1.0, 1.0, -1.0).div(64.0);
+        const toPlane = vec3(-1.0, 1.0, -1.0).div(MAP_SHADER_CONFIG.projectedWorldScale);
         const pos = vSourcePosition.mul(toPlane);
         const across = srcDx.mul(toPlane);
         const down = srcDy.mul(toPlane);
@@ -1049,7 +1168,10 @@ export function tslBuildMapSurfaceMaterialNodes(config: MapSurfaceShaderConfig):
         const x = dFdx(coord).mul(hb.heightResolution[layerIdx]);
         const y = dFdy(coord).mul(hb.heightResolution[layerIdx]);
         const lod = log2(max(float(1.0), max(dot(x, x), dot(y, y)))).mul(0.5);
-        return lod.mul(lod).mul(fwidth(hVal).add(0.0125)).mul(0.02).mul(hb.blendDistanceSoftness);
+        return lod.mul(lod)
+          .mul(fwidth(hVal).add(MAP_SHADER_CONFIG.heightSoftnessBias))
+          .mul(MAP_SHADER_CONFIG.heightSoftnessGain)
+          .mul(hb.blendDistanceSoftness);
       };
 
       const facingMask = (idx: 0 | 1, n: Node<'vec3'>): Node<'float'> => {
@@ -1065,7 +1187,7 @@ export function tslBuildMapSurfaceMaterialNodes(config: MapSurfaceShaderConfig):
       };
 
       const combineLayer = (color: Node<'vec3'>, upper: Node<'vec3'>, weight: Node<'float'>, layerIdx: 1 | 2): Node<'vec3'> => {
-        const composite = select(weight.greaterThan(0.05), weight, float(0.0));
+        const composite = select(weight.greaterThan(MAP_SHADER_CONFIG.heightBlendWeightCutoff), weight, float(0.0));
         const mixParams = hb.layerMix[layerIdx];
         const overlaid = select(
           mixParams.y.greaterThan(0.0),
@@ -1081,20 +1203,21 @@ export function tslBuildMapSurfaceMaterialNodes(config: MapSurfaceShaderConfig):
         amount: Node<'float'>,
         mask: Node<'float'>,
       ): Node<'vec3'> => {
+        const { replace, mod2x, hue } = MAP_SHADER_CONFIG.borderTintMode;
         const out = color.toVar();
         If(borderCol.w.greaterThanEqual(0.0).and(amount.greaterThan(0.0)), () => {
-          If(borderCol.w.equal(3.0), () => {
-            const hue = normalize(max(borderCol.rgb, vec3(0.001)));
+          If(borderCol.w.equal(hue), () => {
+            const hueVec = normalize(max(borderCol.rgb, vec3(0.001)));
             const luma = dot(color, LUMA);
             const level = min(
-              luma.div(max(dot(hue, LUMA), float(1e-5))),
+              luma.div(max(dot(hueVec, LUMA), float(1e-5))),
               luma.mul(3.0).mul(max(borderCol.r, max(borderCol.g, borderCol.b))),
             );
-            out.assign(mix(color, clamp(mix(color, hue.mul(level), mask), 0.0, 1.0), amount));
-          }).ElseIf(borderCol.w.equal(1.0), () => {
+            out.assign(mix(color, clamp(mix(color, hueVec.mul(level), mask), 0.0, 1.0), amount));
+          }).ElseIf(borderCol.w.equal(replace), () => {
             out.assign(mix(color, borderCol.rgb, amount.mul(mask)));
           }).Else(() => {
-            const mult = select(borderCol.w.equal(2.0), float(2.0), float(1.0));
+            const mult = select(borderCol.w.equal(mod2x), float(2.0), float(1.0));
             out.assign(color.mul(mix(vec3(1.0), borderCol.rgb.mul(mult), amount.mul(mask))));
           });
         });
@@ -1104,8 +1227,8 @@ export function tslBuildMapSurfaceMaterialNodes(config: MapSurfaceShaderConfig):
       const captureAo = (layerIdx: 0 | 1 | 2, colorSample: Node<'vec4'>, heightSample: Node<'vec4'>) => {
         const layer = config.surface.layers.find((l) => l.index === layerIdx);
         if (layer === undefined || !layer.sampleAo || !layer.occlusionCached) return;
-        const src = layer.occlusionSource === 'height' ? heightSample : colorSample;
-        const ch = layer.occlusionChannel === 'r' ? src.r : layer.occlusionChannel === 'g' ? src.g : layer.occlusionChannel === 'b' ? src.b : src.a;
+        const src = layer.occlusionSource === SURFACE_OCCLUSION_SOURCE.height ? heightSample : colorSample;
+        const ch = selectVec4Channel(src, layer.occlusionChannel);
         if (layerIdx === 0) surfacePackedAo.x.assign(ch);
         else if (layerIdx === 1) surfacePackedAo.y.assign(ch);
         else surfacePackedAo.z.assign(ch);
@@ -1139,8 +1262,10 @@ export function tslBuildMapSurfaceMaterialNodes(config: MapSurfaceShaderConfig):
         if (layer3 !== null) captureAo(2, layer3.color, layer3.height);
 
         const paint = vPaint ?? vec4(0.0, 0.0, 0.0, 1.0);
-        const rawPaint2 = clamp(paint.x.mul(1.1).sub(0.05), 0.0, 1.0);
-        const rawPaint3 = hb.layerCount === 3 ? clamp(paint.y.mul(1.1).sub(0.05), 0.0, 1.0) : float(0.0);
+        const rawPaint2 = clamp(paint.x.mul(MAP_SHADER_CONFIG.paintRemapScale).sub(MAP_SHADER_CONFIG.paintRemapBias), 0.0, 1.0);
+        const rawPaint3 = hb.layerCount === 3
+          ? clamp(paint.y.mul(MAP_SHADER_CONFIG.paintRemapScale).sub(MAP_SHADER_CONFIG.paintRemapBias), 0.0, 1.0)
+          : float(0.0);
         const rawWeightSum = vec3(max(float(1.0).sub(rawPaint2).sub(rawPaint3), float(0.0)), rawPaint2, rawPaint3);
         const heightWeights = normalize(max(rawWeightSum, vec3(1e-6)));
         const distance1 = blendHeightSoftness(layer1.height.r.mul(hb.heightBand[0].x), layer1.pomUv, 0).mul(heightWeights.x);
@@ -1171,7 +1296,7 @@ export function tslBuildMapSurfaceMaterialNodes(config: MapSurfaceShaderConfig):
         const evalThirdLayerFacing = (w2: Node<'float'>): Node<'float'> => {
           const combinedLower = lowerNormal.toVar();
           if (config.surface.layerSurface !== null) {
-            If(hb.facing[1].w.greaterThanEqual(0.5).and(w2.greaterThan(0.05)), () => {
+            If(hb.facing[1].w.greaterThanEqual(0.5).and(w2.greaterThan(MAP_SHADER_CONFIG.heightBlendWeightCutoff)), () => {
               const upper = sampleFacingLayerNormal(1, baseNormal);
               combinedLower.assign(composeLayerNormal(
                 baseNormal,
@@ -1242,7 +1367,7 @@ export function tslBuildMapSurfaceMaterialNodes(config: MapSurfaceShaderConfig):
               wOut.assign(w);
               diffOut.assign(diff);
               sRawOut.assign(signedPaint);
-              If(w.greaterThan(0.05), () => {
+              If(w.greaterThan(MAP_SHADER_CONFIG.heightBlendWeightCutoff), () => {
                 sCarryOut.assign(signedPaint.mul(w));
                 underOut.assign(mix(belowUnderHeight, max(belowUnderHeight, h), w));
               });
@@ -1268,17 +1393,17 @@ export function tslBuildMapSurfaceMaterialNodes(config: MapSurfaceShaderConfig):
             const runNewBevel = (idx: 0 | 1, pt: Node<'float'>, diff: Node<'float'>, hScale: Node<'float'>, soft: Node<'float'>, w: Node<'float'>) => {
               const shape = bv.shape[idx];
               const curve = bv.curveAndAmount[idx];
-              const transition = bevelPaint(pt, 5.0);
+              const transition = bevelPaint(pt, MAP_SHADER_CONFIG.newBevelPaintScale);
               If(shape.w.notEqual(0.0).and(shape.x.notEqual(0.0)).and(transition.notEqual(0.0)), () => {
                 const spread = transition.mul(shape.x).mul(hScale.mul(0.5).add(0.5));
                 const width = transition.mul(soft.add(shape.y));
                 const pos = diff.add(shape.z);
                 const boundary = float(1.0).sub(smoothstep(spread.sub(width), spread.add(width), abs(pos)));
                 const amount = boundary
-                  .mul(float(1.0).sub(clamp(width.div(max(abs(shape.x), float(1e-5))).mul(0.01), 0.0, 1.0)))
+                  .mul(float(1.0).sub(clamp(width.div(max(abs(shape.x), float(1e-5))).mul(MAP_SHADER_CONFIG.bevelWidthAttenuation), 0.0, 1.0)))
                   .mul(mix(curve.y, curve.z, w));
                 const profile = clamp(pos.div(max(spread.add(width), float(1e-5))).mul(0.5).add(0.5), 0.0, 1.0);
-                const power = curve.x.mul(curve.x).mul(10.0).add(1.0);
+                const power = curve.x.mul(curve.x).mul(MAP_SHADER_CONFIG.bevelCurvePowerScale).add(1.0);
                 const lift = select(
                   curve.x.greaterThan(0.0),
                   pow(profile, power),
@@ -1392,12 +1517,12 @@ export function tslBuildMapSurfaceMaterialNodes(config: MapSurfaceShaderConfig):
                 const up = aVec.x.mul(aVec.y.sub(shape.y)).add(aVec.z).add(shape.x);
                 const ov = max(vec2(lo, up).sub(max(lo, up)).add(soft).add(shape.y), vec2(0.0));
                 const pos = ov.y.div(ov.x.add(ov.y).add(0.001));
-                const power = max(float(0.2), curve.x.mul(2.0));
+                const power = max(float(MAP_SHADER_CONFIG.oldBevelMinPower), curve.x.mul(2.0));
                 const rising = pow(smoothstep(0.0, 0.5, pos), power);
                 const falling = pow(float(1.0).sub(smoothstep(0.5, 1.0, pos)), power);
                 const lift = float(1.0).add(rising).sub(falling).mul(shape.w);
                 const amount = smoothstep(0.0, max(float(1e-6), shape.y), pt)
-                  .mul(rising).mul(falling).mul(bevelPaint(pt, 10.0))
+                  .mul(rising).mul(falling).mul(bevelPaint(pt, MAP_SHADER_CONFIG.oldBevelPaintScale))
                   .mul(mix(float(1.0), curve.y, w))
                   .mul(mix(curve.z, float(1.0), w));
                 applyBevel(idx, lift, amount);
@@ -1524,7 +1649,7 @@ export function tslBuildMapSurfaceMaterialNodes(config: MapSurfaceShaderConfig):
           : vertexMaskBase;
         diffuseColor.mulAssign(vec4(color.mul(mix(vec3(1.0), vVertexPaint, clamp(vertexMask, 0.0, 1.0))), layer1.color.a));
       }
-    } else if (config.blend?.kind === 'mask' && vLayerUv01 !== null && vLayerUv23 !== null) {
+    } else if (config.blend?.kind === MAP_BLEND_KIND.mask && vLayerUv01 !== null && vLayerUv23 !== null) {
       const mb = config.blend;
       const color1 = config.mapTex.sample(vLayerUv01.xy);
       const color2 = mb.layerColor2.sample(vLayerUv01.zw);
@@ -1541,7 +1666,8 @@ export function tslBuildMapSurfaceMaterialNodes(config: MapSurfaceShaderConfig):
         const texel = mb.mask.blendMask.sample(vLayerUv23.xy);
         const mask = dot(texel, mb.mask.maskChannel);
         const softness = max(
-          mb.mask.maskSoftness.x.add(mb.mask.maskSoftness.y.mul(texel.r)).add(mb.mask.maskSoftness.z.mul(max(paint.a, float(0.1)))),
+          mb.mask.maskSoftness.x.add(mb.mask.maskSoftness.y.mul(texel.r))
+            .add(mb.mask.maskSoftness.z.mul(max(paint.a, float(MAP_SHADER_CONFIG.maskSoftnessMinPaintAlpha)))),
           float(1e-4),
         );
         const modFn = (pt: Node<'float'>, mk: Node<'float'>, sf: Node<'float'>) =>
@@ -1589,7 +1715,7 @@ export function tslBuildMapSurfaceMaterialNodes(config: MapSurfaceShaderConfig):
 
     // 6. Cutout alpha test & alpha-to-coverage
     let sampleCoverage: Node<'float'> = float(1.0);
-    if (config.alpha === 'cutout') {
+    if (config.alpha === MAP_ALPHA_MODE.cutout) {
       sampleCoverage = tslMapAlphaTest({
         mapTexNode: config.mapTex,
         mapUvNode: vMapUv,
@@ -1611,7 +1737,7 @@ export function tslBuildMapSurfaceMaterialNodes(config: MapSurfaceShaderConfig):
     if (isBlended) {
       diffuseColor.a.mulAssign(vTint.a);
     }
-    if (config.blend?.kind === 'decal' && vDecalUv !== null) {
+    if (config.blend?.kind === MAP_BLEND_KIND.decal && vDecalUv !== null) {
       const decal = config.blend.decalMap.sample(vDecalUv);
       diffuseColor.rgb.assign(mix(
         mix(diffuseColor.rgb, decal.rgb, decal.a),
@@ -1637,9 +1763,9 @@ export function tslBuildMapSurfaceMaterialNodes(config: MapSurfaceShaderConfig):
 
         const brdfSource = config.useEnvironmentBrdf
           ? (config.packEnvironmentBrdf && shared.mapIblBrdfStart !== null
-            ? { kind: 'packed' as const, lookup: shared.localIbl.mapIblLookup, start: shared.mapIblBrdfStart }
+            ? { kind: MAP_BRDF_SOURCE_KIND.packed, lookup: shared.localIbl.mapIblLookup, start: shared.mapIblBrdfStart }
             : shared.mapBrdf !== null
-              ? { kind: 'texture' as const, mapBrdf: shared.mapBrdf }
+              ? { kind: MAP_BRDF_SOURCE_KIND.texture, mapBrdf: shared.mapBrdf }
               : null)
           : null;
 
@@ -1704,7 +1830,7 @@ export function tslBuildMapSurfaceMaterialNodes(config: MapSurfaceShaderConfig):
                 lowerR.assign(mix(lowerR, bShape.x, bAmt.x));
                 upperR.assign(mix(upperR, bShape.x, bAmt.y));
               }
-              If(w.greaterThan(0.05), () => {
+              If(w.greaterThan(MAP_SHADER_CONFIG.heightBlendWeightCutoff), () => {
                 const mixFactors = config.surface.layerSurface!.composition[index]!.mul(w);
                 const rMask = index === 0 ? layerNormalReplaceMask.x : layerNormalReplaceMask.y;
                 lowerN.assign(composeLayerNormal(face, lowerN, upperNormal, mixFactors.xy, rMask));
@@ -1717,17 +1843,17 @@ export function tslBuildMapSurfaceMaterialNodes(config: MapSurfaceShaderConfig):
 
           const sampleLayerOcclusion = (layerIdx: number, uvCoord: Node<'vec2'>): Node<'vec4'> => {
             const layer = config.surface.layers.find((l) => l.index === layerIdx);
-            if (layer?.occlusionSource === 'height' && config.blend?.kind === 'height') {
+            if (layer?.occlusionSource === SURFACE_OCCLUSION_SOURCE.height && config.blend?.kind === MAP_BLEND_KIND.height) {
               const slice = config.blend.heightSlices[layerIdx] ?? -1;
               if (slice >= 0 && config.blend.heightArray !== null) {
                 return config.blend.heightArray.sample(uvCoord).depth(int(slice));
               }
               return (config.blend.layerHeights[layerIdx] ?? config.mapTex).sample(uvCoord);
             }
-            if (layer?.occlusionSource === 'color') {
+            if (layer?.occlusionSource === SURFACE_OCCLUSION_SOURCE.color) {
               if (layerIdx === 0) return config.mapTex.sample(uvCoord);
-              if (config.blend?.kind === 'height') return (config.blend.layerColors[layerIdx] ?? config.mapTex).sample(uvCoord);
-              if (config.blend?.kind === 'mask') return config.blend.layerColor2.sample(uvCoord);
+              if (config.blend?.kind === MAP_BLEND_KIND.height) return (config.blend.layerColors[layerIdx] ?? config.mapTex).sample(uvCoord);
+              if (config.blend?.kind === MAP_BLEND_KIND.mask) return config.blend.layerColor2.sample(uvCoord);
             }
             return config.mapTex.sample(uvCoord);
           };
@@ -1752,7 +1878,7 @@ export function tslBuildMapSurfaceMaterialNodes(config: MapSurfaceShaderConfig):
             materialTime: shared.mapMaterialTime,
             pomStrength: shared.mapPomStrength,
             wetness: config.wetness,
-            wetNewBlending: config.blend?.kind === 'height' ? config.blend.newBlending : false,
+            wetNewBlending: config.blend?.kind === MAP_BLEND_KIND.height ? config.blend.newBlending : false,
             wetHeightInit: wetHeight,
             wetDarkeningInit: wetDarkeningStrength,
             sampleWetWaves,
@@ -1803,17 +1929,18 @@ export function tslBuildMapSurfaceMaterialNodes(config: MapSurfaceShaderConfig):
             const single = vec3(0.0).toVar();
             const multi = vec3(0.0).toVar();
             const ray = vec3(0.0).toVar();
+            const defaultRoughness = float(MAP_SHADER_CONFIG.defaultSimpleRoughness);
             if (localReflectionCallbacks.environmentBrdf !== null) {
-              const brdf = localReflectionCallbacks.environmentBrdf(f0, noV, float(0.5));
+              const brdf = localReflectionCallbacks.environmentBrdf(f0, noV, defaultRoughness);
               single.assign(brdf.single);
               multi.assign(brdf.multi);
-              ray.assign(localReflectionCallbacks.specularDirection(baseNormal, viewDir, float(0.5)));
+              ray.assign(localReflectionCallbacks.specularDirection(baseNormal, viewDir, defaultRoughness));
             } else {
-              single.assign(localReflectionCallbacks.environmentFresnel(f0, noV, float(0.5)));
+              single.assign(localReflectionCallbacks.environmentFresnel(f0, noV, defaultRoughness));
               ray.assign(reflect(viewDir.negate(), baseNormal));
             }
             const reflection = localReflectionCallbacks.sampleSurfaceReflection(
-              vWorldPos, ray, baseNormal, float(0.5), metalness, light.rgb,
+              vWorldPos, ray, baseNormal, defaultRoughness, metalness, light.rgb,
             );
             outgoingLight.assign(
               outgoingLight.mul(float(1.0).sub(metalness))
@@ -1835,7 +1962,7 @@ export function tslBuildMapSurfaceMaterialNodes(config: MapSurfaceShaderConfig):
               const local = tslBakedLocalLightsDetailed(
                 vWorldPos,
                 baseNormal,
-                float(0.5),
+                float(MAP_SHADER_CONFIG.defaultSimpleRoughness),
                 f0,
                 activeLocalLights,
                 shared.shadowHooks.localShadowVisibility,
@@ -1892,7 +2019,11 @@ export function tslBuildMapSurfaceMaterialNodes(config: MapSurfaceShaderConfig):
         clamp(glassDust.mul(vTint.a), 0.0, 1.0),
       );
       const noV = clamp(dot(glassNormal, viewDir), 0.0, 1.0);
-      const fresnel = mix(float(0.04), float(1.0), pow(float(1.0).sub(max(noV, float(0.0))), float(5.0)));
+      const fresnel = mix(
+        float(MAP_SHADER_CONFIG.glassDielectricF0),
+        float(1.0),
+        pow(float(1.0).sub(max(noV, float(0.0))), float(MAP_SHADER_CONFIG.glassFresnelExponent)),
+      );
       const geometric = max(float(0.0), dot(viewDir, baseNormal));
       const glassTint = config.glass.mapGlassTint.sample(vMapUv).rgb.mul(vTint.rgb);
       const transmitted = tslGlassTransmission(glassTint, noV, geometric, facingOpacity);
@@ -1924,7 +2055,7 @@ export function tslBuildMapSurfaceMaterialNodes(config: MapSurfaceShaderConfig):
       const outAlpha = select(
         shared.tonemap.mapOutputLinear,
         alpha,
-        float(1.0).sub(pow(max(float(1.0).sub(alpha), float(0.0)), float(1.0 / 2.2))),
+        float(1.0).sub(pow(max(float(1.0).sub(alpha), float(0.0)), float(MAP_SHADER_CONFIG.srgbInvGamma))),
       );
       const outRgb = encodeOutput(tonemap(surfaceCol.div(max(alpha, float(1e-6)))));
       outFinal.assign(vec4(outRgb, outAlpha));
@@ -1940,18 +2071,18 @@ export function tslBuildMapSurfaceMaterialNodes(config: MapSurfaceShaderConfig):
         }
       }
       let outRgb: Node<'vec3'>;
-      if (config.alpha === 'mod2x') {
+      if (config.alpha === MAP_ALPHA_MODE.mod2x) {
         outRgb = select(
           shared.tonemap.mapOutputLinear,
           outgoingLight,
           tslLinearToSrgb(outgoingLight.mul(2.0)).mul(0.5),
         );
-      } else if (config.alpha === 'multiply') {
+      } else if (config.alpha === MAP_ALPHA_MODE.multiply) {
         outRgb = encodeOutput(outgoingLight);
       } else {
         outRgb = encodeOutput(tonemap(outgoingLight));
       }
-      const outAlpha = config.alpha === 'cutout' && config.alphaToCoverage ? sampleCoverage : diffuseColor.a;
+      const outAlpha = config.alpha === MAP_ALPHA_MODE.cutout && config.alphaToCoverage ? sampleCoverage : diffuseColor.a;
       outFinal.assign(vec4(outRgb, outAlpha));
     }
 

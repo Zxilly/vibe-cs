@@ -11,7 +11,125 @@ import type { Node, TextureNode, UniformArrayNode, UniformNode } from 'three/web
 import type { BakedLocalLightUniforms, LocalShadowVisibilityFn } from './mapLocalLights';
 import { tslBakedLocalLightsDetailed } from './mapLocalLights';
 
-const WATER_LUMA = vec3(0.2125, 0.7154, 0.0721);
+export const WATER_SHADER_KIND = {
+  flow: 'flow',
+  fancy: 'fancy',
+} as const;
+export type WaterShaderKind = (typeof WATER_SHADER_KIND)[keyof typeof WATER_SHADER_KIND];
+
+const WATER_CONFIG = {
+  luma: [0.2125, 0.7154, 0.0721] as const,
+  flow: {
+    phaseHashStep: 0.311,
+    slopeMinBias: 0.1,
+    refractionTintSlope: 3.5,
+    fresnelExponent: 5.0,
+    reflectionNormalMix: 0.02231119,
+    reflectionRoughness: 0.9949874,
+    reflectionEdgeOffset: 0.05,
+    reflectionEdgeSlope: 20.0,
+  },
+  waves: {
+    maxOctaves: 4,
+    maxDistanceBias: 0.5,
+    heightFeedbackScale: 3.0,
+    octaveHeightScale: 0.01,
+    octaveSlopeScale: 0.1,
+    phaseOutputScale: 0.1,
+    heightOutputScale: 60.0,
+    baseWorldDivisor: 30.0,
+    distanceDerivativeExponent: 0.1,
+  },
+  mirror: {
+    debrisAlphaAttenuation: 0.75,
+    foamAttenuation: 2.0,
+    reflectanceBoost: 1.5,
+  },
+  blueNoise: {
+    shiftOffset: [37, 17] as const,
+    fallbackDotA: [0.06711056, 0.00583715] as const,
+    fallbackDotB: [0.035119, 0.098514] as const,
+    fallbackMultiplier: 52.9829189,
+  },
+  caustics: {
+    octaves: 3,
+    triplanarMix: 0.65,
+    noiseSurfaceFactor: 0.0125,
+    sharpnessBiasScale: 6.0,
+    worldDivisor: 30.0,
+    minOctaveWeight: 0.1,
+    maxOctaveWeight: 0.4,
+    sharpnessPowerScale: 5.0,
+    chromaRgb: [1.25, -0.25, -1.0] as const,
+    chromaDerivativeScale: 200.0,
+    glowScale: 8.0,
+    glowPower: 2.5,
+    depthFadeScale: 0.05,
+    strengthScale: 0.1,
+    edgeLumaPower: 0.2,
+    edgeThreshold: 0.1,
+    edgeChromaRgb: [2.5, 0.0, -2.0] as const,
+    edgeDistanceFalloff: 200.0,
+    edgeBoostScale: 0.1,
+  },
+  ssr: {
+    maxSteps: 64,
+    pitchThreshold: 0.75,
+    pitchSlope: 4.0,
+    grazingStepMultiplier: 20.0,
+    normalXyStretch: 6.0,
+    viewNormalYzStretch: 2.0,
+    stepGrowth: 1.15,
+    progressPower: 4.0,
+    screenTopFade: 8.0,
+    spreadDivisor: 256.0,
+    tapOffset: 1.0 / 512.0,
+    tapWeightSum: 9.0,
+  },
+  surface: {
+    leanUpBias: 0.25,
+    sourceToMeters: 0.01,
+    lumaMax: 0.4,
+    lumaDepthAdjust: -0.03,
+    bedNormalNoise: 0.05,
+    edgeShapeLiftBias: 1.2,
+    edgeShapeDepthSlope: 8.0,
+    shoreDepthOffset: 0.02,
+    pulseTimeRate: 3.0,
+    pulseModRate: 0.5,
+    pulseModAmp: 0.1,
+    wavePulseFreq: 0.07,
+    secondPulseFreq: 0.06,
+    foamSecondaryScale: 0.731,
+    foamNoiseAmp: 0.125,
+    foamWaveHeightScale: 0.008,
+    strongSlopeScale: 3.0,
+    shoreWidthRange: [60.0, 120.0] as const,
+    shoreDepthFade: 0.025,
+    shoreDepthFwidthScale: 1000.0,
+    shoreDistanceScale: 0.002,
+    shoreNormalStrength: 0.6,
+    refractionNoiseScale: 0.002,
+    refractionDepthSlope: 10.0,
+    refractionGamma: 1.1,
+    cubeMaxMip: 6.0,
+    cubeDistanceClamp: 0.35,
+    specularDistanceScale: 0.0005,
+    glintHighPowerFactor: 10.0,
+    glintBaseWeight: 0.1,
+    debrisGlintScale: 0.05,
+    oilFresnelScale: 20.0,
+    oilAlphaScale: 8.0,
+    oilTimeRate: 0.1,
+    oilSaturation: 0.75,
+    oilDistanceScale: 0.005,
+    oilDepthSlope: 5.0,
+    submergedDarkening: 0.75,
+    srgbInvGamma: 1.0 / 2.2,
+  },
+} as const;
+
+const WATER_LUMA = vec3(...WATER_CONFIG.luma);
 
 const PLACEHOLDER_OPAQUE_COLOR = new DataTexture(new Uint8Array([0, 0, 0, 255]), 1, 1);
 const PLACEHOLDER_OPAQUE_DEPTH = new DepthTexture(1, 1);
@@ -47,7 +165,7 @@ export interface WaterSharedUniforms {
 }
 
 export interface WaterFlowUniforms extends WaterSharedUniforms {
-  readonly kind: 'flow';
+  readonly kind: typeof WATER_SHADER_KIND.flow;
   readonly waterFlowMap: TextureNode;
   readonly waterNoiseMap: TextureNode;
   readonly waterFlowScale: UniformNode<'vec4', Vector4>;
@@ -96,7 +214,7 @@ export interface WaterSkyboxFadeUniforms {
 }
 
 export interface WaterFancyUniforms extends WaterSharedUniforms {
-  readonly kind: 'fancy';
+  readonly kind: typeof WATER_SHADER_KIND.fancy;
   readonly waveOctave: UniformArrayNode<'vec4'>;
   readonly waveOffset: UniformArrayNode<'vec2'>;
   readonly waveOffsetData: Vector2[];
@@ -167,6 +285,7 @@ export function tslWaterFlowNormal(
   meshUv: Node<'vec2'>,
   flow: WaterFlowUniforms,
 ): Node<'vec3'> {
+  const { phaseHashStep, slopeMinBias } = WATER_CONFIG.flow;
   const world = sourceXY.mul(flow.waterFlowScale.x).mul(vec2(1.0, -1.0));
   const base = world.mul(flow.waterFlowScale.z);
   const flowVec = flow.waterFlowMap.sample(meshUv.mul(flow.waterFlowScale.y)).xy.mul(2.0).sub(1.0);
@@ -175,11 +294,11 @@ export function tslWaterFlowNormal(
   const phase = fract(clock);
   const second = clock.add(0.5);
   const travel = flowVec.mul(flow.waterFlowTiming.z);
-  const firstNormal = flow.wavesMap.sample(base.add(floor(clock).mul(0.311)).add(travel.mul(phase))).wy;
-  const secondNormal = flow.wavesMap.sample(base.add(floor(second).mul(0.311)).add(0.5).add(travel.mul(fract(second)))).wy;
+  const firstNormal = flow.wavesMap.sample(base.add(floor(clock).mul(phaseHashStep)).add(travel.mul(phase))).wy;
+  const secondNormal = flow.wavesMap.sample(base.add(floor(second).mul(phaseHashStep)).add(0.5).add(travel.mul(fract(second)))).wy;
   const blend = pow(abs(phase.mul(2.0).sub(1.0)), flow.waterFlowTiming.w);
   const rawSlope = mix(firstNormal, secondNormal, blend).mul(2.0).sub(1.0)
-    .mul(dot(flowVec, flowVec).add(0.1).mul(flow.waterFlowBump.y));
+    .mul(dot(flowVec, flowVec).add(slopeMinBias).mul(flow.waterFlowBump.y));
   const slopeLenSq = dot(rawSlope, rawSlope);
   const slope = select(slopeLenSq.greaterThan(1.0), normalize(rawSlope), rawSlope);
   return vec3(slope, sqrt(waterSat(float(1.0).sub(dot(slope, slope)))));
@@ -199,13 +318,14 @@ export function tslWaterWaves(
   distanceFactor: Node<'float'>,
   fancy: WaterFancyUniforms,
 ): WaterWavesResult {
+  const wc = WATER_CONFIG.waves;
   const heightOffset = vec2(0.0).toVar();
   const phase = vec2(0.0).toVar();
   const slope = vec2(0.0).toVar();
   const height = float(0.0).toVar();
-  const bias = clamp(distanceFactor, 0.0, 0.5).negate();
+  const bias = clamp(distanceFactor, 0.0, wc.maxDistanceBias).negate();
 
-  Loop({ start: int(0), end: int(4), type: 'int', condition: '<' }, ({ i }) => {
+  Loop({ start: int(0), end: int(wc.maxOctaves), type: 'int', condition: '<' }, ({ i }) => {
     If(i.greaterThanEqual(fancy.waveIterations), () => {
       Break();
     });
@@ -213,17 +333,17 @@ export function tslWaterWaves(
     const offset = fancy.waveOffset.element(i);
     const scale = oct.xy;
     const weight = mix(oct.z, fancy.waveShape.x.mul(roughness), oct.w);
-    const waveUv = base.add(heightOffset.mul(3.0)).add(phase).div(scale).add(offset);
+    const waveUv = base.add(heightOffset.mul(wc.heightFeedbackScale)).add(phase).div(scale).add(offset);
     const wave = fancy.wavesMap.sample(waveUv).bias(bias).xyz.sub(0.5);
-    const octaveHeight = wave.z.mul(weight).mul(length(scale)).mul(0.01);
-    const octaveSlope = wave.xy.mul(2.0).mul(min(vec2(1.0), vec2(scale.y, scale.x).div(scale))).mul(weight.mul(0.1));
+    const octaveHeight = wave.z.mul(weight).mul(length(scale)).mul(wc.octaveHeightScale);
+    const octaveSlope = wave.xy.mul(2.0).mul(min(vec2(1.0), vec2(scale.y, scale.x).div(scale))).mul(weight.mul(wc.octaveSlopeScale));
     heightOffset.addAssign(normalXY.mul(octaveHeight).mul(fancy.waterWaveOptics.x).mul(roughness));
     phase.addAssign(octaveSlope.mul(fancy.waveShape.y).mul(scale).mul(fancy.waveShape.z));
     slope.addAssign(octaveSlope);
     height.addAssign(octaveHeight);
   });
 
-  return { slope, phase: phase.mul(0.1), height: height.mul(roughness).mul(60.0) };
+  return { slope, phase: phase.mul(wc.phaseOutputScale), height: height.mul(roughness).mul(wc.heightOutputScale) };
 }
 
 /** Authored clear-water vs floating debris Fresnel reflectance (`csgo_water_fancy 5c-2`). */
@@ -234,16 +354,18 @@ export function tslWaterMirror(
   foam: Node<'float'>,
   waterGlint: Node<'vec4'>,
 ): Node<'float'> {
+  const { debrisAlphaAttenuation, foamAttenuation, reflectanceBoost } = WATER_CONFIG.mirror;
   const r = mix(waterGlint.x, waterGlint.w, debrisWeight);
   return r.add(float(1.0).sub(r).mul(pow(float(1.0).sub(noV), waterGlint.y)))
-    .mul(float(1.0).sub(debrisAlpha.mul(0.75)).sub(foam.mul(2.0)))
-    .mul(1.5);
+    .mul(float(1.0).sub(debrisAlpha.mul(debrisAlphaAttenuation)).sub(foam.mul(foamAttenuation)))
+    .mul(reflectanceBoost);
 }
 
 function tslWaterNoise(
   blueNoise: TextureNode,
   screenSize: Node<'vec2'> | null,
 ): Node<'vec2'> {
+  const { shiftOffset, fallbackDotA, fallbackDotB, fallbackMultiplier } = WATER_CONFIG.blueNoise;
   const size = (max as unknown as (a: Node<'uvec2'>, b: Node<'ivec2'>) => Node<'ivec2'>)(
     textureSize(blueNoise, int(0)) as unknown as Node<'uvec2'>,
     ivec2(1, 1),
@@ -256,14 +378,14 @@ function tslWaterNoise(
   const wx = pixel.x.mod(size.x).add(size.x).mod(size.x);
   const wy = pixel.y.mod(size.y).add(size.y).mod(size.y);
   const wrapped = ivec2(wx, wy);
-  const shifted = ivec2(wx.add(int(37)).mod(size.x), wy.add(int(17)).mod(size.y));
+  const shifted = ivec2(wx.add(int(shiftOffset[0])).mod(size.x), wy.add(int(shiftOffset[1])).mod(size.y));
   const sampled = vec2(
     textureLoad(blueNoise, wrapped, int(0)).r,
     textureLoad(blueNoise, shifted, int(0)).r,
   );
   const pf = vec2(float(pixel.x), float(pixel.y));
   const fallback = fract(
-    fract(vec2(dot(pf, vec2(0.06711056, 0.00583715)), dot(pf, vec2(0.035119, 0.098514)))).mul(52.9829189),
+    fract(vec2(dot(pf, vec2(...fallbackDotA)), dot(pf, vec2(...fallbackDotB)))).mul(fallbackMultiplier),
   );
   return mix(fallback, sampled, select(size.x.greaterThan(int(1)), float(1.0), float(0.0)));
 }
@@ -282,6 +404,7 @@ export function tslWaterCaustics(
   fancy: WaterFancyUniforms,
   caustics: WaterCausticsUniforms,
 ): Node<'vec3'> {
+  const cc = WATER_CONFIG.caustics;
   const lit = waterSat(dot(bedColor, WATER_LUMA).sub(caustics.waterCausticLight.y).mul(float(2.0).add(caustics.waterCausticLight.y)));
   const direction = sunDirection.toVar();
   If(caustics.waterTriplanarCaustics, () => {
@@ -291,55 +414,55 @@ export function tslWaterCaustics(
       vec3(0.0, 1.0, 0.0),
       select(n.z.lessThan(n.x), vec3(0.0, 1.0, -1.0), vec3(1.0, 1.0, 0.0)),
     );
-    direction.assign(mix(direction, axis, float(0.65)));
+    direction.assign(mix(direction, axis, float(cc.triplanarMix)));
   });
   const target = mix(
     bed.add(direction.mul(direction.y.mul(surface.y.sub(bed.y)))),
     surface,
-    waterSat(noise.mul(noise).mul(fancy.waterColumn.z).mul(0.0125)),
+    waterSat(noise.mul(noise).mul(fancy.waterColumn.z).mul(cc.noiseSurfaceFactor)),
   );
   const distanceToBed = length(target.sub(bed)).mul(fancy.waterBody.z);
   const relativeDepth = distanceToBed.div(max(caustics.waterCausticShape.w, float(1e-4)));
   const falloff = waterSat(float(1.0).sub(relativeDepth));
   const sharpness = caustics.waterCausticShape.z.mul(falloff);
-  const bias = float(1.0).sub(sharpness).mul(6.0);
-  const base = waterSourceXY(target).mul(fancy.waterBody.z.div(30.0).mul(caustics.waterCausticShape.x));
+  const bias = float(1.0).sub(sharpness).mul(cc.sharpnessBiasScale);
+  const base = waterSourceXY(target).mul(fancy.waterBody.z.div(cc.worldDivisor).mul(caustics.waterCausticShape.x));
   const warp = vec2(0.0).toVar();
-  Loop({ start: int(0), end: int(3), type: 'int', condition: '<' }, ({ i }) => {
+  Loop({ start: int(0), end: int(cc.octaves), type: 'int', condition: '<' }, ({ i }) => {
     const scale = fancy.waveOctave.element(i).xy;
     const tap = fancy.wavesMap.sample(base.add(warp).div(scale).add(fancy.waveOffset.element(i))).bias(bias).xy.sub(0.5);
     warp.addAssign(tap.mul(0.5).mul(caustics.waterCausticShape.y).mul(vec2(1.0).add(scale)).mul(float(0.25).add(relativeDepth)));
   });
   const field = float(0.0).toVar();
-  Loop({ start: int(0), end: int(3), type: 'int', condition: '<' }, ({ i }) => {
+  Loop({ start: int(0), end: int(cc.octaves), type: 'int', condition: '<' }, ({ i }) => {
     const oct = fancy.waveOctave.element(i);
     const scale = oct.xy;
     const h = fancy.wavesMap.sample(base.add(warp).div(scale).add(fancy.waveOffset.element(i))).bias(bias).z;
-    const weight = clamp(mix(oct.z, fancy.waveShape.x.mul(roughness), oct.w), 0.1, 0.4);
-    field.addAssign(pow(max(h, float(0.0)), sharpness.mul(5.0)).mul(weight).mul(float(1.0).add(field.mul(2.0))).mul(falloff).mul(sharpness).mul(2.0));
+    const weight = clamp(mix(oct.z, fancy.waveShape.x.mul(roughness), oct.w), cc.minOctaveWeight, cc.maxOctaveWeight);
+    field.addAssign(pow(max(h, float(0.0)), sharpness.mul(cc.sharpnessPowerScale)).mul(weight).mul(float(1.0).add(field.mul(2.0))).mul(falloff).mul(sharpness).mul(2.0));
   });
   const depthTerm = field.mul(float(1.0).sub(waterSat(debrisBlock.mul(2.0))));
   const chroma = vec3(1.0).add(
-    vec3(1.25, -0.25, -1.0).mul(clamp(dFdx(depthTerm).mul(200.0), -1.0, 1.0)).mul(waterSat(float(1.0).sub(depthTerm.mul(3.0)))),
+    vec3(...cc.chromaRgb).mul(clamp(dFdx(depthTerm).mul(cc.chromaDerivativeScale), -1.0, 1.0)).mul(waterSat(float(1.0).sub(depthTerm.mul(3.0)))),
   );
-  const causticGlow = pow(max(vec3(0.001), chroma.mul(depthTerm)).mul(8.0), vec3(2.5));
-  const baseIntensity = lit.mul(waterSat(distanceToBed.mul(0.05))).mul(falloff);
+  const causticGlow = pow(max(vec3(0.001), chroma.mul(depthTerm)).mul(cc.glowScale), vec3(cc.glowPower));
+  const baseIntensity = lit.mul(waterSat(distanceToBed.mul(cc.depthFadeScale))).mul(falloff);
   const intensity = select(
     caustics.waterTriplanarCaustics,
     baseIntensity,
     baseIntensity.mul(waterSat(dot(bedNormal, direction))),
   );
   const result = bedColor.mul(
-    vec3(1.0).add(causticGlow.mul(intensity).mul(sunColor).mul(caustics.waterCausticsTint).mul(caustics.waterCausticLight.x.mul(0.1))),
+    vec3(1.0).add(causticGlow.mul(intensity).mul(sunColor).mul(caustics.waterCausticsTint).mul(caustics.waterCausticLight.x.mul(cc.strengthScale))),
   );
-  const luma = pow(max(float(0.0), dot(result, WATER_LUMA)), float(0.2));
+  const luma = pow(max(float(0.0), dot(result, WATER_LUMA)), float(cc.edgeLumaPower));
   const edge = clamp(dFdx(luma), -1.0, 1.0).sub(clamp(dFdy(luma), -1.0, 1.0));
-  const edgeMask = select(abs(edge).greaterThan(0.1), float(1.0), float(0.0));
+  const edgeMask = select(abs(edge).greaterThan(cc.edgeThreshold), float(1.0), float(0.0));
   return result.mul(
     vec3(1.0).add(
-      vec3(2.5, 0.0, -2.0).mul(sign(edge)).mul(edgeMask)
-        .mul(waterSat(float(200.0).div(max(length(surface.sub(cameraPosition)).mul(fancy.waterBody.z), float(1e-4)))))
-        .mul(0.1),
+      vec3(...cc.edgeChromaRgb).mul(sign(edge)).mul(edgeMask)
+        .mul(waterSat(float(cc.edgeDistanceFalloff).div(max(length(surface.sub(cameraPosition)).mul(fancy.waterBody.z), float(1e-4)))))
+        .mul(cc.edgeBoostScale),
     ),
   );
 }
@@ -356,6 +479,7 @@ export function tslWaterSSR(
   ssr: WaterSsrUniforms,
   opaqueScene: WaterOpaqueSceneUniforms,
 ): Node<'vec3'> {
+  const sc = WATER_CONFIG.ssr;
   const project = (pos: Node<'vec3'>): Node<'vec2'> => {
     const clip = cameraProjectionMatrix.mul(vec4(pos, 1.0));
     const ndc = clip.xy.div(max(abs(clip.w), float(1e-6)));
@@ -365,26 +489,26 @@ export function tslWaterSSR(
   const result = fallback.toVar();
   const position = cameraViewMatrix.mul(vec4(surface, 1.0)).xyz.toVar();
   const cameraPitch = mat4Col(cameraViewMatrix, 1).z;
-  const pitchWeight = waterSat(float(0.75).sub(cameraPitch).mul(4.0));
+  const pitchWeight = waterSat(float(sc.pitchThreshold).sub(cameraPitch).mul(sc.pitchSlope));
   const stepCount = float(ssr.waterSSRSteps).mul(pitchWeight).toInt();
   const jitter = noise.sub(0.5).mul(2.0).mul(ssr.waterSSRTrace.y);
   const thickness = ssr.waterSSRTrace.z.add(jitter);
   const stepSize = ssr.waterSSRTrace.x.add(jitter)
     .div(float(1.0).add(distanceFactor.mul(2.0)))
-    .mul(mix(float(20.0), float(1.0), noV))
+    .mul(mix(float(sc.grazingStepMultiplier), float(1.0), noV))
     .div(fancy.waterBody.z)
     .toVar();
   // CS2 5c-2 stretches the wave normal 6x in XY and 2x in view-space Y/Z for SSR only.
-  const viewNormal = worldDirToView(normalize(vec3(n.x.mul(6.0), n.y, n.z.mul(6.0))));
-  const ray = normalize(reflect(normalize(position), normalize(viewNormal.mul(vec3(1.0, 2.0, 2.0)))));
+  const viewNormal = worldDirToView(normalize(vec3(n.x.mul(sc.normalXyStretch), n.y, n.z.mul(sc.normalXyStretch))));
+  const ray = normalize(reflect(normalize(position), normalize(viewNormal.mul(vec3(1.0, sc.viewNormalYzStretch, sc.viewNormalYzStretch)))));
   const previousUv = project(position).toVar();
   const previousGap = float(0.0).toVar();
 
-  Loop({ start: int(1), end: int(64), type: 'int', condition: '<=' }, ({ i }) => {
+  Loop({ start: int(1), end: int(sc.maxSteps), type: 'int', condition: '<=' }, ({ i }) => {
     If(i.greaterThan(stepCount), () => {
       Break();
     });
-    stepSize.mulAssign(1.15);
+    stepSize.mulAssign(sc.stepGrowth);
     position.addAssign(ray.mul(stepSize));
     If(position.z.greaterThanEqual(0.0), () => {
       Break();
@@ -399,15 +523,15 @@ export function tslWaterSSR(
       const fraction = select(gap.equal(previousGap), float(0.0), waterSat(gap.div(max(abs(denom), float(1e-6)))));
       const refinedUv = mix(hitUv, previousUv, fraction);
       const progress = float(i).sub(fraction).div(max(float(stepCount), float(1.0)));
-      const confidence = waterSat(float(1.0).sub(pow(progress, float(4.0))))
-        .mul(waterSat(refinedUv.y.mul(8.0)))
+      const confidence = waterSat(float(1.0).sub(pow(progress, float(sc.progressPower))))
+        .mul(waterSat(refinedUv.y.mul(sc.screenTopFade)))
         .mul(waterSat(pitchWeight.mul(2.0)));
-      const spread = progress.negate().div(256.0);
+      const spread = progress.negate().div(sc.spreadDivisor);
       const taps = opaqueScene.tOpaqueColor.sample(refinedUv.add(vec2(spread, spread))).rgb.mul(4.0)
-        .add(opaqueScene.tOpaqueColor.sample(refinedUv.add(vec2(1.0 / 512.0, spread))).rgb.mul(2.0))
-        .add(opaqueScene.tOpaqueColor.sample(refinedUv.add(vec2(spread, 1.0 / 512.0))).rgb.mul(2.0))
-        .add(opaqueScene.tOpaqueColor.sample(refinedUv.add(vec2(1.0 / 512.0, 1.0 / 512.0))).rgb);
-      const hitBase = taps.div(9.0);
+        .add(opaqueScene.tOpaqueColor.sample(refinedUv.add(vec2(sc.tapOffset, spread))).rgb.mul(2.0))
+        .add(opaqueScene.tOpaqueColor.sample(refinedUv.add(vec2(spread, sc.tapOffset))).rgb.mul(2.0))
+        .add(opaqueScene.tOpaqueColor.sample(refinedUv.add(vec2(sc.tapOffset, sc.tapOffset))).rgb);
+      const hitBase = taps.div(sc.tapWeightSum);
       const hit = hitBase.add(
         normalize(hitBase.add(0.001))
           .mul(max(float(0.0), dot(hitBase, WATER_LUMA).sub(ssr.waterSSRBoost.x)))
@@ -459,7 +583,8 @@ export function tslShadeWater(params: ShadeWaterParams): Node<'vec4'> {
     localLights, localShadowVisibility, localReflection, fogTransferFn, tonemapFn, mapOutputLinear,
   } = params;
 
-  if (water.kind === 'flow') {
+  if (water.kind === WATER_SHADER_KIND.flow) {
+    const fc = WATER_CONFIG.flow;
     const normal = tslWaterFlowNormal(waterSourceXY(worldPos).mul(water.waterBody.z), mapUv, water);
     const n = waterToWorld(normal);
     const view = normalize(cameraPosition.sub(worldPos));
@@ -494,17 +619,17 @@ export function tslShadeWater(params: ShadeWaterParams): Node<'vec4'> {
     const bakedFog = water.fogColor.mul(
       bakedLighting.rgb.add(pointLightingFn(n)).add(sunColor.mul(noL.mul(sunVisibilityFn(bakedLighting.a, noL, n)))),
     );
-    const tint = mix(vec3(1.0), water.waterRefractionTint, waterSat(depth.mul(3.5)));
+    const tint = mix(vec3(1.0), water.waterRefractionTint, waterSat(depth.mul(fc.refractionTintSlope)));
     const colour = mix(refracted.mul(tint), bakedFog, depth).toVar();
-    const fresnel = mix(water.waterGlint.x, float(1.0), pow(float(1.0).sub(waterSat(dot(view, n))), float(5.0)));
+    const fresnel = mix(water.waterGlint.x, float(1.0), pow(float(1.0).sub(waterSat(dot(view, n))), float(fc.fresnelExponent)));
     const reflected = reflect(view.negate(), n);
 
     if (localReflection !== null) {
-      const ray = normalize(mix(n, reflected, float(0.02231119)));
+      const ray = normalize(mix(n, reflected, float(fc.reflectionNormalMix)));
       colour.addAssign(
-        localReflection.sampleLocalReflection(worldPos, ray, float(0.9949874))
+        localReflection.sampleLocalReflection(worldPos, ray, float(fc.reflectionRoughness))
           .mul(waterSat(depth.mul(2.0)))
-          .mul(fresnel.mul(waterSat(depth.sub(0.05).mul(20.0)))),
+          .mul(fresnel.mul(waterSat(depth.sub(fc.reflectionEdgeOffset).mul(fc.reflectionEdgeSlope)))),
       );
     }
 
@@ -523,19 +648,20 @@ export function tslShadeWater(params: ShadeWaterParams): Node<'vec4'> {
   }
 
   // Fancy water (`csgo_water_fancy 5c-2`)
+  const surf = WATER_CONFIG.surface;
   const view = normalize(cameraPosition.sub(worldPos));
   const sourceXY = waterSourceXY(worldPos).mul(water.waterBody.z);
   const viewXY = waterSourceXY(view);
   const up = max(view.y, float(0.0));
-  const lean = viewXY.div(up.add(0.25));
+  const lean = viewXY.div(up.add(surf.leanUpBias));
   const liftRay = skyCopy
     ? vec3(0.0)
     : vec3(view.x.div(max(up, float(0.0001))), sqrt(up), view.z.div(max(up, float(0.0001))));
   const planeOffset = water.waterOptics.x.mul(water.waterBody.z);
-  const base = sourceXY.add(waterSourceXY(liftRay).mul(float(0.5).sub(planeOffset))).div(30.0);
+  const base = sourceXY.add(waterSourceXY(liftRay).mul(float(0.5).sub(planeOffset))).div(WATER_CONFIG.waves.baseWorldDivisor);
   const dx = dFdx(base);
   const dy = dFdy(base);
-  const distanceFactor = pow(max(dot(dx, dx), dot(dy, dy)), float(0.1)).mul(0.5).mul(water.waterWaveOptics.y);
+  const distanceFactor = pow(max(dot(dx, dx), dot(dy, dy)), float(WATER_CONFIG.waves.distanceDerivativeExponent)).mul(0.5).mul(water.waterWaveOptics.y);
   const roughness = max(float(0.0), mix(water.waterRoughness.x, water.waterRoughness.y, paint.r));
   const waves = tslWaterWaves(base, lean, roughness, distanceFactor, water);
   const random = tslWaterNoise(water.waterBlueNoise, opaqueScene !== null ? opaqueScene.uScreenSize : null);
@@ -543,7 +669,7 @@ export function tslShadeWater(params: ShadeWaterParams): Node<'vec4'> {
 
   const unshifted = vec3(0.0).toVar();
   const columnAdjustment = float(0.0).toVar();
-  const column = (skyCopy ? float(1.0) : water.waterColumn.x.mul(0.01)).toVar();
+  const column = (skyCopy ? float(1.0) : water.waterColumn.x.mul(surf.sourceToMeters)).toVar();
   const bedNormal = vec3(0.0, 1.0, 0.0).toVar();
   const edgeShape = water.waterWaveOptics.w.toVar();
   const surfaceVs = float(0.0).toVar();
@@ -556,26 +682,26 @@ export function tslShadeWater(params: ShadeWaterParams): Node<'vec4'> {
     const bed = waterBed(suv, waterViewDepth(rawDepth, opaqueScene.uCameraNearFar));
     If(opaqueScene.hasOpaqueScene, () => {
       unshifted.assign(opaqueScene.tOpaqueColor.sample(suv).level(float(0)).rgb);
-      const luma = clamp(dot(unshifted, WATER_LUMA), 0.0, 0.4);
-      columnAdjustment.assign(luma.mul(-0.03));
-      column.assign(max(surfaceVs.add(waterViewDepth(rawDepth, opaqueScene.uCameraNearFar)), float(0.0)).mul(water.waterBody.z).mul(0.01).add(columnAdjustment));
+      const luma = clamp(dot(unshifted, WATER_LUMA), 0.0, surf.lumaMax);
+      columnAdjustment.assign(luma.mul(surf.lumaDepthAdjust));
+      column.assign(max(surfaceVs.add(waterViewDepth(rawDepth, opaqueScene.uCameraNearFar)), float(0.0)).mul(water.waterBody.z).mul(surf.sourceToMeters).add(columnAdjustment));
       const shapedBed = bed.add(liftRay.mul(luma.div(water.waterBody.z)));
       const gradient = cross(dFdx(shapedBed), dFdy(shapedBed));
       If(dot(gradient, gradient).greaterThan(0.0), () => {
         bedNormal.assign(normalize(gradient));
       });
-      bedNormal.x.addAssign(noise.x.mul(0.05));
-      bedNormal.z.addAssign(noise.y.mul(0.05));
-      edgeShape.mulAssign(waterSat(float(1.2).sub(bedNormal.y.mul(float(1.0).sub(waterSat(column.mul(up).mul(8.0)))))));
+      bedNormal.x.addAssign(noise.x.mul(surf.bedNormalNoise));
+      bedNormal.z.addAssign(noise.y.mul(surf.bedNormalNoise));
+      edgeShape.mulAssign(waterSat(float(surf.edgeShapeLiftBias).sub(bedNormal.y.mul(float(1.0).sub(waterSat(column.mul(up).mul(surf.edgeShapeDepthSlope)))))));
     });
   }
 
-  const shoreDepth = max(float(0.0), column.sub(0.02));
+  const shoreDepth = max(float(0.0), column.sub(surf.shoreDepthOffset));
   const depthTerm = max(float(0.0), column.mul(up));
   const foamSurface = worldPos.add(liftRay.mul(mix(float(0.5), waves.height, edgeShape.mul(0.5)).sub(planeOffset).div(water.waterBody.z)));
-  const pulse = water.waterTime.mul(3.0).add(sin(water.waterTime.mul(0.5)).mul(0.1));
+  const pulse = water.waterTime.mul(surf.pulseTimeRate).add(sin(water.waterTime.mul(surf.pulseModRate)).mul(surf.pulseModAmp));
   const bedXY = waterSourceXY(foamSurface).mul(water.waterBody.z);
-  const wavePulse = vec2(sin(pulse.add(bedXY.y.mul(0.07))), cos(pulse.add(bedXY.x.mul(0.07))));
+  const wavePulse = vec2(sin(pulse.add(bedXY.y.mul(surf.wavePulseFreq))), cos(pulse.add(bedXY.x.mul(surf.wavePulseFreq))));
   const slope = waves.slope.mul(roughness).mul(2.0).mul(water.waveShape.w).mul(mix(float(1.0), float(2.0), distanceFactor)).toVar();
 
   const debrisCover = float(0.0).toVar();
@@ -625,12 +751,12 @@ export function tslShadeWater(params: ShadeWaterParams): Node<'vec4'> {
     const rippleWeight = float(0.05).add(depthTerm);
     const blend = waterSat(shoreDepth.mul(10.0));
     const a = fm.waterFoamMap.sample(mix(foamBase, foamWobble.add(wavePulse.mul(rippleWeight.mul(0.03))), blend));
-    const secondPulse = vec2(sin(pulse.add(bedXY.y.mul(0.06))), cos(pulse.add(bedXY.x.mul(0.06))));
+    const secondPulse = vec2(sin(pulse.add(bedXY.y.mul(surf.secondPulseFreq))), cos(pulse.add(bedXY.x.mul(surf.secondPulseFreq))));
     const foamBaseYX = vec2(foamBase.y, foamBase.x);
     const foamWobbleYX = vec2(foamWobble.y, foamWobble.x);
-    const b = fm.waterFoamMap.sample(mix(foamBaseYX.mul(0.731), foamWobbleYX.mul(0.731).add(secondPulse.mul(rippleWeight.mul(0.02))), blend));
-    const foamMask = waterSat(max(a.b, b.b).add(sin(random.x).mul(0.125)));
-    foamField.assign(waterSat(foamPaint.mul(float(1.0).add(waves.height.mul(0.008)))));
+    const b = fm.waterFoamMap.sample(mix(foamBaseYX.mul(surf.foamSecondaryScale), foamWobbleYX.mul(surf.foamSecondaryScale).add(secondPulse.mul(rippleWeight.mul(0.02))), blend));
+    const foamMask = waterSat(max(a.b, b.b).add(sin(random.x).mul(surf.foamNoiseAmp)));
+    foamField.assign(waterSat(foamPaint.mul(float(1.0).add(waves.height.mul(surf.foamWaveHeightScale)))));
     foam.assign(waterSat(foamField.mul(foamMask).mul(0.25).add(waterSat(foamField.sub(float(1.0).sub(foamMask))).mul(0.75)).sub(debrisWeight)));
     foamSlope.assign(select(b.b.greaterThan(a.b), b.xy, a.xy).sub(0.5));
     foamColor.assign(fm.waterFoamColor.mul(float(1.0).add(foam.mul(0.5))));
@@ -641,7 +767,7 @@ export function tslShadeWater(params: ShadeWaterParams): Node<'vec4'> {
   if (opaqueScene !== null) {
     If(opaqueScene.hasOpaqueScene, () => {
       surfaceVs.assign(cameraViewMatrix.mul(vec4(surface, 1.0)).z);
-      column.assign(max(surfaceVs.add(waterViewDepth(rawDepth, opaqueScene.uCameraNearFar)), float(0.0)).mul(water.waterBody.z).mul(0.01).add(columnAdjustment));
+      column.assign(max(surfaceVs.add(waterViewDepth(rawDepth, opaqueScene.uCameraNearFar)), float(0.0)).mul(water.waterBody.z).mul(surf.sourceToMeters).add(columnAdjustment));
     });
   }
 
@@ -654,18 +780,18 @@ export function tslShadeWater(params: ShadeWaterParams): Node<'vec4'> {
     );
   }
   slope.assign(slope.add(foamSlope.mul(foam)).mul(vec2(1.0).add(noise.mul(2.0).mul(water.waterWaveOptics.z))));
-  const strongSlope = slope.mul(3.0);
+  const strongSlope = slope.mul(surf.strongSlopeScale);
   const n = waterToWorld(vec3(slope, sqrt(float(1.0).sub(waterSat(dot(slope, slope)))))).toVar();
   const strongNormal = waterToWorld(vec3(strongSlope, sqrt(float(1.0).sub(waterSat(dot(strongSlope, strongSlope)))))).toVar();
 
   if (opaqueScene !== null) {
     If(opaqueScene.hasOpaqueScene, () => {
-      const width = mix(float(60.0), float(120.0), bedNormal.y);
+      const width = mix(float(surf.shoreWidthRange[0]), float(surf.shoreWidthRange[1]), bedNormal.y);
       const shoreNormal = waterSat(
         waterSat(float(1.0).div(width).sub(column).mul(width))
-          .add(waterSat(float(0.025).sub(column).mul(8.0)))
-          .sub(fwidth(rawDepth).mul(1000.0)),
-      ).div(float(1.0).add(length(worldPos.sub(cameraPosition)).mul(water.waterBody.z).mul(0.002))).mul(0.6);
+          .add(waterSat(float(surf.shoreDepthFade).sub(column).mul(8.0)))
+          .sub(fwidth(rawDepth).mul(surf.shoreDepthFwidthScale)),
+      ).div(float(1.0).add(length(worldPos.sub(cameraPosition)).mul(water.waterBody.z).mul(surf.shoreDistanceScale))).mul(surf.shoreNormalStrength);
       n.assign(normalize(mix(n, bedNormal, shoreNormal)));
       strongNormal.assign(normalize(mix(strongNormal, bedNormal, shoreNormal)));
     });
@@ -677,16 +803,16 @@ export function tslShadeWater(params: ShadeWaterParams): Node<'vec4'> {
     If(opaqueScene.hasOpaqueScene, () => {
       const strongXY = waterSourceXY(strongNormal);
       const projected = vec2(dot(strongXY, vec2(viewXY.y.negate(), viewXY.x)), dot(strongXY, viewXY).negate());
-      const offset = projected.add(noise.mul(vec2(1.0, -1.0)).mul(water.waterColumn.z.mul(0.002)))
+      const offset = projected.add(noise.mul(vec2(1.0, -1.0)).mul(water.waterColumn.z.mul(surf.refractionNoiseScale)))
         .mul(min(water.waterRefractionLimit, column)).toVar();
       const displaced = waterDepthAt(opaqueScene, suv.add(offset));
-      offset.mulAssign(waterSat(max(surfaceVs.add(displaced), float(0.0)).mul(water.waterBody.z).mul(0.01).add(columnAdjustment).mul(10.0)));
+      offset.mulAssign(waterSat(max(surfaceVs.add(displaced), float(0.0)).mul(water.waterBody.z).mul(surf.sourceToMeters).add(columnAdjustment).mul(surf.refractionDepthSlope)));
       const refractionUv = suv.add(offset);
       const viewDepth = waterDepthAt(opaqueScene, refractionUv);
-      column.assign(max(surfaceVs.add(viewDepth), float(0.0)).mul(water.waterBody.z).mul(0.01).add(columnAdjustment));
+      column.assign(max(surfaceVs.add(viewDepth), float(0.0)).mul(water.waterBody.z).mul(surf.sourceToMeters).add(columnAdjustment));
       const halfPixel = vec2(0.5).div(opaqueScene.uScreenSize);
       const refractedColor = opaqueScene.tOpaqueColor.sample(clamp(refractionUv, halfPixel, vec2(1.0).sub(halfPixel))).rgb;
-      transmitted.assign(pow(max(refractedColor, vec3(0.0)), vec3(1.1)).mul(water.waterBody.y));
+      transmitted.assign(pow(max(refractedColor, vec3(0.0)), vec3(surf.refractionGamma)).mul(water.waterBody.y));
       const refractedBed = waterBed(refractionUv, viewDepth);
       if (water.debris !== null) {
         const d = water.debris;
@@ -744,19 +870,19 @@ export function tslShadeWater(params: ShadeWaterParams): Node<'vec4'> {
 
   const specular = mix(water.waterGlint.z, water.waterGlint.w.mul(8.0), debrisCover).mul(mix(float(2.0), float(0.2), waterSat(roughness)));
   const distanceToEye = length(surface.sub(cameraPosition)).mul(water.waterBody.z);
-  const specularNormal = normalize(mix(n, strongNormal, water.waterSpecular.x.mul(float(1.0).add(distanceToEye.mul(0.0005)))));
+  const specularNormal = normalize(mix(n, strongNormal, water.waterSpecular.x.mul(float(1.0).add(distanceToEye.mul(surf.specularDistanceScale)))));
   const alignment = waterSat(dot(reflect(view.negate(), specularNormal), sunDirection));
-  const glintBase = pow(alignment, specular).mul(0.1).add(pow(alignment, specular.mul(10.0)));
+  const glintBase = pow(alignment, specular).mul(surf.glintBaseWeight).add(pow(alignment, specular.mul(surf.glintHighPowerFactor)));
   const glint = glintBase.add(max(float(0.0), glintBase.sub(float(1.0).sub(water.waterSpecular.y))).mul(water.waterSpecular.z));
-  colour.addAssign(direct.mul(sunColor).mul(glint).mul(mix(float(1.0), water.waterGlint.w.mul(0.05), debrisCover)).mul(mirror));
+  colour.addAssign(direct.mul(sunColor).mul(glint).mul(mix(float(1.0), water.waterGlint.w.mul(surf.debrisGlintScale), debrisCover)).mul(mirror));
 
-  const cubeMip = sqrt(dot(mix(water.waterCubeRoughness, vec2(1.0), clamp(distanceFactor, 0.0, 0.35)), vec2(0.5))).mul(6.0);
+  const cubeMip = sqrt(dot(mix(water.waterCubeRoughness, vec2(1.0), clamp(distanceFactor, 0.0, surf.cubeDistanceClamp)), vec2(0.5))).mul(surf.cubeMaxMip);
   const reflected = bakedLighting.rgb.toVar();
   if (localReflection !== null) {
     const direction = reflect(view.negate(), n);
-    reflected.assign(localReflection.sampleLocalReflection(worldPos, direction, cubeMip.div(6.0)));
+    reflected.assign(localReflection.sampleLocalReflection(worldPos, direction, cubeMip.div(surf.cubeMaxMip)));
     If(localReflection.mapHasSky.and(direction.y.greaterThan(0.0)), () => {
-      const sky = localReflection.sampleMapSky(direction, cubeMip.mul(localReflection.mapSkyMaxLod.div(6.0)))
+      const sky = localReflection.sampleMapSky(direction, cubeMip.mul(localReflection.mapSkyMaxLod.div(surf.cubeMaxMip)))
         .div(max(localReflection.skyIntensity, vec3(1.0)));
       reflected.assign(mix(reflected, sky, sunVisible));
     });
@@ -770,16 +896,16 @@ export function tslShadeWater(params: ShadeWaterParams): Node<'vec4'> {
 
   if (water.debris !== null) {
     const fresnel = pow(float(1.0).sub(noV), water.waterGlint.y);
-    const hue = fract(fresnel.mul(20.0).add(debrisAlpha.sub(0.5).mul(8.0)).add(water.waterTime.mul(0.1)));
-    const oil = clamp(abs(fract(vec3(hue).add(vec3(0.0, 2.0 / 3.0, 1.0 / 3.0))).mul(6.0).sub(3.0)).sub(1.0), 0.0, 1.0).mul(0.75);
-    const film = waterSat(submerged.mul(20.0)).mul(water.waterSpecular.w)
-      .div(float(1.0).add(distanceToEye.mul(0.005)))
-      .mul(waterSat(float(1.0).sub(depthTerm.mul(5.0))));
+    const hue = fract(fresnel.mul(surf.oilFresnelScale).add(debrisAlpha.sub(0.5).mul(surf.oilAlphaScale)).add(water.waterTime.mul(surf.oilTimeRate)));
+    const oil = clamp(abs(fract(vec3(hue).add(vec3(0.0, 2.0 / 3.0, 1.0 / 3.0))).mul(6.0).sub(3.0)).sub(1.0), 0.0, 1.0).mul(surf.oilSaturation);
+    const film = waterSat(submerged.mul(surf.oilFresnelScale)).mul(water.waterSpecular.w)
+      .div(float(1.0).add(distanceToEye.mul(surf.oilDistanceScale)))
+      .mul(waterSat(float(1.0).sub(depthTerm.mul(surf.oilDepthSlope))));
     reflected.assign(mix(reflected, reflected.mul(oil), film));
   }
 
   colour.assign(mix(
-    colour.mul(mix(vec3(1.0), bakedLighting.rgb.mul(0.75), waterSat(submergedCover.mul(4.0)).mul(float(1.0).sub(fog)))),
+    colour.mul(mix(vec3(1.0), bakedLighting.rgb.mul(surf.submergedDarkening), waterSat(submergedCover.mul(4.0)).mul(float(1.0).sub(fog)))),
     reflected,
     waterSat(mirror),
   ));
@@ -805,7 +931,7 @@ export function tslShadeWater(params: ShadeWaterParams): Node<'vec4'> {
     } else {
       const keep = waterSat(through.mul(water.waterBody.y).mul(dot(decay, WATER_LUMA)).mul(float(1.0).sub(waterSat(mirror))));
       const alpha = float(1.0).sub(keep);
-      const outAlpha = select(mapOutputLinear, alpha, float(1.0).sub(pow(max(keep, float(0.0)), float(1.0 / 2.2))));
+      const outAlpha = select(mapOutputLinear, alpha, float(1.0).sub(pow(max(keep, float(0.0)), float(surf.srgbInvGamma))));
       outColor.assign(vec4(tonemapFn(colour.div(max(alpha, float(0.001)))), outAlpha));
     }
   };

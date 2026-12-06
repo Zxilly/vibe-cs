@@ -6,6 +6,23 @@ import {
 import type { MapBatch, MapBatchSection, MapVisibility } from '../../data/mapSceneBinary';
 import { sourcePoint } from './sceneMath';
 
+const MAP_VISIBILITY_CONFIG = {
+  worldBoundsBaseEpsilon: 0.01,
+  worldBoundsRelativeEpsilon: 1e-6,
+  visibilityRunStride: 3,
+  pvsNodeStride: 2,
+  pvsLeafFlagBit: 1,
+  pvsRegionCountMask: 0xff,
+  pvsRegionStride: 2,
+  pvsMaskShift: 8,
+  pvsClusterMask: 0x7fff,
+  pvsWordShift: 5,
+  pvsWordBitMask: 31,
+  pvsByteShift: 3,
+  pvsByteBitMask: 7,
+  matrixTranslationIndex: { x: 12, y: 13, z: 14 },
+} as const;
+
 export type VisibilitySurface = {
   readonly mesh: Mesh;
   readonly sections: readonly MapBatchSection[];
@@ -68,7 +85,7 @@ function worldBounds(local: Box3, world: Matrix4): Box3 {
   const box = local.clone().applyMatrix4(world);
   // Leave room for the float32 transform performed by the vertex shader.
   const extent = Math.max(box.min.length(), box.max.length());
-  return box.expandByScalar(0.01 + extent * 1e-6);
+  return box.expandByScalar(MAP_VISIBILITY_CONFIG.worldBoundsBaseEpsilon + extent * MAP_VISIBILITY_CONFIG.worldBoundsRelativeEpsilon);
 }
 
 /** Fixed draw ranges in the same buffer and order as the source batch. */
@@ -81,7 +98,7 @@ function prepare({ mesh, sections, fade, visibilityRuns, pvsOnly }: VisibilitySu
     start += count;
     return section;
   });
-  const groupCount = ranges.length + (visibilityRuns?.length ?? 0) / 3;
+  const groupCount = ranges.length + (visibilityRuns?.length ?? 0) / MAP_VISIBILITY_CONFIG.visibilityRunStride;
   const groups = Array.from({ length: groupCount }, (): Group => ({ start: 0, count: 0, materialIndex: 0 }));
   if (ranges.length === 0 && visibilityRuns !== undefined) {
     ranges.push({ start: 0, count: mesh.geometry.index!.count, bounds });
@@ -120,12 +137,16 @@ export function mapPvsQuery(visibility: MapVisibility) {
       lo[axis] = min[axis]!;
       hi[axis] = max[axis]!;
     }
+    const {
+      pvsNodeStride, pvsLeafFlagBit, pvsRegionCountMask, pvsRegionStride,
+      pvsMaskShift, pvsClusterMask, pvsWordShift, pvsWordBitMask,
+    } = MAP_VISIBILITY_CONFIG;
     let node = 0, first = nodes[0]!;
-    while ((first & 1) === 0) {
+    while ((first & pvsLeafFlagBit) === 0) {
       node = (first >>> 1) + octant();
-      first = nodes[node * 2]!;
+      first = nodes[node * pvsNodeStride]!;
     }
-    const regionCount = nodes[node * 2 + 1]! & 255;
+    const regionCount = nodes[node * pvsNodeStride + 1]! & pvsRegionCountMask;
     if (regionCount === 0) return null;
     const coarse = octant(), fine = octant();
     const bit = (coarse & 1) * 2 + (coarse & 2) * 4 + (coarse & 4) * 8
@@ -134,11 +155,11 @@ export function mapPvsQuery(visibility: MapVisibility) {
     lastNode = node;
     lastBit = bit;
     lastRow = null;
-    const start = (first >>> 1) * 2;
-    for (let at = start; at < start + 2 * regionCount; at += 2) {
-      const mask = (regions[at + 1]! >>> 8) * 2;
-      if ((masks[mask + (bit >>> 5)]! & (1 << (bit & 31))) === 0) continue;
-      const cluster = regions[at]! & 0x7fff;
+    const start = (first >>> 1) * pvsRegionStride;
+    for (let at = start; at < start + pvsRegionStride * regionCount; at += pvsRegionStride) {
+      const mask = (regions[at + 1]! >>> pvsMaskShift) * pvsRegionStride;
+      if ((masks[mask + (bit >>> pvsWordShift)]! & (1 << (bit & pvsWordBitMask))) === 0) continue;
+      const cluster = regions[at]! & pvsClusterMask;
       const offset = cluster * rowBytes;
       if (lastRow === null) {
         lastRow = rows.subarray(offset, offset + rowBytes);
@@ -154,9 +175,10 @@ export function mapPvsQuery(visibility: MapVisibility) {
 
 function inPvs(row: Uint8Array, memberships: Uint16Array, start: number, count: number): boolean {
   if (count === 0) return true;
+  const { pvsByteShift, pvsByteBitMask } = MAP_VISIBILITY_CONFIG;
   for (let i = start; i < start + count; i++) {
     const cluster = memberships[i]!;
-    if (cluster === 0 || (row[cluster >>> 3]! & (1 << (cluster & 7))) !== 0) return true;
+    if (cluster === 0 || (row[cluster >>> pvsByteShift]! & (1 << (cluster & pvsByteBitMask))) !== 0) return true;
   }
   return false;
 }
@@ -204,7 +226,8 @@ export function mapVisibility(
     clipping?.forEach(({ normal, constant }, i) => { lastPlanes![i]!.set(normal.x, normal.y, normal.z, constant); });
     frustum.setFromProjectionMatrix(projection, camera.coordinateSystem, camera.reversedDepth);
     const eye = camera.matrixWorld.elements;
-    const row = query !== null && !cut() ? query(eye[12], -eye[14], eye[13]) : null;
+    const { x: eyeX, y: eyeY, z: eyeZ } = MAP_VISIBILITY_CONFIG.matrixTranslationIndex;
+    const row = query !== null && !cut() ? query(eye[eyeX], -eye[eyeZ], eye[eyeY]) : null;
     usedPvs = row !== null;
     for (const { mesh, bounds, ranges, groups, visibilityRuns, pvsOnly, pack, fade } of draws) {
       if (pvsOnly) {
@@ -252,13 +275,14 @@ export function mapVisibility(
           append(range.start, end);
           continue;
         }
-        while (visibilityRuns[run]! <= range.start) run += 3;
+        const { visibilityRunStride } = MAP_VISIBILITY_CONFIG;
+        while (visibilityRuns[run]! <= range.start) run += visibilityRunStride;
         let start = range.start;
         while (start < end) {
           const runEnd = visibilityRuns[run]!;
           const next = Math.min(runEnd, end);
           if (inPvs(row, visibility!.memberships, visibilityRuns[run + 1]!, visibilityRuns[run + 2]!)) append(start, next);
-          if (next === runEnd) run += 3;
+          if (next === runEnd) run += visibilityRunStride;
           start = next;
         }
       }

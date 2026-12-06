@@ -5,6 +5,15 @@ import {
 } from 'three/tsl';
 import type { Node, TextureNode, UniformArrayNode, UniformNode, WebGPURenderer } from 'three/webgpu';
 
+const FOLIAGE_COVERAGE_CONFIG = {
+  minMultisamples: 2,
+  minAnisotropy: 1.0,
+  edgeFootprintScale: 4.0,
+  edgeDiscardThreshold: 0.001,
+  edgeFwidthEpsilon: 1e-6,
+  defaultFwidthEpsilon: 1e-4,
+} as const;
+
 // External multisample render targets that do not report samples directly.
 const externalMultisampleTargets = new WeakSet<RenderTarget>();
 
@@ -17,8 +26,8 @@ export type FoliageCoverageRenderer = Pick<WebGPURenderer, 'getRenderTarget' | '
 export function foliageCoverageAvailable(renderer: FoliageCoverageRenderer): boolean {
   const target = renderer.getRenderTarget();
   return target === null
-    ? renderer.samples > 1
-    : target.samples > 1 || externalMultisampleTargets.has(target);
+    ? renderer.samples >= FOLIAGE_COVERAGE_CONFIG.minMultisamples
+    : target.samples >= FOLIAGE_COVERAGE_CONFIG.minMultisamples || externalMultisampleTargets.has(target);
 }
 
 export interface MipCoverageUniforms {
@@ -50,7 +59,7 @@ export function tslMapAlphaCutoff(
   const x = dFdx(uvNode).mul(size);
   const y = dFdy(uvNode).mul(size);
   const axes = vec2(dot(x, x), dot(y, y));
-  const aniso = max(mipUniforms.mapAlphaAnisotropy, float(1.0));
+  const aniso = max(mipUniforms.mapAlphaAnisotropy, float(FOLIAGE_COVERAGE_CONFIG.minAnisotropy));
   const footprint = max(min(axes.x, axes.y), max(axes.x, axes.y).div(aniso.mul(aniso)));
   const maxIndex = mipUniforms.cutoffCount - 1;
   const lod = clamp(log2(max(footprint, float(1.0))).mul(0.5), 0.0, float(maxIndex));
@@ -99,25 +108,25 @@ export function tslMapAlphaTest(options: MapAlphaTestOptions): Node<'float'> {
   if (alphaToCoverage) {
     if (alphaEdgeStrengthNode !== null) {
       const coverage = clamp(
-        float(0.5).add(diffuseAlphaNode.sub(cutoff).div(max(fwidth(diffuseAlphaNode), float(1e-6)))),
+        float(0.5).add(diffuseAlphaNode.sub(cutoff).div(max(fwidth(diffuseAlphaNode), float(FOLIAGE_COVERAGE_CONFIG.edgeFwidthEpsilon)))),
         0.0,
         1.0,
       );
-      const footprint = clamp(length(fwidth(coverageUvNode)).mul(4.0), 0.0, 1.0);
+      const footprint = clamp(length(fwidth(coverageUvNode)).mul(FOLIAGE_COVERAGE_CONFIG.edgeFootprintScale), 0.0, 1.0);
       sampleCoverage.assign(mix(coverage, diffuseAlphaNode, mix(float(1.0), footprint, alphaEdgeStrengthNode)));
-      If(sampleCoverage.lessThan(0.001), () => {
+      If(sampleCoverage.lessThan(FOLIAGE_COVERAGE_CONFIG.edgeDiscardThreshold), () => {
         Discard();
       });
     } else {
       sampleCoverage.assign(
-        clamp(diffuseAlphaNode.sub(cutoff).div(max(fwidth(diffuseAlphaNode), float(1e-4))).add(0.5), 0.0, 1.0),
+        clamp(diffuseAlphaNode.sub(cutoff).div(max(fwidth(diffuseAlphaNode), float(FOLIAGE_COVERAGE_CONFIG.defaultFwidthEpsilon))).add(0.5), 0.0, 1.0),
       );
       If(sampleCoverage.lessThanEqual(0.0), () => {
         Discard();
       });
     }
   } else if (alphaEdgeStrengthNode !== null) {
-    If(diffuseAlphaNode.sub(cutoff).lessThan(0.001), () => {
+    If(diffuseAlphaNode.sub(cutoff).lessThan(FOLIAGE_COVERAGE_CONFIG.edgeDiscardThreshold), () => {
       Discard();
     });
   } else {

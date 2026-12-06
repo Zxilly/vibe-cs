@@ -11,20 +11,70 @@ import { sourcePoint } from './sceneMath';
 import type { Point3 } from './sceneMath';
 
 export const MAX_BAKED_LOCAL_LIGHTS = 16;
-const LIGHT_TEXELS = 12;
-const FLOATS_PER_LIGHT = LIGHT_TEXELS * 4;
-const LIGHT_PRIORITY_DISTANCE = 512;
-const LIGHT_BUDGET_FEATHER = 0.15;
-const LIGHT_FRUSTUM_MARGIN = 64;
-const COOKIE_EDGE = 32;
-const COOKIE_ROWS = Math.ceil(COOKIE_EDGE ** 2 / LIGHT_TEXELS);
-const COOKIE_MARKER = '#rgb32=';
-const KIND = { Barn: 0, Omni: 1, Rect: 2, Spot: 3 } as const;
+
+export const LOCAL_LIGHT_KIND = {
+  Barn: 0,
+  Omni: 1,
+  Rect: 2,
+  Spot: 3,
+} as const;
+export type BakedLocalLightKind = keyof typeof LOCAL_LIGHT_KIND;
+
+export const LOCAL_LIGHT_TEXEL = {
+  positionRange: 0,
+  colorShadow: 1,
+  directionKind: 2,
+  rightHalfWidth: 3,
+  upHalfHeight: 4,
+  projectionSegment: 5,
+  softnessSkirts: 6,
+  coneRoughness: 7,
+  illuminationPlane0: 8,
+  illuminationPlane1: 9,
+  illuminationPlane2: 10,
+  falloffGates: 11,
+} as const;
+
+const LOCAL_LIGHT_CONFIG = {
+  texelsPerLight: 12,
+  floatsPerTexel: 4,
+  floatsPerLight: 12 * 4,
+  priorityDistance: 512,
+  budgetFeather: 0.15,
+  frustumMargin: 64,
+  cookieEdge: 32,
+  cookieRows: Math.ceil(32 ** 2 / 12),
+  cookieMarker: '#rgb32=',
+  cookieHexCharsPerTexel: 6,
+  cookieHexCharsPerChannel: 2,
+  intensityDistanceBias: 100,
+  outerAngleMaxDeg: 180,
+  innerAngleMarginDeg: 0.001,
+  spotMinCosDelta: 0.01,
+  defaultMinCosDelta: 1e-7,
+  noBakedShadowSlot: -1,
+  illuminationPlaneCount: 3,
+  gateDiffuseBit: 1,
+  gateSpecularBit: 2,
+  gateCookieShift: 2,
+  srgbThreshold: 0.04045,
+  srgbSlope: 12.92,
+  srgbOffset: 0.055,
+  srgbScale: 1.055,
+  srgbExponent: 2.4,
+  minPerceptualRoughness: 0.04,
+  ggxDistributionCap: 453.5,
+  smithRoughnessScale: 0.125,
+  smithVisibilityFactor: 0.25,
+  smithMinDenom: 0.0001,
+} as const;
+
+const COOKIE_HEX_PATTERN = /^[\da-f]+$/i;
 type Plane = readonly [number, number, number, number];
 
 /** VMSC light data in Source coordinates. Shape dimensions use Source units. */
 export interface BakedLocalLight {
-  readonly kind: keyof typeof KIND;
+  readonly kind: BakedLocalLightKind;
   readonly position: Point3;
   readonly direction: Point3;
   readonly right: Point3;
@@ -145,7 +195,7 @@ function rankLights(
     if (visible === 0) continue;
     coverage[i] = visible;
     const distance = Math.hypot(x - cameraPos.x, y - cameraPos.y, z - cameraPos.z);
-    const priority = visible / (1 + distance / LIGHT_PRIORITY_DISTANCE);
+    const priority = visible / (1 + distance / LOCAL_LIGHT_CONFIG.priorityDistance);
     const outranks = (slot: number) => {
       const difference = authoredPriority(i) - authoredPriority(indices[slot]!);
       return difference > 0 || (difference === 0 && priority > priorities[slot]!);
@@ -197,13 +247,21 @@ function packLight(data: Float32Array, offset: number, light: BakedLocalLight, c
   const shearX = shape.shear[0] / light.range;
   const shearY = shape.shear[1] / light.range;
   const nearDistance = near * Math.hypot(1, shearX, shearY);
-  const colorScale = light.kind === 'Spot' || (barn && near === 0) ? 1 : (100 + nearDistance) ** 2;
+  const colorScale = light.kind === 'Spot' || (barn && near === 0)
+    ? 1
+    : (LOCAL_LIGHT_CONFIG.intensityDistanceBias + nearDistance) ** 2;
   let angleBias = 1;
   let angleScale = 0;
-  if (!barn && shape.outerAngle < 180) {
-    const outer = Math.cos(shape.outerAngle * Math.PI / 180);
-    const inner = Math.cos(Math.min(shape.innerAngle, Math.max(0, shape.outerAngle - 0.001)) * Math.PI / 180);
-    angleScale = 1 / Math.max(inner - outer, light.kind === 'Spot' ? 0.01 : 1e-7);
+  if (!barn && shape.outerAngle < LOCAL_LIGHT_CONFIG.outerAngleMaxDeg) {
+    const outer = Math.cos(shape.outerAngle * Math.PI / LOCAL_LIGHT_CONFIG.outerAngleMaxDeg);
+    const inner = Math.cos(
+      Math.min(shape.innerAngle, Math.max(0, shape.outerAngle - LOCAL_LIGHT_CONFIG.innerAngleMarginDeg))
+        * Math.PI / LOCAL_LIGHT_CONFIG.outerAngleMaxDeg,
+    );
+    angleScale = 1 / Math.max(
+      inner - outer,
+      light.kind === 'Spot' ? LOCAL_LIGHT_CONFIG.spotMinCosDelta : LOCAL_LIGHT_CONFIG.defaultMinCosDelta,
+    );
     angleBias = -outer * angleScale;
   }
   const depthScale = light.range * shape.inverseNear;
@@ -211,47 +269,62 @@ function packLight(data: Float32Array, offset: number, light: BakedLocalLight, c
     ? (1 + shape.skirtNear * depthScale) / ((1 + depthScale) * shape.skirtNear)
     : 0;
   const farSkirt = shape.skirt > 0 ? (1 + (barn ? (1 - shape.skirt) * depthScale : 0)) / shape.skirt : 0;
-  const gates = Number(light.renderDiffuse) + 2 * Number(light.renderSpecular) + 4 * cookieLayer;
-  data.set([...sourcePoint(light.position), light.range], offset);
-  data.set([light.color[0] * colorScale, light.color[1] * colorScale, light.color[2] * colorScale,
-    light.bakedShadowIndex ?? -1], offset + 4);
-  data.set([...sourcePoint(light.direction), KIND[light.kind]], offset + 8);
-  data.set([...sourcePoint(light.right), shape.width * 0.5], offset + 12);
-  data.set([...sourcePoint(light.up), shape.height * 0.5], offset + 16);
-  data.set([near, shearX, shearY, shape.angleSegmentHalfLength], offset + 20);
-  data.set([1 - shape.softX, 1 - shape.softY, farSkirt, nearSkirt], offset + 24);
-  data.set([angleBias, angleScale, shape.roundness, light.minRoughness], offset + 28);
+  const gates = (light.renderDiffuse ? LOCAL_LIGHT_CONFIG.gateDiffuseBit : 0)
+    + (light.renderSpecular ? LOCAL_LIGHT_CONFIG.gateSpecularBit : 0)
+    + (cookieLayer << LOCAL_LIGHT_CONFIG.gateCookieShift);
+  const stride = LOCAL_LIGHT_CONFIG.floatsPerTexel;
+  data.set([...sourcePoint(light.position), light.range], offset + LOCAL_LIGHT_TEXEL.positionRange * stride);
+  data.set([
+    light.color[0] * colorScale,
+    light.color[1] * colorScale,
+    light.color[2] * colorScale,
+    light.bakedShadowIndex ?? LOCAL_LIGHT_CONFIG.noBakedShadowSlot,
+  ], offset + LOCAL_LIGHT_TEXEL.colorShadow * stride);
+  data.set([...sourcePoint(light.direction), LOCAL_LIGHT_KIND[light.kind]], offset + LOCAL_LIGHT_TEXEL.directionKind * stride);
+  data.set([...sourcePoint(light.right), shape.width * 0.5], offset + LOCAL_LIGHT_TEXEL.rightHalfWidth * stride);
+  data.set([...sourcePoint(light.up), shape.height * 0.5], offset + LOCAL_LIGHT_TEXEL.upHalfHeight * stride);
+  data.set([near, shearX, shearY, shape.angleSegmentHalfLength], offset + LOCAL_LIGHT_TEXEL.projectionSegment * stride);
+  data.set([1 - shape.softX, 1 - shape.softY, farSkirt, nearSkirt], offset + LOCAL_LIGHT_TEXEL.softnessSkirts * stride);
+  data.set([angleBias, angleScale, shape.roundness, light.minRoughness], offset + LOCAL_LIGHT_TEXEL.coneRoughness * stride);
   if (light.illumination) {
-    for (let i = 0; i < 3; i += 1) {
+    for (let i = 0; i < LOCAL_LIGHT_CONFIG.illuminationPlaneCount; i += 1) {
       const [x, y, z, w] = light.illumination[i]!;
-      data.set([x, z, -y, w], offset + 32 + i * 4);
+      data.set([x, z, -y, w], offset + (LOCAL_LIGHT_TEXEL.illuminationPlane0 + i) * stride);
     }
   }
-  data.set([...light.falloff, gates], offset + 44);
+  data.set([...light.falloff, gates], offset + LOCAL_LIGHT_TEXEL.falloffGates * stride);
 }
 
 function packCookies(lights: readonly BakedLocalLight[]) {
+  const {
+    cookieEdge, cookieRows, cookieMarker, cookieHexCharsPerTexel, cookieHexCharsPerChannel,
+    floatsPerLight, floatsPerTexel, srgbThreshold, srgbSlope, srgbOffset, srgbScale, srgbExponent,
+  } = LOCAL_LIGHT_CONFIG;
+  const cookieTexelCount = cookieEdge ** 2;
+  const cookieHexLength = cookieTexelCount * cookieHexCharsPerTexel;
   const layers = new Map<string, number>();
   const cookieLayers = lights.map(({ cookie, kind }) => {
     if (cookie === null || (kind !== 'Barn' && kind !== 'Rect')) return 0;
     const cached = layers.get(cookie);
     if (cached !== undefined) return cached;
-    const at = cookie.lastIndexOf(COOKIE_MARKER);
-    const rgb = at === -1 ? '' : cookie.slice(at + COOKIE_MARKER.length);
-    if (rgb.length !== COOKIE_EDGE ** 2 * 6 || !/^[\da-f]+$/i.test(rgb)) return 0;
+    const at = cookie.lastIndexOf(cookieMarker);
+    const rgb = at === -1 ? '' : cookie.slice(at + cookieMarker.length);
+    if (rgb.length !== cookieHexLength || !COOKIE_HEX_PATTERN.test(rgb)) return 0;
     const layer = layers.size + 1;
     layers.set(cookie, layer);
     return layer;
   });
-  const data = new Float32Array((MAX_BAKED_LOCAL_LIGHTS + layers.size * COOKIE_ROWS) * FLOATS_PER_LIGHT);
+  const data = new Float32Array((MAX_BAKED_LOCAL_LIGHTS + layers.size * cookieRows) * floatsPerLight);
   for (const [cookie, layer] of layers) {
-    const rgb = cookie.slice(-(COOKIE_EDGE ** 2 * 6));
-    const offset = (MAX_BAKED_LOCAL_LIGHTS + (layer - 1) * COOKIE_ROWS) * FLOATS_PER_LIGHT;
-    for (let texel = 0; texel < COOKIE_EDGE ** 2; texel += 1) {
+    const rgb = cookie.slice(-cookieHexLength);
+    const offset = (MAX_BAKED_LOCAL_LIGHTS + (layer - 1) * cookieRows) * floatsPerLight;
+    for (let texel = 0; texel < cookieTexelCount; texel += 1) {
       for (let channel = 0; channel < 3; channel += 1) {
-        const at = 6 * texel + 2 * channel;
-        const srgb = Number.parseInt(rgb.slice(at, at + 2), 16) / 255;
-        data[offset + 4 * texel + channel] = srgb <= 0.04045 ? srgb / 12.92 : ((srgb + 0.055) / 1.055) ** 2.4;
+        const at = cookieHexCharsPerTexel * texel + cookieHexCharsPerChannel * channel;
+        const srgb = Number.parseInt(rgb.slice(at, at + cookieHexCharsPerChannel), 16) / 255;
+        data[offset + floatsPerTexel * texel + channel] = srgb <= srgbThreshold
+          ? srgb / srgbSlope
+          : ((srgb + srgbOffset) / srgbScale) ** srgbExponent;
       }
     }
   }
@@ -280,19 +353,21 @@ export interface BakedLocalLightBinding {
  * stays aligned with `mapLocalLightData` rows.
  */
 export function createBakedLocalLightUniforms(lights: readonly BakedLocalLight[]): BakedLocalLightBinding {
+  const { texelsPerLight, floatsPerLight, frustumMargin, budgetFeather } = LOCAL_LIGHT_CONFIG;
   const selection = createLightSelection(lights);
   const { data, cookieLayers } = packCookies(lights);
-  const packed = new Float32Array(lights.length * FLOATS_PER_LIGHT);
-  for (let i = 0; i < lights.length; i += 1) packLight(packed, i * FLOATS_PER_LIGHT, lights[i]!, cookieLayers[i]!);
+  const packed = new Float32Array(lights.length * floatsPerLight);
+  for (let i = 0; i < lights.length; i += 1) packLight(packed, i * floatsPerLight, lights[i]!, cookieLayers[i]!);
   // Cookie tiles follow the active rows in the same texture, so lightmapped
   // and layered materials do not need another fragment sampler.
-  const dataTexture = new DataTexture(data, LIGHT_TEXELS, data.length / FLOATS_PER_LIGHT, RGBAFormat, FloatType);
+  const dataTexture = new DataTexture(data, texelsPerLight, data.length / floatsPerLight, RGBAFormat, FloatType);
   dataTexture.needsUpdate = true;
   const weights = new Float32Array(MAX_BAKED_LOCAL_LIGHTS);
+  const weightValues = Array.from(weights);
   const uniforms: BakedLocalLightUniforms = {
     mapLocalLightData: texture(dataTexture),
     mapLocalLightCount: uniform(0, 'int'),
-    mapLocalLightWeight: uniformArray(Array.from(weights), 'float'),
+    mapLocalLightWeight: uniformArray(weightValues, 'float'),
     weights,
   };
   const uploaded = new Int32Array(MAX_BAKED_LOCAL_LIGHTS).fill(-1);
@@ -304,7 +379,7 @@ export function createBakedLocalLightUniforms(lights: readonly BakedLocalLight[]
       return active;
     },
     update(cameraPos: Pick<Vector3, 'x' | 'y' | 'z'>, frustum?: Frustum): readonly BakedLocalLight[] {
-      const ranked = rankLights(selection, cameraPos, MAX_BAKED_LOCAL_LIGHTS + 1, frustum, LIGHT_FRUSTUM_MARGIN);
+      const ranked = rankLights(selection, cameraPos, MAX_BAKED_LOCAL_LIGHTS + 1, frustum, frustumMargin);
       const count = Math.min(ranked, MAX_BAKED_LOCAL_LIGHTS);
       // At a tie for the last slot both candidates reach zero before swapping.
       const excluded = ranked > count ? lights[selection.indices[count]!] : undefined;
@@ -317,14 +392,14 @@ export function createBakedLocalLightUniforms(lights: readonly BakedLocalLight[]
         const cutoff = excluded && (excluded.priority ?? 0) === (light.priority ?? 0)
           ? selection.priorities[count]! : 0;
         const weight = selection.coverage[lightIndex]! * (cutoff === 0 ? 1
-          : smoothUnit((selection.priorities[i]! / cutoff - 1) / LIGHT_BUDGET_FEATHER));
+          : smoothUnit((selection.priorities[i]! / cutoff - 1) / budgetFeather));
         weights[i] = weight;
-        (uniforms.mapLocalLightWeight.array as number[])[i] = weight;
+        weightValues[i] = weight;
         if (uploaded[i] === lightIndex) continue;
         uploaded[i] = lightIndex;
-        const target = i * FLOATS_PER_LIGHT;
-        const source = lightIndex * FLOATS_PER_LIGHT;
-        for (let k = 0; k < FLOATS_PER_LIGHT; k += 1) data[target + k] = packed[source + k]!;
+        const target = i * floatsPerLight;
+        const source = lightIndex * floatsPerLight;
+        for (let k = 0; k < floatsPerLight; k += 1) data[target + k] = packed[source + k]!;
         changed = true;
       }
       if (changed) dataTexture.needsUpdate = true;
@@ -389,23 +464,25 @@ function tslProjectCookie(
   layer: Node<'int'>,
   ndc: Node<'vec2'>,
 ): Node<'vec3'> {
+  const { cookieEdge, cookieRows, texelsPerLight } = LOCAL_LIGHT_CONFIG;
+  const cookieMaxCoord = cookieEdge - 1;
   const cookieTexel = (pixel: Node<'ivec2'>): Node<'vec3'> => {
-    const texel = pixel.x.add(pixel.y.mul(int(COOKIE_EDGE)));
-    const col = texel.mod(int(LIGHT_TEXELS));
+    const texel = pixel.x.add(pixel.y.mul(int(cookieEdge)));
+    const col = texel.mod(int(texelsPerLight));
     const row = int(MAX_BAKED_LOCAL_LIGHTS)
-      .add(layer.sub(int(1)).mul(int(COOKIE_ROWS)))
-      .add(texel.div(int(LIGHT_TEXELS)));
+      .add(layer.sub(int(1)).mul(int(cookieRows)))
+      .add(texel.div(int(texelsPerLight)));
     return textureLoad(dataTex, ivec2(col, row), int(0)).rgb;
   };
 
   // The authored Source basis stores left and up; convert left to clip X.
   const projected = vec2(ndc.x.negate(), ndc.y);
   const uv = projected.mul(vec2(0.5, -0.5)).add(0.5);
-  const p = clamp(uv.mul(float(COOKIE_EDGE)).sub(0.5), 0.0, float(COOKIE_EDGE - 1));
+  const p = clamp(uv.mul(float(cookieEdge)).sub(0.5), 0.0, float(cookieMaxCoord));
   const a = ivec2(p.x.toInt(), p.y.toInt());
   const b = (min as unknown as (a: Node<'ivec2'>, b: Node<'ivec2'>) => Node<'ivec2'>)(
     a.add(ivec2(1, 1)),
-    ivec2(COOKIE_EDGE - 1, COOKIE_EDGE - 1),
+    ivec2(cookieMaxCoord, cookieMaxCoord),
   );
   const f = fract(p);
   const row0 = mix(cookieTexel(a), cookieTexel(ivec2(b.x, a.y)), f.x);
@@ -452,7 +529,7 @@ export function tslBakedLocalLightsDetailed(
       Continue();
     });
 
-    const colour = lightTexel(i, 1);
+    const colour = lightTexel(i, LOCAL_LIGHT_TEXEL.colorShadow);
     const channel = colour.w.toInt();
     const occluded = select(
       channel.lessThan(int(2)),
@@ -470,32 +547,32 @@ export function tslBakedLocalLightsDetailed(
 
     const p = vec4(worldPosNode, 1.0);
     If(
-      abs(dot(lightTexel(i, 8), p)).greaterThan(1.0)
-        .or(abs(dot(lightTexel(i, 9), p)).greaterThan(1.0))
-        .or(abs(dot(lightTexel(i, 10), p)).greaterThan(1.0)),
+      abs(dot(lightTexel(i, LOCAL_LIGHT_TEXEL.illuminationPlane0), p)).greaterThan(1.0)
+        .or(abs(dot(lightTexel(i, LOCAL_LIGHT_TEXEL.illuminationPlane1), p)).greaterThan(1.0))
+        .or(abs(dot(lightTexel(i, LOCAL_LIGHT_TEXEL.illuminationPlane2), p)).greaterThan(1.0)),
       () => {
         Continue();
       },
     );
 
-    const origin = lightTexel(i, 0);
-    const axis = lightTexel(i, 2);
+    const origin = lightTexel(i, LOCAL_LIGHT_TEXEL.positionRange);
+    const axis = lightTexel(i, LOCAL_LIGHT_TEXEL.directionKind);
     const delta = worldPosNode.sub(origin.xyz);
-    const flags = lightTexel(i, 11);
+    const flags = lightTexel(i, LOCAL_LIGHT_TEXEL.falloffGates);
     const gates = flags.w.toInt();
-    const cookieLayer = shiftRight(gates, int(2));
+    const cookieLayer = shiftRight(gates, int(LOCAL_LIGHT_CONFIG.gateCookieShift));
     const lightDir = vec3(0.0).toVar();
     const cookie = vec3(1.0).toVar();
     const attenuation = float(0.0).toVar();
 
-    If(axis.w.equal(0.0), () => {
+    If(axis.w.equal(LOCAL_LIGHT_KIND.Barn), () => {
       // Barn light
       const depth = dot(delta, axis.xyz);
       const range = origin.w;
       If(depth.greaterThan(0.0).and(depth.lessThan(range)), () => {
-        const right = lightTexel(i, 3);
-        const up = lightTexel(i, 4);
-        const projection = lightTexel(i, 5).xyz;
+        const right = lightTexel(i, LOCAL_LIGHT_TEXEL.rightHalfWidth);
+        const up = lightTexel(i, LOCAL_LIGHT_TEXEL.upHalfHeight);
+        const projection = lightTexel(i, LOCAL_LIGHT_TEXEL.projectionSegment).xyz;
         const nearPlane = projection.x;
         const invProjection = select(nearPlane.greaterThan(0.0), nearPlane.div(nearPlane.add(depth)), float(1.0));
         const ndc = vec2(dot(delta, right.xyz), dot(delta, up.xyz))
@@ -504,7 +581,7 @@ export function tslBakedLocalLightsDetailed(
           .div(vec2(right.w, up.w));
         const xy = abs(ndc);
         If(max(xy.x, xy.y).lessThan(1.0), () => {
-          const edges = lightTexel(i, 6);
+          const edges = lightTexel(i, LOCAL_LIGHT_TEXEL.softnessSkirts);
           const z = select(
             nearPlane.greaterThan(0.0),
             depth.mul(nearPlane.add(range)).div(range.mul(nearPlane.add(depth))),
@@ -516,7 +593,7 @@ export function tslBakedLocalLightsDetailed(
           If(cookieLayer.greaterThan(int(0)), () => {
             cookie.assign(tslProjectCookie(mapLocalLightData, cookieLayer, ndc));
           }).Else(() => {
-            cookie.assign(vec3(tslSoftEdge(xy, edges.xy, lightTexel(i, 7).z)));
+            cookie.assign(vec3(tslSoftEdge(xy, edges.xy, lightTexel(i, LOCAL_LIGHT_TEXEL.coneRoughness).z)));
           });
           const beam = axis.xyz.add(right.xyz.mul(projection.y)).add(up.xyz.mul(projection.z));
           If(nearPlane.equal(0.0), () => {
@@ -538,13 +615,13 @@ export function tslBakedLocalLightsDetailed(
       If(distSq.lessThan(range.mul(range)).and(distSq.greaterThanEqual(1e-8)), () => {
         const dist = sqrt(distSq);
         lightDir.assign(delta.negate().div(dist));
-        const cone = lightTexel(i, 7).xy;
+        const cone = lightTexel(i, LOCAL_LIGHT_TEXEL.coneRoughness).xy;
         const angle = cone.x.toVar();
         If(cone.y.notEqual(0.0), () => {
-          const halfSegment = lightTexel(i, 5).w;
+          const halfSegment = lightTexel(i, LOCAL_LIGHT_TEXEL.projectionSegment).w;
           const axisRay = delta.toVar();
           If(halfSegment.greaterThan(0.0), () => {
-            const rightDir = lightTexel(i, 3).xyz;
+            const rightDir = lightTexel(i, LOCAL_LIGHT_TEXEL.rightHalfWidth).xyz;
             axisRay.subAssign(rightDir.mul(clamp(dot(delta, rightDir), halfSegment.negate(), halfSegment)));
           });
           angle.assign(clamp(
@@ -553,11 +630,11 @@ export function tslBakedLocalLightsDetailed(
             1.0,
           ));
         });
-        If(axis.w.equal(3.0), () => {
+        If(axis.w.equal(LOCAL_LIGHT_KIND.Spot), () => {
           const clampedDist = max(dist, float(1.0));
           attenuation.assign(angle.div(max(dot(flags.xyz, vec3(1.0, clampedDist, clampedDist.mul(clampedDist))), float(1.0))));
         }).Else(() => {
-          const skirt = lightTexel(i, 6).z;
+          const skirt = lightTexel(i, LOCAL_LIGHT_TEXEL.softnessSkirts).z;
           const fade = select(skirt.greaterThan(0.0), smoothstep(0.0, 1.0, float(1.0).sub(dist.div(range)).mul(skirt)), float(1.0));
           attenuation.assign(angle.mul(fade).div(max(distSq, float(1.0))));
         });
@@ -568,9 +645,9 @@ export function tslBakedLocalLightsDetailed(
       Continue();
     });
 
-    If(axis.w.equal(2.0).and(cookieLayer.greaterThan(int(0))), () => {
-      const right = lightTexel(i, 3);
-      const up = lightTexel(i, 4);
+    If(axis.w.equal(LOCAL_LIGHT_KIND.Rect).and(cookieLayer.greaterThan(int(0))), () => {
+      const right = lightTexel(i, LOCAL_LIGHT_TEXEL.rightHalfWidth);
+      const up = lightTexel(i, LOCAL_LIGHT_TEXEL.upHalfHeight);
       If(right.w.greaterThan(0.0).and(up.w.greaterThan(0.0)), () => {
         const ndc = vec2(dot(delta, right.xyz), dot(delta, up.xyz)).div(vec2(right.w, up.w));
         If(dot(delta, axis.xyz).lessThanEqual(0.0).or(any(greaterThanEqual(abs(ndc), vec2(1.0)))), () => {
@@ -599,8 +676,8 @@ export function tslBakedLocalLightsDetailed(
       transmitted.addAssign(colour.rgb.mul(cookie).mul(attenuation.mul(visibility).mul(weight).mul(backNoL)));
     }
 
-    const diffuseGate = bitAnd(gates, int(1)).notEqual(int(0));
-    const specularGate = bitAnd(gates, int(2)).notEqual(int(0));
+    const diffuseGate = bitAnd(gates, int(LOCAL_LIGHT_CONFIG.gateDiffuseBit)).notEqual(int(0));
+    const specularGate = bitAnd(gates, int(LOCAL_LIGHT_CONFIG.gateSpecularBit)).notEqual(int(0));
 
     if (ambientNormalNode !== undefined && puddleScatteringNode !== undefined && puddleDiffuseFn !== undefined) {
       If(diffuseGate, () => {
@@ -628,12 +705,18 @@ export function tslBakedLocalLightsDetailed(
     const halfVector = halfVectorRaw.mul(inverseSqrt(max(dot(halfVectorRaw, halfVectorRaw), float(1e-8))));
     const noH = clamp(dot(normalNode, halfVector), 0.0, 1.0);
     const voH = clamp(dot(viewDirection, halfVector), 0.0, 1.0);
-    const perceptual = clamp(max(roughnessNode, lightTexel(i, 7).w), 0.04, 1.0);
+    const perceptual = clamp(
+      max(roughnessNode, lightTexel(i, LOCAL_LIGHT_TEXEL.coneRoughness).w),
+      LOCAL_LIGHT_CONFIG.minPerceptualRoughness,
+      1.0,
+    );
     const alpha = perceptual.mul(perceptual);
     const denom = float(1.0).sub(noH.mul(noH)).add(alpha.mul(alpha).mul(noH).mul(noH));
-    const k = min(alpha.div(max(denom, float(1e-6))), float(453.5));
-    const g = perceptual.add(1.0).mul(perceptual.add(1.0)).mul(0.125);
-    const smith = float(0.25).div(max(mix(g, float(1.0), noL).mul(mix(g, float(1.0), noV)), float(0.0001)));
+    const k = min(alpha.div(max(denom, float(1e-6))), float(LOCAL_LIGHT_CONFIG.ggxDistributionCap));
+    const g = perceptual.add(1.0).mul(perceptual.add(1.0)).mul(LOCAL_LIGHT_CONFIG.smithRoughnessScale);
+    const smith = float(LOCAL_LIGHT_CONFIG.smithVisibilityFactor).div(
+      max(mix(g, float(1.0), noL).mul(mix(g, float(1.0), noV)), float(LOCAL_LIGHT_CONFIG.smithMinDenom)),
+    );
     const edge = float(1.0).sub(voH);
     const edge2 = edge.mul(edge);
     const fresnel = f0Node.add(vec3(1.0).sub(f0Node).mul(edge2.mul(edge2).mul(edge)));

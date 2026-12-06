@@ -6,24 +6,113 @@ import {
 } from 'three/tsl';
 import type { Node, TextureNode, UniformNode } from 'three/webgpu';
 
-import type { MapBatch, MapMaterial } from '../../data/mapSceneBinary';
+import type { MapBatch, MapDetail, MapMaterial, MapUvSet } from '../../data/mapSceneBinary';
 import type { DirectionalActorProbeUniforms } from './mapActorProbes';
 import {
   bindFoliageShading, tslFoliageReflection, tslFoliageRoughness, tslFoliageSunSpecular,
   tslFoliageTransmission, tslFoliageVertexResponse, type FoliageShadingBindings,
 } from './mapFoliageShading';
-import type { FoliageWindUniforms } from './mapFoliageWindShader';
+import { FOLIAGE_WIND_MODE, type FoliageWindUniforms } from './mapFoliageWindShader';
 import {
   tslBakedLocalLightsDetailed, type BakedLocalLightUniforms, type LocalShadowVisibilityFn,
 } from './mapLocalLights';
-import type {
-  WaterCausticsUniforms, WaterDebrisNormalUniforms, WaterFoamUniforms,
+import {
+  WATER_SHADER_KIND, type WaterCausticsUniforms, type WaterDebrisNormalUniforms, type WaterFoamUniforms,
 } from './mapWaterShader';
 import {
   tslApplyMapWetness, tslBorderRoughness, tslPuddleDiffuse, tslWetLayerHeight,
   type BorderRoughnessBindings, type WetnessBindings,
 } from './mapWetness';
 import { tslLinearToSrgb, tslTangentFrame } from './tslCommon';
+
+export const SURFACE_OCCLUSION_SOURCE = {
+  own: 'own',
+  color: 'color',
+  height: 'height',
+} as const;
+export type SurfaceOcclusionSource = (typeof SURFACE_OCCLUSION_SOURCE)[keyof typeof SURFACE_OCCLUSION_SOURCE];
+
+export const SURFACE_CHANNEL = {
+  r: 'r',
+  g: 'g',
+  b: 'b',
+  a: 'a',
+} as const;
+export type SurfaceChannel = (typeof SURFACE_CHANNEL)[keyof typeof SURFACE_CHANNEL];
+
+export const SURFACE_UV_SET = {
+  projected: 0,
+  primary: 1,
+  secondary: 2,
+} as const satisfies Record<string, MapUvSet>;
+
+const DETAIL_MODE_ID = {
+  environment: 0,
+  mod2x: 1,
+  overlay: 2,
+  normal: 2,
+  overlayNormal: 2,
+  lightmapped: 3,
+} as const satisfies Record<MapDetail['mode'], 0 | 1 | 2 | 3>;
+export type SurfaceDetailModeId = (typeof DETAIL_MODE_ID)[keyof typeof DETAIL_MODE_ID];
+
+export const POM_CONFIG = {
+  defaultMaxDepthScale: 0.035,
+  defaultFadeStart: 280.0,
+  defaultFadeEnd: 900.0,
+  minEffectiveStrength: 0.001,
+  minNoV: 0.18,
+  minQualityFactor: 0.65,
+  minLayers: 4.0,
+  steepLayers: 12.0,
+  shallowLayers: 6.0,
+  maxLinearSteps: 12,
+  binaryRefinementSteps: 4,
+} as const;
+
+const SURFACE_SHADING_CONFIG = {
+  defaultFoliageWindDirection: [0, -1, 0] as const,
+  defaultFoliageWindStrength: 0.5,
+  defaultAoLevels: [0, 1, 1] as const,
+  defaultAoBlend: [0, 1] as const,
+  defaultLayerComposition: [0, 1, 0, 1] as const,
+  defaultBevelShape: [0, 1, 0, 0] as const,
+  defaultBevelCurve: [0, 0, 0] as const,
+  directionalLightmapMinZ: 0.0872,
+  ggxMinAlpha: 1e-4,
+  ggxDistributionCap: 453.5,
+  smithRoughnessScale: 0.125,
+  smithVisibilityFactor: 0.25,
+  smithMinDenom: 1e-4,
+  fresnelExponent: 5.0,
+  octahedralCenterBias: 256.0 / 255.0,
+  projectedWorldScale: 64.0,
+  projectedWeightBias: 0.5773,
+  projectedWeightGain: 2.3657441,
+  detailOverlayScale: 0.9961,
+  detailMod2xScale: 1.9922,
+  gamma22: 2.2,
+  srgbThreshold: 0.04045,
+  srgbSlope: 12.92,
+  srgbOffset: 0.055,
+  srgbScale: 1.055,
+  srgbExponent: 2.4,
+  parallaxMinNoV: 0.025,
+  parallaxShiftExponent: -0.3,
+  blendWeightCutoff: 0.05,
+  layerSlopeAxisDivisor: 128.0,
+  defaultLocalRoughness: 0.5,
+  specularAaVarianceScale: 0.25,
+  specularAaMaxVariance: 0.18,
+  minSpecularWeight: 0.001,
+} as const;
+
+export function selectVec4Channel(sampled: Node<'vec4'>, channel: SurfaceChannel): Node<'float'> {
+  if (channel === SURFACE_CHANNEL.r) return sampled.r;
+  if (channel === SURFACE_CHANNEL.g) return sampled.g;
+  if (channel === SURFACE_CHANNEL.b) return sampled.b;
+  return sampled.a;
+}
 
 export interface SelfIllumBindings {
   readonly useSecondaryUv: boolean;
@@ -70,25 +159,25 @@ export interface SurfaceLayerBinding {
   readonly sampleAo: boolean;
   readonly occlusionTexture: Texture | null;
   readonly occlusionNode: TextureNode | null;
-  readonly occlusionSource: 'own' | 'color' | 'height';
+  readonly occlusionSource: SurfaceOcclusionSource;
   readonly occlusionCached: boolean;
-  readonly occlusionChannel: 'r' | 'g' | 'b' | 'a';
-  readonly occlusionUvSet: 0 | 1 | 2;
+  readonly occlusionChannel: SurfaceChannel;
+  readonly occlusionUvSet: MapUvSet;
   readonly aoRow0: UniformNode<'vec3', Vector3> | null;
   readonly aoRow1: UniformNode<'vec3', Vector3> | null;
 }
 
 export interface SurfaceDetailBinding {
   readonly layer: number;
-  readonly mode: 0 | 1 | 2 | 3; // 0 environment, 1 mod2x, 2 overlay/normal, 3 lightmapped
+  readonly mode: SurfaceDetailModeId; // 0 environment, 1 mod2x, 2 overlay/normal, 3 lightmapped
   readonly colorTexture: Texture | null;
   readonly colorNode: TextureNode | null;
   readonly normalTexture: Texture | null;
   readonly normalNode: TextureNode | null;
   readonly maskTexture: Texture | null;
   readonly maskNode: TextureNode | null;
-  readonly uvSet: 0 | 1 | 2;
-  readonly maskUvSet: 0 | 1 | 2;
+  readonly uvSet: MapUvSet;
+  readonly maskUvSet: MapUvSet;
   readonly gamma22: boolean;
   readonly tint: UniformNode<'vec3', Vector3> | null;
   readonly row0: UniformNode<'vec3', Vector3>;
@@ -184,7 +273,7 @@ export function bindSurfaceMaps(
             )),
             waterCausticLight: uniform(new Vector2(water.causticsStrength, water.causticShadowCutoff)),
             waterCausticsTint: uniform(new Vector3(...water.causticsTint)),
-            waterTriplanarCaustics: uniform(material.water.shader.kind === 'fancy' ? material.water.shader.triplanarCaustics : false),
+            waterTriplanarCaustics: uniform(material.water.shader.kind === WATER_SHADER_KIND.fancy ? material.water.shader.triplanarCaustics : false),
           };
         }
         waterEffects = { foam, debrisNormal, caustics };
@@ -219,13 +308,13 @@ export function bindSurfaceMaps(
         const shared = {
           foliageWindNoise: volume,
           mapMaterialTime: options.materialTime ?? uniform(0),
-          foliageWindDirection: options.windDirection ?? uniform(new Vector3(0, -1, 0)),
-          foliageWindStrength: options.windStrength ?? uniform(0.5),
+          foliageWindDirection: options.windDirection ?? uniform(new Vector3(...SURFACE_SHADING_CONFIG.defaultFoliageWindDirection)),
+          foliageWindStrength: options.windStrength ?? uniform(SURFACE_SHADING_CONFIG.defaultFoliageWindStrength),
         };
-        if (foliage.wind.mode === 'sway') {
+        if (foliage.wind.mode === FOLIAGE_WIND_MODE.sway) {
           foliageWind = {
             ...shared,
-            mode: 'sway',
+            mode: FOLIAGE_WIND_MODE.sway,
             foliageSway: uniform(new Vector4(...foliage.wind.sway)),
             foliageFlutter: uniform(new Vector4(...foliage.wind.flutter)),
           };
@@ -233,7 +322,7 @@ export function bindSurfaceMaps(
           const [first, second] = foliage.wind.layers;
           foliageWind = {
             ...shared,
-            mode: 'noise',
+            mode: FOLIAGE_WIND_MODE.noise,
             useEnvWind: foliage.wind.useEnvWind,
             foliageNoiseScale0: uniform(new Vector3(...first.scale)),
             foliageNoiseScale1: uniform(new Vector3(...second.scale)),
@@ -274,8 +363,11 @@ export function bindSurfaceMaps(
   let layerSurface: LayerSurfaceBindings | null = null;
   if (material.blend?.kind === 'height' && material.blend.layers.some(({ occlusion }) => occlusion !== undefined)) {
     const layers = material.blend.layers;
-    const lv = (i: number) => layers[i]?.occlusion?.levels ?? [0, 1, 1] as const;
-    const bl = (i: number) => [layers[i]?.occlusion?.combine ?? 0, layers[i]?.occlusion?.replace ?? 1] as const;
+    const lv = (i: number) => layers[i]?.occlusion?.levels ?? SURFACE_SHADING_CONFIG.defaultAoLevels;
+    const bl = (i: number) => [
+      layers[i]?.occlusion?.combine ?? SURFACE_SHADING_CONFIG.defaultAoBlend[0],
+      layers[i]?.occlusion?.replace ?? SURFACE_SHADING_CONFIG.defaultAoBlend[1],
+    ] as const;
     environmentAo = {
       levels: [
         uniform(new Vector3(...lv(0))),
@@ -291,16 +383,16 @@ export function bindSurfaceMaps(
       || (material.response?.detail.some(({ normal }) => normal !== null) ?? false);
     if (hasLayerNormal && layers.some(({ surface }) => surface !== undefined)) {
       const upperLayers = [layers[1]?.surface, layers[2]?.surface];
-      const c0 = upperLayers[0]?.composition ?? [0, 1, 0, 1] as const;
-      const c1 = upperLayers[1]?.composition ?? [0, 1, 0, 1] as const;
+      const c0 = upperLayers[0]?.composition ?? SURFACE_SHADING_CONFIG.defaultLayerComposition;
+      const c1 = upperLayers[1]?.composition ?? SURFACE_SHADING_CONFIG.defaultLayerComposition;
       let bevel: LayerBevelBindings | null = null;
       if (upperLayers.some((surface) => surface?.bevel !== undefined)) {
         const b0 = upperLayers[0]?.bevel;
         const b1 = upperLayers[1]?.bevel;
-        const s0 = b0 === undefined ? [0, 1, 0, 0] as const : [b0.spread, b0.softness, b0.offset, b0.strength] as const;
-        const s1 = b1 === undefined ? [0, 1, 0, 0] as const : [b1.spread, b1.softness, b1.offset, b1.strength] as const;
-        const k0 = b0 === undefined ? [0, 0, 0] as const : [b0.curve, b0.layerAmount[0], b0.layerAmount[1]] as const;
-        const k1 = b1 === undefined ? [0, 0, 0] as const : [b1.curve, b1.layerAmount[0], b1.layerAmount[1]] as const;
+        const s0 = b0 === undefined ? SURFACE_SHADING_CONFIG.defaultBevelShape : [b0.spread, b0.softness, b0.offset, b0.strength] as const;
+        const s1 = b1 === undefined ? SURFACE_SHADING_CONFIG.defaultBevelShape : [b1.spread, b1.softness, b1.offset, b1.strength] as const;
+        const k0 = b0 === undefined ? SURFACE_SHADING_CONFIG.defaultBevelCurve : [b0.curve, b0.layerAmount[0], b0.layerAmount[1]] as const;
+        const k1 = b1 === undefined ? SURFACE_SHADING_CONFIG.defaultBevelCurve : [b1.curve, b1.layerAmount[0], b1.layerAmount[1]] as const;
         bevel = {
           shape: [uniform(new Vector4(...s0)), uniform(new Vector4(...s1))],
           curveAndAmount: [uniform(new Vector3(...k0)), uniform(new Vector3(...k1))],
@@ -348,7 +440,7 @@ export function bindSurfaceMaps(
 
     let occlusionTexture: Texture | null = null;
     let occlusionNode: TextureNode | null = null;
-    let occlusionSource: 'own' | 'color' | 'height' = 'own';
+    let occlusionSource: SurfaceOcclusionSource = SURFACE_OCCLUSION_SOURCE.own;
     let occlusionCached = false;
     let aoRow0: UniformNode<'vec3', Vector3> | null = null;
     let aoRow1: UniformNode<'vec3', Vector3> | null = null;
@@ -359,13 +451,13 @@ export function bindSurfaceMaps(
       const colorIndex = heightLayer?.texture ?? (index === 0 ? material.texture : blend?.kind === 'mask' ? blend.layer2 : undefined);
       let hasTexel = false;
       if (layer.occlusion === heightLayer?.height) {
-        occlusionSource = 'height';
+        occlusionSource = SURFACE_OCCLUSION_SOURCE.height;
         hasTexel = true;
-      } else if (layer.occlusion === colorIndex && layer.occlusionChannel === 'a') {
-        occlusionSource = 'color';
+      } else if (layer.occlusion === colorIndex && layer.occlusionChannel === SURFACE_CHANNEL.a) {
+        occlusionSource = SURFACE_OCCLUSION_SOURCE.color;
         hasTexel = true;
       } else {
-        occlusionSource = 'own';
+        occlusionSource = SURFACE_OCCLUSION_SOURCE.own;
         occlusionTexture = loadTexture(layer.occlusion, false);
         occlusionNode = nodeFor(occlusionTexture);
       }
@@ -373,7 +465,7 @@ export function bindSurfaceMaps(
         ? (index === 0 ? blend.layer1Uv : blend.layer2Uv)
         : [material.uvScale[0], 0, material.uvOffset[0], 0, material.uvScale[1], material.uvOffset[1]]);
       occlusionCached = hasTexel
-        && layer.occlusionUvSet === (heightLayer?.uvSet ?? 1)
+        && layer.occlusionUvSet === (heightLayer?.uvSet ?? SURFACE_UV_SET.primary)
         && albedoUv.every((v, component) => v === layer.occlusionUv[component]);
       if (!occlusionCached) {
         aoRow0 = uniform(new Vector3(layer.occlusionUv[0], layer.occlusionUv[1], layer.occlusionUv[2]));
@@ -381,10 +473,12 @@ export function bindSurfaceMaps(
       }
     }
 
-    if ((layer.normalRoughness !== null && layer.normalUvSet === 0) || (sampleAo && layer.occlusionUvSet === 0)) {
+    if ((layer.normalRoughness !== null && layer.normalUvSet === SURFACE_UV_SET.projected)
+      || (sampleAo && layer.occlusionUvSet === SURFACE_UV_SET.projected)) {
       needsProjected = true;
     }
-    if ((layer.normalRoughness !== null && layer.normalUvSet === 2) || (sampleAo && layer.occlusionUvSet === 2)) {
+    if ((layer.normalRoughness !== null && layer.normalUvSet === SURFACE_UV_SET.secondary)
+      || (sampleAo && layer.occlusionUvSet === SURFACE_UV_SET.secondary)) {
       needsSecondUv = true;
     }
 
@@ -409,7 +503,6 @@ export function bindSurfaceMaps(
   }
 
   const detailTexturesByIndex = new Map<number, { tex: Texture; node: TextureNode }>();
-  const detailModes = { environment: 0, mod2x: 1, overlay: 2, normal: 2, overlayNormal: 2, lightmapped: 3 } as const;
   const details: SurfaceDetailBinding[] = [];
 
   for (const detail of material.response?.detail ?? []) {
@@ -428,9 +521,9 @@ export function bindSurfaceMaps(
     const maskEntry = detail.mask !== null && !whiteOcclusion.has(detail.mask) ? loadDetail(detail.mask) : null;
     if (normalEntry !== null) hasNormal = true;
     surfaceLayerCount = Math.max(surfaceLayerCount, detail.layer + 1);
-    const mode = detailModes[detail.mode];
-    if (detail.uvSet === 0) needsProjected = true;
-    if (detail.uvSet === 2 || detail.maskUvSet === 2) needsSecondUv = true;
+    const mode = DETAIL_MODE_ID[detail.mode];
+    if (detail.uvSet === SURFACE_UV_SET.projected) needsProjected = true;
+    if (detail.uvSet === SURFACE_UV_SET.secondary || detail.maskUvSet === SURFACE_UV_SET.secondary) needsSecondUv = true;
     details.push({
       layer: detail.layer,
       mode,
@@ -443,7 +536,7 @@ export function bindSurfaceMaps(
       uvSet: detail.uvSet,
       maskUvSet: detail.maskUvSet,
       gamma22: detail.gamma22,
-      tint: mode === 3 ? uniform(new Vector3(...detail.tint)) : null,
+      tint: mode === DETAIL_MODE_ID.lightmapped ? uniform(new Vector3(...detail.tint)) : null,
       row0: uniform(new Vector3(detail.uv[0], detail.uv[1], detail.uv[2])),
       row1: uniform(new Vector3(detail.uv[3], detail.uv[4], detail.uv[5])),
       blend: uniform(new Vector3(detail.blendFactor, detail.blendToFull, detail.strength)),
@@ -477,7 +570,7 @@ export function tslMapDirectionalLightmap(
   packedDirection: Node<'vec3'>,
   tangentNormal: Node<'vec3'>,
 ): Node<'float'> {
-  const minZ = 0.0872;
+  const minZ = SURFACE_SHADING_CONFIG.directionalLightmapMinZ;
   const maxXY = Math.sqrt(1.0 - minZ * minZ);
   const rawXY = packedDirection.rg.mul(2.0).sub(1.0);
   const xy = rawXY.mul(float(maxXY).div(max(float(maxXY), length(rawXY))));
@@ -494,24 +587,27 @@ export function tslMapSunSpecular(
   f0: Node<'vec3'>,
   sunDirection: Node<'vec3'>,
 ): Node<'vec3'> {
+  const cfg = SURFACE_SHADING_CONFIG;
   const halfRaw = sunDirection.add(view);
   const halfVector = halfRaw.mul(inverseSqrt(max(dot(halfRaw, halfRaw), float(1e-8))));
   const noH = clamp(dot(n, halfVector), 0.0, 1.0);
   const noV = clamp(dot(n, view), 0.0, 1.0);
   const voH = clamp(dot(view, halfVector), 0.0, 1.0);
-  const alpha = max(roughness.mul(roughness), float(1e-4));
+  const alpha = max(roughness.mul(roughness), float(cfg.ggxMinAlpha));
   const projected = noH.mul(alpha);
   const denom = float(1.0).sub(noH.mul(noH)).add(projected.mul(projected));
-  const distribution = min(alpha.div(max(denom, float(1e-6))), float(453.5));
-  const smith = roughness.add(1.0).mul(roughness.add(1.0)).mul(0.125);
-  const visibility = float(0.25).div(max(mix(noL, float(1.0), smith).mul(mix(noV, float(1.0), smith)), float(1e-4)));
-  const fresnel = mix(f0, vec3(1.0), pow(float(1.0).sub(voH), float(5.0)));
+  const distribution = min(alpha.div(max(denom, float(1e-6))), float(cfg.ggxDistributionCap));
+  const smith = roughness.add(1.0).mul(roughness.add(1.0)).mul(cfg.smithRoughnessScale);
+  const visibility = float(cfg.smithVisibilityFactor).div(
+    max(mix(noL, float(1.0), smith).mul(mix(noV, float(1.0), smith)), float(cfg.smithMinDenom)),
+  );
+  const fresnel = mix(f0, vec3(1.0), pow(float(1.0).sub(voH), float(cfg.fresnelExponent)));
   return fresnel.mul(distribution.mul(distribution).mul(visibility));
 }
 
 /** Decodes a Source 2 octahedral detail/layer normal from RG channels (y-x convention). */
 export function tslDecodeDetailNormal(encoded: Node<'vec2'>): Node<'vec3'> {
-  const hemi = vec2(encoded.x.add(encoded.y).sub(256.0 / 255.0), encoded.y.sub(encoded.x));
+  const hemi = vec2(encoded.x.add(encoded.y).sub(SURFACE_SHADING_CONFIG.octahedralCenterBias), encoded.y.sub(encoded.x));
   return normalize(vec3(hemi, float(1.0).sub(abs(hemi.x)).sub(abs(hemi.y))));
 }
 
@@ -527,7 +623,7 @@ export function tslMappedSurfaceNormal(
     readonly keepBackfaceNormal?: boolean;
   } = {},
 ): Node<'vec3'> {
-  const rawHemi = vec2(encoded.x.add(encoded.y).sub(256.0 / 255.0), encoded.y.sub(encoded.x));
+  const rawHemi = vec2(encoded.x.add(encoded.y).sub(SURFACE_SHADING_CONFIG.octahedralCenterBias), encoded.y.sub(encoded.x));
   const hemi = options.foliageNormalScale !== undefined ? rawHemi.mul(options.foliageNormalScale) : rawHemi;
   const mapN = vec3(hemi, float(1.0).sub(abs(rawHemi.x)).sub(abs(rawHemi.y)));
   const du = dFdx(uvNode);
@@ -583,9 +679,9 @@ export function tslHeightmapPom(params: HeightmapPomParams): Node<'vec2'> {
   const {
     uvNode, worldPosNode, normalWorldNode, viewDirWorldNode, pomStrengthNode,
     sampleHeightGrad, heightScaleNode,
-    maxDepthScale = 0.035,
-    fadeStart = 280.0,
-    fadeEnd = 900.0,
+    maxDepthScale = POM_CONFIG.defaultMaxDepthScale,
+    fadeStart = POM_CONFIG.defaultFadeStart,
+    fadeEnd = POM_CONFIG.defaultFadeEnd,
   } = params;
 
   const resultUv = uvNode.toVar();
@@ -594,18 +690,21 @@ export function tslHeightmapPom(params: HeightmapPomParams): Node<'vec2'> {
   const duvDy = dFdy(uvNode);
   const tbn = tslTangentFrame(uvNode, normalWorldNode, worldPosNode);
 
-  If(pomStrengthNode.greaterThan(0.001), () => {
+  If(pomStrengthNode.greaterThan(POM_CONFIG.minEffectiveStrength), () => {
     const eyeDistance = length(cameraPosition.sub(worldPosNode));
     const distFade = float(1.0).sub(smoothstep(float(fadeStart), float(fadeEnd), eyeDistance));
     const effective = pomStrengthNode.mul(distFade);
-    If(effective.greaterThan(0.001), () => {
+    If(effective.greaterThan(POM_CONFIG.minEffectiveStrength), () => {
       const viewTS = transpose(tbn).mul(viewDirWorldNode);
-      const noV = max(abs(viewTS.z), float(0.18));
+      const noV = max(abs(viewTS.z), float(POM_CONFIG.minNoV));
       const scale = float(maxDepthScale).mul(effective).mul(heightScaleNode ?? float(1.0));
       const maxOffset = viewTS.xy.div(noV).mul(scale);
 
-      const qualityFactor = mix(float(0.65), float(1.0), clamp(pomStrengthNode, 0.0, 1.0));
-      const numStepsFloat = max(float(4.0), mix(float(12.0), float(6.0), clamp(noV, 0.0, 1.0)).mul(qualityFactor));
+      const qualityFactor = mix(float(POM_CONFIG.minQualityFactor), float(1.0), clamp(pomStrengthNode, 0.0, 1.0));
+      const numStepsFloat = max(
+        float(POM_CONFIG.minLayers),
+        mix(float(POM_CONFIG.steepLayers), float(POM_CONFIG.shallowLayers), clamp(noV, 0.0, 1.0)).mul(qualityFactor),
+      );
       const numSteps = numStepsFloat.toInt();
       const deltaLayer = float(1.0).div(numStepsFloat);
       const deltaUv = maxOffset.div(numStepsFloat);
@@ -617,7 +716,7 @@ export function tslHeightmapPom(params: HeightmapPomParams): Node<'vec2'> {
       const prevHeight = float(1.0).sub(sampleHeightGrad(currentUv, duvDx, duvDy)).toVar();
       const currHeight = prevHeight.toVar();
 
-      Loop({ start: int(0), end: int(12), type: 'int', condition: '<' }, ({ i }) => {
+      Loop({ start: int(0), end: int(POM_CONFIG.maxLinearSteps), type: 'int', condition: '<' }, ({ i }) => {
         If(i.greaterThanEqual(numSteps).or(currentLayer.greaterThanEqual(currHeight)), () => {
           Break();
         });
@@ -634,7 +733,7 @@ export function tslHeightmapPom(params: HeightmapPomParams): Node<'vec2'> {
       const hiUv = currentUv.toVar();
       const loLayer = prevLayer.toVar();
       const hiLayer = currentLayer.toVar();
-      Loop({ start: int(0), end: int(4), type: 'int', condition: '<' }, () => {
+      Loop({ start: int(0), end: int(POM_CONFIG.binaryRefinementSteps), type: 'int', condition: '<' }, () => {
         const midUv = loUv.add(hiUv).mul(0.5);
         const midLayer = loLayer.add(hiLayer).mul(0.5);
         const midDepth = float(1.0).sub(sampleHeightGrad(midUv, duvDx, duvDy));
@@ -660,6 +759,7 @@ function tslProjectedDetail(
   sourcePosition: Node<'vec3'>,
   scale: Node<'vec2'>,
 ): Node<'vec3'> {
+  const cfg = SURFACE_SHADING_CONFIG;
   const face = abs(vec3(n.x, n.z.negate(), n.y));
   const major = select(
     face.x.greaterThanEqual(face.y).and(face.x.greaterThanEqual(face.z)),
@@ -677,11 +777,11 @@ function tslProjectedDetail(
   );
   const first = select(major.equal(int(0)), face.x, select(major.equal(int(1)), face.y, face.z));
   const second = select(median.equal(int(0)), face.x, select(median.equal(int(1)), face.y, face.z));
-  const rawWeights = clamp(vec2(first, second).sub(0.5773).mul(2.3657441), 0.0, 1.0);
+  const rawWeights = clamp(vec2(first, second).sub(cfg.projectedWeightBias).mul(cfg.projectedWeightGain), 0.0, 1.0);
   const weightSum = rawWeights.x.add(rawWeights.y);
   const weights = select(weightSum.greaterThan(1e-5), rawWeights.div(max(weightSum, float(1e-5))), vec2(1.0, 0.0));
 
-  const p = sourcePosition.mul(vec3(-1.0, 1.0, -1.0)).div(64.0);
+  const p = sourcePosition.mul(vec3(-1.0, 1.0, -1.0)).div(cfg.projectedWorldScale);
   const px = dFdx(p);
   const py = dFdy(p);
 
@@ -703,17 +803,18 @@ function tslProjectedDetail(
 }
 
 function tslDetailOverlay(albedo: Node<'vec3'>, detail: Node<'vec3'>, gamma22: boolean): Node<'vec3'> {
+  const cfg = SURFACE_SHADING_CONFIG;
   const safeAlbedo = max(albedo, vec3(0.0));
-  const encoded = gamma22 ? pow(safeAlbedo, vec3(1.0 / 2.2)) : tslLinearToSrgb(safeAlbedo);
-  const color = detail.mul(0.9961);
+  const encoded = gamma22 ? pow(safeAlbedo, vec3(1.0 / cfg.gamma22)) : tslLinearToSrgb(safeAlbedo);
+  const color = detail.mul(cfg.detailOverlayScale);
   const low = color.mul(encoded).mul(2.0);
   const high = vec3(1.0).sub(vec3(1.0).sub(color).mul(vec3(1.0).sub(encoded)).mul(2.0));
   const overlay = mix(low, high, encoded.greaterThanEqual(0.5).toVec3());
-  if (gamma22) return pow(max(overlay, vec3(0.0)), vec3(2.2));
+  if (gamma22) return pow(max(overlay, vec3(0.0)), vec3(cfg.gamma22));
   const clamped = max(overlay, vec3(0.0));
-  const linHigh = pow(clamped.add(0.055).div(1.055), vec3(2.4));
-  const linLow = clamped.div(12.92);
-  return mix(linHigh, linLow, clamped.lessThanEqual(0.04045).toVec3());
+  const linHigh = pow(clamped.add(cfg.srgbOffset).div(cfg.srgbScale), vec3(cfg.srgbExponent));
+  const linLow = clamped.div(cfg.srgbSlope);
+  return mix(linHigh, linLow, clamped.lessThanEqual(cfg.srgbThreshold).toVec3());
 }
 
 /** Dual-layer window interior parallax (`MAP_PARALLAX`). */
@@ -750,9 +851,9 @@ export function tslMapParallax(
   } | null,
 ): MapParallaxResult {
   const frame = tslTangentFrame(mapUv, normal, worldPos);
-  const noV = clamp(dot(viewDir, normal), 0.025, 1.0);
+  const noV = clamp(dot(viewDir, normal), SURFACE_SHADING_CONFIG.parallaxMinNoV, 1.0);
   const viewTangent = transpose(frame).mul(viewDir);
-  const shift = viewTangent.xy.mul(pow(noV, float(-0.3)));
+  const shift = viewTangent.xy.mul(pow(noV, float(SURFACE_SHADING_CONFIG.parallaxShiftExponent)));
 
   let refraction: Node<'vec2'> = vec2(0.0);
   let rough: Node<'float'> = float(0.0);
@@ -760,7 +861,7 @@ export function tslMapParallax(
     const texel = layer0Normal.normalNode.sample(
       tslSurfaceCoord(surfaceUvXY, layer0Normal.row0, layer0Normal.row1, layer0Normal.surfaceMotion),
     ).rgb;
-    const hemi = vec2(texel.x.add(texel.y).sub(256.0 / 255.0), texel.x.sub(texel.y));
+    const hemi = vec2(texel.x.add(texel.y).sub(SURFACE_SHADING_CONFIG.octahedralCenterBias), texel.x.sub(texel.y));
     refraction = normalize(vec3(hemi, float(1.0).sub(abs(hemi.x)).sub(abs(hemi.y)))).xy;
     rough = texel.b;
   }
@@ -886,7 +987,7 @@ function combineEnvironmentAo(
   composition: Node<'vec2'>,
 ): Node<'float'> {
   const combined = mix(below.mul(mix(float(1.0), above, weight.mul(composition.x))), above, weight.mul(composition.y));
-  return select(weight.lessThanEqual(0.05), below, combined);
+  return select(weight.lessThanEqual(SURFACE_SHADING_CONFIG.blendWeightCutoff), below, combined);
 }
 
 /**
@@ -920,7 +1021,7 @@ export function tslShadeMappedSurface(params: ShadeMappedSurfaceParams): ShadeMa
   if (surface.needsProjected || wetness?.needsProjected) {
     const srcPos = sourcePosition ?? vec3(worldPos.x, worldPos.z.negate(), worldPos.y);
     const face = abs(vec3(normal.x, normal.z.negate(), normal.y));
-    const p = srcPos.mul(vec3(-1.0, 1.0, -1.0)).div(64.0);
+    const p = srcPos.mul(vec3(-1.0, 1.0, -1.0)).div(SURFACE_SHADING_CONFIG.projectedWorldScale);
     surfaceProjection = select(
       face.x.greaterThan(face.y).and(face.x.greaterThan(face.z)),
       p.yz,
@@ -928,9 +1029,9 @@ export function tslShadeMappedSurface(params: ShadeMappedSurfaceParams): ShadeMa
     );
   }
 
-  const pickUvSet = (set: 0 | 1 | 2): Node<'vec2'> => {
-    if (set === 0) return surfaceProjection ?? surfaceUv.xy;
-    if (set === 2) return surfaceUv.zw;
+  const pickUvSet = (set: MapUvSet): Node<'vec2'> => {
+    if (set === SURFACE_UV_SET.projected) return surfaceProjection ?? surfaceUv.xy;
+    if (set === SURFACE_UV_SET.secondary) return surfaceUv.zw;
     return surfaceUv.xy;
   };
 
@@ -963,7 +1064,7 @@ export function tslShadeMappedSurface(params: ShadeMappedSurfaceParams): ShadeMa
       const nr = layer.normalNode.sample(uvCoord).rgb;
       if (layerSurface) {
         const encodedNormal = tslDecodeDetailNormal(nr.rg);
-        const maxAxis = max(abs(encodedNormal.x), abs(encodedNormal.y)).div(128.0);
+        const maxAxis = max(abs(encodedNormal.x), abs(encodedNormal.y)).div(SURFACE_SHADING_CONFIG.layerSlopeAxisDivisor);
         const slope = encodedNormal.xy.div(max(abs(encodedNormal.z), max(maxAxis, float(1e-6))));
         const frame = tslTangentFrame(uvCoord, normal, worldPos);
         layerNormal.assign(normalize(frame.mul(vec3(slope, 1.0))));
@@ -983,33 +1084,33 @@ export function tslShadeMappedSurface(params: ShadeMappedSurfaceParams): ShadeMa
     }
 
     if (detail !== undefined) {
-      const maskUv = detail.maskUvSet === 2 ? surfaceUv.zw : mapUv;
-      const detailAmount = detail.mode !== 0 && detail.mode !== 3
+      const maskUv = detail.maskUvSet === SURFACE_UV_SET.secondary ? surfaceUv.zw : mapUv;
+      const detailAmount = detail.mode !== DETAIL_MODE_ID.environment && detail.mode !== DETAIL_MODE_ID.lightmapped
         ? detail.blend.x.mul(max(detail.maskNode !== null ? detail.maskNode.sample(maskUv).r : float(1.0), detail.blend.y))
         : float(1.0);
-      const detailUv = detail.uvSet !== 0 || detail.colorNode !== null
+      const detailUv = detail.uvSet !== SURFACE_UV_SET.projected || detail.colorNode !== null
         ? tslSurfaceCoord(pickUvSet(detail.uvSet), detail.row0, detail.row1, surfaceMotion)
         : vec2(0.0);
 
       if (detail.colorNode !== null) {
         const colorSample = detail.colorNode.sample(detailUv).rgb;
-        if (detail.mode === 3) {
+        if (detail.mode === DETAIL_MODE_ID.lightmapped) {
           lightmappedDetails.push({
             index,
             color: colorSample.mul(detail.tint ?? vec3(1.0)),
             strength: detail.blend.x,
           });
         } else {
-          const target = detail.mode === 1
-            ? albedo.mul(colorSample.mul(1.9922))
+          const target = detail.mode === DETAIL_MODE_ID.mod2x
+            ? albedo.mul(colorSample.mul(SURFACE_SHADING_CONFIG.detailMod2xScale))
             : tslDetailOverlay(albedo, colorSample, detail.gamma22);
           albedo.assign(mix(albedo, target, detailAmount.mul(weight)));
         }
       }
 
       if (detail.normalNode !== null) {
-        if (detail.mode === 0) {
-          const detailDir = detail.uvSet === 0
+        if (detail.mode === DETAIL_MODE_ID.environment) {
+          const detailDir = detail.uvSet === SURFACE_UV_SET.projected
             ? tslProjectedDetail(
               detail.normalNode,
               normal,
@@ -1047,10 +1148,7 @@ export function tslShadeMappedSurface(params: ShadeMappedSurfaceParams): ShadeMa
         const sampled = layer.occlusionNode !== null
           ? layer.occlusionNode.sample(aoUv)
           : sampleLayerOcclusion(index, aoUv);
-        occlusionSample = layer.occlusionChannel === 'r' ? sampled.r
-          : layer.occlusionChannel === 'g' ? sampled.g
-            : layer.occlusionChannel === 'b' ? sampled.b
-              : sampled.a;
+        occlusionSample = selectVec4Channel(sampled, layer.occlusionChannel);
       }
     }
 
@@ -1181,7 +1279,7 @@ export function tslShadeMappedSurface(params: ShadeMappedSurfaceParams): ShadeMa
   }
 
   const direct = diffuse.toVar();
-  const roughnessForLocal = float(0.5).toVar();
+  const roughnessForLocal = float(SURFACE_SHADING_CONFIG.defaultLocalRoughness).toVar();
   const indirect = diffuse.mul(light.rgb).mul(occlusion).toVar();
   const glassNormal = mappedNormal.toVar();
   const glassPaneRoughness = (glassRoughness ?? float(0.0)).toVar();
@@ -1196,7 +1294,10 @@ export function tslShadeMappedSurface(params: ShadeMappedSurfaceParams): ShadeMa
     } else if (specularAA) {
       const nx = dFdx(mappedNormal);
       const ny = dFdy(mappedNormal);
-      const variance = min(dot(nx, nx).add(dot(ny, ny)).mul(0.25), float(0.18));
+      const variance = min(
+        dot(nx, nx).add(dot(ny, ny)).mul(SURFACE_SHADING_CONFIG.specularAaVarianceScale),
+        float(SURFACE_SHADING_CONFIG.specularAaMaxVariance),
+      );
       roughness.assign(sqrt(min(float(1.0), roughness.mul(roughness).add(variance))));
     }
     roughness.assign(clamp(roughness, 0.0, 1.0));
@@ -1213,7 +1314,7 @@ export function tslShadeMappedSurface(params: ShadeMappedSurfaceParams): ShadeMa
       glassNormal.assign(mappedNormal);
       glassPaneRoughness.assign(mix(glassRoughness ?? float(0.0), roughness, specularWeight));
     } else if (localReflection !== null) {
-      If(specularWeight.greaterThan(0.001), () => {
+      If(specularWeight.greaterThan(SURFACE_SHADING_CONFIG.minSpecularWeight), () => {
         if (surface.foliageShading.isFoliage && foliageRoughness !== null) {
           const meanRoughness = dot(foliageRoughness, vec2(0.5));
           indirect.addAssign(

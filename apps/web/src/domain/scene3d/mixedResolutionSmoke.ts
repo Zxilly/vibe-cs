@@ -1,18 +1,50 @@
 import {
-  AddEquation, AlwaysStencilFunc, EqualStencilFunc, ReplaceStencilOp, BufferGeometry, Color, CustomBlending, DataTexture, Float32BufferAttribute, FloatType,
-  Frustum, GLSL3, HalfFloatType, IntType, Matrix4, Mesh, NearestFilter, NoBlending, OneFactor,
-  OneMinusSrcAlphaFactor, UnsignedByteType, RedFormat, RedIntegerFormat, RGFormat, RGBAFormat, Scene, ShaderMaterial,
-  Vector2, Vector3, Vector4, WebGLRenderTarget, Box3, type DepthTexture, type IUniform,
-  type PerspectiveCamera, type PixelFormat, type Texture, type WebGLRenderer,
+  Box3,
+  BufferGeometry,
+  Color,
+  Data3DTexture,
+  DataTexture,
+  Float32BufferAttribute,
+  FloatType,
+  Frustum,
+  HalfFloatType,
+  IntType,
+  LinearFilter,
+  Matrix4,
+  Mesh,
+  NearestFilter,
+  RedFormat,
+  RedIntegerFormat,
+  RGFormat,
+  RGBAFormat,
+  Scene,
+  UnsignedByteType,
+  Vector2,
+  Vector3,
+  Vector4,
+  type DepthTexture,
+  type PerspectiveCamera,
+  type PixelFormat,
+  type Texture,
 } from 'three';
+import { texture, texture3D, uniform } from 'three/tsl';
+import { RenderTarget, type NodeMaterial, type WebGPURenderer } from 'three/webgpu';
 
 import type { MapActorProbeUniforms } from './mapActorProbes';
 import { SmokeAtlas } from './smokeAtlas';
 import { SMOKE_BULLET_LIMIT } from './smokeBulletChannels';
 import type { SmokeNoiseTextures } from './smokeNoiseTexture';
-import { SMOKE_TILE } from './smokeRayShader';
+import { SMOKE_TILE, type SmokeRayContext } from './smokeRayShader';
 import {
-  SMOKE_COLOUR_PASS, SMOKE_COMPOSITE, SMOKE_DEPTH_REDUCTION, SMOKE_EDGE_MASK, SMOKE_EDGE_RAY, SMOKE_HALF_PASS, SMOKE_MOMENT_PASS, SMOKE_PACKET_PASS, SMOKE_VERTEX,
+  createSmokeColourMaterial,
+  createSmokeCompositeMaterial,
+  createSmokeDepthReductionMaterial,
+  createSmokeEdgeMaskMaterial,
+  createSmokeEdgeRayMaterial,
+  createSmokeHalfMaterial,
+  createSmokeMomentMaterial,
+  createSmokePacketMaterial,
+  type SmokeReprojectInputs,
 } from './smokeResolveShader';
 import type { SmokeSceneLight, SmokeVolume } from './smokeVolume';
 
@@ -23,9 +55,15 @@ const FULL = FloatType;
 
 type Plane = readonly [PixelFormat, typeof HALF | typeof FULL | typeof UnsignedByteType];
 
-function target(planes: readonly Plane[], stencil = false): WebGLRenderTarget {
-  const buffer = new WebGLRenderTarget(1, 1, { count: planes.length, depthBuffer: stencil, stencilBuffer: stencil,
-    generateMipmaps: false, minFilter: NearestFilter, magFilter: NearestFilter });
+function createTarget(planes: readonly Plane[], stencil = false): RenderTarget {
+  const buffer = new RenderTarget(1, 1, {
+    count: planes.length,
+    depthBuffer: stencil,
+    stencilBuffer: stencil,
+    generateMipmaps: false,
+    minFilter: NearestFilter,
+    magFilter: NearestFilter,
+  });
   for (const [index, [format, type]] of planes.entries()) {
     buffer.textures[index]!.format = format;
     buffer.textures[index]!.type = type;
@@ -33,14 +71,39 @@ function target(planes: readonly Plane[], stencil = false): WebGLRenderTarget {
   return buffer;
 }
 
+function createPlaceholder2D(format: PixelFormat, type: typeof FloatType | typeof HalfFloatType | typeof UnsignedByteType | typeof IntType): DataTexture {
+  const data = type === FloatType
+    ? new Float32Array(4)
+    : type === HalfFloatType
+      ? new Uint16Array(4)
+      : type === IntType
+        ? new Int32Array(1)
+        : new Uint8Array(4);
+  const tex = new DataTexture(data, 1, 1, format, type);
+  tex.minFilter = tex.magFilter = NearestFilter;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+function createPlaceholder3D(type: typeof UnsignedByteType | typeof HalfFloatType, format: PixelFormat = RGBAFormat): Data3DTexture {
+  const channels = format === RGFormat ? 2 : 4;
+  const data = type === HalfFloatType ? new Uint16Array(channels) : new Uint8Array(channels);
+  const tex = new Data3DTexture(data, 1, 1, 1);
+  tex.format = format;
+  tex.type = type;
+  tex.minFilter = tex.magFilter = LinearFilter;
+  tex.needsUpdate = true;
+  return tex;
+}
+
 export class SmokeTargets {
-  readonly halfDepth = target([[RedFormat, FULL]]);
-  readonly quarterDepth = target([[RedFormat, FULL]]);
-  readonly packet = target([[RGBAFormat, HALF], [RGFormat, HALF], [RedFormat, UnsignedByteType]]);
-  readonly moments = target([[RedFormat, FULL], [RGFormat, FULL], [RGBAFormat, FULL]]);
-  readonly quarterColour = target([[RGBAFormat, HALF]]);
-  readonly half = target([[RedFormat, FULL], [RGBAFormat, HALF], [RGFormat, HALF], [RedFormat, UnsignedByteType]]);
-  readonly fine = target([[RedFormat, FULL], [RGBAFormat, HALF]], true);
+  readonly halfDepth = createTarget([[RedFormat, FULL]]);
+  readonly quarterDepth = createTarget([[RedFormat, FULL]]);
+  readonly packet = createTarget([[RGBAFormat, HALF], [RGFormat, HALF], [RedFormat, UnsignedByteType]]);
+  readonly moments = createTarget([[RedFormat, FULL], [RGFormat, FULL], [RGBAFormat, FULL]]);
+  readonly quarterColour = createTarget([[RGBAFormat, HALF]]);
+  readonly half = createTarget([[RedFormat, FULL], [RGBAFormat, HALF], [RGFormat, HALF], [RedFormat, UnsignedByteType]]);
+  readonly fine = createTarget([[RedFormat, FULL], [RGBAFormat, HALF]], true);
 
   resize(width: number, height: number): void {
     this.fine.setSize(width, height);
@@ -55,22 +118,37 @@ export class SmokeTargets {
   }
 }
 
-export function supportsSmokeMoments(extensions: Pick<WebGLRenderer['extensions'], 'has'>): boolean {
-  return extensions.has('EXT_color_buffer_float') && extensions.has('EXT_float_blend');
+export interface SmokeMomentFeatureSource {
+  readonly backend?: {
+    readonly device?: { readonly features?: { has(name: string): boolean } };
+  };
+  hasFeature?(feature: string): boolean;
+}
+
+/** Mixed-resolution Hamburger moment accumulation requires FP32 render-target blending. */
+export function supportsSmokeMoments(renderer: SmokeMomentFeatureSource): boolean {
+  const deviceFeatures = renderer.backend?.device?.features;
+  if (deviceFeatures) return deviceFeatures.has('float32-blendable');
+  try {
+    return typeof renderer.hasFeature === 'function' && renderer.hasFeature('float32-blendable');
+  } catch {
+    return false;
+  }
 }
 
 type SmokeInputs = { clouds: Iterable<SmokeVolume>; noise: SmokeNoiseTextures | undefined };
-type Uniforms = Record<string, IUniform>;
 
-function material(fragmentShader: string, uniforms: Uniforms): ShaderMaterial {
-  return new ShaderMaterial({ vertexShader: SMOKE_VERTEX, fragmentShader, uniforms, glslVersion: GLSL3,
-    depthWrite: false, depthTest: false, blending: NoBlending });
+function levelRect(rect: Vector4, width: number, height: number, fullWidth: number, fullHeight: number, out: Vector4) {
+  return out.set(
+    Math.floor(rect.x * width / fullWidth),
+    Math.floor(rect.y * height / fullHeight),
+    Math.ceil(rect.z * width / fullWidth),
+    Math.ceil(rect.w * height / fullHeight),
+  );
 }
 
-function textureUniform() { return { value: null as Texture | null }; }
-function levelRect(rect: Vector4, width: number, height: number, fullWidth: number, fullHeight: number, out: Vector4) {
-  return out.set(Math.floor(rect.x * width / fullWidth), Math.floor(rect.y * height / fullHeight),
-    Math.ceil(rect.z * width / fullWidth), Math.ceil(rect.w * height / fullHeight));
+function toTopDownRect(bottomUp: Vector4, height: number, out: Vector4): Vector4 {
+  return out.set(bottomUp.x, height - bottomUp.w, bottomUp.z, height - bottomUp.y);
 }
 
 /** Produces one smoke result in the existing transparent queue. Fire, HE and
@@ -79,41 +157,73 @@ export class MixedResolutionSmoke {
   private readonly targets: SmokeTargets | null;
   private readonly atlas: SmokeAtlas;
   private readonly passScene = new Scene();
-  private readonly quad = new BufferGeometry().setAttribute('position',
-    new Float32BufferAttribute([0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0], 3)).setIndex([0, 1, 2, 0, 2, 3]);
-  private readonly passMesh: Mesh<BufferGeometry, ShaderMaterial>;
-  private readonly depthMaterial: ShaderMaterial;
-  private readonly rayMaterial: ShaderMaterial;
-  private readonly momentMaterial: ShaderMaterial;
-  private readonly colourMaterial: ShaderMaterial;
-  private readonly halfMaterial: ShaderMaterial;
-  private readonly fineMask: ShaderMaterial;
-  private readonly fineReray: ShaderMaterial;
-  readonly composite: Mesh<BufferGeometry, ShaderMaterial>;
-  private readonly sourceDepth = textureUniform();
-  private readonly clipRect = { value: new Vector4(-1, -1, 1, 1) };
+  private readonly quad = new BufferGeometry().setAttribute(
+    'position',
+    new Float32BufferAttribute([0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0], 3),
+  ).setIndex([0, 1, 2, 0, 2, 3]);
+  private readonly passMesh: Mesh<BufferGeometry, NodeMaterial>;
+  private readonly depthMaterial: NodeMaterial;
+  private rayMaterial!: NodeMaterial;
+  private readonly momentMaterial: NodeMaterial;
+  private readonly colourMaterial: NodeMaterial;
+  private readonly halfMaterial: NodeMaterial;
+  private fineMask!: NodeMaterial;
+  private fineReray!: NodeMaterial;
+  readonly composite: Mesh<BufferGeometry, NodeMaterial>;
+
+  private readonly placeholders: (DataTexture | Data3DTexture)[];
+  private readonly placeholderDepth: DataTexture;
+  private readonly placeholderFloatRGBA: DataTexture;
+  private readonly placeholderIntRed: DataTexture;
+  private readonly placeholderByte3D: Data3DTexture;
+  private readonly placeholderHalf3D: Data3DTexture;
+  private readonly placeholderNoise3D: Data3DTexture;
+  private readonly placeholderDither: DataTexture;
+
+  private readonly sourceDepthNode;
+  private readonly passClipRect = uniform(new Vector4(-1, -1, 1, 1));
+  readonly compositeClipRect = uniform(new Vector4(-1, -1, 1, 1));
   private readonly fullRect = new Vector4();
-  private readonly quarterRect = { value: new Vector4() };
-  private readonly halfRect = new Vector4();
-  private readonly fullSize = { value: new Vector2() };
-  private readonly outputOrigin = { value: new Vector2() };
-  private readonly viewport = new Vector4();
+  private readonly quarterRectScissor = new Vector4();
+  private readonly halfRectScissor = new Vector4();
+  private readonly quarterRectTopDown = uniform(new Vector4());
+  private readonly halfRectTopDown = uniform(new Vector4());
+  private readonly fullSize = uniform(new Vector2(1, 1));
   private readonly black = new Color(0);
-  private readonly cloudRecords = textureUniform();
-  private readonly cloudTiles = textureUniform();
-  private readonly tilesWide = { value: 0 };
-  private readonly historyAtlas = textureUniform();
-  private readonly lightAtlas = textureUniform();
-  private readonly invAtlasSize = { value: new Vector3() };
-  private readonly noiseVolume = textureUniform();
-  private readonly noiseDither = textureUniform();
-  private readonly inverseProjection = { value: new Matrix4() };
-  private readonly depthRange = { value: new Vector2() };
-  private readonly rayDepth = textureUniform();
-  private readonly raySize = { value: new Vector2() };
-  private readonly halfDepth = textureUniform();
-  private readonly halfSize = { value: new Vector2() };
-  private readonly fullDepth = textureUniform();
+
+  readonly cloudRecordsNode;
+  readonly cloudTilesNode;
+  private readonly tilesWide = uniform(0);
+  private readonly historyAtlasNode;
+  private readonly lightAtlasNode;
+  private readonly invAtlasSize = uniform(new Vector3(1, 1, 1));
+  private readonly noiseVolumeNode;
+  private readonly noiseDitherNode;
+  private readonly inverseProjection = uniform(new Matrix4());
+  private readonly depthRange = uniform(new Vector2(1, 1000));
+  private readonly rayDepthNode;
+  private readonly raySize = uniform(new Vector2(1, 1));
+  private readonly halfDepthNode;
+  private readonly halfSize = uniform(new Vector2(1, 1));
+  private readonly fullDepthNode;
+
+  private readonly sunDirection;
+  private readonly sunColor;
+  private readonly toneCurve;
+  private readonly toneRange;
+  private readonly mapOutputLinear = uniform(0);
+  readonly actorProbesNode;
+  private readonly probeOrigin;
+  private readonly probeInvSize;
+  private readonly probeHalfTexel;
+  private readonly hasActorProbes = uniform(0);
+
+  private readonly halfReproject: SmokeReprojectInputs;
+  private readonly fullReproject: SmokeReprojectInputs;
+  private readonly quarterCoverageNode;
+  private readonly fineTauNode;
+  private readonly fineColourNode;
+
   private readonly frustum = new Frustum();
   private readonly viewProjection = new Matrix4();
   private readonly bounds = new Box3();
@@ -123,64 +233,210 @@ export class MixedResolutionSmoke {
   private tileCapacity = 1;
   private readonly tileLists: number[][] = [];
 
-  constructor(private readonly renderer: WebGLRenderer, light: SmokeSceneLight, probes: MapActorProbeUniforms) {
-    this.targets = supportsSmokeMoments(renderer.extensions) ? new SmokeTargets() : null;
+  constructor(
+    private readonly renderer: WebGPURenderer,
+    private readonly light: SmokeSceneLight,
+    private readonly probes: MapActorProbeUniforms,
+  ) {
+    this.targets = supportsSmokeMoments(renderer) ? new SmokeTargets() : null;
     this.atlas = new SmokeAtlas(renderer);
-    const common = { ...light, ...probes, clipRect: this.clipRect, cloudRecords: this.cloudRecords, cloudTiles: this.cloudTiles,
-      tilesWide: this.tilesWide, fullSize: this.fullSize, outputOrigin: this.outputOrigin, inverseProjection: this.inverseProjection,
-      historyAtlas: this.historyAtlas, lightAtlas: this.lightAtlas, invAtlasSize: this.invAtlasSize,
-      smokeNoise: this.noiseVolume, smokeDither: this.noiseDither, depthRange: this.depthRange };
-    const t = this.targets;
-    this.rayMaterial = material(SMOKE_PACKET_PASS, { ...common, sceneDepth: this.rayDepth, levelSize: this.raySize });
-    this.depthMaterial = material(SMOKE_DEPTH_REDUCTION, { clipRect: this.clipRect, sourceDepth: this.sourceDepth });
-    const packet = { clipRect: this.clipRect,
-      rayPacket: { value: t?.packet.textures[0] }, rayBounds: { value: t?.packet.textures[1] } };
-    this.momentMaterial = material(SMOKE_MOMENT_PASS, packet);
-    this.colourMaterial = material(SMOKE_COLOUR_PASS, { ...packet,
-      opticalDepth: { value: t?.moments.textures[0] }, lowerMoments: { value: t?.moments.textures[1] },
-      upperMoments: { value: t?.moments.textures[2] } });
-    this.momentMaterial.setValues({ blending: CustomBlending, blendEquation: AddEquation, blendSrc: OneFactor, blendDst: OneFactor });
-    const halfInputs = { ...common, sceneDepth: this.halfDepth, levelSize: this.halfSize,
-      coarseDepth: { value: t?.quarterDepth.texture }, coarseTau: { value: t?.moments.textures[0] },
-      coarseColour: { value: t?.quarterColour.texture }, coarseBounds: { value: t?.packet.textures[1] },
-      coarseCoverage: { value: t?.packet.textures[2] }, coarseRect: this.quarterRect };
-    const fullInputs = { ...common, clipRect: this.clipRect, sceneDepth: this.fullDepth,
-      levelSize: this.fullSize, coarseDepth: { value: t?.halfDepth.texture }, quarterDepth: { value: t?.quarterDepth.texture },
-      quarterCoverage: { value: t?.packet.textures[2] }, quarterRect: this.quarterRect, coarseRect: { value: this.halfRect },
-      coarseTau: { value: t?.half.textures[0] }, coarseColour: { value: t?.half.textures[1] }, coarseBounds: { value: t?.half.textures[2] },
-      coarseCoverage: { value: t?.half.textures[3] } };
-    this.halfMaterial = material(SMOKE_HALF_PASS, halfInputs);
-    this.fineMask = material(SMOKE_EDGE_MASK, fullInputs);
-    this.fineReray = material(SMOKE_EDGE_RAY, fullInputs);
-    this.fineMask.setValues({ colorWrite: false, stencilWrite: true, stencilFunc: AlwaysStencilFunc,
-      stencilRef: 1, stencilZPass: ReplaceStencilOp });
-    this.fineReray.setValues({ stencilWrite: true, stencilFunc: EqualStencilFunc, stencilRef: 1, stencilWriteMask: 0 });
-    this.passMesh = new Mesh(this.quad, this.rayMaterial);
-    this.passMesh.frustumCulled = false;
-    this.passScene.add(this.passMesh);
 
-    const composite = material(SMOKE_COMPOSITE, { ...fullInputs, clipRect: { value: new Vector4() },
-      fineTau: { value: t?.fine.textures[0] }, fineColour: { value: t?.fine.textures[1] } });
-    composite.setValues({ transparent: true, premultipliedAlpha: true, blending: CustomBlending,
-      blendEquation: AddEquation, blendSrc: OneFactor, blendDst: OneMinusSrcAlphaFactor });
-    this.composite = new Mesh(this.quad, composite);
+    this.placeholderDepth = createPlaceholder2D(RedFormat, FloatType);
+    this.placeholderFloatRGBA = createPlaceholder2D(RGBAFormat, FloatType);
+    this.placeholderIntRed = createPlaceholder2D(RedIntegerFormat, IntType);
+    this.placeholderByte3D = createPlaceholder3D(UnsignedByteType, RGBAFormat);
+    this.placeholderHalf3D = createPlaceholder3D(HalfFloatType, RGBAFormat);
+    this.placeholderNoise3D = createPlaceholder3D(UnsignedByteType, RGFormat);
+    this.placeholderDither = createPlaceholder2D(RedFormat, UnsignedByteType);
+    this.placeholders = [
+      this.placeholderDepth,
+      this.placeholderFloatRGBA,
+      this.placeholderIntRed,
+      this.placeholderByte3D,
+      this.placeholderHalf3D,
+      this.placeholderNoise3D,
+      this.placeholderDither,
+    ];
+
+    this.sourceDepthNode = texture(this.placeholderDepth);
+    this.cloudRecordsNode = texture(this.placeholderFloatRGBA);
+    this.cloudTilesNode = texture(this.placeholderIntRed);
+    this.historyAtlasNode = texture3D(this.placeholderByte3D);
+    this.lightAtlasNode = texture3D(this.placeholderHalf3D);
+    this.noiseVolumeNode = texture3D(this.placeholderNoise3D);
+    this.noiseDitherNode = texture(this.placeholderDither);
+    this.rayDepthNode = texture(this.placeholderDepth);
+    this.halfDepthNode = texture(this.placeholderDepth);
+    this.fullDepthNode = texture(this.placeholderDepth);
+
+    this.sunDirection = uniform(light.sunDirection?.value ?? new Vector3(0, 1, 0));
+    this.sunColor = uniform(light.sunColor?.value ?? new Vector3(1, 1, 1));
+    this.toneCurve = uniform(light.toneCurve?.value ?? new Vector4(0, 1, 0, 0));
+    this.toneRange = uniform(light.toneRange?.value ?? new Vector4(1, 1, 16, 1));
+    this.actorProbesNode = texture3D(probes.actorProbes?.value ?? this.placeholderByte3D);
+    this.probeOrigin = uniform(probes.probeOrigin?.value ?? new Vector3());
+    this.probeInvSize = uniform(probes.probeInvSize?.value ?? new Vector3());
+    this.probeHalfTexel = uniform(probes.probeHalfTexel?.value ?? new Vector3());
+
+    const t = this.targets;
+    const packetColorNode = texture(t?.packet.textures[0] ?? this.placeholderFloatRGBA);
+    const packetBoundsNode = texture(t?.packet.textures[1] ?? this.placeholderFloatRGBA);
+    this.quarterCoverageNode = texture(t?.packet.textures[2] ?? this.placeholderDither);
+    const momentTauNode = texture(t?.moments.textures[0] ?? this.placeholderDepth);
+    const momentLowerNode = texture(t?.moments.textures[1] ?? this.placeholderFloatRGBA);
+    const momentUpperNode = texture(t?.moments.textures[2] ?? this.placeholderFloatRGBA);
+    const quarterColourNode = texture(t?.quarterColour.texture ?? this.placeholderFloatRGBA);
+    const quarterDepthNode = texture(t?.quarterDepth.texture ?? this.placeholderDepth);
+    const halfDepthTargetNode = texture(t?.halfDepth.texture ?? this.placeholderDepth);
+    const halfTauNode = texture(t?.half.textures[0] ?? this.placeholderDepth);
+    const halfColourNode = texture(t?.half.textures[1] ?? this.placeholderFloatRGBA);
+    const halfBoundsNode = texture(t?.half.textures[2] ?? this.placeholderFloatRGBA);
+    const halfCoverageNode = texture(t?.half.textures[3] ?? this.placeholderDither);
+    this.fineTauNode = texture(t?.fine.textures[0] ?? this.placeholderDepth);
+    this.fineColourNode = texture(t?.fine.textures[1] ?? this.placeholderFloatRGBA);
+
+    this.halfReproject = {
+      coarseDepth: quarterDepthNode,
+      quarterDepth: quarterDepthNode,
+      coarseTau: momentTauNode,
+      coarseColour: quarterColourNode,
+      coarseBounds: packetBoundsNode,
+      coarseCoverage: this.quarterCoverageNode,
+      coarseRect: this.quarterRectTopDown,
+    };
+    this.fullReproject = {
+      coarseDepth: halfDepthTargetNode,
+      quarterDepth: quarterDepthNode,
+      coarseTau: halfTauNode,
+      coarseColour: halfColourNode,
+      coarseBounds: halfBoundsNode,
+      coarseCoverage: halfCoverageNode,
+      coarseRect: this.halfRectTopDown,
+    };
+
+    this.depthMaterial = createSmokeDepthReductionMaterial(this.passClipRect, this.sourceDepthNode);
+    this.momentMaterial = createSmokeMomentMaterial(this.passClipRect, packetColorNode, packetBoundsNode);
+    this.colourMaterial = createSmokeColourMaterial(
+      this.passClipRect,
+      packetColorNode,
+      packetBoundsNode,
+      momentTauNode,
+      momentLowerNode,
+      momentUpperNode,
+    );
+    this.halfMaterial = createSmokeHalfMaterial(
+      this.passClipRect,
+      this.halfDepthNode,
+      this.halfSize,
+      this.depthRange,
+      this.halfReproject,
+    );
+
+    this.composite = new Mesh(this.quad, this.depthMaterial);
     this.composite.visible = false;
     this.composite.frustumCulled = false;
     this.composite.renderOrder = 31;
-    this.composite.onBeforeRender = (renderer) => {
-      renderer.getCurrentViewport(this.viewport);
-      this.outputOrigin.value.set(this.viewport.x, this.viewport.y);
-    };
+    this.passMesh = new Mesh(this.quad, this.depthMaterial);
+    this.passMesh.frustumCulled = false;
+    this.passScene.add(this.passMesh);
+
     this.setCapacity(1);
+    this.syncExternalUniforms();
+  }
+
+  /** Exposed shared actor-probe handles for callers and integration tests. */
+  get probeBindings(): MapActorProbeUniforms {
+    return this.probes;
+  }
+
+  /** Current packed cloud record texture (`RGBA32F`), or null before the first prepare. */
+  get cloudRecordsTexture(): DataTexture | null {
+    return this.records;
+  }
+
+  /** Current screen-tile index texture (`R32I`), or null before the first prepare. */
+  get cloudTilesTexture(): DataTexture | null {
+    return this.tiles;
+  }
+
+  private rayContext(capacity: number): SmokeRayContext {
+    return {
+      cloudRecords: this.cloudRecordsNode,
+      cloudTiles: this.cloudTilesNode,
+      tilesWide: this.tilesWide,
+      fullSize: this.fullSize,
+      inverseProjection: this.inverseProjection,
+      historyAtlas: this.historyAtlasNode,
+      lightAtlas: this.lightAtlasNode,
+      invAtlasSize: this.invAtlasSize,
+      smokeNoise: this.noiseVolumeNode,
+      smokeDither: this.noiseDitherNode,
+      sunDirection: this.sunDirection,
+      sunColor: this.sunColor,
+      toneCurve: this.toneCurve,
+      toneRange: this.toneRange,
+      mapOutputLinear: this.mapOutputLinear,
+      actorProbes: this.actorProbesNode,
+      probeOrigin: this.probeOrigin,
+      probeInvSize: this.probeInvSize,
+      probeHalfTexel: this.probeHalfTexel,
+      hasActorProbes: this.hasActorProbes,
+      tileCapacity: capacity,
+    };
   }
 
   private setCapacity(capacity: number): void {
     this.tileCapacity = capacity;
-    for (const shader of [this.rayMaterial, this.fineMask, this.fineReray, this.composite.material]) {
-      shader.defines = { SMOKE_TILE_CAPACITY: capacity };
-      if (!this.targets && shader === this.composite.material) shader.defines['SMOKE_DIRECT'] = 1;
-      shader.needsUpdate = true;
-    }
+    const oldRay = this.rayMaterial;
+    const oldMask = this.fineMask;
+    const oldReray = this.fineReray;
+    const oldComposite = this.composite.material !== this.depthMaterial ? this.composite.material : null;
+
+    const ctx = this.rayContext(capacity);
+    this.rayMaterial = createSmokePacketMaterial(ctx, this.passClipRect, this.rayDepthNode, this.raySize, this.depthRange);
+    this.fineMask = createSmokeEdgeMaskMaterial(
+      ctx,
+      this.passClipRect,
+      this.fullDepthNode,
+      this.fullSize,
+      this.depthRange,
+      this.fullReproject,
+      this.quarterCoverageNode,
+      this.quarterRectTopDown,
+    );
+    this.fineReray = createSmokeEdgeRayMaterial(ctx, this.passClipRect, this.fullDepthNode, this.fullSize, this.depthRange);
+    this.composite.material = createSmokeCompositeMaterial(
+      ctx,
+      this.compositeClipRect,
+      this.fullDepthNode,
+      this.fullSize,
+      this.depthRange,
+      this.targets === null,
+      this.fullReproject,
+      this.fineTauNode,
+      this.fineColourNode,
+    );
+    this.passMesh.material = this.rayMaterial;
+
+    oldRay?.dispose();
+    oldMask?.dispose();
+    oldReray?.dispose();
+    oldComposite?.dispose();
+  }
+
+  private syncExternalUniforms(): void {
+    this.mapOutputLinear.value = this.light.mapOutputLinear?.value ? 1 : 0;
+    if (this.light.sunDirection?.value) this.sunDirection.value.copy(this.light.sunDirection.value);
+    if (this.light.sunColor?.value) this.sunColor.value.copy(this.light.sunColor.value);
+    if (this.light.toneCurve?.value) this.toneCurve.value.copy(this.light.toneCurve.value);
+    if (this.light.toneRange?.value) this.toneRange.value.copy(this.light.toneRange.value);
+
+    const hasProbes = Boolean(this.probes.hasActorProbes?.value && this.probes.actorProbes?.value);
+    this.hasActorProbes.value = hasProbes ? 1 : 0;
+    this.actorProbesNode.value = this.probes.actorProbes?.value ?? this.placeholderByte3D;
+    if (this.probes.probeOrigin?.value) this.probeOrigin.value.copy(this.probes.probeOrigin.value);
+    if (this.probes.probeInvSize?.value) this.probeInvSize.value.copy(this.probes.probeInvSize.value);
+    if (this.probes.probeHalfTexel?.value) this.probeHalfTexel.value.copy(this.probes.probeHalfTexel.value);
   }
 
   prepare(camera: PerspectiveCamera, inputs: SmokeInputs, depth: DepthTexture | null, width: number, height: number): void {
@@ -189,6 +445,7 @@ export class MixedResolutionSmoke {
       this.atlas.releaseClouds();
       return;
     }
+    this.syncExternalUniforms();
     this.fullSize.value.set(width, height);
     this.fullRect.set(width, height, 0, 0);
     const { volumes, lists } = this.binClouds(camera, inputs.clouds, width, height);
@@ -197,32 +454,34 @@ export class MixedResolutionSmoke {
       return;
     }
     this.composite.visible = true;
-    this.fullDepth.value = depth;
+    this.fullDepthNode.value = depth;
     this.depthRange.value.set(camera.near, camera.far);
     this.inverseProjection.value.copy(camera.projectionMatrixInverse);
-    this.noiseVolume.value = inputs.noise.volume;
-    this.noiseDither.value = inputs.noise.dither;
+    this.noiseVolumeNode.value = inputs.noise.volume ?? this.placeholderNoise3D;
+    this.noiseDitherNode.value = inputs.noise.dither ?? this.placeholderDither;
     this.updateClouds(volumes, lists);
-    this.composite.material.uniforms['clipRect']!.value.copy(this.fullRect)
+    this.compositeClipRect.value.copy(this.fullRect)
       .multiply(new Vector4(2 / width, 2 / height, 2 / width, 2 / height)).addScalar(-1);
 
     const t = this.targets;
     if (!t) return;
     t.resize(width, height);
-    const qRect = levelRect(this.fullRect, t.packet.width, t.packet.height, width, height, this.quarterRect.value);
-    const hRect = levelRect(this.fullRect, t.half.width, t.half.height, width, height, this.halfRect);
-    this.rayDepth.value = t.quarterDepth.texture;
+    const qRect = levelRect(this.fullRect, t.packet.width, t.packet.height, width, height, this.quarterRectScissor);
+    const hRect = levelRect(this.fullRect, t.half.width, t.half.height, width, height, this.halfRectScissor);
+    toTopDownRect(qRect, t.packet.height, this.quarterRectTopDown.value);
+    toTopDownRect(hRect, t.half.height, this.halfRectTopDown.value);
+    this.rayDepthNode.value = t.quarterDepth.texture;
     this.raySize.value.set(t.packet.width, t.packet.height);
-    this.halfDepth.value = t.halfDepth.texture;
+    this.halfDepthNode.value = t.halfDepth.texture;
     this.halfSize.value.set(t.half.width, t.half.height);
     this.renderLevels(camera, t, depth, qRect, hRect);
   }
 
   private renderLevels(camera: PerspectiveCamera, t: SmokeTargets, depth: DepthTexture, qRect: Vector4, hRect: Vector4): void {
     try {
-      this.sourceDepth.value = depth;
+      this.sourceDepthNode.value = depth;
       this.draw(camera, t.halfDepth, this.depthMaterial);
-      this.sourceDepth.value = t.halfDepth.texture;
+      this.sourceDepthNode.value = t.halfDepth.texture;
       this.draw(camera, t.quarterDepth, this.depthMaterial);
       this.draw(camera, t.packet, this.rayMaterial, qRect);
       this.draw(camera, t.moments, this.momentMaterial, qRect, this.black);
@@ -237,16 +496,19 @@ export class MixedResolutionSmoke {
     }
   }
 
-  private draw(camera: PerspectiveCamera, buffer: WebGLRenderTarget, shader: ShaderMaterial, rect?: Vector4, clearColour?: Color, clearStencil = false): void {
+  private draw(
+    camera: PerspectiveCamera,
+    buffer: RenderTarget,
+    shader: NodeMaterial,
+    rect?: Vector4,
+    clearColour?: Color,
+    clearStencil = false,
+  ): void {
     buffer.scissorTest = rect !== undefined;
     if (rect) buffer.scissor.set(rect.x, rect.y, rect.z - rect.x, rect.w - rect.y);
     this.renderer.setRenderTarget(buffer);
     if (clearColour) this.renderer.setClearColor(clearColour, 0);
     if (clearColour || clearStencil) {
-      // The preceding pass may have left colour/stencil writes masked.
-      const { buffers } = this.renderer.state;
-      buffers.color.setMask(true);
-      buffers.stencil.setMask(0xff);
       this.renderer.clear(Boolean(clearColour), false, clearStencil);
     }
     this.passMesh.material = shader;
@@ -270,8 +532,11 @@ export class MixedResolutionSmoke {
       const depth = bounds.getCenter(this.point).applyMatrix4(camera.matrixWorldInverse).z;
       let left = width, bottom = height, right = 0, top = 0;
       for (let i = 0; i < 8; ++i) {
-        const point = this.point.set(i & 1 ? bounds.max.x : bounds.min.x,
-          i & 2 ? bounds.max.y : bounds.min.y, i & 4 ? bounds.max.z : bounds.min.z).applyMatrix4(camera.matrixWorldInverse);
+        const point = this.point.set(
+          i & 1 ? bounds.max.x : bounds.min.x,
+          i & 2 ? bounds.max.y : bounds.min.y,
+          i & 4 ? bounds.max.z : bounds.min.z,
+        ).applyMatrix4(camera.matrixWorldInverse);
         if (point.z >= -camera.near) {
           left = bottom = 0;
           right = width;
@@ -309,13 +574,14 @@ export class MixedResolutionSmoke {
 
   private updateClouds(volumes: readonly SmokeVolume[], lists: readonly number[][]): void {
     const { history, light, locations } = this.atlas.update(volumes, this.invAtlasSize.value);
-    this.historyAtlas.value = history;
-    this.lightAtlas.value = light;
+    if (history) this.historyAtlasNode.value = history;
+    if (light) this.lightAtlasNode.value = light;
     if (!this.records || this.records.image.height < volumes.length) {
       this.records?.dispose();
       const rows = 2 ** Math.ceil(Math.log2(volumes.length));
       this.records = new DataTexture(new Float32Array(4 * RECORD_WIDTH * rows), RECORD_WIDTH, rows, RGBAFormat, FloatType);
-      this.cloudRecords.value = this.records;
+      this.records.minFilter = this.records.magFilter = NearestFilter;
+      this.cloudRecordsNode.value = this.records;
     }
     const records = this.records.image.data as Float32Array;
     volumes.forEach((volume, id) => volume.writeRecord(records, 4 * RECORD_WIDTH * id, locations[id]!));
@@ -332,7 +598,8 @@ export class MixedResolutionSmoke {
     if (!this.tiles || this.tiles.image.width * this.tiles.image.height < entries) {
       this.tiles?.dispose();
       this.tiles = new DataTexture(new Int32Array(width * height), width, height, RedIntegerFormat, IntType);
-      this.cloudTiles.value = this.tiles;
+      this.tiles.minFilter = this.tiles.magFilter = NearestFilter;
+      this.cloudTilesNode.value = this.tiles;
     }
     const data = this.tiles.image.data as Int32Array;
     let pointer = 2 * lists.length;
@@ -345,16 +612,30 @@ export class MixedResolutionSmoke {
     this.tiles.needsUpdate = true;
   }
 
+  /** All compiled TSL pass materials, exposed for WGSL compilation verification. */
+  get passMaterials(): readonly NodeMaterial[] {
+    return [
+      this.depthMaterial,
+      this.rayMaterial,
+      this.momentMaterial,
+      this.colourMaterial,
+      this.halfMaterial,
+      this.fineMask,
+      this.fineReray,
+      this.composite.material,
+    ];
+  }
+
   dispose(): void {
     this.composite.removeFromParent();
     this.targets?.dispose();
     this.atlas.dispose();
     this.records?.dispose();
     this.tiles?.dispose();
+    for (const placeholder of this.placeholders) placeholder.dispose();
     this.quad.dispose();
-    for (const shader of [this.rayMaterial, this.depthMaterial, this.momentMaterial, this.colourMaterial, this.halfMaterial,
-      this.fineMask, this.fineReray, this.composite.material]) {
-      shader.dispose();
-    }
+    for (const shader of this.passMaterials) shader.dispose();
   }
 }
+
+export type { Texture };

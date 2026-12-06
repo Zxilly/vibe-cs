@@ -10,9 +10,13 @@
  * update here. Puffs soften against the opaque scene depth.
  */
 import {
-  Box3, CustomBlending, Data3DTexture, DataTexture, DoubleSide, Frustum, Group, InstancedBufferAttribute, InstancedBufferGeometry,
-  type Camera, type DepthTexture, type IUniform, type Texture, LinearFilter, LinearMipmapLinearFilter, MathUtils, Matrix4, Mesh, type Object3D, OneFactor, OneMinusSrcAlphaFactor, PlaneGeometry, RepeatWrapping, Scene, ShaderMaterial, Sphere, Vector2, Vector3, Vector4,
+  Box3, Data3DTexture, DataTexture, FloatType, Frustum, Group, InstancedBufferAttribute, InstancedBufferGeometry,
+  type Camera, type DepthTexture, type Texture, LinearFilter, LinearMipmapLinearFilter, MathUtils, Matrix4, Mesh,
+  NearestFilter, type Object3D, PlaneGeometry, RedFormat, RepeatWrapping, RGBAFormat, Scene, Sphere, UnsignedByteType,
+  Vector2, Vector3, Vector4,
 } from 'three';
+import { texture, uniform } from 'three/tsl';
+import type { NodeMaterial } from 'three/webgpu';
 
 import type { MapLightProbe, MapLighting, MapScene } from '../../data/mapSceneBinary';
 import type { ParticleProfile, ParticleProfiles, UtilitySpriteAtlas } from '../../data/utilitySpriteBinary';
@@ -28,7 +32,7 @@ import { mapActorProbeUniforms, setActorLightProbeVolume } from './mapActorProbe
 import { effectLighting } from './mapAmbientEffects';
 import { tonemapCurve } from './mapSceneMath';
 import { createTexture } from './mapSceneTextures';
-import { GLOW_FRAGMENT, GLOW_VERTEX, PUFF_FRAGMENT, PUFF_VERTEX, SPRITE_PULL } from './utilityEffectShaders';
+import { createGlowMaterial, createPuffMaterial, SPRITE_PULL, type UtilityLightingUniforms } from './utilityEffectShaders';
 import { type Point3, sourcePoint } from './sceneMath';
 import { SmokeBlastField, type SmokeBlast } from './smokeBlast';
 import { opticalSmokeDensity, sampleSmokeField, type SmokeFieldFrame, type SmokeFieldSample } from './smokeField';
@@ -444,12 +448,12 @@ function noiseTexture(): DataTexture {
 
 /** One instanced quad mesh whose instances are rewritten on every tick. */
 class InstanceLayer<T> {
-  readonly mesh: Mesh<InstancedBufferGeometry, ShaderMaterial>;
+  readonly mesh: Mesh<InstancedBufferGeometry, NodeMaterial>;
   private arrays: Float32Array[] = [];
   private capacity = 0;
 
   constructor(
-    material: ShaderMaterial,
+    material: NodeMaterial,
     private readonly attributes: readonly (readonly [string, number])[],
     private readonly write: (item: T, arrays: readonly Float32Array[], index: number, centre: Point3) => number,
   ) {
@@ -495,7 +499,7 @@ interface EffectVisual {
   readonly glows: InstanceLayer<Glow>;
   readonly smoke: boolean;
   field?: GroundFireField;
-  bloom?: Mesh<InstancedBufferGeometry, ShaderMaterial>;
+  bloom?: Mesh<InstancedBufferGeometry, NodeMaterial>;
   incendiary?: Glow[];
   he?: Glow[];
   /** This tick's puffs and the record position they are written around. */
@@ -553,15 +557,23 @@ const AMBIENT: Point3 = [0.6, 0.61, 0.64];
 /** Without a map: a neutral sun and an identity tonemap, x (0 x + 1) / (x (0 x + 0) + 1). */
 const NO_MAP_TONE = { curve: new Vector4(0, 1, 0, 0), range: new Vector4(1, 1, 16, 1) };
 
-function glowMaterial(uniforms: Record<string, IUniform>, defines: Record<string, string> = {}): ShaderMaterial {
-  return new ShaderMaterial({
-    uniforms, defines, vertexShader: GLOW_VERTEX, fragmentShader: GLOW_FRAGMENT,
-    // Premultiplied colour lets an emissive sprite add light or cover the scene with its authored alpha.
-    transparent: true, depthWrite: false, side: DoubleSide,
-    depthTest: !('HE_FLARE' in defines),
-    forceSinglePass: 'INCENDIARY_FIRE' in defines || 'HE_FLARE' in defines,
-    blending: CustomBlending, blendSrc: OneFactor, blendDst: OneMinusSrcAlphaFactor,
-  });
+function createPlaceholderDepth(): DataTexture {
+  const tex = new DataTexture(new Float32Array([1]), 1, 1, RedFormat, FloatType);
+  tex.minFilter = tex.magFilter = NearestFilter;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+function createPlaceholderSprite(): DataTexture {
+  const tex = new DataTexture(new Uint8Array([0, 0, 0, 0]), 1, 1, RGBAFormat, UnsignedByteType);
+  tex.minFilter = tex.magFilter = LinearFilter;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+interface TextureSlot {
+  readonly node: ReturnType<typeof texture>;
+  current: Texture | null;
 }
 
 export class UtilityEffects {
@@ -570,102 +582,201 @@ export class UtilityEffects {
   readonly bloomScene = new Scene();
   private readonly bloomSmoke = new FireBloomSmoke();
   private readonly noise = noiseTexture();
-  private readonly lighting = {
-    mapOutputLinear: { value: false },
-    toneCurve: { value: NO_MAP_TONE.curve.clone() },
-    toneRange: { value: NO_MAP_TONE.range.clone() },
-    sunDirection: { value: new Vector3(0, 1, 0) },
-    sunColor: { value: new Vector3(1, 1, 1) },
-    ambientColor: { value: new Vector3(...AMBIENT) },
-    noiseMap: { value: this.noise },
-    sceneDepth: { value: null as DepthTexture | null },
-    hasSceneDepth: { value: false },
-    depthRange: { value: new Vector2() },
+  private readonly placeholderDepth = createPlaceholderDepth();
+  private readonly placeholderSprite = createPlaceholderSprite();
+  private readonly sceneDepthBox = { value: null as DepthTexture | null };
+
+  private readonly lighting: UtilityLightingUniforms = {
+    mapOutputLinear: uniform(0),
+    toneCurve: uniform(NO_MAP_TONE.curve.clone()),
+    toneRange: uniform(NO_MAP_TONE.range.clone()),
+    sunDirection: uniform(new Vector3(0, 1, 0)),
+    sunColor: uniform(new Vector3(1, 1, 1)),
+    ambientColor: uniform(new Vector3(...AMBIENT)),
+    noiseMap: texture(this.noise),
+    sceneDepth: texture(this.placeholderDepth),
+    hasSceneDepth: uniform(0),
+    depthRange: uniform(new Vector2(1, 1000)),
   };
-  private readonly puffMaterial = new ShaderMaterial({
-    uniforms: this.lighting, vertexShader: PUFF_VERTEX, fragmentShader: PUFF_FRAGMENT,
-    transparent: true, depthWrite: false, side: DoubleSide,
+
+  private readonly linearOutputFlag = {
+    get value(): boolean { return this.owner.lighting.mapOutputLinear.value > 0.5; },
+    set value(enabled: boolean) { this.owner.lighting.mapOutputLinear.value = enabled ? 1 : 0; },
+    owner: this,
+  };
+
+  private readonly smokeLightAdapter = {
+    mapOutputLinear: this.linearOutputFlag,
+    toneCurve: this.lighting.toneCurve,
+    toneRange: this.lighting.toneRange,
+    sunDirection: this.lighting.sunDirection,
+    sunColor: this.lighting.sunColor,
+  };
+
+  private makeSlot(): TextureSlot {
+    return { node: texture(this.placeholderSprite), current: null };
+  }
+
+  private setSlot(slot: TextureSlot, next: Texture | null): void {
+    slot.current?.dispose();
+    slot.current = next;
+    slot.node.value = next ?? this.placeholderSprite;
+  }
+
+  private readonly puffMaterial = createPuffMaterial(this.lighting);
+  private readonly glowMaterial = createGlowMaterial({ lighting: this.lighting });
+  private readonly flashSlot = this.makeSlot();
+  private readonly flashMaterial = createGlowMaterial({
+    lighting: this.lighting,
+    flashSprite: true,
+    flashMap: this.flashSlot.node,
   });
-  private readonly glowMaterial = glowMaterial({ noiseMap: this.lighting.noiseMap });
-  private readonly flashSampler = { value: null as Texture | null };
-  private readonly flashMaterial = glowMaterial({ flashMap: this.flashSampler }, { FLASH_SPRITE: '' });
+
   private spriteAtlas: UtilitySpriteAtlas | null = null;
   private fireSheets: (FireSheets & Pick<UtilitySpriteAtlas, 'particles'>) | undefined;
   private replayFrames: readonly ReplayFrameRecord[] = [];
   private readonly molotovBirths = new Map<string, ReadonlyMap<string, number>>();
   private readonly effectProbes = mapActorProbeUniforms();
   private readonly incendiaryHeadings = new Map<string, number>();
-  private readonly molotovCenter = { value: null as Texture | null };
-  private readonly molotovOutline = { value: null as Texture | null };
-  private readonly incendiaryOutline = { value: null as Texture | null };
-  private readonly incendiaryGas = { value: null as Texture | null };
-  private readonly ignitionBurst = { value: null as Texture | null };
-  private readonly fireSampler = { value: null as Texture | null };
-  private readonly heSampler = { value: null as Texture | null };
-  private readonly heLensSampler = { value: null as Texture | null };
-  private readonly heHeatSampler = { value: null as Texture | null };
-  private readonly heFlameSampler = { value: null as Texture | null };
-  private readonly heSmokeSampler = { value: null as Texture | null };
-  private readonly molotovRadiance = { value: new Vector4(6, 4, 3, 4) };
-  private readonly nativeFireMaterial = glowMaterial({
-    ...this.lighting, fireAtlas: this.fireSampler, centerAtlas: this.molotovCenter,
-    outlineAtlas: this.molotovOutline, gasAtlas: this.incendiaryGas, molotovRadiance: this.molotovRadiance,
-  }, { FIRE_ATLAS: '' });
-  private readonly nativeIncendiaryMaterial = glowMaterial({
-    ...this.lighting, fireAtlas: this.incendiaryGas, centerAtlas: this.incendiaryOutline,
-    outlineAtlas: this.incendiaryOutline, ignitionAtlas: this.ignitionBurst,
-  }, { FIRE_ATLAS: '', INCENDIARY_FIRE: '' });
-  private readonly fireBloomMaterial = glowMaterial(
-    { ...this.nativeFireMaterial.uniforms, ...this.bloomSmoke.uniforms }, { ...this.nativeFireMaterial.defines, EFFECTS_BLOOM: '' },
-  );
-  private readonly incendiaryBloomMaterial = glowMaterial(
-    { ...this.nativeIncendiaryMaterial.uniforms, ...this.bloomSmoke.uniforms }, { ...this.nativeIncendiaryMaterial.defines, EFFECTS_BLOOM: '' },
-  );
-  private readonly nativeHeMaterial = glowMaterial({ ...this.lighting, heFlare: this.heSampler, heLens: this.heLensSampler,
-    heHeat: this.heHeatSampler, heFlame: this.heFlameSampler, heSmoke: this.heSmokeSampler }, { HE_FLARE: '' });
-  private readonly heBloomMaterial = glowMaterial(
-    { ...this.nativeHeMaterial.uniforms, ...this.bloomSmoke.uniforms }, { ...this.nativeHeMaterial.defines, EFFECTS_BLOOM: '' },
-  );
+
+  private readonly molotovCenterSlot = this.makeSlot();
+  private readonly molotovOutlineSlot = this.makeSlot();
+  private readonly incendiaryOutlineSlot = this.makeSlot();
+  private readonly incendiaryGasSlot = this.makeSlot();
+  private readonly ignitionBurstSlot = this.makeSlot();
+  private readonly fireSlot = this.makeSlot();
+  private readonly heSlot = this.makeSlot();
+  private readonly heLensSlot = this.makeSlot();
+  private readonly heHeatSlot = this.makeSlot();
+  private readonly heFlameSlot = this.makeSlot();
+  private readonly heSmokeSlot = this.makeSlot();
+  private readonly molotovRadiance = uniform(new Vector4(6, 4, 3, 4));
+
+  private readonly nativeFireMaterial = createGlowMaterial({
+    lighting: this.lighting,
+    fireAtlas: true,
+    fireTex: this.fireSlot.node,
+    centerTex: this.molotovCenterSlot.node,
+    outlineTex: this.molotovOutlineSlot.node,
+    gasTex: this.incendiaryGasSlot.node,
+    molotovRadiance: this.molotovRadiance,
+  });
+  private readonly nativeIncendiaryMaterial = createGlowMaterial({
+    lighting: this.lighting,
+    fireAtlas: true,
+    incendiaryFire: true,
+    fireTex: this.incendiaryGasSlot.node,
+    centerTex: this.incendiaryOutlineSlot.node,
+    outlineTex: this.incendiaryOutlineSlot.node,
+    ignitionTex: this.ignitionBurstSlot.node,
+  });
+  private readonly fireBloomMaterial = createGlowMaterial({
+    lighting: this.lighting,
+    fireAtlas: true,
+    effectsBloom: true,
+    bloomSmoke: this.bloomSmoke.uniforms,
+    fireTex: this.fireSlot.node,
+    centerTex: this.molotovCenterSlot.node,
+    outlineTex: this.molotovOutlineSlot.node,
+    gasTex: this.incendiaryGasSlot.node,
+    molotovRadiance: this.molotovRadiance,
+  });
+  private readonly incendiaryBloomMaterial = createGlowMaterial({
+    lighting: this.lighting,
+    fireAtlas: true,
+    incendiaryFire: true,
+    effectsBloom: true,
+    bloomSmoke: this.bloomSmoke.uniforms,
+    fireTex: this.incendiaryGasSlot.node,
+    centerTex: this.incendiaryOutlineSlot.node,
+    outlineTex: this.incendiaryOutlineSlot.node,
+    ignitionTex: this.ignitionBurstSlot.node,
+  });
+  private readonly nativeHeMaterial = createGlowMaterial({
+    lighting: this.lighting,
+    heFlare: true,
+    heFlareTex: this.heSlot.node,
+    heLensTex: this.heLensSlot.node,
+    heHeatTex: this.heHeatSlot.node,
+    heFlameTex: this.heFlameSlot.node,
+    heSmokeTex: this.heSmokeSlot.node,
+  });
+  private readonly heBloomMaterial = createGlowMaterial({
+    lighting: this.lighting,
+    heFlare: true,
+    effectsBloom: true,
+    bloomSmoke: this.bloomSmoke.uniforms,
+    heFlareTex: this.heSlot.node,
+    heLensTex: this.heLensSlot.node,
+  });
+
+  /** Active native sprite textures currently bound to the TSL materials. */
+  get spriteTextures() {
+    return {
+      fireAtlas: this.fireSlot.current,
+      molotovCenter: this.molotovCenterSlot.current,
+      molotovOutline: this.molotovOutlineSlot.current,
+      incendiaryOutline: this.incendiaryOutlineSlot.current,
+      incendiaryGas: this.incendiaryGasSlot.current,
+      ignitionBurst: this.ignitionBurstSlot.current,
+      heFlare: this.heSlot.current,
+      heLens: this.heLensSlot.current,
+      heHeat: this.heHeatSlot.current,
+      heFlame: this.heFlameSlot.current,
+      heSmoke: this.heSmokeSlot.current,
+      flash: this.flashSlot.current,
+    };
+  }
+
+  /** All TSL NodeMaterials owned by UtilityEffects (for WGSL verification). */
+  get materials(): readonly NodeMaterial[] {
+    return [
+      this.puffMaterial,
+      this.glowMaterial,
+      this.flashMaterial,
+      this.nativeFireMaterial,
+      this.nativeIncendiaryMaterial,
+      this.fireBloomMaterial,
+      this.incendiaryBloomMaterial,
+      this.nativeHeMaterial,
+      this.heBloomMaterial,
+    ];
+  }
 
   setUtilitySprites(atlas: UtilitySpriteAtlas | null, supportsHdr = true): void {
-    if (atlas === this.spriteAtlas && (atlas === null || supportsHdr === (this.incendiaryOutline.value !== null))) return;
+    if (atlas === this.spriteAtlas && (atlas === null || supportsHdr === (this.incendiaryOutlineSlot.current !== null))) return;
     if (atlas !== this.spriteAtlas && this.smokeNoise) {
       const previous = this.smokeNoise;
       this.smokeNoise = new SmokeNoiseTextures(atlas);
       previous.dispose();
     }
     this.spriteAtlas = atlas;
-    this.flashSampler.value?.dispose();
-    this.flashSampler.value = atlas?.flashSprite == null ? null : createTexture(atlas.flashSprite, true, 'clamp');
+    this.setSlot(this.flashSlot, atlas?.flashSprite == null ? null : createTexture(atlas.flashSprite, true, 'clamp'));
     const warm = atlas?.particles?.molotovWarm, gas = atlas?.particles?.molotovGas;
-    this.molotovRadiance.value.set(warm?.overbright ?? 6, warm?.bloomOverbright ?? 4,
-      gas?.overbright ?? 3, gas?.bloomOverbright ?? 4);
+    this.molotovRadiance.value.set(
+      warm?.overbright ?? 6,
+      warm?.bloomOverbright ?? 4,
+      gas?.overbright ?? 3,
+      gas?.bloomOverbright ?? 4,
+    );
     // The installed main emitter selects sequence IDs zero through two.
     const sheets = groundFireSheets(atlas, supportsHdr);
     this.fireSheets = sheets && atlas?.particles ? { ...sheets, particles: atlas.particles } : sheets;
     this.fireSheets?.layout.setSurface(this.fireSurface);
-    this.molotovCenter.value?.dispose();
-    this.molotovCenter.value = atlas === null ? null : createTexture(atlas.molotovCenter.texture, true, 'clamp');
-    this.molotovOutline.value?.dispose();
-    this.incendiaryOutline.value?.dispose();
-    this.incendiaryGas.value?.dispose();
-    this.ignitionBurst.value?.dispose();
-    this.incendiaryGas.value = atlas === null ? null : createTexture(atlas.incendiaryGas.texture, true, 'clamp');
-    this.ignitionBurst.value = atlas === null ? null : createTexture(atlas.ctIgnitionBurst.texture, true, 'clamp');
-    this.molotovOutline.value = atlas === null ? null : createTexture(atlas.molotovOutline.texture, true, 'clamp');
-    this.incendiaryOutline.value = atlas !== null && supportsHdr ? createTexture(atlas.incendiaryOutline.texture, false, 'clamp') : null;
-    this.fireSampler.value?.dispose();
-    this.heSampler.value?.dispose();
-    this.heLensSampler.value?.dispose();
-    this.heHeatSampler.value?.dispose();
-    this.heFlameSampler.value?.dispose();
-    this.heSmokeSampler.value?.dispose();
-    this.fireSampler.value = atlas !== null && this.fireSheets !== undefined ? createTexture(atlas.texture, true, 'clamp') : null;
-    this.heSampler.value = atlas === null ? null : createTexture(atlas.heFlare, true, 'clamp');
-    this.heLensSampler.value = atlas === null ? null : createTexture(atlas.heLens, true, 'clamp');
-    this.heHeatSampler.value = atlas === null ? null : createTexture(atlas.heFireballHeat.texture, false, 'clamp');
-    this.heFlameSampler.value = atlas === null ? null : createTexture(atlas.heFireballFlame.texture, false, 'clamp');
-    this.heSmokeSampler.value = atlas === null ? null : createTexture(atlas.heFireballSmoke.texture, true, 'clamp');
+    this.setSlot(this.molotovCenterSlot, atlas === null ? null : createTexture(atlas.molotovCenter.texture, true, 'clamp'));
+    this.setSlot(this.incendiaryGasSlot, atlas === null ? null : createTexture(atlas.incendiaryGas.texture, true, 'clamp'));
+    this.setSlot(this.ignitionBurstSlot, atlas === null ? null : createTexture(atlas.ctIgnitionBurst.texture, true, 'clamp'));
+    this.setSlot(this.molotovOutlineSlot, atlas === null ? null : createTexture(atlas.molotovOutline.texture, true, 'clamp'));
+    this.setSlot(
+      this.incendiaryOutlineSlot,
+      atlas !== null && supportsHdr ? createTexture(atlas.incendiaryOutline.texture, false, 'clamp') : null,
+    );
+    this.setSlot(this.fireSlot, atlas !== null && this.fireSheets !== undefined ? createTexture(atlas.texture, true, 'clamp') : null);
+    this.setSlot(this.heSlot, atlas === null ? null : createTexture(atlas.heFlare, true, 'clamp'));
+    this.setSlot(this.heLensSlot, atlas === null ? null : createTexture(atlas.heLens, true, 'clamp'));
+    this.setSlot(this.heHeatSlot, atlas === null ? null : createTexture(atlas.heFireballHeat.texture, false, 'clamp'));
+    this.setSlot(this.heFlameSlot, atlas === null ? null : createTexture(atlas.heFireballFlame.texture, false, 'clamp'));
+    this.setSlot(this.heSmokeSlot, atlas === null ? null : createTexture(atlas.heFireballSmoke.texture, true, 'clamp'));
   }
 
   private readonly effects = new Map<string, EffectVisual>();
@@ -678,8 +789,8 @@ export class UtilityEffects {
   private readonly shadows = new SmokeSunShadows();
   get smokeInputs() { return { clouds: this.volumes.values(), noise: this.smokeNoise }; }
   get blueNoise() { return (this.smokeNoise ??= new SmokeNoiseTextures(this.spriteAtlas)).dither; }
-  get smokeLight() { return this.lighting; }
-  get linearOutput() { return this.lighting.mapOutputLinear; }
+  get smokeLight() { return this.smokeLightAdapter; }
+  get linearOutput() { return this.linearOutputFlag; }
   get smokeShadows() { return this.shadows.uniforms; }
   private smokeNoise: SmokeNoiseTextures | undefined;
   private readonly view = new Frustum();
@@ -740,8 +851,9 @@ export class UtilityEffects {
   }
 
   setSceneDepth(texture: DepthTexture | null, near: number, far: number): void {
-    this.lighting.sceneDepth.value = texture;
-    this.lighting.hasSceneDepth.value = texture !== null;
+    this.sceneDepthBox.value = texture;
+    this.lighting.sceneDepth.value = texture ?? this.placeholderDepth;
+    this.lighting.hasSceneDepth.value = texture !== null ? 1 : 0;
     this.lighting.depthRange.value.set(near, far);
     for (const { field } of this.effects.values()) field?.setDepth(texture);
   }
@@ -796,7 +908,7 @@ export class UtilityEffects {
       uniforms.actorProbes.value = texture;
     }
     if (map !== null) {
-      const lighting = { map, uniforms, depth: this.lighting.sceneDepth };
+      const lighting = { map, uniforms, depth: this.sceneDepthBox };
       if (parent !== null) effectLighting.set(parent, lighting);
       if (map.ambient) effectLighting.set(map.ambient, lighting);
       if (map.sky?.ambient) effectLighting.set(map.sky.ambient, lighting);
@@ -957,7 +1069,7 @@ export class UtilityEffects {
     }
     const { puffs, glows } = effectParts(projectile, tick, tickRate, smokeCover, this.fireSheets, this.spriteAtlas ?? undefined, birthTicks, heading);
     const showFlare = nativeHe && glows.some(({ kind }) => kind === 'heFlare' || kind === 'heLens');
-    const nativeFlash = this.flashSampler.value !== null && utilityLook(projectile.kind) === 'flash';
+    const nativeFlash = this.flashSlot.current !== null && utilityLook(projectile.kind) === 'flash';
     visual.glows.mesh.material = nativeFire
       ? (projectile.kind === 'incendiary' ? this.nativeIncendiaryMaterial : this.nativeFireMaterial)
       : nativeHe ? this.nativeHeMaterial : nativeFlash ? this.flashMaterial : this.glowMaterial;
@@ -1032,6 +1144,7 @@ export class UtilityEffects {
     this.smokeNoise?.dispose();
     this.smokeNoise = undefined;
     this.shadows.dispose();
+    this.bloomSmoke.dispose();
     this.setUtilitySprites(null);
     this.nativeHeMaterial.dispose();
     this.heBloomMaterial.dispose();
@@ -1040,6 +1153,10 @@ export class UtilityEffects {
     this.nativeIncendiaryMaterial.dispose();
     this.nativeFireMaterial.dispose();
     this.flashMaterial.dispose();
-    this.puffMaterial.dispose(); this.glowMaterial.dispose(); this.noise.dispose();
+    this.puffMaterial.dispose();
+    this.glowMaterial.dispose();
+    this.noise.dispose();
+    this.placeholderDepth.dispose();
+    this.placeholderSprite.dispose();
   }
 }

@@ -1,588 +1,743 @@
-/**
- * GLSL of the utility effects: camera-facing instanced quads. Puffs (smoke,
- * explosion smoke, scorch) blend over the scene and are lit like the map;
- * glows (flames, fireballs, flash, sparks, fire light on the ground) add light.
- * Colours are scene contents, written as linear GLSL constants.
- */
-import { GROUND_FIRE_SHADER } from './groundFireShader';
-import { FIRE_BLOOM_SMOKE } from './fireBloomSmoke';
-import { TONEMAP } from './mapSceneShaders';
+import {
+  CustomBlending,
+  DoubleSide,
+  OneFactor,
+  OneMinusSrcAlphaFactor,
+  type Vector2,
+  type Vector3,
+  type Vector4,
+} from 'three';
+import {
+  Discard,
+  Fn,
+  If,
+  abs,
+  attribute,
+  cameraPosition,
+  cameraProjectionMatrix,
+  cameraViewMatrix,
+  cameraWorldMatrix,
+  clamp,
+  cos,
+  cross,
+  dot,
+  exp,
+  float,
+  length,
+  mat2,
+  max,
+  min,
+  mix,
+  modelWorldMatrix,
+  normalize,
+  perspectiveDepthToViewZ,
+  positionLocal,
+  pow,
+  select,
+  sin,
+  smoothstep,
+  sqrt,
+  varyingProperty,
+  vec2,
+  vec3,
+  vec4,
+  type TextureNode,
+  type UniformNode,
+} from 'three/tsl';
+import { NodeMaterial, type Node } from 'three/webgpu';
+
+import { tslFireBloomTransmission, type FireBloomSmokeUniforms } from './fireBloomSmoke';
+import { buildGroundFireShade } from './groundFireShader';
+import { tslLinearToSrgb, tslMapTonemap } from './tslCommon';
 
 const HE_LENS_DIRECT_SECONDS = 0.04;
-
-/** Camera right, up and back in world space, from the rows of the view matrix. */
-const CAMERA_AXES = `
-vec3 cameraRight() { return vec3(viewMatrix[0][0], viewMatrix[1][0], viewMatrix[2][0]); }
-vec3 cameraUp() { return vec3(viewMatrix[0][1], viewMatrix[1][1], viewMatrix[2][1]); }
-vec3 cameraBack() { return vec3(viewMatrix[0][2], viewMatrix[1][2], viewMatrix[2][2]); }
-`;
-
-/* ── puffs ────────────────────────────────────────────────────────────── */
-
-export const PUFF_VERTEX = `
-${CAMERA_AXES}
-attribute vec3 puffCentre;
-/* size (half width), alpha, shade (albedo), kind: 0 billboard, 1 ground disc */
-attribute vec4 puffShape;
-/* seed, spin, thinning, ground height (world Y) */
-attribute vec4 puffMotion;
-attribute vec3 puffTint;
-varying vec2 vCorner;
-varying vec3 vWorld;
-varying vec4 vShape;
-varying vec4 vMotion;
-varying vec3 vTint;
-varying float vDepth;
-varying vec4 vClip;
-void main() {
-  vec3 centre = (modelMatrix * vec4(puffCentre, 1.0)).xyz;
-  vec2 corner = position.xy * 2.0;
-  vec3 offset = puffShape.w < 0.5
-    ? (cameraRight() * corner.x + cameraUp() * corner.y) * puffShape.x
-    : vec3(corner.x, 0.0, -corner.y) * puffShape.x;
-  vWorld = centre + offset;
-  vCorner = corner;
-  vShape = puffShape;
-  vMotion = puffMotion;
-  vTint = puffTint;
-  vec4 view = viewMatrix * vec4(vWorld, 1.0);
-  vDepth = -view.z;
-  gl_Position = projectionMatrix * view;
-  vClip = gl_Position;
-}
-`;
-
-export const PUFF_FRAGMENT = `
-${TONEMAP}${CAMERA_AXES}
-#include <packing>
-uniform sampler2D noiseMap;
-uniform sampler2D sceneDepth;
-uniform bool hasSceneDepth;
-uniform vec2 depthRange;
-uniform vec3 sunDirection;
-uniform vec3 sunColor;
-uniform vec3 ambientColor;
-varying vec2 vCorner;
-varying vec3 vWorld;
-varying vec4 vShape;
-varying vec4 vMotion;
-varying vec3 vTint;
-varying float vDepth;
-varying vec4 vClip;
-void main() {
-  float r2 = dot(vCorner, vCorner);
-  if (r2 >= 1.0) discard;
-  float spin = vMotion.y;
-  vec2 turned = mat2(cos(spin), sin(spin), -sin(spin), cos(spin)) * vCorner;
-  vec2 uv = turned * 0.3 + vMotion.x * vec2(17.0, 31.0);
-  float coarse = texture2D(noiseMap, uv).r;
-  float fine = texture2D(noiseMap, uv * 2.2 + vec2(0.37, 0.61)).g;
-  float noise = coarse * 0.75 + fine * 0.25;
-  // A soft ball whose rim the noise eats into; thinning opens holes from the rim in.
-  float density = (1.0 - r2) * (0.5 + 1.0 * noise) - vMotion.z * (0.25 + 0.75 * noise);
-  float alpha = smoothstep(0.0, 0.5, density) * vShape.y;
-  if (hasSceneDepth) {
-    vec2 uvDepth = vClip.xy / vClip.w * 0.5 + 0.5;
-    float surface = texture2D(sceneDepth, uvDepth).r;
-    float distanceToSurface = -perspectiveDepthToViewZ(surface, depthRange.x, depthRange.y) - vDepth;
-    alpha *= smoothstep(0.0, 22.0, distanceToSurface);
-  } else {
-    alpha *= smoothstep(vMotion.w, vMotion.w + 14.0, vWorld.y);
-  }
-  alpha *= smoothstep(12.0, 72.0, vDepth);
-  if (alpha < 0.004) discard;
-  vec3 colour;
-  if (vShape.w < 0.5) {
-    // The puff as a lumpy sphere: its normal lit by the map's sun and a sky-like ambient.
-    vec2 bump = (vec2(coarse, fine) - 0.5) * 0.7;
-    vec3 normal = normalize(cameraRight() * (vCorner.x + bump.x) + cameraUp() * (vCorner.y + bump.y)
-      + cameraBack() * sqrt(1.0 - r2));
-    float sun = clamp((dot(normal, sunDirection) + 0.35) / 1.35, 0.0, 1.0);
-    float sky = 0.8 + 0.2 * normal.y;
-    vec3 light = ambientColor * sky + sunColor * sun * 0.32;
-    colour = mapTonemap(vTint * vShape.z * light * (0.88 + 0.24 * noise));
-  } else {
-    colour = vec3(vShape.z);
-  }
-  gl_FragColor = vec4(colour, alpha);
-  #include <colorspace_fragment>
-}
-`;
-
-/* ── glows ────────────────────────────────────────────────────────────── */
 
 /** The most a sprite moves towards the camera, in world units. */
 export const SPRITE_PULL = 40;
 
-export const GLOW_VERTEX = `
-${CAMERA_AXES}
-#ifdef HE_FLARE
-#include <packing>
-uniform sampler2D sceneDepth;
-uniform bool hasSceneDepth;
-uniform vec2 depthRange;
-#ifndef EFFECTS_BLOOM
-attribute vec4 heHeatRect;
-attribute vec4 heFlameRect;
-attribute vec4 heSmokeRect;
-attribute vec4 heSmokeCrop;
-varying vec2 vHeHeatUv;
-varying vec2 vHeFlameUv;
-varying vec2 vHeSmokeUv;
-varying vec4 vHeSmokeCrop;
-#endif
-float lensVisibility(vec2 uv, float depth) {
-  if (any(lessThan(uv, vec2(0.))) || any(greaterThan(uv, vec2(1.)))) return 0.;
-  float surface = -perspectiveDepthToViewZ(texture2D(sceneDepth, uv).r, depthRange.x, depthRange.y);
-  return smoothstep(-8., 8., surface - depth);
+export interface UtilityLightingUniforms {
+  readonly mapOutputLinear: UniformNode<number>;
+  readonly toneCurve: UniformNode<Vector4>;
+  readonly toneRange: UniformNode<Vector4>;
+  readonly sunDirection: UniformNode<Vector3>;
+  readonly sunColor: UniformNode<Vector3>;
+  readonly ambientColor: UniformNode<Vector3>;
+  readonly noiseMap: TextureNode;
+  readonly sceneDepth: TextureNode;
+  readonly hasSceneDepth: UniformNode<number>;
+  readonly depthRange: UniformNode<Vector2>;
 }
-#endif
-attribute vec3 glowCentre;
-#ifdef EFFECTS_BLOOM
-varying vec3 vBloomPosition;
-#endif
-#ifdef FIRE_ATLAS
-attribute vec4 fireCropped;
-attribute vec4 fireUncropped;
-varying vec2 vFireUv;
-#endif
-#if defined(FIRE_ATLAS) || defined(HE_FLARE)
-varying vec4 vSpriteClip;
-varying float vSpriteDepth;
-#endif
-/* Half-width, height, kind (negative fire layers, 0 tongue, 1 sprite, 2 floor, 3 flare), intensity. */
-attribute vec4 glowShape;
-/* Seed, time or trail lift, cover or Molotov trail violet. Receiver tiles pack corner weights. */
-attribute vec3 glowMotion;
-attribute vec3 glowColor;
-varying vec2 vCorner;
-varying vec4 vShape;
-varying vec3 vMotion;
-varying vec3 vColor;
-#ifdef INCENDIARY_FIRE
-float alphaReferenceCurve(float age, vec2 start, vec2 end, vec2 slopes) {
-  float duration = end.x - start.x;
-  float t = clamp((age - start.x) / duration, 0., 1.);
-  return mix(start.y, end.y, t * t * (3. - 2. * t)) + duration * t * (1. - t) * mix(slopes.x, -slopes.y, t);
-}
-float gasAlphaReference(float age) {
-  // ExtraData2 is the collection-age curve in incendiary_child_flame03a.
-  vec2 middle = vec2(7.399256, 0.356872);
-  if (age < 7.) return 0.001;
-  float extra = age < middle.x
-    ? alphaReferenceCurve(age, vec2(7., 0.999), middle, vec2(-1.60831, -1.009))
-    : alphaReferenceCurve(age, middle, vec2(8., -0.01), vec2(-1.009, -0.610697));
-  return 1. - extra;
-}
-#endif
-void main() {
-  #ifdef EFFECTS_BLOOM
-  // Only authored sprites have a second draw in the effects bloom target.
-  #ifdef HE_FLARE
-  bool authored = glowShape.z > 2.5 && glowShape.z < 4.5;
-  #else
-  bool authored = glowShape.z >= -2.5 && glowShape.z <= 0.5;
-  #endif
-  if (!authored || glowShape.w <= 0.0) {
-    gl_Position = vec4(2., 2., 2., 1.);
-    return;
-  }
-  #endif
-  vec3 centre = (modelMatrix * vec4(glowCentre, 1.0)).xyz;
-  vec2 corner = position.xy * 2.0;
-  vec3 offset;
-  if (glowShape.z < 0.5) {
-    #ifdef FIRE_ATLAS
-      if (glowShape.z > -2.5) {
-        // Clip the quad itself to its packed rectangle while retaining its place in the untrimmed frame.
-        // The Source sheet is top-down. Keep its vertical axis when unpacking the frame.
-        // A blank atlas frame collapses to a point, producing no fragments.
-        vFireUv = mix(fireCropped.xy, fireCropped.zw, vec2(corner.x, -corner.y) * 0.5 + 0.5);
-        vec2 local = (vFireUv - fireUncropped.xy) / (fireUncropped.zw - fireUncropped.xy);
-        corner = vec2(local.x, 1.0 - local.y) * 2.0 - 1.0;
-      }
-    #endif
-    vec3 toCamera = normalize(cameraPosition - centre);
-    if (glowShape.z < -1.5) {
-      #ifdef INCENDIARY_FIRE
-      if (glowShape.z >= -2.) {
-        float lift = glowMotion.y;
-        float horizontal = sqrt(max(0., 1. - lift * lift));
-        vec3 axis = vec3(cos(glowMotion.x) * horizontal, -lift, -sin(glowMotion.x) * horizontal);
-        vec3 across = cross(axis, toCamera);
-        across = length(across) > 0.001 ? normalize(across) : cameraRight();
-        float along = corner.y * 0.5 + 0.5;
-        float head = glowShape.z == -1.75 ? 0.2 : 0.8;
-        offset = across * corner.x * glowShape.x * mix(0.25, 1., along) + axis * (head - along) * glowShape.y;
-      } else
-      #elif defined(FIRE_ATLAS)
-      if (glowShape.z == -2.) {
-        float lift = glowMotion.y;
-        float horizontal = sqrt(max(0., 1. - lift * lift));
-        vec3 axis = vec3(-cos(glowMotion.x) * horizontal, lift, sin(glowMotion.x) * horizontal);
-        vec3 across = cross(axis, toCamera);
-        across = length(across) > 0.001 ? normalize(across) : cameraRight();
-        float along = corner.y * 0.5 + 0.5;
-        offset = across * corner.x * glowShape.x * mix(1., 0.25, along) + axis * along * glowShape.y;
-      } else
-      #endif
-      {
-        // Follow the exposed arc on the floor, with a short lift towards the tip.
-        vec3 trail = normalize(vec3(-cos(glowMotion.x), 0.68, sin(glowMotion.x)));
-        vec3 across = cross(trail, toCamera);
-        across = length(across) > 0.001 ? normalize(across) : cameraRight();
-        offset = across * corner.x * glowShape.x + trail * (corner.y * 0.5 + 0.5) * glowShape.y;
-      }
-    } else {
-      #ifdef FIRE_ATLAS
-      // Source RenderSprites places the cropped frame around the particle's centre.
-      // Roll in the view plane before clipping the lower half against scene depth.
-      float roll = glowMotion.x;
-      vec2 card = mat2(cos(roll), sin(roll), -sin(roll), cos(roll)) * corner;
-      #ifdef INCENDIARY_FIRE
-      if (glowShape.z == 0.375) card = corner * vec2(glowMotion.x, 1.);
-      if (glowShape.z == 0.4375) {
-        float lift = glowMotion.y;
-        float horizontal = sqrt(max(0., 1. - lift * lift));
-        vec3 axis = vec3(cos(roll) * horizontal, lift, -sin(roll) * horizontal);
-        vec3 along = axis - dot(axis, toCamera) * toCamera;
-        along = length(along) > 0.001 ? normalize(along) : cameraUp();
-        vec3 across = normalize(cross(along, toCamera));
-        offset = across * corner.x * glowShape.x + along * corner.y * glowShape.y;
-      } else
-      if (glowShape.z == -0.75) offset = vec3(card.x, 0., -card.y) * glowShape.x;
-      else
-      #endif
-      offset = (cameraRight() * card.x + cameraUp() * card.y) * glowShape.x;
-      #else
-      float steep = smoothstep(0.55, 0.95, abs(toCamera.y));
-      vec3 up = normalize(mix(vec3(0.0, 1.0, 0.0), cameraUp(), steep));
-      centre += toCamera * glowShape.y * 0.6 * steep;
-      offset = cameraRight() * corner.x * glowShape.x + up * (corner.y * 0.5 + 0.5) * glowShape.y;
-      #endif
-    }
-  } else if (glowShape.z < 1.5) {
-    // A little towards the camera, so a burst at the floor is not cut along it;
-    // never far enough to come through a wall between it and the camera.
-    centre += normalize(cameraPosition - centre) * min(glowShape.x, ${SPRITE_PULL.toFixed(1)});
-    offset = (cameraRight() * corner.x + cameraUp() * corner.y) * glowShape.x;
-  } else if (glowShape.z == 4.) {
-    // The sheet's nonzero alpha occupies 16 of the 256 rows.
-    corner.y *= 0.07;
-    offset = cameraRight() * corner.x * glowShape.x + cameraUp() * corner.y * glowShape.y;
-  } else if (glowShape.z > 2.5) {
-    float angle = glowMotion.x;
-    vec2 rotated = mat2(cos(angle), sin(angle), -sin(angle), cos(angle)) * corner;
-    offset = (cameraRight() * rotated.x + cameraUp() * rotated.y) * glowShape.x;
-  } else {
-    offset = vec3(corner.x, 0.0, -corner.y) * glowShape.x;
-  }
-  vCorner = corner;
-  vShape = glowShape;
-  vMotion = glowMotion;
-  vColor = glowColor;
-  #ifdef HE_FLARE
-  #ifndef EFFECTS_BLOOM
-  // The exposed lens and the brief lens's tail only need quarter-resolution bloom.
-  if (glowShape.z == 4. && (glowMotion.x == 1. || glowMotion.y >= ${HE_LENS_DIRECT_SECONDS})) {
-    gl_Position = vec4(2., 2., 2., 1.);
-    return;
-  }
-  vec2 sheetUv = vec2(corner.x, -corner.y) * 0.5 + 0.5;
-  vHeHeatUv = mix(heHeatRect.xy, heHeatRect.zw, sheetUv);
-  vHeFlameUv = mix(heFlameRect.xy, heFlameRect.zw, sheetUv);
-  vHeSmokeUv = mix(heSmokeRect.xy, heSmokeRect.zw, sheetUv);
-  vHeSmokeCrop = heSmokeCrop;
-  #endif
-  if (glowShape.z == 4. && hasSceneDepth) {
-    vec4 clip = projectionMatrix * viewMatrix * vec4(centre, 1.);
-    if (clip.w <= depthRange.x) {
-      gl_Position = vec4(2., 2., 2., 1.);
-      return;
-    }
-    vec2 uv = clip.xy / clip.w * 0.5 + 0.5;
-    vec2 proxy = vec2(projectionMatrix[0][0], projectionMatrix[1][1]) * 16. / clip.w;
-    // A visible part of the 32-unit proxy can emit a screen-space halo.
-    // A solid surface covering the whole proxy blocks the entire card.
-    float visible = lensVisibility(uv, clip.w) * 2.
-      + lensVisibility(uv + vec2(proxy.x, 0.), clip.w)
-      + lensVisibility(uv - vec2(proxy.x, 0.), clip.w)
-      + lensVisibility(uv + vec2(0., proxy.y), clip.w)
-      + lensVisibility(uv - vec2(0., proxy.y), clip.w);
-    if (visible == 0.) {
-      gl_Position = vec4(2., 2., 2., 1.);
-      return;
-    }
-    vShape.w *= visible / 6.;
-  }
-  #endif
-  #ifdef FIRE_ATLAS
-  // The main and center RenderSprites passes fade tint and alpha by the
-  // particle radius relative to eye distance (Source 2 Viewer, FadeCard).
-  if (glowShape.z >= -1.0 && glowShape.z < 0.5) {
-    float distanceToEye = max(length(cameraPosition - centre), 0.0001);
-    vec2 bounds = vec2(0.45, 0.575);
-    #ifdef INCENDIARY_FIRE
-    // The contact burst retains coverage closer to the camera than the sustained flame cards.
-    if (glowShape.z == 0.375) bounds = vec2(0.8, 0.925);
-    // The gas renderer relaxes its close-camera fade as the fire grows.
-    if (glowShape.z == 0.25) bounds = mix(bounds, vec2(95., 2.), clamp(glowMotion.y - 0.5, 0., 1.));
-    #endif
-    float ratio = glowShape.x / distanceToEye;
-    #ifdef INCENDIARY_FIRE
-    float fade = ratio <= bounds.x ? 1. : ratio > bounds.y ? 0. : (bounds.y - ratio) / (bounds.y - bounds.x);
-    #else
-    float fade = ratio <= bounds.x ? 1. : ratio >= bounds.y ? 0. : (bounds.y - ratio) / (bounds.y - bounds.x);
-    #endif
-    vColor *= fade;
-    vShape.w *= fade;
-    if (vShape.w < 1.0 / 255.0) {
-      gl_Position = vec4(2., 2., 2., 1.);
-      return;
-    }
-  }
-  #endif
-  #ifdef INCENDIARY_FIRE
-  if (glowShape.z == 0.25) vMotion.y = gasAlphaReference(glowMotion.y);
-  #endif
-  #ifdef EFFECTS_BLOOM
-  #ifdef INCENDIARY_FIRE
-  // Distant ground ribbons and fill already feed scene bloom. Fade their
-  // duplicate contribution as the footprint gets small in the quarter target.
-  if (glowShape.z < -0.5) {
-    float angularRadius = glowShape.x / max(length(cameraPosition - centre), 0.0001);
-    vShape.w *= smoothstep(0.065, 0.11, angularRadius);
-    if (vShape.w <= 0.) {
-      gl_Position = vec4(2., 2., 2., 1.);
-      return;
-    }
-  }
-  #endif
-  vBloomPosition = centre + offset;
-  #endif
-  vec4 view = viewMatrix * vec4(centre + offset, 1.0);
-  gl_Position = projectionMatrix * view;
-  #if defined(FIRE_ATLAS) || defined(HE_FLARE)
-    vSpriteClip = gl_Position;
-    vSpriteDepth = -view.z;
-  #endif
-}
-`;
 
-export const GLOW_FRAGMENT = `
-#if defined(FIRE_ATLAS) || defined(HE_FLARE)
-#include <packing>
-uniform sampler2D sceneDepth;
-uniform bool hasSceneDepth;
-uniform vec2 depthRange;
-varying vec4 vSpriteClip;
-varying float vSpriteDepth;
-float spriteDepthFade(float width) {
-  if (!hasSceneDepth) return 1.0;
-  float surface = texture2D(sceneDepth, vSpriteClip.xy / vSpriteClip.w * 0.5 + 0.5).r;
-  float gap = -perspectiveDepthToViewZ(surface, depthRange.x, depthRange.y) - vSpriteDepth;
-  return smoothstep(0.0, width, gap);
+function cameraRight(): Node<'vec3'> {
+  return cameraWorldMatrix.mul(vec4(1.0, 0.0, 0.0, 0.0)).xyz;
 }
-#endif
-#ifdef HE_FLARE
-uniform sampler2D heFlare;
-uniform sampler2D heLens;
-#ifndef EFFECTS_BLOOM
-uniform sampler2D heHeat;
-uniform sampler2D heFlame;
-uniform sampler2D heSmoke;
-varying vec2 vHeHeatUv;
-varying vec2 vHeFlameUv;
-varying vec2 vHeSmokeUv;
-varying vec4 vHeSmokeCrop;
-#endif
-#endif
-varying vec2 vCorner;
-varying vec3 vMotion;
-#ifdef FIRE_ATLAS
-${GROUND_FIRE_SHADER}
-#endif
-#ifdef EFFECTS_BLOOM
-${FIRE_BLOOM_SMOKE}
-#endif
-uniform sampler2D noiseMap;
-varying vec4 vShape;
-varying vec3 vColor;
-#ifdef HE_FLARE
-vec4 sampleHeFlare() {
-  vec4 flare = texture2D(heFlare, vec2(vCorner.x, -vCorner.y) * 0.5 + 0.5);
-  return vec4(flare.rgb * vColor, flare.a * spriteDepthFade(40.0));
+
+function cameraUp(): Node<'vec3'> {
+  return cameraWorldMatrix.mul(vec4(0.0, 1.0, 0.0, 0.0)).xyz;
 }
-vec4 sampleHeLens() {
-  vec4 lens = texture2D(heLens, vec2(vCorner.x, -vCorner.y) * 0.5 + 0.5);
-  return vec4(lens.rgb * vColor, lens.a);
+
+function cameraBack(): Node<'vec3'> {
+  return cameraWorldMatrix.mul(vec4(0.0, 0.0, 1.0, 0.0)).xyz;
 }
-#ifndef EFFECTS_BLOOM
-vec3 heHeatRamp(float heat) {
-  // VPCF tint stops at 0, .95 and 1, converted from authored sRGB to linear.
-  const vec3 orange = vec3(1., 0.066626, 0.008023);
-  const vec3 hot = vec3(1., 0.171441, 0.051269);
-  return mix(orange * min(heat / 0.95, 1.), hot, smoothstep(0.95, 1., heat));
+
+function clipToTopDownUv(clip: Node<'vec4'>): Node<'vec2'> {
+  const ndc = clip.xy.div(clip.w);
+  return vec2(ndc.x.mul(0.5).add(0.5), float(0.5).sub(ndc.y.mul(0.5)));
 }
-#endif
-#endif
-/* Dull red through orange to a pale yellow core, in linear light. */
-vec3 flameRamp(float heat) {
-  return vec3(0.9, 0.2, 0.03) * smoothstep(0.0, 0.45, heat)
-    + vec3(0.1, 0.36, 0.07) * smoothstep(0.4, 0.95, heat)
-    + vec3(0.0, 0.2, 0.3) * smoothstep(1.0, 1.3, heat);
+
+/** Instanced camera-facing or ground-disc smoke/scorch puff material. */
+export function createPuffMaterial(lighting: UtilityLightingUniforms): NodeMaterial {
+  const material = new NodeMaterial();
+  material.transparent = true;
+  material.depthWrite = false;
+  material.side = DoubleSide;
+
+  const vCorner = varyingProperty('vec2', 'vPuffCorner');
+  const vWorld = varyingProperty('vec3', 'vPuffWorld');
+  const vShape = varyingProperty('vec4', 'vPuffShape');
+  const vMotion = varyingProperty('vec4', 'vPuffMotion');
+  const vTint = varyingProperty('vec3', 'vPuffTint');
+  const vDepth = varyingProperty('float', 'vPuffDepth');
+  const vClip = varyingProperty('vec4', 'vPuffClip');
+
+  material.vertexNode = Fn(() => {
+    const puffCentre = attribute('puffCentre', 'vec3');
+    const puffShape = attribute('puffShape', 'vec4');
+    const puffMotion = attribute('puffMotion', 'vec4');
+    const puffTint = attribute('puffTint', 'vec3');
+
+    const centre = modelWorldMatrix.mul(vec4(puffCentre, 1.0)).xyz;
+    const corner = positionLocal.xy.mul(2.0);
+    const billboardOffset = cameraRight().mul(corner.x).add(cameraUp().mul(corner.y)).mul(puffShape.x);
+    const discOffset = vec3(corner.x, 0.0, corner.y.negate()).mul(puffShape.x);
+    const offset = select(puffShape.w.lessThan(0.5), billboardOffset, discOffset);
+    const worldPos = centre.add(offset);
+
+    const viewPos = cameraViewMatrix.mul(vec4(worldPos, 1.0));
+    const clipPos = cameraProjectionMatrix.mul(viewPos);
+
+    vCorner.assign(corner);
+    vWorld.assign(worldPos);
+    vShape.assign(puffShape);
+    vMotion.assign(puffMotion);
+    vTint.assign(puffTint);
+    vDepth.assign(viewPos.z.negate());
+    vClip.assign(clipPos);
+    return clipPos;
+  })();
+
+  material.fragmentNode = Fn(() => {
+    const r2 = dot(vCorner, vCorner);
+    If(r2.greaterThanEqual(1.0), () => {
+      Discard();
+    });
+    const spin = vMotion.y;
+    const cs = cos(spin);
+    const sn = sin(spin);
+    const turned = mat2(cs, sn, sn.negate(), cs).mul(vCorner);
+    const uv = turned.mul(0.3).add(vec2(17.0, 31.0).mul(vMotion.x));
+    const coarse = lighting.noiseMap.sample(uv).r;
+    const fine = lighting.noiseMap.sample(uv.mul(2.2).add(vec2(0.37, 0.61))).g;
+    const noise = coarse.mul(0.75).add(fine.mul(0.25));
+    const density = float(1.0).sub(r2).mul(float(0.5).add(noise)).sub(vMotion.z.mul(float(0.25).add(noise.mul(0.75))));
+    const alpha = smoothstep(0.0, 0.5, density).mul(vShape.y).toVar();
+
+    If(lighting.hasSceneDepth.greaterThan(0.5), () => {
+      const uvDepth = clipToTopDownUv(vClip);
+      const surface = lighting.sceneDepth.sample(uvDepth).r;
+      const surfaceZ = perspectiveDepthToViewZ(surface, lighting.depthRange.x, lighting.depthRange.y).negate();
+      alpha.mulAssign(smoothstep(0.0, 22.0, surfaceZ.sub(vDepth)));
+    }).Else(() => {
+      alpha.mulAssign(smoothstep(vMotion.w, vMotion.w.add(14.0), vWorld.y));
+    });
+    alpha.mulAssign(smoothstep(12.0, 72.0, vDepth));
+    If(alpha.lessThan(0.004), () => {
+      Discard();
+    });
+
+    const colour = vec3(vShape.z).toVar();
+    If(vShape.w.lessThan(0.5), () => {
+      const bump = vec2(coarse, fine).sub(0.5).mul(0.7);
+      const normal = normalize(
+        cameraRight().mul(vCorner.x.add(bump.x))
+          .add(cameraUp().mul(vCorner.y.add(bump.y)))
+          .add(cameraBack().mul(sqrt(max(float(1.0).sub(r2), float(0.0))))),
+      );
+      const sun = clamp(dot(normal, lighting.sunDirection).add(0.35).div(1.35), 0.0, 1.0);
+      const sky = float(0.8).add(normal.y.mul(0.2));
+      const light = lighting.ambientColor.mul(sky).add(lighting.sunColor.mul(sun.mul(0.32)));
+      const hdr = vTint.mul(vShape.z).mul(light).mul(float(0.88).add(noise.mul(0.24)));
+      colour.assign(tslMapTonemap(hdr, lighting.toneCurve, lighting.toneRange));
+    });
+
+    const encoded = select(lighting.mapOutputLinear.greaterThan(0.5), colour, tslLinearToSrgb(colour));
+    return vec4(encoded, alpha);
+  })();
+
+  return material;
 }
-#ifdef FLASH_SPRITE
-uniform sampler2D flashMap;
-#endif
-void main() {
-  #ifdef FLASH_SPRITE
-  vec2 uv = vCorner * vec2(0.5, -0.5) + 0.5;
-  float luma = dot(texture2D(flashMap, uv).rgb, vec3(0.2126, 0.7152, 0.0722));
-  gl_FragColor = vec4(vColor, 1.0);
-  #include <colorspace_fragment>
-  gl_FragColor = vec4(gl_FragColor.rgb * (luma * vShape.w), 0.0);
-  #else
-  float kind = vShape.z;
-  vec3 colour;
-  float strength;
-  #ifdef EFFECTS_BLOOM
-  // The independent render target has no map depth attachment. Reject covered
-  // fragments against the same depth used to feather the direct pass.
-  if (!hasSceneDepth) discard;
-  #ifdef HE_FLARE
-  vec4 flare = kind > 3.5 ? sampleHeLens() : sampleHeFlare();
-  float lensGain = vMotion.y < ${HE_LENS_DIRECT_SECONDS} ? (vMotion.x == 1. ? 2.35 : 2.0) : 2.25;
-  colour = (kind > 3.5 ? lensGain : 16.0) * flare.rgb;
-  strength = flare.a;
-  #else
-  shadeGroundFire(kind, vColor, colour, strength);
-  #endif
-  float alpha = strength * vShape.w;
-  #ifdef INCENDIARY_FIRE
-  alpha = clamp(alpha, 0., 1.);
-  #endif
-  if (alpha <= 0.) discard;
-  alpha *= fireBloomTransmission();
-  #ifdef HE_FLARE
-  float cover = vMotion.z;
-  #elif defined(INCENDIARY_FIRE)
-  // The trail's bloom renderer is HALF_BLEND_ADD. Its direct renderer is ALPHA.
-  float cover = kind < -1.5 ? 0.5 : vMotion.z;
-  #else
-  float cover = 0.;
-  #endif
-  gl_FragColor = vec4(colour * alpha, clamp(alpha * cover, 0., 1.));
-  #else
-  #ifdef HE_FLARE
-  if (kind > 4.5) {
-    float exposed = vShape.y;
-    float cardEdge = 1. - smoothstep(0.65 + 0.11 * exposed, 1., length(vCorner));
-    if (cardEdge <= 0.) discard;
-    float envelope = vShape.w * spriteDepthFade(18.0 - 8.0 * exposed) * cardEdge;
-    if (envelope <= 0.) discard;
-    float heat = cardEdge * texture2D(heHeat, vHeHeatUv).r;
-    float flame = vMotion.z > 0.5 ? cardEdge * texture2D(heFlame, vHeFlameUv).r : 0.;
-    bool insideSmoke = all(greaterThanEqual(vHeSmokeUv, vHeSmokeCrop.xy)) && all(lessThanEqual(vHeSmokeUv, vHeSmokeCrop.zw));
-    vec4 smoke = insideSmoke ? texture2D(heSmoke, vHeSmokeUv) : vec4(0.);
-    if (smoke.a + heat + flame <= 0.) discard;
-    float ignition = 1. - smoothstep(0.04, 0.24, vMotion.y);
-    // Hot exposed lobes emit more light independently of the soot's coverage.
-    vec3 emissive = mix(0.40, 2.2, ignition) * (1. + 0.7 * exposed) * heHeatRamp(heat * (1. - 0.233 * exposed))
-      + mix(0.16, 4., ignition) * (1. + 1.8 * exposed) * heHeatRamp(flame * (1. - 0.402 * exposed));
-    float relief = clamp(0.85 + (smoke.r - 0.34) * 5., 0.28, 2.0);
-    vec3 smoky = smoke.rgb * relief * (1. + 1.25 * exposed)
-      * mix(vec3(0.92, 0.22, 0.065), vec3(0.43, 0.26, 0.13), ignition);
-    float cover = smoke.a;
-    gl_FragColor = vec4(cover * smoky + emissive, 1.0);
-    #include <colorspace_fragment>
-    gl_FragColor = vec4(gl_FragColor.rgb * envelope, cover * envelope);
-    return;
-  }
-  vec4 flare = kind > 3.5 ? sampleHeLens() : sampleHeFlare();
-  gl_FragColor = vec4((kind > 3.5 ? 1. : 4.) * flare.rgb, 1.);
-  #include <colorspace_fragment>
-  float alpha = flare.a * vShape.w;
-  gl_FragColor = vec4(gl_FragColor.rgb * alpha, alpha * vMotion.z);
-  #else
-  if (kind < -2.5) {
-    // On devices without the sheet format, draw the same trails with a noisy
-    // taper and the weapon's fringe colour.
-    float t = vCorner.y * 0.5 + 0.5;
-    vec2 uv = vec2(vCorner.x * 0.28 + vMotion.x, 0.65 * t - vMotion.y);
-    float noise = texture2D(noiseMap, uv).g;
-    float detail = texture2D(noiseMap, uv * 3.7 + vec2(0.17, t * 0.3)).r;
-    float x = abs(vCorner.x + (noise - 0.5) * t);
-    // The blue-violet ramp stays cool deeper into the flame than the cyan ramp.
-    float violet = smoothstep(0.25, 0.7, vColor.b - vColor.g);
-    float width = (0.23 + 0.39 * noise) * (1.0 + 0.22 * violet) * (1.0 - 0.8 * t);
-    float body = 1.0 - smoothstep(0., width, x);
-    float flicker = smoothstep(0.23 - 0.1 * violet, 0.65, 0.35 * noise + 0.65 * detail);
-    strength = body * flicker * smoothstep(0., 0.2, t) * (1.0 - smoothstep(0.45, 0.95, t));
-    colour = mix(vColor, vec3(0.98, 0.72, 0.4), mix(0.5, 0.08, violet) * body * flicker);
-    #ifdef FIRE_ATLAS
-    strength *= spriteDepthFade(3.0);
-    #endif
-  } else if (kind < 0.5) {
-    #ifdef FIRE_ATLAS
-    shadeGroundFire(kind, vColor, colour, strength);
-    #else
-    float height = vCorner.y * 0.5 + 0.5;
-    float time = vMotion.y;
-    vec2 uv = vec2(vCorner.x * 0.25 + vMotion.x * 7.0, height * 0.5 - time * 1.3);
-    float coarse = texture2D(noiseMap, uv).r;
-    float fine = texture2D(noiseMap, uv * 2.4 + vec2(0.31, -time * 0.7)).g;
-    // Wide at the base, licking upwards: the noise rises through it, sways the
-    // upper part and tears the tip into separate wisps.
-    float x = vCorner.x + (coarse - 0.5) * 1.2 * height;
-    float width = 0.95 * sqrt(max(1.0 - height, 0.0)) * smoothstep(-0.1, 0.12, height);
-    float body = 1.0 - abs(x) / max(width, 1e-3);
-    float heat = clamp(body * 1.3 - height * 0.6 + (fine - 0.5) * (0.4 + 0.9 * height), 0.0, 1.3);
-    colour = flameRamp(heat);
-    // Cool the broken fringe at the base while preserving its linear luminance.
-    float coolHeat = smoothstep(0.045, 0.14, heat) * (1.0 - smoothstep(0.26, 0.54, heat));
-    float coolHeight = 1.0 - smoothstep(0.16, 0.45, height);
-    float coolSide = smoothstep(0.28, 0.62, abs(x));
-    float mottling = smoothstep(0.22, 0.50, 0.65 * fine + 0.35 * coarse);
-    vec3 violet = mix(vec3(0.035, 0.009, 0.32), vec3(0.35, 0.022, 0.25), smoothstep(0.085, 0.30, heat));
-    const vec3 lumaWeights = vec3(0.2126, 0.7152, 0.0722);
-    violet *= dot(lumaWeights, colour) / dot(lumaWeights, violet);
-    colour = mix(colour, violet, 0.65 * coolHeat * coolHeight * coolSide * mottling);
-    strength = smoothstep(0.02, 0.3, heat) * smoothstep(0.0, 0.12, height);
-    #endif
-  } else if (kind < 1.5) {
-    float r2 = dot(vCorner, vCorner);
-    float core = exp(-r2 * 10.0);
-    strength = (core + exp(-r2 * 3.2) * 0.55) * (1.0 - smoothstep(0.8, 1.0, r2));
-    colour = mix(vColor, vec3(1.0), core * 0.45);
-  #if defined(FIRE_ATLAS) && !defined(INCENDIARY_FIRE)
-  } else if (kind == 2.25) {
-    vec2 tile = vCorner * 0.5 + 0.5;
-    strength = mix(mix(vMotion.x, vMotion.y, tile.x), mix(vMotion.z, vShape.y, tile.x), tile.y);
-    colour = vColor;
-  #endif
-  } else {
-    float r = length(vCorner);
-    float noise = texture2D(noiseMap, vCorner * 0.3 + vMotion.x * 5.0 + vec2(vMotion.y * 0.05)).r;
-    strength = pow(max(1.0 - r, 0.0), 2.0) * (0.7 + 0.6 * noise);
-    colour = vColor;
-  }
-  // Premultiplied: light added, plus a share of cover so the colour holds over bright floors.
-  gl_FragColor = vec4(colour, 1.0);
-  #include <colorspace_fragment>
-  #ifdef INCENDIARY_FIRE
-  float alpha = clamp(strength * vShape.w, 0., 1.);
-  gl_FragColor = vec4(gl_FragColor.rgb * alpha, alpha * vMotion.z);
-  #else
-  #if defined(FIRE_ATLAS)
-  float cover = kind == -2. ? 0.45 : kind == 2.25 ? 0. : vMotion.z;
-  #else
-  float cover = vMotion.z;
-  #endif
-  gl_FragColor = vec4(gl_FragColor.rgb * strength * vShape.w, clamp(strength * vShape.w * cover, 0.0, 1.0));
-  #endif
-  #endif
-  #endif
-  #endif
+
+export interface GlowMaterialOptions {
+  readonly lighting: UtilityLightingUniforms;
+  readonly flashSprite?: boolean;
+  readonly flashMap?: TextureNode;
+  readonly fireAtlas?: boolean;
+  readonly incendiaryFire?: boolean;
+  readonly heFlare?: boolean;
+  readonly effectsBloom?: boolean;
+  readonly bloomSmoke?: FireBloomSmokeUniforms;
+  readonly fireTex?: TextureNode;
+  readonly centerTex?: TextureNode;
+  readonly outlineTex?: TextureNode;
+  readonly gasTex?: TextureNode;
+  readonly ignitionTex?: TextureNode;
+  readonly molotovRadiance?: UniformNode<Vector4>;
+  readonly heFlareTex?: TextureNode;
+  readonly heLensTex?: TextureNode;
+  readonly heHeatTex?: TextureNode;
+  readonly heFlameTex?: TextureNode;
+  readonly heSmokeTex?: TextureNode;
 }
-`;
+
+function alphaReferenceCurve(
+  age: Node<'float'>,
+  startX: number,
+  startY: number,
+  endX: number,
+  endY: number,
+  slopeStart: number,
+  slopeEnd: number,
+): Node<'float'> {
+  const duration = endX - startX;
+  const t = clamp(age.sub(startX).div(duration), 0.0, 1.0);
+  const hermite = t.mul(t).mul(float(3.0).sub(t.mul(2.0)));
+  return mix(startY, endY, hermite).add(t.mul(float(1.0).sub(t)).mul(mix(slopeStart, -slopeEnd, t)).mul(duration));
+}
+
+function gasAlphaReference(age: Node<'float'>): Node<'float'> {
+  const midX = 7.399256;
+  const midY = 0.356872;
+  const firstHalf = alphaReferenceCurve(age, 7.0, 0.999, midX, midY, -1.60831, -1.009);
+  const secondHalf = alphaReferenceCurve(age, midX, midY, 8.0, -0.01, -1.009, -0.610697);
+  const extra = select(age.lessThan(midX), firstHalf, secondHalf);
+  return select(age.lessThan(7.0), float(0.001), float(1.0).sub(extra));
+}
+
+function flameRamp(heat: Node<'float'>): Node<'vec3'> {
+  return vec3(0.9, 0.2, 0.03).mul(smoothstep(0.0, 0.45, heat))
+    .add(vec3(0.1, 0.36, 0.07).mul(smoothstep(0.4, 0.95, heat)))
+    .add(vec3(0.0, 0.2, 0.3).mul(smoothstep(1.0, 1.3, heat)));
+}
+
+function heHeatRamp(heat: Node<'float'>): Node<'vec3'> {
+  const orange = vec3(1.0, 0.066626, 0.008023);
+  const hot = vec3(1.0, 0.171441, 0.051269);
+  return mix(orange.mul(min(heat.div(0.95), float(1.0))), hot, smoothstep(0.95, 1.0, heat));
+}
+
+/** Instanced premultiplied glow/flame/explosion/flash sprite material. */
+export function createGlowMaterial(options: GlowMaterialOptions): NodeMaterial {
+  const { lighting, flashSprite = false, fireAtlas = false, incendiaryFire = false, heFlare = false, effectsBloom = false } = options;
+  const hasSpriteDepth = fireAtlas || heFlare;
+
+  const material = new NodeMaterial();
+  material.transparent = true;
+  material.depthWrite = false;
+  material.side = DoubleSide;
+  material.depthTest = !heFlare;
+  material.forceSinglePass = incendiaryFire || heFlare;
+  material.blending = CustomBlending;
+  material.blendSrc = OneFactor;
+  material.blendDst = OneMinusSrcAlphaFactor;
+
+  const vCorner = varyingProperty('vec2', 'vGlowCorner');
+  const vShape = varyingProperty('vec4', 'vGlowShape');
+  const vMotion = varyingProperty('vec3', 'vGlowMotion');
+  const vColor = varyingProperty('vec3', 'vGlowColor');
+  const vFireUv = fireAtlas ? varyingProperty('vec2', 'vGlowFireUv') : null;
+  const vSpriteClip = hasSpriteDepth ? varyingProperty('vec4', 'vGlowSpriteClip') : null;
+  const vSpriteDepth = hasSpriteDepth ? varyingProperty('float', 'vGlowSpriteDepth') : null;
+  const vBloomPosition = effectsBloom ? varyingProperty('vec3', 'vGlowBloomPos') : null;
+  const vHeHeatUv = heFlare && !effectsBloom ? varyingProperty('vec2', 'vGlowHeHeatUv') : null;
+  const vHeFlameUv = heFlare && !effectsBloom ? varyingProperty('vec2', 'vGlowHeFlameUv') : null;
+  const vHeSmokeUv = heFlare && !effectsBloom ? varyingProperty('vec2', 'vGlowHeSmokeUv') : null;
+  const vHeSmokeCrop = heFlare && !effectsBloom ? varyingProperty('vec4', 'vGlowHeSmokeCrop') : null;
+
+  const lensVisibility = (uv: Node<'vec2'>, depth: Node<'float'>): Node<'float'> => {
+    const inBounds = uv.x.greaterThanEqual(0.0)
+      .and(uv.y.greaterThanEqual(0.0))
+      .and(uv.x.lessThanEqual(1.0))
+      .and(uv.y.lessThanEqual(1.0));
+    const sampleUv = clamp(uv, 0.0, 1.0);
+    const raw = lighting.sceneDepth.sample(sampleUv).level(0).r;
+    const surface = perspectiveDepthToViewZ(raw, lighting.depthRange.x, lighting.depthRange.y).negate();
+    return select(inBounds, smoothstep(-8.0, 8.0, surface.sub(depth)), float(0.0));
+  };
+
+  material.vertexNode = Fn(() => {
+    const glowCentre = attribute('glowCentre', 'vec3');
+    const glowShape = attribute('glowShape', 'vec4');
+    const glowMotion = attribute('glowMotion', 'vec3');
+    const glowColor = attribute('glowColor', 'vec3');
+
+    const culled = float(0.0).equal(1.0).toVar();
+    if (effectsBloom) {
+      const authored = heFlare
+        ? glowShape.z.greaterThan(2.5).and(glowShape.z.lessThan(4.5))
+        : glowShape.z.greaterThanEqual(-2.5).and(glowShape.z.lessThanEqual(0.5));
+      If(authored.not().or(glowShape.w.lessThanEqual(0.0)), () => {
+        culled.assign(true);
+      });
+    }
+
+    const centre = modelWorldMatrix.mul(vec4(glowCentre, 1.0)).xyz.toVar();
+    const corner = positionLocal.xy.mul(2.0).toVar();
+    const offset = vec3(0.0).toVar();
+    const outShape = glowShape.toVar();
+    const outMotion = glowMotion.toVar();
+    const outColor = glowColor.toVar();
+    const outClip = vec4(2.0, 2.0, 2.0, 1.0).toVar();
+
+    If(culled.not(), () => {
+      If(glowShape.z.lessThan(0.5), () => {
+        if (fireAtlas && vFireUv) {
+          const fireCropped = attribute('fireCropped', 'vec4');
+          const fireUncropped = attribute('fireUncropped', 'vec4');
+          If(glowShape.z.greaterThan(-2.5), () => {
+            const topDown = vec2(corner.x, corner.y.negate()).mul(0.5).add(0.5);
+            const fuv = mix(fireCropped.xy, fireCropped.zw, topDown);
+            vFireUv.assign(fuv);
+            const span = max(fireUncropped.zw.sub(fireUncropped.xy), vec2(1e-6));
+            const local = fuv.sub(fireUncropped.xy).div(span);
+            corner.assign(vec2(local.x, float(1.0).sub(local.y)).mul(2.0).sub(1.0));
+          });
+        }
+        const toCamera = normalize(cameraPosition.sub(centre));
+        If(glowShape.z.lessThan(-1.5), () => {
+          const trailHandled = float(0.0).equal(1.0).toVar();
+          if (incendiaryFire) {
+            If(glowShape.z.greaterThanEqual(-2.0), () => {
+              const lift = glowMotion.y;
+              const horizontal = sqrt(max(float(0.0), float(1.0).sub(lift.mul(lift))));
+              const axis = vec3(cos(glowMotion.x).mul(horizontal), lift.negate(), sin(glowMotion.x).negate().mul(horizontal));
+              const rawAcross = cross(axis, toCamera);
+              const across = select(length(rawAcross).greaterThan(0.001), normalize(rawAcross), cameraRight());
+              const along = corner.y.mul(0.5).add(0.5);
+              const head = select(glowShape.z.equal(-1.75), float(0.2), float(0.8));
+              offset.assign(
+                across.mul(corner.x.mul(glowShape.x).mul(mix(0.25, 1.0, along)))
+                  .add(axis.mul(head.sub(along).mul(glowShape.y))),
+              );
+              trailHandled.assign(true);
+            });
+          } else if (fireAtlas) {
+            If(glowShape.z.equal(-2.0), () => {
+              const lift = glowMotion.y;
+              const horizontal = sqrt(max(float(0.0), float(1.0).sub(lift.mul(lift))));
+              const axis = vec3(cos(glowMotion.x).negate().mul(horizontal), lift, sin(glowMotion.x).mul(horizontal));
+              const rawAcross = cross(axis, toCamera);
+              const across = select(length(rawAcross).greaterThan(0.001), normalize(rawAcross), cameraRight());
+              const along = corner.y.mul(0.5).add(0.5);
+              offset.assign(
+                across.mul(corner.x.mul(glowShape.x).mul(mix(1.0, 0.25, along)))
+                  .add(axis.mul(along.mul(glowShape.y))),
+              );
+              trailHandled.assign(true);
+            });
+          }
+          If(trailHandled.not(), () => {
+            const trail = normalize(vec3(cos(glowMotion.x).negate(), float(0.68), sin(glowMotion.x)));
+            const rawAcross = cross(trail, toCamera);
+            const across = select(length(rawAcross).greaterThan(0.001), normalize(rawAcross), cameraRight());
+            offset.assign(across.mul(corner.x.mul(glowShape.x)).add(trail.mul(corner.y.mul(0.5).add(0.5).mul(glowShape.y))));
+          });
+        }).Else(() => {
+          if (fireAtlas) {
+            const roll = glowMotion.x;
+            const cr = cos(roll);
+            const sr = sin(roll);
+            const card = mat2(cr, sr, sr.negate(), cr).mul(corner).toVar();
+            if (incendiaryFire) {
+              If(glowShape.z.equal(0.375), () => {
+                card.assign(vec2(corner.x.mul(glowMotion.x), corner.y));
+              });
+              If(glowShape.z.equal(0.4375), () => {
+                const lift = glowMotion.y;
+                const horizontal = sqrt(max(float(0.0), float(1.0).sub(lift.mul(lift))));
+                const axis = vec3(cos(roll).mul(horizontal), lift, sin(roll).negate().mul(horizontal));
+                const rawAlong = axis.sub(toCamera.mul(dot(axis, toCamera)));
+                const along = select(length(rawAlong).greaterThan(0.001), normalize(rawAlong), cameraUp());
+                const across = normalize(cross(along, toCamera));
+                offset.assign(across.mul(corner.x.mul(glowShape.x)).add(along.mul(corner.y.mul(glowShape.y))));
+              }).ElseIf(glowShape.z.equal(-0.75), () => {
+                offset.assign(vec3(card.x, 0.0, card.y.negate()).mul(glowShape.x));
+              }).Else(() => {
+                offset.assign(cameraRight().mul(card.x).add(cameraUp().mul(card.y)).mul(glowShape.x));
+              });
+            } else {
+              offset.assign(cameraRight().mul(card.x).add(cameraUp().mul(card.y)).mul(glowShape.x));
+            }
+          } else {
+            const steep = smoothstep(0.55, 0.95, abs(toCamera.y));
+            const up = normalize(mix(vec3(0.0, 1.0, 0.0), cameraUp(), steep));
+            centre.addAssign(toCamera.mul(glowShape.y.mul(0.6).mul(steep)));
+            offset.assign(cameraRight().mul(corner.x.mul(glowShape.x)).add(up.mul(corner.y.mul(0.5).add(0.5).mul(glowShape.y))));
+          }
+        });
+      }).ElseIf(glowShape.z.lessThan(1.5), () => {
+        centre.addAssign(normalize(cameraPosition.sub(centre)).mul(min(glowShape.x, float(SPRITE_PULL))));
+        offset.assign(cameraRight().mul(corner.x).add(cameraUp().mul(corner.y)).mul(glowShape.x));
+      }).ElseIf(glowShape.z.equal(4.0), () => {
+        corner.assign(vec2(corner.x, corner.y.mul(0.07)));
+        offset.assign(cameraRight().mul(corner.x.mul(glowShape.x)).add(cameraUp().mul(corner.y.mul(glowShape.y))));
+      }).ElseIf(glowShape.z.greaterThan(2.5), () => {
+        const angle = glowMotion.x;
+        const ca = cos(angle);
+        const sa = sin(angle);
+        const rotated = mat2(ca, sa, sa.negate(), ca).mul(corner);
+        offset.assign(cameraRight().mul(rotated.x).add(cameraUp().mul(rotated.y)).mul(glowShape.x));
+      }).Else(() => {
+        offset.assign(vec3(corner.x, 0.0, corner.y.negate()).mul(glowShape.x));
+      });
+
+      if (heFlare) {
+        if (!effectsBloom && vHeHeatUv && vHeFlameUv && vHeSmokeUv && vHeSmokeCrop) {
+          const heHeatRect = attribute('heHeatRect', 'vec4');
+          const heFlameRect = attribute('heFlameRect', 'vec4');
+          const heSmokeRect = attribute('heSmokeRect', 'vec4');
+          const heSmokeCrop = attribute('heSmokeCrop', 'vec4');
+          If(glowShape.z.equal(4.0).and(glowMotion.x.equal(1.0).or(glowMotion.y.greaterThanEqual(HE_LENS_DIRECT_SECONDS))), () => {
+            culled.assign(true);
+          });
+          const sheetUv = vec2(corner.x, corner.y.negate()).mul(0.5).add(0.5);
+          vHeHeatUv.assign(mix(heHeatRect.xy, heHeatRect.zw, sheetUv));
+          vHeFlameUv.assign(mix(heFlameRect.xy, heFlameRect.zw, sheetUv));
+          vHeSmokeUv.assign(mix(heSmokeRect.xy, heSmokeRect.zw, sheetUv));
+          vHeSmokeCrop.assign(heSmokeCrop);
+        }
+        If(culled.not().and(glowShape.z.equal(4.0)).and(lighting.hasSceneDepth.greaterThan(0.5)), () => {
+          const clip = cameraProjectionMatrix.mul(cameraViewMatrix.mul(vec4(centre, 1.0)));
+          If(clip.w.lessThanEqual(lighting.depthRange.x), () => {
+            culled.assign(true);
+          }).Else(() => {
+            const uv = clipToTopDownUv(clip);
+            const projX = cameraProjectionMatrix.mul(vec4(1.0, 0.0, 0.0, 0.0)).x;
+            const projY = cameraProjectionMatrix.mul(vec4(0.0, 1.0, 0.0, 0.0)).y;
+            const proxy = vec2(projX, projY).mul(16.0).div(clip.w);
+            const vis = lensVisibility(uv, clip.w).mul(2.0)
+              .add(lensVisibility(uv.add(vec2(proxy.x, 0.0)), clip.w))
+              .add(lensVisibility(uv.sub(vec2(proxy.x, 0.0)), clip.w))
+              .add(lensVisibility(uv.add(vec2(0.0, proxy.y)), clip.w))
+              .add(lensVisibility(uv.sub(vec2(0.0, proxy.y)), clip.w));
+            If(vis.lessThanEqual(0.0), () => {
+              culled.assign(true);
+            }).Else(() => {
+              outShape.assign(vec4(outShape.x, outShape.y, outShape.z, outShape.w.mul(vis.div(6.0))));
+            });
+          });
+        });
+      }
+
+      if (fireAtlas) {
+        If(culled.not().and(glowShape.z.greaterThanEqual(-1.0)).and(glowShape.z.lessThan(0.5)), () => {
+          const distanceToEye = max(length(cameraPosition.sub(centre)), float(0.0001));
+          const bounds = vec2(0.45, 0.575).toVar();
+          if (incendiaryFire) {
+            If(glowShape.z.equal(0.375), () => {
+              bounds.assign(vec2(0.8, 0.925));
+            });
+            If(glowShape.z.equal(0.25), () => {
+              bounds.assign(mix(bounds, vec2(95.0, 2.0), clamp(glowMotion.y.sub(0.5), 0.0, 1.0)));
+            });
+          }
+          const ratio = glowShape.x.div(distanceToEye);
+          const denom = select(abs(bounds.y.sub(bounds.x)).greaterThan(1e-6), bounds.y.sub(bounds.x), float(1.0));
+          const fade = select(
+            ratio.lessThanEqual(bounds.x),
+            float(1.0),
+            select(
+              incendiaryFire ? ratio.greaterThan(bounds.y) : ratio.greaterThanEqual(bounds.y),
+              float(0.0),
+              bounds.y.sub(ratio).div(denom),
+            ),
+          );
+          outColor.mulAssign(fade);
+          outShape.assign(vec4(outShape.x, outShape.y, outShape.z, outShape.w.mul(fade)));
+          If(outShape.w.lessThan(1.0 / 255.0), () => {
+            culled.assign(true);
+          });
+        });
+      }
+
+      if (incendiaryFire) {
+        If(glowShape.z.equal(0.25), () => {
+          outMotion.assign(vec3(outMotion.x, gasAlphaReference(glowMotion.y), outMotion.z));
+        });
+      }
+
+      if (effectsBloom && incendiaryFire) {
+        If(culled.not().and(glowShape.z.lessThan(-0.5)), () => {
+          const angularRadius = glowShape.x.div(max(length(cameraPosition.sub(centre)), float(0.0001)));
+          const newW = outShape.w.mul(smoothstep(0.065, 0.11, angularRadius));
+          outShape.assign(vec4(outShape.x, outShape.y, outShape.z, newW));
+          If(newW.lessThanEqual(0.0), () => {
+            culled.assign(true);
+          });
+        });
+      }
+
+      If(culled.not(), () => {
+        const worldPos = centre.add(offset);
+        if (vBloomPosition) vBloomPosition.assign(worldPos);
+        const view = cameraViewMatrix.mul(vec4(worldPos, 1.0));
+        const clip = cameraProjectionMatrix.mul(view);
+        outClip.assign(clip);
+        if (vSpriteClip && vSpriteDepth) {
+          vSpriteClip.assign(clip);
+          vSpriteDepth.assign(view.z.negate());
+        }
+      });
+    });
+
+    vCorner.assign(corner);
+    vShape.assign(outShape);
+    vMotion.assign(outMotion);
+    vColor.assign(outColor);
+    return outClip;
+  })();
+
+  const spriteDepthFade = (width: number): Node<'float'> => {
+    if (!hasSpriteDepth || !vSpriteClip || !vSpriteDepth) return float(1.0);
+    const uv = clipToTopDownUv(vSpriteClip);
+    const raw = lighting.sceneDepth.sample(uv).r;
+    const surfaceZ = perspectiveDepthToViewZ(raw, lighting.depthRange.x, lighting.depthRange.y).negate();
+    const gap = surfaceZ.sub(vSpriteDepth);
+    return select(lighting.hasSceneDepth.greaterThan(0.5), smoothstep(0.0, width, gap), float(1.0));
+  };
+
+  material.fragmentNode = Fn(() => {
+    if (flashSprite && options.flashMap) {
+      const uv = vec2(vCorner.x.mul(0.5).add(0.5), vCorner.y.mul(-0.5).add(0.5));
+      const luma = dot(options.flashMap.sample(uv).rgb, vec3(0.2126, 0.7152, 0.0722));
+      const encoded = select(lighting.mapOutputLinear.greaterThan(0.5), vColor, tslLinearToSrgb(vColor));
+      return vec4(encoded.mul(luma.mul(vShape.w)), 0.0);
+    }
+
+    const kind = vShape.z;
+    const sampleHeFlare = (): Node<'vec4'> => {
+      const uv = vec2(vCorner.x, vCorner.y.negate()).mul(0.5).add(0.5);
+      const flare = options.heFlareTex!.sample(uv);
+      return vec4(flare.rgb.mul(vColor), flare.a.mul(spriteDepthFade(40.0)));
+    };
+    const sampleHeLens = (): Node<'vec4'> => {
+      const uv = vec2(vCorner.x, vCorner.y.negate()).mul(0.5).add(0.5);
+      const lens = options.heLensTex!.sample(uv);
+      return vec4(lens.rgb.mul(vColor), lens.a);
+    };
+
+    if (effectsBloom) {
+      If(lighting.hasSceneDepth.lessThan(0.5), () => {
+        Discard();
+      });
+      const colour = vec3(0.0).toVar();
+      const strength = float(0.0).toVar();
+      if (heFlare) {
+        const isLens = kind.greaterThan(3.5);
+        const flare = select(isLens, sampleHeLens(), sampleHeFlare());
+        const lensGain = select(
+          vMotion.y.lessThan(HE_LENS_DIRECT_SECONDS),
+          select(vMotion.x.equal(1.0), float(2.35), float(2.0)),
+          float(2.25),
+        );
+        colour.assign(flare.rgb.mul(select(isLens, lensGain, float(16.0))));
+        strength.assign(flare.a);
+      } else if (fireAtlas && vFireUv) {
+        buildGroundFireShade(
+          {
+            incendiary: incendiaryFire,
+            bloom: true,
+            fireAtlas: options.fireTex!,
+            outlineAtlas: options.outlineTex!,
+            centerAtlas: options.centerTex!,
+            ignitionAtlas: options.ignitionTex,
+            gasAtlas: options.gasTex,
+            molotovRadiance: options.molotovRadiance,
+            fireUv: vFireUv,
+            kind,
+            particleTint: vColor,
+            motionY: vMotion.y,
+            spriteDepthFade,
+          },
+          colour,
+          strength,
+        );
+      }
+      const rawAlpha = strength.mul(vShape.w);
+      const alpha = (incendiaryFire ? clamp(rawAlpha, 0.0, 1.0) : rawAlpha).toVar();
+      If(alpha.lessThanEqual(0.0), () => {
+        Discard();
+      });
+      if (options.bloomSmoke && vBloomPosition) {
+        alpha.mulAssign(tslFireBloomTransmission(vBloomPosition, options.bloomSmoke));
+      }
+      const cover = heFlare
+        ? vMotion.z
+        : incendiaryFire
+          ? select(kind.lessThan(-1.5), float(0.5), vMotion.z)
+          : float(0.0);
+      return vec4(colour.mul(alpha), clamp(alpha.mul(cover), 0.0, 1.0));
+    }
+
+    if (heFlare) {
+      const result = vec4(0.0).toVar();
+      If(kind.greaterThan(4.5), () => {
+        const exposed = vShape.y;
+        const cardEdge = float(1.0).sub(smoothstep(float(0.65).add(exposed.mul(0.11)), float(1.0), length(vCorner)));
+        If(cardEdge.lessThanEqual(0.0), () => { Discard(); });
+        const envelope = vShape.w.mul(spriteDepthFade(18.0).add(float(0.0))).toVar();
+        // Exposed fireball uses a tighter depth feather (18 - 8 * exposed).
+        const uvDepth = clipToTopDownUv(vSpriteClip!);
+        const rawDepth = lighting.sceneDepth.sample(uvDepth).r;
+        const surfaceZ = perspectiveDepthToViewZ(rawDepth, lighting.depthRange.x, lighting.depthRange.y).negate();
+        const featherWidth = float(18.0).sub(exposed.mul(8.0));
+        const depthFade = select(
+          lighting.hasSceneDepth.greaterThan(0.5),
+          smoothstep(float(0.0), featherWidth, surfaceZ.sub(vSpriteDepth!)),
+          float(1.0),
+        );
+        envelope.assign(vShape.w.mul(depthFade).mul(cardEdge));
+        If(envelope.lessThanEqual(0.0), () => { Discard(); });
+
+        const heat = cardEdge.mul(options.heHeatTex!.sample(vHeHeatUv!).r);
+        const flame = select(vMotion.z.greaterThan(0.5), cardEdge.mul(options.heFlameTex!.sample(vHeFlameUv!).r), float(0.0));
+        const insideSmoke = vHeSmokeUv!.x.greaterThanEqual(vHeSmokeCrop!.x)
+          .and(vHeSmokeUv!.y.greaterThanEqual(vHeSmokeCrop!.y))
+          .and(vHeSmokeUv!.x.lessThanEqual(vHeSmokeCrop!.z))
+          .and(vHeSmokeUv!.y.lessThanEqual(vHeSmokeCrop!.w));
+        const smoke = select(insideSmoke, options.heSmokeTex!.sample(vHeSmokeUv!), vec4(0.0));
+        If(smoke.a.add(heat).add(flame).lessThanEqual(0.0), () => { Discard(); });
+
+        const ignition = float(1.0).sub(smoothstep(0.04, 0.24, vMotion.y));
+        const emissive = heHeatRamp(heat.mul(float(1.0).sub(exposed.mul(0.233))))
+          .mul(mix(0.40, 2.2, ignition).mul(float(1.0).add(exposed.mul(0.7))))
+          .add(
+            heHeatRamp(flame.mul(float(1.0).sub(exposed.mul(0.402))))
+              .mul(mix(0.16, 4.0, ignition).mul(float(1.0).add(exposed.mul(1.8)))),
+          );
+        const relief = clamp(float(0.85).add(smoke.r.sub(0.34).mul(5.0)), 0.28, 2.0);
+        const smoky = smoke.rgb
+          .mul(relief)
+          .mul(float(1.0).add(exposed.mul(1.25)))
+          .mul(mix(vec3(0.92, 0.22, 0.065), vec3(0.43, 0.26, 0.13), ignition));
+        const cover = smoke.a;
+        const linearRgb = smoky.mul(cover).add(emissive);
+        const encoded = select(lighting.mapOutputLinear.greaterThan(0.5), linearRgb, tslLinearToSrgb(linearRgb));
+        result.assign(vec4(encoded.mul(envelope), cover.mul(envelope)));
+      }).Else(() => {
+        const isLens = kind.greaterThan(3.5);
+        const flare = select(isLens, sampleHeLens(), sampleHeFlare());
+        const linearRgb = flare.rgb.mul(select(isLens, float(1.0), float(4.0)));
+        const encoded = select(lighting.mapOutputLinear.greaterThan(0.5), linearRgb, tslLinearToSrgb(linearRgb));
+        const alpha = flare.a.mul(vShape.w);
+        result.assign(vec4(encoded.mul(alpha), alpha.mul(vMotion.z)));
+      });
+      return result;
+    }
+
+    const colour = vec3(0.0).toVar();
+    const strength = float(0.0).toVar();
+
+    If(kind.lessThan(-2.5), () => {
+      const t = vCorner.y.mul(0.5).add(0.5);
+      const uv = vec2(vCorner.x.mul(0.28).add(vMotion.x), t.mul(0.65).sub(vMotion.y));
+      const noise = lighting.noiseMap.sample(uv).g;
+      const detail = lighting.noiseMap.sample(uv.mul(3.7).add(vec2(0.17, t.mul(0.3)))).r;
+      const x = abs(vCorner.x.add(noise.sub(0.5).mul(t)));
+      const violet = smoothstep(0.25, 0.7, vColor.b.sub(vColor.g));
+      const width = float(0.23).add(noise.mul(0.39)).mul(float(1.0).add(violet.mul(0.22))).mul(float(1.0).sub(t.mul(0.8)));
+      const body = float(1.0).sub(smoothstep(float(0.0), width, x));
+      const flicker = smoothstep(float(0.23).sub(violet.mul(0.1)), float(0.65), noise.mul(0.35).add(detail.mul(0.65)));
+      const str = body.mul(flicker).mul(smoothstep(0.0, 0.2, t)).mul(float(1.0).sub(smoothstep(0.45, 0.95, t)));
+      strength.assign(fireAtlas ? str.mul(spriteDepthFade(3.0)) : str);
+      colour.assign(mix(vColor, vec3(0.98, 0.72, 0.4), mix(0.5, 0.08, violet).mul(body).mul(flicker)));
+    }).ElseIf(kind.lessThan(0.5), () => {
+      if (fireAtlas && vFireUv) {
+        buildGroundFireShade(
+          {
+            incendiary: incendiaryFire,
+            bloom: false,
+            fireAtlas: options.fireTex!,
+            outlineAtlas: options.outlineTex!,
+            centerAtlas: options.centerTex!,
+            ignitionAtlas: options.ignitionTex,
+            gasAtlas: options.gasTex,
+            molotovRadiance: options.molotovRadiance,
+            fireUv: vFireUv,
+            kind,
+            particleTint: vColor,
+            motionY: vMotion.y,
+            spriteDepthFade,
+          },
+          colour,
+          strength,
+        );
+      } else {
+        const height = vCorner.y.mul(0.5).add(0.5);
+        const time = vMotion.y;
+        const uv = vec2(vCorner.x.mul(0.25).add(vMotion.x.mul(7.0)), height.mul(0.5).sub(time.mul(1.3)));
+        const coarse = lighting.noiseMap.sample(uv).r;
+        const fine = lighting.noiseMap.sample(uv.mul(2.4).add(vec2(0.31, time.mul(-0.7)))).g;
+        const x = vCorner.x.add(coarse.sub(0.5).mul(1.2).mul(height));
+        const width = sqrt(max(float(1.0).sub(height), float(0.0))).mul(0.95).mul(smoothstep(-0.1, 0.12, height));
+        const body = float(1.0).sub(abs(x).div(max(width, float(1e-3))));
+        const heat = clamp(body.mul(1.3).sub(height.mul(0.6)).add(fine.sub(0.5).mul(float(0.4).add(height.mul(0.9)))), 0.0, 1.3);
+        const baseCol = flameRamp(heat);
+        const coolHeat = smoothstep(0.045, 0.14, heat).mul(float(1.0).sub(smoothstep(0.26, 0.54, heat)));
+        const coolHeight = float(1.0).sub(smoothstep(0.16, 0.45, height));
+        const coolSide = smoothstep(0.28, 0.62, abs(x));
+        const mottling = smoothstep(0.22, 0.50, fine.mul(0.65).add(coarse.mul(0.35)));
+        const rawViolet = mix(vec3(0.035, 0.009, 0.32), vec3(0.35, 0.022, 0.25), smoothstep(0.085, 0.30, heat));
+        const lumaW = vec3(0.2126, 0.7152, 0.0722);
+        const violet = rawViolet.mul(dot(lumaW, baseCol).div(max(dot(lumaW, rawViolet), float(1e-6))));
+        colour.assign(mix(baseCol, violet, coolHeat.mul(coolHeight).mul(coolSide).mul(mottling).mul(0.65)));
+        strength.assign(smoothstep(0.02, 0.3, heat).mul(smoothstep(0.0, 0.12, height)));
+      }
+    }).ElseIf(kind.lessThan(1.5), () => {
+      const r2 = dot(vCorner, vCorner);
+      const core = exp(r2.mul(-10.0));
+      strength.assign(core.add(exp(r2.mul(-3.2)).mul(0.55)).mul(float(1.0).sub(smoothstep(0.8, 1.0, r2))));
+      colour.assign(mix(vColor, vec3(1.0), core.mul(0.45)));
+    }).Else(() => {
+      if (fireAtlas && !incendiaryFire) {
+        If(kind.equal(2.25), () => {
+          const tile = vCorner.mul(0.5).add(0.5);
+          strength.assign(mix(mix(vMotion.x, vMotion.y, tile.x), mix(vMotion.z, vShape.y, tile.x), tile.y));
+          colour.assign(vColor);
+        }).Else(() => {
+          const r = length(vCorner);
+          const n = lighting.noiseMap.sample(vCorner.mul(0.3).add(vMotion.x.mul(5.0)).add(vec2(vMotion.y.mul(0.05)))).r;
+          strength.assign(pow(max(float(1.0).sub(r), float(0.0)), float(2.0)).mul(float(0.7).add(n.mul(0.6))));
+          colour.assign(vColor);
+        });
+      } else {
+        const r = length(vCorner);
+        const n = lighting.noiseMap.sample(vCorner.mul(0.3).add(vMotion.x.mul(5.0)).add(vec2(vMotion.y.mul(0.05)))).r;
+        strength.assign(pow(max(float(1.0).sub(r), float(0.0)), float(2.0)).mul(float(0.7).add(n.mul(0.6))));
+        colour.assign(vColor);
+      }
+    });
+
+    const encoded = select(lighting.mapOutputLinear.greaterThan(0.5), colour, tslLinearToSrgb(colour));
+    if (incendiaryFire) {
+      const alpha = clamp(strength.mul(vShape.w), 0.0, 1.0);
+      return vec4(encoded.mul(alpha), alpha.mul(vMotion.z));
+    }
+    const cover = fireAtlas
+      ? select(kind.equal(-2.0), float(0.45), select(kind.equal(2.25), float(0.0), vMotion.z))
+      : vMotion.z;
+    const weighted = strength.mul(vShape.w);
+    return vec4(encoded.mul(weighted), clamp(weighted.mul(cover), 0.0, 1.0));
+  })();
+
+  return material;
+}

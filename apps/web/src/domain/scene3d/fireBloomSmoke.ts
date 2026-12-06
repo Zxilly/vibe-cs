@@ -1,101 +1,166 @@
-import { Box3, type Data3DTexture, type Frustum, Vector3, Vector4 } from 'three';
+import { Box3, Data3DTexture, LinearFilter, RGBAFormat, UnsignedByteType, Vector3, Vector4, type Frustum } from 'three';
+import {
+  Break,
+  Fn,
+  If,
+  Loop,
+  abs,
+  cameraPosition,
+  ceil,
+  exp2,
+  float,
+  int,
+  length,
+  max,
+  min,
+  mix,
+  smoothstep,
+  step,
+  texture3D,
+  uniform,
+  uniformArray,
+  vec3,
+} from 'three/tsl';
+import type { Node } from 'three/webgpu';
 
 import { SMOKE_OPTICAL_GAIN } from './smokeField';
 import { SMOKE_CELL, SMOKE_EDGE } from './smokeGrid';
 import type { SmokeVolume } from './smokeVolume';
 
-// Four other samplers hold the native sprite sheets and opaque scene depth.
-// Stay inside WebGL2's guaranteed sixteen fragment texture units.
 const MAX_SMOKE = 8;
-const span = SMOKE_CELL * SMOKE_EDGE;
+const SPAN = SMOKE_CELL * SMOKE_EDGE;
+const STEP_SIZE = SMOKE_CELL / 2;
+const MAX_STEPS = Math.ceil(Math.sqrt(3) * SPAN / STEP_SIZE) + 2;
+
+function createEmptyVolume(): Data3DTexture {
+  const tex = new Data3DTexture(new Uint8Array(4), 1, 1, 1);
+  tex.format = RGBAFormat;
+  tex.type = UnsignedByteType;
+  tex.minFilter = tex.magFilter = LinearFilter;
+  tex.needsUpdate = true;
+  return tex;
+}
 
 /** The bloom-only target excludes transparent scene objects. Sample the same changing
  * voxel textures as the visible smoke, including the holes cut by HE explosions. */
 export class FireBloomSmoke {
+  private readonly emptyVolume = createEmptyVolume();
+  private readonly fieldMixArray = Array<number>(MAX_SMOKE).fill(0);
+  private readonly originArray = Array.from({ length: MAX_SMOKE }, () => new Vector4());
+  private readonly minArray = Array.from({ length: MAX_SMOKE }, () => new Vector3());
+  private readonly maxArray = Array.from({ length: MAX_SMOKE }, () => new Vector3());
+
   readonly uniforms = {
-    bloomSmokeCount: { value: 0 },
-    bloomSmokeGrid: { value: Array<Data3DTexture | null>(MAX_SMOKE).fill(null) },
-    bloomSmokeFieldMix: { value: new Float32Array(MAX_SMOKE) },
-    bloomSmokeOrigin: { value: Array.from({ length: MAX_SMOKE }, () => new Vector4()) },
-    bloomSmokeMin: { value: Array.from({ length: MAX_SMOKE }, () => new Vector3()) },
-    bloomSmokeMax: { value: Array.from({ length: MAX_SMOKE }, () => new Vector3()) },
+    bloomSmokeCount: uniform(0),
+    bloomSmokeGrid: Array.from({ length: MAX_SMOKE }, () => texture3D(this.emptyVolume)),
+    bloomSmokeFieldMix: uniformArray(this.fieldMixArray, 'float'),
+    bloomSmokeOrigin: uniformArray(this.originArray),
+    bloomSmokeMin: uniformArray(this.minArray),
+    bloomSmokeMax: uniformArray(this.maxArray),
   };
+
   private readonly bounds = new Box3();
 
   /** Use conservative bounds for smoke events that carry no density recording.
    * If all samplers are occupied, skip this pass instead of leaking through smoke. */
   prepare(volumes: Iterable<SmokeVolume>, puffBounds: Iterable<Box3>, view: Frustum): boolean {
-    const { bloomSmokeCount, bloomSmokeGrid, bloomSmokeOrigin, bloomSmokeMin, bloomSmokeMax } = this.uniforms;
+    const { bloomSmokeCount, bloomSmokeGrid } = this.uniforms;
     let count = 0;
-    bloomSmokeGrid.value.fill(null);
+    for (const node of bloomSmokeGrid) node.value = this.emptyVolume;
     for (const volume of volumes) {
       if (!volume.object.visible || !view.intersectsBox(volume.depthBounds(this.bounds))) continue;
       if (count === MAX_SMOKE) return false;
-      bloomSmokeGrid.value[count] = volume.densityTexture;
-      this.uniforms.bloomSmokeFieldMix.value[count] = volume.fieldMix;
-      bloomSmokeOrigin.value[count]!.fromArray(volume.object.matrixWorld.elements, 12);
-      bloomSmokeOrigin.value[count]!.w = volume.opacity;
-      bloomSmokeMin.value[count]!.copy(this.bounds.min);
-      bloomSmokeMax.value[count]!.copy(this.bounds.max);
+      bloomSmokeGrid[count]!.value = volume.densityTexture;
+      this.fieldMixArray[count] = volume.fieldMix;
+      this.originArray[count]!.fromArray(volume.object.matrixWorld.elements, 12);
+      this.originArray[count]!.w = volume.opacity;
+      this.minArray[count]!.copy(this.bounds.min);
+      this.maxArray[count]!.copy(this.bounds.max);
       count++;
     }
     for (const bounds of puffBounds) {
       if (!view.intersectsBox(bounds)) continue;
       if (count === MAX_SMOKE) return false;
-      bloomSmokeOrigin.value[count]!.w = -1;
-      bloomSmokeMin.value[count]!.copy(bounds.min);
-      bloomSmokeMax.value[count]!.copy(bounds.max);
+      this.originArray[count]!.w = -1;
+      this.minArray[count]!.copy(bounds.min);
+      this.maxArray[count]!.copy(bounds.max);
       count++;
     }
     bloomSmokeCount.value = count;
     return true;
   }
-}
 
-export const FIRE_BLOOM_SMOKE = `
-precision highp sampler3D;
-uniform int bloomSmokeCount;
-uniform sampler3D bloomSmokeGrid[${MAX_SMOKE}];
-uniform float bloomSmokeFieldMix[${MAX_SMOKE}];
-uniform vec4 bloomSmokeOrigin[${MAX_SMOKE}];
-uniform vec3 bloomSmokeMin[${MAX_SMOKE}];
-uniform vec3 bloomSmokeMax[${MAX_SMOKE}];
-varying vec3 vBloomPosition;
-
-float fireTransmission(sampler3D grid, float phase, vec4 origin, vec3 lo, vec3 hi, vec3 ray, vec3 inverse, float reach) {
-  vec3 a = (lo - cameraPosition) * inverse;
-  vec3 b = (hi - cameraPosition) * inverse;
-  vec3 enter = min(a, b), leave = max(a, b);
-  float first = max(0., max(enter.x, max(enter.y, enter.z)));
-  float last = min(reach, min(leave.x, min(leave.y, leave.z)));
-  if (last <= first) return 1.;
-  if (origin.w < 0.) return 0.;
-  float steps = ceil((last - first) / ${(SMOKE_CELL / 2).toFixed(1)});
-  float stepLength = (last - first) / steps;
-  float opticalDepth = 0.;
-  for (int i = 0; i < ${Math.ceil(Math.sqrt(3) * span / (SMOKE_CELL / 2)) + 2}; i++) {
-    if (float(i) >= steps) break;
-    vec3 p = cameraPosition - origin.xyz + (first + (float(i) + 0.5) * stepLength) * ray;
-    vec4 history = texture(grid, vec3(p.x, -p.z, p.y) / ${span.toFixed(1)} + 0.5);
-    float core = mix(history.b, history.a, phase), expanded = mix(history.r, history.g, phase);
-    float contact = smoothstep(10., 40., last - first - (float(i) + 0.5) * stepLength);
-    float density = min(1., mix(core, max(core, expanded), contact) * ${SMOKE_OPTICAL_GAIN.toFixed(2)});
-    opticalDepth += density * stepLength * 0.22 * origin.w * origin.w;
-    if (opticalDepth >= 8.) return 0.;
+  dispose(): void {
+    for (const node of this.uniforms.bloomSmokeGrid) node.value = this.emptyVolume;
+    this.emptyVolume.dispose();
   }
-  return exp2(-opticalDepth);
 }
 
-float fireBloomTransmission() {
-  if (bloomSmokeCount == 0) return 1.;
-  vec3 offset = vBloomPosition - cameraPosition;
-  float reach = length(offset);
-  vec3 ray = offset / max(reach, 1e-6);
-  vec3 inverse = mix(vec3(-1.), vec3(1.), step(vec3(0.), ray)) / max(abs(ray), vec3(1e-8));
-  float pass = 1.;
-  // WebGL requires literal sampler-array indices.
-  ${Array.from({ length: MAX_SMOKE }, (_, i) =>
-    `if (bloomSmokeCount > ${i} && pass > 0.) pass *= fireTransmission(bloomSmokeGrid[${i}], bloomSmokeFieldMix[${i}], bloomSmokeOrigin[${i}], bloomSmokeMin[${i}], bloomSmokeMax[${i}], ray, inverse, reach);`).join('\n  ')}
-  return pass;
+export type FireBloomSmokeUniforms = FireBloomSmoke['uniforms'];
+
+/**
+ * Computes volumetric smoke transmittance between the camera and a world-space
+ * fire/HE bloom fragment so isolated bloom never leaks through smoke clouds.
+ */
+export function tslFireBloomTransmission(
+  worldPosNode: Node<'vec3'>,
+  uniforms: FireBloomSmokeUniforms,
+): Node<'float'> {
+  return Fn(() => {
+    const pass = float(1.0).toVar();
+    If(uniforms.bloomSmokeCount.greaterThan(int(0)), () => {
+      const offset = worldPosNode.sub(cameraPosition);
+      const reach = length(offset);
+      const ray = offset.div(max(reach, float(1e-6)));
+      const inverse = mix(vec3(-1.0), vec3(1.0), step(vec3(0.0), ray)).div(max(abs(ray), vec3(1e-8)));
+
+      for (let slot = 0; slot < MAX_SMOKE; slot++) {
+        If(uniforms.bloomSmokeCount.greaterThan(int(slot)).and(pass.greaterThan(0.0)), () => {
+          const lo = uniforms.bloomSmokeMin.element(int(slot));
+          const hi = uniforms.bloomSmokeMax.element(int(slot));
+          const origin = uniforms.bloomSmokeOrigin.element(int(slot));
+          const phase = uniforms.bloomSmokeFieldMix.element(int(slot));
+          const a = lo.sub(cameraPosition).mul(inverse);
+          const b = hi.sub(cameraPosition).mul(inverse);
+          const enter = min(a, b);
+          const leave = max(a, b);
+          const first = max(float(0.0), max(enter.x, max(enter.y, enter.z)));
+          const last = min(reach, min(leave.x, min(leave.y, leave.z)));
+          If(last.greaterThan(first), () => {
+            If(origin.w.lessThan(0.0), () => {
+              pass.assign(0.0);
+            }).Else(() => {
+              const steps = ceil(last.sub(first).div(STEP_SIZE));
+              const stepLength = last.sub(first).div(steps);
+              const opticalDepth = float(0.0).toVar();
+              const blocked = float(0.0).equal(1.0).toVar();
+              Loop({ start: int(0), end: int(MAX_STEPS), type: 'int', condition: '<' }, ({ i }) => {
+                const fi = i.toFloat();
+                If(fi.greaterThanEqual(steps), () => { Break(); });
+                const dist = first.add(fi.add(0.5).mul(stepLength));
+                const p = cameraPosition.sub(origin.xyz).add(ray.mul(dist));
+                const uvw = vec3(p.x, p.z.negate(), p.y).div(SPAN).add(0.5);
+                const history = uniforms.bloomSmokeGrid[slot]!.sample(uvw).level(0);
+                const core = mix(history.z, history.w, phase);
+                const expanded = mix(history.x, history.y, phase);
+                const contact = smoothstep(10.0, 40.0, last.sub(first).sub(fi.add(0.5).mul(stepLength)));
+                const density = min(float(1.0), mix(core, max(core, expanded), contact).mul(SMOKE_OPTICAL_GAIN));
+                opticalDepth.addAssign(density.mul(stepLength).mul(0.22).mul(origin.w).mul(origin.w));
+                If(opticalDepth.greaterThanEqual(8.0), () => {
+                  blocked.assign(true);
+                  Break();
+                });
+              });
+              If(blocked, () => {
+                pass.assign(0.0);
+              }).Else(() => {
+                pass.mulAssign(exp2(opticalDepth.negate()));
+              });
+            });
+          });
+        });
+      }
+    });
+    return pass;
+  })();
 }
-`;

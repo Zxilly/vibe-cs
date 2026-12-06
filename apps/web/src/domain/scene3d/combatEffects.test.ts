@@ -1,11 +1,25 @@
-import { type InstancedBufferGeometry, type InstancedMesh, Matrix4, type Mesh, type RawShaderMaterial, Texture, Vector3, type BufferGeometry, type CompressedTexture, type Group } from 'three';
+import {
+  BoxGeometry,
+  type BufferGeometry,
+  type CompressedTexture,
+  type Group,
+  type InstancedBufferGeometry,
+  type InstancedMesh,
+  Matrix4,
+  Mesh,
+  PerspectiveCamera,
+  Texture,
+  Vector3,
+} from 'three';
+import { Fn, normalWorld, positionWorld, vec4 } from 'three/tsl';
+import { MeshBasicNodeMaterial, type NodeMaterial, WGSLNodeBuilder, WebGPURenderer } from 'three/webgpu';
 import { expect, it, vi } from 'vitest';
 
 import { nativeSpriteFixture } from '../../data/utilitySprites.fixture';
 import { decodeMapScene } from '../../data/mapSceneBinary';
 import { mockMapScene } from '../../dev/mockMapScene';
 import {
-  CombatEffectsRenderer, combatShotHasTracer, replayCombatEvents, sampleCombatCasing,
+  CombatEffectsRenderer, combatShotHasTracer, replayCombatEvents, sampleCombatCasing, tslEvaluateDynamicPointLights,
   type CombatAttachmentPose, type CombatBulletTrace, type CombatFrame, type CombatImpact, type CombatPerspective,
   type CombatShot, type CombatSurface,
 } from './combatEffects';
@@ -131,8 +145,9 @@ it('uses authored frame crops and advances the shared muzzle sheet by replay sho
   combat.setEvents([shot]);
   const { additive } = batches(combat.world);
   const pov = batches(combat.viewmodel);
-  const bloom = combat.worldBloom.children[0] as Mesh<InstancedBufferGeometry, RawShaderMaterial>;
-  const textures = bloom.material.uniforms['spriteMaps']!.value as CompressedTexture[];
+  const bloom = combat.worldBloom.children[0] as Mesh<InstancedBufferGeometry, NodeMaterial>;
+  expect(bloom.material.isNodeMaterial).toBe(true);
+  const textures = combat.spriteTextures as readonly CompressedTexture[];
   expect(textures[2]!.mipmaps[0]).toBe(sheet.texture.mips[0]);
   expect(textures.at(-1)!.mipmaps[0]).toBe(bundle.heFlare.mips[0]);
   combat.update(frame);
@@ -459,10 +474,10 @@ it('caps submission and lets the additive bloom group share depth-aware pooled b
   const depth = new Texture();
   const smoke = new Texture();
   combat.setOcclusion('world', { opaqueDepth: depth, smoke });
-  const bloom = combat.worldBloom.children[0] as Mesh<InstancedBufferGeometry, RawShaderMaterial>;
+  const bloom = combat.worldBloom.children[0] as Mesh<InstancedBufferGeometry, NodeMaterial>;
   expect(bloom.geometry).toBe(world.additive);
-  expect(bloom.material.uniforms['opaqueDepth']!.value).toBe(depth);
-  expect(bloom.material.uniforms['smoke']!.value).toBe(smoke);
+  expect(bloom.material.isNodeMaterial).toBe(true);
+  expect(combat.getOcclusion('world')).toEqual({ opaqueDepth: depth, smoke });
   const resolve = vi.fn(attachments);
   combat.setEvents(Array.from({ length: 1200 }, (_, id) => ({ ...shot, id })));
   combat.update({ ...frame, currentTick: 66.8, resolveAttachments: resolve });
@@ -475,4 +490,52 @@ it('caps submission and lets the additive bloom group share depth-aware pooled b
   bloom.material.addEventListener('dispose', disposed);
   combat.dispose();
   expect(disposed).toHaveBeenCalledTimes(2);
+});
+
+it('compiles combat billboards, brass casings, and tslEvaluateDynamicPointLights via WGSLNodeBuilder', () => {
+  const combat = new CombatEffectsRenderer();
+  const canvas = { width: 1, height: 1, style: {} } as unknown as HTMLCanvasElement;
+  const renderer = new WebGPURenderer({ canvas });
+  const internal = renderer as unknown as {
+    backend: { renderer: WebGPURenderer; device: { limits: { maxUniformBufferBindingSize: number; maxStorageBufferBindingSize: number } } };
+    hasFeature(name: string): boolean;
+  };
+  internal.backend.renderer = renderer;
+  internal.backend.device = {
+    limits: { maxUniformBufferBindingSize: 65536, maxStorageBufferBindingSize: 134217728 },
+  };
+  internal.hasFeature = () => false;
+  const camera = new PerspectiveCamera();
+
+  for (const child of combat.world.children) {
+    const builder = new WGSLNodeBuilder(child, renderer) as unknown as {
+      camera: PerspectiveCamera;
+      build(): void;
+      vertexShader: string;
+      fragmentShader: string;
+    };
+    builder.camera = camera;
+    builder.build();
+    expect(builder.vertexShader).toContain('@vertex');
+    expect(builder.fragmentShader).toContain('@fragment');
+  }
+
+  const lightMat = new MeshBasicNodeMaterial();
+  lightMat.fragmentNode = Fn(() => {
+    const lit = tslEvaluateDynamicPointLights(positionWorld, normalWorld, combat.pointLights);
+    return vec4(lit, 1.0);
+  })();
+  const lightMesh = new Mesh(new BoxGeometry(1, 1, 1), lightMat);
+  const lightBuilder = new WGSLNodeBuilder(lightMesh, renderer) as unknown as {
+    camera: PerspectiveCamera;
+    build(): void;
+    fragmentShader: string;
+  };
+  lightBuilder.camera = camera;
+  lightBuilder.build();
+  expect(lightBuilder.fragmentShader).toContain('0.002');
+
+  lightMesh.geometry.dispose();
+  lightMat.dispose();
+  combat.dispose();
 });

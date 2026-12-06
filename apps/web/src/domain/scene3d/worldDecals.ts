@@ -1,20 +1,65 @@
 import {
-  BackSide, Box3, BoxGeometry, BufferGeometry, CustomBlending, DstColorFactor, DynamicDrawUsage, Float32BufferAttribute, Group,
-  InstancedBufferAttribute, InstancedMesh, Matrix4, Mesh, OneFactor, PlaneGeometry, Ray, ShaderMaterial,
-  SrcColorFactor, Vector3, ZeroFactor, type Plane, type Texture,
+  BackSide, Box3, BoxGeometry, BufferGeometry, CustomBlending, Data3DTexture, DataTexture, DstColorFactor,
+  DynamicDrawUsage, Float32BufferAttribute, FloatType, Group, InstancedBufferAttribute, InstancedMesh, LinearFilter,
+  Matrix4, Mesh, NearestFilter, OneFactor, PlaneGeometry, Ray, RedFormat, RGBAFormat, SrcColorFactor,
+  UnsignedByteType, Vector3, Vector4, ZeroFactor, type Plane, type Texture,
 } from 'three';
+import {
+  Break,
+  Discard,
+  Fn,
+  If,
+  Loop,
+  abs,
+  attribute,
+  cameraPosition,
+  clamp,
+  cross,
+  dot,
+  float,
+  floor,
+  int,
+  ivec2,
+  length,
+  mat3,
+  max,
+  min,
+  mix,
+  modelWorldMatrix,
+  normalize,
+  positionWorld,
+  pow,
+  screenUV,
+  select,
+  smoothstep,
+  sqrt,
+  texture,
+  texture3D,
+  textureLoad,
+  textureSize,
+  uniform,
+  uv,
+  varying,
+  vec2,
+  vec3,
+  vec4,
+  type TextureNode,
+  type UniformNode,
+} from 'three/tsl';
+import { NodeMaterial, type Node } from 'three/webgpu';
 
 import type { MapBatch, MapMaterial, MapScene } from '../../data/mapSceneBinary';
 import type { NativeUtilitySpriteBundle } from '../../data/utilitySprites';
 import type { ReplayBulletTrace, ReplayDeathEvent, ReplayFrameRecord, ReplayHurtEvent, ReplayPlayerRecord } from '../../shared/desktop/dto';
 import { frameIndexAtTick, type ReplaySlice } from '../map/replayModel';
 import { mapBatchBounds } from './mapBatchBounds';
-import { mapActorProbeUniforms } from './mapActorProbes';
-import { effectLighting, EFFECT_PROBE_GLSL } from './mapAmbientEffects';
+import type { MapActorProbeUniforms } from './mapActorProbes';
+import { effectLighting } from './mapAmbientEffects';
 import { createTexture } from './mapSceneTextures';
 import { solvePovEyeHeight } from './povOptics';
 import type { Point3 } from './sceneMath';
-import { clamp01, seedOf, smoothstep, TAU } from './utilityParticles';
+import { tslClipPlaneDiscard, tslLinearToSrgb, tslOctahedralNormal } from './tslCommon';
+import { clamp01, seedOf, smoothstep as cpuSmoothstep, TAU } from './utilityParticles';
 
 export interface WorldSurfaceContact {
   readonly position: Point3;
@@ -219,188 +264,470 @@ const SCORCH_CAPACITY = 64;
 const BURN_CAPACITY = 384;
 const SCORCH = 0, BURN = 1, CONCRETE = 2, WOOD = 3, METAL = 4;
 const DECAL_TEXTURES = ['heScorch', 'molotovScorch', 'concreteDecal', 'woodDecal', 'metalDecal', 'bloodDecal'] as const;
+type DecalTextureKey = typeof DECAL_TEXTURES[number];
 const BULLET_MATERIALS = { concrete: CONCRETE, wood: WOOD, metal: METAL } as const;
 const NORMAL_OFFSET = 0.14;
+const BULLET_POM_STEPS = 6;
+const BULLET_POM_HALF_TEXEL = 0.5 / 256.0;
+const BLOOD_TILE_HALF_TEXEL = 0.5 / 512.0;
 
 export const projectedScorchByScene = new WeakMap<object, InstancedMesh>();
 
-const DECAL_VERTEX = /* glsl */ `
-  attribute vec2 decalStyle;
-  varying vec2 decalUv;
-  varying vec2 style;
-  #ifdef BLOOD_MARKS
-  attribute float bloodBirth;
-  attribute vec4 bloodProjection;
-  attribute vec3 bloodNormal;
-  attribute vec3 bloodTangent;
-  varying float birth;
-  varying vec4 projection;
-  varying vec3 projectorNormal;
-  varying vec3 projectorTangent;
-  varying vec3 receiver;
-  #endif
-  #ifdef PROJECTED_SCORCH
-  varying vec4 projected;
-  varying mat4 projector;
-  #endif
-  #include <clipping_planes_pars_vertex>
-  void main() {
-    decalUv = uv;
-    style = decalStyle;
-    vec4 localPosition = vec4(position, 1.0);
-    #ifdef USE_INSTANCING
-      localPosition = instanceMatrix * localPosition;
-    #endif
-    vec4 mvPosition = modelViewMatrix * localPosition;
-    gl_Position = projectionMatrix * mvPosition;
-    #ifdef BLOOD_MARKS
-    birth = bloodBirth;
-    projection = bloodProjection;
-    projectorNormal = bloodNormal;
-    projectorTangent = bloodTangent;
-    receiver = (modelMatrix * localPosition).xyz;
-    #endif
-    #ifdef PROJECTED_SCORCH
-    projected = gl_Position;
-    projector = modelMatrix * instanceMatrix;
-    #endif
-    #include <clipping_planes_vertex>
-  }
-`;
+interface DecalPlaceholders {
+  readonly sprite: DataTexture;
+  readonly depth: DataTexture;
+  readonly floatRGBA: DataTexture;
+  readonly volumeRGBA: Data3DTexture;
+  readonly volumeRed: Data3DTexture;
+}
 
-const DECAL_FRAGMENT = /* glsl */ `
-  uniform bool hasDecals;
-  ${DECAL_TEXTURES.map((key) => `uniform sampler2D ${key};`).join('\n  ')}
-  varying vec2 decalUv;
-  varying vec2 style;
-  #ifdef BLOOD_MARKS
-  uniform float decalTime;
-  uniform vec3 sunDirection;
-  uniform vec3 sunColor;
-  uniform sampler2D bloodNormalAtlas;
-  uniform bool hasBloodNormal;
-  varying float birth;
-  varying vec4 projection;
-  varying vec3 projectorNormal;
-  varying vec3 projectorTangent;
-  varying vec3 receiver;
-  ${EFFECT_PROBE_GLSL}
-  vec2 bloodTileUv(vec2 uv, float tile) {
-    // Clamp at the center of the boundary texel to isolate both VTEX mips.
-    const float halfTexel = 0.5 / 512.0;
-    vec2 p = clamp(uv, vec2(halfTexel), vec2(1.0 - halfTexel));
-    return vec2((p.x + tile) * 0.5, p.y);
-  }
-  #endif
-  #ifdef PROJECTED_SCORCH
-  uniform highp sampler2D projectionDepth;
-  uniform bool hasProjectionDepth;
-  uniform mat4 inverseViewProjection;
-  varying vec4 projected;
-  varying mat4 projector;
+function createDecalPlaceholders(): DecalPlaceholders {
+  const sprite = new DataTexture(new Uint8Array([128, 128, 128, 0]), 1, 1, RGBAFormat, UnsignedByteType);
+  sprite.minFilter = sprite.magFilter = LinearFilter;
+  sprite.needsUpdate = true;
 
-  vec3 reconstructReceiver(vec2 uv) {
-    float depth = texture2D(projectionDepth, uv).r;
-    vec4 world = inverseViewProjection * vec4(uv * 2.0 - 1.0, depth * 2.0 - 1.0, 1.0);
-    return world.xyz / world.w;
-  }
-  #endif
-  #include <clipping_planes_pars_fragment>
-  void main() {
-    #include <clipping_planes_fragment>
-    if (!hasDecals) discard;
-    vec2 uv = vec2(decalUv.x, 1.0 - decalUv.y);
-    #ifdef PROJECTED_SCORCH
-      if (!hasProjectionDepth) discard;
-      vec2 screen = projected.xy / projected.w * 0.5 + 0.5;
-      vec3 receiver = reconstructReceiver(screen);
-      vec3 px = projector[0].xyz, py = projector[1].xyz, pz = projector[2].xyz;
-      vec3 delta = receiver - projector[3].xyz;
-      vec3 local = vec3(dot(delta, px) / dot(px, px), -dot(delta, py) / dot(py, py),
-        dot(delta, pz) / dot(pz, pz)) + 0.5;
-      if (any(lessThan(local, vec3(0.0))) || any(greaterThan(local, vec3(1.0)))) discard;
+  const depth = new DataTexture(new Float32Array([1]), 1, 1, RedFormat, FloatType);
+  depth.minFilter = depth.magFilter = NearestFilter;
+  depth.needsUpdate = true;
 
-      // 44-0 chooses the smaller height difference on each screen axis.
-      vec2 stepUv = 1.0 / vec2(textureSize(projectionDepth, 0));
-      vec3 left = receiver - reconstructReceiver(screen - vec2(stepUv.x, 0.0));
-      vec3 right = reconstructReceiver(screen + vec2(stepUv.x, 0.0)) - receiver;
-      vec3 down = receiver - reconstructReceiver(screen - vec2(0.0, stepUv.y));
-      vec3 up = reconstructReceiver(screen + vec2(0.0, stepUv.y)) - receiver;
-      vec3 dx = abs(left.y) < abs(right.y) ? left : right;
-      vec3 dy = abs(down.y) < abs(up.y) ? down : up;
-      const float cutoffBias = cos(radians(60.0));
-      const float cutoffScale = 1.0 / (cos(radians(55.0)) - cutoffBias);
-      float gain = (dot(normalize(cross(dx, dy)), normalize(pz)) - cutoffBias) * cutoffScale;
-      vec4 texel = texture2D(molotovScorch, local.xy);
-      float alpha = style.x * texel.a * min(gain, 1.0);
-      if (alpha < 1.0 / 255.0) discard;
-      gl_FragColor = vec4(mix(vec3(0.5), texel.rgb, alpha), 1.0);
-    #elif defined(BLOOD_MARKS)
-      float age = max(0.0, decalTime - birth);
-      vec3 local = vec3(uv, projection.z);
-      if (projection.w < 0.0) local.x = 1.0 - local.x;
-      vec4 ink = texture2D(bloodDecal, hasBloodNormal ? bloodTileUv(uv, 0.0) : uv);
-      float facing = dot(normalize(projectorNormal), cameraPosition - receiver) / 10.0;
-      if (facing < 0.0) discard;
-      float alpha = ink.a * min(facing, 1.0);
-      if (alpha < 1.0 / 255.0) discard;
-      bool aging = age < 10.0 || style.x < 0.98;
-      float weight = clamp(ink.r * alpha, 0.0, 1.0) * (1.0 - length(local - 0.5));
-      float shift = weight * (aging ? clamp(sqrt(0.1 * age), 0.0, 1.0) - 0.5 : 1.0) * -60.0;
-      vec3 agedLocal = (local + vec3(projection.xy, 0.0) * shift - 0.5) * (1.0 + 0.02 * shift) + 0.5;
-      vec2 normalUv = agedLocal.xy;
-      if (projection.w < 0.0) normalUv.x = 1.0 - normalUv.x;
-      vec3 authoredNormal = hasBloodNormal ? texture2D(bloodNormalAtlas, bloodTileUv(normalUv, 1.0)).rgb
-        : vec3(128.0 / 255.0, 128.0 / 255.0, 0.15);
-      float coverage = pow(clamp((alpha - 0.86) * 6.25, 0.0, 1.0), 2.0);
-      float dried = 1.0;
-      if (aging) {
-        float spread = clamp(age * (25.0 / 3.0) + (pow(alpha, 0.2) - 1.0) * 24.0
-          - length(vec2(0.5) - agedLocal.xy) * 2.0, 0.0, 1.0);
-        dried = smoothstep(0.0, 1.0, clamp((age - 2.0) * 0.125 - alpha + 1.0, 0.0, 1.0))
-          * (1.0 + (1.0 - style.x) * 0.2);
-        float wet = mix(clamp((alpha - 1.0 + spread) / (spread + 0.01), 0.0, 1.0), alpha, spread);
-        coverage = pow(clamp((wet - clamp(dried * 0.86, 0.0, 1.0))
-          / (1.01 - clamp(dried * 0.85, 0.0, 1.0)), 0.0, 1.0), 2.0);
-      }
-      vec3 normalTS = sourceOctahedralNormal(authoredNormal.rg);
-      vec3 projectorZ = normalize(projectorNormal);
-      vec3 projectorX = normalize(projectorTangent);
-      vec3 projectorY = normalize(cross(projectorZ, projectorX));
-      vec3 mappedNormal = mat3(projectorX, projectorY, projectorZ) * normalTS;
-      vec3 n = mix(projectorZ, mappedNormal, clamp((coverage - 0.75) * 4.0, 0.0, 1.0));
-      float roughness = mix(authoredNormal.b, 0.6, dried);
-      vec4 probe = evaluateDirectionalActorProbe(receiver, n);
-      float nl = max(dot(n, sunDirection), 0.0);
-      vec3 direct = sunColor * (nl * probe.a);
-      vec3 specular = vec3(0.0);
-      if (nl > 0.0) {
-        vec3 h = normalize(sunDirection + normalize(cameraPosition - receiver - mappedNormal));
-        float nh = dot(n, h);
-        float lh = max(0.0, dot(sunDirection, h));
-        float r2 = roughness * roughness, r4 = r2 * r2;
-        float d = nh * nh * (r4 - 1.0) + 1.0;
-        specular = direct * (0.04 * 0.2 * r4 / max(1e-6, d * d * lh * lh * (roughness * 4.0 + 2.0)));
-      }
-      gl_FragColor = vec4(ink.rgb * (probe.rgb + direct + vec3(0.1)) + specular, coverage);
-      #include <colorspace_fragment>
-    #else
-      float tile = floor(style.y + 0.5);
-      bool modulated = tile == ${CONCRETE}.0 || tile == ${WOOD}.0;
-      vec4 ink = vec4(0.0);
-      ${DECAL_TEXTURES.filter(key => key !== 'bloodDecal').map((key, i) => `if (tile == ${i}.0) ink = texture2D(${key}, uv);`).join('\n      ')}
-      #ifdef MODULATED_BULLET_MARKS
-        if (!modulated) discard;
-        // The concrete and wood csgo_decalmodulate materials author neutral gray at byte 128.
-        gl_FragColor = vec4(mix(vec3(1.0), ink.rgb * (255.0 / 128.0), style.x), 1.0);
-      #else
-        if (modulated) discard;
-        gl_FragColor = vec4(ink.rgb, ink.a * style.x);
-        #include <colorspace_fragment>
-      #endif
-    #endif
+  const floatRGBA = new DataTexture(new Float32Array(24), 6, 1, RGBAFormat, FloatType);
+  floatRGBA.minFilter = floatRGBA.magFilter = NearestFilter;
+  floatRGBA.needsUpdate = true;
+
+  const volumeRGBA = new Data3DTexture(new Uint8Array([128, 128, 128, 255]), 1, 1, 1);
+  volumeRGBA.format = RGBAFormat;
+  volumeRGBA.type = UnsignedByteType;
+  volumeRGBA.minFilter = volumeRGBA.magFilter = LinearFilter;
+  volumeRGBA.needsUpdate = true;
+
+  const volumeRed = new Data3DTexture(new Uint8Array([255]), 1, 1, 1);
+  volumeRed.format = RedFormat;
+  volumeRed.type = UnsignedByteType;
+  volumeRed.minFilter = volumeRed.magFilter = LinearFilter;
+  volumeRed.needsUpdate = true;
+
+  return { sprite, depth, floatRGBA, volumeRGBA, volumeRed };
+}
+
+function disposeDecalPlaceholders(p: DecalPlaceholders): void {
+  p.sprite.dispose();
+  p.depth.dispose();
+  p.floatRGBA.dispose();
+  p.volumeRGBA.dispose();
+  p.volumeRed.dispose();
+}
+
+interface DecalSharedUniforms {
+  readonly hasDecals: UniformNode<number>;
+  readonly clipPlane: UniformNode<Vector4>;
+  readonly decalPomStrength: UniformNode<number>;
+  readonly textures: Record<DecalTextureKey, TextureNode>;
+}
+
+interface BloodDecalUniforms {
+  readonly decalTime: UniformNode<number>;
+  readonly sunDirection: UniformNode<Vector3>;
+  readonly sunColor: UniformNode<Vector3>;
+  readonly bloodNormalAtlas: TextureNode;
+  readonly hasBloodNormal: UniformNode<number>;
+  readonly actorProbes: ReturnType<typeof texture3D>;
+  readonly probeOrigin: UniformNode<Vector3>;
+  readonly probeInvSize: UniformNode<Vector3>;
+  readonly probeHalfTexel: UniformNode<Vector3>;
+  readonly hasActorProbes: UniformNode<number>;
+  readonly actorProbeCube: ReturnType<typeof texture3D>;
+  readonly actorProbeSun: ReturnType<typeof texture3D>;
+  readonly actorProbeBoxes: TextureNode;
+  readonly actorProbeFaceSize: UniformNode<Vector3>;
+  readonly actorProbeBoxCount: UniformNode<number>;
+}
+
+interface ProjectedScorchUniforms {
+  readonly projectionDepth: TextureNode;
+  readonly hasProjectionDepth: UniformNode<number>;
+  readonly inverseViewProjection: UniformNode<Matrix4>;
+}
+
+function syncBloodProbeUniforms(target: BloodDecalUniforms, source: MapActorProbeUniforms, placeholders: DecalPlaceholders): void {
+  target.actorProbes.value = source.actorProbes.value ?? placeholders.volumeRGBA;
+  target.probeOrigin.value.copy(source.probeOrigin.value);
+  target.probeInvSize.value.copy(source.probeInvSize.value);
+  target.probeHalfTexel.value.copy(source.probeHalfTexel.value);
+  target.hasActorProbes.value = source.hasActorProbes.value && source.actorProbes.value !== null ? 1 : 0;
+  target.actorProbeCube.value = source.actorProbeCube.value ?? placeholders.volumeRGBA;
+  target.actorProbeSun.value = source.actorProbeSun.value ?? placeholders.volumeRed;
+  target.actorProbeBoxes.value = source.actorProbeBoxes.value ?? placeholders.floatRGBA;
+  target.actorProbeFaceSize.value.copy(source.actorProbeFaceSize.value);
+  target.actorProbeBoxCount.value = source.actorProbeCube.value !== null ? source.actorProbeBoxCount.value : 0;
+}
+
+function evaluateBloodDirectionalProbe(
+  worldPos: Node<'vec3'>,
+  worldNormal: Node<'vec3'>,
+  u: BloodDecalUniforms,
+): Node<'vec4'> {
+  const lighting = vec4(0.5, 0.5, 0.5, 1.0).toVar();
+  If(u.actorProbeBoxCount.greaterThan(int(0)), () => {
+    const p = vec4(worldPos.x, worldPos.z.negate(), worldPos.y, 1.0);
+    const selected = int(0).toVar();
+    const bestUv = vec3(0.0).toVar();
+    const nearest = float(1e30).toVar();
+    Loop({ start: int(0), end: u.actorProbeBoxCount, type: 'int', condition: '<' }, ({ i }) => {
+      const b0 = textureLoad(u.actorProbeBoxes, ivec2(int(0), i), int(0));
+      const b1 = textureLoad(u.actorProbeBoxes, ivec2(int(1), i), int(0));
+      const b2 = textureLoad(u.actorProbeBoxes, ivec2(int(2), i), int(0));
+      const q = vec3(dot(p, b0), dot(p, b1), dot(p, b2));
+      const outside = q.sub(clamp(q, 0.0, 1.0));
+      const isInside = outside.x.equal(0.0).and(outside.y.equal(0.0)).and(outside.z.equal(0.0));
+      If(isInside, () => {
+        selected.assign(i);
+        bestUv.assign(q);
+        Break();
+      });
+      const b3 = textureLoad(u.actorProbeBoxes, ivec2(int(3), i), int(0)).xyz;
+      const scaled = outside.mul(b3);
+      const distSq = dot(scaled, scaled);
+      If(distSq.lessThan(nearest), () => {
+        nearest.assign(distSq);
+        selected.assign(i);
+        bestUv.assign(q);
+      });
+    });
+    const size = textureLoad(u.actorProbeBoxes, ivec2(int(5), selected), int(0)).xyz;
+    const base = textureLoad(u.actorProbeBoxes, ivec2(int(4), selected), int(0)).xyz;
+    const texel = base.add(clamp(bestUv.mul(size), vec3(0.5), size.sub(0.5)));
+    const n = vec3(worldNormal.x, worldNormal.z.negate(), worldNormal.y);
+    const negX = select(n.x.lessThan(0.0), u.actorProbeFaceSize.y, float(0.0));
+    const negY = select(n.y.lessThan(0.0), u.actorProbeFaceSize.y, float(0.0));
+    const negZ = select(n.z.lessThan(0.0), u.actorProbeFaceSize.y, float(0.0));
+    const invSize = vec3(1.0).div(u.actorProbeFaceSize.mul(vec3(3.0, 2.0, 1.0)));
+    const cx = u.actorProbeCube.sample(texel.add(vec3(0.0, negX, 0.0)).mul(invSize)).level(0).rgb;
+    const cy = u.actorProbeCube.sample(texel.add(vec3(u.actorProbeFaceSize.x, negY, 0.0)).mul(invSize)).level(0).rgb;
+    const cz = u.actorProbeCube.sample(texel.add(vec3(u.actorProbeFaceSize.x.mul(2.0), negZ, 0.0)).mul(invSize)).level(0).rgb;
+    const sun = u.actorProbeSun.sample(texel.div(u.actorProbeFaceSize)).level(0).r;
+    lighting.assign(vec4(cx.mul(n.x.mul(n.x)).add(cy.mul(n.y.mul(n.y))).add(cz.mul(n.z.mul(n.z))), sun));
+  }).ElseIf(u.hasActorProbes.greaterThan(0.5), () => {
+    const source = vec3(worldPos.x, worldPos.z.negate(), worldPos.y);
+    const probe = u.actorProbes.sample(source.sub(u.probeOrigin).mul(u.probeInvSize).add(u.probeHalfTexel)).level(0);
+    lighting.assign(vec4(probe.rgb.mul(probe.rgb).mul(4.0), probe.a));
+  });
+  return lighting;
+}
+
+/**
+ * 6-step radial crater Parallax Occlusion Mapping in bullet-hole decal tangent
+ * space (`projectorX`, `projectorY`, `projectorZ` + camera view ray), with
+ * distance fade, interior self-shadowing (`0.72..1.0`), and half-texel atlas
+ * tile clamping.
+ */
+export function tslBulletCraterPom(
+  baseUv: Node<'vec2'>,
+  worldPos: Node<'vec3'>,
+  projectorX: Node<'vec3'>,
+  projectorY: Node<'vec3'>,
+  projectorZ: Node<'vec3'>,
+  pomStrength: UniformNode<number>,
+): { readonly uv: Node<'vec2'>; readonly selfShadow: Node<'float'> } {
+  const outUv = baseUv.toVar();
+  const selfShadow = float(1.0).toVar();
+
+  If(pomStrength.greaterThan(0.001), () => {
+    const viewVec = cameraPosition.sub(worldPos);
+    const viewDist = length(viewVec);
+    const distanceFade = float(1.0).sub(smoothstep(160.0, 420.0, viewDist));
+    const strength = clamp(pomStrength, 0.0, 1.0).mul(distanceFade);
+
+    If(strength.greaterThan(0.001), () => {
+      const viewDir = viewVec.div(max(viewDist, float(1e-4)));
+      const axisT = normalize(projectorX);
+      const axisB = normalize(projectorY).negate();
+      const axisN = normalize(projectorZ);
+      const viewZ = max(abs(dot(viewDir, axisN)), float(0.25));
+      const viewTangent = vec2(dot(viewDir, axisT), dot(viewDir, axisB));
+      const maxOffset = viewTangent.div(viewZ).mul(strength.mul(0.085));
+      const stepUv = maxOffset.div(float(BULLET_POM_STEPS));
+      const stepDepth = float(1.0 / BULLET_POM_STEPS);
+
+      const curUv = baseUv.toVar();
+      const prevUv = baseUv.toVar();
+      const curLayer = float(0.0).toVar();
+      const prevDiff = float(0.0).toVar();
+      const hitDepth = float(0.0).toVar();
+
+      Loop({ start: int(0), end: int(BULLET_POM_STEPS), type: 'int', condition: '<' }, () => {
+        const radial = length(curUv.sub(0.5).mul(2.0));
+        const craterDepth = float(1.0).sub(smoothstep(0.08, 0.72, radial));
+        const diff = curLayer.sub(craterDepth);
+        If(diff.greaterThanEqual(0.0), () => {
+          const denom = max(diff.sub(prevDiff), float(1e-5));
+          const weight = clamp(diff.div(denom), 0.0, 1.0);
+          outUv.assign(mix(curUv, prevUv, weight));
+          hitDepth.assign(clamp(craterDepth, 0.0, 1.0));
+          Break();
+        });
+        prevUv.assign(curUv);
+        prevDiff.assign(diff);
+        curUv.subAssign(stepUv);
+        curLayer.addAssign(stepDepth);
+        hitDepth.assign(clamp(craterDepth, 0.0, 1.0));
+      });
+
+      outUv.assign(clamp(outUv, vec2(BULLET_POM_HALF_TEXEL), vec2(1.0 - BULLET_POM_HALF_TEXEL)));
+      selfShadow.assign(mix(float(1.0), float(0.72), hitDepth.mul(strength)));
+    });
+  });
+
+  return { uv: outUv, selfShadow };
+}
+
+function applyCutawayClip(clipPlane: UniformNode<Vector4>, enableClip: boolean): void {
+  if (enableClip) {
+    tslClipPlaneDiscard(positionWorld, clipPlane);
   }
-`;
+}
+
+function createSurfaceDecalMaterial(
+  shared: DecalSharedUniforms,
+  options: { readonly modulated: boolean; readonly bulletPom: boolean; readonly clipping: boolean },
+): NodeMaterial {
+  const material = new NodeMaterial();
+  material.transparent = true;
+  material.depthWrite = false;
+  material.toneMapped = false;
+  material.polygonOffset = true;
+  material.polygonOffsetFactor = -1;
+  material.polygonOffsetUnits = -1;
+  if (options.modulated) {
+    material.blending = CustomBlending;
+    material.blendSrc = DstColorFactor;
+    material.blendDst = ZeroFactor;
+    material.blendSrcAlpha = ZeroFactor;
+    material.blendDstAlpha = OneFactor;
+  }
+
+  const vStyle = varying(attribute('decalStyle', 'vec2'), 'vDecalStyle');
+  const vProjX = options.bulletPom
+    ? varying(modelWorldMatrix.mul(vec4(attribute('projectorX', 'vec3'), 0.0)).xyz, 'vBulletProjX')
+    : null;
+  const vProjY = options.bulletPom
+    ? varying(modelWorldMatrix.mul(vec4(attribute('projectorY', 'vec3'), 0.0)).xyz, 'vBulletProjY')
+    : null;
+  const vProjZ = options.bulletPom
+    ? varying(modelWorldMatrix.mul(vec4(attribute('projectorZ', 'vec3'), 0.0)).xyz, 'vBulletProjZ')
+    : null;
+
+  material.fragmentNode = Fn(() => {
+    applyCutawayClip(shared.clipPlane, options.clipping);
+    If(shared.hasDecals.lessThan(0.5), () => {
+      Discard();
+    });
+
+    const baseUv = vec2(uv().x, float(1.0).sub(uv().y));
+    const tile = floor(vStyle.y.add(0.5));
+    const isModulated = tile.equal(CONCRETE).or(tile.equal(WOOD));
+    if (options.modulated) {
+      If(isModulated.not(), () => { Discard(); });
+    } else {
+      If(isModulated, () => { Discard(); });
+    }
+
+    const sampleUv = baseUv.toVar();
+    const pomShadow = float(1.0).toVar();
+    if (options.bulletPom && vProjX && vProjY && vProjZ) {
+      If(tile.greaterThanEqual(CONCRETE), () => {
+        const pom = tslBulletCraterPom(baseUv, positionWorld, vProjX, vProjY, vProjZ, shared.decalPomStrength);
+        sampleUv.assign(pom.uv);
+        pomShadow.assign(pom.selfShadow);
+      });
+    }
+
+    const ink = vec4(0.0).toVar();
+    If(tile.equal(SCORCH), () => { ink.assign(shared.textures.heScorch.sample(sampleUv)); });
+    If(tile.equal(BURN), () => { ink.assign(shared.textures.molotovScorch.sample(sampleUv)); });
+    If(tile.equal(CONCRETE), () => { ink.assign(shared.textures.concreteDecal.sample(sampleUv)); });
+    If(tile.equal(WOOD), () => { ink.assign(shared.textures.woodDecal.sample(sampleUv)); });
+    If(tile.equal(METAL), () => { ink.assign(shared.textures.metalDecal.sample(sampleUv)); });
+
+    if (options.modulated) {
+      // Concrete and wood csgo_decalmodulate materials author neutral gray at byte 128.
+      const modulatedRgb = mix(vec3(1.0), ink.rgb.mul(255.0 / 128.0).mul(pomShadow), vStyle.x);
+      return vec4(modulatedRgb, 1.0);
+    }
+    const litRgb = ink.rgb.mul(pomShadow);
+    return vec4(tslLinearToSrgb(litRgb), ink.a.mul(vStyle.x));
+  })();
+
+  return material;
+}
+
+function createProjectedScorchMaterial(shared: DecalSharedUniforms, proj: ProjectedScorchUniforms): NodeMaterial {
+  const material = new NodeMaterial();
+  material.transparent = true;
+  material.depthWrite = false;
+  material.depthTest = false;
+  material.toneMapped = false;
+  material.side = BackSide;
+  material.blending = CustomBlending;
+  material.blendSrc = DstColorFactor;
+  material.blendDst = SrcColorFactor;
+  material.blendSrcAlpha = ZeroFactor;
+  material.blendDstAlpha = OneFactor;
+
+  const vStyle = varying(attribute('decalStyle', 'vec2'), 'vBurnStyle');
+  const vProjX = varying(modelWorldMatrix.mul(vec4(attribute('projectorX', 'vec3'), 0.0)).xyz, 'vBurnProjX');
+  const vProjY = varying(modelWorldMatrix.mul(vec4(attribute('projectorY', 'vec3'), 0.0)).xyz, 'vBurnProjY');
+  const vProjZ = varying(modelWorldMatrix.mul(vec4(attribute('projectorZ', 'vec3'), 0.0)).xyz, 'vBurnProjZ');
+  const vProjOrigin = varying(modelWorldMatrix.mul(vec4(attribute('projectorOrigin', 'vec3'), 1.0)).xyz, 'vBurnProjOrigin');
+
+  const reconstructReceiver = (uvCoord: Node<'vec2'>): Node<'vec3'> => {
+    const depth = proj.projectionDepth.sample(uvCoord).r;
+    const ndc = vec2(uvCoord.x.mul(2.0).sub(1.0), float(1.0).sub(uvCoord.y.mul(2.0)));
+    const world = proj.inverseViewProjection.mul(vec4(ndc.x, ndc.y, depth, 1.0));
+    return world.xyz.div(world.w);
+  };
+
+  material.fragmentNode = Fn(() => {
+    If(shared.hasDecals.lessThan(0.5).or(proj.hasProjectionDepth.lessThan(0.5)), () => {
+      Discard();
+    });
+    const screen = screenUV;
+    const receiver = reconstructReceiver(screen);
+    const delta = receiver.sub(vProjOrigin);
+    const local = vec3(
+      dot(delta, vProjX).div(max(dot(vProjX, vProjX), float(1e-6))),
+      dot(delta, vProjY).negate().div(max(dot(vProjY, vProjY), float(1e-6))),
+      dot(delta, vProjZ).div(max(dot(vProjZ, vProjZ), float(1e-6))),
+    ).add(0.5);
+    If(
+      local.x.lessThan(0.0).or(local.y.lessThan(0.0)).or(local.z.lessThan(0.0))
+        .or(local.x.greaterThan(1.0)).or(local.y.greaterThan(1.0)).or(local.z.greaterThan(1.0)),
+      () => {
+        Discard();
+      },
+    );
+
+    const stepUv = vec2(1.0).div(textureSize(proj.projectionDepth, int(0)).toVec2());
+    const left = receiver.sub(reconstructReceiver(screen.sub(vec2(stepUv.x, 0.0))));
+    const right = reconstructReceiver(screen.add(vec2(stepUv.x, 0.0))).sub(receiver);
+    const down = receiver.sub(reconstructReceiver(screen.sub(vec2(0.0, stepUv.y))));
+    const up = reconstructReceiver(screen.add(vec2(0.0, stepUv.y))).sub(receiver);
+    const dx = select(abs(left.y).lessThan(abs(right.y)), left, right);
+    const dy = select(abs(down.y).lessThan(abs(up.y)), down, up);
+    const cutoffBias = Math.cos((60.0 * Math.PI) / 180.0);
+    const cutoffScale = 1.0 / (Math.cos((55.0 * Math.PI) / 180.0) - cutoffBias);
+    const gain = dot(normalize(cross(dx, dy)), normalize(vProjZ)).sub(cutoffBias).mul(cutoffScale);
+    const texel = shared.textures.molotovScorch.sample(local.xy);
+    const alpha = vStyle.x.mul(texel.a).mul(min(gain, float(1.0)));
+    If(alpha.lessThan(1.0 / 255.0), () => {
+      Discard();
+    });
+    return vec4(mix(vec3(0.5), texel.rgb, alpha), 1.0);
+  })();
+
+  return material;
+}
+
+function createBloodDecalMaterial(
+  shared: DecalSharedUniforms,
+  blood: BloodDecalUniforms,
+  clipping: boolean,
+): NodeMaterial {
+  const material = new NodeMaterial();
+  material.transparent = true;
+  material.depthWrite = false;
+  material.toneMapped = false;
+  material.polygonOffset = true;
+  material.polygonOffsetFactor = -1;
+  material.polygonOffsetUnits = -1;
+
+  const vStyle = varying(attribute('decalStyle', 'vec2'), 'vBloodStyle');
+  const vBirth = varying(attribute('bloodBirth', 'float'), 'vBloodBirth');
+  const vProjection = varying(attribute('bloodProjection', 'vec4'), 'vBloodProjection');
+  const vNormal = varying(attribute('bloodNormal', 'vec3'), 'vBloodNormal');
+  const vTangent = varying(attribute('bloodTangent', 'vec3'), 'vBloodTangent');
+
+  const bloodTileUv = (uvCoord: Node<'vec2'>, tile: number): Node<'vec2'> => {
+    const p = clamp(uvCoord, vec2(BLOOD_TILE_HALF_TEXEL), vec2(1.0 - BLOOD_TILE_HALF_TEXEL));
+    return vec2(p.x.add(tile).mul(0.5), p.y);
+  };
+
+  material.fragmentNode = Fn(() => {
+    applyCutawayClip(shared.clipPlane, clipping);
+    If(shared.hasDecals.lessThan(0.5), () => {
+      Discard();
+    });
+
+    const baseUv = vec2(uv().x, float(1.0).sub(uv().y));
+    const age = max(float(0.0), blood.decalTime.sub(vBirth));
+    const localX = select(vProjection.w.lessThan(0.0), float(1.0).sub(baseUv.x), baseUv.x);
+    const local = vec3(localX, baseUv.y, vProjection.z);
+    const colorUv = select(blood.hasBloodNormal.greaterThan(0.5), bloodTileUv(baseUv, 0.0), baseUv);
+    const ink = shared.textures.bloodDecal.sample(colorUv);
+    const facing = dot(normalize(vNormal), cameraPosition.sub(positionWorld)).div(10.0);
+    If(facing.lessThan(0.0), () => { Discard(); });
+    const alpha = ink.a.mul(min(facing, float(1.0)));
+    If(alpha.lessThan(1.0 / 255.0), () => { Discard(); });
+
+    const aging = age.lessThan(10.0).or(vStyle.x.lessThan(0.98));
+    const weight = clamp(ink.r.mul(alpha), 0.0, 1.0).mul(float(1.0).sub(length(local.sub(0.5))));
+    const ageTerm = select(aging, clamp(sqrt(age.mul(0.1)), 0.0, 1.0).sub(0.5), float(1.0));
+    const shift = weight.mul(ageTerm).mul(-60.0);
+    const agedLocal = local.add(vec3(vProjection.x, vProjection.y, 0.0).mul(shift)).sub(0.5)
+      .mul(float(1.0).add(shift.mul(0.02))).add(0.5);
+    const normalUvX = select(vProjection.w.lessThan(0.0), float(1.0).sub(agedLocal.x), agedLocal.x);
+    const normalUv = vec2(normalUvX, agedLocal.y);
+    const sampledNormal = blood.bloodNormalAtlas.sample(bloodTileUv(normalUv, 1.0)).rgb;
+    const authoredNormal = select(
+      blood.hasBloodNormal.greaterThan(0.5),
+      sampledNormal,
+      vec3(128.0 / 255.0, 128.0 / 255.0, 0.15),
+    );
+
+    const coverage = pow(clamp(alpha.sub(0.86).mul(6.25), 0.0, 1.0), float(2.0)).toVar();
+    const dried = float(1.0).toVar();
+    If(aging, () => {
+      const spread = clamp(
+        age.mul(25.0 / 3.0)
+          .add(pow(alpha, float(0.2)).sub(1.0).mul(24.0))
+          .sub(length(vec2(0.5).sub(agedLocal.xy)).mul(2.0)),
+        0.0,
+        1.0,
+      );
+      const dryVal = smoothstep(0.0, 1.0, clamp(age.sub(2.0).mul(0.125).sub(alpha).add(1.0), 0.0, 1.0))
+        .mul(float(1.0).add(float(1.0).sub(vStyle.x).mul(0.2)));
+      dried.assign(dryVal);
+      const wet = mix(clamp(alpha.sub(1.0).add(spread).div(spread.add(0.01)), 0.0, 1.0), alpha, spread);
+      const covBase = clamp(wet.sub(clamp(dryVal.mul(0.86), 0.0, 1.0)).div(float(1.01).sub(clamp(dryVal.mul(0.85), 0.0, 1.0))), 0.0, 1.0);
+      coverage.assign(pow(covBase, float(2.0)));
+    });
+
+    const normalTS = tslOctahedralNormal(authoredNormal.rg);
+    const projectorZ = normalize(vNormal);
+    const projectorX = normalize(vTangent);
+    const projectorY = normalize(cross(projectorZ, projectorX));
+    const mappedNormal = mat3(projectorX, projectorY, projectorZ).mul(normalTS);
+    const n = mix(projectorZ, mappedNormal, clamp(coverage.sub(0.75).mul(4.0), 0.0, 1.0));
+    const roughness = mix(authoredNormal.b, float(0.6), dried);
+    const probe = evaluateBloodDirectionalProbe(positionWorld, n, blood);
+    const nl = max(dot(n, blood.sunDirection), float(0.0));
+    const direct = blood.sunColor.mul(nl.mul(probe.a));
+    const specular = vec3(0.0).toVar();
+    If(nl.greaterThan(0.0), () => {
+      const h = normalize(blood.sunDirection.add(normalize(cameraPosition.sub(positionWorld).sub(mappedNormal))));
+      const nh = dot(n, h);
+      const lh = max(float(0.0), dot(blood.sunDirection, h));
+      const r2 = roughness.mul(roughness);
+      const r4 = r2.mul(r2);
+      const d = nh.mul(nh).mul(r4.sub(1.0)).add(1.0);
+      const denom = max(float(1e-6), d.mul(d).mul(lh).mul(lh).mul(roughness.mul(4.0).add(2.0)));
+      specular.assign(direct.mul(r4.mul(0.04 * 0.2).div(denom)));
+    });
+    const lit = ink.rgb.mul(probe.rgb.add(direct).add(vec3(0.1))).add(specular);
+    return vec4(tslLinearToSrgb(lit), coverage);
+  })();
+
+  return material;
+}
 
 interface Decal {
   readonly tick: number;
@@ -439,12 +766,25 @@ function decal(
 
 class DecalBatch {
   private readonly style: InstancedBufferAttribute;
-  readonly mesh: InstancedMesh<BufferGeometry, ShaderMaterial>;
+  private readonly projectorX: InstancedBufferAttribute;
+  private readonly projectorY: InstancedBufferAttribute;
+  private readonly projectorZ: InstancedBufferAttribute;
+  private readonly projectorOrigin: InstancedBufferAttribute;
+  readonly mesh: InstancedMesh<BufferGeometry, NodeMaterial>;
   private end = -1;
 
-  constructor(material: ShaderMaterial, private readonly capacity: number, order: number, projected = false) {
+  constructor(material: NodeMaterial, private readonly capacity: number, order: number, projected = false) {
     this.style = new InstancedBufferAttribute(new Float32Array(capacity * 2), 2).setUsage(DynamicDrawUsage);
-    const geometry = (projected ? new BoxGeometry() : new PlaneGeometry(1, 1)).setAttribute('decalStyle', this.style);
+    this.projectorX = new InstancedBufferAttribute(new Float32Array(capacity * 3), 3).setUsage(DynamicDrawUsage);
+    this.projectorY = new InstancedBufferAttribute(new Float32Array(capacity * 3), 3).setUsage(DynamicDrawUsage);
+    this.projectorZ = new InstancedBufferAttribute(new Float32Array(capacity * 3), 3).setUsage(DynamicDrawUsage);
+    this.projectorOrigin = new InstancedBufferAttribute(new Float32Array(capacity * 3), 3).setUsage(DynamicDrawUsage);
+    const geometry = (projected ? new BoxGeometry() : new PlaneGeometry(1, 1))
+      .setAttribute('decalStyle', this.style)
+      .setAttribute('projectorX', this.projectorX)
+      .setAttribute('projectorY', this.projectorY)
+      .setAttribute('projectorZ', this.projectorZ)
+      .setAttribute('projectorOrigin', this.projectorOrigin);
     this.mesh = new InstancedMesh(geometry, material, capacity);
     this.mesh.instanceMatrix.setUsage(DynamicDrawUsage);
     this.mesh.frustumCulled = false;
@@ -497,7 +837,7 @@ class DecalBatch {
     for (let i = end - 1; i >= 0 && next > 0; i -= 1) {
       const patch = marks[i]!;
       if (tick < patch.extinguishedTick + fadeTicks) {
-        this.write(--next, patch, 1 - smoothstep(0, fadeTicks, tick - patch.extinguishedTick));
+        this.write(--next, patch, 1 - cpuSmoothstep(0, fadeTicks, tick - patch.extinguishedTick));
       }
     }
     this.publish(count);
@@ -511,12 +851,24 @@ class DecalBatch {
   private write(index: number, mark: Decal, fade: number): void {
     this.mesh.setMatrixAt(index, mark.matrix);
     this.style.setXY(index, mark.opacity * fade, mark.tile);
+    const e = mark.matrix.elements;
+    this.projectorX.setXYZ(index, e[0], e[1], e[2]);
+    this.projectorY.setXYZ(index, e[4], e[5], e[6]);
+    this.projectorZ.setXYZ(index, e[8], e[9], e[10]);
+    this.projectorOrigin.setXYZ(index, e[12], e[13], e[14]);
   }
 
   private publish(count: number): void {
     this.mesh.count = count;
     this.mesh.visible = count > 0;
-    if (count > 0) this.mesh.instanceMatrix.needsUpdate = this.style.needsUpdate = true;
+    if (count > 0) {
+      this.mesh.instanceMatrix.needsUpdate = true;
+      this.style.needsUpdate = true;
+      this.projectorX.needsUpdate = true;
+      this.projectorY.needsUpdate = true;
+      this.projectorZ.needsUpdate = true;
+      this.projectorOrigin.needsUpdate = true;
+    }
   }
 }
 
@@ -535,114 +887,158 @@ interface RoundMarks {
 
 export class WorldDecalRenderer {
   readonly root = new Group();
-  private readonly textures = DECAL_TEXTURES.map(() => ({ value: null as Texture | null }));
-  private readonly hasDecals = { value: false };
+  private readonly placeholders = createDecalPlaceholders();
+  private readonly textureSlots: Record<DecalTextureKey, Texture | null> = {
+    heScorch: null,
+    molotovScorch: null,
+    concreteDecal: null,
+    woodDecal: null,
+    metalDecal: null,
+    bloodDecal: null,
+  };
+  private readonly shared: DecalSharedUniforms;
+  private readonly projectedUniforms: ProjectedScorchUniforms;
+  private readonly bloodUniforms: BloodDecalUniforms;
   private sprites: NativeUtilitySpriteBundle | null = null;
-  private readonly material: ShaderMaterial;
-  private readonly modulatedMaterial: ShaderMaterial;
-  private readonly burnMaterial: ShaderMaterial;
+  private readonly scorchMaterial: NodeMaterial;
+  private readonly bulletMaterial: NodeMaterial;
+  private readonly modulatedMaterial: NodeMaterial;
+  private readonly burnMaterial: NodeMaterial;
   private readonly scorch: DecalBatch;
   private readonly burn: DecalBatch;
   private readonly bullet: DecalBatch;
-  private readonly modulatedBullets: InstancedMesh<BufferGeometry, ShaderMaterial>;
-  private readonly blood: Mesh<BufferGeometry, ShaderMaterial>;
+  private readonly modulatedBullets: InstancedMesh<BufferGeometry, NodeMaterial>;
+  private readonly blood: Mesh<BufferGeometry, NodeMaterial>;
+  private readonly clippingPlanes: Plane[] | null;
   private round: RoundMarks | null = null;
   private renderedTick = NaN;
   private scene: object | null = null;
-  private readonly decalTime = { value: 0 };
-  private readonly bloodNormal = { value: null as Texture | null };
-  private readonly hasBloodNormal = { value: false };
+  private bloodNormalTexture: Texture | null = null;
 
   constructor(clippingPlanes: Plane[] | null = null) {
-    this.material = new ShaderMaterial({
-      uniforms: { hasDecals: this.hasDecals,
-        ...Object.fromEntries(DECAL_TEXTURES.map((id, i) => [id, this.textures[i]!])) },
-      vertexShader: DECAL_VERTEX, fragmentShader: DECAL_FRAGMENT,
-      transparent: true, depthWrite: false, toneMapped: false,
-      clipping: clippingPlanes !== null, clippingPlanes,
-      polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1,
-    });
-    // Draw over existing authored overlays and beneath water and the smoke composite.
-    this.scorch = new DecalBatch(this.material, SCORCH_CAPACITY, -0.9);
-    this.burnMaterial = this.material.clone();
-    const projectionDepth = { value: null as Texture | null };
-    const hasProjectionDepth = { value: false };
-    const inverseViewProjection = new Matrix4();
-    this.burnMaterial.uniforms = {
-      ...this.material.uniforms, projectionDepth, hasProjectionDepth, inverseViewProjection: { value: inverseViewProjection },
+    this.clippingPlanes = clippingPlanes;
+    this.shared = {
+      hasDecals: uniform(0),
+      clipPlane: uniform(new Vector4(0, 0, 0, 1)),
+      decalPomStrength: uniform(1.0),
+      textures: {
+        heScorch: texture(this.placeholders.sprite),
+        molotovScorch: texture(this.placeholders.sprite),
+        concreteDecal: texture(this.placeholders.sprite),
+        woodDecal: texture(this.placeholders.sprite),
+        metalDecal: texture(this.placeholders.sprite),
+        bloodDecal: texture(this.placeholders.sprite),
+      },
     };
-    this.burnMaterial.defines = { PROJECTED_SCORCH: 1 };
-    this.burnMaterial.side = BackSide;
-    this.burnMaterial.depthTest = false;
-    this.burnMaterial.polygonOffset = false;
-    this.burnMaterial.clipping = false;
-    this.burnMaterial.clippingPlanes = null;
-    this.burnMaterial.blending = CustomBlending;
-    this.burnMaterial.blendSrc = DstColorFactor;
-    this.burnMaterial.blendDst = SrcColorFactor;
-    this.burnMaterial.blendSrcAlpha = ZeroFactor;
-    this.burnMaterial.blendDstAlpha = OneFactor;
+    this.projectedUniforms = {
+      projectionDepth: texture(this.placeholders.depth),
+      hasProjectionDepth: uniform(0),
+      inverseViewProjection: uniform(new Matrix4()),
+    };
+    this.bloodUniforms = {
+      decalTime: uniform(0),
+      sunDirection: uniform(new Vector3(0, 1, 0)),
+      sunColor: uniform(new Vector3()),
+      bloodNormalAtlas: texture(this.placeholders.sprite),
+      hasBloodNormal: uniform(0),
+      actorProbes: texture3D(this.placeholders.volumeRGBA),
+      probeOrigin: uniform(new Vector3()),
+      probeInvSize: uniform(new Vector3()),
+      probeHalfTexel: uniform(new Vector3()),
+      hasActorProbes: uniform(0),
+      actorProbeCube: texture3D(this.placeholders.volumeRGBA),
+      actorProbeSun: texture3D(this.placeholders.volumeRed),
+      actorProbeBoxes: texture(this.placeholders.floatRGBA),
+      actorProbeFaceSize: uniform(new Vector3(1, 1, 1)),
+      actorProbeBoxCount: uniform(0),
+    };
+
+    const clipping = clippingPlanes !== null;
+    const syncClipPlane = () => {
+      const plane = this.clippingPlanes?.[0];
+      if (plane) {
+        this.shared.clipPlane.value.set(plane.normal.x, plane.normal.y, plane.normal.z, plane.constant);
+      } else {
+        this.shared.clipPlane.value.set(0, 0, 0, 1);
+      }
+    };
+
+    // Draw over existing authored overlays and beneath water and the smoke composite.
+    this.scorchMaterial = createSurfaceDecalMaterial(this.shared, { modulated: false, bulletPom: false, clipping });
+    this.scorch = new DecalBatch(this.scorchMaterial, SCORCH_CAPACITY, -0.9);
+    if (clipping) this.scorch.mesh.onBeforeRender = syncClipPlane;
+
+    this.burnMaterial = createProjectedScorchMaterial(this.shared, this.projectedUniforms);
     this.burn = new DecalBatch(this.burnMaterial, BURN_CAPACITY, -0.8, true);
     this.burn.mesh.onBeforeRender = (renderer, scene, camera) => {
       const depth = effectLighting.get(scene)?.depth.value ?? null;
       const readable = depth !== null && renderer.getRenderTarget()?.depthTexture !== depth;
-      projectionDepth.value = readable ? depth : null;
-      hasProjectionDepth.value = readable;
-      inverseViewProjection.multiplyMatrices(camera.matrixWorld, camera.projectionMatrixInverse);
-      this.burnMaterial.uniformsNeedUpdate = true;
+      this.projectedUniforms.projectionDepth.value = readable ? depth : this.placeholders.depth;
+      this.projectedUniforms.hasProjectionDepth.value = readable ? 1 : 0;
+      this.projectedUniforms.inverseViewProjection.value.multiplyMatrices(camera.matrixWorld, camera.projectionMatrixInverse);
     };
-    this.bullet = new DecalBatch(this.material, BULLET_CAPACITY, -0.7);
-    const bloodMaterial = this.material.clone();
-    const sunDirection = new Vector3(0, 1, 0), sunColor = new Vector3();
-    bloodMaterial.uniforms = {
-      ...this.material.uniforms, ...mapActorProbeUniforms(), decalTime: this.decalTime,
-      bloodNormalAtlas: this.bloodNormal, hasBloodNormal: this.hasBloodNormal,
-      sunDirection: { value: sunDirection }, sunColor: { value: sunColor },
-    };
-    bloodMaterial.defines = { BLOOD_MARKS: 1 };
+
+    this.bulletMaterial = createSurfaceDecalMaterial(this.shared, { modulated: false, bulletPom: true, clipping });
+    this.bullet = new DecalBatch(this.bulletMaterial, BULLET_CAPACITY, -0.7);
+    if (clipping) this.bullet.mesh.onBeforeRender = syncClipPlane;
+
+    const bloodMaterial = createBloodDecalMaterial(this.shared, this.bloodUniforms, clipping);
     this.blood = new Mesh(new BufferGeometry(), bloodMaterial);
     this.blood.onBeforeRender = (_renderer, scene) => {
+      if (clipping) syncClipPlane();
       const lighting = effectLighting.get(scene);
       if (lighting === undefined) return;
       const { sunDirection: direction, sunColor: color } = lighting.map.lighting;
-      sunDirection.set(direction[0], direction[2], -direction[1]);
-      sunColor.set(...color);
-      Object.assign(bloodMaterial.uniforms, lighting.uniforms);
+      this.bloodUniforms.sunDirection.value.set(direction[0], direction[2], -direction[1]);
+      this.bloodUniforms.sunColor.value.set(...color);
+      syncBloodProbeUniforms(this.bloodUniforms, lighting.uniforms, this.placeholders);
     };
     this.blood.frustumCulled = false;
     this.blood.renderOrder = -0.6;
     this.blood.visible = false;
-    this.modulatedMaterial = this.material.clone();
-    this.modulatedMaterial.uniforms = this.material.uniforms;
-    this.modulatedMaterial.defines = { MODULATED_BULLET_MARKS: 1 };
-    this.modulatedMaterial.blending = CustomBlending;
-    this.modulatedMaterial.blendSrc = DstColorFactor;
-    this.modulatedMaterial.blendDst = ZeroFactor;
-    this.modulatedMaterial.blendSrcAlpha = ZeroFactor;
-    this.modulatedMaterial.blendDstAlpha = OneFactor;
+
+    this.modulatedMaterial = createSurfaceDecalMaterial(this.shared, { modulated: true, bulletPom: true, clipping });
     this.modulatedBullets = new InstancedMesh(this.bullet.mesh.geometry, this.modulatedMaterial, BULLET_CAPACITY);
     this.modulatedBullets.instanceMatrix = this.bullet.mesh.instanceMatrix;
     this.modulatedBullets.count = 0;
     this.modulatedBullets.frustumCulled = false;
     this.modulatedBullets.renderOrder = -0.71;
+    if (clipping) this.modulatedBullets.onBeforeRender = syncClipPlane;
     this.bullet.mesh.add(this.modulatedBullets);
     this.root.add(this.scorch.mesh, this.burn.mesh, this.bullet.mesh, this.blood);
+  }
+
+  /** Controls TSL Bullet-Hole Crater POM strength (`0` = off, `1` = full depth). */
+  setParallaxOcclusionStrength(strength: number): void {
+    this.shared.decalPomStrength.value = clamp01(strength);
+  }
+
+  get parallaxOcclusionStrength(): number {
+    return this.shared.decalPomStrength.value;
+  }
+
+  /** Currently bound native decal textures by slot name. */
+  get decalTextures(): Readonly<Record<DecalTextureKey, Texture | null>> {
+    return this.textureSlots;
   }
 
   setNativeSprites(sprites: NativeUtilitySpriteBundle | null): void {
     if (this.sprites === sprites) return;
     this.sprites = sprites;
-    this.hasDecals.value = sprites !== null;
-    this.bloodNormal.value?.dispose();
+    this.shared.hasDecals.value = sprites !== null ? 1 : 0;
+    this.bloodNormalTexture?.dispose();
     const blood = sprites?.native.textures.bloodDecal;
     const level = blood?.mips[0];
-    this.hasBloodNormal.value = level?.width === 1024 && level.height === 512;
-    this.bloodNormal.value = blood !== undefined && this.hasBloodNormal.value ? createTexture(blood, false, 'clamp') : null;
-    for (const [i, id] of DECAL_TEXTURES.entries()) {
-      const uniform = this.textures[i]!;
-      uniform.value?.dispose();
+    const hasBloodNormal = level?.width === 1024 && level.height === 512;
+    this.bloodUniforms.hasBloodNormal.value = hasBloodNormal ? 1 : 0;
+    this.bloodNormalTexture = blood !== undefined && hasBloodNormal ? createTexture(blood, false, 'clamp') : null;
+    this.bloodUniforms.bloodNormalAtlas.value = this.bloodNormalTexture ?? this.placeholders.sprite;
+    for (const id of DECAL_TEXTURES) {
+      this.textureSlots[id]?.dispose();
       const srgb = id !== 'concreteDecal' && id !== 'woodDecal';
-      uniform.value = sprites === null ? null : createTexture(sprites.native.textures[id], srgb, 'clamp');
+      const next = sprites === null ? null : createTexture(sprites.native.textures[id], srgb, 'clamp');
+      this.textureSlots[id] = next;
+      this.shared.textures[id].value = next ?? this.placeholders.sprite;
     }
   }
 
@@ -690,7 +1086,7 @@ export class WorldDecalRenderer {
     this.root.visible = true;
     if (currentTick === this.renderedTick) return;
     this.renderedTick = currentTick;
-    this.decalTime.value = (currentTick - round.start) / round.tickRate;
+    this.bloodUniforms.decalTime.value = (currentTick - round.start) / round.tickRate;
     this.scorch.staticMarks(round.scorches, currentTick);
     this.burn.burns(round.burns, currentTick, round.fadeTicks);
     this.bullet.impacts(round.bullets, currentTick);
@@ -710,7 +1106,9 @@ export class WorldDecalRenderer {
     this.modulatedBullets.dispose();
     this.modulatedMaterial.dispose();
     this.burnMaterial.dispose();
-    this.material.dispose();
+    this.bulletMaterial.dispose();
+    this.scorchMaterial.dispose();
+    disposeDecalPlaceholders(this.placeholders);
     this.round = null;
   }
 }
@@ -999,7 +1397,7 @@ function bloodMarks(replay: DecalReplay, start: number, end: number, surface: De
       const receive = hit != null && Math.abs(hit.normal[2]) < 0.55 ? hit : wall ?? floor;
       if (receive == null) continue;
       const centre = new Vector3(...receive.position);
-      const travel = smoothstep(24, 100, centre.distanceTo(position));
+      const travel = cpuSmoothstep(24, 100, centre.distanceTo(position));
       const size = lethal ? 36 + 28 * (0.25 * seed + 0.75 * travel)
         : 20 + 16 * clamp01(event.damage / 65) * seed + (arterial ? 14 : 0);
       if (index > 0 && receive !== hit) {

@@ -1,16 +1,72 @@
 import {
-  AdditiveBlending, type BufferGeometry, CylinderGeometry, DynamicDrawUsage, Float32BufferAttribute, GLSL3, Group,
-  InstancedBufferAttribute, InstancedBufferGeometry, InstancedMesh, Mesh, NormalBlending, Object3D,
-  Quaternion, RawShaderMaterial, Vector3, Vector4, type Texture,
+  AdditiveBlending, type BufferGeometry, CylinderGeometry, Data3DTexture, DataTexture, DynamicDrawUsage,
+  Float32BufferAttribute, FloatType, Group, InstancedBufferAttribute, InstancedBufferGeometry, InstancedMesh,
+  LinearFilter, Mesh, NearestFilter, NormalBlending, Object3D, Quaternion, RedFormat, RGBAFormat, UnsignedByteType,
+  Vector3, Vector4, type Texture,
 } from 'three';
+import {
+  Break,
+  Continue,
+  Discard,
+  Fn,
+  If,
+  Loop,
+  abs,
+  attribute,
+  cameraPosition,
+  cameraProjectionMatrix,
+  cameraViewMatrix,
+  clamp,
+  cos,
+  cross,
+  dFdx,
+  dFdy,
+  dot,
+  exp2,
+  float,
+  floor,
+  fwidth,
+  int,
+  inverseSqrt,
+  ivec2,
+  length,
+  mat2,
+  max,
+  min,
+  mix,
+  modelViewMatrix,
+  normalWorld,
+  normalize,
+  positionLocal,
+  positionWorld,
+  pow,
+  reflect,
+  select,
+  sin,
+  smoothstep,
+  sqrt,
+  texture,
+  texture3D,
+  textureLoad,
+  uniform,
+  uniformArray,
+  varying,
+  varyingProperty,
+  vec2,
+  vec3,
+  vec4,
+  type TextureNode,
+  type UniformNode,
+} from 'three/tsl';
+import { NodeMaterial, type Node } from 'three/webgpu';
 
 import type { NativeUtilitySpriteBundle, NativeUtilitySprites } from '../../data/utilitySprites';
 import type { UtilitySpriteAtlas } from '../../data/utilitySpriteBinary';
 import type { ReplayBulletTrace, ReplayFrameRecord } from '../../shared/desktop/dto';
 import { frameIndexAtTick, replayEventsBetween } from '../map/replayModel';
 import { fireCurve, fireFrameAt, fireMovement, type FireCurveKey, type FireSequence } from './fireSheetAnimation';
-import { mapActorProbeUniforms } from './mapActorProbes';
-import { effectLighting, EFFECT_PROBE_GLSL } from './mapAmbientEffects';
+import type { MapActorProbeUniforms } from './mapActorProbes';
+import { effectLighting } from './mapAmbientEffects';
 import { createTexture } from './mapSceneTextures';
 import type { PlayerReplayEvents } from './playerPose';
 import type { RagdollSurfaceQuery as WorldSurfaceQuery } from './playerRagdoll';
@@ -22,35 +78,49 @@ import type { C4PointLight } from './worldDynamics';
 type Point = Readonly<Pick<Vector3, 'x' | 'y' | 'z'>>;
 export type CombatPerspective = 'world' | 'viewmodel';
 export const MUZZLE_LIGHT_SLOTS = 4;
-export const DYNAMIC_POINT_LIGHT_GLSL = `
-uniform int uDynamicPointCount;
-uniform vec4 uDynamicPointPosRadius[${MUZZLE_LIGHT_SLOTS}];
-uniform vec4 uDynamicPointColorIntensity[${MUZZLE_LIGHT_SLOTS}];
-vec3 evaluateDynamicPointLights(vec3 worldPos, vec3 worldNormal) {
-  vec3 light = vec3(0.0);
-  for (int i = 0; i < uDynamicPointCount; ++i) {
-    vec4 pr = uDynamicPointPosRadius[i];
-    vec3 toLight = pr.xyz - worldPos;
-    float d2 = dot(toLight, toLight);
-    if (d2 >= pr.w * pr.w) continue;
-    vec4 ci = uDynamicPointColorIntensity[i];
-    float radial = max(0.0, 1.0 - d2 / (pr.w * pr.w));
-    float facing = max(0.0, dot(worldNormal, toLight) * inversesqrt(max(d2, 0.01)));
-    light += ci.rgb * (ci.w * facing * radial * radial / (1.0 + d2 * 0.002));
-  }
-  return light;
-}
-`;
 
 export function dynamicPointLightUniforms() {
+  const posRadius = Array.from({ length: MUZZLE_LIGHT_SLOTS }, () => new Vector4(0, 0, 0, 0));
+  const colorIntensity = Array.from({ length: MUZZLE_LIGHT_SLOTS }, () => new Vector4(0, 0, 0, 0));
   return {
-    uDynamicPointCount: { value: 0 },
-    uDynamicPointPosRadius: { value: Array.from({ length: MUZZLE_LIGHT_SLOTS }, () => new Vector4(0, 0, 0, 0)) },
-    uDynamicPointColorIntensity: { value: Array.from({ length: MUZZLE_LIGHT_SLOTS }, () => new Vector4(0, 0, 0, 0)) },
+    uDynamicPointCount: uniform(0),
+    uDynamicPointPosRadius: { value: posRadius },
+    uDynamicPointColorIntensity: { value: colorIntensity },
+    tslPosRadius: uniformArray(posRadius),
+    tslColorIntensity: uniformArray(colorIntensity),
   };
 }
 
 export type DynamicPointLightUniforms = ReturnType<typeof dynamicPointLightUniforms>;
+
+/** Evaluates dynamic muzzle-flash and C4 point lights at a world-space surface point. */
+export function tslEvaluateDynamicPointLights(
+  worldPosNode: Node<'vec3'>,
+  worldNormalNode: Node<'vec3'>,
+  uniforms: DynamicPointLightUniforms,
+): Node<'vec3'> {
+  return Fn(() => {
+    const light = vec3(0.0).toVar();
+    Loop({ start: int(0), end: int(MUZZLE_LIGHT_SLOTS), type: 'int', condition: '<' }, ({ i }) => {
+      If(i.greaterThanEqual(uniforms.uDynamicPointCount), () => {
+        Break();
+      });
+      const pr = uniforms.tslPosRadius.element(i);
+      const toLight = pr.xyz.sub(worldPosNode);
+      const d2 = dot(toLight, toLight);
+      const r2 = pr.w.mul(pr.w);
+      If(d2.greaterThanEqual(r2), () => {
+        Continue();
+      });
+      const ci = uniforms.tslColorIntensity.element(i);
+      const radial = max(float(0.0), float(1.0).sub(d2.div(max(r2, float(1e-6)))));
+      const facing = max(float(0.0), dot(worldNormalNode, toLight).mul(inverseSqrt(max(d2, float(0.01)))));
+      const atten = ci.w.mul(facing).mul(radial).mul(radial).div(float(1.0).add(d2.mul(0.002)));
+      light.addAssign(ci.rgb.mul(atten));
+    });
+    return light;
+  })();
+}
 
 export interface CombatShot {
   readonly kind: 'shot';
@@ -320,10 +390,61 @@ const muzzleRadiance = {
   },
 } as const;
 
-function spriteUniforms() {
+interface CombatPlaceholders {
+  readonly sprite: DataTexture;
+  readonly depth: DataTexture;
+  readonly floatRGBA: DataTexture;
+  readonly volumeRGBA: Data3DTexture;
+  readonly volumeRed: Data3DTexture;
+}
+
+function createCombatPlaceholders(): CombatPlaceholders {
+  const sprite = new DataTexture(new Uint8Array([0, 0, 0, 0]), 1, 1, RGBAFormat, UnsignedByteType);
+  sprite.minFilter = sprite.magFilter = LinearFilter;
+  sprite.needsUpdate = true;
+
+  const depth = new DataTexture(new Float32Array([1]), 1, 1, RedFormat, FloatType);
+  depth.minFilter = depth.magFilter = NearestFilter;
+  depth.needsUpdate = true;
+
+  const floatRGBA = new DataTexture(new Float32Array(24), 6, 1, RGBAFormat, FloatType);
+  floatRGBA.minFilter = floatRGBA.magFilter = NearestFilter;
+  floatRGBA.needsUpdate = true;
+
+  const volumeRGBA = new Data3DTexture(new Uint8Array([128, 128, 128, 255]), 1, 1, 1);
+  volumeRGBA.format = RGBAFormat;
+  volumeRGBA.type = UnsignedByteType;
+  volumeRGBA.minFilter = volumeRGBA.magFilter = LinearFilter;
+  volumeRGBA.needsUpdate = true;
+
+  const volumeRed = new Data3DTexture(new Uint8Array([255]), 1, 1, 1);
+  volumeRed.format = RedFormat;
+  volumeRed.type = UnsignedByteType;
+  volumeRed.minFilter = volumeRed.magFilter = LinearFilter;
+  volumeRed.needsUpdate = true;
+
+  return { sprite, depth, floatRGBA, volumeRGBA, volumeRed };
+}
+
+function disposeCombatPlaceholders(p: CombatPlaceholders): void {
+  p.sprite.dispose();
+  p.depth.dispose();
+  p.floatRGBA.dispose();
+  p.volumeRGBA.dispose();
+  p.volumeRed.dispose();
+}
+
+interface CombatSpriteUniforms {
+  readonly maps: TextureNode[];
+  readonly textures: (Texture | null)[];
+  readonly hasNativeSprites: UniformNode<number>;
+}
+
+function createSpriteUniforms(placeholder: DataTexture): CombatSpriteUniforms {
   return {
-    spriteMaps: { value: COMBAT_TEXTURES.map(() => null as Texture | null) },
-    hasNativeSprites: { value: false },
+    maps: COMBAT_TEXTURES.map(() => texture(placeholder)),
+    textures: COMBAT_TEXTURES.map(() => null as Texture | null),
+    hasNativeSprites: uniform(0),
   };
 }
 
@@ -472,213 +593,322 @@ function sampleCasingPath(poses: Float64Array, age: number, pose: Object3D, posi
   pose.quaternion.fromArray(poses, first + 3).slerp(rotation.fromArray(poses, next + 3), blend);
 }
 
-const occlusionShader = `
-uniform highp sampler2D opaqueDepth;
-uniform highp sampler2D smoke;
-uniform bool hasOpaqueDepth;
-uniform bool hasSmoke;
-in vec4 clipPosition;
-float combatVisibility() {
-  vec2 uv = clipPosition.xy / clipPosition.w * 0.5 + 0.5;
-  if (hasOpaqueDepth && gl_FragCoord.z > texture(opaqueDepth, uv).r + 0.000001) return 0.0;
-  if (!hasSmoke) return 1.0;
-  vec2 medium = texture(smoke, uv).rg;
-  return mix(1.0, medium.r, smoothstep(medium.g, medium.g + 0.0003, gl_FragCoord.z));
+interface CombatOcclusionUniforms {
+  readonly opaqueDepth: TextureNode;
+  readonly smoke: TextureNode;
+  readonly hasOpaqueDepth: UniformNode<number>;
+  readonly hasSmoke: UniformNode<number>;
+  currentOpaqueDepth: Texture | null;
+  currentSmoke: Texture | null;
 }
-`;
 
-const billboardVertex = `
-precision highp float;
-uniform mat4 modelViewMatrix;
-uniform mat4 projectionMatrix;
-in vec3 position;
-in vec4 startSize;
-in vec4 endAngle;
-in vec4 tint;
-in vec2 style;
-in vec4 spriteRect;
-in vec4 spriteBounds;
-out vec4 clipPosition;
-out vec2 spriteUv;
-out vec4 rgba;
-flat out int textureIndex;
-flat out int shapeKind;
-void main() {
-  vec3 a = (modelViewMatrix * vec4(startSize.xyz, 1.0)).xyz;
-  vec3 b = (modelViewMatrix * vec4(endAngle.xyz, 1.0)).xyz;
-  vec2 corner = position.xy * vec2(0.5, -0.5) + 0.5;
-  spriteUv = mix(spriteRect.xy, spriteRect.zw, corner);
-  rgba = tint;
-  textureIndex = int(style.y);
-  shapeKind = int(style.x);
-  vec3 p;
-  if (style.x == 3.0 || style.x == 4.0) {
-    vec3 along = b - a;
-    vec3 across = cross(along, -0.5 * (a + b));
-    if (dot(across, across) < 0.000001) across = cross(along, vec3(0.0, 1.0, 0.0));
-    if (dot(across, across) < 0.000001) across = vec3(1.0, 0.0, 0.0);
-    float t = position.y * 0.5 + 0.5;
-    p = mix(a, b, t) + normalize(across) * (position.x * startSize.w * mix(0.22, 1.0, t));
-  } else if (shapeKind == ${WATER_RING}) {
-    vec3 n = normalize(b - a);
-    vec3 axis = abs(n.y) < 0.99 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
-    vec3 tangent = normalize(cross(axis, n));
-    p = a + (tangent * position.x + cross(n, tangent) * position.y) * startSize.w;
-  } else {
-    float c = cos(endAngle.w), s = sin(endAngle.w);
-    vec2 cornerInFrame = mix(spriteBounds.xy, spriteBounds.zw, corner);
-    vec2 shape = (cornerInFrame - 0.5) * vec2(2.0, -2.0);
-    if (shapeKind == ${MUZZLE_TONGUE}) {
-      vec2 axis = a.xy * b.z - b.xy * a.z;
-      axis = dot(axis, axis) > 0.000001 ? normalize(axis) : vec2(0.0, 1.0);
-      p = a + vec3(mat2(axis.y, -axis.x, axis.x, axis.y) * (shape * vec2(0.55, 1.0)) * startSize.w, 0.0);
-    } else {
-      p = a + vec3(mat2(c, s, -s, c) * shape * startSize.w, 0.0);
-    }
-  }
-  gl_Position = clipPosition = projectionMatrix * vec4(p, 1.0);
-}
-`;
-
-const billboardFragment = `
-precision highp float;
-${occlusionShader}
-uniform bool hasNativeSprites;
-uniform sampler2D spriteMaps[${COMBAT_TEXTURES.length}];
-in vec2 spriteUv;
-in vec4 rgba;
-flat in int textureIndex;
-flat in int shapeKind;
-out vec4 color;
-vec4 spriteColor(int index, vec2 uv) {
-  // GLSL ES requires constant indices for sampler arrays.
-  vec4 sampleColor = vec4(0.0);
-  ${COMBAT_TEXTURES.map((_, i) => `if (index == ${i}) sampleColor = texture(spriteMaps[${i}], uv);`).join('\n  else ')}
-  return sampleColor;
-}
-vec4 shapeColor(vec2 p) {
-  if (shapeKind == ${BLOOD_MIST}) {
-    float w = 1.0 - smoothstep(0.0, 1.0, length(p * vec2(1.0, 1.3)));
-    return vec4(1.0, 1.0, 1.0, w * w);
-  }
-  float edge;
-  float light = 1.0;
-  if (shapeKind == ${WATER_RING}) {
-    edge = 0.085 - abs(length(p) - 0.86);
-  } else if (shapeKind == ${WATER_DROPLET}) {
-    edge = 1.0 - length(p * vec2(2.1, 1.1));
-  } else if (shapeKind == ${GLASS_SHARD}) {
-    edge = min(0.9 - abs(p.y), 0.64 - abs(p.x + p.y * 0.24) - p.y * 0.58);
-    light = p.x + p.y * 0.35 > 0.0 ? 1.0 : 0.4;
-  } else if (shapeKind == ${WOOD_SPLINTER}) {
-    edge = min(0.92 - abs(p.y), 0.25 - abs(p.x + 0.12 * p.y) - 0.18 * p.y);
-    light = p.x > 0.0 ? 1.0 : 0.65;
-  } else {
-    edge = min(0.74 - abs(p.x + p.y * 0.22), 0.73 - abs(p.y - p.x * 0.44));
-    light = p.y < 0.0 ? 1.0 : 0.62;
-  }
-  float aa = max(fwidth(edge), 0.001);
-  return vec4(vec3(light), smoothstep(-aa, aa, edge));
-}
-void main() {
-  vec4 texel;
-  if (shapeKind >= ${STONE_CHIP}) {
-    texel = shapeColor(spriteUv * 2.0 - 1.0);
-  } else {
-    if (!hasNativeSprites) discard;
-    texel = spriteColor(textureIndex, spriteUv);
-  }
-  float alpha = rgba.a * texel.a * combatVisibility();
-  if (alpha < 0.002) discard;
-  color = vec4(texel.rgb * rgba.rgb, alpha);
-}
-`;
-
-const casingVertex = `
-precision highp float;
-uniform mat4 modelMatrix;
-uniform mat4 modelViewMatrix;
-uniform mat4 projectionMatrix;
-in vec3 position;
-in vec3 normal;
-in mat4 instanceMatrix;
-out vec4 clipPosition;
-out vec3 surfaceNormal;
-out vec3 surfacePosition;
-void main() {
-  mat4 pose = modelMatrix * instanceMatrix;
-  surfaceNormal = mat3(pose) * normal;
-  surfacePosition = (pose * vec4(position, 1.0)).xyz;
-  gl_Position = clipPosition = projectionMatrix * modelViewMatrix * instanceMatrix * vec4(position, 1.0);
-}
-`;
-
-const casingFragment = `
-precision highp float;
-${occlusionShader}
-${EFFECT_PROBE_GLSL}
-uniform vec3 cameraPosition;
-uniform vec3 probePosition;
-uniform vec3 sunDirection;
-uniform vec3 sunColor;
-uniform bool inEye;
-in vec3 surfaceNormal;
-in vec3 surfacePosition;
-out vec4 color;
-void main() {
-  float visibility = combatVisibility();
-  if (visibility < 0.002) discard;
-  vec3 n = normalize(surfaceNormal);
-  vec3 v = normalize(cameraPosition - surfacePosition);
-  // ak47_bullet.vmat has full metalness. Use the color VTEX's linear mean
-  // for the replay casing mesh, which has no Source model UVs.
-  const vec3 albedo = vec3(0.254298, 0.204679, 0.103154);
-  const float metalness = 1.0;
-  const float materialRoughness = 114.0 / 255.0;
-  const float ao = 249.0 / 255.0;
-  vec3 f0 = mix(vec3(0.04), albedo, metalness);
-  vec3 dx = dFdx(n), dy = dFdy(n);
-  float roughness = max(materialRoughness, pow(clamp(max(dot(dx, dx), dot(dy, dy)), 0.0, 1.0), 0.333));
-  vec3 point = inEye ? probePosition : surfacePosition;
-  vec4 probe = evaluateDirectionalActorProbe(point, n);
-
-  // csgo_simple 0-40 directional specular lobe.
-  float nl = max(dot(n, sunDirection), 0.0);
-  vec3 direct = sunColor * (nl * probe.a);
-  vec3 specular = vec3(0.0);
-  if (nl > 0.0) {
-    vec3 h = normalize(sunDirection + v);
-    float nh = dot(n, h);
-    float lh = max(dot(sunDirection, h), 0.0);
-    float r2 = roughness * roughness, r4 = r2 * r2;
-    float d = nh * nh * (r4 - 1.0) + 1.0;
-    specular = direct * f0 * (r4 / max(1e-6, d * d * lh * lh * (roughness * 4.0 + 2.0)));
-  }
-
-  vec3 diffuse = (probe.rgb + direct) * (albedo * (1.0 - metalness));
-  vec4 terms = vec4(-1.0, -0.0275, -0.572, 0.022) * roughness + vec4(1.0, 0.0425, 1.04, -0.04);
-  float fit = min(terms.x * terms.x, exp2(-9.28 * max(0.0, dot(n, v)))) * terms.x + terms.y;
-  vec2 brdf = vec2(-1.04, 1.04) * fit + terms.zw;
-  float smoothness = 1.0 - roughness * roughness;
-  vec3 reflection = normalize(mix(n, reflect(-v, n), smoothness * (sqrt(smoothness) + roughness * roughness)));
-  // Replay light probes supply the directional environment at the casing.
-  vec3 environment = evaluateDirectionalActorProbe(point, reflection).rgb;
-  color = vec4(diffuse + ao * (specular + environment * (f0 * brdf.x + brdf.y)), visibility);
-}
-`;
-
-function occlusionUniforms() {
+function createOcclusionUniforms(placeholders: CombatPlaceholders): CombatOcclusionUniforms {
   return {
-    opaqueDepth: { value: null as Texture | null }, hasOpaqueDepth: { value: false },
-    smoke: { value: null as Texture | null }, hasSmoke: { value: false },
+    opaqueDepth: texture(placeholders.depth),
+    smoke: texture(placeholders.sprite),
+    hasOpaqueDepth: uniform(0),
+    hasSmoke: uniform(0),
+    currentOpaqueDepth: null,
+    currentSmoke: null,
   };
 }
 
-function particleMaterial(uniforms: RawShaderMaterial['uniforms'], vertexShader: string, fragmentShader: string, additive = false) {
-  return new RawShaderMaterial({
-    uniforms, glslVersion: GLSL3, vertexShader, fragmentShader, transparent: true, depthWrite: false,
-    blending: additive ? AdditiveBlending : NormalBlending, toneMapped: false,
+function tslCombatVisibility(clipPos: Node<'vec4'>, occlusion: CombatOcclusionUniforms): Node<'float'> {
+  const ndc = clipPos.xy.div(clipPos.w);
+  const uv = vec2(ndc.x.mul(0.5).add(0.5), float(0.5).sub(ndc.y.mul(0.5)));
+  const fragZ = clipPos.z.div(clipPos.w);
+  const vis = float(1.0).toVar();
+  If(occlusion.hasOpaqueDepth.greaterThan(0.5), () => {
+    const opaqueZ = occlusion.opaqueDepth.sample(uv).r;
+    If(fragZ.greaterThan(opaqueZ.add(0.000001)), () => {
+      vis.assign(0.0);
+    });
   });
+  If(vis.greaterThan(0.0).and(occlusion.hasSmoke.greaterThan(0.5)), () => {
+    const medium = occlusion.smoke.sample(uv).rg;
+    vis.assign(mix(float(1.0), medium.x, smoothstep(medium.y, medium.y.add(0.0003), fragZ)));
+  });
+  return vis;
+}
+
+interface CasingProbeUniforms {
+  readonly actorProbes: ReturnType<typeof texture3D>;
+  readonly probeOrigin: UniformNode<Vector3>;
+  readonly probeInvSize: UniformNode<Vector3>;
+  readonly probeHalfTexel: UniformNode<Vector3>;
+  readonly hasActorProbes: UniformNode<number>;
+  readonly actorProbeCube: ReturnType<typeof texture3D>;
+  readonly actorProbeSun: ReturnType<typeof texture3D>;
+  readonly actorProbeBoxes: TextureNode;
+  readonly actorProbeFaceSize: UniformNode<Vector3>;
+  readonly actorProbeBoxCount: UniformNode<number>;
+  readonly sunDirection: UniformNode<Vector3>;
+  readonly sunColor: UniformNode<Vector3>;
+  readonly probePosition: UniformNode<Vector3>;
+  readonly inEye: UniformNode<number>;
+}
+
+function createCasingUniforms(placeholders: CombatPlaceholders, inEye: boolean): CasingProbeUniforms {
+  return {
+    actorProbes: texture3D(placeholders.volumeRGBA),
+    probeOrigin: uniform(new Vector3()),
+    probeInvSize: uniform(new Vector3()),
+    probeHalfTexel: uniform(new Vector3()),
+    hasActorProbes: uniform(0),
+    actorProbeCube: texture3D(placeholders.volumeRGBA),
+    actorProbeSun: texture3D(placeholders.volumeRed),
+    actorProbeBoxes: texture(placeholders.floatRGBA),
+    actorProbeFaceSize: uniform(new Vector3(1, 1, 1)),
+    actorProbeBoxCount: uniform(0),
+    sunDirection: uniform(new Vector3(0, 1, 0)),
+    sunColor: uniform(new Vector3()),
+    probePosition: uniform(new Vector3()),
+    inEye: uniform(inEye ? 1 : 0),
+  };
+}
+
+function syncActorProbeUniforms(target: CasingProbeUniforms, source: MapActorProbeUniforms, placeholders: CombatPlaceholders): void {
+  target.actorProbes.value = source.actorProbes.value ?? placeholders.volumeRGBA;
+  target.probeOrigin.value.copy(source.probeOrigin.value);
+  target.probeInvSize.value.copy(source.probeInvSize.value);
+  target.probeHalfTexel.value.copy(source.probeHalfTexel.value);
+  target.hasActorProbes.value = source.hasActorProbes.value && source.actorProbes.value !== null ? 1 : 0;
+  target.actorProbeCube.value = source.actorProbeCube.value ?? placeholders.volumeRGBA;
+  target.actorProbeSun.value = source.actorProbeSun.value ?? placeholders.volumeRed;
+  target.actorProbeBoxes.value = source.actorProbeBoxes.value ?? placeholders.floatRGBA;
+  target.actorProbeFaceSize.value.copy(source.actorProbeFaceSize.value);
+  target.actorProbeBoxCount.value = source.actorProbeCube.value !== null ? source.actorProbeBoxCount.value : 0;
+}
+
+function evaluateDirectionalProbe(
+  worldPos: Node<'vec3'>,
+  worldNormal: Node<'vec3'>,
+  u: CasingProbeUniforms,
+): Node<'vec4'> {
+  const lighting = vec4(0.5, 0.5, 0.5, 1.0).toVar();
+  If(u.actorProbeBoxCount.greaterThan(int(0)), () => {
+    const p = vec4(worldPos.x, worldPos.z.negate(), worldPos.y, 1.0);
+    const selected = int(0).toVar();
+    const bestUv = vec3(0.0).toVar();
+    const nearest = float(1e30).toVar();
+    Loop({ start: int(0), end: u.actorProbeBoxCount, type: 'int', condition: '<' }, ({ i }) => {
+      const b0 = textureLoad(u.actorProbeBoxes, ivec2(int(0), i), int(0));
+      const b1 = textureLoad(u.actorProbeBoxes, ivec2(int(1), i), int(0));
+      const b2 = textureLoad(u.actorProbeBoxes, ivec2(int(2), i), int(0));
+      const q = vec3(dot(p, b0), dot(p, b1), dot(p, b2));
+      const outside = q.sub(clamp(q, 0.0, 1.0));
+      const isInside = outside.x.equal(0.0).and(outside.y.equal(0.0)).and(outside.z.equal(0.0));
+      If(isInside, () => {
+        selected.assign(i);
+        bestUv.assign(q);
+        Break();
+      });
+      const b3 = textureLoad(u.actorProbeBoxes, ivec2(int(3), i), int(0)).xyz;
+      const scaled = outside.mul(b3);
+      const distSq = dot(scaled, scaled);
+      If(distSq.lessThan(nearest), () => {
+        nearest.assign(distSq);
+        selected.assign(i);
+        bestUv.assign(q);
+      });
+    });
+    const size = textureLoad(u.actorProbeBoxes, ivec2(int(5), selected), int(0)).xyz;
+    const base = textureLoad(u.actorProbeBoxes, ivec2(int(4), selected), int(0)).xyz;
+    const texel = base.add(clamp(bestUv.mul(size), vec3(0.5), size.sub(0.5)));
+    const n = vec3(worldNormal.x, worldNormal.z.negate(), worldNormal.y);
+    const negX = select(n.x.lessThan(0.0), u.actorProbeFaceSize.y, float(0.0));
+    const negY = select(n.y.lessThan(0.0), u.actorProbeFaceSize.y, float(0.0));
+    const negZ = select(n.z.lessThan(0.0), u.actorProbeFaceSize.y, float(0.0));
+    const invSize = vec3(1.0).div(u.actorProbeFaceSize.mul(vec3(3.0, 2.0, 1.0)));
+    const cx = u.actorProbeCube.sample(texel.add(vec3(0.0, negX, 0.0)).mul(invSize)).level(0).rgb;
+    const cy = u.actorProbeCube.sample(texel.add(vec3(u.actorProbeFaceSize.x, negY, 0.0)).mul(invSize)).level(0).rgb;
+    const cz = u.actorProbeCube.sample(texel.add(vec3(u.actorProbeFaceSize.x.mul(2.0), negZ, 0.0)).mul(invSize)).level(0).rgb;
+    const sun = u.actorProbeSun.sample(texel.div(u.actorProbeFaceSize)).level(0).r;
+    lighting.assign(vec4(cx.mul(n.x.mul(n.x)).add(cy.mul(n.y.mul(n.y))).add(cz.mul(n.z.mul(n.z))), sun));
+  }).ElseIf(u.hasActorProbes.greaterThan(0.5), () => {
+    const source = vec3(worldPos.x, worldPos.z.negate(), worldPos.y);
+    const probe = u.actorProbes.sample(source.sub(u.probeOrigin).mul(u.probeInvSize).add(u.probeHalfTexel)).level(0);
+    lighting.assign(vec4(probe.rgb.mul(probe.rgb).mul(4.0), probe.a));
+  });
+  return lighting;
+}
+
+function createBillboardMaterial(
+  occlusion: CombatOcclusionUniforms,
+  sprites: CombatSpriteUniforms,
+  additive: boolean,
+): NodeMaterial {
+  const material = new NodeMaterial();
+  material.transparent = true;
+  material.depthWrite = false;
+  material.blending = additive ? AdditiveBlending : NormalBlending;
+  material.toneMapped = false;
+
+  const vClip = varyingProperty('vec4', 'vCombatClip');
+  const vSpriteUv = varyingProperty('vec2', 'vCombatSpriteUv');
+  const vRgba = varyingProperty('vec4', 'vCombatRgba');
+  const vStyle = varyingProperty('vec2', 'vCombatStyle');
+
+  material.vertexNode = Fn(() => {
+    const startSize = attribute('startSize', 'vec4');
+    const endAngle = attribute('endAngle', 'vec4');
+    const tint = attribute('tint', 'vec4');
+    const style = attribute('style', 'vec2');
+    const spriteRect = attribute('spriteRect', 'vec4');
+    const spriteBounds = attribute('spriteBounds', 'vec4');
+
+    const a = modelViewMatrix.mul(vec4(startSize.xyz, 1.0)).xyz;
+    const b = modelViewMatrix.mul(vec4(endAngle.xyz, 1.0)).xyz;
+    const corner = positionLocal.xy.mul(vec2(0.5, -0.5)).add(0.5);
+    vSpriteUv.assign(mix(spriteRect.xy, spriteRect.zw, corner));
+    vRgba.assign(tint);
+    vStyle.assign(style);
+
+    const p = vec3(0.0).toVar();
+    const isRibbon = style.x.equal(3.0).or(style.x.equal(4.0));
+    If(isRibbon, () => {
+      const along = b.sub(a);
+      const across = cross(along, a.add(b).mul(-0.5)).toVar();
+      If(dot(across, across).lessThan(0.000001), () => {
+        across.assign(cross(along, vec3(0.0, 1.0, 0.0)));
+      });
+      If(dot(across, across).lessThan(0.000001), () => {
+        across.assign(vec3(1.0, 0.0, 0.0));
+      });
+      const t = positionLocal.y.mul(0.5).add(0.5);
+      p.assign(mix(a, b, t).add(normalize(across).mul(positionLocal.x.mul(startSize.w).mul(mix(0.22, 1.0, t)))));
+    }).ElseIf(floor(style.x.add(0.5)).equal(WATER_RING), () => {
+      const n = normalize(b.sub(a));
+      const axis = select(abs(n.y).lessThan(0.99), vec3(0.0, 1.0, 0.0), vec3(1.0, 0.0, 0.0));
+      const tangent = normalize(cross(axis, n));
+      p.assign(a.add(tangent.mul(positionLocal.x).add(cross(n, tangent).mul(positionLocal.y)).mul(startSize.w)));
+    }).Else(() => {
+      const cornerInFrame = mix(spriteBounds.xy, spriteBounds.zw, corner);
+      const shape = cornerInFrame.sub(0.5).mul(vec2(2.0, -2.0));
+      If(floor(style.x.add(0.5)).equal(MUZZLE_TONGUE), () => {
+        const rawAxis = a.xy.mul(b.z).sub(b.xy.mul(a.z));
+        const axis = select(dot(rawAxis, rawAxis).greaterThan(0.000001), normalize(rawAxis), vec2(0.0, 1.0));
+        const rotated = mat2(axis.y, axis.x.negate(), axis.x, axis.y).mul(shape.mul(vec2(0.55, 1.0))).mul(startSize.w);
+        p.assign(a.add(vec3(rotated.x, rotated.y, 0.0)));
+      }).Else(() => {
+        const c = cos(endAngle.w);
+        const s = sin(endAngle.w);
+        const rotated = mat2(c, s, s.negate(), c).mul(shape).mul(startSize.w);
+        p.assign(a.add(vec3(rotated.x, rotated.y, 0.0)));
+      });
+    });
+
+    const clip = cameraProjectionMatrix.mul(vec4(p, 1.0));
+    vClip.assign(clip);
+    return clip;
+  })();
+
+  material.fragmentNode = Fn(() => {
+    const shapeKind = floor(vStyle.x.add(0.5));
+    const texIndex = floor(vStyle.y.add(0.5));
+    const texel = vec4(0.0).toVar();
+
+    If(shapeKind.greaterThanEqual(STONE_CHIP), () => {
+      const p = vSpriteUv.mul(2.0).sub(1.0);
+      If(shapeKind.equal(BLOOD_MIST), () => {
+        const w = float(1.0).sub(smoothstep(0.0, 1.0, length(p.mul(vec2(1.0, 1.3)))));
+        texel.assign(vec4(1.0, 1.0, 1.0, w.mul(w)));
+      }).Else(() => {
+        const edge = float(0.0).toVar();
+        const light = float(1.0).toVar();
+        If(shapeKind.equal(WATER_RING), () => {
+          edge.assign(float(0.085).sub(abs(length(p).sub(0.86))));
+        }).ElseIf(shapeKind.equal(WATER_DROPLET), () => {
+          edge.assign(float(1.0).sub(length(p.mul(vec2(2.1, 1.1)))));
+        }).ElseIf(shapeKind.equal(GLASS_SHARD), () => {
+          edge.assign(min(float(0.9).sub(abs(p.y)), float(0.64).sub(abs(p.x.add(p.y.mul(0.24)))).sub(p.y.mul(0.58))));
+          light.assign(select(p.x.add(p.y.mul(0.35)).greaterThan(0.0), float(1.0), float(0.4)));
+        }).ElseIf(shapeKind.equal(WOOD_SPLINTER), () => {
+          edge.assign(min(float(0.92).sub(abs(p.y)), float(0.25).sub(abs(p.x.add(p.y.mul(0.12)))).sub(p.y.mul(0.18))));
+          light.assign(select(p.x.greaterThan(0.0), float(1.0), float(0.65)));
+        }).Else(() => {
+          edge.assign(min(
+            float(0.74).sub(abs(p.x.add(p.y.mul(0.22)))),
+            float(0.73).sub(abs(p.y.sub(p.x.mul(0.44)))),
+          ));
+          light.assign(select(p.y.lessThan(0.0), float(1.0), float(0.62)));
+        });
+        const aa = max(fwidth(edge), float(0.001));
+        texel.assign(vec4(vec3(light), smoothstep(aa.negate(), aa, edge)));
+      });
+    }).Else(() => {
+      If(sprites.hasNativeSprites.lessThan(0.5), () => {
+        Discard();
+      });
+      for (let i = 0; i < COMBAT_TEXTURES.length; i++) {
+        If(texIndex.equal(i), () => {
+          texel.assign(sprites.maps[i]!.sample(vSpriteUv));
+        });
+      }
+    });
+
+    const alpha = vRgba.a.mul(texel.a).mul(tslCombatVisibility(vClip, occlusion));
+    If(alpha.lessThan(0.002), () => {
+      Discard();
+    });
+    return vec4(texel.rgb.mul(vRgba.rgb), alpha);
+  })();
+
+  return material;
+}
+
+function createCasingMaterial(occlusion: CombatOcclusionUniforms, u: CasingProbeUniforms): NodeMaterial {
+  const material = new NodeMaterial();
+  material.transparent = true;
+  material.depthWrite = false;
+  material.blending = NormalBlending;
+  material.toneMapped = false;
+
+  const vClip = varying(cameraProjectionMatrix.mul(cameraViewMatrix.mul(vec4(positionWorld, 1.0))), 'vCasingClip');
+
+  material.fragmentNode = Fn(() => {
+    const visibility = tslCombatVisibility(vClip, occlusion);
+    If(visibility.lessThan(0.002), () => {
+      Discard();
+    });
+    const n = normalize(normalWorld);
+    const v = normalize(cameraPosition.sub(positionWorld));
+    const albedo = vec3(0.254298, 0.204679, 0.103154);
+    const metalness = float(1.0);
+    const materialRoughness = float(114.0 / 255.0);
+    const ao = float(249.0 / 255.0);
+    const f0 = mix(vec3(0.04), albedo, metalness);
+    const dx = dFdx(n);
+    const dy = dFdy(n);
+    const roughness = max(materialRoughness, pow(clamp(max(dot(dx, dx), dot(dy, dy)), 0.0, 1.0), float(0.333)));
+    const point = select(u.inEye.greaterThan(0.5), u.probePosition, positionWorld);
+    const probe = evaluateDirectionalProbe(point, n, u);
+
+    const nl = max(dot(n, u.sunDirection), float(0.0));
+    const direct = u.sunColor.mul(nl.mul(probe.a));
+    const specular = vec3(0.0).toVar();
+    If(nl.greaterThan(0.0), () => {
+      const h = normalize(u.sunDirection.add(v));
+      const nh = dot(n, h);
+      const lh = max(dot(u.sunDirection, h), float(0.0));
+      const r2 = roughness.mul(roughness);
+      const r4 = r2.mul(r2);
+      const d = nh.mul(nh).mul(r4.sub(1.0)).add(1.0);
+      const denom = max(float(1e-6), d.mul(d).mul(lh).mul(lh).mul(roughness.mul(4.0).add(2.0)));
+      specular.assign(direct.mul(f0).mul(r4.div(denom)));
+    });
+
+    const diffuse = probe.rgb.add(direct).mul(albedo.mul(float(1.0).sub(metalness)));
+    const terms = vec4(-1.0, -0.0275, -0.572, 0.022).mul(roughness).add(vec4(1.0, 0.0425, 1.04, -0.04));
+    const fit = min(terms.x.mul(terms.x), exp2(max(float(0.0), dot(n, v)).mul(-9.28))).mul(terms.x).add(terms.y);
+    const brdf = vec2(-1.04, 1.04).mul(fit).add(terms.zw);
+    const smoothness = float(1.0).sub(roughness.mul(roughness));
+    const reflection = normalize(mix(n, reflect(v.negate(), n), smoothness.mul(sqrt(smoothness).add(roughness.mul(roughness)))));
+    const environment = evaluateDirectionalProbe(point, reflection, u).rgb;
+    return vec4(diffuse.add(specular.add(environment.mul(f0.mul(brdf.x).add(brdf.y))).mul(ao)), visibility);
+  })();
+
+  return material;
 }
 
 const connectQuad = [0, 1, 2, 0, 2, 3];
@@ -695,7 +925,7 @@ class CombatBillboards {
   private readonly spriteBounds;
   private count = 0;
 
-  constructor(private readonly capacity: number, material: RawShaderMaterial, renderOrder: number) {
+  constructor(private readonly capacity: number, material: NodeMaterial, renderOrder: number) {
     this.start = new InstancedBufferAttribute(new Float32Array(capacity * 4), 4).setUsage(DynamicDrawUsage);
     this.end = new InstancedBufferAttribute(new Float32Array(capacity * 4), 4).setUsage(DynamicDrawUsage);
     this.tint = new InstancedBufferAttribute(new Float32Array(capacity * 4), 4).setUsage(DynamicDrawUsage);
@@ -743,24 +973,33 @@ class CombatBillboards {
 class CombatLayer {
   readonly root = new Group();
   readonly bloomRoot = new Group();
-  readonly uniforms = occlusionUniforms();
-  readonly additiveMaterial = particleMaterial(this.uniforms, billboardVertex, billboardFragment, true);
-  readonly alphaMaterial = particleMaterial(this.uniforms, billboardVertex, billboardFragment);
-  readonly casingMaterial = particleMaterial({
-    ...this.uniforms, ...mapActorProbeUniforms(),
-    sunDirection: { value: new Vector3(0, 1, 0) }, sunColor: { value: new Vector3() },
-    probePosition: { value: new Vector3() }, inEye: { value: false },
-  }, casingVertex, casingFragment);
-  readonly additive = new CombatBillboards(384, this.additiveMaterial, 29);
-  readonly alpha = new CombatBillboards(192, this.alphaMaterial, 30);
+  readonly occlusion: CombatOcclusionUniforms;
+  readonly casingUniforms: CasingProbeUniforms;
+  readonly additiveMaterial: NodeMaterial;
+  readonly alphaMaterial: NodeMaterial;
+  readonly casingMaterial: NodeMaterial;
+  readonly additive: CombatBillboards;
+  readonly alpha: CombatBillboards;
   readonly shellGeometry: BufferGeometry = new CylinderGeometry(SHELL_TIP_RADIUS, SHELL_BASE_RADIUS, SHELL_HALF_LENGTH * 2, SHELL_SIDES);
-  readonly shells = new InstancedMesh(this.shellGeometry, this.casingMaterial, 96);
-  private readonly bloom = new Mesh(this.additive.geometry, this.additiveMaterial);
+  readonly shells: InstancedMesh;
+  private readonly bloom: Mesh<InstancedBufferGeometry, NodeMaterial>;
   readonly shellPose = new Object3D();
 
-  constructor(readonly perspective: CombatPerspective, sprites: ReturnType<typeof spriteUniforms>) {
-    for (const material of [this.additiveMaterial, this.alphaMaterial]) Object.assign(material.uniforms, sprites);
-    this.casingMaterial.uniforms.inEye!.value = perspective === 'viewmodel';
+  constructor(
+    readonly perspective: CombatPerspective,
+    sprites: CombatSpriteUniforms,
+    private readonly placeholders: CombatPlaceholders,
+  ) {
+    this.occlusion = createOcclusionUniforms(placeholders);
+    this.casingUniforms = createCasingUniforms(placeholders, perspective === 'viewmodel');
+    this.additiveMaterial = createBillboardMaterial(this.occlusion, sprites, true);
+    this.alphaMaterial = createBillboardMaterial(this.occlusion, sprites, false);
+    this.casingMaterial = createCasingMaterial(this.occlusion, this.casingUniforms);
+    this.additive = new CombatBillboards(384, this.additiveMaterial, 29);
+    this.alpha = new CombatBillboards(192, this.alphaMaterial, 30);
+    this.shells = new InstancedMesh(this.shellGeometry, this.casingMaterial, 96);
+    this.bloom = new Mesh(this.additive.geometry, this.additiveMaterial);
+
     this.shells.instanceMatrix.setUsage(DynamicDrawUsage);
     this.shells.frustumCulled = this.bloom.frustumCulled = false;
     this.shells.renderOrder = 28;
@@ -785,11 +1024,12 @@ class CombatLayer {
   }
 
   setOcclusion(input: CombatOcclusion): void {
-    const { uniforms } = this;
-    uniforms.opaqueDepth.value = input.opaqueDepth;
-    uniforms.hasOpaqueDepth.value = input.opaqueDepth !== null;
-    uniforms.smoke.value = input.smoke;
-    uniforms.hasSmoke.value = input.smoke !== null;
+    this.occlusion.currentOpaqueDepth = input.opaqueDepth;
+    this.occlusion.currentSmoke = input.smoke;
+    this.occlusion.opaqueDepth.value = input.opaqueDepth ?? this.placeholders.depth;
+    this.occlusion.hasOpaqueDepth.value = input.opaqueDepth !== null ? 1 : 0;
+    this.occlusion.smoke.value = input.smoke ?? this.placeholders.sprite;
+    this.occlusion.hasSmoke.value = input.smoke !== null ? 1 : 0;
     // Mixed-resolution smoke composites at 31. A depth-aware result has
     // already included transmittance, so draw it after that composite.
     const firstOrder = input.smoke === null ? 28 : 32;
@@ -813,9 +1053,10 @@ class CombatLayer {
 
 /** World and viewmodel groups belong to their respective HDR scenes/cameras. */
 export class CombatEffectsRenderer {
-  private readonly spriteUniforms = spriteUniforms();
+  private readonly placeholders = createCombatPlaceholders();
+  private readonly spriteUniforms = createSpriteUniforms(this.placeholders.sprite);
   private sprites: (NativeUtilitySpriteBundle & Pick<UtilitySpriteAtlas, 'particles'>) | null = null;
-  private readonly worldLayer = new CombatLayer('world', this.spriteUniforms);
+  private readonly worldLayer = new CombatLayer('world', this.spriteUniforms, this.placeholders);
   private viewLayer: CombatLayer | null = null;
   readonly world = this.worldLayer.root;
   get viewmodel(): Group { return this.getViewLayer().root; }
@@ -839,6 +1080,20 @@ export class CombatEffectsRenderer {
   private surfaceQuery: WorldSurfaceQuery | null = null;
   private shellTickRate = 0;
 
+  /** Currently bound native combat sprite textures in slot order. */
+  get spriteTextures(): readonly (Texture | null)[] {
+    return this.spriteUniforms.textures;
+  }
+
+  /** Current occlusion texture bindings for a combat perspective. */
+  getOcclusion(perspective: CombatPerspective): CombatOcclusion {
+    const layer = perspective === 'world' ? this.worldLayer : this.getViewLayer();
+    return {
+      opaqueDepth: layer.occlusion.currentOpaqueDepth,
+      smoke: layer.occlusion.currentSmoke,
+    };
+  }
+
   setSurfaceQuery(query: WorldSurfaceQuery | null): void {
     if (this.surfaceQuery === query) return;
     this.surfaceQuery = query;
@@ -848,19 +1103,21 @@ export class CombatEffectsRenderer {
   setNativeSprites(sprites: (NativeUtilitySpriteBundle & Pick<UtilitySpriteAtlas, 'particles'>) | null): void {
     if (this.sprites === sprites) return;
     this.sprites = sprites;
-    this.spriteUniforms.hasNativeSprites.value = sprites !== null;
-    const maps = this.spriteUniforms.spriteMaps.value;
+    this.spriteUniforms.hasNativeSprites.value = sprites !== null ? 1 : 0;
+    const { textures, maps } = this.spriteUniforms;
     for (const [i, id] of COMBAT_TEXTURES.entries()) {
-      maps[i]?.dispose();
-      maps[i] = sprites === null ? null : createTexture(
+      textures[i]?.dispose();
+      const next = sprites === null ? null : createTexture(
         id === 'tracer' ? sprites.native.textures.tracer : id === 'muzzleGlow' ? sprites.heFlare : sprites.native.sheets[id].texture,
         false, 'clamp',
       );
+      textures[i] = next;
+      maps[i]!.value = next ?? this.placeholders.sprite;
     }
   }
 
   private getViewLayer(): CombatLayer {
-    return this.viewLayer ??= new CombatLayer('viewmodel', this.spriteUniforms);
+    return this.viewLayer ??= new CombatLayer('viewmodel', this.spriteUniforms, this.placeholders);
   }
 
   private frame(sprite: CombatSheet, sequence: number, progress: number): SpriteFrame | undefined {
@@ -889,11 +1146,10 @@ export class CombatEffectsRenderer {
       const { sunDirection, sunColor } = lighting.map.lighting;
       for (const layer of [this.worldLayer, this.viewLayer]) {
         if (layer === null) continue;
-        const uniforms = layer.casingMaterial.uniforms;
-        Object.assign(uniforms, lighting.uniforms);
-        uniforms.sunDirection!.value.set(...sourcePoint(sunDirection));
-        uniforms.sunColor!.value.set(...sunColor);
-        uniforms.probePosition!.value.copy(frame.cameraPosition);
+        syncActorProbeUniforms(layer.casingUniforms, lighting.uniforms, this.placeholders);
+        layer.casingUniforms.sunDirection.value.set(...sourcePoint(sunDirection));
+        layer.casingUniforms.sunColor.value.set(...sunColor);
+        layer.casingUniforms.probePosition.value.copy(frame.cameraPosition);
       }
     }
     const { currentTick, tickRate } = frame;
@@ -1358,5 +1614,6 @@ export class CombatEffectsRenderer {
     this.worldLayer.dispose();
     this.viewLayer?.dispose();
     this.viewLayer = null;
+    disposeCombatPlaceholders(this.placeholders);
   }
 }

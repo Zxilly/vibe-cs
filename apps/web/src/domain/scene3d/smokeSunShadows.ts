@@ -1,5 +1,9 @@
-import { Box3, DataArrayTexture, Frustum, LinearFilter, MathUtils, Matrix4, RGFormat, Vector3,
+import { Box3, DataArrayTexture, Frustum, LinearFilter, MathUtils, Matrix4, RGFormat, Vector3, Vector4,
   type Camera, type Scene } from 'three';
+import {
+  Break, Continue, Fn, If, Loop, clamp, dot, float, int, min, texture, uniform, uniformArray, vec2, vec3,
+} from 'three/tsl';
+import type { Node } from 'three/webgpu';
 
 import type { SmokeFieldFrame } from './smokeField';
 import { SMOKE_CELL, SMOKE_EDGE, type SmokeVoxelRuns } from './smokeGrid';
@@ -283,18 +287,33 @@ export class SmokeSunShadows {
   private readonly bounds = new Box3();
   private readonly point = new Vector3();
   private readonly casters: Caster[] = [];
+  private readonly fallbackAtlas: DataArrayTexture;
+  private readonly rectVectors = Array.from({ length: MAX_CASTERS }, () => new Vector4());
+  private readonly depthVectors = Array.from({ length: MAX_CASTERS }, () => new Vector4());
   private renderScene: Scene | null = null;
   private detachFromScene: (() => void) | undefined;
 
-  readonly uniforms = {
-    smokeShadowAtlas: { value: null as DataArrayTexture | null },
-    smokeShadowCount: { value: 0 },
-    smokeShadowU: { value: this.u },
-    smokeShadowV: { value: this.v },
-    smokeShadowSun: { value: this.sun },
-    smokeShadowRects: { value: new Float32Array(MAX_CASTERS * 4) },
-    smokeShadowDepths: { value: new Float32Array(MAX_CASTERS * 4) },
-  };
+  readonly uniforms: SmokeSunShadowUniforms;
+
+  constructor() {
+    const fallback = new DataArrayTexture(new Uint8Array(2), 1, 1, 1);
+    fallback.format = RGFormat;
+    fallback.minFilter = fallback.magFilter = LinearFilter;
+    fallback.needsUpdate = true;
+    this.fallbackAtlas = fallback;
+    this.uniforms = {
+      smokeShadowAtlas: { value: null as DataArrayTexture | null },
+      smokeShadowCount: uniform(0),
+      smokeShadowU: uniform(this.u),
+      smokeShadowV: uniform(this.v),
+      smokeShadowSun: uniform(this.sun),
+      smokeShadowRects: { value: new Float32Array(MAX_CASTERS * 4) },
+      smokeShadowDepths: { value: new Float32Array(MAX_CASTERS * 4) },
+      tslAtlas: texture(fallback),
+      tslRects: uniformArray(this.rectVectors),
+      tslDepths: uniformArray(this.depthVectors),
+    };
+  }
 
   setSun(direction: Point3 | null): void {
     this.uniforms.smokeShadowCount.value = 0;
@@ -417,15 +436,21 @@ export class SmokeSunShadows {
       const source = this.sourcePosition.set(x, -z, y);
       const at = count * 4;
       const rects = uniforms.smokeShadowRects.value;
-      rects[at] = this.u.dot(source) + minimum[0];
-      rects[at + 1] = this.v.dot(source) + minimum[1];
+      const rectX = this.u.dot(source) + minimum[0];
+      const rectY = this.v.dot(source) + minimum[1];
+      rects[at] = rectX;
+      rects[at + 1] = rectY;
       rects[at + 2] = inverseSpan[0];
       rects[at + 3] = inverseSpan[1];
+      this.rectVectors[count]!.set(rectX, rectY, inverseSpan[0], inverseSpan[1]);
       const depths = uniforms.smokeShadowDepths.value;
-      depths[at] = this.sun.dot(source) + minimum[2];
+      const depthStart = this.sun.dot(source) + minimum[2];
+      const depthWeight = volume.opacity ** 2 * (weights?.get(id) ?? 1);
+      depths[at] = depthStart;
       depths[at + 1] = inverseSpan[2];
-      depths[at + 2] = volume.opacity ** 2 * (weights?.get(id) ?? 1);
+      depths[at + 2] = depthWeight;
       depths[at + 3] = layer;
+      this.depthVectors[count]!.set(depthStart, inverseSpan[2], depthWeight, layer);
       count += 1;
     }
     uniforms.smokeShadowCount.value = count;
@@ -462,53 +487,83 @@ export class SmokeSunShadows {
   }
 
   private createAtlas(): DataArrayTexture {
-    const texture = new DataArrayTexture(new Uint8Array(TILE_BYTES * MAX_CASTERS),
+    const dataTexture = new DataArrayTexture(new Uint8Array(TILE_BYTES * MAX_CASTERS),
       TILE_EDGE, TILE_EDGE, MAX_CASTERS);
-    texture.format = RGFormat;
-    texture.minFilter = texture.magFilter = LinearFilter;
-    return texture;
+    dataTexture.format = RGFormat;
+    dataTexture.minFilter = dataTexture.magFilter = LinearFilter;
+    this.uniforms.tslAtlas.value = dataTexture;
+    return dataTexture;
   }
 
   dispose(): void {
     this.uniforms.smokeShadowAtlas.value?.dispose();
     this.uniforms.smokeShadowAtlas.value = null;
+    this.uniforms.tslAtlas.value = this.fallbackAtlas;
+    this.fallbackAtlas.dispose();
     this.setSun(null);
   }
 }
 
-export type SmokeSunShadowUniforms = SmokeSunShadows['uniforms'];
-
-export const SMOKE_SUN_SHADOWS = `
-uniform highp sampler2DArray smokeShadowAtlas;
-uniform int smokeShadowCount;
-uniform vec3 smokeShadowU;
-uniform vec3 smokeShadowV;
-uniform vec3 smokeShadowSun;
-uniform vec4 smokeShadowRects[${MAX_CASTERS}];
-uniform vec4 smokeShadowDepths[${MAX_CASTERS}];
-
-float smokeSunTransmission() {
-  vec3 world = cameraPosition - vMapView * mat3(viewMatrix);
-  vec3 source = vec3(world.x, -world.z, world.y);
-  vec2 projected = vec2(dot(source, smokeShadowU), dot(source, smokeShadowV));
-  float depth = dot(source, smokeShadowSun);
-  float coverage = 0.0;
-  for (int i = 0; i < ${MAX_CASTERS}; ++i) {
-    if (i >= smokeShadowCount) break;
-    vec4 rect = smokeShadowRects[i];
-    vec2 uv = (projected - rect.xy) * rect.zw;
-    if (any(lessThanEqual(uv, vec2(0.0))) || any(greaterThanEqual(uv, vec2(1.0)))) continue;
-    vec4 interval = smokeShadowDepths[i];
-    float receiver = (depth - interval.x) * interval.y;
-    if (receiver >= 1.0) continue;
-    vec2 column = textureLod(smokeShadowAtlas, vec3(uv, interval.w), 0.0).rg;
-    // Expected coverage of the depth pass's uniform stochastic discard at full fade weight.
-    if (column.r <= 0.425) continue;
-    float blocked = min(1.0, 20.0 * column.r - 8.5);
-    float ahead = clamp((column.g - receiver * column.r) / (8.0 * interval.y * column.r), 0.0, 1.0);
-    coverage += blocked * interval.z * ahead;
-  }
-  // Calibrate the maximum blocked share to the archived ground receiver.
-  return 1.0 - min(${SHADOW_COVERAGE_LIMIT}, coverage);
+export interface SmokeSunShadowUniforms {
+  readonly smokeShadowAtlas: { value: DataArrayTexture | null };
+  readonly smokeShadowCount: ReturnType<typeof uniform<number>>;
+  readonly smokeShadowU: ReturnType<typeof uniform<Vector3>>;
+  readonly smokeShadowV: ReturnType<typeof uniform<Vector3>>;
+  readonly smokeShadowSun: ReturnType<typeof uniform<Vector3>>;
+  readonly smokeShadowRects: { value: Float32Array };
+  readonly smokeShadowDepths: { value: Float32Array };
+  readonly tslAtlas: ReturnType<typeof texture>;
+  readonly tslRects: ReturnType<typeof uniformArray>;
+  readonly tslDepths: ReturnType<typeof uniformArray>;
 }
-`;
+
+/**
+ * Evaluates sun visibility through active volumetric smoke clouds at a Three.js
+ * world-space receiver position, returning `[1 - SHADOW_COVERAGE_LIMIT, 1]`.
+ */
+export function tslSmokeSunShadowVisibility(
+  worldPosNode: Node<'vec3'>,
+  smokeShadowUniforms: SmokeSunShadowUniforms,
+): Node<'float'> {
+  return Fn(() => {
+    const source = vec3(worldPosNode.x, worldPosNode.z.negate(), worldPosNode.y);
+    const projected = vec2(dot(source, smokeShadowUniforms.smokeShadowU), dot(source, smokeShadowUniforms.smokeShadowV));
+    const depth = dot(source, smokeShadowUniforms.smokeShadowSun);
+    const coverage = float(0.0).toVar();
+    Loop({ start: int(0), end: int(MAX_CASTERS), type: 'int', condition: '<' }, ({ i }) => {
+      If(i.greaterThanEqual(smokeShadowUniforms.smokeShadowCount), () => {
+        Break();
+      });
+      const rect = smokeShadowUniforms.tslRects.element(i);
+      const uv = projected.sub(rect.xy).mul(rect.zw);
+      If(
+        uv.x.lessThanEqual(0.0)
+          .or(uv.y.lessThanEqual(0.0))
+          .or(uv.x.greaterThanEqual(1.0))
+          .or(uv.y.greaterThanEqual(1.0)),
+        () => {
+          Continue();
+        },
+      );
+      const interval = smokeShadowUniforms.tslDepths.element(i);
+      const receiver = depth.sub(interval.x).mul(interval.y);
+      If(receiver.greaterThanEqual(1.0), () => {
+        Continue();
+      });
+      const column = smokeShadowUniforms.tslAtlas.sample(uv).depth(interval.w.toInt()).level(0).rg;
+      // Expected coverage of the depth pass's uniform stochastic discard at full fade weight.
+      If(column.x.lessThanEqual(0.425), () => {
+        Continue();
+      });
+      const blocked = min(float(1.0), column.x.mul(20.0).sub(8.5));
+      const ahead = clamp(
+        column.y.sub(receiver.mul(column.x)).div(interval.y.mul(8.0).mul(column.x)),
+        0.0,
+        1.0,
+      );
+      coverage.addAssign(blocked.mul(interval.z).mul(ahead));
+    });
+    // Calibrate the maximum blocked share to the archived ground receiver.
+    return float(1.0).sub(min(float(SHADOW_COVERAGE_LIMIT), coverage));
+  })();
+}

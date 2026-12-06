@@ -1,31 +1,68 @@
 import {
-  BackSide, Box3, BoxGeometry, GLSL3, Matrix4, Mesh, RawShaderMaterial,
-  Vector3, Vector4, type DepthTexture, type Texture,
+  Box3,
+  BoxGeometry,
+  Data3DTexture,
+  DataTexture,
+  FloatType,
+  LinearFilter,
+  Matrix4,
+  Mesh,
+  NearestFilter,
+  RedFormat,
+  RGFormat,
+  UnsignedByteType,
+  Vector3,
+  Vector4,
+  type DepthTexture,
+  type Texture,
 } from 'three';
+import { texture, texture3D, uniform, uniformArray } from 'three/tsl';
+import type { NodeMaterial } from 'three/webgpu';
 
 import type { ReplayProjectileRecord } from '../../shared/desktop/dto';
-import { INFERNO_VERTEX, INFERNO_FRAGMENT, INFERNO_MAX_SITES } from './groundFireShader';
+import { createInfernoFieldMaterial, INFERNO_MAX_SITES, type InfernoFieldUniforms } from './groundFireShader';
 import { sourcePoint } from './sceneMath';
+
+function createPlaceholderDepth(): DataTexture {
+  const tex = new DataTexture(new Float32Array([1]), 1, 1, RedFormat, FloatType);
+  tex.minFilter = tex.magFilter = NearestFilter;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+function createPlaceholderNoise(): Data3DTexture {
+  const tex = new Data3DTexture(new Uint8Array([19, 38]), 1, 1, 1);
+  tex.format = RGFormat;
+  tex.type = UnsignedByteType;
+  tex.minFilter = tex.magFilter = LinearFilter;
+  tex.needsUpdate = true;
+  return tex;
+}
 
 /** Bounds the projected pass. The fragment shader evaluates the opaque receiver. */
 export class GroundFireField {
   private readonly sites = Array.from({ length: INFERNO_MAX_SITES }, () => new Vector4());
   private readonly bounds = new Box3();
   private readonly point = new Vector3();
-  private readonly uniforms = {
-    sceneDepth: { value: null as DepthTexture | null },
-    noiseVolume: { value: null as Texture | null },
-    inverseViewProjection: { value: new Matrix4() },
-    sites: { value: this.sites },
-    siteCount: { value: 0 },
-    fireAge: { value: 0 },
-    tint: { value: new Vector3() },
-    strength: { value: 0 },
+  private readonly placeholderDepth = createPlaceholderDepth();
+  private readonly placeholderNoise = createPlaceholderNoise();
+  private depthTexture: DepthTexture | null = null;
+
+  private readonly uniforms: InfernoFieldUniforms = {
+    sceneDepth: texture(this.placeholderDepth),
+    noiseVolume: texture3D(this.placeholderNoise),
+    inverseViewProjection: uniform(new Matrix4()),
+    sites: uniformArray(this.sites),
+    siteCount: uniform(0),
+    fireAge: uniform(0),
+    tint: uniform(new Vector3()),
+    strength: uniform(0),
   };
-  readonly mesh = new Mesh(new BoxGeometry(), new RawShaderMaterial({
-    glslVersion: GLSL3, uniforms: this.uniforms, vertexShader: INFERNO_VERTEX, fragmentShader: INFERNO_FRAGMENT,
-    side: BackSide, transparent: true, depthWrite: false, depthTest: false, toneMapped: false,
-  }));
+
+  readonly mesh: Mesh<BoxGeometry, NodeMaterial> = new Mesh(
+    new BoxGeometry(),
+    createInfernoFieldMaterial(this.uniforms),
+  );
 
   constructor() {
     this.mesh.renderOrder = -0.5;
@@ -34,8 +71,13 @@ export class GroundFireField {
     };
   }
 
-  update(record: ReplayProjectileRecord, tick: number, tickRate: number, births: ReadonlyMap<string, number>,
-    noise: Texture): void {
+  update(
+    record: ReplayProjectileRecord,
+    tick: number,
+    tickRate: number,
+    births: ReadonlyMap<string, number>,
+    noise: Texture,
+  ): void {
     const age = (tick - record.start_tick) / tickRate;
     this.uniforms.fireAge.value = age;
     this.bounds.makeEmpty();
@@ -65,13 +107,16 @@ export class GroundFireField {
     this.bounds.max.add(this.point);
     this.bounds.getCenter(this.mesh.position);
     this.bounds.getSize(this.mesh.scale);
-    this.mesh.visible = this.uniforms.sceneDepth.value !== null;
+    this.mesh.visible = this.depthTexture !== null;
   }
 
-  get needsDepth(): boolean { return this.uniforms.siteCount.value > 0 && this.uniforms.fireAge.value < 20; }
+  get needsDepth(): boolean {
+    return this.uniforms.siteCount.value > 0 && this.uniforms.fireAge.value < 20;
+  }
 
   setDepth(depth: DepthTexture | null): void {
-    this.uniforms.sceneDepth.value = depth;
+    this.depthTexture = depth;
+    this.uniforms.sceneDepth.value = depth ?? this.placeholderDepth;
     this.mesh.visible = depth !== null && this.needsDepth;
   }
 
@@ -79,5 +124,7 @@ export class GroundFireField {
     this.mesh.removeFromParent();
     this.mesh.geometry.dispose();
     this.mesh.material.dispose();
+    this.placeholderDepth.dispose();
+    this.placeholderNoise.dispose();
   }
 }

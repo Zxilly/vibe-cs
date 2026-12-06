@@ -1,37 +1,65 @@
 import { describe, expect, it, vi } from 'vitest';
-import { DepthTexture, FloatType, HalfFloatType, OneMinusSrcAlphaFactor, PerspectiveCamera, RedFormat, RGFormat,
-  RGBAFormat, UnsignedByteType, Vector3, type WebGLRenderer } from 'three';
+import {
+  BufferGeometry,
+  DepthTexture,
+  Float32BufferAttribute,
+  FloatType,
+  HalfFloatType,
+  Mesh,
+  OneMinusSrcAlphaFactor,
+  PerspectiveCamera,
+  RedFormat,
+  RGFormat,
+  RGBAFormat,
+  UnsignedByteType,
+  Vector3,
+} from 'three';
+import { WGSLNodeBuilder, WebGPURenderer } from 'three/webgpu';
 
-import { SmokeAtlas } from './smokeAtlas';
-import { MixedResolutionSmoke, SmokeTargets, supportsSmokeMoments } from './mixedResolutionSmoke';
-import { SmokeVolume, type SmokeSceneLight } from './smokeVolume';
 import type { MapActorProbeUniforms } from './mapActorProbes';
+import { MixedResolutionSmoke, SmokeTargets, supportsSmokeMoments } from './mixedResolutionSmoke';
+import { SmokeAtlas } from './smokeAtlas';
 import type { SmokeNoiseTextures } from './smokeNoiseTexture';
 import { SMOKE_TILE } from './smokeRayShader';
+import { SmokeVolume, type SmokeSceneLight } from './smokeVolume';
+
+function createHeadlessWebGpuRenderer(): WebGPURenderer {
+  const canvas = { width: 1, height: 1, style: {} } as unknown as HTMLCanvasElement;
+  const renderer = new WebGPURenderer({ canvas });
+  const internal = renderer as unknown as {
+    backend: { renderer: WebGPURenderer; device: { features: { has(name: string): boolean }; limits: { maxTextureDimension3D: number } } };
+    hasFeature(name: string): boolean;
+  };
+  internal.backend.renderer = renderer;
+  internal.backend.device = {
+    features: { has: (name: string) => name === 'float32-blendable' },
+    limits: { maxTextureDimension3D: 256 },
+  };
+  internal.hasFeature = (name: string) => name === 'float32-blendable';
+  return renderer;
+}
 
 describe('mixed-resolution smoke targets', () => {
-  it('requires both float renderability and float blending', () => {
-    for (const renderable of [true, false]) {
-      for (const blendable of [true, false]) {
-        const has = (extension: string) => extension === 'EXT_color_buffer_float' ? renderable : blendable;
-        expect(supportsSmokeMoments({ has })).toBe(renderable && blendable);
-      }
-    }
+  it('requires float32-blendable for mixed-resolution smoke moments', () => {
+    expect(supportsSmokeMoments({ hasFeature: (name) => name === 'float32-blendable' })).toBe(true);
+    expect(supportsSmokeMoments({ hasFeature: () => false })).toBe(false);
+    expect(supportsSmokeMoments({ backend: { device: { features: { has: (name) => name === 'float32-blendable' } } } })).toBe(true);
+    expect(supportsSmokeMoments({ backend: { device: { features: { has: () => false } } } })).toBe(false);
   });
 
   it('retains signed FP32 moments, rounds up each level, and releases each target on resize and dispose', () => {
     const targets = new SmokeTargets();
     const buffers = [targets.halfDepth, targets.quarterDepth, targets.packet, targets.moments, targets.quarterColour, targets.half, targets.fine];
-    const released = buffers.map(buffer => {
+    const released = buffers.map((buffer) => {
       const listener = vi.fn();
       buffer.addEventListener('dispose', listener);
       return listener;
     });
-    expect(targets.moments.textures.map(texture => [texture.format, texture.type])).toEqual([
+    expect(targets.moments.textures.map((texture) => [texture.format, texture.type])).toEqual([
       [RedFormat, FloatType], [RGFormat, FloatType], [RGBAFormat, FloatType],
     ]);
     expect([targets.quarterColour.texture.format, targets.quarterColour.texture.type]).toEqual([RGBAFormat, HalfFloatType]);
-    expect(targets.packet.textures.map(texture => [texture.format, texture.type])).toEqual([
+    expect(targets.packet.textures.map((texture) => [texture.format, texture.type])).toEqual([
       [RGBAFormat, HalfFloatType], [RGFormat, HalfFloatType], [RedFormat, UnsignedByteType],
     ]);
     targets.resize(1729, 973);
@@ -39,22 +67,22 @@ describe('mixed-resolution smoke targets', () => {
       [865, 487], [433, 244], [433, 244], [433, 244], [433, 244], [865, 487], [1729, 973],
     ]);
     targets.resize(1729, 973);
-    expect(released.map(listener => listener.mock.calls.length)).toEqual([1, 1, 1, 1, 1, 1, 1]);
+    expect(released.map((listener) => listener.mock.calls.length)).toEqual([1, 1, 1, 1, 1, 1, 1]);
     targets.resize(1, 1);
     expect(buffers.every(({ width, height }) => width === 1 && height === 1)).toBe(true);
     targets.dispose();
-    expect(released.map(listener => listener.mock.calls.length)).toEqual([3, 3, 3, 3, 3, 3, 3]);
+    expect(released.map((listener) => listener.mock.calls.length)).toEqual([3, 3, 3, 3, 3, 3, 3]);
   });
 
   it('replicates two texture gutters, uploads only changed slots, and keeps a surviving grid at its slot', () => {
     const updates: { position: number[]; first: number; border: number; interior: number }[] = [];
     const renderer = {
-      getContext: () => ({ MAX_3D_TEXTURE_SIZE: 0, getParameter: () => 256 }),
+      backend: { device: { limits: { maxTextureDimension3D: 256 } } },
       copyTextureToTexture: (source: { image: { data: Uint8Array } }, _destination: unknown, _region: null, position: Vector3) => {
         const bytes = source.image.data;
         updates.push({ position: position.toArray(), first: bytes[0]!, border: bytes[4]!, interior: bytes[8]! });
       },
-    } as unknown as WebGLRenderer;
+    } as unknown as WebGPURenderer;
     const atlas = new SmokeAtlas(renderer);
     const a = new SmokeVolume(), b = new SmokeVolume();
     (a.densityTexture.image.data as Uint8Array).set([7, 0, 0, 0, 31]);
@@ -78,10 +106,10 @@ describe('mixed-resolution smoke targets', () => {
 
   it('packs overlapping tile inputs back to front with a stable depth tie and finite near-plane bounds', () => {
     const renderer = {
-      extensions: { has: () => false },
-      getContext: () => ({ MAX_3D_TEXTURE_SIZE: 0, getParameter: () => 256 }),
+      hasFeature: () => false,
+      backend: { device: { features: { has: () => false }, limits: { maxTextureDimension3D: 256 } } },
       copyTextureToTexture: vi.fn(),
-    } as unknown as WebGLRenderer;
+    } as unknown as WebGPURenderer;
     const smoke = new MixedResolutionSmoke(renderer, {} as SmokeSceneLight, {} as MapActorProbeUniforms);
     const camera = new PerspectiveCamera(65, 1, 1, 1000);
     camera.updateMatrixWorld();
@@ -107,13 +135,13 @@ describe('mixed-resolution smoke targets', () => {
       expect(material.depthTest).toBe(false);
       expect(material.depthWrite).toBe(false);
       expect(material.blendDst).toBe(OneMinusSrcAlphaFactor);
-      expect(material.uniforms['clipRect']!.value.toArray()).toEqual([-1, -1, 1, 1]);
-      const records = material.uniforms['cloudRecords']!.value.image;
-      const data = material.uniforms['cloudTiles']!.value.image.data as Int32Array;
+      expect(smoke.compositeClipRect.value.toArray()).toEqual([-1, -1, 1, 1]);
+      const records = smoke.cloudRecordsTexture!.image;
+      const data = smoke.cloudTilesTexture!.image.data as Int32Array;
       const centreTile = 2 * (Math.floor(width / 2 / SMOKE_TILE)
         + Math.ceil(width / SMOKE_TILE) * Math.floor(height / 2 / SMOKE_TILE));
       const indices = data.slice(data[centreTile], data[centreTile + 1]);
-      return [...indices].map(index => {
+      return [...indices].map((index) => {
         const offset = index * 4 * records.width;
         const record = records.data.slice(offset, offset + 64) as Float32Array;
         expect(record.every(Number.isFinite)).toBe(true);
@@ -126,5 +154,32 @@ describe('mixed-resolution smoke targets', () => {
     for (const volume of clouds) volume.dispose();
     smoke.dispose();
     depth.dispose();
+  });
+
+  it('compiles all mixed-resolution and direct smoke TSL materials via WGSLNodeBuilder', () => {
+    const renderer = createHeadlessWebGpuRenderer();
+    const smoke = new MixedResolutionSmoke(renderer, {} as SmokeSceneLight, {} as MapActorProbeUniforms);
+    const quad = new BufferGeometry().setAttribute(
+      'position',
+      new Float32BufferAttribute([0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0], 3),
+    ).setIndex([0, 1, 2, 0, 2, 3]);
+    const camera = new PerspectiveCamera();
+
+    for (const mat of smoke.passMaterials) {
+      const mesh = new Mesh(quad, mat);
+      const builder = new WGSLNodeBuilder(mesh, renderer) as unknown as {
+        camera: PerspectiveCamera;
+        build(): void;
+        vertexShader: string;
+        fragmentShader: string;
+      };
+      builder.camera = camera;
+      builder.build();
+      expect(builder.vertexShader).toContain('@vertex');
+      expect(builder.fragmentShader).toContain('@fragment');
+    }
+
+    quad.dispose();
+    smoke.dispose();
   });
 });

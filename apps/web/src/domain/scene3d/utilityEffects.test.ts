@@ -1,6 +1,17 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it, vi } from 'vitest';
-import { type InstancedBufferGeometry, type Mesh, Object3D, PerspectiveCamera, Vector3, type ShaderMaterial, type WebGLRenderer } from 'three';
+import {
+  BoxGeometry,
+  type CompressedTexture,
+  InstancedBufferAttribute,
+  InstancedBufferGeometry,
+  Mesh,
+  Object3D,
+  PerspectiveCamera,
+  PlaneGeometry,
+  Vector3,
+} from 'three';
+import { type NodeMaterial, WGSLNodeBuilder, WebGPURenderer } from 'three/webgpu';
 
 import { fixedSmoke } from '../../test/fixtures/smokeField';
 import { nativeSpriteFixture } from '../../data/utilitySprites.fixture';
@@ -113,11 +124,10 @@ describe('installed utility sprites', () => {
 
     effects.update([fire], 82_230, RATE);
     const mesh = meshes(effects).find((item) => item.geometry.hasAttribute('fireCropped'))!;
-    const material = mesh.material as ShaderMaterial;
-    const bloom = effects.bloomScene.children[0] as Mesh<InstancedBufferGeometry, ShaderMaterial>;
+    const bloom = effects.bloomScene.children[0] as Mesh<InstancedBufferGeometry, NodeMaterial>;
     expect(bloom.geometry).toBe(mesh.geometry);
-    expect(bloom.material.uniforms.ignitionAtlas).toBe(material.uniforms.ignitionAtlas);
-    expect(material.uniforms.ignitionAtlas!.value.mipmaps[0].data).toBe(atlas.ctIgnitionBurst.texture.mips[0]!.data);
+    expect(bloom.material).not.toBe(mesh.material);
+    expect((effects.spriteTextures.ignitionBurst as CompressedTexture).mipmaps[0]!.data).toBe(atlas.ctIgnitionBurst.texture.mips[0]!.data);
     const shape = mesh.geometry.getAttribute('glowShape');
     expect(Array.from({ length: mesh.geometry.instanceCount }, (_, index) => shape.getZ(index)).filter((kind) => kind === 0.375)).toHaveLength(6);
     effects.dispose();
@@ -139,7 +149,7 @@ describe('installed utility sprites', () => {
       effects.update([fire], at(seconds), RATE);
       const mesh = meshes(effects).find((item) => item.geometry.hasAttribute('glowShape'))!;
       const shape = mesh.geometry.getAttribute('glowShape');
-      return { material: mesh.material as ShaderMaterial, kinds: Array.from({ length: mesh.geometry.instanceCount }, (_, i) => shape.getZ(i)) };
+      return { material: mesh.material as NodeMaterial, kinds: Array.from({ length: mesh.geometry.instanceCount }, (_, i) => shape.getZ(i)) };
     };
     effects.setUtilitySprites(atlas);
     return { effects, sample };
@@ -148,7 +158,7 @@ describe('installed utility sprites', () => {
   it('binds the incendiary gas sheet and emits the incendiary-only glow shapes', () => {
     const { effects, sample } = fireSheets('incendiary');
     const first = sample(3);
-    expect(first.material.uniforms['fireAtlas']!.value.mipmaps[0].data).toBe(atlas.incendiaryGas.texture.mips[0]!.data);
+    expect((effects.spriteTextures.incendiaryGas as CompressedTexture).mipmaps[0]!.data).toBe(atlas.incendiaryGas.texture.mips[0]!.data);
     expect(first.kinds).toContain(0.25);
     expect(first.kinds).toContain(-0.5);
     effects.dispose();
@@ -158,7 +168,8 @@ describe('installed utility sprites', () => {
     const { effects, sample } = fireSheets(kind);
     const first = sample(3);
     const source = kind === 'molotov' ? atlas.molotovOutline : atlas.incendiaryOutline;
-    expect(first.material.uniforms['outlineAtlas']!.value.mipmaps[0].data).toBe(source.texture.mips[0]!.data);
+    const outlineTex = (kind === 'molotov' ? effects.spriteTextures.molotovOutline : effects.spriteTextures.incendiaryOutline) as CompressedTexture;
+    expect(outlineTex.mipmaps[0]!.data).toBe(source.texture.mips[0]!.data);
     expect(first.kinds).toContain(-2);
     expect(first.kinds.includes(0)).toBe(kind === 'molotov');
     expect(Array.from({ length: 20 }, (_, i) => sample(5.8 + i / 32).kinds).flat()).toContain(-1);
@@ -218,11 +229,11 @@ describe('installed utility sprites', () => {
     effects.setUtilitySprites(atlas);
     effects.update([fire], at(3), RATE);
     expect(effects.hasVisibleBloom(camera)).toBe(true);
-    const bloom = effects.bloomScene.children[0] as Mesh<InstancedBufferGeometry, ShaderMaterial>;
-    const source = meshes(effects).find((mesh) => mesh.geometry === bloom.geometry) as Mesh<InstancedBufferGeometry, ShaderMaterial>;
-    expect(bloom.material.defines).toHaveProperty('EFFECTS_BLOOM');
-    expect(bloom.material.uniforms.fireAtlas).toBe(source.material.uniforms.fireAtlas);
-    expect(bloom.material.uniforms.sceneDepth).toBe(source.material.uniforms.sceneDepth);
+    const bloom = effects.bloomScene.children[0] as Mesh<InstancedBufferGeometry, NodeMaterial>;
+    const source = meshes(effects).find((mesh) => mesh.geometry === bloom.geometry) as Mesh<InstancedBufferGeometry, NodeMaterial>;
+    expect(bloom.material.isNodeMaterial).toBe(true);
+    expect(source.material.isNodeMaterial).toBe(true);
+    expect(bloom.material).not.toBe(source.material);
     const initial = bloom.geometry;
     const flames: [number, number, number][] = Array.from({ length: 60 }, (_, i) => [100 + i * 15, 200, 30]);
     effects.update([{ ...fire, flames }], at(3), RATE);
@@ -245,11 +256,11 @@ describe('installed utility sprites', () => {
     effects.setUtilitySprites(installed);
     effects.update([record({ kind: 'molotov', flames: [[100, 200, 30], [125, 220, 30]] })], at(2), RATE);
     const mesh = meshes(effects).find((item) => item.geometry.hasAttribute('fireCropped'))!;
-    const material = mesh.material as ShaderMaterial;
-    expect(material.defines).toHaveProperty('FIRE_ATLAS');
-    expect(material.uniforms['fireAtlas']!.value.mipmaps[0].data).toBe(installed.texture.mips[0]!.data);
-    expect(material.uniforms['outlineAtlas']!.value.mipmaps[0].data).toBe(installed.molotovOutline.texture.mips[0]!.data);
-    expect(material.uniforms['centerAtlas']!.value.mipmaps[0].data).toBe(installed.molotovCenter.texture.mips[0]!.data);
+    const material = mesh.material as NodeMaterial;
+    expect(material.isNodeMaterial).toBe(true);
+    expect((effects.spriteTextures.fireAtlas as CompressedTexture).mipmaps[0]!.data).toBe(installed.texture.mips[0]!.data);
+    expect((effects.spriteTextures.molotovOutline as CompressedTexture).mipmaps[0]!.data).toBe(installed.molotovOutline.texture.mips[0]!.data);
+    expect((effects.spriteTextures.molotovCenter as CompressedTexture).mipmaps[0]!.data).toBe(installed.molotovCenter.texture.mips[0]!.data);
     const index = Array.from({ length: mesh.geometry.instanceCount }, (_, i) => i)
       .find((i) => mesh.geometry.getAttribute('glowShape').getZ(i) === 0)!;
     const crop = mesh.geometry.getAttribute('fireCropped');
@@ -290,25 +301,27 @@ describe('installed utility sprites', () => {
     effects.setUtilitySprites(atlas);
     effects.update([he], at(0.0625), RATE);
     const mesh = meshes(effects).find((item) => item.geometry.hasAttribute('glowShape'))!;
-    const material = mesh.material as ShaderMaterial;
-    expect(material.defines).toHaveProperty('HE_FLARE');
-    expect(material.uniforms).not.toHaveProperty('fireAtlas');
-    const bloom = effects.bloomScene.children[0] as Mesh<InstancedBufferGeometry, ShaderMaterial>;
-    expect(bloom.material.defines).toMatchObject({ HE_FLARE: '', EFFECTS_BLOOM: '' });
-    expect(bloom.material.uniforms.heFlare).toBe(material.uniforms.heFlare);
-    expect(bloom.material.uniforms.heLens).toBe(material.uniforms.heLens);
-    expect(bloom.material.uniforms.sceneDepth).toBe(material.uniforms.sceneDepth);
+    const material = mesh.material as NodeMaterial;
+    expect(material.isNodeMaterial).toBe(true);
+    expect(material.depthTest).toBe(false);
+    const bloom = effects.bloomScene.children[0] as Mesh<InstancedBufferGeometry, NodeMaterial>;
+    expect(bloom.material.isNodeMaterial).toBe(true);
+    expect(bloom.material).not.toBe(material);
     expect(bloom.geometry).toBe(mesh.geometry);
     expect(bloom.visible).toBe(true);
-    const flare = material.uniforms['heFlare']!.value;
-    expect(flare.mipmaps[0].data).toBe(atlas.heFlare.mips[0]!.data);
+    const flare = effects.spriteTextures.heFlare as CompressedTexture;
+    expect(flare.mipmaps[0]!.data).toBe(atlas.heFlare.mips[0]!.data);
     const dispose = vi.spyOn(flare, 'dispose');
     const shapes = () => Array.from({ length: mesh.geometry.instanceCount }, (_, index) => mesh.geometry.getAttribute('glowShape').getZ(index));
     const initialShapes = shapes().toSorted((a, b) => a - b);
     expect(initialShapes).toEqual([3, 4, 5, 5, 5, 5, 5]);
     expect(mesh.geometry.hasAttribute('heSmokeCrop')).toBe(true);
-    for (const [uniform, sheet] of [['heHeat', atlas.heFireballHeat], ['heFlame', atlas.heFireballFlame], ['heSmoke', atlas.heFireballSmoke]] as const) {
-      expect(material.uniforms[uniform]!.value.mipmaps[0].data).toBe(sheet.texture.mips[0]!.data);
+    for (const [tex, sheet] of [
+      [effects.spriteTextures.heHeat, atlas.heFireballHeat],
+      [effects.spriteTextures.heFlame, atlas.heFireballFlame],
+      [effects.spriteTextures.heSmoke, atlas.heFireballSmoke],
+    ] as const) {
+      expect((tex as CompressedTexture).mipmaps[0]!.data).toBe(sheet.texture.mips[0]!.data);
     }
     effects.update([he], at(0.25), RATE);
     expect(shapes()).toEqual([5, 5, 5, 5, 5, 5]);
@@ -353,17 +366,17 @@ describe('installed utility sprites', () => {
         kind: shape.getZ(index), y: point.getY(index), u: cropped.getX(index), v: cropped.getY(index),
         untrimmedU: uncropped.getX(index), untrimmedV: uncropped.getY(index),
       })).filter(({ kind }) => kind === 0);
-      return { frames, mesh, material: mesh.material as ShaderMaterial };
+      return { frames, mesh, material: mesh.material as NodeMaterial };
     };
     const first = snapshot(2);
     expect(first.frames).toHaveLength(2);
     expect(first.frames[0]!.y).toBeCloseTo(6.30228, 4);
     expect(first.frames[1]!.y).toBeCloseTo(72.17266, 4);
     expect(first.frames.every(({ u, v, untrimmedU, untrimmedV }) => u > untrimmedU && v > untrimmedV && u < 0.75)).toBe(true);
-    expect(first.material.defines).toHaveProperty('FIRE_ATLAS');
+    expect(first.material.isNodeMaterial).toBe(true);
     expect(first.material.depthTest).toBe(true);
     expect(first.material.depthWrite).toBe(false);
-    const sampler = first.material.uniforms['fireAtlas']!.value;
+    const sampler = effects.spriteTextures.fireAtlas!;
     const dispose = vi.spyOn(sampler, 'dispose');
     effects.setUtilitySprites(atlas);
     expect(snapshot(2.41).frames).not.toEqual(first.frames);
@@ -373,7 +386,7 @@ describe('installed utility sprites', () => {
     expect(dispose).not.toHaveBeenCalled();
     effects.setUtilitySprites(null);
     expect(dispose).toHaveBeenCalledExactlyOnceWith();
-    expect(snapshot(2).material.defines).not.toHaveProperty('FIRE_ATLAS');
+    expect(snapshot(2).material).not.toBe(first.material);
     effects.dispose();
   });
 
@@ -589,24 +602,24 @@ describe('effect objects', () => {
   it('shares the map probe texture between actors and the smoke pass', () => {
     const figures = new PlayerFigures(() => true);
     const effects = new UtilityEffects(() => new Object3D());
-    const renderer = { extensions: { has: () => true } } as unknown as WebGLRenderer;
+    const renderer = { hasFeature: () => true } as unknown as WebGPURenderer;
     const smoke = new MixedResolutionSmoke(renderer, effects.smokeLight, figures.uniforms);
     const probes: MapActorLighting = {
       origin: [96, -32, 16], step: 96, dimensions: [2, 1, 1],
       data: new Uint8Array([64, 96, 128, 0, 128, 192, 254, 255]),
     };
-    const { actorProbes, hasActorProbes, probeOrigin, probeInvSize, probeHalfTexel } = smoke.composite.material.uniforms;
-    expect(actorProbes!.value).toBeNull();
-    expect(hasActorProbes!.value).toBe(false);
+    const { actorProbes, hasActorProbes, probeOrigin, probeInvSize, probeHalfTexel } = smoke.probeBindings;
+    expect(actorProbes.value).toBeNull();
+    expect(hasActorProbes.value).toBe(false);
     figures.setLighting(null, probes);
     expect(actorProbes).toBe(figures.uniforms.actorProbes);
-    expect(actorProbes!.value.image.data).toBe(probes.data);
-    expect(probeOrigin!.value.toArray()).toEqual(probes.origin);
-    expect(probeInvSize!.value.toArray()).toEqual([1 / 192, 1 / 96, 1 / 96]);
-    expect(probeHalfTexel!.value.toArray()).toEqual([0.25, 0.5, 0.5]);
+    expect(actorProbes.value!.image.data).toBe(probes.data);
+    expect(probeOrigin.value.toArray()).toEqual(probes.origin);
+    expect(probeInvSize.value.toArray()).toEqual([1 / 192, 1 / 96, 1 / 96]);
+    expect(probeHalfTexel.value.toArray()).toEqual([0.25, 0.5, 0.5]);
     figures.setLighting(null);
-    expect(actorProbes!.value).toBeNull();
-    expect(hasActorProbes!.value).toBe(false);
+    expect(actorProbes.value).toBeNull();
+    expect(hasActorProbes.value).toBe(false);
     smoke.dispose();
     effects.dispose();
     figures.dispose();
@@ -1041,6 +1054,65 @@ describe('effect objects', () => {
     expect(made).toHaveLength(2);
     expect([made[1]!.parent, made[1]!.position.toArray(), made[1]!.quaternion.toArray()])
       .toEqual([effects.root, [10, 30, -20], made[0]!.quaternion.toArray()]);
+    effects.dispose();
+  });
+
+  it('compiles all utility puff, glow, bloom, and ground-fire TSL materials via WGSLNodeBuilder', () => {
+    const effects = new UtilityEffects(() => new Object3D());
+    effects.update([record({ kind: 'molotov', flames: [[100, 200, 30]] })], at(2), RATE);
+    const canvas = { width: 1, height: 1, style: {} } as unknown as HTMLCanvasElement;
+    const renderer = new WebGPURenderer({ canvas });
+    const internal = renderer as unknown as {
+      backend: { renderer: WebGPURenderer };
+      hasFeature(name: string): boolean;
+    };
+    internal.backend.renderer = renderer;
+    internal.hasFeature = () => false;
+    const camera = new PerspectiveCamera();
+
+    const quad = new PlaneGeometry(1, 1);
+    const instGeom = new InstancedBufferGeometry();
+    instGeom.setIndex(quad.index!.clone());
+    instGeom.setAttribute('position', quad.getAttribute('position').clone());
+    for (const [name, width] of [
+      ['puffCentre', 3], ['puffShape', 4], ['puffMotion', 4], ['puffTint', 3],
+      ['glowCentre', 3], ['glowShape', 4], ['glowMotion', 3], ['glowColor', 3],
+      ['fireCropped', 4], ['fireUncropped', 4],
+      ['heHeatRect', 4], ['heFlameRect', 4], ['heSmokeRect', 4], ['heSmokeCrop', 4],
+    ] as const) {
+      instGeom.setAttribute(name, new InstancedBufferAttribute(new Float32Array(width), width));
+    }
+
+    for (const material of effects.materials) {
+      const mesh = new Mesh(instGeom, material);
+      const builder = new WGSLNodeBuilder(mesh, renderer) as unknown as {
+        camera: PerspectiveCamera;
+        build(): void;
+        vertexShader: string;
+        fragmentShader: string;
+      };
+      builder.camera = camera;
+      builder.build();
+      expect(builder.vertexShader).toContain('@vertex');
+      expect(builder.fragmentShader).toContain('@fragment');
+    }
+
+    // Verify GroundFireField material compiles too.
+    const fieldMesh = effects.root.children.find(
+      (child): child is Mesh => child instanceof Mesh && child.geometry instanceof BoxGeometry,
+    );
+    expect(fieldMesh).toBeDefined();
+    const fieldBuilder = new WGSLNodeBuilder(fieldMesh!, renderer) as unknown as {
+      camera: PerspectiveCamera;
+      build(): void;
+      fragmentShader: string;
+    };
+    fieldBuilder.camera = camera;
+    fieldBuilder.build();
+    expect(fieldBuilder.fragmentShader).toContain('@fragment');
+
+    quad.dispose();
+    instGeom.dispose();
     effects.dispose();
   });
 });

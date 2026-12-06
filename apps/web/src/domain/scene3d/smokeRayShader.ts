@@ -1,296 +1,882 @@
-import { MAP_ACTOR_PROBES } from './mapActorProbes';
+import {
+  Break,
+  Continue,
+  Fn,
+  If,
+  Loop,
+  abs,
+  acos,
+  array,
+  bitAnd,
+  bitOr,
+  cameraPosition,
+  cameraViewMatrix,
+  cameraWorldMatrix,
+  clamp,
+  cos,
+  dot,
+  exp,
+  exp2,
+  float,
+  floor,
+  fract,
+  int,
+  inverseSqrt,
+  ivec2,
+  ivec3,
+  length,
+  log,
+  mat2,
+  max,
+  min,
+  mix,
+  normalize,
+  pow,
+  select,
+  shiftLeft,
+  shiftRight,
+  sin,
+  smoothstep,
+  sqrt,
+  step,
+  type texture3D,
+  textureLoad,
+  textureSize,
+  uint,
+  vec2,
+  vec3,
+  vec4,
+  type TextureNode,
+  type UniformNode,
+} from 'three/tsl';
+import type { Matrix4, Vector2, Vector3, Vector4 } from 'three';
+import type { Node } from 'three/webgpu';
+
+import { SMOKE_BULLET_LIMIT } from './smokeBulletChannels';
 import { SMOKE_BRICK_MASK_WORDS, SMOKE_BRICKS_PER_AXIS, SMOKE_CELL, SMOKE_EDGE } from './smokeGrid';
-import { SMOKE_BULLET_SHADER } from './smokeBulletChannels';
-import { SOURCE_SMOKE_NOISE } from './smokeNoiseShader';
-import { TONEMAP } from './mapSceneShaders';
+import { tslMapTonemap } from './tslCommon';
 
 const SPAN = SMOKE_EDGE * SMOKE_CELL;
+const BULLET_RADIUS = 20;
+const SMOKE_NEAR = 6.5;
+const SMOKE_FAR = 25735.92773438;
+const LOG_RANGE = 8.2838410841;
+const REPLAY_EXTINCTION_SCALE = 0.98;
+const LUMA = vec3(0.2125, 0.7154, 0.0721);
+
 export const SMOKE_SLOT_EDGE = SMOKE_EDGE + 2;
 export const SMOKE_TILE = 32;
 
-export const SMOKE_RAY = `
-precision highp sampler3D;
-precision highp isampler2D;
-${TONEMAP}
-${MAP_ACTOR_PROBES}
-uniform highp sampler2D cloudRecords;
-uniform highp isampler2D cloudTiles;
-uniform int tilesWide;
-uniform ivec2 fullSize;
-uniform mat4 inverseProjection;
-uniform sampler3D historyAtlas;
-uniform sampler3D lightAtlas;
-uniform vec3 invAtlasSize;
-uniform sampler3D smokeNoise;
-uniform sampler2D smokeDither;
-uniform vec3 sunDirection;
-uniform vec3 sunColor;
-
-vec4 smokeRecord(int id, int column) { return texelFetch(cloudRecords, ivec2(column, id), 0); }
-int tileIndex(int index) {
-  int width = textureSize(cloudTiles, 0).x;
-  return texelFetch(cloudTiles, ivec2(index % width, index / width), 0).r;
-}
-ivec2 cloudRange(vec2 uv) {
-  ivec2 tile = min(ivec2(uv * vec2(fullSize)), fullSize - 1) / ${SMOKE_TILE};
-  int index = 2 * (tile.x + tile.y * tilesWide);
-  return ivec2(tileIndex(index), tileIndex(index + 1));
-}
-vec3 smokeRay(vec2 uv) {
-  vec3 cameraRay = (inverseProjection * vec4(uv * 2. - 1., 1., 1.)).xyz;
-  return normalize(transpose(mat3(viewMatrix)) * cameraRay);
+export interface SmokeRayContext {
+  readonly cloudRecords: TextureNode;
+  readonly cloudTiles: TextureNode;
+  readonly tilesWide: UniformNode<number>;
+  readonly fullSize: UniformNode<Vector2>;
+  readonly inverseProjection: UniformNode<Matrix4>;
+  readonly historyAtlas: ReturnType<typeof texture3D>;
+  readonly lightAtlas: ReturnType<typeof texture3D>;
+  readonly invAtlasSize: UniformNode<Vector3>;
+  readonly smokeNoise: ReturnType<typeof texture3D>;
+  readonly smokeDither: TextureNode;
+  readonly sunDirection: UniformNode<Vector3>;
+  readonly sunColor: UniformNode<Vector3>;
+  readonly toneCurve: UniformNode<Vector4>;
+  readonly toneRange: UniformNode<Vector4>;
+  readonly mapOutputLinear: UniformNode<number>;
+  readonly actorProbes: ReturnType<typeof texture3D>;
+  readonly probeOrigin: UniformNode<Vector3>;
+  readonly probeInvSize: UniformNode<Vector3>;
+  readonly probeHalfTexel: UniformNode<Vector3>;
+  readonly hasActorProbes: UniformNode<number>;
+  readonly tileCapacity: number;
 }
 
-${SMOKE_BULLET_SHADER}
-${SOURCE_SMOKE_NOISE}
-
-struct Cloud {
-  vec3 origin; vec3 slot;
-  float first; float last;
-  float phase; float age; float opacity; float clock;
-  vec3 tint; vec3 dye; bool lit;
-  vec4 blast; vec4 optics;
-  int id; int shotCount; uint shots;
-};
-
-vec3 atlasUv(vec3 slot, vec3 uvw) {
-  return (slot + 1. + clamp(uvw, 0., 1.) * ${SMOKE_EDGE.toFixed(1)}) * invAtlasSize;
+export interface SmokePacketNodes {
+  readonly colour: Node<'vec3'>;
+  readonly coverage: Node<'float'>;
+  readonly bounds: Node<'vec2'>;
+  readonly rayCoverage: Node<'float'>;
 }
 
-float fieldDensity(Cloud cloud, vec3 uvw, float edgeWeight) {
-  vec4 history = textureLod(historyAtlas, atlasUv(cloud.slot, uvw), 0.);
-  float core = mix(history.b, history.a, cloud.phase);
-  float expanded = mix(history.r, history.g, cloud.phase);
-  return mix(core, max(expanded, core), edgeWeight);
+export interface SmokeMomentNodes {
+  readonly tau: Node<'float'>;
+  readonly lower: Node<'vec2'>;
+  readonly upper: Node<'vec4'>;
 }
 
-ivec3 brickAt(Cloud cloud, vec3 ray, float t) {
-  vec3 uvw = smokeSourceAxes(cloud.origin + ray * t) / ${SPAN.toFixed(1)} + 0.5;
-  return clamp(ivec3(floor(uvw * ${SMOKE_BRICKS_PER_AXIS.toFixed(1)})), ivec3(0), ivec3(${SMOKE_BRICKS_PER_AXIS - 1}));
+interface SmokeFactorNodes {
+  readonly off0: Node<'vec3'>;
+  readonly off1: Node<'vec2'>;
+  readonly off2: Node<'float'>;
+  readonly invPivot: Node<'vec3'>;
 }
 
-bool emptyBrick(Cloud cloud, ivec3 b) {
-  int i = b.x + ${SMOKE_BRICKS_PER_AXIS} * (b.y + ${SMOKE_BRICKS_PER_AXIS} * b.z);
-  int word = i >> 5;
-  vec4 packedBits = smokeRecord(cloud.id, 7 + (word >> 1));
-  vec2 halves = (word & 1) == 0 ? packedBits.xy : packedBits.zw;
-  uint bits = uint((i & 16) == 0 ? halves.x : halves.y);
-  return (bits & (1u << uint(i & 15))) == 0u;
+function smokeSourceAxes(p: Node<'vec3'>): Node<'vec3'> {
+  return vec3(p.x, p.z.negate(), p.y);
 }
 
-float rayJitter(ivec2 pixel, ivec2 size, float clock, float entry) {
-  ivec2 mask = textureSize(smokeDither, 0) - 1;
-  float blue = mask.x == 0 ? 0.5 : fract(texelFetch(smokeDither, ivec2(pixel.x, size.y - 1 - pixel.y) & mask, 0).r
-    + clock * 0.618034);
-  return blue * 4.8 * (0.1 + 0.7 * clamp((entry + 150.) * 0.05, 0., 1.));
+function cameraRightWorld(): Node<'vec3'> {
+  return cameraWorldMatrix.mul(vec4(1.0, 0.0, 0.0, 0.0)).xyz;
 }
 
-Cloud interval(int id, vec3 ray, vec3 inverse, float limit, float nearT, ivec2 pixel, ivec2 size) {
-  vec4 centre = smokeRecord(id, 0), low = smokeRecord(id, 1), high = smokeRecord(id, 2);
-  vec3 origin = cameraPosition - centre.xyz;
-  vec3 a = (low.xyz - origin) * inverse, b = (high.xyz - origin) * inverse;
-  vec3 front = min(a, b), back = max(a, b);
-  float entry = max(front.x, max(front.y, front.z));
-  vec4 state = smokeRecord(id, 3), tint = smokeRecord(id, 4), dye = smokeRecord(id, 5);
-  float jitter = size.x > 0 ? rayJitter(pixel, size, state.w, entry) : 0.;
-  float first = max(max(entry, 4.) + jitter, nearT);
-  float last = min(limit, min(back.x, min(back.y, back.z)));
-  vec3 slot = vec3(centre.w, low.w, high.w);
-  return Cloud(origin, slot, first, last, state.x, state.y, state.z, state.w, tint.xyz, dye.xyz,
-    tint.w > 0., smokeRecord(id, 6), smokeRecord(id, 6 + ${SMOKE_BRICK_MASK_WORDS / 2} + 1), id, int(dye.w), 0u);
+function cameraUpWorld(): Node<'vec3'> {
+  return cameraWorldMatrix.mul(vec4(0.0, 1.0, 0.0, 0.0)).xyz;
 }
 
-bool smokeCandidate(vec2 uv, vec3 ray, float limit, float nearestOpaque, float farthestOpaque, float nearT) {
-  vec3 inverse = mix(vec3(-1.), vec3(1.), step(vec3(0.), ray)) / max(abs(ray), vec3(1e-8));
-  ivec2 range = cloudRange(uv);
-  for (int i = range.x; i < range.y; ++i) {
-    Cloud cloud = interval(tileIndex(i), ray, inverse, farthestOpaque, nearT, ivec2(0), ivec2(0));
-    // A depth break behind the entire interval cannot change this ray's
-    // opaque clipping. Leave its inherited quarter-resolution sample intact.
-    if (cloud.last <= nearestOpaque) continue;
-    cloud.last = min(cloud.last, limit);
-    if (cloud.last <= cloud.first) continue;
-    vec4 sum = vec4(0.);
-    for (float t = cloud.first; t <= cloud.last; t += 32.) {
-      vec3 uvw = smokeSourceAxes(cloud.origin + ray * t) / ${SPAN.toFixed(1)} + 0.5;
-      sum += textureLod(historyAtlas, atlasUv(cloud.slot, uvw), 0.);
-      if (any(greaterThan(sum, vec4(0.14)))) return true;
-    }
-  }
-  return false;
+function cameraBackWorld(): Node<'vec3'> {
+  return cameraWorldMatrix.mul(vec4(0.0, 0.0, 1.0, 0.0)).xyz;
 }
 
-struct SmokeLight { vec3 source; vec3 direct; float extinction; };
-// Replay optical transfer calibrated after mixed-resolution reconstruction.
-const float REPLAY_EXTINCTION_SCALE = 0.98;
-const vec3 LUMA = vec3(0.2125, 0.7154, 0.0721);
+export const tslSmokeLogDepth = Fn(([z]: [Node<'float'>]): Node<'float'> => {
+  return clamp(log(max(z, float(SMOKE_NEAR)).div(SMOKE_NEAR)).mul(2.0 / LOG_RANGE).sub(1.0), -1.0, 1.0);
+});
 
-SmokeLight shadeSmoke(Cloud cloud, vec3 ray, float t, float alongZ, vec3 sourceSun) {
-  vec3 p = cloud.origin + ray * t;
-  vec3 uvw = smokeSourceAxes(p) / ${SPAN.toFixed(1)} + 0.5;
-  SmokeLight clear = SmokeLight(vec3(0.), vec3(0.), 0.);
-  vec4 channel = cloud.shots != 0u ? smokeBulletInfluence(p, cloud.shots, cloud.id, cloud.shotCount) : vec4(0.);
-  uvw += smokeSourceAxes(channel.xyz) / ${SPAN.toFixed(1)};
-  float edgeWeight = smoothstep(10., 40., length(ray * (cloud.last - t) - channel.xyz));
-  float cell = clamp(mix(fieldDensity(cloud, uvw, edgeWeight), -0.05, channel.w), 0., 1.);
-  if (cell <= 0.01) return clear;
-  vec3 cameraUp = smokeSourceAxes(vec3(viewMatrix[0].y, viewMatrix[1].y, viewMatrix[2].y));
-  vec3 cameraRight = smokeSourceAxes(vec3(viewMatrix[0].x, viewMatrix[1].x, viewMatrix[2].x));
-  float upDensity = fieldDensity(cloud, uvw - 0.03 * cameraUp, edgeWeight);
-  float rightDensity = fieldDensity(cloud, uvw + 0.03 * cameraRight, edgeWeight);
-  vec3 normal = normalize(vec3(cell - rightDensity, upDensity - cell, 0.06));
-  vec3 lightUv, lightNormal;
-  vec2 sampleNoise = turbulenceAt(uvw, t, alongZ, normal, sourceSun, cloud.clock, lightUv, lightNormal);
-  float turbulence = sampleNoise.x;
-  float density = clamp((cell - 0.01) / 0.99 * (2. - clamp(t * 0.1, 0., 1.)), 0., 1.);
-  float core = smoothstep(0., 0.2, 2. * density - 1. + turbulence);
-  float fringe = smoothstep(0., 0.56, cell) * mix(0.45, 1.35, turbulence);
-  float extinction = REPLAY_EXTINCTION_SCALE * cloud.opacity * cloud.opacity * (0.15 * fringe + 0.22 * core);
+export const tslFourTapTau = Fn(([a]: [Node<'float'>]): Node<'float'> => {
+  return log(
+    max(float(1.0).sub(a), float(0.0001))
+      .mul(float(1.0).sub(a.mul(0.75)))
+      .mul(float(1.0).sub(a.mul(0.5)))
+      .mul(float(1.0).sub(a.mul(0.25))),
+  ).negate();
+});
 
-  if (!cloud.lit) {
-    float brightness = (0.34 + 0.94 * turbulence) * clamp(1. + sampleNoise.y, 0.42, 1.30);
-    if (!hasActorProbes) return SmokeLight(brightness * cloud.tint, vec3(0.), extinction);
-    vec4 probe = sampleActorProbe(cameraPosition + ray * t);
-    float incidence = dot(normalize(p + vec3(1e-8)), sunDirection);
-    float broad = clamp(0.8 * incidence + 0.2, 0., 1.);
-    float narrow = clamp(1.4 * incidence - 0.5, 0., 1.);
-    vec3 direct = 0.175 * sunColor * (pow(broad, 1.5) + narrow * narrow * narrow);
-    vec3 light = 0.5 * actorProbeIrradiance(probe) * brightness + direct;
-    vec3 dyed = light * cloud.dye;
-    return SmokeLight(mix(light, dyed * dot(light, LUMA) / dot(dyed + 0.001, LUMA), 0.4), vec3(0.), extinction);
-  }
+export const tslPacketCoverage = Fn(([alpha]: [Node<'float'>]): Node<'float'> => {
+  const result = float(1.0).toVar();
+  If(alpha.lessThan(0.9999), () => {
+    const lo = float(0.0).toVar();
+    const hi = min(alpha, float(0.9999)).toVar();
+    const target = float(1.0).sub(alpha);
+    Loop({ start: int(0), end: int(13), type: 'int', condition: '<' }, () => {
+      const mid = lo.add(hi).mul(0.5);
+      const trans = float(1.0)
+        .sub(mid)
+        .mul(float(1.0).sub(mid.mul(0.75)))
+        .mul(float(1.0).sub(mid.mul(0.5)))
+        .mul(float(1.0).sub(mid.mul(0.25)));
+      If(trans.lessThan(target), () => {
+        hi.assign(mid);
+      }).Else(() => {
+        lo.assign(mid);
+      });
+    });
+    result.assign(lo.add(hi).mul(0.5));
+  });
+  return result;
+});
 
-  vec4 lpv = textureLod(lightAtlas, atlasUv(cloud.slot, lightUv), 0.);
-  vec3 radial = normalize(uvw - 0.5 + vec3(1e-8));
-  float incidence = dot(mix(radial, lightNormal, 0.5), sourceSun);
-  float broad = pow(clamp(0.8 * incidence + 0.2, 0., 1.), 1.5);
-  float narrow = clamp(1.4 * incidence - 0.5, 0., 1.);
-  float facing = lpv.a * (broad + narrow * narrow * narrow);
-  float value = max(max(lpv.r, lpv.g), lpv.b);
-  vec3 saturated = max(vec3(0.), value + 1.1 * (lpv.rgb - value));
-  vec3 ambient = min(length(saturated), 4.) * normalize(saturated + 0.001);
-  float stepDensity = max(2. * density + turbulence - 1., 0.);
-  ambient *= (1. - min(stepDensity, 0.25)) * clamp(1. - 0.5 * (2.4 * density - stepDensity), 0., 1.);
-  ambient *= turbulence * (0.75 + 0.25 * facing) * (1. + 0.5 * lightNormal.z);
-  vec3 direct = 0.175 * facing * (1. - channel.w) * sunColor;
-  vec3 light = 0.6 * ambient + direct;
-  float dyeMix = 0.5 * (1. - smoothstep(4., 18., cloud.age));
-  vec3 dyed = light * cloud.dye;
-  vec3 dyeTransfer = mix(vec3(1.), cloud.dye * dot(light, LUMA) / dot(dyed + 0.001, LUMA), dyeMix);
-  return SmokeLight(light * dyeTransfer, direct * dyeTransfer, extinction);
+export function buildSmokeMoments(coverage: Node<'float'>, bounds: Node<'vec2'>): SmokeMomentNodes {
+  const tau = float(0.0).toVar();
+  const lower = vec2(0.0).toVar();
+  const upper = vec4(0.0).toVar();
+  If(coverage.greaterThanEqual(1e-5), () => {
+    Loop({ start: int(1), end: int(4), type: 'int', condition: '<=' }, ({ i }) => {
+      const s = i.toFloat().mul(0.25);
+      const z = mix(bounds.x, bounds.y, s);
+      const z2 = z.mul(z);
+      const w = log(float(1.0).sub(clamp(coverage.mul(s), 1e-5, 0.9999))).negate();
+      tau.addAssign(w);
+      lower.addAssign(vec2(z, z2).mul(w));
+      upper.addAssign(vec4(z, z2, z2.mul(z), z2.mul(z2)).mul(w.mul(z2)));
+    });
+  });
+  return { tau, lower, upper };
 }
 
-
-SmokePacket marchSmoke(vec2 uv, ivec2 pixel, ivec2 size, vec3 ray, float alongZ, float opaqueZ, float nearZ) {
-  vec3 inverse = mix(vec3(-1.), vec3(1.), step(vec3(0.), ray)) / max(abs(ray), vec3(1e-8));
-  vec3 sourceSun = smokeSourceAxes(sunDirection) * step(1e-6, dot(sunColor, sunColor));
-  ivec2 range = cloudRange(uv);
-  float nearT = nearZ / alongZ, limit = opaqueZ / alongZ - 2.;
-  Cloud clouds[SMOKE_TILE_CAPACITY];
-  SmokeLight samples[SMOKE_TILE_CAPACITY];
-  vec3 radiance[SMOKE_TILE_CAPACITY];
-  vec3 direct[SMOKE_TILE_CAPACITY];
-  vec2 visible[SMOKE_TILE_CAPACITY];
-  float skipThrough[SMOKE_TILE_CAPACITY];
-  int count = 0;
-  float t = limit, end = 0.;
-  float stepSize = 6.;
-  for (int i = range.x; i < range.y; ++i) {
-    Cloud cloud = interval(tileIndex(i), ray, inverse, limit, nearT, pixel, size);
-    if (cloud.last <= cloud.first) continue;
-    cloud.shots = smokeBulletRayMask(cloud.origin, ray, cloud.id, cloud.shotCount);
-    clouds[count] = cloud;
-    radiance[count] = direct[count] = vec3(0.);
-    visible[count] = vec2(0.);
-    skipThrough[count] = 0.;
-    ++count;
-    t = min(t, cloud.first);
-    end = max(end, cloud.last);
-    if (cloud.blast.w >= 0.) {
-      float opening = smoothstep(0.85, 0.94, cloud.optics.x) * smoothstep(0.30, 0.37, cloud.optics.y);
-      stepSize = max(stepSize, 6. + 2. * opening);
-    }
-  }
-  float alpha = 0.;
-  vec2 bounds = vec2(t, end);
-  // A segment ends at the next entry or exit. Empty gaps advance directly
-  // to the next entry. Optical distance is counted once on a shared ray.
-  while (t < end) {
-    float next = end;
-    float extinction = 0.;
-    float nextSample = end;
-    for (int i = 0; i < count; ++i) {
-      Cloud cloud = clouds[i];
-      samples[i].extinction = 0.;
-      if (cloud.first > t) next = min(next, cloud.first);
-      else if (cloud.last > t) {
-        next = min(next, cloud.last);
-        if (cloud.shots == 0u) {
-          if (skipThrough[i] >= t) {
-            nextSample = min(nextSample, t + stepSize);
-            continue;
-          }
-          ivec3 brick = brickAt(cloud, ray, t);
-          if (emptyBrick(cloud, brick)) {
-            // A brick with the same first and fourth sample is empty for
-            // the intervening positions as well. Keep the sample lattice.
-            float tail = t + 3. * stepSize;
-            if (tail < cloud.last && all(equal(brick, brickAt(cloud, ray, tail)))) {
-              skipThrough[i] = tail;
-              nextSample = min(nextSample, tail + stepSize);
-            } else nextSample = min(nextSample, t + stepSize);
-            continue;
-          }
-        }
-        nextSample = min(nextSample, t + stepSize);
-        samples[i] = shadeSmoke(cloud, ray, t, alongZ, sourceSun);
-        extinction += samples[i].extinction;
-      }
-    }
-    next = min(next, nextSample);
-    if (extinction > 0.) {
-      float da = (1. - alpha) * (1. - exp2(-extinction * (next - t)));
-      alpha += da;
-      for (int i = 0; i < count; ++i) {
-        SmokeLight light = samples[i];
-        if (light.extinction <= 0.) continue;
-        float weight = da * light.extinction / extinction;
-        radiance[i] += weight * light.source;
-        visible[i].y += weight;
-        if (clouds[i].blast.w >= 0.) {
-          direct[i] += weight * light.direct;
-          visible[i].x += weight * t;
-        }
-      }
-      if (alpha > 0.991) {
-        alpha = 1.;
-        break;
-      }
-    }
-    t = next;
-  }
-  if (alpha < 1e-5) return SmokePacket(vec3(0.), 0., vec2(1., -1.), 0.);
-  vec3 colour = vec3(0.);
-  float maturity = 0.;
-  for (int i = 0; i < count; ++i) {
-    Cloud cloud = clouds[i];
-    maturity += visible[i].y * smoothstep(1., 1.5, cloud.age) * smoothstep(0.88, 0.99, cloud.opacity);
-    if (cloud.blast.w >= 0. && visible[i].y > 0.) {
-      float visibleWeight = count == 1 ? alpha : visible[i].y;
-      vec3 d = cloud.origin + ray * (visible[i].x / visibleWeight) - cloud.blast.xyz;
-      float radial = 1. - smoothstep(185. * 185., 260. * 260., dot(d.xz, d.xz));
-      float local = radial * (1. - smoothstep(cloud.optics.z, cloud.optics.w, d.y));
-      float directCut = cloud.optics.x * smoothstep(-82., -18., d.y);
-      // Exposed disturbed smoke absorbs more of the blue ambient scattering.
-      vec3 ambientCut = cloud.optics.y + cloud.blast.w * vec3(-0.20, 0.08, 0.35);
-      radiance[i] -= local * (ambientCut * (radiance[i] - direct[i]) + directCut * direct[i]);
-    }
-    colour += radiance[i];
-  }
-  colour /= alpha;
-  if (hasActorProbes || count > 0 && clouds[0].lit) colour = mapTonemap(colour);
-  float calibratedAlpha = mix(alpha, alpha * alpha, clamp(maturity / alpha, 0., 1.));
-  return SmokePacket(colour, packetCoverage(calibratedAlpha),
-    vec2(smokeLogDepth(bounds.x * alongZ), smokeLogDepth(bounds.y * alongZ)), alpha);
+function factorMoments(lower: Node<'vec2'>, upper: Node<'vec4'>, bias: number): SmokeFactorNodes {
+  const a = mix(lower, vec2(0.0, 0.48), float(bias));
+  const b = mix(upper, vec4(0.0, 0.451, 0.0, 0.45), float(bias));
+  const l0 = vec3(a.x, a.y, b.x);
+  const d1 = a.y.sub(a.x.mul(a.x));
+  const l1 = b.xy.sub(l0.yz.mul(l0.x)).div(select(abs(d1).greaterThan(1e-20), d1, float(1.0)));
+  const d2 = b.y.sub(l0.y.mul(l0.y)).sub(d1.mul(l1.x).mul(l1.x));
+  const l2 = b.z.sub(l0.y.mul(l0.z)).sub(d1.mul(l1.x).mul(l1.y)).div(select(abs(d2).greaterThan(1e-20), d2, float(1.0)));
+  const d3 = b.w.sub(l0.z.mul(l0.z)).sub(d1.mul(l1.y).mul(l1.y)).sub(d2.mul(l2).mul(l2));
+  const positive = min(min(d1, d2), d3).greaterThan(0.0);
+  const safeInv = vec3(
+    float(1.0).div(max(d1, float(1e-20))),
+    float(1.0).div(max(d2, float(1e-20))),
+    float(1.0).div(max(d3, float(1e-20))),
+  );
+  const invPivot = select(positive, safeInv, vec3(0.0));
+  return { off0: l0, off1: l1, off2: l2, invPivot };
 }
-`;
+
+function solveMoments(f: SmokeFactorNodes, q: Node<'float'>): Node<'vec4'> {
+  const y1 = q.sub(f.off0.x);
+  const y2 = q.mul(q).sub(f.off0.y).sub(f.off1.x.mul(y1));
+  const y3 = q.mul(q).mul(q).sub(f.off0.z).sub(f.off1.y.mul(y1)).sub(f.off2.mul(y2));
+  const x3 = y3.mul(f.invPivot.z);
+  const x2 = y2.mul(f.invPivot.y).sub(f.off2.mul(x3));
+  const x1 = y1.mul(f.invPivot.x).sub(f.off1.x.mul(x2)).sub(f.off1.y.mul(x3));
+  return vec4(float(1.0).sub(dot(f.off0, vec3(x1, x2, x3))), x1, x2, x3);
+}
+
+function isFiniteFloat(v: Node<'float'>): Node<'bool'> {
+  return v.equal(v).and(abs(v).lessThan(1e20));
+}
+
+function queryFractionInto(
+  factor: SmokeFactorNodes,
+  mean: Node<'vec3'>,
+  q: Node<'float'>,
+  outFraction: Node<'float'>,
+  outValid: Node<'bool'>,
+): void {
+  outValid.assign(false);
+  If(factor.invPivot.x.greaterThan(0.0), () => {
+    const c = solveMoments(factor, q);
+    If(abs(c.w).greaterThan(max(abs(c.z), float(1.0)).mul(1e-7)), () => {
+      const a = c.xyz.div(c.w);
+      const shift = a.z.div(3.0);
+      const p = a.y.div(3.0).sub(shift.mul(shift));
+      const qq = a.x.add(shift.mul(shift.mul(shift).mul(2.0).sub(a.y))).mul(0.5);
+      If(p.lessThan(0.0), () => {
+        const radius = sqrt(p.negate());
+        const r3 = max(radius.mul(radius).mul(radius), float(1e-20));
+        const theta = acos(clamp(qq.negate().div(r3), -1.0, 1.0)).div(3.0);
+        const cs = cos(theta);
+        const sn = sin(theta).mul(1.7320508075688772);
+        const z = vec3(cs.mul(2.0), sn.sub(cs), sn.negate().sub(cs)).mul(radius).sub(shift);
+        const finiteRoots = isFiniteFloat(z.x).and(isFiniteFloat(z.y)).and(isFiniteFloat(z.z));
+        const dq = z.sub(q);
+        const dz = vec3(z.y.sub(z.x), z.z.sub(z.y), z.z.sub(z.x));
+        const distinct = abs(dq.x).greaterThanEqual(1e-6)
+          .and(abs(dq.y).greaterThanEqual(1e-6))
+          .and(abs(dq.z).greaterThanEqual(1e-6))
+          .and(abs(dz.x).greaterThanEqual(1e-6))
+          .and(abs(dz.y).greaterThanEqual(1e-6))
+          .and(abs(dz.z).greaterThanEqual(1e-6));
+        If(finiteRoots.and(distinct), () => {
+          const values = vec3(1.0).sub(step(vec3(q), z));
+          const d01 = values.x.sub(0.01).div(dq.x);
+          const d12 = values.y.sub(values.x).div(dz.x);
+          const d23 = values.z.sub(values.y).div(dz.y);
+          const d012 = d12.sub(d01).div(dq.y);
+          const d123 = d23.sub(d12).div(dz.z);
+          const d0123 = d123.sub(d012).div(dq.z);
+          const sum = q.add(z.x).add(z.y);
+          const frac = float(0.01)
+            .add(d01.mul(mean.x.sub(q)))
+            .add(d012.mul(mean.y.sub(q.add(z.x).mul(mean.x)).add(q.mul(z.x))))
+            .add(d0123.mul(
+              mean.z
+                .sub(sum.mul(mean.y))
+                .add(q.mul(z.x).add(q.add(z.x).mul(z.y)).mul(mean.x))
+                .sub(q.mul(z.x).mul(z.y)),
+            ));
+          If(isFiniteFloat(frac), () => {
+            outFraction.assign(frac);
+            outValid.assign(true);
+          });
+        });
+      });
+    });
+  });
+}
+
+function smokeQuery(
+  tau: Node<'float'>,
+  mean: Node<'vec3'>,
+  factor: SmokeFactorNodes,
+  rescue: SmokeFactorNodes,
+  depth: Node<'float'>,
+): Node<'float'> {
+  const frac = float(0.0).toVar();
+  const valid = float(0.0).equal(1.0).toVar();
+  const bias = vec3(0.0, 0.48, 0.0);
+  queryFractionInto(factor, mix(mean, bias, 5e-6), depth, frac, valid);
+  If(valid.not(), () => {
+    queryFractionInto(rescue, mix(mean, bias, 5e-5), depth, frac, valid);
+  });
+  If(valid.not(), () => {
+    frac.assign(step(mean.x, depth));
+  });
+  return exp(tau.negate().mul(clamp(frac, 0.0, 1.0)));
+}
+
+export function buildWeightedSmoke(
+  colour: Node<'vec3'>,
+  coverage: Node<'float'>,
+  bounds: Node<'vec2'>,
+  moments: SmokeMomentNodes,
+): Node<'vec4'> {
+  const weight = float(4.0).toVar();
+  If(moments.tau.greaterThanEqual(0.001001), () => {
+    const lower = moments.lower.div(moments.tau);
+    const upper = moments.upper.div(moments.tau);
+    const factor = factorMoments(lower, upper, 5e-6);
+    const rescue = factorMoments(lower, upper, 5e-5);
+    const mean = vec3(lower.x, lower.y, upper.x);
+    weight.assign(0.0);
+    Loop({ start: int(1), end: int(4), type: 'int', condition: '<=' }, ({ i }) => {
+      const z = mix(bounds.x, bounds.y, i.toFloat().mul(0.25));
+      weight.addAssign(smokeQuery(moments.tau, mean, factor, rescue, z));
+    });
+  });
+  return vec4(colour, 1.0).mul(clamp(coverage, 1e-5, 0.9999).mul(weight));
+}
+
+export const tslCompositeSmoke = Fn(([tau, weighted]: [Node<'float'>, Node<'vec4'>]): Node<'vec4'> => {
+  const a = float(1.0).sub(exp(tau.negate()));
+  const outAlpha = select(a.greaterThanEqual(0.9999), float(1.0), a);
+  return vec4(weighted.rgb.mul(a).div(weighted.a.add(1e-5)), outAlpha);
+});
+
+/** Shared helpers operating against a `SmokeRayContext`. */
+export function createSmokeRayHelpers(ctx: SmokeRayContext) {
+  const smokeRecord = (id: Node<'int'>, column: Node<'int'>): Node<'vec4'> =>
+    textureLoad(ctx.cloudRecords, ivec2(column, id), int(0));
+
+  const tileIndex = (index: Node<'int'>): Node<'int'> => {
+    const width = textureSize(ctx.cloudTiles, int(0)).x;
+    const row = index.div(width);
+    const col = index.sub(row.mul(width));
+    return textureLoad(ctx.cloudTiles, ivec2(col, row), int(0)).x.toInt();
+  };
+
+  /** Maps top-down WebGPU UV to the bottom-up screen tile range packed by `binClouds`. */
+  const cloudRange = (topDownUv: Node<'vec2'>): Node<'ivec2'> => {
+    const bottomUpUv = vec2(topDownUv.x, float(1.0).sub(topDownUv.y));
+    const maxPx = ctx.fullSize.toIVec2().sub(ivec2(1, 1));
+    const clampedPx = min(bottomUpUv.mul(ctx.fullSize).toIVec2(), maxPx);
+    const tile = max(clampedPx, ivec2(0, 0)).div(int(SMOKE_TILE));
+    const index = tile.x.add(tile.y.mul(ctx.tilesWide)).mul(int(2));
+    return ivec2(tileIndex(index), tileIndex(index.add(int(1))));
+  };
+
+  /** Reconstructs normalized world ray direction from top-down WebGPU UV. */
+  const smokeRay = (topDownUv: Node<'vec2'>): Node<'vec3'> => {
+    const ndc = vec2(topDownUv.x.mul(2.0).sub(1.0), float(1.0).sub(topDownUv.y.mul(2.0)));
+    const cameraRay = ctx.inverseProjection.mul(vec4(ndc.x, ndc.y, 1.0, 1.0)).xyz;
+    return normalize(cameraWorldMatrix.mul(vec4(cameraRay, 0.0)).xyz);
+  };
+
+  const atlasUv = (slot: Node<'vec3'>, uvw: Node<'vec3'>): Node<'vec3'> =>
+    slot.add(1.0).add(clamp(uvw, 0.0, 1.0).mul(SMOKE_EDGE)).mul(ctx.invAtlasSize);
+
+  const fieldDensity = (slot: Node<'vec3'>, phase: Node<'float'>, uvw: Node<'vec3'>, edgeWeight: Node<'float'>): Node<'float'> => {
+    const history = ctx.historyAtlas.sample(atlasUv(slot, uvw)).level(0);
+    const core = mix(history.z, history.w, phase);
+    const expanded = mix(history.x, history.y, phase);
+    return mix(core, max(expanded, core), edgeWeight);
+  };
+
+  const brickAt = (origin: Node<'vec3'>, ray: Node<'vec3'>, t: Node<'float'>): Node<'ivec3'> => {
+    const uvw = smokeSourceAxes(origin.add(ray.mul(t))).div(SPAN).add(0.5);
+    return clamp(floor(uvw.mul(SMOKE_BRICKS_PER_AXIS)).toIVec3(), ivec3(0, 0, 0), ivec3(SMOKE_BRICKS_PER_AXIS - 1));
+  };
+
+  const emptyBrick = (cloudId: Node<'int'>, b: Node<'ivec3'>): Node<'bool'> => {
+    const idx = b.x.add(b.y.add(b.z.mul(int(SMOKE_BRICKS_PER_AXIS))).mul(int(SMOKE_BRICKS_PER_AXIS)));
+    const word = shiftRight(idx, int(5));
+    const packedBits = smokeRecord(cloudId, int(7).add(shiftRight(word, int(1))));
+    const isLowWord = bitAnd(word, int(1)).equal(int(0));
+    const halves = select(isLowWord, packedBits.xy, packedBits.zw);
+    const isLowHalf = bitAnd(idx, int(16)).equal(int(0));
+    const bits = select(isLowHalf, halves.x, halves.y).toUint();
+    const bitMask = shiftLeft(uint(1), bitAnd(idx, int(15)).toUint());
+    return bitAnd(bits, bitMask).equal(uint(0));
+  };
+
+  const rayJitter = (pixel: Node<'ivec2'>, clock: Node<'float'>, entry: Node<'float'>): Node<'float'> => {
+    const mask = textureSize(ctx.smokeDither, int(0)).sub(ivec2(1, 1));
+    const wrapped = ivec2(bitAnd(pixel.x, mask.x), bitAnd(pixel.y, mask.y));
+    const blueSample = textureLoad(ctx.smokeDither, wrapped, int(0)).x;
+    const blue = select(mask.x.equal(int(0)), float(0.5), fract(blueSample.add(clock.mul(0.618034))));
+    return blue.mul(4.8).mul(float(0.1).add(clamp(entry.add(150.0).mul(0.05), 0.0, 1.0).mul(0.7)));
+  };
+
+  const smokeBulletRayMask = (origin: Node<'vec3'>, ray: Node<'vec3'>, id: Node<'int'>, count: Node<'int'>): Node<'uint'> => {
+    const mask = uint(0).toVar();
+    Loop({ start: int(0), end: int(SMOKE_BULLET_LIMIT), type: 'int', condition: '<' }, ({ i }) => {
+      If(i.greaterThanEqual(count), () => { Break(); });
+      const a = smokeRecord(id, int(16).add(i)).xyz.sub(origin);
+      const b = smokeRecord(id, int(16 + SMOKE_BULLET_LIMIT).add(i)).xyz;
+      const start = a.sub(ray.mul(dot(a, ray)));
+      const delta = b.sub(ray.mul(dot(b, ray)));
+      const t = clamp(dot(start, delta).negate().div(max(dot(delta, delta), float(1e-8))), 0.0, 1.0);
+      const offset = start.add(delta.mul(t));
+      If(dot(offset, offset).lessThanEqual(BULLET_RADIUS ** 2 + 1), () => {
+        mask.assign(bitOr(mask, shiftLeft(uint(1), i.toUint())));
+      });
+    });
+    return mask;
+  };
+
+  const smokeBulletInfluence = (p: Node<'vec3'>, mask: Node<'uint'>, id: Node<'int'>, count: Node<'int'>): Node<'vec4'> => {
+    const hole = float(0.0).toVar();
+    const axis = vec3(0.0).toVar();
+    Loop({ start: int(0), end: int(SMOKE_BULLET_LIMIT), type: 'int', condition: '<' }, ({ i }) => {
+      If(i.greaterThanEqual(count), () => { Break(); });
+      If(bitAnd(mask, shiftLeft(uint(1), i.toUint())).equal(uint(0)), () => { Continue(); });
+      const start = smokeRecord(id, int(16).add(i));
+      const dir = smokeRecord(id, int(16 + SMOKE_BULLET_LIMIT).add(i));
+      const fromStart = p.sub(start.xyz);
+      const radial = fromStart.sub(dir.xyz.mul(clamp(dot(fromStart, dir.xyz).mul(dir.w), 0.0, 1.0)));
+      const r2 = dot(radial, radial);
+      If(r2.lessThan(BULLET_RADIUS ** 2), () => {
+        const atImpact = float(1.0).sub(clamp(length(fromStart.sub(dir.xyz)).mul(0.01), 0.0, 1.0));
+        const fill = start.w.add(sqrt(r2).div(BULLET_RADIUS)).add(atImpact);
+        hole.assign(max(hole, float(1.0).sub(smoothstep(0.0, 1.0, fill))));
+        axis.assign(mix(axis, dir.xyz.negate().mul(sqrt(dir.w)), hole));
+      });
+    });
+    const axisLenSq = dot(axis, axis);
+    const shift = select(
+      axisLenSq.greaterThan(0.0),
+      normalize(axis).mul(hole.mul(hole).mul(hole).mul(20.0)),
+      vec3(0.0),
+    );
+    return vec4(shift, hole);
+  };
+
+  const smokeNoiseHeight = (uv3: Node<'vec3'>): Node<'float'> =>
+    dot(ctx.smokeNoise.sample(uv3).level(0).rg, vec2(1.0, 0.95)).mul(4.6 * 1.05);
+
+  const turbulenceAt = (
+    uvw: Node<'vec3'>,
+    distanceAlongRay: Node<'float'>,
+    viewCos: Node<'float'>,
+    normal: Node<'vec3'>,
+    sun: Node<'vec3'>,
+    smokeClock: Node<'float'>,
+    outLightUv: Node<'vec3'>,
+    outLightNormal: Node<'vec3'>,
+  ): Node<'vec2'> => {
+    const up = smokeSourceAxes(cameraUpWorld());
+    const right = smokeSourceAxes(cameraRightWorld());
+    const back = smokeSourceAxes(cameraBackWorld());
+    const p = clamp(uvw, 0.0, 1.0).sub(0.5);
+    const t = smokeClock.mul(1.5);
+    const phase = t.add(sin(t.mul(0.5)).mul(0.02));
+    const angle = t.mul(0.04).add(
+      sin(t.mul(0.5).add(0.5))
+        .mul(sin(t.mul(0.187).add(0.5)))
+        .mul(float(0.2).add(sin(p.z.mul(35.0)).add(0.5).mul(0.15)))
+        .mul(0.2),
+    );
+    const q = p.mul(7.0);
+    const cs = cos(angle);
+    const sn = sin(angle);
+    const rotated = mat2(cs, sn, sn.negate(), cs).mul(q.xy);
+    const warpX = rotated.x.add(sin(p.z.mul(18.9).add(phase)).mul(0.05));
+    const warpZ = q.z.add(
+      cos(rotated.x.mul(2.7).add(phase))
+        .add(sin(warpX.mul(3.0).add(t.mul(0.35))))
+        .add(sin(rotated.y.mul(2.84).add(t.mul(0.235))))
+        .mul(0.05),
+    );
+    const warp = vec3(warpX, rotated.y, warpZ);
+    const drift = vec3(0.2, 0.2, 0.45).mul(t);
+    const coarseCoord = warp.mul(3.0);
+    const coarse = smokeNoiseHeight(abs(coarseCoord).sub(drift).mul(0.07));
+    const coarseUp = smokeNoiseHeight(abs(coarseCoord.add(up.mul(0.2))).sub(drift).mul(0.07));
+    const coarseRight = smokeNoiseHeight(abs(coarseCoord.add(right.mul(0.2))).sub(drift).mul(0.07));
+    const slope = normalize(vec3(coarse.sub(coarseRight), coarse.sub(coarseUp), float(0.8 / 3.0)));
+    const perturbed = slope.add(normal);
+    const sourceNormal = right.mul(perturbed.x).add(up.mul(perturbed.y)).add(back.mul(perturbed.z));
+    const fineBase = q
+      .sub(sourceNormal.mul(pow(max(coarse, float(1e-6)), float(0.1)).mul(0.06)))
+      .sub(vec3(0.4, 0.4, 0.9).mul(p.z.mul(coarse.sub(1.0)).mul(0.3)));
+    const fineCoord = vec3(fineBase.x.add(sin(t.mul(0.25).add(warpZ)).mul(0.05)), fineBase.y, fineBase.z).mul(7.0);
+    const fine = smokeNoiseHeight(fineCoord.mul(0.07));
+    const fineUp = smokeNoiseHeight(fineCoord.add(up.mul(0.2)).mul(0.07));
+    const fineRight = smokeNoiseHeight(fineCoord.add(right.mul(0.2)).mul(0.07));
+    const fineSlope = normalize(vec3(fine.sub(fineRight), fine.sub(fineUp), float(0.8 / 3.0))).xy
+      .mul(float(0.5).add(clamp(coarse.sub(0.5), 0.0, 1.0).mul(0.5)));
+    const viewWeight = viewCos.mul(min(distanceAlongRay.mul(0.005), float(1.0))).mul(0.35);
+    const lightSlope = slope.xy.mul(0.5).add(fineSlope.mul(viewWeight))
+      .mul(max(float(1.0), length(p).mul(640.0 / 200.0)).mul(0.5));
+    const surfaceNormal = right.mul(normal.x).add(up.mul(normal.y)).add(back.mul(normal.z));
+    const rawRadial = uvw.sub(0.5);
+    const radial = rawRadial.div(max(length(rawRadial), float(1e-8)));
+    const lightSlopeWorld = right.mul(lightSlope.x).add(up.mul(lightSlope.y));
+    outLightNormal.assign(surfaceNormal.add(radial).mul(0.5).add(lightSlopeWorld));
+    outLightUv.assign(clamp(uvw.add(surfaceNormal.mul(0.025)).add(lightSlopeWorld.mul(0.05)), 0.03, 0.97));
+    const height = float(0.95)
+      .add(min(coarse, float(1.0)).sub(0.95).mul(0.5))
+      .add(viewCos.mul(min(distanceAlongRay.mul(0.005), float(1.0))).mul(min(fine, float(1.0)).sub(0.95)).mul(0.35));
+    const shading = dot(right.mul(slope.x.add(fineSlope.x)).add(up.mul(slope.y.add(fineSlope.y))), sun);
+    return vec2(height, shading);
+  };
+
+  const sampleActorProbe = (worldPos: Node<'vec3'>): Node<'vec4'> => {
+    const source = smokeSourceAxes(worldPos);
+    return ctx.actorProbes.sample(source.sub(ctx.probeOrigin).mul(ctx.probeInvSize).add(ctx.probeHalfTexel)).level(0).rgba;
+  };
+
+  const readInterval = (
+    id: Node<'int'>,
+    ray: Node<'vec3'>,
+    invRay: Node<'vec3'>,
+    limit: Node<'float'>,
+    nearT: Node<'float'>,
+    pixel: Node<'ivec2'>,
+    applyJitter: boolean,
+  ) => {
+    const centre = smokeRecord(id, int(0));
+    const low = smokeRecord(id, int(1));
+    const high = smokeRecord(id, int(2));
+    const origin = cameraPosition.sub(centre.xyz);
+    const a = low.xyz.sub(origin).mul(invRay);
+    const b = high.xyz.sub(origin).mul(invRay);
+    const front = min(a, b);
+    const back = max(a, b);
+    const entry = max(front.x, max(front.y, front.z));
+    const state = smokeRecord(id, int(3));
+    const tint = smokeRecord(id, int(4));
+    const dye = smokeRecord(id, int(5));
+    const jitter = applyJitter ? rayJitter(pixel, state.w, entry) : float(0.0);
+    const first = max(max(entry, float(4.0)).add(jitter), nearT);
+    const last = min(limit, min(back.x, min(back.y, back.z)));
+    const slot = vec3(centre.w, low.w, high.w);
+    const blast = smokeRecord(id, int(6));
+    const optics = smokeRecord(id, int(6 + SMOKE_BRICK_MASK_WORDS / 2 + 1));
+    return {
+      origin,
+      slot,
+      first,
+      last,
+      state,
+      tint,
+      dye,
+      blast,
+      optics,
+      shotCount: dye.w.toInt(),
+    };
+  };
+
+  const smokeCandidate = (
+    uv: Node<'vec2'>,
+    ray: Node<'vec3'>,
+    limit: Node<'float'>,
+    nearestOpaque: Node<'float'>,
+    farthestOpaque: Node<'float'>,
+    nearT: Node<'float'>,
+  ): Node<'bool'> => {
+    const invRay = mix(vec3(-1.0), vec3(1.0), step(vec3(0.0), ray)).div(max(abs(ray), vec3(1e-8)));
+    const range = cloudRange(uv);
+    const found = float(0.0).equal(1.0).toVar();
+    Loop({ start: range.x, end: range.y, type: 'int', condition: '<' }, ({ i }) => {
+      const id = tileIndex(i);
+      const cloud = readInterval(id, ray, invRay, farthestOpaque, nearT, ivec2(0, 0), false);
+      If(cloud.last.lessThanEqual(nearestOpaque), () => { Continue(); });
+      const clippedLast = min(cloud.last, limit);
+      If(clippedLast.lessThanEqual(cloud.first), () => { Continue(); });
+      const sum = vec4(0.0).toVar();
+      const t = cloud.first.toVar();
+      Loop(t.lessThanEqual(clippedLast), () => {
+        const uvw = smokeSourceAxes(cloud.origin.add(ray.mul(t))).div(SPAN).add(0.5);
+        sum.addAssign(ctx.historyAtlas.sample(atlasUv(cloud.slot, uvw)).level(0).rgba);
+        If(
+          sum.x.greaterThan(0.14)
+            .or(sum.y.greaterThan(0.14))
+            .or(sum.z.greaterThan(0.14))
+            .or(sum.w.greaterThan(0.14)),
+          () => {
+            found.assign(true);
+            Break();
+          },
+        );
+        t.addAssign(32.0);
+      });
+      If(found, () => { Break(); });
+    });
+    return found;
+  };
+
+  const marchSmoke = (
+    uv: Node<'vec2'>,
+    pixel: Node<'ivec2'>,
+    ray: Node<'vec3'>,
+    alongZ: Node<'float'>,
+    opaqueZ: Node<'float'>,
+    nearZ: Node<'float'>,
+  ): SmokePacketNodes => {
+    const cap = Math.max(1, ctx.tileCapacity);
+    const invRay = mix(vec3(-1.0), vec3(1.0), step(vec3(0.0), ray)).div(max(abs(ray), vec3(1e-8)));
+    const sourceSun = smokeSourceAxes(ctx.sunDirection).mul(step(1e-6, dot(ctx.sunColor, ctx.sunColor)));
+    const range = cloudRange(uv);
+    const nearT = nearZ.div(alongZ);
+    const limit = opaqueZ.div(alongZ).sub(2.0);
+
+    const cloudOrigins = array(Array.from({ length: cap }, () => vec3(0.0))).toVar();
+    const cloudSlots = array(Array.from({ length: cap }, () => vec3(0.0))).toVar();
+    const cloudFirstLast = array(Array.from({ length: cap }, () => vec2(0.0))).toVar();
+    const cloudState = array(Array.from({ length: cap }, () => vec4(0.0))).toVar();
+    const cloudTint = array(Array.from({ length: cap }, () => vec4(0.0))).toVar();
+    const cloudDye = array(Array.from({ length: cap }, () => vec4(0.0))).toVar();
+    const cloudBlast = array(Array.from({ length: cap }, () => vec4(0.0))).toVar();
+    const cloudOptics = array(Array.from({ length: cap }, () => vec4(0.0))).toVar();
+    const cloudIds = array(Array.from({ length: cap }, () => int(0))).toVar();
+    const cloudShots = array(Array.from({ length: cap }, () => uint(0))).toVar();
+
+    const sampleSource = array(Array.from({ length: cap }, () => vec3(0.0))).toVar();
+    const sampleDirect = array(Array.from({ length: cap }, () => vec3(0.0))).toVar();
+    const sampleExtinction = array(Array.from({ length: cap }, () => float(0.0))).toVar();
+    const radiance = array(Array.from({ length: cap }, () => vec3(0.0))).toVar();
+    const directAccum = array(Array.from({ length: cap }, () => vec3(0.0))).toVar();
+    const visible = array(Array.from({ length: cap }, () => vec2(0.0))).toVar();
+    const skipThrough = array(Array.from({ length: cap }, () => float(0.0))).toVar();
+
+    const count = int(0).toVar();
+    const t = limit.toVar();
+    const end = float(0.0).toVar();
+    const stepSize = float(6.0).toVar();
+
+    Loop({ start: range.x, end: range.y, type: 'int', condition: '<' }, ({ i }) => {
+      If(count.greaterThanEqual(int(cap)), () => { Break(); });
+      const id = tileIndex(i);
+      const cloud = readInterval(id, ray, invRay, limit, nearT, pixel, true);
+      If(cloud.last.lessThanEqual(cloud.first), () => { Continue(); });
+      const shots = smokeBulletRayMask(cloud.origin, ray, id, cloud.shotCount);
+      cloudOrigins.element(count).assign(cloud.origin);
+      cloudSlots.element(count).assign(cloud.slot);
+      cloudFirstLast.element(count).assign(vec2(cloud.first, cloud.last));
+      cloudState.element(count).assign(cloud.state);
+      cloudTint.element(count).assign(cloud.tint);
+      cloudDye.element(count).assign(cloud.dye);
+      cloudBlast.element(count).assign(cloud.blast);
+      cloudOptics.element(count).assign(cloud.optics);
+      cloudIds.element(count).assign(id);
+      cloudShots.element(count).assign(shots);
+      radiance.element(count).assign(vec3(0.0));
+      directAccum.element(count).assign(vec3(0.0));
+      visible.element(count).assign(vec2(0.0));
+      skipThrough.element(count).assign(0.0);
+      count.addAssign(int(1));
+      t.assign(min(t, cloud.first));
+      end.assign(max(end, cloud.last));
+      If(cloud.blast.w.greaterThanEqual(0.0), () => {
+        const opening = smoothstep(0.85, 0.94, cloud.optics.x).mul(smoothstep(0.30, 0.37, cloud.optics.y));
+        stepSize.assign(max(stepSize, float(6.0).add(opening.mul(2.0))));
+      });
+    });
+
+    const alpha = float(0.0).toVar();
+    const bounds = vec2(t, end).toVar();
+    const lightUv = vec3(0.0).toVar();
+    const lightNormal = vec3(0.0).toVar();
+    const cameraUp = smokeSourceAxes(cameraUpWorld());
+    const cameraRight = smokeSourceAxes(cameraRightWorld());
+
+    Loop(t.lessThan(end), () => {
+      const next = end.toVar();
+      const totalExtinction = float(0.0).toVar();
+      const nextSample = end.toVar();
+
+      Loop({ start: int(0), end: count, type: 'int', condition: '<' }, ({ i }) => {
+        const firstLast = cloudFirstLast.element(i);
+        const cFirst = firstLast.x;
+        const cLast = firstLast.y;
+        sampleExtinction.element(i).assign(0.0);
+        If(cFirst.greaterThan(t), () => {
+          next.assign(min(next, cFirst));
+        }).ElseIf(cLast.greaterThan(t), () => {
+          next.assign(min(next, cLast));
+          const cOrigin = cloudOrigins.element(i);
+          const cId = cloudIds.element(i);
+          const cShots = cloudShots.element(i);
+          const skipped = float(0.0).equal(1.0).toVar();
+          If(cShots.equal(uint(0)), () => {
+            If(skipThrough.element(i).greaterThanEqual(t), () => {
+              nextSample.assign(min(nextSample, t.add(stepSize)));
+              skipped.assign(true);
+            }).Else(() => {
+              const brick = brickAt(cOrigin, ray, t);
+              If(emptyBrick(cId, brick), () => {
+                const tail = t.add(stepSize.mul(3.0));
+                const tailBrick = brickAt(cOrigin, ray, tail);
+                const sameBrick = tail.lessThan(cLast)
+                  .and(brick.x.equal(tailBrick.x))
+                  .and(brick.y.equal(tailBrick.y))
+                  .and(brick.z.equal(tailBrick.z));
+                If(sameBrick, () => {
+                  skipThrough.element(i).assign(tail);
+                  nextSample.assign(min(nextSample, tail.add(stepSize)));
+                }).Else(() => {
+                  nextSample.assign(min(nextSample, t.add(stepSize)));
+                });
+                skipped.assign(true);
+              });
+            });
+          });
+
+          If(skipped.not(), () => {
+            nextSample.assign(min(nextSample, t.add(stepSize)));
+            const cSlot = cloudSlots.element(i);
+            const cState = cloudState.element(i);
+            const cTint = cloudTint.element(i);
+            const cDye = cloudDye.element(i);
+            const cPhase = cState.x;
+            const cAge = cState.y;
+            const cOpacity = cState.z;
+            const cClock = cState.w;
+            const cShotCount = cDye.w.toInt();
+            const p = cOrigin.add(ray.mul(t));
+            const baseUvw = smokeSourceAxes(p).div(SPAN).add(0.5);
+            const channel = vec4(0.0).toVar();
+            If(cShots.notEqual(uint(0)), () => {
+              channel.assign(smokeBulletInfluence(p, cShots, cId, cShotCount));
+            });
+            const uvw = baseUvw.add(smokeSourceAxes(channel.xyz).div(SPAN));
+            const edgeWeight = smoothstep(10.0, 40.0, length(ray.mul(cLast.sub(t)).sub(channel.xyz)));
+            const cell = clamp(mix(fieldDensity(cSlot, cPhase, uvw, edgeWeight), float(-0.05), channel.w), 0.0, 1.0);
+            If(cell.greaterThan(0.01), () => {
+              const upDensity = fieldDensity(cSlot, cPhase, uvw.sub(cameraUp.mul(0.03)), edgeWeight);
+              const rightDensity = fieldDensity(cSlot, cPhase, uvw.add(cameraRight.mul(0.03)), edgeWeight);
+              const normal = normalize(vec3(cell.sub(rightDensity), upDensity.sub(cell), float(0.06)));
+              const sampleNoise = turbulenceAt(uvw, t, alongZ, normal, sourceSun, cClock, lightUv, lightNormal);
+              const turbulence = sampleNoise.x;
+              const density = clamp(cell.sub(0.01).div(0.99).mul(float(2.0).sub(clamp(t.mul(0.1), 0.0, 1.0))), 0.0, 1.0);
+              const core = smoothstep(0.0, 0.2, density.mul(2.0).sub(1.0).add(turbulence));
+              const fringe = smoothstep(0.0, 0.56, cell).mul(mix(0.45, 1.35, turbulence));
+              const ext = float(REPLAY_EXTINCTION_SCALE).mul(cOpacity).mul(cOpacity).mul(fringe.mul(0.15).add(core.mul(0.22)));
+              sampleExtinction.element(i).assign(ext);
+              totalExtinction.addAssign(ext);
+
+              If(cTint.w.lessThanEqual(0.0), () => {
+                const brightness = float(0.34).add(turbulence.mul(0.94)).mul(clamp(float(1.0).add(sampleNoise.y), 0.42, 1.30));
+                If(ctx.hasActorProbes.lessThan(0.5), () => {
+                  sampleSource.element(i).assign(cTint.xyz.mul(brightness));
+                  sampleDirect.element(i).assign(vec3(0.0));
+                }).Else(() => {
+                  const probe = sampleActorProbe(cameraPosition.add(ray.mul(t)));
+                  const incidence = dot(normalize(p.add(vec3(1e-8))), ctx.sunDirection);
+                  const broad = clamp(incidence.mul(0.8).add(0.2), 0.0, 1.0);
+                  const narrow = clamp(incidence.mul(1.4).sub(0.5), 0.0, 1.0);
+                  const dirLight = ctx.sunColor.mul(pow(broad, float(1.5)).add(narrow.mul(narrow).mul(narrow)).mul(0.175));
+                  const probeIrr = probe.rgb.mul(probe.rgb).mul(4.0);
+                  const light = probeIrr.mul(brightness.mul(0.5)).add(dirLight);
+                  const dyed = light.mul(cDye.xyz);
+                  const tintScale = dot(light, LUMA).div(dot(dyed.add(0.001), LUMA));
+                  sampleSource.element(i).assign(mix(light, dyed.mul(tintScale), 0.4));
+                  sampleDirect.element(i).assign(vec3(0.0));
+                });
+              }).Else(() => {
+                const lpv = ctx.lightAtlas.sample(atlasUv(cSlot, lightUv)).level(0);
+                const radial = normalize(uvw.sub(0.5).add(vec3(1e-8)));
+                const incidence = dot(mix(radial, lightNormal, 0.5), sourceSun);
+                const broad = pow(clamp(incidence.mul(0.8).add(0.2), 0.0, 1.0), float(1.5));
+                const narrow = clamp(incidence.mul(1.4).sub(0.5), 0.0, 1.0);
+                const facing = lpv.w.mul(broad.add(narrow.mul(narrow).mul(narrow)));
+                const peak = max(max(lpv.x, lpv.y), lpv.z);
+                const saturated = max(vec3(0.0), vec3(peak).add(lpv.xyz.sub(peak).mul(1.1)));
+                const ambBase = normalize(saturated.add(0.001)).mul(min(length(saturated), float(4.0)));
+                const stepDensity = max(density.mul(2.0).add(turbulence).sub(1.0), float(0.0));
+                const ambAtten = float(1.0)
+                  .sub(min(stepDensity, float(0.25)))
+                  .mul(clamp(float(1.0).sub(density.mul(2.4).sub(stepDensity).mul(0.5)), 0.0, 1.0));
+                const ambient = ambBase
+                  .mul(ambAtten)
+                  .mul(turbulence)
+                  .mul(float(0.75).add(facing.mul(0.25)))
+                  .mul(float(1.0).add(lightNormal.z.mul(0.5)));
+                const dirLight = ctx.sunColor.mul(facing.mul(float(1.0).sub(channel.w)).mul(0.175));
+                const light = ambient.mul(0.6).add(dirLight);
+                const dyeMix = float(0.5).mul(float(1.0).sub(smoothstep(4.0, 18.0, cAge)));
+                const dyed = light.mul(cDye.xyz);
+                const dyeTransfer = mix(vec3(1.0), cDye.xyz.mul(dot(light, LUMA).div(dot(dyed.add(0.001), LUMA))), dyeMix);
+                sampleSource.element(i).assign(light.mul(dyeTransfer));
+                sampleDirect.element(i).assign(dirLight.mul(dyeTransfer));
+              });
+            });
+          });
+        });
+      });
+
+      next.assign(min(next, nextSample));
+      If(totalExtinction.greaterThan(0.0), () => {
+        const da = float(1.0).sub(alpha).mul(float(1.0).sub(exp2(totalExtinction.negate().mul(next.sub(t)))));
+        alpha.addAssign(da);
+        Loop({ start: int(0), end: count, type: 'int', condition: '<' }, ({ i }) => {
+          const ext = sampleExtinction.element(i);
+          If(ext.lessThanEqual(0.0), () => { Continue(); });
+          const weight = da.mul(ext).div(totalExtinction);
+          radiance.element(i).addAssign(sampleSource.element(i).mul(weight));
+          const vis = visible.element(i);
+          const nextVisX = select(
+            cloudBlast.element(i).w.greaterThanEqual(0.0),
+            vis.x.add(weight.mul(t)),
+            vis.x,
+          );
+          visible.element(i).assign(vec2(nextVisX, vis.y.add(weight)));
+          If(cloudBlast.element(i).w.greaterThanEqual(0.0), () => {
+            directAccum.element(i).addAssign(sampleDirect.element(i).mul(weight));
+          });
+        });
+        If(alpha.greaterThan(0.991), () => {
+          alpha.assign(1.0);
+          Break();
+        });
+      });
+      t.assign(next);
+    });
+
+    const outColour = vec3(0.0).toVar();
+    const outCoverage = float(0.0).toVar();
+    const outBounds = vec2(1.0, -1.0).toVar();
+    const outRayCoverage = float(0.0).toVar();
+
+    If(alpha.greaterThanEqual(1e-5), () => {
+      const colourSum = vec3(0.0).toVar();
+      const maturity = float(0.0).toVar();
+      Loop({ start: int(0), end: count, type: 'int', condition: '<' }, ({ i }) => {
+        const cState = cloudState.element(i);
+        const cBlast = cloudBlast.element(i);
+        const cOptics = cloudOptics.element(i);
+        const vis = visible.element(i);
+        maturity.addAssign(vis.y.mul(smoothstep(1.0, 1.5, cState.y)).mul(smoothstep(0.88, 0.99, cState.z)));
+        const rad = radiance.element(i).toVar();
+        If(cBlast.w.greaterThanEqual(0.0).and(vis.y.greaterThan(0.0)), () => {
+          const visibleWeight = select(count.equal(int(1)), alpha, vis.y);
+          const d = cloudOrigins.element(i).add(ray.mul(vis.x.div(visibleWeight))).sub(cBlast.xyz);
+          const radial = float(1.0).sub(smoothstep(185.0 * 185.0, 260.0 * 260.0, dot(d.xz, d.xz)));
+          const local = radial.mul(float(1.0).sub(smoothstep(cOptics.z, cOptics.w, d.y)));
+          const directCut = cOptics.x.mul(smoothstep(-82.0, -18.0, d.y));
+          const ambientCut = vec3(cOptics.y).add(vec3(-0.20, 0.08, 0.35).mul(cBlast.w));
+          const dir = directAccum.element(i);
+          rad.subAssign(ambientCut.mul(rad.sub(dir)).add(dir.mul(directCut)).mul(local));
+        });
+        colourSum.addAssign(rad);
+      });
+      const resolved = colourSum.div(alpha).toVar();
+      const firstLit = count.greaterThan(int(0)).and(cloudTint.element(int(0)).w.greaterThan(0.0));
+      If(ctx.hasActorProbes.greaterThan(0.5).or(firstLit), () => {
+        resolved.assign(tslMapTonemap(resolved, ctx.toneCurve, ctx.toneRange));
+      });
+      const calibratedAlpha = mix(alpha, alpha.mul(alpha), clamp(maturity.div(alpha), 0.0, 1.0));
+      outColour.assign(resolved);
+      outCoverage.assign(tslPacketCoverage(calibratedAlpha));
+      outBounds.assign(vec2(tslSmokeLogDepth(bounds.x.mul(alongZ)), tslSmokeLogDepth(bounds.y.mul(alongZ))));
+      outRayCoverage.assign(alpha);
+    });
+
+    return {
+      colour: outColour,
+      coverage: outCoverage,
+      bounds: outBounds,
+      rayCoverage: outRayCoverage,
+    };
+  };
+
+  /** Computes camera-space alongZ (`-(viewMatrix * vec4(ray, 0)).z`). */
+  const rayAlongZ = (ray: Node<'vec3'>): Node<'float'> =>
+    cameraViewMatrix.mul(vec4(ray, 0.0)).z.negate();
+
+  return {
+    smokeRay,
+    rayAlongZ,
+    smokeCandidate,
+    marchSmoke,
+    viewRayForMask: (topDownUv: Node<'vec2'>) => {
+      const ndc = vec2(topDownUv.x.mul(2.0).sub(1.0), float(1.0).sub(topDownUv.y.mul(2.0)));
+      const viewRay = ctx.inverseProjection.mul(vec4(ndc.x, ndc.y, 1.0, 1.0)).xyz;
+      const alongZ = viewRay.z.negate().mul(inverseSqrt(dot(viewRay, viewRay)));
+      return { viewRay, alongZ };
+    },
+    worldRayFromView: (viewRay: Node<'vec3'>) => normalize(cameraWorldMatrix.mul(vec4(viewRay, 0.0)).xyz),
+    SMOKE_NEAR,
+    SMOKE_FAR,
+  };
+}

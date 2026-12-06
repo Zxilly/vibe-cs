@@ -1,6 +1,7 @@
 import {
-  Data3DTexture, LinearFilter, UnsignedByteType, HalfFloatType, Vector3, type WebGLRenderer,
+  Data3DTexture, LinearFilter, UnsignedByteType, HalfFloatType, Vector3,
 } from 'three';
+import type { WebGPURenderer } from 'three/webgpu';
 
 import { SMOKE_EDGE } from './smokeGrid';
 import { SMOKE_SLOT_EDGE } from './smokeRayShader';
@@ -36,7 +37,7 @@ export class SmokeAtlas {
   private readonly lightUpload = new Data3DTexture(new Uint16Array(4 * SMOKE_SLOT_EDGE ** 3),
     SMOKE_SLOT_EDGE, SMOKE_SLOT_EDGE, SMOKE_SLOT_EDGE);
 
-  constructor(private readonly renderer: WebGLRenderer) {}
+  constructor(private readonly renderer: WebGPURenderer) {}
 
   update(volumes: readonly SmokeVolume[], invSize: Vector3) {
     if (volumes.length > this.slots.length) this.grow(volumes.length);
@@ -74,9 +75,15 @@ export class SmokeAtlas {
   }
 
   private grow(count: number): void {
-    const gl = this.renderer.getContext() as WebGL2RenderingContext;
-    const limit = Math.floor(gl.getParameter(gl.MAX_3D_TEXTURE_SIZE) / SMOKE_SLOT_EDGE);
-    if (count > limit ** 3) throw new Error('Smoke atlas exceeds MAX_3D_TEXTURE_SIZE');
+    const backend = (this.renderer as unknown as {
+      readonly backend?: {
+        readonly device?: { readonly limits?: { readonly maxTextureDimension3D?: number } };
+        readonly parameters?: { readonly max3DTextureSize?: number };
+      };
+    }).backend;
+    const max3D = backend?.device?.limits?.maxTextureDimension3D ?? backend?.parameters?.max3DTextureSize ?? 2048;
+    const limit = Math.floor(max3D / SMOKE_SLOT_EDGE);
+    if (count > limit ** 3) throw new Error('Smoke atlas exceeds max 3D texture dimension');
     const side = Math.ceil(Math.cbrt(count));
     const height = Math.min(side, Math.ceil(count / side));
     const depth = Math.ceil(count / (side * height));
@@ -104,7 +111,7 @@ export class SmokeAtlas {
         output.set(input.subarray(from + 4 * (SMOKE_EDGE - 1), from + 4 * SMOKE_EDGE), to + 4 * (SMOKE_EDGE + 1));
       }
     }
-    // The transfer texture remains CPU-backed, so Three uses texSubImage3D.
+    // The transfer texture remains CPU-backed, so WebGPURenderer writes the 3D subregion directly.
     this.renderer.copyTextureToTexture(transfer, destination, null, this.location);
   }
 

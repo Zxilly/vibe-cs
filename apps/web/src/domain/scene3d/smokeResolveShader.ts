@@ -1,309 +1,570 @@
-import { SMOKE_MOMENTS } from './smokeMoments';
-import { SMOKE_RAY } from './smokeRayShader';
+import {
+  AddEquation,
+  AlwaysStencilFunc,
+  CustomBlending,
+  EqualStencilFunc,
+  NoBlending,
+  OneFactor,
+  OneMinusSrcAlphaFactor,
+  ReplaceStencilOp,
+  type Vector2,
+  type Vector4,
+} from 'three';
+import {
+  Discard,
+  Fn,
+  If,
+  abs,
+  clamp,
+  dot,
+  exp,
+  float,
+  floor,
+  fract,
+  int,
+  ivec2,
+  max,
+  min,
+  mix,
+  outputStruct,
+  positionLocal,
+  property,
+  screenCoordinate,
+  select,
+  textureLoad,
+  textureSize,
+  vec2,
+  vec4,
+  viewportCoordinate,
+  type TextureNode,
+  type UniformNode,
+} from 'three/tsl';
+import { NodeMaterial, type Node } from 'three/webgpu';
 
-export const SMOKE_VERTEX = `
-uniform vec4 clipRect;
-void main() {
-  gl_Position = vec4(mix(clipRect.xy, clipRect.zw, position.xy), 0., 1.);
-}
-`;
+import {
+  buildSmokeMoments,
+  buildWeightedSmoke,
+  createSmokeRayHelpers,
+  tslCompositeSmoke,
+  tslFourTapTau,
+  tslSmokeLogDepth,
+  type SmokeRayContext,
+} from './smokeRayShader';
+import { tslLinearToSrgb } from './tslCommon';
 
-export const SMOKE_DEPTH_REDUCTION = `
-uniform highp sampler2D sourceDepth;
-// Match ANGLE's four-component render-target output. R/RG attachments
-// keep only their stored channels, so this also applies to the MRT passes.
-out vec4 reducedDepth;
-void main() {
-  ivec2 lo = ivec2(gl_FragCoord.xy) * 2;
-  ivec2 hi = min(lo + 1, textureSize(sourceDepth, 0) - 1);
-  float depth = max(max(texelFetch(sourceDepth, lo, 0).r, texelFetch(sourceDepth, ivec2(hi.x, lo.y), 0).r),
-    max(texelFetch(sourceDepth, ivec2(lo.x, hi.y), 0).r, texelFetch(sourceDepth, hi, 0).r));
-  reducedDepth = vec4(depth, 0., 0., 0.);
-}
-`;
+const SMOKE_NEAR = 6.5;
+const SMOKE_FAR = 25735.92773438;
+const INV_SMOKE_NEAR = 1 / SMOKE_NEAR;
+const INV_SMOKE_SPAN = 1 / (1 / SMOKE_NEAR - 1 / SMOKE_FAR);
 
-const DEPTH = `
-uniform highp sampler2D sceneDepth;
-uniform vec2 depthRange;
-uniform ivec2 outputOrigin;
-uniform ivec2 levelSize;
-float viewDepth(float raw) {
-  return depthRange.x * depthRange.y / mix(depthRange.y, depthRange.x, raw);
-}
-float bilateralDepth(float z) {
-  return clamp((1. / SMOKE_NEAR - 1. / z) / (1. / SMOKE_NEAR - 1. / SMOKE_FAR), 0., 1.);
-}
-`;
-
-const REPROJECT = `
-uniform highp sampler2D coarseDepth;
-uniform highp sampler2D quarterDepth;
-uniform highp sampler2D coarseTau;
-uniform highp sampler2D coarseColour;
-uniform highp sampler2D coarseBounds;
-uniform highp sampler2D coarseCoverage;
-uniform ivec4 coarseRect;
-
-struct SmokeResolve { float tau; vec4 weighted; vec2 bounds; float coverage; };
-const SmokeResolve CLEAR = SmokeResolve(0., vec4(0.), vec2(1., -1.), 0.);
-
-struct SmokeTap { float z; float relative; float tau; vec4 colour; float coverage; };
-SmokeTap readSmokeTap(ivec2 tap, float d, inout vec2 bound) {
-  bool inRect = all(greaterThanEqual(tap, coarseRect.xy)) && all(lessThan(tap, coarseRect.zw));
-  float z = viewDepth(texelFetch(coarseDepth, tap, 0).r);
-  float relative = abs(d - bilateralDepth(z)) / max(d, 1e-6);
-  float tau = inRect ? texelFetch(coarseTau, tap, 0).r : 0.;
-  vec4 colour = vec4(0.);
-  if (tau > 0.) {
-    colour = texelFetch(coarseColour, tap, 0);
-    vec2 interval = texelFetch(coarseBounds, tap, 0).rg;
-    bound = vec2(min(bound.x, interval.x), max(bound.y, interval.y));
-  }
-  float coverage = inRect ? texelFetch(coarseCoverage, tap, 0).r : 0.;
-  return SmokeTap(z, relative, tau, colour, coverage);
-}
-
-SmokeResolve resolveSmoke(vec2 uv, float dstZ, out bool compatible) {
-  ivec2 size = textureSize(coarseDepth, 0);
-  vec2 pos = uv * vec2(size) - 0.5;
-  ivec2 lo = ivec2(floor(pos));
-  vec2 a = fract(pos), b = 1. - a;
-  vec4 weights = vec4(b.x * b.y, a.x * b.y, b.x * a.y, a.x * a.y);
-  vec2 bound = CLEAR.bounds;
-  float d = bilateralDepth(dstZ);
-  // Name the four taps so ANGLE can keep their values in registers.
-  ivec2 hi = clamp(lo + 1, ivec2(0), size - 1);
-  lo = clamp(lo, ivec2(0), size - 1);
-  SmokeTap t00 = readSmokeTap(lo, d, bound);
-  SmokeTap t10 = readSmokeTap(ivec2(hi.x, lo.y), d, bound);
-  SmokeTap t01 = readSmokeTap(ivec2(lo.x, hi.y), d, bound);
-  SmokeTap t11 = readSmokeTap(hi, d, bound);
-  vec4 relative = vec4(t00.relative, t10.relative, t01.relative, t11.relative);
-  vec4 taus = vec4(t00.tau, t10.tau, t01.tau, t11.tau);
-  vec4 coverage = vec4(t00.coverage, t10.coverage, t01.coverage, t11.coverage);
-  compatible = true;
-  if (!any(greaterThan(taus, vec4(0.)))) return CLEAR;
-
-  // The interval branch is valid only when all four taps contain smoke and
-  // the destination is behind their farthest ray endpoint.
-  if (all(greaterThan(taus, vec4(0.))) && smokeLogDepth(dstZ) > bound.y + 0.0005) relative = vec4(0.);
-  float tolerance = 0.0012 - 0.00116 * max((d - 0.97) / 0.03, 0.);
-  if (any(greaterThanEqual(relative, vec4(tolerance)))) {
-    float sigma = 0.0009 - 0.00084 * max((d - 0.9) / 0.1, 0.);
-    vec4 scaled = relative / sigma;
-    weights *= exp(-0.5 * scaled * scaled);
-    float total = dot(weights, vec4(1.));
-    if (total < 1e-5) {
-      // Native fallback is the nearest tap. A foreground depth on the wrong
-      // side of a smoke interval must request a new ray or resolve to clear.
-      SmokeTap nearest = t00;
-      if (a.y >= 0.5) {
-        nearest = t01;
-        if (a.x >= 0.5) nearest = t11;
-      } else if (a.x >= 0.5) {
-        nearest = t10;
-      }
-      compatible = abs(dstZ - nearest.z) < 32. || dstZ >= nearest.z;
-      if (!compatible || nearest.tau == 0.) return CLEAR;
-      return SmokeResolve(nearest.tau, nearest.colour, bound, nearest.coverage);
-    }
-    weights /= total;
-  }
-  float tau = dot(taus, weights);
-  return SmokeResolve(tau, weights.x * t00.colour + weights.y * t10.colour + weights.z * t01.colour + weights.w * t11.colour,
-    tau > 0. ? bound : CLEAR.bounds, dot(coverage, weights));
+export interface SmokeReprojectInputs {
+  readonly coarseDepth: TextureNode;
+  readonly quarterDepth: TextureNode;
+  readonly coarseTau: TextureNode;
+  readonly coarseColour: TextureNode;
+  readonly coarseBounds: TextureNode;
+  readonly coarseCoverage: TextureNode;
+  readonly coarseRect: UniformNode<Vector4>;
 }
 
-
-`;
-
-export const SMOKE_PACKET_PASS = `
-${SMOKE_MOMENTS}
-${DEPTH}
-${SMOKE_RAY}
-layout(location = 0) out vec4 rayPacket;
-layout(location = 1) out vec4 rayBounds;
-layout(location = 2) out vec4 rayCoverage;
-void main() {
-  ivec2 pixel = ivec2(gl_FragCoord.xy);
-  vec2 uv = gl_FragCoord.xy / vec2(levelSize);
-  vec3 ray = smokeRay(uv);
-  float alongZ = -(viewMatrix * vec4(ray, 0.)).z;
-  float z = viewDepth(texelFetch(sceneDepth, pixel, 0).r);
-  SmokePacket packet = marchSmoke(uv, pixel, levelSize, ray, alongZ, z, depthRange.x);
-  rayPacket = vec4(packet.colour * packet.coverage, packet.coverage);
-  rayBounds = vec4(packet.bounds, 0., 0.);
-  rayCoverage = vec4(packet.rayCoverage, 0., 0., 0.);
+function smokeVertexNode(clipRect: UniformNode<Vector4>) {
+  return Fn(() => {
+    const xy = mix(clipRect.xy, clipRect.zw, positionLocal.xy);
+    return vec4(xy.x, xy.y, 0.0, 1.0);
+  })();
 }
-`;
 
-export const SMOKE_MOMENT_PASS = `
-${SMOKE_MOMENTS}
-uniform highp sampler2D rayPacket;
-uniform highp sampler2D rayBounds;
-layout(location = 0) out vec4 tau;
-layout(location = 1) out vec4 lower;
-layout(location = 2) out vec4 upper;
-void main() {
-  ivec2 pixel = ivec2(gl_FragCoord.xy);
-  vec4 rgba = texelFetch(rayPacket, pixel, 0);
-  if (rgba.a < 1e-5) discard;
-  SmokePacket packet = SmokePacket(rgba.rgb / rgba.a, rgba.a, texelFetch(rayBounds, pixel, 0).rg, 0.);
-  SmokeMoments moments = smokeMoments(packet);
-  tau = vec4(moments.tau, 0., 0., 0.);
-  lower = vec4(moments.lower, 0., 0.);
-  upper = moments.upper;
+function baseSmokeMaterial(clipRect: UniformNode<Vector4>): NodeMaterial {
+  const mat = new NodeMaterial();
+  mat.vertexNode = smokeVertexNode(clipRect);
+  mat.depthWrite = false;
+  mat.depthTest = false;
+  mat.blending = NoBlending;
+  return mat;
 }
-`;
 
-export const SMOKE_COLOUR_PASS = `
-${SMOKE_MOMENTS}
-uniform highp sampler2D rayPacket;
-uniform highp sampler2D rayBounds;
-uniform highp sampler2D opticalDepth;
-uniform highp sampler2D lowerMoments;
-uniform highp sampler2D upperMoments;
-out vec4 weighted;
-void main() {
-  ivec2 pixel = ivec2(gl_FragCoord.xy);
-  float tau = texelFetch(opticalDepth, pixel, 0).r;
-  if (tau == 0.) {
-    weighted = vec4(0.);
-    return;
-  }
-  vec4 rgba = texelFetch(rayPacket, pixel, 0);
-  SmokePacket packet = SmokePacket(rgba.rgb / rgba.a, rgba.a, texelFetch(rayBounds, pixel, 0).rg, 0.);
-  SmokeMoments moments = SmokeMoments(tau, texelFetch(lowerMoments, pixel, 0).rg, texelFetch(upperMoments, pixel, 0));
-  weighted = weightedSmoke(packet, moments);
+function viewDepthFromRaw(raw: Node<'float'>, depthRange: UniformNode<Vector2>): Node<'float'> {
+  return depthRange.x.mul(depthRange.y).div(mix(depthRange.y, depthRange.x, raw));
 }
-`;
 
-export const SMOKE_HALF_PASS = `
-${SMOKE_MOMENTS}
-${DEPTH}
-${REPROJECT}
-layout(location = 0) out vec4 tau;
-layout(location = 1) out vec4 weighted;
-layout(location = 2) out vec4 bounds;
-layout(location = 3) out vec4 rayCoverage;
-void main() {
-  ivec2 pixel = ivec2(gl_FragCoord.xy);
-  vec2 uv = gl_FragCoord.xy / vec2(levelSize);
-  bool compatible;
-  SmokeResolve result = resolveSmoke(uv, viewDepth(texelFetch(sceneDepth, pixel, 0).r), compatible);
-  tau = vec4(result.tau, 0., 0., 0.);
-  weighted = result.weighted;
-  bounds = vec4(result.bounds, 0., 0.);
-  rayCoverage = vec4(result.coverage, 0., 0., 0.);
+function bilateralDepth(z: Node<'float'>): Node<'float'> {
+  return clamp(float(INV_SMOKE_NEAR).sub(float(1.0).div(z)).mul(INV_SMOKE_SPAN), 0.0, 1.0);
 }
-`;
 
-export const SMOKE_EDGE_MASK = `
-${SMOKE_MOMENTS}
-${DEPTH}
-${SMOKE_RAY}
-${REPROJECT}
-uniform highp sampler2D quarterCoverage;
-uniform ivec4 quarterRect;
-out vec4 unusedColour;
-bool needsFineSmoke(vec2 uv, float dstZ) {
-  ivec2 size = textureSize(coarseDepth, 0);
-  ivec2 nearest = min(ivec2(uv * vec2(size)), size - 1);
-  float nearestZ = viewDepth(texelFetch(coarseDepth, nearest, 0).r);
-  ivec2 qSize = textureSize(quarterDepth, 0);
-  ivec2 q = min(ivec2(uv * vec2(qSize)), qSize - 1);
-  float quarterZ = viewDepth(texelFetch(quarterDepth, q, 0).r);
-  float delta = max(abs(dstZ - nearestZ), abs(dstZ - quarterZ));
-  float minimumZ = min(dstZ, min(nearestZ, quarterZ));
-  float maximumZ = max(dstZ, max(nearestZ, quarterZ));
-  // Ray distance differs from view Z by the projection's obliquity. Compute
-  // it in camera space and rotate only the surviving candidate rays.
-  vec3 viewRay = (inverseProjection * vec4(uv * 2. - 1., 1., 1.)).xyz;
-  float alongZ = -viewRay.z * inversesqrt(dot(viewRay, viewRay));
-  if (delta < 32. * alongZ) return false;
-
-  bool inside = all(greaterThanEqual(nearest, coarseRect.xy)) && all(lessThan(nearest, coarseRect.zw));
-  // The native selector reads geometric ray coverage separately from τ.
-  bool dense = inside && texelFetch(coarseCoverage, nearest, 0).r > 0.9;
-  if (all(greaterThanEqual(q, quarterRect.xy)) && all(lessThan(q, quarterRect.zw))) {
-    dense = dense || texelFetch(quarterCoverage, q, 0).r > 0.9;
-  }
-  if (dense) {
-    if (nearestZ - dstZ < 32.) return false;
-    bool compatible;
-    resolveSmoke(uv, dstZ, compatible);
-    if (compatible) return false;
-  }
-  vec3 ray = normalize(transpose(mat3(viewMatrix)) * viewRay);
-  return smokeCandidate(uv, ray, dstZ / alongZ - 2., minimumZ / alongZ - 2.,
-    maximumZ / alongZ - 2., depthRange.x / alongZ);
+interface SmokeTapNodes {
+  readonly z: Node<'float'>;
+  readonly relative: Node<'float'>;
+  readonly tau: Node<'float'>;
+  readonly colour: Node<'vec4'>;
+  readonly coverage: Node<'float'>;
 }
-void main() {
-  ivec2 pixel = ivec2(gl_FragCoord.xy);
-  if (!needsFineSmoke(gl_FragCoord.xy / vec2(levelSize), viewDepth(texelFetch(sceneDepth, pixel, 0).r))) discard;
-  unusedColour = vec4(0.);
-}
-`;
 
-export const SMOKE_EDGE_RAY = `
-${SMOKE_MOMENTS}
-${DEPTH}
-${SMOKE_RAY}
-layout(location = 0) out vec4 tau;
-layout(location = 1) out vec4 weighted;
-void main() {
-  ivec2 pixel = ivec2(gl_FragCoord.xy);
-  vec2 uv = gl_FragCoord.xy / vec2(levelSize);
-  vec3 ray = smokeRay(uv);
-  float opaqueZ = viewDepth(texelFetch(sceneDepth, pixel, 0).r);
-  SmokePacket packet = marchSmoke(uv, pixel, levelSize, ray, -(viewMatrix * vec4(ray, 0.)).z, opaqueZ, depthRange.x);
-  SmokeMoments moments = smokeMoments(packet);
-  // A selected ray replaces its inherited data even if it sees clear air.
-  tau = vec4(moments.tau, 0., 0., 0.);
-  weighted = weightedSmoke(packet, moments);
+function readSmokeTap(
+  inputs: SmokeReprojectInputs,
+  depthRange: UniformNode<Vector2>,
+  tap: Node<'ivec2'>,
+  d: Node<'float'>,
+  bound: Node<'vec2'>,
+): SmokeTapNodes {
+  const rectMin = inputs.coarseRect.xy.toIVec2();
+  const rectMax = inputs.coarseRect.zw.toIVec2();
+  const inRect = tap.x.greaterThanEqual(rectMin.x)
+    .and(tap.y.greaterThanEqual(rectMin.y))
+    .and(tap.x.lessThan(rectMax.x))
+    .and(tap.y.lessThan(rectMax.y));
+  const z = viewDepthFromRaw(textureLoad(inputs.coarseDepth, tap, int(0)).x, depthRange);
+  const relative = abs(d.sub(bilateralDepth(z))).div(max(d, float(1e-6)));
+  const tau = select(inRect, textureLoad(inputs.coarseTau, tap, int(0)).x, float(0.0));
+  const colour = vec4(0.0).toVar();
+  If(tau.greaterThan(0.0), () => {
+    colour.assign(textureLoad(inputs.coarseColour, tap, int(0)));
+    const interval = textureLoad(inputs.coarseBounds, tap, int(0)).xy;
+    bound.assign(vec2(min(bound.x, interval.x), max(bound.y, interval.y)));
+  });
+  const coverage = select(inRect, textureLoad(inputs.coarseCoverage, tap, int(0)).x, float(0.0));
+  return { z, relative, tau, colour, coverage };
 }
-`;
 
-export const SMOKE_COMPOSITE = `
-${SMOKE_MOMENTS}
-${DEPTH}
-#ifdef SMOKE_DIRECT
-  ${SMOKE_RAY}
-#else
-  ${REPROJECT}
-  uniform highp sampler2D fineTau;
-  uniform highp sampler2D fineColour;
-#endif
-out vec4 outputColor;
-void main() {
-  ivec2 pixel = ivec2(gl_FragCoord.xy) - outputOrigin;
-  vec2 uv = (vec2(pixel) + 0.5) / vec2(levelSize);
-  #ifdef SMOKE_DIRECT
-    float dstZ = viewDepth(texelFetch(sceneDepth, pixel, 0).r);
-    vec3 ray = smokeRay(uv);
-    SmokePacket packet = marchSmoke(uv, pixel, levelSize, ray, -(viewMatrix * vec4(ray, 0.)).z, dstZ, depthRange.x);
-    float a = 1. - exp(-fourTapTau(packet.coverage));
-    if (a < 1e-5) discard;
-    vec4 rgba = vec4(packet.colour * a, a);
-  #else
-    // Selected rays write a positive weight even when their optical depth is
-    // zero, so an empty fine ray still replaces inherited smoke.
-    vec4 weighted = texelFetch(fineColour, pixel, 0);
-    float tau;
-    if (weighted.a > 0.) {
-      tau = texelFetch(fineTau, pixel, 0).r;
+interface SmokeResolveNodes {
+  readonly tau: Node<'float'>;
+  readonly weighted: Node<'vec4'>;
+  readonly bounds: Node<'vec2'>;
+  readonly coverage: Node<'float'>;
+  readonly compatible: Node<'bool'>;
+}
+
+function resolveSmoke(
+  inputs: SmokeReprojectInputs,
+  depthRange: UniformNode<Vector2>,
+  uv: Node<'vec2'>,
+  dstZ: Node<'float'>,
+): SmokeResolveNodes {
+  const size = textureSize(inputs.coarseDepth, int(0));
+  const pos = uv.mul(size.toVec2()).sub(0.5);
+  const loRaw = floor(pos).toIVec2();
+  const a = fract(pos);
+  const b = vec2(1.0).sub(a);
+  const weights = vec4(b.x.mul(b.y), a.x.mul(b.y), b.x.mul(a.y), a.x.mul(a.y)).toVar();
+  const bound = vec2(1.0, -1.0).toVar();
+  const d = bilateralDepth(dstZ);
+  const maxTap = size.sub(ivec2(1, 1));
+  const hi = clamp(loRaw.add(ivec2(1, 1)), ivec2(0, 0), maxTap);
+  const lo = clamp(loRaw, ivec2(0, 0), maxTap);
+
+  const t00 = readSmokeTap(inputs, depthRange, lo, d, bound);
+  const t10 = readSmokeTap(inputs, depthRange, ivec2(hi.x, lo.y), d, bound);
+  const t01 = readSmokeTap(inputs, depthRange, ivec2(lo.x, hi.y), d, bound);
+  const t11 = readSmokeTap(inputs, depthRange, hi, d, bound);
+
+  const relative = vec4(t00.relative, t10.relative, t01.relative, t11.relative).toVar();
+  const taus = vec4(t00.tau, t10.tau, t01.tau, t11.tau);
+  const coverage = vec4(t00.coverage, t10.coverage, t01.coverage, t11.coverage);
+
+  const outTau = float(0.0).toVar();
+  const outWeighted = vec4(0.0).toVar();
+  const outBounds = vec2(1.0, -1.0).toVar();
+  const outCoverage = float(0.0).toVar();
+  const compatible = float(1.0).equal(1.0).toVar();
+
+  const anyTau = taus.x.greaterThan(0.0)
+    .or(taus.y.greaterThan(0.0))
+    .or(taus.z.greaterThan(0.0))
+    .or(taus.w.greaterThan(0.0));
+  const allTau = taus.x.greaterThan(0.0)
+    .and(taus.y.greaterThan(0.0))
+    .and(taus.z.greaterThan(0.0))
+    .and(taus.w.greaterThan(0.0));
+
+  If(anyTau, () => {
+    If(allTau.and(tslSmokeLogDepth(dstZ).greaterThan(bound.y.add(0.0005))), () => {
+      relative.assign(vec4(0.0));
+    });
+    const tolerance = float(0.0012).sub(max(d.sub(0.97).div(0.03), float(0.0)).mul(0.00116));
+    const exceedsTolerance = relative.x.greaterThanEqual(tolerance)
+      .or(relative.y.greaterThanEqual(tolerance))
+      .or(relative.z.greaterThanEqual(tolerance))
+      .or(relative.w.greaterThanEqual(tolerance));
+
+    const fallbackUsed = float(0.0).equal(1.0).toVar();
+    If(exceedsTolerance, () => {
+      const sigma = float(0.0009).sub(max(d.sub(0.9).div(0.1), float(0.0)).mul(0.00084));
+      const scaled = relative.div(sigma);
+      weights.mulAssign(exp(scaled.mul(scaled).mul(-0.5)));
+      const total = dot(weights, vec4(1.0));
+      If(total.lessThan(1e-5), () => {
+        fallbackUsed.assign(true);
+        const nearZ = t00.z.toVar();
+        const nearTau = t00.tau.toVar();
+        const nearCol = t00.colour.toVar();
+        const nearCov = t00.coverage.toVar();
+        If(a.y.greaterThanEqual(0.5), () => {
+          If(a.x.greaterThanEqual(0.5), () => {
+            nearZ.assign(t11.z);
+            nearTau.assign(t11.tau);
+            nearCol.assign(t11.colour);
+            nearCov.assign(t11.coverage);
+          }).Else(() => {
+            nearZ.assign(t01.z);
+            nearTau.assign(t01.tau);
+            nearCol.assign(t01.colour);
+            nearCov.assign(t01.coverage);
+          });
+        }).ElseIf(a.x.greaterThanEqual(0.5), () => {
+          nearZ.assign(t10.z);
+          nearTau.assign(t10.tau);
+          nearCol.assign(t10.colour);
+          nearCov.assign(t10.coverage);
+        });
+        compatible.assign(abs(dstZ.sub(nearZ)).lessThan(32.0).or(dstZ.greaterThanEqual(nearZ)));
+        If(compatible.and(nearTau.greaterThan(0.0)), () => {
+          outTau.assign(nearTau);
+          outWeighted.assign(nearCol);
+          outBounds.assign(bound);
+          outCoverage.assign(nearCov);
+        });
+      }).Else(() => {
+        weights.divAssign(total);
+      });
+    });
+
+    If(fallbackUsed.not(), () => {
+      const tau = dot(taus, weights);
+      outTau.assign(tau);
+      outWeighted.assign(
+        t00.colour.mul(weights.x)
+          .add(t10.colour.mul(weights.y))
+          .add(t01.colour.mul(weights.z))
+          .add(t11.colour.mul(weights.w)),
+      );
+      outBounds.assign(select(tau.greaterThan(0.0), bound, vec2(1.0, -1.0)));
+      outCoverage.assign(dot(coverage, weights));
+    });
+  });
+
+  return { tau: outTau, weighted: outWeighted, bounds: outBounds, coverage: outCoverage, compatible };
+}
+
+/** 2x2 max depth reduction pass (`halfDepth`, `quarterDepth`). */
+export function createSmokeDepthReductionMaterial(
+  clipRect: UniformNode<Vector4>,
+  sourceDepth: TextureNode,
+): NodeMaterial {
+  const mat = baseSmokeMaterial(clipRect);
+  mat.fragmentNode = Fn(() => {
+    const lo = screenCoordinate.xy.toIVec2().mul(int(2));
+    const hi = min(lo.add(ivec2(1, 1)), textureSize(sourceDepth, int(0)).sub(ivec2(1, 1)));
+    const d00 = textureLoad(sourceDepth, lo, int(0)).x;
+    const d10 = textureLoad(sourceDepth, ivec2(hi.x, lo.y), int(0)).x;
+    const d01 = textureLoad(sourceDepth, ivec2(lo.x, hi.y), int(0)).x;
+    const d11 = textureLoad(sourceDepth, hi, int(0)).x;
+    const depth = max(max(d00, d10), max(d01, d11));
+    return vec4(depth, 0.0, 0.0, 0.0);
+  })();
+  return mat;
+}
+
+/** Quarter-resolution smoke raymarch MRT pass (`rayPacket`, `rayBounds`, `rayCoverage`). */
+export function createSmokePacketMaterial(
+  ctx: SmokeRayContext,
+  clipRect: UniformNode<Vector4>,
+  sceneDepth: TextureNode,
+  levelSize: UniformNode<Vector2>,
+  depthRange: UniformNode<Vector2>,
+): NodeMaterial {
+  const mat = baseSmokeMaterial(clipRect);
+  const helpers = createSmokeRayHelpers(ctx);
+  const outPacket = property('vec4', 'rayPacket');
+  const outBounds = property('vec4', 'rayBounds');
+  const outCoverage = property('vec4', 'rayCoverage');
+
+  const compute = Fn(() => {
+    const pixel = screenCoordinate.xy.toIVec2();
+    const uv = screenCoordinate.xy.div(levelSize);
+    const ray = helpers.smokeRay(uv);
+    const alongZ = helpers.rayAlongZ(ray);
+    const z = viewDepthFromRaw(textureLoad(sceneDepth, pixel, int(0)).x, depthRange);
+    const packet = helpers.marchSmoke(uv, pixel, ray, alongZ, z, depthRange.x);
+    outPacket.assign(vec4(packet.colour.mul(packet.coverage), packet.coverage));
+    outBounds.assign(vec4(packet.bounds.x, packet.bounds.y, 0.0, 0.0));
+    outCoverage.assign(vec4(packet.rayCoverage, 0.0, 0.0, 0.0));
+    return outPacket;
+  })();
+
+  // oxlint-disable-next-line typescript/no-unsafe-class-instance-assignment -- three/tsl outputStruct returns an OutputStructNode accepted by NodeMaterial.fragmentNode
+  mat.fragmentNode = outputStruct(compute, outBounds, outCoverage);
+  return mat;
+}
+
+/** Quarter-resolution Hamburger moment accumulation MRT pass (`tau`, `lower`, `upper`). */
+export function createSmokeMomentMaterial(
+  clipRect: UniformNode<Vector4>,
+  rayPacket: TextureNode,
+  rayBounds: TextureNode,
+): NodeMaterial {
+  const mat = baseSmokeMaterial(clipRect);
+  mat.blending = CustomBlending;
+  mat.blendEquation = AddEquation;
+  mat.blendSrc = OneFactor;
+  mat.blendDst = OneFactor;
+
+  const outTau = property('vec4', 'momentTau');
+  const outLower = property('vec4', 'momentLower');
+  const outUpper = property('vec4', 'momentUpper');
+
+  const compute = Fn(() => {
+    const pixel = screenCoordinate.xy.toIVec2();
+    const rgba = textureLoad(rayPacket, pixel, int(0));
+    If(rgba.w.lessThan(1e-5), () => {
+      Discard();
+    });
+    const bounds = textureLoad(rayBounds, pixel, int(0)).xy;
+    const moments = buildSmokeMoments(rgba.w, bounds);
+    outTau.assign(vec4(moments.tau, 0.0, 0.0, 0.0));
+    outLower.assign(vec4(moments.lower.x, moments.lower.y, 0.0, 0.0));
+    outUpper.assign(moments.upper);
+    return outTau;
+  })();
+
+  // oxlint-disable-next-line typescript/no-unsafe-class-instance-assignment -- three/tsl outputStruct returns an OutputStructNode accepted by NodeMaterial.fragmentNode
+  mat.fragmentNode = outputStruct(compute, outLower, outUpper);
+  return mat;
+}
+
+/** Quarter-resolution weighted smoke colour pass. */
+export function createSmokeColourMaterial(
+  clipRect: UniformNode<Vector4>,
+  rayPacket: TextureNode,
+  rayBounds: TextureNode,
+  opticalDepth: TextureNode,
+  lowerMoments: TextureNode,
+  upperMoments: TextureNode,
+): NodeMaterial {
+  const mat = baseSmokeMaterial(clipRect);
+  mat.fragmentNode = Fn(() => {
+    const pixel = screenCoordinate.xy.toIVec2();
+    const tau = textureLoad(opticalDepth, pixel, int(0)).x;
+    const result = vec4(0.0).toVar();
+    If(tau.greaterThan(0.0), () => {
+      const rgba = textureLoad(rayPacket, pixel, int(0));
+      const colour = rgba.rgb.div(max(rgba.w, float(1e-5)));
+      const bounds = textureLoad(rayBounds, pixel, int(0)).xy;
+      const lower = textureLoad(lowerMoments, pixel, int(0)).xy;
+      const upper = textureLoad(upperMoments, pixel, int(0));
+      result.assign(buildWeightedSmoke(colour, rgba.w, bounds, { tau, lower, upper }));
+    });
+    return result;
+  })();
+  return mat;
+}
+
+/** Half-resolution bilateral reconstruction MRT pass (`tau`, `weighted`, `bounds`, `rayCoverage`). */
+export function createSmokeHalfMaterial(
+  clipRect: UniformNode<Vector4>,
+  sceneDepth: TextureNode,
+  levelSize: UniformNode<Vector2>,
+  depthRange: UniformNode<Vector2>,
+  reproject: SmokeReprojectInputs,
+): NodeMaterial {
+  const mat = baseSmokeMaterial(clipRect);
+  const outTau = property('vec4', 'halfTau');
+  const outWeighted = property('vec4', 'halfWeighted');
+  const outBounds = property('vec4', 'halfBounds');
+  const outCoverage = property('vec4', 'halfCoverage');
+
+  const compute = Fn(() => {
+    const pixel = screenCoordinate.xy.toIVec2();
+    const uv = screenCoordinate.xy.div(levelSize);
+    const dstZ = viewDepthFromRaw(textureLoad(sceneDepth, pixel, int(0)).x, depthRange);
+    const result = resolveSmoke(reproject, depthRange, uv, dstZ);
+    outTau.assign(vec4(result.tau, 0.0, 0.0, 0.0));
+    outWeighted.assign(result.weighted);
+    outBounds.assign(vec4(result.bounds.x, result.bounds.y, 0.0, 0.0));
+    outCoverage.assign(vec4(result.coverage, 0.0, 0.0, 0.0));
+    return outTau;
+  })();
+
+  // oxlint-disable-next-line typescript/no-unsafe-class-instance-assignment -- three/tsl outputStruct returns an OutputStructNode accepted by NodeMaterial.fragmentNode
+  mat.fragmentNode = outputStruct(compute, outWeighted, outBounds, outCoverage);
+  return mat;
+}
+
+/** Full-resolution stencil mask marking depth-discontinuity edge pixels that need fine rerays. */
+export function createSmokeEdgeMaskMaterial(
+  ctx: SmokeRayContext,
+  clipRect: UniformNode<Vector4>,
+  sceneDepth: TextureNode,
+  levelSize: UniformNode<Vector2>,
+  depthRange: UniformNode<Vector2>,
+  reproject: SmokeReprojectInputs,
+  quarterCoverage: TextureNode,
+  quarterRect: UniformNode<Vector4>,
+): NodeMaterial {
+  const mat = baseSmokeMaterial(clipRect);
+  mat.colorWrite = false;
+  mat.stencilWrite = true;
+  mat.stencilFunc = AlwaysStencilFunc;
+  mat.stencilRef = 1;
+  mat.stencilZPass = ReplaceStencilOp;
+
+  const helpers = createSmokeRayHelpers(ctx);
+  mat.fragmentNode = Fn(() => {
+    const pixel = screenCoordinate.xy.toIVec2();
+    const uv = screenCoordinate.xy.div(levelSize);
+    const dstZ = viewDepthFromRaw(textureLoad(sceneDepth, pixel, int(0)).x, depthRange);
+
+    const size = textureSize(reproject.coarseDepth, int(0));
+    const nearest = min(uv.mul(size.toVec2()).toIVec2(), size.sub(ivec2(1, 1)));
+    const nearestZ = viewDepthFromRaw(textureLoad(reproject.coarseDepth, nearest, int(0)).x, depthRange);
+    const qSize = textureSize(reproject.quarterDepth, int(0));
+    const q = min(uv.mul(qSize.toVec2()).toIVec2(), qSize.sub(ivec2(1, 1)));
+    const quarterZ = viewDepthFromRaw(textureLoad(reproject.quarterDepth, q, int(0)).x, depthRange);
+    const delta = max(abs(dstZ.sub(nearestZ)), abs(dstZ.sub(quarterZ)));
+    const minimumZ = min(dstZ, min(nearestZ, quarterZ));
+    const maximumZ = max(dstZ, max(nearestZ, quarterZ));
+    const { viewRay, alongZ } = helpers.viewRayForMask(uv);
+
+    const needsFine = float(0.0).equal(1.0).toVar();
+    If(delta.greaterThanEqual(alongZ.mul(32.0)), () => {
+      const cMin = reproject.coarseRect.xy.toIVec2();
+      const cMax = reproject.coarseRect.zw.toIVec2();
+      const inside = nearest.x.greaterThanEqual(cMin.x)
+        .and(nearest.y.greaterThanEqual(cMin.y))
+        .and(nearest.x.lessThan(cMax.x))
+        .and(nearest.y.lessThan(cMax.y));
+      const dense = inside.and(textureLoad(reproject.coarseCoverage, nearest, int(0)).x.greaterThan(0.9)).toVar();
+      const qMin = quarterRect.xy.toIVec2();
+      const qMax = quarterRect.zw.toIVec2();
+      const insideQ = q.x.greaterThanEqual(qMin.x)
+        .and(q.y.greaterThanEqual(qMin.y))
+        .and(q.x.lessThan(qMax.x))
+        .and(q.y.lessThan(qMax.y));
+      If(insideQ, () => {
+        dense.assign(dense.or(textureLoad(quarterCoverage, q, int(0)).x.greaterThan(0.9)));
+      });
+      const skip = float(0.0).equal(1.0).toVar();
+      If(dense, () => {
+        If(nearestZ.sub(dstZ).lessThan(32.0), () => {
+          skip.assign(true);
+        }).Else(() => {
+          const resolved = resolveSmoke(reproject, depthRange, uv, dstZ);
+          If(resolved.compatible, () => {
+            skip.assign(true);
+          });
+        });
+      });
+      If(skip.not(), () => {
+        const ray = helpers.worldRayFromView(viewRay);
+        needsFine.assign(
+          helpers.smokeCandidate(
+            uv,
+            ray,
+            dstZ.div(alongZ).sub(2.0),
+            minimumZ.div(alongZ).sub(2.0),
+            maximumZ.div(alongZ).sub(2.0),
+            depthRange.x.div(alongZ),
+          ),
+        );
+      });
+    });
+
+    If(needsFine.not(), () => {
+      Discard();
+    });
+    return vec4(0.0);
+  })();
+  return mat;
+}
+
+/** Full-resolution stencil-masked reray MRT pass (`fineTau`, `fineColour`). */
+export function createSmokeEdgeRayMaterial(
+  ctx: SmokeRayContext,
+  clipRect: UniformNode<Vector4>,
+  sceneDepth: TextureNode,
+  levelSize: UniformNode<Vector2>,
+  depthRange: UniformNode<Vector2>,
+): NodeMaterial {
+  const mat = baseSmokeMaterial(clipRect);
+  mat.stencilWrite = true;
+  mat.stencilFunc = EqualStencilFunc;
+  mat.stencilRef = 1;
+  mat.stencilWriteMask = 0;
+
+  const helpers = createSmokeRayHelpers(ctx);
+  const outTau = property('vec4', 'fineTauOut');
+  const outWeighted = property('vec4', 'fineWeightedOut');
+
+  const compute = Fn(() => {
+    const pixel = screenCoordinate.xy.toIVec2();
+    const uv = screenCoordinate.xy.div(levelSize);
+    const ray = helpers.smokeRay(uv);
+    const opaqueZ = viewDepthFromRaw(textureLoad(sceneDepth, pixel, int(0)).x, depthRange);
+    const packet = helpers.marchSmoke(uv, pixel, ray, helpers.rayAlongZ(ray), opaqueZ, depthRange.x);
+    const moments = buildSmokeMoments(packet.coverage, packet.bounds);
+    outTau.assign(vec4(moments.tau, 0.0, 0.0, 0.0));
+    outWeighted.assign(buildWeightedSmoke(packet.colour, packet.coverage, packet.bounds, moments));
+    return outTau;
+  })();
+
+  // oxlint-disable-next-line typescript/no-unsafe-class-instance-assignment -- three/tsl outputStruct returns an OutputStructNode accepted by NodeMaterial.fragmentNode
+  mat.fragmentNode = outputStruct(compute, outWeighted);
+  return mat;
+}
+
+/** Final smoke composite onto the transparent scene queue (mixed-resolution or direct fallback). */
+export function createSmokeCompositeMaterial(
+  ctx: SmokeRayContext,
+  clipRect: UniformNode<Vector4>,
+  sceneDepth: TextureNode,
+  levelSize: UniformNode<Vector2>,
+  depthRange: UniformNode<Vector2>,
+  direct: boolean,
+  reproject?: SmokeReprojectInputs,
+  fineTau?: TextureNode,
+  fineColour?: TextureNode,
+): NodeMaterial {
+  const mat = baseSmokeMaterial(clipRect);
+  mat.transparent = true;
+  mat.premultipliedAlpha = true;
+  mat.blending = CustomBlending;
+  mat.blendEquation = AddEquation;
+  mat.blendSrc = OneFactor;
+  mat.blendDst = OneMinusSrcAlphaFactor;
+
+  const helpers = createSmokeRayHelpers(ctx);
+  mat.fragmentNode = Fn(() => {
+    const pixel = viewportCoordinate.xy.toIVec2();
+    const uv = pixel.toVec2().add(0.5).div(levelSize);
+    const rgba = vec4(0.0).toVar();
+
+    if (direct || !reproject || !fineTau || !fineColour) {
+      const dstZ = viewDepthFromRaw(textureLoad(sceneDepth, pixel, int(0)).x, depthRange);
+      const ray = helpers.smokeRay(uv);
+      const packet = helpers.marchSmoke(uv, pixel, ray, helpers.rayAlongZ(ray), dstZ, depthRange.x);
+      const a = float(1.0).sub(exp(tslFourTapTau(packet.coverage).negate()));
+      If(a.lessThan(1e-5), () => {
+        Discard();
+      });
+      rgba.assign(vec4(packet.colour.mul(a), a));
     } else {
-      float dstZ = viewDepth(texelFetch(sceneDepth, pixel, 0).r);
-      bool compatible;
-      SmokeResolve result = resolveSmoke(uv, dstZ, compatible);
-      tau = result.tau;
-      weighted = result.weighted;
+      const weighted = textureLoad(fineColour, pixel, int(0)).toVar();
+      const tau = float(0.0).toVar();
+      If(weighted.w.greaterThan(0.0), () => {
+        tau.assign(textureLoad(fineTau, pixel, int(0)).x);
+      }).Else(() => {
+        const dstZ = viewDepthFromRaw(textureLoad(sceneDepth, pixel, int(0)).x, depthRange);
+        const result = resolveSmoke(reproject, depthRange, uv, dstZ);
+        tau.assign(result.tau);
+        weighted.assign(result.weighted);
+      });
+      If(tau.lessThan(1e-5), () => {
+        Discard();
+      });
+      rgba.assign(tslCompositeSmoke(tau, weighted));
     }
-    if (tau < 1e-5) discard;
-    vec4 rgba = compositeSmoke(tau, weighted);
-  #endif
-  // The destination is linear HDR with post enabled; the default framebuffer
-  // uses the same output conversion as its opaque and transparent materials.
-  outputColor = vec4(linearToOutputTexel(vec4(rgba.rgb / rgba.a, rgba.a)).rgb * rgba.a, rgba.a);
+
+    const unpremultiplied = rgba.rgb.div(max(rgba.w, float(1e-5)));
+    const encoded = select(ctx.mapOutputLinear.greaterThan(0.5), unpremultiplied, tslLinearToSrgb(unpremultiplied));
+    return vec4(encoded.mul(rgba.w), rgba.w);
+  })();
+  return mat;
 }
-`;

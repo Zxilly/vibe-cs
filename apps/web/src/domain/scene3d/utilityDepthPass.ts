@@ -1,14 +1,15 @@
 import {
-  DepthTexture, Matrix4, RedFormat, UnsignedIntType, WebGLRenderTarget,
-  type PerspectiveCamera, type Scene, type WebGLRenderer,
+  DepthTexture, Matrix4, RedFormat, UnsignedIntType,
+  type PerspectiveCamera, type Scene,
 } from 'three';
+import { RenderTarget, type WebGPURenderer } from 'three/webgpu';
 
 import type { MapSceneObjects } from './mapSceneObjects';
 import type { UtilityEffects } from './utilityEffects';
 
-function depthTarget(width: number, height: number): WebGLRenderTarget {
+function depthTarget(width: number, height: number): RenderTarget {
   // Smoke only samples the depth attachment. One color channel is enough.
-  return new WebGLRenderTarget(width, height, {
+  return new RenderTarget(width, height, {
     format: RedFormat,
     depthTexture: new DepthTexture(width, height, UnsignedIntType),
   });
@@ -16,8 +17,8 @@ function depthTarget(width: number, height: number): WebGLRenderTarget {
 
 /** Resolve the depth sampled by smoke and puffs, including moving occluders. */
 export class UtilityDepthPass {
-  private frameDepth: WebGLRenderTarget | null = null;
-  private mapDepth: WebGLRenderTarget | null = null;
+  private frameDepth: RenderTarget | null = null;
+  private mapDepth: RenderTarget | null = null;
   private readonly projection = new Matrix4();
   private readonly view = new Matrix4();
   private width = 0;
@@ -26,7 +27,7 @@ export class UtilityDepthPass {
   private stationaryFrames = 0;
   private mapDepthValid = false;
 
-  constructor(private readonly renderer: WebGLRenderer, private readonly scene: Scene) {}
+  constructor(private readonly renderer: WebGPURenderer, private readonly scene: Scene) {}
 
   render(
     camera: PerspectiveCamera, effects: UtilityEffects, map: MapSceneObjects | null,
@@ -75,7 +76,7 @@ export class UtilityDepthPass {
     return this.stationaryFrames >= 3;
   }
 
-  private renderDepth(camera: PerspectiveCamera, target: WebGLRenderTarget, map: MapSceneObjects | null): void {
+  private renderDepth(camera: PerspectiveCamera, target: RenderTarget, map: MapSceneObjects | null): void {
     this.renderer.setRenderTarget(target);
     map?.setDepthPass(true);
     try {
@@ -87,7 +88,7 @@ export class UtilityDepthPass {
     }
   }
 
-  private renderMapDepth(map: MapSceneObjects, camera: PerspectiveCamera, target: WebGLRenderTarget): void {
+  private renderMapDepth(map: MapSceneObjects, camera: PerspectiveCamera, target: RenderTarget): void {
     const moving = this.scene.children.filter((object) => object !== map.root && object.visible);
     for (const object of moving) object.visible = false;
     try {
@@ -98,7 +99,7 @@ export class UtilityDepthPass {
   }
 
   private renderMovingDepth(
-    map: MapSceneObjects, camera: PerspectiveCamera, cached: WebGLRenderTarget, target: WebGLRenderTarget,
+    map: MapSceneObjects, camera: PerspectiveCamera, cached: RenderTarget, target: RenderTarget,
   ): void {
     // The copy binds the framebuffers temporarily. Bind the frame target afterwards.
     this.renderer.setScissorTest(false);

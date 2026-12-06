@@ -1,243 +1,295 @@
-/** Ground-fire sprite passes. Emission and premultiplied blending follow Source 2 Viewer
- * eae48c0, Renderer/Shaders/particle_spritecard.frag.slang (ValveResourceFormat, MIT). */
-export const GROUND_FIRE_SHADER = `
-uniform sampler2D fireAtlas;
-uniform sampler2D outlineAtlas;
-uniform sampler2D centerAtlas;
-#ifdef INCENDIARY_FIRE
-uniform sampler2D ignitionAtlas;
-#else
-uniform sampler2D gasAtlas;
-uniform vec4 molotovRadiance;
-#endif
-varying vec2 vFireUv;
-// Colour lookup from the primary molotov_groundfire_main_fancy sprite renderer.
-vec3 fireGradient(float x, bool incendiaryFlame) {
-  vec3 color = vec3(0.0);
-  vec3 stops = incendiaryFlame ? vec3(0.330749, 0.509044, 0.669251) : vec3(0.064599, 0.170543, 0.258398);
-  color = mix(color, vec3(128., 10., 10.), clamp(x / stops.x, 0., 1.));
-  color = mix(color, vec3(167., 55., 46.), clamp((x - stops.x) / (stops.y - stops.x), 0., 1.));
-  color = mix(color, vec3(210., 92., 29.), clamp((x - stops.y) / (stops.z - stops.y), 0., 1.));
-  color = mix(color, vec3(210., 146., 97.), clamp((x - stops.z) / (0.839793 - stops.z), 0., 1.));
-  color = mix(color, vec3(255., 235., 201.), clamp((x - 0.839793) / (0.945736 - 0.839793), 0., 1.));
-  color = mix(color, vec3(255., 241., 218.), clamp((x - 0.945736) / (0.953488 - 0.945736), 0., 1.));
-  float white = incendiaryFlame ? 0.97416 : 1.;
-  color = mix(color, vec3(255.), clamp((x - 0.953488) / (white - 0.953488), 0., 1.));
-  if (incendiaryFlame) color = mix(color, vec3(9., 0., 0.), clamp((x - 0.97416) / (1. - 0.97416), 0., 1.));
-  return sRGBTransferEOTF(vec4(color / 255., 1.)).rgb;
-}
-// Groundfire outlines use a separate luminance ramp on each weapon's trail sheet.
-vec3 outlineGradient(float x) {
-  #ifdef INCENDIARY_FIRE
-  vec3 color = mix(vec3(0.), vec3(0., 255., 255.), clamp(x / 0.400517, 0., 1.));
-  color = mix(color, vec3(222., 199., 109.), clamp((x - 0.400517) / (0.751938 - 0.400517), 0., 1.));
-  color = mix(color, vec3(255., 255., 189.), clamp((x - 0.751938) / (1. - 0.751938), 0., 1.));
-  #else
-  vec3 color = mix(vec3(0.), vec3(21., 21., 199.), clamp((x - 0.038760) / (0.395349 - 0.038760), 0., 1.));
-  color = mix(color, vec3(108., 10., 128.), clamp((x - 0.395349) / (0.496124 - 0.395349), 0., 1.));
-  color = mix(color, vec3(167., 55., 46.), clamp((x - 0.496124) / (0.635659 - 0.496124), 0., 1.));
-  color = mix(color, vec3(210., 92., 29.), clamp((x - 0.635659) / (0.702842 - 0.635659), 0., 1.));
-  color = mix(color, vec3(210., 146., 97.), clamp((x - 0.702842) / (0.803618 - 0.702842), 0., 1.));
-  color = mix(color, vec3(255., 235., 201.), clamp((x - 0.803618) / (0.927649 - 0.803618), 0., 1.));
-  color = mix(color, vec3(255., 241., 218.), clamp((x - 0.927649) / (0.950904 - 0.927649), 0., 1.));
-  color = mix(color, vec3(255.), clamp((x - 0.950904) / (1. - 0.950904), 0., 1.));
-  #endif
-  return sRGBTransferEOTF(vec4(color / 255., 1.)).rgb;
-}
-
-void shadeGroundFire(float kind, vec3 particleTint, out vec3 colour, out float strength) {
-  const vec3 luma = vec3(0.2125, 0.7154, 0.0721);
-  #ifdef INCENDIARY_FIRE
-  if (kind == 0.375) {
-    vec4 texel = texture2D(ignitionAtlas, vFireUv);
-    #ifdef EFFECTS_BLOOM
-    vec3 tint = sRGBTransferEOTF(vec4(vec3(248., 135., 109.) / 255., 1.)).rgb;
-    colour = 16. * texel.rgb * tint * particleTint;
-    float alpha = dot(texel.rgb, vec3(0.299, 0.587, 0.114));
-    #else
-    colour = 2. * texel.rgb * particleTint;
-    float alpha = texel.a;
-    #endif
-    if (alpha <= 0.) discard;
-    strength = alpha * spriteDepthFade(22.);
-    if (strength <= 0.) discard;
-    return;
-  }
-  if (kind == 0.4375) {
-    vec4 spray = texture2D(fireAtlas, vFireUv);
-    colour = 8. * spray.rgb * particleTint;
-    strength = spray.a * spriteDepthFade(15.);
-    return;
-  }
-  #endif
-  #ifndef INCENDIARY_FIRE
-  if (kind == 0.25) {
-    vec4 gas = texture2D(gasAtlas, vFireUv);
-    vec3 hot = gas.rgb * particleTint;
-    #ifdef EFFECTS_BLOOM
-    colour = molotovRadiance.w * hot;
-    #else
-    colour = molotovRadiance.z * mix(hot, vec3(dot(hot, luma)), 0.15);
-    #endif
-    strength = gas.a * spriteDepthFade(20.);
-    return;
-  }
-  if (kind == -0.25) {
-    vec4 texel = texture2D(fireAtlas, vFireUv);
-    #ifdef EFFECTS_BLOOM
-    colour = molotovRadiance.y * texel.rgb * particleTint;
-    #else
-    colour = molotovRadiance.x * texel.rgb * particleTint;
-    #endif
-    strength = texel.a * spriteDepthFade(30.);
-    return;
-  }
-  #endif
-  if (kind < -1.5) {
-    vec4 texel = texture2D(outlineAtlas, vFireUv);
-    #ifdef INCENDIARY_FIRE
-    // The HDR sheet stores its coverage in RGB luminance (RGBA_RGBALPHA).
-    texel.a = clamp(dot(texel.rgb, vec3(0.299, 0.587, 0.114)), 0., 1.);
-    #endif
-    float ramp = dot(sRGBTransferOETF(vec4(texel.rgb * texel.a, 1.)).rgb, luma);
-    #ifdef INCENDIARY_FIRE
-    colour = outlineGradient(ramp) * particleTint;
-    strength = texel.a * spriteDepthFade(3.);
-    #else
-    vec3 mapped = texel.rgb * outlineGradient(ramp) * particleTint;
-    #ifdef EFFECTS_BLOOM
-    colour = 4. * mapped;
-    strength = texel.a * spriteDepthFade(3.);
-    #else
-    colour = 6. * mapped;
-    strength = min(1., 2. * texel.a * texel.a) * spriteDepthFade(3.);
-    #endif
-    #endif
-  } else {
-    #ifdef INCENDIARY_FIRE
-    if (kind == 0.25) {
-      vec4 gas = texture2D(fireAtlas, vFireUv);
-      vec3 hot = gas.rgb * particleTint;
-      #ifdef EFFECTS_BLOOM
-      colour = 4. * mix(hot, vec3(dot(hot, luma)), 0.15);
-      #else
-      colour = 3. * mix(hot, vec3(dot(hot, luma)), 0.15);
-      #endif
-      strength = (gas.a > vMotion.y ? gas.a : 0.) * spriteDepthFade(20.);
-      return;
-    }
-    if (kind == -0.5) {
-      vec3 texel = texture2D(centerAtlas, vFireUv).rgb;
-      float alpha = clamp(dot(texel, vec3(0.299, 0.587, 0.114)), 0., 1.);
-      float ramp = dot(sRGBTransferOETF(vec4(texel * alpha, 1.)).rgb, luma);
-      vec3 hot = texel * particleTint * mix(vec3(1.), fireGradient(ramp, true), 0.5);
-      #ifdef EFFECTS_BLOOM
-      colour = 2. * mix(hot, vec3(dot(hot, luma)), 0.2);
-      #else
-      colour = 3. * mix(hot, vec3(dot(hot, luma)), 0.3);
-      #endif
-      strength = alpha * spriteDepthFade(30.);
-      return;
-    }
-    #endif
-    bool center = kind < -0.5;
-    vec4 texel = center ? texture2D(centerAtlas, vFireUv) : texture2D(fireAtlas, vFireUv);
-    // The default RGBA lookup reads gamma-space premultiplied luminance.
-    float luminance = dot(sRGBTransferOETF(vec4(texel.rgb * texel.a, 1.0)).rgb, luma);
-    vec3 tint = fireGradient(luminance, false);
-    #ifdef INCENDIARY_FIRE
-    if (center) {
-      vec3 ramp = mix(vec3(0.), vec3(32., 203., 183.), clamp(luminance / 0.400517, 0., 1.));
-      ramp = mix(ramp, vec3(222., 199., 109.), clamp((luminance - 0.400517) / (0.751938 - 0.400517), 0., 1.));
-      ramp = mix(ramp, vec3(255., 255., 189.), clamp((luminance - 0.751938) / (1. - 0.751938), 0., 1.));
-      tint = sRGBTransferEOTF(vec4(ramp / 255., 1.)).rgb;
-    }
-    #endif
-    vec3 fire = particleTint * texel.rgb * mix(vec3(1.0), tint, 0.5);
-    #ifdef INCENDIARY_FIRE
-    float emission = 3.0;
-    #else
-    // Apply a calibrated scale to each emitter's authored direct/bloom pair.
-    float emission = center ? 3.4 : 0.6;
-    #endif
-    float desaturation = 0.1;
-    #ifdef EFFECTS_BLOOM
-      #ifdef INCENDIARY_FIRE
-      emission = 3.0;
-      desaturation = center ? 0.15 : 0.1;
-      #else
-      emission = center ? 4.25 : 0.6;
-      #endif
-    #endif
-    colour = emission * mix(fire, vec3(dot(fire, luma)), desaturation);
-    #ifdef INCENDIARY_FIRE
-    strength = clamp(dot(texel.rgb, vec3(0.299, 0.587, 0.114)), 0., 1.) * spriteDepthFade(10.);
-    #else
-    strength = texel.a * mix(1.0, texel.a, 0.5) * spriteDepthFade(10.0);
-    #endif
-  }
-}
-`;
+import { BackSide, type Matrix4, type Vector3, type Vector4 } from 'three';
+import {
+  Continue,
+  Discard,
+  Fn,
+  If,
+  Loop,
+  clamp,
+  dot,
+  float,
+  int,
+  length,
+  max,
+  min,
+  mix,
+  sRGBTransferEOTF,
+  sRGBTransferOETF,
+  screenUV,
+  select,
+  type texture3D,
+  vec2,
+  vec3,
+  vec4,
+  type TextureNode,
+  type UniformNode,
+} from 'three/tsl';
+import { NodeMaterial, type Node } from 'three/webgpu';
+import type { uniformArray } from 'three/tsl';
 
 export const INFERNO_MAX_SITES = 64;
 
-export const INFERNO_VERTEX = `
-precision highp float;
-uniform mat4 modelViewMatrix;
-uniform mat4 projectionMatrix;
-in vec3 position;
-out vec4 projected;
-void main() {
-  gl_Position = projected = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-}
-`;
+const LUMA = vec3(0.2125, 0.7154, 0.0721);
+const RGB_ALPHA_LUMA = vec3(0.299, 0.587, 0.114);
 
-// inferno_pc_50_ps 0-0 and its Vulkan counterpart. Each mesh covers one
-// inferno, so the native screen-tile bit masks reduce to the submitted sites.
-export const INFERNO_FRAGMENT = `
-precision highp float;
-uniform highp sampler2D sceneDepth;
-uniform highp sampler3D noiseVolume;
-uniform mat4 inverseViewProjection;
-uniform vec4 sites[${INFERNO_MAX_SITES}];
-uniform int siteCount;
-uniform float fireAge;
-uniform vec3 tint;
-uniform float strength;
-in vec4 projected;
-out vec4 color;
+function fireGradient(x: Node<'float'>, incendiaryFlame: boolean): Node<'vec3'> {
+  const s0 = incendiaryFlame ? 0.330749 : 0.064599;
+  const s1 = incendiaryFlame ? 0.509044 : 0.170543;
+  const s2 = incendiaryFlame ? 0.669251 : 0.258398;
+  const white = incendiaryFlame ? 0.97416 : 1.0;
 
-float smoothRange(float lo, float hi, float x) {
-  float t = clamp((x - lo) / (hi - lo), 0.0, 1.0);
-  return t * t * (3.0 - 2.0 * t);
-}
-
-void main() {
-  vec2 ndc = projected.xy / projected.w;
-  float depth = texture(sceneDepth, ndc * 0.5 + 0.5).r;
-  if (depth >= 1.0) discard;
-  vec4 world = inverseViewProjection * vec4(ndc, depth * 2.0 - 1.0, 1.0);
-  vec3 receiver = world.xyz / world.w;
-  float fieldAlpha = 0.0;
-  for (int i = 0; i < siteCount; ++i) {
-    vec3 delta = receiver - sites[i].xyz;
-    delta.y *= 2.0;
-    float siteAge = fireAge - sites[i].w;
-    float distanceToField = length(delta) - siteAge;
-    if (distanceToField >= 100.0) continue;
-    float weight = smoothRange(100.0, 50.0, distanceToField) *
-      smoothRange(0.0, 1.0, siteAge) * smoothRange(6.5, 5.5, sites[i].w);
-    fieldAlpha = max(fieldAlpha, weight);
+  let color = mix(vec3(0.0), vec3(128.0, 10.0, 10.0), clamp(x.div(s0), 0.0, 1.0));
+  color = mix(color, vec3(167.0, 55.0, 46.0), clamp(x.sub(s0).div(s1 - s0), 0.0, 1.0));
+  color = mix(color, vec3(210.0, 92.0, 29.0), clamp(x.sub(s1).div(s2 - s1), 0.0, 1.0));
+  color = mix(color, vec3(210.0, 146.0, 97.0), clamp(x.sub(s2).div(0.839793 - s2), 0.0, 1.0));
+  color = mix(color, vec3(255.0, 235.0, 201.0), clamp(x.sub(0.839793).div(0.945736 - 0.839793), 0.0, 1.0));
+  color = mix(color, vec3(255.0, 241.0, 218.0), clamp(x.sub(0.945736).div(0.953488 - 0.945736), 0.0, 1.0));
+  color = mix(color, vec3(255.0), clamp(x.sub(0.953488).div(white - 0.953488), 0.0, 1.0));
+  if (incendiaryFlame) {
+    color = mix(color, vec3(9.0, 0.0, 0.0), clamp(x.sub(0.97416).div(1.0 - 0.97416), 0.0, 1.0));
   }
-  fieldAlpha *= smoothRange(0.0, 0.5, fireAge);
-  if (fieldAlpha > 0.0) {
-    vec3 noisePosition = vec3(receiver.x, -receiver.z, receiver.y);
-    noisePosition.z += 100.0 * smoothRange(7.0, 0.0, fireAge);
-    vec2 noise = textureLod(noiseVolume, noisePosition * 0.007, 0.0).rg;
-    fieldAlpha = clamp((noise.y + fieldAlpha) * fieldAlpha, 0.0, 1.0) * (0.85 + noise.x * 0.1);
-  }
-  fieldAlpha *= smoothRange(20.0, 6.0, fireAge);
-  if (fieldAlpha < 0.0001) discard;
-  color = vec4(tint, fieldAlpha) * strength;
+  return sRGBTransferEOTF(color.div(255.0));
 }
-`;
+
+function outlineGradient(x: Node<'float'>, incendiary: boolean): Node<'vec3'> {
+  if (incendiary) {
+    let color = mix(vec3(0.0), vec3(0.0, 255.0, 255.0), clamp(x.div(0.400517), 0.0, 1.0));
+    color = mix(color, vec3(222.0, 199.0, 109.0), clamp(x.sub(0.400517).div(0.751938 - 0.400517), 0.0, 1.0));
+    color = mix(color, vec3(255.0, 255.0, 189.0), clamp(x.sub(0.751938).div(1.0 - 0.751938), 0.0, 1.0));
+    return sRGBTransferEOTF(color.div(255.0));
+  }
+  let color = mix(vec3(0.0), vec3(21.0, 21.0, 199.0), clamp(x.sub(0.038760).div(0.395349 - 0.038760), 0.0, 1.0));
+  color = mix(color, vec3(108.0, 10.0, 128.0), clamp(x.sub(0.395349).div(0.496124 - 0.395349), 0.0, 1.0));
+  color = mix(color, vec3(167.0, 55.0, 46.0), clamp(x.sub(0.496124).div(0.635659 - 0.496124), 0.0, 1.0));
+  color = mix(color, vec3(210.0, 92.0, 29.0), clamp(x.sub(0.635659).div(0.702842 - 0.635659), 0.0, 1.0));
+  color = mix(color, vec3(210.0, 146.0, 97.0), clamp(x.sub(0.702842).div(0.803618 - 0.702842), 0.0, 1.0));
+  color = mix(color, vec3(255.0, 235.0, 201.0), clamp(x.sub(0.803618).div(0.927649 - 0.803618), 0.0, 1.0));
+  color = mix(color, vec3(255.0, 241.0, 218.0), clamp(x.sub(0.927649).div(0.950904 - 0.927649), 0.0, 1.0));
+  color = mix(color, vec3(255.0), clamp(x.sub(0.950904).div(1.0 - 0.950904), 0.0, 1.0));
+  return sRGBTransferEOTF(color.div(255.0));
+}
+
+export interface GroundFireShadeInputs {
+  readonly incendiary: boolean;
+  readonly bloom: boolean;
+  readonly fireAtlas: TextureNode;
+  readonly outlineAtlas: TextureNode;
+  readonly centerAtlas: TextureNode;
+  readonly ignitionAtlas?: TextureNode;
+  readonly gasAtlas?: TextureNode;
+  readonly molotovRadiance?: UniformNode<Vector4>;
+  readonly fireUv: Node<'vec2'>;
+  readonly kind: Node<'float'>;
+  readonly particleTint: Node<'vec3'>;
+  readonly motionY: Node<'float'>;
+  readonly spriteDepthFade: (width: number) => Node<'float'>;
+}
+
+/**
+ * Ground-fire sprite shading matching Source 2 Viewer `particle_spritecard.frag.slang`
+ * for Molotov and Incendiary direct and effects-bloom passes.
+ */
+export function buildGroundFireShade(
+  inputs: GroundFireShadeInputs,
+  outColour: Node<'vec3'>,
+  outStrength: Node<'float'>,
+): void {
+  const { incendiary, bloom, fireAtlas, outlineAtlas, centerAtlas, fireUv, kind, particleTint, motionY, spriteDepthFade } = inputs;
+  const handled = float(0.0).equal(1.0).toVar();
+
+  if (incendiary && inputs.ignitionAtlas) {
+    const ignitionAtlas = inputs.ignitionAtlas;
+    If(kind.equal(0.375), () => {
+      const texel = ignitionAtlas.sample(fireUv);
+      const alpha = bloom
+        ? dot(texel.rgb, RGB_ALPHA_LUMA)
+        : texel.a;
+      if (bloom) {
+        const tint = sRGBTransferEOTF(vec3(248.0, 135.0, 109.0).div(255.0));
+        outColour.assign(texel.rgb.mul(tint).mul(particleTint).mul(16.0));
+      } else {
+        outColour.assign(texel.rgb.mul(particleTint).mul(2.0));
+      }
+      If(alpha.lessThanEqual(0.0), () => { Discard(); });
+      const str = alpha.mul(spriteDepthFade(22.0));
+      If(str.lessThanEqual(0.0), () => { Discard(); });
+      outStrength.assign(str);
+      handled.assign(true);
+    }).ElseIf(kind.equal(0.4375), () => {
+      const spray = fireAtlas.sample(fireUv);
+      outColour.assign(spray.rgb.mul(particleTint).mul(8.0));
+      outStrength.assign(spray.a.mul(spriteDepthFade(15.0)));
+      handled.assign(true);
+    });
+  }
+
+  if (!incendiary && inputs.gasAtlas && inputs.molotovRadiance) {
+    const gasAtlas = inputs.gasAtlas;
+    const rad = inputs.molotovRadiance;
+    If(kind.equal(0.25), () => {
+      const gas = gasAtlas.sample(fireUv);
+      const hot = gas.rgb.mul(particleTint);
+      if (bloom) {
+        outColour.assign(hot.mul(rad.w));
+      } else {
+        outColour.assign(mix(hot, vec3(dot(hot, LUMA)), 0.15).mul(rad.z));
+      }
+      outStrength.assign(gas.a.mul(spriteDepthFade(20.0)));
+      handled.assign(true);
+    }).ElseIf(kind.equal(-0.25), () => {
+      const texel = fireAtlas.sample(fireUv);
+      const gain = bloom ? rad.y : rad.x;
+      outColour.assign(texel.rgb.mul(particleTint).mul(gain));
+      outStrength.assign(texel.a.mul(spriteDepthFade(30.0)));
+      handled.assign(true);
+    });
+  }
+
+  If(handled.not(), () => {
+    If(kind.lessThan(-1.5), () => {
+      const texel = outlineAtlas.sample(fireUv);
+      const texAlpha = incendiary
+        ? clamp(dot(texel.rgb, RGB_ALPHA_LUMA), 0.0, 1.0)
+        : texel.a;
+      const ramp = dot(sRGBTransferOETF(max(texel.rgb.mul(texAlpha), vec3(0.0))), LUMA);
+      if (incendiary) {
+        outColour.assign(outlineGradient(ramp, true).mul(particleTint));
+        outStrength.assign(texAlpha.mul(spriteDepthFade(3.0)));
+      } else {
+        const mapped = texel.rgb.mul(outlineGradient(ramp, false)).mul(particleTint);
+        if (bloom) {
+          outColour.assign(mapped.mul(4.0));
+          outStrength.assign(texAlpha.mul(spriteDepthFade(3.0)));
+        } else {
+          outColour.assign(mapped.mul(6.0));
+          outStrength.assign(min(float(1.0), texAlpha.mul(texAlpha).mul(2.0)).mul(spriteDepthFade(3.0)));
+        }
+      }
+    }).Else(() => {
+      const subHandled = float(0.0).equal(1.0).toVar();
+      if (incendiary) {
+        If(kind.equal(0.25), () => {
+          const gas = fireAtlas.sample(fireUv);
+          const hot = gas.rgb.mul(particleTint);
+          outColour.assign(mix(hot, vec3(dot(hot, LUMA)), 0.15).mul(bloom ? 4.0 : 3.0));
+          outStrength.assign(select(gas.a.greaterThan(motionY), gas.a, float(0.0)).mul(spriteDepthFade(20.0)));
+          subHandled.assign(true);
+        }).ElseIf(kind.equal(-0.5), () => {
+          const texel = centerAtlas.sample(fireUv).rgb;
+          const alpha = clamp(dot(texel, RGB_ALPHA_LUMA), 0.0, 1.0);
+          const ramp = dot(sRGBTransferOETF(max(texel.mul(alpha), vec3(0.0))), LUMA);
+          const hot = texel.mul(particleTint).mul(mix(vec3(1.0), fireGradient(ramp, true), 0.5));
+          outColour.assign(mix(hot, vec3(dot(hot, LUMA)), bloom ? 0.2 : 0.3).mul(bloom ? 2.0 : 3.0));
+          outStrength.assign(alpha.mul(spriteDepthFade(30.0)));
+          subHandled.assign(true);
+        });
+      }
+      If(subHandled.not(), () => {
+        const isCenter = kind.lessThan(-0.5);
+        const centerSample = centerAtlas.sample(fireUv);
+        const fireSample = fireAtlas.sample(fireUv);
+        const texel = select(isCenter, centerSample, fireSample);
+        const lum = dot(sRGBTransferOETF(max(texel.rgb.mul(texel.a), vec3(0.0))), LUMA);
+        const tint = fireGradient(lum, false).toVar();
+        if (incendiary) {
+          If(isCenter, () => {
+            let ramp = mix(vec3(0.0), vec3(32.0, 203.0, 183.0), clamp(lum.div(0.400517), 0.0, 1.0));
+            ramp = mix(ramp, vec3(222.0, 199.0, 109.0), clamp(lum.sub(0.400517).div(0.751938 - 0.400517), 0.0, 1.0));
+            ramp = mix(ramp, vec3(255.0, 255.0, 189.0), clamp(lum.sub(0.751938).div(1.0 - 0.751938), 0.0, 1.0));
+            tint.assign(sRGBTransferEOTF(ramp.div(255.0)));
+          });
+        }
+        const fire = particleTint.mul(texel.rgb).mul(mix(vec3(1.0), tint, 0.5));
+        const emission = incendiary
+          ? float(3.0)
+          : select(isCenter, float(bloom ? 4.25 : 3.4), float(0.6));
+        const desaturation = incendiary && bloom
+          ? select(isCenter, float(0.15), float(0.1))
+          : float(0.1);
+        outColour.assign(mix(fire, vec3(dot(fire, LUMA)), desaturation).mul(emission));
+        if (incendiary) {
+          outStrength.assign(clamp(dot(texel.rgb, RGB_ALPHA_LUMA), 0.0, 1.0).mul(spriteDepthFade(10.0)));
+        } else {
+          outStrength.assign(texel.a.mul(mix(1.0, texel.a, 0.5)).mul(spriteDepthFade(10.0)));
+        }
+      });
+    });
+  });
+}
+
+export interface InfernoFieldUniforms {
+  readonly sceneDepth: TextureNode;
+  readonly noiseVolume: ReturnType<typeof texture3D>;
+  readonly inverseViewProjection: UniformNode<Matrix4>;
+  readonly sites: ReturnType<typeof uniformArray>;
+  readonly siteCount: UniformNode<number>;
+  readonly fireAge: UniformNode<number>;
+  readonly tint: UniformNode<Vector3>;
+  readonly strength: UniformNode<number>;
+}
+
+const tslSmoothRange = Fn(([lo, hi, x]: [Node<'float'>, Node<'float'>, Node<'float'>]): Node<'float'> => {
+  const t = clamp(x.sub(lo).div(hi.sub(lo)), 0.0, 1.0);
+  return t.mul(t).mul(float(3.0).sub(t.mul(2.0)));
+});
+
+/**
+ * Projected ground-fire field material (`inferno_pc_50_ps`). Reconstructs the
+ * opaque world receiver from `sceneDepth` and blends 3D noise-modulated heat.
+ */
+export function createInfernoFieldMaterial(uniforms: InfernoFieldUniforms): NodeMaterial {
+  const material = new NodeMaterial();
+  material.side = BackSide;
+  material.transparent = true;
+  material.depthWrite = false;
+  material.depthTest = false;
+  material.toneMapped = false;
+
+  material.fragmentNode = Fn(() => {
+    const uv = screenUV;
+    const depth = uniforms.sceneDepth.sample(uv).r;
+    If(depth.greaterThanEqual(1.0), () => {
+      Discard();
+    });
+    const ndc = vec2(uv.x.mul(2.0).sub(1.0), float(1.0).sub(uv.y.mul(2.0)));
+    const world = uniforms.inverseViewProjection.mul(vec4(ndc.x, ndc.y, depth, 1.0));
+    const receiver = world.xyz.div(world.w);
+
+    const fieldAlpha = float(0.0).toVar();
+    Loop({ start: int(0), end: int(INFERNO_MAX_SITES), type: 'int', condition: '<' }, ({ i }) => {
+      If(i.greaterThanEqual(uniforms.siteCount), () => {
+        Continue();
+      });
+      const site = uniforms.sites.element(i);
+      const rawDelta = receiver.sub(site.xyz);
+      const delta = vec3(rawDelta.x, rawDelta.y.mul(2.0), rawDelta.z);
+      const siteAge = uniforms.fireAge.sub(site.w);
+      const distanceToField = length(delta).sub(siteAge);
+      If(distanceToField.greaterThanEqual(100.0), () => {
+        Continue();
+      });
+      const weight = tslSmoothRange(float(100.0), float(50.0), distanceToField)
+        .mul(tslSmoothRange(float(0.0), float(1.0), siteAge))
+        .mul(tslSmoothRange(float(6.5), float(5.5), site.w));
+      fieldAlpha.assign(max(fieldAlpha, weight));
+    });
+
+    fieldAlpha.mulAssign(tslSmoothRange(float(0.0), float(0.5), uniforms.fireAge));
+    If(fieldAlpha.greaterThan(0.0), () => {
+      const noiseZ = receiver.y.add(tslSmoothRange(float(7.0), float(0.0), uniforms.fireAge).mul(100.0));
+      const noisePosition = vec3(receiver.x, receiver.z.negate(), noiseZ);
+      const noise = uniforms.noiseVolume.sample(noisePosition.mul(0.007)).level(0).rg;
+      fieldAlpha.assign(
+        clamp(noise.y.add(fieldAlpha).mul(fieldAlpha), 0.0, 1.0)
+          .mul(float(0.85).add(noise.x.mul(0.1))),
+      );
+    });
+    fieldAlpha.mulAssign(tslSmoothRange(float(20.0), float(6.0), uniforms.fireAge));
+    If(fieldAlpha.lessThan(0.0001), () => {
+      Discard();
+    });
+    return vec4(uniforms.tint, fieldAlpha).mul(uniforms.strength);
+  })();
+
+  return material;
+}

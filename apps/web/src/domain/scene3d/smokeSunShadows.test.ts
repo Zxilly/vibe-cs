@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { PerspectiveCamera, Scene, type WebGLRenderer } from 'three';
+import { BoxGeometry, Mesh, PerspectiveCamera, Scene } from 'three';
+import { Fn, positionWorld, vec4 } from 'three/tsl';
+import { MeshBasicNodeMaterial, WGSLNodeBuilder, WebGPURenderer } from 'three/webgpu';
 
 import type { SmokeFieldFrame } from './smokeField';
-import { SmokeSunShadows } from './smokeSunShadows';
+import { SmokeSunShadows, tslSmokeSunShadowVisibility } from './smokeSunShadows';
 import { SmokeVolume } from './smokeVolume';
 
 const CELL = 16 * (1 + 32 + 32 ** 2);
@@ -99,7 +101,7 @@ describe('smoke sunlight atlas', () => {
       scene.updateMatrixWorld();
       camera.updateMatrixWorld();
       // oxlint-disable-next-line typescript/unbound-method, typescript/no-unsafe-class-instance-assignment -- Reflect.apply invokes the installed hook with scene as this, as three.js does; the hook forwards but never reads the renderer argument
-      Reflect.apply(scene.onBeforeRender, scene, [{} as WebGLRenderer, scene, camera, null]);
+      Reflect.apply(scene.onBeforeRender, scene, [{} as WebGPURenderer, scene, camera, null]);
       const { smokeShadowCount, smokeShadowRects, smokeShadowDepths } = shadows.uniforms;
       expect(smokeShadowCount.value).toBe(16);
       return Array.from({ length: smokeShadowCount.value }, (_, i) => [
@@ -135,7 +137,7 @@ describe('smoke sunlight atlas', () => {
       camera.position.x = x;
       camera.updateMatrixWorld();
       // oxlint-disable-next-line typescript/unbound-method, typescript/no-unsafe-class-instance-assignment -- Reflect.apply invokes the installed hook with scene as this, as three.js does; the hook forwards but never reads the renderer argument
-      Reflect.apply(scene.onBeforeRender, scene, [{} as WebGLRenderer, scene, camera, null]);
+      Reflect.apply(scene.onBeforeRender, scene, [{} as WebGPURenderer, scene, camera, null]);
       const { smokeShadowRects, smokeShadowDepths } = shadows.uniforms;
       return { side: Math.sign(smokeShadowRects.value[61]!), weight: smokeShadowDepths.value[62]! };
     };
@@ -151,5 +153,44 @@ describe('smoke sunlight atlas', () => {
     // oxlint-disable-next-line typescript/unbound-method -- compared by identity to assert dispose restored the original hook
     expect(scene.onBeforeRender).toBe(before);
     for (const [, smoke] of entries) smoke.dispose();
+  });
+
+  it('compiles tslSmokeSunShadowVisibility cleanly via WGSLNodeBuilder', () => {
+    const shadows = new SmokeSunShadows();
+    const smoke = volume(255, 0, 0);
+    shadows.setSun([0, 0, 1]);
+    shadows.update(new Map([['smoke', smoke]]));
+
+    const material = new MeshBasicNodeMaterial();
+    material.fragmentNode = Fn(() => {
+      const visibility = tslSmokeSunShadowVisibility(positionWorld, shadows.uniforms);
+      return vec4(visibility, visibility, visibility, 1.0);
+    })();
+
+    const mesh = new Mesh(new BoxGeometry(1, 1, 1), material);
+    const canvas = { width: 1, height: 1, style: {} } as unknown as HTMLCanvasElement;
+    const renderer = new WebGPURenderer({ canvas });
+    const internal = renderer as unknown as {
+      backend: { renderer: WebGPURenderer };
+      hasFeature(name: string): boolean;
+    };
+    internal.backend.renderer = renderer;
+    internal.hasFeature = () => false;
+    const builder = new WGSLNodeBuilder(mesh, renderer) as unknown as {
+      camera: PerspectiveCamera;
+      build(): void;
+      fragmentShader: string;
+    };
+    builder.camera = new PerspectiveCamera();
+    builder.build();
+
+    expect(builder.fragmentShader).toContain('texture_2d_array<f32>');
+    expect(builder.fragmentShader).toContain('0.425');
+    expect(builder.fragmentShader).toContain('0.95');
+
+    mesh.geometry.dispose();
+    material.dispose();
+    shadows.dispose();
+    smoke.dispose();
   });
 });

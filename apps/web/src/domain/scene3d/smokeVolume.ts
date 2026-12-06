@@ -1,5 +1,5 @@
 import { Data3DTexture, HalfFloatType, LinearFilter, MathUtils, Object3D, RGBAFormat,
-  UnsignedByteType, Vector3, Vector4, type Box3, type IUniform } from 'three';
+  UnsignedByteType, Vector3, Vector4, type Box3 } from 'three';
 
 import type { ReplayBulletTrace } from '../../shared/desktop/dto';
 
@@ -78,7 +78,13 @@ export function smokeTint(color: Point3 | undefined): Point3 {
   ];
 }
 
-export type SmokeSceneLight = Record<'mapOutputLinear' | 'toneCurve' | 'toneRange' | 'sunDirection' | 'sunColor', IUniform>;
+export interface SmokeSceneLight {
+  readonly mapOutputLinear: { value: boolean };
+  readonly toneCurve: { value: Vector4 };
+  readonly toneRange: { value: Vector4 };
+  readonly sunDirection: { value: Vector3 };
+  readonly sunColor: { value: Vector3 };
+}
 
 /** Replayed smoke density in the Source voxel grid. */
 export class SmokeVolume {

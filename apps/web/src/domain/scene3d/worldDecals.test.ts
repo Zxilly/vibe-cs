@@ -1,5 +1,8 @@
-import { CustomBlending, DstColorFactor, Group, type InstancedMesh, Matrix4, Vector3, type BufferGeometry,
-  type CompressedTexture, type Mesh, type ShaderMaterial } from 'three';
+import {
+  CustomBlending, DstColorFactor, Group, type InstancedMesh, Matrix4, PerspectiveCamera, Plane, Vector3,
+  type BufferGeometry, type CompressedTexture, type Mesh,
+} from 'three';
+import { type NodeMaterial, WGSLNodeBuilder, WebGPURenderer } from 'three/webgpu';
 import { describe, expect, it, vi } from 'vitest';
 
 import { nativeSpriteFixture } from '../../data/utilitySprites.fixture';
@@ -47,15 +50,15 @@ function replay(data: Partial<Replay> = {}): Replay {
   return { tickRate: TICK_RATE, frames: [], heDetonations: [], bulletTraces: [], hurtEvents: [], deathEvents: [], ...data };
 }
 
-type DecalMesh = InstancedMesh<InstancedMesh['geometry'], ShaderMaterial>;
+type DecalMesh = InstancedMesh<InstancedMesh['geometry'], NodeMaterial>;
 
 function batches(renderer: WorldDecalRenderer): DecalMesh[] {
   // oxlint-disable-next-line typescript/no-unsafe-class-instance-assignment -- WorldDecalRenderer adds its three decal batches as InstancedMesh children first; Object3D[] is wider than the real children
   return renderer.root.children.slice(0, 3) as DecalMesh[];
 }
 
-function bloodMesh(renderer: WorldDecalRenderer): Mesh<BufferGeometry, ShaderMaterial> {
-  return renderer.root.children[3] as Mesh<BufferGeometry, ShaderMaterial>;
+function bloodMesh(renderer: WorldDecalRenderer): Mesh<BufferGeometry, NodeMaterial> {
+  return renderer.root.children[3] as Mesh<BufferGeometry, NodeMaterial>;
 }
 
 function bloodSnapshot(renderer: WorldDecalRenderer) {
@@ -419,18 +422,21 @@ describe('WorldDecalRenderer', () => {
     }
     bloodMesh(renderer).geometry.addEventListener('dispose', dispose);
     bloodMesh(renderer).material.addEventListener('dispose', dispose);
-    const material = batches(renderer)[0]!.material;
-    material.addEventListener('dispose', dispose);
+    const scorchMaterial = batches(renderer)[0]!.material;
+    scorchMaterial.addEventListener('dispose', dispose);
     const bullet = batches(renderer)[2]!;
+    bullet.material.addEventListener('dispose', dispose);
     const modulated = bullet.children[0] as DecalMesh;
     expect(modulated.instanceMatrix).toBe(bullet.instanceMatrix);
-    expect(modulated.material.uniforms).toBe(material.uniforms);
-    expect(bloodMesh(renderer).material.uniforms.bloodDecal).toBe(material.uniforms.bloodDecal);
-    expect(batches(renderer)[1]!.material.uniforms.molotovScorch).toBe(material.uniforms.molotovScorch);
+    expect(scorchMaterial.isNodeMaterial).toBe(true);
+    expect(bullet.material.isNodeMaterial).toBe(true);
+    expect(modulated.material.isNodeMaterial).toBe(true);
+    expect(bloodMesh(renderer).material.isNodeMaterial).toBe(true);
+    expect(batches(renderer)[1]!.material.isNodeMaterial).toBe(true);
     expect(modulated.material.blending).toBe(CustomBlending);
     expect(modulated.material.blendSrc).toBe(DstColorFactor);
     for (const key of ['heScorch', 'molotovScorch', 'concreteDecal', 'woodDecal', 'metalDecal', 'bloodDecal'] as const) {
-      const texture = material.uniforms[key]!.value as CompressedTexture;
+      const texture = renderer.decalTextures[key] as CompressedTexture;
       expect(texture.mipmaps[0]).toBe(sprites.native.textures[key].mips[0]);
       texture.addEventListener('dispose', dispose);
     }
@@ -438,6 +444,79 @@ describe('WorldDecalRenderer', () => {
     expect(dispose).not.toHaveBeenCalled();
     renderer.dispose();
     expect(parent.children).toHaveLength(0);
-    expect(dispose).toHaveBeenCalledTimes(15);
+    expect(dispose).toHaveBeenCalledTimes(16);
+  });
+
+  it('clamps bullet-hole crater POM strength and compiles all decal materials via WGSLNodeBuilder', () => {
+    const renderer = new WorldDecalRenderer([new Plane(new Vector3(0, -1, 0), 100)]);
+    expect(renderer.parallaxOcclusionStrength).toBe(1);
+    renderer.setParallaxOcclusionStrength(0.65);
+    expect(renderer.parallaxOcclusionStrength).toBe(0.65);
+    renderer.setParallaxOcclusionStrength(2.5);
+    expect(renderer.parallaxOcclusionStrength).toBe(1);
+    renderer.setParallaxOcclusionStrength(-0.5);
+    expect(renderer.parallaxOcclusionStrength).toBe(0);
+    renderer.setParallaxOcclusionStrength(1);
+
+    const surface = new MapDecalSurface(mapWith([wallQuad(120)]));
+    renderer.setRound(
+      replay({ deathEvents: [death(120, ragdoll([60, 48, 46], [0, 36, 28]))] }),
+      START,
+      END,
+      surface,
+    );
+    renderer.update(120, START);
+
+    const canvas = { width: 1, height: 1, style: {} } as unknown as HTMLCanvasElement;
+    const gpuRenderer = new WebGPURenderer({ canvas });
+    const internal = gpuRenderer as unknown as {
+      backend: { renderer: WebGPURenderer; device: { limits: { maxUniformBufferBindingSize: number; maxStorageBufferBindingSize: number } } };
+      hasFeature(name: string): boolean;
+    };
+    internal.backend.renderer = gpuRenderer;
+    internal.backend.device = {
+      limits: { maxUniformBufferBindingSize: 65536, maxStorageBufferBindingSize: 134217728 },
+    };
+    internal.hasFeature = () => false;
+    const camera = new PerspectiveCamera();
+
+    const compileMesh = (mesh: DecalMesh | Mesh<BufferGeometry, NodeMaterial>) => {
+      const builder = new WGSLNodeBuilder(mesh, gpuRenderer) as unknown as {
+        camera: PerspectiveCamera;
+        build(): void;
+        vertexShader: string;
+        fragmentShader: string;
+      };
+      builder.camera = camera;
+      builder.build();
+      expect(builder.vertexShader).toContain('@vertex');
+      expect(builder.fragmentShader).toContain('@fragment');
+      return builder.fragmentShader;
+    };
+
+    const [scorch, burn, bullet] = batches(renderer);
+    const modulated = bullet!.children[0] as DecalMesh;
+    const blood = bloodMesh(renderer);
+
+    const scorchWgsl = compileMesh(scorch!);
+    const burnWgsl = compileMesh(burn!);
+    const bulletWgsl = compileMesh(bullet!);
+    const modulatedWgsl = compileMesh(modulated);
+    const bloodWgsl = compileMesh(blood);
+
+    // Bullet impact decals (both metal alpha and concrete/wood modulated) include 6-step crater POM,
+    // distance fade, interior self-shadowing (0.72), and half-texel atlas clamping.
+    for (const wgsl of [bulletWgsl, modulatedWgsl]) {
+      expect(wgsl).toContain('0.085');
+      expect(wgsl).toContain('0.72');
+      expect(wgsl).toContain('420.0');
+    }
+    // Scorch, projected burn, and blood decals do NOT run bullet crater POM.
+    expect(scorchWgsl).not.toContain('0.085');
+    expect(burnWgsl).not.toContain('0.085');
+    expect(bloodWgsl).not.toContain('0.085');
+    expect(bloodWgsl).toContain('1.00392163');
+
+    renderer.dispose();
   });
 });

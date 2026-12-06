@@ -43,7 +43,17 @@ import { ReviewPanel } from '../../design/review/ReviewPanel';
 import { clusterTimelinePins } from '../../design/timeline/marker';
 import { OverflowMenu } from '../../design/layout';
 import { Dialog, Drawer, Tooltip, toast } from '../../design/feedback';
-import { Button, Checkbox, Input, NativeSelect, Textarea, cn } from '../../design/primitives';
+import {
+  Button,
+  Checkbox,
+  Input,
+  MenuItem,
+  NativeSelect,
+  Textarea,
+  cn,
+  menuSeparatorClass,
+  menuSurfaceVariants,
+} from '../../design/primitives';
 import {
   MAX_ZOOM,
   createFittedTimeScale,
@@ -2328,62 +2338,72 @@ export function ProjectTimeline({
       <header data-timeline-toolbar className="flex h-[var(--h-timeline-toolbar)] flex-none items-center gap-2 overflow-x-auto border-b border-divider bg-surface-chrome px-2">
         {docked ? null : <h2 className="text-base font-semibold"><Trans>时间轴</Trans></h2>}
         <Tooltip content={transportPlaying ? t`暂停序列 (Space)` : t`播放序列 (Space)`} side="bottom">
-          <button
-            type="button"
-            className="grid size-[var(--h-ctl-sm)] place-items-center rounded-sm hover:bg-neutral-100"
+          <Button
+            variant="ghost"
+            size="sm"
+            icon
+            className="rounded-sm text-text"
             aria-label={transportPlaying ? t`暂停序列` : t`播放序列`}
             onClick={onTogglePlayback}
           >
             {transportPlaying ? <Pause className="size-4" aria-hidden="true" /> : <Play className="size-4" aria-hidden="true" />}
-          </button>
+          </Button>
         </Tooltip>
         <Tooltip content={canAddEdit ? t`在播放头分割 (Ctrl/Cmd+K)` : addEditUnavailableReason} side="bottom" wrap wrapFocusable={!canAddEdit}>
-          <button
-            type="button"
-            className="flex h-[var(--h-ctl-sm)] items-center gap-1.5 rounded-sm px-2 text-xs hover:bg-neutral-100 disabled:pointer-events-none disabled:text-neutral-300"
+          <Button
+            variant="ghost"
+            size="sm"
+            className="gap-1.5 rounded-sm px-2 text-xs text-text disabled:pointer-events-none"
             aria-label={t`在播放头分割 (Ctrl/Cmd+K)`}
             disabled={!canAddEdit}
             onClick={addEdit}
-          ><Scissors className="size-3.5" aria-hidden="true" /><Trans>分割</Trans></button>
+          ><Scissors className="size-3.5" aria-hidden="true" /><Trans>分割</Trans></Button>
         </Tooltip>
         <Tooltip content={readOnly ? t`时间轴当前只读` : canDelete ? t`删除所选片段 (Delete)` : t`先选中可编辑的片段`} side="bottom" wrap wrapFocusable={!canDelete || readOnly}>
-          <button
-            type="button"
-            className="flex h-[var(--h-ctl-sm)] items-center gap-1.5 rounded-sm px-2 text-xs text-fail-text hover:bg-fail-surface disabled:pointer-events-none disabled:text-neutral-300"
+          <Button
+            variant="ghost"
+            size="sm"
+            className="gap-1.5 rounded-sm px-2 text-xs text-fail-text hover:not-disabled:bg-fail-surface disabled:pointer-events-none"
             aria-label={t`删除所选片段 (Delete)`}
             disabled={!canDelete}
             onClick={deleteSelected}
-          ><Trash2 className="size-3.5" aria-hidden="true" /><Trans>删除</Trans></button>
+          ><Trash2 className="size-3.5" aria-hidden="true" /><Trans>删除</Trans></Button>
         </Tooltip>
         <Tooltip content={readOnly ? t`时间轴当前只读` : canUndo ? t`撤销上一次剪辑 (Ctrl/Cmd+Z)` : t`当前没有可撤销的剪辑`} side="bottom" wrap wrapFocusable={!canUndo || readOnly}>
-          <button
-            type="button"
-            className="grid size-[var(--h-ctl-sm)] place-items-center rounded-sm hover:bg-neutral-100 disabled:pointer-events-none disabled:text-neutral-300"
+          <Button
+            variant="ghost"
+            size="sm"
+            icon
+            className="rounded-sm text-text disabled:pointer-events-none"
             aria-label={t`撤销上一次剪辑`}
             disabled={!canUndo || readOnly}
             onClick={onUndo}
-          ><Undo2 className="size-3.5" aria-hidden="true" /></button>
+          ><Undo2 className="size-3.5" aria-hidden="true" /></Button>
         </Tooltip>
         <Tooltip content={readOnly ? t`时间轴当前只读` : canRedo ? t`重做上一次剪辑 (Ctrl/Cmd+Shift+Z)` : t`当前没有可重做的剪辑`} side="bottom" wrap wrapFocusable={!canRedo || readOnly}>
-          <button
-            type="button"
-            className="grid size-[var(--h-ctl-sm)] place-items-center rounded-sm hover:bg-neutral-100 disabled:pointer-events-none disabled:text-neutral-300"
+          <Button
+            variant="ghost"
+            size="sm"
+            icon
+            className="rounded-sm text-text disabled:pointer-events-none"
             aria-label={t`重做上一次剪辑`}
             disabled={!canRedo || readOnly}
             onClick={onRedo}
-          ><Redo2 className="size-3.5" aria-hidden="true" /></button>
+          ><Redo2 className="size-3.5" aria-hidden="true" /></Button>
         </Tooltip>
         <Tooltip content={snapEnabled ? t`吸附已开启 (S)` : t`吸附已关闭 (S)`} side="bottom">
-          <button
-            type="button"
-            className={cn('grid size-[var(--h-ctl-sm)] place-items-center rounded-sm hover:bg-neutral-100', snapEnabled && 'bg-accent-100 text-accent-700')}
+          <Button
+            variant="ghost"
+            size="sm"
+            icon
+            className={cn('rounded-sm text-text', snapEnabled && 'bg-accent-100 text-accent-700 hover:not-disabled:bg-accent-100')}
             aria-label={t`切换时间轴吸附`}
             aria-pressed={snapEnabled}
             onClick={() => {
               setSnapEnabled((enabled) => !enabled);
               setSnapGuideTime(null);
             }}
-          ><Magnet className="size-3.5" aria-hidden="true" /></button>
+          ><Magnet className="size-3.5" aria-hidden="true" /></Button>
         </Tooltip>
         {/* 高级操作 widens this row in place on purpose rather than opening a
             floating panel like 比赛信息 or 图层. The row has a fixed height and
@@ -2392,9 +2412,10 @@ export function ProjectTimeline({
             tracks, where a popover would close on every timeline press and
             make each command three clicks; and what it shows is already four
             dropdown menus, which do not belong inside another floating panel. */}
-        <button
-          type="button"
-          className="flex h-[var(--h-ctl-sm)] items-center gap-1.5 rounded-sm px-2 text-xs text-neutral-600 hover:bg-neutral-100"
+        <Button
+          variant="ghost"
+          size="sm"
+          className="gap-1.5 rounded-sm px-2 text-xs text-neutral-600"
           aria-label={t`高级时间轴操作`}
           aria-expanded={advancedOperationsOpen}
           aria-controls={`timeline-advanced-${projectId}`}
@@ -2403,13 +2424,13 @@ export function ProjectTimeline({
           <SlidersHorizontal className="size-3.5" aria-hidden="true" />
           <Trans>高级操作</Trans>
           <ChevronDown className={cn('size-3', advancedOperationsOpen && 'rotate-180')} aria-hidden="true" />
-        </button>
+        </Button>
         {trimModeEdit === null ? null : (
           <Tooltip content={t`←/→ 调整 1 帧；Shift 调整 5 帧；Ctrl/Shift 点击剪辑点切换多选；Space 或 J/K/L 循环预览`} side="bottom">
             <span className="flex h-[var(--h-ctl-sm)] flex-none items-center gap-1.5 rounded-sm border border-accent-300 bg-accent-100 px-2 text-xs text-accent-700" role="status" aria-label={t`修剪模式`}>
               <strong><Trans>修剪模式</Trans> · {activeTrimModeEdits.length}</strong>
               <span className="font-mono">{formatMillisecondTimecode(trimModeEdit.editTime)}</span>
-              <button type="button" className="rounded-sm px-1 hover:bg-accent-200" aria-label={t`退出修剪模式`} onClick={exitTrimMode}>×</button>
+              <Button variant="ghost" size="xs" className="h-auto rounded-sm px-1 text-accent-700 hover:not-disabled:bg-accent-200" aria-label={t`退出修剪模式`} onClick={exitTrimMode}>×</Button>
             </span>
           </Tooltip>
         )}
@@ -2422,14 +2443,15 @@ export function ProjectTimeline({
               ['start_at_cut', t`从剪辑点开始`],
             ] as const).map(([alignment, label]) => (
               <Tooltip key={alignment} content={label} side="bottom">
-                <button
-                  type="button"
-                  className={cn('h-[var(--h-ctl-sm)] border-l border-accent-200 px-1.5 font-mono hover:bg-accent-200', selectedCutTransition.alignment === alignment && 'bg-accent-200 font-semibold')}
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  className={cn('rounded-none border-0 border-l border-accent-200 px-1.5 font-mono text-xs text-accent-700 hover:not-disabled:bg-accent-200', selectedCutTransition.alignment === alignment && 'bg-accent-200 font-semibold')}
                   aria-label={label}
                   aria-pressed={selectedCutTransition.alignment === alignment}
                   disabled={readOnly}
                   onClick={() => alignSelectedCutTransition(alignment)}
-                >{alignment === 'end_at_cut' ? '◀|' : alignment === 'center_at_cut' ? '◀|▶' : '|▶'}</button>
+                >{alignment === 'end_at_cut' ? '◀|' : alignment === 'center_at_cut' ? '◀|▶' : '|▶'}</Button>
               </Tooltip>
             ))}
           </span>
@@ -2452,31 +2474,37 @@ export function ProjectTimeline({
           />
           {captions.length === 0 ? null : <span className="flex h-[var(--h-ctl-sm)] items-center overflow-hidden rounded-sm border border-divider">
             <Tooltip content={t`上一个字幕`} side="bottom" wrap wrapFocusable={adjacentCaptionClip(captions, playheadSeconds, -1) === null}>
-              <button
-                type="button"
-                className="grid size-[var(--h-ctl-sm)] place-items-center hover:bg-neutral-100 disabled:pointer-events-none disabled:text-neutral-300"
+              <Button
+                variant="ghost"
+                size="sm"
+                icon
+                className="rounded-none border-0 text-text disabled:pointer-events-none"
                 aria-label={t`上一个字幕`}
                 disabled={adjacentCaptionClip(captions, playheadSeconds, -1) === null}
                 onClick={() => navigateCaption(-1)}
-              ><ChevronLeft className="size-3.5" aria-hidden="true" /></button>
+              ><ChevronLeft className="size-3.5" aria-hidden="true" /></Button>
             </Tooltip>
             <Tooltip content={t`下一个字幕`} side="bottom" wrap wrapFocusable={adjacentCaptionClip(captions, playheadSeconds, 1) === null}>
-              <button
-                type="button"
-                className="grid size-[var(--h-ctl-sm)] place-items-center border-l border-divider hover:bg-neutral-100 disabled:pointer-events-none disabled:text-neutral-300"
+              <Button
+                variant="ghost"
+                size="sm"
+                icon
+                className="rounded-none border-0 border-l border-divider text-text disabled:pointer-events-none"
                 aria-label={t`下一个字幕`}
                 disabled={adjacentCaptionClip(captions, playheadSeconds, 1) === null}
                 onClick={() => navigateCaption(1)}
-              ><ChevronRight className="size-3.5" aria-hidden="true" /></button>
+              ><ChevronRight className="size-3.5" aria-hidden="true" /></Button>
             </Tooltip>
             <Tooltip content={nativeShell.available ? t`导出 SRT 字幕` : t`需要桌面应用才能导出 SRT`} side="bottom" wrap wrapFocusable={captions.length === 0 || !nativeShell.available}>
-              <button
-                type="button"
-                className="grid size-[var(--h-ctl-sm)] place-items-center border-l border-divider hover:bg-neutral-100 disabled:pointer-events-none disabled:text-neutral-300"
+              <Button
+                variant="ghost"
+                size="sm"
+                icon
+                className="rounded-none border-0 border-l border-divider text-text disabled:pointer-events-none"
                 aria-label={t`导出 SRT 字幕`}
                 disabled={captions.length === 0 || !nativeShell.available}
                 onClick={exportCaptions}
-              ><Download className="size-3.5" aria-hidden="true" /></button>
+              ><Download className="size-3.5" aria-hidden="true" /></Button>
             </Tooltip>
           </span>}
           <OverflowMenu
@@ -2626,30 +2654,30 @@ export function ProjectTimeline({
         </span>
         {linkedSelectionEnabled ? null : (
           <Tooltip content={t`链接片段当前可独立选择`} side="bottom">
-            <button type="button" className="h-[var(--h-ctl-sm)] rounded-sm px-2 text-xs text-neutral-600 hover:bg-neutral-100" aria-label={t`切换链接选择`} onClick={onToggleLinkedSelection}><Trans>独立选择</Trans></button>
+            <Button variant="ghost" size="sm" className="rounded-sm px-2 text-xs text-neutral-600" aria-label={t`切换链接选择`} onClick={onToggleLinkedSelection}><Trans>独立选择</Trans></Button>
           </Tooltip>
         )}
         {rangeInSeconds === null && rangeOutSeconds === null ? null : (
           <Tooltip content={rangeStart !== null && rangeEnd !== null ? `${formatMillisecondTimecode(rangeStart)}–${formatMillisecondTimecode(rangeEnd)}` : formatMillisecondTimecode(rangeInSeconds ?? rangeOutSeconds ?? 0)} side="bottom">
-            <button type="button" className="flex h-[var(--h-ctl-sm)] items-center gap-1.5 rounded-sm bg-accent-100 px-2 text-xs text-accent-700 hover:bg-accent-200" aria-label={t`清除入出点`} onClick={() => onRangeChange(null, null)}>
+            <Button variant="ghost" size="sm" className="gap-1.5 rounded-sm bg-accent-100 px-2 text-xs text-accent-700 hover:not-disabled:bg-accent-200" aria-label={t`清除入出点`} onClick={() => onRangeChange(null, null)}>
               {rangeInSeconds === null ? <Trans>出点已设置</Trans> : rangeOutSeconds === null ? <Trans>入点已设置</Trans> : <Trans>播放范围已设置</Trans>}
               <X className="size-3" aria-hidden="true" />
-            </button>
+            </Button>
           </Tooltip>
         )}
         {loopPlaybackEnabled ? (
           <Tooltip content={t`关闭循环播放`} side="bottom">
-            <button type="button" className="flex h-[var(--h-ctl-sm)] items-center gap-1.5 rounded-sm bg-accent-100 px-2 text-xs text-accent-700 hover:bg-accent-200" aria-label={t`关闭循环播放`} aria-pressed onClick={onToggleLoopPlayback}>
+            <Button variant="ghost" size="sm" className="gap-1.5 rounded-sm bg-accent-100 px-2 text-xs text-accent-700 hover:not-disabled:bg-accent-200" aria-label={t`关闭循环播放`} aria-pressed onClick={onToggleLoopPlayback}>
               <Repeat2 className="size-3.5" aria-hidden="true" /><Trans>循环</Trans>
-            </button>
+            </Button>
           </Tooltip>
         ) : null}
         {reviewChangeCount === 0 ? null : (
           <>
             <span className="ml-auto whitespace-nowrap border-l border-divider pl-2 text-xs text-neutral-600"><Trans>{reviewChangeCount} 处修改</Trans></span>
             <span className="flex items-center overflow-hidden rounded-sm border border-divider">
-              <button type="button" className="grid size-[var(--h-ctl-sm)] place-items-center hover:bg-neutral-100" aria-label={t`上一个修改`} onClick={() => selectAdjacentChange(-1)}><ChevronLeft className="size-3.5" aria-hidden="true" /></button>
-              <button type="button" className="grid size-[var(--h-ctl-sm)] place-items-center border-l border-divider hover:bg-neutral-100" aria-label={t`下一个修改`} onClick={() => selectAdjacentChange(1)}><ChevronRight className="size-3.5" aria-hidden="true" /></button>
+              <Button variant="ghost" size="sm" icon className="rounded-none border-0 text-text" aria-label={t`上一个修改`} onClick={() => selectAdjacentChange(-1)}><ChevronLeft className="size-3.5" aria-hidden="true" /></Button>
+              <Button variant="ghost" size="sm" icon className="rounded-none border-0 border-l border-divider text-text" aria-label={t`下一个修改`} onClick={() => selectAdjacentChange(1)}><ChevronRight className="size-3.5" aria-hidden="true" /></Button>
             </span>
             <NativeSelect
               size="sm"
@@ -3123,16 +3151,17 @@ export function ProjectTimeline({
                 <span className="flex-none text-neutral-500"><span className="font-mono">{formatMillisecondTimecode(displayedDuration)}</span> · <Trans>原序列</Trans> <span className="font-mono">{formatMillisecondTimecode(changeProjection.previousDuration)}</span></span>
               ) : null}
             </div>
-            <button type="button" className="h-[var(--h-ctl-sm)] flex-none rounded-sm px-2 text-xs text-neutral-600 hover:bg-neutral-100" aria-label={t`查看片段详情 ${selectedClip.name}`} onClick={() => onInspectClip(selectedClip.id)}><Trans>片段详情</Trans></button>
-            <button
-              type="button"
-              className="flex h-[var(--h-ctl-sm)] flex-none items-center gap-1 rounded-sm border border-divider px-2 text-xs hover:bg-neutral-100"
+            <Button variant="ghost" size="sm" className="flex-none rounded-sm px-2 text-xs text-neutral-600" aria-label={t`查看片段详情 ${selectedClip.name}`} onClick={() => onInspectClip(selectedClip.id)}><Trans>片段详情</Trans></Button>
+            <Button
+              variant="secondary"
+              size="sm"
+              className="flex-none gap-1 rounded-sm border-divider px-2 text-xs"
               aria-label={t`缩放至所选片段`}
               onClick={zoomToSelection}
             >
               <ZoomIn className="size-3.5" aria-hidden="true" />
               <Trans>缩放所选</Trans>
-            </button>
+            </Button>
           </div>
         )}
         <TimelineZoomNavigator
@@ -3278,10 +3307,9 @@ export function ProjectTimeline({
       </Drawer>
       {clipContextMenu === null ? null : (
         <ClipContextMenuPortal x={clipContextMenu.x} y={clipContextMenu.y} label={t`片段右键菜单`}>
-          <button
-            type="button"
+          <MenuItem
             role="menuitem"
-            className="flex h-[var(--h-row-compact)] w-full items-center px-3 text-left text-sm text-text hover:bg-accent-100"
+            size="compact"
             onClick={() => {
               const targetId = clipContextMenu.clipId;
               setClipContextMenu(null);
@@ -3289,68 +3317,64 @@ export function ProjectTimeline({
             }}
           >
             <Trans>查看片段详情</Trans>
-          </button>
-          <button
-            type="button"
+          </MenuItem>
+          <MenuItem
             role="menuitem"
+            size="compact"
             disabled={!canAddEdit}
-            className="flex h-[var(--h-row-compact)] w-full items-center px-3 text-left text-sm text-text hover:bg-accent-100 disabled:cursor-not-allowed disabled:opacity-45"
             onClick={() => {
               setClipContextMenu(null);
               addEdit();
             }}
           >
             <Trans>在播放头分割</Trans>
-          </button>
-          <button
-            type="button"
+          </MenuItem>
+          <MenuItem
             role="menuitem"
+            size="compact"
             disabled={!canCopy}
-            className="flex h-[var(--h-row-compact)] w-full items-center px-3 text-left text-sm text-text hover:bg-accent-100 disabled:cursor-not-allowed disabled:opacity-45"
             onClick={() => {
               setClipContextMenu(null);
               copySelected();
             }}
           >
             <Trans>复制片段</Trans>
-          </button>
-          <button
-            type="button"
+          </MenuItem>
+          <MenuItem
             role="menuitem"
+            size="compact"
             disabled={!canDuplicate}
-            className="flex h-[var(--h-row-compact)] w-full items-center px-3 text-left text-sm text-text hover:bg-accent-100 disabled:cursor-not-allowed disabled:opacity-45"
             onClick={() => {
               setClipContextMenu(null);
               duplicateSelected();
             }}
           >
             <Trans>在播放头复制</Trans>
-          </button>
-          <button
-            type="button"
+          </MenuItem>
+          <MenuItem
             role="menuitem"
+            size="compact"
             disabled={!canToggleClipEnabled}
-            className="flex h-[var(--h-row-compact)] w-full items-center px-3 text-left text-sm text-text hover:bg-accent-100 disabled:cursor-not-allowed disabled:opacity-45"
             onClick={() => {
               setClipContextMenu(null);
               toggleSelectedClipEnabled();
             }}
           >
             {selectedClips.some((clip) => !clip.placement.enabled) ? <Trans>启用片段</Trans> : <Trans>禁用片段</Trans>}
-          </button>
-          <div role="separator" className="my-1 h-px bg-divider" />
-          <button
-            type="button"
+          </MenuItem>
+          <div role="separator" className={menuSeparatorClass} />
+          <MenuItem
             role="menuitem"
+            size="compact"
+            tone="destructive"
             disabled={!canDelete}
-            className="flex h-[var(--h-row-compact)] w-full items-center px-3 text-left text-sm text-fail-text hover:bg-fail-surface disabled:cursor-not-allowed disabled:opacity-45"
             onClick={() => {
               setClipContextMenu(null);
               deleteSelected();
             }}
           >
             <Trans>删除所选片段</Trans>
-          </button>
+          </MenuItem>
         </ClipContextMenuPortal>
       )}
       <Dialog
@@ -3468,15 +3492,19 @@ function TimelineTimecodeControl({ seconds, durationSeconds, fps, mode, onModeCh
   return (
     <span className="flex h-[var(--h-ctl-sm)] items-center overflow-hidden rounded-sm border border-divider bg-bg">
       <Tooltip content={mode === 'timecode' ? t`切换为总帧计数` : t`切换为 HH:MM:SS:FF 时间码`} side="top">
-        <button
-          type="button"
-          className="h-full border-r border-divider px-1.5 font-mono text-xs hover:bg-neutral-100"
+        <Button
+          variant="ghost"
+          size="xs"
+          className="h-full rounded-none border-0 border-r border-divider px-1.5 font-mono text-text"
           aria-label={t`切换时间显示模式`}
           onClick={() => onModeChange(mode === 'timecode' ? 'frames' : 'timecode')}
-        >{mode === 'timecode' ? 'TC' : 'F'}</button>
+        >{mode === 'timecode' ? 'TC' : 'F'}</Button>
       </Tooltip>
-      <input
-        className="h-full min-w-0 flex-1 bg-transparent px-1.5 text-center font-mono text-xs text-text outline-none focus:bg-accent-100"
+      <Input
+        variant="plain"
+        size="xs"
+        mono
+        className="h-full flex-1 px-1.5 text-center text-text outline-none focus:bg-accent-100"
         aria-label={mode === 'timecode' ? t`播放头时间码` : t`播放头帧计数`}
         inputMode="numeric"
         value={draft}
@@ -3500,10 +3528,12 @@ function TimelineTimecodeControl({ seconds, durationSeconds, fps, mode, onModeCh
         }}
       />
       <Tooltip content={t`水平拖动预览；方向键调整 1 帧，Shift 调整 5 帧`} side="top">
-        <button
-          type="button"
+        <Button
+          variant="ghost"
+          size="xs"
+          icon
           role="slider"
-          className="grid h-full w-7 touch-none place-items-center border-l border-divider hover:bg-neutral-100"
+          className="h-full w-7 touch-none rounded-none border-0 border-l border-divider text-text"
           aria-label={t`拖动播放头时间码`}
           aria-valuemin={0}
           aria-valuemax={durationSeconds}
@@ -3536,7 +3566,7 @@ function TimelineTimecodeControl({ seconds, durationSeconds, fps, mode, onModeCh
           }}
         >
           <MoveHorizontal className="size-3" aria-hidden="true" />
-        </button>
+        </Button>
       </Tooltip>
     </span>
   );
@@ -3622,14 +3652,16 @@ function TimelineZoomNavigator({
 
   return (
     <span className={cn('ml-auto flex items-center text-neutral-500', compact ? 'w-52 flex-none gap-1' : 'min-w-56 max-w-[720px] flex-1 gap-1.5')}>
-      <button
-        type="button"
-        className="grid size-[var(--h-ctl-sm)] place-items-center rounded-sm hover:bg-neutral-100"
+      <Button
+        variant="ghost"
+        size="sm"
+        icon
+        className="rounded-sm text-neutral-500"
         aria-label={t`缩小时间轴`}
         onClick={() => onZoom(multiplier / 1.25)}
       >
         <ZoomOut className="size-3.5" strokeWidth={1.5} aria-hidden="true" />
-      </button>
+      </Button>
       <input
         type="range"
         aria-label={t`时间轴缩放`}
@@ -3643,14 +3675,16 @@ function TimelineZoomNavigator({
         data-timeline-pixels-per-frame={pixelsPerFrame}
         onChange={(event) => onZoom(2 ** Number(event.currentTarget.value))}
       />
-      <button
-        type="button"
-        className="grid size-[var(--h-ctl-sm)] place-items-center rounded-sm hover:bg-neutral-100"
+      <Button
+        variant="ghost"
+        size="sm"
+        icon
+        className="rounded-sm text-neutral-500"
         aria-label={t`放大时间轴`}
         onClick={() => onZoom(multiplier * 1.25)}
       >
         <ZoomIn className="size-3.5" strokeWidth={1.5} aria-hidden="true" />
-      </button>
+      </Button>
       <div
         ref={laneRef}
         data-timeline-zoom-navigator="true"
@@ -3710,7 +3744,7 @@ function TimelineZoomNavigator({
           />
         </span>
       </div>
-      <button type="button" className="h-[var(--h-ctl-sm)] rounded-sm border border-divider px-2 text-xs hover:bg-neutral-100" onClick={() => onZoom(1)}><Trans>适应</Trans></button>
+      <Button variant="secondary" size="sm" className="rounded-sm border-divider px-2 text-xs text-neutral-500" onClick={() => onZoom(1)}><Trans>适应</Trans></Button>
     </span>
   );
 }
@@ -5915,15 +5949,16 @@ function TimelineReviewLane({
                     }))}
                   />
                 ) : (
-                  <button
-                    type="button"
+                  <Button
+                    variant="ghost"
+                    size="xs"
                     className={pinClass}
                     aria-label={t`查看修改 ${change.number}`}
                     title={label(change)}
                     onClick={() => onSelectChange(change)}
                   >
                     {change.kind === 'removed' ? '−' : change.kind === 'added' ? '+' : 'Δ'}{change.number}
-                  </button>
+                  </Button>
                 )}
               </div>
             );
@@ -6074,7 +6109,7 @@ function TimelineChangePopover({
       )}
       <div className="mt-1 flex items-center gap-2 border-t border-divider pt-1">
         <span className="text-xs text-ok-text"><Trans>已应用到时间线</Trans></span>
-        <button type="button" className="ml-auto h-6 rounded-sm border border-divider px-2 text-xs hover:bg-neutral-100 disabled:text-neutral-300" disabled={!canRevertReview} onClick={onRevertReview}><Trans>撤销这组修改</Trans></button>
+        <Button variant="secondary" size="xs" className="ml-auto rounded-sm border-divider" disabled={!canRevertReview} onClick={onRevertReview}><Trans>撤销这组修改</Trans></Button>
       </div>
     </aside>
   );
@@ -6132,24 +6167,28 @@ function TimelineTrackAudioControls({ track, timelineTimeSeconds, fps, property,
   return (
     <span className="absolute bottom-1 left-10 right-2 flex h-5 items-center gap-1 font-normal text-neutral-500">
       <Tooltip content={property === 'volume' ? t`显示 Pan 轨道自动化` : t`显示 Volume 轨道自动化`} side="top">
-        <button
-          type="button"
-          className="grid size-5 place-items-center rounded-sm border border-divider font-mono text-xs hover:bg-neutral-100"
+        <Button
+          variant="secondary"
+          size="xs"
+          icon
+          className="size-5 rounded-sm border-divider font-mono text-xs text-neutral-500"
           aria-label={t`切换轨道自动化属性，当前 ${property === 'volume' ? 'Volume' : 'Pan'}`}
           onClick={() => onPropertyChange(property === 'volume' ? 'pan' : 'volume')}
-        >{property === 'volume' ? 'V' : 'P'}</button>
+        >{property === 'volume' ? 'V' : 'P'}</Button>
       </Tooltip>
       <Tooltip content={property === 'volume' ? t`降低轨道音量` : t`向左调整声像`} side="top" wrap wrapFocusable={readOnly}>
-        <button type="button" className="grid size-5 place-items-center rounded-sm hover:bg-neutral-100 disabled:pointer-events-none disabled:text-neutral-300" disabled={readOnly} onClick={() => adjust(-1)}>−</button>
+        <Button variant="ghost" size="xs" icon className="size-5 rounded-sm text-neutral-500 disabled:pointer-events-none" disabled={readOnly} onClick={() => adjust(-1)}>−</Button>
       </Tooltip>
       <span className="w-9 whitespace-nowrap text-center font-mono text-xs text-text" aria-label={t`当前轨道自动化值 ${label}`}>{property === 'volume' ? linearGainToDb(value).toFixed(1) : label}</span>
       <Tooltip content={property === 'volume' ? t`提高轨道音量` : t`向右调整声像`} side="top" wrap wrapFocusable={readOnly}>
-        <button type="button" className="grid size-5 place-items-center rounded-sm hover:bg-neutral-100 disabled:pointer-events-none disabled:text-neutral-300" disabled={readOnly} onClick={() => adjust(1)}>+</button>
+        <Button variant="ghost" size="xs" icon className="size-5 rounded-sm text-neutral-500 disabled:pointer-events-none" disabled={readOnly} onClick={() => adjust(1)}>+</Button>
       </Tooltip>
       <Tooltip content={current === null ? t`在播放头添加轨道关键帧` : t`删除播放头的轨道关键帧`} side="top" wrap wrapFocusable={readOnly}>
-        <button
-          type="button"
-          className={cn('grid size-5 place-items-center rounded-sm hover:bg-neutral-100 disabled:pointer-events-none disabled:text-neutral-300', current !== null && 'text-accent-700')}
+        <Button
+          variant="ghost"
+          size="xs"
+          icon
+          className={cn('size-5 rounded-sm text-neutral-500 disabled:pointer-events-none', current !== null && 'text-accent-700')}
           aria-label={current === null ? t`添加轨道关键帧` : t`删除轨道关键帧`}
           disabled={readOnly}
           onClick={() => onReplaceTrack(current === null
@@ -6157,7 +6196,7 @@ function TimelineTrackAudioControls({ track, timelineTimeSeconds, fps, property,
             : removeTrackAudioKeyframe(track, property, timelineTimeSeconds, fps))}
         >
           <Diamond className="size-3" fill={current === null ? 'none' : 'currentColor'} aria-hidden="true" />
-        </button>
+        </Button>
       </Tooltip>
     </span>
   );
@@ -6304,24 +6343,27 @@ function TimelineTrackHead({ icon, targetLabel = '', label, controls, track, rea
       controls === 'audio' && !collapsed && showAutomationControls ? 'items-start pb-7 pt-1' : 'items-center py-1',
     )}>
       {track === undefined ? null : (
-        <button
-          type="button"
-          className="grid size-5 flex-none place-items-center rounded-sm text-neutral-500 hover:bg-neutral-100"
+        <Button
+          variant="ghost"
+          size="xs"
+          icon
+          className="size-5 rounded-sm text-neutral-500"
           aria-label={collapsed ? t`展开轨道 ${label}` : t`折叠轨道 ${label}`}
           aria-expanded={!collapsed}
           onClick={onToggleCollapse}
         >
           {collapsed ? <ChevronRight className="size-3" aria-hidden="true" /> : <ChevronDown className="size-3" aria-hidden="true" />}
-        </button>
+        </Button>
       )}
       {controls === 'none' ? (
         <span className="flex-none text-neutral-600">{icon}</span>
       ) : (
-        <button
-          type="button"
+        <Button
+          variant={targeted ? 'primary' : 'secondary'}
+          size="sm"
           className={cn(
-            'grid h-[var(--h-ctl-sm)] w-7 flex-none place-items-center rounded-sm border font-mono text-xs font-semibold disabled:text-neutral-300',
-            targeted ? 'border-accent-600 bg-accent-600 text-bg' : 'border-divider bg-bg text-neutral-500 hover:bg-neutral-100',
+            'w-7 flex-none rounded-sm px-0 font-mono text-xs font-semibold',
+            targeted ? 'border-accent-600 bg-accent-600 text-bg hover:not-disabled:bg-accent-600' : 'border-divider bg-bg text-neutral-500',
           )}
           aria-label={t`设为目标轨道 ${label}`}
           aria-pressed={targeted}
@@ -6338,14 +6380,14 @@ function TimelineTrackHead({ icon, targetLabel = '', label, controls, track, rea
           )}
         >
           {targetLabel}
-        </button>
+        </Button>
       )}
       {nameDraft !== null ? (
         <Input
           autoFocus
-          size="sm"
+          size="xs"
           ground="bg"
-          className="h-6 min-w-0 flex-1 border-accent-400 px-1 text-xs"
+          className="min-w-0 flex-1 border-accent-400 px-1"
           aria-label={t`轨道名称`}
           value={nameDraft}
           onChange={(event) => setNameDraft(event.currentTarget.value)}
@@ -6360,9 +6402,10 @@ function TimelineTrackHead({ icon, targetLabel = '', label, controls, track, rea
         />
       ) : renamable && track !== undefined ? (
         <Tooltip content={readOnly || track.locked ? t`轨道当前只读` : t`双击、Enter 或 F2 重命名轨道`} side="top" wrap wrapFocusable={readOnly || track.locked} wrapClassName="min-w-0 flex-1">
-          <button
-            type="button"
-            className="w-full min-w-0 truncate text-left outline-none focus-visible:ring-1 focus-visible:ring-accent-500 disabled:pointer-events-none"
+          <Button
+            variant="ghost"
+            size="xs"
+            className="block h-auto w-full min-w-0 truncate rounded-none border-0 px-0 text-left font-sans font-medium text-text outline-none hover:not-disabled:bg-transparent active:not-disabled:bg-transparent focus-visible:ring-1 focus-visible:ring-accent-500 disabled:pointer-events-none disabled:opacity-100"
             aria-label={t`重命名轨道 ${track.name}`}
             disabled={readOnly || track.locked}
             onDoubleClick={() => setNameDraft(track.name)}
@@ -6371,7 +6414,7 @@ function TimelineTrackHead({ icon, targetLabel = '', label, controls, track, rea
               event.preventDefault();
               setNameDraft(track.name);
             }}
-          >{label}</button>
+          >{label}</Button>
         </Tooltip>
       ) : <span className="min-w-0 flex-1 truncate">{label}</span>}
       {track === undefined ? null : (
@@ -6381,25 +6424,26 @@ function TimelineTrackHead({ icon, targetLabel = '', label, controls, track, rea
               content={t`同步锁定：Story 插入、波纹删除、提取和波纹裁切时一起移动；Shift 点击切换同类轨道`}
               side="top"
             >
-              <button
-                type="button"
-                className={cn(
-                  'grid size-5 place-items-center rounded-sm hover:bg-neutral-100',
-                  syncLocked && 'text-accent-700',
-                )}
+              <Button
+                variant="ghost"
+                size="xs"
+                icon
+                className={cn('size-5 rounded-sm text-neutral-500', syncLocked && 'text-accent-700')}
                 aria-label={t`切换同步锁定 ${label}`}
                 aria-pressed={syncLocked}
                 onClick={(event) => onToggleSyncLock?.(track.id, track.kind, event.shiftKey)}
               >
                 <Link2 className="size-3" aria-hidden="true" />
-              </button>
+              </Button>
             </Tooltip>
           )}
           {controls === 'none' ? null : (
-            <button
-              type="button"
+            <Button
+              variant="ghost"
+              size="xs"
+              icon
               className={cn(
-                'grid size-5 place-items-center rounded-sm hover:bg-neutral-100',
+                'size-5 rounded-sm text-neutral-500',
                 (controls === 'audio' ? track.muted : track.hidden) && 'text-fail-text',
               )}
               aria-label={controls === 'audio' ? t`切换轨道静音` : t`切换视频轨道显示`}
@@ -6410,30 +6454,34 @@ function TimelineTrackHead({ icon, targetLabel = '', label, controls, track, rea
                 : { ...track, hidden: !track.hidden })}
             >
               {controls === 'audio' ? <Volume2 className="size-3" aria-hidden="true" /> : <Eye className="size-3" aria-hidden="true" />}
-            </button>
+            </Button>
           )}
           {controls !== 'audio' ? null : (
             <Tooltip content={track.solo ? t`关闭 Solo` : t`Solo：只监听所有已 Solo 的音频轨`} side="top" wrap wrapFocusable={readOnly}>
-              <button
-                type="button"
-                className={cn('grid size-5 place-items-center rounded-sm font-mono text-xs hover:bg-neutral-100 disabled:pointer-events-none disabled:text-neutral-300', track.solo && 'bg-accent-100 text-accent-700')}
+              <Button
+                variant="ghost"
+                size="xs"
+                icon
+                className={cn('size-5 rounded-sm font-mono text-xs text-neutral-500 disabled:pointer-events-none', track.solo && 'bg-accent-100 text-accent-700 hover:not-disabled:bg-accent-100')}
                 aria-label={t`切换 Solo ${track.name}`}
                 aria-pressed={track.solo}
                 disabled={readOnly}
                 onClick={() => onReplaceTrack?.({ ...track, solo: !track.solo })}
-              >S</button>
+              >S</Button>
             </Tooltip>
           )}
-          <button
-            type="button"
-            className={cn('grid size-5 place-items-center rounded-sm hover:bg-neutral-100 disabled:text-neutral-300', track.locked && 'text-accent-700')}
+          <Button
+            variant="ghost"
+            size="xs"
+            icon
+            className={cn('size-5 rounded-sm text-neutral-500', track.locked && 'text-accent-700')}
             aria-label={t`切换轨道锁定`}
             aria-pressed={track.locked}
             disabled={readOnly}
             onClick={() => onReplaceTrack?.({ ...track, locked: !track.locked })}
           >
             <LockKeyhole className="size-3" aria-hidden="true" />
-          </button>
+          </Button>
           {removable ? (
             <OverflowMenu
               label={t`轨道操作 ${track.name}`}
@@ -6783,7 +6831,7 @@ function ClipContextMenuPortal({ x, y, label, children }: {
       ref={menuRef}
       role="menu"
       aria-label={label}
-      className="fixed z-[55] flex max-h-[calc(100vh-1rem)] min-w-44 flex-col overflow-y-auto rounded-md border border-divider bg-bg py-1 shadow-[var(--shadow-md)]"
+      className={cn(menuSurfaceVariants(), 'fixed z-[55] max-h-[calc(100vh-1rem)] min-w-44 overflow-y-auto')}
       style={{ left: initial.left, top: initial.top }}
       onPointerDown={(event) => event.stopPropagation()}
     >

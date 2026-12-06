@@ -206,7 +206,7 @@ msgid "{0} 入点预览"
 msgstr "{0} In Point Preview"
 
 #. placeholder {0}: mapDisplayName(mapName) ?? demoId
-#: src/pages/analysis/match/views/ReplayView.tsx:422
+#: src/pages/analysis/match/views/ReplayView.tsx:423
 msgid "{0} 全场回放"
 msgstr "{0} full-match replay"
 
@@ -330,7 +330,7 @@ msgstr "{0}s"
 
 #. placeholder {0}: mapDisplayName(mapName) ?? demoId
 #. placeholder {1}: context.round
-#: src/pages/analysis/match/views/ReplayView.tsx:423
+#: src/pages/analysis/match/views/ReplayView.tsx:424
 msgid "{0} 第 {1} 回合"
 msgstr "{0} round {1}"
 
@@ -623,7 +623,7 @@ msgstr "＋ Add player"
 msgid "2D 回放"
 msgstr "2D replay"
 
-#: src/pages/analysis/match/views/ReplayView.tsx:429
+#: src/pages/analysis/match/views/ReplayView.tsx:430
 msgid "2D 地图"
 msgstr "2D map"
 
@@ -631,28 +631,32 @@ msgstr "2D map"
 msgid "32 位十六进制密钥"
 msgstr "32-character hexadecimal key"
 
-#: src/domain/scene3d/Scene3DView.tsx:243
+#: src/domain/scene3d/Scene3DView.tsx:260
 msgid "3D 回放"
 msgstr "3D replay"
 
-#: src/domain/scene3d/Scene3DView.tsx:260
+#: src/domain/scene3d/Scene3DView.tsx:278
 msgid "3D 地图：拖动旋转，右键平移，滚轮缩放；方向键可平移。"
 msgstr "3D map: drag to orbit, right-drag to pan, and scroll to zoom. Arrow keys pan."
 
-#: src/domain/scene3d/Scene3DView.tsx:190
+#: src/domain/scene3d/Scene3DView.tsx:200
 msgid "3D 渲染已中断，请重新加载视图。"
 msgstr "3D rendering was interrupted. Reload the view."
 
-#: src/pages/analysis/match/views/ReplayView.tsx:429
+#: src/domain/scene3d/Scene3DQualityPopover.tsx:59
+msgid "3D 画质"
+msgstr "3D quality"
+
+#: src/pages/analysis/match/views/ReplayView.tsx:430
 msgid "3D 视图"
 msgstr "3D view"
 
-#: src/pages/analysis/match/views/ReplayView.tsx:583
+#: src/pages/analysis/match/views/ReplayView.tsx:584
 msgid "3D 视图加载完成后可复位视角"
 msgstr "Reset camera is available once the 3D view finishes loading"
 
-#: src/domain/scene3d/Scene3DView.tsx:246
-#: src/pages/analysis/match/views/ReplayView.tsx:559
+#: src/domain/scene3d/Scene3DView.tsx:263
+#: src/pages/analysis/match/views/ReplayView.tsx:560
 msgid "3D 视角"
 msgstr "3D camera"
 
@@ -792,7 +796,7 @@ msgstr "API key"
 msgid "API 密钥和私密请求头由上方的连接配置保管。"
 msgstr "API keys and private request headers are stored in the connection settings above."
 
-#: src/pages/analysis/match/views/ReplayView.tsx:514
+#: src/pages/analysis/match/views/ReplayView.tsx:515
 msgid "C4 位置"
 msgstr "C4 position"
 
@@ -872,6 +876,14 @@ msgstr "Demo library · table view"
 #: src/domain/editing/ProjectMediaWorkspace.tsx:474
 msgid "Demo 选材"
 msgstr "Demo source"
+
+#: src/domain/scene3d/Scene3DQualityPopover.tsx:115
+msgid "FSR 1 空间"
+msgstr "FSR 1 spatial"
+
+#: src/domain/scene3d/Scene3DQualityPopover.tsx:114
+msgid "FSR 3 时域"
+msgstr "FSR 3 temporal"
 
 #: src/pages/shared/settings/AppSection.tsx:172
 msgid "HTTPS 更新清单地址，留空时不检查更新。"
@@ -1247,7 +1259,7 @@ msgstr "A symlinked root folder is not accepted"
 msgid "不支持的二进制回放格式"
 msgstr "Unsupported binary replay format"
 
-#: src/pages/analysis/match/views/ReplayView.tsx:454
+#: src/pages/analysis/match/views/ReplayView.tsx:455
 msgid "不聚焦选手"
 msgstr "No focused player"
 
@@ -1275,6 +1287,11 @@ msgstr "How each team won its rounds"
 #: src/pages/analysis/match/views/EquipmentChart.tsx:27
 msgid "两队逐回合装备价值"
 msgstr "Team equipment value by round"
+
+#: src/domain/scene3d/Scene3DQualityPopover.tsx:188
+#: src/domain/scene3d/Scene3DQualityPopover.tsx:207
+msgid "中"
+msgstr "Medium"
 
 #. placeholder {0}: cameraStyleLabel(inspection.effectiveStyle)
 #: src/domain/editing/ClipCameraInspection.tsx:60
@@ -1316,7 +1333,7 @@ msgid "事件 {0} {1}"
 msgstr "Event {0} {1}"
 
 #. placeholder {0}: rows.length
-#: src/pages/analysis/match/views/ReplayView.tsx:973
+#: src/pages/analysis/match/views/ReplayView.tsx:975
 msgid "事件 {0} 条"
 msgstr "{0} events"
 
@@ -1367,6 +1384,10 @@ msgstr "Brightness"
 #: src/pages/analysis/match/views/RoundsView.tsx:287
 msgid "人数"
 msgstr "Alive"
+
+#: src/domain/scene3d/Scene3DQualityPopover.tsx:169
+msgid "仅太阳"
+msgstr "Sun only"
 
 #: src/pages/editing/editor/ProjectWorkspacePage.tsx:2086
 #: src/pages/editing/editor/ProjectWorkspacePage.tsx:2093
@@ -1906,8 +1927,8 @@ msgstr "Metadata was not exported"
 msgid "先写下要调整什么"
 msgstr "Write down what to adjust first"
 
-#: src/pages/analysis/match/views/ReplayView.tsx:414
-#: src/pages/analysis/match/views/ReplayView.tsx:960
+#: src/pages/analysis/match/views/ReplayView.tsx:415
+#: src/pages/analysis/match/views/ReplayView.tsx:962
 msgid "先在回放中设置不同的入点和出点"
 msgstr "Set different In and Out points in the replay first"
 
@@ -1931,12 +1952,12 @@ msgstr "Select the clips to delete first"
 msgid "先选择一个回合、选手或片段"
 msgstr "Select a round, player, or clip first"
 
-#: src/pages/analysis/match/views/ReplayView.tsx:547
+#: src/pages/analysis/match/views/ReplayView.tsx:548
 msgid "先选择一名选手才能跟随"
 msgstr "Select a player to follow first"
 
-#: src/pages/analysis/match/views/ReplayView.tsx:412
-#: src/pages/analysis/match/views/ReplayView.tsx:959
+#: src/pages/analysis/match/views/ReplayView.tsx:413
+#: src/pages/analysis/match/views/ReplayView.tsx:961
 msgid "先选择这个镜头跟随的选手"
 msgstr "Select the player this shot should follow first"
 
@@ -1985,8 +2006,9 @@ msgstr "Full buy"
 msgid "全选本页"
 msgstr "Select all on this page"
 
+#: src/domain/scene3d/Scene3DQualityPopover.tsx:170
 #: src/pages/analysis/match/views/HighlightsView.tsx:227
-#: src/pages/analysis/match/views/ReplayView.tsx:534
+#: src/pages/analysis/match/views/ReplayView.tsx:535
 #: src/pages/analysis/players/PlayerHeatmapPanel.tsx:28
 #: src/pages/editing/delivery/OutputsView.tsx:31
 #: src/pages/shared/library/LibraryFilters.tsx:159
@@ -2116,6 +2138,10 @@ msgstr "Critical moment · Round {0}"
 
 #: src/app/command/CommandPalette.tsx:280
 #: src/design/layout/Inspector.tsx:232
+#: src/domain/scene3d/Scene3DQualityPopover.tsx:113
+#: src/domain/scene3d/Scene3DQualityPopover.tsx:150
+#: src/domain/scene3d/Scene3DQualityPopover.tsx:187
+#: src/domain/scene3d/Scene3DQualityPopover.tsx:206
 msgid "关闭"
 msgstr "Close"
 
@@ -2310,7 +2336,7 @@ msgstr "Kill and death positions"
 msgid "击杀与目标事件 {0} 条 · 本回合共 {1} 条事件"
 msgstr "{0} kill and objective events · {1} events in this round"
 
-#: src/pages/analysis/match/views/ReplayView.tsx:500
+#: src/pages/analysis/match/views/ReplayView.tsx:501
 msgid "击杀事件"
 msgstr "Kill events"
 
@@ -2792,7 +2818,7 @@ msgstr "Placement"
 #: src/pages/analysis/match/views/HighlightsView.tsx:333
 #: src/pages/analysis/match/views/OverviewView.tsx:252
 #: src/pages/analysis/match/views/PlayersView.tsx:416
-#: src/pages/analysis/match/views/ReplayView.tsx:934
+#: src/pages/analysis/match/views/ReplayView.tsx:936
 msgid "加入作品"
 msgstr "Add to project"
 
@@ -2808,8 +2834,8 @@ msgstr "Resulting duration"
 msgid "加入后是未录制片段；录制完成后才能导出。"
 msgstr "Added clips start unrecorded; export becomes available once they are recorded."
 
-#: src/pages/analysis/match/views/ReplayView.tsx:898
-#: src/pages/analysis/match/views/ReplayView.tsx:947
+#: src/pages/analysis/match/views/ReplayView.tsx:900
+#: src/pages/analysis/match/views/ReplayView.tsx:949
 msgid "加入当前高光"
 msgstr "Add current highlight"
 
@@ -2839,6 +2865,10 @@ msgstr "Load Background Tasks"
 msgctxt "palette-group"
 msgid "动作"
 msgstr "Actions"
+
+#: src/domain/scene3d/Scene3DQualityPopover.tsx:157
+msgid "动态阴影"
+msgstr "Dynamic shadows"
 
 #: src/pages/analysis/match/views/PlayersView.tsx:188
 #: src/pages/analysis/match/views/PlayersView.tsx:189
@@ -3345,6 +3375,10 @@ msgstr "Commands"
 msgid "命令面板"
 msgstr "Command palette"
 
+#: src/domain/scene3d/Scene3DQualityPopover.tsx:132
+msgid "品质 (67%)"
+msgstr "Quality (67%)"
+
 #: src/pages/shared/tasks/TaskDetailPage.tsx:33
 #: src/pages/shared/tasks/TaskDetailPage.tsx:35
 #: src/pages/shared/tasks/TaskDetailPage.tsx:47
@@ -3454,7 +3488,7 @@ msgstr "Replay & heatmap"
 msgid "回放中"
 msgstr "Playing back"
 
-#: src/pages/analysis/match/views/ReplayView.tsx:463
+#: src/pages/analysis/match/views/ReplayView.tsx:464
 msgid "回放图层"
 msgstr "Replay layers"
 
@@ -3466,15 +3500,15 @@ msgstr "This replay has expired and cannot be downloaded"
 msgid "回放数据无效或超出限制，请重新生成。"
 msgstr "Replay data is invalid or exceeds the limits. Please regenerate it."
 
-#: src/pages/analysis/match/views/ReplayView.tsx:428
+#: src/pages/analysis/match/views/ReplayView.tsx:429
 msgid "回放视图"
 msgstr "Replay view"
 
-#: src/pages/analysis/match/views/ReplayView.tsx:434
+#: src/pages/analysis/match/views/ReplayView.tsx:435
 msgid "回放范围"
 msgstr "Replay range"
 
-#: src/pages/analysis/match/views/ReplayView.tsx:787
+#: src/pages/analysis/match/views/ReplayView.tsx:789
 msgid "回放进度"
 msgstr "Replay progress"
 
@@ -3487,8 +3521,8 @@ msgstr "Fixed"
 msgid "固定机位"
 msgstr "Locked camera"
 
-#: src/pages/analysis/match/views/ReplayView.tsx:470
-#: src/pages/analysis/match/views/ReplayView.tsx:477
+#: src/pages/analysis/match/views/ReplayView.tsx:471
+#: src/pages/analysis/match/views/ReplayView.tsx:478
 msgid "图层"
 msgstr "Layers"
 
@@ -3624,11 +3658,11 @@ msgstr "Map"
 msgid "地图与最近比赛"
 msgstr "Maps and recent matches"
 
-#: src/domain/scene3d/Scene3DView.tsx:118
+#: src/domain/scene3d/Scene3DView.tsx:121
 msgid "地图光照资源不可用，无法预演此片段。"
 msgstr "Map lighting assets are unavailable, so this clip cannot be previewed."
 
-#: src/pages/analysis/match/views/ReplayView.tsx:610
+#: src/pages/analysis/match/views/ReplayView.tsx:612
 msgid "地图底图不可用，当前仅显示选手之间的相对位置。"
 msgstr "Map image unavailable. Showing relative player positions."
 
@@ -3640,8 +3674,8 @@ msgstr "The map file is invalid. Generate it again."
 msgid "地图暂不可用"
 msgstr "Map unavailable"
 
-#: src/domain/scene3d/Scene3DView.tsx:284
-#: src/domain/scene3d/Scene3DView.tsx:304
+#: src/domain/scene3d/Scene3DView.tsx:302
+#: src/domain/scene3d/Scene3DView.tsx:322
 msgid "地图暂不可用，当前仅显示选手与镜头。"
 msgstr "Map unavailable. Showing players and cameras only."
 
@@ -3653,11 +3687,11 @@ msgstr "Could not load map statistics: {mapsError}"
 msgid "地图缓存"
 msgstr "Map cache"
 
-#: src/domain/scene3d/Scene3DView.tsx:117
+#: src/domain/scene3d/Scene3DView.tsx:120
 msgid "地图资源不可用，无法预演此片段。"
 msgstr "Map assets are unavailable, so this clip cannot be previewed."
 
-#: src/pages/analysis/match/views/ReplayView.tsx:1085
+#: src/pages/analysis/match/views/ReplayView.tsx:1087
 msgid "地面"
 msgstr "Ground"
 
@@ -3698,8 +3732,8 @@ msgstr "Note"
 msgid "备注没有保存。重试会保存到原来的比赛。"
 msgstr "The note was not saved. Retrying will save it to the original match."
 
-#: src/domain/scene3d/Scene3DView.tsx:254
-#: src/pages/analysis/match/views/ReplayView.tsx:586
+#: src/domain/scene3d/Scene3DView.tsx:271
+#: src/pages/analysis/match/views/ReplayView.tsx:587
 msgid "复位视角"
 msgstr "Reset view"
 
@@ -3755,6 +3789,10 @@ msgstr "Multicam view"
 #: src/domain/match/matchEnums.ts:222
 msgid "多杀"
 msgstr "Multi-kill"
+
+#: src/domain/scene3d/Scene3DQualityPopover.tsx:140
+msgid "多重采样抗锯齿"
+msgstr "MSAA"
 
 #: src/design/feedback/StageBar.tsx:73
 #: src/domain/task/TaskActivityList.tsx:15
@@ -4682,6 +4720,14 @@ msgstr "Evidence with coordinates"
 msgid "平台"
 msgstr "Platform"
 
+#: src/domain/scene3d/Scene3DQualityPopover.tsx:87
+msgid "平衡"
+msgstr "Balanced"
+
+#: src/domain/scene3d/Scene3DQualityPopover.tsx:133
+msgid "平衡 (59%)"
+msgstr "Balanced (59%)"
+
 #: src/pages/editing/editor/ProjectWorkspacePage.tsx:2307
 msgid "序列"
 msgstr "Sequence"
@@ -4823,7 +4869,7 @@ msgstr "The current replay cache field is invalid"
 msgid "当前对话"
 msgstr "Current conversation"
 
-#: src/pages/analysis/match/views/ReplayView.tsx:572
+#: src/pages/analysis/match/views/ReplayView.tsx:573
 msgid "当前帧中未找到所选选手，无法开启屋顶剖切"
 msgstr "Selected player not found in this frame; cannot hide roofs"
 
@@ -4831,7 +4877,7 @@ msgstr "Selected player not found in this frame; cannot hide roofs"
 msgid "当前帧已定格；取消定格后可重新编辑入出点与速度。"
 msgstr "Current frame is frozen; remove freeze frame to edit In/Out points and speed again."
 
-#: src/domain/scene3d/Scene3DView.tsx:272
+#: src/domain/scene3d/Scene3DView.tsx:290
 msgid "当前时刻缺少选手位置，无法预演第一人称画面。"
 msgstr "Player position is unavailable at this time, so the first-person view cannot be previewed."
 
@@ -4856,7 +4902,7 @@ msgstr "No edit to undo"
 msgid "当前没有可清空的对话"
 msgstr "No conversations to clear"
 
-#: src/pages/analysis/match/views/ReplayView.tsx:406
+#: src/pages/analysis/match/views/ReplayView.tsx:407
 msgid "当前没有可用的回放帧"
 msgstr "No replay frames available"
 
@@ -4877,11 +4923,11 @@ msgid "当前策略为全部保留。"
 msgstr "Retention is set to keep all."
 
 #. placeholder {0}: context.round
-#: src/pages/analysis/match/views/ReplayView.tsx:741
+#: src/pages/analysis/match/views/ReplayView.tsx:743
 msgid "当前统计：第 {0} 回合的位置事件。"
 msgstr "Current count: the position events of round {0}."
 
-#: src/pages/analysis/match/views/ReplayView.tsx:739
+#: src/pages/analysis/match/views/ReplayView.tsx:741
 msgid "当前统计：这场比赛的全部位置事件。"
 msgstr "Current count: every position event of this match."
 
@@ -5083,6 +5129,14 @@ msgstr "Ignore timeline In point"
 msgid "忽略时间线出点"
 msgstr "Ignore timeline Out point"
 
+#: src/domain/scene3d/Scene3DQualityPopover.tsx:88
+msgid "性能"
+msgstr "Performance"
+
+#: src/domain/scene3d/Scene3DQualityPopover.tsx:134
+msgid "性能 (50%)"
+msgstr "Performance (50%)"
+
 #: src/domain/media/Transport.tsx:232
 msgid "总时长"
 msgstr "Total duration"
@@ -5137,6 +5191,7 @@ msgstr "Failed to restore settings. Try again."
 msgid "恢复面板"
 msgstr "Restore panel"
 
+#: src/domain/scene3d/Scene3DQualityPopover.tsx:67
 #: src/pages/shared/library/ColumnConfigDialog.tsx:100
 msgid "恢复默认"
 msgstr "Reset to default"
@@ -5433,7 +5488,7 @@ msgstr "Move the data directory here?"
 msgid "把每个片段前面留 1 秒缓冲"
 msgstr "Leave a 1-second buffer before every clip"
 
-#: src/pages/analysis/match/views/ReplayView.tsx:956
+#: src/pages/analysis/match/views/ReplayView.tsx:958
 #: src/pages/analysis/match/views/RoundsView.tsx:752
 msgid "把这个回合加入作品"
 msgstr "Add this round to a project"
@@ -5457,7 +5512,7 @@ msgstr "Add {highlights} highlights from this player to project"
 msgid "把这条高光加入作品"
 msgstr "Add this highlight to a project"
 
-#: src/pages/analysis/match/views/ReplayView.tsx:888
+#: src/pages/analysis/match/views/ReplayView.tsx:890
 msgid "把选段加入作品"
 msgstr "Add selection to project"
 
@@ -5469,7 +5524,7 @@ msgstr "Thrown"
 
 #: src/domain/map/ReplayCanvas.tsx:290
 #: src/domain/map/ReplayCanvas.tsx:477
-#: src/pages/analysis/match/views/ReplayView.tsx:511
+#: src/pages/analysis/match/views/ReplayView.tsx:512
 msgid "投掷物与范围示意"
 msgstr "Grenades and approximate effect areas"
 
@@ -5892,11 +5947,11 @@ msgstr "Data directory updated"
 msgid "数据目录未能更新，请重试。"
 msgstr "Could not update data directory. Try again."
 
-#: src/pages/analysis/match/views/ReplayView.tsx:441
+#: src/pages/analysis/match/views/ReplayView.tsx:442
 msgid "整场"
 msgstr "Full match"
 
-#: src/pages/analysis/match/views/ReplayView.tsx:968
+#: src/pages/analysis/match/views/ReplayView.tsx:970
 msgid "整场 · 事件"
 msgstr "Whole match · events"
 
@@ -6105,7 +6160,7 @@ msgstr "Could not load the heatmap: {0}"
 msgid "无法加载选手目录：{error}"
 msgstr "Could not load the player directory: {error}"
 
-#: src/domain/scene3d/Scene3DView.tsx:210
+#: src/domain/scene3d/Scene3DView.tsx:227
 msgid "无法启动 3D 渲染。请检查显卡驱动或重新加载视图。"
 msgstr "Unable to start 3D rendering. Check your graphics driver or reload the view."
 
@@ -6726,8 +6781,8 @@ msgstr "{0} not downloaded on this page"
 msgid "本页没有可选项目"
 msgstr "No selectable items on this page"
 
-#: src/domain/scene3d/Scene3DView.tsx:249
-#: src/domain/scene3d/Scene3DView.tsx:260
+#: src/domain/scene3d/Scene3DView.tsx:266
+#: src/domain/scene3d/Scene3DView.tsx:278
 msgid "机位视角"
 msgstr "Planned camera"
 
@@ -6811,8 +6866,8 @@ msgid "查看分析进度"
 msgstr "View analysis progress"
 
 #: src/domain/editing/ClipCameraInspection.tsx:50
-#: src/domain/scene3d/Scene3DView.tsx:231
-#: src/domain/scene3d/Scene3DView.tsx:308
+#: src/domain/scene3d/Scene3DView.tsx:248
+#: src/domain/scene3d/Scene3DView.tsx:326
 msgid "查看原因"
 msgstr "Show reason"
 
@@ -6997,8 +7052,8 @@ msgstr "Check shot ranges"
 msgid "检测器没有在这一场里给他标出高光。"
 msgstr "The detector marked no highlight for this player in this match."
 
-#: src/pages/analysis/match/views/ReplayView.tsx:525
-#: src/pages/analysis/match/views/ReplayView.tsx:530
+#: src/pages/analysis/match/views/ReplayView.tsx:526
+#: src/pages/analysis/match/views/ReplayView.tsx:531
 msgid "楼层"
 msgstr "Floor"
 
@@ -7160,12 +7215,12 @@ msgid "正在加载作品…"
 msgstr "Loading projects…"
 
 #: src/pages/analysis/match/views/HighlightPreview.tsx:152
-#: src/pages/analysis/match/views/ReplayView.tsx:405
+#: src/pages/analysis/match/views/ReplayView.tsx:406
 msgid "正在加载回放数据"
 msgstr "Loading replay data"
 
-#: src/domain/scene3d/Scene3DView.tsx:238
-#: src/domain/scene3d/Scene3DView.tsx:300
+#: src/domain/scene3d/Scene3DView.tsx:255
+#: src/domain/scene3d/Scene3DView.tsx:318
 msgid "正在加载地图…"
 msgstr "Loading map…"
 
@@ -7173,15 +7228,15 @@ msgstr "Loading map…"
 msgid "正在加载成品文件…"
 msgstr "Loading output files…"
 
-#: src/domain/scene3d/Scene3DView.tsx:241
+#: src/domain/scene3d/Scene3DView.tsx:258
 msgid "正在加载第一人称模型…"
 msgstr "Loading first-person models…"
 
-#: src/domain/scene3d/Scene3DView.tsx:224
+#: src/domain/scene3d/Scene3DView.tsx:241
 msgid "正在加载选手模型…"
 msgstr "Loading player models…"
 
-#: src/domain/scene3d/Scene3DView.tsx:240
+#: src/domain/scene3d/Scene3DView.tsx:257
 msgid "正在加载道具特效…"
 msgstr "Loading utility effects…"
 
@@ -7207,7 +7262,7 @@ msgstr "This task is being cancelled"
 msgid "正在同步…"
 msgstr "Syncing…"
 
-#: src/domain/scene3d/Scene3DView.tsx:237
+#: src/domain/scene3d/Scene3DView.tsx:254
 msgid "正在启动 3D 视图…"
 msgstr "Starting the 3D view…"
 
@@ -7535,7 +7590,7 @@ msgstr "This device cannot save the layout right now. You can keep using the cur
 msgid "武器"
 msgstr "Weapon"
 
-#: src/domain/scene3d/Scene3DView.tsx:225
+#: src/domain/scene3d/Scene3DView.tsx:242
 msgid "武器外观加载失败，正在显示原版武器。"
 msgstr "Weapon skins failed to load. Showing default weapons."
 
@@ -7813,7 +7868,7 @@ msgstr "No matchup data available"
 msgid "没有可用的未锁定目标轨道"
 msgstr "No unlocked target track available"
 
-#: src/domain/scene3d/Scene3DView.tsx:296
+#: src/domain/scene3d/Scene3DView.tsx:314
 msgid "没有可用的选手位置数据。"
 msgstr "No player position data is available."
 
@@ -8235,7 +8290,7 @@ msgstr "Clear key"
 msgid "清除源入出点"
 msgstr "Clear Source In/Out"
 
-#: src/pages/analysis/match/views/ReplayView.tsx:869
+#: src/pages/analysis/match/views/ReplayView.tsx:871
 msgid "清除选段"
 msgstr "Clear selection"
 
@@ -8396,8 +8451,8 @@ msgstr "Click “Record missing clips” at the top to capture again."
 msgid "点评语气"
 msgstr "Commentary tone"
 
-#: src/domain/scene3d/Scene3DView.tsx:245
-#: src/pages/analysis/match/views/ReplayView.tsx:555
+#: src/domain/scene3d/Scene3DView.tsx:262
+#: src/pages/analysis/match/views/ReplayView.tsx:556
 msgid "烟雾与火焰根据回放和地图光照重建。雾、光束、部分悬挂电线和植被动画仍与游戏画面有差异。"
 msgstr "Smoke and fire use replay data and map lighting. Fog, light shafts, some hanging wires and foliage animation still differ from the game."
 
@@ -8407,7 +8462,7 @@ msgid "烟雾弹"
 msgstr "Smoke grenade"
 
 #: src/domain/map/ReplayCanvas.tsx:288
-#: src/pages/analysis/match/views/ReplayView.tsx:507
+#: src/pages/analysis/match/views/ReplayView.tsx:508
 msgid "热力叠加"
 msgstr "Heatmap overlay"
 
@@ -8427,7 +8482,7 @@ msgstr "Heatmap overlay: {subject}, {sampleCount} samples, {maxWeight} hits in t
 msgid "热力叠加：没有位置数据"
 msgstr "Heat overlay: no position data"
 
-#: src/pages/analysis/match/views/ReplayView.tsx:733
+#: src/pages/analysis/match/views/ReplayView.tsx:735
 msgid "热力图图例"
 msgstr "Heatmap legend"
 
@@ -8435,7 +8490,7 @@ msgstr "Heatmap legend"
 msgid "热力图基于部分位置数据。"
 msgstr "Heatmap uses a subset of position data."
 
-#: src/pages/analysis/match/views/ReplayView.tsx:600
+#: src/pages/analysis/match/views/ReplayView.tsx:602
 msgid "热力数据没能读出来：{heatError}"
 msgstr "Could not load heatmap data: {heatError}"
 
@@ -8567,6 +8622,10 @@ msgstr "The player model file is invalid. Generate it again."
 msgid "玩家视图"
 msgstr "Players view"
 
+#: src/domain/scene3d/Scene3DQualityPopover.tsx:175
+msgid "环境光遮蔽"
+msgstr "Ambient occlusion"
+
 #: src/pages/shared/onboarding/GuidePage.tsx:109
 msgid "环境检查"
 msgstr "Requirements check"
@@ -8656,6 +8715,18 @@ msgstr "New project from this match"
 #: src/pages/analysis/match/views/ReviewView.tsx:152
 msgid "由 {0} 的 {1} 生成。"
 msgstr "Generated by {1} from {0}."
+
+#: src/domain/scene3d/Scene3DQualityPopover.tsx:53
+msgid "画质"
+msgstr "Quality"
+
+#: src/domain/scene3d/Scene3DQualityPopover.tsx:45
+msgid "画质设置"
+msgstr "Quality settings"
+
+#: src/domain/scene3d/Scene3DQualityPopover.tsx:72
+msgid "画质预设"
+msgstr "Quality preset"
 
 #: src/pages/shared/settings/AppSection.tsx:129
 msgid "界面语言"
@@ -8756,8 +8827,8 @@ msgstr "See the round detail"
 msgid "看对位"
 msgstr "See the matchups"
 
-#: src/pages/analysis/match/views/ReplayView.tsx:672
-#: src/pages/analysis/match/views/ReplayView.tsx:993
+#: src/pages/analysis/match/views/ReplayView.tsx:674
+#: src/pages/analysis/match/views/ReplayView.tsx:995
 msgid "看整场"
 msgstr "See the whole match"
 
@@ -8783,6 +8854,10 @@ msgstr "Not enough disk space"
 #: src/pages/shared/library/LibraryPage.tsx:559
 msgid "视图"
 msgstr "View"
+
+#: src/domain/scene3d/Scene3DQualityPopover.tsx:194
+msgid "视差遮蔽映射"
+msgstr "Parallax occlusion"
 
 #: src/domain/editing/ProjectTimeline.tsx:1364
 #: src/domain/editing/ProjectTimeline.tsx:4024
@@ -8862,7 +8937,7 @@ msgstr "Move multiple panels"
 
 #: src/domain/map/PathLayer.tsx:109
 #: src/domain/map/ReplayCanvas.tsx:282
-#: src/pages/analysis/match/views/ReplayView.tsx:493
+#: src/pages/analysis/match/views/ReplayView.tsx:494
 msgid "移动路线"
 msgstr "Movement paths"
 
@@ -8974,7 +9049,7 @@ msgstr "Competitive · {0}"
 #: src/domain/match/EvidenceRow.tsx:236
 #: src/domain/match/RoundTimeline.tsx:282
 #: src/domain/project/AddToProjectDialog.tsx:109
-#: src/pages/analysis/match/views/ReplayView.tsx:444
+#: src/pages/analysis/match/views/ReplayView.tsx:445
 #: src/pages/analysis/match/views/ReviewView.tsx:415
 #: src/pages/analysis/match/views/RoundsView.tsx:324
 msgid "第 {0} 回合"
@@ -8987,12 +9062,12 @@ msgid "第 {0} 回合 · {1} 条证据"
 msgstr "Round {0} · {1} evidence rows"
 
 #. placeholder {0}: context.round
-#: src/pages/analysis/match/views/ReplayView.tsx:968
+#: src/pages/analysis/match/views/ReplayView.tsx:970
 msgid "第 {0} 回合 · 事件"
 msgstr "Round {0} · events"
 
 #. placeholder {0}: context.round
-#: src/pages/analysis/match/views/ReplayView.tsx:658
+#: src/pages/analysis/match/views/ReplayView.tsx:660
 msgid "第 {0} 回合的位置事件"
 msgstr "the position events of round {0}"
 
@@ -9002,7 +9077,7 @@ msgid "第 {0} 回合的击杀与目标事件"
 msgstr "The kill and objective events of round {0}"
 
 #. placeholder {0}: context.round
-#: src/pages/analysis/match/views/ReplayView.tsx:666
+#: src/pages/analysis/match/views/ReplayView.tsx:668
 msgid "第 {0} 回合落在回放流的范围之外。"
 msgstr "Round {0} falls outside the range of the replay stream."
 
@@ -9023,7 +9098,7 @@ msgstr "2D replay of the round {0} highlight"
 msgid "第 {0} 版"
 msgstr "Version {0}"
 
-#: src/pages/analysis/match/views/ReplayView.tsx:1087
+#: src/pages/analysis/match/views/ReplayView.tsx:1089
 msgid "第 {floor} 层"
 msgstr "Floor {floor}"
 
@@ -9055,17 +9130,17 @@ msgstr "Version {version}"
 msgid "第一人称"
 msgstr "First person"
 
-#: src/domain/scene3d/Scene3DView.tsx:120
+#: src/domain/scene3d/Scene3DView.tsx:123
 msgid "第一人称模型不可用，无法预演此片段。"
 msgstr "First-person models are unavailable, so this clip cannot be previewed."
 
-#: src/domain/scene3d/Scene3DView.tsx:226
+#: src/domain/scene3d/Scene3DView.tsx:243
 msgid "第一人称模型不可用。"
 msgstr "First-person models are unavailable."
 
-#: src/domain/scene3d/Scene3DView.tsx:249
-#: src/domain/scene3d/Scene3DView.tsx:260
-#: src/pages/analysis/match/views/ReplayView.tsx:565
+#: src/domain/scene3d/Scene3DView.tsx:266
+#: src/domain/scene3d/Scene3DView.tsx:278
+#: src/pages/analysis/match/views/ReplayView.tsx:566
 msgid "第一人称视角"
 msgstr "First-person view"
 
@@ -9111,7 +9186,7 @@ msgstr "Paste transition at selected edit points"
 msgid "系统"
 msgstr "System"
 
-#: src/domain/scene3d/Scene3DView.tsx:316
+#: src/domain/scene3d/Scene3DView.tsx:334
 msgid "红色路径标出了需要检查的镜头位置。"
 msgstr "Red sections mark camera positions that need review."
 
@@ -9354,12 +9429,16 @@ msgstr "Detected automatically"
 msgid "自动洞察"
 msgstr "Automatic insights"
 
+#: src/domain/scene3d/Scene3DQualityPopover.tsx:89
+msgid "自定义"
+msgstr "Custom"
+
 #: src/pages/shared/settings/AiAgentSection.tsx:784
 msgid "自定义指令"
 msgstr "Custom instructions"
 
-#: src/domain/scene3d/Scene3DView.tsx:247
-#: src/pages/analysis/match/views/ReplayView.tsx:563
+#: src/domain/scene3d/Scene3DView.tsx:264
+#: src/pages/analysis/match/views/ReplayView.tsx:564
 msgid "自由视角"
 msgstr "Free view"
 
@@ -9505,11 +9584,11 @@ msgstr "Record review takeaways for this round"
 msgid "设为目标轨道 {label}"
 msgstr "Set as target track {label}"
 
-#: src/pages/analysis/match/views/ReplayView.tsx:849
+#: src/pages/analysis/match/views/ReplayView.tsx:851
 msgid "设入点"
 msgstr "Set In"
 
-#: src/pages/analysis/match/views/ReplayView.tsx:858
+#: src/pages/analysis/match/views/ReplayView.tsx:860
 msgid "设出点"
 msgstr "Set Out"
 
@@ -9863,8 +9942,8 @@ msgstr "Could not read the state"
 msgid "读不到环境自检：{error}"
 msgstr "Could not read the environment self-check: {error}"
 
-#: src/pages/analysis/match/views/ReplayView.tsx:661
-#: src/pages/analysis/match/views/ReplayView.tsx:685
+#: src/pages/analysis/match/views/ReplayView.tsx:663
+#: src/pages/analysis/match/views/ReplayView.tsx:687
 msgid "读不到这场比赛的回放：{replayError}"
 msgstr "The replay of this match could not be read: {replayError}"
 
@@ -10003,6 +10082,22 @@ msgstr "Outside the adjustable range"
 msgid "超出源素材时长"
 msgstr "Beyond the source media"
 
+#: src/domain/scene3d/Scene3DQualityPopover.tsx:121
+msgid "超分档位"
+msgstr "Upscaling quality"
+
+#: src/domain/scene3d/Scene3DQualityPopover.tsx:94
+msgid "超级分辨率"
+msgstr "Super resolution"
+
+#: src/domain/scene3d/Scene3DQualityPopover.tsx:85
+msgid "超高"
+msgstr "Ultra"
+
+#: src/domain/scene3d/Scene3DQualityPopover.tsx:131
+msgid "超高品质 (77%)"
+msgstr "Ultra Quality (77%)"
+
 #: src/pages/analysis/players/PlayerTrend.tsx:94
 msgid "趋势指标"
 msgstr "Trend metric"
@@ -10017,7 +10112,7 @@ msgstr "Distance {metres}m"
 msgid "跟随"
 msgstr "Follow"
 
-#: src/pages/analysis/match/views/ReplayView.tsx:550
+#: src/pages/analysis/match/views/ReplayView.tsx:551
 msgid "跟随所选选手"
 msgstr "Follow selected player"
 
@@ -10025,8 +10120,8 @@ msgstr "Follow selected player"
 msgid "跟随系统"
 msgstr "System"
 
-#: src/domain/scene3d/Scene3DView.tsx:248
-#: src/pages/analysis/match/views/ReplayView.tsx:564
+#: src/domain/scene3d/Scene3DView.tsx:265
+#: src/pages/analysis/match/views/ReplayView.tsx:565
 msgid "跟随选手"
 msgstr "Follow player"
 
@@ -10130,8 +10225,8 @@ msgstr "Enter tag name, press Enter to create"
 msgid "运行状态"
 msgstr "App status"
 
-#: src/domain/scene3d/Scene3DView.tsx:245
-#: src/pages/analysis/match/views/ReplayView.tsx:555
+#: src/domain/scene3d/Scene3DView.tsx:262
+#: src/pages/analysis/match/views/ReplayView.tsx:556
 msgid "近似画面"
 msgstr "Approximate rendering"
 
@@ -10329,7 +10424,7 @@ msgstr "The highlights of this match"
 msgid "这一步未完成，展开详情查看原因。"
 msgstr "This step did not complete. Expand the details to see why."
 
-#: src/pages/analysis/match/views/ReplayView.tsx:989
+#: src/pages/analysis/match/views/ReplayView.tsx:991
 #: src/pages/analysis/match/views/RoundsView.tsx:619
 msgid "这一段没有可列出的事件"
 msgstr "No event to list in this stretch"
@@ -10458,7 +10553,7 @@ msgstr "This player is not in the match. Select another player."
 msgid "这场比赛的分析结果没能打开"
 msgstr "The analysis result for this match could not be opened"
 
-#: src/pages/analysis/match/views/ReplayView.tsx:664
+#: src/pages/analysis/match/views/ReplayView.tsx:666
 msgid "这场比赛还没有可用的回放帧。"
 msgstr "This match has no replay frames available yet."
 
@@ -10649,7 +10744,7 @@ msgstr "Selection detail"
 #: src/pages/analysis/match/views/HighlightsView.tsx:479
 #: src/pages/analysis/match/views/PlayersView.tsx:133
 #: src/pages/analysis/match/views/PlayersView.tsx:134
-#: src/pages/analysis/match/views/ReplayView.tsx:448
+#: src/pages/analysis/match/views/ReplayView.tsx:449
 #: src/pages/analysis/match/views/TeamsView.tsx:129
 #: src/pages/analysis/match/views/UtilityView.tsx:73
 #: src/pages/analysis/match/views/UtilityView.tsx:74
@@ -10670,7 +10765,7 @@ msgstr "Could not load the profile for player {0}"
 
 #: src/domain/map/ReplayCanvas.tsx:106
 #: src/domain/map/ReplayCanvas.tsx:279
-#: src/pages/analysis/match/views/ReplayView.tsx:485
+#: src/pages/analysis/match/views/ReplayView.tsx:486
 msgid "选手位置"
 msgstr "Player positions"
 
@@ -10687,11 +10782,11 @@ msgctxt "palette-hint"
 msgid "选手档案"
 msgstr "Player profile"
 
-#: src/domain/scene3d/Scene3DView.tsx:223
+#: src/domain/scene3d/Scene3DView.tsx:240
 msgid "选手模型不可用，当前仅显示位置与朝向。"
 msgstr "Player models are unavailable. Showing positions and facing only."
 
-#: src/domain/scene3d/Scene3DView.tsx:121
+#: src/domain/scene3d/Scene3DView.tsx:124
 msgid "选手模型不可用，无法预演此片段。"
 msgstr "Player models are unavailable, so this clip cannot be previewed."
 
@@ -10844,7 +10939,7 @@ msgstr "Selecting clips"
 msgid "选材目标作品"
 msgstr "Target project for collected clips"
 
-#: src/pages/analysis/match/views/ReplayView.tsx:837
+#: src/pages/analysis/match/views/ReplayView.tsx:839
 msgid "选段"
 msgstr "Selection"
 
@@ -10902,7 +10997,7 @@ msgstr "Utility damage attribution unavailable"
 msgid "道具投掷统计不可用"
 msgstr "Utility throw statistics unavailable"
 
-#: src/domain/scene3d/Scene3DView.tsx:119
+#: src/domain/scene3d/Scene3DView.tsx:122
 msgid "道具特效资源不可用，无法预演此片段。"
 msgstr "Utility effects are unavailable, so this clip cannot be previewed."
 
@@ -11057,7 +11152,7 @@ msgstr "Re-analysis did not finish. View task details or retry."
 msgid "重新加载"
 msgstr "Reload"
 
-#: src/domain/scene3d/Scene3DView.tsx:264
+#: src/domain/scene3d/Scene3DView.tsx:282
 msgid "重新加载 3D"
 msgstr "Reload 3D"
 
@@ -11152,13 +11247,13 @@ msgstr "Reset filters"
 #: src/domain/match/RoundTimeline.tsx:203
 #: src/domain/project/AddToProjectDialog.tsx:149
 #: src/domain/scene3d/CameraPreviewViewport.tsx:55
-#: src/domain/scene3d/Scene3DView.tsx:305
+#: src/domain/scene3d/Scene3DView.tsx:323
 #: src/domain/task/TaskCancelButton.tsx:144
 #: src/domain/task/TaskDetail.tsx:211
 #: src/domain/task/useTaskActions.tsx:231
 #: src/pages/analysis/match/MatchWorkspacePage.tsx:241
-#: src/pages/analysis/match/views/ReplayView.tsx:598
-#: src/pages/analysis/match/views/ReplayView.tsx:683
+#: src/pages/analysis/match/views/ReplayView.tsx:600
+#: src/pages/analysis/match/views/ReplayView.tsx:685
 #: src/pages/analysis/match/views/ReviewView.tsx:127
 #: src/pages/analysis/match/views/RoundsView.tsx:648
 #: src/pages/analysis/match/views/viewChrome.tsx:564
@@ -11355,8 +11450,8 @@ msgstr "Hide other panels"
 msgid "隐藏右侧面板"
 msgstr "Hide panels to the right"
 
-#: src/domain/scene3d/Scene3DView.tsx:252
-#: src/pages/analysis/match/views/ReplayView.tsx:575
+#: src/domain/scene3d/Scene3DView.tsx:269
+#: src/pages/analysis/match/views/ReplayView.tsx:576
 msgid "隐藏屋顶"
 msgstr "Hide roofs"
 
@@ -11649,6 +11744,12 @@ msgstr "API key is required for initial setup"
 msgid "首次配置需要填写密钥。"
 msgstr "A key is required for the first setup."
 
+#: src/domain/scene3d/Scene3DQualityPopover.tsx:86
+#: src/domain/scene3d/Scene3DQualityPopover.tsx:189
+#: src/domain/scene3d/Scene3DQualityPopover.tsx:208
+msgid "高"
+msgstr "High"
+
 #. placeholder {0}: printValue(metric, points.length === 0 ? null : geometry.maximum)
 #: src/pages/analysis/players/PlayerTrend.tsx:229
 msgid "高 {0}"
@@ -11679,7 +11780,7 @@ msgstr "Highlight kind"
 msgid "高光预览"
 msgstr "Highlight preview"
 
-#: src/pages/analysis/match/views/ReplayView.tsx:1086
+#: src/pages/analysis/match/views/ReplayView.tsx:1088
 msgid "高层"
 msgstr "Upper"
 

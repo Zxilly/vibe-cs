@@ -5,16 +5,21 @@ import type { ButtonHTMLAttributes, ReactNode, Ref } from 'react';
 import { useId, useState } from 'react';
 
 import {
+  COMPACT_CONTROL_HEIGHT_CLASS,
+  COMPACT_CONTROL_PADDING_CLASS,
+  COMPACT_CONTROL_SQUARE_CLASS,
+  COMPACT_CONTROL_TEXT_CLASS,
   CONTROL_HEIGHT_CLASS,
   CONTROL_PADDING_CLASS,
   CONTROL_SQUARE_CLASS,
   CONTROL_TEXT_CLASS,
-  type ControlSize,
+  type CompactControlSize,
 } from './controlSize';
 import { Tooltip } from '../feedback/Tooltip';
 import { cn } from '../cn';
 
-export type ButtonVariant = 'primary' | 'secondary' | 'ghost' | 'danger';
+export type ButtonVariant = 'primary' | 'secondary' | 'ghost' | 'danger' | 'media';
+export type ButtonSize = CompactControlSize;
 
 /** Shared Figma Button variants; state changes never change the box size. */
 export const buttonVariants = cva(
@@ -38,8 +43,14 @@ export const buttonVariants = cva(
           'border-fail bg-fail text-on-accent ' +
           'hover:not-disabled:bg-danger-hover ' +
           'active:not-disabled:bg-danger-pressed',
+        /** High-contrast dark-media-surface control; stays legible over video & 3D viewports in both UI themes. */
+        media:
+          'border-media-divider bg-media/80 text-on-media ' +
+          'hover:not-disabled:border-on-media-muted hover:not-disabled:bg-media ' +
+          'active:not-disabled:bg-media-divider',
       },
       size: {
+        xs: cn(COMPACT_CONTROL_HEIGHT_CLASS.xs, COMPACT_CONTROL_TEXT_CLASS.xs, 'gap-1.5'),
         sm: cn(CONTROL_HEIGHT_CLASS.sm, CONTROL_TEXT_CLASS.sm),
         md: cn(CONTROL_HEIGHT_CLASS.md, CONTROL_TEXT_CLASS.md),
         lg: cn(CONTROL_HEIGHT_CLASS.lg, CONTROL_TEXT_CLASS.lg),
@@ -55,19 +66,32 @@ export const buttonVariants = cva(
     /* Inline padding is a function of both axes: a square has none, ghost keeps
        Industry's tighter step, and everything else takes the size's own. */
     compoundVariants: [
-      { icon: false, variant: 'ghost', class: 'px-3' },
+      { icon: false, variant: 'ghost', size: 'xs', class: COMPACT_CONTROL_PADDING_CLASS.xs },
+      { icon: false, variant: 'ghost', size: 'sm', class: 'px-3' },
+      { icon: false, variant: 'ghost', size: 'md', class: 'px-3' },
+      { icon: false, variant: 'ghost', size: 'lg', class: 'px-3' },
+      { icon: false, variant: 'ghost', size: 'hero', class: 'px-3' },
+      { icon: false, variant: 'primary', size: 'xs', class: COMPACT_CONTROL_PADDING_CLASS.xs },
       { icon: false, variant: 'primary', size: 'sm', class: CONTROL_PADDING_CLASS.sm },
       { icon: false, variant: 'primary', size: 'md', class: CONTROL_PADDING_CLASS.md },
       { icon: false, variant: 'primary', size: 'lg', class: CONTROL_PADDING_CLASS.lg },
       { icon: false, variant: 'primary', size: 'hero', class: CONTROL_PADDING_CLASS.hero },
+      { icon: false, variant: 'secondary', size: 'xs', class: COMPACT_CONTROL_PADDING_CLASS.xs },
       { icon: false, variant: 'secondary', size: 'sm', class: CONTROL_PADDING_CLASS.sm },
       { icon: false, variant: 'secondary', size: 'md', class: CONTROL_PADDING_CLASS.md },
       { icon: false, variant: 'secondary', size: 'lg', class: CONTROL_PADDING_CLASS.lg },
       { icon: false, variant: 'secondary', size: 'hero', class: CONTROL_PADDING_CLASS.hero },
+      { icon: false, variant: 'danger', size: 'xs', class: COMPACT_CONTROL_PADDING_CLASS.xs },
       { icon: false, variant: 'danger', size: 'sm', class: CONTROL_PADDING_CLASS.sm },
       { icon: false, variant: 'danger', size: 'md', class: CONTROL_PADDING_CLASS.md },
       { icon: false, variant: 'danger', size: 'lg', class: CONTROL_PADDING_CLASS.lg },
       { icon: false, variant: 'danger', size: 'hero', class: CONTROL_PADDING_CLASS.hero },
+      { icon: false, variant: 'media', size: 'xs', class: COMPACT_CONTROL_PADDING_CLASS.xs },
+      { icon: false, variant: 'media', size: 'sm', class: CONTROL_PADDING_CLASS.sm },
+      { icon: false, variant: 'media', size: 'md', class: CONTROL_PADDING_CLASS.md },
+      { icon: false, variant: 'media', size: 'lg', class: CONTROL_PADDING_CLASS.lg },
+      { icon: false, variant: 'media', size: 'hero', class: CONTROL_PADDING_CLASS.hero },
+      { icon: true, size: 'xs', class: COMPACT_CONTROL_SQUARE_CLASS.xs },
       { icon: true, size: 'sm', class: CONTROL_SQUARE_CLASS.sm },
       { icon: true, size: 'md', class: CONTROL_SQUARE_CLASS.md },
       { icon: true, size: 'lg', class: CONTROL_SQUARE_CLASS.lg },
@@ -81,7 +105,7 @@ export interface ButtonProps
   extends Omit<ButtonHTMLAttributes<HTMLButtonElement>, 'className' | 'type'>,
     Omit<VariantProps<typeof buttonVariants>, 'variant' | 'size'> {
   variant?: ButtonVariant;
-  size?: ControlSize;
+  size?: ButtonSize;
   /** Render the child element instead of a `<button>`, keeping these classes. */
   asChild?: boolean;
   /** Why the action is unavailable. Rendered for assistive technology and as a tooltip. */

@@ -40,6 +40,7 @@ import { ChevronDown } from 'lucide-react';
 import { Fragment, useState, type ReactNode } from 'react';
 
 import { anchoredCollisionPadding, titleBarHeightPx } from '../feedback/titleBar';
+import { menuItemVariants, menuSeparatorClass, menuSurfaceVariants } from '../primitives';
 import { cn } from '../cn';
 
 export type OverflowMenuItemTone = 'default' | 'destructive';
@@ -79,26 +80,6 @@ export interface OverflowMenuProps {
 const TRIGGER_CLASS =
   'flex h-[var(--h-row-compact)] items-center gap-2 px-3 text-sm text-neutral-600 transition-colors hover:bg-action-hover hover:text-text';
 
-const LIST_CLASS =
-  'z-[52] flex max-h-[var(--radix-dropdown-menu-content-available-height)] min-w-[var(--w-subnav)] flex-col ' +
-  'overflow-y-auto rounded-md border border-divider bg-bg py-1 shadow-[var(--shadow-md)]';
-
-/**
- * `data-highlighted` is Radix's own attribute for the item the keyboard or the
- * pointer is on. It replaces a `:hover` rule, which could not paint the item
- * the arrow keys had moved to.
- *
- * `flex-none` keeps every row at `--h-row-compact` once the list hits its
- * max-height: without it the flex column squeezes 28 rows into the cap instead
- * of scrolling them.
- */
-const ITEM_CLASS =
-  'flex h-[var(--h-row-compact)] w-full flex-none cursor-pointer items-center gap-3 whitespace-nowrap px-4 ' +
-  'text-left text-sm text-text outline-none transition-colors data-[highlighted]:bg-accent-100 ' +
-  'data-[disabled]:cursor-not-allowed data-[disabled]:opacity-45';
-
-const DESTRUCTIVE_ITEM_CLASS = 'text-fail-text data-[highlighted]:bg-fail-surface';
-
 export function OverflowMenu({
   items,
   label,
@@ -135,7 +116,10 @@ export function OverflowMenu({
           loop
           aria-label={label}
           data-overflow-list
-          className={LIST_CLASS}
+          className={cn(
+            menuSurfaceVariants({ width: 'subnav' }),
+            'z-[52] max-h-[var(--radix-dropdown-menu-content-available-height)] overflow-y-auto',
+          )}
         >
           {items.map((item, index) => {
             const destructive = item.tone === 'destructive';
@@ -147,7 +131,7 @@ export function OverflowMenu({
             return (
               <Fragment key={item.id}>
                 {item.separatorBefore === true && index > 0 ? (
-                  <DropdownMenuPrimitive.Separator className="my-1 h-px flex-none bg-divider" />
+                  <DropdownMenuPrimitive.Separator className={menuSeparatorClass} />
                 ) : null}
                 <DropdownMenuPrimitive.Item
                   disabled={disabled}
@@ -155,9 +139,10 @@ export function OverflowMenu({
                   aria-current={item.current === true ? 'page' : undefined}
                   title={reason ?? undefined}
                   className={cn(
-                    ITEM_CLASS,
-                    destructive && DESTRUCTIVE_ITEM_CLASS,
-                    item.current === true && !destructive && 'bg-accent-100 text-accent-800',
+                    menuItemVariants({
+                      tone: destructive ? 'destructive' : 'default',
+                      active: item.current === true,
+                    }),
                   )}
                   onSelect={() => item.onSelect?.()}
                 >

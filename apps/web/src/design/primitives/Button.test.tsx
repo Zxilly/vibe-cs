@@ -107,6 +107,26 @@ describe('Button markup', () => {
     expect(button).toBe('开始录制');
   });
 
+  it('paints the media variant from theme-invariant media tokens', () => {
+    const html = renderMarkup(<Button variant="media">重播</Button>);
+    expect(html).toContain('bg-media/80');
+    expect(html).toContain('text-on-media');
+    expect(html).toContain('border-media-divider');
+    expect(html).not.toMatch(/#[0-9a-f]{3,8}/iu);
+  });
+
+  it('supports dense xs sizing for both labelled and icon-only controls', () => {
+    const labelled = renderMarkup(<Button size="xs" variant="ghost">静音</Button>);
+    expect(labelled).toContain('h-6');
+    expect(labelled).toContain('text-xs');
+    expect(labelled).toContain('px-2');
+
+    const icon = renderMarkup(<Button size="xs" variant="media" icon aria-label="锁定轨道" />);
+    expect(icon).toContain('size-6');
+    expect(icon).toContain('px-0');
+    expect(icon).toContain('text-on-media');
+  });
+
   it('appends caller classes last so a layout can still place it', () => {
     const html = renderMarkup(<Button className="ml-auto">a</Button>);
     expect(html).toMatch(/class="[^"]*ml-auto"/u);

@@ -31,7 +31,7 @@ import type { ReactNode } from 'react';
 import { useCollapsed } from './collapse';
 import { cn } from '../cn';
 import { OverflowMenu, type OverflowMenuItem } from './OverflowMenu';
-import { Badge } from '../primitives';
+import { Badge, NavItem } from '../primitives';
 
 export interface SubNavItem {
   id: string;
@@ -60,16 +60,6 @@ export interface SubNavProps {
 
 /** The 1100 × 700 artboard draws five tabs (概览 回合 玩家 对位 回放) plus 更多. */
 export const SUBNAV_DEFAULT_VISIBLE_TABS = 5;
-
-const RAIL_ITEM_CLASS =
-  'flex h-[var(--h-row-compact)] w-full items-center gap-3 rounded-none px-5 text-left text-base text-text transition-colors hover:bg-action-hover focus-visible:-outline-offset-2 disabled:opacity-45';
-
-const RAIL_ACTIVE_CLASS = 'bg-accent-100 font-medium text-accent-800 shadow-[inset_2px_0_0_var(--color-accent)]';
-
-const TAB_ITEM_CLASS =
-  'flex h-[var(--h-nav-item)] items-center gap-2 whitespace-nowrap rounded-none px-3 text-sm font-medium text-neutral-700 transition-colors hover:bg-action-hover focus-visible:-outline-offset-2 disabled:opacity-45';
-
-const TAB_ACTIVE_CLASS = 'bg-accent-100 text-accent-700 shadow-[inset_0_-2px_0_var(--color-accent)]';
 
 /**
  * The visible tabs. The current view is never allowed to hide inside 「更多」 —
@@ -125,12 +115,12 @@ export function SubNav({
         <ul className="flex flex-col">
           {items.map((item) => (
             <li key={item.id}>
-              <button
-                type="button"
+              <NavItem
+                layout="subnav-rail"
+                active={item.id === activeId}
                 data-subnav-item={item.id}
                 disabled={item.disabled === true}
                 aria-current={item.id === activeId ? 'page' : undefined}
-                className={cn(RAIL_ITEM_CLASS, item.id === activeId && RAIL_ACTIVE_CLASS)}
                 onClick={() => onSelect?.(item.id)}
               >
                 <span className="min-w-0 flex-1 truncate">{item.label}</span>
@@ -139,7 +129,7 @@ export function SubNav({
                     {item.badge}
                   </Badge>
                 ) : null}
-              </button>
+              </NavItem>
             </li>
           ))}
         </ul>
@@ -168,12 +158,12 @@ export function SubNav({
       <ul className="flex min-w-0 items-center">
         {visible.map((item) => (
           <li key={item.id}>
-            <button
-              type="button"
+            <NavItem
+              layout="subnav-tab"
+              active={item.id === activeId}
               data-subnav-item={item.id}
               disabled={item.disabled === true}
               aria-current={item.id === activeId ? 'page' : undefined}
-              className={cn(TAB_ITEM_CLASS, item.id === activeId && TAB_ACTIVE_CLASS)}
               onClick={() => onSelect?.(item.id)}
             >
               <span className="truncate">{item.label}</span>
@@ -182,7 +172,7 @@ export function SubNav({
                   {item.badge}
                 </Badge>
               ) : null}
-            </button>
+            </NavItem>
           </li>
         ))}
       </ul>

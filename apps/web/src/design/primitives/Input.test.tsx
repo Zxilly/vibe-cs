@@ -54,6 +54,21 @@ describe('Input markup', () => {
     expect(html).toContain('aria-describedby="duration-hint"');
   });
 
+  it('supports dense xs sizing and frameless plain inputs for inline editing and command bars', () => {
+    const compact = renderMarkup(<Input size="xs" placeholder="轨道名称" />);
+    expect(compact).toContain('h-6');
+    expect(compact).toContain('text-xs');
+    expect(compact).toContain('px-2');
+    expect(compact).toContain('border-neutral-400');
+
+    const plain = renderMarkup(<Input variant="plain" size="md" placeholder="搜索命令" />);
+    expect(plain).toContain('border-0');
+    expect(plain).toContain('bg-transparent');
+    expect(plain).toContain('px-0');
+    expect(plain).toContain('h-[var(--h-ctl-md)]');
+    expect(plain).not.toContain('border-neutral-400');
+  });
+
   it('carries no bare hex and no literal type size', () => {
     const html = renderMarkup(<Input />);
     expect(html).not.toMatch(/#[0-9a-f]{3,8}/iu);

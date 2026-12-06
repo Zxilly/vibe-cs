@@ -7,6 +7,10 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  COMPACT_CONTROL_HEIGHT_CLASS,
+  COMPACT_CONTROL_PADDING_CLASS,
+  COMPACT_CONTROL_SQUARE_CLASS,
+  COMPACT_CONTROL_TEXT_CLASS,
   CONTROL_HEIGHT_CLASS,
   CONTROL_PADDING_CLASS,
   CONTROL_SIZES,
@@ -51,5 +55,19 @@ describe('control sizes', () => {
     expect(CONTROL_TEXT_CLASS.md).toBe(CONTROL_TEXT_CLASS.lg);
     expect(CONTROL_PADDING_CLASS.sm).toBe(CONTROL_PADDING_CLASS.md);
     expect(CONTROL_PADDING_CLASS.hero).not.toBe(CONTROL_PADDING_CLASS.md);
+  });
+
+  it('extends compact controls with xs on the spacing scale without bare px literals', () => {
+    expect(COMPACT_CONTROL_HEIGHT_CLASS.xs).toBe('h-6');
+    expect(COMPACT_CONTROL_SQUARE_CLASS.xs).toBe('size-6');
+    expect(COMPACT_CONTROL_TEXT_CLASS.xs).toBe('text-xs');
+    expect(COMPACT_CONTROL_PADDING_CLASS.xs).toBe('px-2');
+    expect(TYPE_TOKENS.has(COMPACT_CONTROL_TEXT_CLASS.xs)).toBe(true);
+    const allCompact = [
+      ...Object.values(COMPACT_CONTROL_HEIGHT_CLASS),
+      ...Object.values(COMPACT_CONTROL_SQUARE_CLASS),
+      ...Object.values(COMPACT_CONTROL_PADDING_CLASS),
+    ].join(' ');
+    expect(allCompact).not.toMatch(/\d+px/u);
   });
 });

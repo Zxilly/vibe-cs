@@ -34,16 +34,78 @@
  * not run under. See `./InputGroup`.
  */
 
+import { cva, type VariantProps } from 'class-variance-authority';
 import type { InputHTMLAttributes, Ref } from 'react';
 
-import { CONTROL_HEIGHT_CLASS, CONTROL_TEXT_CLASS, type ControlSize } from './controlSize';
+import {
+  COMPACT_CONTROL_HEIGHT_CLASS,
+  COMPACT_CONTROL_PADDING_CLASS,
+  COMPACT_CONTROL_TEXT_CLASS,
+  type CompactControlSize,
+} from './controlSize';
 import { cn } from '../cn';
 
 export type InputType = 'text' | 'search' | 'email' | 'password' | 'url' | 'tel' | 'number';
+export type InputVariant = 'default' | 'plain';
+export type InputSize = CompactControlSize;
+
+export const INPUT_BASE_CLASS =
+  'w-full min-w-0 rounded-md border caret-accent transition-colors ' +
+  'placeholder:text-neutral-600 ' +
+  'px-3 ' +
+  'hover:not-disabled:not-focus:border-neutral-600 ' +
+  'focus:border-accent ' +
+  'disabled:opacity-45';
+
+export const inputVariants = cva(
+  'w-full min-w-0 caret-accent transition-colors placeholder:text-neutral-600 disabled:opacity-45',
+  {
+    variants: {
+      variant: {
+        default:
+          'rounded-md border px-3 hover:not-disabled:not-focus:border-neutral-600 focus:border-accent',
+        plain: 'rounded-none border-0 bg-transparent px-0 focus-visible:outline-none',
+      },
+      size: {
+        xs: cn(COMPACT_CONTROL_HEIGHT_CLASS.xs, COMPACT_CONTROL_TEXT_CLASS.xs),
+        sm: cn(COMPACT_CONTROL_HEIGHT_CLASS.sm, COMPACT_CONTROL_TEXT_CLASS.sm),
+        md: cn(COMPACT_CONTROL_HEIGHT_CLASS.md, COMPACT_CONTROL_TEXT_CLASS.md),
+        lg: cn(COMPACT_CONTROL_HEIGHT_CLASS.lg, COMPACT_CONTROL_TEXT_CLASS.lg),
+        hero: cn(COMPACT_CONTROL_HEIGHT_CLASS.hero, COMPACT_CONTROL_TEXT_CLASS.hero),
+      },
+      ground: {
+        transparent: 'bg-transparent',
+        bg: 'bg-bg',
+      },
+      invalid: {
+        true: '',
+        false: '',
+      },
+      mono: {
+        true: 'font-mono',
+        false: '',
+      },
+    },
+    compoundVariants: [
+      { variant: 'default', size: 'xs', class: COMPACT_CONTROL_PADDING_CLASS.xs },
+      { variant: 'default', invalid: false, class: 'border-neutral-400' },
+      { variant: 'default', invalid: true, class: 'border-fail' },
+    ],
+    defaultVariants: {
+      variant: 'default',
+      size: 'sm',
+      ground: 'transparent',
+      invalid: false,
+      mono: false,
+    },
+  },
+);
 
 export interface InputProps
-  extends Omit<InputHTMLAttributes<HTMLInputElement>, 'className' | 'size' | 'type' | 'children'> {
-  size?: ControlSize;
+  extends Omit<InputHTMLAttributes<HTMLInputElement>, 'className' | 'size' | 'type' | 'children'>,
+    Omit<VariantProps<typeof inputVariants>, 'variant' | 'size'> {
+  variant?: InputVariant;
+  size?: InputSize;
   type?: InputType;
   /** Paint the box on `--color-bg` instead of leaving it transparent. */
   ground?: 'transparent' | 'bg';
@@ -54,15 +116,8 @@ export interface InputProps
   ref?: Ref<HTMLInputElement>;
 }
 
-export const INPUT_BASE_CLASS =
-  'w-full min-w-0 rounded-md border caret-accent transition-colors ' +
-  'placeholder:text-neutral-600 ' +
-  'px-3 ' +
-  'hover:not-disabled:not-focus:border-neutral-600 ' +
-  'focus:border-accent ' +
-  'disabled:opacity-45';
-
 export function Input({
+  variant = 'default',
   size = 'sm',
   type = 'text',
   ground = 'transparent',
@@ -79,12 +134,13 @@ export function Input({
       type={type}
       {...(invalid ? { 'aria-invalid': true } : {})}
       className={cn(
-        INPUT_BASE_CLASS,
-        CONTROL_HEIGHT_CLASS[size],
-        CONTROL_TEXT_CLASS[size],
-        invalid ? 'border-fail' : 'border-neutral-400',
-        ground === 'bg' ? 'bg-bg' : 'bg-transparent',
-        mono && 'font-mono',
+        inputVariants({
+          variant,
+          size,
+          ground: variant === 'plain' ? 'transparent' : ground,
+          invalid,
+          mono,
+        }),
         className,
       )}
     />

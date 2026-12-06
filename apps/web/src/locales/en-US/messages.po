@@ -810,7 +810,7 @@ msgstr "D"
 msgid "D:\\CS2\\demos\\"
 msgstr "D:\\CS2\\demos\\"
 
-#: src/pages/analysis/match/views/viewChrome.tsx:425
+#: src/pages/analysis/match/views/viewChrome.tsx:499
 msgid "Demo 文件和资料库记录没有改动。重新分析会用当前版本重新生成结果并覆盖旧结果；如果只是暂时读不到，重试即可。反复失败时，到<0>设置与诊断</0>导出诊断包。"
 msgstr "The Demo file and its library record were not touched. Re-analysing regenerates the result with the current version and replaces the old one; if the read only failed for a moment, retry. If it keeps failing, export a diagnostics bundle from <0>Settings & Diagnostics</0>."
 
@@ -821,6 +821,10 @@ msgstr "The Demo file is missing and cannot be analyzed."
 #: src/pages/shared/library/LibraryInspector.tsx:228
 msgid "Demo 文件缺失，无法回放"
 msgstr "The Demo file is missing and cannot be played."
+
+#: src/pages/analysis/match/views/viewChrome.tsx:486
+msgid "Demo 源文件缺失，请先恢复文件或在资料库重新导入"
+msgstr "The source Demo file is missing. Restore it or re-import it in the library."
 
 #: src/app/command/commandRegistry.ts:175
 #: src/app/shell/navigation.tsx:55
@@ -1068,6 +1072,10 @@ msgstr "Last scan: {0} imported · {1} updated · {2} missing"
 #: src/pages/shared/settings/GameSection.tsx:296
 msgid "上次检查 {0}"
 msgstr "Last checked {0}"
+
+#: src/pages/analysis/match/views/viewChrome.tsx:590
+msgid "上次重新分析未能完成，可查看失败原因或再次尝试。"
+msgstr "The last re-analysis did not finish. View why it failed or try again."
 
 #. placeholder {0}: effectLabel(effect.kind)
 #: src/domain/editing/ClipInspector.tsx:655
@@ -2278,7 +2286,7 @@ msgstr "Analyse a match"
 msgid "分析中"
 msgstr "Analyzing"
 
-#: src/pages/analysis/match/views/viewChrome.tsx:302
+#: src/pages/analysis/match/views/viewChrome.tsx:305
 msgid "分析任务已提交，可在后台任务中查看进度。"
 msgstr "Analysis submitted. View its progress in background tasks."
 
@@ -2308,7 +2316,7 @@ msgstr "Analyze the match to view positions, facing directions and engagements."
 msgid "分析已取消"
 msgstr "Analysis cancelled"
 
-#: src/pages/analysis/match/views/viewChrome.tsx:293
+#: src/pages/analysis/match/views/viewChrome.tsx:296
 msgid "分析已提交"
 msgstr "Analysis submitted"
 
@@ -2336,6 +2344,10 @@ msgstr "Analysis interrupted"
 #: src/pages/analysis/players/PlayerMapTable.tsx:98
 msgid "分析这名选手的比赛之后，每张地图的场次与命中会在这里累积。"
 msgstr "Once the matches of this player are analyzed, the matches and hits per map build up here."
+
+#: src/pages/analysis/match/views/viewChrome.tsx:550
+msgid "分析阶段"
+msgstr "Analysis stages"
 
 #: src/domain/editing/MarkerEditorFields.tsx:56
 #: src/domain/editing/ProjectTimeline.tsx:6471
@@ -3195,8 +3207,9 @@ msgstr "Back to the overview"
 msgid "回到证据视图"
 msgstr "Back to the evidence view"
 
-#: src/pages/analysis/match/views/viewChrome.tsx:296
-#: src/pages/analysis/match/views/viewChrome.tsx:449
+#: src/pages/analysis/match/views/viewChrome.tsx:299
+#: src/pages/analysis/match/views/viewChrome.tsx:526
+#: src/pages/analysis/match/views/viewChrome.tsx:566
 msgid "回到资料库"
 msgstr "Back to the library"
 
@@ -4396,7 +4409,7 @@ msgstr "Start tick"
 msgid "开始准备回放"
 msgstr "Preparing replay"
 
-#: src/pages/analysis/match/views/viewChrome.tsx:293
+#: src/pages/analysis/match/views/viewChrome.tsx:296
 #: src/pages/shared/library/LibraryInspector.tsx:206
 msgid "开始分析"
 msgstr "Start analysis"
@@ -4442,7 +4455,7 @@ msgstr "Current"
 msgid "当前 {round}"
 msgstr "Current {round}"
 
-#: src/pages/analysis/match/views/viewChrome.tsx:137
+#: src/pages/analysis/match/views/viewChrome.tsx:140
 msgid "当前 R{round}"
 msgstr "Current R{round}"
 
@@ -6286,8 +6299,8 @@ msgstr "Show all finished files"
 msgid "查看最近比赛"
 msgstr "View latest match"
 
-#: src/pages/analysis/match/views/viewChrome.tsx:296
-#: src/pages/analysis/match/views/viewChrome.tsx:449
+#: src/pages/analysis/match/views/viewChrome.tsx:299
+#: src/pages/analysis/match/views/viewChrome.tsx:526
 #: src/pages/shared/library/LibraryInspector.tsx:196
 msgid "查看分析进度"
 msgstr "View analysis progress"
@@ -6301,6 +6314,11 @@ msgstr "Show reason"
 #: src/pages/shared/library/LibraryInspector.tsx:246
 msgid "查看失败原因"
 msgstr "See why it failed"
+
+#: src/pages/analysis/match/views/viewChrome.tsx:575
+#: src/pages/analysis/match/views/viewChrome.tsx:586
+msgid "查看失败详情"
+msgstr "View failure details"
 
 #: src/domain/editing/ProjectAgentPanel.tsx:399
 msgid "查看完整回复"
@@ -6683,13 +6701,17 @@ msgstr "Opening this page"
 msgid "正在扫描清理范围"
 msgstr "Checking what can be cleaned up"
 
-#: src/pages/analysis/match/views/viewChrome.tsx:293
+#: src/pages/analysis/match/views/viewChrome.tsx:296
 msgid "正在提交…"
 msgstr "Submitting…"
 
 #: src/pages/shared/library/LibraryInspector.tsx:204
 msgid "正在提交分析任务"
 msgstr "Submitting analysis task"
+
+#: src/pages/analysis/match/views/viewChrome.tsx:541
+msgid "正在提交重新分析…"
+msgstr "Submitting re-analysis…"
 
 #: src/app/command/CommandPalette.tsx:284
 msgid "正在搜索比赛、选手和作品…"
@@ -6830,7 +6852,7 @@ msgstr "Loading recovery status"
 msgid "正在读取战术图"
 msgstr "Loading tactical view"
 
-#: src/pages/analysis/match/views/viewChrome.tsx:197
+#: src/pages/analysis/match/views/viewChrome.tsx:200
 msgid "正在读取比赛分析"
 msgstr "Reading the match analysis"
 
@@ -6879,7 +6901,11 @@ msgstr "Reading the player directory"
 msgid "正在读取镜头路径与战术上下文…"
 msgstr "Reading camera path and tactical context…"
 
-#: src/pages/analysis/match/views/viewChrome.tsx:440
+#: src/pages/analysis/match/views/viewChrome.tsx:543
+msgid "正在重新分析，完成后将自动刷新…"
+msgstr "Re-analysing; this view will refresh automatically when finished…"
+
+#: src/pages/analysis/match/views/viewChrome.tsx:484
 msgid "正在重新分析，完成后这里会自动刷新"
 msgstr "Re-analysing; this view refreshes when it finishes"
 
@@ -7277,11 +7303,15 @@ msgstr "Nothing staged to clean"
 msgid "没能定位这个文件"
 msgstr "Could not reveal this file"
 
-#: src/pages/analysis/match/views/viewChrome.tsx:301
+#: src/pages/analysis/match/views/viewChrome.tsx:304
 msgid "没能开始分析：{startError}"
 msgstr "Could not start analysis: {startError}"
 
-#: src/pages/analysis/match/views/viewChrome.tsx:459
+#: src/pages/analysis/match/views/viewChrome.tsx:480
+msgid "没能开始重新分析"
+msgstr "Could not start re-analysis"
+
+#: src/pages/analysis/match/views/viewChrome.tsx:558
 msgid "没能开始重新分析：{startError}"
 msgstr "Re-analysis could not start: {startError}"
 
@@ -8963,6 +8993,10 @@ msgstr "Retry the scan to confirm what will be cleaned up"
 msgid "请先重试读取恢复状态"
 msgstr "Retry loading the recovery status first"
 
+#: src/pages/analysis/match/views/viewChrome.tsx:467
+msgid "请到后台任务查看失败原因。"
+msgstr "Check background tasks to see why it failed."
+
 #: src/pages/shared/settings/FilesSection.tsx:371
 msgid "请填写有效的 Steam ID、API 密钥、验证码和最近分享代码"
 msgstr "Enter a valid Steam ID, API key, authentication code, and latest share code"
@@ -8970,6 +9004,11 @@ msgstr "Enter a valid Steam ID, API key, authentication code, and latest share c
 #: src/app/command/CommandPalette.tsx:320
 msgid "请尝试更短的关键词或页面名称。"
 msgstr "Try a shorter keyword or page name."
+
+#: src/pages/analysis/match/views/viewChrome.tsx:463
+#: src/pages/analysis/match/views/viewChrome.tsx:565
+msgid "请恢复原位置的 Demo 文件，或在资料库重新导入。"
+msgstr "Restore the Demo file at its original path or re-import it in the library."
 
 #: src/pages/shared/settings/AiAgentSection.tsx:208
 msgid "请检查模型设置后重试"
@@ -9670,7 +9709,8 @@ msgstr "This match has no round {selectedRound}"
 msgid "这场比赛没有该选手，请重新选择。"
 msgstr "This player is not in the match. Select another player."
 
-#: src/pages/analysis/match/views/viewChrome.tsx:422
+#: src/pages/analysis/match/MatchWorkspacePage.tsx:251
+#: src/pages/analysis/match/views/viewChrome.tsx:496
 msgid "这场比赛的分析结果没能打开"
 msgstr "The analysis result for this match could not be opened"
 
@@ -10227,7 +10267,7 @@ msgstr "Duplicate frame marker"
 msgid "重排时间线"
 msgstr "Replan timeline"
 
-#: src/pages/analysis/match/views/viewChrome.tsx:443
+#: src/pages/analysis/match/views/viewChrome.tsx:520
 #: src/pages/shared/library/LibraryInspector.tsx:206
 msgid "重新分析"
 msgstr "Re-analyse"
@@ -10236,6 +10276,22 @@ msgstr "Re-analyse"
 msgctxt "row-action"
 msgid "重新分析"
 msgstr "Re-analyse"
+
+#: src/pages/analysis/match/views/viewChrome.tsx:462
+msgid "重新分析失败：Demo 源文件不存在或已被移动"
+msgstr "Re-analysis failed: the source Demo file is missing or was moved"
+
+#: src/pages/analysis/match/views/viewChrome.tsx:568
+msgid "重新分析失败：Demo 源文件不存在或已被移动。"
+msgstr "Re-analysis failed: the source Demo file is missing or was moved."
+
+#: src/pages/analysis/match/views/viewChrome.tsx:466
+msgid "重新分析未能完成"
+msgstr "Re-analysis did not finish"
+
+#: src/pages/analysis/match/views/viewChrome.tsx:579
+msgid "重新分析未能完成，请查看任务详情或重试。"
+msgstr "Re-analysis did not finish. View task details or retry."
 
 #: src/domain/project/AddToProjectDialog.tsx:124
 #: src/domain/task/TaskActivityList.tsx:56
@@ -10347,9 +10403,9 @@ msgstr "Reset filters"
 #: src/pages/analysis/match/views/ReviewView.tsx:503
 #: src/pages/analysis/match/views/ReviewView.tsx:658
 #: src/pages/analysis/match/views/ReviewView.tsx:804
-#: src/pages/analysis/match/views/viewChrome.tsx:301
-#: src/pages/analysis/match/views/viewChrome.tsx:446
-#: src/pages/analysis/match/views/viewChrome.tsx:457
+#: src/pages/analysis/match/views/viewChrome.tsx:304
+#: src/pages/analysis/match/views/viewChrome.tsx:523
+#: src/pages/analysis/match/views/viewChrome.tsx:556
 #: src/pages/analysis/players/PlayerComparePanel.tsx:213
 #: src/pages/analysis/players/PlayerHeatmapPanel.tsx:113
 #: src/pages/analysis/players/PlayerProfilePage.tsx:132

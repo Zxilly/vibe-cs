@@ -20,7 +20,7 @@ import { dataErrorMessage } from '../../../data/errors';
 import { analysisIsMissing, useMatchAnalysis } from '../../../data/match';
 import { collectedClipRange, type ProjectCollectedClip } from '../../../domain/project/collectedClip';
 import { useCreateDemoProject } from '../../../domain/project/createDemoProject';
-import { Alert } from '../../../design/feedback';
+import { Alert, toast } from '../../../design/feedback';
 import { Page, SubNav, useCollapsed, type SubNavItem } from '../../../design/layout';
 import { Button } from '../../../design/primitives';
 import { MatchContextBar } from '../../../domain/match';
@@ -245,7 +245,15 @@ export function MatchWorkspacePage() {
               title={i18n._(MATCH_VIEW[context.view].label)}
               demoId={demoId}
               error={failure}
-              onRetry={() => void analysis.refetch()}
+              onRetry={() => {
+                void analysis.refetch().then((result) => {
+                  if (result.isError) {
+                    toast.error(t`这场比赛的分析结果没能打开`, {
+                      description: dataErrorMessage(result.error) ?? undefined,
+                    });
+                  }
+                });
+              }}
             />
           )}
         </div>

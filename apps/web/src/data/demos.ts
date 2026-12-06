@@ -29,6 +29,7 @@ import {
 } from '@tanstack/react-query';
 
 import type {
+  AnalysisRun,
   DemoMetadataBatchUpdate,
   DemoMetadataUpdate,
   DemoQuery,
@@ -335,10 +336,11 @@ export function useStartDemoAnalysis() {
 
   return useMutation({
     mutationFn: async (demoIds: readonly string[]) => {
+      const runs: AnalysisRun[] = [];
       for (const demoId of demoIds) {
-        await client.startAnalysisRun(demoId);
+        runs.push(await client.startAnalysisRun(demoId));
       }
-      return demoIds.length;
+      return runs;
     },
     onSettled: async () => {
       await Promise.all([

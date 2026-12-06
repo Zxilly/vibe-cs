@@ -53,10 +53,13 @@ export default defineConfig({
             { name: 'i18n', test: /\/node_modules\/@lingui\//, priority: 30 },
             { name: 'state', test: /\/node_modules\/zustand\//, priority: 30 },
             { name: 'editor-layout', test: /\/node_modules\/flexlayout-react\//, priority: 20 },
-            // Keep Three's core independent of its WebGL renderer. Both stay behind
-            // Scene3DView's dynamic import and can be cached across renderer edits.
+            // Keep Three's core independent of its WebGL/WebGPU renderers and TSL runtime.
+            // All stay behind Scene3DView's dynamic import and can be cached across renderer edits.
             { name: 'three-core', test: /\/node_modules\/three\/build\/three\.core\.js$/, priority: 20 },
+            { name: 'three-tsl', test: /\/node_modules\/three\/build\/three\.tsl\.js$/, priority: 20 },
+            { name: 'three-webgpu', test: /\/node_modules\/three\/build\/three\.webgpu\.js$/, priority: 15 },
             { name: 'three-webgl', test: /\/node_modules\/three\/build\/three\.module\.js$/, priority: 10 },
+            { name: 'pmndrs-upscaler', test: /\/node_modules\/@pmndrs\/(?:upscaler|downsampler)\//, priority: 15 },
             // Split closed acyclic Scene3DRenderer subgraphs so every chunk stays under the 500 KB budget.
             {
               name: 'scene3d-glsl',

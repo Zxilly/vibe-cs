@@ -49,10 +49,8 @@ const CLIP_COLLECTING_VIEWS: ReadonlySet<MatchViewId> = new Set([
   'overview',
   'rounds',
   'players',
-  'duels',
   'replay',
   'highlights',
-  'review',
   'teams',
 ]);
 
@@ -187,18 +185,15 @@ export function MatchWorkspacePage() {
               })}
           actions={
             <>
-              <Button
-                variant="secondary"
-                size="sm"
-                aria-current={context.view === 'review' ? 'page' : undefined}
-                disabled={context.view === 'review'}
-                {...(context.view === 'review'
-                  ? { disabledReason: t`当前已在复盘笔记与 AI 点评视图` }
-                  : {})}
-                onClick={() => updateContext({ view: 'review', tab: 'conclusions' })}
-              >
-                <Trans>AI 点评</Trans>
-              </Button>
+              {context.view === 'review' ? null : (
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => updateContext({ view: 'review', tab: 'conclusions' })}
+                >
+                  <Trans>AI 点评</Trans>
+                </Button>
+              )}
               {/* Visible at every width and never in an overflow menu —
                   `MatchContextBar` keeps its `actions` slot out of the fold for
                   that reason. It stays secondary: the view's single primary is

@@ -258,7 +258,7 @@ function PlayersBody({ demoId, context, updateContext }: MatchViewProps) {
   const empty = gate.analysis !== undefined && rows.length === 0;
 
   return (
-    <ViewFrame view="players" state={empty ? 'empty' : gate.state}>
+    <ViewFrame view="players" fill state={empty ? 'empty' : gate.state}>
       <ViewPanel
         id="scoreboard"
         title={<Trans>玩家</Trans>}
@@ -332,7 +332,7 @@ export function PlayerMatchDetail({ analysis, row, addToVideo }: PlayerMatchDeta
       {/* The tiles wrap rather than split the width evenly: 「16 / 19 / 4」 is
           wider than 「68.8」, and an even third of a 380px panel folded it onto
           two lines. Each tile takes its content and a share of the rest. */}
-      <div className="flex flex-wrap overflow-hidden rounded-md border border-divider">
+      <div className="flex flex-none flex-wrap overflow-hidden rounded-md border border-divider">
         <StatCell label={<Trans>K / D / A</Trans>}>
           {`${formatFixed(row.kills, 0)} / ${formatFixed(row.deaths, 0)} / ${formatFixed(row.assists, 0)}`}
         </StatCell>
@@ -353,7 +353,7 @@ export function PlayerMatchDetail({ analysis, row, addToVideo }: PlayerMatchDeta
         </p>
       )}
 
-      <section data-player-weapons="" className="overflow-hidden rounded-md border border-divider">
+      <section data-player-weapons="" className="flex-none overflow-hidden rounded-md border border-divider">
         <PanelHead>
           <Trans>武器</Trans>
         </PanelHead>
@@ -386,7 +386,7 @@ export function PlayerMatchDetail({ analysis, row, addToVideo }: PlayerMatchDeta
         )}
       </section>
 
-      <section data-player-highlights="" className="overflow-hidden rounded-md border border-divider">
+      <section data-player-highlights="" className="flex-none overflow-hidden rounded-md border border-divider">
         <PanelHead>
           <Trans>这一场的高光</Trans>
         </PanelHead>

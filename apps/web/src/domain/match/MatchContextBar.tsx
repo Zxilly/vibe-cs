@@ -300,7 +300,7 @@ export function MatchContextBar({
                  takes an open panel with it. */
               <Popover
                 label={i18n._(MORE_LABEL)}
-                align="end"
+                align="start"
                 width="inspector"
                 data-match-details=""
                 className="flex flex-col gap-2.5"

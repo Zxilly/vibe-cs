@@ -238,6 +238,8 @@ export interface ReplayCanvasProps {
   readonly onSelectEngagement: (engagementId: string) => void;
   readonly selectionSummary?: ReactNode | undefined;
   readonly footnote?: ReactNode | undefined;
+  /** Hide the floating legend on compact previews where it would cover markers. */
+  readonly showLegend?: boolean | undefined;
   readonly className?: string | undefined;
 }
 
@@ -267,6 +269,7 @@ export function ReplayCanvas({
   onSelectEngagement,
   selectionSummary,
   footnote,
+  showLegend = true,
   className,
 }: ReplayCanvasProps) {
   /* Only the layers that are switched on get a legend row: a key for something
@@ -313,7 +316,7 @@ export function ReplayCanvas({
       {...(emptyActions === undefined ? {} : { emptyActions })}
       {...(selectionSummary === undefined ? {} : { selectionSummary })}
       {...(footnote === undefined ? {} : { footnote })}
-      legend={legend}
+      legend={showLegend ? legend : undefined}
     >
       {(projection: MapCanvasProjection) => (
         <>

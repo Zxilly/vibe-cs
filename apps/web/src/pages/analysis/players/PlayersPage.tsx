@@ -262,7 +262,7 @@ export function PlayersPage() {
         })
       }
       limit={PLAYER_COMPARE_LIMIT}
-      onClear={collapsed ? clearCompare : undefined}
+      onClear={collapsed || state.compare.length < PLAYER_COMPARE_LIMIT ? clearCompare : undefined}
     />
   );
 
@@ -305,23 +305,7 @@ export function PlayersPage() {
           </div>
         </Toolbar>
       }
-      footer={
-        collapsed ? (
-          panel
-        ) : state.compare.length === 0 ? null : (
-          <SelectionBar
-            summary={
-              <Trans>
-                已选 {state.compare.length} 名 · 比较上限 {PLAYER_COMPARE_LIMIT} 名
-              </Trans>
-            }
-          >
-            <Button variant="secondary" size="sm" onClick={clearCompare}>
-              <Trans>清空选择</Trans>
-            </Button>
-          </SelectionBar>
-        )
-      }
+      footer={collapsed ? panel : null}
     >
       <div className="flex min-h-0 min-w-0 flex-1">
         <div ref={tablePaneRef} className="flex min-h-0 min-w-0 flex-1 flex-col">
@@ -388,14 +372,28 @@ export function PlayersPage() {
               />
             }
             footer={
-              <Pagination
-                page={state.page}
-                pageSize={PLAYER_PAGE_SIZE}
-                total={total}
-                loading={directory.isPending}
-                onPageChange={(page) => commit({ ...state, page })}
-                summary={<Trans>共 {total} 名选手</Trans>}
-              />
+              !collapsed && state.compare.length >= PLAYER_COMPARE_LIMIT ? (
+                <SelectionBar
+                  summary={
+                    <Trans>
+                      已选 {state.compare.length} 名 · 比较上限 {PLAYER_COMPARE_LIMIT} 名
+                    </Trans>
+                  }
+                >
+                  <Button variant="secondary" size="sm" onClick={clearCompare}>
+                    <Trans>清空选择</Trans>
+                  </Button>
+                </SelectionBar>
+              ) : (
+                <Pagination
+                  page={state.page}
+                  pageSize={PLAYER_PAGE_SIZE}
+                  total={total}
+                  loading={directory.isPending}
+                  onPageChange={(page) => commit({ ...state, page })}
+                  summary={<Trans>共 {total} 名选手</Trans>}
+                />
+              )
             }
           />}
         </div>

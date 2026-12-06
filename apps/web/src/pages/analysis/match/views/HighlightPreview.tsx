@@ -115,6 +115,7 @@ export function HighlightPreview({
       <div className="mx-auto aspect-square w-72 max-w-full flex-none overflow-hidden rounded-md border border-divider bg-neutral-100">
       <ReplayCanvas
         className="size-full"
+        showLegend={false}
         mapName={mapName ?? ''}
         overviewTransform={radar.data?.transform}
         basemap={radarSrc === null ? undefined : (

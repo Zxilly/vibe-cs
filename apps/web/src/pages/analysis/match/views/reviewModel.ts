@@ -300,9 +300,10 @@ export type EvidenceCitation =
   | { readonly kind: 'unknown'; readonly id: string };
 
 export function resolveCitations(
-  ids: readonly string[],
+  ids: readonly string[] | undefined,
   analysis: AnalysisWorkspace | undefined,
 ): readonly EvidenceCitation[] {
+  if (!Array.isArray(ids) || ids.length === 0) return [];
   const highlights = new Map<string, Highlight>();
   const events = new Map<string, { round: number; event: TimelineEvent }>();
   if (analysis !== undefined) {

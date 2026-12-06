@@ -106,7 +106,7 @@ function address(): string {
 describe('every condition change is a navigation', () => {
   it('keeps Enter and Escape inside Chinese composition until the condition is complete', async () => {
     const { container } = mount();
-    await screen.findByText('命中 47 条 · 排序：时间倒序');
+    await screen.findByText('排序：时间倒序');
     fireEvent.click(container.querySelector('[data-evidence-select]') as HTMLElement);
     const selected = address();
     fireEvent.click(screen.getByRole('button', { name: '选手' }));
@@ -127,7 +127,7 @@ describe('every condition change is a navigation', () => {
 
   it('does not submit the free-text search while its input method is composing', async () => {
     mount();
-    await screen.findByText('命中 47 条 · 排序：时间倒序');
+    await screen.findByText('排序：时间倒序');
     const box = screen.getByLabelText('检索证据');
     fireEvent.compositionStart(box);
     fireEvent.change(box, { target: { value: 'zhong' } });
@@ -140,7 +140,7 @@ describe('every condition change is a navigation', () => {
 
   it('writes the event family when the segmented control moves', async () => {
     mount();
-    await screen.findByText('命中 47 条 · 排序：时间倒序');
+    await screen.findByText('排序：时间倒序');
 
     fireEvent.click(screen.getByText('多杀'));
     await waitFor(() => {
@@ -150,7 +150,7 @@ describe('every condition change is a navigation', () => {
 
   it('writes the free-text query only when 检索 is pressed', async () => {
     mount();
-    await screen.findByText('命中 47 条 · 排序：时间倒序');
+    await screen.findByText('排序：时间倒序');
 
     const box = screen.getByLabelText('检索证据');
     fireEvent.change(box, { target: { value: 'Kael 的穿墙击杀' } });
@@ -165,7 +165,7 @@ describe('every condition change is a navigation', () => {
 
   it('turns a ＋ chip into a field and commits it on Enter', async () => {
     const { container } = mount();
-    await screen.findByText('命中 47 条 · 排序：时间倒序');
+    await screen.findByText('排序：时间倒序');
 
     fireEvent.click(screen.getByRole('button', { name: '地图' }));
     const field = container.querySelector<HTMLInputElement>('[data-condition-input="map"]');
@@ -181,7 +181,7 @@ describe('every condition change is a navigation', () => {
 
   it('clears the search box when the 关键词 chip is removed', async () => {
     const { container } = mount('/evidence?q=Kael');
-    await screen.findByText('命中 47 条 · 排序：时间倒序');
+    await screen.findByText('排序：时间倒序');
     const box = screen.getByLabelText<HTMLInputElement>('检索证据');
     expect(box.value).toBe('Kael');
 
@@ -196,7 +196,7 @@ describe('every condition change is a navigation', () => {
 
   it('removes a condition when its chip is pressed, and returns to page 1', async () => {
     const { container } = mount('/evidence?player=Kael&map=de_mirage&page=4');
-    await screen.findByText('命中 47 条 · 排序：时间倒序');
+    await screen.findByText('排序：时间倒序');
 
     fireEvent.click(container.querySelector('[data-condition="map"]') as HTMLElement);
     await waitFor(() => {
@@ -208,7 +208,7 @@ describe('every condition change is a navigation', () => {
 
   it('names each removable condition and preserves unrelated filters', async () => {
     mount('/evidence?player=Kael&map=de_mirage');
-    await screen.findByText('命中 47 条 · 排序：时间倒序');
+    await screen.findByText('排序：时间倒序');
     const removeMap = screen.getByRole('button', { name: '移除条件：地图：de_mirage' });
     expect(screen.getByRole('button', { name: '移除条件：选手：Kael' })).toBeTruthy();
     fireEvent.click(removeMap);
@@ -218,7 +218,7 @@ describe('every condition change is a navigation', () => {
 
   it('commits 近 30 天 as a concrete date, not as a relative word', async () => {
     mount();
-    await screen.findByText('命中 47 条 · 排序：时间倒序');
+    await screen.findByText('排序：时间倒序');
 
     fireEvent.click(screen.getByRole('button', { name: '近 30 天' }));
     await waitFor(() => {
@@ -232,7 +232,7 @@ describe('what the page sends', () => {
   it('turns the URL into the service s own query shape', async () => {
     const { client, queries } = stubClient();
     mount('/evidence?family=kill&player=Kael&headshot=1&from=2026-07-16&page=2', client);
-    await screen.findByText('命中 47 条 · 排序：时间倒序');
+    await screen.findByText('排序：时间倒序');
 
     expect(queries.at(-1)).toEqual({
       page: 2,
@@ -258,14 +258,14 @@ describe('selecting a row', () => {
     expect(container.querySelector('[data-inspector]')).toBeNull();
     expect(screen.queryByText('还没有选中证据')).toBeNull();
     fireEvent.click(container.querySelector('[data-condition-clear-all]') as HTMLElement);
-    await screen.findByText('命中 47 条 · 排序：时间倒序');
+    await screen.findByText('排序：时间倒序');
     expect(container.querySelector('[data-inspector]')).not.toBeNull();
     expect(address()).not.toContain('q=');
   });
 
   it('focuses the first visible result without writing an explicit selection', async () => {
     const { container } = mount();
-    await screen.findByText('命中 47 条 · 排序：时间倒序');
+    await screen.findByText('排序：时间倒序');
 
     await waitFor(() => {
       expect(screen.queryByText('还没有选中证据')).toBeNull();
@@ -277,7 +277,7 @@ describe('selecting a row', () => {
 
   it('puts the evidence id in the URL, so the selection is shareable', async () => {
     const { container } = mount();
-    await screen.findByText('命中 47 条 · 排序：时间倒序');
+    await screen.findByText('排序：时间倒序');
 
     fireEvent.click(container.querySelectorAll('[data-evidence-select]')[0] as HTMLElement);
     await waitFor(() => {
@@ -285,37 +285,36 @@ describe('selecting a row', () => {
     });
   });
 
-  it('brings up the selection bar the artboard draws', async () => {
+  it('focuses the selected row in the Inspector without spawning a redundant selection bar', async () => {
     const { container } = mount();
-    await screen.findByText('命中 47 条 · 排序：时间倒序');
+    await screen.findByText('排序：时间倒序');
 
     fireEvent.click(container.querySelectorAll('[data-evidence-select]')[0] as HTMLElement);
-    expect(await screen.findByText('已选 1 条证据')).toBeTruthy();
+    await waitFor(() => {
+      expect(address()).toContain('evidence=demo%3Aaurora%2Fevent%3Ae-0');
+    });
+    expect(container.querySelector('[data-selection-bar]')).toBeNull();
     expect(screen.queryByText('批量注释')).toBeNull();
   });
 
-  it('releases the selection from the bar, on Esc, and by pressing the row again', async () => {
+  it('releases the selection on Esc and by pressing the row again', async () => {
     const { container } = mount();
-    await screen.findByText('命中 47 条 · 排序：时间倒序');
+    await screen.findByText('排序：时间倒序');
     const row = () => container.querySelectorAll('[data-evidence-select]')[1] as HTMLElement;
 
     fireEvent.click(row());
-    await screen.findByText('已选 1 条证据');
-    fireEvent.click(screen.getByRole('button', { name: '清空选择' }));
     await waitFor(() => {
-      expect(address()).not.toContain('evidence=');
+      expect(address()).toContain('evidence=');
     });
-    expect(screen.queryByText('已选 1 条证据')).toBeNull();
-
-    fireEvent.click(row());
-    await screen.findByText('已选 1 条证据');
     fireEvent.keyDown(window, { key: 'Escape' });
     await waitFor(() => {
       expect(address()).not.toContain('evidence=');
     });
 
     fireEvent.click(row());
-    await screen.findByText('已选 1 条证据');
+    await waitFor(() => {
+      expect(address()).toContain('evidence=');
+    });
     fireEvent.click(row());
     await waitFor(() => {
       expect(address()).not.toContain('evidence=');
@@ -324,12 +323,13 @@ describe('selecting a row', () => {
 
   it('keeps the selection when Esc only cancels an inline condition field', async () => {
     const { container } = mount();
-    await screen.findByText('命中 47 条 · 排序：时间倒序');
+    await screen.findByText('排序：时间倒序');
 
     fireEvent.click(container.querySelectorAll('[data-evidence-select]')[1] as HTMLElement);
-    await screen.findByText('已选 1 条证据');
+    await waitFor(() => {
+      expect(address()).toContain('evidence=');
+    });
     const selected = address();
-    expect(selected).toContain('evidence=');
 
     fireEvent.click(screen.getByRole('button', { name: '地图' }));
     const field = container.querySelector<HTMLInputElement>('[data-condition-input="map"]');
@@ -340,7 +340,6 @@ describe('selecting a row', () => {
     expect(container.querySelector('[data-condition-input="map"]')).toBeNull();
     expect(screen.getByRole('button', { name: '地图' })).toBeTruthy();
     expect(address()).toBe(selected);
-    expect(screen.getByText('已选 1 条证据')).toBeTruthy();
   });
 
   it('adds a result straight into the most recent project, with no dialog', async () => {
@@ -361,7 +360,7 @@ describe('selecting a row', () => {
         });
       },
     });
-    await screen.findByText('命中 47 条 · 排序：时间倒序');
+    await screen.findByText('排序：时间倒序');
     expect(await screen.findByText('加入作品会放进')).toBeTruthy();
     const row = container.querySelectorAll('[data-evidence-row]')[0] as HTMLElement;
     fireEvent.click(within(row).getByRole('button', { name: '加入作品' }));
@@ -382,7 +381,7 @@ describe('density at 248 matches and 1 284 632 rows (§10.3)', () => {
 
   it('never puts more than one page of rows in the DOM', async () => {
     const { container } = mount();
-    await screen.findByText('命中 47 条 · 排序：时间倒序');
+    await screen.findByText('排序：时间倒序');
     expect(container.querySelectorAll('[data-evidence-row]').length).toBeLessThanOrEqual(20);
   });
 });
@@ -428,7 +427,7 @@ describe('writing a note on a hit', () => {
   it('stores the note on the current row and lists it in the Inspector', async () => {
     const { client, writes } = stubClient();
     mount('/evidence', client);
-    await screen.findByText('命中 47 条 · 排序：时间倒序');
+    await screen.findByText('排序：时间倒序');
     await screen.findByText('还没有注释。');
 
     fireEvent.change(screen.getByLabelText('注释内容'), { target: { value: '这堵墙的穿点可以做教学' } });
@@ -476,18 +475,18 @@ describe('the annotations view', () => {
     expect(container.querySelector('[data-annotation="ann-2"][aria-current="true"]')).not.toBeNull();
   });
 
-  it('flips a note between 待处理 and 已处理 through the write path', async () => {
+  it('flips a note between 待处理 and 已处理 through the Inspector write path', async () => {
     const { client, writes } = stubClient([annotation({ id: 'ann-1' })]);
     const { container } = mount('/evidence?view=annotations', client);
     await screen.findByText(/共 1 条注释/u);
-    const card = container.querySelector('[data-annotation="ann-1"]') as HTMLElement;
+    const inspector = container.querySelector('[data-inspector]') as HTMLElement;
 
-    fireEvent.click(within(card).getByRole('button', { name: '标记已处理' }));
+    fireEvent.click(within(inspector).getByRole('button', { name: '标记已处理' }));
     await waitFor(() => {
       expect(writes).toHaveLength(1);
     });
     expect(writes[0]).toMatchObject({ id: 'ann-1', review_state: 'resolved' });
-    expect(await within(card).findByRole('button', { name: '重新打开' })).toBeTruthy();
+    expect(await within(inspector).findByRole('button', { name: '重新打开' })).toBeTruthy();
   });
 
   it('goes back to the results view without losing the address', async () => {
@@ -513,8 +512,8 @@ describe('the annotations view', () => {
       expect(container.querySelector('[data-annotation="ann-1"]')).not.toBeNull();
     });
 
-    const card = container.querySelector('[data-annotation="ann-1"]') as HTMLElement;
-    fireEvent.click(within(card).getByRole('button', { name: '删除' }));
+    const inspector = container.querySelector('[data-inspector]') as HTMLElement;
+    fireEvent.click(within(inspector).getByRole('button', { name: '删除注释' }));
     expect(deleteEvidenceAnnotation).not.toHaveBeenCalled();
     const dialog = screen.getByRole('dialog');
     fireEvent.click(within(dialog).getByRole('button', { name: '删除' }));

@@ -319,7 +319,16 @@ export function PlayerComparePanel({
         title={<Trans>比较</Trans>}
         label={t`比较`}
         summary={<Trans>已选 {left.name}，还差一名</Trans>}
-        summaryActions={compareAction('sm')}
+        summaryActions={
+          <>
+            {compareAction('sm')}
+            {onClear === undefined ? null : (
+              <Button variant="secondary" size="sm" onClick={onClear}>
+                <Trans>清空选择</Trans>
+              </Button>
+            )}
+          </>
+        }
         footer={addToCompare === undefined && onClear === undefined ? undefined : (
           <>{addToCompare}{onClear === undefined ? null : <ClearFooter onClear={onClear} />}</>
         )}
@@ -365,6 +374,13 @@ export function PlayerComparePanel({
         <Trans>
           比较 {left.name} 与 {right.name}
         </Trans>
+      }
+      summaryActions={
+        onClear === undefined ? undefined : (
+          <Button variant="secondary" size="sm" onClick={onClear}>
+            <Trans>清空选择</Trans>
+          </Button>
+        )
       }
       footer={onClear === undefined && swapFooter === null ? undefined : (
         <>

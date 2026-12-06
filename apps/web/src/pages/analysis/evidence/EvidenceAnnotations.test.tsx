@@ -25,7 +25,6 @@ const base = {
   activeId: '',
   onSelect: () => undefined,
   onOpen: () => undefined,
-  onToggleReviewState: () => undefined,
 };
 
 const rows = [
@@ -56,10 +55,13 @@ describe('the list', () => {
     expect(html).toContain('hover:bg-neutral-100');
   });
 
-  it('offers the action that changes the state, not the state the note is in', () => {
-    // ann-1 is open → 标记已处理; ann-2 is resolved → 重新打开.
-    expect(html).toContain('标记已处理');
-    expect(html).toContain('重新打开');
+  it('shows status badges and quick 定位 without duplicating Inspector edit/delete controls', () => {
+    expect(html).toContain('待处理');
+    expect(html).toContain('已处理');
+    expect(html).toContain('定位');
+    expect(html).not.toContain('标记已处理');
+    expect(html).not.toContain('编辑');
+    expect(html).not.toContain('删除');
   });
 
   it('marks the current row with aria-current and the accent plate', () => {

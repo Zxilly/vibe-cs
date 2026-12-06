@@ -15,7 +15,7 @@ import { useCreateMatchAnnotation, useDeleteMatchAnnotation, useUpdateMatchAnnot
 import { collectedClipRange, type ProjectCollectedClip } from '../../../domain/project/collectedClip';
 import { Empty } from '../../../design/data';
 import { Alert, Dialog, toast } from '../../../design/feedback';
-import { Page, SelectionBar, Toolbar, useCollapsed } from '../../../design/layout';
+import { Page, Toolbar, useCollapsed } from '../../../design/layout';
 import { Button, InputGroup, InputGroupAddon, InputGroupInput, Seg } from '../../../design/primitives';
 import { CS2_TICK_RATE, EVIDENCE_KIND } from '../../../domain/match';
 import type { EvidenceAnnotation, EvidenceSearchItem } from '../../../shared/desktop/dto';
@@ -180,8 +180,6 @@ export function EvidencePage() {
     });
   };
 
-  const clearSelection = () => commit({ ...state, evidenceId: '' });
-
   /* Esc drops an explicit selection, the way it closes anything else a click
      opened. Not while the add-to-project dialog is up: that Esc is its. */
   useEffect(() => {
@@ -331,7 +329,7 @@ export function EvidencePage() {
                 })}
             summary={
               search.data === undefined ? null : (
-                <Trans>命中 {search.data.total} 条 · 排序：时间倒序</Trans>
+                <Trans>排序：时间倒序</Trans>
               )
             }
           />
@@ -387,30 +385,7 @@ export function EvidencePage() {
           </div>
         )
       }
-      footer={
-        collapsed ? (
-          detail
-        ) : state.view !== 'evidence' || !hasExplicitSelection || activeRow === null ? null : (
-          <SelectionBar
-            summary={<Trans>已选 1 条证据</Trans>}
-            primary={
-              <Button
-                variant="secondary"
-                size="sm"
-                disabled={activeRowAddDisabledReason !== undefined}
-                {...(activeRowAddDisabledReason === undefined ? {} : { disabledReason: activeRowAddDisabledReason })}
-                onClick={() => collect(collectedClip(activeRow))}
-              >
-                <Trans>加入作品</Trans>
-              </Button>
-            }
-          >
-            <Button variant="secondary" size="sm" onClick={clearSelection}>
-              <Trans>清空选择</Trans>
-            </Button>
-          </SelectionBar>
-        )
-      }
+      footer={collapsed ? detail : null}
     >
       <>
       {state.view === 'evidence' ? <CollectTargetBar quickAdd={quickAdd} /> : null}
@@ -475,12 +450,6 @@ export function EvidencePage() {
               activeId={activeAnnotation?.id ?? ''}
               onSelect={(annotation) => commit({ ...state, annotationId: annotation.id })}
               onOpen={openAnnotation}
-              onToggleReviewState={toggleReviewState}
-              togglePending={updateNote.isPending}
-              onEdit={(annotation, body, tags) => editAnnotation(annotation, body, tags)}
-              onDelete={(annotation) => setDeletingAnnotation(annotation)}
-              mutatingId={mutatingNoteId}
-              deletePending={deleteNote.isPending}
               loading={annotations.isPending}
               {...(annotationsError === null
                 ? {}

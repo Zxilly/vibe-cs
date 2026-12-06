@@ -44,6 +44,10 @@ export interface MatchInspectorPanelProps {
   readonly secondaryActions?: ReactNode | undefined;
   /** Label for the folded strip's drawer button. Defaults to 「详情」. */
   readonly openLabel?: ReactNode | undefined;
+  /** Omit the primary 「加入作品」 button when the view has no clip-add capability. */
+  readonly hideAddAction?: boolean | undefined;
+  /** Omit 「加入作品」 from the folded strip when the view body already renders one. */
+  readonly hideSummaryAddAction?: boolean | undefined;
   /** The §8 fold, as the shell observed it. */
   readonly collapsed: boolean;
 }
@@ -58,6 +62,8 @@ export function MatchInspectorPanel({
   batch,
   secondaryActions,
   openLabel,
+  hideAddAction = false,
+  hideSummaryAddAction = false,
   collapsed,
 }: MatchInspectorPanelProps) {
   const label = t`选中项详情`;
@@ -65,6 +71,8 @@ export function MatchInspectorPanel({
   const hasSelection = hasBatch || (selection !== undefined && Object.keys(selection).length > 0);
   const addDisabled = addToVideo.disabled || !hasSelection;
   const addDisabledReason = addToVideo.disabledReason ?? (hasSelection ? undefined : t`先选择一个回合、选手或片段`);
+  const showAdd = !hideAddAction;
+  const showSummaryAdd = showAdd && !hideSummaryAddAction;
   const add = (
     <Button
       variant="primary"
@@ -83,6 +91,15 @@ export function MatchInspectorPanel({
       {addLabel ?? <Trans>加入作品</Trans>}
     </Button>
   );
+  const footer =
+    (!collapsed && showAdd) || secondaryActions !== undefined ? (
+      <>
+        {collapsed || !showAdd ? null : add}
+        {secondaryActions === undefined ? null : (
+          <div className="flex items-center gap-2.5">{secondaryActions}</div>
+        )}
+      </>
+    ) : undefined;
 
   return (
     <Inspector
@@ -95,15 +112,8 @@ export function MatchInspectorPanel({
          Folded, the same action rides the summary strip — §8: 主动作在任何宽度
          下保持可见，不进溢出菜单 — and the seconds go into the drawer footer
          with it, where there is room for them. */
-      summaryActions={add}
-      footer={
-        <>
-          {collapsed ? null : add}
-          {secondaryActions === undefined ? null : (
-            <div className="flex items-center gap-2.5">{secondaryActions}</div>
-          )}
-        </>
-      }
+      summaryActions={showSummaryAdd ? add : undefined}
+      footer={footer}
     >
       {children}
     </Inspector>

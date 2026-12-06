@@ -48,6 +48,7 @@
 
 import { t } from '@lingui/core/macro';
 import { Trans } from '@lingui/react/macro';
+import { ChevronDown, Layers } from 'lucide-react';
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 
 import { useMatchAnalysis, useMatchHeatPoints, useMatchReplay, useMapRadarOverview, analysisIsMissing } from '../../../../data/match';
@@ -55,7 +56,7 @@ import { dataErrorMessage } from '../../../../data/errors';
 import { useNativeShell } from '../../../../data/nativeShell';
 import { Empty, Skeleton } from '../../../../design/data';
 import { Alert, Popover, StatusDot } from '../../../../design/feedback';
-import { Button, Checkbox, NativeSelect, Seg } from '../../../../design/primitives';
+import { Button, Checkbox, NativeSelect, Seg, Slider } from '../../../../design/primitives';
 import {
   DEFAULT_HEAT_GRID_SIZE,
   DEFAULT_HEAT_STEPS,
@@ -385,7 +386,15 @@ function ReplayBody({ demoId, context, updateContext, addToVideo }: MatchViewPro
   const durationSeconds = slice === null ? 0 : (slice.endTick - slice.startTick) / slice.tickRate;
   const currentSeconds =
     slice === null || effectiveTick === null ? 0 : (effectiveTick - slice.startTick) / slice.tickRate;
+  const totalTicks = slice === null ? 0 : Math.max(0, slice.endTick - slice.startTick);
+  const currentTickOffset = slice === null || effectiveTick === null ? 0 : Math.round(effectiveTick - slice.startTick);
   const clipRange = resolveMarkedClipRange(clipInTick, clipOutTick);
+  const clipInPercent = slice === null || clipInTick === null || totalTicks <= 0
+    ? null
+    : Math.max(0, Math.min(100, ((clipInTick - slice.startTick) / totalTicks) * 100));
+  const clipOutPercent = slice === null || clipOutTick === null || totalTicks <= 0
+    ? null
+    : Math.max(0, Math.min(100, ((clipOutTick - slice.startTick) / totalTicks) * 100));
   const clipInSeconds = slice === null || clipInTick === null
     ? undefined
     : (clipInTick - slice.startTick) / slice.tickRate;
@@ -456,7 +465,13 @@ function ReplayBody({ demoId, context, updateContext, addToVideo }: MatchViewPro
           width="subnav"
           data-replay-layers=""
           className="flex flex-col gap-4"
-          trigger={<Button size="sm" variant="ghost"><Trans>图层</Trans></Button>}
+          trigger={
+            <Button size="sm" variant="secondary">
+              <Layers className="size-3.5" aria-hidden="true" />
+              <Trans>图层</Trans>
+              <ChevronDown className="size-3.5" aria-hidden="true" />
+            </Button>
+          }
         >
           <section>
             <LayerHeading>
@@ -734,8 +749,59 @@ function ReplayBody({ demoId, context, updateContext, addToVideo }: MatchViewPro
 
         <div
           data-replay-transport=""
-          className="flex flex-none flex-col gap-1.5 border-t border-divider px-3 py-1.5 lg:px-4 @[860px]:flex-row @[860px]:flex-wrap @[860px]:items-center @[860px]:justify-between @[860px]:gap-x-4 @[860px]:gap-y-1.5"
+          className="flex flex-none flex-col gap-2 border-t border-divider px-3 py-2 lg:px-4"
         >
+          <div data-replay-scrubber="" className="relative flex items-center py-0.5">
+            {clipInPercent !== null && clipOutPercent !== null ? (
+              <span
+                aria-hidden="true"
+                data-replay-range-band=""
+                className="pointer-events-none absolute top-1/2 h-2 -translate-y-1/2 rounded-full bg-accent-200"
+                style={{
+                  left: `${String(Math.min(clipInPercent, clipOutPercent))}%`,
+                  width: `${String(Math.abs(clipOutPercent - clipInPercent))}%`,
+                }}
+              />
+            ) : null}
+            {clipInPercent === null ? null : (
+              <span
+                aria-hidden="true"
+                data-replay-in-mark=""
+                className="pointer-events-none absolute top-1/2 z-10 h-3 w-0.5 -translate-y-1/2 bg-accent-700"
+                style={{ left: `${String(clipInPercent)}%` }}
+              />
+            )}
+            {clipOutPercent === null ? null : (
+              <span
+                aria-hidden="true"
+                data-replay-out-mark=""
+                className="pointer-events-none absolute top-1/2 z-10 h-3 w-0.5 -translate-y-1/2 bg-accent-700"
+                style={{ left: `${String(clipOutPercent)}%` }}
+              />
+            )}
+            <Slider
+              min={0}
+              max={Math.max(1, totalTicks)}
+              step={1}
+              value={currentTickOffset}
+              disabled={status !== 'ready' || totalTicks <= 0}
+              aria-label={t`回放进度`}
+              valueText={formatMillisecondTimecode(currentSeconds)}
+              onChange={(offset) => {
+                setPlaying(false);
+                if (slice !== null) {
+                  const next = clampTick(slice.startTick + offset, slice);
+                  liveTick.current = next;
+                  setSeekRevision((revision) => revision + 1);
+                  setPlayhead(next);
+                }
+              }}
+              onCommit={(offset) => {
+                if (slice !== null) seekTo(slice.startTick + offset);
+              }}
+            />
+          </div>
+          <div className="flex flex-col gap-1.5 @[860px]:flex-row @[860px]:flex-wrap @[860px]:items-center @[860px]:justify-between @[860px]:gap-x-4 @[860px]:gap-y-1.5">
           <Transport
             className="flex-wrap gap-2"
             currentTime={currentSeconds}
@@ -834,6 +900,7 @@ function ReplayBody({ demoId, context, updateContext, addToVideo }: MatchViewPro
               </Button>
             )}
           </div>
+          </div>
         </div>
       </div>
     </ViewFrame>
@@ -910,6 +977,7 @@ function ReplayInspector({ demoId, context, updateContext, addToVideo, collapsed
       addToVideo={inspectorAddToVideo}
       addLabel={inspectorAddLabel}
       {...(inspectorSelection === undefined ? {} : { selection: inspectorSelection })}
+      hideSummaryAddAction
       secondaryActions={selectedEventRow === null ? undefined : (
         <Button
           variant="secondary"
@@ -955,7 +1023,7 @@ function ReplayInspector({ demoId, context, updateContext, addToVideo, collapsed
           <>
             <ul
               data-replay-events=""
-              className="min-h-0 list-none overflow-y-auto overscroll-y-contain"
+              className="max-h-72 min-h-0 list-none overflow-y-auto overscroll-y-contain"
             >
               {rows.map((row) => (
                 <li key={row.id}>

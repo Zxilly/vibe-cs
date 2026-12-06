@@ -843,6 +843,7 @@ function DuelsInspector({ demoId, context, updateContext, addToVideo, collapsed 
           title={<Trans>首杀 · 第 {selectedDuel.round} 回合</Trans>}
           summary={`${killerName} → ${victimName}`}
           addToVideo={duelDisabledAction}
+          hideAddAction
           collapsed={collapsed}
           secondaryActions={
             <>
@@ -891,6 +892,7 @@ function DuelsInspector({ demoId, context, updateContext, addToVideo, collapsed 
         title={<Trans>选中项</Trans>}
         summary={<Trans>未选中任何对位</Trans>}
         addToVideo={duelDisabledAction}
+        hideAddAction
         collapsed={collapsed}
       >
         <p className="text-base leading-normal text-neutral-700">
@@ -913,6 +915,7 @@ function DuelsInspector({ demoId, context, updateContext, addToVideo, collapsed 
           : `${player.name} → ${opponent.name}`
       }
       addToVideo={duelDisabledAction}
+      hideAddAction
       collapsed={collapsed}
       secondaryActions={
         <>

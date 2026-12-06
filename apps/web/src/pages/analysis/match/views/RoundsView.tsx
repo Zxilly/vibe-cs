@@ -621,7 +621,7 @@ export function RoundInspectorBody({
         ) : (
           <ul
             data-match-round-evidence=""
-            className="min-h-0 list-none overflow-y-auto overscroll-y-contain border border-divider"
+            className="max-h-72 min-h-0 list-none overflow-y-auto overscroll-y-contain border border-divider"
           >
             {detail.moments.map((moment) => (
               <li key={moment.id}>

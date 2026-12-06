@@ -59,26 +59,28 @@ export interface ViewFrameProps {
   readonly view: MatchViewId;
   /** `loading` / `empty` / `error` / `ready`, for tests and for bug reports. */
   readonly state?: string | undefined;
+  /** Lock to the content column's viewport height (for single-table views like 玩家). */
+  readonly fill?: boolean | undefined;
   readonly children: ReactNode;
 }
 
 /**
  * The content column of one view.
  *
- * `min-h-0` all the way down and the scroll on the shell's `<main>`: §10.3's
- * rule is that a page never grows a second scrollbar on `body`, which
- * `base.css` has set to `overflow: hidden` — it would simply clip.
- *
- * `flex-1`, so the frame is the column's full height and a panel that asks to
- * `fill` (the 玩家 scoreboard — a view whose body is one table) gets the whole
- * column to scroll in rather than a cap it does not need.
+ * Stacked multi-panel views grow naturally (`flex-none min-h-full`) so the
+ * workspace's `[data-match-content]` container scrolls with full bottom padding
+ * instead of crushing stacked `ViewPanel`s. Single viewport-filling views
+ * (like the 玩家 scoreboard) pass `fill` so their one panel scrolls internally.
  */
-export function ViewFrame({ view, state = 'ready', children }: ViewFrameProps) {
+export function ViewFrame({ view, state = 'ready', fill = false, children }: ViewFrameProps) {
   return (
     <section
       data-match-view={view}
       data-match-view-state={state}
-      className="flex min-h-0 min-w-0 flex-1 flex-col gap-4 p-4 min-[1400px]:p-6"
+      className={cn(
+        'flex min-w-0 flex-col gap-4 p-4 min-[1400px]:p-6',
+        fill ? 'min-h-0 flex-1' : 'min-h-full flex-none',
+      )}
     >
       {children}
     </section>
@@ -107,7 +109,11 @@ export function ViewPanel({ id, title, hint, actions, children, fill = false, cl
   return (
     <section
       data-match-panel={id}
-      className={cn('flex min-w-0 flex-col overflow-hidden rounded-lg border border-divider bg-bg', fill && 'min-h-0 flex-1', className)}
+      className={cn(
+        'flex min-w-0 flex-col overflow-hidden rounded-lg border border-divider bg-bg',
+        fill ? 'min-h-0 flex-1' : 'flex-none',
+        className,
+      )}
     >
       <header className="flex min-h-[var(--h-panel-head)] flex-none flex-wrap items-center gap-3 border-b border-divider bg-surface-chrome px-3.5 py-1.5">
         <h2 className="min-w-0 break-words text-sm font-medium text-text">

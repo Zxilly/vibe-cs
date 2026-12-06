@@ -88,7 +88,7 @@ export function PlayerHeatmapPanel({
        「内容面板各自滚动」). A shrinkable section would take the whole column's
        overflow itself — its square canvas is then centred *over* the title row
        and the kind switch, which is what a 1100 × 700 window used to show. */
-    <section className="flex flex-none flex-col gap-3" data-player-heatmap={mapName}>
+    <section className="flex flex-none flex-col gap-2.5" data-player-heatmap={mapName}>
       <div className="flex flex-none flex-wrap items-center gap-2.5">
         <h2 className="text-sm font-medium">
           <Trans>{displayMap} 热图</Trans>
@@ -105,7 +105,7 @@ export function PlayerHeatmapPanel({
 
       <div
         data-player-heatmap-frame=""
-        className="overflow-hidden rounded-lg border border-divider bg-surface-chrome"
+        className="flex-none overflow-hidden rounded-lg border border-divider bg-surface-chrome"
       >
         <MapCanvas
           mapName={mapName}

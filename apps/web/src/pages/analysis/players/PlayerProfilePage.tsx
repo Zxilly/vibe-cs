@@ -193,7 +193,7 @@ export function PlayerProfilePage() {
 
         <aside
           aria-label={t`地图与最近比赛`}
-          className="flex min-w-0 flex-none flex-col gap-4 p-4 @min-[900px]/profile:w-[var(--w-panel)] @min-[900px]/profile:min-h-0 @min-[900px]/profile:overflow-y-auto @min-[900px]/profile:p-5"
+          className="flex min-w-0 flex-none flex-col gap-3 p-3.5 @min-[900px]/profile:w-[var(--w-panel)] @min-[900px]/profile:min-h-0 @min-[900px]/profile:overflow-y-auto @min-[900px]/profile:p-4"
         >
           <PlayerHeatmapPanel
             playerName={player?.name ?? playerId}
@@ -259,9 +259,9 @@ export function PlayerProfilePage() {
                 }
               />
             ) : (
-              <ul className="flex list-none flex-col gap-2">
+              <ul className="flex list-none flex-col gap-1.5">
                 {recentMatches.map((match) => (
-                  <li key={match.demo_id} className="flex items-baseline justify-between gap-3 border-b border-divider pb-2 text-sm">
+                  <li key={match.demo_id} className="flex items-baseline justify-between gap-3 border-b border-divider pb-1.5 text-sm">
                     <RouteLink to={matchHref(match.demo_id)} title={match.demo_name} className="min-w-0 truncate">
                       {match.demo_name}
                     </RouteLink>

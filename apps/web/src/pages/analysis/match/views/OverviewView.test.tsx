@@ -104,9 +104,9 @@ describe('the three blocks are three doors', () => {
     expect(html).toMatch(/data-highlight-row="[^"]+"[^>]*aria-current="true"/u);
   });
 
-  it('keeps the preview’s scroll inside its own container', () => {
-    expect(html).toMatch(/<ul[^>]*data-match-key-moments[^>]*overflow-y-auto/u);
-    expect(html).toMatch(/<ul[^>]*data-match-key-moments[^>]*overscroll-y-contain/u);
+  it('keeps the preview panel uncrushed so stacked overview panels scroll cleanly', () => {
+    expect(html).toMatch(/data-match-panel="key-moments"[^>]*flex-none/u);
+    expect(html).toContain('data-match-key-moments');
   });
 
   it('offers 加入作品 disabled with the supplied reason, never hidden', () => {

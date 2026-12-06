@@ -187,7 +187,7 @@ function ReviewBody({ demoId, context, updateContext }: MatchViewProps) {
                   {review.data.commentary}
                 </p>
                 <Citations
-                  ids={review.data.evidence_ids}
+                  ids={review.data.evidence_ids ?? []}
                   analysis={analysis.data}
                   updateContext={updateContext}
                 />
@@ -956,6 +956,7 @@ function ReviewInspector({
       }
       addToVideo={reviewAddToVideo}
       selection={selectedHighlight === null ? undefined : highlightSelection(selectedHighlight)}
+      hideAddAction={selectedHighlight === null}
       collapsed={collapsed}
     >
       <div className="flex flex-col gap-3 text-sm">

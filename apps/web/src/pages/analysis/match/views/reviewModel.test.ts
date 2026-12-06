@@ -157,6 +157,10 @@ describe('utilityInsight', () => {
 });
 
 describe('resolveCitations', () => {
+  it('returns an empty list when evidence_ids is missing', () => {
+    expect(resolveCitations(undefined, ANALYSIS)).toEqual([]);
+  });
+
   it('resolves an id against the highlights and the timeline, and keeps the rest', () => {
     const citations = resolveCitations(REVIEW_RESULT.evidence_ids, ANALYSIS);
     expect(citations.map((citation) => citation.kind)).toEqual(['highlight', 'event', 'unknown']);

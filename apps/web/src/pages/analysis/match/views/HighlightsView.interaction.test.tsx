@@ -68,8 +68,8 @@ describe('the type filter', () => {
 });
 
 describe('the batch selection', () => {
-  it('counts the checked rows on the strip', () => {
-    renderHighlights(viewProps());
+  it('counts the checked rows on the strip when collapsed without stacking pagination', () => {
+    renderHighlights({ ...viewProps(), collapsed: true });
     expect(document.querySelector('[data-selection-bar]')).toBeNull();
 
     const boxes = screen.getAllByRole('checkbox', { name: '选择这条高光' });
@@ -78,10 +78,11 @@ describe('the batch selection', () => {
 
     expect(screen.getByText('已选 2 条')).toBeTruthy();
     expect(screen.getAllByRole('button', { name: '加入作品' }).length).toBeGreaterThan(0);
+    expect(screen.queryByText(/共 4 条高光/u)).toBeNull();
   });
 
   it('counts only what the current filter is showing', () => {
-    renderHighlights(viewProps());
+    renderHighlights({ ...viewProps(), collapsed: true });
     const boxes = screen.getAllByRole('checkbox', { name: '选择这条高光' });
     // Rows 0 and 2 are 残局 and 多杀.
     fireEvent.click(boxes[0] as HTMLElement);
@@ -94,7 +95,7 @@ describe('the batch selection', () => {
   });
 
   it('keeps 加入作品 visible and carries the supplied disabled reason', () => {
-    renderHighlights(viewProps());
+    renderHighlights({ ...viewProps(), collapsed: true });
     fireEvent.click(screen.getAllByRole('checkbox', { name: '选择这条高光' })[0] as HTMLElement);
 
     const queue = within(document.querySelector('[data-selection-bar]') as HTMLElement)
@@ -103,7 +104,7 @@ describe('the batch selection', () => {
     expect(document.body.textContent).toContain('录制队列尚未接通');
   });
 
-  it('moves the primary action for a checked set into the Inspector, once', () => {
+  it('moves the primary action for a checked set into the docked Inspector without duplicating a bottom strip', () => {
     const onAddMany = vi.fn();
     const props = { ...viewProps(), addToVideo: { disabled: false, onAddMany } };
     const Provider = HighlightsView.Provider!;
@@ -120,15 +121,12 @@ describe('the batch selection', () => {
     fireEvent.click(boxes[0] as HTMLElement);
     fireEvent.click(boxes[1] as HTMLElement);
 
-    // The Inspector now describes the set, and its main action is the set's.
+    // The docked Inspector owns the batch set — no duplicate SelectionBar below the list.
     expect(screen.getByText('已选 2 条高光')).toBeTruthy();
+    expect(document.querySelector('[data-selection-bar]')).toBeNull();
     expect(screen.queryByRole('button', { name: '把这条高光加入作品' })).toBeNull();
     const primary = screen.getByRole('button', { name: '把已选 2 条加入作品' });
     expect(primary.className).toContain('bg-accent');
-    // The strip keeps an entry point, but not a second blue one.
-    const strip = within(document.querySelector('[data-selection-bar]') as HTMLElement)
-      .getByRole('button', { name: '加入作品' });
-    expect(strip.className).not.toContain('bg-accent');
 
     fireEvent.click(primary);
     expect(onAddMany).toHaveBeenCalledTimes(1);
@@ -136,12 +134,11 @@ describe('the batch selection', () => {
 
     // Clearing from the Inspector clears the list's boxes too — one set.
     fireEvent.click(within(document.querySelector('[data-inspector]') as HTMLElement).getByRole('button', { name: '清空选择' }));
-    expect(document.querySelector('[data-selection-bar]')).toBeNull();
     expect(screen.getByRole('button', { name: '把这条高光加入作品' })).toBeTruthy();
   });
 
-  it('clears the selection and takes the strip away with it', () => {
-    renderHighlights(viewProps());
+  it('clears the selection and takes the collapsed strip away with it', () => {
+    renderHighlights({ ...viewProps(), collapsed: true });
     fireEvent.click(screen.getAllByRole('checkbox', { name: '选择这条高光' })[0] as HTMLElement);
     expect(document.querySelector('[data-selection-bar]')).not.toBeNull();
 
@@ -191,7 +188,7 @@ describe('keyboard picking', () => {
     expect(onAdd).toHaveBeenCalledWith(expect.objectContaining({ highlightId: first }));
 
     fireEvent.keyDown(document.body, { key: 'x' });
-    expect(screen.getByText('已选 1 条')).toBeTruthy();
+    expect((screen.getAllByRole('checkbox', { name: '选择这条高光' })[0] as HTMLElement).getAttribute('aria-checked')).toBe('true');
   });
 
   it('leaves the keys to a focused control that owns them', () => {

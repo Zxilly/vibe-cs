@@ -312,17 +312,7 @@ function HighlightsBody({ demoId, context, updateContext, addToVideo, collapsed 
       )}
 
       <footer className="flex-none">
-        <Pagination
-          page={currentPage}
-          pageSize={HIGHLIGHT_PAGE_SIZE}
-          total={visible.length}
-          summary={<Trans>共 {highlights.length} 条高光，当前筛出 {visible.length} 条</Trans>}
-          onPageChange={(next) => {
-            setPage(next);
-            setSelected(new Set());
-          }}
-        />
-        {batch.length === 0 ? null : (
+        {collapsed && batch.length > 0 ? (
           <SelectionBar
             summary={<Trans>已选 {batch.length} 条</Trans>}
             /* Secondary, not primary: the Inspector carries the one primary
@@ -351,6 +341,17 @@ function HighlightsBody({ demoId, context, updateContext, addToVideo, collapsed 
               <Trans>清空选择</Trans>
             </Button>
           </SelectionBar>
+        ) : (
+          <Pagination
+            page={currentPage}
+            pageSize={HIGHLIGHT_PAGE_SIZE}
+            total={visible.length}
+            summary={<Trans>共 {highlights.length} 条高光，当前筛出 {visible.length} 条</Trans>}
+            onPageChange={(next) => {
+              setPage(next);
+              setSelected(new Set());
+            }}
+          />
         )}
       </footer>
     </Frame>

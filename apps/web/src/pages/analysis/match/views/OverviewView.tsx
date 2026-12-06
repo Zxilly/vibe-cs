@@ -53,10 +53,11 @@
  * skeleton. Every view in this directory is split the same way.
  */
 
+import { useLingui } from '@lingui/react';
 import { Trans } from '@lingui/react/macro';
 
 import { Button } from '../../../../design/primitives';
-import { HighlightRow, RoundTimeline } from '../../../../domain/match';
+import { HIGHLIGHT_KIND, HighlightRow, RoundTimeline } from '../../../../domain/match';
 import type { AnalysisWorkspace } from '../../../../shared/desktop/viewModels';
 import { MatchInspectorPanel } from '../MatchInspectorPanel';
 import { roundSummaries } from '../matchModel';
@@ -192,7 +193,6 @@ export function OverviewPanels({
         id="key-moments"
         title={<Trans>关键时刻</Trans>}
         hint={<Trans>按检出置信度排序</Trans>}
-        fill
         actions={
           preview.length === 0 ? undefined : (
             <Button variant="ghost" size="sm" onClick={() => onUpdateContext({ view: 'highlights' })}>
@@ -208,7 +208,7 @@ export function OverviewPanels({
         ) : (
           <ul
             data-match-key-moments=""
-            className="min-h-0 flex-1 list-none overflow-y-auto overscroll-y-contain"
+            className="list-none"
           >
             {preview.map((highlight) => {
               const candidate = toHighlightCandidate(highlight, directory);
@@ -295,6 +295,7 @@ function OverviewInspector({
   addToVideo,
   collapsed,
 }: MatchViewProps) {
+  const { i18n } = useLingui();
   const gate = useAnalysisGate(demoId);
   const highlight = gate.analysis === undefined
     ? undefined
@@ -325,7 +326,7 @@ function OverviewInspector({
     ),
     tickRate: gate.tickRate,
   };
-  const label = candidate.label ?? candidate.kind;
+  const label = candidate.label ?? i18n._(HIGHLIGHT_KIND[candidate.kind].label);
 
   return (
     <MatchInspectorPanel

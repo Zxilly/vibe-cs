@@ -47,7 +47,7 @@ import { useState } from 'react';
 import { MapGeometrySettings } from './MapGeometrySettings';
 
 import { Skeleton } from '../../../design/data';
-import { Alert, StatusDot, type StatusDotStatus } from '../../../design/feedback';
+import { Alert, StatusDot, toast, type StatusDotStatus } from '../../../design/feedback';
 import { Badge, Button, cn, Seg, Slider } from '../../../design/primitives';
 import { useAppConfig, useQuickCheck, useStorageStatus, useUpdateAppConfig } from '../../../data/config';
 import { useNativeShell, useNativeShellAction, useOpenDirectory } from '../../../data/nativeShell';
@@ -58,6 +58,8 @@ import type {
   DependencyState,
   RecordingVoicePolicy,
 } from '../../../shared/desktop/dto';
+import { RouteLink } from '../navigation/RouteLink';
+import { settingsPath } from './settingsRoutes';
 import {
   formatBytes,
   PathReadout,
@@ -130,25 +132,49 @@ export function GameSection() {
               hint={<Trans>回放与录制都从这个目录启动游戏。</Trans>}
               {...(blockedReason === undefined ? {} : { disabledReason: blockedReason })}
             >
-              <Button
-                variant="secondary"
-                size="sm"
-                {...(shellAction.available
-                  ? { disabled: blocked, ...(blockedReason === undefined ? {} : { disabledReason: blockedReason }) }
-                  : shellAction.buttonProps)}
-                onClick={() => {
-                  setPicking(true);
-                  void shell
-                    .chooseDirectories({ title: t`选择 CS2 安装目录`, multiple: false })
-                    .then((paths) => {
-                      const [path] = paths;
-                      if (path !== undefined) write({ ...current, cs2_path: path });
-                    })
-                    .finally(() => setPicking(false));
-                }}
-              >
-                <Trans>更改</Trans>
-              </Button>
+              <div className="flex items-center gap-2">
+                {current.cs2_path.trim() !== '' ? (
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    disabled={blocked}
+                    {...(blockedReason === undefined ? {} : { disabledReason: blockedReason })}
+                    onClick={() => {
+                      void update.mutateAsync({ ...current, cs2_path: '' })
+                        .then(() => toast.success(t`已恢复自动检测 CS2 目录`))
+                        .catch(() => undefined);
+                    }}
+                  >
+                    <Trans>恢复自动检测</Trans>
+                  </Button>
+                ) : null}
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  {...(shellAction.available
+                    ? { disabled: blocked, ...(blockedReason === undefined ? {} : { disabledReason: blockedReason }) }
+                    : shellAction.buttonProps)}
+                  onClick={() => {
+                    setPicking(true);
+                    void shell
+                      .chooseDirectories({ title: t`选择 CS2 安装目录`, multiple: false })
+                      .then((paths) => {
+                        const [path] = paths;
+                        if (path !== undefined) {
+                          void update.mutateAsync({ ...current, cs2_path: path })
+                            .then(() => toast.success(t`CS2 目录已更新`, { description: path }))
+                            .catch(() => undefined);
+                        }
+                      })
+                      .catch(() => {
+                        toast.error(t`无法打开目录选择器，请重试。`);
+                      })
+                      .finally(() => setPicking(false));
+                  }}
+                >
+                  <Trans>更改</Trans>
+                </Button>
+              </div>
             </SettingsRow>
             <GameLocationReadout
               configured={current.cs2_path}
@@ -160,7 +186,7 @@ export function GameSection() {
               /* Not a field of its own — see the module comment. */
               hint={
                 <Trans>
-                  在「文件与资料库」中更改录制保存位置。
+                  在<RouteLink to={settingsPath('storage')}>文件与资料库</RouteLink>中更改录制保存位置。
                 </Trans>
               }
             >
@@ -287,7 +313,10 @@ export function GameSection() {
               <p className="text-sm text-neutral-600">
                 {/* Honest about *why* it is empty: the service answered, and
                     nothing it answered with was an encoder check. */}
-                <Trans>这次检查里没有编码器项。完整的检查列表在「高级与诊断」。</Trans>
+                <Trans>
+                  这次检查里没有编码器项。完整的检查列表在
+                  <RouteLink to={settingsPath('dependencies')}>高级与诊断</RouteLink>。
+                </Trans>
               </p>
             ) : null}
             <div className="flex flex-wrap items-center justify-between gap-2.5">

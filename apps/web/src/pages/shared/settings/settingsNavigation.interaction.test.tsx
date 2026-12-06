@@ -67,4 +67,47 @@ describe('settings navigation', () => {
     expect(scrollIntoView).toHaveBeenCalled();
     expect(screen.getByRole('button', { name: '高级与诊断' }).getAttribute('aria-current')).toBe('page');
   });
+
+  it('confirms before discarding unsaved settings drafts when switching sections', async () => {
+    media = stubMatchMedia(1400);
+    renderPage({
+      element: <SettingsPage />,
+      route: '/settings?section=app',
+      pattern: '/settings',
+      client: {
+        getConfig: () => Promise.resolve({
+          locale: 'zh-CN',
+          theme: 'system',
+          update_manifest_url: '',
+          data_dir: 'D:\\vibe-cs',
+          cs2_path: '',
+          demo_watch_paths: [],
+          recording: { pre_roll_seconds: 1.5, post_roll_seconds: 1, show_hud: true, show_radar: true, voice: 'all_players' },
+          llm: { provider: 'openai', model: 'gpt-4.1-mini', base_url: 'https://api.openai.com/v1', api_key: '', prompt: '', parameter_style: 'openai', parameters: {} },
+          llm_has_api_key: false,
+          steam: { steam_id: '', web_api_key: '', authentication_code: '', known_share_code: '', maximum_results: 20 },
+          steam_has_web_api_key: false,
+          steam_has_authentication_code: false,
+          steam_has_share_code: false,
+        }),
+      },
+    });
+
+    const manifest = await screen.findByLabelText('更新源地址');
+    fireEvent.change(manifest, { target: { value: 'https://example.com/updates.json' } });
+
+    fireEvent.click(screen.getByRole('button', { name: '游戏与录制' }));
+    const dialog = await screen.findByRole('dialog');
+    expect(dialog.textContent).toContain('放弃未保存的设置更改？');
+
+    // Staying preserves the current section.
+    fireEvent.click(screen.getByRole('button', { name: '继续编辑' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(screen.getByRole('button', { name: '应用' }).getAttribute('aria-current')).toBe('page');
+
+    // Confirming switches sections cleanly.
+    fireEvent.click(screen.getByRole('button', { name: '游戏与录制' }));
+    fireEvent.click(await screen.findByRole('button', { name: '放弃并切换' }));
+    await waitFor(() => expect(screen.getByRole('button', { name: '游戏与录制' }).getAttribute('aria-current')).toBe('page'));
+  });
 });

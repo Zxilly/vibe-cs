@@ -56,7 +56,17 @@ const HISTORY_PAGE_SIZE = 50;
  *  actually finishes, which is what `invalidateAfterMatchDownload` is for. */
 const DOWNLOAD_POLL_MS = 2_000;
 
-export function HistoryWorkspace({ embedded = false }: { readonly embedded?: boolean | undefined }) {
+export interface HistoryWorkspaceProps {
+  readonly embedded?: boolean | undefined;
+  readonly onReturnToLibrary?: (() => void) | undefined;
+}
+
+interface DownloadFailure {
+  readonly item: MatchHistoryItem;
+  readonly reason: string;
+}
+
+export function HistoryWorkspace({ embedded = false, onReturnToLibrary }: HistoryWorkspaceProps) {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
 
@@ -65,6 +75,8 @@ export function HistoryWorkspace({ embedded = false }: { readonly embedded?: boo
      compared pair *is* shareable and therefore lives in the URL. */
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
   const [page, setPage] = useState(1);
+  const [pendingMatchIds, setPendingMatchIds] = useState<ReadonlySet<string>>(new Set());
+  const [downloadFailures, setDownloadFailures] = useState<readonly DownloadFailure[]>([]);
 
   const history = useMatchHistory({ page, page_size: HISTORY_PAGE_SIZE });
   const rows: readonly MatchHistoryItem[] = history.data?.items ?? [];
@@ -93,14 +105,56 @@ export function HistoryWorkspace({ embedded = false }: { readonly embedded?: boo
   const selectedIds = new Set(selectedRows.map((row) => row.id));
 
   /**
-   * Queues one download per match. `clearSelection` is true only for the batch
-   * from the selection bar — a row's own 下载 must leave the checkboxes alone,
-   * or clicking one row would silently empty a batch the user was still
-   * assembling.
+   * Queues one download per match via `Promise.allSettled` so no batch error is
+   * overwritten by a later settlement, and guards each row against duplicate clicks.
    */
   const startDownloads = (items: readonly MatchHistoryItem[], clearSelection = false): void => {
-    for (const item of items) download.mutate(item.match_id);
+    const targets = items.filter((item) => !pendingMatchIds.has(item.match_id));
+    if (targets.length === 0) return;
+
+    sync.reset();
+    cancel.reset();
+    download.reset();
+    setDownloadFailures((current) =>
+      current.filter((entry) => !targets.some((target) => target.match_id === entry.item.match_id)),
+    );
     if (clearSelection) setSelected(new Set());
+
+    const targetIds = new Set(targets.map((item) => item.match_id));
+    setPendingMatchIds((current) => new Set([...current, ...targetIds]));
+
+    void Promise.allSettled(
+      targets.map(async (item) => {
+        await download.mutateAsync(item.match_id);
+        return item;
+      }),
+    ).then((results) => {
+      const failures: DownloadFailure[] = [];
+      results.forEach((result, index) => {
+        if (result.status === 'rejected') {
+          const item = targets[index];
+          if (item !== undefined) {
+            failures.push({
+              item,
+              reason: dataErrorMessage(result.reason) ?? t`下载请求失败`,
+            });
+          }
+        }
+      });
+      if (failures.length > 0) {
+        setDownloadFailures((current) => {
+          const remaining = current.filter(
+            (entry) => !failures.some((failure) => failure.item.match_id === entry.item.match_id),
+          );
+          return [...remaining, ...failures];
+        });
+      }
+      setPendingMatchIds((current) => {
+        const next = new Set(current);
+        for (const id of targetIds) next.delete(id);
+        return next;
+      });
+    });
   };
 
   /* `MatchHistoryItem` carries no job id, so 「取消」 has to find the job that
@@ -111,38 +165,57 @@ export function HistoryWorkspace({ embedded = false }: { readonly embedded?: boo
 
   const readFailure = toDataError(history.error, t`比赛历史读取失败`);
   const steamConfigurationMissing = readFailure?.code === 'dependency_unavailable';
-  const writeError =
-    dataErrorMessage(sync.error) ?? dataErrorMessage(download.error) ?? dataErrorMessage(cancel.error);
+  const syncError = dataErrorMessage(sync.error);
+  const cancelError = dataErrorMessage(cancel.error);
+  const writeError = syncError ?? cancelError;
+
+  const triggerSync = () => {
+    cancel.reset();
+    download.reset();
+    setDownloadFailures([]);
+    sync.mutate();
+  };
+
+  const toolbarActions = [
+    ...(embedded && onReturnToLibrary !== undefined
+      ? [{
+          id: 'library',
+          label: <Trans>返回 Demo 资料库</Trans>,
+          onSelect: onReturnToLibrary,
+          control: <Button variant="ghost" onClick={onReturnToLibrary}><Trans>返回 Demo 资料库</Trans></Button>,
+        }]
+      : []),
+    {
+      id: 'steam-settings',
+      label: <Trans>Steam 设置</Trans>,
+      onSelect: () => void navigate('/settings?section=files&item=steam'),
+      control: (
+        <RouteLink to="/settings?section=files&item=steam">
+          <Trans>Steam 设置</Trans>
+        </RouteLink>
+      ),
+    },
+  ];
 
   return (
     <HistoryFrame
-      embedded={embedded}
+      embedded={embedded && onReturnToLibrary === undefined}
       scroll={false}
       toolbar={
         <Toolbar
-          height={embedded ? 'bar' : 'topbar'}
-          title={<Trans>比赛历史</Trans>}
+          height={embedded && onReturnToLibrary === undefined ? 'bar' : 'topbar'}
+          title={embedded && onReturnToLibrary !== undefined ? <Trans>Steam 下载</Trans> : <Trans>比赛历史</Trans>}
           meta={
             syncedAt === null ? null : (
               <Trans>Steam · 上次同步 {formatSyncedAt(syncedAt)}</Trans>
             )
           }
           inlineActionsWhenCollapsed={1}
-          actions={[
-            {
-              id: 'steam-settings',
-              label: <Trans>Steam 设置</Trans>,
-              control: (
-                <RouteLink to="/settings?section=files&item=steam">
-                  <Trans>Steam 设置</Trans>
-                </RouteLink>
-              ),
-            },
-          ]}
+          actions={toolbarActions}
           primary={
             <Button
               variant={selectedRows.length === 0 ? 'primary' : 'secondary'}
-              onClick={() => sync.mutate()}
+              onClick={triggerSync}
               {...(sync.isPending ? { disabled: true } : {})}
             >
               {sync.isPending ? <Trans>正在同步…</Trans> : <Trans>同步最近比赛</Trans>}
@@ -199,7 +272,7 @@ export function HistoryWorkspace({ embedded = false }: { readonly embedded?: boo
         )
       }
     >
-      <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-5 p-6">
+      <div data-steam-library={embedded ? '' : undefined} className="flex min-h-0 min-w-0 flex-1 flex-col gap-5 p-6">
         {readFailure === null ? null : (
           <Alert
             variant="danger"
@@ -226,11 +299,12 @@ export function HistoryWorkspace({ embedded = false }: { readonly embedded?: boo
         {writeError === null ? null : (
           <Alert
             variant="danger"
+            onDismiss={() => {
+              sync.reset();
+              cancel.reset();
+            }}
             action={{
               label: <Trans>去设置检查 Steam 连接</Trans>,
-              /* The router owns the address, including its hash prefix (§1.1);
-                 a page that wrote `location.hash` itself would break the day the
-                 router mode changes. */
               onAction: () => void navigate('/settings?section=files&item=steam'),
             }}
             detail={<Trans>请重试；若仍失败，请检查 Steam 连接设置。</Trans>}
@@ -239,15 +313,49 @@ export function HistoryWorkspace({ embedded = false }: { readonly embedded?: boo
           </Alert>
         )}
 
+        {downloadFailures.length === 0 ? null : (
+          <Alert
+            variant="danger"
+            onDismiss={() => setDownloadFailures([])}
+            action={{
+              label: <Trans>重试失败项</Trans>,
+              disabled: pendingMatchIds.size > 0,
+              onAction: () => startDownloads(downloadFailures.map((entry) => entry.item)),
+            }}
+            {...(downloadFailures.length > 1
+              ? {
+                  detail: (
+                    <ul className="mt-1 flex flex-col gap-0.5 text-xs">
+                      {downloadFailures.map((entry) => (
+                        <li key={entry.item.match_id}>
+                          {entry.item.map_name ?? entry.item.match_id}：{entry.reason}
+                        </li>
+                      ))}
+                    </ul>
+                  ),
+                }
+              : {})}
+          >
+            {downloadFailures.length === 1
+              ? <Trans>下载没有成功：{downloadFailures[0]!.reason}</Trans>
+              : <Trans>有 {downloadFailures.length} 场对局未能加入下载队列。</Trans>}
+          </Alert>
+        )}
+
         <MatchHistoryTable
           rows={rows}
           stateOptions={stateOptions}
           selected={selectedIds}
           onSelectedChange={setSelected}
+          pendingMatchIds={pendingMatchIds}
           onDownload={(item) => startDownloads([item])}
           onCancel={(item) => {
             const jobId = jobIdFor(item);
-            if (jobId !== undefined) cancel.mutate(jobId);
+            if (jobId !== undefined) {
+              sync.reset();
+              setDownloadFailures([]);
+              cancel.mutate(jobId);
+            }
           }}
           cancelDisabledReason={(item) => {
             if (cancel.isPending && cancel.variables === jobIdFor(item)) return t`正在取消下载`;
@@ -269,9 +377,16 @@ export function HistoryWorkspace({ embedded = false }: { readonly embedded?: boo
                 </Trans>
               }
               actions={
-                <RouteLink to="/library">
-                  <Trans>去 Demo 资料库</Trans>
-                </RouteLink>
+                <>
+                  <Button variant="primary" size="sm" disabled={sync.isPending} onClick={triggerSync}>
+                    {sync.isPending ? <Trans>正在同步…</Trans> : <Trans>同步最近比赛</Trans>}
+                  </Button>
+                  <Button asChild variant="secondary" size="sm">
+                    <RouteLink to="/settings?section=files&item=steam" className="no-underline">
+                      <Trans>Steam 设置</Trans>
+                    </RouteLink>
+                  </Button>
+                </>
               }
             />
           )}

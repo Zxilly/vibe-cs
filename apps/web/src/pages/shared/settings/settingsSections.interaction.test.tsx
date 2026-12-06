@@ -290,15 +290,19 @@ describe('文件与资料库', () => {
     const { written } = render(<FilesSection />, { getConfig: async () => stored });
     const field = await screen.findByLabelText(label);
     expect(field.hasAttribute('aria-required')).toBe(false);
-    expect(screen.getByRole('button', { name: '保存 Steam 设置' }).hasAttribute('disabled')).toBe(false);
+    // Clean form keeps save disabled until an edit is made.
+    expect(screen.getByRole('button', { name: '保存 Steam 设置' }).hasAttribute('disabled')).toBe(true);
 
     fireEvent.change(field, { target: { value: 'bad replacement' } });
 
     const save = screen.getByRole('button', { name: '保存 Steam 设置' });
     expect(save.hasAttribute('disabled')).toBe(true);
+    expect(field.getAttribute('aria-invalid')).toBe('true');
     fireEvent.click(save);
     expect(written).toHaveLength(0);
+    // Editing another valid field with the replacement cleared enables saving.
     fireEvent.change(field, { target: { value: '' } });
+    fireEvent.change(screen.getByLabelText(/^Steam ID/u), { target: { value: '76561198000000001' } });
     expect(screen.getByRole('button', { name: '保存 Steam 设置' }).hasAttribute('disabled')).toBe(false);
   });
 });

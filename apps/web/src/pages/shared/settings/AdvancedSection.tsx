@@ -49,10 +49,11 @@ import {
   useQuickCheck,
   useRuntimeState,
 } from '../../../data/config';
-import { useRevealPath } from '../../../data/nativeShell';
+import { useNativeShellAction, useRevealPath } from '../../../data/nativeShell';
 import { toDataError } from '../../../data/errors';
 import type { DependencyState } from '../../../shared/desktop/dto';
 import { RouteLink } from '../navigation/RouteLink';
+import { settingsPath } from './settingsRoutes';
 import { PathReadout, SettingsBlock, SettingsRow } from './settingsShared';
 
 export function AdvancedSection() {
@@ -62,6 +63,7 @@ export function AdvancedSection() {
   const prepareHlae = usePrepareManagedHlae();
   const exportDiagnostics = useExportDiagnostics();
   const revealPath = useRevealPath();
+  const shellAction = useNativeShellAction();
 
   const runtimeError = toDataError(runtime.error, t`请重试`)?.message ?? null;
   const checksError = toDataError(checks.error, t`请重试`)?.message ?? null;
@@ -105,14 +107,21 @@ export function AdvancedSection() {
                 label={<Trans>正在录制</Trans>}
                 hint={<Trans>这项任务结束前，其它录制与回放都会被拒绝。</Trans>}
               >
-                <span className="font-mono text-xs tabular-nums text-neutral-700">
+                <RouteLink
+                  to={`/tasks/${encodeURIComponent(`recording:${runtime.data.active_recording_job}`)}`}
+                  className="font-mono text-xs tabular-nums"
+                >
                   {runtime.data.active_recording_job}
-                </span>
+                </RouteLink>
               </SettingsRow>
             )}
             <SettingsRow
               label={<Trans>数据目录</Trans>}
-              hint={<Trans>在「文件与资料库」中更改保存位置。</Trans>}
+              hint={
+                <Trans>
+                  在<RouteLink to={settingsPath('storage')}>文件与资料库</RouteLink>中更改保存位置。
+                </Trans>
+              }
             />
             <PathReadout path={runtime.data.data_dir} empty={<Trans>没有数据目录</Trans>} />
           </>
@@ -283,6 +292,7 @@ export function AdvancedSection() {
               <Button
                 variant="ghost"
                 size="sm"
+                {...shellAction.buttonProps}
                 onClick={() => revealPath(exportDiagnostics.data.path)}
               >
                 <Trans>定位文件</Trans>

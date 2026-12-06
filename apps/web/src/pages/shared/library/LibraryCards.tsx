@@ -20,9 +20,12 @@
 
 import { t } from '@lingui/core/macro';
 import { Trans } from '@lingui/react/macro';
+import { MoreHorizontal } from 'lucide-react';
+import type { ReactNode } from 'react';
 
 import { Pagination, Skeleton } from '../../../design/data';
 import { Alert } from '../../../design/feedback';
+import { CARD_LIST_GAP_CLASS, Blueprint, OverflowMenu, type OverflowMenuItem } from '../../../design/layout';
 import { cn } from '../../../design/primitives';
 import type { Paginated } from '../../../shared/desktop/dto';
 import type { DemoSummary } from '../../../shared/desktop/viewModels';
@@ -36,8 +39,6 @@ import {
   EMPTY_CELL,
 } from './libraryFormat';
 import { LIBRARY_PAGE_SIZE } from './libraryQuery';
-import type { ReactNode } from 'react';
-import { CARD_LIST_GAP_CLASS, Blueprint } from '../../../design/layout';
 
 export interface LibraryCardsProps {
   readonly page: Paginated<DemoSummary> | undefined;
@@ -51,6 +52,7 @@ export interface LibraryCardsProps {
   readonly filtered: boolean;
   readonly onClearFilters: () => void;
   readonly emptyActions: ReactNode;
+  readonly cardMenuItems?: ((demo: DemoSummary) => readonly OverflowMenuItem[]) | undefined;
 }
 
 export function LibraryCards({
@@ -65,6 +67,7 @@ export function LibraryCards({
   filtered,
   onClearFilters,
   emptyActions,
+  cardMenuItems,
 }: LibraryCardsProps) {
   const rows = page?.items ?? [];
   const total = page?.total ?? 0;
@@ -128,6 +131,7 @@ export function LibraryCards({
                   onActivate={() => {
                     onActivate(demo);
                   }}
+                  menuItems={cardMenuItems?.(demo)}
                 />
               </li>
             ))}
@@ -172,57 +176,80 @@ function DemoCard({
   demo,
   active,
   onActivate,
+  menuItems,
 }: {
   demo: DemoSummary;
   active: boolean;
   onActivate: () => void;
+  menuItems?: readonly OverflowMenuItem[] | undefined;
 }) {
   const score = formatScore(demo);
   const mapLabel = formatMapName(demo.map_name);
 
   return (
     <Blueprint
-      as="button"
-      data-demo-card={demo.id}
-      aria-current={active ? 'true' : undefined}
-      aria-label={t`打开 ${demo.display_name} 的详情`}
-      onClick={onActivate}
+      as="div"
       className={cn(
-        'flex w-full flex-col gap-2.5 rounded-lg border p-4 text-left transition-colors',
+        'relative flex w-full flex-col gap-2.5 rounded-lg border p-4 text-left transition-colors',
         active
           ? 'border-accent bg-accent-100'
           : 'border-divider bg-bg hover:border-neutral-500 hover:bg-neutral-100',
       )}
     >
-      <span className="flex items-baseline justify-between gap-3">
-        <span className="min-w-0 truncate font-heading text-base font-medium text-text" title={demo.display_name}>
-          {demo.display_name}
+      <button
+        type="button"
+        data-demo-card={demo.id}
+        aria-current={active ? 'true' : undefined}
+        aria-label={t`打开 ${demo.display_name} 的详情`}
+        onClick={onActivate}
+        className="flex w-full flex-col gap-2.5 text-left focus-visible:outline-none after:absolute after:inset-0 after:rounded-lg"
+      >
+        <span className={cn('flex items-baseline justify-between gap-3', menuItems !== undefined && menuItems.length > 0 && 'pr-9')}>
+          <span className="min-w-0 truncate font-heading text-base font-medium text-text" title={demo.display_name}>
+            {demo.display_name}
+          </span>
+          <span
+            className={cn(
+              'flex-none font-mono text-sm font-medium tabular-nums',
+              score === EMPTY_CELL ? 'text-neutral-600' : active ? 'text-accent-800' : 'text-text',
+            )}
+          >
+            {score}
+          </span>
         </span>
+
+        <span className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs tabular-nums text-neutral-600">
+          <span className="font-medium text-neutral-700" title={demo.map_name}>{mapLabel}</span>
+          <span>·</span>
+          <span>{formatMatchDate(demo.match_date)}</span>
+          {demo.total_rounds > 0 ? (
+            <>
+              <span>·</span>
+              <span><Trans>{formatRounds(demo.total_rounds)} 回合</Trans></span>
+            </>
+          ) : null}
+        </span>
+
+        <span className="flex items-center gap-2 pt-0.5">
+          <DemoStatusMark demo={demo} />
+        </span>
+      </button>
+
+      {menuItems !== undefined && menuItems.length > 0 ? (
         <span
-          className={cn(
-            'flex-none font-mono text-sm font-medium tabular-nums',
-            score === EMPTY_CELL ? 'text-neutral-600' : active ? 'text-accent-800' : 'text-text',
-          )}
+          className="absolute top-2.5 right-2.5 z-10"
+          onClick={(event) => event.stopPropagation()}
+          onKeyDown={(event) => event.stopPropagation()}
         >
-          {score}
+          <OverflowMenu
+            label={t`更多操作：${demo.display_name}`}
+            iconOnly
+            triggerLabel={<MoreHorizontal className="size-4" aria-hidden="true" />}
+            triggerClassName="rounded-md hover:bg-action-hover"
+            items={menuItems}
+          />
         </span>
-      </span>
-
-      <span className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs tabular-nums text-neutral-600">
-        <span className="font-medium text-neutral-700" title={demo.map_name}>{mapLabel}</span>
-        <span>·</span>
-        <span>{formatMatchDate(demo.match_date)}</span>
-        {demo.total_rounds > 0 ? (
-          <>
-            <span>·</span>
-            <span><Trans>{formatRounds(demo.total_rounds)} 回合</Trans></span>
-          </>
-        ) : null}
-      </span>
-
-      <span className="flex items-center gap-2 pt-0.5">
-        <DemoStatusMark demo={demo} />
-      </span>
+      ) : null}
     </Blueprint>
   );
 }

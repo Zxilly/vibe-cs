@@ -44,13 +44,14 @@
 import { t } from '@lingui/core/macro';
 import { useLingui } from '@lingui/react';
 import { Trans } from '@lingui/react/macro';
+import { Plus, X } from 'lucide-react';
 import { useEffect, useState, type ReactNode } from 'react';
 
 import { Skeleton } from '../../../design/data';
-import { Inspector } from '../../../design/layout';
+import { Inspector, OverflowMenu } from '../../../design/layout';
 import { Alert } from '../../../design/feedback';
 import { Button, Badge, Input } from '../../../design/primitives';
-import type { DemoMetadata } from '../../../shared/desktop/dto';
+import type { DemoMetadata, ReviewTag } from '../../../shared/desktop/dto';
 import type { DemoSummary } from '../../../shared/desktop/viewModels';
 import { DemoStatusMark } from './DemoStatusMark';
 import type { ActionAvailability } from './libraryColumns';
@@ -92,6 +93,15 @@ export interface LibraryInspectorProps {
   /** 「定位文件」 — reveal the demo in the file manager. */
   readonly onReveal: () => void;
   readonly revealButtonProps: ActionAvailability;
+  readonly onCreateProject?: (() => void) | undefined;
+  readonly creatingProject?: boolean | undefined;
+  readonly onDelete?: (() => void) | undefined;
+  readonly deleting?: boolean | undefined;
+  readonly availableTags?: readonly ReviewTag[] | undefined;
+  readonly onAddTag?: ((tagId: string) => void) | undefined;
+  readonly onRemoveTag?: ((tagId: string) => void) | undefined;
+  readonly onCreateTag?: ((name: string) => Promise<void>) | undefined;
+  readonly updatingTags?: boolean | undefined;
   readonly onSaveRemark: (remark: string) => void;
   readonly savingRemark: boolean;
 
@@ -116,12 +126,23 @@ export function LibraryInspector({
   onPlay,
   onReveal,
   revealButtonProps,
+  onCreateProject,
+  creatingProject = false,
+  onDelete,
+  deleting = false,
+  availableTags,
+  onAddTag,
+  onRemoveTag,
+  onCreateTag,
+  updatingTags = false,
   onSaveRemark,
   savingRemark,
   collapsed,
 }: LibraryInspectorProps) {
   const { i18n } = useLingui();
   const [remark, setRemark] = useState(demo?.remark ?? '');
+  const [creatingTag, setCreatingTag] = useState(false);
+  const [newTagName, setNewTagName] = useState('');
 
   // Following the selection is the point: the panel is a view of whichever row
   // is active, and a stale draft belonging to a different match would be worse
@@ -129,6 +150,8 @@ export function LibraryInspector({
   useEffect(() => {
     // oxlint-disable-next-line react/set-state-in-effect -- follows the active demo's saved remark
     setRemark(demo?.remark ?? '');
+    setCreatingTag(false);
+    setNewTagName('');
   }, [demo?.id, demo?.remark]);
 
   if (demo === undefined) {
@@ -233,6 +256,33 @@ export function LibraryInspector({
               <Trans>定位文件</Trans>
             </Button>
           </div>
+          {onCreateProject !== undefined || onDelete !== undefined ? (
+            <div className="flex gap-2">
+              {onCreateProject === undefined ? null : (
+                <Button
+                  size="sm"
+                  grow
+                  disabled={creatingProject}
+                  disabledReason={creatingProject ? t`正在创建作品` : undefined}
+                  onClick={onCreateProject}
+                >
+                  <Trans>用 Agent 创作</Trans>
+                </Button>
+              )}
+              {onDelete === undefined ? null : (
+                <Button
+                  size="sm"
+                  variant="danger"
+                  grow
+                  disabled={deleting}
+                  disabledReason={deleting ? t`正在删除` : undefined}
+                  onClick={onDelete}
+                >
+                  <Trans>删除记录</Trans>
+                </Button>
+              )}
+            </div>
+          ) : null}
         </>
       }
     >
@@ -295,20 +345,130 @@ export function LibraryInspector({
         <DetailRow term={<Trans>入库时间</Trans>} value={formatDateTime(demo.cataloged_at)} mono />
       </dl>
 
-      {metadata !== undefined && metadata.tags.length > 0 ? (
-        <section className="border-t border-divider pt-4">
-          <h4 className="mb-2 font-heading text-xs tracking-caps text-neutral-600">
-            <Trans>标签</Trans>
-          </h4>
-          <div className="flex flex-wrap gap-2">
-            {metadata.tags.map((tag) => (
-              <Badge key={tag.id} variant="accent">
-                {tag.name}
-              </Badge>
-            ))}
-          </div>
-        </section>
-      ) : null}
+      {(() => {
+        const appliedTags = metadata?.tags ?? [];
+        const appliedIds = new Set(appliedTags.map((tag) => tag.id));
+        const unappliedTags = (availableTags ?? []).filter((tag) => !appliedIds.has(tag.id));
+        const canManageTags = onAddTag !== undefined || onRemoveTag !== undefined || onCreateTag !== undefined;
+        if (!canManageTags && appliedTags.length === 0) return null;
+
+        const trimmedTag = newTagName.trim();
+        const duplicateTag = trimmedTag !== '' && (availableTags ?? []).some(
+          (tag) => tag.name.trim().toLowerCase() === trimmedTag.toLowerCase(),
+        );
+        const submitNewTag = () => {
+          if (trimmedTag === '' || duplicateTag || updatingTags || onCreateTag === undefined) return;
+          void onCreateTag(trimmedTag).then(() => {
+            setNewTagName('');
+            setCreatingTag(false);
+          }).catch(() => undefined);
+        };
+
+        return (
+          <section className="border-t border-divider pt-4" data-inspector-tags="">
+            <div className="mb-2 flex items-center justify-between gap-2">
+              <h4 className="font-heading text-xs tracking-caps text-neutral-600">
+                <Trans>标签</Trans>
+              </h4>
+              {canManageTags ? (
+                <div className="flex items-center gap-1">
+                  {onAddTag !== undefined && unappliedTags.length > 0 ? (
+                    <OverflowMenu
+                      label={t`为这场比赛添加标签`}
+                      triggerLabel={<Trans>添加标签</Trans>}
+                      triggerClassName="h-6 rounded-sm px-2 text-xs text-accent-700"
+                      items={unappliedTags.map((tag) => ({
+                        id: tag.id,
+                        label: tag.name,
+                        disabled: updatingTags,
+                        onSelect: () => onAddTag(tag.id),
+                      }))}
+                    />
+                  ) : null}
+                  {onCreateTag !== undefined ? (
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      disabled={updatingTags}
+                      className="h-6 px-2 text-xs"
+                      onClick={() => {
+                        setCreatingTag((open) => !open);
+                        setNewTagName('');
+                      }}
+                    >
+                      <Plus size={12} aria-hidden="true" />
+                      <Trans>新建标签</Trans>
+                    </Button>
+                  ) : null}
+                </div>
+              ) : null}
+            </div>
+
+            {appliedTags.length > 0 ? (
+              <div className="flex flex-wrap gap-1.5">
+                {appliedTags.map((tag) => (
+                  <Badge key={tag.id} variant="accent" className="gap-1">
+                    <span>{tag.name}</span>
+                    {onRemoveTag === undefined ? null : (
+                      <button
+                        type="button"
+                        disabled={updatingTags}
+                        aria-label={t`移除标签 ${tag.name}`}
+                        onClick={() => onRemoveTag(tag.id)}
+                        className="-mr-1 inline-flex size-4 items-center justify-center rounded-sm text-current/80 transition-colors hover:bg-action-hover hover:text-current disabled:opacity-45"
+                      >
+                        <X size={11} aria-hidden="true" />
+                      </button>
+                    )}
+                  </Badge>
+                ))}
+              </div>
+            ) : (
+              <p className="text-xs text-neutral-600">
+                <Trans>还没有标签</Trans>
+              </p>
+            )}
+
+            {creatingTag ? (
+              <div className="mt-2.5 flex flex-col gap-1.5">
+                <div className="flex items-center gap-1.5">
+                  <Input
+                    size="sm"
+                    aria-label={t`新标签名称`}
+                    placeholder={t`输入标签名，按 Enter 创建`}
+                    value={newTagName}
+                    disabled={updatingTags}
+                    invalid={duplicateTag}
+                    onChange={(event) => setNewTagName(event.target.value)}
+                    onKeyDown={(event) => {
+                      if (event.key === 'Enter') {
+                        event.preventDefault();
+                        submitNewTag();
+                      } else if (event.key === 'Escape') {
+                        setCreatingTag(false);
+                        setNewTagName('');
+                      }
+                    }}
+                  />
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    disabled={updatingTags || trimmedTag === '' || duplicateTag}
+                    onClick={submitNewTag}
+                  >
+                    <Trans>添加</Trans>
+                  </Button>
+                </div>
+                {duplicateTag ? (
+                  <p className="text-xs text-fail-text">
+                    <Trans>已有同名标签，可直接从「添加标签」选择。</Trans>
+                  </p>
+                ) : null}
+              </div>
+            ) : null}
+          </section>
+        );
+      })()}
 
       <section className="border-t border-divider pt-4">
         <h4 className="mb-2 font-heading text-xs tracking-caps text-neutral-600">

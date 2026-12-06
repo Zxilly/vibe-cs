@@ -10,6 +10,7 @@
 import { fireEvent, screen, waitFor } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 
+import { unavailableNativeShell, type NativeShell } from '../../../data/nativeShell';
 import type { AgentWorkspaceSettings, LlmConfig } from '../../../shared/desktop/dto';
 import { renderPage } from '../../../test/renderPage';
 import { AiAgentSection } from './AiAgentSection';
@@ -23,10 +24,11 @@ const SETTINGS: AgentWorkspaceSettings = {
   commentary_tone: 'professional',
 };
 
-function render(overrides: Record<string, unknown> = {}) {
+function render(overrides: Record<string, unknown> = {}, shell?: Partial<NativeShell>) {
   const written: AgentWorkspaceSettings[] = [];
   renderPage({
     element: <AiAgentSection />,
+    ...(shell === undefined ? {} : { shell: { ...unavailableNativeShell, ...shell } }),
     client: {
       getConfig: () => new Promise(() => {}),
       getAgentWorkspaceSettings: () => Promise.resolve(SETTINGS),
@@ -146,6 +148,78 @@ describe('默认成片时长', () => {
     fireEvent.blur(field);
 
     expect(written).toHaveLength(0);
+  });
+
+  it('commits a new length when pressing Enter', async () => {
+    const { written } = render();
+    const field = await screen.findByLabelText('默认成片时长');
+
+    fireEvent.change(field, { target: { value: '90' } });
+    fireEvent.keyDown(field, { key: 'Enter' });
+
+    await waitFor(() => expect(written).toHaveLength(1));
+    expect(written[0]).toEqual({ ...SETTINGS, default_video_seconds: 90 });
+  });
+});
+
+describe('conversation export, retention guards, and API key clearing', () => {
+  it('saves exported conversations through the desktop save dialog and ignores cancelled saves', async () => {
+    const exportAgentSessions = vi.fn().mockResolvedValue({
+      exported_at: '2026-08-15T10:00:00Z',
+      settings: SETTINGS,
+      sessions: [{ id: 's-1' }],
+    });
+    const saveBytes = vi.fn()
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce('D:\\backups\\agent-sessions.json');
+
+    render({ exportAgentSessions }, { available: true, saveBytes });
+    await screen.findByText(/2 条对话/u);
+    const exportBtn = screen.getByRole('button', { name: '导出' });
+
+    // Cancelled save dialog must not falsely claim exported.
+    fireEvent.click(exportBtn);
+    await waitFor(() => expect(saveBytes).toHaveBeenCalledTimes(1));
+    expect(document.querySelector('[data-export-result]')).toBeNull();
+
+    // Confirmed save dialog writes bytes and prints the saved path.
+    fireEvent.click(exportBtn);
+    await waitFor(() => expect(saveBytes).toHaveBeenCalledTimes(2));
+    expect(await screen.findByText('D:\\backups\\agent-sessions.json')).toBeTruthy();
+  });
+
+  it('disables 立即应用 when retention is 全部保留 and disables 清空对话 when session count is 0', async () => {
+    render({
+      getAgentWorkspaceSettings: () => Promise.resolve({ ...SETTINGS, session_retention: { mode: 'all' } }),
+      getAgentSessionStorage: () => Promise.resolve({
+        session_count: 0,
+        entry_count: 0,
+        conversation_bytes: 0,
+        oldest_session_at: null,
+        newest_session_at: null,
+      }),
+    });
+
+    const applyBtn = await screen.findByRole<HTMLButtonElement>('button', { name: '立即应用' });
+    const clearBtn = screen.getByRole<HTMLButtonElement>('button', { name: '清空对话' });
+    expect(applyBtn.disabled).toBe(true);
+    expect(clearBtn.disabled).toBe(true);
+  });
+
+  it('supports clearing a stored API key via clear_llm_api_key', async () => {
+    const updateConfig = vi.fn().mockResolvedValue({});
+    render({
+      getConfig: async () => ({ llm: LLM, llm_has_api_key: true }),
+      updateConfig,
+    });
+
+    fireEvent.click(await screen.findByRole('button', { name: '清除密钥' }));
+    const saveBtn = screen.getByRole<HTMLButtonElement>('button', { name: '保存模型设置' });
+    expect(saveBtn.disabled).toBe(false);
+    fireEvent.click(saveBtn);
+
+    await waitFor(() => expect(updateConfig).toHaveBeenCalledTimes(1));
+    expect(updateConfig.mock.calls[0]?.[0]).toMatchObject({ clear_llm_api_key: true });
   });
 });
 

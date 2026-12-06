@@ -62,7 +62,7 @@ describe('导入 Demo', () => {
 
     fireEvent.click(screen.getByRole('button', { name: /导入 Demo/u }));
 
-    expect(within(dialog()).getByText('把 .dem 或 .zip 拖到这里')).toBeTruthy();
+    expect(within(dialog()).getByText(/把 \.dem 或 \.zip 拖到这里/u)).toBeTruthy();
     expect(within(dialog()).getByText('相同内容的文件不会重复导入。')).toBeTruthy();
     // Nothing staged yet, so the primary is still the artboard's 「选择文件」.
     expect(within(dialog()).getByRole('button', { name: '选择文件' })).toBeTruthy();
@@ -334,7 +334,8 @@ describe('删除 N 条记录', () => {
       .filter((node) => node.getAttribute('aria-label')?.startsWith('选择') === true)) {
       fireEvent.click(box);
     }
-    fireEvent.click(screen.getByRole('button', { name: /删除记录/u }));
+    const selectionBar = document.querySelector('[data-selection-bar]') as HTMLElement;
+    fireEvent.click(within(selectionBar).getByRole('button', { name: /删除记录/u }));
 
     const panel = dialog();
     expect(within(panel).getByText('删除 3 条记录？')).toBeTruthy();
@@ -352,7 +353,8 @@ describe('删除 N 条记录', () => {
     });
 
     fireEvent.click(screen.getByRole('checkbox', { name: '选择 Aurora vs Meridian · 第 1 场' }));
-    fireEvent.click(screen.getByRole('button', { name: /删除记录/u }));
+    const selectionBar = document.querySelector('[data-selection-bar]') as HTMLElement;
+    fireEvent.click(within(selectionBar).getByRole('button', { name: /删除记录/u }));
     fireEvent.click(within(dialog()).getByRole('button', { name: '删除' }));
 
     await waitFor(() => {

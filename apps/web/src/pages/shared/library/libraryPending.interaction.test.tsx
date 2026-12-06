@@ -63,7 +63,7 @@ describe('library operations keep their confirmation until the service settles',
     const remove = vi.fn().mockReturnValueOnce(pending).mockResolvedValueOnce(undefined);
     renderLibrary({ seed: ONLINE, client: { deleteDemo: remove, listDemos: async () => ONLINE.demos } });
     fireEvent.click(screen.getByRole('checkbox', { name: '选择 Aurora vs Meridian' }));
-    fireEvent.click(screen.getByRole('button', { name: '删除记录' }));
+    fireEvent.click(within(document.querySelector('[data-selection-bar]') as HTMLElement).getByRole('button', { name: '删除记录' }));
     const panel = screen.getByRole('dialog', { name: '删除 1 条记录？' });
     fireEvent.click(within(panel).getByRole('button', { name: '删除' }));
     await waitFor(() => expect(within(panel).getByRole('button', { name: '删除' })).toHaveProperty('disabled', true));

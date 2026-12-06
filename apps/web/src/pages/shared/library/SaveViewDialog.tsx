@@ -36,6 +36,11 @@ export function SaveViewDialog({ open, onClose, existingNames, onSave }: SaveVie
   const trimmed = name.trim();
   const duplicate = existingNames.some((entry) => entry === trimmed);
   const invalid = trimmed === '' || duplicate;
+  const submit = () => {
+    if (invalid) return;
+    onSave(trimmed);
+    onClose();
+  };
 
   return (
     <Dialog
@@ -44,11 +49,8 @@ export function SaveViewDialog({ open, onClose, existingNames, onSave }: SaveVie
       onClose={onClose}
       confirmLabel={<Trans>保存</Trans>}
       confirmDisabled={invalid}
-      onConfirm={() => {
-        if (invalid) return;
-        onSave(trimmed);
-        onClose();
-      }}
+      confirmDisabledReason={duplicate ? t`已经有一个同名的视图` : trimmed === '' ? t`请先输入视图名称` : undefined}
+      onConfirm={submit}
     >
       <div className="flex flex-col gap-3">
         <Field
@@ -63,6 +65,12 @@ export function SaveViewDialog({ open, onClose, existingNames, onSave }: SaveVie
               invalid={duplicate}
               onChange={(event) => {
                 setName(event.target.value);
+              }}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
+                  event.preventDefault();
+                  submit();
+                }
               }}
             />
           )}

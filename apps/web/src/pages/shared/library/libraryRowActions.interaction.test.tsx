@@ -11,6 +11,7 @@ function renderRows(createButtonProps: ActionAvailability = { disabled: false })
   const rows = [makeDemo(0), makeDemo(1)];
   const onRowActivate = vi.fn();
   const onCreateProject = vi.fn();
+  const onDelete = vi.fn();
   renderInteractive(
     <MemoryRouter>
       <DataTable
@@ -22,6 +23,7 @@ function renderRows(createButtonProps: ActionAvailability = { disabled: false })
         columns={libraryColumns({
           onAnalyse: vi.fn(),
           onCreateProject,
+          onDelete,
           analyseButtonProps: { disabled: false },
           createButtonProps,
           workspaceHref: (demo) => `/match/${demo.id}?project=target-project`,
@@ -29,7 +31,7 @@ function renderRows(createButtonProps: ActionAvailability = { disabled: false })
       />
     </MemoryRouter>,
   );
-  return { rows, onRowActivate, onCreateProject };
+  return { rows, onRowActivate, onCreateProject, onDelete };
 }
 
 describe('compact library row actions', () => {
@@ -39,7 +41,7 @@ describe('compact library row actions', () => {
     trigger.focus();
     fireEvent.keyDown(trigger, { key: 'Enter' });
     const menu = await screen.findByRole('menu');
-    const action = within(menu).getByRole('menuitem', { name: '用 Agent 制作' });
+    const action = within(menu).getByRole('menuitem', { name: '用 Agent 创作' });
     await waitFor(() => expect(document.activeElement).toBe(action));
     fireEvent.keyDown(action, { key: 'Enter' });
 
@@ -51,10 +53,21 @@ describe('compact library row actions', () => {
       .toBe(`/match/${rows[1]!.id}?project=target-project`);
   });
 
+  it('exposes destructive single-item delete in the row overflow menu', async () => {
+    const { rows, onRowActivate, onDelete } = renderRows();
+    fireEvent.pointerDown(screen.getByRole('button', { name: `更多操作：${rows[1]!.display_name}` }), { button: 0, ctrlKey: false });
+    const menu = await screen.findByRole('menu');
+    const del = within(menu).getByRole('menuitem', { name: '删除记录' });
+    expect(del.getAttribute('data-tone')).toBe('destructive');
+    fireEvent.click(del);
+    expect(onDelete).toHaveBeenCalledExactlyOnceWith(rows[1]);
+    expect(onRowActivate).not.toHaveBeenCalled();
+  });
+
   it('keeps the unavailable action and its reason visible without submitting it', async () => {
     const { rows, onRowActivate, onCreateProject } = renderRows({ disabled: true, disabledReason: '正在创建作品' });
     fireEvent.pointerDown(screen.getByRole('button', { name: `更多操作：${rows[1]!.display_name}` }), { button: 0, ctrlKey: false });
-    const action = await screen.findByRole('menuitem', { name: '用 Agent 制作（正在创建作品）' });
+    const action = await screen.findByRole('menuitem', { name: /用 Agent 创作.*正在创建作品/u });
     expect(action.getAttribute('aria-disabled')).toBe('true');
     fireEvent.click(action);
     expect(onCreateProject).not.toHaveBeenCalled();

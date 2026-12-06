@@ -28,7 +28,7 @@ import type { ReactNode } from 'react';
 import { useHref } from 'react-router-dom';
 
 import type { DataTableColumn } from '../../../design/data';
-import { OverflowMenu } from '../../../design/layout';
+import { OverflowMenu, type OverflowMenuItem } from '../../../design/layout';
 import { Button } from '../../../design/primitives';
 import { taskCenterPath } from '../../../domain/task/useTaskActions';
 import type { DemoSummary } from '../../../shared/desktop/viewModels';
@@ -54,13 +54,81 @@ export interface ActionAvailability {
  * are writes and §2.1 rule 6 keeps writes in `data/**` — a column definition
  * has no business holding a mutation.
  */
-export interface LibraryColumnHandlers {
+export interface DemoOverflowHandlers {
+  readonly onCreateProject: (demo: DemoSummary) => void;
+  readonly createButtonProps: ActionAvailability;
+  readonly onPlay?: ((demo: DemoSummary) => void) | undefined;
+  readonly playButtonProps?: ActionAvailability | undefined;
+  readonly onReveal?: ((demo: DemoSummary) => void) | undefined;
+  readonly revealButtonProps?: ActionAvailability | undefined;
+  readonly onDelete?: ((demo: DemoSummary) => void) | undefined;
+  readonly deleteButtonProps?: ActionAvailability | undefined;
+}
+
+export interface LibraryColumnHandlers extends DemoOverflowHandlers {
   /** 「分析」 on an unanalysed row. */
   readonly onAnalyse: (demo: DemoSummary) => void;
-  readonly onCreateProject: (demo: DemoSummary) => void;
   readonly analyseButtonProps: ActionAvailability;
-  readonly createButtonProps: ActionAvailability;
   readonly workspaceHref: (demo: DemoSummary) => string;
+}
+
+/** Shared single-item overflow actions for both table rows and cards. */
+export function demoOverflowItems(
+  demo: DemoSummary,
+  handlers: DemoOverflowHandlers,
+): readonly OverflowMenuItem[] {
+  const missingFile = isDemoFileMissing(demo);
+  const items: OverflowMenuItem[] = [];
+
+  if (handlers.onPlay !== undefined) {
+    const playDisabled = missingFile || handlers.playButtonProps?.disabled === true;
+    const playReason = missingFile
+      ? t`Demo 文件缺失，无法回放`
+      : handlers.playButtonProps?.disabledReason;
+    items.push({
+      id: 'play',
+      label: t`游戏内回放`,
+      disabled: playDisabled,
+      ...(playReason === undefined ? {} : { disabledReason: playReason }),
+      onSelect: () => handlers.onPlay?.(demo),
+    });
+  }
+
+  if (handlers.onReveal !== undefined) {
+    const revealProps = handlers.revealButtonProps;
+    items.push({
+      id: 'reveal',
+      label: t`定位文件`,
+      disabled: revealProps?.disabled === true,
+      ...(revealProps?.disabledReason === undefined ? {} : { disabledReason: revealProps.disabledReason }),
+      onSelect: () => handlers.onReveal?.(demo),
+    });
+  }
+
+  items.push({
+    id: 'create-project',
+    label: t`用 Agent 创作`,
+    disabled: handlers.createButtonProps.disabled,
+    ...(handlers.createButtonProps.disabledReason === undefined
+      ? {}
+      : { disabledReason: handlers.createButtonProps.disabledReason }),
+    onSelect: () => handlers.onCreateProject(demo),
+  });
+
+  if (handlers.onDelete !== undefined) {
+    const deleteProps = handlers.deleteButtonProps;
+    items.push({
+      id: 'delete',
+      label: t`删除记录`,
+      tone: 'destructive',
+      separatorBefore: true,
+      disabled: deleteProps?.disabled === true,
+      ...(deleteProps?.disabledReason === undefined ? {} : { disabledReason: deleteProps.disabledReason }),
+      onSelect: () => handlers.onDelete?.(demo),
+    });
+  }
+
+  return items;
 }
 
 /** The one column 列配置 may not hide, and the id the sort map keys on. */
@@ -262,14 +330,7 @@ function RowAction({
         iconOnly
         triggerLabel={<MoreHorizontal className="size-4" aria-hidden="true" />}
         triggerClassName="rounded-md hover:bg-action-hover"
-        items={[{
-          id: 'create-project',
-          label: handlers.createButtonProps.disabledReason === undefined
-            ? t`用 Agent 制作`
-            : t`用 Agent 制作（${handlers.createButtonProps.disabledReason}）`,
-          disabled: handlers.createButtonProps.disabled,
-          onSelect: () => handlers.onCreateProject(demo),
-        }]}
+        items={demoOverflowItems(demo, handlers)}
       />
     </span>
   );

@@ -13,6 +13,7 @@ interface LibrarySession {
   readonly savedViews: readonly SavedLibraryView[];
   readonly setHiddenColumns: (columns: ReadonlySet<string>) => void;
   readonly saveView: (name: string, address: LibraryAddress) => void;
+  readonly deleteView: (name: string) => void;
   readonly applyView: (view: SavedLibraryView) => void;
 }
 
@@ -23,6 +24,9 @@ export const useLibrarySession = create<LibrarySession>((set) => ({
   setHiddenColumns: (hiddenColumns) => set({ hiddenColumns: new Set(hiddenColumns) }),
   saveView: (name, address) => set((state) => ({
     savedViews: [...state.savedViews, { name, address: { ...address }, hiddenColumns: [...state.hiddenColumns] }],
+  })),
+  deleteView: (name) => set((state) => ({
+    savedViews: state.savedViews.filter((view) => view.name !== name),
   })),
   applyView: (view) => set({ hiddenColumns: new Set(view.hiddenColumns) }),
 }));

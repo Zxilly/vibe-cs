@@ -10,9 +10,35 @@
  * diagnostic readouts do not need a mandatory second line.
  */
 
-import type { ReactNode } from 'react';
+import { createContext, use, useEffect, useId, type ReactNode } from 'react';
 
 import { Toggle } from '../../../design/primitives';
+
+type ReportDirty = (key: string, dirty: boolean) => void;
+
+const SettingsDirtyContext = createContext<ReportDirty>(() => undefined);
+
+export function SettingsDirtyProvider({
+  onReportDirty,
+  children,
+}: {
+  readonly onReportDirty: ReportDirty;
+  readonly children: ReactNode;
+}) {
+  return <SettingsDirtyContext value={onReportDirty}>{children}</SettingsDirtyContext>;
+}
+
+/** Reports whether the mounted settings section currently holds unsaved draft edits. */
+export function useReportSettingsDirty(dirty: boolean): void {
+  const key = useId();
+  const report = use(SettingsDirtyContext);
+  useEffect(() => {
+    report(key, dirty);
+    return () => {
+      report(key, false);
+    };
+  }, [dirty, key, report]);
+}
 
 export interface SettingsBlockProps {
   /** Stable deep-link target used by `/settings?section=…&item=…`. */

@@ -33,9 +33,10 @@
 
 import { t } from '@lingui/core/macro';
 import { Trans } from '@lingui/react/macro';
-import { useEffect, useRef, type ComponentType, type ReactNode } from 'react';
+import { useCallback, useEffect, useRef, useState, type ComponentType, type ReactNode } from 'react';
 import { useSearchParams } from 'react-router-dom';
 
+import { Dialog } from '../../../design/feedback';
 import { Page, SubNav, Toolbar, useCollapsed } from '../../../design/layout';
 import { pickQueryValue } from '../navigation/routeQuery';
 import { AdvancedSection } from './AdvancedSection';
@@ -43,6 +44,7 @@ import { AiAgentSection } from './AiAgentSection';
 import { AppSection } from './AppSection';
 import { FilesSection } from './FilesSection';
 import { GameSection } from './GameSection';
+import { SettingsDirtyProvider } from './settingsShared';
 import {
   SETTINGS_ITEM_SECTION,
   SETTINGS_SECTIONS,
@@ -84,6 +86,20 @@ export function SettingsPage() {
   const Body = SECTION_BODY[section];
   const collapsed = useCollapsed(undefined);
   const contentRef = useRef<HTMLDivElement>(null);
+  const dirtyKeysRef = useRef<Set<string>>(new Set());
+  const [pendingSection, setPendingSection] = useState<string | null>(null);
+
+  const reportDirty = useCallback((key: string, dirty: boolean) => {
+    if (dirty) dirtyKeysRef.current.add(key);
+    else dirtyKeysRef.current.delete(key);
+  }, []);
+
+  const navigateToSection = (id: string) => {
+    const next = new URLSearchParams(params);
+    next.set('section', id);
+    next.delete('item');
+    setParams(next);
+  };
 
   /* The content pane is one scroll container shared by all five sections, so
      a section opened after scrolling another would otherwise start wherever
@@ -121,10 +137,12 @@ export function SettingsPage() {
       activeId={section}
       items={SETTINGS_SECTIONS.map((id) => ({ id, label: SECTION_LABEL[id] }))}
       onSelect={(id) => {
-        const next = new URLSearchParams(params);
-        next.set('section', id);
-        next.delete('item');
-        setParams(next);
+        if (id === section) return;
+        if (dirtyKeysRef.current.size > 0) {
+          setPendingSection(id);
+          return;
+        }
+        navigateToSection(id);
       }}
       collapsed={collapsed}
     />
@@ -140,10 +158,29 @@ export function SettingsPage() {
         {collapsed ? null : sectionNav}
         <div ref={contentRef} data-settings-content className="min-h-0 min-w-0 flex-1 overflow-y-auto p-5">
           <div className="w-full max-w-[56rem]">
-            <Body />
+            <SettingsDirtyProvider onReportDirty={reportDirty}>
+              <Body />
+            </SettingsDirtyProvider>
           </div>
         </div>
       </div>
+
+      <Dialog
+        open={pendingSection !== null}
+        tone="destructive"
+        title={<Trans>放弃未保存的设置更改？</Trans>}
+        confirmLabel={<Trans>放弃并切换</Trans>}
+        cancelLabel={<Trans>继续编辑</Trans>}
+        onClose={() => setPendingSection(null)}
+        onConfirm={() => {
+          const target = pendingSection;
+          dirtyKeysRef.current.clear();
+          setPendingSection(null);
+          if (target !== null) navigateToSection(target);
+        }}
+      >
+        <Trans>当前分节还有尚未保存的修改。切换分节会丢弃这些草稿。</Trans>
+      </Dialog>
     </Page>
   );
 }

@@ -54,8 +54,9 @@ import { useState, type ReactNode } from 'react';
 import { Skeleton } from '../../../design/data';
 import { Dialog, Alert, StatusDot } from '../../../design/feedback';
 import { Page, Toolbar } from '../../../design/layout';
-import { Badge, Button } from '../../../design/primitives';
+import { Badge, Button, cn } from '../../../design/primitives';
 import { useRecoverConfiguration, useRecoveryStatus } from '../../../data/config';
+import { dataErrorMessage } from '../../../data/errors';
 import { useCleanupMissingOutputs, useCleanupStagedOutputs, useRecoveryScan } from '../../../data/outputs';
 import { formatBytes } from '../../../domain/media/outputModel';
 
@@ -77,6 +78,16 @@ export function RecoveryPage() {
   const missingRecords = scan.data?.missing.records;
   const scanUnavailable = scan.isPending || scan.isError;
   const scanUnavailableReason = scan.isPending ? t`正在扫描清理范围` : t`请先重试扫描，确认需要清理的内容`;
+  const actionError =
+    dataErrorMessage(recoverConfig.error)
+    ?? dataErrorMessage(cleanupStaged.error)
+    ?? dataErrorMessage(cleanupMissing.error);
+  const openConfirm = (kind: Pending) => {
+    recoverConfig.reset();
+    cleanupStaged.reset();
+    cleanupMissing.reset();
+    setConfirming(kind);
+  };
 
   return (
     <Page
@@ -107,9 +118,10 @@ export function RecoveryPage() {
             <Trans>无法扫描清理范围，请重试。</Trans>
           </Alert>
         ) : null}
-        {recoverConfig.isError || cleanupStaged.isError || cleanupMissing.isError ? (
+        {confirming === null && actionError !== null ? (
           <Alert
             variant="danger"
+            detail={actionError}
             action={{
               label: <Trans>知道了</Trans>,
               onAction: () => {
@@ -183,7 +195,7 @@ export function RecoveryPage() {
                   ? t`当前配置完整，备份恢复保持关闭`
                   : blockedReason
               }
-              onClick={() => setConfirming('config')}
+              onClick={() => openConfirm('config')}
             >
               <Trans>用备份恢复</Trans>
             </Button>
@@ -249,11 +261,12 @@ export function RecoveryPage() {
               disabledReason={scanUnavailable ? scanUnavailableReason : stagedFiles === 0
                 ? scan.data?.staged.scan_limited ? t`请重新检查，确认清理范围` : t`没有需要清理的暂存文件`
                 : blockedReason}
-              onClick={() => setConfirming('staged')}
+              onClick={() => openConfirm('staged')}
             >
               <Trans>清理暂存成片</Trans>
             </Button>
           }
+          resultTone={cleanupStaged.data !== undefined && cleanupStaged.data.failed > 0 ? 'warn' : 'ok'}
           result={
             cleanupStaged.data === undefined ? null : (
               <>
@@ -333,7 +346,7 @@ export function RecoveryPage() {
               disabledReason={scanUnavailable ? scanUnavailableReason : missingRecords === 0
                 ? scan.data?.missing.scan_limited ? t`请重新检查，确认清理范围` : t`没有失效记录`
                 : blockedReason}
-              onClick={() => setConfirming('missing')}
+              onClick={() => openConfirm('missing')}
             >
               <Trans>清理失效记录</Trans>
             </Button>
@@ -361,16 +374,30 @@ export function RecoveryPage() {
         tone="destructive"
         title={<Trans>用备份覆盖当前配置？</Trans>}
         confirmLabel={<Trans>覆盖并恢复</Trans>}
-        confirmDisabled={recoverConfig.isPending}
+        busy={recoverConfig.isPending}
         onConfirm={() => {
-          void recoverConfig.mutateAsync().catch(() => undefined);
-          setConfirming(null);
+          void recoverConfig
+            .mutateAsync()
+            .then(() => setConfirming(null))
+            .catch(() => undefined);
         }}
-        onClose={() => setConfirming(null)}
+        onClose={() => {
+          setConfirming(null);
+          recoverConfig.reset();
+        }}
       >
-        <Trans>
-          将用上一次自动备份覆盖当前配置。备份之后的设置改动会丢失，无法撤销。
-        </Trans>
+        <div className="flex flex-col gap-3">
+          <p>
+            <Trans>
+              将用上一次自动备份覆盖当前配置。备份之后的设置改动会丢失，无法撤销。
+            </Trans>
+          </p>
+          {recoverConfig.isError ? (
+            <Alert variant="danger" onDismiss={() => recoverConfig.reset()}>
+              {dataErrorMessage(recoverConfig.error) ?? t`恢复配置失败，请重试。`}
+            </Alert>
+          ) : null}
+        </div>
       </Dialog>
 
       <Dialog
@@ -378,16 +405,30 @@ export function RecoveryPage() {
         tone="destructive"
         title={<Trans>清理未完成的暂存成品文件？</Trans>}
         confirmLabel={<Trans>清理</Trans>}
-        confirmDisabled={cleanupStaged.isPending}
+        busy={cleanupStaged.isPending}
         onConfirm={() => {
-          void cleanupStaged.mutateAsync().catch(() => undefined);
-          setConfirming(null);
+          void cleanupStaged
+            .mutateAsync()
+            .then(() => setConfirming(null))
+            .catch(() => undefined);
         }}
-        onClose={() => setConfirming(null)}
+        onClose={() => {
+          setConfirming(null);
+          cleanupStaged.reset();
+        }}
       >
-        <Trans>
-          将删除暂存目录中的未完成文件。如需保留用于恢复，请先将文件复制到其他目录。
-        </Trans>
+        <div className="flex flex-col gap-3">
+          <p>
+            <Trans>
+              将删除暂存目录中的未完成文件。如需保留用于恢复，请先将文件复制到其他目录。
+            </Trans>
+          </p>
+          {cleanupStaged.isError ? (
+            <Alert variant="danger" onDismiss={() => cleanupStaged.reset()}>
+              {dataErrorMessage(cleanupStaged.error) ?? t`清理暂存文件失败，请重试。`}
+            </Alert>
+          ) : null}
+        </div>
       </Dialog>
 
       <Dialog
@@ -395,19 +436,33 @@ export function RecoveryPage() {
         tone="destructive"
         title={<Trans>清理失效记录？</Trans>}
         confirmLabel={<Trans>清理</Trans>}
-        confirmDisabled={cleanupMissing.isPending}
+        busy={cleanupMissing.isPending}
         onConfirm={() => {
           /* No `kind`: this page sweeps every output kind, unlike the
              library's own 「清理无效记录」, which filters by the list the user
              is looking at. */
-          void cleanupMissing.mutateAsync(undefined).catch(() => undefined);
-          setConfirming(null);
+          void cleanupMissing
+            .mutateAsync(undefined)
+            .then(() => setConfirming(null))
+            .catch(() => undefined);
         }}
-        onClose={() => setConfirming(null)}
+        onClose={() => {
+          setConfirming(null);
+          cleanupMissing.reset();
+        }}
       >
-        <Trans>
-          将移除找不到文件的记录。如果文件只是被移动，请先放回原位，以免对应记录被移除。
-        </Trans>
+        <div className="flex flex-col gap-3">
+          <p>
+            <Trans>
+              将移除找不到文件的记录。如果文件只是被移动，请先放回原位，以免对应记录被移除。
+            </Trans>
+          </p>
+          {cleanupMissing.isError ? (
+            <Alert variant="danger" onDismiss={() => cleanupMissing.reset()}>
+              {dataErrorMessage(cleanupMissing.error) ?? t`清理失效记录失败，请重试。`}
+            </Alert>
+          ) : null}
+        </div>
       </Dialog>
     </Page>
   );
@@ -424,9 +479,10 @@ interface RecoveryCardProps {
   readonly detail?: ReactNode;
   readonly action: ReactNode;
   readonly result?: ReactNode;
+  readonly resultTone?: 'ok' | 'warn' | undefined;
 }
 
-function RecoveryCard({ title, state, effect, untouched, detail, action, result }: RecoveryCardProps) {
+function RecoveryCard({ title, state, effect, untouched, detail, action, result, resultTone = 'ok' }: RecoveryCardProps) {
   return (
     <section className="flex flex-col overflow-hidden rounded-lg border border-divider bg-bg transition-colors hover:border-neutral-500">
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-divider bg-surface-chrome px-5 py-3.5">
@@ -439,7 +495,14 @@ function RecoveryCard({ title, state, effect, untouched, detail, action, result 
           <p className="max-w-prose text-sm leading-relaxed text-text">{effect}</p>
           <p className="max-w-prose text-sm leading-relaxed text-neutral-600">{untouched}</p>
           {result === null || result === undefined ? null : (
-            <p role="status" className="mt-1 text-sm font-medium leading-relaxed text-ok-text" data-recovery-result="">
+            <p
+              role="status"
+              className={cn(
+                'mt-1 text-sm font-medium leading-relaxed',
+                resultTone === 'warn' ? 'text-warn-text' : 'text-ok-text',
+              )}
+              data-recovery-result=""
+            >
               {result}
             </p>
           )}

@@ -58,7 +58,7 @@ describe('library batch action scope', () => {
     expect(screen.getByRole('navigation', { name: '分页' })).toBeTruthy();
 
     fireEvent.click(await screen.findByRole('checkbox', { name: `选择 ${second.display_name}` }));
-    fireEvent.click(screen.getByRole('button', { name: '删除记录' }));
+    fireEvent.click(within(document.querySelector('[data-selection-bar]') as HTMLElement).getByRole('button', { name: '删除记录' }));
     const dialog = screen.getByRole('dialog');
     expect(within(dialog).getByRole('heading', { name: '删除 1 条记录？' })).toBeTruthy();
     expect(within(dialog).queryByText(first.display_name)).toBeNull();
@@ -89,7 +89,7 @@ describe('library batch action scope', () => {
       queryClient.setQueryData(qk.demos.list(libraryDemoQuery(readLibraryAddress(new URLSearchParams()))), demoPage([second]));
     });
     await waitFor(() => expect(document.querySelector('[data-selection-summary]')?.textContent).toContain('已选 1 场'));
-    fireEvent.click(screen.getByRole('button', { name: '删除记录' }));
+    fireEvent.click(within(document.querySelector('[data-selection-bar]') as HTMLElement).getByRole('button', { name: '删除记录' }));
     expect(within(screen.getByRole('dialog')).getByRole('heading', { name: '删除 1 条记录？' })).toBeTruthy();
     expect(within(screen.getByRole('dialog')).queryByText(first.display_name)).toBeNull();
   });
@@ -147,7 +147,7 @@ describe('library action recovery', () => {
     expect(await screen.findByText('tag storage unavailable')).toBeTruthy();
     fireEvent.click(screen.getByRole('checkbox', { name: `选择 ${first.display_name}` }));
     fireEvent.click(screen.getByRole('checkbox', { name: `选择 ${second.display_name}` }));
-    fireEvent.click(screen.getByRole('button', { name: '重试添加标签' }));
+    fireEvent.click(screen.getByRole('button', { name: '重试标签操作' }));
     await waitFor(() => expect(updateDemoMetadataBatch).toHaveBeenCalledTimes(2));
     expect(updateDemoMetadataBatch.mock.calls[1]?.[0]).toEqual(updateDemoMetadataBatch.mock.calls[0]?.[0]);
     expect(updateDemoMetadataBatch.mock.calls[1]?.[0].demo_ids).toEqual([first.id]);
@@ -176,7 +176,7 @@ describe('library action recovery', () => {
     const applyProjectPatch = vi.fn(() => Promise.reject(new Error('素材加入失败')));
     renderLibrary({ seed: ONLINE, client: { createProject, applyProjectPatch } });
     fireEvent.pointerDown(screen.getByRole('button', { name: `更多操作：${DEMO_FIXTURE.display_name}` }), { button: 0, ctrlKey: false });
-    fireEvent.click(await screen.findByRole('menuitem', { name: '用 Agent 制作' }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: '用 Agent 创作' }));
     expect(await screen.findByText(failedStep === 'create' ? '作品创建失败' : '素材加入失败')).toBeTruthy();
     const alert = screen.getByRole('alert');
     expect(within(alert).queryByRole('button', { name: /重试/u })).toBeNull();

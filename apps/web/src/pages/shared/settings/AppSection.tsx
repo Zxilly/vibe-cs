@@ -31,12 +31,12 @@ import { Trans } from '@lingui/react/macro';
 import { useEffect, useState } from 'react';
 
 import { Skeleton } from '../../../design/data';
-import { Alert } from '../../../design/feedback';
+import { Alert, toast } from '../../../design/feedback';
 import { Seg, Input, Button } from '../../../design/primitives';
 import { applyAppTheme, normalizeAppTheme, type AppTheme } from '../../../design/themeRuntime';
 import { useAppConfig, useUpdateAppConfig } from '../../../data/config';
 import type { AppConfig } from '../../../shared/desktop/dto';
-import { SettingsBlock, SettingsRow } from './settingsShared';
+import { SettingsBlock, SettingsRow, useReportSettingsDirty } from './settingsShared';
 
 /** The two Lingui catalogues that exist. A third would need a catalogue first. */
 const LOCALES = [
@@ -51,11 +51,18 @@ export function AppSection() {
   const config = useAppConfig();
   const update = useUpdateAppConfig();
   const [manifestDraft, setManifestDraft] = useState<string | null>(null);
+  const [lastSavedBlock, setLastSavedBlock] = useState<'appearance' | 'updates' | null>(null);
 
   const current = config.data;
   const blocked = update.isPending;
   const blockedReason = blocked ? t`正在保存` : undefined;
-  const write = (next: AppConfig) => void update.mutateAsync(next).catch(() => undefined);
+  const write = (next: AppConfig, block: 'appearance' | 'updates') =>
+    void update.mutateAsync(next)
+      .then(() => {
+        setLastSavedBlock(block);
+        toast.success(t`设置已保存`);
+      })
+      .catch(() => undefined);
 
   const currentTheme = current?.theme;
   useEffect(() => {
@@ -66,30 +73,41 @@ export function AppSection() {
     if (current === undefined) return;
     const previousTheme = current.theme;
     applyAppTheme(theme);
-    void update.mutateAsync({ ...current, theme }).catch(() => {
-      applyAppTheme(previousTheme);
-    });
+    void update.mutateAsync({ ...current, theme })
+      .then(() => {
+        setLastSavedBlock('appearance');
+        toast.success(t`主题已切换并保存`);
+      })
+      .catch(() => {
+        applyAppTheme(previousTheme);
+      });
   };
 
   const manifest = manifestDraft ?? current?.update_manifest_url ?? '';
   const manifestInvalid = manifest.trim() !== '' && !isHttpsUrl(manifest.trim());
   const manifestDirty = current !== undefined && manifest.trim() !== current.update_manifest_url;
+  useReportSettingsDirty(manifestDirty);
+
   const saveManifest = () => {
     if (current === undefined || manifestInvalid || !manifestDirty || blocked) return;
     void update.mutateAsync({ ...current, update_manifest_url: manifest.trim() })
-      .then(() => setManifestDraft(null))
+      .then(() => {
+        setManifestDraft(null);
+        setLastSavedBlock('updates');
+        toast.success(t`更新源设置已保存`);
+      })
       .catch(() => undefined);
   };
 
   return (
     <div className="flex flex-col">
       {config.isError ? (
-        <Alert variant="danger" action={{ label: <Trans>重试</Trans>, onAction: () => void config.refetch() }}>
+        <Alert className="mb-4" variant="danger" action={{ label: <Trans>重试</Trans>, onAction: () => void config.refetch() }}>
           <Trans>无法读取设置，请重试。</Trans>
         </Alert>
       ) : null}
       {update.isError ? (
-        <Alert variant="danger" action={{ label: <Trans>知道了</Trans>, onAction: () => update.reset() }}>
+        <Alert className="mb-4" variant="danger" action={{ label: <Trans>知道了</Trans>, onAction: () => update.reset() }}>
           <Trans>设置未能保存，请重新修改并保存。</Trans>
         </Alert>
       ) : null}
@@ -114,7 +132,7 @@ export function AppSection() {
                   label: locale.label,
                   disabled: blocked,
                 }))}
-                onChange={(locale) => write({ ...current, locale })}
+                onChange={(locale) => write({ ...current, locale }, 'appearance')}
               />
             </SettingsRow>
 
@@ -136,6 +154,10 @@ export function AppSection() {
                 onChange={applyAndSaveTheme}
               />
             </SettingsRow>
+
+            {update.isSuccess && lastSavedBlock === 'appearance' ? (
+              <p role="status" className="text-sm text-ok-text"><Trans>外观与语言设置已保存。</Trans></p>
+            ) : null}
           </>
         )}
       </SettingsBlock>
@@ -164,7 +186,10 @@ export function AppSection() {
                 autoComplete="url"
                 spellCheck={false}
                 invalid={manifestInvalid}
-                onChange={(event) => setManifestDraft(event.target.value)}
+                onChange={(event) => {
+                  setManifestDraft(event.target.value);
+                  if (lastSavedBlock === 'updates') setLastSavedBlock(null);
+                }}
                 onBlur={saveManifest}
                 onKeyDown={(event) => { if (event.key === 'Enter') saveManifest(); }}
               />
@@ -177,12 +202,37 @@ export function AppSection() {
                 <p id="update-manifest-hint" className="text-base text-neutral-600">
                   <Trans>离开输入框或按 Enter 保存。</Trans>
                 </p>
-                <Button size="sm" variant="secondary" disabled={blocked || manifestInvalid || !manifestDirty}
-                  onClick={saveManifest}>
-                  {blocked ? <Trans>正在保存</Trans> : <Trans>保存</Trans>}
-                </Button>
+                <div className="flex items-center gap-2">
+                  {manifestDirty ? (
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      disabled={blocked}
+                      onClick={() => setManifestDraft(null)}
+                    >
+                      <Trans>还原</Trans>
+                    </Button>
+                  ) : null}
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    disabled={blocked || manifestInvalid || !manifestDirty}
+                    disabledReason={
+                      blocked
+                        ? blockedReason
+                        : manifestInvalid
+                          ? t`请输入有效的 https:// 地址`
+                          : !manifestDirty
+                            ? t`没有未保存的更改`
+                            : undefined
+                    }
+                    onClick={saveManifest}
+                  >
+                    {blocked ? <Trans>正在保存</Trans> : <Trans>保存</Trans>}
+                  </Button>
+                </div>
               </div>
-              {update.isSuccess && manifestDraft === null ? (
+              {update.isSuccess && lastSavedBlock === 'updates' && manifestDraft === null ? (
                 <p role="status" className="text-base text-ok-text"><Trans>设置已保存。</Trans></p>
               ) : null}
             </div>

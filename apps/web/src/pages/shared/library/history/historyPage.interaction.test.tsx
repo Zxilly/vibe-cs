@@ -269,4 +269,43 @@ describe('同步最近比赛', () => {
     expect(within(notice).getByText(/Steam 凭据已过期/u)).toBeTruthy();
     expect(within(notice).getByRole('button', { name: '去设置检查 Steam 连接' })).toBeTruthy();
   });
+
+  it('aggregates partial batch download failures without swallowing earlier errors and lets the user retry failed rows', async () => {
+    const downloadMatchDemo = vi.fn()
+      .mockRejectedValueOnce(new Error('回放节点超时'))
+      .mockResolvedValueOnce({ id: 'job-2' })
+      .mockResolvedValueOnce({ id: 'job-1-retry' });
+    const stub = client({
+      listMatchHistory: vi.fn(() => Promise.resolve(page([
+        matchHistoryItem({
+          id: 'mh-a',
+          match_id: 'CSGO-a',
+          map_name: 'de_ancient',
+          played_at: new Date().toISOString(),
+          demo_status: 'available',
+          demo_id: null,
+        }),
+        matchHistoryItem({
+          id: 'mh-b',
+          match_id: 'CSGO-b',
+          map_name: 'de_mirage',
+          played_at: new Date().toISOString(),
+          demo_status: 'available',
+          demo_id: null,
+        }),
+      ]))),
+      downloadMatchDemo,
+    });
+    render(stub);
+
+    await screen.findByText('Ancient');
+    fireEvent.click(screen.getByRole('checkbox', { name: /Ancient/u }));
+    fireEvent.click(screen.getByRole('checkbox', { name: /Mirage/u }));
+    fireEvent.click(screen.getByRole('button', { name: '下载选中的 2 场' }));
+
+    const alert = await screen.findByRole('alert');
+    expect(within(alert).getByText(/回放节点超时/u)).toBeTruthy();
+    fireEvent.click(within(alert).getByRole('button', { name: '重试失败项' }));
+    await waitFor(() => expect(downloadMatchDemo).toHaveBeenCalledTimes(3));
+  });
 });

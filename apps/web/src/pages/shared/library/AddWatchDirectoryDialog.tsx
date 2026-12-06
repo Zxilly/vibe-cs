@@ -121,6 +121,12 @@ export function AddWatchDirectoryDialog({
                 onChange={(event) => {
                   setPath(event.target.value);
                 }}
+                onKeyDown={(event) => {
+                  if (event.key === 'Enter' && !event.nativeEvent.isComposing && rejection === null && !saving) {
+                    event.preventDefault();
+                    confirm();
+                  }
+                }}
               />
               <Button size="sm" className="flex-none" {...shellAction.buttonProps} disabled={saving || shellAction.buttonProps.disabled} onClick={browse}>
                 <Trans>浏览…</Trans>

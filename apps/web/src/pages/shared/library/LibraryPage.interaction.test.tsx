@@ -18,7 +18,7 @@
  */
 
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { COLLAPSE_BREAKPOINT_PX } from '../../../design/layout';
 import { stubMatchMedia, type MatchMediaStub } from '../../../design/layout/collapse.testing';
@@ -26,6 +26,7 @@ import type { AnalysisRun } from '../../../shared/desktop/dto';
 import {
   CONFIG_FIXTURE,
   DEMO_FIXTURE,
+  METADATA_FIXTURE,
   TAG_FIXTURE,
   WATCH_FIXTURE,
   demoPage,
@@ -80,11 +81,12 @@ describe('library acquisition and layout views', () => {
       },
     });
 
-    expect(await screen.findByText('比赛历史')).toBeTruthy();
+    expect(await screen.findByRole('heading', { name: 'Steam 下载' })).toBeTruthy();
     expect(document.querySelector('[data-steam-library]')).not.toBeNull();
+    expect(document.querySelectorAll('[data-toolbar]')).toHaveLength(1);
     expect(screen.queryByRole('radiogroup', { name: '素材视图' })).toBeNull();
     expect(screen.queryByRole('link', { name: /‹ Demo 资料库/u })).toBeNull();
-    expect(screen.getByRole('heading', { name: 'Steam 下载' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: '返回 Demo 资料库' })).toBeTruthy();
   });
 
   it('folds Steam 下载 and 监听目录 into 更多 when collapsed, keeping 视图 and 导入 Demo inline', async () => {
@@ -437,5 +439,71 @@ describe('the filter strip', () => {
     expect(button.disabled).toBe(true);
     expect(document.body.textContent).toContain('这个动作需要桌面应用');
     expect(document.body.textContent).not.toContain('暂不支持');
+  });
+
+  it('disables 列配置 in card view and provides single-item delete on cards and in the inspector', async () => {
+    const remove = recorder(undefined);
+    renderLibrary({
+      at: '/library?view=card',
+      seed: { ...ONLINE, demos: demoPage([makeDemo(0), makeDemo(1)]), detail: makeDemo(0) },
+      client: { deleteDemo: remove.call, listDemos: () => Promise.resolve(demoPage([makeDemo(1)])) },
+    });
+
+    const columnsBtn = screen.getByRole<HTMLButtonElement>('button', { name: '列配置' });
+    expect(columnsBtn.disabled).toBe(true);
+    expect(document.body.textContent).toContain('仅表格视图支持列配置');
+
+    // Card-level overflow menu exposes destructive single-item delete.
+    fireEvent.pointerDown(
+      screen.getByRole('button', { name: `更多操作：${makeDemo(1).display_name}` }),
+      { button: 0, ctrlKey: false },
+    );
+    const menu = await screen.findByRole('menu');
+    const delItem = within(menu).getByRole('menuitem', { name: '删除记录' });
+    expect(delItem.getAttribute('data-tone')).toBe('destructive');
+    fireEvent.click(delItem);
+
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByText('删除 1 条记录？')).toBeTruthy();
+    expect(within(dialog).getByText(makeDemo(1).display_name)).toBeTruthy();
+    fireEvent.click(within(dialog).getByRole('button', { name: '删除' }));
+    await waitFor(() => expect(remove.calls()).toBe(1));
+    expect(remove.lastArgs()[0]).toBe('demo-1');
+  });
+
+  it('creates and removes tags directly from the inspector', async () => {
+    const createReviewTag = vi.fn().mockResolvedValue({
+      id: 'tag-new',
+      name: '残局',
+      color: 'var(--color-accent)',
+      created_at: '2026-08-01T00:00:00',
+      updated_at: '2026-08-01T00:00:00',
+    });
+    const updateDemoMetadataBatch = vi.fn().mockResolvedValue([]);
+    renderLibrary({
+      seed: { ...ONLINE, detail: DEMO_FIXTURE, metadata: METADATA_FIXTURE },
+      client: { createReviewTag, updateDemoMetadataBatch },
+    });
+
+    // Remove existing tag from inspector.
+    fireEvent.click(screen.getByRole('button', { name: `移除标签 ${TAG_FIXTURE.name}` }));
+    await waitFor(() => expect(updateDemoMetadataBatch).toHaveBeenCalledTimes(1));
+    expect(updateDemoMetadataBatch.mock.calls[0]?.[0]).toMatchObject({
+      demo_ids: [DEMO_FIXTURE.id],
+      remove_tag_ids: [TAG_FIXTURE.id],
+    });
+
+    // Create and apply a brand-new tag inline from inspector.
+    fireEvent.click(screen.getByRole('button', { name: '新建标签' }));
+    const input = screen.getByRole('textbox', { name: '新标签名称' });
+    fireEvent.change(input, { target: { value: '残局' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+
+    await waitFor(() => expect(createReviewTag).toHaveBeenCalledWith({ name: '残局', color: 'var(--color-accent)' }));
+    await waitFor(() => expect(updateDemoMetadataBatch).toHaveBeenCalledTimes(2));
+    expect(updateDemoMetadataBatch.mock.calls[1]?.[0]).toMatchObject({
+      demo_ids: [DEMO_FIXTURE.id],
+      add_tag_ids: ['tag-new'],
+    });
   });
 });

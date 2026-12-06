@@ -43,6 +43,7 @@ import { useNavigate, useSearchParams } from 'react-router-dom';
  */
 import { useAppConfig, useSetDemoWatchPaths } from '../../../data/config';
 import {
+  useCreateReviewTag,
   useDeleteDemos,
   useDemo,
   useDemoList,
@@ -61,9 +62,9 @@ import {
 import { dataErrorMessage } from '../../../data/errors';
 import { useNativeShell, useNativeShellAction, useRevealPath } from '../../../data/nativeShell';
 import { Skeleton } from '../../../design/data';
-import { Alert, toast } from '../../../design/feedback';
+import { Alert, Dialog, toast } from '../../../design/feedback';
 import { OverflowMenu, Page, SelectionBar, Toolbar, useShellCollapsed } from '../../../design/layout';
-import { Button, Seg } from '../../../design/primitives';
+import { Button, Field, Input, Seg } from '../../../design/primitives';
 import { CollectTargetBar, useQuickAddToProject } from '../../../domain/project/quickAdd';
 import { useCreateDemoProject } from '../../../domain/project/createDemoProject';
 import { taskCenterPath } from '../../../domain/task/useTaskActions';
@@ -79,7 +80,7 @@ import { LibraryInspector } from './LibraryInspector';
 import { LibraryTable } from './LibraryTable';
 import { SaveViewDialog } from './SaveViewDialog';
 import { WatchDirectoriesDrawer } from './WatchDirectoriesDrawer';
-import { libraryColumns } from './libraryColumns';
+import { demoOverflowItems, libraryColumns, type DemoOverflowHandlers } from './libraryColumns';
 import {
   changeLibraryAddress,
   clearLibraryFilters,
@@ -97,8 +98,10 @@ import { HistoryWorkspace } from './history/HistoryPage';
 
 const NO_DEMOS: readonly DemoSummary[] = [];
 
-/** One overlay at a time — five dialogs and one drawer. */
-type LibraryOverlay = 'import' | 'watch' | 'watch-add' | 'columns' | 'save-view' | 'delete' | null;
+const DEFAULT_TAG_COLOR = 'var(--color-accent)';
+
+/** One overlay at a time — dialogs and one drawer. */
+type LibraryOverlay = 'import' | 'watch' | 'watch-add' | 'columns' | 'save-view' | 'create-tag' | null;
 
 export function LibraryPage() {
   const [params, setParams] = useSearchParams();
@@ -109,24 +112,7 @@ export function LibraryPage() {
     if (projectId !== null) next.set('project', projectId);
     setParams(next);
   };
-  return (
-    <Page
-      scroll={false}
-      toolbar={
-        <Toolbar
-          title={<Trans>Steam 下载</Trans>}
-          actions={[{
-            id: 'library',
-            label: <Trans>返回 Demo 资料库</Trans>,
-            onSelect: returnToLibrary,
-            control: <Button onClick={returnToLibrary}><Trans>返回 Demo 资料库</Trans></Button>,
-          }]}
-        />
-      }
-    >
-      <HistoryWorkspace embedded />
-    </Page>
-  );
+  return <HistoryWorkspace embedded onReturnToLibrary={returnToLibrary} />;
 }
 
 function DemoLibraryPage() {
@@ -159,8 +145,11 @@ function DemoLibraryPage() {
 
   const [selectedIds, setSelected] = useState<ReadonlySet<string>>(new Set<string>());
   const [activeDemoId, setActiveDemoId] = useState<string | null>(null);
-  const { hiddenColumns, setHiddenColumns, savedViews, saveView, applyView } = useLibrarySession();
+  const { hiddenColumns, setHiddenColumns, savedViews, saveView, deleteView, applyView } = useLibrarySession();
   const [overlay, setOverlay] = useState<LibraryOverlay>(null);
+  const [deleteTargets, setDeleteTargets] = useState<readonly DemoSummary[] | null>(null);
+  const [newTagDraft, setNewTagDraft] = useState('');
+  const [dismissedCreateError, setDismissedCreateError] = useState<unknown>(null);
 
   const activeDetail = useDemo(activeDemoId);
   const activeMetadata = useDemoMetadata(activeDemoId);
@@ -197,6 +186,7 @@ function DemoLibraryPage() {
   const launchPlayback = useLaunchDemoPlayback();
   const updateDemo = useUpdateDemo();
   const tagBatch = useUpdateDemoMetadataBatch();
+  const createTag = useCreateReviewTag();
   const setWatchPaths = useSetDemoWatchPaths();
   const rescan = useRescanDemoWatch();
   const exportMetadata = useExportDemoMetadata();
@@ -250,9 +240,30 @@ function DemoLibraryPage() {
 
   const createProject = (demos: readonly DemoSummary[]) => {
     if (demos.length === 0) return;
+    setDismissedCreateError(null);
     void demoProject.create(demos)
       .then((project) => void navigate(`/projects/${encodeURIComponent(project.id)}`))
       .catch(() => undefined);
+  };
+
+  const openDelete = (demos: readonly DemoSummary[]) => {
+    if (demos.length === 0) return;
+    deleteDemos.reset();
+    setDeleteTargets(demos);
+  };
+
+  const createAndApplyTag = async (name: string, demoIds: readonly string[]) => {
+    const tag = await createTag.mutateAsync({ name, color: DEFAULT_TAG_COLOR });
+    if (demoIds.length > 0) {
+      await tagBatch.mutateAsync({
+        demo_ids: [...demoIds],
+        set_match_source: false,
+        match_source: null,
+        add_tag_ids: [tag.id],
+        remove_tag_ids: [],
+      });
+    }
+    toast.success(t`已创建并应用标签「${tag.name}」`);
   };
 
   const setWatchDirectories = async (paths: readonly string[]) => {
@@ -263,15 +274,38 @@ function DemoLibraryPage() {
 
   /* ── the pieces ────────────────────────────────────────────────────────── */
 
+  const overflowHandlers: DemoOverflowHandlers = useMemo(
+    () => ({
+      onCreateProject: (demo: DemoSummary) => createProject([demo]),
+      createButtonProps: {
+        disabled: demoProject.pending,
+        ...(demoProject.pending ? { disabledReason: t`正在创建作品` } : {}),
+      },
+      onPlay: (demo: DemoSummary) => launchPlayback.mutate(demo.id),
+      playButtonProps: {
+        disabled: launchPlayback.isPending,
+        ...(launchPlayback.isPending ? { disabledReason: t`正在启动回放` } : {}),
+      },
+      onReveal: (demo: DemoSummary) => revealPath(demo.path),
+      revealButtonProps: shellAction.buttonProps,
+      onDelete: (demo: DemoSummary) => openDelete([demo]),
+      deleteButtonProps: {
+        disabled: deleteDemos.isPending,
+        ...(deleteDemos.isPending ? { disabledReason: t`正在删除` } : {}),
+      },
+    }),
+    // oxlint-disable-next-line react-hooks/exhaustive-deps -- mutation methods are stable; pending flags and shell availability drive menu props
+    [deleteDemos.isPending, demoProject.pending, launchPlayback.isPending, shellAction.buttonProps],
+  );
+
   const columns = useMemo(
     () =>
       libraryColumns({
+        ...overflowHandlers,
         onAnalyse: (demo: DemoSummary) => {
           analyse([demo.id]);
         },
         analyseButtonProps: { disabled: startAnalysis.isPending },
-        onCreateProject: (demo: DemoSummary) => createProject([demo]),
-        createButtonProps: { disabled: demoProject.pending },
         workspaceHref: (demo: DemoSummary) => {
           const target = `/match/${encodeURIComponent(demo.id)}`;
           return preferredProjectId === null
@@ -280,7 +314,7 @@ function DemoLibraryPage() {
         },
       }),
     // oxlint-disable-next-line react-hooks/exhaustive-deps -- the callbacks reach stable `mutate` functions; the pending flags are what the columns draw
-    [demoProject.pending, preferredProjectId, startAnalysis.isPending],
+    [overflowHandlers, preferredProjectId, startAnalysis.isPending],
   );
 
   const importAction = (
@@ -304,9 +338,12 @@ function DemoLibraryPage() {
   const listError = dataErrorMessage(list.error);
   const analysisError = dataErrorMessage(startAnalysis.error);
   const playbackError = dataErrorMessage(launchPlayback.error);
-  const createProjectError = dataErrorMessage(demoProject.error);
+  const createProjectError =
+    demoProject.error === dismissedCreateError ? null : dataErrorMessage(demoProject.error);
   const remarkError = dataErrorMessage(updateDemo.error);
-  const tagError = dataErrorMessage(tagBatch.error);
+  const tagError = dataErrorMessage(tagBatch.error) ?? dataErrorMessage(createTag.error);
+  const tagBusy = tagBatch.isPending || createTag.isPending;
+  const reviewTagList = tags.data ?? [];
 
   const selectionBar = (
     <SelectionBar
@@ -348,25 +385,60 @@ function DemoLibraryPage() {
         triggerLabel={<Trans>添加标签</Trans>}
         align="start"
         triggerClassName="h-[var(--h-ctl-sm)] border border-neutral-400 text-text"
-        items={tags.data?.map((tag) => ({
-          id: tag.id,
-          label: tag.name,
-          disabled: tagBatch.isPending,
-          onSelect: () => {
-            tagBatch.mutate({
-              demo_ids: [...selected],
-              set_match_source: false,
-              match_source: null,
-              add_tag_ids: [tag.id],
-              remove_tag_ids: [],
-            });
+        items={[
+          ...reviewTagList.map((tag) => ({
+            id: tag.id,
+            label: tag.name,
+            disabled: tagBusy,
+            onSelect: () => {
+              tagBatch.mutate({
+                demo_ids: [...selected],
+                set_match_source: false,
+                match_source: null,
+                add_tag_ids: [tag.id],
+                remove_tag_ids: [],
+              });
+            },
+          })),
+          {
+            id: '__create-tag__',
+            label: t`新建标签…`,
+            separatorBefore: reviewTagList.length > 0,
+            disabled: tagBusy,
+            onSelect: () => {
+              createTag.reset();
+              setNewTagDraft('');
+              setOverlay('create-tag');
+            },
           },
-        })) ?? []}
+        ]}
       />
+      {reviewTagList.length > 0 ? (
+        <OverflowMenu
+          label={t`移除标签`}
+          triggerLabel={<Trans>移除标签</Trans>}
+          align="start"
+          triggerClassName="h-[var(--h-ctl-sm)] border border-neutral-400 text-text"
+          items={reviewTagList.map((tag) => ({
+            id: `remove:${tag.id}`,
+            label: tag.name,
+            disabled: tagBusy,
+            onSelect: () => {
+              tagBatch.mutate({
+                demo_ids: [...selected],
+                set_match_source: false,
+                match_source: null,
+                add_tag_ids: [],
+                remove_tag_ids: [tag.id],
+              });
+            },
+          }))}
+        />
+      ) : null}
       {/* No 「导出元数据」 here: the export is query-shaped (`/demos/export`
           takes the filters, not ids), so it lives on the filter strip where
           the filters are. A per-selection export would be a second wire. */}
-      <Button size="sm" variant="danger" onClick={() => { setOverlay('delete'); }}>
+      <Button size="sm" variant="danger" onClick={() => openDelete(selectedDemos)}>
         <Trans>删除记录</Trans>
       </Button>
     </SelectionBar>
@@ -411,6 +483,40 @@ function DemoLibraryPage() {
         if (activeDemo !== undefined) revealPath(activeDemo.path);
       }}
       revealButtonProps={shellAction.buttonProps}
+      onCreateProject={() => {
+        if (activeDemo !== undefined) createProject([activeDemo]);
+      }}
+      creatingProject={demoProject.pending}
+      onDelete={() => {
+        if (activeDemo !== undefined) openDelete([activeDemo]);
+      }}
+      deleting={deleteDemos.isPending}
+      availableTags={reviewTagList}
+      onAddTag={(tagId) => {
+        if (activeDemo === undefined) return;
+        tagBatch.mutate({
+          demo_ids: [activeDemo.id],
+          set_match_source: false,
+          match_source: null,
+          add_tag_ids: [tagId],
+          remove_tag_ids: [],
+        });
+      }}
+      onRemoveTag={(tagId) => {
+        if (activeDemo === undefined) return;
+        tagBatch.mutate({
+          demo_ids: [activeDemo.id],
+          set_match_source: false,
+          match_source: null,
+          add_tag_ids: [],
+          remove_tag_ids: [tagId],
+        });
+      }}
+      onCreateTag={async (name) => {
+        if (activeDemo === undefined) return;
+        await createAndApplyTag(name, [activeDemo.id]);
+      }}
+      updatingTags={tagBusy}
       onSaveRemark={(remark) =>
         activeDemo === undefined
           ? undefined
@@ -502,6 +608,7 @@ function DemoLibraryPage() {
             applyView(view);
             setLibraryAddress(view.address);
           }}
+          onDeleteSavedView={deleteView}
           onSaveView={() => {
             setOverlay('save-view');
           }}
@@ -521,6 +628,7 @@ function DemoLibraryPage() {
         <div className="flex min-h-0 min-w-0 flex-1 flex-col">
           {remarkError === null ? null : (
             <Alert className="m-4" variant="danger" detail={remarkError}
+              onDismiss={() => updateDemo.reset()}
               action={{ label: <Trans>重试保存备注</Trans>, disabled: updateDemo.isPending, onAction: () => {
                 if (updateDemo.variables !== undefined) updateDemo.mutate(updateDemo.variables);
               } }}>
@@ -529,16 +637,22 @@ function DemoLibraryPage() {
           )}
           {tagError === null ? null : (
             <Alert className="m-4" variant="danger" detail={tagError}
-              action={{ label: <Trans>重试添加标签</Trans>, disabled: tagBatch.isPending, onAction: () => {
-                if (tagBatch.variables !== undefined) tagBatch.mutate(tagBatch.variables);
+              onDismiss={() => {
+                tagBatch.reset();
+                createTag.reset();
+              }}
+              action={{ label: <Trans>重试标签操作</Trans>, disabled: tagBusy, onAction: () => {
+                if (tagBatch.isError && tagBatch.variables !== undefined) tagBatch.mutate(tagBatch.variables);
+                else if (createTag.isError && createTag.variables !== undefined) createTag.mutate(createTag.variables);
               } }}>
-              <Trans>标签没有添加。重试会使用原来选择的比赛和标签。</Trans>
+              <Trans>标签没有更新。重试会使用原来选择的比赛和标签。</Trans>
             </Alert>
           )}
           {analysisError === null ? null : (
             <Alert
               className="m-4"
               variant="danger"
+              onDismiss={() => startAnalysis.reset()}
               action={{
                 label: <Trans>重试</Trans>,
                 disabled: startAnalysis.isPending,
@@ -555,6 +669,7 @@ function DemoLibraryPage() {
             <Alert
               className="m-4"
               variant="danger"
+              onDismiss={() => launchPlayback.reset()}
               action={{
                 label: <Trans>重试回放</Trans>,
                 disabled: launchPlayback.isPending,
@@ -571,6 +686,7 @@ function DemoLibraryPage() {
             <Alert
               className="m-4"
               variant="danger"
+              onDismiss={() => setDismissedCreateError(demoProject.error)}
               action={{ label: <Trans>查看作品</Trans>, onAction: () => void navigate('/projects') }}
               detail={<Trans>若作品已创建，可从作品列表打开并继续添加素材。</Trans>}
             >
@@ -630,6 +746,7 @@ function DemoLibraryPage() {
                 setLibraryAddress(clearLibraryFilters(address));
               }}
               emptyActions={emptyActions}
+              cardMenuItems={(demo) => demoOverflowItems(demo, overflowHandlers)}
             />
           )}
         </div>
@@ -637,12 +754,13 @@ function DemoLibraryPage() {
         {collapsed ? null : inspector}
       </div>
 
-      {/* ── the five overlays ──────────────────────────────────────────── */}
+      {/* ── the overlays ───────────────────────────────────────────────── */}
 
       <ImportDemoDialog
         open={overlay === 'import'}
         onClose={() => {
           setOverlay(null);
+          importDemos.reset();
         }}
         onImport={(files) => importDemos.mutateAsync(files)}
         importing={importDemos.isPending}
@@ -653,6 +771,8 @@ function DemoLibraryPage() {
         open={overlay === 'watch'}
         onClose={() => {
           setOverlay(null);
+          setWatchPaths.reset();
+          rescan.reset();
         }}
         status={watch.data}
         loading={watch.isLoading}
@@ -668,6 +788,7 @@ function DemoLibraryPage() {
         }}
         writeDisabledReason={config.data === undefined ? t`请先读取应用配置` : undefined}
         onAdd={() => {
+          setWatchPaths.reset();
           setOverlay('watch-add');
         }}
         onRemove={(path) => {
@@ -686,6 +807,7 @@ function DemoLibraryPage() {
       <AddWatchDirectoryDialog
         open={overlay === 'watch-add'}
         onClose={() => {
+          setWatchPaths.reset();
           setOverlay('watch');
         }}
         existingPaths={watchPaths}
@@ -715,16 +837,82 @@ function DemoLibraryPage() {
         }}
       />
 
+      {(() => {
+        const trimmedTag = newTagDraft.trim();
+        const duplicateTag = trimmedTag !== '' && reviewTagList.some(
+          (tag) => tag.name.trim().toLowerCase() === trimmedTag.toLowerCase(),
+        );
+        const submitTag = () => {
+          if (trimmedTag === '' || duplicateTag || tagBusy) return;
+          void createAndApplyTag(trimmedTag, [...selected]).then(() => {
+            setNewTagDraft('');
+            setOverlay(null);
+          }).catch(() => undefined);
+        };
+        return (
+          <Dialog
+            open={overlay === 'create-tag'}
+            title={<Trans>新建标签</Trans>}
+            confirmLabel={<Trans>创建并应用</Trans>}
+            busy={tagBusy}
+            confirmDisabled={trimmedTag === '' || duplicateTag}
+            confirmDisabledReason={duplicateTag ? t`已经有一个同名的标签` : trimmedTag === '' ? t`请先输入标签名称` : undefined}
+            onClose={() => {
+              setOverlay(null);
+              setNewTagDraft('');
+              createTag.reset();
+            }}
+            onConfirm={submitTag}
+          >
+            <div className="flex flex-col gap-3">
+              <Field
+                label={<Trans>标签名称</Trans>}
+                {...(duplicateTag ? { error: <Trans>已经有一个同名的标签</Trans> } : {})}
+              >
+                {(control) => (
+                  <Input
+                    {...control}
+                    value={newTagDraft}
+                    disabled={tagBusy}
+                    placeholder={t`例如：残局、待剪素材`}
+                    invalid={duplicateTag}
+                    onChange={(event) => setNewTagDraft(event.target.value)}
+                    onKeyDown={(event) => {
+                      if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
+                        event.preventDefault();
+                        submitTag();
+                      }
+                    }}
+                  />
+                )}
+              </Field>
+              {createTag.isError ? (
+                <Alert variant="danger" onDismiss={() => createTag.reset()}>
+                  {dataErrorMessage(createTag.error) ?? t`标签创建失败，请重试`}
+                </Alert>
+              ) : null}
+            </div>
+          </Dialog>
+        );
+      })()}
+
       <DeleteDemosDialog
-        open={overlay === 'delete'}
+        open={deleteTargets !== null}
         onClose={() => {
-          setOverlay(null);
+          setDeleteTargets(null);
+          deleteDemos.reset();
         }}
-        demos={selectedDemos}
+        demos={deleteTargets ?? []}
         onDelete={async () => {
-          await deleteDemos.mutateAsync([...selected]);
-          setSelected(new Set<string>());
-          if (activeDemoId !== null && selected.has(activeDemoId)) setActiveDemoId(null);
+          const targetIds = (deleteTargets ?? []).map((demo) => demo.id);
+          if (targetIds.length === 0) return;
+          await deleteDemos.mutateAsync(targetIds);
+          const deletedSet = new Set(targetIds);
+          setSelected((current) => {
+            const next = new Set([...current].filter((id) => !deletedSet.has(id)));
+            return next.size === current.size ? current : next;
+          });
+          if (activeDemoId !== null && deletedSet.has(activeDemoId)) setActiveDemoId(null);
         }}
         deleting={deleteDemos.isPending}
         error={dataErrorMessage(deleteDemos.error)}

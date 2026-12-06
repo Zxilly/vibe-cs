@@ -91,7 +91,10 @@ export function FirstRunStrip() {
 
       <ImportDemoDialog
         open={importOpen}
-        onClose={() => setImportOpen(false)}
+        onClose={() => {
+          setImportOpen(false);
+          importDemos.reset();
+        }}
         onImport={(paths) => importDemos.mutateAsync(paths)}
         importing={importDemos.isPending}
         error={dataErrorMessage(importDemos.error)}

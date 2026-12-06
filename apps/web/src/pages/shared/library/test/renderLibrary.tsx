@@ -28,6 +28,7 @@ import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import { DesktopClientProvider, type DesktopClient } from '../../../../data/desktopClient';
 import { NativeShellProvider, unavailableNativeShell, type NativeShell } from '../../../../data/nativeShell';
 import { qk } from '../../../../data/keys';
+import { TooltipProvider } from '../../../../design/feedback';
 import type {
   AppConfig,
   DemoMetadata,
@@ -190,22 +191,24 @@ function tree(
 ): ReactElement {
   return (
     <I18nProvider i18n={i18n}>
-      <QueryClientProvider client={queryClient}>
-        <DesktopClientProvider client={client}>
-          <NativeShellProvider shell={{ ...unavailableNativeShell, ...shell }}>
-            <MemoryRouter initialEntries={[at]}>
-              <LibraryLocation />
-              <Routes>
-                <Route path="/library" element={<LibraryPage />} />
-                <Route path="/match/:demoId" element={<span data-workspace />} />
-                <Route path="/projects/:projectId" element={<span data-project-workspace />} />
-                <Route path="/projects" element={<span data-projects />} />
-                <Route path="/tasks" element={<TasksProbe />} />
-              </Routes>
-            </MemoryRouter>
-          </NativeShellProvider>
-        </DesktopClientProvider>
-      </QueryClientProvider>
+      <TooltipProvider>
+        <QueryClientProvider client={queryClient}>
+          <DesktopClientProvider client={client}>
+            <NativeShellProvider shell={{ ...unavailableNativeShell, ...shell }}>
+              <MemoryRouter initialEntries={[at]}>
+                <LibraryLocation />
+                <Routes>
+                  <Route path="/library" element={<LibraryPage />} />
+                  <Route path="/match/:demoId" element={<span data-workspace />} />
+                  <Route path="/projects/:projectId" element={<span data-project-workspace />} />
+                  <Route path="/projects" element={<span data-projects />} />
+                  <Route path="/tasks" element={<TasksProbe />} />
+                </Routes>
+              </MemoryRouter>
+            </NativeShellProvider>
+          </DesktopClientProvider>
+        </QueryClientProvider>
+      </TooltipProvider>
     </I18nProvider>
   );
 }

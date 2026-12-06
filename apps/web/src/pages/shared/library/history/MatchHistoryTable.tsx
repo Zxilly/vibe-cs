@@ -53,12 +53,22 @@ function StateCell({ item, state }: { readonly item: MatchHistoryItem; readonly 
     downloaded: 'ok', downloading: 'running', available: 'idle', failed: 'fail', expired: 'idle',
   };
   return (
-    <span
-      className={`inline-flex items-center gap-2 text-xs ${state === 'failed' ? 'text-fail-text' : 'text-neutral-700'}`}
-      title={state === 'failed' ? item.last_error ?? undefined : undefined}
-    >
-      <StatusDot status={status[state]} size="sm" />
-      {state === 'expired' ? <Trans>已过期 · Valve 不再保留</Trans> : stateLabel(state)}
+    <span className="inline-flex min-w-0 max-w-full flex-col gap-0.5">
+      <span
+        className={`inline-flex items-center gap-2 text-xs ${state === 'failed' ? 'text-fail-text' : 'text-neutral-700'}`}
+        title={state === 'failed' ? item.last_error ?? undefined : undefined}
+      >
+        <StatusDot status={status[state]} size="sm" />
+        {state === 'expired' ? <Trans>已过期 · Valve 不再保留</Trans> : stateLabel(state)}
+      </span>
+      {state === 'failed' && item.last_error !== null && item.last_error.trim() !== '' ? (
+        <span
+          className="max-w-[18rem] truncate text-xs text-fail-text/85"
+          title={item.last_error}
+        >
+          {item.last_error}
+        </span>
+      ) : null}
     </span>
   );
 }
@@ -68,6 +78,8 @@ export interface MatchHistoryTableProps {
   readonly stateOptions: MatchHistoryStateOptions;
   readonly selected: ReadonlySet<string>;
   readonly onSelectedChange: (next: Set<string>) => void;
+  /** `match_id`s currently being queued for download. */
+  readonly pendingMatchIds?: ReadonlySet<string> | undefined;
   /** 「下载」 for one row. */
   readonly onDownload: (item: MatchHistoryItem) => void;
   /** 「取消」 for a row already downloading. */
@@ -87,6 +99,7 @@ export function MatchHistoryTable({
   stateOptions,
   selected,
   onSelectedChange,
+  pendingMatchIds,
   onDownload,
   onCancel,
   actionDisabledReason,
@@ -165,15 +178,21 @@ export function MatchHistoryTable({
           );
         }
         if (state === 'expired') return null;
+        const queueing = pendingMatchIds?.has(item.match_id) === true;
+        const disabledReason = queueing ? t`正在加入下载队列` : actionDisabledReason;
         return (
           <Button
             variant="ghost"
             size="sm"
-            disabled={actionDisabledReason !== undefined}
-            {...(actionDisabledReason === undefined ? {} : { disabledReason: actionDisabledReason })}
+            disabled={disabledReason !== undefined}
+            {...(disabledReason === undefined ? {} : { disabledReason })}
             onClick={() => onDownload(item)}
           >
-            <Trans>下载</Trans>
+            {queueing
+              ? <Trans>正在加入…</Trans>
+              : state === 'failed'
+                ? <Trans>重试下载</Trans>
+                : <Trans>下载</Trans>}
           </Button>
         );
       },

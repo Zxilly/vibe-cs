@@ -14,7 +14,9 @@
  * artboard's 「不接受符号链接根目录」 arriving as an answer instead of a guess.
  */
 
-import { t } from '@lingui/core/macro';
+import type { MessageDescriptor } from '@lingui/core';
+import { msg, t } from '@lingui/core/macro';
+import { useLingui } from '@lingui/react';
 import { Plural, Trans } from '@lingui/react/macro';
 import { Skeleton } from '../../../design/data';
 import { Drawer, Alert, StatusDot, type StatusDotStatus } from '../../../design/feedback';
@@ -33,6 +35,15 @@ const ROOT_DOT: Readonly<Record<string, StatusDotStatus>> = {
   duplicate: 'warn',
   error: 'fail',
   disabled: 'idle',
+};
+
+const ROOT_STATE_LABEL: Readonly<Record<string, MessageDescriptor>> = {
+  watching: msg`监听中`,
+  missing: msg`目录缺失`,
+  rejected: msg`已拒绝`,
+  duplicate: msg`重复目录`,
+  error: msg`监听异常`,
+  disabled: msg`已停用`,
 };
 
 const WATCH_SKELETON_WIDTHS = ['78%', '64%', '86%'] as const;
@@ -68,6 +79,7 @@ export function WatchDirectoriesDrawer({
   onRescan,
   busy,
 }: WatchDirectoriesDrawerProps) {
+  const { i18n } = useLingui();
   const roots = status?.roots ?? [];
 
   return (
@@ -130,34 +142,43 @@ export function WatchDirectoriesDrawer({
         ) : null}
 
         <ul className="flex flex-col">
-          {roots.map((root) => (
-            <li
-              key={root.path}
-              className="flex min-h-[var(--h-row)] items-center gap-3 border-b border-divider py-2"
-            >
-              <StatusDot status={ROOT_DOT[root.state] ?? 'idle'} size="sm" />
-              <div className="flex min-w-0 flex-1 flex-col">
-                <span className="truncate font-mono text-xs" title={root.path}>
-                  {root.path}
-                </span>
-                {root.message === null ? null : (
-                  <span className="truncate text-xs text-neutral-600">{root.message}</span>
-                )}
-              </div>
-              <Button
-                size="sm"
-                variant="ghost"
-                aria-label={t`停止监听 ${root.path}`}
-                onClick={() => {
-                  onRemove(root.path);
-                }}
-                disabled={busy || writeDisabledReason !== undefined}
-                disabledReason={writeDisabledReason}
+          {roots.map((root) => {
+            const stateDescriptor = ROOT_STATE_LABEL[root.state];
+            const stateLabel = stateDescriptor === undefined ? root.state : i18n._(stateDescriptor);
+            return (
+              <li
+                key={root.path}
+                className="flex min-h-[var(--h-row)] items-center gap-3 border-b border-divider py-2"
               >
-                <Trans>停止监听</Trans>
-              </Button>
-            </li>
-          ))}
+                <StatusDot status={ROOT_DOT[root.state] ?? 'idle'} size="sm" />
+                <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+                  <div className="flex min-w-0 items-center gap-2">
+                    <span className="min-w-0 flex-1 truncate font-mono text-xs" title={root.path}>
+                      {root.path}
+                    </span>
+                    <span className="flex-none text-xs text-neutral-600">{stateLabel}</span>
+                  </div>
+                  {root.message === null ? null : (
+                    <span className="truncate text-xs text-neutral-600" title={root.message}>
+                      {root.message}
+                    </span>
+                  )}
+                </div>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  aria-label={t`停止监听 ${root.path}`}
+                  onClick={() => {
+                    onRemove(root.path);
+                  }}
+                  disabled={busy || writeDisabledReason !== undefined}
+                  disabledReason={writeDisabledReason}
+                >
+                  <Trans>停止监听</Trans>
+                </Button>
+              </li>
+            );
+          })}
         </ul>
 
         {status === undefined ? null : (

@@ -256,5 +256,22 @@ describe('shared task center', () => {
     await screen.findByRole('complementary', { name: '任务详情' });
     expect(screen.getAllByRole('alert')).toHaveLength(1);
     expect(screen.getAllByRole('button', { name: '重试' })).toHaveLength(1);
+
+    // Wide-screen detail panel can be dismissed via its close button.
+    fireEvent.click(screen.getByRole('button', { name: '关闭任务详情' }));
+    expect(screen.queryByRole('complementary', { name: '任务详情' })).toBeNull();
+  });
+
+  it('restores the requested page from the URL address', async () => {
+    const listActivities = vi.fn((query: ActivityQuery): Promise<ActivityFeed> => Promise.resolve({
+      items: [task()],
+      total: 40,
+      page: query.page ?? 1,
+      page_size: 20,
+      summary: { total: 40, active: 1, failed: 0, completed: 39, cancelled: 0 },
+    }));
+    renderPage({ route: '/tasks?page=2', element: <TaskCenterPage />, client: { listActivities } });
+    await screen.findByRole('heading', { name: /录制片段 1/ });
+    expect(listActivities.mock.calls[0]?.[0]).toMatchObject({ page: 2, page_size: 20 });
   });
 });

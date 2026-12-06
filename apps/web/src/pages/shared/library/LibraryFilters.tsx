@@ -90,6 +90,7 @@ export interface LibraryFiltersProps {
   readonly savedViews: readonly SavedLibraryView[];
   readonly hiddenColumns: ReadonlySet<string>;
   readonly onApplySavedView: (view: SavedLibraryView) => void;
+  readonly onDeleteSavedView?: ((name: string) => void) | undefined;
   readonly onSaveView: () => void;
   readonly onConfigureColumns: () => void;
   /** 「导出元数据」 — writes the current query's rows to a file the user picks. */
@@ -105,6 +106,7 @@ export function LibraryFilters({
   savedViews,
   hiddenColumns,
   onApplySavedView,
+  onDeleteSavedView,
   onSaveView,
   onConfigureColumns,
   onExport,
@@ -226,19 +228,50 @@ export function LibraryFilters({
           label={t`保存的视图`}
           triggerLabel={<span className="max-w-[var(--w-subnav)] truncate">{currentView?.name ?? <Trans>保存的视图</Trans>}</span>}
           triggerClassName={cn('h-[var(--h-ctl-sm)]', currentView !== undefined && 'text-accent-800')}
-          items={savedViews.map((view) => ({
-            id: view.name,
-            label: view.name,
-            current: view === currentView,
-            onSelect: () => onApplySavedView(view),
-          }))}
+          items={[
+            ...savedViews.map((view) => ({
+              id: view.name,
+              label: view.name,
+              current: view === currentView,
+              onSelect: () => onApplySavedView(view),
+            })),
+            ...(currentView !== undefined && onDeleteSavedView !== undefined
+              ? [{
+                  id: `__delete__:${currentView.name}`,
+                  label: t`删除当前视图「${currentView.name}」`,
+                  tone: 'destructive' as const,
+                  separatorBefore: true,
+                  onSelect: () => onDeleteSavedView(currentView.name),
+                }]
+              : []),
+          ]}
         />
-        <span aria-hidden="true" className="mx-0.5 hidden h-4 w-px bg-divider sm:inline-block" />
+        {currentView !== undefined && onDeleteSavedView !== undefined ? (
+          <Button
+            size="sm"
+            variant="ghost"
+            icon
+            aria-label={t`删除视图 ${currentView.name}`}
+            title={t`删除当前视图`}
+            onClick={() => onDeleteSavedView(currentView.name)}
+          >
+            <X className="size-3.5" aria-hidden="true" />
+          </Button>
+        ) : null}
+        {savedViews.length > 0 ? (
+          <span aria-hidden="true" className="mx-0.5 hidden h-4 w-px bg-divider sm:inline-block" />
+        ) : null}
         <div className="flex flex-wrap items-center gap-1">
           <Button size="sm" variant="ghost" onClick={onSaveView}>
             <Trans>保存为视图</Trans>
           </Button>
-          <Button size="sm" variant="ghost" onClick={onConfigureColumns}>
+          <Button
+            size="sm"
+            variant="ghost"
+            disabled={address.view === 'card'}
+            disabledReason={address.view === 'card' ? t`仅表格视图支持列配置` : undefined}
+            onClick={onConfigureColumns}
+          >
             <Trans>列配置</Trans>
           </Button>
           <Button size="sm" variant="ghost" {...exportButtonProps} onClick={onExport}>

@@ -52,14 +52,16 @@
  * silently reset whatever it omitted.
  */
 
+import type { MessageDescriptor } from '@lingui/core';
 import { useLingui } from '@lingui/react';
-import { t } from '@lingui/core/macro';
+import { msg, t } from '@lingui/core/macro';
 import { Plural, Trans } from '@lingui/react/macro';
 import { ChevronRight } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
 
 import { useAppConfig, useTestLlm, useUpdateAppConfig } from '../../../data/config';
 import { dataErrorMessage, toDataError } from '../../../data/errors';
+import { useNativeShell, useNativeShellAction, useRevealPath } from '../../../data/nativeShell';
 import {
   retentionOptionId,
   useAgentSessionStorage,
@@ -70,7 +72,7 @@ import {
   useUpdateAgentWorkspaceSettings,
 } from '../../../data/sessions';
 import { Skeleton } from '../../../design/data';
-import { Dialog, Alert } from '../../../design/feedback';
+import { Dialog, Alert, toast } from '../../../design/feedback';
 import {
   Button,
   Field,
@@ -94,20 +96,26 @@ import {
   retentionChoices,
   retentionFromOptionId,
 } from './aiAgentModel';
-import { SettingsBlock, SettingsRow, SettingsSwitch } from './settingsShared';
+import { SettingsBlock, SettingsRow, SettingsSwitch, useReportSettingsDirty } from './settingsShared';
 
 /** Which irreversible action is waiting for its second confirmation. */
 type PendingConfirmation = 'retention' | 'clear' | null;
 
-const SHOT_VIEW_OPTIONS = [
-  { value: 'pov' as const, label: t`第一人称` },
-  { value: 'tracking' as const, label: t`跟随` },
-  { value: 'orbit' as const, label: t`环绕` },
-  { value: 'dolly' as const, label: t`推轨` },
-  { value: 'static' as const, label: t`固定` },
-  { value: 'crane' as const, label: t`升降` },
-  { value: 'flyby' as const, label: t`飞越` },
-] as const;
+const SHOT_VIEW_OPTIONS: readonly { readonly value: AgentWorkspaceSettings['default_camera_style']; readonly label: MessageDescriptor }[] = [
+  { value: 'pov', label: msg`第一人称` },
+  { value: 'tracking', label: msg`跟随` },
+  { value: 'orbit', label: msg`环绕` },
+  { value: 'dolly', label: msg`推轨` },
+  { value: 'static', label: msg`固定` },
+  { value: 'crane', label: msg`升降` },
+  { value: 'flyby', label: msg`飞越` },
+];
+
+interface SavedExportResult {
+  readonly count: number;
+  readonly at: string;
+  readonly path: string;
+}
 
 export function AiAgentSection() {
   // The vocabulary tables hold `MessageDescriptor`s so the words are looked up
@@ -118,6 +126,9 @@ export function AiAgentSection() {
   const testLlm = useTestLlm();
   const settings = useAgentWorkspaceSettings();
   const storage = useAgentSessionStorage();
+  const nativeShell = useNativeShell();
+  const shellAction = useNativeShellAction();
+  const revealPath = useRevealPath();
 
   const updateSettings = useUpdateAgentWorkspaceSettings();
   const applyRetention = useApplyAgentSessionRetention();
@@ -125,12 +136,24 @@ export function AiAgentSection() {
   const clearSessions = useClearAgentSessions();
 
   const [confirming, setConfirming] = useState<PendingConfirmation>(null);
+  const [confirmError, setConfirmError] = useState<string | null>(null);
   const [writeError, setWriteError] = useState<string | null>(null);
   const [removed, setRemoved] = useState<number | null>(null);
   const [llmDraft, setLlmDraft] = useState<LlmConfig | null>(null);
+  const [clearApiKey, setClearApiKey] = useState(false);
+  const [modelSaved, setModelSaved] = useState(false);
+  const [exportingFile, setExportingFile] = useState(false);
+  const [exportResult, setExportResult] = useState<SavedExportResult | null>(null);
+  const [exportError, setExportError] = useState<string | null>(null);
 
   const current = settings.data;
   const settingsError = toDataError(settings.error, t`请重试`)?.message ?? null;
+
+  const llmDirty = config.data !== undefined && (
+    clearApiKey
+    || (llmDraft !== null && JSON.stringify(llmDraft) !== JSON.stringify(config.data.llm))
+  );
+  useReportSettingsDirty(llmDirty);
 
   const write = async (next: AgentWorkspaceSettings) => {
     setWriteError(null);
@@ -142,24 +165,56 @@ export function AiAgentSection() {
   };
 
   const runRetention = async () => {
+    setConfirmError(null);
     setWriteError(null);
-    setConfirming(null);
     try {
       const result = await applyRetention.mutateAsync();
       setRemoved(result.removed_sessions);
+      setConfirming(null);
     } catch (cause) {
-      setWriteError(dataErrorMessage(cause) ?? t`保留策略没有应用成功`);
+      setConfirmError(dataErrorMessage(cause) ?? t`保留策略没有应用成功`);
     }
   };
 
   const runClear = async () => {
+    setConfirmError(null);
     setWriteError(null);
-    setConfirming(null);
     try {
       const result = await clearSessions.mutateAsync();
       setRemoved(result.removed_sessions);
+      setConfirming(null);
     } catch (cause) {
-      setWriteError(dataErrorMessage(cause) ?? t`清空没有成功`);
+      setConfirmError(dataErrorMessage(cause) ?? t`清空没有成功`);
+    }
+  };
+
+  const runExport = async () => {
+    if (exportingFile || exportSessions.isPending) return;
+    setExportError(null);
+    setExportingFile(true);
+    try {
+      const exported = await exportSessions.mutateAsync();
+      const bytes = new TextEncoder().encode(JSON.stringify(exported, null, 2));
+      const savedPath = await nativeShell.saveBytes({
+        title: t`导出对话记录`,
+        defaultFileName: `agent-sessions-${new Date().toISOString().slice(0, 10)}.json`,
+        filters: [{ name: 'JSON', extensions: ['json'] }],
+        bytes,
+      });
+      if (savedPath !== null) {
+        setExportResult({
+          count: exported.sessions.length,
+          at: exported.exported_at,
+          path: savedPath,
+        });
+        toast.success(t`对话记录已导出`, { description: savedPath });
+      }
+    } catch (cause) {
+      const message = dataErrorMessage(cause) ?? t`导出对话记录失败，请重试`;
+      setExportError(message);
+      toast.error(t`对话记录未能导出`, { description: message });
+    } finally {
+      setExportingFile(false);
     }
   };
 
@@ -198,6 +253,9 @@ export function AiAgentSection() {
       <ModelBlock
         draft={llmDraft ?? config.data?.llm ?? null}
         hasApiKey={config.data?.llm_has_api_key ?? null}
+        clearApiKey={clearApiKey}
+        dirty={llmDirty}
+        saved={modelSaved && !llmDirty}
         loading={config.isPending}
         error={toDataError(config.error, t`请重试`)?.message ?? null}
         disabled={updateConfig.isPending || testLlm.isPending}
@@ -207,17 +265,41 @@ export function AiAgentSection() {
         testResult={testLlm.data === undefined ? null : `${testLlm.data.provider} · ${testLlm.data.model}`}
         testError={toDataError(testLlm.error, t`请检查模型设置后重试`)?.message ?? null}
         onChange={(draft) => {
+          setModelSaved(false);
           setLlmDraft(draft);
+          if (draft.api_key.trim() !== '') setClearApiKey(false);
+          testLlm.reset();
+        }}
+        onToggleClearApiKey={() => {
+          setModelSaved(false);
+          setClearApiKey((flag) => {
+            const next = !flag;
+            if (next) {
+              const base = llmDraft ?? config.data?.llm;
+              if (base !== undefined) setLlmDraft({ ...base, api_key: '' });
+            }
+            return next;
+          });
+          testLlm.reset();
+        }}
+        onReset={() => {
+          setLlmDraft(null);
+          setClearApiKey(false);
+          setModelSaved(false);
           testLlm.reset();
         }}
         onSave={() => {
-          const current = config.data;
-          const draft = llmDraft ?? current?.llm;
-          if (current === undefined || draft === undefined) return;
-          void updateConfig.mutateAsync({ ...current, llm: draft, clear_llm_api_key: false })
+          const currentConfig = config.data;
+          const draft = llmDraft ?? currentConfig?.llm;
+          if (currentConfig === undefined || draft === undefined) return;
+          const clearing = clearApiKey && draft.api_key.trim() === '';
+          void updateConfig.mutateAsync({ ...currentConfig, llm: draft, clear_llm_api_key: clearing })
             .then(() => {
               setLlmDraft(null);
+              setClearApiKey(false);
+              setModelSaved(true);
               testLlm.reset();
+              toast.success(t`模型设置已保存`);
             })
             .catch((cause) => {
               setWriteError(dataErrorMessage(cause) ?? t`模型设置没有保存成功`);
@@ -254,8 +336,10 @@ export function AiAgentSection() {
               current={current}
               disabled={updateSettings.isPending}
               disabledReason={updateSettings.isPending ? t`正在保存` : undefined}
+              applying={applyRetention.isPending}
               onChange={(retention) => void write({ ...current, session_retention: retention })}
               onApplyNow={() => {
+                setConfirmError(null);
                 setConfirming('retention');
               }}
             />
@@ -269,17 +353,17 @@ export function AiAgentSection() {
           loading={storage.isPending}
           error={toDataError(storage.error, t`请重试`)?.message ?? null}
           onRetry={() => void storage.refetch()}
-          onExport={() => void exportSessions.mutateAsync().catch(() => undefined)}
-          exportResult={
-            exportSessions.data === undefined
-              ? null
-              : { count: exportSessions.data.sessions.length, at: exportSessions.data.exported_at }
-          }
-          exportError={toDataError(exportSessions.error, t`请重试`)?.message ?? null}
+          onExport={() => void runExport()}
+          exportButtonProps={shellAction.buttonProps}
+          onRevealExport={(path) => revealPath(path)}
+          exportResult={exportResult}
+          exportError={exportError}
+          onDismissExportError={() => setExportError(null)}
           onClear={() => {
+            setConfirmError(null);
             setConfirming('clear');
           }}
-          busy={exportSessions.isPending || clearSessions.isPending}
+          busy={exportingFile || exportSessions.isPending || clearSessions.isPending}
         />
       </SettingsBlock>
 
@@ -369,15 +453,25 @@ export function AiAgentSection() {
         tone="destructive"
         title={<Trans>现在按保留策略清理对话？</Trans>}
         confirmLabel={<Trans>立即应用</Trans>}
-        confirmDisabled={applyRetention.isPending}
+        busy={applyRetention.isPending}
         onClose={() => {
           setConfirming(null);
+          setConfirmError(null);
         }}
         onConfirm={() => void runRetention()}
       >
-        <Trans>
-          超出保留范围的对话会被删除。作品、录制任务和成片不受影响。
-        </Trans>
+        <div className="flex flex-col gap-3">
+          <p>
+            <Trans>
+              超出保留范围的对话会被删除。作品、录制任务和成片不受影响。
+            </Trans>
+          </p>
+          {confirmError === null ? null : (
+            <Alert variant="danger" onDismiss={() => setConfirmError(null)}>
+              {confirmError}
+            </Alert>
+          )}
+        </div>
       </Dialog>
 
       <Dialog
@@ -385,15 +479,25 @@ export function AiAgentSection() {
         tone="destructive"
         title={<Trans>清空全部对话？</Trans>}
         confirmLabel={<Trans>清空对话</Trans>}
-        confirmDisabled={clearSessions.isPending}
+        busy={clearSessions.isPending}
         onClose={() => {
           setConfirming(null);
+          setConfirmError(null);
         }}
         onConfirm={() => void runClear()}
       >
-        <Trans>
-          清空会删除全部对话记录。作品、录制任务和成片继续保留。
-        </Trans>
+        <div className="flex flex-col gap-3">
+          <p>
+            <Trans>
+              清空会删除全部对话记录。作品、录制任务和成片继续保留。
+            </Trans>
+          </p>
+          {confirmError === null ? null : (
+            <Alert variant="danger" onDismiss={() => setConfirmError(null)}>
+              {confirmError}
+            </Alert>
+          )}
+        </div>
       </Dialog>
     </div>
   );
@@ -404,6 +508,9 @@ export function AiAgentSection() {
 interface ModelBlockProps {
   readonly draft: LlmConfig | null;
   readonly hasApiKey: boolean | null;
+  readonly clearApiKey: boolean;
+  readonly dirty: boolean;
+  readonly saved: boolean;
   readonly loading: boolean;
   readonly error: string | null;
   readonly disabled: boolean;
@@ -413,24 +520,22 @@ interface ModelBlockProps {
   readonly testResult: string | null;
   readonly testError: string | null;
   readonly onChange: (draft: LlmConfig) => void;
+  readonly onToggleClearApiKey: () => void;
+  readonly onReset: () => void;
   readonly onSave: () => void;
   readonly onTest: () => void;
   readonly onResetTest: () => void;
   readonly onRetry: () => void;
 }
 
-/**
- * 模型. `AppConfig.llm` is the whole of what this section knows: provider,
- * model, provider-owned generation parameters, and whether a key is stored
- * (`llm_has_api_key` — the key itself is never printed).
- *
- * The form writes through the same whole-document config mutation as the other
- * settings. Testing is separate and may use an unsaved draft; an empty key asks
- * the backend to reuse the stored secret rather than reflecting it to the UI.
- */
+type ModelFieldName = 'provider' | 'model' | 'base_url' | 'api_key';
+
 function ModelBlock({
   draft,
   hasApiKey,
+  clearApiKey,
+  dirty,
+  saved,
   loading,
   error,
   disabled,
@@ -440,6 +545,8 @@ function ModelBlock({
   testResult,
   testError,
   onChange,
+  onToggleClearApiKey,
+  onReset,
   onSave,
   onTest,
   onResetTest,
@@ -447,32 +554,84 @@ function ModelBlock({
 }: ModelBlockProps) {
   const [parameterJsonDraft, setParameterJsonDraft] = useState<string | null>(null);
   const [parameterJsonError, setParameterJsonError] = useState<string | null>(null);
+  const [touched, setTouched] = useState<ReadonlySet<ModelFieldName>>(new Set());
+  const markTouched = (field: ModelFieldName) => {
+    setTouched((prev) => (prev.has(field) ? prev : new Set([...prev, field])));
+  };
   const parameters = providerParameterObject(draft?.parameters);
   const parametersAreObject = draft === null || parameters !== null;
-  const invalid = draft === null
-    || draft.provider.trim() === ''
-    || draft.model.trim() === ''
-    || !/^https?:\/\//u.test(draft.base_url.trim())
-    || (hasApiKey === false && draft.api_key.trim() === '')
+
+  const providerError = draft !== null && draft.provider.trim() === '' ? t`请填写模型提供方` : null;
+  const modelError = draft !== null && draft.model.trim() === '' ? t`请填写模型名称` : null;
+  const baseUrlError = draft !== null && !/^https?:\/\//u.test(draft.base_url.trim())
+    ? t`请输入以 http:// 或 https:// 开头的 API 地址`
+    : null;
+  const apiKeyRequired = hasApiKey === false && !clearApiKey;
+  const apiKeyError = draft !== null && apiKeyRequired && draft.api_key.trim() === ''
+    ? t`首次配置需要填写 API 密钥`
+    : null;
+
+  const saveInvalid = draft === null
+    || providerError !== null
+    || modelError !== null
+    || baseUrlError !== null
+    || apiKeyError !== null
     || !parametersAreObject
     || parameterJsonError !== null;
-  const actionDisabled = disabled || invalid;
-  const actionDisabledReason = parameterJsonError
+  const testInvalid = saveInvalid || (clearApiKey && draft.api_key.trim() === '');
+
+  const showError = (field: ModelFieldName, err: string | null): string | null =>
+    err !== null && (touched.has(field) || dirty) ? err : null;
+
+  const saveDisabled = disabled || saveInvalid || !dirty;
+  const saveDisabledReason = parameterJsonError
     ?? (!parametersAreObject ? t`请求参数必须是 JSON 对象` : null)
-    ?? (invalid ? t`请补齐提供方、模型、API 地址和密钥` : disabledReason);
-  const actionProps = actionDisabled
-    ? { disabled: true, ...(actionDisabledReason === undefined ? {} : { disabledReason: actionDisabledReason }) }
-    : {};
+    ?? (saveInvalid ? t`请补齐上方标注的模型配置字段` : !dirty ? t`没有未保存的更改` : disabledReason);
+  const testDisabled = disabled || testInvalid;
+  const testDisabledReason = parameterJsonError
+    ?? (!parametersAreObject ? t`请求参数必须是 JSON 对象` : null)
+    ?? (clearApiKey && draft?.api_key.trim() === ''
+      ? t`已标记清除密钥，无法测试连接`
+      : testInvalid
+        ? t`请补齐提供方、模型、API 地址和密钥`
+        : disabledReason);
+
   return (
     <SettingsBlock
       id="model"
       title={<Trans>模型</Trans>}
       actions={draft === null ? undefined : (
         <>
-          <Button variant="primary" size="sm" onClick={onSave} {...actionProps}>
+          {dirty ? (
+            <Button
+              variant="ghost"
+              size="sm"
+              disabled={disabled}
+              onClick={() => {
+                setParameterJsonDraft(null);
+                setParameterJsonError(null);
+                setTouched(new Set());
+                onReset();
+              }}
+            >
+              <Trans>还原</Trans>
+            </Button>
+          ) : null}
+          <Button
+            variant="primary"
+            size="sm"
+            onClick={onSave}
+            disabled={saveDisabled}
+            {...(saveDisabled && saveDisabledReason !== undefined ? { disabledReason: saveDisabledReason } : {})}
+          >
             {saving ? <Trans>正在保存</Trans> : <Trans>保存模型设置</Trans>}
           </Button>
-          <Button size="sm" onClick={onTest} {...actionProps}>
+          <Button
+            size="sm"
+            onClick={onTest}
+            disabled={testDisabled}
+            {...(testDisabled && testDisabledReason !== undefined ? { disabledReason: testDisabledReason } : {})}
+          >
             {testing ? <Trans>正在测试</Trans> : <Trans>测试连接</Trans>}
           </Button>
         </>
@@ -508,35 +667,84 @@ function ModelBlock({
             <Trans>连接信息</Trans>
           </p>
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-            <Field label={<Trans>提供方</Trans>} required>
-              {(control) => (
-                <Input {...control} value={draft.provider} disabled={disabled}
-                  placeholder="openai-compatible"
-                  onChange={(event) => onChange({ ...draft, provider: event.target.value })} />
-              )}
-            </Field>
-            <Field label={<Trans>模型</Trans>} required>
-              {(control) => (
-                <Input {...control} value={draft.model} disabled={disabled}
-                  placeholder="gpt-4.1-mini"
-                  onChange={(event) => onChange({ ...draft, model: event.target.value })} />
-              )}
-            </Field>
-            <Field label={<Trans>API 地址</Trans>} required hint={<Trans>OpenAI 兼容接口，填写到 /v1。</Trans>}>
-              {(control) => (
-                <Input {...control} type="url" value={draft.base_url} disabled={disabled}
-                  placeholder="https://api.openai.com/v1"
-                  onChange={(event) => onChange({ ...draft, base_url: event.target.value })} />
-              )}
-            </Field>
-            <Field label={<Trans>API 密钥</Trans>}
-              hint={hasApiKey ? <Trans>留空会保留已经安全保存的密钥。</Trans> : <Trans>首次配置需要填写密钥。</Trans>}>
-              {(control) => (
-                <Input {...control} type="password" value={draft.api_key} disabled={disabled}
-                  placeholder={hasApiKey ? '••••••••' : 'sk-…'}
-                  onChange={(event) => onChange({ ...draft, api_key: event.target.value })} />
-              )}
-            </Field>
+            {(() => {
+              const err = showError('provider', providerError);
+              return (
+                <Field label={<Trans>提供方</Trans>} required {...(err === null ? {} : { error: err })}>
+                  {(control) => (
+                    <Input {...control} value={draft.provider} disabled={disabled} invalid={err !== null}
+                      placeholder="openai-compatible"
+                      onChange={(event) => onChange({ ...draft, provider: event.target.value })}
+                      onBlur={() => markTouched('provider')} />
+                  )}
+                </Field>
+              );
+            })()}
+            {(() => {
+              const err = showError('model', modelError);
+              return (
+                <Field label={<Trans>模型</Trans>} required {...(err === null ? {} : { error: err })}>
+                  {(control) => (
+                    <Input {...control} value={draft.model} disabled={disabled} invalid={err !== null}
+                      placeholder="gpt-4.1-mini"
+                      onChange={(event) => onChange({ ...draft, model: event.target.value })}
+                      onBlur={() => markTouched('model')} />
+                  )}
+                </Field>
+              );
+            })()}
+            {(() => {
+              const err = showError('base_url', baseUrlError);
+              return (
+                <Field
+                  label={<Trans>API 地址</Trans>}
+                  required
+                  hint={<Trans>OpenAI 兼容接口，填写到 /v1。</Trans>}
+                  {...(err === null ? {} : { error: err })}
+                >
+                  {(control) => (
+                    <Input {...control} type="url" value={draft.base_url} disabled={disabled} invalid={err !== null}
+                      placeholder="https://api.openai.com/v1"
+                      onChange={(event) => onChange({ ...draft, base_url: event.target.value })}
+                      onBlur={() => markTouched('base_url')} />
+                  )}
+                </Field>
+              );
+            })()}
+            {(() => {
+              const err = showError('api_key', apiKeyError);
+              return (
+                <Field
+                  label={<Trans>API 密钥</Trans>}
+                  hint={clearApiKey
+                    ? <Trans>保存后将清除已保存的 API 密钥。</Trans>
+                    : hasApiKey
+                      ? <Trans>留空会保留已经安全保存的密钥。</Trans>
+                      : <Trans>首次配置需要填写密钥。</Trans>}
+                  {...(err === null ? {} : { error: err })}
+                >
+                  {(control) => (
+                    <div className="flex items-center gap-2">
+                      <Input {...control} type="password" value={draft.api_key} disabled={disabled} invalid={err !== null}
+                        placeholder={clearApiKey ? t`保存后清除密钥` : hasApiKey ? '••••••••' : 'sk-…'}
+                        onChange={(event) => onChange({ ...draft, api_key: event.target.value })}
+                        onBlur={() => markTouched('api_key')} />
+                      {hasApiKey ? (
+                        <Button
+                          size="sm"
+                          variant={clearApiKey ? 'secondary' : 'ghost'}
+                          disabled={disabled}
+                          className="flex-none"
+                          onClick={onToggleClearApiKey}
+                        >
+                          {clearApiKey ? <Trans>取消清除</Trans> : <Trans>清除密钥</Trans>}
+                        </Button>
+                      ) : null}
+                    </div>
+                  )}
+                </Field>
+              );
+            })()}
           </div>
           <ProviderParametersEditor
             style={draft.parameter_style}
@@ -591,6 +799,11 @@ function ModelBlock({
               <Trans>连接正常：{testResult}，支持 Agent 工具调用。</Trans>
             </Alert>
           )}
+          {saved ? (
+            <p role="status" className="text-sm text-ok-text">
+              <Trans>模型设置已保存。</Trans>
+            </p>
+          ) : null}
           {disabledReason === undefined ? null : <p className="text-sm text-warn-text">{disabledReason}</p>}
         </div>
       )}
@@ -810,6 +1023,7 @@ interface RetentionRowProps {
   readonly current: AgentWorkspaceSettings;
   readonly disabled: boolean;
   readonly disabledReason: string | undefined;
+  readonly applying: boolean;
   readonly onChange: (retention: AgentSessionRetention) => void;
   readonly onApplyNow: () => void;
 }
@@ -818,10 +1032,18 @@ function RetentionRow({
   current,
   disabled,
   disabledReason,
+  applying,
   onChange,
   onApplyNow,
 }: RetentionRowProps) {
   const choices = retentionChoices(current.session_retention);
+  const keepAll = current.session_retention.mode === 'all';
+  const applyDisabled = keepAll || disabled || applying;
+  const applyDisabledReason = keepAll
+    ? t`当前策略为全部保留，无需清理`
+    : applying
+      ? t`正在按保留策略清理`
+      : disabledReason;
 
   return (
     <>
@@ -853,7 +1075,13 @@ function RetentionRow({
         label={<Trans>立即清理</Trans>}
         hint={<Trans>新策略不会立即清理旧对话。现在清理会按上面的策略删除超出范围的对话。</Trans>}
       >
-        <Button size="sm" data-setting-action="apply-retention" onClick={onApplyNow}>
+        <Button
+          size="sm"
+          data-setting-action="apply-retention"
+          disabled={applyDisabled}
+          {...(applyDisabled && applyDisabledReason !== undefined ? { disabledReason: applyDisabledReason } : {})}
+          onClick={onApplyNow}
+        >
           <Trans>立即应用</Trans>
         </Button>
       </SettingsRow>
@@ -901,13 +1129,20 @@ function VideoLengthRow({ value, disabled, disabledReason, onCommit }: VideoLeng
   const shown = draft ?? String(value);
   const parsed = Number(shown);
   const invalid = draft !== null
-    && (!Number.isInteger(parsed) || parsed < VIDEO_LENGTH_MIN || parsed > VIDEO_LENGTH_MAX);
+    && (draft.trim() === '' || !Number.isInteger(parsed) || parsed < VIDEO_LENGTH_MIN || parsed > VIDEO_LENGTH_MAX);
   const invalidId = 'setting-default-video-seconds-invalid';
+  useReportSettingsDirty(draft !== null && shown !== String(value));
+
+  const commit = () => {
+    if (invalid) return;
+    setDraft(null);
+    if (draft !== null && parsed !== value) onCommit(parsed);
+  };
 
   return (
     <SettingsRow
       label={<Trans>默认成片时长</Trans>}
-      hint={<Trans>用于规划剪辑时长，不会裁切成片。</Trans>}
+      hint={<Trans>用于规划剪辑时长，不会裁切成片。离开输入框或按 Enter 保存。</Trans>}
       {...(disabledReason === undefined ? {} : { disabledReason })}
     >
       <div className="flex w-40 flex-col gap-1">
@@ -925,10 +1160,14 @@ function VideoLengthRow({ value, disabled, disabledReason, onCommit }: VideoLeng
             aria-invalid={invalid ? true : undefined}
             aria-describedby={invalid ? invalidId : undefined}
             onChange={(event) => setDraft(event.target.value)}
-            onBlur={() => {
-              if (invalid) return;
-              setDraft(null);
-              if (draft !== null && parsed !== value) onCommit(parsed);
+            onBlur={commit}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter') {
+                event.preventDefault();
+                commit();
+              } else if (event.key === 'Escape') {
+                setDraft(null);
+              }
             }}
           />
           <InputGroupText>
@@ -954,8 +1193,11 @@ interface StorageRowProps {
   readonly error: string | null;
   readonly onRetry: () => void;
   readonly onExport: () => void;
-  readonly exportResult: { count: number; at: string } | null;
+  readonly exportButtonProps: { readonly disabled: boolean; readonly disabledReason?: string };
+  readonly onRevealExport: (path: string) => void;
+  readonly exportResult: SavedExportResult | null;
   readonly exportError: string | null;
+  readonly onDismissExportError: () => void;
   readonly onClear: () => void;
   readonly busy: boolean;
 }
@@ -975,8 +1217,11 @@ function StorageRow({
   error,
   onRetry,
   onExport,
+  exportButtonProps,
+  onRevealExport,
   exportResult,
   exportError,
+  onDismissExportError,
   onClear,
   busy,
 }: StorageRowProps) {
@@ -987,6 +1232,15 @@ function StorageRow({
     : busy
       ? t`正在处理上一次操作`
       : undefined;
+  const exportDisabled = actionDisabled || exportButtonProps.disabled;
+  const exportDisabledReason = exportButtonProps.disabled
+    ? exportButtonProps.disabledReason
+    : actionDisabledReason;
+  const noSessions = sessionCount === 0;
+  const clearDisabled = actionDisabled || noSessions;
+  const clearDisabledReason = noSessions
+    ? t`当前没有可清空的对话`
+    : actionDisabledReason;
 
   return (
     <div className="flex flex-col gap-2.5 border-t border-divider pt-3">
@@ -997,17 +1251,33 @@ function StorageRow({
       ) : null}
 
       {exportError === null ? null : (
-        <Alert variant="danger" action={{ label: <Trans>重试</Trans>, onAction: onExport }}>
+        <Alert
+          variant="danger"
+          onDismiss={onDismissExportError}
+          action={{ label: <Trans>重试</Trans>, onAction: onExport }}
+        >
           <Trans>导出没有完成：{exportError}</Trans>
         </Alert>
       )}
 
       {exportResult === null ? null : (
-        <p data-export-result="" className="text-sm leading-normal tabular-nums text-neutral-700">
-          <Plural value={exportResult.count} other="已导出 # 条对话" />
-          {' · '}
-          <time dateTime={exportResult.at}>{exportResult.at}</time>
-        </p>
+        <div data-export-result="" className="flex flex-wrap items-center gap-2 text-sm leading-normal text-neutral-700">
+          <span className="min-w-0 break-all tabular-nums">
+            <Plural value={exportResult.count} other="已导出 # 条对话" />
+            {' · '}
+            <code className="font-mono text-xs">{exportResult.path}</code>
+            {' · '}
+            <time dateTime={exportResult.at}>{exportResult.at}</time>
+          </span>
+          <Button
+            size="sm"
+            variant="ghost"
+            {...exportButtonProps}
+            onClick={() => onRevealExport(exportResult.path)}
+          >
+            <Trans>定位文件</Trans>
+          </Button>
+        </div>
       )}
 
       <div className="flex flex-wrap items-center gap-2.5">
@@ -1039,8 +1309,8 @@ function StorageRow({
           size="sm"
           data-setting-action="export"
           onClick={onExport}
-          {...(actionDisabled
-            ? { disabled: true, ...(actionDisabledReason === undefined ? {} : { disabledReason: actionDisabledReason }) }
+          {...(exportDisabled
+            ? { disabled: true, ...(exportDisabledReason === undefined ? {} : { disabledReason: exportDisabledReason }) }
             : { disabled: false })}
         >
           <Trans>导出</Trans>
@@ -1049,8 +1319,8 @@ function StorageRow({
           size="sm"
           data-setting-action="clear"
           onClick={onClear}
-          {...(actionDisabled
-            ? { disabled: true, ...(actionDisabledReason === undefined ? {} : { disabledReason: actionDisabledReason }) }
+          {...(clearDisabled
+            ? { disabled: true, ...(clearDisabledReason === undefined ? {} : { disabledReason: clearDisabledReason }) }
             : { disabled: false })}
         >
           <Trans>清空对话</Trans>

@@ -96,6 +96,7 @@ export interface OverviewPanelsProps {
   readonly tickRate: number;
   /** The §4.4 selection. Only ever read here; a click writes a new one. */
   readonly selectedRound: number | null;
+  readonly selectedHighlight?: string | null | undefined;
   readonly onUpdateContext: (patch: MatchContextPatch) => void;
   readonly addToVideo: MatchVideoAction;
 }
@@ -104,6 +105,7 @@ export function OverviewPanels({
   analysis,
   tickRate,
   selectedRound,
+  selectedHighlight = null,
   onUpdateContext,
   addToVideo,
 }: OverviewPanelsProps) {
@@ -208,12 +210,16 @@ export function OverviewPanels({
             data-match-key-moments=""
             className="min-h-0 flex-1 list-none overflow-y-auto overscroll-y-contain"
           >
-            {preview.map((highlight) => (
+            {preview.map((highlight) => {
+              const candidate = toHighlightCandidate(highlight, directory);
+              const activeHighlightId = selectedHighlight ?? preview[0]?.id ?? null;
+              return (
               <li key={highlight.id}>
                 <HighlightRow
-                  highlight={toHighlightCandidate(highlight, directory)}
-                  current={highlight.id === preview[0]?.id}
+                  highlight={candidate}
+                  current={highlight.id === activeHighlightId}
                   tickRate={tickRate}
+                  onSelect={() => onUpdateContext({ highlight: highlight.id, round: highlight.round, player: highlight.player_id })}
                   action={
                     <span className="flex items-center gap-2">
                       <Button
@@ -239,8 +245,7 @@ export function OverviewPanels({
                           : { disabledReason: addToVideo.disabledReason })}
                         onClick={() =>
                           addToVideo.onAdd?.({
-                            ...highlightSelection(toHighlightCandidate(highlight, directory)),
-                            ...(tickRate === undefined ? {} : { tickRate }),
+                            ...highlightSelection({ ...candidate, tickRate }),
                           })
                         }
                       >
@@ -250,7 +255,8 @@ export function OverviewPanels({
                   }
                 />
               </li>
-            ))}
+              );
+            })}
           </ul>
         )}
       </ViewPanel>
@@ -273,6 +279,7 @@ function OverviewBody({ demoId, context, updateContext, addToVideo }: MatchViewP
           analysis={gate.analysis}
           tickRate={gate.tickRate}
           selectedRound={context.round}
+          selectedHighlight={context.highlight}
           onUpdateContext={updateContext}
           addToVideo={addToVideo}
         />
@@ -283,6 +290,7 @@ function OverviewBody({ demoId, context, updateContext, addToVideo }: MatchViewP
 
 function OverviewInspector({
   demoId,
+  context,
   updateContext,
   addToVideo,
   collapsed,
@@ -290,7 +298,10 @@ function OverviewInspector({
   const gate = useAnalysisGate(demoId);
   const highlight = gate.analysis === undefined
     ? undefined
-    : rankedHighlights(gate.analysis.highlights, 1)[0];
+    : (context.highlight === null
+        ? undefined
+        : gate.analysis.highlights.find((entry) => entry.id === context.highlight))
+      ?? rankedHighlights(gate.analysis.highlights, 1)[0];
 
   if (highlight === undefined || gate.analysis === undefined) {
     return (
@@ -307,10 +318,13 @@ function OverviewInspector({
     );
   }
 
-  const candidate = toHighlightCandidate(
-    highlight,
-    playerDirectory(gate.analysis.players),
-  );
+  const candidate = {
+    ...toHighlightCandidate(
+      highlight,
+      playerDirectory(gate.analysis.players),
+    ),
+    tickRate: gate.tickRate,
+  };
   const label = candidate.label ?? candidate.kind;
 
   return (
@@ -319,12 +333,7 @@ function OverviewInspector({
       summary={label}
       addToVideo={addToVideo}
       addLabel={<Trans>把这条高光加入作品</Trans>}
-      selection={{
-        round: candidate.round,
-        highlightId: candidate.id,
-        startTick: candidate.startTick,
-        endTick: candidate.endTick,
-      }}
+      selection={highlightSelection(candidate)}
       secondaryActions={
         <Button
           variant="secondary"

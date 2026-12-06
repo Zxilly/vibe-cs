@@ -70,7 +70,7 @@ describe('with one selected', () => {
     expect(html).toContain('href="/players/STEAM_KAEL"');
   });
 
-  it('keeps the action short while exposing a long candidate name accessibly', () => {
+  it('names the candidate in the compare action with truncation for long names', () => {
     const name = 'A-player-name-that-would-overflow-the-inspector-footer';
     const html = render(<PlayerComparePanel
       players={[kael]}
@@ -80,7 +80,8 @@ describe('with one selected', () => {
     />);
     expect(html).toContain(`aria-label="与 ${name} 比较"`);
     expect(html).toContain(`title="${name}"`);
-    expect(html).toContain('>加入比较</button>');
+    expect(html).toContain(`把 ${name} 加入比较`);
+    expect(html).toContain('truncate');
   });
 });
 

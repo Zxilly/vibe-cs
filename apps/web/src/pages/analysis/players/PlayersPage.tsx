@@ -252,6 +252,15 @@ export function PlayersPage() {
       pendingPlayers={pendingPlayers}
       focusedPlayer={activePlayer}
       onComparePlayer={(steamId) => commit({ ...state, compare: reconcileCompare(state.compare, new Set([...state.compare, steamId])) })}
+      onRemovePlayer={(steamId) => commit({ ...state, compare: state.compare.filter((id) => id !== steamId) })}
+      onReplaceSecond={(steamId) =>
+        commit({
+          ...state,
+          compare: state.compare.length >= PLAYER_COMPARE_LIMIT
+            ? [state.compare[0]!, steamId]
+            : reconcileCompare(state.compare, new Set([...state.compare, steamId])),
+        })
+      }
       limit={PLAYER_COMPARE_LIMIT}
       onClear={collapsed ? clearCompare : undefined}
     />

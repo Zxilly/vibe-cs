@@ -4,6 +4,7 @@
 import { t } from '@lingui/core/macro';
 import { Trans } from '@lingui/react/macro';
 import type { ReactNode } from 'react';
+import { Link } from 'react-router-dom';
 
 import { Empty, Skeleton } from '../../../design/data';
 import { Alert } from '../../../design/feedback';
@@ -62,11 +63,13 @@ export interface PlayerTrendProps {
   readonly matches: readonly PlayerMatch[];
   readonly metric: TrendMetric;
   readonly onMetricChange: (metric: TrendMetric) => void;
+  /** Optional player id so each point links directly to that match focused on this player. */
+  readonly playerId?: string | undefined;
   readonly loading?: boolean | undefined;
   readonly error?: { readonly message: string; readonly onRetry: () => void } | undefined;
 }
 
-export function PlayerTrend({ matches, metric, onMetricChange, loading = false, error }: PlayerTrendProps) {
+export function PlayerTrend({ matches, metric, onMetricChange, playerId, loading = false, error }: PlayerTrendProps) {
   const points = trendSeries(matches, metric);
   const geometry = trendGeometry(points, CHART_WIDTH, CHART_HEIGHT);
   const coordinates = trendCoordinates(points, CHART_WIDTH, CHART_HEIGHT);
@@ -166,19 +169,34 @@ export function PlayerTrend({ matches, metric, onMetricChange, loading = false, 
             </svg>
             {/* Explicit circular plot markers overlaid in CSS space so they stay
                 round even while the SVG stretches to its container width. */}
-            {coordinates.map((coord) => (
-              <span
-                key={coord.point.demoId}
-                data-trend-point={coord.point.demoId}
-                title={`${coord.point.label} · ${printValue(metric, coord.point.value)}`}
-                aria-hidden="true"
-                className="pointer-events-auto absolute size-2.5 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-bg bg-accent-800"
-                style={{
-                  left: `${String((coord.x / CHART_WIDTH) * 100)}%`,
-                  top: `${String((coord.y / CHART_HEIGHT) * 100)}%`,
-                }}
-              />
-            ))}
+            {coordinates.map((coord) => {
+              const pointLabel = `${coord.point.label} · ${printValue(metric, coord.point.value)}`;
+              const href = `/match/${encodeURIComponent(coord.point.demoId)}${playerId === undefined || playerId === '' ? '' : `?player=${encodeURIComponent(playerId)}`}`;
+              const posStyle = {
+                left: `${String((coord.x / CHART_WIDTH) * 100)}%`,
+                top: `${String((coord.y / CHART_HEIGHT) * 100)}%`,
+              };
+              return playerId === undefined ? (
+                <span
+                  key={coord.point.demoId}
+                  data-trend-point={coord.point.demoId}
+                  title={pointLabel}
+                  aria-hidden="true"
+                  className="pointer-events-auto absolute size-2.5 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-bg bg-accent-800"
+                  style={posStyle}
+                />
+              ) : (
+                <Link
+                  key={coord.point.demoId}
+                  to={href}
+                  data-trend-point={coord.point.demoId}
+                  title={pointLabel}
+                  aria-label={t`打开比赛 ${pointLabel}`}
+                  className="pointer-events-auto absolute size-2.5 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-bg bg-accent-800 transition-transform hover:scale-125 focus-visible:scale-125 focus-visible:outline-2 focus-visible:outline-accent"
+                  style={posStyle}
+                />
+              );
+            })}
           </div>
         </div>
       )}

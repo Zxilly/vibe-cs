@@ -91,8 +91,10 @@ export interface EvidenceResultsProps {
   readonly onLocate: (row: EvidenceSearchItem) => void;
   /** 「加入作品」. */
   readonly onAddToVideo: (row: EvidenceSearchItem) => void;
-  /** Why 「加入作品」 cannot run. Disables it and says so, per §8. */
+  /** Why 「加入作品」 cannot run for the whole list. Disables it and says so, per §8. */
   readonly addDisabledReason?: string | undefined;
+  /** Per-row reason 「加入作品」 cannot run (overrides `addDisabledReason` when set). */
+  readonly rowAddDisabledReason?: ((row: EvidenceSearchItem) => string | undefined) | undefined;
   readonly loading?: boolean | undefined;
   /** A failed read, rendered in place — §4.1 sets `throwOnError: false`. */
   readonly error?: { readonly message: string; readonly onRetry: () => void } | undefined;
@@ -111,6 +113,7 @@ export function EvidenceResults({
   onLocate,
   onAddToVideo,
   addDisabledReason,
+  rowAddDisabledReason,
   loading = false,
   error,
   empty,
@@ -169,6 +172,7 @@ export function EvidenceResults({
         {rows.map((row) => {
           const eventLabel = evidenceEventLabel(row);
           const item = toEvidenceItem(row, perspective, eventLabel === null ? null : i18n._(eventLabel));
+          const disabledReason = rowAddDisabledReason?.(row) ?? addDisabledReason;
           return (
             <li key={row.evidence_id}>
               <EvidenceRow
@@ -182,9 +186,9 @@ export function EvidenceResults({
                     variant="ghost"
                     size="sm"
                     className="text-neutral-600 hover:text-text"
-                    {...(addDisabledReason === undefined
+                    {...(disabledReason === undefined
                       ? {}
-                      : { disabled: true, disabledReason: addDisabledReason })}
+                      : { disabled: true, disabledReason })}
                     onClick={() => onAddToVideo(row)}
                   >
                     <Trans>加入作品</Trans>

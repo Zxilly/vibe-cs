@@ -54,7 +54,7 @@ import { useMatchAnalysis, useMatchHeatPoints, useMatchReplay, useMapRadarOvervi
 import { dataErrorMessage } from '../../../../data/errors';
 import { useNativeShell } from '../../../../data/nativeShell';
 import { Empty, Skeleton } from '../../../../design/data';
-import { Popover, StatusDot } from '../../../../design/feedback';
+import { Alert, Popover, StatusDot } from '../../../../design/feedback';
 import { Button, Checkbox, NativeSelect, Seg } from '../../../../design/primitives';
 import {
   DEFAULT_HEAT_GRID_SIZE,
@@ -235,8 +235,14 @@ function ReplayBody({ demoId, context, updateContext, addToVideo }: MatchViewPro
   const [sceneCutaway, setSceneCutaway] = useState(false);
   const [sceneResetToken, setSceneResetToken] = useState(0);
   const [sceneRendererReady, setSceneRendererReady] = useState(false);
+  const [clearedPlayer, setClearedPlayer] = useState(false);
   const [playhead, setPlayhead] = useState<number | null>(null);
   const { clipInTick, clipOutTick, setClipInTick, setClipOutTick } = useReplayClipRange();
+
+  useEffect(() => {
+    // oxlint-disable-next-line react/set-state-in-effect -- explicit URL player selection restores focus
+    if (context.player !== null) setClearedPlayer(false);
+  }, [context.player]);
 
   /* What this view last wrote into `?tick=`. Anything else arriving there came
      from somewhere the local playhead has to yield to. */
@@ -249,6 +255,10 @@ function ReplayBody({ demoId, context, updateContext, addToVideo }: MatchViewPro
   const sceneRounds = useMemo(() => analysis.data?.rounds.map((round) => ({
     startTick: round.start_tick, endTick: round.end_tick,
   })), [analysis.data]);
+  const orderedRounds = useMemo(
+    () => (analysis.data?.rounds ?? []).toSorted((left, right) => left.number - right.number),
+    [analysis.data?.rounds],
+  );
   const events = useMemo(() => roundEvents(analysis.data, context.round), [analysis.data, context.round]);
 
   const effectiveTick = slice === null ? null : clampTick(playhead ?? context.tick ?? slice.startTick, slice);
@@ -271,8 +281,8 @@ function ReplayBody({ demoId, context, updateContext, addToVideo }: MatchViewPro
     () => buildEngagements(events, slice?.frames ?? []),
     [events, slice],
   );
-  /* The same default the Inspector resolves — see `defaultFocusPlayerId`. */
-  const effectivePlayerId = context.player ?? defaultFocusPlayerId(slice, analysis.data?.players ?? []);
+  /* The same default the Inspector resolves — unless the user explicitly cleared player focus. */
+  const effectivePlayerId = context.player ?? (clearedPlayer ? null : defaultFocusPlayerId(slice, analysis.data?.players ?? []));
   const focusedEngagements = useMemo(
     () => effectivePlayerId === null
       ? duels.engagements
@@ -370,6 +380,7 @@ function ReplayBody({ demoId, context, updateContext, addToVideo }: MatchViewPro
   }
 
   const replayError = dataErrorMessage(replay.error);
+  const heatError = dataErrorMessage(heat.error);
   const status = replay.isPending || analysis.isPending ? 'loading' : slice === null ? 'empty' : 'ready';
   const durationSeconds = slice === null ? 0 : (slice.endTick - slice.startTick) / slice.tickRate;
   const currentSeconds =
@@ -384,6 +395,7 @@ function ReplayBody({ demoId, context, updateContext, addToVideo }: MatchViewPro
   const effectivePlayer = analysis.data?.players.find((player) => player.id === effectivePlayerId) ?? null;
   const highlight = matchHighlights(analysis.data).find((entry) => entry.id === context.highlight) ?? null;
   const loadingReason = status === 'loading' ? t`正在加载回放数据` : undefined;
+  const markDisabledReason = loadingReason ?? (status !== 'ready' || effectiveTick === null ? t`当前没有可用的回放帧` : undefined);
   const createClipDisabledReason = loadingReason !== undefined
     ? loadingReason
     : addToVideo.disabled
@@ -408,9 +420,30 @@ function ReplayBody({ demoId, context, updateContext, addToVideo }: MatchViewPro
         <Seg name="replay-view" aria-label={t`回放视图`} value={show3D ? '3d' : '2d'}
           options={[{ value: '2d', label: t`2D 地图` }, { value: '3d', label: t`3D 视图` }]}
           onChange={(value) => setShow3D(value === '3d')} />
+        <NativeSelect
+          size="sm"
+          className="w-auto max-w-32"
+          aria-label={t`回放范围`}
+          value={context.round === null ? '' : String(context.round)}
+          onChange={(event) => {
+            const raw = event.currentTarget.value;
+            updateContext({ round: raw === '' ? null : Number(raw) });
+          }}
+        >
+          <option value=""><Trans>整场</Trans></option>
+          {orderedRounds.map((round) => (
+            <option key={round.number} value={String(round.number)}>
+              {t`第 ${round.number} 回合`}
+            </option>
+          ))}
+        </NativeSelect>
         <NativeSelect size="sm" className="w-auto max-w-36 lg:max-w-48" aria-label={t`选手`} value={effectivePlayerId ?? ''}
-          onChange={(event) => updateContext({ player: event.currentTarget.value || null })}>
-          <option value=""><Trans>选择选手</Trans></option>
+          onChange={(event) => {
+            const next = event.currentTarget.value || null;
+            setClearedPlayer(next === null);
+            updateContext({ player: next });
+          }}>
+          <option value=""><Trans>不聚焦选手</Trans></option>
           {(analysis.data?.players ?? []).map((player) => <option key={player.id} value={player.id}>{player.name}</option>)}
         </NativeSelect>
         {/* 图层 floats over the map. It used to open a rail in the flow beside the
@@ -493,7 +526,13 @@ function ReplayBody({ demoId, context, updateContext, addToVideo }: MatchViewPro
           ) : null}
         </Popover>
         {!show3D && (
-          <Checkbox size="sm" checked={followPlayer} disabled={effectivePlayerId === null} onChange={setFollowPlayer}>
+          <Checkbox
+            size="sm"
+            checked={followPlayer}
+            disabled={effectivePlayerId === null}
+            disabledReason={t`先选择一名选手才能跟随`}
+            onChange={setFollowPlayer}
+          >
             <Trans>跟随所选选手</Trans>
           </Checkbox>
         )}
@@ -512,7 +551,13 @@ function ReplayBody({ demoId, context, updateContext, addToVideo }: MatchViewPro
               <option value="camera" disabled={!has3DTarget}><Trans>第一人称视角</Trans></option>
             </NativeSelect>
             {sceneMode !== 'camera' && (
-              <Checkbox size="sm" checked={sceneCutaway} disabled={!has3DTarget} onChange={setSceneCutaway}>
+              <Checkbox
+                size="sm"
+                checked={sceneCutaway}
+                disabled={!has3DTarget}
+                disabledReason={t`当前帧中未找到所选选手，无法开启屋顶剖切`}
+                onChange={setSceneCutaway}
+              >
                 <Trans>隐藏屋顶</Trans>
               </Checkbox>
             )}
@@ -521,6 +566,7 @@ function ReplayBody({ demoId, context, updateContext, addToVideo }: MatchViewPro
                 size="sm"
                 variant="ghost"
                 disabled={!sceneRendererReady}
+                {...(!sceneRendererReady ? { disabledReason: t`3D 视图加载完成后可复位视角` } : {})}
                 onClick={() => setSceneResetToken((value) => value + 1)}
               >
                 <Trans>复位视角</Trans>
@@ -531,6 +577,16 @@ function ReplayBody({ demoId, context, updateContext, addToVideo }: MatchViewPro
       </div>
       {/* ── canvas + transport ─────────────────────────────────────────── */}
       <div className="@container flex min-h-0 min-w-0 flex-1 flex-col">
+        {!show3D && layers.heat && heatError !== null ? (
+          <div className="m-3.5 mb-0">
+            <Alert
+              variant="danger"
+              action={{ label: <Trans>重试</Trans>, onAction: () => void heat.refetch() }}
+            >
+              <Trans>热力数据没能读出来：{heatError}</Trans>
+            </Alert>
+          </div>
+        ) : null}
         {!show3D && !radar.isPending && radar.data?.transform === undefined ? (
           <div
             role="status"
@@ -564,9 +620,11 @@ function ReplayBody({ demoId, context, updateContext, addToVideo }: MatchViewPro
               engagements={focusedEngagements}
               distribution={distribution}
               selectedPlayerId={effectivePlayerId}
-              onSelectPlayer={(playerId) =>
-                updateContext({ player: playerId === context.player ? null : playerId })
-              }
+              onSelectPlayer={(playerId) => {
+                const next = playerId === effectivePlayerId ? null : playerId;
+                setClearedPlayer(next === null);
+                updateContext({ player: next });
+              }}
               selectedEngagementId={context.evidence}
               onSelectEngagement={(engagementId) => {
                 const duel = duels.engagements.find((entry) => entry.id === engagementId);
@@ -604,32 +662,47 @@ function ReplayBody({ demoId, context, updateContext, addToVideo }: MatchViewPro
               {...(selectedDuel === null ? {} : { selectionSummary: describeEngagement(selectedDuel) })}
             />}
             {show3D && (
-              <Scene3DView
-                className="min-h-0 flex-1"
-                mapName={mapName}
-                frames={sceneReplay.frames}
-                heDetonations={sceneReplay.heDetonations}
-                bulletTraces={sceneReplay.bulletTraces}
-                dynamicProps={slice?.dynamicProps}
-                replayEvents={slice ?? undefined}
-                rounds={sceneRounds}
-                tick={effectiveTick ?? 0}
-                readTick={readLiveTick}
-                playing={playing} seekRevision={seekRevision}
-                tickRate={slice?.tickRate ?? 64}
-                selectedPlayerId={effectivePlayerId}
-                onSelectPlayer={(playerId) => updateContext({ player: playerId })}
-                showPlayers={layers.players}
-                showUtilities={layers.utilities}
-                showBomb={layers.bomb}
-                showTopBar={false}
-                mode={sceneMode}
-                onModeChange={setSceneMode}
-                cutaway={sceneCutaway}
-                onCutawayChange={setSceneCutaway}
-                resetToken={sceneResetToken}
-                onRendererReadyChange={setSceneRendererReady}
-              />
+              replayError !== null ? (
+                <div data-replay-3d-error="" className="flex flex-1 items-center justify-center p-6">
+                  <Alert
+                    variant="danger"
+                    action={{ label: <Trans>重试</Trans>, onAction: () => void replay.refetch() }}
+                  >
+                    <Trans>读不到这场比赛的回放：{replayError}</Trans>
+                  </Alert>
+                </div>
+              ) : (
+                <Scene3DView
+                  className="min-h-0 flex-1"
+                  mapName={mapName}
+                  frames={sceneReplay.frames}
+                  heDetonations={sceneReplay.heDetonations}
+                  bulletTraces={sceneReplay.bulletTraces}
+                  dynamicProps={slice?.dynamicProps}
+                  replayEvents={slice ?? undefined}
+                  rounds={sceneRounds}
+                  tick={effectiveTick ?? 0}
+                  readTick={readLiveTick}
+                  playing={playing} seekRevision={seekRevision}
+                  tickRate={slice?.tickRate ?? 64}
+                  selectedPlayerId={effectivePlayerId}
+                  onSelectPlayer={(playerId) => {
+                    const next = playerId === effectivePlayerId ? null : playerId;
+                    setClearedPlayer(next === null);
+                    updateContext({ player: next });
+                  }}
+                  showPlayers={layers.players}
+                  showUtilities={layers.utilities}
+                  showBomb={layers.bomb}
+                  showTopBar={false}
+                  mode={sceneMode}
+                  onModeChange={setSceneMode}
+                  cutaway={sceneCutaway}
+                  onCutawayChange={setSceneCutaway}
+                  resetToken={sceneResetToken}
+                  onRendererReadyChange={setSceneRendererReady}
+                />
+              )
             )}
           </div>
           {/* The heat key rides on the canvas, not in the 图层 panel: it is read
@@ -680,6 +753,11 @@ function ReplayBody({ demoId, context, updateContext, addToVideo }: MatchViewPro
               if (playing && liveTick.current !== null) {
                 setPlayhead(liveTick.current);
                 publishTick(liveTick.current, true);
+              } else if (!playing && slice !== null && (liveTick.current ?? effectiveTick ?? slice.startTick) >= slice.endTick) {
+                liveTick.current = slice.startTick;
+                setSeekRevision((revision) => revision + 1);
+                setPlayhead(slice.startTick);
+                publishTick(slice.startTick, true);
               }
               setPlaying((current) => !current);
             }}
@@ -700,7 +778,7 @@ function ReplayBody({ demoId, context, updateContext, addToVideo }: MatchViewPro
               size="sm"
               variant="secondary"
               disabled={status !== 'ready' || effectiveTick === null}
-              {...(loadingReason === undefined ? {} : { disabledReason: loadingReason })}
+              {...(markDisabledReason === undefined ? {} : { disabledReason: markDisabledReason })}
               onClick={() => setClipInTick(effectiveTick === null ? null : Math.round(effectiveTick))}
             >
               <Trans>设入点</Trans>
@@ -709,11 +787,23 @@ function ReplayBody({ demoId, context, updateContext, addToVideo }: MatchViewPro
               size="sm"
               variant="secondary"
               disabled={status !== 'ready' || effectiveTick === null}
-              {...(loadingReason === undefined ? {} : { disabledReason: loadingReason })}
+              {...(markDisabledReason === undefined ? {} : { disabledReason: markDisabledReason })}
               onClick={() => setClipOutTick(effectiveTick === null ? null : Math.round(effectiveTick))}
             >
               <Trans>设出点</Trans>
             </Button>
+            {clipInTick === null && clipOutTick === null ? null : (
+              <Button
+                size="sm"
+                variant="ghost"
+                onClick={() => {
+                  setClipInTick(null);
+                  setClipOutTick(null);
+                }}
+              >
+                <Trans>清除选段</Trans>
+              </Button>
+            )}
             <Button
               size="sm"
               variant="primary"
@@ -732,7 +822,17 @@ function ReplayBody({ demoId, context, updateContext, addToVideo }: MatchViewPro
             >
               <Trans>把选段加入作品</Trans>
             </Button>
-            {highlight === null ? null : <Button size="sm" variant="secondary" disabled={addToVideo.disabled} onClick={() => addToVideo.onAdd?.(highlightSelection(highlight))}><Trans>加入当前高光</Trans></Button>}
+            {highlight === null ? null : (
+              <Button
+                size="sm"
+                variant="secondary"
+                disabled={addToVideo.disabled}
+                {...(addToVideo.disabledReason === undefined ? {} : { disabledReason: addToVideo.disabledReason })}
+                onClick={() => addToVideo.onAdd?.(highlightSelection(highlight))}
+              >
+                <Trans>加入当前高光</Trans>
+              </Button>
+            )}
           </div>
         </div>
       </div>
@@ -801,6 +901,8 @@ function ReplayInspector({ demoId, context, updateContext, addToVideo, collapsed
   const title =
     context.round === null ? <Trans>整场 · 事件</Trans> : <Trans>第 {context.round} 回合 · 事件</Trans>;
 
+  const selectedEventRow = rows.find((row) => row.id === (context.evidence ?? current)) ?? null;
+
   return (
     <MatchInspectorPanel
       title={title}
@@ -808,6 +910,22 @@ function ReplayInspector({ demoId, context, updateContext, addToVideo, collapsed
       addToVideo={inspectorAddToVideo}
       addLabel={inspectorAddLabel}
       {...(inspectorSelection === undefined ? {} : { selection: inspectorSelection })}
+      secondaryActions={selectedEventRow === null ? undefined : (
+        <Button
+          variant="secondary"
+          size="sm"
+          grow
+          onClick={() => updateContext({
+            view: 'review',
+            round: selectedEventRow.round,
+            tick: selectedEventRow.tick,
+            evidence: selectedEventRow.id,
+            tab: 'annotations',
+          })}
+        >
+          <Trans>为所选事件加注释</Trans>
+        </Button>
+      )}
       collapsed={collapsed}
     >
       <div className="flex min-h-0 flex-col">
@@ -847,7 +965,7 @@ function ReplayInspector({ demoId, context, updateContext, addToVideo, collapsed
                     {...(tickRate === undefined ? {} : { tickRate })}
                     selected={row.id === current}
                     onLocate={() =>
-                      updateContext({ evidence: row.id, tick: row.tick }, { replace: true })
+                      updateContext({ round: row.round, evidence: row.id, tick: row.tick }, { replace: true })
                     }
                   />
                 </li>

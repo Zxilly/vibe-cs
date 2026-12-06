@@ -115,13 +115,15 @@ describe('walking the rounds', () => {
 });
 
 describe('定位 writes the playhead', () => {
-  it('puts the tick in the address so the moment is shareable', async () => {
+  it('opens 2D replay at the event tick when pressing 定位', async () => {
     await openRounds('&round=4');
 
     const locate = document.querySelector('[data-match-locate]') as HTMLElement;
     const tick = locate.getAttribute('data-match-locate');
     fireEvent.click(locate);
     await waitFor(() => {
+      expect(address()).toContain('view=replay');
+      expect(address()).toContain('round=4');
       expect(address()).toContain(`tick=${String(tick)}`);
     });
   });
@@ -129,8 +131,8 @@ describe('定位 writes the playhead', () => {
   it('drops a playhead from the round that is no longer selected', async () => {
     await openRounds('&round=4');
 
-    const locate = document.querySelector('[data-match-locate]') as HTMLElement;
-    fireEvent.click(locate);
+    const eventRow = document.querySelector('[data-match-panel="round-events"] tbody tr[data-row-id]') as HTMLElement;
+    fireEvent.click(eventRow);
     await waitFor(() => {
       expect(address()).toContain('tick=');
     });
@@ -222,5 +224,36 @@ describe('the Inspector is the same round', () => {
     });
     expect(address()).toContain('round=4');
     expect(address()).toContain('tick=31000');
+  });
+
+  it('preserves a located tick when opening 2D 回放 and saves inline round notes', async () => {
+    const updateRoundReviewMetadata = vi.fn().mockResolvedValue({
+      demo_id: DEMO_ID,
+      source_sha256: 'sha',
+      round: 4,
+      comment: '更新后的回合复盘',
+      tags: [],
+      updated_at: '2026-08-15T12:00:00Z',
+    });
+    media = stubMatchMedia(UNFOLDED_PX);
+    renderWorkspace({
+      url: `/match/${DEMO_ID}?view=rounds&round=4&tick=31500`,
+      client: { ...loaded(), updateRoundReviewMetadata },
+    });
+    const input = await screen.findByLabelText('回合注释');
+    fireEvent.change(input, { target: { value: '更新后的回合复盘' } });
+    fireEvent.click(screen.getByRole('button', { name: '保存注释' }));
+    await waitFor(() => {
+      expect(updateRoundReviewMetadata).toHaveBeenCalledWith(DEMO_ID, 4, {
+        comment: '更新后的回合复盘',
+        tag_ids: ['tag-teach'],
+      });
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: '2D 回放' }));
+    await waitFor(() => {
+      expect(address()).toContain('view=replay');
+      expect(address()).toContain('tick=31500');
+    });
   });
 });

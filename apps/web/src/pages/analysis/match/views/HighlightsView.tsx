@@ -38,6 +38,8 @@ type FilterValue = 'all' | HighlightKind;
 /* ── the batch selection ─────────────────────────────────────────────────── */
 
 interface HighlightBatch {
+  readonly filter: FilterValue;
+  readonly setFilter: (next: FilterValue) => void;
   readonly selected: ReadonlySet<string>;
   readonly setSelected: (next: ReadonlySet<string> | ((current: ReadonlySet<string>) => ReadonlySet<string>)) => void;
   /** The Inspector preview's play state: the list's Space and the preview's
@@ -47,6 +49,8 @@ interface HighlightBatch {
 }
 
 const NO_BATCH: HighlightBatch = {
+  filter: 'all',
+  setFilter: () => undefined,
   selected: new Set(),
   setSelected: () => undefined,
   previewPlaying: false,
@@ -55,11 +59,12 @@ const NO_BATCH: HighlightBatch = {
 const HighlightBatchContext = createContext<HighlightBatch>(NO_BATCH);
 
 function HighlightBatchProvider({ children }: { readonly children: ReactNode }) {
+  const [filter, setFilter] = useState<FilterValue>('all');
   const [selected, setSelected] = useState<ReadonlySet<string>>(() => new Set());
   const [previewPlaying, setPreviewPlaying] = useState(false);
   const batch = useMemo<HighlightBatch>(
-    () => ({ selected, setSelected, previewPlaying, setPreviewPlaying }),
-    [selected, previewPlaying],
+    () => ({ filter, setFilter, selected, setSelected, previewPlaying, setPreviewPlaying }),
+    [filter, selected, previewPlaying],
   );
   return <HighlightBatchContext.Provider value={batch}>{children}</HighlightBatchContext.Provider>;
 }
@@ -77,14 +82,18 @@ function ownsKey(target: EventTarget | null, key: string): boolean {
 
 /* ── the body ────────────────────────────────────────────────────────────── */
 
-function HighlightsBody({ demoId, context, updateContext, addToVideo }: MatchViewProps) {
+function HighlightsBody({ demoId, context, updateContext, addToVideo, collapsed }: MatchViewProps) {
   const id = demoId === '' ? null : demoId;
   const analysis = useMatchAnalysis(id);
   const { i18n } = useLingui();
 
-  const [filter, setFilter] = useState<FilterValue>('all');
+  const [localFilter, setLocalFilter] = useState<FilterValue>('all');
   const [page, setPage] = useState(1);
-  const { selected, setSelected, previewPlaying, setPreviewPlaying } = useContext(HighlightBatchContext);
+  const ctx = useContext(HighlightBatchContext);
+  const hasProvider = ctx !== NO_BATCH;
+  const filter = hasProvider ? ctx.filter : localFilter;
+  const setFilter = hasProvider ? ctx.setFilter : setLocalFilter;
+  const { selected, setSelected, previewPlaying, setPreviewPlaying } = ctx;
   const listRef = useRef<HTMLUListElement>(null);
 
   const highlights = useMemo(() => matchHighlights(analysis.data), [analysis.data]);
@@ -120,9 +129,9 @@ function HighlightsBody({ demoId, context, updateContext, addToVideo }: MatchVie
      in something that owns the key: ↑/↓ step through the visible highlights
      and start the preview, Space plays or pauses it, A adds the current one,
      X ticks it for the batch. */
-  const keys = useRef({ visible, focusedCurrent, previewPlaying, addToVideo, updateContext });
+  const keys = useRef({ visible, focusedCurrent, previewPlaying, addToVideo, updateContext, collapsed });
   // oxlint-disable-next-line react/refs -- latest-value ref for handlers and effects; render does not read it
-  keys.current = { visible, focusedCurrent, previewPlaying, addToVideo, updateContext };
+  keys.current = { visible, focusedCurrent, previewPlaying, addToVideo, updateContext, collapsed };
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey) return;
@@ -140,7 +149,7 @@ function HighlightsBody({ demoId, context, updateContext, addToVideo }: MatchVie
           { highlight: next.id, round: next.round, player: next.playerId ?? null },
           { replace: true },
         );
-        setPreviewPlaying(true);
+        if (!state.collapsed) setPreviewPlaying(true);
         return;
       }
       if (here === null) return;
@@ -208,6 +217,11 @@ function HighlightsBody({ demoId, context, updateContext, addToVideo }: MatchVie
           onChange={(value) => {
             setFilter(value);
             setPage(1);
+            const nextVisibleIds = new Set(filterHighlights(highlights, value === 'all' ? null : value).map((h) => h.id));
+            setSelected((current_) => {
+              const pruned = new Set([...current_].filter((entry) => nextVisibleIds.has(entry)));
+              return pruned.size === current_.size ? current_ : pruned;
+            });
           }}
           options={[
             { value: 'all', label: <><Trans>全部</Trans> {highlights.length}</> },
@@ -258,13 +272,21 @@ function HighlightsBody({ demoId, context, updateContext, addToVideo }: MatchVie
                 onSelectedChange={(next) =>
                   setSelected((current_) => toggleSelected(current_, highlight.id, next))
                 }
+                onSelect={() =>
+                  updateContext({
+                    highlight: highlight.id,
+                    round: highlight.round,
+                    tick: highlight.startTick,
+                    player: highlight.playerId ?? null,
+                  })
+                }
                 current={highlight.id === focusedCurrent}
                 action={
                   <span className="flex items-center gap-2">
                     <Button
                       variant="ghost"
                       size="sm"
-                      onClick={() => updateContext({ highlight: highlight.id, round: highlight.round, tick: highlight.startTick, player: highlight.playerId ?? null })}
+                      onClick={() => updateContext({ view: 'replay', highlight: highlight.id, round: highlight.round, tick: highlight.startTick, player: highlight.playerId ?? null })}
                     >
                       <Trans>定位</Trans>
                     </Button>
@@ -337,17 +359,23 @@ function HighlightsBody({ demoId, context, updateContext, addToVideo }: MatchVie
 
 /* ── the Inspector ───────────────────────────────────────────────────────── */
 
-function HighlightsInspector({ demoId, context, addToVideo, collapsed }: MatchViewProps) {
+function HighlightsInspector({ demoId, context, updateContext, addToVideo, collapsed }: MatchViewProps) {
   const { i18n } = useLingui();
   const id = demoId === '' ? null : demoId;
   const analysis = useMatchAnalysis(id);
   const highlights = useMemo(() => matchHighlights(analysis.data), [analysis.data]);
-  const { selected, setSelected, previewPlaying, setPreviewPlaying } = useContext(HighlightBatchContext);
-  const batch = useMemo(() => visibleSelection(selected, highlights), [selected, highlights]);
+  const { filter, selected, setSelected, previewPlaying, setPreviewPlaying } = useContext(HighlightBatchContext);
+  const visible = useMemo(
+    () => filterHighlights(highlights, filter === 'all' ? null : filter),
+    [highlights, filter],
+  );
+  const batch = useMemo(() => visibleSelection(selected, visible), [selected, visible]);
   const currentId = context.highlight ?? currentHighlightId(highlights, context.round, context.tick, context.player)
+    ?? visible[0]?.id
     ?? highlights[0]?.id
     ?? null;
   const highlight = highlights.find((entry) => entry.id === currentId) ?? null;
+  const previewTarget = highlight ?? batch[0] ?? null;
 
   if (batch.length > 0) {
     return (
@@ -364,6 +392,16 @@ function HighlightsInspector({ demoId, context, addToVideo, collapsed }: MatchVi
           </Button>
         }
       >
+        {previewTarget === null ? null : (
+          <div className="mb-4">
+            <HighlightPreview
+              demoId={demoId}
+              highlight={previewTarget}
+              playing={previewPlaying}
+              onPlayingChange={setPreviewPlaying}
+            />
+          </div>
+        )}
         <ul data-highlights-batch="" className="flex list-none flex-col gap-2 text-sm">
           {batch.map((entry) => (
             <li key={entry.id} className="flex items-baseline gap-2">
@@ -408,6 +446,22 @@ function HighlightsInspector({ demoId, context, addToVideo, collapsed }: MatchVi
       addLabel={<Trans>把这条高光加入作品</Trans>}
       selection={highlightSelection(highlight)}
       openLabel={<Trans>高光预览</Trans>}
+      secondaryActions={
+        <Button
+          variant="secondary"
+          size="sm"
+          grow
+          onClick={() => updateContext({
+            view: 'replay',
+            highlight: highlight.id,
+            round: highlight.round,
+            tick: highlight.startTick,
+            player: highlight.playerId ?? null,
+          })}
+        >
+          <Trans>2D 回放</Trans>
+        </Button>
+      }
       collapsed={collapsed}
     >
       <HighlightPreview

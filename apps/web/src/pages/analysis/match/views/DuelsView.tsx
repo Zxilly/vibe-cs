@@ -35,7 +35,7 @@
 
 import { t } from '@lingui/core/macro';
 import { Trans } from '@lingui/react/macro';
-import { useMemo, useState, type ReactNode } from 'react';
+import { createContext, useContext, useMemo, useState, type ReactNode } from 'react';
 
 import { useMatchAnalysis } from '../../../../data/match';
 import { cn } from '../../../../design/cn';
@@ -378,6 +378,7 @@ export interface PairKillListProps {
   readonly kills: readonly PairKill[];
   readonly tickRate: number;
   readonly onLocate: (kill: PairKill) => void;
+  readonly onBack?: (() => void) | undefined;
 }
 
 /**
@@ -393,14 +394,22 @@ export function PairKillList({
   kills,
   tickRate,
   onLocate,
+  onBack,
 }: PairKillListProps) {
   return (
     <section data-duel-pair="" className="flex min-w-0 flex-col border border-divider">
-      <PanelHead>
-        <Trans>
-          {killerName} → {victimName} 的 {kills.length} 次交手
-        </Trans>
-      </PanelHead>
+      <div className="flex h-[var(--h-thead)] flex-none items-center justify-between gap-2 border-b border-divider px-2.5">
+        <span className="min-w-0 truncate font-heading text-xs tracking-widest text-neutral-700">
+          <Trans>
+            {killerName} → {victimName} 的 {kills.length} 次交手
+          </Trans>
+        </span>
+        {onBack === undefined ? null : (
+          <Button variant="ghost" size="sm" onClick={onBack}>
+            <Trans>返回全部对位</Trans>
+          </Button>
+        )}
+      </div>
       {kills.length === 0 ? (
         <p className="px-2.5 py-3 text-base leading-normal text-neutral-700">
           <Trans>这份分析没有逐条击杀事件，所以列不出这一对的交手。</Trans>
@@ -483,6 +492,57 @@ export function MatchupList({
 
 type DuelMode = 'matrix' | 'opening';
 
+interface DuelsSharedState {
+  readonly provided: boolean;
+  readonly mode: DuelMode;
+  readonly setMode: (next: DuelMode) => void;
+  readonly opponentId: string | null;
+  readonly setOpponentId: (next: string | null) => void;
+  readonly rowTeamOverride: 'A' | 'B' | null;
+  readonly setRowTeamOverride: (next: 'A' | 'B' | null) => void;
+}
+
+const NO_DUELS_STATE: DuelsSharedState = {
+  provided: false,
+  mode: 'matrix',
+  setMode: () => undefined,
+  opponentId: null,
+  setOpponentId: () => undefined,
+  rowTeamOverride: null,
+  setRowTeamOverride: () => undefined,
+};
+
+const DuelsContext = createContext<DuelsSharedState>(NO_DUELS_STATE);
+
+function DuelsProvider({ children }: { readonly children: ReactNode }) {
+  const [mode, setMode] = useState<DuelMode>('matrix');
+  const [opponentId, setOpponentId] = useState<string | null>(null);
+  const [rowTeamOverride, setRowTeamOverride] = useState<'A' | 'B' | null>(null);
+  const value = useMemo<DuelsSharedState>(
+    () => ({ provided: true, mode, setMode, opponentId, setOpponentId, rowTeamOverride, setRowTeamOverride }),
+    [mode, opponentId, rowTeamOverride],
+  );
+  return <DuelsContext.Provider value={value}>{children}</DuelsContext.Provider>;
+}
+
+function useDuelsState(): DuelsSharedState {
+  const shared = useContext(DuelsContext);
+  const [localMode, setLocalMode] = useState<DuelMode>('matrix');
+  const [localOpponent, setLocalOpponent] = useState<string | null>(null);
+  const [localRowTeam, setLocalRowTeam] = useState<'A' | 'B' | null>(null);
+  return shared.provided
+    ? shared
+    : {
+        provided: false,
+        mode: localMode,
+        setMode: setLocalMode,
+        opponentId: localOpponent,
+        setOpponentId: setLocalOpponent,
+        rowTeamOverride: localRowTeam,
+        setRowTeamOverride: setLocalRowTeam,
+      };
+}
+
 function strongestMatrixPair(matrix: DuelMatrix): {
   readonly playerId: string;
   readonly opponentId: string;
@@ -503,17 +563,12 @@ function strongestMatrixPair(matrix: DuelMatrix): {
 
 function DuelsBody({ demoId, context, updateContext }: MatchViewProps) {
   const gate = useAnalysisGate(demoId);
-  const [mode, setMode] = useState<DuelMode>('matrix');
-  /* The opponent half of the pair. §4.4 has no parameter for it — see the
-     module header — so it is view-local and is dropped when the row player
-     changes, which is the only invariant the pair has. */
-  const [opponentId, setOpponentId] = useState<string | null>(null);
+  const { mode, setMode, opponentId, setOpponentId, rowTeamOverride, setRowTeamOverride } = useDuelsState();
 
   const index = useMemo(() => rosterIndex(gate.analysis), [gate.analysis]);
   const names = useMemo(() => teamNames(gate.analysis), [gate.analysis]);
-  /* The row axis follows the focused player's side, so selecting someone on the
-     记分板 and walking over here shows their half of the grid. */
-  const rowTeam = context.player === null ? 'A' : (index.get(context.player)?.team ?? 'A');
+  /* The row axis follows the focused player's side unless the user explicitly swapped axes. */
+  const rowTeam = rowTeamOverride ?? (context.player === null ? 'A' : (index.get(context.player)?.team ?? 'A'));
   const matrix = useMemo(() => duelMatrix(gate.analysis, rowTeam), [gate.analysis, rowTeam]);
   const defaultPair = useMemo(() => strongestMatrixPair(matrix), [matrix]);
   const rounds = gate.analysis?.rounds ?? NO_ROUNDS;
@@ -531,11 +586,19 @@ function DuelsBody({ demoId, context, updateContext }: MatchViewProps) {
 
   const selectPlayer = (playerId: string) => {
     setOpponentId(null);
+    setRowTeamOverride(null);
     updateContext({ player: playerId });
   };
   const selectPair = (playerId: string, nextOpponentId: string) => {
     setOpponentId(nextOpponentId);
+    setRowTeamOverride(null);
     if (playerId !== context.player) updateContext({ player: playerId });
+  };
+  const swapAxes = () => {
+    const nextTeam = rowTeam === 'A' ? 'B' : 'A';
+    setRowTeamOverride(nextTeam);
+    setOpponentId(null);
+    if (context.player !== null) updateContext({ player: null });
   };
 
   const effectivePlayerId = context.player ?? defaultPair?.playerId ?? null;
@@ -563,16 +626,23 @@ function DuelsBody({ demoId, context, updateContext }: MatchViewProps) {
           )
         }
         actions={
-          <Seg
-            name="match-duels-mode"
-            value={mode}
-            onChange={setMode}
-            aria-label={t`对位视图`}
-            options={[
-              { value: 'matrix', label: <Trans>对位矩阵</Trans> },
-              { value: 'opening', label: <Trans>首杀对决</Trans> },
-            ]}
-          />
+          <>
+            {mode === 'matrix' && !noMatrix ? (
+              <Button variant="secondary" size="sm" onClick={swapAxes}>
+                <Trans>切换行/列队伍</Trans>
+              </Button>
+            ) : null}
+            <Seg
+              name="match-duels-mode"
+              value={mode}
+              onChange={setMode}
+              aria-label={t`对位视图`}
+              options={[
+                { value: 'matrix', label: <Trans>对位矩阵</Trans> },
+                { value: 'opening', label: <Trans>首杀对决</Trans> },
+              ]}
+            />
+          </>
         }
       >
         {gate.fallback ??
@@ -661,6 +731,12 @@ function DuelsBody({ demoId, context, updateContext }: MatchViewProps) {
           kills={pairKills(rounds, effectivePlayerId, activeOpponent)}
           tickRate={gate.tickRate}
           onLocate={(kill) => updateContext({ view: 'replay', round: kill.round, tick: kill.tick })}
+          onBack={() => {
+            setOpponentId(null);
+            if (context.player === null && effectivePlayerId !== null) {
+              updateContext({ player: effectivePlayerId });
+            }
+          }}
         />
       )}
 
@@ -737,23 +813,84 @@ function SummaryCell({ label, value }: { readonly label: ReactNode; readonly val
 
 function DuelsInspector({ demoId, context, updateContext, addToVideo, collapsed }: MatchViewProps) {
   const analysis = useMatchAnalysis(demoId === '' ? null : demoId);
+  const { mode, opponentId, setOpponentId, rowTeamOverride } = useDuelsState();
   const index = useMemo(() => rosterIndex(analysis.data), [analysis.data]);
+  const rowTeam = rowTeamOverride ?? (context.player === null ? 'A' : (index.get(context.player)?.team ?? 'A'));
   const defaultPair = useMemo(
-    () => strongestMatrixPair(duelMatrix(analysis.data, 'A')),
+    () => strongestMatrixPair(duelMatrix(analysis.data, rowTeam)),
+    [analysis.data, rowTeam],
+  );
+  const opening = useMemo(
+    () => openingEvidence(analysis.data?.rounds ?? NO_ROUNDS, analysis.data?.players ?? []),
     [analysis.data],
   );
+
+  const duelDisabledAction = !addToVideo.disabled
+    ? {
+        ...addToVideo,
+        disabled: true,
+        disabledReason: t`对位统计没有时间选段，请点「定位」到 2D 回放中选段后再加入作品`,
+      }
+    : addToVideo;
+
+  if (mode === 'opening' && analysis.data !== undefined) {
+    const selectedDuel = opening.duels.find((duel) => duel.round === context.round) ?? opening.duels[0];
+    if (selectedDuel !== undefined) {
+      const killerName = index.get(selectedDuel.killerId)?.name ?? selectedDuel.killerId;
+      const victimName = index.get(selectedDuel.victimId)?.name ?? selectedDuel.victimId;
+      return (
+        <MatchInspectorPanel
+          title={<Trans>首杀 · 第 {selectedDuel.round} 回合</Trans>}
+          summary={`${killerName} → ${victimName}`}
+          addToVideo={duelDisabledAction}
+          collapsed={collapsed}
+          secondaryActions={
+            <>
+              <Button
+                variant="secondary"
+                size="sm"
+                grow
+                onClick={() => updateContext({ view: 'replay', round: selectedDuel.round, tick: selectedDuel.tick, player: selectedDuel.killerId })}
+              >
+                <Trans>2D 回放</Trans>
+              </Button>
+              <Button
+                variant="secondary"
+                size="sm"
+                grow
+                onClick={() => updateContext({ view: 'rounds', round: selectedDuel.round, tick: selectedDuel.tick })}
+              >
+                <Trans>回合详情</Trans>
+              </Button>
+            </>
+          }
+        >
+          <div data-opening-duel-detail={selectedDuel.round} className="flex flex-col gap-3">
+            <h3 className="font-heading text-xl">{killerName} → {victimName}</h3>
+            <dl className="grid grid-cols-2 gap-px border border-divider bg-divider">
+              <SummaryCell label={<Trans>回合</Trans>} value={`R${String(selectedDuel.round)}`} />
+              <SummaryCell label={<Trans>时间码</Trans>} value={formatTickTimecode(selectedDuel.tick, analysis.data.tick_rate)} />
+              <SummaryCell label={<Trans>武器</Trans>} value={selectedDuel.weapon === null ? NO_VALUE : formatWeaponName(selectedDuel.weapon)} />
+              <SummaryCell label={<Trans>标记</Trans>} value={selectedDuel.headshot ? t`爆头` : selectedDuel.penetrated ? t`穿墙` : NO_VALUE} />
+            </dl>
+          </div>
+        </MatchInspectorPanel>
+      );
+    }
+  }
+
   const effectivePlayerId = context.player ?? defaultPair?.playerId ?? null;
   const player = effectivePlayerId === null ? undefined : index.get(effectivePlayerId);
-  const defaultOpponent = context.player === null && defaultPair !== null
-    ? index.get(defaultPair.opponentId)
-    : undefined;
+  const effectiveOpponentId = opponentId
+    ?? (context.player === null && defaultPair !== null ? defaultPair.opponentId : null);
+  const opponent = effectiveOpponentId === null ? undefined : index.get(effectiveOpponentId);
 
   if (player === undefined || analysis.data === undefined) {
     return (
       <MatchInspectorPanel
         title={<Trans>选中项</Trans>}
         summary={<Trans>未选中任何对位</Trans>}
-        addToVideo={addToVideo}
+        addToVideo={duelDisabledAction}
         collapsed={collapsed}
       >
         <p className="text-base leading-normal text-neutral-700">
@@ -766,41 +903,43 @@ function DuelsInspector({ demoId, context, updateContext, addToVideo, collapsed 
   return (
     <MatchInspectorPanel
       title={
-        defaultOpponent === undefined
+        opponent === undefined
           ? <Trans>选中：{player.name}</Trans>
-          : <Trans>选中：{player.name} → {defaultOpponent.name}</Trans>
+          : <Trans>选中：{player.name} → {opponent.name}</Trans>
       }
       summary={
-        defaultOpponent === undefined
+        opponent === undefined
           ? player.name
-          : `${player.name} → ${defaultOpponent.name}`
+          : `${player.name} → ${opponent.name}`
       }
-      addToVideo={addToVideo}
-      addLabel={<Trans>把这名选手加入作品</Trans>}
-      selection={{ playerId: player.id }}
+      addToVideo={duelDisabledAction}
       collapsed={collapsed}
       secondaryActions={
         <>
-          <Button variant="secondary" size="sm" grow onClick={() => updateContext({ view: 'replay' })}>
+          <Button variant="secondary" size="sm" grow onClick={() => updateContext({ view: 'replay', player: player.id })}>
             <Trans>2D 回放</Trans>
           </Button>
-          <Button variant="secondary" size="sm" grow onClick={() => updateContext({ view: 'players' })}>
+          <Button variant="secondary" size="sm" grow onClick={() => updateContext({ view: 'players', player: player.id })}>
             <Trans>单场记分板</Trans>
           </Button>
         </>
       }
     >
-      {defaultOpponent === undefined ? (
+      {opponent === undefined ? (
         <DuelSummary analysis={analysis.data} playerId={player.id} index={index} />
       ) : (
         <PairKillList
           killerName={player.name}
-          victimName={defaultOpponent.name}
-          kills={pairKills(analysis.data.rounds, player.id, defaultOpponent.id)}
+          victimName={opponent.name}
+          kills={pairKills(analysis.data.rounds, player.id, opponent.id)}
           tickRate={analysis.data.tick_rate}
           onLocate={(kill) =>
             updateContext({ view: 'replay', round: kill.round, tick: kill.tick })
           }
+          onBack={() => {
+            setOpponentId(null);
+            if (context.player === null) updateContext({ player: player.id });
+          }}
         />
       )}
     </MatchInspectorPanel>
@@ -809,6 +948,8 @@ function DuelsInspector({ demoId, context, updateContext, addToVideo, collapsed 
 
 export const DuelsView: MatchViewModule = {
   id: 'duels',
+  inspectorMode: 'persistent',
   Body: DuelsBody,
   Inspector: DuelsInspector,
+  Provider: DuelsProvider,
 };

@@ -191,7 +191,7 @@ describe('MatchContextBar actions', () => {
       <MatchContextBar {...BASE} focusedPlayers={[{ id: 'kael', name: 'Kael', onRemove }]} />,
     );
 
-    fireEvent.click(getByRole('button', { name: 'Kael' }));
+    fireEvent.click(getByRole('button', { name: /取消聚焦 Kael/u }));
     expect(onRemove).toHaveBeenCalledWith('kael');
   });
 

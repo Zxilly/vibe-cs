@@ -162,14 +162,15 @@ describe('定位', () => {
     expect(onAdd.mock.calls[0]?.[0]).toEqual(onAdd.mock.calls[1]?.[0]);
     expect(onAdd.mock.calls[0]?.[0]).toMatchObject({ playerId: 'kael', tickRate: 64, highlightId: 'h-21-clutch' });
   });
-  it('writes the round and the tick into the address', () => {
+  it('focuses on row click and jumps to replay on 定位', () => {
     const updateContext = vi.fn<(patch: MatchContextPatch) => void>();
     renderView(<HighlightsView.Body {...viewProps({ updateContext })} />);
 
-    fireEvent.click(screen.getAllByRole('button', { name: '定位' })[0] as HTMLElement);
-
-    // §4.4: 「URL 是唯一真值」 — the selection is the address, not local state.
+    fireEvent.click(document.querySelectorAll('[data-highlight-focus]')[0] as HTMLElement);
     expect(updateContext).toHaveBeenCalledWith({ highlight: 'h-21-clutch', round: 21, tick: 148_920, player: 'kael' });
+
+    fireEvent.click(screen.getAllByRole('button', { name: '定位' })[0] as HTMLElement);
+    expect(updateContext).toHaveBeenCalledWith({ view: 'replay', highlight: 'h-21-clutch', round: 21, tick: 148_920, player: 'kael' });
   });
 });
 

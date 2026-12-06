@@ -29,6 +29,7 @@
 import { t } from '@lingui/core/macro';
 import { useLingui } from '@lingui/react';
 import { Trans } from '@lingui/react/macro';
+import { LoaderCircle } from 'lucide-react';
 import { useState, type FormEvent, type ReactNode } from 'react';
 
 import { Empty, Skeleton } from '../../../design/data';
@@ -46,6 +47,7 @@ export interface EvidenceDetailProps {
   readonly onOpenWorkspace: (row: EvidenceSearchItem) => void;
   readonly onLocate: (row: EvidenceSearchItem) => void;
   readonly onAddToVideo: (row: EvidenceSearchItem) => void;
+  readonly addDisabledReason?: string | undefined;
   /** The notes already written on `row`. */
   readonly notes?: readonly EvidenceAnnotation[] | undefined;
   readonly notesLoading?: boolean | undefined;
@@ -54,6 +56,11 @@ export interface EvidenceDetailProps {
    *  clears on that and leaves the text in place on a rejection. */
   readonly onCreateNote: (row: EvidenceSearchItem, body: string) => Promise<unknown>;
   readonly createPending?: boolean | undefined;
+  /** Optional mutations on existing notes for CRUD parity. */
+  readonly onToggleNoteState?: ((note: EvidenceAnnotation) => void) | undefined;
+  readonly onEditNote?: ((note: EvidenceAnnotation, body: string) => Promise<unknown>) | undefined;
+  readonly onDeleteNote?: ((note: EvidenceAnnotation) => void) | undefined;
+  readonly mutatingNoteId?: string | null | undefined;
   /** Why the last write failed, shown until dismissed. Both or neither: an
    *  `Alert` always carries its recovery action. */
   readonly noteError?: string | null | undefined;
@@ -76,15 +83,22 @@ export function EvidenceDetail({
   onOpenWorkspace,
   onLocate,
   onAddToVideo,
+  addDisabledReason,
   notes = NO_NOTES,
   notesLoading = false,
   notesReadError,
   onCreateNote,
   createPending = false,
+  onToggleNoteState,
+  onEditNote,
+  onDeleteNote,
+  mutatingNoteId = null,
   noteError = null,
   onDismissNoteError,
 }: EvidenceDetailProps) {
   const { i18n } = useLingui();
+  const [editingNoteId, setEditingNoteId] = useState<string | null>(null);
+  const [editDraft, setEditDraft] = useState('');
 
   if (row === null) {
     return (
@@ -130,7 +144,14 @@ export function EvidenceDetail({
             <Button variant="secondary" size="sm" grow onClick={() => onLocate(row)}>
               <Trans>2D 回放定位</Trans>
             </Button>
-            <Button variant="secondary" size="sm" grow onClick={() => onAddToVideo(row)}>
+            <Button
+              variant="secondary"
+              size="sm"
+              grow
+              disabled={addDisabledReason !== undefined}
+              {...(addDisabledReason === undefined ? {} : { disabledReason: addDisabledReason })}
+              onClick={() => onAddToVideo(row)}
+            >
               <Trans>加入作品</Trans>
             </Button>
           </div>
@@ -200,14 +221,79 @@ export function EvidenceDetail({
           </p>
         ) : null : (
           <ul className="flex list-none flex-col gap-2">
-            {notes.map((note) => (
-              <li key={note.id} data-evidence-note={note.id} className="flex items-start gap-2">
-                <p className="min-w-0 max-w-[75ch] flex-1 whitespace-pre-wrap break-words text-base leading-relaxed">{note.body}</p>
-                <Badge variant={note.review_state === 'resolved' ? 'neutral' : 'outline'}>
-                  {note.review_state === 'resolved' ? <Trans>已处理</Trans> : <Trans>待处理</Trans>}
-                </Badge>
-              </li>
-            ))}
+            {notes.map((note) => {
+              const busy = mutatingNoteId === note.id;
+              const isEditing = editingNoteId === note.id;
+              return (
+                <li key={note.id} data-evidence-note={note.id} className="flex flex-col gap-1.5 border-b border-divider pb-2 last:border-b-0">
+                  {isEditing && onEditNote !== undefined ? (
+                    <form
+                      className="flex items-center gap-2"
+                      onSubmit={(event) => {
+                        event.preventDefault();
+                        const trimmed = editDraft.trim();
+                        if (trimmed === '' || busy) return;
+                        void onEditNote(note, trimmed).then(
+                          () => setEditingNoteId(null),
+                          () => undefined,
+                        );
+                      }}
+                    >
+                      <Input
+                        size="sm"
+                        ground="bg"
+                        value={editDraft}
+                        aria-label={t`编辑注释`}
+                        disabled={busy}
+                        onChange={(event) => setEditDraft(event.currentTarget.value)}
+                      />
+                      <Button type="submit" variant="primary" size="sm" disabled={editDraft.trim() === '' || busy}>
+                        <Trans>保存</Trans>
+                      </Button>
+                      <Button type="button" variant="ghost" size="sm" disabled={busy} onClick={() => setEditingNoteId(null)}>
+                        <Trans>取消</Trans>
+                      </Button>
+                    </form>
+                  ) : (
+                    <>
+                      <div className="flex items-start gap-2">
+                        <p className="min-w-0 max-w-[75ch] flex-1 whitespace-pre-wrap break-words text-base leading-relaxed">{note.body}</p>
+                        <Badge variant={note.review_state === 'resolved' ? 'neutral' : 'outline'}>
+                          {note.review_state === 'resolved' ? <Trans>已处理</Trans> : <Trans>待处理</Trans>}
+                        </Badge>
+                      </div>
+                      {onToggleNoteState !== undefined || onEditNote !== undefined || onDeleteNote !== undefined ? (
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {onToggleNoteState === undefined ? null : (
+                            <Button variant="ghost" size="sm" disabled={busy} onClick={() => onToggleNoteState(note)}>
+                              {note.review_state === 'resolved' ? <Trans>重新打开</Trans> : <Trans>标记已处理</Trans>}
+                            </Button>
+                          )}
+                          {onEditNote === undefined ? null : (
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              disabled={busy}
+                              onClick={() => {
+                                setEditingNoteId(note.id);
+                                setEditDraft(note.body);
+                              }}
+                            >
+                              <Trans>编辑</Trans>
+                            </Button>
+                          )}
+                          {onDeleteNote === undefined ? null : (
+                            <Button variant="ghost" size="sm" disabled={busy} onClick={() => onDeleteNote(note)}>
+                              <Trans>删除</Trans>
+                            </Button>
+                          )}
+                        </div>
+                      ) : null}
+                    </>
+                  )}
+                </li>
+              );
+            })}
           </ul>
         )}
         {noteError === null || onDismissNoteError === undefined ? null : (
@@ -261,8 +347,15 @@ function NoteComposer({
         placeholder={t`为什么这条值得剪`}
         onChange={(event) => setDraft(event.currentTarget.value)}
       />
-      <Button type="submit" variant="secondary" size="sm" disabled={body === '' || pending}>
-        <Trans>写注释</Trans>
+      <Button
+        type="submit"
+        variant="secondary"
+        size="sm"
+        disabled={body === '' || pending}
+        {...(body === '' && !pending ? { disabledReason: t`输入注释内容后可提交` } : {})}
+      >
+        {pending ? <LoaderCircle aria-hidden="true" className="size-3.5 shrink-0 animate-spin" /> : null}
+        {pending ? <Trans>保存中…</Trans> : <Trans>写注释</Trans>}
       </Button>
     </form>
   );

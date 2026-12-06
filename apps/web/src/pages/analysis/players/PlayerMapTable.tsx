@@ -19,6 +19,7 @@ import { useMemo } from 'react';
 
 import { DataTable, Empty, TableSkeleton, type DataTableColumn } from '../../../design/data';
 import type { PlayerMapItem } from '../../../shared/desktop/dto';
+import { mapDisplayName } from '../match/matchModel';
 import { formatFixed, formatPercent, headshotRate, NO_VALUE } from './playerStats';
 
 /*
@@ -35,7 +36,7 @@ function mapColumns(): readonly DataTableColumn<PlayerMapItem>[] {
       headerLabel: t`地图`,
       truncate: true,
       minWidth: '140px',
-      cell: (row) => row.map_name ?? NO_VALUE,
+      cell: (row) => mapDisplayName(row.map_name) ?? row.map_name ?? NO_VALUE,
     },
     {
       id: 'matches',
@@ -71,9 +72,11 @@ function mapColumns(): readonly DataTableColumn<PlayerMapItem>[] {
 export interface PlayerMapTableProps {
   readonly rows: readonly PlayerMapItem[];
   readonly loading?: boolean | undefined;
+  readonly activeMap?: string | undefined;
+  readonly onSelectMap?: ((mapName: string) => void) | undefined;
 }
 
-export function PlayerMapTable({ rows, loading = false }: PlayerMapTableProps) {
+export function PlayerMapTable({ rows, loading = false, activeMap, onSelectMap }: PlayerMapTableProps) {
   // Empty deps: the locale is fixed for the life of the process (a language
   // change is stored and applies at next launch), so the only thing this has
   // to avoid is being built before `boot.ts` activates it.
@@ -89,6 +92,10 @@ export function PlayerMapTable({ rows, loading = false }: PlayerMapTableProps) {
         columns={columns}
         rows={rows}
         rowId={(row) => row.map_name ?? 'unknown'}
+        activeRowId={activeMap === undefined || activeMap === '' ? null : activeMap}
+        onRowActivate={onSelectMap === undefined ? undefined : (_id, row) => {
+          if (row.map_name !== null && row.map_name !== '') onSelectMap(row.map_name);
+        }}
         loading={loading}
         skeleton={<TableSkeleton rows={4} stage={t`正在读取地图统计`} className="m-4" />}
         empty={

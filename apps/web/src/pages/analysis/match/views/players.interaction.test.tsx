@@ -46,12 +46,12 @@ function open(query = '', analysis = ANALYSIS) {
 }
 
 describe('picking a player', () => {
-  it('focuses the first visible player without writing the address', async () => {
+  it('focuses the first visible player in both table and persistent Inspector without writing the address', async () => {
     open();
 
     await waitFor(() => {
       expect(document.querySelector('[data-row-id="kael"]')?.getAttribute('data-active')).toBe('true');
-      expect(document.querySelector('[data-player-detail="kael"]')).toBeNull();
+      expect(document.querySelector('[data-player-detail="kael"]')).not.toBeNull();
     });
     expect(address()).not.toContain('player=');
   });
@@ -123,7 +123,7 @@ describe('sorting', () => {
 });
 
 describe('the Inspector’s actions', () => {
-  it('enables 加入作品 for the focused player', async () => {
+  it('enables 加入作品 with recordable highlights for the focused player and disables when none exist', async () => {
     open('&player=kael');
     // The panel exists before the analysis lands; wait for the *loaded* one.
     await screen.findByText('选中：Kael');
@@ -131,7 +131,7 @@ describe('the Inspector’s actions', () => {
       '[data-inspector="docked"] [data-match-add-to-video]',
     ) as HTMLButtonElement;
     expect(add.hasAttribute('disabled')).toBe(false);
-    expect(add.textContent).toContain('把这名选手加入作品');
+    expect(add.textContent).toContain('把这名选手的 2 条高光加入作品');
   });
 
   it('carries the focused player onto another view', async () => {

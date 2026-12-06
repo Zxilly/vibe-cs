@@ -27,6 +27,7 @@
 
 import { t } from '@lingui/core/macro';
 import { Trans } from '@lingui/react/macro';
+import { X } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 
@@ -94,16 +95,30 @@ function barPercent(value: number | null, other: number | null): number {
 function PlayerCard({
   player,
   emphasis,
+  onRemove,
 }: {
   readonly player: PlayerDirectoryItem;
   readonly emphasis: boolean;
+  readonly onRemove?: ((steamId: string) => void) | undefined;
 }) {
   return (
     <div
       data-compare-card={player.steam_id}
       className={`flex min-w-0 flex-1 flex-col gap-1 border-b-2 pb-3 ${emphasis ? 'border-accent' : 'border-neutral-400'}`}
     >
-      <div className="truncate font-heading text-lg">{player.name}</div>
+      <div className="flex items-start justify-between gap-1">
+        <div className="min-w-0 truncate font-heading text-lg">{player.name}</div>
+        {onRemove === undefined ? null : (
+          <Button
+            size="sm"
+            variant="ghost"
+            aria-label={t`将 ${player.name} 移出比较`}
+            onClick={() => onRemove(player.steam_id)}
+          >
+            <X size={12} strokeWidth={1.5} aria-hidden="true" />
+          </Button>
+        )}
+      </div>
       <div className="truncate text-xs text-neutral-600">
         {player.last_team ?? NO_VALUE}
         {' · '}
@@ -144,6 +159,10 @@ export interface PlayerComparePanelProps {
   readonly focusedPlayer?: PlayerDirectoryItem | undefined;
   /** The directory owns the URL selection; this is the focused row's shortcut. */
   readonly onComparePlayer?: ((steamId: string) => void) | undefined;
+  /** Removes a single player from comparison without clearing the other. */
+  readonly onRemovePlayer?: ((steamId: string) => void) | undefined;
+  /** Replaces the second compared player when a third row is focused. */
+  readonly onReplaceSecond?: ((steamId: string) => void) | undefined;
   /** How many may be compared, for the 「还差一名」 copy. */
   readonly limit: number;
   /**
@@ -161,6 +180,8 @@ export function PlayerComparePanel({
   pendingPlayers = NO_PENDING_PLAYERS,
   focusedPlayer,
   onComparePlayer,
+  onRemovePlayer,
+  onReplaceSecond,
   limit,
   onClear,
 }: PlayerComparePanelProps) {
@@ -178,7 +199,13 @@ export function PlayerComparePanel({
       title={candidate.name}
       onClick={() => onComparePlayer(candidate.steam_id)}
     >
-      <Trans>加入比较</Trans>
+      {left === undefined ? (
+        <Trans>加入比较</Trans>
+      ) : (
+        <span className="min-w-0 truncate">
+          <Trans>把 {candidate.name} 加入比较</Trans>
+        </span>
+      )}
     </Button>
   );
 
@@ -197,7 +224,7 @@ export function PlayerComparePanel({
       >
         {players.length === 0 ? null : (
           <div className="flex flex-col gap-3">
-            {players.map((player) => <PlayerCard key={player.steam_id} player={player} emphasis={false} />)}
+            {players.map((player) => <PlayerCard key={player.steam_id} player={player} emphasis={false} onRemove={onRemovePlayer} />)}
           </div>
         )}
         {pendingPlayers.map((player) => (
@@ -298,7 +325,7 @@ export function PlayerComparePanel({
         )}
       >
         <div className="flex gap-3">
-          <PlayerCard player={left} emphasis />
+          <PlayerCard player={left} emphasis onRemove={onRemovePlayer} />
         </div>
         <p className="text-base leading-normal text-neutral-700">
           <Trans>再选择一名选手进行比较。</Trans>
@@ -309,6 +336,27 @@ export function PlayerComparePanel({
 
   const rows = metricRows(left, right);
 
+  const swapFooter = candidate === undefined || onReplaceSecond === undefined ? null : (
+    <div data-compare-third={candidate.steam_id} className="flex flex-col gap-2 border-t border-divider pt-3">
+      <div className="flex items-center justify-between gap-2 text-xs text-neutral-600">
+        <span className="min-w-0 truncate">
+          <Trans>当前聚焦：{candidate.name}</Trans>
+        </span>
+        <RouteLink to={`/players/${encodeURIComponent(candidate.steam_id)}`} className="flex-none text-xs">
+          <Trans>打开档案</Trans>
+        </RouteLink>
+      </div>
+      <Button
+        variant="secondary"
+        size="sm"
+        block
+        onClick={() => onReplaceSecond(candidate.steam_id)}
+      >
+        <Trans>用 {candidate.name} 替换 {right.name}</Trans>
+      </Button>
+    </div>
+  );
+
   return (
     <Inspector
       title={<Trans>比较</Trans>}
@@ -318,11 +366,16 @@ export function PlayerComparePanel({
           比较 {left.name} 与 {right.name}
         </Trans>
       }
-      footer={onClear === undefined ? undefined : <ClearFooter onClear={onClear} />}
+      footer={onClear === undefined && swapFooter === null ? undefined : (
+        <>
+          {swapFooter}
+          {onClear === undefined ? null : <ClearFooter onClear={onClear} />}
+        </>
+      )}
     >
       <div className="flex gap-3">
-        <PlayerCard player={left} emphasis />
-        <PlayerCard player={right} emphasis={false} />
+        <PlayerCard player={left} emphasis onRemove={onRemovePlayer} />
+        <PlayerCard player={right} emphasis={false} onRemove={onRemovePlayer} />
       </div>
 
       <div className="flex flex-col gap-3">

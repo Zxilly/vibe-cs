@@ -52,5 +52,5 @@ it(`players ${KEEPS_IT_UNAVAILABLE}`, async () => {
     return found!;
   });
   expect(within(row).getByText('— / —')).toBeTruthy();
-  expect(screen.getByText(/1 个回合的首杀无法核实/u)).toBeTruthy();
+  expect(screen.getAllByText(/1 个回合的首杀无法核实/u).length).toBeGreaterThan(0);
 });

@@ -530,24 +530,37 @@ function PlayersInspector({
     );
   }
 
+  const highlights = playerHighlights(analysis.data, row.id).map((highlight) =>
+    highlightSelection(toCandidate(highlight, row.name, analysis.data.tick_rate)),
+  );
+  const playerAddToVideo = highlights.length === 0 && !addToVideo.disabled
+    ? {
+        ...addToVideo,
+        disabled: true,
+        disabledReason: t`这名选手没有检出高光，请到 2D 回放中选段后再加入作品`,
+      }
+    : addToVideo;
+
   return (
     <MatchInspectorPanel
       title={<Trans>选中：{row.name}</Trans>}
       summary={`${row.name} · ${formatFixed(row.kills, 0)} / ${formatFixed(row.deaths, 0)} / ${formatFixed(row.assists, 0)}`}
-      addToVideo={addToVideo}
-      addLabel={<Trans>把这名选手加入作品</Trans>}
-      selection={{ playerId: row.id }}
+      addToVideo={playerAddToVideo}
+      addLabel={highlights.length > 0
+        ? <Trans>把这名选手的 {highlights.length} 条高光加入作品</Trans>
+        : <Trans>把这名选手加入作品</Trans>}
+      batch={highlights.length > 0 ? highlights : undefined}
       collapsed={collapsed}
       /* The artboard's two seconds. Both are navigations inside the workspace,
          so the focused player travels with them — §4.4: changing the view
          clears nothing. */
       secondaryActions={
         <>
-          <Button variant="secondary" size="sm" grow onClick={() => updateContext({ view: 'replay' })}>
+          <Button variant="secondary" size="sm" grow onClick={() => updateContext({ view: 'replay', player: row.id })}>
             <Trans>2D 回放</Trans>
           </Button>
-          <Button variant="secondary" size="sm" grow onClick={() => updateContext({ view: 'review' })}>
-            <Trans>添加注释</Trans>
+          <Button variant="secondary" size="sm" grow onClick={() => updateContext({ view: 'duels', player: row.id })}>
+            <Trans>查看对位</Trans>
           </Button>
         </>
       }
@@ -559,6 +572,7 @@ function PlayersInspector({
 
 export const PlayersView: MatchViewModule = {
   id: 'players',
+  inspectorMode: 'persistent',
   Body: PlayersBody,
   Inspector: PlayersInspector,
 };

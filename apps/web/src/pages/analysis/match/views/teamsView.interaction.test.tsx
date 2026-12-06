@@ -78,19 +78,19 @@ describe('阵营', () => {
     expect(address()).toContain('player=kael');
   });
 
-  it('focuses Team A’s first player without writing the address', async () => {
+  it('focuses Team A’s first player in both roster and persistent Inspector without writing the address', async () => {
     await openTeams();
 
-    expect(screen.queryByText('选中：Kael')).toBeNull();
+    expect(screen.getByText('选中：Kael')).toBeTruthy();
     expect(document.querySelector('[data-row-id="kael"]')?.getAttribute('data-active')).toBe('true');
     expect(address()).not.toContain('player=');
   });
 
-  it('keeps 加入作品 visible and enabled once a player is focused', async () => {
+  it('keeps 加入作品 visible and enabled with the player’s recordable highlights once focused', async () => {
     await openTeams('&player=kael');
 
     const add = document.querySelector('[data-match-add-to-video]') as HTMLElement;
-    expect(add.textContent).toBe('把这名选手加入作品');
+    expect(add.textContent).toBe('把这名选手的 2 条高光加入作品');
     expect(add.hasAttribute('disabled')).toBe(false);
   });
 });

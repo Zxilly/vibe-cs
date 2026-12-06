@@ -1,9 +1,10 @@
 import { t } from '@lingui/core/macro';
 import { useLingui } from '@lingui/react';
 import { Trans } from '@lingui/react/macro';
-import { useMemo, type ReactNode } from 'react';
+import { useEffect, useMemo, useState, type ReactNode } from 'react';
 
 import { DataTable, Empty, type DataTableColumn } from '../../../../design/data';
+import { Button } from '../../../../design/primitives';
 import type { CountedItemRecord, InsightCapabilityRecord } from '../../../../shared/desktop/dto';
 import type { MatchViewModule, MatchViewProps } from '../viewContract';
 import { rosterIndex } from './duelsModel';
@@ -21,7 +22,7 @@ import {
   type UtilityRow,
   type UtilityItemKind,
 } from './utilityModel';
-import { useAnalysisGate, ViewFrame } from './viewChrome';
+import { SelectedRoundLine, useAnalysisGate, ViewFrame } from './viewChrome';
 import { EquipmentChart } from './EquipmentChart';
 import { BUY_TYPE_LABEL, equipmentRounds } from './equipmentModel';
 
@@ -325,8 +326,14 @@ function UtilityBody({ demoId, context, updateContext }: MatchViewProps) {
   const kinds: UtilityItemKind[] = ['smoke', 'flash', 'fire', 'he', 'decoy'];
   if (counts.has('other')) kinds.push('other');
   const difference = selected?.a == null || selected.b === null ? null : selected.a - selected.b;
+  const [utilityOpen, setUtilityOpen] = useState(context.player !== null);
+  useEffect(() => {
+    // oxlint-disable-next-line react/set-state-in-effect -- expands the utility table when a player focus arrives from another view
+    if (context.player !== null) setUtilityOpen(true);
+  }, [context.player]);
 
   return <ViewFrame view="utility" state={gate.state}>
+    <SelectedRoundLine round={context.round} />
     {gate.fallback ?? <>
       <div className="grid min-w-0 grid-cols-1 items-start gap-5 2xl:grid-cols-[minmax(280px,1fr)_minmax(640px,1.6fr)]" data-utility-overview>
         <section className="min-w-0 overflow-hidden rounded-lg border border-divider bg-bg" aria-label={t`道具`}>
@@ -350,10 +357,15 @@ function UtilityBody({ demoId, context, updateContext }: MatchViewProps) {
           <h2 className="px-5 py-3 text-sm font-medium"><Trans>回合经济</Trans></h2>
           {selected === undefined ? <Empty title={<Trans>没有回合记录</Trans>} actions={null} /> : <>
             <EquipmentChart rounds={equipment} activeRound={selected.round} teamA={names.A} teamB={names.B}
-              onSelect={(round) => updateContext({ round, player: null })} />
-            <div className="flex items-center justify-between gap-4 border-t border-divider px-5 py-3 text-xs">
+              onSelect={(round) => updateContext({ round })} />
+            <div className="flex flex-wrap items-center justify-between gap-4 border-t border-divider px-5 py-3 text-xs">
               <span>R{selected.round} · {selected.winner === null ? t`胜方未知` : t`${names[selected.winner]} 胜`}</span>
-              <span>{names.A} / {names.B}</span>
+              <span className="flex items-center gap-2">
+                <span>{names.A} / {names.B}</span>
+                <Button variant="ghost" size="sm" onClick={() => updateContext({ view: 'rounds', round: selected.round })}>
+                  <Trans>查看回合详情</Trans>
+                </Button>
+              </span>
             </div>
             <dl className="divide-y divide-divider border-t border-divider text-sm">
               <div className="flex justify-between gap-4 px-5 py-3"><dt><Trans>装备价值</Trans></dt><dd className="font-mono tabular-nums">{formatMoney(selected.a)} / {formatMoney(selected.b)}</dd></div>
@@ -363,14 +375,18 @@ function UtilityBody({ demoId, context, updateContext }: MatchViewProps) {
           </>}
         </section>
       </div>
-      <details className="rounded-lg border border-divider" open={context.player !== null}>
+      <details
+        className="rounded-lg border border-divider"
+        open={utilityOpen}
+        onToggle={(event) => setUtilityOpen(event.currentTarget.open)}
+      >
         <summary className="cursor-pointer px-4 py-3 text-sm font-medium"><Trans>选手道具明细</Trans></summary>
         <UtilityTable rows={rows} activePlayerId={context.player} onSelect={(player) => updateContext({ player })} damageAvailable={damageAvailable} flashAvailable={flashAvailable} utility={utility} />
         {selectedPlayer === undefined ? null : <div className="border-t border-divider p-4"><PlayerUtilityDetail row={selectedPlayer} damageAvailable={damageAvailable} flashAvailable={flashAvailable} /></div>}
       </details>
       <details className="rounded-lg border border-divider">
         <summary className="cursor-pointer px-4 py-3 text-sm font-medium"><Trans>购买明细</Trans></summary>
-        <EconomyTable rows={purchases} teamAName={names.A} teamBName={names.B} activeRound={selected?.round ?? null} onSelect={(round) => updateContext({ round, player: null })} spendAvailable={spendAvailable} />
+        <EconomyTable rows={purchases} teamAName={names.A} teamBName={names.B} activeRound={selected?.round ?? null} onSelect={(round) => updateContext({ round })} spendAvailable={spendAvailable} />
         {selectedPurchases === undefined ? null : <div className="border-t border-divider p-4"><RoundEconomyDetail row={selectedPurchases} spendAvailable={spendAvailable} /></div>}
       </details>
     </>}

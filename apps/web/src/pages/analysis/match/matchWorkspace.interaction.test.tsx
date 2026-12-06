@@ -178,7 +178,7 @@ describe('§4.4 — every selection is the address', () => {
     media = stubMatchMedia(UNFOLDED_PX);
     renderWorkspace({ url: `/match/${DEMO_ID}?player=kael`, client: loaded() });
 
-    const chip = await screen.findByRole('button', { name: 'Kael' });
+    const chip = await screen.findByRole('button', { name: '取消聚焦 Kael' });
     fireEvent.click(chip);
     await waitFor(() => {
       expect(address()).not.toContain('player=');

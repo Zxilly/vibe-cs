@@ -147,6 +147,9 @@ export function HighlightPreview({
           variant="ghost"
           aria-label={playing ? t`暂停预览（空格）` : t`播放预览（空格）`}
           disabled={slice === null}
+          {...(slice === null
+            ? { disabledReason: status === 'loading' ? t`正在加载回放数据` : t`这段没有可用的回放帧` }
+            : {})}
           onClick={() => onPlayingChange(!playing)}
         >
           {playing ? <Pause className="size-4" aria-hidden="true" /> : <Play className="size-4" aria-hidden="true" />}

@@ -12,6 +12,7 @@ import { Alert } from '../../../design/feedback';
 import { Page, Toolbar } from '../../../design/layout';
 import { Button } from '../../../design/primitives';
 import { RouteLink } from '../../shared/navigation/RouteLink';
+import { mapDisplayName } from '../match/matchModel';
 import { PlayerHeatmapPanel, HEATMAP_KINDS, type HeatmapKind } from './PlayerHeatmapPanel';
 import { PlayerMapTable } from './PlayerMapTable';
 import { PlayerTrend } from './PlayerTrend';
@@ -67,6 +68,9 @@ export function PlayerProfilePage() {
   const latestMatch = recentMatches[0];
   const lastSeen = player === undefined ? '' : formatMonthDay(player.last_match_date);
 
+  const matchHref = (demoId: string) =>
+    `/match/${encodeURIComponent(demoId)}${playerId === '' ? '' : `?player=${encodeURIComponent(playerId)}`}`;
+
   return (
     <Page
       scroll={false}
@@ -74,18 +78,31 @@ export function PlayerProfilePage() {
       toolbar={
         <Toolbar
           leading={
-            player === undefined ? null : (
-              <span
-                aria-hidden="true"
-                className="grid size-9 flex-none place-items-center rounded-md border border-accent bg-accent-100 font-heading text-base text-accent-800"
-              >
-                {nameInitial(player.name)}
-              </span>
-            )
+            <div className="flex items-center gap-3">
+              <RouteLink to="/players" className="text-sm">
+                <Trans>← 选手目录</Trans>
+              </RouteLink>
+              {profile.isPending ? (
+                <Skeleton width="36px" className="size-9 flex-none rounded-md" />
+              ) : player === undefined ? null : (
+                <span
+                  aria-hidden="true"
+                  className="grid size-9 flex-none place-items-center rounded-md border border-accent bg-accent-100 font-heading text-base text-accent-800"
+                >
+                  {nameInitial(player.name)}
+                </span>
+              )}
+            </div>
           }
-          title={player === undefined ? <Trans>选手档案</Trans> : player.name}
+          title={
+            profile.isPending
+              ? <Skeleton width="120px" className="h-5" />
+              : player === undefined ? <Trans>选手档案</Trans> : player.name
+          }
           meta={
-            player === undefined ? (
+            profile.isPending ? (
+              <Skeleton width="180px" className="h-3.5" />
+            ) : player === undefined ? (
               playerId
             ) : (
               /* 最近出场 only when a date exists. A manually imported demo has
@@ -115,7 +132,7 @@ export function PlayerProfilePage() {
                     id: 'workspace',
                     label: <Trans>查看最近比赛</Trans>,
                     control: (
-                      <RouteLink to={`/match/${encodeURIComponent(latestMatch.demo_id)}`}>
+                      <RouteLink to={matchHref(latestMatch.demo_id)}>
                         <Trans>查看最近比赛</Trans>
                       </RouteLink>
                     ),
@@ -130,7 +147,11 @@ export function PlayerProfilePage() {
           <Alert
             variant="danger"
             action={{ label: <Trans>重试</Trans>, onAction: () => void profile.refetch() }}
-
+            detail={
+              <RouteLink to="/players">
+                <Trans>返回选手目录</Trans>
+              </RouteLink>
+            }
           >
             <Trans>这名选手的档案没能读出来：{profileError}</Trans>
           </Alert>
@@ -143,13 +164,21 @@ export function PlayerProfilePage() {
             matches={recentMatches}
             metric={metric}
             onMetricChange={(next: TrendMetric) => setParam('metric', next)}
+            playerId={playerId}
             loading={matches.isPending}
             {...(matchesError === null ? {} : { error: { message: matchesError, onRetry: () => void matches.refetch() } })}
           />
           {mapsError === null ? null : <Alert variant="danger" action={{ label: <Trans>重试</Trans>, onAction: () => void maps.refetch() }}>
             <Trans>地图统计没能读出来：{mapsError}</Trans>
           </Alert>}
-          {mapsError === null || maps.data !== undefined ? <PlayerMapTable rows={maps.data?.items ?? []} loading={maps.isPending} /> : null}
+          {mapsError === null || maps.data !== undefined ? (
+            <PlayerMapTable
+              rows={maps.data?.items ?? []}
+              loading={maps.isPending}
+              activeMap={mapName}
+              onSelectMap={(map) => setParam('map', map)}
+            />
+          ) : null}
         </div>
 
         <aside
@@ -186,7 +215,7 @@ export function PlayerProfilePage() {
                     aria-pressed={item.map_name === mapName}
                     onClick={() => setParam('map', item.map_name ?? '')}
                   >
-                    {item.map_name}
+                    {mapDisplayName(item.map_name) ?? item.map_name}
                   </Button>
                 ),
               )}
@@ -223,7 +252,7 @@ export function PlayerProfilePage() {
               <ul className="flex list-none flex-col gap-2">
                 {recentMatches.map((match) => (
                   <li key={match.demo_id} className="flex items-baseline justify-between gap-3 border-b border-divider pb-2 text-sm">
-                    <RouteLink to={`/match/${encodeURIComponent(match.demo_id)}`} title={match.demo_name} className="min-w-0 truncate">
+                    <RouteLink to={matchHref(match.demo_id)} title={match.demo_name} className="min-w-0 truncate">
                       {match.demo_name}
                     </RouteLink>
                     <span className="flex-none font-mono text-xs tabular-nums text-neutral-700">

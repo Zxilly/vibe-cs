@@ -4,19 +4,20 @@
 import { t } from '@lingui/core/macro';
 import { useLingui } from '@lingui/react';
 import { Trans } from '@lingui/react/macro';
-import { useEffect, useState } from 'react';
+import { Search } from 'lucide-react';
+import { useEffect, useState, type FormEvent } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 
 import { evidenceIndexState, unsupportedEvidenceFilters } from '../../../data/evidence';
 import { useEvidenceAnnotations, useEvidenceSearch } from '../../../data/evidence';
 import { dataErrorMessage } from '../../../data/errors';
-import { useCreateMatchAnnotation, useUpdateMatchAnnotation } from '../../../data/match';
-import type { ProjectCollectedClip } from '../../../domain/project/collectedClip';
+import { useCreateMatchAnnotation, useDeleteMatchAnnotation, useUpdateMatchAnnotation } from '../../../data/match';
+import { collectedClipRange, type ProjectCollectedClip } from '../../../domain/project/collectedClip';
 import { Empty } from '../../../design/data';
-import { Alert } from '../../../design/feedback';
+import { Alert, Dialog, toast } from '../../../design/feedback';
 import { Page, SelectionBar, Toolbar, useCollapsed } from '../../../design/layout';
-import { Button, Seg } from '../../../design/primitives';
-import { EVIDENCE_KIND } from '../../../domain/match';
+import { Button, InputGroup, InputGroupAddon, InputGroupInput, Seg } from '../../../design/primitives';
+import { CS2_TICK_RATE, EVIDENCE_KIND } from '../../../domain/match';
 import type { EvidenceAnnotation, EvidenceSearchItem } from '../../../shared/desktop/dto';
 import { EvidenceAnnotationDetail } from './EvidenceAnnotationDetail';
 import { EvidenceAnnotations } from './EvidenceAnnotations';
@@ -30,6 +31,7 @@ import { evidenceKindOf } from './evidenceItems';
 import { AddToProjectDialog } from '../../../domain/project/AddToProjectDialog';
 import { CollectTargetBar, useQuickAddToProject } from '../../../domain/project/quickAdd';
 import {
+  ANNOTATION_STATES,
   EVIDENCE_PAGE_SIZE,
   EVIDENCE_VIEWS,
   RECENT_WINDOW_DAYS,
@@ -39,6 +41,7 @@ import {
   readEvidenceSearch,
   toEvidenceQuery,
   writeEvidenceSearch,
+  type AnnotationStateFilter,
   type EvidenceSearchState,
   type EvidenceView,
 } from './evidenceSearchParams';
@@ -64,8 +67,14 @@ export function EvidencePage() {
      counts — 「248 场比赛 · 1 284 632 条规范化证据」 — so the annotations view
      would otherwise have to state a number it cannot know. */
   const search = useEvidenceSearch(searchQuery);
+  const annotationState: AnnotationStateFilter = state.annotationState ?? 'all';
   const annotations = useEvidenceAnnotations(
-    { page: state.page, page_size: EVIDENCE_PAGE_SIZE },
+    {
+      ...(state.q === '' ? {} : { q: state.q }),
+      ...(annotationState === 'all' ? {} : { state: annotationState }),
+      page: state.page,
+      page_size: EVIDENCE_PAGE_SIZE,
+    },
     { enabled: state.view === 'annotations' },
   );
 
@@ -100,13 +109,74 @@ export function EvidencePage() {
   );
   const createNote = useCreateMatchAnnotation();
   const updateNote = useUpdateMatchAnnotation();
+  const deleteNote = useDeleteMatchAnnotation();
+  const [mutatingNoteId, setMutatingNoteId] = useState<string | null>(null);
+  const [deletingAnnotation, setDeletingAnnotation] = useState<EvidenceAnnotation | null>(null);
+
+  const [annotationDraft, setAnnotationDraft] = useState(state.q);
+  const [annotationDraftOf, setAnnotationDraftOf] = useState(state.q);
+  if (annotationDraftOf !== state.q) {
+    setAnnotationDraftOf(state.q);
+    setAnnotationDraft(state.q);
+  }
 
   const toggleReviewState = (annotation: EvidenceAnnotation) => {
-    updateNote.mutate({
-      id: annotation.id,
-      body: annotation.body,
-      tags: annotation.tags,
-      reviewState: annotation.review_state === 'open' ? 'resolved' : 'open',
+    setMutatingNoteId(annotation.id);
+    updateNote.mutate(
+      {
+        id: annotation.id,
+        body: annotation.body,
+        tags: annotation.tags,
+        reviewState: annotation.review_state === 'open' ? 'resolved' : 'open',
+      },
+      {
+        onSuccess: () => {
+          toast.success(annotation.review_state === 'open' ? t`已标记为已处理` : t`已重新打开注释`);
+        },
+        onSettled: () => setMutatingNoteId(null),
+      },
+    );
+  };
+
+  const editAnnotation = (
+    annotation: EvidenceAnnotation,
+    body: string,
+    tags: readonly string[] = annotation.tags,
+  ) => {
+    setMutatingNoteId(annotation.id);
+    return updateNote.mutateAsync(
+      {
+        id: annotation.id,
+        body,
+        tags,
+        reviewState: annotation.review_state,
+      },
+    ).then(
+      (result) => {
+        toast.success(t`已更新注释`);
+        setMutatingNoteId(null);
+        return result;
+      },
+      (error) => {
+        setMutatingNoteId(null);
+        throw error;
+      },
+    );
+  };
+
+  const confirmDeleteAnnotation = () => {
+    if (deletingAnnotation === null || deleteNote.isPending) return;
+    const target = deletingAnnotation;
+    setMutatingNoteId(target.id);
+    deleteNote.mutate(target.id, {
+      onSuccess: () => {
+        setDeletingAnnotation(null);
+        toast.success(t`已删除注释`);
+      },
+      onError: () => {
+        setDeletingAnnotation(null);
+      },
+      onSettled: () => setMutatingNoteId(null),
     });
   };
 
@@ -142,8 +212,17 @@ export function EvidencePage() {
       round: String(annotation.round),
       tick: String(annotation.tick),
       evidence: annotation.evidence_id,
+      tab: 'annotations',
     });
     void navigate(`/match/${encodeURIComponent(annotation.demo_id)}?${target.toString()}`);
+  };
+
+  const rowAddDisabledReason = (row: EvidenceSearchItem): string | undefined => {
+    if (quickAdd.pending) return t`正在加入作品`;
+    if (row.actor_id === null && row.target_id === null) {
+      return t`这条证据没有归属选手，请先在 2D 回放中选段后再加入作品`;
+    }
+    return undefined;
   };
 
   const collectedClip = (row: EvidenceSearchItem): ProjectCollectedClip => {
@@ -156,8 +235,9 @@ export function EvidencePage() {
 
   const searchError = dataErrorMessage(search.error);
   const annotationsError = dataErrorMessage(annotations.error);
-  const updateError = dataErrorMessage(updateNote.error);
+  const updateError = dataErrorMessage(updateNote.error) ?? dataErrorMessage(deleteNote.error);
   const notesReadError = dataErrorMessage(rowNotes.error);
+  const activeRowAddDisabledReason = activeRow === null ? undefined : rowAddDisabledReason(activeRow);
 
   const detail =
     state.view === 'evidence' ? activeRow === null ? null : (
@@ -166,6 +246,7 @@ export function EvidencePage() {
         onOpenWorkspace={(row) => openWorkspace(row, 'overview')}
         onLocate={(row) => openWorkspace(row, 'replay')}
         onAddToVideo={(row) => collect(collectedClip(row))}
+        addDisabledReason={activeRowAddDisabledReason}
         notes={rowNotes.data?.items ?? []}
         notesLoading={rowNotes.isPending && rowNotes.fetchStatus !== 'idle'}
         {...(notesReadError === null ? {} : {
@@ -179,9 +260,16 @@ export function EvidencePage() {
             tick: row.tick,
             body,
             tags: [],
+          }).then((result) => {
+            toast.success(t`已添加注释`);
+            return result;
           })
         }
         createPending={createNote.isPending}
+        onToggleNoteState={toggleReviewState}
+        onEditNote={(note, body) => editAnnotation(note, body)}
+        onDeleteNote={(note) => setDeletingAnnotation(note)}
+        mutatingNoteId={mutatingNoteId}
         noteError={dataErrorMessage(createNote.error)}
         onDismissNoteError={() => createNote.reset()}
       />
@@ -191,8 +279,16 @@ export function EvidencePage() {
         onOpenWorkspace={openAnnotation}
         onToggleReviewState={toggleReviewState}
         togglePending={updateNote.isPending}
+        onEdit={(annotation, body, tags) => editAnnotation(annotation, body, tags)}
+        onDelete={(annotation) => setDeletingAnnotation(annotation)}
+        deletePending={deleteNote.isPending}
       />
     );
+
+  const submitAnnotationSearch = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    commit({ ...state, q: annotationDraft.trim(), page: 1, annotationId: '' });
+  };
 
   return (
     <Page
@@ -239,7 +335,57 @@ export function EvidencePage() {
               )
             }
           />
-        ) : null
+        ) : (
+          <div
+            data-annotation-filters=""
+            className="flex flex-none flex-wrap items-center gap-2 border-b border-divider bg-surface-chrome px-4 py-2 lg:px-6"
+          >
+            <Seg
+              name="annotation-state"
+              size="sm"
+              aria-label={t`注释状态`}
+              value={annotationState}
+              options={ANNOTATION_STATES.map((value) => ({
+                value,
+                label: value === 'all'
+                  ? <Trans>全部</Trans>
+                  : value === 'open'
+                    ? <Trans>待处理</Trans>
+                    : <Trans>已处理</Trans>,
+              }))}
+              onChange={(next) => commit({ ...state, annotationState: next === 'all' ? undefined : next, page: 1, annotationId: '' })}
+            />
+            <form className="flex min-w-48 flex-1 items-center gap-2" onSubmit={submitAnnotationSearch}>
+              <div className="min-w-40 flex-1">
+                <InputGroup ground="bg">
+                  <InputGroupAddon>
+                    <Search strokeWidth={1.5} />
+                  </InputGroupAddon>
+                  <InputGroupInput
+                    type="search"
+                    value={annotationDraft}
+                    onChange={(event) => setAnnotationDraft(event.target.value)}
+                    aria-label={t`检索注释`}
+                    placeholder={t`搜索注释内容或比赛`}
+                  />
+                </InputGroup>
+              </div>
+              <Button type="submit" size="sm" variant="secondary">
+                <Trans>检索</Trans>
+              </Button>
+              {state.q !== '' || annotationState !== 'all' ? (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => commit({ ...state, q: '', annotationState: undefined, page: 1, annotationId: '' })}
+                >
+                  <Trans>清空筛选</Trans>
+                </Button>
+              ) : null}
+            </form>
+          </div>
+        )
       }
       footer={
         collapsed ? (
@@ -248,7 +394,13 @@ export function EvidencePage() {
           <SelectionBar
             summary={<Trans>已选 1 条证据</Trans>}
             primary={
-              <Button variant="secondary" size="sm" onClick={() => collect(collectedClip(activeRow))}>
+              <Button
+                variant="secondary"
+                size="sm"
+                disabled={activeRowAddDisabledReason !== undefined}
+                {...(activeRowAddDisabledReason === undefined ? {} : { disabledReason: activeRowAddDisabledReason })}
+                onClick={() => collect(collectedClip(activeRow))}
+              >
                 <Trans>加入作品</Trans>
               </Button>
             }
@@ -266,7 +418,10 @@ export function EvidencePage() {
         <Alert
           className="mx-4 mt-4"
           variant="danger"
-          action={{ label: <Trans>知道了</Trans>, onAction: () => updateNote.reset() }}
+          onDismiss={() => {
+            updateNote.reset();
+            deleteNote.reset();
+          }}
         >
           <Trans>注释没有改成功：{updateError}</Trans>
         </Alert>
@@ -288,6 +443,8 @@ export function EvidencePage() {
               }
               onLocate={(row) => openWorkspace(row, 'replay')}
               onAddToVideo={(row) => collect(collectedClip(row))}
+              addDisabledReason={quickAdd.pending ? t`正在加入作品` : undefined}
+              rowAddDisabledReason={rowAddDisabledReason}
               loading={search.isPending}
               {...(searchError === null
                 ? {}
@@ -320,6 +477,10 @@ export function EvidencePage() {
               onOpen={openAnnotation}
               onToggleReviewState={toggleReviewState}
               togglePending={updateNote.isPending}
+              onEdit={(annotation, body, tags) => editAnnotation(annotation, body, tags)}
+              onDelete={(annotation) => setDeletingAnnotation(annotation)}
+              mutatingId={mutatingNoteId}
+              deletePending={deleteNote.isPending}
               loading={annotations.isPending}
               {...(annotationsError === null
                 ? {}
@@ -356,15 +517,40 @@ export function EvidencePage() {
         onClose={() => setPendingClip(null)}
         onAdded={(project) => quickAdd.retarget(project, 1)}
       />
+      <Dialog
+        open={deletingAnnotation !== null}
+        tone="destructive"
+        title={<Trans>删除这条注释？</Trans>}
+        confirmLabel={<Trans>删除</Trans>}
+        busy={deleteNote.isPending}
+        onConfirm={confirmDeleteAnnotation}
+        onClose={() => setDeletingAnnotation(null)}
+      >
+        <p className="text-base leading-normal text-neutral-700">
+          {deletingAnnotation === null ? null : (
+            <Trans>删除后无法撤销：{deletingAnnotation.body}</Trans>
+          )}
+        </p>
+      </Dialog>
       </>
     </Page>
   );
 }
 
+/** Point-event clips receive a symmetric 2s window around their tick so they are
+ *  immediately recordable without tripping the `endTick <= startTick` guard. */
+const POINT_EVENT_PADDING_SECONDS = 2;
+
 /** The clip a hit becomes. `label` is the row's own words — 「Kael → Corvin ·
  *  击杀」 — because it is what the project's clip list and the undo history
  *  will print. */
 function evidenceCollectedClip(row: EvidenceSearchItem, label: string): ProjectCollectedClip {
+  const tickRate = CS2_TICK_RATE;
+  const paddingTicks = Math.round(POINT_EVENT_PADDING_SECONDS * tickRate);
+  const startTick = row.end_tick > row.tick ? row.tick : Math.max(0, row.tick - paddingTicks);
+  const endTick = row.end_tick > row.tick ? row.end_tick : row.tick + paddingTicks;
+  const range = collectedClipRange({ startTick, endTick, tickRate });
+  const durationSeconds = range === null ? null : range.recordingEnd - range.recordingStart;
   return {
     id: `${row.demo_id}:evidence:${row.evidence_id}`,
     demoId: row.demo_id,
@@ -372,14 +558,14 @@ function evidenceCollectedClip(row: EvidenceSearchItem, label: string): ProjectC
     kind: 'evidence',
     label,
     round: row.round,
-    playerId: row.actor_id,
-    playerName: row.actor_name,
-    tickRate: null,
+    playerId: row.actor_id ?? row.target_id,
+    playerName: row.actor_name ?? row.target_name,
+    tickRate,
     highlightId: row.source_kind === 'highlight' ? row.source_id : null,
     evidenceId: row.evidence_id,
-    startTick: row.tick,
-    endTick: row.end_tick,
-    durationSeconds: null,
+    startTick,
+    endTick,
+    durationSeconds,
     addedAt: new Date().toISOString(),
   };
 }

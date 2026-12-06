@@ -45,7 +45,7 @@
  * are omitted rather than rendered as 0 — the rule from the previous phases.
  */
 
-import { msg } from '@lingui/core/macro';
+import { msg, t } from '@lingui/core/macro';
 import { useLingui } from '@lingui/react';
 import { Trans } from '@lingui/react/macro';
 import type { ReactNode } from 'react';
@@ -71,6 +71,7 @@ import {
   type TeamKey,
 } from './matchAggregates';
 import { economyAvailability, economyTotals, sideEconomyRows, type SideEconomyRow } from './economyModel';
+import { highlightSelection, matchHighlights } from './highlightModel';
 import { formatMoney, formatReason } from './playersModel';
 import { SelectedRoundLine, useAnalysisGate, ViewFrame, ViewPanel } from './viewChrome';
 
@@ -562,23 +563,34 @@ function TeamsInspector({ demoId, context, updateContext, addToVideo, collapsed 
 
   const names = gate.analysis === undefined ? { a: '', b: '' } : teamNames(gate.analysis);
   const teamName = player.team === 'A' ? names.a : names.b;
-  const highlights =
-    gate.analysis?.highlights.filter((highlight) => highlight.player_id === player.id).length ?? 0;
+  const playerHighlightClips = matchHighlights(gate.analysis)
+    .filter((highlight) => highlight.playerId === player.id)
+    .map(highlightSelection);
+  const highlights = playerHighlightClips.length;
+  const teamAddToVideo = highlights === 0 && !addToVideo.disabled
+    ? {
+        ...addToVideo,
+        disabled: true,
+        disabledReason: t`这名选手没有检出高光，请到 2D 回放中选段后再加入作品`,
+      }
+    : addToVideo;
 
   return (
     <MatchInspectorPanel
       title={<Trans>选中：{player.name}</Trans>}
       summary={<Trans>{player.name} · {player.kills} 杀</Trans>}
-      addToVideo={addToVideo}
-      addLabel={<Trans>把这名选手加入作品</Trans>}
-      selection={{ playerId: player.id }}
+      addToVideo={teamAddToVideo}
+      addLabel={highlights > 0
+        ? <Trans>把这名选手的 {highlights} 条高光加入作品</Trans>
+        : <Trans>把这名选手加入作品</Trans>}
+      batch={highlights > 0 ? playerHighlightClips : undefined}
       collapsed={collapsed}
       secondaryActions={
         <>
-          <Button variant="secondary" size="sm" onClick={() => updateContext({ view: 'players' })}>
+          <Button variant="secondary" size="sm" onClick={() => updateContext({ view: 'players', player: player.id })}>
             <Trans>玩家视图</Trans>
           </Button>
-          <Button variant="secondary" size="sm" onClick={() => updateContext({ view: 'duels' })}>
+          <Button variant="secondary" size="sm" onClick={() => updateContext({ view: 'duels', player: player.id })}>
             <Trans>对位</Trans>
           </Button>
         </>
@@ -614,6 +626,7 @@ function StatPair({ label, value }: { readonly label: ReactNode; readonly value:
 
 export const TeamsView: MatchViewModule = {
   id: 'teams',
+  inspectorMode: 'persistent',
   Body: TeamsBody,
   Inspector: TeamsInspector,
 };

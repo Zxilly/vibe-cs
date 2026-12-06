@@ -33,6 +33,9 @@ import { pickQueryValue } from '../../shared/navigation/routeQuery';
 export const EVIDENCE_VIEWS = ['evidence', 'annotations'] as const;
 export type EvidenceView = (typeof EVIDENCE_VIEWS)[number];
 
+export const ANNOTATION_STATES = ['all', 'open', 'resolved'] as const;
+export type AnnotationStateFilter = (typeof ANNOTATION_STATES)[number];
+
 /* ── the event family ────────────────────────────────────────────────────── */
 
 /** `all` is the absence of the filter, spelled so the segmented control has a
@@ -72,6 +75,8 @@ export interface EvidenceSearchState {
    *  one piece of evidence can carry several notes, so the evidence id alone
    *  does not name one. */
   readonly annotationId: string;
+  /** Filter for `view === 'annotations'`: `'open' | 'resolved'`, omitted when `'all'`. */
+  readonly annotationState?: AnnotationStateFilter | undefined;
 }
 
 export const EMPTY_EVIDENCE_SEARCH: EvidenceSearchState = {
@@ -102,6 +107,7 @@ export interface ReadableParams {
 }
 
 export function readEvidenceSearch(params: ReadableParams): EvidenceSearchState {
+  const annotationState = pickQueryValue(params.get('state'), ANNOTATION_STATES, 'all');
   return {
     view: pickQueryValue(params.get('view'), EVIDENCE_VIEWS, 'evidence'),
     family: pickQueryValue(params.get('family'), EVIDENCE_FAMILIES, 'all'),
@@ -115,6 +121,7 @@ export function readEvidenceSearch(params: ReadableParams): EvidenceSearchState 
     page: pageNumber(params.get('page')),
     evidenceId: text(params.get('evidence')),
     annotationId: text(params.get('annotation')),
+    ...(annotationState === 'all' ? {} : { annotationState }),
   };
 }
 
@@ -141,6 +148,9 @@ export function writeEvidenceSearch(state: EvidenceSearchState): URLSearchParams
   if (state.page > 1) params.set('page', String(state.page));
   if (state.evidenceId !== '') params.set('evidence', state.evidenceId);
   if (state.annotationId !== '') params.set('annotation', state.annotationId);
+  if (state.view === 'annotations' && state.annotationState !== undefined && state.annotationState !== 'all') {
+    params.set('state', state.annotationState);
+  }
   return params;
 }
 

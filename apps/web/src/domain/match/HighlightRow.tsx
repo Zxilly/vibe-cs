@@ -64,6 +64,8 @@ export interface HighlightRowProps {
    */
   readonly selected?: boolean | undefined;
   readonly onSelectedChange?: ((selected: boolean, highlight: HighlightCandidate) => void) | undefined;
+  /** Clicking the row body to focus/preview this highlight. */
+  readonly onSelect?: ((highlight: HighlightCandidate) => void) | undefined;
   /** The row this list is currently pointing at, if the page tracks one. */
   readonly current?: boolean | undefined;
   /** 「加入视频」 / 「加入录制队列」 — supplied by the page, which owns the queue. */
@@ -86,6 +88,7 @@ export function HighlightRow({
   tickRate,
   selected,
   onSelectedChange,
+  onSelect,
   current = false,
   action,
   className,
@@ -95,30 +98,8 @@ export function HighlightRow({
   const kind = HIGHLIGHT_KIND[highlight.kind];
   const seconds = formatTickRangeSeconds(highlight.startTick, highlight.endTick, rate);
 
-  return (
-    <article
-      data-highlight-row={highlight.id}
-      data-density={density}
-      data-kind={highlight.kind}
-      aria-current={current ? true : undefined}
-      className={cn(
-        'flex items-center gap-3 border-b border-divider px-3.5 text-sm transition-colors',
-        HEIGHT_CLASS[density],
-        current ? CURRENT_CLASS : 'hover:bg-neutral-100',
-        className,
-      )}
-    >
-      {selected === undefined ? null : (
-        <span data-highlight-select="" className="flex-none">
-          <Checkbox
-            size="sm"
-            checked={selected}
-            aria-label={i18n._(SELECT_LABEL)}
-            onChange={(next) => onSelectedChange?.(next, highlight)}
-          />
-        </span>
-      )}
-
+  const body = (
+    <>
       <span data-highlight-round={highlight.round} className="flex-none font-mono text-xs tabular-nums text-neutral-700">
         <Trans>R{highlight.round}</Trans>
       </span>
@@ -168,6 +149,46 @@ export function HighlightRow({
           <Trans>{seconds} 秒</Trans>
         </span>
       </span>
+    </>
+  );
+
+  return (
+    <article
+      data-highlight-row={highlight.id}
+      data-density={density}
+      data-kind={highlight.kind}
+      aria-current={current ? true : undefined}
+      className={cn(
+        'flex items-center gap-3 border-b border-divider px-3.5 text-sm transition-colors',
+        HEIGHT_CLASS[density],
+        current ? CURRENT_CLASS : 'hover:bg-neutral-100',
+        className,
+      )}
+    >
+      {selected === undefined ? null : (
+        <span data-highlight-select="" className="flex-none">
+          <Checkbox
+            size="sm"
+            checked={selected}
+            aria-label={i18n._(SELECT_LABEL)}
+            onChange={(next) => onSelectedChange?.(next, highlight)}
+          />
+        </span>
+      )}
+
+      {onSelect === undefined ? (
+        <span className="flex min-w-0 flex-1 items-center gap-3">{body}</span>
+      ) : (
+        <button
+          type="button"
+          data-highlight-focus=""
+          aria-pressed={current}
+          onClick={() => onSelect(highlight)}
+          className="flex min-w-0 flex-1 cursor-pointer items-center gap-3 py-1.5 text-left"
+        >
+          {body}
+        </button>
+      )}
 
       {action === undefined ? null : (
         <span data-highlight-action="" className="flex-none">

@@ -76,10 +76,10 @@
  *          workspace failed to load needs.
  */
 
-import { msg } from '@lingui/core/macro';
+import { msg, t } from '@lingui/core/macro';
 import { useLingui } from '@lingui/react';
 import { Plural, Trans } from '@lingui/react/macro';
-import { ChevronDown, ChevronLeft } from 'lucide-react';
+import { ChevronDown, ChevronLeft, X } from 'lucide-react';
 import type { ReactNode } from 'react';
 
 import { Skeleton } from '../../design/data';
@@ -224,10 +224,15 @@ export function MatchContextBar({
               key={player.id}
               asChild
               variant={player.primary === true ? 'accent' : 'neutral'}
+              className="gap-1.5 transition-colors hover:opacity-85"
               onClick={() => player.onRemove?.(player.id)}
             >
-              <button type="button">
-                {player.name}
+              <button
+                type="button"
+                aria-label={typeof player.name === 'string' ? t`取消聚焦 ${player.name}` : t`取消聚焦选手`}
+              >
+                <span>{player.name}</span>
+                <X size={11} strokeWidth={1.5} aria-hidden="true" />
               </button>
             </Badge>
           ),

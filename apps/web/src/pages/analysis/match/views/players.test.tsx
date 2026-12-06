@@ -53,7 +53,7 @@ describe('the first paint', () => {
   });
 
   it('says nothing is selected rather than inventing a player', () => {
-    expect(html).not.toContain('data-inspector="docked"');
+    expect(html).toContain('data-inspector="docked"');
     expect(html).not.toContain('data-player-detail');
   });
 });

@@ -45,13 +45,15 @@
  * either; the header states the end reason instead.
  */
 
-import { msg } from '@lingui/core/macro';
+import { msg, t } from '@lingui/core/macro';
 import { useLingui } from '@lingui/react';
 import { Trans } from '@lingui/react/macro';
-import type { ReactNode } from 'react';
+import { LoaderCircle } from 'lucide-react';
+import { useState, type FormEvent, type ReactNode } from 'react';
 
 import { DataTable, Empty, Skeleton, type DataTableColumn } from '../../../../design/data';
-import { Button, Badge } from '../../../../design/primitives';
+import { Alert, toast } from '../../../../design/feedback';
+import { Button, Badge, Input } from '../../../../design/primitives';
 import {
   EvidenceRow,
   ROUND_END_REASON,
@@ -60,7 +62,8 @@ import {
   formatWeaponName,
   type EvidenceItem,
 } from '../../../../domain/match';
-import { useRoundReview } from '../../../../data/match';
+import { dataErrorMessage } from '../../../../data/errors';
+import { useRoundReview, useUpdateRoundReview } from '../../../../data/match';
 import type { AnalysisWorkspace } from '../../../../shared/desktop/viewModels';
 import { MatchInspectorPanel } from '../MatchInspectorPanel';
 import { roundSummaries } from '../matchModel';
@@ -306,11 +309,7 @@ export function RoundDetailPanels({
           variant="ghost"
           size="sm"
           data-match-locate={moment.tick}
-          /* 「定位」 writes the playhead and nothing else. It does not write
-             `evidence`: that parameter names an `EvidenceSearchItem.evidence_id`
-             from the evidence index, and a `TimelineEvent.id` is not one — the
-             two id spaces are built by different passes. */
-          onClick={() => onUpdateContext({ tick: moment.tick })}
+          onClick={() => onUpdateContext({ view: 'replay', round: detail.number, tick: moment.tick })}
         >
           <Trans>定位</Trans>
         </Button>
@@ -392,7 +391,7 @@ export function RoundDetailPanels({
               ? null
               : (detail.moments.find((moment) => moment.tick === selectedTick)?.id ?? null)
           }
-          onRowActivate={(_id, moment) => onUpdateContext({ tick: moment.tick })}
+          onRowActivate={(_id, moment) => onUpdateContext({ round: detail.number, tick: moment.tick })}
           className="max-h-96"
           empty={
             <Empty
@@ -564,11 +563,41 @@ export function RoundInspectorBody({
 }: RoundInspectorBodyProps) {
   const { i18n } = useLingui();
   const review = useRoundReview(demoId === '' ? null : demoId, detail.number);
+  const updateReview = useUpdateRoundReview();
   const reason = ROUND_END_REASON[detail.reason];
   const winnerName = detail.winner === 'a' ? teamAName : teamBName;
   const objectiveLabel = <Trans>目标事件</Trans>;
-  const comment = review.data?.comment.trim() ?? '';
+  const serverComment = review.data?.comment ?? '';
+  const comment = serverComment.trim();
   const tags = review.data?.tags ?? [];
+  const reviewError = dataErrorMessage(review.error);
+  const saveError = dataErrorMessage(updateReview.error);
+
+  const seedKey = `${demoId}:${String(detail.number)}:${review.data?.updated_at ?? ''}`;
+  const [seededFrom, setSeededFrom] = useState(seedKey);
+  const [draft, setDraft] = useState(serverComment);
+  if (seededFrom !== seedKey) {
+    setSeededFrom(seedKey);
+    setDraft(serverComment);
+  }
+  const dirty = draft.trim() !== comment;
+
+  const saveRoundNote = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (demoId === '' || updateReview.isPending || !dirty) return;
+    updateReview.mutate(
+      {
+        demoId,
+        round: detail.number,
+        update: { comment: draft.trim(), tag_ids: tags.map((tag) => tag.id) },
+      },
+      {
+        onSuccess: () => {
+          toast.success(t`已保存第 ${detail.number} 回合注释`);
+        },
+      },
+    );
+  };
 
   return (
     <div className="flex min-h-0 flex-col gap-4">
@@ -600,7 +629,8 @@ export function RoundInspectorBody({
                   evidence={toEvidenceItem(moment, objectiveLabel)}
                   tickRate={tickRate}
                   selected={selectedTick !== null && selectedTick === moment.tick}
-                  onLocate={() => onUpdateContext({ tick: moment.tick })}
+                  onSelect={() => onUpdateContext({ round: detail.number, tick: moment.tick })}
+                  onLocate={() => onUpdateContext({ view: 'replay', round: detail.number, tick: moment.tick })}
                 />
               </li>
             ))}
@@ -612,24 +642,63 @@ export function RoundInspectorBody({
         <h3 className="font-heading text-sm tracking-wide">
           <Trans>注释</Trans>
         </h3>
-        {review.isPending ? (
+        {reviewError !== null ? (
+          <Alert
+            variant="danger"
+            action={{ label: <Trans>重试</Trans>, onAction: () => void review.refetch() }}
+          >
+            <Trans>无法读取回合注释：{reviewError}</Trans>
+          </Alert>
+        ) : review.isPending ? (
           <Skeleton className="h-[var(--h-row)]" />
-        ) : comment === '' && tags.length === 0 ? (
-          <p className="text-base leading-normal text-neutral-700">
-            <Trans>这一回合还没有注释。</Trans>
-          </p>
         ) : (
           <>
-            {comment === '' ? null : <p className="max-w-[75ch] whitespace-pre-wrap break-words text-base leading-normal text-neutral-800">{comment}</p>}
-            {tags.length === 0 ? null : (
-              <div className="flex flex-wrap items-center gap-1.5">
-                {tags.map((tag) => (
-                  <Badge key={tag.id} variant="neutral">
-                    {tag.name}
-                  </Badge>
-                ))}
-              </div>
+            {comment === '' && tags.length === 0 ? (
+              <p className="text-base leading-normal text-neutral-700">
+                <Trans>这一回合还没有注释。</Trans>
+              </p>
+            ) : (
+              <>
+                {comment === '' ? null : <p className="max-w-[75ch] whitespace-pre-wrap break-words text-base leading-normal text-neutral-800">{comment}</p>}
+                {tags.length === 0 ? null : (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {tags.map((tag) => (
+                      <Badge key={tag.id} variant="neutral">
+                        {tag.name}
+                      </Badge>
+                    ))}
+                  </div>
+                )}
+              </>
             )}
+            {saveError === null ? null : (
+              <Alert variant="danger" onDismiss={() => updateReview.reset()}>
+                <Trans>保存回合注释失败：{saveError}</Trans>
+              </Alert>
+            )}
+            <form data-round-note-form="" className="flex items-center gap-2" onSubmit={saveRoundNote}>
+              <Input
+                size="sm"
+                ground="bg"
+                value={draft}
+                aria-label={t`回合注释`}
+                placeholder={t`记录这一回合的复盘要点`}
+                disabled={updateReview.isPending}
+                onChange={(event) => setDraft(event.currentTarget.value)}
+              />
+              <Button
+                type="submit"
+                variant="secondary"
+                size="sm"
+                disabled={demoId === '' || updateReview.isPending || !dirty}
+                {...(!dirty && !updateReview.isPending ? { disabledReason: t`输入或修改回合注释后可保存` } : {})}
+              >
+                {updateReview.isPending ? (
+                  <LoaderCircle aria-hidden="true" className="size-3.5 shrink-0 animate-spin" />
+                ) : null}
+                {updateReview.isPending ? <Trans>保存中…</Trans> : <Trans>保存注释</Trans>}
+              </Button>
+            </form>
           </>
         )}
       </section>
@@ -647,6 +716,7 @@ function RoundsInspector({ demoId, context, updateContext, addToVideo, collapsed
   const names = gate.analysis === undefined ? { a: '', b: '' } : teamNames(gate.analysis);
   const teamAName = names.a === '' ? <Trans>队伍 A</Trans> : names.a;
   const teamBName = names.b === '' ? <Trans>队伍 B</Trans> : names.b;
+  const focusedPlayerId = context.player ?? gate.analysis?.players[0]?.id ?? null;
 
   if (detail === null) {
     return (
@@ -663,25 +733,46 @@ function RoundsInspector({ demoId, context, updateContext, addToVideo, collapsed
     );
   }
 
+  const canRecordRound = focusedPlayerId !== null && detail.endTick > detail.startTick;
+  const roundAddToVideo = !canRecordRound && !addToVideo.disabled
+    ? {
+        ...addToVideo,
+        disabled: true,
+        disabledReason: focusedPlayerId === null
+          ? t`这场比赛没有可跟随的选手，无法录制该回合`
+          : t`该回合没有有效的起止时间范围`,
+      }
+    : addToVideo;
+
   return (
     <MatchInspectorPanel
       title={<Trans>选中：第 {detail.number} 回合</Trans>}
       summary={<Trans>第 {detail.number} 回合 · {detail.moments.length} 条证据</Trans>}
-      addToVideo={addToVideo}
+      addToVideo={roundAddToVideo}
       addLabel={<Trans>把这个回合加入作品</Trans>}
-      selection={{ round: detail.number, startTick: detail.startTick, endTick: detail.endTick }}
+      selection={canRecordRound ? {
+        round: detail.number,
+        playerId: focusedPlayerId,
+        startTick: detail.startTick,
+        endTick: detail.endTick,
+        tickRate: gate.tickRate,
+      } : undefined}
       collapsed={collapsed}
       secondaryActions={
         <>
           <Button
             variant="secondary"
             size="sm"
-            onClick={() => updateContext({ view: 'replay', tick: detail.startTick })}
+            onClick={() => updateContext({ view: 'replay', round: detail.number, tick: context.tick ?? detail.startTick })}
           >
             <Trans>2D 回放</Trans>
           </Button>
-          <Button variant="secondary" size="sm" onClick={() => updateContext({ view: 'review' })}>
-            <Trans>添加注释</Trans>
+          <Button
+            variant="secondary"
+            size="sm"
+            onClick={() => updateContext({ view: 'review', round: detail.number, tab: 'annotations' })}
+          >
+            <Trans>全部注释</Trans>
           </Button>
         </>
       }

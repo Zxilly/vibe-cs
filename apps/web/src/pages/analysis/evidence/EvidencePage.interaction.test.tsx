@@ -257,7 +257,7 @@ describe('selecting a row', () => {
     await screen.findByText('没有命中的证据');
     expect(container.querySelector('[data-inspector]')).toBeNull();
     expect(screen.queryByText('还没有选中证据')).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: '清空条件' }));
+    fireEvent.click(container.querySelector('[data-condition-clear-all]') as HTMLElement);
     await screen.findByText('命中 47 条 · 排序：时间倒序');
     expect(container.querySelector('[data-inspector]')).not.toBeNull();
     expect(address()).not.toContain('q=');
@@ -495,6 +495,31 @@ describe('the annotations view', () => {
     fireEvent.click(await screen.findByText('回到证据视图'));
     await waitFor(() => {
       expect(address()).not.toContain('view=annotations');
+    });
+  });
+
+  it('filters annotations by status and deletes after confirmation dialog', async () => {
+    const deleteEvidenceAnnotation = vi.fn().mockResolvedValue(undefined);
+    const { client } = stubClient([annotation({ id: 'ann-1', body: '待删注释' })]);
+    const { container } = mount('/evidence?view=annotations', {
+      ...client,
+      deleteEvidenceAnnotation,
+    });
+    await screen.findByText(/共 1 条注释/u);
+
+    fireEvent.click(within(container.querySelector('[data-annotation-filters]') as HTMLElement).getByRole('radio', { name: '已处理' }));
+    await waitFor(() => {
+      expect(address()).toContain('state=resolved');
+      expect(container.querySelector('[data-annotation="ann-1"]')).not.toBeNull();
+    });
+
+    const card = container.querySelector('[data-annotation="ann-1"]') as HTMLElement;
+    fireEvent.click(within(card).getByRole('button', { name: '删除' }));
+    expect(deleteEvidenceAnnotation).not.toHaveBeenCalled();
+    const dialog = screen.getByRole('dialog');
+    fireEvent.click(within(dialog).getByRole('button', { name: '删除' }));
+    await waitFor(() => {
+      expect(deleteEvidenceAnnotation).toHaveBeenCalledWith('ann-1');
     });
   });
 });

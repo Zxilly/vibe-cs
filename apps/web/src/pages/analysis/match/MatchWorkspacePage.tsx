@@ -12,6 +12,7 @@
 import { t } from '@lingui/core/macro';
 import { Trans } from '@lingui/react/macro';
 import { useLingui } from '@lingui/react';
+import { LoaderCircle } from 'lucide-react';
 import { Fragment, useState } from 'react';
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 
@@ -44,7 +45,16 @@ import {
   type MatchContextPatch,
 } from './workspaceContext';
 
-const CLIP_COLLECTING_VIEWS: ReadonlySet<MatchViewId> = new Set(['highlights', 'replay']);
+const CLIP_COLLECTING_VIEWS: ReadonlySet<MatchViewId> = new Set([
+  'overview',
+  'rounds',
+  'players',
+  'duels',
+  'replay',
+  'highlights',
+  'review',
+  'teams',
+]);
 
 export function MatchWorkspacePage() {
   const { demoId = '' } = useParams<{ demoId: string }>();
@@ -72,7 +82,13 @@ export function MatchWorkspacePage() {
 
   const matchLabel = demo.data?.display_name ?? demoId;
   const toClip = (selection: Parameters<NonNullable<MatchVideoAction['onAdd']>>[0]) =>
-    collectedClip(demoId, matchLabel, selection, analysis.data?.players.find((player) => player.id === selection.playerId)?.name ?? null);
+    collectedClip(
+      demoId,
+      matchLabel,
+      selection,
+      analysis.data?.players.find((player) => player.id === selection.playerId)?.name ?? null,
+      analysis.data?.tick_rate ?? null,
+    );
   /* Every 加入作品 on this page — row, Inspector, batch bar, replay range —
      lands here, so they all behave the same: straight in with 「撤销」, and the
      dialog only when there is nowhere to put the clips yet. */
@@ -174,7 +190,12 @@ export function MatchWorkspacePage() {
               <Button
                 variant="secondary"
                 size="sm"
-                onClick={() => updateContext({ view: 'review' })}
+                aria-current={context.view === 'review' ? 'page' : undefined}
+                disabled={context.view === 'review'}
+                {...(context.view === 'review'
+                  ? { disabledReason: t`当前已在复盘笔记与 AI 点评视图` }
+                  : {})}
+                onClick={() => updateContext({ view: 'review', tab: 'conclusions' })}
               >
                 <Trans>AI 点评</Trans>
               </Button>
@@ -193,7 +214,10 @@ export function MatchWorkspacePage() {
                 {...(createDisabledReason === undefined ? {} : { disabledReason: createDisabledReason })}
                 onClick={createProject}
               >
-                <Trans>用这场比赛新建作品</Trans>
+                {demoProject.pending ? (
+                  <LoaderCircle aria-hidden="true" className="size-3.5 shrink-0 animate-spin" />
+                ) : null}
+                {demoProject.pending ? <Trans>正在新建作品…</Trans> : <Trans>用这场比赛新建作品</Trans>}
               </Button>
             </>
           }
@@ -245,6 +269,7 @@ export function MatchWorkspacePage() {
               title={i18n._(MATCH_VIEW[context.view].label)}
               demoId={demoId}
               error={failure}
+              retrying={analysis.isFetching}
               onRetry={() => {
                 void analysis.refetch().then((result) => {
                   if (result.isError) {
@@ -277,6 +302,7 @@ function collectedClip(
   matchLabel: string,
   selection: Parameters<NonNullable<MatchVideoAction['onAdd']>>[0],
   playerName: string | null,
+  fallbackTickRate: number | null,
 ): ProjectCollectedClip {
   const kind = selection.highlightId !== undefined
     ? 'highlight'
@@ -300,7 +326,8 @@ function collectedClip(
           : kind === 'player'
             ? (playerName === null ? `选手 ${String(selection.playerId)}` : `${playerName} · POV`)
             : '比赛片段');
-  const range = collectedClipRange({ startTick: selection.startTick ?? null, endTick: selection.endTick ?? null, tickRate: selection.tickRate ?? null });
+  const tickRate = selection.tickRate ?? fallbackTickRate;
+  const range = collectedClipRange({ startTick: selection.startTick ?? null, endTick: selection.endTick ?? null, tickRate });
   const durationSeconds = range === null ? null : range.recordingEnd - range.recordingStart;
   return {
     id: `${demoId}:${kind}:${identity}`,
@@ -311,7 +338,7 @@ function collectedClip(
     round: selection.round ?? null,
     playerId: selection.playerId ?? null,
     playerName,
-    tickRate: selection.tickRate ?? null,
+    tickRate,
     highlightId: selection.highlightId ?? null,
     evidenceId: selection.evidenceId ?? null,
     startTick: selection.startTick ?? null,

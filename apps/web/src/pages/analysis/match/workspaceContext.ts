@@ -35,7 +35,7 @@
 import { pickQueryValue } from '../../shared/navigation/routeQuery';
 import { MATCH_VIEW_IDS, type MatchViewId } from './viewContract';
 
-/** The query-string names, spelled once. §7 fixes all five. */
+/** The query-string names, spelled once. §7 fixes the workspace parameters. */
 export const MATCH_PARAM = {
   view: 'view',
   round: 'round',
@@ -43,7 +43,11 @@ export const MATCH_PARAM = {
   tick: 'tick',
   evidence: 'evidence',
   highlight: 'highlight',
+  tab: 'tab',
 } as const;
+
+export const REVIEW_TABS = ['conclusions', 'annotations'] as const;
+export type ReviewTab = (typeof REVIEW_TABS)[number];
 
 /** §7's default face of the workspace. */
 export const DEFAULT_MATCH_VIEW: MatchViewId = 'overview';
@@ -66,6 +70,8 @@ export interface MatchWorkspaceContext {
   readonly evidence: string | null;
   /** Stable highlight identity; scrubbing its replay does not change selection. */
   readonly highlight: string | null;
+  /** Sub-tab inside the Review view (`conclusions` | `annotations`), when explicitly set. */
+  readonly tab?: ReviewTab | null | undefined;
 }
 
 /**
@@ -80,11 +86,13 @@ export interface MatchContextPatch {
   readonly tick?: number | null | undefined;
   readonly evidence?: string | null | undefined;
   readonly highlight?: string | null | undefined;
+  readonly tab?: ReviewTab | null | undefined;
 }
 
 /* ── reading ─────────────────────────────────────────────────────────────── */
 
 export function readWorkspaceContext(params: URLSearchParams): MatchWorkspaceContext {
+  const tab = readReviewTab(params.get(MATCH_PARAM.tab));
   return {
     view: pickQueryValue(params.get(MATCH_PARAM.view), MATCH_VIEW_IDS, DEFAULT_MATCH_VIEW),
     round: readPositiveInteger(params.get(MATCH_PARAM.round)),
@@ -92,7 +100,14 @@ export function readWorkspaceContext(params: URLSearchParams): MatchWorkspaceCon
     tick: readTick(params.get(MATCH_PARAM.tick)),
     evidence: readIdentifier(params.get(MATCH_PARAM.evidence)),
     highlight: readIdentifier(params.get(MATCH_PARAM.highlight)),
+    ...(tab === null ? {} : { tab }),
   };
+}
+
+function readReviewTab(raw: string | null): ReviewTab | null {
+  if (raw === null) return null;
+  const trimmed = raw.trim();
+  return REVIEW_TABS.find((candidate): candidate is ReviewTab => candidate === trimmed) ?? null;
 }
 
 /** Rounds are 1-based; `?round=0` is as unreadable as `?round=x`. */
@@ -142,6 +157,9 @@ export function writeWorkspaceContext(context: MatchWorkspaceContext): URLSearch
   if (context.tick !== null) params.set(MATCH_PARAM.tick, String(context.tick));
   if (context.evidence !== null) params.set(MATCH_PARAM.evidence, context.evidence);
   if (context.highlight !== null) params.set(MATCH_PARAM.highlight, context.highlight);
+  if (context.tab !== undefined && context.tab !== null && context.view === 'review') {
+    params.set(MATCH_PARAM.tab, context.tab);
+  }
   return params;
 }
 
@@ -158,9 +176,13 @@ export function patchWorkspaceContext(
   patch: MatchContextPatch,
 ): MatchWorkspaceContext {
   const roundChanged = patch.round !== undefined && patch.round !== context.round;
+  const nextView = patch.view ?? context.view;
+  const nextTab = patch.tab === undefined
+    ? (nextView === 'review' ? (context.tab ?? null) : null)
+    : patch.tab;
 
   return {
-    view: patch.view ?? context.view,
+    view: nextView,
     round: patch.round === undefined ? context.round : patch.round,
     player: patch.player === undefined ? context.player : patch.player,
     tick: patch.tick === undefined ? (roundChanged ? null : context.tick) : patch.tick,
@@ -169,6 +191,7 @@ export function patchWorkspaceContext(
     highlight: patch.highlight === undefined
       ? (roundChanged || (patch.player !== undefined && patch.player !== context.player) ? null : context.highlight)
       : patch.highlight,
+    ...(nextTab === null ? {} : { tab: nextTab }),
   };
 }
 

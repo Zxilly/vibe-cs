@@ -77,10 +77,11 @@ describe('utility and round economy', () => {
     expect(detail?.closest('details')?.open).toBe(true);
   });
 
-  it('clears player focus when choosing a round and preserves purchase details', async () => {
+  it('preserves player focus when choosing a round and preserves purchase details', async () => {
     open('&player=kael');
     fireEvent.click(await screen.findByRole('button', { name: '第 2 回合装备' }));
-    await waitFor(() => expect(address()).not.toContain('player='));
+    await waitFor(() => expect(address()).toContain('round=2'));
+    expect(address()).toContain('player=kael');
     fireEvent.click(screen.getByText('购买明细'));
     expect(document.querySelector('[data-economy-detail="2"]')?.textContent).toContain('购买条数');
   });

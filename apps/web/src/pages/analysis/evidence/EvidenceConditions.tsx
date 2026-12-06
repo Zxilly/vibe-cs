@@ -11,6 +11,7 @@ import {
   EVIDENCE_FAMILIES,
   RECENT_WINDOW_DAYS,
   activeConditions,
+  clearedConditions,
   withoutCondition,
   type EvidenceCondition,
   type EvidenceFamily,
@@ -303,24 +304,29 @@ export function EvidenceConditions({
         )}
 
         {state.from === '' ? (
-          <Badge
-            asChild
-            variant="outline"
+          <Button
+            variant="secondary"
+            size="sm"
             data-condition-add="from"
-            className="min-h-7 gap-1 bg-bg text-neutral-700 transition-colors hover:bg-neutral-100 disabled:cursor-not-allowed disabled:opacity-45"
-            {...(dateDisabledReason === undefined
-              ? {}
-              : {
-                  disabled: true,
-                  title: dateDisabledReason,
-                })}
+            disabled={dateDisabledReason !== undefined}
+            {...(dateDisabledReason === undefined ? {} : { disabledReason: dateDisabledReason })}
             onClick={() => commit({ ...state, from: recentFrom })}
           >
-            <button type="button">
-              <Plus size={12} strokeWidth={1.5} aria-hidden="true" /><Trans>近 {RECENT_WINDOW_DAYS} 天</Trans>
-            </button>
-          </Badge>
+            <Plus size={12} strokeWidth={1.5} aria-hidden="true" />
+            <Trans>近 {RECENT_WINDOW_DAYS} 天</Trans>
+          </Button>
         ) : null}
+
+        {conditions.length === 0 ? null : (
+          <Button
+            variant="ghost"
+            size="sm"
+            data-condition-clear-all=""
+            onClick={() => onChange(clearedConditions(state))}
+          >
+            <Trans>清空条件</Trans>
+          </Button>
+        )}
 
         <div className="flex-1" aria-hidden="true" />
 

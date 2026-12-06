@@ -7,7 +7,7 @@
  * refuses, out loud, when the address carries no tick to hang the note on.
  */
 
-import { fireEvent, screen } from '@testing-library/react';
+import { fireEvent, screen, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type * as MatchData from '../../../../data/match';
@@ -92,7 +92,8 @@ describe('生成 AI 点评', () => {
     vi.mocked(useGenerateMatchReview).mockReturnValue(mutationResult({ mutate: generate, reset, error: new Error('model unavailable') }) as never);
     renderView(<ReviewView.Body {...viewProps({ context: { player: 'kael' } })} />);
     fireEvent.click(screen.getByRole('button', { name: '重试' }));
-    expect(generate).toHaveBeenCalledWith({
+    expect(generate).toHaveBeenCalledTimes(1);
+    expect(generate.mock.calls[0]?.[0]).toEqual({
       demoId: DEMO_ID,
       request: { scope: 'match', player_id: 'kael', highlight_ids: [], tone: 'analytical' },
     });
@@ -104,13 +105,14 @@ describe('生成 AI 点评', () => {
 
     fireEvent.click(screen.getByRole('button', { name: '生成 AI 点评' }));
 
-    expect(generate).toHaveBeenCalledWith({
+    expect(generate).toHaveBeenCalledTimes(1);
+    expect(generate.mock.calls[0]?.[0]).toEqual({
       demoId: DEMO_ID,
       request: { scope: 'match', player_id: 'kael', highlight_ids: [], tone: 'analytical' },
     });
   });
 
-  it('takes a citation back to the round, the tick and the evidence', () => {
+  it('takes a citation back to the target view with round and tick', () => {
     const updateContext = vi.fn<(patch: MatchContextPatch) => void>();
     vi.mocked(useGenerateMatchReview).mockReturnValue(
       mutationResult({ mutate: generate, data: REVIEW_RESULT }) as never,
@@ -120,9 +122,10 @@ describe('生成 AI 点评', () => {
     fireEvent.click(screen.getByRole('button', { name: /1v3 残局/u }));
 
     expect(updateContext).toHaveBeenCalledWith({
+      view: 'highlights',
+      highlight: 'h-21-clutch',
       round: 21,
       tick: 148_920,
-      evidence: 'h-21-clutch',
     });
   });
 });
@@ -135,7 +138,7 @@ describe('the annotation composer', () => {
     const submit = screen.getByRole('button', { name: '添加注释' });
     expect(submit).toHaveProperty('disabled', true);
     expect(screen.getByLabelText('注释内容')).toHaveProperty('disabled', true);
-    expect(document.body.textContent).toContain('先选择一个事件，再添加注释');
+    expect(document.body.textContent).toContain('先在 2D 回放右侧事件列表中点选一个事件');
   });
 
   it('writes the note against the evidence in the address', () => {
@@ -180,7 +183,8 @@ describe('the annotation list', () => {
 
     fireEvent.click(screen.getByRole('button', { name: '标记已处理' }));
 
-    expect(update).toHaveBeenCalledWith({
+    expect(update).toHaveBeenCalledTimes(1);
+    expect(update.mock.calls[0]?.[0]).toEqual({
       id: 'a-1',
       body: 'R21 的穿墙点可做教学',
       tags: [],
@@ -196,11 +200,48 @@ describe('the annotation list', () => {
     expect(update.mock.calls[0]?.[0]).toMatchObject({ id: 'a-2', reviewState: 'open' });
   });
 
-  it('deletes one', () => {
+  it('deletes one after confirming in the destructive dialog', () => {
     renderView(<ReviewView.Body {...viewProps()} />);
     openAnnotations();
 
     fireEvent.click(screen.getAllByRole('button', { name: '删除' })[0] as HTMLElement);
-    expect(remove).toHaveBeenCalledWith('a-1');
+    expect(remove).not.toHaveBeenCalled();
+    const dialog = screen.getByRole('dialog');
+    fireEvent.click(within(dialog).getByRole('button', { name: '删除' }));
+    expect(remove).toHaveBeenCalledTimes(1);
+    expect(remove.mock.calls[0]?.[0]).toBe('a-1');
+  });
+
+  it('edits an annotation inline and jumps to replay on 定位', () => {
+    const updateContext = vi.fn<(patch: MatchContextPatch) => void>();
+    renderView(<ReviewView.Body {...viewProps({ context: { tab: 'annotations' }, updateContext })} />);
+    expect(document.querySelector('[data-review-annotations]')).not.toBeNull();
+
+    fireEvent.click(screen.getAllByRole('button', { name: '定位' })[0] as HTMLElement);
+    expect(updateContext).toHaveBeenCalledWith({
+      view: 'replay',
+      round: 21,
+      tick: 149_128,
+      evidence: 'e-kill-sable',
+    });
+
+    fireEvent.click(screen.getAllByRole('button', { name: '编辑' })[0] as HTMLElement);
+    fireEvent.change(screen.getByLabelText('编辑注释内容'), { target: { value: '修订后的注释' } });
+    fireEvent.change(screen.getByLabelText('注释标签'), { target: { value: '教学, 穿墙' } });
+    fireEvent.click(screen.getByRole('button', { name: '保存' }));
+    expect(update.mock.calls[0]?.[0]).toEqual({
+      id: 'a-1',
+      body: '修订后的注释',
+      tags: ['教学', '穿墙'],
+      reviewState: 'open',
+    });
+  });
+
+  it('switches to 结论 when triggering 生成 AI 点评 from 我的注释', () => {
+    renderView(<ReviewView.Body {...viewProps({ context: { tab: 'annotations' } })} />);
+    expect(document.querySelector('[data-review-annotations]')).not.toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '生成 AI 点评' }));
+    expect(document.querySelector('[data-review-insights]')).not.toBeNull();
+    expect(generate).toHaveBeenCalledTimes(1);
   });
 });

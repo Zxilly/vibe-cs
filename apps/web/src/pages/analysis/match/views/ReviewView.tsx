@@ -3,6 +3,7 @@
 
 import { t } from '@lingui/core/macro';
 import { Trans } from '@lingui/react/macro';
+import { LoaderCircle } from 'lucide-react';
 import { useMemo, useState, type FormEvent, type ReactNode } from 'react';
 
 import { dataErrorMessage, toDataError } from '../../../../data/errors';
@@ -16,13 +17,15 @@ import {
   useUpdateMatchAnnotation,
 } from '../../../../data/match';
 import { Empty, Skeleton } from '../../../../design/data';
-import { Alert } from '../../../../design/feedback';
+import { Alert, Dialog, toast } from '../../../../design/feedback';
 import { Button, Seg, Badge, Input } from '../../../../design/primitives';
 import type { EvidenceAnnotation } from '../../../../shared/desktop/dto';
 import { RouteLink } from '../../../shared/navigation/RouteLink';
 import { MatchInspectorPanel } from '../MatchInspectorPanel';
 import { NotAnalysedState } from './viewChrome';
+import { highlightSelection, matchHighlights } from './highlightModel';
 import type { MatchViewModule, MatchViewProps } from '../viewContract';
+import type { ReviewTab } from '../workspaceContext';
 import {
   annotationTally,
   capabilityGaps,
@@ -34,16 +37,6 @@ import {
   type EvidenceCitation,
 } from './reviewModel';
 
-type ReviewTab = 'conclusions' | 'annotations';
-
-/**
- * The tab is local state and not a URL parameter.
- *
- * §4.4 fixes the address at five parameters and `workspaceContext.ts` is not
- * this phase's file to widen. The consequence is honest and small: a link to
- * 「Review」 opens on 结论, which is the face the artboard draws, and the
- * annotation list is one keystroke away.
- */
 const DEFAULT_TAB: ReviewTab = 'conclusions';
 
 /* ── the body ────────────────────────────────────────────────────────────── */
@@ -54,17 +47,36 @@ function ReviewBody({ demoId, context, updateContext }: MatchViewProps) {
   const annotations = useMatchAnnotations(id);
   const review = useGenerateMatchReview();
 
-  const [tab, setTab] = useState<ReviewTab>(DEFAULT_TAB);
+  const [tab, setTabState] = useState<ReviewTab>(context.tab ?? DEFAULT_TAB);
+  const [seededTab, setSeededTab] = useState(context.tab);
+  if (seededTab !== context.tab) {
+    setSeededTab(context.tab);
+    if (context.tab !== undefined && context.tab !== null) setTabState(context.tab);
+  }
+  const setTab = (next: ReviewTab) => {
+    setTabState(next);
+    updateContext({ tab: next }, { replace: true });
+  };
 
   const rows = annotations.data?.items ?? [];
   const tally = annotationTally(rows);
   const annotationsError = toDataError(annotations.error, t`请重试`)?.message ?? null;
   const generateReview = () => {
     if (id === null) return;
-    review.mutate({
-      demoId: id,
-      request: { scope: 'match', player_id: context.player, highlight_ids: [], tone: 'analytical' },
-    });
+    if (tab !== 'conclusions') setTab('conclusions');
+    review.mutate(
+      {
+        demoId: id,
+        request: { scope: 'match', player_id: context.player, highlight_ids: [], tone: 'analytical' },
+      },
+      {
+        onError: (error) => {
+          toast.error(t`生成 AI 点评失败`, {
+            description: dataErrorMessage(error) ?? t`服务没有给出原因`,
+          });
+        },
+      },
+    );
   };
 
   if (analysisIsMissing(analysis.error)) {
@@ -103,9 +115,16 @@ function ReviewBody({ demoId, context, updateContext }: MatchViewProps) {
           disabled={id === null || analysis.data === undefined || review.isPending}
           {...(id === null
             ? { disabledReason: t`还没有打开一场比赛` }
-            : analysis.data === undefined ? { disabledReason: t`等待比赛分析加载完成` } : {})}
+            : analysis.data === undefined
+              ? { disabledReason: t`等待比赛分析加载完成` }
+              : review.isPending
+                ? { disabledReason: t`正在生成 AI 点评` }
+                : {})}
           onClick={generateReview}
         >
+          {review.isPending ? (
+            <LoaderCircle aria-hidden="true" className="size-3.5 shrink-0 animate-spin" />
+          ) : null}
           {review.isPending ? <Trans>正在生成…</Trans> : <Trans>生成 AI 点评</Trans>}
         </Button>
       </header>
@@ -208,6 +227,7 @@ function ReviewBody({ demoId, context, updateContext }: MatchViewProps) {
           loading={annotations.isPending}
           error={annotationsError}
           onRetry={() => void annotations.refetch()}
+          onLocate={(row) => updateContext({ view: 'replay', round: row.round, tick: row.tick, evidence: row.evidence_id })}
         />
       )}
     </Frame>
@@ -258,7 +278,7 @@ function InsightCards({
               variant="ghost"
               size="sm"
               onClick={() =>
-                updateContext({ player: opening.leaderId, round: opening.round, tick: opening.tick })
+                updateContext({ view: 'replay', player: opening.leaderId, round: opening.round, tick: opening.tick })
               }
             >
               <Trans>定位到第 {opening.round} 回合的首杀</Trans>
@@ -476,7 +496,9 @@ function CitationLink({
       size="sm"
       data-citation={citation.kind}
       onClick={() =>
-        updateContext({ round: citation.round, tick: citation.tick, evidence: citation.id })
+        citation.kind === 'highlight'
+          ? updateContext({ view: 'highlights', highlight: citation.id, round: citation.round, tick: citation.tick })
+          : updateContext({ view: 'replay', round: citation.round, tick: citation.tick, evidence: citation.id })
       }
     >
       {label}
@@ -558,6 +580,7 @@ function AnnotationsPanel({
   loading,
   error,
   onRetry,
+  onLocate,
 }: {
   readonly demoId: string;
   readonly context: MatchViewProps['context'];
@@ -565,11 +588,17 @@ function AnnotationsPanel({
   readonly loading: boolean;
   readonly error: string | null;
   readonly onRetry: () => void;
+  readonly onLocate: (row: EvidenceAnnotation) => void;
 }) {
   const create = useCreateMatchAnnotation();
   const update = useUpdateMatchAnnotation();
   const remove = useDeleteMatchAnnotation();
   const [draft, setDraft] = useState('');
+  const [mutatingId, setMutatingId] = useState<string | null>(null);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editBody, setEditBody] = useState('');
+  const [editTags, setEditTags] = useState('');
+  const [deletingRow, setDeletingRow] = useState<EvidenceAnnotation | null>(null);
 
   /* Every field `CreateEvidenceAnnotation` demands, straight out of §4.4's
      address. Missing any one of them is what disables the composer. */
@@ -590,8 +619,79 @@ function AnnotationsPanel({
         body: draft.trim(),
         tags: [],
       },
-      { onSuccess: () => setDraft('') },
+      {
+        onSuccess: () => {
+          setDraft('');
+          toast.success(t`已添加注释`);
+        },
+      },
     );
+  };
+
+  const startEdit = (row: EvidenceAnnotation) => {
+    setEditingId(row.id);
+    setEditBody(row.body);
+    setEditTags(row.tags.join(', '));
+  };
+
+  const submitEdit = (event: FormEvent<HTMLFormElement>, row: EvidenceAnnotation) => {
+    event.preventDefault();
+    const trimmed = editBody.trim();
+    if (trimmed === '' || update.isPending) return;
+    const nextTags = editTags
+      .split(/[,，]/u)
+      .map((entry) => entry.trim())
+      .filter((entry) => entry !== '');
+    setMutatingId(row.id);
+    update.mutate(
+      {
+        id: row.id,
+        body: trimmed,
+        tags: nextTags,
+        reviewState: row.review_state,
+      },
+      {
+        onSuccess: () => {
+          setEditingId(null);
+          toast.success(t`已更新注释`);
+        },
+        onSettled: () => setMutatingId(null),
+      },
+    );
+  };
+
+  const toggleState = (row: EvidenceAnnotation) => {
+    setMutatingId(row.id);
+    update.mutate(
+      {
+        id: row.id,
+        body: row.body,
+        tags: row.tags,
+        reviewState: row.review_state === 'open' ? 'resolved' : 'open',
+      },
+      {
+        onSuccess: () => {
+          toast.success(row.review_state === 'open' ? t`已标记为已处理` : t`已重新打开注释`);
+        },
+        onSettled: () => setMutatingId(null),
+      },
+    );
+  };
+
+  const confirmDelete = () => {
+    if (deletingRow === null || remove.isPending) return;
+    const target = deletingRow;
+    setMutatingId(target.id);
+    remove.mutate(target.id, {
+      onSuccess: () => {
+        setDeletingRow(null);
+        toast.success(t`已删除注释`);
+      },
+      onError: () => {
+        setDeletingRow(null);
+      },
+      onSettled: () => setMutatingId(null),
+    });
   };
 
   const writeError =
@@ -607,7 +707,7 @@ function AnnotationsPanel({
             value={draft}
             aria-label={t`注释内容`}
             placeholder={t`例如：R21 的穿墙点可做教学`}
-            disabled={anchor === null}
+            disabled={anchor === null || create.isPending}
             onChange={(event) => setDraft(event.currentTarget.value)}
           />
           <Button
@@ -616,15 +716,20 @@ function AnnotationsPanel({
             size="sm"
             disabled={anchor === null || draft.trim() === '' || create.isPending}
             {...(anchor === null
-              ? { disabledReason: t`先在回放或回合中选择一个事件` }
-              : {})}
+              ? { disabledReason: t`先在 2D 回放事件列表中选择一个事件` }
+              : draft.trim() === ''
+                ? { disabledReason: t`请输入注释内容` }
+                : {})}
           >
-            <Trans>添加注释</Trans>
+            {create.isPending ? (
+              <LoaderCircle aria-hidden="true" className="size-3.5 shrink-0 animate-spin" />
+            ) : null}
+            {create.isPending ? <Trans>添加中…</Trans> : <Trans>添加注释</Trans>}
           </Button>
         </div>
         {anchor === null ? (
           <p className="text-base leading-normal text-neutral-600">
-            <Trans>先选择一个事件，再添加注释。</Trans>
+            <Trans>先在 2D 回放右侧事件列表中点选一个事件，再在这里添加证据注释。</Trans>
           </p>
         ) : (
           <p className="text-base leading-normal text-neutral-600">
@@ -639,13 +744,10 @@ function AnnotationsPanel({
         <div className="flex-none p-3.5">
           <Alert
             variant="danger"
-            action={{
-              label: <Trans>知道了</Trans>,
-              onAction: () => {
-                create.reset();
-                update.reset();
-                remove.reset();
-              },
+            onDismiss={() => {
+              create.reset();
+              update.reset();
+              remove.reset();
             }}
           >
             <Trans>注释没有写成功：{writeError}</Trans>
@@ -677,50 +779,134 @@ function AnnotationsPanel({
         />
       ) : (
         <ul className="min-h-0 flex-1 list-none overflow-y-auto overscroll-y-contain p-3.5">
-          {rows.map((row) => (
-            <li key={row.id} className="mb-2 border border-divider px-3.5 py-3">
-              <div className="flex items-start gap-2.5">
-                <p className="min-w-0 max-w-[75ch] flex-1 whitespace-pre-wrap break-words text-base leading-normal">{row.body}</p>
-                <StateTag state={row.review_state} />
-              </div>
-              <p className="mt-1 font-mono text-xs text-neutral-600">
-                <Trans>
-                  第 {row.round} 回合
-                </Trans>
-              </p>
-              <div className="mt-2 flex items-center gap-2">
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  disabled={update.isPending}
-                  onClick={() =>
-                    update.mutate({
-                      id: row.id,
-                      body: row.body,
-                      tags: row.tags,
-                      reviewState: row.review_state === 'open' ? 'resolved' : 'open',
-                    })
-                  }
-                >
-                  {row.review_state === 'open' ? (
-                    <Trans>标记已处理</Trans>
-                  ) : (
-                    <Trans>重新打开</Trans>
-                  )}
-                </Button>
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  disabled={remove.isPending}
-                  onClick={() => remove.mutate(row.id)}
-                >
-                  <Trans>删除</Trans>
-                </Button>
-              </div>
-            </li>
-          ))}
+          {rows.map((row) => {
+            const isRowBusy = mutatingId === row.id && (update.isPending || remove.isPending);
+            const isEditing = editingId === row.id;
+            return (
+              <li key={row.id} className="mb-2 border border-divider px-3.5 py-3">
+                {isEditing ? (
+                  <form data-annotation-edit-form={row.id} className="flex flex-col gap-2" onSubmit={(event) => submitEdit(event, row)}>
+                    <Input
+                      size="sm"
+                      ground="bg"
+                      value={editBody}
+                      aria-label={t`编辑注释内容`}
+                      disabled={isRowBusy}
+                      onChange={(event) => setEditBody(event.currentTarget.value)}
+                    />
+                    <Input
+                      size="sm"
+                      ground="bg"
+                      value={editTags}
+                      aria-label={t`注释标签`}
+                      placeholder={t`标签（多个用逗号分隔）`}
+                      disabled={isRowBusy}
+                      onChange={(event) => setEditTags(event.currentTarget.value)}
+                    />
+                    <div className="flex items-center gap-2">
+                      <Button
+                        type="submit"
+                        variant="primary"
+                        size="sm"
+                        disabled={editBody.trim() === '' || isRowBusy}
+                      >
+                        {isRowBusy ? <LoaderCircle aria-hidden="true" className="size-3.5 shrink-0 animate-spin" /> : null}
+                        <Trans>保存</Trans>
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        disabled={isRowBusy}
+                        onClick={() => setEditingId(null)}
+                      >
+                        <Trans>取消</Trans>
+                      </Button>
+                    </div>
+                  </form>
+                ) : (
+                  <>
+                    <div className="flex items-start gap-2.5">
+                      <p className="min-w-0 max-w-[75ch] flex-1 whitespace-pre-wrap break-words text-base leading-normal">{row.body}</p>
+                      <StateTag state={row.review_state} />
+                    </div>
+                    <p className="mt-1 font-mono text-xs text-neutral-600">
+                      <Trans>
+                        第 {row.round} 回合
+                      </Trans>
+                    </p>
+                    {row.tags.length === 0 ? null : (
+                      <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                        {row.tags.map((tag) => (
+                          <Badge key={tag} variant="neutral">
+                            {tag}
+                          </Badge>
+                        ))}
+                      </div>
+                    )}
+                    <div className="mt-2 flex flex-wrap items-center gap-2">
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        disabled={isRowBusy || update.isPending}
+                        onClick={() => toggleState(row)}
+                      >
+                        {isRowBusy && update.isPending ? (
+                          <LoaderCircle aria-hidden="true" className="size-3.5 shrink-0 animate-spin" />
+                        ) : null}
+                        {row.review_state === 'open' ? (
+                          <Trans>标记已处理</Trans>
+                        ) : (
+                          <Trans>重新打开</Trans>
+                        )}
+                      </Button>
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => onLocate(row)}
+                      >
+                        <Trans>定位</Trans>
+                      </Button>
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        disabled={isRowBusy}
+                        onClick={() => startEdit(row)}
+                      >
+                        <Trans>编辑</Trans>
+                      </Button>
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        disabled={isRowBusy || remove.isPending}
+                        onClick={() => setDeletingRow(row)}
+                      >
+                        <Trans>删除</Trans>
+                      </Button>
+                    </div>
+                  </>
+                )}
+              </li>
+            );
+          })}
         </ul>
       )}
+
+      <Dialog
+        open={deletingRow !== null}
+        tone="destructive"
+        title={<Trans>删除这条注释？</Trans>}
+        confirmLabel={<Trans>删除</Trans>}
+        busy={remove.isPending}
+        onConfirm={confirmDelete}
+        onClose={() => setDeletingRow(null)}
+      >
+        <p className="text-base leading-normal text-neutral-700">
+          {deletingRow === null ? null : (
+            <Trans>删除后无法撤销：{deletingRow.body}</Trans>
+          )}
+        </p>
+      </Dialog>
     </div>
   );
 }
@@ -747,6 +933,17 @@ function ReviewInspector({
     && context.player === null
     && context.tick === null;
 
+  const selectedHighlight = context.highlight === null
+    ? null
+    : matchHighlights(analysis.data).find((entry) => entry.id === context.highlight) ?? null;
+  const reviewAddToVideo = selectedHighlight === null && !addToVideo.disabled
+    ? {
+        ...addToVideo,
+        disabled: true,
+        disabledReason: t`复盘视图没有可录制的片段范围，请到高光或 2D 回放中选段后再加入作品`,
+      }
+    : addToVideo;
+
   return (
     <MatchInspectorPanel
       title={showDefaultInsight ? <Trans>自动洞察</Trans> : <Trans>结论与注释</Trans>}
@@ -757,12 +954,8 @@ function ReviewInspector({
             : annotations.data === undefined ? <Trans>正在读取注释</Trans>
               : <Trans>注释 {tally.total} 条</Trans>
       }
-      addToVideo={addToVideo}
-      selection={{
-        ...(context.round === null ? {} : { round: context.round }),
-        ...(context.player === null ? {} : { playerId: context.player }),
-        ...(context.tick === null ? {} : { startTick: context.tick }),
-      }}
+      addToVideo={reviewAddToVideo}
+      selection={selectedHighlight === null ? undefined : highlightSelection(selectedHighlight)}
       collapsed={collapsed}
     >
       <div className="flex flex-col gap-3 text-sm">
@@ -782,6 +975,7 @@ function ReviewInspector({
               size="sm"
               onClick={() =>
                 updateContext({
+                  view: 'replay',
                   player: opening.leaderId,
                   round: opening.round,
                   tick: opening.tick,
@@ -794,7 +988,7 @@ function ReviewInspector({
         ) : (
           <p className="text-base leading-normal text-neutral-700">
             {context.evidence === null ? (
-              <Trans>在回放或回合视图中选择事件，再到「我的注释」添加注释。</Trans>
+              <Trans>在 2D 回放右侧事件列表中选择事件，再到「我的注释」添加注释。</Trans>
             ) : (
               <Trans>已选中事件，可在「我的注释」中添加注释。</Trans>
             )}
@@ -849,6 +1043,7 @@ function Heading({ children, level = 2 }: { readonly children: ReactNode; readon
 
 export const ReviewView: MatchViewModule = {
   id: 'review',
+  inspectorMode: 'persistent',
   Body: ReviewBody,
   Inspector: ReviewInspector,
 };

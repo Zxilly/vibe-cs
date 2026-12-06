@@ -35,21 +35,15 @@ function at(url: string): string {
 describe('the page frame', () => {
   const html = at('/players/kael');
 
-  it('is a Page with a Toolbar', () => {
+  it('is a Page with a Toolbar and loading skeleton while profile is pending', () => {
     expect(html).toContain('data-page=');
     expect(html).toContain('data-page-toolbar');
-    expect(html).toContain('选手档案');
+    expect(html).toContain('skeleton-shimmer');
   });
 
-  it('shows the id it was given, which is all the route knows yet', () => {
-    expect(html).toContain('kael');
-  });
-
-  // The title bar's crumb says where you *are*; this is the way back, and the
-  // two are not the same affordance.
-  it('leaves parent navigation to the shell breadcrumb', () => {
-    expect(html).not.toContain('‹ 选手目录');
-    expect(html).not.toContain('href="/players"');
+  it('provides a back link to the player directory', () => {
+    expect(html).toContain('href="/players"');
+    expect(html).toContain('选手目录');
   });
 
   it('lays out the trend column and the map column', () => {

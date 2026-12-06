@@ -17,11 +17,12 @@
 
 import { t } from '@lingui/core/macro';
 import { Trans } from '@lingui/react/macro';
-import type { ReactNode } from 'react';
+import { LoaderCircle } from 'lucide-react';
+import { useState, type ReactNode } from 'react';
 
 import { Empty } from '../../../design/data';
 import { Inspector } from '../../../design/layout';
-import { Badge, Button } from '../../../design/primitives';
+import { Badge, Button, Input } from '../../../design/primitives';
 import type { EvidenceAnnotation } from '../../../shared/desktop/dto';
 
 export interface EvidenceAnnotationDetailProps {
@@ -31,6 +32,9 @@ export interface EvidenceAnnotationDetailProps {
   /** 「标记已处理」 on an open note, 「重新打开」 on a resolved one. */
   readonly onToggleReviewState: (annotation: EvidenceAnnotation) => void;
   readonly togglePending?: boolean | undefined;
+  readonly onEdit?: ((annotation: EvidenceAnnotation, body: string, tags: readonly string[]) => Promise<unknown>) | undefined;
+  readonly onDelete?: ((annotation: EvidenceAnnotation) => void) | undefined;
+  readonly deletePending?: boolean | undefined;
 }
 
 function Field({ label, children }: { readonly label: ReactNode; readonly children: ReactNode }) {
@@ -47,7 +51,19 @@ export function EvidenceAnnotationDetail({
   onOpenWorkspace,
   onToggleReviewState,
   togglePending = false,
+  onEdit,
+  onDelete,
+  deletePending = false,
 }: EvidenceAnnotationDetailProps) {
+  const [editing, setEditing] = useState(false);
+  const [editBody, setEditBody] = useState('');
+  const [editTags, setEditTags] = useState('');
+  const [lastId, setLastId] = useState<string | null>(annotation?.id ?? null);
+  if (lastId !== (annotation?.id ?? null)) {
+    setLastId(annotation?.id ?? null);
+    setEditing(false);
+  }
+
   if (annotation === null) {
     return (
       <Inspector title={<Trans>注释详情</Trans>} label={t`注释详情`}>
@@ -84,8 +100,39 @@ export function EvidenceAnnotationDetail({
             disabled={togglePending}
             onClick={() => onToggleReviewState(annotation)}
           >
+            {togglePending ? <LoaderCircle aria-hidden="true" className="size-3.5 shrink-0 animate-spin" /> : null}
             {resolved ? <Trans>重新打开</Trans> : <Trans>标记已处理</Trans>}
           </Button>
+          {onEdit !== undefined || onDelete !== undefined ? (
+            <div className="flex gap-2">
+              {onEdit === undefined ? null : (
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  grow
+                  disabled={togglePending || editing}
+                  onClick={() => {
+                    setEditing(true);
+                    setEditBody(annotation.body);
+                    setEditTags(annotation.tags.join(', '));
+                  }}
+                >
+                  <Trans>编辑注释</Trans>
+                </Button>
+              )}
+              {onDelete === undefined ? null : (
+                <Button
+                  variant="danger"
+                  size="sm"
+                  grow
+                  disabled={deletePending}
+                  onClick={() => onDelete(annotation)}
+                >
+                  <Trans>删除注释</Trans>
+                </Button>
+              )}
+            </div>
+          ) : null}
         </>
       }
     >
@@ -112,17 +159,65 @@ export function EvidenceAnnotationDetail({
         <div className="mb-2 font-heading text-xs tracking-caps text-neutral-700">
           <Trans>注释</Trans>
         </div>
-        <p data-annotation-body="" className="max-w-[75ch] whitespace-pre-wrap break-words text-base leading-normal">
-          {annotation.body}
-        </p>
-        {annotation.tags.length === 0 ? null : (
-          <div className="mt-2 flex flex-wrap items-center gap-2">
-            {annotation.tags.map((tag) => (
-              <Badge key={tag} variant="neutral">
-                {tag}
-              </Badge>
-            ))}
-          </div>
+        {editing && onEdit !== undefined ? (
+          <form
+            data-annotation-detail-edit=""
+            className="flex flex-col gap-2"
+            onSubmit={(event) => {
+              event.preventDefault();
+              const trimmed = editBody.trim();
+              if (trimmed === '' || togglePending) return;
+              const nextTags = editTags
+                .split(/[,，]/u)
+                .map((entry) => entry.trim())
+                .filter((entry) => entry !== '');
+              void onEdit(annotation, trimmed, nextTags).then(
+                () => setEditing(false),
+                () => undefined,
+              );
+            }}
+          >
+            <Input
+              size="sm"
+              ground="bg"
+              value={editBody}
+              aria-label={t`编辑注释内容`}
+              disabled={togglePending}
+              onChange={(event) => setEditBody(event.currentTarget.value)}
+            />
+            <Input
+              size="sm"
+              ground="bg"
+              value={editTags}
+              aria-label={t`注释标签`}
+              placeholder={t`标签（多个用逗号分隔）`}
+              disabled={togglePending}
+              onChange={(event) => setEditTags(event.currentTarget.value)}
+            />
+            <div className="flex items-center gap-2">
+              <Button type="submit" variant="primary" size="sm" disabled={editBody.trim() === '' || togglePending}>
+                <Trans>保存</Trans>
+              </Button>
+              <Button type="button" variant="ghost" size="sm" disabled={togglePending} onClick={() => setEditing(false)}>
+                <Trans>取消</Trans>
+              </Button>
+            </div>
+          </form>
+        ) : (
+          <>
+            <p data-annotation-body="" className="max-w-[75ch] whitespace-pre-wrap break-words text-base leading-normal">
+              {annotation.body}
+            </p>
+            {annotation.tags.length === 0 ? null : (
+              <div className="mt-2 flex flex-wrap items-center gap-2">
+                {annotation.tags.map((tag) => (
+                  <Badge key={tag} variant="neutral">
+                    {tag}
+                  </Badge>
+                ))}
+              </div>
+            )}
+          </>
         )}
       </div>
     </Inspector>

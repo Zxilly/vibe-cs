@@ -13,6 +13,7 @@ import { useHudIcons } from '../data/hudIcons';
 import { useNativeShell, useRevealPath } from '../data/nativeShell';
 import { useCreateProject } from '../data/projects';
 import { useTaskFeed } from '../data/tasks';
+import { stripVerbatimPaths } from '../shared/desktop/pathDisplay';
 import { GameIconsProvider } from '../domain/hud/GameIcon';
 import { ActivityDrawer } from '../domain/task/ActivityDrawer';
 import { toast, Toaster, TooltipProvider } from '../design/feedback';
@@ -67,6 +68,8 @@ export function AppShell({ collapsed, adapter, badges }: AppShellProps) {
   const storedNavCollapsed = useShellStore((state) => state.navCollapsed);
   const storedMode = useShellStore((state) => state.mode);
   const setMode = useShellStore((state) => state.setMode);
+  const acknowledgedFailedIds = useShellStore((state) => state.acknowledgedFailedIds);
+  const acknowledgeFailedActivities = useShellStore((state) => state.acknowledgeFailedActivities);
   const [activityOpen, setActivityOpen] = useState(false);
   const [activityUnread, setActivityUnread] = useState(0);
   const [paletteQuery, setPaletteQuery] = useState('');
@@ -82,6 +85,22 @@ export function AppShell({ collapsed, adapter, badges }: AppShellProps) {
   const activityFeed = useTaskFeed({ page: 1, page_size: 50 });
   const activityActiveCount = activityFeed.data?.summary.active ?? 0;
   const activityFailedCount = activityFeed.data?.summary.failed ?? 0;
+  const failedActivityIds = useMemo(
+    () => (activityFeed.data?.items ?? []).filter((item) => item.status === 'failed').map((item) => item.id),
+    [activityFeed.data?.items],
+  );
+  const unacknowledgedFailedCount = useMemo(() => {
+    if (activityFailedCount <= 0) return 0;
+    const acknowledged = new Set(acknowledgedFailedIds);
+    const seenInFeed = failedActivityIds.filter((id) => acknowledged.has(id)).length;
+    return Math.max(0, activityFailedCount - seenInFeed);
+  }, [acknowledgedFailedIds, activityFailedCount, failedActivityIds]);
+  const viewingTasksRoute = location.pathname === '/tasks' || location.pathname.startsWith('/tasks/');
+
+  useEffect(() => {
+    if ((!activityOpen && !viewingTasksRoute) || failedActivityIds.length === 0) return;
+    acknowledgeFailedActivities(failedActivityIds);
+  }, [acknowledgeFailedActivities, activityOpen, failedActivityIds, viewingTasksRoute]);
 
   const folded = collapsed ?? viewportFolded;
   /* §8 rule 1: below the breakpoint the rail is an icon rail whatever the
@@ -114,7 +133,7 @@ export function AppShell({ collapsed, adapter, badges }: AppShellProps) {
     exportDiagnostics.mutate(undefined, {
       onSuccess: (report) => {
         toast.success(t`诊断报告已导出`, {
-          description: report.path,
+          description: stripVerbatimPaths(report.path),
           ...(nativeShell.available
             ? {
                 action: {
@@ -235,7 +254,7 @@ export function AppShell({ collapsed, adapter, badges }: AppShellProps) {
             onOpenActivity={() => setActivityOpen(true)}
             activityUnreadCount={activityUnread}
             activityActiveCount={activityActiveCount}
-            activityFailedCount={activityFailedCount}
+            activityFailedCount={unacknowledgedFailedCount}
           />
 
           <div data-shell-row className="flex min-h-0 flex-1">
@@ -252,7 +271,7 @@ export function AppShell({ collapsed, adapter, badges }: AppShellProps) {
                   route is itself the recovery — without it the caught error would
                   survive onto the next page. */}
               <RouteBoundary
-                resetKey={location.key}
+                resetKey={`${location.pathname}${location.search}:${location.key}`}
                 onGoHome={() => goTo('/')}
                 onExportDiagnostics={runExportDiagnostics}
               >

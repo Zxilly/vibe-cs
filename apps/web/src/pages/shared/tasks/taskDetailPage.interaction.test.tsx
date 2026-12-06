@@ -136,7 +136,7 @@ describe('the stage log', () => {
     expect(screen.getAllByText(/解析器在第 3 阶段退出/u).length).toBeGreaterThan(0);
   });
 
-  it('has no log for a kind the service keeps none for, and says so', async () => {
+  it('omits the stage log panel for a kind the service keeps no log for', async () => {
     const recording: ActivityItem = {
       ...ANALYSIS,
       id: 'recording:job-1',
@@ -151,7 +151,9 @@ describe('the stage log', () => {
     const { client } = stubs(recording);
     render('recording:job-1', client);
 
-    expect(await screen.findByText('还没有阶段日志')).toBeTruthy();
+    await screen.findByText('任务概览');
+    expect(screen.queryByText('阶段日志')).toBeNull();
+    expect(screen.queryByText('还没有阶段日志')).toBeNull();
   });
 });
 

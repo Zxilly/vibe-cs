@@ -154,7 +154,7 @@ describe('下载', () => {
     expect(stub.downloadMatchDemo).not.toHaveBeenCalled();
   });
 
-  it('clears the page-local download selection when navigating to another page', async () => {
+  it('swaps pagination with the selection bar and clears selection when navigating pages', async () => {
     const stub = client({ listMatchHistory: vi.fn((pageNumber: number) => Promise.resolve({
       items: pageNumber === 1 ? [rows()[0]] : [matchHistoryItem({
         id: 'mh-second', match_id: 'second', map_name: 'de_mirage',
@@ -165,6 +165,9 @@ describe('下载', () => {
     render(stub);
     fireEvent.click(await screen.findByRole('checkbox', { name: /Ancient/u }));
     expect(screen.getByText('已选 1 场')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: '下一页' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '取消选择' }));
+    expect(screen.queryByText('已选 1 场')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: '下一页' }));
     await screen.findByText('Mirage');
     expect(screen.queryByText('已选 1 场')).toBeNull();

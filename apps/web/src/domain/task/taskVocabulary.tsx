@@ -58,6 +58,7 @@ export function taskFailureLabels(): Readonly<Record<TaskFailureReason, ReactNod
   return {
     'disk-space': <Trans>磁盘空间不足</Trans>,
     'game-unavailable': <Trans>录制环境未就绪</Trans>,
+    'dependency-failed': <Trans>依赖组件异常</Trans>,
     'source-missing': <Trans>源文件不在原位</Trans>,
     timeout: <Trans>等待超时</Trans>,
     unknown: <Trans>未知原因</Trans>,

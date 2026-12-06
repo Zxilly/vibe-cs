@@ -231,14 +231,21 @@ export function LibraryInspector({
     );
   };
 
+  const showSummaryMap =
+    mapLabel !== EMPTY_CELL && !demo.display_name.toLowerCase().includes(mapLabel.toLowerCase());
+
   return (
     <Inspector
       label={t`比赛详情`}
       title={<Trans>比赛详情</Trans>}
       summary={
-        <Trans>
-          选中 {demo.display_name} · {mapLabel}
-        </Trans>
+        showSummaryMap ? (
+          <Trans>
+            选中 {demo.display_name} · {mapLabel}
+          </Trans>
+        ) : (
+          <Trans>选中 {demo.display_name}</Trans>
+        )
       }
       {...(collapsed === undefined ? {} : { collapsed })}
       summaryActions={primaryAction('sm')}

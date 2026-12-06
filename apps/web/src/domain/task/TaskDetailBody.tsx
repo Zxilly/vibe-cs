@@ -14,10 +14,12 @@
 
 import { t } from '@lingui/core/macro';
 import { Trans } from '@lingui/react/macro';
+import type { ReactNode } from 'react';
 
 import { dataErrorMessage } from '../../data/errors';
 import { useAnalysisRun, useExportJob } from '../../data/tasks';
 import { TaskDetail, formatTaskClock, type TaskFact, type TaskLink } from '.';
+import { stripVerbatimPaths } from '../../shared/desktop/pathDisplay';
 import type { ActivityItem } from '../../shared/desktop/viewModels';
 import {
   analysisLogEntries,
@@ -33,9 +35,12 @@ export interface TaskDetailBodyProps {
   readonly item: ActivityItem;
   readonly now?: Date | undefined;
   readonly compact?: boolean | undefined;
+  readonly onBack?: (() => void) | undefined;
+  readonly backLabel?: ReactNode | undefined;
+  readonly onDismissed?: (() => void) | undefined;
 }
 
-export function TaskDetailBody({ item, now, compact = false }: TaskDetailBodyProps) {
+export function TaskDetailBody({ item, now, compact = false, onBack, backLabel, onDismissed }: TaskDetailBodyProps) {
   const isAnalysis = item.kind === 'analysis';
   const analysis = useAnalysisRun(isAnalysis ? item.job_id : null, {
     pollWhileActiveMs: TASK_POLL_DETAIL_MS,
@@ -75,21 +80,32 @@ export function TaskDetailBody({ item, now, compact = false }: TaskDetailBodyPro
       technicalDetails={technicalDetails(item, exportJob.data?.job.output_path ?? null)}
       technicalDetailsExpanded={item.kind === 'export'}
       compact={compact}
-      log={
-        !isAnalysis
-          ? { status: 'ready', entries: [] }
-          : analysis.isError
-            ? {
-              status: 'error',
-              message: dataErrorMessage(analysis.error) ?? t`读取阶段日志失败。`,
-              onRetry: () => void analysis.refetch(),
-            }
-            : analysis.data === undefined
-              ? { status: 'loading' }
-              : { status: 'ready', entries: analysisLogEntries(analysis.data.events) }
-      }
+      {...(onBack === undefined ? {} : { onBack, backLabel })}
+      {...(isAnalysis
+        ? {
+            log: analysis.isError
+              ? {
+                  status: 'error' as const,
+                  message: dataErrorMessage(analysis.error) ?? t`读取阶段日志失败。`,
+                  onRetry: () => void analysis.refetch(),
+                }
+              : analysis.data === undefined
+                ? { status: 'loading' as const }
+                : { status: 'ready' as const, entries: analysisLogEntries(analysis.data.events) },
+          }
+        : {})}
       {...(bound.onCancel === undefined ? {} : { onCancel: bound.onCancel })}
       cancelPending={bound.cancelPending}
+      {...(bound.onDismiss === undefined
+        ? {}
+        : {
+            onDismiss: () => {
+              const runDismiss = bound.onDismiss;
+              if (runDismiss === undefined) return;
+              void runDismiss().then(() => onDismissed?.()).catch(() => undefined);
+            },
+          })}
+      dismissPending={bound.dismissPending}
       /*
        * The header's retry is only for a *cancelled* task (「重新发起」). A failed
        * one already carries its retry inside the failure Notice, where
@@ -142,7 +158,7 @@ function technicalDetails(item: ActivityItem, outputPath: string | null): readon
     facts.push({ id: 'context', label: <Trans>来源对象</Trans>, value: item.context_id });
   }
   if (outputPath !== null && outputPath.trim() !== '') {
-    facts.push({ id: 'output-path', label: <Trans>文件路径</Trans>, value: outputPath });
+    facts.push({ id: 'output-path', label: <Trans>文件路径</Trans>, value: stripVerbatimPaths(outputPath) });
   }
   return facts;
 }

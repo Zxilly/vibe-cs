@@ -68,7 +68,7 @@ describe('shared task center', () => {
     expect(owner.every((link) => link.getAttribute('href') === '/projects/project-7')).toBe(true);
   });
 
-  it('sends a recording no Project owns to its stage log instead of to an unrelated list', async () => {
+  it('sends a recording no Project owns to its task detail page instead of an unrelated list or duplicate self-link', async () => {
     const unbound: ActivityItem = {
       ...task(), id: 'recording:job-8', job_id: 'job-8', context_id: 'demo-1', project_id: null,
       subject: '无归属的录制', status: 'failed', available_actions: ['retry_recording'],
@@ -76,9 +76,38 @@ describe('shared task center', () => {
     const listActivities = vi.fn((_query: ActivityQuery): Promise<ActivityFeed> => Promise.resolve(feedOf([unbound])));
     renderPage({ route: '/tasks?state=failed', element: <TaskCenterPage />, client: { listActivities } });
 
-    expect((await screen.findAllByRole('button', { name: '查看阶段日志' })).length).toBeGreaterThan(0);
+    const detailLink = await screen.findByRole('link', { name: '打开任务页' });
+    expect(detailLink.getAttribute('href')).toBe('/tasks/recording%3Ajob-8');
+    expect(screen.queryByRole('button', { name: '查看阶段日志' })).toBeNull();
     expect(screen.queryByRole('button', { name: '在作品中重新录制' })).toBeNull();
     expect(screen.queryByRole('link', { name: '打开作品' })).toBeNull();
+  });
+
+  it('renders only one pagination summary footer and supports clearing and dismissing terminal tasks', async () => {
+    const failedDownload: ActivityItem = {
+      ...task(), id: 'download:job-9', kind: 'download', job_id: 'job-9', context_id: 'match-9',
+      project_id: null, subject: 'Dust II', status: 'failed', available_actions: ['retry_download'],
+    };
+    const listActivities = vi.fn((_query: ActivityQuery): Promise<ActivityFeed> =>
+      Promise.resolve(feedOf([failedDownload, EXPORTED])));
+    const dismissActivity = vi.fn(() => Promise.resolve());
+    const clearActivities = vi.fn(() => Promise.resolve({ cleared: 2 }));
+    renderPage({
+      route: '/tasks',
+      element: <TaskCenterPage />,
+      client: { listActivities, dismissActivity, clearActivities },
+    });
+
+    await screen.findByRole('heading', { name: '下载 · Dust II', level: 3 });
+    expect(screen.getAllByText(/共 2 条 · 第 1–2 条/u)).toHaveLength(1);
+    // Focused row already shown in side detail omits duplicate 查看详情.
+    expect(screen.getAllByRole('button', { name: '查看详情' })).toHaveLength(1);
+
+    fireEvent.click(screen.getByRole('button', { name: '清空记录' }));
+    await waitFor(() => expect(clearActivities).toHaveBeenCalledWith(undefined));
+
+    fireEvent.click(screen.getAllByRole('button', { name: '移除' })[0]!);
+    await waitFor(() => expect(dismissActivity).toHaveBeenCalledWith('download', 'job-9'));
   });
 
   it('scopes a Demo link to the analysis runs of that Demo, says so, and leads back to every task', async () => {

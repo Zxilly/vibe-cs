@@ -27,6 +27,7 @@ import type { MessageDescriptor } from '@lingui/core';
 import type { StatusDotStatus } from '../../../design/feedback';
 import { formatTimecode } from '../../../design/timeline';
 import type { DemoLifecycleStatus } from '../../../shared/desktop/dto';
+import { stripVerbatimPaths } from '../../../shared/desktop/pathDisplay';
 import type { DemoSummary } from '../../../shared/desktop/viewModels';
 
 /** What a cell shows when the record simply has no value for it. */
@@ -164,9 +165,10 @@ export function formatRounds(rounds: number): string {
  * on a POSIX dev box.
  */
 export function formatFileLocation(path: string): string {
-  const cut = Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\'));
+  const cleaned = stripVerbatimPaths(path);
+  const cut = Math.max(cleaned.lastIndexOf('/'), cleaned.lastIndexOf('\\'));
   if (cut < 0) return EMPTY_CELL;
-  return path.slice(0, cut + 1);
+  return cleaned.slice(0, cut + 1);
 }
 
 /* ── status ──────────────────────────────────────────────────────────────── */

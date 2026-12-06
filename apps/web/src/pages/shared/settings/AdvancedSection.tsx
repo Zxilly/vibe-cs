@@ -52,6 +52,7 @@ import {
 import { useNativeShellAction, useRevealPath } from '../../../data/nativeShell';
 import { toDataError } from '../../../data/errors';
 import type { DependencyState } from '../../../shared/desktop/dto';
+import { stripVerbatimPaths } from '../../../shared/desktop/pathDisplay';
 import { RouteLink } from '../navigation/RouteLink';
 import { settingsPath } from './settingsRoutes';
 import { PathReadout, SettingsBlock, SettingsRow } from './settingsShared';
@@ -73,7 +74,7 @@ export function AdvancedSection() {
     <div className="flex flex-col">
       <SettingsBlock
         id="runtime"
-        layout="split"
+        layout="stacked"
         title={<Trans>运行状态</Trans>}
         description={<Trans>版本、数据目录和当前录制占用。</Trans>}
       >
@@ -130,7 +131,7 @@ export function AdvancedSection() {
 
       <SettingsBlock
         id="dependencies"
-        layout="split"
+        layout="stacked"
         title={<Trans>依赖检查</Trans>}
         description={<Trans>路径、进程与编码器的逐项检查。</Trans>}
       >
@@ -195,7 +196,7 @@ export function AdvancedSection() {
 
       <SettingsBlock
         id="capture"
-        layout="split"
+        layout="stacked"
         title={<Trans>采集组件</Trans>}
         description={<Trans>安装和检查录制所需组件。</Trans>}
       >
@@ -271,7 +272,7 @@ export function AdvancedSection() {
 
       <SettingsBlock
         id="diagnostics"
-        layout="split"
+        layout="stacked"
         title={<Trans>日志与诊断包</Trans>}
       >
         <SettingsRow
@@ -300,20 +301,23 @@ export function AdvancedSection() {
             )}
           </div>
         </SettingsRow>
-        {exportDiagnostics.data === undefined ? null : (
-          /* A sentence, not a `Notice`: every notice carries a recovery action
-             by design, and a report that was written has nothing to recover
-             from. The path is the whole message. */
-          <p className="break-words text-sm leading-normal text-neutral-700 [overflow-wrap:anywhere]" data-diagnostics-result="">
-            {/* The flag, not the assumption: this page promises 「不含密钥」 only
-                because the service said so on the wire. */}
-            {exportDiagnostics.data.contains_secrets ? (
-              <Trans>报告已写入 {exportDiagnostics.data.path}。</Trans>
-            ) : (
-              <Trans>报告已写入 {exportDiagnostics.data.path}，不含任何密钥或媒体内容。</Trans>
-            )}
-          </p>
-        )}
+        {exportDiagnostics.data === undefined ? null : (() => {
+          const reportPath = stripVerbatimPaths(exportDiagnostics.data.path);
+          return (
+            /* A sentence, not a `Notice`: every notice carries a recovery action
+               by design, and a report that was written has nothing to recover
+               from. The path is the whole message. */
+            <p className="break-words text-sm leading-normal text-neutral-700 [overflow-wrap:anywhere]" data-diagnostics-result="">
+              {/* The flag, not the assumption: this page promises 「不含密钥」 only
+                  because the service said so on the wire. */}
+              {exportDiagnostics.data.contains_secrets ? (
+                <Trans>报告已写入 {reportPath}。</Trans>
+              ) : (
+                <Trans>报告已写入 {reportPath}，不含任何密钥或媒体内容。</Trans>
+              )}
+            </p>
+          );
+        })()}
         {exportDiagnostics.error == null ? null : (
           <Alert
             variant="danger"
@@ -329,7 +333,7 @@ export function AdvancedSection() {
 
       <SettingsBlock
         id="recovery"
-        layout="split"
+        layout="stacked"
         title={<Trans>恢复与引导</Trans>}
       >
         <SettingsRow

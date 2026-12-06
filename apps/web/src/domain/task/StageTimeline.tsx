@@ -83,7 +83,7 @@ export function StageTimeline({ label, stages, timeZone, className }: StageTimel
             <li
               key={stage.id}
               data-stage-meta={stage.id}
-              className="flex min-w-0 flex-col gap-0.5 text-xs text-neutral-600 last:text-end"
+              className="flex min-w-0 flex-col gap-0.5 text-xs text-neutral-600"
             >
               {/* The bar already shows the name; repeat it for a reader who
                   reaches this row on its own, without drawing it twice. */}

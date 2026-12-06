@@ -201,6 +201,7 @@ export function MatchHistoryTable({
 
   return (
     <DataTable
+      className="min-h-0 flex-1"
       caption={t`Steam 比赛历史`}
       columns={columns}
       rows={rows}

@@ -38,8 +38,10 @@ interface TaskActivityListProps {
   readonly bind: ReturnType<typeof useTaskActions>;
   readonly onSelect: (id: string) => void;
   readonly headingLevel?: 2 | 3;
-  /** True when a side detail pane is docked beside this list (suppresses duplicate retry CTA on the focused row). */
+  /** True when a side detail pane is docked beside this list (suppresses duplicate retry/detail CTA on the focused row). */
   readonly hasSideDetail?: boolean | undefined;
+  /** Renders an inline count line below the list. Omit when the host page already draws Pagination. */
+  readonly showSummary?: boolean | undefined;
   /**
    * The state filter the list was fetched under, with the way back to 全部.
    * Absent on a surface that always shows everything (the shell drawer).
@@ -49,7 +51,7 @@ interface TaskActivityListProps {
   readonly empty?: ReactNode | undefined;
 }
 
-export function TaskActivityList({ items, total, firstItem = 1, selectedId, isLoading, error, onReload, bind, onSelect, filter, empty, headingLevel = 2, hasSideDetail = false }: TaskActivityListProps) {
+export function TaskActivityList({ items, total, firstItem = 1, selectedId, isLoading, error, onReload, bind, onSelect, filter, empty, headingLevel = 2, hasSideDetail = false, showSummary = false }: TaskActivityListProps) {
   const baseId = useId();
   const Heading = headingLevel === 2 ? 'h2' : 'h3';
   if (error !== null) {
@@ -82,20 +84,20 @@ export function TaskActivityList({ items, total, firstItem = 1, selectedId, isLo
   }
 
   return (
-    <div className="flex min-w-0 flex-col gap-4 overflow-x-hidden">
+    <div className="flex min-w-0 flex-none flex-col gap-4 overflow-x-hidden">
       {GROUPS.map((group) => {
         const grouped = items.filter(group.includes);
         if (grouped.length === 0) return null;
         const headingId = `${baseId}-activity-group-${group.id}`;
         return (
-          <section key={group.id} aria-labelledby={headingId} className="flex flex-col overflow-hidden rounded-lg border border-divider bg-bg">
+          <section key={group.id} aria-labelledby={headingId} className="flex flex-none flex-col overflow-hidden rounded-lg border border-divider bg-bg">
             <Heading id={headingId} className="border-b border-divider bg-surface-chrome px-3.5 py-2 font-heading text-xs font-medium tabular-nums text-neutral-700">
               {group.label} · {grouped.length}
             </Heading>
             <ul className="m-0 list-none p-0">
-              {grouped.map((item, index) => {
+              {grouped.map((item) => {
                 const bound = bind(item);
-                const focused = selectedId === undefined ? group.id === 'failed' && index === 0 : selectedId === item.id;
+                const focused = selectedId != null && selectedId === item.id;
                 return (
                   <li
                     key={item.id}
@@ -114,7 +116,9 @@ export function TaskActivityList({ items, total, firstItem = 1, selectedId, isLo
                       links={bound.links.filter((link) => link.id !== 'detail')}
                       {...(bound.onCancel === undefined ? {} : { onCancel: bound.onCancel })}
                       cancelPending={bound.cancelPending}
-                      onOpenDetail={() => onSelect(item.id)}
+                      {...(bound.onDismiss === undefined ? {} : { onDismiss: bound.onDismiss })}
+                      dismissPending={bound.dismissPending}
+                      {...(hasSideDetail && focused ? {} : { onOpenDetail: () => onSelect(item.id) })}
                     />
                   </li>
                 );
@@ -123,9 +127,11 @@ export function TaskActivityList({ items, total, firstItem = 1, selectedId, isLo
           </section>
         );
       })}
-      <p className="text-xs tabular-nums text-neutral-600">
-        <Trans>共 {total} 条 · 第 {firstItem}–{firstItem + items.length - 1} 条</Trans>
-      </p>
+      {showSummary ? (
+        <p className="text-xs tabular-nums text-neutral-600">
+          <Trans>共 {total} 条 · 第 {firstItem}–{firstItem + items.length - 1} 条</Trans>
+        </p>
+      ) : null}
     </div>
   );
 }

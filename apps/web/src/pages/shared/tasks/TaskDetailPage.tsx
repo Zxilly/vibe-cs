@@ -77,7 +77,7 @@ export function TaskDetailPage() {
           <Skeleton width="86%" />
         </div>
       ) : (
-        <TaskDetailBody item={task.data} />
+        <TaskDetailBody item={task.data} onDismissed={() => void navigate('/tasks')} />
       )}
     </Page>
   );

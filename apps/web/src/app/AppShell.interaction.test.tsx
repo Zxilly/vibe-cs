@@ -458,4 +458,46 @@ describe('AppShell — background activity', () => {
     expect(useShellStore.getState().mode).toBe('analysis');
     expect(document.querySelector('[data-overlay="drawer"]')).toBeNull();
   });
+
+  it('clears stale failed count from the bell badge once the activity drawer is opened', async () => {
+    media = stubMatchMedia(false);
+    const failedClient = objectSearchClient({
+      listActivities: () => Promise.resolve({
+        items: [{
+          id: 'download:dd444444-4444-4444-8444-444444444444',
+          kind: 'download',
+          subtype: null,
+          job_id: 'dd444444-4444-4444-8444-444444444444',
+          context_id: 'match-1',
+          project_id: null,
+          subject: 'Dust II',
+          status: 'failed',
+          stage: null,
+          progress_percent: null,
+          completed_units: null,
+          total_units: null,
+          unit: null,
+          error: '超时',
+          failure: { code: 'timeout', retryable: true },
+          created_at: '2026-08-14T19:40:00Z',
+          updated_at: '2026-08-14T19:52:00Z',
+          available_actions: ['retry_download'],
+        }],
+        total: 1,
+        page: 1,
+        page_size: 50,
+        summary: { total: 1, active: 0, failed: 1, completed: 0, cancelled: 0 },
+      }),
+    });
+    const { container } = renderInteractive(<RouterProvider router={shellRouter('/library', failedClient)} />);
+
+    await waitFor(() => {
+      expect(container.querySelector('[data-activity-failed="1"]')).not.toBeNull();
+    });
+
+    fireEvent.click(container.querySelector('[data-titlebar-activity]') as HTMLElement);
+    await waitFor(() => {
+      expect(container.querySelector('[data-activity-failed]')).toBeNull();
+    });
+  });
 });

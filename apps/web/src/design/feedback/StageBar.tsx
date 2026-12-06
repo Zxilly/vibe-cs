@@ -88,7 +88,7 @@ export function StageBar({ stages, label, className }: StageBarProps) {
           data-stage={stage.id}
           data-state={stage.state}
           aria-current={stage.state === 'active' ? 'step' : undefined}
-          className="flex min-w-0 flex-col gap-1 last:text-end"
+          className="flex min-w-0 flex-col gap-1"
         >
           <span aria-hidden="true" className={`block h-[6px] w-full rounded-full ${SEGMENT_CLASS[stage.state]}`} />
           <span

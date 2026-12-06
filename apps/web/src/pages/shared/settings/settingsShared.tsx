@@ -13,6 +13,7 @@
 import { createContext, use, useEffect, useId, type ReactNode } from 'react';
 
 import { Toggle } from '../../../design/primitives';
+import { stripVerbatimPaths } from '../../../shared/desktop/pathDisplay';
 
 type ReportDirty = (key: string, dirty: boolean) => void;
 
@@ -225,11 +226,12 @@ export function SettingsSwitch({
  * so someone can check that the thing points where they think it does.
  */
 export function PathReadout({ path, empty }: { readonly path: string; readonly empty: ReactNode }) {
-  return path.trim() === '' ? (
+  const displayPath = stripVerbatimPaths(path);
+  return displayPath.trim() === '' ? (
     <span className="text-xs text-neutral-600">{empty}</span>
   ) : (
-    <code className="break-all font-mono text-xs text-neutral-700" data-path={path}>
-      {path}
+    <code className="break-all font-mono text-xs text-neutral-700" data-path={displayPath}>
+      {displayPath}
     </code>
   );
 }

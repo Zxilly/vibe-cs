@@ -91,6 +91,7 @@ export type TaskStatus =
 export type TaskFailureReason =
   | 'disk-space'
   | 'game-unavailable'
+  | 'dependency-failed'
   | 'source-missing'
   | 'timeout'
   | 'unknown';
@@ -138,6 +139,8 @@ export interface TaskRecoveryAction {
   readonly onAction: () => void;
   /** Set while the service that would carry it out is unavailable. */
   readonly disabled?: boolean | undefined;
+  /** True when the fallback only navigates to the task's own detail/stage-log page. */
+  readonly navigatesToDetail?: boolean | undefined;
 }
 
 export interface TaskFailure {

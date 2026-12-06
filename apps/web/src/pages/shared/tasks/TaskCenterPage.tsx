@@ -6,8 +6,8 @@ import { useSearchParams } from 'react-router-dom';
 
 import { useDemo } from '../../../data/demos';
 import { dataErrorMessage } from '../../../data/errors';
-import { useTaskFeed } from '../../../data/tasks';
-import { Alert, Drawer } from '../../../design/feedback';
+import { useClearActivities, useTaskFeed, type ClearableActivityState } from '../../../data/tasks';
+import { Alert, Drawer, toast } from '../../../design/feedback';
 import { clampPage, Empty, Pagination } from '../../../design/data';
 import { Page, Toolbar, useCollapsed } from '../../../design/layout';
 import { Button, Seg } from '../../../design/primitives';
@@ -82,7 +82,16 @@ export function TaskCenterPage() {
     pollWhileActiveMs: TASK_POLL_FEED_MS,
   });
   const bind = useTaskActions();
+  const clearActivities = useClearActivities();
   const items = feed.data?.items ?? [];
+  const summary = feed.data?.summary;
+  const clearableState: ClearableActivityState | undefined =
+    state === 'failed' || state === 'completed' || state === 'cancelled' ? state : undefined;
+  const clearableCount = summary === undefined || state === 'active'
+    ? 0
+    : clearableState === undefined
+      ? summary.failed + summary.completed + summary.cancelled
+      : summary[clearableState];
   const chosen = items.find((item) => item.id === selectedId) ?? null;
   const selected = chosen ?? (collapsed || detailDismissed ? null : items.find((item) => item.status === 'failed') ?? null);
   const showAll = () => { setState('all'); setSelectedId(null); setDetailDismissed(false); };
@@ -111,9 +120,36 @@ export function TaskCenterPage() {
             { value: 'cancelled', label: <Trans>已取消</Trans> },
           ]}
         />
-        <Button size="sm" variant="ghost" disabled={feed.isFetching} onClick={() => void feed.refetch()}>
-          {feed.isFetching ? <Trans>正在刷新</Trans> : <Trans>刷新</Trans>}
-        </Button>
+        <div className="flex items-center gap-2">
+          <Button
+            size="sm"
+            variant="ghost"
+            disabled={clearableCount === 0 || clearActivities.isPending}
+            disabledReason={clearActivities.isPending ? t`正在清空记录` : t`没有可清空的已结束记录`}
+            onClick={() => {
+              clearActivities.mutate(clearableState, {
+                onSuccess: ({ cleared }) => {
+                  setSelectedId(null);
+                  toast.success(t`已清空 ${cleared} 条任务记录`);
+                },
+                onError: (error) => {
+                  toast.error(t`清空任务记录失败`, {
+                    description: dataErrorMessage(error) ?? t`请稍后重试。`,
+                  });
+                },
+              });
+            }}
+          >
+            {clearActivities.isPending
+              ? <Trans>正在清空</Trans>
+              : state === 'failed'
+                ? <Trans>清空失败记录</Trans>
+                : <Trans>清空记录</Trans>}
+          </Button>
+          <Button size="sm" variant="ghost" disabled={feed.isFetching} onClick={() => void feed.refetch()}>
+            {feed.isFetching ? <Trans>正在刷新</Trans> : <Trans>刷新</Trans>}
+          </Button>
+        </div>
       </div>
     } footer={
       feed.isPending ? null : <Pagination page={page} pageSize={20} total={feed.data?.total ?? 0}
@@ -165,8 +201,11 @@ export function TaskCenterPage() {
             title={<Trans>任务详情</Trans>}
             onClose={() => setSelectedId(null)}
             width="wide"
+            bodyClassName="p-0"
           >
-            {chosen === null ? null : <TaskDetailBody item={chosen} compact />}
+            {chosen === null ? null : (
+              <TaskDetailBody item={chosen} compact onDismissed={() => setSelectedId(null)} />
+            )}
           </Drawer>
         ) : selected === null ? null : (
           <aside className="flex w-[var(--w-inspector)] flex-none flex-col overflow-hidden rounded-lg border border-divider bg-bg" aria-label={t`任务详情`}>
@@ -188,7 +227,7 @@ export function TaskCenterPage() {
               </Button>
             </div>
             <div className="min-h-0 flex-1 overflow-y-auto">
-              <TaskDetailBody item={selected} compact />
+              <TaskDetailBody item={selected} compact onDismissed={() => setSelectedId(null)} />
             </div>
           </aside>
         )}

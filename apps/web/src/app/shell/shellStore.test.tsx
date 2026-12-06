@@ -12,10 +12,12 @@ describe('shellStore', () => {
       mode: 'edit',
       onboardingComplete: false,
       navCollapsed: false,
+      acknowledgedFailedIds: [],
     });
     const state = useShellStore.getState();
     expect(state.mode).toBe('edit');
     expect(state.navCollapsed).toBe(false);
+    expect(state.acknowledgedFailedIds).toEqual([]);
   });
 
   it('switches work modes independently of the rail state', () => {
@@ -49,7 +51,19 @@ describe('shellStore', () => {
       .filter(([, value]) => typeof value !== 'function')
       .map(([key]) => key)
       .toSorted();
-    expect(values).toEqual(['mode', 'navCollapsed', 'onboardingComplete']);
+    expect(values).toEqual(['acknowledgedFailedIds', 'mode', 'navCollapsed', 'onboardingComplete']);
+  });
+
+  it('acknowledges failed activity IDs without duplicates and resets cleanly', () => {
+    useShellStore.getState().acknowledgeFailedActivities(['download:1', 'analysis:2']);
+    useShellStore.getState().acknowledgeFailedActivities(['analysis:2', 'recording:3']);
+    expect(useShellStore.getState().acknowledgedFailedIds).toEqual([
+      'download:1',
+      'analysis:2',
+      'recording:3',
+    ]);
+    resetShellStore();
+    expect(useShellStore.getState().acknowledgedFailedIds).toEqual([]);
   });
 
   it('resets back to the initial state', () => {

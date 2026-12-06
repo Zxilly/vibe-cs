@@ -65,8 +65,10 @@ describe('status', () => {
 });
 
 describe('progress', () => {
-  it('uses the counted form when the service sent a denominator', () => {
-    expect(taskProgressOfActivity(ITEM)).toEqual({ completed: 3, total: 5, unit: 'stages' });
+  it('uses the counted form when the service sent a denominator and aligns recording stage total', () => {
+    expect(taskProgressOfActivity(ITEM)).toEqual({ completed: 3, total: 6, unit: 'stages' });
+    const bytes = { ...ITEM, kind: 'download' as const, completed_units: 64, total_units: 187, unit: 'bytes' as const };
+    expect(taskProgressOfActivity(bytes)).toEqual({ completed: 64, total: 187, unit: 'bytes' });
   });
 
   it('falls back to a percentage only when the service computed one', () => {
@@ -135,11 +137,21 @@ describe('toTaskSummary', () => {
       .failure?.reason).toBe('source-missing');
     expect(toTaskSummary({ ...failed, failure: { code: 'timeout', retryable: true } })
       .failure?.reason).toBe('timeout');
-    /* Absent and broken are the same next step, so both are game-unavailable. */
+    /* Recording dependency failures map to game-unavailable; analysis/other kinds map to dependency-failed. */
     expect(toTaskSummary({ ...failed, failure: { code: 'dependency_missing', retryable: false } })
       .failure?.reason).toBe('game-unavailable');
     expect(toTaskSummary({ ...failed, failure: { code: 'dependency_failed', retryable: true } })
       .failure?.reason).toBe('game-unavailable');
+    expect(toTaskSummary({ ...failed, kind: 'analysis', failure: { code: 'dependency_failed', retryable: true } })
+      .failure?.reason).toBe('dependency-failed');
+    /* Verbatim Windows prefixes are stripped from user-facing error details and subjects. */
+    const verbatim = toTaskSummary({
+      ...failed,
+      subject: '\\\\?\\C:\\Demos\\match.dem',
+      error: '无法读取 \\\\?\\D:\\CS2\\demos\\match.dem',
+    });
+    expect(verbatim.subject).toBe('C:\\Demos\\match.dem');
+    expect(verbatim.failure?.detail).toBe('无法读取 D:\\CS2\\demos\\match.dem');
     /* No member of the five describes a denied write; naming the nearest one
        would send the user to free disk space they already have. */
     expect(toTaskSummary({ ...failed, failure: { code: 'permission_denied', retryable: false } })

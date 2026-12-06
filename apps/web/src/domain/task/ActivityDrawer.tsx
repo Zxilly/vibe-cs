@@ -4,8 +4,8 @@ import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 
 import { dataErrorMessage } from '../../data/errors';
-import { useTaskFeed } from '../../data/tasks';
-import { Drawer } from '../../design/feedback';
+import { useClearActivities, useTaskFeed } from '../../data/tasks';
+import { Drawer, toast } from '../../design/feedback';
 import { Button } from '../../design/primitives';
 import { TaskActivityList } from './TaskActivityList';
 import { TaskDetailBody } from './TaskDetailBody';
@@ -25,6 +25,7 @@ export interface ActivityDrawerProps {
 
 export function ActivityDrawer({ open, onClose, onUnreadChange }: ActivityDrawerProps) {
   const feed = useTaskFeed({ page: 1, page_size: 50 }, { pollWhileActiveMs: TASK_POLL_FEED_MS });
+  const clearActivities = useClearActivities();
   const bind = useTaskActions();
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [unread, setUnread] = useState(0);
@@ -32,6 +33,10 @@ export function ActivityDrawer({ open, onClose, onUnreadChange }: ActivityDrawer
 
   const items = feed.data?.items ?? [];
   const selected = items.find((item) => item.id === selectedId) ?? null;
+  const summary = feed.data?.summary;
+  const clearableCount = summary === undefined
+    ? 0
+    : summary.failed + summary.completed + summary.cancelled;
 
   useEffect(() => {
     if (feed.data === undefined) return;
@@ -52,9 +57,10 @@ export function ActivityDrawer({ open, onClose, onUnreadChange }: ActivityDrawer
   return (
     <Drawer
       open={open}
-      title={selected === null ? <Trans>后台任务</Trans> : <Trans>后台任务详情</Trans>}
+      title={selected === null ? <Trans>后台任务</Trans> : <Trans>任务详情</Trans>}
       onClose={onClose}
       className="border-l border-divider shadow-[var(--shadow-lg)]"
+      {...(selected === null ? {} : { bodyClassName: 'p-0' })}
       footer={
         <Button asChild variant="secondary" size="sm" block>
           <Link to="/tasks" onClick={onClose} className="no-underline">
@@ -64,23 +70,50 @@ export function ActivityDrawer({ open, onClose, onUnreadChange }: ActivityDrawer
       }
     >
       {selected === null ? (
-        <TaskActivityList
-          items={items}
-          total={feed.data?.total ?? 0}
-          isLoading={feed.isPending}
-          error={feed.isError ? dataErrorMessage(feed.error) ?? t`读取后台任务失败。` : null}
-          onReload={() => void feed.refetch()}
-          bind={bind}
-          onSelect={setSelectedId}
-          headingLevel={3}
-        />
-      ) : (
-        <div className="flex min-h-0 flex-col gap-3">
-          <Button variant="ghost" size="sm" onClick={() => setSelectedId(null)} className="self-start">
-            <Trans>‹ 返回后台任务</Trans>
-          </Button>
-          <TaskDetailBody item={selected} compact />
+        <div className="flex flex-col gap-3">
+          <div className="flex items-center justify-end">
+            <Button
+              size="sm"
+              variant="ghost"
+              disabled={clearableCount === 0 || clearActivities.isPending}
+              disabledReason={clearActivities.isPending ? t`正在清空记录` : t`没有可清空的已结束记录`}
+              onClick={() => {
+                clearActivities.mutate(undefined, {
+                  onSuccess: ({ cleared }) => {
+                    toast.success(t`已清空 ${cleared} 条任务记录`);
+                  },
+                  onError: (error) => {
+                    toast.error(t`清空任务记录失败`, {
+                      description: dataErrorMessage(error) ?? t`请稍后重试。`,
+                    });
+                  },
+                });
+              }}
+            >
+              {clearActivities.isPending ? <Trans>正在清空</Trans> : <Trans>清空记录</Trans>}
+            </Button>
+          </div>
+          <TaskActivityList
+            items={items}
+            total={feed.data?.total ?? 0}
+            selectedId={null}
+            isLoading={feed.isPending}
+            error={feed.isError ? dataErrorMessage(feed.error) ?? t`读取后台任务失败。` : null}
+            onReload={() => void feed.refetch()}
+            bind={bind}
+            onSelect={setSelectedId}
+            headingLevel={3}
+            showSummary
+          />
         </div>
+      ) : (
+        <TaskDetailBody
+          item={selected}
+          compact
+          onBack={() => setSelectedId(null)}
+          backLabel={<Trans>‹ 返回后台任务</Trans>}
+          onDismissed={() => setSelectedId(null)}
+        />
       )}
     </Drawer>
   );

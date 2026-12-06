@@ -52,6 +52,7 @@
 
 import { t } from '@lingui/core/macro';
 import { Trans } from '@lingui/react/macro';
+import { TriangleAlert } from 'lucide-react';
 import type { ReactNode } from 'react';
 
 import { Alert, ProgressBar, StageBar, StatusDot, type Stage } from '../../design/feedback';
@@ -89,6 +90,10 @@ export interface TaskCardProps {
   readonly onCancel?: (() => void | Promise<unknown>) | undefined;
   /** The cancel request is in flight; 取消 waits instead of firing twice. */
   readonly cancelPending?: boolean | undefined;
+  /** 「移除」 — dismisses a terminal task from the list. */
+  readonly onDismiss?: (() => void | Promise<unknown>) | undefined;
+  /** The dismiss request is in flight. */
+  readonly dismissPending?: boolean | undefined;
   /** 「查看详情」 — selects this task in the surface that lists it. */
   readonly onOpenDetail?: (() => void) | undefined;
   /** Lets a stamp from today drop its date. See `taskClock.ts`. */
@@ -117,6 +122,8 @@ export function TaskCard({
   links,
   onCancel,
   cancelPending = false,
+  onDismiss,
+  dismissPending = false,
   onOpenDetail,
   now,
   timeZone,
@@ -131,7 +138,10 @@ export function TaskCard({
   const kindLabel = taskKindLabels()[task.kind];
   const statusLabel = taskStatusLabels()[task.status];
   const failed = task.status === 'failed';
-  const showSummaryRecovery = failed && inlineFailure === 'summary' && !hideFailureRecovery;
+  const duplicateDetailFallback =
+    failed && onOpenDetail !== undefined && task.failure.recovery.navigatesToDetail === true;
+  const showSummaryRecovery =
+    failed && inlineFailure === 'summary' && !hideFailureRecovery && !duplicateDetailFallback;
 
   const startedAt = formatTaskClock(task.startedAt, {
     ...(now === undefined ? {} : { now }),
@@ -193,6 +203,24 @@ export function TaskCard({
               {task.failure.detail}
             </p>
           )
+        ) : duplicateDetailFallback ? (
+          <div
+            role="alert"
+            className={cn(
+              'flex items-start gap-2.5 rounded-md border border-fail-border bg-fail-surface px-3 py-2 text-sm text-fail-text',
+              compact && 'min-w-0',
+            )}
+          >
+            <TriangleAlert size={16} strokeWidth={1.5} aria-hidden className="mt-0.5 flex-none text-fail" />
+            <div className="min-w-0 flex-1">
+              <span className={cn(compact && 'line-clamp-2 min-w-0 break-words [overflow-wrap:anywhere]')}>
+                {task.failure.detail ?? taskFailureLabels()[task.failure.reason]}
+              </span>
+              {compact || task.failure.impact === undefined ? null : (
+                <p className="mt-0.5 text-xs leading-relaxed text-fail-text">{task.failure.impact}</p>
+              )}
+            </div>
+          </div>
         ) : (
           <Alert
             variant="danger"
@@ -220,6 +248,7 @@ export function TaskCard({
       {(task.artifacts !== undefined && task.artifacts.length > 0)
         || (links !== undefined && links.length > 0)
         || onCancel !== undefined
+        || onDismiss !== undefined
         || onOpenDetail !== undefined
         || showSummaryRecovery ? (
           <div className="flex flex-wrap items-center gap-2 pt-0.5">
@@ -242,7 +271,7 @@ export function TaskCard({
                 <a href={link.href}>{link.label}</a>
               </Button>
             ))}
-            {onCancel !== undefined || onOpenDetail !== undefined || showSummaryRecovery ? (
+            {onCancel !== undefined || onDismiss !== undefined || onOpenDetail !== undefined || showSummaryRecovery ? (
               <span className="ml-auto flex items-center gap-2">
                 {showSummaryRecovery && task.status === 'failed' ? (
                   <Button
@@ -256,6 +285,16 @@ export function TaskCard({
                 ) : null}
                 {onCancel !== undefined ? (
                   <TaskCancelButton task={task} onConfirm={onCancel} pending={cancelPending} />
+                ) : null}
+                {onDismiss !== undefined ? (
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    disabled={dismissPending}
+                    onClick={() => void onDismiss()}
+                  >
+                    <Trans>移除</Trans>
+                  </Button>
                 ) : null}
                 {onOpenDetail !== undefined ? (
                   <Button variant="ghost" size="sm" onClick={onOpenDetail}>

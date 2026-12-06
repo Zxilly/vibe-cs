@@ -118,9 +118,11 @@ describe('density · TaskDetail with a full stage log', () => {
     const listClass = /class="([^"]*)"/u.exec(list)?.[1] ?? '';
     expect(listClass).toContain('overflow-y-auto');
     expect(listClass).toContain('min-h-0');
-    // …and the column above it has to be allowed to shrink, or the scroll never
-    // engages and the overflow goes back out to the page.
-    expect(html).toContain('flex min-h-0 min-w-0 flex-1 flex-col gap-3 p-4');
+    // …and on wide split layouts the log column is allowed to shrink while
+    // narrow stacked layouts scroll cleanly without clipping under 任务概览.
+    expect(html).toContain('overflow-y-auto lg:flex-row lg:overflow-hidden');
+    expect(html).toContain('flex min-w-0 flex-col gap-3 p-4 lg:min-h-0 lg:flex-1');
+    expect(html).toContain('lg:min-h-0 lg:w-[var(--w-inspector-wide)] lg:overflow-y-auto');
   });
 
   it('keeps the wider fact rail bounded while technical values wrap', () => {

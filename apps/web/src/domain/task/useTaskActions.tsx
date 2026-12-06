@@ -32,7 +32,12 @@ import type { ReactNode } from 'react';
 import { useHref, useNavigate } from 'react-router-dom';
 
 import { dataErrorMessage } from '../../data/errors';
-import { useCancelTask, useRetryTask } from '../../data/tasks';
+import {
+  TERMINAL_ACTIVITY_STATUS,
+  useCancelTask,
+  useDismissActivity,
+  useRetryTask,
+} from '../../data/tasks';
 import { toast } from '../../design/feedback';
 import type { TaskLink, TaskSummary } from '.';
 import type { ActivityAction, ActivityStateFilter } from '../../shared/desktop/dto';
@@ -77,6 +82,10 @@ export interface TaskCardBindings {
   readonly onCancel: (() => Promise<void>) | undefined;
   /** The cancel request for *this* record is still in flight. */
   readonly cancelPending: boolean;
+  /** 「移除」, present on terminal tasks that can be dismissed from the feed. */
+  readonly onDismiss: (() => Promise<void>) | undefined;
+  /** The dismiss request for *this* record is still in flight. */
+  readonly dismissPending: boolean;
   /** The retry request for *this* record is still in flight. */
   readonly retryPending: boolean;
   /** Present only when the returned record offers a supported retry action. */
@@ -99,6 +108,7 @@ export interface TaskActionsOptions {
 export function useTaskActions({ now }: TaskActionsOptions = {}) {
   const navigate = useNavigate();
   const cancel = useCancelTask();
+  const dismiss = useDismissActivity();
   const retry = useRetryTask();
 
   /*
@@ -117,6 +127,7 @@ export function useTaskActions({ now }: TaskActionsOptions = {}) {
     const status = taskStatusOfActivity(item.status);
     const jobId = item.job_id;
     const cancellable = jobId !== null && item.available_actions.includes('cancel');
+    const dismissible = jobId !== null && TERMINAL_ACTIVITY_STATUS.has(item.status);
     const retryAction = retryActionOf(item);
     const project = projectPathOf(item);
     /* A recording is re-run from its owning Project's 「录制缺失片段」
@@ -171,6 +182,20 @@ export function useTaskActions({ now }: TaskActionsOptions = {}) {
             )
           : undefined,
       cancelPending: cancel.isPending && cancel.variables.jobId === jobId,
+      onDismiss:
+        dismissible && jobId !== null
+          ? () => dismiss.mutateAsync(
+              { kind: item.kind, jobId },
+              {
+                onSuccess: () => toast.info(t`已移除任务记录`),
+                onError: (error) => toast.error(t`移除任务记录失败`, {
+                  description: dataErrorMessage(error) ?? t`请稍后重试。`,
+                }),
+              },
+            )
+          : undefined,
+      dismissPending:
+        dismiss.isPending && dismiss.variables.jobId === jobId && dismiss.variables.kind === item.kind,
       retryPending,
       restart:
         restartable
@@ -216,6 +241,7 @@ function recoveryFor({ item, project, restartable, retryPending, run, navigate }
   return {
     label: <Trans>查看阶段日志</Trans>,
     onAction: () => void navigate(taskDetailPath(item)),
+    navigatesToDetail: true,
   };
 }
 

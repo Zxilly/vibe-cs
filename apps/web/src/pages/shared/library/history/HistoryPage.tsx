@@ -190,9 +190,11 @@ export function HistoryWorkspace({ embedded = false, onReturnToLibrary }: Histor
       label: <Trans>Steam 设置</Trans>,
       onSelect: () => void navigate('/settings?section=files&item=steam'),
       control: (
-        <RouteLink to="/settings?section=files&item=steam">
-          <Trans>Steam 设置</Trans>
-        </RouteLink>
+        <Button asChild variant="ghost">
+          <RouteLink to="/settings?section=files&item=steam" className="no-underline">
+            <Trans>Steam 设置</Trans>
+          </RouteLink>
+        </Button>
       ),
     },
   ];
@@ -252,7 +254,7 @@ export function HistoryWorkspace({ embedded = false, onReturnToLibrary }: Histor
         </div>
       }
       footer={
-        selectedRows.length === 0 ? null : (
+        selectedRows.length > 0 ? (
           <SelectionBar
             summary={<Trans>已选 {selectedRows.length} 场</Trans>}
             primary={
@@ -269,6 +271,14 @@ export function HistoryWorkspace({ embedded = false, onReturnToLibrary }: Histor
               <Trans>取消选择</Trans>
             </Button>
           </SelectionBar>
+        ) : history.data === undefined ? null : (
+          <Pagination
+            page={page}
+            pageSize={HISTORY_PAGE_SIZE}
+            total={total}
+            onPageChange={(next) => { setSelected(new Set()); setPage(next); }}
+            summary={<Trans>共 {total} 场对局</Trans>}
+          />
         )
       }
     >
@@ -388,15 +398,6 @@ export function HistoryWorkspace({ embedded = false, onReturnToLibrary }: Histor
                   </Button>
                 </>
               }
-            />
-          )}
-          footer={history.data === undefined ? null : (
-            <Pagination
-              page={page}
-              pageSize={HISTORY_PAGE_SIZE}
-              total={total}
-              onPageChange={(next) => { setSelected(new Set()); setPage(next); }}
-              summary={<Trans>共 {total} 场对局</Trans>}
             />
           )}
         />

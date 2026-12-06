@@ -47,12 +47,12 @@ export function GuidePage() {
       {/* `items-start`: the two columns are unrelated readouts, and the left
           one is three fixed cards. Stretching it to the taller column left a
           panel with a page of empty border under its last card. */}
-      <div className="grid min-h-0 grid-cols-1 items-start gap-5 p-6 xl:grid-cols-[minmax(0,1.5fr)_minmax(24rem,1fr)]">
+      <div className="grid flex-none grid-cols-1 items-start gap-5 p-6 xl:grid-cols-[minmax(0,1.5fr)_minmax(24rem,1fr)]">
         <section className="flex min-w-0 flex-col gap-3">
           <h2 className="text-lg font-medium text-text">
             <Trans>创建第一份作品</Trans>
           </h2>
-          <ol className="flex flex-col overflow-hidden rounded-lg border border-divider bg-bg">
+          <ol className="flex flex-none flex-col overflow-hidden rounded-lg border border-divider bg-bg">
             {FIRST_RUN_STEPS.map((step, index) => {
               const current = progress?.current === step.id;
               const done = progress?.done.has(step.id) ?? false;
@@ -103,7 +103,7 @@ export function GuidePage() {
           </ol>
         </section>
 
-        <section className="flex min-w-0 flex-col overflow-hidden rounded-lg border border-divider bg-bg">
+        <section className="flex min-w-0 flex-none flex-col overflow-hidden rounded-lg border border-divider bg-bg">
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-divider bg-surface-chrome px-5 py-3.5">
             <h2 className="text-md font-medium text-text">
               <Trans>环境检查</Trans>

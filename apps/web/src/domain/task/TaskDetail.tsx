@@ -37,7 +37,7 @@
 
 import { t } from '@lingui/core/macro';
 import { Trans } from '@lingui/react/macro';
-import { ChevronRight } from 'lucide-react';
+import { ChevronRight, TriangleAlert } from 'lucide-react';
 import type { ReactNode } from 'react';
 
 import { TableSkeleton } from '../../design/data';
@@ -89,19 +89,24 @@ export interface TaskDetailProps {
   readonly onCancel?: (() => void | Promise<unknown>) | undefined;
   /** The cancel request is in flight; 取消 waits instead of firing twice. */
   readonly cancelPending?: boolean | undefined;
+  /** 「移除」 — dismisses a terminal task from history. */
+  readonly onDismiss?: (() => void | Promise<unknown>) | undefined;
+  /** The dismiss request is in flight. */
+  readonly dismissPending?: boolean | undefined;
+  /** Inline back button in compact drawer headers to avoid stacked header chrome. */
+  readonly onBack?: (() => void) | undefined;
+  readonly backLabel?: ReactNode | undefined;
   readonly timeZone?: string | undefined;
   readonly className?: string | undefined;
   readonly compact?: boolean | undefined;
 }
-
-const READY_EMPTY_LOG: TaskLogState = { status: 'ready', entries: [] };
 
 export function TaskDetail({
   task,
   title,
   showId = true,
   stages,
-  log = READY_EMPTY_LOG,
+  log,
   facts,
   artifacts,
   links,
@@ -111,6 +116,10 @@ export function TaskDetail({
   retryPending = false,
   onCancel,
   cancelPending = false,
+  onDismiss,
+  dismissPending = false,
+  onBack,
+  backLabel,
   timeZone,
   className,
   compact = false,
@@ -129,6 +138,11 @@ export function TaskDetail({
           holds a 19px title and a 32px button, so it takes the panel-head token
           and lets the padding carry the difference. */}
       <header className="flex flex-none flex-wrap items-center gap-3 border-b border-divider bg-surface-chrome px-4 py-2.5">
+        {onBack === undefined ? null : (
+          <Button variant="ghost" size="sm" onClick={onBack} className="-ml-1.5 flex-none">
+            {backLabel ?? <Trans>‹ 返回</Trans>}
+          </Button>
+        )}
         {/* The compact panel is 380px wide and a recording's subject carries
             its clip count at the end (「录制 · Mirage 残局集锦 · 6 镜头」), so
             it wraps to a second line rather than losing its tail; the wide
@@ -175,6 +189,16 @@ export function TaskDetail({
           {onCancel !== undefined ? (
             <TaskCancelButton task={task} onConfirm={onCancel} pending={cancelPending} variant="secondary" />
           ) : null}
+          {onDismiss !== undefined ? (
+            <Button
+              variant="ghost"
+              size="sm"
+              disabled={dismissPending}
+              onClick={() => void onDismiss()}
+            >
+              <Trans>移除</Trans>
+            </Button>
+          ) : null}
           {onRetry !== undefined ? (
             <Button
               variant="primary"
@@ -189,11 +213,11 @@ export function TaskDetail({
         </div>
       </header>
 
-      <div className={cn('flex min-h-0 flex-1 flex-col', !compact && 'lg:flex-row')}>
-        {/* `min-h-0` so the stage log's own scroll can actually engage: without
-            it a flex child refuses to shrink below its content and the overflow
-            moves back out to the page. */}
-        <div className={cn('flex min-h-0 min-w-0 flex-1 flex-col gap-3 p-4', !compact && 'lg:border-r lg:border-divider')}>
+      <div className={cn('flex min-h-0 flex-1 flex-col overflow-y-auto', !compact && 'lg:flex-row lg:overflow-hidden')}>
+        {/* `lg:min-h-0 lg:flex-1` so the stage log's own scroll engages on wide
+            split layouts while narrow stacked layouts scroll as one body without
+            compressing the top pane underneath 任务概览. */}
+        <div className={cn('flex min-w-0 flex-col gap-3 p-4', !compact && 'lg:min-h-0 lg:flex-1 lg:border-r lg:border-divider')}>
           <StageTimeline
             label={t`任务阶段`}
             stages={stages ?? []}
@@ -201,31 +225,53 @@ export function TaskDetail({
           />
 
           {task.status === 'failed' ? (
-            <Alert
-              variant="danger"
-              className="rounded-md"
-              action={{
-                label: <span className="whitespace-nowrap font-medium">{task.failure.recovery.label}</span>,
-                onAction: task.failure.recovery.onAction,
-                ...(task.failure.recovery.disabled === undefined
-                  ? {}
-                  : { disabled: task.failure.recovery.disabled }),
-              }}
-              {...(task.failure.impact === undefined ? {} : { detail: task.failure.impact })}
-            >
-              <div className="flex flex-col gap-0.5 text-sm">
-                <span className="font-medium">{taskFailureLabels()[task.failure.reason]}</span>
-                {task.failure.detail === undefined ? null : (
-                  <span className="text-xs leading-relaxed text-fail-text">{task.failure.detail}</span>
-                )}
+            task.failure.recovery.navigatesToDetail === true ? (
+              <div
+                role="alert"
+                className="flex items-start gap-2.5 rounded-md border border-fail-border bg-fail-surface px-3.5 py-2.5 text-fail-text"
+              >
+                <TriangleAlert size={18} strokeWidth={1.5} aria-hidden className="mt-0.5 flex-none text-fail" />
+                <div className="flex min-w-0 flex-1 flex-col gap-0.5 text-sm">
+                  <span className="font-medium">{taskFailureLabels()[task.failure.reason]}</span>
+                  {task.failure.detail === undefined ? null : (
+                    <span className="break-words text-xs leading-relaxed text-fail-text [overflow-wrap:anywhere]">
+                      {task.failure.detail}
+                    </span>
+                  )}
+                  {task.failure.impact === undefined ? null : (
+                    <span className="text-xs leading-relaxed text-fail-text">{task.failure.impact}</span>
+                  )}
+                </div>
               </div>
-            </Alert>
+            ) : (
+              <Alert
+                variant="danger"
+                className="rounded-md"
+                action={{
+                  label: <span className="whitespace-nowrap font-medium">{task.failure.recovery.label}</span>,
+                  onAction: task.failure.recovery.onAction,
+                  ...(task.failure.recovery.disabled === undefined
+                    ? {}
+                    : { disabled: task.failure.recovery.disabled }),
+                }}
+                {...(task.failure.impact === undefined ? {} : { detail: task.failure.impact })}
+              >
+                <div className="flex flex-col gap-0.5 text-sm">
+                  <span className="font-medium">{taskFailureLabels()[task.failure.reason]}</span>
+                  {task.failure.detail === undefined ? null : (
+                    <span className="break-words text-xs leading-relaxed text-fail-text [overflow-wrap:anywhere]">
+                      {task.failure.detail}
+                    </span>
+                  )}
+                </div>
+              </Alert>
+            )
           ) : null}
 
-          <StageLog log={log} {...(timeZone === undefined ? {} : { timeZone })} />
+          {log === undefined ? null : <StageLog log={log} {...(timeZone === undefined ? {} : { timeZone })} />}
         </div>
 
-        <div className={cn('flex w-full flex-none flex-col gap-3 p-4', !compact && 'lg:w-[var(--w-inspector-wide)]')}>
+        <div className={cn('flex w-full flex-none flex-col gap-3 p-4', !compact && 'lg:min-h-0 lg:w-[var(--w-inspector-wide)] lg:overflow-y-auto')}>
           {facts === undefined || facts.length === 0 ? null : (
             <section className="flex flex-col gap-3 rounded-md border border-divider bg-bg p-3.5">
               <h3 className="font-heading text-sm font-medium text-text"><Trans>任务概览</Trans></h3>
@@ -255,7 +301,7 @@ export function TaskDetail({
           {technicalDetails === undefined || technicalDetails.length === 0 ? null : (
             <details
               open={technicalDetailsExpanded || undefined}
-              className="group mt-auto overflow-hidden rounded-md border border-divider bg-neutral-100"
+              className="group mt-auto flex-none overflow-hidden rounded-md border border-divider bg-neutral-100"
             >
               <summary className="flex cursor-pointer list-none items-center gap-2 px-3 py-2 text-sm transition-colors hover:bg-action-hover">
                 <ChevronRight

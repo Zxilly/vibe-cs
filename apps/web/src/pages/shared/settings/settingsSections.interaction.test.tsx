@@ -506,11 +506,11 @@ describe('高级与诊断', () => {
     expect(screen.getByRole('link', { name: '打开使用引导' }).getAttribute('href')).toBe('/guide');
   });
 
-  it('uses title rails for diagnostic readouts', async () => {
+  it('uses stacked cards matching the other settings sections', async () => {
     render(<AdvancedSection />, DIAGNOSTIC_STUBS);
     await loaded('运行状态');
 
-    expect(document.querySelectorAll('[data-settings-layout="split"]')).toHaveLength(5);
+    expect(document.querySelectorAll('[data-settings-layout="stacked"]')).toHaveLength(5);
   });
 
   it('prepares a missing managed capture component and refreshes its status', async () => {

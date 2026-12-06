@@ -58,6 +58,7 @@
 import { Trans } from '@lingui/react/macro';
 import type { ReactNode } from 'react';
 
+import { RECORDING_STAGE_IDS } from '../../design/feedback';
 import { ANALYSIS_STAGE_IDS } from '.';
 import type {
   TaskArtifact,
@@ -71,6 +72,7 @@ import type {
   TaskSummary,
 } from '.';
 import type { ActivityStatus, JobFailureCode } from '../../shared/desktop/dto';
+import { stripVerbatimPaths } from '../../shared/desktop/pathDisplay';
 import type { ActivityItem } from '../../shared/desktop/viewModels';
 
 /* ── status ──────────────────────────────────────────────────────────────── */
@@ -121,7 +123,14 @@ export function taskKindOfActivity(item: ActivityItem): TaskKind {
 export function taskProgressOfActivity(item: ActivityItem): TaskProgress | undefined {
   const { completed_units: completed, total_units: total, unit } = item;
   if (completed !== null && total !== null && total > 0 && unit !== null) {
-    return { completed, total, unit };
+    /* The recording backend reports 5 pre-publish stage ordinals while the
+       drawn stage bar has 6 stages including 发布; align the denominator so
+       progress readouts match the drawn stage bar. */
+    const normalizedTotal =
+      item.kind === 'recording' && unit === 'stages' && total < RECORDING_STAGE_IDS.length
+        ? RECORDING_STAGE_IDS.length
+        : total;
+    return { completed, total: normalizedTotal, unit };
   }
   if (item.progress_percent !== null) {
     return { completed: item.progress_percent, total: 100, unit: 'percent' };
@@ -255,7 +264,7 @@ export function toTaskSummary(item: ActivityItem, options: TaskSummaryOptions): 
   const base = {
     id: item.id,
     kind: taskKindOfActivity(item),
-    subject: item.subject ?? item.id,
+    subject: stripVerbatimPaths(item.subject ?? item.id),
     startedAt: item.created_at,
     ...(stage === undefined ? {} : { stage }),
     ...(progress === undefined ? {} : { progress }),
@@ -270,12 +279,21 @@ export function toTaskSummary(item: ActivityItem, options: TaskSummaryOptions): 
     ...base,
     status,
     failure: {
-      reason: item.failure === null ? 'unknown' : FAILURE_REASON[item.failure.code],
-      ...(item.error === null ? {} : { detail: item.error }),
+      reason: failureReasonOf(item),
+      ...(item.error === null ? {} : { detail: stripVerbatimPaths(item.error) }),
       ...(options.impact === undefined ? {} : { impact: options.impact }),
       recovery: options.recovery,
     },
   };
+}
+
+function failureReasonOf(item: ActivityItem): TaskFailureReason {
+  if (item.failure === null) return 'unknown';
+  const { code } = item.failure;
+  if (code === 'dependency_missing' || code === 'dependency_failed') {
+    return item.kind === 'recording' ? 'game-unavailable' : 'dependency-failed';
+  }
+  return FAILURE_REASON[code];
 }
 
 /**

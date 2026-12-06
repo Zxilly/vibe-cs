@@ -59,6 +59,7 @@ import { useRecoverConfiguration, useRecoveryStatus } from '../../../data/config
 import { dataErrorMessage } from '../../../data/errors';
 import { useCleanupMissingOutputs, useCleanupStagedOutputs, useRecoveryScan } from '../../../data/outputs';
 import { formatBytes } from '../../../domain/media/outputModel';
+import { stripVerbatimPaths } from '../../../shared/desktop/pathDisplay';
 
 type Pending = 'config' | 'staged' | 'missing';
 
@@ -107,7 +108,7 @@ export function RecoveryPage() {
         />
       }
     >
-      <div className="flex flex-col gap-5 p-6">
+      <div className="flex flex-none flex-col gap-5 p-6">
         {status.isError ? (
           <Alert variant="danger" action={{ label: <Trans>重试</Trans>, onAction: () => void status.refetch() }}>
             <Trans>无法读取恢复状态，请重试。</Trans>
@@ -178,7 +179,7 @@ export function RecoveryPage() {
               <ul className="flex flex-col gap-1 rounded-md border border-divider bg-neutral-100 px-3 py-2">
                 {status.data.affected_files.map((file) => (
                   <li key={file} className="break-all font-mono text-xs text-neutral-700">
-                    {file}
+                    {stripVerbatimPaths(file)}
                   </li>
                 ))}
               </ul>
@@ -484,7 +485,7 @@ interface RecoveryCardProps {
 
 function RecoveryCard({ title, state, effect, untouched, detail, action, result, resultTone = 'ok' }: RecoveryCardProps) {
   return (
-    <section className="flex flex-col overflow-hidden rounded-lg border border-divider bg-bg transition-colors hover:border-neutral-500">
+    <section className="flex flex-none flex-col overflow-hidden rounded-lg border border-divider bg-bg transition-colors hover:border-neutral-500">
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-divider bg-surface-chrome px-5 py-3.5">
         <h2 className="text-md font-medium text-text">{title}</h2>
         <div className="flex flex-wrap items-center gap-2">{state}</div>

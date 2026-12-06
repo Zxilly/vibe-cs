@@ -44,6 +44,7 @@ import type {
   AnalysisRunEvent,
   AnalysisRunEventCode,
 } from '../../shared/desktop/dto';
+import { stripVerbatimPaths } from '../../shared/desktop/pathDisplay';
 import type { ActivityItem } from '../../shared/desktop/viewModels';
 import { analysisStageLabels, RECORDING_STAGE_BY_MESSAGE } from './taskModel';
 
@@ -164,7 +165,7 @@ export function analysisLogEntries(events: readonly AnalysisRunEvent[]): TaskLog
         <>
           {labels[event.message_code]}
           {' · '}
-          {event.detail}
+          {stripVerbatimPaths(event.detail)}
         </>
       ),
     ...(EMPHASISED_CODES.has(event.message_code) ? { emphasis: true } : {}),

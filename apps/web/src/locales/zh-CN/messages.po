@@ -23,10 +23,6 @@ msgstr " 另有 {0} 个文件未能删除，可能正被占用。"
 msgid " 这次只扫描了一部分，可能还有剩余。"
 msgstr " 这次只扫描了一部分，可能还有剩余。"
 
-#: src/pages/analysis/evidence/EvidenceEmpty.tsx:126
-msgid "。可移除部分条件后重试。"
-msgstr "。可移除部分条件后重试。"
-
 #: src/pages/shared/settings/RecoveryPage.tsx:248
 #: src/pages/shared/settings/RecoveryPage.tsx:328
 msgid "· 只扫描了一部分"
@@ -135,13 +131,6 @@ msgstr "{0, plural, other {导入 # 个文件}}"
 msgid "{0, plural, other {已导出 # 条对话}}"
 msgstr "{0, plural, other {已导出 # 条对话}}"
 
-#. placeholder {0}: row.demo_display_name
-#. placeholder {1}: row.map_name
-#. placeholder {2}: row.round
-#: src/pages/analysis/evidence/EvidenceDetail.tsx:172
-msgid "{0} · {1} · 第 {2} 回合"
-msgstr "{0} · {1} · 第 {2} 回合"
-
 #. placeholder {0}: player.last_team ?? NO_VALUE
 #. placeholder {1}: player.stats.matches
 #. placeholder {2}: player.aliases_total
@@ -157,7 +146,7 @@ msgstr "{0} · {1} 杀"
 
 #. placeholder {0}: opening.leaderName
 #. placeholder {1}: opening.leaderCount
-#: src/pages/analysis/match/views/ReviewView.tsx:952
+#: src/pages/analysis/match/views/ReviewView.tsx:471
 msgid "{0} · {1} 次首杀"
 msgstr "{0} · {1} 次首杀"
 
@@ -165,14 +154,6 @@ msgstr "{0} · {1} 次首杀"
 #: src/domain/project/AddToProjectDialog.tsx:68
 msgid "{0} · 新作品"
 msgstr "{0} · 新作品"
-
-#. placeholder {0}: annotation.demo_display_name
-#. placeholder {0}: annotation.map_name
-#. placeholder {1}: annotation.round
-#: src/pages/analysis/evidence/EvidenceAnnotationDetail.tsx:82
-#: src/pages/analysis/evidence/EvidenceAnnotationDetail.tsx:142
-msgid "{0} · 第 {1} 回合"
-msgstr "{0} · 第 {1} 回合"
 
 #. placeholder {0}: duels.length
 #. placeholder {1}: opening.unattributed
@@ -224,7 +205,7 @@ msgid "{0} 入点预览"
 msgstr "{0} 入点预览"
 
 #. placeholder {0}: mapDisplayName(mapName) ?? demoId
-#: src/pages/analysis/match/views/ReplayView.tsx:423
+#: src/pages/analysis/match/views/ReplayView.tsx:422
 msgid "{0} 全场回放"
 msgstr "{0} 全场回放"
 
@@ -254,17 +235,11 @@ msgstr "{0} 回合"
 msgid "{0} 场"
 msgstr "{0} 场"
 
-#. placeholder {0}: availability.indexed_demos
-#. placeholder {1}: availability.indexed_items
-#: src/pages/analysis/evidence/EvidencePage.tsx:299
-msgid "{0} 场比赛 · {1} 条证据"
-msgstr "{0} 场比赛 · {1} 条证据"
-
 #. placeholder {0}: matchup.playerName
 #. placeholder {1}: matchup.opponentName
 #. placeholder {2}: matchup.kills
 #. placeholder {3}: matchup.deaths
-#: src/pages/analysis/match/views/ReviewView.tsx:294
+#: src/pages/analysis/match/views/ReviewView.tsx:227
 msgid "{0} 对位 {1} 打出 {2} 比 {3}"
 msgstr "{0} 对位 {1} 打出 {2} 比 {3}"
 
@@ -286,8 +261,8 @@ msgstr "{0} 所选片段出点预览"
 #. placeholder {0}: opening.leaderName
 #. placeholder {1}: opening.roundsWithOpening
 #. placeholder {2}: opening.leaderCount
-#: src/pages/analysis/match/views/ReviewView.tsx:271
-#: src/pages/analysis/match/views/ReviewView.tsx:966
+#: src/pages/analysis/match/views/ReviewView.tsx:204
+#: src/pages/analysis/match/views/ReviewView.tsx:483
 msgid "{0} 拿下了 {1} 个回合里的 {2} 次首杀"
 msgstr "{0} 拿下了 {1} 个回合里的 {2} 次首杀"
 
@@ -337,7 +312,7 @@ msgstr "{0} 的移动路线"
 
 #. placeholder {0}: utility.playerName
 #. placeholder {1}: utility.damage
-#: src/pages/analysis/match/views/ReviewView.tsx:315
+#: src/pages/analysis/match/views/ReviewView.tsx:248
 msgid "{0} 的道具打出 {1} 点伤害"
 msgstr "{0} 的道具打出 {1} 点伤害"
 
@@ -354,7 +329,7 @@ msgstr "{0} 秒"
 
 #. placeholder {0}: mapDisplayName(mapName) ?? demoId
 #. placeholder {1}: context.round
-#: src/pages/analysis/match/views/ReplayView.tsx:424
+#: src/pages/analysis/match/views/ReplayView.tsx:423
 msgid "{0} 第 {1} 回合"
 msgstr "{0} 第 {1} 回合"
 
@@ -536,10 +511,6 @@ msgstr "{status}，高于所选选手"
 msgid "{subject}"
 msgstr "{subject}"
 
-#: src/pages/analysis/evidence/EvidenceDetail.tsx:166
-msgid "{subject} → {target}"
-msgstr "{subject} → {target}"
-
 #: src/pages/analysis/match/views/RoundsView.tsx:196
 msgid "{teamAName} 存活"
 msgstr "{teamAName} 存活"
@@ -647,15 +618,11 @@ msgstr "＋ 添加选手"
 #: src/pages/analysis/match/views/DuelsView.tsx:923
 #: src/pages/analysis/match/views/HighlightsView.tsx:463
 #: src/pages/analysis/match/views/PlayersView.tsx:560
-#: src/pages/analysis/match/views/RoundsView.tsx:768
+#: src/pages/analysis/match/views/RoundsView.tsx:767
 msgid "2D 回放"
 msgstr "2D 回放"
 
-#: src/pages/analysis/evidence/EvidenceDetail.tsx:145
-msgid "2D 回放定位"
-msgstr "2D 回放定位"
-
-#: src/pages/analysis/match/views/ReplayView.tsx:430
+#: src/pages/analysis/match/views/ReplayView.tsx:429
 msgid "2D 地图"
 msgstr "2D 地图"
 
@@ -675,16 +642,16 @@ msgstr "3D 地图：拖动旋转，右键平移，滚轮缩放；方向键可平
 msgid "3D 渲染已中断，请重新加载视图。"
 msgstr "3D 渲染已中断，请重新加载视图。"
 
-#: src/pages/analysis/match/views/ReplayView.tsx:430
+#: src/pages/analysis/match/views/ReplayView.tsx:429
 msgid "3D 视图"
 msgstr "3D 视图"
 
-#: src/pages/analysis/match/views/ReplayView.tsx:584
+#: src/pages/analysis/match/views/ReplayView.tsx:583
 msgid "3D 视图加载完成后可复位视角"
 msgstr "3D 视图加载完成后可复位视角"
 
 #: src/domain/scene3d/Scene3DView.tsx:246
-#: src/pages/analysis/match/views/ReplayView.tsx:560
+#: src/pages/analysis/match/views/ReplayView.tsx:559
 msgid "3D 视角"
 msgstr "3D 视角"
 
@@ -807,8 +774,8 @@ msgid "AI 与 Agent"
 msgstr "AI 与 Agent"
 
 #: src/pages/analysis/match/MatchWorkspacePage.tsx:194
-#: src/pages/analysis/match/views/ReviewView.tsx:155
-#: src/pages/analysis/match/views/ReviewView.tsx:160
+#: src/pages/analysis/match/views/ReviewView.tsx:112
+#: src/pages/analysis/match/views/ReviewView.tsx:117
 msgid "AI 点评"
 msgstr "AI 点评"
 
@@ -824,7 +791,7 @@ msgstr "API 密钥"
 msgid "API 密钥和私密请求头由上方的连接配置保管。"
 msgstr "API 密钥和私密请求头由上方的连接配置保管。"
 
-#: src/pages/analysis/match/views/ReplayView.tsx:515
+#: src/pages/analysis/match/views/ReplayView.tsx:514
 msgid "C4 位置"
 msgstr "C4 位置"
 
@@ -889,8 +856,8 @@ msgid "Demo 源文件缺失，请先恢复文件或在资料库重新导入"
 msgstr "Demo 源文件缺失，请先恢复文件或在资料库重新导入"
 
 #: src/app/command/commandRegistry.ts:175
-#: src/app/shell/navigation.tsx:55
-#: src/app/shell/navigation.tsx:78
+#: src/app/shell/navigation.tsx:53
+#: src/app/shell/navigation.tsx:76
 #: src/pages/shared/library/LibraryPage.tsx:536
 msgid "Demo 资料库"
 msgstr "Demo 资料库"
@@ -967,21 +934,17 @@ msgstr "R{0}"
 #. placeholder {0}: citation.round
 #. placeholder {1}: citation.actor
 #. placeholder {1}: citation.label
-#: src/pages/analysis/match/views/ReviewView.tsx:478
-#: src/pages/analysis/match/views/ReviewView.tsx:484
+#: src/pages/analysis/match/views/ReviewView.tsx:411
+#: src/pages/analysis/match/views/ReviewView.tsx:417
 msgid "R{0} · {1}"
 msgstr "R{0} · {1}"
 
 #. placeholder {0}: citation.round
 #. placeholder {1}: citation.actor
 #. placeholder {2}: citation.target
-#: src/pages/analysis/match/views/ReviewView.tsx:488
+#: src/pages/analysis/match/views/ReviewView.tsx:421
 msgid "R{0} · {1} → {2}"
 msgstr "R{0} · {1} → {2}"
-
-#: src/pages/analysis/match/views/ReviewView.tsx:96
-msgid "Review 分区"
-msgstr "Review 分区"
 
 #: src/domain/editing/ProjectTimeline.tsx:6416
 msgid "Solo：只监听所有已 Solo 的音频轨"
@@ -1080,11 +1043,6 @@ msgstr "Through Edit 标记"
 #: src/pages/shared/settings/AiAgentSection.tsx:945
 msgid "Top P"
 msgstr "Top P"
-
-#: src/pages/analysis/evidence/evidenceEventLabel.ts:38
-msgctxt "evidence-event"
-msgid "一枪"
-msgstr "一枪"
 
 #: src/domain/editing/ProjectTimeline.tsx:2651
 msgid "上一个修改"
@@ -1214,11 +1172,6 @@ msgstr "下一页"
 msgid "下包"
 msgstr "下包"
 
-#: src/pages/analysis/evidence/evidenceEventLabel.ts:31
-msgctxt "evidence-event"
-msgid "下包"
-msgstr "下包"
-
 #: src/pages/shared/settings/AppSection.tsx:122
 msgid "下次启动应用时生效。"
 msgstr "下次启动应用时生效。"
@@ -1292,13 +1245,12 @@ msgid "不再显示"
 msgstr "不再显示"
 
 #: src/domain/editing/ProjectMediaWorkspace.tsx:1222
-#: src/pages/analysis/evidence/EvidenceDetail.tsx:198
 #: src/pages/shared/settings/AdvancedSection.tsx:225
 msgid "不可用"
 msgstr "不可用"
 
 #. placeholder {0}: gaps.length
-#: src/pages/analysis/match/views/ReviewView.tsx:343
+#: src/pages/analysis/match/views/ReviewView.tsx:276
 msgid "不可用的统计（{0}）"
 msgstr "不可用的统计（{0}）"
 
@@ -1310,19 +1262,7 @@ msgstr "不接受符号链接根目录"
 msgid "不支持的二进制回放格式"
 msgstr "不支持的二进制回放格式"
 
-#. placeholder {0}: condition.value
-#: src/pages/analysis/evidence/conditionSummary.tsx:36
-#: src/pages/analysis/evidence/EvidenceConditions.tsx:95
-msgid "不早于 {0}"
-msgstr "不早于 {0}"
-
-#. placeholder {0}: condition.value
-#: src/pages/analysis/evidence/conditionSummary.tsx:38
-#: src/pages/analysis/evidence/EvidenceConditions.tsx:97
-msgid "不晚于 {0}"
-msgstr "不晚于 {0}"
-
-#: src/pages/analysis/match/views/ReplayView.tsx:455
+#: src/pages/analysis/match/views/ReplayView.tsx:454
 msgid "不聚焦选手"
 msgstr "不聚焦选手"
 
@@ -1350,14 +1290,6 @@ msgstr "两支队伍分别以哪种方式赢下回合"
 #: src/pages/analysis/match/views/EquipmentChart.tsx:27
 msgid "两队逐回合装备价值"
 msgstr "两队逐回合装备价值"
-
-#: src/pages/analysis/evidence/EvidenceDetail.tsx:347
-msgid "为什么这条值得剪"
-msgstr "为什么这条值得剪"
-
-#: src/pages/analysis/match/views/ReplayView.tsx:994
-msgid "为所选事件加注释"
-msgstr "为所选事件加注释"
 
 #. placeholder {0}: cameraStyleLabel(inspection.effectiveStyle)
 #: src/domain/editing/ClipCameraInspection.tsx:60
@@ -1387,7 +1319,6 @@ msgstr "主题已切换并保存"
 
 #: src/domain/editing/ProjectTimeline.tsx:6701
 #: src/domain/editing/ProjectTimeline.tsx:6702
-#: src/pages/analysis/evidence/EvidenceDetail.tsx:179
 #: src/pages/analysis/match/views/RoundsView.tsx:260
 #: src/pages/editing/editor/ProjectWorkspacePage.tsx:2721
 msgid "事件"
@@ -1400,7 +1331,7 @@ msgid "事件 {0} {1}"
 msgstr "事件 {0} {1}"
 
 #. placeholder {0}: rows.length
-#: src/pages/analysis/match/views/ReplayView.tsx:976
+#: src/pages/analysis/match/views/ReplayView.tsx:973
 msgid "事件 {0} 条"
 msgstr "事件 {0} 条"
 
@@ -1416,7 +1347,7 @@ msgstr "二进制数据不完整或校验失败，请重试。"
 msgid "二进制数据解压失败，请重试。"
 msgstr "二进制数据解压失败，请重试。"
 
-#: src/shared/desktop/client.ts:240
+#: src/shared/desktop/client.ts:234
 msgid "二进制数据超过 {maximumMebibytes} MiB 上限。"
 msgstr "二进制数据超过 {maximumMebibytes} MiB 上限。"
 
@@ -1424,7 +1355,7 @@ msgstr "二进制数据超过 {maximumMebibytes} MiB 上限。"
 msgid "二进制数据超过大小限制。"
 msgstr "二进制数据超过大小限制。"
 
-#: src/app/shell/navigation.tsx:67
+#: src/app/shell/navigation.tsx:65
 msgid "交付"
 msgstr "交付"
 
@@ -1466,12 +1397,6 @@ msgstr "仅桌面端支持导入本地素材"
 #: src/domain/editing/ProjectMediaWorkspace.tsx:294
 msgid "仅桌面端支持重新定位源文件"
 msgstr "仅桌面端支持重新定位源文件"
-
-#: src/pages/analysis/evidence/conditionSummary.tsx:34
-#: src/pages/analysis/evidence/EvidenceConditions.tsx:93
-#: src/pages/analysis/evidence/EvidenceConditions.tsx:301
-msgid "仅爆头"
-msgstr "仅爆头"
 
 #: src/domain/editing/ProjectMediaWorkspace.tsx:416
 msgid "仅视频素材支持"
@@ -1610,11 +1535,6 @@ msgstr "任务进度"
 msgid "任务阶段"
 msgstr "任务阶段"
 
-#: src/pages/analysis/evidence/evidenceEventLabel.ts:27
-msgctxt "evidence-event"
-msgid "伤害"
-msgstr "伤害"
-
 #: src/pages/analysis/match/views/DuelsView.tsx:771
 msgid "伤害 出 / 入"
 msgstr "伤害 出 / 入"
@@ -1738,7 +1658,7 @@ msgstr "你仍可查看预览和时间轴。Agent 完成后即可继续编辑。
 msgid "使用地图时按需生成缓存，地图更新后自动重新生成。"
 msgstr "使用地图时按需生成缓存，地图更新后自动重新生成。"
 
-#: src/app/command/commandRegistry.ts:228
+#: src/app/command/commandRegistry.ts:222
 #: src/app/routeCrumb.ts:74
 #: src/pages/shared/onboarding/GuidePage.tsx:42
 #: src/pages/shared/settings/AdvancedSection.tsx:348
@@ -1748,10 +1668,6 @@ msgstr "使用引导"
 #: src/pages/shared/settings/AiAgentSection.tsx:899
 msgid "使用提供方默认值"
 msgstr "使用提供方默认值"
-
-#: src/pages/analysis/match/views/ReviewView.tsx:709
-msgid "例如：R21 的穿墙点可做教学"
-msgstr "例如：R21 的穿墙点可做教学"
 
 #: src/pages/shared/library/LibraryPage.tsx:877
 msgid "例如：残局、待剪素材"
@@ -1765,9 +1681,6 @@ msgstr "依赖检查"
 msgid "依赖组件异常"
 msgstr "依赖组件异常"
 
-#: src/pages/analysis/evidence/EvidenceAnnotationDetail.tsx:199
-#: src/pages/analysis/evidence/EvidenceDetail.tsx:251
-#: src/pages/analysis/match/views/ReviewView.tsx:814
 #: src/pages/shared/library/SaveViewDialog.tsx:50
 #: src/pages/shared/settings/AppSection.tsx:231
 msgid "保存"
@@ -1777,7 +1690,6 @@ msgstr "保存"
 msgid "保存 Steam 设置"
 msgstr "保存 Steam 设置"
 
-#: src/pages/analysis/evidence/EvidenceDetail.tsx:358
 #: src/pages/analysis/match/views/RoundsView.tsx:699
 msgid "保存中…"
 msgstr "保存中…"
@@ -1993,16 +1905,8 @@ msgstr "元数据没能导出"
 msgid "先写下要调整什么"
 msgstr "先写下要调整什么"
 
-#: src/pages/analysis/match/views/ReviewView.tsx:719
-msgid "先在 2D 回放事件列表中选择一个事件"
-msgstr "先在 2D 回放事件列表中选择一个事件"
-
-#: src/pages/analysis/match/views/ReviewView.tsx:732
-msgid "先在 2D 回放右侧事件列表中点选一个事件，再在这里添加证据注释。"
-msgstr "先在 2D 回放右侧事件列表中点选一个事件，再在这里添加证据注释。"
-
-#: src/pages/analysis/match/views/ReplayView.tsx:415
-#: src/pages/analysis/match/views/ReplayView.tsx:961
+#: src/pages/analysis/match/views/ReplayView.tsx:414
+#: src/pages/analysis/match/views/ReplayView.tsx:960
 msgid "先在回放中设置不同的入点和出点"
 msgstr "先在回放中设置不同的入点和出点"
 
@@ -2026,12 +1930,12 @@ msgstr "先选中要删除的片段"
 msgid "先选择一个回合、选手或片段"
 msgstr "先选择一个回合、选手或片段"
 
-#: src/pages/analysis/match/views/ReplayView.tsx:548
+#: src/pages/analysis/match/views/ReplayView.tsx:547
 msgid "先选择一名选手才能跟随"
 msgstr "先选择一名选手才能跟随"
 
-#: src/pages/analysis/match/views/ReplayView.tsx:413
-#: src/pages/analysis/match/views/ReplayView.tsx:960
+#: src/pages/analysis/match/views/ReplayView.tsx:412
+#: src/pages/analysis/match/views/ReplayView.tsx:959
 msgid "先选择这个镜头跟随的选手"
 msgstr "先选择这个镜头跟随的选手"
 
@@ -2080,10 +1984,8 @@ msgstr "全起"
 msgid "全选本页"
 msgstr "全选本页"
 
-#: src/pages/analysis/evidence/EvidenceConditions.tsx:26
-#: src/pages/analysis/evidence/EvidencePage.tsx:349
 #: src/pages/analysis/match/views/HighlightsView.tsx:227
-#: src/pages/analysis/match/views/ReplayView.tsx:535
+#: src/pages/analysis/match/views/ReplayView.tsx:534
 #: src/pages/analysis/players/PlayerHeatmapPanel.tsx:28
 #: src/pages/editing/delivery/OutputsView.tsx:31
 #: src/pages/shared/library/LibraryFilters.tsx:159
@@ -2117,10 +2019,6 @@ msgstr "全部修改"
 #: src/pages/shared/settings/AiAgentSection.tsx:1302
 msgid "全部存在本机，不上传。"
 msgstr "全部存在本机，不上传。"
-
-#: src/pages/analysis/match/views/RoundsView.tsx:775
-msgid "全部注释"
-msgstr "全部注释"
 
 #: src/domain/editing/ProjectMediaWorkspace.tsx:594
 msgid "全部状态"
@@ -2176,18 +2074,14 @@ msgstr "共 {total} 场对局"
 msgid "共 {total} 条 · 第 {firstItem}–{0} 条"
 msgstr "共 {total} 条 · 第 {firstItem}–{0} 条"
 
-#: src/pages/analysis/evidence/EvidenceAnnotations.tsx:154
-msgid "共 {total} 条注释"
-msgstr "共 {total} 条注释"
-
 #. placeholder {0}: utility.throws
 #. placeholder {1}: utility.playersFlashed
-#: src/pages/analysis/match/views/ReviewView.tsx:323
+#: src/pages/analysis/match/views/ReviewView.tsx:256
 msgid "共投出 {0} 个道具，闪到 {1} 人次。"
 msgstr "共投出 {0} 个道具，闪到 {1} 人次。"
 
 #. placeholder {0}: utility.throws
-#: src/pages/analysis/match/views/ReviewView.tsx:321
+#: src/pages/analysis/match/views/ReviewView.tsx:254
 msgid "共投出 {0} 个道具。"
 msgstr "共投出 {0} 个道具。"
 
@@ -2222,16 +2116,6 @@ msgstr "关键时刻"
 #: src/pages/analysis/match/views/OverviewView.tsx:333
 msgid "关键时刻 · 第 {0} 回合"
 msgstr "关键时刻 · 第 {0} 回合"
-
-#. placeholder {0}: condition.value
-#: src/pages/analysis/evidence/conditionSummary.tsx:26
-msgid "关键词 {0}"
-msgstr "关键词 {0}"
-
-#. placeholder {0}: condition.value
-#: src/pages/analysis/evidence/EvidenceConditions.tsx:85
-msgid "关键词：{0}"
-msgstr "关键词：{0}"
 
 #: src/app/command/CommandPalette.tsx:280
 #: src/design/layout/Inspector.tsx:232
@@ -2353,10 +2237,6 @@ msgstr "最近出场 {lastSeen}"
 msgid "最近分享代码"
 msgstr "最近分享代码"
 
-#: src/pages/analysis/evidence/EvidenceAnnotationDetail.tsx:155
-msgid "最近改动"
-msgstr "最近改动"
-
 #: src/domain/task/TaskDetailBody.tsx:127
 #: src/pages/editing/projects/ProjectsPage.tsx:122
 #: src/pages/editing/projects/ProjectsPage.tsx:359
@@ -2380,17 +2260,9 @@ msgstr "最近比赛没能读出来：{matchesError}"
 msgid "写下这场值得回头看的地方"
 msgstr "写下这场值得回头看的地方"
 
-#: src/pages/analysis/evidence/EvidenceAnnotationDetail.tsx:154
-msgid "写于"
-msgstr "写于"
-
 #: src/domain/editing/AudioTrackMixer.tsx:22
 msgid "写入 · Write"
 msgstr "写入 · Write"
-
-#: src/pages/analysis/evidence/EvidenceDetail.tsx:358
-msgid "写注释"
-msgstr "写注释"
 
 #: src/pages/shared/settings/AiAgentSection.tsx:1052
 msgid "决定对话列表保留多久。成片和后台任务不会删除。"
@@ -2432,7 +2304,6 @@ msgstr "出点必须晚于入点。请取消并调整选材范围，作品尚未
 msgid "出点须晚于入点"
 msgstr "出点须晚于入点"
 
-#: src/pages/analysis/evidence/EvidenceConditions.tsx:28
 #: src/pages/analysis/match/views/PlayersView.tsx:172
 #: src/pages/analysis/match/views/PlayersView.tsx:173
 #: src/pages/analysis/match/views/RoundsView.tsx:90
@@ -2458,7 +2329,7 @@ msgstr "击杀与死亡位置"
 msgid "击杀与目标事件 {0} 条 · 本回合共 {1} 条事件"
 msgstr "击杀与目标事件 {0} 条 · 本回合共 {1} 条事件"
 
-#: src/pages/analysis/match/views/ReplayView.tsx:501
+#: src/pages/analysis/match/views/ReplayView.tsx:500
 msgid "击杀事件"
 msgstr "击杀事件"
 
@@ -2470,16 +2341,11 @@ msgstr "击杀位置"
 msgid "击杀清场"
 msgstr "击杀清场"
 
-#: src/pages/analysis/evidence/evidenceEventLabel.ts:41
-msgctxt "evidence-event"
-msgid "刀杀"
-msgstr "刀杀"
-
 #: src/domain/editing/ProjectTimeline.tsx:2347
 msgid "分割"
 msgstr "分割"
 
-#: src/app/shell/navigation.tsx:82
+#: src/app/shell/navigation.tsx:80
 #: src/app/shell/WorkspaceModeIntro.tsx:43
 #: src/domain/task/taskVocabulary.tsx:27
 msgid "分析"
@@ -2509,7 +2375,7 @@ msgid "分析任务已提交，可在后台任务中查看进度。"
 msgstr "分析任务已提交，可在后台任务中查看进度。"
 
 #. placeholder {0}: String(value)
-#: src/shared/desktop/client.ts:366
+#: src/shared/desktop/client.ts:360
 msgid "分析响应包含未知阵营：{0}"
 msgstr "分析响应包含未知阵营：{0}"
 
@@ -2567,7 +2433,7 @@ msgstr "分析比赛后，参赛选手会出现在这里。"
 msgid "分析比赛后即可查看回合、事件和高光。"
 msgstr "分析比赛后即可查看回合、事件和高光。"
 
-#: src/pages/analysis/match/views/ReviewView.tsx:394
+#: src/pages/analysis/match/views/ReviewView.tsx:327
 msgid "分析结果未提供原因。"
 msgstr "分析结果未提供原因。"
 
@@ -2676,10 +2542,6 @@ msgstr "切换轨道静音"
 msgid "切换链接选择"
 msgstr "切换链接选择"
 
-#: src/pages/analysis/match/views/ReplayView.tsx:1009
-msgid "列表只收击杀与目标事件；伤害、购买与投掷物在证据检索里。"
-msgstr "列表只收击杀与目标事件；伤害、购买与投掷物在证据检索里。"
-
 #: src/domain/editing/ProjectMediaWorkspace.tsx:511
 msgid "列表视图"
 msgstr "列表视图"
@@ -2726,10 +2588,6 @@ msgid "创建第一份作品"
 msgstr "创建第一份作品"
 
 #: src/domain/editing/ProjectTimeline.tsx:2356
-#: src/pages/analysis/evidence/EvidenceDetail.tsx:287
-#: src/pages/analysis/evidence/EvidencePage.tsx:493
-#: src/pages/analysis/match/views/ReviewView.tsx:884
-#: src/pages/analysis/match/views/ReviewView.tsx:899
 #: src/pages/shared/library/DeleteDemosDialog.tsx:58
 msgid "删除"
 msgstr "删除"
@@ -2748,13 +2606,6 @@ msgstr "删除作品…"
 #: src/domain/editing/ClipInspector.tsx:325
 msgid "删除区间 {0} 前的速度关键帧"
 msgstr "删除区间 {0} 前的速度关键帧"
-
-#. placeholder {0}: deletingAnnotation.body
-#. placeholder {0}: deletingRow.body
-#: src/pages/analysis/evidence/EvidencePage.tsx:500
-#: src/pages/analysis/match/views/ReviewView.tsx:906
-msgid "删除后无法撤销：{0}"
-msgstr "删除后无法撤销：{0}"
 
 #: src/domain/editing/ProjectTimeline.tsx:3361
 msgid "删除已渲染预览文件？"
@@ -2821,10 +2672,6 @@ msgstr "删除标记"
 msgid "删除此布局…"
 msgstr "删除此布局…"
 
-#: src/pages/analysis/evidence/EvidenceAnnotationDetail.tsx:131
-msgid "删除注释"
-msgstr "删除注释"
-
 #: src/domain/editing/ClipInspector.tsx:860
 msgid "删除片段"
 msgstr "删除片段"
@@ -2871,11 +2718,6 @@ msgstr "删除这个已保存布局？"
 msgid "删除这个成品文件？"
 msgstr "删除这个成品文件？"
 
-#: src/pages/analysis/evidence/EvidencePage.tsx:492
-#: src/pages/analysis/match/views/ReviewView.tsx:898
-msgid "删除这条注释？"
-msgstr "删除这条注释？"
-
 #: src/domain/editing/ProjectTimeline.tsx:2614
 #: src/domain/editing/ProjectTimeline.tsx:3362
 msgid "删除预览文件"
@@ -2885,7 +2727,7 @@ msgstr "删除预览文件"
 msgid "到剪辑点结束"
 msgstr "到剪辑点结束"
 
-#: src/app/shell/navigation.tsx:60
+#: src/app/shell/navigation.tsx:58
 msgid "制作"
 msgstr "制作"
 
@@ -2960,14 +2802,12 @@ msgid "加入位置"
 msgstr "加入位置"
 
 #: src/domain/project/AddToProjectDialog.tsx:94
-#: src/pages/analysis/evidence/EvidenceDetail.tsx:155
-#: src/pages/analysis/evidence/EvidenceResults.tsx:194
 #: src/pages/analysis/match/MatchInspectorPanel.tsx:91
 #: src/pages/analysis/match/views/HighlightsView.tsx:304
 #: src/pages/analysis/match/views/HighlightsView.tsx:333
 #: src/pages/analysis/match/views/OverviewView.tsx:252
 #: src/pages/analysis/match/views/PlayersView.tsx:416
-#: src/pages/analysis/match/views/ReplayView.tsx:935
+#: src/pages/analysis/match/views/ReplayView.tsx:934
 msgid "加入作品"
 msgstr "加入作品"
 
@@ -2983,8 +2823,8 @@ msgstr "加入后时长"
 msgid "加入后是未录制片段；录制完成后才能导出。"
 msgstr "加入后是未录制片段；录制完成后才能导出。"
 
-#: src/pages/analysis/match/views/ReplayView.tsx:899
-#: src/pages/analysis/match/views/ReplayView.tsx:948
+#: src/pages/analysis/match/views/ReplayView.tsx:898
+#: src/pages/analysis/match/views/ReplayView.tsx:947
 msgid "加入当前高光"
 msgstr "加入当前高光"
 
@@ -3120,15 +2960,6 @@ msgstr "去设置"
 msgid "去设置检查 Steam 连接"
 msgstr "去设置检查 Steam 连接"
 
-#: src/pages/analysis/match/views/ReplayView.tsx:1013
-msgid "去证据检索"
-msgstr "去证据检索"
-
-#: src/pages/analysis/match/views/ReviewView.tsx:776
-msgid "去证据检索看全部注释"
-msgstr "去证据检索看全部注释"
-
-#: src/pages/analysis/evidence/EvidenceEmpty.tsx:76
 #: src/pages/analysis/players/PlayerProfilePage.tsx:257
 #: src/pages/analysis/players/PlayersPage.tsx:361
 msgid "去资料库分析一场"
@@ -3159,7 +2990,7 @@ msgstr "反恐精英"
 msgid "发布"
 msgstr "发布"
 
-#: src/shared/desktop/client.ts:1307
+#: src/shared/desktop/client.ts:1263
 msgid "发生未知错误，请重试。"
 msgstr "发生未知错误，请重试。"
 
@@ -3176,9 +3007,6 @@ msgstr "发送给 Agent"
 #: src/domain/editing/ProjectTimeline.tsx:3232
 #: src/domain/editing/ProjectWorkspaceManager.tsx:216
 #: src/domain/task/TaskCancelButton.tsx:124
-#: src/pages/analysis/evidence/EvidenceAnnotationDetail.tsx:202
-#: src/pages/analysis/evidence/EvidenceDetail.tsx:254
-#: src/pages/analysis/match/views/ReviewView.tsx:823
 #: src/pages/shared/library/history/MatchHistoryTable.tsx:176
 msgid "取消"
 msgstr "取消"
@@ -3328,10 +3156,6 @@ msgstr "可执行文件"
 #: src/domain/editing/ProjectTimeline.tsx:3370
 msgid "可按 Ctrl/Cmd+Z 撤销。"
 msgstr "可按 Ctrl/Cmd+Z 撤销。"
-
-#: src/pages/analysis/evidence/EvidenceDetail.tsx:198
-msgid "可用"
-msgstr "可用"
 
 #: src/pages/shared/settings/AdvancedSection.tsx:212
 msgid "可用性"
@@ -3536,14 +3360,6 @@ msgstr "吸附已开启 (S)"
 msgid "告诉 Agent 要调整什么…"
 msgstr "告诉 Agent 要调整什么…"
 
-#: src/pages/analysis/evidence/EvidenceResults.tsx:207
-msgid "命中 {total} 条"
-msgstr "命中 {total} 条"
-
-#: src/pages/analysis/evidence/EvidenceDetail.tsx:183
-msgid "命中方式"
-msgstr "命中方式"
-
 #: src/app/command/CommandPalette.tsx:316
 msgid "命令"
 msgstr "命令"
@@ -3568,10 +3384,6 @@ msgstr "回到作品"
 #: src/pages/analysis/match/views/TeamsView.tsx:220
 msgid "回到概览"
 msgstr "回到概览"
-
-#: src/pages/analysis/evidence/EvidencePage.tsx:473
-msgid "回到证据视图"
-msgstr "回到证据视图"
 
 #: src/pages/analysis/match/views/viewChrome.tsx:337
 #: src/pages/analysis/match/views/viewChrome.tsx:576
@@ -3610,15 +3422,6 @@ msgstr "回合内事件"
 msgid "回合内证据"
 msgstr "回合内证据"
 
-#: src/pages/analysis/evidence/EvidenceConditions.tsx:36
-msgid "回合开始"
-msgstr "回合开始"
-
-#: src/pages/analysis/evidence/evidenceEventLabel.ts:28
-msgctxt "evidence-event"
-msgid "回合开始"
-msgstr "回合开始"
-
 #: src/domain/match/RoundTimeline.tsx:188
 #: src/domain/match/RoundTimeline.tsx:305
 msgid "回合时间线"
@@ -3636,11 +3439,6 @@ msgstr "回合注释"
 #: src/pages/analysis/match/views/UtilityView.tsx:357
 msgid "回合经济"
 msgstr "回合经济"
-
-#: src/pages/analysis/evidence/evidenceEventLabel.ts:29
-msgctxt "evidence-event"
-msgid "回合结束"
-msgstr "回合结束"
 
 #: src/pages/analysis/match/views/TeamsView.tsx:397
 msgid "回合结束方式"
@@ -3679,7 +3477,7 @@ msgstr "回放与热力图"
 msgid "回放中"
 msgstr "回放中"
 
-#: src/pages/analysis/match/views/ReplayView.tsx:464
+#: src/pages/analysis/match/views/ReplayView.tsx:463
 msgid "回放图层"
 msgstr "回放图层"
 
@@ -3691,15 +3489,15 @@ msgstr "回放已过期，无法下载"
 msgid "回放数据无效或超出限制，请重新生成。"
 msgstr "回放数据无效或超出限制，请重新生成。"
 
-#: src/pages/analysis/match/views/ReplayView.tsx:429
+#: src/pages/analysis/match/views/ReplayView.tsx:428
 msgid "回放视图"
 msgstr "回放视图"
 
-#: src/pages/analysis/match/views/ReplayView.tsx:435
+#: src/pages/analysis/match/views/ReplayView.tsx:434
 msgid "回放范围"
 msgstr "回放范围"
 
-#: src/pages/analysis/match/views/ReplayView.tsx:788
+#: src/pages/analysis/match/views/ReplayView.tsx:787
 msgid "回放进度"
 msgstr "回放进度"
 
@@ -3712,18 +3510,14 @@ msgstr "固定"
 msgid "固定机位"
 msgstr "固定机位"
 
-#: src/pages/analysis/match/views/ReplayView.tsx:471
-#: src/pages/analysis/match/views/ReplayView.tsx:478
+#: src/pages/analysis/match/views/ReplayView.tsx:470
+#: src/pages/analysis/match/views/ReplayView.tsx:477
 msgid "图层"
 msgstr "图层"
 
 #: src/domain/editing/ProjectMediaWorkspace.tsx:515
 msgid "图标视图"
 msgstr "图标视图"
-
-#: src/pages/analysis/match/views/ReviewView.tsx:992
-msgid "在 2D 回放右侧事件列表中选择事件，再到「我的注释」添加注释。"
-msgstr "在 2D 回放右侧事件列表中选择事件，再到「我的注释」添加注释。"
 
 #: src/pages/analysis/match/views/RoundsView.tsx:403
 msgid "在 2D 回放里查看"
@@ -3829,13 +3623,6 @@ msgstr "在播放头覆盖"
 msgid "在播放头覆盖 {0}"
 msgstr "在播放头覆盖 {0}"
 
-#: src/pages/analysis/evidence/EvidenceAnnotationDetail.tsx:88
-#: src/pages/analysis/evidence/EvidenceAnnotationDetail.tsx:94
-#: src/pages/analysis/evidence/EvidenceDetail.tsx:135
-#: src/pages/analysis/evidence/EvidenceDetail.tsx:141
-msgid "在比赛工作区打开"
-msgstr "在比赛工作区打开"
-
 #: src/domain/editing/ProjectMediaWorkspace.tsx:1592
 msgid "在源播放头添加或编辑片段标记"
 msgstr "在源播放头添加或编辑片段标记"
@@ -3845,8 +3632,6 @@ msgstr "在源播放头添加或编辑片段标记"
 msgid "在节目画布中移动 {0}"
 msgstr "在节目画布中移动 {0}"
 
-#: src/pages/analysis/evidence/EvidenceConditions.tsx:50
-#: src/pages/analysis/evidence/EvidenceConditions.tsx:61
 #: src/pages/analysis/players/PlayerMapTable.tsx:35
 #: src/pages/analysis/players/PlayerMapTable.tsx:36
 #: src/pages/analysis/players/PlayerProfilePage.tsx:216
@@ -3858,20 +3643,6 @@ msgstr "在节目画布中移动 {0}"
 msgid "地图"
 msgstr "地图"
 
-#. placeholder {0}: condition.value
-#: src/pages/analysis/evidence/conditionSummary.tsx:30
-msgid "地图 {0}"
-msgstr "地图 {0}"
-
-#: src/pages/analysis/evidence/EvidenceConditions.tsx:74
-msgid "地图，例如 de_mirage"
-msgstr "地图，例如 de_mirage"
-
-#. placeholder {0}: condition.value
-#: src/pages/analysis/evidence/EvidenceConditions.tsx:89
-msgid "地图：{0}"
-msgstr "地图：{0}"
-
 #: src/pages/analysis/players/PlayerProfilePage.tsx:195
 msgid "地图与最近比赛"
 msgstr "地图与最近比赛"
@@ -3880,7 +3651,7 @@ msgstr "地图与最近比赛"
 msgid "地图光照资源不可用，无法预演此片段。"
 msgstr "地图光照资源不可用，无法预演此片段。"
 
-#: src/pages/analysis/match/views/ReplayView.tsx:611
+#: src/pages/analysis/match/views/ReplayView.tsx:610
 msgid "地图底图不可用，当前仅显示选手之间的相对位置。"
 msgstr "地图底图不可用，当前仅显示选手之间的相对位置。"
 
@@ -3909,7 +3680,7 @@ msgstr "地图缓存"
 msgid "地图资源不可用，无法预演此片段。"
 msgstr "地图资源不可用，无法预演此片段。"
 
-#: src/pages/analysis/match/views/ReplayView.tsx:1109
+#: src/pages/analysis/match/views/ReplayView.tsx:1085
 msgid "地面"
 msgstr "地面"
 
@@ -3951,7 +3722,7 @@ msgid "备注没有保存。重试会保存到原来的比赛。"
 msgstr "备注没有保存。重试会保存到原来的比赛。"
 
 #: src/domain/scene3d/Scene3DView.tsx:254
-#: src/pages/analysis/match/views/ReplayView.tsx:587
+#: src/pages/analysis/match/views/ReplayView.tsx:586
 msgid "复位视角"
 msgstr "复位视角"
 
@@ -3975,7 +3746,7 @@ msgstr "复制片段"
 msgid "复核解析结果"
 msgstr "复核解析结果"
 
-#: src/pages/analysis/match/views/ReviewView.tsx:943
+#: src/pages/analysis/match/views/ReviewView.tsx:462
 msgid "复盘视图没有可录制的片段范围，请到高光或 2D 回放中选段后再加入作品"
 msgstr "复盘视图没有可录制的片段范围，请到高光或 2D 回放中选段后再加入作品"
 
@@ -4005,19 +3776,8 @@ msgid "多机位视图"
 msgstr "多机位视图"
 
 #: src/domain/match/matchEnums.ts:222
-#: src/pages/analysis/evidence/EvidenceConditions.tsx:30
 msgid "多杀"
 msgstr "多杀"
-
-#: src/pages/analysis/evidence/evidenceEventLabel.ts:36
-msgctxt "evidence-event"
-msgid "多杀"
-msgstr "多杀"
-
-#: src/pages/analysis/evidence/evidenceEventLabel.ts:44
-msgctxt "evidence-event"
-msgid "失误"
-msgstr "失误"
 
 #: src/design/feedback/StageBar.tsx:73
 #: src/domain/task/TaskActivityList.tsx:15
@@ -4034,7 +3794,7 @@ msgstr "失败原因"
 msgid "失败可恢复"
 msgstr "失败可恢复"
 
-#: src/shared/desktop/client.ts:172
+#: src/shared/desktop/client.ts:166
 msgid "媒体地址不是本地服务路径。"
 msgstr "媒体地址不是本地服务路径。"
 
@@ -4096,12 +3856,10 @@ msgid "完整路径"
 msgstr "完整路径"
 
 #: src/domain/match/EvidenceRow.tsx:99
-#: src/pages/analysis/evidence/EvidenceAnnotations.tsx:142
 #: src/pages/analysis/match/views/DuelsView.tsx:318
 #: src/pages/analysis/match/views/DuelsView.tsx:325
 #: src/pages/analysis/match/views/DuelsView.tsx:435
 #: src/pages/analysis/match/views/HighlightsView.tsx:291
-#: src/pages/analysis/match/views/ReviewView.tsx:868
 #: src/pages/analysis/match/views/RoundsView.tsx:314
 #: src/pages/analysis/match/views/RoundsView.tsx:422
 msgid "定位"
@@ -4113,8 +3871,8 @@ msgid "定位 {0} 个未就绪片段"
 msgstr "定位 {0} 个未就绪片段"
 
 #. placeholder {0}: opening.round
-#: src/pages/analysis/match/views/ReviewView.tsx:284
-#: src/pages/analysis/match/views/ReviewView.tsx:986
+#: src/pages/analysis/match/views/ReviewView.tsx:217
+#: src/pages/analysis/match/views/ReviewView.tsx:503
 msgid "定位到第 {0} 回合的首杀"
 msgstr "定位到第 {0} 回合的首杀"
 
@@ -4181,7 +3939,7 @@ msgstr "对位矩阵：行方对列方的击杀数"
 msgid "对位视图"
 msgstr "对位视图"
 
-#: src/pages/analysis/match/views/ReviewView.tsx:406
+#: src/pages/analysis/match/views/ReviewView.tsx:339
 msgid "对位统计不可用"
 msgstr "对位统计不可用"
 
@@ -4511,7 +4269,7 @@ msgid "工作区面板"
 msgstr "工作区面板"
 
 #: src/app/command/commandRegistry.ts:172
-#: src/app/shell/navigation.tsx:49
+#: src/app/shell/navigation.tsx:47
 #: src/pages/editing/workspace/HomePage.tsx:50
 #: src/pages/editing/workspace/HomePage.tsx:61
 msgid "工作台"
@@ -4560,10 +4318,6 @@ msgstr "已入库，无需重复下载"
 msgid "已准备好编辑。"
 msgstr "已准备好编辑。"
 
-#: src/pages/analysis/evidence/EvidenceEmpty.tsx:85
-msgid "已分析 {totalAnalyses} 场，证据还没有写进索引。稍等片刻再检索。"
-msgstr "已分析 {totalAnalyses} 场，证据还没有写进索引。稍等片刻再检索。"
-
 #. placeholder {0}: nested.name
 #: src/pages/editing/editor/ProjectWorkspacePage.tsx:1808
 msgid "已创建嵌套序列「{0}」"
@@ -4582,11 +4336,6 @@ msgstr "已删除作品「{0}」"
 #: src/pages/editing/editor/ProjectWorkspacePage.tsx:1500
 msgid "已删除作品「{deletedName}」"
 msgstr "已删除作品「{deletedName}」"
-
-#: src/pages/analysis/evidence/EvidencePage.tsx:174
-#: src/pages/analysis/match/views/ReviewView.tsx:688
-msgid "已删除注释"
-msgstr "已删除注释"
 
 #: src/pages/editing/delivery/OutputsView.tsx:94
 msgid "已删除的作品"
@@ -4618,20 +4367,11 @@ msgstr "已取消"
 msgid "已启用 {enabledEffectCount} 个效果"
 msgstr "已启用 {enabledEffectCount} 个效果"
 
-#: src/pages/analysis/evidence/EvidenceAnnotationDetail.tsx:151
-#: src/pages/analysis/evidence/EvidenceAnnotations.tsx:129
-#: src/pages/analysis/evidence/EvidenceDetail.tsx:262
-#: src/pages/analysis/evidence/EvidencePage.tsx:352
-#: src/pages/analysis/match/views/ReviewView.tsx:571
-#: src/pages/analysis/match/views/ReviewView.tsx:1013
-msgid "已处理"
-msgstr "已处理"
-
 #: src/pages/editing/delivery/OutputCard.tsx:58
 msgid "已复制完整路径"
 msgstr "已复制完整路径"
 
-#: src/pages/analysis/match/views/ReviewView.tsx:201
+#: src/pages/analysis/match/views/ReviewView.tsx:158
 msgid "已复用同一批证据的上次点评。"
 msgstr "已复用同一批证据的上次点评。"
 
@@ -4735,15 +4475,6 @@ msgstr "已接受这组 Agent 修改。"
 msgid "已显示"
 msgstr "已显示"
 
-#: src/pages/analysis/evidence/EvidencePage.tsx:156
-#: src/pages/analysis/match/views/ReviewView.tsx:656
-msgid "已更新注释"
-msgstr "已更新注释"
-
-#: src/pages/analysis/evidence/EvidenceEmpty.tsx:121
-msgid "已有 {indexedItems} 条证据，但这次检索一条也没匹配上。"
-msgstr "已有 {indexedItems} 条证据，但这次检索一条也没匹配上。"
-
 #: src/domain/editing/ProjectWorkspaceManager.tsx:213
 msgid "已有同名布局，请换一个名称。"
 msgstr "已有同名布局，请换一个名称。"
@@ -4773,11 +4504,6 @@ msgstr "已查看比赛事件。"
 msgid "已标记「{0}」为待重录"
 msgstr "已标记「{0}」为待重录"
 
-#: src/pages/analysis/evidence/EvidencePage.tsx:134
-#: src/pages/analysis/match/views/ReviewView.tsx:674
-msgid "已标记为已处理"
-msgstr "已标记为已处理"
-
 #: src/pages/shared/settings/AiAgentSection.tsx:594
 msgid "已标记清除密钥，无法测试连接"
 msgstr "已标记清除密钥，无法测试连接"
@@ -4791,11 +4517,6 @@ msgstr "已检查 {0} 条记录，移除 {1} 条无效记录。磁盘文件没�
 #: src/domain/editing/ProjectAgentPanel.tsx:798
 msgid "已检查录制范围，请在录制后确认画面。"
 msgstr "已检查录制范围，请在录制后确认画面。"
-
-#: src/pages/analysis/evidence/EvidencePage.tsx:262
-#: src/pages/analysis/match/views/ReviewView.tsx:625
-msgid "已添加注释"
-msgstr "已添加注释"
 
 #: src/domain/task/ActivityDrawer.tsx:83
 #: src/pages/shared/tasks/TaskCenterPage.tsx:133
@@ -4831,10 +4552,6 @@ msgstr "已用 {duration}"
 #: src/domain/task/useTaskActions.tsx:190
 msgid "已移除记录"
 msgstr "已移除记录"
-
-#: src/pages/analysis/evidence/EvidenceEmpty.tsx:102
-msgid "已索引 {indexedDemos} / {totalAnalyses} 场，共 {indexedItems} 条证据。这条证据可能还没入库，请稍后重试。"
-msgstr "已索引 {indexedDemos} / {totalAnalyses} 场，共 {indexedItems} 条证据。这条证据可能还没入库，请稍后重试。"
 
 #: src/pages/analysis/match/views/RoundsView.tsx:424
 msgid "已经是最后一个回合"
@@ -4931,10 +4648,6 @@ msgstr "已选 {selectedCount} 名 · 正在读取档案"
 msgid "已选 {selectedCount} 名 · 部分档案未能读取"
 msgstr "已选 {selectedCount} 名 · 部分档案未能读取"
 
-#: src/pages/analysis/match/views/ReviewView.tsx:994
-msgid "已选中事件，可在「我的注释」中添加注释。"
-msgstr "已选中事件，可在「我的注释」中添加注释。"
-
 #. placeholder {0}: clips.length
 #: src/domain/project/AddToProjectDialog.tsx:105
 msgid "已选择 {0} 个片段"
@@ -4957,11 +4670,6 @@ msgstr "已重新发起任务"
 #: src/pages/editing/editor/ProjectWorkspacePage.tsx:1288
 msgid "已重新定位「{0}」"
 msgstr "已重新定位「{0}」"
-
-#: src/pages/analysis/evidence/EvidencePage.tsx:134
-#: src/pages/analysis/match/views/ReviewView.tsx:674
-msgid "已重新打开注释"
-msgstr "已重新打开注释"
 
 #: src/domain/editing/ProjectWorkspaceManager.tsx:209
 msgid "布局名称"
@@ -5075,7 +4783,7 @@ msgid "开始选材"
 msgstr "开始选材"
 
 #. placeholder {0}: citations.length
-#: src/pages/analysis/match/views/ReviewView.tsx:446
+#: src/pages/analysis/match/views/ReviewView.tsx:379
 msgid "引用了 {0} 条证据："
 msgstr "引用了 {0} 条证据："
 
@@ -5120,7 +4828,7 @@ msgstr "当前回放缓存字段无效"
 msgid "当前对话"
 msgstr "当前对话"
 
-#: src/pages/analysis/match/views/ReplayView.tsx:573
+#: src/pages/analysis/match/views/ReplayView.tsx:572
 msgid "当前帧中未找到所选选手，无法开启屋顶剖切"
 msgstr "当前帧中未找到所选选手，无法开启屋顶剖切"
 
@@ -5135,10 +4843,6 @@ msgstr "当前时刻缺少选手位置，无法预演第一人称画面。"
 #: src/domain/media/Transport.tsx:225
 msgid "当前时间"
 msgstr "当前时间"
-
-#: src/pages/analysis/evidence/EvidenceEmpty.tsx:124
-msgid "当前条件："
-msgstr "当前条件："
 
 #: src/domain/map/HeatLayer.tsx:160
 msgid "当前条件下没有位置数据。"
@@ -5157,7 +4861,7 @@ msgstr "当前没有可撤销的剪辑"
 msgid "当前没有可清空的对话"
 msgstr "当前没有可清空的对话"
 
-#: src/pages/analysis/match/views/ReplayView.tsx:407
+#: src/pages/analysis/match/views/ReplayView.tsx:406
 msgid "当前没有可用的回放帧"
 msgstr "当前没有可用的回放帧"
 
@@ -5178,11 +4882,11 @@ msgid "当前策略为全部保留，无需清理"
 msgstr "当前策略为全部保留，无需清理"
 
 #. placeholder {0}: context.round
-#: src/pages/analysis/match/views/ReplayView.tsx:742
+#: src/pages/analysis/match/views/ReplayView.tsx:741
 msgid "当前统计：第 {0} 回合的位置事件。"
 msgstr "当前统计：第 {0} 回合的位置事件。"
 
-#: src/pages/analysis/match/views/ReplayView.tsx:740
+#: src/pages/analysis/match/views/ReplayView.tsx:739
 msgid "当前统计：这场比赛的全部位置事件。"
 msgstr "当前统计：这场比赛的全部位置事件。"
 
@@ -5342,15 +5046,6 @@ msgstr "待分析"
 msgid "待剪素材"
 msgstr "待剪素材"
 
-#: src/pages/analysis/evidence/EvidenceAnnotationDetail.tsx:151
-#: src/pages/analysis/evidence/EvidenceAnnotations.tsx:129
-#: src/pages/analysis/evidence/EvidenceDetail.tsx:262
-#: src/pages/analysis/evidence/EvidencePage.tsx:351
-#: src/pages/analysis/match/views/ReviewView.tsx:567
-#: src/pages/analysis/match/views/ReviewView.tsx:1007
-msgid "待处理"
-msgstr "待处理"
-
 #: src/domain/editing/TimelineProgramMonitor.tsx:983
 msgid "待录制"
 msgstr "待录制"
@@ -5409,7 +5104,7 @@ msgstr "恒定功率"
 msgid "恢复与引导"
 msgstr "恢复与引导"
 
-#: src/app/command/commandRegistry.ts:222
+#: src/app/command/commandRegistry.ts:216
 #: src/app/routeCrumb.ts:73
 #: src/pages/shared/settings/AdvancedSection.tsx:340
 #: src/pages/shared/settings/RecoveryPage.tsx:97
@@ -5499,11 +5194,6 @@ msgstr "成片预览"
 #: src/pages/editing/editor/ProjectWorkspacePage.tsx:1916
 msgid "我已接管这组 Agent 修改，改为手动编辑。"
 msgstr "我已接管这组 Agent 修改，改为手动编辑。"
-
-#: src/pages/analysis/match/views/ReviewView.tsx:105
-#: src/pages/analysis/match/views/ReviewView.tsx:210
-msgid "我的注释"
-msgstr "我的注释"
 
 #: src/data/replayBinary.ts:284
 #: src/data/replayBinary.ts:299
@@ -5748,7 +5438,7 @@ msgstr "把数据目录改到这里？"
 msgid "把每个片段前面留 1 秒缓冲"
 msgstr "把每个片段前面留 1 秒缓冲"
 
-#: src/pages/analysis/match/views/ReplayView.tsx:957
+#: src/pages/analysis/match/views/ReplayView.tsx:956
 #: src/pages/analysis/match/views/RoundsView.tsx:752
 msgid "把这个回合加入作品"
 msgstr "把这个回合加入作品"
@@ -5772,7 +5462,7 @@ msgstr "把这名选手的 {highlights} 条高光加入作品"
 msgid "把这条高光加入作品"
 msgstr "把这条高光加入作品"
 
-#: src/pages/analysis/match/views/ReplayView.tsx:889
+#: src/pages/analysis/match/views/ReplayView.tsx:888
 msgid "把选段加入作品"
 msgstr "把选段加入作品"
 
@@ -5784,7 +5474,7 @@ msgstr "投出"
 
 #: src/domain/map/ReplayCanvas.tsx:290
 #: src/domain/map/ReplayCanvas.tsx:477
-#: src/pages/analysis/match/views/ReplayView.tsx:512
+#: src/pages/analysis/match/views/ReplayView.tsx:511
 msgid "投掷物与范围示意"
 msgstr "投掷物与范围示意"
 
@@ -5793,11 +5483,6 @@ msgstr "投掷物与范围示意"
 #: src/pages/analysis/match/views/UtilityView.tsx:429
 msgid "投掷物构成"
 msgstr "投掷物构成"
-
-#: src/pages/analysis/evidence/evidenceEventLabel.ts:34
-msgctxt "evidence-event"
-msgid "投掷道具"
-msgstr "投掷道具"
 
 #: src/domain/editing/ProjectTimeline.tsx:6310
 msgid "折叠轨道 {label}"
@@ -5824,12 +5509,6 @@ msgid "报告问题时附上这个号码。"
 msgstr "报告问题时附上这个号码。"
 
 #: src/pages/analysis/match/views/RoundsView.tsx:88
-msgid "拆包"
-msgstr "拆包"
-
-#: src/pages/analysis/evidence/evidenceEventLabel.ts:32
-#: src/pages/analysis/evidence/evidenceEventLabel.ts:43
-msgctxt "evidence-event"
 msgid "拆包"
 msgstr "拆包"
 
@@ -5931,10 +5610,6 @@ msgstr "换个关键词，或清空地图、状态、平台、标签筛选。"
 msgid "排序"
 msgstr "排序"
 
-#: src/pages/analysis/evidence/EvidencePage.tsx:332
-msgid "排序：时间倒序"
-msgstr "排序：时间倒序"
-
 #: src/app/AppShell.tsx:217
 msgctxt "palette-hint"
 msgid "排查问题"
@@ -6027,17 +5702,9 @@ msgstr "搜索比赛、选手、作品、页面和动作"
 msgid "搜索比赛、选手或文件名"
 msgstr "搜索比赛、选手或文件名"
 
-#: src/pages/analysis/evidence/EvidencePage.tsx:367
-msgid "搜索注释内容或比赛"
-msgstr "搜索注释内容或比赛"
-
 #: src/app/command/CommandPalette.tsx:286
 msgid "搜索结果未能完整加载"
 msgstr "搜索结果未能完整加载"
-
-#: src/pages/analysis/evidence/EvidenceConditions.tsx:209
-msgid "搜索选手、武器或事件"
-msgstr "搜索选手、武器或事件"
 
 #: src/pages/analysis/players/PlayersPage.tsx:291
 #: src/pages/analysis/players/PlayersPage.tsx:292
@@ -6230,11 +5897,11 @@ msgstr "数据目录已更新"
 msgid "数据目录未能更新，请重试。"
 msgstr "数据目录未能更新，请重试。"
 
-#: src/pages/analysis/match/views/ReplayView.tsx:442
+#: src/pages/analysis/match/views/ReplayView.tsx:441
 msgid "整场"
 msgstr "整场"
 
-#: src/pages/analysis/match/views/ReplayView.tsx:969
+#: src/pages/analysis/match/views/ReplayView.tsx:968
 msgid "整场 · 事件"
 msgstr "整场 · 事件"
 
@@ -6345,7 +6012,7 @@ msgstr "新作品名称（可选）"
 msgid "新建作品"
 msgstr "新建作品"
 
-#: src/app/command/commandRegistry.ts:195
+#: src/app/command/commandRegistry.ts:189
 msgid "新建作品 · Agent 模式"
 msgstr "新建作品 · Agent 模式"
 
@@ -6429,14 +6096,6 @@ msgstr "无法加载最近的比赛。"
 #: src/pages/editing/delivery/OutputsView.tsx:172
 msgid "无法加载成品文件。"
 msgstr "无法加载成品文件。"
-
-#: src/pages/analysis/match/views/ReviewView.tsx:1000
-msgid "无法加载注释：{annotationsError}"
-msgstr "无法加载注释：{annotationsError}"
-
-#: src/pages/analysis/match/views/ReviewView.tsx:526
-msgid "无法加载注释：{error}"
-msgstr "无法加载注释：{error}"
 
 #. placeholder {0}: error.message
 #: src/pages/analysis/players/PlayerHeatmapPanel.tsx:115
@@ -6535,11 +6194,11 @@ msgstr "无法读取设置，请重试。"
 msgid "无法读取运行状态：{runtimeError}"
 msgstr "无法读取运行状态：{runtimeError}"
 
-#: src/shared/desktop/client.ts:186
-#: src/shared/desktop/client.ts:213
-#: src/shared/desktop/client.ts:245
-#: src/shared/desktop/client.ts:304
-#: src/shared/desktop/client.ts:496
+#: src/shared/desktop/client.ts:180
+#: src/shared/desktop/client.ts:207
+#: src/shared/desktop/client.ts:239
+#: src/shared/desktop/client.ts:298
+#: src/shared/desktop/client.ts:490
 msgid "无法连接到本地服务，请确认服务正在运行。"
 msgstr "无法连接到本地服务，请确认服务正在运行。"
 
@@ -6909,8 +6568,8 @@ msgstr "有回合缺少价格，花费合计以「—」表示而不是少算"
 msgid "服务当前按目录递归监听，子目录会一同纳入"
 msgstr "服务当前按目录递归监听，子目录会一同纳入"
 
-#: src/pages/analysis/match/views/ReviewView.tsx:75
-#: src/pages/analysis/match/views/ReviewView.tsx:172
+#: src/pages/analysis/match/views/ReviewView.tsx:48
+#: src/pages/analysis/match/views/ReviewView.tsx:129
 msgid "服务没有给出原因"
 msgstr "服务没有给出原因"
 
@@ -6992,7 +6651,7 @@ msgstr "未知原因"
 msgid "未知地图"
 msgstr "未知地图"
 
-#: src/shared/desktop/client.ts:437
+#: src/shared/desktop/client.ts:431
 msgid "未知玩家"
 msgstr "未知玩家"
 
@@ -7029,7 +6688,7 @@ msgstr "未选中比赛"
 msgid "未选中高光"
 msgstr "未选中高光"
 
-#: src/shared/desktop/client.ts:278
+#: src/shared/desktop/client.ts:272
 msgid "本地数据库读写失败"
 msgstr "本地数据库读写失败"
 
@@ -7037,7 +6696,7 @@ msgstr "本地数据库读写失败"
 msgid "本地文件"
 msgstr "本地文件"
 
-#: src/shared/desktop/client.ts:280
+#: src/shared/desktop/client.ts:274
 msgid "本地文件读写失败"
 msgstr "本地文件读写失败"
 
@@ -7093,10 +6752,6 @@ msgstr "机位距离墙面不足 16 单位"
 msgid "机位路径穿过地图表面"
 msgstr "机位路径穿过地图表面"
 
-#: src/pages/analysis/evidence/EvidenceConditions.tsx:223
-msgid "条件"
-msgstr "条件"
-
 #: src/domain/project/AddToProjectDialog.tsx:109
 #: src/pages/shared/library/libraryColumns.tsx:212
 #: src/pages/shared/library/libraryColumns.tsx:213
@@ -7142,9 +6797,7 @@ msgid "查看全部"
 msgstr "查看全部"
 
 #. placeholder {0}: facts.highlights
-#. placeholder {0}: rows.length
 #: src/pages/analysis/match/views/OverviewView.tsx:199
-#: src/pages/analysis/match/views/ReviewView.tsx:557
 msgid "查看全部 {0} 条"
 msgstr "查看全部 {0} 条"
 
@@ -7253,11 +6906,6 @@ msgstr "查看高光"
 msgid "标签"
 msgstr "标签"
 
-#: src/pages/analysis/evidence/EvidenceAnnotationDetail.tsx:193
-#: src/pages/analysis/match/views/ReviewView.tsx:802
-msgid "标签（多个用逗号分隔）"
-msgstr "标签（多个用逗号分隔）"
-
 #: src/pages/shared/library/LibraryPage.tsx:891
 msgid "标签创建失败，请重试"
 msgstr "标签创建失败，请重试"
@@ -7292,12 +6940,6 @@ msgstr "标记 {number}"
 #: src/domain/editing/ProjectMediaWorkspace.tsx:989
 msgid "标记名称"
 msgstr "标记名称"
-
-#: src/pages/analysis/evidence/EvidenceAnnotationDetail.tsx:104
-#: src/pages/analysis/evidence/EvidenceDetail.tsx:269
-#: src/pages/analysis/match/views/ReviewView.tsx:858
-msgid "标记已处理"
-msgstr "标记已处理"
 
 #: src/domain/editing/ProjectTimeline.tsx:2536
 msgid "标记操作"
@@ -7368,26 +7010,8 @@ msgstr "检查镜头范围"
 msgid "检测器没有在这一场里给他标出高光。"
 msgstr "检测器没有在这一场里给他标出高光。"
 
-#: src/pages/analysis/evidence/EvidenceConditions.tsx:214
-#: src/pages/analysis/evidence/EvidencePage.tsx:372
-msgid "检索"
-msgstr "检索"
-
-#. placeholder {0}: error.message
-#: src/pages/analysis/evidence/EvidenceResults.tsx:131
-msgid "检索没能完成：{0}"
-msgstr "检索没能完成：{0}"
-
-#: src/pages/analysis/evidence/EvidencePage.tsx:366
-msgid "检索注释"
-msgstr "检索注释"
-
-#: src/pages/analysis/evidence/EvidenceConditions.tsx:208
-msgid "检索证据"
-msgstr "检索证据"
-
-#: src/pages/analysis/match/views/ReplayView.tsx:526
-#: src/pages/analysis/match/views/ReplayView.tsx:531
+#: src/pages/analysis/match/views/ReplayView.tsx:525
+#: src/pages/analysis/match/views/ReplayView.tsx:530
 msgid "楼层"
 msgstr "楼层"
 
@@ -7533,8 +7157,6 @@ msgstr "正在加入…"
 msgid "正在加入下载队列"
 msgstr "正在加入下载队列"
 
-#: src/pages/analysis/evidence/EvidencePage.tsx:219
-#: src/pages/analysis/evidence/EvidencePage.tsx:421
 #: src/pages/analysis/match/MatchWorkspacePage.tsx:98
 msgid "正在加入作品"
 msgstr "正在加入作品"
@@ -7551,7 +7173,7 @@ msgid "正在加载作品…"
 msgstr "正在加载作品…"
 
 #: src/pages/analysis/match/views/HighlightPreview.tsx:152
-#: src/pages/analysis/match/views/ReplayView.tsx:406
+#: src/pages/analysis/match/views/ReplayView.tsx:405
 msgid "正在加载回放数据"
 msgstr "正在加载回放数据"
 
@@ -7760,10 +7382,6 @@ msgstr "正在检查环境"
 msgid "正在检查素材…"
 msgstr "正在检查素材…"
 
-#: src/pages/analysis/evidence/EvidenceResults.tsx:148
-msgid "正在检索证据"
-msgstr "正在检索证据"
-
 #: src/pages/shared/settings/AiAgentSection.tsx:262
 #: src/pages/shared/settings/AiAgentSection.tsx:635
 msgid "正在测试"
@@ -7789,11 +7407,11 @@ msgstr "正在清空记录"
 msgid "正在渲染预览…"
 msgstr "正在渲染预览…"
 
-#: src/pages/analysis/match/views/ReviewView.tsx:121
+#: src/pages/analysis/match/views/ReviewView.tsx:79
 msgid "正在生成 AI 点评"
 msgstr "正在生成 AI 点评"
 
-#: src/pages/analysis/match/views/ReviewView.tsx:128
+#: src/pages/analysis/match/views/ReviewView.tsx:86
 msgid "正在生成…"
 msgstr "正在生成…"
 
@@ -7805,7 +7423,7 @@ msgstr "正在生成代理"
 msgid "正在生成可拖动预览使用的低分辨率代理"
 msgstr "正在生成可拖动预览使用的低分辨率代理"
 
-#: src/pages/analysis/match/views/ReviewView.tsx:177
+#: src/pages/analysis/match/views/ReviewView.tsx:134
 msgid "正在生成点评…"
 msgstr "正在生成点评…"
 
@@ -7870,14 +7488,6 @@ msgstr "正在读取比赛趋势"
 msgid "正在读取波形"
 msgstr "正在读取波形"
 
-#: src/pages/analysis/evidence/EvidenceAnnotations.tsx:82
-#: src/pages/analysis/evidence/EvidenceDetail.tsx:216
-#: src/pages/analysis/match/views/ReviewView.tsx:534
-#: src/pages/analysis/match/views/ReviewView.tsx:954
-#: src/pages/analysis/match/views/ReviewView.tsx:1003
-msgid "正在读取注释"
-msgstr "正在读取注释"
-
 #: src/domain/media/ClipStrip.tsx:196
 msgid "正在读取片段"
 msgstr "正在读取片段"
@@ -7931,29 +7541,12 @@ msgstr "此作品尚无录制或导出任务。"
 msgid "此设备暂时无法保存布局，当前调整仍可使用。"
 msgstr "此设备暂时无法保存布局，当前调整仍可使用。"
 
-#: src/pages/analysis/evidence/EvidenceConditions.tsx:52
-#: src/pages/analysis/evidence/EvidenceConditions.tsx:63
-#: src/pages/analysis/evidence/EvidenceDetail.tsx:180
 #: src/pages/analysis/match/views/DuelsView.tsx:298
 #: src/pages/analysis/match/views/DuelsView.tsx:299
 #: src/pages/analysis/match/views/DuelsView.tsx:874
 #: src/pages/analysis/match/views/PlayersView.tsx:358
 msgid "武器"
 msgstr "武器"
-
-#. placeholder {0}: condition.value
-#: src/pages/analysis/evidence/conditionSummary.tsx:32
-msgid "武器 {0}"
-msgstr "武器 {0}"
-
-#: src/pages/analysis/evidence/EvidenceConditions.tsx:76
-msgid "武器，例如 AK-47"
-msgstr "武器，例如 AK-47"
-
-#. placeholder {0}: condition.value
-#: src/pages/analysis/evidence/EvidenceConditions.tsx:91
-msgid "武器：{0}"
-msgstr "武器：{0}"
 
 #: src/domain/scene3d/Scene3DView.tsx:225
 msgid "武器外观加载失败，正在显示原版武器。"
@@ -7978,11 +7571,6 @@ msgid "死亡位置"
 msgstr "死亡位置"
 
 #: src/domain/match/matchEnums.ts:221
-msgid "残局"
-msgstr "残局"
-
-#: src/pages/analysis/evidence/evidenceEventLabel.ts:37
-msgctxt "evidence-event"
 msgid "残局"
 msgstr "残局"
 
@@ -8104,10 +7692,6 @@ msgstr "比赛数"
 msgid "比赛数据与战术回放"
 msgstr "比赛数据与战术回放"
 
-#: src/pages/analysis/evidence/EvidenceDetail.tsx:192
-msgid "比赛日期"
-msgstr "比赛日期"
-
 #: src/pages/shared/library/LibraryInspector.tsx:351
 msgid "比赛时间"
 msgstr "比赛时间"
@@ -8154,10 +7738,6 @@ msgstr "水平缩放"
 #: src/pages/editing/editor/ProjectWorkspacePage.tsx:2601
 msgid "没有 {0} 的雷达图"
 msgstr "没有 {0} 的雷达图"
-
-#: src/pages/analysis/evidence/EvidenceResults.tsx:129
-msgid "没有任何数据被改动，可以直接重试。"
-msgstr "没有任何数据被改动，可以直接重试。"
 
 #: src/pages/analysis/match/views/OverviewView.tsx:311
 msgid "没有关键时刻可预览"
@@ -8442,68 +8022,9 @@ msgid "波纹裁切片段起点到播放头"
 msgstr "波纹裁切片段起点到播放头"
 
 #: src/domain/editing/MarkerEditorFields.tsx:74
-#: src/pages/analysis/evidence/EvidenceAnnotationDetail.tsx:160
-#: src/pages/analysis/evidence/EvidenceDetail.tsx:205
-#: src/pages/analysis/evidence/EvidencePage.tsx:310
 #: src/pages/analysis/match/views/RoundsView.tsx:643
 msgid "注释"
 msgstr "注释"
-
-#. placeholder {0}: tally.total
-#: src/pages/analysis/match/views/ReviewView.tsx:955
-msgid "注释 {0} 条"
-msgstr "注释 {0} 条"
-
-#: src/pages/analysis/evidence/EvidenceDetail.tsx:346
-#: src/pages/analysis/match/views/ReviewView.tsx:708
-msgid "注释内容"
-msgstr "注释内容"
-
-#: src/pages/analysis/match/views/ReviewView.tsx:953
-msgid "注释加载失败"
-msgstr "注释加载失败"
-
-#. placeholder {0}: anchor.round
-#: src/pages/analysis/match/views/ReviewView.tsx:736
-msgid "注释将添加到第 {0} 回合的所选事件。"
-msgstr "注释将添加到第 {0} 回合的所选事件。"
-
-#: src/pages/analysis/evidence/EvidenceAnnotationDetail.tsx:192
-#: src/pages/analysis/match/views/ReviewView.tsx:801
-msgid "注释标签"
-msgstr "注释标签"
-
-#: src/pages/analysis/evidence/EvidenceDetail.tsx:305
-msgid "注释没有写成功：{noteError}"
-msgstr "注释没有写成功：{noteError}"
-
-#: src/pages/analysis/match/views/ReviewView.tsx:753
-msgid "注释没有写成功：{writeError}"
-msgstr "注释没有写成功：{writeError}"
-
-#: src/pages/analysis/evidence/EvidencePage.tsx:401
-msgid "注释没有改成功：{updateError}"
-msgstr "注释没有改成功：{updateError}"
-
-#: src/pages/analysis/evidence/EvidenceAnnotations.tsx:68
-msgid "注释没有被改动，重试是安全的。"
-msgstr "注释没有被改动，重试是安全的。"
-
-#. placeholder {0}: error.message
-#: src/pages/analysis/evidence/EvidenceAnnotations.tsx:70
-msgid "注释没能读出来：{0}"
-msgstr "注释没能读出来：{0}"
-
-#: src/pages/analysis/evidence/EvidencePage.tsx:344
-msgid "注释状态"
-msgstr "注释状态"
-
-#: src/pages/analysis/evidence/EvidenceAnnotationDetail.tsx:69
-#: src/pages/analysis/evidence/EvidenceAnnotationDetail.tsx:69
-#: src/pages/analysis/evidence/EvidenceAnnotationDetail.tsx:79
-#: src/pages/analysis/evidence/EvidenceAnnotationDetail.tsx:80
-msgid "注释详情"
-msgstr "注释详情"
 
 #: src/pages/shared/settings/AppSection.tsx:151
 msgid "浅色"
@@ -8534,10 +8055,6 @@ msgstr "混音轨 {0}"
 #: src/pages/shared/library/LibraryInspector.tsx:466
 msgid "添加"
 msgstr "添加"
-
-#: src/pages/analysis/match/views/ReviewView.tsx:727
-msgid "添加中…"
-msgstr "添加中…"
 
 #: src/domain/editing/ProjectTimeline.tsx:2440
 msgid "添加到时间轴"
@@ -8578,10 +8095,6 @@ msgstr "添加更多"
 #: src/pages/shared/library/LibraryPage.tsx:385
 msgid "添加标签"
 msgstr "添加标签"
-
-#: src/pages/analysis/match/views/ReviewView.tsx:727
-msgid "添加注释"
-msgstr "添加注释"
 
 #: src/domain/media/ClipStrip.tsx:334
 msgid "添加片段"
@@ -8682,8 +8195,6 @@ msgstr "清空对话"
 msgid "清空搜索"
 msgstr "清空搜索"
 
-#: src/pages/analysis/evidence/EvidenceConditions.tsx:327
-#: src/pages/analysis/evidence/EvidenceEmpty.tsx:137
 #: src/pages/shared/library/LibraryEmpty.tsx:44
 msgid "清空条件"
 msgstr "清空条件"
@@ -8693,7 +8204,6 @@ msgid "清空没有成功"
 msgstr "清空没有成功"
 
 #: src/domain/editing/ProjectMediaWorkspace.tsx:659
-#: src/pages/analysis/evidence/EvidencePage.tsx:381
 msgid "清空筛选"
 msgstr "清空筛选"
 
@@ -8746,7 +8256,7 @@ msgstr "清除密钥"
 msgid "清除源入出点"
 msgstr "清除源入出点"
 
-#: src/pages/analysis/match/views/ReplayView.tsx:870
+#: src/pages/analysis/match/views/ReplayView.tsx:869
 msgid "清除选段"
 msgstr "清除选段"
 
@@ -8878,11 +8388,6 @@ msgstr "炸弹引爆"
 msgid "炸弹点"
 msgstr "炸弹点"
 
-#: src/pages/analysis/evidence/evidenceEventLabel.ts:33
-msgctxt "evidence-event"
-msgid "炸弹爆炸"
-msgstr "炸弹爆炸"
-
 #: src/pages/analysis/match/views/DuelsView.tsx:716
 msgid "点一个单元格看这一对的每一次交手，点行首看这名选手的全部对位。"
 msgstr "点一个单元格看这一对的每一次交手，点行首看这名选手的全部对位。"
@@ -8913,7 +8418,7 @@ msgid "点评语气"
 msgstr "点评语气"
 
 #: src/domain/scene3d/Scene3DView.tsx:245
-#: src/pages/analysis/match/views/ReplayView.tsx:556
+#: src/pages/analysis/match/views/ReplayView.tsx:555
 msgid "烟雾与火焰根据回放和地图光照重建。雾、光束、部分悬挂电线和植被动画仍与游戏画面有差异。"
 msgstr "烟雾与火焰根据回放和地图光照重建。雾、光束、部分悬挂电线和植被动画仍与游戏画面有差异。"
 
@@ -8923,7 +8428,7 @@ msgid "烟雾弹"
 msgstr "烟雾弹"
 
 #: src/domain/map/ReplayCanvas.tsx:288
-#: src/pages/analysis/match/views/ReplayView.tsx:508
+#: src/pages/analysis/match/views/ReplayView.tsx:507
 msgid "热力叠加"
 msgstr "热力叠加"
 
@@ -8943,7 +8448,7 @@ msgstr "热力叠加：{subject}，共 {sampleCount} 个采样点，最密处 {m
 msgid "热力叠加：没有位置数据"
 msgstr "热力叠加：没有位置数据"
 
-#: src/pages/analysis/match/views/ReplayView.tsx:734
+#: src/pages/analysis/match/views/ReplayView.tsx:733
 msgid "热力图图例"
 msgstr "热力图图例"
 
@@ -8951,7 +8456,7 @@ msgstr "热力图图例"
 msgid "热力图基于部分位置数据。"
 msgstr "热力图基于部分位置数据。"
 
-#: src/pages/analysis/match/views/ReplayView.tsx:601
+#: src/pages/analysis/match/views/ReplayView.tsx:600
 msgid "热力数据没能读出来：{heatError}"
 msgstr "热力数据没能读出来：{heatError}"
 
@@ -8967,7 +8472,6 @@ msgstr "燃烧瓶 / 燃烧弹"
 #: src/domain/map/EngagementLayer.tsx:107
 #: src/domain/match/EvidenceRow.tsx:109
 #: src/domain/match/matchEnums.ts:224
-#: src/pages/analysis/evidence/EvidenceDetail.tsx:186
 #: src/pages/analysis/match/views/DuelsView.tsx:361
 #: src/pages/analysis/match/views/DuelsView.tsx:875
 #: src/pages/analysis/match/views/RoundsView.tsx:274
@@ -9049,7 +8553,6 @@ msgstr "版本"
 msgid "版本、数据目录和当前录制占用。"
 msgstr "版本、数据目录和当前录制占用。"
 
-#: src/pages/analysis/evidence/EvidenceAnnotationDetail.tsx:149
 #: src/pages/editing/delivery/OutputCard.tsx:195
 #: src/pages/shared/library/history/MatchHistoryTable.tsx:146
 #: src/pages/shared/library/history/MatchHistoryTable.tsx:147
@@ -9099,11 +8602,11 @@ msgstr "环绕"
 msgid "现在按保留策略清理对话？"
 msgstr "现在按保留策略清理对话？"
 
-#: src/pages/analysis/match/views/ReviewView.tsx:128
+#: src/pages/analysis/match/views/ReviewView.tsx:86
 msgid "生成 AI 点评"
 msgstr "生成 AI 点评"
 
-#: src/pages/analysis/match/views/ReviewView.tsx:74
+#: src/pages/analysis/match/views/ReviewView.tsx:47
 msgid "生成 AI 点评失败"
 msgstr "生成 AI 点评失败"
 
@@ -9122,7 +8625,7 @@ msgid "生成低分辨率代理；导出仍使用原始素材"
 msgstr "生成低分辨率代理；导出仍使用原始素材"
 
 #. placeholder {0}: dataErrorMessage(review.error) ?? t`服务没有给出原因`
-#: src/pages/analysis/match/views/ReviewView.tsx:172
+#: src/pages/analysis/match/views/ReviewView.tsx:129
 msgid "生成点评失败：{0}"
 msgstr "生成点评失败：{0}"
 
@@ -9175,14 +8678,9 @@ msgstr "用这场比赛新建作品"
 
 #. placeholder {0}: review.data.provider
 #. placeholder {1}: review.data.model
-#: src/pages/analysis/match/views/ReviewView.tsx:195
+#: src/pages/analysis/match/views/ReviewView.tsx:152
 msgid "由 {0} 的 {1} 生成。"
 msgstr "由 {0} 的 {1} 生成。"
-
-#: src/pages/analysis/evidence/evidenceEventLabel.ts:42
-msgctxt "evidence-event"
-msgid "电击枪击杀"
-msgstr "电击枪击杀"
 
 #: src/pages/shared/settings/AppSection.tsx:129
 msgid "界面语言"
@@ -9250,7 +8748,6 @@ msgstr "目标："
 msgid "目标不在画面内"
 msgstr "目标不在画面内"
 
-#: src/pages/analysis/evidence/EvidenceConditions.tsx:32
 #: src/pages/analysis/match/views/RoundsView.tsx:569
 msgid "目标事件"
 msgstr "目标事件"
@@ -9272,11 +8769,6 @@ msgstr "目标片段："
 msgid "盲狙"
 msgstr "盲狙"
 
-#: src/pages/analysis/evidence/evidenceEventLabel.ts:40
-msgctxt "evidence-event"
-msgid "盲狙"
-msgstr "盲狙"
-
 #: src/domain/editing/ProjectAgentPanel.tsx:335
 msgid "直接修改"
 msgstr "直接修改"
@@ -9289,20 +8781,19 @@ msgstr "相同内容的文件不会重复导入。"
 msgid "看回合详情"
 msgstr "看回合详情"
 
-#: src/pages/analysis/match/views/ReviewView.tsx:305
+#: src/pages/analysis/match/views/ReviewView.tsx:238
 msgid "看对位"
 msgstr "看对位"
 
-#: src/pages/analysis/match/views/ReplayView.tsx:673
-#: src/pages/analysis/match/views/ReplayView.tsx:1017
+#: src/pages/analysis/match/views/ReplayView.tsx:672
+#: src/pages/analysis/match/views/ReplayView.tsx:993
 msgid "看整场"
 msgstr "看整场"
 
-#: src/pages/analysis/match/views/ReviewView.tsx:334
+#: src/pages/analysis/match/views/ReviewView.tsx:267
 msgid "看道具与经济"
 msgstr "看道具与经济"
 
-#: src/pages/analysis/evidence/EvidenceDetail.tsx:303
 #: src/pages/editing/delivery/DeliveryPage.tsx:36
 #: src/pages/shared/settings/AiAgentSection.tsx:228
 #: src/pages/shared/settings/AiAgentSection.tsx:243
@@ -9378,16 +8869,6 @@ msgstr "禁用片段"
 msgid "离开输入框或按 Enter 保存。"
 msgstr "离开输入框或按 Enter 保存。"
 
-#. placeholder {0}: condition.value
-#: src/pages/analysis/evidence/conditionSummary.tsx:24
-msgid "种类 {0}"
-msgstr "种类 {0}"
-
-#. placeholder {0}: familyLabel(condition.value as EvidenceFamily)
-#: src/pages/analysis/evidence/EvidenceConditions.tsx:83
-msgid "种类：{0}"
-msgstr "种类：{0}"
-
 #: src/pages/shared/settings/AiAgentSection.tsx:1174
 msgid "秒"
 msgstr "秒"
@@ -9410,7 +8891,7 @@ msgstr "移动相邻片段的剪辑点，不改变两个片段的总时长"
 
 #: src/domain/map/PathLayer.tsx:109
 #: src/domain/map/ReplayCanvas.tsx:282
-#: src/pages/analysis/match/views/ReplayView.tsx:494
+#: src/pages/analysis/match/views/ReplayView.tsx:493
 msgid "移动路线"
 msgstr "移动路线"
 
@@ -9431,10 +8912,6 @@ msgstr "移除"
 #: src/pages/shared/library/ImportDemoDialog.tsx:126
 msgid "移除 {name}"
 msgstr "移除 {name}"
-
-#: src/pages/analysis/evidence/EvidenceConditions.tsx:237
-msgid "移除条件"
-msgstr "移除条件"
 
 #: src/pages/shared/library/LibraryPage.tsx:418
 #: src/pages/shared/library/LibraryPage.tsx:419
@@ -9480,24 +8957,14 @@ msgstr "空格"
 msgid "空闲"
 msgstr "空闲"
 
-#: src/pages/analysis/evidence/EvidenceDetail.tsx:195
-msgid "空间证据"
-msgstr "空间证据"
-
 #: src/domain/map/EngagementLayer.tsx:106
 #: src/domain/match/EvidenceRow.tsx:108
 #: src/domain/match/matchEnums.ts:223
-#: src/pages/analysis/evidence/EvidenceDetail.tsx:185
 #: src/pages/analysis/match/views/DuelsView.tsx:366
 #: src/pages/analysis/match/views/DuelsView.tsx:875
 #: src/pages/analysis/match/views/RoundsView.tsx:279
 msgid "穿墙"
 msgstr "穿墙"
-
-#: src/pages/analysis/evidence/evidenceEventLabel.ts:39
-msgctxt "evidence-event"
-msgid "穿墙击杀"
-msgstr "穿墙击杀"
 
 #: src/domain/match/EvidenceRow.tsx:107
 msgid "穿烟"
@@ -9530,16 +8997,14 @@ msgstr "立即清理"
 msgid "竞技 · {0}"
 msgstr "竞技 · {0}"
 
-#. placeholder {0}: annotation.round
 #. placeholder {0}: citation.round
 #. placeholder {0}: clip.round
+#. placeholder {0}: detail.number
 #: src/domain/match/EvidenceRow.tsx:236
 #: src/domain/match/RoundTimeline.tsx:282
 #: src/domain/project/AddToProjectDialog.tsx:109
-#: src/pages/analysis/evidence/EvidenceAnnotations.tsx:125
-#: src/pages/analysis/match/views/ReplayView.tsx:445
-#: src/pages/analysis/match/views/ReviewView.tsx:482
-#: src/pages/analysis/match/views/ReviewView.tsx:834
+#: src/pages/analysis/match/views/ReplayView.tsx:444
+#: src/pages/analysis/match/views/ReviewView.tsx:415
 #: src/pages/analysis/match/views/RoundsView.tsx:324
 msgid "第 {0} 回合"
 msgstr "第 {0} 回合"
@@ -9551,12 +9016,12 @@ msgid "第 {0} 回合 · {1} 条证据"
 msgstr "第 {0} 回合 · {1} 条证据"
 
 #. placeholder {0}: context.round
-#: src/pages/analysis/match/views/ReplayView.tsx:969
+#: src/pages/analysis/match/views/ReplayView.tsx:968
 msgid "第 {0} 回合 · 事件"
 msgstr "第 {0} 回合 · 事件"
 
 #. placeholder {0}: context.round
-#: src/pages/analysis/match/views/ReplayView.tsx:659
+#: src/pages/analysis/match/views/ReplayView.tsx:658
 msgid "第 {0} 回合的位置事件"
 msgstr "第 {0} 回合的位置事件"
 
@@ -9566,7 +9031,7 @@ msgid "第 {0} 回合的击杀与目标事件"
 msgstr "第 {0} 回合的击杀与目标事件"
 
 #. placeholder {0}: context.round
-#: src/pages/analysis/match/views/ReplayView.tsx:667
+#: src/pages/analysis/match/views/ReplayView.tsx:666
 msgid "第 {0} 回合落在回放流的范围之外。"
 msgstr "第 {0} 回合落在回放流的范围之外。"
 
@@ -9587,7 +9052,7 @@ msgstr "第 {0} 回合高光的 2D 回放"
 msgid "第 {0} 版"
 msgstr "第 {0} 版"
 
-#: src/pages/analysis/match/views/ReplayView.tsx:1111
+#: src/pages/analysis/match/views/ReplayView.tsx:1087
 msgid "第 {floor} 层"
 msgstr "第 {floor} 层"
 
@@ -9629,7 +9094,7 @@ msgstr "第一人称模型不可用。"
 
 #: src/domain/scene3d/Scene3DView.tsx:249
 #: src/domain/scene3d/Scene3DView.tsx:260
-#: src/pages/analysis/match/views/ReplayView.tsx:566
+#: src/pages/analysis/match/views/ReplayView.tsx:565
 msgid "第一人称视角"
 msgstr "第一人称视角"
 
@@ -9641,7 +9106,7 @@ msgstr "等待你确认"
 msgid "等待执行"
 msgstr "等待执行"
 
-#: src/pages/analysis/match/views/ReviewView.tsx:119
+#: src/pages/analysis/match/views/ReviewView.tsx:77
 msgid "等待比赛分析加载完成"
 msgstr "等待比赛分析加载完成"
 
@@ -9772,13 +9237,9 @@ msgstr "结束原因"
 msgid "结束原因未知"
 msgstr "结束原因未知"
 
-#: src/pages/analysis/match/views/ReviewView.tsx:100
+#: src/pages/analysis/match/views/ReviewView.tsx:67
 msgid "结论"
 msgstr "结论"
-
-#: src/pages/analysis/match/views/ReviewView.tsx:949
-msgid "结论与注释"
-msgstr "结论与注释"
 
 #: src/domain/editing/ProjectAgentPanel.tsx:380
 msgid "给 Agent 的指令"
@@ -9815,11 +9276,6 @@ msgstr "编码"
 msgid "编码性能"
 msgstr "编码性能"
 
-#: src/pages/analysis/evidence/EvidenceDetail.tsx:282
-#: src/pages/analysis/match/views/ReviewView.tsx:876
-msgid "编辑"
-msgstr "编辑"
-
 #: src/domain/editing/ProjectTimeline.tsx:2552
 msgid "编辑所选标记"
 msgstr "编辑所选标记"
@@ -9827,16 +9283,6 @@ msgstr "编辑所选标记"
 #: src/domain/editing/ProjectTimeline.tsx:3388
 msgid "编辑标记"
 msgstr "编辑标记"
-
-#: src/pages/analysis/evidence/EvidenceAnnotationDetail.tsx:120
-#: src/pages/analysis/evidence/EvidenceDetail.tsx:246
-msgid "编辑注释"
-msgstr "编辑注释"
-
-#: src/pages/analysis/evidence/EvidenceAnnotationDetail.tsx:184
-#: src/pages/analysis/match/views/ReviewView.tsx:793
-msgid "编辑注释内容"
-msgstr "编辑注释内容"
 
 #: src/domain/editing/ProjectMediaWorkspace.tsx:1653
 msgid "编辑片段标记"
@@ -9930,9 +9376,10 @@ msgstr "自动导入这些目录中的新 Demo。"
 msgid "自动检测到"
 msgstr "自动检测到"
 
-#: src/pages/analysis/match/views/ReviewView.tsx:136
-#: src/pages/analysis/match/views/ReviewView.tsx:140
-#: src/pages/analysis/match/views/ReviewView.tsx:949
+#: src/pages/analysis/match/views/ReviewView.tsx:93
+#: src/pages/analysis/match/views/ReviewView.tsx:97
+#: src/pages/analysis/match/views/ReviewView.tsx:468
+#: src/pages/analysis/match/views/ReviewView.tsx:472
 msgid "自动洞察"
 msgstr "自动洞察"
 
@@ -9941,7 +9388,7 @@ msgid "自定义指令"
 msgstr "自定义指令"
 
 #: src/domain/scene3d/Scene3DView.tsx:247
-#: src/pages/analysis/match/views/ReplayView.tsx:564
+#: src/pages/analysis/match/views/ReplayView.tsx:563
 msgid "自由视角"
 msgstr "自由视角"
 
@@ -10091,16 +9538,16 @@ msgstr "记录这一回合的复盘要点"
 msgid "设为目标轨道 {label}"
 msgstr "设为目标轨道 {label}"
 
-#: src/pages/analysis/match/views/ReplayView.tsx:850
+#: src/pages/analysis/match/views/ReplayView.tsx:849
 msgid "设入点"
 msgstr "设入点"
 
-#: src/pages/analysis/match/views/ReplayView.tsx:859
+#: src/pages/analysis/match/views/ReplayView.tsx:858
 msgid "设出点"
 msgstr "设出点"
 
-#: src/app/command/commandRegistry.ts:216
-#: src/app/shell/navigation.tsx:103
+#: src/app/command/commandRegistry.ts:210
+#: src/app/shell/navigation.tsx:100
 #: src/pages/shared/settings/SettingsPage.tsx:154
 msgid "设置与诊断"
 msgstr "设置与诊断"
@@ -10127,43 +9574,10 @@ msgstr "设置未能保存，请重新修改并保存。"
 msgid "设置没有保存成功"
 msgstr "设置没有保存成功"
 
-#: src/pages/analysis/evidence/EvidencePage.tsx:310
-msgid "证据"
-msgstr "证据"
-
 #: src/app/command/commandRegistry.ts:98
 msgctxt "palette-group"
 msgid "证据"
 msgstr "证据"
-
-#: src/app/command/commandRegistry.ts:188
-#: src/app/shell/navigation.tsx:85
-#: src/pages/analysis/evidence/EvidencePage.tsx:296
-msgid "证据检索"
-msgstr "证据检索"
-
-#: src/pages/analysis/evidence/EvidencePage.tsx:313
-msgid "证据检索视图"
-msgstr "证据检索视图"
-
-#: src/pages/analysis/evidence/EvidenceConditions.tsx:192
-msgid "证据种类"
-msgstr "证据种类"
-
-#: src/pages/analysis/evidence/EvidenceEmpty.tsx:83
-msgid "证据索引还在建立"
-msgstr "证据索引还在建立"
-
-#: src/pages/analysis/evidence/EvidenceDetail.tsx:105
-#: src/pages/analysis/evidence/EvidenceDetail.tsx:105
-#: src/pages/analysis/evidence/EvidenceDetail.tsx:126
-#: src/pages/analysis/evidence/EvidenceDetail.tsx:127
-msgid "证据详情"
-msgstr "证据详情"
-
-#: src/pages/analysis/evidence/EvidenceEmpty.tsx:100
-msgid "证据还在整理中"
-msgstr "证据还在整理中"
 
 #: src/domain/editing/MarkerEditorFields.tsx:54
 #: src/domain/editing/ProjectTimeline.tsx:6689
@@ -10199,7 +9613,7 @@ msgstr "该片段缺少可解析的素材记录。"
 msgid "详情"
 msgstr "详情"
 
-#: src/pages/analysis/match/views/ReviewView.tsx:163
+#: src/pages/analysis/match/views/ReviewView.tsx:120
 msgid "语气：专业"
 msgstr "语气：专业"
 
@@ -10322,10 +9736,10 @@ msgstr "请求导出"
 msgid "请求录制片段"
 msgstr "请求录制片段"
 
-#: src/shared/desktop/client.ts:183
-#: src/shared/desktop/client.ts:206
-#: src/shared/desktop/client.ts:227
-#: src/shared/desktop/client.ts:236
+#: src/shared/desktop/client.ts:177
+#: src/shared/desktop/client.ts:200
+#: src/shared/desktop/client.ts:221
+#: src/shared/desktop/client.ts:230
 msgid "请求超时或已取消，请稍后重试。"
 msgstr "请求超时或已取消，请稍后重试。"
 
@@ -10404,10 +9818,6 @@ msgstr "请输入有效的 https:// 地址"
 msgid "请输入有效的 JSON 对象"
 msgstr "请输入有效的 JSON 对象"
 
-#: src/pages/analysis/match/views/ReviewView.tsx:721
-msgid "请输入注释内容"
-msgstr "请输入注释内容"
-
 #: src/domain/editing/ProjectMediaWorkspace.tsx:308
 msgid "请输入用于同步的标记名称"
 msgstr "请输入用于同步的标记名称"
@@ -10425,8 +9835,6 @@ msgstr "请选择连续、启用且未锁定的 Story 片段"
 msgid "请重新检查，确认清理范围"
 msgstr "请重新检查，确认清理范围"
 
-#: src/pages/analysis/match/views/ReviewView.tsx:63
-#: src/pages/analysis/match/views/ReviewView.tsx:927
 #: src/pages/analysis/players/PlayerProfilePage.tsx:63
 #: src/pages/analysis/players/PlayerProfilePage.tsx:64
 #: src/pages/analysis/players/PlayerProfilePage.tsx:65
@@ -10474,10 +9882,6 @@ msgstr "读不到对话占用：{error}"
 msgid "读不到模型配置：{error}"
 msgstr "读不到模型配置：{error}"
 
-#: src/pages/analysis/match/views/ReviewView.tsx:761
-msgid "读不到注释：{error}"
-msgstr "读不到注释：{error}"
-
 #: src/pages/shared/settings/RecoveryPage.tsx:147
 #: src/pages/shared/settings/RecoveryPage.tsx:218
 #: src/pages/shared/settings/RecoveryPage.tsx:299
@@ -10488,8 +9892,8 @@ msgstr "读不到状态"
 msgid "读不到环境自检：{error}"
 msgstr "读不到环境自检：{error}"
 
-#: src/pages/analysis/match/views/ReplayView.tsx:662
-#: src/pages/analysis/match/views/ReplayView.tsx:686
+#: src/pages/analysis/match/views/ReplayView.tsx:661
+#: src/pages/analysis/match/views/ReplayView.tsx:685
 msgid "读不到这场比赛的回放：{replayError}"
 msgstr "读不到这场比赛的回放：{replayError}"
 
@@ -10579,17 +9983,12 @@ msgstr "质量"
 msgid "质量越高，画质越好，文件通常越大。"
 msgstr "质量越高，画质越好，文件通常越大。"
 
-#: src/pages/analysis/evidence/evidenceEventLabel.ts:30
-msgctxt "evidence-event"
-msgid "购买"
-msgstr "购买"
-
 #: src/domain/match/matchEnums.ts:175
 msgctxt "evidence-kind"
 msgid "购买"
 msgstr "购买"
 
-#: src/pages/analysis/match/views/ReviewView.tsx:414
+#: src/pages/analysis/match/views/ReviewView.tsx:347
 msgid "购买事件统计不可用"
 msgstr "购买事件统计不可用"
 
@@ -10605,21 +10004,17 @@ msgstr "购买条数"
 msgid "购买类型"
 msgstr "购买类型"
 
-#: src/pages/analysis/match/views/ReviewView.tsx:416
+#: src/pages/analysis/match/views/ReviewView.tsx:349
 msgid "购买金额统计不可用"
 msgstr "购买金额统计不可用"
 
-#: src/app/shell/navigation.tsx:53
+#: src/app/shell/navigation.tsx:51
 msgid "资料库"
 msgstr "资料库"
 
 #: src/pages/shared/onboarding/FirstRunStrip.tsx:75
 msgid "资料库还是空的。导入本地的 .dem 文件，或从 Steam 下载最近的比赛；分析完成后就能挑选片段、新建作品。"
 msgstr "资料库还是空的。导入本地的 .dem 文件，或从 Steam 下载最近的比赛；分析完成后就能挑选片段、新建作品。"
-
-#: src/pages/analysis/evidence/EvidenceEmpty.tsx:73
-msgid "资料库里还没有分析过的比赛，证据索引是空的。"
-msgstr "资料库里还没有分析过的比赛，证据索引是空的。"
 
 #: src/domain/match/matchEnums.ts:227
 msgid "赛点"
@@ -10651,7 +10046,7 @@ msgstr "距离 {metres}m"
 msgid "跟随"
 msgstr "跟随"
 
-#: src/pages/analysis/match/views/ReplayView.tsx:551
+#: src/pages/analysis/match/views/ReplayView.tsx:550
 msgid "跟随所选选手"
 msgstr "跟随所选选手"
 
@@ -10660,7 +10055,7 @@ msgid "跟随系统"
 msgstr "跟随系统"
 
 #: src/domain/scene3d/Scene3DView.tsx:248
-#: src/pages/analysis/match/views/ReplayView.tsx:565
+#: src/pages/analysis/match/views/ReplayView.tsx:564
 msgid "跟随选手"
 msgstr "跟随选手"
 
@@ -10760,20 +10155,12 @@ msgstr "输入文件校验通过"
 msgid "输入标签名，按 Enter 创建"
 msgstr "输入标签名，按 Enter 创建"
 
-#: src/pages/analysis/evidence/EvidenceDetail.tsx:355
-msgid "输入注释内容后可提交"
-msgstr "输入注释内容后可提交"
-
 #: src/pages/shared/settings/AdvancedSection.tsx:78
 msgid "运行状态"
 msgstr "运行状态"
 
-#: src/pages/analysis/evidence/EvidenceConditions.tsx:316
-msgid "近 {RECENT_WINDOW_DAYS} 天"
-msgstr "近 {RECENT_WINDOW_DAYS} 天"
-
 #: src/domain/scene3d/Scene3DView.tsx:245
-#: src/pages/analysis/match/views/ReplayView.tsx:556
+#: src/pages/analysis/match/views/ReplayView.tsx:555
 msgid "近似画面"
 msgstr "近似画面"
 
@@ -10841,10 +10228,6 @@ msgstr "还没有可播放的素材"
 msgid "还没有可显示的对局"
 msgstr "还没有可显示的对局"
 
-#: src/pages/analysis/evidence/EvidenceEmpty.tsx:72
-msgid "还没有可检索的证据"
-msgstr "还没有可检索的证据"
-
 #: src/domain/task/TaskActivityList.tsx:67
 msgid "还没有后台任务"
 msgstr "还没有后台任务"
@@ -10865,7 +10248,7 @@ msgstr "还没有开始录制，等你确认。"
 msgid "还没有成片"
 msgstr "还没有成片"
 
-#: src/pages/analysis/match/views/ReviewView.tsx:117
+#: src/pages/analysis/match/views/ReviewView.tsx:75
 msgid "还没有打开一场比赛"
 msgstr "还没有打开一场比赛"
 
@@ -10890,19 +10273,7 @@ msgstr "还没有比赛"
 msgid "还没有波形"
 msgstr "还没有波形"
 
-#: src/pages/analysis/evidence/EvidencePage.tsx:465
-msgid "还没有注释"
-msgstr "还没有注释"
-
-#: src/pages/analysis/evidence/EvidenceDetail.tsx:220
-msgid "还没有注释。"
-msgstr "还没有注释。"
-
-#: src/pages/analysis/match/views/ReviewView.tsx:541
-msgid "还没有注释。选择一个事件即可添加。"
-msgstr "还没有注释。选择一个事件即可添加。"
-
-#: src/pages/analysis/match/views/ReviewView.tsx:180
+#: src/pages/analysis/match/views/ReviewView.tsx:137
 msgid "还没有点评。连接模型后即可生成。"
 msgstr "还没有点评。连接模型后即可生成。"
 
@@ -10926,14 +10297,6 @@ msgstr "还没有缩略图"
 #: src/pages/shared/settings/GameSection.tsx:209
 msgid "还没有设置"
 msgstr "还没有设置"
-
-#: src/pages/analysis/evidence/EvidenceAnnotationDetail.tsx:70
-msgid "还没有选中注释"
-msgstr "还没有选中注释"
-
-#: src/pages/analysis/evidence/EvidenceDetail.tsx:107
-msgid "还没有选中证据"
-msgstr "还没有选中证据"
 
 #: src/pages/analysis/players/PlayerComparePanel.tsx:305
 msgid "还没有选中选手"
@@ -10987,7 +10350,7 @@ msgstr "这一场的高光"
 msgid "这一步未完成，展开详情查看原因。"
 msgstr "这一步未完成，展开详情查看原因。"
 
-#: src/pages/analysis/match/views/ReplayView.tsx:1008
+#: src/pages/analysis/match/views/ReplayView.tsx:989
 #: src/pages/analysis/match/views/RoundsView.tsx:619
 msgid "这一段没有可列出的事件"
 msgstr "这一段没有可列出的事件"
@@ -10996,7 +10359,7 @@ msgstr "这一段没有可列出的事件"
 msgid "这一队没有选手记录"
 msgstr "这一队没有选手记录"
 
-#: src/pages/analysis/match/views/ReviewView.tsx:418
+#: src/pages/analysis/match/views/ReviewView.tsx:351
 msgid "这一项统计不可用"
 msgstr "这一项统计不可用"
 
@@ -11075,7 +10438,7 @@ msgid "这名选手还没有出现在任何一场已分析的比赛里。"
 msgstr "这名选手还没有出现在任何一场已分析的比赛里。"
 
 #. placeholder {0}: matchup.pairCount
-#: src/pages/analysis/match/views/ReviewView.tsx:298
+#: src/pages/analysis/match/views/ReviewView.tsx:231
 msgid "这场共记录了 {0} 组对位。"
 msgstr "这场共记录了 {0} 组对位。"
 
@@ -11087,7 +10450,7 @@ msgstr "这场分析里没有属于这一队的选手。"
 msgid "这场比赛会回到未分析状态，Demo 文件不受影响，可以重新分析。"
 msgstr "这场比赛会回到未分析状态，Demo 文件不受影响，可以重新分析。"
 
-#: src/pages/analysis/match/views/ReviewView.tsx:255
+#: src/pages/analysis/match/views/ReviewView.tsx:188
 msgid "这场比赛既没有解析出击杀，也没有道具与对位数据。"
 msgstr "这场比赛既没有解析出击杀，也没有道具与对位数据。"
 
@@ -11116,7 +10479,7 @@ msgstr "这场比赛没有该选手，请重新选择。"
 msgid "这场比赛的分析结果没能打开"
 msgstr "这场比赛的分析结果没能打开"
 
-#: src/pages/analysis/match/views/ReplayView.tsx:665
+#: src/pages/analysis/match/views/ReplayView.tsx:664
 msgid "这场比赛还没有可用的回放帧。"
 msgstr "这场比赛还没有可用的回放帧。"
 
@@ -11124,17 +10487,14 @@ msgstr "这场比赛还没有可用的回放帧。"
 msgid "这场比赛还没有解析出回合。"
 msgstr "这场比赛还没有解析出回合。"
 
-#: src/pages/analysis/match/views/ReviewView.tsx:254
+#: src/pages/analysis/match/views/ReviewView.tsx:187
+#: src/pages/analysis/match/views/ReviewView.tsx:508
 msgid "这场还推不出结论"
 msgstr "这场还推不出结论"
 
 #: src/design/data/Empty.tsx:140
 msgid "这场还没分析"
 msgstr "这场还没分析"
-
-#: src/pages/analysis/match/views/ReviewView.tsx:773
-msgid "这场还没有注释"
-msgstr "这场还没有注释"
 
 #: src/domain/map/MapCanvas.tsx:270
 msgid "这张地图还没有空间证据"
@@ -11149,10 +10509,6 @@ msgstr "这批 Demo 没有可用的投掷物事件"
 msgid "这批 Demo 没有可用的购买事件{0}"
 msgstr "这批 Demo 没有可用的购买事件{0}"
 
-#: src/pages/analysis/evidence/EvidencePage.tsx:328
-msgid "这批证据没有比赛日期，无法按时间筛选"
-msgstr "这批证据没有比赛日期，无法按时间筛选"
-
 #: src/pages/shared/tasks/TaskDetailPage.tsx:57
 msgid "这条任务没能打开"
 msgstr "这条任务没能打开"
@@ -11160,15 +10516,6 @@ msgstr "这条任务没能打开"
 #: src/domain/task/TaskCancelButton.tsx:67
 msgid "这条比赛不会导入资料库，可以稍后重新下载。"
 msgstr "这条比赛不会导入资料库，可以稍后重新下载。"
-
-#: src/pages/analysis/evidence/EvidencePage.tsx:221
-msgid "这条证据没有归属选手，请先在 2D 回放中选段后再加入作品"
-msgstr "这条证据没有归属选手，请先在 2D 回放中选段后再加入作品"
-
-#. placeholder {0}: notesReadError.message
-#: src/pages/analysis/evidence/EvidenceDetail.tsx:209
-msgid "这条证据的注释没能读出来：{0}"
-msgstr "这条证据的注释没能读出来：{0}"
 
 #: src/domain/task/TaskCancelButton.tsx:52
 #: src/domain/task/TaskCancelButton.tsx:57
@@ -11195,7 +10542,7 @@ msgstr "这段没有可用的回放帧"
 msgid "这段没有可用的回放帧。"
 msgstr "这段没有可用的回放帧。"
 
-#: src/pages/analysis/match/views/ReviewView.tsx:438
+#: src/pages/analysis/match/views/ReviewView.tsx:371
 msgid "这段点评没有回引证据。"
 msgstr "这段点评没有回引证据。"
 
@@ -11289,11 +10636,6 @@ msgstr "选中 {0}"
 msgid "选中 {0} · {mapLabel}"
 msgstr "选中 {0} · {mapLabel}"
 
-#. placeholder {0}: row.round
-#: src/pages/analysis/evidence/EvidenceDetail.tsx:129
-msgid "选中 {subject} · 第 {0} 回合"
-msgstr "选中 {subject} · 第 {0} 回合"
-
 #. placeholder {0}: player.name
 #. placeholder {0}: row.name
 #: src/pages/analysis/match/views/DuelsView.tsx:909
@@ -11334,12 +10676,10 @@ msgstr "选中项"
 msgid "选中项详情"
 msgstr "选中项详情"
 
-#: src/pages/analysis/evidence/EvidenceConditions.tsx:48
-#: src/pages/analysis/evidence/EvidenceConditions.tsx:59
 #: src/pages/analysis/match/views/HighlightsView.tsx:479
 #: src/pages/analysis/match/views/PlayersView.tsx:133
 #: src/pages/analysis/match/views/PlayersView.tsx:134
-#: src/pages/analysis/match/views/ReplayView.tsx:449
+#: src/pages/analysis/match/views/ReplayView.tsx:448
 #: src/pages/analysis/match/views/TeamsView.tsx:129
 #: src/pages/analysis/match/views/UtilityView.tsx:73
 #: src/pages/analysis/match/views/UtilityView.tsx:74
@@ -11353,30 +10693,16 @@ msgctxt "palette-group"
 msgid "选手"
 msgstr "选手"
 
-#. placeholder {0}: condition.value
-#: src/pages/analysis/evidence/conditionSummary.tsx:28
-msgid "选手 {0}"
-msgstr "选手 {0}"
-
 #. placeholder {0}: player.id
 #: src/pages/analysis/players/PlayerComparePanel.tsx:243
 msgid "选手 {0} 的档案未能读取"
 msgstr "选手 {0} 的档案未能读取"
 
-#. placeholder {0}: condition.value
-#: src/pages/analysis/evidence/EvidenceConditions.tsx:87
-msgid "选手：{0}"
-msgstr "选手：{0}"
-
 #: src/domain/map/ReplayCanvas.tsx:106
 #: src/domain/map/ReplayCanvas.tsx:279
-#: src/pages/analysis/match/views/ReplayView.tsx:486
+#: src/pages/analysis/match/views/ReplayView.tsx:485
 msgid "选手位置"
 msgstr "选手位置"
-
-#: src/pages/analysis/evidence/EvidenceConditions.tsx:72
-msgid "选手昵称，Enter 确认"
-msgstr "选手昵称，Enter 确认"
 
 #: src/app/routeCrumb.ts:69
 #: src/pages/analysis/players/PlayerComparePanel.tsx:264
@@ -11400,7 +10726,7 @@ msgid "选手模型不可用，无法预演此片段。"
 msgstr "选手模型不可用，无法预演此片段。"
 
 #: src/app/command/commandRegistry.ts:185
-#: src/app/shell/navigation.tsx:84
+#: src/app/shell/navigation.tsx:82
 #: src/pages/analysis/players/PlayersPage.tsx:274
 #: src/pages/analysis/players/PlayersPage.tsx:325
 msgid "选手目录"
@@ -11439,10 +10765,6 @@ msgstr "选择一条片段后再加入作品。"
 #: src/pages/analysis/match/views/DuelsView.tsx:899
 msgid "选择一组对位查看交手记录。"
 msgstr "选择一组对位查看交手记录。"
-
-#: src/pages/analysis/evidence/EvidencePage.tsx:467
-msgid "选择事件并添加注释，即可在这里检索。"
-msgstr "选择事件并添加注释，即可在这里检索。"
 
 #: src/pages/analysis/match/views/OverviewView.tsx:316
 msgid "选择回合、选手或高光查看详情。"
@@ -11552,7 +10874,7 @@ msgstr "选材中"
 msgid "选材目标作品"
 msgstr "选材目标作品"
 
-#: src/pages/analysis/match/views/ReplayView.tsx:838
+#: src/pages/analysis/match/views/ReplayView.tsx:837
 msgid "选段"
 msgstr "选段"
 
@@ -11567,7 +10889,7 @@ msgid "逐个对手"
 msgstr "逐个对手"
 
 #: src/pages/analysis/match/views/HighlightsView.tsx:199
-#: src/pages/analysis/match/views/ReviewView.tsx:258
+#: src/pages/analysis/match/views/ReviewView.tsx:191
 msgid "逐回合看"
 msgstr "逐回合看"
 
@@ -11602,11 +10924,11 @@ msgstr "道具与经济"
 msgid "道具伤害"
 msgstr "道具伤害"
 
-#: src/pages/analysis/match/views/ReviewView.tsx:410
+#: src/pages/analysis/match/views/ReviewView.tsx:343
 msgid "道具伤害归因不可用"
 msgstr "道具伤害归因不可用"
 
-#: src/pages/analysis/match/views/ReviewView.tsx:408
+#: src/pages/analysis/match/views/ReviewView.tsx:341
 msgid "道具投掷统计不可用"
 msgstr "道具投掷统计不可用"
 
@@ -11805,12 +11127,6 @@ msgstr "重新录制"
 msgid "重新录制（保留旧文件）"
 msgstr "重新录制（保留旧文件）"
 
-#: src/pages/analysis/evidence/EvidenceAnnotationDetail.tsx:104
-#: src/pages/analysis/evidence/EvidenceDetail.tsx:269
-#: src/pages/analysis/match/views/ReviewView.tsx:860
-msgid "重新打开"
-msgstr "重新打开"
-
 #: src/pages/shared/library/WatchDirectoriesDrawer.tsx:94
 msgid "重新扫描"
 msgstr "重新扫描"
@@ -11823,12 +11139,6 @@ msgstr "重新扫描"
 #: src/pages/shared/settings/RecoveryPage.tsx:106
 msgid "重新检查"
 msgstr "重新检查"
-
-#: src/pages/analysis/evidence/EvidenceEmpty.tsx:89
-#: src/pages/analysis/evidence/EvidenceEmpty.tsx:108
-#: src/pages/analysis/evidence/EvidenceEmpty.tsx:133
-msgid "重新检索"
-msgstr "重新检索"
 
 #: src/domain/editing/ProjectMediaWorkspace.tsx:413
 msgid "重新生成代理"
@@ -11864,16 +11174,10 @@ msgstr "重置筛选"
 #: src/domain/task/TaskCancelButton.tsx:144
 #: src/domain/task/TaskDetail.tsx:211
 #: src/domain/task/useTaskActions.tsx:231
-#: src/pages/analysis/evidence/EvidenceAnnotations.tsx:67
-#: src/pages/analysis/evidence/EvidenceDetail.tsx:208
-#: src/pages/analysis/evidence/EvidenceResults.tsx:128
 #: src/pages/analysis/match/MatchWorkspacePage.tsx:241
-#: src/pages/analysis/match/views/ReplayView.tsx:599
-#: src/pages/analysis/match/views/ReplayView.tsx:684
-#: src/pages/analysis/match/views/ReviewView.tsx:170
-#: src/pages/analysis/match/views/ReviewView.tsx:525
-#: src/pages/analysis/match/views/ReviewView.tsx:760
-#: src/pages/analysis/match/views/ReviewView.tsx:999
+#: src/pages/analysis/match/views/ReplayView.tsx:598
+#: src/pages/analysis/match/views/ReplayView.tsx:683
+#: src/pages/analysis/match/views/ReviewView.tsx:127
 #: src/pages/analysis/match/views/RoundsView.tsx:648
 #: src/pages/analysis/match/views/viewChrome.tsx:564
 #: src/pages/analysis/match/views/viewChrome.tsx:663
@@ -11983,7 +11287,7 @@ msgctxt "utility-item"
 msgid "闪光弹"
 msgstr "闪光弹"
 
-#: src/pages/analysis/match/views/ReviewView.tsx:412
+#: src/pages/analysis/match/views/ReviewView.tsx:345
 msgid "闪光效果统计不可用"
 msgstr "闪光效果统计不可用"
 
@@ -12070,7 +11374,7 @@ msgid "隐藏右侧面板"
 msgstr "隐藏右侧面板"
 
 #: src/domain/scene3d/Scene3DView.tsx:252
-#: src/pages/analysis/match/views/ReplayView.tsx:576
+#: src/pages/analysis/match/views/ReplayView.tsx:575
 msgid "隐藏屋顶"
 msgstr "隐藏屋顶"
 
@@ -12339,7 +11643,7 @@ msgstr "首杀与首死"
 msgid "首杀事件缺少选手信息，无法显示对位。"
 msgstr "首杀事件缺少选手信息，无法显示对位。"
 
-#: src/pages/analysis/match/views/ReviewView.tsx:275
+#: src/pages/analysis/match/views/ReviewView.tsx:208
 msgid "首杀取每个回合最早的一次击杀事件。"
 msgstr "首杀取每个回合最早的一次击杀事件。"
 
@@ -12351,7 +11655,7 @@ msgstr "首杀对决"
 msgid "首杀差"
 msgstr "首杀差"
 
-#: src/pages/analysis/match/views/ReviewView.tsx:971
+#: src/pages/analysis/match/views/ReviewView.tsx:488
 msgid "首杀指每回合的第一次击杀。"
 msgstr "首杀指每回合的第一次击杀。"
 
@@ -12384,11 +11688,6 @@ msgstr "高光"
 msgid "高光候选"
 msgstr "高光候选"
 
-#: src/pages/analysis/evidence/evidenceEventLabel.ts:45
-msgctxt "evidence-event"
-msgid "高光片段"
-msgstr "高光片段"
-
 #: src/pages/analysis/match/views/HighlightsView.tsx:215
 msgid "高光类型"
 msgstr "高光类型"
@@ -12398,7 +11697,7 @@ msgstr "高光类型"
 msgid "高光预览"
 msgstr "高光预览"
 
-#: src/pages/analysis/match/views/ReplayView.tsx:1110
+#: src/pages/analysis/match/views/ReplayView.tsx:1086
 msgid "高层"
 msgstr "高层"
 

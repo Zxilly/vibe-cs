@@ -20,10 +20,10 @@ persistent string-table tracking and entry decoding across FullPackets,
 post-FullPacket UserCmd delta-chain preservation, needed-props entity decoding
 (removing the `bitter` crate), dictionary-encoded string columns (`StrDict`),
 respawn/sparse-tick velocity fixes, `stamina` / `duck_override` / viewmodel
-mappings, `parse_weapons`, and opt-in `vector_props_as_lists`. The previous
-`45ca85aeac8fb0de9d385124d2c7fe0e7b8ff0c8` source manifest was verified before
-the re-import; existing local resource guards, fail-closed bit/skip checks,
-`EntityNames` string-table tracking, and replay patches were reapplied.
+mappings, `parse_weapons`, and opt-in `vector_props_as_lists`. Existing local
+resource guards, fail-closed bit/skip checks, `EntityNames` string-table
+tracking, and replay patches from the previous
+`45ca85aeac8fb0de9d385124d2c7fe0e7b8ff0c8` snapshot were reapplied.
 
 ## Local replay flash capture
 
@@ -41,27 +41,6 @@ files, README/rustfmt files, generated Rust protocol tables, and the repository
 license are included. Bindings, `.git`, lockfiles, build output, the 60 MiB test
 demo, the protocol update helper, and the unpinned `GameTracking-CS2` checkout
 are excluded.
-
-`UPSTREAM_FILES.sha256` records every mechanically copied upstream file before
-local packaging changes. `MANIFEST.sha256` records the final vendored tree and
-ends with a tree hash over its sorted file-hash records; the manifest excludes
-itself to avoid a circular digest.
-
-Run the checked-in verifier from the repository root before accepting or
-shipping a vendor change:
-
-```bash
-node vendor/demoparser/verify-manifest.mjs
-```
-
-After reviewing an intentional change, regenerate the manifest with the same
-script and `--update`. The script hashes every non-ignored regular file, including
-itself, sorts complete `<sha256>  <slash-separated-path>` records using ordinal
-comparison, and hashes their UTF-8 (no BOM), LF-terminated body for
-`TREE_SHA256`. `MANIFEST.sha256`, any `Cargo.lock`, and any `target` directory
-are the only ignored paths. Links/reparse points are rejected. Consequently an
-unexpected source, generated file, or documentation file makes verification
-fail rather than silently falling outside the tree hash.
 
 ## Local packaging patches
 
@@ -198,7 +177,6 @@ Replay extraction can collect entity snapshots at explicitly requested ticks alo
 
 These parser hardening and resource-control changes are intentionally local and
 covered by focused tests plus the ignored real-demo benchmark report. Future
-functional patches must be isolated, tested, documented here, and represented in
-the final hash manifest. Upstream updates require a new full commit hash,
-provenance review, mechanical re-import, and regenerated manifests; never merge
-an unreviewed moving branch into this directory.
+functional patches must be isolated, tested, and documented here. Upstream
+updates require a new full commit hash, provenance review, and mechanical
+re-import; never merge an unreviewed moving branch into this directory.

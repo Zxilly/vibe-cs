@@ -34,9 +34,9 @@ bindings, lockfiles, build products, test demos, update scripts, and the mutable
 For deterministic offline compilation, local packaging patches disable protocol
 and map regeneration and add standalone Cargo workspace boundaries. These
 patches use only generated Rust files already committed in the audited upstream
-revision. Exact scope, redistribution caveats, patch policy, per-file upstream
-hashes, and final tree hashes are recorded beside the sources in `UPSTREAM.md`,
-`UPSTREAM_FILES.sha256`, and `MANIFEST.sha256`.
+revision. Exact scope, redistribution caveats, and patch policy are recorded
+beside the sources in `UPSTREAM.md`; source-tree integrity is tracked directly
+by Git.
 
 Upstream demoparser already parallelizes work with Rayon. Multithreading is not a
 vendoring justification and Vibe does not claim it as one. The audited fork is
@@ -53,8 +53,8 @@ cooperatively cancellable Source 2 backend, and the worker accepts only an expli
 `VIBE_CS_DEMO_BACKEND=cooperative` diagnostic override. Parser errors are returned
 by the selected backend without retrying the other implementation. Any future
 upstream update must pin and audit a new full commit, repeat the mechanical import,
-review licensing and generated inputs, reapply only still-required local patches,
-and regenerate both hash manifests.
+review licensing and generated inputs, and reapply only still-required local
+patches.
 
 ## Native FFmpeg SDK
 

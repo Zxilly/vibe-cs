@@ -5,32 +5,73 @@ import {
   UnsignedIntType, Vector2, Vector3, type Texture,
 } from 'three';
 import {
-  Fn, If, clamp, dot, float, ivec2, screenCoordinate, texture, textureLoad, textureSize, uniform, uv, vec2, vec3, vec4,
+  Fn, If, clamp, dot, float, ivec2, screenCoordinate, texture, textureLoad, uniform, uv, vec2, vec3, vec4,
 } from 'three/tsl';
 import { NodeMaterial, QuadMesh, type Node, type TextureNode, type WebGPURenderer } from 'three/webgpu';
 
 import type { MapBloom } from '../../data/mapSceneBinary';
 import { createSceneExposureUniforms, tslSceneExposure } from './sourceExposure';
+import { tslClampIvec2, tslTextureSizeIvec2 } from './tslCommon';
 
 export type SourceBloomSettings = MapBloom;
 
-const white = [1, 1, 1] as const;
+const BLOOM_BLEND_MODE = {
+  add: 'add',
+  screen: 'screen',
+  blur: 'blur',
+} as const satisfies Record<NonNullable<SourceBloomSettings['blendMode']>, NonNullable<SourceBloomSettings['blendMode']>>;
+
+const BLOOM_CONFIG = {
+  mipCount: 4,
+  baseDivisor: 4,
+  minMipExtent: 16,
+  minThresholdWidth: 0.0001,
+  halfFloatMax: 65504.0,
+  lumaWeights: [0.3, 0.59, 0.11] as const,
+  effectsOnly: {
+    threshold: 1.05,
+    thresholdWidth: 1.661,
+    levelWeight: 0.2,
+    tint: [1, 1, 1] as const,
+  },
+  upsample: {
+    tentRadius: 3.1,
+    finalRadius: 1.0,
+    tentCenterWeight: 0.25,
+    tentSideWeight: 0.125,
+    tentCornerWeight: 0.0625,
+    finalCornerWeight: 0.25,
+  },
+  jimenezTaps: [
+    [-1, -1, 0.125], [1, -1, 0.125], [-1, 1, 0.125], [1, 1, 0.125], [0, 0, 0.125],
+    [0, -2, 0.0625], [-2, 0, 0.0625], [2, 0, 0.0625], [0, 2, 0.0625],
+    [-2, -2, 0.03125], [2, -2, 0.03125], [-2, 2, 0.03125], [2, 2, 0.03125],
+  ] as readonly (readonly [dx: number, dy: number, weight: number])[],
+  blurTaps: [
+    [-2.196197, 0.121597],
+    [-0.430063, 0.529213],
+    [1.0, 0.227595],
+    [2.196197, 0.121597],
+  ] as readonly (readonly [offset: number, weight: number])[],
+} as const;
+
+const { tint: white, levelWeight, threshold, thresholdWidth } = BLOOM_CONFIG.effectsOnly;
 export const sourceEffectsOnlyBloom: SourceBloomSettings = {
   addStrength: 1,
   screenStrength: 0,
   blurStrength: 0,
-  threshold: 1.05,
-  thresholdWidth: 1.661,
-  weights: [0.2, 0.2, 0.2, 0.2, 0.2],
+  threshold,
+  thresholdWidth,
+  weights: [levelWeight, levelWeight, levelWeight, levelWeight, levelWeight],
   tints: [white, white, white, white, white],
 };
 
 export function sourceBloomStrengths(settings: SourceBloomSettings): readonly [number, number, number] {
   const { addStrength, screenStrength, blurStrength, blendMode } = settings;
   switch (blendMode) {
-    case 'add': return [addStrength, 0, 0];
-    case 'screen': return [0, screenStrength, 0];
-    case 'blur': return [0, 0, blurStrength];
+    case BLOOM_BLEND_MODE.add: return [addStrength, 0, 0];
+    case BLOOM_BLEND_MODE.screen: return [0, screenStrength, 0];
+    case BLOOM_BLEND_MODE.blur: return [0, 0, blurStrength];
     default: return [addStrength, screenStrength, blurStrength];
   }
 }
@@ -42,19 +83,6 @@ placeholderColor.generateMipmaps = false;
 placeholderColor.needsUpdate = true;
 
 const placeholderDepth = new DepthTexture(1, 1, UnsignedIntType);
-
-const JIMENEZ_TAPS: readonly (readonly [dx: number, dy: number, weight: number])[] = [
-  [-1, -1, 0.125], [1, -1, 0.125], [-1, 1, 0.125], [1, 1, 0.125], [0, 0, 0.125],
-  [0, -2, 0.0625], [-2, 0, 0.0625], [2, 0, 0.0625], [0, 2, 0.0625],
-  [-2, -2, 0.03125], [2, -2, 0.03125], [-2, 2, 0.03125], [2, 2, 0.03125],
-];
-
-const BLUR_TAPS: readonly (readonly [offset: number, weight: number])[] = [
-  [-2.196197, 0.121597],
-  [-0.430063, 0.529213],
-  [1.0, 0.227595],
-  [2.196197, 0.121597],
-];
 
 function createTarget(): RenderTarget {
   return new RenderTarget(1, 1, {
@@ -78,7 +106,7 @@ function createFullscreenMaterial(fragmentNode: Node<'vec4'>): NodeMaterial {
 }
 
 export class SourceBloom {
-  private readonly mips = Array.from({ length: 4 }, () => ({ image: createTarget(), scratch: createTarget() }));
+  private readonly mips = Array.from({ length: BLOOM_CONFIG.mipCount }, () => ({ image: createTarget(), scratch: createTarget() }));
   private readonly firstTint = new Vector3();
   private readonly black = new Color(0);
   private readonly savedClearColor = new Color(0);
@@ -114,16 +142,16 @@ export class SourceBloom {
 
   constructor() {
     // CS2 1.42.0.1 core/pc downsample_bloomthreshold 0-9.
-    const clampIvec2 = clamp as unknown as (v: Node<'ivec2'>, lo: Node<'ivec2'>, hi: Node<'ivec2'>) => Node<'ivec2'>;
+    const [lumaR, lumaG, lumaB] = BLOOM_CONFIG.lumaWeights;
     const thresholdNode = Fn((): Node<'vec4'> => {
-      const texel = vec2(1.0).div(vec2(textureSize(this.inputTextureNode) as unknown as Node<'uvec2'>)).toConst();
-      const baseUv = screenCoordinate.mul(4.0).mul(texel).toConst();
+      const texel = vec2(1.0).div(vec2(tslTextureSizeIvec2(this.inputTextureNode))).toConst();
+      const baseUv = screenCoordinate.mul(BLOOM_CONFIG.baseDivisor).mul(texel).toConst();
       const color = vec3(0.0).toVar();
 
       If(this.sceneStrengthUniform.greaterThan(0.0), () => {
         const exposureScale = tslSceneExposure(this.exposureUniforms).mul(this.biasScaleUniform).toConst();
         const accumulated = vec3(0.0).toVar();
-        for (const [dx, dy, tapWeight] of JIMENEZ_TAPS) {
+        for (const [dx, dy, tapWeight] of BLOOM_CONFIG.jimenezTaps) {
           const tap = baseUv.add(vec2(dx, dy).mul(texel)).toConst();
           const sampleColor = texture(this.inputTextureNode, tap).level(float(0)).rgb.toVar();
           If(this.skyboxStrengthUniform.notEqual(1.0), () => {
@@ -132,7 +160,7 @@ export class SourceBloom {
               sampleColor.mulAssign(this.skyboxStrengthUniform);
             });
           });
-          const luminance = dot(sampleColor, vec3(0.3, 0.59, 0.11));
+          const luminance = dot(sampleColor, vec3(lumaR, lumaG, lumaB));
           const weight = clamp(
             luminance.mul(exposureScale).sub(this.thresholdUniform).div(this.thresholdWidthUniform),
             0.0,
@@ -144,8 +172,8 @@ export class SourceBloom {
       });
 
       If(this.hasEffectsUniform, () => {
-        const effectsSize = ivec2(textureSize(this.effectsNode) as unknown as Node<'uvec2'>).toConst();
-        const coord = clampIvec2(ivec2(screenCoordinate), ivec2(0), effectsSize.sub(1));
+        const effectsSize = tslTextureSizeIvec2(this.effectsNode).toConst();
+        const coord = tslClampIvec2(ivec2(screenCoordinate), ivec2(0), effectsSize.sub(1));
         color.addAssign(textureLoad(this.effectsNode, coord, 0).rgb);
       });
 
@@ -154,11 +182,11 @@ export class SourceBloom {
 
     // csgo/pc gaussian_bloom_blur pass 0 (downsample).
     const downsampleNode = Fn((): Node<'vec4'> => {
-      const texel = vec2(1.0).div(vec2(textureSize(this.downsampleSourceNode) as unknown as Node<'uvec2'>)).toConst();
+      const texel = vec2(1.0).div(vec2(tslTextureSizeIvec2(this.downsampleSourceNode))).toConst();
       const color = clamp(
         texture(this.downsampleSourceNode, screenCoordinate.mul(2.0).mul(texel)).rgb,
         0.0,
-        65504.0,
+        BLOOM_CONFIG.halfFloatMax,
       );
       return vec4(color, 1.0);
     })();
@@ -166,9 +194,9 @@ export class SourceBloom {
     // csgo/pc gaussian_bloom_blur pass 1 (separable 4-tap gaussian blur).
     const blurNode = Fn((): Node<'vec4'> => {
       const pixel = screenCoordinate.toConst();
-      const texel = vec2(1.0).div(vec2(textureSize(this.blurSourceNode) as unknown as Node<'uvec2'>)).toConst();
+      const texel = vec2(1.0).div(vec2(tslTextureSizeIvec2(this.blurSourceNode))).toConst();
       const color = vec3(0.0).toVar();
-      for (const [offset, weight] of BLUR_TAPS) {
+      for (const [offset, weight] of BLOOM_CONFIG.blurTaps) {
         const tapUv = pixel.add(this.blurAxisUniform.mul(offset)).mul(texel);
         color.addAssign(texture(this.blurSourceNode, tapUv).rgb.mul(weight));
       }
@@ -176,9 +204,11 @@ export class SourceBloom {
     })();
 
     const createUpsampleNode = (isTent: boolean): Node<'vec4'> => Fn((): Node<'vec4'> => {
+      const { tentRadius, finalRadius, tentCenterWeight, tentSideWeight, tentCornerWeight, finalCornerWeight } =
+        BLOOM_CONFIG.upsample;
       const outputSize = this.upsampleOutputSizeUniform;
       const sampleUv = screenCoordinate.div(outputSize).toConst();
-      const radius = vec2(isTent ? 3.1 : 1.0).div(outputSize).toConst();
+      const radius = vec2(isTent ? tentRadius : finalRadius).div(outputSize).toConst();
       const corners = texture(this.upsampleSourceNode, sampleUv.sub(radius)).rgb
         .add(texture(this.upsampleSourceNode, sampleUv.add(radius)).rgb)
         .add(texture(this.upsampleSourceNode, sampleUv.add(vec2(radius.x.negate(), radius.y))).rgb)
@@ -192,11 +222,11 @@ export class SourceBloom {
           .add(texture(this.upsampleSourceNode, sampleUv.add(vec2(0.0, radius.y))).rgb)
           .add(texture(this.upsampleSourceNode, sampleUv.sub(vec2(0.0, radius.y))).rgb)
           .toConst();
-        upsampled = texture(this.upsampleSourceNode, sampleUv).rgb.mul(0.25)
-          .add(sides.mul(0.125))
-          .add(corners.mul(0.0625));
+        upsampled = texture(this.upsampleSourceNode, sampleUv).rgb.mul(tentCenterWeight)
+          .add(sides.mul(tentSideWeight))
+          .add(corners.mul(tentCornerWeight));
       } else {
-        upsampled = corners.mul(0.25);
+        upsampled = corners.mul(finalCornerWeight);
       }
 
       const color = upsampled.mul(this.upsampleSourceTintUniform)
@@ -267,14 +297,14 @@ export class SourceBloom {
     renderer.autoClear = false;
     try {
       for (const [index, mip] of this.mips.entries()) {
-        const divisor = 4 * 2 ** index;
+        const divisor = BLOOM_CONFIG.baseDivisor * 2 ** index;
         const w = Math.max(1, Math.floor(width / divisor));
         const h = Math.max(1, Math.floor(height / divisor));
         mip.image.setSize(w, h);
         mip.scratch.setSize(w, h);
       }
       const first = this.mips[0]!;
-      if (first.image.width < 16 || first.image.height < 16) {
+      if (first.image.width < BLOOM_CONFIG.minMipExtent || first.image.height < BLOOM_CONFIG.minMipExtent) {
         const previousColor = renderer.getClearColor(this.savedClearColor);
         const previousAlpha = renderer.getClearAlpha();
         renderer.setRenderTarget(first.scratch);
@@ -295,7 +325,7 @@ export class SourceBloom {
       this.sceneDepthNode.value = sceneDepth ?? placeholderDepth;
       this.skyboxStrengthUniform.value = sceneDepth === null ? 1 : Math.max(0, settings.skyboxStrength ?? 1);
       this.thresholdUniform.value = settings.threshold;
-      this.thresholdWidthUniform.value = Math.max(0.0001, settings.thresholdWidth);
+      this.thresholdWidthUniform.value = Math.max(BLOOM_CONFIG.minThresholdWidth, settings.thresholdWidth);
       draw(this.thresholdMaterial, first.image);
 
       for (const [level, mip] of this.mips.entries()) {
@@ -311,14 +341,16 @@ export class SourceBloom {
         draw(this.blurMaterial, mip.image);
       }
 
-      let accumulated = this.mips[3]!.image.texture;
-      for (let level = 2; level >= 0; --level) {
+      const topMipIndex = BLOOM_CONFIG.mipCount - 1;
+      const firstUpsampleLevel = topMipIndex - 1;
+      let accumulated = this.mips[topMipIndex]!.image.texture;
+      for (let level = firstUpsampleLevel; level >= 0; --level) {
         const mip = this.mips[level]!;
         const shader = level === 0 ? this.finalMaterial : this.tentMaterial;
         this.upsampleSourceNode.value = accumulated;
         this.upsampleCurrentNode.value = mip.image.texture;
         this.upsampleOutputSizeUniform.value.set(mip.image.width, mip.image.height);
-        if (level === 2) tint(this.upsampleSourceTintUniform.value, 4);
+        if (level === firstUpsampleLevel) tint(this.upsampleSourceTintUniform.value, BLOOM_CONFIG.mipCount);
         else this.upsampleSourceTintUniform.value.setScalar(1);
         tint(this.upsampleCurrentTintUniform.value, level + 1);
         if (level === 0) this.upsampleCurrentTintUniform.value.add(tint(this.firstTint, 0));

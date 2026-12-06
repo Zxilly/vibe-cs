@@ -26,15 +26,162 @@ export interface PovWeaponOptics {
   readonly hideViewModelWhenZoomed: boolean;
 }
 
-const sniperZoomTime = [0.05, 0.05, 0.05] as const;
-const awp: PovWeaponOptics = { zoom1Fov: 40, zoom2Fov: 10, zoomTime: sniperZoomTime, hideViewModelWhenZoomed: true };
-const sniper: PovWeaponOptics = { zoom1Fov: 40, zoom2Fov: 15, zoomTime: sniperZoomTime, hideViewModelWhenZoomed: true };
-const ironsights: PovWeaponOptics = {
-  zoom1Fov: 45, zoom2Fov: null, zoomTime: [0.06, 0.10, 0], hideViewModelWhenZoomed: false,
+const WEAPON_ITEM_ID = {
+  aug: 8,
+  awp: 9,
+  g3sg1: 11,
+  scar20: 38,
+  sg553: 39,
+  ssg08: 40,
+} as const;
+
+type RifleSightItemId = typeof WEAPON_ITEM_ID.aug | typeof WEAPON_ITEM_ID.sg553;
+
+function isRifleSightItem(item: number | undefined): item is RifleSightItemId {
+  return item === WEAPON_ITEM_ID.aug || item === WEAPON_ITEM_ID.sg553;
+}
+
+const POV_FLASH_MODE = {
+  observer: 'observer',
+  inEye: 'in-eye',
+} as const;
+
+type PovFlashMode = (typeof POV_FLASH_MODE)[keyof typeof POV_FLASH_MODE];
+
+const POV_OPTICS_CONFIG = {
+  weaponProfiles: {
+    sniperZoomTime: [0.05, 0.05, 0.05] as const,
+    awp: {
+      zoom1Fov: 40,
+      zoom2Fov: 10,
+      hideViewModelWhenZoomed: true,
+    },
+    sniper: {
+      zoom1Fov: 40,
+      zoom2Fov: 15,
+      hideViewModelWhenZoomed: true,
+    },
+    ironsights: {
+      zoom1Fov: 45,
+      zoom2Fov: null,
+      zoomTime: [0.06, 0.10, 0] as const,
+      hideViewModelWhenZoomed: false,
+    },
+  },
+  camera: {
+    standingEyeHeight: 64,
+    crouchedEyeHeight: 46,
+    crouchEyeDelta: 18,
+    maxPitchDeg: 89.9,
+    yawWrapHalfDeg: 180,
+    yawWrapFullDeg: 360,
+  },
+  bobAndSway: {
+    maxHorizontalSpeed: 250,
+    bobFrequencyHz: 1.7,
+    crouchStrideDampening: 0.55,
+    maxAngularVelocityDegPerSec: 360,
+    maxAirVerticalSpeed: 260,
+    offset: {
+      xStride: 0.44,
+      xTurn: 0.62,
+      yStride: 0.32,
+      yLook: 0.33,
+      yAir: 0.55,
+      yCrouch: 0.14,
+      zStride: 0.28,
+    },
+    rotation: {
+      yawTurn: 1.8,
+      pitchStride: 0.65,
+      pitchLook: 1.6,
+      pitchAir: 1.1,
+      rollStride: 0.85,
+      rollTurn: 1.2,
+    },
+  },
+  flash: {
+    maxAlphaByte: 255,
+    inEyeMaxHoldSeconds: 0.5,
+    inEyeHoldDivisor: 4,
+    inEyeFallbackFadeSeconds: 0.75,
+    observerDefaultOpacity: 0.6,
+    // The retained legacy in-eye demo controls stay readable even with the spectator cvar at 1.
+    observerPeakIntensity: 0.12,
+    observerFadeSeconds: 2,
+    observerFadeExponent: 3,
+    screenshotGamma: 2.2,
+    screenshotLinearGain: 4.0,
+    srgbEotf: {
+      highScale: 0.9478673338890076,
+      highOffset: 0.0521327033638954,
+      gamma: 2.4,
+      lowScale: 0.077399380505085,
+      threshold: 0.04045,
+    },
+  },
+  overlay: {
+    scopeTextureKeys: ['scopeCircle', 'scopeLens', 'scopeLineBlur'] as const,
+    movementBlurStart: 0.25,
+    movementBlurRange: 0.6,
+    derivativeEpsilon: 1e-6,
+    sniper: {
+      // At 1728 × 972, the authored circle's alpha falloff leaves 764 visible pixels.
+      referenceLensPx: 790,
+      referenceViewportHeightPx: 972,
+      lineBlurBasePx: 7,
+      lineBlurRangePx: 21,
+      defaultLineBlurWidth: 0.01,
+      glassRimStart: 0.65,
+      glassRimEnd: 0.97,
+      sharpLineOpacity: 0.65,
+      blurredLineOpacity: 0.70,
+    },
+    rifle: {
+      defaultDotColor: [0.32, 1, 0.09] as const,
+      lensRatioByItem: {
+        [WEAPON_ITEM_ID.aug]: 0.55,
+        [WEAPON_ITEM_ID.sg553]: 0.51,
+      } satisfies Record<RifleSightItemId, number>,
+      rimInnerStart: 0.46,
+      rimInnerEnd: 0.50,
+      rimOuterStart: 0.53,
+      rimOuterEnd: 0.64,
+      rimOpacity: 0.30,
+      vignetteStart: 0.52,
+      vignetteEnd: 0.84,
+      vignetteOpacity: 0.10,
+      minCoreRadiusPx: 0.95,
+      coreUvRadius: 0.0038,
+      sigmaMinScale: 0.65,
+      sigmaMaxScale: 2.4,
+      sharpDotOpacity: 0.88,
+      blurredDotOpacity: 0.29,
+      haloOpacity: 0.15,
+      coreWhiteMix: 0.27,
+    },
+  },
+} as const;
+
+type ScopeTextureKey = (typeof POV_OPTICS_CONFIG.overlay.scopeTextureKeys)[number];
+
+const awp: PovWeaponOptics = {
+  ...POV_OPTICS_CONFIG.weaponProfiles.awp,
+  zoomTime: POV_OPTICS_CONFIG.weaponProfiles.sniperZoomTime,
 };
+const sniper: PovWeaponOptics = {
+  ...POV_OPTICS_CONFIG.weaponProfiles.sniper,
+  zoomTime: POV_OPTICS_CONFIG.weaponProfiles.sniperZoomTime,
+};
+const ironsights: PovWeaponOptics = POV_OPTICS_CONFIG.weaponProfiles.ironsights;
 
 export const POV_WEAPON_ZOOM: Readonly<Partial<Record<number, PovWeaponOptics>>> = Object.freeze({
-  8: ironsights, 9: awp, 11: sniper, 38: sniper, 39: ironsights, 40: sniper,
+  [WEAPON_ITEM_ID.aug]: ironsights,
+  [WEAPON_ITEM_ID.awp]: awp,
+  [WEAPON_ITEM_ID.g3sg1]: sniper,
+  [WEAPON_ITEM_ID.scar20]: sniper,
+  [WEAPON_ITEM_ID.sg553]: ironsights,
+  [WEAPON_ITEM_ID.ssg08]: sniper,
 });
 
 export interface PovZoomTransition {
@@ -102,8 +249,11 @@ function smoothstep(t: number): number {
 }
 
 export function solvePovEyeHeight(duck: number, duckViewOffset?: number | null): number {
-  if (duckViewOffset != null && duckViewOffset >= 46 && duckViewOffset <= 64) return duckViewOffset;
-  return 64 - 18 * clamp(Number.isFinite(duck) ? duck : 0, 0, 1);
+  const { standingEyeHeight, crouchedEyeHeight, crouchEyeDelta } = POV_OPTICS_CONFIG.camera;
+  if (duckViewOffset != null && duckViewOffset >= crouchedEyeHeight && duckViewOffset <= standingEyeHeight) {
+    return duckViewOffset;
+  }
+  return standingEyeHeight - crouchEyeDelta * clamp(Number.isFinite(duck) ? duck : 0, 0, 1);
 }
 
 export interface PovCameraAngles { yaw: number; pitch: number }
@@ -113,9 +263,10 @@ export function solvePovCameraAngles(
   yaw: number, pitch: number, aimPunchPitch: number, aimPunchYaw: number,
   out: PovCameraAngles = { yaw: 0, pitch: 0 },
 ): PovCameraAngles {
+  const { maxPitchDeg, yawWrapHalfDeg, yawWrapFullDeg } = POV_OPTICS_CONFIG.camera;
   const punchedYaw = yaw + aimPunchYaw;
-  out.yaw = ((punchedYaw + 180) % 360 + 360) % 360 - 180;
-  out.pitch = clamp(pitch + aimPunchPitch, -89.9, 89.9);
+  out.yaw = ((punchedYaw + yawWrapHalfDeg) % yawWrapFullDeg + yawWrapFullDeg) % yawWrapFullDeg - yawWrapHalfDeg;
+  out.pitch = clamp(pitch + aimPunchPitch, -maxPitchDeg, maxPitchDeg);
   return out;
 }
 
@@ -136,35 +287,35 @@ export function solveViewmodelBobAndSway(
   yawVelocity: number, pitchVelocity: number, sourceTimeSeconds: number,
   out: ViewmodelBobAndSway = { x: 0, y: 0, z: 0, pitch: 0, yaw: 0, roll: 0 },
 ): ViewmodelBobAndSway {
-  const movement = clamp(horizontalSpeed / 250, 0, 1);
+  const {
+    maxHorizontalSpeed, bobFrequencyHz, crouchStrideDampening, maxAngularVelocityDegPerSec, maxAirVerticalSpeed,
+    offset, rotation,
+  } = POV_OPTICS_CONFIG.bobAndSway;
+  const movement = clamp(horizontalSpeed / maxHorizontalSpeed, 0, 1);
   const crouch = clamp(duck, 0, 1);
-  const phase = Math.PI * 2 * 1.7 * sourceTimeSeconds;
-  const stride = airborne ? 0 : movement * (1 - 0.55 * crouch);
-  const turn = clamp(yawVelocity / 360, -1, 1);
-  const look = clamp(pitchVelocity / 360, -1, 1);
-  const air = airborne ? clamp(verticalSpeed / 260, -1, 1) : 0;
-  out.x = 0.44 * stride * Math.sin(phase) - 0.62 * turn;
-  out.y = 0.32 * stride * Math.cos(2 * phase) - 0.33 * look - 0.55 * air - 0.14 * crouch;
-  out.z = 0.28 * stride * Math.sin(2 * phase);
-  out.yaw = -1.8 * turn;
-  out.pitch = 0.65 * stride * Math.sin(2 * phase) - 1.6 * look + 1.1 * air;
-  out.roll = 0.85 * stride * Math.sin(phase) - 1.2 * turn;
+  const phase = Math.PI * 2 * bobFrequencyHz * sourceTimeSeconds;
+  const stride = airborne ? 0 : movement * (1 - crouchStrideDampening * crouch);
+  const turn = clamp(yawVelocity / maxAngularVelocityDegPerSec, -1, 1);
+  const look = clamp(pitchVelocity / maxAngularVelocityDegPerSec, -1, 1);
+  const air = airborne ? clamp(verticalSpeed / maxAirVerticalSpeed, -1, 1) : 0;
+  out.x = offset.xStride * stride * Math.sin(phase) - offset.xTurn * turn;
+  out.y = offset.yStride * stride * Math.cos(2 * phase) - offset.yLook * look - offset.yAir * air - offset.yCrouch * crouch;
+  out.z = offset.zStride * stride * Math.sin(2 * phase);
+  out.yaw = -rotation.yawTurn * turn;
+  out.pitch = rotation.pitchStride * stride * Math.sin(2 * phase) - rotation.pitchLook * look + rotation.pitchAir * air;
+  out.roll = rotation.rollStride * stride * Math.sin(phase) - rotation.rollTurn * turn;
   return out;
 }
 
 /** In-eye hold and fade. Replays with only remaining time use a fixed end-relative fade. */
 export function povFlashAlpha(flashRemaining: number, flashMaxAlpha: number, flashDuration?: number): number {
+  const { maxAlphaByte, inEyeMaxHoldSeconds, inEyeHoldDivisor, inEyeFallbackFadeSeconds } = POV_OPTICS_CONFIG.flash;
   if (!(flashRemaining > 0 && flashMaxAlpha > 0)) return 0;
   const fadeSeconds = flashDuration !== undefined && flashDuration > 0
-    ? flashDuration - Math.min(0.5, flashDuration / 4)
-    : 0.75;
-  return clamp(flashMaxAlpha / 255, 0, 1) * smoothstep(clamp(flashRemaining / fadeSeconds, 0, 1));
+    ? flashDuration - Math.min(inEyeMaxHoldSeconds, flashDuration / inEyeHoldDivisor)
+    : inEyeFallbackFadeSeconds;
+  return clamp(flashMaxAlpha / maxAlphaByte, 0, 1) * smoothstep(clamp(flashRemaining / fadeSeconds, 0, 1));
 }
-
-const observerFlashOpacity = 0.6;
-// The retained legacy in-eye demo controls stay readable even with the spectator cvar at 1.
-const observerFlashPeak = 0.12;
-const observerFlashFadeSeconds = 2;
 
 export interface PovScreenOverlay {
   readonly hideViewModelWhenZoomed: boolean;
@@ -185,7 +336,7 @@ export interface PovScreenOverlay {
   readonly flashCaptureOnsetTick?: number;
   readonly flashViewId?: string;
   /** Demo playback defaults to observer. In-eye mode simulates the flashed player's view. */
-  readonly flashMode?: 'observer' | 'in-eye';
+  readonly flashMode?: PovFlashMode;
   /** Scale of the observer overlay, from 0 (disabled) to 1. Defaults to 0.6. */
   readonly observerFlashOpacity?: number;
   /** Normalized weapon inaccuracy and player movement, respectively. */
@@ -225,20 +376,21 @@ export function replayPovFlash(
 
 export function povFlashAlphas(state: Pick<PovScreenOverlay, 'flashRemaining' | 'flashMaxAlpha'
   | 'flashDuration' | 'flashMode' | 'observerFlashOpacity'>): readonly [flash: number, screenshot: number] {
+  const {
+    maxAlphaByte, observerDefaultOpacity, observerPeakIntensity, observerFadeSeconds, observerFadeExponent,
+  } = POV_OPTICS_CONFIG.flash;
   const { flashRemaining, flashMaxAlpha, flashDuration } = state;
   if (!(flashRemaining > 0 && flashMaxAlpha > 0)) return [0, 0];
-  const peak = clamp(flashMaxAlpha / 255, 0, 1);
-  const duration = flashDuration ?? Math.max(flashRemaining, observerFlashFadeSeconds);
-  if (state.flashMode === 'in-eye') {
+  const peak = clamp(flashMaxAlpha / maxAlphaByte, 0, 1);
+  const duration = flashDuration ?? Math.max(flashRemaining, observerFadeSeconds);
+  if (state.flashMode === POV_FLASH_MODE.inEye) {
     return [povFlashAlpha(flashRemaining, flashMaxAlpha, flashDuration),
       peak * smoothstep(clamp(flashRemaining / duration, 0, 1))];
   }
-  const observer = observerFlashPeak * clamp(state.observerFlashOpacity ?? observerFlashOpacity, 0, 1) * peak;
-  const remaining = clamp(flashRemaining / Math.min(duration, observerFlashFadeSeconds), 0, 1);
-  return [observer * remaining ** 3, observer * smoothstep(clamp(flashRemaining / duration, 0, 1))];
+  const observer = observerPeakIntensity * clamp(state.observerFlashOpacity ?? observerDefaultOpacity, 0, 1) * peak;
+  const remaining = clamp(flashRemaining / Math.min(duration, observerFadeSeconds), 0, 1);
+  return [observer * remaining ** observerFadeExponent, observer * smoothstep(clamp(flashRemaining / duration, 0, 1))];
 }
-
-const rifleDotColor = [0.32, 1, 0.09] as const;
 
 const placeholderRgba = new DataTexture(new Uint8Array([0, 0, 0, 0]), 1, 1, RGBAFormat, UnsignedByteType);
 placeholderRgba.minFilter = LinearFilter;
@@ -247,10 +399,11 @@ placeholderRgba.generateMipmaps = false;
 placeholderRgba.needsUpdate = true;
 
 const tslSrgbEotf = Fn(([c]: [Node<'vec3'>]): Node<'vec3'> => {
+  const { highScale, highOffset, gamma, lowScale, threshold } = POV_OPTICS_CONFIG.flash.srgbEotf;
   const clamped = max(c, vec3(0.0));
-  const high = pow(clamped.mul(0.9478673338890076).add(0.0521327033638954), vec3(2.4));
-  const low = clamped.mul(0.077399380505085);
-  return mix(high, low, clamped.lessThanEqual(0.04045).toVec3());
+  const high = pow(clamped.mul(highScale).add(highOffset), vec3(gamma));
+  const low = clamped.mul(lowScale);
+  return mix(high, low, clamped.lessThanEqual(threshold).toVec3());
 });
 
 function createPremultipliedOverlayMaterial(fragmentNode: Node<'vec4'>): NodeMaterial {
@@ -275,11 +428,11 @@ export class PovScreenOverlayPass {
   private readonly scopeApertureScale = uniform(new Vector2(1, 1));
   private readonly scopeOpacityUniform = uniform(0);
   private readonly lineBlurUniform = uniform(0);
-  private readonly lineBlurWidthUniform = uniform(0.01);
+  private readonly lineBlurWidthUniform = uniform(POV_OPTICS_CONFIG.overlay.sniper.defaultLineBlurWidth);
   private readonly scopeCircleNode = texture(placeholderRgba, uv());
   private readonly scopeLensNode = texture(placeholderRgba, uv());
   private readonly scopeLineBlurNode = texture(placeholderRgba, uv());
-  private readonly ownedScopeTextures: Record<'scopeCircle' | 'scopeLens' | 'scopeLineBlur', Texture | null> = {
+  private readonly ownedScopeTextures: Record<ScopeTextureKey, Texture | null> = {
     scopeCircle: null,
     scopeLens: null,
     scopeLineBlur: null,
@@ -288,7 +441,7 @@ export class PovScreenOverlayPass {
   private readonly rifleApertureScale = uniform(new Vector2(1, 1));
   private readonly sightOpacityUniform = uniform(0);
   private readonly sightBlurUniform = uniform(0);
-  private readonly dotColorUniform = uniform(new Vector3(...rifleDotColor));
+  private readonly dotColorUniform = uniform(new Vector3(...POV_OPTICS_CONFIG.overlay.rifle.defaultDotColor));
 
   private readonly sceneFrameNode = texture(placeholderRgba, uv());
   private readonly flashFrameNode = texture(placeholderRgba, uv());
@@ -307,6 +460,9 @@ export class PovScreenOverlayPass {
   private readonly quad: QuadMesh;
 
   constructor() {
+    const { derivativeEpsilon, sniper: sniperOverlay, rifle: rifleOverlay } = POV_OPTICS_CONFIG.overlay;
+    const { screenshotGamma, screenshotLinearGain } = POV_OPTICS_CONFIG.flash;
+
     // Sniper scope overlay (QuadMesh uv() is top-left (0, 0) to bottom-right (1, 1)).
     const sniperNode = Fn((): Node<'vec4'> => {
       const center = uv().sub(0.5).toConst();
@@ -317,10 +473,12 @@ export class PovScreenOverlayPass {
         const mask = texture(this.scopeCircleNode, lensUv).a.toConst();
         const lens = texture(this.scopeLensNode, lensUv).toConst();
         // Retain the authored glass rim while leaving the central scene at its tonemapped luminance.
-        const glass = lens.a.mul(tslSmoothstep(0.65, 0.97, length(p).mul(2.0))).toConst();
+        const glass = lens.a.mul(tslSmoothstep(sniperOverlay.glassRimStart, sniperOverlay.glassRimEnd, length(p).mul(2.0))).toConst();
         // Coverage of a one-pixel line. At an even viewport center it straddles two pixels.
-        const pixelDistance = abs(p).div(max(fwidth(p), vec2(1e-6))).toConst();
-        const sharp = tslClamp(float(1.0).sub(min(pixelDistance.x, pixelDistance.y)), 0.0, 1.0).mul(0.65).toConst();
+        const pixelDistance = abs(p).div(max(fwidth(p), vec2(derivativeEpsilon))).toConst();
+        const sharp = tslClamp(float(1.0).sub(min(pixelDistance.x, pixelDistance.y)), 0.0, 1.0)
+          .mul(sniperOverlay.sharpLineOpacity)
+          .toConst();
         const stroke = sharp.toVar();
         If(this.lineBlurUniform.greaterThan(0.0), () => {
           // The authored line runs vertically. Rotate the same image for the horizontal line.
@@ -332,7 +490,7 @@ export class PovScreenOverlayPass {
             this.scopeLineBlurNode,
             vec2(p.y.div(this.lineBlurWidthUniform).add(0.5), lensUv.x),
           ).a;
-          stroke.assign(mix(sharp, max(vertical, horizontal).mul(0.70), this.lineBlurUniform));
+          stroke.assign(mix(sharp, max(vertical, horizontal).mul(sniperOverlay.blurredLineOpacity), this.lineBlurUniform));
         });
         const clear = float(1.0).sub(mask).mul(float(1.0).sub(stroke)).toConst();
         const premultRgb = lens.rgb.mul(glass).mul(clear);
@@ -347,22 +505,30 @@ export class PovScreenOverlayPass {
       const center = uv().sub(0.5).toConst();
       const p = center.mul(this.rifleApertureScale).toConst();
       const radius = length(p).toConst();
-      const rim = tslSmoothstep(0.46, 0.50, radius).mul(float(1.0).sub(tslSmoothstep(0.53, 0.64, radius)));
-      const housing = rim.mul(0.30).add(tslSmoothstep(0.52, 0.84, radius).mul(0.10)).toConst();
+      const rim = tslSmoothstep(rifleOverlay.rimInnerStart, rifleOverlay.rimInnerEnd, radius)
+        .mul(float(1.0).sub(tslSmoothstep(rifleOverlay.rimOuterStart, rifleOverlay.rimOuterEnd, radius)));
+      const housing = rim.mul(rifleOverlay.rimOpacity)
+        .add(tslSmoothstep(rifleOverlay.vignetteStart, rifleOverlay.vignetteEnd, radius).mul(rifleOverlay.vignetteOpacity))
+        .toConst();
 
       // Keep the reticle circular in framebuffer pixels, including portrait apertures.
-      const fw = max(fwidth(p), vec2(1e-6)).toConst();
+      const fw = max(fwidth(p), vec2(derivativeEpsilon)).toConst();
       const pixels = length(p.div(fw)).toConst();
-      const coreRadius = max(float(0.95), float(0.0038).div(fw.x)).toConst();
+      const coreRadius = max(float(rifleOverlay.minCoreRadiusPx), float(rifleOverlay.coreUvRadius).div(fw.x)).toConst();
       const core = float(1.0).sub(tslSmoothstep(coreRadius.sub(0.5), coreRadius.add(0.5), pixels)).toConst();
-      const sigma = coreRadius.mul(mix(0.65, 2.4, this.sightBlurUniform)).toConst();
+      const sigma = coreRadius.mul(mix(rifleOverlay.sigmaMinScale, rifleOverlay.sigmaMaxScale, this.sightBlurUniform)).toConst();
       const blurred = exp(pow(pixels.div(sigma), float(2.0)).mul(-0.5)).toConst();
       const halo = exp(pow(pixels.div(sigma.mul(2.0).add(coreRadius)), float(2.0)).mul(-0.5)).toConst();
       const dotAlpha = min(
-        mix(core.mul(0.88), blurred.mul(0.29), this.sightBlurUniform).add(halo.mul(0.15)),
+        mix(core.mul(rifleOverlay.sharpDotOpacity), blurred.mul(rifleOverlay.blurredDotOpacity), this.sightBlurUniform)
+          .add(halo.mul(rifleOverlay.haloOpacity)),
         float(1.0),
       ).toConst();
-      const tint = mix(this.dotColorUniform, vec3(1.0), core.mul(0.27).mul(float(1.0).sub(this.sightBlurUniform)));
+      const tint = mix(
+        this.dotColorUniform,
+        vec3(1.0),
+        core.mul(rifleOverlay.coreWhiteMix).mul(float(1.0).sub(this.sightBlurUniform)),
+      );
       const alpha = dotAlpha.add(housing.mul(float(1.0).sub(dotAlpha)));
       return vec4(tint.mul(dotAlpha), alpha).mul(this.sightOpacityUniform);
     })();
@@ -376,8 +542,8 @@ export class PovScreenOverlayPass {
       If(this.screenshotAlphaUniform.greaterThan(0.0), () => {
         screenshot.assign(texture(this.flashFrameNode, coord).level(float(0)).rgb);
       });
-      const flashContribution = pow(tslClamp(screenshot, 0.0, 1.0), vec3(2.2))
-        .mul(4.0)
+      const flashContribution = pow(tslClamp(screenshot, 0.0, 1.0), vec3(screenshotGamma))
+        .mul(screenshotLinearGain)
         .mul(tslSrgbEotf(vec3(this.screenshotAlphaUniform)))
         .add(tslSrgbEotf(vec3(this.flashAlphaUniform)));
       const linear = tslSrgbEotf(scene).add(flashContribution);
@@ -427,8 +593,8 @@ export class PovScreenOverlayPass {
       scopeCircle: this.scopeCircleNode,
       scopeLens: this.scopeLensNode,
       scopeLineBlur: this.scopeLineBlurNode,
-    } as const;
-    for (const key of ['scopeCircle', 'scopeLens', 'scopeLineBlur'] as const) {
+    } as const satisfies Record<ScopeTextureKey, typeof this.scopeCircleNode>;
+    for (const key of POV_OPTICS_CONFIG.overlay.scopeTextureKeys) {
       this.ownedScopeTextures[key]?.dispose();
       // This pass composites over the already tonemapped output.
       const next = sprites === null ? null : createTexture(sprites.native.textures[key], false, 'clamp');
@@ -438,33 +604,35 @@ export class PovScreenOverlayPass {
   }
 
   render(renderer: WebGPURenderer, width: number, height: number, state: PovScreenOverlay): void {
+    const { movementBlurStart, movementBlurRange, sniper: sniperOverlay, rifle: rifleOverlay } = POV_OPTICS_CONFIG.overlay;
     const scope = this.sprites === null ? 0 : scopeOpacity(state);
     const transition = state.scopeTransition;
     const item = transition?.item ?? state.rifleScope?.item;
-    const sight = item === 8 || item === 39
-      ? transition === undefined ? Number(state.rifleScope!.zoomLevel > 0) : zoomOpacity(transition)
+    const rifleSightItem = isRifleSightItem(item) ? item : null;
+    const sight = rifleSightItem !== null
+      ? transition === undefined ? Number((state.rifleScope?.zoomLevel ?? 0) > 0) : zoomOpacity(transition)
       : 0;
     const [flashAlpha, screenshotAlpha] = povFlashAlphas(state);
     if (width <= 0 || height <= 0
       || (scope === 0 && sight === 0 && flashAlpha === 0 && state.flashCaptureOnsetTick === undefined)) return;
 
     const shortSide = Math.min(width, height);
-    const movementBlur = smoothstep(clamp((state.movement - 0.25) / 0.6, 0, 1));
+    const movementBlur = smoothstep(clamp((state.movement - movementBlurStart) / movementBlurRange, 0, 1));
     const blur = Math.max(clamp(state.scopeInaccuracy, 0, 1), movementBlur);
-    if (sight > 0) {
-      const lensSize = (item === 8 ? 0.55 : 0.51) * shortSide;
+    if (sight > 0 && rifleSightItem !== null) {
+      const lensSize = rifleOverlay.lensRatioByItem[rifleSightItem] * shortSide;
       this.rifleApertureScale.value.set(width / lensSize, height / lensSize);
       this.sightOpacityUniform.value = sight;
       this.sightBlurUniform.value = blur;
-      this.dotColorUniform.value.fromArray(state.rifleScope?.dotColor ?? rifleDotColor);
+      this.dotColorUniform.value.fromArray(state.rifleScope?.dotColor ?? rifleOverlay.defaultDotColor);
       this.quad.material = this.rifleMaterial;
     } else {
-      // At 1728 × 972, the authored circle's alpha falloff leaves 764 visible pixels.
-      const lensSize = (790 / 972) * shortSide;
+      const lensSize = (sniperOverlay.referenceLensPx / sniperOverlay.referenceViewportHeightPx) * shortSide;
       this.scopeApertureScale.value.set(width / lensSize, height / lensSize);
       this.scopeOpacityUniform.value = scope;
       this.lineBlurUniform.value = blur;
-      this.lineBlurWidthUniform.value = (7 + 21 * blur) / 790;
+      this.lineBlurWidthUniform.value =
+        (sniperOverlay.lineBlurBasePx + sniperOverlay.lineBlurRangePx * blur) / sniperOverlay.referenceLensPx;
       this.quad.material = this.sniperMaterial;
     }
 

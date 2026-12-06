@@ -12,18 +12,45 @@ import { Button, Checkbox, NativeSelect, cn } from '../../design/primitives';
 import type { CameraPoseDiagnostic, CameraSample, ReplayBulletTrace, ReplayFrameRecord, ReplayHeDetonation } from '../../shared/desktop/dto';
 import { frameIndexAtTick, type TickRange } from '../map/replayModel';
 import type { PlayerModels } from './playerFigures';
-import { playerAssetNeeds, playerWeaponKey, viewmodelAppearanceStatus, viewmodelAssetNeeds } from './playerLooks';
+import {
+  playerAssetNeeds,
+  playerWeaponKey,
+  viewmodelAppearanceStatus,
+  viewmodelAssetNeeds,
+  type ViewmodelAppearanceStatus,
+} from './playerLooks';
 import type { PlayerReplayEvents } from './playerPose';
 import { Scene3DQualityPopover } from './Scene3DQualityPopover';
 import type { Scene3DRenderer } from './Scene3DRenderer';
 import { useScene3DQuality } from './scene3dQuality';
 import type { Scene3DMode, Scene3DState } from './types';
 
-export function Scene3DView({ mapName, frames, heDetonations, bulletTraces, dynamicProps, replayEvents, rounds, tick, tickRate, selectedPlayerId, onSelectPlayer,
-  cameraSamples = null, cameraAspectRatio = null, cameraDiagnostics = null, showPlayers = true, showUtilities = true, showBomb = true, className, initialMode = 'free', readTick = null,
-  onFramePresented, showControls = true, showTopBar, mode: controlledMode, onModeChange, cutaway: controlledCutaway, onCutawayChange, resetToken = 0, onRendererReadyChange,
-  presented = true, active = true, frameStyle, playing = false, seekRevision = 0,
-}: {
+const SCENE3D_MODES = {
+  free: 'free',
+  follow: 'follow',
+  camera: 'camera',
+} as const satisfies Record<Scene3DMode, Scene3DMode>;
+
+function isScene3DMode(value: string): value is Scene3DMode {
+  return value === SCENE3D_MODES.free || value === SCENE3D_MODES.follow || value === SCENE3D_MODES.camera;
+}
+
+const APPEARANCE_STATES = {
+  ready: 'ready',
+  pending: 'pending',
+  stock: 'stock',
+  unavailable: 'unavailable',
+} as const satisfies Record<ViewmodelAppearanceStatus['state'], ViewmodelAppearanceStatus['state']>;
+
+const SCENE3D_VIEW_CONFIG = {
+  firstPersonWeaponRole: 'firstperson',
+  canvasRole: {
+    camera: 'img',
+    interactive: 'application',
+  },
+} as const;
+
+export interface Scene3DViewProps {
   readonly mapName: string | null;
   readonly frames: readonly ReplayFrameRecord[];
   readonly bulletTraces: readonly ReplayBulletTrace[];
@@ -58,7 +85,13 @@ export function Scene3DView({ mapName, frames, heDetonations, bulletTraces, dyna
   readonly presented?: boolean;
   readonly active?: boolean;
   readonly frameStyle?: CSSProperties | undefined;
-}) {
+}
+
+export function Scene3DView({ mapName, frames, heDetonations, bulletTraces, dynamicProps, replayEvents, rounds, tick, tickRate, selectedPlayerId, onSelectPlayer,
+  cameraSamples = null, cameraAspectRatio = null, cameraDiagnostics = null, showPlayers = true, showUtilities = true, showBomb = true, className, initialMode = SCENE3D_MODES.free, readTick = null,
+  onFramePresented, showControls = true, showTopBar, mode: controlledMode, onModeChange, cutaway: controlledCutaway, onCutawayChange, resetToken = 0, onRendererReadyChange,
+  presented = true, active = true, frameStyle, playing = false, seekRevision = 0,
+}: Scene3DViewProps) {
   const mapScene = useMapScene(mapName);
   const quality = useScene3DQuality();
   const [internalMode, setInternalMode] = useState<Scene3DMode>(initialMode);
@@ -67,7 +100,8 @@ export function Scene3DView({ mapName, frames, heDetonations, bulletTraces, dyna
   const setMode = onModeChange ?? setInternalMode;
   const cutaway = controlledCutaway ?? internalCutaway;
   const setCutaway = onCutawayChange ?? setInternalCutaway;
-  const povId = mode === 'camera' && cameraSamples === null && showPlayers ? selectedPlayerId : null;
+  const isCameraMode = mode === SCENE3D_MODES.camera;
+  const povId = isCameraMode && cameraSamples === null && showPlayers ? selectedPlayerId : null;
   // Every agent and weapon of the whole replay, so that nothing pops in during playback.
   const playerNeeds = useMemo(() => playerAssetNeeds(frames), [frames]);
   const playerAssets = usePlayerAssets(playerNeeds);
@@ -80,7 +114,7 @@ export function Scene3DView({ mapName, frames, heDetonations, bulletTraces, dyna
       if (player === undefined) continue;
       const need = viewmodelAssetNeeds(player);
       for (const appearance of need.appearances ?? []) appearances.set(agentAssetKey(appearance), appearance);
-      for (const weapon of need.weapons) weapons.set(playerWeaponKey(player, 'firstperson'), weapon);
+      for (const weapon of need.weapons) weapons.set(playerWeaponKey(player, SCENE3D_VIEW_CONFIG.firstPersonWeaponRole), weapon);
     }
     return { characters: [], appearances: [...appearances.values()], weapons: [...weapons.values()] };
   }, [frames, povId]);
@@ -110,11 +144,11 @@ export function Scene3DView({ mapName, frames, heDetonations, bulletTraces, dyna
   const [rendererReady, setRendererReady] = useState(false);
   /** The scene arrived, but this GPU cannot draw it. */
   const [mapUnsupported, setMapUnsupported] = useState(false);
-  const strictPresentation = mode === 'camera' && !showControls && onFramePresented !== undefined;
+  const strictPresentation = isCameraMode && !showControls && onFramePresented !== undefined;
   const observed = povId === null ? undefined : frames[frameIndexAtTick(frames, tick)]?.players.find((player) => player.id === povId && player.alive);
   const appearance = observed === undefined ? null : viewmodelAppearanceStatus(povAssets, observed);
-  const povPending = appearance?.state === 'pending';
-  const povUnavailable = appearance?.state === 'unavailable';
+  const povPending = appearance?.state === APPEARANCE_STATES.pending;
+  const povUnavailable = appearance?.state === APPEARANCE_STATES.unavailable;
   const assetsPending = mapAssetsPending || !playersSettled || spritesPending || povPending;
   const assetError = !strictPresentation ? null
     : mapScene.isError || mapUnsupported ? t`地图资源不可用，无法预演此片段。`
@@ -235,11 +269,11 @@ export function Scene3DView({ mapName, frames, heDetonations, bulletTraces, dyna
 
   const hasTarget = frames[frameIndexAtTick(frames, tick)]?.players.some((player) => player.id === selectedPlayerId) === true;
   const hasCamera = cameraSamples !== null && cameraSamples.length > 0;
-  const missingPose = rendererReady && mode === 'camera' && !hasTarget && !hasCamera;
+  const missingPose = rendererReady && isCameraMode && !hasTarget && !hasCamera;
   const renderTopBar = showTopBar ?? showControls;
   const playersUnavailable = <Trans>选手模型不可用，当前仅显示位置与朝向。</Trans>;
   const playersLoading = <Trans>正在加载选手模型…</Trans>;
-  const povStatus = appearance?.state === 'stock' ? <Trans>武器外观加载失败，正在显示原版武器。</Trans>
+  const povStatus = appearance?.state === APPEARANCE_STATES.stock ? <Trans>武器外观加载失败，正在显示原版武器。</Trans>
     : povUnavailable ? <Trans>第一人称模型不可用。</Trans> : null;
   const povErrors = appearance !== null && 'errors' in appearance
     ? [...new Set(appearance.errors.map(dataErrorMessage).filter((message) => message !== null))] : [];
@@ -260,22 +294,32 @@ export function Scene3DView({ mapName, frames, heDetonations, bulletTraces, dyna
     <section className={cn('flex min-h-0 min-w-0 flex-col text-on-media', presented ? 'bg-media' : 'bg-transparent', className)} aria-label={t`3D 回放`} aria-hidden={!presented && !active}>
       {renderTopBar && <div className="flex flex-wrap items-center gap-2 border-b border-media-divider bg-surface-chrome px-3 py-2 text-text">
         <span className="mr-auto text-xs text-neutral-600" title={t`烟雾与火焰根据回放和地图光照重建。雾、光束、部分悬挂电线和植被动画仍与游戏画面有差异。`}><Trans>近似画面</Trans></span>
-        <NativeSelect size="sm" className="w-auto min-w-0" aria-label={t`3D 视角`} value={mode} onChange={(event) => setMode(event.currentTarget.value as Scene3DMode)}>
-          <option value="free"><Trans>自由视角</Trans></option>
-          <option value="follow" disabled={!hasTarget}><Trans>跟随选手</Trans></option>
-          <option value="camera" disabled={!hasTarget && !hasCamera}>{hasCamera ? t`机位视角` : t`第一人称视角`}</option>
+        <NativeSelect
+          size="sm"
+          className="w-auto min-w-0"
+          aria-label={t`3D 视角`}
+          value={mode}
+          onChange={(event) => {
+            const nextMode = event.currentTarget.value;
+            if (isScene3DMode(nextMode)) setMode(nextMode);
+          }}
+        >
+          <option value={SCENE3D_MODES.free}><Trans>自由视角</Trans></option>
+          <option value={SCENE3D_MODES.follow} disabled={!hasTarget}><Trans>跟随选手</Trans></option>
+          <option value={SCENE3D_MODES.camera} disabled={!hasTarget && !hasCamera}>{hasCamera ? t`机位视角` : t`第一人称视角`}</option>
         </NativeSelect>
-        {mode !== 'camera' && (
+        {!isCameraMode && (
           <Checkbox size="sm" checked={cutaway} disabled={!hasTarget} onChange={setCutaway}><Trans>隐藏屋顶</Trans></Checkbox>
         )}
-        {mode !== 'camera' && <Button size="sm" variant="ghost" disabled={!rendererReady} onClick={() => controller.current?.resetView()}><Trans>复位视角</Trans></Button>}
+        {!isCameraMode && <Button size="sm" variant="ghost" disabled={!rendererReady} onClick={() => controller.current?.resetView()}><Trans>复位视角</Trans></Button>}
         <Scene3DQualityPopover />
       </div>}
       <div className="relative min-h-0 flex-1 overflow-hidden">
         <canvas key={attempt} ref={canvas} className={cn('absolute inset-0 size-full touch-none object-contain outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent', !presented && 'pointer-events-none opacity-0')}
           style={{ ...frameStyle, ...(!presented ? { opacity: 0 } : {}) }}
-          aria-hidden={!presented} tabIndex={mode === 'camera' || !presented ? -1 : 0} role={mode === 'camera' ? 'img' : 'application'}
-          aria-label={mode === 'camera' ? hasCamera ? t`机位视角` : t`第一人称视角` : t`3D 地图：拖动旋转，右键平移，滚轮缩放；方向键可平移。`} data-scene3d-canvas />
+          aria-hidden={!presented} tabIndex={isCameraMode || !presented ? -1 : 0}
+          role={isCameraMode ? SCENE3D_VIEW_CONFIG.canvasRole.camera : SCENE3D_VIEW_CONFIG.canvasRole.interactive}
+          aria-label={isCameraMode ? hasCamera ? t`机位视角` : t`第一人称视角` : t`3D 地图：拖动旋转，右键平移，滚轮缩放；方向键可平移。`} data-scene3d-canvas />
         {active && (rendererError !== null ? (
           <div className="absolute inset-x-3 top-1/2 flex -translate-y-1/2 flex-col items-center justify-center gap-3 rounded bg-media/90 p-4 text-center text-sm">
             <p role="alert">{rendererError}</p>
@@ -310,7 +354,7 @@ export function Scene3DView({ mapName, frames, heDetonations, bulletTraces, dyna
           </div>
         )}
       </div>
-      {showControls && (frames.length === 0 || mapScene.isFetching || mapScene.data === undefined || mapScene.isError || mapUnsupported || !playersSettled || playersMissing || (hasCamera && mode !== 'camera')) && <div className="flex flex-col gap-1 border-t border-media-divider px-3 py-2 text-xs leading-5 text-on-media-muted">
+      {showControls && (frames.length === 0 || mapScene.isFetching || mapScene.data === undefined || mapScene.isError || mapUnsupported || !playersSettled || playersMissing || (hasCamera && !isCameraMode)) && <div className="flex flex-col gap-1 border-t border-media-divider px-3 py-2 text-xs leading-5 text-on-media-muted">
         {frames.length === 0 && <p role="status"><Trans>没有可用的选手位置数据。</Trans></p>}
         {mapScene.isFetching && mapName !== null ? (
           <p role="status" aria-busy="true" className="inline-flex items-center gap-1.5">
@@ -331,7 +375,7 @@ export function Scene3DView({ mapName, frames, heDetonations, bulletTraces, dyna
           </p>
         )}
         {playersMissing && <p role="status">{playersUnavailable}</p>}
-        {hasCamera && mode !== 'camera' && <p><Trans>红色路径标出了需要检查的镜头位置。</Trans></p>}
+        {hasCamera && !isCameraMode && <p><Trans>红色路径标出了需要检查的镜头位置。</Trans></p>}
       </div>}
     </section>
   );

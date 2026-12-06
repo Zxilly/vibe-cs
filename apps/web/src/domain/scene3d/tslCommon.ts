@@ -10,6 +10,7 @@ import {
   dot,
   float,
   inverseSqrt,
+  ivec2,
   mat3,
   max,
   min,
@@ -17,11 +18,31 @@ import {
   normalize,
   pow,
   select,
+  textureSize,
   vec2,
   vec3,
   vec4,
 } from 'three/tsl';
-import type { Node, NodeMaterial } from 'three/webgpu';
+import type { Node, NodeMaterial, TextureNode } from 'three/webgpu';
+
+const TSL_MATH_CONFIG = {
+  /** Source 2 octahedral normal unpack offset (256 / 255). */
+  octahedralNormalOffset: 1.00392163,
+  /** IEC 61966-2-1 linear-to-sRGB OETF parameters. */
+  srgb: {
+    gamma: 2.4,
+    scale: 1.055,
+    offset: 0.055,
+    linearSlope: 12.92,
+    linearThreshold: 0.0031308,
+  },
+  /** Minimum denominator guard in the filmic tonemap curve. */
+  tonemapDenominatorEpsilon: 1e-6,
+  /** CS2 bilateral AO linear depth key scale (`clamp(abs(viewZ) * scale, 0, 1)`). */
+  aoDepthKeyScale: 0.0002,
+  /** Minimum squared tangent length before falling back to zero. */
+  tangentLengthSqEpsilon: 1e-12,
+} as const;
 
 /**
  * Decodes a Source 2 octahedral normal packed into two [0, 1] channels into a
@@ -30,7 +51,7 @@ import type { Node, NodeMaterial } from 'three/webgpu';
 export const tslOctahedralNormal = Fn(
   ([encoded]: [Node<'vec2'>]): Node<'vec3'> => {
     const xy = vec2(
-      encoded.x.add(encoded.y).sub(1.00392163),
+      encoded.x.add(encoded.y).sub(TSL_MATH_CONFIG.octahedralNormalOffset),
       encoded.x.sub(encoded.y),
     );
     const z = float(1.0).sub(abs(xy.x)).sub(abs(xy.y));
@@ -44,10 +65,11 @@ export const tslOctahedralNormal = Fn(
  */
 export const tslLinearToSrgb = Fn(
   ([linearColor]: [Node<'vec3'>]): Node<'vec3'> => {
+    const { gamma, scale, offset, linearSlope, linearThreshold } = TSL_MATH_CONFIG.srgb;
     const clamped = max(linearColor, vec3(0.0));
-    const high = pow(clamped, vec3(1.0 / 2.4)).mul(1.055).sub(0.055);
-    const low = clamped.mul(12.92);
-    return mix(high, low, clamped.lessThanEqual(0.0031308).toVec3());
+    const high = pow(clamped, vec3(1.0 / gamma)).mul(scale).sub(offset);
+    const low = clamped.mul(linearSlope);
+    return mix(high, low, clamped.lessThanEqual(linearThreshold).toVec3());
   },
 );
 
@@ -63,7 +85,7 @@ export const tslMapTonemap = Fn(
     const numerator = x.mul(toneCurve.x.mul(x).add(toneCurve.y));
     const denominator = max(
       x.mul(toneCurve.z.mul(x).add(toneCurve.w)).add(toneRange.x),
-      vec3(1e-6),
+      vec3(TSL_MATH_CONFIG.tonemapDenominatorEpsilon),
     );
     return max(numerator.div(denominator).mul(toneRange.w), vec3(0.0));
   },
@@ -84,7 +106,7 @@ export const tslViewDepth = Fn(
  */
 export const tslDepthKey = Fn(
   ([viewZ]: [Node<'float'>]): Node<'float'> => {
-    return clamp(abs(viewZ).mul(0.0002), 0.0, 1.0);
+    return clamp(abs(viewZ).mul(TSL_MATH_CONFIG.aoDepthKeyScale), 0.0, 1.0);
   },
 );
 
@@ -103,10 +125,10 @@ export const tslTangentFrame = Fn(
     const rawTangent = dp1.mul(duv2.y).sub(dp2.mul(duv1.y)).mul(handedness);
     const orthoTangent = rawTangent.sub(normalNode.mul(dot(rawTangent, normalNode)));
     const lenSq = dot(orthoTangent, orthoTangent);
-    const valid = lenSq.greaterThan(1e-12);
+    const valid = lenSq.greaterThan(TSL_MATH_CONFIG.tangentLengthSqEpsilon);
     const safeTangent = select(
       valid,
-      orthoTangent.mul(inverseSqrt(max(lenSq, float(1e-12)))),
+      orthoTangent.mul(inverseSqrt(max(lenSq, float(TSL_MATH_CONFIG.tangentLengthSqEpsilon)))),
       vec3(0.0),
     );
     const safeBitangent = select(
@@ -132,16 +154,34 @@ export const tslClipPlaneDiscard = Fn(
 );
 
 /**
+ * Typed TSL integer-vector math shims for `@types/three` overloads that widen
+ * integer vectors back to `Node<'float'>`.
+ */
+export const tslMinIvec2 = min as unknown as (a: Node<'ivec2'>, b: Node<'ivec2'>) => Node<'ivec2'>;
+export const tslMaxIvec2 = max as unknown as (a: Node<'ivec2'>, b: Node<'ivec2'>) => Node<'ivec2'>;
+export const tslClampIvec2 = clamp as unknown as (
+  v: Node<'ivec2'>,
+  lo: Node<'ivec2'>,
+  hi: Node<'ivec2'>,
+) => Node<'ivec2'>;
+
+/** Returns a 2D texture's dimensions as an `ivec2` node. */
+export function tslTextureSizeIvec2(node: TextureNode): Node<'ivec2'> {
+  return ivec2(textureSize(node) as unknown as Node<'uvec2'>);
+}
+
+/**
  * Returns true when `renderer` is a Three.js `WebGPURenderer` running on an
  * active WebGPU backend (as opposed to its WebGL2 fallback or a legacy renderer).
  */
 export function isWebGpuBackend(renderer: unknown): boolean {
-  if (typeof renderer !== 'object' || renderer === null) return false;
-  const backend = (renderer as { readonly backend?: unknown }).backend;
+  if (typeof renderer !== 'object' || renderer === null || !('backend' in renderer)) return false;
+  const { backend } = renderer;
   return (
     typeof backend === 'object' &&
     backend !== null &&
-    (backend as { readonly isWebGPUBackend?: unknown }).isWebGPUBackend === true
+    'isWebGPUBackend' in backend &&
+    backend.isWebGPUBackend === true
   );
 }
 
@@ -152,6 +192,7 @@ export function isNodeMaterial(material: unknown): material is NodeMaterial {
   return (
     typeof material === 'object' &&
     material !== null &&
-    (material as { readonly isNodeMaterial?: unknown }).isNodeMaterial === true
+    'isNodeMaterial' in material &&
+    material.isNodeMaterial === true
   );
 }

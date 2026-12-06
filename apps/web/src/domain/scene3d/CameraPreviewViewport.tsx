@@ -8,12 +8,15 @@ import { useCameraReplay } from '../../data/match';
 import { Button, cn } from '../../design/primitives';
 import type { CameraPreview } from '../../shared/desktop/dto';
 import { Scene3DView } from './Scene3DView';
+import type { Scene3DMode } from './types';
 
-/** The caller owns transport. This viewport only projects its source time. */
-export function CameraPreviewViewport({ preview, sourceTimeSeconds, readSourceTime, onSourceTimeChange,
-  onFramePresented, showControls = true, className, sourceRange, presented = true, active = true, frameStyle,
-  playing = false, seekRevision = 0,
-}: {
+const CAMERA_PREVIEW_CONFIG = {
+  initialMode: 'camera' satisfies Scene3DMode,
+  inactiveSeekRevision: -1,
+  timeDisplayDecimals: 2,
+} as const;
+
+export interface CameraPreviewViewportProps {
   readonly preview: CameraPreview;
   readonly sourceTimeSeconds: number;
   readonly readSourceTime?: () => number;
@@ -27,7 +30,13 @@ export function CameraPreviewViewport({ preview, sourceTimeSeconds, readSourceTi
   readonly presented?: boolean;
   readonly active?: boolean;
   readonly frameStyle?: CSSProperties;
-}) {
+}
+
+/** The caller owns transport. This viewport only projects its source time. */
+export function CameraPreviewViewport({ preview, sourceTimeSeconds, readSourceTime, onSourceTimeChange,
+  onFramePresented, showControls = true, className, sourceRange, presented = true, active = true, frameStyle,
+  playing = false, seekRevision = 0,
+}: CameraPreviewViewportProps) {
   const replay = useCameraReplay(preview.replay);
   const replayEvents = useMemo(() => replay.data === undefined ? undefined : {
     hurtEvents: replay.data.hurt_events, deathEvents: replay.data.death_events,
@@ -66,17 +75,19 @@ export function CameraPreviewViewport({ preview, sourceTimeSeconds, readSourceTi
           dynamicProps={replay.data.fidelity.dynamic_props} replayEvents={replayEvents} rounds={replay.data.rounds}
           tick={preview.startTick + time * preview.tickRate}
           readTick={readTick} tickRate={preview.tickRate} selectedPlayerId={preview.playerId}
-          playing={active && playing} seekRevision={active ? seekRevision : -1}
+          playing={active && playing} seekRevision={active ? seekRevision : CAMERA_PREVIEW_CONFIG.inactiveSeekRevision}
           cameraSamples={preview.plan?.samples ?? null} cameraAspectRatio={preview.aspectRatio}
           cameraDiagnostics={preview.plan?.diagnostics ?? null}
-          initialMode="camera" showControls={showControls} onFramePresented={reportPresented} presented={presented} active={active} frameStyle={frameStyle} className="min-h-0 flex-1" />
+          initialMode={CAMERA_PREVIEW_CONFIG.initialMode} showControls={showControls} onFramePresented={reportPresented} presented={presented} active={active} frameStyle={frameStyle} className="min-h-0 flex-1" />
       )}
       {showControls && onSourceTimeChange !== undefined && (
         <label className="flex items-center gap-3 border-t border-media-divider px-3 py-2 text-xs">
           <span className="shrink-0"><Trans>预演位置</Trans></span>
           <input type="range" className="min-w-0 flex-1 accent-accent" aria-label={t`预演位置`} min={start} max={end}
             step={1 / preview.tickRate} value={time} onChange={(event) => onSourceTimeChange(Number(event.currentTarget.value))} />
-          <span className="tabular-nums">{time.toFixed(2)} / {end.toFixed(2)} s</span>
+          <span className="tabular-nums">
+            {time.toFixed(CAMERA_PREVIEW_CONFIG.timeDisplayDecimals)} / {end.toFixed(CAMERA_PREVIEW_CONFIG.timeDisplayDecimals)} s
+          </span>
         </label>
       )}
     </div>

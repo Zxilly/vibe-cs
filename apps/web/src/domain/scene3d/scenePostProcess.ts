@@ -6,7 +6,7 @@ import {
 } from 'three';
 import {
   Fn, If, abs, clamp, exp2, float, floor, fract, int, ivec2, max, min, mix, mrt, output, pow, saturate,
-  select, sqrt, texture, texture3D, textureLoad, textureSize, uniform, uv, vec2, vec3, vec4, velocity,
+  select, sqrt, texture, texture3D, textureLoad, uniform, uv, vec2, vec3, vec4, velocity,
 } from 'three/tsl';
 import {
   MeshBasicNodeMaterial, NodeMaterial, QuadMesh, type Node, type WebGPURenderer,
@@ -27,10 +27,65 @@ import {
 } from './sourceAmbientOcclusion';
 import { SourceBloom, sourceBloomStrengths, sourceEffectsOnlyBloom } from './sourceBloom';
 import { SourceExposure, createSceneExposureUniforms, tslSceneExposure } from './sourceExposure';
-import { isWebGpuBackend, tslLinearToSrgb, tslMapTonemap } from './tslCommon';
+import {
+  isWebGpuBackend, tslClampIvec2, tslLinearToSrgb, tslMapTonemap, tslTextureSizeIvec2,
+} from './tslCommon';
 
-const defaultAmbientOcclusionStrength = 0.35;
-const defaultMaxSamples = 2;
+const POST_PROCESS_CONFIG = {
+  defaultAmbientOcclusionStrength: 0.35,
+  defaultMaxSamples: 2,
+  maxMsaaSamples: 4,
+  defaultFsrSharpness: 0.2,
+  defaultFullScreenGamma: 2.2,
+  referenceGamma: 2.2,
+  /** CS2 VMSC scale includes the engine's 2.8 factor and the VPOST exposure bias. */
+  engineExposureFactor: 2.8,
+  minBloomStrengthEpsilon: 1e-5,
+  bloomScreen: {
+    scale: 1.035,
+    offset: 0.187,
+  },
+  bloomQuarterRes: {
+    shift: 2,
+    divisor: 4,
+    edgeClampTexels: 2,
+  },
+  defaultTemporalDeltaSeconds: 1 / 60,
+  defaultFadeColor: [0, 0, 0, 0] as const,
+  mrtAttachments: {
+    output: 'output',
+    velocity: 'velocity',
+  },
+  opaqueCaptureMeshName: 'Opaque scene capture',
+} as const;
+
+const SPATIAL_FSR1_CONFIG = {
+  defaultSharpness: 0.2,
+  easu: {
+    edgeLengthEpsilon: 1.0 / 65536.0,
+    dirLengthSqEpsilon: 1.0 / 32768.0,
+    lanczosBScale: 2.0 / 5.0,
+    lanczosWindowScale: 25.0 / 16.0,
+    lanczosWindowBias: 25.0 / 16.0 - 1.0,
+    lobeMinDelta: 1.0 / 4.0 - 0.04 - 0.5,
+    weightSumEpsilon: 1e-6,
+  },
+  rcas: {
+    hdrExpandMax: 0.9999,
+    limit: 0.25 - 1.0 / 16.0,
+    denomEpsilon: 1e-5,
+    neighborTapCount: 4.0,
+    maxSharpnessStops: 2.0,
+  },
+} as const;
+
+const FSR_QUALITY_MODES = {
+  off: QualityMode.NativeAA,
+  'ultra-quality': QualityMode.Quality,
+  quality: QualityMode.Quality,
+  balanced: QualityMode.Balanced,
+  performance: QualityMode.Performance,
+} as const satisfies Record<Scene3DFsrMode, QualityMode>;
 
 const placeholderColor = new DataTexture(new Float32Array([0, 0, 0, 1]), 1, 1, RGBAFormat, FloatType);
 placeholderColor.minFilter = LinearFilter;
@@ -53,13 +108,7 @@ export interface SceneUpscalerOptions {
 
 /** Maps CS2 quality store FSR modes to @pmndrs/upscaler QualityMode presets where applicable. */
 export function fsrQualityMode(mode: Scene3DFsrMode): QualityMode {
-  switch (mode) {
-    case 'off': return QualityMode.NativeAA;
-    case 'ultra-quality': return QualityMode.Quality;
-    case 'quality': return QualityMode.Quality;
-    case 'balanced': return QualityMode.Balanced;
-    case 'performance': return QualityMode.Performance;
-  }
+  return FSR_QUALITY_MODES[mode];
 }
 
 function createFullscreenMaterial(fragmentNode: Node<'vec4'>): NodeMaterial {
@@ -96,13 +145,14 @@ class SpatialFsr1Pass {
   });
   private readonly inputNode = texture(placeholderColor, uv());
   private readonly easuTextureNode = texture(this.easuTarget.texture, uv());
-  private readonly sharpnessUniform = uniform(0.2);
+  private readonly sharpnessUniform = uniform(SPATIAL_FSR1_CONFIG.defaultSharpness);
 
   readonly easuMaterial: NodeMaterial;
   readonly rcasMaterial: NodeMaterial;
   private readonly quad: QuadMesh;
 
   constructor() {
+    const { easu, rcas } = SPATIAL_FSR1_CONFIG;
     const accumulateEdge = (
       dir: Node<'vec2'>,
       len: Node<'float'>,
@@ -117,7 +167,7 @@ class SpatialFsr1Pass {
       const cb = cL.sub(bL).toConst();
       const dirX = dL.sub(bL).toConst();
       const lenX = max(abs(dc), abs(cb)).toConst();
-      const sLenX = saturate(abs(dirX).div(max(lenX, float(1.0 / 65536.0)))).toConst();
+      const sLenX = saturate(abs(dirX).div(max(lenX, float(easu.edgeLengthEpsilon)))).toConst();
       dir.x.addAssign(dirX.mul(w));
       len.addAssign(sLenX.mul(sLenX).mul(w));
 
@@ -125,7 +175,7 @@ class SpatialFsr1Pass {
       const ca = cL.sub(aL).toConst();
       const dirY = eL.sub(aL).toConst();
       const lenY = max(abs(ec), abs(ca)).toConst();
-      const sLenY = saturate(abs(dirY).div(max(lenY, float(1.0 / 65536.0)))).toConst();
+      const sLenY = saturate(abs(dirY).div(max(lenY, float(easu.edgeLengthEpsilon)))).toConst();
       dir.y.addAssign(dirY.mul(w));
       len.addAssign(sLenY.mul(sLenY).mul(w));
     };
@@ -145,25 +195,24 @@ class SpatialFsr1Pass {
       const sx = vx.mul(len2.x).toConst();
       const sy = vy.mul(len2.y).toConst();
       const d2 = min(sx.mul(sx).add(sy.mul(sy)), clp).toConst();
-      const wB = d2.mul(2.0 / 5.0).sub(1.0).toConst();
+      const wB = d2.mul(easu.lanczosBScale).sub(1.0).toConst();
       const wA = d2.mul(lob).sub(1.0).toConst();
-      const w = wB.mul(wB).mul(25.0 / 16.0).sub(25.0 / 16.0 - 1.0).mul(wA.mul(wA)).toConst();
+      const w = wB.mul(wB).mul(easu.lanczosWindowScale).sub(easu.lanczosWindowBias).mul(wA.mul(wA)).toConst();
       aC.addAssign(color.mul(w));
       aW.addAssign(w);
     };
 
     // EASU: 12-tap cross edge-adaptive Lanczos2 spatial upsample.
-    const clampIvec2 = clamp as unknown as (v: Node<'ivec2'>, lo: Node<'ivec2'>, hi: Node<'ivec2'>) => Node<'ivec2'>;
     const easuNode = Fn((): Node<'vec4'> => {
       const targetUv = uv();
-      const sizeInt = ivec2(textureSize(this.inputNode) as unknown as Node<'uvec2'>).toConst();
+      const sizeInt = tslTextureSizeIvec2(this.inputNode).toConst();
       const maxCoord = sizeInt.sub(1).toConst();
       const pp = targetUv.mul(vec2(sizeInt)).sub(0.5).toConst();
       const fp = floor(pp).toConst();
       const f = fract(pp).toConst();
       const ifp = ivec2(int(fp.x), int(fp.y)).toConst();
       const tap = (dx: number, dy: number) =>
-        textureLoad(this.inputNode, clampIvec2(ifp.add(ivec2(dx, dy)), ivec2(0), maxCoord), 0).toConst();
+        textureLoad(this.inputNode, tslClampIvec2(ifp.add(ivec2(dx, dy)), ivec2(0), maxCoord), 0).toConst();
 
       const sB = tap(0, -1);
       const sC = tap(1, -1);
@@ -205,8 +254,8 @@ class SpatialFsr1Pass {
       accumulateEdge(dir, len, w3, gL, jL, kL, lL, oL);
 
       const dirSq = dir.x.mul(dir.x).add(dir.y.mul(dir.y)).toConst();
-      const zro = dirSq.lessThan(1.0 / 32768.0).toConst();
-      const rDirLen = float(1.0).div(sqrt(max(dirSq, float(1.0 / 32768.0)))).toConst();
+      const zro = dirSq.lessThan(easu.dirLengthSqEpsilon).toConst();
+      const rDirLen = float(1.0).div(sqrt(max(dirSq, float(easu.dirLengthSqEpsilon)))).toConst();
       dir.x.assign(select(zro, float(1.0), dir.x));
       dir.mulAssign(select(zro, float(1.0), rDirLen));
 
@@ -218,7 +267,7 @@ class SpatialFsr1Pass {
         float(1.0).add(stretch.sub(1.0).mul(len)),
         float(1.0).sub(len.mul(0.5)),
       ).toConst();
-      const lob = float(0.5).add(float(1.0 / 4.0 - 0.04 - 0.5).mul(len)).toConst();
+      const lob = float(0.5).add(float(easu.lobeMinDelta).mul(len)).toConst();
       const clp = float(1.0).div(lob).toConst();
 
       const aC = vec4(0.0).toVar();
@@ -236,7 +285,7 @@ class SpatialFsr1Pass {
       accumulateTap(aC, aW, vec2(0, 2).sub(f), dir, len2, lob, clp, sN);
       accumulateTap(aC, aW, vec2(1, 2).sub(f), dir, len2, lob, clp, sO);
 
-      aC.divAssign(max(aW, float(1e-6)));
+      aC.divAssign(max(aW, float(easu.weightSumEpsilon)));
       const min4 = min(min(sF, sG), min(sJ, sK)).toConst();
       const max4 = max(max(sF, sG), max(sJ, sK)).toConst();
       return clamp(aC, min4, max4);
@@ -248,16 +297,16 @@ class SpatialFsr1Pass {
       return clamped.div(clamped.add(1.0));
     };
     const expandHdr = (c: Node<'vec3'>): Node<'vec3'> => {
-      const clamped = clamp(c, 0.0, 0.9999);
+      const clamped = clamp(c, 0.0, rcas.hdrExpandMax);
       return clamped.div(vec3(1.0).sub(clamped));
     };
 
     const rcasNode = Fn((): Node<'vec4'> => {
-      const sizeInt = ivec2(textureSize(this.easuTextureNode) as unknown as Node<'uvec2'>).toConst();
+      const sizeInt = tslTextureSizeIvec2(this.easuTextureNode).toConst();
       const maxCoord = sizeInt.sub(1).toConst();
-      const p = clampIvec2(ivec2(floor(uv().mul(vec2(sizeInt)))), ivec2(0), maxCoord).toConst();
+      const p = tslClampIvec2(ivec2(floor(uv().mul(vec2(sizeInt)))), ivec2(0), maxCoord).toConst();
       const load = (dx: number, dy: number) =>
-        textureLoad(this.easuTextureNode, clampIvec2(p.add(ivec2(dx, dy)), ivec2(0), maxCoord), 0).toConst();
+        textureLoad(this.easuTextureNode, tslClampIvec2(p.add(ivec2(dx, dy)), ivec2(0), maxCoord), 0).toConst();
 
       const e = load(0, 0);
       const b = compressHdr(load(0, -1).rgb).toConst();
@@ -268,13 +317,15 @@ class SpatialFsr1Pass {
 
       const mn4 = min(min(b, d), min(f, h)).toConst();
       const mx4 = max(max(b, d), max(f, h)).toConst();
-      const rcasLimit = float(0.25 - 1.0 / 16.0);
-      const hitMin = min(mn4, eC).div(max(mx4.mul(4.0), vec3(1e-5))).toConst();
-      const hitMax = vec3(1.0).sub(max(mx4, eC)).div(min(mn4.mul(4.0).sub(4.0), vec3(-1e-5))).toConst();
+      const rcasLimit = float(rcas.limit);
+      const hitMin = min(mn4, eC).div(max(mx4.mul(rcas.neighborTapCount), vec3(rcas.denomEpsilon))).toConst();
+      const hitMax = vec3(1.0).sub(max(mx4, eC))
+        .div(min(mn4.mul(rcas.neighborTapCount).sub(rcas.neighborTapCount), vec3(-rcas.denomEpsilon)))
+        .toConst();
       const lobeRgb = max(hitMin.negate(), hitMax).toConst();
 
       // sharpness in [0, 1]: 0 disables sharpening, 1 = 0 stops attenuation (max sharpness).
-      const stops = float(1.0).sub(clamp(this.sharpnessUniform, 0.0, 1.0)).mul(2.0);
+      const stops = float(1.0).sub(clamp(this.sharpnessUniform, 0.0, 1.0)).mul(rcas.maxSharpnessStops);
       const con = select(this.sharpnessUniform.greaterThan(0.0), exp2(stops.negate()), float(0.0));
       const lobe = max(
         rcasLimit.negate(),
@@ -282,7 +333,7 @@ class SpatialFsr1Pass {
       ).mul(con).toConst();
 
       const sharpened = b.add(d).add(f).add(h).mul(lobe).add(eC)
-        .div(lobe.mul(4.0).add(1.0)).toConst();
+        .div(lobe.mul(rcas.neighborTapCount).add(1.0)).toConst();
       return vec4(expandHdr(sharpened), e.a);
     })();
 
@@ -330,6 +381,10 @@ class SpatialFsr1Pass {
   }
 }
 
+function isJitterableCamera(camera: Camera): camera is PerspectiveCamera | OrthographicCamera {
+  return 'isPerspectiveCamera' in camera || 'isOrthographicCamera' in camera;
+}
+
 function createSceneRenderTarget(width: number, height: number, samples: number, temporal: boolean): RenderTarget {
   const depthTexture = new DepthTexture(width, height, FloatType);
   const target = new RenderTarget(width, height, {
@@ -343,9 +398,9 @@ function createSceneRenderTarget(width: number, height: number, samples: number,
     generateMipmaps: false,
     samples: temporal ? 0 : samples,
   });
-  target.textures[0]!.name = 'output';
+  target.textures[0]!.name = POST_PROCESS_CONFIG.mrtAttachments.output;
   if (temporal && target.textures[1] !== undefined) {
-    target.textures[1].name = 'velocity';
+    target.textures[1].name = POST_PROCESS_CONFIG.mrtAttachments.velocity;
   }
   return target;
 }
@@ -389,9 +444,9 @@ export class ScenePostProcess {
   private readonly toneRangeUniform;
   private readonly correctionUvUniform;
   private readonly colorCorrectionDefaultWeightUniform = uniform(0);
-  private readonly viewFadeColorUniform = uniform(new Vector4(0, 0, 0, 0));
+  private readonly viewFadeColorUniform = uniform(new Vector4(...POST_PROCESS_CONFIG.defaultFadeColor));
   private readonly fadeModeUniform = uniform(0);
-  private readonly fullScreenGammaUniform = uniform(2.2);
+  private readonly fullScreenGammaUniform = uniform(POST_PROCESS_CONFIG.defaultFullScreenGamma);
 
   readonly compositeMaterial: NodeMaterial;
   private readonly quad: QuadMesh;
@@ -400,14 +455,14 @@ export class ScenePostProcess {
   private ambientOcclusion: SourceAmbientOcclusionPass | null = null;
   private ambientOcclusionDepth: DepthTexture | null = null;
   private ambientOcclusionCamera: PerspectiveCamera | null = null;
-  private ambientOcclusionStrength = defaultAmbientOcclusionStrength;
+  private ambientOcclusionStrength: number = POST_PROCESS_CONFIG.defaultAmbientOcclusionStrength;
   private ambientOcclusionPrepared = false;
 
   // Quality & upscaler state
-  private maxSamples = defaultMaxSamples;
+  private maxSamples: number = POST_PROCESS_CONFIG.defaultMaxSamples;
   private fsrMode: Scene3DFsrMode = 'off';
   private upscalerMethod: Scene3DUpscalerMethod = 'temporal';
-  private fsrSharpness = 0.2;
+  private fsrSharpness: number = POST_PROCESS_CONFIG.defaultFsrSharpness;
   private currentDisplayWidth = 1;
   private currentDisplayHeight = 1;
   private currentRenderWidth = 1;
@@ -440,15 +495,14 @@ export class ScenePostProcess {
 
     // The depth callback runs first in Three's transparent list, after every opaque draw.
     this.captureGroup.renderOrder = -Infinity;
-    this.depthCapture.name = 'Opaque scene capture';
+    this.depthCapture.name = POST_PROCESS_CONFIG.opaqueCaptureMeshName;
     this.depthCapture.frustumCulled = false;
     this.captureGroup.add(this.depthCapture);
 
     const curve = tonemapCurve(lighting.tonemap);
     const settings = lighting.bloom ?? sourceEffectsOnlyBloom;
-    // VMSC's scale includes the engine's 2.8 factor and the VPOST exposure bias.
     const exposure = lighting.exposure;
-    this.scalar = curve.scale / (2.8 * exposure.biasScale);
+    this.scalar = curve.scale / (POST_PROCESS_CONFIG.engineExposureFactor * exposure.biasScale);
     this.autoExposure = exposure.enabled && exposure.max > exposure.min ? new SourceExposure(exposure) : null;
     this.exposureUniforms = createSceneExposureUniforms(this.scalar);
     this.exposureUniforms.hasAutoExposure.value = this.autoExposure !== null;
@@ -457,7 +511,7 @@ export class ScenePostProcess {
     const [addStrength, screenStrength, blurStrength] = sourceBloomStrengths(settings);
     const strongest = Math.max(addStrength, screenStrength, blurStrength);
     this.hasSceneBloom = lighting.bloom !== null && strongest > 0;
-    const normalized = strongest >= 1e-5
+    const normalized = strongest >= POST_PROCESS_CONFIG.minBloomStrengthEpsilon
       ? new Vector3(addStrength, screenStrength, blurStrength).divideScalar(strongest)
       : new Vector3(1, 0, 0);
     this.normalizedBloomUniform = uniform(normalized);
@@ -477,10 +531,11 @@ export class ScenePostProcess {
       correction ? 0.5 / correction.size : 0.5,
     ));
     this.toneCurveUniform = uniform(new Vector4(curve.p, curve.q, curve.r, curve.s));
-    this.toneRangeUniform = uniform(new Vector4(curve.u, 2.8, curve.white, curve.gain));
+    this.toneRangeUniform = uniform(new Vector4(curve.u, POST_PROCESS_CONFIG.engineExposureFactor, curve.white, curve.gain));
 
     // CS2 1.42.0.1 csgo/vulkan post_process_vulkan_50_ps 0-24.
     const lutTexture = this.colorCorrection;
+    const { bloomScreen, referenceGamma } = POST_PROCESS_CONFIG;
     const compositeNode = Fn((): Node<'vec4'> => {
       const coord = uv();
       const source = texture(this.sceneColorNode, coord).toConst();
@@ -496,9 +551,9 @@ export class ScenePostProcess {
         const bloom = texture(this.bloomColorNode, bloomUv).rgb.toConst();
         exposed.addAssign(bloom.mul(this.normalizedBloomUniform.z.mul(frameExposure)));
         exposed.addAssign(bloom.mul(this.normalizedBloomUniform.x));
-        const bloomScreen = bloom.mul(frameExposure).toConst();
+        const bloomScreenColor = bloom.mul(frameExposure).toConst();
         screen.assign(
-          clamp(bloomScreen.mul(1.035).div(bloomScreen.add(0.187)), 0.0, 1.0)
+          clamp(bloomScreenColor.mul(bloomScreen.scale).div(bloomScreenColor.add(bloomScreen.offset)), 0.0, 1.0)
             .mul(this.normalizedBloomUniform.y),
         );
       });
@@ -520,7 +575,7 @@ export class ScenePostProcess {
         this.fadeModeUniform,
       );
       display.assign(mix(display, faded, this.viewFadeColorUniform.a));
-      return vec4(pow(max(display, vec3(0.0)), vec3(this.fullScreenGammaUniform.div(2.2))), source.a);
+      return vec4(pow(max(display, vec3(0.0)), vec3(this.fullScreenGammaUniform.div(referenceGamma))), source.a);
     })();
 
     this.compositeMaterial = createFullscreenMaterial(compositeNode);
@@ -605,13 +660,13 @@ export class ScenePostProcess {
 
   setView(view: ScenePostProcessView): void {
     this.colorCorrectionDefaultWeightUniform.value = view.colorCorrectionDefaultWeight ?? 0;
-    this.viewFadeColorUniform.value.fromArray(view.fadeColor ?? [0, 0, 0, 0]);
+    this.viewFadeColorUniform.value.fromArray(view.fadeColor ?? POST_PROCESS_CONFIG.defaultFadeColor);
     this.fadeModeUniform.value = view.fadeMode ?? 0;
-    this.fullScreenGammaUniform.value = view.fullScreenGamma ?? 2.2;
+    this.fullScreenGammaUniform.value = view.fullScreenGamma ?? POST_PROCESS_CONFIG.defaultFullScreenGamma;
   }
 
   setMaxSamples(samples: number): void {
-    const clamped = Math.max(0, Math.min(4, Math.floor(samples)));
+    const clamped = Math.max(0, Math.min(POST_PROCESS_CONFIG.maxMsaaSamples, Math.floor(samples)));
     if (clamped === this.maxSamples) return;
     this.maxSamples = clamped;
     this.rebuildSceneTargetIfNeeded();
@@ -853,9 +908,10 @@ export class ScenePostProcess {
     renderer.setMRT?.(null);
 
     const { width, height } = this.sceneColor;
+    const { shift: bloomShift, divisor: bloomDivisor, edgeClampTexels } = POST_PROCESS_CONFIG.bloomQuarterRes;
     if (effects !== null) {
       // CS2 resolves the authored particle bloom into a quarter-resolution target.
-      this.effectColor.setSize(Math.max(1, width >> 2), Math.max(1, height >> 2));
+      this.effectColor.setSize(Math.max(1, width >> bloomShift), Math.max(1, height >> bloomShift));
       renderer.setRenderTarget(this.effectColor);
       renderer.setClearColor(this.black, 0);
       renderer.clear(true, false, false);
@@ -897,13 +953,13 @@ export class ScenePostProcess {
         exposureTex,
         useBloomDepth ? this.sceneColor.depthTexture! : null,
       );
-      const bloomWidth = Math.max(1, width >> 2);
-      const bloomHeight = Math.max(1, height >> 2);
+      const bloomWidth = Math.max(1, width >> bloomShift);
+      const bloomHeight = Math.max(1, height >> bloomShift);
       this.bloomUvScaleClampUniform.value.set(
-        width / (4 * bloomWidth),
-        height / (4 * bloomHeight),
-        (4 * bloomWidth - 2) / width,
-        (4 * bloomHeight - 2) / height,
+        width / (bloomDivisor * bloomWidth),
+        height / (bloomDivisor * bloomHeight),
+        (bloomDivisor * bloomWidth - edgeClampTexels) / width,
+        (bloomDivisor * bloomHeight - edgeClampTexels) / height,
       );
     }
 
@@ -919,8 +975,7 @@ export class ScenePostProcess {
   }
 
   private runUpscaler(renderer: WebGPURenderer, camera: Camera, seconds: number | null): Texture {
-    const jitterCamera = (camera as PerspectiveCamera | OrthographicCamera);
-    if (this.webGpuBackend && this.upscaler !== null && this.upscaler.isReady) {
+    if (this.webGpuBackend && this.upscaler !== null && this.upscaler.isReady && isJitterableCamera(camera)) {
       const temporal = this.isTemporalUpscaling;
       const reset = this.pendingHistoryReset || seconds === null || seconds < 0;
       this.pendingHistoryReset = false;
@@ -934,11 +989,11 @@ export class ScenePostProcess {
                 ...(depthTexture === null ? {} : { depth: depthTexture }),
                 ...(velocityTexture === undefined ? {} : { velocity: velocityTexture }),
                 reset,
-                deltaTime: seconds !== null && seconds > 0 ? seconds : 1 / 60,
+                deltaTime: seconds !== null && seconds > 0 ? seconds : POST_PROCESS_CONFIG.defaultTemporalDeltaSeconds,
               }
             : {}),
         },
-        jitterCamera,
+        camera,
       );
       return this.upscaler.outputTexture;
     }

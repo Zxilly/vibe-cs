@@ -3,17 +3,32 @@ import {
   UnsignedIntType, Vector2, Vector4, type Texture,
 } from 'three';
 import {
-  Fn, If, Loop, abs, bool, clamp, dot, exp2, float, floatBitsToUint, int, ivec2, log2, max, min, not,
-  screenCoordinate, select, sign, texture, textureLoad, textureSize, uint, uintBitsToFloat, uniform, uv, uvec3, uvec4,
+  Fn, If, Loop, abs, bool, clamp, dot, exp2, float, floatBitsToUint, int, ivec2, log2, max, not,
+  screenCoordinate, select, sign, texture, textureLoad, uint, uintBitsToFloat, uniform, uv, uvec3, uvec4,
   vec2, vec3, vec4,
 } from 'three/tsl';
 import { NodeMaterial, QuadMesh, type Node, type TextureNode, type UniformNode, type WebGPURenderer } from 'three/webgpu';
 
 import type { MapExposure } from '../../data/mapSceneBinary';
+import { tslMinIvec2, tslTextureSizeIvec2 } from './tslCommon';
 
-const tileSize = 16;
-const logMin = -8;
-const logRange = 13;
+const EXPOSURE_CONFIG = {
+  /** Edge length of each reduction tile and group in pixels. */
+  tileSize: 16,
+  /** Log2 luminance histogram lower bound and total EV span. */
+  histogram: {
+    logMin: -8,
+    logRange: 13,
+    maxBin: 255.0,
+    minLuminance: 0.005,
+  },
+  /** Rec. 709 RGB luminance weights used by CS2's histogram compute shader. */
+  lumaWeights: [0.2125, 0.7154, 0.0721] as const,
+  /** Minimum accumulated metering weight before holding the previous exposure. */
+  minMeteredWeight: 1e-4,
+  /** Target middle-gray key value for auto-exposure adaptation. */
+  middleGrayKey: 0.18,
+} as const;
 
 const placeholderColor = new DataTexture(new Float32Array([0, 0, 0, 1]), 1, 1, RGBAFormat, FloatType);
 placeholderColor.minFilter = NearestFilter;
@@ -27,7 +42,13 @@ placeholderExposure.magFilter = NearestFilter;
 placeholderExposure.generateMipmaps = false;
 placeholderExposure.needsUpdate = true;
 
-const minIvec2 = min as unknown as (a: Node<'ivec2'>, b: Node<'ivec2'>) => Node<'ivec2'>;
+const tslFloatBitsToUint = floatBitsToUint as unknown as (value: Node<'float'>) => Node<'uint'>;
+const tslUintBitsToFloat = uintBitsToFloat as unknown as (value: Node<'uint'>) => Node<'float'>;
+const tslLoadUvec4 = textureLoad as unknown as (
+  node: TextureNode,
+  coord: Node<'ivec2'>,
+  level: number,
+) => Node<'uvec4'>;
 
 export interface SceneExposureUniforms {
   readonly exposureTexture: TextureNode;
@@ -81,19 +102,12 @@ function sumTilesNode(tilesNode: TextureNode, base: Node<'ivec2'>, count: Node<'
   const metered = vec2(0.0).toVar();
   Loop({ start: int(0), end: count.y, type: 'int', condition: '<' }, ({ i: y }) => {
     Loop({ start: int(0), end: count.x, type: 'int', condition: '<' }, ({ i: x }) => {
-      const tile = (textureLoad(tilesNode, base.add(ivec2(x, y)), 0) as unknown as Node<'uvec4'>).toConst();
+      const tile = tslLoadUvec4(tilesNode, base.add(ivec2(x, y)), 0).toConst();
       sum.addAssign(tile.r);
-      metered.addAssign(vec2(
-        uintBitsToFloat(tile.g) as unknown as Node<'float'>,
-        uintBitsToFloat(tile.b) as unknown as Node<'float'>,
-      ));
+      metered.addAssign(vec2(tslUintBitsToFloat(tile.g), tslUintBitsToFloat(tile.b)));
     });
   });
-  return uvec3(
-    sum,
-    floatBitsToUint(metered.x) as unknown as Node<'uint'>,
-    floatBitsToUint(metered.y) as unknown as Node<'uint'>,
-  );
+  return uvec3(sum, tslFloatBitsToUint(metered.x), tslFloatBitsToUint(metered.y));
 }
 
 export class SourceExposure {
@@ -150,22 +164,24 @@ export class SourceExposure {
     // histogram_cs_pc_50_cs 0-0 and 0-2. Summing each pixel's truncated bin
     // yields the same first moment as summing 256 bin counts multiplied by their
     // indices.
+    const { tileSize, histogram, lumaWeights, minMeteredWeight, middleGrayKey } = EXPOSURE_CONFIG;
+    const [lumaR, lumaG, lumaB] = lumaWeights;
     const meterNode = Fn((): Node<'uvec4'> => {
       const base = ivec2(screenCoordinate).mul(tileSize).toConst();
-      const sourceSize = ivec2(textureSize(this.sceneColorNode) as unknown as Node<'uvec2'>).toConst();
-      const remaining = minIvec2(sourceSize.sub(base), ivec2(tileSize)).toConst();
+      const sourceSize = tslTextureSizeIvec2(this.sceneColorNode).toConst();
+      const remaining = tslMinIvec2(sourceSize.sub(base), ivec2(tileSize)).toConst();
       const sum = uint(0).toVar();
       const metered = vec2(0.0).toVar();
       Loop({ start: int(0), end: remaining.y, type: 'int', condition: '<' }, ({ i: y }) => {
         Loop({ start: int(0), end: remaining.x, type: 'int', condition: '<' }, ({ i: x }) => {
           const rgb = textureLoad(this.sceneColorNode, base.add(ivec2(x, y)), 0).rgb.toConst();
-          const luminance = dot(rgb, vec3(0.2125, 0.7154, 0.0721)).toConst();
+          const luminance = dot(rgb, vec3(lumaR, lumaG, lumaB)).toConst();
           const normalized = clamp(
-            log2(max(luminance, float(0.005))).sub(logMin).div(logRange),
+            log2(max(luminance, float(histogram.minLuminance))).sub(histogram.logMin).div(histogram.logRange),
             0.0,
             1.0,
           );
-          const bin = uint(normalized.mul(255.0)).toConst();
+          const bin = uint(normalized.mul(histogram.maxBin)).toConst();
           sum.addAssign(bin);
           If(this.boundedMeteringUniform, () => {
             const rawTail = clamp(
@@ -178,42 +194,34 @@ export class SourceExposure {
             ).toConst();
             const tail = rawTail.mul(rawTail).mul(vec2(3.0).sub(rawTail.mul(2.0))).toConst();
             const weight = float(1.0).sub(tail.x).mul(float(1.0).sub(tail.y)).toConst();
-            const biased = float(bin).sub(dot(tail, this.meteringBiasUniform).mul(255.0 / logRange));
+            const biased = float(bin).sub(dot(tail, this.meteringBiasUniform).mul(histogram.maxBin / histogram.logRange));
             metered.addAssign(vec2(biased.mul(weight), weight));
           });
         });
       });
       // RGBA32UI keeps the bin sum exact and carries both float statistics losslessly.
-      return uvec4(
-        sum,
-        floatBitsToUint(metered.x) as unknown as Node<'uint'>,
-        floatBitsToUint(metered.y) as unknown as Node<'uint'>,
-        uint(1),
-      );
+      return uvec4(sum, tslFloatBitsToUint(metered.x), tslFloatBitsToUint(metered.y), uint(1));
     })();
 
     const reduceNode = Fn((): Node<'uvec4'> => {
       const base = ivec2(screenCoordinate).mul(tileSize).toConst();
-      const tileDims = ivec2(textureSize(this.tilesInputNode) as unknown as Node<'uvec2'>).toConst();
-      const count = minIvec2(tileDims.sub(base), ivec2(tileSize)).toConst();
+      const tileDims = tslTextureSizeIvec2(this.tilesInputNode).toConst();
+      const count = tslMinIvec2(tileDims.sub(base), ivec2(tileSize)).toConst();
       const totals = sumTilesNode(this.tilesInputNode, base, count);
       return uvec4(totals, uint(1));
     })();
 
     const adaptNode = Fn((): Node<'vec4'> => {
-      const groupDims = ivec2(textureSize(this.groupsInputNode) as unknown as Node<'uvec2'>).toConst();
+      const groupDims = tslTextureSizeIvec2(this.groupsInputNode).toConst();
       const sum = sumTilesNode(this.groupsInputNode, ivec2(0, 0), groupDims).toConst();
       const meanBin = float(sum.r).div(max(float(1.0), float(this.pixelCountUniform))).toConst();
-      const luminance = exp2(meanBin.mul(logRange / 255.0).add(logMin)).toVar();
+      const luminance = exp2(meanBin.mul(histogram.logRange / histogram.maxBin).add(histogram.logMin)).toVar();
       const useHeld = bool(false).toVar();
       const heldValue = float(1.0).toVar();
 
       If(this.boundedMeteringUniform, () => {
-        const metered = vec2(
-          uintBitsToFloat(sum.g) as unknown as Node<'float'>,
-          uintBitsToFloat(sum.b) as unknown as Node<'float'>,
-        ).toConst();
-        If(metered.y.lessThan(1e-4), () => {
+        const metered = vec2(tslUintBitsToFloat(sum.g), tslUintBitsToFloat(sum.b)).toConst();
+        If(metered.y.lessThan(minMeteredWeight), () => {
           heldValue.assign(select(
             this.resetUniform,
             clamp(float(1.0), this.boundsUniform.x, this.boundsUniform.y).mul(this.compensationUniform),
@@ -221,14 +229,14 @@ export class SourceExposure {
           ));
           useHeld.assign(true);
         }).Else(() => {
-          luminance.mulAssign(exp2(metered.x.div(metered.y).sub(meanBin).mul(logRange / 255.0)));
+          luminance.mulAssign(exp2(metered.x.div(metered.y).sub(meanBin).mul(histogram.logRange / histogram.maxBin)));
         });
       });
 
       const outExposure = heldValue.toVar();
       If(not(useHeld), () => {
         const target = clamp(
-          float(0.18).div(luminance),
+          float(middleGrayKey).div(luminance),
           this.boundsUniform.x,
           this.boundsUniform.y,
         ).mul(this.compensationUniform).toVar();
@@ -295,6 +303,7 @@ export class SourceExposure {
     renderer.autoClear = false;
     try {
       const { width, height } = sceneColor;
+      const { tileSize } = EXPOSURE_CONFIG;
       this.tiles.setSize(Math.max(1, Math.ceil(width / tileSize)), Math.max(1, Math.ceil(height / tileSize)));
       this.groups.setSize(Math.max(1, Math.ceil(this.tiles.width / tileSize)), Math.max(1, Math.ceil(this.tiles.height / tileSize)));
       this.sceneColorNode.value = sceneColor;

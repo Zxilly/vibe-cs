@@ -1,8 +1,13 @@
 import {
-  BufferGeometry, Float32BufferAttribute, FloatType, GLSL3, Mesh, NearestFilter, NoBlending,
-  OrthographicCamera, RawShaderMaterial, RedFormat, RGBAIntegerFormat, Scene, UnsignedIntType, Vector2, Vector4,
-  WebGLRenderTarget, type Texture, type WebGLRenderer,
+  DataTexture, FloatType, NearestFilter, NoBlending, RedFormat, RenderTarget, RGBAFormat, RGBAIntegerFormat,
+  UnsignedIntType, Vector2, Vector4, type Texture,
 } from 'three';
+import {
+  Fn, If, Loop, Return, abs, clamp, dot, exp2, float, floatBitsToUint, int, ivec2, log2, max, min, not,
+  screenCoordinate, select, sign, texture, textureLoad, textureSize, uint, uintBitsToFloat, uniform, uv, uvec3, uvec4,
+  vec2, vec3, vec4,
+} from 'three/tsl';
+import { NodeMaterial, QuadMesh, type Node, type TextureNode, type UniformNode, type WebGPURenderer } from 'three/webgpu';
 
 import type { MapExposure } from '../../data/mapSceneBinary';
 
@@ -10,142 +15,106 @@ const tileSize = 16;
 const logMin = -8;
 const logRange = 13;
 
-// histogram_cs_pc_50_cs 0-0 and 0-2. Summing each pixel's truncated bin
-// yields the same first moment as summing 256 bin counts multiplied by their
-// indices. WebGL2 reduces tile sums because it has no compute atomics.
-const meter = `
-uniform highp sampler2D sceneColor;
-uniform vec4 meteringBounds;
-uniform vec2 meteringBias;
-uniform bool boundedMetering;
-out uvec4 tile;
-void main() {
-  ivec2 base = ivec2(gl_FragCoord.xy) * ${tileSize};
-  ivec2 remaining = min(textureSize(sceneColor, 0) - base, ivec2(${tileSize}));
-  uint sum = 0u;
-  vec2 metered = vec2(0.0);
-  for (int y = 0; y < remaining.y; ++y) {
-    for (int x = 0; x < remaining.x; ++x) {
-      vec3 rgb = texelFetch(sceneColor, base + ivec2(x, y), 0).rgb;
-      float luminance = dot(rgb, vec3(0.2125, 0.7154, 0.0721));
-      uint bin = uint(clamp((log2(max(luminance, 0.005)) - float(${logMin})) / ${logRange}.0, 0.0, 1.0) * 255.0);
-      sum += bin;
-      if (boundedMetering) {
-        // The VPOST exposure consumer supplies its authored tail weights and bias.
-        // These statistics leave the integer histogram moment intact.
-        vec2 tail = clamp(vec2(meteringBounds.x - luminance, luminance - meteringBounds.z)
-          * meteringBounds.yw, 0.0, 1.0);
-        tail = tail * tail * (3.0 - 2.0 * tail);
-        float weight = (1.0 - tail.x) * (1.0 - tail.y);
-        metered += vec2((float(bin) - dot(tail, meteringBias) * (255.0 / ${logRange}.0)) * weight, weight);
-      }
-    }
-  }
-  // RGBA32UI keeps the bin sum exact and carries both float statistics losslessly.
-  tile = uvec4(sum, floatBitsToUint(metered), 1u);
-}
-`;
+const placeholderColor = new DataTexture(new Float32Array([0, 0, 0, 1]), 1, 1, RGBAFormat, FloatType);
+placeholderColor.minFilter = NearestFilter;
+placeholderColor.magFilter = NearestFilter;
+placeholderColor.generateMipmaps = false;
+placeholderColor.needsUpdate = true;
 
-const reduce = `
-uniform highp usampler2D tiles;
-uvec3 sumTiles(ivec2 base, ivec2 count) {
-  uint sum = 0u;
-  vec2 metered = vec2(0.0);
-  for (int y = 0; y < count.y; ++y) {
-    for (int x = 0; x < count.x; ++x) {
-      uvec3 tile = texelFetch(tiles, base + ivec2(x, y), 0).rgb;
-      sum += tile.r;
-      metered += uintBitsToFloat(tile.gb);
-    }
-  }
-  return uvec3(sum, floatBitsToUint(metered));
-}
-`;
+const placeholderExposure = new DataTexture(new Float32Array([1]), 1, 1, RedFormat, FloatType);
+placeholderExposure.minFilter = NearestFilter;
+placeholderExposure.magFilter = NearestFilter;
+placeholderExposure.generateMipmaps = false;
+placeholderExposure.needsUpdate = true;
 
-const groupTotals = `
-${reduce}
-out uvec4 outputSum;
-void main() {
-  ivec2 base = ivec2(gl_FragCoord.xy) * ${tileSize};
-  outputSum = uvec4(sumTiles(base, min(textureSize(tiles, 0) - base, ivec2(${tileSize}))), 1u);
+export interface SceneExposureUniforms {
+  readonly exposureTexture: TextureNode;
+  readonly hasAutoExposure: UniformNode<boolean>;
+  readonly fixedExposure: UniformNode<number>;
 }
-`;
 
-const adapt = `
-${reduce}
-uniform highp sampler2D previous;
-uniform uint pixelCount;
-uniform vec2 bounds;
-uniform vec2 rates;
-// Applied after the clamp, as VRF's PostProcessRenderer applies the volume's compensation.
-uniform float compensation;
-uniform float seconds;
-uniform bool reset;
-uniform bool boundedMetering;
-out vec4 outputSum;
-void main() {
-  uvec3 sum = sumTiles(ivec2(0), textureSize(tiles, 0));
-  float meanBin = float(sum.r) / max(1.0, float(pixelCount));
-  float luminance = exp2(meanBin * ${logRange}.0 / 255.0 + float(${logMin}));
-  if (boundedMetering) {
-    vec2 metered = uintBitsToFloat(sum.gb);
-    if (metered.y < 1e-4) {
-      float held = reset ? clamp(1.0, bounds.x, bounds.y) * compensation : texelFetch(previous, ivec2(0), 0).r;
-      outputSum = vec4(held, 0.0, 0.0, 1.0);
-      return;
-    }
-    luminance *= exp2((metered.x / metered.y - meanBin) * (${logRange}.0 / 255.0));
-  }
-  float target = clamp(0.18 / luminance, bounds.x, bounds.y) * compensation;
-  if (!reset && rates.x > 0.0) {
-    float current = texelFetch(previous, ivec2(0), 0).r;
-    float currentEv = log2(current);
-    float delta = log2(target) - currentEv;
-    float stepSize = (delta > 0.0 ? rates.x : rates.y) * seconds;
-    if (abs(delta) > stepSize) target = exp2(currentEv + sign(delta) * stepSize);
-  }
-  outputSum = vec4(target, 0.0, 0.0, 1.0);
+export function createSceneExposureUniforms(fixedExposure = 1): SceneExposureUniforms {
+  return {
+    exposureTexture: texture(placeholderExposure, uv()),
+    hasAutoExposure: uniform(false),
+    fixedExposure: uniform(fixedExposure),
+  };
 }
-`;
 
-// Sample the shared exposure once per triangle vertex. It is constant over
-// the viewport, including the highest-resolution composite pass.
-export const exposureVertex = `
-uniform highp sampler2D exposureTexture;
-uniform bool hasAutoExposure;
-uniform float fixedExposure;
-float sceneExposure() {
-  return hasAutoExposure ? texelFetch(exposureTexture, ivec2(0), 0).r : fixedExposure;
+/** Reads the 1×1 auto-exposure target when active, falling back to fixed exposure. */
+export function tslSceneExposure(uniforms: SceneExposureUniforms): Node<'float'> {
+  return select(
+    uniforms.hasAutoExposure,
+    textureLoad(uniforms.exposureTexture, ivec2(0, 0), 0).r,
+    uniforms.fixedExposure,
+  );
 }
-`;
 
-function target(format: typeof RedFormat | typeof RGBAIntegerFormat, type: typeof FloatType | typeof UnsignedIntType) {
-  return new WebGLRenderTarget(1, 1, {
-    format, type, minFilter: NearestFilter, magFilter: NearestFilter,
-    depthBuffer: false, generateMipmaps: false,
+function createTarget(
+  format: typeof RedFormat | typeof RGBAIntegerFormat,
+  type: typeof FloatType | typeof UnsignedIntType,
+): RenderTarget {
+  return new RenderTarget(1, 1, {
+    format,
+    type,
+    minFilter: NearestFilter,
+    magFilter: NearestFilter,
+    depthBuffer: false,
+    generateMipmaps: false,
   });
 }
 
-function material<U extends Record<string, { value: unknown }>>(fragment: string, uniforms: U) {
-  return Object.assign(new RawShaderMaterial({
-    glslVersion: GLSL3, uniforms, blending: NoBlending, depthTest: false, depthWrite: false,
-    vertexShader: 'precision highp float; in vec3 position; void main() { gl_Position = vec4(position, 1.0); }',
-    fragmentShader: 'precision highp float;\nprecision highp int;\n' + fragment,
-  }), { uniforms });
+function createFullscreenMaterial(fragmentNode: Node): NodeMaterial {
+  const material = new NodeMaterial();
+  material.fragmentNode = fragmentNode;
+  material.blending = NoBlending;
+  material.depthTest = false;
+  material.depthWrite = false;
+  material.toneMapped = false;
+  return material;
+}
+
+function sumTilesNode(tilesNode: TextureNode, base: Node<'ivec2'>, count: Node<'ivec2'>): Node<'uvec3'> {
+  const sum = uint(0).toVar();
+  const metered = vec2(0.0).toVar();
+  Loop({ start: int(0), end: count.y, type: 'int', condition: '<' }, ({ i: y }) => {
+    Loop({ start: int(0), end: count.x, type: 'int', condition: '<' }, ({ i: x }) => {
+      const tile = textureLoad(tilesNode, base.add(ivec2(x, y)), 0).toConst();
+      sum.addAssign(tile.r);
+      metered.addAssign(vec2(uintBitsToFloat(tile.g), uintBitsToFloat(tile.b)));
+    });
+  });
+  return uvec3(sum, floatBitsToUint(metered.x), floatBitsToUint(metered.y));
 }
 
 export class SourceExposure {
-  private readonly tiles = target(RGBAIntegerFormat, UnsignedIntType);
-  private readonly groups = target(RGBAIntegerFormat, UnsignedIntType);
-  private readonly reduce = material(groupTotals, { tiles: { value: this.tiles.texture } });
-  private readonly history = [target(RedFormat, FloatType), target(RedFormat, FloatType)] as const;
-  private readonly meter;
-  private readonly adapt;
-  private readonly geometry = new BufferGeometry().setAttribute('position',
-    new Float32BufferAttribute([-1, -1, 0, 3, -1, 0, -1, 3, 0], 3));
-  private readonly triangle: Mesh<BufferGeometry, RawShaderMaterial>;
-  private readonly scene = new Scene();
-  private readonly camera = new OrthographicCamera();
+  private readonly tiles = createTarget(RGBAIntegerFormat, UnsignedIntType);
+  private readonly groups = createTarget(RGBAIntegerFormat, UnsignedIntType);
+  private readonly history = [
+    createTarget(RedFormat, FloatType),
+    createTarget(RedFormat, FloatType),
+  ] as const;
+
+  private readonly sceneColorNode = texture(placeholderColor, uv());
+  private readonly tilesInputNode = texture(this.tiles.texture, uv());
+  private readonly groupsInputNode = texture(this.groups.texture, uv());
+  private readonly previousNode = texture(placeholderExposure, uv());
+
+  private readonly boundedMeteringUniform: UniformNode<boolean>;
+  private readonly meteringBoundsUniform: UniformNode<Vector4>;
+  private readonly meteringBiasUniform: UniformNode<Vector2>;
+  private readonly boundsUniform: UniformNode<Vector2>;
+  private readonly ratesUniform: UniformNode<Vector2>;
+  private readonly compensationUniform: UniformNode<number>;
+  private readonly secondsUniform = uniform(0);
+  private readonly resetUniform = uniform(true);
+  private readonly pixelCountUniform = uniform(0, 'uint');
+
+  readonly meterMaterial: NodeMaterial;
+  readonly reduceMaterial: NodeMaterial;
+  readonly adaptMaterial: NodeMaterial;
+  private readonly quad: QuadMesh;
+
   private index: 0 | 1 = 0;
   private initialized = false;
   private materialGeneration: number | undefined;
@@ -154,25 +123,130 @@ export class SourceExposure {
     const metering = settings.metering;
     const shadows = metering != null && metering.minShadowLum >= 0 && metering.maxShadowLum > metering.minShadowLum;
     const highlights = metering != null && metering.minHighlightLum >= 0 && metering.maxHighlightLum > metering.minHighlightLum;
-    const boundedMetering = { value: shadows || highlights };
-    this.meter = material(meter, {
-      sceneColor: { value: null as Texture | null }, boundedMetering,
-      meteringBounds: { value: new Vector4(
-        shadows ? metering.maxShadowLum : 0, shadows ? 1 / (metering.maxShadowLum - metering.minShadowLum) : 0,
-        highlights ? metering.minHighlightLum : 0, highlights ? 1 / (metering.maxHighlightLum - metering.minHighlightLum) : 0) },
-      meteringBias: { value: new Vector2(shadows ? metering.exposureBiasShadows : 0,
-        highlights ? metering.exposureBiasHighlights : 0) },
-    });
-    this.adapt = material(adapt, {
-      tiles: { value: this.groups.texture }, previous: { value: null as Texture | null },
-      bounds: { value: new Vector2(settings.min, settings.max) },
-      rates: { value: new Vector2(settings.speedUp, settings.speedDown) },
-      compensation: { value: settings.compensation },
-      seconds: { value: 0 }, reset: { value: true }, pixelCount: { value: 0 }, boundedMetering,
-    });
-    this.triangle = new Mesh(this.geometry, this.meter);
-    this.triangle.frustumCulled = false;
-    this.scene.add(this.triangle);
+    this.boundedMeteringUniform = uniform(shadows || highlights);
+    this.meteringBoundsUniform = uniform(new Vector4(
+      shadows ? metering.maxShadowLum : 0,
+      shadows ? 1 / (metering.maxShadowLum - metering.minShadowLum) : 0,
+      highlights ? metering.minHighlightLum : 0,
+      highlights ? 1 / (metering.maxHighlightLum - metering.minHighlightLum) : 0,
+    ));
+    this.meteringBiasUniform = uniform(new Vector2(
+      shadows ? metering.exposureBiasShadows : 0,
+      highlights ? metering.exposureBiasHighlights : 0,
+    ));
+    this.boundsUniform = uniform(new Vector2(settings.min, settings.max));
+    this.ratesUniform = uniform(new Vector2(settings.speedUp, settings.speedDown));
+    this.compensationUniform = uniform(settings.compensation);
+
+    // histogram_cs_pc_50_cs 0-0 and 0-2. Summing each pixel's truncated bin
+    // yields the same first moment as summing 256 bin counts multiplied by their
+    // indices.
+    const meterNode = Fn((): Node<'uvec4'> => {
+      const base = ivec2(screenCoordinate).mul(tileSize).toConst();
+      const sourceSize = ivec2(textureSize(this.sceneColorNode)).toConst();
+      const remaining = min(sourceSize.sub(base), ivec2(tileSize)).toConst();
+      const sum = uint(0).toVar();
+      const metered = vec2(0.0).toVar();
+      Loop({ start: int(0), end: remaining.y, type: 'int', condition: '<' }, ({ i: y }) => {
+        Loop({ start: int(0), end: remaining.x, type: 'int', condition: '<' }, ({ i: x }) => {
+          const rgb = textureLoad(this.sceneColorNode, base.add(ivec2(x, y)), 0).rgb.toConst();
+          const luminance = dot(rgb, vec3(0.2125, 0.7154, 0.0721)).toConst();
+          const normalized = clamp(
+            log2(max(luminance, float(0.005))).sub(logMin).div(logRange),
+            0.0,
+            1.0,
+          );
+          const bin = uint(normalized.mul(255.0)).toConst();
+          sum.addAssign(bin);
+          If(this.boundedMeteringUniform, () => {
+            const rawTail = clamp(
+              vec2(
+                this.meteringBoundsUniform.x.sub(luminance),
+                luminance.sub(this.meteringBoundsUniform.z),
+              ).mul(this.meteringBoundsUniform.yw),
+              0.0,
+              1.0,
+            ).toConst();
+            const tail = rawTail.mul(rawTail).mul(vec2(3.0).sub(rawTail.mul(2.0))).toConst();
+            const weight = float(1.0).sub(tail.x).mul(float(1.0).sub(tail.y)).toConst();
+            const biased = float(bin).sub(dot(tail, this.meteringBiasUniform).mul(255.0 / logRange));
+            metered.addAssign(vec2(biased.mul(weight), weight));
+          });
+        });
+      });
+      // RGBA32UI keeps the bin sum exact and carries both float statistics losslessly.
+      return uvec4(sum, floatBitsToUint(metered.x), floatBitsToUint(metered.y), uint(1));
+    })();
+
+    const reduceNode = Fn((): Node<'uvec4'> => {
+      const base = ivec2(screenCoordinate).mul(tileSize).toConst();
+      const tileDims = ivec2(textureSize(this.tilesInputNode)).toConst();
+      const count = min(tileDims.sub(base), ivec2(tileSize)).toConst();
+      const totals = sumTilesNode(this.tilesInputNode, base, count);
+      return uvec4(totals, uint(1));
+    })();
+
+    const adaptNode = Fn((): Node<'vec4'> => {
+      const groupDims = ivec2(textureSize(this.groupsInputNode)).toConst();
+      const sum = sumTilesNode(this.groupsInputNode, ivec2(0, 0), groupDims).toConst();
+      const meanBin = float(sum.r).div(max(float(1.0), float(this.pixelCountUniform))).toConst();
+      const luminance = exp2(meanBin.mul(logRange / 255.0).add(logMin)).toVar();
+
+      If(this.boundedMeteringUniform, () => {
+        const metered = vec2(uintBitsToFloat(sum.g), uintBitsToFloat(sum.b)).toConst();
+        If(metered.y.lessThan(1e-4), () => {
+          const held = select(
+            this.resetUniform,
+            clamp(float(1.0), this.boundsUniform.x, this.boundsUniform.y).mul(this.compensationUniform),
+            textureLoad(this.previousNode, ivec2(0, 0), 0).r,
+          );
+          Return(vec4(held, 0.0, 0.0, 1.0));
+        });
+        luminance.mulAssign(exp2(metered.x.div(metered.y).sub(meanBin).mul(logRange / 255.0)));
+      });
+
+      const target = clamp(
+        float(0.18).div(luminance),
+        this.boundsUniform.x,
+        this.boundsUniform.y,
+      ).mul(this.compensationUniform).toVar();
+
+      If(not(this.resetUniform).and(this.ratesUniform.x.greaterThan(0.0)), () => {
+        const current = textureLoad(this.previousNode, ivec2(0, 0), 0).r.toConst();
+        const currentEv = log2(current).toConst();
+        const delta = log2(target).sub(currentEv).toConst();
+        const stepSize = select(delta.greaterThan(0.0), this.ratesUniform.x, this.ratesUniform.y)
+          .mul(this.secondsUniform).toConst();
+        If(abs(delta).greaterThan(stepSize), () => {
+          target.assign(exp2(currentEv.add(sign(delta).mul(stepSize))));
+        });
+      });
+
+      return vec4(target, 0.0, 0.0, 1.0);
+    })();
+
+    this.meterMaterial = createFullscreenMaterial(meterNode);
+    this.reduceMaterial = createFullscreenMaterial(reduceNode);
+    this.adaptMaterial = createFullscreenMaterial(adaptNode);
+    this.quad = new QuadMesh(this.meterMaterial);
+    this.quad.frustumCulled = false;
+  }
+
+  /** Expose uniform references for inspection and testing. */
+  get uniforms() {
+    return {
+      sceneColor: this.sceneColorNode,
+      previous: this.previousNode,
+      boundedMetering: this.boundedMeteringUniform,
+      meteringBounds: this.meteringBoundsUniform,
+      meteringBias: this.meteringBiasUniform,
+      bounds: this.boundsUniform,
+      rates: this.ratesUniform,
+      compensation: this.compensationUniform,
+      seconds: this.secondsUniform,
+      reset: this.resetUniform,
+      pixelCount: this.pixelCountUniform,
+    };
   }
 
   /** Invalidate history before the next draw, even if the replay tick is unchanged. */
@@ -181,7 +255,12 @@ export class SourceExposure {
   }
 
   /** Null time starts a shot. A material revision change also forces a fresh meter. */
-  render(renderer: WebGLRenderer, sceneColor: Texture, seconds: number | null, materialGeneration?: number): Texture {
+  render(
+    renderer: WebGPURenderer,
+    sceneColor: Texture,
+    seconds: number | null,
+    materialGeneration?: number,
+  ): Texture {
     const current = this.history[this.index];
     const reset = !this.initialized || seconds === null || seconds < 0 || materialGeneration !== this.materialGeneration;
     if (!reset && seconds === 0) return current.texture;
@@ -191,26 +270,26 @@ export class SourceExposure {
     renderer.autoClear = false;
     try {
       const { width, height } = sceneColor;
-      this.tiles.setSize(Math.ceil(width / tileSize), Math.ceil(height / tileSize));
-      this.groups.setSize(Math.ceil(this.tiles.width / tileSize), Math.ceil(this.tiles.height / tileSize));
-      this.meter.uniforms.sceneColor.value = sceneColor;
-      this.triangle.material = this.meter;
+      this.tiles.setSize(Math.max(1, Math.ceil(width / tileSize)), Math.max(1, Math.ceil(height / tileSize)));
+      this.groups.setSize(Math.max(1, Math.ceil(this.tiles.width / tileSize)), Math.max(1, Math.ceil(this.tiles.height / tileSize)));
+      this.sceneColorNode.value = sceneColor;
+      this.quad.material = this.meterMaterial;
       renderer.setRenderTarget(this.tiles);
-      renderer.render(this.scene, this.camera);
+      this.quad.render(renderer);
 
-      this.triangle.material = this.reduce;
+      this.quad.material = this.reduceMaterial;
       renderer.setRenderTarget(this.groups);
-      renderer.render(this.scene, this.camera);
+      this.quad.render(renderer);
 
-      const uniforms = this.adapt.uniforms;
-      uniforms.pixelCount.value = width * height;
-      uniforms.previous.value = reset ? null : current.texture;
-      uniforms.reset.value = reset;
-      uniforms.seconds.value = reset ? 0 : seconds ?? 0;
-      this.triangle.material = this.adapt;
+      this.pixelCountUniform.value = width * height;
+      this.previousNode.value = reset ? placeholderExposure : current.texture;
+      this.resetUniform.value = reset;
+      this.secondsUniform.value = reset ? 0 : seconds ?? 0;
+      this.quad.material = this.adaptMaterial;
       renderer.setRenderTarget(destination);
-      renderer.render(this.scene, this.camera);
+      this.quad.render(renderer);
     } finally {
+      this.sceneColorNode.value = placeholderColor;
       renderer.setRenderTarget(previousTarget);
       renderer.autoClear = autoClear;
     }
@@ -223,10 +302,9 @@ export class SourceExposure {
   dispose(): void {
     this.tiles.dispose();
     this.groups.dispose();
-    this.reduce.dispose();
-    for (const target of this.history) target.dispose();
-    this.geometry.dispose();
-    this.meter.dispose();
-    this.adapt.dispose();
+    for (const historyTarget of this.history) historyTarget.dispose();
+    this.meterMaterial.dispose();
+    this.reduceMaterial.dispose();
+    this.adaptMaterial.dispose();
   }
 }

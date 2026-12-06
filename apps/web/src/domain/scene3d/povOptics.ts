@@ -1,7 +1,12 @@
 import {
-  BufferGeometry, Float32BufferAttribute, FramebufferTexture, GLSL3, Mesh, NoBlending, OrthographicCamera,
-  RawShaderMaterial, Scene, Vector2, Vector3, Vector4, type Texture, type WebGLRenderer,
+  AddEquation, CustomBlending, DataTexture, FramebufferTexture, LinearFilter, NoBlending, OneFactor,
+  OneMinusSrcAlphaFactor, RGBAFormat, UnsignedByteType, Vector2, Vector3, Vector4, type Texture,
 } from 'three';
+import {
+  Fn, If, abs, clamp as tslClamp, exp, float, fwidth, length, max, min, mix, pow, smoothstep as tslSmoothstep,
+  texture, uniform, uv, vec2, vec3, vec4,
+} from 'three/tsl';
+import { NodeMaterial, QuadMesh, type Node, type WebGPURenderer } from 'three/webgpu';
 
 import type { NativeUtilitySpriteBundle } from '../../data/utilitySprites';
 import type { PlayerMaterialOpacity } from '../../data/playerAssetBinary';
@@ -9,6 +14,7 @@ import type { ReplayFrameRecord, ReplayPlayerRecord } from '../../shared/desktop
 import { frameIndexAtTick } from '../map/replayModel';
 import { createTexture } from './mapSceneTextures';
 import { verticalFov } from './sceneMath';
+import { tslLinearToSrgb } from './tslCommon';
 
 export const POV_UNZOOMED_FOV = 90;
 
@@ -87,8 +93,8 @@ export function povZoomFov(item: number, level: number, transition?: PovZoomTran
 /** Three.js vertical degrees from Source's horizontal 4:3 angle. */
 export { verticalFov as povVerticalFov };
 
-function clamp(value: number, min: number, max: number): number {
-  return Math.max(min, Math.min(max, value));
+function clamp(value: number, minVal: number, maxVal: number): number {
+  return Math.max(minVal, Math.min(maxVal, value));
 }
 
 function smoothstep(t: number): number {
@@ -232,161 +238,206 @@ export function povFlashAlphas(state: Pick<PovScreenOverlay, 'flashRemaining' | 
   return [observer * remaining ** 3, observer * smoothstep(clamp(flashRemaining / duration, 0, 1))];
 }
 
-// csgo_flashbang_overlay_pc_50_ps 0-0. Keep the native light contribution
-// in linear space and apply it to the already presented WebGL scene.
-const flashFragmentShader = `
-precision highp float;
-uniform sampler2D sceneFrame;
-uniform sampler2D flashFrame;
-uniform float flashAlpha;
-uniform float screenshotAlpha;
-in vec2 uv;
-out vec4 color;
-vec3 srgbEotf(vec3 c) {
-  return mix(pow(c * 0.9478673338890076 + 0.0521327033638954, vec3(2.4)),
-    c * 0.077399380505085, lessThanEqual(c, vec3(0.04045)));
-}
-vec4 flashContribution(vec3 screenshot) {
-  return vec4(4.0 * pow(clamp(screenshot, 0.0, 1.0), vec3(2.2)) * srgbEotf(vec3(screenshotAlpha))
-    + srgbEotf(vec3(flashAlpha)), 0.0);
-}
-void main() {
-  vec3 scene = textureLod(sceneFrame, uv, 0.0).rgb;
-  vec3 screenshot = screenshotAlpha > 0.0 ? textureLod(flashFrame, uv, 0.0).rgb : vec3(0.0);
-  vec3 linear = srgbEotf(scene) + flashContribution(screenshot).rgb;
-  color = vec4(mix(1.055 * pow(linear, vec3(1.0 / 2.4)) - 0.055, 12.92 * linear,
-    lessThanEqual(linear, vec3(0.0031308))), 1.0);
-}
-`;
-
-const overlayFragmentInterface = `
-in vec2 uv;
-out vec4 color;`;
-
-const fragmentShader = `
-precision highp float;
-uniform vec2 apertureScale;
-uniform float scope;
-uniform float lineBlur;
-uniform float lineBlurWidth;${overlayFragmentInterface}
-uniform sampler2D scopeCircle;
-uniform sampler2D scopeLens;
-uniform sampler2D scopeLineBlur;
-void main() {
-  vec2 center = vec2(uv.x, 1.0 - uv.y) - 0.5;
-  color = vec4(0.0);
-  if (scope > 0.0) {
-    vec2 p = center * apertureScale;
-    vec2 lensUv = clamp(p + 0.5, 0.0, 1.0);
-    float mask = texture(scopeCircle, lensUv).a;
-    vec4 lens = texture(scopeLens, lensUv);
-    // Retain the authored glass rim while leaving the central scene at its tonemapped luminance.
-    float glass = lens.a * smoothstep(0.65, 0.97, 2.0 * length(p));
-    // Coverage of a one-pixel line. At an even viewport center it straddles two pixels.
-    vec2 pixelDistance = abs(p) / fwidth(p);
-    float sharp = 0.65 * clamp(1.0 - min(pixelDistance.x, pixelDistance.y), 0.0, 1.0);
-    float stroke = sharp;
-    if (lineBlur > 0.0) {
-      // The authored line runs vertically. Rotate the same image for the horizontal line.
-      float vertical = texture(scopeLineBlur, vec2(p.x / lineBlurWidth + 0.5, lensUv.y)).a;
-      float horizontal = texture(scopeLineBlur, vec2(p.y / lineBlurWidth + 0.5, lensUv.x)).a;
-      stroke = mix(sharp, 0.70 * max(vertical, horizontal), lineBlur);
-    }
-    float clear = (1.0 - mask) * (1.0 - stroke);
-    color += scope * vec4(lens.rgb * glass * clear, 1.0 - clear * (1.0 - glass));
-  }
-}
-`;
-
-const rifleFragmentShader = `
-precision highp float;
-uniform vec2 apertureScale;
-uniform float sightOpacity;
-uniform float sightBlur;
-uniform vec3 dotColor;${overlayFragmentInterface}
-void main() {
-  vec2 center = vec2(uv.x, 1.0 - uv.y) - 0.5;
-  color = vec4(0.0);
-  vec2 p = center * apertureScale;
-  float radius = length(p);
-  float rim = smoothstep(0.46, 0.50, radius) * (1.0 - smoothstep(0.53, 0.64, radius));
-  float housing = 0.30 * rim + 0.10 * smoothstep(0.52, 0.84, radius);
-
-  // Keep the reticle circular in framebuffer pixels, including portrait apertures.
-  float pixels = length(p / fwidth(p));
-  float coreRadius = max(0.95, 0.0038 / fwidth(p.x));
-  float core = 1.0 - smoothstep(coreRadius - 0.5, coreRadius + 0.5, pixels);
-  float sigma = coreRadius * mix(0.65, 2.4, sightBlur);
-  float blurred = exp(-0.5 * pow(pixels / sigma, 2.0));
-  float halo = exp(-0.5 * pow(pixels / (2.0 * sigma + coreRadius), 2.0));
-  float dotAlpha = mix(0.88 * core, 0.29 * blurred, sightBlur) + 0.15 * halo;
-  vec3 tint = mix(dotColor, vec3(1.0), 0.27 * core * (1.0 - sightBlur));
-  dotAlpha = min(dotAlpha, 1.0);
-  color += sightOpacity * vec4(tint * dotAlpha, dotAlpha + housing * (1.0 - dotAlpha));
-}
-`;
-
 const rifleDotColor = [0.32, 1, 0.09] as const;
-const overlayVertexShader = `precision highp float; in vec3 position; out vec2 uv;
-  void main() { uv = 0.5 * (position.xy + 1.0); gl_Position = vec4(position, 1.0); }`;
-const overlayMaterial = { glslVersion: GLSL3, vertexShader: overlayVertexShader,
-  transparent: true, premultipliedAlpha: true, depthTest: false, depthWrite: false, toneMapped: false } as const;
+
+const placeholderRgba = new DataTexture(new Uint8Array([0, 0, 0, 0]), 1, 1, RGBAFormat, UnsignedByteType);
+placeholderRgba.minFilter = LinearFilter;
+placeholderRgba.magFilter = LinearFilter;
+placeholderRgba.generateMipmaps = false;
+placeholderRgba.needsUpdate = true;
+
+const tslSrgbEotf = Fn(([c]: [Node<'vec3'>]): Node<'vec3'> => {
+  const clamped = max(c, vec3(0.0));
+  const high = pow(clamped.mul(0.9478673338890076).add(0.0521327033638954), vec3(2.4));
+  const low = clamped.mul(0.077399380505085);
+  return mix(high, low, clamped.lessThanEqual(0.04045).toVec3());
+});
+
+function createPremultipliedOverlayMaterial(fragmentNode: Node<'vec4'>): NodeMaterial {
+  const material = new NodeMaterial();
+  material.fragmentNode = fragmentNode;
+  material.transparent = true;
+  // Fragment nodes output already-premultiplied RGB with independent alpha coverage.
+  // Use explicit premultiplied hardware blend factors so NodeMaterial does not double-multiply.
+  material.blending = CustomBlending;
+  material.blendSrc = OneFactor;
+  material.blendDst = OneMinusSrcAlphaFactor;
+  material.blendEquation = AddEquation;
+  material.premultipliedAlpha = false;
+  material.depthTest = false;
+  material.depthWrite = false;
+  material.toneMapped = false;
+  return material;
+}
 
 /** Blend over the tonemapped destination. The caller owns its render target and aperture/scissor. */
 export class PovScreenOverlayPass {
-  private readonly uniforms = {
-    apertureScale: { value: new Vector2() }, scope: { value: 0 },
-    lineBlur: { value: 0 }, lineBlurWidth: { value: 0 },
-    scopeCircle: { value: null as Texture | null },
-    scopeLens: { value: null as Texture | null },
-    scopeLineBlur: { value: null as Texture | null },
+  private readonly scopeApertureScale = uniform(new Vector2(1, 1));
+  private readonly scopeOpacityUniform = uniform(0);
+  private readonly lineBlurUniform = uniform(0);
+  private readonly lineBlurWidthUniform = uniform(0.01);
+  private readonly scopeCircleNode = texture(placeholderRgba, uv());
+  private readonly scopeLensNode = texture(placeholderRgba, uv());
+  private readonly scopeLineBlurNode = texture(placeholderRgba, uv());
+  private readonly ownedScopeTextures: Record<'scopeCircle' | 'scopeLens' | 'scopeLineBlur', Texture | null> = {
+    scopeCircle: null,
+    scopeLens: null,
+    scopeLineBlur: null,
   };
+
+  private readonly rifleApertureScale = uniform(new Vector2(1, 1));
+  private readonly sightOpacityUniform = uniform(0);
+  private readonly sightBlurUniform = uniform(0);
+  private readonly dotColorUniform = uniform(new Vector3(...rifleDotColor));
+
+  private readonly sceneFrameNode = texture(placeholderRgba, uv());
+  private readonly flashFrameNode = texture(placeholderRgba, uv());
+  private readonly flashAlphaUniform = uniform(0);
+  private readonly screenshotAlphaUniform = uniform(0);
+  private sceneFrameTexture: FramebufferTexture | null = null;
+  private flashCapture: { frame: FramebufferTexture; onset: number; viewId: string | undefined } | null = null;
+
   private sprites: NativeUtilitySpriteBundle | null = null;
-  private readonly geometry = new BufferGeometry().setAttribute('position',
-    new Float32BufferAttribute([-1, -1, 0, 3, -1, 0, -1, 3, 0], 3));
-  private readonly material = new RawShaderMaterial({
-    ...overlayMaterial, uniforms: this.uniforms, fragmentShader,
-  });
-  private readonly rifleUniforms = {
-    apertureScale: { value: new Vector2() }, sightOpacity: { value: 0 }, sightBlur: { value: 0 },
-    dotColor: { value: new Vector3() },
-  };
-  private readonly rifleMaterial = new RawShaderMaterial({
-    ...overlayMaterial, uniforms: this.rifleUniforms, fragmentShader: rifleFragmentShader,
-  });
-  private readonly flashUniforms = {
-    sceneFrame: { value: null as FramebufferTexture | null },
-    flashFrame: { value: null as FramebufferTexture | null },
-    flashAlpha: { value: 0 }, screenshotAlpha: { value: 0 },
-  };
-  private readonly flashMaterial = new RawShaderMaterial({
-    ...overlayMaterial, transparent: false, premultipliedAlpha: false, blending: NoBlending,
-    uniforms: this.flashUniforms, fragmentShader: flashFragmentShader,
-  });
   private readonly viewport = new Vector4();
   private readonly copyOrigin = new Vector2();
-  private flashCapture: { frame: FramebufferTexture; onset: number; viewId: string | undefined } | null = null;
-  private readonly triangle = new Mesh(this.geometry, this.material);
-  private readonly camera = new OrthographicCamera();
-  private readonly scene = new Scene();
+
+  readonly sniperMaterial: NodeMaterial;
+  readonly rifleMaterial: NodeMaterial;
+  readonly flashMaterial: NodeMaterial;
+  private readonly quad: QuadMesh;
 
   constructor() {
-    this.triangle.frustumCulled = false;
-    this.scene.add(this.triangle);
+    // Sniper scope overlay (QuadMesh uv() is top-left (0, 0) to bottom-right (1, 1)).
+    const sniperNode = Fn((): Node<'vec4'> => {
+      const center = uv().sub(0.5).toConst();
+      const color = vec4(0.0).toVar();
+      If(this.scopeOpacityUniform.greaterThan(0.0), () => {
+        const p = center.mul(this.scopeApertureScale).toConst();
+        const lensUv = tslClamp(p.add(0.5), 0.0, 1.0).toConst();
+        const mask = texture(this.scopeCircleNode, lensUv).a.toConst();
+        const lens = texture(this.scopeLensNode, lensUv).toConst();
+        // Retain the authored glass rim while leaving the central scene at its tonemapped luminance.
+        const glass = lens.a.mul(tslSmoothstep(0.65, 0.97, length(p).mul(2.0))).toConst();
+        // Coverage of a one-pixel line. At an even viewport center it straddles two pixels.
+        const pixelDistance = abs(p).div(max(fwidth(p), vec2(1e-6))).toConst();
+        const sharp = tslClamp(float(1.0).sub(min(pixelDistance.x, pixelDistance.y)), 0.0, 1.0).mul(0.65).toConst();
+        const stroke = sharp.toVar();
+        If(this.lineBlurUniform.greaterThan(0.0), () => {
+          // The authored line runs vertically. Rotate the same image for the horizontal line.
+          const vertical = texture(
+            this.scopeLineBlurNode,
+            vec2(p.x.div(this.lineBlurWidthUniform).add(0.5), lensUv.y),
+          ).a;
+          const horizontal = texture(
+            this.scopeLineBlurNode,
+            vec2(p.y.div(this.lineBlurWidthUniform).add(0.5), lensUv.x),
+          ).a;
+          stroke.assign(mix(sharp, max(vertical, horizontal).mul(0.70), this.lineBlurUniform));
+        });
+        const clear = float(1.0).sub(mask).mul(float(1.0).sub(stroke)).toConst();
+        const premultRgb = lens.rgb.mul(glass).mul(clear);
+        const alpha = float(1.0).sub(clear.mul(float(1.0).sub(glass)));
+        color.addAssign(vec4(premultRgb, alpha).mul(this.scopeOpacityUniform));
+      });
+      return color;
+    })();
+
+    // AUG / SG 553 rifle sight dot and scope housing overlay.
+    const rifleNode = Fn((): Node<'vec4'> => {
+      const center = uv().sub(0.5).toConst();
+      const p = center.mul(this.rifleApertureScale).toConst();
+      const radius = length(p).toConst();
+      const rim = tslSmoothstep(0.46, 0.50, radius).mul(float(1.0).sub(tslSmoothstep(0.53, 0.64, radius)));
+      const housing = rim.mul(0.30).add(tslSmoothstep(0.52, 0.84, radius).mul(0.10)).toConst();
+
+      // Keep the reticle circular in framebuffer pixels, including portrait apertures.
+      const fw = max(fwidth(p), vec2(1e-6)).toConst();
+      const pixels = length(p.div(fw)).toConst();
+      const coreRadius = max(float(0.95), float(0.0038).div(fw.x)).toConst();
+      const core = float(1.0).sub(tslSmoothstep(coreRadius.sub(0.5), coreRadius.add(0.5), pixels)).toConst();
+      const sigma = coreRadius.mul(mix(0.65, 2.4, this.sightBlurUniform)).toConst();
+      const blurred = exp(pow(pixels.div(sigma), float(2.0)).mul(-0.5)).toConst();
+      const halo = exp(pow(pixels.div(sigma.mul(2.0).add(coreRadius)), float(2.0)).mul(-0.5)).toConst();
+      const dotAlpha = min(
+        mix(core.mul(0.88), blurred.mul(0.29), this.sightBlurUniform).add(halo.mul(0.15)),
+        float(1.0),
+      ).toConst();
+      const tint = mix(this.dotColorUniform, vec3(1.0), core.mul(0.27).mul(float(1.0).sub(this.sightBlurUniform)));
+      const alpha = dotAlpha.add(housing.mul(float(1.0).sub(dotAlpha)));
+      return vec4(tint.mul(dotAlpha), alpha).mul(this.sightOpacityUniform);
+    })();
+
+    // csgo_flashbang_overlay_pc_50_ps 0-0. Keep the native light contribution
+    // in linear space and apply it to the already presented scene.
+    const flashNode = Fn((): Node<'vec4'> => {
+      const coord = uv();
+      const scene = texture(this.sceneFrameNode, coord).level(0).rgb.toConst();
+      const screenshot = vec3(0.0).toVar();
+      If(this.screenshotAlphaUniform.greaterThan(0.0), () => {
+        screenshot.assign(texture(this.flashFrameNode, coord).level(0).rgb);
+      });
+      const flashContribution = pow(tslClamp(screenshot, 0.0, 1.0), vec3(2.2))
+        .mul(4.0)
+        .mul(tslSrgbEotf(vec3(this.screenshotAlphaUniform)))
+        .add(tslSrgbEotf(vec3(this.flashAlphaUniform)));
+      const linear = tslSrgbEotf(scene).add(flashContribution);
+      return vec4(tslLinearToSrgb(linear), 1.0);
+    })();
+
+    this.sniperMaterial = createPremultipliedOverlayMaterial(sniperNode);
+    this.rifleMaterial = createPremultipliedOverlayMaterial(rifleNode);
+    this.flashMaterial = new NodeMaterial();
+    this.flashMaterial.fragmentNode = flashNode;
+    this.flashMaterial.transparent = false;
+    this.flashMaterial.premultipliedAlpha = false;
+    this.flashMaterial.blending = NoBlending;
+    this.flashMaterial.depthTest = false;
+    this.flashMaterial.depthWrite = false;
+    this.flashMaterial.toneMapped = false;
+
+    this.quad = new QuadMesh(this.sniperMaterial);
+    this.quad.frustumCulled = false;
+  }
+
+  /** Expose uniform references for inspection and testing. */
+  get uniforms() {
+    return {
+      apertureScale: this.scopeApertureScale,
+      scope: this.scopeOpacityUniform,
+      lineBlur: this.lineBlurUniform,
+      lineBlurWidth: this.lineBlurWidthUniform,
+      scopeCircle: this.scopeCircleNode,
+      scopeLens: this.scopeLensNode,
+      scopeLineBlur: this.scopeLineBlurNode,
+      rifleApertureScale: this.rifleApertureScale,
+      sightOpacity: this.sightOpacityUniform,
+      sightBlur: this.sightBlurUniform,
+      dotColor: this.dotColorUniform,
+      sceneFrame: this.sceneFrameNode,
+      flashFrame: this.flashFrameNode,
+      flashAlpha: this.flashAlphaUniform,
+      screenshotAlpha: this.screenshotAlphaUniform,
+    };
   }
 
   setNativeSprites(sprites: NativeUtilitySpriteBundle | null): void {
     if (this.sprites === sprites) return;
     this.sprites = sprites;
+    const nodeByKey = {
+      scopeCircle: this.scopeCircleNode,
+      scopeLens: this.scopeLensNode,
+      scopeLineBlur: this.scopeLineBlurNode,
+    } as const;
     for (const key of ['scopeCircle', 'scopeLens', 'scopeLineBlur'] as const) {
-      const uniform = this.uniforms[key];
-      uniform.value?.dispose();
+      this.ownedScopeTextures[key]?.dispose();
       // This pass composites over the already tonemapped output.
-      uniform.value = sprites === null ? null : createTexture(sprites.native.textures[key], false, 'clamp');
+      const next = sprites === null ? null : createTexture(sprites.native.textures[key], false, 'clamp');
+      this.ownedScopeTextures[key] = next;
+      nodeByKey[key].value = next ?? placeholderRgba;
     }
   }
 
-  render(renderer: WebGLRenderer, width: number, height: number, state: PovScreenOverlay): void {
+  render(renderer: WebGPURenderer, width: number, height: number, state: PovScreenOverlay): void {
     const scope = this.sprites === null ? 0 : scopeOpacity(state);
     const transition = state.scopeTransition;
     const item = transition?.item ?? state.rifleScope?.item;
@@ -394,42 +445,44 @@ export class PovScreenOverlayPass {
       ? transition === undefined ? Number(state.rifleScope!.zoomLevel > 0) : zoomOpacity(transition)
       : 0;
     const [flashAlpha, screenshotAlpha] = povFlashAlphas(state);
-    if (width <= 0 || height <= 0 ||
-      (scope === 0 && sight === 0 && flashAlpha === 0 && state.flashCaptureOnsetTick === undefined)) return;
+    if (width <= 0 || height <= 0
+      || (scope === 0 && sight === 0 && flashAlpha === 0 && state.flashCaptureOnsetTick === undefined)) return;
+
     const shortSide = Math.min(width, height);
     const movementBlur = smoothstep(clamp((state.movement - 0.25) / 0.6, 0, 1));
     const blur = Math.max(clamp(state.scopeInaccuracy, 0, 1), movementBlur);
     if (sight > 0) {
       const lensSize = (item === 8 ? 0.55 : 0.51) * shortSide;
-      this.rifleUniforms.apertureScale.value.set(width / lensSize, height / lensSize);
-      this.rifleUniforms.sightOpacity.value = sight;
-      this.rifleUniforms.sightBlur.value = blur;
-      this.rifleUniforms.dotColor.value.fromArray(state.rifleScope?.dotColor ?? rifleDotColor);
-      this.triangle.material = this.rifleMaterial;
+      this.rifleApertureScale.value.set(width / lensSize, height / lensSize);
+      this.sightOpacityUniform.value = sight;
+      this.sightBlurUniform.value = blur;
+      this.dotColorUniform.value.fromArray(state.rifleScope?.dotColor ?? rifleDotColor);
+      this.quad.material = this.rifleMaterial;
     } else {
       // At 1728 × 972, the authored circle's alpha falloff leaves 764 visible pixels.
       const lensSize = (790 / 972) * shortSide;
-      this.uniforms.apertureScale.value.set(width / lensSize, height / lensSize);
-      this.uniforms.scope.value = scope;
-      this.uniforms.lineBlur.value = blur;
-      this.uniforms.lineBlurWidth.value = (7 + 21 * blur) / 790;
-      this.triangle.material = this.material;
+      this.scopeApertureScale.value.set(width / lensSize, height / lensSize);
+      this.scopeOpacityUniform.value = scope;
+      this.lineBlurUniform.value = blur;
+      this.lineBlurWidthUniform.value = (7 + 21 * blur) / 790;
+      this.quad.material = this.sniperMaterial;
     }
 
     const autoClear = renderer.autoClear;
     renderer.autoClear = false;
     try {
-      if (scope > 0 || sight > 0) renderer.render(this.scene, this.camera);
+      if (scope > 0 || sight > 0) this.quad.render(renderer);
       if (flashAlpha > 0) {
-        const scene = this.copyFrame(renderer, width, height, this.flashUniforms.sceneFrame.value);
-        this.flashUniforms.sceneFrame.value = scene;
+        const scene = this.copyFrame(renderer, width, height, this.sceneFrameTexture);
+        this.sceneFrameTexture = scene;
+        this.sceneFrameNode.value = scene;
         const capture = this.flashCapture;
         const matches = capture !== null && capture.onset === state.flashOnsetTick && capture.viewId === state.flashViewId;
-        this.flashUniforms.flashFrame.value = matches ? capture.frame : null;
-        this.flashUniforms.flashAlpha.value = flashAlpha;
-        this.flashUniforms.screenshotAlpha.value = matches ? screenshotAlpha : 0;
-        this.triangle.material = this.flashMaterial;
-        renderer.render(this.scene, this.camera);
+        this.flashFrameNode.value = matches ? capture.frame : placeholderRgba;
+        this.flashAlphaUniform.value = flashAlpha;
+        this.screenshotAlphaUniform.value = matches ? screenshotAlpha : 0;
+        this.quad.material = this.flashMaterial;
+        this.quad.render(renderer);
       }
       if (state.flashCaptureOnsetTick !== undefined) {
         const frame = this.copyFrame(renderer, width, height, this.flashCapture?.frame ?? null);
@@ -440,23 +493,38 @@ export class PovScreenOverlayPass {
     }
   }
 
-  private copyFrame(renderer: WebGLRenderer, width: number, height: number, target: FramebufferTexture | null): FramebufferTexture {
+  private copyFrame(
+    renderer: WebGPURenderer,
+    width: number,
+    height: number,
+    target: FramebufferTexture | null,
+  ): FramebufferTexture {
     if (target === null || target.image.width !== width || target.image.height !== height) {
       target?.dispose();
       target = new FramebufferTexture(width, height);
     }
-    const { x, y } = renderer.getCurrentViewport(this.viewport);
-    renderer.copyFramebufferToTexture(target, this.copyOrigin.set(x, y));
+    const activeTarget = renderer.getRenderTarget?.() ?? null;
+    if (activeTarget !== null) {
+      this.copyOrigin.set(activeTarget.viewport.x, activeTarget.viewport.y);
+    } else {
+      const vp = renderer.getViewport(this.viewport);
+      const dpr = renderer.getPixelRatio?.() ?? 1;
+      this.copyOrigin.set(Math.floor(vp.x * dpr), Math.floor(vp.y * dpr));
+    }
+    renderer.copyFramebufferToTexture(target, this.copyOrigin);
     return target;
   }
 
   dispose(): void {
-    this.flashUniforms.sceneFrame.value?.dispose();
+    this.sceneFrameTexture?.dispose();
+    this.sceneFrameTexture = null;
+    this.sceneFrameNode.value = placeholderRgba;
     this.flashCapture?.frame.dispose();
+    this.flashCapture = null;
+    this.flashFrameNode.value = placeholderRgba;
     this.flashMaterial.dispose();
     this.setNativeSprites(null);
-    this.geometry.dispose();
-    this.material.dispose();
+    this.sniperMaterial.dispose();
     this.rifleMaterial.dispose();
   }
 }

@@ -1,11 +1,49 @@
 import { expect, it, vi } from 'vitest';
-import type { DataTexture, Mesh, RawShaderMaterial, Scene, WebGLRenderer } from 'three';
+import { PerspectiveCamera, type DataTexture, type Vector4 } from 'three';
+import { QuadMesh, WGSLNodeBuilder, WebGPURenderer, type NodeMaterial } from 'three/webgpu';
 
 import { nativeSpriteFixture } from '../../data/utilitySprites.fixture';
 import {
   POV_WEAPON_ZOOM, PovScreenOverlayPass, povFlashAlpha, povFlashAlphas, povIronsightOpacity, povVerticalFov, povZoomFov,
   solvePovCameraAngles, solvePovEyeHeight, solveViewmodelBobAndSway,
 } from './povOptics';
+
+function compileMaterialToWgsl(material: NodeMaterial): string {
+  const quad = new QuadMesh(material);
+  const canvas = { width: 1, height: 1, style: {} } as unknown as HTMLCanvasElement;
+  const renderer = new WebGPURenderer({ canvas });
+  (renderer.backend as unknown as { renderer: WebGPURenderer }).renderer = renderer;
+  renderer.hasFeature = () => false;
+  const builder = new WGSLNodeBuilder(quad, renderer) as unknown as {
+    camera: PerspectiveCamera;
+    build(): void;
+    fragmentShader: string;
+  };
+  builder.camera = new PerspectiveCamera();
+  builder.build();
+  return builder.fragmentShader;
+}
+
+it('compiles sniper scope, rifle red dot, and flashbang TSL materials cleanly to WGSL', () => {
+  const pass = new PovScreenOverlayPass();
+  try {
+    const sniperWgsl = compileMaterialToWgsl(pass.sniperMaterial);
+    expect(sniperWgsl).toContain('fwidth');
+    expect(sniperWgsl).toContain('0.65');
+    expect(sniperWgsl).toContain('0.97');
+
+    const rifleWgsl = compileMaterialToWgsl(pass.rifleMaterial);
+    expect(rifleWgsl).toContain('fwidth');
+    expect(rifleWgsl).toContain('0.0038');
+    expect(rifleWgsl).toContain('0.15');
+
+    const flashWgsl = compileMaterialToWgsl(pass.flashMaterial);
+    expect(flashWgsl).toContain('0.04045');
+    expect(flashWgsl).toContain('0.0031308');
+  } finally {
+    pass.dispose();
+  }
+});
 
 it('evaluates the compiled AUG/shared lens and SG 553 glass opacity expressions', () => {
   const shared = { mode: 'ironsightPower', exponent: 0.5 } as const;
@@ -87,93 +125,115 @@ it('interpolates camera zoom from the previous level using the destination VData
 });
 
 it('draws only active overlays with the aperture aspect and leaves renderer state intact', () => {
-  let triangle: Mesh | undefined;
-  const render = vi.fn((scene: Scene) => { triangle = scene.children[0] as Mesh; });
+  let renderedMaterial: NodeMaterial | undefined;
+  const render = vi.fn((quad: QuadMesh) => { renderedMaterial = quad.material as NodeMaterial; });
   const copyFramebufferToTexture = vi.fn();
-  const renderer = { autoClear: true, render, copyFramebufferToTexture,
-    getCurrentViewport: () => ({ x: 42, y: 6 }) } as unknown as WebGLRenderer;
+  const renderer = {
+    autoClear: true,
+    render,
+    copyFramebufferToTexture,
+    getRenderTarget: () => null,
+    getPixelRatio: () => 1,
+    getViewport: (out: Vector4) => out.set(42, 6, 1600, 900),
+  } as unknown as WebGPURenderer;
+
   const pass = new PovScreenOverlayPass();
-  const state = { hideViewModelWhenZoomed: false, scopeAlpha: 1, flashRemaining: 0, flashMaxAlpha: 255, scopeInaccuracy: 0.5, movement: 0 };
+  const state = {
+    hideViewModelWhenZoomed: false, scopeAlpha: 1, flashRemaining: 0, flashMaxAlpha: 255,
+    scopeInaccuracy: 0.5, movement: 0,
+  };
   pass.render(renderer, 1600, 900, state);
   expect(render).not.toHaveBeenCalled();
   pass.render(renderer, 900, 1600, { ...state, hideViewModelWhenZoomed: true });
   expect(render).not.toHaveBeenCalled();
+
   const sprites = nativeSpriteFixture();
   pass.setNativeSprites(sprites);
   pass.render(renderer, 900, 1600, { ...state, hideViewModelWhenZoomed: true });
-  const material = triangle!.material as RawShaderMaterial;
+  const material = renderedMaterial!;
+  expect(material).toBe(pass.sniperMaterial);
   const lensSize = 900 * (790 / 972);
-  expect(material.uniforms['apertureScale']!.value.toArray()).toEqual([900 / lensSize, 1600 / lensSize]);
-  expect(material.uniforms['scope']!.value).toBe(1);
-  expect(material.uniforms['lineBlur']!.value).toBe(0.5);
+  expect(pass.uniforms.apertureScale.value.toArray()).toEqual([900 / lensSize, 1600 / lensSize]);
+  expect(pass.uniforms.scope.value).toBe(1);
+  expect(pass.uniforms.lineBlur.value).toBe(0.5);
+
   pass.render(renderer, 900, 1600, { ...state, hideViewModelWhenZoomed: true, scopeInaccuracy: 0, movement: 0 });
-  expect(material.uniforms['lineBlur']!.value).toBe(0);
+  expect(pass.uniforms.lineBlur.value).toBe(0);
   pass.render(renderer, 900, 1600, { ...state, hideViewModelWhenZoomed: true, scopeInaccuracy: 0, movement: 0.55 });
-  expect(material.uniforms['lineBlur']!.value).toBeCloseTo(0.5);
+  expect(pass.uniforms.lineBlur.value).toBeCloseTo(0.5);
   pass.render(renderer, 900, 1600, { ...state, scopeTransition: { item: 9, fromLevel: 1, toLevel: 0, elapsedSeconds: 0.025 } });
-  expect(material.uniforms['scope']!.value).toBe(0.5);
+  expect(pass.uniforms.scope.value).toBe(0.5);
+
   for (const key of ['scopeCircle', 'scopeLens', 'scopeLineBlur'] as const) {
-    const texture = material.uniforms[key]!.value as DataTexture;
-    expect(texture.image.data).toBe(sprites.native.textures[key].mips[0]!.data);
+    const tex = pass.uniforms[key].value as unknown as DataTexture;
+    expect(tex.image.data).toBe(sprites.native.textures[key].mips[0]!.data);
   }
   expect(material.depthTest).toBe(false);
   expect(material.toneMapped).toBe(false);
+
   const flashed = { ...state, flashOnsetTick: 101, flashRemaining: 4, flashDuration: 5, flashViewId: 'player1' };
   pass.render(renderer, 1600, 900, { ...state, flashCaptureOnsetTick: 101, flashViewId: 'player1' });
   const [screenshot, origin] = copyFramebufferToTexture.mock.calls[0]!;
   expect(origin.toArray()).toEqual([42, 6]);
   pass.render(renderer, 1600, 900, flashed);
-  const flash = triangle!.material as RawShaderMaterial;
+  const flash = renderedMaterial!;
+  expect(flash).toBe(pass.flashMaterial);
   expect(flash).not.toBe(material);
-  expect(flash.uniforms.flashAlpha!.value).toBeCloseTo(0.072);
-  expect(flash.uniforms.screenshotAlpha!.value).toBeCloseTo(povFlashAlphas(flashed)[1]);
-  expect(flash.uniforms.flashFrame!.value).toBe(screenshot);
-  expect(flash.uniforms.sceneFrame!.value).not.toBe(screenshot);
+  expect(pass.uniforms.flashAlpha.value).toBeCloseTo(0.072);
+  expect(pass.uniforms.screenshotAlpha.value).toBeCloseTo(povFlashAlphas(flashed)[1]);
+  expect(pass.uniforms.flashFrame.value).toBe(screenshot);
+  expect(pass.uniforms.sceneFrame.value).not.toBe(screenshot);
+
   pass.render(renderer, 1600, 900, { ...flashed, flashRemaining: 0.62, flashViewId: 'player2' });
-  expect(flash.uniforms.flashAlpha!.value).toBeLessThan(0.003);
-  expect(flash.uniforms.screenshotAlpha!.value).toBe(0);
+  expect(pass.uniforms.flashAlpha.value).toBeLessThan(0.003);
+  expect(pass.uniforms.screenshotAlpha.value).toBe(0);
   pass.render(renderer, 1600, 900, { ...state, flashRemaining: 1, flashMode: 'in-eye' });
-  expect(flash.uniforms.flashAlpha!.value).toBeCloseTo(1);
+  expect(pass.uniforms.flashAlpha.value).toBeCloseTo(1);
+
   render.mockClear();
   pass.render(renderer, 1600, 900, { ...state, flashRemaining: 1, observerFlashOpacity: 0 });
   pass.render(renderer, 1600, 900, { ...state, flashRemaining: -1, flashMode: 'in-eye' });
   expect(render).not.toHaveBeenCalled();
-  expect(material.uniforms['apertureScale']!.value.toArray()).toEqual([1600 / lensSize, 900 / lensSize]);
+  expect(pass.uniforms.apertureScale.value.toArray()).toEqual([1600 / lensSize, 900 / lensSize]);
   expect(renderer.autoClear).toBe(true);
+
   render.mockImplementationOnce(() => { throw new Error('GPU stopped'); });
   expect(() => pass.render(renderer, 1600, 900, { ...state, flashRemaining: 1 })).toThrow('GPU stopped');
   expect(renderer.autoClear).toBe(true);
+
   const released = vi.fn();
-  material.addEventListener('dispose', released);
-  triangle!.geometry.addEventListener('dispose', released);
+  pass.sniperMaterial.addEventListener('dispose', released);
+  pass.rifleMaterial.addEventListener('dispose', released);
+  pass.flashMaterial.addEventListener('dispose', released);
   pass.dispose();
-  expect(released).toHaveBeenCalledTimes(2);
+  expect(released).toHaveBeenCalledTimes(3);
 });
 
 it.each([8, 39])('renders item %i as a rifle sight with a fading reticle and motion blur', (item) => {
-  let material: RawShaderMaterial | undefined;
-  const render = vi.fn((scene: Scene) => { material = (scene.children[0] as Mesh<never, RawShaderMaterial>).material; });
-  const renderer = { autoClear: true, render } as unknown as WebGLRenderer;
+  let material: NodeMaterial | undefined;
+  const render = vi.fn((quad: QuadMesh) => { material = quad.material as NodeMaterial; });
+  const renderer = { autoClear: true, render } as unknown as WebGPURenderer;
   const pass = new PovScreenOverlayPass();
-  const state = { hideViewModelWhenZoomed: false, scopeAlpha: 0, flashRemaining: 0, flashMaxAlpha: 0, scopeInaccuracy: 0, movement: 0 };
+  const state = {
+    hideViewModelWhenZoomed: false, scopeAlpha: 0, flashRemaining: 0, flashMaxAlpha: 0,
+    scopeInaccuracy: 0, movement: 0,
+  };
   const rifleScope = { item, zoomLevel: 1 };
   const draw = (overrides: Partial<Parameters<PovScreenOverlayPass['render']>[3]> = {}) => {
     render.mockClear();
     pass.render(renderer, 1728, 972, { ...state, rifleScope, ...overrides });
-    return render.mock.calls.length === 0 ? 0 : material!.uniforms['sightOpacity']!.value;
+    return render.mock.calls.length === 0 ? 0 : pass.uniforms.sightOpacity.value;
   };
   try {
     expect(draw()).toBe(1);
-    expect(material!.uniforms['dotColor']!.value.toArray()).toEqual([0.32, 1, 0.09]);
-    expect(material!.uniforms['sightBlur']!.value).toBe(0);
-    expect(material!.fragmentShader).toContain('smoothstep(coreRadius - 0.5, coreRadius + 0.5, pixels)');
-    expect(material!.fragmentShader).toContain('0.15 * halo');
-    expect(material!.uniforms['scopeCircle']).toBeUndefined();
+    expect(material).toBe(pass.rifleMaterial);
+    expect(pass.uniforms.dotColor.value.toArray()).toEqual([0.32, 1, 0.09]);
+    expect(pass.uniforms.sightBlur.value).toBe(0);
     expect(draw({ rifleScope: { ...rifleScope, dotColor: [1, 0, 0] }, movement: 0.55 })).toBe(1);
-    expect(material!.uniforms['dotColor']!.value.toArray()).toEqual([1, 0, 0]);
-    expect(material!.uniforms['sightBlur']!.value).toBeCloseTo(0.5);
+    expect(pass.uniforms.dotColor.value.toArray()).toEqual([1, 0, 0]);
+    expect(pass.uniforms.sightBlur.value).toBeCloseTo(0.5);
     draw({ scopeInaccuracy: 0.8 });
-    expect(material!.uniforms['sightBlur']!.value).toBe(0.8);
+    expect(pass.uniforms.sightBlur.value).toBe(0.8);
     const entering = [0, 0.025, 0.05, 0.075, 0.1].map((elapsedSeconds) =>
       draw({ scopeTransition: { item, fromLevel: 0, toLevel: 1, elapsedSeconds } }));
     expect(entering).toEqual([0, 0.15625, 0.5, expect.closeTo(0.84375), 1]);
@@ -187,24 +247,31 @@ it.each([8, 39])('renders item %i as a rifle sight with a fading reticle and mot
 });
 
 it.each([9, 11, 38, 40])('restores the same sniper material and uniforms for item %i after a rifle sight', (item) => {
-  let material: RawShaderMaterial | undefined;
-  const render = (scene: Scene) => { material = (scene.children[0] as Mesh<never, RawShaderMaterial>).material; };
-  const renderer = { autoClear: true, render } as unknown as WebGLRenderer;
+  let material: NodeMaterial | undefined;
+  const render = (quad: QuadMesh) => { material = quad.material as NodeMaterial; };
+  const renderer = { autoClear: true, render } as unknown as WebGPURenderer;
   const pass = new PovScreenOverlayPass();
   pass.setNativeSprites(nativeSpriteFixture());
-  const state = { hideViewModelWhenZoomed: true, scopeAlpha: 1, flashRemaining: 0, flashMaxAlpha: 0,
-    scopeInaccuracy: 0.2, movement: 0.6, scopeTransition: { item, fromLevel: 0, toLevel: 1, elapsedSeconds: 0.025 } };
-  const snapshot = () => {
-    const { uniforms } = material!;
-    return [uniforms['scope']!.value, uniforms['lineBlur']!.value, uniforms['lineBlurWidth']!.value,
-      uniforms['apertureScale']!.value.toArray(), uniforms['scopeCircle']!.value];
+  const state = {
+    hideViewModelWhenZoomed: true, scopeAlpha: 1, flashRemaining: 0, flashMaxAlpha: 0,
+    scopeInaccuracy: 0.2, movement: 0.6, scopeTransition: { item, fromLevel: 0, toLevel: 1, elapsedSeconds: 0.025 },
   };
+  const snapshot = () => [
+    pass.uniforms.scope.value,
+    pass.uniforms.lineBlur.value,
+    pass.uniforms.lineBlurWidth.value,
+    pass.uniforms.apertureScale.value.toArray(),
+    pass.uniforms.scopeCircle.value,
+  ];
   try {
     pass.render(renderer, 1728, 972, state);
-    const sniper = material, before = snapshot();
+    const sniper = material;
+    const before = snapshot();
     expect(before[0]).toBe(0.5);
-    pass.render(renderer, 1200, 800, { ...state, hideViewModelWhenZoomed: false, scopeAlpha: 0,
-      scopeTransition: { item: 8, fromLevel: 1, toLevel: 0, elapsedSeconds: 0.015 } });
+    pass.render(renderer, 1200, 800, {
+      ...state, hideViewModelWhenZoomed: false, scopeAlpha: 0,
+      scopeTransition: { item: 8, fromLevel: 1, toLevel: 0, elapsedSeconds: 0.015 },
+    });
     expect(material).not.toBe(sniper);
     pass.render(renderer, 1728, 972, state);
     expect(material).toBe(sniper);

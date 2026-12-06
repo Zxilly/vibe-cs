@@ -1,199 +1,283 @@
 import {
-  BufferGeometry, Float32BufferAttribute, FloatType, GLSL3, Mesh, NearestFilter, NoBlending,
-  OrthographicCamera, RawShaderMaterial, RGFormat, Scene, Vector2, Vector4, WebGLRenderTarget,
-  type DepthTexture, type PerspectiveCamera, type Texture, type WebGLRenderer,
+  DataTexture, DepthTexture, FloatType, NearestFilter, NoBlending, RenderTarget, RGFormat, UnsignedIntType, Vector2, Vector4,
+  type PerspectiveCamera, type Texture,
 } from 'three';
+import {
+  Fn, If, Loop, Return, abs, array, bitAnd, bitOr, bitXor, clamp, cos, cross, dFdx, dFdy, dot, float, floor, fract, int,
+  inverseSqrt, ivec2, log2, max, min, pow, screenCoordinate, select, shiftLeft, shiftRight, sin, smoothstep, texture,
+  textureLoad, textureSize, trunc, uint, uniform, uv, uvec2, vec2, vec3, vec4,
+} from 'three/tsl';
+import { NodeMaterial, QuadMesh, type Node, type TextureNode, type UniformNode, type WebGPURenderer } from 'three/webgpu';
+
+import { tslDepthKey, tslViewDepth } from './tslCommon';
 
 const skyDepth = 0.9999;
 const radius = 24; // Source units
 const bias = 0.55;
 const strength = 1;
 
-const depthFunctions = `
-float viewDepth(float depth, vec2 projection) {
-  return projection.x / (1.0 - projection.y * depth);
-}
-float depthKey(float z) {
-  return clamp(0.0002 * abs(z), 0.0, 1.0);
-}
-float depthWeight(float tapKey, float centerKey) {
-  return max(0.0, 1.0 - 2000.0 * abs(tapKey - centerKey));
-}
-`;
+const placeholderDepth = new DepthTexture(1, 1, UnsignedIntType);
+const placeholderVisibility = new DataTexture(new Float32Array([1, 0]), 1, 1, RGFormat, FloatType);
+placeholderVisibility.minFilter = NearestFilter;
+placeholderVisibility.magFilter = NearestFilter;
+placeholderVisibility.generateMipmaps = false;
+placeholderVisibility.needsUpdate = true;
 
-// CS2 1.42.0.1 ssao_scalable_ambient_obscurance_vulkan_50_ps 0-0.
-const estimate = `
-uniform highp sampler2D sceneDepth;
-uniform vec2 depthProjection;
-uniform vec4 viewRay;
-uniform vec2 halfSize;
-out vec4 result;
-${depthFunctions}
-
-vec3 positionAt(vec2 pixel, float z) {
-  vec2 ray = (pixel / halfSize * 2.0 - 1.0) * viewRay.xy + viewRay.zw;
-  return vec3(ray, -1.0) * z;
-}
-float fetchDepth(ivec2 pixel, vec2 stride) {
-  return texelFetch(sceneDepth, ivec2((vec2(pixel) + 0.5) * stride), 0).r;
-}
+const tslDepthWeight = Fn(([tapKey, centerKey]: [Node<'float'>, Node<'float'>]): Node<'float'> => {
+  return max(float(0.0), float(1.0).sub(abs(tapKey.sub(centerKey)).mul(2000.0)));
+});
 
 // ssao_downsample_depth_pc_50_ps 0-0 selects one texel in each quad.
 // Its checkerboard offset alternates every mip, so a single base-depth
 // lookup yields the same sample without allocating and drawing the pyramid.
-ivec2 depthMipTexel(ivec2 tap, int level) {
-  ivec2 pixel = clamp(tap >> level, ivec2(0), max(ivec2(halfSize) >> level, ivec2(1)) - 1);
-  ivec2 parity = pixel & 1;
-  ivec2 inverted = 1 - parity.yx;
-  ivec2 lowBits = (level & 1) == 0
-    ? parity * 21 + inverted * 10 : inverted * 21 + parity * 10;
-  return min((pixel << level) | (lowBits & ((1 << level) - 1)), ivec2(halfSize) - 1);
+const tslDepthMipTexel = Fn(([tap, level, halfSizeInt]: [Node<'ivec2'>, Node<'int'>, Node<'ivec2'>]): Node<'ivec2'> => {
+  const shift = uvec2(uint(level));
+  const maxPixel = max(shiftRight(halfSizeInt, shift), ivec2(1)).sub(1);
+  const pixel = clamp(shiftRight(tap, shift), ivec2(0), maxPixel).toConst();
+  const parity = bitAnd(pixel, ivec2(1)).toConst();
+  const inverted = ivec2(1).sub(parity.yx).toConst();
+  const isEvenLevel = bitAnd(level, int(1)).equal(int(0));
+  const lowBits = select(
+    isEvenLevel,
+    parity.mul(21).add(inverted.mul(10)),
+    inverted.mul(21).add(parity.mul(10)),
+  ).toConst();
+  const lowMask = shiftLeft(int(1), uint(level)).sub(1);
+  return min(bitOr(shiftLeft(pixel, shift), bitAnd(lowBits, ivec2(lowMask))), halfSizeInt.sub(1));
+});
+
+export interface AmbientOcclusionCompositeUniforms {
+  readonly aoDepth: TextureNode;
+  readonly aoVisibility: TextureNode;
+  readonly aoProjection: UniformNode<Vector2>;
+  readonly aoStrength: UniformNode<number>;
 }
 
-void main() {
-  ivec2 size = textureSize(sceneDepth, 0);
-  vec2 stride = vec2(size) / halfSize;
-  ivec2 pixel = ivec2(gl_FragCoord.xy);
-  float raw = fetchDepth(pixel, stride);
-  float z = viewDepth(raw, depthProjection);
-  vec3 center = positionAt(gl_FragCoord.xy, z);
-  vec3 normalVector = cross(dFdx(center), dFdy(center));
-  float normalLength2 = dot(normalVector, normalVector);
-  float pixelRadius = abs(${radius}.0 * (0.5 * halfSize.y / viewRay.y) / z);
-  if (raw >= ${skyDepth} || pixelRadius <= 1.0 || normalLength2 == 0.0) {
-    result = vec4(1.0, depthKey(z), 0.0, 1.0);
-    return;
-  }
-  vec3 normal = normalVector * inversesqrt(normalLength2);
-  // Source uses top-left pixel coordinates. Reflect the tap's Y into WebGL.
-  int y = int(halfSize.y) - 1 - pixel.y;
-  float pixelHash = 8.0 * float((3 * pixel.x) ^ (y + pixel.x * y));
-  float sum = 0.0;
-  for (int i = 0; i < 11; ++i) {
-    float sampleIndex = float(i) + 0.5;
-    float angle = sampleIndex * 3.996364116668701 + pixelHash;
-    angle -= 6.2831854820251465 * trunc(angle / 6.2831854820251465);
-    float sampleRadius = sampleIndex * 0.09090909361839294 * pixelRadius;
-    ivec2 tap = pixel + ivec2(vec2(cos(angle), -sin(angle)) * sampleRadius);
-    int level = clamp(int(floor(log2(sampleRadius))) - 3, 0, 5);
-    ivec2 sourceTap = ivec2(tap.x, int(halfSize.y) - 1 - tap.y);
-    ivec2 mipTap = depthMipTexel(sourceTap, level);
-    mipTap.y = int(halfSize.y) - 1 - mipTap.y;
-    float tapZ = viewDepth(fetchDepth(mipTap, stride), depthProjection);
-    vec3 v = positionAt(vec2(tap) + 0.5, tapZ) - center;
-    sum += 4.0 * max(1.0 - dot(v, v) * (1.0 / ${radius * radius}.0), 0.0)
-      * max(dot(v, normal) - ${bias}, 0.0);
-  }
-  float visibility = pow(clamp(1.0 - (${strength}.0 * sum) / (11.0 * ${radius}.0), 0.0, 1.0), 1.4);
-  result = vec4(visibility, depthKey(z), 0.0, 1.0);
+export function createAmbientOcclusionCompositeUniforms(): AmbientOcclusionCompositeUniforms {
+  return {
+    aoDepth: texture(placeholderDepth, uv()),
+    aoVisibility: texture(placeholderVisibility, uv()),
+    aoProjection: uniform(new Vector2(2, 1 - 2 / 50_000)),
+    aoStrength: uniform(0),
+  };
 }
-`;
 
-// CS2 1.42.0.1 ssao_bilateral_blur_pc_50_ps 0-0, instructions 0–85.
-const blur = `
-uniform highp sampler2D inputTexture;
-uniform ivec2 axis;
-out vec4 result;
-${depthFunctions}
-const float weights[4] = float[4](0.444893, 0.422649, 0.392902, 0.362970);
-vec2 loadTap(ivec2 pixel, ivec2 size) {
-  return any(lessThan(pixel, ivec2(0))) || any(greaterThanEqual(pixel, size))
-    ? vec2(0.0) : texelFetch(inputTexture, pixel, 0).rg;
-}
-void main() {
-  ivec2 pixel = ivec2(gl_FragCoord.xy);
-  ivec2 size = textureSize(inputTexture, 0);
-  vec2 center = texelFetch(inputTexture, pixel, 0).rg;
-  float total = 0.153170;
-  float sum = 0.153170 * center.r;
-  for (int i = -4; i <= 4; ++i) {
-    if (i == 0) continue;
-    vec2 tap = loadTap(pixel + (2 * i) * axis, size);
-    float weight = weights[abs(i) - 1] * depthWeight(tap.g, center.g);
-    sum += weight * tap.r;
-    total += weight;
-  }
-  result = vec4(sum / (total + 0.0001), center.g, 0.0, 1.0);
-}
-`;
+/**
+ * Full-resolution depth-aware bilateral AO upsample and visibility modulation,
+ * shared inline by the scene post-process composite pass.
+ */
+export function tslAmbientOcclusionVisibility(
+  uvNode: Node<'vec2'>,
+  hdrNode: Node<'vec3'>,
+  uniforms: AmbientOcclusionCompositeUniforms,
+): Node<'float'> {
+  return Fn((): Node<'float'> => {
+    If(uniforms.aoStrength.lessThanEqual(0.0), () => {
+      Return(float(1.0));
+    });
+    const peak = max(max(hdrNode.r, hdrNode.g), hdrNode.b).toConst();
+    If(peak.greaterThanEqual(2.0), () => {
+      Return(float(1.0));
+    });
+    const raw = texture(uniforms.aoDepth, uvNode).r.toConst();
+    If(raw.greaterThanEqual(skyDepth), () => {
+      Return(float(1.0));
+    });
+    const centerKey = tslDepthKey(tslViewDepth(raw, uniforms.aoProjection)).toConst();
+    const size = ivec2(textureSize(uniforms.aoVisibility)).toConst();
+    const maxCoord = size.sub(1).toConst();
+    const coord = uvNode.mul(vec2(size)).sub(0.5).toConst();
+    const base = ivec2(floor(coord)).toConst();
+    const f = fract(coord).toConst();
 
-// Used by the existing full-resolution composite, so there is no extra HDR copy.
-export const sourceAmbientOcclusionComposite = `
-uniform highp sampler2D aoDepth;
-uniform highp sampler2D aoVisibility;
-uniform vec2 aoProjection;
-uniform float aoStrength;
-${depthFunctions}
-float ambientVisibility(vec2 uv, vec3 hdr) {
-  float peak = max(max(hdr.r, hdr.g), hdr.b);
-  if (peak >= 2.0) return 1.0;
-  float raw = texture(aoDepth, uv).r;
-  if (raw >= ${skyDepth}) return 1.0;
-  float centerKey = depthKey(viewDepth(raw, aoProjection));
-  ivec2 size = textureSize(aoVisibility, 0);
-  vec2 coord = uv * vec2(size) - 0.5;
-  ivec2 base = ivec2(floor(coord));
-  vec2 f = fract(coord);
-  vec4 a = texelFetch(aoVisibility, clamp(base, ivec2(0), size - 1), 0);
-  vec4 b = texelFetch(aoVisibility, clamp(base + ivec2(1, 0), ivec2(0), size - 1), 0);
-  vec4 c = texelFetch(aoVisibility, clamp(base + ivec2(0, 1), ivec2(0), size - 1), 0);
-  vec4 d = texelFetch(aoVisibility, clamp(base + ivec2(1), ivec2(0), size - 1), 0);
-  vec4 weights = vec4((1.0-f.x)*(1.0-f.y), f.x*(1.0-f.y), (1.0-f.x)*f.y, f.x*f.y)
-    * vec4(depthWeight(a.g, centerKey), depthWeight(b.g, centerKey), depthWeight(c.g, centerKey), depthWeight(d.g, centerKey));
-  float darkness = dot(weights, 1.0 - vec4(a.r, b.r, c.r, d.r)) / max(0.03, dot(weights, vec4(1.0)));
-  return 1.0 - darkness * aoStrength * (1.0 - smoothstep(1.0, 2.0, peak));
-}
-`;
+    const a = textureLoad(uniforms.aoVisibility, clamp(base, ivec2(0), maxCoord), 0).toConst();
+    const b = textureLoad(uniforms.aoVisibility, clamp(base.add(ivec2(1, 0)), ivec2(0), maxCoord), 0).toConst();
+    const c = textureLoad(uniforms.aoVisibility, clamp(base.add(ivec2(0, 1)), ivec2(0), maxCoord), 0).toConst();
+    const d = textureLoad(uniforms.aoVisibility, clamp(base.add(ivec2(1, 1)), ivec2(0), maxCoord), 0).toConst();
 
-function target(): WebGLRenderTarget {
-  return new WebGLRenderTarget(1, 1, {
-    format: RGFormat, type: FloatType, minFilter: NearestFilter, magFilter: NearestFilter, depthBuffer: false, generateMipmaps: false,
+    const bilinear = vec4(
+      float(1.0).sub(f.x).mul(float(1.0).sub(f.y)),
+      f.x.mul(float(1.0).sub(f.y)),
+      float(1.0).sub(f.x).mul(f.y),
+      f.x.mul(f.y),
+    );
+    const weights = bilinear.mul(vec4(
+      tslDepthWeight(a.g, centerKey),
+      tslDepthWeight(b.g, centerKey),
+      tslDepthWeight(c.g, centerKey),
+      tslDepthWeight(d.g, centerKey),
+    )).toConst();
+    const darkness = dot(weights, vec4(1.0).sub(vec4(a.r, b.r, c.r, d.r)))
+      .div(max(float(0.03), dot(weights, vec4(1.0))));
+    return float(1.0).sub(darkness.mul(uniforms.aoStrength).mul(float(1.0).sub(smoothstep(1.0, 2.0, peak))));
+  })();
+}
+
+function createTarget(): RenderTarget {
+  return new RenderTarget(1, 1, {
+    format: RGFormat,
+    type: FloatType,
+    minFilter: NearestFilter,
+    magFilter: NearestFilter,
+    depthBuffer: false,
+    generateMipmaps: false,
   });
 }
 
-function material<U extends Record<string, { value: unknown }>>(fragment: string, uniforms: U) {
-  return Object.assign(new RawShaderMaterial({
-    glslVersion: GLSL3, uniforms, blending: NoBlending, depthTest: false, depthWrite: false,
-    vertexShader: 'precision highp float; in vec3 position; void main() { gl_Position = vec4(position, 1.0); }',
-    fragmentShader: 'precision highp float;\nprecision highp int;\n' + fragment,
-  }), { uniforms });
+function createFullscreenMaterial(fragmentNode: Node<'vec4'>): NodeMaterial {
+  const material = new NodeMaterial();
+  material.fragmentNode = fragmentNode;
+  material.blending = NoBlending;
+  material.depthTest = false;
+  material.depthWrite = false;
+  material.toneMapped = false;
+  return material;
 }
 
 export class SourceAmbientOcclusionPass {
   readonly depthProjection = new Vector2();
-  private readonly visibility = target();
-  private readonly scratch = target();
-  private readonly estimate = material(estimate, {
-    sceneDepth: { value: null as DepthTexture | null }, depthProjection: { value: this.depthProjection },
-    viewRay: { value: new Vector4() }, halfSize: { value: new Vector2() },
-  });
-  private readonly blur = material(blur, {
-    inputTexture: { value: this.visibility.texture }, axis: { value: new Vector2(1, 0) },
-  });
-  private readonly geometry = new BufferGeometry().setAttribute('position',
-    new Float32BufferAttribute([-1, -1, 0, 3, -1, 0, -1, 3, 0], 3));
-  private readonly triangle = new Mesh<BufferGeometry, RawShaderMaterial>(this.geometry, this.estimate);
-  private readonly scene = new Scene();
-  private readonly camera = new OrthographicCamera();
+  private readonly visibility = createTarget();
+  private readonly scratch = createTarget();
+
+  private readonly sceneDepthNode = texture(placeholderDepth, uv());
+  private readonly depthProjectionUniform = uniform(this.depthProjection);
+  private readonly viewRayUniform = uniform(new Vector4());
+  private readonly halfSizeUniform = uniform(new Vector2(1, 1));
+
+  private readonly blurInputNode = texture(this.visibility.texture, uv());
+  private readonly blurAxisUniform = uniform(new Vector2(1, 0));
+
+  readonly estimateMaterial: NodeMaterial;
+  readonly blurMaterial: NodeMaterial;
+  private readonly quad: QuadMesh;
 
   constructor() {
-    this.triangle.frustumCulled = false;
-    this.scene.add(this.triangle);
+    // CS2 1.42.0.1 ssao_scalable_ambient_obscurance_vulkan_50_ps 0-0.
+    const estimateNode = Fn((): Node<'vec4'> => {
+      const size = ivec2(textureSize(this.sceneDepthNode)).toConst();
+      const halfSize = this.halfSizeUniform;
+      const halfSizeInt = ivec2(halfSize).toConst();
+      const stride = vec2(size).div(halfSize).toConst();
+      const fragCoord = screenCoordinate.toConst();
+      const pixel = ivec2(fragCoord).toConst();
+
+      const positionAt = (coord: Node<'vec2'>, z: Node<'float'>): Node<'vec3'> => {
+        const uvNorm = coord.div(halfSize);
+        const ndc = vec2(uvNorm.x.mul(2.0).sub(1.0), float(1.0).sub(uvNorm.y.mul(2.0)));
+        const ray = ndc.mul(this.viewRayUniform.xy).add(this.viewRayUniform.zw);
+        return vec3(ray, -1.0).mul(z);
+      };
+
+      const fetchDepth = (p: Node<'ivec2'>): Node<'float'> => {
+        const clamped = clamp(ivec2(vec2(p).add(0.5).mul(stride)), ivec2(0), size.sub(1));
+        return textureLoad(this.sceneDepthNode, clamped, 0).r;
+      };
+
+      const raw = fetchDepth(pixel).toConst();
+      const z = tslViewDepth(raw, this.depthProjectionUniform).toConst();
+      const center = positionAt(fragCoord, z).toConst();
+      const normalVector = cross(dFdx(center), dFdy(center)).toConst();
+      const normalLength2 = dot(normalVector, normalVector).toConst();
+      const pixelRadius = abs(
+        float(radius).mul(halfSize.y.mul(0.5).div(this.viewRayUniform.y)).div(z),
+      ).toConst();
+      const centerKey = tslDepthKey(z).toConst();
+
+      If(raw.greaterThanEqual(skyDepth).or(pixelRadius.lessThanEqual(1.0)).or(normalLength2.equal(0.0)), () => {
+        Return(vec4(1.0, centerKey, 0.0, 1.0));
+      });
+
+      const normal = normalVector.mul(inverseSqrt(normalLength2)).toConst();
+      // screenCoordinate is already top-left origin (matching Source's pixel space).
+      const pixelHash = float(
+        bitXor(pixel.x.mul(3), pixel.y.add(pixel.x.mul(pixel.y))),
+      ).mul(8.0).toConst();
+
+      const sum = float(0.0).toVar();
+      Loop({ start: int(0), end: int(11), type: 'int', condition: '<' }, ({ i }) => {
+        const sampleIndex = float(i).add(0.5).toConst();
+        const rawAngle = sampleIndex.mul(3.996364116668701).add(pixelHash).toConst();
+        const angle = rawAngle.sub(trunc(rawAngle.div(6.2831854820251465)).mul(6.2831854820251465)).toConst();
+        const sampleRadius = sampleIndex.mul(0.09090909361839294).mul(pixelRadius).toConst();
+        const tap = pixel.add(ivec2(vec2(cos(angle), sin(angle)).mul(sampleRadius))).toConst();
+        const level = clamp(int(floor(log2(sampleRadius))).sub(3), int(0), int(5)).toConst();
+        const mipTap = tslDepthMipTexel(tap, level, halfSizeInt).toConst();
+        const tapZ = tslViewDepth(fetchDepth(mipTap), this.depthProjectionUniform).toConst();
+        const v = positionAt(vec2(tap).add(0.5), tapZ).sub(center).toConst();
+        const falloff = max(float(1.0).sub(dot(v, v).mul(1.0 / (radius * radius))), float(0.0));
+        const horizon = max(dot(v, normal).sub(bias), float(0.0));
+        sum.addAssign(falloff.mul(horizon).mul(4.0));
+      });
+
+      const visibility = pow(
+        clamp(float(1.0).sub(sum.mul(strength).div(11.0 * radius)), 0.0, 1.0),
+        1.4,
+      );
+      return vec4(visibility, centerKey, 0.0, 1.0);
+    })();
+
+    // CS2 1.42.0.1 ssao_bilateral_blur_pc_50_ps 0-0, instructions 0–85.
+    const blurWeights = array([0.444893, 0.422649, 0.392902, 0.362970]);
+    const blurNode = Fn((): Node<'vec4'> => {
+      const pixel = ivec2(screenCoordinate).toConst();
+      const size = ivec2(textureSize(this.blurInputNode)).toConst();
+      const center = textureLoad(this.blurInputNode, clamp(pixel, ivec2(0), size.sub(1)), 0).rg.toConst();
+      const axis = ivec2(this.blurAxisUniform).toConst();
+      const total = float(0.153170).toVar();
+      const sum = center.r.mul(0.153170).toVar();
+
+      Loop({ start: int(-4), end: int(4), type: 'int', condition: '<=' }, ({ i }) => {
+        If(i.notEqual(int(0)), () => {
+          const tapPixel = pixel.add(axis.mul(i.mul(2))).toConst();
+          const inBounds = tapPixel.x.greaterThanEqual(0)
+            .and(tapPixel.y.greaterThanEqual(0))
+            .and(tapPixel.x.lessThan(size.x))
+            .and(tapPixel.y.lessThan(size.y));
+          const tap = select(
+            inBounds,
+            textureLoad(this.blurInputNode, clamp(tapPixel, ivec2(0), size.sub(1)), 0).rg,
+            vec2(0.0),
+          ).toConst();
+          const weightIndex = abs(i).sub(1);
+          const weight = blurWeights.element(weightIndex).mul(tslDepthWeight(tap.g, center.g)).toConst();
+          sum.addAssign(weight.mul(tap.r));
+          total.addAssign(weight);
+        });
+      });
+
+      return vec4(sum.div(total.add(0.0001)), center.g, 0.0, 1.0);
+    })();
+
+    this.estimateMaterial = createFullscreenMaterial(estimateNode);
+    this.blurMaterial = createFullscreenMaterial(blurNode);
+    this.quad = new QuadMesh(this.estimateMaterial);
+    this.quad.frustumCulled = false;
   }
 
-  /** The input is a resolved, standard WebGL depth attachment from the scene camera. */
-  render(renderer: WebGLRenderer, depthTexture: DepthTexture, camera: PerspectiveCamera): Texture {
-    const { width, height } = depthTexture.image;
+  /** Expose uniform references for inspection and testing. */
+  get uniforms() {
+    return {
+      sceneDepth: this.sceneDepthNode,
+      depthProjection: this.depthProjectionUniform,
+      viewRay: this.viewRayUniform,
+      halfSize: this.halfSizeUniform,
+      inputTexture: this.blurInputNode,
+      axis: this.blurAxisUniform,
+    };
+  }
+
+  /** The input is a resolved hardware depth texture from the scene camera. */
+  render(renderer: WebGPURenderer, depthTexture: DepthTexture, camera: PerspectiveCamera): Texture {
+    const { width, height } = depthTexture.image as { width: number; height: number };
     if (!width || !height) throw new RangeError('Ambient occlusion requires a sized depth texture');
     const w = Math.max(1, Math.ceil(width / 2));
     const h = Math.max(1, Math.ceil(height / 2));
     this.visibility.setSize(w, h);
     this.scratch.setSize(w, h);
-    const estimate = this.estimate.uniforms;
-    estimate.sceneDepth.value = depthTexture;
-    estimate.halfSize.value.set(w, h);
+    this.sceneDepthNode.value = depthTexture;
+    this.halfSizeUniform.value.set(w, h);
     const p = camera.projectionMatrix.elements;
-    estimate.viewRay.value.set(1 / p[0], 1 / p[5], p[8] / p[0], p[9] / p[5]);
+    this.viewRayUniform.value.set(1 / p[0], 1 / p[5], p[8] / p[0], p[9] / p[5]);
     this.depthProjection.set(camera.near, 1 - camera.near / camera.far);
 
     const previous = renderer.getRenderTarget();
@@ -202,33 +286,31 @@ export class SourceAmbientOcclusionPass {
     const autoClear = renderer.autoClear;
     renderer.autoClear = false;
     try {
-      this.draw(renderer, this.estimate, this.visibility);
-      const blur = this.blur.uniforms;
-      blur.inputTexture.value = this.visibility.texture;
-      blur.axis.value.set(1, 0);
-      this.draw(renderer, this.blur, this.scratch);
-      blur.inputTexture.value = this.scratch.texture;
-      blur.axis.value.set(0, 1);
-      this.draw(renderer, this.blur, this.visibility);
+      this.draw(renderer, this.estimateMaterial, this.visibility);
+      this.blurInputNode.value = this.visibility.texture;
+      this.blurAxisUniform.value.set(1, 0);
+      this.draw(renderer, this.blurMaterial, this.scratch);
+      this.blurInputNode.value = this.scratch.texture;
+      this.blurAxisUniform.value.set(0, 1);
+      this.draw(renderer, this.blurMaterial, this.visibility);
     } finally {
-      estimate.sceneDepth.value = null;
+      this.sceneDepthNode.value = placeholderDepth;
       renderer.setRenderTarget(previous, face, mip);
       renderer.autoClear = autoClear;
     }
     return this.visibility.texture;
   }
 
-  private draw(renderer: WebGLRenderer, material: RawShaderMaterial, destination: WebGLRenderTarget): void {
-    this.triangle.material = material;
+  private draw(renderer: WebGPURenderer, material: NodeMaterial, destination: RenderTarget): void {
+    this.quad.material = material;
     renderer.setRenderTarget(destination);
-    renderer.render(this.scene, this.camera);
+    this.quad.render(renderer);
   }
 
   dispose(): void {
     this.visibility.dispose();
     this.scratch.dispose();
-    this.estimate.dispose();
-    this.blur.dispose();
-    this.geometry.dispose();
+    this.estimateMaterial.dispose();
+    this.blurMaterial.dispose();
   }
 }

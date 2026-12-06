@@ -106,6 +106,17 @@ describe('Alert', () => {
     expect(withDismiss).toContain('aria-label="关闭提示"');
   });
 
+  it('supports dismiss-only notices without requiring a fake recovery action', () => {
+    const markup = renderMarkup(
+      <Alert variant="info" onDismiss={noop}>
+        设置已同步
+      </Alert>,
+    );
+
+    expect(markup).toContain('aria-label="关闭提示"');
+    expect(markup).not.toContain('data-notice-action="primary"');
+  });
+
   it('does not float above the page — a Notice is a block in the flow', () => {
     const markup = renderMarkup(
       <Alert variant="danger" action={{ label: '重试', onAction: noop }}>

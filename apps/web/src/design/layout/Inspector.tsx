@@ -24,19 +24,19 @@
  * 「两者都有焦点陷阱、Esc 关闭和关闭后焦点归位」.
  */
 
+import { Dialog as DialogPrimitive } from 'radix-ui';
 import { t } from '@lingui/core/macro';
 import { Trans } from '@lingui/react/macro';
 import { X } from 'lucide-react';
 import {
   useCallback,
-  useEffect,
   useId,
   useRef,
   useState,
-  type KeyboardEvent,
   type ReactNode,
 } from 'react';
 
+import { useOverlayReturnFocus } from '../feedback/overlayFocus';
 import { useCollapsed } from './collapse';
 import { cn } from '../cn';
 
@@ -71,13 +71,6 @@ const WIDTH_CLASS: Record<InspectorWidth, string> = {
   wide: 'w-[var(--w-inspector-wide)]',
 };
 
-const FOCUSABLE =
-  'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
-
-function focusableWithin(root: HTMLElement): HTMLElement[] {
-  return [...root.querySelectorAll<HTMLElement>(FOCUSABLE)];
-}
-
 function InspectorHead({ title, action }: { title: ReactNode; action?: ReactNode }) {
   return (
     <div className="flex h-[var(--h-panel-head)] flex-none items-center gap-3 border-b border-divider bg-surface-chrome px-3">
@@ -111,8 +104,8 @@ export function Inspector({
   const panelId = useId();
   const [uncontrolledOpen, setUncontrolledOpen] = useState(defaultOpen);
   const isOpen = open ?? uncontrolledOpen;
-  const panelRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
+  const returnFocus = useOverlayReturnFocus(isCollapsed && isOpen);
 
   const setOpen = useCallback(
     (next: boolean) => {
@@ -122,52 +115,18 @@ export function Inspector({
     [open, onOpenChange],
   );
 
-  // Focus enters the drawer when it opens and returns to whatever opened it
-  // when it closes — 「关闭后焦点归位」. The node is re-checked before the
-  // restore because the strip may have unmounted in the meantime.
-  useEffect(() => {
-    if (!isCollapsed || !isOpen) return undefined;
-    const panel = panelRef.current;
-    if (panel === null) return undefined;
-    const active = document.activeElement;
-    const opener = triggerRef.current ?? (active instanceof HTMLElement ? active : null);
-    const first = focusableWithin(panel)[0];
-    (first ?? panel).focus();
-    return () => {
-      if (opener !== null && opener.isConnected) opener.focus();
-    };
-  }, [isCollapsed, isOpen]);
-
-  const onPanelKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    if (event.key === 'Escape') {
-      event.preventDefault();
-      setOpen(false);
-      return;
-    }
-    if (event.key !== 'Tab') return;
-
-    // Focus trap. The panel itself is the fallback stop, so an empty drawer
-    // still cannot leak focus back to the page behind it.
-    const panel = panelRef.current;
-    if (panel === null) return;
-    const stops = focusableWithin(panel);
-    if (stops.length === 0) {
-      event.preventDefault();
-      panel.focus();
-      return;
-    }
-    const first = stops[0];
-    const last = stops[stops.length - 1];
-    if (first === undefined || last === undefined) return;
-    const active = document.activeElement;
-    if (event.shiftKey && (active === first || active === panel)) {
-      event.preventDefault();
-      last.focus();
-    } else if (!event.shiftKey && active === last) {
-      event.preventDefault();
-      first.focus();
-    }
-  };
+  const handleCloseAutoFocus = useCallback(
+    (event: Event) => {
+      const trigger = triggerRef.current;
+      if (trigger !== null && trigger.isConnected) {
+        event.preventDefault();
+        trigger.focus();
+        return;
+      }
+      returnFocus(event);
+    },
+    [returnFocus],
+  );
 
   const body = (
     <div
@@ -238,46 +197,49 @@ export function Inspector({
         ) : null}
       </div>
 
-      {isOpen ? (
-        <div data-inspector="drawer" className="fixed inset-0 z-40 flex justify-end">
-          <div
-            data-inspector-scrim
-            aria-hidden="true"
-            className="absolute inset-0 bg-media/50"
-            onClick={() => setOpen(false)}
+      <DialogPrimitive.Root
+        open={isOpen}
+        onOpenChange={(next) => {
+          setOpen(next);
+        }}
+      >
+        <DialogPrimitive.Portal>
+          <DialogPrimitive.Overlay
+            data-inspector-scrim=""
+            className="fixed inset-x-0 bottom-0 top-[var(--h-titlebar)] z-40 bg-media/50"
           />
-          <div
-            ref={panelRef}
+          <DialogPrimitive.Content
             id={panelId}
-            role="dialog"
+            data-inspector="drawer"
             aria-modal="true"
             aria-label={label}
-            tabIndex={-1}
-            onKeyDown={onPanelKeyDown}
+            aria-describedby={undefined}
+            onCloseAutoFocus={handleCloseAutoFocus}
             className={cn(
-              'relative flex h-full max-w-[92vw] flex-col border-l border-divider bg-bg shadow-[var(--shadow-lg)]',
+              'fixed bottom-0 right-0 top-[var(--h-titlebar)] z-40 flex max-w-[92vw] flex-col border-l border-divider bg-bg shadow-[var(--shadow-lg)]',
               WIDTH_CLASS[width],
             )}
           >
-            <InspectorHead
-              title={title}
-              action={
-                <button
-                  type="button"
-                  data-inspector-close
-                  aria-label={t`关闭`}
-                  className="flex h-[var(--h-ctl-sm)] w-[var(--h-ctl-sm)] flex-none items-center justify-center text-neutral-700 transition-colors hover:bg-action-hover hover:text-text"
-                  onClick={() => setOpen(false)}
-                >
-                  <X size={16} strokeWidth={1.5} aria-hidden="true" />
-                </button>
-              }
-            />
+            <div className="flex h-[var(--h-panel-head)] flex-none items-center gap-3 border-b border-divider bg-surface-chrome px-3">
+              <DialogPrimitive.Title asChild>
+                <h2 data-inspector-title className="min-w-0 flex-1 truncate text-sm font-medium">
+                  {title}
+                </h2>
+              </DialogPrimitive.Title>
+              <DialogPrimitive.Close
+                type="button"
+                data-inspector-close
+                aria-label={t`关闭`}
+                className="flex h-[var(--h-ctl-sm)] w-[var(--h-ctl-sm)] flex-none items-center justify-center text-neutral-700 transition-colors hover:bg-action-hover hover:text-text"
+              >
+                <X size={16} strokeWidth={1.5} aria-hidden="true" />
+              </DialogPrimitive.Close>
+            </div>
             {body}
             {footerBlock}
-          </div>
-        </div>
-      ) : null}
+          </DialogPrimitive.Content>
+        </DialogPrimitive.Portal>
+      </DialogPrimitive.Root>
     </>
   );
 }

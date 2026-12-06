@@ -106,12 +106,22 @@ describe('Dialog', () => {
     expect(confirmTag(markup)).toContain('bg-fail');
   });
 
-  it('can disable the confirm button without hiding it', () => {
+  it('can disable the confirm button without hiding it and explain why', () => {
     const markup = renderMarkup(
-      <Dialog open title="应用" confirmLabel="应用" confirmDisabled onConfirm={noop} onClose={noop} />,
+      <Dialog
+        open
+        title="应用"
+        confirmLabel="应用"
+        confirmDisabled
+        confirmDisabledReason="请先选择至少一个素材"
+        onConfirm={noop}
+        onClose={noop}
+      />,
     );
 
     expect(confirmTag(markup)).toContain('disabled');
+    expect(confirmTag(markup)).toContain('aria-describedby=');
+    expect(markup).toContain('暂时不能执行：请先选择至少一个素材');
   });
 
   it('sits above the page on a scrim', () => {

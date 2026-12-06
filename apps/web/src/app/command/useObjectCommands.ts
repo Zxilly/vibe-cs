@@ -19,6 +19,7 @@
 
 import { msg } from '@lingui/core/macro';
 import type { MessageDescriptor } from '@lingui/core';
+import { useEffect, useState } from 'react';
 
 import { useDemoList } from '../../data/demos';
 import { usePlayerDirectory } from '../../data/players';
@@ -29,6 +30,9 @@ import type { CommandDefinition } from './commandRegistry';
 /** 「每组最多 4 条」 plus room for the palette to rank within. */
 const OBJECT_PAGE_SIZE = 8;
 
+/** Debounce remote object queries while typing so every keystroke does not fire IPC calls. */
+const OBJECT_SEARCH_DEBOUNCE_MS = 150;
+
 function literal(value: string): MessageDescriptor {
   return { id: value, message: value };
 }
@@ -38,8 +42,23 @@ export function useObjectCommands(query: string, enabled: boolean): {
   readonly status: 'ready' | 'loading' | 'error';
   readonly retry: () => void;
 } {
-  const terms = queryTerms(query);
-  const search = terms[0] ?? '';
+  const rawSearch = queryTerms(query)[0] ?? '';
+  const [debouncedSearch, setDebouncedSearch] = useState(rawSearch);
+
+  useEffect(() => {
+    if (!enabled || rawSearch === '') {
+      // oxlint-disable-next-line react/set-state-in-effect -- immediately clears search when palette closes or query is emptied
+      setDebouncedSearch('');
+      return undefined;
+    }
+    const timer = setTimeout(() => {
+      setDebouncedSearch(rawSearch);
+    }, OBJECT_SEARCH_DEBOUNCE_MS);
+    return () => clearTimeout(timer);
+  }, [enabled, rawSearch]);
+
+  const search = enabled && rawSearch !== '' ? debouncedSearch : '';
+  const debouncing = enabled && rawSearch !== '' && debouncedSearch !== rawSearch;
   const searching = enabled && search !== '';
 
   const demos = useDemoList({ search, page: 1, page_size: OBJECT_PAGE_SIZE }, { enabled: searching });
@@ -51,8 +70,8 @@ export function useObjectCommands(query: string, enabled: boolean): {
 
   const commands: CommandDefinition[] = [];
   const reads = [demos, players, projects];
-  const status = !searching ? 'ready'
-    : reads.some((read) => read.isPending || read.isFetching) ? 'loading'
+  const status = !enabled || rawSearch === '' ? 'ready'
+    : debouncing || reads.some((read) => read.isPending || read.isFetching) ? 'loading'
     : reads.some((read) => read.isError) ? 'error' : 'ready';
   const retry = () => {
     void demos.refetch();

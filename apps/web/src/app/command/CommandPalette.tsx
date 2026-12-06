@@ -80,7 +80,6 @@ import { useEffect, useId, useRef, useState, type KeyboardEvent } from 'react';
 
 import { Dialog as DialogPrimitive } from 'radix-ui';
 
-import { Skeleton } from '../../design/data';
 import { useOverlayReturnFocus } from '../../design/feedback';
 import { Button, cn, Kbd } from '../../design/primitives';
 import {
@@ -88,6 +87,7 @@ import {
   COMMAND_GROUP_LABEL,
   resolveCommands,
   type CommandDefinition,
+  type CommandGroupId,
   type ResolvedCommand,
 } from './commandRegistry';
 import {
@@ -97,12 +97,6 @@ import {
   nextSelectionIndex,
   searchCommands,
 } from './commandSearch';
-
-const COMMAND_LOADING_ROWS = [
-  { title: '46%', hint: '4rem' },
-  { title: '58%', hint: '3.5rem' },
-  { title: '38%', hint: '4.5rem' },
-] as const;
 
 export interface CommandPaletteProps {
   readonly open: boolean;
@@ -137,13 +131,14 @@ export function CommandPalette({
   searchState = 'ready',
   onRetrySearch,
   onQueryChange,
-  limitPerGroup = DEFAULT_GROUP_LIMIT,
+  limitPerGroup,
 }: CommandPaletteProps) {
   const { i18n } = useLingui();
   const baseId = useId();
   const returnFocus = useOverlayReturnFocus(open);
   const [query, setQuery] = useState('');
   const [selected, setSelected] = useState(0);
+  const [expandedGroups, setExpandedGroups] = useState<ReadonlySet<CommandGroupId>>(() => new Set());
   const searchInput = useRef<HTMLInputElement>(null);
   const activeOption = useRef<HTMLDivElement>(null);
 
@@ -155,6 +150,7 @@ export function CommandPalette({
     // oxlint-disable-next-line react/set-state-in-effect -- clears the last session's query on each open; the palette stays mounted
     setQuery('');
     setSelected(0);
+    setExpandedGroups(new Set());
     onQueryChange?.('');
   }, [open, onQueryChange]);
 
@@ -164,7 +160,18 @@ export function CommandPalette({
   // switch (spec §5.2 makes activation asynchronous, so that switch happens
   // under a mounted tree).
   const resolved = resolveCommands(commands ?? buildCommandList(), (descriptor) => i18n._(descriptor));
-  const groups = searchCommands(resolved, query, { limitPerGroup });
+  const emptyQuery = query.trim() === '';
+  // When no query is typed and no explicit cap was given, show every registered
+  // page and action instead of hiding 8 of 12 destinations behind a 4-row cap.
+  const baseLimit = limitPerGroup ?? (emptyQuery ? Number.POSITIVE_INFINITY : DEFAULT_GROUP_LIMIT);
+  const fullGroups = searchCommands(resolved, query, { limitPerGroup: Number.POSITIVE_INFINITY });
+  const groups = fullGroups.map((group) => {
+    const cap = expandedGroups.has(group.group) ? Number.POSITIVE_INFINITY : baseLimit;
+    return {
+      ...group,
+      commands: group.commands.slice(0, Math.max(0, cap)),
+    };
+  });
   const flat = flattenCommandResults(groups);
   const activeIndex = flat.length === 0 ? -1 : Math.min(selected, flat.length - 1);
   const active = activeIndex === -1 ? undefined : flat[activeIndex];
@@ -254,6 +261,7 @@ export function CommandPalette({
             onChange={(event) => {
               setQuery(event.target.value);
               setSelected(0);
+              setExpandedGroups(new Set());
               onQueryChange?.(event.target.value);
             }}
             onKeyDown={onKeyDown}
@@ -273,30 +281,8 @@ export function CommandPalette({
           </span>
         </div>
 
-        {searchState === 'loading' ? (
-          <div
-            role="status"
-            aria-busy="true"
-            data-command-loading=""
-            className={cn('py-2', flat.length > 0 && 'border-b border-divider')}
-          >
-            <p className="px-4 pt-1 pb-1.5 font-heading text-xs tracking-caps text-neutral-600">
-              <Trans>正在搜索比赛、选手和作品…</Trans>
-            </p>
-            {COMMAND_LOADING_ROWS.map((row, index) => (
-              <div
-                // oxlint-disable-next-line react/no-array-index-key -- a static, never-reordered list; the position is the identity
-                key={index}
-                aria-hidden="true"
-                className="flex h-[var(--h-row-compact)] items-center justify-between gap-3 px-4"
-              >
-                <Skeleton width={row.title} className="h-3.5" />
-                <Skeleton width={row.hint} className="h-3" />
-              </div>
-            ))}
-          </div>
-        ) : searchState === 'error' ? (
-          <div role="alert" className="flex items-center justify-between gap-3 px-4 py-3">
+        {searchState === 'error' ? (
+          <div role="alert" className="flex items-center justify-between gap-3 border-b border-divider px-4 py-3">
             <p className="text-base text-fail-text"><Trans>搜索结果未能完整加载</Trans></p>
             {onRetrySearch === undefined ? null : (
               <Button variant="secondary" size="sm" onClick={() => {
@@ -309,7 +295,13 @@ export function CommandPalette({
           </div>
         ) : null}
 
-        {flat.length === 0 && searchState === 'ready' ? (
+        {flat.length === 0 && searchState === 'loading' ? (
+          <div role="status" aria-busy="true" data-command-loading="" className="px-4 py-4">
+            <p className="text-base text-neutral-600">
+              <Trans>正在搜索比赛、选手和作品…</Trans>
+            </p>
+          </div>
+        ) : flat.length === 0 && searchState === 'ready' ? (
           <div role="status" className="flex flex-col gap-1 px-4 py-4">
             <p className="text-base">
               <Trans>没有匹配的结果</Trans>
@@ -376,11 +368,17 @@ export function CommandPalette({
                     );
                   })}
                   {hidden > 0 ? (
-                    // The cap hides rows, so the palette says how many rather
-                    // than truncating silently.
-                    <div className="px-4 pb-1 text-xs text-neutral-600">
-                      <Plural value={hidden} other="还有 # 条 · 继续输入以缩小范围" />
-                    </div>
+                    <button
+                      type="button"
+                      data-command-expand={group.group}
+                      className="px-4 pb-1 text-left text-xs text-accent-700 transition-colors hover:underline"
+                      onClick={() => {
+                        setExpandedGroups((current) => new Set([...current, group.group]));
+                        searchInput.current?.focus();
+                      }}
+                    >
+                      <Plural value={hidden} other="还有 # 条 · 展开全部" />
+                    </button>
                   ) : null}
                 </div>
               );
@@ -399,9 +397,20 @@ export function CommandPalette({
             {canRetrySearch ? <Trans>TAB 切换焦点</Trans> : <Trans>TAB 切换分组</Trans>}
           </span>
           <span className="flex-1" />
-          <span className="min-w-0 truncate">
-            <Trans>搜索比赛、选手、作品、页面和动作</Trans>
-          </span>
+          {searchState === 'loading' && flat.length > 0 ? (
+            <span
+              role="status"
+              aria-busy="true"
+              data-command-loading=""
+              className="min-w-0 truncate text-accent-700"
+            >
+              <Trans>正在搜索比赛、选手和作品…</Trans>
+            </span>
+          ) : (
+            <span className="min-w-0 truncate">
+              <Trans>搜索比赛、选手、作品、页面和动作</Trans>
+            </span>
+          )}
         </div>
         </DialogPrimitive.Content>
       </DialogPrimitive.Portal>

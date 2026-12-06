@@ -5,6 +5,8 @@ import { render, type RenderResult } from '@testing-library/react';
 import type { ReactElement, ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 
+import { TooltipProvider } from '../design/feedback/Tooltip';
+
 const SOURCE_LOCALE = 'zh-CN';
 
 /**
@@ -41,7 +43,9 @@ function createTestQueryClient(): QueryClient {
 function TestProviders({ client, children }: { client: QueryClient; children: ReactNode }) {
   return (
     <I18nProvider i18n={i18n}>
-      <QueryClientProvider client={client}>{children}</QueryClientProvider>
+      <QueryClientProvider client={client}>
+        <TooltipProvider>{children}</TooltipProvider>
+      </QueryClientProvider>
     </I18nProvider>
   );
 }

@@ -1,5 +1,5 @@
 import { Trans } from '@lingui/react/macro';
-import { act, fireEvent } from '@testing-library/react';
+import { act, fireEvent, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { renderInteractive } from '../../test/render';
@@ -76,7 +76,7 @@ describe('Inspector across the §8 breakpoint', () => {
     );
   });
 
-  it('closes on Esc and puts focus back on the trigger', () => {
+  it('closes on Esc and puts focus back on the trigger', async () => {
     media = stubMatchMedia(true);
     const { getByRole, queryByRole } = renderInteractive(panel());
 
@@ -85,19 +85,28 @@ describe('Inspector across the §8 breakpoint', () => {
     fireEvent.keyDown(getByRole('dialog'), { key: 'Escape' });
 
     expect(queryByRole('dialog')).toBeNull();
-    expect(document.activeElement).toBe(getByRole('button', { name: '证据详情' }));
+    await waitFor(() => {
+      expect(document.activeElement).toBe(getByRole('button', { name: '证据详情' }));
+    });
   });
 
-  it('closes from the ✕ control and from the scrim', () => {
+  it('closes from the ✕ control and from the portaled scrim below the title bar', async () => {
     media = stubMatchMedia(true);
-    const { getByRole, queryByRole, container } = renderInteractive(panel());
+    const { getByRole, queryByRole } = renderInteractive(panel());
 
     fireEvent.click(getByRole('button', { name: '证据详情' }));
     fireEvent.click(getByRole('button', { name: '关闭' }));
     expect(queryByRole('dialog')).toBeNull();
 
     fireEvent.click(getByRole('button', { name: '证据详情' }));
-    fireEvent.click(container.querySelector('[data-inspector-scrim]') as HTMLElement);
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    const scrim = document.querySelector('[data-inspector-scrim]') as HTMLElement;
+    expect(scrim).not.toBeNull();
+    expect(scrim.className).toContain('top-[var(--h-titlebar)]');
+    fireEvent.pointerDown(scrim);
+    fireEvent.click(scrim);
     expect(queryByRole('dialog')).toBeNull();
   });
 

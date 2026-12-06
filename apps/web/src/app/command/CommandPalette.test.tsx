@@ -80,14 +80,22 @@ describe('CommandPalette markup', () => {
     expect(html).toContain('>页面</div>');
   });
 
-  it('caps a group at four rows and says how many it is hiding', () => {
-    const html = render();
-    expect(html.match(/role="option"/gu) ?? []).toHaveLength(4);
-    expect(html).toContain('data-command-id="page.home"');
-    expect(html).toContain('data-command-id="page.players"');
-    expect(html).not.toContain('data-command-id="page.settings"');
-    // 12 page commands, four shown.
-    expect(html).toContain('还有 8 条');
+  it('shows all built-in pages when the query is empty', () => {
+    const full = render();
+    expect(full.match(/role="option"/gu) ?? []).toHaveLength(12);
+    expect(full).toContain('data-command-id="page.home"');
+    expect(full).toContain('data-command-id="page.settings"');
+    expect(full).not.toContain('data-command-expand=');
+  });
+
+  it('honours an explicit group cap and renders an expandable hidden-count button', () => {
+    const capped = render({ limitPerGroup: 4 });
+    expect(capped.match(/role="option"/gu) ?? []).toHaveLength(4);
+    expect(capped).toContain('data-command-id="page.home"');
+    expect(capped).toContain('data-command-id="page.players"');
+    expect(capped).not.toContain('data-command-id="page.settings"');
+    expect(capped).toContain('data-command-expand="page"');
+    expect(capped).toContain('还有 8 条');
   });
 
   it('draws the header chip and the keyboard hint row from the artboard', () => {
@@ -126,13 +134,21 @@ describe('CommandPalette markup', () => {
     expect(html).not.toContain('role="listbox"');
   });
 
-  it('renders three compact row skeletons under a status header while object search is loading', () => {
-    const html = render({ commands: [], searchState: 'loading' });
-    expect(html).toContain('data-command-loading=""');
-    expect(html).toContain('role="status"');
-    expect(html).toContain('aria-busy="true"');
-    expect(html).toContain('正在搜索比赛、选手和作品…');
-    expect(html.match(/bg-skeleton/gu)).toHaveLength(6);
+  it('renders a compact status without skeletons when empty and loading', () => {
+    const emptyLoading = render({ commands: [], searchState: 'loading' });
+    expect(emptyLoading).toContain('data-command-loading=""');
+    expect(emptyLoading).toContain('role="status"');
+    expect(emptyLoading).toContain('aria-busy="true"');
+    expect(emptyLoading).toContain('正在搜索比赛、选手和作品…');
+    expect(emptyLoading).not.toContain('bg-skeleton');
+  });
+
+  it('places the loading indicator in the footer after results so the list never jumps', () => {
+    const withResultsLoading = render({ searchState: 'loading' });
+    expect(withResultsLoading).toContain('data-command-loading=""');
+    expect(withResultsLoading.indexOf('role="listbox"')).toBeLessThan(
+      withResultsLoading.indexOf('data-command-loading=""'),
+    );
   });
 
   it('takes every size from a token, never from a literal', () => {

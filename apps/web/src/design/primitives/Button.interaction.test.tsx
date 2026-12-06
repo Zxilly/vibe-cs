@@ -84,4 +84,24 @@ describe('Button interaction', () => {
     expect(document.getElementById(button.getAttribute('aria-describedby') ?? '')?.textContent)
       .toBe('暂时不能执行：正在检查');
   });
+
+  it('keeps the button DOM node stable when conditional disabledReason toggles', () => {
+    function ConditionalReason() {
+      const [busy, setBusy] = useState(false);
+      return (
+        <>
+          <button type="button" onClick={() => setBusy((value) => !value)}>切换忙碌</button>
+          <Button disabled={busy} disabledReason={busy ? '正在保存' : undefined}>保存</Button>
+        </>
+      );
+    }
+    const { getByRole } = renderInteractive(<ConditionalReason />);
+    const button = getByRole('button', { name: '保存' });
+    fireEvent.click(getByRole('button', { name: '切换忙碌' }));
+    expect(getByRole('button', { name: '保存' })).toBe(button);
+    expect(button.parentElement?.className).toContain('cursor-not-allowed');
+    fireEvent.click(getByRole('button', { name: '切换忙碌' }));
+    expect(getByRole('button', { name: '保存' })).toBe(button);
+    expect(button.parentElement?.className).not.toContain('cursor-not-allowed');
+  });
 });

@@ -1,7 +1,7 @@
 import { Trans } from '@lingui/react/macro';
 import { describe, expect, it } from 'vitest';
 
-import { renderMarkup } from '../../test/render';
+import { renderMarkup, renderMarkupDom } from '../../test/render';
 import { Inspector } from './Inspector';
 
 const BODY = (
@@ -113,8 +113,8 @@ describe('Inspector folded (§8 rule 2)', () => {
     expect(html).toContain('加入视频');
   });
 
-  it('opens as a modal drawer with a name and a close control', () => {
-    const html = renderMarkup(
+  it('opens as a modal drawer below the title bar with a name and a close control', () => {
+    const html = renderMarkupDom(
       <Inspector
         title={<Trans>选中：第 21 回合</Trans>}
         label="选中：第 21 回合"
@@ -127,6 +127,7 @@ describe('Inspector folded (§8 rule 2)', () => {
     );
 
     expect(html).toContain('data-inspector="drawer"');
+    expect(html).toContain('top-[var(--h-titlebar)]');
     expect(html).toContain('role="dialog"');
     expect(html).toContain('max-w-[92vw]');
     expect(html).toContain('aria-modal="true"');

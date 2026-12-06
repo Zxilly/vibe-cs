@@ -2,7 +2,7 @@ import { t } from '@lingui/core/macro';
 import { Slot as SlotPrimitive } from 'radix-ui';
 import { cva, type VariantProps } from 'class-variance-authority';
 import type { ButtonHTMLAttributes, ReactNode, Ref } from 'react';
-import { useId } from 'react';
+import { useId, useState } from 'react';
 
 import {
   CONTROL_HEIGHT_CLASS,
@@ -92,25 +92,37 @@ export interface ButtonProps
   ref?: Ref<HTMLButtonElement>;
 }
 
-export function Button({
-  variant = 'secondary',
-  size = 'md',
-  icon = false,
-  block = false,
-  grow = false,
-  asChild = false,
-  disabled = false,
-  disabledReason,
-  type = 'button',
-  className,
-  children,
-  ref,
-  ...rest
-}: ButtonProps) {
+export function Button(props: ButtonProps) {
+  const hasReasonProp = 'disabledReason' in props;
+  const {
+    variant = 'secondary',
+    size = 'md',
+    icon = false,
+    block = false,
+    grow = false,
+    asChild = false,
+    disabled = false,
+    disabledReason,
+    type = 'button',
+    className,
+    children,
+    ref,
+    ...rest
+  } = props;
+
   const generatedId = useId();
   const reasonId = `${generatedId}-reason`;
   const hasReason = disabledReason !== undefined && disabledReason !== '';
   const showReason = disabled && hasReason;
+
+  // Latch wrapping once a button carries `disabledReason` (even conditionally)
+  // so toggling `disabledReason` between a string and `undefined` never
+  // unmounts/remounts the `<button>` and drops focus.
+  const [wrapped, setWrapped] = useState(() => !asChild && (hasReasonProp || hasReason));
+  if (!asChild && (hasReasonProp || hasReason) && !wrapped) {
+    setWrapped(true);
+  }
+  const useWrapper = !asChild && wrapped;
 
   const Root = asChild ? SlotPrimitive.Root : 'button';
 
@@ -123,14 +135,20 @@ export function Button({
       {...(asChild ? {} : { type })}
       disabled={disabled}
       {...(showReason ? { 'aria-describedby': reasonId } : {})}
-      className={cn(buttonVariants({ variant, size, icon, block, grow }), className)}
+      className={cn(
+        buttonVariants({ variant, size, icon, block, grow }),
+        // In Chromium/WebView2 a disabled `<button>` swallows pointermove unless
+        // pointer-events are disabled on it so hover reaches the Tooltip wrapper.
+        useWrapper && 'disabled:pointer-events-none',
+        className,
+      )}
     >
       {/* `Slottable` marks which child becomes the borrowed element. */}
       {asChild ? <SlotPrimitive.Slottable>{children}</SlotPrimitive.Slottable> : children}
     </Root>
   );
 
-  if (!hasReason) return button;
+  if (!useWrapper) return button;
 
   /* Two paths to the same sentence, because neither reaches everyone.
      `aria-describedby` is what a screen reader reads; the tooltip is what a
@@ -144,20 +162,26 @@ export function Button({
      is a description. */
   return (
     <>
-      {/* `wrap` is unconditional so the button keeps its identity when it
-          becomes available; only the tab stop is conditional, because an
-          enabled button is its own. */}
+      {/* `wrap` is latched so the button keeps its identity when it becomes
+          available; only the tab stop is conditional, because an enabled
+          button is its own. */}
       <Tooltip
         content={showReason ? disabledReason : undefined}
         wrap
-        wrapFocusable={disabled}
+        wrapFocusable={showReason}
         /* Below the control: a reason reads as a footnote to the button, and a
            box above a toolbar button lands on the toolbar's neighbours. Radix
            flips it back up when there is no room underneath. */
         side="bottom"
         /* The wrapper is the flex item now, so it inherits the modifiers that
-           only mean anything to a flex item. */
-        wrapClassName={cn(block && 'w-full', grow && 'flex-1', icon && 'flex-none')}
+           only mean anything to a flex item, plus `cursor-not-allowed` while
+           the inner disabled button has `pointer-events-none`. */
+        wrapClassName={cn(
+          block && 'w-full',
+          grow && 'flex-1',
+          icon && 'flex-none',
+          disabled && 'cursor-not-allowed',
+        )}
       >
         {button}
       </Tooltip>

@@ -102,4 +102,25 @@ describe('Toast', () => {
       expect(queryByText('已加入队列')).toBeNull();
     });
   });
+
+  it('caps active toasts at 5, deduplicates identical active messages, and docks top-right below the title bar', async () => {
+    const { findByText, container } = renderInteractive(<Toaster />);
+
+    toast.error('重复错误');
+    toast.error('重复错误');
+    for (let i = 1; i <= 6; i += 1) {
+      toast.info(`提示 ${i}`);
+    }
+    await findByText('提示 6');
+
+    const viewport = container.ownerDocument.querySelector('[data-toaster]');
+    expect(viewport?.className).toContain('top-[calc(var(--h-titlebar)+12px)]');
+    expect(viewport?.className).toContain('right-4');
+
+    const items = container.ownerDocument.querySelectorAll('[data-toaster] [data-variant]');
+    expect(items).toHaveLength(5);
+    expect(viewport?.textContent).not.toContain('重复错误');
+    expect(viewport?.textContent).not.toContain('提示 1');
+    expect(viewport?.textContent).toContain('提示 6');
+  });
 });

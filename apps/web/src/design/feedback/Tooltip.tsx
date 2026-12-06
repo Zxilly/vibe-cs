@@ -45,13 +45,9 @@ import { anchoredCollisionPadding, titleBarHeightPx } from './titleBar';
 
 /**
  * Radix shares one delay timer per provider, which is what makes moving along
- * a toolbar feel like one gesture instead of six separate waits. shadcn's own
- * current Tooltip nonetheless puts a provider inside each tooltip rather than
- * asking for one at the app root, and that is copied here for the reason it
- * exists upstream: a component whose correctness depends on an ancestor
- * somebody has to remember to add is one that silently breaks in the next test
- * harness. Hoist a `TooltipProvider` above a dense row if the shared timer is
- * wanted there; nesting providers is legal.
+ * a toolbar feel like one gesture instead of six separate waits. Mounted once
+ * at `AppShell` (and in `test/render.tsx`) so adjacent tooltips share the skip
+ * delay rather than resetting a fresh 400ms wait on every control.
  */
 export function TooltipProvider({
   delayDuration = 400,
@@ -115,39 +111,37 @@ export function Tooltip({
   if (!hasContent && !wrap) return <>{children}</>;
 
   return (
-    <TooltipProvider>
-      <TooltipPrimitive.Root>
-        <TooltipPrimitive.Trigger asChild>
-          {wrap ? (
-            /* `inline-flex`, not `block`: the wrapper stands where the control
-               stood, inside button rows that are flex containers. */
-            <span
-              {...(wrapFocusable ? { tabIndex: 0 } : {})}
-              className={cn('inline-flex', wrapClassName)}
-            >
-              {children}
-            </span>
-          ) : (
-            children
-          )}
-        </TooltipPrimitive.Trigger>
-        {hasContent ? (
-          <TooltipPrimitive.Portal>
-            {/* `collisionPadding`: Radix's default is 0, which lets a tooltip on
-                a control at the window's edge sit flush against it with its own
-                border clipped. 8px keeps the box inside the page like every other
-                floating layer; the top edge also reserves the title bar band. */}
-            <TooltipPrimitive.Content
-              side={side}
-              sideOffset={4}
-              collisionPadding={anchoredCollisionPadding(titleBar)}
-              className={cn(CONTENT_CLASS, className)}
-            >
-              {content}
-            </TooltipPrimitive.Content>
-          </TooltipPrimitive.Portal>
-        ) : null}
-      </TooltipPrimitive.Root>
-    </TooltipProvider>
+    <TooltipPrimitive.Root>
+      <TooltipPrimitive.Trigger asChild>
+        {wrap ? (
+          /* `inline-flex`, not `block`: the wrapper stands where the control
+             stood, inside button rows that are flex containers. */
+          <span
+            {...(wrapFocusable ? { tabIndex: 0 } : {})}
+            className={cn('inline-flex', wrapClassName)}
+          >
+            {children}
+          </span>
+        ) : (
+          children
+        )}
+      </TooltipPrimitive.Trigger>
+      {hasContent ? (
+        <TooltipPrimitive.Portal>
+          {/* `collisionPadding`: Radix's default is 0, which lets a tooltip on
+              a control at the window's edge sit flush against it with its own
+              border clipped. 8px keeps the box inside the page like every other
+              floating layer; the top edge also reserves the title bar band. */}
+          <TooltipPrimitive.Content
+            side={side}
+            sideOffset={4}
+            collisionPadding={anchoredCollisionPadding(titleBar)}
+            className={cn(CONTENT_CLASS, className)}
+          >
+            {content}
+          </TooltipPrimitive.Content>
+        </TooltipPrimitive.Portal>
+      ) : null}
+    </TooltipPrimitive.Root>
   );
 }

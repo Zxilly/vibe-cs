@@ -56,6 +56,7 @@ describe('Popover', () => {
     fireEvent.click(getByRole('button', { name: '比赛信息' }));
 
     const panel = getByRole('dialog', { name: '比赛信息' });
+    expect(panel.className).toContain('z-[52]');
     expect(panel.className).toContain('w-[var(--w-panel)]');
     expect(panel.className).toContain('max-h-[var(--radix-popover-content-available-height)]');
     expect(panel.className).toContain('max-w-[var(--radix-popover-content-available-width)]');

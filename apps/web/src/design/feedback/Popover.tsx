@@ -60,7 +60,7 @@ const WIDTH_CLASS: Record<PopoverWidth, string> = {
 };
 
 const CONTENT_CLASS =
-  'z-30 max-h-[var(--radix-popover-content-available-height)] max-w-[var(--radix-popover-content-available-width)] ' +
+  'z-[52] max-h-[var(--radix-popover-content-available-height)] max-w-[var(--radix-popover-content-available-width)] ' +
   'overflow-y-auto overscroll-contain rounded-md border border-divider bg-bg p-3 text-sm text-text ' +
   'shadow-[var(--shadow-md)] outline-none';
 

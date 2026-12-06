@@ -54,4 +54,31 @@ describe('OverflowMenu with a list taller than the window', () => {
       expect(item.className).toContain('flex-none');
     }
   });
+
+  it('supports destructive styling, separators, disabledReason, and stacks above drawers/dialogs', () => {
+    const { getByRole } = renderInteractive(
+      <OverflowMenu
+        label="行操作"
+        items={[
+          { id: 'open', label: '打开' },
+          { id: 'export', label: '导出', disabled: true, disabledReason: '需要桌面应用' },
+          { id: 'delete', label: '删除记录', tone: 'destructive', separatorBefore: true },
+        ]}
+      />,
+    );
+
+    openMenu(getByRole('button', { name: '行操作' }));
+
+    const menu = getByRole('menu');
+    expect(menu.className).toContain('z-[52]');
+    expect(within(menu).getByRole('separator')).toBeTruthy();
+
+    const disabledItem = within(menu).getByRole('menuitem', { name: /导出/u });
+    expect(disabledItem.textContent).toContain('需要桌面应用');
+
+    const destructiveItem = within(menu).getByRole('menuitem', { name: '删除记录' });
+    expect(destructiveItem.getAttribute('data-tone')).toBe('destructive');
+    expect(destructiveItem.className).toContain('text-fail-text');
+    expect(destructiveItem.className).toContain('data-[highlighted]:bg-fail-surface');
+  });
 });

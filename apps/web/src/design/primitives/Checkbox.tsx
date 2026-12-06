@@ -58,7 +58,7 @@
  */
 
 import { Checkbox as CheckboxPrimitive } from 'radix-ui';
-import { useId, type ComponentPropsWithoutRef, type ReactNode } from 'react';
+import { useId, useState, type ComponentPropsWithoutRef, type ReactNode } from 'react';
 
 import { cn } from '../cn';
 import { Tooltip } from '../feedback/Tooltip';
@@ -96,21 +96,28 @@ const BOX_CLASS =
   'data-[state=indeterminate]:border-accent data-[state=indeterminate]:bg-accent ' +
   'disabled:cursor-not-allowed';
 
-export function Checkbox({
-  checked = false,
-  onChange,
-  size = 'md',
-  indeterminate = false,
-  disabled = false,
-  disabledReason,
-  className,
-  children,
-  ...rest
-}: CheckboxProps) {
+export function Checkbox(props: CheckboxProps) {
+  const hasReasonProp = 'disabledReason' in props;
+  const {
+    checked = false,
+    onChange,
+    size = 'md',
+    indeterminate = false,
+    disabled = false,
+    disabledReason,
+    className,
+    children,
+    ...rest
+  } = props;
+
   const id = useId();
   const reasonId = `${id}-reason`;
   const hasReason = disabledReason !== undefined && disabledReason !== '';
   const showReason = disabled && hasReason;
+  const [wrapped, setWrapped] = useState(() => hasReasonProp || hasReason);
+  if ((hasReasonProp || hasReason) && !wrapped) {
+    setWrapped(true);
+  }
 
   const box = (
     <CheckboxPrimitive.Root
@@ -119,7 +126,7 @@ export function Checkbox({
       checked={indeterminate ? 'indeterminate' : checked}
       disabled={disabled}
       {...(showReason ? { 'aria-describedby': reasonId } : {})}
-      className={cn(BOX_CLASS, BOX_SIZE_CLASS[size])}
+      className={cn(BOX_CLASS, BOX_SIZE_CLASS[size], wrapped && 'disabled:pointer-events-none')}
       onCheckedChange={(next) => onChange?.(next === true)}
     >
       {/* Not `CheckboxPrimitive.Indicator`: it renders for the checked state
@@ -137,9 +144,13 @@ export function Checkbox({
         className,
       )}
     >
-      {hasReason ? (
+      {wrapped ? (
         <>
-          <Tooltip content={showReason ? disabledReason : undefined} wrap>
+          <Tooltip
+            content={showReason ? disabledReason : undefined}
+            wrap
+            wrapClassName={cn(disabled && 'cursor-not-allowed')}
+          >
             {box}
           </Tooltip>
           {showReason ? (

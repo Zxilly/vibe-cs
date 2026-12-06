@@ -167,11 +167,21 @@ describe('CommandPalette selection', () => {
   it('wraps at both ends of the list', () => {
     const { getAllByRole, getByRole } = open();
     fireEvent.keyDown(searchBox(getByRole), { key: 'ArrowUp' });
-    // Four rows per group, so ↑ from the first lands on the fourth.
-    expect(selectedId(getAllByRole)).toBe('page.players');
+    // Empty query shows all 12 built-in pages, so ↑ from the first lands on the last.
+    expect(selectedId(getAllByRole)).toBe('page.guide');
 
     fireEvent.keyDown(searchBox(getByRole), { key: 'ArrowDown' });
     expect(selectedId(getAllByRole)).toBe('page.home');
+  });
+
+  it('expands a capped group when the hidden-count button is clicked', () => {
+    const { getAllByRole, getByRole } = renderInteractive(
+      <CommandPalette open onClose={NOOP} navigate={NOOP} limitPerGroup={4} />,
+    );
+    expect(getAllByRole('option')).toHaveLength(4);
+    fireEvent.click(getByRole('button', { name: /还有 8 条/u }));
+    expect(getAllByRole('option')).toHaveLength(12);
+    expect(document.activeElement).toBe(searchBox(getByRole));
   });
 
   it('keeps the announced active row in step with the selection', () => {

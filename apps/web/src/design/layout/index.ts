@@ -23,7 +23,12 @@ export {
 } from './collapse';
 export { cn, type ClassValue } from '../cn';
 export { Inspector, type InspectorProps, type InspectorWidth } from './Inspector';
-export { OverflowMenu, type OverflowMenuItem, type OverflowMenuProps } from './OverflowMenu';
+export {
+  OverflowMenu,
+  type OverflowMenuItem,
+  type OverflowMenuItemTone,
+  type OverflowMenuProps,
+} from './OverflowMenu';
 export { Page, type PageProps } from './Page';
 export { SelectionBar, type SelectionBarProps } from './SelectionBar';
 export {

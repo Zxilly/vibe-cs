@@ -84,6 +84,8 @@ interface ToastEntry extends ToastOptions {
 
 /* ── the queue ───────────────────────────────────────────────────────────── */
 
+const MAX_VISIBLE_TOASTS = 5;
+
 let entries: readonly ToastEntry[] = [];
 let nextId = 0;
 const listeners = new Set<() => void>();
@@ -94,7 +96,12 @@ function emit(): void {
 
 function push(variant: ToastVariant, message: ReactNode, options: ToastOptions = {}): number {
   const id = (nextId += 1);
-  entries = [...entries, { ...options, id, variant, message }];
+  // Deduplicate active toasts with the same variant and string message so rapid
+  // burst failures refresh instead of stacking identical banners.
+  const deduped = typeof message === 'string'
+    ? entries.filter((entry) => !(entry.variant === variant && entry.message === message))
+    : entries;
+  entries = [...deduped, { ...options, id, variant, message }].slice(-MAX_VISIBLE_TOASTS);
   emit();
   return id;
 }
@@ -150,8 +157,8 @@ const ROOT_CLASS =
   'data-[state=closed]:opacity-0 data-[swipe=end]:opacity-0 transition-opacity';
 
 /**
- * Mounted once, at the shell. Bottom-right, above every overlay: a toast that a
- * dialog covered would be a message the product decided not to show.
+ * Mounted once, at the shell. Top-right below the self-drawn title bar, above
+ * every overlay so toasts never cover the Editor Timeline or dialog actions.
  */
 export function Toaster() {
   const queue = useSyncExternalStore(subscribe, snapshot, snapshot);
@@ -194,7 +201,10 @@ export function Toaster() {
                 <button
                   type="button"
                   data-toast-action=""
-                  className="flex-none text-xs text-accent-700 underline underline-offset-2"
+                  className={cn(
+                    'flex-none rounded-sm px-1.5 py-0.5 text-xs underline underline-offset-2 transition-colors hover:bg-action-hover',
+                    entry.variant === 'error' ? 'text-fail-text' : 'text-accent-700',
+                  )}
                   onClick={entry.action.onAction}
                 >
                   {entry.action.label}
@@ -211,13 +221,12 @@ export function Toaster() {
           </ToastPrimitive.Root>
         );
       })}
-      {/* Bottom centre, over the content column: the corners belong to the
-          Inspector's primary action and the toolbar, and a 「已加入 · 撤销」
-          toast must not cover the button the user presses next. */}
+      {/* Top-right below the custom title bar: clears the Editor Timeline at
+          the bottom and stays above dialogs/drawers. */}
       <ToastPrimitive.Viewport
         data-toaster=""
         label={t`提示`}
-        className="fixed bottom-4 left-1/2 z-[60] m-0 flex w-[var(--w-inspector)] max-w-[calc(100%-2rem)] -translate-x-1/2 list-none flex-col gap-2 p-0"
+        className="fixed right-4 top-[calc(var(--h-titlebar)+12px)] z-[60] m-0 flex w-[var(--w-inspector)] max-w-[calc(100%-2rem)] list-none flex-col gap-2 p-0"
       />
     </ToastPrimitive.Provider>
   );

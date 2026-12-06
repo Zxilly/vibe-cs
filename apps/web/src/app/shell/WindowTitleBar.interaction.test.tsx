@@ -67,6 +67,11 @@ describe('window controls', () => {
         '窗口操作失败',
       );
     });
+
+    fireEvent.click(getByRole('button', { name: '最大化窗口' }));
+    await waitFor(() => {
+      expect(container.querySelector('[data-window-action-failed]')).toBeNull();
+    });
   });
 });
 

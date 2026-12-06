@@ -26,7 +26,7 @@
 
 import { t } from '@lingui/core/macro';
 import type { ComponentPropsWithoutRef, Ref } from 'react';
-import { useId } from 'react';
+import { useId, useState } from 'react';
 
 import { Tooltip } from '../feedback/Tooltip';
 import { cn } from '../cn';
@@ -47,19 +47,26 @@ const BASE_CLASS =
   'hover:not-disabled:not-focus:border-neutral-600 ' +
   'focus:border-accent disabled:cursor-not-allowed disabled:opacity-45';
 
-export function Textarea({
-  invalid = false,
-  resize = 'vertical',
-  disabled = false,
-  disabledReason,
-  className,
-  ref,
-  ...rest
-}: TextareaProps) {
+export function Textarea(props: TextareaProps) {
+  const hasReasonProp = 'disabledReason' in props;
+  const {
+    invalid = false,
+    resize = 'vertical',
+    disabled = false,
+    disabledReason,
+    className,
+    ref,
+    ...rest
+  } = props;
+
   const generatedId = useId();
   const reasonId = `${generatedId}-reason`;
   const hasReason = disabledReason !== undefined && disabledReason !== '';
   const showReason = disabled && hasReason;
+  const [wrapped, setWrapped] = useState(() => hasReasonProp || hasReason);
+  if ((hasReasonProp || hasReason) && !wrapped) {
+    setWrapped(true);
+  }
 
   const textarea = (
     <textarea
@@ -72,19 +79,25 @@ export function Textarea({
         BASE_CLASS,
         resize === 'none' ? 'resize-none' : 'resize-y',
         invalid ? 'border-fail' : 'border-neutral-400',
+        wrapped && 'disabled:pointer-events-none',
         className,
       )}
     />
   );
 
-  if (!hasReason) return textarea;
+  if (!wrapped) return textarea;
 
   return (
     <>
       {/* `w-full` on the wrapper: the textarea is `w-full` and the wrapper is
           now the element the layout sizes, exactly as `Button` hands `block`
           and `grow` across. */}
-      <Tooltip content={showReason ? disabledReason : undefined} wrap wrapFocusable={disabled} wrapClassName="w-full">
+      <Tooltip
+        content={showReason ? disabledReason : undefined}
+        wrap
+        wrapFocusable={showReason}
+        wrapClassName={cn('w-full', disabled && 'cursor-not-allowed')}
+      >
         {textarea}
       </Tooltip>
       {showReason ? (

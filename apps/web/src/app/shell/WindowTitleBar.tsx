@@ -86,11 +86,13 @@ export interface WindowTitleBarController {
 export function createWindowTitleBarController(
   adapter: DesktopWindowAdapter | null,
   reportError: (cause: unknown) => void,
+  onSuccess?: () => void,
 ): WindowTitleBarController {
   const run = async (operation: (window: DesktopWindowAdapter) => Promise<void>) => {
     if (!adapter) return;
     try {
       await operation(adapter);
+      onSuccess?.();
     } catch (cause) {
       reportError(cause);
     }
@@ -192,7 +194,10 @@ export function WindowTitleBar({
     let active = true;
     void resolveDesktopWindow()
       .then((window) => {
-        if (active) setDesktopWindow(window);
+        if (active) {
+          setDesktopWindow(window);
+          setActionFailed(false);
+        }
       })
       .catch(() => {
         if (active) setActionFailed(true);
@@ -203,7 +208,12 @@ export function WindowTitleBar({
   }, [adapter]);
 
   const controller = useMemo(
-    () => createWindowTitleBarController(desktopWindow, () => setActionFailed(true)),
+    () =>
+      createWindowTitleBarController(
+        desktopWindow,
+        () => setActionFailed(true),
+        () => setActionFailed(false),
+      ),
     [desktopWindow],
   );
   const controlClass = CONTROL_CLASS;
@@ -211,6 +221,7 @@ export function WindowTitleBar({
     if (desktopWindow === null) return;
     try {
       setMaximized(await desktopWindow.isMaximized());
+      setActionFailed(false);
     } catch {
       setActionFailed(true);
     }

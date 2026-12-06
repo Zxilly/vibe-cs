@@ -296,6 +296,54 @@ describe('AppShell — Ctrl K', () => {
     fireEvent.keyDown(search, { key: 'Enter' });
     expect(router.state.location.pathname).toBe(`/projects/${COLOGNE.id}`);
   });
+
+  it('registers real action commands in the 动作 group and wires crash-screen diagnostics export', async () => {
+    media = stubMatchMedia(false);
+    const exportDiagnostics = vi.fn(async () => ({
+      path: 'D:\\VibeCS\\diagnostics.zip',
+      created_at: '2026-12-06T00:00:00Z',
+      contains_secrets: false,
+    }));
+    const Bomb = () => {
+      throw new Error('boom');
+    };
+    const router = createMemoryRouter(
+      [
+        {
+          path: '/',
+          element: (
+            <DesktopClientProvider client={objectSearchClient({ exportDiagnostics }) as DesktopClient}>
+              <AppShell adapter={null} />
+            </DesktopClientProvider>
+          ),
+          children: [
+            { index: true, element: <span data-page="home">工作台内容</span> },
+            { path: 'crash', element: <Bomb /> },
+          ],
+        },
+      ],
+      { initialEntries: ['/'] },
+    );
+
+    const { getByRole, findByText } = renderInteractive(<RouterProvider router={router} />);
+    fireEvent.keyDown(document, { key: 'k', ctrlKey: true });
+    expect(document.querySelector('[data-command-id="action.import-demo"]')).not.toBeNull();
+    expect(document.querySelector('[data-command-id="action.new-project"]')).not.toBeNull();
+    expect(document.querySelector('[data-command-id="action.export-diagnostics"]')).not.toBeNull();
+    fireEvent.keyDown(document, { key: 'Escape' });
+
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      await act(async () => {
+        await router.navigate('/crash');
+      });
+      fireEvent.click(getByRole('button', { name: '导出诊断' }));
+      expect(await findByText('诊断报告已导出')).toBeTruthy();
+      expect(exportDiagnostics).toHaveBeenCalledTimes(1);
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
 });
 
 describe('AppShell — route viewport', () => {

@@ -48,6 +48,7 @@ import type { ReactNode } from 'react';
 
 import { OVERLAY_ACTIONS_CLASS, overlayActionClass } from './actionButton';
 import { useOverlayReturnFocus } from './overlayFocus';
+import { Button } from '../primitives/Button';
 import { cn } from '../cn';
 
 export type DialogTone = 'default' | 'destructive';
@@ -68,6 +69,8 @@ export interface DialogProps {
   busy?: boolean;
   /** Form validation only; unlike busy, this still allows dismissal. */
   confirmDisabled?: boolean;
+  /** Why confirm is currently unavailable (shown via Tooltip and `aria-describedby`). */
+  confirmDisabledReason?: string | undefined;
   className?: string;
 }
 
@@ -89,6 +92,7 @@ export function Dialog({
   tone = 'default',
   busy = false,
   confirmDisabled = false,
+  confirmDisabledReason,
   className,
 }: DialogProps) {
   const destructive = tone === 'destructive';
@@ -134,16 +138,19 @@ export function Dialog({
             <DialogPrimitive.Close disabled={busy} className={overlayActionClass('secondary')}>
               {cancelLabel ?? <Trans>取消</Trans>}
             </DialogPrimitive.Close>
-            <button
-              type="button"
+            <Button
+              variant={destructive ? 'danger' : 'primary'}
+              size="sm"
               onClick={onConfirm}
               disabled={confirmDisabled || busy}
+              {...(confirmDisabledReason === undefined
+                ? {}
+                : { disabledReason: confirmDisabled && !busy ? confirmDisabledReason : undefined })}
               aria-busy={busy || undefined}
               data-dialog-action="confirm"
-              className={overlayActionClass(destructive ? 'destructive' : 'primary')}
             >
               {confirmLabel}
-            </button>
+            </Button>
           </div>
         </DialogPrimitive.Content>
       </DialogPrimitive.Portal>

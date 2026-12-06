@@ -48,18 +48,32 @@ export interface AlertAction {
   disabled?: boolean;
 }
 
-export interface AlertProps {
+interface AlertBaseProps {
   variant: AlertVariant;
   /** The one-line message. 「导出未完成：磁盘空间不足，已保留工程与素材」 */
   children: ReactNode;
   /** Optional second line: 影响范围, 释放多少空间后可继续, 等等. */
   detail?: ReactNode;
-  /** Required — 每条都带一个主要恢复动作. */
-  action: AlertAction;
-  /** Only for notices the user may legitimately acknowledge without acting. */
-  onDismiss?: () => void;
   className?: string;
 }
+
+/**
+ * Every Notice must give the user a way out — either a primary recovery action,
+ * a dismiss control, or both. An Alert with neither does not type-check.
+ */
+export type AlertProps = AlertBaseProps & (
+  | {
+      /** Primary recovery action. */
+      action: AlertAction;
+      /** Only for notices the user may legitimately acknowledge without acting. */
+      onDismiss?: (() => void) | undefined;
+    }
+  | {
+      action?: AlertAction | undefined;
+      /** Dismiss control for acknowledgement-only notices. */
+      onDismiss: () => void;
+    }
+);
 
 interface VariantStyle {
   readonly Icon: LucideIcon;
@@ -146,15 +160,17 @@ export function Alert({ variant, children, detail, action, onDismiss, className 
         )}
       </div>
 
-      <button
-        type="button"
-        onClick={action.onAction}
-        disabled={action.disabled ?? false}
-        data-notice-action="primary"
-        className="min-h-6 flex-none px-1 text-sm text-accent-700 underline-offset-2 transition-colors hover:bg-action-hover hover:underline disabled:cursor-not-allowed disabled:opacity-45"
-      >
-        {action.label}
-      </button>
+      {action === undefined ? null : (
+        <button
+          type="button"
+          onClick={action.onAction}
+          disabled={action.disabled ?? false}
+          data-notice-action="primary"
+          className="min-h-6 flex-none px-1 text-sm text-accent-700 underline-offset-2 transition-colors hover:bg-action-hover hover:underline disabled:cursor-not-allowed disabled:opacity-45"
+        >
+          {action.label}
+        </button>
+      )}
 
       {onDismiss === undefined ? null : (
         <button

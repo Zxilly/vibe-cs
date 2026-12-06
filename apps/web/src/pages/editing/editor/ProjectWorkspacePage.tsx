@@ -2426,7 +2426,7 @@ export function ProjectWorkspacePage() {
       >
         <div className="flex flex-col gap-3">
           <p className="break-words leading-normal">
-            <Trans>「{current.name}」及其时间轴编辑记录会被永久删除，无法恢复。原始 Demo 文件和已导出的成片不会删除。</Trans>
+            <Trans>「{current.name}」及其时间轴编辑记录会被永久删除，无法恢复。</Trans>
           </p>
           {deleteProject.error === null ? null : (
             <Alert variant="danger" action={{ label: <Trans>重试</Trans>, onAction: confirmDeleteProject, disabled: deleteProject.isPending }}>

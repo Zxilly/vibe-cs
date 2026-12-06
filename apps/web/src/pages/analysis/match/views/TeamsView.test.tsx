@@ -67,7 +67,7 @@ describe('经济 — by side, and it says so', () => {
 
   it('prints an em dash rather than a low total when a round carried no price', () => {
     expect(html).toContain('data-match-economy-total');
-    expect(html).toContain('有回合缺少价格');
+    expect(html).toContain('部分回合缺少价格');
   });
 
   it('surfaces the purchases the analyser could not attribute', () => {

@@ -47,7 +47,7 @@ describe('RouteErrorState — 这个页面没能打开', () => {
   it('renders the artboard copy verbatim', () => {
     const html = renderMarkup(<RouteErrorState />);
     expect(html).toContain('这个页面没能打开');
-    expect(html).toContain('其他页面仍可使用。返回工作台继续操作。');
+    expect(html).toContain('返回工作台继续操作。');
     expect(html).toContain('返回工作台');
   });
 
@@ -84,7 +84,7 @@ describe('NotFound', () => {
 
   it('reads as an absence rather than a malfunction', () => {
     expect(html).toContain('找不到这个页面');
-    expect(html).toContain('这个地址不存在。其余功能不受影响。');
+    expect(html).toContain('这个地址不存在。');
     // The empty tone, not the failure card: the reference draws no 404 state,
     // and a missing route is not a broken one.
     expect(html).toContain('data-tone="empty"');

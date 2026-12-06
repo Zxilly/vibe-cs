@@ -75,7 +75,7 @@ export function ClipCameraInspection({ projectId, clipId, revision, sourceTimeSe
               <p className="mt-1 text-neutral-500"><Trans>时间相对录制开始。</Trans></p>
             </>
           )}
-          <p className="mt-2 text-neutral-500"><Trans>静态地图检查不包含烟雾，仅作提示，不阻止录制。</Trans></p>
+          <p className="mt-2 text-neutral-500"><Trans>静态地图检查仅作参考提示。</Trans></p>
         </>
       )}
     </section>

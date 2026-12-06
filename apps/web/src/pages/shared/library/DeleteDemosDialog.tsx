@@ -69,7 +69,7 @@ export function DeleteDemosDialog({
             />
           ) : null}
           {external.length > 0 ? (
-            <Plural value={external.length} other="# 条是外部文件，只移除记录，磁盘上的文件不会被删除。" />
+            <Plural value={external.length} other="# 条外部文件仅移除记录，保留原文件。" />
           ) : null}
         </p>
 

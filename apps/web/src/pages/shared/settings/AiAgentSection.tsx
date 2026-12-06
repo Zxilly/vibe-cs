@@ -246,7 +246,7 @@ export function AiAgentSection() {
             },
           }}
         >
-          <Plural value={removed} other="已删除 # 条对话，作品、后台任务和成片都还在" />
+          <Plural value={removed} other="已删除 # 条对话" />
         </Alert>
       )}
 
@@ -463,7 +463,7 @@ export function AiAgentSection() {
         <div className="flex flex-col gap-3">
           <p>
             <Trans>
-              超出保留范围的对话会被删除。作品、录制任务和成片不受影响。
+              将按保留策略删除超出范围的对话。
             </Trans>
           </p>
           {confirmError === null ? null : (
@@ -489,7 +489,7 @@ export function AiAgentSection() {
         <div className="flex flex-col gap-3">
           <p>
             <Trans>
-              清空会删除全部对话记录。作品、录制任务和成片继续保留。
+              将删除全部对话记录。
             </Trans>
           </p>
           {confirmError === null ? null : (
@@ -977,7 +977,7 @@ function ProviderParametersEditor({
           )}
         </Field>
         <p className="text-sm leading-normal text-neutral-600">
-          <Trans>模型、消息、工具和认证参数由应用管理，无需填写。</Trans>
+          <Trans>模型、消息、工具和认证参数由应用自动管理。</Trans>
         </p>
       </div>
     </details>
@@ -1040,7 +1040,7 @@ function RetentionRow({
   const keepAll = current.session_retention.mode === 'all';
   const applyDisabled = keepAll || disabled || applying;
   const applyDisabledReason = keepAll
-    ? t`当前策略为全部保留，无需清理`
+    ? t`当前策略为全部保留。`
     : applying
       ? t`正在按保留策略清理`
       : disabledReason;
@@ -1049,7 +1049,7 @@ function RetentionRow({
     <>
       <SettingsRow
         label={<Trans>保留多久</Trans>}
-        hint={<Trans>决定对话列表保留多久。成片和后台任务不会删除。</Trans>}
+        hint={<Trans>设置对话记录的保留范围。</Trans>}
         {...(disabledReason === undefined ? {} : { disabledReason })}
       >
         <Seg
@@ -1073,7 +1073,7 @@ function RetentionRow({
           trigger, and it is a confirmation away from deleting. */}
       <SettingsRow
         label={<Trans>立即清理</Trans>}
-        hint={<Trans>新策略不会立即清理旧对话。现在清理会按上面的策略删除超出范围的对话。</Trans>}
+        hint={<Trans>新策略作用于后续对话；点「立即应用」可按当前策略清理旧对话。</Trans>}
       >
         <Button
           size="sm"
@@ -1142,7 +1142,7 @@ function VideoLengthRow({ value, disabled, disabledReason, onCommit }: VideoLeng
   return (
     <SettingsRow
       label={<Trans>默认成片时长</Trans>}
-      hint={<Trans>用于规划剪辑时长，不会裁切成片。离开输入框或按 Enter 保存。</Trans>}
+      hint={<Trans>作为剪辑目标时长参考。失焦或按 Enter 保存。</Trans>}
       {...(disabledReason === undefined ? {} : { disabledReason })}
     >
       <div className="flex w-40 flex-col gap-1">
@@ -1299,7 +1299,7 @@ function StorageRow({
                 )}
               </p>
               <p className="mt-1 text-sm text-neutral-600">
-                <Trans>全部存在本机，不上传。</Trans>
+                <Trans>保存在本机。</Trans>
               </p>
             </>
           )}

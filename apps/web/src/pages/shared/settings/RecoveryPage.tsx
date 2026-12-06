@@ -173,7 +173,6 @@ export function RecoveryPage() {
           effect={
             <Trans>将用上一次自动备份覆盖当前配置文件，然后重新读取。</Trans>
           }
-          untouched={<Trans>不会删除 Demo、录制结果、成片、作品或对话记录。</Trans>}
           detail={
             status.data === undefined || status.data.affected_files.length === 0 ? null : (
               <ul className="flex flex-col gap-1 rounded-md border border-divider bg-neutral-100 px-3 py-2">
@@ -252,7 +251,6 @@ export function RecoveryPage() {
             )
           }
           effect={<Trans>删除录制或导出中断后留在暂存目录中的未完成文件。</Trans>}
-          untouched={<Trans>不会删除已完成的录制结果、成片或资料库记录。</Trans>}
           action={
             <Button
               variant="secondary"
@@ -331,13 +329,7 @@ export function RecoveryPage() {
               </Badge>
             )
           }
-          effect={<Trans>文件被手动移动或删除后，资料库里的记录会指向一个不存在的位置。将删除这些失效记录。</Trans>}
-          untouched={
-            /* The distinction that matters: this removes *records*, and the
-               files it removes records for are already gone. It cannot delete
-               a file, which is what makes it safe to offer here. */
-            <Trans>不会删除磁盘上的现有文件，只移除失效记录。</Trans>
-          }
+          effect={<Trans>文件移动或删除后，资料库中的对应记录会失效。此操作仅移除失效记录。</Trans>}
           action={
             <Button
               variant="secondary"
@@ -475,15 +467,13 @@ interface RecoveryCardProps {
   readonly state: ReactNode;
   /** 「会做什么」 — in files and records, not in verbs. */
   readonly effect: ReactNode;
-  /** 「不会动」 — the reason the page is usable. */
-  readonly untouched: ReactNode;
   readonly detail?: ReactNode;
   readonly action: ReactNode;
   readonly result?: ReactNode;
   readonly resultTone?: 'ok' | 'warn' | undefined;
 }
 
-function RecoveryCard({ title, state, effect, untouched, detail, action, result, resultTone = 'ok' }: RecoveryCardProps) {
+function RecoveryCard({ title, state, effect, detail, action, result, resultTone = 'ok' }: RecoveryCardProps) {
   return (
     <section className="flex flex-none flex-col overflow-hidden rounded-lg border border-divider bg-bg transition-colors hover:border-neutral-500">
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-divider bg-surface-chrome px-5 py-3.5">
@@ -494,7 +484,6 @@ function RecoveryCard({ title, state, effect, untouched, detail, action, result,
         <div className="flex min-w-0 flex-1 flex-col gap-2">
           {detail}
           <p className="max-w-prose text-sm leading-relaxed text-text">{effect}</p>
-          <p className="max-w-prose text-sm leading-relaxed text-neutral-600">{untouched}</p>
           {result === null || result === undefined ? null : (
             <p
               role="status"

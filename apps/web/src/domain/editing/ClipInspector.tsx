@@ -406,7 +406,7 @@ export function ClipInspector({
                 const updated = commit({ ...clip, material: { kind: 'planned' } });
                 if (updated === true) {
                   toast.info(t`已标记「${clip.name}」为待重录`, {
-                    description: t`点击顶部「录制缺失片段」即可重新采集；旧录制文件已保留。`,
+                    description: t`点击顶部「录制缺失片段」即可重新采集。`,
                   });
                 }
               }}

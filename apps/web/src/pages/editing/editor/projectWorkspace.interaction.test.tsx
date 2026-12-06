@@ -6026,7 +6026,7 @@ describe('unified project workspace', () => {
     fireEvent.click(await screen.findByRole('option', { name: '选择素材 Manage me' }));
     fireEvent.click(screen.getByRole('button', { name: '从项目移除素材 Manage me' }));
     const dialog = screen.getByRole('dialog', { name: '从项目移除素材？' });
-    expect(dialog.textContent).toContain('磁盘上的源文件不会删除');
+    expect(dialog.textContent).toContain('仅移除项目中的素材记录，保留源文件。');
     fireEvent.click(within(dialog).getByRole('button', { name: '移除素材' }));
     await waitFor(() => expect(deleteMediaAsset).toHaveBeenCalledWith('asset-manage'));
   });

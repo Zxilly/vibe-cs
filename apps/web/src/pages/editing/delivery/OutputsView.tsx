@@ -56,7 +56,7 @@ function deletionNotice(result: DeleteOutputResult): string {
     case 'file-staged':
       return t`记录已移除，文件还留在暂存目录里。到恢复中心清理暂存成片可以释放空间。`;
     case 'record-only':
-      return t`记录已移除，磁盘上的文件没有变化。`;
+      return t`已移除记录，原文件保留在磁盘。`;
   }
 }
 
@@ -263,7 +263,7 @@ export function OutputsView({ now, banner }: OutputsViewProps) {
         }}
         onDelete={confirmDelete}
         deleting={remove.isPending}
-        error={remove.isError ? dataErrorMessage(remove.error) ?? t`没有删除，记录和文件都还在。` : null}
+        error={remove.isError ? dataErrorMessage(remove.error) ?? t`删除失败，请重试。` : null}
       />
     </>
   );

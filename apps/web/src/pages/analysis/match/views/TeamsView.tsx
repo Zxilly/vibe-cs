@@ -361,7 +361,7 @@ export function EconomyPanel({
             ) : null}
             {totals.ct.spend === null || totals.t.spend === null ? (
               <span className="text-neutral-600">
-                <Trans>有回合缺少价格，花费合计以「—」表示而不是少算</Trans>
+                <Trans>部分回合缺少价格，花费合计显示为「—」</Trans>
               </span>
             ) : null}
           </p>

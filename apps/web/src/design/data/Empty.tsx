@@ -150,6 +150,6 @@ const PRESET_CONTENT: Record<EmptyPreset, PresetContent> = {
   },
   error: {
     title: <Trans>这个页面没能打开</Trans>,
-    description: <Trans>其余功能不受影响。你可以返回工作台，或把这次错误导出给开发者。</Trans>,
+    description: <Trans>你可以返回工作台，或把这次错误导出给开发者。</Trans>,
   },
 };

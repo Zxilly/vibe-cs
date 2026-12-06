@@ -257,7 +257,7 @@ describe('文件与资料库', () => {
     // part a user has to read before they press anything.
     render(<FilesSection />);
     await loaded('位置');
-    expect(document.body.textContent).toContain('已有文件保持原位');
+    expect(document.body.textContent).toContain('已有文件保留在原位置');
   });
 
   it('saves the complete Steam history connection without resetting other settings', async () => {
@@ -561,17 +561,15 @@ describe('高级与诊断', () => {
     });
     // The path, because a filename the user never saw is not findable.
     expect(result.textContent).toContain('report-2026-08-17.json');
-    expect(result.textContent).toContain('不含任何密钥或媒体内容');
+    expect(result.textContent).not.toContain('不含任何密钥');
     expect(screen.getByRole('button', { name: /定位文件/u })).not.toBeNull();
   });
 
-  it('says 不含密钥 only when the service said so', async () => {
+  it('writes only the report path even when contains_secrets is true', async () => {
     const exportDiagnostics = vi.fn(() =>
       Promise.resolve({
         path: String.raw`D:\CS2\diagnostics\report.json`,
         created_at: '2026-08-17T02:00:00.000Z',
-        // The page reads the flag rather than assuming it — a report that ever
-        // does carry one must not be handed over under a promise that it does not.
         contains_secrets: true,
       }),
     );

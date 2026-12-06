@@ -15,17 +15,17 @@ msgstr ""
 "X-Generator: @lingui/cli\n"
 
 #. placeholder {0}: cleanupStaged.data.failed
-#: src/pages/shared/settings/RecoveryPage.tsx:282
+#: src/pages/shared/settings/RecoveryPage.tsx:280
 msgid " 另有 {0} 个文件未能删除，可能正被占用。"
 msgstr " {0} files could not be deleted and may still be in use."
 
-#: src/pages/shared/settings/RecoveryPage.tsx:285
-#: src/pages/shared/settings/RecoveryPage.tsx:364
+#: src/pages/shared/settings/RecoveryPage.tsx:283
+#: src/pages/shared/settings/RecoveryPage.tsx:356
 msgid " 这次只扫描了一部分，可能还有剩余。"
 msgstr " This pass scanned only part of it; some may remain."
 
-#: src/pages/shared/settings/RecoveryPage.tsx:248
-#: src/pages/shared/settings/RecoveryPage.tsx:328
+#: src/pages/shared/settings/RecoveryPage.tsx:247
+#: src/pages/shared/settings/RecoveryPage.tsx:326
 msgid "· 只扫描了一部分"
 msgstr "· only part of it was scanned"
 
@@ -37,20 +37,20 @@ msgstr "‹ Back"
 msgid "‹ 返回后台任务"
 msgstr "‹ Back to background tasks"
 
+#. placeholder {0}: watchPaths.length
+#: src/pages/shared/settings/FilesSection.tsx:333
+msgid "{0, plural, =0 {尚未配置自动发现目录。} other {这 # 个目录里的新 Demo 会自动进入资料库。}}"
+msgstr "{0, plural, =0 {No watch folders configured.} other {New Demos in these # folders join the library automatically.}}"
+
 #. placeholder {0}: cleanupMissing.data.deleted
-#: src/pages/shared/settings/RecoveryPage.tsx:358
+#: src/pages/shared/settings/RecoveryPage.tsx:350
 msgid "{0, plural, =0 {没有失效记录。} other {已移除 # 条失效记录。}}"
 msgstr "{0, plural, =0 {No stale records.} other {Removed # stale records.}}"
 
 #. placeholder {0}: cleanupStaged.data.deleted
-#: src/pages/shared/settings/RecoveryPage.tsx:274
+#: src/pages/shared/settings/RecoveryPage.tsx:272
 msgid "{0, plural, =0 {没有需要清理的暂存文件。} other {已清理 # 个暂存文件。}}"
 msgstr "{0, plural, =0 {Nothing staged to clean.} other {Cleaned # staged files.}}"
-
-#. placeholder {0}: watchPaths.length
-#: src/pages/shared/settings/FilesSection.tsx:333
-msgid "{0, plural, =0 {目前不会自动发现任何 Demo。} other {这 # 个目录里的新 Demo 会自动进入资料库。}}"
-msgstr "{0, plural, =0 {Nothing is discovered automatically right now.} other {New Demos in these # folders join the library automatically.}}"
 
 #. placeholder {0}: rows.length
 #: src/pages/editing/projects/ProjectsPage.tsx:113
@@ -58,7 +58,7 @@ msgid "{0, plural, other {# 个作品}}"
 msgstr "{0, plural, one {# project} other {# projects}}"
 
 #. placeholder {0}: scan.data.staged.files
-#: src/pages/shared/settings/RecoveryPage.tsx:244
+#: src/pages/shared/settings/RecoveryPage.tsx:243
 msgid "{0, plural, other {# 个未完成的文件}}"
 msgstr "{0, plural, one {# unfinished file} other {# unfinished files}}"
 
@@ -89,11 +89,11 @@ msgstr "{0, plural, one {# day} other {# days}}"
 
 #. placeholder {0}: external.length
 #: src/pages/shared/library/DeleteDemosDialog.tsx:72
-msgid "{0, plural, other {# 条是外部文件，只移除记录，磁盘上的文件不会被删除。}}"
-msgstr "{0, plural, one {# of them is an external file: only the record is removed, and the file on disk is kept.} other {# of them are external files: only the records are removed, and the files on disk are kept.}}"
+msgid "{0, plural, other {# 条外部文件仅移除记录，保留原文件。}}"
+msgstr "{0, plural, one {# external file: removes the record only and keeps the original file.} other {# external files: removes the records only and keeps the original files.}}"
 
 #. placeholder {0}: scan.data.missing.records
-#: src/pages/shared/settings/RecoveryPage.tsx:325
+#: src/pages/shared/settings/RecoveryPage.tsx:323
 msgid "{0, plural, other {# 条记录找不到文件}}"
 msgstr "{0, plural, one {# record cannot find its file} other {# records cannot find their files}}"
 
@@ -460,8 +460,8 @@ msgid "{recordable} 段待录制"
 msgstr "{recordable} clips to record"
 
 #: src/pages/shared/settings/AiAgentSection.tsx:249
-msgid "{removed, plural, other {已删除 # 条对话，作品、后台任务和成片都还在}}"
-msgstr "{removed, plural, one {Deleted # conversation. Projects, background tasks, and outputs are preserved.} other {Deleted # conversations. Projects, background tasks, and outputs are preserved.}}"
+msgid "{removed, plural, other {已删除 # 条对话}}"
+msgstr "{removed, plural, one {Deleted # conversation} other {Deleted # conversations}}"
 
 #: src/pages/shared/settings/AiAgentSection.tsx:843
 msgid "{reserved} 由应用管理，请移除该项"
@@ -572,8 +572,8 @@ msgstr "{winnerName} won"
 #. placeholder {0}: deleteTarget?.name ?? ''
 #: src/pages/editing/editor/ProjectWorkspacePage.tsx:2429
 #: src/pages/editing/projects/ProjectsPage.tsx:230
-msgid "「{0}」及其时间轴编辑记录会被永久删除，无法恢复。原始 Demo 文件和已导出的成片不会删除。"
-msgstr "“{0}” and its timeline edit history will be permanently deleted and cannot be recovered. Original Demo files and exported outputs will not be deleted."
+msgid "「{0}」及其时间轴编辑记录会被永久删除，无法恢复。"
+msgstr "“{0}” and its timeline edit history will be permanently deleted and cannot be recovered."
 
 #: src/pages/editing/delivery/DeleteOutputDialog.tsx:44
 msgid "「{fileName}」会从磁盘删除，不能恢复。指向它的记录一起移除。"
@@ -837,10 +837,6 @@ msgstr "D"
 #: src/pages/shared/library/AddWatchDirectoryDialog.tsx:119
 msgid "D:\\CS2\\demos\\"
 msgstr "D:\\CS2\\demos\\"
-
-#: src/pages/analysis/match/views/viewChrome.tsx:634
-msgid "Demo 文件和资料库记录没有改动。重新分析会用当前版本重新生成结果并覆盖旧结果；如果只是暂时读不到，重试即可。反复失败时，到<0>设置与诊断</0>导出诊断包。"
-msgstr "The Demo file and its library record were not touched. Re-analysing regenerates the result with the current version and replaces the old one; if the read only failed for a moment, retry. If it keeps failing, export a diagnostics bundle from <0>Settings & Diagnostics</0>."
 
 #: src/pages/shared/library/LibraryInspector.tsx:227
 msgid "Demo 文件缺失，无法分析"
@@ -1229,18 +1225,6 @@ msgstr "Download request failed"
 msgid "下载选中的 {0} 场"
 msgstr "Download the {0} selected matches"
 
-#: src/pages/shared/settings/RecoveryPage.tsx:176
-msgid "不会删除 Demo、录制结果、成片、作品或对话记录。"
-msgstr "This won't delete Demos, recordings, finished files, projects, or conversation history."
-
-#: src/pages/shared/settings/RecoveryPage.tsx:255
-msgid "不会删除已完成的录制结果、成片或资料库记录。"
-msgstr "This won't delete finished recordings, finished files, or library entries."
-
-#: src/pages/shared/settings/RecoveryPage.tsx:339
-msgid "不会删除磁盘上的现有文件，只移除失效记录。"
-msgstr "This won't delete existing files on disk; it only removes stale records."
-
 #: src/app/shell/WorkspaceModeIntro.tsx:74
 msgid "不再显示"
 msgstr "Don't show again"
@@ -1402,6 +1386,14 @@ msgstr "Relocating source files is supported on desktop only"
 #: src/domain/editing/ProjectMediaWorkspace.tsx:416
 msgid "仅视频素材支持"
 msgstr "Video media only"
+
+#: src/pages/editing/delivery/DeleteOutputDialog.tsx:48
+msgid "仅移除「{fileName}」的记录，保留磁盘文件。"
+msgstr "Removes the record for \"{fileName}\" only and keeps the file on disk."
+
+#: src/domain/editing/ProjectMediaWorkspace.tsx:1021
+msgid "仅移除项目中的素材记录，保留源文件。"
+msgstr "Removes the media record from the project only and keeps the source file."
 
 #: src/pages/shared/library/LibraryFilters.tsx:272
 msgid "仅表格视图支持列配置"
@@ -1567,6 +1559,10 @@ msgstr "Low {0}"
 msgid "作业编号"
 msgstr "Job ID"
 
+#: src/pages/shared/settings/AiAgentSection.tsx:1145
+msgid "作为剪辑目标时长参考。失焦或按 Enter 保存。"
+msgstr "Target duration reference for editing. Leave the field or press Enter to save."
+
 #: src/pages/editing/editor/ProjectWorkspacePage.tsx:2009
 #: src/pages/editing/projects/ProjectsPage.tsx:112
 #: src/terminology.ts:32
@@ -1622,10 +1618,6 @@ msgstr "Project Workspace Panel"
 msgid "作品排序"
 msgstr "Sort projects"
 
-#: src/domain/project/quickAdd.tsx:86
-msgid "作品没有被修改，请重试。"
-msgstr "The project was not changed. Try again."
-
 #. placeholder {0}: dataErrorMessage(demoProject.error)
 #: src/pages/analysis/match/MatchWorkspacePage.tsx:244
 msgid "作品没能新建：{0}"
@@ -1655,6 +1647,10 @@ msgstr "You · Delivery Review"
 msgid "你仍可查看预览和时间轴。Agent 完成后即可继续编辑。"
 msgstr "You can still view the preview and timeline. Editing resumes when the Agent finishes."
 
+#: src/design/data/Empty.tsx:153
+msgid "你可以返回工作台，或把这次错误导出给开发者。"
+msgstr "Return to the workspace, or export this error for the developers."
+
 #: src/pages/shared/settings/MapGeometrySettings.tsx:15
 msgid "使用地图时按需生成缓存，地图更新后自动重新生成。"
 msgstr "Maps are cached automatically when needed and regenerated after game updates."
@@ -1662,7 +1658,7 @@ msgstr "Maps are cached automatically when needed and regenerated after game upd
 #: src/app/command/commandRegistry.ts:222
 #: src/app/routeCrumb.ts:74
 #: src/pages/shared/onboarding/GuidePage.tsx:42
-#: src/pages/shared/settings/AdvancedSection.tsx:348
+#: src/pages/shared/settings/AdvancedSection.tsx:342
 msgid "使用引导"
 msgstr "Getting started"
 
@@ -1716,6 +1712,10 @@ msgstr "Clear key on save"
 #: src/pages/analysis/match/views/RoundsView.tsx:676
 msgid "保存回合注释失败：{saveError}"
 msgstr "Failed to save round note: {saveError}"
+
+#: src/pages/shared/settings/AiAgentSection.tsx:1302
+msgid "保存在本机。"
+msgstr "Stored locally."
 
 #: src/pages/shared/library/LibraryInspector.tsx:509
 msgid "保存备注"
@@ -1795,7 +1795,7 @@ msgstr "The retention policy was not applied"
 msgid "修剪模式"
 msgstr "Trim mode"
 
-#: src/pages/shared/settings/AdvancedSection.tsx:341
+#: src/pages/shared/settings/AdvancedSection.tsx:335
 msgid "修复配置或清理残留文件。"
 msgstr "Repair settings or clean up leftover files."
 
@@ -2017,10 +2017,6 @@ msgstr "Keep all"
 msgid "全部修改"
 msgstr "All changes"
 
-#: src/pages/shared/settings/AiAgentSection.tsx:1302
-msgid "全部存在本机，不上传。"
-msgstr "All of it stays on this machine; nothing is uploaded."
-
 #: src/domain/editing/ProjectMediaWorkspace.tsx:594
 msgid "全部状态"
 msgstr "All statuses"
@@ -2169,22 +2165,10 @@ msgctxt "utility-item"
 msgid "其他道具"
 msgstr "Other utility"
 
-#: src/app/boundary/RouteBoundary.tsx:135
-msgid "其他页面仍可使用。返回工作台，或导出这次错误的诊断信息。"
-msgstr "Other pages still work. Return to the workspace, or export diagnostic info for this error."
-
-#: src/app/boundary/RouteBoundary.tsx:134
-msgid "其他页面仍可使用。返回工作台继续操作。"
-msgstr "Other pages are still available. Return to the workbench to continue."
-
 #. placeholder {0}: inspection.issues.length - 4
 #: src/domain/editing/ClipCameraInspection.tsx:71
 msgid "其余 {0} 段问题"
 msgstr "{0} more issue intervals"
-
-#: src/design/data/Empty.tsx:153
-msgid "其余功能不受影响。你可以返回工作台，或把这次错误导出给开发者。"
-msgstr "Everything else keeps working. Go back to the dashboard, or export this error for the developers."
 
 #. placeholder {0}: highlights.length
 #: src/pages/analysis/match/views/HighlightsView.tsx:253
@@ -2265,10 +2249,6 @@ msgstr "Write down what is worth revisiting in this match"
 msgid "写入 · Write"
 msgstr "Write"
 
-#: src/pages/shared/settings/AiAgentSection.tsx:1052
-msgid "决定对话列表保留多久。成片和后台任务不会删除。"
-msgstr "Decides how long conversations are kept. Finished files and background tasks are not deleted."
-
 #: src/pages/shared/settings/GameSection.tsx:259
 msgid "决定录制音轨里保留谁的语音。"
 msgstr "Whose voice is kept in the recorded audio."
@@ -2298,8 +2278,8 @@ msgid "出点已设置"
 msgstr "Out point set"
 
 #: src/domain/project/AddToProjectDialog.tsx:116
-msgid "出点必须晚于入点。请取消并调整选材范围，作品尚未修改。"
-msgstr "The out point must follow the in point. Cancel and adjust the source range. The project has not been changed."
+msgid "出点必须晚于入点，请返回调整选材范围。"
+msgstr "The out point must follow the in point. Return and adjust the source range."
 
 #: src/domain/editing/ClipInspector.tsx:935
 msgid "出点须晚于入点"
@@ -2608,6 +2588,10 @@ msgstr "Delete project…"
 msgid "删除区间 {0} 前的速度关键帧"
 msgstr "Delete speed keyframes before {0}"
 
+#: src/pages/editing/delivery/OutputsView.tsx:266
+msgid "删除失败，请重试。"
+msgstr "Delete failed. Try again."
+
 #: src/domain/editing/ProjectTimeline.tsx:3361
 msgid "删除已渲染预览文件？"
 msgstr "Delete rendered preview files?"
@@ -2625,7 +2609,7 @@ msgstr "Delete current view"
 msgid "删除当前视图「{0}」"
 msgstr "Delete current view “{0}”"
 
-#: src/pages/shared/settings/RecoveryPage.tsx:254
+#: src/pages/shared/settings/RecoveryPage.tsx:253
 msgid "删除录制或导出中断后留在暂存目录中的未完成文件。"
 msgstr "Delete unfinished files left in the staging directory after interrupted recordings or exports."
 
@@ -3120,14 +3104,6 @@ msgstr "Only the desktop build can locate a file in the file manager."
 msgid "只有视频素材可生成代理"
 msgstr "Only video assets can generate proxies"
 
-#: src/pages/editing/delivery/DeleteOutputDialog.tsx:48
-msgid "只移除「{fileName}」的记录，磁盘上的文件不会被删除。"
-msgstr "Only the record of \"{fileName}\" is removed; the file on disk is not deleted."
-
-#: src/domain/editing/ProjectMediaWorkspace.tsx:1021
-msgid "只移除项目中的素材记录；磁盘上的源文件不会删除。"
-msgstr "Only removes the media record from the project; the source file on disk is not deleted."
-
 #: src/pages/editing/projects/ProjectsPage.tsx:253
 msgid "可以导出"
 msgstr "Ready to export"
@@ -3466,15 +3442,15 @@ msgid "回放与录制都用它。"
 msgstr "Playback and recording both use it."
 
 #: src/pages/shared/onboarding/GuidePage.tsx:229
-msgid "回放与录制都需要它。导入和分析不受影响，可以先做那两步。"
-msgstr "Playback and recording both need it. Importing and analysing are unaffected — those two steps can be done first."
+msgid "回放与录制都需要它，当前可先导入和分析。"
+msgstr "Required for playback and recording. Import and analysis are available now."
 
 #: src/pages/analysis/match/viewContract.ts:233
 msgctxt "match-view"
 msgid "回放与热力图"
 msgstr "Replay & heatmap"
 
-#: src/pages/shared/settings/AdvancedSection.tsx:373
+#: src/pages/shared/settings/AdvancedSection.tsx:367
 msgid "回放中"
 msgstr "Playing back"
 
@@ -4030,7 +4006,7 @@ msgstr "Some files could not be imported. Successfully imported files have been 
 msgid "导入比赛、创建作品，检查录制与导出环境"
 msgstr "Import matches, create a project, and check recording and export requirements"
 
-#: src/pages/shared/settings/AdvancedSection.tsx:349
+#: src/pages/shared/settings/AdvancedSection.tsx:343
 msgid "导入比赛、创建作品，检查录制与导出环境。"
 msgstr "Import matches, create a project, and check recording and export requirements."
 
@@ -4124,8 +4100,8 @@ msgid "导出成片与波形分析用它。"
 msgstr "Exporting a finished cut and analysing waveforms use it."
 
 #: src/pages/shared/onboarding/GuidePage.tsx:237
-msgid "导出成片需要它。录制与分析不受影响，但导不出文件。"
-msgstr "Exporting a finished cut needs it. Recording and analysis are unaffected, but nothing can be written out."
+msgid "导出成片需要它，当前可先分析和录制。"
+msgstr "Required for exporting finished cuts. Analysis and recording are available now."
 
 #: src/pages/editing/editor/ProjectWorkspacePage.tsx:992
 msgid "导出时间轴互换文件"
@@ -4168,17 +4144,30 @@ msgstr "Export library metadata"
 msgid "将 {0} 移出比较"
 msgstr "Remove {0} from comparison"
 
+#: src/domain/task/TaskCancelButton.tsx:67
+msgid "将中止本次下载，稍后可重新下载。"
+msgstr "This download will stop. You can download it again later."
+
+#: src/domain/task/TaskCancelButton.tsx:52
+#: src/domain/task/TaskCancelButton.tsx:57
+msgid "将中止本次导出，稍后可重新导出。"
+msgstr "This export will stop. You can export again later."
+
 #. placeholder {0}: pendingDestructive?.count ?? 0
 #: src/domain/editing/ProjectTimeline.tsx:3382
-msgid "将删除 {0} 个时间轴预览缓存文件以释放空间，不影响原始素材和已导出成片。"
-msgstr "Deletes {0} timeline preview cache files to free up space. Source media and exported outputs are not affected."
+msgid "将删除 {0} 个时间轴预览缓存文件以释放空间。"
+msgstr "Deletes {0} timeline preview cache files to free up space."
 
 #. placeholder {0}: current?.name
 #: src/domain/editing/ProjectWorkspaceManager.tsx:224
-msgid "将删除「{0}」并回到剪辑布局，作品内容不会改变。"
-msgstr "Delete “{0}” and return to the Editing layout. Project content will stay intact."
+msgid "将删除「{0}」并回到剪辑布局。"
+msgstr "Delete “{0}” and return to the Editing layout."
 
-#: src/pages/shared/settings/RecoveryPage.tsx:423
+#: src/pages/shared/settings/AiAgentSection.tsx:491
+msgid "将删除全部对话记录。"
+msgstr "All conversation history will be deleted."
+
+#: src/pages/shared/settings/RecoveryPage.tsx:415
 msgid "将删除暂存目录中的未完成文件。如需保留用于恢复，请先将文件复制到其他目录。"
 msgstr "Unfinished files in the staging directory will be deleted. To keep them for recovery, copy them to another directory first."
 
@@ -4194,7 +4183,11 @@ msgstr "Save current layout as…"
 msgid "将所选片段合并为嵌套片段，双击可继续编辑。"
 msgstr "Combine selected clips into a nested clip. Double-click it to edit."
 
-#: src/pages/shared/settings/RecoveryPage.tsx:392
+#: src/pages/shared/settings/AiAgentSection.tsx:465
+msgid "将按保留策略删除超出范围的对话。"
+msgstr "Conversations beyond the retention limit will be deleted."
+
+#: src/pages/shared/settings/RecoveryPage.tsx:384
 msgid "将用上一次自动备份覆盖当前配置。备份之后的设置改动会丢失，无法撤销。"
 msgstr "The last automatic backup will replace the current configuration. Changes made since that backup will be lost. This cannot be undone."
 
@@ -4202,7 +4195,7 @@ msgstr "The last automatic backup will replace the current configuration. Change
 msgid "将用上一次自动备份覆盖当前配置文件，然后重新读取。"
 msgstr "This will overwrite the current config file with the last automatic backup, then reload it."
 
-#: src/pages/shared/settings/RecoveryPage.tsx:457
+#: src/pages/shared/settings/RecoveryPage.tsx:449
 msgid "将移除找不到文件的记录。如果文件只是被移动，请先放回原位，以免对应记录被移除。"
 msgstr "Records whose files cannot be found will be removed. If a file was moved, return it to its original location first to keep its record."
 
@@ -4285,7 +4278,7 @@ msgstr "Work mode"
 msgid "左对齐"
 msgstr "Align Left"
 
-#: src/pages/shared/settings/RecoveryPage.tsx:206
+#: src/pages/shared/settings/RecoveryPage.tsx:205
 msgid "已从备份恢复配置，重新读取后生效。"
 msgstr "Configuration restored from the backup; it takes effect once re-read."
 
@@ -4308,12 +4301,9 @@ msgid "已允许"
 msgstr "Allowed"
 
 #: src/pages/shared/library/history/MatchHistoryTable.tsx:39
+#: src/pages/shared/library/history/MatchHistoryTable.tsx:213
 msgid "已入库"
 msgstr "In library"
-
-#: src/pages/shared/library/history/MatchHistoryTable.tsx:213
-msgid "已入库，无需重复下载"
-msgstr "Already in the library; no download needed"
 
 #: src/domain/editing/ProjectAgentPanel.tsx:799
 msgid "已准备好编辑。"
@@ -4447,8 +4437,8 @@ msgid "已录制 {recordedCount}"
 msgstr "Recorded {recordedCount}"
 
 #: src/domain/task/TaskCancelButton.tsx:47
-msgid "已录完的片段会保留在成品文件里，没录完的片段不会生成。作品和剪辑单不受影响，可以重新发起录制。"
-msgstr "Clips already recorded stay in your output files; unfinished clips will not be produced. The project and its shot list are unaffected, and you can start recording again."
+msgid "已录完的片段会保留在成品文件中，稍后可重新发起录制。"
+msgstr "Recorded clips stay in your finished files. You can start recording again later."
 
 #: src/pages/shared/settings/GameSection.tsx:144
 msgid "已恢复自动检测 CS2 目录"
@@ -4512,8 +4502,8 @@ msgstr "API key is marked for removal; cannot test connection"
 #. placeholder {0}: cleanup.data.inspected
 #. placeholder {1}: cleanup.data.deleted
 #: src/pages/editing/delivery/DeliveryPage.tsx:37
-msgid "已检查 {0} 条记录，移除 {1} 条无效记录。磁盘文件没有变化。"
-msgstr "Checked {0} records and removed {1} invalid records. Files on disk were unchanged."
+msgid "已检查 {0} 条记录，移除 {1} 条无效记录。"
+msgstr "Checked {0} records and removed {1} invalid records."
 
 #: src/domain/editing/ProjectAgentPanel.tsx:798
 msgid "已检查录制范围，请在录制后确认画面。"
@@ -4553,6 +4543,10 @@ msgstr "Elapsed {duration}"
 #: src/domain/task/useTaskActions.tsx:190
 msgid "已移除记录"
 msgstr "Removed record"
+
+#: src/pages/editing/delivery/OutputsView.tsx:59
+msgid "已移除记录，原文件保留在磁盘。"
+msgstr "Record removed. The original file remains on disk."
 
 #: src/pages/analysis/match/views/RoundsView.tsx:424
 msgid "已经是最后一个回合"
@@ -4879,8 +4873,8 @@ msgid "当前片段只读，请先结束 Agent 编辑或解锁轨道。"
 msgstr "This clip is read-only. End the Agent editing session or unlock the track first."
 
 #: src/pages/shared/settings/AiAgentSection.tsx:1043
-msgid "当前策略为全部保留，无需清理"
-msgstr "Retention policy is set to keep all; nothing to clean"
+msgid "当前策略为全部保留。"
+msgstr "Retention is set to keep all."
 
 #. placeholder {0}: context.round
 #: src/pages/analysis/match/views/ReplayView.tsx:741
@@ -4904,7 +4898,7 @@ msgstr "Current track automation value {label}"
 msgid "当前运行状态"
 msgstr "Current runtime state"
 
-#: src/pages/shared/settings/RecoveryPage.tsx:196
+#: src/pages/shared/settings/RecoveryPage.tsx:195
 msgid "当前配置完整，备份恢复保持关闭"
 msgstr "The current configuration is complete, so backup restore stays off"
 
@@ -4917,10 +4911,10 @@ msgid "录制、导出、下载和分析开始后会出现在这里。"
 msgstr "Recordings, exports, downloads and analyses appear here once they start."
 
 #: src/pages/editing/workspace/EnvironmentNotice.tsx:77
-msgid "录制不可用，分析与编辑不受影响"
-msgstr "Recording unavailable; analysis and editing are available"
+msgid "录制不可用"
+msgstr "Recording unavailable"
 
-#: src/pages/shared/settings/AdvancedSection.tsx:377
+#: src/pages/shared/settings/AdvancedSection.tsx:371
 msgid "录制中"
 msgstr "Recording"
 
@@ -5032,8 +5026,8 @@ msgid "录制语音"
 msgstr "Recording voice"
 
 #: src/pages/shared/onboarding/GuidePage.tsx:233
-msgid "录制需要它。导入、分析和剪辑都不受影响。"
-msgstr "Recording needs it. Importing, analysis and editing are unaffected."
+msgid "录制需要它，当前可先导入、分析和剪辑。"
+msgstr "Required for recording. Import, analysis, and editing are available now."
 
 #: src/pages/shared/settings/GameSection.tsx:216
 msgid "录制默认值"
@@ -5101,13 +5095,13 @@ msgstr "Terrorists"
 msgid "恒定功率"
 msgstr "Constant power"
 
-#: src/pages/shared/settings/AdvancedSection.tsx:337
+#: src/pages/shared/settings/AdvancedSection.tsx:331
 msgid "恢复与引导"
 msgstr "Recovery and guide"
 
 #: src/app/command/commandRegistry.ts:216
 #: src/app/routeCrumb.ts:73
-#: src/pages/shared/settings/AdvancedSection.tsx:340
+#: src/pages/shared/settings/AdvancedSection.tsx:334
 #: src/pages/shared/settings/RecoveryPage.tsx:97
 msgid "恢复中心"
 msgstr "Recovery center"
@@ -5134,7 +5128,7 @@ msgstr "Restore provider defaults"
 msgid "恢复自动检测"
 msgstr "Restore auto-detect"
 
-#: src/pages/shared/settings/RecoveryPage.tsx:398
+#: src/pages/shared/settings/RecoveryPage.tsx:390
 msgid "恢复配置失败，请重试。"
 msgstr "Failed to restore settings. Try again."
 
@@ -5177,8 +5171,8 @@ msgid "成片导出"
 msgstr "Final export"
 
 #: src/domain/editing/ProjectAgentPanel.tsx:657
-msgid "成片已准备好导出。确认后才会写出 MP4 文件。"
-msgstr "The finished file is ready to export. The MP4 will only be written after you confirm."
+msgid "成片已准备好导出，确认后开始写出 MP4。"
+msgstr "Ready to export. Confirm to write the MP4."
 
 #: src/pages/shared/settings/GameSection.tsx:248
 msgid "成片画面里保留左上角的小地图。"
@@ -5212,7 +5206,7 @@ msgstr "Tactical view"
 msgid "所属作品"
 msgstr "Project"
 
-#: src/pages/shared/settings/RecoveryPage.tsx:315
+#: src/pages/shared/settings/RecoveryPage.tsx:313
 msgid "所有记录都能找到文件"
 msgstr "Every record can find its file"
 
@@ -5291,7 +5285,7 @@ msgstr "Open Steam settings"
 
 #: src/pages/editing/workspace/HomePage.tsx:95
 msgid "打开一场可选材的比赛，挑选片段加入作品，第一份作品就从这里开始。"
-msgstr "Open a match that is ready to pick from and add clips to a project — that is how your first project starts."
+msgstr "Open an analyzed match and add clips to start your first project."
 
 #: src/domain/task/TaskDetailBody.tsx:78
 msgid "打开任务页"
@@ -5309,7 +5303,7 @@ msgctxt "palette-hint"
 msgid "打开作品"
 msgstr "Open project"
 
-#: src/pages/shared/settings/AdvancedSection.tsx:352
+#: src/pages/shared/settings/AdvancedSection.tsx:346
 msgid "打开使用引导"
 msgstr "Open getting started"
 
@@ -5330,7 +5324,7 @@ msgctxt "palette-hint"
 msgid "打开工作区"
 msgstr "Open workspace"
 
-#: src/pages/shared/settings/AdvancedSection.tsx:344
+#: src/pages/shared/settings/AdvancedSection.tsx:338
 msgid "打开恢复中心"
 msgstr "Open recovery center"
 
@@ -5493,11 +5487,7 @@ msgstr "Collapse track {label}"
 msgid "折叠面板分组"
 msgstr "Collapse panel group"
 
-#: src/pages/shared/settings/AdvancedSection.tsx:316
-msgid "报告已写入 {reportPath}，不含任何密钥或媒体内容。"
-msgstr "Report written to {reportPath}, without any secrets or media content."
-
-#: src/pages/shared/settings/AdvancedSection.tsx:314
+#: src/pages/shared/settings/AdvancedSection.tsx:311
 msgid "报告已写入 {reportPath}。"
 msgstr "Report written to {reportPath}."
 
@@ -5525,13 +5515,13 @@ msgstr "Reject"
 msgid "拒绝这次外部执行请求。"
 msgstr "Decline this external execution request."
 
+#: src/domain/editing/TimelineToolStrip.tsx:94
+msgid "拖动平移时间轴画布"
+msgstr "Drag to pan the timeline canvas"
+
 #: src/domain/editing/ProjectTimeline.tsx:3507
 msgid "拖动播放头时间码"
 msgstr "Drag the playhead timecode"
-
-#: src/domain/editing/TimelineToolStrip.tsx:94
-msgid "拖动时间轴画布，不改变播放头或片段"
-msgstr "Drag the timeline canvas without changing the playhead or clips"
 
 #: src/domain/editing/TimelineToolStrip.tsx:166
 msgid "拖动片段终点改变播放速度和时长"
@@ -5567,7 +5557,7 @@ msgstr "Duration"
 msgid "持续时间（秒）"
 msgstr "Duration (seconds)"
 
-#: src/pages/shared/settings/RecoveryPage.tsx:293
+#: src/pages/shared/settings/RecoveryPage.tsx:291
 msgid "指向不存在文件的记录"
 msgstr "Records pointing at files that are gone"
 
@@ -5807,11 +5797,15 @@ msgstr "Actions"
 
 #: src/domain/editing/ProjectAgentPanel.tsx:580
 msgid "操作未完成，查看错误详情"
-msgstr "Operation incomplete — view error details"
+msgstr "Operation incomplete. View error details"
 
 #: src/pages/shared/settings/RecoveryPage.tsx:135
 msgid "操作未完成，请重新检查后重试。"
 msgstr "The operation did not finish. Run the checks again, then retry."
+
+#: src/domain/project/quickAdd.tsx:86
+msgid "操作未生效，请重试。"
+msgstr "Action failed. Try again."
 
 #: src/data/queryClient.ts:28
 msgid "操作未能完成"
@@ -5947,6 +5941,10 @@ msgstr "The file is no longer at its original location. Its record is preserved.
 msgid "文件已删除。"
 msgstr "File deleted."
 
+#: src/pages/shared/settings/RecoveryPage.tsx:332
+msgid "文件移动或删除后，资料库中的对应记录会失效。此操作仅移除失效记录。"
+msgstr "When a file is moved or deleted, its library record becomes invalid. This action removes stale records only."
+
 #: src/pages/editing/delivery/OutputCard.tsx:180
 msgid "文件类型"
 msgstr "File type"
@@ -5957,10 +5955,6 @@ msgstr "File type"
 #: src/pages/shared/library/libraryFormat.ts:196
 msgid "文件缺失"
 msgstr "File missing"
-
-#: src/pages/shared/settings/RecoveryPage.tsx:334
-msgid "文件被手动移动或删除后，资料库里的记录会指向一个不存在的位置。将删除这些失效记录。"
-msgstr "When a file is moved or deleted by hand, the library's record points at a location that no longer exists. This will delete these invalid records."
 
 #: src/domain/task/TaskDetailBody.tsx:161
 msgid "文件路径"
@@ -6050,17 +6044,21 @@ msgstr "New panel group"
 msgid "新建音频轨道"
 msgstr "New audio track"
 
+#: src/pages/shared/settings/FilesSection.tsx:178
+msgid "新文件将保存到此目录，已有文件保留在原位置。"
+msgstr "New files are saved here; existing files remain in their current folder."
+
 #: src/pages/shared/settings/FilesSection.tsx:567
-msgid "新文件会写到 {movingTo}。旧目录里的录制结果、成片和索引不会移动， 资料库记录仍指向原位置。"
-msgstr "New files will be written to {movingTo}. Recordings, finished files, and indexes in the old directory won't be moved, and library records will still point to the original location."
+msgid "新文件将写入 {movingTo}，原有记录继续指向旧目录。"
+msgstr "New files will be saved to {movingTo}. Existing records will continue pointing to the previous folder."
 
 #: src/pages/shared/library/LibraryInspector.tsx:444
 msgid "新标签名称"
 msgstr "New tag name"
 
 #: src/pages/shared/settings/AiAgentSection.tsx:1076
-msgid "新策略不会立即清理旧对话。现在清理会按上面的策略删除超出范围的对话。"
-msgstr "A new policy does not clean up old conversations by itself. Cleaning up now deletes the conversations outside the policy above."
+msgid "新策略作用于后续对话；点「立即应用」可按当前策略清理旧对话。"
+msgstr "New policies apply to future conversations. Click \"Apply now\" to clean up older ones."
 
 #: src/domain/editing/ProjectMediaWorkspace.tsx:919
 msgid "方法"
@@ -6445,7 +6443,7 @@ msgstr "Pause source media"
 msgid "暂停预览（空格）"
 msgstr "Pause preview (Space)"
 
-#: src/pages/shared/settings/RecoveryPage.tsx:234
+#: src/pages/shared/settings/RecoveryPage.tsx:233
 msgid "暂存目录里没有未完成的文件"
 msgstr "No unfinished files in the staging folder"
 
@@ -6511,10 +6509,6 @@ msgstr "More media actions"
 msgid "更多面板"
 msgstr "More panels"
 
-#: src/domain/editing/TimelineToolStrip.tsx:148
-msgid "更换片段的源入点和源出点，不改变时间轴位置与时长"
-msgstr "Change the clip's source In and Out points without moving it or changing its duration on the timeline"
-
 #: src/pages/shared/settings/FilesSection.tsx:216
 #: src/pages/shared/settings/GameSection.tsx:175
 msgid "更改"
@@ -6523,10 +6517,6 @@ msgstr "Change"
 #: src/pages/shared/settings/GameSection.tsx:124
 msgid "更改仅影响之后的录制。"
 msgstr "Changes apply to future recordings."
-
-#: src/pages/shared/settings/FilesSection.tsx:178
-msgid "更改后仅影响新文件，已有文件保持原位。"
-msgstr "Changes apply to new files only. Existing files stay in place."
 
 #: src/pages/editing/editor/ProjectWorkspacePage.tsx:2207
 msgid "更改片段速度（Fit to Fill）"
@@ -6561,10 +6551,6 @@ msgstr "Replace"
 msgid "有 {0} 场对局未能加入下载队列。"
 msgstr "{0} matches could not be queued for download."
 
-#: src/pages/analysis/match/views/TeamsView.tsx:364
-msgid "有回合缺少价格，花费合计以「—」表示而不是少算"
-msgstr "Some rounds carry no prices, so the spend total shows “—” instead of undercounting"
-
 #: src/pages/shared/library/AddWatchDirectoryDialog.tsx:143
 msgid "服务当前按目录递归监听，子目录会一同纳入"
 msgstr "The service watches this directory recursively, including subfolders"
@@ -6586,7 +6572,7 @@ msgstr "Not downloaded"
 msgid "未启用源声道"
 msgstr "Source audio channel not enabled"
 
-#: src/pages/shared/settings/RecoveryPage.tsx:212
+#: src/pages/shared/settings/RecoveryPage.tsx:211
 msgid "未完成的暂存成品文件"
 msgstr "Unfinished staged files"
 
@@ -6713,11 +6699,11 @@ msgstr "Only some directories were scanned. Some records may remain unchecked."
 msgid "本次已加入 {addedCount} 个"
 msgstr "{addedCount} added this visit"
 
-#: src/pages/shared/settings/RecoveryPage.tsx:314
+#: src/pages/shared/settings/RecoveryPage.tsx:312
 msgid "本次扫描未发现失效记录，仅检查了部分内容"
 msgstr "No missing-file records found. This scan checked only part of the data."
 
-#: src/pages/shared/settings/RecoveryPage.tsx:233
+#: src/pages/shared/settings/RecoveryPage.tsx:232
 msgid "本次扫描未发现暂存文件，仅检查了部分内容"
 msgstr "No staged files found. This scan checked only part of the data."
 
@@ -7031,8 +7017,8 @@ msgid "模型"
 msgstr "Model"
 
 #: src/pages/shared/settings/AiAgentSection.tsx:980
-msgid "模型、消息、工具和认证参数由应用管理，无需填写。"
-msgstr "The app manages model, message, tool and authentication parameters."
+msgid "模型、消息、工具和认证参数由应用自动管理。"
+msgstr "Model, message, tool, and authentication parameters are managed automatically."
 
 #: src/pages/shared/settings/AiAgentSection.tsx:302
 msgid "模型设置已保存"
@@ -7082,7 +7068,7 @@ msgstr "Collecting clips for"
 msgid "正在保存"
 msgstr "Saving"
 
-#: src/pages/shared/settings/AdvancedSection.tsx:375
+#: src/pages/shared/settings/AdvancedSection.tsx:369
 msgid "正在停止回放"
 msgstr "Stopping playback"
 
@@ -7227,7 +7213,7 @@ msgstr "Starting the 3D view…"
 
 #: src/pages/shared/library/LibraryInspector.tsx:258
 #: src/pages/shared/library/LibraryPage.tsx:287
-#: src/pages/shared/settings/AdvancedSection.tsx:371
+#: src/pages/shared/settings/AdvancedSection.tsx:365
 msgid "正在启动回放"
 msgstr "Starting playback"
 
@@ -7465,7 +7451,7 @@ msgstr "Loading map stats"
 msgid "正在读取对话占用"
 msgstr "Loading conversation storage"
 
-#: src/pages/shared/settings/RecoveryPage.tsx:195
+#: src/pages/shared/settings/RecoveryPage.tsx:194
 msgid "正在读取恢复状态"
 msgstr "Loading recovery status"
 
@@ -7757,10 +7743,6 @@ msgstr "No project was created."
 msgid "没有创建作品"
 msgstr "Could not create project"
 
-#: src/pages/editing/delivery/OutputsView.tsx:266
-msgid "没有删除，记录和文件都还在。"
-msgstr "Nothing was deleted; the record and the file are still there."
-
 #: src/domain/project/quickAdd.tsx:85
 msgid "没有加入「{name}」"
 msgstr "Could not add to “{name}”"
@@ -7847,7 +7829,7 @@ msgstr "No evidence found"
 msgid "没有回合记录"
 msgstr "No rounds"
 
-#: src/pages/shared/settings/RecoveryPage.tsx:348
+#: src/pages/shared/settings/RecoveryPage.tsx:340
 msgid "没有失效记录"
 msgstr "No invalid records"
 
@@ -7917,7 +7899,7 @@ msgstr "No player data. Analyze the match again."
 msgid "没有需要录制的片段"
 msgstr "No clips need recording"
 
-#: src/pages/shared/settings/RecoveryPage.tsx:263
+#: src/pages/shared/settings/RecoveryPage.tsx:261
 msgid "没有需要清理的暂存文件"
 msgstr "Nothing staged to clean"
 
@@ -8123,28 +8105,28 @@ msgstr "Add Track Keyframe"
 msgid "添加音频轨道"
 msgstr "Add Audio Track"
 
-#: src/pages/shared/settings/RecoveryPage.tsx:408
-#: src/pages/shared/settings/RecoveryPage.tsx:439
+#: src/pages/shared/settings/RecoveryPage.tsx:400
+#: src/pages/shared/settings/RecoveryPage.tsx:431
 msgid "清理"
 msgstr "Clean up"
-
-#: src/pages/shared/settings/MapGeometrySettings.tsx:25
-msgid "清理不影响游戏文件，下次使用时会自动生成。"
-msgstr "Clearing the cache leaves game files intact. Maps are regenerated the next time they are needed."
 
 #: src/domain/editing/ProjectMediaWorkspace.tsx:534
 msgid "清理代理媒体"
 msgstr "Clean up proxy media"
 
-#: src/pages/shared/settings/RecoveryPage.tsx:352
+#: src/pages/shared/settings/MapGeometrySettings.tsx:25
+msgid "清理后将在下次使用地图时自动重新生成。"
+msgstr "Cleared cache regenerates automatically the next time a map is used."
+
+#: src/pages/shared/settings/RecoveryPage.tsx:344
 msgid "清理失效记录"
 msgstr "Clean stale records"
 
-#: src/pages/shared/settings/RecoveryPage.tsx:438
+#: src/pages/shared/settings/RecoveryPage.tsx:430
 msgid "清理失效记录？"
 msgstr "Clean stale records?"
 
-#: src/pages/shared/settings/RecoveryPage.tsx:463
+#: src/pages/shared/settings/RecoveryPage.tsx:455
 msgid "清理失效记录失败，请重试。"
 msgstr "Failed to clean up stale records. Try again."
 
@@ -8153,15 +8135,15 @@ msgstr "Failed to clean up stale records. Try again."
 msgid "清理无效记录"
 msgstr "Clean up dead records"
 
-#: src/pages/shared/settings/RecoveryPage.tsx:267
+#: src/pages/shared/settings/RecoveryPage.tsx:265
 msgid "清理暂存成片"
 msgstr "Clean Up Temporary Finished Files"
 
-#: src/pages/shared/settings/RecoveryPage.tsx:429
+#: src/pages/shared/settings/RecoveryPage.tsx:421
 msgid "清理暂存文件失败，请重试。"
 msgstr "Failed to clean up staged files. Try again."
 
-#: src/pages/shared/settings/RecoveryPage.tsx:407
+#: src/pages/shared/settings/RecoveryPage.tsx:399
 msgid "清理未完成的暂存成品文件？"
 msgstr "Clean unfinished staged files?"
 
@@ -8172,10 +8154,6 @@ msgstr "Cleanup did not finish. Try again."
 #: src/pages/shared/settings/MapGeometrySettings.tsx:18
 msgid "清理缓存"
 msgstr "Clear cache"
-
-#: src/pages/shared/settings/AiAgentSection.tsx:491
-msgid "清空会删除全部对话记录。作品、录制任务和成片继续保留。"
-msgstr "Clearing removes all conversation history. Projects, recording tasks, and outputs are preserved."
 
 #: src/pages/shared/settings/AiAgentSection.tsx:480
 msgid "清空全部对话？"
@@ -8410,8 +8388,8 @@ msgid "点击重命名作品"
 msgstr "Click to rename project"
 
 #: src/domain/editing/ClipInspector.tsx:409
-msgid "点击顶部「录制缺失片段」即可重新采集；旧录制文件已保留。"
-msgstr "Click “Record missing clips” at the top to capture again; previous recordings are kept."
+msgid "点击顶部「录制缺失片段」即可重新采集。"
+msgstr "Click “Record missing clips” at the top to capture again."
 
 #: src/pages/shared/settings/AiAgentSection.tsx:423
 #: src/pages/shared/settings/AiAgentSection.tsx:431
@@ -8657,15 +8635,11 @@ msgstr "Create with Agent"
 msgid "用一句话说明要怎么调整这条作品，Agent 会直接修改时间线并等你检查。"
 msgstr "Describe in one sentence how to adjust this project; Agent edits the timeline directly and waits for your review."
 
-#: src/pages/shared/settings/AiAgentSection.tsx:1145
-msgid "用于规划剪辑时长，不会裁切成片。离开输入框或按 Enter 保存。"
-msgstr "Used to plan edit length; does not trim the final output. Leave the field or press Enter to save."
-
-#: src/pages/shared/settings/RecoveryPage.tsx:201
+#: src/pages/shared/settings/RecoveryPage.tsx:200
 msgid "用备份恢复"
 msgstr "Restore from backup"
 
-#: src/pages/shared/settings/RecoveryPage.tsx:376
+#: src/pages/shared/settings/RecoveryPage.tsx:368
 msgid "用备份覆盖当前配置？"
 msgstr "Overwrite the configuration with the backup?"
 
@@ -8731,7 +8705,7 @@ msgstr "Folder"
 
 #: src/pages/shared/settings/FilesSection.tsx:245
 msgid "目录太大，这次只统计了一部分，实际占用比上面多。"
-msgstr "The directory was too large to walk fully, so this counted part of it — actual usage is higher."
+msgstr "This folder is too large to scan completely. Actual usage is higher."
 
 #: src/pages/editing/delivery/OutputsView.tsx:120
 msgid "目录很大，只扫描了一部分"
@@ -8773,10 +8747,6 @@ msgstr "No-scope"
 #: src/domain/editing/ProjectAgentPanel.tsx:335
 msgid "直接修改"
 msgstr "Edit directly"
-
-#: src/pages/shared/library/ImportDemoDialog.tsx:141
-msgid "相同内容的文件不会重复导入。"
-msgstr "Files with identical contents are imported only once."
 
 #: src/pages/analysis/match/views/TeamsView.tsx:320
 msgid "看回合详情"
@@ -8879,16 +8849,16 @@ msgid "移出面板分组"
 msgstr "Remove from panel group"
 
 #: src/domain/editing/TimelineToolStrip.tsx:175
-msgid "移动中间片段并同时裁切相邻片段，不改变它的时长"
-msgstr "Move the middle clip and trim adjacent clips at the same time, without changing its duration"
+msgid "移动中间片段并同步裁切相邻片段，保持片段时长"
+msgstr "Move the middle clip and trim adjacent clips while keeping its duration"
+
+#: src/domain/editing/TimelineToolStrip.tsx:157
+msgid "移动剪辑点，保持相邻两段总时长"
+msgstr "Move the edit point while keeping the combined duration of both clips"
 
 #: src/domain/editing/ProjectWorkspaceDock.tsx:112
 msgid "移动多个面板"
 msgstr "Move multiple panels"
-
-#: src/domain/editing/TimelineToolStrip.tsx:157
-msgid "移动相邻片段的剪辑点，不改变两个片段的总时长"
-msgstr "Move the edit point between adjacent clips without changing their total duration"
 
 #: src/domain/map/PathLayer.tsx:109
 #: src/domain/map/ReplayCanvas.tsx:282
@@ -8954,7 +8924,7 @@ msgstr "Airborne kill"
 msgid "空格"
 msgstr "Space"
 
-#: src/pages/shared/settings/AdvancedSection.tsx:369
+#: src/pages/shared/settings/AdvancedSection.tsx:363
 msgid "空闲"
 msgstr "Idle"
 
@@ -9329,8 +9299,8 @@ msgid "缺失"
 msgstr "Missing"
 
 #: src/domain/editing/ProjectAgentPanel.tsx:656
-msgid "缺失片段已排好录制任务。确认后才会启动 CS2 和采集组件。"
-msgstr "Recording tasks are queued for the missing clips. CS2 and the capture component won't start until you confirm."
+msgid "缺失片段已排好录制任务，确认后开始录制。"
+msgstr "Recording queued for missing clips. Confirm to start capture."
 
 #: src/domain/editing/ClipCameraInspection.tsx:105
 msgid "缺少目标位置，无法检查"
@@ -9489,7 +9459,7 @@ msgstr "To export part of the sequence, set In and Out points on the timeline us
 msgid "覆盖"
 msgstr "Overwrite"
 
-#: src/pages/shared/settings/RecoveryPage.tsx:377
+#: src/pages/shared/settings/RecoveryPage.tsx:369
 msgid "覆盖并恢复"
 msgstr "Overwrite and restore"
 
@@ -9527,10 +9497,6 @@ msgstr "The record is still here; the file was moved or deleted"
 msgid "记录已移除，文件还留在暂存目录里。到恢复中心清理暂存成片可以释放空间。"
 msgstr "The record was removed, but the file is still in the staging folder. Clean up staged files in Recovery to free the space."
 
-#: src/pages/editing/delivery/OutputsView.tsx:59
-msgid "记录已移除，磁盘上的文件没有变化。"
-msgstr "The record was removed; the file on disk is unchanged."
-
 #: src/pages/analysis/match/views/RoundsView.tsx:685
 msgid "记录这一回合的复盘要点"
 msgstr "Record review takeaways for this round"
@@ -9556,6 +9522,10 @@ msgstr "Settings & diagnostics"
 #: src/pages/shared/settings/SettingsPage.tsx:136
 msgid "设置分节"
 msgstr "Settings sections"
+
+#: src/pages/shared/settings/AiAgentSection.tsx:1052
+msgid "设置对话记录的保留范围。"
+msgstr "Sets how long conversation history is kept."
 
 #: src/pages/shared/settings/AppSection.tsx:63
 msgid "设置已保存"
@@ -9585,7 +9555,7 @@ msgstr "Evidence"
 msgid "评论"
 msgstr "Comment"
 
-#: src/pages/shared/settings/AdvancedSection.tsx:329
+#: src/pages/shared/settings/AdvancedSection.tsx:323
 msgid "诊断包未能导出，请重试。"
 msgstr "Could not export the diagnostics package. Try again."
 
@@ -9683,7 +9653,7 @@ msgstr "Enter a view name first"
 msgid "请先重试扫描，确认需要清理的内容"
 msgstr "Retry the scan to confirm what will be cleaned up"
 
-#: src/pages/shared/settings/RecoveryPage.tsx:195
+#: src/pages/shared/settings/RecoveryPage.tsx:194
 msgid "请先重试读取恢复状态"
 msgstr "Retry loading the recovery status first"
 
@@ -9831,8 +9801,8 @@ msgstr "Select available media"
 msgid "请选择连续、启用且未锁定的 Story 片段"
 msgstr "Select consecutive, enabled clips on an unlocked Story track"
 
-#: src/pages/shared/settings/RecoveryPage.tsx:263
-#: src/pages/shared/settings/RecoveryPage.tsx:348
+#: src/pages/shared/settings/RecoveryPage.tsx:261
+#: src/pages/shared/settings/RecoveryPage.tsx:340
 msgid "请重新检查，确认清理范围"
 msgstr "Run the check again to confirm what can be cleaned up."
 
@@ -9884,8 +9854,8 @@ msgid "读不到模型配置：{error}"
 msgstr "The model configuration could not be read: {error}"
 
 #: src/pages/shared/settings/RecoveryPage.tsx:147
-#: src/pages/shared/settings/RecoveryPage.tsx:218
-#: src/pages/shared/settings/RecoveryPage.tsx:299
+#: src/pages/shared/settings/RecoveryPage.tsx:217
+#: src/pages/shared/settings/RecoveryPage.tsx:297
 msgid "读不到状态"
 msgstr "Could not read the state"
 
@@ -9955,6 +9925,10 @@ msgstr "Adjust the start of the visible timeline range"
 msgid "调整片段增益 {0}"
 msgstr "Adjust clip gain {0}"
 
+#: src/domain/editing/TimelineToolStrip.tsx:148
+msgid "调整片段源入出点，保持时间轴位置与时长"
+msgstr "Adjust a clip's source In and Out points while keeping its timeline position and duration"
+
 #: src/domain/project/AddToProjectDialog.tsx:116
 msgid "调整范围"
 msgstr "Adjust range"
@@ -10020,10 +9994,6 @@ msgstr "Your library is empty. Import local .dem files or download recent matche
 #: src/domain/match/matchEnums.ts:227
 msgid "赛点"
 msgstr "Match point"
-
-#: src/pages/shared/settings/AiAgentSection.tsx:465
-msgid "超出保留范围的对话会被删除。作品、录制任务和成片不受影响。"
-msgstr "Conversations beyond the retention limit are deleted. Projects, recording tasks, and outputs are unaffected."
 
 #: src/domain/editing/ClipInspector.tsx:943
 msgid "超出可调整范围"
@@ -10192,6 +10162,14 @@ msgstr "Return to export settings"
 #: src/app/boundary/RouteBoundary.tsx:187
 msgid "返回工作台"
 msgstr "Back to dashboard"
+
+#: src/app/boundary/RouteBoundary.tsx:135
+msgid "返回工作台，或导出这次错误的诊断信息。"
+msgstr "Return to the workspace, or export diagnostic info for this error."
+
+#: src/app/boundary/RouteBoundary.tsx:134
+msgid "返回工作台继续操作。"
+msgstr "Return to the workspace to continue."
 
 #: src/pages/analysis/players/PlayerProfilePage.tsx:162
 msgid "返回选手目录"
@@ -10377,8 +10355,8 @@ msgid "这个动作需要桌面应用，浏览器里无法访问本机文件"
 msgstr "This action needs the desktop app; a browser cannot reach local files"
 
 #: src/app/boundary/RouteBoundary.tsx:184
-msgid "这个地址不存在。其余功能不受影响。"
-msgstr "This address does not exist. Everything else still works."
+msgid "这个地址不存在。"
+msgstr "This address does not exist."
 
 #: src/pages/shared/library/AddWatchDirectoryDialog.tsx:170
 msgid "这个目录已经在监听中"
@@ -10448,8 +10426,8 @@ msgid "这场分析里没有属于这一队的选手。"
 msgstr "This analysis has no players on this team."
 
 #: src/domain/task/TaskCancelButton.tsx:62
-msgid "这场比赛会回到未分析状态，Demo 文件不受影响，可以重新分析。"
-msgstr "This match returns to the not-analysed state. The demo file is unaffected, and you can analyse it again."
+msgid "这场比赛会回到未分析状态，稍后可重新分析。"
+msgstr "This match returns to the unanalyzed state. You can analyze it again later."
 
 #: src/pages/analysis/match/views/ReviewView.tsx:188
 msgid "这场比赛既没有解析出击杀，也没有道具与对位数据。"
@@ -10513,15 +10491,6 @@ msgstr "These Demo files carry no usable purchase event{0}"
 #: src/pages/shared/tasks/TaskDetailPage.tsx:57
 msgid "这条任务没能打开"
 msgstr "This task could not be opened"
-
-#: src/domain/task/TaskCancelButton.tsx:67
-msgid "这条比赛不会导入资料库，可以稍后重新下载。"
-msgstr "This match will not be imported into the library. You can download it again later."
-
-#: src/domain/task/TaskCancelButton.tsx:52
-#: src/domain/task/TaskCancelButton.tsx:57
-msgid "这次导出不会生成成片。作品和素材不受影响，可以重新导出。"
-msgstr "This export will not produce a video. The project and its media are unaffected, and you can export again."
 
 #: src/pages/shared/library/history/HistoryPage.tsx:322
 msgid "这次操作没有成功：{writeError}"
@@ -10945,6 +10914,10 @@ msgstr "Some project status could not be loaded right now. Try reloading."
 msgid "部分功能需要配置"
 msgstr "Some features need setup"
 
+#: src/pages/analysis/match/views/TeamsView.tsx:364
+msgid "部分回合缺少价格，花费合计显示为「—」"
+msgstr "Some rounds lack prices, so the spend total shows “—”"
+
 #: src/pages/shared/settings/RecoveryPage.tsx:141
 msgid "配置恢复"
 msgstr "Configuration recovery"
@@ -10959,7 +10932,7 @@ msgstr "The configuration file cannot be read"
 
 #: src/pages/shared/library/LibraryPage.tsx:271
 msgid "配置还没读出来，稍后再试"
-msgstr "The configuration has not been read yet — try again shortly"
+msgstr "Configuration is still loading. Try again shortly."
 
 #: src/design/feedback/StageBar.tsx:128
 #: src/domain/task/taskModel.tsx:229
@@ -11028,6 +11001,10 @@ msgstr "Duplicate frame {0}"
 msgid "重复帧标记"
 msgstr "Duplicate frame marker"
 
+#: src/pages/shared/library/ImportDemoDialog.tsx:141
+msgid "重复文件会自动跳过。"
+msgstr "Duplicate files are skipped automatically."
+
 #: src/pages/shared/library/WatchDirectoriesDrawer.tsx:44
 msgid "重复目录"
 msgstr "Duplicate folder"
@@ -11045,6 +11022,10 @@ msgstr "Re-analyse"
 msgctxt "row-action"
 msgid "重新分析"
 msgstr "Re-analyse"
+
+#: src/pages/analysis/match/views/viewChrome.tsx:634
+msgid "重新分析会用当前版本覆盖旧结果；若是暂时读取失败，重试即可。反复失败时，到<0>设置与诊断</0>导出诊断包。"
+msgstr "Re-analyzing replaces the previous result with the current version. If loading failed temporarily, retry. If it keeps failing, export a diagnostics bundle from <0>Settings & Diagnostics</0>."
 
 #: src/pages/analysis/match/views/viewChrome.tsx:488
 msgid "重新分析失败：Demo 源文件不存在或已被移动"
@@ -11213,7 +11194,7 @@ msgstr "Reset filters"
 #: src/pages/shared/settings/AdvancedSection.tsx:139
 #: src/pages/shared/settings/AdvancedSection.tsx:204
 #: src/pages/shared/settings/AdvancedSection.tsx:264
-#: src/pages/shared/settings/AdvancedSection.tsx:325
+#: src/pages/shared/settings/AdvancedSection.tsx:319
 #: src/pages/shared/settings/AiAgentSection.tsx:323
 #: src/pages/shared/settings/AiAgentSection.tsx:641
 #: src/pages/shared/settings/AiAgentSection.tsx:793
@@ -11444,8 +11425,8 @@ msgid "静态图片没有可播放的画面"
 msgstr "A still image has nothing to play"
 
 #: src/domain/editing/ClipCameraInspection.tsx:78
-msgid "静态地图检查不包含烟雾，仅作提示，不阻止录制。"
-msgstr "Static map checks exclude smoke. These are advisory and do not block recording."
+msgid "静态地图检查仅作参考提示。"
+msgstr "Static map checks are advisory."
 
 #. placeholder {0}: track.name
 #: src/domain/editing/AudioTrackMixer.tsx:177

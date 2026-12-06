@@ -280,7 +280,7 @@ describe('成品 › 成品文件', () => {
     const alert = await screen.findByRole('alert');
     expect(alert.textContent).toContain('清理没有完成');
     fireEvent.click(within(alert).getByRole('button', { name: '重试' }));
-    expect(await screen.findByText('已检查 8 条记录，移除 2 条无效记录。磁盘文件没有变化。')).toBeTruthy();
+    expect(await screen.findByText('已检查 8 条记录，移除 2 条无效记录。')).toBeTruthy();
     expect(screen.getByText('本次只扫描了部分目录，仍可能有未检查的记录。')).toBeTruthy();
     expect(attempts).toBe(2);
   });
@@ -490,12 +490,12 @@ describe('成品 › 成品文件', () => {
 
     await chooseRowAction('Kael 1v3', '移除记录');
     const dialog = await screen.findByRole('dialog', { name: '移除这条记录？' });
-    expect(dialog.textContent).toContain('磁盘上的文件不会被删除');
+    expect(dialog.textContent).toContain('保留磁盘文件');
     expect(dialog.getAttribute('data-tone')).toBe('default');
 
     fireEvent.click(within(dialog).getByRole('button', { name: '移除记录' }));
     await waitFor(() => expect(deleted).toEqual([['recording', 'out-1', false]]));
-    expect(await screen.findByText('记录已移除，磁盘上的文件没有变化。')).toBeTruthy();
+    expect(await screen.findByText('已移除记录，原文件保留在磁盘。')).toBeTruthy();
   });
 
   it('shows which Project the list is scoped to, and lets that scope be cleared', async () => {

@@ -45,7 +45,7 @@ export function DeleteOutputDialog({ output, onClose, onDelete, deleting, error 
           ) : missing ? (
             <Trans>「{fileName}」已不在原位，只移除这条记录。</Trans>
           ) : (
-            <Trans>只移除「{fileName}」的记录，磁盘上的文件不会被删除。</Trans>
+            <Trans>仅移除「{fileName}」的记录，保留磁盘文件。</Trans>
           )}
         </p>
 

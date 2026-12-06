@@ -632,7 +632,7 @@ export function AnalysisFailure({ view, title, demoId, error, onRetry, retrying 
             description={
               <>
                 <Trans>
-                  Demo 文件和资料库记录没有改动。重新分析会用当前版本重新生成结果并覆盖旧结果；如果只是暂时读不到，重试即可。反复失败时，到
+                  重新分析会用当前版本覆盖旧结果；若是暂时读取失败，重试即可。反复失败时，到
                   <RouteLink to="/settings?section=advanced&item=diagnostics">设置与诊断</RouteLink>
                   导出诊断包。
                 </Trans>

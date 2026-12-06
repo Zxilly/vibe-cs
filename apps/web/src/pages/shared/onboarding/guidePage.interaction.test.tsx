@@ -198,7 +198,7 @@ describe('使用引导', () => {
     await waitFor(() => {
       expect(document.querySelector('[data-guide-check="hlae"]')).not.toBeNull();
     });
-    expect(document.body.textContent).toContain('导入、分析和剪辑都不受影响');
+    expect(document.body.textContent).toContain('当前可先导入、分析和剪辑');
     // Implementation diagnostics do not appear in onboarding.
     expect(document.body.textContent).not.toContain('未探测到可执行文件');
     expect(document.body.textContent).toContain('录制组件');

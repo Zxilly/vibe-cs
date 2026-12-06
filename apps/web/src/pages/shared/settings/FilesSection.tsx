@@ -176,7 +176,7 @@ export function FilesSection() {
               label={<Trans>位置</Trans>}
               hint={
                 <Trans>
-                  更改后仅影响新文件，已有文件保持原位。
+                  新文件将保存到此目录，已有文件保留在原位置。
                 </Trans>
               }
               {...(blockedReason === undefined ? {} : { disabledReason: blockedReason })}
@@ -332,7 +332,7 @@ export function FilesSection() {
             <p className="text-sm leading-normal text-neutral-600">
               <Plural
                 value={watchPaths.length}
-                _0="目前不会自动发现任何 Demo。"
+                _0="尚未配置自动发现目录。"
                 other="这 # 个目录里的新 Demo 会自动进入资料库。"
               />
             </p>
@@ -565,8 +565,7 @@ export function FilesSection() {
         <div className="flex flex-col gap-3">
           <p>
             <Trans>
-              新文件会写到 {movingTo}。旧目录里的录制结果、成片和索引不会移动，
-              资料库记录仍指向原位置。
+              新文件将写入 {movingTo}，原有记录继续指向旧目录。
             </Trans>
           </p>
           {moveError === null ? null : (

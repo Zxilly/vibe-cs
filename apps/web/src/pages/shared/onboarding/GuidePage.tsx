@@ -226,15 +226,15 @@ function enablesSentence(check: DependencyCheck): string {
   switch (check.kind) {
     case 'game':
       return broken
-        ? t`回放与录制都需要它。导入和分析不受影响，可以先做那两步。`
+        ? t`回放与录制都需要它，当前可先导入和分析。`
         : t`回放与录制都用它。`;
     case 'hlae':
       return broken
-        ? t`录制需要它。导入、分析和剪辑都不受影响。`
+        ? t`录制需要它，当前可先导入、分析和剪辑。`
         : t`录制用它接管画面。`;
     case 'encoder':
       return broken
-        ? t`导出成片需要它。录制与分析不受影响，但导不出文件。`
+        ? t`导出成片需要它，当前可先分析和录制。`
         : t`导出成片与波形分析用它。`;
   }
 }

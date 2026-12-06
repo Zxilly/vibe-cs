@@ -653,8 +653,8 @@ function ToolCallCard({
           <p className="font-medium"><Trans>需要你的确认</Trans></p>
           <p className="mt-1 text-neutral-600">
             {confirmation.action === 'recording'
-              ? <Trans>缺失片段已排好录制任务。确认后才会启动 CS2 和采集组件。</Trans>
-              : <Trans>成片已准备好导出。确认后才会写出 MP4 文件。</Trans>}
+              ? <Trans>缺失片段已排好录制任务，确认后开始录制。</Trans>
+              : <Trans>成片已准备好导出，确认后开始写出 MP4。</Trans>}
           </p>
           {!confirmationStale ? null : (
             <p className="mt-2 text-warn-text">

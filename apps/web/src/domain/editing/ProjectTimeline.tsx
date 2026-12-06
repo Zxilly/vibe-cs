@@ -3379,7 +3379,7 @@ export function ProjectTimeline({
           {pendingDestructive?.kind === 'remove_track' ? (
             <Trans>轨道内包含 {pendingDestructive.track.clips.length} 个片段，会随轨道一起移除。删除后可按 Ctrl/Cmd+Z 撤销。</Trans>
           ) : (
-            <Trans>将删除 {pendingDestructive?.count ?? 0} 个时间轴预览缓存文件以释放空间，不影响原始素材和已导出成片。</Trans>
+            <Trans>将删除 {pendingDestructive?.count ?? 0} 个时间轴预览缓存文件以释放空间。</Trans>
           )}
         </p>
       </Dialog>

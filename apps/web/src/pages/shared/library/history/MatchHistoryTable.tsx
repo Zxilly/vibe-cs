@@ -210,7 +210,7 @@ export function MatchHistoryTable({
       selectable
       selectionDisabledReason={(item) => {
         switch (stateOf(item)) {
-          case 'downloaded': return t`已入库，无需重复下载`;
+          case 'downloaded': return t`已入库`;
           case 'downloading': return t`正在下载`;
           case 'expired': return t`回放已过期，无法下载`;
           default: return undefined;

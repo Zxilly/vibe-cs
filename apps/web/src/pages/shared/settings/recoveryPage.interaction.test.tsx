@@ -136,14 +136,14 @@ describe('what the page says before anything is pressed', () => {
     expect(document.querySelector('[data-recovery-staged="200"]')?.textContent).toContain('只扫描了一部分');
   });
 
-  it('states what each action will not touch', async () => {
+  it('states what each recovery action does concisely', async () => {
     render();
     await waitFor(() => {
-      expect(document.body.textContent).toContain('不会删除');
+      expect(document.body.textContent).toContain('将用上一次自动备份覆盖当前配置文件');
     });
-    // The one that matters most: cleaning stale records cannot delete a file.
-    expect(document.body.textContent).toContain('不会删除磁盘上的现有文件');
-    expect(document.body.textContent).toContain('不会删除 Demo、录制结果');
+    expect(document.body.textContent).toContain('删除录制或导出中断后留在暂存目录中的未完成文件');
+    expect(document.body.textContent).toContain('此操作仅移除失效记录');
+    expect(document.body.textContent).not.toContain('不会删除');
   });
 
   it('does not call a partial scan with zero findings fully clean', async () => {

@@ -83,7 +83,7 @@ export function useQuickAddToProject(preferredProjectId: string | null): QuickAd
         );
       },
       onError: (error) => toast.error(t`没有加入「${name}」`, {
-        description: dataErrorMessage(error) ?? t`作品没有被修改，请重试。`,
+        description: dataErrorMessage(error) ?? t`操作未生效，请重试。`,
       }),
     });
     return true;

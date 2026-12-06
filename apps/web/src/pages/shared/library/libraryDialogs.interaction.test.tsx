@@ -63,7 +63,7 @@ describe('导入 Demo', () => {
     fireEvent.click(screen.getByRole('button', { name: /导入 Demo/u }));
 
     expect(within(dialog()).getByText(/把 \.dem 或 \.zip 拖到这里/u)).toBeTruthy();
-    expect(within(dialog()).getByText('相同内容的文件不会重复导入。')).toBeTruthy();
+    expect(within(dialog()).getByText('重复文件会自动跳过。')).toBeTruthy();
     // Nothing staged yet, so the primary is still the artboard's 「选择文件」.
     expect(within(dialog()).getByRole('button', { name: '选择文件' })).toBeTruthy();
   });
@@ -340,7 +340,7 @@ describe('删除 N 条记录', () => {
     const panel = dialog();
     expect(within(panel).getByText('删除 3 条记录？')).toBeTruthy();
     expect(panel.textContent).toContain('其中 2 条是受管文件，会进入可回滚暂存，24 小时后清除。');
-    expect(panel.textContent).toContain('1 条是外部文件，只移除记录，磁盘上的文件不会被删除。');
+    expect(panel.textContent).toContain('1 条外部文件仅移除记录，保留原文件。');
     // The destructive tone the artboard paints it in.
     expect(panel.getAttribute('data-tone')).toBe('destructive');
   });

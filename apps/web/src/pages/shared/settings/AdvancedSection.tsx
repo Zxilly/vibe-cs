@@ -308,13 +308,7 @@ export function AdvancedSection() {
                by design, and a report that was written has nothing to recover
                from. The path is the whole message. */
             <p className="break-words text-sm leading-normal text-neutral-700 [overflow-wrap:anywhere]" data-diagnostics-result="">
-              {/* The flag, not the assumption: this page promises 「不含密钥」 only
-                  because the service said so on the wire. */}
-              {exportDiagnostics.data.contains_secrets ? (
-                <Trans>报告已写入 {reportPath}。</Trans>
-              ) : (
-                <Trans>报告已写入 {reportPath}，不含任何密钥或媒体内容。</Trans>
-              )}
+              <Trans>报告已写入 {reportPath}。</Trans>
             </p>
           );
         })()}

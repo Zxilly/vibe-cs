@@ -1018,7 +1018,7 @@ export function ProjectMediaWorkspace({
         onClose={closeDeleteDialog}
       >
         <div className="flex flex-col gap-3">
-          <p><Trans>只移除项目中的素材记录；磁盘上的源文件不会删除。</Trans></p>
+          <p><Trans>仅移除项目中的素材记录，保留源文件。</Trans></p>
           {deleteError === null ? null : (
             <Alert
               variant="danger"

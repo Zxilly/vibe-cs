@@ -113,7 +113,7 @@ export function AddToProjectDialog({
       )}
       {range === null ? null : <p className="mb-4 text-xs text-neutral-600"><Trans>保留事件前 {CAPTURE_PRE_ROLL_SECONDS} 秒、后 {CAPTURE_POST_ROLL_SECONDS} 秒；录制范围会按 Demo 边界裁剪。</Trans></p>}
       {clips.length < 2 ? null : <ul className="mb-4 max-h-40 overflow-y-auto text-sm">{clips.map((entry) => <li key={entry.id} className="border-b border-divider py-2">{entry.label} · {entry.durationSeconds === null ? <Trans>时长待解析</Trans> : `${entry.durationSeconds.toFixed(2)}s`}</li>)}</ul>}
-      {invalidRange ? <Alert className="mb-4" variant="danger" action={{ label: <Trans>调整范围</Trans>, onAction: onClose }}><Trans>出点必须晚于入点。请取消并调整选材范围，作品尚未修改。</Trans></Alert> : null}
+      {invalidRange ? <Alert className="mb-4" variant="danger" action={{ label: <Trans>调整范围</Trans>, onAction: onClose }}><Trans>出点必须晚于入点，请返回调整选材范围。</Trans></Alert> : null}
       <label className="flex flex-col gap-2">
         <span className="text-xs text-neutral-600"><Trans>目标作品</Trans></span>
         <NativeSelect value={selected ?? ''} disabled={busy || projects.isPending} onChange={(event) => setSelected(event.currentTarget.value)}>

@@ -91,7 +91,7 @@ export function TimelineToolStrip({
     },
     {
       label: t`手形工具 (H)`,
-      description: t`拖动时间轴画布，不改变播放头或片段`,
+      description: t`拖动平移时间轴画布`,
       unavailable: '',
       icon: <Hand className="size-4 shrink-0" aria-hidden="true" />,
       enabled: true,
@@ -145,7 +145,7 @@ export function TimelineToolStrip({
     },
     {
       label: t`滑移工具 (Y)`,
-      description: t`更换片段的源入点和源出点，不改变时间轴位置与时长`,
+      description: t`调整片段源入出点，保持时间轴位置与时长`,
       unavailable: t`没有可滑移的未锁定媒体片段`,
       icon: <MoveHorizontal className="size-4 shrink-0" aria-hidden="true" />,
       enabled: canSlipTool,
@@ -154,7 +154,7 @@ export function TimelineToolStrip({
     },
     {
       label: t`滚动编辑工具 (N)`,
-      description: t`移动相邻片段的剪辑点，不改变两个片段的总时长`,
+      description: t`移动剪辑点，保持相邻两段总时长`,
       unavailable: t`没有可滚动编辑的未锁定相邻片段`,
       icon: <BetweenHorizontalEnd className="size-4 shrink-0" aria-hidden="true" />,
       enabled: canRollTool,
@@ -172,7 +172,7 @@ export function TimelineToolStrip({
     },
     {
       label: t`滑动工具 (U)`,
-      description: t`移动中间片段并同时裁切相邻片段，不改变它的时长`,
+      description: t`移动中间片段并同步裁切相邻片段，保持片段时长`,
       unavailable: t`没有具备可编辑相邻片段的未锁定 Story 片段`,
       icon: <BetweenHorizontalStart className="size-4 shrink-0" aria-hidden="true" />,
       enabled: canSlideTool,

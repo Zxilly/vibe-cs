@@ -44,27 +44,27 @@ function cancelCopy(): Readonly<Record<TaskKind, CancelCopy>> {
   return {
     recording: {
       title: <Trans>停止这次录制？</Trans>,
-      body: <Trans>已录完的片段会保留在成品文件里，没录完的片段不会生成。作品和剪辑单不受影响，可以重新发起录制。</Trans>,
+      body: <Trans>已录完的片段会保留在成品文件中，稍后可重新发起录制。</Trans>,
       confirm: <Trans>停止录制</Trans>,
     },
     export: {
       title: <Trans>停止这次导出？</Trans>,
-      body: <Trans>这次导出不会生成成片。作品和素材不受影响，可以重新导出。</Trans>,
+      body: <Trans>将中止本次导出，稍后可重新导出。</Trans>,
       confirm: <Trans>停止导出</Trans>,
     },
     montage: {
       title: <Trans>停止这次导出？</Trans>,
-      body: <Trans>这次导出不会生成成片。作品和素材不受影响，可以重新导出。</Trans>,
+      body: <Trans>将中止本次导出，稍后可重新导出。</Trans>,
       confirm: <Trans>停止导出</Trans>,
     },
     analysis: {
       title: <Trans>停止这次分析？</Trans>,
-      body: <Trans>这场比赛会回到未分析状态，Demo 文件不受影响，可以重新分析。</Trans>,
+      body: <Trans>这场比赛会回到未分析状态，稍后可重新分析。</Trans>,
       confirm: <Trans>停止分析</Trans>,
     },
     download: {
       title: <Trans>停止这次下载？</Trans>,
-      body: <Trans>这条比赛不会导入资料库，可以稍后重新下载。</Trans>,
+      body: <Trans>将中止本次下载，稍后可重新下载。</Trans>,
       confirm: <Trans>停止下载</Trans>,
     },
   };

@@ -75,7 +75,7 @@ describe('AnalysisFailure', () => {
     renderView(<AnalysisFailure view="rounds" title="回合" demoId={DEMO_ID} error={READ_ERROR} onRetry={vi.fn()} />);
 
     expect(screen.getByRole('heading', { name: '这场比赛的分析结果没能打开' })).toBeTruthy();
-    expect(document.body.textContent).toContain('Demo 文件和资料库记录没有改动');
+    expect(document.body.textContent).toContain('重新分析会用当前版本覆盖旧结果');
     expect(document.body.textContent).toContain('The local database operation failed');
     expect(screen.getByRole('link', { name: '回到资料库' })).toBeTruthy();
     expect(screen.getByRole('link', { name: '设置与诊断' })).toBeTruthy();

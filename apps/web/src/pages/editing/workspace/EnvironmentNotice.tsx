@@ -74,7 +74,7 @@ function consequenceOf(kind: DependencyKind): string {
     case 'game':
       return t`回放与录制不可用`;
     case 'hlae':
-      return t`录制不可用，分析与编辑不受影响`;
+      return t`录制不可用`;
     case 'encoder':
       return t`导出不可用`;
   }

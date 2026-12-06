@@ -138,7 +138,7 @@ export function ImportDemoDialog({ open, onClose, onImport, importing, error }: 
           </div>
         )}
         <p className="text-base leading-normal text-neutral-600">
-          <Trans>相同内容的文件不会重复导入。</Trans>
+          <Trans>重复文件会自动跳过。</Trans>
         </p>
         {staged.length > 0 ? (
           <div className="flex flex-wrap items-center gap-2">

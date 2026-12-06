@@ -40,7 +40,7 @@ it('shows the returned correction and remaining geometric intervals, and allows 
   expect(await screen.findByText('为改善画面，录制将改用跟随机位。')).toBeTruthy();
   expect(screen.getByText('3.20–4.10 秒')).toBeTruthy();
   expect(screen.getByText('75% 的头胸视线被遮挡')).toBeTruthy();
-  expect(screen.getByText('静态地图检查不包含烟雾，仅作提示，不阻止录制。')).toBeTruthy();
+  expect(screen.getByText('静态地图检查仅作参考提示。')).toBeTruthy();
   expect(getProjectCameraPreview).toHaveBeenCalledWith('project', 'clip', 1, expect.any(AbortSignal));
   getProjectCameraPreview.mockRejectedValue(new Error('Analysis unavailable'));
   fireEvent.click(screen.getByRole('button', { name: '重新检查' }));

@@ -221,7 +221,7 @@ export function ProjectWorkspaceLayoutMenu({ labels }: {
     </Drawer>
     <Dialog open={dialog === 'delete'} title={t`删除这个已保存布局？`} tone="destructive"
       confirmLabel={t`删除布局`} onClose={() => setDialog(null)} onConfirm={() => { if (workspace.deleteCurrent()) setDialog(null); }}>
-      <Trans>将删除「{current?.name}」并回到剪辑布局，作品内容不会改变。</Trans>
+      <Trans>将删除「{current?.name}」并回到剪辑布局。</Trans>
     </Dialog>
   </>;
 }
